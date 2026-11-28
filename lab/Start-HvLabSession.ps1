@@ -268,14 +268,16 @@ public static class HvSessionDirectory {
     $directoryLocks.Add((Lock-Directory (Join-Path $root 'build\runs')))
     $worker = Join-Path $private 'Invoke-HvQueue.ps1'
     $trusted = @{
-        'Invoke-HvQueue.ps1'='d2690c4b671405134e431f4066791b8ccb77d9d53e42c28a6fc965dbee347a70'
-        'HvW04Release.ps1'='bb8efcd85f1095d0b405e8f095017efc073a9ab94f5702b63a9e850a4b1756b7'
+        'Invoke-HvQueue.ps1'='51fb918a70a24b27035e5da1a5e2dd86ba4c6e1210785d09c22857c5086bd719'
+        'HvW04Release.ps1'='28e6849f396d812d5fc98430a1bfa9a21b6e585627987ecb99f913ea53931d16'
         'Receive-HvHandoff.ps1'='87780e5797d51dd3f74ba1815491dbcf52f74d767d8a301f6b9fd2eb1084641b'
         'HvConsole.ps1'='921c4638be60b02d76930a7a881bb376a8fe599c61c6d8f5b3b3d36ca2510275'
     }
     foreach ($name in $trusted.Keys) {
-        $source = Read-InputText (Join-Path $lab $name) 65536
-        if ((Get-TextDigest $source.Replace("`r`n","`n")) -cne $trusted[$name]) { throw "Unreviewed worker source: $name" }
+        # Stage the same BOM + LF bytes for either checkout line ending: the
+        # one-boot decision pins the staged files before the listener is replaced.
+        $source = (Read-InputText (Join-Path $lab $name) 65536).Replace("`r`n","`n")
+        if ((Get-TextDigest $source) -cne $trusted[$name]) { throw "Unreviewed worker source: $name" }
         [IO.File]::WriteAllText((Join-Path $private $name),$source,[Text.UTF8Encoding]::new($true))
     }
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)

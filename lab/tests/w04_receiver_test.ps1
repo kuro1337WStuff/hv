@@ -20,7 +20,8 @@ foreach ($name in 'Request-Attention','Write-QueueEvent','Get-LabView','Test-W04
     . ($isolated.GetScriptBlock())
 }
 
-$fixedRun = '1f0eceeb4492541ab6a0b8bc6b49bd17'
+$fixedRun = '2f7673deb7ef55c7bdab6cb772c3272c'
+$spentRun = '1f0eceeb4492541ab6a0b8bc6b49bd17'
 $otherRun = '00000000000000000000000000000001'
 $loader = 'l1-w04-loader'; $candidate = 'l1-w04-return'
 $loaderHash = 'd4ae62551bed9d40024fb8572183d88fcc6cc67db3b37a11c7509c4c18710e98'
@@ -29,6 +30,7 @@ $otherHash = '0' * 64
 $generic = [pscustomobject]@{ Profile='ordinary'; Digest=$otherHash }
 foreach ($r in @(
     @{Run=$fixedRun; Items=@($generic); Expected=$true}
+    @{Run=$spentRun; Items=@($generic); Expected=$true}
     @{Run=$otherRun; Items=@($generic,[pscustomobject]@{Profile=$candidate; Digest=$otherHash}); Expected=$true}
     @{Run=$otherRun; Items=@([pscustomobject]@{Profile='ordinary'; Digest=$returnHash}); Expected=$true}
     @{Run=$otherRun; Items=@($generic); Expected=$false}
@@ -111,6 +113,11 @@ function Checkpoint-VM($VM,$SnapshotName,[switch]$Passthru,$Confirm) {
         'post substituted ID' { $fx.Snapshots[0].Id = $fx.OtherId }
         'post duplicate ID' { $fx.Snapshots[0].Id = $fx.Snapshots[1].Id }
         'post stale parent' { $VM.ParentSnapshotId = $s.ParentSnapshotId }
+        'post wrong child parent' { $s.ParentSnapshotId = $fx.Release.SavedId }
+        'post wrong child state' { $s.State = 'Saved' }
+        'post wrong child type' { $s.SnapshotType = 'Production' }
+        'post wrong child DVD' { $s.DvdPath = $returnPath }
+        'post lost baseline' { $fx.Snapshots.RemoveAt(18) }
         'post excess rows' {
             for ($j = 0; $j -lt 24; ++$j) { $fx.Snapshots.Add($fx.Snapshots[0]) }
         }
@@ -118,6 +125,7 @@ function Checkpoint-VM($VM,$SnapshotName,[switch]$Passthru,$Confirm) {
         'post malformed ID' { $fx.Snapshots[0].Id = 'private-provider-data' }
         'post different returned ID' { return [pscustomobject]@{ Id=$fx.OtherId; VMId=$VM.Id } }
         'post foreign return' { return [pscustomobject]@{ Id=$s.Id; VMId=$fx.OtherId } }
+        'post missing return owner' { return [pscustomobject]@{ Id=$s.Id } }
         'post unknown return' { return [pscustomobject]@{ VMId=$VM.Id; SnapshotName=$SnapshotName } }
         'post invalid return' { return [pscustomobject]@{ Id='private-provider-data'; VMId=$VM.Id } }
         'post collection return' { return [pscustomobject]@{ Id=[guid[]]@($s.Id); VMId=$VM.Id } }
@@ -163,14 +171,16 @@ function Invoke-Case($Case) {
             ConfigurationLocation=$store; MemoryStartup=2GB; DynamicMemoryEnabled=$false; AutomaticStartAction='Nothing';
             AutomaticCheckpointsEnabled=$false; CheckpointType='Standard' }
     }
-    $ids = @(1..18 | ForEach-Object { [guid]::NewGuid() })
+    $ids = @(1..17 | ForEach-Object { [guid]::NewGuid() })
+    $ids += [guid]'92c2c656-8364-4eb6-90ec-0170b3a16ae1', [guid]'21280e98-fbc9-476c-bf88-a1dee93f81cd'
     for ($i = 0; $i -lt 17; ++$i) {
         $parent = if ($i -gt 0) { $ids[$i-1] } else { [guid]::Empty }
         $fx.Snapshots.Add((New-Snapshot $ids[$i] $parent 'Off' "fixture-$i" ''))
     }
     $saved = New-Snapshot $ids[17] $ids[16] 'Saved' 'W04 146-R2 recovery' $priorPath
-    $fx.Snapshots.Add($saved); $fx.VM.ParentSnapshotId = $saved.Id
-    $fx.Release = @{ Ids=[string[]]$ids; VmId=$vmId; SavedId=$ids[17]; SavedParent=$ids[16] }
+    $baseline = New-Snapshot $ids[18] $saved.Id 'Off' "HvQueue before $spentRun" $priorPath
+    $fx.Snapshots.Add($saved); $fx.Snapshots.Add($baseline); $fx.VM.ParentSnapshotId = $baseline.Id
+    $fx.Release = @{ Ids=[string[]]$ids; VmId=$vmId; SavedId=$saved.Id; SavedParent=$ids[16]; BaselineId=$baseline.Id }
     switch ($Case) {
         'valid typed IDs' { $fx.Release.Ids = [guid[]]$ids }
         'empty drive' { $fx.Disc.Path = '' }
@@ -179,7 +189,13 @@ function Invoke-Case($Case) {
         'extra ID' { $fx.Snapshots.Add((New-Snapshot ([guid]::NewGuid()) $ids[0] 'Off' 'extra' '')) }
         'substituted ID' { $fx.Snapshots[0].Id = [guid]::NewGuid() }
         'wrong saved parent' { $saved.ParentSnapshotId = $ids[0] }
-        'wrong live parent' { $fx.VM.ParentSnapshotId = $ids[0] }
+        'wrong live parent' { $fx.VM.ParentSnapshotId = $saved.Id }
+        'wrong baseline parent' { $baseline.ParentSnapshotId = $ids[16] }
+        'wrong baseline state' { $baseline.State = 'Saved' }
+        'wrong baseline type' { $baseline.SnapshotType = 'Production' }
+        'wrong baseline DVD' { $baseline.DvdPath = $returnPath }
+        'duplicate baseline name' { $fx.Snapshots[0].Name = $baseline.Name }
+        'swapped baseline identity' { $fx.Snapshots[0].Id = $ids[18]; $baseline.Id = $ids[0] }
         'wrong saved DVD' { $saved.DvdPath = $returnPath }
         'wrong VM' { $fx.Release.VmId = [guid]::NewGuid() }
         'wrong snapshot owner' { $fx.Snapshots[0].VMId = [guid]::NewGuid() }
@@ -193,6 +209,8 @@ function Invoke-Case($Case) {
         'intent race' { $fx.Contended = $true }
         'prior run checkpoint' { $fx.Snapshots[0].Name = "HvQueue before $runId" }
         'wrong run' { $runId = $otherRun }
+        'spent run replay' { $runId = $spentRun }
+        'disguised spent run' { $runId = $spentRun; $queue = @($generic) }
         'occupied lease' { $fx.LeaseOccupied = $true }
         'direct mode' { $sessionMode = $false }
         'different lane' { $vmName = 'fixture-other-lane'; $fx.VM.Name = $vmName }
@@ -232,7 +250,7 @@ function Invoke-Case($Case) {
         if ($obs[0].detail.Contains('private-provider-data')) { throw "Unbounded provider text in observation: $Case" }
         $e = ConvertFrom-Json $obs[0].detail
         if ($e.expectedVmId -ne $vmId.ToString() -or $e.savedId -ne $ids[17].ToString() -or
-            $e.releasedCount -ne 18 -or $e.expectedCount -ne 19 -or $e.expectedAddedCount -ne 1) {
+            $e.baselineId -ne $ids[18].ToString() -or $e.releasedCount -ne 19 -or $e.expectedCount -ne 20 -or $e.expectedAddedCount -ne 1) {
             throw "Wrong release baseline in observation: $Case"
         }
         if ($Case -in 'post cmdlet error','post ambiguous return','post invalid return','post collection return','post unknown return') {
@@ -246,20 +264,24 @@ function Invoke-Case($Case) {
         $returned = switch ($Case) {
             'ambiguous child receipt' { $ids[0] }; 'post different returned ID' { $fx.OtherId }; default { $fx.CreatedId }
         }
-        $returnOwner = if ($Case -eq 'post foreign return') { $fx.OtherId } else { $vmId }
-        $liveParent = if ($Case -eq 'post stale parent') { $ids[17] } else { $fx.CreatedId }
+        $returnOwner = switch ($Case) {
+            'post foreign return' { $fx.OtherId.ToString() }; 'post missing return owner' { $null }; default { $vmId.ToString() }
+        }
+        $liveParent = if ($Case -eq 'post stale parent') { $ids[18] } else { $fx.CreatedId }
         if ($e.stage -cne 'checkpoint.verify' -or $e.viewStage -cne $e.stage -or $e.returnCount -ne 1 -or
-            $e.returnedId -ne $returned.ToString() -or $e.returnedVmId -ne $returnOwner.ToString() -or
+            $e.returnedId -ne $returned.ToString() -or $e.returnedVmId -ne $returnOwner -or
             $e.observedVmId -ne $vmId.ToString() -or $e.liveParent -ne $liveParent.ToString() -or
             $fx.VmReads -ne 3 -or $fx.SnapshotReads -ne 3) { throw "Wrong point-in-time readback for $Case" }
         $d = $e.inventory
         $extra = if ($Case -eq 'post excess rows') { 24 } else { 0 }
         $added = if ($Case -eq 'post substituted ID') { @($fx.OtherId,$fx.CreatedId) } else { $fx.CreatedId }
-        $missing = $Case -in 'post substituted ID','post duplicate ID','post malformed ID'
+        $lostBaseline = $Case -eq 'post lost baseline'
+        $missing = $lostBaseline -or $Case -in 'post substituted ID','post duplicate ID','post malformed ID'
+        $missingId = if ($lostBaseline) { $ids[18] } else { $ids[0] }
         $duplicates = $extra + [int]($Case -eq 'post duplicate ID')
-        if ($d.count -ne (19 + $extra) -or $d.addedCount -ne @($added).Count -or
+        if ($d.count -ne (20 + $extra - [int]$lostBaseline) -or $d.addedCount -ne @($added).Count -or
             ($d.addedIds -join ':') -ne ($added -join ':') -or $d.missingCount -ne [int]$missing -or
-            $d.missingIds.Length -ne [int]$missing -or ($missing -and $d.missingIds[0] -ne $ids[0].ToString()) -or
+            $d.missingIds.Length -ne [int]$missing -or ($missing -and $d.missingIds[0] -ne $missingId.ToString()) -or
             $d.returnedOccurrences -ne [int]($Case -ne 'post different returned ID') -or
             $d.duplicateCount -ne $duplicates -or $d.duplicateIds.Length -ne [Math]::Min(19,$duplicates) -or
             $d.invalidIdCount -ne [int]($Case -eq 'post malformed ID') -or $d.invalidOwnerCount -ne [int]($Case -eq 'post unknown owner') -or
@@ -275,14 +297,17 @@ function Invoke-Case($Case) {
         if (!$failed -or ($fx.Trace -join ':') -cne 'receipt:intent:checkpoint:receipt:checkpoint') {
             throw "Checkpoint revocation was not contained: $($fx.Trace -join ':')"
         }
-    } elseif (!$failed -or $actions) { throw "Expected refusal with zero actions for '${Case}', got '$actions'" }
+    } elseif (!$failed -or $actions -or $fx.Receipts.Count) { throw "Expected refusal with no actions or receipts for '${Case}', got '$actions'" }
 }
 foreach ($c in 'valid','empty drive','different DVD','same stem wrong digest','extra ID','substituted ID',
     'wrong saved parent','wrong live parent','wrong saved DVD','wrong VM','wrong snapshot owner','running VM',
+    'wrong baseline parent','wrong baseline state','wrong baseline type','wrong baseline DVD','duplicate baseline name','swapped baseline identity',
     'unapproved','revoked','run STOP','busy mutex','abandoned mutex','spent intent','intent race','prior run checkpoint','wrong run','wrong digest',
+    'spent run replay','disguised spent run',
     'direct mode','different lane','diagnostic PASS pin','occupied lease',
     'wrong candidate path','wrong profile','extra item','bad loader bytes','bad return bytes','ambiguous child receipt','revoke after checkpoint',
     'valid typed IDs','post foreign owner','post substituted ID','post duplicate ID','post excess rows','post stale parent',
+    'post wrong child parent','post wrong child state','post wrong child type','post wrong child DVD','post lost baseline','post missing return owner',
     'post different returned ID','post foreign return','post unknown return','post invalid return','post collection return',
     'post ambiguous return','post unknown owner','post malformed ID','post cmdlet error') {
     Invoke-Case $c
