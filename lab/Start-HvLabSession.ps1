@@ -1,6 +1,28 @@
 #Requires -Version 5.1
+
+<#
+.SYNOPSIS
+Starts the lab session broker, interactively or for one A-lane reservation.
+.PARAMETER RunOnce
+On the deployed hv-lane-a checkout, admit only this 32-character lowercase
+hexadecimal run ID. Requires an already elevated token and no keyboard.
+The ID is a filter, not authorization; sender and receiver checks still apply.
+.PARAMETER AdmissionSeconds
+Seconds to wait for a matching authenticated header (1..3600, default 900).
+Only valid with RunOnce. The deadline does not stop an admitted batch.
+.EXAMPLE
+.\Start-HvLabSession.ps1 -RunOnce 0123456789abcdef0123456789abcdef -AdmissionSeconds 120
+Run from an already elevated 64-bit Windows PowerShell 5.1 session on A.
+.NOTES
+After teardown, one-shot status 0..3 reports the worker status; 1 can also
+mean the matching attempt failed or its outcome is uncertain. Status 4 means
+the admission window expired without dispatch. None is proof of a guest PASS.
+#>
 [CmdletBinding()]
-param()
+param(
+    [string]$RunOnce,
+    [ValidateRange(1,3600)][int]$AdmissionSeconds = 900
+)
 
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess) {
@@ -20,6 +42,14 @@ $vmName = switch ([IO.Path]::GetFileName($root)) {
     'hv-lane-a' { 'HV-SVM-L1-A' }
     'hv-lane-b' { 'HV-SVM-L1-B' }
     default { 'HV-SVM-L1' }
+}
+$isAdministrator = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($PSBoundParameters.ContainsKey('RunOnce')) {
+    if ($RunOnce -cnotmatch '\A[0-9a-f]{32}\z') { throw 'RunOnce must be exactly 32 lowercase hexadecimal characters.' }
+    if ($vmName -ne 'HV-SVM-L1-A') { throw 'RunOnce is available only on lane A.' }
+    if (!$isAdministrator) { throw 'RunOnce requires an already elevated token.' }
+} elseif ($PSBoundParameters.ContainsKey('AdmissionSeconds')) {
+    throw 'AdmissionSeconds requires RunOnce.'
 }
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 function Get-TextDigest([string]$Text) {
@@ -130,12 +160,12 @@ function Lock-Directory([string]$Path) {
     if ($handle.IsInvalid) { throw "Cannot pin directory: $Path" }
     try { Assert-Plain $Path; return $handle } catch { $handle.Dispose(); throw }
 }
-function Read-Fixed($Stream,[int]$Length) {
+function Read-Fixed($Stream,[int]$Length,[int]$TimeoutMs = 3000) {
     $buf = [byte[]]::new($Length)
     for ($pos=0; $pos -lt $buf.Length;) {
-        $Stream.ReadTimeout = [Math]::Max(1, 3000 - [int]$requestTimer.ElapsedMilliseconds)
+        $Stream.ReadTimeout = [Math]::Max(1, $TimeoutMs - [int]$requestTimer.ElapsedMilliseconds)
         $n = $Stream.Read($buf,$pos,$buf.Length-$pos)
-        if (!$n -or $requestTimer.ElapsedMilliseconds -gt 3000) { throw 'Incomplete request.' }
+        if (!$n -or $requestTimer.ElapsedMilliseconds -gt $TimeoutMs) { throw 'Incomplete request.' }
         $pos += $n
     }
     return ,$buf
@@ -145,8 +175,8 @@ function Read-Body($Stream,[int]$Limit) {
     if ($size -le 0 -or $size -gt $Limit) { throw 'Invalid request size.' }
     return $utf8.GetString((Read-Fixed $Stream $size))
 }
-function Read-Request($Stream) {
-    $line = [Text.Encoding]::ASCII.GetString((Read-Fixed $Stream 66))
+function Read-Request($Stream,[int]$TimeoutMs = 3000) {
+    $line = [Text.Encoding]::ASCII.GetString((Read-Fixed $Stream 66 $TimeoutMs))
     if ($line -cnotmatch '\A([a-f0-9]{32}) ([a-f0-9]{32})\n\z' -or $Matches[1] -cne $token) { throw 'Unauthorized or malformed request.' }
 
     return $Matches[2]
@@ -206,9 +236,54 @@ function Invoke-SessionBatch($Client,$Stream,$Writer,[string]$Id) {
     }
 }
 
+function Invoke-SessionLoop([Net.Sockets.TcpListener]$Listener,[string]$RunOnce,[int]$AdmissionSeconds = 900) {
+    if ($RunOnce) {
+        $admission = [Diagnostics.Stopwatch]::StartNew()
+        $windowMs = 1000 * $AdmissionSeconds
+    }
+    while ($true) {
+        if ($RunOnce) {
+            if ($admission.ElapsedMilliseconds -ge $windowMs) { return 4 }
+        } elseif ([Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'Q') { break }
+        if (!$Listener.Pending()) { Start-Sleep -Milliseconds 150; continue }
+        $client = $Listener.AcceptTcpClient()
+        $writer = $null
+        $matched = $false
+        try {
+            $stream = $client.GetStream(); $stream.WriteTimeout = 5000
+            $writer = [IO.StreamWriter]::new($stream,$utf8); $writer.AutoFlush=$true; $writer.NewLine="`n"
+            $requestTimer = [Diagnostics.Stopwatch]::StartNew()
+            $headerMs = 3000
+            if ($RunOnce) {
+                $remaining = $windowMs - $admission.ElapsedMilliseconds
+                if ($remaining -le 0) { return 4 }
+                $headerMs = [Math]::Min($headerMs,[int]$remaining)
+            }
+            $id = Read-Request $stream $headerMs
+            if ($RunOnce) {
+                if ($admission.ElapsedMilliseconds -ge $windowMs) { return 4 }
+                if ($id -cne $RunOnce) { throw 'Request is not for this reservation.' }
+                $matched = $true
+            }
+            Write-Host "Delegated lab batch $id"
+            $runLock = Lock-Directory (Join-Path $root "build\runs\$id")
+            try { $result = Invoke-SessionBatch $client $stream $writer $id } finally { $runLock.Dispose() }
+            if ($matched) {
+                if ($result -isnot [int] -or $result -lt 0 -or $result -gt 3) { throw 'Unexpected worker exit status.' }
+                return $result
+            }
+            if ($result -eq 2) { break }
+        } catch {
+            Write-Warning $_.Exception.Message
+            if ($writer) { try { $writer.WriteLine('ERROR Request failed; inspect the session console.') } catch {} }
+            if ($matched) { return 1 }
+        } finally { $client.Close() }
+    }
+}
+
 $sessionRoot = Join-Path $programs ('HvLabSession-'+(Get-TextDigest $root.ToLowerInvariant()).Substring(0,20))
 $descriptor = Join-Path $sessionRoot 'session.json'
-if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+if (!$isAdministrator) {
     # A crash can leave a valid legacy descriptor, even with a recycled PID.
     # Only a change from what preceded this launch can acknowledge the child.
     $previous = Read-SessionDescriptor $descriptor
@@ -286,26 +361,9 @@ public static class HvSessionDirectory {
     $token = [guid]::NewGuid().ToString('N')
     $data = @{port=$listener.LocalEndpoint.Port;token=$token;pid=$PID;handoffSerial=[int]($vmName -eq 'HV-SVM-L1')} | ConvertTo-Json -Compress
     $publication = Publish-SessionReadiness $private $descriptor $data ($vmName -ne 'HV-SVM-L1')
-    Write-Host "LAB SESSION READY: $($vm.Name) / $($vm.Id). Press Q or close this window to revoke."
-    while ($true) {
-        if ([Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'Q') { break }
-        if (!$listener.Pending()) { Start-Sleep -Milliseconds 150; continue }
-        $client = $listener.AcceptTcpClient()
-        $writer = $null
-        try {
-            $stream = $client.GetStream(); $stream.WriteTimeout = 5000
-            $writer = [IO.StreamWriter]::new($stream,$utf8); $writer.AutoFlush=$true; $writer.NewLine="`n"
-            $requestTimer = [Diagnostics.Stopwatch]::StartNew()
-            $id = Read-Request $stream
-            Write-Host "Delegated lab batch $id"
-            $runLock = Lock-Directory (Join-Path $root "build\runs\$id")
-            try { $result = Invoke-SessionBatch $client $stream $writer $id } finally { $runLock.Dispose() }
-            if ($result -eq 2) { break }
-        } catch {
-            Write-Warning $_.Exception.Message
-            if ($writer) { try { $writer.WriteLine('ERROR Request failed; inspect the session console.') } catch {} }
-        } finally { $client.Close() }
-    }
+    if ($RunOnce) { Write-Host "LAB SESSION READY: $($vm.Name) / $($vm.Id). Waiting for the reserved batch." }
+    else { Write-Host "LAB SESSION READY: $($vm.Name) / $($vm.Id). Press Q or close this window to revoke." }
+    $sessionStatus = Invoke-SessionLoop -Listener $listener -RunOnce $RunOnce -AdmissionSeconds $AdmissionSeconds
 } catch {
     [IO.File]::WriteAllText((Join-Path $sessionRoot 'startup-error.txt'),$_.ToString(),$utf8)
     throw
@@ -320,3 +378,4 @@ public static class HvSessionDirectory {
     }
     Write-Host 'Lab session closed. No further batches accepted.'
 }
+if ($RunOnce) { exit $sessionStatus }

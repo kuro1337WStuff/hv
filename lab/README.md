@@ -16,6 +16,20 @@ For a one-shot submission, `hv_queue.send_session_documents` takes the already c
 
 The reservation alone does not admit a boot or authorize changing the listener. Use the detached `release/bench-a-runner` checkout only after a distinct owner decision binds the A-only cutover and single boot to the reviewed worker, companion, policy and original campaign STOP. Retire the identified idle broker and verify its listener and exclusive handle are gone before starting its replacement. From the ordinary sender, `lab\Get-HvStageIdentity.ps1 -LaneRoot <absolute hv-lane-a path>` must identify the new live stage. Neither that check nor a successful host test is guest evidence. Capture the same-call `HandleProtocol` return (Windows RVA `0x31245`, restored RSP, full `EFI_STATUS`) or the first bounded stop. Neither is a W04 kernel PASS.
 
+### Unattended shutdown for a newly launched A session
+
+Use `-RunOnce` when an already-authorized A session should retire without anyone pressing Q. Start it only after the previous session has been released, from the reviewed `hv-lane-a` checkout in an **already elevated** native Windows PowerShell. `$reservedRun` is the exact 32-character lowercase hexadecimal run ID from the approved work order.
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File .\lab\Start-HvLabSession.ps1 -RunOnce $reservedRun -AdmissionSeconds 900
+```
+
+This command runs the listener in the foreground; run it as a separate process from the ordinary sender. It does not submit a guest. The sender still needs its own admission, frozen inputs and receiver checks. A wrong ID cannot start a batch. The deadline (1–3600 seconds; default 900) bounds **admission**: traffic cannot renew it, and it does not interrupt an admitted batch. After one matching attempt, including an uncertain failure, the listener runs its normal cleanup and exits. With no match it expires without starting a worker.
+
+The launch process returns `4` for admission expiry; `0`/`1`/`2`/`3` mean complete/error or uncertain/stopped/attention respectively, **not** guest PASS. Preserve the sender and protected receipts; never infer safe replay from process exit. A subsequent cutover still needs independent evidence that the listener, publication and lease are gone.
+
+This mode cannot be enabled on a process already running. In particular, it is not a retirement command for the 147 listener or a substitute for the frozen [148 release](https://github.com/kuro1337WStuff/hv/commit/dd98481a6c565885752b2212f0a3dc0ace69fbe6).
+
 ### One launch for a supervised session
 
 From the checkout, run **once** and approve the Windows elevation prompt:
