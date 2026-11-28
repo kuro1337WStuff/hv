@@ -1,4 +1,4 @@
-# Project status · through 147
+# Project status · through 148
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -8,7 +8,7 @@
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
-**A:** [147 · spent; retained tree reconciled](trials/147.md#what-the-retained-checkpoint-proves). A is Off with 19 checkpoints. A read-only receiver check accepted the actual child and rejected an injected wrong ID; it cannot establish what the checkpoint cmdlet originally returned. [#229](https://github.com/kuro1337WStuff/hv/issues/229#issuecomment-7235135412) tracks the new baseline release and distinct reservation required before another boot. **B:** identify the original session, witness teardown and independently establish release of its handle and board lease ([094](trials/094.md)). [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused: no guest storage request was observed. The diagnostic hypercall ABI remains a separate release criterion.
+**A:** [148 · reserved, not run](trials/148.md). The [owner released the 19-checkpoint Off baseline for reservation](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7244196859). Trial [147](trials/147.md#what-the-retained-checkpoint-proves) stays spent. Keep STOP; the installed 147 worker cannot take 148. A needs a separately authorized cutover and a qualified ordinary sender before the single boot. **B:** identify the original session, witness teardown and independently establish release of its handle and board lease ([094](trials/094.md)). [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused: no guest storage request was observed. The diagnostic hypercall ABI remains a separate release criterion.
 
 | Work item | State | Next decision |
 | --- | --- | --- |
