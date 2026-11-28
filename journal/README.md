@@ -4,7 +4,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
-**[148 · Bench A reserved for the HandleProtocol return witness](trials/148.md).** The owner released the 19-checkpoint Off baseline for this attempt. The installed worker still expects 18. No 148 submission or guest boot.
+**[148 · Return-witness runner qualified on the host; guest not run](trials/148.md).** The candidate accepted A's retained 19-checkpoint tree and refused the wrong parent. It has not replaced the 147 worker. The one-boot reservation remains unspent.
 
 **[147 · Bench A checkpoint created; guest not booted](trials/147.md#checkpoint-reconciliation).** The authorized sender submitted once. The receiver stopped during checkpoint verification before mounting the frozen image. A is Off with 19 checkpoints; the reservation is spent.
 
