@@ -289,7 +289,8 @@ function Wait-ConsoleResult($Item) {
 
 function Test-W04Request([string]$RunId, $Queue) {
     # A renamed profile must not move the same frozen bytes onto the ordinary checkpoint path.
-    if ($RunId -ieq '1f0eceeb4492541ab6a0b8bc6b49bd17') { return $true }
+    # The spent 147 run stays on this fail-closed route even with an ordinary worklist.
+    if ($RunId -in '1f0eceeb4492541ab6a0b8bc6b49bd17','2f7673deb7ef55c7bdab6cb772c3272c') { return $true }
     foreach ($item in $Queue) {
         if ($item.Profile -ieq 'l1-w04-return' -or
             $item.Digest -ieq 'd4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e') { return $true }
@@ -310,10 +311,10 @@ function ConvertTo-W04Guid($Value) {
 
 function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $CheckpointEvidence) {
     $priorIds = [Collections.Generic.HashSet[guid]]::new([guid[]]$Release.Ids)
-    if ($Release.Ids.Count -ne 18 -or $priorIds.Count -ne 18 -or !$priorIds.Contains($Release.SavedId) -or
-        !$priorIds.Contains($Release.SavedParent)) { throw 'Invalid released inventory.' }
+    if ($Release.Ids.Count -ne 19 -or $priorIds.Count -ne 19 -or !$priorIds.Contains($Release.SavedId) -or
+        !$priorIds.Contains($Release.SavedParent) -or !$priorIds.Contains($Release.BaselineId)) { throw 'Invalid released inventory.' }
     $after = $NewId -ne [guid]::Empty
-    $expectedParent = if ($after) { $NewId } else { $Release.SavedId }
+    $expectedParent = if ($after) { $NewId } else { $Release.BaselineId }
     $all = @(Get-VMSnapshot -VM $View.VM)
     $seenIds = [Collections.Generic.HashSet[guid]]::new()
     # Deltas are relative to the pinned pre-release set, NOT a name match or
@@ -345,7 +346,7 @@ function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $C
     }
     foreach ($priorId in $priorIds) {
         if (!$seenIds.Contains($priorId)) {
-            $d.missingIds.Add($priorId) # released set is exactly 18
+            $d.missingIds.Add($priorId) # bounded by the exact release set
             ++$d.missingCount
         }
     }
@@ -358,22 +359,27 @@ function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $C
         $observedParent = ConvertTo-W04Guid $View.VM.ParentSnapshotId
     }
     if ($observedId -ne $Release.VmId -or $observedParent -ne $expectedParent -or
-        $all.Count -ne (18 + [int]$after) -or $d.addedCount -ne [int]$after -or $d.missingCount -or
+        $all.Count -ne ($priorIds.Count + [int]$after) -or $d.addedCount -ne [int]$after -or $d.missingCount -or
         $d.foreignCount -or $d.duplicateCount -or $d.invalidIdCount -or $d.invalidOwnerCount -or
         ($after -and ($priorIds.Contains($NewId) -or $d.returnedOccurrences -ne 1))) {
         throw 'Released VM parent or inventory changed.'
     }
     $saved = @($all | Where-Object Id -eq $Release.SavedId)
     if ($saved.Count -ne 1 -or $saved[0].Name -cne 'W04 146-R2 recovery' -or
-        $saved[0].ParentSnapshotId -ne $Release.SavedParent -or [string]$saved[0].State -cne 'Saved' -or
+        (ConvertTo-W04Guid $saved[0].ParentSnapshotId) -ne $Release.SavedParent -or [string]$saved[0].State -cne 'Saved' -or
         [string]$saved[0].SnapshotType -cne 'Standard') { throw 'Saved release lineage changed.' }
+    $oldPoint = 'HvQueue before 1f0eceeb4492541ab6a0b8bc6b49bd17'
+    $baseline = @($all | Where-Object Name -eq $oldPoint)
+    if ($baseline.Count -ne 1 -or $baseline[0].Id -ne $Release.BaselineId -or $baseline[0].Name -cne $oldPoint -or
+        (ConvertTo-W04Guid $baseline[0].ParentSnapshotId) -ne $Release.SavedId -or [string]$baseline[0].State -cne 'Off' -or
+        [string]$baseline[0].SnapshotType -cne 'Standard') { throw 'Preserved trial 147 checkpoint changed.' }
     $children = @($all | Where-Object Name -eq $point)
     if ($NewId -eq [guid]::Empty) {
         if ($children.Count) { throw 'The reserved checkpoint name is already in use.' }
-    } elseif ($children.Count -ne 1 -or $children[0].Id -ne $NewId -or
-        $children[0].ParentSnapshotId -ne $Release.SavedId -or [string]$children[0].State -cne 'Off' -or
+    } elseif ($children.Count -ne 1 -or $children[0].Id -ne $NewId -or $children[0].Name -cne $point -or
+        (ConvertTo-W04Guid $children[0].ParentSnapshotId) -ne $Release.BaselineId -or [string]$children[0].State -cne 'Off' -or
         [string]$children[0].SnapshotType -cne 'Standard') { throw 'Wrong pre-boot checkpoint child.' }
-    foreach ($snap in ($saved + $children)) {
+    foreach ($snap in ($saved + $baseline + $children)) {
         $dvd = @(Get-VMDvdDrive -VMSnapshot $snap)
         if ($dvd.Count -ne 1 -or $dvd[0].Path -ine $priorPath) { throw 'Wrong checkpoint DVD.' }
     }
@@ -386,7 +392,7 @@ function Invoke-W04Boot {
     $candidate = 'd4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e'
     $profile = 'l1-w04-return'
     if (!$ownsMutex -or $abandonedLease -or !$sessionMode -or $vmName -cne 'HV-SVM-L1-A' -or
-        $runId -cne '1f0eceeb4492541ab6a0b8bc6b49bd17' -or $queue.Count -ne 1 -or
+        $runId -cne '2f7673deb7ef55c7bdab6cb772c3272c' -or $queue.Count -ne 1 -or
         $queue[0].Profile -cne $profile -or $queue[0].Digest -ine $candidate -or $profiles.Count -ne 2) {
         throw 'Not the reserved bench A return-witness request.'
     }
@@ -414,7 +420,7 @@ function Invoke-W04Boot {
     # means not observed or not a usable GUID; never read the host in the catch.
     $evidence = [ordered]@{
         stage='checkpoint.call'; returnCount=$null; returnedId=$null; returnedVmId=$null
-        expectedVmId=$release.VmId; savedId=$release.SavedId; releasedCount=$release.Ids.Count
+        expectedVmId=$release.VmId; savedId=$release.SavedId; baselineId=$release.BaselineId; releasedCount=$release.Ids.Count
         expectedCount=($release.Ids.Count + 1); expectedAddedCount=1
         viewStage=$null; observedVmId=$null; liveParent=$null; inventory=$null
     }
@@ -447,8 +453,8 @@ function Invoke-W04Boot {
         Set-VMDvdDrive -VMDvdDrive $view.DVD -Path $target -Confirm:$false
         $evidence.stage = 'mount.verify'
         $view = Get-LabView 'Off' $target $evidence
-        Write-W04Receipt -Release $release -Phase mount -CheckpointId $id
         Assert-W04Lineage $release $view $id $priorPath $evidence
+        Write-W04Receipt -Release $release -Phase mount -CheckpointId $id
         $evidence.stage = 'firmware.guard'
         Assert-W04Authority -Release $release
         Assert-QueueActive
@@ -458,8 +464,8 @@ function Invoke-W04Boot {
         $view = Get-LabView 'Off' $target $evidence
         $order = @((Get-VMFirmware -VM $view.VM).BootOrder)
         if (!$order.Count -or $order[0].Device.Id -ne $driveId) { throw 'Firmware did not select the reserved DVD.' }
-        Write-W04Receipt -Release $release -Phase firmware -CheckpointId $id
         Assert-W04Lineage $release $view $id $priorPath $evidence
+        Write-W04Receipt -Release $release -Phase firmware -CheckpointId $id
         $evidence.stage = 'boot.guard'
         Write-QueueEvent 'BOOT' 'Starting the reserved W04 return witness once.'
         Assert-W04Authority -Release $release
@@ -467,7 +473,8 @@ function Invoke-W04Boot {
         $evidence.stage = 'boot.call'
         Start-VM -VM $view.VM -Confirm:$false
         $evidence.stage = 'boot.verify'
-        $null = Get-LabView 'Running' $target $evidence
+        $view = Get-LabView 'Running' $target $evidence
+        Assert-W04Lineage $release $view $id $priorPath $evidence
         Write-W04Receipt -Release $release -Phase boot -CheckpointId $id
     } catch {
         Write-QueueEvent 'W04_OBSERVATION' (ConvertTo-Json -InputObject $evidence -Depth 5 -Compress)

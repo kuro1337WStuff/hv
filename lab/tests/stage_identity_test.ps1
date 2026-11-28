@@ -29,9 +29,9 @@ foreach ($definition in $observer) { . ([scriptblock]::Create($definition.Extent
 
 function New-TestStage($Root, $SourceWorker) {
     $stage = [IO.Directory]::CreateDirectory([IO.Path]::Combine($Root, [guid]::NewGuid().ToString('N')))
-    # The broker stages the worker text as UTF-8 with BOM.
+    # Match the broker's protected copy, not the caller's checkout line endings.
     [IO.File]::WriteAllText([IO.Path]::Combine($stage.FullName, 'Invoke-HvQueue.ps1'),
-        [IO.File]::ReadAllText($SourceWorker), [Text.UTF8Encoding]::new($true))
+        [IO.File]::ReadAllText($SourceWorker).Replace("`r`n","`n"), [Text.UTF8Encoding]::new($true))
     $stage.FullName
 }
 function Assert-Refused($Label, $Root, $Runner) {
@@ -218,15 +218,16 @@ try {
 
     $root = [IO.Path]::Combine($temp, 'session')
     $stage = New-TestStage $root $runner
+    $stagedWorker = [IO.Path]::Combine($stage, 'Invoke-HvQueue.ps1')
+    $stagedDigest = (Get-FileHash -LiteralPath $stagedWorker -Algorithm SHA256).Hash
     Assert-Refused 'uninstrumented checkout (worker only, no lease)' $root $runner
     $history = Open-StageReadiness (New-TestStage $root $otherRunner)
     $history.Dispose()
     Test-LiveProducer $stage $root $runner $otherRunner
 
     $marker = [IO.Path]::Combine($stage, 'ready.lease')
-    $stagedWorker = [IO.Path]::Combine($stage, 'Invoke-HvQueue.ps1')
     if ([IO.FileInfo]::new($marker).Length -ne 0 -or
-        [IO.File]::ReadAllText($stagedWorker) -cne [IO.File]::ReadAllText($runner)) {
+        (Get-FileHash -LiteralPath $stagedWorker -Algorithm SHA256).Hash -cne $stagedDigest) {
         throw 'FAIL: producer exit did not preserve the empty lease and matching worker'
     }
     Assert-Refused 'producer exited; retained lease and matching worker cannot replay proof' $root $runner
