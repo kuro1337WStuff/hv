@@ -4,7 +4,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
-**[148 · Cutover approved; old listener’s exit not witnessed; guest not run](trials/148.md).** The 60-second host witness matched the expected idle listener on A but did not observe its exit. No replacement was deployed and the sender did not submit the boot.
+**[148 · Cutover approved; old listener’s exit not witnessed; guest not run](trials/148.md).** The second attended window reidentified the original idle listener on A and expired. Neither window produced release evidence; no replacement or boot was attempted.
 
 **[147 · Bench A checkpoint created; guest not booted](trials/147.md#checkpoint-reconciliation).** The authorized sender submitted once. The receiver stopped during checkpoint verification before mounting the frozen image. A is Off with 19 checkpoints; the reservation is spent.
 
