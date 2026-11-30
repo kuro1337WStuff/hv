@@ -41,10 +41,22 @@ function Get-VMComPort($VM) { }
 function Get-VMFirmware($VM) { [pscustomobject]@{SecureBoot='Off';BootOrder=@([pscustomobject]@{Device=[pscustomobject]@{Id=$first}})} }
 function Get-VMDvdDrive($VM,$VMSnapshot) { if ($VMSnapshot) { [pscustomobject]@{Path=$base.dvdPath} } else { $driveFixture } }
 function Get-VMSnapshot($VM) { $snapshots.ToArray() }
+function Start-Sleep($Milliseconds) {
+    if ($mode -ne 'ParentFirst' -or $Milliseconds -ne 250 -or !$script:pendingSnapshot) { throw 'Unexpected verification wait' }
+    if ($vmFixture.ParentSnapshotId -ne $childId -or $driveFixture.Path -ne $priorPath -or
+        (Test-Path -LiteralPath (Join-Path $root "$($row.run).checkpoint.json"))) { throw 'Stale inventory treated as checkpoint proof' }
+    $events.Add('wait'); $snapshots.Add($script:pendingSnapshot); $script:pendingSnapshot=$null
+}
 function Checkpoint-VM($VM,$SnapshotName,[switch]$Passthru,[switch]$Confirm) {
     if (!$Passthru) { throw 'missing checkpoint return' }; $events.Add('checkpoint')
     $s = [pscustomobject]@{Id=$childId;VMId=$benchId;Name=$SnapshotName;ParentSnapshotId=$parent;State='Off';SnapshotType='Standard'}
-    $snapshots.Add($s); if ($mode -ne 'Mixed') { $VM.ParentSnapshotId=$childId }; $s
+    switch ($mode) {
+        ParentFirst { $VM.ParentSnapshotId=$childId; $script:pendingSnapshot=$s }
+        ForeignParent { $VM.ParentSnapshotId='33333333-3333-3333-3333-333333333333' }
+        Mixed { $snapshots.Add($s) }
+        default { $snapshots.Add($s); $VM.ParentSnapshotId=$childId }
+    }
+    $s
 }
 function Set-VMDvdDrive($VMDvdDrive,$Path,[switch]$Confirm) {
     if (!(Test-Path -LiteralPath (Join-Path $c.Root "$($row.run).checkpoint.json"))) { throw 'mount before checkpoint proof' }
@@ -74,29 +86,32 @@ function Expect-Error([scriptblock]$Body,[string]$Pattern) {
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('hv-campaign-fixture-'+[guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($tmp)
 try {
-    foreach ($mode in 'Held','Foreign','Running','Mixed','Partial','CaptureFailed','Good') {
+    foreach ($mode in 'Held','Foreign','Running','Mixed','ForeignParent','Partial','CaptureFailed','ParentFirst','Good') {
         $root = Join-Path $tmp $mode; $media = Join-Path $root 'media'; $null = [IO.Directory]::CreateDirectory($media)
         $events.Clear(); $held=($mode -eq 'Held'); $first='other'
         $priorPath = Join-Path $root 'prior.iso'; [IO.File]::WriteAllBytes($priorPath,[byte[]]@(1,2,3))
         $sha = (Get-FileHash $priorPath).Hash.ToLowerInvariant(); $target = Join-Path $media "$sha.iso"
         [IO.File]::Copy($priorPath,$target)
         $row = [pscustomobject]@{run=('a'*32);trial=150;sha256=$sha;iso="$sha.iso"}
-        $base = [pscustomobject]@{parent=$parent;ids=@($parent);dvdPath=$priorPath;dvdSha256=$sha}
+        $ids = @(1..19 | ForEach-Object { '00000000-0000-0000-0000-{0:d12}' -f $_ }) + $parent
+        $base = [pscustomobject]@{parent=$parent;ids=$ids;dvdPath=$priorPath;dvdSha256=$sha}
         $c = [pscustomobject]@{Root=$root;Rows=@($row);Baseline=$base}
         $vmFixture = [pscustomobject]@{Id=$benchId;Name=$benchName;Version='10.0';Generation=2;State='Off';MemoryStartup=2GB;DynamicMemoryEnabled=$false
             CheckpointType='Standard';AutomaticCheckpointsEnabled=$false;AutomaticStartAction='Nothing';ConfigurationLocation=$vmStore;ParentSnapshotId=$parent}
         $driveFixture = [pscustomobject]@{Path=$priorPath;Id='DVD-0'}
-        $snapshots=[Collections.Generic.List[object]]::new(); $snapshots.Add([pscustomobject]@{Name='old';Id=$parent;VMId=$benchId})
+        $snapshots=[Collections.Generic.List[object]]::new()
+        foreach ($id in $ids) { $snapshots.Add([pscustomobject]@{Name='old';Id=$id;VMId=$benchId}) }
         switch ($mode) {
             Held { Expect-Error {Invoke-BenchAttempt $c $row} 'board hold'; $want='' }
             Foreign { $vmFixture.Id=[guid]::Empty; Expect-Error {Invoke-BenchAttempt $c $row} 'identity'; $want='' }
             Running { $vmFixture.State='Running'; Expect-Error {Invoke-BenchAttempt $c $row} 'power state'; $want='' }
             Mixed { Expect-Error {Invoke-BenchAttempt $c $row} 'inventory'; $want='intent,checkpoint' }
+            ForeignParent { Expect-Error {Invoke-BenchAttempt $c $row} 'inventory'; $want='intent,checkpoint' }
             Partial {
                 Expect-Error {Invoke-BenchAttempt $c $row} 'uncertain mount'
                 Expect-Error {Invoke-BenchAttempt $c $row} 'configuration mismatch'
                 # Even an external return to the old visible state does not renew intent.
-                $driveFixture.Path=$priorPath; $vmFixture.ParentSnapshotId=$parent; $snapshots.RemoveAt(1)
+                $driveFixture.Path=$priorPath; $vmFixture.ParentSnapshotId=$parent; $snapshots.RemoveAt($ids.Count)
                 Expect-Error {Invoke-BenchAttempt $c $row} 'exist'
                 $want='intent,checkpoint,mount'
             }
@@ -107,6 +122,7 @@ try {
                 Expect-Error {Invoke-BenchAttempt $c $row} 'power state'
                 $want='intent,checkpoint,mount,firmware,start,console'
             }
+            ParentFirst { Invoke-BenchAttempt $c $row; $want='intent,checkpoint,wait,mount,firmware,start,console,console,console,complete' }
             Good { Invoke-BenchAttempt $c $row; $want='intent,checkpoint,mount,firmware,start,console,console,console,complete' }
         }
         if (($events -join ',') -cne $want) { throw "$mode unexpected action order: $events" }
