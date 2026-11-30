@@ -126,7 +126,9 @@ function Get-BenchGuid($Value) {
     return $id.ToString('D')
 }
 
-# Returns false only for the entire unchanged cold baseline during propagation.
+# Only pending verification may wait on an exact baseline inventory with no named child:
+# the live parent can advance to the returned child before snapshot enumeration catches up.
+# Neither propagation view proves the child; success still requires its full cold lineage below.
 function Test-BenchTree($View,$Base,[string]$Name,[string]$Child,[switch]$Pending) {
     $ids = @(foreach ($s in $View.Snaps) {
         if ((Get-BenchGuid $s.VMId) -ne $benchId) { throw 'Foreign checkpoint.' }
@@ -136,8 +138,10 @@ function Test-BenchTree($View,$Base,[string]$Name,[string]$Child,[switch]$Pendin
     $old = $Base.ids -join ','
     $named = @($View.Snaps | Where-Object Name -eq $Name)
     $liveParent = Get-BenchGuid $View.VM.ParentSnapshotId
-    if ($observed -ceq $old -and $liveParent -ceq $Base.parent -and !$named.Count) {
-        if (!$Child) { return $true }; if ($Pending) { return $false }
+    if ($observed -ceq $old -and !$named.Count) {
+        if (!$Child -and $liveParent -ceq $Base.parent) { return $true }
+        if ($Pending -and $Child -and $Child -notin $Base.ids -and
+            ($liveParent -ceq $Base.parent -or $liveParent -ceq $Child)) { return $false }
     }
     if (!$Child -or $Child -in $Base.ids -or $liveParent -cne $Child -or
         $observed -cne (@(@($Base.ids) + $Child | Sort-Object) -join ',') -or $named.Count -ne 1) { throw 'Mixed or unexpected checkpoint inventory.' }
