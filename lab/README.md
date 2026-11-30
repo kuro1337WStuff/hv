@@ -152,3 +152,28 @@ Offline admission checks do not boot the VM. With an archived `l1-entry-guard` I
 **Results:** `build/runs/RUN_ID/` contains the frozen queue (`queue.json`), timestamped events (`events.jsonl`) and captured console evidence. An exact match to a reviewed guest success screen is required to advance. A reviewed skip is not a pass; an unrecognized screen times out for operator review. A booted VM, an exit code from the launcher, or text printed by a build is not guest evidence. New guest output requires independent review before changing the expected result. Exit codes: `0` complete, `2` stopped, `3` attention, `1` runner error.
 
 Only known firmware profiles in the isolated project VM are eligible. Each batch preserves the starting state with a checkpoint; inspect checkpoint storage as it accumulates. No host boot changes, networking changes, background source edits, automatic commits, or retries of failures. Review evidence before adding it to the [journal](../journal/README.md). Raw batch artifacts stay local.
+
+### Bounded Windows 10 L2 campaign (bench A, **after** trial 149)
+
+Use this mode for a short, pre-reviewed sequence of **cold** Windows boots through standalone AMD L1. It does not replace the trial 149 runner or consume that approval. Bench B, the Windows reference VM, host boot settings and Intel hardware are out of scope. The cap is **four distinct images / 15 hours**, not a promise of four successful boots. No service, scheduled task, elevation prompt or retry loop.
+
+**Prepare offline.** `python lab/prepare_windows_campaign.py SPEC.json ..\hv-operations\windows_l2.json NEW_DIRECTORY` creates the three runner scripts, a raw-byte SHA-256 manifest, hash-named `media/`, `campaign.plan` and a **proposed** board. It never changes the active board. Supply these JSON fields from the *released* post-149 baseline and reviewed feature commits:
+
+| Input | Meaning |
+| --- | --- |
+| `campaign`, `expires` | New 32-character lowercase hexadecimal ID; UTC `YYYY-MM-DDTHH:MM:SSZ`. Expiration must be after the owner decision and within 15 hours of it. |
+| `baseline.parent`, `baseline.ids`, `baseline.dvd` | Actual cold parent GUID, complete checkpoint GUID list, SHA-256 of the retained return DVD. The adapter checks the live A tree and prior DVD before spending; do not copy the pre-149 baseline. |
+| `rows[]` | One to four objects: `trial` (increasing integer above 149), `run` (new 32-hex ID), `gate` (`W04` then optionally `W05`), `iso` (file relative to the spec, or absolute), `sha256` (independently frozen hash). A changed feature or image needs a new plan; identical media cannot be retried. |
+
+From an **ordinary** Windows PowerShell: `.\lab\Invoke-WindowsBootCampaign.ps1 -ReviewPlan NEW_DIRECTORY\campaign.plan | Format-List`. Review the filenames, media, source, proposed board, expiration, checkpoint inventory and goal for each row before using the displayed `OwnerText`. Review alone cannot arm anything. The real owner decision is one exact, separate, unedited comment on [#13](https://github.com/kuro1337WStuff/hv/issues/13) for the whole plan. Do not use 149's comment, change its board or clear its STOP to start a campaign.
+
+**Release and start.** Only after the previous run is reconciled and the bench is released through its normal process: stage reviewed scripts, manifest, plan and `media/` in a fresh `%ProgramFiles%\HvWindowsBootCampaign-A`. The root requires a protected DACL with inheritable full control for Administrators and SYSTEM, owner Administrators or SYSTEM; no other writer on the tree. Give the VM/service any needed **read-only** media access. Install `grant.id` as the bare ASCII decimal comment ID (no newline) and use the exact reviewed proposal bytes as the released `windows_l2.json`. Never replace an existing bound campaign or remove a veto with this procedure. The read-only default is `-Status`. In one already-elevated native Windows PowerShell console:
+
+```powershell
+$runner = "$env:ProgramFiles\HvWindowsBootCampaign-A\Invoke-WindowsBootCampaign.ps1"
+& $runner -Execute -PlanSha256 $reviewedDigest -Verbose
+```
+
+**Interpretation.** The runner takes the A broker lock and mutex, spends a create-only intent, checkpoints once, mounts its exact ISO, selects firmware and starts A. `started.json` means the host actually saw A running; the boot receipt binds three console samples. Neither is a guest pass. A separate reviewer correlates actual guest evidence to the run and publishes `<run>.guest` first and `<run>.review` last in the protected root (canonical LF formats in `Read-WindowsCampaignReview`, `WindowsBootCampaign.ps1`). Retain raw traces and identify the reviewer; do not manufacture evidence from the intended result. W04 needs a build-identified L2 kernel event **after** the loader. Progress to another boot also needs an orderly Off and the unchanged parent. W05 needs a process from the **installed L2 Windows system volume** with build and volume GUID. Neither the reference VM, WinPE, Setup, nor an EFI screen qualifies. Campaign A attaches no VHD; installed content must actually be served to L2 by the reviewed L1 media/device.
+
+`Wait` means evidence is missing; no next boot. `Done` means reviewed W05. `Exhausted` means no rows remain, **not** Windows success. A veto, expiry, unexpected VM state, failed or partial attempt stops progression; preserve artifacts and reconcile before planning anything else. **Ctrl+C** ends the foreground controller; a `STOP` file in the operations or campaign root vetoes further actions. An issued Hyper-V operation can finish. Never delete a receipt or force A off to make the controller advance.

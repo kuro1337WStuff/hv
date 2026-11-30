@@ -1,0 +1,342 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+Reviews or runs a bounded Windows boot campaign on the dedicated A bench.
+.PARAMETER Status
+Read the installed campaign decision without reserving a trial or changing a VM.
+This is the default. An uninstalled checkout reports NotInstalled.
+.PARAMETER ReviewPlan
+Read and validate a local plan as data. Print its digest, scope, budget, expiry
+and unsigned owner review text without consulting the ledger or bench.
+.PARAMETER PlanSha256
+Exact SHA-256 of the reviewed installed plan. Required for execution; optionally
+use it to restrict a status query to the same plan.
+.PARAMETER Execute
+Opt in from the protected installation in an already elevated foreground console.
+Each authorized row spends an intent, checkpoints once, selects pinned media,
+starts the VM, and records observations. Starting is not a guest pass. The
+runner never stops a VM or retries a partial attempt.
+#>
+[CmdletBinding(DefaultParameterSetName='Status')]
+param(
+    [Parameter(ParameterSetName='Execution',Mandatory)][switch]$Execute,
+    [Parameter(ParameterSetName='Execution',Mandatory)][Parameter(ParameterSetName='Status')]
+    [ValidatePattern('\A[0-9a-f]{64}\z')][string]$PlanSha256,
+    [Parameter(ParameterSetName='Review',Mandatory)][string]$ReviewPlan,
+    [Parameter(ParameterSetName='Status')][switch]$Status
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$benchId = [guid]'af1b9ae6-ff90-4d62-9aab-43cb3794bf97'
+$benchName = 'HV-SVM-L1-A'
+
+function Assert-CampaignPlain([string]$Path) {
+    if ($Path -notmatch '\A[A-Za-z]:\\' -or [IO.Path]::GetFullPath($Path) -ine $Path) { throw "Noncanonical path: $Path" }
+    for ($p = $Path; $p; $p = [IO.Path]::GetDirectoryName($p)) {
+        if ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point: $p" }
+    }
+}
+
+function Assert-InstalledItem([string]$Path,[switch]$CampaignRoot) {
+    Assert-CampaignPlain $Path
+    $acl = Get-Acl -LiteralPath $Path
+    $trusted = @('S-1-5-18','S-1-5-32-544')
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw "Untrusted owner: $Path" }
+    $rules = @($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+    if (!$rules.Count) { throw "Missing access rules: $Path" }
+    $readOnly = [long][Security.AccessControl.FileSystemRights]'ReadAndExecute,Synchronize'
+    $inheritBoth = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+    $full = [long][Security.AccessControl.FileSystemRights]::FullControl
+    $inheritors = @{}
+    foreach ($ace in $rules) {
+        if ($ace.AccessControlType -ne 'Allow') { continue }
+        $sid = $ace.IdentityReference.Value
+        $rights = [long]$ace.FileSystemRights
+        if ($sid -notin $trusted -and ($rights -band (-bnot $readOnly))) { throw "Untrusted access beyond read/execute: $Path" }
+        if ($CampaignRoot -and $sid -in $trusted -and ($rights -band $full) -eq $full -and
+            ($ace.InheritanceFlags -band $inheritBoth) -eq $inheritBoth -and $ace.PropagationFlags -eq 'None') {
+            $inheritors[$sid] = $true
+        }
+    }
+    if ($CampaignRoot -and (!$acl.AreAccessRulesProtected -or $inheritors.Count -ne $trusted.Count)) {
+        throw 'Campaign root requires a protected DACL with inheritable Administrator and SYSTEM full control.'
+    }
+}
+
+function Get-CampaignHash([IO.Stream]$Stream) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($Stream)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
+}
+
+function Open-CampaignFile([string]$Path, [string]$Digest) {
+    Assert-CampaignPlain $Path
+    $f = [IO.File]::Open($Path,'Open','Read','Read')
+    try {
+        if ((Get-CampaignHash $f) -cne $Digest) { throw "Digest mismatch: $Path" }
+        return $f
+    } catch { $f.Dispose(); throw }
+}
+
+function Assert-BenchAbsent([string]$Directory,[string[]]$Components) {
+    Assert-CampaignPlain $Directory
+    for ($i=0; $i -lt $Components.Length; ++$i) {
+        $name = $Components[$i]
+        # Enumerate the directory entry itself, without resolving a dangling target.
+        # An inaccessible or replaced directory must not look like a missing entry.
+        $entries = [IO.Directory]::GetFileSystemEntries($Directory,$name)
+        if (!$entries.Length) { return }
+        if ($entries.Length -ne 1 -or $i -eq $Components.Length-1) { throw "Active or ambiguous veto entry: $Directory\$name" }
+        $Directory = $entries[0]
+        Assert-CampaignPlain $Directory
+        if (!([IO.File]::GetAttributes($Directory) -band [IO.FileAttributes]::Directory)) { throw "Invalid veto path component: $Directory" }
+    }
+}
+
+function Assert-RunnerLive($c,$row) {
+    Assert-WindowsCampaignLive $c
+    Assert-BenchAbsent $sessionRoot @('session.json')
+    Assert-BenchAbsent $lane @('build','runs',$row.run,'STOP')
+    Assert-BenchAbsent $lane @('build','runs',$row.run,'REVOKED')
+}
+
+function Get-BenchView([string]$State,[string]$DvdPath,[string]$DriveId,[switch]$FirstBoot) {
+    $vm = Get-VM -Id $benchId
+    if (@($vm).Count -ne 1 -or $vm.Id -ne $benchId -or $vm.Name -cne $benchName -or $vm.Generation -ne 2 -or
+        [version]$vm.Version -lt [version]'9.3' -or [string]$vm.State -cne $State -or
+        $vm.MemoryStartup -ne 2GB -or $vm.DynamicMemoryEnabled -ne $false -or $vm.CheckpointType -ne 'Standard' -or
+        $vm.AutomaticCheckpointsEnabled -ne $false -or $vm.AutomaticStartAction -ne 'Nothing') { throw 'Bench A identity, configuration or power state mismatch.' }
+    $location = $vm.ConfigurationLocation.TrimEnd('\')
+    Assert-CampaignPlain $location
+    if ($location -ine $vmStore -and !$location.StartsWith($vmStore+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Wrong VM store.' }
+    $cpu = Get-VMProcessor -VM $vm
+    $dvd = @(Get-VMDvdDrive -VM $vm)
+    $firmware = Get-VMFirmware -VM $vm
+    if ($cpu.Count -ne 2 -or $cpu.ExposeVirtualizationExtensions -ne $true -or $dvd.Count -ne 1 -or
+        !$dvd[0].Id -or $dvd[0].Path -ine $DvdPath -or ($DriveId -and $dvd[0].Id -ine $DriveId) -or
+        $firmware.SecureBoot -ne 'Off' -or @(Get-VMHardDiskDrive -VM $vm).Count -or
+        @(Get-VMNetworkAdapter -VM $vm).Count -or @(Get-VMComPort -VM $vm | Where-Object Path).Count) { throw 'Bench A device configuration mismatch.' }
+    if ($FirstBoot -and @($firmware.BootOrder)[0].Device.Id -ine $dvd[0].Id) { throw 'DVD is not first in firmware.' }
+    [pscustomobject]@{ VM=$vm; DVD=$dvd[0]; Snaps=@(Get-VMSnapshot -VM $vm) }
+}
+
+function Get-BenchGuid($Value) {
+    $id = [guid]::ParseExact([string]$Value,'D')
+    if ($id -eq [guid]::Empty) { throw 'Empty Hyper-V identity.' }
+    return $id.ToString('D')
+}
+
+# Returns false only for the entire unchanged cold baseline during propagation.
+function Test-BenchTree($View,$Base,[string]$Name,[string]$Child,[switch]$Pending) {
+    $ids = @(foreach ($s in $View.Snaps) {
+        if ((Get-BenchGuid $s.VMId) -ne $benchId) { throw 'Foreign checkpoint.' }
+        Get-BenchGuid $s.Id
+    })
+    $observed = (@($ids | Sort-Object) -join ',')
+    $old = $Base.ids -join ','
+    $named = @($View.Snaps | Where-Object Name -eq $Name)
+    $liveParent = Get-BenchGuid $View.VM.ParentSnapshotId
+    if ($observed -ceq $old -and $liveParent -ceq $Base.parent -and !$named.Count) {
+        if (!$Child) { return $true }; if ($Pending) { return $false }
+    }
+    if (!$Child -or $Child -in $Base.ids -or $liveParent -cne $Child -or
+        $observed -cne (@(@($Base.ids) + $Child | Sort-Object) -join ',') -or $named.Count -ne 1) { throw 'Mixed or unexpected checkpoint inventory.' }
+    $s = $named[0]
+    if ($s.Name -cne $Name -or (Get-BenchGuid $s.Id) -cne $Child -or (Get-BenchGuid $s.ParentSnapshotId) -cne $Base.parent -or
+        $s.State -ne 'Off' -or $s.SnapshotType -ne 'Standard') { throw 'New checkpoint lineage or cold state mismatch.' }
+    $dvd = @(Get-VMDvdDrive -VMSnapshot $s)
+    if ($dvd.Count -ne 1 -or $dvd[0].Path -ine $Base.dvdPath) { throw 'New checkpoint contains the wrong prior DVD.' }
+    return $true
+}
+
+function Write-BenchReceipt($c,$row,[string]$Phase,$Data) {
+    $path = Join-Path $c.Root "$($row.run).$Phase.json"
+    $record = [ordered]@{run=$row.run;trial=$row.trial;vm=$benchId.ToString();media=$row.sha256;phase=$Phase;utc=[datetime]::UtcNow.ToString('o');data=$Data}
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json $record -Depth 6 -Compress))
+    $stream = [IO.File]::Open($path,'CreateNew','Write','None')
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    Assert-InstalledItem $path
+}
+
+function Get-NextColdBase($c,$row) {
+    $base = $c.Baseline
+    foreach ($prior in $c.Rows) {
+        if ($prior.run -ceq $row.run) { return $base }
+        # The controller admits the next row only after same-run review, including orderly Off.
+        $path = Join-Path $c.Root "$($prior.run).boot.json"
+        Assert-InstalledItem $path
+        $proof = Get-WindowsCampaignFile -Path $path -ProtectedRoot $c.Root -Text
+        $boot = ConvertFrom-Json -InputObject $proof.Text
+        if ($boot.phase -cne 'boot' -or $boot.run -cne $prior.run -or $boot.vm -ne $benchId -or $boot.media -cne $prior.sha256 -or
+            $boot.trial -ne $prior.trial -or $boot.data.parent -cne $base.parent) { throw 'Prior boot receipt identity mismatch.' }
+        $child = Get-BenchGuid $boot.data.child
+        if ($child -in $base.ids) { throw 'Prior child is not new.' }
+        $base = [pscustomobject]@{parent=$child;ids=@(@($base.ids) + $child | Sort-Object);dvdPath=(Join-Path $c.Root "media\$($prior.iso)");dvdSha256=$prior.sha256}
+    }
+    throw 'Row not in selected plan.'
+}
+
+function Wait-BenchSample($Clock,[int]$At,$c,$row) {
+    while ($Clock.Elapsed.TotalSeconds -lt $At) { Assert-RunnerLive $c $row; Start-Sleep -Milliseconds 250 }
+}
+
+function Invoke-BenchAttempt($c,$row) {
+    Assert-RunnerLive $c $row
+    $base = Get-NextColdBase $c $row
+    $target = Join-Path $c.Root "media\$($row.iso)"
+    Assert-InstalledItem (Join-Path $c.Root 'media'); Assert-InstalledItem $target
+    $files = [Collections.Generic.List[IDisposable]]::new()
+    try {
+        foreach ($image in @(@($base.dvdPath,$base.dvdSha256),@($target,$row.sha256))) {
+            $handle = Open-WindowsCampaignFile -Path $image[0]
+            $files.Add($handle)
+            if ((Get-CampaignHash $handle) -cne $image[1]) { throw 'Pinned DVD digest mismatch.' }
+        }
+        $name = "Windows campaign before $($row.run)"
+        $v = Get-BenchView 'Off' $base.dvdPath ''
+        $drive = [string]$v.DVD.Id
+        $null = Test-BenchTree $v $base $name ''
+        Assert-RunnerLive $c $row
+        Start-WindowsCampaignAttempt $c $row
+        $v = Get-BenchView 'Off' $base.dvdPath $drive
+        $null = Test-BenchTree $v $base $name ''
+        Assert-RunnerLive $c $row
+        $returned = @(Checkpoint-VM -VM $v.VM -SnapshotName $name -Passthru -Confirm:$false)
+        if ($returned.Count -ne 1 -or (Get-BenchGuid $returned[0].VMId) -ne $benchId) { throw 'Uncorroborated checkpoint return.' }
+        $child = Get-BenchGuid $returned[0].Id
+        if ($child -in $base.ids) { throw 'Checkpoint did not return a new child.' }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Assert-RunnerLive $c $row
+            $v = Get-BenchView 'Off' $base.dvdPath $drive
+            $ok = Test-BenchTree $v $base $name $child -Pending
+            if ($clock.Elapsed.TotalSeconds -ge 30) { throw 'Checkpoint verification timed out. Intent is spent.' }
+            if (!$ok) { Start-Sleep -Milliseconds 250 }
+        } until ($ok)
+        $lineage = @{parent=$base.parent;child=$child}
+        Write-BenchReceipt $c $row checkpoint $lineage
+        $v = Get-BenchView 'Off' $base.dvdPath $drive; $null = Test-BenchTree $v $base $name $child
+        Assert-RunnerLive $c $row
+        Set-VMDvdDrive -VMDvdDrive $v.DVD -Path $target -Confirm:$false
+        $v = Get-BenchView 'Off' $target $drive; $null = Test-BenchTree $v $base $name $child
+        Write-BenchReceipt $c $row mount $lineage
+        $v = Get-BenchView 'Off' $target $drive; $null = Test-BenchTree $v $base $name $child
+        Assert-RunnerLive $c $row
+        Set-VMFirmware -VM $v.VM -FirstBootDevice $v.DVD -Confirm:$false
+        $v = Get-BenchView 'Off' $target $drive -FirstBoot; $null = Test-BenchTree $v $base $name $child
+        Write-BenchReceipt $c $row firmware $lineage
+        $v = Get-BenchView 'Off' $target $drive -FirstBoot; $null = Test-BenchTree $v $base $name $child
+        Assert-RunnerLive $c $row
+        $started = [datetime]::UtcNow
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $null = Start-VM -VM $v.VM -Confirm:$false
+        $v = Get-BenchView 'Running' $target $drive -FirstBoot; $null = Test-BenchTree $v $base $name $child
+        Write-BenchReceipt $c $row started @{parent=$base.parent;child=$child;startUtc=$started.ToString('o');state='Running'}
+        $captures = @(foreach ($at in 1,5,15) {
+            Wait-BenchSample $watch $at $c $row
+            $v = Get-BenchView 'Running' $target $drive -FirstBoot; $null = Test-BenchTree $v $base $name $child
+            Assert-RunnerLive $c $row
+            if ($watch.Elapsed.TotalSeconds -ge 45) { throw 'Console observation window elapsed; retain intent.' }
+            $frame = Get-HvConsoleFrame -VmId $benchId
+            if ($watch.Elapsed.TotalSeconds -ge 45 -or $frame.VmId -ne $benchId -or $frame.CapturedUtc -lt $started) { throw 'Console observation is late or does not identify this VM/time.' }
+            Assert-RunnerLive $c $row
+            $filename = "$($row.run).console-$at.png"; $path = Join-Path $c.Root $filename
+            Save-HvConsoleFrame $frame $path; Assert-InstalledItem $path
+            @{file=$filename;utc=$frame.CapturedUtc.ToString('o');sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+        })
+        Write-BenchReceipt $c $row boot @{parent=$base.parent;child=$child;startUtc=$started.ToString('o');console=$captures;state='Running';iso=$row.iso}
+        $hash = (Get-FileHash -LiteralPath (Join-Path $c.Root "$($row.run).boot.json") -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-RunnerLive $c $row
+        Complete-WindowsCampaignAttempt $c $row -Result Observed -BootSha256 $hash
+    } finally { foreach ($f in $files) { $f.Dispose() } }
+}
+
+# No installation, elevation, host changes, network discovery or listener startup.
+if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess) { throw 'Use native 64-bit Windows PowerShell 5.1.' }
+if ($PSCmdlet.ParameterSetName -eq 'Review') {
+    . (Join-Path $PSScriptRoot 'WindowsBootCampaign.ps1')
+    $plan = Get-WindowsCampaignPlan -Path ([IO.Path]::GetFullPath($ReviewPlan))
+    [pscustomobject]@{Action='ReviewOnly';Campaign=$plan.Campaign;PlanSha256=$plan.PlanSha256;Expires=$plan.Expires
+        VM=$plan.VmId;Rows=$plan.Rows;MaxAttempts=$plan.MaxAttempts;OwnerText=$plan.OwnerText}
+    return
+}
+$pf = [Environment]::GetFolderPath('ProgramFiles')
+$root = Join-Path $pf 'HvWindowsBootCampaign-A'
+$ops = 'C:\Users\Loki\projects\hv-operations'
+$lane = 'C:\Users\Loki\projects\hv-lane-a'
+$vmStore = Join-Path $pf "HvLabMachine-$benchName"
+$installed = Join-Path $root 'Invoke-WindowsBootCampaign.ps1'
+if (!$Execute -and !(Test-Path -LiteralPath $installed -PathType Leaf)) {
+    [pscustomobject]@{Action='NotInstalled';Location=$root;VM=$benchId;Authorized=$false}; return
+}
+if ($Execute -and $PSCommandPath -ine $installed) { throw 'Execution requires the fixed operator-installed runner.' }
+if ($Execute) {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if (!([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+        $id.Owner.Value -notin 'S-1-5-18','S-1-5-32-544' -or $Host.Name -ne 'ConsoleHost' -or
+        ![Environment]::UserInteractive -or [Console]::IsInputRedirected) { throw 'Execution requires an already elevated foreground native console and protected receipt owner.' }
+}
+$env:Path = "$([Environment]::GetFolderPath('Windows'))\System32;$PSHOME"
+$env:PSModulePath = "$PSHOME\Modules;$pf\WindowsPowerShell\Modules"
+$installedFiles = [Collections.Generic.List[IDisposable]]::new()
+try {
+    Assert-InstalledItem $root -CampaignRoot
+    $planPath = Join-Path $root 'campaign.plan'
+    Assert-InstalledItem $planPath
+    $planFile = [IO.File]::Open($planPath,'Open','Read','Read'); $installedFiles.Add($planFile)
+    $digest = Get-CampaignHash $planFile
+    if ($PlanSha256 -and $digest -cne $PlanSha256) { throw 'Installed plan does not match the selected digest.' }
+    if ($planFile.Length -gt 16384) { throw 'Oversized plan.' }
+    $rawPlan = [IO.File]::ReadAllText($planPath)
+    $pin = [regex]::Matches($rawPlan,'(?m)^manifest=([0-9a-f]{64})$')
+    if ($pin.Count -ne 1) { throw 'Missing or ambiguous manifest pin.' }
+    $manifest = Join-Path $root 'code.manifest'
+    Assert-InstalledItem $manifest
+    $manifestFile = Open-CampaignFile $manifest $pin[0].Groups[1].Value
+    $installedFiles.Add($manifestFile)
+    if ($manifestFile.Length -gt 512) { throw 'Oversized manifest.' }
+    $names = @('Invoke-WindowsBootCampaign.ps1','WindowsBootCampaign.ps1','HvConsole.ps1')
+    $lines = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($manifest)).Split("`n")
+    if ($lines.Count -ne 4 -or $lines[3] -cne '') { throw 'Expected three LF-terminated manifest entries.' }
+    for ($i=0; $i -lt 3; ++$i) {
+        if ($lines[$i] -cnotmatch ('\A([0-9a-f]{64})  '+[regex]::Escape($names[$i])+'\z')) { throw 'Wrong code manifest.' }
+        $pinHash = $Matches[1]; $path = Join-Path $root $names[$i]
+        Assert-InstalledItem $path; $installedFiles.Add((Open-CampaignFile $path $pinHash))
+    }
+    . (Join-Path $root 'WindowsBootCampaign.ps1')
+    . (Join-Path $root 'HvConsole.ps1')
+    $laneBytes = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($lane.ToLowerInvariant()))
+    try { $sessionRoot = Join-Path $pf ('HvLabSession-'+(Get-CampaignHash $laneBytes).Substring(0,20)) } finally { $laneBytes.Dispose() }
+    $observed = @(Get-VM -Name $benchName)
+    if ($observed.Count -ne 1 -or $observed[0].Id -ne $benchId -or $observed[0].Name -cne $benchName) { throw 'The real A VM does not match the campaign identity.' }
+    $c = Open-WindowsBootCampaign -Root $root -PolicyPath (Join-Path $ops 'windows_l2.json') -StopRoot $ops -PlanSha256 $digest -VmId ($observed[0].Id.ToString())
+    do {
+        $decision = Get-WindowsCampaignDecision $c
+        if (!$Execute -or $decision.Action -in 'Done','Exhausted') { $decision; return }
+        if ($decision.Action -eq 'Wait') {
+            Write-Verbose 'Awaiting reviewed same-run evidence. No lease held and no VM actions.'
+            Start-Sleep -Seconds 5; continue
+        }
+        if ($decision.Action -cne 'Ready') { throw 'Unknown decision; no mutation.' }
+        # Cooperate with both generations of the native worker. Never create or write
+        # the broker lease. Missing, abandoned, inaccessible or busy means stop.
+        Assert-CampaignPlain (Join-Path $sessionRoot 'active.lock')
+        $lease = [IO.File]::Open((Join-Path $sessionRoot 'active.lock'),'Open','Read','None')
+        try {
+            $mutex = [Threading.Mutex]::new($false,"Global\HvQueue-$benchName")
+            $owned = $false
+            try {
+                try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true; throw 'Abandoned A mutex; inspection required.' }
+                if (!$owned) { throw 'Another worker holds the A mutex.' }
+                $locked = Get-WindowsCampaignDecision $c
+                if ($locked.Action -cne 'Ready' -or $locked.Row.run -cne $decision.Row.run) { throw 'Decision changed during lock acquisition.' }
+                $hostCpu = @(Get-CimInstance -ClassName Win32_Processor)
+                if (!$hostCpu.Count -or @($hostCpu | Where-Object Manufacturer -ne 'AuthenticAMD').Count) { throw 'Expected AMD SVM host.' }
+                Invoke-BenchAttempt $c $locked.Row
+            } finally { if ($owned) { $mutex.ReleaseMutex() }; $mutex.Dispose() }
+        } finally { $lease.Dispose() }
+    } while ($true)
+} catch {
+    if ($Execute) { throw }
+    [pscustomobject]@{Action='Blocked';Reason=$_.Exception.Message;Authorized=$false}
+} finally { foreach ($file in $installedFiles) { $file.Dispose() } }
