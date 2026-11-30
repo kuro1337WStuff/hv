@@ -4,7 +4,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
-**[149 · Owner decision verified; A held before dispatch](trials/149.md#approved-cutover-listener-did-not-retire).** The original 148 listener did not exit during the 180-second witness window. Trial 149 remains unspent; no checkpoint or guest boot.
+**[149 · Checkpoint created; guest not booted](trials/149.md#checkpoint-created-before-mount).** The old listener retired and one A submission ran. The VM parent changed before the new checkpoint appeared in enumeration. A later locked read confirmed the exact 21st child; 149 is spent.
 
 **[148 · Checkpoint created; Windows guest not booted](trials/148.md#checkpoint-readback).** The A listener handoff succeeded. The receiver stopped before mount: it saw the old 19-checkpoint inventory immediately after the call returned. A later locked read confirmed the returned Off child as the twentieth checkpoint. The trial is spent.
 
