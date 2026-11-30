@@ -1,0 +1,115 @@
+#Requires -Version 5.1
+# Provider fixtures, not a VM test. Load declarations only: the installed launcher,
+# mutex, broker lock, CIM, HTTP, and Hyper-V modules are never invoked.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$runner = Join-Path (Split-Path -Parent $PSScriptRoot) 'Invoke-WindowsBootCampaign.ps1'
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile($runner,[ref]$tokens,[ref]$errors)
+if ($errors.Count) { throw $errors[0] }
+foreach ($fn in $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] }) {
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+$benchName = 'HV-SVM-L1-A'; $benchId = [guid]'af1b9ae6-ff90-4d62-9aab-43cb3794bf97'
+$parent = '11111111-1111-1111-1111-111111111111'; $childId = '22222222-2222-2222-2222-222222222222'
+$vmStore = 'C:\fixture\VM'
+$events = [Collections.Generic.List[string]]::new()
+function Assert-CampaignPlain($Path) { if (!$Path) { throw 'missing fixture path' } }
+function Assert-InstalledItem($Path) { if (!(Test-Path -LiteralPath $Path)) { throw "Missing fixture file $Path" } }
+function Open-WindowsCampaignFile($Path) { [IO.File]::OpenRead($Path) }
+function Assert-RunnerLive($c,$row) { if ($held) { throw 'fixture board hold' } }
+function Wait-BenchSample($Clock,$At,$c,$row) { Assert-RunnerLive $c $row }
+function Start-WindowsCampaignAttempt($c,$row) {
+    $intent = [IO.File]::Open((Join-Path $c.Root "$($row.run).intent"),'CreateNew','Write','None'); $intent.Dispose(); $events.Add('intent')
+}
+function Complete-WindowsCampaignAttempt($c,$row,$Result,$BootSha256) {
+    $path = Join-Path $c.Root "$($row.run).boot.json"
+    if ($Result -cne 'Observed' -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $BootSha256) { throw 'completion must bind boot receipt' }
+    $receipt = ConvertFrom-Json ([IO.File]::ReadAllText($path))
+    if ($receipt.data.state -cne 'Running' -or $receipt.data.child -ne $childId -or $receipt.data.console.Count -ne 3 -or
+        $receipt.media -cne $row.sha256 -or $receipt.run -cne $row.run -or $receipt.vm -ne $benchId) { throw 'incomplete boot evidence' }
+    foreach ($frame in $receipt.data.console) {
+        if ((Get-FileHash -LiteralPath (Join-Path $c.Root $frame.file)).Hash.ToLowerInvariant() -cne $frame.sha256) { throw 'frame is not bound to boot' }
+    }
+    $events.Add('complete')
+}
+function Get-VM($Id) { if ($Id -ne $benchId) { throw 'wrong lookup' }; $vmFixture }
+function Get-VMProcessor($VM) { [pscustomobject]@{Count=2;ExposeVirtualizationExtensions=$true} }
+function Get-VMHardDiskDrive($VM) { }
+function Get-VMNetworkAdapter($VM) { }
+function Get-VMComPort($VM) { }
+function Get-VMFirmware($VM) { [pscustomobject]@{SecureBoot='Off';BootOrder=@([pscustomobject]@{Device=[pscustomobject]@{Id=$first}})} }
+function Get-VMDvdDrive($VM,$VMSnapshot) { if ($VMSnapshot) { [pscustomobject]@{Path=$base.dvdPath} } else { $driveFixture } }
+function Get-VMSnapshot($VM) { $snapshots.ToArray() }
+function Checkpoint-VM($VM,$SnapshotName,[switch]$Passthru,[switch]$Confirm) {
+    if (!$Passthru) { throw 'missing checkpoint return' }; $events.Add('checkpoint')
+    $s = [pscustomobject]@{Id=$childId;VMId=$benchId;Name=$SnapshotName;ParentSnapshotId=$parent;State='Off';SnapshotType='Standard'}
+    $snapshots.Add($s); if ($mode -ne 'Mixed') { $VM.ParentSnapshotId=$childId }; $s
+}
+function Set-VMDvdDrive($VMDvdDrive,$Path,[switch]$Confirm) {
+    if (!(Test-Path -LiteralPath (Join-Path $c.Root "$($row.run).checkpoint.json"))) { throw 'mount before checkpoint proof' }
+    $events.Add('mount'); $VMDvdDrive.Path=$Path
+    if ($mode -eq 'Partial') { throw 'uncertain mount' }
+}
+function Set-VMFirmware($VM,$FirstBootDevice,[switch]$Confirm) {
+    if (!(Test-Path -LiteralPath (Join-Path $c.Root "$($row.run).mount.json"))) { throw 'firmware before mount proof' }
+    $events.Add('firmware'); $script:first=$FirstBootDevice.Id
+}
+function Start-VM($VM,[switch]$Confirm) {
+    if (!(Test-Path -LiteralPath (Join-Path $c.Root "$($row.run).firmware.json"))) { throw 'start before firmware proof' }
+    $events.Add('start'); $VM.State='Running'
+}
+function Get-HvConsoleFrame($VmId) {
+    $events.Add('console')
+    $startedPath = Join-Path $c.Root "$($row.run).started.json"
+    $evidence = ConvertFrom-Json ([IO.File]::ReadAllText($startedPath))
+    if ($evidence.phase -cne 'started' -or $evidence.data.state -cne 'Running' -or $evidence.data.child -cne $childId) { throw 'console before corroborated start' }
+    if ($mode -eq 'CaptureFailed') { throw 'uncertain console' }
+    [pscustomobject]@{VmId=$VmId;CapturedUtc=[datetime]::UtcNow}
+}
+function Save-HvConsoleFrame($Frame,$Path) { [IO.File]::WriteAllBytes($Path,[byte[]]@(7,8,9)) }
+function Expect-Error([scriptblock]$Body,[string]$Pattern) {
+    try { & $Body } catch { if ($_.Exception.Message -notmatch $Pattern) { throw }; return }; throw "Expected $Pattern"
+}
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ('hv-campaign-fixture-'+[guid]::NewGuid().ToString('N'))
+$null = [IO.Directory]::CreateDirectory($tmp)
+try {
+    foreach ($mode in 'Held','Foreign','Running','Mixed','Partial','CaptureFailed','Good') {
+        $root = Join-Path $tmp $mode; $media = Join-Path $root 'media'; $null = [IO.Directory]::CreateDirectory($media)
+        $events.Clear(); $held=($mode -eq 'Held'); $first='other'
+        $priorPath = Join-Path $root 'prior.iso'; [IO.File]::WriteAllBytes($priorPath,[byte[]]@(1,2,3))
+        $sha = (Get-FileHash $priorPath).Hash.ToLowerInvariant(); $target = Join-Path $media "$sha.iso"
+        [IO.File]::Copy($priorPath,$target)
+        $row = [pscustomobject]@{run=('a'*32);trial=150;sha256=$sha;iso="$sha.iso"}
+        $base = [pscustomobject]@{parent=$parent;ids=@($parent);dvdPath=$priorPath;dvdSha256=$sha}
+        $c = [pscustomobject]@{Root=$root;Rows=@($row);Baseline=$base}
+        $vmFixture = [pscustomobject]@{Id=$benchId;Name=$benchName;Version='10.0';Generation=2;State='Off';MemoryStartup=2GB;DynamicMemoryEnabled=$false
+            CheckpointType='Standard';AutomaticCheckpointsEnabled=$false;AutomaticStartAction='Nothing';ConfigurationLocation=$vmStore;ParentSnapshotId=$parent}
+        $driveFixture = [pscustomobject]@{Path=$priorPath;Id='DVD-0'}
+        $snapshots=[Collections.Generic.List[object]]::new(); $snapshots.Add([pscustomobject]@{Name='old';Id=$parent;VMId=$benchId})
+        switch ($mode) {
+            Held { Expect-Error {Invoke-BenchAttempt $c $row} 'board hold'; $want='' }
+            Foreign { $vmFixture.Id=[guid]::Empty; Expect-Error {Invoke-BenchAttempt $c $row} 'identity'; $want='' }
+            Running { $vmFixture.State='Running'; Expect-Error {Invoke-BenchAttempt $c $row} 'power state'; $want='' }
+            Mixed { Expect-Error {Invoke-BenchAttempt $c $row} 'inventory'; $want='intent,checkpoint' }
+            Partial {
+                Expect-Error {Invoke-BenchAttempt $c $row} 'uncertain mount'
+                Expect-Error {Invoke-BenchAttempt $c $row} 'configuration mismatch'
+                # Even an external return to the old visible state does not renew intent.
+                $driveFixture.Path=$priorPath; $vmFixture.ParentSnapshotId=$parent; $snapshots.RemoveAt(1)
+                Expect-Error {Invoke-BenchAttempt $c $row} 'exist'
+                $want='intent,checkpoint,mount'
+            }
+            CaptureFailed {
+                Expect-Error {Invoke-BenchAttempt $c $row} 'uncertain console'
+                if (!(Test-Path -LiteralPath (Join-Path $root "$($row.run).started.json")) -or
+                    (Test-Path -LiteralPath (Join-Path $root "$($row.run).boot.json"))) { throw 'Uncertain capture receipt boundary lost.' }
+                Expect-Error {Invoke-BenchAttempt $c $row} 'power state'
+                $want='intent,checkpoint,mount,firmware,start,console'
+            }
+            Good { Invoke-BenchAttempt $c $row; $want='intent,checkpoint,mount,firmware,start,console,console,console,complete' }
+        }
+        if (($events -join ',') -cne $want) { throw "$mode unexpected action order: $events" }
+    }
+} finally { [IO.Directory]::Delete($tmp,$true) }
+'PASS: isolated provider fixtures; no admission or guest result.'

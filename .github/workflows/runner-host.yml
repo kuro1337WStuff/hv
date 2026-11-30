@@ -21,3 +21,11 @@ jobs:
           }
       - name: Frozen sender documents on disposable loopback
         run: python -B -m unittest -v lab.tests.session_documents_test
+      - name: Bounded Windows boot campaign (disposable host controls only)
+        shell: powershell
+        run: |
+          foreach ($test in 'windows_campaign_test','windows_campaign_runner_test') {
+            & powershell.exe -NoProfile -NonInteractive -File ".\lab\tests\$test.ps1"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python -B -m unittest -v lab.tests.windows_campaign_package_test

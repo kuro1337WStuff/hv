@@ -1,0 +1,157 @@
+#Requires -Version 5.1
+# Ordinary host only. All selections, receipts, decisions and transcripts below
+# belong to a private throwaway fixture. No Hyper-V, network or live board access.
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$lab=Split-Path -Parent $PSScriptRoot
+. (Join-Path $lab 'WindowsBootCampaign.ps1')
+$temp=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('hv-campaign-controls-'+[guid]::NewGuid().ToString('N')))).FullName
+$utf8=[Text.UTF8Encoding]::new($false,$true)
+$fixtureId=8000000500L
+$parentId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+$fixtureIssued=[datetimeoffset]::UtcNow.AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+$fixtureExpires=[datetimeoffset]::UtcNow.AddHours(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+
+function Check([bool]$Ok,[string]$Why) { if (!$Ok) { throw "Fixture check failed: $Why" } }
+function Refuses([scriptblock]$Action,[string]$Reason) {
+    try { $null=& $Action } catch {
+        if ($Reason -and !$_.Exception.Message.Contains($Reason)) { throw "Unexpected refusal (expected '$Reason'): $($_.Exception.Message)" }
+        return
+    }; throw "Missing refusal: $Reason"
+}
+function Assert-FixturePath([string]$Path) {
+    if (![IO.Path]::GetFullPath($Path).StartsWith($temp+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Fixture cannot touch paths outside its disposable directory.' }
+}
+function Put([string]$Path,[string]$Data) { Assert-FixturePath $Path; [IO.File]::WriteAllText($Path,$Data,$utf8) }
+function Remove-FixtureFile([string]$Path) { Assert-FixturePath $Path; [IO.File]::Delete($Path) }
+function Fixture-Digest([string]$Path) { Assert-FixturePath $Path; return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Open-Fixture($F) { return Open-WindowsBootCampaign $F.root $F.board $F.ops $F.pin $wcVm }
+function New-Fixture([int]$Count,[bool]$Installed) {
+    $base=Join-Path $temp ([guid]::NewGuid().ToString('N')); $f=@{root=(Join-Path $base 'protected');ops=(Join-Path $base 'operations')}
+    $null=[IO.Directory]::CreateDirectory($f.root); $null=[IO.Directory]::CreateDirectory($f.ops)
+    $f.board=Join-Path $f.ops 'windows_l2.json'; $campaign=[guid]::NewGuid().ToString('N'); $manifest=''
+    foreach ($name in $wcScripts) {
+        $path=Join-Path $f.root $name; Assert-FixturePath $path; [IO.File]::Copy((Join-Path $lab $name),$path)
+        $manifest+=(Fixture-Digest $path)+"  $name`n"
+    }
+    $mp=Join-Path $f.root 'code.manifest'; Put $mp $manifest
+    $f.policy=[ordered]@{milestone='windows-10-l2';benches=@{A=@{held=$false;release="windows-10-l2 campaign=$campaign bench=A bounded-post-149"};B=@{held=$true;release='B remains held'}};
+        gates=@{W04=$wcKernel;W05=$wcInstalled};admissions=@{'219'=@{gate='W04';observation=$wcKernel}}}
+    if ($Installed) { $f.policy.admissions.Add('263',@{gate='W05';observation=$wcInstalled}) }
+    Put $f.board (ConvertTo-Json $f.policy -Depth 5 -Compress)
+    $lines=@('windows-10-l2-campaign-v1',"campaign=$campaign",'bench=A',"vm=HV-SVM-L1-A:$wcVm","expires=$fixtureExpires",('manifest='+(Fixture-Digest $mp)),('policy='+(Fixture-Digest $f.board)),"parent=$parentId","ids=$parentId",('dvd='+('a'*64)))
+    for ($i=1;$i -le $Count;$i++) {
+        $gate=if ($Installed -and $i -eq $Count) { '263 W05' } else { '219 W04' }
+        $lines+='row='+[string](149+$i)+' '+([string]$i*32)+' '+$gate+' '+([string]$i*64)
+    }
+    $f.plan=Join-Path $f.root 'campaign.plan'; $f.bytes=($lines -join "`n")+"`n"; Put $f.plan $f.bytes; $f.pin=Fixture-Digest $f.plan
+    $p=Get-WindowsCampaignPlan $f.plan
+    $script:fixtureGrant=@{id=$fixtureId;user=@{login='kuro1337WStuff'};author_association='OWNER';issue_url='https://api.github.com/repos/kuro1337WStuff/hv/issues/13';
+        html_url="https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-$fixtureId";created_at=$fixtureIssued;updated_at=$fixtureIssued;body=$p.OwnerText}
+    Put (Join-Path $f.root 'grant.id') ([string]$fixtureId)
+    return $f
+}
+function Put-FixtureBoot($C,$Row) {
+    # Minimal binary captures are only checked as attributed bytes, never as proof.
+    $now=[datetime]::UtcNow.ToString('o'); $console=@(); $parent=$parentId
+    foreach ($prior in $C.Rows) { if ($prior.run -ceq $Row.run) { break }; $parent=[guid]::ParseExact($prior.run,'N').ToString('D') }
+    $phaseData=@{parent=$parent;child=[guid]::ParseExact($Row.run,'N').ToString('D')}
+    foreach ($s in 1,5,15) {
+        $leaf=$Row.run+'.console-'+$s+'.png'; $path=Join-Path $C.Root $leaf; Assert-FixturePath $path
+        [IO.File]::WriteAllBytes($path,[Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXYAAAAAASUVORK5CYII='))
+        $console+=@{file=$leaf;utc=$now;sha256=(Fixture-Digest $path)}
+    }
+    foreach ($phase in 'checkpoint','mount','firmware','started','boot') {
+        $data=$phaseData.Clone(); if ($phase -in 'started','boot') { $data.state='Running';$data.startUtc=$now }
+        if ($phase -ceq 'boot') { $data.console=$console;$data.iso=$Row.iso }
+        $path=Join-Path $C.Root ($Row.run+'.'+$phase+'.json')
+        Put $path (ConvertTo-Json -InputObject @{vm=$C.VmId;run=$Row.run;trial=$Row.trial;media=$Row.sha256;phase=$phase;utc=$now;data=$data} -Depth 5 -Compress)
+    }
+    return Fixture-Digest $path
+}
+function Put-FixtureReview($C,$Row,[string]$Outcome,[string]$Guest,[string]$Off='yes') {
+    $path=Join-Path $C.Root ($Row.run+'.guest'); Put $path $Guest
+    $g=Fixture-Digest $path; $done=Fixture-Digest (Join-Path $C.Root ($Row.run+'.complete')); $boot=Fixture-Digest (Join-Path $C.Root ($Row.run+'.boot.json'))
+    $now=[datetimeoffset]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+    $record="windows-10-l2-review-v1`nplan=$($C.PlanSha256)`ntrial=$($Row.trial)`nrun=$($Row.run)`nvm=$($C.VmId)`nmedia=$($Row.sha256)`ncompletion=$done`nboot=$boot`nguest=$g`nreviewer=fixture-only`nutc=$now`nresult=$Outcome`norderlyOff=$Off`n"
+    Put (Join-Path $C.Root ($Row.run+'.review')) $record
+}
+function Kernel-Transcript($Row) { return "windows-10-l2-guest-v1`nrun=$($Row.run)`nsource=L2-kernel`nevent=kernel-start-after-loader`nbuild=10.0.19045.1`n" }
+function Installed-Transcript($Row) { return "windows-10-l2-guest-v1`nrun=$($Row.run)`nsource=L2-user-process`nboot=cold-installed-not-WinPE-or-Setup`nprocess=GuestWitness.exe`nbuild=10.0.19045.1`nvolume=Volume{12345678-abcd-abcd-abcd-123456789abc}`n" }
+
+try {
+    # Production guard must reject ordinary writable storage. The only stand-ins
+    # below are the privilege boundary and the remote owner API, never the parser,
+    # checked file handles, decision engine or durable state transitions.
+    $unsafe=[IO.Directory]::CreateDirectory((Join-Path $temp 'unsafe')).FullName
+    Refuses { Assert-WindowsCampaignProtection $unsafe $unsafe } ''
+    function Assert-WindowsCampaignProtection([string]$Path,[string]$Root) {
+        Assert-FixturePath $Root; Assert-FixturePath $Path; Assert-WindowsCampaignPlainPath $Path
+        if ($Path -ine $Root -and !$Path.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Fixture escaped.' }
+    }
+    function Read-WindowsCampaignOwnerComment([long]$Id) {
+        if ($Id -ne $fixtureId) { throw 'Unexpected fixture lookup.' }; return $fixtureGrant
+    }
+    $f=New-Fixture 2 $true; $p=Get-WindowsCampaignPlan $f.plan
+    Check ($p.Rows.Count -eq 2 -and $p.MaxAttempts -eq 4 -and $p.PlanSha256 -ceq $f.pin -and $p.OwnerText.Contains($p.ManifestSha256)) 'unsigned queue review'
+    $badPlans=@($f.bytes.Replace('row=150','row=149'),$f.bytes.Replace('row=151','row=150'),$f.bytes.Replace(('2'*32)+' 263',('1'*32)+' 263'),
+        $f.bytes.Replace(('2'*64)+"`n",('1'*64)+"`n"),$f.bytes.Replace('219 W04','263 W05'),$f.bytes.Replace('219 W04','224 W04'),$f.bytes.Replace('bench=A','bench=B'),
+        $f.bytes.Replace($wcVm,'00000000-0000-0000-0000-000000000000'),$f.bytes.Replace(('1'*32)+' 219','e7e42cda4d7a4a81b2b1e765c8c5f1b0 219'),
+        $f.bytes.Replace('row=150','command=ignored row=150'),$f.bytes.Replace("`n","`r`n"),$f.bytes.TrimEnd(),($f.bytes+("row=152 "+('4'*32)+' 263 W05 '+('4'*64)+"`n")*3))
+    foreach ($bad in $badPlans) { Put $f.plan $bad; Refuses { Get-WindowsCampaignPlan $f.plan } '' }; Put $f.plan $f.bytes
+    $selector=Join-Path $f.root 'grant.id'; Remove-FixtureFile $selector
+    Refuses { Open-Fixture $f } ''; Check (![IO.File]::Exists($selector)) 'no automatic enrollment'
+    foreach ($bad in '7290059031','7284387194',"$fixtureId`n") { Put $selector $bad; Refuses { Open-Fixture $f } 'distinct' }; Put $selector ([string]$fixtureId)
+    $signed=$fixtureGrant.body
+    foreach ($bad in 'AUTHORIZE 149-W04:',($signed.Replace($f.pin,'0'*64)),($signed+' ')) { $fixtureGrant.body=$bad; Refuses { Open-Fixture $f } 'owner decision' }; $fixtureGrant.body=$signed
+    foreach ($field in 'author_association','issue_url','updated_at') { $save=$fixtureGrant[$field]; $fixtureGrant[$field]='wrong'; Refuses { Open-Fixture $f } 'owner decision'; $fixtureGrant[$field]=$save }
+    $c=Open-Fixture $f; $saved=$c.Expiry; $c.Expiry=(ConvertTo-WindowsCampaignTime $fixtureIssued).AddHours(15).AddSeconds(1)
+    Refuses { Assert-WindowsCampaignGrant $c $fixtureGrant ([datetimeoffset]::UtcNow) } 'longer than 15 hours'; $c.Expiry=$saved
+    $c.Expiry=[datetimeoffset]::UtcNow.AddSeconds(-1); Refuses { Get-WindowsCampaignDecision $c } 'lease'; $c.Expiry=$saved
+    $board=[IO.File]::ReadAllText($f.board)
+    foreach ($bad in $board.Replace('"held":false','"held":true'),$board.Replace('"held":true','"held":false'),$board.Replace('bounded-post-149','149-W04'),
+        $board.Replace('"263":','"224":'),$board.Replace('"219":','"219":{},"219":'),$board.Replace('"gate":"W05"','"gate":"W04"')) { Refuses { Assert-WindowsCampaignBoard $c $bad } '' }
+    Put $f.board ($board+' '); Refuses { Get-WindowsCampaignDecision $c } 'bytes changed'; Put $f.board $board
+    $scripts=Join-Path $f.root 'HvConsole.ps1'; $source=[IO.File]::ReadAllBytes($scripts); Put $scripts 'wrong manifest bytes'; Refuses { Get-WindowsCampaignDecision $c } 'bytes changed'; [IO.File]::WriteAllBytes($scripts,$source)
+    $ev=[IO.Directory]::CreateDirectory((Join-Path $f.ops 'evidence\151')).FullName
+    foreach ($veto in (Join-Path $f.root 'STOP'),(Join-Path $f.ops 'W04.REVOKED'),(Join-Path $ev '151-W05.STOP')) {
+        Put $veto ''; Refuses { Get-WindowsCampaignDecision $c } 'STOP'; Remove-FixtureFile $veto
+    }
+    $r=$c.Rows[0]; $next=$c.Rows[1]; $orphan=Join-Path $f.root ($next.run+'.started.json'); Put $orphan '{}'
+    Refuses { Start-WindowsCampaignAttempt $c $r } 'future spend'; Remove-FixtureFile $orphan
+    Check ((Get-WindowsCampaignDecision $c).Action -ceq 'Ready') 'only first W04 ready'; Refuses { Start-WindowsCampaignAttempt $c $next } 'not the next'
+    $fixtureGrant.body='now revoked'; Refuses { Start-WindowsCampaignAttempt $c $r } 'owner decision'; $fixtureGrant.body=$signed
+    Start-WindowsCampaignAttempt $c $r
+    $intent=Join-Path $f.root ($r.run+'.intent'); $digest=Fixture-Digest $intent
+    $other=Open-Fixture $f; Refuses { Get-WindowsCampaignDecision $other } 'partial attempt'; Refuses { Complete-WindowsCampaignAttempt $other $other.Rows[0] Failed } 'Only this invocation'
+    Refuses { Start-WindowsCampaignAttempt $c $r } 'partial attempt'; Check ((Fixture-Digest $intent) -ceq $digest) 'exclusive spend is unchanged'
+    Refuses { Complete-WindowsCampaignAttempt $c $r Observed ('e'*64) } ''
+    $boot=Put-FixtureBoot $c $r; Complete-WindowsCampaignAttempt $c $r Observed $boot
+    Check ((Get-WindowsCampaignDecision $c).Action -ceq 'Wait') 'real boot alone cannot earn next row'
+    $png=Join-Path $f.root ($r.run+'.console-1.png'); $frame=[IO.File]::ReadAllBytes($png); Put $png 'tampered'; Refuses { Get-WindowsCampaignDecision $c } 'changed attributed capture'; [IO.File]::WriteAllBytes($png,$frame)
+    foreach ($bad in 'PASS','kernel logo',(Kernel-Transcript $next)) { Put-FixtureReview $c $r kernel $bad; Refuses { Get-WindowsCampaignDecision $c } 'qualifying guest' }
+    Put-FixtureReview $c $r kernel (Kernel-Transcript $r) no; Refuses { Get-WindowsCampaignDecision $c } 'orderly Off'
+    Put-FixtureReview $c $r kernel (Kernel-Transcript $r)
+    $ready=Get-WindowsCampaignDecision $c; Check ($ready.Action -ceq 'Ready' -and $ready.Previous.run -ceq $r.run -and $ready.Row.run -ceq $next.run) 'reviewed W04 permits W05'
+    Start-WindowsCampaignAttempt $c $next; $boot=Put-FixtureBoot $c $next; Complete-WindowsCampaignAttempt $c $next Observed $boot
+    $guest=Installed-Transcript $next
+    foreach ($bad in 'PASS',(Kernel-Transcript $next),$guest.Replace('Volume{12345678-abcd-abcd-abcd-123456789abc}','C:'),
+        $guest.Replace('cold-installed-not-WinPE-or-Setup','WinPE'),$guest.Replace('10.0.19045.1','unknown'),$guest.Replace($next.run,$r.run)) {
+        Put-FixtureReview $c $next installed $bad; Refuses { Get-WindowsCampaignDecision $c } 'qualifying guest'
+    }
+    Put-FixtureReview $c $next installed $guest no
+    Check ((Get-WindowsCampaignDecision $c).Action -ceq 'Done') 'reviewed installed L2 user process, build and volume close the campaign'
+    $reopen=Open-Fixture $f; Check ((Get-WindowsCampaignDecision $reopen).Action -ceq 'Done') 'completed campaign cannot replay after restart'
+    Refuses { Start-WindowsCampaignAttempt $reopen $reopen.Rows[1] } 'not the next'
+    $f=New-Fixture 4 $false; $c=Open-Fixture $f
+    foreach ($r in $c.Rows) { Start-WindowsCampaignAttempt $c $r; $boot=Put-FixtureBoot $c $r; Complete-WindowsCampaignAttempt $c $r Observed $boot; Put-FixtureReview $c $r kernel (Kernel-Transcript $r) }
+    Check ((Get-WindowsCampaignDecision $c).Action -ceq 'Exhausted') 'four spent boots never imply installed completion'; Refuses { Start-WindowsCampaignAttempt $c $c.Rows[3] } 'not the next'
+    $f=New-Fixture 1 $false; $c=Open-Fixture $f; $r=$c.Rows[0]; Start-WindowsCampaignAttempt $c $r
+    $boot=Put-FixtureBoot $c $r; Complete-WindowsCampaignAttempt $c $r Observed $boot
+    Put-FixtureReview $c $r ambiguous (Kernel-Transcript $r); Refuses { Get-WindowsCampaignDecision $c } 'failed or ambiguous'
+    $other=Open-Fixture $f; Refuses { Get-WindowsCampaignDecision $other } 'failed or ambiguous'
+    Put-FixtureReview $c $r kernel (Kernel-Transcript $r); Refuses { Get-WindowsCampaignDecision $c } 'evidence bytes changed'
+    $f=New-Fixture 1 $false; $c=Open-Fixture $f; Start-WindowsCampaignAttempt $c $c.Rows[0]; Complete-WindowsCampaignAttempt $c $c.Rows[0] Failed
+    Refuses { Get-WindowsCampaignDecision $c } 'Failed, partial or ambiguous'
+    'Windows campaign host controls passed (disposable files only; no live authority, VM, or guest evidence).'
+} finally { if ([IO.Directory]::Exists($temp)) { [IO.Directory]::Delete($temp,$true) } }

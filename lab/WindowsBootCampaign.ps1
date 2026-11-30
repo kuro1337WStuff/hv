@@ -1,0 +1,369 @@
+#Requires -Version 5.1
+# Host control only. No Hyper-V calls, process launch, enrollment, or policy writes.
+# The foreground runner supplies fixed installation paths and retains its A mutex.
+$wcHash = '[0-9a-f]{64}'
+$wcRun = '[0-9a-f]{32}'
+$wcGuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+$wcUtc = '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
+$wcVm = 'af1b9ae6-ff90-4d62-9aab-43cb3794bf97'
+$wcKernel = 'Windows kernel starts: a build-identified kernel event from L2 follows the boot loader in the same run, not merely a logo or firmware message.'
+$wcInstalled = 'Installed Windows 10 reaches user mode: an L2-local process reports the Windows build and installed system volume after a cold boot, correlated with the standalone L1 run. WinPE or Setup alone does not pass.'
+$wcScripts = 'Invoke-WindowsBootCampaign.ps1','WindowsBootCampaign.ps1','HvConsole.ps1'
+
+function Assert-WindowsCampaignPlainPath([string]$Path) {
+    if ($Path -cnotmatch '\A[A-Za-z]:\\' -or [IO.Path]::GetFullPath($Path) -cne $Path) { throw 'Expected a canonical local campaign path.' }
+    for ($p=$Path; $p; $p=[IO.Path]::GetDirectoryName($p)) {
+        if ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse points are not campaign inputs.' }
+    }
+}
+
+function Assert-WindowsCampaignProtection([string]$Path,[string]$Root) {
+    Assert-WindowsCampaignPlainPath $Path
+    if ($Path -ine $Root -and !$Path.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Not in protected campaign root.' }
+    $trusted='S-1-5-18','S-1-5-32-544'
+    $read=[int][Security.AccessControl.FileSystemRights]'ReadAndExecute,Synchronize'
+    for ($p=$Path; ; $p=[IO.Path]::GetDirectoryName($p)) {
+        $acl=Get-Acl -LiteralPath $p -ErrorAction Stop
+        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'Campaign records must be owned by Administrators or SYSTEM.' }
+        $inherit=$false
+        $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+        if (!$rules.Count) { throw 'Empty campaign ACL.' }
+        foreach ($rule in $rules) {
+            if ($rule.AccessControlType -ne 'Allow') { throw 'Unexpected campaign ACL.' }
+            if ($rule.IdentityReference.Value -notin $trusted) {
+                if ([int]$rule.FileSystemRights -band (-bnot $read)) { throw 'Untrusted campaign writer.' }
+            } elseif ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) { $inherit=$true }
+        }
+        if ($p -ieq $Root) {
+            if (!$acl.AreAccessRulesProtected -or !$inherit) { throw 'Campaign root requires protected inheritable ACL.' }; break
+        }
+    }
+}
+
+function Open-WindowsCampaignFile([string]$Path) {
+    Assert-WindowsCampaignPlainPath $Path
+    if (!('HvWindowsCampaignInput' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class HvWindowsCampaignInput {
+    [StructLayout(LayoutKind.Sequential)] struct Info {
+        public FileAttributes Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created,Accessed,Written;
+        public uint Serial,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+    static extern SafeFileHandle CreateFileW(string path,uint access,FileShare share,IntPtr sa,FileMode mode,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetFileInformationByHandle(SafeFileHandle h,out Info i);
+    [DllImport("kernel32.dll")] static extern uint GetFileType(SafeFileHandle h);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h,StringBuilder s,uint size,uint flags);
+    public static FileStream Open(string path) {
+        var h=CreateFileW(path,0x80000000,FileShare.Read,IntPtr.Zero,FileMode.Open,0x00200000,IntPtr.Zero);
+        try {
+            if(h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            Info i; if(!GetFileInformationByHandle(h,out i)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            string expected=@"\\?\"+path; var s=new StringBuilder(expected.Length+1);
+            if(GetFileType(h)!=1 || i.Links!=1 || (i.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0 ||
+               GetFinalPathNameByHandleW(h,s,(uint)s.Capacity,0)!=expected.Length || !String.Equals(s.ToString(),expected,StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Not a single-link local campaign file at its canonical name.");
+            return new FileStream(h,FileAccess.Read);
+        } catch { h.Dispose(); throw; }
+    }
+}
+'@
+    }
+    return [HvWindowsCampaignInput]::Open($Path)
+}
+
+function Get-WindowsCampaignFile([string]$Path,[string]$ProtectedRoot,[switch]$Text) {
+    if ($ProtectedRoot) { Assert-WindowsCampaignProtection $Path $ProtectedRoot }
+    $f=Open-WindowsCampaignFile $Path
+    try {
+        $limit=if (!$Text -and [IO.Path]::GetExtension($Path) -ceq '.png') { 16MB } else { 1MB }
+        if ($f.Length -gt $limit) { throw 'Oversized campaign record.' }
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try { $digest=[BitConverter]::ToString($sha.ComputeHash($f)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
+        $record=@{Hash=$digest; Length=$f.Length}
+        if ($Text) {
+            $f.Position=0
+            $reader=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true)
+            try { $record.Text=$reader.ReadToEnd() } finally { $reader.Dispose() }
+        }
+        return $record
+    } finally { $f.Dispose() }
+}
+
+function ConvertTo-WindowsCampaignTime([string]$Value) {
+    return [datetimeoffset]::ParseExact($Value,"yyyy-MM-dd'T'HH:mm:ss'Z'",[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal)
+}
+
+function Get-WindowsCampaignPlan([string]$Path) {
+    $file=Get-WindowsCampaignFile -Path $Path -Text
+    if ($file.Length -gt 16384) { throw 'Oversized campaign plan.' }
+    $header="\Awindows-10-l2-campaign-v1\ncampaign=($wcRun)\nbench=A\nvm=HV-SVM-L1-A:($wcVm)\nexpires=($wcUtc)\nmanifest=($wcHash)\npolicy=($wcHash)\nparent=($wcGuid)\nids=($wcGuid(?:,$wcGuid){0,63})\ndvd=($wcHash)\n"
+    $line="row=([1-9][0-9]{2,8}) ($wcRun) (219 W04|263 W05) ($wcHash)\n"
+    $m=[regex]::Match($file.Text,$header+"((?:$line){1,4})\z")
+    if (!$m.Success) { throw 'Invalid bounded campaign plan. Expected canonical LF records and 1..4 rows.' }
+    $p=@{Campaign=$m.Groups[1].Value; VmId=$wcVm; Expires=$m.Groups[3].Value; ManifestSha256=$m.Groups[4].Value; PolicySha256=$m.Groups[5].Value; PlanSha256=$file.Hash; MaxAttempts=4}
+    $p.Expiry=ConvertTo-WindowsCampaignTime $p.Expires
+    $ids=$m.Groups[7].Value.Split(','); $parent=$m.Groups[6].Value; $dvd=$m.Groups[8].Value
+    for ($i=0;$i -lt $ids.Length;$i++) {
+        if ($ids[$i] -eq [guid]::Empty.ToString() -or ($i -gt 0 -and [string]::CompareOrdinal($ids[$i-1],$ids[$i]) -ge 0)) { throw 'Expected unique sorted nonzero checkpoint IDs.' }
+    }
+    if ($parent -cnotin $ids) { throw 'Cold parent not in released inventory.' }
+    $p.Baseline=@{parent=$parent;ids=$ids;dvdSha256=$dvd;dvdPath=('C:\Users\Loki\projects\hv-lane-a\lab\media\hv-l1-w04-return-'+$dvd.ToUpperInvariant()+'.iso')}
+    $p.Rows=@(); $last=149; $seenRuns=@{}; $seenMedia=@{$dvd=$true}; $sawW05=$false
+    foreach ($spent in '1f0eceeb4492541ab6a0b8bc6b49bd17','2f7673deb7ef55c7bdab6cb772c3272c','e7e42cda4d7a4a81b2b1e765c8c5f1b0') { $seenRuns.Add($spent,$true) }
+    foreach ($r in [regex]::Matches($m.Groups[9].Value,$line)) {
+        $trial=[int]$r.Groups[1].Value; $run=$r.Groups[2].Value; $issue,$gate=$r.Groups[3].Value.Split(' '); $sha=$r.Groups[4].Value
+        if ($trial -le $last -or $seenRuns.ContainsKey($run) -or $seenMedia.ContainsKey($sha) -or ($gate -ceq 'W04' -and $sawW05) -or (!$p.Rows.Count -and $gate -cne 'W04')) { throw 'Trials must increase above 149, with unique run/media and W04 before W05.' }
+        $seenRuns.Add($run,$true); $seenMedia.Add($sha,$true); $last=$trial; $sawW05=$gate -ceq 'W05'
+        $p.Rows+=@{trial=$trial;run=$run;issue=[int]$issue;gate=$gate;sha256=$sha;iso="$sha.iso"}
+    }
+    $p.OwnerText="AUTHORIZE WINDOWS-10-L2 CAMPAIGN v1: ledger=13 campaign=$($p.Campaign) bench=A vm=HV-SVM-L1-A:$wcVm plan=$($p.PlanSha256) manifest=$($p.ManifestSha256) policy=$($p.PolicySha256) expires=$($p.Expires) max-attempts=4; only the listed post-149 cold boots, 219/W04 before 263/W05; B held, STOP veto, no retries. DONE only on reviewed same-run installed L2 process build and volume."
+    return $p
+}
+
+function Assert-WindowsCampaignBoard($C,[string]$Text) {
+    # This board needs only plain ASCII string keys/values, booleans and objects.
+    # Reject ambiguous duplicate/case-alias keys BEFORE WinPS ConvertFrom-Json folds them.
+    if ($Text -cnotmatch '\A(?:[\s{},:]|true|false|"[ !#-\[\]-~]*")+\z') { throw 'Unsupported policy syntax.' }
+    $objects=[Collections.Stack]::new()
+    foreach ($t in [regex]::Matches($Text,'"[^"]*"\s*:|"[^"]*"|[{}]')) {
+        if ($t.Value -ceq '{') { $objects.Push(@{}); continue }
+        if ($t.Value -ceq '}') { if (!$objects.Count) { throw 'Invalid policy nesting.' }; $null=$objects.Pop(); continue }
+        if ($t.Value.EndsWith(':')) {
+            $name=$t.Value.Substring(1,$t.Value.LastIndexOf('"')-1)
+            if (!$objects.Count -or $objects.Peek().ContainsKey($name)) { throw 'Duplicate policy field.' }; $objects.Peek().Add($name,$true)
+        }
+    }
+    $b=ConvertFrom-Json -InputObject $Text -ErrorAction Stop
+    if ($b.milestone -cne 'windows-10-l2' -or $b.benches.A.held -isnot [bool] -or $b.benches.A.held -or
+        $b.benches.B.held -isnot [bool] -or !$b.benches.B.held -or @($b.benches.PSObject.Properties).Count -ne 2 -or
+        $b.benches.B.release -isnot [string] -or !$b.benches.B.release.Trim() -or $b.benches.A.release -cne "windows-10-l2 campaign=$($C.Campaign) bench=A bounded-post-149" -or
+        $b.gates.W04 -cne $wcKernel -or $b.gates.W05 -cne $wcInstalled -or $b.admissions -isnot [pscustomobject]) { throw 'Campaign board missing exact A release, B hold, or Windows gates.' }
+    $want=@{'219'=@('W04',$wcKernel)}
+    if ('W05' -cin $C.Rows.gate) { $want.Add('263',@('W05',$wcInstalled)) }
+    if (@($b.admissions.PSObject.Properties).Count -ne $want.Count) { throw 'Unexpected campaign admissions.' }
+    foreach ($key in $want.Keys) {
+        $a=$b.admissions.$key
+        if ($a -isnot [pscustomobject] -or @($a.PSObject.Properties).Count -ne 2 -or $a.gate -cne $want[$key][0] -or $a.observation -cne $want[$key][1]) { throw 'Missing exact Windows gate/observation admission.' }
+    }
+}
+
+function Read-WindowsCampaignOwnerComment([long]$Id) {
+    # Never search/enroll; anonymous GET of exactly the explicitly installed selector.
+    return Invoke-RestMethod -UseBasicParsing -UseDefaultCredentials:$false -Method Get -MaximumRedirection 0 -TimeoutSec 10 -ErrorAction Stop -Uri "https://api.github.com/repos/kuro1337WStuff/hv/issues/comments/$Id" -Headers @{'User-Agent'='HvWindowsBootCampaign-v1';'Cache-Control'='no-cache'}
+}
+
+function Assert-WindowsCampaignGrant($C,$Comment,[datetimeoffset]$Now) {
+    $id=$C.GrantId
+    if ($id -le 7290059031L -or [string]$Comment.id -cne [string]$id -or $Comment.user.login -cne 'kuro1337WStuff' -or $Comment.author_association -cne 'OWNER' -or
+        $Comment.issue_url -cne 'https://api.github.com/repos/kuro1337WStuff/hv/issues/13' -or $Comment.html_url -cne "https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-$id" -or
+        $Comment.body -isnot [string] -or ![string]::Equals($Comment.body,$C.OwnerText,[StringComparison]::Ordinal) -or $Comment.created_at -isnot [string] -or $Comment.created_at -cne $Comment.updated_at) { throw 'No separate unedited campaign owner decision on #13.' }
+    $issued=ConvertTo-WindowsCampaignTime $Comment.created_at
+    if ($Now -lt $issued -or $Now -ge $C.Expiry -or $C.Expiry -gt $issued.AddHours(15)) { throw 'Campaign grant expired, not yet issued, or longer than 15 hours.' }
+    return $issued
+}
+
+function Assert-WindowsCampaignNoStop([string]$Dir) {
+    Assert-WindowsCampaignPlainPath $Dir
+    foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($Dir)) {
+        if ([IO.Path]::GetFileName($entry) -imatch '(?:\A|[.-])(?:STOP|REVOKED)(?:\z|[.-])') { throw 'Campaign STOP or revocation is present.' }
+    }
+}
+
+function Assert-WindowsCampaignLive($C) {
+    $now=[datetimeoffset]::UtcNow
+    if ($now -lt $C.Issued -or $now -ge $C.Expiry -or $C.Clock.Elapsed -ge $C.Remaining) { throw 'Campaign lease is not current.' }
+    foreach ($dir in $C.Root,$C.StopRoot) { Assert-WindowsCampaignNoStop $dir }
+    if ([IO.Directory]::GetFileSystemEntries($C.Root,'media').Length) { Assert-WindowsCampaignNoStop (Join-Path $C.Root 'media') }
+    if ([IO.Directory]::GetFileSystemEntries($C.StopRoot,'evidence').Length) {
+        $evidence=Join-Path $C.StopRoot 'evidence'; Assert-WindowsCampaignNoStop $evidence
+        foreach ($r in $C.Rows) {
+            if ([IO.Directory]::GetFileSystemEntries($evidence,[string]$r.trial).Length) { Assert-WindowsCampaignNoStop (Join-Path $evidence ([string]$r.trial)) }
+        }
+    }
+    foreach ($path in $C.Pins.Keys) {
+        $protected=if ($path -ieq $C.PolicyPath) { $null } else { $C.Root }
+        $file=Get-WindowsCampaignFile -Path $path -ProtectedRoot $protected
+        if ($file.Hash -cne $C.Pins[$path]) { throw 'Campaign authority or accepted evidence bytes changed.' }
+    }
+}
+
+function Open-WindowsBootCampaign([string]$Root,[string]$PolicyPath,[string]$StopRoot,[string]$PlanSha256,[string]$VmId) {
+    if ($VmId -cne $wcVm -or $PlanSha256 -cnotmatch "\A$wcHash\z" -or $PolicyPath -ine (Join-Path $StopRoot 'windows_l2.json')) { throw 'Invalid campaign selection, bench, or board path.' }
+    Assert-WindowsCampaignProtection $Root $Root
+    Assert-WindowsCampaignNoStop $Root; Assert-WindowsCampaignNoStop $StopRoot
+    $plan=Join-Path $Root 'campaign.plan'; Assert-WindowsCampaignProtection $plan $Root
+    $c=Get-WindowsCampaignPlan $plan
+    if ($c.PlanSha256 -cne $PlanSha256) { throw 'Not the selected campaign bytes.' }
+    $c.Root=$Root; $c.StopRoot=$StopRoot; $c.PolicyPath=$PolicyPath; $c.Pins=@{}; $c.ActiveRun=$null
+    $c.Pins.Add($plan,$PlanSha256); $c.Pins.Add($PolicyPath,$c.PolicySha256)
+    $board=Get-WindowsCampaignFile -Path $PolicyPath -Text
+    if ($board.Hash -cne $c.PolicySha256) { throw 'Not the selected board bytes.' }; Assert-WindowsCampaignBoard $c $board.Text
+    $mp=Join-Path $Root 'code.manifest'; $manifest=Get-WindowsCampaignFile $mp $Root -Text
+    if ($manifest.Hash -cne $c.ManifestSha256) { throw 'Not the selected manifest bytes.' }; $c.Pins.Add($mp,$manifest.Hash)
+    $lines=$manifest.Text.Split("`n")
+    if ($lines.Count -ne 4 -or $lines[3] -cne '') { throw 'Expected canonical three-file manifest.' }
+    for ($i=0;$i -lt $wcScripts.Count;$i++) {
+        $name=$wcScripts[$i]; $expr="\A($wcHash)  "+[regex]::Escape($name)+'\z'
+        if ($lines[$i] -cnotmatch $expr) { throw 'Unexpected code manifest entry.' }; $c.Pins.Add((Join-Path $Root $name),$Matches[1])
+    }
+    $selector=Join-Path $Root 'grant.id'; $grant=Get-WindowsCampaignFile $selector $Root -Text
+    if ($grant.Text -cnotmatch '\A[1-9][0-9]{0,18}\z' -or [long]$grant.Text -le 7290059031L) { throw 'A distinct explicitly installed post-149 grant selector is required.' }
+    $c.GrantId=[long]$grant.Text; $c.Pins.Add($selector,$grant.Hash)
+    $now=[datetimeoffset]::UtcNow; $c.Clock=[Diagnostics.Stopwatch]::StartNew(); $c.Remaining=$c.Expiry-$now
+    $c.Issued=Assert-WindowsCampaignGrant $c (Read-WindowsCampaignOwnerComment $c.GrantId) $now
+    Assert-WindowsCampaignLive $c
+    return $c
+}
+
+function Write-WindowsCampaignRecord($C,[string]$Leaf,[string]$Text) {
+    if ($Leaf -cne 'campaign.bound' -and $Leaf -cnotmatch "\A$wcRun\.(?:intent|complete)\z") { throw 'Unrecognized durable campaign record.' }
+    # All names come from validated row identity/closed suffixes. CreateNew is
+    # the spend operation. Never replace, erase, or repair a partial receipt.
+    $path=Join-Path $C.Root $Leaf; Assert-WindowsCampaignProtection $C.Root $C.Root
+    $bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes($Text)
+    $f=[IO.FileStream]::new($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::WriteThrough)
+    try { $f.Write($bytes,0,$bytes.Length); $f.Flush($true) } finally { $f.Dispose() }
+    Assert-WindowsCampaignProtection $path $C.Root
+}
+
+function Read-WindowsCampaignRecord($C,[string]$Leaf) {
+    return Get-WindowsCampaignFile -Path (Join-Path $C.Root $Leaf) -ProtectedRoot $C.Root -Text
+}
+
+function Get-WindowsCampaignBinding($C) { return "windows-10-l2-bound-v1 $($C.PlanSha256) $($C.ManifestSha256) $($C.GrantId) $($C.VmId)`n" }
+function Get-WindowsCampaignIntent($C,$Row,[string]$Prior) { return "windows-10-l2-intent-v1 $($C.PlanSha256) $($C.GrantId) $($Row.trial) $($Row.run) $($Row.issue) $($Row.gate) $($Row.sha256) prior=$Prior`n" }
+
+function Read-WindowsCampaignBoot($C,$Row,[string]$Pin) {
+    $boot=Read-WindowsCampaignRecord $C ($Row.run+'.boot.json')
+    if ($Pin -cnotmatch "\A$wcHash\z" -or $boot.Hash -cne $Pin) { throw 'Missing or changed attributed boot receipt.' }
+    $b=ConvertFrom-Json -InputObject $boot.Text -ErrorAction Stop
+    if ($b.run -cne $Row.run -or ($b.trial -isnot [int] -and $b.trial -isnot [long]) -or $b.trial -ne $Row.trial -or $b.vm -cne $C.VmId -or $b.media -cne $Row.sha256 -or $b.phase -cne 'boot' -or $b.data.state -cne 'Running' -or
+        $b.data.iso -cne $Row.iso -or $b.data.parent -cnotmatch "\A$wcGuid\z" -or $b.data.child -cnotmatch "\A$wcGuid\z" -or $b.data.parent -ceq $b.data.child) { throw 'Boot receipt is not a same-row witnessed boot.' }
+    $hashes=foreach ($phase in 'checkpoint','mount','firmware','started') {
+        $effect=Read-WindowsCampaignRecord $C ($Row.run+".$phase.json")
+        $e=ConvertFrom-Json -InputObject $effect.Text -ErrorAction Stop
+        if ($e.phase -cne $phase -or $e.run -cne $b.run -or $e.vm -cne $b.vm -or $e.media -cne $b.media -or ($e.trial -isnot [int] -and $e.trial -isnot [long]) -or $e.trial -ne $Row.trial -or
+            $e.data.parent -cne $b.data.parent -or $e.data.child -cne $b.data.child -or ($phase -ceq 'started' -and ($e.data.state -cne 'Running' -or $e.data.startUtc -cne $b.data.startUtc))) { throw 'Inconsistent same-run effect/lineage receipt.' }
+        $effect.Hash
+    }
+    if ($b.data.console -isnot [array] -or $b.data.console.Count -ne 3) { throw 'Incomplete boot observation window.' }
+    $seconds=1,5,15
+    for ($i=0;$i -lt 3;$i++) {
+        $name=$Row.run+'.console-'+$seconds[$i]+'.png'; $frame=$b.data.console[$i]
+        if ($frame.file -cne $name -or $frame.sha256 -cnotmatch "\A$wcHash\z") { throw 'Invalid attributed capture.' }
+        $image=Get-WindowsCampaignFile (Join-Path $C.Root $name) $C.Root
+        if (!$image.Length -or $image.Hash -cne $frame.sha256) { throw 'Missing or changed attributed capture.' }
+    }
+    $finished=if ($b.utc -is [datetime]) { [datetimeoffset]$b.utc } else {
+        [datetimeoffset]::ParseExact($b.utc,"yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'",[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal)
+    }
+    if ($finished -lt $C.Issued -or $finished -gt [datetimeoffset]::UtcNow -or $finished -ge $C.Expiry) { throw 'Boot observation is outside its grant.' }
+    return @{Effects=($hashes -join ' ');Parent=$b.data.parent;Child=$b.data.child;Finished=$finished}
+}
+
+function Read-WindowsCampaignReview($C,$Row,$Complete,[string]$Boot,[datetimeoffset]$BootUtc) {
+    # A trusted reviewer extracts the run-tagged UTF-8 guest transcript from the
+    # same cold boot, and publishes review LAST. Console PNGs are never read as
+    # proof. The reviewer, not a screenshot classifier, attests guest provenance.
+    $review=Read-WindowsCampaignRecord $C ($Row.run+'.review')
+    $head="windows-10-l2-review-v1`nplan=$($C.PlanSha256)`ntrial=$($Row.trial)`nrun=$($Row.run)`nvm=$($C.VmId)`nmedia=$($Row.sha256)`ncompletion=$($Complete.Hash)`nboot=$Boot`n"
+    $m=[regex]::Match($review.Text,'\A'+[regex]::Escape($head)+"guest=($wcHash)\nreviewer=([A-Za-z0-9][A-Za-z0-9._-]{0,63})\nutc=($wcUtc)\nresult=(kernel|installed|failed|ambiguous)\norderlyOff=(yes|no)\n\z")
+    if (!$m.Success) { throw 'Invalid or cross-run external review.' }
+    $stamp=ConvertTo-WindowsCampaignTime $m.Groups[3].Value
+    if ($stamp -lt $C.Issued -or $stamp.ToUnixTimeSeconds() -lt $BootUtc.ToUnixTimeSeconds() -or $stamp -gt [datetimeoffset]::UtcNow -or $stamp -ge $C.Expiry) { throw 'External review is outside this boot or its authorization.' }
+    $outcome=$m.Groups[4].Value
+    if ($outcome -cin 'failed','ambiguous') {
+        $C.Pins[(Join-Path $C.Root ($Row.run+'.review'))]=$review.Hash
+        throw 'Reviewer stopped campaign: failed or ambiguous attempt.'
+    }
+    $guest=Read-WindowsCampaignRecord $C ($Row.run+'.guest')
+    if ($guest.Hash -cne $m.Groups[1].Value) { throw 'Reviewed guest transcript changed.' }
+    $guestHead="windows-10-l2-guest-v1`nrun=$($Row.run)`n"
+    # Known Windows 10 client kernel builds. A bare build number, a WinPE
+    # report, or an EFI/console badge cannot identify an installed L2 process.
+    $build='10\.0\.(?:10240|10586|14393|15063|16299|17134|17763|18362|18363|1904[1-5])(?:\.(?:0|[1-9][0-9]{0,5}))?'
+    if ($outcome -ceq 'kernel') {
+        $proof="source=L2-kernel\nevent=kernel-start-after-loader\nbuild=$build\n"
+        if ($Row.gate -cne 'W04' -or $m.Groups[5].Value -cne 'yes') { throw 'Continuation requires reviewed W04 kernel and orderly Off.' }
+    } else {
+        $proof="source=L2-user-process\nboot=cold-installed-not-WinPE-or-Setup\nprocess=[A-Za-z0-9_-]{1,64}\.exe\nbuild=$build\nvolume=Volume\{($wcGuid)\}\n"
+        if ($Row.gate -cne 'W05') { throw 'Installed user-mode completion is confined to W05.' }
+    }
+    $verified=[regex]::Match($guest.Text,'\A'+[regex]::Escape($guestHead)+$proof+'\z')
+    if (!$verified.Success -or ($outcome -ceq 'installed' -and $verified.Groups[1].Value -eq [guid]::Empty.ToString())) { throw 'Missing same-run qualifying guest transcript/build/volume.' }
+    foreach ($entry in @(@('review',$review.Hash),@('guest',$guest.Hash))) {
+        $key=Join-Path $C.Root ($Row.run+'.'+$entry[0]); if ($C.Pins.ContainsKey($key) -and $C.Pins[$key] -cne $entry[1]) { throw 'Accepted evidence changed.' }; $C.Pins[$key]=$entry[1]
+    }
+    return @{Outcome=$outcome;Hash=$review.Hash}
+}
+
+function Get-WindowsCampaignDecision($C) {
+    Assert-WindowsCampaignLive $C
+    $files=@{}; foreach ($path in [IO.Directory]::EnumerateFileSystemEntries($C.Root)) { $files.Add([IO.Path]::GetFileName($path),$true) }
+    $bound=$files.ContainsKey('campaign.bound')
+    if ($bound -and (Read-WindowsCampaignRecord $C 'campaign.bound').Text -cne (Get-WindowsCampaignBinding $C)) { throw 'This campaign store was already bound to a different release.' }
+    $previous=$null; $prior='none'; $decision=$null
+    $parent=$C.Baseline.parent; $ids=@{}; foreach ($id in $C.Baseline.ids) { $ids.Add($id,$true) }
+    foreach ($row in $C.Rows) {
+        $names=@($files.Keys | Where-Object { $_.StartsWith($row.run+'.',[StringComparison]::OrdinalIgnoreCase) })
+        if ($decision -or !$names.Count) {
+            if ($names.Count -or (!$decision -and !$previous -and $bound)) { throw 'Unexpected future spend or partial initial binding.' }
+            if (!$decision) { $decision=@{Action='Ready';Row=$row;Previous=$previous;Prior=$prior} }; continue
+        }
+        if (!$bound -or !$files.ContainsKey($row.run+'.intent') -or !$files.ContainsKey($row.run+'.complete')) { throw 'Orphan artifact or partial attempt: spent, never retry.' }
+        $intent=Read-WindowsCampaignRecord $C ($row.run+'.intent')
+        if ($intent.Text -cne (Get-WindowsCampaignIntent $C $row $prior)) { throw 'Unknown or disconnected campaign spend.' }
+        $complete=Read-WindowsCampaignRecord $C ($row.run+'.complete')
+        $prefix="windows-10-l2-complete-v1 $($intent.Hash) "
+        $m=[regex]::Match($complete.Text,'\A'+[regex]::Escape($prefix)+"Observed ($wcHash) ($wcHash $wcHash $wcHash $wcHash)\n\z")
+        if (!$m.Success) { throw 'Failed, partial or ambiguous boot outcome.' }
+        $boot=$m.Groups[1].Value
+        $observation=Read-WindowsCampaignBoot $C $row $boot
+        if ($observation.Effects -cne $m.Groups[2].Value) { throw 'Protected effect bytes changed after completion.' }
+        if ($observation.Parent -cne $parent -or $observation.Child -eq [guid]::Empty.ToString() -or $ids.ContainsKey($observation.Child)) { throw 'Broken campaign checkpoint lineage.' }
+        $parent=$observation.Child; $ids.Add($parent,$true)
+        foreach ($pair in @(@('intent',$intent.Hash),@('complete',$complete.Hash),@('boot.json',$boot))) {
+            $C.Pins[(Join-Path $C.Root ($row.run+'.'+$pair[0]))]=$pair[1]
+        }
+        if (!$files.ContainsKey($row.run+'.review')) { $decision=@{Action='Wait';Row=$row;Previous=$previous}; continue }
+        $review=Read-WindowsCampaignReview $C $row $complete $boot $observation.Finished; $prior=$review.Hash; $previous=$row
+        if ($review.Outcome -ceq 'installed') { $decision=@{Action='Done';Row=$row;Previous=$row} }
+    }
+    foreach ($leaf in $files.Keys) {
+        if ($leaf -imatch ('\A('+ $wcRun +')\.(.*)\z') -and ($Matches[1] -cnotin $C.Rows.run -or
+            $Matches[2] -cnotin 'intent','complete','checkpoint.json','mount.json','firmware.json','started.json','boot.json','console-1.png','console-5.png','console-15.png','guest','review')) { throw 'Foreign or unrecognized attempt artifact in campaign store.' }
+    }
+    if ($decision) { return $decision }; return @{Action='Exhausted';Row=$previous;Previous=$previous}
+}
+
+function Start-WindowsCampaignAttempt($C,$Row) {
+    $decision=Get-WindowsCampaignDecision $C
+    if ($decision.Action -cne 'Ready' -or ![object]::ReferenceEquals($decision.Row,$Row) -or $C.ActiveRun) { throw 'Row is not the next unspent campaign attempt.' }
+    $issued=Assert-WindowsCampaignGrant $C (Read-WindowsCampaignOwnerComment $C.GrantId) ([datetimeoffset]::UtcNow)
+    if ($issued -ne $C.Issued) { throw 'Campaign owner decision changed.' }
+    Assert-WindowsCampaignLive $C
+    if (!$decision.Previous) { Write-WindowsCampaignRecord $C 'campaign.bound' (Get-WindowsCampaignBinding $C) }
+    Write-WindowsCampaignRecord $C ($Row.run+'.intent') (Get-WindowsCampaignIntent $C $Row $decision.Prior)
+    $C.ActiveRun=$Row.run
+    $key=Join-Path $C.Root ($Row.run+'.intent'); $C.Pins[$key]=(Get-WindowsCampaignFile $key $C.Root).Hash
+    Assert-WindowsCampaignLive $C
+}
+
+function Complete-WindowsCampaignAttempt($C,$Row,[ValidateSet('Observed','Failed')][string]$Result,[string]$BootSha256) {
+    if (!$C.ActiveRun -or $C.ActiveRun -cne $Row.run -or ![object]::ReferenceEquals(@($C.Rows | Where-Object {$_.run -ceq $C.ActiveRun})[0],$Row)) { throw 'Only this invocation may complete its spent row.' }
+    Assert-WindowsCampaignLive $C
+    $intent=Read-WindowsCampaignRecord $C ($Row.run+'.intent')
+    if ($Result -ceq 'Observed') { $detail=$BootSha256+' '+(Read-WindowsCampaignBoot $C $Row $BootSha256).Effects }
+    elseif ($Result -ceq 'Failed' -and !$BootSha256) { $detail='none' } else { throw 'Invalid failed outcome.' }
+    Write-WindowsCampaignRecord $C ($Row.run+'.complete') "windows-10-l2-complete-v1 $($intent.Hash) $Result $detail`n"
+    $C.ActiveRun=$null
+}
