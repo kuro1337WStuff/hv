@@ -309,12 +309,17 @@ function ConvertTo-W04Guid($Value) {
     }
 }
 
-function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $CheckpointEvidence) {
+# Monotonic ticks; the checkpoint observation budget is independent of wall-clock changes.
+function Get-W04ReadbackTick { [Diagnostics.Stopwatch]::GetTimestamp() }
+
+# Strict by default. Only the first post-checkpoint guard may request a Boolean:
+# false means the *entire* original release still verifies; true means the returned
+# child verifies. A mixed view, changed DVD or invalid identity always throws.
+function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $CheckpointEvidence, [switch]$AllowPending) {
     $priorIds = [Collections.Generic.HashSet[guid]]::new([guid[]]$Release.Ids)
     if ($Release.Ids.Count -ne 19 -or $priorIds.Count -ne 19 -or !$priorIds.Contains($Release.SavedId) -or
         !$priorIds.Contains($Release.SavedParent) -or !$priorIds.Contains($Release.BaselineId)) { throw 'Invalid released inventory.' }
     $after = $NewId -ne [guid]::Empty
-    $expectedParent = if ($after) { $NewId } else { $Release.BaselineId }
     $all = @(Get-VMSnapshot -VM $View.VM)
     $seenIds = [Collections.Generic.HashSet[guid]]::new()
     # Deltas are relative to the pinned pre-release set, NOT a name match or
@@ -358,10 +363,13 @@ function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $C
         $observedId = ConvertTo-W04Guid $View.VM.Id
         $observedParent = ConvertTo-W04Guid $View.VM.ParentSnapshotId
     }
+    $pending = $AllowPending -and $after -and $observedParent -eq $Release.BaselineId -and $all.Count -eq $priorIds.Count
+    $expectChild = $after -and !$pending
+    $expectedParent = if ($expectChild) { $NewId } else { $Release.BaselineId }
     if ($observedId -ne $Release.VmId -or $observedParent -ne $expectedParent -or
-        $all.Count -ne ($priorIds.Count + [int]$after) -or $d.addedCount -ne [int]$after -or $d.missingCount -or
+        $all.Count -ne ($priorIds.Count + [int]$expectChild) -or $d.addedCount -ne [int]$expectChild -or $d.missingCount -or
         $d.foreignCount -or $d.duplicateCount -or $d.invalidIdCount -or $d.invalidOwnerCount -or
-        ($after -and ($priorIds.Contains($NewId) -or $d.returnedOccurrences -ne 1))) {
+        ($after -and ($priorIds.Contains($NewId) -or $d.returnedOccurrences -ne [int]$expectChild))) {
         throw 'Released VM parent or inventory changed.'
     }
     $saved = @($all | Where-Object Id -eq $Release.SavedId)
@@ -374,7 +382,7 @@ function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $C
         (ConvertTo-W04Guid $baseline[0].ParentSnapshotId) -ne $Release.SavedId -or [string]$baseline[0].State -cne 'Off' -or
         [string]$baseline[0].SnapshotType -cne 'Standard') { throw 'Preserved trial 147 checkpoint changed.' }
     $children = @($all | Where-Object Name -eq $point)
-    if ($NewId -eq [guid]::Empty) {
+    if (!$expectChild) {
         if ($children.Count) { throw 'The reserved checkpoint name is already in use.' }
     } elseif ($children.Count -ne 1 -or $children[0].Id -ne $NewId -or $children[0].Name -cne $point -or
         (ConvertTo-W04Guid $children[0].ParentSnapshotId) -ne $Release.BaselineId -or [string]$children[0].State -cne 'Off' -or
@@ -383,6 +391,7 @@ function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $C
         $dvd = @(Get-VMDvdDrive -VMSnapshot $snap)
         if ($dvd.Count -ne 1 -or $dvd[0].Path -ine $priorPath) { throw 'Wrong checkpoint DVD.' }
     }
+    if ($AllowPending) { return $expectChild }
 }
 
 function Invoke-W04Boot {
@@ -423,6 +432,7 @@ function Invoke-W04Boot {
         expectedVmId=$release.VmId; savedId=$release.SavedId; baselineId=$release.BaselineId; releasedCount=$release.Ids.Count
         expectedCount=($release.Ids.Count + 1); expectedAddedCount=1
         viewStage=$null; observedVmId=$null; liveParent=$null; inventory=$null
+        pendingReads=0
     }
     try {
         $new = @(Checkpoint-VM -VM $view.VM -SnapshotName $point -Passthru -Confirm:$false)
@@ -434,11 +444,29 @@ function Invoke-W04Boot {
         }
         if ($null -eq $evidence.returnedId) { throw 'Checkpoint identity uncertain; retain intent. Do not retry.' }
         $id = $evidence.returnedId
-        # Verify even after revocation: observing a completed action permits no new one.
+        # Checkpoint-VM has already acted. Only repeat reads, under the same
+        # lock, while the exact released state is still visible (trial 148).
+        # A slow provider read may finish late; its result cannot pass the gate.
+        $deadline = (Get-W04ReadbackTick) + 30L * [Diagnostics.Stopwatch]::Frequency
         $evidence.stage = 'checkpoint.verify'
-        $view = Get-LabView 'Off' $priorPath $evidence
-        Assert-W04Lineage $release $view $id $priorPath $evidence
-        if ($evidence.returnedVmId -ne $release.VmId) { throw 'Uncorroborated checkpoint return owner.' }
+        while ($true) {
+            if ($evidence.pendingReads) {
+                Assert-W04Authority -Release $release
+                Assert-QueueActive
+                if ((Get-W04ReadbackTick) -ge $deadline) { throw 'W04 checkpoint readback timed out; retain intent.' }
+            }
+            $view = Get-LabView 'Off' $priorPath $evidence
+            $verified = Assert-W04Lineage $release $view $id $priorPath $evidence -AllowPending
+            if ($evidence.returnedVmId -ne $release.VmId) { throw 'Uncorroborated checkpoint return owner.' }
+            if ($evidence.pendingReads -or !$verified) {
+                Assert-W04Authority -Release $release
+                Assert-QueueActive
+            }
+            if ((Get-W04ReadbackTick) -ge $deadline) { throw 'W04 checkpoint readback timed out; retain intent.' }
+            if ($verified) { break }
+            ++$evidence.pendingReads
+            Start-Sleep -Milliseconds 250
+        }
         $evidence.stage = 'checkpoint.receipt'
         Write-W04Receipt -Release $release -Phase checkpoint -CheckpointId $id
         $evidence.stage = 'mount.guard'
