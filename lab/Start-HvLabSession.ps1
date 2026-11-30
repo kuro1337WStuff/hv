@@ -343,7 +343,7 @@ public static class HvSessionDirectory {
     $directoryLocks.Add((Lock-Directory (Join-Path $root 'build\runs')))
     $worker = Join-Path $private 'Invoke-HvQueue.ps1'
     $trusted = @{
-        'Invoke-HvQueue.ps1'='51fb918a70a24b27035e5da1a5e2dd86ba4c6e1210785d09c22857c5086bd719'
+        'Invoke-HvQueue.ps1'='fb399c0813e96016967ca3b5ce9ead49b3ccfdf532bac7d00e5991e72fc0bc7a'
         'HvW04Release.ps1'='28e6849f396d812d5fc98430a1bfa9a21b6e585627987ecb99f913ea53931d16'
         'Receive-HvHandoff.ps1'='87780e5797d51dd3f74ba1815491dbcf52f74d767d8a301f6b9fd2eb1084641b'
         'HvConsole.ps1'='921c4638be60b02d76930a7a881bb376a8fe599c61c6d8f5b3b3d36ca2510275'

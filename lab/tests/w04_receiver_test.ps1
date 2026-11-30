@@ -60,6 +60,17 @@ function Get-VMSnapshot($VM) {
 function Get-VMDvdDrive($VM,$VMSnapshot) {
     if ($null -ne $VMSnapshot) {
         if (!$fx.Snapshots.Contains($VMSnapshot)) { throw 'Fixture: unknown snapshot' }
+        if ($fx.HiddenChild) {
+            if ($VMSnapshot.Id -eq $fx.Release.SavedId) { ++$fx.OldSavedDvdReads }
+            if ($VMSnapshot.Id -eq $fx.Release.BaselineId) { ++$fx.OldBaselineDvdReads }
+        } elseif ($VMSnapshot.Id -eq $fx.CreatedId) {
+            # The corroborating read started in time; the gate can close before it returns.
+            switch ($fx.Case) {
+                'post late exact' { $fx.Tick = $fx.StartTick + 31L * [Diagnostics.Stopwatch]::Frequency }
+                'post veto during exact' { $fx.Revoked = $true }
+                'post STOP during exact' { $fx.Stopped = $true }
+            }
+        }
         return [pscustomobject]@{ Id=$fx.Disc.Id; Path=$VMSnapshot.DvdPath }
     }
     if ($VM -ne $fx.VM) { throw 'Fixture: wrong DVD lookup' }
@@ -80,6 +91,30 @@ function Assert-W04Authority($Release) {
     if ($fx.LeaseOccupied) { throw 'Synthetic occupied lease' }
 }
 function Assert-QueueActive { if ($fx.Stopped) { throw 'Synthetic run STOP' } }
+function Get-W04ReadbackTick { $fx.Tick }
+function Start-Sleep([int]$Milliseconds) {
+    if ($Milliseconds -ne 250 -or !$fx.HiddenChild -or ($fx.Trace -join ':') -cne 'receipt:intent:checkpoint') {
+        throw 'Fixture: unexpected readback delay'
+    }
+    ++$fx.ReadbackSleeps
+    if ($fx.SnapshotReads -ne 2 + $fx.ReadbackSleeps -or $fx.VmReads -ne $fx.SnapshotReads -or
+        $fx.OldSavedDvdReads -ne $fx.ReadbackSleeps -or $fx.OldBaselineDvdReads -ne $fx.ReadbackSleeps) {
+        throw 'Fixture: delay without fully reading the released VM, inventory and both snapshot DVDs'
+    }
+    if ($fx.ReadbackSleeps -gt $fx.ExpectedSleeps) { throw 'Fixture: retry on invalid or expired readback' }
+    if ($fx.Case -eq 'post old forever') {
+        $seconds = if ($fx.ReadbackSleeps -eq 1) { 29 } else { 30 }
+        $fx.Tick = $fx.StartTick + $seconds * [Diagnostics.Stopwatch]::Frequency
+        return
+    }
+    $fx.Tick += [long]([Diagnostics.Stopwatch]::Frequency / 4)
+    if ($fx.Case -eq 'post pending veto') { $fx.Revoked = $true }
+    if ($fx.Case -eq 'post pending STOP') { $fx.Stopped = $true }
+    # The provider publishes the existing effect; it never checkpoints again.
+    $fx.Snapshots.Add($fx.HiddenChild)
+    $fx.VM.ParentSnapshotId = $fx.HiddenChild.Id
+    $fx.HiddenChild = $null
+}
 function Wait-Interruptible([int]$Milliseconds) {
     if ($Milliseconds -ne 5000 -or $fx.Waited -or ($fx.Trace -join ':') -cne 'receipt:intent:checkpoint:receipt:checkpoint') {
         throw 'Fixture: expected one stop window between checkpoint and mount'
@@ -106,9 +141,24 @@ function Checkpoint-VM($VM,$SnapshotName,[switch]$Passthru,$Confirm) {
     $fx.Actions.Add('checkpoint'); $fx.Trace.Add('checkpoint')
     if ($VM -ne $fx.VM -or !$Passthru -or $SnapshotName -cne $point) { throw 'Fixture: wrong checkpoint arguments' }
     $s = New-Snapshot ([guid]::NewGuid()) $VM.ParentSnapshotId $VM.State $SnapshotName $fx.Disc.Path
-    $fx.Snapshots.Add($s); $VM.ParentSnapshotId = $s.Id
+    if ($fx.Delayed) {
+        $fx.HiddenChild = $s
+    } else {
+        $fx.Snapshots.Add($s); $VM.ParentSnapshotId = $s.Id
+    }
     $fx.CreatedId = $s.Id
     switch ($fx.Case) {
+        'post old rows child parent' { $VM.ParentSnapshotId = $s.Id }
+        'post old rows other parent' { $VM.ParentSnapshotId = $fx.OtherId }
+        'post old changed saved parent' { $fx.Snapshots[17].ParentSnapshotId = $fx.OtherId }
+        'post old changed baseline parent' { $fx.Snapshots[18].ParentSnapshotId = $fx.OtherId }
+        'post old changed saved DVD' { $fx.Snapshots[17].DvdPath = $returnPath }
+        'post old changed baseline DVD' { $fx.Snapshots[18].DvdPath = $returnPath }
+        'post old name collision' { $fx.Snapshots[0].Name = $SnapshotName }
+        'post old changed inventory' { $fx.Snapshots[0].Id = $fx.OtherId }
+        'post old wrong owner' { $fx.Snapshots[0].VMId = $fx.OtherId }
+        'post old returned released ID' { return $fx.Snapshots[0] }
+        'post old returned foreign owner' { return [pscustomobject]@{ Id=$s.Id; VMId=$fx.OtherId } }
         'post foreign owner' { $fx.Snapshots[0].VMId = $fx.OtherId }
         'post substituted ID' { $fx.Snapshots[0].Id = $fx.OtherId }
         'post duplicate ID' { $fx.Snapshots[0].Id = $fx.Snapshots[1].Id }
@@ -164,6 +214,7 @@ function Invoke-Case($Case) {
     $fx = @{
         Authorized=$true; Revoked=$false; Stopped=$false; Spent=$false; RevokeAtCheckpoint=$false
         Case=$Case; OtherId=[guid]::NewGuid(); VmReads=0; SnapshotReads=0
+        StartTick=9000000000000L; Tick=9000000000000L; ReadbackSleeps=0; OldSavedDvdReads=0; OldBaselineDvdReads=0
         Actions=[Collections.Generic.List[string]]::new(); Trace=[Collections.Generic.List[string]]::new()
         Receipts=[Collections.Generic.List[string]]::new(); Snapshots=[Collections.Generic.List[object]]::new()
         Disc=[pscustomobject]@{ Id=$driveId; Path=$priorPath }
@@ -226,9 +277,19 @@ function Invoke-Case($Case) {
     }
     $point = "HvQueue before $runId"
     $failed = $false
+    $fx.ExpectedSleeps = switch ($Case) {
+        'post old forever' { 2 }
+        { $_ -in 'valid delayed child','post pending veto','post pending STOP','post late exact',
+            'post veto during exact','post STOP during exact' } { 1 }
+        default { 0 }
+    }
+    $fx.Delayed = $Case -like 'post old *' -or $fx.ExpectedSleeps -gt 0
     try { Invoke-W04Boot 6>$null } catch {
         if ($Case -like 'valid*' -or $_.FullyQualifiedErrorId -ne $_.Exception.Message -or $_.Exception.Message -like 'Fixture:*') { throw }
-        if ($Case -eq 'revoke after checkpoint' -and $_.Exception.Message -cne 'Synthetic missing or revoked authority') { throw }
+        if ($Case -in 'revoke after checkpoint','post pending veto','post veto during exact' -and
+            $_.Exception.Message -cne 'Synthetic missing or revoked authority') { throw }
+        if ($Case -in 'post pending STOP','post STOP during exact' -and $_.Exception.Message -cne 'Synthetic run STOP') { throw }
+        if ($Case -in 'post old forever','post late exact' -and $_.Exception.Message -notlike '*timed out*') { throw }
         $failed = $true
     }
     $rows = @($events.ToString().Split([char]10) | Where-Object { $_.Trim() } | ForEach-Object { ConvertFrom-Json $_ })
@@ -236,6 +297,8 @@ function Invoke-Case($Case) {
     if (@($rows | Where-Object state -ceq 'PASS').Count) { throw 'Boot is not a console verdict' }
     $obs = @($rows | Where-Object state -ceq 'W04_OBSERVATION')
     $actions = $fx.Actions -join ':'
+    $sleeps = $fx.ExpectedSleeps
+    if ($fx.ReadbackSleeps -ne $sleeps) { throw "Unexpected readback sleeps for ${Case}: $($fx.ReadbackSleeps)" }
     if ($Case -like 'valid*') {
         if ($obs.Count) { throw 'Unexpected failure evidence for ordered transition' }
         $expected = 'receipt:intent:checkpoint:receipt:checkpoint:mount:receipt:mount:firmware:receipt:firmware:boot:receipt:boot'
@@ -267,12 +330,33 @@ function Invoke-Case($Case) {
         $returnOwner = switch ($Case) {
             'post foreign return' { $fx.OtherId.ToString() }; 'post missing return owner' { $null }; default { $vmId.ToString() }
         }
-        $liveParent = if ($Case -eq 'post stale parent') { $ids[18] } else { $fx.CreatedId }
+        if ($Case -eq 'post old returned released ID') { $returned = $ids[0] }
+        if ($Case -eq 'post old returned foreign owner') { $returnOwner = $fx.OtherId.ToString() }
+        $oldRows = $Case -like 'post old *' -or $Case -in 'post pending veto','post pending STOP'
+        $liveParent = if ($Case -eq 'post old rows other parent') { $fx.OtherId }
+            elseif ($Case -eq 'post stale parent' -or ($oldRows -and $Case -ne 'post old rows child parent')) { $ids[18] }
+            else { $fx.CreatedId }
+        $reads = if ($Case -in 'post late exact','post old forever','post veto during exact','post STOP during exact') { 4 } else { 3 }
         if ($e.stage -cne 'checkpoint.verify' -or $e.viewStage -cne $e.stage -or $e.returnCount -ne 1 -or
             $e.returnedId -ne $returned.ToString() -or $e.returnedVmId -ne $returnOwner -or
             $e.observedVmId -ne $vmId.ToString() -or $e.liveParent -ne $liveParent.ToString() -or
-            $fx.VmReads -ne 3 -or $fx.SnapshotReads -ne 3) { throw "Wrong point-in-time readback for $Case" }
+            $e.pendingReads -ne $sleeps -or $fx.VmReads -ne $reads -or $fx.SnapshotReads -ne $reads) {
+            throw "Wrong point-in-time readback for $Case"
+        }
         $d = $e.inventory
+        if ($oldRows) {
+            $changed = [int]($Case -eq 'post old changed inventory')
+            $foreign = [int]($Case -eq 'post old wrong owner')
+            if ($d.count -ne 19 -or $d.addedCount -ne $changed -or $d.missingCount -ne $changed -or
+                ($changed -and ($d.addedIds[0] -ne $fx.OtherId.ToString() -or $d.missingIds[0] -ne $ids[0].ToString())) -or
+                $d.foreignCount -ne $foreign -or ($foreign -and ($d.foreign[0].id -ne $ids[0].ToString() -or
+                    $d.foreign[0].vmId -ne $fx.OtherId.ToString())) -or
+                $d.returnedOccurrences -ne [int]($Case -eq 'post old returned released ID') -or
+                $d.invalidIdCount -or $d.invalidOwnerCount -or $d.duplicateCount) {
+                throw "Wrong pending/invalid baseline evidence for $Case"
+            }
+            return
+        }
         $extra = if ($Case -eq 'post excess rows') { 24 } else { 0 }
         $added = if ($Case -eq 'post substituted ID') { @($fx.OtherId,$fx.CreatedId) } else { $fx.CreatedId }
         $lostBaseline = $Case -eq 'post lost baseline'
@@ -306,6 +390,11 @@ foreach ($c in 'valid','empty drive','different DVD','same stem wrong digest','e
     'spent run replay','disguised spent run',
     'direct mode','different lane','diagnostic PASS pin','occupied lease',
     'wrong candidate path','wrong profile','extra item','bad loader bytes','bad return bytes','ambiguous child receipt','revoke after checkpoint',
+    'valid delayed child','post old forever','post late exact','post pending veto','post pending STOP',
+    'post veto during exact','post STOP during exact',
+    'post old rows child parent','post old rows other parent','post old changed inventory','post old wrong owner',
+    'post old changed saved parent','post old changed baseline parent','post old changed saved DVD','post old changed baseline DVD',
+    'post old name collision','post old returned released ID','post old returned foreign owner',
     'valid typed IDs','post foreign owner','post substituted ID','post duplicate ID','post excess rows','post stale parent',
     'post wrong child parent','post wrong child state','post wrong child type','post wrong child DVD','post lost baseline','post missing return owner',
     'post different returned ID','post foreign return','post unknown return','post invalid return','post collection return',

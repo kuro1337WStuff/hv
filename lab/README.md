@@ -10,7 +10,11 @@ The default order is `l2`, `cpuid`, `npt-write`, `npt-remap`, `npt-cross`. To re
 
 ### Bench A runner: W04 return witness
 
-The [trial 148 reservation](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7244196859) names one cold boot of the frozen `l1-w04-return` image. Its starting state is **Off, with 19 retained checkpoints**. The live parent is the Off checkpoint created by [147](https://github.com/kuro1337WStuff/hv/blob/main/journal/trials/147.md#checkpoint-reconciliation), not its Saved parent from 146. Under the A lock the worker must see all 19, then exactly one new Off child of the released live parent, before it can mount the image. A mismatch stops the transaction; a partial intent is never retried.
+In [trial 148](https://github.com/kuro1337WStuff/hv/blob/main/journal/trials/148.md#checkpoint-readback), `Checkpoint-VM` returned the correct child before Hyper-V exposed it in the checkpoint inventory. The original 19 checkpoints were still visible, and the VM still reported the old live parent. The receiver stopped before mount. A later locked read found the exact twentieth checkpoint. **148 is spent**; these host controls do not release that tree or reserve another boot.
+
+The W04 worker calls `Checkpoint-VM` once. Under the A lock, it accepts the returned child only when the VM's live parent, full ID set, owner, checkpoint lineage and prior DVD all agree. If the *entire* released state is still visible, it checks the vetoes and samples again after 250 ms, with a 30-second monotonic deadline. Mixed old/new observations, changed evidence, provider errors or a late result stop before mount. Only reads repeat; no receipt is reconstructed from a later inspection.
+
+The 30 seconds bound **acceptance**, not how long a synchronous Hyper-V call can block. If the provider hangs, the worker keeps the A lock and cannot mount; a late reply is refused. Do not terminate it to free the lane or start a second worker on timeout.
  
 For a one-shot submission, `hv_queue.send_session_documents` takes the already checked queue, manifest and descriptor bytes. Replacing those files after qualification cannot redirect this send. The transport still checks the connected loopback peer's PID. It does not grant admission: the caller verifies authorization and creates the exclusive reservation before sending. A missing acknowledgment is uncertain, not permission to retry.
 
