@@ -1,0 +1,22 @@
+{
+  "title": "W04 sender and receiver binding",
+  "records": [
+    {
+      "label": "Single-use sender and receiver binding",
+      "scope": "host",
+      "status": "passed",
+      "trial": "149",
+      "commit": "39302f81e4b2",
+      "source": "journal/trials/149.md"
+    },
+    {
+      "label": "Retained checkpoint tree and loader DVD",
+      "scope": "host",
+      "status": "passed",
+      "trial": "149",
+      "commit": "39302f81e4b2",
+      "source": "journal/trials/149.md"
+    }
+  ],
+  "comparisons": []
+}
