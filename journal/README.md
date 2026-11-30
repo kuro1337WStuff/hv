@@ -4,7 +4,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
-**[149 · W04 sender and receiver host-qualified; no guest run](trials/149.md#sender-and-receiver-qualification).** The pair passed disposable transport tests and checked the real 20-checkpoint Off baseline without changing A. The live listener handoff is next.
+**[149 · Owner decision verified; A held before dispatch](trials/149.md#approved-cutover-listener-did-not-retire).** The original 148 listener did not exit during the 180-second witness window. Trial 149 remains unspent; no checkpoint or guest boot.
 
 **[148 · Checkpoint created; Windows guest not booted](trials/148.md#checkpoint-readback).** The A listener handoff succeeded. The receiver stopped before mount: it saw the old 19-checkpoint inventory immediately after the call returned. A later locked read confirmed the returned Off child as the twentieth checkpoint. The trial is spent.
 
