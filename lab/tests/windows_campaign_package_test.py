@@ -23,9 +23,25 @@ class CampaignPackageTest(unittest.TestCase):
             parent = 'a19af74c-4d82-4522-ad96-8a8d85a087a1'
             row = {'trial': 150, 'run': '3' * 32, 'gate': 'W04', 'iso': media.name, 'sha256': digest(media)}
             spec = root / 'spec.json'
-            spec.write_text(json.dumps({'campaign': '4' * 32, 'expires': '2026-12-02T12:00:00Z', 'baseline': {'parent': parent, 'ids': [parent], 'dvd': '0' * 64}, 'rows': [row]}), encoding='utf-8')
-            stage = root / 'offline'
-            plan = prepare(spec, board, stage)
+            loader = 'd4ae62551bed9d40024fb8572183d88fcc6cc67db3b37a11c7509c4c18710e98'
+            returned = 'd4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e'
+            cold = {'parent': parent, 'ids': [parent]}
+            inputs = {'campaign': '4' * 32, 'expires': '2026-12-02T12:00:00Z', 'rows': [row]}
+            for baseline in ({'dvd': loader}, {'dvdProfile': 'other', 'dvd': returned},
+                             {'dvdProfile': '../loader', 'dvd': loader}, {'dvdProfile': 'loader', 'dvd': returned},
+                             {'dvdProfile': 'loader', 'dvd': loader, 'DVDProfile': 'return'}):
+                with self.subTest(baseline=baseline):
+                    spec.write_text(json.dumps(dict(inputs, baseline={**cold, **baseline})), encoding='utf-8')
+                    with self.assertRaises(ValueError):
+                        prepare(spec, board, root / 'invalid')
+                    self.assertFalse((root / 'invalid').exists())
+            for profile, pin in (('return', returned), ('loader', loader)):
+                inputs['baseline'] = dict(cold, dvdProfile=profile, dvd=pin)
+                spec.write_text(json.dumps(inputs), encoding='utf-8')
+                stage = root / profile
+                plan = prepare(spec, board, stage)
+                self.assertTrue(plan.read_bytes().startswith(b'windows-10-l2-campaign-v2\n'))
+                self.assertIn(f'\ndvd={profile} {pin}\n'.encode('ascii'), plan.read_bytes())
             self.assertEqual(board.read_bytes(), original)
             self.assertFalse((stage / 'grant.id').exists())
             self.assertEqual((stage / 'media' / (row['sha256'] + '.iso')).read_bytes(), media.read_bytes())
@@ -46,6 +62,10 @@ class CampaignPackageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'media'):
                 prepare(spec, board, root / 'another')
             self.assertFalse((root / 'another').exists())
+            ambiguous = json.dumps(inputs).replace('"dvdProfile": "loader"', '"dvdProfile": "return", "dvdProfile": "loader"')
+            spec.write_text(ambiguous, encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                prepare(spec, board, root / 'invalid')
 
 
 if __name__ == '__main__':

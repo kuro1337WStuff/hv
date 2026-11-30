@@ -9,6 +9,8 @@ $temp=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('hv
 $utf8=[Text.UTF8Encoding]::new($false,$true)
 $fixtureId=8000000500L
 $parentId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+$loaderPin='d4ae62551bed9d40024fb8572183d88fcc6cc67db3b37a11c7509c4c18710e98'
+$returnPin='d4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e'
 $fixtureIssued=[datetimeoffset]::UtcNow.AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
 $fixtureExpires=[datetimeoffset]::UtcNow.AddHours(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
 
@@ -39,7 +41,7 @@ function New-Fixture([int]$Count,[bool]$Installed) {
         gates=@{W04=$wcKernel;W05=$wcInstalled};admissions=@{'219'=@{gate='W04';observation=$wcKernel}}}
     if ($Installed) { $f.policy.admissions.Add('263',@{gate='W05';observation=$wcInstalled}) }
     Put $f.board (ConvertTo-Json $f.policy -Depth 5 -Compress)
-    $lines=@('windows-10-l2-campaign-v1',"campaign=$campaign",'bench=A',"vm=HV-SVM-L1-A:$wcVm","expires=$fixtureExpires",('manifest='+(Fixture-Digest $mp)),('policy='+(Fixture-Digest $f.board)),"parent=$parentId","ids=$parentId",('dvd='+('a'*64)))
+    $lines=@('windows-10-l2-campaign-v2',"campaign=$campaign",'bench=A',"vm=HV-SVM-L1-A:$wcVm","expires=$fixtureExpires",('manifest='+(Fixture-Digest $mp)),('policy='+(Fixture-Digest $f.board)),"parent=$parentId","ids=$parentId","dvd=loader $loaderPin")
     for ($i=1;$i -le $Count;$i++) {
         $gate=if ($Installed -and $i -eq $Count) { '263 W05' } else { '219 W04' }
         $lines+='row='+[string](149+$i)+' '+([string]$i*32)+' '+$gate+' '+([string]$i*64)
@@ -94,10 +96,25 @@ try {
     }
     $f=New-Fixture 2 $true; $p=Get-WindowsCampaignPlan $f.plan
     Check ($p.Rows.Count -eq 2 -and $p.MaxAttempts -eq 4 -and $p.PlanSha256 -ceq $f.pin -and $p.OwnerText.Contains($p.ManifestSha256)) 'unsigned queue review'
+    foreach ($dvdProfile in 'loader','return') {
+        $pin=if ($dvdProfile -ceq 'loader') { $loaderPin } else { $returnPin }
+        Put $f.plan ($f.bytes.Replace("dvd=loader $loaderPin","dvd=$dvdProfile $pin"))
+        $plan=Get-WindowsCampaignPlan $f.plan
+        $expected='C:\Users\Loki\projects\hv-lane-a\lab\media\hv-l1-w04-'+$dvdProfile+'-'+$pin.ToUpperInvariant()+'.iso'
+        Check ($plan.Baseline.dvdPath -ceq $expected -and $plan.Baseline.dvdSha256 -ceq $pin -and $plan.Baseline.dvdProfile -ceq $dvdProfile -and $plan.OwnerText.Contains("dvd=$dvdProfile $pin ")) 'exact reviewed baseline'
+    }
+    Refuses { Open-Fixture $f } 'selected campaign bytes'
     $badPlans=@($f.bytes.Replace('row=150','row=149'),$f.bytes.Replace('row=151','row=150'),$f.bytes.Replace(('2'*32)+' 263',('1'*32)+' 263'),
         $f.bytes.Replace(('2'*64)+"`n",('1'*64)+"`n"),$f.bytes.Replace('219 W04','263 W05'),$f.bytes.Replace('219 W04','224 W04'),$f.bytes.Replace('bench=A','bench=B'),
         $f.bytes.Replace($wcVm,'00000000-0000-0000-0000-000000000000'),$f.bytes.Replace(('1'*32)+' 219','e7e42cda4d7a4a81b2b1e765c8c5f1b0 219'),
         $f.bytes.Replace('row=150','command=ignored row=150'),$f.bytes.Replace("`n","`r`n"),$f.bytes.TrimEnd(),($f.bytes+("row=152 "+('4'*32)+' 263 W05 '+('4'*64)+"`n")*3))
+    $record="dvd=loader $loaderPin"
+    foreach ($badDvd in "dvd=$loaderPin","dvd=unknown $loaderPin","dvd=..\loader $loaderPin","dvd=LOADER $loaderPin","dvd=return $loaderPin","dvd=loader $returnPin","$record`ndvd=return $returnPin") {
+        $badPlans+=$f.bytes.Replace($record,$badDvd)
+    }
+    $badPlans+=$f.bytes.Replace("$record`n",'')
+    $badPlans+=$f.bytes.Replace('campaign-v2','campaign-v1').Replace($record,"dvd=$loaderPin")
+    $badPlans+=$f.bytes.Replace(('1'*64)+"`n","$loaderPin`n")
     foreach ($bad in $badPlans) { Put $f.plan $bad; Refuses { Get-WindowsCampaignPlan $f.plan } '' }; Put $f.plan $f.bytes
     $selector=Join-Path $f.root 'grant.id'; Remove-FixtureFile $selector
     Refuses { Open-Fixture $f } ''; Check (![IO.File]::Exists($selector)) 'no automatic enrollment'

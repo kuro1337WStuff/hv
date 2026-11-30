@@ -9,6 +9,12 @@ $wcVm = 'af1b9ae6-ff90-4d62-9aab-43cb3794bf97'
 $wcKernel = 'Windows kernel starts: a build-identified kernel event from L2 follows the boot loader in the same run, not merely a logo or firmware message.'
 $wcInstalled = 'Installed Windows 10 reaches user mode: an L2-local process reports the Windows build and installed system volume after a cold boot, correlated with the standalone L1 run. WinPE or Setup alone does not pass.'
 $wcScripts = 'Invoke-WindowsBootCampaign.ps1','WindowsBootCampaign.ps1','HvConsole.ps1'
+# Only trial 149's two released lane-A media identities are initial baselines.
+# Later rows use the previous row's protected hash-named ISO, never this map.
+$wcDvdPins=@{
+    loader='d4ae62551bed9d40024fb8572183d88fcc6cc67db3b37a11c7509c4c18710e98'
+    return='d4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e'
+}
 
 function Assert-WindowsCampaignPlainPath([string]$Path) {
     if ($Path -cnotmatch '\A[A-Za-z]:\\' -or [IO.Path]::GetFullPath($Path) -cne $Path) { throw 'Expected a canonical local campaign path.' }
@@ -105,27 +111,28 @@ function ConvertTo-WindowsCampaignTime([string]$Value) {
 function Get-WindowsCampaignPlan([string]$Path) {
     $file=Get-WindowsCampaignFile -Path $Path -Text
     if ($file.Length -gt 16384) { throw 'Oversized campaign plan.' }
-    $header="\Awindows-10-l2-campaign-v1\ncampaign=($wcRun)\nbench=A\nvm=HV-SVM-L1-A:($wcVm)\nexpires=($wcUtc)\nmanifest=($wcHash)\npolicy=($wcHash)\nparent=($wcGuid)\nids=($wcGuid(?:,$wcGuid){0,63})\ndvd=($wcHash)\n"
+    $header="\Awindows-10-l2-campaign-v2\ncampaign=($wcRun)\nbench=A\nvm=HV-SVM-L1-A:($wcVm)\nexpires=($wcUtc)\nmanifest=($wcHash)\npolicy=($wcHash)\nparent=($wcGuid)\nids=($wcGuid(?:,$wcGuid){0,63})\ndvd=(loader|return) ($wcHash)\n"
     $line="row=([1-9][0-9]{2,8}) ($wcRun) (219 W04|263 W05) ($wcHash)\n"
     $m=[regex]::Match($file.Text,$header+"((?:$line){1,4})\z")
     if (!$m.Success) { throw 'Invalid bounded campaign plan. Expected canonical LF records and 1..4 rows.' }
     $p=@{Campaign=$m.Groups[1].Value; VmId=$wcVm; Expires=$m.Groups[3].Value; ManifestSha256=$m.Groups[4].Value; PolicySha256=$m.Groups[5].Value; PlanSha256=$file.Hash; MaxAttempts=4}
     $p.Expiry=ConvertTo-WindowsCampaignTime $p.Expires
-    $ids=$m.Groups[7].Value.Split(','); $parent=$m.Groups[6].Value; $dvd=$m.Groups[8].Value
+    $ids=$m.Groups[7].Value.Split(','); $parent=$m.Groups[6].Value; $dvdProfile=$m.Groups[8].Value; $dvd=$m.Groups[9].Value
     for ($i=0;$i -lt $ids.Length;$i++) {
         if ($ids[$i] -eq [guid]::Empty.ToString() -or ($i -gt 0 -and [string]::CompareOrdinal($ids[$i-1],$ids[$i]) -ge 0)) { throw 'Expected unique sorted nonzero checkpoint IDs.' }
     }
     if ($parent -cnotin $ids) { throw 'Cold parent not in released inventory.' }
-    $p.Baseline=@{parent=$parent;ids=$ids;dvdSha256=$dvd;dvdPath=('C:\Users\Loki\projects\hv-lane-a\lab\media\hv-l1-w04-return-'+$dvd.ToUpperInvariant()+'.iso')}
+    if ($dvd -cne $wcDvdPins[$dvdProfile]) { throw 'Wrong released DVD pin for the selected baseline profile.' }
+    $p.Baseline=@{parent=$parent;ids=$ids;dvdProfile=$dvdProfile;dvdSha256=$dvd;dvdPath="C:\Users\Loki\projects\hv-lane-a\lab\media\hv-l1-w04-${dvdProfile}-$($dvd.ToUpperInvariant()).iso"}
     $p.Rows=@(); $last=149; $seenRuns=@{}; $seenMedia=@{$dvd=$true}; $sawW05=$false
     foreach ($spent in '1f0eceeb4492541ab6a0b8bc6b49bd17','2f7673deb7ef55c7bdab6cb772c3272c','e7e42cda4d7a4a81b2b1e765c8c5f1b0') { $seenRuns.Add($spent,$true) }
-    foreach ($r in [regex]::Matches($m.Groups[9].Value,$line)) {
+    foreach ($r in [regex]::Matches($m.Groups[10].Value,$line)) {
         $trial=[int]$r.Groups[1].Value; $run=$r.Groups[2].Value; $issue,$gate=$r.Groups[3].Value.Split(' '); $sha=$r.Groups[4].Value
         if ($trial -le $last -or $seenRuns.ContainsKey($run) -or $seenMedia.ContainsKey($sha) -or ($gate -ceq 'W04' -and $sawW05) -or (!$p.Rows.Count -and $gate -cne 'W04')) { throw 'Trials must increase above 149, with unique run/media and W04 before W05.' }
         $seenRuns.Add($run,$true); $seenMedia.Add($sha,$true); $last=$trial; $sawW05=$gate -ceq 'W05'
         $p.Rows+=@{trial=$trial;run=$run;issue=[int]$issue;gate=$gate;sha256=$sha;iso="$sha.iso"}
     }
-    $p.OwnerText="AUTHORIZE WINDOWS-10-L2 CAMPAIGN v1: ledger=13 campaign=$($p.Campaign) bench=A vm=HV-SVM-L1-A:$wcVm plan=$($p.PlanSha256) manifest=$($p.ManifestSha256) policy=$($p.PolicySha256) expires=$($p.Expires) max-attempts=4; only the listed post-149 cold boots, 219/W04 before 263/W05; B held, STOP veto, no retries. DONE only on reviewed same-run installed L2 process build and volume."
+    $p.OwnerText="AUTHORIZE WINDOWS-10-L2 CAMPAIGN v2: ledger=13 campaign=$($p.Campaign) bench=A vm=HV-SVM-L1-A:$wcVm plan=$($p.PlanSha256) manifest=$($p.ManifestSha256) policy=$($p.PolicySha256) dvd=$dvdProfile $dvd expires=$($p.Expires) max-attempts=4; only the listed post-149 cold boots, 219/W04 before 263/W05; B held, STOP veto, no retries. DONE only on reviewed same-run installed L2 process build and volume."
     return $p
 }
 

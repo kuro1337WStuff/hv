@@ -17,6 +17,10 @@ SCRIPTS = ('Invoke-WindowsBootCampaign.ps1', 'WindowsBootCampaign.ps1', 'HvConso
 VM = 'HV-SVM-L1-A:af1b9ae6-ff90-4d62-9aab-43cb3794bf97'
 ISSUE = {'W04': 219, 'W05': 263}
 SPENT = {'1f0eceeb4492541ab6a0b8bc6b49bd17', '2f7673deb7ef55c7bdab6cb772c3272c', 'e7e42cda4d7a4a81b2b1e765c8c5f1b0'}
+DVD_PINS = {
+    'loader': 'd4ae62551bed9d40024fb8572183d88fcc6cc67db3b37a11c7509c4c18710e98',
+    'return': 'd4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e',
+}
 
 
 def digest(path):
@@ -43,9 +47,17 @@ def token(value, size):
     return value
 
 
+def unique_fields(pairs):
+    """Reject duplicate spec keys rather than silently selecting the last baseline."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate spec field')
+    return fields
+
+
 def prepare(spec_path, board_path, out):
     """Freeze reviewed input bytes; a failed or partial output is never reused."""
-    spec = json.loads(spec_path.read_bytes())
+    spec = json.loads(spec_path.read_bytes(), object_pairs_hook=unique_fields)
     board = json.loads(board_path.read_bytes())
     if board['milestone'] != 'windows-10-l2' or board['benches']['B']['held'] is not True:
         raise ValueError('expected the Windows board with B held')
@@ -55,9 +67,14 @@ def prepare(spec_path, board_path, out):
     if deadline.strftime('%Y-%m-%dT%H:%M:%SZ') != expires:
         raise ValueError('expected UTC expiration to seconds')
     cold = spec['baseline']
+    if not isinstance(cold, dict) or cold.keys() != {'parent', 'ids', 'dvdProfile', 'dvd'}:
+        raise ValueError('baseline requires exactly parent, ids, dvdProfile and dvd')
     parent = guid(cold['parent'])
     ids = sorted(map(guid, cold['ids']))
     dvd = token(cold['dvd'], 64)
+    profile = cold['dvdProfile']
+    if not isinstance(profile, str) or profile not in DVD_PINS or dvd != DVD_PINS[profile]:
+        raise ValueError('expected released DVD profile and matching SHA-256')
     if not 1 <= len(ids) <= 64 or len(ids) != len(set(ids)) or parent not in ids:
         raise ValueError('baseline must include the current parent exactly once')
     if not 1 <= len(spec['rows']) <= 4:
@@ -96,8 +113,8 @@ def prepare(spec_path, board_path, out):
     proposal = out / 'windows_l2.proposed.json'
     proposal.write_bytes((json.dumps(board, indent=2, ensure_ascii=True) + '\n').encode('ascii'))
     plan = out / 'campaign.plan'
-    fields = ['windows-10-l2-campaign-v1', f'campaign={campaign}', 'bench=A', f'vm={VM}', f'expires={expires}',
-              f'manifest={digest(manifest)}', f'policy={digest(proposal)}', f'parent={parent}', f'ids={",".join(ids)}', f'dvd={dvd}']
+    fields = ['windows-10-l2-campaign-v2', f'campaign={campaign}', 'bench=A', f'vm={VM}', f'expires={expires}',
+              f'manifest={digest(manifest)}', f'policy={digest(proposal)}', f'parent={parent}', f'ids={",".join(ids)}', f'dvd={profile} {dvd}']
     fields.extend(f'row={n} {r} {ISSUE[g]} {g} {sha}' for n, r, g, sha, _ in rows)
     plan.write_bytes(('\n'.join(fields) + '\n').encode('ascii'))
     return plan

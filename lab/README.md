@@ -162,8 +162,11 @@ Use this mode for a short, pre-reviewed sequence of **cold** Windows boots throu
 | Input | Meaning |
 | --- | --- |
 | `campaign`, `expires` | New 32-character lowercase hexadecimal ID; UTC `YYYY-MM-DDTHH:MM:SSZ`. Expiration must be after the owner decision and within 15 hours of it. |
-| `baseline.parent`, `baseline.ids`, `baseline.dvd` | Actual cold parent GUID, complete checkpoint GUID list, SHA-256 of the retained return DVD. The adapter checks the live A tree and prior DVD before spending; do not copy the pre-149 baseline. |
+| `baseline.parent`, `baseline.ids` | Actual cold parent GUID and complete checkpoint GUID list. The adapter checks the live A tree before spending; do not copy the pre-149 baseline. |
+| `baseline.dvdProfile`, `baseline.dvd` | Exact retained first-row DVD: `loader` with `d4ae62551bed9d40024fb8572183d88fcc6cc67db3b37a11c7509c4c18710e98`, or `return` with `d4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e`. A stop before mount leaves the loader in place; select the observed, reconciled baseline, not the intended target. |
 | `rows[]` | One to four objects: `trial` (increasing integer above 149), `run` (new 32-hex ID), `gate` (`W04` then optionally `W05`), `iso` (file relative to the spec, or absolute), `sha256` (independently frozen hash). A changed feature or image needs a new plan; identical media cannot be retried. |
+
+The v2 plan commits to exactly one `dvd=<profile> <lowercase SHA-256>` record. Only `C:\Users\Loki\projects\hv-lane-a\lab\media\hv-l1-w04-<profile>-<UPPERCASE SHA-256>.iso` is eligible for that baseline. The runner checks both the mounted name and the file's bytes before intent; it never searches for a matching DVD. Later rows require the previous row's `media\<lowercase SHA-256>.iso` under the protected campaign root. A digest cannot be reused from the baseline or any previous row. Digest-only v1 plans and their owner text are not accepted.
 
 From an **ordinary** Windows PowerShell: `.\lab\Invoke-WindowsBootCampaign.ps1 -ReviewPlan NEW_DIRECTORY\campaign.plan | Format-List`. Review the filenames, media, source, proposed board, expiration, checkpoint inventory and goal for each row before using the displayed `OwnerText`. Review alone cannot arm anything. The real owner decision is one exact, separate, unedited comment on [#13](https://github.com/kuro1337WStuff/hv/issues/13) for the whole plan. Do not use 149's comment, change its board or clear its STOP to start a campaign.
 
