@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[149 · Bench A reserved for the W04 return witness](trials/149.md).** The retained 20-checkpoint baseline was released for this reservation. The next step is to bind and qualify the 149 sender and receiver. No boot was admitted or run.
+
 **[148 · Checkpoint created; Windows guest not booted](trials/148.md#checkpoint-readback).** The A listener handoff succeeded. The receiver stopped before mount: it saw the old 19-checkpoint inventory immediately after the call returned. A later locked read confirmed the returned Off child as the twentieth checkpoint. The trial is spent.
 
 **[147 · Bench A checkpoint created; guest not booted](trials/147.md#checkpoint-reconciliation).** The authorized sender submitted once. The receiver stopped during checkpoint verification before mounting the frozen image. A is Off with 19 checkpoints; the reservation is spent.
