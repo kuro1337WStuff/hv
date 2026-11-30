@@ -47,7 +47,7 @@ function Test-StageWriter([string]$Path) {
 # Internal fixture seam: SessionRoot must already be a trusted broker root.
 function Get-CurrentStageIdentity([string]$SessionRoot,[string]$RunnerWorker) {
     $ErrorActionPreference = 'Stop'
-    $reviewed = 'fb399c0813e96016967ca3b5ce9ead49b3ccfdf532bac7d00e5991e72fc0bc7a'
+    $reviewed = 'd6a20c69d433b0fbc1a533eb77e9fad8ab29319549c63a9d11d4ed773553ea45'
     Assert-StagePlainPath $SessionRoot
     $selected = $null
     $selectedGuard = $null

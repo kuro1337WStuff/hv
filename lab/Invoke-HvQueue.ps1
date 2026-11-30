@@ -100,10 +100,13 @@ public static class HvSessionImage {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
 
-    public static FileStream OpenRead(string path) {
+    public static FileStream OpenRead(string path) { return Open(path, false); }
+    public static FileStream Lease(string path) { return Open(path, true); }
+
+    static FileStream Open(string path, bool lease) {
         const uint GenericRead = 0x80000000, OpenReparsePoint = 0x00200000, Disk = 1;
-        SafeFileHandle handle = CreateFileW(path, GenericRead, FileShare.Read, IntPtr.Zero,
-            FileMode.Open, OpenReparsePoint, IntPtr.Zero);
+        SafeFileHandle handle = CreateFileW(path, GenericRead, lease ? FileShare.ReadWrite : FileShare.Read,
+            IntPtr.Zero, FileMode.Open, OpenReparsePoint, IntPtr.Zero);
         try {
             if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
             FileInfo info;
@@ -111,6 +114,8 @@ public static class HvSessionImage {
             if (GetFileType(handle) != Disk || info.Links != 1 ||
                 (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                 throw new IOException("Session media must be a regular file with a single link.");
+            if (lease && (info.SizeHigh != 0 || info.SizeLow != 0))
+                throw new IOException("Session readiness lease must be empty.");
             string expected = @"\\?\" + path;
             var actual = new StringBuilder(expected.Length + 1);
             uint length = GetFinalPathNameByHandleW(handle, actual, (uint)actual.Capacity, 0);
@@ -289,8 +294,8 @@ function Wait-ConsoleResult($Item) {
 
 function Test-W04Request([string]$RunId, $Queue) {
     # A renamed profile must not move the same frozen bytes onto the ordinary checkpoint path.
-    # The spent 147 run stays on this fail-closed route even with an ordinary worklist.
-    if ($RunId -in '1f0eceeb4492541ab6a0b8bc6b49bd17','2f7673deb7ef55c7bdab6cb772c3272c') { return $true }
+    # Spent reservations and the current one stay on this route even with an ordinary worklist.
+    if ($RunId -in '1f0eceeb4492541ab6a0b8bc6b49bd17','2f7673deb7ef55c7bdab6cb772c3272c','e7e42cda4d7a4a81b2b1e765c8c5f1b0') { return $true }
     foreach ($item in $Queue) {
         if ($item.Profile -ieq 'l1-w04-return' -or
             $item.Digest -ieq 'd4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e') { return $true }
@@ -312,13 +317,26 @@ function ConvertTo-W04Guid($Value) {
 # Monotonic ticks; the checkpoint observation budget is independent of wall-clock changes.
 function Get-W04ReadbackTick { [Diagnostics.Stopwatch]::GetTimestamp() }
 
+# Look up by name case-insensitively to catch collisions, then require the exact spelling and identity.
+function Assert-W04Anchor($All, [string]$Name, [guid]$Id, [guid]$Parent, [string]$State, [string]$PriorPath) {
+    $matchesByName = @($All | Where-Object Name -eq $Name)
+    if ($matchesByName.Count -ne 1) { throw 'Missing or ambiguous checkpoint name.' }
+    $snap = $matchesByName[0]
+    if ($snap.Name -cne $Name -or (ConvertTo-W04Guid $snap.Id) -ne $Id -or
+        (ConvertTo-W04Guid $snap.ParentSnapshotId) -ne $Parent -or [string]$snap.State -cne $State -or
+        [string]$snap.SnapshotType -cne 'Standard') { throw 'Checkpoint lineage changed.' }
+    $dvd = @(Get-VMDvdDrive -VMSnapshot $snap)
+    if ($dvd.Count -ne 1 -or $dvd[0].Path -ine $PriorPath) { throw 'Wrong checkpoint DVD.' }
+}
+
 # Strict by default. Only the first post-checkpoint guard may request a Boolean:
 # false means the *entire* original release still verifies; true means the returned
 # child verifies. A mixed view, changed DVD or invalid identity always throws.
 function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $CheckpointEvidence, [switch]$AllowPending) {
     $priorIds = [Collections.Generic.HashSet[guid]]::new([guid[]]$Release.Ids)
-    if ($Release.Ids.Count -ne 19 -or $priorIds.Count -ne 19 -or !$priorIds.Contains($Release.SavedId) -or
-        !$priorIds.Contains($Release.SavedParent) -or !$priorIds.Contains($Release.BaselineId)) { throw 'Invalid released inventory.' }
+    if ($Release.Ids.Count -ne 20 -or $priorIds.Count -ne 20 -or !$priorIds.Contains($Release.SavedId) -or
+        !$priorIds.Contains($Release.SavedParent) -or !$priorIds.Contains($Release.PriorId) -or
+        !$priorIds.Contains($Release.BaselineId)) { throw 'Invalid released inventory.' }
     $after = $NewId -ne [guid]::Empty
     $all = @(Get-VMSnapshot -VM $View.VM)
     $seenIds = [Collections.Generic.HashSet[guid]]::new()
@@ -351,7 +369,7 @@ function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $C
     }
     foreach ($priorId in $priorIds) {
         if (!$seenIds.Contains($priorId)) {
-            $d.missingIds.Add($priorId) # bounded by the exact release set
+            if ($d.missingCount -lt $cap) { $d.missingIds.Add($priorId) }
             ++$d.missingCount
         }
     }
@@ -372,25 +390,12 @@ function Assert-W04Lineage($Release, $View, [guid]$NewId, [string]$PriorPath, $C
         ($after -and ($priorIds.Contains($NewId) -or $d.returnedOccurrences -ne [int]$expectChild))) {
         throw 'Released VM parent or inventory changed.'
     }
-    $saved = @($all | Where-Object Id -eq $Release.SavedId)
-    if ($saved.Count -ne 1 -or $saved[0].Name -cne 'W04 146-R2 recovery' -or
-        (ConvertTo-W04Guid $saved[0].ParentSnapshotId) -ne $Release.SavedParent -or [string]$saved[0].State -cne 'Saved' -or
-        [string]$saved[0].SnapshotType -cne 'Standard') { throw 'Saved release lineage changed.' }
-    $oldPoint = 'HvQueue before 1f0eceeb4492541ab6a0b8bc6b49bd17'
-    $baseline = @($all | Where-Object Name -eq $oldPoint)
-    if ($baseline.Count -ne 1 -or $baseline[0].Id -ne $Release.BaselineId -or $baseline[0].Name -cne $oldPoint -or
-        (ConvertTo-W04Guid $baseline[0].ParentSnapshotId) -ne $Release.SavedId -or [string]$baseline[0].State -cne 'Off' -or
-        [string]$baseline[0].SnapshotType -cne 'Standard') { throw 'Preserved trial 147 checkpoint changed.' }
-    $children = @($all | Where-Object Name -eq $point)
-    if (!$expectChild) {
-        if ($children.Count) { throw 'The reserved checkpoint name is already in use.' }
-    } elseif ($children.Count -ne 1 -or $children[0].Id -ne $NewId -or $children[0].Name -cne $point -or
-        (ConvertTo-W04Guid $children[0].ParentSnapshotId) -ne $Release.BaselineId -or [string]$children[0].State -cne 'Off' -or
-        [string]$children[0].SnapshotType -cne 'Standard') { throw 'Wrong pre-boot checkpoint child.' }
-    foreach ($snap in ($saved + $baseline + $children)) {
-        $dvd = @(Get-VMDvdDrive -VMSnapshot $snap)
-        if ($dvd.Count -ne 1 -or $dvd[0].Path -ine $priorPath) { throw 'Wrong checkpoint DVD.' }
-    }
+    Assert-W04Anchor $all 'W04 146-R2 recovery' $Release.SavedId $Release.SavedParent 'Saved' $PriorPath
+    Assert-W04Anchor $all 'HvQueue before 1f0eceeb4492541ab6a0b8bc6b49bd17' $Release.PriorId $Release.SavedId 'Off' $PriorPath
+    Assert-W04Anchor $all 'HvQueue before 2f7673deb7ef55c7bdab6cb772c3272c' $Release.BaselineId $Release.PriorId 'Off' $PriorPath
+    if ($expectChild) {
+        Assert-W04Anchor $all $point $NewId $Release.BaselineId 'Off' $PriorPath
+    } elseif (@($all | Where-Object Name -eq $point).Count) { throw 'The reserved checkpoint name is already in use.' }
     if ($AllowPending) { return $expectChild }
 }
 
@@ -401,7 +406,7 @@ function Invoke-W04Boot {
     $candidate = 'd4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e'
     $profile = 'l1-w04-return'
     if (!$ownsMutex -or $abandonedLease -or !$sessionMode -or $vmName -cne 'HV-SVM-L1-A' -or
-        $runId -cne '2f7673deb7ef55c7bdab6cb772c3272c' -or $queue.Count -ne 1 -or
+        $runId -cne 'e7e42cda4d7a4a81b2b1e765c8c5f1b0' -or $queue.Count -ne 1 -or
         $queue[0].Profile -cne $profile -or $queue[0].Digest -ine $candidate -or $profiles.Count -ne 2) {
         throw 'Not the reserved bench A return-witness request.'
     }
@@ -429,7 +434,7 @@ function Invoke-W04Boot {
     # means not observed or not a usable GUID; never read the host in the catch.
     $evidence = [ordered]@{
         stage='checkpoint.call'; returnCount=$null; returnedId=$null; returnedVmId=$null
-        expectedVmId=$release.VmId; savedId=$release.SavedId; baselineId=$release.BaselineId; releasedCount=$release.Ids.Count
+        expectedVmId=$release.VmId; savedId=$release.SavedId; priorId=$release.PriorId; baselineId=$release.BaselineId; releasedCount=$release.Ids.Count
         expectedCount=($release.Ids.Count + 1); expectedAddedCount=1
         viewStage=$null; observedVmId=$null; liveParent=$null; inventory=$null
         pendingReads=0
@@ -445,7 +450,7 @@ function Invoke-W04Boot {
         if ($null -eq $evidence.returnedId) { throw 'Checkpoint identity uncertain; retain intent. Do not retry.' }
         $id = $evidence.returnedId
         # Checkpoint-VM has already acted. Only repeat reads, under the same
-        # lock, while the exact released state is still visible (trial 148).
+        # lock, while the exact released state is still visible.
         # A slow provider read may finish late; its result cannot pass the gate.
         $deadline = (Get-W04ReadbackTick) + 30L * [Diagnostics.Stopwatch]::Frequency
         $evidence.stage = 'checkpoint.verify'

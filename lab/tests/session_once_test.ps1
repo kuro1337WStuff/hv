@@ -37,7 +37,7 @@ Assert-ModeRefused @{RunOnce=$valid} 'already elevated'
 $isAdministrator = $true
 foreach ($vmName in 'HV-SVM-L1','HV-SVM-L1-B') { Assert-ModeRefused @{RunOnce=$valid} 'only on lane A' }
 $definitions = foreach ($name in 'Read-Fixed','Read-Request','Read-Body','Invoke-SessionLoop',
-    'Open-StageReadiness','Publish-SessionReadiness','Close-SessionPublication') {
+    'New-SessionDescriptor','Open-StageReadiness','Publish-SessionReadiness','Close-SessionPublication') {
     $def = @($ast.EndBlock.Statements | Where-Object {
         $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name
     })
@@ -65,7 +65,7 @@ $server = {
         $Writer.WriteLine("END $($fx.Code)")
         return $fx.Code
     }
-    $data = @{port=$fx.Listener.LocalEndpoint.Port;token=$token;pid=$PID;handoffSerial=0} | ConvertTo-Json -Compress
+    $data = New-SessionDescriptor $fx.Listener.LocalEndpoint.Port $token $false $fx.Id $fx.Stage
     $pub = Publish-SessionReadiness $fx.Stage $fx.Descriptor $data $true
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -113,7 +113,7 @@ function Assert-Rejected([string]$Header) {
 function Test-SessionOnce([string]$Mode,[int]$Code,[int]$Seconds) {
     $root = Join-Path ([IO.Path]::GetTempPath()) ('session-once-'+[guid]::NewGuid().ToString('N'))
     $fx = @{
-        Root=$root; Stage=(Join-Path $root 'stage'); Descriptor=(Join-Path $root 'session.json'); Mode=$Mode; Code=$Code; Seconds=$Seconds
+        Root=$root; Stage=(Join-Path $root ([guid]::NewGuid().ToString('N'))); Descriptor=(Join-Path $root 'session.json'); Mode=$Mode; Code=$Code; Seconds=$Seconds
         Id=[guid]::NewGuid().ToString('N'); Token=[guid]::NewGuid().ToString('N')
         Locks=[Collections.Generic.List[string]]::new(); Batches=[Collections.Generic.List[string]]::new()
         Listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
@@ -127,6 +127,9 @@ function Test-SessionOnce([string]$Mode,[int]$Code,[int]$Seconds) {
         $job = $ps.BeginInvoke()
         if ([Threading.WaitHandle]::WaitAny(@($fx.Ready,$job.AsyncWaitHandle),5000) -ne 0) { throw "Fixture not published: $($ps.Streams.Error)" }
         $active = [IO.File]::ReadAllText($fx.Descriptor) | ConvertFrom-Json
+        if ($active.runOnce -cne $fx.Id -or $active.stage -cne [IO.Path]::GetFileName($fx.Stage)) {
+            throw 'Published endpoint cannot be tied to the intended run and its live stage'
+        }
         $wrong = "$($active.token) $([guid]::NewGuid().ToString('N'))`n"
         $expectedCalls = 0; $expectedCode = 4
         if ($Mode -eq 'traffic') {

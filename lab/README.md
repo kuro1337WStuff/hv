@@ -12,6 +12,8 @@ The default order is `l2`, `cpuid`, `npt-write`, `npt-remap`, `npt-cross`. To re
 
 In [trial 148](https://github.com/kuro1337WStuff/hv/blob/main/journal/trials/148.md#checkpoint-readback), `Checkpoint-VM` returned the correct child before Hyper-V exposed it in the checkpoint inventory. The original 19 checkpoints were still visible, and the VM still reported the old live parent. The receiver stopped before mount. A later locked read found the exact twentieth checkpoint. **148 is spent**; these host controls do not release that tree or reserve another boot.
 
+The [149 reservation](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7284387194) uses those 20 retained IDs. Its starting live parent is 148's Off child, above 147's Off child and 146's Saved checkpoint. The W04 receiver must verify all three and their prior DVDs; only its own returned child can become checkpoint 21. Both earlier intents remain spent, even if an old run ID arrives with an ordinary worklist. Neither the reservation nor a host qualification opens the execution queue.
+
 The W04 worker calls `Checkpoint-VM` once. Under the A lock, it accepts the returned child only when the VM's live parent, full ID set, owner, checkpoint lineage and prior DVD all agree. If the *entire* released state is still visible, it checks the vetoes and samples again after 250 ms, with a 30-second monotonic deadline. Mixed old/new observations, changed evidence, provider errors or a late result stop before mount. Only reads repeat; no receipt is reconstructed from a later inspection.
 
 The 30 seconds bound **acceptance**, not how long a synchronous Hyper-V call can block. If the provider hangs, the worker keeps the A lock and cannot mount; a late reply is refused. Do not terminate it to free the lane or start a second worker on timeout.
@@ -23,6 +25,8 @@ The reservation alone does not admit a boot or authorize changing the listener. 
 ### Unattended shutdown for a newly launched A session
 
 Use `-RunOnce` when an already-authorized A session should retire without anyone pressing Q. Start it only after the previous session has been released, from the reviewed `hv-lane-a` checkout in an **already elevated** native Windows PowerShell. `$reservedRun` is the exact 32-character lowercase hexadecimal run ID from the approved work order.
+
+Only a one-shot broker publishes `runOnce` and `stage` in the protected descriptor. For trial 149 both must match the reserved ID and the independently observed live stage. An interactive broker, an earlier descriptor, or a matching worker file without the live lease is not sufficient.
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File .\lab\Start-HvLabSession.ps1 -RunOnce $reservedRun -AdmissionSeconds 900

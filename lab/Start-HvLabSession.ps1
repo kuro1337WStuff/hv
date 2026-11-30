@@ -64,6 +64,16 @@ function Open-StageReadiness([string]$StageDirectory) {
     return [IO.File]::Open([IO.Path]::Combine($StageDirectory,'ready.lease'),
             [IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
 }
+# Only a one-shot publication attests to a run and a stage. The protected
+# descriptor and live lease must agree; an interactive endpoint is not a substitute.
+function New-SessionDescriptor([int]$Port,[string]$Token,[bool]$Serial,[string]$RunOnce,[string]$StageDirectory) {
+    $fields = @{port=$Port;token=$Token;pid=$PID;handoffSerial=[int]$Serial}
+    if ($RunOnce) {
+        $fields.runOnce = $RunOnce
+        $fields.stage = [IO.Path]::GetFileName($StageDirectory)
+    }
+    return ($fields | ConvertTo-Json -Compress)
+}
 function Read-SessionDescriptor([string]$Descriptor) {
     try {
         # Do not block atomic replacement while the ordinary caller polls.
@@ -343,8 +353,8 @@ public static class HvSessionDirectory {
     $directoryLocks.Add((Lock-Directory (Join-Path $root 'build\runs')))
     $worker = Join-Path $private 'Invoke-HvQueue.ps1'
     $trusted = @{
-        'Invoke-HvQueue.ps1'='fb399c0813e96016967ca3b5ce9ead49b3ccfdf532bac7d00e5991e72fc0bc7a'
-        'HvW04Release.ps1'='28e6849f396d812d5fc98430a1bfa9a21b6e585627987ecb99f913ea53931d16'
+        'Invoke-HvQueue.ps1'='d6a20c69d433b0fbc1a533eb77e9fad8ab29319549c63a9d11d4ed773553ea45'
+        'HvW04Release.ps1'='337433a9f9f0dd6f82c27f59e701ba591a28fafd9a858e926183d63c8c1299fe'
         'Receive-HvHandoff.ps1'='87780e5797d51dd3f74ba1815491dbcf52f74d767d8a301f6b9fd2eb1084641b'
         'HvConsole.ps1'='921c4638be60b02d76930a7a881bb376a8fe599c61c6d8f5b3b3d36ca2510275'
     }
@@ -359,7 +369,7 @@ public static class HvSessionDirectory {
     $listener.ExclusiveAddressUse = $true
     $listener.Start(1)
     $token = [guid]::NewGuid().ToString('N')
-    $data = @{port=$listener.LocalEndpoint.Port;token=$token;pid=$PID;handoffSerial=[int]($vmName -eq 'HV-SVM-L1')} | ConvertTo-Json -Compress
+    $data = New-SessionDescriptor $listener.LocalEndpoint.Port $token ($vmName -eq 'HV-SVM-L1') $RunOnce $private
     $publication = Publish-SessionReadiness $private $descriptor $data ($vmName -ne 'HV-SVM-L1')
     if ($RunOnce) { Write-Host "LAB SESSION READY: $($vm.Name) / $($vm.Id). Waiting for the reserved batch." }
     else { Write-Host "LAB SESSION READY: $($vm.Name) / $($vm.Id). Press Q or close this window to revoke." }
