@@ -15,7 +15,8 @@
     "w04-worker-147.json",
     "w04-rollout-147.json",
     "w04-sender-147.json",
-    "w04-checkpoint-148.json"
+    "w04-checkpoint-148.json",
+    "w04-binding-149.json"
   ],
   "benchmarks": []
 }
