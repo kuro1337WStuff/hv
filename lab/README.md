@@ -170,6 +170,28 @@ The v2 plan commits to exactly one `dvd=<profile> <lowercase SHA-256>` record. O
 
 From an **ordinary** Windows PowerShell: `.\lab\Invoke-WindowsBootCampaign.ps1 -ReviewPlan NEW_DIRECTORY\campaign.plan | Format-List`. Review the filenames, media, source, proposed board, expiration, checkpoint inventory and goal for each row before using the displayed `OwnerText`. Review alone cannot arm anything. The real owner decision is one exact, separate, unedited comment on [#13](https://github.com/kuro1337WStuff/hv/issues/13) for the whole plan. Do not use 149's comment, change its board or clear its STOP to start a campaign.
 
+#### Bench A release review (host only, #272)
+
+**Who decides.** The maintainer of [ledger #13](https://github.com/kuro1337WStuff/hv/issues/13) identifies the independent bench operator there **before opening a timed grant window**. Record the operator's identity, their acknowledgment and the A-only scope. An issue assignee, PR reviewer, repository owner comment, administrator token or idle VM is not evidence that someone accepted that duty. The person proposing or executing the row must not decide their own release. If no operator is named and available, record **HOLD — operator unavailable** once. Do not allocate a trial, seek a grant or start a countdown while waiting.
+
+**What to compare.** Use the frozen `campaign.plan`, its independently retained SHA-256, the cold-baseline receipt, the package review, and the actual ledger entries. Work from copies for a rehearsal; no installation or board edit. Record the source of each observation:
+
+1. **Identity and inputs:** match the A VM name and GUID, Off state, current parent GUID and complete checkpoint ID set, not just its length. Compare the IDs themselves to `plan.ids`. To reproduce the ledger digest, sort the lowercase `D`-format GUID strings in ordinal order and hash one ASCII GUID per line with an LF **including after the last GUID**; do not hash the comma-separated plan field. Match the *retained* DVD profile, path and bytes, not the intended target ISO. Match the campaign/run, target ISO, runner manifest and policy digests, row's issue/gate, falsifiable observation and UTC expiry. State what the stage cannot prove.
+2. **Independent decision:** find the named operator's actual disposition for that exact stage. A reservation-only entry is not a release. A proposed board or an installed file with the right hash cannot identify its author or supply the missing decision. If the decision is absent, the result is **HOLD**, even when the owner grant and every byte match.
+3. **Separate vetoes:** confirm a current owner decision for the exact plan, the active (not proposed) board eligibility, no STOP/revocation, no prior spend, and an independent disposition still valid for the same baseline. At the cutoff the grant is expired, not nearly valid. An intent without a completion requires reconciliation, never replay. Never change these inputs in order to pass the review.
+4. **Handoff:** the independent operator records stage, evidence references, UTC decision time, cutoff and disposition on #13. No handoff on conflicting, missing or unreadable evidence. A favorable paper review means **eligible for independent live preflight**, not admission. The protected installed runner still verifies its own pins, grant, vetoes, baseline and locks at the appropriate boundaries. A rehearsal never invokes `-Execute`.
+
+**Closed-case exercise.** Use [trial 150's journal and ledger closeout](https://github.com/kuro1337WStuff/hv/blob/7a29bf9f8df20ad88b673b1747982720fde445cf/journal/trials/150.md) and the retained `evidence/150/{released-cold-baseline.host.json,one-row-review.host.json,package/campaign.plan}`. Reconstruct #219/W04's diagnostic row without using the proposed board as proof of release. The correct disposition is **no boot**: owner decision verified; no operational release; STOP and closed board retained; grant expired at 12:15 UTC on December 1. No installed runner or run intent was observed. No later decision can make this row current again.
+
+**Reproducible controls.** From the topic root in ordinary Windows PowerShell 5.1 run these in separate processes. They use disposable files and provider fixtures, not live GitHub, Hyper-V, or a protected campaign installation:
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File .\lab\tests\windows_campaign_test.ps1
+powershell.exe -NoProfile -NonInteractive -File .\lab\tests\windows_campaign_runner_test.ps1
+```
+
+Require exit 0 **and** the terminal fixture pass record from each process. Check both sides: the valid fixture can reach the expected decision/effect order; a closed board, missing grant, reasserted STOP, expiry, spent intent or changed cold baseline cannot initiate another attempt. The fixture's simulated effects are not VM effects. The native tests check the board and runner, **not the identity of a human release operator**; step 2 requires separate ledger evidence.
+
 **Release and start.** Only after the previous run is reconciled and the bench is released through its normal process: stage reviewed scripts, manifest, plan and `media/` in a fresh `%ProgramFiles%\HvWindowsBootCampaign-A`. The root requires a protected DACL with inheritable full control for Administrators and SYSTEM, owner Administrators or SYSTEM; no other writer on the tree. Give the VM/service any needed **read-only** media access. Install `grant.id` as the bare ASCII decimal comment ID (no newline) and use the exact reviewed proposal bytes as the released `windows_l2.json`. Never replace an existing bound campaign or remove a veto with this procedure. The read-only default is `-Status`. In one already-elevated native Windows PowerShell console:
 
 ```powershell
