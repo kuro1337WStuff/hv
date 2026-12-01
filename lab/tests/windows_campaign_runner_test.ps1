@@ -48,7 +48,7 @@ function Start-Sleep($Milliseconds) {
     $events.Add('wait'); $snapshots.Add($script:pendingSnapshot); $script:pendingSnapshot=$null
 }
 function Checkpoint-VM($VM,$SnapshotName,[switch]$Passthru,[switch]$Confirm) {
-    if (!$Passthru) { throw 'missing checkpoint return' }; $events.Add('checkpoint')
+    $events.Add('checkpoint'); if (!$Passthru) { throw 'missing checkpoint return' }
     $s = [pscustomobject]@{Id=$childId;VMId=$benchId;Name=$SnapshotName;ParentSnapshotId=$parent;State='Off';SnapshotType='Standard'}
     switch ($mode) {
         ParentFirst { $VM.ParentSnapshotId=$childId; $script:pendingSnapshot=$s }
@@ -59,17 +59,20 @@ function Checkpoint-VM($VM,$SnapshotName,[switch]$Passthru,[switch]$Confirm) {
     $s
 }
 function Set-VMDvdDrive($VMDvdDrive,$Path,[switch]$Confirm) {
+    $events.Add('mount')
     if (!(Test-Path -LiteralPath (Join-Path $c.Root "$($row.run).checkpoint.json"))) { throw 'mount before checkpoint proof' }
-    $events.Add('mount'); $VMDvdDrive.Path=$Path
+    $VMDvdDrive.Path=$Path
     if ($mode -eq 'Partial') { throw 'uncertain mount' }
 }
 function Set-VMFirmware($VM,$FirstBootDevice,[switch]$Confirm) {
+    $events.Add('firmware')
     if (!(Test-Path -LiteralPath (Join-Path $c.Root "$($row.run).mount.json"))) { throw 'firmware before mount proof' }
-    $events.Add('firmware'); $script:first=$FirstBootDevice.Id
+    $script:first=$FirstBootDevice.Id
 }
 function Start-VM($VM,[switch]$Confirm) {
+    $events.Add('start')
     if (!(Test-Path -LiteralPath (Join-Path $c.Root "$($row.run).firmware.json"))) { throw 'start before firmware proof' }
-    $events.Add('start'); $VM.State='Running'
+    $VM.State='Running'
 }
 function Get-HvConsoleFrame($VmId) {
     $events.Add('console')
@@ -86,7 +89,8 @@ function Expect-Error([scriptblock]$Body,[string]$Pattern) {
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('hv-campaign-fixture-'+[guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($tmp)
 try {
-    foreach ($mode in 'Held','Foreign','Running','Mixed','ForeignParent','Partial','CaptureFailed','ParentFirst','Good') {
+    $coldDrifts = 'ChangedParent','SwappedCheckpoint','RetainedDvdDigest','MountedDvdPath'
+    foreach ($mode in ($coldDrifts + @('Held','Foreign','Running','Mixed','ForeignParent','Partial','CaptureFailed','ParentFirst','Good'))) {
         $root = Join-Path $tmp $mode; $media = Join-Path $root 'media'; $null = [IO.Directory]::CreateDirectory($media)
         $events.Clear(); $held=($mode -eq 'Held'); $first='other'
         $priorPath = Join-Path $root 'prior.iso'; [IO.File]::WriteAllBytes($priorPath,[byte[]]@(1,2,3))
@@ -101,6 +105,22 @@ try {
         $driveFixture = [pscustomobject]@{Path=$priorPath;Id='DVD-0'}
         $snapshots=[Collections.Generic.List[object]]::new()
         foreach ($id in $ids) { $snapshots.Add([pscustomobject]@{Name='old';Id=$id;VMId=$benchId}) }
+        if ($mode -in $coldDrifts) {
+            # Vary one observation only; the approved baseline and target ISO stay fixed.
+            switch ($mode) {
+                ChangedParent    { $vmFixture.ParentSnapshotId=$ids[0]; $reason='inventory' }
+                SwappedCheckpoint { $snapshots[0].Id='33333333-3333-3333-3333-333333333333'; $reason='inventory' }
+                RetainedDvdDigest { [IO.File]::WriteAllBytes($priorPath,[byte[]]@(1,2,4)); $reason='digest mismatch' }
+                MountedDvdPath    { $driveFixture.Path=$target; $reason='device configuration mismatch' }
+            }
+            Expect-Error {Invoke-BenchAttempt $c $row} $reason
+            if ($events.Count) { throw "$mode called a provider action: $events" }
+            # No receipts (including intent) or other new artifacts anywhere under the run root.
+            foreach ($file in [IO.Directory]::GetFiles($root,'*',[IO.SearchOption]::AllDirectories)) {
+                if ($file -notin @($priorPath,$target)) { throw "$mode created unexpected file: $file" }
+            }
+            continue
+        }
         switch ($mode) {
             Held { Expect-Error {Invoke-BenchAttempt $c $row} 'board hold'; $want='' }
             Foreign { $vmFixture.Id=[guid]::Empty; Expect-Error {Invoke-BenchAttempt $c $row} 'identity'; $want='' }
