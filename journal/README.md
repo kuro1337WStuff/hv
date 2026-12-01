@@ -4,7 +4,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
-**[150 · W04 reserved; not booted](trials/150.md).** A fresh locked read confirmed the exact 21-checkpoint tree and loader DVD. One return-witness row was packaged and reviewed offline; no guest result.
+**[150 · W04 window expired without an observed boot](trials/150.md).** After the 12:15 UTC cutoff, A was Off on its 21-checkpoint baseline. The protected runner was not installed and no run evidence was found.
 
 **[149 · Checkpoint created; guest not booted](trials/149.md#checkpoint-created-before-mount).** The old listener retired and one A submission ran. The VM parent changed before the new checkpoint appeared in enumeration. A later locked read confirmed the exact 21st child; 149 is spent.
 
