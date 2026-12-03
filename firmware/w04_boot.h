@@ -3,6 +3,9 @@
 /* No target-selection interface. The only initial RIP is the one left by
  * w03_entry on this BSP. No guest instruction or call result is emulated. */
 enum { W04StepLimit=4096 };
+#if defined(HV_W04_CALLER) && !defined(HV_W04_RETURN)
+#error HV_W04_CALLER requires the authenticated HandleProtocol return profile
+#endif
 #ifdef HV_W04_RETURN
 #include "w04_return_edge.h"
 enum { W04HandleCallRva=0x31243, W04HandleReturnRva=0x31245, W04HandleDxeRva=0x5822 };
@@ -10,6 +13,20 @@ _Static_assert(offsetof(EFI_BOOT_SERVICES,HandleProtocol)==0x98,"pinned x64 EFI 
 _Static_assert(W04HandleCallRva>=W03_TEXT_RVA && W04HandleReturnRva<W03_TEXT_RVA+W03_TEXT_LEN &&
                W04HandleDxeRva>=W02_DXE_TEXT_RVA && W04HandleDxeRva<W02_DXE_TEXT_RVA+W02_DXE_TEXT_LEN,
                "witness PCs must lie in the measured text extents");
+#ifdef HV_W04_CALLER
+#include "w04_caller_edge.h"
+_Static_assert((UINT32)W04CallerNop==(UINT32)W04HandleReturnRva && W04CallerTaken<W03_TEXT_RVA+W03_TEXT_LEN,
+               "caller edges must lie in the measured Windows text");
+/** Admit exactly the reviewed decoder shape at each pinned RVA, before VMRUN.
+ * The NOP's ModRM names RAX but causes no architectural memory access. */
+static BOOLEAN w04_caller_insn(unsigned step, UINT32 rva, W02Insn d)
+{
+    if (d.k!=W02Native || d.rep || d.op16 || d.a32) return FALSE;
+    if (step==0) return rva==W04CallerNop && d.n==3 && !d.rex && d.op==0x0f && d.op2==0x1f && !d.modrm;
+    if (step==1) return rva==W04CallerTest && d.n==3 && d.rex==0x48 && d.op==0x85 && d.modrm==0xc0;
+    return step==2 && rva==W04CallerJnz && d.n==6 && !d.rex && d.op==0x0f && d.op2==0x85;
+}
+#endif
 #endif
 
 static const EFI_BOOT_SERVICES *w04_services(UINT8 *vmcb, const W02State *s, UINT64 *address)
@@ -188,7 +205,16 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
             if (old_rsp>frame) return "W04 SERVICE STACK";
             stacked=w03_le64(w02_back(vmcb,frame,8));
             if (stacked!=return_pc) return "W04 CHANGED RETURN SLOT";
-        } else if (pc==return_pc) return "W04 PREMATURE RETURN PC";
+        }
+#ifdef HV_W04_CALLER
+        else if (s->w04_returned) {
+            if (old_rsp!=s->w04_pre_rsp || FIELD(UINT64,Rax)!=s->w04_efi_status ||
+                !w04_caller_insn(s->w04_caller_steps,pc-s->boot_base,d)) return "W04 CALLER INPUT";
+        } else if (pc==return_pc || pc-s->boot_base==W04CallerTest || pc-s->boot_base==W04CallerJnz)
+            return "W04 PREMATURE CALLER PC";
+#else
+        else if (pc==return_pc) return "W04 PREMATURE RETURN PC";
+#endif
         const char *error=w04_operands(vmcb,g,d,s,frame);
         if (!error && pc==call_pc) error=w04_handle_call(vmcb,s,p,d,old_rsp);
 #else
@@ -209,15 +235,39 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         s->w04_target=(UINT32)next;
 #ifdef HV_W04_RETURN
         UINT64 rsp=FIELD(UINT64,Rsp);
+#ifdef HV_W04_CALLER
+        if (s->w04_returned) {
+            if (!w02_inside(next,text,end-text) || !w02_identity(vmcb,next,FALSE,TRUE) ||
+                !w04_ram_leaf(vmcb,(UINT32)next&~0xfffu,5) ||
+                !w04_caller_edge(s->w04_caller_steps,pc-s->boot_base,(UINT32)next-s->boot_base,
+                                 s->w04_efi_status,FIELD(UINT64,Rax),FIELD(UINT64,Flags),s->w04_pre_rsp,rsp))
+                return "W04 CALLER EDGE";
+            if (__readmsr(0x40000020)-s->start>=440000000ull) return "W04 TIME BUDGET";
+            if (++s->w04_caller_steps==3) {
+                s->w04_branch_rva=(UINT32)next-s->boot_base;
+                return s->w04_branch_rva==W04CallerTaken?"W04 CALLER TAKEN":"W04 CALLER FALLTHROUGH";
+            }
+            continue;
+        }
+#endif
         if (frame) {
             if (next==return_pc) {
                 if (!w04_handle_return_edge(frame,return_pc,old_rsp,stacked,d.n==1 && p[0]==0xc3,next,rsp) ||
                     !w02_identity(vmcb,next,FALSE,TRUE) || !w04_ram_leaf(vmcb,(UINT32)next&~0xfffu,5))
                     return "W04 UNVERIFIED RETURN";
                 if (__readmsr(0x40000020)-s->start>=440000000ull) return "W04 TIME BUDGET";
+#ifdef HV_W04_CALLER
+                if (rsp!=s->w04_pre_rsp) return "W04 UNVERIFIED RETURN";
+#endif
                 s->w04_efi_status=FIELD(UINT64,Rax); s->w04_returned=TRUE;
+#ifdef HV_W04_CALLER
+                /* Resume only the sealed Windows extent; no NPT edits. */
+                frame=0; text=s->boot_base+W03_TEXT_RVA; end=text+W03_TEXT_LEN;
+                continue;
+#else
                 if (s->w04_efi_status>>63) return "W04 HANDLE RETURNED WITH ERROR";
                 return s->w04_efi_status?"W04 HANDLE RETURNED WARNING":"W04 HANDLE RETURNED SUCCESS";
+#endif
             }
             if (next==entry || !w02_inside(next,text,end-text)) return "W04 SERVICE ESCAPE";
             if (rsp>frame || !w04_stack_word(s,rsp)) return "W04 SERVICE STACK";
