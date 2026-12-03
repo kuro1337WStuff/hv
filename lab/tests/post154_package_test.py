@@ -116,9 +116,12 @@ $wcDevice=$env:FX_DEVICE; $wcCaller=$env:FX_CALLER; $wc154Ids=$env:FX_IDS
 $p=Get-WindowsCampaignPlan (Join-Path $env:FX_ROOT 'campaign.plan')
 Assert-WindowsCampaignBoard $p ([IO.File]::ReadAllText((Join-Path $env:FX_ROOT 'windows_l2.proposed.json')))
 $p | ConvertTo-Json -Depth 5 -Compress'''
-            env = dict(os.environ, FX_ROOT=str(plan.parent), FX_DEVICE=self.device, FX_CALLER=self.retained, FX_IDS=self.old_hash)
+            # Windows temp paths can use an 8.3 account name. Supply the same
+            # canonical on-disk path required of a real offline review.
+            env = dict(os.environ, FX_ROOT=str(plan.parent.resolve(strict=True)), FX_DEVICE=self.device,
+                       FX_CALLER=self.retained, FX_IDS=self.old_hash)
             native = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
-                                    env=env, check=True, capture_output=True, text=True)
+                                    env=env, check=True, stdout=subprocess.PIPE, text=True)
             p = json.loads(native.stdout)
             self.assertIs(p['Post154'], True)
             self.assertIs(p['Post153'], False)
