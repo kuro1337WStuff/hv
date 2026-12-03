@@ -1,7 +1,7 @@
 name: Bench A runner qualification
 on:
   pull_request:
-    branches: [release/bench-a-runner]
+    branches: [release/bench-a-runner, feature/campaign-153-preservation]
 permissions:
   contents: read
 jobs:
@@ -12,9 +12,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Trial 153 terminal custody (disposable host only)
+      - name: Fetch immutable v3 adapter used by the custody fixture
+        run: git fetch --no-tags --depth=1 origin a2207a26b275fc0d793a22846f8e4926373c965d
+      - name: Trial 154 terminal custody (disposable host only)
         shell: powershell
-        run: powershell.exe -NoProfile -NonInteractive -File .\lab\tests\preserve153_test.ps1
+        run: powershell.exe -NoProfile -NonInteractive -File .\lab\tests\w04_terminal_custody_test.ps1
       - name: Session lifecycle, stage identity, lane guards and W04 transaction
         shell: powershell
         run: |

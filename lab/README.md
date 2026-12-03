@@ -207,55 +207,53 @@ $runner = "$env:ProgramFiles\HvWindowsBootCampaign-A\Invoke-WindowsBootCampaign.
 
 `Wait` means evidence is missing; no next boot. `Done` means reviewed W05. `Exhausted` means no rows remain, **not** Windows success. A veto, expiry, unexpected VM state, failed or partial attempt stops progression; preserve artifacts and reconcile before planning anything else. **Ctrl+C** ends the foreground controller; a `STOP` file in the operations or campaign root vetoes further actions. An issued Hyper-V operation can finish. Never delete a receipt or force A off to make the controller advance.
 
-### Trial 153: preserve the running A terminal (#297)
+### Trial 154: custody of the running A terminal, not another boot
 
-`lab/Invoke-Preserve153.ps1` is a separate **custody** procedure, not a campaign runner. No old grant permits it. The default takes the existing A mutex and opens the existing `active.lock` exclusively for read, inspects, then releases both. It does not create a receipt or change the VM. It never reads or writes broker receipts, repairs a store, starts a VM, mounts a DVD, restores a checkpoint or admits a successor.
+[#219/W04](https://github.com/kuro1337WStuff/hv/issues/219) needs an independently verified cold baseline before anyone can propose a row for [caller #307](https://github.com/kuro1337WStuff/hv/pull/307). That caller is **host-qualified only**: commit `dab3a4afcda04973ad8085a3eefbae31da9eec2f`, ISO `06272053c598cf359b86e36208fa206dc07d2e02829bd259ccb4d254bb3d73d6`, [catalog and controls](https://github.com/kuro1337WStuff/hv/issues/305#issuecomment-7393521264). It compares the second call at `0x31288` and full return status at `0x3128a` with an earlier stop. Do not mount it here. Nothing in this procedure books a trial, authorizes a boot, proves kernel progress, or releases B.
 
-**Pre-install review.** In ordinary native x64 Windows PowerShell 5.1, from this topic root:
+**What is frozen.** This entry accepts only the terminal already produced by the spent trial 154 run `51b3e55f22a74d97bb48af428e1ca000`, on AMD `HV-SVM-L1-A` (`af1b9ae6-ff90-4d62-9aab-43cb3794bf97`). Source receipts live in `C:\Program Files\HvWindowsBootCampaign-A-Post153`; the original campaign at `C:\Program Files\HvWindowsBootCampaign-A` and the [#300](https://github.com/kuro1337WStuff/hv/pull/300) custody installation at `C:\Program Files\HvWindowsBootCustody-A-153` remain immutable. The #301 v3 helper is from `a2207a26b275fc0d793a22846f8e4926373c965d`. The independent archive is `C:\Users\Loki\projects\hv-operations\evidence\154`, including the staged `package` and `post-controller-observation.host.json`; it is not an alternate installation.
+
+| Binding | Frozen value |
+| --- | --- |
+| 154 plan / boot SHA-256 | `78f481a168565dfccb25d66326bb30169533c2371313d8f55b939e3c452e4643` / `e5eb95c4af19893954c7ba41b9a03187a67edd6576ca960a52377c1149446bc7` |
+| 154 intent / completion SHA-256 | `518aeadfdc57f6028c119cc4f9045150fed63833f998c2c4ac395bd6c9e8d558` / `7df393ee8c7c04fa342f92a266efaad957b8c58ec6b54f62449a35f6efc1052a` |
+| Boot-only grant / original boot | [#13 comment 7392186820](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7392186820) at `2026-12-03T21:02:15Z` / `2026-12-03 21:44:26 GMT` |
+| 153 retained DVD / 154 mounted DVD | `C:\Program Files\HvWindowsBootCampaign-A\media\d4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e.iso` / `C:\Program Files\HvWindowsBootCampaign-A-Post153\media\6069123c509e2ed2a1362f50b15b0814a14a74160e2b19bd8d455b214f5d9cb5.iso` |
+| Original terminal PNG / observed live RGB565 | `9814a1718586686ecafa45bfcd8f5032bd839bf08cbcfdbe21bba4ae2861bbea` / `306c29ce8de86aa7df3ef8ad7116126d8cd6442d78a48d8d6cc3cfb8ddf5392a` |
+| Predicted Saved RGB565, **not an observation** | `3043f2c46eb67d5e7806be4f29e4252dcd45b72a6bddf04cb09854cbe62d357c` |
+
+The first 23 IDs are the exact sorted set in the frozen `package\campaign.plan` and 153 Off receipt (`513626f8bd2b9ee30376f6cdf0c9ce9ea4551d511a0581abb3dbb6bcba91c556`). They include the 153 cold `d3b0fc45-b4ac-4b0b-a461-9bd6f08378c0` → 153 Saved `8312e5e6-56d6-4767-ba83-a016a6c72e72`. ID 24 is the 154 Off child `fb96cd1b-4f79-4fdb-a562-d046f0158f4b` of that Saved checkpoint, containing the 153 DVD. At 21:52 UTC the **running** VM had that cold child as live parent and the **154** DVD mounted. Inspect compares the entire original ID/parent/state tree, both DVD identities, the 154 source chain and the live frame, not just the count. ID 25 must be a *new*, uniquely returned Standard Saved child of ID 24 with the 154 DVD. No such child is claimed here.
+
+The 153 cold checkpoint still has its earlier loader DVD: `C:\Users\Loki\projects\hv-lane-a\lab\media\hv-l1-w04-loader-D4AE62551BED9D40024FB8572183D88FCC6CC67DB3B37A11C7509C4C18710E98.iso`. Neither the 153 Saved checkpoint nor the 154 cold checkpoint should contain this loader: both need the exact protected 153 return DVD. An equal digest at a different path is not the same device history.
+
+**Review and preview (no install or mutation).** In an ordinary native x64 Windows PowerShell 5.1 console, run the disposable contract test. It uses the reviewed #301 Git object locally; no Hyper-V, live ledger or protected installation. Require exit 0 and `PASS: host-only 154 custody contracts`. For the real read-only preview the operator separately needs host read access and the independently reviewed SHA-256 of the exact entry bytes. Use a fresh no-profile process; the fixed 154 custody root must not exist yet.
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -File .\lab\tests\preserve153_test.ps1
+$ps51 = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+& $ps51 -NoProfile -NonInteractive -File 'C:\Users\Loki\projects\hv-w04-custody154\lab\tests\w04_terminal_custody_test.ps1'
+$src = 'C:\Users\Loki\projects\hv-w04-custody154\lab\Invoke-W04TerminalCustody.ps1'
+& $ps51 -NoProfile -File $src -PreviewScriptSha256 $reviewedSha256
 ```
 
-Require exit 0 and the `PASS: host-only 153 custody contracts` line; simulated provider events are not proof of any real VM action. On the actual bench only, an operator with read access to Hyper-V and the source evidence may use a reviewed checkout for a locked read-only preview **before** the custody directory exists. Use a fresh `powershell.exe -NoProfile`, set `$reviewedSha256` to the independently reviewed SHA-256 of the exact script bytes, and run:
+`PreinstallPreviewOnly` issues no owner request and writes no receipt. Both preview and installed inspection take the existing A mutex and exclusively open the existing `active.lock` for read. They release both after inspection. Do not change a board, clear STOP, relax an ACL or install anything to make a refusal go away. In particular, there is **no 154 custody grant supplied** by the boot, by #307, by a fixture or by this text.
+
+**Installed inspection and decision.** Installation is outside this command. Only a separately authorized administrator may stage the reviewed file, without replacement, in the new `C:\Program Files\HvWindowsBootCustody-A-154` root. Require a protected DACL with inheritable Administrators and SYSTEM full control, only trusted writers and protected ownership; independently compare the installed SHA-256 with the reviewed digest. Never reuse or repair a custody store. The entry never elevates, installs, boots, mounts, restores or accepts alternate paths/trials.
 
 ```powershell
-& .\lab\Invoke-Preserve153.ps1 -PreviewScriptSha256 $reviewedSha256 | Format-List
-```
-
-`PreinstallPreviewOnly` issues no owner request. Missing evidence, locks, ACLs, configuration, A-board release, or a STOP is a refusal, not an excuse to remove a file. Compare the fixed 153 plan, boot, intent and completion with the archived original; the script checks all four effect hashes and all three PNGs in the protected source, including the independently published final PNG. Its **live** reference is that original PNG converted top-down to little-endian R5:G6:B5. The distinct **predicted Saved** reference halves each of those three quantized channels; this is not an observed Saved frame until Hyper-V returns the matching bytes from the named checkpoint's own CIM settings. The witness requires the original protected ISO, old cold-child DVD, actual Gen2/isolation/firmware configuration, 22 released IDs and the exact original parent/state tree. Neither a checkpoint count nor the label `Running` substitutes for this.
-
-**Separate installation.** Only an independently authorized administrator may stage the reviewed script. Leave `%ProgramFiles%\HvWindowsBootCampaign-A` and its media, plan and all receipts unchanged. From an already-elevated, native, no-profile console in the reviewed checkout, set `$reviewedSha256` from the accepted code review (not the copy about to be installed). Create a *new* root; never reuse, empty, reset or replace an existing one. This setup needs no new service, account or installation in the VM:
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'HvWindowsBootCustody-A-153'
-$dst = Join-Path $root 'Invoke-Preserve153.ps1'
-$src = (Resolve-Path .\lab\Invoke-Preserve153.ps1).Path
-if ($reviewedSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or (Get-FileHash -LiteralPath $src).Hash -ine $reviewedSha256) { throw 'Wrong reviewed bytes' }
-$null = New-Item -Path $root -ItemType Directory -ErrorAction Stop   # no -Force
-$acl = New-Object System.Security.AccessControl.DirectorySecurity
-$acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
-[IO.Directory]::SetAccessControl($root,$acl)
-[IO.File]::Copy($src,$dst,$false)
-if ((Get-FileHash -LiteralPath $dst).Hash -ine $reviewedSha256) { throw 'Installed copy mismatch; stop' }
-```
-
-**Inspect and decide.** In a fresh elevated native no-profile console, choose a UTC expiry **less than 24 hours** ahead (leave time for fresh verification). Record the whole output, including all 22 original checkpoint identities. The inspection hash is SHA-256 of UTF-8 compact ordered JSON, no BOM or newline; it excludes the clock, grant and expiry. Reinspection of unchanged evidence produces the same hash. Approval binds that hash, the exact plan, run, VM, module digest, operation and expiry. Inspect itself neither fetches an approval nor writes one.
-
-```powershell
-$dst = "$env:ProgramFiles\HvWindowsBootCustody-A-153\Invoke-Preserve153.ps1"
+$dst = 'C:\Program Files\HvWindowsBootCustody-A-154\Invoke-W04TerminalCustody.ps1'
 $expires = [datetime]::UtcNow.AddHours(2).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-$r = & $dst -Expires $expires
+$r = & $dst -Inspect -Expires $expires
 $r | ConvertTo-Json -Depth 8
 ```
 
-Only the repo owner may post the exact `OwnerText` as one new unedited comment on [#13](https://github.com/kuro1337WStuff/hv/issues/13). Do not reuse boot grant `7389430529`, use quoted approval, append a signature, or treat staging as consent. Pass the new comment ID as the decimal string `$approval`; `$inspection` and `$expires` must be the exact reviewed values. The runner uses anonymous GETs to verify the exact owner, issue, comment, creation/update time and allowing interval. Each machine effect is preceded by revalidation, including the source and custody vetoes, real frames, tree and leases.
+In a fresh native no-profile console, the reviewer records the locked `InspectOnly` output and compares all 24 identities, lineage and evidence. The inspection digest is SHA-256 of the ordered compact JSON in UTF-8 (no BOM or newline), independent of the clock, grant and expiry. Inspection is read-only and cannot post a decision. Only the repository owner can authorize custody by posting the **exact** `OwnerText` as a distinct, new, unedited, post-boot comment on [ledger #13](https://github.com/kuro1337WStuff/hv/issues/13). Neither the 153 custody comment nor the 154 boot comment qualifies. Bind the inspected digest, module, VM, plan, run, operation and exclusive UTC cutoff (at most 24 hours from issue); allow time for fresh verification.
+
+**Only with that separate decision:** the executor uses an already elevated native, foreground, no-profile console, the new decimal `$approval`, and the exact `$inspection` and `$expires` approved above. Do not run Apply to see if it works. Preserve all partial receipts for reconciliation; no retries.
 
 ```powershell
 & $dst -Apply -ApprovalId $approval -InspectionSha256 $inspection -Expires $expires
-# Only following PowerOffObserved: launch a NEW native process after that observation.
-& "$PSHOME\powershell.exe" -NoProfile -File $dst -VerifyOff -ApprovalId $approval -InspectionSha256 $inspection -Expires $expires
+# Only after PowerOffObserved: start a NEW native process.
+& 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -NoProfile -File $dst -VerifyOff -ApprovalId $approval -InspectionSha256 $inspection -Expires $expires
 ```
 
-`intent.json` is create-only and spends this operation. The one Standard checkpoint must return a genuinely new ID; only propagation of an otherwise unchanged old inventory is allowed for up to 30 seconds. `saved.json` follows observation of the new child of the original cold checkpoint and its matching Saved frame. The runner rechecks the Running and Saved frames, lineage, authority and vetoes before its single `TurnOff`. `poweroff.json` records the observed Off state. The separate process reopens the original evidence, checks that chain, the current 23 IDs, checkpoint frame, ISO and real Off state, then creates `off.json` with sorted `checkpoint_ids`, `saved_checkpoint`, `saved_parent`, frame digest, approval and receipt hashes. It performs no VM mutation. Keep all four files; `intent.json` also carries the exact UTF-8 hash input in `inspection_json`. Never clear or repeat a partial spend, and never infer Off or guest progress from silence. A failed/expired verification leaves custody incomplete; escalate to the owner, not another apply. No B operation or subsequent boot is authorized.
+The first create-only `intent.json` spends this operation. Apply asks for **one** Standard checkpoint. `saved.json` requires its returned identity, the 25-ID graph and an actual CIM thumbnail from that checkpoint. The predicted comparison plane halves the *already quantized* R5, G6 and B5 channels separately in each little-endian top-down pixel; the live plane is not dimmed. Only after rechecking both real frames, graph, distinct owner decision, vetoes and leases can Apply issue **one** `TurnOff`. No power change on a bad preflight or mismatched Saved observation. `poweroff.json` records an actual Off observation, not authority for any further effect. The fresh `-VerifyOff` process must re-read the protected chain, actual Off state, 25 IDs, DVD and Saved frame before creating `off.json` with the sorted IDs, saved child/parent and receipt hashes. Retain all four receipts. Missing/expired evidence or any partial/uncertain effect is a hold for independent review, not permission to retry or boot #307.

@@ -1,10 +1,13 @@
 <#
 .SYNOPSIS
-Inspects or preserves the terminal of Windows boot trial 153 on bench A.
+Inspects or preserves the terminal of Windows boot trial 154 on bench A.
 .DESCRIPTION
 Inspection is read-only. Apply spends one exact ledger decision before a Standard
 checkpoint and verifies the saved display before power-off. A partial intent is
 never replayed. This command cannot restore a checkpoint or start a guest.
+The protected #301 helper verifies trial 153 history using read-only ledger GETs.
+Inspection is not offline: unavailable history blocks custody. The spent 154 boot
+grant is historical evidence only, never authorization for this command.
 .PARAMETER PreviewScriptSha256
 Reviewed checkout digest for a read-only inspection before installation.
 .PARAMETER Apply
@@ -46,21 +49,15 @@ function Get-153Json($Data) { ConvertTo-Json -InputObject $Data -Compress -Depth
 function Open-153Proof([string]$Path,[string]$ProtectedRoot,[string]$Pin) {
     if ($ProtectedRoot) { Assert-WindowsCampaignProtection $Path $ProtectedRoot }
     $stream=Open-WindowsCampaignFile $Path; $handles.Add($stream)
-    if ($Pin -and (Get-153Hash $stream) -cne $Pin) { throw "Wrong 153 bytes: $Path" }
+    if ($Pin -and (Get-153Hash $stream) -cne $Pin) { throw "Wrong pinned bytes: $Path" }
 }
 function Get-153RunnerDeclarations([string]$Path) {
     $tokens=$null; $errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseFile($Path,[ref]$tokens,[ref]$errors)
-    if ($errors.Count) { throw 'Cannot parse pinned 153 runner.' }
-    foreach ($name in 'Assert-CampaignPlain','Assert-InstalledItem','Assert-BenchAbsent','Get-BenchView','Get-BenchGuid') {
+    if ($errors.Count) { throw 'Cannot parse pinned historical runner.' }
+    foreach ($name in 'Assert-CampaignPlain','Assert-InstalledItem','Assert-BenchAbsent','Get-BenchView','Get-BenchGuid','Assert-Post153SavedTree') {
         $decl=@($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
         if ($decl.Count -ne 1) { throw "Missing pinned runner declaration: $name" }; $decl[0].Extent.Text
-    }
-    # Obtain precisely the original constant ops/lane paths, not caller inputs. Execute no launcher statements.
-    foreach ($name in 'ops','lane') {
-        $assignment=@($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq ('$'+$name) })
-        if ($assignment.Count -ne 1 -or $assignment[0].Right.Extent.Text -cnotmatch "\A'[A-Za-z]:\\[^']+'\z") { throw 'Expected literal campaign control paths.' }
-        $assignment[0].Extent.Text
     }
 }
 function Open-153Source {
@@ -68,55 +65,71 @@ function Open-153Source {
         Open-153Proof (Join-Path $source $leaf) $source ''
     }
     $c=Get-WindowsCampaignPlan (Join-Path $source 'campaign.plan')
-    if ($c.PlanSha256 -cne $planPin -or $c.ManifestSha256 -cne $manifestPin -or $c.VmId -cne $benchId.ToString() -or $c.Rows.Count -ne 1 -or $c.Baseline.ids.Count -ne 21) { throw 'Not the original single-row 153 release.' }
-    $row=$c.Rows[0]; $c.Root=$source; $c.GrantId=7389430529L
-    # Historical time check only, never authority for preservation.
-    $c.Issued=ConvertTo-WindowsCampaignTime '2026-12-03T19:16:41Z'
-    if ($row.trial -ne 153 -or $row.run -cne $run -or $row.gate -cne 'W04' -or $row.issue -ne 219 -or $row.sha256 -cne $isoPin -or
-        (Read-WindowsCampaignRecord $c 'grant.id').Text -cne '7389430529' -or (Read-WindowsCampaignRecord $c 'campaign.bound').Text -cne (Get-WindowsCampaignBinding $c)) { throw 'Wrong source row/binding.' }
+    if (!$c.Post153 -or $c.PlanSha256 -cne $planPin -or $c.ManifestSha256 -cne $manifestPin -or $c.VmId -cne $benchId.ToString() -or
+        $c.Rows.Count -ne 1 -or $c.MaxAttempts -ne 1 -or $c.Baseline.ids.Count -ne ($originalCount-1)) { throw 'Not the original one-row trial 154 release.' }
+    $row=$c.Rows[0]; $c.Root=$source; $c.Source=$historyRoot; $c.Custody=$historyCustody; $c.GrantId=$bootGrant
+    # The grant was already spent. Check the original time window, not live boot authority.
+    $c.Issued=ConvertTo-WindowsCampaignTime $bootIssued
+    if ($row.trial -ne 154 -or $row.run -cne $run -or $row.gate -cne 'W04' -or $row.issue -ne 219 -or $row.sha256 -cne $isoPin -or
+        (Read-WindowsCampaignRecord $c 'grant.id').Text -cne [string]$bootGrant -or (Read-WindowsCampaignRecord $c 'campaign.bound').Text -cne (Get-WindowsCampaignBinding $c)) { throw 'Wrong source row/binding.' }
+    # #301 authenticates the retained 153 spend/custody chain and both protected
+    # DVDs. Its two historical owner GETs do not authorize a present action.
+    Assert-Post153History $c $handles
+    if ($c.Issued -lt $c.VerifiedOff) { throw '154 grant predates verified 153 custody.' }
+    # History has locked/validated the original 153 plan. Recover the earlier
+    # loader path from that exact plan, not from either of the later return DVDs.
+    $old=Get-WindowsCampaignPlan (Join-Path $historyRoot 'campaign.plan')
+    Open-153Proof $old.Baseline.dvdPath '' $old.Baseline.dvdSha256
     $intent=Read-WindowsCampaignRecord $c "$run.intent"; $complete=Read-WindowsCampaignRecord $c "$run.complete"
     $boot=Read-WindowsCampaignBoot $c $row $bootPin
-    if ($intent.Hash -cne 'cbb501dd9cc290e6bd6eaf3dcee0de88f8633d50404894744240e639249b3033' -or $complete.Hash -cne 'cc75ae3c626c46eaa0c67d51fb6801de6686dd2cdfa1b815fe4f99ed94748b08') { throw 'Changed original protected spend/completion.' }
+    if ($intent.Hash -cne $intentPin -or $complete.Hash -cne $completePin) { throw 'Changed original protected spend/completion.' }
     if ($intent.Text -cne (Get-WindowsCampaignIntent $c $row 'none') -or $complete.Text -cne "windows-10-l2-complete-v1 $($intent.Hash) Observed $bootPin $($boot.Effects)`n" -or
-        $boot.Parent -cne $c.Baseline.parent -or $boot.Child -cne $cold -or $cold -in $c.Baseline.ids) { throw '153 intent/complete/boot/effects or ancestry changed.' }
+        $boot.Parent -cne $c.Baseline.parent -or $boot.Child -cne $cold -or $cold -in $c.Baseline.ids) { throw '154 intent/complete/boot/effects or ancestry changed.' }
     foreach ($at in 5,15) {
-        if ((Get-WindowsCampaignFile (Join-Path $source "$run.console-$at.png") $source).Hash -cne $pngPin) { throw '153 terminal PNG changed.' }
+        if ((Get-WindowsCampaignFile (Join-Path $source "$run.console-$at.png") $source).Hash -cne $pngPin) { throw '154 terminal PNG changed.' }
     }
-    Open-153Proof $media $source $isoPin
-    Open-153Proof $c.Baseline.dvdPath '' $c.Baseline.dvdSha256
-    return @{Plan=$c; Complete=$complete.Hash; Ids=@(@($c.Baseline.ids)+$cold | Sort-Object)}
+    # Read-WindowsCampaignBoot verified the exact receipt (started 21:44:26.3653922Z;
+    # finished 21:44:42.2796099Z), every effect and every capture. Keep its UTC
+    # finish as the lower bound for a distinct terminal custody decision.
+    return @{Plan=$c; OldBaseline=$old.Baseline; Complete=$complete.Hash; Finished=$boot.Finished; Ids=@(@($c.Baseline.ids)+$cold | Sort-Object)}
 }
 function Assert-153Veto {
-    Assert-WindowsCampaignNoStop $source; Assert-WindowsCampaignNoStop (Join-Path $source 'media')
-    if ($PreviewScriptSha256) { Assert-BenchAbsent $pf @('HvWindowsBootCustody-A-153') } else { Assert-WindowsCampaignNoStop $custody }
+    foreach ($dir in $historyRoot,(Join-Path $historyRoot 'media'),$historyCustody,$source,(Join-Path $source 'media'),$reviewRoot,(Join-Path $lane 'lab\media')) { Assert-WindowsCampaignNoStop $dir }
+    if ($PreviewScriptSha256) { Assert-BenchAbsent $pf @($custodyLeaf) } else { Assert-WindowsCampaignNoStop $custody }
     Assert-WindowsCampaignNoStop $ops -OperationsRoot
-    $evidence=Join-Path $ops 'evidence'; Assert-WindowsCampaignNoStop $evidence; Assert-WindowsCampaignNoStop (Join-Path $evidence '153')
+    $evidence=Join-Path $ops 'evidence'
+    foreach ($part in '','153','154','154\package','154\package\media') { Assert-WindowsCampaignNoStop ([IO.Path]::Combine($evidence,$part)) }
     Assert-BenchAbsent $sessionRoot @('session.json')
-    Assert-BenchAbsent $lane @('build','runs',$run,'STOP'); Assert-BenchAbsent $lane @('build','runs',$run,'REVOKED')
+    foreach ($id in $wcSourceRun,$run) {
+        Assert-BenchAbsent $lane @('build','runs',$id,'STOP'); Assert-BenchAbsent $lane @('build','runs',$id,'REVOKED')
+    }
     $board=Get-WindowsCampaignFile (Join-Path $ops 'windows_l2.json') -Text
     if ($board.Hash -cne $proof.Plan.PolicySha256) { throw 'Original A release/B hold changed.' }
     Assert-WindowsCampaignBoard $proof.Plan $board.Text
 }
 function Assert-153Store([string[]]$Receipts) {
     Assert-InstalledItem $custody -CampaignRoot
-    $expected=@('Invoke-Preserve153.ps1')+@($Receipts | Where-Object { $_ })
+    $expected=@($entry)+@($Receipts | Where-Object { $_ })
     $actual=@([IO.Directory]::GetFileSystemEntries($custody) | ForEach-Object { [IO.Path]::GetFileName($_) })
     if ($actual.Count -ne $expected.Count -or @(Compare-Object $expected $actual -CaseSensitive).Count) { throw 'Unexpected or already spent custody store. Never repair or retry.' }
     foreach ($leaf in $expected) { Assert-WindowsCampaignProtection (Join-Path $custody $leaf) $custody }
 }
 function Get-153OwnerText([string]$Inspection,[string]$Cutoff) {
-    "AUTHORIZE 153 TERMINAL CUSTODY v1: ledger=13 bench=A vm=$benchId plan=$planPin run=$run module=$selfPin inspection=$Inspection operation=$operation expires=$Cutoff; one Standard checkpoint, verify Saved frame then one TurnOff; fresh verify Off only. B held; STOP veto; no retry or boot."
+    "AUTHORIZE 154 TERMINAL CUSTODY v1: ledger=13 bench=A vm=$benchId plan=$planPin run=$run module=$selfPin inspection=$Inspection operation=$operation expires=$Cutoff; one Standard checkpoint, verify Saved frame then one TurnOff; fresh verify Off only. B held; STOP veto; no retry or boot."
 }
 function Assert-153Owner($Comment,[datetimeoffset]$Now) {
-    if ([long]$ApprovalId -le 7389430529L -or [string]$Comment.id -cne $ApprovalId -or $Comment.user.login -cne 'kuro1337WStuff' -or $Comment.author_association -cne 'OWNER' -or
+    if ([long]$ApprovalId -le $bootGrant -or [string]$Comment.id -cne $ApprovalId -or $Comment.user.login -cne 'kuro1337WStuff' -or $Comment.author_association -cne 'OWNER' -or
         $Comment.issue_url -cne 'https://api.github.com/repos/kuro1337WStuff/hv/issues/13' -or $Comment.html_url -cne "https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-$ApprovalId" -or
         $Comment.body -isnot [string] -or ![string]::Equals($Comment.body,(Get-153OwnerText $InspectionSha256 $Expires),[StringComparison]::Ordinal) -or
         $Comment.created_at -isnot [string] -or $Comment.created_at -cne $Comment.updated_at) { throw 'Missing distinct, exact, unedited owner authorization on #13.' }
     $issued=ConvertTo-WindowsCampaignTime $Comment.created_at
-    if ($Now -lt $issued -or $Now -ge $cutoffTime -or $cutoffTime -gt $issued.AddHours(24)) { throw 'Invalid custody authorization window.' }
+    if ($issued -le $proof.Finished -or $Now -lt $issued -or $Now -ge $cutoffTime -or $cutoffTime -gt $issued.AddHours(24)) { throw 'Invalid custody authorization window.' }
 }
 function Assert-153Boundary([switch]$Remote) {
-    if ($Remote) { Assert-153Owner (Read-WindowsCampaignOwnerComment ([long]$ApprovalId)) ([datetimeoffset]::UtcNow) }
+    if ($Remote) {
+        if ([long]$ApprovalId -le $bootGrant) { throw 'Missing distinct, exact, unedited owner authorization on #13.' }
+        Assert-153Owner (Read-WindowsCampaignOwnerComment ([long]$ApprovalId)) ([datetimeoffset]::UtcNow)
+    }
     Assert-153Veto
     if ($ApprovalId -and ([datetimeoffset]::UtcNow -lt $clockStart -or [datetimeoffset]::UtcNow -ge $cutoffTime -or $clock.Elapsed -ge $remaining)) { throw 'Custody authorization expired or clock moved backwards.' }
 }
@@ -131,7 +144,10 @@ function Assert-153SavedFrame($Snap) {
     if ($settings.Count -ne 1) { throw 'No unique CIM settings for returned Saved checkpoint.' }
     $svc=Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemManagementService
     $pic=Invoke-CimMethod -InputObject $svc -MethodName GetVirtualSystemThumbnailImage -Arguments @{TargetSystem=$settings[0]; WidthPixels=[uint16]1024; HeightPixels=[uint16]768}
-    if ($pic.ReturnValue -ne 0 -or $pic.ImageData -isnot [byte[]] -or (Get-153PixelHash $pic.ImageData) -cne $savedPin) { throw 'Saved terminal differs from the independent 153 reference.' }
+    if ($pic.ReturnValue -ne 0 -or $pic.ImageData -isnot [byte[]]) { throw 'Saved terminal thumbnail unavailable.' }
+    $observed=Get-153PixelHash $pic.ImageData
+    if ($observed -cne $savedPin) { throw 'Saved terminal differs from the independent 154 reference.' }
+    return $observed
 }
 function Assert-153Snapshot($Snap,[string]$Name,[string]$Parent,[string]$State,[string]$Path) {
     if ($Snap.Name -cne $Name -or (Get-BenchGuid $Snap.ParentSnapshotId) -cne $Parent -or [string]$Snap.State -cne $State -or [string]$Snap.SnapshotType -cne 'Standard') { throw 'Checkpoint ancestry/name/state/type changed.' }
@@ -140,40 +156,43 @@ function Assert-153Snapshot($Snap,[string]$Name,[string]$Parent,[string]$State,[
 function Get-153View([string]$State,[string]$Saved,[switch]$Pending) {
     $view=Get-BenchView $State $media '' -FirstBoot
     if ($view.VM.ConfigurationLocation.TrimEnd('\') -ine (Join-Path $vmStore $benchName)) { throw 'Not the original VM configuration location.' }
+    Assert-Post153SavedTree $view $proof.Plan.Baseline
     $snaps=@{}; $inventory=@(@(foreach ($s in $view.Snaps) {
         $id=Get-BenchGuid $s.Id; if ((Get-BenchGuid $s.VMId) -cne $benchId.ToString()) { throw 'Foreign snapshot.' }; $snaps.Add($id,$s)
         if ($id -in $proof.Ids) { [pscustomobject][ordered]@{id=$id; parent=([string]$s.ParentSnapshotId).ToLowerInvariant(); name=[string]$s.Name; state=[string]$s.State; type=[string]$s.SnapshotType} }
     }) | Sort-Object id)
     $edges=(@($inventory | ForEach-Object { "$($_.id)|$($_.parent)|$($_.state)" }) -join "`n")+"`n"
-    if ((Get-153TextHash $edges) -cne $treePin) { throw 'Original 22-node parent/state tree changed.' }
+    if ((Get-153TextHash $edges) -cne $treePin) { throw 'Original 24-node parent/state tree changed.' }
     $named=@($view.Snaps | Where-Object Name -eq $checkpointName)
     $parent=Get-BenchGuid $view.VM.ParentSnapshotId
-    if ($inventory.Count -ne 22 -or ($inventory.id -join ',') -cne ($proof.Ids -join ',')) { throw 'Original 22 checkpoint identities changed.' }
+    if ($inventory.Count -ne $originalCount -or ($inventory.id -join ',') -cne ($proof.Ids -join ',')) { throw 'Original 24 checkpoint identities changed.' }
+    Assert-153Snapshot $snaps[$proof.Plan.Baseline.savedParent] "Windows campaign before $wcSourceRun" $proof.OldBaseline.parent 'Off' $proof.OldBaseline.dvdPath
     Assert-153Snapshot $snaps[$cold] "Windows campaign before $run" $proof.Plan.Baseline.parent 'Off' $proof.Plan.Baseline.dvdPath
+    $observedSaved=$null
     if ($Saved) {
         if ($Saved -in $proof.Ids) { throw 'Saved identity is not new.' }
-        if ($Pending -and $snaps.Count -eq 22 -and !$named.Count -and $parent -cin $cold,$Saved) { return $null }
-        if ($snaps.Count -ne 23 -or $named.Count -ne 1 -or $parent -cne $Saved -or (Get-BenchGuid $named[0].Id) -cne $Saved) { throw 'Changed Saved identity or 23-ID inventory.' }
+        if ($Pending -and $snaps.Count -eq $originalCount -and !$named.Count -and $parent -cin $cold,$Saved) { return $null }
+        if ($snaps.Count -ne ($originalCount+1) -or $named.Count -ne 1 -or $parent -cne $Saved -or (Get-BenchGuid $named[0].Id) -cne $Saved) { throw 'Changed Saved identity or 25-ID inventory.' }
         Assert-153Snapshot $named[0] $checkpointName $cold 'Saved' $media
-        Assert-153SavedFrame $named[0]
-    } elseif ($snaps.Count -ne 22 -or $named.Count -or $parent -cne $cold) { throw 'Expected untouched Running/A/22 baseline.' }
+        $observedSaved=Assert-153SavedFrame $named[0]
+    } elseif ($snaps.Count -ne $originalCount -or $named.Count -or $parent -cne $cold) { throw 'Expected untouched Running/A/24 baseline.' }
     if ($State -ceq 'Running') {
         $frame=Get-HvConsoleFrame -VmId $benchId
-        if ($frame.VmId -ne $benchId -or $frame.Width -ne 1024 -or $frame.Height -ne 768 -or $frame.ImageData -isnot [byte[]] -or (Get-153PixelHash $frame.ImageData) -cne $livePin) { throw 'Live terminal differs from original 153 PNG.' }
+        if ($frame.VmId -ne $benchId -or $frame.Width -ne 1024 -or $frame.Height -ne 768 -or $frame.ImageData -isnot [byte[]] -or (Get-153PixelHash $frame.ImageData) -cne $livePin) { throw 'Live terminal differs from original 154 PNG.' }
     }
-    $inspection=[ordered]@{stage='153-preserve-v1'; inspected_state='Running'; vm=$benchId.ToString(); run=$run; source_plan_sha256=$planPin; source_boot_sha256=$bootPin; source_complete_sha256=$proof.Complete; module_sha256=$selfPin;
+    $inspection=[ordered]@{stage=$stage; inspected_state='Running'; vm=$benchId.ToString(); run=$run; source_plan_sha256=$planPin; source_boot_sha256=$bootPin; source_complete_sha256=$proof.Complete; module_sha256=$selfPin;
         operation=$operation; original_parent=$proof.Plan.Baseline.parent; saved_parent=$cold; dvd_id=[string]$view.DVD.Id; iso_sha256=$isoPin; console_png_sha256=$pngPin;
-        live_rgb565_sha256=$livePin; saved_rgb565_sha256=$savedPin; original_inventory=$inventory}
+        live_rgb565_sha256=$livePin; expected_saved_rgb565_sha256=$savedPin; original_inventory=$inventory}
     $digest=Get-153TextHash (Get-153Json $inspection)
     if ($InspectionSha256 -and $InspectionSha256 -cne $digest) { throw 'Original inventory, frame or inspected binding changed.' }
-    return @{VM=$view.VM; Digest=$digest; Inspection=$inspection; Ids=@($snaps.Keys | Sort-Object)}
+    return @{VM=$view.VM; Digest=$digest; Inspection=$inspection; Ids=@($snaps.Keys | Sort-Object); ObservedSaved=$observedSaved}
 }
 function New-153Intent($View) {
     $r=New-153Record 'intent'; $r.inspection_json=Get-153Json $View.Inspection; return $r
 }
 function New-153Record([string]$Phase) {
-    return [ordered]@{stage='153-preserve-v1';phase=$Phase;vm=$benchId.ToString();run=$run;source_plan_sha256=$planPin;source_boot_sha256=$bootPin;source_complete_sha256=$proof.Complete;
-        module_sha256=$selfPin;inspection_sha256=$InspectionSha256;approval_id=$ApprovalId;expires=$Expires;operation=$operation;saved_parent=$cold;live_rgb565_sha256=$livePin;saved_rgb565_sha256=$savedPin}
+    return [ordered]@{stage=$stage;phase=$Phase;vm=$benchId.ToString();run=$run;source_plan_sha256=$planPin;source_boot_sha256=$bootPin;source_complete_sha256=$proof.Complete;
+        module_sha256=$selfPin;inspection_sha256=$InspectionSha256;approval_id=$ApprovalId;expires=$Expires;operation=$operation;saved_parent=$cold;live_rgb565_sha256=$livePin;expected_saved_rgb565_sha256=$savedPin}
 }
 function Write-153Record($Record) {
     $phase=$Record.phase; if ($phase -cnotin 'intent','saved','poweroff','off') { throw 'Unknown receipt phase.' }
@@ -186,7 +205,7 @@ function Read-153Record([string]$Phase) {
     $path=Join-Path $custody "$Phase.json"; Open-153Proof $path $custody ''; Get-WindowsCampaignFile $path $custody -Text
 }
 function New-153SavedRecord([string]$Phase,$View,[string]$Saved,[string]$Intent) {
-    $r=New-153Record $Phase; $r.saved_checkpoint=$Saved; $r.checkpoint_ids=$View.Ids; $r.intent_sha256=$Intent; return $r
+    $r=New-153Record $Phase; $r.saved_checkpoint=$Saved; $r.checkpoint_ids=$View.Ids; $r.intent_sha256=$Intent; $r.observed_saved_rgb565_sha256=$View.ObservedSaved; return $r
 }
 function Invoke-153Apply {
     Assert-153Store @(); Assert-153Boundary -Remote; $v=Get-153View 'Running' ''; Assert-153Boundary
@@ -221,18 +240,24 @@ function Invoke-153Verify {
     $pin=Write-153Record $r; [pscustomobject]@{Action='VerifiedOff';ReceiptSha256=$pin;Saved=$saved;CheckpointIds=$v.Ids}
 }
 
-$benchName='HV-SVM-L1-A'; $benchId=[guid]'af1b9ae6-ff90-4d62-9aab-43cb3794bf97'; $run='ef9994a8f9974b129a0cb6e24d8be560'; $cold='d3b0fc45-b4ac-4b0b-a461-9bd6f08378c0'
-$operation='checkpoint-standard-once-verify-saved-turnoff-once'; $checkpointName='W04 trial 153 preserved terminal'
-$planPin='400eb15e6457c15128d72432856fa4608a421f38d455f48be85545e77090acd9'; $manifestPin='7571034f506caedc79b9faab1718ab42e4bacee9bec6c17b204e4d004bcb1088'
-$isoPin='d4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e'; $bootPin='c05e7d4f45846eb45d0698f58b6c54ef143f6152ea92000db21c0fef461de145'; $pngPin='5737f05e855a5269963fdfa0cec0d685a01d6b263e793e8c564f377672742739'
+# Fixed release, not an enrollment table. The boot grant authorizes no custody.
+$benchName='HV-SVM-L1-A'; $benchId=[guid]'af1b9ae6-ff90-4d62-9aab-43cb3794bf97'; $run='51b3e55f22a74d97bb48af428e1ca000'; $cold='fb96cd1b-4f79-4fdb-a562-d046f0158f4b'
+$stage='154-preserve-v1'; $originalCount=24; $bootGrant=7392186820L; $bootIssued='2026-12-03T21:02:15Z'
+$operation='checkpoint-standard-once-verify-saved-turnoff-once'; $checkpointName='W04 trial 154 preserved terminal'
+$planPin='78f481a168565dfccb25d66326bb30169533c2371313d8f55b939e3c452e4643'; $manifestPin='5e63044a5ba91d5a877895afd56f5ce013adf38781d22d69191675278a1c0fa8'
+$isoPin='6069123c509e2ed2a1362f50b15b0814a14a74160e2b19bd8d455b214f5d9cb5'; $bootPin='e5eb95c4af19893954c7ba41b9a03187a67edd6576ca960a52377c1149446bc7'; $pngPin='9814a1718586686ecafa45bfcd8f5032bd839bf08cbcfdbe21bba4ae2861bbea'
+$intentPin='518aeadfdc57f6028c119cc4f9045150fed63833f998c2c4ac395bd6c9e8d558'; $completePin='7df393ee8c7c04fa342f92a266efaad957b8c58ec6b54f62449a35f6efc1052a'
 # Independent expected planes from the published, hash-pinned original 15-second PNG:
 # top-down little-endian R5:G6:B5; for Saved halve each quantized channel separately.
 # The Saved value is a prediction, NOT a historic or live Saved observation.
-$livePin='40c1f0cc15a13fccf3df875c0f540fcf422074c8871c8295381b1d3158df7233'; $savedPin='ca546b24719478ff7d7a9eab98412569239944c7a7d0614deb297d288a229a4e'
-$treePin='64253ed2c28229bfdfab1af9dd9694bb53c358536a270227218a0c24b9b09769'
-$pf=[Environment]::GetFolderPath('ProgramFiles'); $source=Join-Path $pf 'HvWindowsBootCampaign-A'; $custody=Join-Path $pf 'HvWindowsBootCustody-A-153'; $media=Join-Path $source "media\$isoPin.iso"; $vmStore=Join-Path $pf "HvLabMachine-$benchName"
+$livePin='306c29ce8de86aa7df3ef8ad7116126d8cd6442d78a48d8d6cc3cfb8ddf5392a'; $savedPin='3043f2c46eb67d5e7806be4f29e4252dcd45b72a6bddf04cb09854cbe62d357c'
+$treePin='172930ef45800f832435b53d35ac83a2fb053551da5e4941aa421a87c4a2d486'
+$pf=[Environment]::GetFolderPath('ProgramFiles'); $custodyLeaf='HvWindowsBootCustody-A-154'; $entry='Invoke-W04TerminalCustody.ps1'
+$source=Join-Path $pf 'HvWindowsBootCampaign-A-Post153'; $custody=Join-Path $pf $custodyLeaf; $reviewRoot=Join-Path $pf 'HvWindowsBootReview-A-154'
+$media=Join-Path $source "media\$isoPin.iso"; $vmStore=Join-Path $pf "HvLabMachine-$benchName"
+$ops='C:\Users\Loki\projects\hv-operations'; $lane='C:\Users\Loki\projects\hv-lane-a'
 if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or ![Environment]::Is64BitProcess) { throw 'Use native x64 Windows PowerShell 5.1.' }
-if (!$PreviewScriptSha256 -and $PSCommandPath -ine (Join-Path $custody 'Invoke-Preserve153.ps1')) { throw 'Use the fixed installed script; only explicit pre-install preview accepts a checkout.' }
+if (!$PreviewScriptSha256 -and $PSCommandPath -ine (Join-Path $custody $entry)) { throw 'Use the fixed installed script; only explicit pre-install preview accepts a checkout.' }
 if ($Apply -or $VerifyOff) {
     $identity=[Security.Principal.WindowsIdentity]::GetCurrent(); $principal=[Security.Principal.WindowsPrincipal]::new($identity)
     if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or $identity.Owner.Value -notin 'S-1-5-18','S-1-5-32-544' -or $Host.Name -ne 'ConsoleHost' -or ![Environment]::UserInteractive -or [Console]::IsInputRedirected) { throw 'Use an already elevated native foreground console with a protected receipt owner.' }
@@ -243,7 +268,11 @@ $handles=[Collections.Generic.List[IDisposable]]::new(); $lease=$null; $mutex=$n
 try {
     # Verify bytes while holding non-write/non-delete handles, before evaluating any original code.
     $helper=Join-Path $source 'WindowsBootCampaign.ps1'; $bootstrap=[IO.File]::Open($helper,'Open','Read','Read'); $handles.Add($bootstrap)
-    if ((Get-153Hash $bootstrap) -cne 'c18a996c8a89e4ce0ffd4ae3104006c7e5291343b2e913e55383042f0f9a92b7') { throw 'Wrong installed campaign helper.' }; . $helper
+    if ((Get-153Hash $bootstrap) -cne '54b341eb2b2479cb51f3da1ffd7335ea119cf5170ab0f5f13cb2efc1e975256c') { throw 'Wrong installed #301 campaign helper.' }
+    # Evaluate the checked handle itself before relying on the helper's
+    # canonical-path/single-link and ACL checks for this entire installation.
+    $bootstrap.Position=0; $reader=[IO.StreamReader]::new($bootstrap,[Text.UTF8Encoding]::new($false,$true),$true,4096,$true)
+    try { . ([scriptblock]::Create($reader.ReadToEnd())) } finally { $reader.Dispose() }
     $manifest=Join-Path $source 'code.manifest'; Open-153Proof $manifest $source $manifestPin
     $lines=(Get-WindowsCampaignFile $manifest $source -Text).Text.Split("`n"); if ($lines.Count -ne 4 -or $lines[3] -cne '') { throw 'Wrong code manifest shape.' }
     for ($i=0;$i -lt 3;++$i) {
@@ -252,8 +281,10 @@ try {
     }
     . ([scriptblock]::Create(((Get-153RunnerDeclarations (Join-Path $source 'Invoke-WindowsBootCampaign.ps1')) -join "`n")))
     . (Join-Path $source 'HvConsole.ps1'); Assert-InstalledItem $source -CampaignRoot
+    $roots=Get-Post153Roots; $historyRoot=$roots.Source; $historyCustody=$roots.Custody
+    if ($source -cne $roots.Next) { throw 'Not the fixed installed #301 sibling.' }
     if ($PreviewScriptSha256) {
-        Assert-BenchAbsent $pf @('HvWindowsBootCustody-A-153'); Open-153Proof $PSCommandPath '' $PreviewScriptSha256; $selfPin=$PreviewScriptSha256
+        Assert-BenchAbsent $pf @($custodyLeaf); Open-153Proof $PSCommandPath '' $PreviewScriptSha256; $selfPin=$PreviewScriptSha256
     } else {
         Assert-InstalledItem $custody -CampaignRoot; Open-153Proof $PSCommandPath $custody ''; $selfPin=(Get-WindowsCampaignFile $PSCommandPath $custody).Hash
     }
