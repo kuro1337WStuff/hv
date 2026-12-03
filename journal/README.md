@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[153 · W04 return-only boot reserved on A, not booted](trials/153.md).** The corrected runner was packaged with the original Windows test image. Native plan review selected one row; that did not start a VM.
+
 **[152 · Windows caller branch: host controls passed, no VM boot](trials/152.md).** A separate candidate distinguishes zero from nonzero EFI status after a verified return. The frozen 151 runner cannot dispatch as packaged ([#286](https://github.com/kuro1337WStuff/hv/issues/286)).
 
 **[151 · W04 grant request withdrawn, no boot](trials/151.md).** The frozen runner misread an idle writer lock as STOP. A separately qualified runner retains all genuine vetoes; the 151 release cannot be transferred.
