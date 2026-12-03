@@ -1,0 +1,22 @@
+{
+  "title": "W04 HandleProtocol return on cold boot",
+  "records": [
+    {
+      "label": "Cold boot: real HandleProtocol return",
+      "scope": "nested",
+      "status": "passed",
+      "trial": "153",
+      "commit": "1bc01ea0d225",
+      "source": "journal/trials/153.md"
+    },
+    {
+      "label": "W04 boot progression toward kernel start",
+      "scope": "nested",
+      "status": "partial",
+      "trial": "153",
+      "commit": "1bc01ea0d225",
+      "source": "journal/trials/153.md"
+    }
+  ],
+  "comparisons": []
+}

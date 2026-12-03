@@ -4,7 +4,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
-**[153 · W04 return-only boot reserved on A, not booted](trials/153.md).** The corrected runner was packaged with the original Windows test image. Native plan review selected one row; that did not start a VM.
+**[153 · Windows Boot Manager received EFI_SUCCESS from HandleProtocol](trials/153.md).** One cold boot on A: the guest returned to the pushed Windows PC with the original stack pointer. No subsequent caller instruction, Windows kernel or installed process was observed.
 
 **[152 · Windows caller branch: host controls passed, no VM boot](trials/152.md).** A separate candidate distinguishes zero from nonzero EFI status after a verified return. The frozen 151 runner cannot dispatch as packaged ([#286](https://github.com/kuro1337WStuff/hv/issues/286)).
 
