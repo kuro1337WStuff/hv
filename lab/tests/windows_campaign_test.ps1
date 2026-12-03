@@ -32,13 +32,20 @@ function Fixture-Digest([string]$Path) { Assert-FixturePath $Path; return (Get-F
 function Get-FixtureState($F) {
     $files=foreach ($dir in $F.root,$F.ops) {
         Assert-FixturePath $dir
-        foreach ($file in (Get-ChildItem -LiteralPath $dir -File -Recurse -Force | Sort-Object FullName)) {
-            "$($file.FullName) $(Fixture-Digest $file.FullName)"
+        foreach ($file in (Get-ChildItem -LiteralPath $dir -Recurse -Force | Sort-Object FullName)) {
+            if ($file.PSIsContainer) { "directory $($file.FullName)" } else { "$($file.FullName) $(Fixture-Digest $file.FullName)" }
         }
     }
     return (($files -join "`n")+"`n"+(ConvertTo-Json $fixtureGrant -Depth 4 -Compress))
 }
 function Open-Fixture($F) { return Open-WindowsBootCampaign $F.root $F.board $F.ops $F.pin $wcVm }
+function Assert-FixtureVeto($F,$C,[string]$Case) {
+    $before=Get-FixtureState $F
+    Refuses { Open-Fixture $F } ''
+    Check ((Get-FixtureState $F) -ceq $before) "$Case survives open without spending"
+    Refuses { Get-WindowsCampaignDecision $C } ''
+    Check ((Get-FixtureState $F) -ceq $before) "$Case survives live decision without spending"
+}
 function New-Fixture([int]$Count,[bool]$Installed,[switch]$Held,[string]$Issued=$fixtureIssued,[string]$Expires=$fixtureExpires) {
     $base=Join-Path $temp ([guid]::NewGuid().ToString('N')); $f=@{root=(Join-Path $base 'protected');ops=(Join-Path $base 'operations')}
     $null=[IO.Directory]::CreateDirectory($f.root); $null=[IO.Directory]::CreateDirectory($f.ops)
@@ -109,6 +116,51 @@ try {
         return $fixtureGrant
     }
     $stopDuringLookup=$null
+    # Model the permanent operations file, not the implementation's name predicate.
+    $f=New-Fixture 1 $false
+    $lock=Join-Path $f.ops 'stop-writer.lock'; Put $lock ''
+    $before=Get-FixtureState $f
+    $c=Open-Fixture $f
+    $ready=Get-WindowsCampaignDecision $c
+    Check ($ready.Action -ceq 'Ready' -and $ready.Row.run -ceq $c.Rows[0].run) 'idle operations writer lock permits the selected row'
+    Check ((Get-FixtureState $f) -ceq $before) 'idle writer lock, authority and unspent store unchanged'
+
+    # Match the producer's read/write handle and compatible sharing so that
+    # only ownership of byte range [0,1), not the open handle, explains refusal.
+    $owner=[IO.File]::Open($lock,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::ReadWrite)
+    try {
+        Check ((Get-WindowsCampaignDecision $c).Action -ceq 'Ready') 'open handle alone is not an active producer'
+        $owner.Lock(0,1)
+        try {
+            Refuses { Open-Fixture $f } ''
+            Refuses { Get-WindowsCampaignDecision $c } ''
+        } finally { $owner.Unlock(0,1) }
+        Check ((Get-WindowsCampaignDecision $c).Action -ceq 'Ready') 'releasing the byte range restores readiness'
+    } finally { $owner.Dispose() }
+    Check ((Get-FixtureState $f) -ceq $before) 'contended writer lock and unspent store unchanged'
+
+    $media=[IO.Directory]::CreateDirectory((Join-Path $f.root 'media')).FullName
+    $evidence=[IO.Directory]::CreateDirectory((Join-Path $f.ops 'evidence')).FullName
+    $trial=[IO.Directory]::CreateDirectory((Join-Path $evidence '150')).FullName
+    foreach ($dir in $f.root,$media,$evidence,$trial) {
+        $wrong=Join-Path $dir 'stop-writer.lock'; Put $wrong ''
+        Assert-FixtureVeto $f $c "writer lock in $dir"
+        Remove-FixtureFile $wrong
+    }
+    foreach ($name in 'stop-writer.lock.bak','W04.STOP','W04.REVOKED') {
+        $marker=Join-Path $f.ops $name; Put $marker ''
+        Assert-FixtureVeto $f $c "$name beside canonical writer lock"
+        Remove-FixtureFile $marker
+    }
+    Put $lock 'not an idle lock'
+    Assert-FixtureVeto $f $c 'nonempty canonical writer lock'
+    Remove-FixtureFile $lock
+    $caseAlias=Join-Path $f.ops 'STOP-writer.lock'; Put $caseAlias ''
+    Assert-FixtureVeto $f $c 'case variant of canonical writer lock'
+    Remove-FixtureFile $caseAlias
+    $null=[IO.Directory]::CreateDirectory($lock)
+    Assert-FixtureVeto $f $c 'directory at canonical writer lock path'
+
     $held=New-Fixture 1 $false -Held
     $p=Get-WindowsCampaignPlan $held.plan; $p.GrantId=$fixtureId
     $before=Get-FixtureState $held

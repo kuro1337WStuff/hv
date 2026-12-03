@@ -46,7 +46,7 @@ function Assert-WindowsCampaignProtection([string]$Path,[string]$Root) {
     }
 }
 
-function Open-WindowsCampaignFile([string]$Path) {
+function Open-WindowsCampaignFile([string]$Path,[switch]$WriterMutex) {
     Assert-WindowsCampaignPlainPath $Path
     if (!('HvWindowsCampaignInput' -as [type])) {
         Add-Type -ErrorAction Stop -TypeDefinition @'
@@ -66,10 +66,14 @@ public static class HvWindowsCampaignInput {
     static extern SafeFileHandle CreateFileW(string path,uint access,FileShare share,IntPtr sa,FileMode mode,uint flags,IntPtr template);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetFileInformationByHandle(SafeFileHandle h,out Info i);
     [DllImport("kernel32.dll")] static extern uint GetFileType(SafeFileHandle h);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool LockFile(SafeFileHandle h,uint offsetLow,uint offsetHigh,uint lengthLow,uint lengthHigh);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
     static extern uint GetFinalPathNameByHandleW(SafeFileHandle h,StringBuilder s,uint size,uint flags);
-    public static FileStream Open(string path) {
-        var h=CreateFileW(path,0x80000000,FileShare.Read,IntPtr.Zero,FileMode.Open,0x00200000,IntPtr.Zero);
+    public static FileStream Open(string path,bool writerMutex) {
+        // The STOP producer must still be able to open a+b and wait on byte zero.
+        // Never share delete, open for write, or create the permanent lock file.
+        var share=writerMutex ? FileShare.ReadWrite : FileShare.Read;
+        var h=CreateFileW(path,0x80000000,share,IntPtr.Zero,FileMode.Open,0x00200000,IntPtr.Zero);
         try {
             if(h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
             Info i; if(!GetFileInformationByHandle(h,out i)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -77,13 +81,16 @@ public static class HvWindowsCampaignInput {
             if(GetFileType(h)!=1 || i.Links!=1 || (i.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0 ||
                GetFinalPathNameByHandleW(h,s,(uint)s.Capacity,0)!=expected.Length || !String.Equals(s.ToString(),expected,StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Not a single-link local campaign file at its canonical name.");
+            // Win32 LockFile is exclusive and nonblocking, including beyond EOF.
+            if(writerMutex && !LockFile(h,0,0,1,0))
+                throw new IOException("Cannot acquire the campaign STOP writer mutex.",new Win32Exception(Marshal.GetLastWin32Error()));
             return new FileStream(h,FileAccess.Read);
         } catch { h.Dispose(); throw; }
     }
 }
 '@
     }
-    return [HvWindowsCampaignInput]::Open($Path)
+    return [HvWindowsCampaignInput]::Open($Path,$WriterMutex.IsPresent)
 }
 
 function Get-WindowsCampaignFile([string]$Path,[string]$ProtectedRoot,[switch]$Text) {
@@ -178,17 +185,45 @@ function Assert-WindowsCampaignGrant($C,$Comment,[datetimeoffset]$Now) {
     return $issued
 }
 
-function Assert-WindowsCampaignNoStop([string]$Dir) {
+function Assert-WindowsCampaignNoStop([string]$Dir,[switch]$OperationsRoot) {
     Assert-WindowsCampaignPlainPath $Dir
-    foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($Dir)) {
-        if ([IO.Path]::GetFileName($entry) -imatch '(?:\A|[.-])(?:STOP|REVOKED)(?:\z|[.-])') { throw 'Campaign STOP or revocation is present.' }
+    # Only Open/Live's fixed operations-root scan participates in manager.py's
+    # permanent, never-rotated byte-zero mutex. All other directories stay strict.
+    $guard=$null; $mutexPath=$null
+    try {
+        if ($OperationsRoot) {
+            $leaf='stop-writer.lock'
+            $matchesAtRoot=[IO.Directory]::GetFileSystemEntries($Dir,$leaf)
+            if ($matchesAtRoot.Length) {
+                $mutexPath=[IO.Path]::Combine($Dir,$leaf)
+                if ($matchesAtRoot.Length -ne 1 -or ![string]::Equals($matchesAtRoot[0],$mutexPath,[StringComparison]::Ordinal)) {
+                    throw 'Ambiguous campaign STOP writer name.'
+                }
+                $guard=Open-WindowsCampaignFile $mutexPath -WriterMutex
+                if ($guard.Length -ne 0) { throw 'Nonempty campaign STOP writer file.' }
+            }
+        }
+        # Enumerate AFTER taking the byte: a producer that finished first may
+        # already have published STOP. If a mutex appears after an absent lookup,
+        # it has not been checked or locked and falls through to the normal veto.
+        $sawMutex=$false
+        foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($Dir)) {
+            if ($null -ne $guard -and [string]::Equals($entry,$mutexPath,[StringComparison]::Ordinal)) { $sawMutex=$true; continue }
+            if ([IO.Path]::GetFileName($entry) -imatch '(?:\A|[.-])(?:STOP|REVOKED)(?:\z|[.-])') { throw 'Campaign STOP or revocation is present.' }
+        }
+        if ($null -ne $guard -and !$sawMutex) { throw 'Campaign STOP writer entry changed during the scan.' }
+    } finally {
+        # A sample, not a lease: never hold a STOP publisher out during grant
+        # lookup or a machine action. Existing live boundaries must sample again.
+        if ($null -ne $guard) { try { $guard.Unlock(0,1) } finally { $guard.Dispose() } }
     }
 }
 
 function Assert-WindowsCampaignLive($C) {
     $now=[datetimeoffset]::UtcNow
     if ($now -lt $C.Issued -or $now -ge $C.Expiry -or $C.Clock.Elapsed -ge $C.Remaining) { throw 'Campaign lease is not current.' }
-    foreach ($dir in $C.Root,$C.StopRoot) { Assert-WindowsCampaignNoStop $dir }
+    Assert-WindowsCampaignNoStop $C.Root
+    Assert-WindowsCampaignNoStop $C.StopRoot -OperationsRoot
     if ([IO.Directory]::GetFileSystemEntries($C.Root,'media').Length) { Assert-WindowsCampaignNoStop (Join-Path $C.Root 'media') }
     if ([IO.Directory]::GetFileSystemEntries($C.StopRoot,'evidence').Length) {
         $evidence=Join-Path $C.StopRoot 'evidence'; Assert-WindowsCampaignNoStop $evidence
@@ -206,7 +241,7 @@ function Assert-WindowsCampaignLive($C) {
 function Open-WindowsBootCampaign([string]$Root,[string]$PolicyPath,[string]$StopRoot,[string]$PlanSha256,[string]$VmId) {
     if ($VmId -cne $wcVm -or $PlanSha256 -cnotmatch "\A$wcHash\z" -or $PolicyPath -ine (Join-Path $StopRoot 'windows_l2.json')) { throw 'Invalid campaign selection, bench, or board path.' }
     Assert-WindowsCampaignProtection $Root $Root
-    Assert-WindowsCampaignNoStop $Root; Assert-WindowsCampaignNoStop $StopRoot
+    Assert-WindowsCampaignNoStop $Root; Assert-WindowsCampaignNoStop $StopRoot -OperationsRoot
     $plan=Join-Path $Root 'campaign.plan'; Assert-WindowsCampaignProtection $plan $Root
     $c=Get-WindowsCampaignPlan $plan
     if ($c.PlanSha256 -cne $PlanSha256) { throw 'Not the selected campaign bytes.' }
