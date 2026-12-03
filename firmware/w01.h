@@ -200,8 +200,10 @@ static const char *run_standalone_l2(void *reservation)
     __svm_stgi(); __writemsr(MSR_EFER,efer);
 #ifdef HV_W04
     /* Absolute guest PCs and exit metadata only. Do not publish image bytes. */
+#ifndef HV_W04_SOURCE_DEVICE
     pkg_observe("SEC FETCH ",w02.sec_pc); pkg_observe("PEI PAGE ",w02.pei_page);
     pkg_observe("DXE OUT PC ",w02.dxe_pc); pkg_observe("READY PC ",w02.ready_pc);
+#endif
     pkg_observe("IMAGE BASE ",w02.boot_base); pkg_observe("ENTRY PC ",w02.boot_pc);
     pkg_observe("ENTRY NEXT ",w02.boot_next); pkg_observe("ENTRY STEPS ",w02.boot_steps);
     pkg_observe("EFI TABLE ",w02.boot_table); pkg_observe("PHASE ",w02.phase);
@@ -215,6 +217,23 @@ static const char *run_standalone_l2(void *reservation)
     if (w02.w04_returned) pkg_observe("EFI STATUS ",w02.w04_efi_status);
 #ifdef HV_W04_CALLER
     pkg_observe("CALLER STEPS",w02.w04_caller_steps); pkg_observe("BRANCH RVA ",w02.w04_branch_rva);
+#ifdef HV_W04_SOURCE_DEVICE
+    pkg_observe("SOURCE STEPS",w02.w04_source_steps);
+    if (w02.w04_first_out) pkg_observe("FIRST OUT ",w02.w04_first_out);
+    if (w02.w04_loaded_seen) pkg_observe("LOADED PTR ",w02.w04_loaded);
+    if (w02.w04_device_seen) pkg_observe("DEVICE ",w02.w04_device);
+    if (w02.w04_second_seen) {
+        pkg_observe("SECOND RCX ",w02.w04_second_rcx); pkg_observe("SECOND RDX ",w02.w04_second_rdx);
+        pkg_observe("SECOND OUT ",w02.w04_second_out);
+    }
+    if (w02.w04_guid_seen) { pkg_observe("GUID LO ",w02.w04_guid_lo); pkg_observe("GUID HI ",w02.w04_guid_hi); }
+    if (w02.w04_second_target) {
+        pkg_observe("SECOND ENTRY",w02.w04_second_target); pkg_observe("SECOND PUSH ",w02.w04_second_push);
+        pkg_observe("SECOND RSP ",w02.w04_second_rsp);
+    }
+    pkg_observe("RETURN TWO ",w02.w04_second_returned);
+    if (w02.w04_second_returned) pkg_observe("STATUS TWO ",w02.w04_second_status);
+#endif
 #endif
 #endif
     pkg_observe("POST STEPS ",w02.w04_steps); pkg_observe("POST PC ",w02.w04_pc);

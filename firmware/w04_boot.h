@@ -6,6 +6,12 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_CALLER) && !defined(HV_W04_RETURN)
 #error HV_W04_CALLER requires the authenticated HandleProtocol return profile
 #endif
+#ifdef HV_W04_SOURCE_DEVICE
+#ifndef HV_W04_CALLER
+#error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
+#endif
+#include "w04_source_edge.h"
+#endif
 #ifdef HV_W04_RETURN
 #include "w04_return_edge.h"
 enum { W04HandleCallRva=0x31243, W04HandleReturnRva=0x31245, W04HandleDxeRva=0x5822 };
@@ -160,25 +166,41 @@ static const char *w04_transfer(UINT8 *vmcb, W02State *s, W02Insn d, UINT64 oper
 }
 #else
 /* Check BEFORE CALL; matching these values does not imply that the
- * Windows instruction itself read the slot. No other call site is armed. */
+ * Windows instruction itself read the slot. Only fixed, armed sites enter. */
 static const char *w04_handle_call(UINT8 *vmcb, W02State *s, const UINT8 *p, W02Insn d, UINT64 pre_rsp)
 {
     if (d.n!=2 || p[0]!=0xff || p[1]!=0xd0) return "W04 HANDLE CALL BYTES";
     UINT64 target=(UINT64)s->relocated[W02Peims]+W04HandleDxeRva;
     if (!w03_dxe_pc(vmcb,s,target) || !w04_ram_leaf(vmcb,(UINT32)target&~0xfffu,5) ||
+#ifdef HV_W04_SOURCE_DEVICE
+        !w04_source_target(target,w04_slot(vmcb,s,(UINT64)s->w04_bs+offsetof(EFI_BOOT_SERVICES,HandleProtocol)),
+                           FIELD(UINT64,Rax)))
+#else
         FIELD(UINT64,Rax)!=target ||
         w04_slot(vmcb,s,(UINT64)s->w04_bs+offsetof(EFI_BOOT_SERVICES,HandleProtocol))!=target)
+#endif
         return "W04 HANDLE SLOT MISMATCH";
     if (!w04_stack_word(s,pre_rsp-8) || (pre_rsp&15) || pre_rsp+32>s->boot_rsp ||
         !w04_one_page(pre_rsp-8,40)) return "W04 HANDLE CALL STACK";
     return NULL;
 }
 #endif
+#ifdef HV_W04_SOURCE_DEVICE
+#include "w04_source_runtime.h"
+#endif
 
 static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s, UINT32 text, UINT32 end)
 {
 #ifdef HV_W04_RETURN
-    const UINT64 call_pc=(UINT64)s->boot_base+W04HandleCallRva, return_pc=(UINT64)s->boot_base+W04HandleReturnRva;
+#ifndef HV_W04_SOURCE_DEVICE
+    const
+#endif
+    UINT64 call_pc=(UINT64)s->boot_base+W04HandleCallRva, return_pc=(UINT64)s->boot_base+W04HandleReturnRva;
+#ifdef HV_W04_SOURCE_DEVICE
+    /* In the pinned DxeCore the successful path stores the interface from
+     * RAX through R14, which carries the original third EFI argument. */
+    const UINT64 output_pc=(UINT64)s->relocated[W02Peims]+0x57cf;
+#endif
     const UINT64 entry=(UINT64)s->relocated[W02Peims]+W04HandleDxeRva;
     UINT64 frame=0; /* nonzero only after the observed CALL and checked push */
 #endif
@@ -201,11 +223,23 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
 #ifdef HV_W04_RETURN
         UINT64 stacked=0;
         if (!w04_stack_word(s,old_rsp) || !w04_stack_page(vmcb,s)) return "W04 UNOWNED RSP";
+#ifdef HV_W04_SOURCE_DEVICE
+        const BOOLEAN source=s->w04_branch_rva==W04CallerFallthrough;
+#endif
         if (frame) {
             if (old_rsp>frame) return "W04 SERVICE STACK";
             stacked=w03_le64(w02_back(vmcb,frame,8));
             if (stacked!=return_pc) return "W04 CHANGED RETURN SLOT";
         }
+#ifdef HV_W04_SOURCE_DEVICE
+        else if (source) {
+            if (pc!=call_pc) {
+                const char *stop=w04_source_setup(vmcb,g,s,pc,d);
+                if (stop) return stop;
+            }
+        } else if (w02_inside(pc,s->boot_base+W04SourceStart,W04SourceReturn-W04SourceStart+1))
+            return "W04 PREMATURE SOURCE PC";
+#endif
 #ifdef HV_W04_CALLER
         else if (s->w04_returned) {
             if (old_rsp!=s->w04_pre_rsp || FIELD(UINT64,Rax)!=s->w04_efi_status ||
@@ -216,6 +250,15 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         else if (pc==return_pc) return "W04 PREMATURE RETURN PC";
 #endif
         const char *error=w04_operands(vmcb,g,d,s,frame);
+#ifdef HV_W04_SOURCE_DEVICE
+        if (!error && !frame && pc==call_pc) error=w04_source_call(vmcb,g,s,old_rsp);
+        /* A successful status and stale nonzero stack word are not proof
+         * that DXE returned this interface. Witness its native qword store
+         * into the caller's exact R8 output slot during the first invocation. */
+        BOOLEAN output_store=frame && !source && pc==output_pc;
+        if (!error && output_store && (d.n!=3 || d.op!=0x89 || d.rex!=0x49 || d.modrm!=6 ||
+            w02_ea(vmcb,g,d)!=s->w04_first_out)) error="W04 LOADED OUTPUT ADDRESS";
+#endif
         if (!error && pc==call_pc) error=w04_handle_call(vmcb,s,p,d,old_rsp);
 #else
         const char *error=w04_operands(vmcb,g,d,s,0);
@@ -235,8 +278,33 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         s->w04_target=(UINT32)next;
 #ifdef HV_W04_RETURN
         UINT64 rsp=FIELD(UINT64,Rsp);
+#ifdef HV_W04_SOURCE_DEVICE
+        if (output_store) {
+            if (next!=output_pc+3 || rsp!=old_rsp || !w04_stack_page(vmcb,s))
+                return "W04 LOADED OUTPUT EDGE";
+            s->w04_written=w03_le64(w02_back(vmcb,s->w04_first_out,8));
+            if (s->w04_written!=FIELD(UINT64,Rax)) return "W04 LOADED OUTPUT VALUE";
+            s->w04_write_seen=TRUE;
+        }
+        if (source && !frame && pc!=call_pc) {
+            unsigned step=s->w04_source_steps;
+            if (!w02_inside(next,text,end-text) || !w02_identity(vmcb,next,FALSE,TRUE) ||
+                !w04_ram_leaf(vmcb,(UINT32)next&~0xfffu,5) ||
+                !w04_source_edge(step,pc-s->boot_base,(UINT32)next-s->boot_base,s->w04_pre_rsp,rsp))
+                return "W04 SOURCE EDGE";
+            if (!step && g[1]!=s->w04_loaded) return "W04 SOURCE INTERFACE RELOAD";
+            if (step==7 && FIELD(UINT64,Rax)!=s->w04_bs) return "W04 SOURCE BS RELOAD";
+            if (step==8 && g[1]!=s->w04_device) return "W04 SOURCE DEVICE RELOAD";
+            ++s->w04_source_steps;
+            continue;
+        }
+#endif
 #ifdef HV_W04_CALLER
-        if (s->w04_returned) {
+        if (s->w04_returned
+#ifdef HV_W04_SOURCE_DEVICE
+            && !source
+#endif
+        ) {
             if (!w02_inside(next,text,end-text) || !w02_identity(vmcb,next,FALSE,TRUE) ||
                 !w04_ram_leaf(vmcb,(UINT32)next&~0xfffu,5) ||
                 !w04_caller_edge(s->w04_caller_steps,pc-s->boot_base,(UINT32)next-s->boot_base,
@@ -245,6 +313,15 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
             if (__readmsr(0x40000020)-s->start>=440000000ull) return "W04 TIME BUDGET";
             if (++s->w04_caller_steps==3) {
                 s->w04_branch_rva=(UINT32)next-s->boot_base;
+#ifdef HV_W04_SOURCE_DEVICE
+                if (s->w04_branch_rva==W04CallerFallthrough) {
+                    /* Re-arm only after a genuine first RET and zero-status
+                     * branch. The second CALL goes through the very same DXE
+                     * dispatch, immutable frame check and native RET check. */
+                    call_pc=(UINT64)s->boot_base+W04SourceCall; return_pc=(UINT64)s->boot_base+W04SourceReturn;
+                    continue;
+                }
+#endif
                 return s->w04_branch_rva==W04CallerTaken?"W04 CALLER TAKEN":"W04 CALLER FALLTHROUGH";
             }
             continue;
@@ -259,7 +336,25 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
 #ifdef HV_W04_CALLER
                 if (rsp!=s->w04_pre_rsp) return "W04 UNVERIFIED RETURN";
 #endif
+#ifdef HV_W04_SOURCE_DEVICE
+                if (source) {
+                    if (rsp!=s->w04_second_rsp) return "W04 SOURCE RETURN STACK";
+                    s->w04_second_status=FIELD(UINT64,Rax); s->w04_second_returned=TRUE;
+                    switch (w04_source_result(s->w04_second_status)) {
+                    case W04SourceSuccess: return "W04 SOURCE RETURNED SUCCESS";
+                    case W04SourceWarning: return "W04 SOURCE RETURNED WARNING";
+                    default: return "W04 SOURCE RETURNED ERROR";
+                    }
+                }
+#endif
                 s->w04_efi_status=FIELD(UINT64,Rax); s->w04_returned=TRUE;
+#ifdef HV_W04_SOURCE_DEVICE
+                if (!s->w04_efi_status) {
+                    if (!s->w04_write_seen || w03_le64(w02_back(vmcb,s->w04_first_out,8))!=s->w04_written)
+                        return "W04 LOADED OUTPUT NOT WRITTEN";
+                    s->w04_loaded=s->w04_written; s->w04_loaded_seen=TRUE;
+                }
+#endif
 #ifdef HV_W04_CALLER
                 /* Resume only the sealed Windows extent; no NPT edits. */
                 frame=0; text=s->boot_base+W03_TEXT_RVA; end=text+W03_TEXT_LEN;
@@ -277,7 +372,15 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
             UINT64 pushed=w03_le64(w02_back(vmcb,rsp,8));
             if (pushed!=return_pc) return "W04 HANDLE FRAME MISMATCH";
             frame=rsp; s->w04_service=offsetof(EFI_BOOT_SERVICES,HandleProtocol);
-            s->w04_pre_rsp=(UINT32)old_rsp; s->w04_callee=(UINT32)next; s->w04_pushed_pc=(UINT32)pushed;
+#ifdef HV_W04_SOURCE_DEVICE
+            if (source) {
+                s->w04_second_target=(UINT32)next; s->w04_second_push=(UINT32)pushed; s->w04_second_rsp=(UINT32)old_rsp;
+            } else {
+#endif
+                s->w04_pre_rsp=(UINT32)old_rsp; s->w04_callee=(UINT32)next; s->w04_pushed_pc=(UINT32)pushed;
+#ifdef HV_W04_SOURCE_DEVICE
+            }
+#endif
             /* Only change the range this loop accepts. DXE text was already
              * measured and sealed by W02; never grant a new RX permission. */
             text=s->relocated[W02Peims]+w02_dxe.rva; end=text+w02_dxe.len;

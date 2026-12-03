@@ -27,6 +27,12 @@ typedef struct {
 #ifdef HV_W04_CALLER
     UINT32 w04_caller_steps; /**< Accepted native NOP/TEST/JNZ edges since the verified RET; zero before it. */
     UINT32 w04_branch_rva;   /**< Actual JNZ successor minus boot_base; zero until all three edges are accepted. */
+#ifdef HV_W04_SOURCE_DEVICE
+    UINT32 w04_source_steps, w04_first_out, w04_second_target, w04_second_push, w04_second_rsp;
+    UINT64 w04_written, w04_loaded, w04_device, w04_second_rcx, w04_second_rdx, w04_second_out;
+    UINT64 w04_guid_lo, w04_guid_hi, w04_second_status;
+    BOOLEAN w04_write_seen, w04_loaded_seen, w04_device_seen, w04_second_seen, w04_guid_seen, w04_second_returned;
+#endif
 #endif
 #endif
 #endif
