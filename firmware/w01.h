@@ -213,6 +213,9 @@ static const char *run_standalone_l2(void *reservation)
     }
     pkg_observe("RETURNED ",w02.w04_returned);
     if (w02.w04_returned) pkg_observe("EFI STATUS ",w02.w04_efi_status);
+#ifdef HV_W04_CALLER
+    pkg_observe("CALLER STEPS",w02.w04_caller_steps); pkg_observe("BRANCH RVA ",w02.w04_branch_rva);
+#endif
 #endif
     pkg_observe("POST STEPS ",w02.w04_steps); pkg_observe("POST PC ",w02.w04_pc);
     pkg_observe("NEXT TARGET ",w02.w04_target); pkg_observe("SERVICE OFF ",w02.w04_service);

@@ -323,3 +323,13 @@ cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_handle_return_test.c /Fobuild\w04_
 ```
 
 The control checks the return decision, including an unrelated transfer with the same final register values. It does not run firmware. Before booting, [#224](https://github.com/kuro1337WStuff/hv/issues/224) requires pinned source and media, preservation of the live 146 terminal and its checkpoint lineage, and a fresh bench A reservation. No automatic PASS or retry.
+
+### W04: which path did Windows take after the service returned?
+
+`firmware\build.cmd l1-w04-caller` builds a separate, single-vCPU candidate for [#284](https://github.com/kuro1337WStuff/hv/issues/284). It does not replace the return-only image reserved for trial 151. Only after the same verified `RET` and restored stack does it let the guest execute the caller’s `NOP`, `TEST RAX,RAX` and `JNZ`. `CALLER STEPS` counts accepted post-return retirements, not all VM entries. Read the branch RVA as an outcome only with three accepted steps. Zero status must fall through to `0x31251`; **any nonzero 64-bit status**, including a warning, must branch to `0x3144c`. The target instruction itself has not executed. A first stop, even after a witnessed return, is not a branch result or a Windows kernel start.
+
+The relevant architecture contracts are AMD64 APM Vol. 2 (24593), §15.12.2, “#DB (Debug)” (trap versus fault RIP and saved DR6), and Vol. 3 (24594), “TEST”, “Jcc” and “rFLAGS Condition Codes for CMOVcc, Jcc, and SETcc Instructions”. The AMD manual defines the flag and exit semantics; the RVAs are properties of the [specific measured Windows image](https://github.com/kuro1337WStuff/hv/issues/224#issuecomment-7353588975), not CPU specifications. The host control exercises the edge checks, not the silicon:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_caller_edge_test.c /Fobuild\w04_caller_edge_test.obj /Febuild\w04_caller_edge_test.exe && build\w04_caller_edge_test.exe
+```
