@@ -1,4 +1,4 @@
-# Project status · through 153
+# Project status · through 154 intake
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -8,13 +8,13 @@
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
-**Current row:** [153, bench A](trials/153.md). Booted once. Windows Boot Manager’s first `HandleProtocol` call returned `EFI_SUCCESS` to RVA `0x31245` with the original RSP. The diagnostic stopped there, before Windows tested the status; no kernel or installed process ran in the observed trace.
+**Last guest result:** [153, bench A](trials/153.md). Windows Boot Manager’s first `HandleProtocol` call returned `EFI_SUCCESS` to RVA `0x31245` with the original RSP. The diagnostic stopped before Windows tested the status. [154](trials/154.md) is the reserved test for the caller’s branch; its offline packet review is not a boot.
 
 **W04 input analysis:** [146’s two protocol lookups](trials/146.md#2026-12-03-follow-up--image-handle-first-source-device-handle-second) separate metadata for the running image from the device it was loaded from. The second lookup is conditional on the first succeeding. Neither a source-device failure nor a storage request has been observed in L2.
 
 For the Setup path, use the [index 2 loader and kernel identities](trials/107.md#2026-12-03--identities-for-a-windows-setup-loader-to-kernel-trace) when reviewing W04. Their file revisions differ. Neither has been observed executing in L2.
 
-**A:** [153’s terminal is saved and bench A is Off](trials/153.md#terminal-preserved-and-bench-a-verified-off--2038-utc). The Saved pixels and complete 23-checkpoint inventory were verified. Next: [review the distinct cold caller reservation](https://github.com/kuro1337WStuff/hv/issues/298); no caller boot yet. **B:** identify the original session, witness teardown and independently establish release of its handle and board lease ([094](trials/094.md)). [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused: no guest storage request was observed. The diagnostic hypercall ABI remains a separate release criterion.
+**A:** [153’s terminal is saved and bench A was verified Off](trials/153.md#terminal-preserved-and-bench-a-verified-off--2038-utc) with all 23 checkpoints. [154’s proposed one-row plan](trials/154.md#frozen-input) targets the Windows caller; the plan and prior preservation decision are not boot authority. **B:** identify the original session, witness teardown and independently establish release of its handle and board lease ([094](trials/094.md)). [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused: no guest storage request was observed. The diagnostic hypercall ABI remains a separate release criterion.
 
 [Caller handoff qualification](trials/153.md#caller-handoff-qualification--host-and-read-only-bench-evidence): host controls passed. The [spent custody decision](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7391502149) authorized preservation only, not another boot.
 
