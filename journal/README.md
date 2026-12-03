@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[152 · Windows caller branch: host controls passed, no VM boot](trials/152.md).** A separate candidate distinguishes zero from nonzero EFI status after a verified return. The frozen 151 runner cannot dispatch as packaged ([#286](https://github.com/kuro1337WStuff/hv/issues/286)).
+
 **[151 · W04 protocol-return test reserved, not booted](trials/151.md).** The independent reviewer matched A’s 21 checkpoint IDs and retained loader DVD. One frozen return image is listed; no guest result yet.
 
 **[150 · W04 window expired without an observed boot](trials/150.md).** After the 12:15 UTC cutoff, A was Off on its 21-checkpoint baseline. The protected runner was not installed and no run evidence was found.
