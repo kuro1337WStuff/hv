@@ -323,3 +323,9 @@ cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_handle_return_test.c /Fobuild\w04_
 ```
 
 The control checks the return decision, including an unrelated transfer with the same final register values. It does not run firmware. Before booting, [#224](https://github.com/kuro1337WStuff/hv/issues/224) requires pinned source and media, preservation of the live 146 terminal and its checkpoint lineage, and a fresh bench A reservation. No automatic PASS or retry.
+
+### Which protocol does Windows ask for?
+
+Run `python lab/w03/verify_protocols.py build/w03/WINBOOT.EFI` on the retained input. It uses the existing whole-image pin, resolves the signed RIP-relative `RDX` operands, checks for relocation overlap, and decodes the referenced UEFI GUIDs. It accepts only this Windows image; it neither boots a VM nor reads guest registers.
+
+The first call (`0x31243`) names [Loaded Image](https://uefi.org/specs/UEFI/2.11/09_Protocols_EFI_Loaded_Image.html#efi-loaded-image-protocol). Only on its zero-status path is there a second call (`0x31288`) naming the standard [Device Path](https://uefi.org/specs/UEFI/2.11/10_Protocols_Device_Path_Protocol.html), not the **Loaded Image Device Path** protocol. A successful first lookup would return image metadata, not a disk or a file. Before changing the guest platform, verify the actual first return and branch, then the second call's handle and status on that path. None of those runtime values can be recovered from the GUID constants alone.
