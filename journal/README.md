@@ -4,7 +4,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
-**[154 · Windows caller branch, packet prepared](trials/154.md).** Bench A’s next test distinguishes Windows taking the success branch from the firmware merely returning success. The packet review did not start a guest.
+**[154 · Windows Boot Manager took the zero-status fallthrough](trials/154.md#result--windows-retired-the-branch--2144-utc).** In one cold boot on A, Windows retired NOP, TEST and JNZ after `HandleProtocol` returned success. Next RIP was RVA `0x31251`; its instruction did not run. No second protocol lookup, Windows loader, kernel or installed process was observed.
 
 **[153 · Windows Boot Manager received EFI_SUCCESS from HandleProtocol](trials/153.md).** One cold boot on A: the guest returned to the pushed Windows PC with the original stack pointer. No subsequent caller instruction, Windows kernel or installed process was observed.
 
