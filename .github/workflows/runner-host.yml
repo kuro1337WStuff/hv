@@ -28,4 +28,4 @@ jobs:
             & powershell.exe -NoProfile -NonInteractive -File ".\lab\tests\$test.ps1"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          python -B -m unittest -v lab.tests.windows_campaign_package_test
+          python -B -m unittest -v lab.tests.windows_campaign_package_test lab.tests.post153_package_test

@@ -21,6 +21,19 @@ DVD_PINS = {
     'loader': 'd4ae62551bed9d40024fb8572183d88fcc6cc67db3b37a11c7509c4c18710e98',
     'return': 'd4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e',
 }
+POST153 = 'windows-10-l2-post153-v3'
+SOURCE_RUN = 'ef9994a8f9974b129a0cb6e24d8be560'
+SOURCE_PLAN = '400eb15e6457c15128d72432856fa4608a421f38d455f48be85545e77090acd9'
+SOURCE_BOOT = 'c05e7d4f45846eb45d0698f58b6c54ef143f6152ea92000db21c0fef461de145'
+SOURCE_COMPLETE = 'cc75ae3c626c46eaa0c67d51fb6801de6686dd2cdfa1b815fe4f99ed94748b08'
+SOURCE_CHILD = 'd3b0fc45-b4ac-4b0b-a461-9bd6f08378c0'
+SOURCE_IDS = 'ba4788398507645406515acd3fd65052c65fc252da1f366f6a133834c0da7619'
+SAVED_RGB = 'ca546b24719478ff7d7a9eab98412569239944c7a7d0614deb297d288a229a4e'
+CALLER = '6069123c509e2ed2a1362f50b15b0814a14a74160e2b19bd8d455b214f5d9cb5'
+# Withdrawn/unbooted allocations are not fresh identities either.
+PRIOR_IDS = SPENT | {SOURCE_RUN, 'b66353aa81bb4d6ea35ef66833c43db7',
+                     'bb13f669722e46b9b9fe1f259ccb4a08', '661b66db3cd94b6b890778f3a9f171d4',
+                     '48d92b337ade4eeb9fc8ce6e570cbd8f', '2ba3e10b2354459eac669291c3966dca'}
 
 
 def digest(path):
@@ -55,6 +68,44 @@ def unique_fields(pairs):
     return fields
 
 
+def post153_baseline(spec_path, cold):
+    """Use a reviewed off.json copy as offline data; the executor requires the original."""
+    if not isinstance(cold, dict) or cold.keys() != {'offReceipt', 'offSha256'}:
+        raise ValueError('post-153 baseline requires only offReceipt and offSha256')
+    with (spec_path.parent / cold['offReceipt']).open('rb') as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384 or hashlib.sha256(raw).hexdigest() != token(cold['offSha256'], 64):
+        raise ValueError('wrong custody Off receipt bytes')
+    off = json.loads(raw, object_pairs_hook=unique_fields)
+    expected = {'stage': '153-preserve-v1', 'phase': 'off', 'state': 'Off', 'vm': VM.split(':')[1],
+                'run': SOURCE_RUN, 'source_plan_sha256': SOURCE_PLAN, 'source_boot_sha256': SOURCE_BOOT,
+                'source_complete_sha256': SOURCE_COMPLETE, 'saved_parent': SOURCE_CHILD,
+                'operation': 'checkpoint-standard-once-verify-saved-turnoff-once', 'saved_rgb565_sha256': SAVED_RGB,
+                'live_rgb565_sha256': '40c1f0cc15a13fccf3df875c0f540fcf422074c8871c8295381b1d3158df7233'}
+    if any(off.get(k) != v for k, v in expected.items()):
+        raise ValueError('Off receipt does not identify the preserved 153 terminal')
+    for field in ('intent_sha256', 'saved_receipt_sha256', 'poweroff_receipt_sha256', 'inspection_sha256', 'module_sha256'):
+        token(off[field], 64)
+    if (not isinstance(off['approval_id'], str) or not re.fullmatch(r'[1-9][0-9]{0,18}', off['approval_id']) or
+            not 7389430529 < int(off['approval_id']) <= 2**63 - 1 or
+            any(type(off[k]) is not int or not 0 < off[k] < 2**31 for k in ('apply_pid', 'verify_pid')) or
+            off['apply_pid'] == off['verify_pid']):
+        raise ValueError('expected separate custody approval and Off verifier')
+    if (not re.fullmatch(r'[1-9][0-9]{17}', off['observed_utc_ticks']) or
+            not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z', off['verified_utc'])):
+        raise ValueError('missing custody verification time')
+    verified = datetime.strptime(off['verified_utc'][:19], '%Y-%m-%dT%H:%M:%S')
+    if verified >= datetime.strptime(off['expires'], '%Y-%m-%dT%H:%M:%SZ'):
+        raise ValueError('late custody verification')
+    parent = guid(off['saved_checkpoint'])
+    ids = list(map(guid, off['checkpoint_ids']))
+    original = [i for i in ids if i not in (parent, SOURCE_CHILD)]
+    if (len(ids) != 23 or ids != sorted(set(ids)) or len(original) != 21 or
+            hashlib.sha256((''.join(i + '\n' for i in original)).encode('ascii')).hexdigest() != SOURCE_IDS):
+        raise ValueError('wrong preserved terminal inventory')
+    return parent, ids, 'protected-153', DVD_PINS['return']
+
+
 def prepare(spec_path, board_path, out):
     """Freeze reviewed input bytes; a failed or partial output is never reused."""
     spec = json.loads(spec_path.read_bytes(), object_pairs_hook=unique_fields)
@@ -67,14 +118,22 @@ def prepare(spec_path, board_path, out):
     if deadline.strftime('%Y-%m-%dT%H:%M:%SZ') != expires:
         raise ValueError('expected UTC expiration to seconds')
     cold = spec['baseline']
-    if not isinstance(cold, dict) or cold.keys() != {'parent', 'ids', 'dvdProfile', 'dvd'}:
+    successor = 'schema' in spec
+    if successor:
+        if spec['schema'] != POST153 or spec.keys() != {'schema', 'baseline', 'campaign', 'expires', 'rows'}:
+            raise ValueError('unknown successor spec schema or fields')
+        parent, ids, profile, dvd = post153_baseline(spec_path, cold)
+        if campaign in PRIOR_IDS or len(spec['rows']) != 1:
+            raise ValueError('post-153 requires a fresh campaign and exactly one caller row')
+    elif not isinstance(cold, dict) or cold.keys() != {'parent', 'ids', 'dvdProfile', 'dvd'}:
         raise ValueError('baseline requires exactly parent, ids, dvdProfile and dvd')
-    parent = guid(cold['parent'])
-    ids = sorted(map(guid, cold['ids']))
-    dvd = token(cold['dvd'], 64)
-    profile = cold['dvdProfile']
-    if not isinstance(profile, str) or profile not in DVD_PINS or dvd != DVD_PINS[profile]:
-        raise ValueError('expected released DVD profile and matching SHA-256')
+    else:
+        parent = guid(cold['parent'])
+        ids = sorted(map(guid, cold['ids']))
+        dvd = token(cold['dvd'], 64)
+        profile = cold['dvdProfile']
+        if not isinstance(profile, str) or profile not in DVD_PINS or dvd != DVD_PINS[profile]:
+            raise ValueError('expected released DVD profile and matching SHA-256')
     if not 1 <= len(ids) <= 64 or len(ids) != len(set(ids)) or parent not in ids:
         raise ValueError('baseline must include the current parent exactly once')
     if not 1 <= len(spec['rows']) <= 4:
@@ -84,6 +143,10 @@ def prepare(spec_path, board_path, out):
     rows = []
     for entry in spec['rows']:
         trial, run, gate = entry['trial'], token(entry['run'], 32), entry['gate']
+        if successor and (entry.keys() != {'trial', 'run', 'gate', 'iso', 'sha256'} or
+                          type(trial) is not int or trial <= 153 or run in PRIOR_IDS or run == campaign or
+                          gate != 'W04' or entry['sha256'] != CALLER):
+            raise ValueError('post-153 requires a fresh single #219/W04 row with the #285 caller pin')
         if type(trial) is not int or not last < trial <= 999999999 or run in runs:
             raise ValueError('trials must increase above 149; run IDs must be new')
         if gate not in ISSUE or (not rows and gate != 'W04') or (rows and rows[-1][2] > gate):
@@ -108,13 +171,16 @@ def prepare(spec_path, board_path, out):
         shutil.copyfile(Path(__file__).parent / name, out / name)
     manifest = out / 'code.manifest'
     manifest.write_bytes(''.join(f'{digest(out / name)}  {name}\n' for name in SCRIPTS).encode('ascii'))
-    board['benches']['A'] = {'held': False, 'release': f'windows-10-l2 campaign={campaign} bench=A bounded-post-149'}
+    scope = 'one-post-153-caller' if successor else 'bounded-post-149'
+    board['benches']['A'] = {'held': False, 'release': f'windows-10-l2 campaign={campaign} bench=A {scope}'}
     board['admissions'] = {str(ISSUE[g]): {'gate': g, 'observation': board['gates'][g]} for _, _, g, _, _ in rows}
     proposal = out / 'windows_l2.proposed.json'
     proposal.write_bytes((json.dumps(board, indent=2, ensure_ascii=True) + '\n').encode('ascii'))
     plan = out / 'campaign.plan'
-    fields = ['windows-10-l2-campaign-v2', f'campaign={campaign}', 'bench=A', f'vm={VM}', f'expires={expires}',
+    fields = [POST153 if successor else 'windows-10-l2-campaign-v2', f'campaign={campaign}', 'bench=A', f'vm={VM}', f'expires={expires}',
               f'manifest={digest(manifest)}', f'policy={digest(proposal)}', f'parent={parent}', f'ids={",".join(ids)}', f'dvd={profile} {dvd}']
+    if successor:
+        fields.append('off=' + cold['offSha256'])
     fields.extend(f'row={n} {r} {ISSUE[g]} {g} {sha}' for n, r, g, sha, _ in rows)
     plan.write_bytes(('\n'.join(fields) + '\n').encode('ascii'))
     return plan

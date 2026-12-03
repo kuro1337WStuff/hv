@@ -11,6 +11,9 @@ and unsigned owner review text without consulting the ledger or bench.
 .PARAMETER PlanSha256
 Exact SHA-256 of the reviewed installed plan. Required for execution; optionally
 use it to restrict a status query to the same plan.
+.PARAMETER Post153
+Select only the fixed post-153 sibling. The original store is historical input,
+never the destination for this plan. An installed sibling selects itself.
 .PARAMETER Execute
 Opt in from the protected installation in an already elevated foreground console.
 Each authorized row spends an intent, checkpoints once, selects pinned media,
@@ -23,6 +26,7 @@ param(
     [Parameter(ParameterSetName='Execution',Mandatory)][Parameter(ParameterSetName='Status')]
     [ValidatePattern('\A[0-9a-f]{64}\z')][string]$PlanSha256,
     [Parameter(ParameterSetName='Review',Mandatory)][string]$ReviewPlan,
+    [Parameter(ParameterSetName='Execution')][Parameter(ParameterSetName='Status')][switch]$Post153,
     [Parameter(ParameterSetName='Status')][switch]$Status
 )
 
@@ -98,6 +102,11 @@ function Assert-RunnerLive($c,$row) {
     Assert-BenchAbsent $sessionRoot @('session.json')
     Assert-BenchAbsent $lane @('build','runs',$row.run,'STOP')
     Assert-BenchAbsent $lane @('build','runs',$row.run,'REVOKED')
+    if ($c.Post153) {
+        Assert-BenchAbsent $lane @('build','runs',$row.run)
+        Assert-BenchAbsent $lane @('build','runs',$wcSourceRun,'STOP')
+        Assert-BenchAbsent $lane @('build','runs',$wcSourceRun,'REVOKED')
+    }
 }
 
 function Get-BenchView([string]$State,[string]$DvdPath,[string]$DriveId,[switch]$FirstBoot) {
@@ -126,10 +135,26 @@ function Get-BenchGuid($Value) {
     return $id.ToString('D')
 }
 
+# This preserved Standard checkpoint contains the running 153 terminal; a later
+# boot must start cold from an Off VM, never by applying/resuming the checkpoint.
+function Assert-Post153SavedTree($View,$Base) {
+    $saved=@($View.Snaps | Where-Object Name -eq 'W04 trial 153 preserved terminal')
+    if ($saved.Count -ne 1 -or $saved[0].Name -cne 'W04 trial 153 preserved terminal' -or (Get-BenchGuid $saved[0].Id) -cne $Base.parent -or
+        $saved[0].SnapshotType -ne 'Standard' -or $saved[0].State -ne 'Saved' -or
+        (Get-BenchGuid $saved[0].ParentSnapshotId) -cne $Base.savedParent) { throw 'Preserved terminal checkpoint, state or parent changed.' }
+    $dvd=@(Get-VMDvdDrive -VMSnapshot $saved[0])
+    if ($dvd.Count -ne 1 -or $dvd[0].Path -cne $Base.dvdPath) { throw 'Preserved terminal DVD is not the original protected file.' }
+    $old=@($View.Snaps | Where-Object { $_.Id -in $Base.ids -and $_.Id -ne $Base.parent } | Sort-Object Id | ForEach-Object { "$($_.Id)|$($_.ParentSnapshotId)|$($_.State)" })
+    if ($old.Count -ne 22 -or (Get-WindowsCampaignLineHash $old) -cne $wcOldTree) {
+        throw 'The 22 historical checkpoint identities, parents or states changed.'
+    }
+}
+
 # Only pending verification may wait on an exact baseline inventory with no named child:
 # the live parent can advance to the returned child before snapshot enumeration catches up.
 # Neither propagation view proves the child; success still requires its full cold lineage below.
 function Test-BenchTree($View,$Base,[string]$Name,[string]$Child,[switch]$Pending) {
+    if ($Base -is [hashtable] -and $Base.ContainsKey('savedParent')) { Assert-Post153SavedTree $View $Base }
     $ids = @(foreach ($s in $View.Snaps) {
         if ((Get-BenchGuid $s.VMId) -ne $benchId) { throw 'Foreign checkpoint.' }
         Get-BenchGuid $s.Id
@@ -184,6 +209,13 @@ function Wait-BenchSample($Clock,[int]$At,$c,$row) {
     while ($Clock.Elapsed.TotalSeconds -lt $At) { Assert-RunnerLive $c $row; Start-Sleep -Milliseconds 250 }
 }
 
+function Get-BenchColdStart($Base,[string]$Name,[string]$Drive) {
+    $v=Get-BenchView 'Off' $Base.dvdPath $Drive
+    if ($Base -is [hashtable] -and $Base.ContainsKey('savedParent') -and $v.DVD.Path -cne $Base.dvdPath) { throw 'Mounted prior DVD is not the literal protected return path.' }
+    $null=Test-BenchTree $v $Base $Name ''
+    return $v
+}
+
 function Invoke-BenchAttempt($c,$row) {
     Assert-RunnerLive $c $row
     $base = Get-NextColdBase $c $row
@@ -191,19 +223,21 @@ function Invoke-BenchAttempt($c,$row) {
     Assert-InstalledItem (Join-Path $c.Root 'media'); Assert-InstalledItem $target
     $files = [Collections.Generic.List[IDisposable]]::new()
     try {
-        foreach ($image in @(@($base.dvdPath,$base.dvdSha256),@($target,$row.sha256))) {
-            $handle = Open-WindowsCampaignFile -Path $image[0]
-            $files.Add($handle)
-            if ((Get-CampaignHash $handle) -cne $image[1]) { throw 'Pinned DVD digest mismatch.' }
+        # Post-153 holds BOTH hashed media handles for the installed invocation,
+        # including status and lock acquisition. Legacy rows retain per-row guards.
+        if (!($base -is [hashtable] -and $base.ContainsKey('savedParent'))) {
+            foreach ($image in @(@($base.dvdPath,$base.dvdSha256),@($target,$row.sha256))) {
+                $handle = Open-WindowsCampaignFile -Path $image[0]
+                $files.Add($handle)
+                if ((Get-CampaignHash $handle) -cne $image[1]) { throw 'Pinned DVD digest mismatch.' }
+            }
         }
         $name = "Windows campaign before $($row.run)"
-        $v = Get-BenchView 'Off' $base.dvdPath ''
+        $v=Get-BenchColdStart $base $name ''
         $drive = [string]$v.DVD.Id
-        $null = Test-BenchTree $v $base $name ''
         Assert-RunnerLive $c $row
         Start-WindowsCampaignAttempt $c $row
-        $v = Get-BenchView 'Off' $base.dvdPath $drive
-        $null = Test-BenchTree $v $base $name ''
+        $v=Get-BenchColdStart $base $name $drive
         Assert-RunnerLive $c $row
         $returned = @(Checkpoint-VM -VM $v.VM -SnapshotName $name -Passthru -Confirm:$false)
         if ($returned.Count -ne 1 -or (Get-BenchGuid $returned[0].VMId) -ne $benchId) { throw 'Uncorroborated checkpoint return.' }
@@ -265,7 +299,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Review') {
     return
 }
 $pf = [Environment]::GetFolderPath('ProgramFiles')
-$root = Join-Path $pf 'HvWindowsBootCampaign-A'
+$nextRoot=Join-Path $pf 'HvWindowsBootCampaign-A-Post153'
+$root=if ($Post153 -or $PSScriptRoot -ieq $nextRoot) { $nextRoot } else { Join-Path $pf 'HvWindowsBootCampaign-A' }
 $ops = 'C:\Users\Loki\projects\hv-operations'
 $lane = 'C:\Users\Loki\projects\hv-lane-a'
 $vmStore = Join-Path $pf "HvLabMachine-$benchName"
@@ -313,9 +348,14 @@ try {
     try { $sessionRoot = Join-Path $pf ('HvLabSession-'+(Get-CampaignHash $laneBytes).Substring(0,20)) } finally { $laneBytes.Dispose() }
     $observed = @(Get-VM -Name $benchName)
     if ($observed.Count -ne 1 -or $observed[0].Id -ne $benchId -or $observed[0].Name -cne $benchName) { throw 'The real A VM does not match the campaign identity.' }
-    $c = Open-WindowsBootCampaign -Root $root -PolicyPath (Join-Path $ops 'windows_l2.json') -StopRoot $ops -PlanSha256 $digest -VmId ($observed[0].Id.ToString())
+    $c = Open-WindowsBootCampaign -Root $root -PolicyPath (Join-Path $ops 'windows_l2.json') -StopRoot $ops -PlanSha256 $digest -VmId ($observed[0].Id.ToString()) -SourceHandles $installedFiles
     do {
         $decision = Get-WindowsCampaignDecision $c
+        if (!$Execute -and $c.Post153 -and $decision.Action -ceq 'Ready') {
+            Assert-RunnerLive $c $decision.Row
+            $null=Get-BenchColdStart $c.Baseline ("Windows campaign before "+$decision.Row.run) ''
+            Assert-RunnerLive $c $decision.Row
+        }
         if (!$Execute -or $decision.Action -in 'Done','Exhausted') { $decision; return }
         if ($decision.Action -eq 'Wait') {
             Write-Verbose 'Awaiting reviewed same-run evidence. No lease held and no VM actions.'
