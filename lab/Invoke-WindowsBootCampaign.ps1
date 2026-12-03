@@ -14,6 +14,9 @@ use it to restrict a status query to the same plan.
 .PARAMETER Post153
 Select only the fixed post-153 sibling. The original store is historical input,
 never the destination for this plan. An installed sibling selects itself.
+.PARAMETER Post154
+Select only the fixed post-154 source-device sibling. Neither predecessor
+installation is eligible. An installed sibling selects itself.
 .PARAMETER Execute
 Opt in from the protected installation in an already elevated foreground console.
 Each authorized row spends an intent, checkpoints once, selects pinned media,
@@ -27,6 +30,7 @@ param(
     [ValidatePattern('\A[0-9a-f]{64}\z')][string]$PlanSha256,
     [Parameter(ParameterSetName='Review',Mandatory)][string]$ReviewPlan,
     [Parameter(ParameterSetName='Execution')][Parameter(ParameterSetName='Status')][switch]$Post153,
+    [Parameter(ParameterSetName='Execution')][Parameter(ParameterSetName='Status')][switch]$Post154,
     [Parameter(ParameterSetName='Status')][switch]$Status
 )
 
@@ -102,14 +106,22 @@ function Assert-RunnerLive($c,$row) {
     Assert-BenchAbsent $sessionRoot @('session.json')
     Assert-BenchAbsent $lane @('build','runs',$row.run,'STOP')
     Assert-BenchAbsent $lane @('build','runs',$row.run,'REVOKED')
-    if ($c.Post153) {
+    if ($c['Post153'] -or $c['Post154']) {
         Assert-BenchAbsent $lane @('build','runs',$row.run)
         Assert-BenchAbsent $lane @('build','runs',$wcSourceRun,'STOP')
         Assert-BenchAbsent $lane @('build','runs',$wcSourceRun,'REVOKED')
     }
+    if ($c['Post154']) {
+        Assert-BenchAbsent $lane @('build','runs',$c.Campaign)
+        Assert-BenchAbsent $lane @('build','runs',$wc154Run,'STOP')
+        Assert-BenchAbsent $lane @('build','runs',$wc154Run,'REVOKED')
+        if ([IO.Directory]::GetFileSystemEntries($pf,'HvWindowsBootReview-A-154').Length) {
+            Assert-WindowsCampaignNoStop (Join-Path $pf 'HvWindowsBootReview-A-154')
+        }
+    }
 }
 
-function Get-BenchView([string]$State,[string]$DvdPath,[string]$DriveId,[switch]$FirstBoot) {
+function Get-BenchView([string]$State,[string]$DvdPath,[string]$DriveId,[switch]$FirstBoot,[switch]$Post154View) {
     $vm = Get-VM -Id $benchId
     if (@($vm).Count -ne 1 -or $vm.Id -ne $benchId -or $vm.Name -cne $benchName -or $vm.Generation -ne 2 -or
         [version]$vm.Version -lt [version]'9.3' -or [string]$vm.State -cne $State -or
@@ -125,7 +137,9 @@ function Get-BenchView([string]$State,[string]$DvdPath,[string]$DriveId,[switch]
         !$dvd[0].Id -or $dvd[0].Path -ine $DvdPath -or ($DriveId -and $dvd[0].Id -ine $DriveId) -or
         $firmware.SecureBoot -ne 'Off' -or @(Get-VMHardDiskDrive -VM $vm).Count -or
         @(Get-VMNetworkAdapter -VM $vm).Count -or @(Get-VMComPort -VM $vm | Where-Object Path).Count) { throw 'Bench A device configuration mismatch.' }
-    if ($FirstBoot -and @($firmware.BootOrder)[0].Device.Id -ine $dvd[0].Id) { throw 'DVD is not first in firmware.' }
+    if ($Post154View -and ($location -ine (Join-Path $vmStore $benchName) -or $dvd[0].Path -cne $DvdPath -or
+        [string]$dvd[0].Id -cne 'Microsoft:AF1B9AE6-FF90-4D62-9AAB-43CB3794BF97\DC6B10A6-E4B8-4986-811E-7960418A3DDB\0\0\D')) { throw 'Not the inspected 154 VM location and exact mounted DVD.' }
+    if (($FirstBoot -or $Post154View) -and @($firmware.BootOrder)[0].Device.Id -ine $dvd[0].Id) { throw 'DVD is not first in firmware.' }
     [pscustomobject]@{ VM=$vm; DVD=$dvd[0]; Snaps=@(Get-VMSnapshot -VM $vm) }
 }
 
@@ -150,15 +164,65 @@ function Assert-Post153SavedTree($View,$Base) {
     }
 }
 
+# Read the thumbnail of this unique Saved checkpoint, never the live VM's display.
+# #310 hashes the trailing top-down 1024x768 RGB565 plane, not the CIM prefix.
+function Assert-Post154SavedFrame($Snap) {
+    $name='W04 trial 154 preserved terminal'; $ns='root/virtualization/v2'
+    $sid=Get-BenchGuid $Snap.Id
+    $identity='(?:^|[^a-f0-9-])'+[regex]::Escape($sid)+'(?:$|[^a-f0-9-])'
+    $settings=@(Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemSettingData -Filter "ElementName='$name'" | Where-Object {
+        $_.ElementName -ceq $name -and $_.VirtualSystemType -like '*Snapshot*' -and $_.InstanceID -imatch $identity
+    })
+    if ($settings.Count -ne 1) { throw 'Missing or ambiguous CIM settings for the preserved 154 checkpoint.' }
+    $service=@(Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemManagementService)
+    if ($service.Count -ne 1) { throw 'Missing or ambiguous Hyper-V management service.' }
+    $pic=Invoke-CimMethod -InputObject $service[0] -MethodName GetVirtualSystemThumbnailImage -Arguments @{
+        TargetSystem=$settings[0]; WidthPixels=[uint16]1024; HeightPixels=[uint16]768
+    }
+    $size=1024*768*2
+    if ($pic.ReturnValue -ne 0 -or $pic.ImageData -isnot [byte[]] -or $pic.ImageData.Length -lt $size) { throw 'Unavailable or incomplete 154 Saved frame.' }
+    $plane=[IO.MemoryStream]::new($pic.ImageData,$pic.ImageData.Length-$size,$size,$false)
+    try { if ((Get-CampaignHash $plane) -cne $wc154Saved) { throw 'Preserved 154 Saved frame differs from the independently pinned plane.' } }
+    finally { $plane.Dispose() }
+}
+
+function Get-Post154Checkpoint($View,[string]$Id,[string]$Name,[string]$Parent,[string]$State,[string]$Path) {
+    $named=@($View.Snaps | Where-Object Name -eq $Name)
+    if ($named.Count -ne 1 -or $named[0].Name -cne $Name -or (Get-BenchGuid $named[0].VMId) -cne $benchId.ToString() -or
+        (Get-BenchGuid $named[0].Id) -cne $Id -or (Get-BenchGuid $named[0].ParentSnapshotId) -cne $Parent -or
+        [string]$named[0].SnapshotType -cne 'Standard' -or [string]$named[0].State -cne $State) { throw "Wrong checkpoint identity, lineage or state: $Name" }
+    $dvd=@(Get-VMDvdDrive -VMSnapshot $named[0])
+    if ($dvd.Count -ne 1 -or $dvd[0].Path -cne $Path) { throw "Wrong historical checkpoint DVD: $Name" }
+    return $named[0]
+}
+
+function Assert-Post154SavedTree($View,$Base) {
+    # Original and prior are baselines from the held trial 153 and 154 plans.
+    # Do not pass the 25-node successor baseline to the 153 Saved verifier.
+    Assert-Post153SavedTree $View $Base.prior
+    $old=@($View.Snaps | Where-Object { $_.Id -in $Base.ids -and $_.Id -ne $Base.parent } | Sort-Object Id)
+    $edges=@(foreach ($s in $old) {
+        if ([string]$s.SnapshotType -cne 'Standard') { throw 'Historical checkpoint type changed.' }
+        "$(Get-BenchGuid $s.Id)|$(([string]$s.ParentSnapshotId).ToLowerInvariant())|$($s.State)"
+    })
+    if ($old.Count -ne 24 -or (Get-WindowsCampaignLineHash $edges) -cne $wc154Tree) { throw 'The 24 historical checkpoint identities, parents or states changed.' }
+    $null=Get-Post154Checkpoint $View $Base.prior.savedParent "Windows campaign before $wcSourceRun" $Base.original.parent 'Off' $Base.original.dvdPath
+    $null=Get-Post154Checkpoint $View $Base.savedParent "Windows campaign before $wc154Run" $Base.prior.parent 'Off' $Base.prior.dvdPath
+    $saved=Get-Post154Checkpoint $View $Base.parent 'W04 trial 154 preserved terminal' $Base.savedParent 'Saved' $Base.dvdPath
+    Assert-Post154SavedFrame $saved
+}
+
 # Only pending verification may wait on an exact baseline inventory with no named child:
 # the live parent can advance to the returned child before snapshot enumeration catches up.
 # Neither propagation view proves the child; success still requires its full cold lineage below.
 function Test-BenchTree($View,$Base,[string]$Name,[string]$Child,[switch]$Pending) {
-    if ($Base -is [hashtable] -and $Base.ContainsKey('savedParent')) { Assert-Post153SavedTree $View $Base }
     $ids = @(foreach ($s in $View.Snaps) {
         if ((Get-BenchGuid $s.VMId) -ne $benchId) { throw 'Foreign checkpoint.' }
         Get-BenchGuid $s.Id
     })
+    $v4=$Base -is [hashtable] -and $Base['dvdProfile'] -ceq 'protected-154'
+    if ($v4) { Assert-Post154SavedTree $View $Base }
+    elseif ($Base -is [hashtable] -and $Base.ContainsKey('savedParent')) { Assert-Post153SavedTree $View $Base }
     $observed = (@($ids | Sort-Object) -join ',')
     $old = $Base.ids -join ','
     $named = @($View.Snaps | Where-Object Name -eq $Name)
@@ -174,7 +238,7 @@ function Test-BenchTree($View,$Base,[string]$Name,[string]$Child,[switch]$Pendin
     if ($s.Name -cne $Name -or (Get-BenchGuid $s.Id) -cne $Child -or (Get-BenchGuid $s.ParentSnapshotId) -cne $Base.parent -or
         $s.State -ne 'Off' -or $s.SnapshotType -ne 'Standard') { throw 'New checkpoint lineage or cold state mismatch.' }
     $dvd = @(Get-VMDvdDrive -VMSnapshot $s)
-    if ($dvd.Count -ne 1 -or $dvd[0].Path -ine $Base.dvdPath) { throw 'New checkpoint contains the wrong prior DVD.' }
+    if ($dvd.Count -ne 1 -or $dvd[0].Path -ine $Base.dvdPath -or ($v4 -and $dvd[0].Path -cne $Base.dvdPath)) { throw 'New checkpoint contains the wrong prior DVD.' }
     return $true
 }
 
@@ -210,7 +274,8 @@ function Wait-BenchSample($Clock,[int]$At,$c,$row) {
 }
 
 function Get-BenchColdStart($Base,[string]$Name,[string]$Drive) {
-    $v=Get-BenchView 'Off' $Base.dvdPath $Drive
+    $v4=$Base -is [hashtable] -and $Base['dvdProfile'] -ceq 'protected-154'
+    $v=Get-BenchView 'Off' $Base.dvdPath $Drive -Post154View:$v4
     if ($Base -is [hashtable] -and $Base.ContainsKey('savedParent') -and $v.DVD.Path -cne $Base.dvdPath) { throw 'Mounted prior DVD is not the literal protected return path.' }
     $null=Test-BenchTree $v $Base $Name ''
     return $v
@@ -219,11 +284,12 @@ function Get-BenchColdStart($Base,[string]$Name,[string]$Drive) {
 function Invoke-BenchAttempt($c,$row) {
     Assert-RunnerLive $c $row
     $base = Get-NextColdBase $c $row
+    $v4=$base -is [hashtable] -and $base['dvdProfile'] -ceq 'protected-154'
     $target = Join-Path $c.Root "media\$($row.iso)"
     Assert-InstalledItem (Join-Path $c.Root 'media'); Assert-InstalledItem $target
     $files = [Collections.Generic.List[IDisposable]]::new()
     try {
-        # Post-153 holds BOTH hashed media handles for the installed invocation,
+        # Successor history holds both hashed DVDs for the installed invocation,
         # including status and lock acquisition. Legacy rows retain per-row guards.
         if (!($base -is [hashtable] -and $base.ContainsKey('savedParent'))) {
             foreach ($image in @(@($base.dvdPath,$base.dvdSha256),@($target,$row.sha256))) {
@@ -246,33 +312,33 @@ function Invoke-BenchAttempt($c,$row) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
             Assert-RunnerLive $c $row
-            $v = Get-BenchView 'Off' $base.dvdPath $drive
+            $v = Get-BenchView 'Off' $base.dvdPath $drive -Post154View:$v4
             $ok = Test-BenchTree $v $base $name $child -Pending
             if ($clock.Elapsed.TotalSeconds -ge 30) { throw 'Checkpoint verification timed out. Intent is spent.' }
             if (!$ok) { Start-Sleep -Milliseconds 250 }
         } until ($ok)
         $lineage = @{parent=$base.parent;child=$child}
         Write-BenchReceipt $c $row checkpoint $lineage
-        $v = Get-BenchView 'Off' $base.dvdPath $drive; $null = Test-BenchTree $v $base $name $child
+        $v = Get-BenchView 'Off' $base.dvdPath $drive -Post154View:$v4; $null = Test-BenchTree $v $base $name $child
         Assert-RunnerLive $c $row
         Set-VMDvdDrive -VMDvdDrive $v.DVD -Path $target -Confirm:$false
-        $v = Get-BenchView 'Off' $target $drive; $null = Test-BenchTree $v $base $name $child
+        $v = Get-BenchView 'Off' $target $drive -Post154View:$v4; $null = Test-BenchTree $v $base $name $child
         Write-BenchReceipt $c $row mount $lineage
-        $v = Get-BenchView 'Off' $target $drive; $null = Test-BenchTree $v $base $name $child
+        $v = Get-BenchView 'Off' $target $drive -Post154View:$v4; $null = Test-BenchTree $v $base $name $child
         Assert-RunnerLive $c $row
         Set-VMFirmware -VM $v.VM -FirstBootDevice $v.DVD -Confirm:$false
-        $v = Get-BenchView 'Off' $target $drive -FirstBoot; $null = Test-BenchTree $v $base $name $child
+        $v = Get-BenchView 'Off' $target $drive -FirstBoot -Post154View:$v4; $null = Test-BenchTree $v $base $name $child
         Write-BenchReceipt $c $row firmware $lineage
-        $v = Get-BenchView 'Off' $target $drive -FirstBoot; $null = Test-BenchTree $v $base $name $child
+        $v = Get-BenchView 'Off' $target $drive -FirstBoot -Post154View:$v4; $null = Test-BenchTree $v $base $name $child
         Assert-RunnerLive $c $row
         $started = [datetime]::UtcNow
         $watch = [Diagnostics.Stopwatch]::StartNew()
         $null = Start-VM -VM $v.VM -Confirm:$false
-        $v = Get-BenchView 'Running' $target $drive -FirstBoot; $null = Test-BenchTree $v $base $name $child
+        $v = Get-BenchView 'Running' $target $drive -FirstBoot -Post154View:$v4; $null = Test-BenchTree $v $base $name $child
         Write-BenchReceipt $c $row started @{parent=$base.parent;child=$child;startUtc=$started.ToString('o');state='Running'}
         $captures = @(foreach ($at in 1,5,15) {
             Wait-BenchSample $watch $at $c $row
-            $v = Get-BenchView 'Running' $target $drive -FirstBoot; $null = Test-BenchTree $v $base $name $child
+            $v = Get-BenchView 'Running' $target $drive -FirstBoot -Post154View:$v4; $null = Test-BenchTree $v $base $name $child
             Assert-RunnerLive $c $row
             if ($watch.Elapsed.TotalSeconds -ge 45) { throw 'Console observation window elapsed; retain intent.' }
             $frame = Get-HvConsoleFrame -VmId $benchId
@@ -299,8 +365,16 @@ if ($PSCmdlet.ParameterSetName -eq 'Review') {
     return
 }
 $pf = [Environment]::GetFolderPath('ProgramFiles')
+if ($PSBoundParameters.ContainsKey('Post153') -and $PSBoundParameters.ContainsKey('Post154')) { throw 'Select only one successor installation.' }
+$originalRoot=Join-Path $pf 'HvWindowsBootCampaign-A'
 $nextRoot=Join-Path $pf 'HvWindowsBootCampaign-A-Post153'
-$root=if ($Post153 -or $PSScriptRoot -ieq $nextRoot) { $nextRoot } else { Join-Path $pf 'HvWindowsBootCampaign-A' }
+$deviceRoot=Join-Path $pf 'HvWindowsBootCampaign-A-Post154'
+$root=if ($Post154) { $deviceRoot }
+      elseif ($Post153) { $nextRoot }
+      elseif ($PSScriptRoot -ieq $deviceRoot) { $deviceRoot }
+      elseif ($PSScriptRoot -ieq $nextRoot) { $nextRoot }
+      else { $originalRoot }
+if ($PSScriptRoot -in $originalRoot,$nextRoot,$deviceRoot -and $root -ine $PSScriptRoot) { throw 'An installed runner may select only its own store.' }
 $ops = 'C:\Users\Loki\projects\hv-operations'
 $lane = 'C:\Users\Loki\projects\hv-lane-a'
 $vmStore = Join-Path $pf "HvLabMachine-$benchName"
@@ -327,6 +401,9 @@ try {
     if ($PlanSha256 -and $digest -cne $PlanSha256) { throw 'Installed plan does not match the selected digest.' }
     if ($planFile.Length -gt 16384) { throw 'Oversized plan.' }
     $rawPlan = [IO.File]::ReadAllText($planPath)
+    if (($root -ieq $deviceRoot) -ne $rawPlan.StartsWith("windows-10-l2-post154-v4`n",[StringComparison]::Ordinal)) {
+        throw 'The post-154 plan and its fixed installation must be selected together.'
+    }
     $pin = [regex]::Matches($rawPlan,'(?m)^manifest=([0-9a-f]{64})$')
     if ($pin.Count -ne 1) { throw 'Missing or ambiguous manifest pin.' }
     $manifest = Join-Path $root 'code.manifest'
@@ -351,7 +428,7 @@ try {
     $c = Open-WindowsBootCampaign -Root $root -PolicyPath (Join-Path $ops 'windows_l2.json') -StopRoot $ops -PlanSha256 $digest -VmId ($observed[0].Id.ToString()) -SourceHandles $installedFiles
     do {
         $decision = Get-WindowsCampaignDecision $c
-        if (!$Execute -and $c.Post153 -and $decision.Action -ceq 'Ready') {
+        if (($c['Post154'] -or (!$Execute -and $c['Post153'])) -and $decision.Action -ceq 'Ready') {
             Assert-RunnerLive $c $decision.Row
             $null=Get-BenchColdStart $c.Baseline ("Windows campaign before "+$decision.Row.run) ''
             Assert-RunnerLive $c $decision.Row

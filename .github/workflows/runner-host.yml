@@ -1,7 +1,7 @@
 name: Bench A runner qualification
 on:
   pull_request:
-    branches: [release/bench-a-runner]
+    branches: [release/bench-a-runner, feature/w04-post153-runner]
 permissions:
   contents: read
 jobs:
@@ -24,8 +24,8 @@ jobs:
       - name: Bounded Windows boot campaign (disposable host controls only)
         shell: powershell
         run: |
-          foreach ($test in 'windows_campaign_test','windows_campaign_runner_test') {
+          foreach ($test in 'windows_campaign_test','windows_campaign_runner_test','post154_eligibility') {
             & powershell.exe -NoProfile -NonInteractive -File ".\lab\tests\$test.ps1"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          python -B -m unittest -v lab.tests.windows_campaign_package_test lab.tests.post153_package_test
+          python -B -m unittest -v lab.tests.windows_campaign_package_test lab.tests.post153_package_test lab.tests.post154_package_test
