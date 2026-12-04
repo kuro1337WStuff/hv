@@ -1,4 +1,4 @@
-# Project status · through trial 154
+# Project status · through trial 155
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -8,13 +8,13 @@
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
-**Last guest result:** [154, bench A](trials/154.md#result--windows-retired-the-branch--2144-utc). Windows Boot Manager received `EFI_SUCCESS` from its first `HandleProtocol`, then retired NOP, TEST and JNZ with the original RSP. It fell through to RVA `0x31251`; the witness stopped **before** that instruction ran. This extends [153’s return-only observation](trials/153.md), not W04 kernel entry.
+**Last guest result: [155, bench A](trials/155.md).** Windows read a null `DeviceHandle` from its Loaded Image interface; the second `HandleProtocol` call at RVA `0x31288` returned `EFI_INVALID_PARAMETER` to RVA `0x3128a` with restored RSP. That advances beyond the caller fallthrough in [154](trials/154.md), but is not kernel entry.
 
-**Next W04 task: [#305, host qualification only](https://github.com/kuro1337WStuff/hv/issues/305).** [The two lookups in the pinned image](trials/146.md#2026-12-03-follow-up--image-handle-first-source-device-handle-second) ask different questions. Bind the returned loaded-image interface’s `DeviceHandle` to the actual second call’s handle and device-path protocol GUID at RVA `0x31288`; if it returns, record its actual RIP, restored RSP and status. No second call, source-device failure or storage request was observed in 154.
+**Next W04 task: [real EFI source-device handoff, #316](https://github.com/kuro1337WStuff/hv/pull/316).** Register the real guest-memory source; in a new run require the same nonzero handle in the Windows call, an actual write of its registered path interface and zero status on return, or retain the first divergence. No guest storage request has been observed.
 
 For the Setup path, use the [index 2 loader and kernel identities](trials/107.md#2026-12-03--identities-for-a-windows-setup-loader-to-kernel-trace) when reviewing W04. Their file revisions differ. Neither has been observed executing in L2.
 
-**A:** Preserve the original [saved 153 terminal](trials/153.md#terminal-preserved-and-bench-a-verified-off--2038-utc), the [154 checkpoint and trial](trials/154.md) and the frozen media. The sole 154 row is spent; the last boot receipt recorded A Running. No replay or further reservation. **B:** identify the original session, witness teardown and independently establish release of its handle and board lease ([094](trials/094.md)). [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused: no guest storage request was observed. The diagnostic hypercall ABI remains a separate release criterion.
+**A:** The [154 Saved terminal was verified Off](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7417178365) before the [155 run](trials/155.md). The 155 row is spent; preserve its terminal before the repaired cold boot. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
 
 ### Earlier release history (states at the times shown)
 

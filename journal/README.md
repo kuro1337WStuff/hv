@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[155 · Windows obtained an error from the source-device lookup](trials/155.md).** Windows passed a null source handle to its second `HandleProtocol` call and received `EFI_INVALID_PARAMETER` at RVA `0x3128a`. This isolates the EFI source-device handoff; it does not demonstrate a disk read or kernel entry.
+
 **[154 · Windows Boot Manager took the zero-status fallthrough](trials/154.md#result--windows-retired-the-branch--2144-utc).** In one cold boot on A, Windows retired NOP, TEST and JNZ after `HandleProtocol` returned success. Next RIP was RVA `0x31251`; its instruction did not run. No second protocol lookup, Windows loader, kernel or installed process was observed.
 
 **[153 · Windows Boot Manager received EFI_SUCCESS from HandleProtocol](trials/153.md).** One cold boot on A: the guest returned to the pushed Windows PC with the original stack pointer. No subsequent caller instruction, Windows kernel or installed process was observed.
