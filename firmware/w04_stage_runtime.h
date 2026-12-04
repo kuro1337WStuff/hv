@@ -85,6 +85,9 @@ static const char *w04_stage_returned(UINT8 *vmcb,W02State *s,UINT32 rva)
 #ifdef HV_W04_BOOT_CPUID
 #include "w04_boot_cpuid_runtime.h"
 #endif
+#ifdef HV_W04_AFTER_BOUND
+#include "w04_after_bound_runtime.h"
+#endif
 #ifdef HV_W04_BOOT_MAP
 #include "w04_boot_map_runtime.h"
 #endif
@@ -282,6 +285,9 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     if (!external && !w04_stage_text(vmcb,s,next)) return "W04 STAGE TEXT ESCAPE";
 #ifdef HV_W04_DXE_BINDING
     stop=w04_bind_after(vmcb,g,e,s,pc,next,rsp,after,d); if (stop) return stop;
+#ifdef HV_W04_AFTER_BOUND
+    stop=w04_aba_resume(vmcb,g,s,pc,next,rsp,after,d); if (stop) return stop;
+#else
     if (bound->returned) {
         if (pc==bound->returned && !bound->caller_step) {
             if (d.op!=0x0f || d.op2!=0x1f || d.n!=3 || next!=pc+3 || rsp!=after) return "W04 BIND CALLER NOP";
@@ -300,6 +306,7 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
             bound->read_pc=pc; /* Continue the original Windows path; this receipt admits no new service. */
         }
     }
+#endif
 #endif
 #ifdef HV_W04_BOOT_MAP
     if (map->returned && !external) {
@@ -322,6 +329,12 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
             map->decision=pc; map->decision_next=(UINT32)next;
         }
     }
+#ifdef HV_W04_AFTER_BOUND
+    if (s->aba.retry && map->call==s->aba.retry && map->returned) {
+        s->aba.result.resumed=map->resumed; s->aba.result.read=map->descriptor_read;
+        s->aba.result.status_read=map->status_read; s->aba.result.read_mask=map->read_mask;
+    }
+#endif
 #endif
 #ifdef HV_W04_BOOT_CPUID
     W04BootCpu *query=&s->boot_cpu;
@@ -352,8 +365,15 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         if (external) {
             s->w04_service=(UINT32)service; s->stage_efi_push=pc+d.n;
 #ifdef HV_W04_DXE_BINDING
+#ifdef HV_W04_AFTER_BOUND
+            if (bound->upper && !bound->call && bound->at_call==pc &&
+                ((s->aba.kind==W04AbaFree && rva==W04AbaFreeCall && service==offsetof(EFI_BOOT_SERVICES,FreePages)) ||
+                 (s->aba.kind!=W04AbaFree && rva==W04BindCall && service==offsetof(EFI_BOOT_SERVICES,AllocatePages))))
+                return w04_bound_begin(vmcb,g,s,pc,next,(UINT32)after,pc+d.n);
+#else
             if (rva==W04BindCall && bound->upper && service==offsetof(EFI_BOOT_SERVICES,AllocatePages))
                 return w04_bound_begin(vmcb,g,s,pc,next,(UINT32)after,pc+d.n);
+#endif
 #endif
 #ifdef HV_W04_BOOT_MAP
             if (service==offsetof(EFI_BOOT_SERVICES,GetMemoryMap))
@@ -363,6 +383,10 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         }
         s->post_sp[depth]=(UINT32)after; s->post_ret[depth]=pc+d.n; ++s->post_depth;
 #ifdef HV_W04_DXE_BINDING
+#ifdef HV_W04_AFTER_BOUND
+        if (direct && (rva==W04AbaFreeUpper || rva==W04AbaFixedUpper))
+            return w04_bind_upper(vmcb,g,s,pc,(UINT32)after,(UINT32)frame,next);
+#endif
         if (rva==W04BindUpper && direct) return w04_bind_upper(vmcb,g,s,pc,(UINT32)after,(UINT32)frame,next);
 #endif
 #ifdef HV_W04_BOOT_MAP
@@ -391,6 +415,9 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     } else if (ret) {
         if (!w04_handle_return_edge(frame,s->post_ret[depth-1],rsp,stacked,1,next,after)) return "W04 STAGE RETURN EDGE";
 #ifdef HV_W04_DXE_BINDING
+#ifdef HV_W04_AFTER_BOUND
+        stop=w04_aba_win_ret(vmcb,s,rva,frame,next); if (stop) return stop;
+#else
         if (bound->returned && next==(UINT64)s->boot_base+0x3349b && bound->win_copy) {
             bound->nt_return=(UINT32)next; bound->nt_status=(UINT32)FIELD(UINT64,Rax);
         }
@@ -399,6 +426,7 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
                 (UINT32)FIELD(UINT64,Rax)!=bound->nt_status) return "W04 BIND WRAPPER RET";
             bound->upper_return=(UINT32)next;
         }
+#endif
 #endif
 #ifdef HV_W04_BOOT_MAP
         if (map->heap_frame && frame==map->heap_frame && next==map->heap_ret) {

@@ -33,10 +33,25 @@ static inline unsigned w04_bind_form(unsigned phase,unsigned r,const unsigned ch
     for (unsigned i=0;i<n;++i) if (p[i]!=bytes[phase-1][i]) return 0;
     return 1;
 }
+/** RDX <- RDI; RCX <- RSI; CALL RAX. No other retired instruction may carry the slot. */
+static inline int w04_bind_free_form(unsigned phase,unsigned r,const unsigned char *p,unsigned n)
+{
+    if (!p) return 0;
+    switch (phase) {
+    case 1: return r==0x33500 && n==3 && p[0]==0x48 && p[1]==0x8b && p[2]==0xd7;
+    case 2: return r==0x33503 && n==3 && p[0]==0x48 && p[1]==0x8b && p[2]==0xce;
+    case 3: return r==0x33506 && n==2 && p[0]==0xff && p[1]==0xd0;
+    default: return 0;
+    }
+}
+static inline int w04_bind_table_link(unsigned phase,unsigned expected,unsigned pc,unsigned long long prior,unsigned long long steps,
+    unsigned long long owner,unsigned long long table,unsigned long long slot,unsigned offset,unsigned long long value,unsigned long long rax)
+{ return ((offset==0x28 && phase==5) || (offset==0x30 && phase==3)) &&
+         pc==expected && prior==steps && owner && owner<=0xffffffffu-offset && owner==table &&
+         slot==table+offset && value && value<=0xffffffffu && rax==value; }
 static inline int w04_bind_link(unsigned phase,unsigned expected,unsigned pc,unsigned long long prior,unsigned long long steps,
     unsigned long long owner,unsigned long long table,unsigned long long slot,unsigned long long value,unsigned long long rax)
-{ return phase==5 && pc==expected && prior==steps && owner && owner<=0xffffffd7u && owner==table &&
-         slot==table+0x28 && value && value<=0xffffffffu && rax==value; }
+{ return w04_bind_table_link(phase,expected,pc,prior,steps,owner,table,slot,0x28,value,rax); }
 static inline int w04_bind_range(unsigned long long a,unsigned long long n,unsigned long long start,unsigned long long last)
 { return n && start<=a && a<=last && n-1<=last-a; }
 /** Return 1 for the sole covering descriptor, 0 for disjoint, -1 for malformed or conflicting.

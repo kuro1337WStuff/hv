@@ -26,6 +26,10 @@ static BOOLEAN w04_map_output(UINT8 *vmcb,W02State *s,unsigned i,UINTN n)
 {
     W04BootMap *m=&s->map; UINT64 a=m->arg[i];
     if (!w04_map_private(vmcb,a,n)) return FALSE;
+#ifdef HV_W04_AFTER_BOUND
+    if (i==1 && s->aba.retry && m->call==s->aba.retry)
+        return w04_aba_retry_range(s->binding.output,s->binding.args[2],a,n) && w04_aba_map_owner(vmcb,s,a,n);
+#endif
     if (w04_map_span(a,n,m->frame+48,s->boot_rsp>=m->frame+48?s->boot_rsp-(m->frame+48):0)) {
         for (unsigned j=0;j<s->post_depth;++j) if (w04_map_overlap(a,n,s->post_sp[j],8)) return FALSE;
         return TRUE;
@@ -44,6 +48,15 @@ static const char *w04_map_begin(UINT8 *vmcb,UINT64 *g,W02State *s,UINT32 pc,UIN
     m->capacity_seen=m->fifth=m->stores=m->valid=m->returned=m->resumed=m->key_load=m->data_seen=m->status_read=m->read_mask=0;
     m->first_size_read=m->decision=m->decision_next=m->desc_count=m->descriptor_read=m->decode=0;
     m->arg[0]=g[1]; m->arg[1]=g[2]; m->arg[2]=w02_reg(vmcb,g,8); m->arg[3]=w02_reg(vmcb,g,9); m->arg[4]=0;
+#ifdef HV_W04_AFTER_BOUND
+    if (pc==(UINT64)s->boot_base+W04AbaMapCall) {
+        W04DxeBinding *b=&s->binding;
+        if (s->aba.retry || s->aba.kind!=W04AbaFixed || !b->is_loader || b->status || b->read_pc!=(UINT64)s->boot_base+0x9b244 ||
+            !s->post_depth || s->post_sp[s->post_depth-1]!=b->parent || m->arg[1]!=b->output || caller!=s->boot_base+W04AbaMapRet)
+            return "W04 ABA MAP CALLER OWNER";
+        s->aba.retry=pc;
+    }
+#endif
     /* A heap receipt authorizes only the immediate retry through the same upper Windows frame.
      * All other caller storage must be on the previously verified Windows stack. */
     if (s->post_depth<2 || s->post_ret[s->post_depth-1]!=s->boot_base+0x32514 ||
@@ -64,6 +77,12 @@ static const char *w04_map_begin(UINT8 *vmcb,UINT64 *g,W02State *s,UINT32 pc,UIN
     for (unsigned i=1;i<5;++i) if (m->arg[i] && !w04_map_output(vmcb,s,i,(UINTN)w04_map_len(i,m->capacity))) {
         m->ea=m->arg[i]; m->data_seen=1; return "W04 MAP OUTPUT OWNER";
     }
+#ifdef HV_W04_AFTER_BOUND
+    if (s->aba.retry && pc==s->aba.retry) {
+        if (!m->capacity_seen || !m->capacity || !m->arg[1]) return "W04 ABA FIXED MAP BUFFER";
+        s->aba.buffer_ok=1; s->aba.result.capacity=m->capacity;
+    }
+#endif
     for (unsigned i=0;i<8;++i) m->saved[i]=w02_reg(vmcb,g,w04_preserved[i]);
     m->flags=FIELD(UINT64,Flags)&0x600; m->active=1; m->depth=0; return NULL;
 }
@@ -117,6 +136,14 @@ static const char *w04_map_finish(UINT8 *vmcb,W02State *s)
     W04BootMap *m=&s->map; unsigned valid=0;
     if (!w04_map_private(vmcb,m->fifth,8) || w03_le64(w02_back(vmcb,m->fifth,8))!=m->arg[4] ||
         w04_slot(vmcb,s,(UINT64)s->w04_bs+0x38)!=m->entry) return "W04 MAP RETURN BINDING";
+#ifdef HV_W04_AFTER_BOUND
+    W04AfterBound *a=&s->aba;
+    BOOLEAN retry=a->retry && m->call==a->retry;
+    if (retry) {
+        a->result.returned=m->returned; a->result.status=m->status; a->result.stores=m->stores;
+        a->result.size=m->value[0]; a->result.key=m->value[2]; a->result.stride=m->value[3]; a->result.version=m->value[4];
+    }
+#endif
     for (unsigned i=0;i<5;++i) if (i!=1 && (m->stores&(1u<<i))) {
         UINTN n=i==4?4:8;
         if (!w04_map_output(vmcb,s,i,n)) return "W04 MAP RETURN OWNER";
@@ -131,10 +158,33 @@ static const char *w04_map_finish(UINT8 *vmcb,W02State *s)
             UINT64 phys=w03_le64(p+off+8), pages=w03_le64(p+off+24);
             if (!w04_map_descriptor(phys,pages)) { m->ea=m->arg[1]+off; m->data_seen=1; return "W04 MAP DESCRIPTOR RANGE"; }
             if (!off) { m->first_type=w04_post_u32(p); m->first_phys=phys; m->first_pages=pages; }
+#ifdef HV_W04_AFTER_BOUND
+            if (retry) {
+                W04AbaMapReceipt *q=&a->result; unsigned type=w04_post_u32(p+off);
+                unsigned bits=w04_aba_mask(a->first.base,a->first.pages,phys,pages);
+                q->conflict|=bits&(q->loader|q->conventional);
+                if (type==EfiLoaderData) q->loader|=bits;
+                else if (type==EfiConventionalMemory) q->conventional|=bits;
+                else q->conflict|=bits;
+            }
+#endif
         }
         m->desc_count=(unsigned)(m->value[0]/m->value[3]);
     }
-    m->valid=valid; return NULL;
+#ifdef HV_W04_AFTER_BOUND
+    if (retry) {
+        W04AbaMapReceipt *q=&a->result; q->count=m->desc_count;
+        if (valid==31) {
+            unsigned full=w04_aba_mask(a->first.base,a->first.pages,a->first.base,a->first.pages);
+            unsigned freed=w04_aba_mask(a->first.base,a->first.pages,a->release.base,a->release.pages);
+            unsigned fixed=w04_aba_mask(a->first.base,a->first.pages,s->binding.output,s->binding.args[2]);
+            if (!w04_aba_types(full,freed,fixed,q->loader,q->conventional,q->conflict)) return "W04 ABA SERIALIZED MAP TYPES";
+        }
+        q->valid=valid;
+    }
+#endif
+    m->valid=valid;
+    return NULL;
 }
 /** Execute at most one original DXE instruction under the inherited native #DB guard.
  * PC and stack addresses are guest addresses. REP may return to the same PC, but its count

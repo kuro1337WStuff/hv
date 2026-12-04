@@ -724,3 +724,25 @@ firmware\build.cmd l1-w04-dxe-call-binding
 ```
 
 Read the selected boot executable back from `build\hv-l1-w04-dxe-call-binding.iso` and compare with `build\L1W04BND.EFI` and the frozen W03 guest pins before any separately authorized bench run. This profile derives from the measured map profile, not the independent build-mode change.
+
+### W04: follow the allocation through FreePages, AllocateAddress and the map retry
+
+`l1-w04-after-bound-allocation` is a separate opt-in successor to #356. [Trial 173](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7423210106) witnessed two loader-data pages at `07de0000`, a Windows load of the returned word, and the next indirect CALL `07e16506 -> 07fd2198`. It did **not** witness FreePages executing or returning. Neither these addresses nor a successful result authorize the next call.
+
+The new gate checks the actual x64 arguments and originating frames each time. UEFI 2.11 §7.2.2 (`FreePages`, printed p. 156/PDF p. 240) takes a numeric page-aligned `Memory` and a `Pages` count; no output word or map key is defined. At Windows RVA `9b1f1`, accept only a nonempty subset of the just-proved allocation; complete, prefix, interior and suffix releases are distinct. Bind the global EfiBS load (or its post-context-switch reload), `MOV RAX,[R8+30h]`, its two argument moves and `CALL RAX` to the sealed guest DXE entry. Native `RET` must restore the original call frame, nonvolatiles and flags. Check released pages against the actual DXE descriptors and prove any left/right remainder stays `EfiLoaderData`; a saved-base load at RVA `9b205` is a Windows read of the **earlier** allocation address, not a result from FreePages. Translated status, sign test, conditional branch and successor are distinct observations. A set argument register or static disassembly is not one.
+
+If Windows calls its allocation wrapper again at RVA `9b239`, the bound `+28h` call must request `AllocateAddress`, `EfiLoaderData`, the observed nonzero count and an authenticated address word wholly within the released range. The original allocator must actually change conventional memory back to loader data before Windows can consume the result. If the observed request exceeds these bounds, stop; do not round, substitute an address or silently change allocation policy.
+
+Only after that chain, the `+38h` GetMemoryMap retry at RVA `9b293` can use the nonstack buffer. UEFI 2.11 §7.2.3 defines byte capacity on input, bytes used on success, descriptor stride/version and current map key. The x64 fifth argument is at callee `RSP+28h` (§2.3.4.2). Recheck the complete capacity against the returned allocation and current DXE type; do not borrow the older heap receipt. Read version-1 descriptor prefixes at the returned stride; treat physical addresses as numbers, not mappings. For the original allocation, successful serialized coverage must classify every page exactly once: retained/reallocated pages loader data, released-but-not-reallocated pages conventional memory. `EFI_BUFFER_TOO_SMALL` may establish required size, not a valid key, descriptor array or kernel handoff. There is no simulated status, host mapping, callback implementation or allocation.
+
+Evidence pairs use high:low 32-bit halves. `OWN BASE:N`, `LEFT:RIGHT`, `FREE BASE:N`, `FIX BASE:N` distinguish ownership history from requests. `ARG SITE` is the outer call until the bound indirect call actually supplies arguments. `RETURN:STEP` separates the architecturally checked DXE RET from subsequent Windows execution; `NT RET:CODE` and `BRANCH:NEXT` are later observations. `FILL #:BYTES` counts observed native fill steps and bytes separately. `STORES:VALID` distinguishes raw DXE stores from contract-validated fields (bits: size, buffer, key, stride, version). `LDR:FREEBITS` uses page 0 for bit 0 of `OWN BASE:N`; `DIV:MAP READ` distinguishes computed descriptor count from an actual Windows descriptor read. Missing rows do not establish success. Existing Windows, timer, interrupt isolation, ownership and sealed-code gates remain in force; a refusal reports the first unsupported operation, not evidence that a later service ran.
+
+From a provisioned x64 Visual Studio developer shell, in this worktree:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_after_bound_test.c /Fo"%TEMP%\w04_aba.obj" /Fe"%TEMP%\w04_aba.exe" && "%TEMP%\w04_aba.exe"
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_free_binding_test.c /Fo"%TEMP%\w04_free.obj" /Fe"%TEMP%\w04_free.exe" && "%TEMP%\w04_free.exe"
+firmware\build.cmd l1-w04-after-bound-allocation
+```
+
+Before a separately authorized boot, read back the selected boot executable in `build\hv-l1-w04-after-bound-allocation.iso`, compare to `build\L1W04ABA.EFI`, and verify the frozen W03 inputs and pins. These host controls and build are not evidence of live FreePages, reallocation, GetMemoryMap success, or Windows consuming any descriptor.
