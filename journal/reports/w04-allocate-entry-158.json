@@ -1,0 +1,9 @@
+{
+  "title": "W04 EFI AllocatePages call entry",
+  "records": [
+    {"label": "Windows requested one fixed-address EFI page", "scope": "nested", "status": "passed", "trial": "158", "commit": "faf57b4f67a3", "source": "journal/trials/158.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "158", "commit": "faf57b4f67a3", "source": "journal/trials/158.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "158", "commit": "faf57b4f67a3", "source": "journal/trials/158.md"}
+  ],
+  "comparisons": []
+}

@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[158 · Windows called EFI AllocatePages](trials/158.md).** Boot Manager requested one page at `0x102000`. The call reached the allocator entry; the allocator had not executed.
+
 **[157 · Windows received the registered source device path](trials/157.md).** The second `HandleProtocol` wrote the matching path interface into Windows’ output slot and returned `EFI_SUCCESS` to RVA `0x3128a` with RSP restored. The trace stopped before the instruction there.
 
 **[156 · Windows read a nonzero source-device handle](trials/156.md).** The repaired image changed `DeviceHandle` from null to `0x07fa8698`. The terminal stopped at `DEVICE`: the next field’s label exceeded the renderer’s width. The second protocol outcome is unknown.
