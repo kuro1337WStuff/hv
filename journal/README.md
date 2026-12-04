@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[163 · Boot Manager’s paging query returned to its caller](trials/163.md).** After reading guest CR0, EFER and CR4, Windows returned `AL = 0`: five-level paging was inactive. The next CR3 write was decoded but not executed; the trace does not show a new page-table root.
+
 **[162 · Boot Manager resumed after reading its virtual time-stamp counter](trials/162.md).** The answer to MSR `0x10` was `0x1400` guest ticks. The instruction following `RDMSR` retired. A later CR0 read was decoded but not executed.
 
 **[161 · Boot Manager entered boot-library initialization](trials/161.md).** The phase-zero firmware call returned zero. After one modeled guest-clock read, Windows requested the time-stamp counter MSR (`0x10`). The intercept stopped the read before a value was supplied.
