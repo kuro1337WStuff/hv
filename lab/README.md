@@ -233,3 +233,86 @@ $runner = "$env:ProgramFiles\HvWindowsBootCampaign-A\Invoke-WindowsBootCampaign.
 **Prepare and inspect, without booting:** use `lab/prepare_windows_campaign.py SPEC BOARD NEW_DIRECTORY` with schema `windows-10-l2-post154-v4`. The baseline selects `offReceipt` and `offSha256`; the single `rows` entry names the newly reserved trial, run, `W04`, ISO and digest. Use the actual released IDs, not example numbers. `-ReviewPlan` on `campaign.plan` is offline; `-Post154 -Status` checks the separate `%ProgramFiles%\HvWindowsBootCampaign-A-Post154` installation. Neither command spends a row. The existing release and start rules above still apply; there is no second use of the boot or custody decision for 154.
 
 **What counts:** from that new cold run, record the second `HandleProtocol` at Windows RVA `0x31288`, its actual `DeviceHandle` and Device Path GUID, and the full `EFI_STATUS` only if the same call returns to `0x3128a` with its stack restored. If it stops earlier, record the last PC and reason; there is no second return status. A null handle is evidence, not an instruction to invent a device. No W04 pass until an identified Windows kernel event follows the loader; no W05 pass until a process on the installed volume reports its build and volume.
+
+### One campaign from the running 155 terminal through later cold rows
+
+Trial 155 consumed the **only** row in `windows-10-l2-post154-v4`: the second
+Windows `HandleProtocol` passed a null `DeviceHandle` and returned
+`EFI_INVALID_PARAMETER`. This is neither kernel evidence nor a spare boot.
+Do not alter the installed v4 release or any historical grant, DVD or receipt.
+
+`windows-10-l2-post155-campaign-v1` is a different, prospective plan. One
+owner decision covers preserving that exact terminal, verifying Off in a fresh
+process, and at most four **specified** subsequent cold boots. The protected
+controller performs these stages; a checkpoint, observation or new process
+does not need another grant, login, service or installation.
+
+1. **Freeze the actual inputs, offline.** Run
+   `python lab/prepare_windows_campaign.py SPEC.json CURRENT_BOARD.json NEW_DIRECTORY`.
+   Set `schema` to `windows-10-l2-post155-campaign-v1`, `campaign` to the fresh
+   allocation, `expires` to the UTC cutoff, and `rows` to one to four concrete
+   `{trial,run,gate,iso,sha256}` objects as in the table above, starting above
+   155 at W04. Each ISO must exist and hash to its distinct reviewed digest.
+   Use `baseline.dvdProfile = protected-155`, `baseline.dvd` = the retained
+   source-device hash above, `baseline.parent = 1fe1ebba-e245-4e6f-bf23-bc9c1e4786d9`,
+   and `baseline.ids` = the 25 IDs from the spent v4 plan **plus** that child.
+   These are the observed *pre-preservation* facts, not a guessed future Saved
+   GUID. Review the frozen plan hash, all four scripts and their manifest, proposed
+   board, budget, deadline and media with `-ReviewPlan NEW_DIRECTORY\campaign.plan`.
+2. **One decision and one activation.** Only the actual unedited #13 owner
+   comment containing this plan's exact `OwnerText` qualifies. Stage only the
+   reviewed four scripts, `code.manifest`, `campaign.plan`, hash-named `media\`
+   and the comment's bare decimal `grant.id` in a **fresh**
+   `%ProgramFiles%\HvWindowsBootCampaign-A-Post155` with the protected
+   installation DACL described above. Do not copy a cached grant or spend.
+   The active board must independently match the reviewed proposal, B held.
+   In the already elevated native console, with the independently retained digest:
+
+   ```powershell
+   $runner = "$env:ProgramFiles\HvWindowsBootCampaign-A-Post155\Invoke-WindowsBootCampaign.ps1"
+   & $runner -Execute -Activate -PlanSha256 $reviewedDigest
+   ```
+
+   This command **can act on A**; it is not a preview. Activation fetches only
+   the selected comment, verifies author, scope and validity (at most 15 hours),
+   and writes `campaign.activation` create-only. From then on the same invocation,
+   its fresh Off verifier, `-Status`, and any resumed `-Execute -PlanSha256`
+   use that protected local attestation. **Do not repeat `-Activate`.** The
+   program never renews the lease or consults GitHub as an offline fallback.
+   Editing or deleting the comment online is **not** a live revocation channel;
+   publish a local STOP/REVOKED or close the active board to veto further actions.
+   An already issued VM effect may finish.
+3. **What advances.** Under the A locks the controller compares the original
+   terminal identity, media and frame, creates at most one Standard checkpoint,
+   checks its actual Saved frame, and powers off once. A fresh native verifier
+   reacquires the locks and independently checks Off before the first boot can
+   spend. Each row rechecks cold lineage and media. Missing guest evidence means
+   `Wait`, not permission to try the next ISO. This campaign returns that row
+   to the manager without sleeping on the bench. Review the console, then resume
+   with the same grant if eligible. Its protected `.guest` and `.review`
+   records attest to observations; they are **not additional approvals**.
+   After W04 only a reviewed build-identified kernel event and *orderly Off*
+   allow continuation. W05 requires the installed-L2 process/build/volume.
+   Expiry, changed pins, STOP, missing or partial receipts and failed/ambiguous
+   results block; never remove evidence, repair the lease or replay an intent.
+
+**Limits:** this campaign does not fabricate successor media or dynamically
+approve a newly built ISO. Its single forced terminal handoff applies to **155
+only**. Later firmware stops cannot be forced Off or preserved under that
+clause; without qualifying guest evidence and orderly Off there is no next row.
+In particular, another diagnostic firmware return without a Windows kernel
+event cannot release row two. Nothing here adds a storage device or proves
+winload, kernel start, or an installed volume on the diskless A configuration.
+The legacy paper release examples and separate custody comments above describe
+older releases, not an additional stage in this new campaign. A reviewed package
+alone is not an active board, an approval, or evidence that anything ran.
+
+**Host-only checks** (from the topic root; separate processes, no live GitHub
+or VM; use Windows PowerShell 5.1 for the PS fixtures):
+
+```powershell
+python -m unittest discover -s lab/tests -p windows_campaign_package_test.py
+powershell.exe -NoProfile -NonInteractive -File .\lab\tests\windows_campaign_test.ps1
+powershell.exe -NoProfile -NonInteractive -File .\lab\tests\post155_terminal_test.ps1
+powershell.exe -NoProfile -NonInteractive -File .\lab\tests\windows_campaign_runner_test.ps1
+```

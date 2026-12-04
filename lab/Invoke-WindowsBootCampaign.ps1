@@ -17,20 +17,31 @@ never the destination for this plan. An installed sibling selects itself.
 .PARAMETER Post154
 Select only the fixed post-154 source-device sibling. Neither predecessor
 installation is eligible. An installed sibling selects itself.
+.PARAMETER Post155
+Select the bounded campaign that starts by preserving the actual 155 terminal.
+.PARAMETER Activate
+With -Execute only, verify the exact owner comment online and create the
+protected campaign activation once. Without this switch post-155 is offline.
+.PARAMETER VerifyOff
+Fresh-process, observation-only phase of post-155 execution. The foreground
+controller invokes this installed entry under the same token; no second grant.
 .PARAMETER Execute
 Opt in from the protected installation in an already elevated foreground console.
 Each authorized row spends an intent, checkpoints once, selects pinned media,
-starts the VM, and records observations. Starting is not a guest pass. The
-runner never stops a VM or retries a partial attempt.
+starts the VM, and records observations. Starting is not a guest pass. Only a
+post-155 grant includes its one predecessor terminal TurnOff; no partial retries.
 #>
 [CmdletBinding(DefaultParameterSetName='Status')]
 param(
     [Parameter(ParameterSetName='Execution',Mandatory)][switch]$Execute,
-    [Parameter(ParameterSetName='Execution',Mandatory)][Parameter(ParameterSetName='Status')]
+    [Parameter(ParameterSetName='Execution')][switch]$Activate,
+    [Parameter(ParameterSetName='Verification',Mandatory)][switch]$VerifyOff,
+    [Parameter(ParameterSetName='Verification',Mandatory)][Parameter(ParameterSetName='Execution',Mandatory)][Parameter(ParameterSetName='Status')]
     [ValidatePattern('\A[0-9a-f]{64}\z')][string]$PlanSha256,
     [Parameter(ParameterSetName='Review',Mandatory)][string]$ReviewPlan,
     [Parameter(ParameterSetName='Execution')][Parameter(ParameterSetName='Status')][switch]$Post153,
     [Parameter(ParameterSetName='Execution')][Parameter(ParameterSetName='Status')][switch]$Post154,
+    [Parameter(ParameterSetName='Execution')][Parameter(ParameterSetName='Status')][switch]$Post155,
     [Parameter(ParameterSetName='Status')][switch]$Status
 )
 
@@ -106,12 +117,16 @@ function Assert-RunnerLive($c,$row) {
     Assert-BenchAbsent $sessionRoot @('session.json')
     Assert-BenchAbsent $lane @('build','runs',$row.run,'STOP')
     Assert-BenchAbsent $lane @('build','runs',$row.run,'REVOKED')
-    if ($c['Post153'] -or $c['Post154']) {
+    if ($c['Post155']) {
+        Assert-BenchAbsent $lane @('build','runs',$wc155Run,'STOP')
+        Assert-BenchAbsent $lane @('build','runs',$wc155Run,'REVOKED')
+    }
+    if ($c['Post153'] -or $c['Post154'] -or $c['Post155']) {
         Assert-BenchAbsent $lane @('build','runs',$row.run)
         Assert-BenchAbsent $lane @('build','runs',$wcSourceRun,'STOP')
         Assert-BenchAbsent $lane @('build','runs',$wcSourceRun,'REVOKED')
     }
-    if ($c['Post154']) {
+    if ($c['Post154'] -or $c['Post155']) {
         Assert-BenchAbsent $lane @('build','runs',$c.Campaign)
         Assert-BenchAbsent $lane @('build','runs',$wc154Run,'STOP')
         Assert-BenchAbsent $lane @('build','runs',$wc154Run,'REVOKED')
@@ -221,7 +236,12 @@ function Test-BenchTree($View,$Base,[string]$Name,[string]$Child,[switch]$Pendin
         Get-BenchGuid $s.Id
     })
     $v4=$Base -is [hashtable] -and $Base['dvdProfile'] -ceq 'protected-154'
-    if ($v4) { Assert-Post154SavedTree $View $Base }
+    if ($Base -is [hashtable] -and $Base.ContainsKey('post155Context')) {
+        Assert-Post155RetainedTree $Base.post155Context $View $Base.post155Context.ColdBase.parent
+        foreach ($node in $Base.priorCold) {
+            $null=Get-Post154Checkpoint $View $node.child $node.name $node.parent 'Off' $node.dvd
+        }
+    } elseif ($v4) { Assert-Post154SavedTree $View $Base }
     elseif ($Base -is [hashtable] -and $Base.ContainsKey('savedParent')) { Assert-Post153SavedTree $View $Base }
     $observed = (@($ids | Sort-Object) -join ',')
     $old = $Base.ids -join ','
@@ -238,7 +258,8 @@ function Test-BenchTree($View,$Base,[string]$Name,[string]$Child,[switch]$Pendin
     if ($s.Name -cne $Name -or (Get-BenchGuid $s.Id) -cne $Child -or (Get-BenchGuid $s.ParentSnapshotId) -cne $Base.parent -or
         $s.State -ne 'Off' -or $s.SnapshotType -ne 'Standard') { throw 'New checkpoint lineage or cold state mismatch.' }
     $dvd = @(Get-VMDvdDrive -VMSnapshot $s)
-    if ($dvd.Count -ne 1 -or $dvd[0].Path -ine $Base.dvdPath -or ($v4 -and $dvd[0].Path -cne $Base.dvdPath)) { throw 'New checkpoint contains the wrong prior DVD.' }
+    $exact=$v4 -or ($Base -is [hashtable] -and $Base.ContainsKey('post155Context'))
+    if ($dvd.Count -ne 1 -or $dvd[0].Path -ine $Base.dvdPath -or ($exact -and $dvd[0].Path -cne $Base.dvdPath)) { throw 'New checkpoint contains the wrong prior DVD.' }
     return $true
 }
 
@@ -252,9 +273,14 @@ function Write-BenchReceipt($c,$row,[string]$Phase,$Data) {
 }
 
 function Get-NextColdBase($c,$row) {
-    $base = $c.Baseline
+    $post155=$c -is [hashtable] -and $c['Post155']
+    $base = if ($post155) { $c.ColdBase.Clone() } else { $c.Baseline }
+    if ($post155) { $priorCold=@() }
     foreach ($prior in $c.Rows) {
-        if ($prior.run -ceq $row.run) { return $base }
+        if ($prior.run -ceq $row.run) {
+            if ($post155) { $base.post155Context=$c; $base.priorCold=$priorCold }
+            return $base
+        }
         # The controller admits the next row only after same-run review, including orderly Off.
         $path = Join-Path $c.Root "$($prior.run).boot.json"
         Assert-InstalledItem $path
@@ -264,7 +290,8 @@ function Get-NextColdBase($c,$row) {
             $boot.trial -ne $prior.trial -or $boot.data.parent -cne $base.parent) { throw 'Prior boot receipt identity mismatch.' }
         $child = Get-BenchGuid $boot.data.child
         if ($child -in $base.ids) { throw 'Prior child is not new.' }
-        $base = [pscustomobject]@{parent=$child;ids=@(@($base.ids) + $child | Sort-Object);dvdPath=(Join-Path $c.Root "media\$($prior.iso)");dvdSha256=$prior.sha256}
+        if ($post155) { $priorCold+=@{name="Windows campaign before $($prior.run)";child=$child;parent=$base.parent;dvd=$base.dvdPath} }
+        $base = @{parent=$child;ids=@(@($base.ids) + $child | Sort-Object);dvdPath=(Join-Path $c.Root "media\$($prior.iso)");dvdSha256=$prior.sha256}
     }
     throw 'Row not in selected plan.'
 }
@@ -273,9 +300,9 @@ function Wait-BenchSample($Clock,[int]$At,$c,$row) {
     while ($Clock.Elapsed.TotalSeconds -lt $At) { Assert-RunnerLive $c $row; Start-Sleep -Milliseconds 250 }
 }
 
-function Get-BenchColdStart($Base,[string]$Name,[string]$Drive) {
+function Get-BenchColdStart($Base,[string]$Name,[string]$Drive,[switch]$Post155View) {
     $v4=$Base -is [hashtable] -and $Base['dvdProfile'] -ceq 'protected-154'
-    $v=Get-BenchView 'Off' $Base.dvdPath $Drive -Post154View:$v4
+    $v=Get-BenchView 'Off' $Base.dvdPath $Drive -Post154View:($v4 -or $Post155View)
     if ($Base -is [hashtable] -and $Base.ContainsKey('savedParent') -and $v.DVD.Path -cne $Base.dvdPath) { throw 'Mounted prior DVD is not the literal protected return path.' }
     $null=Test-BenchTree $v $Base $Name ''
     return $v
@@ -284,14 +311,15 @@ function Get-BenchColdStart($Base,[string]$Name,[string]$Drive) {
 function Invoke-BenchAttempt($c,$row) {
     Assert-RunnerLive $c $row
     $base = Get-NextColdBase $c $row
-    $v4=$base -is [hashtable] -and $base['dvdProfile'] -ceq 'protected-154'
+    $post155View=$c -is [hashtable] -and $c['Post155']
+    $v4=$post155View -or ($base -is [hashtable] -and $base['dvdProfile'] -ceq 'protected-154')
     $target = Join-Path $c.Root "media\$($row.iso)"
     Assert-InstalledItem (Join-Path $c.Root 'media'); Assert-InstalledItem $target
     $files = [Collections.Generic.List[IDisposable]]::new()
     try {
         # Successor history holds both hashed DVDs for the installed invocation,
         # including status and lock acquisition. Legacy rows retain per-row guards.
-        if (!($base -is [hashtable] -and $base.ContainsKey('savedParent'))) {
+        if (!$post155View -and !($base -is [hashtable] -and $base.ContainsKey('savedParent'))) {
             foreach ($image in @(@($base.dvdPath,$base.dvdSha256),@($target,$row.sha256))) {
                 $handle = Open-WindowsCampaignFile -Path $image[0]
                 $files.Add($handle)
@@ -299,11 +327,11 @@ function Invoke-BenchAttempt($c,$row) {
             }
         }
         $name = "Windows campaign before $($row.run)"
-        $v=Get-BenchColdStart $base $name ''
+        $v=Get-BenchColdStart $base $name '' -Post155View:$post155View
         $drive = [string]$v.DVD.Id
         Assert-RunnerLive $c $row
         Start-WindowsCampaignAttempt $c $row
-        $v=Get-BenchColdStart $base $name $drive
+        $v=Get-BenchColdStart $base $name $drive -Post155View:$post155View
         Assert-RunnerLive $c $row
         $returned = @(Checkpoint-VM -VM $v.VM -SnapshotName $name -Passthru -Confirm:$false)
         if ($returned.Count -ne 1 -or (Get-BenchGuid $returned[0].VMId) -ne $benchId) { throw 'Uncorroborated checkpoint return.' }
@@ -365,25 +393,30 @@ if ($PSCmdlet.ParameterSetName -eq 'Review') {
     return
 }
 $pf = [Environment]::GetFolderPath('ProgramFiles')
-if ($PSBoundParameters.ContainsKey('Post153') -and $PSBoundParameters.ContainsKey('Post154')) { throw 'Select only one successor installation.' }
+if ([int]$Post153.IsPresent+[int]$Post154.IsPresent+[int]$Post155.IsPresent -gt 1) { throw 'Select only one successor installation.' }
 $originalRoot=Join-Path $pf 'HvWindowsBootCampaign-A'
 $nextRoot=Join-Path $pf 'HvWindowsBootCampaign-A-Post153'
 $deviceRoot=Join-Path $pf 'HvWindowsBootCampaign-A-Post154'
-$root=if ($Post154) { $deviceRoot }
+$boundedRoot=Join-Path $pf 'HvWindowsBootCampaign-A-Post155'
+$root=if ($Post155 -or $VerifyOff) { $boundedRoot }
+      elseif ($Post154) { $deviceRoot }
       elseif ($Post153) { $nextRoot }
       elseif ($PSScriptRoot -ieq $deviceRoot) { $deviceRoot }
+      elseif ($PSScriptRoot -ieq $boundedRoot) { $boundedRoot }
       elseif ($PSScriptRoot -ieq $nextRoot) { $nextRoot }
       else { $originalRoot }
-if ($PSScriptRoot -in $originalRoot,$nextRoot,$deviceRoot -and $root -ine $PSScriptRoot) { throw 'An installed runner may select only its own store.' }
+if ($PSScriptRoot -in $originalRoot,$nextRoot,$deviceRoot,$boundedRoot -and $root -ine $PSScriptRoot) { throw 'An installed runner may select only its own store.' }
 $ops = 'C:\Users\Loki\projects\hv-operations'
 $lane = 'C:\Users\Loki\projects\hv-lane-a'
 $vmStore = Join-Path $pf "HvLabMachine-$benchName"
 $installed = Join-Path $root 'Invoke-WindowsBootCampaign.ps1'
-if (!$Execute -and !(Test-Path -LiteralPath $installed -PathType Leaf)) {
+if ($Activate -and !$Execute) { throw 'Activation requires explicit protected execution.' }
+$acting=$Execute -or $VerifyOff
+if (!$acting -and !(Test-Path -LiteralPath $installed -PathType Leaf)) {
     [pscustomobject]@{Action='NotInstalled';Location=$root;VM=$benchId;Authorized=$false}; return
 }
-if ($Execute -and $PSCommandPath -ine $installed) { throw 'Execution requires the fixed operator-installed runner.' }
-if ($Execute) {
+if ($acting -and $PSCommandPath -ine $installed) { throw 'Execution requires the fixed operator-installed runner.' }
+if ($acting) {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     if (!([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
         $id.Owner.Value -notin 'S-1-5-18','S-1-5-32-544' -or $Host.Name -ne 'ConsoleHost' -or
@@ -404,6 +437,8 @@ try {
     if (($root -ieq $deviceRoot) -ne $rawPlan.StartsWith("windows-10-l2-post154-v4`n",[StringComparison]::Ordinal)) {
         throw 'The post-154 plan and its fixed installation must be selected together.'
     }
+    $bounded=$rawPlan.StartsWith("windows-10-l2-post155-campaign-v1`n",[StringComparison]::Ordinal)
+    if (($root -ieq $boundedRoot) -ne $bounded -or (!$bounded -and ($Activate -or $VerifyOff))) { throw 'New campaign authority requires its own fixed installed root and plan.' }
     $pin = [regex]::Matches($rawPlan,'(?m)^manifest=([0-9a-f]{64})$')
     if ($pin.Count -ne 1) { throw 'Missing or ambiguous manifest pin.' }
     $manifest = Join-Path $root 'code.manifest'
@@ -412,33 +447,52 @@ try {
     $installedFiles.Add($manifestFile)
     if ($manifestFile.Length -gt 512) { throw 'Oversized manifest.' }
     $names = @('Invoke-WindowsBootCampaign.ps1','WindowsBootCampaign.ps1','HvConsole.ps1')
+    if ($bounded) { $names+='Post155Terminal.ps1' }
     $lines = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($manifest)).Split("`n")
-    if ($lines.Count -ne 4 -or $lines[3] -cne '') { throw 'Expected three LF-terminated manifest entries.' }
-    for ($i=0; $i -lt 3; ++$i) {
+    if ($lines.Count -ne $names.Count+1 -or $lines[-1] -cne '') { throw 'Wrong number of LF-terminated manifest entries.' }
+    for ($i=0; $i -lt $names.Count; ++$i) {
         if ($lines[$i] -cnotmatch ('\A([0-9a-f]{64})  '+[regex]::Escape($names[$i])+'\z')) { throw 'Wrong code manifest.' }
         $pinHash = $Matches[1]; $path = Join-Path $root $names[$i]
         Assert-InstalledItem $path; $installedFiles.Add((Open-CampaignFile $path $pinHash))
     }
     . (Join-Path $root 'WindowsBootCampaign.ps1')
     . (Join-Path $root 'HvConsole.ps1')
+    if ($bounded) { . (Join-Path $root 'Post155Terminal.ps1') }
     $laneBytes = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($lane.ToLowerInvariant()))
     try { $sessionRoot = Join-Path $pf ('HvLabSession-'+(Get-CampaignHash $laneBytes).Substring(0,20)) } finally { $laneBytes.Dispose() }
     $observed = @(Get-VM -Name $benchName)
     if ($observed.Count -ne 1 -or $observed[0].Id -ne $benchId -or $observed[0].Name -cne $benchName) { throw 'The real A VM does not match the campaign identity.' }
-    $c = Open-WindowsBootCampaign -Root $root -PolicyPath (Join-Path $ops 'windows_l2.json') -StopRoot $ops -PlanSha256 $digest -VmId ($observed[0].Id.ToString()) -SourceHandles $installedFiles
+    $c = Open-WindowsBootCampaign -Root $root -PolicyPath (Join-Path $ops 'windows_l2.json') -StopRoot $ops -PlanSha256 $digest -VmId ($observed[0].Id.ToString()) -SourceHandles $installedFiles -Activate:$Activate
     do {
         $decision = Get-WindowsCampaignDecision $c
+        if ($VerifyOff -and $decision.Action -cne 'VerifyOff') { throw 'No pending independent Off verification.' }
+        if ($c.Post155) {
+            Assert-RunnerLive $c $decision.Row
+            if (!$acting -and $decision.Action -ceq 'Ready') {
+                $null=Get-BenchColdStart (Get-NextColdBase $c $decision.Row) ("Windows campaign before "+$decision.Row.run) '' -Post155View
+            }
+        }
         if (($c['Post154'] -or (!$Execute -and $c['Post153'])) -and $decision.Action -ceq 'Ready') {
             Assert-RunnerLive $c $decision.Row
             $null=Get-BenchColdStart $c.Baseline ("Windows campaign before "+$decision.Row.run) ''
             Assert-RunnerLive $c $decision.Row
         }
-        if (!$Execute -or $decision.Action -in 'Done','Exhausted') { $decision; return }
+        if (!$acting -or $decision.Action -in 'Done','Exhausted') { $decision; return }
+        if ($decision.Action -ceq 'VerifyOff' -and !$VerifyOff) {
+            # No broker handle/mutex is held here. The verifier reopens the
+            # installed manifest and local grant and acquires both locks itself.
+            & "$PSHOME\powershell.exe" -NoLogo -NoProfile -File $installed -VerifyOff -PlanSha256 $digest
+            if ($LASTEXITCODE -ne 0 -or (Get-Post155TerminalStage $c) -cne 'VerifiedOff') { throw 'Fresh process did not record verified Off.' }
+            continue
+        }
         if ($decision.Action -eq 'Wait') {
+            # Return the observed row to the manager. A resident approval poller
+            # cannot review a guest console; -Execute resumes this same campaign.
+            if ($c['Post155']) { $decision; return }
             Write-Verbose 'Awaiting reviewed same-run evidence. No lease held and no VM actions.'
             Start-Sleep -Seconds 5; continue
         }
-        if ($decision.Action -cne 'Ready') { throw 'Unknown decision; no mutation.' }
+        if ($decision.Action -cnotin 'Ready','Preserve','VerifyOff') { throw 'Unknown decision; no mutation.' }
         # Cooperate with both generations of the native worker. Never create or write
         # the broker lease. Missing, abandoned, inaccessible or busy means stop.
         Assert-CampaignPlain (Join-Path $sessionRoot 'active.lock')
@@ -450,14 +504,16 @@ try {
                 try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true; throw 'Abandoned A mutex; inspection required.' }
                 if (!$owned) { throw 'Another worker holds the A mutex.' }
                 $locked = Get-WindowsCampaignDecision $c
-                if ($locked.Action -cne 'Ready' -or $locked.Row.run -cne $decision.Row.run) { throw 'Decision changed during lock acquisition.' }
+                if ($locked.Action -cne $decision.Action -or $locked.Row.run -cne $decision.Row.run) { throw 'Decision changed during lock acquisition.' }
                 $hostCpu = @(Get-CimInstance -ClassName Win32_Processor)
                 if (!$hostCpu.Count -or @($hostCpu | Where-Object Manufacturer -ne 'AuthenticAMD').Count) { throw 'Expected AMD SVM host.' }
-                Invoke-BenchAttempt $c $locked.Row
+                if ($locked.Action -ceq 'Preserve') { Invoke-Post155Preserve $c }
+                elseif ($VerifyOff) { Confirm-Post155Off $c; return }
+                else { Invoke-BenchAttempt $c $locked.Row }
             } finally { if ($owned) { $mutex.ReleaseMutex() }; $mutex.Dispose() }
         } finally { $lease.Dispose() }
     } while ($true)
 } catch {
-    if ($Execute) { throw }
+    if ($acting) { throw }
     [pscustomobject]@{Action='Blocked';Reason=$_.Exception.Message;Authorized=$false}
 } finally { foreach ($file in $installedFiles) { $file.Dispose() } }
