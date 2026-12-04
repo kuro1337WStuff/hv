@@ -137,6 +137,16 @@ static const char *w01_trace(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
 #ifdef HV_W02
 #include "w02_run.h"
 #endif
+
+#ifdef HV_W04
+/* W04 report labels are literals. Check their encoded bytes, including
+ * spaces but excluding the terminator, before they reach the writer. */
+#define pkg_observe(label, value) do { \
+    _Static_assert(sizeof("" label) - 1 <= PKG_OBSERVE_LABEL_MAX, "W04 observation label too long"); \
+    (pkg_observe)(label, value); \
+} while (0)
+#endif
+
 static const char *run_standalone_l2(void *reservation)
 {
     static const UINT8 code_pin[]=W01_CODE_SHA256, vars_pin[]=W01_VARS_SHA256;
@@ -223,7 +233,7 @@ static const char *run_standalone_l2(void *reservation)
     if (w02.w04_loaded_seen) pkg_observe("LOADED PTR ",w02.w04_loaded);
     if (w02.w04_device_seen) pkg_observe("DEVICE ",w02.w04_device);
 #ifdef HV_W04_BUFFER_SOURCE
-    pkg_observe("SOURCE HANDLE",w02.w04_registered_device); pkg_observe("PATH WRITTEN",w02.w04_path_written);
+    pkg_observe("SRC HANDLE ",w02.w04_registered_device); pkg_observe("PATH WRITTEN",w02.w04_path_written);
 #endif
     if (w02.w04_second_seen) {
         pkg_observe("SECOND RCX ",w02.w04_second_rcx); pkg_observe("SECOND RDX ",w02.w04_second_rdx);
@@ -285,4 +295,7 @@ static const char *run_standalone_l2(void *reservation)
 #endif
     return reason;
 }
+#ifdef HV_W04
+#undef pkg_observe
+#endif
 #endif

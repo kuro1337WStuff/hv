@@ -3,6 +3,8 @@
 #include <Protocol/GraphicsOutput.h>
 #include <intrin.h>
 
+#define PKG_OBSERVE_LABEL_MAX 12u
+
 #ifdef HV_STANDALONE_L2
 #include "standalone_l2.h"
 #define ARENA_PAGES ((UINTN)StandaloneGuestPages)
@@ -273,9 +275,9 @@ __declspec(noreturn) static void fail(const char *reason)
 #if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_W01) || defined(HV_W02)
 static void pkg_observe(const char *label, UINT64 value)
 {
-    static char lines[LOG_ROWS][12 + 16 + 1];
+    static char lines[LOG_ROWS][PKG_OBSERVE_LABEL_MAX + 16 + 1];
     UINTN len=0;
-    while (label[len] && len<12) ++len;
+    while (label[len] && len<PKG_OBSERVE_LABEL_MAX) ++len;
     if (label[len] || logged>=LOG_ROWS) fail("OBSERVATION LIMIT");
     log_hex(lines[logged],label,value);
 }
