@@ -78,6 +78,18 @@ static const char *w04_post_return(UINT8 *vmcb, W02State *s, UINT32 rva)
     } else if (!s->post_depth) {
         if (rva!=W04PostAppRet || FIELD(UINT64,Rsp)!=s->w04_second_rsp) return "W04 APP RETURN EDGE";
         s->post_app_return=TRUE;
+#ifdef HV_W04_APP_HANDOFF
+        if (s->post_empty && s->post_reads==3 && s->post_dev_return && s->post_file_return &&
+            !s->post_dev_status && !s->post_file_status) {
+            /* Reattach to the outer frame actually pushed by EfiEntry before W04's first service. */
+            UINT32 sp=s->stage_outer, retpc=s->boot_base+W04InputRet;
+            if (!sp || !w04_stack_word(s,sp) || !w04_stack_page(vmcb,s) || w03_le64(w02_back(vmcb,sp,8))!=retpc)
+                return "W04 OUTER FRAME NOT RETAINED";
+            s->post_sp[0]=sp; s->post_ret[0]=retpc; s->post_depth=1;
+            s->stage_start=s->w04_steps; s->w04_service=0; /* no new EFI request yet */
+            return NULL;
+        }
+#endif
         return s->post_empty?"W04 APP RETURN EMPTY PATH":"W04 APP RETURNED";
     }
     return NULL;
