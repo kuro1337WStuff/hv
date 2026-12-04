@@ -38,6 +38,12 @@ typedef struct {
 #ifdef HV_W04_AFTER_SOURCE
     UINT32 w04_after_steps;
     UINT64 w04_pages_input, w04_pages_push; /* Native Windows stack store and CALL push, not allocator output. */
+#ifdef HV_W04_ALLOCATE_RETURN
+    UINT64 alloc_saved[8], alloc_df; /**< ABI-preserved integer registers and direction flag at the native CALL. */
+    UINT64 alloc_written, alloc_status, alloc_output, alloc_rsp;
+    UINT64 alloc_ea; UINT32 alloc_start; BOOLEAN alloc_mem; /**< Last checked explicit scalar EA, not host memory. */
+    BOOLEAN alloc_stored, alloc_returned, alloc_compared; /**< Guard independent store, native RET and CMP observations. */
+#endif
 #endif
 #endif
 #endif

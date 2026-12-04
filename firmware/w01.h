@@ -214,6 +214,27 @@ static const char *run_standalone_l2(void *reservation)
     pkg_observe("SEC FETCH ",w02.sec_pc); pkg_observe("PEI PAGE ",w02.pei_page);
     pkg_observe("DXE OUT PC ",w02.dxe_pc); pkg_observe("READY PC ",w02.ready_pc);
 #endif
+#ifdef HV_W04_ALLOCATE_RETURN
+    if (w02.w04_after_steps==W04AfterSetupSteps+1) {
+        /* Do not label volatile R8/R9 as the original arguments after DXE ran. */
+        pkg_observe("IMAGE BASE ",w02.boot_base); pkg_observe("DXE BASE ",w02.relocated[W02Peims]);
+        pkg_observe("PAGE ENTRY ",w02.relocated[W02Peims]+W04PagesDxe);
+        pkg_observe("PRECALL RSP ",w02.w04_second_rsp); pkg_observe("PAGE PUSH ",w02.w04_pages_push);
+        pkg_observe("PAGE WORD ",w02.w04_second_rsp+W04PagesWord); pkg_observe("PAGE INPUT ",w02.w04_pages_input);
+        pkg_observe("ALLOC STEPS ",w02.w04_steps-w02.alloc_start);
+        if (w02.alloc_mem) pkg_observe("DATA EA ",w02.alloc_ea);
+        pkg_observe("PAGE STORED ",w02.alloc_stored);
+        if (w02.alloc_stored) pkg_observe("STORED WORD ",w02.alloc_written);
+        pkg_observe("PAGE RETURN ",w02.alloc_returned);
+        if (w02.alloc_returned) {
+            pkg_observe("PAGE STATUS ",w02.alloc_status); pkg_observe("RETURN RSP ",w02.alloc_rsp);
+            pkg_observe("RETURN WORD ",w02.alloc_output);
+        }
+        if (w02.alloc_compared) {
+            pkg_observe("CMP RDX ",gpr[2]); pkg_observe("CMP RCX ",gpr[1]); pkg_observe("CF ",FIELD(UINT64,Flags)&1);
+        }
+    } else {
+#endif
     pkg_observe("IMAGE BASE ",w02.boot_base); pkg_observe("ENTRY PC ",w02.boot_pc);
     pkg_observe("ENTRY NEXT ",w02.boot_next); pkg_observe("ENTRY STEPS ",w02.boot_steps);
     pkg_observe("EFI TABLE ",w02.boot_table); pkg_observe("PHASE ",w02.phase);
@@ -261,6 +282,9 @@ static const char *run_standalone_l2(void *reservation)
     if (w02.w04_second_returned) pkg_observe("STATUS TWO ",w02.w04_second_status);
 #endif
 #endif
+#endif
+#ifdef HV_W04_ALLOCATE_RETURN
+    }
 #endif
     pkg_observe("POST STEPS ",w02.w04_steps); pkg_observe("POST PC ",w02.w04_pc);
     pkg_observe("NEXT TARGET ",w02.w04_target); pkg_observe("SERVICE OFF ",w02.w04_service);
