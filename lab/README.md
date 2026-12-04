@@ -287,8 +287,10 @@ does not need another grant, login, service or installation.
    checks its actual Saved frame, and powers off once. A fresh native verifier
    reacquires the locks and independently checks Off before the first boot can
    spend. Each row rechecks cold lineage and media. Missing guest evidence means
-   `Wait`, not permission to try the next ISO. The protected `.guest` and
-   `.review` records are attestations of observations, **not additional approvals**.
+   `Wait`, not permission to try the next ISO. This campaign returns that row
+   to the manager without sleeping on the bench. Review the console, then resume
+   with the same grant if eligible. Its protected `.guest` and `.review`
+   records attest to observations; they are **not additional approvals**.
    After W04 only a reviewed build-identified kernel event and *orderly Off*
    allow continuation. W05 requires the installed-L2 process/build/volume.
    Expiry, changed pins, STOP, missing or partial receipts and failed/ambiguous

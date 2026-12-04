@@ -486,6 +486,9 @@ try {
             continue
         }
         if ($decision.Action -eq 'Wait') {
+            # Return the observed row to the manager. A resident approval poller
+            # cannot review a guest console; -Execute resumes this same campaign.
+            if ($c['Post155']) { $decision; return }
             Write-Verbose 'Awaiting reviewed same-run evidence. No lease held and no VM actions.'
             Start-Sleep -Seconds 5; continue
         }
