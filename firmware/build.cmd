@@ -34,6 +34,7 @@ if /i "%~1"=="l1-w04-guest-cr3" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l1-w04-guest-gdtr" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l1-w04-firmware-gdt" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l1-w04-segment-restore" set "SELECTED=l1-w04-loader"
+if /i "%~1"=="l1-w04-segment-state" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l2" (
   set "SRC=l2_smoke"
   set "EFI=L2SMOKE"
@@ -168,6 +169,12 @@ if /i "%~1"=="l2" (
     set "EFI=L1W04SEG"
     set "ISO=hv-l1-w04-segment-restore"
     set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_W02 /DHV_W03 /DHV_W04 /DHV_W04_RETURN /DHV_W04_CALLER /DHV_W04_SOURCE_DEVICE /DHV_W04_BUFFER_SOURCE /DHV_W04_AFTER_SOURCE /DHV_W04_ALLOCATE_RETURN /DHV_W04_POST_ALLOCATE /DHV_W04_APP_HANDOFF /DHV_W04_GUEST_TSC_READ /DHV_W04_GUEST_CR0 /DHV_W04_GUEST_CR3 /DHV_W04_GUEST_GDTR /DHV_W04_FIRMWARE_GDT /DHV_W04_SEGMENT_RESTORE"
+    set "EXTRA_ASM=vcpu_gpr w01_switch w04_xmm0 w04_stage_vector"
+  )
+  if /i "%~1"=="l1-w04-segment-state" (
+    set "EFI=L1W04SST"
+    set "ISO=hv-l1-w04-segment-state"
+    set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_W02 /DHV_W03 /DHV_W04 /DHV_W04_RETURN /DHV_W04_CALLER /DHV_W04_SOURCE_DEVICE /DHV_W04_BUFFER_SOURCE /DHV_W04_AFTER_SOURCE /DHV_W04_ALLOCATE_RETURN /DHV_W04_POST_ALLOCATE /DHV_W04_APP_HANDOFF /DHV_W04_GUEST_TSC_READ /DHV_W04_GUEST_CR0 /DHV_W04_GUEST_CR3 /DHV_W04_GUEST_GDTR /DHV_W04_FIRMWARE_GDT /DHV_W04_SEGMENT_RESTORE /DHV_W04_SEGMENT_STATE"
     set "EXTRA_ASM=vcpu_gpr w01_switch w04_xmm0 w04_stage_vector"
   )
 ) else if /i "%~1"=="l1-cpuid" (

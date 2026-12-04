@@ -2,6 +2,9 @@
 #ifndef HV_W04_GUEST_DT_H
 #define HV_W04_GUEST_DT_H
 #include "w04_stage_context.h"
+#ifdef HV_W04_SEGMENT_STATE
+#include "w04_segment_state.h"
+#endif
 enum { W04DtEntry=0x14b040,W04DtLocal=0x14b047,W04DtFar=0x14b05c,W04DtCaller=0x10dc5a,
        W04DtWrites=(1u<<10)|(1u<<11), W04DtLocalWrite=1u<<12 };
 typedef struct {
@@ -13,6 +16,9 @@ typedef struct {
 #ifdef HV_W04_SEGMENT_RESTORE
     unsigned seg_landing, seg_count, seg_return, seg_index, seg_operand;
     unsigned far_attr, far_attr_seen; /**< Live guest descriptor attributes, not an offline firmware observation. */
+#ifdef HV_W04_SEGMENT_STATE
+    W04SegState state; /**< One bounded receipt from the most recent segment #DB, never an admission by itself. */
+#endif
 #endif
 #endif
 } W04GuestDt;

@@ -231,6 +231,37 @@ static const char *run_standalone_l2(void *reservation)
     pkg_observe("DXE OUT PC ",w02.dxe_pc); pkg_observe("READY PC ",w02.ready_pc);
 #endif
 #ifdef HV_W04_APP_HANDOFF
+#ifdef HV_W04_SEGMENT_STATE
+    if (w02.dt.state.site) {
+        const W04SegState *audit=&w02.dt.state;
+        pkg_observe("AUDIT PC ",audit->site); pkg_observe("AUDIT INDEX ",audit->index);
+        pkg_observe("FAILED BITS ",audit->failed); pkg_observe("NOT READ ",audit->unavailable);
+        if (audit->failed) {
+            pkg_observe("FIRST FIELD ",audit->first); pkg_observe("EXPECTED ",audit->expected); pkg_observe("OBSERVED ",audit->observed);
+        }
+        pkg_observe("WANT SELATTR",((UINT64)audit->want_sel<<32)|audit->want_attr);
+        pkg_observe("PRE SELATTR ",((UINT64)audit->pre_sel<<32)|audit->pre_attr);
+        pkg_observe("POST SELATTR",((UINT64)audit->post_sel<<32)|audit->post_attr);
+        pkg_observe("PRE BASE ",audit->pre_base); pkg_observe("POST BASE ",audit->post_base);
+        pkg_observe("PREPOST CPL ",((UINT64)audit->pre_cpl<<32)|audit->post_cpl);
+        pkg_observe("WANT IP ",audit->want_ip); pkg_observe("AUDIT IP ",audit->got_ip);
+        pkg_observe("WANT SP ",audit->want_sp); pkg_observe("AUDIT SP ",audit->got_sp);
+        if (w02.dt.seg_landing) pkg_observe("FAR LANDED ",w02.dt.seg_landing);
+        if (audit->index) {
+            pkg_observe("FAR D:B:A ",((UINT64)w02.dt.far_attr<<32)|((UINT64)audit->far_pre_attr<<16)|audit->far_post_attr);
+            pkg_observe("FAR SEL:CPL ",((UINT64)audit->far_post_sel<<32)|audit->far_post_cpl);
+        }
+        pkg_observe("SEG RESTORED",w02.dt.seg_count);
+        if (w02.dt.seg_return) pkg_observe("SEG RETURN ",w02.dt.seg_return);
+        if (w02.dt.seg_operand!=audit->want_sel || w02.dt.seg_index!=audit->index) {
+            pkg_observe("NEXT SEL:IDX",((UINT64)w02.dt.seg_operand<<32)|w02.dt.seg_index);
+        }
+        if (w02.stage_kind_seen) pkg_observe("CPU CLASS ",w02.stage_kind);
+        if (w02.stage_msr_seen) pkg_observe("MSR INDEX ",w02.stage_msr);
+        if (w02.stage_arg_seen) pkg_observe("REQUEST ARG ",w02.stage_arg);
+        if (w02.stage_target || w02.stage_efi_push) pkg_observe("CALL DEST ",w02.stage_target);
+    } else
+#endif
     if (w02.stage_start) {
         pkg_observe("IMAGE BASE ",w02.boot_base); pkg_observe("EMPTY PATH ",w02.post_empty);
         pkg_observe("PAGE STATUS ",w02.alloc_status); pkg_observe("STAGE OPS ",w02.w04_steps-w02.stage_start);

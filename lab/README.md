@@ -575,3 +575,35 @@ firmware\build.cmd l1-w04-segment-restore
 ```
 
 Use the provisioned x64 VS developer shell with the frozen trial-166 guest inputs. Read `build\hv-l1-w04-segment-restore.iso` through its boot catalog; compare the selected ESP's `BOOTX64.EFI` to `build\L1W04SEG.EFI` and all three guest members to their frozen hashes. Host controls and media readback cannot witness a segment transfer.
+
+### W04: which saved guest field disagreed after the native segment load?
+
+[Trial 167](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7421443539) took a real `#DB` at the requested far return landing (`RIP=07f2e05e`, `RSP=07fc9af8`); live GDT entry attributes were `A9B`. The old composite postcondition failed before `FAR LANDED`. The screen **did not identify the failing field**. No data-selector load, near return, file or kernel result was witnessed.
+
+`l1-w04-segment-state` repeats that workload. The frozen 64-byte `W03CODE.FD` span at file offset `37beb0` hashes to `50c8805600d2c5d3c2e667fc7e16772116b938640549ce7577782486e547f2cb`; selector `38` is `00af9b000000ffff`. This checks the fixture only. The native instruction still requires an independently verified, present, ring-zero, accessed code descriptor in immutable guest backing. Nothing reads a host descriptor, changes a mapping, or writes a selector/cache to manufacture a match.
+
+AMD APM vol. 2 (24593 rev. 3.46), §15.5.1 “Segment State in the VMCB”, printed p. 526, **when examining attributes after #VMEXIT**: “CS and TR never contain NULL segments and so their P bit is ignored”; “Retrieve the CPL from the CPL field in the VMCB, not from any segment DPL.” Only CS.P is excluded from the inherited 12-bit post-exit comparison (mask `F7F`); the original descriptor's P, DPL and all other entry checks still apply. The saved selector including RPL, separate VMCB.CPL, L/D mode, zero base, raw DPL and every other previously compared attribute remain checked. In particular §4.8.1 says fields ignored during memory references “are loaded whenever the segment register is loaded in 64-bit mode.” Effective addressing is not a reason to discard G, A or the entire raw cache. For non-null data selectors the mask is still `FFF`; null data selectors have no GDT entry to compare. This architectural distinction does not identify the cause of trial 167.
+
+On a fresh accepted native `#DB`, `AUDIT PC/INDEX` identifies the instruction, not necessarily the eventual terminal. `WANT/PRE/POST SELATTR` put the selector in the high 32 bits and the **unmasked** descriptor or cached attributes in the low 32 bits. The two bases and `PREPOST CPL` (high:low) are separate. For a null operand `WANT` records selector zero with no descriptor. `WANT/AUDIT IP` and `WANT/AUDIT SP` are the requested and observed 64-bit edge; the terminal `RIP/RSP/EXIT` can belong to a later stop. After later loads `FAR D:B:A` preserves three 16-bit CS attributes from the descriptor, before, and after; `FAR SEL:CPL` retains the far selector and separate guest CPL. `FAR LANDED`, `SEG RESTORED`, and `SEG RETURN` still require all receipts above. RET after MOV SS still requires the guest's original caller, stack edge and clear shadow; it is not a second independent debug trap.
+
+`W04 SEG STATE DIFF` does not resume the guest. `FAILED BITS` records **all failing checks**; `FIRST FIELD` gives the ID for the full-width `EXPECTED/OBSERVED` pair (printed in hex). `NOT READ` marks checks unsafe to attempt after a prerequisite failed; it is not a pass. Reservation backing comparisons are booleans only, never addresses. Bit positions in decimal, least significant first:
+
+| Bits | Fields in order |
+|---|---|
+| 0–8 | immutable flash receipt, tables loaded, tables survived, LLDT receipt, LDTR selector, recorded frame, original caller, guest RCX/context, tracked depth |
+| 9–14 | GDT base, GDT limit, IDT base, IDT limit, VMCB.CPL, CS.RPL |
+| 15–20 | CR0.PG/PE, CR4.LA57/PAE, CS.L/D, EFER contract excluding optional NXE, other CR4 bits outside floor, CR intercept mask |
+| 21–28 | nested paging enabled, nested-root identity (boolean), ASID, flush control, clean bits, guest CR3, CS base, CS selector |
+| 29–34 | selected register selector, base, comparison attributes, allowed stack extent, guest stack identity, private RW/NX stack leaf |
+| 35–41 | sealed text extent, guest execute identity, sealed executable leaf, next RIP, next RSP, original stack word, MOV SS shadow |
+| 42–46 | unclassified inherited guard denial, allowed stack slot, tracked near-return target, admitted frame width, SS/RET pre-RSP |
+
+From the provisioned x64 developer shell, with the same frozen guest inputs:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_segment_test.c /Fo"%TEMP%\w04_segment.obj" /Fe"%TEMP%\w04_segment.exe" && "%TEMP%\w04_segment.exe"
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_segment_state_test.c /Fo"%TEMP%\w04_segment_state.obj" /Fe"%TEMP%\w04_segment_state.exe" && "%TEMP%\w04_segment_state.exe"
+firmware\build.cmd l1-w04-segment-state
+```
+
+Read `build\hv-l1-w04-segment-state.iso` via its boot catalog; compare the ESP boot executable to `build\L1W04SST.EFI` and all three guest members to the frozen hashes. `l1-w04-segment-restore` remains the original reproduction profile. Neither host controls nor image readback prove a guest return.

@@ -36,6 +36,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_SEGMENT_RESTORE) && !defined(HV_W04_FIRMWARE_GDT)
 #error HV_W04_SEGMENT_RESTORE requires the observed read-only firmware GDT restore
 #endif
+#if defined(HV_W04_SEGMENT_STATE) && !defined(HV_W04_SEGMENT_RESTORE)
+#error HV_W04_SEGMENT_STATE requires the verified native segment-restore path
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
