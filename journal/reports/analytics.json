@@ -38,7 +38,8 @@
     "w04-boot-cpuid-171.json",
     "w04-memory-map-172.json",
     "w04-bound-allocation-173.json",
-    "w04-page-lifetime-174.json"
+    "w04-page-lifetime-174.json",
+    "w04-returned-map-175.json"
   ],
   "benchmarks": []
 }
