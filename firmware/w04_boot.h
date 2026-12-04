@@ -45,6 +45,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_GUEST_IF) && !defined(HV_W04_SEGMENT_LIMIT)
 #error HV_W04_GUEST_IF requires the verified segment and caller return
 #endif
+#if defined(HV_W04_BOOT_CPUID) && !defined(HV_W04_GUEST_IF)
+#error HV_W04_BOOT_CPUID requires the verified isolated guest context return
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch

@@ -1,6 +1,13 @@
 #ifndef HV_W01_H
 #define HV_W01_H
 #include "w01_step.h"
+#ifdef HV_W02
+#include "w02_cpu_model.h"
+static inline void w02_cpu_install(UINT8 *vmcb,UINT64 *g,const W02CpuReply *r)
+{
+    FIELD(UINT64,Rax)=r->reg[0]; g[0]=r->reg[1]; g[1]=r->reg[2]; g[2]=r->reg[3];
+}
+#endif
 
 extern void W01Switch(UINTN pa, UINT64 gpr[14], UINTN host_ext_pa);
 extern int W01PrepareHostGdt(UINT8 *page, UINT8 gdtrs[20]);
@@ -75,8 +82,12 @@ static const char *w01_intercept(UINT8 *vmcb, UINT64 *gpr, const UINT8 *code, en
         UINT32 leaf=(UINT32)FIELD(UINT64,Rax);
         if (leaf!=(ip==0xfffff93du ? 0u : 0x80000000u) || e->cpuid!=(leaf ? 1u : 0u))
             return "CPUID LEAF";
+#ifdef HV_W04_BOOT_CPUID
+        W02CpuReply reply=w02_cpu_reply(leaf); w02_cpu_install(vmcb,gpr,&reply);
+#else
         FIELD(UINT64,Rax)=leaf ? 0x80000001u : 1u;
         gpr[0]=leaf ? 0 : 0x68747541u; gpr[1]=leaf ? 0 : 0x444d4163u; gpr[2]=leaf ? 0 : 0x69746e65u;
+#endif
         ++e->cpuid;
     } else if ((k==W01ReadEfer || k==W01WriteEfer) && exitcode==0x7c &&
                (UINT32)gpr[1]==MSR_EFER && FIELD(UINT64,GuestEfer)==SVME) {
@@ -234,6 +245,42 @@ static const char *run_standalone_l2(void *reservation)
 #ifdef HV_W04_SEGMENT_STATE
 #ifdef HV_W04_SEGMENT_LIMIT
 #ifdef HV_W04_GUEST_IF
+#ifdef HV_W04_BOOT_CPUID
+    pkg_observe("FW HVP:HV ID",((UINT64)w02.boot_cpu.fw_hvp<<32)|w02.boot_cpu.fw_id);
+    if (w02.boot_cpu.calls) {
+        const W04BootCpu *q=&w02.boot_cpu;
+        pkg_observe("ARCH RETURN ",w02.guest_if.arch_return);
+        pkg_observe("CPUID CALL ",q->call); pkg_observe("CPU FRAME ",q->frame); pkg_observe("CPU BUFFER ",q->out);
+        pkg_observe("CPU CALLER ",q->caller); pkg_observe("LEAF:SUBLEAF",((UINT64)q->leaf<<32)|q->sub);
+        pkg_observe("CALLS:REPLY ",((UINT64)q->calls<<32)|q->replies); pkg_observe("CPU RETURNS ",q->returns);
+        if (q->tried) {
+            pkg_observe("CPUID EXIT ",q->exitcode); pkg_observe("TRAPPED RIP ",q->exitrip); pkg_observe("EXIT NRIP ",q->exitnext);
+        }
+        if (q->nrip) {
+            pkg_observe("ANS EAX:EBX ",((UINT64)q->reply.reg[0]<<32)|q->reply.reg[1]);
+            pkg_observe("ANS ECX:EDX ",((UINT64)q->reply.reg[2]<<32)|q->reply.reg[3]);
+            pkg_observe("NEXT STORE ",q->first_store); pkg_observe("OUT MASK ",q->stores);
+        }
+        if (q->replies>1 || (q->replies && !q->nrip)) {
+            pkg_observe("FIRST LEAF:S",q->first_input);
+            pkg_observe("FIRST AX:BX ",((UINT64)q->first_reply.reg[0]<<32)|q->first_reply.reg[1]);
+            pkg_observe("FIRST CX:DX ",((UINT64)q->first_reply.reg[2]<<32)|q->first_reply.reg[3]);
+        }
+        if (q->first_return) pkg_observe("FIRST RETURN",q->first_return);
+        if (q->first_read) pkg_observe("FIRST READ ",q->first_read);
+        if (q->returned) pkg_observe("CPU RETURN ",q->returned);
+        if (q->resumed) pkg_observe("CALLER STEP ",q->resumed);
+        if (q->consumed) pkg_observe("READ PC:SLOT",((UINT64)q->consumed<<32)|q->usage);
+        pkg_observe("QUERY MASK ",q->seen);
+        pkg_observe("PC:DECODE ",((UINT64)w02.guest_if.decoded_pc<<32)|w02.guest_if.decoded_op);
+        if (w02.stage_kind_seen) pkg_observe("CPU CLASS ",w02.stage_kind);
+        if (w02.stage_arg_seen) pkg_observe("REQUEST ARG ",w02.stage_arg);
+        if (w02.stage_msr_seen) pkg_observe("MSR INDEX ",w02.stage_msr);
+        if (w02.stage_target) pkg_observe("CALL DEST ",w02.stage_target);
+        if (w02.alloc_mem) pkg_observe("LAST DATA EA",w02.alloc_ea);
+        if (w02.stage_result_seen) pkg_observe("NT STATUS ",w02.stage_result);
+    } else
+#endif
     if (w02.guest_if.call || w02.guest_if.site) {
         const W04GuestIf *wi=&w02.guest_if;
         pkg_observe("SEG RETURN ",w02.dt.seg_return); pkg_observe("STI CALL ",wi->call); pkg_observe("STI FRAME ",wi->frame);
