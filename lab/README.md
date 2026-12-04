@@ -465,3 +465,20 @@ firmware\build.cmd l1-w04-app-handoff
 ```
 
 These host predicates distinguish wrong frames, wrong slots/registers, reads versus writes, substituted guest context, corrupt parameter subobjects, undefined vector sources, and invalid vector forms or ranges. They cannot witness a guest handoff. For independent readback, follow the boot catalog of `build\hv-l1-w04-app-handoff.iso` to the selected ESP, compare its `BOOTX64.EFI` to `build\L1W04HOF.EFI`, and verify all three guest members against trial 160. No guest input or previous profile needs rebuilding.
+
+### W04: read the existing guest clock via RDMSR
+
+[Trial 161](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7420228150) reached `BlpArchInitialize` and intercepted `RDMSR` with ECX=0x10 after one modeled RDTSC; that run did **not** answer it. `l1-w04-guest-tsc-read` gives this architectural read the same fixed W02 counter as RDTSC (advance by 1024 modulo 2^64). There is no host TSC input, frequency estimate, elapsed-time compensation, offset or pass-through. The existing outer time budget is not an input to the guest clock.
+
+AMD64 APM vol. 2 (24593), §§13.2.4 and 15.11, and vol. 3 (24594), “RDMSR” and “RDTSC”: TSC is one 64-bit register; both reads return high:low in EDX:EAX. RDMSR requires CPL0, ECX selects the MSR, and SVM distinguishes a read from a write in EXITINFO1. The opt-in handler checks the owned MSRPM, read/write intercept bits, unprefixed instruction, guest privilege, faulting RIP, `EXIT=7c`, `INFO1=0`, and hardware NRIP. It never answers another MSR or executes a write. The prior app-handoff profile still stops on the same request.
+
+`RDTSC READS` and `MSR TSC READ` are separate counts. `TSC PC`, `TSC NRIP` and `TSC EDX:EAX` describe the last accepted MSR read. `AFTER RETIRE` appears only after the next instruction at that NRIP actually retired under #DB and stayed in sealed text. A `NOT EXECUTED` terminal identifies a decoded requirement, **not** a new exit: `REQUEST ARG` gives the CR number, ECX:EAX subleaf:leaf for CPUID, port for I/O, or MSR index for WRMSR. By contrast `W04 GUEST RDMSR REQUEST` denotes a real unanswered read intercept with `MSR INDEX`. Do not infer a further guest stage from any of these fields.
+
+From the provisioned worktree in an x64 VS developer shell, using the frozen trial-161 guest inputs:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_guest_tsc_test.c /Fo"%TEMP%\w04_guest_tsc.obj" /Fe"%TEMP%\w04_guest_tsc.exe" && "%TEMP%\w04_guest_tsc.exe"
+firmware\build.cmd l1-w04-guest-tsc-read
+```
+
+Read back `build\hv-l1-w04-guest-tsc-read.iso` via its boot catalog, compare the selected ESP's `BOOTX64.EFI` with `build\L1W04TSC.EFI`, and compare its three guest members with the frozen input hashes. Host controls and ISO readback are not evidence that Windows resumed.
