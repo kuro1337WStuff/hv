@@ -21,7 +21,8 @@
     "w04-caller-154.json",
     "w04-source-155.json",
     "w04-buffer-156.json",
-    "w04-source-return-157.json"
+    "w04-source-return-157.json",
+    "w04-allocate-entry-158.json"
   ],
   "benchmarks": []
 }
