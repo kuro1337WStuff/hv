@@ -405,3 +405,29 @@ firmware\build.cmd l1-w04-allocate-return
 ```
 
 The host controls exercise return/stack substitution, an unchanged output without a store, error semantics, repeat lengths/direction/progress, and both carry/branch outcomes; they do not execute firmware. Before a bench run, follow the boot catalog to the selected ESP in `build\hv-l1-w04-allocate-return.iso`. Compare `/EFI/BOOT/BOOTX64.EFI` to `build\L1W04ALR.EFI` and independently verify `W03CODE.FD`, `W03VARS.FD`, `WINBOOT.EFI` against the trial-158 inputs (`c03c5325…6a7b421c`, `5d2ac383…8b15be5d1e`, `d99ca68b…aa6f88ef`, respectively). This is candidate qualification only.
+
+### W04: what does Windows do with the source after `EFI_NOT_FOUND`?
+
+[Trial 159](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7419590955) observed the allocator return `EFI_NOT_FOUND`, with no output store, the original `0x102000` input, restored RSP, and the subsequent unsigned branch falling through to RVA `0x31333`. That instruction had **not** run. `l1-w04-post-allocate` resumes only from that same freshly witnessed outcome. It does not grant, map, follow or use the failed allocation address.
+
+The original Windows code next calls `EfiInitpCreateApplicationEntry` at `0x313b0`. Its inputs are the guest EFI system table, a bounded buffer in Windows' own image, the registered source device path and `LoadedImage.FilePath`. These last two pointers mean different things. The source registered by repaired DXE describes the actual immutable Windows buffer with a UEFI `MemMap` node followed by `EndEntire`. It supplies no filesystem or filename. Static inspection of Windows identifies separate device-option and filename-option conversions. Only runtime observations establish which calls, reads, results or return actually happen.
+
+After the measured branch, L1 follows native scalar paths and loops in the sealed Windows text, tracking up to eight nested direct `CALL` frames on the original private stack page. A return must consume the original full-width stacked PC and restore its RSP. Unknown instructions, indirect transfers, low or unowned operands, a changed frame, VM faults or exceeded budgets stop execution. No new page permission, timer, device, guest service or exception handler is installed. The allocator's 16,384-step post-call allowance and whole-boot limits are shared, not renewed.
+
+Two converters use legacy `XORPS XMM0,XMM0` followed by `MOVUPS [R8],XMM0` to initialize an option. Only these exact forms at the reviewed sites can enter the [XMM0 switch](../firmware/w04_xmm0.asm). It saves L1's XMM0 on the host stack, banks the guest lane separately and restores L1's lane before C resumes, including on VMEXIT for a fault. A store requires the real zero producer, the matching conversion call frame, and all 16 bytes in its verified guest-private NX image output. No other SIMD register, vector memory load, arithmetic, MXCSR access or host address is admitted. Guest CR0 and CR4 are never changed to make SSE work.
+
+Read the new screen by stage:
+
+* `PAGE STATUS`, `PAGE STORED` and `RETURN WORD` retain the allocator outcome. `APP STEPS` counts subsequent retirements; `SERVICE OFF=0x28` still names **the previous** EFI call. `DEV OPTION` / `FILE OPTION` are proposed output addresses, not success markers.
+* `NODE READS` bit 0 means Windows' native `MOV CL,[RCX]` read type 1 through the actual registered device path; bit 1 means it read `0x7f` through the actual loaded-image file path. `FILE HEADER=0x0004ff7f` identifies an `EndEntire` node with no filename. A missing field was not sampled; an observed null pointer is printed as zero.
+* `DEV STATUS` and `FILE STATUS` are the low 32-bit Windows converter results sampled after their respective native returns, **not** EFI statuses. For a valid memory option `SOURCE BASE` is the private input-buffer GPA and `END - START` is the inclusive range difference, not a page count. `EMPTY PATH=1` additionally requires the returned file option to contain the empty flag, expected length and a UTF-16 terminator.
+* `W04 APP RETURN EMPTY PATH` requires that evidence and the application-entry builder's native return to `IMAGE BASE + 0x313b5` with its original stack restored. `W04 APP RETURNED` alone makes no claim about an empty path. Neither executes that next caller instruction, opens a file, or proves that the loader needs a filesystem at this point. On divergence retain the terminal reason, `CALL DEPTH`, `POST PC`, `RIP`, `RSP`, `EXIT`, `INFO1/2`, `DR6`, and `DATA EA` when present; `W04 PATH VECTOR UD/NM` additionally prints the unmodified guest controls.
+
+With the same frozen three guest files, `build\w03_pin.h` and `build\w03-preboot-map.json` as trial 159, run from the worktree root in an x64 MSVC Developer Command Prompt:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_post_allocate_test.c /Fo"%TEMP%\w04_post_allocate_test.obj" /Fe"%TEMP%\w04_post_allocate_test.exe" && "%TEMP%\w04_post_allocate_test.exe"
+firmware\build.cmd l1-w04-post-allocate
+```
+
+The host controls cover the arming tuple, frame substitution, range overflow, wrong node/option data, foreign XMM registers, vector-load substitution and truncated instructions. They are not a guest run. For readback follow the EFI boot catalog in `build\hv-l1-w04-post-allocate.iso`; compare the selected ESP's `BOOTX64.EFI` with `build\L1W04APP.EFI` and all three guest members with the trial-159 pins. Leave the previous candidate and its receipt intact.

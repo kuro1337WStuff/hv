@@ -7,6 +7,9 @@ typedef struct { UINT32 origin, rva, len; UINT8 digest[32]; } W02Image;
 static const W02Image w02_peims[]=W02_PEI_IMAGES;
 enum { W02Peims=sizeof(w02_peims)/sizeof(w02_peims[0]) };
 static const W02Image w02_dxe={W02_DXE_FV_IMAGE_BASE,W02_DXE_TEXT_RVA,W02_DXE_TEXT_LEN,W02_DXE_TEXT_SHA256};
+#ifdef HV_W04_POST_ALLOCATE
+#include "w04_post_edge.h"
+#endif
 typedef struct {
     UINT32 relocated[W02Peims+1];
     UINT32 pci, apic[4], mxcsr, phase, pei_page, pei_pc, dxe_pc;
@@ -43,6 +46,15 @@ typedef struct {
     UINT64 alloc_written, alloc_status, alloc_output, alloc_rsp;
     UINT64 alloc_ea; UINT32 alloc_start; BOOLEAN alloc_mem; /**< Last checked explicit scalar EA, not host memory. */
     BOOLEAN alloc_stored, alloc_returned, alloc_compared; /**< Guard independent store, native RET and CMP observations. */
+#ifdef HV_W04_POST_ALLOCATE
+    UINT32 post_start, post_depth, post_sp[W04PostDepth], post_ret[W04PostDepth];
+    UINT32 post_dev_out, post_file_out, post_dev_status, post_file_status, post_file_header;
+    UINT32 post_reads; /**< Bit 0/1: the native loader read the registered MemMap / LoadedImage FilePath End type into CL. */
+    UINT64 post_file, post_address, post_length;
+    BOOLEAN post_file_seen, post_header_seen, post_range_seen; /**< A sampled zero is distinct from not reaching the read. */
+    UINT8 post_xmm[16]; /**< Private XMM0; its only admitted producer is native XORPS XMM0,XMM0. */
+    BOOLEAN post_xmm_ready, post_dev_return, post_file_return, post_empty, post_app_return;
+#endif
 #endif
 #endif
 #endif

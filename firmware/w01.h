@@ -44,7 +44,7 @@ static void w01_reset(UINT8 *vmcb)
     FIELD(UINT64,GuestEfer)=SVME; /* required internally by AMD VMRUN */
     FIELD(UINT64,Flags)=2; /* no TF until after actual denied reset fetch */
 }
-static void w01_enter(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
+static void w01_prepare_entry(UINT8 *vmcb, W01Evidence *e)
 {
     FIELD(UINT8,TlbControl)=1;
     FIELD(UINT32,0xc0)=0; /* no cached VMCB fields */
@@ -52,6 +52,10 @@ static void w01_enter(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
     FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
     ++e->entries;
     FIELD(UINT64,Dr6)=0xffff0ff0u; /* fresh BS evidence for each #DB */
+}
+static void w01_enter(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
+{
+    w01_prepare_entry(vmcb,e);
     W01Switch((UINTN)vmcb,gpr,(UINTN)w01_page(vmcb,W01ExtHost));
 }
 static const char *w01_intercept(UINT8 *vmcb, UINT64 *gpr, const UINT8 *code, enum W01Kind k,
@@ -213,6 +217,31 @@ static const char *run_standalone_l2(void *reservation)
 #ifndef HV_W04_SOURCE_DEVICE
     pkg_observe("SEC FETCH ",w02.sec_pc); pkg_observe("PEI PAGE ",w02.pei_page);
     pkg_observe("DXE OUT PC ",w02.dxe_pc); pkg_observe("READY PC ",w02.ready_pc);
+#endif
+#ifdef HV_W04_POST_ALLOCATE
+    if (w02.post_start) {
+        pkg_observe("IMAGE BASE ",w02.boot_base); pkg_observe("PAGE STATUS ",w02.alloc_status);
+        pkg_observe("PAGE STORED ",w02.alloc_stored); pkg_observe("RETURN WORD ",w02.alloc_output);
+        pkg_observe("APP STEPS ",w02.w04_steps-w02.post_start); pkg_observe("CALL DEPTH ",w02.post_depth);
+        pkg_observe("SOURCE PATH ",w02.w04_registered_path);
+        if (w02.post_file_seen) pkg_observe("FILE PATH ",w02.post_file);
+        pkg_observe("NODE READS ",w02.post_reads);
+        if (FIELD(UINT64,ExitCode)==0x46 || FIELD(UINT64,ExitCode)==0x47) {
+            pkg_observe("GUEST CR0 ",FIELD(UINT64,Cr0)); pkg_observe("GUEST CR4 ",FIELD(UINT64,Cr4));
+        }
+        if (w02.post_dev_out) pkg_observe("DEV OPTION ",w02.post_dev_out);
+        if (w02.post_dev_return) pkg_observe("DEV STATUS ",w02.post_dev_status);
+        if (w02.post_range_seen) {
+            pkg_observe("SOURCE BASE ",w02.post_address); pkg_observe("END - START ",w02.post_length);
+        }
+        if (w02.post_header_seen) pkg_observe("FILE HEADER ",w02.post_file_header);
+        if (w02.post_file_out) pkg_observe("FILE OPTION ",w02.post_file_out);
+        if (w02.post_file_return) {
+            pkg_observe("FILE STATUS ",w02.post_file_status); pkg_observe("EMPTY PATH ",w02.post_empty);
+        }
+        pkg_observe("APP RETURN ",w02.post_app_return);
+        if (w02.alloc_mem) pkg_observe("DATA EA ",w02.alloc_ea);
+    } else
 #endif
 #ifdef HV_W04_ALLOCATE_RETURN
     if (w02.w04_after_steps==W04AfterSetupSteps+1) {

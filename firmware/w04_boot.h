@@ -12,6 +12,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_ALLOCATE_RETURN) && !defined(HV_W04_AFTER_SOURCE)
 #error HV_W04_ALLOCATE_RETURN requires the authenticated AllocatePages CALL
 #endif
+#if defined(HV_W04_POST_ALLOCATE) && !defined(HV_W04_ALLOCATE_RETURN)
+#error HV_W04_POST_ALLOCATE requires the authenticated allocator return and caller branch
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
@@ -106,7 +109,13 @@ static const char *w04_operands(UINT8 *vmcb, UINT64 *g, W02Insn d, W02State *s, 
      * exotic prefixes and bit-string memory indexing. Do not resolve data
      * faults, decode new instructions, or touch a guest operand. For an
      * explicit scalar operand, conservatively bound its maximum eight bytes. */
-    if (d.k!=W02Native || d.rep || d.op16 || d.a32) return "W04 UNSUPPORTED INSN";
+    BOOLEAN op16=d.op16;
+#ifdef HV_W04_POST_ALLOCATE
+    /* Within the named continuation only: 16-bit MOV store and alignment NOP.
+     * The real bytes, EA and conservative memory bound remain unchanged. */
+    if (s->post_start && !(d.rex&8) && (d.op==0x89 || (d.op==0x0f && d.op2==0x1f))) op16=FALSE;
+#endif
+    if (d.k!=W02Native || d.rep || op16 || d.a32) return "W04 UNSUPPORTED INSN";
     UINT8 op=d.op, sub=(d.modrm>>3)&7;
     BOOLEAN mem=FALSE;
     if (op==0x0f) {
@@ -203,10 +212,8 @@ static const char *w04_handle_call(UINT8 *vmcb, W02State *s, const UINT8 *p, W02
 
 /* Common retirement contract for the original loader path and the allocator.
  * Never resolve an intercept/fault here. Account only a fresh native TF #DB. */
-static const char *w04_retire(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s)
+static const char *w04_retired_exit(UINT8 *vmcb, W01Evidence *e, W02State *s)
 {
-    ++s->ops;
-    w01_enter(vmcb,g,e);
     if (FIELD(UINT64,ExitCode)!=0x41 || (FIELD(UINT64,Dr6)&0xe00f)!=0x4000 ||
         !(FIELD(UINT64,Flags)&0x100)) return "W04 UNSUPPORTED EXIT";
     ++e->steps; ++s->w04_steps;
@@ -215,8 +222,16 @@ static const char *w04_retire(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *
     s->w04_target=(UINT32)next;
     return NULL;
 }
+static const char *w04_retire(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s)
+{
+    ++s->ops; w01_enter(vmcb,g,e);
+    return w04_retired_exit(vmcb,e,s);
+}
 #ifdef HV_W04_ALLOCATE_RETURN
 #include "w04_allocate_runtime.h"
+#endif
+#ifdef HV_W04_POST_ALLOCATE
+#include "w04_post_runtime.h"
 #endif
 
 static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s, UINT32 text, UINT32 end)
@@ -256,6 +271,13 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         if (!p) return "W04 DECODE EXTENT";
         W02Insn d=w02_decode(p,end-pc);
         if (!d.n || d.n>end-pc || !w04_one_page(pc,d.n)) return "W04 FETCH EXTENT";
+#ifdef HV_W04_POST_ALLOCATE
+        if (s->post_start) {
+            const char *stop=w04_post_step(vmcb,g,e,s,pc,p,end-pc,d);
+            if (stop) return stop;
+            continue;
+        }
+#endif
 #ifdef HV_W04_ALLOCATE_RETURN
         if (s->w04_after_steps==W04AfterSetupSteps+1) {
             const char *stop=w04_alloc_step(vmcb,g,e,s,pc,d);
