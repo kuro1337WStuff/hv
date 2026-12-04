@@ -1,0 +1,10 @@
+{
+  "title": "W04 guest IF and STI shadow",
+  "records": [
+    {"label": "Guest STI set IF and RET cleared the shadow", "scope": "nested", "status": "passed", "trial": "170", "commit": "97df5ba15694", "source": "journal/trials/170.md"},
+    {"label": "Caller MOV and enclosing return retired", "scope": "nested", "status": "passed", "trial": "170", "commit": "97df5ba15694", "source": "journal/trials/170.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "170", "commit": "97df5ba15694", "source": "journal/trials/170.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "170", "commit": "97df5ba15694", "source": "journal/trials/170.md"}
+  ],
+  "comparisons": []
+}
