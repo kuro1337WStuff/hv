@@ -24,7 +24,8 @@
     "w04-source-return-157.json",
     "w04-allocate-entry-158.json",
     "w04-allocate-result-159.json",
-    "w04-app-return-160.json"
+    "w04-app-return-160.json",
+    "w04-library-init-161.json"
   ],
   "benchmarks": []
 }

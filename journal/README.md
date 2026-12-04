@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[161 · Boot Manager entered boot-library initialization](trials/161.md).** The phase-zero firmware call returned zero. After one modeled guest-clock read, Windows requested the time-stamp counter MSR (`0x10`). The intercept stopped the read before a value was supplied.
+
 **[160 · Windows built an application entry with an empty filename](trials/160.md).** Both path conversions returned zero. The builder returned to Boot Manager at RVA `0x313b5`; no file open or disk request was observed.
 
 **[159 · AllocatePages returned EFI_NOT_FOUND](trials/159.md).** The requested address remained `0x102000`; no page was granted. Back in Windows, a register comparison left carry clear and the conditional branch fell through to RVA `0x31333`. It did not test the EFI status.
