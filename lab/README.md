@@ -649,3 +649,36 @@ firmware\build.cmd l1-w04-guest-if
 ```
 
 Use the provisioned x64 VS developer shell, unchanged W03 inputs, and the previous `l1-w04-segment-limit` profile for reproduction. Read back `build\hv-l1-w04-guest-if.iso` through its boot catalog; compare its selected boot executable to `build\L1W04GIF.EFI` and the three guest members to their frozen hashes. Host controls and image inspection cannot establish which shadow or return the bench actually reports.
+
+### W04: Windows calls its CPUID helper
+
+[Trial 170](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7422141782) observed guest IF `0→1`, two native #DBs through STI/RET and the later context return to `07eef48e`. It stopped **before** `CPUID` at `07f2e089` with leaf/subleaf `0:0`; it did not receive identification results. `l1-w04-guest-if` reproduces the preceding contract.
+
+`l1-w04-boot-cpuid` uses the existing W02 single-BSP register bank **from reset onward**, with the project's explicit virtual-machine identity. No result is obtained from host CPUID. Values below are unsigned hexadecimal dwords in architectural **EAX, EBX, ECX, EDX** order:
+
+| Input EAX | EAX | EBX | ECX | EDX |
+|---|---|---|---|---|
+| `0` | `1` | `68747541` | `444d4163` | `69746e65` |
+| `1` | `00020f32` | `00010000` | `80000000` | `07008371` |
+| `80000000` | `80000001` | `0` | `0` | `0` |
+| `80000001` | `00020f32` | `0` | `0` | `21108371` |
+| `40000000` | `40000000` | `614c7648` | `444d4162` | `74736554` |
+| Other | `0` | `0` | `0` | `0` |
+
+`AuthenticAMD` is the **virtual CPU** vendor (EBX, EDX, ECX); `HvLabAMDTest` is the project's **hypervisor** identity (EBX, ECX, EDX), also specified by `firmware/floor_contract.h`. Leaf 1 ECX[31] is set for firmware and Windows alike. There are no further hypervisor leaves, advertised Hyper-V interface, host topology, synthetic guest MSRs, nested SVM, XSAVE or AVX. Feature masks and signature are the existing W02 guest contract, not a report about the bench CPU. The listed functions are non-indexed: record incoming ECX but ignore it for lookup. Unlisted leaves yield four zeroes, including feature probes above each advertised maximum. This is an explicit virtual ABI absent-function response, not passthrough or a promise about other processors.
+
+AMD 24593 rev. 3.46, vol. 2 §3.3 p. 73 describes the function/subfunction and registers. §15.7.1 p. 531 describes pre-instruction state and nRIP; Table B-1 p. 781 specifies CPUID intercept bit 18, Table C-1 p. 801 exit `72h`. AMD 24594 rev. 3.39, vol. 3 “CPUID”, p. 171: “In 64-bit mode, this instruction works the same as in legacy mode except that it zero-extends 32-bit register results to 64 bits.” The reply updates only guest RAX and the guest RBX/RCX/RDX bank, and advances to the actual verified hardware nRIP. It is **modeled service**, not native CPUID retirement.
+
+The new Windows gate accepts a native direct CALL into the exact sealed `BlArchCpuId` routine at RVA `14b080`, after the verified context return. It checks the pushed caller and saved RBX, original leaf (ECX), subleaf (EDX), and 16-byte result buffer (R8, copied to R9). Only the caller-local Windows stack slot immediately above the four home slots (`helper frame + 28h`), on the original private writable NX stack page and below the parent return word, is allowed. Other helpers, buffer layouts and arbitrary destinations are not serviced. The CPUID VMEXIT must retain the input registers, stack, IF/privilege, guest tables and NPT isolation, and supply nRIP precisely two bytes ahead. No instruction intercept is disabled.
+
+The four original stores, POP RBX and near RET each execute in the guest under the inherited budget. Each #DB must show its exact stack/IP edge; each destination and dword is verified. The **first** store receipt is distinct from reply installation. `OUT MASK=F` requires all four native stores; `CPU RETURN` additionally requires preserved RBX, the unchanged 16-byte packet and the tracked caller. A caller #DB (`CALLER STEP`) need not imply a read. `READ PC:SLOT` identifies a retired 32-bit caller MOV from the exact packet offset with the matching full destination register. `FIRST READ` and `FIRST RETURN` survive subsequent queries. No comparison, branch or Windows success status is inferred.
+
+`FW HVP:HV ID` counts real firmware responses to leaves `1` and `40000000`, respectively. `CALLS:REPLY`, `CPU RETURNS`, and the dedicated `CPUID EXIT/TRAPPED RIP/EXIT NRIP` separate the requested packet, hardware intercept and observed application return. `LEAF:SUBLEAF` and `ANS EAX:EBX/ECX:EDX` describe the current helper; the first reply is retained if another query follows. `QUERY MASK` bits 0–5 correspond to standard max, standard features, extended max, extended features, hypervisor ID, and absent functions **actually answered to Windows**. `PC:DECODE`, request operands, `RIP/RSP/EXIT/INFO1/INFO2/DR6` show the later terminal, which may not be the CPUID exit.
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_boot_cpuid_test.c /Fo"%TEMP%\w04_old_cpu.obj" /Fe"%TEMP%\w04_old_cpu.exe" && "%TEMP%\w04_old_cpu.exe"
+cl /nologo /TC /std:c11 /W4 /WX /DHV_W04_BOOT_CPUID lab\tests\w04_boot_cpuid_test.c /Fo"%TEMP%\w04_boot_cpu.obj" /Fe"%TEMP%\w04_boot_cpu.exe" && "%TEMP%\w04_boot_cpu.exe"
+firmware\build.cmd l1-w04-boot-cpuid
+```
+
+Use the provisioned x64 VS developer shell and frozen W03 members. Read back `build\hv-l1-w04-boot-cpuid.iso` via its boot catalog and compare the selected boot executable with `build\L1W04CPU.EFI` and all guest members with their pins. The new firmware-visible hypervisor bit may itself select a different path; neither static disassembly nor host tests prove that Windows reached or consumed any particular reply.

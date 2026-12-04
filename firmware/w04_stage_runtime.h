@@ -82,6 +82,9 @@ static const char *w04_stage_returned(UINT8 *vmcb,W02State *s,UINT32 rva)
 #ifdef HV_W04_GUEST_IF
 #include "w04_guest_if_runtime.h"
 #endif
+#ifdef HV_W04_BOOT_CPUID
+#include "w04_boot_cpuid_runtime.h"
+#endif
 
 /** RDTSC uses the inherited W02 device. Other than the opt-in CPL0 TSC read alias, MSRs are terminal. */
 static const char *w04_stage_clock(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s,UINT32 pc,W02Insn d)
@@ -158,6 +161,13 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
 #ifdef HV_W04_SEGMENT_RESTORE
     if (s->dt.seg_landing && !s->dt.seg_return)
         return w04_segment_step(vmcb,g,e,s,pc,frame,stacked,p,avail);
+#endif
+#ifdef HV_W04_BOOT_CPUID
+    if (s->boot_cpu.active) {
+        if (rva>=W04CpuOp && rva<=W04CpuRet) return w04_cpu_step(vmcb,g,e,s,pc,frame,stacked,d);
+        if (s->boot_cpu.phase || (rva!=W04CpuEntry && rva!=W04CpuEntry+2 && rva!=W04CpuEntry+4 && rva!=W04CpuEntry+6))
+            return "W04 CPUID HELPER ESCAPE";
+    }
 #endif
     BOOLEAN handled=FALSE;
     const char *stop=w04_stage_context(vmcb,g,e,s,pc,p,avail,d,&handled);
@@ -255,6 +265,18 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     UINT64 next=FIELD(UINT64,Rip), after=FIELD(UINT64,Rsp);
     if (!w04_stack_page(vmcb,s) || !w04_stack_word(s,after)) return "W04 STAGE STACK ESCAPE";
     if (!external && !w04_stage_text(vmcb,s,next)) return "W04 STAGE TEXT ESCAPE";
+#ifdef HV_W04_BOOT_CPUID
+    W04BootCpu *query=&s->boot_cpu;
+    if (query->returned && !query->resumed && pc==query->returned) {
+        query->resumed=(UINT32)next; /* genuine caller #DB, not necessarily a read from the output */
+        if (d.op==0x8b && d.modrm<0xc0 && !d.op16 && !(d.rex&8) && s->alloc_mem && s->alloc_ea>=query->out &&
+            s->alloc_ea-query->out<=12 && !((s->alloc_ea-query->out)&3)) {
+            unsigned j=(unsigned)(s->alloc_ea-query->out)/4, dstreg=((d.modrm>>3)&7)+((d.rex&4)?8:0);
+            if (next!=(UINT64)pc+d.n || w02_reg(vmcb,g,dstreg)!=query->reply.reg[j]) return "W04 CPUID CALLER LOAD";
+            query->consumed=pc; query->usage=j; if (!query->first_read) query->first_read=pc;
+        }
+    }
+#endif
 #ifdef HV_W04_GUEST_CR3
     if (rva==W04RootLoad && !root->accepted) {
         if (d.op!=0x8b || d.rex!=0x49 || d.modrm!=0x41 || d.disp!=8 || d.n!=4 || !s->alloc_mem ||
@@ -274,6 +296,10 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
             return service?"W04 BOOT SERVICE REQUEST":"W04 DXE CALL SLOT UNKNOWN";
         }
         s->post_sp[depth]=(UINT32)after; s->post_ret[depth]=pc+d.n; ++s->post_depth;
+#ifdef HV_W04_BOOT_CPUID
+        if (direct && dst==(UINT64)s->boot_base+W04CpuEntry && s->guest_if.arch_return)
+            return w04_cpu_begin(vmcb,g,s,pc,(UINT32)after,pc+d.n,depth?s->post_sp[depth-1]:0);
+#endif
 #ifdef HV_W04_GUEST_IF
         if (rva==W04IfCall && direct && dst==(UINT64)s->boot_base+W04IfSti && s->dt.seg_return==(UINT64)s->boot_base+W04DtCaller) {
             if (s->guest_if.call) return "W04 STI REPEATED CALL";

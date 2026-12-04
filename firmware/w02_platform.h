@@ -95,15 +95,12 @@ static const char *w02_sys(UINT8 *vmcb, UINT64 *g, W02State *s, W02Insn d)
     UINT64 x=FIELD(UINT64,ExitCode), v=0, in=((UINT64)(UINT32)g[2]<<32)|op;
     if (FIELD(UINT64,NextRip)!=FIELD(UINT64,Rip)+d.n) return "SYSTEM NRIP";
     if (d.k==W02Cpuid && x==0x72) {
-        UINT32 a=0,b=0,c=0,z=0;
-        switch (op) {
-        case 0: a=1; b=0x68747541; c=0x444d4163; z=0x69746e65; break;
-        case 1: a=0x00020f32; b=1u<<16; z=0x07008371u; break;
-        case 0x80000000: a=0x80000001; break;
-        case 0x80000001: a=0x00020f32; z=0x21108371; break;
-        default: break; /* above maximum standard or extended leaf */
-        }
-        FIELD(UINT64,Rax)=a; g[0]=b; g[1]=c; g[2]=z; return NULL;
+        W02CpuReply reply=w02_cpu_reply(op); w02_cpu_install(vmcb,g,&reply);
+#ifdef HV_W04_BOOT_CPUID
+        if (op==1) ++s->boot_cpu.fw_hvp;
+        if (op==0x40000000u) ++s->boot_cpu.fw_id;
+#endif
+        return NULL;
     }
     if (d.k==W02Msr && x==0x7c) {
         if (d.op2==0x32 && FIELD(UINT64,Info1)==0) {
