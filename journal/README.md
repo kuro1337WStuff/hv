@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[174 · Boot Manager freed two pages and reused one for GetMemoryMap](trials/174.md).** `FreePages` released both pages. Windows then obtained one page at the original base and passed its 4096 bytes to `GetMemoryMap`. The monitor stopped inside DXE before the service returned.
+
 **[173 · Boot Manager received two pages of guest loader data](trials/173.md).** Windows called `AllocatePages` through Boot Services offset `0x28`. DXE returned success, and Windows read the allocated base `0x07de0000`. A later indirect call reached a different DXE entry whose source slot remained unknown.
 
 **[172 · Boot Manager used the GetMemoryMap sizing result](trials/172.md).** With a null buffer and zero input bytes, DXE returned `EFI_BUFFER_TOO_SMALL`. Windows tested the status and read the required size, 576 bytes. No map was returned; the next indirect DXE call reached an entry whose service slot was not identified.

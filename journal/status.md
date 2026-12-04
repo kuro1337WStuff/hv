@@ -1,4 +1,4 @@
-# Project status · through trial 173
+# Project status · through trial 174
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -8,13 +8,13 @@
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
-**Last guest result: [173, bench A](trials/173.md).** The call at `0x07e1647f` came from the guest Boot Services `AllocatePages` slot (`+0x28`). DXE allocated two 4096-byte pages of `EfiLoaderData`, wrote `0x07de0000` and returned `EFI_SUCCESS`. Windows read the returned base.
+**Last guest result: [174, bench A](trials/174.md).** `FreePages` returned `EFI_SUCCESS` and released both pages at `0x07de0000`, retaining neither. Windows read its saved base, allocated the first page again as loader data and supplied it as a 4096-byte `GetMemoryMap` buffer. The monitor stopped inside DXE at `0x07fccffa`.
 
-**Next W04 task:** Identify the source slot for the later call from `0x07e16506` to `0x07fd2198`. Its target alone does not identify `FreePages` or establish a release. No complete memory map, `winload.efi` execution or kernel entry was observed.
+**Next W04 task:** Identify why the monitor stopped at `W04 MAP CODE EXTENT` and distinguish any subsequent native service return from partial stores to the buffer. No valid map key, completed memory map, `winload.efi` execution or kernel entry was observed.
 
 For the Setup path, use the [index 2 loader and kernel identities](trials/107.md#2026-12-03--identities-for-a-windows-setup-loader-to-kernel-trace) when reviewing W04. Their file revisions differ. Neither has been observed executing in L2.
 
-**A:** The [173 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7423210106) records one boot in slot 17 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate` after the allocation and the new unidentified call. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
+**A:** The [174 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7423588717) records one boot in slot 18 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate` after the nonempty memory-map call stopped inside DXE. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
 
 ### Earlier release history (states at the times shown)
 
