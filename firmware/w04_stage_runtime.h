@@ -95,6 +95,10 @@ static const char *w04_stage_returned(UINT8 *vmcb,W02State *s,UINT32 rva)
 #include "w04_dxe_binding_runtime.h"
 #include "w04_bound_pages_runtime.h"
 #endif
+#ifdef HV_W04_MAP_POPULATION
+#include "w04_population_owner_runtime.h"
+#include "w04_population_windows_runtime.h"
+#endif
 
 /** RDTSC uses the inherited W02 device. Other than the opt-in CPL0 TSC read alias, MSRs are terminal. */
 static const char *w04_stage_clock(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s,UINT32 pc,W02Insn d)
@@ -182,6 +186,9 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     BOOLEAN handled=FALSE;
     const char *stop=w04_stage_context(vmcb,g,e,s,pc,p,avail,d,&handled);
     if (handled || stop) return stop;
+#ifdef HV_W04_MAP_POPULATION
+    if (w04_pop_vector_site(s,pc)) return w04_pop_vector(vmcb,g,e,s,pc,p,avail);
+#endif
     stop=w04_stage_vector(vmcb,g,e,s,pc,p,avail,&handled);
     if (handled || stop) return stop;
     if (!d.n || d.n>avail || (!w04_one_page(pc,d.n) && !w04_stage_text(vmcb,s,(UINT64)pc+d.n-1))) return "W04 STAGE FETCH EXTENT";
@@ -321,6 +328,9 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
                 w02_reg(vmcb,g,rd)==map->value[j]) {
                 map->read_mask|=1u<<j; if (!j && !map->first_size_read) map->first_size_read=pc;
             }
+#ifdef HV_W04_MAP_POPULATION
+            if (!(s->aba.retry && map->call==s->aba.retry))
+#endif
             if (map->valid==31 && !map->descriptor_read && w04_map_span(s->alloc_ea,8,map->arg[1],map->value[0]) &&
                 w02_reg(vmcb,g,rd)==w03_le64(w02_back(vmcb,s->alloc_ea,8))) map->descriptor_read=pc;
         }
@@ -333,6 +343,9 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     if (s->aba.retry && map->call==s->aba.retry && map->returned) {
         s->aba.result.resumed=map->resumed; s->aba.result.read=map->descriptor_read;
         s->aba.result.status_read=map->status_read; s->aba.result.read_mask=map->read_mask;
+#ifdef HV_W04_MAP_POPULATION
+        if (!external) { stop=w04_pop_consume(vmcb,g,s,pc,next,d); if (stop) return stop; }
+#endif
     }
 #endif
 #endif

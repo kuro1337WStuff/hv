@@ -2,6 +2,23 @@
 #ifndef HV_W04_BOOT_MAP_H
 #define HV_W04_BOOT_MAP_H
 enum { W04MapEntry=0x2ea6, W04MapRet=0x365c, W04MapMax=65536, W04MapSteps=65536, W04MapDepth=16, W04MapCalls=4 };
+/** Exclusive end of the reviewed continuous extent, not independently matching start/end addresses. */
+static inline unsigned w04_pop_end(unsigned r)
+{
+    if (r>=0x2e04 && r<=W04MapRet) return W04MapRet+1;
+    if (r>=0x12ba && r<=0x1356) return 0x1357;
+    if (r>=0x1b2b && r<0x1b8a) return 0x1b8a;
+    if (r>=0x2376 && r<0x238e) return 0x238e;
+    if (r>=0xa7ba && r<=0xa844) return 0xa845;
+    if (r>=0xebf9 && r<0xec79) return 0xec79;
+    if (r>=0xed29 && r<=0xed39) return 0xed3a;
+    if (r>=0xebc2 && r<=0xebcf) return 0xebd0;
+    if (r>=0x14520 && r<=0x1453c) return 0x1453d;
+    if (r>=0xc032 && r<=0xc044) return 0xc045;
+    if (r>=0x14580 && r<=0x145bb) return 0x145bc;
+    if (r>=0xff84 && r<=0xff86) return 0xff87;
+    return 0;
+}
 #define W04_MAP_SHORT 0x8000000000000005ull
 #define W04_MAP_INVALID 0x8000000000000002ull
 typedef struct {

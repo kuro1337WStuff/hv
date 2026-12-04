@@ -39,6 +39,12 @@ static const W02Image w02_dxe={W02_DXE_FV_IMAGE_BASE,W02_DXE_TEXT_RVA,W02_DXE_TE
 #endif
 #include "w04_after_bound.h"
 #endif
+#ifdef HV_W04_MAP_POPULATION
+#ifndef HV_W04_AFTER_BOUND
+#error HV_W04_MAP_POPULATION requires the fixed allocation and authenticated map retry
+#endif
+#include "w04_population_state.h"
+#endif
 #ifdef HV_W04_DXE_BINDING
 #ifndef HV_W04_BOOT_MAP
 #error HV_W04_DXE_BINDING requires the native map sizing and caller receipts
@@ -116,6 +122,9 @@ typedef struct {
     W04DxeBinding binding;
 #ifdef HV_W04_AFTER_BOUND
     W04AfterBound aba;
+#ifdef HV_W04_MAP_POPULATION
+    W04Population pop;
+#endif
 #endif
 #endif
 #endif
