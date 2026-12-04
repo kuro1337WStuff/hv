@@ -85,6 +85,9 @@ static const char *w04_stage_returned(UINT8 *vmcb,W02State *s,UINT32 rva)
 #ifdef HV_W04_BOOT_CPUID
 #include "w04_boot_cpuid_runtime.h"
 #endif
+#ifdef HV_W04_BOOT_MAP
+#include "w04_boot_map_runtime.h"
+#endif
 
 /** RDTSC uses the inherited W02 device. Other than the opt-in CPL0 TSC read alias, MSRs are terminal. */
 static const char *w04_stage_clock(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s,UINT32 pc,W02Insn d)
@@ -261,10 +264,36 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         load_ea=s->alloc_ea; load_value=w04_slot(vmcb,s,load_ea);
     }
     s->stage_load_next=0;
+#ifdef HV_W04_BOOT_MAP
+    W04BootMap *map=&s->map;
+    UINT64 heap_size=(rva==0x324e0 && direct)?g[1]:0;
+#endif
     stop=w04_retire(vmcb,g,e,s); if (stop) return stop;
     UINT64 next=FIELD(UINT64,Rip), after=FIELD(UINT64,Rsp);
     if (!w04_stack_page(vmcb,s) || !w04_stack_word(s,after)) return "W04 STAGE STACK ESCAPE";
     if (!external && !w04_stage_text(vmcb,s,next)) return "W04 STAGE TEXT ESCAPE";
+#ifdef HV_W04_BOOT_MAP
+    if (map->returned && !external) {
+        if (pc==map->returned && !map->resumed) {
+            map->resumed=(UINT32)next; if (!map->first_step) map->first_step=(UINT32)next;
+        }
+        if ((rva==0x333e5 || rva==0x9b298) && d.op==0x8b && d.rex==0x48 && d.modrm==0xd8 &&
+            next==pc+d.n && g[0]==map->status) map->status_read=pc;
+        if (d.op==0x8b && (d.rex&8) && s->alloc_mem && next==pc+d.n) {
+            unsigned rd=((d.modrm>>3)&7)+((d.rex&4)?8:0);
+            for (unsigned j=0;j<4;++j) if (j!=1 && (map->stores&(1u<<j)) && s->alloc_ea==map->arg[j] &&
+                w02_reg(vmcb,g,rd)==map->value[j]) {
+                map->read_mask|=1u<<j; if (!j && !map->first_size_read) map->first_size_read=pc;
+            }
+            if (map->valid==31 && !map->descriptor_read && w04_map_span(s->alloc_ea,8,map->arg[1],map->value[0]) &&
+                w02_reg(vmcb,g,rd)==w03_le64(w02_back(vmcb,s->alloc_ea,8))) map->descriptor_read=pc;
+        }
+        if (!map->decision && (rva==0x324cf || rva==0x9b18c || rva==0x32518 || rva==0x9b313) &&
+            ((d.op>=0x70 && d.op<=0x7f) || (d.op==0x0f && d.op2>=0x80 && d.op2<=0x8f))) {
+            map->decision=pc; map->decision_next=(UINT32)next;
+        }
+    }
+#endif
 #ifdef HV_W04_BOOT_CPUID
     W04BootCpu *query=&s->boot_cpu;
     if (query->returned && !query->resumed && pc==query->returned) {
@@ -293,9 +322,20 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         if (next!=dst || after!=rsp-8 || w03_le64(w02_back(vmcb,after,8))!=(UINT64)pc+d.n) return "W04 STAGE CALL EDGE";
         if (external) {
             s->w04_service=(UINT32)service; s->stage_efi_push=pc+d.n;
+#ifdef HV_W04_BOOT_MAP
+            if (service==offsetof(EFI_BOOT_SERVICES,GetMemoryMap))
+                return w04_map_begin(vmcb,g,s,pc,(UINT32)after,pc+d.n,next);
+#endif
             return service?"W04 BOOT SERVICE REQUEST":"W04 DXE CALL SLOT UNKNOWN";
         }
         s->post_sp[depth]=(UINT32)after; s->post_ret[depth]=pc+d.n; ++s->post_depth;
+#ifdef HV_W04_BOOT_MAP
+        if (depth && rva==0x324e0 && direct && dst==(UINT64)s->boot_base+0x94bf4 && map->valid==1 &&
+            heap_size==map->value[0] && heap_size<=W04MapMax) {
+            map->heap_size=heap_size; map->heap_base=0; map->heap_frame=(UINT32)after; map->heap_ret=pc+d.n;
+            map->heap_parent=s->post_sp[depth-1];
+        }
+#endif
 #ifdef HV_W04_BOOT_CPUID
         if (direct && dst==(UINT64)s->boot_base+W04CpuEntry && s->guest_if.arch_return)
             return w04_cpu_begin(vmcb,g,s,pc,(UINT32)after,pc+d.n,depth?s->post_sp[depth-1]:0);
@@ -314,6 +354,11 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         }
     } else if (ret) {
         if (!w04_handle_return_edge(frame,s->post_ret[depth-1],rsp,stacked,1,next,after)) return "W04 STAGE RETURN EDGE";
+#ifdef HV_W04_BOOT_MAP
+        if (map->heap_frame && frame==map->heap_frame && next==map->heap_ret) {
+            map->heap_base=FIELD(UINT64,Rax); map->heap_frame=0;
+        }
+#endif
 #ifdef HV_W04_GUEST_CR3
         if (root->accepted && !root->returned && rva==W04RootRet) {
             if (next!=root->caller || FIELD(UINT64,Cr3)!=root->requested) return "W04 CR3 RETURN EDGE";
