@@ -76,6 +76,9 @@ static const char *w04_stage_returned(UINT8 *vmcb,W02State *s,UINT32 rva)
     }
     return NULL;
 }
+#ifdef HV_W04_SEGMENT_RESTORE
+#include "w04_segment_runtime.h"
+#endif
 
 /** RDTSC uses the inherited W02 device. Other than the opt-in CPL0 TSC read alias, MSRs are terminal. */
 static const char *w04_stage_clock(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s,UINT32 pc,W02Insn d)
@@ -149,6 +152,10 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
                 (rva!=W04RootRet || rsp!=frame || !avail || p[0]!=0xc3))) return "W04 CR3 EPILOGUE";
     }
 #endif
+#ifdef HV_W04_SEGMENT_RESTORE
+    if (s->dt.seg_landing && !s->dt.seg_return)
+        return w04_segment_step(vmcb,g,e,s,pc,frame,stacked,p,avail);
+#endif
     BOOLEAN handled=FALSE;
     const char *stop=w04_stage_context(vmcb,g,e,s,pc,p,avail,d,&handled);
     if (handled || stop) return stop;
@@ -168,7 +175,11 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
             !w04_stack_word(s,rsp+8) || !w04_dt_private(vmcb,rsp,16)) return "W04 FAR FRAME";
         const UINT8 *words=w02_back(vmcb,rsp,16);
         s->dt.far_ip=w03_le64(words); s->dt.far_cs=w03_le64(words+8); s->dt.far_seen=1;
+#ifdef HV_W04_SEGMENT_RESTORE
+        return w04_segment_step(vmcb,g,e,s,pc,frame,stacked,p,avail);
+#else
         return "W04 FAR RET NOT EXECUTED";
+#endif
     }
 #endif
     if (root->returned && d.k==W02Desc) {
@@ -178,6 +189,10 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         case 2: return "W04 LGDT NOT EXECUTED"; default: return "W04 LIDT NOT EXECUTED";
         }
     }
+#endif
+#ifdef HV_W04_SEGMENT_RESTORE
+    if (s->dt.seg_return && d.k==W02Flags && d.n==1 && (d.op==0xfa || d.op==0xfb))
+        return d.op==0xfb?"W04 STI NOT EXECUTED":"W04 CLI NOT EXECUTED";
 #endif
     if (d.k==W02Tsc || d.k==W02Msr) return w04_stage_clock(vmcb,g,e,s,pc,d);
 #ifdef HV_W04_GUEST_TSC_READ

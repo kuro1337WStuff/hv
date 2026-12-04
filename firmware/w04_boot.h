@@ -33,6 +33,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_FIRMWARE_GDT) && !defined(HV_W04_GUEST_GDTR)
 #error HV_W04_FIRMWARE_GDT requires the verified Windows descriptor-load path
 #endif
+#if defined(HV_W04_SEGMENT_RESTORE) && !defined(HV_W04_FIRMWARE_GDT)
+#error HV_W04_SEGMENT_RESTORE requires the observed read-only firmware GDT restore
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
