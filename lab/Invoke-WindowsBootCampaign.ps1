@@ -383,6 +383,10 @@ function Invoke-BenchAttempt($c,$row) {
     } finally { foreach ($f in $files) { $f.Dispose() } }
 }
 
+# The investigation runner shares the same bench identity and device guards.
+# Importing these functions must never inspect a real VM or act on a legacy plan.
+if ($MyInvocation.InvocationName -eq '.') { return }
+
 # No installation, elevation, host changes, network discovery or listener startup.
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess) { throw 'Use native 64-bit Windows PowerShell 5.1.' }
 if ($PSCmdlet.ParameterSetName -eq 'Review') {
