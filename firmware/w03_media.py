@@ -70,6 +70,52 @@ def windows_pe(file):
                 text_relocs=targets, text_reloc_count=len(targets))
 
 
+def source_services(code, vol, dxe):
+    """Read the x64 BootServices slot and native output-store site from this authenticated DXE PE.
+
+    UEFI 2.11 §4.3–4.4: SystemTable.BootServices and BootServices.HandleProtocol
+    are pointers at +0x60 and +0x98. The frozen baseline's GCC store sequence
+    is a profile constraint, not an EFI ABI; a changed sequence requires review.
+    """
+    volume = span(memoryview(code), vol['flash_gpa'] - CODE_BASE, vol['size'])
+    _, _, _, payload = cold.one((f for f in cold.ffs(volume, cold.DXEFV)
+                                  if cold.MODULES.get(f[0]) == (f[1], 'DxeCore')), 'DxeCore')
+    image = cold.one((s for s in cold.sections(payload) if s[0] == 16), 'DXE PE')[2]
+    require(sha256(image).hexdigest() == dxe['source_pe_sha256'], 'wrong DXE PE for service pins')
+    pe = le(image, 60, 4)
+    opt = span(image, pe + 24, le(image, pe + 20, 2))
+    sections = span(image, pe + 24 + len(opt), le(image, pe + 6, 2) * 40)
+    data = cold.one((sections[i:i+40] for i in range(0, len(sections), 40)
+                     if bytes(sections[i:i+8]) == b'.data\0\0\0'), 'DXE data')
+    start = le(data, 12, 4)
+    require(start == le(data, 20, 4) and le(data, 36, 4) >> 29 == 6, 'expected file-backed writable NX data')
+    area = bytes(span(image, start, min(le(data, 8, 4), le(data, 16, 4))))
+    require(area.count(b'IBI SYST') == 1, 'expected one DXE system table template')
+    syst = area.index(b'IBI SYST')
+    require(le(area, syst + 12, 4) == 120, 'wrong x64 system table size')
+    boot = le(area, syst + 0x60, 8)
+    require(span(area, boot - start, 8) == b'BOOTSERV' and le(area, boot - start + 12, 4) == 0x178,
+            'wrong boot services template')
+    handle = le(area, boot - start + 0x98, 8)
+    rel = span(image, le(opt, 152, 4), le(opt, 156, 4))
+    targets = []
+    pos = 0
+    while pos < len(rel):  # cold.inspect verified PE extents and relocation block lengths.
+        page, size = struct.unpack_from('<II', rel, pos)
+        targets.extend(page + (word & 0xfff) for word, in struct.iter_unpack('<H', span(rel, pos+8, size-8))
+                       if word >> 12 == 10)
+        pos += size
+    require(all(targets.count(r) == 1 for r in (start+syst+0x60, boot+0x98)), 'service pointers must be DIR64')
+    text = bytes(span(image, dxe['text_rva'], dxe['text_len']))
+    # Non-null interface path: load protocol interface, store RAX to [R14].
+    signature = bytes.fromhex('49 8b 47 38 49 89 06 eb 14 48 b8 03 00 00 00')
+    require(text.count(signature) == 1, 'absent or ambiguous native HandleProtocol output store')
+    store = dxe['text_rva'] + text.index(signature) + 4
+    require(0 < handle - store < 512 and dxe['text_rva'] <= handle < dxe['text_rva']+len(text),
+            'HandleProtocol entry/store outside reviewed DXE neighborhood')
+    return handle, store
+
+
 def measure(code, nv, win):
     guest = cold.inspect(code, nv)
     dxe = guest['modules']['DxeCore']
@@ -80,8 +126,10 @@ def measure(code, nv, win):
     marker = bytes.fromhex('41ba52445933ef')
     require(text.count(marker) == 1, 'need one RDY3 IO site in actual DXE Core')
     out = text.index(marker) + 6
+    handle, store = source_services(code, vol, dxe)
     return dict(guest=guest, windows=windows_pe(win), ready_out_rva=dxe['text_rva'] + out,
-                ready_out_window=span(text, out - 24, 32).hex())
+                ready_out_window=span(text, out - 24, 32).hex(),
+                handle_protocol_rva=handle, protocol_store_rva=store)
 
 
 def pins(m):
@@ -97,6 +145,8 @@ def pins(m):
               '#define W03_FILE_SHA256 ' + cold.initializer(win['file_sha256']),
               '#define W03_TEXT_RELOCS {' + (', '+chr(92)+'\n').join(rows) + '}',
               f'#define W03_READY_OUT_RVA 0x{m["ready_out_rva"]:x}u',
+              f'#define W03_HANDLE_PROTOCOL_RVA 0x{m["handle_protocol_rva"]:x}u',
+              f'#define W03_PROTOCOL_STORE_RVA 0x{m["protocol_store_rva"]:x}u',
               '#define W03_READY_OUT_WINDOW ' + cold.initializer(m['ready_out_window']), '#endif']
     return (header + '\n'.join(lines) + '\n').encode('ascii')
 

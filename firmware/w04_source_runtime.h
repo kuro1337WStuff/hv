@@ -53,6 +53,9 @@ static const char *w04_source_setup(UINT8 *vmcb, UINT64 *g, W02State *s, UINT32 
         const EFI_LOADED_IMAGE_PROTOCOL *li=w04_source_image(vmcb,s);
         if (!li) return "W04 SOURCE LOADED IMAGE";
         if (step==8) { s->w04_device=(UINTN)li->DeviceHandle; s->w04_device_seen=TRUE; }
+#ifdef HV_W04_BUFFER_SOURCE
+        if (step==8 && s->w04_device!=s->w04_registered_device) return "W04 SOURCE HANDLE MISMATCH";
+#endif
         break;
     }
     case 4: case 6:

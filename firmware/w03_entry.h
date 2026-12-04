@@ -38,6 +38,12 @@ static const char *w03_ready(UINT8 *vmcb, UINT64 *g, W02State *s, UINT32 pc, UIN
     const EFI_BOOT_SERVICES *bs=(const EFI_BOOT_SERVICES *)w03_object(vmcb,(UINTN)st->BootServices,sizeof(*bs));
     if (!bs || bs->Hdr.Signature!=EFI_BOOT_SERVICES_SIGNATURE || bs->Hdr.HeaderSize!=sizeof(*bs) ||
         !w03_dxe_pc(vmcb,s,(UINTN)bs->LoadImage) || !w03_dxe_pc(vmcb,s,(UINTN)bs->StartImage)) return "EFI SERVICES";
+#ifdef HV_W04_BUFFER_SOURCE
+    /* Variant-only RDY3 ABI: R12/R13 are guest handle/path identities, never host pointers. */
+    if (g[10]==handle || !w03_object(vmcb,g[10],sizeof(UINT64)) ||
+        (!g[11] || !w02_ram(g[11],28)) || g[10]==g[11]) return "SOURCE REGISTRATION";
+    s->w04_registered_device=g[10]; s->w04_registered_path=g[11];
+#endif
     s->ready_pc=pc; s->boot_base=(UINT32)base; s->boot_handle=(UINT32)handle;
     s->boot_table=(UINT32)table; s->start_service=(UINT32)(UINTN)bs->StartImage; s->phase=4;
     return NULL;

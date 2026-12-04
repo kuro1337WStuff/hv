@@ -1,5 +1,6 @@
 """Layer the fixed W03 buffer handoff on the complete, unchanged W02 cold build."""
 from pathlib import Path
+import os
 import runpy
 
 HERE = Path(__file__).resolve().parent
@@ -7,9 +8,15 @@ cold = runpy.run_path(str(HERE.parent / 'w02' / 'profile.py'))
 once = cold['once']
 
 
+source_profile = os.environ.get('W04_BUFFER_SOURCE_PATH', '0')
+if source_profile not in ('0', '1'):
+    raise ValueError('W04_BUFFER_SOURCE_PATH must be 0 or 1')
+
+
 def handoff(text):
     include = '#include "DxeMain.h"'
-    text = once(text, include, include + '\n\n' + (HERE / 'BootManager.c.inc').read_text())
+    variant = '#define W04_BUFFER_SOURCE_PATH 1\n' if source_profile == '1' else ''
+    text = once(text, include, include + '\n\n' + variant + (HERE / 'BootManager.c.inc').read_text())
     # At this point DxeMain has built its own tables, installed its own
     # loaded-image handle, run library constructors and initialized events,
     # debug image info and memory protection. No BDS or disk is needed.

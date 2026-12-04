@@ -32,6 +32,10 @@ typedef struct {
     UINT64 w04_written, w04_loaded, w04_device, w04_second_rcx, w04_second_rdx, w04_second_out;
     UINT64 w04_guid_lo, w04_guid_hi, w04_second_status;
     BOOLEAN w04_write_seen, w04_loaded_seen, w04_device_seen, w04_second_seen, w04_guid_seen, w04_second_returned;
+#ifdef HV_W04_BUFFER_SOURCE
+    UINT64 w04_registered_device, w04_registered_path; /**< Guest identities sampled at DXE's ready OUT. */
+    BOOLEAN w04_path_written; /**< DXE stored the registered path pointer in the second Windows output slot. */
+#endif
 #endif
 #endif
 #endif

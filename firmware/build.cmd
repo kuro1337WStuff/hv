@@ -23,6 +23,7 @@ set "SELECTED=%~1"
 if /i "%~1"=="l1-w04-return" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l1-w04-caller" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l1-w04-source-device" set "SELECTED=l1-w04-loader"
+if /i "%~1"=="l1-w04-buffer-source" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l2" (
   set "SRC=l2_smoke"
   set "EFI=L2SMOKE"
@@ -95,6 +96,11 @@ if /i "%~1"=="l2" (
     set "EFI=L1W04SRC"
     set "ISO=hv-l1-w04-source-device"
     set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_W02 /DHV_W03 /DHV_W04 /DHV_W04_RETURN /DHV_W04_CALLER /DHV_W04_SOURCE_DEVICE"
+  )
+  if /i "%~1"=="l1-w04-buffer-source" (
+    set "EFI=L1W04BUF"
+    set "ISO=hv-l1-w04-buffer-source"
+    set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_W02 /DHV_W03 /DHV_W04 /DHV_W04_RETURN /DHV_W04_CALLER /DHV_W04_SOURCE_DEVICE /DHV_W04_BUFFER_SOURCE"
   )
 ) else if /i "%~1"=="l1-cpuid" (
   set "SRC=l1_handoff"

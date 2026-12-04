@@ -14,7 +14,7 @@ enum { W04StepLimit=4096 };
 #endif
 #ifdef HV_W04_RETURN
 #include "w04_return_edge.h"
-enum { W04HandleCallRva=0x31243, W04HandleReturnRva=0x31245, W04HandleDxeRva=0x5822 };
+enum { W04HandleCallRva=0x31243, W04HandleReturnRva=0x31245, W04HandleDxeRva=W03_HANDLE_PROTOCOL_RVA };
 _Static_assert(offsetof(EFI_BOOT_SERVICES,HandleProtocol)==0x98,"pinned x64 EFI service ABI");
 _Static_assert(W04HandleCallRva>=W03_TEXT_RVA && W04HandleReturnRva<W03_TEXT_RVA+W03_TEXT_LEN &&
                W04HandleDxeRva>=W02_DXE_TEXT_RVA && W04HandleDxeRva<W02_DXE_TEXT_RVA+W02_DXE_TEXT_LEN,
@@ -199,7 +199,7 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
 #ifdef HV_W04_SOURCE_DEVICE
     /* In the pinned DxeCore the successful path stores the interface from
      * RAX through R14, which carries the original third EFI argument. */
-    const UINT64 output_pc=(UINT64)s->relocated[W02Peims]+0x57cf;
+    const UINT64 output_pc=(UINT64)s->relocated[W02Peims]+W03_PROTOCOL_STORE_RVA;
 #endif
     const UINT64 entry=(UINT64)s->relocated[W02Peims]+W04HandleDxeRva;
     UINT64 frame=0; /* nonzero only after the observed CALL and checked push */
@@ -255,9 +255,13 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         /* A successful status and stale nonzero stack word are not proof
          * that DXE returned this interface. Witness its native qword store
          * into the caller's exact R8 output slot during the first invocation. */
-        BOOLEAN output_store=frame && !source && pc==output_pc;
+        BOOLEAN output_store=frame && pc==output_pc &&
+#ifndef HV_W04_BUFFER_SOURCE
+            !source &&
+#endif
+            TRUE;
         if (!error && output_store && (d.n!=3 || d.op!=0x89 || d.rex!=0x49 || d.modrm!=6 ||
-            w02_ea(vmcb,g,d)!=s->w04_first_out)) error="W04 LOADED OUTPUT ADDRESS";
+            w02_ea(vmcb,g,d)!=(source?s->w04_second_out:s->w04_first_out))) error="W04 PROTOCOL OUTPUT ADDRESS";
 #endif
         if (!error && pc==call_pc) error=w04_handle_call(vmcb,s,p,d,old_rsp);
 #else
@@ -282,9 +286,18 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         if (output_store) {
             if (next!=output_pc+3 || rsp!=old_rsp || !w04_stack_page(vmcb,s))
                 return "W04 LOADED OUTPUT EDGE";
+#ifdef HV_W04_BUFFER_SOURCE
+            if (source) {
+                UINT64 actual=w03_le64(w02_back(vmcb,s->w04_second_out,8));
+                if (actual!=FIELD(UINT64,Rax) || actual!=s->w04_registered_path) return "W04 SOURCE PATH STORE";
+                s->w04_path_written=TRUE;
+            } else
+#endif
+            {
             s->w04_written=w03_le64(w02_back(vmcb,s->w04_first_out,8));
             if (s->w04_written!=FIELD(UINT64,Rax)) return "W04 LOADED OUTPUT VALUE";
             s->w04_write_seen=TRUE;
+            }
         }
         if (source && !frame && pc!=call_pc) {
             unsigned step=s->w04_source_steps;
@@ -340,6 +353,11 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
                 if (source) {
                     if (rsp!=s->w04_second_rsp) return "W04 SOURCE RETURN STACK";
                     s->w04_second_status=FIELD(UINT64,Rax); s->w04_second_returned=TRUE;
+#ifdef HV_W04_BUFFER_SOURCE
+                    if (!s->w04_second_status && (!s->w04_path_written ||
+                        w03_le64(w02_back(vmcb,s->w04_second_out,8))!=s->w04_registered_path))
+                        return "W04 SOURCE INTERFACE NOT RETURNED";
+#endif
                     switch (w04_source_result(s->w04_second_status)) {
                     case W04SourceSuccess: return "W04 SOURCE RETURNED SUCCESS";
                     case W04SourceWarning: return "W04 SOURCE RETURNED WARNING";
