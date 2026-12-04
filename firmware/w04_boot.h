@@ -9,6 +9,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_AFTER_SOURCE) && !defined(HV_W04_BUFFER_SOURCE)
 #error HV_W04_AFTER_SOURCE requires the registered source and witnessed path output
 #endif
+#if defined(HV_W04_ALLOCATE_RETURN) && !defined(HV_W04_AFTER_SOURCE)
+#error HV_W04_ALLOCATE_RETURN requires the authenticated AllocatePages CALL
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
@@ -97,7 +100,7 @@ static BOOLEAN w04_stack_word(const W02State *s, UINT64 a)
     return !(a&7) && a<=s->boot_rsp && (a>>12)==(s->boot_rsp>>12);
 }
 #endif
-static const char *w04_operands(UINT8 *vmcb, UINT64 *g, W02Insn d, const W02State *s, UINT64 frame)
+static const char *w04_operands(UINT8 *vmcb, UINT64 *g, W02Insn d, W02State *s, UINT64 frame)
 {
     /* Consume only the existing W02 decoder's native scalar forms. Reject
      * exotic prefixes and bit-string memory indexing. Do not resolve data
@@ -117,6 +120,9 @@ static const char *w04_operands(UINT8 *vmcb, UINT64 *g, W02Insn d, const W02Stat
                (op>=0xd0 && op<=0xd3) || op==0xf6 || op==0xf7 || op==0xfe || op==0xff) mem=d.modrm<0xc0;
     if (mem) {
         UINT64 ea=w02_ea(vmcb,g,d);
+#ifdef HV_W04_ALLOCATE_RETURN
+        if (s->alloc_start) { s->alloc_ea=ea; s->alloc_mem=TRUE; }
+#endif
         if (!w04_one_page(ea,8)) return "W04 DATA PAGE EDGE";
 #ifdef HV_W04_RETURN
         /* The fixed witness does not need aliases, MMIO or wide addresses. */
@@ -195,6 +201,24 @@ static const char *w04_handle_call(UINT8 *vmcb, W02State *s, const UINT8 *p, W02
 #include "w04_after_source_runtime.h"
 #endif
 
+/* Common retirement contract for the original loader path and the allocator.
+ * Never resolve an intercept/fault here. Account only a fresh native TF #DB. */
+static const char *w04_retire(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s)
+{
+    ++s->ops;
+    w01_enter(vmcb,g,e);
+    if (FIELD(UINT64,ExitCode)!=0x41 || (FIELD(UINT64,Dr6)&0xe00f)!=0x4000 ||
+        !(FIELD(UINT64,Flags)&0x100)) return "W04 UNSUPPORTED EXIT";
+    ++e->steps; ++s->w04_steps;
+    UINT64 next=FIELD(UINT64,Rip);
+    if (next>0xffffffffu) return "W04 WIDE TRANSFER";
+    s->w04_target=(UINT32)next;
+    return NULL;
+}
+#ifdef HV_W04_ALLOCATE_RETURN
+#include "w04_allocate_runtime.h"
+#endif
+
 static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s, UINT32 text, UINT32 end)
 {
 #ifdef HV_W04_RETURN
@@ -211,11 +235,18 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
     UINT64 frame=0; /* nonzero only after the observed CALL and checked push */
 #endif
     for (;;) {
-        if (s->w04_steps>=W04StepLimit || e->entries>=4000000 || s->ops>=8000000) return "W04 STEP BUDGET";
+        UINT32 limit=W04StepLimit;
+#ifdef HV_W04_ALLOCATE_RETURN
+        if (s->alloc_start) limit=s->alloc_start+W04AllocLimit;
+#endif
+        if (s->w04_steps>=limit || e->entries>=4000000 || s->ops>=8000000) return "W04 STEP BUDGET";
         if (__readmsr(0x40000020)-s->start>=440000000ull) return "W04 TIME BUDGET";
         UINT64 ip=FIELD(UINT64,Rip);
         if (!w02_inside(ip,text,end-text)) return "W04 UNCLASSIFIED TRANSFER";
         UINT32 pc=(UINT32)ip, page=pc&~0xfffu; e->before=s->w04_pc=pc; s->w04_target=0;
+#ifdef HV_W04_ALLOCATE_RETURN
+        s->alloc_mem=FALSE;
+#endif
         if (FIELD(UINT64,Cs+8) || (FIELD(UINT16,Cs+2)&0x600)!=0x200 || FIELD(UINT8,0x4cb) ||
             (FIELD(UINT64,Flags)&0x36100)!=0x100 || (FIELD(UINT64,0x068)&1) ||
             FIELD(UINT32,Exceptions)!=0xffffffffu || FIELD(UINT64,NpEnable)!=1 ||
@@ -225,6 +256,14 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         if (!p) return "W04 DECODE EXTENT";
         W02Insn d=w02_decode(p,end-pc);
         if (!d.n || d.n>end-pc || !w04_one_page(pc,d.n)) return "W04 FETCH EXTENT";
+#ifdef HV_W04_ALLOCATE_RETURN
+        if (s->w04_after_steps==W04AfterSetupSteps+1) {
+            const char *stop=w04_alloc_step(vmcb,g,e,s,pc,d);
+            if (stop) return stop;
+            if (s->alloc_returned) { text=s->boot_base+W03_TEXT_RVA; end=text+W03_TEXT_LEN; }
+            continue;
+        }
+#endif
         UINT64 old_rsp=FIELD(UINT64,Rsp);
 #ifdef HV_W04_RETURN
         UINT64 stacked=0;
@@ -285,20 +324,21 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         UINT64 operand=(d.op==0xff && ((d.modrm>>3)&7)==2 && d.modrm<0xc0)?w02_ea(vmcb,g,d):0;
         UINT64 expected=operand?w04_slot(vmcb,s,operand):0;
 #endif
-        ++s->ops;
-        w01_enter(vmcb,g,e);
-        if (FIELD(UINT64,ExitCode)!=0x41 || (FIELD(UINT64,Dr6)&0xe00f)!=0x4000 ||
-            !(FIELD(UINT64,Flags)&0x100)) return "W04 UNSUPPORTED EXIT";
-        ++e->steps; ++s->w04_steps;
+        error=w04_retire(vmcb,g,e,s);
+        if (error) return error;
         UINT64 next=FIELD(UINT64,Rip);
-        if (next>0xffffffffu) return "W04 WIDE TRANSFER";
-        s->w04_target=(UINT32)next;
 #ifdef HV_W04_RETURN
         UINT64 rsp=FIELD(UINT64,Rsp);
 #ifdef HV_W04_AFTER_SOURCE
         if (s->w04_second_returned) {
             const char *stop=w04_after_retired(vmcb,g,s,pc,(UINT32)next);
             if (stop) return stop;
+#ifdef HV_W04_ALLOCATE_RETURN
+            if (s->w04_after_steps==W04AfterSetupSteps+1) {
+                w04_alloc_arm(vmcb,g,s);
+                text=s->relocated[W02Peims]+w02_dxe.rva; end=text+w02_dxe.len;
+            }
+#endif
             continue;
         }
 #endif

@@ -383,3 +383,25 @@ firmware\build.cmd l1-w04-after-source
 ```
 
 Use the independent boot-catalog/ESP readback above, comparing the selected `BOOTX64.EFI` to `build\L1W04AFT.EFI` and the three guest files to the trial-157 pins. Output: `build\hv-l1-w04-after-source.iso`. Neither the host predicate test nor a packed candidate is evidence that the guest made a call.
+
+### W04: did the guest allocator return to Windows?
+
+[Trial 158](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7419326513) witnessed the Windows `CALL` to the repaired DXE `AllocatePages`, not a result. `l1-w04-allocate-return` changes L1 only. Arm it exclusively on that same authenticated slot `+0x28`, argument tuple, native call, private frame and pushed Windows RVA `0x312bf`. Do not regenerate or alter the guest. The previous `l1-w04-after-source` profile still stops at the call.
+
+The new profile follows real scalar instructions and nested calls/returns anywhere inside the already sealed DXE text, not a predicted allocation path. The only non-scalar forms admitted are the two bounded `REP MOVS` sites of the repaired DXE descriptor-copy helper. Both complete ranges must fit the 64-byte budget and be identity-mapped permanent private NX RAM, outside the Windows image and stack. L1 does not implement a copy service. The CPU executes the original instructions under TF, with all existing intercepts and no NPT changes. The 4,096-step pre-call budget is unchanged; after arming there are at most 16,384 more accepted steps (including repeat iterations and caller continuation), still subject to the original whole-boot time and entry/operation ceilings. No result, guest instruction pointer, stack word or requested physical page is filled in by L1.
+
+Interpret the compact post-call screen in order:
+
+* `PAGE PUSH` is the full return PC pushed by Windows. `PAGE WORD` is the address of its stack qword, not the page it requested. `PAGE STORED=1` requires a native write at repaired DXE RVA `0x297c` through that exact pointer and matching readback. `STORED WORD` can equal `PAGE INPUT`: the request uses `AllocateAddress`.
+* Only `PAGE RETURN=1` establishes a plain native `RET` to `PAGE PUSH`, from its original slot, with the pre-call RSP, preserved integer ABI registers and direction flag restored. Read the full `PAGE STATUS`, `RETURN RSP` and `RETURN WORD` together. On error (bit 63 set), the output word is sampled, **not** evidence of an allocation. On non-error the profile also requires the witnessed write and matching requested address before resuming Windows. `W04 ALLOC OUTPUT MISMATCH` separates a real return from an unacceptable output.
+* Static inspection shows Windows does **not** branch on `EFI_STATUS` here. It overwrites RAX, initializes image-local fields, then compares RDX and RCX at RVA `0x3132a`. The profile accepts only straight-line native successors to the immediately following unsigned `JB` at `0x3132d`. The terminal `W04 ALLOC CALLER TAKEN` / `FALLTHROUGH` requires `CMP RDX`, `CMP RCX`, carry and actual target to agree (`0x3144c` / `0x31333` relative to `IMAGE BASE`). Neither successor is executed.
+* On an earlier stop use the reason, `ALLOC STEPS`, `POST PC`, `RIP`, `NEXT TARGET`, `RSP`, `EXIT`, `INFO1`, `INFO2` and `DR6`. Subtract `DXE BASE` or `IMAGE BASE` to locate the first rejected site. `DATA EA`, when present, is the last checked explicit scalar guest address at `POST PC`, never an address L1 maps on a fault. A rejected instruction has not necessarily retired; a previous #DB is not proof it did. A missing store/return is not an EFI error, and no result here is kernel or filesystem evidence.
+
+Host qualification from the topic root in an x64 MSVC Developer Command Prompt, with the frozen trial-158 inputs and `build\w03_pin.h` already present:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_allocate_return_test.c /Fo"%TEMP%\w04_allocate_return_test.obj" /Fe"%TEMP%\w04_allocate_return_test.exe" && "%TEMP%\w04_allocate_return_test.exe"
+firmware\build.cmd l1-w04-allocate-return
+```
+
+The host controls exercise return/stack substitution, an unchanged output without a store, error semantics, repeat lengths/direction/progress, and both carry/branch outcomes; they do not execute firmware. Before a bench run, follow the boot catalog to the selected ESP in `build\hv-l1-w04-allocate-return.iso`. Compare `/EFI/BOOT/BOOTX64.EFI` to `build\L1W04ALR.EFI` and independently verify `W03CODE.FD`, `W03VARS.FD`, `WINBOOT.EFI` against the trial-158 inputs (`c03c5325…6a7b421c`, `5d2ac383…8b15be5d1e`, `d99ca68b…aa6f88ef`, respectively). This is candidate qualification only.

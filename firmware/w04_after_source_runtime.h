@@ -60,7 +60,11 @@ static const char *w04_after_retired(UINT8 *vmcb, UINT64 *g, W02State *s, UINT32
             !w03_dxe_pc(vmcb,s,next) || !w04_ram_leaf(vmcb,next&~0xfffu,5)) return "W04 PAGE CALL EDGE";
         ++s->w04_after_steps;
         s->w04_service=offsetof(EFI_BOOT_SERVICES,AllocatePages);
+#ifdef HV_W04_ALLOCATE_RETURN
+        return NULL; /* Caller may now arm only this authenticated invocation. */
+#else
         return "W04 ALLOCATE PAGES CALL"; /* No instruction in the allocator has been run. */
+#endif
     }
     if (!w02_inside(next,s->boot_base+W03_TEXT_RVA,W03_TEXT_LEN) || !w02_identity(vmcb,next,FALSE,TRUE) ||
         !w04_ram_leaf(vmcb,next&~0xfffu,5) ||
