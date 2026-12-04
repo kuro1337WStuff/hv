@@ -233,6 +233,38 @@ static const char *run_standalone_l2(void *reservation)
 #ifdef HV_W04_APP_HANDOFF
 #ifdef HV_W04_SEGMENT_STATE
 #ifdef HV_W04_SEGMENT_LIMIT
+#ifdef HV_W04_GUEST_IF
+    if (w02.guest_if.call || w02.guest_if.site) {
+        const W04GuestIf *wi=&w02.guest_if;
+        pkg_observe("SEG RETURN ",w02.dt.seg_return); pkg_observe("STI CALL ",wi->call); pkg_observe("STI FRAME ",wi->frame);
+        pkg_observe("STI CALLER ",wi->caller); pkg_observe("STI SITE ",wi->site);
+        if (wi->site) {
+            pkg_observe("FLAGS BEFORE",wi->initial); pkg_observe("SHAD BEFORE ",wi->before_shadow);
+        }
+        if (wi->ctrl_seen) {
+            pkg_observe("INT CONTROL ",wi->ctrl); pkg_observe("EVENT INJ ",wi->event);
+            pkg_observe("CONTROL FAIL",wi->ctrl_bad);
+            if (wi->ctrl_bad) { pkg_observe("INTERCEPTS ",wi->intercepts); pkg_observe("EXITINTINFO ",wi->exit_event); }
+        }
+        pkg_observe("TRIES:EDGES ",((UINT64)wi->tries<<32)|wi->accepted);
+        if (wi->tries) {
+            pkg_observe("EXIT1 RIP ",wi->exit_ip[0]); pkg_observe("EXIT1 FLAGS ",wi->flags[0]); pkg_observe("EXIT1 SHADOW",wi->shadow[0]);
+        }
+        if (wi->tries==2) {
+            pkg_observe("EXIT2 RIP ",wi->exit_ip[1]); pkg_observe("EXIT2 FLAGS ",wi->flags[1]); pkg_observe("EXIT2 SHADOW",wi->shadow[1]);
+        }
+        if (wi->accepted) pkg_observe("IF OLD:NEW ",((UINT64)((wi->initial>>9)&1)<<32)|((wi->flags[0]>>9)&1));
+        if (wi->returned) { pkg_observe("STI RETURN ",wi->returned); pkg_observe("RETURN RSP ",wi->after_rsp); }
+        if (wi->continued) pkg_observe("CALLER STEP ",wi->continued);
+        if (wi->arch_return) pkg_observe("ARCH RETURN ",wi->arch_return);
+        if (wi->decoded_pc) pkg_observe("PC:DECODE ",((UINT64)wi->decoded_pc<<32)|wi->decoded_op);
+        if (w02.stage_kind_seen) pkg_observe("CPU CLASS ",w02.stage_kind);
+        if (w02.stage_arg_seen) pkg_observe("REQUEST ARG ",w02.stage_arg);
+        if (w02.stage_msr_seen) pkg_observe("MSR INDEX ",w02.stage_msr);
+        if (w02.stage_target) pkg_observe("CALL DEST ",w02.stage_target);
+        if (w02.stage_result_seen) pkg_observe("NT STATUS ",w02.stage_result);
+    } else
+#endif
     if (w02.dt.state.attempted) {
         const W04SegState *audit=&w02.dt.state;
         pkg_observe("ATT:RD:OK:DB",((UINT64)audit->attempted<<48)|((UINT64)audit->sampled<<32)|

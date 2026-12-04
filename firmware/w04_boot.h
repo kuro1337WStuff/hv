@@ -42,6 +42,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_SEGMENT_LIMIT) && !defined(HV_W04_SEGMENT_STATE)
 #error HV_W04_SEGMENT_LIMIT requires the native segment-state receipt
 #endif
+#if defined(HV_W04_GUEST_IF) && !defined(HV_W04_SEGMENT_LIMIT)
+#error HV_W04_GUEST_IF requires the verified segment and caller return
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
@@ -301,8 +304,19 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
 #ifdef HV_W04_ALLOCATE_RETURN
         s->alloc_mem=FALSE;
 #endif
+#ifdef HV_W04_GUEST_IF
+        W04GuestIf *wi=&s->guest_if;
+        if (wi->site && !w04_if_isolated(vmcb,s)) return "W04 STI ISOLATION LOST";
+        BOOLEAN ret_shadow=wi->split && !wi->returned && wi->accepted==1 && pc==(UINT64)wi->site+1 &&
+                           wi->shadow[0]==1 && FIELD(UINT64,0x068)==1;
+#endif
         if (FIELD(UINT64,Cs+8) || (FIELD(UINT16,Cs+2)&0x600)!=0x200 || FIELD(UINT8,0x4cb) ||
-            (FIELD(UINT64,Flags)&0x36100)!=0x100 || (FIELD(UINT64,0x068)&1) ||
+            (FIELD(UINT64,Flags)&0x36100)!=0x100 ||
+#ifdef HV_W04_GUEST_IF
+            ((FIELD(UINT64,0x068)&1) && !ret_shadow) ||
+#else
+            (FIELD(UINT64,0x068)&1) ||
+#endif
             FIELD(UINT32,Exceptions)!=0xffffffffu || FIELD(UINT64,NpEnable)!=1 ||
             FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4) || !w02_identity(vmcb,pc,FALSE,TRUE) ||
             !w04_ram_leaf(vmcb,page,5)) return "W04 EXEC INVARIANT";
@@ -320,7 +334,23 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
             unsigned pending=s->paging.pending;
             s->paging.pending=0; /* the immediately following iteration alone can witness a successor */
 #endif
+#ifdef HV_W04_GUEST_IF
+            BOOLEAN after_if=wi->returned && !wi->continued && pc==wi->returned;
+            if (wi->call || wi->site) {
+                wi->decoded_pc=pc; wi->decoded_op=((UINT32)d.k<<16)|((UINT32)d.op<<8)|d.op2;
+            }
+#endif
             const char *stop=w04_stage_step(vmcb,g,e,s,pc,p,end-pc,d);
+#ifdef HV_W04_GUEST_IF
+            if (after_if && !stop) {
+                /* The sealed caller's first instruction is MOV RBX,[RSP+30h], not a control transfer. */
+                if (d.k!=W02Native || d.op!=0x8b || d.rex!=0x48 || d.modrm!=0x5c || d.n!=5 ||
+                    e->steps!=previous+1 || FIELD(UINT64,ExitCode)!=0x41 || FIELD(UINT64,Rip)!=(UINT64)pc+5 ||
+                    FIELD(UINT64,Rsp)!=wi->after_rsp || !w04_stage_text(vmcb,s,FIELD(UINT64,Rip)))
+                    return "W04 STI CALLER EDGE";
+                wi->continued=(UINT32)FIELD(UINT64,Rip);
+            }
+#endif
 #ifdef HV_W04_GUEST_TSC_READ
             if (!stop && resume && e->steps==previous+1 && w04_stage_text(vmcb,s,FIELD(UINT64,Rip)))
                 s->tsc_retired=(UINT32)FIELD(UINT64,Rip);

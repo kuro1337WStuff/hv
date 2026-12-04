@@ -24,6 +24,9 @@ static const W02Image w02_dxe={W02_DXE_FV_IMAGE_BASE,W02_DXE_TEXT_RVA,W02_DXE_TE
 #ifdef HV_W04_GUEST_GDTR
 #include "w04_guest_dt.h"
 #endif
+#ifdef HV_W04_GUEST_IF
+#include "w04_guest_if.h"
+#endif
 typedef struct {
     UINT32 relocated[W02Peims+1];
     UINT32 pci, apic[4], mxcsr, phase, pei_page, pei_pc, dxe_pc;
@@ -85,6 +88,9 @@ typedef struct {
     W04RootSwitch root;
 #ifdef HV_W04_GUEST_GDTR
     W04GuestDt dt;
+#ifdef HV_W04_GUEST_IF
+    W04GuestIf guest_if; /**< Actual Windows STI/RET observations; no interrupt-controller model. */
+#endif
 #endif
 #endif
 #endif

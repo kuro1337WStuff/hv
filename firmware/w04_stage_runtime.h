@@ -79,6 +79,9 @@ static const char *w04_stage_returned(UINT8 *vmcb,W02State *s,UINT32 rva)
 #ifdef HV_W04_SEGMENT_RESTORE
 #include "w04_segment_runtime.h"
 #endif
+#ifdef HV_W04_GUEST_IF
+#include "w04_guest_if_runtime.h"
+#endif
 
 /** RDTSC uses the inherited W02 device. Other than the opt-in CPL0 TSC read alias, MSRs are terminal. */
 static const char *w04_stage_clock(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s,UINT32 pc,W02Insn d)
@@ -190,6 +193,13 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         }
     }
 #endif
+#ifdef HV_W04_GUEST_IF
+    if (s->dt.seg_return && (rva==W04IfSti || (s->guest_if.split && !s->guest_if.returned))) {
+        if (rva==W04IfSti ? (d.k!=W02Flags || d.n!=1 || !w04_if_form(rva,p,avail)) :
+            (rva!=W04IfSti+1 || d.k!=W02Native || d.n!=1 || d.op!=0xc3)) return "W04 STI INSN FORM";
+        return w04_if_step(vmcb,g,e,s,pc,frame,stacked);
+    }
+#endif
 #ifdef HV_W04_SEGMENT_RESTORE
     if (s->dt.seg_return && d.k==W02Flags && d.n==1 && (d.op==0xfa || d.op==0xfb))
         return d.op==0xfb?"W04 STI NOT EXECUTED":"W04 CLI NOT EXECUTED";
@@ -264,6 +274,12 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
             return service?"W04 BOOT SERVICE REQUEST":"W04 DXE CALL SLOT UNKNOWN";
         }
         s->post_sp[depth]=(UINT32)after; s->post_ret[depth]=pc+d.n; ++s->post_depth;
+#ifdef HV_W04_GUEST_IF
+        if (rva==W04IfCall && direct && dst==(UINT64)s->boot_base+W04IfSti && s->dt.seg_return==(UINT64)s->boot_base+W04DtCaller) {
+            if (s->guest_if.call) return "W04 STI REPEATED CALL";
+            s->guest_if.call=pc; s->guest_if.caller=pc+d.n; s->guest_if.frame=(UINT32)after;
+        }
+#endif
         switch (rva) {
         case W04MainCall: s->stage_marks|=W04Main; break;
         case W04LibCall: s->stage_marks|=W04Library; break;
@@ -282,6 +298,10 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
 #ifdef HV_W04_GUEST_CR0
         if (rva==W04PagingRet && !w04_query_return(&s->paging,frame,(UINT32)next,(UINT8)FIELD(UINT64,Rax)))
             return "W04 PAGING QUERY RETURN";
+#endif
+#ifdef HV_W04_GUEST_IF
+        if (s->guest_if.returned && rva==W04IfArchRet && !s->guest_if.arch_return)
+            s->guest_if.arch_return=(UINT32)next;
 #endif
         --s->post_depth; return w04_stage_returned(vmcb,s,(UINT32)next-s->boot_base);
     } else if (load_value && next==pc+d.n) {
