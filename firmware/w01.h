@@ -195,6 +195,9 @@ static const char *run_standalone_l2(void *reservation)
 #ifdef HV_W02
     __cpuid(r,0x40000003);
     if (!(r[0]&2)) return "REFERENCE CLOCK";
+#ifdef HV_W04_DXE_BINDING
+    static /* single BSP, explicitly zeroed on every run; keep the descriptor registry off the EFI stack */
+#endif
     W02State w02; __stosb((UINT8 *)&w02,0,sizeof(w02));
     w02.start=__readmsr(0x40000020); /* Hyper-V partition reference time in 100 ns */
 #endif
@@ -248,6 +251,37 @@ static const char *run_standalone_l2(void *reservation)
 #ifdef HV_W04_BOOT_CPUID
     pkg_observe("FW HVP:HV ID",((UINT64)w02.boot_cpu.fw_hvp<<32)|w02.boot_cpu.fw_id);
 #ifdef HV_W04_BOOT_MAP
+#ifdef HV_W04_DXE_BINDING
+    if (w02.binding.upper) {
+        const W04DxeBinding *b=&w02.binding;
+        const UINT64 *args=b->at_call?b->actual:b->args;
+        pkg_observe("MAP REQUIRED",w02.map.value[0]); pkg_observe("RAW STRIDE ",w02.map.value[3]);
+        pkg_observe("UPPER:FRAME ",((UINT64)b->upper<<32)|b->wrapper);
+        pkg_observe("GLOBAL:LOAD ",(b->origin<<32)|b->global_pc); pkg_observe("TABLE:SLOT ",(b->table<<32)|(UINT32)b->slot);
+        pkg_observe("SLOT PC:TRG ",((UINT64)b->slot_pc<<32)|(UINT32)b->target); pkg_observe("PHASE:NEXT ",((UINT64)b->phase<<32)|b->next);
+        pkg_observe("CALL:ENTRY ",((UINT64)b->call<<32)|b->entry); pkg_observe("DXE FRAME ",b->frame);
+        pkg_observe("ARG SITE ",b->at_call?b->at_call:b->upper); pkg_observe("ALLOC TYPE ",args[0]); pkg_observe("MEM TYPE ",args[1]);
+        pkg_observe("PAGE COUNT ",args[2]); pkg_observe("MEM WORD PTR",args[3]);
+        if (b->sampled) pkg_observe("WORD BEFORE ",b->initial);
+        if (b->call) {
+            pkg_observe("NODES:STEPS ",((UINT64)b->nodes<<32)|b->steps); pkg_observe("DXE DECODE ",b->decode);
+            if (b->ea) pkg_observe("CHECKED EA ",b->ea);
+            if (b->denied) {
+                pkg_observe("LIST DENIAL ",b->denied);
+                if (b->denied==4 && w04_map_private(vmcb,b->ea,8))
+                    pkg_observe("OBJECT WORD ",w03_le64(w02_back(vmcb,b->ea,8)));
+            }
+            if (b->selected) { pkg_observe("SELECT PC ",b->selected); pkg_observe("CANDIDATE ",b->candidate); }
+            if (b->store) { pkg_observe("STORE PC ",b->store); pkg_observe("STORED BASE ",b->written); }
+            if (b->returned) { pkg_observe("RETURN:STEP ",((UINT64)b->returned<<32)|b->caller_step); pkg_observe("EFI STATUS ",b->status);
+                pkg_observe("RETURN WORD ",b->output); pkg_observe("FREE:LOADER ",((UINT64)b->was_free<<32)|b->is_loader); }
+            if (b->nt_return) pkg_observe("NT RET:CODE ",((UINT64)b->nt_return<<32)|b->nt_status);
+            if (b->upper_return) pkg_observe("COPY:UP RET ",((UINT64)b->win_copy<<32)|b->upper_return);
+            if (b->branch) pkg_observe("BRANCH:NEXT ",((UINT64)b->branch<<32)|b->branch_to);
+            if (b->read_pc) pkg_observe("BASE READ PC",b->read_pc);
+        }
+    } else
+#endif
     if (w02.map.calls) {
         const W04BootMap *m=&w02.map;
         pkg_observe("CALL:ENTRY ",((UINT64)m->call<<32)|m->entry); pkg_observe("FRAME:CALLER",((UINT64)m->frame<<32)|m->caller);

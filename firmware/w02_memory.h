@@ -33,6 +33,12 @@ static const W02Image w02_dxe={W02_DXE_FV_IMAGE_BASE,W02_DXE_TEXT_RVA,W02_DXE_TE
 #ifdef HV_W04_BOOT_MAP
 #include "w04_boot_map.h"
 #endif
+#ifdef HV_W04_DXE_BINDING
+#ifndef HV_W04_BOOT_MAP
+#error HV_W04_DXE_BINDING requires the native map sizing and caller receipts
+#endif
+#include "w04_dxe_binding.h"
+#endif
 typedef struct {
     UINT32 relocated[W02Peims+1];
     UINT32 pci, apic[4], mxcsr, phase, pei_page, pei_pc, dxe_pc;
@@ -100,6 +106,9 @@ typedef struct {
     W04BootCpu boot_cpu;
 #ifdef HV_W04_BOOT_MAP
     W04BootMap map;
+#ifdef HV_W04_DXE_BINDING
+    W04DxeBinding binding;
+#endif
 #endif
 #endif
 #endif
