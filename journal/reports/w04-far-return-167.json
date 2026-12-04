@@ -1,0 +1,10 @@
+{
+  "title": "W04 far return and saved-state check",
+  "records": [
+    {"label": "Far return reached requested RIP", "scope": "nested", "status": "passed", "trial": "167", "commit": "284ff72e2d6e", "source": "journal/trials/167.md"},
+    {"label": "Verify guest saved state after far return", "scope": "nested", "status": "failed", "trial": "167", "commit": "284ff72e2d6e", "source": "journal/trials/167.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "167", "commit": "284ff72e2d6e", "source": "journal/trials/167.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "167", "commit": "284ff72e2d6e", "source": "journal/trials/167.md"}
+  ],
+  "comparisons": []
+}
