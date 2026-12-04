@@ -235,11 +235,24 @@ static const char *run_standalone_l2(void *reservation)
 #ifdef HV_W04_BUFFER_SOURCE
     pkg_observe("SRC HANDLE ",w02.w04_registered_device); pkg_observe("PATH WRITTEN",w02.w04_path_written);
 #endif
-    if (w02.w04_second_seen) {
-        pkg_observe("SECOND RCX ",w02.w04_second_rcx); pkg_observe("SECOND RDX ",w02.w04_second_rdx);
-        pkg_observe("SECOND OUT ",w02.w04_second_out);
+#ifdef HV_W04_AFTER_SOURCE
+    /* Reuse the five argument/GUID rows once the caller actually advances.
+     * Keep the earlier diagnostics on every stop before that point. */
+    if (w02.w04_after_steps) {
+        pkg_observe("AFTER STEPS ",w02.w04_after_steps);
+        if (w02.w04_after_steps>=5) pkg_observe("PAGE WORD ",gpr[7]); /* observed R9 */
+        if (w02.w04_after_steps>=7) pkg_observe("PAGE INPUT ",w02.w04_pages_input);
+        if (w02.w04_after_steps>=10) pkg_observe("PAGE COUNT ",gpr[6]); /* observed R8 */
+        if (w02.w04_after_steps==W04AfterSetupSteps+1) pkg_observe("PAGE PUSH ",w02.w04_pages_push);
+    } else
+#endif
+    {
+        if (w02.w04_second_seen) {
+            pkg_observe("SECOND RCX ",w02.w04_second_rcx); pkg_observe("SECOND RDX ",w02.w04_second_rdx);
+            pkg_observe("SECOND OUT ",w02.w04_second_out);
+        }
+        if (w02.w04_guid_seen) { pkg_observe("GUID LO ",w02.w04_guid_lo); pkg_observe("GUID HI ",w02.w04_guid_hi); }
     }
-    if (w02.w04_guid_seen) { pkg_observe("GUID LO ",w02.w04_guid_lo); pkg_observe("GUID HI ",w02.w04_guid_hi); }
     if (w02.w04_second_target) {
         pkg_observe("SECOND ENTRY",w02.w04_second_target); pkg_observe("SECOND PUSH ",w02.w04_second_push);
         pkg_observe("SECOND RSP ",w02.w04_second_rsp);

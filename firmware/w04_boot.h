@@ -6,6 +6,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_CALLER) && !defined(HV_W04_RETURN)
 #error HV_W04_CALLER requires the authenticated HandleProtocol return profile
 #endif
+#if defined(HV_W04_AFTER_SOURCE) && !defined(HV_W04_BUFFER_SOURCE)
+#error HV_W04_AFTER_SOURCE requires the registered source and witnessed path output
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
@@ -188,6 +191,9 @@ static const char *w04_handle_call(UINT8 *vmcb, W02State *s, const UINT8 *p, W02
 #ifdef HV_W04_SOURCE_DEVICE
 #include "w04_source_runtime.h"
 #endif
+#ifdef HV_W04_AFTER_SOURCE
+#include "w04_after_source_runtime.h"
+#endif
 
 static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s, UINT32 text, UINT32 end)
 {
@@ -231,6 +237,13 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
             stacked=w03_le64(w02_back(vmcb,frame,8));
             if (stacked!=return_pc) return "W04 CHANGED RETURN SLOT";
         }
+#ifdef HV_W04_AFTER_SOURCE
+        else if (s->w04_second_returned) {
+            const char *stop=w04_after_input(vmcb,g,s,pc,d);
+            if (stop) return stop;
+        } else if (!source && w02_inside(pc,s->boot_base+W04AfterStart,W04PagesReturn-W04AfterStart+1))
+            return "W04 PREMATURE AFTER SOURCE";
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
         else if (source) {
             if (pc!=call_pc) {
@@ -282,6 +295,13 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         s->w04_target=(UINT32)next;
 #ifdef HV_W04_RETURN
         UINT64 rsp=FIELD(UINT64,Rsp);
+#ifdef HV_W04_AFTER_SOURCE
+        if (s->w04_second_returned) {
+            const char *stop=w04_after_retired(vmcb,g,s,pc,(UINT32)next);
+            if (stop) return stop;
+            continue;
+        }
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
         if (output_store) {
             if (next!=output_pc+3 || rsp!=old_rsp || !w04_stack_page(vmcb,s))
@@ -359,7 +379,15 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
                         return "W04 SOURCE INTERFACE NOT RETURNED";
 #endif
                     switch (w04_source_result(s->w04_second_status)) {
-                    case W04SourceSuccess: return "W04 SOURCE RETURNED SUCCESS";
+                    case W04SourceSuccess:
+#ifdef HV_W04_AFTER_SOURCE
+                        /* Only resume on the authenticated second RET, zero status and
+                         * retained output of the registered path. No permission change. */
+                        frame=0; text=s->boot_base+W03_TEXT_RVA; end=text+W03_TEXT_LEN;
+                        continue;
+#else
+                        return "W04 SOURCE RETURNED SUCCESS";
+#endif
                     case W04SourceWarning: return "W04 SOURCE RETURNED WARNING";
                     default: return "W04 SOURCE RETURNED ERROR";
                     }
