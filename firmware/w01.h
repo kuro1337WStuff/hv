@@ -257,6 +257,17 @@ static const char *run_standalone_l2(void *reservation)
                 pkg_observe("WALK TABLE ",w02.root.bad_table);
             }
 #endif
+#ifdef HV_W04_SEGMENT_RESTORE
+            if (w02.dt.far_seen) {
+                pkg_observe("FAR TARGET ",w02.dt.far_ip); pkg_observe("FAR CS WORD ",w02.dt.far_cs);
+                if (w02.dt.far_attr_seen) pkg_observe("FAR CS ATTR ",w02.dt.far_attr);
+                if (w02.dt.seg_landing) pkg_observe("FAR LANDED ",w02.dt.seg_landing);
+                pkg_observe("SEG RESTORED",w02.dt.seg_count); pkg_observe("SEG INDEX ",w02.dt.seg_index);
+                pkg_observe("SEG SELECTOR",w02.dt.seg_operand);
+                if (w02.dt.seg_return) pkg_observe("SEG RETURN ",w02.dt.seg_return);
+            } else
+#endif
+            {
             if (w02.dt.sampled&1) {
                 pkg_observe("GDTR BASE ",w02.dt.base[0]); pkg_observe("GDTR LIMIT ",w02.dt.limit[0]);
             }
@@ -269,6 +280,7 @@ static const char *run_standalone_l2(void *reservation)
             if (w02.dt.local_after) pkg_observe("LDTR RETIRED",w02.dt.local_after);
             if (w02.dt.far_seen) {
                 pkg_observe("FAR TARGET ",w02.dt.far_ip); pkg_observe("FAR CS WORD ",w02.dt.far_cs);
+            }
             }
         } else
 #endif

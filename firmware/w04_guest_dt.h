@@ -10,6 +10,10 @@ typedef struct {
 #ifdef HV_W04_FIRMWARE_GDT
     unsigned firmware_gdt; /**< Full flash span, original guest table and current two-stage read permissions verified. */
     unsigned firmware_walk_error; /**< W04Root or W02Walk denial, never a guest physical address. */
+#ifdef HV_W04_SEGMENT_RESTORE
+    unsigned seg_landing, seg_count, seg_return, seg_index, seg_operand;
+    unsigned far_attr, far_attr_seen; /**< Live guest descriptor attributes, not an offline firmware observation. */
+#endif
 #endif
 } W04GuestDt;
 /** Match the two unprefixed memory instructions in this measured leaf, and only their validated

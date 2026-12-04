@@ -556,3 +556,22 @@ firmware\build.cmd l1-w04-firmware-gdt
 ```
 
 Use the provisioned x64 VS developer shell and frozen guest members. For media qualification read `build\hv-l1-w04-firmware-gdt.iso` via its boot catalog, compare the selected `BOOTX64.EFI` with `build\L1W04FGD.EFI`, and recheck every guest member against its frozen hash. Only a new guest run can witness acceptance.
+
+### W04: can Windows restore its segment context and return?
+
+[Trial 166](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7421217825) loaded the guest firmware GDT and RAM IDT, then retired the null LLDT. It observed, but did not execute, a far return to `0x38:0x07f2e05e`. The staged firmware file contains access byte `0x9b` for selector `0x38`; the file inspection is not a runtime descriptor or landing receipt.
+
+`l1-w04-segment-restore` lets the original `RETFQ` run **in the guest**, not in the monitor. The two words must sit immediately below the verified near-CALL frame, select the saved and live CPL0 CS, and land exactly at the adjacent Windows instruction in sealed text. The firmware GDT is revalidated against the current guest page tables and read-only NPT. The descriptor must be in bounds, present, accessed, flat, nonconforming readable code with L=1/D=0. A required descriptor write, another target, an LDT/system selector, privilege change or unexpected exit stops the run. The handler does not perform the transfer or set the accessed bit itself.
+
+The bounded epilogue is five native MOVs from the same guest context, in DS, ES, GS, FS, SS order. Each source must agree with the earlier capture and the current selector; non-null data selectors require flat, already-accessed, ring-zero writable data. An exact zero selector is allowed only for its existing zero selector/base in this CPL0 long-mode guest. FS/GS remain banked by the existing guest switch. MOV SS and its following near RET are admitted together because of the debug/interrupt shadow: both the RET opcode and the original pushed caller are checked **before** entry. Only a fresh #DB at the sealed caller with restored RSP and the shadow clear certifies that pair. No independent MOV SS exit is claimed.
+
+`FAR TARGET` and `FAR CS WORD` are requests; `FAR CS ATTR` is sampled inside the verified guest GDT. `FAR LANDED` requires the native #DB at the exact landing with CS and stack checked. `SEG RESTORED` counts verified selector loads (0–5); `SEG INDEX` is CS=0, DS=1, ES=2, FS=3, GS=4, SS=5. `SEG RETURN` marks the actual near return to `ArchSwitchContext`, not a return from Boot Manager. The original stage then continues to its next requirement. Earlier faults remain terminal, with their own hardware `EXIT/INFO` and RIP. No new mappings, interrupts, host selector access or emulated segment effects are introduced.
+
+AMD64 APM vol. 3 (24594), “RET (Far)” (same-privilege pseudocode) and “MOV”; vol. 2 (24593), §§4.5.3, 4.8.1–2 (segment caches and attributes), 15.5.2, 15.6, 15.12.2 and 15.21.5 (state switching, #DB and interrupt shadows). These do not predict a particular nested exit.
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_segment_test.c /Fo"%TEMP%\w04_segment.obj" /Fe"%TEMP%\w04_segment.exe" && "%TEMP%\w04_segment.exe"
+firmware\build.cmd l1-w04-segment-restore
+```
+
+Use the provisioned x64 VS developer shell with the frozen trial-166 guest inputs. Read `build\hv-l1-w04-segment-restore.iso` through its boot catalog; compare the selected ESP's `BOOTX64.EFI` to `build\L1W04SEG.EFI` and all three guest members to their frozen hashes. Host controls and media readback cannot witness a segment transfer.
