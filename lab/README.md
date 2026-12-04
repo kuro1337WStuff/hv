@@ -501,3 +501,22 @@ firmware\build.cmd l1-w04-guest-cr0
 ```
 
 Qualify `build\hv-l1-w04-guest-cr0.iso` via its boot catalog: compare the selected ESP's `BOOTX64.EFI` to `build\L1W04CR0.EFI` and its three guest members to the frozen inputs. Host checks and ISO inspection do not witness guest execution.
+
+### W04: can Windows reload its guest page-table root?
+
+[Trial 163](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7420675050) returned `AL=0` from the paging-mode query to `0x07ef0ca7`. It stopped **before** the MOV to CR3 at `0x07ef0cc2`; neither the source value nor a switch was measured. The frozen `ArchSetPagingContext` loads RAX from `[R9+8]`, writes CR3, restores RSP with ADD and returns. `l1-w04-guest-cr3` binds the original, natively retired load and its private context slot to that specific MOV. It never substitutes a root or calls a host CR3 intrinsic.
+
+`CR3 FROM RAX` is the requested value (`CR3 BEFORE` is the prior guest root). `CR3 TRAPPED=1` requires its own MOV-to-CR3 VMEXIT `0x13`, unchanged RIP/source/root, CPL0, all control intercepts, exact hardware nRIP and, where available, RAX decode assist. A guest #GP is not that receipt. `CR3 ACCEPTED=1` means the VMCB received the original value only after validating the candidate root, including for a same-value reload. `CR3 RETIRED` is the RIP after the **next** native ADD under the accepted root, not the MOV. `CR3 RETURN` requires a separate native RET to the checked caller and restored stack. Do not infer any of these from an earlier screen field.
+
+Only a bare aligned PML4 in assigned guest RAM is eligible. A read-only prospective walk checks the epilogue, active stack and actual caller under this root. Every traversed table must have its own expected writable/NX RAM backing through the fixed NPT; text must retain sealed executable backing and the stack must be writable/NX. The walk rejects nonidentity leaves, unsupported paging formats, cyclic tables and overlap with the stack. It never edits a PTE or NPT mapping. On `W04 CR3 GUEST WALK`, `WALK VA/TABLE` are **guest** addresses; level 3 is PML4, 0 is PT. Reasons: 2 absent, 3 permission, 4 format/reserved, 5 nonidentity, 6 table not owned with required NPT permissions, 7 stack/table overlap, 8 cycle, 9 unsupported 1-GiB page.
+
+AMD64 APM vol. 2 (24593), §§5.3.2, 15.7.1, 15.8.1, 15.9 and 15.16; vol. 3 (24594), “MOV CRn”. A MOV-to-CR3 intercept does not flush the TLB. The existing `w01_prepare_entry` requests `TLB_CONTROL=1` and clears all VMCB clean bits before **every** VMRUN; the reload gate verifies that policy, the original ASID and the independent NPT root. This profile does not add PCID, PCD/PWT or five-level paging. For a genuinely different root the only admitted continuation is the checked native epilogue through RET; the caller is not entered. For the original root the stage continues to its next requirement. A descriptor `NOT EXECUTED` stop reports the decoded operand address as `REQUEST ARG`; it does not read or load a descriptor.
+
+From the provisioned x64 VS developer shell, keeping the qualified trial-163 guest inputs:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_guest_cr3_test.c /Fo"%TEMP%\w04_guest_cr3.obj" /Fe"%TEMP%\w04_guest_cr3.exe" && "%TEMP%\w04_guest_cr3.exe"
+firmware\build.cmd l1-w04-guest-cr3
+```
+
+Read `build\hv-l1-w04-guest-cr3.iso` via the boot catalog and compare the selected ESP's `BOOTX64.EFI` with `build\L1W04CR3.EFI` and the three guest members with their frozen input hashes. Neither host checks nor ISO readback witness a CR3 write or return.

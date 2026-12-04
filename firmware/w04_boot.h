@@ -24,6 +24,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_GUEST_CR0) && !defined(HV_W04_GUEST_TSC_READ)
 #error HV_W04_GUEST_CR0 requires the witnessed Windows clock-read continuation
 #endif
+#if defined(HV_W04_GUEST_CR3) && !defined(HV_W04_GUEST_CR0)
+#error HV_W04_GUEST_CR3 requires the genuine Windows paging-query return
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch

@@ -18,6 +18,9 @@ static const W02Image w02_dxe={W02_DXE_FV_IMAGE_BASE,W02_DXE_TEXT_RVA,W02_DXE_TE
 #ifdef HV_W04_GUEST_CR0
 #include "w04_guest_cr.h"
 #endif
+#ifdef HV_W04_GUEST_CR3
+#include "w04_guest_cr3.h"
+#endif
 typedef struct {
     UINT32 relocated[W02Peims+1];
     UINT32 pci, apic[4], mxcsr, phase, pei_page, pei_pc, dxe_pc;
@@ -75,6 +78,9 @@ typedef struct {
     BOOLEAN tsc_resume_pending, stage_arg_seen;
 #ifdef HV_W04_GUEST_CR0
     W04PagingQuery paging;
+#ifdef HV_W04_GUEST_CR3
+    W04RootSwitch root;
+#endif
 #endif
 #endif
 #endif
@@ -134,6 +140,11 @@ static BOOLEAN w02_identity(UINT8 *vmcb, UINT64 a, BOOLEAN wr, BOOLEAN ex)
         if (!w02_ram(tab,W01Page)) return FALSE;
         unsigned shift=12+9*level;
         UINT64 p=((UINT64 *)w02_back(vmcb,tab,W01Page))[(a>>shift)&511];
+#ifdef HV_W04_GUEST_CR3
+        enum W02Walk step=w02_walk_entry(p,(unsigned)level,a,wr && (FIELD(UINT64,Cr0)&0x10000),ex,
+                                        (FIELD(UINT64,GuestEfer)&0x800)!=0,&tab);
+        if (step!=W02WalkTable) return step==W02WalkIdentity;
+#else
         if (!(p&1) || (wr && !(p&2) && (FIELD(UINT64,Cr0)&0x10000)) ||
             (ex && (p&W01_NX)) || (p&0x7ff0000000000000ull) ||
             ((p&W01_NX) && !(FIELD(UINT64,GuestEfer)&0x800))) return FALSE;
@@ -143,6 +154,7 @@ static BOOLEAN w02_identity(UINT8 *vmcb, UINT64 a, BOOLEAN wr, BOOLEAN ex)
             UINT64 mask=(1ull<<shift)-1;
             return (!level || !(tab&mask&~0x1000ull)) && (tab&~mask)==(a&~mask);
         }
+#endif
     }
     return FALSE;
 }
