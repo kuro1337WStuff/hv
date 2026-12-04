@@ -8,7 +8,8 @@ import journal_dashboard as dashboard
 
 
 COLUMNS = 4
-MAX_CELLS = 128
+MAX_REPORTS = 128
+MAX_CELLS = 512
 MAX_REPORT_BYTES = 128 * 1024
 
 
@@ -33,7 +34,7 @@ def _report(directory, filename):
 
 
 def _matrix(files, directory):
-    cohort.require(isinstance(files, list) and len(files) <= 32, 'expected 0–32 archived reports')
+    cohort.require(isinstance(files, list) and len(files) <= MAX_REPORTS, f'expected 0–{MAX_REPORTS} archived reports')
     cells, labels = {}, {}
     for filename in files:
         seen = set()

@@ -105,12 +105,16 @@ class TestOutcomeMatrix(unittest.TestCase):
         text = [el.text for el in ET.fromstring(self.render(*files)).findall(NS + 'text')]
         self.assertEqual(text.count('HOST   /   CHECK'), 2)
         self.assertIn('B005', text)
-        for i in range(3):
-            self.report(files[i], [row(f'Check {j}', commit=f'{i:07x}') for j in range(64 if i < 2 else 1)])
-        with self.assertRaisesRegex(ValueError, '128 distinct outcome cells'):
-            self.render(*files[:3])
-        with self.assertRaisesRegex(ValueError, '0–32 archived reports'):
-            self.render(*(['0.json'] * 33))
+        # Keep the last source visible after growing beyond the original 32-report archive.
+        more = [self.report(f'{i}.json', [row(commit=f'{i:07x}', trial=f'{i:03}')]) for i in range(5, 33)]
+        self.assertIn(b'journal/trials/032.md', self.render(*files, *more))
+        packed = [self.report(f'full{i}.json', [row(f'Check {j}', commit=f'{i:07x}') for j in range(64)])
+                  for i in range(8)]
+        extra = self.report('extra.json', [row('One more', commit='abcdef0')])
+        with self.assertRaisesRegex(ValueError, 'distinct outcome cells'):
+            self.render(*packed, extra)
+        with self.assertRaisesRegex(ValueError, 'archived reports'):
+            self.render(*([extra] * (outcome_matrix.MAX_REPORTS + 1)))
 
     def test_empty_archive_is_not_a_result(self):
         text = [el.text for el in ET.fromstring(self.render()).findall(NS + 'text')]
