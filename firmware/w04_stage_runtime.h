@@ -17,6 +17,9 @@ static BOOLEAN w04_stage_text(UINT8 *vmcb,W02State *s,UINT64 ip)
 #ifdef HV_W04_GUEST_CR0
 #include "w04_guest_cr_runtime.h"
 #endif
+#ifdef HV_W04_GUEST_CR3
+#include "w04_guest_cr3_runtime.h"
+#endif
 static const char *w04_stage_call_input(UINT8 *vmcb,UINT64 *g,W02State *s,UINT32 rva,UINT64 target)
 {
     UINT32 base=s->boot_base;
@@ -133,6 +136,16 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         stacked=w03_le64(w02_back(vmcb,frame,8));
         if (stacked!=s->post_ret[depth-1]) return "W04 STAGE CHANGED FRAME";
     } else if (rsp!=s->boot_rsp-40u || rva<W04InputRet || rva>W04MainCall) return "W04 EFI ENTRY PATH";
+#ifdef HV_W04_GUEST_CR3
+    W04RootSwitch *root=&s->root;
+    if (root->armed && rva!=W04RootWrite) root->armed=0;
+    if (root->accepted && !root->returned) {
+        if (!w04_root_guard(vmcb) || FIELD(UINT64,Cr3)!=root->requested || frame!=root->stack || stacked!=root->caller ||
+            (!root->retired ? (rva!=W04RootAdd || rsp+0x28!=frame || avail<4 ||
+                p[0]!=0x48 || p[1]!=0x83 || p[2]!=0xc4 || p[3]!=0x28) :
+                (rva!=W04RootRet || rsp!=frame || !avail || p[0]!=0xc3))) return "W04 CR3 EPILOGUE";
+    }
+#endif
     BOOLEAN handled=FALSE;
     const char *stop=w04_stage_context(vmcb,g,e,s,pc,p,avail,d,&handled);
     if (handled || stop) return stop;
@@ -141,6 +154,16 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     if (!d.n || d.n>avail || (!w04_one_page(pc,d.n) && !w04_stage_text(vmcb,s,(UINT64)pc+d.n-1))) return "W04 STAGE FETCH EXTENT";
 #ifdef HV_W04_GUEST_CR0
     if (rva==W04PagingCr0 || rva==W04PagingCr4) return w04_query_cr(vmcb,g,e,s,pc,frame,d);
+#endif
+#ifdef HV_W04_GUEST_CR3
+    if (rva==W04RootWrite) return w04_root_cr3(vmcb,g,e,s,pc,d,frame,stacked);
+    if (root->returned && d.k==W02Desc) {
+        s->stage_arg=w02_ea(vmcb,g,d); s->stage_arg_seen=TRUE;
+        switch ((d.modrm>>3)&7) {
+        case 0: return "W04 SGDT NOT EXECUTED"; case 1: return "W04 SIDT NOT EXECUTED";
+        case 2: return "W04 LGDT NOT EXECUTED"; default: return "W04 LIDT NOT EXECUTED";
+        }
+    }
 #endif
     if (d.k==W02Tsc || d.k==W02Msr) return w04_stage_clock(vmcb,g,e,s,pc,d);
 #ifdef HV_W04_GUEST_TSC_READ
@@ -193,6 +216,18 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     UINT64 next=FIELD(UINT64,Rip), after=FIELD(UINT64,Rsp);
     if (!w04_stack_page(vmcb,s) || !w04_stack_word(s,after)) return "W04 STAGE STACK ESCAPE";
     if (!external && !w04_stage_text(vmcb,s,next)) return "W04 STAGE TEXT ESCAPE";
+#ifdef HV_W04_GUEST_CR3
+    if (rva==W04RootLoad && !root->accepted) {
+        if (d.op!=0x8b || d.rex!=0x49 || d.modrm!=0x41 || d.disp!=8 || d.n!=4 || !s->alloc_mem ||
+            next!=(UINT64)pc+4 || !w04_source_private(vmcb,s->alloc_ea,8) ||
+            w03_le64(w02_back(vmcb,s->alloc_ea,8))!=FIELD(UINT64,Rax)) return "W04 CR3 CONTEXT LOAD";
+        root->armed=1; root->origin=s->alloc_ea; root->loaded=FIELD(UINT64,Rax);
+    }
+    if (root->accepted && !root->returned && rva==W04RootAdd) {
+        if (FIELD(UINT64,Cr3)!=root->requested || next!=(UINT64)pc+4 || after!=root->stack) return "W04 CR3 ADD EDGE";
+        root->retired=(UINT32)next;
+    }
+#endif
     if (direct || indirect) {
         if (next!=dst || after!=rsp-8 || w03_le64(w02_back(vmcb,after,8))!=(UINT64)pc+d.n) return "W04 STAGE CALL EDGE";
         if (external) {
@@ -208,6 +243,13 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         }
     } else if (ret) {
         if (!w04_handle_return_edge(frame,s->post_ret[depth-1],rsp,stacked,1,next,after)) return "W04 STAGE RETURN EDGE";
+#ifdef HV_W04_GUEST_CR3
+        if (root->accepted && !root->returned && rva==W04RootRet) {
+            if (next!=root->caller || FIELD(UINT64,Cr3)!=root->requested) return "W04 CR3 RETURN EDGE";
+            root->returned=(UINT32)next;
+            if (root->old!=root->requested) { --s->post_depth; return "W04 NEW ROOT RETURN"; }
+        }
+#endif
 #ifdef HV_W04_GUEST_CR0
         if (rva==W04PagingRet && !w04_query_return(&s->paging,frame,(UINT32)next,(UINT8)FIELD(UINT64,Rax)))
             return "W04 PAGING QUERY RETURN";

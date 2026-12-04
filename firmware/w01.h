@@ -236,6 +236,21 @@ static const char *run_standalone_l2(void *reservation)
         pkg_observe("CLOCK READS ",w02.stage_tsc_reads);
 #else
 #ifdef HV_W04_GUEST_CR0
+#ifdef HV_W04_GUEST_CR3
+        if (w02.root.seen) {
+            pkg_observe("ROOT SLOT ",w02.root.origin); pkg_observe("CR3 BEFORE ",w02.root.old);
+            pkg_observe("CR3 FROM RAX",w02.root.requested); pkg_observe("CR3 TRAPPED ",w02.root.trapped);
+            if (w02.root.trapped) pkg_observe("CR3 NRIP ",w02.root.nrip);
+            pkg_observe("CR3 ACCEPTED",w02.root.accepted);
+            if (w02.root.retired) pkg_observe("CR3 RETIRED ",w02.root.retired);
+            if (w02.root.returned) pkg_observe("CR3 RETURN ",w02.root.returned);
+            if (w02.root.fault) {
+                pkg_observe("WALK REASON ",w02.root.fault); pkg_observe("WALK VA ",w02.root.bad_va);
+                pkg_observe("WALK TABLE ",w02.root.bad_table); pkg_observe("WALK LEVEL ",w02.root.level);
+            }
+        } else
+#endif
+        {
         if (w02.w04_pc-w02.boot_base==W04PagingCr0 || w02.w04_pc-w02.boot_base==W04PagingCr4) {
             pkg_observe("EXIT NRIP ",FIELD(UINT64,NextRip)); pkg_observe("ASSISTS ",(UINT32)w02.paging.assists);
         }
@@ -250,6 +265,7 @@ static const char *run_standalone_l2(void *reservation)
         if (w02.paging.nrip[W04ReadCr4]) {
             pkg_observe("CR4 TO RAX ",w02.paging.value[W04ReadCr4]); pkg_observe("CR4 NRIP ",w02.paging.nrip[W04ReadCr4]);
             if (w02.paging.retired[W04ReadCr4]) pkg_observe("CR4 RETIRED ",w02.paging.retired[W04ReadCr4]);
+        }
         }
         if (w02.paging.returns) {
             pkg_observe("QUERY RETURN",w02.paging.first_return); pkg_observe("QUERY AL ",w02.paging.first_al);
