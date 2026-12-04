@@ -1,7 +1,7 @@
 name: Bench A runner qualification
 on:
   pull_request:
-    branches: [release/bench-a-runner, feature/w04-post153-runner, feature/w04-source-device-runner]
+    branches: [release/bench-a-runner, feature/w04-post153-runner, feature/w04-source-device-runner, feature/w04-campaign-handoff]
 permissions:
   contents: read
 jobs:
@@ -34,3 +34,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python -B -m unittest -v lab.tests.windows_campaign_package_test lab.tests.post153_package_test lab.tests.post154_package_test
+      - name: One owner decision across W04 builds (disposable host only)
+        shell: powershell
+        run: |
+          foreach ($test in 'w04_investigation_ledger_test','w04_investigation_bench_test','w04_investigation_scenario_test') {
+            & powershell.exe -NoProfile -NonInteractive -File ".\lab\tests\$test.ps1"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python -B -m unittest -v lab.tests.w04_investigation_package_test
