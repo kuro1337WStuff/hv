@@ -482,3 +482,22 @@ firmware\build.cmd l1-w04-guest-tsc-read
 ```
 
 Read back `build\hv-l1-w04-guest-tsc-read.iso` via its boot catalog, compare the selected ESP's `BOOTX64.EFI` with `build\L1W04TSC.EFI`, and compare its three guest members with the frozen input hashes. Host controls and ISO readback are not evidence that Windows resumed.
+
+### W04: Windows asks whether five-level paging is active
+
+[Trial 162](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7420440385) stopped **before** executing the CR0 read at `0x07eef5ab`. In the frozen image, `BlArchIsFiveLevelPagingActive` tests CR0.PG, EFER.LMA and CR4.LA57, in that order if paging and long mode are active. This is the static path, not a trace of any of these reads.
+
+`l1-w04-guest-cr0` admits that read-only query in its checked Windows call frame. A read of CR0/CR4 must produce its own SVM read exit at CPL0 with all CR intercepts armed, unchanged destination, exact faulting RIP and matching nRIP. When DecodeAssists is advertised, EXITINFO1 must also identify MOV and its destination. W02 transfers the live **guest VMCB** value into guest RAX; neither host CR is read or written for this request. Only the query's verified `RDMSR(C000_0080h)` gets W02's existing EFER result in EDX:EAX, with the internal VMRUN SVME bit excluded. The input must already be consistent with the W02 four-level long-mode guest (PE, PG, PAE, LME, LMA, long CS; NXE may vary). Unexpected EFER fields, including set RAZ/MBZ bits, are rejected, not silently normalized. No CR/EFER writes, new translations or additional MSR numbers are admitted. The clock profile remains unchanged.
+
+AMD64 APM vol. 2 (24593), §§3.1.1, 3.1.3, 3.1.7 (EFER fig. 3-9), 15.7.1 (nRIP), 15.8.1 (MOV CR decode assist), 15.9 (table 15-7) and 15.11 (MSR intercept); vol. 3 (24594), “MOV CRn” and “RDMSR”. These define the architectural values and receipts, not Windows instruction addresses.
+
+The three output rows show the first query's **modeled guest-register returns**, not native retirement of the privileged instructions. Each `NRIP` is the checked hardware resume address; the corresponding `RETIRED` row is the RIP **after the next instruction**, present only for a separate, successful native #DB. `QUERY RETURN` is the native RET destination after matching the saved stack word and restored RSP; `QUERY AL` is Windows' actual returned byte. Continue to the next bounded terminal. For `NOT EXECUTED`, `REQUEST ARG` is a decoded request and `EXIT` may still be the preceding exit. No field proves that winload or a kernel ran.
+
+From the provisioned worktree in an x64 VS developer shell, with the same trial-162 guest inputs:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_guest_cr_test.c /Fo"%TEMP%\w04_guest_cr.obj" /Fe"%TEMP%\w04_guest_cr.exe" && "%TEMP%\w04_guest_cr.exe"
+firmware\build.cmd l1-w04-guest-cr0
+```
+
+Qualify `build\hv-l1-w04-guest-cr0.iso` via its boot catalog: compare the selected ESP's `BOOTX64.EFI` to `build\L1W04CR0.EFI` and its three guest members to the frozen inputs. Host checks and ISO inspection do not witness guest execution.

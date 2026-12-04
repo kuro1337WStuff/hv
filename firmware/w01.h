@@ -188,6 +188,9 @@ static const char *run_standalone_l2(void *reservation)
     if (!(r[2]&4) || !(r[3]&(1u<<20))) return "SVM NX REQUIRED";
     __cpuid(r,(int)0x8000000au);
     if ((r[3]&9)!=9 || (UINT32)r[1]<2) return "NPT NRIP ASID";
+#ifdef HV_W04_GUEST_CR0
+    w02.paging.assists=(r[3]&(1u<<7))!=0; /* MOV CRx EXITINFO1 is defined only with SVM DecodeAssists */
+#endif
     if ((__readcr4()&((1u<<12)|(1u<<23))) || (__readmsr(MSR_VM_CR)&(1u<<4))) return "HOST SVM MODE";
     UINT64 efer=__readmsr(MSR_EFER);
     if ((efer&(SVME|0x800))!=0x800) return "HOST EFER";
@@ -232,12 +235,33 @@ static const char *run_standalone_l2(void *reservation)
         if (w02.stage_fwret) pkg_observe("FW STATUS ",w02.stage_fwstatus);
         pkg_observe("CLOCK READS ",w02.stage_tsc_reads);
 #else
+#ifdef HV_W04_GUEST_CR0
+        if (w02.w04_pc-w02.boot_base==W04PagingCr0 || w02.w04_pc-w02.boot_base==W04PagingCr4) {
+            pkg_observe("EXIT NRIP ",FIELD(UINT64,NextRip)); pkg_observe("ASSISTS ",(UINT32)w02.paging.assists);
+        }
+        if (w02.paging.nrip[W04ReadCr0]) {
+            pkg_observe("CR0 TO RAX ",w02.paging.value[W04ReadCr0]); pkg_observe("CR0 NRIP ",w02.paging.nrip[W04ReadCr0]);
+            if (w02.paging.retired[W04ReadCr0]) pkg_observe("CR0 RETIRED ",w02.paging.retired[W04ReadCr0]);
+        }
+        if (w02.paging.nrip[W04ReadEfer]) {
+            pkg_observe("EFER EDX:EAX",w02.paging.value[W04ReadEfer]); pkg_observe("EFER NRIP ",w02.paging.nrip[W04ReadEfer]);
+            if (w02.paging.retired[W04ReadEfer]) pkg_observe("EFER RETIRED",w02.paging.retired[W04ReadEfer]);
+        }
+        if (w02.paging.nrip[W04ReadCr4]) {
+            pkg_observe("CR4 TO RAX ",w02.paging.value[W04ReadCr4]); pkg_observe("CR4 NRIP ",w02.paging.nrip[W04ReadCr4]);
+            if (w02.paging.retired[W04ReadCr4]) pkg_observe("CR4 RETIRED ",w02.paging.retired[W04ReadCr4]);
+        }
+        if (w02.paging.returns) {
+            pkg_observe("QUERY RETURN",w02.paging.first_return); pkg_observe("QUERY AL ",w02.paging.first_al);
+        }
+#else
         pkg_observe("RDTSC READS ",w02.stage_tsc_reads); pkg_observe("MSR TSC READ",w02.tsc_answers);
         if (w02.tsc_answers) {
             pkg_observe("TSC PC ",w02.tsc_pc); pkg_observe("TSC NRIP ",w02.tsc_nrip);
             pkg_observe("TSC EDX:EAX ",w02.tsc_value);
             if (w02.tsc_retired) pkg_observe("AFTER RETIRE",w02.tsc_retired);
         }
+#endif
         if (w02.stage_arg_seen) pkg_observe("REQUEST ARG ",w02.stage_arg);
 #endif
         if (w02.stage_msr_seen) pkg_observe("MSR INDEX ",w02.stage_msr);
