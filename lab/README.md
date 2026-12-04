@@ -30,6 +30,29 @@ For all five standalone profiles in dependency order, use `python lab/hv_queue.p
 
 For a manual handoff instead, `run --stage-only` builds/stages without starting a worker and prints a command for an existing administrator console. Staging is not a guest PASS.
 
+### Firmware build modes
+
+Use `firmware\build.cmd <profile> [debug|release]` from the repository root. These commands build only; they do not stage or boot a VM.
+
+```powershell
+firmware\build.cmd l1-package           # build/hv-l1-package.iso
+firmware\build.cmd l1-package debug     # build/debug/hv-l1-package.iso
+firmware\build.cmd l1-package release   # build/release/hv-l1-package.iso
+firmware\build.cmd npt-cross release    # build/release/hv-npt-cross.iso
+```
+
+| Mode | Native x64 EFI (MSVC/MASM) | Cross ELF (`npt-cross`, `npt-broadcast`) |
+|---|---|---|
+| Omitted | Original `/O1`, full evidence screen | Original `-O2`, full evidence screen |
+| `debug` | `/Od`, C and assembly symbols; PDB beside the EFI; optional exit trace on | `-Og`, DWARF and frame pointers |
+| `release` | `/O2`; optional exit collection and formatting compiled out | `-O3`; required per-CPU exit samples and flush evidence retained |
+
+`probe` names the read-only boot probe (`firmware\build.cmd` with no arguments still builds it). Explicit modes separate objects, payloads, symbols and ISOs under `build/<mode>/`; only dependencies in `build/tools/` are shared. The output ISO keeps its profile's existing **filename**. Unknown profiles or modes and extra arguments fail before fetching tools. Missing tools, compilation, link or packaging failures return a nonzero exit status; an existing ISO is not evidence that the new build succeeded.
+
+Release removes optional evidence such as per-exit register dumps, not bounds checks, feature gates, stop reasons, NPT protections or guest-state validation. The package still checks the captured guest UART marker; `forensic-write` still reports and validates the fault it exists to diagnose. Neither mode assumes an instruction set beyond the existing target and fixture feature checks. The queue above still uses the omitted mode and its reviewed screen digests; do not substitute a release image for an evidence run.
+
+A successful build is not a guest pass or a speed measurement. Compare times only for matched workloads on the same host with independent runs. In particular the W04 Windows investigation's single-step receipts are required evidence: compiling an optimized image does not turn that investigation into a production run.
+
 ### Test profiles
 
 `l1-handoff` tests L1 without an L2 guest. Run `python lab/hv_queue.py run --session --rebuild l1-handoff`. Use a fresh session that supports serial capture, or omit `--session` to use a one-batch worker. The VM must already expose COM1 at `\\.\pipe\HV-SVM-L1-COM1`; close any serial viewer first. The worker requests evidence after boot and saves `l1-handoff.serial` in the run directory. Acceptance requires the ordered handoff, memory ownership, expected allocation failure and halt markers **and** the matching framebuffer terminal. A screenshot alone is not a serial test.
