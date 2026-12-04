@@ -539,3 +539,20 @@ firmware\build.cmd l1-w04-guest-gdtr
 ```
 
 Read back `build\hv-l1-w04-guest-gdtr.iso` through its boot catalog. Compare the selected ESP's `BOOTX64.EFI` to `build\L1W04GDT.EFI` and all three guest members to the frozen inputs. Only a new guest run can establish which loads or retirements occurred.
+
+### W04: restore the GDT from pinned guest firmware
+
+[Trial 165](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7421064209) intercepted LGDT (`0x6b`) and read a private ten-byte operand naming guest `0xfffffeb0` through `0xfffffeef` inclusive. The RAM-only profile rejected that span with `DT LOADED=0`; no successor ran. Independently, the manager matched the 64 bytes at offset `0x37beb0` of the catalog-qualified `W03CODE.FD` to SHA-256 `50c8805600d2c5d3c2e667fc7e16772116b938640549ce7577782486e547f2cb`. That is **offline** provenance, not proof of a live mapping or a reason to hardcode a new table address.
+
+`l1-w04-firmware-gdt` retains the RAM-only rule for the instruction operand, the IDT, and all previous profiles. For GDTR only, it can also admit the full table in the guest CODE member. The original reset path authenticates the entire CODE file and the VTF page, checks the protected-mode transfer, and now samples **guest** GDTR at the first native protected-mode landing. The later base and inclusive limit must match both that sample and the descriptor context actually saved by the guest. A nearby GDT, wrong limit, high alias or span crossing VARS/CODE or 4 GiB is not accepted.
+
+With the live guest CR3, every table page must have an identity-readable four-level guest walk through owned page tables. Independently, all three NPT ancestors and each 4 KiB flash leaf must name the reservation backing for that exact file page. The live leaf must be present, read-only and NX, as established by W02 after leaving the reset vector. No code grants permissions, copies a substitute table or modifies any descriptor. A target in private RAM retains the earlier path. `VTF GDT RO=1` certifies this firmware provenance check **only**; `DT LOADED` still requires the verified VMCB result, `DT PERSIST` a later checked exit, and `LDTR RETIRED` its own native #DB. The profile does not implement a flash-backed IDT, non-null LLDT or far return. `GDT WALK ERR` uses the reason/level encoding of the CR3 runbook above.
+
+AMD64 APM vol. 2 (24593), §§14.4–14.5 (initializing protected/long mode and installing descriptor tables); vol. 3 (24594), “LGDT”. The 64-bit instruction reads a ten-byte pseudo-descriptor. It does not write the referenced GDT. This admission does not authorize subsequent hardware writes, including descriptor accessed-bit updates, if those would be needed for a later operation.
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_firmware_gdt_test.c /Fo"%TEMP%\w04_firmware_gdt.obj" /Fe"%TEMP%\w04_firmware_gdt.exe" && "%TEMP%\w04_firmware_gdt.exe"
+firmware\build.cmd l1-w04-firmware-gdt
+```
+
+Use the provisioned x64 VS developer shell and frozen guest members. For media qualification read `build\hv-l1-w04-firmware-gdt.iso` via its boot catalog, compare the selected `BOOTX64.EFI` with `build\L1W04FGD.EFI`, and recheck every guest member against its frozen hash. Only a new guest run can witness acceptance.

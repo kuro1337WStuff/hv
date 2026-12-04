@@ -9,6 +9,10 @@ extern void W01LoadGdtr(const UINT8 *gdtr);
 typedef struct {
     UINT64 entries, steps, reset_pc, reset_raw, reset_info, reset_exit, before, bytes;
     UINT64 cpuid, efer_io, reached32, reached64;
+#ifdef HV_W04_FIRMWARE_GDT
+    UINT64 vtf_gdt;
+    UINT32 vtf_gdt_limit; /**< Guest GDTR sampled at the reviewed VTF's first native protected-mode landing. */
+#endif
 } W01Evidence;
 
 static void w01_reset(UINT8 *vmcb)
@@ -130,6 +134,11 @@ static const char *w01_trace(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
             if (x!=0x41 || !(FIELD(UINT64,Flags)&0x100) ||
                 (FIELD(UINT64,Dr6)&0xe00fu)!=0x4000) return "EXPECTED STEP";
             ++e->steps;
+#ifdef HV_W04_FIRMWARE_GDT
+            if (!e->vtf_gdt && e->reached32 && FIELD(UINT16,Cs)==0x10 && FIELD(UINT64,Rip)==e->reached32) {
+                e->vtf_gdt=FIELD(UINT64,0x468); e->vtf_gdt_limit=FIELD(UINT32,0x464);
+            }
+#endif
         } else {
             if (FIELD(UINT64,Rip)!=before_ip) return "INTERCEPT RIP";
             const char *error=w01_intercept(vmcb,gpr,code,k,e);
@@ -241,6 +250,13 @@ static const char *run_standalone_l2(void *reservation)
         if (w02.dt.context) {
             pkg_observe("DT CONTEXT ",w02.dt.context); pkg_observe("DT TRAPPED ",w02.dt.trapped);
             pkg_observe("DT LOADED ",w02.dt.loaded); pkg_observe("DT PERSIST ",w02.dt.survived);
+#ifdef HV_W04_FIRMWARE_GDT
+            if (w02.dt.sampled&1) pkg_observe("VTF GDT RO ",w02.dt.firmware_gdt);
+            if (w02.dt.firmware_walk_error) {
+                pkg_observe("GDT WALK ERR",w02.dt.firmware_walk_error); pkg_observe("WALK LEVEL ",w02.root.level);
+                pkg_observe("WALK TABLE ",w02.root.bad_table);
+            }
+#endif
             if (w02.dt.sampled&1) {
                 pkg_observe("GDTR BASE ",w02.dt.base[0]); pkg_observe("GDTR LIMIT ",w02.dt.limit[0]);
             }

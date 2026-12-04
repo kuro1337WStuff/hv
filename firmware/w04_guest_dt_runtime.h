@@ -10,6 +10,34 @@ static BOOLEAN w04_dt_private(UINT8 *vmcb,UINT64 a,UINTN n)
     }
     return TRUE;
 }
+#ifdef HV_W04_FIRMWARE_GDT
+#include "w04_firmware_gdt.h"
+_Static_assert((UINT64)W01_FLASH_GPA+W01VarsBytes==W01_CODE_GPA &&
+               (UINT64)W01_CODE_GPA+W01CodeBytes==0x100000000ull,"pinned split flash extent");
+/** Prove a read through the live guest root and the fixed split-flash NPT for each page. The
+ * early CODE hash and VTF page pin cover these reservation bytes. This predicate changes no mapping. */
+static const char *w04_dt_firmware(UINT8 *vmcb,const W01Evidence *e,W02State *s,unsigned which)
+{
+    W04GuestDt *t=&s->dt;
+    UINT64 base=t->base[which]; unsigned limit=t->limit[which];
+    if (!w04_fw_gdt_matches(which,base,limit,e->vtf_gdt,e->vtf_gdt_limit,s->stage_ctx.gdt,s->stage_ctx.gdlim))
+        return "W04 DT NOT VTF GDT";
+    if (!w04_fw_gdt_span(base,limit,W01_CODE_GPA,W01CodeBytes)) return "W04 GDT CODE RANGE";
+    for (UINT64 q=base&~4095ull;q<=base+limit;q+=W01Page) {
+        UINTN k=(UINTN)((q-W01_FLASH_GPA)/W01Page), pt=k/512;
+        if (!w04_fw_gdt_npt(w01_table(vmcb,Pml4)[0],w01_table(vmcb,W01Pdpt)[3],w01_table(vmcb,W01PdFlash)[510+pt],
+                *w01_code_leaf(vmcb,(UINT32)q),(UINTN)w01_page(vmcb,W01Pdpt),(UINTN)w01_page(vmcb,W01PdFlash),
+                (UINTN)w01_page(vmcb,W01PtFlash+pt),(UINTN)w01_page(vmcb,W01Flash+k))) return "W04 GDT FLASH NPT";
+        /* Follow only guest RAM tables with their independently verified, private NPT backing.
+         * No execute or write request: this is a read of the guest's table. */
+        t->firmware_walk_error=w04_root_walk(&s->root,FIELD(UINT64,Cr3),(UINT32)q,s->boot_rsp&~4095u,0,0,
+                                            (FIELD(UINT64,GuestEfer)&0x800)!=0,w04_root_word,vmcb);
+        if (t->firmware_walk_error) return "W04 GDT GUEST WALK";
+    }
+    t->firmware_gdt=1;
+    return NULL;
+}
+#endif
 static BOOLEAN w04_dt_live(UINT8 *vmcb,const W04GuestDt *t,unsigned which)
 {
     UINTN off=which?0x480:0x460;
@@ -58,6 +86,11 @@ static const char *w04_dt_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s,
     if (!w04_dt_private(vmcb,ea,10)) return "W04 DT SOURCE RANGE";
     const UINT8 *bytes=w02_back(vmcb,ea,10);
     t->limit[which]=w04_ctx_u16(bytes); t->base[which]=w04_ctx_u64(bytes+2); t->sampled|=bit;
+#ifdef HV_W04_FIRMWARE_GDT
+    if (!w02_ram(t->base[which],(UINTN)t->limit[which]+1)) {
+        const char *error=w04_dt_firmware(vmcb,e,s,which); if (error) return error;
+    } else
+#endif
     if (!w04_dt_extent(t->base[which],t->limit[which],W02RamBytes) ||
         !w04_dt_private(vmcb,t->base[which],(UINTN)t->limit[which]+1)) return "W04 DT TABLE RANGE";
     if (!w04_ctx_desc(bytes,which?s->stage_ctx.idlim:s->stage_ctx.gdlim,which?s->stage_ctx.idt:s->stage_ctx.gdt))

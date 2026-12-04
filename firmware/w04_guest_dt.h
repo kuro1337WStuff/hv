@@ -7,6 +7,10 @@ enum { W04DtEntry=0x14b040,W04DtLocal=0x14b047,W04DtFar=0x14b05c,W04DtCaller=0x1
 typedef struct {
     unsigned long long base[2], context, far_ip, far_cs;
     unsigned limit[2], frame, trapped, sampled, loaded, survived, nrip[2], local_seen, selector, local_after, far_seen;
+#ifdef HV_W04_FIRMWARE_GDT
+    unsigned firmware_gdt; /**< Full flash span, original guest table and current two-stage read permissions verified. */
+    unsigned firmware_walk_error; /**< W04Root or W02Walk denial, never a guest physical address. */
+#endif
 } W04GuestDt;
 /** Match the two unprefixed memory instructions in this measured leaf, and only their validated
  * context slots. DEPTH and a checked guest return word establish the call frame on the runtime side. */
