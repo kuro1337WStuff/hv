@@ -682,3 +682,22 @@ firmware\build.cmd l1-w04-boot-cpuid
 ```
 
 Use the provisioned x64 VS developer shell and frozen W03 members. Read back `build\hv-l1-w04-boot-cpuid.iso` via its boot catalog and compare the selected boot executable with `build\L1W04CPU.EFI` and all guest members with their pins. The new firmware-visible hypervisor bit may itself select a different path; neither static disassembly nor host tests prove that Windows reached or consumed any particular reply.
+
+### W04: original DXE `GetMemoryMap`
+
+Trial 171 reached the guest's `BootServices+0x38` entry, not its return. `l1-w04-boot-memory-map` continues only that service after a native Windows CALL, an authenticated table-slot load, a matching push and the sealed relocated DxeCore entry. It does not call host UEFI. The x64 EFI arguments in order are `RCX=MemoryMapSize*`, `RDX=MemoryMap`, `R8=MapKey*`, `R9=DescriptorSize*` and `[entry RSP+0x28]=DescriptorVersion*`. The fifth **slot** contains the pointer, not the 32-bit version. No input pointer is dereferenced on the authority of its numeric value alone.
+
+Non-null output storage must be aligned, non-overlapping, writable private NX guest RAM. Scalar destinations are in the original Windows stack above the service frame and clear of tracked return words. A non-stack map buffer additionally requires a native return from the pinned Windows heap allocation of the requested size, the same upper caller's retry and a bounded walk excluding all current paging structures. The service cannot write outside its checked scalar outputs, map capacity, native scratch/home slots and the pinned DXE lock/TPL fields. Sealed text, the service table and the caller's return word are not output storage. A denied pointer or unexpected callback is a boundary, never an instruction to supply a buffer or implement a device.
+
+`w04_boot_map.h` defines the state/receipt contract; `w04_boot_map_runtime.h` binds it to the live guest. The native service walks the guest's current lists; the map key must come from its own relocated DXE global. Native single-step receipts cover the map routines, directly called helpers, bounded `REP MOVS/STOS`, saved return addresses and EFI nonvolatile integer registers. No other firmware method or event callback is admitted. Caps: four Windows-initiated map calls, 64 KiB per buffer, 16 nested DXE calls and 65,536 DXE retirement receipts **in total**. Earlier Windows, time and global entry limits remain. Nothing allocates a retry buffer on Windows' behalf or executes `ExitBootServices`.
+
+Interpret terminal rows using UEFI Specification 2.11 §7.2.3 (`GetMemoryMap`). `CALL:ENTRY`, `FRAME:CALLER`, pointers and `INPUT BYTES` are call evidence, not a status. `STORE:VALID` contains two independent five-bit masks in argument order (size=1, buffer write=2, key=4, stride=8, version=16); a raw store is not necessarily an ABI result. `EFI_BUFFER_TOO_SMALL` validates only the increased size. `EFI_INVALID_PARAMETER` validates no output. Success needs native output stores, the actual key, returned size ≤ capacity, an integral count at the **returned** stride and valid page intervals for each version-1 descriptor. `COUNT:TYPE0`, `PHYS0` and `PAGES0` describe only the first descriptor and total count; described physical addresses are never followed. `RETURN:STEP` distinguishes the verified Windows return PC from a later actual Windows instruction. `STATUS:READS`, `SIZE READ PC`, `DESC READ PC` and `BRANCH:NEXT` are optional caller receipts, not conclusions drawn from disassembly. A new `SERVICE OFF` and push can be a subsequent, **unexecuted** request. A prior clean `#DB` is not evidence that a decoded-but-rejected operation ran.
+
+From the provisioned x64 Visual Studio developer shell:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_boot_map_test.c /Fo"%TEMP%\w04_boot_map.obj" /Fe"%TEMP%\w04_boot_map.exe" && "%TEMP%\w04_boot_map.exe"
+firmware\build.cmd l1-w04-boot-memory-map
+```
+
+Before any separately authorized guest run, read the selected EFI back from `build\hv-l1-w04-boot-memory-map.iso`'s boot catalog and compare it with `build\L1W04MAP.EFI`; compare the frozen guest members against their W03 pins. The host controls test bounds and receipt rejection, not a map, a retry or a Windows boot outcome.

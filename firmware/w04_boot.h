@@ -48,6 +48,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_BOOT_CPUID) && !defined(HV_W04_GUEST_IF)
 #error HV_W04_BOOT_CPUID requires the verified isolated guest context return
 #endif
+#if defined(HV_W04_BOOT_MAP) && !defined(HV_W04_BOOT_CPUID)
+#error HV_W04_BOOT_MAP requires the sealed staged Windows caller
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
@@ -299,9 +302,15 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
 #ifdef HV_W04_ALLOCATE_RETURN
         if (s->alloc_start) limit=s->alloc_start+W04AllocLimit;
 #endif
+#ifdef HV_W04_BOOT_MAP
+        limit+=s->map.steps; /* Private map allowance only for actual, counted DXE steps; no reset on retry. */
+#endif
         if (s->w04_steps>=limit || e->entries>=4000000 || s->ops>=8000000) return "W04 STEP BUDGET";
         if (__readmsr(0x40000020)-s->start>=440000000ull) return "W04 TIME BUDGET";
         UINT64 ip=FIELD(UINT64,Rip);
+#ifdef HV_W04_BOOT_MAP
+        if (s->map.active) { text=s->relocated[W02Peims]+w02_dxe.rva; end=text+w02_dxe.len; }
+#endif
         if (!w02_inside(ip,text,end-text)) return "W04 UNCLASSIFIED TRANSFER";
         UINT32 pc=(UINT32)ip, page=pc&~0xfffu; e->before=s->w04_pc=pc; s->w04_target=0;
 #ifdef HV_W04_ALLOCATE_RETURN
@@ -326,6 +335,14 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         const UINT8 *p=w02_back(vmcb,pc,15); /* decoder requires 15 bytes of owned backing */
         if (!p) return "W04 DECODE EXTENT";
         W02Insn d=w02_decode(p,end-pc);
+#ifdef HV_W04_BOOT_MAP
+        if (s->map.active) {
+            const char *stop=w04_map_step(vmcb,g,e,s,pc,d);
+            if (stop) return stop;
+            if (!s->map.active) { text=s->boot_base+W03_TEXT_RVA; end=text+W03_TEXT_LEN; }
+            continue;
+        }
+#endif
 #ifdef HV_W04_APP_HANDOFF
         if (s->stage_start) {
 #ifdef HV_W04_GUEST_TSC_READ

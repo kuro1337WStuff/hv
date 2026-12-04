@@ -247,6 +247,37 @@ static const char *run_standalone_l2(void *reservation)
 #ifdef HV_W04_GUEST_IF
 #ifdef HV_W04_BOOT_CPUID
     pkg_observe("FW HVP:HV ID",((UINT64)w02.boot_cpu.fw_hvp<<32)|w02.boot_cpu.fw_id);
+#ifdef HV_W04_BOOT_MAP
+    if (w02.map.calls) {
+        const W04BootMap *m=&w02.map;
+        pkg_observe("CALL:ENTRY ",((UINT64)m->call<<32)|m->entry); pkg_observe("FRAME:CALLER",((UINT64)m->frame<<32)|m->caller);
+        pkg_observe("SIZE PTR ",m->arg[0]); pkg_observe("MAP PTR ",m->arg[1]); pkg_observe("KEY PTR ",m->arg[2]); pkg_observe("STRIDE PTR ",m->arg[3]);
+        if (m->fifth) { pkg_observe("FIFTH SLOT ",m->fifth); pkg_observe("VERSION PTR ",m->arg[4]); }
+        if (m->capacity_seen) pkg_observe("INPUT BYTES ",m->capacity);
+        pkg_observe("CALLS:RETS ",((UINT64)m->calls<<32)|m->returns); pkg_observe("STEPS:DECODE",((UINT64)m->steps<<32)|m->decode);
+        if (m->data_seen) pkg_observe("MAP DATA EA ",m->ea);
+        pkg_observe("STORE:VALID ",((UINT64)m->stores<<32)|m->valid);
+        if (m->stores&1) pkg_observe("DXE SIZE ",m->value[0]);
+        if (m->stores&4) pkg_observe("DXE KEY ",m->value[2]);
+        if (m->stores&8) pkg_observe("DXE STRIDE ",m->value[3]);
+        if (m->stores&16) pkg_observe("DXE VERSION ",m->value[4]);
+        if (m->desc_count) {
+            pkg_observe("COUNT:TYPE0 ",((UINT64)m->desc_count<<32)|m->first_type);
+            pkg_observe("PHYS0 ",m->first_phys); pkg_observe("PAGES0 ",m->first_pages);
+            if (m->descriptor_read) pkg_observe("DESC READ PC",m->descriptor_read);
+        }
+        if (m->returned) { pkg_observe("RETURN:STEP ",((UINT64)m->returned<<32)|m->resumed); pkg_observe("EFI STATUS ",m->status); }
+        if (!m->active && w02.guest_if.decoded_pc==w02.w04_pc)
+            pkg_observe("WIN PC:OP ",((UINT64)w02.w04_pc<<32)|w02.guest_if.decoded_op);
+        if (m->status_read || m->read_mask) pkg_observe("STATUS:READS",((UINT64)m->status_read<<32)|m->read_mask);
+        if (m->first_size_read) pkg_observe("SIZE READ PC",m->first_size_read);
+        if (m->decision) pkg_observe("BRANCH:NEXT ",((UINT64)m->decision<<32)|m->decision_next);
+        if (m->calls>1 && m->first_return) { pkg_observe("FIRST STATUS",m->first_status); if (m->first_stores&1) pkg_observe("FIRST SIZE ",m->first_size);
+            pkg_observe("FIRST RET:PC",((UINT64)m->first_return<<32)|m->first_step); }
+        if (w02.stage_target) pkg_observe("CALL DEST ",w02.stage_target);
+        if (w02.stage_result_seen) pkg_observe("NT STATUS ",w02.stage_result);
+    } else
+#endif
     if (w02.boot_cpu.calls) {
         const W04BootCpu *q=&w02.boot_cpu;
         pkg_observe("ARCH RETURN ",w02.guest_if.arch_return);
