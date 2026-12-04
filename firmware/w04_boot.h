@@ -305,11 +305,17 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
 #ifdef HV_W04_BOOT_MAP
         limit+=s->map.steps; /* Private map allowance only for actual, counted DXE steps; no reset on retry. */
 #endif
+#ifdef HV_W04_DXE_BINDING
+        limit+=s->binding.steps; /* separately bounded native allocation; no reset of the Windows budget */
+#endif
         if (s->w04_steps>=limit || e->entries>=4000000 || s->ops>=8000000) return "W04 STEP BUDGET";
         if (__readmsr(0x40000020)-s->start>=440000000ull) return "W04 TIME BUDGET";
         UINT64 ip=FIELD(UINT64,Rip);
 #ifdef HV_W04_BOOT_MAP
         if (s->map.active) { text=s->relocated[W02Peims]+w02_dxe.rva; end=text+w02_dxe.len; }
+#endif
+#ifdef HV_W04_DXE_BINDING
+        if (s->binding.active) { text=s->relocated[W02Peims]+w02_dxe.rva; end=text+w02_dxe.len; }
 #endif
         if (!w02_inside(ip,text,end-text)) return "W04 UNCLASSIFIED TRANSFER";
         UINT32 pc=(UINT32)ip, page=pc&~0xfffu; e->before=s->w04_pc=pc; s->w04_target=0;
@@ -335,6 +341,14 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         const UINT8 *p=w02_back(vmcb,pc,15); /* decoder requires 15 bytes of owned backing */
         if (!p) return "W04 DECODE EXTENT";
         W02Insn d=w02_decode(p,end-pc);
+#ifdef HV_W04_DXE_BINDING
+        if (s->binding.active) {
+            const char *stop=w04_bound_step(vmcb,g,e,s,pc,d);
+            if (stop) return stop;
+            if (!s->binding.active) { text=s->boot_base+W03_TEXT_RVA; end=text+W03_TEXT_LEN; }
+            continue;
+        }
+#endif
 #ifdef HV_W04_BOOT_MAP
         if (s->map.active) {
             const char *stop=w04_map_step(vmcb,g,e,s,pc,d);

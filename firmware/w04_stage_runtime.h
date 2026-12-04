@@ -88,6 +88,10 @@ static const char *w04_stage_returned(UINT8 *vmcb,W02State *s,UINT32 rva)
 #ifdef HV_W04_BOOT_MAP
 #include "w04_boot_map_runtime.h"
 #endif
+#ifdef HV_W04_DXE_BINDING
+#include "w04_dxe_binding_runtime.h"
+#include "w04_bound_pages_runtime.h"
+#endif
 
 /** RDTSC uses the inherited W02 device. Other than the opt-in CPL0 TSC read alias, MSRs are terminal. */
 static const char *w04_stage_clock(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s,UINT32 pc,W02Insn d)
@@ -239,6 +243,10 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     BOOLEAN direct=d.op==0xe8 && d.n==5, indirect=d.op==0xff && sub==2, ret=d.op==0xc3 && d.n==1;
     UINT64 dst=0, slot=0, service=0, load_ea=0, load_value=0;
     BOOLEAN external=FALSE;
+#ifdef HV_W04_DXE_BINDING
+    W04DxeBinding *bound=&s->binding;
+    stop=w04_bind_before(vmcb,g,e,s,pc,d,p,frame,&slot); if (stop) return stop;
+#endif
     if (direct || indirect) {
         if (depth>=W04PostDepth || !w04_stack_word(s,rsp-8)) return "W04 STAGE CALL DEPTH";
         if (direct) dst=(UINT64)pc+d.n+(INT64)(INT32)w04_post_u32(p+1);
@@ -272,6 +280,27 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     UINT64 next=FIELD(UINT64,Rip), after=FIELD(UINT64,Rsp);
     if (!w04_stack_page(vmcb,s) || !w04_stack_word(s,after)) return "W04 STAGE STACK ESCAPE";
     if (!external && !w04_stage_text(vmcb,s,next)) return "W04 STAGE TEXT ESCAPE";
+#ifdef HV_W04_DXE_BINDING
+    stop=w04_bind_after(vmcb,g,e,s,pc,next,rsp,after,d); if (stop) return stop;
+    if (bound->returned) {
+        if (pc==bound->returned && !bound->caller_step) {
+            if (d.op!=0x0f || d.op2!=0x1f || d.n!=3 || next!=pc+3 || rsp!=after) return "W04 BIND CALLER NOP";
+            bound->caller_step=(UINT32)next;
+        } else if (rva==0x33484 && pc==bound->caller_step) {
+            if (d.op!=0x8b || d.rex!=0x48 || d.modrm!=0xf8 || next!=pc+3 || g[5]!=bound->status) return "W04 BIND STATUS COPY";
+            bound->win_copy=pc;
+        } else if (rva==0x9b1e4 && bound->upper_return) {
+            unsigned neg=bound->nt_status>>31;
+            if (d.op!=0x0f || d.op2!=0x88 || d.n!=6 || ((FIELD(UINT64,Flags)>>7)&1)!=neg ||
+                next!=(UINT64)s->boot_base+(neg?0x9b76b:0x9b1ea)) return "W04 BIND NT BRANCH";
+            bound->branch=pc; bound->branch_to=(UINT32)next;
+        } else if (rva==0x9b1ea && pc==bound->branch_to) {
+            if (!bound->is_loader || d.op!=0x8b || d.rex!=0x48 || d.modrm!=0x4d || next!=pc+4 ||
+                !s->alloc_mem || s->alloc_ea!=bound->args[3] || g[1]!=bound->output) return "W04 BIND WINDOWS OUTPUT";
+            bound->read_pc=pc; /* Continue the original Windows path; this receipt admits no new service. */
+        }
+    }
+#endif
 #ifdef HV_W04_BOOT_MAP
     if (map->returned && !external) {
         if (pc==map->returned && !map->resumed) {
@@ -322,6 +351,10 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         if (next!=dst || after!=rsp-8 || w03_le64(w02_back(vmcb,after,8))!=(UINT64)pc+d.n) return "W04 STAGE CALL EDGE";
         if (external) {
             s->w04_service=(UINT32)service; s->stage_efi_push=pc+d.n;
+#ifdef HV_W04_DXE_BINDING
+            if (rva==W04BindCall && bound->upper && service==offsetof(EFI_BOOT_SERVICES,AllocatePages))
+                return w04_bound_begin(vmcb,g,s,pc,next,(UINT32)after,pc+d.n);
+#endif
 #ifdef HV_W04_BOOT_MAP
             if (service==offsetof(EFI_BOOT_SERVICES,GetMemoryMap))
                 return w04_map_begin(vmcb,g,s,pc,(UINT32)after,pc+d.n,next);
@@ -329,6 +362,9 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
             return service?"W04 BOOT SERVICE REQUEST":"W04 DXE CALL SLOT UNKNOWN";
         }
         s->post_sp[depth]=(UINT32)after; s->post_ret[depth]=pc+d.n; ++s->post_depth;
+#ifdef HV_W04_DXE_BINDING
+        if (rva==W04BindUpper && direct) return w04_bind_upper(vmcb,g,s,pc,(UINT32)after,(UINT32)frame,next);
+#endif
 #ifdef HV_W04_BOOT_MAP
         if (depth && rva==0x324e0 && direct && dst==(UINT64)s->boot_base+0x94bf4 && map->valid==1 &&
             heap_size==map->value[0] && heap_size<=W04MapMax) {
@@ -354,6 +390,16 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         }
     } else if (ret) {
         if (!w04_handle_return_edge(frame,s->post_ret[depth-1],rsp,stacked,1,next,after)) return "W04 STAGE RETURN EDGE";
+#ifdef HV_W04_DXE_BINDING
+        if (bound->returned && next==(UINT64)s->boot_base+0x3349b && bound->win_copy) {
+            bound->nt_return=(UINT32)next; bound->nt_status=(UINT32)FIELD(UINT64,Rax);
+        }
+        if (rva==0x334b5 && bound->nt_return) {
+            if (frame!=bound->wrapper || next!=(UINT64)s->boot_base+W04BindUpperRet ||
+                (UINT32)FIELD(UINT64,Rax)!=bound->nt_status) return "W04 BIND WRAPPER RET";
+            bound->upper_return=(UINT32)next;
+        }
+#endif
 #ifdef HV_W04_BOOT_MAP
         if (map->heap_frame && frame==map->heap_frame && next==map->heap_ret) {
             map->heap_base=FIELD(UINT64,Rax); map->heap_frame=0;
