@@ -1,0 +1,9 @@
+{
+  "title": "W04 application-entry builder return",
+  "records": [
+    {"label": "App-entry builder returned with empty filename", "scope": "nested", "status": "passed", "trial": "160", "commit": "6806c039463a", "source": "journal/trials/160.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "160", "commit": "6806c039463a", "source": "journal/trials/160.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "160", "commit": "6806c039463a", "source": "journal/trials/160.md"}
+  ],
+  "comparisons": []
+}
