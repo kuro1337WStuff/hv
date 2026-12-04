@@ -607,3 +607,26 @@ firmware\build.cmd l1-w04-segment-state
 ```
 
 Read `build\hv-l1-w04-segment-state.iso` via its boot catalog; compare the ESP boot executable to `build\L1W04SST.EFI` and all three guest members to the frozen hashes. `l1-w04-segment-restore` remains the original reproduction profile. Neither host controls nor image readback prove a guest return.
+
+### W04: did the guest restore the descriptor's full byte limit?
+
+[Trial 168](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7421684698) reached `0x38:0x07f2e05e`, RSP `0x07fc9af8`, CPL0. Only field 31 differed: live GDT `A9B`, VMCB before and after `29B`; `A1B ^ 21B = 800` under the CS.P rule. No limit was printed, so that boot **does not** establish the byte limit, a verified far landing, a data load, or a near return. Keep `l1-w04-segment-state` for reproduction.
+
+`l1-w04-segment-limit` interprets the read-only guest descriptor and the saved guest register as different formats. AMD APM vol. 2 (24593 rev. 3.46) §4.7.1, pp. 91–92 and §4.12.1, p. 124: concatenate descriptor bits `[51:48]` and `[15:0]`; when G=0 use that unsigned 20-bit value, when G=1 use `(limit20 << 12) | 0xfff` (inclusive). §15.5.1, p. 526: in the VMCB “both base and limit are fully expanded”; G is not listed among the observed CS, SS, DS, ES, FS or GS attributes. Table B-2, pp. 786–787, gives each of these registers a **dword** limit at segment-record offset `+4`. Do not shift this dword again. §4.8.1, p. 99: 64-bit code references do not perform segment-limit checking. Equality here witnesses restored **state**, not instruction-fetch permission; sealed guest text, private stack backing and signed-off control-flow checks are still required.
+
+Linux v6.12 [`svm_get_segment()`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kvm/svm/svm.c#L1709-L1736) notes “the G bit is not observed by the CPU” and derives a legal encoding from `s->limit > 0xfffff` for external consumers. W04 neither synthesizes G nor treats a threshold as equality: below or at `0xfffff` multiple raw encodings can denote the same byte limit. It compares **all 32 bits** against the independently admitted source. At the staged GDT, for example, CS slot `38` expands to `ffffffff`; data slot `18` expands to `ffffffff`, while data slot `30` expands to `0000ffff`. These are offline examples, not which operands the next boot will load.
+
+For **non-null** selectors only, G is consumed in computing the descriptor byte limit rather than compared twice. Every other inherited attribute bit is compared (`77F` for CS, `7FF` for data/SS); the live entry's present bit is still mandatory, and only the old saved-CS.P exception remains. A missing, truncated, wrong-class, not-present, not-accessed, or zero-filled entry never qualifies. A **null selector** is distinct from a nonzero selector addressing a GDT hole. No GDT entry or synthetic limit is assigned to null. Null FS/GS must preserve their pre-load hidden attributes and byte limit (APM §4.5.3, p. 83); for null DS/ES/SS report the two actual limits without claiming descriptor equivalence. Existing selector, base, privilege, GDT, CR3/NPT, stack and native retirement requirements still apply. Nothing is written back to the guest to force a receipt.
+
+Read `ATT:RD:OK:DB` as four 16-bit register bitmaps, high to low: attempted source, GDT actually read, valid non-null entry, accepted #DB before edge verification. Bits CS=0, DS=1, ES=2, FS=3, GS=4, SS=5 (execution order is DS, ES, GS, FS, SS). Each `CS/DS/ES/GS/FS/SS GDT`, `BEFORE` and `AFTER` row packs **selector[63:48], raw attributes[47:32], full byte limit[31:0]**. Missing GDT or AFTER rows are not zeros. A GDT row without an OK bit is a rejected input, not a new cache state. All completed rows survive a subsequent load or later terminal.
+
+`AUDIT PC:IDX` belongs to the most recent real #DB, with `FAILED BITS` and `NOT READ` even when zero. Field 31 still identifies an attribute mismatch; new field 47 (`2f`) identifies byte-limit mismatch and field 48 (`30`) missing/inconsistent descriptor provenance. `FAR LANDED`, `SEG RESTORED`, and `SEG RETURN` retain their stronger edge meanings. `POST PC`, `NEXT TARGET`, `RIP/RSP/EXIT/INFO1/INFO2/DR6` describe the terminal, not necessarily the last audited segment. Decode-only next requests do not imply that instruction retired.
+
+From the provisioned x64 VS developer shell:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_segment_limit_test.c /Fo"%TEMP%\w04_segment_limit.obj" /Fe"%TEMP%\w04_segment_limit.exe" && "%TEMP%\w04_segment_limit.exe"
+firmware\build.cmd l1-w04-segment-limit
+```
+
+Also run the preceding two host controls with their original commands. Read back `build\hv-l1-w04-segment-limit.iso` via its boot catalog, compare the selected boot executable with `build\L1W04SLM.EFI`, and check the three unchanged guest members against the frozen hashes. Only a new guest run can supply the missing limit or return receipt.
