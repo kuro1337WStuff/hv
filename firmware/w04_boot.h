@@ -39,6 +39,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_SEGMENT_STATE) && !defined(HV_W04_SEGMENT_RESTORE)
 #error HV_W04_SEGMENT_STATE requires the verified native segment-restore path
 #endif
+#if defined(HV_W04_SEGMENT_LIMIT) && !defined(HV_W04_SEGMENT_STATE)
+#error HV_W04_SEGMENT_LIMIT requires the native segment-state receipt
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch

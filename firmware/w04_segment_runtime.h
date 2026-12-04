@@ -20,6 +20,10 @@ static BOOLEAN w04_segment_entry(UINT8 *vmcb,W02State *s,UINT64 sel,unsigned idx
     const UINT8 *p=w02_span(vmcb,s->dt.base[0]+sel,8,FALSE);
     if (!p) return FALSE;
     *entry=w04_ctx_u64(p);
+#ifdef HV_W04_SEGMENT_LIMIT
+    s->dt.state.limits[idx].source=w04_limit_word((unsigned)sel,w04_seg_attr(*entry),w04_limit_bytes(*entry));
+    s->dt.state.sampled|=1u<<idx; /* a real in-bounds read, even if a hole or rejected descriptor */
+#endif
     if (!idx) { s->dt.far_attr=w04_seg_attr(*entry); s->dt.far_attr_seen=1; }
     return w04_seg_desc(*entry,idx==0)!=0;
 }
@@ -52,8 +56,15 @@ static const char *w04_segment_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02Stat
                        w03_le64(w02_back(vmcb,rsp,8))!=caller)) return "W04 SS RET FRAME";
     }
     t->seg_operand=(UINT32)sel; t->seg_index=idx;
+#ifdef HV_W04_SEGMENT_LIMIT
+    t->state.limits[idx].before=w04_limit_word(FIELD(UINT16,seg),FIELD(UINT16,seg+2),FIELD(UINT32,seg+4));
+    t->state.attempted|=1u<<idx;
+#endif
     if (sel!=s->stage_ctx.selectors[idx] || sel!=FIELD(UINT16,seg) || FIELD(UINT64,seg+8)) return "W04 SEG SELECTOR";
     if (sel && !w04_segment_entry(vmcb,s,sel,idx,&desc)) return "W04 SEG DESCRIPTOR";
+#ifdef HV_W04_SEGMENT_LIMIT
+    if (sel) t->state.valid|=1u<<idx; /* only after w04_segment_entry accepted this exact original entry */
+#endif
     /* The inherited switch banks FS/GS/LDTR with VMLOAD/VMSAVE. For SS, RET is prevalidated before
      * VMRUN because MOV SS can defer the TF debug trap through the following instruction. */
 #ifdef HV_W04_SEGMENT_STATE

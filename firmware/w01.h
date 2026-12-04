@@ -232,6 +232,38 @@ static const char *run_standalone_l2(void *reservation)
 #endif
 #ifdef HV_W04_APP_HANDOFF
 #ifdef HV_W04_SEGMENT_STATE
+#ifdef HV_W04_SEGMENT_LIMIT
+    if (w02.dt.state.attempted) {
+        const W04SegState *audit=&w02.dt.state;
+        pkg_observe("ATT:RD:OK:DB",((UINT64)audit->attempted<<48)|((UINT64)audit->sampled<<32)|
+                    ((UINT64)audit->valid<<16)|audit->exited);
+        if (audit->exited) {
+            pkg_observe("AUDIT PC:IDX",((UINT64)audit->site<<32)|audit->index);
+            pkg_observe("FAILED BITS ",audit->failed); pkg_observe("NOT READ ",audit->unavailable);
+            if (audit->failed) {
+                pkg_observe("FIRST FIELD ",audit->first); pkg_observe("EXPECTED ",audit->expected); pkg_observe("OBSERVED ",audit->observed);
+            }
+            pkg_observe("PREPOST CPL ",((UINT64)audit->pre_cpl<<32)|audit->post_cpl);
+        }
+#define W04_LIMIT_ROWS(i,name) do { \
+    if (audit->sampled&(1u<<(i))) pkg_observe(name " GDT ",audit->limits[i].source); \
+    if (audit->attempted&(1u<<(i))) pkg_observe(name " BEFORE ",audit->limits[i].before); \
+    if (audit->exited&(1u<<(i))) pkg_observe(name " AFTER ",audit->limits[i].after); \
+} while (0)
+        W04_LIMIT_ROWS(0,"CS"); W04_LIMIT_ROWS(1,"DS"); W04_LIMIT_ROWS(2,"ES");
+        W04_LIMIT_ROWS(4,"GS"); W04_LIMIT_ROWS(3,"FS"); W04_LIMIT_ROWS(5,"SS");
+#undef W04_LIMIT_ROWS
+        if (w02.dt.seg_landing) pkg_observe("FAR LANDED ",w02.dt.seg_landing);
+        pkg_observe("SEG RESTORED",w02.dt.seg_count);
+        if (w02.dt.seg_return) pkg_observe("SEG RETURN ",w02.dt.seg_return);
+        if (!audit->exited || w02.dt.seg_index!=audit->index)
+            pkg_observe("NEXT SEL:IDX",((UINT64)w02.dt.seg_operand<<32)|w02.dt.seg_index);
+        if (w02.stage_kind_seen) pkg_observe("CPU CLASS ",w02.stage_kind);
+        if (w02.stage_msr_seen) pkg_observe("MSR INDEX ",w02.stage_msr);
+        if (w02.stage_arg_seen) pkg_observe("REQUEST ARG ",w02.stage_arg);
+        if (w02.stage_target || w02.stage_efi_push) pkg_observe("CALL DEST ",w02.stage_target);
+    } else
+#else
     if (w02.dt.state.site) {
         const W04SegState *audit=&w02.dt.state;
         pkg_observe("AUDIT PC ",audit->site); pkg_observe("AUDIT INDEX ",audit->index);
@@ -261,6 +293,7 @@ static const char *run_standalone_l2(void *reservation)
         if (w02.stage_arg_seen) pkg_observe("REQUEST ARG ",w02.stage_arg);
         if (w02.stage_target || w02.stage_efi_push) pkg_observe("CALL DEST ",w02.stage_target);
     } else
+#endif
 #endif
     if (w02.stage_start) {
         pkg_observe("IMAGE BASE ",w02.boot_base); pkg_observe("EMPTY PATH ",w02.post_empty);

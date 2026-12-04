@@ -30,6 +30,10 @@ static void w04_seg_audit(UINT8 *vmcb,UINT64 *g,W02State *s,UINT64 frame,UINT64 
     W04SegState *r=&s->dt.state;
     r->failed=0; r->unavailable=0; r->want_ip=want_ip; r->want_sp=want_sp;
     r->post_sel=FIELD(UINT16,seg); r->post_attr=FIELD(UINT16,seg+2); r->post_base=FIELD(UINT64,seg+8); r->post_cpl=FIELD(UINT8,0x4cb);
+#ifdef HV_W04_SEGMENT_LIMIT
+    r->limits[r->index].after=w04_limit_word(r->post_sel,r->post_attr,FIELD(UINT32,seg+4));
+    r->exited|=1u<<r->index; /* accepted fresh #DB, not yet a verified edge */
+#endif
     if (!w04_segment_environment(vmcb,g,s,frame,caller)) w04_seg_env_detail(vmcb,g,s,frame,caller,r);
     r->got_ip=next; r->got_sp=after; w04_seg_exit_fields(r);
     UINT32 page=s->boot_rsp&~0xfffu;
