@@ -15,6 +15,9 @@ static const W02Image w02_dxe={W02_DXE_FV_IMAGE_BASE,W02_DXE_TEXT_RVA,W02_DXE_TE
 #include "w04_stage_context.h"
 #include "w04_stage_vector.h"
 #endif
+#ifdef HV_W04_GUEST_CR0
+#include "w04_guest_cr.h"
+#endif
 typedef struct {
     UINT32 relocated[W02Peims+1];
     UINT32 pci, apic[4], mxcsr, phase, pei_page, pei_pc, dxe_pc;
@@ -70,6 +73,9 @@ typedef struct {
     UINT32 tsc_answers, tsc_pc, tsc_nrip, tsc_retired; /**< Last modeled read and its independently retired successor. */
     UINT64 tsc_value, stage_arg; /**< Returned EDX:EAX; decoded operand of a subsequent, unanswered CPU request. */
     BOOLEAN tsc_resume_pending, stage_arg_seen;
+#ifdef HV_W04_GUEST_CR0
+    W04PagingQuery paging;
+#endif
 #endif
 #endif
 #endif

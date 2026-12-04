@@ -14,6 +14,9 @@ static BOOLEAN w04_stage_text(UINT8 *vmcb,W02State *s,UINT64 ip)
     return w02_inside(ip,s->boot_base+W03_TEXT_RVA,W03_TEXT_LEN) && w02_identity(vmcb,ip,FALSE,TRUE) &&
            w04_ram_leaf(vmcb,(UINT32)ip&~0xfffu,5);
 }
+#ifdef HV_W04_GUEST_CR0
+#include "w04_guest_cr_runtime.h"
+#endif
 static const char *w04_stage_call_input(UINT8 *vmcb,UINT64 *g,W02State *s,UINT32 rva,UINT64 target)
 {
     UINT32 base=s->boot_base;
@@ -106,6 +109,9 @@ static const char *w04_stage_clock(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State
             return NULL;
         }
 #endif
+#ifdef HV_W04_GUEST_CR0
+        if (s->stage_msr==MSR_EFER && pc-s->boot_base==W04PagingEfer) return w04_query_efer(vmcb,g,s,pc,d);
+#endif
         return "W04 GUEST RDMSR REQUEST";
     }
     if (FIELD(UINT64,Rip)!=pc || FIELD(UINT64,ExitCode)!=0x6e) return "W04 STAGE RDTSC EXIT";
@@ -133,6 +139,9 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     stop=w04_stage_vector(vmcb,g,e,s,pc,p,avail,&handled);
     if (handled || stop) return stop;
     if (!d.n || d.n>avail || (!w04_one_page(pc,d.n) && !w04_stage_text(vmcb,s,(UINT64)pc+d.n-1))) return "W04 STAGE FETCH EXTENT";
+#ifdef HV_W04_GUEST_CR0
+    if (rva==W04PagingCr0 || rva==W04PagingCr4) return w04_query_cr(vmcb,g,e,s,pc,frame,d);
+#endif
     if (d.k==W02Tsc || d.k==W02Msr) return w04_stage_clock(vmcb,g,e,s,pc,d);
 #ifdef HV_W04_GUEST_TSC_READ
     /* Decode evidence only: no host/device request or state change, and no claim of a fresh VMEXIT. */
@@ -199,6 +208,10 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
         }
     } else if (ret) {
         if (!w04_handle_return_edge(frame,s->post_ret[depth-1],rsp,stacked,1,next,after)) return "W04 STAGE RETURN EDGE";
+#ifdef HV_W04_GUEST_CR0
+        if (rva==W04PagingRet && !w04_query_return(&s->paging,frame,(UINT32)next,(UINT8)FIELD(UINT64,Rax)))
+            return "W04 PAGING QUERY RETURN";
+#endif
         --s->post_depth; return w04_stage_returned(vmcb,s,(UINT32)next-s->boot_base);
     } else if (load_value && next==pc+d.n) {
         unsigned rd=((d.modrm>>3)&7)+((d.rex&4)?8:0);

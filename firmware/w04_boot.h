@@ -21,6 +21,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_GUEST_TSC_READ) && !defined(HV_W04_APP_HANDOFF)
 #error HV_W04_GUEST_TSC_READ requires the sealed Windows stage
 #endif
+#if defined(HV_W04_GUEST_CR0) && !defined(HV_W04_GUEST_TSC_READ)
+#error HV_W04_GUEST_CR0 requires the witnessed Windows clock-read continuation
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
@@ -295,10 +298,19 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
             UINT64 previous=e->steps;
             s->tsc_resume_pending=FALSE; /* only the immediately following entry can establish this */
 #endif
+#ifdef HV_W04_GUEST_CR0
+            unsigned pending=s->paging.pending;
+            s->paging.pending=0; /* the immediately following iteration alone can witness a successor */
+#endif
             const char *stop=w04_stage_step(vmcb,g,e,s,pc,p,end-pc,d);
 #ifdef HV_W04_GUEST_TSC_READ
             if (!stop && resume && e->steps==previous+1 && w04_stage_text(vmcb,s,FIELD(UINT64,Rip)))
                 s->tsc_retired=(UINT32)FIELD(UINT64,Rip);
+#endif
+#ifdef HV_W04_GUEST_CR0
+            if (pending && !stop && d.k==W02Native && w04_query_successor(s->paging.nrip[pending-1],pc,d.n,
+                    FIELD(UINT64,Rip),previous,e->steps) && w04_stage_text(vmcb,s,FIELD(UINT64,Rip)))
+                s->paging.retired[pending-1]=(UINT32)FIELD(UINT64,Rip);
 #endif
             if (stop) return stop;
             continue;
