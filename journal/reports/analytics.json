@@ -34,7 +34,8 @@
     "w04-far-return-167.json",
     "w04-cs-granularity-168.json",
     "w04-segment-return-169.json",
-    "w04-guest-if-170.json"
+    "w04-guest-if-170.json",
+    "w04-boot-cpuid-171.json"
   ],
   "benchmarks": []
 }

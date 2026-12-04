@@ -1,0 +1,10 @@
+{
+  "title": "W04 Boot Manager CPUID and GetMemoryMap entry",
+  "records": [
+    {"label": "Two CPUID helpers returned; first caller read", "scope": "nested", "status": "passed", "trial": "171", "commit": "8f94b9b1d29d", "source": "journal/trials/171.md"},
+    {"label": "Windows reached EFI GetMemoryMap entry", "scope": "nested", "status": "passed", "trial": "171", "commit": "8f94b9b1d29d", "source": "journal/trials/171.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "171", "commit": "8f94b9b1d29d", "source": "journal/trials/171.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "171", "commit": "8f94b9b1d29d", "source": "journal/trials/171.md"}
+  ],
+  "comparisons": []
+}
