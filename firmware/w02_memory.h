@@ -10,6 +10,11 @@ static const W02Image w02_dxe={W02_DXE_FV_IMAGE_BASE,W02_DXE_TEXT_RVA,W02_DXE_TE
 #ifdef HV_W04_POST_ALLOCATE
 #include "w04_post_edge.h"
 #endif
+#ifdef HV_W04_APP_HANDOFF
+#include "w04_stage_edge.h"
+#include "w04_stage_context.h"
+#include "w04_stage_vector.h"
+#endif
 typedef struct {
     UINT32 relocated[W02Peims+1];
     UINT32 pci, apic[4], mxcsr, phase, pei_page, pei_pc, dxe_pc;
@@ -54,6 +59,14 @@ typedef struct {
     BOOLEAN post_file_seen, post_header_seen, post_range_seen; /**< A sampled zero is distinct from not reaching the read. */
     UINT8 post_xmm[16]; /**< Private XMM0; its only admitted producer is native XORPS XMM0,XMM0. */
     BOOLEAN post_xmm_ready, post_dev_return, post_file_return, post_empty, post_app_return;
+#ifdef HV_W04_APP_HANDOFF
+    W04StageContext stage_ctx;
+    W04StageVectors stage_vec;
+    UINT32 stage_start, stage_outer, stage_marks, stage_fw, stage_libflags, stage_fwstatus, stage_result;
+    UINT32 stage_tsc_reads, stage_msr, stage_kind, stage_efi_push, stage_load_next, stage_load_reg;
+    UINT64 stage_block, stage_target, stage_load_ea, stage_load_value;
+    BOOLEAN stage_fwret, stage_result_seen, stage_msr_seen, stage_kind_seen;
+#endif
 #endif
 #endif
 #endif

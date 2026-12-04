@@ -218,6 +218,26 @@ static const char *run_standalone_l2(void *reservation)
     pkg_observe("SEC FETCH ",w02.sec_pc); pkg_observe("PEI PAGE ",w02.pei_page);
     pkg_observe("DXE OUT PC ",w02.dxe_pc); pkg_observe("READY PC ",w02.ready_pc);
 #endif
+#ifdef HV_W04_APP_HANDOFF
+    if (w02.stage_start) {
+        pkg_observe("IMAGE BASE ",w02.boot_base); pkg_observe("EMPTY PATH ",w02.post_empty);
+        pkg_observe("PAGE STATUS ",w02.alloc_status); pkg_observe("STAGE OPS ",w02.w04_steps-w02.stage_start);
+        pkg_observe("STAGE MARKS ",w02.stage_marks); pkg_observe("CALL DEPTH ",w02.post_depth);
+        pkg_observe("CONTEXT OPS ",w02.stage_ctx.receipts);
+        if (w02.stage_ctx.receipts) pkg_observe("GUEST CR3 ",w02.stage_ctx.cr3);
+        if (w02.stage_block) pkg_observe("PARAM BLOCK ",w02.stage_block);
+        if (w02.stage_fw) pkg_observe("FW PARAMS ",w02.stage_fw);
+        if (w02.stage_marks&W04Library) pkg_observe("LIB FLAGS ",w02.stage_libflags);
+        if (w02.stage_fwret) pkg_observe("FW STATUS ",w02.stage_fwstatus);
+        pkg_observe("CLOCK READS ",w02.stage_tsc_reads);
+        if (w02.stage_msr_seen) pkg_observe("MSR INDEX ",w02.stage_msr);
+        if (w02.stage_kind_seen) pkg_observe("CPU CLASS ",w02.stage_kind);
+        if (w02.stage_target || w02.stage_efi_push) pkg_observe("CALL DEST ",w02.stage_target);
+        if (w02.stage_efi_push) pkg_observe("EFI PUSH ",w02.stage_efi_push);
+        if (w02.stage_result_seen) pkg_observe("NT STATUS ",w02.stage_result);
+        if (w02.alloc_mem) pkg_observe("DATA EA ",w02.alloc_ea);
+    } else
+#endif
 #ifdef HV_W04_POST_ALLOCATE
     if (w02.post_start) {
         pkg_observe("IMAGE BASE ",w02.boot_base); pkg_observe("PAGE STATUS ",w02.alloc_status);

@@ -15,6 +15,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_POST_ALLOCATE) && !defined(HV_W04_ALLOCATE_RETURN)
 #error HV_W04_POST_ALLOCATE requires the authenticated allocator return and caller branch
 #endif
+#if defined(HV_W04_APP_HANDOFF) && !defined(HV_W04_POST_ALLOCATE)
+#error HV_W04_APP_HANDOFF requires the witnessed application-entry builder return
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
@@ -115,6 +118,9 @@ static const char *w04_operands(UINT8 *vmcb, UINT64 *g, W02Insn d, W02State *s, 
      * The real bytes, EA and conservative memory bound remain unchanged. */
     if (s->post_start && !(d.rex&8) && (d.op==0x89 || (d.op==0x0f && d.op2==0x1f))) op16=FALSE;
 #endif
+#ifdef HV_W04_APP_HANDOFF
+    if (s->stage_start && !(d.rex&8) && w04_stage_word(d.op,d.op2)) op16=FALSE;
+#endif
     if (d.k!=W02Native || d.rep || op16 || d.a32) return "W04 UNSUPPORTED INSN";
     UINT8 op=d.op, sub=(d.modrm>>3)&7;
     BOOLEAN mem=FALSE;
@@ -132,7 +138,13 @@ static const char *w04_operands(UINT8 *vmcb, UINT64 *g, W02Insn d, W02State *s, 
 #ifdef HV_W04_ALLOCATE_RETURN
         if (s->alloc_start) { s->alloc_ea=ea; s->alloc_mem=TRUE; }
 #endif
-        if (!w04_one_page(ea,8)) return "W04 DATA PAGE EDGE";
+        if (!w04_one_page(ea,8)) {
+#ifdef HV_W04_APP_HANDOFF
+            if (!s->stage_start || !w02_ram(ea,8) || !w02_identity(vmcb,ea+7,FALSE,FALSE) ||
+                (*w02_leaf(vmcb,ea+7)&0xffffffffff001ull)!=((UINTN)w02_back(vmcb,(ea+7)&~0xfffull,1)|1ull))
+#endif
+                return "W04 DATA PAGE EDGE";
+        }
 #ifdef HV_W04_RETURN
         /* The fixed witness does not need aliases, MMIO or wide addresses. */
         if (!w02_ram(ea,8) || !w02_identity(vmcb,ea,FALSE,FALSE) ||
@@ -233,6 +245,9 @@ static const char *w04_retire(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *
 #ifdef HV_W04_POST_ALLOCATE
 #include "w04_post_runtime.h"
 #endif
+#ifdef HV_W04_APP_HANDOFF
+#include "w04_stage_runtime.h"
+#endif
 
 static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s, UINT32 text, UINT32 end)
 {
@@ -270,6 +285,13 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         const UINT8 *p=w02_back(vmcb,pc,15); /* decoder requires 15 bytes of owned backing */
         if (!p) return "W04 DECODE EXTENT";
         W02Insn d=w02_decode(p,end-pc);
+#ifdef HV_W04_APP_HANDOFF
+        if (s->stage_start) {
+            const char *stop=w04_stage_step(vmcb,g,e,s,pc,p,end-pc,d);
+            if (stop) return stop;
+            continue;
+        }
+#endif
         if (!d.n || d.n>end-pc || !w04_one_page(pc,d.n)) return "W04 FETCH EXTENT";
 #ifdef HV_W04_POST_ALLOCATE
         if (s->post_start) {
@@ -351,6 +373,14 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         UINT64 next=FIELD(UINT64,Rip);
 #ifdef HV_W04_RETURN
         UINT64 rsp=FIELD(UINT64,Rsp);
+#ifdef HV_W04_APP_HANDOFF
+        if (pc==s->boot_base+W04InputCall) {
+            if (s->stage_outer || d.op!=0xe8 || d.n!=5 || rsp+8!=old_rsp || !w04_stack_page(vmcb,s) ||
+                !w04_stack_word(s,rsp) || !w04_stage_outer(s->boot_base,s->boot_rsp,rsp,next,w03_le64(w02_back(vmcb,rsp,8))))
+                return "W04 EFI ENTRY OUTER CALL";
+            s->stage_outer=(UINT32)rsp;
+        }
+#endif
 #ifdef HV_W04_AFTER_SOURCE
         if (s->w04_second_returned) {
             const char *stop=w04_after_retired(vmcb,g,s,pc,(UINT32)next);

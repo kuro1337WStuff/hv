@@ -431,3 +431,37 @@ firmware\build.cmd l1-w04-post-allocate
 ```
 
 The host controls cover the arming tuple, frame substitution, range overflow, wrong node/option data, foreign XMM registers, vector-load substitution and truncated instructions. They are not a guest run. For readback follow the EFI boot catalog in `build\hv-l1-w04-post-allocate.iso`; compare the selected ESP's `BOOTX64.EFI` with `build\L1W04APP.EFI` and all three guest members with the trial-159 pins. Leave the previous candidate and its receipt intact.
+
+### W04: does the EFI entry stub hand a valid parameter block to Boot Manager?
+
+[Trial 160](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7419913072) reached the native return to Windows RVA `0x313b5` with both path-conversion statuses zero, both node reads, and an empty filename. It did **not** execute `0x313b5`. The separate `l1-w04-app-handoff` profile requires those same observations in the current boot. It also witnesses the enclosing `EfiEntry` call at `0x1fbd4` on the way in; it does not infer an outer return from a plausible word found on the stack.
+
+Windows next copies the device descriptor, builds the x64 firmware context and may return a `BOOT APP` block from `EfiInitCreateInputParametersEx`. The candidate checks the block's bounded subobjects, the copied descriptor, the original EFI handle/system table and the packed guest architecture context before accepting a handoff through `EfiEntry` to `BmMain`. `BmMain` and `BlInitializeLibrary` are functions **inside the same original Boot Manager image**, not `winload` or the kernel. Static inspection identifies a phase-zero firmware initialization path, followed by architecture initialization that contains `RDMSR` with ECX `0x10`. That's a possible CPU requirement, not a measured request or evidence that a volume is needed.
+
+The stage uses one dispatcher for native scalar code, repeated loops, direct calls, sealed in-image indirect branches and balanced returns; it does not synthesize the path between milestones. It retains the eight-frame private stack limit, original operation/entry/clock budgets, sealed text and NPT permissions. A small legacy 128-bit move/self-zero decoder banks only XMM0–4, with per-source initialization provenance and full 16-byte range and alignment checks. Vector memory must be inside the loaded image or original private stack page; executable pages are never writable. There is no AVX or host vector input, and no host-MSR or physical-memory interface.
+
+The one `MOV RCX,CR3` must cause an actual CR3-read exit. Its existing guest-only W02 semantics return the validated **guest** CR3; it is not counted as native retirement. The original `SGDT`, `SIDT`, `SLDT` run in the switched guest, and their private outputs must match the guest VMCB. The prior W02 virtual `RDTSC` clock is also unchanged: each authenticated exit advances the same guest timer by 1024. `CLOCK READS` is the count of these **modeled reads**, not wall time or measured processor cycles. `RDMSR` is different: a verified read exit records the index and stops, never returning a value, advancing RIP or reading any host MSR.
+
+`STAGE MARKS` is a bitmask. Read it alongside `STAGE OPS` (accepted native steps **plus** modeled CPU reads), `CONTEXT OPS` (the four validated architecture operations), `CALL DEPTH`, and the terminal reason:
+
+| Bit | Established by the current guest |
+| --- | --- |
+| `01` | The original input-builder `RET` consumed the captured outer frame; RAX names the validated parameter block. |
+| `02` | The real `EfiEntry` call reached `BmMain` with that block in RCX. |
+| `04` | `BmMain` called `BlInitializeLibrary` with the same block and a bounded stack argument. `LIB FLAGS` is its sampled first dword. |
+| `08` | The library's phase-zero call reached `BlpFwInitialize` with the firmware subobject. |
+| `10` | The native phase-zero return had a non-error status and the Windows globals contain the original EFI handle, system table and Boot Services table. |
+| `20` | The native phase-zero architecture initialization call reached `BlpArchInitialize`. |
+
+`W04 GUEST RDMSR REQUEST` requires `EXIT=0x7c`, a read in `INFO1`, the unchanged RIP and exact nRIP. Only then is `MSR INDEX` meaningful. `W04 BOOT SERVICE REQUEST` requires a native call/push into sealed DXE and an authenticated slot, either the actual memory-call operand or a native slot load into the very register used by the immediately following call. `W04 DXE CALL SLOT UNKNOWN` is deliberately weaker; a matched callee alone does not name a service. In both cases no callee instruction executes and no result is supplied. A real early `RET` or an unsupported instruction/fault is an alternative terminal. Use `IMAGE BASE`, `POST PC`, `RIP`, `RSP`, `DATA EA` (when sampled), `EXIT`, `INFO1/2` and `DR6` to locate divergence. An earlier #DB in the VMCB is not evidence that a subsequently rejected instruction ran.
+
+From an x64 MSVC Developer Command Prompt in the candidate worktree, using the frozen trial-160 `build\w03` guest files, pin and map:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_stage_edge_test.c /Fo"%TEMP%\w04_stage_edge.obj" /Fe"%TEMP%\w04_stage_edge.exe" && "%TEMP%\w04_stage_edge.exe"
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_stage_context_test.c /Fo"%TEMP%\w04_stage_context.obj" /Fe"%TEMP%\w04_stage_context.exe" && "%TEMP%\w04_stage_context.exe"
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_stage_vector_test.c /Fo"%TEMP%\w04_stage_vector.obj" /Fe"%TEMP%\w04_stage_vector.exe" && "%TEMP%\w04_stage_vector.exe"
+firmware\build.cmd l1-w04-app-handoff
+```
+
+These host predicates distinguish wrong frames, wrong slots/registers, reads versus writes, substituted guest context, corrupt parameter subobjects, undefined vector sources, and invalid vector forms or ranges. They cannot witness a guest handoff. For independent readback, follow the boot catalog of `build\hv-l1-w04-app-handoff.iso` to the selected ESP, compare its `BOOTX64.EFI` to `build\L1W04HOF.EFI`, and verify all three guest members against trial 160. No guest input or previous profile needs rebuilding.
