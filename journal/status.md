@@ -1,4 +1,4 @@
-# Project status · through trial 159
+# Project status · through trial 160
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -8,13 +8,13 @@
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
-**Last guest result: [159, bench A](trials/159.md).** EFI `AllocatePages` returned `EFI_NOT_FOUND` for the one-page request at `0x102000`, with the caller’s word unchanged and RSP restored. Back in Windows, `CMP RDX, RCX` left carry clear; the branch fell through to RVA `0x31333`, where the trace stopped before executing the instruction.
+**Last guest result: [160, bench A](trials/160.md).** After the fixed-address allocation failed, Windows converted the memory-backed device path and the loaded-image file-path end node. Both conversions returned zero. The application-entry builder returned with an empty filename to RVA `0x313b5`; the instruction there did not execute.
 
-**Next W04 task:** Follow Boot Manager from RVA `0x31333` to its next request or earlier stop. The comparison did not test the EFI status; it is not yet known whether the failed request affects boot progress. No filesystem access, `winload.efi` execution or kernel start was observed.
+**Next W04 task:** Observe what Boot Manager requests after the builder returns. No file open, disk request, `winload.efi` execution or kernel start was observed; the empty filename does not establish a filesystem requirement.
 
 For the Setup path, use the [index 2 loader and kernel identities](trials/107.md#2026-12-03--identities-for-a-windows-setup-loader-to-kernel-trace) when reviewing W04. Their file revisions differ. Neither has been observed executing in L2.
 
-**A:** The [159 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7419590955) records one cold boot in slot 3 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate`; native status reported `NeedCandidate` for slot 4, not another boot. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
+**A:** The [160 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7419913072) records one cold boot in slot 4 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate`; native status reported `NeedCandidate` for slot 5, not another boot. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
 
 ### Earlier release history (states at the times shown)
 
