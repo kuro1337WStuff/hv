@@ -26,7 +26,8 @@
     "w04-allocate-result-159.json",
     "w04-app-return-160.json",
     "w04-library-init-161.json",
-    "w04-clock-resume-162.json"
+    "w04-clock-resume-162.json",
+    "w04-paging-query-163.json"
   ],
   "benchmarks": []
 }
