@@ -15,10 +15,13 @@ _Static_assert(LongStackGpa==0x7000 && 2*sizeof(XmmBank)<LongInitialRsp-LongStac
 extern void RunXmmGuest(UINTN vmcb_pa, XmmWorkspace *workspace);
 
 typedef struct {
+#if HV_WITH_EXIT_TRACE
     struct { UINT64 code, ip, host_last, guest_last; } exit[XmmEntries];
-    UINTN count, checked, bad_lane;
-    CHAR16 *bad_bank;
+    UINTN count, bad_lane;
     UINT64 actual, expected;
+#endif
+    UINTN checked;
+    CHAR16 *bad_bank;
 } XmmTrace;
 
 static BOOLEAN xmm_layout_ok(UINTN length)
@@ -49,9 +52,11 @@ static BOOLEAN xmm_bank_ok(XmmTrace *trace, CHAR16 *name, const volatile UINT64 
         UINT64 expected=xmm_pattern(base,generation,lane), actual=bank[lane];
         if (actual!=expected) {
             trace->bad_bank=name;
+#if HV_WITH_EXIT_TRACE
             trace->bad_lane=lane;
             trace->expected=expected;
             trace->actual=actual;
+#endif
             return FALSE;
         }
     }
@@ -62,29 +67,35 @@ static void xmm_run(UINT8 *vmcb, XmmTrace *trace)
 {
     XmmWorkspace *w=(XmmWorkspace *)(vmcb+XmmScratch*EFI_PAGE_SIZE);
     const volatile XmmBank *snap=(const volatile XmmBank *)(vmcb+GuestStack*EFI_PAGE_SIZE);
-    trace->count=trace->checked=0;
+#if HV_WITH_EXIT_TRACE
+    trace->count=0;
+#endif
+    trace->checked=0;
     trace->bad_bank=NULL;
     for (UINTN lane=0; lane<XmmLanes; ++lane) w->guest[lane]=xmm_pattern(XMM_GUEST_BASE,0,lane);
     for (UINTN i=0; i<XmmEntries; ++i) {
         for (UINTN lane=0; lane<XmmLanes; ++lane) w->seed[lane]=xmm_pattern(XMM_HOST_BASE,i,lane);
         RunXmmGuest((UINTN)vmcb,w);
+        UINT64 code=FIELD(UINT64,ExitCode), ip=FIELD(UINT64,Rip);
+#if HV_WITH_EXIT_TRACE
         trace->count=i+1;
-        trace->exit[i].code=FIELD(UINT64,ExitCode);
-        trace->exit[i].ip=FIELD(UINT64,Rip);
+        trace->exit[i].code=code;
+        trace->exit[i].ip=ip;
         trace->exit[i].host_last=w->observed[XmmLanes-1];
         trace->exit[i].guest_last=w->guest[XmmLanes-1];
+#endif
         if (!xmm_bank_ok(trace,L"live host after restore",w->observed,XMM_HOST_BASE,i) ||
             !xmm_bank_ok(trace,L"host save frame",w->saved,XMM_HOST_BASE,i) ||
             !xmm_bank_ok(trace,L"L2 entry snapshot",snap[i],XMM_GUEST_BASE,i) ||
             !xmm_bank_ok(trace,L"guest exit frame",w->guest,XMM_GUEST_BASE,i+1) ||
             FIELD(UINT64,Rsp)!=LongInitialRsp) return;
         if (i==0) {
-            if (trace->exit[i].code!=0x81 || trace->exit[i].ip!=FixedGuestGpa+XmmLayout.call) return;
+            if (code!=0x81 || ip!=FixedGuestGpa+XmmLayout.call) return;
             /* Advance only the immutable, opcode-checked VMMCALL to its label. */
             FIELD(UINT64,Rip)=FixedGuestGpa+XmmLayout.resume;
             FIELD(UINT64,ExitCode)=~0ull;
             FIELD(UINT8,TlbControl)=0;
-        } else if (trace->exit[i].code!=0x78 || trace->exit[i].ip!=FixedGuestGpa+XmmLayout.pass ||
+        } else if (code!=0x78 || ip!=FixedGuestGpa+XmmLayout.pass ||
                    FIELD(UINT64,Rax)!=0x50415353) return;
         ++trace->checked;
     }
@@ -92,6 +103,7 @@ static void xmm_run(UINT8 *vmcb, XmmTrace *trace)
 
 static void xmm_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const XmmTrace *trace)
 {
+#if HV_WITH_EXIT_TRACE
     for (UINTN i=0; i<trace->count; ++i) {
         out->OutputString(out,i ? L"Entry 2 (resume):\r\n" : L"Entry 1 (initial):\r\n");
         hex(out,L"  EXITCODE: ",trace->exit[i].code);
@@ -99,6 +111,9 @@ static void xmm_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
         hex(out,L"  Restored host XMM15.high: ",trace->exit[i].host_last);
         hex(out,L"  Captured guest XMM15.high: ",trace->exit[i].guest_last);
     }
+#else
+    (void)vmcb;
+#endif
     if (trace->checked==XmmEntries) {
         out->OutputString(out,L"PASS: all 32 XMM lanes matched on both sides of VMMCALL/resume.\r\n");
     } else {
@@ -106,13 +121,17 @@ static void xmm_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
             out->OutputString(out,L"First mismatched bank: ");
             out->OutputString(out,trace->bad_bank);
             out->OutputString(out,L"\r\n");
+#if HV_WITH_EXIT_TRACE
             hex(out,L"XMM index: ",trace->bad_lane/2);
             hex(out,L"Lane (0=low, 1=high): ",trace->bad_lane%2);
             hex(out,L"Expected: ",trace->expected);
             hex(out,L"Actual: ",trace->actual);
+#endif
         }
+#if HV_WITH_EXIT_TRACE
         hex(out,L"Final RSP: ",FIELD(UINT64,Rsp));
         hex(out,L"Final RAX: ",FIELD(UINT64,Rax));
+#endif
         out->OutputString(out,L"FAIL: XMM switch, entry snapshot or guest checkpoint mismatch.\r\n");
     }
 }

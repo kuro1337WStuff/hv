@@ -33,7 +33,10 @@ static const char *w02_run(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s)
         if (ip!=pc || FIELD(UINT64,Cs+8)!=0 || !(FIELD(UINT16,Cs+2)&0x200) ||
             FIELD(UINT8,0x4cb)!=0 || (FIELD(UINT64,Flags)&0x36000) ||
             (FIELD(UINT64,0x068)&1) || !w02_identity(vmcb,pc,FALSE,TRUE)) { error="GUEST EXEC STATE"; break; }
-        e->before=pc; e->bytes=0;
+        e->before=pc;
+#if HV_WITH_EXIT_TRACE || !defined(HV_W04)
+        e->bytes=0;
+#endif
 #ifdef HV_W03
         if (s->phase==4 && w02_inside(pc,s->boot_base,W03_IMAGE_SIZE)) {
             error=w03_entry(vmcb,g,e,s,pc);
@@ -48,7 +51,7 @@ static const char *w02_run(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State *s)
         if (p) for (unsigned j=0;j<8;++j) e->bytes|=(UINT64)p[j]<<(8*j);
 #endif
         error=w02_text(vmcb,s,pc,&end); if (error) break;
-#ifdef HV_W03
+#if defined(HV_W03) && (HV_WITH_EXIT_TRACE || !defined(HV_W04))
         /* Log diagnostic octets only from authenticated open firmware. */
         if (p && end-pc>=8) for (unsigned j=0;j<8;++j) e->bytes|=(UINT64)p[j]<<(8*j);
 #endif

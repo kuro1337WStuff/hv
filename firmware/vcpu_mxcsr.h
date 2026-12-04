@@ -12,8 +12,11 @@ _Static_assert(LongStackGpa==0x7000 && 2*sizeof(MxProbe)<LongInitialRsp-LongStac
                "MXCSR probes must fit below the guest stack");
 
 typedef struct {
+#if HV_WITH_EXIT_TRACE
     struct { UINT64 code, ip; MxFrame frame; MxProbe probe; } entry[2];
-    UINTN count, checked;
+    UINTN count;
+#endif
+    UINTN checked;
 } MxTrace;
 
 static BOOLEAN mx_layout_ok(UINTN length)
@@ -30,41 +33,48 @@ static void mx_run(UINT8 *vmcb, MxTrace *trace)
 {
     const volatile MxProbe *probe=(const volatile MxProbe *)(vmcb+GuestStack*EFI_PAGE_SIZE);
     MxFrame frame={0x3f80,0,0,0}; /* L2 starts rounding down; all flags clear. */
-    trace->count=trace->checked=0;
+    trace->checked=0;
     for (UINTN i=0; i<2; ++i) {
         UINT32 incoming=i ? 0x5f80 : 0x3f80;
         UINT32 host=i ? 0x7f84 : 0x1f81; /* truncation + ZE vs nearest + IE */
         frame.seed=host;
         RunMxGuest((UINTN)vmcb,&frame);
+        UINT64 code=FIELD(UINT64,ExitCode), ip=FIELD(UINT64,Rip);
+        MxProbe observed=probe[i];
+#if HV_WITH_EXIT_TRACE
         trace->count=i+1;
-        trace->entry[i].code=FIELD(UINT64,ExitCode);
-        trace->entry[i].ip=FIELD(UINT64,Rip);
+        trace->entry[i].code=code;
+        trace->entry[i].ip=ip;
         trace->entry[i].frame=frame;
-        trace->entry[i].probe=probe[i];
+        trace->entry[i].probe=observed;
+#endif
         if (frame.saved!=host || frame.observed!=host || frame.guest!=(i ? 0x5fa0u : 0x5f80u) ||
-            trace->entry[i].probe.incoming!=incoming || trace->entry[i].probe.rounded!=i+1 ||
-            trace->entry[i].probe.after!=(incoming|0x20u) || FIELD(UINT64,Rsp)!=LongInitialRsp) return;
+            observed.incoming!=incoming || observed.rounded!=i+1 ||
+            observed.after!=(incoming|0x20u) || FIELD(UINT64,Rsp)!=LongInitialRsp) return;
         if (!i) {
-            if (trace->entry[i].code!=0x81 || trace->entry[i].ip!=FixedGuestGpa+MxLayout.call) return;
+            if (code!=0x81 || ip!=FixedGuestGpa+MxLayout.call) return;
             /* Advance only this exact, opcode-validated VMMCALL; keep captured L2 MXCSR. */
             FIELD(UINT64,Rip)=FixedGuestGpa+MxLayout.resume;
             FIELD(UINT64,ExitCode)=~0ull;
             FIELD(UINT8,TlbControl)=0;
-        } else if (trace->entry[i].code!=0x78 || trace->entry[i].ip!=FixedGuestGpa+MxLayout.pass ||
+        } else if (code!=0x78 || ip!=FixedGuestGpa+MxLayout.pass ||
                    FIELD(UINT64,Rax)!=0x50415353) return;
         ++trace->checked;
     }
 }
 
+#if HV_WITH_EXIT_TRACE
 static void mx_column(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT32 value)
 {
     CHAR16 buf[]=L"00000000 ";
     for (UINTN n=8; n; value>>=4) buf[--n]=L"0123456789ABCDEF"[value&15];
     out->OutputString(out,buf);
 }
+#endif
 
 static void mx_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const MxTrace *trace)
 {
+#if HV_WITH_EXIT_TRACE
     out->OutputString(out,L"# L1 seed  saved    restored L2 entry round    post-CVT exit-MX  (hex)\r\n");
     for (UINTN i=0; i<trace->count; ++i) {
         const MxFrame *f=&trace->entry[i].frame;
@@ -77,6 +87,9 @@ static void mx_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const M
         hex(out,L"  RIP: ",trace->entry[i].ip);
     }
     hex(out,L"Final RAX: ",FIELD(UINT64,Rax));
+#else
+    (void)vmcb;
+#endif
     if (trace->checked==2)
         out->OutputString(out,L"PASS: MXCSR restored; 1.5 rounded down to 1, up to 2 (PE=0x20).\r\n");
     else

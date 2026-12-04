@@ -4,7 +4,12 @@
 
 #if defined(HV_W02)
 static void pkg_observe(const char *label, UINT64 value);
+#if HV_WITH_EXIT_TRACE
 static void w02_progress(const char *phase, UINT64 pc, UINT64 entries);
+#else
+/* Optional progress redraw only; never evaluate its arguments on the release path. */
+#define w02_progress(phase, pc, entries) ((void)0)
+#endif
 #include "w02.h"
 #elif defined(HV_W01)
 static void pkg_observe(const char *label, UINT64 value);
