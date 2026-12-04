@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[172 · Boot Manager used the GetMemoryMap sizing result](trials/172.md).** With a null buffer and zero input bytes, DXE returned `EFI_BUFFER_TOO_SMALL`. Windows tested the status and read the required size, 576 bytes. No map was returned; the next indirect DXE call reached an entry whose service slot was not identified.
+
 **[171 · Boot Manager read a CPUID reply and called GetMemoryMap](trials/171.md).** Both Windows CPUID helpers returned. The first caller read a result dword; the second caller was seen stepping, not necessarily reading its result. The trace stopped at the EFI service entry, before a memory map or status was observed.
 
 **[170 · Boot Manager set guest IF and consumed the STI shadow](trials/170.md).** Two single-step exits showed the shadow set before `RET` and clear at its caller, with IF still set. Windows continued to `CPUID` leaf 0, subleaf 0, but did not execute it. No IRQ delivery was tested.
