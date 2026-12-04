@@ -22,6 +22,10 @@ static BOOLEAN w04_map_tables(UINT8 *vmcb,UINT64 table,unsigned level,UINT64 a,U
     }
     return TRUE;
 }
+#ifdef HV_W04_MAP_POPULATION
+static const char *w04_pop_enroll(UINT8 *vmcb,W02State *s);
+static const char *w04_pop_source(UINT8 *vmcb,W02State *s,UINT32 r,UINT64 ea,UINTN n,UINT64 rsp);
+#endif
 static BOOLEAN w04_map_output(UINT8 *vmcb,W02State *s,unsigned i,UINTN n)
 {
     W04BootMap *m=&s->map; UINT64 a=m->arg[i];
@@ -81,6 +85,9 @@ static const char *w04_map_begin(UINT8 *vmcb,UINT64 *g,W02State *s,UINT32 pc,UIN
     if (s->aba.retry && pc==s->aba.retry) {
         if (!m->capacity_seen || !m->capacity || !m->arg[1]) return "W04 ABA FIXED MAP BUFFER";
         s->aba.buffer_ok=1; s->aba.result.capacity=m->capacity;
+#ifdef HV_W04_MAP_POPULATION
+        const char *stop=w04_pop_enroll(vmcb,s); if (stop) return stop;
+#endif
     }
 #endif
     for (unsigned i=0;i<8;++i) m->saved[i]=w02_reg(vmcb,g,w04_preserved[i]);
@@ -90,10 +97,7 @@ static const char *w04_map_begin(UINT8 *vmcb,UINT64 *g,W02State *s,UINT32 pc,UIN
  * dispatch or an indirect firmware/device call. Bytes must independently have sealed guest RX backing. */
 static BOOLEAN w04_map_code(unsigned r)
 {
-    return (r>=W04MapEntry && r<=W04MapRet) || (r>=0x12ba && r<=0x1356) || (r>=0x2e04 && r<W04MapEntry) ||
-        (r>=0x1b2b && r<0x1b8a) || (r>=0x2376 && r<0x238e) || (r>=0xa7ba && r<=0xa844) ||
-        (r>=0xebf9 && r<0xec79) || (r>=0xed29 && r<=0xed39) || (r>=0xebc2 && r<=0xebcf) ||
-        (r>=0x14520 && r<=0x1453c) || (r>=0xc032 && r<=0xc044) || (r>=0x14580 && r<=0x145bb) || (r>=0xff84 && r<=0xff86);
+    return w04_pop_end(r)!=0;
 }
 /* Width zero is a read. All unsupported explicit memory forms are terminal. The store allowlist
  * is deliberately narrower than the decoder: only operations used by the original service. */
@@ -129,6 +133,9 @@ static BOOLEAN w04_map_dest(W04BootMap *m,UINT64 base,unsigned r,UINT64 a,UINTN 
     if (w04_map_local(m,a,n,rsp)) return TRUE;
     return m->arg[1] && w04_map_span(a,n,m->arg[1],m->capacity);
 }
+#ifdef HV_W04_MAP_POPULATION
+#include "w04_population_runtime.h"
+#endif
 /** Re-read the actual output storage at RET. Never follow an address encoded in a descriptor.
  * DescriptorVersion 1's 40-byte prefix is standard; stride and count come from the guest. */
 static const char *w04_map_finish(UINT8 *vmcb,W02State *s)
@@ -154,6 +161,11 @@ static const char *w04_map_finish(UINT8 *vmcb,W02State *s)
     if (valid==31) {
         if (!w04_map_output(vmcb,s,1,(UINTN)m->value[0])) return "W04 MAP BUFFER OWNER";
         const UINT8 *p=w02_back(vmcb,m->arg[1],(UINTN)m->value[0]);
+#ifdef HV_W04_MAP_POPULATION
+        if (retry) {
+            const char *stop=w04_pop_output(s,p); if (stop) return stop;
+        }
+#endif
         for (UINTN off=0;off<m->value[0];off+=(UINTN)m->value[3]) {
             UINT64 phys=w03_le64(p+off+8), pages=w03_le64(p+off+24);
             if (!w04_map_descriptor(phys,pages)) { m->ea=m->arg[1]+off; m->data_seen=1; return "W04 MAP DESCRIPTOR RANGE"; }
@@ -195,6 +207,13 @@ static const char *w04_map_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s
     unsigned depth=m->depth,frame=depth?m->sp[depth-1]:m->frame,ret=depth?m->ret[depth-1]:m->caller;
     m->decode=((unsigned)d.k<<24)|((unsigned)d.op<<16)|((unsigned)d.op2<<8)|d.modrm; m->data_seen=0;
     if (m->steps>=W04MapSteps) return "W04 MAP STEP LIMIT";
+#ifdef HV_W04_MAP_POPULATION
+    BOOLEAN population=s->aba.retry && s->aba.retry==m->call && s->aba.buffer_ok;
+    W04Population *pop=&s->pop; UINT64 serialized=0; BOOLEAN in_buffer=FALSE;
+    if (population) {
+        const char *stop=w04_pop_fetch(vmcb,s,pc,r,d); if (stop) return stop;
+    } else
+#endif
     if (!d.n || !w04_map_code(r) || !w04_map_code(r+d.n-1) || !w04_one_page(pc,d.n) ||
         !w03_dxe_pc(vmcb,s,pc) || !w04_root_owned(vmcb,pc&~4095u,5)) return "W04 MAP CODE EXTENT";
     if (!w04_stack_page(vmcb,s) || !w04_stack_word(s,rsp) || rsp>frame || w03_le64(w02_back(vmcb,frame,8))!=ret ||
@@ -204,6 +223,9 @@ static const char *w04_map_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s
     if (d.op==0xff && (((d.modrm>>3)&7)==2 || ((d.modrm>>3)&7)==4)) {
         s->stage_target=0;
         if (d.modrm<0xc0) { m->ea=w02_ea(vmcb,g,d); m->data_seen=1;
+#ifdef HV_W04_MAP_POPULATION
+            if (population) return "W04 POP INDIRECT SLOT NOT READ";
+#endif
             if (w04_map_private(vmcb,m->ea,8)) s->stage_target=w03_le64(w02_back(vmcb,m->ea,8));
         } else s->stage_target=w02_reg(vmcb,g,(d.modrm&7)+((d.rex&1)?8:0));
         return "W04 MAP INDIRECT REQUEST"; /* decoded, not executed */
@@ -219,7 +241,25 @@ static const char *w04_map_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s
             if (!w04_map_rep(dst,count,w,back,&lo)) return "W04 MAP STRING RANGE";
             bytes=count*w;
             if (!w04_map_private(vmcb,lo,(UINTN)bytes) || !w04_map_dest(m,base,r,lo,(UINTN)bytes,rsp)) return "W04 MAP STRING DEST";
+#ifdef HV_W04_MAP_POPULATION
+            if (population) {
+                unsigned caller=ret-(UINT32)base;
+                in_buffer=w04_map_span(lo,bytes,m->arg[1],m->capacity)!=0;
+                if (!depth || (in_buffer ? (moves ? caller!=0x2e48 && caller!=0x31e4 && caller!=0x3274 && caller!=0x3309 :
+                    caller!=0x2ffa) : (!w04_map_span(lo,bytes,m->frame-0x98u,0x50) || caller!=(moves?0x357du:0x339cu))))
+                    return "W04 POP STRING FRAME OR DEST";
+                if (!moves && FIELD(UINT64,Rax)) return "W04 POP NONZERO CLEAR";
+            }
+#endif
             if (moves) { m->ea=src; if (!w04_map_rep(src,count,w,back,&lo) || !w04_map_private(vmcb,lo,(UINTN)bytes)) return "W04 MAP STRING SOURCE"; }
+#ifdef HV_W04_MAP_POPULATION
+            if (population && moves) {
+                pop->read_pc=pc; pop->read_ea=lo; pop->read_width=(unsigned)bytes;
+                const char *stop=w04_pop_source(vmcb,s,r,lo,(UINTN)bytes,rsp); if (stop) return stop;
+                if (in_buffer && !w04_map_span(lo,bytes,m->arg[1],m->capacity)) return "W04 POP MOVE NOT DESCRIPTORS";
+                serialized=w04_pop_value(w02_back(vmcb,src,w),w);
+            }
+#endif
         }
     } else {
         const char *stop=w04_operands(vmcb,g,d,s,frame); if (stop) return stop;
@@ -228,6 +268,27 @@ static const char *w04_map_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s
             int n=w04_map_write(d);
             if (n<0 || ea<W02Permanent) return "W04 MAP SCALAR FORM";
             if (n && (!w04_map_private(vmcb,ea,(UINTN)n) || !w04_map_dest(m,base,r,ea,(UINTN)n,rsp))) return "W04 MAP STORE OWNER";
+#ifdef HV_W04_MAP_POPULATION
+            if (population) {
+                int width=w04_pop_width(d,n);
+                if (width<0) return "W04 POP SOURCE WIDTH";
+                if (width) {
+                    pop->read_pc=pc; pop->read_ea=ea; pop->read_width=(unsigned)width;
+                    const char *why=w04_pop_source(vmcb,s,r,ea,(unsigned)width,rsp); if (why) return why;
+                    if (w04_pop_operand(r).kind==W04PoBuffer) {
+                        unsigned off=(unsigned)(ea-m->arg[1]); /* source gate has authenticated the complete field */
+                        for (unsigned j=0;j<(unsigned)width;++j) if (!w04_pop_bit(&pop->provenance,off+j))
+                            return "W04 POP SERIAL READ BEFORE WRITE";
+                    }
+                }
+                if (r==W04PopHead) {
+                    if (d.n!=7 || d.op!=0x8b || d.rex!=0x4c || d.modrm!=0x15 || d.disp!=0x1444f || ea!=base+W04PopMmap)
+                        return "W04 POP MMAP HEAD OPERAND";
+                    pop->head_pc=pc; pop->head_cell=ea; pop->head_value=w03_le64(w02_back(vmcb,ea,8));
+                }
+                const char *why=w04_pop_scalar(vmcb,g,s,pc,r,d,ea,n,&serialized); if (why) return why;
+            }
+#endif
             if (field>=0) {
                 if (n!=(field==4?4:8)) return "W04 MAP FIELD FORM";
                 expected=field==3?48:field==4?1:FIELD(UINT64,Rax);
@@ -238,16 +299,55 @@ static const char *w04_map_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s
             } else if (n && m->arg[1] && w04_map_span(ea,(unsigned)n,m->arg[1],m->capacity)) bytes=(unsigned)n;
         } else if (field>=0 || r==0x35f8) return "W04 MAP FIELD ADDRESS";
     }
+#ifdef HV_W04_MAP_POPULATION
+    if (population && !s->alloc_mem && (r==W04PopHead || w04_pop_field(r)>=0)) return "W04 POP SERIAL OPERAND MISSING";
+#endif
     const char *stop=w04_retire(vmcb,g,e,s); if (stop) return stop; ++m->steps;
     UINT64 next=FIELD(UINT64,Rip),after=FIELD(UINT64,Rsp);
     if (!w04_stack_word(s,after)) return "W04 MAP STACK ESCAPE";
+#ifdef HV_W04_MAP_POPULATION
+    if (population) {
+        int reg=w04_pop_cursor_reg(r);
+        if (reg>=0) {
+            if (!s->alloc_mem || d.op!=0x8b || !(d.rex&8) || ((d.modrm>>3)&7)+((d.rex&4)?8:0)!=reg ||
+                next!=pc+d.n || after!=rsp || w02_reg(vmcb,g,(unsigned)reg)!=pop->owner.link) return "W04 POP LIST LOAD RECEIPT";
+            ++pop->cursor_reads;
+            if (r==W04PopHead) {
+                if (pop->head_value!=pop->owner.link) return "W04 POP MMAP HEAD RECEIPT";
+                pop->head_after=(unsigned)next;
+            }
+        }
+    }
+#endif
     if (w) {
         UINT64 remaining=g[1]; if (remaining>count || (count && remaining==count) ||
             next!=(remaining?pc:pc+d.n)) return "W04 MAP REP EDGE";
         UINT64 delta=(count-remaining)*w; if (back) delta=0-delta;
         if (g[5]!=dst+delta || g[4]!=src+(moves?delta:0) || after!=rsp) return "W04 MAP REP REGS";
+#ifdef HV_W04_MAP_POPULATION
+        if (population && count) {
+            if (w04_pop_value(w02_back(vmcb,dst,w),w)!=serialized) return "W04 POP STRING READBACK";
+            if (in_buffer) {
+                unsigned done=(unsigned)((count-remaining)*w),ofs=(unsigned)(dst-m->arg[1]),from=moves?(unsigned)(src-m->arg[1]):0;
+                if (back) { ofs-=done-w; from-=done-w; }
+                if (!w04_pop_transfer(&pop->provenance,(unsigned)m->capacity,ofs,from,done,moves,back)) return "W04 POP STRING RECEIPT";
+                if (moves) pop->copy_bytes+=done; else pop->clear_bytes+=done;
+            }
+        }
+#endif
         if (count && m->arg[1] && w04_map_span(dst,w,m->arg[1],m->capacity)) m->stores|=2;
-    } else if (bytes) m->stores|=2;
+    } else if (bytes) {
+#ifdef HV_W04_MAP_POPULATION
+        if (population) {
+            if (next!=pc+d.n || after!=rsp || w04_pop_value(w02_back(vmcb,ea,(UINTN)bytes),(unsigned)bytes)!=serialized)
+                return "W04 POP SERIAL STORE RECEIPT";
+            pop->store_pc=pc; pop->store_off=(unsigned)(ea-m->arg[1]); pop->store_n=(unsigned)bytes; pop->store_value=serialized;
+            for (unsigned j=0;j<(unsigned)bytes;++j) w04_pop_set(&pop->provenance,pop->store_off+j,1);
+            ++pop->scalar_stores;
+        }
+#endif
+        m->stores|=2;
+    }
     if (field>=0) {
         UINT64 value=field==4?w04_post_u32(w02_back(vmcb,ea,4)):w03_le64(w02_back(vmcb,ea,8));
         if (next!=pc+d.n || after!=rsp || value!=expected) return "W04 MAP FIELD RECEIPT";

@@ -173,6 +173,9 @@ static const char *w01_trace(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
 #ifdef HV_W04_AFTER_BOUND
 #include "w04_after_bound_evidence.h"
 #endif
+#ifdef HV_W04_MAP_POPULATION
+#include "w04_population_evidence.h"
+#endif
 
 static const char *run_standalone_l2(void *reservation)
 {
@@ -255,6 +258,9 @@ static const char *run_standalone_l2(void *reservation)
     pkg_observe("FW HVP:HV ID",((UINT64)w02.boot_cpu.fw_hvp<<32)|w02.boot_cpu.fw_id);
 #ifdef HV_W04_BOOT_MAP
 #ifdef HV_W04_DXE_BINDING
+#ifdef HV_W04_MAP_POPULATION
+    if (w02.aba.retry) w04_pop_report(&w02); else
+#endif
 #ifdef HV_W04_AFTER_BOUND
     if (w02.aba.kind!=W04AbaInitial) w04_aba_report(vmcb,&w02); else
 #endif
