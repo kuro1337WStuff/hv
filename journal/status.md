@@ -1,4 +1,4 @@
-# Project status · through trial 161
+# Project status · through trial 162
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -8,13 +8,13 @@
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
-**Last guest result: [161, bench A](trials/161.md).** Boot Manager reached `BmMain` and `BlInitializeLibrary` with the validated parameters. Phase-zero firmware initialization returned zero. After a modeled clock read, Windows requested MSR `0x10`; the trace stopped at `RDMSR`, without returning a value or advancing RIP.
+**Last guest result: [162, bench A](trials/162.md).** Boot Manager received `0x1400` guest ticks from MSR `0x10`. The next Windows instruction retired from `0x07eef3f2` to `0x07eef3f6`. Later, the trace stopped before a decoded CR0 read at `0x07eef5ab`; no CR0 value was returned.
 
-**Next W04 task:** Answer the guest’s time-stamp counter read consistently with its virtual clock, then observe Windows resume or record the next stop. No host MSR was read, no file or volume was requested, and neither `winload.efi` nor the kernel was observed.
+**Next W04 task:** Observe whether Windows can read guest CR0 and retire the following instruction, or record the first earlier stop. No host state, file or volume access, `winload.efi` execution or kernel entry was observed.
 
 For the Setup path, use the [index 2 loader and kernel identities](trials/107.md#2026-12-03--identities-for-a-windows-setup-loader-to-kernel-trace) when reviewing W04. Their file revisions differ. Neither has been observed executing in L2.
 
-**A:** The [161 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7420228150) records one cold boot in slot 5 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate`; native status reported `NeedCandidate` for slot 6, not another boot. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
+**A:** The [162 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7420440385) records one cold boot in slot 6 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate`; native status reported `NeedCandidate` for slot 7, not another boot. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
 
 ### Earlier release history (states at the times shown)
 
