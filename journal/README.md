@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[167 · Boot Manager’s far return reached the requested RIP](trials/167.md).** A fresh single-step exit reported `RIP = 0x07f2e05e` after `RETFQ`. The full saved-state check failed without identifying the field; no data-selector restoration or near return was observed.
+
 **[166 · Boot Manager loaded both guest descriptor tables](trials/166.md).** The read-only firmware GDT and private-RAM IDT matched the guest context after re-entry. A null-selector `LLDT` retired. The later far-return frame was observed, but the return did not execute.
 
 **[165 · Boot Manager’s firmware GDT request was rejected](trials/165.md).** `LGDT` caused a GDTR-write intercept. The operand described 64 bytes starting at `0xfffffeb0`, outside the validator’s guest-private RAM range. The guest GDTR was not loaded.

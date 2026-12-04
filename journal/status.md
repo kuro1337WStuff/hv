@@ -1,4 +1,4 @@
-# Project status · through trial 166
+# Project status · through trial 167
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -8,13 +8,13 @@
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
-**Last guest result: [166, bench A](trials/166.md).** Boot Manager loaded the firmware GDT and private-RAM IDT, and both guest registers retained their values across re-entry. A null-selector `LLDT` retired to `0x07f2e04b`. The trace stopped at a far return whose stack requested `0x38:0x07f2e05e`; no landing was observed.
+**Last guest result: [167, bench A](trials/167.md).** Boot Manager executed `RETFQ` at `0x07f2e05c`; a new single-step debug exit reported the requested `RIP = 0x07f2e05e`. The composite saved-state check failed. A matching RIP alone does not verify the code segment and stack, and the terminal did not identify the failing check.
 
-**Next W04 task:** Observe whether Boot Manager’s far return reaches the code segment and instruction address on the guest stack. No file access, `winload.efi` execution or kernel entry was observed.
+**Next W04 task:** Compare the guest state before and after `RETFQ` to identify which saved-state check failed. No subsequent data-selector restoration, near return, `winload.efi` execution or kernel entry was observed.
 
 For the Setup path, use the [index 2 loader and kernel identities](trials/107.md#2026-12-03--identities-for-a-windows-setup-loader-to-kernel-trace) when reviewing W04. Their file revisions differ. Neither has been observed executing in L2.
 
-**A:** The [166 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7421217825) records one cold boot in slot 10 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate` to investigate the far return. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
+**A:** The [167 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7421443539) records one cold boot in slot 11 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate` to identify the saved-state mismatch. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
 
 ### Earlier release history (states at the times shown)
 
