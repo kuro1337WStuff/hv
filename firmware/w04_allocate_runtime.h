@@ -75,6 +75,11 @@ static const char *w04_alloc_step(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02Sta
             !w02_identity(vmcb,next,FALSE,TRUE) || !w04_ram_leaf(vmcb,(UINT32)next&~0xfffu,5)) return "W04 ALLOC CALLER EDGE";
         if (rva==W04AllocJb) {
             if (!w04_alloc_decision(rva,next-s->boot_base,g[2],g[1],FIELD(UINT64,Flags))) return "W04 ALLOC JB EDGE";
+#ifdef HV_W04_POST_ALLOCATE
+            if (w04_post_arm(s->alloc_status,s->alloc_stored,s->alloc_output,next-s->boot_base)) {
+                s->post_start=s->w04_steps; return NULL; /* Same invocation, no budget reset or NPT change. */
+            }
+#endif
             return next-s->boot_base==W04AllocTaken?"W04 ALLOC CALLER TAKEN":"W04 ALLOC CALLER FALLTHROUGH";
         }
         if (next!=(UINT64)pc+d.n || next>(UINT64)s->boot_base+W04AllocJb) return "W04 ALLOC CALLER LINEAR";

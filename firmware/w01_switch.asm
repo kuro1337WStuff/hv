@@ -47,8 +47,9 @@ W01LoadGdtr ENDP
 PUBLIC W01Switch
 ; RCX: guest VMCB PA; RDX: private GPR bank; R8: separate host VMSAVE PA.
 ; FS/GS/TR/LDTR and syscall MSRs are NOT all switched by VMRUN. Never let
-; C run between guest VMLOAD and restoration. The admitted integer-only
-; instruction forms cannot observe or modify x87/SIMD/XSTATE/DR0-3.
+; C run between guest VMLOAD and restoration. Ordinary callers admit only
+; integer instructions. W04SwitchXmm0 separately isolates the sole legacy
+; XMM lane used by its two reviewed path-conversion instructions.
 W01Switch PROC FRAME
     sub rsp, 38h
     .allocstack 38h

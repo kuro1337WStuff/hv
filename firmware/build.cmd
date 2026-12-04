@@ -26,6 +26,7 @@ if /i "%~1"=="l1-w04-source-device" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l1-w04-buffer-source" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l1-w04-after-source" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l1-w04-allocate-return" set "SELECTED=l1-w04-loader"
+if /i "%~1"=="l1-w04-post-allocate" set "SELECTED=l1-w04-loader"
 if /i "%~1"=="l2" (
   set "SRC=l2_smoke"
   set "EFI=L2SMOKE"
@@ -113,6 +114,12 @@ if /i "%~1"=="l2" (
     set "EFI=L1W04ALR"
     set "ISO=hv-l1-w04-allocate-return"
     set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_W02 /DHV_W03 /DHV_W04 /DHV_W04_RETURN /DHV_W04_CALLER /DHV_W04_SOURCE_DEVICE /DHV_W04_BUFFER_SOURCE /DHV_W04_AFTER_SOURCE /DHV_W04_ALLOCATE_RETURN"
+  )
+  if /i "%~1"=="l1-w04-post-allocate" (
+    set "EFI=L1W04APP"
+    set "ISO=hv-l1-w04-post-allocate"
+    set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_W02 /DHV_W03 /DHV_W04 /DHV_W04_RETURN /DHV_W04_CALLER /DHV_W04_SOURCE_DEVICE /DHV_W04_BUFFER_SOURCE /DHV_W04_AFTER_SOURCE /DHV_W04_ALLOCATE_RETURN /DHV_W04_POST_ALLOCATE"
+    set "EXTRA_ASM=vcpu_gpr w01_switch w04_xmm0"
   )
 ) else if /i "%~1"=="l1-cpuid" (
   set "SRC=l1_handoff"
