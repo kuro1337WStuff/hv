@@ -222,6 +222,9 @@ static const char *run_standalone_l2(void *reservation)
     if (w02.w04_first_out) pkg_observe("FIRST OUT ",w02.w04_first_out);
     if (w02.w04_loaded_seen) pkg_observe("LOADED PTR ",w02.w04_loaded);
     if (w02.w04_device_seen) pkg_observe("DEVICE ",w02.w04_device);
+#ifdef HV_W04_BUFFER_SOURCE
+    pkg_observe("SOURCE HANDLE",w02.w04_registered_device); pkg_observe("PATH WRITTEN",w02.w04_path_written);
+#endif
     if (w02.w04_second_seen) {
         pkg_observe("SECOND RCX ",w02.w04_second_rcx); pkg_observe("SECOND RDX ",w02.w04_second_rdx);
         pkg_observe("SECOND OUT ",w02.w04_second_out);
