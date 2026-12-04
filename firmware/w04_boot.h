@@ -308,6 +308,9 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
 #ifdef HV_W04_DXE_BINDING
         limit+=s->binding.steps; /* separately bounded native allocation; no reset of the Windows budget */
 #endif
+#ifdef HV_W04_AFTER_BOUND
+        limit+=s->aba.spent; /* already charged steps from completed bindings; Windows allowance never resets */
+#endif
         if (s->w04_steps>=limit || e->entries>=4000000 || s->ops>=8000000) return "W04 STEP BUDGET";
         if (__readmsr(0x40000020)-s->start>=440000000ull) return "W04 TIME BUDGET";
         UINT64 ip=FIELD(UINT64,Rip);
