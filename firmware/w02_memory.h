@@ -21,6 +21,9 @@ static const W02Image w02_dxe={W02_DXE_FV_IMAGE_BASE,W02_DXE_TEXT_RVA,W02_DXE_TE
 #ifdef HV_W04_GUEST_CR3
 #include "w04_guest_cr3.h"
 #endif
+#ifdef HV_W04_GUEST_GDTR
+#include "w04_guest_dt.h"
+#endif
 typedef struct {
     UINT32 relocated[W02Peims+1];
     UINT32 pci, apic[4], mxcsr, phase, pei_page, pei_pc, dxe_pc;
@@ -80,6 +83,9 @@ typedef struct {
     W04PagingQuery paging;
 #ifdef HV_W04_GUEST_CR3
     W04RootSwitch root;
+#ifdef HV_W04_GUEST_GDTR
+    W04GuestDt dt;
+#endif
 #endif
 #endif
 #endif

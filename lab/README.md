@@ -520,3 +520,22 @@ firmware\build.cmd l1-w04-guest-cr3
 ```
 
 Read `build\hv-l1-w04-guest-cr3.iso` via the boot catalog and compare the selected ESP's `BOOTX64.EFI` with `build\L1W04CR3.EFI` and the three guest members with their frozen input hashes. Neither host checks nor ISO readback witness a CR3 write or return.
+
+### W04: restore the guest's firmware descriptor tables
+
+[Trial 164](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7420895086) observed a same-root CR3 reload, then decoded LGDT at `0x07f2e040` with operand `0x07f6ccb4`. It **did not** read the ten-byte operand or load GDTR. The frozen `ArchSetDescriptorTableContext` contains adjacent LGDT `[RCX]`, LIDT `[RCX+10]`, and LLDT `[RCX+20]`, followed by pushes and a far RET. Those are static facts, not a run result.
+
+`l1-w04-guest-gdtr` binds the original CALL and RCX to the descriptor subobject of the context that supplied the CR3 reload. At that leaf it enables both guest descriptor-write intercepts. Each CPL0 VMEXIT must identify the correct write, unchanged RIP and table register, and exact hardware nRIP. **The intercept precedes the operand read.** Only then does the handler inspect the full ten-byte pseudo-descriptor and the inclusive table span: identity-mapped, assigned guest RAM with exact private NX NPT backing, no flash or MMIO. Base and limit must match the firmware context previously witnessed in this boot. It applies W02's existing guest-only GDTR/IDTR model without modifying host tables, protections, segment selectors, or guest table contents.
+
+`DT TRAPPED`, `DT LOADED`, and `DT PERSIST` are masks (bit 0 GDTR, bit 1 IDTR). `BASE/LIMIT` are sampled operand values, not evidence of acceptance by themselves. `NRIP` is the checked resume PC, not a #DB. The first instruction after LGDT is **another intercepted instruction**, LIDT: its exit can establish GDTR persistence, not native retirement. For the subsequent LLDT only the exact captured, currently null and requested-zero selector may run natively in the existing isolated guest LDTR bank. `LDTR RETIRED` is the checked RIP after its independent native #DB with both guest tables still loaded. A different selector or intercept policy is a `W04 LLDT NOT EXECUTED` stop, not an emulated LDTR. A later `W04 FAR RET NOT EXECUTED` reports two actual guest stack words (`FAR TARGET`, `FAR CS WORD`); it does not switch CS, execute the target, or return from the routine.
+
+AMD64 APM vol. 3 (24594), “LGDT”, “LIDT”, “LLDT”; vol. 2 (24593), §§15.5.2, 15.7.1 and 15.9 (table 15-7), appendices B/C. In 64-bit mode LGDT/LIDT use a 16-bit limit followed by a 64-bit base; LLDT with a null selector invalidates the guest LDTR without fetching an LDT descriptor. These rules do not establish any Windows table address.
+
+From the provisioned x64 VS developer shell, retaining trial-164 guest inputs:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_guest_dt_test.c /Fo"%TEMP%\w04_guest_dt.obj" /Fe"%TEMP%\w04_guest_dt.exe" && "%TEMP%\w04_guest_dt.exe"
+firmware\build.cmd l1-w04-guest-gdtr
+```
+
+Read back `build\hv-l1-w04-guest-gdtr.iso` through its boot catalog. Compare the selected ESP's `BOOTX64.EFI` to `build\L1W04GDT.EFI` and all three guest members to the frozen inputs. Only a new guest run can establish which loads or retirements occurred.

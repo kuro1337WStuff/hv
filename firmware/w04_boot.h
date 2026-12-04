@@ -27,6 +27,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_GUEST_CR3) && !defined(HV_W04_GUEST_CR0)
 #error HV_W04_GUEST_CR3 requires the genuine Windows paging-query return
 #endif
+#if defined(HV_W04_GUEST_GDTR) && !defined(HV_W04_GUEST_CR3)
+#error HV_W04_GUEST_GDTR requires the verified guest paging-context reload and return
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch

@@ -20,6 +20,9 @@ static BOOLEAN w04_stage_text(UINT8 *vmcb,W02State *s,UINT64 ip)
 #ifdef HV_W04_GUEST_CR3
 #include "w04_guest_cr3_runtime.h"
 #endif
+#ifdef HV_W04_GUEST_GDTR
+#include "w04_guest_dt_runtime.h"
+#endif
 static const char *w04_stage_call_input(UINT8 *vmcb,UINT64 *g,W02State *s,UINT32 rva,UINT64 target)
 {
     UINT32 base=s->boot_base;
@@ -157,6 +160,17 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
 #endif
 #ifdef HV_W04_GUEST_CR3
     if (rva==W04RootWrite) return w04_root_cr3(vmcb,g,e,s,pc,d,frame,stacked);
+#ifdef HV_W04_GUEST_GDTR
+    if (rva==W04DtEntry || rva==W04DtEntry+3 || rva==W04DtLocal)
+        return w04_dt_step(vmcb,g,e,s,pc,frame,stacked,p,avail,d);
+    if (s->dt.local_after && rva==W04DtFar) {
+        if (avail<2 || p[0]!=0x48 || p[1]!=0xcb || frame!=s->dt.frame || rsp+16!=frame ||
+            !w04_stack_word(s,rsp+8) || !w04_dt_private(vmcb,rsp,16)) return "W04 FAR FRAME";
+        const UINT8 *words=w02_back(vmcb,rsp,16);
+        s->dt.far_ip=w03_le64(words); s->dt.far_cs=w03_le64(words+8); s->dt.far_seen=1;
+        return "W04 FAR RET NOT EXECUTED";
+    }
+#endif
     if (root->returned && d.k==W02Desc) {
         s->stage_arg=w02_ea(vmcb,g,d); s->stage_arg_seen=TRUE;
         switch ((d.modrm>>3)&7) {

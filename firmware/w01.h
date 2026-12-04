@@ -237,6 +237,25 @@ static const char *run_standalone_l2(void *reservation)
 #else
 #ifdef HV_W04_GUEST_CR0
 #ifdef HV_W04_GUEST_CR3
+#ifdef HV_W04_GUEST_GDTR
+        if (w02.dt.context) {
+            pkg_observe("DT CONTEXT ",w02.dt.context); pkg_observe("DT TRAPPED ",w02.dt.trapped);
+            pkg_observe("DT LOADED ",w02.dt.loaded); pkg_observe("DT PERSIST ",w02.dt.survived);
+            if (w02.dt.sampled&1) {
+                pkg_observe("GDTR BASE ",w02.dt.base[0]); pkg_observe("GDTR LIMIT ",w02.dt.limit[0]);
+            }
+            if (w02.dt.trapped&1) pkg_observe("GDTR NRIP ",w02.dt.nrip[0]);
+            if (w02.dt.sampled&2) {
+                pkg_observe("IDTR BASE ",w02.dt.base[1]); pkg_observe("IDTR LIMIT ",w02.dt.limit[1]);
+            }
+            if (w02.dt.trapped&2) pkg_observe("IDTR NRIP ",w02.dt.nrip[1]);
+            if (w02.dt.local_seen) pkg_observe("LDT SELECTOR",w02.dt.selector);
+            if (w02.dt.local_after) pkg_observe("LDTR RETIRED",w02.dt.local_after);
+            if (w02.dt.far_seen) {
+                pkg_observe("FAR TARGET ",w02.dt.far_ip); pkg_observe("FAR CS WORD ",w02.dt.far_cs);
+            }
+        } else
+#endif
         if (w02.root.seen) {
             pkg_observe("ROOT SLOT ",w02.root.origin); pkg_observe("CR3 BEFORE ",w02.root.old);
             pkg_observe("CR3 FROM RAX",w02.root.requested); pkg_observe("CR3 TRAPPED ",w02.root.trapped);
