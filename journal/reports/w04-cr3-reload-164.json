@@ -1,0 +1,9 @@
+{
+  "title": "W04 same-root CR3 reload and return",
+  "records": [
+    {"label": "Windows returned after same-root CR3 reload", "scope": "nested", "status": "passed", "trial": "164", "commit": "e83440ffc5a8", "source": "journal/trials/164.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "164", "commit": "e83440ffc5a8", "source": "journal/trials/164.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "164", "commit": "e83440ffc5a8", "source": "journal/trials/164.md"}
+  ],
+  "comparisons": []
+}

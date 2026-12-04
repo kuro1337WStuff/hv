@@ -1,4 +1,4 @@
-# Project status · through trial 163
+# Project status · through trial 164
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -8,13 +8,13 @@
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
-**Last guest result: [163, bench A](trials/163.md).** A Windows instruction retired after each guest CR0, EFER and CR4 read reply. The paging query returned `AL = 0` (five-level paging inactive) to its caller at `0x07ef0ca7`. The trace stopped before a CR3 write at `0x07ef0cc2`; the source value was not observed.
+**Last guest result: [164, bench A](trials/164.md).** Boot Manager’s CR3 write trapped and was accepted with the existing root, `0x00800000`. The successor retired to `0x07ef0cc9`, and the native return reached `0x07ef0c51`. The trace stopped before `LGDT` at `0x07f2e040`; only its operand address was observed.
 
-**Next W04 task:** Identify the requested guest page-table root and observe whether execution can continue using mappings in assigned guest RAM. No address-space switch, file access, `winload.efi` execution or kernel start was observed.
+**Next W04 task:** Observe whether Boot Manager loads the guest descriptor-table register and retires the next instruction. No different-root switch, file or volume access, `winload.efi` execution or kernel entry was observed.
 
 For the Setup path, use the [index 2 loader and kernel identities](trials/107.md#2026-12-03--identities-for-a-windows-setup-loader-to-kernel-trace) when reviewing W04. Their file revisions differ. Neither has been observed executing in L2.
 
-**A:** The [163 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7420675050) records one cold boot in slot 7 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate`; slot 8 is the next candidate, not another observed boot. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
+**A:** The [164 run record](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7420895086) records one cold boot in slot 8 of the [W04 campaign](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419046357). The manager recorded `iterate` to investigate the guest descriptor-table load. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
 
 ### Earlier release history (states at the times shown)
 
