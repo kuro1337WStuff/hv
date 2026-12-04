@@ -1,7 +1,7 @@
 name: Bench A runner qualification
 on:
   pull_request:
-    branches: [release/bench-a-runner]
+    branches: [release/bench-a-runner, feature/w04-post153-runner]
 permissions:
   contents: read
 jobs:
@@ -10,6 +10,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        id: checkout
         with:
           persist-credentials: false
       - name: Session lifecycle, stage identity, lane guards and W04 transaction
@@ -20,12 +21,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Frozen sender documents on disposable loopback
+        # These controls use separate fixtures. Keep their results even if the
+        # session test failed; a failed step still fails the required runner job.
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python -B -m unittest -v lab.tests.session_documents_test
       - name: Bounded Windows boot campaign (disposable host controls only)
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         shell: powershell
         run: |
-          foreach ($test in 'windows_campaign_test','windows_campaign_runner_test') {
+          foreach ($test in 'windows_campaign_test','windows_campaign_runner_test','post154_eligibility') {
             & powershell.exe -NoProfile -NonInteractive -File ".\lab\tests\$test.ps1"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          python -B -m unittest -v lab.tests.windows_campaign_package_test lab.tests.post153_package_test
+          python -B -m unittest -v lab.tests.windows_campaign_package_test lab.tests.post153_package_test lab.tests.post154_package_test

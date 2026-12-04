@@ -35,9 +35,33 @@ $wcOldTree='64253ed2c28229bfdfab1af9dd9694bb53c358536a270227218a0c24b9b09769'
 $wcPost153Reserved='b66353aa81bb4d6ea35ef66833c43db7','661b66db3cd94b6b890778f3a9f171d4','2ba3e10b2354459eac669291c3966dca',
     '48d92b337ade4eeb9fc8ce6e570cbd8f','bb13f669722e46b9b9fe1f259ccb4a08',$wcSourceRun
 
+# Already-spent #301 row; these are historical identities, not selectors or authority.
+$wc154Campaign='d629e29b8ef241ce9e3653367ccf7250'
+$wc154Run='51b3e55f22a74d97bb48af428e1ca000'
+$wc154Child='fb96cd1b-4f79-4fdb-a562-d046f0158f4b'
+$wc154Grant=7392186820L
+$wc154Issued='2026-12-03T21:02:15Z'
+$wc154Plan='78f481a168565dfccb25d66326bb30169533c2371313d8f55b939e3c452e4643'
+$wc154Manifest='5e63044a5ba91d5a877895afd56f5ce013adf38781d22d69191675278a1c0fa8'
+$wc154Intent='518aeadfdc57f6028c119cc4f9045150fed63833f998c2c4ac395bd6c9e8d558'
+$wc154Boot='e5eb95c4af19893954c7ba41b9a03187a67edd6576ca960a52377c1149446bc7'
+$wc154Complete='7df393ee8c7c04fa342f92a266efaad957b8c58ec6b54f62449a35f6efc1052a'
+$wc154Ids='22371bc56703555ab0e29b24f77d6daa14a09dd74678f69f92d855a368e5ce52'
+$wc154Tree='172930ef45800f832435b53d35ac83a2fb053551da5e4941aa421a87c4a2d486'
+$wc154Module='84be49614430ffab0bfb62619fe4e59fc7f63ef0f338c47a73cd874697d903ce'
+$wc154Inspection='710cf4ea95b7219a716a3938f086dcc54a0131b5d37c35dc49672d27a176698c'
+$wc154Live='306c29ce8de86aa7df3ef8ad7116126d8cd6442d78a48d8d6cc3cfb8ddf5392a'
+$wc154Saved='3043f2c46eb67d5e7806be4f29e4252dcd45b72a6bddf04cb09854cbe62d357c'
+$wcDevice='06272053c598cf359b86e36208fa206dc07d2e02829bd259ccb4d254bb3d73d6'
+
 function Get-Post153Roots {
     $pf=[Environment]::GetFolderPath('ProgramFiles')
     return @{Source=(Join-Path $pf 'HvWindowsBootCampaign-A'); Custody=(Join-Path $pf 'HvWindowsBootCustody-A-153'); Next=(Join-Path $pf 'HvWindowsBootCampaign-A-Post153')}
+}
+
+function Get-Post154Roots {
+    $pf=[Environment]::GetFolderPath('ProgramFiles')
+    return @{Source=(Join-Path $pf 'HvWindowsBootCampaign-A-Post153'); Custody=(Join-Path $pf 'HvWindowsBootCustody-A-154'); Next=(Join-Path $pf 'HvWindowsBootCampaign-A-Post154')}
 }
 
 function Get-WindowsCampaignLineHash([string[]]$Lines) {
@@ -149,23 +173,29 @@ function Get-WindowsCampaignPlan([string]$Path) {
     $file=Get-WindowsCampaignFile -Path $Path -Text
     if ($file.Length -gt 16384) { throw 'Oversized campaign plan.' }
     $next=$file.Text.StartsWith("windows-10-l2-post153-v3`n",[StringComparison]::Ordinal)
-    $version=if ($next) { 'windows-10-l2-post153-v3' } else { 'windows-10-l2-campaign-v2' }
-    $profile=if ($next) { 'protected-153' } else { 'loader|return' }
+    $device=$file.Text.StartsWith("windows-10-l2-post154-v4`n",[StringComparison]::Ordinal)
+    $version=if ($device) { 'windows-10-l2-post154-v4' } elseif ($next) { 'windows-10-l2-post153-v3' } else { 'windows-10-l2-campaign-v2' }
+    $profile=if ($device) { 'protected-154' } elseif ($next) { 'protected-153' } else { 'loader|return' }
     $header="\A$version\ncampaign=($wcRun)\nbench=A\nvm=HV-SVM-L1-A:($wcVm)\nexpires=($wcUtc)\nmanifest=($wcHash)\npolicy=($wcHash)\nparent=($wcGuid)\nids=($wcGuid(?:,$wcGuid){0,63})\ndvd=($profile) ($wcHash)\n"
-    if ($next) { $header+="off=(?<off>$wcHash)\n" }
+    if ($next -or $device) { $header+="off=(?<off>$wcHash)\n" }
     $line="row=([1-9][0-9]{2,8}) ($wcRun) (219 W04|263 W05) ($wcHash)\n"
     $m=[regex]::Match($file.Text,$header+"((?:$line){1,4})\z")
     if (!$m.Success) { throw 'Invalid bounded campaign plan. Expected canonical LF records and 1..4 rows.' }
     $p=@{Campaign=$m.Groups[1].Value; VmId=$wcVm; Expires=$m.Groups[3].Value; ManifestSha256=$m.Groups[4].Value; PolicySha256=$m.Groups[5].Value; PlanSha256=$file.Hash; MaxAttempts=4}
-    $p.Post153=$next
-    $p.Scope=if ($next) { 'one-post-153-caller' } else { 'bounded-post-149' }
+    $p.Post153=$next; $p.Post154=$device
+    $p.Scope=if ($device) { 'one-post-154-source-device' } elseif ($next) { 'one-post-153-caller' } else { 'bounded-post-149' }
     $p.Expiry=ConvertTo-WindowsCampaignTime $p.Expires
     $ids=$m.Groups[7].Value.Split(','); $parent=$m.Groups[6].Value; $dvdProfile=$m.Groups[8].Value; $dvd=$m.Groups[9].Value
     for ($i=0;$i -lt $ids.Length;$i++) {
         if ($ids[$i] -eq [guid]::Empty.ToString() -or ($i -gt 0 -and [string]::CompareOrdinal($ids[$i-1],$ids[$i]) -ge 0)) { throw 'Expected unique sorted nonzero checkpoint IDs.' }
     }
     if ($parent -cnotin $ids) { throw 'Cold parent not in released inventory.' }
-    if ($next) {
+    if ($device) {
+        $old=@($ids | Where-Object { $_ -cne $parent })
+        if ($dvd -cne $wcCaller -or $ids.Length -ne 25 -or $wc154Child -cnotin $old -or (Get-WindowsCampaignLineHash $old) -cne $wc154Ids) { throw 'Wrong prior 24 IDs or protected caller media.' }
+        $p.Off=$m.Groups['off'].Value; $p.MaxAttempts=1
+        $path=Join-Path (Get-Post154Roots).Source "media\$dvd.iso"
+    } elseif ($next) {
         $old=@($ids | Where-Object { $_ -cne $parent -and $_ -cne $wcSourceChild })
         if ($dvd -cne $wcDvdPins.return -or $ids.Length -ne 23 -or $old.Count -ne 21 -or (Get-WindowsCampaignLineHash $old) -cne $wcOldIds) { throw 'Wrong historical IDs or protected return media.' }
         $p.Off=$m.Groups['off'].Value; $p.MaxAttempts=1
@@ -176,16 +206,21 @@ function Get-WindowsCampaignPlan([string]$Path) {
     }
     $p.Baseline=@{parent=$parent;ids=$ids;dvdProfile=$dvdProfile;dvdSha256=$dvd;dvdPath=$path}
     if ($next) { $p.Baseline.savedParent=$wcSourceChild }
+    if ($device) { $p.Baseline.savedParent=$wc154Child }
     $p.Rows=@(); $last=149; $seenRuns=@{}; $seenMedia=@{$dvd=$true}; $sawW05=$false
     foreach ($spent in '1f0eceeb4492541ab6a0b8bc6b49bd17','2f7673deb7ef55c7bdab6cb772c3272c','e7e42cda4d7a4a81b2b1e765c8c5f1b0') { $seenRuns.Add($spent,$true) }
-    if ($next) {
+    if ($next -or $device) {
         foreach ($reserved in $wcPost153Reserved) { $seenRuns.Add($reserved,$true) }
+        if ($device) {
+            foreach ($id in $wc154Run,$wc154Campaign,('0'*32),'6ca10447936e52d8a8ff4f7ba4ac5c58','3a77382b28295313ba55d492d971ed8f') { $seenRuns.Add($id,$true) }
+        }
         if ($seenRuns.ContainsKey($p.Campaign)) { throw 'Campaign identity already allocated.' }
-        $seenRuns.Add($p.Campaign,$true); $last=153
+        $seenRuns.Add($p.Campaign,$true); $last=if ($device) { 154 } else { 153 }
     }
     foreach ($r in [regex]::Matches($m.Groups[10].Value,$line)) {
         $trial=[int]$r.Groups[1].Value; $run=$r.Groups[2].Value; $issue,$gate=$r.Groups[3].Value.Split(' '); $sha=$r.Groups[4].Value
         if ($next -and ($p.Rows.Count -ne 0 -or $issue -cne '219' -or $gate -cne 'W04' -or $sha -cne $wcCaller)) { throw 'Only one post-153 #219/W04 caller is eligible.' }
+        if ($device -and ($p.Rows.Count -ne 0 -or $issue -cne '219' -or $gate -cne 'W04' -or $sha -cne $wcDevice)) { throw 'Only one post-154 #219/W04 source-device image is eligible.' }
         if ($trial -le $last -or $seenRuns.ContainsKey($run) -or $seenMedia.ContainsKey($sha) -or ($gate -ceq 'W04' -and $sawW05) -or (!$p.Rows.Count -and $gate -cne 'W04')) { throw 'Trials must increase above 149, with unique run/media and W04 before W05.' }
         $seenRuns.Add($run,$true); $seenMedia.Add($sha,$true); $last=$trial; $sawW05=$gate -ceq 'W05'
         $p.Rows+=@{trial=$trial;run=$run;issue=[int]$issue;gate=$gate;sha256=$sha;iso="$sha.iso"}
@@ -194,6 +229,10 @@ function Get-WindowsCampaignPlan([string]$Path) {
     if ($next) {
         $r=$p.Rows[0]
         $p.OwnerText="AUTHORIZE WINDOWS-10-L2 POST153 v3: ledger=13 bench=A vm=HV-SVM-L1-A:$wcVm campaign=$($p.Campaign) plan=$($p.PlanSha256) manifest=$($p.ManifestSha256) policy=$($p.PolicySha256) expires=$($p.Expires) source-plan=$wcSourcePlan spent-grant=$wcSourceGrant boot=$wcSourceBoot off=$($p.Off) saved=$parent retained=$dvd; one cold row trial=$($r.trial) run=$($r.run) issue=219 gate=W04 caller=$wcCaller commit=fc6d364f2f6d1aa84856bf852cecbee88bd7fb5e; B held, STOP veto, no retries, no W05. Host boot is not guest evidence."
+    }
+    if ($device) {
+        $r=$p.Rows[0]
+        $p.OwnerText="AUTHORIZE WINDOWS-10-L2 POST154 v4: ledger=13 bench=A vm=HV-SVM-L1-A:$wcVm campaign=$($p.Campaign) plan=$($p.PlanSha256) manifest=$($p.ManifestSha256) policy=$($p.PolicySha256) expires=$($p.Expires) source-plan=$wc154Plan spent-grant=$wc154Grant boot=$wc154Boot off=$($p.Off) saved=$parent retained=$dvd; one cold row trial=$($r.trial) run=$($r.run) issue=219 gate=W04 source-device=$wcDevice commit=dab3a4afcda04973ad8085a3eefbae31da9eec2f; B held, STOP veto, no retries, no W05. Host boot is not guest evidence."
     }
     return $p
 }
@@ -238,7 +277,8 @@ function Get-WindowsLedgerIssueTime([long]$Id,[string]$Body,$Comment) {
 }
 
 function Assert-WindowsCampaignGrant($C,$Comment,[datetimeoffset]$Now) {
-    if ($C.Post153 -and $C.GrantId -le $wcSourceGrant) { throw 'The spent 153 grant cannot authorize a successor.' }
+    if ($C['Post153'] -and $C.GrantId -le $wcSourceGrant) { throw 'The spent 153 grant cannot authorize a successor.' }
+    if ($C['Post154'] -and $C.GrantId -le $wc154Grant) { throw 'The spent 154 grant cannot authorize a successor.' }
     $issued=Get-WindowsLedgerIssueTime $C.GrantId $C.OwnerText $Comment
     if ($Now -lt $issued -or $Now -ge $C.Expiry -or $C.Expiry -gt $issued.AddHours(15)) { throw 'Campaign grant expired, not yet issued, or longer than 15 hours.' }
     return $issued
@@ -281,17 +321,27 @@ function Assert-WindowsCampaignNoStop([string]$Dir,[switch]$OperationsRoot) {
 function Assert-WindowsCampaignLive($C) {
     $now=[datetimeoffset]::UtcNow
     if ($now -lt $C.Issued -or $now -ge $C.Expiry -or $C.Clock.Elapsed -ge $C.Remaining) { throw 'Campaign lease is not current.' }
-    if ($C.Post153) {
+    if ($C['Post153'] -or $C['Post154']) {
         Assert-WindowsCampaignNoStop $C.Source
         Assert-WindowsCampaignNoStop (Join-Path $C.Source 'media')
         Assert-WindowsCampaignNoStop $C.Custody
+    }
+    if ($C['Post154']) {
+        foreach ($dir in $C.AncestorVetoDirs) { Assert-WindowsCampaignNoStop $dir }
     }
     Assert-WindowsCampaignNoStop $C.Root
     Assert-WindowsCampaignNoStop $C.StopRoot -OperationsRoot
     if ([IO.Directory]::GetFileSystemEntries($C.Root,'media').Length) { Assert-WindowsCampaignNoStop (Join-Path $C.Root 'media') }
     if ([IO.Directory]::GetFileSystemEntries($C.StopRoot,'evidence').Length) {
         $evidence=Join-Path $C.StopRoot 'evidence'; Assert-WindowsCampaignNoStop $evidence
-        if ($C.Post153 -and [IO.Directory]::GetFileSystemEntries($evidence,'153').Length) { Assert-WindowsCampaignNoStop (Join-Path $evidence '153') }
+        if (($C['Post153'] -or $C['Post154']) -and [IO.Directory]::GetFileSystemEntries($evidence,'153').Length) { Assert-WindowsCampaignNoStop (Join-Path $evidence '153') }
+        if ($C['Post154']) {
+            $dir=$evidence
+            foreach ($part in '154','package','media') {
+                if (![IO.Directory]::GetFileSystemEntries($dir,$part).Length) { break }
+                $dir=Join-Path $dir $part; Assert-WindowsCampaignNoStop $dir
+            }
+        }
         foreach ($r in $C.Rows) {
             if ([IO.Directory]::GetFileSystemEntries($evidence,[string]$r.trial).Length) { Assert-WindowsCampaignNoStop (Join-Path $evidence ([string]$r.trial)) }
         }
@@ -310,8 +360,9 @@ function Open-WindowsBootCampaign([string]$Root,[string]$PolicyPath,[string]$Sto
     $plan=Join-Path $Root 'campaign.plan'; Assert-WindowsCampaignProtection $plan $Root
     $c=Get-WindowsCampaignPlan $plan
     if ($c.PlanSha256 -cne $PlanSha256) { throw 'Not the selected campaign bytes.' }
-    $roots=Get-Post153Roots
-    if (($c.Post153 -and $Root -cne $roots.Next) -or (!$c.Post153 -and $Root -ieq $roots.Next)) { throw 'Plan version is not eligible at this installation root.' }
+    $r153=Get-Post153Roots; $r154=Get-Post154Roots
+    if (($c.Post153 -and $Root -cne $r153.Next) -or (!$c.Post153 -and $Root -ieq $r153.Next) -or
+        ($c.Post154 -and $Root -cne $r154.Next) -or (!$c.Post154 -and $Root -ieq $r154.Next)) { throw 'Plan version is not eligible at this installation root.' }
     $c.Root=$Root; $c.StopRoot=$StopRoot; $c.PolicyPath=$PolicyPath; $c.Pins=@{}; $c.ActiveRun=$null
     $c.Pins.Add($plan,$PlanSha256); $c.Pins.Add($PolicyPath,$c.PolicySha256)
     $board=Get-WindowsCampaignFile -Path $PolicyPath -Text
@@ -322,14 +373,20 @@ function Open-WindowsBootCampaign([string]$Root,[string]$PolicyPath,[string]$Sto
     $c.GrantId=[long]$grant.Text; $c.Pins.Add($selector,$grant.Hash)
     if ($c.Post153) {
         if ($null -eq $SourceHandles -or $c.GrantId -le $wcSourceGrant) { throw 'Missing protected successor lease or fresh grant.' }
-        $c.Source=$roots.Source; $c.Custody=$roots.Custody
+        $c.Source=$r153.Source; $c.Custody=$r153.Custody
         Assert-Post153History $c $SourceHandles
+    }
+    if ($c.Post154) {
+        if ($null -eq $SourceHandles -or $c.GrantId -le $wc154Grant) { throw 'Missing protected successor lease or fresh grant.' }
+        $c.Source=$r154.Source; $c.Custody=$r154.Custody
+        Assert-Post154History $c $SourceHandles
     }
     $now=[datetimeoffset]::UtcNow; $c.Clock=[Diagnostics.Stopwatch]::StartNew(); $c.Remaining=$c.Expiry-$now
     # The preservation grant and boot grant are separate; the latter cannot
     # pre-authorize a future verification merely by predicting receipt bytes.
     $c.Issued=Assert-WindowsCampaignGrant $c (Read-WindowsCampaignOwnerComment $c.GrantId) $now
     if ($c.Post153 -and $c.Issued -lt $c.VerifiedOff) { throw 'Boot owner decision predates verified custody.' }
+    if ($c.Post154 -and $c.Issued -le $c.VerifiedOff) { throw 'Boot owner decision must be after verified 154 custody.' }
     Assert-WindowsCampaignLive $c
     return $c
 }
@@ -354,26 +411,35 @@ function Open-Post153Input($Handles,[string]$Root,[string]$Leaf) {
     return $s
 }
 
-function Assert-Post153History($C,$Handles) {
-    $source=$C.Source; $custody=$C.Custody; $run=$wcSourceRun
-    foreach ($dir in $source,(Join-Path $source 'media'),$custody) { Assert-WindowsCampaignNoStop $dir }
+function Open-WindowsCampaignHistoryFiles($Handles,[string]$Source,[string]$Run) {
     foreach ($name in @('campaign.plan','grant.id','campaign.bound','code.manifest') + $wcScripts) {
         $null=Open-Post153Input $Handles $source $name
     }
     foreach ($suffix in 'intent','complete','boot.json','checkpoint.json','mount.json','firmware.json','started.json','console-1.png','console-5.png','console-15.png') {
         $null=Open-Post153Input $Handles $source "$run.$suffix"
     }
+}
+
+function Assert-WindowsCampaignHistoricalBinding($Old) {
+    $Old.Pins=@{}
+    Add-WindowsCampaignManifestPins $Old
+    foreach ($name in $wcScripts) {
+        $p=Join-Path $Old.Root $name
+        if ((Get-WindowsCampaignFile $p $Old.Root).Hash -cne $Old.Pins[$p]) { throw 'Original campaign code changed.' }
+    }
+    if ((Read-WindowsCampaignRecord $Old 'grant.id').Text -cne [string]$Old.GrantId -or
+        (Read-WindowsCampaignRecord $Old 'campaign.bound').Text -cne (Get-WindowsCampaignBinding $Old)) { throw 'Historical grant selector or binding changed.' }
+}
+
+function Assert-Post153History($C,$Handles) {
+    $source=$C.Source; $custody=$C.Custody; $run=$wcSourceRun
+    foreach ($dir in $source,(Join-Path $source 'media'),$custody) { Assert-WindowsCampaignNoStop $dir }
+    Open-WindowsCampaignHistoryFiles $Handles $source $run
     $old=Get-WindowsCampaignPlan (Join-Path $source 'campaign.plan')
     if ($old.PlanSha256 -cne $wcSourcePlan -or $old.Rows.Count -ne 1 -or $old.Rows[0].run -cne $run -or
         $old.Rows[0].trial -ne 153 -or $old.Rows[0].sha256 -cne $wcDvdPins.return) { throw 'Not the original one-row 153 plan.' }
-    $old.Root=$source; $old.GrantId=$wcSourceGrant; $old.Pins=@{}
-    Add-WindowsCampaignManifestPins $old
-    foreach ($name in $wcScripts) {
-        $p=Join-Path $source $name
-        if ((Get-WindowsCampaignFile $p $source).Hash -cne $old.Pins[$p]) { throw 'Original 153 code changed.' }
-    }
-    if ((Read-WindowsCampaignRecord $old 'grant.id').Text -cne [string]$wcSourceGrant -or
-        (Read-WindowsCampaignRecord $old 'campaign.bound').Text -cne (Get-WindowsCampaignBinding $old)) { throw '153 grant selector or binding changed.' }
+    $old.Root=$source; $old.GrantId=$wcSourceGrant
+    Assert-WindowsCampaignHistoricalBinding $old
     # Evaluate the spent historical decision AT issuance, never as current authority.
     $at=ConvertTo-WindowsCampaignTime $wcSourceIssued
     $old.Issued=Assert-WindowsCampaignGrant $old (Read-WindowsCampaignOwnerComment $wcSourceGrant) $at
@@ -391,6 +457,102 @@ function Assert-Post153History($C,$Handles) {
         if ((Get-FileHash -InputStream $s -Algorithm SHA256).Hash.ToLowerInvariant() -cne $image[1].sha256) { throw 'Protected media digest mismatch.' }
     }
     Assert-Post153Custody $C $Handles
+    $C.OriginalBaseline=$old.Baseline
+}
+
+function Assert-Post154History($C,$Handles) {
+    $roots154=Get-Post154Roots; $roots153=Get-Post153Roots
+    $source=$C.Source; $run=$wc154Run
+    if ($C.Root -cne $roots154.Next -or $source -cne $roots154.Source -or $source -cne $roots153.Next -or $C.Custody -cne $roots154.Custody) { throw 'Not the fixed post-154 lineage.' }
+    foreach ($dir in $source,(Join-Path $source 'media'),$C.Custody) { Assert-WindowsCampaignNoStop $dir }
+    # InspectOnly, partial application, unexpected custody files, and a missing
+    # Off receipt are not a baseline. Reject before fetching any ledger history.
+    $names=@([IO.Directory]::GetFileSystemEntries($C.Custody) | ForEach-Object { [IO.Path]::GetFileName($_) })
+    $want='Invoke-W04TerminalCustody.ps1','intent.json','saved.json','poweroff.json','off.json'
+    if ($names.Count -ne $want.Count -or @(Compare-Object $want $names -CaseSensitive).Count) { throw 'Incomplete or unexpected 154 custody store.' }
+
+    Open-WindowsCampaignHistoryFiles $Handles $source $run
+    $old=Get-WindowsCampaignPlan (Join-Path $source 'campaign.plan')
+    if (!$old.Post153 -or $old.Campaign -cne $wc154Campaign -or $old.PlanSha256 -cne $wc154Plan -or $old.ManifestSha256 -cne $wc154Manifest -or
+        $old.Rows.Count -ne 1 -or $old.MaxAttempts -ne 1 -or $old.Rows[0].trial -ne 154 -or $old.Rows[0].run -cne $run -or
+        $old.Rows[0].sha256 -cne $wcCaller -or $old.Rows[0].issue -ne 219 -or $old.Rows[0].gate -cne 'W04') { throw 'Not the original #301 one-row 154 campaign.' }
+    $old.Root=$source; $old.Source=$roots153.Source; $old.Custody=$roots153.Custody; $old.GrantId=$wc154Grant
+    Assert-WindowsCampaignHistoricalBinding $old
+    # Authenticates and locks the 153 release/spend/custody and both the
+    # protected return and caller ISOs. Two historical GETs, once per open.
+    Assert-Post153History $old $Handles
+    $at=ConvertTo-WindowsCampaignTime $wc154Issued
+    $old.Issued=Assert-WindowsCampaignGrant $old (Read-WindowsCampaignOwnerComment $wc154Grant) $at
+    if ($old.Issued -ne $at -or $old.Issued -lt $old.VerifiedOff) { throw 'Original 154 decision did not follow 153 Off.' }
+    $row=$old.Rows[0]; $intent=Read-WindowsCampaignRecord $old "$run.intent"; $complete=Read-WindowsCampaignRecord $old "$run.complete"
+    $boot=Read-WindowsCampaignBoot $old $row $wc154Boot
+    if ($intent.Hash -cne $wc154Intent -or $intent.Text -cne (Get-WindowsCampaignIntent $old $row 'none') -or $complete.Hash -cne $wc154Complete -or
+        $complete.Text -cne "windows-10-l2-complete-v1 $($intent.Hash) Observed $wc154Boot $($boot.Effects)`n" -or
+        $boot.Parent -cne $old.Baseline.parent -or $boot.Child -cne $wc154Child -or $boot.Child -cin $old.Baseline.ids -or
+        ($C.Baseline.ids -join ',') -cne (@(@($old.Baseline.ids)+$boot.Child+$C.Baseline.parent | Sort-Object) -join ',')) { throw 'Broken original 154 spend, effects or checkpoint lineage.' }
+    $C.Baseline.prior=$old.Baseline; $C.Baseline.original=$old.OriginalBaseline
+    $loader=Open-WindowsCampaignFile $old.OriginalBaseline.dvdPath; $Handles.Add($loader)
+    if ((Get-FileHash -InputStream $loader -Algorithm SHA256).Hash.ToLowerInvariant() -cne $old.OriginalBaseline.dvdSha256) { throw 'Historical loader media digest mismatch.' }
+    $target=Open-Post153Input $Handles $C.Root ("media\"+$C.Rows[0].iso)
+    if ((Get-FileHash -InputStream $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $wcDevice) { throw 'Protected source-device media digest mismatch.' }
+    $C.AncestorVetoDirs=@($old.Source,(Join-Path $old.Source 'media'),$old.Custody)
+    Assert-Post154Custody $C $Handles $boot.Finished
+}
+
+function Assert-Post154Custody($C,$Handles,[datetimeoffset]$Finished) {
+    $module=Open-Post153Input $Handles $C.Custody 'Invoke-W04TerminalCustody.ps1'
+    if ((Get-FileHash -InputStream $module -Algorithm SHA256).Hash.ToLowerInvariant() -cne $wc154Module) { throw 'Not the installed and inspected #310 module.' }
+    $files=@{}
+    foreach ($phase in 'intent','saved','poweroff','off') {
+        $leaf="$phase.json"; $null=Open-Post153Input $Handles $C.Custody $leaf
+        $files[$phase]=Get-WindowsCampaignFile (Join-Path $C.Custody $leaf) $C.Custody -Text
+        if ($files[$phase].Length -gt 16384) { throw 'Oversized 154 custody proof.' }
+    }
+    $off=ConvertFrom-Json $files.off.Text -ErrorAction Stop
+    if ($files.off.Hash -cne $C.Off -or $off.approval_id -isnot [string] -or $off.approval_id -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+        [long]$off.approval_id -le $wc154Grant -or $C.GrantId -le [long]$off.approval_id) { throw '154 Off bytes or separate grant identity mismatch.' }
+    $inspection=(ConvertFrom-Json $files.intent.Text -ErrorAction Stop).inspection_json
+    if ($inspection -isnot [string] -or !$inspection.Length) { throw 'Missing 154 inspection.' }
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { $digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inspection))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    if ($digest -cne $wc154Inspection) { throw 'Wrong original locked 154 inspection.' }
+    $inventory=(ConvertFrom-Json $inspection -ErrorAction Stop).original_inventory
+    if ($inventory -isnot [array] -or $inventory.Count -ne 24 -or (Get-WindowsCampaignLineHash @($inventory.id)) -cne $wc154Ids -or
+        (Get-WindowsCampaignLineHash @($inventory | ForEach-Object { "$($_.id)|$($_.parent)|$($_.state)" })) -cne $wc154Tree) { throw 'Wrong locked 154 inventory or predecessor edges.' }
+    foreach ($node in $inventory) {
+        if ($node.name -cmatch "\A(?:HvQueue|Windows campaign) before ($wcRun)\z" -and $Matches[1] -cin $C.Campaign,$C.Rows[0].run) { throw 'Run or campaign identity already present in 154 checkpoint history.' }
+    }
+    if ($off.apply_pid -isnot [int] -or $off.verify_pid -isnot [int] -or $off.apply_pid -le 0 -or $off.verify_pid -le 0 -or $off.verify_pid -eq $off.apply_pid -or
+        $off.observed_utc_ticks -isnot [string] -or $off.observed_utc_ticks -cnotmatch '\A[1-9][0-9]{17}\z') { throw '154 poweroff and verification must have distinct processes and ordered observations.' }
+    # Read UTC text without JSON date coercion. The original writer used the
+    # native UTC clock's round-trip format for Off, and tick strings for poweroff.
+    $stamp=[regex]::Match($files.off.Text,'"verified_utc":"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z)"').Groups[1].Value
+    $verified=[datetimeoffset]::ParseExact($stamp,"yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'",[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal)
+    $cutoff=ConvertTo-WindowsCampaignTime $off.expires
+    $ticks=[long]$off.observed_utc_ticks
+    if ($ticks -le $Finished.UtcDateTime.Ticks -or $ticks -ge $verified.UtcDateTime.Ticks -or $verified -ge $cutoff -or $verified -gt [datetimeoffset]::UtcNow) { throw 'Impossible 154 boot/poweroff/verification order or cutoff.' }
+
+    # Rebuild the four closed records in the exact order written by #310.
+    # Its intent predicts a Saved plane; each subsequent receipt must report an
+    # actual, matching observation. A prediction is never promoted to evidence.
+    foreach ($phase in 'intent','saved','poweroff','off') {
+        $r=[ordered]@{stage='154-preserve-v1';phase=$phase;vm=$wcVm;run=$wc154Run;source_plan_sha256=$wc154Plan;source_boot_sha256=$wc154Boot;source_complete_sha256=$wc154Complete;
+            module_sha256=$wc154Module;inspection_sha256=$wc154Inspection;approval_id=$off.approval_id;expires=$off.expires;operation='checkpoint-standard-once-verify-saved-turnoff-once';
+            saved_parent=$wc154Child;live_rgb565_sha256=$wc154Live;expected_saved_rgb565_sha256=$wc154Saved}
+        if ($phase -ceq 'intent') { $r.inspection_json=$inspection } else {
+            $r.saved_checkpoint=$C.Baseline.parent; $r.checkpoint_ids=$C.Baseline.ids; $r.intent_sha256=$files.intent.Hash; $r.observed_saved_rgb565_sha256=$wc154Saved
+        }
+        if ($phase -cin 'poweroff','off') {
+            $r.saved_receipt_sha256=$files.saved.Hash; $r.state='Off'; $r.observed_utc_ticks=$off.observed_utc_ticks; $r.apply_pid=$off.apply_pid
+        }
+        if ($phase -ceq 'off') { $r.poweroff_receipt_sha256=$files.poweroff.Hash; $r.verified_utc=$stamp; $r.verify_pid=$off.verify_pid }
+        if (![string]::Equals($files[$phase].Text,(ConvertTo-Json -InputObject $r -Depth 6 -Compress),[StringComparison]::Ordinal)) { throw "Broken #310 custody receipt: $phase" }
+    }
+    $body="AUTHORIZE 154 TERMINAL CUSTODY v1: ledger=13 bench=A vm=$wcVm plan=$wc154Plan run=$wc154Run module=$wc154Module inspection=$wc154Inspection operation=checkpoint-standard-once-verify-saved-turnoff-once expires=$($off.expires); one Standard checkpoint, verify Saved frame then one TurnOff; fresh verify Off only. B held; STOP veto; no retry or boot."
+    $issued=Get-WindowsLedgerIssueTime ([long]$off.approval_id) $body (Read-WindowsCampaignOwnerComment ([long]$off.approval_id))
+    if ($issued -le $Finished -or $issued.UtcDateTime.Ticks -gt $ticks -or $cutoff -gt $issued.AddHours(24)) { throw 'Power-off outside the distinct 154 custody decision window.' }
+    $C.VerifiedOff=$verified
 }
 
 function Assert-Post153StringFields($Record,$Expected) {
