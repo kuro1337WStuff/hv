@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[168 · Only the CS granularity bit differed](trials/168.md).** At the same post-return RIP as 167, all audited fields were readable. The GDT and saved CS attributes differed in `G` (`0x800`), not `P`. The saved-state check still failed.
+
 **[167 · Boot Manager’s far return reached the requested RIP](trials/167.md).** A fresh single-step exit reported `RIP = 0x07f2e05e` after `RETFQ`. The full saved-state check failed without identifying the field; no data-selector restoration or near return was observed.
 
 **[166 · Boot Manager loaded both guest descriptor tables](trials/166.md).** The read-only firmware GDT and private-RAM IDT matched the guest context after re-entry. A null-selector `LLDT` retired. The later far-return frame was observed, but the return did not execute.
