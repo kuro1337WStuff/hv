@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[171 · Boot Manager read a CPUID reply and called GetMemoryMap](trials/171.md).** Both Windows CPUID helpers returned. The first caller read a result dword; the second caller was seen stepping, not necessarily reading its result. The trace stopped at the EFI service entry, before a memory map or status was observed.
+
 **[170 · Boot Manager set guest IF and consumed the STI shadow](trials/170.md).** Two single-step exits showed the shadow set before `RET` and clear at its caller, with IF still set. Windows continued to `CPUID` leaf 0, subleaf 0, but did not execute it. No IRQ delivery was tested.
 
 **[169 · Boot Manager returned from its segment-restore routine](trials/169.md).** The far-return landing passed the saved-state checks. Windows restored all five data selectors and returned to `0x07ef0c5a`. Later the caller reached `STI`; that instruction did not execute.
