@@ -29,7 +29,8 @@
     "w04-clock-resume-162.json",
     "w04-paging-query-163.json",
     "w04-cr3-reload-164.json",
-    "w04-firmware-gdt-165.json"
+    "w04-firmware-gdt-165.json",
+    "w04-table-restore-166.json"
   ],
   "benchmarks": []
 }
