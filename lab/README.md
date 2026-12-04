@@ -682,3 +682,9 @@ firmware\build.cmd l1-w04-boot-cpuid
 ```
 
 Use the provisioned x64 VS developer shell and frozen W03 members. Read back `build\hv-l1-w04-boot-cpuid.iso` via its boot catalog and compare the selected boot executable with `build\L1W04CPU.EFI` and all guest members with their pins. The new firmware-visible hypervisor bit may itself select a different path; neither static disassembly nor host tests prove that Windows reached or consumed any particular reply.
+
+### Build mode is separate from the Windows experiment
+
+From the repo root, `firmware\build.cmd l1-w04-boot-cpuid debug` and `firmware\build.cmd l1-w04-boot-cpuid release` build the same guest CPU contract. The EFI, ISO and intermediate files go to `build\debug\` or `build\release\`; the original, authenticated guest files still come from `build\w03\`. Omitting the mode keeps the campaign's existing flags, tracing and paths.
+
+Debug retains progress redraws and symbols. Release selects MSVC `/O2` and `HV_WITH_EXIT_TRACE=0`: no periodic framebuffer redraw or per-instruction firmware-byte collection for W04. The post-stop witness, time and operation budgets, NPT checks, interrupt isolation and required single-step receipts are part of the experiment in **both** modes. Do not remove those checks, deploy this fixture as a production hypervisor, or use its exit timings as production latency. Qualify production timing on the intended hardware against an explicit budget and workload.

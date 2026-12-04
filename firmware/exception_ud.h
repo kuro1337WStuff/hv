@@ -51,6 +51,7 @@ static BOOLEAN ud_passed(UINT8 *vmcb, const UdTrace *trace)
 #ifndef HV_PACKAGE
 static void ud_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const UdTrace *trace)
 {
+#if HV_WITH_EXIT_TRACE
     volatile UdEvidence *e=(volatile UdEvidence *)(vmcb+GuestStack*EFI_PAGE_SIZE);
     hex(out,L"Fault EXITCODE: ",trace->first_exit);
     hex(out,L"Intercepted RIP: ",trace->first_ip);
@@ -62,6 +63,7 @@ static void ud_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const U
     hex(out,L"Final RIP: ",FIELD(UINT64,Rip));
     hex(out,L"Final RSP: ",FIELD(UINT64,Rsp));
     hex(out,L"Final RAX: ",FIELD(UINT64,Rax));
+#endif
     if (ud_passed(vmcb,trace)) {
         out->OutputString(out,L"PASS: #UD delivered once; IRETQ resumed after UD2.\r\n");
     } else {

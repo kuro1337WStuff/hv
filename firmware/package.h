@@ -6,7 +6,12 @@ enum { GuestTables=Pages, GuestStack=GuestTables+NptTableCount,
        StandaloneGuestPages=20 };
 _Static_assert(FpScratch<StandaloneGuestPages,"private FX workspace must fit");
 typedef struct { unsigned completed; } StandaloneSample;
+#if HV_WITH_EXIT_TRACE || defined(HV_STANDALONE_CONTRACT)
 static void pkg_observe(const char *label, UINT64 value);
+#else
+/* Do not evaluate observation-only VMCB and guest-memory reads. */
+#define pkg_observe(label, value) ((void)0)
+#endif
 #ifndef HV_STANDALONE_CONTRACT
 static void pkg_text(const char *text);
 #endif
