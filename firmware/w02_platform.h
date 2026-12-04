@@ -1,5 +1,6 @@
 #ifndef HV_W02_PLATFORM_H
 #define HV_W02_PLATFORM_H
+#include "w02_clock.h"
 static BOOLEAN w02_marker(UINT8 *vmcb, UINT64 *g, W02State *s, UINT32 pc, UINT32 ax)
 {
     static const UINT8 pei[32]=W02_PEI_OUT_WINDOW, dxe[32]=W02_DXE_OUT_WINDOW;
@@ -117,8 +118,9 @@ static const char *w02_sys(UINT8 *vmcb, UINT64 *g, W02State *s, W02Insn d)
             if (cx!=MSR_EFER || (in&~0x800ull)!=(FIELD(UINT64,GuestEfer)&~(SVME|0x800ull))) return "UNHANDLED WRMSR";
             FIELD(UINT64,GuestEfer)=in|SVME; return NULL;
         } else return "MSR RECEIPT";
-    } else if (d.k==W02Tsc && x==0x6e) v=(s->timer+=1024);
-    else return "SYSTEM RECEIPT";
+    } else if (d.k==W02Tsc && x==0x6e) {
+        FIELD(UINT64,Rax)=w02_clock_read(&s->timer,&g[2]); return NULL;
+    } else return "SYSTEM RECEIPT";
     FIELD(UINT64,Rax)=(UINT32)v; g[2]=v>>32; return NULL;
 }
 /* No xAPIC page mapped in NPT. Accept only the four dword registers used

@@ -66,6 +66,11 @@ typedef struct {
     UINT32 stage_tsc_reads, stage_msr, stage_kind, stage_efi_push, stage_load_next, stage_load_reg;
     UINT64 stage_block, stage_target, stage_load_ea, stage_load_value;
     BOOLEAN stage_fwret, stage_result_seen, stage_msr_seen, stage_kind_seen;
+#ifdef HV_W04_GUEST_TSC_READ
+    UINT32 tsc_answers, tsc_pc, tsc_nrip, tsc_retired; /**< Last modeled read and its independently retired successor. */
+    UINT64 tsc_value, stage_arg; /**< Returned EDX:EAX; decoded operand of a subsequent, unanswered CPU request. */
+    BOOLEAN tsc_resume_pending, stage_arg_seen;
+#endif
 #endif
 #endif
 #endif

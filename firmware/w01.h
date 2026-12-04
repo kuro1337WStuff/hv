@@ -223,6 +223,7 @@ static const char *run_standalone_l2(void *reservation)
         pkg_observe("IMAGE BASE ",w02.boot_base); pkg_observe("EMPTY PATH ",w02.post_empty);
         pkg_observe("PAGE STATUS ",w02.alloc_status); pkg_observe("STAGE OPS ",w02.w04_steps-w02.stage_start);
         pkg_observe("STAGE MARKS ",w02.stage_marks); pkg_observe("CALL DEPTH ",w02.post_depth);
+#ifndef HV_W04_GUEST_TSC_READ
         pkg_observe("CONTEXT OPS ",w02.stage_ctx.receipts);
         if (w02.stage_ctx.receipts) pkg_observe("GUEST CR3 ",w02.stage_ctx.cr3);
         if (w02.stage_block) pkg_observe("PARAM BLOCK ",w02.stage_block);
@@ -230,6 +231,15 @@ static const char *run_standalone_l2(void *reservation)
         if (w02.stage_marks&W04Library) pkg_observe("LIB FLAGS ",w02.stage_libflags);
         if (w02.stage_fwret) pkg_observe("FW STATUS ",w02.stage_fwstatus);
         pkg_observe("CLOCK READS ",w02.stage_tsc_reads);
+#else
+        pkg_observe("RDTSC READS ",w02.stage_tsc_reads); pkg_observe("MSR TSC READ",w02.tsc_answers);
+        if (w02.tsc_answers) {
+            pkg_observe("TSC PC ",w02.tsc_pc); pkg_observe("TSC NRIP ",w02.tsc_nrip);
+            pkg_observe("TSC EDX:EAX ",w02.tsc_value);
+            if (w02.tsc_retired) pkg_observe("AFTER RETIRE",w02.tsc_retired);
+        }
+        if (w02.stage_arg_seen) pkg_observe("REQUEST ARG ",w02.stage_arg);
+#endif
         if (w02.stage_msr_seen) pkg_observe("MSR INDEX ",w02.stage_msr);
         if (w02.stage_kind_seen) pkg_observe("CPU CLASS ",w02.stage_kind);
         if (w02.stage_target || w02.stage_efi_push) pkg_observe("CALL DEST ",w02.stage_target);

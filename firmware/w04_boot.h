@@ -18,6 +18,9 @@ enum { W04StepLimit=4096 };
 #if defined(HV_W04_APP_HANDOFF) && !defined(HV_W04_POST_ALLOCATE)
 #error HV_W04_APP_HANDOFF requires the witnessed application-entry builder return
 #endif
+#if defined(HV_W04_GUEST_TSC_READ) && !defined(HV_W04_APP_HANDOFF)
+#error HV_W04_GUEST_TSC_READ requires the sealed Windows stage
+#endif
 #ifdef HV_W04_SOURCE_DEVICE
 #ifndef HV_W04_CALLER
 #error HV_W04_SOURCE_DEVICE requires the authenticated first return and real caller branch
@@ -287,7 +290,16 @@ static const char *w04_continue(UINT8 *vmcb, UINT64 *g, W01Evidence *e, W02State
         W02Insn d=w02_decode(p,end-pc);
 #ifdef HV_W04_APP_HANDOFF
         if (s->stage_start) {
+#ifdef HV_W04_GUEST_TSC_READ
+            BOOLEAN resume=s->tsc_resume_pending && pc==s->tsc_nrip;
+            UINT64 previous=e->steps;
+            s->tsc_resume_pending=FALSE; /* only the immediately following entry can establish this */
+#endif
             const char *stop=w04_stage_step(vmcb,g,e,s,pc,p,end-pc,d);
+#ifdef HV_W04_GUEST_TSC_READ
+            if (!stop && resume && e->steps==previous+1 && w04_stage_text(vmcb,s,FIELD(UINT64,Rip)))
+                s->tsc_retired=(UINT32)FIELD(UINT64,Rip);
+#endif
             if (stop) return stop;
             continue;
         }

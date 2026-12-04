@@ -3,6 +3,9 @@
 #define HV_W04_STAGE_RUNTIME_H
 #include "w04_stage_context_runtime.h"
 #include "w04_stage_vector_runtime.h"
+#ifdef HV_W04_GUEST_TSC_READ
+#include "w04_guest_tsc.h"
+#endif
 /* Implemented by the inherited W02 platform. Only its already-established RDTSC model is reachable here. */
 static const char *w02_sys(UINT8 *vmcb, UINT64 *g, W02State *s, W02Insn d);
 
@@ -65,20 +68,44 @@ static const char *w04_stage_returned(UINT8 *vmcb,W02State *s,UINT32 rva)
     return NULL;
 }
 
-/** Validate a #VMEXIT *without answering it*. IA32_TSC via RDMSR is not part of W02's MSR contract.
- * Returning RDTSC's deterministic counter for that MSR would be a new architectural contract. */
+/** RDTSC uses the inherited W02 device. Other than the opt-in CPL0 TSC read alias, MSRs are terminal. */
 static const char *w04_stage_clock(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s,UINT32 pc,W02Insn d)
 {
     BOOLEAN rdmsr=d.k==W02Msr && d.op2==0x32;
+#ifdef HV_W04_GUEST_TSC_READ
+    const UINT32 index=(UINT32)g[1];
+    if (d.k==W02Msr && d.n==2 && d.op2==0x30) {
+        s->stage_arg=(UINT32)g[1]; s->stage_arg_seen=TRUE; return "W04 WRMSR NOT EXECUTED";
+    }
+#endif
     if (d.n!=2 || (!rdmsr && d.k!=W02Tsc)) return "W04 STAGE SYSTEM FORM";
     if (rdmsr) {
         if (!(FIELD(UINT32,Intercepts)&(1u<<28)) || FIELD(UINT64,MsrpmPa)!=(UINTN)w01_page(vmcb,Msrpm)) return "W04 STAGE MSR GUARD";
+#ifdef HV_W04_GUEST_TSC_READ
+        if (FIELD(UINT8,0x4cb) || (FIELD(UINT16,Cs)&3) ||
+            !w04_msr_trapped(index,w01_page(vmcb,Msrpm))) return "W04 STAGE MSR PERMISSION";
+#endif
     } else if (!(FIELD(UINT32,Intercepts)&(1u<<14))) return "W04 STAGE TSC GUARD";
     ++s->ops; w01_enter(vmcb,g,e);
     if (rdmsr) {
-        if (!w04_stage_msr_receipt(pc,FIELD(UINT64,Rip),FIELD(UINT64,NextRip),FIELD(UINT64,ExitCode),FIELD(UINT64,Info1)))
+        const UINT64 rip=FIELD(UINT64,Rip), nrip=FIELD(UINT64,NextRip), code=FIELD(UINT64,ExitCode), info=FIELD(UINT64,Info1);
+        if (!w04_stage_msr_receipt(pc,rip,nrip,code,info))
             return "W04 STAGE RDMSR EXIT";
+#ifdef HV_W04_GUEST_TSC_READ
+        if ((UINT32)g[1]!=index) return "W04 STAGE MSR INDEX CHANGED";
+#endif
         s->stage_msr=(UINT32)g[1]; s->stage_msr_seen=TRUE;
+#ifdef HV_W04_GUEST_TSC_READ
+        if (s->stage_msr==0x10) {
+            UINT64 ax, dx;
+            if ((FIELD(UINT16,Cs)&3) || !w04_guest_tsc(s->stage_msr,FIELD(UINT8,0x4cb),pc,rip,nrip,code,info,
+                    &s->timer,&ax,&dx)) return "W04 TSC READ RECEIPT";
+            FIELD(UINT64,Rax)=ax; g[2]=dx; FIELD(UINT64,Rip)=nrip;
+            s->w04_target=s->tsc_nrip=(UINT32)nrip; s->tsc_pc=pc; s->tsc_value=(dx<<32)|ax;
+            s->tsc_retired=0; s->tsc_resume_pending=TRUE; ++s->tsc_answers; ++s->w04_steps;
+            return NULL;
+        }
+#endif
         return "W04 GUEST RDMSR REQUEST";
     }
     if (FIELD(UINT64,Rip)!=pc || FIELD(UINT64,ExitCode)!=0x6e) return "W04 STAGE RDTSC EXIT";
@@ -107,6 +134,20 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     if (handled || stop) return stop;
     if (!d.n || d.n>avail || (!w04_one_page(pc,d.n) && !w04_stage_text(vmcb,s,(UINT64)pc+d.n-1))) return "W04 STAGE FETCH EXTENT";
     if (d.k==W02Tsc || d.k==W02Msr) return w04_stage_clock(vmcb,g,e,s,pc,d);
+#ifdef HV_W04_GUEST_TSC_READ
+    /* Decode evidence only: no host/device request or state change, and no claim of a fresh VMEXIT. */
+    if (d.k==W02Cr || d.k==W02Cpuid || d.k==W02Io) {
+        s->stage_kind=d.k; s->stage_kind_seen=TRUE; s->stage_arg_seen=TRUE;
+        if (d.k==W02Cr) {
+            s->stage_arg=((d.modrm>>3)&7)+((d.rex&4)?8:0);
+            return d.op2==0x20?"W04 CR READ NOT EXECUTED":"W04 CR WRITE NOT EXECUTED";
+        }
+        if (d.k==W02Cpuid) {
+            s->stage_arg=((UINT64)(UINT32)g[1]<<32)|(UINT32)FIELD(UINT64,Rax); return "W04 CPUID NOT EXECUTED";
+        }
+        s->stage_arg=d.op<0xec?p[d.n-1]:(UINT16)g[2]; return "W04 IO NOT EXECUTED";
+    }
+#endif
     if (d.k!=W02Native) { s->stage_kind=d.k; s->stage_kind_seen=TRUE; return "W04 STAGE CPU REQUIREMENT"; }
     stop=w04_operands(vmcb,g,d,s,frame); if (stop) return stop;
     if (s->alloc_mem && s->alloc_ea<W02Permanent) return "W04 STAGE LOW OPERAND";
