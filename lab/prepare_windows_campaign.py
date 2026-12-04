@@ -37,6 +37,11 @@ PRIOR_IDS = SPENT | {SOURCE_RUN, 'b66353aa81bb4d6ea35ef66833c43db7',
                      '48d92b337ade4eeb9fc8ce6e570cbd8f', '2ba3e10b2354459eac669291c3966dca'}
 
 POST154 = 'windows-10-l2-post154-v4'
+POST155 = 'windows-10-l2-post155-campaign-v1'
+CHILD155 = '1fe1ebba-e245-4e6f-bf23-bc9c1e4786d9'
+IDS155 = '9cac51bbc374885346a66d61f5faf5210001cd2d34350f076dca82e0d5baefe4'
+RUN155 = '2ef7a3337cac0ba2fad458d33150724c'
+CAMPAIGN155 = 'dc1a45fac6f6940cfc6e05ebbb10da7d'
 DEVICE = '06272053c598cf359b86e36208fa206dc07d2e02829bd259ccb4d254bb3d73d6'
 RUN154 = '51b3e55f22a74d97bb48af428e1ca000'
 CHILD154 = 'fb96cd1b-4f79-4fdb-a562-d046f0158f4b'
@@ -199,11 +204,12 @@ def prepare(spec_path, board_path, out):
     spec = json.loads(spec_path.read_bytes(), object_pairs_hook=unique_fields)
     if not isinstance(spec, dict):
         raise ValueError('expected a campaign spec object')
-    successor = 'schema' in spec
-    if successor and (spec['schema'] not in (POST153, POST154) or
-                      spec.keys() != {'schema', 'baseline', 'campaign', 'expires', 'rows'}):
+    post155 = spec.get('schema') == POST155
+    successor = 'schema' in spec and not post155
+    if 'schema' in spec and (spec['schema'] not in (POST153, POST154, POST155) or
+                            spec.keys() != {'schema', 'baseline', 'campaign', 'expires', 'rows'}):
         raise ValueError('unknown successor spec schema or fields')
-    board = json.loads(board_path.read_bytes())
+    board = json.loads(board_path.read_bytes(), object_pairs_hook=unique_fields)
     if board['milestone'] != 'windows-10-l2' or board['benches']['B']['held'] is not True:
         raise ValueError('expected the Windows board with B held')
     campaign = token(spec['campaign'], 32)
@@ -230,17 +236,24 @@ def prepare(spec_path, board_path, out):
         ids = sorted(map(guid, cold['ids']))
         dvd = token(cold['dvd'], 64)
         profile = cold['dvdProfile']
-        if not isinstance(profile, str) or profile not in DVD_PINS or dvd != DVD_PINS[profile]:
+        if post155:
+            prior_ids = PRIOR154 | {RUN155, CAMPAIGN155}
+            if (not isinstance(cold['ids'], list) or parent != CHILD155 or len(ids) != 26 or
+                    hashlib.sha256(('\n'.join(ids) + '\n').encode('ascii')).hexdigest() != IDS155 or
+                    profile != 'protected-155' or dvd != DEVICE or campaign in prior_ids):
+                raise ValueError('expected fresh allocation and the exact running 155 terminal inventory and DVD')
+        elif not isinstance(profile, str) or profile not in DVD_PINS or dvd != DVD_PINS[profile]:
             raise ValueError('expected released DVD profile and matching SHA-256')
     if not 1 <= len(ids) <= 64 or len(ids) != len(set(ids)) or parent not in ids:
         raise ValueError('baseline must include the current parent exactly once')
-    if not 1 <= len(spec['rows']) <= 4:
+    if not isinstance(spec['rows'], list) or not 1 <= len(spec['rows']) <= 4:
         raise ValueError('expected one to four prospective boots')
-    last = 149
-    runs, images = set(SPENT), {dvd}
+    last = 155 if post155 else 149
+    runs = prior_ids | {campaign} if post155 else set(SPENT)
+    images = {dvd, *DVD_PINS.values(), CALLER} if post155 else {dvd}
     rows = []
     for entry in spec['rows']:
-        if successor and (not isinstance(entry, dict) or entry.keys() != {'trial', 'run', 'gate', 'iso', 'sha256'} or
+        if (successor or post155) and (not isinstance(entry, dict) or entry.keys() != {'trial', 'run', 'gate', 'iso', 'sha256'} or
                           not isinstance(entry['iso'], str) or not entry['iso']):
             raise ValueError('unexpected successor row fields')
         trial, run, gate = entry['trial'], token(entry['run'], 32), entry['gate']
@@ -250,7 +263,7 @@ def prepare(spec_path, board_path, out):
             raise ValueError('expected a fresh #219/W04 row with the ' +
                              ('#307 source-device pin' if post154 else '#285 caller pin'))
         if type(trial) is not int or not last < trial <= 999999999 or run in runs:
-            raise ValueError('trials must increase above 149; run IDs must be new')
+            raise ValueError(f'trials must increase above {last}; run IDs must be new')
         if gate not in ISSUE or (not rows and gate != 'W04') or (rows and rows[-1][2] > gate):
             raise ValueError('expected W04 before W05')
         source = spec_path.parent / entry['iso']
@@ -269,11 +282,13 @@ def prepare(spec_path, board_path, out):
         shutil.copyfile(source, target)
         if digest(target) != sha:
             raise ValueError('media changed during packaging; discard partial output')
-    for name in SCRIPTS:
+    scripts = SCRIPTS + ('Post155Terminal.ps1',) if post155 else SCRIPTS
+    for name in scripts:
         shutil.copyfile(Path(__file__).parent / name, out / name)
     manifest = out / 'code.manifest'
-    manifest.write_bytes(''.join(f'{digest(out / name)}  {name}\n' for name in SCRIPTS).encode('ascii'))
-    scope = 'one-post-154-source-device' if post154 else ('one-post-153-caller' if successor else 'bounded-post-149')
+    manifest.write_bytes(''.join(f'{digest(out / name)}  {name}\n' for name in scripts).encode('ascii'))
+    scope = ('bounded-post-155' if post155 else 'one-post-154-source-device' if post154
+             else 'one-post-153-caller' if successor else 'bounded-post-149')
     board['benches']['A'] = {'held': False, 'release': f'windows-10-l2 campaign={campaign} bench=A {scope}'}
     board['admissions'] = {str(ISSUE[g]): {'gate': g, 'observation': board['gates'][g]} for _, _, g, _, _ in rows}
     proposal = out / 'windows_l2.proposed.json'

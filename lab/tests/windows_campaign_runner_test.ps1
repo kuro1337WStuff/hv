@@ -147,5 +147,34 @@ try {
         }
         if (($events -join ',') -cne $want) { throw "$mode unexpected action order: $events" }
     }
+
+    # Reuse Good's captured first boot, not a manufactured next-row receipt.
+    # Only history reads and the historical Hyper-V thumbnail provider are
+    # substituted here. The actual cold-base and prior-checkpoint checks run.
+    $later=@{run=('b'*32);trial=157;sha256=('2'*64);iso=('2'*64)+'.iso'}
+    $saved=@{parent=$parent;ids=$ids;dvdPath=$priorPath;dvdSha256=$sha}
+    $c=@{Post155=$true;Root=$root;Rows=@($row,$later);Baseline=@{parent=[guid]::Empty.ToString()};ColdBase=$saved}
+    $firstReceipt=Join-Path $root ($row.run+'.boot.json')
+    function Get-WindowsCampaignFile($Path,$ProtectedRoot,[switch]$Text) {
+        if ($ProtectedRoot -cne $root -or $Path -cne $firstReceipt -or !$Text) { throw 'Unexpected fixture history input.' }
+        return @{Text=[IO.File]::ReadAllText($Path)}
+    }
+    function Assert-Post155RetainedTree($Context,$View,$VerifiedParent) {
+        if (![object]::ReferenceEquals($Context,$c) -or $VerifiedParent -cne $parent) { throw 'Lost verified Saved terminal identity.' }
+        $events.Add('retained')
+    }
+    $historicDvd=$priorPath
+    function Get-VMDvdDrive($VM,$VMSnapshot) {
+        if (!$VMSnapshot -or $VMSnapshot.Id -cne $childId) { throw 'Unexpected historical DVD query.' }
+        return [pscustomobject]@{Path=$historicDvd}
+    }
+    $base1=Get-NextColdBase $c $row; $base2=Get-NextColdBase $c $later
+    if ($base1.parent -cne $parent -or $base1.dvdPath -cne $priorPath -or $base2.parent -cne $childId -or
+        $base2.dvdPath -cne $target -or $base2.dvdSha256 -cne $row.sha256 -or $c.ColdBase.ContainsKey('post155Context')) { throw 'Wrong per-row cold media or baseline.' }
+    $view=@{Snaps=$snapshots.ToArray();VM=$vmFixture}
+    $events.Clear()
+    if (!(Test-BenchTree $view $base2 ("Windows campaign before "+$later.run) '') -or ($events -join ',') -cne 'retained') { throw 'Second cold row lost predecessor checks.' }
+    $historicDvd=$target
+    Expect-Error { Test-BenchTree $view $base2 ("Windows campaign before "+$later.run) '' } 'historical checkpoint DVD'
 } finally { [IO.Directory]::Delete($tmp,$true) }
 'PASS: isolated provider fixtures; no admission or guest result.'

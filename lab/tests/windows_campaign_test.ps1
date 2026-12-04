@@ -13,6 +13,22 @@ $loaderPin='d4ae62551bed9d40024fb8572183d88fcc6cc67db3b37a11c7509c4c18710e98'
 $returnPin='d4f15d71d3866648983ecb5298afbe69ae50e9a49c1b3e82452d03e40645de0e'
 $fixtureIssued=[datetimeoffset]::UtcNow.AddMinutes(-1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
 $fixtureExpires=[datetimeoffset]::UtcNow.AddHours(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+$post155Parent='1fe1ebba-e245-4e6f-bf23-bc9c1e4786d9'
+$post155Dvd='06272053c598cf359b86e36208fa206dc07d2e02829bd259ccb4d254bb3d73d6'
+# These are public history, not a cache, approval, or purported Off receipt.
+$post155Ids=@(
+    '009c7358-17ce-438b-81a0-cd27ca68ca19','0207180f-0daf-4819-a476-c9defea58d9d',$post155Parent,
+    '21280e98-fbc9-476c-bf88-a1dee93f81cd','4739bf01-7636-4769-9692-0a093937b8c9','4bdb3b05-c089-4bde-8485-4afdc0cdf748',
+    '4d63d1cf-0e01-4815-bc88-b9361456b8aa','55562d4f-b3a0-462f-a0c6-48b48c6bb02f','5a21cf57-912e-497e-9cc8-a8f0bd9a76c5',
+    '60fa598d-3424-4bb3-b9ee-1c96d3cab1a5','7102c8c3-4c2b-49f2-8faa-ae795d910448','74170909-a42b-429f-9008-dc9b0ff40aa6',
+    '7d366a5e-7727-4fa9-a1e1-a1e2bd7cd644','8312e5e6-56d6-4767-ba83-a016a6c72e72','832df5c0-682d-4529-9236-27119ed80f76',
+    '84323afa-d57d-4ba3-8922-2fe2449bb064','8753393d-52d2-4c57-a0e9-0fbcd42b66ab','92c2c656-8364-4eb6-90ec-0170b3a16ae1',
+    'b08f185f-4e1e-4f04-a643-ffe747384077','b81fb187-74aa-4c4b-93d0-33dd456bc783','c17bd829-be23-45d4-b2b9-f251fe77ad6f',
+    'd3b0fc45-b4ac-4b0b-a461-9bd6f08378c0','e9f3b920-056c-4b07-bad8-23e6e973fe48','f309b97c-6c45-487e-86aa-8f7147bcecbb',
+    'f99d1bc6-5030-42ca-ac09-e2c4a33620c6','fb96cd1b-4f79-4fdb-a562-d046f0158f4b')
+$post155Root=Join-Path $temp 'not-selected'
+$transportCount=0
+$offlineOnly=$false
 
 function Check([bool]$Ok,[string]$Why) { if (!$Ok) { throw "Fixture check failed: $Why" } }
 function Refuses([scriptblock]$Action,[string]$Reason) {
@@ -38,7 +54,9 @@ function Get-FixtureState($F) {
     }
     return (($files -join "`n")+"`n"+(ConvertTo-Json $fixtureGrant -Depth 4 -Compress))
 }
-function Open-Fixture($F) { return Open-WindowsBootCampaign $F.root $F.board $F.ops $F.pin $wcVm }
+function Open-Fixture($F,[switch]$Activate) {
+    return Open-WindowsBootCampaign $F.root $F.board $F.ops $F.pin $wcVm ([Collections.Generic.List[IO.Stream]]::new()) -Activate:$Activate
+}
 function Assert-FixtureVeto($F,$C,[string]$Case) {
     $before=Get-FixtureState $F
     Refuses { Open-Fixture $F } ''
@@ -46,23 +64,36 @@ function Assert-FixtureVeto($F,$C,[string]$Case) {
     Refuses { Get-WindowsCampaignDecision $C } ''
     Check ((Get-FixtureState $F) -ceq $before) "$Case survives live decision without spending"
 }
-function New-Fixture([int]$Count,[bool]$Installed,[switch]$Held,[string]$Issued=$fixtureIssued,[string]$Expires=$fixtureExpires) {
+function New-Fixture([int]$Count,[bool]$Installed,[switch]$Held,[string]$Issued=$fixtureIssued,[string]$Expires=$fixtureExpires,[switch]$Post155) {
     $base=Join-Path $temp ([guid]::NewGuid().ToString('N')); $f=@{root=(Join-Path $base 'protected');ops=(Join-Path $base 'operations')}
     $null=[IO.Directory]::CreateDirectory($f.root); $null=[IO.Directory]::CreateDirectory($f.ops)
     $f.board=Join-Path $f.ops 'windows_l2.json'; $campaign=[guid]::NewGuid().ToString('N'); $manifest=''
-    foreach ($name in $wcScripts) {
+    $scripts=@($wcScripts); $schema='windows-10-l2-campaign-v2'; $scope='bounded-post-149'
+    $baseParent=$parentId; $ids=$parentId; $dvd="loader $loaderPin"; $last=149
+    if ($Post155) {
+        $script:post155Root=$f.root
+        $scripts+='Post155Terminal.ps1'; $schema='windows-10-l2-post155-campaign-v1'; $scope='bounded-post-155'
+        $baseParent=$post155Parent; $ids=$post155Ids -join ','; $dvd="protected-155 $post155Dvd"; $last=155
+        $media=[IO.Directory]::CreateDirectory((Join-Path $f.root 'media')).FullName
+    }
+    foreach ($name in $scripts) {
         $path=Join-Path $f.root $name; Assert-FixturePath $path; [IO.File]::Copy((Join-Path $lab $name),$path)
         $manifest+=(Fixture-Digest $path)+"  $name`n"
     }
     $mp=Join-Path $f.root 'code.manifest'; Put $mp $manifest
-    $f.policy=[ordered]@{milestone='windows-10-l2';benches=@{A=@{held=$Held.IsPresent;release="windows-10-l2 campaign=$campaign bench=A bounded-post-149"};B=@{held=$true;release='B remains held'}};
+    $f.policy=[ordered]@{milestone='windows-10-l2';benches=@{A=@{held=$Held.IsPresent;release="windows-10-l2 campaign=$campaign bench=A $scope"};B=@{held=$true;release='B remains held'}};
         gates=@{W04=$wcKernel;W05=$wcInstalled};admissions=@{'219'=@{gate='W04';observation=$wcKernel}}}
     if ($Installed) { $f.policy.admissions.Add('263',@{gate='W05';observation=$wcInstalled}) }
     Put $f.board (ConvertTo-Json $f.policy -Depth 5 -Compress)
-    $lines=@('windows-10-l2-campaign-v2',"campaign=$campaign",'bench=A',"vm=HV-SVM-L1-A:$wcVm","expires=$Expires",('manifest='+(Fixture-Digest $mp)),('policy='+(Fixture-Digest $f.board)),"parent=$parentId","ids=$parentId","dvd=loader $loaderPin")
+    $lines=@($schema,"campaign=$campaign",'bench=A',"vm=HV-SVM-L1-A:$wcVm","expires=$Expires",('manifest='+(Fixture-Digest $mp)),('policy='+(Fixture-Digest $f.board)),"parent=$baseParent","ids=$ids","dvd=$dvd")
     for ($i=1;$i -le $Count;$i++) {
         $gate=if ($Installed -and $i -eq $Count) { '263 W05' } else { '219 W04' }
-        $lines+='row='+[string](149+$i)+' '+([string]$i*32)+' '+$gate+' '+([string]$i*64)
+        $pin=[string]$i*64
+        if ($Post155) {
+            $content="test media $campaign $i"; $pin=Get-WindowsCampaignLineHash @($content)
+            Put (Join-Path $media "$pin.iso") "$content`n"
+        }
+        $lines+='row='+[string]($last+$i)+' '+([string]$i*32)+' '+$gate+' '+$pin
     }
     $f.plan=Join-Path $f.root 'campaign.plan'; $f.bytes=($lines -join "`n")+"`n"; Put $f.plan $f.bytes; $f.pin=Fixture-Digest $f.plan
     $p=Get-WindowsCampaignPlan $f.plan
@@ -110,10 +141,28 @@ try {
         if ($Path -ine $Root -and !$Path.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Fixture escaped.' }
     }
     function Read-WindowsCampaignOwnerComment([long]$Id) {
+        $script:transportCount++
+        if ($offlineOnly) { throw 'Unexpected owner transport in offline campaign.' }
         if ($Id -ne $fixtureId) { throw 'Unexpected fixture lookup.' }
         if ($null -eq $fixtureGrant) { throw 'No fixture owner comment at selected ID.' }
         if ($stopDuringLookup) { Put $stopDuringLookup 'scoped fixture veto' }
         return $fixtureGrant
+    }
+    function Invoke-RestMethod { throw 'Host control fixtures never contact a network.' }
+    function Get-Post155Root { return $post155Root }
+    function Get-Post154Roots {
+        return @{Next=(Join-Path $temp 'original-155');Source=(Join-Path $temp 'original-154');Custody=(Join-Path $temp 'custody-154')}
+    }
+    function Assert-Post155Source($C,$Handles) {
+        Assert-FixturePath $C.Source; Assert-FixturePath $C.Root
+        Check ($null -ne $Handles -and $C.Source -ceq (Join-Path $temp 'original-155')) 'selected original fixture source only'
+        Check ($C.Baseline.parent -ceq $post155Parent -and ($C.Baseline.ids -join ',') -ceq ($post155Ids -join ',') -and $C.Baseline.dvdSha256 -ceq $post155Dvd) 'original running 155 handoff'
+        foreach ($r in $C.Rows) { Check ((Fixture-Digest (Join-Path $C.Root "media\$($r.iso)")) -ceq $r.sha256) 'listed fixture ISO' }
+    }
+    function Get-Post155TerminalStage($C) { Assert-FixturePath $C.Root; return $terminalStage }
+    function Get-Post155VerifiedBase($C) {
+        Check ($terminalStage -ceq 'VerifiedOff') 'cold-base handoff follows simulated fresh verification'
+        return @{parent=$parentId;ids=@($C.Baseline.ids)+$parentId}
     }
     $stopDuringLookup=$null
     # Model the permanent operations file, not the implementation's name predicate.
@@ -291,5 +340,95 @@ try {
     Put-FixtureReview $c $r kernel (Kernel-Transcript $r); Refuses { Get-WindowsCampaignDecision $c } 'evidence bytes changed'
     $f=New-Fixture 1 $false; $c=Open-Fixture $f; Start-WindowsCampaignAttempt $c $c.Rows[0]; Complete-WindowsCampaignAttempt $c $c.Rows[0] Failed
     Refuses { Get-WindowsCampaignDecision $c } 'Failed, partial or ambiguous'
+
+    # No legacy approval, package or selector substitutes for explicit activation.
+    $f=New-Fixture 2 $true -Post155
+    foreach ($term in 'ledger=13',$f.pin,$post155Parent,$post155Dvd,'running 155','Standard','Saved','TurnOff',
+        'verify Off','rows=2','cold boots','offline','STOP','B held','no retries') {
+        Check ($fixtureGrant.body.Contains($term)) "unsigned review exposes exact consent scope: $term"
+    }
+    $terminalStage='Preserve'; $record=Join-Path $f.root 'campaign.activation'
+    $calls=$transportCount; $pristine=Get-FixtureState $f
+    Refuses { Open-Fixture $f } ''
+    Check ($transportCount -eq $calls -and (Get-FixtureState $f) -ceq $pristine) 'missing activation does not search, arm or spend'
+    $selector=Join-Path $f.root 'grant.id'; Put $selector '7417236500'
+    Refuses { Open-Fixture $f -Activate } ''
+    Check ($transportCount -eq $calls -and ![IO.File]::Exists($record)) 'spent 155 selector cannot activate'
+    Put $selector ([string]$fixtureId)
+    $signed=$fixtureGrant.body; $fixtureGrant.body='approve only the running terminal'
+    Refuses { Open-Fixture $f -Activate } 'owner decision'
+    $fixtureGrant.body=$signed
+    Check ((Get-FixtureState $f) -ceq $pristine) 'partial owner consent cannot mint offline authority'
+    $stopDuringLookup=Join-Path $f.ops 'W04.REVOKED'
+    Refuses { Open-Fixture $f -Activate } 'STOP'
+    Check (![IO.File]::Exists($record)) 'local veto arriving during lookup prevents activation'
+    Remove-FixtureFile $stopDuringLookup; $stopDuringLookup=$null
+    $calls=$transportCount
+    $c=Open-Fixture $f -Activate
+    Check ($transportCount -eq $calls+1 -and [IO.File]::Exists($record)) 'explicit activation looks up one selected decision'
+    $offlineOnly=$true; $calls=$transportCount; $fixtureGrant=$null
+    $receipt=[IO.File]::ReadAllText($record)
+    Check (![IO.File]::Exists((Join-Path $f.root 'campaign.bound')) -and !@(Get-ChildItem -LiteralPath $f.root -Filter '*.intent').Count) 'activation does not spend a row'
+    $activated=Get-FixtureState $f
+    Refuses { Open-Fixture $f -Activate } ''
+    foreach ($terminalStage in 'Preserve','VerifyOff') {
+        Check ((Get-WindowsCampaignDecision $c).Action -ceq $terminalStage) 'no row before independently verified Off'
+        Refuses { Start-WindowsCampaignAttempt $c $c.Rows[0] } ''
+    }
+    Check ((Get-FixtureState $f) -ceq $activated) 'activation replay and premature row spend leave inputs alone'
+    $terminalStage='VerifiedOff'
+    foreach ($badReceipt in ($receipt.Replace($f.pin,('0'*64))),($receipt+'unexpected')) {
+        Put $record $badReceipt
+        Assert-FixtureVeto $f $c 'changed protected activation record'
+        Refuses { Start-WindowsCampaignAttempt $c $c.Rows[0] } ''
+    }
+    Remove-FixtureFile $record
+    Assert-FixtureVeto $f $c 'missing protected activation record'
+    Put $record $receipt
+    $c=Open-Fixture $f
+    $r=$c.Rows[0]; $next=$c.Rows[1]
+    Check ((Get-WindowsCampaignDecision $c).Action -ceq 'Ready') 'offline reopen consumes protected activation'
+    foreach ($leaf in 'STOP','W04.REVOKED') {
+        $marker=Join-Path $f.ops $leaf; Put $marker 'fixture local veto'
+        $before=Get-FixtureState $f
+        Assert-FixtureVeto $f $c $leaf
+        Refuses { Start-WindowsCampaignAttempt $c $r } 'STOP'
+        Check ((Get-FixtureState $f) -ceq $before) 'offline veto cannot bind or spend'
+        Remove-FixtureFile $marker
+    }
+    $before=Get-FixtureState $f
+    $saved=$c.Expiry; $c.Expiry=[datetimeoffset]::UtcNow.AddSeconds(-1)
+    Refuses { Get-WindowsCampaignDecision $c } 'lease'
+    Refuses { Start-WindowsCampaignAttempt $c $r } 'lease'
+    Check ((Get-FixtureState $f) -ceq $before) 'offline expiry cannot bind or spend'
+    $c.Expiry=$saved
+    $remaining=$c.Remaining; $c.Remaining=[timespan]::Zero
+    Refuses { Start-WindowsCampaignAttempt $c $r } 'lease'
+    Check ((Get-FixtureState $f) -ceq $before) 'elapsed monotonic cutoff cannot bind or spend'
+    $c.Remaining=$remaining
+    Start-WindowsCampaignAttempt $c $r
+    $other=Open-Fixture $f
+    Refuses { Start-WindowsCampaignAttempt $other $other.Rows[0] } 'partial attempt'
+    $boot=Put-FixtureBoot $c $r; Complete-WindowsCampaignAttempt $c $r Observed $boot
+    Check ((Get-WindowsCampaignDecision $other).Action -ceq 'Wait') 'offline restart cannot confuse observed boot with guest review'
+    Refuses { Start-WindowsCampaignAttempt $other $other.Rows[1] } 'not the next'
+    Put-FixtureReview $c $r kernel (Kernel-Transcript $r)
+    $c=Open-Fixture $f
+    $next=$c.Rows[1]; $decision=Get-WindowsCampaignDecision $c
+    Check ($decision.Action -ceq 'Ready' -and $decision.Previous.run -ceq $r.run -and $decision.Row.run -ceq $next.run) 'offline restart continues exactly the next approved row'
+    Start-WindowsCampaignAttempt $c $next; $boot=Put-FixtureBoot $c $next; Complete-WindowsCampaignAttempt $c $next Observed $boot
+    Put-FixtureReview $c $next installed (Installed-Transcript $next) no
+    $c=Open-Fixture $f
+    Check ((Get-WindowsCampaignDecision $c).Action -ceq 'Done') 'reviewed installed result is durable offline'
+    Refuses { Start-WindowsCampaignAttempt $c $c.Rows[1] } 'not the next'
+    Remove-FixtureFile $record; $spent=Get-FixtureState $f
+    Refuses { Open-Fixture $f } ''
+    Refuses { Open-Fixture $f -Activate } ''
+    Check ((Get-FixtureState $f) -ceq $spent) 'lost cache after a spend cannot rearm even with Activate'
+    $other=New-Fixture 2 $true -Post155
+    Put (Join-Path $other.root 'campaign.activation') $receipt
+    $before=Get-FixtureState $other
+    Refuses { Open-Fixture $other } ''
+    Check ((Get-FixtureState $other) -ceq $before -and $transportCount -eq $calls) 'different campaign cannot reuse cache; no post-activation checks or rows contacted transport'
     'Windows campaign host controls passed (disposable files only; no live authority, VM, or guest evidence).'
 } finally { if ([IO.Directory]::Exists($temp)) { [IO.Directory]::Delete($temp,$true) } }

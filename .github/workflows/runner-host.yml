@@ -1,7 +1,7 @@
 name: Bench A runner qualification
 on:
   pull_request:
-    branches: [release/bench-a-runner, feature/w04-post153-runner]
+    branches: [release/bench-a-runner, feature/w04-post153-runner, feature/w04-source-device-runner]
 permissions:
   contents: read
 jobs:
@@ -29,7 +29,7 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         shell: powershell
         run: |
-          foreach ($test in 'windows_campaign_test','windows_campaign_runner_test','post154_eligibility') {
+          foreach ($test in 'windows_campaign_test','windows_campaign_runner_test','post154_eligibility','post155_terminal_test') {
             & powershell.exe -NoProfile -NonInteractive -File ".\lab\tests\$test.ps1"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
