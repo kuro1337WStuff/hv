@@ -1,4 +1,4 @@
-# Project status · through trial 155
+# Project status · through trial 156
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -8,13 +8,13 @@
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
-**Last guest result: [155, bench A](trials/155.md).** Windows read a null `DeviceHandle` from its Loaded Image interface; the second `HandleProtocol` call at RVA `0x31288` returned `EFI_INVALID_PARAMETER` to RVA `0x3128a` with restored RSP. That advances beyond the caller fallthrough in [154](trials/154.md), but is not kernel entry.
+**Last guest result: [156, bench A](trials/156.md).** Windows read `DeviceHandle = 0x07fa8698` instead of the null handle in [155](trials/155.md). Only the first `HandleProtocol` return is visible. The console stopped at `DEVICE`; host review found that the next label, `SOURCE HANDLE`, exceeds the renderer’s 12-character limit. The second service outcome is unknown.
 
-**Next W04 task: [real EFI source-device handoff, #316](https://github.com/kuro1337WStuff/hv/pull/316).** Register the real guest-memory source; in a new run require the same nonzero handle in the Windows call, an actual write of its registered path interface and zero status on return, or retain the first divergence. No guest storage request has been observed.
+**Next W04 task: recover the second-call evidence.** After fixing the renderer, a separately authorized boot must show whether Windows passes the registered handle, receives the matching path interface in its output slot and returns zero to RVA `0x3128a` with restored RSP, or show the first earlier stop. No guest storage request has been observed.
 
 For the Setup path, use the [index 2 loader and kernel identities](trials/107.md#2026-12-03--identities-for-a-windows-setup-loader-to-kernel-trace) when reviewing W04. Their file revisions differ. Neither has been observed executing in L2.
 
-**A:** The [154 Saved terminal was verified Off](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7417178365) before the [155 run](trials/155.md). The 155 row is spent; preserve its terminal before the repaired cold boot. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
+**A:** The [156 run receipt](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7418324783) records preservation of 155, fresh Off verification, and one cold boot. A was left Running at the 156 terminal with the image mounted. The row is spent; it does not authorize a retry or another VM action. **B:** the [094](trials/094.md) release conditions remain separate. The Windows reference VM is not an overflow bench. [#201](https://github.com/kuro1337WStuff/hv/issues/201) and new optical fixtures remain paused; the diagnostic hypercall ABI remains a separate release criterion.
 
 ### Earlier release history (states at the times shown)
 
