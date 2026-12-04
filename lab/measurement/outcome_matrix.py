@@ -12,6 +12,41 @@ MAX_REPORTS = 128
 MAX_CELLS = 512
 MAX_REPORT_BYTES = 128 * 1024
 
+# Literal paints keep the light theme usable in static SVG rasterizers too.
+_STYLE = """
+text { font: 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328 }
+.mono { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: 14px }
+.heading { font-size: 24px; font-weight: 600 }
+.section { font-size: 18px; font-weight: 600 }
+.strong { font-weight: 600 }
+.muted { fill: #59636e }
+.small { font-size: 13px }
+.paper { fill: #fff; stroke: #d1d9e0 }
+.stripe { fill: #f6f8fa }
+.head { fill: #eaeef2 }
+.rule { fill: #d1d9e0 }
+.focus { fill: #ddf4ff }
+.accent { fill: #0969da }
+.passed { fill: #1a7f37 }
+.failed { fill: #cf222e }
+.partial, .held { fill: #805500 }
+.skipped, .not-run, .unmeasured { fill: #444c56 }
+@media (prefers-color-scheme: dark) {
+  text { fill: #e6edf3 }
+  .muted { fill: #9198a1 }
+  .paper { fill: #0d1117; stroke: #3d444d }
+  .stripe { fill: #161b22 }
+  .head { fill: #21262d }
+  .rule { fill: #3d444d }
+  .focus { fill: #0c2d6b }
+  .accent { fill: #79c0ff }
+  .passed { fill: #3fb950 }
+  .failed { fill: #ff7b72 }
+  .partial, .held { fill: #e3b341 }
+  .skipped, .not-run, .unmeasured { fill: #b1bac4 }
+}
+"""
+
 
 def _report(directory, filename):
     name = dashboard.relative(filename)
@@ -63,82 +98,109 @@ def render(manifest, directory):
     cohort.keys(manifest, ('title', 'reports', 'benchmarks'))
     title = dashboard.label(manifest['title'])
     cells, labels = _matrix(manifest['reports'], directory.resolve())
-    # Group by scope first. Within each scope put the first cited trial first; do not
-    # assume that abbreviated commit IDs, filenames, or manifest order are chronological.
+    # Keep the chronological citation keys independent of the newest-first display.
     sources = sorted({(scope, commit, trial, path) for (scope, _, commit), (_, trial, path) in cells.items()},
                      key=lambda s: (dashboard.SCOPES.index(s[0]), int(s[2]), s[1], s[2], s[3]))
     source_ids = {s: f'S{i:03}' for i, s in enumerate(sources, 1)}
     builds_in_order = dict.fromkeys((scope, commit) for scope, commit, _, _ in sources)
     build_ids = {build: f'B{i:03}' for i, build in enumerate(builds_in_order, 1)}
+    # Sources are chronological within each scope; preserve the spelling of the newest trial ID.
+    newest = {(scope, commit): trial for scope, commit, trial, _ in sources}
+    latest = max(newest.values(), key=int, default=None)
+    latest_number = int(latest) if latest is not None else -1
+    latest_scopes = {scope for (scope, _), trial in newest.items() if int(trial) == latest_number}
+    latest_checks = {(scope, name) for (scope, name, _), (_, trial, _) in cells.items() if int(trial) == latest_number}
 
     svg = ET.Element('svg', xmlns='http://www.w3.org/2000/svg', width='960', role='img',
                      attrib={'aria-labelledby': 'title desc'})
     ET.SubElement(svg, 'title', id='title').text = 'Functional outcome matrix: ' + title
     ET.SubElement(svg, 'desc', id='desc').text = (
         'Checks grouped by execution scope against cited build revisions. Every recorded status has a source key. '
-        'Not recorded means no archived record for that check and build; it is not a pass, failure, or not-run result.')
+        'Not recorded means no archived record for that check and build; it is not a pass, failure, or not-run result.'
+        + (f' Records from the latest cited trial, {latest}, are marked latest.' if latest else ''))
+    ET.SubElement(svg, 'style').text = _STYLE
 
-    def box(x, y, width, height, color):
-        return ET.SubElement(svg, 'rect', x=str(x), y=str(y), width=str(width), height=str(height), fill=color)
+    def box(x, y, width, height, style):
+        return ET.SubElement(svg, 'rect', x=str(x), y=str(y), width=str(width), height=str(height),
+                             attrib={'class': style})
 
-    def text(x, y, value, size=15, color='#142938', bold=False):
-        ET.SubElement(svg, 'text', x=str(x), y=str(y), fill=color, attrib={
-            'font-family': 'monospace', 'font-size': str(size), 'font-weight': '700' if bold else '400'}).text = value
+    def text(x, y, value, style):
+        ET.SubElement(svg, 'text', x=str(x), y=str(y), attrib={'class': style}).text = value
 
-    paper = box(0, 0, 960, 0, '#eef3f5')
-    box(0, 0, 960, 90, '#142f40')
-    text(24, 30, 'FIELD JOURNAL   /   FUNCTIONAL OUTCOME MATRIX', 15, '#8de0ce', True)
-    text(24, 68, title, 25, '#ffffff', True)
-    text(24, 118, 'Each column is a build in one scope. S-keys identify journal sources below.')
-    text(24, 141, 'NOT RECORDED = no record; a check absent from a panel has no records in any of its columns.', 14)
-    y = 160
-    for scope in dashboard.SCOPES:
-        builds = [commit for s, commit in build_ids if s == scope]
-        checks = sorted(name for s, name in labels if s == scope)
+    paper = box(0.5, 0.5, 959, 0, 'paper')
+    paper.set('rx', '6')
+    text(20, 36, 'Functional outcomes by build', 'heading')
+    text(20, 61, title, 'muted')
+    if latest:
+        box(736, 14, 204, 33, 'focus').set('rx', '5')
+        text(748, 36, f'Latest cited trial: {latest}', 'strong accent')
+    box(20, 77, 920, 1, 'rule')
+    text(20, 102, 'Compare builds within each scope, newest evidence first. Match S-keys to the source index below.', 'strong')
+    text(20, 125, 'NOT RECORDED means no archived record; NOT-RUN is explicit. Checks absent across a panel are omitted.', 'muted')
+    y = 148
+    for scope in sorted(dashboard.SCOPES, key=lambda s: s not in latest_scopes):
+        builds = sorted((commit for s, commit in build_ids if s == scope), key=lambda c: -int(newest[scope, c]))
+        checks = sorted((name for s, name in labels if s == scope), key=lambda name: ((scope, name) not in latest_checks, name))
         for start in range(0, len(builds), COLUMNS):
             panel = builds[start:start + COLUMNS]
-            box(24, y, 912, 56, '#164d51')
-            text(36, y + 24, scope.upper() + '   /   CHECK', 17, '#ffffff', True)
+            box(20, y, 920, 54, 'head')
+            text(32, y + 23, scope.capitalize(), 'section')
+            text(32, y + 43, 'CHECK', 'small muted strong')
             for i, commit in enumerate(panel):
-                x = 322 + i * 154
-                text(x, y + 22, build_ids[scope, commit], 16, '#ffffff', True)
-                text(x, y + 44, commit[:12], 14, '#ffffff')
-            y += 56
+                x = 312 + i * 157
+                if int(newest[scope, commit]) == latest_number:
+                    box(x, y, 157, 54, 'focus')
+                    box(x, y, 157, 2, 'accent')
+                    text(x + 64, y + 23, 'LATEST', 'small strong accent')
+                else:
+                    text(x + 64, y + 23, 'Trial ' + newest[scope, commit], 'small muted')
+                text(x + 12, y + 23, build_ids[scope, commit], 'mono strong')
+                text(x + 12, y + 43, commit[:12], 'mono muted')
+            y += 54
+            stripe = False
             for name in checks:
                 if not any((scope, name, commit) in cells for commit in panel):
                     continue
                 lines = textwrap.wrap(labels[scope, name], width=30)
-                height = max(50, 10 + 17 * len(lines))
-                box(24, y, 912, height, '#ffffff')
+                height = max(54, 20 + 18 * len(lines))
+                if stripe:
+                    box(20, y, 920, height, 'stripe')
+                stripe = not stripe
+                baseline = y + (height - 18 * (len(lines) - 1)) // 2 + 5
                 for i, line in enumerate(lines):
-                    text(36, y + 20 + i * 17, line, 14, bold=True)
+                    text(32, baseline + i * 18, line, 'mono')
                 for i, commit in enumerate(panel):
-                    x = 322 + i * 154
+                    x = 324 + i * 157
                     record = cells.get((scope, name, commit))
                     if record is None:
-                        text(x, y + 29, 'NOT RECORDED', 13, '#445b68')
+                        text(x, y + height // 2 + 5, 'NOT RECORDED', 'small muted')
                     else:
                         status, trial, path = record
-                        box(x - 4, y + 4, 139, 22, dashboard.STATUSES[status])
-                        text(x, y + 20, status.upper(), 14, '#ffffff', True)
-                        text(x, y + 43, source_ids[scope, commit, trial, path], 14)
-                y += height + 2
-            y += 14
+                        text(x, y + height // 2 - 2, status.upper(), 'strong ' + status)
+                        key = source_ids[scope, commit, trial, path]
+                        current = int(trial) == latest_number
+                        text(x, y + height // 2 + 17, key + (' · latest' if current else ''),
+                             'mono accent' if current else 'mono muted')
+                y += height
+            box(20, y, 920, 1, 'rule')
+            y += 20
     if not cells:
-        text(24, y + 23, 'No archived functional records.', 17, bold=True)
+        text(20, y + 23, 'No archived functional records.', 'section')
         y += 50
     else:
-        text(24, y + 24, 'Source key   /   repository-relative journal paths', 20, bold=True)
-        y += 38
-        for s in sources:
+        text(20, y + 20, 'Source index', 'section')
+        text(20, y + 44, 'Repository-relative journal paths, in source-key order.', 'muted')
+        y += 57
+        for i, s in enumerate(sources):
             scope, commit, trial, path = s
-            box(24, y, 912, 49, '#ffffff')
-            text(36, y + 19, f'{source_ids[s]}   {build_ids[scope, commit]}   {scope}   trial {trial}   commit {commit}',
-                 14, bold=True)
-            text(36, y + 40, path, 14)
-            y += 51
+            if i % 2 == 0:
+                box(20, y, 920, 54, 'stripe')
+            text(32, y + 21, f'{source_ids[s]}   {build_ids[scope, commit]}   {scope}   trial {trial}   commit {commit}',
+                 'mono strong')
+            text(32, y + 42, path, 'mono muted')
+            y += 54
     height = str(y + 16)
-    paper.set('height', height)
+    paper.set('height', str(y + 15))
     svg.set('viewBox', '0 0 960 ' + height)
     svg.set('height', height)
     return ET.tostring(svg, encoding='utf-8', xml_declaration=True) + b'\n'
