@@ -1,0 +1,10 @@
+{
+  "title": "W04 bound AllocatePages return and caller read",
+  "records": [
+    {"label": "AllocatePages granted two guest loader pages", "scope": "nested", "status": "passed", "trial": "173", "commit": "f0d1e2b5e432", "source": "journal/trials/173.md"},
+    {"label": "Windows read the allocated base", "scope": "nested", "status": "passed", "trial": "173", "commit": "f0d1e2b5e432", "source": "journal/trials/173.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "173", "commit": "f0d1e2b5e432", "source": "journal/trials/173.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "173", "commit": "f0d1e2b5e432", "source": "journal/trials/173.md"}
+  ],
+  "comparisons": []
+}

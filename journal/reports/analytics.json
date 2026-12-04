@@ -36,7 +36,8 @@
     "w04-segment-return-169.json",
     "w04-guest-if-170.json",
     "w04-boot-cpuid-171.json",
-    "w04-memory-map-172.json"
+    "w04-memory-map-172.json",
+    "w04-bound-allocation-173.json"
   ],
   "benchmarks": []
 }
