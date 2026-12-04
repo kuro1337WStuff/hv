@@ -365,3 +365,21 @@ Use the same authenticated Windows EFI input, the repaired build's own `W03CODE.
 `lab/tests/w04_buffer_source_test.c` runs without a guest. Compile against the x64 EDK II headers with MSVC `/std:c11 /W4 /WX`; it checks the path’s wire format and inclusive bounds and rejects a null or substituted handle/interface. Keep the trial-155 media and receipt as the measured negative baseline.
 
 `DEVICE` is the loaded image's observed device handle; `SRC HANDLE` is the handle DXE registered. Neither establishes a second return. Building `l1-w04-buffer-source` checks its report labels against the writer's 12-byte limit, including spaces.
+
+### W04: where does the successful source-path caller transfer next?
+
+[Trial 157](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7419107720) stopped on the second native `RET` at Windows RVA `0x3128a`. It did not observe the next Windows instruction. `l1-w04-after-source` is a separate L1 profile: keep the repaired DXE and original Windows input unchanged. It arms only after the same zero status, restored stack and verified output of the registered path. A warning, error or missing interface still stops at the original boundary.
+
+Static inspection of the pinned `WINBOOT.EFI` (`d99ca68b…aa6f88ef`) identifies ten instructions from `0x3128a` up to, **not including**, `CALL RAX` at `0x312bd`. None overlaps a text relocation. The caller tests the returned status; its zero arm loads the real system table's Boot Services pointer, writes `0x102000` to a qword at `pre-call RSP + 0xa8`, loads table slot `+0x28` and prepares arguments `(AllocateAddress, EfiLoaderData, 1, &qword)`. The qword is on the original private stack page, below the Windows entry return word; it is not the previous `HandleProtocol` output at `+0x50`. `0x102000` is a **requested** physical address, not a pointer L1 follows or a page it maps. In this repaired `W03CODE.FD` the DXE table template has a DIR64 at RVA `0x17a28` naming code RVA `0x8130`. These are input properties, not guest observations.
+
+On a fresh boot, `AFTER STEPS` counts only accepted post-second-return retirements. Read `POST PC`, `RIP`, `NEXT TARGET`, `RSP`, the exit and the stop reason on a divergence. Through step 10, RSP must remain `SECOND RSP`; `PAGE WORD` and `PAGE COUNT` show sampled R9 and R8 after setup, and `PAGE INPUT` shows the qword read after the guest's store. Zero accepted steps retain the previous argument/GUID rows. **Only** `W04 ALLOCATE PAGES CALL` with 11 accepted steps means the call retired, its destination matched both the authenticated slot and sealed DXE entry, RSP became `SECOND RSP − 8`, and `PAGE PUSH` matched `IMAGE BASE + 0x312bf`. At that boundary `SERVICE OFF` changes from `0x98` to `0x28`; `CALL TARGET` and `SECOND ENTRY` still describe the earlier two calls. The allocator's first instruction has **not** executed. There is no allocation, third status, loader or kernel verdict.
+
+From the topic root in an x64 MSVC Developer Command Prompt, with the trial-157 guest inputs in `build\w03\{W03CODE.FD,W03VARS.FD,WINBOOT.EFI}`:
+
+```bat
+cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_after_source_test.c /Fo"%TEMP%\w04_after_source_test.obj" /Fe"%TEMP%\w04_after_source_test.exe" && "%TEMP%\w04_after_source_test.exe"
+python -B firmware\w03_media.py prepare --code-sha256 c03c5325d66feb6fa5e8eac759128dcd4682b391be8f5ed0c46e7ccd6a7b421c --vars-sha256 5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e
+firmware\build.cmd l1-w04-after-source
+```
+
+Use the independent boot-catalog/ESP readback above, comparing the selected `BOOTX64.EFI` to `build\L1W04AFT.EFI` and the three guest files to the trial-157 pins. Output: `build\hv-l1-w04-after-source.iso`. Neither the host predicate test nor a packed candidate is evidence that the guest made a call.

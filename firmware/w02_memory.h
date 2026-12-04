@@ -35,6 +35,10 @@ typedef struct {
 #ifdef HV_W04_BUFFER_SOURCE
     UINT64 w04_registered_device, w04_registered_path; /**< Guest identities sampled at DXE's ready OUT. */
     BOOLEAN w04_path_written; /**< DXE stored the registered path pointer in the second Windows output slot. */
+#ifdef HV_W04_AFTER_SOURCE
+    UINT32 w04_after_steps;
+    UINT64 w04_pages_input, w04_pages_push; /* Native Windows stack store and CALL push, not allocator output. */
+#endif
 #endif
 #endif
 #endif
