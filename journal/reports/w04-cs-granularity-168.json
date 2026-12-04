@@ -1,0 +1,10 @@
+{
+  "title": "W04 post-return CS granularity mismatch",
+  "records": [
+    {"label": "Isolate saved-state mismatch to CS.G", "scope": "nested", "status": "passed", "trial": "168", "commit": "8f9a9ad7bc09", "source": "journal/trials/168.md"},
+    {"label": "Verify guest saved state after far return", "scope": "nested", "status": "failed", "trial": "168", "commit": "8f9a9ad7bc09", "source": "journal/trials/168.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "168", "commit": "8f9a9ad7bc09", "source": "journal/trials/168.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "168", "commit": "8f9a9ad7bc09", "source": "journal/trials/168.md"}
+  ],
+  "comparisons": []
+}

@@ -31,7 +31,8 @@
     "w04-cr3-reload-164.json",
     "w04-firmware-gdt-165.json",
     "w04-table-restore-166.json",
-    "w04-far-return-167.json"
+    "w04-far-return-167.json",
+    "w04-cs-granularity-168.json"
   ],
   "benchmarks": []
 }
