@@ -1,6 +1,26 @@
 @echo off
 setlocal
-pushd "%~dp0.." || exit /b 1
+if not x%3==x goto :usage
+set "OUT=build"
+set "OPT=/O1"
+set "TRACE=/DHV_WITH_EXIT_TRACE=1"
+set "ASM_DEBUG="
+set "LINK_DEBUG="
+set "CROSS_MODE="
+if x%2==x goto :profile
+if /i "%~2"=="debug" (
+  set "OUT=build\debug"
+  set "OPT=/Od /Oi /Z7"
+  set "ASM_DEBUG=/Zi"
+  set "LINK_DEBUG=/debug:full"
+  set "CROSS_MODE=--mode debug"
+) else if /i "%~2"=="release" (
+  set "OUT=build\release"
+  set "OPT=/O2"
+  set "TRACE=/DHV_WITH_EXIT_TRACE=0"
+  set "CROSS_MODE=--mode release"
+) else goto :usage
+:profile
 set "SRC=boot_probe"
 set "EFI=BOOTX64"
 set "ISO=hv-probe"
@@ -19,43 +39,43 @@ if /i "%~1"=="l2" (
   set "SRC=l1_handoff"
   set "EFI=L1HANDOFF"
   set "ISO=hv-l1-handoff"
-  set "ASM_OBJ=build\l1_handoff_asm.obj"
+  set "ASM_OBJ=%OUT%\l1_handoff_asm.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
 ) else if /i "%~1"=="l1-l2" (
   set "SRC=l1_handoff"
   set "EFI=L1L2"
   set "ISO=hv-l1-l2"
   set "CASE_FLAGS=/DHV_STANDALONE_L2"
-  set "ASM_OBJ=build\l1_l2_asm.obj"
+  set "ASM_OBJ=%OUT%\l1_l2_asm.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
 ) else if /i "%~1"=="l1-cpuid" (
   set "SRC=l1_handoff"
   set "EFI=L1CPUID"
   set "ISO=hv-l1-cpuid"
   set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_CPUID_RESUME"
-  set "ASM_OBJ=build\l1_cpuid_handoff.obj"
+  set "ASM_OBJ=%OUT%\l1_cpuid_handoff.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
-  set "CPUID_OBJ=build\l1_cpuid_guest.obj"
+  set "CPUID_OBJ=%OUT%\l1_cpuid_guest.obj"
 ) else if /i "%~1"=="l1-npt-write" (
   set "SRC=l1_handoff"
   set "EFI=L1NPTWRITE"
   set "ISO=hv-l1-npt-write"
   set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_NPT_WRITE"
-  set "ASM_OBJ=build\l1_npt_write_asm.obj"
+  set "ASM_OBJ=%OUT%\l1_npt_write_asm.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
 ) else if /i "%~1"=="l1-npt-remap" (
   set "SRC=l1_handoff"
   set "EFI=L1NPTREMAP"
   set "ISO=hv-l1-npt-remap"
   set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_NPT_REMAP"
-  set "ASM_OBJ=build\l1_npt_remap_asm.obj"
+  set "ASM_OBJ=%OUT%\l1_npt_remap_asm.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
 ) else if /i "%~1"=="l1-package" (
   set "SRC=l1_handoff"
   set "EFI=L1PACKAGE"
   set "ISO=hv-l1-package"
   set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE"
-  set "ASM_OBJ=build\l1_package_handoff.obj"
+  set "ASM_OBJ=%OUT%\l1_package_handoff.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
   set "EXTRA_ASM=vcpu_fpstate cpuid_resume exception_ud vcpu_gpr pkg_devices"
 ) else if /i "%~1"=="cpuid" (
@@ -63,63 +83,63 @@ if /i "%~1"=="l2" (
   set "EFI=CPUIDRES"
   set "ISO=hv-cpuid-resume"
   set "CASE_FLAGS=/DHV_CPUID_RESUME"
-  set "ASM_OBJ=build\cpuid_resume.obj"
+  set "ASM_OBJ=%OUT%\cpuid_resume.obj"
   set "ASM_SRC=firmware\cpuid_resume.asm"
 ) else if /i "%~1"=="vcpu-gpr" (
   set "SRC=l2_smoke"
   set "EFI=VCPUGPR"
   set "ISO=hv-vcpu-gpr"
   set "CASE_FLAGS=/DHV_VCPU_GPR"
-  set "ASM_OBJ=build\vcpu_gpr.obj"
+  set "ASM_OBJ=%OUT%\vcpu_gpr.obj"
   set "ASM_SRC=firmware\vcpu_gpr.asm"
 ) else if /i "%~1"=="vcpu-xmm" (
   set "SRC=l2_smoke"
   set "EFI=VCPUXMM"
   set "ISO=hv-vcpu-xmm"
   set "CASE_FLAGS=/DHV_VCPU_XMM"
-  set "ASM_OBJ=build\vcpu_xmm.obj"
+  set "ASM_OBJ=%OUT%\vcpu_xmm.obj"
   set "ASM_SRC=firmware\vcpu_xmm.asm"
 ) else if /i "%~1"=="vcpu-fpstate" (
   set "SRC=l2_smoke"
   set "EFI=VCPUFP"
   set "ISO=hv-vcpu-fpstate"
   set "CASE_FLAGS=/DHV_VCPU_FPSTATE"
-  set "ASM_OBJ=build\vcpu_fpstate.obj"
+  set "ASM_OBJ=%OUT%\vcpu_fpstate.obj"
   set "ASM_SRC=firmware\vcpu_fpstate.asm"
 ) else if /i "%~1"=="vcpu-mxcsr" (
   set "SRC=l2_smoke"
   set "EFI=VCPUMXCS"
   set "ISO=hv-vcpu-mxcsr"
   set "CASE_FLAGS=/DHV_VCPU_MXCSR"
-  set "ASM_OBJ=build\vcpu_mxcsr.obj"
+  set "ASM_OBJ=%OUT%\vcpu_mxcsr.obj"
   set "ASM_SRC=firmware\vcpu_mxcsr.asm"
 ) else if /i "%~1"=="exception-ud" (
   set "SRC=l2_smoke"
   set "EFI=EXCEPTUD"
   set "ISO=hv-exception-ud"
   set "CASE_FLAGS=/DHV_EXCEPTION_UD"
-  set "ASM_OBJ=build\exception_ud.obj"
+  set "ASM_OBJ=%OUT%\exception_ud.obj"
   set "ASM_SRC=firmware\exception_ud.asm"
 ) else if /i "%~1"=="irq-priority" (
   set "SRC=l2_smoke"
   set "EFI=IRQPRIORITY"
   set "ISO=hv-irq-priority"
   set "CASE_FLAGS=/DHV_IRQ_WAKE /DHV_IRQ_PRIORITY"
-  set "ASM_OBJ=build\irq_priority.obj"
+  set "ASM_OBJ=%OUT%\irq_priority.obj"
   set "ASM_SRC=firmware\irq_priority.asm"
 ) else if /i "%~1"=="irq-shadow" (
   set "SRC=l2_smoke"
   set "EFI=IRQSHADOW"
   set "ISO=hv-irq-shadow"
   set "CASE_FLAGS=/DHV_IRQ_WAKE /DHV_IRQ_SHADOW"
-  set "ASM_OBJ=build\irq_shadow.obj"
+  set "ASM_OBJ=%OUT%\irq_shadow.obj"
   set "ASM_SRC=firmware\irq_shadow.asm"
 ) else if /i "%~1"=="irq-wake" (
   set "SRC=l2_smoke"
   set "EFI=IRQWAKE"
   set "ISO=hv-irq-wake"
   set "CASE_FLAGS=/DHV_IRQ_WAKE"
-  set "ASM_OBJ=build\irq_wake.obj"
+  set "ASM_OBJ=%OUT%\irq_wake.obj"
   set "ASM_SRC=firmware\irq_wake.asm"
 ) else if /i "%~1"=="npt-write" (
   set "SRC=l2_smoke"
@@ -143,7 +163,9 @@ if /i "%~1"=="l2" (
 ) else if /i "%~1"=="npt-broadcast" (
   set "ISO=hv-npt-broadcast"
   set "CROSS_PROFILE=npt-broadcast"
-) else if not "%~1"=="" (echo Unknown firmware profile: %~1 & exit /b 1)
+) else if not "%~1"=="" if /i not "%~1"=="probe" goto :usage
+pushd "%~dp0.." || exit /b 1
+if defined LINK_DEBUG set "LINK_DEBUG=%LINK_DEBUG% /pdb:%OUT%\%EFI%.pdb"
 set "TOOLS=build\tools"
 set "INC_EDK=%TOOLS%\edk2\MdePkg\Include"
 set "PACK=%TOOLS%\packenv\Scripts\python.exe"
@@ -162,24 +184,28 @@ set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq delims=" %%v in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VCVARS=%%v\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS (echo x64 MSVC build tools not found. & exit /b 1)
 call "%VCVARS%" >nul || exit /b 1
+if not exist "%OUT%\" mkdir "%OUT%" || exit /b 1
 if defined ASM_OBJ (
-  ml64 /nologo /c /I"%~dp0." /Fo"%ASM_OBJ%" "%ASM_SRC%" || exit /b 1
+  ml64 /nologo /c %TRACE% %ASM_DEBUG% /I"%~dp0." /Fo"%ASM_OBJ%" "%ASM_SRC%" || exit /b 1
 )
 if defined CPUID_OBJ (
-  ml64 /nologo /c /Fo"%CPUID_OBJ%" firmware\cpuid_resume.asm || exit /b 1
+  ml64 /nologo /c %TRACE% %ASM_DEBUG% /Fo"%CPUID_OBJ%" firmware\cpuid_resume.asm || exit /b 1
 )
 for %%s in (%EXTRA_ASM%) do call :extra_asm %%s || exit /b 1
-cl /nologo /c /TC /std:c11 /O1 /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
-link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /out:build\%EFI%.EFI build\%EFI%.obj %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
-"%PACK%" firmware\pack_iso.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %TRACE% %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fo"%OUT%\%EFI%.obj" firmware\%SRC%.c || exit /b 1
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain %LINK_DEBUG% /out:"%OUT%\%EFI%.EFI" "%OUT%\%EFI%.obj" %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
+"%PACK%" firmware\pack_iso.py "%OUT%\%EFI%.EFI" "%OUT%\%ISO%.iso" || exit /b 1
 goto :done
 :cross
-"%PACK%" firmware\cross\build.py %CROSS_PROFILE% || exit /b 1
+"%PACK%" firmware\cross\build.py %CROSS_PROFILE% %CROSS_MODE% || exit /b 1
 :done
-echo Built build\%ISO%.iso
+echo Built %OUT%\%ISO%.iso
 popd
 exit /b 0
 :extra_asm
-ml64 /nologo /c /I"%~dp0." /Fo"build\pkg_%1.obj" "firmware\%1.asm" || exit /b 1
-set "EXTRA_OBJS=%EXTRA_OBJS% build\pkg_%1.obj"
+ml64 /nologo /c %TRACE% %ASM_DEBUG% /I"%~dp0." /Fo"%OUT%\pkg_%1.obj" "firmware\%1.asm" || exit /b 1
+set "EXTRA_OBJS=%EXTRA_OBJS% %OUT%\pkg_%1.obj"
 exit /b 0
+:usage
+>&2 echo Usage: firmware\build.cmd [profile [debug^|release]]
+exit /b 1

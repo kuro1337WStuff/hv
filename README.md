@@ -94,6 +94,8 @@ python lab/hv_queue.py run --stage-only --rebuild cpuid
 
 This builds `build/hv-cpuid-resume.iso` and stages a digest-named copy. **Stop here for a build-only check:** do not execute the printed worker command. No VM starts; staging is not a guest pass. `cpuid` is the small UEFI-hosted profile, distinct from the post-handoff `l1-cpuid` fixture.
 
+To build without staging, use `firmware\build.cmd cpuid debug` for a symbolized, verbose image or `firmware\build.cmd cpuid release` for a speed-optimized image without the optional exit trace. The results are `build/debug/hv-cpuid-resume.iso` and `build/release/hv-cpuid-resume.iso`. Neither replaces the queue's default ISO. See [firmware build modes](lab/README.md#firmware-build-modes) for the flags, retained checks and evidence limits.
+
 <details>
 <summary>Optional: run the fixed guest in your own isolated Hyper-V lab</summary>
 

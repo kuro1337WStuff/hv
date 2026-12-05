@@ -180,7 +180,7 @@ static int send_text(const char *s)
     }
     return 1;
 }
-#else
+#elif HV_WITH_EXIT_TRACE
 /* Callers reserve space for the label, 16 hex digits and the terminator. */
 static void log_hex(char *line, const char *label, UINT64 value)
 {
@@ -213,7 +213,7 @@ __declspec(noreturn) static void fail(const char *reason)
     L1Halt();
 }
 
-#ifdef HV_PACKAGE
+#if defined(HV_PACKAGE) && HV_WITH_EXIT_TRACE
 static void pkg_observe(const char *label, UINT64 value)
 {
     static char lines[LOG_ROWS][12 + 16 + 1];
@@ -223,6 +223,9 @@ static void pkg_observe(const char *label, UINT64 value)
     log_hex(lines[logged],label,value);
 }
 
+#endif
+
+#ifdef HV_PACKAGE
 static void pkg_text(const char *text)
 {
     if (logged>=LOG_ROWS) fail("OBSERVATION LIMIT");
@@ -257,6 +260,7 @@ __declspec(noreturn) void L1OwnedMain(void)
     if (reason) fail(reason);
     screen("L1 PACKAGE PASS", NULL, 0x00ff00);
 #elif defined(HV_NPT_WRITE)
+#if HV_WITH_EXIT_TRACE
     static char lines[LOG_ROWS - 1][sizeof(NPT_INFO_LABEL) + 16];
     unsigned n = 0;
     log_hex(lines[n++], "RW EXIT ", sample.rw_exit);
@@ -269,9 +273,11 @@ __declspec(noreturn) void L1OwnedMain(void)
     log_hex(lines[n++], "BEFORE ", sample.before);
     log_hex(lines[n++], "AFTER ", sample.after);
     log_hex(lines[n++], "ENTRIES ", sample.entries);
+#endif
     if (reason) fail(reason);
     screen("L1 NPT WRITE PASS", NULL, 0x00ff00);
 #elif defined(HV_NPT_REMAP)
+#if HV_WITH_EXIT_TRACE
     static char lines[LOG_ROWS - 1][sizeof(REMAP_BACKING_LABEL) + 16];
     unsigned n = 0;
     log_hex(lines[n++], "A EXIT ", sample.arm[0].exit);
@@ -283,9 +289,11 @@ __declspec(noreturn) void L1OwnedMain(void)
     log_hex(lines[n++], "ENTRIES ", sample.entries);
     log_hex(lines[n++], REMAP_BACKING_LABEL, sample.backing_a);
     log_hex(lines[n++], "BACKING B ", sample.backing_b);
+#endif
     if (reason) fail(reason);
     screen("L1 NPT REMAP PASS", NULL, 0x00ff00);
 #else
+#if HV_WITH_EXIT_TRACE
     static char lines[LOG_ROWS - 1][sizeof("EXITCODE ") + 16];
     unsigned n = 0;
 #ifdef HV_CPUID_RESUME
@@ -299,6 +307,7 @@ __declspec(noreturn) void L1OwnedMain(void)
     log_hex(lines[n++], "EXITCODE ", sample.exitcode);
     log_hex(lines[n++], "RIP ", sample.rip);
     log_hex(lines[n++], "RAX ", sample.rax);
+#endif
     if (reason) fail(reason);
 #ifdef HV_CPUID_RESUME
     screen("L1 CPUID PASS", NULL, 0x00ff00);
