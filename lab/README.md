@@ -30,6 +30,12 @@ For all five standalone profiles in dependency order, use `python lab/hv_queue.p
 
 For a manual handoff instead, `run --stage-only` builds/stages without starting a worker and prints a command for an existing administrator console. Staging is not a guest PASS.
 
+### Stock Q35 low-memory discovery (host control, not a boot profile)
+
+The proposed diskless board uses the stock OVMF CMOS fallback: no `etc/e820` file, 2 GiB below 4 GiB, no high RAM. In the [pinned firmware](https://github.com/tianocore/edk2/blob/556dcfb466e9f05affeaff881d738807f8156d3c/OvmfPkg/Library/PlatformInitLib/MemDetect.c#L461-L495), the low-memory scan accepts contiguous RAM entries starting at zero. Splitting a raw E820 entry at the 640 KiB legacy aperture can yield a nonzero **640 KiB**, suppressing the CMOS fallback. The non-SMM PEI code separately carves the hole when publishing system-memory HOBs. See the [native comparison of the three input shapes](https://github.com/kuro1337WStuff/hv/issues/363#issuecomment-7427874852).
+
+`firmware/q35_low_ram.h` publishes only the five CMOS size bytes and translates only ordinary DRAM spans. A caller must first own and clear a dedicated 2 GiB allocation; the helper checks its geometry, not its provenance. The legacy aperture, high MMIO and flash have no ordinary-RAM translation. From an x64 MSVC Developer Command Prompt, run `cl /nologo /std:c11 /W4 /WX lab\tests\q35_low_ram_test.c /Fo"%TEMP%\q35_low_ram_test.obj" /Fe"%TEMP%\q35_low_ram_test.exe" && "%TEMP%\q35_low_ram_test.exe"`. This exercises the decoder without allocating 2 GiB or running firmware. No existing W01–W04 profile uses this contract.
+
 ### Test profiles
 
 `l1-handoff` tests L1 without an L2 guest. Run `python lab/hv_queue.py run --session --rebuild l1-handoff`. Use a fresh session that supports serial capture, or omit `--session` to use a one-batch worker. The VM must already expose COM1 at `\\.\pipe\HV-SVM-L1-COM1`; close any serial viewer first. The worker requests evidence after boot and saves `l1-handoff.serial` in the run directory. Acceptance requires the ordered handoff, memory ownership, expected allocation failure and halt markers **and** the matching framebuffer terminal. A screenshot alone is not a serial test.
