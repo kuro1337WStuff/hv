@@ -3,6 +3,15 @@
 #include <Protocol/GraphicsOutput.h>
 #include <intrin.h>
 
+#ifdef HV_STOCK_DRAM
+#if !defined(HV_W01) || !defined(HV_STANDALONE_L2)
+#error HV_STOCK_DRAM requires the standalone W01 profile
+#endif
+#include "stock_dram.h"
+static EFI_PHYSICAL_ADDRESS stock_dram_base;
+static UINT8 *stock_scratch;
+#endif
+
 #ifdef HV_STANDALONE_L2
 #include "standalone_l2.h"
 #define ARENA_PAGES ((UINTN)StandaloneGuestPages)
@@ -208,7 +217,9 @@ static void log_hex(char *line, const char *label, UINT64 value)
 __declspec(noreturn) static void fail(const char *reason)
 {
     L1DisableInterrupts();
-#if defined(HV_W01)
+#if defined(HV_STOCK_DRAM)
+    screen("L1 STOCK DRAM FAIL", reason, 0xff00ff);
+#elif defined(HV_W01)
     screen("L1 W01 FAIL", reason, 0xff00ff);
 #elif defined(HV_FLOOR_CONTRACT)
     screen("L1 CPU FLOOR FAIL", reason, 0xff00ff);
@@ -294,13 +305,28 @@ __declspec(noreturn) void L1OwnedMain(void)
     log_lines[logged++] = "HV:HANDOFF";
     if ((UINTN)&stack_probe < bottom || (UINTN)&stack_probe >= bottom + STACK_PAGES * EFI_PAGE_SIZE)
         fail("STACK");
+#ifdef HV_STOCK_DRAM
+    Q35LowRam ram;
+    uint64_t scratch_pa;
+    _Static_assert(W01RamGpa == 0x800000 && W01RamPages * W01Page == 0x20000,
+                   "only the existing W01 scratch aperture");
+    __stosb((UINT8 *)(UINTN)stock_dram_base, 0, (UINTN)Q35_LOW_DRAM_BYTES);
+    if (!q35_low_ram_bind(&ram, stock_dram_base, Q35_LOW_DRAM_BYTES) ||
+        !q35_low_ram_span(&ram, W01RamGpa, W01RamPages * W01Page, &scratch_pa))
+        fail("DRAM WINDOW");
+    stock_scratch = (UINT8 *)(UINTN)scratch_pa;
+#endif
 #ifdef HV_STANDALONE_L2
     void *reservation = take_pages(StandaloneGuestPages);
     if (!reservation || (UINTN)reservation != owned_base || arena_used != ARENA_PAGES) fail("ARENA");
 #ifdef HV_W01
     const char *reason = run_standalone_l2(reservation);
     if (reason) fail(reason);
+#ifdef HV_STOCK_DRAM
+    screen("L1 STOCK DRAM PASS", "RESET TO SEC FETCH ONLY", 0x00ff00);
+#else
     screen("L1 W01 PASS", "RESET TO SEC FETCH ONLY", 0x00ff00);
+#endif
 #elif defined(HV_LINUX_ADMISSION)
     const char *reason=run_standalone_l2(reservation);
     if (reason) fail(reason);
@@ -424,6 +450,7 @@ tx_failed:
 #endif
 }
 
+#ifndef HV_STOCK_DRAM
 /* AllocatePages returned one contiguous reservation. Its backing descriptor
  * may also cover neighboring loader pages. Do not claim any of those. */
 static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
@@ -438,6 +465,14 @@ static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
     }
     return 0;
 }
+#else
+static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
+{
+    return bytes <= sizeof(map_storage) &&
+           stock_reservations_covered(map_storage, bytes, stride, version,
+                                      owned_base, TOTAL_PAGES, stock_dram_base);
+}
+#endif
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
@@ -451,7 +486,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     uart_init();
 #endif
     if (!find_screen(bs, st->ConsoleOutHandle)) {
-#if defined(HV_W01)
+#if defined(HV_STOCK_DRAM)
+        if (st->ConOut) st->ConOut->OutputString(st->ConOut, L"L1 STOCK DRAM FAIL: NO DIRECT FRAMEBUFFER\r\n");
+#elif defined(HV_W01)
         if (st->ConOut) st->ConOut->OutputString(st->ConOut, L"L1 W01 FAIL: NO DIRECT FRAMEBUFFER\r\n");
 #elif defined(HV_STANDALONE_L2) && defined(HV_NPT_WRITE)
         if (st->ConOut) st->ConOut->OutputString(st->ConOut, L"L1 NPT WRITE FAIL: NO DIRECT FRAMEBUFFER\r\n");
@@ -465,9 +502,14 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         fail("FRAMEBUFFER");
     }
     if (watchdog != EFI_SUCCESS) fail("WATCHDOG");
+#ifdef HV_STOCK_DRAM
+    if (!stock_reserve(bs->AllocatePages, TOTAL_PAGES, &owned_base, &stock_dram_base))
+        fail("RESERVATION");
+#else
     if (bs->AllocatePages(AllocateAnyPages, EfiLoaderData, TOTAL_PAGES, &owned_base) != EFI_SUCCESS ||
         !owned_base || (owned_base & (EFI_PAGE_SIZE - 1)) || owned_base > MAX_UINTN - TOTAL_PAGES * EFI_PAGE_SIZE)
         fail("RESERVATION");
+#endif
 #ifdef HV_W01
     const char *media_error=w01_read_media(image,st,(UINT8 *)(UINTN)owned_base);
     if (media_error) fail(media_error);

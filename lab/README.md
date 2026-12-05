@@ -206,6 +206,12 @@ Offline admission checks do not boot the VM. With an archived `l1-entry-guard` I
 
 Only known firmware profiles in the isolated project VM are eligible. Each batch preserves the starting state with a checkpoint; inspect checkpoint storage as it accumulates. No host boot changes, networking changes, background source edits, automatic commits, or retries of failures. Review evidence before adding it to the [journal](../journal/README.md). Raw batch artifacts stay local.
 
+### Stock DRAM integration (build only)
+
+`firmware\build.cmd l1-stock-dram` uses the same prepared public flash inputs as W01 below and produces `build\L1STOCKRAM.EFI` and `build\hv-l1-stock-dram.iso`. The new L1 requests a separate 2 GiB outer `EfiLoaderData` allocation. The final map must cover the actual DRAM and control/stack allocations without aliasing them. After the outer handoff L1 clears the DRAM; the original 128 KiB bootstrap scratch window at guest address 8 MiB then uses those private pages rather than storage adjacent to the monitor.
+
+Reserved capacity is not guest-visible RAM. The other DRAM frames remain unmapped: this build neither publishes a 2 GiB guest map nor runs stock SEC or PEI. The original reset-only execution gate and flash protections remain. The profile is not enrolled in the A/B queues and the ISO is not a qualified first boot for the stock bench. A successful build or media readback is not a guest result.
+
 ### W01: pinned guest firmware reset to SEC (bench A)
 
 `l1-w01` is an opt-in standalone AMD SVM/NPT profile, not a Windows installer. Build the split OVMF image with `bash lab/w01/build.sh` in the pinned CI container, or download `w01-split-flash` from the corresponding successful project workflow into `build/w01`. Use the CODE and VARS SHA-256 values **from that build’s log**, not values first calculated from the download.

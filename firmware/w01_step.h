@@ -1,6 +1,6 @@
 #ifndef HV_W01_STEP_H
 #define HV_W01_STEP_H
-#include "w01_memory.h"
+#include "w01_flash.h"
 
 enum W01Kind { W01Reject, W01Scalar, W01Cpuid, W01ReadEfer, W01WriteEfer, W01JumpSec };
 /* Hand-reviewed starts in the actual edk2-stable202611 RELEASE/GCC VTF
