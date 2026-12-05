@@ -1,4 +1,4 @@
-# Project status · through trial 175
+# Project status · guest trial 175, host qualification 221
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -7,6 +7,8 @@
 ## Where to resume
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
+
+**Separate stock-board track:** [221](trials/221.md) verified independent cold VARS and stock OVMF memory sizing **on the host**. The isolated 16 GiB outer bench is provisioned, not booted. Its first live gate is diskless stock firmware executing PEI on genuinely backed L2 memory. [139](trials/139.md) stopped on the first stock SEC fetch; [140](trials/140.md) used reduced firmware. Neither establishes that gate.
 
 **Last guest result: [175, bench A](trials/175.md).** DXE returned `EFI_SUCCESS` and 14 verified memory descriptors in 672 bytes. Windows used the first descriptor’s Type (`4`) and copied 12 descriptor prefixes before the monitor stopped at `W04 STAGE CALL DEPTH`, RIP `0x07e7c511`.
 
