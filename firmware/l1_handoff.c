@@ -9,7 +9,7 @@
 #endif
 #include "stock_dram.h"
 static EFI_PHYSICAL_ADDRESS stock_dram_base;
-static UINT8 *stock_scratch;
+static Q35LowRam stock_ram;
 #endif
 
 #ifdef HV_STANDALONE_L2
@@ -306,15 +306,10 @@ __declspec(noreturn) void L1OwnedMain(void)
     if ((UINTN)&stack_probe < bottom || (UINTN)&stack_probe >= bottom + STACK_PAGES * EFI_PAGE_SIZE)
         fail("STACK");
 #ifdef HV_STOCK_DRAM
-    Q35LowRam ram;
-    uint64_t scratch_pa;
-    _Static_assert(W01RamGpa == 0x800000 && W01RamPages * W01Page == 0x20000,
-                   "only the existing W01 scratch aperture");
-    __stosb((UINT8 *)(UINTN)stock_dram_base, 0, (UINTN)Q35_LOW_DRAM_BYTES);
-    if (!q35_low_ram_bind(&ram, stock_dram_base, Q35_LOW_DRAM_BYTES) ||
-        !q35_low_ram_span(&ram, W01RamGpa, W01RamPages * W01Page, &scratch_pa))
-        fail("DRAM WINDOW");
-    stock_scratch = (UINT8 *)(UINTN)scratch_pa;
+    const EFI_PHYSICAL_ADDRESS backing = stock_guest_base(stock_dram_base);
+    if (!backing) fail("DRAM RECEIPT");
+    __stosb((UINT8 *)(UINTN)backing, 0, (UINTN)Q35_LOW_DRAM_BYTES);
+    if (!q35_low_ram_bind(&stock_ram, backing, Q35_LOW_DRAM_BYTES)) fail("DRAM WINDOW");
 #endif
 #ifdef HV_STANDALONE_L2
     void *reservation = take_pages(StandaloneGuestPages);

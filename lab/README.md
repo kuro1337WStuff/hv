@@ -208,9 +208,9 @@ Only known firmware profiles in the isolated project VM are eligible. Each batch
 
 ### Stock DRAM integration (build only)
 
-`firmware\build.cmd l1-stock-dram` uses the same prepared public flash inputs as W01 below and produces `build\L1STOCKRAM.EFI` and `build\hv-l1-stock-dram.iso`. The new L1 requests a separate 2 GiB outer `EfiLoaderData` allocation. The final map must cover the actual DRAM and control/stack allocations without aliasing them. After the outer handoff L1 clears the DRAM; the original 128 KiB bootstrap scratch window at guest address 8 MiB then uses those private pages rather than storage adjacent to the monitor.
+`firmware\build.cmd l1-stock-dram` uses the same prepared public flash inputs as W01 below and produces `build\L1STOCKRAM.EFI` and `build\hv-l1-stock-dram.iso`. L1 asks outer UEFI for a separate 2 GiB allocation plus 511 pages of alignment space. The entire returned allocation, including padding, must be disjoint from the control arena and stack and covered by the final loader map. After handoff, L1 clears the aligned 2 GiB subspan. GPA zero refers to its first byte, **not** to host physical zero.
 
-Reserved capacity is not guest-visible RAM. The other DRAM frames remain unmapped: this build neither publishes a 2 GiB guest map nor runs stock SEC or PEI. The original reset-only execution gate and flash protections remain. The profile is not enrolled in the A/B queues and the ISO is not a qualified first boot for the stock bench. A successful build or media readback is not a guest result.
+The nested page tables expose only ordinary guest data RAM below 2 GiB: `[0, 640 KiB)` and `[1 MiB, 2 GiB)`, all read/write and non-executable. The legacy hole, padding and L1 control state have no guest data mappings. The stock firmware has not discovered that RAM: a page-table walk is not a CMOS transaction or a PEI memory initialization. The original reset-only execution gate, flash protections and baseline `l1-w01` layout remain. This build is not enrolled in the VM queues or qualified for a stock boot.
 
 ### W01: pinned guest firmware reset to SEC (bench A)
 

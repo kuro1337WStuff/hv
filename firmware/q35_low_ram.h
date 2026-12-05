@@ -21,10 +21,10 @@
 typedef struct { uint64_t backing_pa; } Q35LowRam;
 
 /** Bind a previously acquired, zeroed, contiguous, guest-private 2 GiB DRAM
- * allocation. The L1 owner must supply its actual allocation receipt, not a
- * size read from CMOS, not a host address from the guest, and not a firmware
- * map descriptor that merely contains the allocation. It retains the pages for
- * the lifetime of this descriptor. No host memory is accessed here. Invalid
+ * extent. The L1 owner must derive its complete extent from its own allocation
+ * receipt (possibly an aligned subspan), not a CMOS size, a guest address,
+ * or a surrounding firmware map descriptor. It retains the full allocation
+ * for the lifetime of this descriptor. No host memory is accessed here. Invalid
  * input closes the descriptor; the device cannot then publish a size or a PA.
  */
 static inline int q35_low_ram_bind(Q35LowRam *ram, uint64_t first_pa, uint64_t bytes)

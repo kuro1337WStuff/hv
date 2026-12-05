@@ -5,8 +5,12 @@
 #include "loader_reservation.h"
 #include "q35_low_ram.h"
 
-#define STOCK_DRAM_PAGES ((UINTN)(Q35_LOW_DRAM_BYTES / EFI_PAGE_SIZE))
-_Static_assert(STOCK_DRAM_PAGES * EFI_PAGE_SIZE == Q35_LOW_DRAM_BYTES, "whole DRAM pages");
+/** AllocatePages guarantees only 4 KiB alignment. Retain up to 511 padding
+ * pages in the outer receipt so a whole, aligned 2 GiB subspan is available
+ * even at its least favorable address. Padding is never guest RAM. */
+#define STOCK_LARGE_PAGE UINT64_C(0x200000)
+#define STOCK_DRAM_RECEIPT_BYTES (Q35_LOW_DRAM_BYTES + STOCK_LARGE_PAGE - EFI_PAGE_SIZE)
+#define STOCK_DRAM_PAGES ((UINTN)(STOCK_DRAM_RECEIPT_BYTES / EFI_PAGE_SIZE))
 
 /** The x64 firmware dereferences each outer PA as an identity-mapped pointer.
  * Admit only the low canonical half for four-level paging (AMD APM Vol. 2,
@@ -19,11 +23,19 @@ static inline BOOLEAN stock_span_valid(EFI_PHYSICAL_ADDRESS base, UINTN pages)
            pages && pages <= (STOCK_IDENTITY_LIMIT - base) / EFI_PAGE_SIZE;
 }
 
+/** Derive the L1-physical start of the guest subspan from its actual outer
+ * allocation receipt. Return zero on invalid geometry, before any memory access. */
+static inline EFI_PHYSICAL_ADDRESS stock_guest_base(EFI_PHYSICAL_ADDRESS receipt)
+{
+    return stock_span_valid(receipt, STOCK_DRAM_PAGES) ?
+           (receipt + STOCK_LARGE_PAGE - 1) & ~(STOCK_LARGE_PAGE - 1) : 0;
+}
+
 static inline BOOLEAN stock_spans_disjoint(EFI_PHYSICAL_ADDRESS control, UINTN control_pages,
                                            EFI_PHYSICAL_ADDRESS dram)
 {
     return stock_span_valid(control, control_pages) && stock_span_valid(dram, STOCK_DRAM_PAGES) &&
-           (control + control_pages * EFI_PAGE_SIZE <= dram || dram + Q35_LOW_DRAM_BYTES <= control);
+           (control + control_pages * EFI_PAGE_SIZE <= dram || dram + STOCK_DRAM_RECEIPT_BYTES <= control);
 }
 
 /* The caller halts on failure. Never publish partial or failed receipts. */
