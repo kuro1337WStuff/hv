@@ -17,7 +17,7 @@ $source = [IO.Path]::Combine([IO.Path]::GetDirectoryName($PSScriptRoot), 'New-Hv
 $tokens = $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors -join "`n") }
-foreach ($functionName in 'Get-LaneProfile','Get-NewLaneStore') {
+foreach ($functionName in 'Get-LaneProfile','Get-NewLaneStore','Set-NewLanePolicy') {
     $definition = @($ast.EndBlock.Statements | Where-Object {
         $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $functionName
     })
@@ -29,6 +29,9 @@ function Get-VM { $inventory }
 function Get-CimInstance($ClassName, $Property) {
     if ($ClassName -ne 'Win32_OperatingSystem' -or $Property -ne 'FreePhysicalMemory') { throw 'Unexpected CIM query' }
     [pscustomobject]@{ FreePhysicalMemory=$freeKiB }
+}
+function Set-VM($VM,$AutomaticStartAction,$AutomaticCheckpointsEnabled,$CheckpointType,[bool]$BatteryPassthroughEnabled) {
+    if ($PSBoundParameters.ContainsKey('BatteryPassthroughEnabled')) { $VM.BatteryPassthroughEnabled=$BatteryPassthroughEnabled }
 }
 function Assert-Refused([scriptblock]$Action, [string]$Expected) {
     try { $null = & $Action } catch {
@@ -49,6 +52,11 @@ try {
     )) {
         $lane = Get-LaneProfile ([IO.Path]::Combine($root,$case.Checkout))
         if ($lane.Name -cne $case.Name -or $lane.MemoryStartupBytes -ne $case.GiB * 1GB) { throw "Wrong profile for $($case.Checkout)" }
+        # Hyper-V may default host battery forwarding to true. Stock must turn it off;
+        # neither existing lane should acquire a new host-version-dependent setting.
+        $new=[pscustomobject]@{Name=$case.Name; BatteryPassthroughEnabled=$true}
+        Set-NewLanePolicy $new
+        if ($new.BatteryPassthroughEnabled -ne ($case.Checkout -cne 'hv-lane-stock')) { throw "Wrong battery isolation for $($case.Name)" }
         $expected = [IO.Path]::Combine($root,"HvLabMachine-$($case.Name)")
         $otherStore = [IO.Path]::Combine($root,"HvLabMachine-$($case.Other)")
         $otherVM = [pscustomobject]@{ Name=$case.Other }
