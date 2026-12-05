@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 
 function Get-HvConsoleFrame {
-    param([Parameter(Mandatory)][guid]$VmId)
+    param([Parameter(Mandatory)][guid]$VmId,[switch]$AllowPending)
 
     $namespace = 'root/virtualization/v2'
     $vm = Get-CimInstance -Namespace $namespace -ClassName Msvm_ComputerSystem -Filter "Name='$VmId'" -ErrorAction Stop
@@ -13,6 +13,9 @@ function Get-HvConsoleFrame {
     $result = Invoke-CimMethod -InputObject $service -MethodName GetVirtualSystemThumbnailImage -Arguments @{
         TargetSystem = $settings[0]; WidthPixels = [uint16]1024; HeightPixels = [uint16]768
     } -ErrorAction Stop
+    # The v2 provider declares only ImageData as output (no Job reference).
+    # 4096 is not an attributable completed frame, even if bytes accompany it.
+    if ($AllowPending -and $result.ReturnValue -eq 4096) { return }
     if ($result.ReturnValue -ne 0) { throw "Hyper-V thumbnail returned $($result.ReturnValue)." }
     if ($result.ImageData -isnot [byte[]] -or $result.ImageData.Length -lt (1024 * 768 * 2)) { throw 'Incomplete RGB565 thumbnail.' }
     [pscustomobject]@{

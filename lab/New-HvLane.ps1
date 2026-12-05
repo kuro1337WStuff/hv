@@ -23,6 +23,13 @@ function Get-LaneProfile([string]$Checkout) {
     }
 }
 
+function Set-NewLanePolicy($VM) {
+    # Apply only to the newly created VM object, never an existing name match.
+    $settings = @{ AutomaticStartAction='Nothing'; AutomaticCheckpointsEnabled=$false; CheckpointType='Standard' }
+    if ($VM.Name -ceq 'HV-SVM-L1-Stock') { $settings.BatteryPassthroughEnabled = $false }
+    Set-VM -VM $VM @settings
+}
+
 function Get-NewLaneStore($Lane, [string]$Programs) {
     $name = $Lane.Name
     $leaf = "HvLabMachine-$name"
@@ -88,7 +95,7 @@ catch { [IO.Directory]::Delete($reservation,$false); throw }
 # From here on any partial VM/store is evidence: never roll it back or retry.
 $vm = New-VM -Name $name -Path $store -Generation 2 -Version $version -MemoryStartupBytes $lane.MemoryStartupBytes -NoVHD
 Get-VMNetworkAdapter -VM $vm | Remove-VMNetworkAdapter -Confirm:$false
-Set-VM -VM $vm -AutomaticStartAction Nothing -AutomaticCheckpointsEnabled $false -CheckpointType Standard
+Set-NewLanePolicy $vm
 Set-VMMemory -VM $vm -DynamicMemoryEnabled $false
 Set-VMProcessor -VM $vm -Count 2 -ExposeVirtualizationExtensions $true
 $drives = @(Get-VMDvdDrive -VM $vm)
@@ -102,6 +109,7 @@ $cpu = Get-VMProcessor -VM $vm
 $drives = @(Get-VMDvdDrive -VM $vm)
 if ($vm.Name -ne $name -or $vm.Generation -ne 2 -or $vm.State -ne 'Off' -or
     $vm.MemoryStartup -ne $lane.MemoryStartupBytes -or $vm.DynamicMemoryEnabled -or $cpu.Count -ne 2 -or !$cpu.ExposeVirtualizationExtensions -or
+    ($name -ceq 'HV-SVM-L1-Stock' -and ($vm.BatteryPassthroughEnabled -isnot [bool] -or $vm.BatteryPassthroughEnabled)) -or
     $vm.AutomaticStartAction -ne 'Nothing' -or $vm.AutomaticCheckpointsEnabled -or $vm.CheckpointType -ne 'Standard' -or
     (Get-VMFirmware -VM $vm).SecureBoot -ne 'Off' -or $drives.Count -ne 1 -or $drives[0].Path -or
     @(Get-VMNetworkAdapter -VM $vm).Count -or @(Get-VMHardDiskDrive -VM $vm).Count -or
