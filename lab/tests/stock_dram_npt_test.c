@@ -75,6 +75,29 @@ int main(void)
     unsigned leaves = 0;
     CHECK(!walk(control[Pml4], 39, 0, &leaves) && leaves == 524192 + 1024);
 
+    /* Use the firmware's index/data protocol on the same admitted descriptor
+     * that produced these NPTs. CMOS reports DRAM capacity, not the sum of
+     * ordinary pages: exclude the PC hole before comparing to the walk. */
+    UINT8 lo, hi, b=0xe7;
+    CHECK(q35_cmos_out8(&stock_ram, 0x70, 0x34) && q35_cmos_in8(&stock_ram, 0x71, &lo));
+    CHECK(q35_cmos_out8(&stock_ram, 0x70, 0xb5) && q35_cmos_in8(&stock_ram, 0x71, &hi));
+    const UINT64 capacity=0x1000000ull + ((UINT64)(hi*256u + lo) << 16);
+    CHECK(capacity - (0x100000-0xa0000) == (UINT64)(leaves-1024)*4096);
+    CHECK(!q35_cmos_out8(&stock_ram, 0x71, 0x34) && !q35_cmos_out8(&stock_ram, 0x72, 0x34));
+    CHECK(q35_cmos_in8(&stock_ram, 0x71, &b) && b == 0x7f);
+    CHECK(!q35_cmos_in8(&stock_ram, 0x70, &b) && b == 0x7f);
+    CHECK(q35_cmos_out8(&stock_ram, 0x70, 0x0a) && !q35_cmos_in8(&stock_ram, 0x71, &b) && b == 0x7f);
+    for (UINT8 idx=0x5b; idx<=0x5d; ++idx)
+        CHECK(q35_cmos_out8(&stock_ram, 0x70, idx) && q35_cmos_in8(&stock_ram, 0x71, &b) && b == 0);
+
+    Q35LowRam other={0};
+    CHECK(!q35_cmos_out8(&other, 0x70, 0x35));
+    CHECK(q35_low_ram_bind(&other, model_pa+UINT64_C(0x80000000), UINT64_C(0x80000000)));
+    CHECK(q35_cmos_out8(&other, 0x70, 0x35) && q35_cmos_in8(&other, 0x71, &b) && b == 0x7f);
+    CHECK(q35_cmos_in8(&stock_ram, 0x71, &b) && b == 0); /* separate BSP latches */
+    CHECK(!q35_low_ram_bind(&other, 0, UINT64_C(0x80000000)) && !q35_cmos_in8(&other, 0x71, &b));
+    CHECK(q35_low_ram_bind(&other, model_pa, UINT64_C(0x80000000)) && !q35_cmos_in8(&other, 0x71, &b));
+
     /* Make the fixed 8 MiB guest offset resolve to six real process pages for
      * this host-only identity check. Never dereference the synthetic frame addresses. */
     stock_ram.backing_pa = (UINTN)window - W01RamGpa;

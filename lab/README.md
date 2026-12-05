@@ -212,6 +212,8 @@ Only known firmware profiles in the isolated project VM are eligible. Each batch
 
 The nested page tables expose only ordinary guest data RAM below 2 GiB: `[0, 640 KiB)` and `[1 MiB, 2 GiB)`, all read/write and non-executable. The legacy hole, padding and L1 control state have no guest data mappings. The stock firmware has not discovered that RAM: a page-table walk is not a CMOS transaction or a PEI memory initialization. The original reset-only execution gate, flash protections and baseline `l1-w01` layout remain. This build is not enrolled in the VM queues or qualified for a stock boot.
 
+Stock memory discovery uses byte writes to CMOS port `0x70` followed by byte reads from `0x71`. The board keeps the selector per instance and uses the same admitted RAM descriptor as the nested page tables. Unknown registers, data writes, and accesses before binding are not serviced. `lab/tests/stock_dram_npt_test.c` compares capacity read through these ports against the actual data mappings after subtracting the legacy hole. This host check does not connect a vCPU to the ports or demonstrate a guest instruction.
+
 ### W01: pinned guest firmware reset to SEC (bench A)
 
 `l1-w01` is an opt-in standalone AMD SVM/NPT profile, not a Windows installer. Build the split OVMF image with `bash lab/w01/build.sh` in the pinned CI container, or download `w01-split-flash` from the corresponding successful project workflow into `build/w01`. Use the CODE and VARS SHA-256 values **from that build’s log**, not values first calculated from the download.
