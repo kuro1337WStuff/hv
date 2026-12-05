@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[221 · Two cold VARS stores and stock CMOS memory discovery](trials/221.md) — host only.** A write to one VARS copy left the template and the next cold copy unchanged. The pinned OVMF sizing code computed 2 GiB from CMOS but only 640 KiB from the split E820 input. No guest boot.
+
 **[175 · GetMemoryMap returned 14 descriptors to Boot Manager](trials/175.md).** Windows used the first descriptor’s Type (`4`, `EfiBootServicesData`) and copied 12 descriptor prefixes. The monitor stopped before a Windows call; a complete map walk was not observed.
 
 **[174 · Boot Manager freed two pages and reused one for GetMemoryMap](trials/174.md).** `FreePages` released both pages. Windows then obtained one page at the original base and passed its 4096 bytes to `GetMemoryMap`. The monitor stopped inside DXE before the service returned.
