@@ -5,25 +5,11 @@
 #include "hv_sha256.h"
 #include "../build/w01_pin.h"
 
-#define W01_FLASH_GPA 0xffc00000u
-#define W01_CODE_GPA  0xffc84000u
-#define W01_RESET_GPA 0xfffffff0u
-#define W01_NX (1ull<<63)
-/* edk2-stable202611 OvmfPkg/Include/Fdf/{OvmfPkgDefines,MemFd}.fdf.inc:
- * 0x800000-0x806000 early page tables, 0x80b000 work area, 0x814000-
- * 0x820000 SEC/PEI temporary RAM. No identity mapping to these host frames. */
-enum { W01Page=4096, W01RamGpa=0x800000, W01RamPages=0x20,
-       W01VarsBytes=0x84000, W01CodeBytes=0x37c000,
-       W01HostGdt=Pml4+1, W01ExtHost, W01Pdpt, /* use spare fixed-layout pages */
-       W01PdRam=Pages, W01PtRam, W01PdFlash,
-       W01PtFlash, W01Ram=W01PtFlash+2, W01Flash=W01Ram+W01RamPages,
-       StandaloneGuestPages=W01Flash+(W01VarsBytes+W01CodeBytes)/W01Page };
+#include "w01_memory.h"
+
 _Static_assert(W01_SEC_GPA >= W01_CODE_GPA && W01_SEC_GPA < W01_RESET_GPA &&
                W01_SEC_GPA / W01Page != W01_RESET_GPA / W01Page,
                "SEC must be in a separate page of pinned XIP CODE");
-_Static_assert(W01CodeBytes+W01VarsBytes==0x400000 && EFI_PAGE_SIZE==W01Page,
-               "split flash geometry");
-static UINT8 *w01_page(UINT8 *base, UINTN n) { return base+n*W01Page; }
 
 static const char *w01_read_fd(EFI_FILE_PROTOCOL *root, CHAR16 *name, UINT8 *dest, UINTN bytes)
 {
