@@ -49,6 +49,12 @@ The original lab flow elsewhere still targets `HV-SVM-L1`; never use the origina
 
 Before each checkpoint, power change, DVD mount or boot-order change, the worker reads the dedicated VM's current settings. Automatic start must be `Nothing`, automatic checkpoints disabled, checkpoint type `Standard`, and Secure Boot `Off`. Drift stops the queue with `ATTENTION` before that action; the worker does not repair the VM. To exercise this guard without Hyper-V or elevation, run `powershell.exe -NoProfile -File .\lab\tests\lane_preflight_test.ps1` from the checkout root.
 
+### Isolated stock-firmware bench (provisioning only)
+
+Only a trusted local `hv-lane-stock` checkout with the reviewed provisioner selects `HV-SVM-L1-Stock`. Use the same dedicated-worktree and administrator-console precautions as steps 1–2 above. `lab\New-HvLane.ps1` takes no arguments. It requires **22 GiB available physical memory** (16 GiB fixed guest RAM plus 6 GiB host headroom) and 16 GiB free on the fixed storage volume. The new Gen 2 VM remains **Off**, with two nested-enabled vCPUs, one empty boot DVD, no disk, NIC or COM connection, Secure Boot off, standard checkpoints, no automatic checkpoints and no automatic start. The protected store is `HvLabMachine-HV-SVM-L1-Stock` under native Program Files. An existing target VM or store blocks provisioning; inspect partial state manually, never retry or recover it automatically.
+
+This is **not a third target** for `hv_queue.py`, `Start-HvLabSession.ps1` or the legacy workers. Do not continue with steps 3–5 from this checkout. Provisioning does not attach firmware, start a guest, or establish any L2 or Windows result. To check checkout selection, memory thresholds and collision handling without Hyper-V or elevation, run `powershell.exe -NoProfile -File .\lab\tests\lane_provision_test.ps1`.
+
 ### Test profiles
 
 `l1-handoff` tests L1 without an L2 guest. Run `python lab/hv_queue.py run --session --rebuild l1-handoff`. Use a fresh session that supports serial capture, or omit `--session` to use a one-batch worker. The VM must already expose COM1 at `\\.\pipe\HV-SVM-L1-COM1`; close any serial viewer first. The worker requests evidence after boot and saves `l1-handoff.serial` in the run directory. Acceptance requires the ordered handoff, memory ownership, expected allocation failure and halt markers **and** the matching framebuffer terminal. A screenshot alone is not a serial test.
