@@ -14,6 +14,15 @@ set "EXTRA_OBJS="
 set "EXTRA_ASM_FLAGS="
 set "LINUX_MEDIA="
 set "W01_MEDIA="
+set "STOCK_MODE="
+set "OPT=/O1"
+set "EXTRA_OBJ_PREFIX=build\pkg_"
+if /i "%~1"=="l1-stock-uefi" (
+  if /i "%~2"=="debug" set "STOCK_MODE=debug"
+  if /i "%~2"=="release" set "STOCK_MODE=release"
+  if not defined STOCK_MODE (echo l1-stock-uefi requires debug or release. & exit /b 1)
+  if not "%~3"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
+)
 if /i "%~1"=="l1-w01" set "W01_MEDIA=1"
 if /i "%~1"=="l1-stock-dram" set "W01_MEDIA=1"
 if /i "%~1"=="l1-linux-admission" set "LINUX_MEDIA=1"
@@ -38,6 +47,17 @@ if /i "%~1"=="l2" (
   set "CASE_FLAGS=/DHV_STANDALONE_L2"
   set "ASM_OBJ=build\l1_l2_asm.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
+) else if defined STOCK_MODE (
+  set "SRC=l1_handoff"
+  set "EFI=L1STOCKUEFI-%STOCK_MODE%"
+  set "ISO=hv-l1-stock-uefi-%STOCK_MODE%"
+  set "ASM_OBJ=build\stock-uefi-%STOCK_MODE%\l1_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  rem w01_switch also provides the private host GDT prepare/load helpers.
+  set "EXTRA_ASM=vcpu_gpr stock_switch w01_switch"
+  set "EXTRA_OBJ_PREFIX=build\stock-uefi-%STOCK_MODE%\"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_STOCK_DRAM /DHV_STOCK_UEFI /Ibuild\stock-uefi-%STOCK_MODE%"
+  if not exist build\w01_pin.h (echo Missing prepared W01 flash pin. & exit /b 1)
 ) else if defined W01_MEDIA (
   set "SRC=l1_handoff"
   set "EFI=L1W01"
@@ -284,11 +304,17 @@ if /i "%~1"=="l2" (
   set "ISO=hv-npt-broadcast"
   set "CROSS_PROFILE=npt-broadcast"
 ) else if not "%~1"=="" (echo Unknown firmware profile: %~1 & exit /b 1)
+if "%STOCK_MODE%"=="debug" set "CASE_FLAGS=%CASE_FLAGS% /DHV_WITH_EXIT_TRACE=1"
+if "%STOCK_MODE%"=="release" (
+  set "CASE_FLAGS=%CASE_FLAGS% /DHV_WITH_EXIT_TRACE=0"
+  set "OPT=/O2"
+)
 set "TOOLS=build\tools"
 set "INC_EDK=%TOOLS%\edk2\MdePkg\Include"
 set "PACK=%TOOLS%\packenv\Scripts\python.exe"
 if defined CROSS_PROFILE goto :packenv
 if not exist "%INC_EDK%\Uefi.h" (
+  if defined STOCK_MODE (echo Missing staged edk2 headers for stock build. & exit /b 1)
   git clone --depth 1 --branch edk2-stable202502 --filter=blob:none --sparse https://github.com/tianocore/edk2.git "%TOOLS%\edk2" || exit /b 1
   git -C "%TOOLS%\edk2" sparse-checkout set MdePkg/Include || exit /b 1
 )
@@ -298,6 +324,10 @@ if not exist "%PACK%" (
 )
 "%PACK%" -m pip --disable-pip-version-check install -r firmware\pack-requirements.txt || exit /b 1
 if defined CROSS_PROFILE goto :cross
+if defined STOCK_MODE (
+  if not exist "build\stock-uefi-%STOCK_MODE%" mkdir "build\stock-uefi-%STOCK_MODE%" || exit /b 1
+  "%PACK%" firmware\stock_pei_layout.py build\w01\W01CODE.FD --format c >"build\stock-uefi-%STOCK_MODE%\stock_pei_pins.h" || exit /b 1
+)
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq delims=" %%v in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VCVARS=%%v\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS (echo x64 MSVC build tools not found. & exit /b 1)
@@ -309,9 +339,11 @@ if defined CPUID_OBJ (
   ml64 /nologo /c /Fo"%CPUID_OBJ%" firmware\cpuid_resume.asm || exit /b 1
 )
 for %%s in (%EXTRA_ASM%) do call :extra_asm %%s || exit /b 1
-cl /nologo /c /TC /std:c11 /O1 /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
 link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /out:build\%EFI%.EFI build\%EFI%.obj %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
-if defined W01_MEDIA (
+if defined STOCK_MODE (
+  "%PACK%" firmware\w01_media.py pack build\%EFI%.EFI build\%ISO%.iso --inputs build\w01 --require-stock-pair || exit /b 1
+) else if defined W01_MEDIA (
   "%PACK%" firmware\w01_media.py pack build\%EFI%.EFI build\%ISO%.iso --inputs build\w01 || exit /b 1
 ) else if defined LINUX_MEDIA (
   "%PACK%" firmware\linux_media.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
@@ -326,6 +358,6 @@ echo Built build\%ISO%.iso
 popd
 exit /b 0
 :extra_asm
-ml64 /nologo /c %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"build\pkg_%1.obj" "firmware\%1.asm" || exit /b 1
-set "EXTRA_OBJS=%EXTRA_OBJS% build\pkg_%1.obj"
+ml64 /nologo /c %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"%EXTRA_OBJ_PREFIX%%1.obj" "firmware\%1.asm" || exit /b 1
+set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%%1.obj"
 exit /b 0

@@ -1,7 +1,7 @@
 /** @file
  * Cold single-BSP Q35 low DRAM for the non-SMM stock OvmfPkgX64 profile.
- * Implements only the memory-size CMOS fields and ordinary DRAM aperture, not
- * an RTC, PCI decoder, fw_cfg transport, or second-level page table.
+ * Models the ordinary DRAM aperture, CMOS size fields and cold-boot shutdown
+ * status byte. It does not provide an RTC, PCI decoder, fw_cfg or NPT.
  *
  * OVMF edk2 556dcfb4, OvmfPkg/Library/PlatformInitLib/MemDetect.c:
  * PlatformGetSystemMemorySizeBelow4gb, PlatformGetSystemMemorySizeAbove4gb,
@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #define Q35_LOW_DRAM_BYTES UINT64_C(0x80000000)
+#define Q35_LOW_DRAM_ALIGNMENT UINT64_C(0x200000)
 #define Q35_PC_HOLE_START  UINT64_C(0xa0000)
 #define Q35_PC_HOLE_END    UINT64_C(0x100000)
 
@@ -22,20 +23,24 @@
 typedef struct {
     uint64_t backing_pa;
     uint8_t cmos_address;
+    uint8_t shutdown_status;
 } Q35LowRam;
 
 /** Bind a previously acquired, zeroed, contiguous, guest-private 2 GiB DRAM
- * extent. The L1 owner must derive its complete extent from its own allocation
- * receipt (possibly an aligned subspan), not a CMOS size, a guest address,
- * or a surrounding firmware map descriptor. It retains the full allocation
- * for the lifetime of this descriptor. No host memory is accessed here. Invalid
- * input closes the descriptor; the device cannot then publish a size or a PA.
+ * extent aligned to the 2 MiB NPT leaf size. The L1 owner must derive its
+ * complete extent from its own allocation receipt (possibly an aligned
+ * subspan), not a CMOS size, a guest address, or a surrounding firmware map
+ * descriptor. It retains the full allocation for the lifetime of this
+ * descriptor. No host memory is accessed here. Invalid input closes the
+ * descriptor; the device cannot then publish a size or a PA.
  */
 static inline int q35_low_ram_bind(Q35LowRam *ram, uint64_t first_pa, uint64_t bytes)
 {
     ram->backing_pa = 0;
     ram->cmos_address = 0;
-    if (bytes != Q35_LOW_DRAM_BYTES || !first_pa || (first_pa & 4095u) ||
+    ram->shutdown_status = 0; /* cold boot; no saved CMOS or S3 state */
+    if (bytes != Q35_LOW_DRAM_BYTES || !first_pa ||
+        (first_pa & (Q35_LOW_DRAM_ALIGNMENT - 1)) ||
         first_pa > UINT64_MAX - (bytes - 1)) return 0;
     ram->backing_pa = first_pa;
     return 1;
@@ -58,25 +63,33 @@ static inline int q35_low_ram_cmos(const Q35LowRam *ram, uint8_t reg, uint8_t *v
     }
 }
 
-/** Handle one PC/AT CMOS byte output for memory discovery. Port 0x70 latches
- * the complete address byte, including bit 7 (the NMI mask, not an index bit).
- * Selecting an unimplemented register replaces the old index; its data read
- * is then refused. This board supplies no NMI source or host I/O passthrough.
- * Return zero without changing state for other ports, including data writes,
- * or before RAM admission. OVMF PlatformInitLib/Cmos.c, PlatformCmosRead8. */
+/** Select a guest CMOS register on 0x70 (bit 7 is the NMI mask), or write
+ * the selected shutdown status byte on 0x71. The latter is ordinary guest
+ * scratch state: it cannot reset, suspend or power off L1. Pinned OVMF
+ * PlatformPei/Platform.c, BootModeInitialization, reads and clears 0x0f.
+ * Refusal preserves the selector and contents, including the size fields. */
 static inline int q35_cmos_out8(Q35LowRam *ram, uint16_t port, uint8_t value)
 {
-    if (port != 0x70 || !ram->backing_pa) return 0;
-    ram->cmos_address = value;
+    if (!ram->backing_pa) return 0;
+    if (port == 0x70) ram->cmos_address = value;
+    else if (port == 0x71 && (ram->cmos_address & 0x7f) == 0x0f)
+        ram->shutdown_status = value;
+    else return 0;
     return 1;
 }
 
 /** Handle one CMOS data byte input for the currently selected register.
- * Only the five read-only size bytes on 0x71 belong to this device. Refusal
- * leaves the caller's byte untouched; it does not invent time or NVRAM. */
+ * Shutdown status is initially zero and local to each cold binding. Size
+ * bytes are read-only. Refusal leaves *value unchanged. */
 static inline int q35_cmos_in8(const Q35LowRam *ram, uint16_t port, uint8_t *value)
 {
-    return port == 0x71 && q35_low_ram_cmos(ram, ram->cmos_address & 0x7f, value);
+    if (port != 0x71 || !ram->backing_pa) return 0;
+    uint8_t index = ram->cmos_address & 0x7f;
+    if (index == 0x0f) {
+        *value = ram->shutdown_status;
+        return 1;
+    }
+    return q35_low_ram_cmos(ram, index, value);
 }
 
 /** Resolve a nonempty GPA byte span within ordinary low DRAM into its private
