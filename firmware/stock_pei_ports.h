@@ -129,6 +129,16 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
                                  int input, uint32_t *value)
 {
     if (!board->ram || !board->ram->backing_pa) return 0;
+    /* PlatformMiscInitialization (edk2 556dcfb4) does IoOr8(0x92,BIT1).
+     * This board's guest-physical decode already distinguishes bit 20. Report
+     * that state; only its idempotent byte write is supported. Never mask
+     * addresses, pulse reset (bit 0), or forward a write to the host. */
+    if (port == 0x92) {
+        if (bytes != 1) return 0;
+        if (!input) return (uint8_t)*value == 2;
+        *value = 2;
+        return 1;
+    }
     /* SEC masks both PICs before programming the xAPIC. Only scalar IMR
      * transactions are admitted; do not expose the Linux fixture's fixed
      * vector setup, or pretend to acknowledge or deliver interrupts. */

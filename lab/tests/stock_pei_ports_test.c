@@ -32,6 +32,12 @@ int main(void)
     CHECK(!stock_pei_port(&a,0xcd8,4,1,&untouched) && untouched==0xcafef00d);
     CHECK(q35_low_ram_bind(&ram_a,0x200000,Q35_LOW_DRAM_BYTES));
     CHECK(q35_low_ram_bind(&ram_b,UINT64_C(0x100000000),Q35_LOW_DRAM_BYTES));
+    uint32_t control=0;
+    CHECK(stock_pei_port(&a,0x92,1,1,&control) && control==2);
+    CHECK(out(&a,0x92,1,control|2) && out(&a,0x92,1,0xffffff02u));
+    CHECK(!out(&a,0x92,1,0) && !out(&a,0x92,1,3) && !out(&a,0x92,1,0x82));
+    CHECK(!out(&a,0x92,2,2) && !stock_pei_port(&a,0x92,2,1,&untouched));
+    CHECK(untouched==0xcafef00d && read_eq(&a,0x92,1,2));
     /* Run SEC's two OUT8s from fresh state. Each device, and each board,
      * retains its own mask; wide transactions may not spill to a neighbor. */
     CHECK(read_eq(&a,0x21,1,0) && read_eq(&a,0xa1,1,0));
@@ -63,6 +69,15 @@ int main(void)
     CHECK(out(&a,0xcf8,4,0x8000f844) && out(&a,0xcfc,1,0));
     CHECK(!stock_pei_port(&a,0x608,4,1,&untouched) && untouched==0xcafef00d);
     CHECK(out(&b,0xcf8,4,0x8000f840) && read_eq(&b,0xcfc,4,1));
+
+    /* PlatformMiscInitialization enables the 16 KiB ICH9 RCRB before
+     * PciExBarInitialization enables 256 MiB of Q35 ECAM. Neither MMIO
+     * range has a provider: do not retire either enable as a config latch. */
+    CHECK(out(&a,0xcf8,4,0x8000f8f0) && !out(&a,0xcfc,4,0xfed1c001));
+    CHECK(read_eq(&a,0xcf8,4,0x8000f8f0));
+    CHECK(!stock_pei_mmio(&a,0xfed1c000,4,1,&untouched) && untouched==0xcafef00d);
+    CHECK(out(&a,0xcf8,4,0x80000060) && !out(&a,0xcfc,4,0xe0000001));
+    CHECK(!stock_pei_mmio(&a,0xe0000000,4,1,&untouched) && untouched==0xcafef00d);
 
     CHECK(out(&a,0x510,2,0) && read_eq(&a,0x511,1,'Q'));
     CHECK(out(&b,0x510,2,1) && read_eq(&b,0x511,1,1));
