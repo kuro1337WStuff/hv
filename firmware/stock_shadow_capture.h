@@ -75,7 +75,10 @@ static BOOLEAN stock_shadow_view(UINT8 *vmcb, StockShadowView *out)
     if (!vmcb || !out || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) || !stock_plain_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info2), idt=FIELD(UINT64,0x488), ps, sig, table, hob, end, pa;
-    if (fault<0x1780000 || fault>=Q35_LOW_DRAM_BYTES || FIELD(UINT64,Rip)!=fault || idt<8 ||
+    /* Bench NPFs may report the page base; unlike PEIFV straddles this
+     * restart is wholly on one identity-translated page of the allocation. */
+    UINT64 ip=FIELD(UINT64,Rip);
+    if (fault<0x1780000 || fault>=Q35_LOW_DRAM_BYTES || (fault!=ip && fault!=(ip&~0xfffull)) || idt<8 ||
         !stock_npt_owned(vmcb,FALSE) || w01_table(vmcb,StockShadowInfo)[0] ||
         !stock_pei_qword(vmcb,idt-8,&ps) || ps<8 || ps>~0ull-0xc0 ||
         !stock_pei_qword(vmcb,ps-8,&sig) || sig!=0x43696550 || !stock_pei_qword(vmcb,ps,&table) ||
@@ -87,7 +90,7 @@ static BOOLEAN stock_shadow_view(UINT8 *vmcb, StockShadowView *out)
     const UINT64 *h=(const UINT64 *)(UINTN)pa;
     if (h[0]!=0x00380001 || h[1]!=9 || h[3]<0x1780000 || h[3]>hob || h[2]>Q35_LOW_DRAM_BYTES ||
         h[5]<end+8 || h[5]>h[4] || h[4]>h[2]) return FALSE;
-    UINT64 bytes=end+8-hob, base=stock_shadow_claim((const UINT8 *)h,bytes,fault), image_pa;
+    UINT64 bytes=end+8-hob, base=stock_shadow_claim((const UINT8 *)h,bytes,ip), image_pa;
     if (!base || base<h[4] || base+0x8000>h[2] ||
         !stock_pei_identity_span(vmcb,base,base+0x8000) ||
         !q35_low_ram_span(&stock_ram,base,0x8000,&image_pa)) return FALSE;

@@ -12,6 +12,7 @@
 #include "stock_switch.h"
 #include "stock_cpu_exit.h"
 #include "stock_pei_pins.h"
+#include "stock_pei_fetch.h"
 
 static void stock_observe(const char *label, UINT64 value);
 
@@ -47,26 +48,14 @@ static const char *stock_page_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *fr
 {
     if (stock_apic_mov_exit(vmcb,board,frame,features)) return NULL;
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
-    UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2), page=fault&~0xfffull;
+    UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (fault>=W01PeiFvGpa && fault<W01PeiFvGpa+W01PeiFvBytes) {
-        if (!stock_npt_owned(vmcb,FALSE)) return "PEIFV NPT OWNERSHIP";
-        unsigned slot=(unsigned)((page>>12)&511);
-        BOOLEAN sealed=(w01_page(vmcb,W01ExecBits)[slot>>3]&(1u<<(slot&7)))!=0;
-        if (sealed && info==((1ull<<32)|3)) return "SEALED PEIFV WRITE";
-        StockDataWalk w;
-        if (sealed || info!=((1ull<<32)|0x11) || !stock_plain_long_mode(vmcb) ||
-            !stock_data_walk(vmcb,FIELD(UINT64,Rip),FALSE,&w) ||
-            (w.gpa!=fault && (fault!=page || (w.gpa&~0xfffull)!=page))) return "PEIFV FAULT";
-        for (unsigned i=0;i<sizeof(stock_pei_exec_pins)/sizeof(stock_pei_exec_pins[0]);++i) {
-            if (stock_pei_exec_pins[i].gpa!=page) continue;
-            if (!w01_seal_exec_page(vmcb,&stock_pei_exec_pins[i])) return "PEIFV PAGE REFUSED";
-            if (!run->pei_fault) {
-                run->pei_fault=fault;
-                stock_observe("FV FAULT GPA",fault); stock_observe("FV FETCH RIP",FIELD(UINT64,Rip));
-            }
-            return NULL;
+        const char *stop=stock_peifv_fault(vmcb,stock_pei_exec_pins,sizeof(stock_pei_exec_pins)/sizeof(stock_pei_exec_pins[0]));
+        if (!stop && !run->pei_fault) {
+            run->pei_fault=fault;
+            stock_observe("FV FAULT GPA",fault); stock_observe("FV FETCH RIP",FIELD(UINT64,Rip));
         }
-        return "PEIFV NONCODE FETCH";
+        return stop;
     }
     if (info==((1ull<<32)|0x11) && stock_seal_shadow(vmcb)) {
         const UINT64 *seal=w01_table(vmcb,StockShadowInfo);
@@ -124,7 +113,11 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
 #if HV_WITH_EXIT_TRACE
             ++run->io;
 #endif
-            if (!stock_port_exit(vmcb,&board,frame)) return "IOIO REFUSED";
+            if (!stock_port_exit(vmcb,&board,frame)) {
+                pkg_observe("IO RAX ",FIELD(UINT64,Rax));
+                pkg_observe("PCI SELECT ",board.pci_address);
+                return "IOIO REFUSED";
+            }
         } else {
             if (reason==0x78) return "GUEST HLT";
             if (reason==~0ull) return "INVALID VMCB";

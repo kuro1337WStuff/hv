@@ -33,6 +33,7 @@ static Q35LowRam stock_ram;
 #include "../../firmware/stock_flash_xip.h"
 #include "../../firmware/stock_apic_exit.h"
 #include "../../firmware/stock_shadow_seal.h"
+#include "../../firmware/stock_pei_fetch.h"
 #define CHECK(e) do { if (!(e)) { fprintf(stderr, "line %d: %s\n", __LINE__, #e); return 1; } } while (0)
 /* Back the test's low-memory data, PEIFV, HOB and shadow samples. The high
  * remainder is walked numerically, not allocated or dereferenced. */
@@ -136,6 +137,37 @@ static int check_apic_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *guest, UIN
     return 0;
 }
 
+/* Run the PEIFV fault dispatcher with an independently translated tail.
+ * VA 842000 maps to GPA 844000; treating the GPAs as adjacent must fail. */
+static int check_split_fetch(UINT8 *vmcb, UINT64 *guest)
+{
+    const UINT64 head=0x841000, tail=0x844000;
+    W01ExecPagePin pins[2]={{.gpa=head},{.gpa=tail}};
+    for (unsigned i=0;i<2;++i) hv_sha256((UINT8 *)(UINTN)(model_pa+pins[i].gpa),W01Page,pins[i].sha256);
+    UINT64 *pt=guest+1536;
+    for (unsigned i=0;i<512;++i) pt[i]=(0x800000ull+(UINT64)i*W01Page)|3;
+    pt[0x42]=tail|3; guest[1028]=0x403003;
+    FIELD(UINT64,Rip)=head+0xfff; FIELD(UINT64,Info2)=tail;
+    CHECK(stock_peifv_fault(vmcb,pins,2) && !stock_peifv_sealed(vmcb,tail));
+    FIELD(UINT64,Info2)=head; CHECK(!stock_peifv_fault(vmcb,pins,2));
+    FIELD(UINT8,TlbControl)=0; FIELD(UINT64,Info2)=head+W01Page;
+    CHECK(stock_peifv_fault(vmcb,pins,2)); /* wrong/assumed physical neighbor */
+    FIELD(UINT64,Info2)=tail; FIELD(UINT64,Rip)=head+0xff1;
+    CHECK(stock_peifv_fault(vmcb,pins,2)); /* even 15 bytes cannot cross */
+    FIELD(UINT64,Rip)=head+0xff2;
+    FIELD(UINT64,Info1)|=1ull<<33; CHECK(stock_peifv_fault(vmcb,pins,2)); FIELD(UINT64,Info1)^=1ull<<33;
+    FIELD(UINT64,GuestEfer)|=0x800; pt[0x42]|=W01_NX;
+    CHECK(stock_peifv_fault(vmcb,pins,2)); pt[0x42]^=W01_NX; FIELD(UINT64,GuestEfer)^=0x800;
+    pins[1].sha256[7]^=1; CHECK(stock_peifv_fault(vmcb,pins,2)); pins[1].sha256[7]^=1;
+    CHECK(FIELD(UINT8,TlbControl)==0 && !stock_peifv_sealed(vmcb,tail));
+    CHECK(!stock_peifv_fault(vmcb,pins,2) && stock_peifv_sealed(vmcb,tail) &&
+          FIELD(UINT64,Rip)==head+0xff2 && FIELD(UINT8,TlbControl)==1 && stock_npt_owned(vmcb,FALSE));
+    FIELD(UINT64,Info1)=(1ull<<32)|3;
+    CHECK(!strcmp(stock_peifv_fault(vmcb,pins,2),"SEALED PEIFV WRITE"));
+    guest[1028]=0x800083; FIELD(UINT8,TlbControl)=0;
+    return 0;
+}
+
 static int check_shadow_view(UINT8 *vmcb, char **captures)
 {
     const UINT64 base=0x1ffc000, hob=0x1800000, bytes=0x8000;
@@ -176,6 +208,12 @@ static int check_shadow_view(UINT8 *vmcb, char **captures)
     FIELD(UINT64,Rip)=FIELD(UINT64,Info2)=base+0x5457;
     CHECK(stock_shadow_view(vmcb,&v) && v.image==sample && v.hobs==list && v.base==base &&
           v.hob==hob && v.hob_bytes==112 && v.image[0]==0x12 && v.image[bytes-1]==0x34);
+    FIELD(UINT64,Info2)=base+0x5000;
+    CHECK(stock_shadow_view(vmcb,&v) && v.base==base);
+    ++FIELD(UINT64,Info2); CHECK(!stock_shadow_view(vmcb,&v)); /* nonmatching byte on same page */
+    FIELD(UINT64,Info2)=base+0x4000; CHECK(!stock_shadow_view(vmcb,&v)); /* adjacent page */
+    CHECK(!check_split_fetch(vmcb,guest));
+    FIELD(UINT64,Info1)=(1ull<<32)|0x15; FIELD(UINT64,Rip)=FIELD(UINT64,Info2)=base+0x5457;
     if (captures) {
         CHECK(read_fd(captures[0],(UINT8 *)(UINTN)(model_pa+0x830140),0x7800));
         CHECK(read_fd(captures[1],sample,0x8000) && read_fd(captures[2],list,112));
@@ -208,7 +246,7 @@ static int check_shadow_view(UINT8 *vmcb, char **captures)
     puts("stock shadow view: IDTR to PEI allocation; eight owned pages; wrong record, translation and duplicate NPT mappings refused; NX unchanged");
     if (captures) {
         CHECK(!stock_seal_shadow(vmcb)); /* Allocation start is not the shadow restart. */
-        FIELD(UINT64,Rip)=FIELD(UINT64,Info2)=base+0x5457;
+        FIELD(UINT64,Rip)=base+0x5457; FIELD(UINT64,Info2)=base+0x5000;
         const unsigned corrupt[]={0x5457,0x7090,0x7748,0x7fff};
         for (unsigned i=0;i<sizeof(corrupt)/sizeof(*corrupt);++i) {
             sample[corrupt[i]]^=1; CHECK(!stock_seal_shadow(vmcb)); sample[corrupt[i]]^=1;
