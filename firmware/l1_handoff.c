@@ -4,8 +4,8 @@
 #include <intrin.h>
 
 #ifdef HV_STOCK_DRAM
-#if !defined(HV_W01) || !defined(HV_STANDALONE_L2)
-#error HV_STOCK_DRAM requires the standalone W01 profile
+#if (defined(HV_W01) == defined(HV_STOCK_UEFI)) || !defined(HV_STANDALONE_L2)
+#error Select one standalone stock DRAM profile
 #endif
 #include "stock_dram.h"
 static EFI_PHYSICAL_ADDRESS stock_dram_base;
@@ -32,7 +32,7 @@ static UINTN arena_used;
 static __declspec(align(16)) UINT8 map_storage[128 * 1024];
 static volatile UINT32 *pixels;
 static UINT32 width, height, pitch;
-#if defined(HV_W01)
+#if defined(HV_W01) || defined(HV_STOCK_UEFI)
 #define LOG_ROWS 26u
 #define LOG_Y(i) (66u + 17u * (i))
 #elif defined(HV_STANDALONE_CONTRACT) || defined(HV_RANGE_AUDIT)
@@ -123,7 +123,7 @@ static int use_gop(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *i = m->Info;
     if (i->Version != 0 || (i->PixelFormat != PixelBlueGreenRedReserved8BitPerColor &&
         i->PixelFormat != PixelRedGreenBlueReserved8BitPerColor)) return 0;
-#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_W01)
+#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_W01) || defined(HV_STOCK_UEFI)
     if (i->HorizontalResolution < 20u + 12u * 32u) return 0;
 #elif defined(HV_STANDALONE_L2) && defined(HV_NPT_WRITE)
     if (i->HorizontalResolution < 20u + 12u * (sizeof(NPT_INFO_LABEL) - 1u + 16u)) return 0;
@@ -217,7 +217,9 @@ static void log_hex(char *line, const char *label, UINT64 value)
 __declspec(noreturn) static void fail(const char *reason)
 {
     L1DisableInterrupts();
-#if defined(HV_STOCK_DRAM)
+#if defined(HV_STOCK_UEFI)
+    screen("L1 STOCK UEFI STOP", reason, 0xff00ff);
+#elif defined(HV_STOCK_DRAM)
     screen("L1 STOCK DRAM FAIL", reason, 0xff00ff);
 #elif defined(HV_W01)
     screen("L1 W01 FAIL", reason, 0xff00ff);
@@ -269,7 +271,7 @@ __declspec(noreturn) static void fail(const char *reason)
     L1Halt();
 }
 
-#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_W01)
+#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_W01) || defined(HV_STOCK_UEFI)
 static void pkg_observe(const char *label, UINT64 value)
 {
     static char lines[LOG_ROWS][12 + 16 + 1];
@@ -278,6 +280,16 @@ static void pkg_observe(const char *label, UINT64 value)
     if (label[len] || logged>=LOG_ROWS) fail("OBSERVATION LIMIT");
     log_hex(lines[logged],label,value);
 }
+#ifdef HV_STOCK_UEFI
+/* Publish each new stage sample before re-entry. A capture of an L2 that
+ * stops exiting must not lose the preceding observation. No EFI protocol. */
+static void stock_observe(const char *label, UINT64 value)
+{
+    pkg_observe(label,value);
+    draw_line(LOG_Y(logged-1),log_lines[logged-1],0xffffff);
+    _mm_sfence();
+}
+#endif
 
 #endif
 #if defined(HV_PACKAGE) && !defined(HV_STANDALONE_CONTRACT)
@@ -314,7 +326,12 @@ __declspec(noreturn) void L1OwnedMain(void)
 #ifdef HV_STANDALONE_L2
     void *reservation = take_pages(StandaloneGuestPages);
     if (!reservation || (UINTN)reservation != owned_base || arena_used != ARENA_PAGES) fail("ARENA");
-#ifdef HV_W01
+#if defined(HV_STOCK_UEFI)
+    screen("L1 STOCK UEFI","DISKLESS: NO BOOT VERDICT",0xffffff);
+    stock_observe("DRAM BYTES ",Q35_LOW_DRAM_BYTES);
+    /* Even a stopped HLT is not evidence of PEI, DXE, or a boot. */
+    screen("L1 STOCK UEFI STOP",run_standalone_l2(reservation),0xff00ff);
+#elif defined(HV_W01)
     const char *reason = run_standalone_l2(reservation);
     if (reason) fail(reason);
 #ifdef HV_STOCK_DRAM
@@ -481,7 +498,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     uart_init();
 #endif
     if (!find_screen(bs, st->ConsoleOutHandle)) {
-#if defined(HV_STOCK_DRAM)
+#if defined(HV_STOCK_UEFI)
+        if (st->ConOut) st->ConOut->OutputString(st->ConOut, L"L1 STOCK UEFI STOP: NO DIRECT FRAMEBUFFER\r\n");
+#elif defined(HV_STOCK_DRAM)
         if (st->ConOut) st->ConOut->OutputString(st->ConOut, L"L1 STOCK DRAM FAIL: NO DIRECT FRAMEBUFFER\r\n");
 #elif defined(HV_W01)
         if (st->ConOut) st->ConOut->OutputString(st->ConOut, L"L1 W01 FAIL: NO DIRECT FRAMEBUFFER\r\n");
@@ -505,7 +524,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         !owned_base || (owned_base & (EFI_PAGE_SIZE - 1)) || owned_base > MAX_UINTN - TOTAL_PAGES * EFI_PAGE_SIZE)
         fail("RESERVATION");
 #endif
-#ifdef HV_W01
+#if defined(HV_W01) || defined(HV_STOCK_UEFI)
     const char *media_error=w01_read_media(image,st,(UINT8 *)(UINTN)owned_base);
     if (media_error) fail(media_error);
 #elif defined(HV_LINUX_ADMISSION)

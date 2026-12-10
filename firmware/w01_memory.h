@@ -1,6 +1,17 @@
 #ifndef HV_W01_MEMORY_H
 #define HV_W01_MEMORY_H
 
+#ifdef HV_STOCK_DRAM
+#include "q35_low_ram.h"
+#endif
+#ifdef HV_STOCK_UEFI
+#if !defined(HV_STOCK_DRAM) || defined(HV_W01)
+#error Stock PEI page transitions are separate from the W01 diagnostic
+#endif
+#include "hv_sha256.h"
+#include "stock_pei_ports.h"
+#endif
+
 #define W01_FLASH_GPA 0xffc00000u
 #define W01_CODE_GPA  0xffc84000u
 #define W01_RESET_GPA 0xfffffff0u
@@ -9,11 +20,17 @@
  * 0x800000-0x806000 early page tables, 0x80b000 work area, 0x814000-
  * 0x820000 SEC/PEI temporary RAM. No identity mapping to these host frames. */
 enum { W01Page=4096, W01RamGpa=0x800000, W01RamPages=0x20,
+       W01PeiFvGpa=0x830000, W01PeiFvBytes=0xd0000,
        W01VarsBytes=0x84000, W01CodeBytes=0x37c000,
        W01HostGdt=Pml4+1, W01ExtHost, W01Pdpt, /* use spare fixed-layout pages */
 #ifdef HV_STOCK_DRAM
        W01PdRam=Pages, W01PtRam=W01PdRam+2, W01PdFlash, W01PtFlash,
+#ifdef HV_STOCK_UEFI
+       W01ExecPt=W01PtFlash+2, W01ExecBits,
+       StockHostX=W01ExecBits+1, StockGuestX, StockShadowPt, StockShadowInfo=StockShadowPt+2, W01Flash,
+#else
        W01Flash=W01PtFlash+2,
+#endif
 #else
        W01PdRam=Pages, W01PtRam, W01PdFlash, W01PtFlash,
        W01Ram=W01PtFlash+2, W01Flash=W01Ram+W01RamPages,
@@ -83,6 +100,139 @@ static void w01_memory(UINT8 *base)
         }
     }
 }
+#ifdef HV_STOCK_UEFI
+/** An executable page pin derived from the authenticated stock firmware
+ * section manifest. The GPA is a 4 KiB-aligned low-DRAM address; digest is
+ * SHA-256 of the exact decompressed page bytes. */
+typedef struct {
+    UINT64 gpa;
+    UINT8 sha256[32];
+} W01ExecPagePin;
+
+/** Seal one manifest-pinned PEI page while the sole L2 vCPU is stopped.
+ *  The caller owns the identity-mapped, disjoint RAM and VMCB reservations;
+ *  no other CPU or device may write the page during validation or after seal.
+ *  Hash the bytes of the resolved backing, never the GPA or a digest supplied
+ *  by the caller. Only the VMCB's enabled, owned NPT root may be sealed.
+ *  On refusal leave the map unchanged. Success requests a full flush on
+ *  next VMRUN (AMD APM Vol. 2 §§15.16, 15.25 and Appendix B).
+ */
+static BOOLEAN w01_seal_exec_page(UINT8 *vmcb, const W01ExecPagePin *pin)
+{
+    if (!vmcb || !pin || (pin->gpa & (W01Page-1)) ||
+        pin->gpa < W01PeiFvGpa || pin->gpa >= W01PeiFvGpa+W01PeiFvBytes)
+        return FALSE;
+    if (FIELD(UINT64,NpEnable)!=1 ||
+        FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4))
+        return FALSE;
+    UINT64 backing, window_pa;
+    const UINT64 window = pin->gpa & ~((UINT64)0x200000-1);
+    if (!q35_low_ram_span(&stock_ram,pin->gpa,W01Page,&backing) ||
+        !q35_low_ram_span(&stock_ram,window,0x200000,&window_pa) ||
+        (window_pa&0x1fffff))
+        return FALSE;
+
+    UINT64 *pml4=w01_table(vmcb,Pml4), *pdpt=w01_table(vmcb,W01Pdpt);
+    UINTN gig=(UINTN)(window>>30), pde_index=(UINTN)((window>>21)&511);
+    if (gig>=2 || (pml4[0]&~0x20ull)!=((UINTN)w01_page(vmcb,W01Pdpt)|7ull) ||
+        (pdpt[gig]&~0x20ull)!=((UINTN)w01_page(vmcb,W01PdRam+gig)|7ull))
+        return FALSE;
+    UINT64 *pd=w01_table(vmcb,W01PdRam+gig), entry=pd[pde_index];
+    UINT64 *pt=w01_table(vmcb,W01ExecPt);
+    UINT8 *bitmap=w01_page(vmcb,W01ExecBits);
+    UINTN target=(UINTN)((pin->gpa-window)/W01Page);
+    UINT8 mask=(UINT8)(1u<<(target&7));
+    UINT8 *target_bits=&bitmap[target>>3];
+    BOOLEAN first=(entry&0x80)!=0;
+
+    if (first) {
+        if ((entry&~0x60ull)!=(window_pa|W01_NX|0x87)) return FALSE;
+        for (UINTN i=0;i<512;++i) if (pt[i]) return FALSE;
+        for (UINTN i=0;i<W01Page;++i) if (bitmap[i]) return FALSE;
+    } else {
+        if ((entry&~0x20ull)!=((UINTN)w01_page(vmcb,W01ExecPt)|7ull)) return FALSE;
+        for (UINTN i=64;i<W01Page;++i) if (bitmap[i]) return FALSE;
+        BOOLEAN any=FALSE;
+        for (UINTN i=0;i<512;++i) {
+            BOOLEAN executable=(bitmap[i>>3]&(1u<<(i&7)))!=0;
+            any|=executable;
+            UINT64 want=(window_pa+i*W01Page)|(executable?5ull:(W01_NX|7ull));
+            if ((pt[i]&~0x60ull)!=want) return FALSE;
+        }
+        if (!any) return FALSE;
+    }
+    UINT8 digest[32];
+    hv_sha256((const UINT8 *)(UINTN)backing,W01Page,digest);
+    for (unsigned i=0;i<sizeof(digest);++i)
+        if (digest[i]!=pin->sha256[i]) return FALSE;
+    if (first)
+        for (UINTN i=0;i<512;++i) pt[i]=(window_pa+i*W01Page)|W01_NX|7;
+
+    if (!(*target_bits&mask)) {
+        pt[target]=backing|5ull;
+        *target_bits|=mask;
+    }
+    if (first) pd[pde_index]=(UINTN)w01_page(vmcb,W01ExecPt)|7ull;
+    FIELD(UINT8,TlbControl)=1;
+    return TRUE;
+}
+
+static int stock_store_byte(void *destination, uint8_t byte)
+{
+    *(UINT8 *)destination=byte;
+    return 1;
+}
+
+/* Zero means no seal. This GPA lives in the private control arena, never
+ * in the guest's allocation record. Only the stopped-BSP seal writes it. */
+static BOOLEAN stock_valid_shadow_base(UINT64 base)
+{
+    return base>=0x1780000 && base<=Q35_LOW_DRAM_BYTES-0x8000 && !(base&0xfff);
+}
+
+/** Resolve one GPA for a software write on the stopped stock BSP. AMD APM
+ * vol. 2 §15.25: require our active root, known tables and exact RW+NX
+ * frame. Return its identity-mapped L1 address or NULL; never dereference
+ * a table-supplied PA. An aligned qword in this page has the same rights. */
+static UINT8 *stock_ram_write_at(UINT8 *vmcb, UINT64 gpa)
+{
+    UINT64 pa;
+    if (!vmcb || !q35_low_ram_span(&stock_ram,gpa,1,&pa) || FIELD(UINT64,NpEnable)!=1 ||
+        FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4)) return NULL;
+    UINTN gig=(UINTN)(gpa>>30), directory=(UINTN)((gpa>>21)&511);
+    UINTN index=(UINTN)((gpa>>12)&511), pdpage=W01PdRam+gig;
+    if ((w01_table(vmcb,Pml4)[0]&~0x20ull)!=((UINTN)w01_page(vmcb,W01Pdpt)|7ull) ||
+        (w01_table(vmcb,W01Pdpt)[gig]&~0x20ull)!=((UINTN)w01_page(vmcb,pdpage)|7ull))
+        return NULL;
+    UINT64 entry=w01_table(vmcb,pdpage)[directory];
+    BOOLEAN pei_window=(gpa>>21)==(W01PeiFvGpa>>21);
+    if (pei_window && (w01_page(vmcb,W01ExecBits)[index>>3]&(1u<<(index&7)))) return NULL;
+    UINT64 base=w01_table(vmcb,StockShadowInfo)[0];
+    if (base && (!stock_valid_shadow_base(base) || (gpa>=base && gpa-base<0x8000))) return NULL;
+    BOOLEAN near_shadow=base && (gpa>>21)>=(base>>21) && (gpa>>21)<=((base+0x7fff)>>21);
+    if (entry&0x80) {
+        if (near_shadow || gpa<0x200000 || (entry&~0x60ull)!=((pa&~0x1fffffull)|W01_NX|0x87))
+            return NULL;
+    } else {
+        UINTN pt=pei_window?W01ExecPt:W01PtRam;
+        if (near_shadow) pt=StockShadowPt+(UINTN)((gpa>>21)-(base>>21));
+        else if (gpa>=0x200000 && !pei_window) return NULL;
+        if ((entry&~0x20ull)!=((UINTN)w01_page(vmcb,pt)|7ull) ||
+            (w01_table(vmcb,pt)[index]&~0x60ull)!=((pa&~0xfffull)|W01_NX|7ull))
+            return NULL;
+    }
+    return (UINT8 *)(UINTN)pa;
+}
+
+/** Write one FIFO byte at an already write-translated L2 GPA. No device or
+ * memory effect on refusal; the caller owns instruction retirement. */
+static BOOLEAN stock_fw_cfg_input_gpa(UINT8 *vmcb, StockPeiPorts *board, UINT64 gpa)
+{
+    if (!board || board->ram!=&stock_ram) return FALSE;
+    UINT8 *destination=stock_ram_write_at(vmcb,gpa);
+    return destination && stock_fw_cfg_input(board,stock_store_byte,destination);
+}
+#endif
 static volatile UINT64 *w01_code_leaf(UINT8 *base, UINT32 pc)
 {
     UINT32 index=(pc-W01_FLASH_GPA)/W01Page;
