@@ -8,7 +8,7 @@
 #include "stock_flash_xip.h"
 #include "stock_shadow_seal.h"
 #include "stock_port_exit.h"
-#include "stock_apic_exit.h"
+#include "stock_mmio_exit.h"
 #include "stock_switch.h"
 #include "stock_cpu_exit.h"
 #include "stock_pei_pins.h"
@@ -46,7 +46,7 @@ static uint64_t stock_elapsed_ns(void *context)
 static const char *stock_page_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *frame,
                                    UINT32 features, StockRun *run)
 {
-    if (stock_apic_mov_exit(vmcb,board,frame,features)) return NULL;
+    if (stock_mmio_mov_exit(vmcb,board,frame,features)) return NULL;
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (fault>=W01PeiFvGpa && fault<W01PeiFvGpa+W01PeiFvBytes) {

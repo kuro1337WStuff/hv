@@ -14,6 +14,99 @@ static int read_eq(StockPeiPorts *board, uint16_t port, unsigned bytes, uint32_t
 }
 static uint64_t elapsed(void *context) { return *(const uint64_t *)context; }
 
+static int mmio_eq(StockPeiPorts *b, uint64_t gpa, unsigned bytes, uint32_t expected)
+{
+    uint32_t value=~expected;
+    return stock_pei_mmio(b,gpa,bytes,1,&value) && value==expected;
+}
+static int mmio_write(StockPeiPorts *b, uint64_t gpa, unsigned bytes, uint32_t value)
+{
+    return stock_pei_mmio(b,gpa,bytes,0,&value);
+}
+static int read_refused(StockPeiPorts *b, uint64_t gpa, unsigned bytes)
+{
+    uint32_t value=0xcafef00d;
+    return !stock_pei_mmio(b,gpa,bytes,1,&value) && value==0xcafef00d;
+}
+
+/* Exercise independent boards through their bus interfaces, not C fields.
+ * Literal addresses follow the firmware/data sheets rather than the decoder. */
+static int windows(Q35LowRam *ram_a, Q35LowRam *ram_b)
+{
+    StockPeiPorts a=STOCK_PEI_COLD(ram_a), b=STOCK_PEI_COLD(ram_b);
+    const uint64_t gcs=0xfed1f410, did=0xe0000002, low=0xe0000060, high=0xe0000064;
+    const uint64_t pm=0xe00f8040, acpi=0xe00f8044, rcba=0xe00f80f0;
+    uint32_t guard=0xcafef00d;
+    uint64_t ns=UINT64_C(1000000000);
+    CHECK(read_refused(&a,gcs,4) && read_refused(&a,did,2));
+    CHECK(!mmio_write(&a,pm,4,0x601));
+    CHECK(out(&a,0xcf8,4,0x80000060) && read_eq(&a,0xcfc,4,0xb0000000));
+    CHECK(out(&a,0xcf8,4,0x8000f8f0) && read_eq(&a,0xcfc,4,0));
+
+    /* PlatformMiscInitialization followed by PciExBarInitialization. */
+    CHECK(out(&a,0xcfc,4,0xfed1c001) && mmio_eq(&a,gcs,4,0x20));
+    CHECK(out(&a,0xcf8,4,0x80000060) && out(&a,0xcfc,4,0));
+    CHECK(out(&a,0xcf8,4,0x80000064) && out(&a,0xcfc,4,0));
+    CHECK(read_refused(&a,did,2));
+    CHECK(out(&a,0xcf8,4,0x80000060) && out(&a,0xcfc,4,0xe0000001));
+    CHECK(mmio_eq(&a,did,2,0x29c0) && mmio_eq(&a,rcba,4,0xfed1c001));
+    CHECK(mmio_eq(&a,low,4,0xe0000001) && mmio_eq(&a,high,4,0));
+    CHECK(read_refused(&b,did,2) && read_refused(&b,gcs,4));
+
+    /* ECAM must neither consult nor change CF8; PMBASE and ACPI_CNTL
+     * must not bypass PCI width, remap or live clock requirements. */
+    CHECK(out(&a,0xcf8,4,0x8000f840) && read_eq(&a,0xcfc,4,1));
+    CHECK(out(&a,0xcfc,4,0x601) && mmio_eq(&a,pm,4,0x601));
+    CHECK(!mmio_write(&a,pm,4,0x681) && !mmio_write(&a,acpi,1,0x80));
+    CHECK(mmio_eq(&a,acpi,1,0) && read_eq(&a,0xcf8,4,0x8000f840));
+    a.elapsed_ns=elapsed; a.clock_context=&ns;
+    CHECK(mmio_write(&a,pm,4,0) && read_eq(&a,0xcfc,4,1));
+    CHECK(!mmio_write(&a,acpi,1,0x80) && mmio_write(&a,pm,4,0x601));
+    CHECK(!mmio_write(&a,acpi,1,0x81) && mmio_write(&a,acpi,1,0x80));
+    CHECK(!mmio_write(&a,pm,4,0) && read_eq(&a,0x608,4,3579545));
+    CHECK(out(&a,0xcf8,4,0x8000f844) && read_eq(&a,0xcfc,1,0x80));
+    CHECK(out(&a,0xcfc,1,0) && mmio_eq(&a,acpi,1,0));
+    CHECK(!stock_pei_port(&a,0x608,4,1,&guard) && guard==0xcafef00d);
+    CHECK(out(&b,0xcf8,4,0x8000f840) && read_eq(&b,0xcfc,4,1));
+
+    /* No short access, misalignment, crossed data lane, extended config
+     * offset, foreign function/bus or truncated 64-bit GPA may alias. */
+    CHECK(!mmio_write(&a,did,2,0) && read_refused(&a,did,1));
+    CHECK(read_refused(&a,pm+1,4) && read_refused(&a,pm,2) && read_refused(&a,acpi,4));
+    CHECK(read_refused(&a,pm+0x100,4) && read_refused(&a,pm+0x1000,4));
+    CHECK(read_refused(&a,pm+0x100000,4) && read_refused(&a,pm+UINT64_C(0x100000000),4));
+    CHECK(read_refused(&a,0xefffffff,2) && read_refused(&a,did+0x10000000,2));
+    CHECK(read_refused(&a,gcs,1) && read_refused(&a,gcs+1,4) && read_refused(&a,gcs,8));
+    CHECK(read_refused(&a,gcs+0x4000,4) && read_refused(&a,gcs-0x4000,4));
+    CHECK(read_refused(&a,gcs+UINT64_C(0x100000000),4) && !mmio_write(&a,gcs,4,0));
+    CHECK(out(&a,0xcf8,4,0x8000f840) && !out(&a,0xcfd,4,0) && !out(&a,0xcfc,2,0));
+    CHECK(out(&a,0xcf8,4,0x8000f844) && !out(&a,0xcfd,1,0x80));
+    CHECK(out(&a,0xcf8,4,0xf840) && !out(&a,0xcfc,4,0) && mmio_eq(&a,pm,4,0x601));
+    CHECK(read_eq(&a,0xcf8,4,0xf840) && mmio_eq(&a,acpi,1,0));
+
+    /* Refused overlaps (RAM, flash, other device), length, reserved bits,
+     * high addresses and wrong widths leave both enabled windows intact. */
+    CHECK(!mmio_write(&a,rcba,4,0x200001) && !mmio_write(&a,rcba,4,0xffc00001));
+    CHECK(!mmio_write(&a,rcba,4,0xe0000001) && !mmio_write(&a,rcba,4,0xfed1c003));
+    CHECK(!mmio_write(&a,low,4,0x40000001) && !mmio_write(&a,low,4,0xf0000001));
+    CHECK(!mmio_write(&a,low,4,0xe0000003) && !mmio_write(&a,low,4,0xe0000006));
+    CHECK(!mmio_write(&a,high,4,1) && !mmio_write(&a,low,2,0));
+    CHECK(mmio_eq(&a,gcs,4,0x20) && mmio_eq(&a,rcba,4,0xfed1c001));
+    CHECK(mmio_eq(&a,low,4,0xe0000001) && mmio_eq(&a,high,4,0));
+
+    CHECK(mmio_write(&a,rcba,4,0xfed1c000) && read_refused(&a,gcs,4));
+    CHECK(out(&a,0xcf8,4,0x8000f8f0) && read_eq(&a,0xcfc,4,0xfed1c000));
+    CHECK(out(&a,0xcfc,4,0xfed1c001) && mmio_eq(&a,gcs,4,0x20));
+    CHECK(mmio_write(&a,low,4,0xe0000000) && read_refused(&a,pm,4));
+    CHECK(!mmio_write(&a,low,4,0xe0000001) && mmio_eq(&a,gcs,4,0x20));
+    CHECK(out(&a,0xcf8,4,0x80000064) && !out(&a,0xcfc,4,1) && read_eq(&a,0xcfc,4,0));
+    CHECK(out(&a,0xcf8,4,0x80000060) && read_eq(&a,0xcfc,4,0xe0000000));
+    CHECK(out(&a,0xcfc,4,0xe0000001) && mmio_eq(&a,pm,4,0x601));
+    CHECK(mmio_write(&a,rcba,4,0) && read_refused(&a,gcs,4));
+    CHECK(mmio_write(&a,low,4,0) && read_refused(&a,did,2) && read_eq(&a,0xcfc,4,0));
+    return 0;
+}
+
 /* A checked two-byte host destination, not an L2 memory translation. */
 typedef struct { uint8_t bytes[2]; unsigned committed, writable; } ByteSink;
 static int receive(void *context, uint8_t byte)
@@ -32,6 +125,7 @@ int main(void)
     CHECK(!stock_pei_port(&a,0xcd8,4,1,&untouched) && untouched==0xcafef00d);
     CHECK(q35_low_ram_bind(&ram_a,0x200000,Q35_LOW_DRAM_BYTES));
     CHECK(q35_low_ram_bind(&ram_b,UINT64_C(0x100000000),Q35_LOW_DRAM_BYTES));
+    CHECK(windows(&ram_a,&ram_b)==0);
     uint32_t control=0;
     CHECK(stock_pei_port(&a,0x92,1,1,&control) && control==2);
     CHECK(out(&a,0x92,1,control|2) && out(&a,0x92,1,0xffffff02u));
@@ -69,15 +163,6 @@ int main(void)
     CHECK(out(&a,0xcf8,4,0x8000f844) && out(&a,0xcfc,1,0));
     CHECK(!stock_pei_port(&a,0x608,4,1,&untouched) && untouched==0xcafef00d);
     CHECK(out(&b,0xcf8,4,0x8000f840) && read_eq(&b,0xcfc,4,1));
-
-    /* PlatformMiscInitialization enables the 16 KiB ICH9 RCRB before
-     * PciExBarInitialization enables 256 MiB of Q35 ECAM. Neither MMIO
-     * range has a provider: do not retire either enable as a config latch. */
-    CHECK(out(&a,0xcf8,4,0x8000f8f0) && !out(&a,0xcfc,4,0xfed1c001));
-    CHECK(read_eq(&a,0xcf8,4,0x8000f8f0));
-    CHECK(!stock_pei_mmio(&a,0xfed1c000,4,1,&untouched) && untouched==0xcafef00d);
-    CHECK(out(&a,0xcf8,4,0x80000060) && !out(&a,0xcfc,4,0xe0000001));
-    CHECK(!stock_pei_mmio(&a,0xe0000000,4,1,&untouched) && untouched==0xcafef00d);
 
     CHECK(out(&a,0x510,2,0) && read_eq(&a,0x511,1,'Q'));
     CHECK(out(&b,0x510,2,1) && read_eq(&b,0x511,1,1));

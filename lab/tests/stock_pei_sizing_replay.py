@@ -1,4 +1,4 @@
-"""Replay two stock PlatformPei consumers against the compiled board, not a VM.
+"""Replay pinned PlatformPei sizing and Q35 window setup against the board, not a VM.
 
 Requires an x64 C compiler, cffi, unicorn 2.1.4, and the #363 build/w01 input.
 CFFI caches its local board binding under build. No network or physical I/O.
@@ -36,12 +36,14 @@ class SizingReplay(unittest.TestCase):
         pei, _ = layout._extract(memoryview(code)[:layout.SEC_OFFSET])
         # CFFI loads an existing extension by module name before rebuilding it.
         # Include transitive local header identities in that name's source key.
-        headers = ('q35_low_ram.h', 'pic8259.h', 'stock_xapic.h', 'stock_pei_ports.h')
+        headers = ('q35_low_ram.h', 'pic8259.h', 'stock_xapic.h',
+                   'q35_pci_windows.h', 'stock_pei_ports.h')
         header_key = ' '.join(sha256((ROOT / 'firmware' / f).read_bytes()).hexdigest()
                               for f in headers)
         cls.pei = bytes(pei)
         cls.ffi = FFI()
-        cls.ffi.cdef('int cold(int bound); int bus(unsigned short, unsigned, int, unsigned int *);')
+        cls.ffi.cdef('int cold(int bound); int bus(unsigned short, unsigned, int, unsigned int *);'
+                     'int mmio_read(unsigned int gpa, unsigned int *value);')
         cache = ROOT / 'build/stock-sizing-cffi'
         cache.mkdir(parents=True, exist_ok=True)
         cls.board = cls.ffi.verify(f'/* {header_key} */\n' + '''
@@ -55,6 +57,9 @@ class SizingReplay(unittest.TestCase):
             }
             int bus(unsigned short port, unsigned width, int input, unsigned int *value) {
                 return stock_pei_port(&board,port,width,input,value);
+            }
+            int mmio_read(unsigned int gpa, unsigned int *value) {
+                return stock_pei_mmio(&board,gpa,4,1,value);
             }
         ''', include_dirs=[str(ROOT / 'firmware')], tmpdir=str(cache),
             depends=[str(ROOT / 'firmware' / f) for f in headers],
@@ -140,6 +145,35 @@ class SizingReplay(unittest.TestCase):
         self.assertEqual(self.refused, (False, 0x510, 2))
         self.assertEqual(self.trace, [])
         self.assertEqual(self.cpu.mem_read(self.info+0x2c, 4), bytes(4))
+
+    def test_linked_q35_window_setup(self):
+        """The unmodified calls must enable both windows, not merely return."""
+        for did in (0x1237, 0x29c0):
+            with self.subTest(host_bridge=hex(did)):
+                self.assertTrue(self.board.cold(1))
+                value = self.ffi.new('unsigned int *', 0x8000f840)
+                self.assertTrue(self.board.bus(0xcf8, 4, 0, value))
+                value[0] = 0x601
+                self.assertTrue(self.board.bus(0xcfc, 4, 0, value))
+                self.cpu.mem_write(self.info+0x18, struct.pack('<H', did))
+                self.cpu.reg_write(x86.UC_X86_REG_R14, self.info)
+                self.cpu.reg_write(x86.UC_X86_REG_RSP, 0x81fe00)
+                self.cpu.reg_write(x86.UC_X86_REG_EFLAGS, 0x202)
+                self.trace.clear()
+                # Enter at the HOB DID comparison; stop before the next PCD call.
+                self.cpu.emu_start(0x845a15, 0x845a5c, count=2000)
+                self.assertIsNone(self.refused)
+                self.assertEqual(self.cpu.reg_read(x86.UC_X86_REG_RIP), 0x845a5c)
+                if did == 0x1237:
+                    self.assertEqual(self.trace, [])
+                else:
+                    self.assertEqual([v for inp, port, size, v in self.trace
+                                      if (inp, port, size) == (False, 0xcfc, 4)],
+                                     [0xfed1c001, 0, 0, 0xe0000001])
+                for gpa, expected in [(0xfed1f410, 0x20), (0xe00f8040, 0x601)]:
+                    value[0] = 0xbaddecaf
+                    self.assertEqual(bool(self.board.mmio_read(gpa, value)), did == 0x29c0)
+                    self.assertEqual(value[0], expected if did == 0x29c0 else 0xbaddecaf)
 
 
 if __name__ == '__main__':
