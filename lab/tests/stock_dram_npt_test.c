@@ -31,7 +31,7 @@ static Q35LowRam stock_ram;
 #include "../../firmware/stock_port_exit.h"
 #include "../../firmware/stock_switch.h"
 #include "../../firmware/stock_flash_xip.h"
-#include "../../firmware/stock_apic_exit.h"
+#include "../../firmware/stock_mmio_exit.h"
 #include "../../firmware/stock_shadow_seal.h"
 #include "../../firmware/stock_pei_fetch.h"
 #define CHECK(e) do { if (!(e)) { fprintf(stderr, "line %d: %s\n", __LINE__, #e); return 1; } } while (0)
@@ -113,27 +113,151 @@ static int check_apic_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *guest, UIN
     FIELD(UINT64,NextRip)=~0ull; FIELD(UINT64,Rax)=~0ull;
     FIELD(UINT8,0xd0)=15; FIELD(UINT8,0xd1)=0x8b; FIELD(UINT8,0xd2)=0x07;
     frame[5]=high+0xf0; /* MOV EAX,[RDI], distinct high VA */
-    CHECK(!stock_apic_mov_exit(vmcb,board,frame,0) && FIELD(UINT64,Rax)==~0ull);
-    CHECK(stock_apic_mov_exit(vmcb,board,frame,0x80) && FIELD(UINT64,Rax)==0xff &&
+    CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0) && FIELD(UINT64,Rax)==~0ull);
+    CHECK(stock_mmio_mov_exit(vmcb,board,frame,0x80) && FIELD(UINT64,Rax)==0xff &&
           FIELD(UINT64,Rip)==ip+2 && guest[1536]==(STOCK_APIC_BASE|0x23));
     FIELD(UINT64,Info1)=read_fault|2; FIELD(UINT8,0xd0)=3;
     FIELD(UINT8,0xd1)=0x44; FIELD(UINT8,0xd2)=0x89; FIELD(UINT8,0xd3)=0x23;
     frame[0]=high+0xf0; frame[10]=UINT64_C(0xcafef00d000001ff); /* MOV [RBX],R12D */
     guest[1536]=0x600003; /* same offset, but the operand translates to RAM */
-    CHECK(!stock_apic_mov_exit(vmcb,board,frame,0x80) && guest[1536]==0x600003);
+    CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80) && guest[1536]==0x600003);
     guest[1536]=STOCK_APIC_BASE|3;
-    FIELD(UINT8,0xd0)=2; CHECK(!stock_apic_mov_exit(vmcb,board,frame,0x80));
+    FIELD(UINT8,0xd0)=2; CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80));
     FIELD(UINT8,0xd0)=3; FIELD(UINT64,Info1)=read_fault;
-    CHECK(!stock_apic_mov_exit(vmcb,board,frame,0x80));
-    FIELD(UINT64,Info1)=read_fault|2|(1ull<<33); CHECK(!stock_apic_mov_exit(vmcb,board,frame,0x80));
+    CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80));
+    FIELD(UINT64,Info1)=read_fault|2|(1ull<<33); CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80));
     FIELD(UINT64,Info1)=read_fault|2; FIELD(UINT32,0x88)=1u<<31;
-    CHECK(!stock_apic_mov_exit(vmcb,board,frame,0x80)); FIELD(UINT32,0x88)=0;
+    CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80)); FIELD(UINT32,0x88)=0;
     UINT64 *absent=&control[W01PdFlash][(STOCK_APIC_BASE>>21)&511];
-    *absent=0x87; CHECK(!stock_apic_mov_exit(vmcb,board,frame,0x80)); *absent=0;
+    *absent=0x87; CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80)); *absent=0;
     CHECK(board->apic.svr==0xff && FIELD(UINT64,Rip)==ip+2 && guest[1536]==(STOCK_APIC_BASE|3));
-    CHECK(stock_apic_mov_exit(vmcb,board,frame,0x80) && board->apic.svr==0x1ff &&
+    CHECK(stock_mmio_mov_exit(vmcb,board,frame,0x80) && board->apic.svr==0x1ff &&
           FIELD(UINT64,Rip)==ip+5 && guest[1536]==(STOCK_APIC_BASE|0x63) && *absent==0);
     board->elapsed_ns=NULL; board->clock_context=NULL;
+    return 0;
+}
+
+/* All aperture examples use [RBX] via a high virtual alias. Keep the guest
+ * walk clean so a refused transaction detects even a premature A-bit write. */
+static void aperture_fault(UINT8 *vmcb, UINT64 frame[14], UINT64 *guest, UINT64 high,
+                           UINT64 gpa, int store, const UINT8 *insn, UINT8 length)
+{
+    guest[256]=0x401003; guest[512]=0x402003; guest[1024]=0x403003;
+    guest[1536]=(gpa&~0xfffull)|3;
+    frame[0]=high+(gpa&0xfff);
+    FIELD(UINT64,ExitCode)=0x400;
+    FIELD(UINT64,Info1)=(1ull<<32)|4|(store?2u:0u);
+    FIELD(UINT64,Info2)=gpa;
+    FIELD(UINT8,0xd0)=length;
+    memcpy(vmcb+0xd1,insn,length);
+}
+
+/* Compare the initially stopped state to the state *after* refusal, not
+ * to a reset template. In particular even CF8 and unused GPRs must survive. */
+static int refused_mmio(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[14], UINT64 *guest)
+{
+    UINT8 before[W01Page], devices[sizeof(*board)];
+    UINT64 regs[14], a=guest[256], b=guest[512], c=guest[1024], d=guest[1536];
+    memcpy(before,vmcb,sizeof(before)); memcpy(devices,board,sizeof(devices));
+    memcpy(regs,frame,sizeof(regs));
+    return !stock_mmio_mov_exit(vmcb,board,frame,0x80) &&
+           !memcmp(before,vmcb,sizeof(before)) && !memcmp(devices,board,sizeof(devices)) &&
+           !memcmp(regs,frame,sizeof(regs)) && guest[256]==a && guest[512]==b &&
+           guest[1024]==c && guest[1536]==d;
+}
+
+static int cf8_write(StockPeiPorts *board, UINT32 selector, UINT32 value)
+{
+    return stock_pei_port(board,0xcf8,4,0,&selector) && stock_pei_port(board,0xcfc,4,0,&value);
+}
+
+static int check_aperture_exit(UINT8 *vmcb, UINT64 *guest, UINT64 high)
+{
+    StockPeiPorts board=STOCK_PEI_COLD(&stock_ram);
+    UINT64 frame[14]={0}, now=123;
+    board.elapsed_ns=mmio_ns; board.clock_context=&now;
+    const UINT64 gcs=0xfed1f410, pm=0xe00f8040, acpi=pm+4, did=0xe0000002;
+    /* Pinned PciHostBridgeDxe: ordinary read helpers at RVAs 38bc, 367c,
+     * 3778. The MOVZX variants at 366f and 376c also occur in this binary.
+     * GCS is a documented host control, not an observed firmware read. */
+    const UINT8 rd[]={0x44,0x8b,0x23}, wr[]={0x89,0x03}, wr8[]={0x88,0x03};
+    const UINT8 sil[]={0x40,0x8a,0x33}, si[]={0x66,0x8b,0x33};
+    const UINT8 zx8[]={0x0f,0xb6,0x03}, zx16[]={0x0f,0xb7,0x03};
+    UINT64 ip=FIELD(UINT64,Rip);
+    aperture_fault(vmcb,frame,guest,high,gcs,0,rd,sizeof(rd));
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
+    CHECK(cf8_write(&board,0x8000f8f0,0xfed1c001));
+    frame[10]=~0ull;
+    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && frame[10]==0x20 &&
+          FIELD(UINT64,Rip)==ip+sizeof(rd) && guest[1536]==((gcs&~0xfffull)|0x23));
+    aperture_fault(vmcb,frame,guest,high,pm,0,rd,sizeof(rd));
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
+    CHECK(cf8_write(&board,0x80000060,0) && cf8_write(&board,0x80000064,0) &&
+          cf8_write(&board,0x80000060,0xe0000001) && cf8_write(&board,0x8000f840,0x601));
+    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && frame[10]==0x601 &&
+          board.pci_address==0x8000f840);
+
+    aperture_fault(vmcb,frame,guest,high,pm,1,wr,sizeof(wr));
+    FIELD(UINT64,Rax)=0; /* disable PMBASE over ECAM, observe through CF8 */
+    UINT32 value=0;
+    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) &&
+          guest[1536]==((pm&~0xfffull)|0x63) &&
+          stock_pei_port(&board,0xcfc,4,1,&value) && value==1);
+    CHECK(cf8_write(&board,0x8000f840,0x601));
+    aperture_fault(vmcb,frame,guest,high,acpi,1,wr8,sizeof(wr8));
+    FIELD(UINT64,Rax)=UINT64_C(0x1223334444555580);
+    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && FIELD(UINT64,Rax)==UINT64_C(0x1223334444555580));
+    const UINT64 initial=UINT64_C(0xcafef00ddeadbeef);
+    frame[4]=initial; /* RSI: SIL and SI retain non-destination bits */
+    aperture_fault(vmcb,frame,guest,high,acpi,0,sil,sizeof(sil));
+    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && frame[4]==((initial&~0xffull)|0x80));
+    aperture_fault(vmcb,frame,guest,high,did,0,si,sizeof(si));
+    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && frame[4]==((initial&~0xffffull)|0x29c0));
+    aperture_fault(vmcb,frame,guest,high,acpi,0,zx8,sizeof(zx8));
+    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && FIELD(UINT64,Rax)==0x80);
+    FIELD(UINT64,Rax)=~0ull;
+    aperture_fault(vmcb,frame,guest,high,did,0,zx16,sizeof(zx16));
+    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && FIELD(UINT64,Rax)==0x29c0);
+
+    aperture_fault(vmcb,frame,guest,high,acpi,0,rd,sizeof(rd)); /* bad register width */
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
+    aperture_fault(vmcb,frame,guest,high,pm,1,wr,sizeof(wr));
+    FIELD(UINT64,Rax)=0xa01; /* provider refuses remap; D not acquired */
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
+    aperture_fault(vmcb,frame,guest,high,gcs,0,rd,sizeof(rd));
+    frame[0]=high+0xfff; /* split, unaligned dword */
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
+    frame[0]=high+(gcs&0xfff);
+    guest[1536]=(pm&~0xfffull)|3; /* same offset, different translated page */
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
+    aperture_fault(vmcb,frame,guest,high,pm,0,rd,sizeof(rd));
+    Q35LowRam copy=stock_ram;
+    board.ram=&copy; CHECK(refused_mmio(vmcb,&board,frame,guest)); board.ram=&stock_ram;
+    UINT64 *link=&control[W01Pdpt][3], saved=*link;
+    *link=(UINTN)control[W01PdRam]|7;
+    CHECK(refused_mmio(vmcb,&board,frame,guest)); *link=saved;
+    UINT64 *pde=&control[W01PdFlash][(pm>>21)&511];
+    *pde=0x87; CHECK(refused_mmio(vmcb,&board,frame,guest)); *pde=0;
+    FIELD(UINT64,NestedCr3)=(UINTN)control[HostSave];
+    CHECK(refused_mmio(vmcb,&board,frame,guest)); FIELD(UINT64,NestedCr3)=(UINTN)control[Pml4];
+    FIELD(UINT8,0xd1)=0x48; /* REX.W: never truncate an eight-byte operand */
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
+    aperture_fault(vmcb,frame,guest,high,acpi,0,sil+1,2); /* DH without REX */
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
+
+    /* A forged final fault plus a deleted RAM/flash PDE must never turn a
+     * mapped guest region into a device, even with the same low offset. */
+    aperture_fault(vmcb,frame,guest,high,0x200040,0,rd,sizeof(rd));
+    pde=&control[W01PdRam][1]; saved=*pde; *pde=0;
+    CHECK(refused_mmio(vmcb,&board,frame,guest)); *pde=saved;
+    aperture_fault(vmcb,frame,guest,high,W01_FLASH_GPA+0x40,0,rd,sizeof(rd));
+    pde=&control[W01PdFlash][510]; saved=*pde; *pde=0;
+    CHECK(refused_mmio(vmcb,&board,frame,guest)); *pde=saved;
+    CHECK(cf8_write(&board,0x80000060,0) && cf8_write(&board,0x8000f8f0,0));
+    aperture_fault(vmcb,frame,guest,high,pm,0,rd,sizeof(rd));
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
+    aperture_fault(vmcb,frame,guest,high,gcs,0,rd,sizeof(rd));
+    CHECK(refused_mmio(vmcb,&board,frame,guest));
     return 0;
 }
 
@@ -489,6 +613,7 @@ int main(int argc, char **argv)
           frame[5]==high+0x1fffff && guest[1025]==0x6000e3 &&
           *(UINT8 *)(UINTN)(model_pa+0x600000)=='M');
     CHECK(!check_apic_exit(vmcb,&board,guest,high));
+    CHECK(!check_aperture_exit(vmcb,guest,high));
     UINT64 *pt=w01_table(vmcb,W01ExecPt);
     UINT64 good_neighbor=pt[0];
     pt[0]^=2;
