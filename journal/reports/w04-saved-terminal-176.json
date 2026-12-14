@@ -1,0 +1,10 @@
+{
+  "title": "W04 Saved terminal before preservation",
+  "records": [
+    {"label": "Running terminal before preservation", "scope": "host", "status": "held", "trial": "176", "commit": "ccb3c331b931", "source": "journal/trials/176.md"},
+    {"label": "Identify the Windows map call guard", "scope": "nested", "status": "not-run", "trial": "176", "commit": "f13a6412f4b5", "source": "journal/trials/176.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "not-run", "trial": "176", "commit": "f13a6412f4b5", "source": "journal/trials/176.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "176", "commit": "f13a6412f4b5", "source": "journal/trials/176.md"}
+  ],
+  "comparisons": []
+}
