@@ -99,6 +99,32 @@ static const char *w04_stage_returned(UINT8 *vmcb,W02State *s,UINT32 rva)
 #include "w04_population_owner_runtime.h"
 #include "w04_population_windows_runtime.h"
 #endif
+#ifdef HV_W04_CALL_STOP
+/** Called only on a terminal path, before the proposed CALL. The existing
+ * stage guard checked the live RSP and stack page. Require an independent
+ * walk from the recorded root before comparing return words. A valid push
+ * slot is on that same page. Do not follow an indirect operand.
+ * AMD64 APM Vol. 3, CALL (near): the push is eight bytes in 64-bit mode;
+ * rel32 is signed and relative to the end of the instruction.
+ */
+static void w04_call_snapshot(UINT8 *vmcb,W02State *s,UINT32 pc,const UINT8 *p,UINT64 rsp,BOOLEAN direct,unsigned stopped)
+{
+    W04CallStop *q=&s->call_stop;
+    q->stopped=stopped;
+    q->slot=rsp-8;
+    q->blockers=w04_call_blockers(s->post_depth,w04_stack_word(s,q->slot));
+    if (direct) {
+        q->direct=1;
+        q->destination=(UINT64)pc+5+(INT64)(INT32)w04_post_u32(p+1);
+        q->in_text=w04_stage_text(vmcb,s,q->destination);
+    }
+    UINT32 page=s->boot_rsp&~0xfffu;
+    q->stack_proven=w04_pop_win_pages(vmcb,s,page,W01Page,TRUE,FALSE);
+    if (!q->stack_proven) return;
+    const UINT64 *words=(const UINT64 *)w02_back(vmcb,page,W01Page);
+    q->verified=w04_call_prefix(words,s->boot_rsp,rsp,s->post_depth,s->post_sp,s->post_ret);
+}
+#endif
 
 /** RDTSC uses the inherited W02 device. Other than the opt-in CPL0 TSC read alias, MSRs are terminal. */
 static const char *w04_stage_clock(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State *s,UINT32 pc,W02Insn d)
@@ -247,10 +273,16 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     }
 #endif
     if (d.k!=W02Native) { s->stage_kind=d.k; s->stage_kind_seen=TRUE; return "W04 STAGE CPU REQUIREMENT"; }
-    stop=w04_operands(vmcb,g,d,s,frame); if (stop) return stop;
-    if (s->alloc_mem && s->alloc_ea<W02Permanent) return "W04 STAGE LOW OPERAND";
     unsigned sub=(d.modrm>>3)&7, reg=(d.modrm&7)+((d.rex&1)?8:0);
     BOOLEAN direct=d.op==0xe8 && d.n==5, indirect=d.op==0xff && sub==2, ret=d.op==0xc3 && d.n==1;
+    stop=w04_operands(vmcb,g,d,s,frame);
+    if (stop) {
+#ifdef HV_W04_CALL_STOP
+        if (direct || indirect) w04_call_snapshot(vmcb,s,pc,p,rsp,direct,W04CallOperands);
+#endif
+        return stop;
+    }
+    if (s->alloc_mem && s->alloc_ea<W02Permanent) return "W04 STAGE LOW OPERAND";
     UINT64 dst=0, slot=0, service=0, load_ea=0, load_value=0;
     BOOLEAN external=FALSE;
 #ifdef HV_W04_DXE_BINDING
@@ -258,7 +290,12 @@ static const char *w04_stage_step(UINT8 *vmcb,UINT64 *g,W01Evidence *e,W02State 
     stop=w04_bind_before(vmcb,g,e,s,pc,d,p,frame,&slot); if (stop) return stop;
 #endif
     if (direct || indirect) {
-        if (depth>=W04PostDepth || !w04_stack_word(s,rsp-8)) return "W04 STAGE CALL DEPTH";
+        if (depth>=W04PostDepth || !w04_stack_word(s,rsp-8)) {
+#ifdef HV_W04_CALL_STOP
+            w04_call_snapshot(vmcb,s,pc,p,rsp,direct,W04CallStage);
+#endif
+            return "W04 STAGE CALL DEPTH";
+        }
         if (direct) dst=(UINT64)pc+d.n+(INT64)(INT32)w04_post_u32(p+1);
         else if (d.modrm<0xc0) { dst=w03_le64(w02_back(vmcb,s->alloc_ea,8)); slot=s->alloc_ea; }
         else {

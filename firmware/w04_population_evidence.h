@@ -1,6 +1,35 @@
 /** @file w04_population_evidence.h Phase-specific rows. The common footer supplies current PC/exit/next-service evidence. */
 #ifndef HV_W04_POPULATION_EVIDENCE_H
 #define HV_W04_POPULATION_EVIDENCE_H
+#ifdef HV_W04_CALL_STOP
+/** Replace (do not append to) the populated-map pane at a refused call.
+ * Report tracked frame addresses only, never stack contents or image bytes.
+ */
+static void w04_call_report(const W02State *s)
+{
+    const W04CallStop *q=&s->call_stop;
+    const W04AbaMapReceipt *m=&s->aba.result;
+    pkg_observe("IMAGE BASE  ",s->boot_base);
+    if (s->aba.retry) {
+        pkg_observe("MAP PC:RET  ",((UINT64)s->aba.retry<<32)|m->returned);
+        pkg_observe("STORE:VALID ",((UINT64)m->stores<<32)|m->valid);
+        if (m->returned) {
+            pkg_observe("EFI STATUS  ",m->status);
+            pkg_observe("MAP N:COPY  ",((UINT64)m->count<<32)|s->pop.win.descriptors);
+        }
+    }
+    pkg_observe("AT:BLOCKERS ",((UINT64)q->stopped<<32)|q->blockers);
+    pkg_observe("PUSH SLOT   ",q->slot);
+    pkg_observe("STACK PROOF ",q->stack_proven);
+    if (q->direct) {
+        pkg_observe("REL32 DEST  ",q->destination);
+        pkg_observe("IN TEXT     ",q->in_text);
+    }
+    pkg_observe("DEPTH:MATCH ",((UINT64)s->post_depth<<32)|q->verified);
+    for (unsigned i=0;i<s->post_depth;++i)
+        pkg_observe("FRAME:RET   ",((UINT64)s->post_sp[i]<<32)|s->post_ret[i]);
+}
+#endif
 static void w04_pop_report(const W02State *s)
 {
     const W04Population *p=&s->pop; const W04BootMap *m=&s->map; const W04AfterBound *a=&s->aba;

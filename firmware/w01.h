@@ -259,6 +259,9 @@ static const char *run_standalone_l2(void *reservation)
 #ifdef HV_W04_BOOT_MAP
 #ifdef HV_W04_DXE_BINDING
 #ifdef HV_W04_MAP_POPULATION
+#ifdef HV_W04_CALL_STOP
+    if (w02.call_stop.stopped) w04_call_report(&w02); else
+#endif
     if (w02.aba.retry) w04_pop_report(&w02); else
 #endif
 #ifdef HV_W04_AFTER_BOUND

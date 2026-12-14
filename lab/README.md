@@ -771,3 +771,16 @@ firmware\build.cmd l1-w04-map-population
 ```
 
 Before a separately authorized boot, compare the selected EFI from `build\hv-l1-w04-map-population.iso` with `build\L1W04POP.EFI` and verify all three frozen W03 guest inputs in the image. The profile selects the same legacy diagnostic toolchain as #358, not a build-mode change. Host controls are not guest boot evidence.
+
+### W04: distinguish a full call tracker from a refused stack slot
+
+[Trial 175](https://github.com/kuro1337WStuff/hv/issues/219#issuecomment-7424000999) stopped before a Windows call. Build `firmware\build.cmd l1-w04-map-call-edge` with the same private W03 inputs. The monitor still stops at the original guard. It neither adds a ninth frame nor executes the refused call. No new firmware service or Windows milestone is implied.
+
+The operand check already rejects an invalid push slot before reaching the stage guard. That makes a full tracker the expected explanation for trial 175, **not** a measured frame count. At a refused call the diagnostic replaces the map pane. Read pairs as high:low, 32 bits each:
+
+- `AT:BLOCKERS` high half 1 means the operand check stopped execution (use the terminal reason); 2 means the stage call guard did. In the low half bit 0 means no tracker space, bit 1 an invalid stack slot. `2:1` would distinguish a full tracker with a valid slot from `1:3`, an earlier refusal with both conditions present.
+- `PUSH SLOT` is the proposed address. `STACK PROOF = 1` means the original stack page was independently checked for a writable identity mapping and private backing. A valid slot is on that page. No store was observed.
+- `FRAME:RET` lists tracked stack addresses and return PCs oldest first. `DEPTH:MATCH` gives total depth and the number of consecutive return words matching from the oldest frame. With no stack proof, no words are compared.
+- `REL32 DEST` and `IN TEXT` describe a direct target, not a transfer. `MAP N:COPY` separates the number of returned descriptors from completed prefix copies. `SERVICE OFF` remains the previous EFI observation.
+
+From an x64 Visual Studio developer shell, run `cl /nologo /TC /std:c11 /W4 /WX lab\tests\w04_call_stop_test.c /Fo"%TEMP%\w04_stop.obj" /Fe"%TEMP%\w04_stop.exe" && "%TEMP%\w04_stop.exe"`. Before considering a bench run, verify the selected `BOOTX64.EFI` against `build\L1W04MCE.EFI` and the three guest files against their frozen inputs. Only a fresh guest capture can distinguish the actual stop from an earlier divergence.
