@@ -45,6 +45,12 @@ static const W02Image w02_dxe={W02_DXE_FV_IMAGE_BASE,W02_DXE_TEXT_RVA,W02_DXE_TE
 #endif
 #include "w04_population_state.h"
 #endif
+#ifdef HV_W04_CALL_STOP
+#ifndef HV_W04_MAP_POPULATION
+#error HV_W04_CALL_STOP requires the map population and Windows page-walk profile
+#endif
+#include "w04_call_stop.h"
+#endif
 #ifdef HV_W04_DXE_BINDING
 #ifndef HV_W04_BOOT_MAP
 #error HV_W04_DXE_BINDING requires the native map sizing and caller receipts
@@ -124,6 +130,9 @@ typedef struct {
     W04AfterBound aba;
 #ifdef HV_W04_MAP_POPULATION
     W04Population pop;
+#ifdef HV_W04_CALL_STOP
+    W04CallStop call_stop;
+#endif
 #endif
 #endif
 #endif
