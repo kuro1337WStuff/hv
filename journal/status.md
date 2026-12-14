@@ -1,4 +1,4 @@
-# Project status · through trial 175
+# Project status · through trial 176
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
@@ -10,7 +10,9 @@
 
 **Last guest result: [175, bench A](trials/175.md).** DXE returned `EFI_SUCCESS` and 14 verified memory descriptors in 672 bytes. Windows used the first descriptor’s Type (`4`) and copied 12 descriptor prefixes before the monitor stopped at `W04 STAGE CALL DEPTH`, RIP `0x07e7c511`.
 
-**Next W04 task:** Distinguish the frame-count check from the prospective return-slot check at the unexecuted Windows call. The target is unknown, and `SERVICE OFF = 0x38` refers to the completed `GetMemoryMap`, not a new firmware service. No complete Windows map walk, `winload.efi` execution or kernel entry was observed.
+**[176, bench A · held before preservation](trials/176.md).** The staged diagnostic did not boot. The runner requires 175’s Running terminal, but Hyper-V saved it during a host restart. A read-only inspection matched its saved display, mounted ISO, parent and all 47 checkpoints. The [custody decision on #13](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7711766352) is next. Do not apply the parent checkpoint: it preserves 174.
+
+**Pending W04 observation:** Distinguish the frame-count check from the prospective return-slot check at the unexecuted Windows call. The target is unknown, and `SERVICE OFF = 0x38` refers to the completed `GetMemoryMap`, not a new firmware service. No complete Windows map walk, `winload.efi` execution or kernel entry was observed.
 
 For the Setup path, use the [index 2 loader and kernel identities](trials/107.md#2026-12-03--identities-for-a-windows-setup-loader-to-kernel-trace) when reviewing W04. Their file revisions differ. Neither has been observed executing in L2.
 
