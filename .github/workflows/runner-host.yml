@@ -1,7 +1,7 @@
 name: Bench A runner qualification
 on:
   pull_request:
-    branches: [release/bench-a-runner, feature/w04-post153-runner, feature/w04-source-device-runner, feature/w04-campaign-handoff]
+    branches: [release/bench-a-runner, feature/w04-post153-runner, feature/w04-source-device-runner, feature/w04-campaign-handoff, feature/w04-investigation-campaign]
 permissions:
   contents: read
 jobs:

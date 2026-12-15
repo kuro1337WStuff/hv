@@ -40,8 +40,9 @@ class InvestigationPacketTest(unittest.TestCase):
                     capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 review = json.loads(result.stdout)
-                self.assertEqual((review['PlanSha256'], review['Attempts']), (pin, 32))
+                self.assertEqual((review['PlanSha256'], review['Attempts'], review['Version']), (pin, 32, 2))
                 self.assertIn(pin, review['OwnerText'])
+                self.assertIn('removal of only the working VM saved state', review['OwnerText'])
             image = root/'new.iso'; image.write_bytes(b'guest build one, not a boot fixture')
             old = hashlib.sha256(image.read_bytes()).hexdigest()
             def candidate(slot, digest, prior, success=True):

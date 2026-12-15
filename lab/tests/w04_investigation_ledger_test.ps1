@@ -32,12 +32,12 @@ function Open-Context([string]$Root) {
     $sessions.Add($c); return $c
 }
 function Close-Context($C) { foreach ($handle in $C.Handles) { $handle.Dispose() }; $C.Handles.Clear() }
-function New-Context([int]$Budget=2,[datetimeoffset]$End=$cutoff) {
+function New-Context([int]$Budget=2,[datetimeoffset]$End=$cutoff,[int]$Version=1) {
     $id=[guid]::NewGuid().ToString('N'); $root=Get-W04CampaignRoot $id
     $null=[IO.Directory]::CreateDirectory((Join-Path $root 'media'))
     Put (Join-Path $root 'code.manifest') 'manifest checked by foreground entry'; $manifest=Digest (Join-Path $root 'code.manifest')
     Put (Join-Path $root 'grant.id') '8300000002'
-    $lines='w04-investigation-v1',"campaign=$id",'bench=A',"vm=$wcVm",'issue=219','gate=W04',"expires=$(Stamp $End)","attempts=$Budget",'firstTrial=157',
+    $lines="w04-investigation-v$Version","campaign=$id",'bench=A',"vm=$wcVm",'issue=219','gate=W04',"expires=$(Stamp $End)","attempts=$Budget",'firstTrial=157',
         "sourceRun=$srcRun","sourceBoot=$srcBoot","sourceFrame=$srcFrame","sourceMedia=$srcMedia","sourceParent=$srcChild",('sourceTree='+('3'*64)),"manifest=$manifest",('policy='+('4'*64))
     Put (Join-Path $root 'campaign.plan') (($lines -join "`n")+"`n"); return Open-Context $root
 }
@@ -111,7 +111,9 @@ try {
     }
     $h=Write-W04Phase $prior $d boot $body; $d=Get-W04Decision $prior
     Check ($d.Action -ceq 'NeedReview' -and $d.CompletedSource.Boot -ceq $h) 'boot alone must not pass W04'
-    $roll=New-Context; $pp=Join-Path $roll.Root 'campaign.plan'; $text=[IO.File]::ReadAllText($pp)
+    # A v2 successor must still replay the actual sealed v1 history, and cannot
+    # recast its own saved-source authority as a v1 grant or receipt.
+    $roll=New-Context -Version 2; $pp=Join-Path $roll.Root 'campaign.plan'; $text=[IO.File]::ReadAllText($pp)
     foreach ($pair in @(
         @('sourceRun',$d.CompletedSource.Run),@('sourceBoot',$h),@('sourceMedia',$d.Row.Sha256),
         @('sourceParent',$child),@('sourceFrame',$d.CompletedSource.Frame),@('sourceTree',$tree),@('firstTrial','158'))) {
@@ -128,6 +130,28 @@ try {
     Put (Join-Path $prior.Root 'review-1.txt') ($rv.Replace('disposition=goal','disposition=hold')+"none`n")
     $roll=Open-Context $roll.Root; Open-W04Activation $roll -Activate
     $next=Get-W04Decision $roll; Check ($next.Action -ceq 'NeedCandidate' -and $next.Source.Boot -ceq $h -and $next.Source.Tree -ceq $tree) 'new task did not resolve sealed predecessor'
+    $wrong=New-Context -Version 2; $owner=$wrong.OwnerText.Replace('INVESTIGATION v2:', 'INVESTIGATION v1:')
+    Reject { Open-W04Activation $wrong -Activate } 'owner decision'
+    # The working save might already be gone. A new process must not infer Off
+    # or issue a second removal from a saved receipt and an intent alone.
+    $partial=New-Context -Version 2; $owner=$partial.OwnerText; Open-W04Activation $partial -Activate; Add-Candidate $partial
+    $d=Get-W04Decision $partial
+    $h=Write-W04Phase $partial $d preserve-intent "savedSource=$plane`nexpectedSaved=$plane`npid=1`n"
+    $h=Write-W04Phase $partial $d saved "intent=$h`nchild=$child`ntree=$tree`nsavedSource=$plane`nsaved=$plane`n"
+    $null=Write-W04Phase $partial $d poweroff-intent "saved=$h`n"
+    Close-Context $partial; $reopened=Open-Context $partial.Root; Open-W04Activation $reopened
+    Reject { Get-W04Decision $reopened } 'never replay'
+    foreach ($version in 1,2) {
+        $badSave=New-Context -Version $version; $owner=$badSave.OwnerText; Open-W04Activation $badSave -Activate; Add-Candidate $badSave
+        $d=Get-W04Decision $badSave
+        $current=if ($version -eq 1) { $plane } else { $live }
+        $h=Write-W04Phase $badSave $d preserve-intent "savedSource=$current`nexpectedSaved=$plane`npid=1`n"
+        $h=Write-W04Phase $badSave $d saved "intent=$h`nchild=$child`ntree=$tree`nsavedSource=$current`nsaved=$plane`n"
+        $h=Write-W04Phase $badSave $d poweroff-intent "saved=$h`n"
+        $null=Write-W04Phase $badSave $d poweroff "intent=$h`nchild=$child`ntree=$tree`nobserved=$at`n"
+        $why=if ($version -eq 1) { 'disconnected.*preserve-intent' } else { 'differs from the predicted rollback' }
+        Reject { Get-W04Decision $badSave } $why
+    }
     foreach ($ctx in $sessions) { Close-Context $ctx }
     Put (Join-Path $legacy "$srcRun.complete") 'incomplete'; $fresh=New-Context; $owner=$fresh.OwnerText
     Reject { Open-W04Activation $fresh -Activate } 'completed protected row'

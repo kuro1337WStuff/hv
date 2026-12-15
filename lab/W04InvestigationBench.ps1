@@ -85,7 +85,7 @@ function Get-W04ActionView($C,$D,[string]$State,[string]$Dvd,$Witness,[string]$C
     $parent=Get-BenchGuid $v.VM.ParentSnapshotId
     $named=@($v.Snaps | Where-Object { $_.Name -ieq $name })
     if (@($v.Snaps | Where-Object { (Get-BenchGuid $_.Id) -ceq $source.Parent }).Count -ne 1 -or (Get-W04SnapshotTree $v.Snaps $Child) -cne $source.Tree) { throw 'Source checkpoint tree mismatch.' }
-    $tree=$source.Tree; $saved=$null; $live=$null
+    $tree=$source.Tree; $saved=$null; $current=$null
     if ($Child) {
         if ($Pending -and !$named.Count -and $parent -cin $source.Parent,$Child -and !@($v.Snaps | Where-Object { [string]$_.Id -ieq $Child }).Count) { return $null }
         if ($parent -cne $Child -or $named.Count -ne 1 -or $named[0].Name -cne $name -or (Get-BenchGuid $named[0].Id) -cne $Child -or
@@ -105,10 +105,14 @@ function Get-W04ActionView($C,$D,[string]$State,[string]$Dvd,$Witness,[string]$C
         }
     } elseif ($named.Count -or $parent -cne $source.Parent) { throw 'Not the original terminal parent.' }
     if ($Terminal) {
-        $frame=Get-W04LiveFrame; $live=Get-W04PlaneHash $frame.ImageData
-        if ($live -cne $Witness.Live) { throw 'Live thumbnail differs from original PNG.' }
+        # The realized VM and a Standard checkpoint are distinct CIM objects.
+        # A host save dims the realized display just like the checkpoint display.
+        $frame=Get-W04LiveFrame; $current=Get-W04PlaneHash $frame.ImageData
+        if ($State -ceq 'Saved') {
+            if ($current -cne $Witness.Saved) { throw 'Working saved thumbnail differs from original PNG prediction.' }
+        } elseif ($current -cne $Witness.Live) { throw 'Live thumbnail differs from original PNG.' }
     }
-    return @{VM=$v.VM; DVD=$v.DVD; Tree=$tree; Live=$live; Saved=$saved}
+    return @{VM=$v.VM; DVD=$v.DVD; Tree=$tree; Current=$current; Saved=$saved}
 }
 
 function Get-W04RetainedView($C,$D,[string]$State,[string]$Dvd,$Witness) {
@@ -121,25 +125,42 @@ function Write-W04BenchPhase($C,$D,[string]$Phase,[string]$Body) {
     return Write-W04Phase $C $D $Phase $Body
 }
 
+# Select the source once, before any intent. Never resume it to take a checkpoint
+# or switch paths after a state change. A refused checkpoint spends the intent.
 function Invoke-W04Preserve($C,$D,$Witness) {
     $dvd=$D.Source.DvdPath; $name="W04 investigation preserved $($D.Source.Run)"
-    $v=Get-W04ActionView $C $D Running $dvd $Witness '' -Terminal
-    $intent=Write-W04BenchPhase $C $D preserve-intent "live=$($v.Live)`nexpectedSaved=$($Witness.Saved)`npid=$PID`n"
-    $v=Get-W04ActionView $C $D Running $dvd $Witness '' -Terminal
+    $state=[string](Get-VM -Id $benchId -ErrorAction Stop).State
+    if ($state -cnotin 'Running','Saved' -or ($state -ceq 'Saved' -and $C.Version -ne 2)) { throw 'Terminal state not covered by the investigation plan.' }
+    $origin=if ($state -ceq 'Saved') { 'savedSource' } else { 'live' }
+    $v=Get-W04ActionView $C $D $state $dvd $Witness '' -Terminal
+    $intent=Write-W04BenchPhase $C $D preserve-intent "$origin=$($v.Current)`nexpectedSaved=$($Witness.Saved)`npid=$PID`n"
+    $v=Get-W04ActionView $C $D $state $dvd $Witness '' -Terminal
     Assert-W04Authority $C
     $ret=@(Checkpoint-VM -VM $v.VM -SnapshotName $name -Passthru -Confirm:$false -ErrorAction Stop)
     if ($ret.Count -ne 1 -or (Get-BenchGuid $ret[0].VMId) -cne $wcVm) { throw 'Uncorroborated checkpoint return.' }
     $child=Get-BenchGuid $ret[0].Id; $clock=[Diagnostics.Stopwatch]::StartNew()
     do {
-        $v=Get-W04ActionView $C $D Running $dvd $Witness $child -Pending -Terminal
+        $v=Get-W04ActionView $C $D $state $dvd $Witness $child -Pending -Terminal
         if ($clock.Elapsed.TotalSeconds -ge 30) { throw 'Checkpoint not verified before timeout; intent spent.' }
         if (!$v) { Start-Sleep -Milliseconds 250 }
     } until ($v)
-    $saved=Write-W04BenchPhase $C $D saved "intent=$intent`nchild=$child`ntree=$($v.Tree)`nlive=$($v.Live)`nsaved=$($v.Saved)`n"
+    $saved=Write-W04BenchPhase $C $D saved "intent=$intent`nchild=$child`ntree=$($v.Tree)`n$origin=$($v.Current)`nsaved=$($v.Saved)`n"
     $power=Write-W04BenchPhase $C $D poweroff-intent "saved=$saved`n"
-    $v=Get-W04ActionView $C $D Running $dvd $Witness $child -Terminal
+    $v=Get-W04ActionView $C $D $state $dvd $Witness $child -Terminal
+    # Both thumbnails were read after the inventory. Recheck the pointer and
+    # tree under the exclusive bench lease; Hyper-V has no conditional discard.
+    $fresh=Get-BenchView $state $dvd '' -FirstBoot -Post154View
+    if ((Get-BenchGuid $fresh.VM.ParentSnapshotId) -cne $child -or (Get-W04SnapshotTree $fresh.Snaps) -cne $v.Tree) {
+        throw 'Rollback inventory changed during terminal verification.'
+    }
     Assert-W04Authority $C
-    $null=Stop-VM -VM $v.VM -TurnOff -Force -Confirm:$false -ErrorAction Stop
+    if ($state -ceq 'Saved') {
+        # Hyper-V's -VMSnapshot parameter would destroy the rollback state.
+        # Only the working VM can transition to Off here.
+        $null=Remove-VMSavedState -VM $fresh.VM -Confirm:$false -ErrorAction Stop
+    } else {
+        $null=Stop-VM -VM $fresh.VM -TurnOff -Force -Confirm:$false -ErrorAction Stop
+    }
     $v=Get-W04ActionView $C $D Off $dvd $Witness $child
     $null=Write-W04BenchPhase $C $D poweroff "intent=$power`nchild=$child`ntree=$($v.Tree)`nobserved=$([datetime]::UtcNow.Ticks)`n"
 }

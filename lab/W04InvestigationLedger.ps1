@@ -11,16 +11,23 @@ function Get-W04CampaignRoot([string]$Campaign) {
 
 function Get-W04Plan([string]$Path) {
     $f=Get-WindowsCampaignFile -Path $Path -Text
-    $m=[regex]::Match($f.Text,"\Aw04-investigation-v1\ncampaign=($wcRun)\nbench=A\nvm=$wcVm\nissue=219\ngate=W04\nexpires=($wcUtc)\nattempts=([1-9][0-9]{0,2})\nfirstTrial=([1-9][0-9]{0,8})\nsourceRun=($wcRun)\nsourceBoot=($wcHash)\nsourceFrame=($wcHash)\nsourceMedia=($wcHash)\nsourceParent=($wcGuid)\nsourceTree=($wcHash)\nmanifest=($wcHash)\npolicy=($wcHash)\n\z")
+    $m=[regex]::Match($f.Text,"\Aw04-investigation-v(?<version>[12])\ncampaign=($wcRun)\nbench=A\nvm=$wcVm\nissue=219\ngate=W04\nexpires=($wcUtc)\nattempts=([1-9][0-9]{0,2})\nfirstTrial=([1-9][0-9]{0,8})\nsourceRun=($wcRun)\nsourceBoot=($wcHash)\nsourceFrame=($wcHash)\nsourceMedia=($wcHash)\nsourceParent=($wcGuid)\nsourceTree=($wcHash)\nmanifest=($wcHash)\npolicy=($wcHash)\n\z")
     if (!$m.Success) { throw 'Expected an exact LF-only, A/#219/W04 investigation plan.' }
     $g=$m.Groups
-    $c=@{Campaign=$g[1].Value; Expires=$g[2].Value; MaxAttempts=[int]$g[3].Value; FirstTrial=[int]$g[4].Value;
+    $c=@{Version=[int]$g['version'].Value; Campaign=$g[1].Value; Expires=$g[2].Value; MaxAttempts=[int]$g[3].Value; FirstTrial=[int]$g[4].Value;
         SourceRun=$g[5].Value; SourceBoot=$g[6].Value; SourceFrame=$g[7].Value; SourceMedia=$g[8].Value; SourceParent=$g[9].Value;
         SourceTree=$g[10].Value; ManifestSha256=$g[11].Value; PolicySha256=$g[12].Value; PlanSha256=$f.Hash; VmId=$wcVm;
         Scope='w04-investigation'; Rows=@(@{gate='W04'}); Inputs=@{}}
     if ($c.MaxAttempts -lt 2 -or $c.MaxAttempts -gt 256 -or $c.Campaign -cin $c.SourceRun,('0'*32) -or $c.SourceRun -ceq ('0'*32) -or $c.SourceParent -ceq [guid]::Empty.ToString()) { throw 'Invalid investigation budget or identity.' }
     $c.Expiry=ConvertTo-WindowsCampaignTime $c.Expires
-    $c.OwnerText="AUTHORIZE W04 INVESTIGATION v1: ledger=13 bench=A vm=HV-SVM-L1-A:$wcVm campaign=$($c.Campaign) plan=$($c.PlanSha256) manifest=$($c.ManifestSha256) policy=$($c.PolicySha256) expires=$($c.Expires) attempts=$($c.MaxAttempts) first-trial=$($c.FirstTrial) source-boot=$($c.SourceBoot); one task decision covers manager-directed host builds, tests and fixes, guest boots, captures, checkpoints, fresh verification, manager review, reports, publication and handoffs. Manager may select new commit and hash-pinned guest ISO revisions for 219/W04 after activation; these and foreground operator restarts are not scope changes. Preserve and verify the attributed running terminal, TurnOff once, independently verify Off, mount and cold boot once per slot. Foreground only; B held; STOP veto; no retries, W05 or other targets. Goal requires reviewed same-run L2 kernel evidence."
+    # Replay historical v1 activations byte for byte. Only a new plan can cover
+    # removing the working saved state after verifying a separate rollback point.
+    $preservation=if ($c.Version -eq 2) {
+        'Preserve the attributed Running or Saved terminal in a new Standard checkpoint. Verify and retain that Saved child before one TurnOff (Running) or removal of only the working VM saved state (Saved)'
+    } else {
+        'Preserve and verify the attributed running terminal, TurnOff once'
+    }
+    $c.OwnerText="AUTHORIZE W04 INVESTIGATION v$($c.Version): ledger=13 bench=A vm=HV-SVM-L1-A:$wcVm campaign=$($c.Campaign) plan=$($c.PlanSha256) manifest=$($c.ManifestSha256) policy=$($c.PolicySha256) expires=$($c.Expires) attempts=$($c.MaxAttempts) first-trial=$($c.FirstTrial) source-boot=$($c.SourceBoot); one task decision covers manager-directed host builds, tests and fixes, guest boots, captures, checkpoints, fresh verification, manager review, reports, publication and handoffs. Manager may select new commit and hash-pinned guest ISO revisions for 219/W04 after activation; these and foreground operator restarts are not scope changes. $preservation, independently verify Off, mount and cold boot once per slot. Foreground only; B held; STOP veto; no retries, W05 or other targets. Goal requires reviewed same-run L2 kernel evidence."
     return $c
 }
 
@@ -47,7 +54,7 @@ function Read-W04Input($C,[string]$Root,[string]$Leaf,[switch]$Text) {
 }
 
 function Get-W04ActivationText($C,[string]$Issued) {
-    return "w04-investigation-activation-v1`nledger=13`nowner=kuro1337WStuff`ncomment=$($C.GrantId)`nissued=$Issued`nbody=$($C.OwnerText)`n"
+    return "w04-investigation-activation-v$($C.Version)`nledger=13`nowner=kuro1337WStuff`ncomment=$($C.GrantId)`nissued=$Issued`nbody=$($C.OwnerText)`n"
 }
 
 function Assert-W04InstallBinding($C) {
@@ -116,7 +123,7 @@ function Write-W04Record($C,[string]$Leaf,[string]$Text) {
 
 function Get-W04PhaseHead($C,$D,[string]$Phase) {
     $s=$D.Source
-    return "w04-phase-v1 $Phase`nplan=$($C.PlanSha256)`ngrant=$($C.GrantId)`nslot=$($D.Slot)`nrun=$($D.Row.Run)`ncandidate=$($D.Row.CandidateHash)`npriorReview=$($D.PriorReview)`nsource=$($s.Run) $($s.Boot) $($s.Frame) $($s.Media) $($s.Parent) $($s.Tree)`n"
+    return "w04-phase-v$($C.Version) $Phase`nplan=$($C.PlanSha256)`ngrant=$($C.GrantId)`nslot=$($D.Slot)`nrun=$($D.Row.Run)`ncandidate=$($D.Row.CandidateHash)`npriorReview=$($D.PriorReview)`nsource=$($s.Run) $($s.Boot) $($s.Frame) $($s.Media) $($s.Parent) $($s.Tree)`n"
 }
 
 function Write-W04Phase($C,$D,[string]$Phase,[string]$Body) {
@@ -180,9 +187,12 @@ function Get-W04LedgerState($C,$Source) {
         foreach ($phase in $w04Phases) { if (!$files.Remove("slot-$n.$phase")) { break }; $count++ }
         if (!$count) { $d.Action='Preserve'; break }
         if ($count -notin 4,5,8) { throw "Partial slot $n effect intent: spent, never replay." }
-        $intent=Read-W04Phase $C $d 'preserve-intent' "live=($wcHash)\nexpectedSaved=($wcHash)\npid=([1-9][0-9]{0,9})\n"
-        $live=$intent.Values[1].Value; $plane=$intent.Values[2].Value; $d.ApplyPid=[int]$intent.Values[3].Value
-        $saved=Read-W04Phase $C $d saved "intent=$($intent.Hash)\nchild=($wcGuid)\ntree=($wcHash)\nlive=$live\nsaved=$plane\n"
+        $origins=if ($C.Version -eq 2) { 'live|savedSource' } else { 'live' }
+        $intent=Read-W04Phase $C $d 'preserve-intent' "($origins)=($wcHash)\nexpectedSaved=($wcHash)\npid=([1-9][0-9]{0,9})\n"
+        $origin=$intent.Values[1].Value; $current=$intent.Values[2].Value; $plane=$intent.Values[3].Value; $d.ApplyPid=[int]$intent.Values[4].Value
+        if ($origin -ceq 'savedSource' -and $current -cne $plane) { throw 'Working saved state differs from the predicted rollback display.' }
+        $saved=Read-W04Phase $C $d saved "intent=$($intent.Hash)\nchild=($wcGuid)\ntree=($wcHash)\n$origin=$current\nsaved=$plane\n"
+        $d.PreservedState=if ($origin -ceq 'savedSource') { 'Saved' } else { 'Running' }
         $child=$saved.Values[1].Value; $tree=$saved.Values[2].Value
         if ($parents.ContainsKey($child) -or $child -ceq [guid]::Empty.ToString() -or $tree -ceq $Source.Tree) { throw 'Saved witness does not identify a new retained child and tree.' }
         $parents.Add($child,$true); $d.SavedChild=$child; $d.SavedTree=$tree; $d.SavedPlane=$plane

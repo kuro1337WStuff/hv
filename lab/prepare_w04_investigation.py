@@ -65,7 +65,7 @@ def prepare(a):
     manifest = ''.join(f'{digest(store / name)}  {name}\n' for name in SCRIPTS).encode('ascii')
     save_new(store / 'code.manifest', manifest)
     save_new(a.out / 'windows_l2.proposed.json', proposal)
-    save_new(store / 'campaign.plan', record('w04-investigation-v1', campaign=campaign, bench='A', vm=vm,
+    save_new(store / 'campaign.plan', record('w04-investigation-v2', campaign=campaign, bench='A', vm=vm,
              issue=219, gate='W04', expires=a.expires, attempts=a.attempts, firstTrial=a.first_trial, **baseline,
              manifest=hashlib.sha256(manifest).hexdigest(), policy=hashlib.sha256(proposal).hexdigest()))
     print(f'Review only: {store / "campaign.plan"}  SHA256={digest(store / "campaign.plan")}')
@@ -119,7 +119,7 @@ def review(a):
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(required=True)
-    plan = sub.add_parser('plan', help='prepare the task once, before asking the owner')
+    plan = sub.add_parser('plan', help='prepare a new rollback-first campaign for review')
     plan.add_argument('board', type=Path)
     plan.add_argument('out', type=Path)
     for key in ('expires', 'source-run', 'source-boot', 'source-frame', 'source-media', 'source-parent', 'source-tree'):
