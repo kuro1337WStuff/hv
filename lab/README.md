@@ -30,6 +30,16 @@ For all five standalone profiles in dependency order, use `python lab/hv_queue.p
 
 For a manual handoff instead, `run --stage-only` builds/stages without starting a worker and prints a command for an existing administrator console. Staging is not a guest PASS.
 
+### Prepare an installed disk offline
+
+Use a detached, read-only, independently verified export outside the checkout. Do not supply a live disk, the reference VM's checkpoint chain or a physical drive. With Python 3.11+, run `python lab/stage_installed_disk.py SOURCE.vhdx EXPECTED_SHA256 NEW.map` under a private local directory. Take `EXPECTED_SHA256` from the original export record. The command prints the new map's SHA-256. Keep both pins and the map private. It neither copies the payload nor attaches a disk. Never reuse a partial output.
+
+The [VHDX](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-vhdx/83e061f8-f6e2-4de1-91bd-5d518a43d477) profile is a clean, parentless 48 GiB dynamic disk with 512/4096-byte sectors, 32 MiB blocks and a dense payload after the first 4 MiB. Other layouts require separate review. The map binds the original digest to 1,536 little-endian block numbers. Zero reads as zeros; number one starts at the first payload byte. Container metadata is never sector zero.
+
+For a new host view, verify both file hashes and the exact `InstalledDiskMap` size before `disk_open` in [installed_disk.h](installed_disk.h). Keep both inputs immutable. Allocate `InstalledDisk` outside the stack and provide up to 1 GiB of private memory for writes. `disk_read` and `disk_write` take a starting 512-byte LBA and a nonzero byte count in whole sectors. A write that needs more 4 KiB pages than remain fails without changing any sector. `disk_reset` discards all changes, including EFI partition writes. It does not erase the caller's storage. This is a host control, not a controller, a VM launch option or a Windows boot result.
+
+Run `python -m unittest lab.tests.test_stage_installed_disk` and compile `lab/tests/installed_disk_test.c` with `cc -std=c11 -O2 -Wall -Wextra -Werror` or `cl /std:c11 /W4 /WX` on x64. Run the resulting executable. Neither test needs Windows media.
+
 ### Test profiles
 
 `l1-handoff` tests L1 without an L2 guest. Run `python lab/hv_queue.py run --session --rebuild l1-handoff`. Use a fresh session that supports serial capture, or omit `--session` to use a one-batch worker. The VM must already expose COM1 at `\\.\pipe\HV-SVM-L1-COM1`; close any serial viewer first. The worker requests evidence after boot and saves `l1-handoff.serial` in the run directory. Acceptance requires the ordered handoff, memory ownership, expected allocation failure and halt markers **and** the matching framebuffer terminal. A screenshot alone is not a serial test.
