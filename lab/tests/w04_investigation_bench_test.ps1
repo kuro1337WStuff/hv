@@ -49,7 +49,9 @@ function Get-HvConsoleFrame($VmId) {
         $image=$script:saved
         if ($mode -ceq 'SavedLostDuringFrame' -and $phases.ContainsKey('poweroff-intent')) { $snaps.RemoveAt(1) }
     }
-    return @{VmId=$VmId;Width=1024;Height=768;ImageData=$image;CapturedUtc=[datetime]::UtcNow}
+    $captured=[datetime]::UtcNow
+    if ($script:vm -and $mode -ceq 'StaleCapture' -and $phases.ContainsKey('start-intent')) { $captured=$script:sampleStart }
+    return @{VmId=$VmId;Width=1024;Height=768;ImageData=$image;CapturedUtc=$captured}
 }
 function Get-VMDvdDrive($VMSnapshot,$ErrorAction) {
     Check ($VMSnapshot.Id -ceq $child) 'wrong snapshot DVD query'
@@ -95,7 +97,15 @@ function Start-VM($VM,[switch]$Confirm,$ErrorAction) {
     Check ($log[-1] -ceq 'guard' -and $phases.ContainsKey('start-intent') -and $VM.Id -ceq $wcVm -and $VM.State -ceq 'Off' -and $disc.Path -ceq $newIso -and !$Confirm) 'bad start edge'
     $log.Add('start'); $VM.State='Running'; if ($mode -ceq 'StartUncertain') { throw 'uncertain start' }
 }
-function Wait-W04Capture($C,$Clock,$At) { Assert-W04Authority $C; $log.Add("sample$At") }
+function Wait-W04Capture($C,$Clock,$At) {
+    Assert-W04Authority $C; $log.Add("sample$At")
+    # Compress the real sampling intervals, but still cross a Windows clock
+    # tick. Two back-to-back UtcNow reads can otherwise be identical on CI.
+    $script:sampleStart=[datetime]::UtcNow
+    if (![Threading.SpinWait]::SpinUntil([Func[bool]]{ [datetime]::UtcNow -gt $script:sampleStart },1000)) {
+        throw 'Fixture clock did not advance.'
+    }
+}
 function FileHash($Path) { return (Get-FileHash -LiteralPath $Path).Hash.ToLowerInvariant() }
 $top=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('w04-bench-'+[guid]::NewGuid().ToString('N')))).FullName
 try {
@@ -110,7 +120,7 @@ try {
     $vm=$null
     $png=Join-Path $src "$run.console-15.png"; Save-HvConsoleFrame (Get-HvConsoleFrame ([guid]$wcVm)) $png
     $source=@{Run=$run;FramePath=$png;Frame=(FileHash $png);DvdPath=$oldIso;Media=$oldPin;Parent=$parentId;Tree=(Get-WindowsCampaignLineHash @("$parentId||off"))}
-    foreach ($mode in 'WrongTarget','ForeignSnapshot','WrongLive','WrongSaved','WrongCim','WrongDvdChild','WrongDvdAddress','Veto','Uncertain','StartUncertain','Good',
+    foreach ($mode in 'WrongTarget','ForeignSnapshot','WrongLive','WrongSaved','WrongCim','WrongDvdChild','WrongDvdAddress','Veto','Uncertain','StartUncertain','StaleCapture','Good',
         'Paused','SavedV1','SavedWrongSource','SavedDrift','SavedUncertain','SavedChildChanged','SavedVeto','SavedLostDuringFrame',
         'SavedLostChild','SavedRemoveUncertain','SavedGood') {
         $ctx=@{Version=2;Root=(New-Item -ItemType Directory -Path (Join-Path $top $mode)).FullName}; $null=New-Item -ItemType Directory -Path (Join-Path $ctx.Root 'media')
@@ -160,6 +170,11 @@ try {
             Refuses { Invoke-W04BenchAction $ctx $d } 'uncertain start'
             Refuses { Invoke-W04BenchAction $ctx $d } 'unexpected fixture inventory'
             Check ((@($log | Where-Object { $_ -cne 'guard' }) -join ',') -ceq 'boot-intent,mount,start-intent,start') 'retried uncertain start'; continue
+        }
+        if ($mode -ceq 'StaleCapture') {
+            Refuses { Invoke-W04BenchAction $ctx $d } 'Stale or late capture'
+            Check (!$phases.ContainsKey('boot') -and ![IO.File]::Exists((Join-Path $ctx.Root "$rowRun.console-1.png"))) 'stale frame credited'
+            continue
         }
         Invoke-W04BenchAction $ctx $d
         Check ((@($log | Where-Object { $_ -cne 'guard' }) -join ',') -ceq 'boot-intent,mount,start-intent,start,sample1,sample5,sample15,boot') 'wrong boot evidence order'
