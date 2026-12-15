@@ -324,9 +324,15 @@ Use `Invoke-W04Investigation.ps1` for a **new task campaign**, not to extend a s
 | State | Who acts next | Action under the existing approval |
 | --- | --- | --- |
 | `NeedCandidate` | Manager and build worker | Diagnose the previous evidence; test an in-scope change; package its commit, ISO hash, predecessor boot hash and the observation to look for. |
-| `Preserve` / `VerifyOff` / `Boot` | Foreground runner | Verify the source terminal and new Saved checkpoint, power off once, verify Off in a fresh process, then boot and capture the selected image. |
+| `Preserve` / `VerifyOff` / `Boot` | Foreground runner | Retain a verified rollback checkpoint, reach Off once, verify Off in a fresh process, then cold boot and capture the selected image. |
 | `NeedReview` | Manager or evidence reviewer | Check the actual same-run evidence. Record `iterate`, `hold` or `goal`. `iterate` advances to another build; it is **not** a kernel pass. |
 | `Done` / `Exhausted` / hold or veto | Manager | Report the result or exact release condition. Do not replay partial effects, extend an expired lease or treat missing evidence as success. |
+
+**Host shutdown before preservation.** New v2 campaigns cover a Running or Saved terminal at `Preserve` before any slot intent. The runner compares the current display with the corresponding prediction from the previous boot's final PNG and checks the original parent, tree and DVD. It creates one [Standard checkpoint](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/checkpoints) and verifies the new Saved child's identity, parent, media and display before changing power state. The older parent alone cannot protect the current terminal.
+
+Keep the runner as the only writer. It rechecks the VM's parent and checkpoint tree after reading both displays, but Hyper-V does not make that check and the power change atomic. For Running the runner issues one `TurnOff`. For Saved it [removes only the working VM's saved state](https://learn.microsoft.com/en-us/powershell/module/hyper-v/remove-vmsavedstate), leaving the checkpoint intact. It never starts the old guest to take a checkpoint. Both paths recheck the child at Off and in a fresh process before changing media.
+
+A provider refusal, changed state, missing child, partial intent or veto stops the run without a second attempt. Keep the evidence and checkpoint; never auto-apply it. An existing v1 plan still requires Running. A new runner does not amend an installed grant or release a held bench.
 
 **Before activation (manager):** use `python lab/prepare_w04_investigation.py plan --help`. Bind the protected predecessor's boot, run, final PNG and media SHA-256, its actual current parent, and SHA-256 of the sorted `id|parent|state` snapshot rows (lowercase, LF-terminated ASCII; empty missing parent). Pick a budget for the task, **not one attempt per approval**. `plan` writes a fresh ID directory and a separate proposed board; it does not install, release or activate anything. `.\lab\Invoke-W04Investigation.ps1 -ReviewPlan <new-directory>\campaign.plan` returns the digest and exact owner decision for #13. Never sign a plan on the owner's behalf.
 

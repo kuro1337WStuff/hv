@@ -1,4 +1,5 @@
 #Requires -Version 5.1
+
 <#
 .SYNOPSIS
 Review or resume a task-scoped Windows L2 investigation on isolated bench A.
@@ -6,8 +7,12 @@ Review or resume a task-scoped Windows L2 investigation on isolated bench A.
 -ReviewPlan reads data only. -Activate verifies one owner decision for the task;
 -Execute then uses its protected local activation across candidate builds and
 process restarts. There is no listener, elevation or execution of ticket code.
+A v2 plan permits preservation from Running or Saved before a slot's first
+intent. The runner verifies a new Standard checkpoint of the original terminal
+before it powers off or removes the working saved state. It never restores a
+checkpoint or resumes the source. Earlier plans retain their original scope.
 .PARAMETER PlanSha256
-Independently reviewed SHA-256 of the installed plan, required for every action.
+Independently reviewed SHA-256 of the installed plan, required for installed actions.
 .PARAMETER VerifyOff
 Internal foreground handoff. Only a new native process may verify saved-to-Off.
 #>
@@ -101,7 +106,7 @@ if ($mode -eq 'Review') {
     . (Join-Path $PSScriptRoot 'WindowsBootCampaign.ps1')
     . (Join-Path $PSScriptRoot 'W04InvestigationLedger.ps1')
     $p=Get-W04Plan ([IO.Path]::GetFullPath($ReviewPlan))
-    [pscustomobject]@{Action='ReviewOnly';Campaign=$p.Campaign;PlanSha256=$p.PlanSha256;ManifestSha256=$p.ManifestSha256;PolicySha256=$p.PolicySha256;Attempts=$p.MaxAttempts;Expires=$p.Expires;OwnerText=$p.OwnerText}
+    [pscustomobject]@{Action='ReviewOnly';Version=$p.Version;Campaign=$p.Campaign;PlanSha256=$p.PlanSha256;ManifestSha256=$p.ManifestSha256;PolicySha256=$p.PolicySha256;Attempts=$p.MaxAttempts;Expires=$p.Expires;OwnerText=$p.OwnerText}
     return
 }
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess) { throw 'Use native 64-bit Windows PowerShell 5.1.' }

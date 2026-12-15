@@ -6,7 +6,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 # Fail before module autoload even if an entrypoint regresses into a live call.
 function Deny-LiveProvider { throw "Host scenario forbids $($MyInvocation.InvocationName)." }
-foreach ($name in 'Get-VM','Checkpoint-VM','Start-VM','Stop-VM','Restore-VMSnapshot','Set-VMDvdDrive','Set-VMFirmware',
+foreach ($name in 'Get-VM','Checkpoint-VM','Start-VM','Stop-VM','Remove-VMSavedState','Restore-VMSnapshot','Set-VMDvdDrive','Set-VMFirmware',
     'Get-CimInstance','Get-CimAssociatedInstance','Invoke-CimMethod','Invoke-WebRequest','Invoke-RestMethod') {
     Set-Alias -Scope Script -Name $name -Value Deny-LiveProvider
 }
@@ -131,15 +131,17 @@ function Invoke-W04BenchAction($C,$D) {
     Check ($s.Run -ceq $machine.run -and $s.Boot -ceq $machine.boot -and $s.Frame -ceq $machine.frame -and $s.Media -ceq $machine.media) 'wrong source for retained machine'
     switch -CaseSensitive ($D.Action) {
         Preserve {
-            Check ($machine.state -ceq 'Running' -and $machine.parent -ceq $s.Parent -and $machine.tree -ceq $s.Tree) 'preserve is not the attributed Running terminal'
+            Check ($machine.state -cin 'Running','Saved' -and $machine.parent -ceq $s.Parent -and $machine.tree -ceq $s.Tree) 'preserve is not the attributed terminal'
             Check ((Get-Digest $s.FramePath) -ceq $s.Frame -and (Get-Digest $s.DvdPath) -ceq $s.Media) 'preserve did not retain source artifacts'
             $live=Get-WindowsCampaignLineHash @("live:$($s.Frame)"); $saved=Get-WindowsCampaignLineHash @("saved:$($s.Frame)")
-            $intent=Write-W04Phase $C $D 'preserve-intent' "live=$live`nexpectedSaved=$saved`npid=$PID`n"
+            $working=if ($machine.state -ceq 'Saved') { "savedSource=$saved" } else { "live=$live" }
+            $intent=Write-W04Phase $C $D 'preserve-intent' "$working`nexpectedSaved=$saved`npid=$PID`n"
             $child=[guid]::NewGuid().ToString('D'); $tree=Get-WindowsCampaignLineHash @($s.Tree,"$child|$($s.Parent)|Saved")
             Event $n 'checkpoint'; $machine.parent=$child; $machine.tree=$tree; Save-Machine $machine
-            $receipt=Write-W04Phase $C $D 'saved' "intent=$intent`nchild=$child`ntree=$tree`nlive=$live`nsaved=$saved`n"
+            $receipt=Write-W04Phase $C $D 'saved' "intent=$intent`nchild=$child`ntree=$tree`n$working`nsaved=$saved`n"
             $turnoff=Write-W04Phase $C $D 'poweroff-intent' "saved=$receipt`n"
-            Event $n 'turnoff'; $machine.state='Off'; Save-Machine $machine
+            if ($machine.state -ceq 'Saved') { Event $n 'remove-working-save' } else { Event $n 'turnoff' }
+            $machine.state='Off'; Save-Machine $machine
             $null=Write-W04Phase $C $D 'poweroff' "intent=$turnoff`nchild=$child`ntree=$tree`nobserved=$([datetime]::UtcNow.Ticks)`n"
         }
         VerifyOff {
@@ -239,7 +241,7 @@ try {
 
     $issued=[datetime]::UtcNow.AddMinutes(-1).ToString("yyyy-MM-ddTHH:mm:ssZ")
     $expires=[datetime]::UtcNow.AddHours(1).ToString("yyyy-MM-ddTHH:mm:ssZ")
-    $planLines=@('w04-investigation-v1',"campaign=$campaignId",'bench=A',"vm=$wcVm",'issue=219','gate=W04',"expires=$expires",'attempts=2','firstTrial=170',
+    $planLines=@('w04-investigation-v2',"campaign=$campaignId",'bench=A',"vm=$wcVm",'issue=219','gate=W04',"expires=$expires",'attempts=2','firstTrial=170',
         "sourceRun=$priorRun","sourceBoot=$($source.Boot)","sourceFrame=$priorFrame","sourceMedia=$priorMedia","sourceParent=$priorParent","sourceTree=$($source.Tree)",
         "manifest=$(Get-Digest $manifestPath)","policy=$(Get-Digest $boardPath)")
     $planText=($planLines -join "`n")+"`n"; Put $planPath $planText
@@ -303,6 +305,8 @@ try {
     Put $two.Path $two.Text.Replace("priorBoot=$($firstState.boot)","priorBoot=$($source.Boot)")
     Must-Refuse { Step } 'revision based on stale diagnostic' 'stale.*candidate'
     Put $two.Path $two.Text
+    # A host shutdown saved the first terminal before any second-slot intent.
+    $firstState.state='Saved'; Save-Machine $firstState
     Drive-Slot 2
     $secondState=ConvertFrom-Json ([IO.File]::ReadAllText($statePath))
     Check ($secondState.state -ceq 'Running' -and $secondState.run -ceq $two.Run -and $secondState.media -ceq $two.Iso) 'second run did not use the revised media'
@@ -313,7 +317,8 @@ try {
     Put $three.Media $three.Bytes; Put $three.Path $three.Text
     Must-Refuse { Step } 'third candidate on a two-attempt lease' 'unexpected|future artifact|budget'
     $trace=foreach ($n in 1,2) {
-        foreach ($effect in 'dispatch-Preserve','checkpoint','turnoff','dispatch-VerifyOff','verify-off','dispatch-Boot','mount','start','capture-1','capture-5','capture-15') { "${n}:$effect" }
+        $transition=if ($n -eq 1) { 'turnoff' } else { 'remove-working-save' }
+        foreach ($effect in 'dispatch-Preserve','checkpoint',$transition,'dispatch-VerifyOff','verify-off','dispatch-Boot','mount','start','capture-1','capture-5','capture-15') { "${n}:$effect" }
     }
     Check ((Get-Trace) -ceq (($trace -join "`n")+"`n")) 'wrong retention, independent verification, boot or capture order/count'
     Check ([IO.File]::ReadAllText($ownerReads) -ceq "$grantSelector`n") 'expected exactly one online owner read across both builds and all processes'

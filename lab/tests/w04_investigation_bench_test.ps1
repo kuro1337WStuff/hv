@@ -22,13 +22,20 @@ function Assert-WindowsCampaignProtection($Path,$Root) {
 }
 function Assert-W04Authority($C) {
     Check ([object]::ReferenceEquals($ctx,$C)) 'wrong lease'
-    if ($mode -ceq 'Veto' -and $phases.ContainsKey('poweroff-intent')) { throw 'fixture veto' }
+    if ($mode -cin 'Veto','SavedVeto' -and $phases.ContainsKey('poweroff-intent')) { throw 'fixture veto' }
     $log.Add('guard')
 }
 function Write-W04Phase($C,$D,$Phase,$Body) {
     Check ($log[-1] -ceq 'guard' -and $Body.EndsWith("`n")) 'unguarded record'
     if ($phases.ContainsKey($Phase)) { throw 'spent phase' }
-    $phases.Add($Phase,$Body); $log.Add($Phase); return (Get-WindowsCampaignLineHash @($Phase))
+    $phases.Add($Phase,$Body); $log.Add($Phase)
+    if ($mode -ceq 'SavedDrift' -and $Phase -ceq 'preserve-intent') { $vm.State='Running' }
+    if ($mode -ceq 'SavedChildChanged' -and $Phase -ceq 'poweroff-intent') { $snaps[1].State='Off' }
+    return (Get-WindowsCampaignLineHash @($Phase))
+}
+function Get-VM($Id,$ErrorAction) {
+    Check ($Id -eq [guid]$wcVm -and $ErrorAction -ceq 'Stop') 'wrong power state selector'
+    return $vm
 }
 function Get-BenchView($State,$DvdPath,$DriveId,[switch]$FirstBoot,[switch]$Post154View) {
     Check ($FirstBoot -and $Post154View -and !$DriveId -and $benchId -eq [guid]$wcVm -and $benchName -ceq 'HV-SVM-L1-A') 'wrong shared inventory selector'
@@ -37,7 +44,12 @@ function Get-BenchView($State,$DvdPath,$DriveId,[switch]$FirstBoot,[switch]$Post
 }
 function Get-HvConsoleFrame($VmId) {
     Check ($VmId -eq [guid]$wcVm) 'wrong live selector'
-    return @{VmId=$VmId;Width=1024;Height=768;ImageData=$script:live;CapturedUtc=[datetime]::UtcNow}
+    $image=$script:live
+    if ($script:vm -and $script:vm.State -ceq 'Saved' -and $mode -cne 'SavedWrongSource') {
+        $image=$script:saved
+        if ($mode -ceq 'SavedLostDuringFrame' -and $phases.ContainsKey('poweroff-intent')) { $snaps.RemoveAt(1) }
+    }
+    return @{VmId=$VmId;Width=1024;Height=768;ImageData=$image;CapturedUtc=[datetime]::UtcNow}
 }
 function Get-VMDvdDrive($VMSnapshot,$ErrorAction) {
     Check ($VMSnapshot.Id -ceq $child) 'wrong snapshot DVD query'
@@ -59,9 +71,17 @@ function Invoke-CimMethod($InputObject,$MethodName,$Arguments,$ErrorAction) {
 }
 function Checkpoint-VM($VM,$SnapshotName,[switch]$Passthru,[switch]$Confirm,$ErrorAction) {
     Check ($log[-1] -ceq 'guard' -and $phases.ContainsKey('preserve-intent') -and $Passthru -and !$Confirm -and $VM.Id -ceq $wcVm) 'checkpoint before guarded intent'
-    $log.Add('checkpoint'); if ($mode -ceq 'Uncertain') { throw 'uncertain provider result' }
+    $log.Add('checkpoint'); if ($mode -cin 'Uncertain','SavedUncertain') { throw 'uncertain provider result' }
     $s=@{VMId=$wcVm;Id=$child;ParentSnapshotId=$parentId;Name=$SnapshotName;SnapshotType='Standard';State='Saved'}
     $snaps.Add($s); $VM.ParentSnapshotId=$child; return $s
+}
+function Remove-VMSavedState($VM,$VMSnapshot,[switch]$Confirm,$ErrorAction) {
+    Check (!$VMSnapshot -and [object]::ReferenceEquals($VM,$script:vm) -and $VM.State -ceq 'Saved' -and !$Confirm -and $ErrorAction -ceq 'Stop') 'not the working saved VM'
+    Check ($log[-1] -ceq 'guard' -and $phases.ContainsKey('poweroff-intent') -and $phases.saved.Contains("savedSource=$(Get-W04PlaneHash $script:saved)`n")) 'no guarded saved-source proof'
+    Check ($VM.ParentSnapshotId -ceq $child -and $snaps[1].State -ceq 'Saved') 'no rollback point'
+    $log.Add('remove-working-save'); $VM.State='Off'
+    if ($mode -ceq 'SavedLostChild') { $snaps.RemoveAt(1) }
+    if ($mode -ceq 'SavedRemoveUncertain') { throw 'uncertain working state removal' }
 }
 function Stop-VM($VM,[switch]$TurnOff,[switch]$Force,[switch]$Confirm,$ErrorAction) {
     Check ($log[-1] -ceq 'guard' -and $phases.ContainsKey('poweroff-intent') -and $TurnOff -and $Force -and !$Confirm -and $VM.Id -ceq $wcVm) 'TurnOff without Saved intent'
@@ -87,16 +107,30 @@ try {
     $fixtureSuffix='DC6B10A6-E4B8-4986-811E-7960418A3DDB\0\0\D'
     $live=[byte[]]::new(1024*768*2+5); $saved=[byte[]]::new($live.Length); $live[0]=99; $saved[0]=44
     $live[5]=0x6d; $live[6]=0xd7; $saved[5]=0xa6; $saved[6]=0x6b
+    $vm=$null
     $png=Join-Path $src "$run.console-15.png"; Save-HvConsoleFrame (Get-HvConsoleFrame ([guid]$wcVm)) $png
     $source=@{Run=$run;FramePath=$png;Frame=(FileHash $png);DvdPath=$oldIso;Media=$oldPin;Parent=$parentId;Tree=(Get-WindowsCampaignLineHash @("$parentId||off"))}
-    foreach ($mode in 'WrongTarget','ForeignSnapshot','WrongLive','WrongSaved','WrongCim','WrongDvdChild','WrongDvdAddress','Veto','Uncertain','StartUncertain','Good') {
-        $ctx=@{Root=(New-Item -ItemType Directory -Path (Join-Path $top $mode)).FullName}; $null=New-Item -ItemType Directory -Path (Join-Path $ctx.Root 'media')
+    foreach ($mode in 'WrongTarget','ForeignSnapshot','WrongLive','WrongSaved','WrongCim','WrongDvdChild','WrongDvdAddress','Veto','Uncertain','StartUncertain','Good',
+        'Paused','SavedV1','SavedWrongSource','SavedDrift','SavedUncertain','SavedChildChanged','SavedVeto','SavedLostDuringFrame',
+        'SavedLostChild','SavedRemoveUncertain','SavedGood') {
+        $ctx=@{Version=2;Root=(New-Item -ItemType Directory -Path (Join-Path $top $mode)).FullName}; $null=New-Item -ItemType Directory -Path (Join-Path $ctx.Root 'media')
         $newIso=Join-Path $ctx.Root "media\$newPin.iso"; [IO.File]::WriteAllBytes($newIso,$targetBytes)
         $vm=@{Id=$wcVm;Name='HV-SVM-L1-A';State='Running';ParentSnapshotId=$parentId}; $disc=@{Id="Microsoft:$($wcVm.ToUpperInvariant())\$fixtureSuffix";Path=$oldIso}
         $snaps=[Collections.Generic.List[object]]::new(); $snaps.Add(@{VMId=$wcVm;Id=$parentId;ParentSnapshotId=$null;State='Off';SnapshotType='Standard';Name='source'})
         $log=[Collections.Generic.List[string]]::new(); $phases=@{}; $d=@{Action='Preserve';Source=$source;Row=@{Run=$rowRun;Sha256=$newPin}}
         $live[-1]=0; $saved[-1]=0
+        if ($mode.StartsWith('Saved')) { $vm.State='Saved' }
         switch ($mode) {
+            Paused { $vm.State='Paused'; Refuses { Invoke-W04BenchAction $ctx $d } 'not covered' }
+            SavedV1 { $ctx.Version=1; Refuses { Invoke-W04BenchAction $ctx $d } 'not covered' }
+            SavedWrongSource { Refuses { Invoke-W04BenchAction $ctx $d } 'Working saved thumbnail' }
+            SavedDrift { Refuses { Invoke-W04BenchAction $ctx $d } 'unexpected fixture inventory' }
+            SavedUncertain { Refuses { Invoke-W04BenchAction $ctx $d } 'uncertain provider'; Refuses { Invoke-W04BenchAction $ctx $d } 'spent phase' }
+            SavedChildChanged { Refuses { Invoke-W04BenchAction $ctx $d } 'checkpoint identity' }
+            SavedVeto { Refuses { Invoke-W04BenchAction $ctx $d } 'fixture veto' }
+            SavedLostDuringFrame { Refuses { Invoke-W04BenchAction $ctx $d } 'Rollback inventory changed' }
+            SavedLostChild { Refuses { Invoke-W04BenchAction $ctx $d } 'checkpoint identity' }
+            SavedRemoveUncertain { Refuses { Invoke-W04BenchAction $ctx $d } 'uncertain working state removal' }
             WrongTarget { $vm.Id=$child; Refuses { Invoke-W04BenchAction $ctx $d } 'VM target' }
             ForeignSnapshot { $snaps[0].VMId=$child; Refuses { Invoke-W04BenchAction $ctx $d } 'Foreign' }
             WrongLive { $live[-1]=1; Refuses { Invoke-W04BenchAction $ctx $d } 'Live thumbnail differs' }
@@ -109,10 +143,13 @@ try {
             default { Invoke-W04BenchAction $ctx $d }
         }
         $effects=@($log | Where-Object { $_ -cne 'guard' }) -join ','
-        if ($mode -cin 'WrongTarget','ForeignSnapshot','WrongLive') { Check (!$effects) "unexpected effects $effects"; continue }
-        if ($mode -cin 'WrongSaved','WrongCim','WrongDvdChild','WrongDvdAddress','Uncertain') { Check ($effects -ceq 'preserve-intent,checkpoint') "partial replay $effects"; continue }
-        if ($mode -ceq 'Veto') { Check ($effects -ceq 'preserve-intent,checkpoint,saved,poweroff-intent') 'veto crossed'; continue }
-        Check ($effects -ceq 'preserve-intent,checkpoint,saved,poweroff-intent,power,poweroff') 'wrong preservation order'
+        if ($mode -cin 'WrongTarget','ForeignSnapshot','WrongLive','Paused','SavedV1','SavedWrongSource') { Check (!$effects) "unexpected effects $effects"; continue }
+        if ($mode -ceq 'SavedDrift') { Check ($effects -ceq 'preserve-intent') 'switched paths after intent'; continue }
+        if ($mode -cin 'WrongSaved','WrongCim','WrongDvdChild','WrongDvdAddress','Uncertain','SavedUncertain') { Check ($effects -ceq 'preserve-intent,checkpoint') "partial replay $effects"; continue }
+        if ($mode -cin 'Veto','SavedVeto','SavedChildChanged','SavedLostDuringFrame') { Check ($effects -ceq 'preserve-intent,checkpoint,saved,poweroff-intent' -and $vm.State -cne 'Off') 'veto or changed checkpoint crossed'; continue }
+        if ($mode -cin 'SavedLostChild','SavedRemoveUncertain') { Check ($effects -ceq 'preserve-intent,checkpoint,saved,poweroff-intent,remove-working-save') 'credited unverified transition'; continue }
+        $transition=if ($mode -ceq 'SavedGood') { 'remove-working-save' } else { 'power' }
+        Check ($effects -ceq "preserve-intent,checkpoint,saved,poweroff-intent,$transition,poweroff") 'wrong preservation order'
         $d.Action='VerifyOff'; $d.ApplyPid=$PID; $d.Observed=[datetime]::UtcNow.Ticks; $d.SavedPlane=Get-W04PlaneHash $saved
         $d.SavedTree=Get-WindowsCampaignLineHash @("$parentId||off","$child|$parentId|saved"); $d.SavedChild=$child
         Refuses { Invoke-W04BenchAction $ctx $d } 'fresh process'
