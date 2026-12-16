@@ -5,6 +5,10 @@
 #define HV_STOCK_SHADOW_CAPTURE_H
 #include "stock_npt_ownership.h"
 #include "stock_data_walk.h"
+#if defined(HV_STOCK_UEFI)
+static void stock_uart(const char *s);
+static void stock_uart_hex(UINT64 v);
+#endif
 
 typedef struct { const UINT8 *image, *hobs; UINT64 base, hob, hob_bytes; } StockShadowView;
 
@@ -75,6 +79,10 @@ static BOOLEAN stock_shadow_view(UINT8 *vmcb, StockShadowView *out)
     if (!vmcb || !out || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) || !stock_plain_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info2), idt=FIELD(UINT64,0x488), ps, sig, table, hob, end, pa;
+    stock_uart("HV:SHADOW:F="); stock_uart_hex(fault);
+    stock_uart(":IP="); stock_uart_hex(FIELD(UINT64,Rip));
+    stock_uart(":IDT="); stock_uart_hex(idt);
+    stock_uart("\r\n");
     /* Bench NPFs may report the page base; unlike PEIFV straddles this
      * restart is wholly on one identity-translated page of the allocation. */
     UINT64 ip=FIELD(UINT64,Rip);

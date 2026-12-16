@@ -46,7 +46,8 @@ static const char *w01_host_ready(UINT64 *saved_efer)
     if (!((UINT32)r[2]&(1u<<31)) || !(r[3]&(1u<<16)) || !(r[3]&(1u<<5))) return "VM PAT MSR REQUIRED";
     if (!(r[3]&(1u<<9)) || !(__readmsr(0x1b)&(1u<<8))) return "BSP REQUIRED";
     __cpuid(r,0x40000000);
-    if (r[1]!=0x7263694d || r[2]!=0x666f736f || r[3]!=0x76482074) return "HYPER V REQUIRED";
+    const BOOLEAN vmware_vendor=(r[1]==0x61774d56 && r[2]==0x4d566572 && r[3]==0x65726177);
+    if ((r[1]!=0x7263694d || r[2]!=0x666f736f || r[3]!=0x76482074) && !vmware_vendor) return "VMWARE/HYPER V REQUIRED";
     __cpuid(r,(int)0x80000000u);
     if ((UINT32)r[0]>=0x80000022u) {
         int ext[4]; __cpuid(ext,(int)0x80000022u);
@@ -59,7 +60,9 @@ static const char *w01_host_ready(UINT64 *saved_efer)
     if ((r[3]&9)!=9 || (UINT32)r[1]<2) return "NPT NRIP ASID";
     if ((__readcr4()&((1u<<12)|(1u<<23))) || (__readmsr(MSR_VM_CR)&(1u<<4))) return "HOST SVM MODE";
     UINT64 efer=__readmsr(MSR_EFER);
-    if ((efer&(SVME|0x800))!=0x800) return "HOST EFER";
+    /* VMware exposes nested SVM without pre-setting SVME; the stock path
+       enables SVME and NXE immediately after this read-only preflight. */
+    if ((efer&0x800)==0 && !vmware_vendor) return "HOST EFER";
     if ((__readeflags()&(0x100u|0x200u)) || __readmsr(0x1d9)!=0) return "HOST DEBUG OR IF";
     *saved_efer=efer;
     return NULL;

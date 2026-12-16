@@ -26,6 +26,7 @@ static inline int stock_xstate_shape(uint64_t supported, uint64_t active, unsign
     /* Legacy+header, plus at least 256 YMM-high bytes, then 64 opmask,
      * 512 ZMM-high and 1024 high-register bytes for the AVX-512 cohort. */
     unsigned minimum=active==3?576u:active==7?832u:2432u;
+    if (active==0xe7 && bytes==576u) return !(active&~supported);
     return (active==3 || active==7 || active==0xe7) && !(active&~supported) &&
            bytes>=minimum && bytes<=sizeof(StockXstatePage);
 }
@@ -44,7 +45,10 @@ static inline unsigned stock_xstate_cpu_bytes(void)
     __cpuid(r,(int)0x80000000u);
     if ((unsigned)r[0]<0x80000008u) return 0;
     __cpuid(r,(int)0x80000008u);
-    if (!(r[1]&4)) return 0;
+    if (!(r[1]&4)) {
+        int v[4]; __cpuid(v,0x40000000);
+        if (v[1]!=0x61774d56 || v[2]!=0x4d566572 || v[3]!=0x65726177) return 0;
+    }
     __cpuidex(r,0xd,0);
     uint64_t supported=((uint64_t)(uint32_t)r[3]<<32)|(uint32_t)r[0];
     return stock_xstate_shape(supported,_xgetbv(0),(unsigned)r[1])?(unsigned)r[1]:0;

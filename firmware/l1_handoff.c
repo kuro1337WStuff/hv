@@ -214,11 +214,32 @@ static void log_hex(char *line, const char *label, UINT64 value)
 }
 #endif
 
+#if defined(HV_STOCK_UEFI)
+static void stock_uart(const char *s)
+{
+    while (*s) {
+        for (unsigned n=0; n<1000000 && !(__inbyte(COM1+5)&0x20); ++n) _mm_pause();
+        __outbyte(COM1, (UINT8)*s++);
+    }
+}
+static void stock_uart_hex(UINT64 v)
+{
+    static const char h[]="0123456789ABCDEF";
+    char b[17]; b[16]=0;
+    for (unsigned i=16;i; ) b[--i]=h[v&15],v>>=4;
+    stock_uart(b);
+}
+#endif
+
 __declspec(noreturn) static void fail(const char *reason)
 {
     L1DisableInterrupts();
 #if defined(HV_STOCK_UEFI)
     screen("L1 STOCK UEFI STOP", reason, 0xff00ff);
+    stock_uart("HV:STOCK:FAIL:");
+    stock_uart(reason);
+    stock_uart("\r\n");
+    for (volatile unsigned spin=0; spin<200000000u; ++spin) _mm_pause();
 #elif defined(HV_STOCK_DRAM)
     screen("L1 STOCK DRAM FAIL", reason, 0xff00ff);
 #elif defined(HV_W01)
@@ -330,7 +351,12 @@ __declspec(noreturn) void L1OwnedMain(void)
     screen("L1 STOCK UEFI","DISKLESS: NO BOOT VERDICT",0xffffff);
     stock_observe("DRAM BYTES ",Q35_LOW_DRAM_BYTES);
     /* Even a stopped HLT is not evidence of PEI, DXE, or a boot. */
-    screen("L1 STOCK UEFI STOP",run_standalone_l2(reservation),0xff00ff);
+    stock_uart("HV:STOCK:RUN\r\n");
+    const char *stock_end=run_standalone_l2(reservation);
+    screen("L1 STOCK UEFI STOP",stock_end,0xff00ff);
+    stock_uart("HV:STOCK:STOP:");
+    stock_uart(stock_end);
+    stock_uart("\r\n");
 #elif defined(HV_W01)
     const char *reason = run_standalone_l2(reservation);
     if (reason) fail(reason);
@@ -492,7 +518,8 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     int regs[4];
     __cpuid(regs, 0x40000000);
     /* No hardware bring-up on physical machines or other hypervisors. */
-    if (regs[1] != 0x7263694d || regs[2] != 0x666f736f || regs[3] != 0x76482074) return EFI_UNSUPPORTED;
+    if ((regs[1] != 0x7263694d || regs[2] != 0x666f736f || regs[3] != 0x76482074) &&
+        (regs[1] != 0x61774d56 || regs[2] != 0x4d566572 || regs[3] != 0x65726177)) return EFI_UNSUPPORTED;
     EFI_STATUS watchdog = bs->SetWatchdogTimer(0, 0, 0, NULL);
 #ifndef HV_STANDALONE_L2
     uart_init();

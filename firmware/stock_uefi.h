@@ -15,6 +15,10 @@
 #include "stock_pei_fetch.h"
 
 static void stock_observe(const char *label, UINT64 value);
+#if defined(HV_STOCK_UEFI)
+static void stock_uart(const char *s);
+static void stock_uart_hex(UINT64 v);
+#endif
 
 typedef struct {
     UINT64 entries, sec_ip, pei_fault, last_clock, start_clock;
@@ -63,6 +67,10 @@ static const char *stock_page_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *fr
         stock_observe("MEM TOP ",seal[3]); stock_observe("FREE TOP ",seal[4]);
         return NULL;
     }
+    stock_uart("HV:NPF:GPA="); stock_uart_hex(fault);
+    stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
+    stock_uart(":INFO="); stock_uart_hex(info);
+    stock_uart("\r\n");
     return "NESTED PAGE FAULT";
 }
 
@@ -147,8 +155,20 @@ static const char *run_standalone_l2(void *reservation)
     int r[4]; __cpuid(r,(int)0x8000000au);
     UINT32 features=(UINT32)r[3];
     if (!(features&(1u<<7))) return "NO DECODE ASSISTS";
+    if (!(__readcr4()&(1u<<18))) __writecr4(__readcr4()|(1u<<18));
+    if ((_xgetbv(0)&3u)!=3u) _xsetbv(0,3);
     unsigned xs=stock_xstate_cpu_bytes();
-    if (!xs) return "HOST XSTATE LAYOUT";
+    if (!xs) {
+        int x[4]; __cpuid(x,1);
+        stock_uart("HV:XSTATE:P1ECX="); stock_uart_hex((UINT32)x[2]);
+        stock_uart(":P1EDX="); stock_uart_hex((UINT32)x[3]);
+        __cpuidex(x,0xd,0);
+        stock_uart(":D0EAX="); stock_uart_hex((UINT32)x[0]);
+        stock_uart(":D0EBX="); stock_uart_hex((UINT32)x[1]);
+        stock_uart(":XCR0="); stock_uart_hex(_xgetbv(0));
+        stock_uart("\r\n");
+        return "HOST XSTATE LAYOUT";
+    }
     UINT64 xcr0=_xgetbv(0);
     w01_reset_state(vmcb);
     stock_cpu_controls(vmcb,vector5);
@@ -159,7 +179,7 @@ static const char *run_standalone_l2(void *reservation)
     if (!W01PrepareHostGdt(w01_page(vmcb,W01HostGdt),gdtrs)) return "HOST GDT";
     StockRun run; __stosb((UINT8 *)&run,0,sizeof(run));
     UINT64 cr2=__readcr2(), dr6=__readdr(6), dr7=__readdr(7);
-    __writemsr(MSR_EFER,efer|SVME);
+    __writemsr(MSR_EFER,efer|SVME|0x800);
     UINT64 hsave=__readmsr(MSR_HSAVE);
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)w01_page(vmcb,HostSave));
