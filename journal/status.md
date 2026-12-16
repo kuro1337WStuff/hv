@@ -1,10 +1,12 @@
-# Project status · through trial 176
+# Project status · through trial 179
 
 **On `main`:** firmware baseline [041](README.md), plus CI-only [#2](https://github.com/kuro1337WStuff/hv/pull/2) at `735c8b56` after both hosted checks passed on `54bace3b`. **On `feature/l1-handoff` only:** [#4](https://github.com/kuro1337WStuff/hv/pull/4) merged at `95abe46c`; [#10](https://github.com/kuro1337WStuff/hv/pull/10) retargeted, then squashed at `44fb6247`. The resulting firmware trees matched the source trees used in 060 and 063 respectively. Revert #10 first if both must be undone; #4 is a merge commit. No ordinary Linux boot or bare-metal qualification.
 
 **Lab tooling on the feature branch:** [077](trials/077.md) integrated #7 and #18; [#32](https://github.com/kuro1337WStuff/hv/pull/32) subsequently landed at `f0ec885a`. Its source tree matched the one tested in [081](trials/081.md); firmware did not change. No live runner was deployed.
 
 ## Where to resume
+
+**VMware probe [179](trials/179.md) · 2026-12-16:** VMware exposed nested SVM/NPT and the rebuilt stock L1 reached `VMRUN`; the first nested PEI shadow sealed. The guest then stopped on a second HOB-backed PE module allocation (`0x7fc60000`, `0x2000`) outside the pinned PEI FV/shadow range. Windows under the HV has not booted.
 
 **Next milestone: [Windows 10 boots as L2 under standalone AMD SVM/NPT](https://github.com/kuro1337WStuff/hv/issues/203).** [139](trials/139.md) proved reset to SEC; [140](trials/140.md) proved guest-private PEI memory to DXE; [144](trials/144.md) proved the first signed Windows Boot Manager instruction retired after guest UEFI handoff. **W01–W03 passed. W04 (Windows kernel start) and W05 (installed user mode) have not been observed.** An installed process must report its Windows build and system volume for the final milestone; WinPE/Setup alone does not qualify.
 
