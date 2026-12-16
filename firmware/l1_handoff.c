@@ -2,6 +2,7 @@
 #include <Uefi.h>
 #include <Protocol/GraphicsOutput.h>
 #include <intrin.h>
+#include "loader_reservation.h"
 
 #ifdef HV_STANDALONE_L2
 #include "standalone_l2.h"
@@ -333,21 +334,6 @@ tx_failed:
 #endif
 }
 
-/* AllocatePages returned one contiguous reservation. Its backing descriptor
- * may also cover neighboring loader pages. Do not claim any of those. */
-static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
-{
-    if (bytes > sizeof(map_storage) || version != EFI_MEMORY_DESCRIPTOR_VERSION ||
-        stride < sizeof(EFI_MEMORY_DESCRIPTOR) || (stride & 7) || bytes % stride) return 0;
-    for (UINTN n = 0; n < bytes; n += stride) {
-        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(map_storage + n);
-        if (d->Type == EfiLoaderData && !(d->Attribute & EFI_MEMORY_RUNTIME) &&
-            !(d->PhysicalStart & (EFI_PAGE_SIZE - 1)) && d->PhysicalStart <= owned_base &&
-            d->NumberOfPages >= TOTAL_PAGES + (owned_base - d->PhysicalStart) / EFI_PAGE_SIZE) return 1;
-    }
-    return 0;
-}
-
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     EFI_BOOT_SERVICES *bs = st->BootServices;
@@ -382,7 +368,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         UINTN bytes = sizeof(map_storage), key, stride;
         UINT32 version;
         EFI_STATUS s = bs->GetMemoryMap(&bytes, (EFI_MEMORY_DESCRIPTOR *)map_storage, &key, &stride, &version);
-        if (s != EFI_SUCCESS || !map_covers_reservation(bytes, stride, version)) fail("MEMORY MAP");
+        if (s != EFI_SUCCESS || bytes > sizeof(map_storage) ||
+            !loader_reservation_covered(map_storage, bytes, stride, version, owned_base, TOTAL_PAGES))
+            fail("MEMORY MAP");
         s = bs->ExitBootServices(image, key);
         if (s == EFI_SUCCESS) L1Enter((UINTN)owned_base + TOTAL_PAGES * EFI_PAGE_SIZE);
         if (s != EFI_INVALID_PARAMETER) fail("EXIT SERVICES");
