@@ -67,7 +67,7 @@ int main(void)
         CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,r,&ev,&apic),"UNLISTED EXITCODE"));
     }
     /* 2. A listed code whose intercept the policy never set is contained too. */
-    static const UINT64 unrequested[]={0x71,0x70,0x00,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,0x8f,0x90,0x94,
+    static const UINT64 unrequested[]={0x71,0x70,0x88,0x00,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,0x8f,0x90,0x94,
         0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,~UINT64_C(1)};
     for (unsigned i=0;i<sizeof(unrequested)/sizeof(unrequested[0]);++i) {
         FIELD(UINT64,ExitCode)=unrequested[i];
@@ -86,7 +86,18 @@ int main(void)
         }
         if (code==stock_exit_rows[i].last) break;
     }
-    CHECK(routed==101+2); /* 101 requested vector bits + NPF + VMEXIT_INVALID */
+    CHECK(routed==100+2); /* 100 requested vector bits + NPF + VMEXIT_INVALID */
+    /* ICEBP (88h) is not requested. An exit with that code is the named,
+     * contained stop above and reaches no handler, and completing that
+     * verdict never resumes or retires. Were the bit set again, the code
+     * would go to the refusal kind, not to an emulation. */
+    FIELD(UINT64,ExitCode)=0x88; seen.calls=0;
+    r=stock_exit_dispatch(stubs,policy,&seen,vmcb,regs);
+    CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.marker,"UNH:UNREQUESTED") && !seen.calls);
+    CHECK(unchanged_complete(Nrips,r,"EXIT NOT IN INTERCEPT POLICY"));
+    { UINT32 again[6]; memcpy(again,policy,sizeof(again)); again[4]|=1u<<8; seen.kind=-1;
+      r=stock_exit_dispatch(stubs,again,&seen,vmcb,regs);
+      CHECK(r.outcome==StockOutcomeAdvance && seen.calls==1 && seen.kind==StockExitOther); }
     /* The VINTR and IRET intercepts are per-entry requests of the event
      * layer, not policy rows. With the bit of the entry just left added to
      * vector 3, exactly that one code becomes requested and reaches the

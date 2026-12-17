@@ -450,9 +450,10 @@ static StockExitResult stock_handle_ferr(void *context, UINT8 *vmcb, UINT64 fram
 }
 /** Named refusal for an intercept that has no emulation: physical
  * INTR/NMI/SMI/INIT (L1 has no host IDT window for them yet), RDPMC, RSM,
- * INVD, task switch, ICEBP, MONITOR/MWAIT, RDPRU, INVLPGB/INVPCID/TLBSYNC,
- * and the kinds the policy never requests. The stop reason is the Table C-1
- * mnemonic of the EXITCODE. */
+ * INVD, task switch, MONITOR/MWAIT, RDPRU, INVLPGB/INVPCID/TLBSYNC, and the
+ * kinds the policy never requests (ICEBP among them: an exit for one of
+ * those is contained by the dispatcher before it gets here). The stop
+ * reason is the Table C-1 mnemonic of the EXITCODE. */
 static StockExitResult stock_handle_refuse(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     (void)context; (void)frame;
