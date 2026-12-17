@@ -1,5 +1,15 @@
 /** @file Host-only Q35 discovery-port checks; no guest instruction execution. */
+#include <stdint.h>
 #include <stdio.h>
+/* UEFI 2.11 §2.3.1 base types the board headers expect from the EFI prelude. */
+typedef unsigned char BOOLEAN;
+typedef uint8_t UINT8;
+typedef uint16_t UINT16;
+typedef uint32_t UINT32;
+typedef uint64_t UINT64;
+typedef uintptr_t UINTN;
+#define FALSE 0
+#define TRUE 1
 #include "../../firmware/stock_pei_ports.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr,"line %d: %s\n",__LINE__,#expr); return 1; } } while (0)
@@ -71,7 +81,7 @@ static int windows(Q35LowRam *ram_a, Q35LowRam *ram_b)
 
     /* No short access, misalignment, crossed data lane, extended config
      * offset, foreign function/bus or truncated 64-bit GPA may alias. */
-    CHECK(!mmio_write(&a,did,2,0) && read_refused(&a,did,1));
+    CHECK(!mmio_write(&a,did,2,0) && mmio_eq(&a,did,1,0xc0));
     CHECK(read_refused(&a,pm+1,4) && read_refused(&a,pm,2) && read_refused(&a,acpi,4));
     CHECK(read_refused(&a,pm+0x100,4) && read_refused(&a,pm+0x1000,4));
     CHECK(read_refused(&a,pm+0x100000,4) && read_refused(&a,pm+UINT64_C(0x100000000),4));

@@ -13,8 +13,11 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[1
 {
     if (!vmcb || !frame || !board || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||
         (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb)) return FALSE;
-    UINT64 info=FIELD(UINT64,Info1);
-    if (info&0xc) return stock_fw_cfg_rep_insb(vmcb,board,frame)!=StockInsRefused;
+     UINT64 info=FIELD(UINT64,Info1);
+     if (info&0xc) {
+         if (info&1) return stock_fw_cfg_rep_insb(vmcb,board,frame)!=StockInsRefused;
+         return stock_fw_cfg_rep_outsb(vmcb,board,frame)!=StockInsRefused;
+     }
     if (info&~0xffff1ff1ull) return FALSE;
     UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,Info2);
     if (!stock_canonical48(ip) || !stock_canonical48(next) || next<=ip || next-ip>15) return FALSE;

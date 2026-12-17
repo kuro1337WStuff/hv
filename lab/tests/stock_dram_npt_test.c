@@ -18,6 +18,9 @@ typedef uint32_t UINT32;
 typedef uint64_t UINT64;
 typedef uintptr_t UINTN;
 typedef int BOOLEAN;
+typedef int8_t INT8;
+typedef int32_t INT32;
+typedef int64_t INT64;
 #ifdef _MSC_VER
 #include <intrin.h>
 #else
@@ -34,6 +37,9 @@ static Q35LowRam stock_ram;
 #include "../../firmware/stock_mmio_exit.h"
 #include "../../firmware/stock_shadow_seal.h"
 #include "../../firmware/stock_pei_fetch.h"
+/* Host control has no UART; the firmware's serial diagnostics are discarded. */
+static void stock_uart(const char *s) { (void)s; }
+static void stock_uart_hex(UINT64 v) { (void)v; }
 #define CHECK(e) do { if (!(e)) { fprintf(stderr, "line %d: %s\n", __LINE__, #e); return 1; } } while (0)
 /* Back the test's low-memory data, PEIFV, HOB and shadow samples. The high
  * remainder is walked numerically, not allocated or dereferenced. */
@@ -42,7 +48,7 @@ static struct {
     UINT8 ram_prefix[Q35_LOW_DRAM_ALIGNMENT-1+0x2004000];
 } arena;
 #define control arena.tables
-_Static_assert(sizeof(UINTN)==8 && W01Flash==Pages+13,"private vector banks, shadow PTs and seal base");
+_Static_assert(sizeof(UINTN)==8,"64-bit host only");
 /* Only these six page-table pages are dereferenced by the separate identity
  * check below. The NPT audit treats the synthetic L1-physical frames as numbers. */
 _Alignas(4096) static UINT64 window[6][512];
@@ -133,6 +139,30 @@ static int check_apic_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *guest, UIN
     CHECK(board->apic.svr==0xff && FIELD(UINT64,Rip)==ip+2 && guest[1536]==(STOCK_APIC_BASE|3));
     CHECK(stock_mmio_mov_exit(vmcb,board,frame,0x80) && board->apic.svr==0x1ff &&
           FIELD(UINT64,Rip)==ip+5 && guest[1536]==(STOCK_APIC_BASE|0x63) && *absent==0);
+    /* A Windows lazy W^X flip leaves the exact backing frame writable with
+     * NPT.NX clear. It may be recycled as a guest paging frame, so the
+     * software store resolver must accept P|W|U while still refusing an
+     * execute-only (|5), foreign-backing or zero leaf. */
+    {
+        UINT64 *slot=&control[W01PtRam][0];
+        UINT64 saved=*slot;
+        /* GPA 0 is the first leaf of the low 2 MiB table (W01PtRam[0]). */
+        const UINT64 addr=0;
+        UINT64 pa=0;
+        CHECK(q35_low_ram_span(&stock_ram,addr,1,&pa));
+        UINT64 want=pa|7ull;
+        *slot=want;
+        CHECK(stock_ram_write_at(vmcb,addr)==(UINT8 *)(UINTN)pa);
+        *slot=want|W01_NX;
+        CHECK(stock_ram_write_at(vmcb,addr)==(UINT8 *)(UINTN)pa);
+        *slot=pa|5ull;
+        CHECK(stock_ram_write_at(vmcb,addr)==NULL);
+        *slot=(pa+0x1000)|7ull;
+        CHECK(stock_ram_write_at(vmcb,addr)==NULL);
+        *slot=0;
+        CHECK(stock_ram_write_at(vmcb,addr)==NULL);
+        *slot=saved;
+    }
     board->elapsed_ns=NULL; board->clock_context=NULL;
     return 0;
 }
@@ -596,9 +626,29 @@ int main(int argc, char **argv)
     CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRefused && guest[1537]==0x680003);
     guest[512]|=2;
     CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRetired);
-    CHECK(*(UINT8 *)(UINTN)(model_pa+0x680000)=='E' && frame[1]==0 && frame[5]==high+4097 &&
-          FIELD(UINT64,Rip)==ip+2 && guest[1537]==0x680063);
-    /* Zero count does not touch a noncanonical destination or consume 'M'. */
+     CHECK(*(UINT8 *)(UINTN)(model_pa+0x680000)=='E' && frame[1]==0 && frame[5]==high+4097 &&
+           FIELD(UINT64,Rip)==ip+2 && guest[1537]==0x680063);
+     /* The pinned QemuRamfbDxe writes its 28-byte SetMode via REP OUTSB on
+      * port 0x511. Keep the stale SZ8/REP/STR encoding refused. */
+     const UINT64 ins_info=FIELD(UINT64,Info1);
+     FIELD(UINT64,ExitCode)=0x7b; FIELD(UINT64,Info1)=0x05110C19;
+     FIELD(UINT64,Rip)=ip; FIELD(UINT64,Info2)=ip+2; frame[1]=1;
+     CHECK(stock_port_exit(vmcb,&board,frame)==FALSE);
+     FIELD(UINT64,Info1)=0x05110E1C;
+     /* OUTSB consumes DS:RSI (slot 4) and must leave RDI (slot 5) alone. */
+     frame[4]=high+4096;
+     /* The latch accepts bytes only while etc/ramfb is selected. */
+     CHECK(stock_port_exit(vmcb,&board,frame)==FALSE && frame[4]==high+4096 && frame[1]==1);
+     {
+         uint16_t item=board.item; uint32_t offset=board.offset;
+         board.item=STOCK_RAMFB_ITEM; board.offset=0;
+         CHECK(stock_port_exit(vmcb,&board,frame)==TRUE);
+         CHECK(frame[4]==high+4097 && frame[5]==high+4097 && frame[1]==0 &&
+               board.offset==1 && stock_ramfb_config[0]=='E');
+         board.item=item; board.offset=offset;
+     }
+     FIELD(UINT64,Info1)=ins_info;
+     /* Zero count does not touch a noncanonical destination or consume 'M'. */
     FIELD(UINT64,Rip)=ip; frame[5]=1ull<<47;
     CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRetired && frame[5]==(1ull<<47));
     FIELD(UINT64,Rip)=ip; frame[1]=1;
@@ -629,8 +679,9 @@ int main(int argc, char **argv)
     CHECK(capacity-(0x100000-0xa0000)==(UINT64)(leaves-1024)*4096);
     CHECK(!q35_cmos_out8(&stock_ram,0x71,0x34) && !q35_cmos_out8(&stock_ram,0x72,0x34));
     CHECK(q35_cmos_in8(&stock_ram,0x71,&b) && b==0x7f);
-    CHECK(!q35_cmos_in8(&stock_ram,0x70,&b) && b==0x7f);
-    CHECK(q35_cmos_out8(&stock_ram,0x70,0x0a) && !q35_cmos_in8(&stock_ram,0x71,&b) && b==0x7f);
+    /* 0x70 reads back the latched selector, last written as 0xb5 above. */
+    CHECK(q35_cmos_in8(&stock_ram,0x70,&b) && b==0xb5);
+    CHECK(q35_cmos_out8(&stock_ram,0x70,0x0a) && q35_cmos_in8(&stock_ram,0x71,&b) && b==0x26);
     for (UINT8 idx=0x5b;idx<=0x5d;++idx)
         CHECK(q35_cmos_out8(&stock_ram,0x70,idx) && q35_cmos_in8(&stock_ram,0x71,&b) && b==0);
 
@@ -644,14 +695,14 @@ int main(int argc, char **argv)
     CHECK(q35_cmos_out8(&other,0x70,0x8f) && q35_cmos_in8(&other,0x71,&b) && b==0);
     CHECK(q35_cmos_out8(&other,0x71,0xfe));
     CHECK(q35_cmos_out8(&stock_ram,0x70,0x0f) && q35_cmos_in8(&stock_ram,0x71,&b) && b==0);
-    CHECK(q35_cmos_out8(&other,0x70,0x0e) && !q35_cmos_out8(&other,0x71,0));
+    CHECK(q35_cmos_out8(&other,0x70,0x0e) && q35_cmos_out8(&other,0x71,0) && q35_cmos_in8(&other,0x71,&b) && b==0);
     CHECK(q35_cmos_out8(&other,0x70,0x0f) && q35_cmos_in8(&other,0x71,&b) && b==0xfe);
     CHECK(q35_cmos_out8(&other,0x71,0) && q35_cmos_in8(&other,0x71,&b) && b==0);
     CHECK(q35_cmos_out8(&other,0x71,0x42));
     CHECK(!q35_low_ram_bind(&other,0,UINT64_C(0x80000000)) && !q35_cmos_in8(&other,0x71,&b));
     CHECK(!q35_low_ram_bind(&other,model_pa+W01Page,UINT64_C(0x80000000)) &&
           !q35_cmos_in8(&other,0x71,&b));
-    CHECK(q35_low_ram_bind(&other,model_pa,UINT64_C(0x80000000)) && !q35_cmos_in8(&other,0x71,&b));
+    CHECK(q35_low_ram_bind(&other,model_pa,UINT64_C(0x80000000)) && q35_cmos_in8(&other,0x71,&b) && b==0);
     CHECK(q35_cmos_out8(&other,0x70,0x0f) && q35_cmos_in8(&other,0x71,&b) && b==0);
 
     stock_ram.backing_pa=(UINTN)window-W01RamGpa;

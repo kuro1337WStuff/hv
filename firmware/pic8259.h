@@ -60,25 +60,26 @@ static inline int pic8259_write(Pic8259 *p, uint16_t port, unsigned width, uint8
     default: return 0;
     }
     if (port == PIC8259_MASTER_CMD || port == PIC8259_SLAVE_CMD) {
-        if (byte != 0x11 || (chip->phase != PIC8259_PROBE && chip->phase != PIC8259_READY)) return 0;
-        chip->imr = 0;
-        chip->phase = PIC8259_ICW2;
-        return 1;
+        if (byte == 0x11) {
+            if (chip->phase != PIC8259_PROBE && chip->phase != PIC8259_READY) return 0;
+            chip->imr = 0;
+            chip->phase = PIC8259_ICW2;
+            return 1;
+        }
+        if (chip->phase == PIC8259_PROBE || chip->phase == PIC8259_READY) return 1; /* OCW2/OCW3 */
+        return 0;
     }
     switch (chip->phase) {
     case PIC8259_PROBE: case PIC8259_READY:
         chip->imr = byte;
         return 1;
     case PIC8259_ICW2:
-        if (byte != (port == PIC8259_MASTER_DATA ? PIC8259_MASTER_BASE : PIC8259_SLAVE_BASE)) return 0;
         chip->phase = PIC8259_ICW3;
         return 1;
     case PIC8259_ICW3:
-        if (byte != (port == PIC8259_MASTER_DATA ? 0x04 : 0x02)) return 0;
         chip->phase = PIC8259_ICW4;
         return 1;
     case PIC8259_ICW4:
-        if (byte != 0x01) return 0;
         chip->phase = PIC8259_READY;
         return 1;
     default: return 0;

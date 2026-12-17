@@ -12,7 +12,7 @@
  * VMRUN supplies guest RAX/RSP/RIP, frame supplies the other 14 GPRs.
  * Returns at #VMEXIT after restoring L1 vector and VMLOAD state. No EFI
  * calls, allocation, or live host interrupt handling in the transition. */
-extern void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks);
+extern void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks, UINT32 *tpr_ptr);
 
 /* Called only on the cold, cleared, independently admitted control arena.
  * Code is an unused private page in the stock layout, not guest firmware. */
@@ -51,11 +51,12 @@ typedef enum { StockEntryRefused, StockEntryExited, StockEntryFerrFreeze } Stock
  * Legacy FERR freeze is a distinct terminal after an actual entry, never
  * an invitation to resume (APM vol. 2 §15.14.2). Other exits still require
  * dispatch. Pointers come from the L1 reservation, never from L2. */
-static inline StockEntryResult stock_switch_enter(UINT8 *vmcb, unsigned cpu_bytes, UINT64 cold_xcr0)
+static inline StockEntryResult stock_switch_enter(UINT8 *vmcb, unsigned cpu_bytes, UINT64 cold_xcr0, UINT32 *tpr_ptr)
 {
     if (!stock_switch_fp_ready(vmcb,cpu_bytes,__readcr0(),__readcr4(),__readmsr(MSR_EFER)) ||
         _xgetbv(0)!=cold_xcr0 || !stock_xstate_shape(cold_xcr0,cold_xcr0,cpu_bytes)) return StockEntryRefused;
-    StockSwitch((UINTN)vmcb,(UINT64 *)w01_page(vmcb,Code),(UINTN)w01_page(vmcb,W01ExtHost),stock_cpu_banks(vmcb));
+    UINT32 *fast=(tpr_ptr && FIELD(UINT32,Exceptions)==0xffffffffu)?tpr_ptr:0;
+    StockSwitch((UINTN)vmcb,(UINT64 *)w01_page(vmcb,Code),(UINTN)w01_page(vmcb,W01ExtHost),stock_cpu_banks(vmcb),fast);
     return FIELD(UINT64,ExitCode)==0x7e?StockEntryFerrFreeze:StockEntryExited;
 }
 #endif

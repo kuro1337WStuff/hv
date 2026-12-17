@@ -27,7 +27,8 @@ enum { W01Page=4096, W01RamGpa=0x800000, W01RamPages=0x20,
        W01PdRam=Pages, W01PtRam=W01PdRam+2, W01PdFlash, W01PtFlash,
 #ifdef HV_STOCK_UEFI
        W01ExecPt=W01PtFlash+2, W01ExecBits,
-       StockHostX=W01ExecBits+1, StockGuestX, StockShadowPt, StockShadowInfo=StockShadowPt+2, W01Flash,
+       StockHostX=W01ExecBits+1, StockGuestX, StockShadowPt, StockShadowInfo=StockShadowPt+2,
+       StockPePt=StockShadowInfo+1, StockPeInfo=StockPePt+1, StockDxePt=StockPeInfo+1, StockDxeInfo=StockDxePt+1, StockDxe2Pt=StockDxeInfo+1, StockDxe2Info=StockDxe2Pt+1, StockDxe3Pt=StockDxe2Info+1, StockDxe3Info=StockDxe3Pt+1, StockDxePool=StockDxe3Info+1, StockDxePoolPages=1024, W01Flash=StockDxePool+StockDxePoolPages,
 #else
        W01Flash=W01PtFlash+2,
 #endif
@@ -191,9 +192,11 @@ static BOOLEAN stock_valid_shadow_base(UINT64 base)
 }
 
 /** Resolve one GPA for a software write on the stopped stock BSP. AMD APM
- * vol. 2 §15.25: require our active root, known tables and exact RW+NX
- * frame. Return its identity-mapped L1 address or NULL; never dereference
- * a table-supplied PA. An aligned qword in this page has the same rights. */
+ * vol. 2 §15.25: require our active root, known tables, exact backing frame
+ * and guest-writable P|W|U. Lazy W^X transitions may clear NPT.NX on a
+ * recycled paging frame; NX is irrelevant to a software store, but an
+ * execute-only (|5) frame remains refused. Return its identity-mapped L1
+ * address or NULL; never dereference a table-supplied PA. */
 static UINT8 *stock_ram_write_at(UINT8 *vmcb, UINT64 gpa)
 {
     UINT64 pa;
@@ -216,9 +219,21 @@ static UINT8 *stock_ram_write_at(UINT8 *vmcb, UINT64 gpa)
     } else {
         UINTN pt=pei_window?W01ExecPt:W01PtRam;
         if (near_shadow) pt=StockShadowPt+(UINTN)((gpa>>21)-(base>>21));
-        else if (gpa>=0x200000 && !pei_window) return NULL;
-        if ((entry&~0x20ull)!=((UINTN)w01_page(vmcb,pt)|7ull) ||
-            (w01_table(vmcb,pt)[index]&~0x60ull)!=((pa&~0xfffull)|W01_NX|7ull))
+        else if (gpa>=0x200000 && !pei_window) {
+            UINT64 want=(UINT64)(UINTN)w01_page(vmcb,StockPePt);
+            pt=StockPePt;
+            if ((entry&~0x20ull)!=(want|7ull)) {
+                BOOLEAN found=FALSE;
+                /* Lazy DXE windows may host guest page-table pages. Accept
+                 * any dedicated DXE table that this board itself allocated. */
+                for (UINTN ti=StockDxePt; ti<StockDxePool+StockDxePoolPages; ++ti) {
+                    if ((entry&~0x20ull)==((UINT64)(UINTN)w01_page(vmcb,ti)|7ull)) { pt=ti; found=TRUE; break; }
+                }
+                if (!found) return NULL;
+            }
+        }
+        if ((entry&~0x20ull)!=((UINT64)(UINTN)w01_page(vmcb,pt)|7ull) ||
+            (w01_table(vmcb,pt)[index]&~(W01_NX|0x60ull))!=((pa&~0xfffull)|7ull))
             return NULL;
     }
     return (UINT8 *)(UINTN)pa;
