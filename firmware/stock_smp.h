@@ -27,11 +27,13 @@
  * record and goes on, but cannot halt it. Such a processor may still be
  * running, and may after its TIMEOUT line adopt CR4/XCR0, set EFER.SVME,
  * run its one-instruction guest and park, also while the stock guest runs
- * on the BSP. It then writes only its own pages and its closed record, and
- * its VMRUN sets Accessed/Dirty bits in the shared launch-test NPT
- * ("Dirty/Accessed bits are set as needed in the nested page table", APM
- * vol. 2 §15.25.7), which the BSP no longer uses after its own probe. The
- * STAGE in a TIMEOUT line is a snapshot, not a final state.
+ * on the BSP. What it can still write: its own pages; its closed record;
+ * its claim bit in StockApTable if it arrives only then; and, set by the
+ * processor on its behalf, Accessed bits in the descriptors it loads and
+ * in the shared launch-test NPT ("Dirty/Accessed bits are set as needed
+ * in the nested page table", APM vol. 2 §15.25.7; the probe guest writes
+ * nothing). The BSP uses none of these after its own probe. The STAGE in
+ * a TIMEOUT line is a snapshot, not a final state.
  * Failure to restore the BSP's own VM_HSAVE_PA stops the boot before AP
  * startup or entry to the stock guest.
  *
@@ -422,18 +424,21 @@ static void stock_smp_prepare_ap(UINTN slot)
  * `HV:SMP:SUMMARY` line. A wait that ended on its poll count adds
  * `HV:SMP:STOP:REFERENCE CLOCK` and ends AP start: no further processor
  * is sent INIT, and SUMMARY counts them as SKIPPED.
- * Three markers precede steps the base image does not take on the BSP.
- * Its IDT is fail-stop, so if the machine underneath answers one of them
- * with #GP or #PF the boot halts without a further line, and the last
- * marker says in which step:
- *  - `HV:SMP:BSP:ROW` (only if SMP was not refused before this call):
- *    the admission row, including the MTRR MSRs FEh, 2FFh, 200h..,
- *    250h..26Fh.
+ * Three markers precede the steps this build adds on the BSP. Its IDT is
+ * fail-stop, so if the machine underneath answers one of them with #GP or
+ * #PF the boot halts without a further line, and the last marker says in
+ * which step:
+ *  - `HV:SMP:BSP:ROW` (only if SMP is not already refused, which includes
+ *    NOT IN FINAL MEMORY MAP decided at the top of this call): the
+ *    admission row, including the MTRR MSRs FEh, 2FFh, 200h.., 250h..26Fh,
+ *    which the base image never reads.
  *  - `HV:SMP:BSP:MAP` (only if that row was admitted): MSR 802h in x2APIC
  *    mode or the local APIC page, the walks of the firmware's paging
  *    structures, and the first write to the page below 1 MiB.
  *  - `HV:SMP:BSP:PROBE` (after `HV:SMP:ROSTER` and the fill of the shared
- *    pages): WRMSR VM_HSAVE_PA and the BSP's own VMRUN. */
+ *    pages; not on the SKIP:GUEST TLB CONTROL path): WRMSR VM_HSAVE_PA
+ *    with the slot-0 host-save page and VMRUN of the slot-0 VMCB. The
+ *    base image does both too, later and with its own pages. */
 static const char *stock_smp_start(UINT8 *guest_vmcb)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
