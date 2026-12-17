@@ -37,9 +37,22 @@ static void stock_uart_hex(UINT64 v)
     stock_uart(b);
 }
 
-/* one simulated #VMEXIT in run-loop order: counter, EXIT hook, ... ENTER hook */
+/* one simulated #VMEXIT in run-loop order: the entry stub's report, counter,
+ * EXIT hook, ... ENTER hook. Every seventh entry also "retires" three CR8
+ * exits in the stub: a real TSC pair inside the ENTER..EXIT interval,
+ * reported the way stock_switch.asm reports it (zeroed at entry). */
+static UINT64 fast_entries, fast_retired;
 static void exit_begin(UINT64 code)
 {
+    memset(&stock_switch_fast, 0, sizeof stock_switch_fast);
+    if (++fast_entries % 7 == 0) {
+        volatile unsigned spin;
+        UINT64 begin = __rdtsc();
+        for (spin = 0; spin < 20; ++spin) { }
+        stock_switch_fast.cycles = __rdtsc() - begin;
+        stock_switch_fast.retired = 3;
+        fast_retired += 3;
+    }
     ++stock_wire_stats.exits;
     STOCK_XPROF_EXIT(code);
     run->last_clock += 7;
@@ -95,7 +108,7 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     memset(&session, 0, sizeof session);
     serial_len = 0; serial[0] = 0; hv_present = present; steal_at = steal; wire_calls = 0;
-    last_count_rcx = 0; accepted_receipts = 0;
+    last_count_rcx = 0; accepted_receipts = 0; fast_entries = 0; fast_retired = 0;
     g_log = NULL; g_seq = 0; g_requests = 0; g_wire = WIRE_NOHV; g_fail = 0; g_profile = 0; g_reestablished = 0;
     remove(log_path);
     exit_end(); /* first guest entry */
@@ -149,10 +162,20 @@ static int save(const char *dir, const char *name, const char *text)
     return fclose(f) == 0;
 }
 
+/* Ordinal of a wire request in a profile run, counted from the establish (1). A window read
+ * is 1 LATCH + 3 per row + STOCK_XPROF_META_COUNT requests, so the ordinals follow the layout:
+ * establish, count, MARK probe, __at_start__ read (1 row), then per workload MARK, read, NOTE. */
+enum {
+    REQ_FIRST_NOTE = 3 + (1 + 3 + STOCK_XPROF_META_COUNT) + 1 + (1 + STOCK_XPROF_META_COUNT) + 1, /* compute_splitmix: no rows */
+    REQ_CPUID0_MARK = REQ_FIRST_NOTE + 1,
+    REQ_CPUID1_MARK = REQ_CPUID0_MARK + 1 + (1 + 3 + STOCK_XPROF_META_COUNT) + 1,
+    REQ_CPUID1_META_READ = REQ_CPUID1_MARK + 1 + 1 + 3 + 2 /* third meta READ of that window */
+};
+
 int main(int argc, char **argv)
 {
     const char *log_path = "build\\hvbench_wire_test.log", *line, *fixtures = argc > 1 ? argv[1] : 0;
-    UINT64 units, count, total, sum, rows, cycles, v;
+    UINT64 units, count, total, sum, rows, cycles, v, host, guest, ser, fast_count, fast_cycles, elapsed;
 
     /* ---- hypervisor arm ---- */
     CHECK(run_bench(log_path, 1, 0, 0) == 0);
@@ -177,6 +200,13 @@ int main(int argc, char **argv)
     CHECK(field(line, "total_exits", &total) && field(line, "sum_counts", &sum) && field(line, "rows", &rows));
     CHECK(total == units && sum == units && rows == 1);
     CHECK(field(line, "host_cycles", &v) && v == cycles);
+    /* the stub's CR8 loop ran during this window too: its exits are in no row and not in the
+     * total checked above, and the window tiles only with their cycles */
+    CHECK(field(line, "fast_count", &fast_count) && fast_count >= 3 * (units / 7) && fast_count % 3 == 0);
+    CHECK(field(line, "host_cycles", &host) && field(line, "guest_cycles", &guest) &&
+          field(line, "serial_cycles", &ser) && field(line, "fast_cycles", &fast_cycles) &&
+          field(line, "tsc_elapsed", &elapsed));
+    CHECK(fast_cycles && host + guest + ser + fast_cycles == elapsed && host + guest + ser < elapsed);
     {   /* serial receipt of the guest's own line: M = index:8 | units:56, V = QPC ticks */
         char expect[80];
         line = line_of("HVBENCH v=1 workload=cpuid_leaf0 index=1 ");
@@ -201,24 +231,34 @@ int main(int argc, char **argv)
     CHECK(sscanf(strstr(line, ":TOTAL="), ":TOTAL=%llx:SUM=%llx", &total, &sum) == 2 && total == sum && total);
     CHECK(strstr(serial, "HV:XPROF:K=000000000000006E:N=") && strstr(serial, "HV:XPROF:K=0000000000000072:N="));
     CHECK(strstr(serial, "HV:XPROF:OVF:N=0000000000000000:") && strstr(serial, "HV:XPROF:END:ROWS=0000000000000002\r\n"));
+    /* the whole-run table has the fast row and tiles with it; it is newer than the guest's end window */
+    {
+        UINT64 at_end = 0;
+        CHECK(sscanf(strstr(line, ":HOST="), ":HOST=%llx:GUEST=%llx:SERIAL=%llx:TSC=%llx", &host, &guest, &ser, &elapsed) == 4);
+        line = strstr(serial, "HV:XPROF:FAST:N=");
+        CHECK(line && sscanf(line, "HV:XPROF:FAST:N=%llx:C=%llx\r\n", &fast_count, &fast_cycles) == 2);
+        CHECK(host + guest + ser + fast_cycles == elapsed && host + guest + ser < elapsed);
+        CHECK(field(line_of("HVBENCH_XPROF v=1 workload=__at_end__ window=total "), "fast_count", &at_end));
+        CHECK(at_end && at_end <= fast_count && fast_count <= fast_retired);
+    }
     CHECK(!session.valid); /* retired */
 
-    /* ---- the single session is replaced between two windows (request 34 is the first NOTE):
+    /* ---- the single session is replaced between two windows (at the first NOTE):
      *      one re-establish, one retry, run complete ---- */
-    CHECK(run_bench(log_path, 1, 34, 0) == 0);
+    CHECK(run_bench(log_path, 1, REQ_FIRST_NOTE, 0) == 0);
     CHECK(line_of("HVBENCH_END v=1 result=PASS arm=hv profile=on workloads=8 "));
     CHECK(count_of(log_text, " status=ok ") == 10 && count_of(log_text, " sum=ok ") == 10);
     CHECK(stock_wire_stats.session_gen == 2 && g_reestablished == 1);
 
-    /* ---- replaced inside a window (request 60 is a READ of the cpuid_leaf1 window): that window
+    /* ---- replaced inside a window (at a READ of the cpuid_leaf1 window): that window
      *      may hold another client's exits or latch, so it is not reported as ok and the run fails ---- */
-    CHECK(run_bench(log_path, 1, 60, 0) == 1);
+    CHECK(run_bench(log_path, 1, REQ_CPUID1_META_READ, 0) == 1);
     CHECK(line_of("HVBENCH_XPROF v=1 workload=cpuid_leaf1 window=delta status=session_replaced "));
     CHECK(count_of(log_text, " status=ok ") == 9 && count_of(log_text, "status=session_replaced") == 1);
     CHECK(line_of("HVBENCH_END v=1 result=FAIL arm=hv profile=on workloads=8 "));
 
     /* ---- slot 33 starts refusing after the run began: failed windows are FAIL, never a silent PASS ---- */
-    refuse_from = 35;
+    refuse_from = REQ_CPUID0_MARK;
     CHECK(run_bench(log_path, 1, 0, 0) == 1);
     refuse_from = 0;
     CHECK(count_of(log_text, "status=mark_failed") == 7 && line_of("workload=__at_end__ window=total status=rejected "));

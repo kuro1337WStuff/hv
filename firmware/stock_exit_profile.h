@@ -6,24 +6,35 @@
  * What is measured. The run loop calls stock_xprof_exit() once per exit it
  * dispatches and stock_xprof_enter() immediately before each
  * stock_switch_enter(). One TSC sample ends an interval and starts the next,
- * so host + guest + serial cycles equal the elapsed TSC of the window.
+ * so host + guest + serial + fast-path cycles equal the elapsed TSC of the
+ * window.
  *  - "host cycles" of an exit = C dispatch time between those two calls. It
  *    excludes the entry stub (XSAVE/XRSTOR, VMSAVE/VMLOAD, VMRUN itself),
  *    which lands in "guest cycles".
  *  - HLT (78h) includes the idle wait for the next interrupt, and a kind
  *    whose handler prints on the serial port includes that output.
- *  - CR8 exits (08h/18h) that StockSwitch retires in its own loop never
- *    reach C: they are neither counted here nor in StockHvStats.exits, and
- *    their time is "guest cycles". A CR8 exit is visible only when the stub
- *    hands it to C: the 1024th of an uninterrupted run, one taken while the
- *    stub's fast path is off for that entry, or one outside 64-bit code.
+ *  - The fast-path row. CR8 exits (08h/18h) that the entry stub retires in
+ *    its own loop never reach C. They are in no kind[] cell and not in
+ *    StockHvStats.exits, so the per-kind sum still equals that counter. The
+ *    stub (stock_switch.asm, StockSwitchProfiled) counts them and times each
+ *    one with a pair of TSC samples; stock_xprof_exit() books the batch of
+ *    the entry it closes as fast_count / fast_cycles and takes the cycles
+ *    out of that entry's guest interval. The stub's three tests that
+ *    classify the exit, the unbooked first sample of a CR8 exit it hands to
+ *    C, and the latency of its two RDTSC stay in "guest cycles".
+ *    A CR8 exit is in kind[] only when the stub hands it to C: the 1024th of
+ *    an uninterrupted run, one taken while the stub's fast path is off for
+ *    that entry, or one outside 64-bit code.
  * The profile reads no guest state and writes none; it only samples the TSC.
  *
  * Compile with HV_WITH_EXIT_PROFILE=0 to remove the table, the hooks and the
  * wire handler (slot 33 then stays REJECTED as before; the firmware image is
- * then byte-identical to one built without this header, link stamp aside). The includer
- * supplies UINT8, UINT32 and UINT64; no CRT, intrinsic or allocation is used
- * outside the STOCK_XPROF_* hook macros. */
+ * then byte-identical to one built without this header, link stamp aside).
+ * stock_switch.asm takes the same macro on the ml64 command line and must be
+ * assembled with the same value (firmware\build.cmd passes it to both; a
+ * mixed pair does not link). The includer supplies UINT8, UINT32 and UINT64;
+ * no CRT, intrinsic or allocation is used outside the STOCK_XPROF_* hook
+ * macros. */
 #ifndef HV_STOCK_EXIT_PROFILE_H
 #define HV_STOCK_EXIT_PROFILE_H
 #include "stock_exit_profile_wire.h"
@@ -52,10 +63,22 @@
 
 typedef struct { UINT64 count, cycles; } StockXprofCell;
 
+/** Report of one StockSwitchProfiled call (stock_switch.asm), written by the
+ * stub: it zeroes the object on entry and fills it while it retires CR8
+ * exits without returning to C. The field offsets 0, 8 and 10h are the
+ * stub's ABI. Always a private L1 object, never guest memory. */
+typedef struct {
+    UINT64 retired;  /**< CR8 exits retired in the stub during this call, 0..1023 */
+    UINT64 cycles;   /**< summed TSC ticks, stub's first sample after such an exit .. its sample before the re-entry */
+    UINT64 backward; /**< of those exits, pairs whose second sample was lower than the first (nothing added) */
+} StockSwitchFast;
+_Static_assert(sizeof(StockSwitchFast) == 24, "StockSwitchProfiled writes three qwords");
+
 /** Monotonic accumulators; every field is a UINT64 (copied word-wise). */
 typedef struct {
     StockXprofCell kind[STOCK_XPROF_KINDS + 1u];
     UINT64 host_cycles, guest_cycles, serial_cycles, tsc_backward;
+    UINT64 fast_count, fast_cycles; /**< stub-retired CR8 exits: the row of their own */
 } StockXprofTable;
 
 /** All profile state. Zero-initialized static storage is the cold state. */
@@ -148,13 +171,32 @@ static inline void stock_xprof_enter(StockExitProfile *p, UINT64 tsc, const UINT
 
 /** Call once per dispatched #VMEXIT, beside the run loop's own exit counter.
  * @param exitcode VMCB 070h as written by the processor. @param tsc host TSC
- * now. Ends the guest interval, counts the exit (saturating) and leaves it
- * pending until the next stock_xprof_enter(). */
-static inline void stock_xprof_exit(StockExitProfile *p, UINT64 exitcode, UINT64 tsc)
+ * now. @param fast the stub's report for the entry that ended in this exit,
+ * or null when the entry was not made through StockSwitchProfiled.
+ * Ends the guest interval, counts the exit (saturating) and leaves it
+ * pending until the next stock_xprof_enter(). The stub's batch is booked
+ * to the fast-path row and its cycles are taken out of this guest interval,
+ * so the two never count the same tick. The batch lies inside the interval;
+ * a report larger than the interval can only come from a TSC that did not
+ * run forward, is cut to the interval and counted in tsc_backward. An entry
+ * whose exit is never dispatched (the run loop stopped) contributes neither
+ * its time nor its batch: the window ends at that entry. */
+static inline void stock_xprof_exit(StockExitProfile *p, UINT64 exitcode, UINT64 tsc, const StockSwitchFast *fast)
 {
     unsigned k = stock_xprof_kind(exitcode);
     if (p->running) {
-        p->live.guest_cycles = stock_xprof_add(p->live.guest_cycles, stock_xprof_span(p, p->enter_tsc, tsc));
+        UINT64 span = stock_xprof_span(p, p->enter_tsc, tsc), in_stub = 0;
+        if (fast) {
+            in_stub = fast->cycles;
+            if (in_stub > span) {
+                in_stub = span;
+                p->live.tsc_backward = stock_xprof_add(p->live.tsc_backward, 1);
+            }
+            p->live.tsc_backward = stock_xprof_add(p->live.tsc_backward, fast->backward);
+            p->live.fast_count = stock_xprof_add(p->live.fast_count, fast->retired);
+            p->live.fast_cycles = stock_xprof_add(p->live.fast_cycles, in_stub);
+        }
+        p->live.guest_cycles = stock_xprof_add(p->live.guest_cycles, span - in_stub);
         p->running = 0;
     }
     if (k == STOCK_XPROF_KINDS) p->overflow_last = exitcode;
@@ -212,6 +254,8 @@ static inline void stock_xprof_window_meta(const StockExitProfile *p, int delta,
     meta[STOCK_XPROF_META_REF_ELAPSED] = stock_xprof_sub(ref, delta ? p->base_ref : p->first_ref);
     meta[STOCK_XPROF_META_TSC_BACKWARD] = stock_xprof_sub(p->live.tsc_backward, delta ? p->base.tsc_backward : 0);
     meta[STOCK_XPROF_META_WINDOW] = delta ? 1u : 0u;
+    meta[STOCK_XPROF_META_FAST_COUNT] = stock_xprof_sub(p->live.fast_count, delta ? p->base.fast_count : 0);
+    meta[STOCK_XPROF_META_FAST_CYCLES] = stock_xprof_sub(p->live.fast_cycles, delta ? p->base.fast_cycles : 0);
 }
 
 /** Slot-33 handler body (ABI: stock_exit_profile_wire.h). Operands are
@@ -299,9 +343,12 @@ static inline int stock_xprof_wire_op(StockExitProfile *p, UINT64 data, UINT64 r
  *   HV:XPROF:BEGIN:V=:MARK=:TOTAL=:SUM=:HOST=:GUEST=:SERIAL=:TSC=:REF=:BACK=
  *   HV:XPROF:K=<EXITCODE>:N=<count>:C=<cycles>      one per nonzero kind
  *   HV:XPROF:OVF:N=:C=:LAST=                        overflow bucket, always
+ *   HV:XPROF:FAST:N=<count>:C=<cycles>              stub-retired CR8 exits, always
  *   HV:XPROF:END:ROWS=
  * @p text and @p hex are the L1 serial writers (hex prints one UINT64).
- * TOTAL is the run loop's counter, SUM the table's; they must be equal. */
+ * TOTAL is the run loop's counter, SUM the table's; they must be equal, and
+ * neither includes the FAST count. HOST + GUEST + SERIAL + the FAST cycles
+ * equal TSC unless BACK is nonzero. */
 static inline void stock_xprof_dump(const StockExitProfile *p, UINT64 total_exits, UINT64 mark,
                                     void (*text)(const char *), void (*hex)(UINT64))
 {
@@ -329,6 +376,9 @@ static inline void stock_xprof_dump(const StockExitProfile *p, UINT64 total_exit
     text(":C="); hex(meta[STOCK_XPROF_META_OVF_CYCLES]);
     text(":LAST="); hex(meta[STOCK_XPROF_META_OVF_LAST]);
     text("\r\n");
+    text("HV:XPROF:FAST:N="); hex(meta[STOCK_XPROF_META_FAST_COUNT]);
+    text(":C="); hex(meta[STOCK_XPROF_META_FAST_CYCLES]);
+    text("\r\n");
     text("HV:XPROF:END:ROWS="); hex(rows); text("\r\n");
 }
 
@@ -347,6 +397,10 @@ static inline void stock_xprof_serial(StockExitProfile *p, UINT64 total_exits,
 
 /** The one profile of the single stock BSP. */
 static StockExitProfile stock_exit_profile;
+/** The stub report of that BSP's latest entry. BSP-private: the stub writes
+ * it during the BSP's stock_switch_enter() and the STOCK_XPROF_EXIT that
+ * follows reads it; no other processor or context uses it. */
+static StockSwitchFast stock_switch_fast;
 
 /** Hook target of stock_wire_dispatch for slot 33; see stock_xprof_wire_op. */
 static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 total_exits, UINT64 *reply)
@@ -356,8 +410,9 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
 
 /* Run-loop hooks (stock_uefi.h). They expand where __rdtsc, stock_uart,
  * stock_uart_hex and stock_wire_stats are in scope. ENTER goes directly
- * before stock_switch_enter(), EXIT beside ++stock_wire_stats.exits, STOP
- * after the loop returned and host state is restored. */
+ * before stock_switch_enter(), which hands stock_switch_fast to the stub;
+ * EXIT beside ++stock_wire_stats.exits, STOP after the loop returned and
+ * host state is restored. */
 #define STOCK_XPROF_ENTER(run) do { \
         stock_xprof_enter(&stock_exit_profile, __rdtsc(), &(run)->last_clock); \
         if (stock_exit_profile.serial_request) { \
@@ -365,7 +420,8 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
             stock_xprof_resume(&stock_exit_profile, __rdtsc()); \
         } \
     } while (0)
-#define STOCK_XPROF_EXIT(exitcode) stock_xprof_exit(&stock_exit_profile, (exitcode), __rdtsc())
+#define STOCK_XPROF_EXIT(exitcode) \
+    stock_xprof_exit(&stock_exit_profile, (exitcode), __rdtsc(), &stock_switch_fast)
 #define STOCK_XPROF_STOP() \
     stock_xprof_dump(&stock_exit_profile, stock_wire_stats.exits, STOCK_XPROF_MARK_STOP, stock_uart, stock_uart_hex)
 

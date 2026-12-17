@@ -11,7 +11,8 @@
  * says which exits a workload causes and what they cost the hypervisor; its
  * workload times are taken with the profile hooks running. A timing pass is
  * run with --no-profile, on a hypervisor built with HV_WITH_EXIT_PROFILE=0
- * if the hooks themselves are to be excluded: it sends no slot-33 request
+ * (firmware\build.cmd l1-stock-uefi debug profile-off) if the hooks
+ * themselves are to be excluded: it sends no slot-33 request
  * (profile=off). If slot 33 is refused although it was wanted, the run
  * continues as a timing pass (profile=unavailable).
  *
@@ -45,7 +46,12 @@
  *                 tsc_cycles, per-unit p50/min/max over the batches, and
  *                 check = sum of the batches' check values (see each
  *                 workload; 0 for the failure/backward-step counters)
- *   HVBENCH_XPROF one per profile window (arm=hv only): window totals
+ *   HVBENCH_XPROF one per profile window (arm=hv only): window totals.
+ *                 fast_count / fast_cycles are the CR8 exits the
+ *                 hypervisor's entry stub retired without reaching its run
+ *                 loop: they are in no HVBENCH_XEXIT row and not in
+ *                 total_exits; tiling=ok means host + guest + serial + fast
+ *                 cycles equal tsc_elapsed
  *   HVBENCH_XEXIT one per EXITCODE with exits in that window
  *   HVBENCH_END   result
  *
@@ -309,19 +315,22 @@ static void print_window(const char *name, int delta, int status)
         return;
     }
     /* SUM == TOTAL: every exit the run loop counted has a kind. host + guest
-     * + serial == elapsed: the intervals tile the window. */
+     * + serial + fast == elapsed: the intervals tile the window, the entry
+     * stub's CR8 loop included. */
     {
         int sum_ok = meta[STOCK_XPROF_META_SUM_COUNTS] == meta[STOCK_XPROF_META_TOTAL_EXITS];
         int tile_ok = meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] +
-                      meta[STOCK_XPROF_META_SERIAL_CYCLES] == meta[STOCK_XPROF_META_TSC_ELAPSED];
+                      meta[STOCK_XPROF_META_SERIAL_CYCLES] + meta[STOCK_XPROF_META_FAST_CYCLES] ==
+                      meta[STOCK_XPROF_META_TSC_ELAPSED];
         if (!sum_ok) g_fail = 1;
         emit("HVBENCH_XPROF v=1 workload=%s window=%s status=ok rows=%u total_exits=%llu sum_counts=%llu sum=%s "
              "ovf_count=%llu ovf_cycles=%llu ovf_last=0x%llx host_cycles=%llu guest_cycles=%llu serial_cycles=%llu "
-             "tsc_elapsed=%llu tiling=%s ref_100ns=%llu tsc_backward=%llu\n",
+             "fast_count=%llu fast_cycles=%llu tsc_elapsed=%llu tiling=%s ref_100ns=%llu tsc_backward=%llu\n",
              name, delta ? "delta" : "total", count, meta[STOCK_XPROF_META_TOTAL_EXITS],
              meta[STOCK_XPROF_META_SUM_COUNTS], sum_ok ? "ok" : "MISMATCH", meta[STOCK_XPROF_META_OVF_COUNT],
              meta[STOCK_XPROF_META_OVF_CYCLES], meta[STOCK_XPROF_META_OVF_LAST], meta[STOCK_XPROF_META_HOST_CYCLES],
              meta[STOCK_XPROF_META_GUEST_CYCLES], meta[STOCK_XPROF_META_SERIAL_CYCLES],
+             meta[STOCK_XPROF_META_FAST_COUNT], meta[STOCK_XPROF_META_FAST_CYCLES],
              meta[STOCK_XPROF_META_TSC_ELAPSED], tile_ok ? "ok" : "gap", meta[STOCK_XPROF_META_REF_ELAPSED],
              meta[STOCK_XPROF_META_TSC_BACKWARD]);
     }

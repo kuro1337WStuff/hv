@@ -5,14 +5,29 @@
 #ifndef HV_STOCK_SWITCH_H
 #define HV_STOCK_SWITCH_H
 #include "stock_xstate.h"
+#include "stock_exit_profile.h" /* HV_WITH_EXIT_PROFILE and, when it is 1, StockSwitchFast */
 
 /** Microsoft x64, AMD APM vol. 2 §§15.5–15.6 and 11.5. Raw assembly entry
  * for an admitted BSP only. vmcb_pa and ext_host_pa are distinct L1 PAs;
  * frame and banks are disjoint, identity-mapped private L1 allocations.
  * VMRUN supplies guest RAX/RSP/RIP, frame supplies the other 14 GPRs.
  * Returns at #VMEXIT after restoring L1 vector and VMLOAD state. No EFI
- * calls, allocation, or live host interrupt handling in the transition. */
+ * calls, allocation, or live host interrupt handling in the transition.
+ *
+ * stock_switch.asm exports exactly one of the two entries, chosen by
+ * HV_WITH_EXIT_PROFILE on the ml64 command line; this header declares the
+ * same one, so a C object and a stub built with different values fail to
+ * link. StockSwitchProfiled is StockSwitch with one more argument.
+ * @param fast private L1 object, never null, disjoint from the others. The
+ * stub zeroes it on entry and reports the CR8 exits (EXITCODE 08h/18h, APM
+ * vol. 2 Appendix C) it retired without returning, with their summed RDTSC
+ * ticks (APM vol. 3, RDTSC). Guest-visible behaviour is identical. */
+#if HV_WITH_EXIT_PROFILE
+extern void StockSwitchProfiled(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks,
+                                UINT32 *tpr_ptr, StockSwitchFast *fast);
+#else
 extern void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks, UINT32 *tpr_ptr);
+#endif
 
 /* Called only on the cold, cleared, independently admitted control arena.
  * Code is an unused private page in the stock layout, not guest firmware. */
@@ -56,7 +71,12 @@ static inline StockEntryResult stock_switch_enter(UINT8 *vmcb, unsigned cpu_byte
     if (!stock_switch_fp_ready(vmcb,cpu_bytes,__readcr0(),__readcr4(),__readmsr(MSR_EFER)) ||
         _xgetbv(0)!=cold_xcr0 || !stock_xstate_shape(cold_xcr0,cold_xcr0,cpu_bytes)) return StockEntryRefused;
     UINT32 *fast=(tpr_ptr && FIELD(UINT32,Exceptions)==0xffffffffu)?tpr_ptr:0;
+#if HV_WITH_EXIT_PROFILE
+    StockSwitchProfiled((UINTN)vmcb,(UINT64 *)w01_page(vmcb,Code),(UINTN)w01_page(vmcb,W01ExtHost),
+                        stock_cpu_banks(vmcb),fast,&stock_switch_fast);
+#else
     StockSwitch((UINTN)vmcb,(UINT64 *)w01_page(vmcb,Code),(UINTN)w01_page(vmcb,W01ExtHost),stock_cpu_banks(vmcb),fast);
+#endif
     return FIELD(UINT64,ExitCode)==0x7e?StockEntryFerrFreeze:StockEntryExited;
 }
 #endif

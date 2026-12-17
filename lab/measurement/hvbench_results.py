@@ -12,6 +12,10 @@ exit-profile windows and must include the hypervisor's end-of-benchmark dump bef
 final count; a timing pass (profile=off or unavailable) carries none and takes its final
 count at sequence 2. Both need a retire immediately after that count. Another client's
 establish/count/retire at logon is not a completed benchmark and is refused.
+The fast-path row: CR8 exits that the hypervisor's entry stub retires without reaching its
+run loop are in no EXITCODE row and in no exit total. They are fast_count / fast_cycles of a
+guest window and the HV:XPROF:FAST line of a serial dump, and every window and dump must
+satisfy host + guest + serial + fast cycles == elapsed TSC (or report a TSC anomaly).
 Record grammar: lab/guest/hvbench.c (HVBENCH*) and firmware/stock_exit_profile.h (HV:XPROF).
 """
 import argparse
@@ -35,8 +39,10 @@ WORKLOAD_FIELDS = ('workload', 'index', 'unit', 'ratio', 'batches', 'batch_units
 STAT_FIELDS = ('ns_per_unit_p50', 'ns_per_unit_min', 'ns_per_unit_max',
                'tsc_per_unit_p50', 'tsc_per_unit_min', 'tsc_per_unit_max', 'check')
 WINDOW_FIELDS = ('workload', 'window', 'status', 'rows', 'total_exits', 'sum_counts', 'sum', 'ovf_count',
-                 'ovf_cycles', 'ovf_last', 'host_cycles', 'guest_cycles', 'serial_cycles', 'tsc_elapsed',
-                 'tiling', 'ref_100ns', 'tsc_backward')
+                 'ovf_cycles', 'ovf_last', 'host_cycles', 'guest_cycles', 'serial_cycles', 'fast_count',
+                 'fast_cycles', 'tsc_elapsed', 'tiling', 'ref_100ns', 'tsc_backward')
+LAYOUT = 2  # STOCK_XPROF_LAYOUT in firmware/stock_exit_profile_wire.h
+FAST_ROW = 'fast-cr8'  # CSV exitcode column of the row for CR8 exits retired in the entry stub
 
 # AMD64 APM vol. 2 Appendix C, Table C-1 (24593 r3.46). Ranges are generated, the rest is the table.
 EXIT_NAMES = {0x60: 'INTR', 0x61: 'NMI', 0x62: 'SMI', 0x63: 'INIT', 0x64: 'VINTR', 0x65: 'CR0_SEL_WRITE',
@@ -175,6 +181,7 @@ SERIAL_BEGIN = re.compile('HV:XPROF:BEGIN:V=([0-9A-F]{16}):MARK=([0-9A-F]{16}):T
                           'TSC=([0-9A-F]{16}):REF=([0-9A-F]{16}):BACK=([0-9A-F]{16})')
 SERIAL_KIND = re.compile('HV:XPROF:K=([0-9A-F]{16}):N=([0-9A-F]{16}):C=([0-9A-F]{16})')
 SERIAL_OVF = re.compile('HV:XPROF:OVF:N=([0-9A-F]{16}):C=([0-9A-F]{16}):LAST=([0-9A-F]{16})')
+SERIAL_FAST = re.compile('HV:XPROF:FAST:N=([0-9A-F]{16}):C=([0-9A-F]{16})')
 SERIAL_END = re.compile('HV:XPROF:END:ROWS=([0-9A-F]{16})')
 SERIAL_NOTE = re.compile('HV:XPROF:NOTE:M=([0-9A-F]{16}):V=([0-9A-F]{16})')
 SERIAL_WIRE = re.compile('HV:WIRE:RCX=([0-9A-F]{16}):R10=([0-9A-F]{16}):RAX=([0-9A-F]{16}):')
@@ -185,7 +192,8 @@ def parse_serial(text):
     """HV:XPROF records of a serial log: complete dumps, NOTE receipts, stop markers and the
     HV:WIRE receipts as (RCX, R10, RAX) in order. A dump that is truncated, whose ROWS differs
     from its K lines, or whose SUM differs from TOTAL is an error: the table would not account
-    for every exit."""
+    for every exit. So is a dump without its FAST line, or one whose HOST + GUEST + SERIAL +
+    FAST cycles differ from TSC while BACK is zero: it would not account for every tick."""
     dumps, notes, dump, stops, wire = [], [], None, [], []
     for number, line in enumerate(text.splitlines(), start=1):
         if STOP_MARKERS.search(line):
@@ -202,7 +210,7 @@ def parse_serial(text):
             require(dump is None, f'serial line {number}: dump starts inside a dump')
             names = ('layout', 'mark', 'total', 'sum', 'host', 'guest', 'serial', 'tsc', 'ref', 'back')
             dump = dict(zip(names, (int(g, 16) for g in m.groups())), kinds=[], line=number)
-            require(dump['layout'] == 1, f'serial line {number}: unsupported layout')
+            require(dump['layout'] == LAYOUT, f'serial line {number}: unsupported layout')
         elif (m := SERIAL_KIND.fullmatch(line)):
             require(dump is not None and 'ovf' not in dump, f'serial line {number}: K row outside a dump')
             row = dict(exitcode=int(m[1], 16), count=int(m[2], 16), cycles=int(m[3], 16))
@@ -212,12 +220,20 @@ def parse_serial(text):
         elif (m := SERIAL_OVF.fullmatch(line)):
             require(dump is not None and 'ovf' not in dump, f'serial line {number}: OVF outside a dump')
             dump['ovf'] = dict(count=int(m[1], 16), cycles=int(m[2], 16), last=int(m[3], 16))
+        elif (m := SERIAL_FAST.fullmatch(line)):
+            require(dump is not None and 'ovf' in dump and 'fast' not in dump,
+                    f'serial line {number}: FAST outside a dump or before OVF')
+            dump['fast'] = dict(count=int(m[1], 16), cycles=int(m[2], 16))
         elif (m := SERIAL_END.fullmatch(line)):
             require(dump is not None and 'ovf' in dump, f'serial line {number}: END without BEGIN/OVF')
+            require('fast' in dump, f'serial line {number}: dump has no FAST line (fast-path row dropped)')
             require(int(m[1], 16) == len(dump['kinds']), f'serial line {number}: ROWS differs from K lines')
             counted = sum(k['count'] for k in dump['kinds']) + dump['ovf']['count']
             require(counted == dump['sum'] == dump['total'],
                     f'serial line {number}: K counts {counted}, SUM {dump["sum"]}, TOTAL {dump["total"]} differ')
+            tiled = dump['host'] + dump['guest'] + dump['serial'] + dump['fast']['cycles'] == dump['tsc']
+            require(tiled or dump['back'],
+                    f'serial line {number}: HOST + GUEST + SERIAL + FAST cycles differ from TSC and BACK is zero')
             dump['wire_count'] = len(wire)  # index of the first receipt after END
             dumps.append(dump); dump = None
         else:
@@ -234,7 +250,7 @@ def check_window(w):
             f'window {w["workload"]}: rows {counted}, sum {w["sum_counts"]}, total {w["total_exits"]} differ')
     cycles = sum(e['cycles'] for e in w['exits']) + w['ovf_cycles']
     require(cycles == w['host_cycles'], f'window {w["workload"]}: row cycles differ from host_cycles')
-    tiled = w['host_cycles'] + w['guest_cycles'] + w['serial_cycles'] == w['tsc_elapsed']
+    tiled = w['host_cycles'] + w['guest_cycles'] + w['serial_cycles'] + w['fast_cycles'] == w['tsc_elapsed']
     require(tiled == (w['tiling'] == 'ok'), f'window {w["workload"]}: tiling flag contradicts its numbers')
     require(tiled or w['tsc_backward'], f'window {w["workload"]}: intervals do not tile and no TSC anomaly')
 
@@ -297,7 +313,7 @@ def check_pair(hv, nohv, serial):
     require(first_count < final['wire_count'] <= last_count and final['total'] < hv['end']['hv_exits_end'],
             'serial end dump is not between the benchmark exit counts')
     serial_counts = {k['exitcode']: k['count'] for k in final['kinds']}
-    require(final['total'] >= at_end['total_exits'] and
+    require(final['total'] >= at_end['total_exits'] and final['fast']['count'] >= at_end['fast_count'] and
             all(serial_counts.get(e['exitcode'], 0) >= e['count'] for e in at_end['exits']),
             'serial end dump is older than the guest end window: files are from different runs')
     require(final['ref'] > 0 and final['tsc'] > 0, 'serial end dump has no clock span')
@@ -352,21 +368,27 @@ def ratio_rows(data):
 
 
 def profile_rows(data):
-    """One row per (window, EXITCODE): guest-read windows first, then the serial dumps."""
+    """One row per (window, EXITCODE): guest-read windows first, then the serial dumps. A
+    window or dump in which the entry stub retired CR8 exits has one more row, exitcode
+    FAST_ROW: those exits are not part of any EXITCODE row or exit total above it."""
     hz, rows = data['tsc_hz'], []
     units = {w['workload']: w['units'] for w in data['hv']['workloads']}
 
     def add(source, window, name, code, count, cycles, per_unit_of):
+        fast = code == FAST_ROW
         rows.append(dict(
             source=source, source_sha256=data['sources'][source]['sha256'], window=window, workload=name,
-            exitcode=f'0x{code:x}', exit_name=exit_name(code), count=count, cycles=cycles,
+            exitcode=code if fast else f'0x{code:x}',
+            exit_name='CR8 retired in entry stub' if fast else exit_name(code), count=count, cycles=cycles,
             cycles_per_exit=cycles / count, us_per_exit=cycles / count * 1e6 / hz,
             exits_per_unit=count / units[per_unit_of] if per_unit_of in units else ''))
 
     for w in data['hv']['windows']:
+        per_unit_of = w['workload'] if w['window'] == 'delta' else None
         for e in w['exits']:
-            add('hv', w['window'], w['workload'], e['exitcode'], e['count'], e['cycles'],
-                w['workload'] if w['window'] == 'delta' else None)
+            add('hv', w['window'], w['workload'], e['exitcode'], e['count'], e['cycles'], per_unit_of)
+        if w['fast_count']:
+            add('hv', w['window'], w['workload'], FAST_ROW, w['fast_count'], w['fast_cycles'], per_unit_of)
         if w['ovf_count']:
             rows.append(dict(source='hv', source_sha256=data['sources']['hv']['sha256'], window=w['window'],
                              workload=w['workload'], exitcode='overflow',
@@ -376,6 +398,9 @@ def profile_rows(data):
     for d in data['serial']['dumps']:
         for k in d['kinds']:
             add('serial', 'serial-dump', f'mark=0x{d["mark"]:x}', k['exitcode'], k['count'], k['cycles'], None)
+        if d['fast']['count']:
+            add('serial', 'serial-dump', f'mark=0x{d["mark"]:x}', FAST_ROW, d['fast']['count'],
+                d['fast']['cycles'], None)
     return rows
 
 
@@ -416,6 +441,7 @@ def write_outputs(data, out_dir):
                           if final else None,
         end_dump=dict(total_exits=final['total'], tsc=final['tsc'], ref_100ns=final['ref'],
                       host_cycles=final['host'], guest_cycles=final['guest'], serial_cycles=final['serial'],
+                      fast_count=final['fast']['count'], fast_cycles=final['fast']['cycles'],
                       tsc_backward=final['back']) if final else None,
         hv_exits_start=data['hv']['run']['hv_exits_start'], hv_exits_end=data['hv']['end']['hv_exits_end'],
         serial_wire_lines=len(data['serial']['wire']),

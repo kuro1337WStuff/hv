@@ -62,6 +62,54 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertGreaterEqual(final['total'], data['windows'][('__at_end__', 'total')]['total_exits'])
         self.assertAlmostEqual(data['tsc_hz'], final['tsc'] * 1e7 / final['ref'])
 
+    def test_fast_path_row_is_reported_apart_and_tiles_the_window(self):
+        data = results.load(HV, NOHV, SERIAL, 'synthetic')
+        window = data['windows'][('mem_first_touch_4k', 'delta')]
+        units = 3 * 4_096
+        self.assertEqual((window['fast_count'], window['fast_cycles']), (6 * units, 6 * units * 450))
+        # the stub's exits are in no EXITCODE row and not in the count of exits that reach C
+        self.assertEqual(window['total_exits'], sum(e['count'] for e in window['exits']))
+        self.assertEqual(window['total_exits'], round(0.3125 * units))
+        # ...and the window tiles only with the row
+        three = window['host_cycles'] + window['guest_cycles'] + window['serial_cycles']
+        self.assertEqual(three + window['fast_cycles'], window['tsc_elapsed'])
+        self.assertLess(three, window['tsc_elapsed'])
+        final = data['final_dump']
+        self.assertEqual(final['host'] + final['guest'] + final['serial'] + final['fast']['cycles'], final['tsc'])
+        self.assertGreaterEqual(final['fast']['count'], data['windows'][('__at_end__', 'total')]['fast_count'])
+        fast = [r for r in results.profile_rows(data) if r['exitcode'] == results.FAST_ROW]
+        self.assertEqual({(r['workload'], r['window']) for r in fast},
+                         {('__at_start__', 'total'), ('mem_first_touch_4k', 'delta'),
+                          ('syscall_nt_query_process', 'delta'), ('__at_end__', 'total'),
+                          ('mark=0x48564245454e44', 'serial-dump')})
+        row = next(r for r in fast if r['workload'] == 'mem_first_touch_4k')
+        self.assertEqual((row['count'], row['cycles_per_exit'], row['exits_per_unit']), (6 * units, 450.0, 6.0))
+        manifest = results.write_outputs(data, self.tmp.name)
+        self.assertEqual((manifest['end_dump']['fast_count'], manifest['end_dump']['fast_cycles']),
+                         (final['fast']['count'], final['fast']['cycles']))
+
+    def test_dropping_the_fast_path_row_is_refused(self):
+        strip = lambda text: re.sub(r' fast_count=\d+ fast_cycles=\d+', '', text)
+        self.refused('missing fast_count, fast_cycles', hv=strip)
+
+        def zero_cycles(text):  # the row is there but empty: the three other terms no longer reach elapsed
+            return re.sub(r'(workload=mem_first_touch_4k window=delta .* fast_cycles=)\d+', r'\g<1>0', text)
+        self.refused('window mem_first_touch_4k: tiling flag contradicts its numbers', hv=zero_cycles)
+        self.refused('window mem_first_touch_4k: intervals do not tile and no TSC anomaly',
+                     hv=lambda t: re.sub(r'(workload=mem_first_touch_4k window=delta .*) tiling=ok', r'\g<1> tiling=gap',
+                                         zero_cycles(t)))
+        self.refused('dump has no FAST line', serial=lambda t: re.sub(r'HV:XPROF:FAST:[^\n]*\n', '', t, count=1))
+        self.refused('HOST \\+ GUEST \\+ SERIAL \\+ FAST cycles differ from TSC',
+                     serial=lambda t: re.sub(r'(HV:XPROF:FAST:N=[0-9A-F]{16}:C=)[0-9A-F]{16}', r'\g<1>' + '0' * 16, t))
+        self.refused('FAST outside a dump or before OVF',
+                     serial=lambda t: re.sub(r'(HV:XPROF:FAST:[^\n]*\n)', r'\1\1', t, count=1))
+        self.refused('unsupported layout', serial=lambda t: t.replace('BEGIN:V=0000000000000002', 'BEGIN:V=0000000000000001'))
+
+        def older_fast(text):  # a self-consistent dump with fewer stub-retired exits than the guest's end window saw
+            m = re.search('HV:XPROF:FAST:N=([0-9A-F]{16})', text)
+            return text.replace(m[0], f'HV:XPROF:FAST:N={int(m[1], 16) - 1:016X}')
+        self.refused('different runs', serial=older_fast)
+
     def test_timing_pass_is_a_separate_kind_of_run(self):
         data = results.load(TIMING_HV, NOHV, TIMING_SERIAL, 'synthetic')
         self.assertEqual((data['profile'], data['windows'], data['final_dump'], data['tsc_hz']), ('off', {}, None, None))
