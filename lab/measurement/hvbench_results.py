@@ -310,12 +310,19 @@ def sha256(path):
 
 
 def load(hv_log, nohv_log, serial_log, origin, hv_index=None, nohv_index=None):
-    """Read, select and cross-check the three files. @origin: 'observed' or 'synthetic'."""
+    """Read and cross-check the files. A simulator or fixture banner vetoes 'observed'
+    even if a wrapper prepended lines. Absence of a banner does not prove provenance."""
     require(origin in ORIGINS, 'unknown data origin')
-    hv = select_run(parse_log(Path(hv_log).read_text(encoding='utf-8', errors='replace')), 'hv', hv_index)
-    nohv = select_run(parse_log(Path(nohv_log).read_text(encoding='utf-8', errors='replace')), 'nohv',
-                      nohv_index)
-    serial = parse_serial(Path(serial_log).read_text(encoding='utf-8', errors='replace'))
+
+    def read_input(role, path):
+        text = Path(path).read_text(encoding='utf-8', errors='replace')
+        if origin == 'observed':
+            require('# SYNTHETIC:' not in text, f'{role} log marked synthetic cannot be reported as observed')
+        return text
+
+    hv = select_run(parse_log(read_input('hv', hv_log)), 'hv', hv_index)
+    nohv = select_run(parse_log(read_input('nohv', nohv_log)), 'nohv', nohv_index)
+    serial = parse_serial(read_input('serial', serial_log))
     facts = check_pair(hv, nohv, serial)
     sources = {name: dict(path=str(path), sha256=sha256(path))
                for name, path in (('hv', hv_log), ('nohv', nohv_log), ('serial', serial_log))}

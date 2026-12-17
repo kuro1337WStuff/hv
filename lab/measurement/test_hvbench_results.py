@@ -151,6 +151,17 @@ class TestHvbenchResults(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unknown data origin'):
             results.load(HV, NOHV, SERIAL, 'measured')
 
+    def test_any_simulator_banner_vetoes_observed_origin(self):
+        # Earlier inputs have no banner; a later marked input must still stop the export.
+        paths = [HV, NOHV, SERIAL]
+        for index, role in enumerate(('hv', 'nohv', 'serial')):
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, f'{role} log marked synthetic'):
+                results.load(*paths, 'observed')
+            if index < 2:
+                unmarked = Path(self.tmp.name) / f'{role}.txt'
+                unmarked.write_text(paths[index].read_text(encoding='utf-8').split('\n', 1)[1], encoding='utf-8')
+                paths[index] = unmarked
+
     def test_several_runs_in_one_log_need_an_explicit_choice(self):
         twice = lambda text: text + text
         self.refused('2 runs of arm=nohv: choose one', nohv=twice)
