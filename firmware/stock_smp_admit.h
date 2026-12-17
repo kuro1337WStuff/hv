@@ -19,6 +19,13 @@
 #define STOCK_SMP_MSR_VM_CR UINT32_C(0xc0010114)
 #define STOCK_SMP_MSR_HSAVE UINT32_C(0xc0010117)
 #define STOCK_SMP_MSR_PAT   UINT32_C(0x277)
+#define STOCK_SMP_MSR_MTRRCAP UINT32_C(0xfe)
+#define STOCK_SMP_MSR_MTRRDEF UINT32_C(0x2ff)
+#define STOCK_SMP_MSR_DEBUGCTL UINT32_C(0x1d9)
+#define STOCK_SMP_MSR_TSC_AUX UINT32_C(0xc0000103)
+#define STOCK_SMP_MSR_LBR_SELECT UINT32_C(0xc000010f) /* bit 6: LBR stack enabled (w01_cold.h) */
+#define STOCK_SMP_MTRR_VAR_MAX 16u
+#define STOCK_SMP_MTRR_FIXED 11u
 #define STOCK_SMP_EFER_SVME (UINT64_C(1) << 12)
 #define STOCK_SMP_VM_CR_SVMDIS (UINT64_C(1) << 4)
 
@@ -47,6 +54,11 @@ typedef enum {
     StockSmpCpuRow,        /* lacks a CPUID.1 / Fn8000_0001 feature of the BSP */
     StockSmpPhysBits,      /* MAXPHYADDR differs from the BSP */
     StockSmpPatRow,        /* PAT MSR differs from the BSP */
+    StockSmpInterceptRow,  /* INVPCID / INVLPGB / TLBSYNC presence differs: shared intercept vector 5 */
+    StockSmpTscAuxRow,     /* TSC_AUX differs: RDPID cannot be intercepted (stock_cpu_exit.h) */
+    StockSmpDebugCtl,      /* DEBUGCTL differs from the BSP (BSP requires 0, w01_cold.h) */
+    StockSmpLbrStack,      /* LBR stack recording enabled */
+    StockSmpMtrrRow,       /* MTRR default type, variable or fixed ranges differ */
     StockSmpHsaveRange,    /* host save PA zero, unaligned or >= MAXPHYADDR */
     StockSmpEferStuck,     /* EFER.SVME did not read back as 1 */
     StockSmpHsaveStuck,    /* VM_HSAVE_PA did not read back */
@@ -60,6 +72,7 @@ static inline const char *stock_smp_admit_name(StockSmpAdmit a)
         "ADMITTED", "NOT AMD", "NO SVM LEAF", "SVM ABSENT", "SVMDIS SET",
         "NO NESTED PAGING", "NO NRIPS", "NO GUEST ASID", "WRONG APIC ID",
         "SVM FEATURE ROW", "CPU FEATURE ROW", "PHYS BITS", "PAT ROW",
+        "INTERCEPT ROW", "TSC AUX ROW", "DEBUGCTL ROW", "LBR STACK", "MTRR ROW",
         "HSAVE RANGE", "EFER SVME STUCK", "HSAVE STUCK"
     };
     return (unsigned)a < StockSmpAdmitCount ? names[a] : "UNKNOWN";
@@ -74,7 +87,23 @@ typedef struct {
     uint32_t svm_rev, nasid, svm_edx; /* CPUID Fn8000_000A EAX[7:0], EBX, EDX */
     uint32_t phys_bits;            /* CPUID Fn8000_0008_EAX[7:0] */
     uint64_t vm_cr, pat;
+    uint32_t struct7_ebx, struct7_ecx; /* CPUID Fn0000_0007_x0: INVPCID EBX[10], RDPID ECX[22] */
+    uint32_t ext8_ebx;             /* CPUID Fn8000_0008_EBX: INVLPGB EBX[3] */
+    uint32_t lbr_stack;            /* 1 when Fn8000_0022_EAX[1] and MSR C000_010F[6] */
+    uint64_t tsc_aux, debugctl;    /* MSR C000_0103h (0 if neither RDTSCP nor RDPID), MSR 1D9h */
+    uint32_t mtrr_count;           /* MTRRcap[7:0], 0 without CPUID MTRR */
+    uint64_t mtrr_def;             /* MSR 2FFh */
+    uint64_t mtrr_var[2 * STOCK_SMP_MTRR_VAR_MAX]; /* MSR 200h + n: base, mask pairs */
+    uint64_t mtrr_fixed[STOCK_SMP_MTRR_FIXED];     /* MSR 250h, 258h, 259h, 268h..26Fh when MTRRcap[8] */
 } StockSmpRow;
+
+/** Bits of the row that decide the shared "vector 5" intercept word
+ * (stock_cpu_exit.h: stock_cpu_host_ready): INVPCID, INVLPGB, TLBSYNC. */
+static inline uint32_t stock_smp_intercept_inputs(const StockSmpRow *row)
+{
+    return ((row->struct7_ebx >> 10) & 1u) | (((row->ext8_ebx >> 3) & 1u) << 1) |
+           (((row->svm_edx >> 24) & 1u) << 2);
+}
 
 /** Read-only admission of the executing processor.
  * @param ops       provider bound to the processor that executes this call.
@@ -83,7 +112,11 @@ typedef struct {
  * @param bsp       row of the already admitted BSP, or NULL when admitting
  *                  the BSP itself. An AP must offer at least every feature
  *                  bit of the BSP row, the same MAXPHYADDR and the same PAT,
- *                  because VMCBs, NPT entries and CPUID policy are shared.
+ *                  because VMCBs, NPT entries and CPUID policy are shared;
+ *                  and the same host preconditions the BSP was admitted
+ *                  with: intercept-word inputs, TSC_AUX, DEBUGCTL, no LBR
+ *                  stack, and identical MTRRs (INIT does not modify MTRRs,
+ *                  APM vol. 2 Table 14-1; the VMCB must be WB, §15.5.1).
  * @param row       out: this processor's row (always written).
  * @return StockSmpAdmitted, or the first failing check. No MSR is written.
  *         VM_CR is read only after CPUID proved SVM present (the MSR does
@@ -101,7 +134,8 @@ static inline StockSmpAdmit stock_smp_admit(const StockSmpCpuOps *ops, uint32_t 
     ops->cpuid(ops->ctx, 1, 0, r);
     row->apic_id = r[1] >> 24; row->basic_ecx = r[2]; row->basic_edx = r[3];
     ops->cpuid(ops->ctx, UINT32_C(0x80000000), 0, r);
-    if (r[0] < UINT32_C(0x8000000a)) return StockSmpNoSvmLeaf;
+    const uint32_t max_ext = r[0];
+    if (max_ext < UINT32_C(0x8000000a)) return StockSmpNoSvmLeaf;
     ops->cpuid(ops->ctx, UINT32_C(0x80000001), 0, r);
     row->ext_ecx = r[2]; row->ext_edx = r[3];
     if (!(r[2] & 4u)) return StockSmpSvmAbsent;
@@ -114,7 +148,34 @@ static inline StockSmpAdmit stock_smp_admit(const StockSmpCpuOps *ops, uint32_t 
     if (r[1] < 2) return StockSmpNoAsid;
     ops->cpuid(ops->ctx, UINT32_C(0x80000008), 0, r);
     row->phys_bits = r[0] & 0xffu;
+    row->ext8_ebx = r[1];
     row->pat = ops->rdmsr(ops->ctx, STOCK_SMP_MSR_PAT);
+    ops->cpuid(ops->ctx, 0, 0, r);
+    if (r[0] >= 7) {
+        ops->cpuid(ops->ctx, 7, 0, r);
+        row->struct7_ebx = r[1]; row->struct7_ecx = r[2];
+    }
+    if ((row->ext_edx & (1u << 27)) || (row->struct7_ecx & (1u << 22)))
+        row->tsc_aux = ops->rdmsr(ops->ctx, STOCK_SMP_MSR_TSC_AUX);
+    row->debugctl = ops->rdmsr(ops->ctx, STOCK_SMP_MSR_DEBUGCTL);
+    if (max_ext >= UINT32_C(0x80000022)) {
+        ops->cpuid(ops->ctx, UINT32_C(0x80000022), 0, r);
+        if ((r[0] & 2u) && (ops->rdmsr(ops->ctx, STOCK_SMP_MSR_LBR_SELECT) & 0x40u)) row->lbr_stack = 1;
+    }
+    if (row->basic_edx & (1u << 12)) {
+        uint64_t cap = ops->rdmsr(ops->ctx, STOCK_SMP_MSR_MTRRCAP);
+        row->mtrr_count = (uint32_t)(cap & 0xffu);
+        if (row->mtrr_count > STOCK_SMP_MTRR_VAR_MAX) return StockSmpMtrrRow;
+        row->mtrr_def = ops->rdmsr(ops->ctx, STOCK_SMP_MSR_MTRRDEF);
+        for (uint32_t i = 0; i < 2 * row->mtrr_count; ++i)
+            row->mtrr_var[i] = ops->rdmsr(ops->ctx, UINT32_C(0x200) + i);
+        if (cap & 0x100u) {
+            static const uint16_t fixed[STOCK_SMP_MTRR_FIXED] = {
+                0x250, 0x258, 0x259, 0x268, 0x269, 0x26a, 0x26b, 0x26c, 0x26d, 0x26e, 0x26f };
+            for (unsigned i = 0; i < STOCK_SMP_MTRR_FIXED; ++i)
+                row->mtrr_fixed[i] = ops->rdmsr(ops->ctx, fixed[i]);
+        }
+    }
     if (row->apic_id != apic_id) return StockSmpWrongApicId;
     if (bsp) {
         if ((row->svm_edx & bsp->svm_edx) != bsp->svm_edx || row->nasid < bsp->nasid)
@@ -125,6 +186,15 @@ static inline StockSmpAdmit stock_smp_admit(const StockSmpCpuOps *ops, uint32_t 
             (row->ext_edx & bsp->ext_edx) != bsp->ext_edx) return StockSmpCpuRow;
         if (row->phys_bits != bsp->phys_bits) return StockSmpPhysBits;
         if (row->pat != bsp->pat) return StockSmpPatRow;
+        if (stock_smp_intercept_inputs(row) != stock_smp_intercept_inputs(bsp)) return StockSmpInterceptRow;
+        if (row->tsc_aux != bsp->tsc_aux) return StockSmpTscAuxRow;
+        if (row->debugctl != bsp->debugctl) return StockSmpDebugCtl;
+        if (row->lbr_stack) return StockSmpLbrStack;
+        if (row->mtrr_count != bsp->mtrr_count || row->mtrr_def != bsp->mtrr_def) return StockSmpMtrrRow;
+        for (uint32_t i = 0; i < 2 * STOCK_SMP_MTRR_VAR_MAX; ++i)
+            if (row->mtrr_var[i] != bsp->mtrr_var[i]) return StockSmpMtrrRow;
+        for (unsigned i = 0; i < STOCK_SMP_MTRR_FIXED; ++i)
+            if (row->mtrr_fixed[i] != bsp->mtrr_fixed[i]) return StockSmpMtrrRow;
     }
     return StockSmpAdmitted;
 }

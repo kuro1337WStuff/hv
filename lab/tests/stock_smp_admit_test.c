@@ -8,7 +8,8 @@
 
 typedef struct {
     uint32_t apic_id, ext_ecx, svm_edx, nasid, max_ext, phys_bits, vendor_b;
-    uint64_t vm_cr, efer, hsave, pat;
+    uint64_t vm_cr, efer, hsave, pat, tsc_aux, debugctl, lbr_select, mtrr_cap, mtrr_def, mtrr[0x100];
+    uint32_t leaf7_ebx, leaf7_ecx, ext8_ebx, leaf22_eax;
     int efer_sticky, hsave_sticky; /* 0 = writes are lost */
     unsigned vm_cr_reads, writes, efer_writes, hsave_writes, illegal;
 } FakeCpu;
@@ -22,7 +23,9 @@ static void fake_cpuid(void *ctx, uint32_t leaf, uint32_t sub, uint32_t out[4])
     case 1: out[1]=c->apic_id<<24; out[2]=0x80202001u; out[3]=0x0789f3fdu; break;
     case 0x80000000u: out[0]=c->max_ext; break;
     case 0x80000001u: out[2]=c->ext_ecx; out[3]=0x21108b61u; break;
-    case 0x80000008u: out[0]=0x3000u|c->phys_bits; break;
+    case 7: out[1]=c->leaf7_ebx; out[2]=c->leaf7_ecx; break;
+    case 0x80000008u: out[0]=0x3000u|c->phys_bits; out[1]=c->ext8_ebx; break;
+    case 0x80000022u: out[0]=c->leaf22_eax; break;
     case 0x8000000au: out[0]=1; out[1]=c->nasid; out[3]=c->svm_edx; break;
     default: break;
     }
@@ -38,6 +41,13 @@ static uint64_t fake_rdmsr(void *ctx, uint32_t msr)
     if (msr==STOCK_SMP_MSR_EFER) return c->efer;
     if (msr==STOCK_SMP_MSR_HSAVE) return c->hsave;
     if (msr==STOCK_SMP_MSR_PAT) return c->pat;
+    if (msr==STOCK_SMP_MSR_TSC_AUX) { if (!(c->leaf7_ecx&(1u<<22))) ++c->illegal; return c->tsc_aux; }
+    if (msr==STOCK_SMP_MSR_DEBUGCTL) return c->debugctl;
+    if (msr==STOCK_SMP_MSR_LBR_SELECT) { if (!(c->leaf22_eax&2u) || c->max_ext<0x80000022u) ++c->illegal; return c->lbr_select; }
+    if (msr==STOCK_SMP_MSR_MTRRCAP) return c->mtrr_cap;
+    if (msr==STOCK_SMP_MSR_MTRRDEF) return c->mtrr_def;
+    if (msr>=0x200u && msr<0x200u+2u*(uint32_t)(c->mtrr_cap&0xff)) return c->mtrr[msr-0x200u];
+    if (msr>=0x250u && msr<0x270u && (c->mtrr_cap&0x100u)) return c->mtrr[msr-0x200u];
     ++c->illegal; return 0;
 }
 static void fake_wrmsr(void *ctx, uint32_t msr, uint64_t value)
@@ -53,9 +63,13 @@ static void fake_wrmsr(void *ctx, uint32_t msr, uint64_t value)
 static FakeCpu good(uint32_t id)
 {
     FakeCpu c; memset(&c,0,sizeof c);
-    c.apic_id=id; c.ext_ecx=4u|1u; c.svm_edx=0x89u; c.nasid=0x8000; c.max_ext=0x8000001fu;
+    c.apic_id=id; c.ext_ecx=4u|1u; c.svm_edx=0x89u; c.nasid=0x8000; c.max_ext=0x80000022u;
     c.phys_bits=48; c.vendor_b=0x68747541u; c.efer=0xd01; c.pat=0x0007040600070406ull;
     c.efer_sticky=c.hsave_sticky=1;
+    c.leaf7_ebx=1u<<10; c.leaf7_ecx=1u<<22; c.ext8_ebx=1u<<2; c.leaf22_eax=2;
+    c.mtrr_cap=0x508; c.mtrr_def=0xc06;
+    for (unsigned i=0;i<16;++i) c.mtrr[i]=0x80000000ull*(i+1)+6;
+    for (unsigned i=0x50;i<0x70;++i) c.mtrr[i]=0x0606060606060606ull;
     return c;
 }
 static StockSmpCpuOps ops_for(FakeCpu *c)
@@ -96,7 +110,8 @@ int main(void)
         {StockSmpNotAmd,"NOT AMD"},{StockSmpNoSvmLeaf,"NO SVM LEAF"},{StockSmpNoNestedPaging,"NO NESTED PAGING"},
         {StockSmpNoNrips,"NO NRIPS"},{StockSmpNoAsid,"NO GUEST ASID"},{StockSmpWrongApicId,"WRONG APIC ID"},
         {StockSmpSvmRow,"SVM FEATURE ROW"},{StockSmpPhysBits,"PHYS BITS"},{StockSmpPatRow,"PAT ROW"},
-        {StockSmpCpuRow,"CPU FEATURE ROW"} };
+        {StockSmpCpuRow,"CPU FEATURE ROW"},{StockSmpInterceptRow,"INTERCEPT ROW"},{StockSmpTscAuxRow,"TSC AUX ROW"},
+        {StockSmpDebugCtl,"DEBUGCTL ROW"},{StockSmpLbrStack,"LBR STACK"},{StockSmpMtrrRow,"MTRR ROW"} };
     for (unsigned g=0;g<sizeof gate/sizeof gate[0];++g) {
         FakeCpu c=good(5); StockSmpRow r;
         switch (gate[g].want) {
@@ -109,6 +124,11 @@ int main(void)
         case StockSmpSvmRow: c.svm_edx&=~0x80u; break; /* BSP has decode assists */
         case StockSmpPhysBits: c.phys_bits=40; break;
         case StockSmpPatRow: c.pat=0x0007040600070407ull; break;
+        case StockSmpInterceptRow: c.leaf7_ebx=0; break;      /* no INVPCID: other vector-5 word */
+        case StockSmpTscAuxRow: c.tsc_aux=3; break;
+        case StockSmpDebugCtl: c.debugctl=1; break;
+        case StockSmpLbrStack: c.lbr_select=0x40; break;
+        case StockSmpMtrrRow: c.mtrr[0x68]^=1; break;         /* one fixed range differs */
         default: c.ext_ecx&=~1u; break;                /* BSP has LAHF/SAHF */
         }
         StockSmpCpuOps o=ops_for(&c);
@@ -136,7 +156,18 @@ int main(void)
       CHECK(stock_smp_admit(&o,7,0,&r)==StockSmpAdmitted);
       CHECK(stock_smp_enable(&o,0x200000,&r,&efer)==StockSmpHsaveStuck && !(c.efer&STOCK_SMP_EFER_SVME) &&
             !(efer&STOCK_SMP_EFER_SVME) && !strcmp(stock_smp_admit_name(StockSmpHsaveStuck),"HSAVE STUCK")); }
+    /* MTRR rows: a variable-range difference, a default-type difference and
+     * more variable ranges than the row can hold are each refused; a
+     * processor without RDTSCP/RDPID or the LBR leaf never reads those MSRs. */
+    { FakeCpu c=good(5); StockSmpRow r; StockSmpCpuOps o=ops_for(&c);
+      c.mtrr[9]^=0x1000; CHECK(stock_smp_admit(&o,5,&row[0],&r)==StockSmpMtrrRow);
+      c=good(5); c.mtrr_def=0x806; CHECK(stock_smp_admit(&o,5,&row[0],&r)==StockSmpMtrrRow);
+      c=good(5); c.mtrr_cap=0x511; CHECK(stock_smp_admit(&o,5,&row[0],&r)==StockSmpMtrrRow && !c.illegal);
+      c=good(5); c.leaf7_ecx=0; c.tsc_aux=9; c.max_ext=0x8000001fu; c.leaf22_eax=0; c.lbr_select=0x40;
+      CHECK(stock_smp_admit(&o,5,&row[0],&r)==StockSmpAdmitted && !c.illegal && r.tsc_aux==0 && !r.lbr_stack);
+      CHECK(row[0].mtrr_count==8 && row[0].mtrr_def==0xc06 && row[0].mtrr_var[15]==0x80000000ull*16+6 &&
+            row[0].mtrr_fixed[10]==0x0606060606060606ull && stock_smp_intercept_inputs(&row[0])==1); }
     CHECK(!strcmp(stock_smp_admit_name((StockSmpAdmit)99),"UNKNOWN"));
-    puts("stock SMP admission: SVM absent and SVMDIS refused by name, rest enabled with own host save area; 10 gates; enable range/stuck: PASS");
+    puts("stock SMP admission: SVM absent and SVMDIS refused by name, rest enabled with own host save area; 15 gates; enable range/stuck: PASS");
     return 0;
 }
