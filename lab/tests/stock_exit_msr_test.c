@@ -26,6 +26,8 @@ static _Alignas(4096) UINT8 control[Pages*EFI_PAGE_SIZE];
 static UINT8 *const vmcb=control;
 static UINT64 regs[14];
 static StockMsrBank bank;
+static StockEvents ev;   /* the vCPU's event state: the only writer of EVENTINJ */
+static StockXapic apic;  /* software-disabled: no vector of its own joins an entry */
 static UINT8 map[StockMsrpmBytes+8];
 
 /* 64-bit CPL0 guest stopped on a two-byte RDMSR/WRMSR at 0x1000. */
@@ -126,7 +128,7 @@ int main(void)
         stopped(unlisted[i],dir,UINT64_C(0x1122334455667788));
         CHECK(unchanged_by(&r));
         CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:UNLISTED"));
-        CHECK(!stock_exit_complete(vmcb,1u<<3,r));
+        CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
         CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
               FIELD(UINT64,Rip)==0x1000 && FIELD(UINT32,Exceptions)==(0xffffffffu&~(1u<<13)) && stock_inject_vec==13);
     }
@@ -139,7 +141,7 @@ int main(void)
     /* Listed MSRs: one case per backing. Vmcb: STAR round trip. */
     stopped(0xc0000081u,1,UINT64_C(0x0023001000000000)); r=stock_exit_msr(vmcb,regs,&bank,0);
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,0x600)==UINT64_C(0x0023001000000000));
-    CHECK(!stock_exit_complete(vmcb,1u<<3,r) && FIELD(UINT64,Rip)==0x1002);
+    CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic) && FIELD(UINT64,Rip)==0x1002);
     stopped(0xc0000081u,0,0); r=stock_exit_msr(vmcb,regs,&bank,0);
     CHECK(r.outcome==StockOutcomeAdvance && result64()==UINT64_C(0x0023001000000000));
     /* SYSENTER_CS keeps 32 bits; KernelGsBase, FS.base, GS.base, PAT are whole. */
@@ -203,7 +205,10 @@ int main(void)
     stopped(0x1a0,0,0); FIELD(UINT32,0x68)=1; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* gate precedes #GP */
     /* An exception cannot be queued on top of another one. */
     stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0); FIELD(UINT32,0xa8)=14u|(3u<<8)|(1u<<11)|(1u<<31);
-    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r),"EVENT ALREADY QUEUED") && (FIELD(UINT32,0xa8)&0xff)==14);
+    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic),"EVENT ALREADY QUEUED") && (FIELD(UINT32,0xa8)&0xff)==14 && !ev.queued);
+    /* Nor on top of one that is still in the event layer's queue. */
+    stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0); ev.queued=14u|(3u<<8)|(1u<<11)|(1u<<31);
+    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic),"EVENT ALREADY QUEUED") && (ev.queued&0xff)==14 && !FIELD(UINT32,0xa8));
     puts("stock exit msr: PASS (one disposition per MSR; unlisted -> #GP(0) + MSR:UNLISTED; MSRPM from table)");
     return 0;
 }

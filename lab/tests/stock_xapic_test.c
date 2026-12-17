@@ -1,30 +1,22 @@
-/** @file Host control for the single-BSP stock timer. No APIC passthrough or SVM. */
-#include <stdint.h>
+/** @file Host control for the single-BSP stock xAPIC model. No APIC passthrough or SVM.
+ * Drives stock_apic_mmio() directly: the board binding in stock_pei_mmio()
+ * (RAM owner and clock gates) belongs to stock_pei_ports_test.c. */
 #include <stdio.h>
-/* UEFI 2.11 §2.3.1 base types the board headers expect from the EFI prelude. */
-typedef unsigned char BOOLEAN;
-typedef uint8_t UINT8;
-typedef uint16_t UINT16;
-typedef uint32_t UINT32;
-typedef uint64_t UINT64;
-typedef uintptr_t UINTN;
-#define FALSE 0
-#define TRUE 1
-#include "../../firmware/stock_pei_ports.h"
+#include "../../firmware/stock_xapic.h"
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 static uint64_t ns;
-static uint64_t elapsed(void *ctx) { (void)ctx; return ns; }
-static int put(StockPeiPorts *b, unsigned r, uint32_t v)
+typedef struct { StockXapic apic; } Board;
+static int stock_pei_mmio(Board *b, uint64_t gpa, unsigned bytes, int input, uint32_t *value)
+{ return stock_apic_mmio(&b->apic,ns,gpa,bytes,input,value); }
+static int put(Board *b, unsigned r, uint32_t v)
 { return stock_pei_mmio(b,STOCK_APIC_BASE+r,4,0,&v); }
-static int get(StockPeiPorts *b, unsigned r, uint32_t expected)
+static int get(Board *b, unsigned r, uint32_t expected)
 { uint32_t v=~expected; return stock_pei_mmio(b,STOCK_APIC_BASE+r,4,1,&v) && v==expected; }
 
 int main(void)
 {
-    Q35LowRam ram={0}; StockPeiPorts b=STOCK_PEI_COLD(&ram);
+    Board b={STOCK_XAPIC_COLD};
     StockXapic *a=&b.apic; uint32_t guard=0xbaddecaf;
-    CHECK(!get(&b,0xf0,0xff) && q35_low_ram_bind(&ram,0x200000,Q35_LOW_DRAM_BYTES));
-    CHECK(!get(&b,0xf0,0xff)); b.elapsed_ns=elapsed;
     CHECK(get(&b,0xf0,0xff) && get(&b,0x320,0x10000) && get(&b,0x380,0));
     /* Stock SEC: enable, periodic vector 5, max count, then mask. */
     CHECK(put(&b,0xf0,0x1ff) && put(&b,0x320,0x20005) && put(&b,0x380,UINT32_MAX));
@@ -48,7 +40,10 @@ int main(void)
     CHECK(get(&b,0x220,4) && !stock_apic_pending(a));
     CHECK(put(&b,0xb0,0) && get(&b,0x120,0) && stock_apic_pending(a)==0x42);
     CHECK(stock_apic_accept(a,0x42) && put(&b,0xb0,0) && !stock_apic_pending(a));
-    CHECK(!put(&b,0x3e0,0) && !put(&b,0x320,0x42) && !put(&b,0x390,0));
+    /* A mode change under a running count is refused; a divide change
+     * restarts the count from the write (base c26ac33 behaviour). */
+    CHECK(!put(&b,0x320,0x42) && !put(&b,0x390,0) && !put(&b,0x3e0,4));
+    CHECK(put(&b,0x3e0,0) && get(&b,0x390,10) && put(&b,0x3e0,0xb) && get(&b,0x390,10));
     CHECK(put(&b,0x380,0) && put(&b,0x320,0x55) && put(&b,0x380,3));
     ns+=3; CHECK(get(&b,0x390,0) && stock_apic_accept(a,0x55) && put(&b,0xb0,0));
     ns+=30; CHECK(get(&b,0x390,0) && !stock_apic_pending(a) && !stock_apic_deadline(a));
@@ -57,6 +52,39 @@ int main(void)
     CHECK(!stock_pei_mmio(&b,STOCK_APIC_BASE+4096+0x320,4,1,&guard));
     --ns; CHECK(!put(&b,0x380,2)); ++ns; CHECK(get(&b,0x380,3));
     ns=UINT64_MAX-2; CHECK(put(&b,0x380,3) && !stock_apic_deadline(a));
-    puts("stock xAPIC: SEC mask sequence, elapsed count, vector refusal, priority, IRR/ISR and EOI; no vCPU entry");
+    /* PPR (APM vol. 2 Figure 16-27): TPR with its sub-class while TPR's class
+     * is not below the in-service class, else the in-service class alone. */
+    { Board c={STOCK_XAPIC_COLD}; StockXapic *p=&c.apic; ns=0;
+      CHECK(get(&c,0xe0,0xffffffff));                           /* reset DFR: flat model */
+      CHECK(put(&c,0xf0,0x1ff) && put(&c,0x80,0x35) && get(&c,0xa0,0x35) && get(&c,0x90,0x35));
+      /* Self-IPI: shorthand self, all-including-self, physical ID 0 and broadcast. */
+      CHECK(put(&c,0x300,0x40061) && get(&c,0x230,2) && stock_apic_pending(p)==0x61);
+      CHECK(get(&c,0x90,0x60));                                 /* APR: a requested class above TPR, no sub-class */
+      CHECK(stock_apic_accept(p,0x61) && get(&c,0xa0,0x60) && get(&c,0x90,0x60) && put(&c,0x80,0x62) && get(&c,0xa0,0x62));
+      CHECK(get(&c,0x90,0x62) && put(&c,0x80,0x75) && get(&c,0xa0,0x75) && put(&c,0x80,0));
+      /* In service is not overtaken by the same class; requeue returns it to IRR. */
+      CHECK(put(&c,0x300,0x80065) && !stock_apic_pending(p) && put(&c,0x300,0x000a2) && stock_apic_pending(p)==0xa2);
+      CHECK(!stock_apic_requeue(p,0xa2) && !stock_apic_requeue(p,5) && stock_apic_requeue(p,0x61));
+      CHECK(get(&c,0x130,0) && get(&c,0x230,0x22) && !stock_apic_requeue(p,0x61));
+      /* All-excluding-self and another physical ID reach nobody on this board. */
+      CHECK(put(&c,0x300,0xc0071) && put(&c,0x310,0x01000000) && put(&c,0x300,0x00072) && get(&c,0x230,0x22));
+      /* Logical flat: LDR 01h matches destination 03h, not 02h. Cluster: same cluster and member bit. */
+      CHECK(put(&c,0xd0,0x01000000) && put(&c,0xe0,0xffffffff) && put(&c,0x310,0x02000000) && put(&c,0x300,0x00873));
+      CHECK(get(&c,0x230,0x22) && put(&c,0x310,0x03000000) && put(&c,0x300,0x00873) && get(&c,0x230,0x80022));
+      /* Logical destination 00h has no common bit: nobody (the base delivered it as "ID 0"). */
+      CHECK(put(&c,0x310,0) && put(&c,0x300,0x00875) && get(&c,0x230,0x80022));
+      /* Lowest priority: only logical flat; not physical, not with a shorthand, not in the cluster model. */
+      CHECK(put(&c,0x300,0x00175) && put(&c,0x300,0x40175) && get(&c,0x230,0x80022));
+      CHECK(put(&c,0x310,0x01000000) && put(&c,0x300,0x00975) && get(&c,0x230,0x280022));
+      CHECK(put(&c,0xe0,0x00000000) && get(&c,0xe0,0x0fffffff) && put(&c,0xd0,0x21000000) && put(&c,0x310,0x31000000) && put(&c,0x300,0x00874));
+      CHECK(get(&c,0x230,0x280022) && put(&c,0x310,0x23000000) && put(&c,0x300,0x00976) && get(&c,0x230,0x280022));
+      CHECK(put(&c,0x300,0x00874) && get(&c,0x230,0x380022));
+      /* Illegal fixed vector is a send error; NMI needs an explicit destination (Table 16-4). */
+      CHECK(put(&c,0x280,0) && get(&c,0x280,0) && put(&c,0x300,0x4000f) && put(&c,0x280,0) && get(&c,0x280,0x20));
+      CHECK(put(&c,0x300,0x40400) && !p->nmi && put(&c,0x310,0x05000000) && put(&c,0xe0,0xffffffff) && put(&c,0x300,0x00400) && !p->nmi);
+      CHECK(put(&c,0x310,0) && put(&c,0x300,0x00400) && p->nmi==1 && get(&c,0x300,0x00400));
+      /* EOI with nothing in service changes nothing. */
+      CHECK(put(&c,0xb0,0) && put(&c,0xb0,0) && put(&c,0xb0,0) && get(&c,0x100,0) && get(&c,0x230,0x380022)); }
+    puts("stock xAPIC: SEC mask sequence, elapsed count, vector refusal, priority, PPR, self-IPI, NMI latch, requeue, IRR/ISR and EOI; no vCPU entry: PASS");
     return 0;
 }
