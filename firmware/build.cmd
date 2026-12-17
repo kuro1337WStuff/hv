@@ -15,14 +15,24 @@ set "EXTRA_ASM_FLAGS="
 set "LINUX_MEDIA="
 set "W01_MEDIA="
 set "STOCK_MODE="
+set "STOCK_TAG="
+set "STOCK_PROFILE_FLAG="
 set "OPT=/O1"
 set "EXTRA_OBJ_PREFIX=build\pkg_"
 if /i "%~1"=="l1-stock-uefi" (
   if /i "%~2"=="debug" set "STOCK_MODE=debug"
   if /i "%~2"=="release" set "STOCK_MODE=release"
   if not defined STOCK_MODE (echo l1-stock-uefi requires debug or release. & exit /b 1)
-  if not "%~3"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
+  rem Optional third argument profile-off: exit profile compiled out of the C
+  rem run loop and of stock_switch.asm (HV_WITH_EXIT_PROFILE=0 for both), with
+  rem its own object directory, EFI and ISO names beside the default build.
+  if /i "%~3"=="profile-off" (
+    set "STOCK_PROFILE_FLAG=/DHV_WITH_EXIT_PROFILE=0"
+  ) else if not "%~3"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
+  if not "%~4"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
 )
+if defined STOCK_MODE set "STOCK_TAG=%STOCK_MODE%"
+if defined STOCK_PROFILE_FLAG set "STOCK_TAG=%STOCK_MODE%-profile-off"
 if /i "%~1"=="l1-w01" set "W01_MEDIA=1"
 if /i "%~1"=="l1-stock-dram" set "W01_MEDIA=1"
 if /i "%~1"=="l1-linux-admission" set "LINUX_MEDIA=1"
@@ -58,14 +68,15 @@ if /i "%~1"=="l2" (
   set "EXTRA_OBJ_PREFIX=build\nf_"
 ) else if defined STOCK_MODE (
   set "SRC=l1_handoff"
-  set "EFI=L1STOCKUEFI-%STOCK_MODE%"
-  set "ISO=hv-l1-stock-uefi-%STOCK_MODE%"
-  set "ASM_OBJ=build\stock-uefi-%STOCK_MODE%\l1_handoff.obj"
+  set "EFI=L1STOCKUEFI-%STOCK_TAG%"
+  set "ISO=hv-l1-stock-uefi-%STOCK_TAG%"
+  set "ASM_OBJ=build\stock-uefi-%STOCK_TAG%\l1_handoff.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
   rem w01_switch also provides the private host GDT prepare/load helpers.
   set "EXTRA_ASM=vcpu_gpr stock_switch w01_switch"
-  set "EXTRA_OBJ_PREFIX=build\stock-uefi-%STOCK_MODE%\"
-  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_STOCK_DRAM /DHV_STOCK_UEFI /Ibuild\stock-uefi-%STOCK_MODE%"
+  set "EXTRA_ASM_FLAGS=%STOCK_PROFILE_FLAG%"
+  set "EXTRA_OBJ_PREFIX=build\stock-uefi-%STOCK_TAG%\"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_STOCK_DRAM /DHV_STOCK_UEFI %STOCK_PROFILE_FLAG% /Ibuild\stock-uefi-%STOCK_TAG%"
   if not exist build\w01_pin.h (echo Missing prepared W01 flash pin. & exit /b 1)
 ) else if defined W01_MEDIA (
   set "SRC=l1_handoff"
@@ -334,8 +345,8 @@ if not exist "%PACK%" (
 "%PACK%" -m pip --disable-pip-version-check install -r firmware\pack-requirements.txt || exit /b 1
 if defined CROSS_PROFILE goto :cross
 if defined STOCK_MODE (
-  if not exist "build\stock-uefi-%STOCK_MODE%" mkdir "build\stock-uefi-%STOCK_MODE%" || exit /b 1
-  "%PACK%" firmware\stock_pei_layout.py build\w01\W01CODE.FD --format c >"build\stock-uefi-%STOCK_MODE%\stock_pei_pins.h" || exit /b 1
+  if not exist "build\stock-uefi-%STOCK_TAG%" mkdir "build\stock-uefi-%STOCK_TAG%" || exit /b 1
+  "%PACK%" firmware\stock_pei_layout.py build\w01\W01CODE.FD --format c >"build\stock-uefi-%STOCK_TAG%\stock_pei_pins.h" || exit /b 1
 )
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq delims=" %%v in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VCVARS=%%v\VC\Auxiliary\Build\vcvars64.bat"

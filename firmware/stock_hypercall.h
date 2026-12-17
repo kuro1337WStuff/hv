@@ -29,6 +29,7 @@
 #define HV_WIRE_CLASS_MEMRD  0x02u
 #define HV_WIRE_CLASS_MEMWR  0x04u
 #define HV_WIRE_CLASS_DIAG   0x10u
+#include "stock_exit_profile.h" /* slot 33 handler; needs only UINT8/32/64 */
 
 /** Tiny read-only state backing the diagnostic class (slot 32). */
 typedef struct {
@@ -115,6 +116,16 @@ static inline int stock_wire_dispatch(volatile UINT64 *rax, volatile UINT64 *rcx
         session->next_seq = seq + 1;
         return 1;
     }
+#if HV_WITH_EXIT_PROFILE
+    if (slot == HV_WIRE_SLOT_EXIT_PROFILE) { /* stock_exit_profile_wire.h; RAX only */
+        UINT64 reply = 0;
+        if (session->cls != HV_WIRE_CLASS_DIAG ||
+            !stock_xprof_wire(data, *rdx, *r8, stats ? stats->exits : 0, &reply)) return 1;
+        *r10 = HV_WIRE_ACCEPTED; *rax = reply;
+        session->next_seq = seq + 1;
+        return 1;
+    }
+#endif
     if (slot == HV_WIRE_SLOT_CR3VIEW) return 1; /* L2 unsupported */
     return 1; /* other admitted slots not implemented in this profile */
 }

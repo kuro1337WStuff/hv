@@ -1,0 +1,101 @@
+; hvbench.asm - instruction loops and the wire v5 CPUID request for
+; lab\guest\hvbench.c. Assemble with ml64 (x64 only). The loops are in
+; assembly so the compiler cannot change the instruction under test.
+
+HV_WIRE_SENTINEL equ 4856523353454e54h      ; "HVR3SENT", firmware\stock_hypercall.h
+
+_TEXT segment
+
+; UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand,
+;                 UINT64 r11_tag, UINT64 *out_r10);
+;
+; One diagnostic wire v5 request. Calling convention: Windows x64.
+;   RCX       = packed header, passed to CPUID unchanged in RCX
+;   RDX, R8   = operands (class and version for session control), unchanged
+;   R9        = caller tag (must be nonzero), moved to R11
+;   [RSP+28h] = out_r10 (fifth argument); receives R10 as left by CPUID:
+;               ACCEPTED, REJECTED, or the unchanged sentinel when no
+;               hypervisor consumed the request
+; Returns: RAX as left by CPUID (reply, failure, or plain leaf-1 EAX).
+; Clobbers: RAX, RCX, RDX, R9, R10, R11; CPUID also writes RBX, which is
+;   saved and restored. Preserved: RBX, RBP, RSI, RDI, R12-R15, XMM6-XMM15,
+;   RSP. R8 is not written by this code. Unwind data covers the RBX save.
+hvb_wire proc frame
+        push    rbx
+        .pushreg rbx
+        .endprolog
+        mov     r11, r9
+        mov     r10, HV_WIRE_SENTINEL
+        mov     eax, 1
+        cpuid
+        mov     rcx, [rsp + 30h]            ; out_r10: 28h + 8 for the pushed RBX
+        mov     [rcx], r10
+        pop     rbx
+        ret
+hvb_wire endp
+
+; UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count);
+;
+; Executes CPUID(leaf, subleaf 0) count times. Calling convention: Windows x64.
+;   ECX = leaf, RDX = count (0 executes nothing).
+; R11 is zero for every CPUID, so even leaf 1 can never be taken for a wire
+; request (the wire needs a nonzero R11 tag).
+; Returns: RAX = sum of the EAX results modulo 2^64 (same work => same sum).
+; Clobbers: RAX, RCX, RDX, R8-R11; RBX is saved and restored (unwind data
+;   emitted). Preserved: all nonvolatile registers, RSP.
+hvb_cpuid_loop proc frame
+        push    rbx
+        .pushreg rbx
+        .endprolog
+        mov     r8d, ecx                    ; leaf
+        mov     r9, rdx                     ; remaining
+        xor     r10, r10                    ; sum of EAX
+        xor     r11, r11                    ; never a wire tag
+        test    r9, r9
+        jz      cpuid_done
+cpuid_again:
+        mov     eax, r8d
+        xor     ecx, ecx
+        cpuid
+        add     r10, rax                    ; CPUID zero-extends EAX into RAX
+        dec     r9
+        jnz     cpuid_again
+cpuid_done:
+        mov     rax, r10
+        pop     rbx
+        ret
+hvb_cpuid_loop endp
+
+; UINT64 hvb_rdtsc_lfence_loop(UINT64 count);
+;
+; Executes LFENCE; RDTSC count times. Calling convention: Windows x64, leaf.
+;   RCX = count (0 executes nothing).
+; Returns: RAX = number of samples that were lower than their predecessor
+;   (0 for a monotonic counter).
+; Clobbers: RAX, RCX, RDX, R8-R10. Preserved: all nonvolatile registers, RSP.
+; LFENCE needs SSE2, which every x64 processor has.
+hvb_rdtsc_lfence_loop proc
+        mov     r9, rcx                     ; remaining
+        xor     r8, r8                      ; previous sample
+        xor     r10, r10                    ; backward steps
+        test    r9, r9
+        jz      rdtsc_done
+rdtsc_again:
+        lfence
+        rdtsc
+        shl     rdx, 32
+        or      rax, rdx
+        cmp     rax, r8
+        jae     rdtsc_forward
+        inc     r10
+rdtsc_forward:
+        mov     r8, rax
+        dec     r9
+        jnz     rdtsc_again
+rdtsc_done:
+        mov     rax, r10
+        ret
+hvb_rdtsc_lfence_loop endp
+
+_TEXT ends
+        end
