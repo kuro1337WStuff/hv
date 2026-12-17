@@ -2,13 +2,14 @@
 
 The target is a **bare-metal x86-64 hypervisor that starts before Windows Boot Manager and runs beneath Windows 10**. It uses AMD Secure Virtual Machine (SVM) and Nested Page Tables (NPT) on the **Ryzen 9 9950X3D or 9950X**, with **all 16 physical cores and all 32 logical processors when SMT is enabled**. Windows 10 is the primary OS, not a host dependency. The CPU, memory and interrupt interfaces are intended to serve other x86-64 operating systems too; each OS and CPU model needs its own qualification.
 
-**Today is the test phase.** Hyper-V on a 9950X hosts the nested lab so failures stay off the physical Windows system. Fixed guests test individual mechanisms; a single-vCPU Linux boot is a bring-up milestone, not the product or its core-count limit. Neither a full-core physical deployment nor a Windows boot under this hypervisor has been demonstrated.
+**Today is the test phase.** Nested labs on a 9950X (Hyper-V, and VMware Workstation for the stock board) keep failures off the physical Windows system. Fixed guests test individual mechanisms; a single-vCPU Linux boot is a bring-up milestone, not the product or its core-count limit. A single-vCPU Windows 10 guest has reached logon nested under VMware Workstation ([223](journal/trials/223.md)). No full-core or physical deployment has been demonstrated.
 
 | Evidence | Result and limit |
 |---|---|
 | **`main` firmware through [041][runtime]** | A standalone L1 took control after UEFI boot services ended, ran fixed L2 guests, and checked their registers, memory and exits. |
+| **Stock board, VMware nested bench: [223](journal/trials/223.md)** | The hypervisor ran stock OVMF and an installed Windows 10 on one vCPU until a guest process completed the diagnostic wire at CPL 3. One passing boot of committed source; guests are stopped by power-off and receive no keyboard or mouse input. |
 | **Host checks through [137](journal/trials/137.md)** | The optical model distinguishes a ready disc, an attached empty drive and an absent target. Its [two-sector read](journal/trials/135.md) matched the [installation-file reference](journal/trials/134.md). Windows has not read the disc. [128–129](journal/reports/linux-admission-129.svg) cover Linux entry checks. |
-| **Not qualified** | No ordinary Linux or Windows guest boot; no physical boot from removable media. The physical targets are **9950X first, then 9950X3D**; each requires separate qualification. There is no five-year AMD compatibility promise; Intel VMX/EPT is out of scope. |
+| **Not qualified** | No ordinary Linux guest boot. Windows only as the nested single-vCPU observation above; the [#203](https://github.com/kuro1337WStuff/hv/issues/203) gates remain open. No physical boot from removable media. The physical targets are **9950X first, then 9950X3D**; each requires separate qualification. There is no five-year AMD compatibility promise; Intel VMX/EPT is out of scope. |
 
 ## Target architecture
 
