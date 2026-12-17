@@ -466,11 +466,22 @@ static int run(void)
     exited(0x7c,0,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0x1b;
     r=stock_exit_msr(vmcb,frame,&bank,0);
     CHECK(r.outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==0xfee00900u && !(UINT32)*stock_cpu_gpr(vmcb,frame,2));
-    exited(0x7c,1,0,CODE+0x30,CODE+0x32,0);
-    CHECK(stock_exit_msr(vmcb,frame,&bank,0).outcome==StockOutcomeAdvance);
-    exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u&~0x800u;
-    r=stock_exit_msr(vmcb,frame,&bank,0);
-    CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH"));
+    /* The accepted write gets its serial line, as stock_handle_msr emits it;
+     * only the first StockMsrSameLogLimit do. The write with the enable bit
+     * cleared is the board's stop and gets none, whatever the count is. */
+    for (unsigned n=1;n<=StockMsrSameLogLimit+1;++n) {
+        UINT64 same_before=bank.same_writes;
+        exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u;
+        CHECK(stock_exit_msr(vmcb,frame,&bank,0).outcome==StockOutcomeAdvance);
+        stock_msr_trace_same(&bank,vmcb,same_before);
+        if (n==1) CHECK(!strcmp(serial,"HV:MSR:SAME:MSR=000000000000001B:N=0000000000000001:RIP=0000000001007030\r\n"));
+        CHECK(!strncmp(serial,"HV:MSR:SAME:MSR=000000000000001B:N=",35)==(n<=StockMsrSameLogLimit) && (n<=StockMsrSameLogLimit || !serial[0]));
+        same_before=bank.same_writes;
+        exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u&~0x800u;
+        r=stock_exit_msr(vmcb,frame,&bank,0);
+        stock_msr_trace_same(&bank,vmcb,same_before);
+        CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH") && !serial[0]);
+    }
 
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */

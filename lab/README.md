@@ -275,6 +275,7 @@ A passing run contains these lines in this order, with other `HV:` lines between
 ```text
 HV:EVT:FIXTURE:MODE=0000000000000001:RIP=...:BYTES=...:TRAP=...
 EVENT:FIXTURE:SITES:SOFT=<soft>:BP=<bp>:UD=<ud>:HLT=<hlt>
+HV:MSR:SAME:MSR=000000000000001B:N=0000000000000001:RIP=...
 EVENT:FIXTURE:APICBASE:SAME:OK:A=00000000FEE00900:B=00000000FEE00900
 HV:EVT:ID:EX=0000000000000400:EI=........80000441:Q=0000000000000000:RIP=<soft>
 EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=SOFT
@@ -287,6 +288,8 @@ EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=TIMER
 EVENT:FIXTURE:PASS
 HV:STOCK:STOP:GUEST HLT
 ```
+
+`HV:MSR:SAME` is the hypervisor's record of a `WRMSR` it accepted because the value equals the row's fixed value in the MSR contract (`APIC_BASE` today). It prints the MSR, the count so far and the guest `RIP` for the first four such writes of a run, in every `l1-stock-uefi` build, so a Windows boot that rewrites `APIC_BASE` shows it too.
 
 Both halves are needed. An `EVENT:FIXTURE:REINJECT:OK` line without its `HV:EVT:ID` line means the delivery was not interrupted, so nothing was re-injected; the guest cannot see that. The upper half of `EI` is undefined when the event has no error code. A failed part prints `EVENT:FIXTURE:REINJECT:FAIL:COUNT=...` or `EVENT:FIXTURE:APICBASE:SAME:FAIL:...` and the run ends with one `EVENT:FIXTURE:FAIL:<part>` line per failed part instead of `EVENT:FIXTURE:PASS`. All lines are listed at the top of `event_guest.asm`.
 

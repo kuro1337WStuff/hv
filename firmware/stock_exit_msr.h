@@ -37,7 +37,10 @@ typedef enum {
  *         stop as Stop. */
 typedef enum { StockMsrWriteStore, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame } StockMsrWrite;
 
-/** Software MSR storage, one bank per vCPU. Zero at cold start. */
+/** Software MSR storage, one bank per vCPU. Zero at cold start.
+ * `same_writes` counts the accepted same-value writes on Same rows since
+ * then and `same_msr` is the MSR of the latest one. Both are diagnostics
+ * for the serial log: no guest-visible value depends on them. */
 enum {
     StockMsrSlotMtrr=0,                         /* 200h-2FFh, index = msr - 200h (277h unused) */
     StockMsrSlotAmd=StockMsrSlotMtrr+0x100,     /* C001_0000h-C001_003Fh */
@@ -47,7 +50,19 @@ enum {
     StockMsrSlotTscBias,                        /* guest TSC minus reference-derived TSC */
     StockMsrSlotCount
 };
-typedef struct { uint64_t slot[StockMsrSlotCount]; } StockMsrBank;
+typedef struct { uint64_t slot[StockMsrSlotCount]; uint64_t same_writes; uint32_t same_msr; } StockMsrBank;
+
+/** Number of accepted same-value writes that get a serial line. */
+enum { StockMsrSameLogLimit=4 };
+/** Did the exit that moved StockMsrBank.same_writes from `before` to
+ * `after` accept a same-value write that is still to be logged? One line
+ * for each of the first StockMsrSameLogLimit, none after that and none for
+ * an exit that accepted no such write, so a guest loop cannot flood the
+ * log. Pure. */
+static inline int stock_msr_same_log_due(uint64_t before, uint64_t after)
+{
+    return after!=before && after<=StockMsrSameLogLimit;
+}
 
 /** Contract row for the inclusive MSR range [first,last].
  * `value`: Const -> the read value; Vmcb/Slot with Store -> write mask. */

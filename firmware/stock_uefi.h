@@ -365,11 +365,16 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
 }
 
 /** MSR (7Ch): the MSR contract, with the guest TSC base taken from the
- * loop's latest reference-clock sample (25 TSC ticks per 100 ns). */
+ * loop's latest reference-clock sample (25 TSC ticks per 100 ns). Emits one
+ * `HV:MSR:SAME` line for each of the first accepted same-value writes
+ * (stock_msr_trace_same). */
 static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
-    return stock_exit_msr(vmcb,frame,&stock_msr_bank,(c->run->last_clock-c->run->start_clock)*25ull);
+    const UINT64 same_before=stock_msr_bank.same_writes;
+    StockExitResult r=stock_exit_msr(vmcb,frame,&stock_msr_bank,(c->run->last_clock-c->run->start_clock)*25ull);
+    stock_msr_trace_same(&stock_msr_bank,vmcb,same_before);
+    return r;
 }
 
 /** RDTSC (6Eh): a fresh reference-clock sample scaled to 25 ticks per

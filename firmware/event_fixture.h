@@ -9,8 +9,9 @@
  * makes two code paths run on real #VMEXITs and prints its own verdict on
  * the board's COM1; the serial lines are listed in event_guest.asm.
  *
- *  - An accepted same-value WRMSR of APIC_BASE (stock_exit_msr.h, row 1Bh),
- *    and in the negative build a refused one.
+ *  - An accepted same-value WRMSR of APIC_BASE (stock_exit_msr.h, row 1Bh;
+ *    the hypervisor logs it as `HV:MSR:SAME`), and in the negative build a
+ *    refused one.
  *  - Event deliveries that take a #VMEXIT while the processor is pushing
  *    the interrupt frame, so that EXITINTINFO is valid and the event layer
  *    (stock_event.h) has to re-inject or let the instruction re-execute

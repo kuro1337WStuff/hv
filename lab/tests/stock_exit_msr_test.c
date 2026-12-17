@@ -182,6 +182,28 @@ int main(void)
             CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED"));
         }
     }
+    /* Accepted same-value writes are counted, with their MSR, for the
+     * bounded HV:MSR:SAME serial line. Nothing else moves the count: a
+     * read, an ignored or stored write, an injected #GP, a refused value. */
+    {
+        StockMsrBank fresh; memset(&fresh,0,sizeof(fresh));
+        stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeAdvance && !fresh.same_writes);
+        stopped(0xfe,1,0x508); CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeAdvance && !fresh.same_writes);
+        stopped(0xc0000081u,1,1); CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeAdvance && !fresh.same_writes);
+        stopped(0x1a0,1,0); CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeInject && !fresh.same_writes);
+        stopped(0x1b,1,UINT64_C(0xfee00100));
+        CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeTerminal && !fresh.same_writes && !fresh.same_msr);
+        /* One line for each of the first StockMsrSameLogLimit, none after. */
+        for (unsigned n=1;n<=StockMsrSameLogLimit+2;++n) {
+            const UINT64 before=fresh.same_writes;
+            stopped(0x1b,1,UINT64_C(0xfee00900));
+            CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeAdvance && fresh.same_writes==n && fresh.same_msr==0x1b);
+            CHECK(stock_msr_same_log_due(before,fresh.same_writes)==(n<=StockMsrSameLogLimit));
+        }
+        /* An exit that accepted no such write logs nothing, early or late. */
+        CHECK(!stock_msr_same_log_due(0,0) && !stock_msr_same_log_due(1,1) &&
+              !stock_msr_same_log_due(StockMsrSameLogLimit,StockMsrSameLogLimit));
+    }
     /* EFER: SVME hidden on read; legal write keeps SVME; reserved bit, LMA
      * flip and LME flip under paging are refused unchanged. */
     stopped(MSR_EFER,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0xd01);
