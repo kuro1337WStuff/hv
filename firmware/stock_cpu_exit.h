@@ -19,9 +19,14 @@
 #define STOCK_CPU_EXT_EDX   0x21108b61u
 #define STOCK_CPU_CR4       0x6f8u /* DE, PAE, MCE, PGE, OSFXSR, OSXMMEXCPT */
 #define STOCK_CPU_EFER      (SVME|0xd01ull) /* LME, LMA, NXE, SCE; SVME internal only */
-/* VMMCALL is bit 17 in the SVM intercept bitmap (AMD APM Vol. 2 §15.7.3
- * / §15.10.1); enable it for the scoped diagnostic ABI. */
-#define STOCK_CPU_VECTOR3   ((1u<<17)|0x0fu|(3u<<14)|(1u<<18)|(1u<<19)|(1u<<22)|(1u<<24)|(0x3fu<<26))
+/* VMCB 00Ch intercepts (AMD APM Vol. 2 Table B-1): INTR, NMI, SMI, INIT,
+ * RDTSC, RDPMC, CPUID, RSM, INVD, HLT, INVLPGA, IOIO_PROT, MSR_PROT, task
+ * switch, FERR_FREEZE and shutdown. Bits 16 and 17 are PUSHF and POPF.
+ * Neither is requested: no handler retires EXITCODE 70h or 71h, so a single
+ * guest POPF would stop the board. VMMCALL is 010h bit 1, already part of
+ * STOCK_CPU_VECTOR4. */
+#define STOCK_CPU_VECTOR3   (0x0fu|(3u<<14)|(1u<<18)|(1u<<19)|(1u<<22)|(1u<<24)|(0x3fu<<26))
+_Static_assert(!(STOCK_CPU_VECTOR3 & (3u<<16)), "PUSHF/POPF intercepts have no handler");
 #define STOCK_CPU_VECTOR4   0x7fffu /* VMRUN through RDPRU, no post-write traps */
 
 /* Cold BSP admission only. The caller also owns CPU identity, actual host
