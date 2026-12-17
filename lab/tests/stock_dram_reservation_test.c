@@ -14,7 +14,7 @@ static EFI_STATUS EFIAPI scripted_allocate(EFI_ALLOCATE_TYPE how, EFI_MEMORY_TYP
 {
     unsigned n = calls++;
     if (n >= 2 || how != AllocateAnyPages || type != EfiLoaderData ||
-        pages != (n ? 524288u : ControlPages)) return EFI_INVALID_PARAMETER;
+        pages != (n ? 524799u : ControlPages)) return EFI_INVALID_PARAMETER;
     *out = receipts[n]; /* Even a plausible address cannot redeem a failed call. */
     return calls == fail_call ? EFI_OUT_OF_RESOURCES : EFI_SUCCESS;
 }
@@ -34,7 +34,12 @@ static int reserve_case(UINTN pages, EFI_PHYSICAL_ADDRESS c, EFI_PHYSICAL_ADDRES
 int main(void)
 {
     CHECK(reserve_case(ControlPages, CONTROL, DRAM, 0, 2, TRUE)); /* touching, not overlapping */
-    CHECK(reserve_case(ControlPages, DRAM + Q35_LOW_DRAM_BYTES, DRAM, 0, 2, TRUE));
+    CHECK(reserve_case(ControlPages, DRAM + STOCK_DRAM_RECEIPT_BYTES, DRAM, 0, 2, TRUE));
+    CHECK(reserve_case(ControlPages, DRAM + Q35_LOW_DRAM_BYTES, DRAM, 0, 2, FALSE)); /* padding still owned */
+    CHECK(stock_guest_base(0x400000) == 0x400000);
+    CHECK(stock_guest_base(0x401000) == 0x600000); /* consumes all 511 leading padding pages */
+    CHECK(stock_guest_base(0x5ff000) == 0x600000);
+    CHECK(stock_guest_base(0) == 0 && stock_guest_base(DRAM+1) == 0);
     CHECK(reserve_case(ControlPages, CONTROL, DRAM, 1, 1, FALSE));
     CHECK(reserve_case(ControlPages, CONTROL, DRAM, 2, 2, FALSE));
     CHECK(reserve_case(0, CONTROL, DRAM, 0, 0, FALSE));
@@ -44,8 +49,9 @@ int main(void)
     CHECK(reserve_case(ControlPages, CONTROL, 0, 0, 2, FALSE));
     CHECK(reserve_case(ControlPages, CONTROL, DRAM + 1, 0, 2, FALSE));
     CHECK(reserve_case(ControlPages, CONTROL, MAX_UINT64 - EFI_PAGE_SIZE + 1, 0, 2, FALSE));
-    CHECK(reserve_case(ControlPages, CONTROL, STOCK_IDENTITY_LIMIT - Q35_LOW_DRAM_BYTES, 0, 2, TRUE));
-    CHECK(reserve_case(ControlPages, CONTROL, STOCK_IDENTITY_LIMIT - Q35_LOW_DRAM_BYTES + EFI_PAGE_SIZE, 0, 2, FALSE));
+    CHECK(reserve_case(ControlPages, CONTROL, STOCK_IDENTITY_LIMIT - STOCK_DRAM_RECEIPT_BYTES, 0, 2, TRUE));
+    CHECK(reserve_case(ControlPages, CONTROL, STOCK_IDENTITY_LIMIT - STOCK_DRAM_RECEIPT_BYTES + EFI_PAGE_SIZE, 0, 2, FALSE));
+    CHECK(stock_guest_base(STOCK_IDENTITY_LIMIT - STOCK_DRAM_RECEIPT_BYTES) + Q35_LOW_DRAM_BYTES == STOCK_IDENTITY_LIMIT);
     CHECK(reserve_case(ControlPages, STOCK_IDENTITY_LIMIT, DRAM, 0, 1, FALSE));
     CHECK(reserve_case(ControlPages, CONTROL, DRAM - EFI_PAGE_SIZE, 0, 2, FALSE));
 

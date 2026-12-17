@@ -1,15 +1,23 @@
 /* BSP-only, x64 Gen2 lab image. The post-exit side receives no EFI pointers. */
 #include <Uefi.h>
 #include <Protocol/GraphicsOutput.h>
+#include <Protocol/BlockIo.h>
+#include <Protocol/PciIo.h>
+#ifdef HV_STOCK_UEFI
+#define HV_OUTER_NVME 1
+#include "outer_nvme.h"
+#endif
 #include <intrin.h>
 
 #ifdef HV_STOCK_DRAM
-#if !defined(HV_W01) || !defined(HV_STANDALONE_L2)
-#error HV_STOCK_DRAM requires the standalone W01 profile
+#if (defined(HV_W01) == defined(HV_STOCK_UEFI)) || !defined(HV_STANDALONE_L2)
+#error Select one standalone stock DRAM profile
 #endif
 #include "stock_dram.h"
 static EFI_PHYSICAL_ADDRESS stock_dram_base;
-static UINT8 *stock_scratch;
+static Q35LowRam stock_ram;
+static EFI_BLOCK_IO_PROTOCOL *outer_disk;
+static UINT32 outer_disk_media;
 #endif
 
 #ifdef HV_STANDALONE_L2
@@ -32,7 +40,16 @@ static UINTN arena_used;
 static __declspec(align(16)) UINT8 map_storage[128 * 1024];
 static volatile UINT32 *pixels;
 static UINT32 width, height, pitch;
-#if defined(HV_W01)
+static volatile UINT32 *guest_pixels;
+static UINT32 guest_width, guest_height, guest_pitch;
+static UINT64 guest_ram_base;
+static BOOLEAN guest_frame_ready, outer_bgr;
+/* UEFI base types: the plain l1-handoff profile includes no <stdint.h>. */
+static UINT64 guest_ramfb_addr;
+static UINT32 guest_ramfb_width, guest_ramfb_height;
+static UINT64 guest_scan_ns;
+static unsigned guest_scan_log;
+#if defined(HV_W01) || defined(HV_STOCK_UEFI)
 #define LOG_ROWS 26u
 #define LOG_Y(i) (66u + 17u * (i))
 #elif defined(HV_STANDALONE_CONTRACT) || defined(HV_RANGE_AUDIT)
@@ -115,6 +132,59 @@ static void screen(const char *title, const char *reason, UINT32 color)
     _mm_sfence();
 }
 
+/** Publish a latched guest framebuffer to the outer GOP once per reference
+ * clock window. The guest owns the bytes; L1 only clips, translates BGRX for
+ * a blue-green-red outer surface, and writes L1's private outer scanout. */
+#ifdef HV_STOCK_UEFI
+/** Bind the board-private latched guest framebuffer to L1's scanout state.
+ * The guest address is a GPA; L1 translates only through its owned low-RAM
+ * backing, never through a guest pointer or host mapping. */
+static void stock_ramfb_bind(StockPeiPorts *board)
+{
+    if (!board || !board->ramfb_ready || !board->ramfb_ram ||
+        !board->ramfb_width || !board->ramfb_height) return;
+    guest_ram_base = board->ramfb_ram->backing_pa;
+    guest_ramfb_addr = board->ramfb_addr;
+    guest_ramfb_width = board->ramfb_width;
+    guest_ramfb_height = board->ramfb_height;
+    guest_pixels = (volatile UINT32 *)(UINTN)(guest_ram_base + guest_ramfb_addr);
+    guest_frame_ready = TRUE;
+}
+
+static void stock_scanout(uint64_t now_ns)
+{
+    if (!guest_frame_ready || !pixels || !guest_pixels || !guest_ram_base ||
+        !guest_ramfb_width || !guest_ramfb_height ||
+        guest_scan_ns && now_ns >= guest_scan_ns && now_ns - guest_scan_ns < 333333ull)
+        return;
+    guest_scan_ns = now_ns;
+    uint32_t gw = guest_ramfb_width, gh = guest_ramfb_height;
+    UINTN rows = gh < height ? gh : height;
+    UINTN cols = gw < width ? gw : width;
+    const volatile UINT32 *src = guest_pixels;
+    for (UINTN y = 0; y < rows; ++y) {
+        volatile UINT32 *dst = pixels + y * pitch;
+        const volatile UINT32 *s = src + y * gw;
+        for (UINTN x = 0; x < cols; ++x) {
+            UINT32 v = s[x];
+            if (!outer_bgr) v = (v & 0xff00ff00u) | ((v & 0xffu) << 16) | ((v >> 16) & 0xffu);
+            dst[x] = v;
+        }
+    }
+    for (UINTN y = rows; y < height; ++y) {
+        volatile UINT32 *dst = pixels + y * pitch;
+        for (UINTN x = 0; x < width; ++x) dst[x] = 0;
+    }
+    _mm_sfence();
+    if (guest_scan_log++ < 2) {
+        stock_uart("HV:RAMFB:SCAN="); stock_uart_hex(guest_ramfb_addr);
+        stock_uart(":W="); stock_uart_hex(guest_ramfb_width);
+        stock_uart(":H="); stock_uart_hex(guest_ramfb_height);
+        stock_uart("\r\n");
+    }
+}
+#endif
+
 static int use_gop(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
 {
     if (!gop || !gop->Mode || !gop->Mode->Info ||
@@ -123,7 +193,7 @@ static int use_gop(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *i = m->Info;
     if (i->Version != 0 || (i->PixelFormat != PixelBlueGreenRedReserved8BitPerColor &&
         i->PixelFormat != PixelRedGreenBlueReserved8BitPerColor)) return 0;
-#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_W01)
+#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_W01) || defined(HV_STOCK_UEFI)
     if (i->HorizontalResolution < 20u + 12u * 32u) return 0;
 #elif defined(HV_STANDALONE_L2) && defined(HV_NPT_WRITE)
     if (i->HorizontalResolution < 20u + 12u * (sizeof(NPT_INFO_LABEL) - 1u + 16u)) return 0;
@@ -139,6 +209,7 @@ static int use_gop(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
     height = i->VerticalResolution;
     pitch = i->PixelsPerScanLine;
     pixels = (volatile UINT32 *)(UINTN)m->FrameBufferBase;
+    outer_bgr = i->PixelFormat == PixelBlueGreenRedReserved8BitPerColor;
     return 1;
 }
 
@@ -214,10 +285,33 @@ static void log_hex(char *line, const char *label, UINT64 value)
 }
 #endif
 
+#if defined(HV_STOCK_UEFI)
+static void stock_uart(const char *s)
+{
+    while (*s) {
+        for (unsigned n=0; n<1000000 && !(__inbyte(COM1+5)&0x20); ++n) _mm_pause();
+        __outbyte(COM1, (UINT8)*s++);
+    }
+}
+static void stock_uart_hex(UINT64 v)
+{
+    static const char h[]="0123456789ABCDEF";
+    char b[17]; b[16]=0;
+    for (unsigned i=16;i; ) b[--i]=h[v&15],v>>=4;
+    stock_uart(b);
+}
+#endif
+
 __declspec(noreturn) static void fail(const char *reason)
 {
     L1DisableInterrupts();
-#if defined(HV_STOCK_DRAM)
+#if defined(HV_STOCK_UEFI)
+    screen("L1 STOCK UEFI STOP", reason, 0xff00ff);
+    stock_uart("HV:STOCK:FAIL:");
+    stock_uart(reason);
+    stock_uart("\r\n");
+    for (volatile unsigned spin=0; spin<200000000u; ++spin) _mm_pause();
+#elif defined(HV_STOCK_DRAM)
     screen("L1 STOCK DRAM FAIL", reason, 0xff00ff);
 #elif defined(HV_W01)
     screen("L1 W01 FAIL", reason, 0xff00ff);
@@ -269,7 +363,7 @@ __declspec(noreturn) static void fail(const char *reason)
     L1Halt();
 }
 
-#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_W01)
+#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_W01) || defined(HV_STOCK_UEFI)
 static void pkg_observe(const char *label, UINT64 value)
 {
     static char lines[LOG_ROWS][12 + 16 + 1];
@@ -278,6 +372,16 @@ static void pkg_observe(const char *label, UINT64 value)
     if (label[len] || logged>=LOG_ROWS) fail("OBSERVATION LIMIT");
     log_hex(lines[logged],label,value);
 }
+#ifdef HV_STOCK_UEFI
+/* Publish each new stage sample before re-entry. A capture of an L2 that
+ * stops exiting must not lose the preceding observation. No EFI protocol. */
+static void stock_observe(const char *label, UINT64 value)
+{
+    pkg_observe(label,value);
+    draw_line(LOG_Y(logged-1),log_lines[logged-1],0xffffff);
+    _mm_sfence();
+}
+#endif
 
 #endif
 #if defined(HV_PACKAGE) && !defined(HV_STANDALONE_CONTRACT)
@@ -306,20 +410,43 @@ __declspec(noreturn) void L1OwnedMain(void)
     if ((UINTN)&stack_probe < bottom || (UINTN)&stack_probe >= bottom + STACK_PAGES * EFI_PAGE_SIZE)
         fail("STACK");
 #ifdef HV_STOCK_DRAM
-    Q35LowRam ram;
-    uint64_t scratch_pa;
-    _Static_assert(W01RamGpa == 0x800000 && W01RamPages * W01Page == 0x20000,
-                   "only the existing W01 scratch aperture");
-    __stosb((UINT8 *)(UINTN)stock_dram_base, 0, (UINTN)Q35_LOW_DRAM_BYTES);
-    if (!q35_low_ram_bind(&ram, stock_dram_base, Q35_LOW_DRAM_BYTES) ||
-        !q35_low_ram_span(&ram, W01RamGpa, W01RamPages * W01Page, &scratch_pa))
-        fail("DRAM WINDOW");
-    stock_scratch = (UINT8 *)(UINTN)scratch_pa;
+    const EFI_PHYSICAL_ADDRESS backing = stock_guest_base(stock_dram_base);
+    if (!backing) fail("DRAM RECEIPT");
+    __stosb((UINT8 *)(UINTN)backing, 0, (UINTN)Q35_LOW_DRAM_BYTES);
+    if (!q35_low_ram_bind(&stock_ram, backing, Q35_LOW_DRAM_BYTES)) fail("DRAM WINDOW");
 #endif
 #ifdef HV_STANDALONE_L2
     void *reservation = take_pages(StandaloneGuestPages);
     if (!reservation || (UINTN)reservation != owned_base || arena_used != ARENA_PAGES) fail("ARENA");
-#ifdef HV_W01
+#if defined(HV_STOCK_UEFI)
+    screen("L1 STOCK UEFI","DISKLESS: NO BOOT VERDICT",0xffffff);
+    stock_observe("DRAM BYTES ",Q35_LOW_DRAM_BYTES);
+    /* Even a stopped HLT is not evidence of PEI, DXE, or a boot. */
+    if (outer_nvme_bar) {
+        stock_uart("HV:NVME:CAP="); stock_uart_hex(onvme_r64(0));
+        stock_uart(":VS="); stock_uart_hex(onvme_r32(8)); stock_uart(":CSTS="); stock_uart_hex(onvme_r32(0x1c)); stock_uart("\r\n");
+        BOOLEAN ok=onvme_init();
+        stock_uart("HV:NVME:INIT="); stock_uart_hex(ok);
+        if (ok) {
+            { volatile UINT8 *dd=onvme_data; for (UINTN i=0;i<512;++i) dd[i]=0; }
+            UINT16 st=0; BOOLEAN rd=onvme_io_rw(FALSE,0,1,(UINT64)(UINTN)onvme_data,0,&st);
+            stock_uart(":RD="); stock_uart_hex(rd); stock_uart(":ST="); stock_uart_hex(st);
+            stock_uart(":D=");
+            for (unsigned k=0;k<16;++k) { stock_uart(":"); stock_uart_hex(onvme_data[k]); }
+            stock_uart(":SIG="); stock_uart_hex(((UINT16)onvme_data[510])|((UINT16)onvme_data[511]<<8));
+            stock_uart(":NSZE="); stock_uart_hex(onvme_nsze);
+            stock_uart(":MCHK="); stock_uart_hex((UINT32)onvme_check_multi());
+            stock_uart(":BCHK="); stock_uart_hex((UINT32)onvme_check_big());
+        }
+        stock_uart("\r\n");
+    }
+    stock_uart("HV:STOCK:RUN\r\n");
+    const char *stock_end=run_standalone_l2(reservation);
+    screen("L1 STOCK UEFI STOP",stock_end,0xff00ff);
+    stock_uart("HV:STOCK:STOP:");
+    stock_uart(stock_end);
+    stock_uart("\r\n");
+#elif defined(HV_W01)
     const char *reason = run_standalone_l2(reservation);
     if (reason) fail(reason);
 #ifdef HV_STOCK_DRAM
@@ -474,19 +601,63 @@ static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
 }
 #endif
 
+#ifdef HV_STOCK_UEFI
+static void stock_find_outer_disk(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st)
+{
+    (void)st;
+    EFI_GUID guid=EFI_BLOCK_IO_PROTOCOL_GUID;
+    UINTN count=0; EFI_HANDLE *handles=NULL;
+    if (bs->LocateHandleBuffer(ByProtocol,&guid,NULL,&count,&handles)!=EFI_SUCCESS) { stock_uart("HV:DISK:NOHANDLES\r\n"); return; }
+    for (UINTN i=0;i<count;++i) {
+        EFI_BLOCK_IO_PROTOCOL *bio=NULL;
+        if (bs->HandleProtocol(handles[i],&guid,(void **)&bio)!=EFI_SUCCESS || !bio || !bio->Media) continue;
+        if (bio->Media->MediaPresent && bio->Media->BlockSize==512 && !bio->Media->RemovableMedia) {
+            stock_uart("HV:DISK:FOUND:size="); stock_uart_hex(bio->Media->BlockSize);
+            stock_uart(":last="); stock_uart_hex(bio->Media->LastBlock); stock_uart("\r\n");
+            if (!outer_disk || bio->Media->LastBlock>outer_disk->Media->LastBlock) { outer_disk=bio; outer_disk_media=bio->Media->MediaId; }
+        }
+    }
+}
+static void stock_probe_pci(EFI_BOOT_SERVICES *bs)
+{
+    EFI_GUID guid=EFI_PCI_IO_PROTOCOL_GUID;
+    UINTN count=0; EFI_HANDLE *handles=NULL;
+    if (bs->LocateHandleBuffer(ByProtocol,&guid,NULL,&count,&handles)!=EFI_SUCCESS) { stock_uart("HV:PCI:NOHANDLES\r\n"); return; }
+    for (UINTN i=0;i<count;++i) {
+        EFI_PCI_IO_PROTOCOL *io=NULL;
+        if (bs->HandleProtocol(handles[i],&guid,(void **)&io)!=EFI_SUCCESS || !io) continue;
+        UINT32 cc=0; UINT32 ids[2]={0,0}; UINT32 bars[2]={0,0};
+        io->Pci.Read(io,EfiPciIoWidthUint32,0x08,1,&cc);
+        io->Pci.Read(io,EfiPciIoWidthUint32,0x00,2,ids);
+        if ((cc>>24)==1 && ((cc>>16)&0xff)==8 && ((cc>>8)&0xff)==2) {
+            io->Pci.Read(io,EfiPciIoWidthUint32,0x10,2,bars);
+            outer_nvme_bar=(UINT64)bars[0]&~0xfull;
+            stock_uart("HV:NVME:VID="); stock_uart_hex(ids[0]&0xffff);
+            stock_uart(":DID="); stock_uart_hex((ids[0]>>16)&0xffff);
+            stock_uart(":CC="); stock_uart_hex(cc);
+            stock_uart(":B0="); stock_uart_hex(bars[0]);
+            stock_uart(":B1="); stock_uart_hex(bars[1]);
+            stock_uart("\r\n");
+        }
+    }
+}
+#endif
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     EFI_BOOT_SERVICES *bs = st->BootServices;
     int regs[4];
     __cpuid(regs, 0x40000000);
     /* No hardware bring-up on physical machines or other hypervisors. */
-    if (regs[1] != 0x7263694d || regs[2] != 0x666f736f || regs[3] != 0x76482074) return EFI_UNSUPPORTED;
+    if ((regs[1] != 0x7263694d || regs[2] != 0x666f736f || regs[3] != 0x76482074) &&
+        (regs[1] != 0x61774d56 || regs[2] != 0x4d566572 || regs[3] != 0x65726177)) return EFI_UNSUPPORTED;
     EFI_STATUS watchdog = bs->SetWatchdogTimer(0, 0, 0, NULL);
 #ifndef HV_STANDALONE_L2
     uart_init();
 #endif
     if (!find_screen(bs, st->ConsoleOutHandle)) {
-#if defined(HV_STOCK_DRAM)
+#if defined(HV_STOCK_UEFI)
+        if (st->ConOut) st->ConOut->OutputString(st->ConOut, L"L1 STOCK UEFI STOP: NO DIRECT FRAMEBUFFER\r\n");
+#elif defined(HV_STOCK_DRAM)
         if (st->ConOut) st->ConOut->OutputString(st->ConOut, L"L1 STOCK DRAM FAIL: NO DIRECT FRAMEBUFFER\r\n");
 #elif defined(HV_W01)
         if (st->ConOut) st->ConOut->OutputString(st->ConOut, L"L1 W01 FAIL: NO DIRECT FRAMEBUFFER\r\n");
@@ -510,9 +681,13 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         !owned_base || (owned_base & (EFI_PAGE_SIZE - 1)) || owned_base > MAX_UINTN - TOTAL_PAGES * EFI_PAGE_SIZE)
         fail("RESERVATION");
 #endif
-#ifdef HV_W01
+#if defined(HV_W01) || defined(HV_STOCK_UEFI)
     const char *media_error=w01_read_media(image,st,(UINT8 *)(UINTN)owned_base);
     if (media_error) fail(media_error);
+#if defined(HV_STANDALONE_L2) && defined(HV_STOCK_UEFI)
+    stock_find_outer_disk(bs,st);
+    stock_probe_pci(bs);
+#endif
 #elif defined(HV_LINUX_ADMISSION)
     const char *media_error=linux_read_media(image,st,linux_stage((UINT8 *)(UINTN)owned_base));
     if (media_error) fail(media_error);

@@ -2,7 +2,12 @@
 #define HV_STANDALONE_L2_H
 #include "fixed_vmcb.h"
 
-#ifdef HV_W01
+#if defined(HV_STOCK_UEFI)
+static void pkg_observe(const char *label, UINT64 value);
+#include "stock_uefi.h"
+#elif defined(HV_NESTED_FIXTURE)
+#include "nested_fixture.h"
+#elif defined(HV_W01)
 static void pkg_observe(const char *label, UINT64 value);
 #include "w01.h"
 #else

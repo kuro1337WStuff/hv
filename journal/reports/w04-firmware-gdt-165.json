@@ -1,0 +1,10 @@
+{
+  "title": "W04 firmware GDT request and range rejection",
+  "records": [
+    {"label": "Guest LGDT request and operand captured", "scope": "nested", "status": "passed", "trial": "165", "commit": "b9a49ade0dbb", "source": "journal/trials/165.md"},
+    {"label": "Load guest GDTR from firmware GDT", "scope": "nested", "status": "failed", "trial": "165", "commit": "b9a49ade0dbb", "source": "journal/trials/165.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "165", "commit": "b9a49ade0dbb", "source": "journal/trials/165.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "165", "commit": "b9a49ade0dbb", "source": "journal/trials/165.md"}
+  ],
+  "comparisons": []
+}

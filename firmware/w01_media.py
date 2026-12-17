@@ -1,4 +1,4 @@
-"""Admit a source-built W01 flash pair offline, then pack those exact bytes."""
+"""Admit pinned stock flash inputs, package the EFI image, and verify ISO readback."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -13,6 +13,9 @@ EDK2 = '556dcfb466e9f05affeaff881d738807f8156d3c'
 CODE_BASE = 0xffc84000
 SEC_OFFSET = 0x348000  # OvmfPkgDefines.fdf.inc, FD_SIZE_IN_KB=4096
 FILES = (('W01CODE.FD', 0x37c000), ('W01VARS.FD', 0x84000))
+# Independent #363 split-flash pins (public X64 RELEASE run 45867767076).
+STOCK_CODE_SHA256 = '0d8702e744ae752ba72454a42613df0bf82c5a8831fd6ee52e3c55fa5ea4cfdf'
+STOCK_VARS_SHA256 = '5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e'
 FFS_GUIDS = {UUID(g).bytes_le for g in ('8c8ce578-8a3d-4f1c-9935-896185c32dd3',
                                          '5473c07a-3dcb-4dca-bd6f-1e9689e7349a')}
 SECFV = UUID('763bed0d-de9f-48f5-81f1-3e90e1b1a015').bytes_le
@@ -178,6 +181,26 @@ def read_flash(inputs):
         result.append((name, data))
     return result
 
+def require_stock_pair(digests):
+    require(tuple(digest.hex() for digest in digests) == (STOCK_CODE_SHA256, STOCK_VARS_SHA256),
+            'ordinary board requires the exact #363 RELEASE CODE and initial VARS')
+
+def pack_and_verify(efi, output, files, digests):
+    """Pack pinned flash snapshots and verify their actual boot-selected FAT bytes.
+
+    The EFI digest is captured before packing; any source change during packing
+    causes readback refusal. CODE/VARS digests are from the already authenticated
+    input snapshots and prepared source pin.
+    """
+    from pack_iso import pack as pack_iso
+    from verify_w01_media import verify
+
+    efi_digest = sha256(efi.read_bytes()).hexdigest()
+    pack_iso(efi, output, esp_files=files)
+    iso_digest = sha256(output.read_bytes()).hexdigest()
+    return verify(output, iso_digest, efi_digest,
+                  digests[0].hex(), digests[1].hex())
+
 
 def pin_header(entry, digests):
     lines = [f'/* W01: tianocore/edk2 {EDK2}, X64 RELEASE GCC, 4 MiB. */',
@@ -197,11 +220,15 @@ def main():
     pack = cmds.add_parser('pack')
     pack.add_argument('efi', type=Path)
     pack.add_argument('outiso', type=Path)
+    pack.add_argument('--require-stock-pair', action='store_true',
+                      help='admit only the #363 ordinary board CODE and initial VARS')
     for cmd in (prepare, pack):
         cmd.add_argument('--inputs', type=Path, default=BUILD / 'w01')
     args = parser.parse_args()
     files = read_flash(args.inputs)
     digests = [sha256(data).digest() for _, data in files]
+    if args.command == 'pack' and args.require_stock_pair:
+        require_stock_pair(digests)
     if args.command == 'prepare':
         for (name, _), digest, expected in zip(files, digests, (args.code_sha256, args.vars_sha256)):
             require(re.fullmatch('[0-9a-fA-F]{64}', expected) and digest.hex() == expected.lower(),
@@ -219,8 +246,8 @@ def main():
     else:
         with HEADER.open('rb') as stream:
             require(stream.read(len(header) + 1) == header, 'flash pair/SEC entry differs from prepared pin')
-        from pack_iso import pack as pack_iso
-        pack_iso(args.efi, args.outiso, esp_files=files)
+        report = pack_and_verify(args.efi, args.outiso, files, digests)
+        print(report)
 
 
 if __name__ == '__main__':

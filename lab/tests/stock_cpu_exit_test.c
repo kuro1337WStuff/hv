@@ -1,0 +1,228 @@
+/* Host-only authored VMCB exits: control-area policy check and the CPU
+ * instruction handlers (CPUID, MOV CR, MOV DR, RDTSC, exceptions, XSETBV,
+ * SVM instructions). The MSR handler has its own test (stock_exit_msr_test).
+ * No privileged instructions, media or VM.
+ * cl /nologo /std:c11 /W4 /WX /O2 lab\tests\stock_cpu_exit_test.c */
+#include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#else
+extern uint64_t __readmsr(unsigned);
+#endif
+#define EFI_PAGE_SIZE 4096
+#define TRUE 1
+#define FALSE 0
+typedef uint8_t UINT8;
+typedef uint16_t UINT16;
+typedef uint32_t UINT32;
+typedef uint64_t UINT64;
+typedef uintptr_t UINTN;
+typedef int BOOLEAN;
+#include "../../firmware/stock_cpu_exit.h"
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
+typedef struct { UINT8 control[Pages*EFI_PAGE_SIZE]; UINT64 frame[14]; } Bsp;
+static _Alignas(4096) Bsp one;
+static UINT8 *const vmcb=one.control;
+static UINT64 *const regs=one.frame;
+static UINT32 tpr;
+enum { Nrips=1u<<3 };
+
+static int cold(void)
+{
+    memset(&one,0,sizeof(one));
+    FIELD(UINT32,Cs+4)=0xffffffffu;
+    FIELD(UINT64,GuestEfer)=SVME;
+    FIELD(UINT64,Cr0)=0x60000010u;
+    FIELD(UINT64,Dr7)=0x400;
+    FIELD(UINT64,Flags)=2;
+    FIELD(UINT64,IopmPa)=(UINTN)vmcb+Iopm*EFI_PAGE_SIZE;
+    FIELD(UINT64,MsrpmPa)=(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE;
+    FIELD(UINT64,NpEnable)=1; FIELD(UINT32,Asid)=1;
+    FIELD(UINT32,IntControl)=1u<<24;
+    return stock_cpu_controls(vmcb,0x15);
+}
+static void long_mode(void)
+{
+    FIELD(UINT64,Cr0)=0x80000033u; FIELD(UINT64,GuestEfer)=SVME|0xd01; FIELD(UINT16,Cs+2)=0x29b;
+    FIELD(UINT64,Cr4)=0x6f8;
+}
+static void stopped(UINT64 code, UINT64 info, unsigned len)
+{
+    FIELD(UINT64,ExitCode)=code;
+    FIELD(UINT64,Info1)=info;
+    FIELD(UINT64,NextRip)=FIELD(UINT64,Rip)+len;
+    FIELD(UINT8,TlbControl)=0;
+}
+/* A refusing or injecting handler must change neither guest state nor
+ * controls: VMCB page, GPR bank, TPR. */
+static UINT8 saved[EFI_PAGE_SIZE]; static UINT64 saved_frame[14]; static UINT32 saved_tpr;
+static void snapshot(void) { memcpy(saved,vmcb,sizeof(saved)); memcpy(saved_frame,regs,sizeof(saved_frame)); saved_tpr=tpr; }
+static int unchanged(void) { return !memcmp(saved,vmcb,sizeof(saved)) && !memcmp(saved_frame,regs,sizeof(saved_frame)) && saved_tpr==tpr; }
+static int terminal(StockExitResult r, const char *reason)
+{
+    return r.outcome==StockOutcomeTerminal && r.reason && !strcmp(r.reason,reason) && r.marker && !strncmp(r.marker,"UNH",3) && unchanged();
+}
+
+int main(void)
+{
+    StockExitResult r;
+    /* Control area = policy table; maps built by stock_cpu_controls. */
+    CHECK(cold() && stock_cpu_controls_ready(vmcb,0x15));
+    CHECK(FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2 &&
+          FIELD(UINT32,Intercepts)==STOCK_POLICY_VECTOR3 && FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==0x15);
+    for (unsigned i=0;i<(StockIopmBytes+StockMsrpmBytes);++i) CHECK(vmcb[Iopm*EFI_PAGE_SIZE+i]==0xff);
+    CHECK(Msrpm==Iopm+3 && Pages==Msrpm+2); /* the builders fill exactly the five map pages */
+    /* Any single flipped intercept bit, in any of the six vectors, is seen. */
+    static const unsigned offsets[]={0x00,0x04,Exceptions,Intercepts,SvmIntercepts,0x14};
+    for (unsigned o=0;o<6;++o) for (unsigned bit=0;bit<32;++bit) {
+        FIELD(UINT32,offsets[o])^=1u<<bit; CHECK(!stock_cpu_controls_ready(vmcb,0x15));
+        FIELD(UINT32,offsets[o])^=1u<<bit;
+    }
+    FIELD(UINT32,Intercepts)|=1u<<17; CHECK(!stock_cpu_controls_ready(vmcb,0x15)); /* the base's POPF bit is not policy */
+    FIELD(UINT32,Intercepts)&=~(1u<<17);
+    FIELD(UINT32,0x14)=1; CHECK(!stock_cpu_controls_ready(vmcb,1)); /* INVLPGB without TLBSYNC */
+    FIELD(UINT32,0x14)=2; CHECK(!stock_cpu_controls_ready(vmcb,2)); /* bit outside the gated set */
+    FIELD(UINT32,0x14)=0x15;
+    FIELD(UINT64,MsrpmPa)-=EFI_PAGE_SIZE; CHECK(!stock_cpu_controls_ready(vmcb,0x15));
+    FIELD(UINT64,MsrpmPa)+=EFI_PAGE_SIZE;
+    FIELD(UINT64,IopmPa)+=EFI_PAGE_SIZE; CHECK(!stock_cpu_controls_ready(vmcb,0x15));
+    FIELD(UINT64,IopmPa)-=EFI_PAGE_SIZE;
+    /* One dropped exception intercept is accepted only for the queued vector. */
+    FIELD(UINT32,Exceptions)=0xffffffffu&~(1u<<13); CHECK(!stock_cpu_controls_ready(vmcb,0x15));
+    stock_inject_vec=13; CHECK(stock_cpu_controls_ready(vmcb,0x15));
+    stock_inject_vec=14; CHECK(!stock_cpu_controls_ready(vmcb,0x15));
+    stock_inject_vec=0xffffffffu; FIELD(UINT32,Exceptions)=0xffffffffu;
+    CHECK(stock_cpu_controls_ready(vmcb,0x15));
+
+    /* CPUID in real/protected mode keeps the hidden upper halves; ECX is
+     * not an input of any leaf. */
+    const UINT64 upper=UINT64_C(0xcafeabcd00000000);
+    FIELD(UINT64,Rip)=0x2310; FIELD(UINT64,Rax)=upper;
+    regs[0]=regs[1]=regs[2]=upper|0xfeedu;
+    stopped(0x72,~UINT64_C(0),2); r=stock_exit_cpuid(vmcb,regs);
+    CHECK(r.outcome==StockOutcomeAdvance && !r.marker);
+    CHECK(FIELD(UINT64,Rax)==(upper|6) && regs[0]==(upper|0x68747541) &&
+          regs[1]==(upper|0x444d4163) && regs[2]==(upper|0x69746e65) && FIELD(UINT64,Rip)==0x2310);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r) && FIELD(UINT64,Rip)==0x2312);
+    FIELD(UINT64,Rax)=0x80000000u; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs).outcome==StockOutcomeAdvance);
+    CHECK((UINT32)FIELD(UINT64,Rax)==0x80000008u);
+    FIELD(UINT64,Rax)=1; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs).outcome==StockOutcomeAdvance);
+    CHECK((UINT32)FIELD(UINT64,Rax)==STOCK_CPU_SIGNATURE && (UINT32)regs[0]==0x10800 &&
+          (UINT32)regs[1]==0x00982201u && (UINT32)regs[2]==0x0789f3fdu);
+    FIELD(UINT64,Rax)=0x80000001u; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs).outcome==StockOutcomeAdvance);
+    CHECK((UINT32)regs[1]==1 && (UINT32)regs[2]==0x21108b61u);
+    /* A declared-empty leaf reads zero; in 64-bit code the upper halves clear. */
+    long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
+    FIELD(UINT64,Rax)=upper|0x8000000au; regs[0]=regs[1]=regs[2]=upper|0xfeedu; stopped(0x72,0,2);
+    CHECK(stock_exit_cpuid(vmcb,regs).outcome==StockOutcomeAdvance && !FIELD(UINT64,Rax) && !regs[0] && !regs[1] && !regs[2]);
+    /* CPL3 CPUID is served; CPL1 is not. */
+    FIELD(UINT8,0x4cb)=3; FIELD(UINT64,Rax)=0; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Rax)==6);
+    FIELD(UINT8,0x4cb)=1; FIELD(UINT64,Rax)=0; stopped(0x72,0,2); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs),"INSTRUCTION EXIT ABOVE CPL0"));
+    FIELD(UINT8,0x4cb)=0;
+    /* Negative: a leaf outside the policy stops by name and writes nothing. */
+    static const UINT32 outside[]={0x00010000u,0x20000000u,0x40010000u,0x80860000u,0x8fffffffu,0xc0000000u,0xffffffffu};
+    for (unsigned i=0;i<sizeof(outside)/sizeof(outside[0]);++i) {
+        FIELD(UINT64,Rax)=upper|outside[i]; regs[0]=regs[1]=regs[2]=upper|0xfeedu; stopped(0x72,0,2); snapshot();
+        r=stock_exit_cpuid(vmcb,regs);
+        CHECK(terminal(r,"CPUID LEAF OUTSIDE POLICY") && !strcmp(r.marker,"UNH:CPUID:UNLISTED"));
+    }
+    /* Preconditions: shadow, interrupted delivery, queued event, TF, bad nRIP. */
+    FIELD(UINT64,Rax)=0; stopped(0x72,0,2);
+    FIELD(UINT32,0x68)=1; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs),"INSTRUCTION EXIT WITH EVENT OR SHADOW")); FIELD(UINT32,0x68)=0;
+    FIELD(UINT32,0x88)=1u<<31; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs),"INSTRUCTION EXIT WITH EVENT OR SHADOW")); FIELD(UINT32,0x88)=0;
+    FIELD(UINT32,0xa8)=1u<<31; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs),"INSTRUCTION EXIT WITH EVENT OR SHADOW")); FIELD(UINT32,0xa8)=0;
+    FIELD(UINT64,Flags)=0x102; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs),"INSTRUCTION EXIT WITH DEBUG STATE")); FIELD(UINT64,Flags)=2;
+    FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_cpuid(vmcb,regs).outcome==StockOutcomeAdvance); FIELD(UINT64,Flags)=2; /* RF alone is fine for CPUID */
+    FIELD(UINT64,Rax)=0; stopped(0x72,0,1); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs),"NRIP OUT OF RANGE"));
+    stopped(0x72,0,16); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs),"NRIP OUT OF RANGE"));
+    FIELD(UINT64,NextRip)=0x0000900000000000ull; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs),"NRIP OUT OF RANGE")); /* non-canonical */
+
+    /* MOV to CR4 before long mode: every legacy GPR number (incl. VMCB RSP). */
+    CHECK(cold());
+    FIELD(UINT64,Rip)=0x2310;
+    volatile UINT64 *legacy[]={&FIELD(UINT64,Rax),&regs[1],&regs[2],&regs[0],&FIELD(UINT64,Rsp),&regs[3],&regs[4],&regs[5]};
+    for (unsigned i=0;i<8;++i) {
+        UINT64 cr4=i&1?0x660:0x640;
+        *legacy[i]=upper|cr4; stopped(0x14,(UINT64_C(1)<<63)|i,3);
+        r=stock_exit_cr(vmcb,regs,&tpr);
+        CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==cr4 && FIELD(UINT8,TlbControl)==1);
+    }
+    stopped(0x14,0,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 EXITINFO1"));
+    stopped(0x14,(UINT64_C(1)<<63)|8,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 EXITINFO1")); /* R8 in legacy mode */
+    FIELD(UINT64,Rax)=0x40020; stopped(0x14,UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 VALUE OUTSIDE VIRTUAL CPU")); /* OSXSAVE */
+    stopped(0x14,UINT64_C(1)<<63,2); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"NRIP OUT OF RANGE")); /* MOV CR is 3+ bytes */
+    long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
+    regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
+    regs[13]=0x698; stopped(0x14,(UINT64_C(1)<<63)|15,4); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 VALUE OUTSIDE VIRTUAL CPU")); /* PAE off under LMA */
+    /* CR8: guest TPR is board state, bits 7:4; 64-bit code only. */
+    tpr=0xd0; regs[6]=upper|0xffff; stopped(0x08,(UINT64_C(1)<<63)|8,4);
+    CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && regs[6]==0xd && tpr==0xd0);
+    FIELD(UINT64,Rax)=upper|0x1f3; stopped(0x18,UINT64_C(1)<<63,3);
+    CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && tpr==0x30 && FIELD(UINT64,Rax)==(upper|0x1f3));
+    FIELD(UINT16,Cs+2)=0x9b; stopped(0x18,UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR8 OUTSIDE LONG MODE"));
+    stopped(0x08,UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR8 OUTSIDE LONG MODE"));
+    FIELD(UINT16,Cs+2)=0x29b;
+    /* A CR code the policy never requests has no emulation here. */
+    static const UINT64 other_cr[]={0x00,0x03,0x04,0x10,0x13,0x65,0x90,0x93,0x94};
+    for (unsigned i=0;i<sizeof(other_cr)/sizeof(other_cr[0]);++i) {
+        stopped(other_cr[i],UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR ACCESS WITHOUT HANDLER"));
+    }
+
+    /* MOV DR: DR6/DR7 live in the VMCB; DR0-3 read zero and drop writes. */
+    FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400;
+    regs[1]=~UINT64_C(0); stopped(0x26,1,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0xffff0ff0u);
+    regs[1]=~UINT64_C(0); stopped(0x27,1,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0x400);
+    for (unsigned n=0;n<6;++n) if (n!=4 && n!=5) { regs[2]=~UINT64_C(0); stopped(0x20+n,2,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && !regs[2]); }
+    regs[0]=0xffff4ff1u; stopped(0x36,3,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff4ff1u);
+    regs[0]=0x2400; stopped(0x37,3,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==0x2400);
+    regs[0]=0xfffff80012345678ull; stopped(0x30,3,3); snapshot();
+    CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && unchanged()); /* DR0 write dropped */
+    regs[0]=0x401; stopped(0x37,3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DEBUG BREAKPOINT"));
+    stopped(0x34,3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DR4/DR5"));
+    stopped(0x35,3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DR4/DR5"));
+    static const UINT64 high_dr[]={0x28,0x2f,0x38,0x3f};
+    for (unsigned i=0;i<4;++i) { stopped(high_dr[i],3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DR8-DR15 ACCESS")); }
+
+    /* RDTSC writes EDX:EAX whole. */
+    FIELD(UINT64,Rax)=upper; regs[2]=upper; stopped(0x6e,0,2);
+    CHECK(stock_exit_rdtsc(vmcb,regs,UINT64_C(0x123456789abcdef0)).outcome==StockOutcomeAdvance &&
+          FIELD(UINT64,Rax)==0x9abcdef0u && regs[2]==0x12345678u);
+
+    /* Exception intercepts re-inject the same vector; error code only where
+     * the vector defines one; #PF loads CR2; INT3 steps over CCh. */
+    FIELD(UINT64,Rip)=0xfffff80000003000ull; FIELD(UINT64,0x640)=0;
+    FIELD(UINT64,ExitCode)=0x4e; FIELD(UINT64,Info1)=0x2; FIELD(UINT64,Info2)=0xffff978b15200000ull;
+    r=stock_exit_exception(vmcb,0x0f);
+    CHECK(r.outcome==StockOutcomeInject && r.vector==14 && r.has_error && r.error==2 && !r.marker &&
+          FIELD(UINT64,0x640)==0xffff978b15200000ull && FIELD(UINT64,Rip)==0xfffff80000003000ull);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r) && FIELD(UINT32,0xa8)==(14u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==2);
+    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu;
+    FIELD(UINT64,ExitCode)=0x46; FIELD(UINT64,Info1)=0x55; r=stock_exit_exception(vmcb,0x0f);
+    CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && FIELD(UINT64,0x640)==0xffff978b15200000ull);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r) && FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT32,0xac)==0);
+    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu;
+    FIELD(UINT64,ExitCode)=0x43; r=stock_exit_exception(vmcb,0xcc);
+    CHECK(r.outcome==StockOutcomeInject && r.vector==3 && FIELD(UINT64,Rip)==0xfffff80000003001ull);
+    r=stock_exit_exception(vmcb,0xcd); CHECK(r.vector==3 && FIELD(UINT64,Rip)==0xfffff80000003001ull); /* INT 3 (CD 03): no step */
+    for (unsigned vec=0;vec<32;++vec) {
+        FIELD(UINT64,ExitCode)=0x40+vec; r=stock_exit_exception(vmcb,0);
+        CHECK(r.outcome==StockOutcomeInject && r.vector==vec && r.has_error==stock_exception_rows[vec].has_error);
+    }
+
+    /* Features outside the virtual CPU are undefined opcodes for the guest:
+     * #UD, named, no state change. XSETBV with CR4.OSXSAVE set contradicts
+     * the CR4 policy and stops instead. */
+    snapshot();
+    r=stock_exit_svm_insn(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && !strcmp(r.marker,"SVM:UD"));
+    r=stock_exit_vmmcall(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"VMMCALL:UD"));
+    r=stock_exit_rdtscp(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"RDTSCP:UD"));
+    r=stock_exit_xsetbv(vmcb); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"XSETBV:UD") && unchanged());
+    CHECK(!stock_exit_complete(vmcb,Nrips,r) && FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT64,Rip)==0xfffff80000003001ull);
+    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu;
+    FIELD(UINT64,Cr4)|=1u<<18; snapshot(); CHECK(terminal(stock_exit_xsetbv(vmcb),"XSETBV WITH OSXSAVE"));
+    puts("stock cpu exit: PASS (policy controls; CPUID table; CR4/CR8; DR; exceptions re-injected; absent features #UD)");
+    return 0;
+}

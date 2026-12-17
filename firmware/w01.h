@@ -1,10 +1,9 @@
 #ifndef HV_W01_H
 #define HV_W01_H
 #include "w01_step.h"
+#include "w01_cold.h"
 
 extern void W01Switch(UINTN pa, UINT64 gpr[14], UINTN host_ext_pa);
-extern int W01PrepareHostGdt(UINT8 *page, UINT8 gdtrs[20]);
-extern void W01LoadGdtr(const UINT8 *gdtr);
 
 typedef struct {
     UINT64 entries, steps, reset_pc, reset_raw, reset_info, reset_exit, before, bytes;
@@ -13,27 +12,10 @@ typedef struct {
 
 static void w01_reset(UINT8 *vmcb)
 {
-    __stosb(vmcb,0,W01Flash*W01Page); /* retained flash is above this region */
-    __stosb(w01_page(vmcb,Iopm),0xff,5*W01Page); /* complete IOPM and MSRPM */
-    w01_memory(vmcb);
-    fixed_vmcb_defaults(vmcb,(UINTN)vmcb);
+    w01_reset_state(vmcb);
     FIELD(UINT32,0x004)=0xffffffffu; /* all DR reads/writes */
     FIELD(UINT32,Intercepts)|=(1u<<18)|(1u<<22)|(1u<<26)|(1u<<29)|(1u<<30);
     FIELD(UINT32,SvmIntercepts)=0x3fffu; /* also WBINVD, MONITOR/MWAIT, XSETBV */
-    FIELD(UINT64,Pat)=0x0007040600070406ull;
-    for (UINTN seg=Es;seg<=0x450;seg+=16) { /* ES..GS */
-        FIELD(UINT16,seg+2)=seg==Cs ? 0x9b : 0x93;
-        FIELD(UINT32,seg+4)=0xffff;
-    }
-    FIELD(UINT16,Cs)=0xf000;
-    FIELD(UINT64,Cs+8)=0xffff0000ull;
-    FIELD(UINT32,0x464)=FIELD(UINT32,0x484)=0xffff; /* GDTR, IDTR */
-    FIELD(UINT16,0x472)=0x82; FIELD(UINT16,0x492)=0x8b; /* LDTR, TR */
-    FIELD(UINT32,0x474)=FIELD(UINT32,0x494)=0xffff;
-    FIELD(UINT64,Rip)=0xfff0;
-    FIELD(UINT64,Cr0)=0x60000010u;
-    FIELD(UINT64,GuestEfer)=SVME; /* required internally by AMD VMRUN */
-    FIELD(UINT64,Flags)=2; /* no TF until after actual denied reset fetch */
 }
 static void w01_enter(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
 {
@@ -133,28 +115,9 @@ static const char *run_standalone_l2(void *reservation)
     if (!w01_digest(flash+W01VarsBytes,W01CodeBytes,code_pin)) return "CODE HASH";
     if (!w01_digest(flash,W01VarsBytes,vars_pin)) return "VARS HASH";
     pkg_observe("SEC PIN ",W01_SEC_GPA);
-    int r[4];
-    __cpuid(r,0);
-    if (r[0]<1 || r[1]!=0x68747541 || r[3]!=0x69746e65 || r[2]!=0x444d4163) return "AMD REQUIRED";
-    __cpuid(r,1);
-    if (!((UINT32)r[2]&(1u<<31)) || !(r[3]&(1u<<16)) || !(r[3]&(1u<<5))) return "VM PAT MSR REQUIRED";
-    if (!(r[3]&(1u<<9)) || !(__readmsr(0x1b)&(1u<<8))) return "BSP REQUIRED";
-    __cpuid(r,0x40000000);
-    if (r[1]!=0x7263694d || r[2]!=0x666f736f || r[3]!=0x76482074) return "HYPER V REQUIRED";
-    __cpuid(r,(int)0x80000000u);
-    if ((UINT32)r[0]>=0x80000022u) {
-        int ext[4]; __cpuid(ext,(int)0x80000022u);
-        if ((ext[0]&2) && (__readmsr(0xc000010fu)&0x40)) return "HOST LBR STACK";
-    }
-    if ((UINT32)r[0]<0x8000000au) return "NO SVM LEAF";
-    __cpuid(r,(int)0x80000001u);
-    if (!(r[2]&4) || !(r[3]&(1u<<20))) return "SVM NX REQUIRED";
-    __cpuid(r,(int)0x8000000au);
-    if ((r[3]&9)!=9 || (UINT32)r[1]<2) return "NPT NRIP ASID";
-    if ((__readcr4()&((1u<<12)|(1u<<23))) || (__readmsr(MSR_VM_CR)&(1u<<4))) return "HOST SVM MODE";
-    UINT64 efer=__readmsr(MSR_EFER);
-    if ((efer&(SVME|0x800))!=0x800) return "HOST EFER";
-    if ((__readeflags()&(0x100u|0x200u)) || __readmsr(0x1d9)!=0) return "HOST DEBUG OR IF";
+    UINT64 efer;
+    const char *preflight=w01_host_ready(&efer);
+    if (preflight) return preflight;
     w01_reset(vmcb);
     if (!w01_review(vmcb)) return "VTF REVIEW HASH";
     UINT64 gpr[14]; __stosb((UINT8 *)gpr,0,sizeof(gpr));

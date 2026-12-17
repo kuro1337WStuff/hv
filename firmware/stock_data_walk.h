@@ -1,0 +1,150 @@
+/** @file Stopped stock BSP, four-level supervisor data translation.
+ * AMD APM vol. 2 §§5.4.2, 15.25. Table addresses are guest physical;
+ * each paging slot must resolve to a guest-owned, writable NPT frame.
+ */
+#ifndef HV_STOCK_DATA_WALK_H
+#define HV_STOCK_DATA_WALK_H
+#include "w01_memory.h"
+
+typedef struct { UINT64 *entries[4]; unsigned depth; UINT64 gpa; } StockDataWalk;
+
+static BOOLEAN stock_canonical48(UINT64 va)
+{
+    return va>>47==0 || va>>47==0x1ffffu;
+}
+
+/** Restrictive data-access profile: flat 64-bit CPL0, no debug, shadow,
+ * LA57, SMAP, protection keys or CET. No exception injection on refusal. */
+static BOOLEAN stock_long_mode_profile_cpl(UINT8 *vmcb, UINT32 refused_flags, BOOLEAN allow_user)
+{
+    UINT8 cpl=FIELD(UINT8,0x4cb);
+    return (cpl==0 || (allow_user && cpl==3)) && (FIELD(UINT16,Cs+2)&0x698)==0x298 &&
+        (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull && (FIELD(UINT64,GuestEfer)&(1u<<10)) &&
+        !(FIELD(UINT64,Cr4)&~0x6f8ull) && (FIELD(UINT64,Cr4)&0x20) &&
+        !(FIELD(UINT64,Flags)&refused_flags) && !(FIELD(UINT64,Dr7)&0xff) && !(FIELD(UINT64,0x68)&1);
+}
+static BOOLEAN stock_long_mode_profile(UINT8 *vmcb, UINT32 refused_flags)
+{
+    return stock_long_mode_profile_cpl(vmcb,refused_flags,FALSE);
+}
+static BOOLEAN stock_plain_long_mode(UINT8 *vmcb)
+{
+    return stock_long_mode_profile(vmcb,0x30100u);
+}
+/** Restart-only NPT handlers do not retire the instruction; RF alone is
+ * consumed by its re-execution and DR7 breakpoints remain refused. */
+static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
+{
+    return stock_long_mode_profile(vmcb,0x20100u);
+}
+/** Lazy NPT permission changes must also admit user-mode compatibility code
+ * (WoW64) as well as 64-bit CPL0/CPL3 code. Other processor-state checks stay
+ * identical to the 64-bit restart profile. */
+static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
+{
+    UINT8 cpl=FIELD(UINT8,0x4cb);
+    UINT16 attrs=FIELD(UINT16,Cs+2);
+    BOOLEAN code64=(attrs&0x698)==0x298;
+    BOOLEAN code32=(attrs&0x698)==0x498;
+    BOOLEAN mode_ok=(cpl==0 && code64) || (cpl==3 && (code64 || code32));
+    return mode_ok && (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull &&
+        (FIELD(UINT64,GuestEfer)&(1u<<10)) && !(FIELD(UINT64,Cr4)&~0x6f8ull) &&
+        (FIELD(UINT64,Cr4)&0x20) && !(FIELD(UINT64,Flags)&0x20100u) &&
+        (cpl!=0 || !(FIELD(UINT64,Dr7)&0xff)) && !(FIELD(UINT64,0x68)&1);
+}
+
+/** Resolve a guest-virtual address through the guest's four-level tables
+ * (4 KiB, 2 MiB or 1 GiB guest leaf; AMD64 APM Vol. 2 §5.3.3-5.3.5) to a
+ * guest-physical address in w->gpa. Every table slot is itself read
+ * through the nested table (stock_ram_write_at: guest-writable DRAM only,
+ * §15.25.5), so this is the two-dimensional walk done in software.
+ * A successful walk never grants access to that GPA and is not a host
+ * address. The caller must bind it to its own RAM, flash or device. Stage,
+ * but do not mutate, A/D bits. A large leaf with PAT (bit 12) set is
+ * refused. Caller owns all state, with no other running CPU, DMA or
+ * mapping changes. */
+static BOOLEAN stock_data_walk(UINT8 *vmcb, UINT64 va, BOOLEAN store, StockDataWalk *w)
+{
+    const UINT64 frames=0x000ffffffffff000ull;
+    UINT64 table=FIELD(UINT64,Cr3);
+    if (!stock_canonical48(va) || (table&~frames)) return FALSE;
+    UINT64 nx=FIELD(UINT64,GuestEfer)&(1u<<11)?W01_NX:0;
+    w->depth=0;
+    for (unsigned shift=39;;shift-=9) {
+        UINT64 *address=(UINT64 *)stock_ram_write_at(vmcb,table+((va>>shift)&511)*8);
+        if (!address) return FALSE;
+        UINT64 raw=*address;
+        if (!(raw&1) || (store && !(raw&2)) || (raw&~(frames|nx|0x7ff0000000000fffull))) return FALSE;
+        w->entries[w->depth++]=address;
+        table=raw&frames;
+        if (shift==12 || (raw&0x80)) {
+            if ((raw&0x80) && shift!=21 && shift!=30) return FALSE; /* PS in a PML4E is reserved */
+            UINT64 mask=(1ull<<shift)-1;
+            if (table&mask) return FALSE;
+            w->gpa=table+(va&mask);
+            return TRUE;
+        }
+    }
+}
+
+static void stock_data_commit(StockDataWalk *w, BOOLEAN store)
+{
+    for (unsigned n=0;n<w->depth;++n) *w->entries[n]|=(store && n+1==w->depth)?0x60u:0x20u;
+}
+
+/** Longest guest copy one call may make, in bytes. */
+#define STOCK_GUEST_COPY_MAX 0x10000u
+
+/** Copy between hypervisor memory and a guest-virtual byte span on the
+ * stopped stock BSP, CPL 0 data access.
+ *
+ * The whole span is validated before the first byte moves: every 4 KiB
+ * linear page is walked on its own (adjacent linear pages need not be
+ * adjacent guest-physical pages), its guest-physical page must be ordinary
+ * DRAM (q35_low_ram_span: not the legacy hole, flash, a device or beyond
+ * DRAM; DRAM never contains a hypervisor frame), and for a store the
+ * nested table must map it guest-writable and unsealed (stock_ram_write_at).
+ * A refusal anywhere copies nothing and changes no accessed/dirty bit.
+ * As for stock_data_walk, the caller excludes concurrent changes and DMA.
+ * Stores use the original translations throughout. Commit all A/D updates
+ * before moving data, so a store to a paging slot can replace that slot
+ * verbatim without redirecting the rest of the copy (APM Vol. 2 §§5.4.2,
+ * 15.25.5; the all-or-nothing policy is local to this helper).
+ *
+ * @param vmcb   stopped guest's VMCB.
+ * @param va     guest-virtual address of the first byte.
+ * @param buffer private hypervisor memory disjoint from guest RAM, `bytes`
+ *               long; destination of a read, source of a store.
+ * @param bytes  1..STOCK_GUEST_COPY_MAX.
+ * @param store  TRUE: buffer -> guest; FALSE: guest -> buffer (guest tables
+ *               untouched).
+ * @return TRUE when all bytes were copied. No exception is injected on
+ *         refusal; that is the caller's decision. */
+static inline BOOLEAN stock_guest_copy(UINT8 *vmcb, UINT64 va, UINT8 *buffer, UINTN bytes, BOOLEAN store)
+{
+    if (!vmcb || !buffer || !bytes || bytes>STOCK_GUEST_COPY_MAX || va>~0ull-(bytes-1)) return FALSE;
+    /* A maximum-length unaligned span touches at most 17 pages. */
+    struct Chunk { StockDataWalk walk; UINT64 pa; UINTN bytes; };
+    struct Chunk chunks[1+(STOCK_GUEST_COPY_MAX+W01Page-2)/W01Page];
+    unsigned count=0;
+    for (UINTN done=0;done<bytes;) {
+        const UINT64 at=va+done;
+        struct Chunk *chunk=&chunks[count++];
+        chunk->bytes=W01Page-(at&(W01Page-1));
+        if (chunk->bytes>bytes-done) chunk->bytes=bytes-done;
+        if (!stock_data_walk(vmcb,at,store,&chunk->walk) ||
+            !q35_low_ram_span(&stock_ram,chunk->walk.gpa,chunk->bytes,&chunk->pa) ||
+            (store && !stock_ram_write_at(vmcb,chunk->walk.gpa))) return FALSE;
+        done+=chunk->bytes;
+    }
+    if (store)
+        for (unsigned n=0;n<count;++n) stock_data_commit(&chunks[n].walk,TRUE);
+    for (unsigned n=0;n<count;++n) {
+        volatile UINT8 *guest=(volatile UINT8 *)(UINTN)chunks[n].pa;
+        if (store) for (UINTN i=0;i<chunks[n].bytes;++i) guest[i]=buffer[i];
+        else for (UINTN i=0;i<chunks[n].bytes;++i) buffer[i]=guest[i];
+        buffer+=chunks[n].bytes;
+    }
+    return TRUE;
+}
+#endif
