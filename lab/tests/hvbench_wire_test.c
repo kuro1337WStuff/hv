@@ -25,6 +25,7 @@ static char serial[1 << 20];
 static size_t serial_len;
 static int hv_present, slot33_refused;
 static UINT64 steal_at, refuse_from, wire_calls, last_count_rcx, accepted_receipts;
+static UINT64 spoil_log_at;   /* wire request at which one write to the benchmark's log file fails */
 static const char *bench_log; /* the running benchmark's log file */
 static int retire_after_end;  /* at the retire request that file, read back from disk, already ended the run */
 static char log_text[1 << 20];
@@ -39,6 +40,28 @@ static void stock_uart_hex(UINT64 v)
     char b[17];
     snprintf(b, sizeof b, "%016llX", v);
     stock_uart(b);
+}
+
+/* One failed write on the benchmark's log: its descriptor is closed for the
+ * length of one flush, so those bytes are lost, and then put back, so every
+ * later write and the final flush succeed. The hole stays in the file. */
+static void quiet_invalid_parameter(const wchar_t *e, const wchar_t *fn, const wchar_t *file, unsigned line, uintptr_t r)
+{
+    (void)e; (void)fn; (void)file; (void)line; (void)r;
+}
+static void lose_one_log_write(void)
+{
+    int fd = _fileno(g_log), keep;
+    _invalid_parameter_handler previous;
+    fflush(g_log);
+    keep = _dup(fd);
+    previous = _set_invalid_parameter_handler(quiet_invalid_parameter); /* the CRT reports the closed descriptor */
+    _close(fd);
+    fputs("HVBENCH lost-line\n", g_log);
+    fflush(g_log);
+    _set_invalid_parameter_handler(previous);
+    _dup2(keep, fd);
+    _close(keep);
 }
 
 /* one simulated #VMEXIT in run-loop order: the entry stub's report, counter,
@@ -72,9 +95,12 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
             size_t n = f ? fread(log_text, 1, sizeof log_text - 1, f) : 0;
             if (f) fclose(f);
             log_text[n] = 0;
+            /* shows the order (END written and flushed, then retire), not that the bytes survive a
+             * power cut: a second handle in this process reads through the same file cache */
             retire_after_end = strstr(log_text, "\nHVBENCH_END v=1 result=") != NULL;
         }
         if (++wire_calls == steal_at) { session.tag ^= 1; } /* another client took the single session */
+        if (wire_calls == spoil_log_at) lose_one_log_write();
         exit_begin(0x72);
         if ((slot33_refused || (refuse_from && wire_calls >= refuse_from)) && rcx >> 58 == HV_WIRE_SLOT_EXIT_PROFILE) {
             /* a hypervisor built with HV_WITH_EXIT_PROFILE=0: consumed, REJECTED, nothing else changes */
@@ -308,6 +334,14 @@ int main(int argc, char **argv)
         wire_calls = 0; serial_len = 0; serial[0] = 0; hv_present = 1; g_log = NULL;
         CHECK(hvbench_main(3, bad) == 1 && wire_calls == 0 && serial_len == 0);
     }
+
+    /* ---- a write error on the log in mid-run, even if the last flush succeeds: FAIL and no
+     *      retire, so the serial log never shows a completed run whose guest log has a hole ---- */
+    spoil_log_at = REQ_FIRST_NOTE;
+    CHECK(run_bench(log_path, 1, 0, 0) == 1);
+    spoil_log_at = 0;
+    CHECK(!retire_after_end && session.valid && !strstr(serial, "HV:WIRE:RCX=3000000000000001:"));
+    CHECK(strstr(serial, "HV:XPROF:END:ROWS=")); /* the run itself got as far as its end dump */
 
     /* ---- no hypervisor: same workload lines, no profile lines ---- */
     CHECK(run_bench(log_path, 0, 0, 0) == 0);

@@ -501,7 +501,7 @@ int main(int argc, char **argv)
     /* The retire is the receipt a serial watcher waits for. Send it only when the log is on disk
      * (FlushFileBuffers through _commit): whoever sees it may stop the machine without losing the
      * log. Without it the watcher times out, which is the right outcome for a run with no log. */
-    if (g_log && (fflush(g_log) != 0 || _commit(_fileno(g_log)) != 0)) {
+    if (g_log && (ferror(g_log) || fflush(g_log) != 0 || _commit(_fileno(g_log)) != 0)) {
         fprintf(stderr, "hvbench: log write failed\n");
         fclose(g_log);
         return 1;
