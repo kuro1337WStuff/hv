@@ -11,7 +11,7 @@ enum { StockApicMask=0x10000, StockApicPeriodic=0x20000, StockApicEnable=0x100 }
 #define STOCK_APIC_BASE UINT64_C(0xfee00000)
 typedef struct {
     uint64_t load_ns, last_ns;
-    uint32_t initial, lvt, svr, divide, tpr, errors, esr;
+    uint32_t initial, lvt, svr, divide, tpr, ldr, dfr, errors, esr, lvt0, lvt1, lvlt[8], icr_low, icr_high;
     uint32_t irr[8], isr[8];
 } StockXapic;
 
@@ -102,6 +102,12 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
     unsigned reg=(unsigned)(gpa-STOCK_APIC_BASE);
     uint32_t v=input ? 0 : *value;
     switch (reg) {
+    case 0x020: if (!input) return 0; break; /* APIC ID: fixed BSP */
+    case 0x030: if (!input) return 0; break; /* version: read-only */
+    case 0x090: if (!input) return 0; break; /* PPR: read-only */
+    case 0x0a0: if (!input) return 0; break; /* PPR: read-only */
+    case 0x0d0: if (!input && (v & ~0xff000000u)) return 0; break; /* LDR */
+    case 0x0e0: break; /* DFR */
     case 0x080: if (!input && v>255) return 0; break; /* TPR */
     case 0x0b0: if (input || v) return 0; break; /* EOI */
     case 0x0f0: if (!input && ((v & ~0x1ffu) || ((a->svr & StockApicEnable) && !(v & StockApicEnable)))) return 0; break;
@@ -111,15 +117,25 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
             (a->initial && ((v ^ a->lvt) & StockApicPeriodic)) ||
             (!(a->svr & StockApicEnable) && !(v & StockApicMask)))) return 0;
         break;
+    case 0x300: case 0x310: break; /* ICR low/high */
+    case 0x330: case 0x340: case 0x350: case 0x360: case 0x370:
+        if (!input && (v & ~0xfffffu)) return 0;
+        break;
     case 0x380: break;
     case 0x390: if (!input) return 0; break;
-    case 0x3e0: if (!input && ((v & ~0xbu) || (a->initial && v!=a->divide))) return 0; break;
+    case 0x3e0: if (!input && (v & ~0xbu)) return 0; break;
     default:
         if (!input || !((reg>=0x100 && reg<=0x170) || (reg>=0x200 && reg<=0x270))) return 0;
     }
     if (!stock_apic_advance(a,ns)) return 0;
     switch (reg) {
+    case 0x020: *value=0; break;
+    case 0x030: *value=0x00050014u; break;
     case 0x080: if (input) *value=a->tpr; else a->tpr=v; break;
+    case 0x090: { unsigned isv=stock_apic_highest(a->isr)&0xf0u, tp=a->tpr&0xf0u; *value=isv>tp?isv:tp; break; }
+    case 0x0a0: { unsigned isv=stock_apic_highest(a->isr)&0xf0u, tp=a->tpr&0xf0u; *value=isv>tp?isv:tp; break; }
+    case 0x0d0: if (input) *value=a->ldr; else a->ldr=v; break;
+    case 0x0e0: if (input) *value=a->dfr; else a->dfr=v; break;
     case 0x0b0: {
         unsigned top=stock_apic_highest(a->isr);
         a->isr[top>>5]&=~(UINT32_C(1)<<(top & 31)); break;
@@ -127,13 +143,33 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
     case 0x0f0: if (input) *value=a->svr; else a->svr=v; break;
     case 0x280: if (input) *value=a->esr; else { a->esr=a->errors; a->errors=0; } break;
     case 0x320: if (input) *value=a->lvt; else a->lvt=v; break;
+    case 0x300: case 0x310: {
+        if (input) *value = (reg==0x300)?a->icr_low:a->icr_high;
+        else {
+            if (reg==0x300) { a->icr_low=v; }
+            else a->icr_high=v;
+            if (reg==0x300 && !input) {
+                uint32_t lo=v; unsigned vec=lo&0xffu, mode=(lo>>8)&7u, sh=(lo>>18)&3u;
+                uint32_t dest=(a->icr_high>>24)&0xffu;
+                if (mode==0 && vec>=16u && vec<256u && (sh==1u || (sh==0u && (dest==0u || dest==0xffu)))) a->irr[vec>>5]|=UINT32_C(1)<<(vec&31);
+            }
+        }
+        break;
+    }
+    case 0x330: case 0x340: case 0x350: case 0x360: case 0x370: {
+        unsigned k=(reg-0x300)/0x10;
+        if (reg==0x350) { if (input) *value=a->lvt0; else a->lvt0=v; break; }
+        if (reg==0x360) { if (input) *value=a->lvt1; else a->lvt1=v; break; }
+        if (input) *value=a->lvlt[k]; else a->lvlt[k]=v;
+        break;
+    }
     case 0x380: if (input) *value=a->initial; else { a->initial=v; a->load_ns=ns; } break;
     case 0x390: {
         uint64_t ticks=(ns-a->load_ns)>>stock_apic_shift(a);
         if (a->initial && (a->lvt & StockApicPeriodic)) ticks%=a->initial;
         *value=ticks>=a->initial ? 0 : a->initial-(uint32_t)ticks; break;
     }
-    case 0x3e0: if (input) *value=a->divide; else a->divide=v; break;
+    case 0x3e0: if (input) *value=a->divide; else { if (v!=a->divide) { a->divide=v; a->load_ns=ns; } } break;
     default: *value=(reg<0x200 ? a->isr : a->irr)[(reg>>4)&7u];
     }
     return 1;

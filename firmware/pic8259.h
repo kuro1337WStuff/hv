@@ -85,6 +85,47 @@ static inline int pic8259_write(Pic8259 *p, uint16_t port, unsigned width, uint8
     }
 }
 
+/** Scalar OUT for a board that never delivers an interrupt through the
+ * 8259 pair (the stock UEFI board routes through its IOAPIC/xAPIC), so the
+ * guest's vector bases and cascade wiring have no effect to model. Same
+ * ownership, width and ELCR rules as pic8259_write, with these differences:
+ * - ICW2, ICW3 and ICW4 accept any byte and only advance the sequence.
+ * - Outside a sequence a command-port byte other than 0x11 is taken as an
+ *   OCW2/OCW3 and ignored: there is no IRR/ISR, priority or EOI state.
+ * ICW1 is recognized only as 0x11 (edge, cascade, ICW4 needed) and clears
+ * that chip's IMR; other ICW1 encodings are not distinguished from an OCW.
+ * A command-port write during ICW2-4, including a restart, is refused
+ * before any effect. */
+static inline int pic8259_write_unrouted(Pic8259 *p, uint16_t port, unsigned width, uint8_t byte)
+{
+    Pic8259Chip *chip;
+    if (width != 1) return 0;
+    switch (port) {
+    case PIC8259_MASTER_ELCR: case PIC8259_SLAVE_ELCR:
+        return pic8259_write(p, port, width, byte);
+    case PIC8259_MASTER_CMD: case PIC8259_MASTER_DATA: chip = &p->master; break;
+    case PIC8259_SLAVE_CMD:  case PIC8259_SLAVE_DATA:  chip = &p->slave; break;
+    default: return 0;
+    }
+    if (port == PIC8259_MASTER_CMD || port == PIC8259_SLAVE_CMD) {
+        if (chip->phase != PIC8259_PROBE && chip->phase != PIC8259_READY) return 0;
+        if (byte == 0x11) {
+            chip->imr = 0;
+            chip->phase = PIC8259_ICW2;
+        }
+        return 1;
+    }
+    switch (chip->phase) {
+    case PIC8259_PROBE: case PIC8259_READY:
+        chip->imr = byte;
+        return 1;
+    case PIC8259_ICW2: chip->phase = PIC8259_ICW3; return 1;
+    case PIC8259_ICW3: chip->phase = PIC8259_ICW4; return 1;
+    case PIC8259_ICW4: chip->phase = PIC8259_READY; return 1;
+    default: return 0;
+    }
+}
+
 /** One decoded scalar IN, width in bytes. ELCR is accessible in every
  * ICW phase; IMR only outside programming. Command-port reads and other
  * unsupported accesses leave device and output unchanged. */

@@ -24,6 +24,8 @@ typedef struct {
     uint64_t backing_pa;
     uint8_t cmos_address;
     uint8_t shutdown_status;
+    uint8_t cmos[128];         /* guest-private battery-backed register file */
+    uint8_t cmos_written[128]; /* 1 when the guest wrote that register */
 } Q35LowRam;
 
 /** Bind a previously acquired, zeroed, contiguous, guest-private 2 GiB DRAM
@@ -39,6 +41,8 @@ static inline int q35_low_ram_bind(Q35LowRam *ram, uint64_t first_pa, uint64_t b
     ram->backing_pa = 0;
     ram->cmos_address = 0;
     ram->shutdown_status = 0; /* cold boot; no saved CMOS or S3 state */
+    { volatile uint8_t *c=ram->cmos, *w=ram->cmos_written;
+      for (unsigned i=0;i<128;++i) { c[i]=0; w[i]=0; } }
     if (bytes != Q35_LOW_DRAM_BYTES || !first_pa ||
         (first_pa & (Q35_LOW_DRAM_ALIGNMENT - 1)) ||
         first_pa > UINT64_MAX - (bytes - 1)) return 0;
@@ -63,18 +67,36 @@ static inline int q35_low_ram_cmos(const Q35LowRam *ram, uint8_t reg, uint8_t *v
     }
 }
 
-/** Select a guest CMOS register on 0x70 (bit 7 is the NMI mask), or write
- * the selected shutdown status byte on 0x71. The latter is ordinary guest
- * scratch state: it cannot reset, suspend or power off L1. Pinned OVMF
- * PlatformPei/Platform.c, BootModeInitialization, reads and clears 0x0f.
- * Refusal preserves the selector and contents, including the size fields. */
+/** Guest-private PC CMOS register file on ports 0x70/0x71. Reading 0x70
+ * returns the selected index; writing 0x71 stores the selected register
+ * except the read-only DRAM size fields 0x34/0x35. Register 0x0f is the
+ * local shutdown status used by PlatformPei. No host RTC or host memory is
+ * used; the default registers describe a cold 24-hour BCD RTC. */
+static inline int q35_cmos_default48(uint8_t reg, uint8_t *value)
+{
+    /* Cold RTC/firmware defaults: 24-hour BCD, UIP clear, battery good. */
+    switch (reg) {
+    case 0x06: *value = 0x01; return 1; /* day of week */
+    case 0x07: *value = 0x01; return 1; /* day of month */
+    case 0x08: *value = 0x01; return 1; /* month */
+    case 0x0a: *value = 0x26; return 1; /* status A */
+    case 0x0b: *value = 0x02; return 1; /* status B */
+    case 0x0c: *value = 0x00; return 1; /* status C */
+    case 0x0d: *value = 0x80; return 1; /* status D */
+    case 0x32: *value = 0x20; return 1; /* century */
+    default:   *value = 0x00; return 1;
+    }
+}
 static inline int q35_cmos_out8(Q35LowRam *ram, uint16_t port, uint8_t value)
 {
     if (!ram->backing_pa) return 0;
-    if (port == 0x70) ram->cmos_address = value;
-    else if (port == 0x71 && (ram->cmos_address & 0x7f) == 0x0f)
-        ram->shutdown_status = value;
-    else return 0;
+    if (port == 0x70) { ram->cmos_address = value; return 1; }
+    if (port != 0x71) return 0;
+    uint8_t index = ram->cmos_address & 0x7f;
+    if (index == 0x34 || index == 0x35) return 0; /* DRAM size fields read-only */
+    if (index == 0x0f) { ram->shutdown_status = value; return 1; }
+    ram->cmos[index] = value;
+    ram->cmos_written[index] = 1;
     return 1;
 }
 
@@ -83,13 +105,16 @@ static inline int q35_cmos_out8(Q35LowRam *ram, uint16_t port, uint8_t value)
  * bytes are read-only. Refusal leaves *value unchanged. */
 static inline int q35_cmos_in8(const Q35LowRam *ram, uint16_t port, uint8_t *value)
 {
-    if (port != 0x71 || !ram->backing_pa) return 0;
+    if (!ram->backing_pa || !value) return 0;
+    if (port == 0x70) { *value = ram->cmos_address; return 1; }
+    if (port != 0x71) return 0;
     uint8_t index = ram->cmos_address & 0x7f;
-    if (index == 0x0f) {
-        *value = ram->shutdown_status;
-        return 1;
-    }
-    return q35_low_ram_cmos(ram, index, value);
+    if (index == 0x0d) { *value = 0x80; return 1; } /* VRT: valid RAM/time */
+    if (index == 0x0f) { *value = ram->shutdown_status; return 1; }
+    if (index == 0x34 || index == 0x35 || index >= 0x5b && index <= 0x5d)
+        return q35_low_ram_cmos(ram, index, value);
+    if (ram->cmos_written[index]) { *value = ram->cmos[index]; return 1; }
+    return q35_cmos_default48(index, value);
 }
 
 /** Resolve a nonempty GPA byte span within ordinary low DRAM into its private

@@ -19,6 +19,11 @@ typedef struct {
     uint32_t rcba;
     uint16_t pm_base;
     uint8_t acpi_enable;
+    uint16_t host_cmd;
+    uint16_t lpc_cmd;
+    uint32_t ahci_bar;
+    uint16_t ahci_cmd;
+    uint8_t ahci_irq_line;
 } Q35PciConfig;
 
 /** QEMU v9.2.0 MCH_HOST_BRIDGE_PCIEXBAR_DEFAULT: base set, decode off. */
@@ -46,44 +51,172 @@ static inline int q35_fixed_bar(uint32_t *bar, uint32_t base, int input, uint32_
  * @param clock_bound Whether this board has a time source for PM decode.
  * @return One on success; zero preserves the register file and operand.
  */
+/** Byte-level read of one config-space register for the modelled Q35
+ * functions (00:00.0 host bridge, 00:1f.0 LPC). Absent BDFs return 0xff so
+ * firmware enumeration sees no device. */
+static inline int q35_pci_cfg_byte(const Q35PciConfig *pci, uint32_t bdf, unsigned reg, uint8_t *out)
+{
+    if (!pci || !out || reg >= 0x1000) return 0;
+    if (bdf==0x000) {
+        switch (reg) {
+        case 0x00: *out=0x86; return 1; case 0x01: *out=0x80; return 1;
+        case 0x02: *out=0xc0; return 1; case 0x03: *out=0x29; return 1;
+        case 0x04: *out=(uint8_t)pci->host_cmd; return 1;
+        case 0x05: *out=(uint8_t)(pci->host_cmd>>8); return 1;
+        case 0x06: *out=0x10; return 1; case 0x07: *out=0; return 1;
+        case 0x08: *out=0x02; return 1; /* revision */
+        case 0x09: case 0x0a: *out=0; return 1;
+        case 0x0b: *out=0x06; return 1; /* host bridge class */
+        case 0x0c: case 0x0d: case 0x0e: case 0x0f: *out=0; return 1;
+        case 0x2c: *out=0x86; return 1; case 0x2d: *out=0x80; return 1;
+        case 0x2e: case 0x2f: *out=0; return 1;
+        case 0x34: *out=0; return 1;
+        case 0x3c: case 0x3d: case 0x3e: case 0x3f: *out=0; return 1;
+        default: *out=0; return 1;
+        }
+    }
+    if (bdf==0x0fa) { /* 00:1f.2 AHCI; expose VMware SATA AHCI ID for existing Enum node */
+        switch (reg) {
+        case 0x00: *out=0xad; return 1; case 0x01: *out=0x15; return 1;
+        case 0x02: *out=0xe0; return 1; case 0x03: *out=0x07; return 1;
+        case 0x04: *out=(uint8_t)pci->ahci_cmd; return 1;
+        case 0x05: *out=(uint8_t)(pci->ahci_cmd>>8); return 1;
+        case 0x06: case 0x07: *out=0; return 1;
+        case 0x08: *out=0x00; return 1;
+        case 0x09: *out=0x01; return 1; /* AHCI prog IF */
+        case 0x0a: *out=0x06; return 1; /* SATA subclass */
+        case 0x0b: *out=0x01; return 1; /* mass storage class */
+        case 0x0c: case 0x0d: case 0x0e: case 0x0f: *out=0; return 1;
+        case 0x24: *out=(uint8_t)pci->ahci_bar; return 1;
+        case 0x25: *out=(uint8_t)(pci->ahci_bar>>8); return 1;
+        case 0x26: *out=(uint8_t)(pci->ahci_bar>>16); return 1;
+        case 0x27: *out=(uint8_t)(pci->ahci_bar>>24); return 1;
+        case 0x2c: *out=0xad; return 1; case 0x2d: *out=0x15; return 1;
+        case 0x2e: *out=0xe0; return 1; case 0x2f: *out=0x07; return 1;
+        case 0x34: *out=0; return 1;
+        case 0x3c: *out=pci->ahci_irq_line; return 1; case 0x3d: *out=0x01; return 1;
+        case 0x3e: case 0x3f: *out=0; return 1;
+        default: *out=0; return 1;
+        }
+    }
+    if (bdf==0x0f8) { /* 00:1f.0 LPC */
+        switch (reg) {
+        case 0x00: *out=0x86; return 1; case 0x01: *out=0x80; return 1;
+        case 0x02: *out=0x18; return 1; case 0x03: *out=0x29; return 1;
+        case 0x04: *out=(uint8_t)pci->lpc_cmd; return 1;
+        case 0x05: *out=(uint8_t)(pci->lpc_cmd>>8); return 1;
+        case 0x06: *out=0x10; return 1; case 0x07: *out=0; return 1;
+        case 0x08: *out=0x02; return 1;
+        case 0x09: *out=0; return 1;
+        case 0x0a: *out=0x01; return 1; /* ISA bridge subclass */
+        case 0x0b: *out=0x06; return 1;
+        case 0x0c: case 0x0d: *out=0; return 1;
+        case 0x0e: *out=0x80; return 1; /* multifunction */
+        case 0x0f: *out=0; return 1;
+        case 0x2c: *out=0x86; return 1; case 0x2d: *out=0x80; return 1;
+        case 0x2e: case 0x2f: *out=0; return 1;
+        case 0x34: *out=0; return 1;
+        case 0x3c: case 0x3d: case 0x3e: case 0x3f: *out=0; return 1;
+        default: *out=0; return 1;
+        }
+    }
+    *out=0xff; return 1;
+}
 static inline int q35_pci_register(Q35PciConfig *pci, uint32_t offset, unsigned bytes,
                                    int input, uint32_t *value, int clock_bound)
 {
-    switch (offset) {
-    case 0x000002: /* 00:00.0 DID */
-        if (!input || bytes != 2) return 0;
-        *value = 0x29c0;
-        return 1;
-    case 0x000060: /* 00:00.0 PCIEXBAR: length 00 = 256 MiB */
-        return bytes == 4 && q35_fixed_bar(&pci->pciexbar_low,Q35_ECAM_BASE,input,value);
-    case 0x000064: /* HIGH: only the below-4-GiB window is implemented. */
-        if (bytes != 4) return 0;
-        if (input) *value = 0;
-        else if ((pci->pciexbar_low & 1u) || *value) return 0;
-        return 1;
-    case 0x0f8040: /* 00:1f.0 PMBASE: [15:7], bit 0 reads one */
-        if (bytes != 4) return 0;
-        if (input) *value = pci->pm_base | 1u;
-        else {
-            uint16_t base = (uint16_t)(*value & 0xff80u);
-            if ((base && base != 0x600) || (!base && pci->acpi_enable)) return 0;
-            pci->pm_base = base;
-        }
-        return 1;
-    case 0x0f8044: /* 00:1f.0 ACPI_CNTL: fixed SCI selection */
-        if (bytes != 1) return 0;
-        if (input) *value = pci->acpi_enable;
-        else {
-            uint8_t data = (uint8_t)*value;
-            if ((data & 0x7f) || (data && (!pci->pm_base || !clock_bound))) return 0;
-            pci->acpi_enable = data;
-        }
-        return 1;
-    case 0x0f80f0: /* 00:1f.0 RCBA: base [31:14], enable [0] */
-        return bytes == 4 && q35_fixed_bar(&pci->rcba,Q35_RCRB_BASE,input,value);
-    default:
-        return 0;
+    if (!pci || !value || (bytes!=1 && bytes!=2 && bytes!=4)) return 0;
+    uint32_t bdf=offset>>12, reg=offset&0xfff;
+    if (reg & (bytes-1) || reg+bytes>0x1000) return 0;
+    if ((bdf==0x000 || bdf==0x0f8 || bdf==0x0fa) && reg<4) {
+        if (!input) return 0; /* vendor/device ID registers are read-only */
+        uint32_t v=0;
+        for (unsigned i=0;i<bytes;++i) { uint8_t b=0; q35_pci_cfg_byte(pci,bdf,reg+i,&b); v|=(uint32_t)b<<(8*i); }
+        *value=v; return 1;
     }
+    if (bdf==0x000) {
+        if (reg==0x004) { /* command/status */
+            if (!input) {
+                if (bytes==4) { pci->host_cmd=(uint16_t)(*value&0xffff); return 1; }
+                if (bytes==2) { pci->host_cmd=(uint16_t)*value; return 1; }
+                return 0;
+            }
+            uint32_t v=(uint32_t)pci->host_cmd | ((uint32_t)0x0010u<<16);
+            *value=bytes==4?v:(v&((1u<<(bytes*8))-1u));
+            return 1;
+        }
+        if (reg==0x060) return bytes==4 && q35_fixed_bar(&pci->pciexbar_low,Q35_ECAM_BASE,input,value);
+        if (reg==0x064) {
+            if (bytes!=4) return 0;
+            if (input) *value=0;
+            else if ((pci->pciexbar_low&1u)||*value) return 0;
+            return 1;
+        }
+    } else if (bdf==0x0fa) { /* 00:1f.2 AHCI */
+        if (reg==0x03c && !input && bytes==1) { pci->ahci_irq_line=(uint8_t)*value; return 1; }
+        if (reg==0x004) {
+            if (!input) {
+                if (bytes==4 || bytes==2) { pci->ahci_cmd=(uint16_t)*value; return 1; }
+                return 0;
+            }
+            uint32_t v=(uint32_t)pci->ahci_cmd;
+            *value=bytes==4?v:(v&((1u<<(bytes*8))-1u));
+            return 1;
+        }
+        if (reg>=0x024 && reg<0x028) {
+            if (input) {
+                uint32_t v=0;
+                for (unsigned i=0;i<bytes;++i) { uint8_t b=0; q35_pci_cfg_byte(pci,bdf,reg+i,&b); v|=(uint32_t)b<<(8*i); }
+                *value=v; return 1;
+            }
+            if (bytes==4 && reg==0x024 && *value==0xffffffffu) { pci->ahci_bar=0xfffff000u; return 1; }
+            uint32_t cur=pci->ahci_bar, mask=(bytes==4)?0xffffffffu:((1u<<(bytes*8))-1u);
+            unsigned sh=(reg-0x024)*8;
+            cur=(cur & ~(mask<<sh)) | ((*value & mask)<<sh);
+            pci->ahci_bar=cur & 0xfffff000u;
+            return 1;
+        }
+    } else if (bdf==0x0f8) { /* 00:1f.0 LPC */
+        if (reg==0x004) {
+            if (!input) {
+                if (bytes==4 || bytes==2) { pci->lpc_cmd=(uint16_t)*value; return 1; }
+                return 0;
+            }
+            uint32_t v=(uint32_t)pci->lpc_cmd | ((uint32_t)0x0010u<<16);
+            *value=bytes==4?v:(v&((1u<<(bytes*8))-1u));
+            return 1;
+        }
+        if (reg==0x040) {
+            if (bytes!=4) return 0;
+            if (input) *value=pci->pm_base|1u;
+            else {
+                uint16_t base=(uint16_t)(*value&0xff80u);
+                if ((base && base!=0x600) || (!base && pci->acpi_enable)) return 0;
+                pci->pm_base=base;
+            }
+            return 1;
+        }
+        if (reg==0x044) {
+            if (bytes!=1) return 0;
+            if (input) *value=pci->acpi_enable;
+            else {
+                uint8_t data=(uint8_t)*value;
+                if ((data&0x7f) || (data && (!pci->pm_base || !clock_bound))) return 0;
+                pci->acpi_enable=data;
+            }
+            return 1;
+        }
+        if (reg==0x0f0) return bytes==4 && q35_fixed_bar(&pci->rcba,Q35_RCRB_BASE,input,value);
+    }
+    /* Generic config space: reads are assembled byte-wise from defaults,
+     * writes to command/status are accepted above; other writes are ignored
+     * for the modelled devices and absent devices. */
+    if (input) {
+        uint32_t v=0;
+        for (unsigned i=0;i<bytes;++i) { uint8_t b=0xff; q35_pci_cfg_byte(pci,bdf,reg+i,&b); v|=(uint32_t)b<<(8*i); }
+        *value=v; return 1;
+    }
+    return 1;
 }
 
 /** Decode one data transaction in an enabled guest-only window. The full

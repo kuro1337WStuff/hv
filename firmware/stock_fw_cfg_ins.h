@@ -4,11 +4,22 @@
 #ifndef HV_STOCK_FW_CFG_INS_H
 #define HV_STOCK_FW_CFG_INS_H
 #include "stock_data_walk.h"
+#include "stock_gpr.h"
 
 /* A and D updates are guest-visible. Stage only addresses resolved through
  * owned writable NPT leaves. Commit before the byte itself: RDI may alias a
  * paging entry. No DMA or running peer is allowed to race this walk. */
 typedef struct { StockDataWalk walk; UINT8 *byte; } StockInsWrite;
+static UINT8 *(*stock_fw_cfg_alt_write)(UINT8 *, UINT64);
+static unsigned stock_fw_cfg_refuse_stage;
+static UINT64 stock_fw_cfg_last_gpa;
+static UINT64 stock_fw_cfg_expected;
+static inline UINT8 *stock_fw_cfg_write_at(UINT8 *vmcb, UINT64 gpa)
+{
+    UINT8 *p=stock_ram_write_at(vmcb,gpa);
+    if (!p && stock_fw_cfg_alt_write) p=stock_fw_cfg_alt_write(vmcb,gpa);
+    return p;
+}
 static int stock_ins_store(void *context, uint8_t byte)
 {
     StockInsWrite *w=context;
@@ -34,16 +45,66 @@ static StockInsResult stock_fw_cfg_rep_insb(UINT8 *vmcb, StockPeiPorts *board, U
     if (!vmcb || !frame || !board || board->ram!=&stock_ram || !stock_ram.backing_pa ||
         FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4) ||
         FIELD(UINT64,ExitCode)!=Ioio || FIELD(UINT64,Info1)!=fw_input || (UINT16)frame[2]!=0x511 ||
-        !stock_plain_long_mode(vmcb)) return StockInsRefused;
+        !stock_plain_long_mode(vmcb)) { stock_fw_cfg_refuse_stage=1; return StockInsRefused; }
     UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,Info2);
-    if (!stock_canonical48(ip) || !stock_canonical48(next) || next<=ip || next-ip>15)
-        return StockInsRefused;
+    if (!stock_canonical48(ip) || !stock_canonical48(next) || next<=ip || next-ip>15) { stock_fw_cfg_refuse_stage=2; return StockInsRefused; }
     if (frame[1]) {
         StockInsWrite write;
-        if (!stock_data_walk(vmcb,frame[5],TRUE,&write.walk) ||
-            !(write.byte=stock_ram_write_at(vmcb,write.walk.gpa)) ||
-            !stock_fw_cfg_input(board,stock_ins_store,&write)) return StockInsRefused;
+        if (!stock_data_walk(vmcb,frame[5],TRUE,&write.walk)) { stock_fw_cfg_refuse_stage=3; return StockInsRefused; }
+        stock_fw_cfg_last_gpa=write.walk.gpa;
+        write.byte=stock_fw_cfg_write_at(vmcb,write.walk.gpa);
+        if (!write.byte) { stock_fw_cfg_refuse_stage=4; return StockInsRefused; }
+        if (!stock_fw_cfg_input(board,stock_ins_store,&write)) { stock_fw_cfg_refuse_stage=5; return StockInsRefused; }
+        stock_fw_cfg_refuse_stage=0;
         frame[5]+=FIELD(UINT64,Flags)&(1u<<10)?~0ull:1ull;
+        if (--frame[1]) return StockInsMore;
+    }
+    FIELD(UINT64,Rip)=next;
+    return StockInsRetired;
+}
+
+/** Account for QemuRamfbDxe's `rep outsb` configuration stream on fw_cfg
+ * port 0x511. The pinned OVMF ramfb driver calls this PIO path because the
+ * board advertises fw_cfg revision 1 (no DMA). Read exactly one byte from
+ * the guest's DS:RSI stream per exit, validate the destination mapping, then
+ * pass it to the board-private 28-byte latch. */
+static StockInsResult stock_fw_cfg_rep_outsb(UINT8 *vmcb, StockPeiPorts *board,
+                                             UINT64 frame[14])
+{
+    enum { Ioio=0x7b };
+    /* AMD APM vol. 2 §15.10.2 Fig. 15-2: A64=bit9, SZ8=bit4,
+     * REP=bit3, STR=bit2, OUT means TYPE bit0=0. */
+    const UINT64 fw_output=UINT64_C(0x05110e1c);
+    stock_fw_cfg_expected=fw_output;
+    if (!vmcb || !frame || !board || board->ram!=&stock_ram || !stock_ram.backing_pa ||
+         FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4) ||
+         FIELD(UINT64,ExitCode)!=Ioio || FIELD(UINT64,Info1)!=fw_output ||
+         (UINT16)frame[2]!=0x511 || !stock_plain_long_mode(vmcb)) {
+         stock_fw_cfg_refuse_stage=1;
+         return StockInsRefused;
+     }
+    UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,Info2);
+    if (!stock_canonical48(ip) || !stock_canonical48(next) ||
+        next<=ip || next-ip>15) { stock_fw_cfg_refuse_stage=2; return StockInsRefused; }
+    /* OUTSB reads DS:RSI (AMD APM vol. 3, OUTS); INSB above writes ES:RDI.
+     * Resolve RSI through the shared operand map, not a literal slot. */
+    volatile UINT64 *rsi=stock_cpu_gpr(vmcb,frame,6);
+    if (frame[1]) {
+        StockDataWalk read;
+        if (!stock_data_walk(vmcb,*rsi,FALSE,&read)) {
+            stock_fw_cfg_refuse_stage=3; return StockInsRefused;
+        }
+        stock_fw_cfg_last_gpa=read.gpa;
+        UINT64 pa=0;
+        if (!q35_low_ram_span(&stock_ram,read.gpa,1,&pa)) {
+            stock_fw_cfg_refuse_stage=4; return StockInsRefused;
+        }
+        if (!stock_fw_cfg_ramfb_write(board,*(volatile UINT8 *)(UINTN)pa)) {
+            stock_fw_cfg_refuse_stage=5; return StockInsRefused;
+        }
+        stock_data_commit(&read,FALSE);
+        stock_fw_cfg_refuse_stage=0;
+        *rsi+=FIELD(UINT64,Flags)&(1u<<10)?~0ull:1ull;
         if (--frame[1]) return StockInsMore;
     }
     FIELD(UINT64,Rip)=next;
