@@ -156,6 +156,18 @@ int main(void)
       CHECK(stock_smp_admit(&o,7,0,&r)==StockSmpAdmitted);
       CHECK(stock_smp_enable(&o,0x200000,&r,&efer)==StockSmpHsaveStuck && !(c.efer&STOCK_SMP_EFER_SVME) &&
             !(efer&STOCK_SMP_EFER_SVME) && !strcmp(stock_smp_admit_name(StockSmpHsaveStuck),"HSAVE STUCK")); }
+    /* A matching HLT alone cannot authorize the stock guest. Use addresses
+     * with identical low words to detect truncated comparisons as well. */
+    for (int matched=0; matched<=1; ++matched) {
+        FakeCpu c=good(0); StockSmpCpuOps o=ops_for(&c); uint32_t passed=0;
+        const uint64_t probe=0x200000, stock=0x100200000ull;
+        c.efer|=STOCK_SMP_EFER_SVME; c.hsave=probe; c.hsave_sticky=0;
+        const char *stop=stock_smp_finish_bsp_probe(&o,stock,matched,&passed);
+        CHECK(stop && !strcmp(stop,"FAIL:HSAVE RESTORE") && !passed && c.hsave==probe);
+        c.hsave_sticky=1;
+        CHECK(!stock_smp_finish_bsp_probe(&o,stock,matched,&passed));
+        CHECK(passed==(uint32_t)matched && c.hsave==stock && !c.illegal);
+    }
     /* MTRR rows: a variable-range difference, a default-type difference and
      * more variable ranges than the row can hold are each refused; a
      * processor without RDTSCP/RDPID or the LBR leaf never reads those MSRs. */
@@ -168,6 +180,6 @@ int main(void)
       CHECK(row[0].mtrr_count==8 && row[0].mtrr_def==0xc06 && row[0].mtrr_var[15]==0x80000000ull*16+6 &&
             row[0].mtrr_fixed[10]==0x0606060606060606ull && stock_smp_intercept_inputs(&row[0])==1); }
     CHECK(!strcmp(stock_smp_admit_name((StockSmpAdmit)99),"UNKNOWN"));
-    puts("stock SMP admission: SVM absent and SVMDIS refused by name, rest enabled with own host save area; 15 gates; enable range/stuck: PASS");
+    puts("stock SMP admission: SVM absent and SVMDIS refused by name, rest enabled with own host save area; 15 gates; enable range/stuck; BSP HSAVE restore gate: PASS");
     return 0;
 }

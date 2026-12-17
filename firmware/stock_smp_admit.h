@@ -228,4 +228,19 @@ static inline StockSmpAdmit stock_smp_enable(const StockSmpCpuOps *ops, uint64_t
     }
     return StockSmpAdmitted;
 }
+
+/** Finish the BSP launch probe before any further VMRUN (AMD APM vol. 2
+ * §15.30.4). With GIF clear and SVM enabled, restore the stock VMCB's
+ * host-save page (guest_hsave: valid, aligned host-physical byte address).
+ * Count the probe in *passed only if its exit matched and the full MSR
+ * reads back correctly. Return NULL to continue, or a fatal stop reason:
+ * on mismatch the caller must skip AP startup and the stock guest. */
+static inline const char *stock_smp_finish_bsp_probe(const StockSmpCpuOps *ops, uint64_t guest_hsave,
+                                                     int exit_matched, uint32_t *passed)
+{
+    ops->wrmsr(ops->ctx, STOCK_SMP_MSR_HSAVE, guest_hsave);
+    if (ops->rdmsr(ops->ctx, STOCK_SMP_MSR_HSAVE) != guest_hsave) return "FAIL:HSAVE RESTORE";
+    if (exit_matched) ++*passed;
+    return 0;
+}
 #endif

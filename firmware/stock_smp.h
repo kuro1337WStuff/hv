@@ -23,7 +23,8 @@
  *  - StockSmpApMain()      each AP, on its own stack, called from
  *    stock_ap_entry.asm. An AP never prints: the BSP reports its record.
  * A refused, failed or silent AP changes nothing for the BSP except the
- * line that names it.
+ * line that names it. Failure to restore the BSP's own VM_HSAVE_PA stops
+ * the boot before AP startup or entry to the stock guest.
  *
  * AMD APM vol. 2: §15.4 and §15.30.4 (EFER.SVME, VM_HSAVE_PA), §15.5
  * (VMRUN), §15.17 (GIF), §16.5 (INIT and STARTUP messages), §14.1.3 Table
@@ -44,7 +45,7 @@
 static void stock_smp_reserve(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st) { (void)bs; (void)st; }
 static void stock_smp_map_check(const UINT8 *map, UINTN bytes, UINTN stride, UINT32 version)
 { (void)map; (void)bytes; (void)stride; (void)version; }
-static void stock_smp_start(UINT8 *guest_vmcb) { (void)guest_vmcb; }
+static const char *stock_smp_start(UINT8 *guest_vmcb) { (void)guest_vmcb; return NULL; }
 #else
 #include "stock_smp_admit.h"
 #include "stock_smp_madt.h"
@@ -346,11 +347,13 @@ static void stock_smp_prepare_ap(UINTN slot)
  * has EFER.SVME|NXE, CR4.OSXSAVE, GIF = 0, VM_HSAVE_PA = its guest host-save
  * page, and the Hv reference counter exists; the guest VMCB at `guest_vmcb`
  * has not been entered yet. Launches slot 0 first, then starts each AP in
- * MADT order and waits at most one second for it. Every path returns; the
- * BSP's registers, VM_HSAVE_PA and the guest VMCB are as on entry.
- * Output: `HV:SMP:OFF:<reason>` or one `HV:SMP:CPU=...` line per processor
- * and a final `HV:SMP:SUMMARY` line. */
-static void stock_smp_start(UINT8 *guest_vmcb)
+ * MADT order and waits at most one second for it.
+ * @return NULL to continue with the stock guest (including SMP off), or
+ * a fatal reason if the BSP's VM_HSAVE_PA could not be restored. In that
+ * case report only the BSP failure and return directly to host cleanup.
+ * Output otherwise: `HV:SMP:OFF:<reason>` or one `HV:SMP:CPU=...` line
+ * per processor and a final `HV:SMP:SUMMARY` line. */
+static const char *stock_smp_start(UINT8 *guest_vmcb)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
     stock_smp.cr0 = __readcr0(); stock_smp.cr3 = __readcr3(); stock_smp.cr4 = __readcr4();
@@ -386,7 +389,7 @@ static void stock_smp_start(UINT8 *guest_vmcb)
     }
     if (stock_smp.refusal) {
         stock_uart("HV:SMP:OFF:"); stock_uart(stock_smp.refusal); stock_uart("\r\n");
-        return;
+        return NULL;
     }
     stock_smp_kv("HV:SMP:ROSTER:CPUS=", stock_smp.cpus); stock_smp_kv(":OVERFLOW=", stock_smp.roster.overflow);
     stock_smp_kv(":X2ONLY=", stock_smp.roster.unaddressable); stock_smp_kv(":DISABLED=", stock_smp.roster.disabled);
@@ -415,12 +418,16 @@ static void stock_smp_start(UINT8 *guest_vmcb)
       if (!FIELD(UINT8,TlbControl)) {
           stock_smp_kv("HV:SMP:CPU=", 0); stock_smp_kv(":APIC=", bsp->apic_id); stock_uart(":SKIP:GUEST TLB CONTROL\r\n");
       } else {
-          const UINT64 guest_hsave = __readmsr(MSR_HSAVE);
+          const UINT64 guest_hsave = (UINTN)w01_page(guest_vmcb, HostSave);
           __writemsr(MSR_HSAVE, bsp->hsave);
           stock_smp_launch(0);
-          __writemsr(MSR_HSAVE, guest_hsave);
-          stock_smp_report(0, __readmsr(MSR_HSAVE) == guest_hsave ? NULL : "FAIL:HSAVE RESTORE");
-          passed += bsp->pass;
+          const char *stop = stock_smp_finish_bsp_probe(&stock_smp_ops, guest_hsave, bsp->pass, &passed);
+          if (stop) {
+              bsp->pass = FALSE;
+              stock_smp_report(0, stop);
+              return stop;
+          }
+          stock_smp_report(0, NULL);
       } }
     StockApCount = 0;
     for (UINTN slot = 1; slot < stock_smp.cpus; ++slot) stock_smp_prepare_ap(slot);
@@ -452,6 +459,7 @@ static void stock_smp_start(UINT8 *guest_vmcb)
     }
     stock_smp_kv("HV:SMP:SUMMARY:CPUS=", stock_smp.cpus); stock_smp_kv(":LAUNCHED=", passed);
     stock_smp_kv(":REFUSED=", refused); stock_smp_kv(":SILENT=", silent); stock_uart("\r\n");
+    return NULL;
 }
 #endif
 #endif

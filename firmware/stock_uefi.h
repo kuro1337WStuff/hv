@@ -521,8 +521,8 @@ static const char *run_standalone_l2(void *reservation)
     UINT64 hsave=__readmsr(MSR_HSAVE);
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)w01_page(vmcb,HostSave));
-    stock_smp_start(vmcb); /* HOOK: BSP launch test, then every AP; returns with BSP state unchanged */
-    reason=stock_run_board(vmcb,features,vector5,xs,xcr0,&run);
+    reason=stock_smp_start(vmcb); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
+    if (!reason) reason=stock_run_board(vmcb,features,vector5,xs,xcr0,&run);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
