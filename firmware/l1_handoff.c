@@ -595,6 +595,10 @@ static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
 #else
 static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
 {
+#ifdef HV_STOCK_SMP_H
+    /* HOOK: records SMP coverage only; never changes this function's verdict. */
+    if (bytes <= sizeof(map_storage)) stock_smp_map_check(map_storage, bytes, stride, version);
+#endif
     return bytes <= sizeof(map_storage) &&
            stock_reservations_covered(map_storage, bytes, stride, version,
                                       owned_base, TOTAL_PAGES, stock_dram_base);
@@ -687,6 +691,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 #if defined(HV_STANDALONE_L2) && defined(HV_STOCK_UEFI)
     stock_find_outer_disk(bs,st);
     stock_probe_pci(bs);
+    stock_smp_reserve(bs,st); /* HOOK: processor roster + AP pages; no-op unless HV_STOCK_SMP */
 #endif
 #elif defined(HV_LINUX_ADMISSION)
     const char *media_error=linux_read_media(image,st,linux_stage((UINT8 *)(UINTN)owned_base));
