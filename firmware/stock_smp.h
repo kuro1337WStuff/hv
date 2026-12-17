@@ -32,8 +32,9 @@
  * processor on its behalf, Accessed bits in the descriptors it loads and
  * in the shared launch-test NPT ("Dirty/Accessed bits are set as needed
  * in the nested page table", APM vol. 2 §15.25.7; the probe guest writes
- * nothing). The BSP uses none of these after its own probe. The STAGE in
- * a TIMEOUT line is a snapshot, not a final state.
+ * nothing). The BSP uses none of these once it has printed that
+ * processor's TIMEOUT line, and the shared NPT not after its own probe.
+ * The STAGE in a TIMEOUT line is a snapshot, not a final state.
  * Failure to restore the BSP's own VM_HSAVE_PA stops the boot before AP
  * startup or entry to the stock guest.
  *
@@ -438,7 +439,8 @@ static void stock_smp_prepare_ap(UINTN slot)
  *  - `HV:SMP:BSP:PROBE` (after `HV:SMP:ROSTER` and the fill of the shared
  *    pages; not on the SKIP:GUEST TLB CONTROL path): WRMSR VM_HSAVE_PA
  *    with the slot-0 host-save page and VMRUN of the slot-0 VMCB. The
- *    base image does both too, later and with its own pages. */
+ *    base image makes both kinds of access with its own pages: its
+ *    VM_HSAVE_PA write before this hook, its VMRUN after it. */
 static const char *stock_smp_start(UINT8 *guest_vmcb)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
