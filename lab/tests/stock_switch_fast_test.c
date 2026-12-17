@@ -10,7 +10,10 @@
  * What it shows: with the same scripted exits both builds leave the same
  * VMCB, GPR bank, TPR, number of guest entries and VMSAVE/VMLOAD sequence
  * as a C model of the loop; the profiled build's report counts exactly the
- * exits retired in the stub and its ticks lie outside the guest's time.
+ * exits retired in the stub and its ticks lie outside the guest's time; a
+ * pair whose second sample is lower than its first is counted as backward
+ * and adds no ticks (forced by rewriting the stub's saved first sample from
+ * a fault taken between the two samples).
  * What it does not show: VMRUN, #VMEXIT or anything about a real guest.
  *
  * Build and run from the repository root (x64 MSVC developer prompt):
@@ -39,7 +42,14 @@ enum { ExitCode = 0x70, Info1 = 0x78, NextRip = 0xc8, CsAttrib = 0x412, Rip = 0x
 static __declspec(align(4096)) UINT8 vmcb_page[4096], ext_host_page[4096];
 static StockXstatePair banks;
 static UINT64 frame[14];
-static UINT32 tpr;
+/* The TPR cell has a page of its own so that the stub's access to it, which
+ * lies between its two TSC samples, can be made to fault once. */
+static UINT32 *tpr_cell;
+/* The stub's frame slot for the first sample (stock_switch.asm, "Frame
+ * slots"). Rewritten from the fault handler to force a backward pair. */
+enum { StubBeginSampleSlot = 0x50 };
+static int poison_begin_sample;
+static unsigned tpr_faults;
 
 /* GPR number -> storage, from RunGprGuest's bank order (vcpu_gpr.asm):
  * RBX RCX RDX RBP RSI RDI R8..R15; RAX and RSP live in the VMCB. */
@@ -88,13 +98,23 @@ void RunGprGuest(UINT8 *vmcb, UINT64 *bank)
     guest_ticks += __rdtsc() - begin;
 }
 
-/* VMSAVE (0F 01 DB) and VMLOAD (0F 01 DA) cannot run here; step over them. */
+/* VMSAVE (0F 01 DB) and VMLOAD (0F 01 DA) cannot run here; step over them.
+ * A fault on the protected TPR page is the other expected exception: open
+ * the page, optionally plant a first sample from the far future in the
+ * stub's frame, and retry the access. */
 static struct { UINT8 opcode; UINT64 rax; } world[8];
 static unsigned world_count;
 static LONG CALLBACK skip_vmsave_vmload(EXCEPTION_POINTERS *info)
 {
     const UINT8 *at = (const UINT8 *)info->ContextRecord->Rip;
-    DWORD code = info->ExceptionRecord->ExceptionCode;
+    DWORD code = info->ExceptionRecord->ExceptionCode, old;
+    if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters >= 2 &&
+        info->ExceptionRecord->ExceptionInformation[1] == (ULONG_PTR)tpr_cell) {
+        if (!VirtualProtect(tpr_cell, 4096, PAGE_READWRITE, &old)) return EXCEPTION_CONTINUE_SEARCH;
+        if (poison_begin_sample) *(UINT64 *)(info->ContextRecord->Rsp + StubBeginSampleSlot) = ~0ull;
+        ++tpr_faults;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     if ((code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_PRIV_INSTRUCTION) ||
         at[0] != 0x0f || at[1] != 0x01 || (at[2] != 0xda && at[2] != 0xdb)) return EXCEPTION_CONTINUE_SEARCH;
     if (world_count < 8) { world[world_count].opcode = at[2]; world[world_count].rax = info->ContextRecord->Rax; }
@@ -129,20 +149,26 @@ typedef struct {
     int rip_followed;
     StockSwitchFast fast;
     UINT64 canary[2];
+    unsigned tpr_faults;
 } Outcome;
 
 enum { Model, Off, On };
 
-static void run(int which, int with_tpr, Outcome *out)
+/* @fault_first: the first access to the TPR cell faults; in the profiled
+ * build the handler then makes that exit's pair read backwards. */
+static void run(int which, int with_tpr, int fault_first, Outcome *out)
 {
     struct { UINT64 before; StockSwitchFast fast; UINT64 after; } box;
     UINT64 begin;
+    DWORD old;
     unsigned i;
     memset(vmcb_page, 0, sizeof vmcb_page);
     for (i = 0; i < 14; ++i) frame[i] = 0x1111111111111111ull * (i + 1);
     V64(vmcb_page, Rax) = 0xaaaaaaaaaaaaaaaaull; V64(vmcb_page, Rsp) = 0x5555555555555550ull;
     V64(vmcb_page, Rip) = 0xfffff80000001000ull;
-    tpr = 0x30;
+    *tpr_cell = 0x30;
+    tpr_faults = 0; poison_begin_sample = fault_first && which == On;
+    if (fault_first) VirtualProtect(tpr_cell, 4096, PAGE_NOACCESS, &old);
     stock_xstate_cold(&banks);
     lcg_state = 0x9e3779b97f4a7c15ull; guest_calls = 0; guest_ticks = 0; world_count = 0; rip_followed = 1;
     expect_rip = V64(vmcb_page, Rip);
@@ -150,18 +176,20 @@ static void run(int which, int with_tpr, Outcome *out)
     box.before = 0x0123456789abcdefull; box.after = 0xfedcba9876543210ull;
     memset(&box.fast, 0xee, sizeof box.fast); /* the stub must zero its report */
     begin = __rdtsc();
-    if (which == Model) model_switch(vmcb_page, frame, with_tpr ? &tpr : 0);
+    if (which == Model) model_switch(vmcb_page, frame, with_tpr ? tpr_cell : 0);
     else if (which == Off)
-        StockSwitch((UINT64)(UINT_PTR)vmcb_page, frame, (UINT64)(UINT_PTR)ext_host_page, &banks, with_tpr ? &tpr : 0);
+        StockSwitch((UINT64)(UINT_PTR)vmcb_page, frame, (UINT64)(UINT_PTR)ext_host_page, &banks,
+                    with_tpr ? tpr_cell : 0);
     else
         StockSwitchProfiled((UINT64)(UINT_PTR)vmcb_page, frame, (UINT64)(UINT_PTR)ext_host_page, &banks,
-                            with_tpr ? &tpr : 0, &box.fast);
+                            with_tpr ? tpr_cell : 0, &box.fast);
     memset(out, 0, sizeof *out);
     out->total_ticks = __rdtsc() - begin;
     out->guest_ticks = guest_ticks;
     memcpy(out->vmcb, vmcb_page, sizeof out->vmcb);
     memcpy(out->frame, frame, sizeof out->frame);
-    out->tpr = tpr; out->guest_calls = guest_calls; out->world_count = world_count; out->rip_followed = rip_followed;
+    out->tpr_faults = tpr_faults; /* before this function reads the cell itself */
+    out->tpr = *tpr_cell; out->guest_calls = guest_calls; out->world_count = world_count; out->rip_followed = rip_followed;
     for (i = 0; i < 4; ++i) { out->world_opcode[i] = world[i].opcode; out->world_rax[i] = world[i].rax; }
     out->fast = box.fast; out->canary[0] = box.before; out->canary[1] = box.after;
 }
@@ -173,14 +201,17 @@ static int same_guest_view(const Outcome *a, const Outcome *b)
 }
 
 /* One script through the model and both stubs. @retired: CR8 exits the
- * stub must have retired; @entries: guest entries it must have made. */
+ * stub must have retired; @entries: guest entries it must have made;
+ * @backward: 1 makes the first retired exit's pair read backwards. */
 static Outcome model, off, on;
 static int scenario(unsigned cr8_exits, UINT64 last_code, int long_mode, int with_tpr, UINT64 spin,
-                    unsigned retired, unsigned entries)
+                    unsigned retired, unsigned entries, unsigned backward)
 {
     script.cr8_exits = cr8_exits; script.last_code = last_code; script.long_mode = long_mode; script.spin = spin;
-    run(Model, with_tpr, &model); run(Off, with_tpr, &off); run(On, with_tpr, &on);
+    run(Model, with_tpr, (int)backward, &model); run(Off, with_tpr, (int)backward, &off);
+    run(On, with_tpr, (int)backward, &on);
     CHECK(model.guest_calls == entries);
+    CHECK(model.tpr_faults == backward && off.tpr_faults == backward && on.tpr_faults == backward);
     CHECK(same_guest_view(&model, &off));
     CHECK(same_guest_view(&model, &on));
     /* VMSAVE host, VMLOAD guest ... VMSAVE guest, VMLOAD host, in both builds */
@@ -189,9 +220,9 @@ static int scenario(unsigned cr8_exits, UINT64 last_code, int long_mode, int wit
     CHECK(off.world_rax[0] == (UINT64)(UINT_PTR)ext_host_page && off.world_rax[1] == (UINT64)(UINT_PTR)vmcb_page &&
           off.world_rax[2] == (UINT64)(UINT_PTR)vmcb_page && off.world_rax[3] == (UINT64)(UINT_PTR)ext_host_page);
     /* the report: exactly the retired exits, nothing outside the object */
-    CHECK(on.fast.retired == retired && on.fast.backward == 0);
+    CHECK(on.fast.retired == retired && on.fast.backward == backward);
     CHECK(on.canary[0] == 0x0123456789abcdefull && on.canary[1] == 0xfedcba9876543210ull);
-    CHECK(retired ? on.fast.cycles >= retired : on.fast.cycles == 0);
+    CHECK(retired > backward ? on.fast.cycles >= retired - backward : on.fast.cycles == 0);
     /* every tick of the report was spent in the stub, none in the guest */
     CHECK(on.fast.cycles <= on.total_ticks - on.guest_ticks);
     return 0;
@@ -201,26 +232,35 @@ int main(void)
 {
     if (!stock_xstate_cpu_bytes()) { puts("Admission refused; stub not run"); return 77; }
     CHECK(AddVectoredExceptionHandler(1, skip_vmsave_vmload));
+    tpr_cell = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    CHECK(tpr_cell);
     /* no CR8 exit at all: one entry, empty report */
-    if (scenario(0, 0x72, 1, 1, 0, 0, 1)) return 1;
+    if (scenario(0, 0x72, 1, 1, 0, 0, 1, 0)) return 1;
     CHECK(V64(on.vmcb, ExitCode) == 0x72);
     /* 300 CR8 exits, then an exit for C: all 300 retired in the stub */
-    if (scenario(300, 0x7b, 1, 1, 0, 300, 301)) return 1;
+    if (scenario(300, 0x7b, 1, 1, 0, 300, 301, 0)) return 1;
     CHECK(V64(on.vmcb, ExitCode) == 0x7b && V64(on.vmcb, Info1) == 0x1234);
     /* an uninterrupted run: 1023 retired, the 1024th handed to C still at its own RIP */
-    if (scenario(5000, 0x72, 1, 1, 0, 1023, 1024)) return 1;
+    if (scenario(5000, 0x72, 1, 1, 0, 1023, 1024, 0)) return 1;
     CHECK((V64(on.vmcb, ExitCode) | 0x10) == 0x18 && V64(on.vmcb, Rip) != V64(on.vmcb, NextRip));
     /* fast path off for this entry (no TPR pointer): the first CR8 exit goes to C untouched */
-    if (scenario(10, 0x72, 1, 0, 0, 0, 1)) return 1;
+    if (scenario(10, 0x72, 1, 0, 0, 0, 1, 0)) return 1;
     CHECK((V64(on.vmcb, ExitCode) | 0x10) == 0x18 && on.tpr == 0x30);
     /* CR8 exit outside 64-bit code: not the stub's to emulate */
-    if (scenario(10, 0x72, 0, 1, 0, 0, 1)) return 1;
+    if (scenario(10, 0x72, 0, 1, 0, 0, 1, 0)) return 1;
     CHECK((V64(on.vmcb, ExitCode) | 0x10) == 0x18 && on.tpr == 0x30);
+    /* a counter that reads lower at the second sample: that exit is still
+     * retired and counted, it adds no ticks, and it is reported as backward;
+     * the guest sees the same as in the other two runs. A single exit, so
+     * the report's ticks must be exactly zero. */
+    if (scenario(1, 0x72, 1, 1, 0, 1, 2, 1)) return 1;
+    CHECK(on.fast.cycles == 0);
+    if (scenario(40, 0x72, 1, 1, 0, 40, 41, 1)) return 1;
     /* a slow guest: its time must not appear in the report. 201 entries of
      * 10^5 loop iterations each dwarf everything else in the call, so a
      * pair that bracketed the guest instead of the handling would break
      * the bound checked in scenario() (report <= call time - guest time). */
-    if (scenario(200, 0x72, 1, 1, 100000, 200, 201)) return 1;
+    if (scenario(200, 0x72, 1, 1, 100000, 200, 201, 0)) return 1;
     CHECK(on.guest_ticks > 201 * 10000ull && on.guest_ticks > 8 * (on.total_ticks - on.guest_ticks));
     puts("stock switch fast path: PASS");
     return 0;
