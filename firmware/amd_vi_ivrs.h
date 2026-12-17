@@ -116,6 +116,7 @@ typedef enum {
     AMD_VI_IVRS_RANGE_UNTERMINATED, /**< start of range without a type 4 entry next */
     AMD_VI_IVRS_RANGE_END_ORPHAN,   /**< type 4 entry without a start before it */
     AMD_VI_IVRS_RANGE_REVERSED,     /**< range end below range start */
+    AMD_VI_IVRS_ALIAS_OVERLAP,      /**< an alias entry and another entry of the IVHD include the same DeviceID (Table 107) */
     AMD_VI_IVRS_SPECIAL_VARIETY,    /**< special device variety not IOAPIC/HPET */
     AMD_VI_IVRS_IVMD_LENGTH,        /**< IVMD Length is not 32 */
     AMD_VI_IVRS_IVMD_ORPHAN,        /**< IVMD before any IVHD (5.2.2) */
@@ -195,9 +196,11 @@ typedef struct {
     uint8_t unity_count;
     uint8_t superseded_blocks; /**< IVHDs ignored because a higher type describes the unit */
     uint16_t scope_count;
-    uint16_t scope_overlaps;   /**< scopes that overlap an earlier scope of the same unit */
-    uint16_t pad_entries;      /**< all-zero type 0 entries skipped */
-    uint16_t reserved;
+    uint16_t scope_overlaps;   /**< non-alias scopes that overlap an earlier non-alias scope of the same unit */
+    /** All-zero type 0 entries skipped in the IVHD blocks that were kept.
+     * Exact: a pad is four bytes and the table Length field is 32 bits, so
+     * there are fewer than 2^30 of them. */
+    uint32_t pad_entries;
     AmdViIommu iommus[AMD_VI_IVRS_MAX_IOMMUS];
     AmdViScope scopes[AMD_VI_IVRS_MAX_SCOPES];
     AmdViUnityRange unity[AMD_VI_IVRS_MAX_UNITY];
@@ -253,6 +256,7 @@ static inline const char *amd_vi_ivrs_status_name(AmdViIvrsStatus status)
     case AMD_VI_IVRS_RANGE_UNTERMINATED: return "RANGE_UNTERMINATED";
     case AMD_VI_IVRS_RANGE_END_ORPHAN: return "RANGE_END_ORPHAN";
     case AMD_VI_IVRS_RANGE_REVERSED: return "RANGE_REVERSED";
+    case AMD_VI_IVRS_ALIAS_OVERLAP: return "ALIAS_OVERLAP";
     case AMD_VI_IVRS_SPECIAL_VARIETY: return "SPECIAL_VARIETY";
     case AMD_VI_IVRS_IVMD_LENGTH: return "IVMD_LENGTH";
     case AMD_VI_IVRS_IVMD_ORPHAN: return "IVMD_ORPHAN";
@@ -318,27 +322,41 @@ static inline int amd_vi_ivhd_same_unit(const uint8_t *a, const uint8_t *b)
            amd_vi_rd16(a + 6) == amd_vi_rd16(b + 6);
 }
 
-/* Append one scope to the unit being built; counts overlaps with earlier
- * scopes of the same unit (SPECIAL/ACPI_HID name a source, not a member
- * range, and are not compared). Returns 0 when the description is full. */
-static inline int amd_vi_ivrs_add_scope(AmdViIvrs *out, AmdViIommu *unit, const AmdViScope *scope)
+static inline int amd_vi_scope_is_alias(const AmdViScope *scope)
 {
-    AmdViScope *slot;
-    if (out->scope_count >= AMD_VI_IVRS_MAX_SCOPES) return 0;
+    return scope->kind == AMD_VI_SCOPE_ALIAS_SELECT || scope->kind == AMD_VI_SCOPE_ALIAS_RANGE;
+}
+
+/* Append one scope to the unit being built, after comparing it with the
+ * earlier scopes of the same unit (SPECIAL/ACPI_HID name a source, not a
+ * member range, and are not compared).
+ *
+ * An alias entry that shares a DeviceID with any other member entry is
+ * refused. Table 107 (page 305): "When an Alias device type entry is used,
+ * the IVHD block cannot contain a device type entry of type 1 (ALL), 2
+ * (Select), or 3 (Start of Range) that includes the same peripherals." The
+ * same refusal for an extended entry (46h/47h) or a second alias entry is
+ * this parser's reading: either would give the peripheral two answers to
+ * which Device Table entry its transactions use.
+ *
+ * Entries that are not aliases may overlap; that is counted. */
+static inline AmdViIvrsStatus amd_vi_ivrs_add_scope(AmdViIvrs *out, AmdViIommu *unit, const AmdViScope *scope)
+{
     if (scope->kind != AMD_VI_SCOPE_SPECIAL && scope->kind != AMD_VI_SCOPE_ACPI_HID) {
+        unsigned overlaps = 0;
         for (unsigned i = unit->first_scope; i < out->scope_count; ++i) {
             const AmdViScope *old = &out->scopes[i];
             if (old->kind == AMD_VI_SCOPE_SPECIAL || old->kind == AMD_VI_SCOPE_ACPI_HID) continue;
-            if (scope->first <= old->last && old->first <= scope->last) {
-                ++out->scope_overlaps;
-                break;
-            }
+            if (scope->first > old->last || old->first > scope->last) continue;
+            if (amd_vi_scope_is_alias(scope) || amd_vi_scope_is_alias(old)) return AMD_VI_IVRS_ALIAS_OVERLAP;
+            overlaps = 1;
         }
+        out->scope_overlaps = (uint16_t)(out->scope_overlaps + overlaps);
     }
-    slot = &out->scopes[out->scope_count++];
-    *slot = *scope;
+    if (out->scope_count >= AMD_VI_IVRS_MAX_SCOPES) return AMD_VI_IVRS_CAPACITY;
+    out->scopes[out->scope_count++] = *scope;
     ++unit->scope_count;
-    return 1;
+    return AMD_VI_IVRS_OK;
 }
 
 /* Walk the device entries of one IVHD at table[block .. block+length).
@@ -439,7 +457,12 @@ static inline AmdViIvrsStatus amd_vi_ivrs_walk_entries(const uint8_t *table, siz
             size += 4;
         }
         ++real_entries;
-        if (unit && !amd_vi_ivrs_add_scope(out, unit, &scope)) return AMD_VI_IVRS_CAPACITY;
+        if (unit) {
+            AmdViIvrsStatus status;
+            *where = off; /* the entry, or the start entry of a range pair */
+            status = amd_vi_ivrs_add_scope(out, unit, &scope);
+            if (status != AMD_VI_IVRS_OK) return status;
+        }
         off += size;
     }
     *where = block;
@@ -468,13 +491,24 @@ static inline AmdViIvrsStatus amd_vi_ivrs_walk_entries(const uint8_t *table, siz
  * capability offset): the IVHD of the highest type; lower types are
  * counted in @c superseded_blocks.
  *
- * Two things real firmware does are accepted and counted rather than
- * refused: all-zero type 0 entries used as alignment padding (Table 105
- * defines the type with all-zero contents; @c pad_entries) and scopes that
- * overlap an earlier scope of the same unit, which Table 107's text forbids
- * for alias entries (@c scope_overlaps). amd_vi_ivrs_find_device resolves
- * an overlap in favour of the later entry; a caller that wants the strict
- * reading refuses when @c scope_overlaps is non-zero.
+ * Overlapping device entries, judged within the IVHD that is kept for a
+ * unit (the entries of a superseded IVHD are checked one by one, not
+ * against each other):
+ *  - an alias entry (42h, 43h) that includes a DeviceID another entry of
+ *    the block includes is refused with ALIAS_OVERLAP (Table 107, page
+ *    305). Such a table would leave open which Device Table entry the
+ *    peripheral's transactions use, and with it whose translation.
+ *  - entries that are not aliases (types 1, 2, 3, 46h, 47h) may overlap;
+ *    they are accepted and counted in @c scope_overlaps. Each of them
+ *    names the peripheral's own DeviceID as the source, so only the DTE
+ *    settings can differ, and amd_vi_ivrs_find_device takes those from the
+ *    later entry. The specification states no order of precedence; a
+ *    caller that wants none assumed refuses when @c scope_overlaps is
+ *    non-zero.
+ *
+ * All-zero type 0 entries used as alignment padding are accepted and
+ * counted in @c pad_entries (Table 105 defines the type with all-zero
+ * contents).
  *
  * No side effects beyond writing @p out. Safe to call again on new bytes.
  */
@@ -626,15 +660,16 @@ static inline AmdViIvrsStatus amd_vi_ivrs_parse(const uint8_t *table, size_t ava
  * @param device_id    DeviceID (bus << 8 | dev << 3 | fn) of the device.
  * @param found        Receives the result when FOUND; untouched otherwise.
  *
- * The deciding entry is the last one in table order whose range contains
- * the DeviceID (so an alias range placed after a covering plain range
- * wins). @c source_id is the alias
- * target for alias entries and the DeviceID itself otherwise: a caller
- * that assigns the device must program the Device Table entry at
- * @c source_id, and must treat every other device that resolves to the
- * same @c source_id as sharing its translation. SPECIAL and ACPI_HID
- * scopes are not bus members and never decide a lookup; iterate
- * AmdViIvrs.scopes for them.
+ * An alias entry never shares a DeviceID with another entry of its unit
+ * (the parser refuses that table), so @c source_id does not depend on
+ * entry order: it is the alias target when an alias entry includes the
+ * DeviceID and the DeviceID itself otherwise. A caller that assigns the
+ * device must program the Device Table entry at @c source_id, and must
+ * treat every other device that resolves to the same @c source_id as
+ * sharing its translation. Where several non-alias entries include the
+ * DeviceID (@c scope_overlaps), the DTE settings are those of the last one
+ * in table order. SPECIAL and ACPI_HID scopes are not bus members and
+ * never decide a lookup; iterate AmdViIvrs.scopes for them.
  *
  * NOT_COVERED means no IOMMU translates the device: its DMA cannot be
  * confined by anything described here.
@@ -660,8 +695,7 @@ static inline AmdViLookupStatus amd_vi_ivrs_find_device(const AmdViIvrs *ivrs, u
             best.scope = (uint16_t)i;
             best.dte_setting = s->dte_setting;
             best.ext_setting = s->ext_setting;
-            best.source_id = (s->kind == AMD_VI_SCOPE_ALIAS_SELECT || s->kind == AMD_VI_SCOPE_ALIAS_RANGE)
-                                 ? s->source_id : device_id;
+            best.source_id = amd_vi_scope_is_alias(s) ? s->source_id : device_id;
         }
     }
     if (!have) return AMD_VI_LOOKUP_NOT_COVERED;

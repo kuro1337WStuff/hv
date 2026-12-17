@@ -151,11 +151,12 @@ static void valid_minimal(void)
 }
 
 /* Synthetic revision-2 table: duplicate type 10h and 11h descriptions
- * of one IOMMU, with an alias range overlapping a plain range. */
-static void dev_entries(Tab *t)
+ * of one IOMMU, a plain range up to @p plain_last and an alias range
+ * FF00h-FFFFh. */
+static void dev_entries(Tab *t, unsigned plain_last)
 {
     e4(t, 3, 0x0003, 0);
-    e4(t, 4, 0xfffe, 0);
+    e4(t, 4, plain_last, 0);
     alias(t, 0x43, 0xff00, 0, 0x00a5);
     e4(t, 4, 0xffff, 0);
     special(t, 0xd7, 0x20, 0x00a0, 1);
@@ -169,9 +170,20 @@ static void dev_machine_shape(void)
     AmdViDeviceScope f;
     Tab t;
     size_t at;
+    /* The plain range runs into the alias range: Table 107 forbids a type
+     * 3 entry that includes peripherals an alias entry names. Refused at
+     * the alias entry of the block that is kept (48 + 68 + 40 + 8). The
+     * same shape with the plain range ending below the alias range is
+     * accepted. */
     header(&t, 2, IVINFO);
-    at = ivhd(&t, 0x10, 0xb0, 0x0002, BASE, 0); dev_entries(&t); end_block(&t, at);
-    at = ivhd(&t, 0x11, 0x30, 0x0002, BASE, 0); dev_entries(&t); end_block(&t, at);
+    at = ivhd(&t, 0x10, 0xb0, 0x0002, BASE, 0); dev_entries(&t, 0xfffe); end_block(&t, at);
+    at = ivhd(&t, 0x11, 0x30, 0x0002, BASE, 0); dev_entries(&t, 0xfffe); end_block(&t, at);
+    seal(&t);
+    CHECK(t.n == 200);
+    REFUSED_AT(&t, ALIAS_OVERLAP, 164);
+    header(&t, 2, IVINFO);
+    at = ivhd(&t, 0x10, 0xb0, 0x0002, BASE, 0); dev_entries(&t, 0xfeff); end_block(&t, at);
+    at = ivhd(&t, 0x11, 0x30, 0x0002, BASE, 0); dev_entries(&t, 0xfeff); end_block(&t, at);
     seal(&t);
     CHECK(t.n == 200);
     CHECK(amd_vi_ivrs_parse(t.b, t.n, &d) == AMD_VI_IVRS_OK);
@@ -181,8 +193,8 @@ static void dev_machine_shape(void)
     CHECK(d.iommu_count == 1 && d.superseded_blocks == 1 && d.unity_count == 0);
     CHECK(d.iommus[0].ivhd_type == 0x11 && d.iommus[0].flags == 0x30 && d.iommus[0].efr_valid);
     CHECK(d.iommus[0].efr == UINT64_C(0xd2000400) && d.iommus[0].efr2 == 0x800);
-    CHECK(d.scope_count == 5 && d.iommus[0].scope_count == 5 && d.scope_overlaps == 1);
-    CHECK(d.scopes[0].kind == AMD_VI_SCOPE_RANGE && d.scopes[0].first == 3 && d.scopes[0].last == 0xfffe);
+    CHECK(d.scope_count == 5 && d.iommus[0].scope_count == 5 && d.scope_overlaps == 0);
+    CHECK(d.scopes[0].kind == AMD_VI_SCOPE_RANGE && d.scopes[0].first == 3 && d.scopes[0].last == 0xfeff);
     CHECK(d.scopes[1].kind == AMD_VI_SCOPE_ALIAS_RANGE && d.scopes[1].first == 0xff00 &&
           d.scopes[1].last == 0xffff && d.scopes[1].source_id == 0x00a5);
     CHECK(d.scopes[2].kind == AMD_VI_SCOPE_SPECIAL && d.scopes[2].variety == AMD_VI_SPECIAL_IOAPIC &&
@@ -192,7 +204,9 @@ static void dev_machine_shape(void)
     /* 04:00.0 is inside the plain range and uses its own DeviceID. */
     CHECK(amd_vi_ivrs_find_device(&d, 0, 0x0400, &f) == AMD_VI_LOOKUP_FOUND);
     CHECK(f.iommu == 0 && f.scope == 0 && f.source_id == 0x0400);
-    /* FF10h is in both; the later alias entry decides. */
+    /* The last DeviceID of the plain range, and the alias range. */
+    CHECK(amd_vi_ivrs_find_device(&d, 0, 0xfeff, &f) == AMD_VI_LOOKUP_FOUND && f.scope == 0 && f.source_id == 0xfeff);
+    CHECK(amd_vi_ivrs_find_device(&d, 0, 0xff00, &f) == AMD_VI_LOOKUP_FOUND && f.scope == 1 && f.source_id == 0x00a5);
     CHECK(amd_vi_ivrs_find_device(&d, 0, 0xff10, &f) == AMD_VI_LOOKUP_FOUND);
     CHECK(f.scope == 1 && f.source_id == 0x00a5);
     CHECK(amd_vi_ivrs_find_device(&d, 0, 0xffff, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x00a5);
@@ -366,6 +380,29 @@ static void f_hid_then_fixed(Tab *t) { f_hid(t); e4(t, 2, 8, 0); }
 static void f_hid_format3(Tab *t) { f_hid(t); t->b[t->n - 2] = 3; t->b[t->n - 1] = 1; p8(t, 0); }
 static void f_hid_uid_without_length(Tab *t) { f_hid(t); t->b[t->n - 2] = 1; }
 static void f_hid_length_without_uid(Tab *t) { f_hid(t); t->b[t->n - 1] = 1; p8(t, 0); }
+/* An alias entry and another entry that includes one of its DeviceIDs. */
+static void f_alias_in_range(Tab *t) { e4(t, 3, 0x100, 0); e4(t, 4, 0x1ff, 0); alias(t, 0x42, 0x180, 0, 0x08); }
+static void f_range_over_alias(Tab *t) { alias(t, 0x42, 0x180, 0, 0x08); e4(t, 3, 0x100, 0); e4(t, 4, 0x1ff, 0); }
+static void f_alias_and_all(Tab *t) { alias(t, 0x43, 0x100, 0, 0x08); e4(t, 4, 0x1ff, 0); e4(t, 1, 0, 0); }
+static void f_alias_and_select(Tab *t) { e4(t, 2, 0x1ff, 0); alias(t, 0x43, 0x100, 0, 0x08); e4(t, 4, 0x1ff, 0); }
+static void f_alias_and_ext(Tab *t) { alias(t, 0x42, 0x180, 0, 0x08); ext(t, 0x46, 0x180, 0, 0); }
+static void f_alias_twice(Tab *t) { alias(t, 0x42, 0x180, 0, 0x08); alias(t, 0x43, 0x180, 0, 0x09); e4(t, 4, 0x18f, 0); }
+static void f_alias_beside_range(Tab *t)
+{
+    e4(t, 3, 0x100, 0); e4(t, 4, 0x17f, 0);
+    alias(t, 0x42, 0x180, 0, 0x100);            /* the alias target is a member of the range: no overlap */
+    special(t, 0, 1, 0x180, 1);                 /* a special device's source is not a member */
+    alias(t, 0x43, 0x181, 0, 0x08); e4(t, 4, 0x1ff, 0);
+}
+/* Entries that are not aliases: a select inside a range, an extended
+ * select inside both. */
+static void f_plain_overlaps(Tab *t)
+{
+    e4(t, 3, 0x100, 0x01); e4(t, 4, 0x1ff, 0);
+    e4(t, 2, 0x180, 0x02);
+    ext(t, 0x46, 0x180, 0x04, UINT32_C(0x80000000));
+    e4(t, 2, 0x200, 0);
+}
 static void f_too_many(Tab *t) { for (unsigned i = 0; i <= AMD_VI_IVRS_MAX_SCOPES; ++i) e4(t, 2, i, 0); }
 static void f_full(Tab *t) { for (unsigned i = 0; i < AMD_VI_IVRS_MAX_SCOPES; ++i) e4(t, 2, i, 0); }
 
@@ -405,6 +442,43 @@ static void block_negatives(void)
     one_block(&t, 2, EFR, 0x40, f_hid_format3); REFUSED(&t, ENTRY_RESERVED);
     one_block(&t, 2, EFR, 0x40, f_hid_uid_without_length); REFUSED(&t, ENTRY_RESERVED);
     one_block(&t, 2, EFR, 0x40, f_hid_length_without_uid); REFUSED(&t, ENTRY_RESERVED);
+    /* Table 107: an alias entry and a type 1, 2 or 3 entry that include
+     * the same peripheral, in either order; and the parser's own reading
+     * for an extended entry and for a second alias. The offset is that of
+     * the later entry of the pair (a range pair: its start entry). */
+    one_block(&t, 1, 0, 0x10, f_alias_in_range); REFUSED_AT(&t, ALIAS_OVERLAP, 80);
+    one_block(&t, 1, 0, 0x10, f_range_over_alias); REFUSED_AT(&t, ALIAS_OVERLAP, 80);
+    one_block(&t, 1, 0, 0x10, f_alias_and_all); REFUSED_AT(&t, ALIAS_OVERLAP, 84);
+    one_block(&t, 1, 0, 0x10, f_alias_and_select); REFUSED_AT(&t, ALIAS_OVERLAP, 76);
+    one_block(&t, 1, 0, 0x10, f_alias_and_ext); REFUSED_AT(&t, ALIAS_OVERLAP, 80);
+    one_block(&t, 1, 0, 0x10, f_alias_twice); REFUSED_AT(&t, ALIAS_OVERLAP, 80);
+    one_block(&t, 1, 0, 0x10, f_alias_beside_range); CHECK(amd_vi_ivrs_parse(t.b, t.n, &d) == AMD_VI_IVRS_OK);
+    CHECK(d.scope_count == 4 && d.scope_overlaps == 0);
+    {
+        AmdViDeviceScope f;
+        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x17f, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x17f);
+        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x180, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x100);
+        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x181, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x08);
+        /* Entries that are not aliases may overlap; each overlapping entry
+         * is counted once and the last one supplies the settings, never a
+         * different source. */
+        one_block(&t, 1, 0, 0x10, f_plain_overlaps); CHECK(amd_vi_ivrs_parse(t.b, t.n, &d) == AMD_VI_IVRS_OK);
+        CHECK(d.scope_count == 4 && d.scope_overlaps == 2);
+        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x17f, &f) == AMD_VI_LOOKUP_FOUND && f.scope == 0 && f.dte_setting == 0x01);
+        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x180, &f) == AMD_VI_LOOKUP_FOUND && f.scope == 2 &&
+              f.source_id == 0x180 && f.dte_setting == 0x04 && f.ext_setting == UINT32_C(0x80000000));
+    }
+    /* A superseded block is not kept, so its entries are not compared with
+     * each other; the block that is kept decides. */
+    header(&t, 1, EFR);
+    at = ivhd(&t, 0x10, 0, 2, BASE, 0); f_alias_in_range(&t); end_block(&t, at);
+    at = ivhd(&t, 0x11, 0, 2, BASE, 0); f_select(&t); end_block(&t, at);
+    seal(&t); CHECK(amd_vi_ivrs_parse(t.b, t.n, &d) == AMD_VI_IVRS_OK && d.superseded_blocks == 1);
+    header(&t, 1, EFR);
+    at = ivhd(&t, 0x10, 0, 2, BASE, 0); f_select(&t); end_block(&t, at);
+    at = ivhd(&t, 0x11, 0, 2, BASE, 0); f_alias_in_range(&t); end_block(&t, at);
+    seal(&t); REFUSED_AT(&t, ALIAS_OVERLAP, 48 + 28 + 40 + 8);
+
     one_block(&t, 1, 0, 0x10, f_full); CHECK(amd_vi_ivrs_parse(t.b, t.n, &d) == AMD_VI_IVRS_OK);
     CHECK(d.scope_count == AMD_VI_IVRS_MAX_SCOPES && d.scopes[AMD_VI_IVRS_MAX_SCOPES - 1].first == 95);
     one_block(&t, 1, 0, 0x10, f_too_many); REFUSED(&t, CAPACITY);
@@ -438,6 +512,44 @@ static void block_negatives(void)
         at = ivhd(&t, 0x10, 0, 2 + i, BASE + i * UINT64_C(0x4000), 0); f_select(&t); end_block(&t, at);
     }
     seal(&t); REFUSED(&t, CAPACITY);
+}
+
+/* Padding is counted exactly however much of it there is. Five units, four
+ * with 16,376 pads and one with 32: 65,536 in all, which a 16-bit counter
+ * reported as 0. Each block is as long as its 16-bit Length field allows a
+ * block of pads and one real entry to be (24 + 16,376 * 4 + 4 = 65,532). */
+static void many_pads(void)
+{
+    enum { BLOCKS = 5, BIG_PADS = 16376, SMALL_PADS = 32,
+           BYTES = 48 + 4 * (24 + BIG_PADS * 4 + 4) + (24 + SMALL_PADS * 4 + 4) };
+    static uint8_t big[BYTES];
+    static AmdViIvrs d;
+    Tab t;
+    size_t n = 48;
+    uint8_t sum = 0;
+    header(&t, 1, 0);
+    memset(big, 0, sizeof(big));
+    memcpy(big, t.b, 48);
+    for (unsigned i = 0; i < BLOCKS; ++i) {
+        const size_t pads = i < 4 ? BIG_PADS : SMALL_PADS, length = 24 + pads * 4 + 4;
+        t.n = 0;
+        ivhd(&t, 0x10, 0, 2 + i, BASE + i * UINT64_C(0x4000), 0);
+        CHECK(t.n == 24 && n + length <= sizeof(big));
+        memcpy(big + n, t.b, 24);
+        big[n + 2] = (uint8_t)length;
+        big[n + 3] = (uint8_t)(length >> 8);
+        big[n + 24 + pads * 4] = 2;                      /* one select entry after the pads */
+        big[n + 24 + pads * 4 + 1] = (uint8_t)(8 + i);
+        n += length;
+    }
+    CHECK(n == sizeof(big) && n == 262332);
+    big[4] = (uint8_t)n; big[5] = (uint8_t)(n >> 8); big[6] = (uint8_t)(n >> 16);
+    for (size_t i = 0; i < n; ++i) sum = (uint8_t)(sum + big[i]);
+    big[9] = (uint8_t)(0u - sum);
+    CHECK(amd_vi_ivrs_parse(big, n, &d) == AMD_VI_IVRS_OK);
+    CHECK(d.iommu_count == BLOCKS && d.scope_count == BLOCKS && d.superseded_blocks == 0);
+    CHECK(d.pad_entries == 4 * BIG_PADS + SMALL_PADS && d.pad_entries == 65536);
+    CHECK(d.scopes[4].first == 12 && d.scopes[4].table_offset == n - 4);
 }
 
 static void ivmd_negatives(void)
@@ -490,6 +602,7 @@ int main(void)
     milestone_negatives();
     header_negatives();
     block_negatives();
+    many_pads();
     ivmd_negatives();
     puts("PASS: IVRS parser accepts valid synthetic tables and refuses each malformed one whole, by name.");
     return 0;
