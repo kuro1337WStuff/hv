@@ -28,6 +28,8 @@ static _Alignas(4096) Bsp one;
 static UINT8 *const vmcb=one.control;
 static UINT64 *const regs=one.frame;
 static UINT32 tpr;
+static StockEvents ev;   /* the vCPU's event state: no window, no NMI; the only writer of EVENTINJ */
+static StockXapic apic;  /* software-disabled: no vector of its own joins an entry */
 enum { Nrips=1u<<3 };
 
 static int cold(void)
@@ -70,7 +72,8 @@ int main(void)
 {
     StockExitResult r;
     /* Control area = policy table; maps built by stock_cpu_controls. */
-    CHECK(cold() && stock_cpu_controls_ready(vmcb,0x15));
+    stock_event_init(&ev,Nrips);
+    CHECK(cold() && stock_cpu_controls_ready(vmcb,0x15,&ev));
     CHECK(FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2 &&
           FIELD(UINT32,Intercepts)==STOCK_POLICY_VECTOR3 && FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==0x15);
     for (unsigned i=0;i<(StockIopmBytes+StockMsrpmBytes);++i) CHECK(vmcb[Iopm*EFI_PAGE_SIZE+i]==0xff);
@@ -78,24 +81,37 @@ int main(void)
     /* Any single flipped intercept bit, in any of the six vectors, is seen. */
     static const unsigned offsets[]={0x00,0x04,Exceptions,Intercepts,SvmIntercepts,0x14};
     for (unsigned o=0;o<6;++o) for (unsigned bit=0;bit<32;++bit) {
-        FIELD(UINT32,offsets[o])^=1u<<bit; CHECK(!stock_cpu_controls_ready(vmcb,0x15));
+        FIELD(UINT32,offsets[o])^=1u<<bit; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
         FIELD(UINT32,offsets[o])^=1u<<bit;
     }
-    FIELD(UINT32,Intercepts)|=1u<<17; CHECK(!stock_cpu_controls_ready(vmcb,0x15)); /* the base's POPF bit is not policy */
+    FIELD(UINT32,Intercepts)|=1u<<17; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev)); /* the base's POPF bit is not policy */
     FIELD(UINT32,Intercepts)&=~(1u<<17);
-    FIELD(UINT32,0x14)=1; CHECK(!stock_cpu_controls_ready(vmcb,1)); /* INVLPGB without TLBSYNC */
-    FIELD(UINT32,0x14)=2; CHECK(!stock_cpu_controls_ready(vmcb,2)); /* bit outside the gated set */
+    FIELD(UINT32,0x14)=1; CHECK(!stock_cpu_controls_ready(vmcb,1,&ev)); /* INVLPGB without TLBSYNC */
+    FIELD(UINT32,0x14)=2; CHECK(!stock_cpu_controls_ready(vmcb,2,&ev)); /* bit outside the gated set */
     FIELD(UINT32,0x14)=0x15;
-    FIELD(UINT64,MsrpmPa)-=EFI_PAGE_SIZE; CHECK(!stock_cpu_controls_ready(vmcb,0x15));
+    FIELD(UINT64,MsrpmPa)-=EFI_PAGE_SIZE; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
     FIELD(UINT64,MsrpmPa)+=EFI_PAGE_SIZE;
-    FIELD(UINT64,IopmPa)+=EFI_PAGE_SIZE; CHECK(!stock_cpu_controls_ready(vmcb,0x15));
+    FIELD(UINT64,IopmPa)+=EFI_PAGE_SIZE; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
     FIELD(UINT64,IopmPa)-=EFI_PAGE_SIZE;
     /* One dropped exception intercept is accepted only for the queued vector. */
-    FIELD(UINT32,Exceptions)=0xffffffffu&~(1u<<13); CHECK(!stock_cpu_controls_ready(vmcb,0x15));
-    stock_inject_vec=13; CHECK(stock_cpu_controls_ready(vmcb,0x15));
-    stock_inject_vec=14; CHECK(!stock_cpu_controls_ready(vmcb,0x15));
+    FIELD(UINT32,Exceptions)=0xffffffffu&~(1u<<13); CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
+    stock_inject_vec=13; CHECK(stock_cpu_controls_ready(vmcb,0x15,&ev));
+    stock_inject_vec=14; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
     stock_inject_vec=0xffffffffu; FIELD(UINT32,Exceptions)=0xffffffffu;
-    CHECK(stock_cpu_controls_ready(vmcb,0x15));
+    CHECK(stock_cpu_controls_ready(vmcb,0x15,&ev));
+    /* The VINTR and IRET intercepts are the event layer's: each is accepted
+     * exactly while its state requests it, together with the control shape
+     * stock_event_enter() writes, and refused again once the state is gone. */
+    ev.window=1; FIELD(UINT32,Intercepts)|=1u<<4; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev)); /* intercept without V_IRQ|V_IGN_TPR */
+    FIELD(UINT32,IntControl)=(1u<<24)|(1u<<8)|(1u<<20)|(0xfu<<16); CHECK(stock_cpu_controls_ready(vmcb,0x15,&ev));
+    ev.window=0; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
+    FIELD(UINT32,Intercepts)&=~(1u<<4); FIELD(UINT32,IntControl)=1u<<24; CHECK(stock_cpu_controls_ready(vmcb,0x15,&ev));
+    ev.nmi_blocked=1; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev)); /* NMI handler running, IRET not watched */
+    FIELD(UINT32,Intercepts)|=1u<<20; CHECK(stock_cpu_controls_ready(vmcb,0x15,&ev));
+    ev.iret_wait=1; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev)); /* IRET already seen: the intercept must be gone */
+    ev.nmi_blocked=ev.iret_wait=0; FIELD(UINT32,Intercepts)&=~(1u<<20); CHECK(stock_cpu_controls_ready(vmcb,0x15,&ev));
+    FIELD(UINT32,IntControl)=0; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev)); /* V_INTR_MASKING is not optional */
+    FIELD(UINT32,IntControl)=1u<<24;
 
     /* CPUID in real/protected mode keeps the hidden upper halves; ECX is
      * not an input of any leaf. */
@@ -106,7 +122,7 @@ int main(void)
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker);
     CHECK(FIELD(UINT64,Rax)==(upper|6) && regs[0]==(upper|0x68747541) &&
           regs[1]==(upper|0x444d4163) && regs[2]==(upper|0x69746e65) && FIELD(UINT64,Rip)==0x2310);
-    CHECK(!stock_exit_complete(vmcb,Nrips,r) && FIELD(UINT64,Rip)==0x2312);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic) && FIELD(UINT64,Rip)==0x2312);
     FIELD(UINT64,Rax)=0x80000000u; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs).outcome==StockOutcomeAdvance);
     CHECK((UINT32)FIELD(UINT64,Rax)==0x80000008u);
     FIELD(UINT64,Rax)=1; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs).outcome==StockOutcomeAdvance);
@@ -198,11 +214,13 @@ int main(void)
     r=stock_exit_exception(vmcb,0x0f);
     CHECK(r.outcome==StockOutcomeInject && r.vector==14 && r.has_error && r.error==2 && !r.marker &&
           FIELD(UINT64,0x640)==0xffff978b15200000ull && FIELD(UINT64,Rip)==0xfffff80000003000ull);
-    CHECK(!stock_exit_complete(vmcb,Nrips,r) && FIELD(UINT32,0xa8)==(14u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==2);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic) &&
+          FIELD(UINT32,0xa8)==(14u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==2);
     FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu;
     FIELD(UINT64,ExitCode)=0x46; FIELD(UINT64,Info1)=0x55; r=stock_exit_exception(vmcb,0x0f);
     CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && FIELD(UINT64,0x640)==0xffff978b15200000ull);
-    CHECK(!stock_exit_complete(vmcb,Nrips,r) && FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT32,0xac)==0);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic) &&
+          FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT32,0xac)==0);
     FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu;
     FIELD(UINT64,ExitCode)=0x43; r=stock_exit_exception(vmcb,0xcc);
     CHECK(r.outcome==StockOutcomeInject && r.vector==3 && FIELD(UINT64,Rip)==0xfffff80000003001ull);
@@ -220,7 +238,8 @@ int main(void)
     r=stock_exit_vmmcall(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"VMMCALL:UD"));
     r=stock_exit_rdtscp(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"RDTSCP:UD"));
     r=stock_exit_xsetbv(vmcb); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"XSETBV:UD") && unchanged());
-    CHECK(!stock_exit_complete(vmcb,Nrips,r) && FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT64,Rip)==0xfffff80000003001ull);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic) &&
+          FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT64,Rip)==0xfffff80000003001ull);
     FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu;
     FIELD(UINT64,Cr4)|=1u<<18; snapshot(); CHECK(terminal(stock_exit_xsetbv(vmcb),"XSETBV WITH OSXSAVE"));
     puts("stock cpu exit: PASS (policy controls; CPUID table; CR4/CR8; DR; exceptions re-injected; absent features #UD)");

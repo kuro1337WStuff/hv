@@ -49,7 +49,7 @@ typedef enum {
 /** What the loop does after a handler returns.
  * Resume:   enter the guest again; the handler changed RIP itself or not at all.
  * Advance:  retire the intercepted instruction (RIP <- nRIP), then enter.
- * Inject:   queue one exception through EVENTINJ at the unchanged RIP, then enter.
+ * Inject:   queue one exception for EVENTINJ at the unchanged RIP (#BP/#OF: at nRIP), then enter.
  * Terminal: stop the run; `reason` names the stop. Never followed by an entry. */
 typedef enum {
     StockOutcomeResume, StockOutcomeAdvance, StockOutcomeInject, StockOutcomeTerminal
