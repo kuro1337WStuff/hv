@@ -1,36 +1,22 @@
 #ifndef HV_VCPU_FPSTATE_H
 #define HV_VCPU_FPSTATE_H
 
-#include <stddef.h>
+#include "vcpu_fp_image.h"
 
 extern const UINT8 FpStart[];
 extern const struct { UINT32 size, call, resume, pass, fail; } FpLayout;
 
-typedef struct { UINT64 sig; UINT16 se; UINT8 reserved[6]; } FpSt;
-typedef struct {
-    UINT16 cw, sw;
-    UINT8 tw, reserved1;
-    UINT16 op;
-    UINT64 ip, dp;
-    UINT32 mx, mask;
-    FpSt st[8];                    /* Logical ST(i); FTW instead uses physical Rn. */
-    UINT64 xmm[32];                /* Two QWORDs per XMM, low first. */
-    UINT8 reserved2[96];
-} FpImage;
-typedef struct __declspec(align(16)) { FpImage fx; UINT64 gpr[14]; } FpBank;
 /* Primitive ABI. The guest bank is in/out and includes no test metadata. */
 extern void RunLegacyVcpu(UINTN vmcb_pa, FpBank *guest);
 typedef struct { FpBank guest, seed, live, before, after; } FpWorkspace;
 extern void ObserveLegacyRun(UINTN vmcb_pa, FpWorkspace *work);
-_Static_assert(sizeof(FpImage)==512 && offsetof(FpImage,tw)==4 && offsetof(FpImage,mx)==24 &&
-               offsetof(FpImage,st)==32 && offsetof(FpImage,xmm)==160 && sizeof(FpSt)==16 &&
-               offsetof(FpBank,gpr)==512 && sizeof(FpBank)==0x270 && __alignof(FpBank)==16 &&
-               sizeof(FpWorkspace)==5*0x270 && sizeof(FpWorkspace)<=EFI_PAGE_SIZE,
+_Static_assert(sizeof(FpWorkspace)==5*0x270 && sizeof(FpWorkspace)<=EFI_PAGE_SIZE,
                "legacy state assembly ABI mismatch");
 _Static_assert(sizeof(FpLayout)==20 && LongStackGpa==0x7000 &&
                LongStackGpa+sizeof(FpBank)+2*sizeof(UINT32)<LongInitialRsp,
                "fixed guest snapshot must fit below its stack");
 
+#ifndef HV_CPU_CONTRACT
 static BOOLEAN fp_layout_ok(UINTN length)
 {
     if (length!=FpLayout.size || length>EFI_PAGE_SIZE || FpLayout.fail>=length ||
@@ -40,6 +26,7 @@ static BOOLEAN fp_layout_ok(UINTN length)
            FpStart[FpLayout.call+1]==1 && FpStart[FpLayout.call+2]==0xd9 &&
            FpStart[FpLayout.pass]==0xf4 && FpStart[FpLayout.fail]==0xf4;
 }
+#endif
 
 static UINT64 fp_lane(UINT64 base, UINT64 generation, UINT64 slot)
 {
@@ -83,12 +70,14 @@ typedef struct {
     UINT32 sse_result, x87_result;
 } FpTrace;
 
+#ifndef HV_CPU_CONTRACT
 static void fp_clue(FpClue *c, const FpBank *b)
 {
     c->cw=b->fx.cw; c->top=(b->fx.sw>>11)&7; c->tw=b->fx.tw; c->mx=b->fx.mx;
     c->st0_high=(UINT16)(b->fx.st[0].sig>>48);
     c->xmm15_high=(UINT16)b->fx.xmm[31]; c->r15_low=(UINT16)b->gpr[13];
 }
+#endif
 
 static BOOLEAN fp_equal(FpTrace *t, CHAR16 *field, UINTN index, UINT64 expected, UINT64 actual)
 {
@@ -125,6 +114,7 @@ static BOOLEAN fp_match(FpTrace *t, CHAR16 *where, const FpBank *want,
     return TRUE;
 }
 
+#ifndef HV_CPU_CONTRACT
 static void fp_run(UINT8 *vmcb, FpTrace *t)
 {
     FpWorkspace *w=(FpWorkspace *)(vmcb+FpScratch*EFI_PAGE_SIZE);
@@ -168,6 +158,7 @@ static void fp_run(UINT8 *vmcb, FpTrace *t)
         ++t->checked;
     }
 }
+#endif
 
 #ifndef HV_PACKAGE
 /* Fixed-width hex, no formatting library or full-bank console dump. */

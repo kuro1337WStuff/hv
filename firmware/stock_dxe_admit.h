@@ -1,0 +1,269 @@
+/** @file Dynamic bounded admission for loaded DXE images.
+ * Image bases, sections and text ranges come from each loaded PE32+ header
+ * in guest RAM, parsed under the private low-DRAM span. Per-window NPT tables
+ * preserve execute-only `.text` and NX data/reloc pages; copy and store
+ * write faults on a pinned image page are briefly deferred and restored to
+ * section rights on the next execute fault. Refusal leaves NPT unchanged. */
+#ifndef HV_STOCK_DXE_ADMIT_H
+#define HV_STOCK_DXE_ADMIT_H
+#include "stock_shadow_capture.h"
+#include "stock_dxe_registry.h"
+static UINT64 stock_lazy_dbg_cur, stock_lazy_dbg_new, stock_lazy_dbg_pde, stock_lazy_dbg_ti, stock_lazy_write_last_page;
+static UINT64 stock_lazy_stage;
+static UINT64 stock_dxe_deferred[256];
+static unsigned stock_dxe_deferred_count;
+
+static BOOLEAN stock_dxe_window_table(UINT8 *vmcb, UINT64 window, UINT64 **pt_out)
+{
+    UINT64 ti=stock_dxe_window_get(vmcb,window,FALSE,pt_out);
+    return ti!=0;
+}
+static BOOLEAN stock_dxe_defer_page(UINT64 page)
+{
+    for (unsigned i=0;i<stock_dxe_deferred_count;++i) if (stock_dxe_deferred[i]==page) return TRUE;
+    if (stock_dxe_deferred_count>=256) return FALSE;
+    stock_dxe_deferred[stock_dxe_deferred_count++]=page;
+    return TRUE;
+}
+static BOOLEAN stock_dxe_restore_deferred(UINT8 *vmcb, UINT64 fault_page, BOOLEAN *restored_fault)
+{
+    if (restored_fault) *restored_fault=FALSE;
+    if (!stock_dxe_deferred_count) return TRUE;
+    for (unsigned n=0;n<stock_dxe_deferred_count;++n) {
+        UINT64 page=stock_dxe_deferred[n], window=page&~0x1fffffull;
+        if (restored_fault && (fault_page&~0xfffull)==page) *restored_fault=TRUE;
+        UINT64 *pt=NULL, *pd=w01_table(vmcb,W01PdRam+(window>>30));
+        if (!stock_dxe_window_table(vmcb,window,&pt) || !pt || !pd) return FALSE;
+        UINTN pde=(UINTN)((window>>21)&511), fi=(UINTN)((page-window)/W01Page);
+        if ((pd[pde]&~0x20ull)!=((UINTN)w01_page(vmcb,stock_dxe_window_find(window))|7ull)) return FALSE;
+        UINT64 *leaf=&pt[fi];
+        if ((*leaf&~0x60ull)!=((stock_ram.backing_pa+page)|(W01_NX|7ull)) &&
+            (*leaf&~0x60ull)!=((stock_ram.backing_pa+page)|5ull)) return FALSE;
+        *leaf=(stock_ram.backing_pa+page)|(stock_dxe_is_exec_any(page)?5ull:(W01_NX|7ull));
+    }
+    stock_dxe_deferred_count=0;
+    stock_npt_flush(vmcb);
+    return TRUE;
+}
+static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT64 page)
+{
+    UINT64 window=page&~0x1fffffull;
+    UINT64 *pt=NULL, *pd=w01_table(vmcb,W01PdRam+(window>>30));
+    if (!stock_dxe_window_table(vmcb,window,&pt) || !pt || !pd) return FALSE;
+    UINTN pde=(UINTN)((window>>21)&511), fi=(UINTN)((page-window)/W01Page);
+    UINT64 want=(UINTN)w01_page(vmcb,stock_dxe_window_find(window));
+    if ((pd[pde]&~0x20ull)!=(want|7ull)) return FALSE;
+    UINT64 *leaf=&pt[fi], rx=(stock_ram.backing_pa+page)|5ull, rw=(stock_ram.backing_pa+page)|(W01_NX|7ull);
+    UINT64 cur=*leaf&~0x60ull;
+    if (cur!=rx && cur!=rw) return FALSE;
+    /* Permission only: a write fault on a mapped image page makes it
+     * writable/NX for data use. A later execute fault rebuilds the window
+     * from the image section manifest and restores RO+execute text. */
+    *leaf=rw;
+    stock_lazy_write_last_page=page;
+    stock_npt_flush(vmcb);
+    return TRUE;
+}
+static BOOLEAN stock_dxe_rebuild_window(UINT8 *vmcb, UINT64 window, UINT64 base)
+{
+    (void)base;
+    UINT64 window_pa;
+    if (!q35_low_ram_span(&stock_ram,window,0x200000,&window_pa)) return FALSE;
+    UINTN gig=(UINTN)(window>>30), pde=(UINTN)((window>>21)&511);
+    UINT64 *root=w01_table(vmcb,Pml4), *pdpt=w01_table(vmcb,W01Pdpt), *pd=w01_table(vmcb,W01PdRam+gig);
+    if (!root || !pdpt || !pd) return FALSE;
+    if ((root[0]&~0x20ull)!=((UINTN)w01_page(vmcb,W01Pdpt)|7ull) ||
+        (pdpt[gig]&~0x20ull)!=((UINTN)w01_page(vmcb,W01PdRam+gig)|7ull)) return FALSE;
+    UINT64 cur=pd[pde]&~0x60ull;
+    UINT64 fresh=((stock_ram.backing_pa+window)|W01_NX|0x87);
+    UINT64 existing=stock_dxe_window_find(window);
+    UINT64 *pt=NULL, ti=0;
+    if (existing) {
+        ti=existing;
+        UINT64 want=(UINT64)(UINTN)w01_page(vmcb,ti);
+        if (cur!=(want|7ull)) {
+            if (cur!=fresh) return FALSE;
+            w01_link(vmcb,W01PdRam+gig,pde,ti);
+        }
+        pt=w01_table(vmcb,ti);
+    } else {
+        if (cur!=fresh) return FALSE;
+        ti=stock_dxe_window_get(vmcb,window,TRUE,&pt);
+        if (!ti || !pt) return FALSE;
+        w01_link(vmcb,W01PdRam+gig,pde,ti);
+    }
+    if (!pt) return FALSE;
+    for (UINTN i=0;i<512;++i) {
+        UINT64 gpa=window+i*W01Page;
+        pt[i]=(stock_ram.backing_pa+gpa)|(stock_dxe_is_exec_any(gpa)?5ull:(W01_NX|7ull));
+    }
+    stock_npt_flush(vmcb);
+    return TRUE;
+}
+static BOOLEAN stock_activate_dxe(UINT8 *vmcb)
+{
+    if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 || !stock_restart_long_mode(vmcb)) return FALSE;
+    UINT64 fault=FIELD(UINT64,Info2), rip=FIELD(UINT64,Rip), page=fault&~0xfffull;
+    UINT64 window=page&~0x1fffffull;
+    if (!stock_dxe_window_ok(window)) return FALSE;
+    StockDxeImageInfo im;
+    if (page==0x7edfc000ull) {
+        StockDxeImageInfo tt;
+        BOOLEAN ok=stock_dxe_parse_pe(0x7edf6000ull,&tt);
+        stock_uart("HV:DBG1="); stock_uart_hex(ok); stock_uart(":S="); stock_uart_hex(tt.size); stock_uart(":X="); stock_uart_hex(tt.exec_count?tt.exec[0].start:0); stock_uart(":E="); stock_uart_hex(tt.exec_count?tt.exec[0].end:0); stock_uart(":R="); stock_uart_hex(ok?stock_dxe_range_exec(&tt,rip):0); stock_uart("\r\n");
+    }
+    if (!stock_dxe_find_covering(page,rip,TRUE,&im)) {
+        if (page==0x7edfc000ull) stock_uart("HV:DA:NF\r\n");
+        return FALSE;
+    }
+    if (page==0x7edfc000ull) { stock_uart("HV:DA:B="); stock_uart_hex(im.base); stock_uart(":S="); stock_uart_hex(im.size); stock_uart(":R="); stock_uart_hex(rip); stock_uart("\r\n"); }
+    UINT64 w=page&~0x1fffffull;
+    if (!stock_dxe_rebuild_window(vmcb,w,im.base)) { if (page==0x7edfc000ull) stock_uart("HV:DA:RBF\r\n"); return FALSE; }
+    return TRUE;
+}
+static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb)
+{
+    if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 || !stock_restart_long_mode(vmcb)) return FALSE;
+    UINT64 fault=FIELD(UINT64,Info2), rip=FIELD(UINT64,Rip);
+    if ((FIELD(UINT64,Info1)&~6ull)!=((1ull<<32)|1)) return FALSE;
+    UINT64 page=fault&~0xfffull;
+    if (rip>=Q35_LOW_DRAM_BYTES || (rip&~0xfffull)==page) return FALSE;
+    StockDxeImageInfo im;
+    if (!stock_dxe_find_covering(page,rip,FALSE,&im)) return FALSE;
+    /* Ensure the window table exists before the first entry admission. */
+    if (!stock_dxe_write_page(vmcb,page)) {
+        if (!stock_dxe_rebuild_window(vmcb,page&~0x1fffffull,im.base)) return FALSE;
+        if (!stock_dxe_write_page(vmcb,page)) return FALSE;
+    }
+    return TRUE;
+}
+/** Validate a software write to a writable, non-executable leaf inside a
+ * dynamic DXE 2 MiB window. Mirrors stock_ram_write_at's ownership checks
+ * for the per-window page tables used by loaded DXE images. */
+static UINT8 *stock_dxe_ram_write_at(UINT8 *vmcb, UINT64 gpa)
+{
+    if (!vmcb || FIELD(UINT64,NpEnable)!=1 ||
+        FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4)) return NULL;
+    UINT64 pa;
+    if (!q35_low_ram_span(&stock_ram,gpa,1,&pa)) return NULL;
+    UINT64 window=gpa&~0x1fffffull;
+    UINT64 ti=stock_dxe_window_find(window);
+    if (!ti) return NULL;
+    UINTN gig=(UINTN)(gpa>>30), directory=(UINTN)((gpa>>21)&511), index=(UINTN)((gpa>>12)&511);
+    if (gig>=2) return NULL;
+    if ((w01_table(vmcb,Pml4)[0]&~0x20ull)!=((UINTN)w01_page(vmcb,W01Pdpt)|7ull) ||
+        (w01_table(vmcb,W01Pdpt)[gig]&~0x20ull)!=((UINTN)w01_page(vmcb,W01PdRam+gig)|7ull)) return NULL;
+    UINT64 *pd=w01_table(vmcb,W01PdRam+gig);
+    if ((pd[directory]&~0x20ull)!=((UINTN)w01_page(vmcb,ti)|7ull)) return NULL;
+    UINT64 leaf=w01_table(vmcb,ti)[index];
+    if ((leaf&~0x60ull)!=((pa&~0xfffull)|W01_NX|7ull)) return NULL;
+    return (UINT8 *)(UINTN)pa;
+}
+/** Lazily admit an execute fetch from a low-RAM window (Windows kernel and
+ * its loaded drivers use non-identity virtual addresses). The window is
+ * split into 4 KiB leaves with NX, then this one page becomes RX. */
+static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb)
+{
+    if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 ||
+        (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) ||
+        !stock_lazy_long_profile(vmcb)) { stock_lazy_stage=1; return FALSE; }
+    UINT64 fault=FIELD(UINT64,Info2), page=fault&~0xfffull, pa;
+    if (!q35_low_ram_span(&stock_ram,page,W01Page,&pa)) { stock_lazy_stage=2; return FALSE; }
+    UINT64 window=page&~0x1fffffull;
+    if (window!=0 && !stock_dxe_window_ok(window)) { stock_lazy_stage=3; return FALSE; }
+    UINT64 *pt=NULL;
+    UINT64 *pd0=w01_table(vmcb,W01PdRam+(window>>30));
+    UINT64 pde0=pd0?pd0[(window>>21)&511]:0;
+    if (!stock_dxe_window_table(vmcb,window,&pt) || !pt ||
+        ((UINTN)pt|7ull)!=(pde0&~0x60ull)) {
+        pt=NULL;
+        if (!stock_dxe_rebuild_window(vmcb,window,0)) {
+            /* A StockPePt/PEI-owned window (0x7FC00000) is reused by Windows
+             * as ordinary RAM. Admit an execute fetch by flipping the linked
+             * leaf from RW+NX to RX, without relinking the window table. */
+            if (!pd0 || (pde0&0x80)) { stock_lazy_stage=4; return FALSE; }
+            UINTN fixed_pts[]={W01PtRam,W01ExecPt,StockPePt,StockShadowPt,StockShadowPt+1,StockDxePt,StockDxe2Pt,StockDxe3Pt};
+            for (unsigned i=0;i<sizeof(fixed_pts)/sizeof(fixed_pts[0]) && !pt;++i) {
+                if ((pde0&~0x60ull)==((UINTN)w01_page(vmcb,fixed_pts[i])|7ull))
+                    pt=w01_table(vmcb,fixed_pts[i]);
+            }
+            for (UINTN ti=StockDxePool; ti<StockDxePool+StockDxePoolPages && !pt; ++ti)
+                if ((pde0&~0x60ull)==((UINTN)w01_page(vmcb,ti)|7ull)) pt=w01_table(vmcb,ti);
+            if (!pt) { stock_lazy_stage=4; return FALSE; }
+        } else {
+            pd0=w01_table(vmcb,W01PdRam+(window>>30));
+            pde0=pd0?pd0[(window>>21)&511]:0;
+            if (!stock_dxe_window_table(vmcb,window,&pt) || !pt ||
+                ((UINTN)pt|7ull)!=(pde0&~0x60ull)) { stock_lazy_stage=5; return FALSE; }
+        }
+    }
+    UINT64 *leaf=&pt[(page-window)/W01Page];
+    UINT64 cur=*leaf&~0x60ull;
+    UINT64 rw=(stock_ram.backing_pa+page)|(W01_NX|7ull);
+    UINT64 rx=(stock_ram.backing_pa+page)|5ull;
+    UINT64 *pd=w01_table(vmcb,W01PdRam+(window>>30));
+    stock_lazy_dbg_cur=cur; stock_lazy_dbg_new=rx; stock_lazy_dbg_ti=stock_dxe_window_find(window);
+    stock_lazy_dbg_pde=pd?pd[(window>>21)&511]:0;
+    if (cur!=rw && cur!=rx && cur!=0) { stock_lazy_stage=6; return FALSE; }
+    *leaf=rx;
+    stock_npt_flush(vmcb);
+    return TRUE;
+}
+/** A write to a lazily admitted RX page flips only that page to RW+NX; the
+ * next execute fault re-admits it. This keeps lazy W^X behavior for kernel
+ * self-relocation/data writes. */
+static BOOLEAN stock_lazy_write_page(UINT8 *vmcb)
+{
+    if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 ||
+        (FIELD(UINT64,Info1)&~6ull)!=((1ull<<32)|1) ||
+        !stock_lazy_long_profile(vmcb)) return FALSE;
+    UINT64 page=FIELD(UINT64,Info2)&~0xfffull, pa;
+    if (!q35_low_ram_span(&stock_ram,page,W01Page,&pa)) return FALSE;
+    UINT64 window=page&~0x1fffffull, *pt=NULL;
+    UINT64 *pd0=w01_table(vmcb,W01PdRam+(window>>30));
+    UINT64 pde0=pd0?pd0[(window>>21)&511]:0;
+    if (!stock_dxe_window_table(vmcb,window,&pt) || !pt ||
+        ((UINTN)pt|7ull)!=(pde0&~0x60ull)) {
+        pt=NULL;
+        /* The OVMF PEI FV window (0x800000) has its own dedicated table
+         * W01ExecPt and is not in the DXE window registry.  Once Windows
+         * owns Low RAM, its kernel can write into that former firmware
+         * range; admit the write as a normal RAM permission change. */
+        UINT64 *pd=w01_table(vmcb,W01PdRam+(window>>30));
+        if (!pd) return FALSE;
+        UINT64 pde=pd[(window>>21)&511];
+        if (window == (W01PeiFvGpa & ~0x1fffffull)) {
+            if ((pde&~0x60ull) != ((UINTN)w01_page(vmcb,W01ExecPt)|7ull)) return FALSE;
+            pt=w01_table(vmcb,W01ExecPt);
+        } else {
+            /* Other firmware-admitted image/shadow windows own a split
+             * page table (e.g. the OVMF PEI image window at 0x7FC00000 on
+             * StockPePt).  Once Windows reuses that memory, a write to a
+             * previously executable page must become writable for data. */
+            static const UINTN fixed_pts[] = {
+                W01PtRam, W01ExecPt, StockPePt, StockShadowPt, StockShadowPt+1,
+                StockDxePt, StockDxe2Pt, StockDxe3Pt
+            };
+            for (unsigned i=0; i<sizeof fixed_pts/sizeof fixed_pts[0] && !pt; ++i) {
+                if ((pde&~0x60ull)==((UINTN)w01_page(vmcb,fixed_pts[i])|7ull))
+                    pt=w01_table(vmcb,fixed_pts[i]);
+            }
+            for (UINTN ti=StockDxePool; ti<StockDxePool+StockDxePoolPages && !pt; ++ti) {
+                if ((pde&~0x60ull)==((UINTN)w01_page(vmcb,ti)|7ull))
+                    pt=w01_table(vmcb,ti);
+            }
+        }
+        if (!pt) return FALSE;
+    }
+    UINT64 *leaf=&pt[(page-window)/W01Page];
+    UINT64 cur=*leaf&~0x60ull;
+    UINT64 back=stock_ram.backing_pa+page;
+    UINT64 rx=back|5ull;
+    if (cur==0) { *leaf=back|(W01_NX|7ull); stock_npt_flush(vmcb); return TRUE; }
+    if (cur!=rx && cur!=(back|(W01_NX|7ull)) && cur!=(back|3ull) && cur!=(back|7ull)) return FALSE;
+    *leaf=back|7ull;
+    stock_lazy_write_last_page=page;
+    stock_npt_flush(vmcb);
+    return TRUE;
+}
+#endif

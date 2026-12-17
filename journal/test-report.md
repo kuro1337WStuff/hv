@@ -338,3 +338,168 @@ This verifies same-vCPU behavior **with** invalidation. It does not establish th
 | [Separate two-CPU control](images/npt-cross-041.png) | Locally measured APIC IDs `0` and `1`, A/A (`0xA11A`), then B/B (`0xB22B`) after quiesced remap and local flushes. Four HLTs at `0x1003`. Uses the Limine payload, not SMP support in `l1-package`. |
 
 ISO SHA-256: `l1-package` `AEDF74D3E4C8E9E416A0C6B78C05BE3003C0FFECA4CF1BB63CFD8403795DECFD`; `npt-cross` `9D7A5434BD3A5253155DBD4318E362CF8C30EDD0A090162A2C0E1EB99F3AAB24`. Build environment: Visual Studio installation `18.6.11822.322`, EDK II `fbe0805b2091393406952e84724188f8c1941837`, pycdlib `1.22.0`, pyfatfs `1.1.0`. No physical boot, Linux userspace, calibrated timer frequency or multi-tenant isolation is established by this test.
+
+### 042 · 2026-11-25 · Pinned diskless Linux inputs and host handoff verification
+
+**Host PASS only.** Recipe `4fa5cdfd3f`, layout `f8c6295a72`. On Windows x64, `python lab/linux/prepare.py` read the checksum-pinned local Alpine 3.24.4 virt ISO. A second invocation targeting `build/linux-inputs-repeat` produced the identical `SHA256SUMS`. `tar.exe -tvf build/linux-inputs/initramfs.cpio` showed the executable `/init`, BusyBox, musl, and guest console device node. This did not mount media, boot an image, or run PID 1.
+
+| Input | SHA-256 |
+|---|---|
+| Alpine ISO | `157d353f8e54252cad2d9812a0d56bb7fa2231fc154a110e1d180d7480ef8b4f` |
+| Linux `vmlinuz-virt` | `1e8ac7aebfab3f0fcb443eae94ad320efbbda51be91b928c32ca1740b44ebe9d` |
+| `config-6.18.60-0-virt` | `29636aa39722a1e48b440f3b48bd3f579f88f7f498552789a735791235e8050b` |
+| `initramfs.cpio` | `99db7e0bb0742619d85deaab031ff7a539cd8e46cb6b7dd8ed8dd01196e3baa4` |
+| NUL-terminated `cmdline.bin` | `5161eac9cd95353e2d47917e60e46bef0630b64f4bc2645f4cffd2b17f1bf958` |
+
+Ran the [MSVC host verifier](../lab/README.md) with those three input files. It materialized real payload bytes after the `0x4000`-byte setup section in a 128 MiB buffer: kernel `0x1000000+0xC0C400`, initialization window `0x260A000` bytes, initrd `0x7E97000+0x168964`, command line `0x11000+123`. Entry `0x1000200`, RSI `0x10000`, CR3 `0x13000`, GDTR `0x12000:0x1F`, CS/DS `0x10/0x18`, RSP `0x18000`. Verified all initial guest-paging entries, the untouched/unmapped reserved hole, e820, and rejection of truncated or overlapping layouts. These guest page tables are **not** proof of NPT isolation.
+
+The userspace oracle is ordered `HV:P5:USER pid=1 kernel=6.18.60-0-virt`, `HV:P5:TIMER` with measured forward progress across a two-second sleep, and `HV:P5:SHUTDOWN`, followed by a distinct L1-observed poweroff operation. None of those events occurred in this host test.
+
+### 043 · 2026-11-25 · Linux first-fetch admission failed
+
+**Firmware FAIL; queue ATTENTION, exit 3.** Source `140ac045dd`; `firmware\build.cmd l1-linux-admission`, then `python lab/hv_queue.py run --session l1-linux-admission`. Nested Ryzen 9 9950X. Batch `184bfa9f9e6943579cf08854e34f9813`, ISO SHA-256 `610041BD3F138A32733BB6FBEBC762EA7F004095524C527DB54423127153FF6F`. The worker recognized the preceding `l1-package` PASS and saved `HvQueue before 184bfa9f9e6943579cf08854e34f9813`. No rollback or retry was performed.
+
+L1 read the three pinned inputs from the frozen ISO before `ExitBootServices`. After handoff it populated owned guest RAM, built and checked a 67-page NPT with NX on every present leaf, left the e820 hole absent, and issued one VMRUN. The fail-closed oracle required a final protection NPF on an instruction fetch, exact fault GPA and saved RIP `0x1000200`, intact entry state and private guard. The guest trap flag plus intercepted `#DB` provided a secondary stop, not an alternative pass.
+
+| Observation | Measured on the [failed terminal](images/l1-linux-admission-043.png) |
+|---|---|
+| VMEXIT | `0x400` (nested page fault) |
+| EXITINFO1 | `0x100000015`: present, user, instruction fetch, final GPA; not a guest-table walk |
+| EXITINFO2 versus RIP | `0x1000000` versus `0x1000200` — differs by `0x200` |
+| Entry values | RSI `0x10000`, CR3 `0x13000`, initrd `0x7E97000` |
+| Private guard | `0x50354E5847554152` unchanged |
+
+The whole-tree and private guard checks succeeded before the code returned `ADMIT FETCH NPF`. Neither a wrong mapping nor a Hyper-V defect is established by the byte-offset difference. AMD64 APM Vol. 2 (24593 rev. 3.46), §15.25.7 p. 576 describes EXITINFO2 as the faulting GPA and defines the observed flag bits; that passage does not establish byte-offset behavior for this nested fetch. Keep the original assertion and this result. The next diagnostic is a **distinct** fixed NX-fetch experiment that varies the entry offset and page independently, recording raw EXITINFO2, saved RIP and an independent guest page walk. Do not turn this capture into PASS or retry over the evidence. No userspace boots, shutdown events, native hardware tests or release sign-off.
+
+Media cross-check after the stop: reopened the digest-named ISO, verified its whole-file SHA-256 against the mount event, then hashed `VMLINUZ.BIN`, `INITRD.BIN` and `CMDLINE.BIN` from the embedded FAT volume. All three matched run 042's input digests. This verifies **this artifact** independently of the packer; the current EFI reader checks lengths and EOF, not cryptographic identity in the guest's staged memory. The framebuffer alone cannot authenticate a future kernel image.
+
+### 044 · 2026-11-25 · Controlled nested fetch-address precision
+
+**Question:** Does this virtual AMD platform report the exact byte GPA of a denied instruction fetch, its 4 KiB page base, or neither? AMD64 APM Vol. 2 §15.25.7 identifies the raw faulting GPA field; saved RIP is a separate architectural field. A Linux identity mapping alone cannot distinguish guest linear and guest physical addresses.
+
+**Independent controls:** A and B start at different nonzero byte offsets in the same nonidentity guest mapping. C keeps A's offset but changes the guest physical page. Each arm has a fresh VMCB, a local flush, intercepted `#DB`, an independent bounded walk, and a pre/post NPT allowlist and private guard check. All three must report the same mode. No masking of raw `EXITINFO2`: another page, another offset on the right page, mixed modes, a changed RIP, or a non-final/non-fetch exit stops the test. Only then is the real Linux mapping constructed and tested against that mode. The 043 artifact and failure stand unchanged.
+
+**Host verifier PASS:** compiled `lab/tests/fetch_walk_test.c` with MSVC `/std:c11 /O2 /W4 /WX` and ran `build\fetch_walk_test.exe`. Covered aliases, malformed guest tables, guest NX at all levels, 2 MiB and 4 KiB guest leaves and exact-versus-base discrimination, including rejection of an unrelated byte on the correct page. Firmware source `f3245dc608`. Build: `firmware\build.cmd l1-linux-admission`. VM command: `python lab/hv_queue.py run --session l1-linux-admission`.
+
+**Firmware PASS by review; queue ATTENTION (first capture), not COMPLETE.** Ryzen 9 9950X, `HV-SVM-L1`, Hyper-V. Batch `5ac1618c175b4a0fa2f99d15565f7135` cold-booted ISO SHA-256 `B9212B7A580E7542C5225738E62F703812E9056DFADB6C828604AAA942FBADF9`. [Full framebuffer](images/l1-linux-admission-044.png). Each exit was `0x400` with INFO1 `0x100000015`: present final-GPA instruction fetch, not a guest table walk. No guest was resumed.
+
+| Arm | Saved RIP | Independently walked byte GPA | Raw EXITINFO2 |
+|---|---:|---:|---:|
+| A | `0x81123` | `0x321123` | `0x321000` |
+| B | `0x81678` | `0x321678` | `0x321000` |
+| C | `0x82123` | `0x634123` | `0x634000` |
+| Linux entry | `0x1000200` | `0x1000200` | `0x1000000` |
+
+The raw field tracked the 4 KiB **guest physical page**, not the guest linear address or byte offset. The Linux arm agreed with all three controls, with RSI `0x10000`, CR3 `0x13000`, initrd `0x7E97000` and guard `0x50354E5847554152`. This explains the exact-byte mismatch in run 043 on this nested configuration. It does not identify whether L0 or the CPU chose the granularity, say anything about write-fault precision, or qualify a native AMD platform. Linux remained non-executable; zero boots to PID 1.
+
+### 045 · Staged Linux input identity before guest entry
+
+**Contract:** after `ExitBootServices`, compare SHA-256 of the actual private staging bytes with the three pins compiled into L1. Mutate one byte without changing the input length; call the real admission path; restore the byte before testing the next input. Require rejection of the specifically altered artifact before any `VMRUN`. With all bytes restored, the same gate must accept and reproduce run 044's four NX fetch exits. Count attempts at the instruction site, not at the request dispatcher. This test does not grant Linux execute permission.
+
+**Host verification:** compiled `lab/tests/sha256_test.c` with MSVC `/std:c11 /O2 /W4 /WX`; `build\sha256_test.exe` exited 0 on five known-answer vectors: empty, `abc`, 55 bytes, 56 bytes and a 256-byte binary message. `firmware\build.cmd l1-linux-admission` and `firmware\build.cmd l1-linux-inputs` both built from source `4c4ee9bbda`. The normal profile includes the hash gate; only the trial includes the deliberate byte changes and VMRUN counter. The staged pins are the three input digests from run 042, not values supplied by the boot volume.
+
+**2026-11-25 · Firmware PASS by framebuffer review.** Nested `HV-SVM-L1` on the 9950X, batch `8913ff0eb7544e6dba6f2e41a6cba424`, `python lab/hv_queue.py run --session l1-linux-inputs`. The broker checkpointed the run-044 PASS and booted ISO `3866B0BC8521F6C975FE4C893BE5906B2004D90E8AF1D10D0663F353B8E578E5` at 17:17:35 UTC. As this was a new profile, the queue stopped at `ATTENTION` (exit 3) and preserved the [first capture](images/l1-linux-inputs-045.png); it did not report `COMPLETE` or retry.
+
+| In-memory change, same input length | Observed rejected input ID | Measured VMRUN attempts |
+|---|---:|---:|
+| Kernel, low bit of last byte flipped | 1 (kernel) | 0 |
+| Initramfs, low bit of last byte flipped | 2 (initramfs) | 0 |
+| Command line, low bit of first byte flipped | 3 (command line) | 0 |
+| Original bytes restored | 0 (none) | 4 |
+
+In the restored arm, all four exits were `0x400` with `EXITINFO1=0x100000015`. For the Linux entry, saved RIP and independent walk were `0x1000200`; raw `EXITINFO2` was `0x1000000`. Guard `0x50354E5847554152` remained intact. The counter was incremented immediately before the assembly `VMRUN`, so a rejection with no entries is distinct from a guest that ran and then faulted. The measured gate authenticates these staged bytes relative to the trusted firmware's pins, not the firmware or boot chain. No executable Linux boot or physical qualification.
+
+After review, `Get-HvConsoleVerdict` classified the archived 045 framebuffer as `PASS` and the prior 044 framebuffer as `UNKNOWN` for `l1-linux-inputs`. This was an offline check of those captures, not a second boot.
+
+### 046 · Single-vCPU contract and terminal MSR refusal
+
+**Pre-boot criteria:** on the standalone AMD/NPT runtime, a fixed 64-bit guest must observe `AuthenticAMD`, one logical processor, an explicit hypervisor bit and lab vendor, the legacy feature mask `EDX=0x07000001`, no XSAVE/AVX advertisement, and zero for unsupported leaf 7. The guest must use SSE2 state from before a CPUID exit to calculate 42 after resume. L1 must independently observe four CPUID exits followed by a read-MSR intercept for `0xDEADBEEF` at the fixed instruction, with restored L1 state each time. No emulated MSR read, RIP advance, or re-entry at the terminal exit. No Linux payload or claim of a complete Linux CPU model.
+
+**2026-11-25 · Firmware PASS by framebuffer review.** `firmware\build.cmd l1-cpu-contract` at `e27542112e`; `python lab/hv_queue.py run --session l1-cpu-contract`. The broker checkpointed the reviewed 045 terminal and booted ISO `7CB444575A4C98988C97406533AE27F098C2F375DEA73524889D52BC25F2B23D` in `HV-SVM-L1` at 17:25:34 UTC on the 9950X. Batch `7f7381905f8d4144899307b6fc8a8d2b` stopped at `ATTENTION` (exit 3) on the first unregistered terminal. No retry. [Fresh console capture](images/l1-cpu-contract-046.png).
+
+- **Guest:** four verified CPUID replies (leaves `0`, `1`, `0x40000000`, `7`, all subleaf 0). Observed logical count 1, ECX `0x80000000`, EDX `0x07000001`. At the fourth exit XMM0 contained `0x15` (21); after resume L2 doubled it with `PADDD` and recorded `0x2A` (42) and its success cookie `0x43505531`.
+- **L1:** five entries, five checked restorations of caller and seeded legacy register state. The fifth exit was `0x7C`, `EXITINFO1=0` (read), RIP `0x10EE`, RCX `0xDEADBEEF`. The dispatcher ended there without reading that MSR, advancing RIP, or entering a sixth time.
+- **Limit:** these are CPUID advertisements and state-switch observations for one fixed guest. They neither enforce AVX instruction unavailability for arbitrary code nor establish a complete Linux CPU model, physical compatibility, or a userspace boot. No extended-state or APIC topology qualification.
+
+### 047 · Polled 8250-compatible serial output
+
+**Pre-boot criteria:** the fixed L2 must use COM1's divisor-latch aliases without transmitting divisor bytes, select 8N1 and divisor 1, leave interrupts disabled, see non-FIFO status, and observe one busy-to-ready transition per byte. After the last byte require line status `0x60` (THRE and TEMT), guest cookie `0x82504701`, and a success HLT. Independently require L1 to capture exactly `4C 32 3A 38 32 35 30 0A` in order, not text printed by L1. A separate fixed arm must stop on its first byte OUT to `0x2F8` (COM2), without changing the capture, forwarding it, or resuming. No Linux boot or physical serial I/O.
+
+**2026-11-25 · Firmware PASS by framebuffer review.** Built `firmware\build.cmd l1-serial-8250` at `f7e0431157`; ran `python lab/hv_queue.py run --session l1-serial-8250` in the nested 9950X lab. Batch `1aa334e6324c43039c23009df0f84f56` checkpointed the reviewed 046 state and cold-booted ISO `1FD786103955F1108FC7370DEEF12DC941B6E310DBF8D14F5B0F9E392465C133` at 17:34:13 UTC. The first unregistered [terminal capture](images/l1-serial-8250-047.png) stopped the queue at `ATTENTION` (exit 3), not `COMPLETE`. No retry.
+
+| Witness | Observed |
+|---|---|
+| Guest readbacks / poll | Cookie `0x82504701`, LSR `0x60`, eight busy samples. Guest checked DLAB aliases, scratch, modem control, non-FIFO status and AL-only read semantics before writing the cookie. |
+| L1 virtual COM1 | Captured `4C 32 3A 38 32 35 30 0A` from the transmit register; count 8, busy reads 8, divisor 1; LCR/IER/MCR/SCR = `03/00/03/5A`. No extra byte from divisor programming. |
+| Independent positive stop | 44 entries (`0x2C`); exit `0x78` (HLT), RIP `0x1172`, RAX `0x50415353`. |
+| Refused COM2 arm | Exit `0x7B`, `EXITINFO1=0x02F80210`, RIP `0x11A5`, next IP `0x11A6`, DX `0x2F8`, AL `0xA5`. Refusal 1; no RIP advance or re-entry; final count and captured bytes unchanged. |
+
+Scope: fixed guest and one-way, polled COM1 subset. Read-driven busy intervals are deterministic test behavior, not baud timing. No UART IRQ, receive stream, physical wire, Linux earlycon/tty driver, or PID 1 was run.
+
+### 048 · PIT one-shot, legacy IRQ0 and a specific EOI
+
+**Pre-boot contract:** use two distinct PIT channel-0 one-shots on a controlled tick timeline (32 then 64 PIT ticks), never host port I/O. Latch the first edge while IRQ0 is masked, deliver vector `0x30` only after unmask, and save the hardware-stacked return IP in L2. Arm the second deadline and reach HLT before it; resume at HLT+1 only when due. Require two ISR executions, two guest acknowledgements via master PIC command `OUT 0x20,0x60`, second post-wake progress and terminal guest cookie `0x04871001`. A separate arm's out-of-contract EOI `0x61` must not retire IRQ0 or resume. Observe negative/boundary cases on host. Not a kernel boot, real-time calibration, LAPIC timer, full 8259 model or general hardware compatibility result.
+
+**2026-11-25 · Firmware PASS, reviewed [048 capture](images/l1-pit-irq0-048.png).** Built with `firmware\build.cmd l1-pit-irq0`, verified `lab/tests/pit_pic_test.c` under MSVC `/O2 /W4 /WX`, then `python lab/hv_queue.py run --session l1-pit-irq0`. Batch `635d3b98d9de4aafaca281ceb9b598ef`, ISO `6CC2D9E1DDF181B11ABD594BD23A044D6C1AB64FA35A629AB04F5B4E30A2FC8F`, boot 17:51:47 UTC. The broker checkpointed the prior 047 terminal and stopped at first-capture `ATTENTION`, exit 3. No VM retry.
+
+At virtual tick 31 no expiry; at 32 IMR=`FF`, IRR=`01`. Hardware delivered vector `30h` after unmask, stacking `1037h`. The second HLT was at `10A6h`; no wake at tick 95, then tick 96 stacked `10A7h` and resumed. Two EOIs, two L2 ISR entries, one post-wake marker, cookie `04871001`, successful HLT at `1120h`. An independent arm refused byte `61h` on port `20h` at `1184h`. Both arms together used 19 VM exits. Logical expirations are `arm + N`, not a physical 8254 output waveform or a measured guest TSC frequency. The pinned kernel still needs a timebase, discovery/initialization and calibration not exercised here.
+
+### 049 · Two-phase console and bounded capture
+
+**Pre-boot contract:** L2 transmits `EARLY:console!\r\n` then `LATE:terminal!\r\n`. Full arm: match all 32 bytes and L2's completion cookie `B060CAFE`, drained line, independent success HLT. Short arm: capacity 24; refuse byte 25 (`6D`) at the OUT before RIP advance; preserve exactly the first 24 bytes and no terminal guest cookie. No actual console handover by Linux.
+
+**2026-11-25 · Firmware PASS, reviewed [049 capture](images/l1-console-tx-049.png).** Built `firmware\build.cmd l1-console-tx` and ran `python lab/hv_queue.py run --session l1-console-tx`. Batch `3a30e97c38b043368eb58a28ae9710c1`, ISO `1A26E6B6B703E505DA8097D8B28BD6A0AFE1BC0D35F0DB8A21B74D07495DB6CB`, boot 17:53:49 UTC. Prior 048 checkpointed; first new terminal `ATTENTION` (3). No VM retry. Full 32 bytes in four wire-order words: `4541524C593A636F 6E736F6C65210D0A 4C4154453A746572 6D696E616C210D0A`. Guest cookie `B060CAFE`, final hash `765B6B87`, independent HLT RIP `1006h` after 98 entries. The short arm stopped on entry 74 at OUT `1004h`, AL=`6Dh`, first 24 bytes unchanged, overflow=1, no guest cookie. This extends 047's init/register checks with a bounded transcript, not an interrupt-driven tty test.
+
+### 050 · Virtual S5 request versus guest text and HLT
+
+**Pre-boot contract:** identical guest serial marker in both fixed arms. Accept a documented 16-bit PM1a preparation and S5 enable write on guest-only port `0x604`, and stop on the latter without re-entry. The comparison arm with no valid enable request must not reach the shutdown state, even if it prints the same marker and halts. Record terminal exit/RIP, data and latch from the decoder separately from the marker. No host power, firmware or ACPI namespace execution.
+
+**2026-11-25 · [050 capture](images/l1-power-s5-050.png), firmware PASS by review.** Build profile `l1-power-s5`, batch `308ca8df03ea41efaa1f43e3e8e63977`, ISO `E16D7190184B71BC63D2830585BCFFCEFF2DBBB39EE0E031D599F563E55A844F`, cold boot 17:56:24 UTC. Same six bytes `4C323A53350A` and guest cookie `53354701` in both arms. No enable: PM1a `1401h`, 22 entries, HLT exit `78h` at `1073h`, waiting state 1. S5 enable: `3401h`, 21 entries, IOIO exit `7Bh` stopped on the OUT at `1066h`, stopped state 2. Neither HLT nor guest text was accepted as shutdown. First capture ATTENTION, no retry. Prior 049 PASS checkpointed by broker. Host `power_tables_test` accepted the guest AML and tables and refused corrupt and dangling references; this guest did not discover them through Linux.
+
+### 051 · Pre-entry state guard for the pinned NX fetch
+
+**Pre-boot contract:** after the three independent 044 fault-precision controls, substitute an invalid RSI and then an out-of-RAM CR3 into the actual Linux entry state. Each must report the corresponding guard error and zero new assembly-site VMRUN attempts. Restore the real state; the same gate must permit exactly one attempt, followed by the original final-fetch NPF, unchanged entry RIP, independent walk and private guard. This qualification keeps Linux pages NX; no code from the kernel may execute.
+
+**2026-11-25 · [051 capture](images/l1-entry-guard-051.png), firmware PASS by review.** `firmware\build.cmd l1-entry-guard`; `python lab/hv_queue.py run --session l1-entry-guard`. ISO `AA9DA8340ACB3542473E4196C4C64862B52B1651EF2AFEA491F3D6D677E8E961`, batch `067e69eca606420086669749bcbc4f8a`, boot 17:58:34 UTC, 050 checkpointed. RSI refusal 8 and CR3 refusal 3, both with zero new entries. Valid-path CR0/CR4/EFER=`80010031/20/1D00`, RSP=`18000`, GDTR base=`12000`. One attempted NX entry: NPF `400`, INFO1 `100000015`, raw GPA `1000000`, saved RIP and walked GPA `1000200`, RSI `10000`, CR3 `13000`, initrd `7E97000`, private guard unchanged. Three precision controls completed first; “zero” is per refused arm. No Linux instruction executed. Host `entry_guard_test` and `linux_entry_test` passed. First frame ATTENTION, no retry.
+
+Independent readback (`lab/linux/verify_media.py`) from the frozen 33,607,680-byte 051 ISO, not the packer's input directory: the EFI boot catalog selected the inspected FAT image. Kernel (12,649,472 bytes), initramfs (1,476,964), and command line (123) matched the three published 042 hashes. Substituting an all-zero ISO digest failed before parsing.
+
+### 052 · Single-vCPU feature floor across exits
+
+**Pre-boot contract (hex):** seven intercepted CPUIDs at 1010 through 1070 in steps of 10; inputs `0,1,1,80000000,80000001,40000000,7`, secondary leaf-1 request with ECX=A5A5A5A5. FMS `20F32`, bits `07008161`, extended `21008161`; CMPXCHG8B outcomes `9:9`, ZF `1:0`, CMOV `22:33`, NOP witness `6E6F706C`. XMM0 input 15, guest SSE2 result 2A, cookie 464C5231. Eight entries and eight caller restores. Stop on read MSR at RIP 1080, EXIT=7C/INFO1=0, RCX=DEADBEEF, RAX=2A. No ninth entry, native leaf passthrough or Linux boot.
+
+**2026-11-25 · [052 capture](images/l1-cpu-floor-052.png), firmware PASS by review.** Profile `l1-cpu-floor`, batch `893b7e2d1dc948fdb3fb6bca117ac2a7`, ISO `3F53FB1DAB67E719B930BE5C324D6599C1873E38D5E2935B4E736F4DF9DF5E88`, boot 18:00:39 UTC, prior 051 checkpointed. Seven request pairs including both leaf-1 subleaf values; independent guest reports `00020F32:07008161`, extended `21008161`, CX8 `9:9` with different ZF, CMOV `22:33`, NOP `6E6F706C`, SSE2 `2A`, cookie `464C5231`. Eight entries/eight caller restores, read MSR exit `7C`/INFO1 `0` at `1080`, RCX `DEADBEEF`, RAX `2A`. First-capture ATTENTION, no retry. No syscall/privilege-transition, guest TSC calibration or Linux compatibility claim.
+
+### 053 · Paired guest and nested page faults
+
+**Pre-boot contract (hex):** five fresh one-entry arms. A: owned RX fetch halts 78/1812E/50353038. G: guest NX returns intercepted #PF 4E/RIP 18123/error 11/raw GVA 18123; separate leaf walk GPA 8123. N: nested NX returns NPF 400/RIP 19123/final fetch/raw GPA page 9000; walk 9123. W: accepted store halts at 18137 with byte B6. R: denied write at 18134 returns final write-protection NPF/raw GPA A000 with byte 5A unchanged. Ignore only the NPF U/S bit, not the fault stage or address. Private guard and out-of-map witness remain unchanged; five total assembly-site entries. Fixed layout, not executable Linux RAM.
+
+**2026-11-25 · [053 capture](images/l1-page-pair-053.png), firmware PASS by review.** Profile `l1-page-pair`, source `47f99e5582`, batch `1cf395a53953466f8e02d72d2ff1000d`, ISO `A773C63DC7DDDEE5C16EB15E65E88E79F7344E47DB896F9E21A61FCF8B056068`, boot 18:02:48 UTC. Five arms/five VMRUNs. Allowed code halted at `1812E` with marker `50353038`. Guest NX: intercepted #PF `4E`, error `11`, raw guest linear `18123`, walked GPA `8123`. Nested NX: `400`, info `100000015`, raw `9000`, walk `9123`. Permitted write produced `B6`, HLT `18137`; the denied write stopped at `18134`, `400/100000007/A000`, byte remained `5A`. All addresses hex. First-capture ATTENTION, 052 checkpointed, no retry.
+
+**Witness wording:** the private guard is outside the NPT. The separate data witness is *mapped* at GPA `A000h`; its byte is allowed to change only in W and its marker only in A. The pre-boot shorthand “out-of-map witness” is not evidence of a second private canary. The implementation checks the full data and guard pages in every arm.
+
+**Reproduction notes, 048–053.** Each command is `firmware\build.cmd PROFILE` followed by `python lab/hv_queue.py run --session PROFILE`. Runs used the single fixed L2 inside `HV-SVM-L1` on the 9950X. Each batch first checkpointed its preceding terminal under `HvQueue before <batch-id>`. The per-run group committed the fixture implementation separately from its screen. 048–050 were built from the working tree based on `cbc9c26db6`; corresponding fixture commits are `cdb5eb6d1c` (timer), `060b8551fc` (TX), `667df46498` (S5), with their common integration in `ac6f534bbc`. Guard source `404bee377e` plus final integration `47f99e5582` covers 051. `47f99e5582` contains the sources for 052/053. These are source references, not claims that timestamped EFI/ISO rebuilds are byte-identical. The per-run ISO hashes bind the actual binaries.
+
+For each of the six new profiles, the offline classifier accepted its actual frame and returned `UNKNOWN` for the immediately preceding different profile. Its reviewed pixel digest is in `lab/hv-profiles.json`. These are not six queue `COMPLETE`s: the queue correctly retained each previously unknown frame. Independent host checks also rejected a changed first or last byte of the pinned relocated entry page, the wrong guest frame and a modeled writable alias. The relocated-page check does not enumerate live NPT aliases or flush a TLB.
+
+### 054 · Regression of staged identity through the new handoff guard
+
+**Before boot:** rebuild `l1-linux-inputs` after the shared admission gate change. Retain 045's original fingerprint, not 051's. Each same-length kernel/initramfs/cmdline substitution must be refused before VMRUN; restored inputs must produce the original four NX-only entries including the three calibrated fetch controls. A fresh PASS from the unchanged 045 classifier, frozen ISO and independent readback are required. No boot of executable Linux.
+
+**2026-11-25 · Queue PASS → COMPLETE; [fresh 054 capture](images/l1-linux-inputs-054.png).** Ran `python lab/hv_queue.py run --session --rebuild l1-linux-inputs` on `HV-SVM-L1` with shared admission code from `47f99e5582`. Batch `bdd5b606eca9439080e460e26fe7cff1`, ISO `36818EBC9EFB78D8A9A44C65380681FF6C00FF6829D49A22965F1D399EA403C3`, boot 18:05:10 UTC. The broker saved `HvQueue before bdd5b606eca9439080e460e26fe7cff1` from reviewed 053. Each corrupted input gave its own ID (1, 2, 3) and zero entries; restored ID 0, four NX attempts and unchanged private guard. The original 045 pixel digest matched live; offline the fresh 054 frame gave PASS and 053 gave UNKNOWN. Read back the mount-bound 33,607,680-byte ISO: all three FAT hashes/sizes matched 042. This is an affected-control regression, not another OS cold boot.
+
+### 055 · Intercept a CR4 write before guest state changes
+
+**Before boot:** two one-entry fixed guests, CR4-write intercept armed for both, initial CR4 `20h`. Read control stores `20h` in its witness, writes marker `B6h`, and halts at `1015h` with RAX `20h`. Refusal arm reads the same value, computes `40020h`, then attempts `MOV CR4,RAX` at `100Eh`. Require intercept exit `14h`, saved CR4 still `20h`, marker still `5Ah`, one VMRUN, unchanged L1 CR4. Do not resume, write a host register, run XSETBV, expose extra features or count this as guest #GP delivery.
+
+**2026-11-25 · Firmware PASS, [055 capture](images/l1-cr4-guard-055.png).** Source `d574de2efd`, built `firmware\build.cmd l1-cr4-guard`; disassembled the 22-byte guest and verified the write and HLT instruction sites before issuing `python lab/hv_queue.py run --session l1-cr4-guard`. Batch `b1d26061eb6a4656b91befc68b7eb0d9`, ISO `264C1A50464A3B59CDA8EC24ABFF2F09DA836BF85A1B8B36723F2B7C5AF03D56`, boot 18:08:58 UTC. Prior 054 saved as `HvQueue before b1d26061eb6a4656b91befc68b7eb0d9`. Read: HLT `78h` at `1015h`, RAX/seen/CR4=`20h`, marker `B6h`. Write: `14h` at `100Eh`, RAX=`40020h` but seen/CR4 remained `20h`, marker `5Ah`. One entry per arm. First capture ATTENTION, no retry. This terminal refusal is not guest exception injection, general CR4 emulation or isolation of the syscall MSR bank.
+
+### 056 · Deliver a general-protection fault after a refused CR4 write
+
+**Pre-boot contract:** no-write arm: one entry, zero handlers, untouched error poison, cookie `47505254h`, HLT. Matched write: intercept `14h` before effect, leave RIP at MOV CR4, inject vector 13 with valid zero error code. Exactly one guest handler must observe error zero, stacked faulting IP, stack `7FC0h` with correct CS, old SS:RSP. Only the handler selects the fixed continuation. Require IRETQ, original RSP `7FF0h`, cookie, independent HLT and two entries. Both guest CR4 readbacks `20h`; L1 CR4 unchanged. No execution of XSETBV or host CR4 write.
+
+**2026-11-25 · [056 capture](images/l1-cr4-gp-056.png), firmware PASS by review.** Source `688abd8d55`; build `firmware\build.cmd l1-cr4-gp`, run `python lab/hv_queue.py run --session l1-cr4-gp`. Batch `d3881d80c13e4ace8069f4cf2a823038`, ISO `01C9CF566BA464B3C0A1E0CAA0181BBEEAC129C0D4B306193CF9E328722F93F3`, boot 18:16:25 UTC, prior 055 checkpointed. No-write: all-ones error poison, handler count zero, one entry. Write: `14h` at `100Fh`, handler count one, error zero, stacked RIP `100Fh`, stack `7FC0h`. Both reached `HLT 1020h` with CR4 `20h` and the continuation cookie. Write arm took two entries. Queue ATTENTION on its first frame; no VM retry.
+
+### 057 · Publish guest-owned ACPI tables without granting execute
+
+**Pre-boot contract:** pinned Linux NX staging, three old fetch controls. Materialize six E820 regions; RSDP at `90000h` on read-only/NX guest backing, FACS at `91000h` in writable/NX NVS. Substitute an RSDP in the PC hole and, separately, mark NVS as free RAM: distinct rejections and zero *new* VMRUNs. Restore both: one final-fetch NPF on the original pinned entry, expected raw GPA/walk and intact private guard. ACPI graph must still validate. No kernel discovery or AML execution is inferred.

@@ -11,6 +11,25 @@ set "CPUID_OBJ="
 set "CROSS_PROFILE="
 set "EXTRA_ASM="
 set "EXTRA_OBJS="
+set "EXTRA_ASM_FLAGS="
+set "LINUX_MEDIA="
+set "W01_MEDIA="
+set "STOCK_MODE="
+set "OPT=/O1"
+set "EXTRA_OBJ_PREFIX=build\pkg_"
+if /i "%~1"=="l1-stock-uefi" (
+  if /i "%~2"=="debug" set "STOCK_MODE=debug"
+  if /i "%~2"=="release" set "STOCK_MODE=release"
+  if not defined STOCK_MODE (echo l1-stock-uefi requires debug or release. & exit /b 1)
+  if not "%~3"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
+)
+if /i "%~1"=="l1-w01" set "W01_MEDIA=1"
+if /i "%~1"=="l1-stock-dram" set "W01_MEDIA=1"
+if /i "%~1"=="l1-linux-admission" set "LINUX_MEDIA=1"
+if /i "%~1"=="l1-linux-inputs" set "LINUX_MEDIA=1"
+if /i "%~1"=="l1-entry-guard" set "LINUX_MEDIA=1"
+if /i "%~1"=="l1-acpi-map" set "LINUX_MEDIA=1"
+if /i "%~1"=="l1-range-audit" set "LINUX_MEDIA=1"
 if /i "%~1"=="l2" (
   set "SRC=l2_smoke"
   set "EFI=L2SMOKE"
@@ -28,6 +47,41 @@ if /i "%~1"=="l2" (
   set "CASE_FLAGS=/DHV_STANDALONE_L2"
   set "ASM_OBJ=build\l1_l2_asm.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
+) else if /i "%~1"=="l1-nested-svm" (
+  set "SRC=l1_handoff"
+  set "EFI=L1NESTEDSVM"
+  set "ISO=hv-l1-nested-svm"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_NESTED_FIXTURE"
+  set "ASM_OBJ=build\l1_nested_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr w01_switch nested_guest"
+  set "EXTRA_OBJ_PREFIX=build\nf_"
+) else if defined STOCK_MODE (
+  set "SRC=l1_handoff"
+  set "EFI=L1STOCKUEFI-%STOCK_MODE%"
+  set "ISO=hv-l1-stock-uefi-%STOCK_MODE%"
+  set "ASM_OBJ=build\stock-uefi-%STOCK_MODE%\l1_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  rem w01_switch also provides the private host GDT prepare/load helpers.
+  set "EXTRA_ASM=vcpu_gpr stock_switch w01_switch"
+  set "EXTRA_OBJ_PREFIX=build\stock-uefi-%STOCK_MODE%\"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_STOCK_DRAM /DHV_STOCK_UEFI /Ibuild\stock-uefi-%STOCK_MODE%"
+  if not exist build\w01_pin.h (echo Missing prepared W01 flash pin. & exit /b 1)
+) else if defined W01_MEDIA (
+  set "SRC=l1_handoff"
+  set "EFI=L1W01"
+  set "ISO=hv-l1-w01"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_W01"
+  set "ASM_OBJ=build\w01_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr w01_switch"
+  if /i "%~1"=="l1-stock-dram" (
+    set "EFI=L1STOCKRAM"
+    set "ISO=hv-l1-stock-dram"
+    set "ASM_OBJ=build\stock_dram_handoff.obj"
+    set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_W01 /DHV_STOCK_DRAM"
+  )
+  if not exist build\w01_pin.h (echo Missing prepared W01 pin. & exit /b 1)
 ) else if /i "%~1"=="l1-cpuid" (
   set "SRC=l1_handoff"
   set "EFI=L1CPUID"
@@ -58,6 +112,121 @@ if /i "%~1"=="l2" (
   set "ASM_OBJ=build\l1_package_handoff.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
   set "EXTRA_ASM=vcpu_fpstate cpuid_resume exception_ud vcpu_gpr pkg_devices"
+) else if /i "%~1"=="l1-cpu-contract" (
+  set "SRC=l1_handoff"
+  set "EFI=L1CPUCONTRACT"
+  set "ISO=hv-l1-cpu-contract"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_CPU_CONTRACT"
+  set "ASM_OBJ=build\l1_cpu_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_fpstate cpu_contract"
+  set "EXTRA_ASM_FLAGS=/DHV_CPU_CONTRACT"
+) else if /i "%~1"=="l1-cpu-floor" (
+  set "SRC=l1_handoff"
+  set "EFI=L1CPUFLOOR"
+  set "ISO=hv-l1-cpu-floor"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_CPU_CONTRACT /DHV_FLOOR_CONTRACT"
+  set "ASM_OBJ=build\l1_floor_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_fpstate floor_guest"
+  set "EXTRA_ASM_FLAGS=/DHV_CPU_CONTRACT"
+) else if /i "%~1"=="l1-page-pair" (
+  set "SRC=l1_handoff"
+  set "EFI=L1PAGEPAIR"
+  set "ISO=hv-l1-page-pair"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_PAGE_PAIR"
+  set "ASM_OBJ=build\l1_page_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr page_pair"
+  set "EXTRA_ASM_FLAGS=/DHV_COUNT_ENTRIES"
+) else if /i "%~1"=="l1-page-transition" (
+  set "SRC=l1_handoff"
+  set "EFI=L1PAGETRANSITION"
+  set "ISO=hv-l1-page-transition"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_PAGE_TRANSITION"
+  set "ASM_OBJ=build\l1_page_transition_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr page_transition"
+  set "EXTRA_ASM_FLAGS=/DHV_COUNT_ENTRIES"
+) else if /i "%~1"=="l1-cr4-guard" (
+  set "SRC=l1_handoff"
+  set "EFI=L1CR4GUARD"
+  set "ISO=hv-l1-cr4-guard"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_CR4_GUARD"
+  set "ASM_OBJ=build\l1_cr4_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr cr4_guard"
+  set "EXTRA_ASM_FLAGS=/DHV_COUNT_ENTRIES"
+) else if /i "%~1"=="l1-cr4-gp" (
+  set "SRC=l1_handoff"
+  set "EFI=L1CR4GP"
+  set "ISO=hv-l1-cr4-gp"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_CR4_GP"
+  set "ASM_OBJ=build\l1_gp_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr cr4_gp"
+  set "EXTRA_ASM_FLAGS=/DHV_COUNT_ENTRIES"
+) else if /i "%~1"=="l1-serial-8250" (
+  set "SRC=l1_handoff"
+  set "EFI=L1SERIAL8250"
+  set "ISO=hv-l1-serial-8250"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_SERIAL_CONTRACT"
+  set "ASM_OBJ=build\l1_serial_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr uart8250_guest"
+) else if /i "%~1"=="l1-pit-irq0" (
+  set "SRC=l1_handoff"
+  set "EFI=L1PITIRQ0"
+  set "ISO=hv-l1-pit-irq0"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_TICK_CONTRACT"
+  set "ASM_OBJ=build\l1_pit_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr tick_guest"
+) else if /i "%~1"=="l1-console-tx" (
+  set "SRC=l1_handoff"
+  set "EFI=L1CONSOLETX"
+  set "ISO=hv-l1-console-tx"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_TX_CONTRACT"
+  set "ASM_OBJ=build\l1_tx_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr tx_guest"
+) else if /i "%~1"=="l1-power-s5" (
+  set "SRC=l1_handoff"
+  set "EFI=L1POWERS5"
+  set "ISO=hv-l1-power-s5"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_PACKAGE /DHV_POWER_CONTRACT"
+  set "ASM_OBJ=build\l1_power_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr power_guest"
+) else if defined LINUX_MEDIA (
+  set "SRC=l1_handoff"
+  set "EFI=L1LXADMIT"
+  set "ISO=hv-l1-linux-admission"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_LINUX_ADMISSION"
+  set "ASM_OBJ=build\linux_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr"
+  if /i "%~1"=="l1-linux-inputs" (
+    set "EFI=L1LXINPUT"
+    set "ISO=hv-l1-linux-inputs"
+    set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_LINUX_ADMISSION /DHV_INPUT_TEST"
+    set "EXTRA_ASM_FLAGS=/DHV_COUNT_ENTRIES"
+  ) else if /i "%~1"=="l1-entry-guard" (
+    set "EFI=L1ENTRYGUARD"
+    set "ISO=hv-l1-entry-guard"
+    set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_LINUX_ADMISSION /DHV_ENTRY_TEST"
+    set "EXTRA_ASM_FLAGS=/DHV_COUNT_ENTRIES"
+  ) else if /i "%~1"=="l1-range-audit" (
+    set "EFI=L1RANGEAUDIT"
+    set "ISO=hv-l1-range-audit"
+    set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_LINUX_ADMISSION /DHV_RANGE_AUDIT"
+    set "EXTRA_ASM_FLAGS=/DHV_COUNT_ENTRIES"
+  ) else if /i "%~1"=="l1-acpi-map" (
+    set "EFI=L1ACPIMAP"
+    set "ISO=hv-l1-acpi-map"
+    set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_LINUX_ADMISSION /DHV_ACPI_MAP"
+    set "EXTRA_ASM_FLAGS=/DHV_COUNT_ENTRIES"
+  )
 ) else if /i "%~1"=="cpuid" (
   set "SRC=l2_smoke"
   set "EFI=CPUIDRES"
@@ -144,11 +313,17 @@ if /i "%~1"=="l2" (
   set "ISO=hv-npt-broadcast"
   set "CROSS_PROFILE=npt-broadcast"
 ) else if not "%~1"=="" (echo Unknown firmware profile: %~1 & exit /b 1)
+if "%STOCK_MODE%"=="debug" set "CASE_FLAGS=%CASE_FLAGS% /DHV_WITH_EXIT_TRACE=1"
+if "%STOCK_MODE%"=="release" (
+  set "CASE_FLAGS=%CASE_FLAGS% /DHV_WITH_EXIT_TRACE=0"
+  set "OPT=/O2"
+)
 set "TOOLS=build\tools"
 set "INC_EDK=%TOOLS%\edk2\MdePkg\Include"
 set "PACK=%TOOLS%\packenv\Scripts\python.exe"
 if defined CROSS_PROFILE goto :packenv
 if not exist "%INC_EDK%\Uefi.h" (
+  if defined STOCK_MODE (echo Missing staged edk2 headers for stock build. & exit /b 1)
   git clone --depth 1 --branch edk2-stable202502 --filter=blob:none --sparse https://github.com/tianocore/edk2.git "%TOOLS%\edk2" || exit /b 1
   git -C "%TOOLS%\edk2" sparse-checkout set MdePkg/Include || exit /b 1
 )
@@ -158,6 +333,10 @@ if not exist "%PACK%" (
 )
 "%PACK%" -m pip --disable-pip-version-check install -r firmware\pack-requirements.txt || exit /b 1
 if defined CROSS_PROFILE goto :cross
+if defined STOCK_MODE (
+  if not exist "build\stock-uefi-%STOCK_MODE%" mkdir "build\stock-uefi-%STOCK_MODE%" || exit /b 1
+  "%PACK%" firmware\stock_pei_layout.py build\w01\W01CODE.FD --format c >"build\stock-uefi-%STOCK_MODE%\stock_pei_pins.h" || exit /b 1
+)
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq delims=" %%v in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VCVARS=%%v\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS (echo x64 MSVC build tools not found. & exit /b 1)
@@ -169,9 +348,17 @@ if defined CPUID_OBJ (
   ml64 /nologo /c /Fo"%CPUID_OBJ%" firmware\cpuid_resume.asm || exit /b 1
 )
 for %%s in (%EXTRA_ASM%) do call :extra_asm %%s || exit /b 1
-cl /nologo /c /TC /std:c11 /O1 /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
 link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /out:build\%EFI%.EFI build\%EFI%.obj %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
-"%PACK%" firmware\pack_iso.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
+if defined STOCK_MODE (
+  "%PACK%" firmware\w01_media.py pack build\%EFI%.EFI build\%ISO%.iso --inputs build\w01 --require-stock-pair || exit /b 1
+) else if defined W01_MEDIA (
+  "%PACK%" firmware\w01_media.py pack build\%EFI%.EFI build\%ISO%.iso --inputs build\w01 || exit /b 1
+) else if defined LINUX_MEDIA (
+  "%PACK%" firmware\linux_media.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
+) else (
+  "%PACK%" firmware\pack_iso.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
+)
 goto :done
 :cross
 "%PACK%" firmware\cross\build.py %CROSS_PROFILE% || exit /b 1
@@ -180,6 +367,6 @@ echo Built build\%ISO%.iso
 popd
 exit /b 0
 :extra_asm
-ml64 /nologo /c /I"%~dp0." /Fo"build\pkg_%1.obj" "firmware\%1.asm" || exit /b 1
-set "EXTRA_OBJS=%EXTRA_OBJS% build\pkg_%1.obj"
+ml64 /nologo /c %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"%EXTRA_OBJ_PREFIX%%1.obj" "firmware\%1.asm" || exit /b 1
+set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%%1.obj"
 exit /b 0
