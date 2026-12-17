@@ -340,7 +340,9 @@ static inline int amd_vi_scope_is_member(const AmdViScope *scope)
  * in the device list (either "select" or "range")." Checks every alias
  * scope of a finished unit: its target must lie in a member scope that is
  * not itself an alias (types 1, 2, 3, 46h, 47h), in any position of the
- * block. Returns the scope index of the first alias without one, or
+ * block. Not counting an alias entry as the listing of a target is this
+ * parser's reading of "select or range"; it refuses a chain of aliases.
+ * Returns the scope index of the first alias without a target, or
  * scope_count when all have one. */
 static inline unsigned amd_vi_ivrs_alias_without_target(const AmdViIvrs *out, const AmdViIommu *unit)
 {
@@ -549,10 +551,13 @@ static inline AmdViIvrsStatus amd_vi_ivrs_walk_entries(const uint8_t *table, siz
  *    precedence; a caller that wants none assumed refuses when
  *    @c scope_overlaps is non-zero.
  *
- * The two alias refusals follow the specification text. Whether firmware
- * in the field keeps to it has not been examined with this parser: no
- * captured table has been run through it, and a table in which a plain
- * range runs into an alias range describes no IOMMU here.
+ * The two alias refusals follow the specification text, except where
+ * marked as this parser's reading: the overlap of an alias with a 46h/47h
+ * entry or with a second alias, and an alias entry not counting as the
+ * listing of a target. Whether firmware in the field keeps to the text
+ * has not been examined with this parser: no captured table has been run
+ * through it, and a table in which a plain range runs into an alias range
+ * describes no IOMMU here.
  *
  * All-zero type 0 entries used as alignment padding are accepted and
  * counted in @c pad_entries (Table 105 defines the type with all-zero
@@ -713,7 +718,8 @@ static inline AmdViIvrsStatus amd_vi_ivrs_parse(const uint8_t *table, size_t ava
  * entry order: it is the alias target when an alias entry includes the
  * DeviceID and the DeviceID itself otherwise. An alias target is always a
  * DeviceID that a select or range entry of the same unit includes, so
- * looking it up finds its own settings. A caller that assigns the
+ * looking it up finds its own settings on that unit, unless another unit
+ * of the segment lists it too (AMBIGUOUS). A caller that assigns the
  * device must program the Device Table entry at @c source_id, and must
  * treat every other device that resolves to the same @c source_id as
  * sharing its translation. Where several non-alias entries include the

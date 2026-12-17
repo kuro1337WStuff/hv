@@ -51,10 +51,11 @@
  * the caller's object, and from then on no function of this file changes
  * the rules a tree was created with: adding to a sealed policy is refused
  * with POLICY_SEALED, and map and unmap consult only the tree's own copy,
- * which has a type of its own (AmdViPtRules) that no policy function
- * accepts. A rule that arrives late therefore cannot leave an earlier
- * translation in place that it would have refused; it needs a new policy
- * and a new tree. Code that writes the fields of an AmdViPt directly is
+ * which has a type of its own (AmdViPtRules) so that it is not handed to
+ * a policy function by mistake. A rule that arrives late therefore cannot
+ * leave an earlier translation in place that it would have refused; it
+ * needs a new policy and a new tree. Code that writes the fields of an
+ * AmdViPt directly, or passes its rules on through an untyped pointer, is
  * outside what this file can promise.
  *
  * Requests are validated in full before the first entry is written; a
@@ -341,10 +342,12 @@ static inline AmdViPtStatus amd_vi_pt_policy_add_private(AmdViPtPolicy *policy, 
  * specification also says an IVMD "provides memory range information
  * related to the IVHD that immediately precedes it" (section 5.2, page
  * 290); the position of a block is not used here. Under that other
- * reading a type 20h unity or exclusion block would give the identity
- * mapping only to the devices of the preceding IVHD's unit, so this
- * choice grants more where the two differ and restricts more for
- * IR=IW=0 and LIMITED blocks.
+ * reading a type 20h block would bind only the devices of the preceding
+ * IVHD's unit. Where the two differ, this choice gives the identity
+ * mapping of a unity or exclusion block to more devices, and applies
+ * every restriction to more devices as well: IR=IW=0, a LIMITED block's
+ * permissions, and a unity block's own permissions and identity-only
+ * rule.
  *
  * @return OK, or NULL_ARGUMENT / POLICY_SEALED / ADDRESS_WIDTH / OVERFLOW /
  *         SPA_RANGE / MSI_HOLE / HT_HOLE / SPAN_CONFLICT / POLICY_FULL. All or nothing:

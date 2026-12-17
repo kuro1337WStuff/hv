@@ -164,7 +164,7 @@ static void dev_entries(Tab *t, unsigned plain_last)
     special(t, 0x00, 0x00, 0x00a0, 2);
 }
 
-static void dev_machine_shape(void)
+static void duplicate_ivhd_shape(void)
 {
     static AmdViIvrs d;
     AmdViDeviceScope f;
@@ -509,6 +509,12 @@ static void block_negatives(void)
     at = ivhd(&t, 0x10, 0, 2, BASE, 0); f_alias_target_unlisted(&t); end_block(&t, at);
     at = ivhd(&t, 0x11, 0, 2, BASE, 0); f_select(&t); end_block(&t, at);
     seal(&t); CHECK(amd_vi_ivrs_parse(t.b, t.n, &d) == AMD_VI_IVRS_OK && d.superseded_blocks == 1);
+    /* Each unit answers for its own aliases: the second unit's alias names
+     * a DeviceID that only the first unit lists (48 + 32 + 24 = 104). */
+    header(&t, 1, 0);
+    at = ivhd(&t, 0x10, 0, 2, BASE, 0); e4(&t, 3, 0x100, 0); e4(&t, 4, 0x1ff, 0); end_block(&t, at);
+    at = ivhd(&t, 0x10, 0, 3, BASE + 0x4000, 0); alias(&t, 0x42, 0x210, 0, 0x108); e4(&t, 2, 0x200, 0); end_block(&t, at);
+    seal(&t); REFUSED_AT(&t, ALIAS_TARGET, 104);
     header(&t, 1, EFR);
     at = ivhd(&t, 0x10, 0, 2, BASE, 0); f_select(&t); end_block(&t, at);
     at = ivhd(&t, 0x11, 0, 2, BASE, 0); f_alias_in_range(&t); end_block(&t, at);
@@ -632,7 +638,7 @@ static void ivmd_negatives(void)
 int main(void)
 {
     valid_minimal();
-    dev_machine_shape();
+    duplicate_ivhd_shape();
     every_kind();
     milestone_negatives();
     header_negatives();

@@ -475,6 +475,10 @@ static void ivmd_ranges(void)
     CHECK(amd_vi_pt_policy_add_private(&policy, 0x900000, 0x1000) == AMD_VI_PT_POLICY_FULL);
     CHECK(amd_vi_pt_policy_add_private(&policy, 0x100000, 0x1000) == AMD_VI_PT_OK);   /* already present */
     CHECK(policy.count == AMD_VI_PT_POLICY_MAX_SPANS);
+    /* A full policy still starts a tree, and its last span is enforced. */
+    fresh(&pt, &policy, POOL_PAGES, 4, 4);
+    REFUSED_MAP(&pt, 0x10000, 0x100000 + (AMD_VI_PT_POLICY_MAX_SPANS - 1) * UINT64_C(0x2000), 0x1000, R, PRIVATE_FRAME);
+    CHECK(amd_vi_pt_map(&pt, 0x10000, 0x101000, 0x1000, R) == AMD_VI_PT_OK);
     CHECK(amd_vi_pt_policy_init(&policy, 48) == AMD_VI_PT_OK && policy.count == 0);
     CHECK(amd_vi_pt_policy_add_private(&policy, 0x100000, 0) == AMD_VI_PT_EMPTY);
     CHECK(amd_vi_pt_policy_add_private(&policy, UINT64_C(0xfffffffffffff000), 0x1001) == AMD_VI_PT_OVERFLOW);
