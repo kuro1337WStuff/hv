@@ -44,9 +44,10 @@ static volatile UINT32 *guest_pixels;
 static UINT32 guest_width, guest_height, guest_pitch;
 static UINT64 guest_ram_base;
 static BOOLEAN guest_frame_ready, outer_bgr;
-static uint64_t guest_ramfb_addr;
-static uint32_t guest_ramfb_width, guest_ramfb_height;
-static uint64_t guest_scan_ns;
+/* UEFI base types: the plain l1-handoff profile includes no <stdint.h>. */
+static UINT64 guest_ramfb_addr;
+static UINT32 guest_ramfb_width, guest_ramfb_height;
+static UINT64 guest_scan_ns;
 static unsigned guest_scan_log;
 #if defined(HV_W01) || defined(HV_STOCK_UEFI)
 #define LOG_ROWS 26u
