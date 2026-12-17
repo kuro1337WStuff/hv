@@ -67,16 +67,17 @@ Steps:
    hypervisor keeps one diagnostic session, and a window during which another client took it is
    reported as `status=session_replaced` and fails the run.
 4. Shut the guest down, boot the matching ISO with the serial port captured to a file, and wait for the
-   end marker of section 3. Stop the machine, boot without the hypervisor, and copy the pass log to the
-   host.
+   end marker of section 3. Stop the machine and boot without the hypervisor. The armed line runs in
+   this boot too: wait until that `hvbench.exe` has exited, then copy the pass log to the host.
 5. Replace the armed line with the other pass command and repeat step 4 with the other ISO. Remove the
    line when both passes are done.
 
-`hvbench.exe` appends to its log. The armed line also runs in the boots without the hypervisor (step 4
-copies the log from one), which appends an `arm=nohv` run to the pass log; the tools select the `arm=hv`
-run. A pass that is repeated into the same file needs `--hv-index N` (0-based among the `arm=hv` runs),
-so delete the pass log before repeating a pass. A log that cannot be opened makes `hvbench.exe` exit 1
-before it sends anything to the hypervisor.
+`hvbench.exe` appends to its log. The run of the armed line in the boot without the hypervisor appends
+an `arm=nohv` run to the pass log; the tools select the `arm=hv` run. A log copied while that run is
+still going ends in a run without `HVBENCH_END` and is refused as truncated. A pass that is repeated
+into the same file needs `--hv-index N` (0-based among the `arm=hv` runs), so delete the pass log before
+repeating a pass. A log that cannot be opened makes `hvbench.exe` exit 1 before it sends anything to the
+hypervisor.
 
 ## 3. Serial markers
 
@@ -116,12 +117,12 @@ python lab\measurement\hvbench_results.py --hv-log hvbench-profile.log --serial 
 python lab\measurement\hvbench_results.py --hv-log hvbench-timing.log --serial serial-timing.log --origin observed
 ```
 
-Exit 0 prints a JSON summary with `"result": "VALID"` and the pass kind; nothing is written. Exit 2
-prints `REFUSED: <reason>` on stderr. The checks: the guest's first and final exit counts are receipts
-on that serial log, the final count is followed by the retire, no stop marker is present, and for a
-profile pass every window's rows sum to its exit total, host + guest + serial + fast-path cycles equal
-its elapsed TSC, each workload line has its `HV:XPROF:NOTE` receipt, and the end-of-benchmark table lies
-between the two counts and is not older than the guest's last window.
+Exit 0 prints a JSON summary with `"result": "VALID"` and the pass kind; nothing is written. Exit 3
+prints `REFUSED: <reason>` on stderr; exit 2 is a usage error. The checks: the guest's first and final
+exit counts are receipts on that serial log, the final count is followed by the retire, no stop marker
+is present, and for a profile pass every window's rows sum to its exit total, host + guest + serial +
+fast-path cycles equal its elapsed TSC, each workload line has its `HV:XPROF:NOTE` receipt, and the
+end-of-benchmark table lies between the two counts and is not older than the guest's last window.
 
 The pair, once the control log exists (writes CSV files and a manifest into `--out-dir`):
 
@@ -137,12 +138,15 @@ python lab\measurement\hvbench_results.py --hv-log hvbench-profile.log --nohv-lo
 | `serial log has no receipt of the hv log's first exit count` | the serial log is from another boot, or the benchmark never started |
 | `... final exit count: benchmark not complete on serial` | the capture stopped before the final count |
 | `timing pass: no end receipt ...` / `profile pass: no end receipt ...` | no retire directly after the final count, or a timing pass whose final count is not sequence 2 |
-| `serial end dump is not between the benchmark exit counts` | the end-of-benchmark table is missing from its place |
+| `serial log has N end-of-benchmark dumps, expected 1` | the end-of-benchmark table is missing, or there are several |
+| `serial end dump is not between the benchmark exit counts` | the end-of-benchmark table is not where this run printed it |
 | `serial end dump is older than the guest end window ...` | guest log and serial log are from different runs |
 | `serial log has stop markers: ...` | the hypervisor stopped |
 | `hv run did not PASS`, `window <name>: status <status>` | the guest reported a failure (`rejected`, `protocol`, `short`, `bad_version`, `no_mark`, `mark_failed`, `session_replaced`) |
 | `window <name>: rows ..., sum ..., total ... differ` | an exit the run loop counted has no EXITCODE row |
 | `window <name>: tiling flag contradicts its numbers`, `... intervals do not tile and no TSC anomaly` | host + guest + serial + fast-path cycles differ from the elapsed TSC |
+| `... fast_cycles without a fast_count`, `... FAST cycles without a FAST count` | fast-path cycles that no row would carry |
+| `cannot read an input: ...` | a named file is missing or unreadable |
 | `line N: missing fast_count, fast_cycles`, `dump has no FAST line (fast-path row dropped)` | a log from a program or image without the fast-path row |
 | `serial line N: unsupported layout` | serial table of another layout version |
 | `run has no HVBENCH_END (truncated log)` | the guest log is incomplete |
@@ -166,9 +170,9 @@ reported apart:
 - CSV: rows with `exitcode` `fast-cr8` in `hvbench-exit-profile.csv`.
 
 Their cycles are taken out of guest time, so `host + guest + serial + fast = elapsed TSC` for every
-window. `total_exits` and the EXITCODE rows count only exits that reached C, as before. The two RDTSC
-of a pair and the stub's three tests that recognise the exit are not inside the pair; they stay in guest
-time.
+window. `total_exits` and the EXITCODE rows count only exits that reached C, as before. A pair runs from
+its first sample to its second, so it holds about one RDTSC latency; the stub's three tests that
+recognise the exit come before the pair and stay in guest time.
 
 ## Host tests
 

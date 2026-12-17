@@ -8,7 +8,8 @@ Every number written is copied or derived from those files; each CSV row names i
 file and that file's SHA-256. Anything the grammar below does not allow stops with a message.
 Without --nohv-log and --out-dir the hv log is only validated against its serial log: the
 same checks of that one run, a JSON summary on stdout, no file written and no ratio.
-A refusal prints "REFUSED: <reason>" on stderr and exits 2.
+A refusal, an unreadable input included, prints "REFUSED: <reason>" on stderr and exits 3
+(2 is a command-line usage error).
 
 Two kinds of hv run, never mixed: a profile pass (profile=on in its HVBENCH_RUN line) carries
 exit-profile windows and must include the hypervisor's end-of-benchmark dump before the
@@ -235,6 +236,8 @@ def parse_serial(text):
             counted = sum(k['count'] for k in dump['kinds']) + dump['ovf']['count']
             require(counted == dump['sum'] == dump['total'],
                     f'serial line {number}: K counts {counted}, SUM {dump["sum"]}, TOTAL {dump["total"]} differ')
+            require(dump['fast']['count'] or not dump['fast']['cycles'],
+                    f'serial line {number}: FAST cycles without a FAST count')
             tiled = dump['host'] + dump['guest'] + dump['serial'] + dump['fast']['cycles'] == dump['tsc']
             require(tiled or dump['back'],
                     f'serial line {number}: HOST + GUEST + SERIAL + FAST cycles differ from TSC and BACK is zero')
@@ -254,6 +257,7 @@ def check_window(w):
             f'window {w["workload"]}: rows {counted}, sum {w["sum_counts"]}, total {w["total_exits"]} differ')
     cycles = sum(e['cycles'] for e in w['exits']) + w['ovf_cycles']
     require(cycles == w['host_cycles'], f'window {w["workload"]}: row cycles differ from host_cycles')
+    require(w['fast_count'] or not w['fast_cycles'], f'window {w["workload"]}: fast_cycles without a fast_count')
     tiled = w['host_cycles'] + w['guest_cycles'] + w['serial_cycles'] + w['fast_cycles'] == w['tsc_elapsed']
     require(tiled == (w['tiling'] == 'ok'), f'window {w["workload"]}: tiling flag contradicts its numbers')
     require(tiled or w['tsc_backward'], f'window {w["workload"]}: intervals do not tile and no TSC anomaly')
@@ -506,6 +510,8 @@ def main():
     args = parser.parse_args()
     if bool(args.nohv_log) != bool(args.out_dir):
         parser.error('--nohv-log and --out-dir go together; give neither to validate one hv log with its serial log')
+    if args.nohv_index is not None and not args.nohv_log:
+        parser.error('--nohv-index needs --nohv-log')
     try:
         if not args.nohv_log:
             print(json.dumps(validate(args.hv_log, args.serial, args.origin, args.hv_index)['summary'], indent=2))
@@ -513,7 +519,10 @@ def main():
         data = load(args.hv_log, args.nohv_log, args.serial, args.origin, args.hv_index, args.nohv_index)
     except ValueError as refusal:
         print(f'REFUSED: {refusal}', file=sys.stderr)
-        sys.exit(2)
+        sys.exit(3)
+    except OSError as unreadable:
+        print(f'REFUSED: cannot read an input: {unreadable}', file=sys.stderr)
+        sys.exit(3)
     manifest = write_outputs(data, args.out_dir)
     print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], tsc_hz=manifest['tsc_hz'],
                           hv_exits_start=manifest['hv_exits_start']), indent=2))

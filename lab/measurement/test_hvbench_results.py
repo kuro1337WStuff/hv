@@ -109,6 +109,12 @@ class TestHvbenchResults(unittest.TestCase):
                      serial=lambda t: re.sub(r'(HV:XPROF:FAST:[^\n]*\n)', r'\1\1', t, count=1))
         self.refused('unsupported layout', serial=lambda t: t.replace('BEGIN:V=0000000000000002', 'BEGIN:V=0000000000000001'))
 
+        def cycles_without_count(text):  # the cycles still tile, but no row would carry them
+            return re.sub(r'(workload=mem_first_touch_4k window=delta .* fast_count=)\d+', r'\g<1>0', text)
+        self.refused('window mem_first_touch_4k: fast_cycles without a fast_count', hv=cycles_without_count)
+        self.refused('FAST cycles without a FAST count',
+                     serial=lambda t: re.sub(r'HV:XPROF:FAST:N=[0-9A-F]{16}', 'HV:XPROF:FAST:N=' + '0' * 16, t))
+
         def older_fast(text):  # a self-consistent dump with fewer stub-retired exits than the guest's end window saw
             m = re.search('HV:XPROF:FAST:N=([0-9A-F]{16})', text)
             return text.replace(m[0], f'HV:XPROF:FAST:N={int(m[1], 16) - 1:016X}')
@@ -252,7 +258,7 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertEqual((timing['result'], timing['pass_kind'], timing['windows'], timing['end_dump']),
                          ('VALID', 'timing-pass', 0, None))
         # the other boot's serial log, a nohv log, an unfinished serial log and a marked fixture are refused
-        with self.assertRaisesRegex(ValueError, 'no receipt of the hv log\'s (first|final) exit count'):
+        with self.assertRaisesRegex(ValueError, 'no receipt of the hv log\'s first exit count'):
             results.validate(HV, TIMING_SERIAL, 'synthetic')
         with self.assertRaisesRegex(ValueError, 'no arm=hv run'):
             results.validate(NOHV, SERIAL, 'synthetic')
@@ -280,16 +286,23 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertEqual((code, json.loads(out)['result'], json.loads(out)['pass_kind']), (0, 'VALID', 'profile-pass'))
         self.assertEqual(list(Path(self.tmp.name).iterdir()), [])  # validation writes nothing
         code, out, err = self.command('--hv-log', HV, '--serial', TIMING_SERIAL, '--origin', 'synthetic')
-        self.assertEqual((code, out), (2, ''))
+        self.assertEqual((code, out), (3, ''))
         self.assertRegex(err, 'REFUSED: serial log has no receipt of the hv log\'s first exit count')
         code, _, err = self.command('--hv-log', HV, '--nohv-log', NOHV, '--serial', SERIAL, '--origin', 'observed',
                                     '--out-dir', self.tmp.name)
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 3)
         self.assertRegex(err, 'REFUSED: hv log marked synthetic cannot be reported as observed')
         self.assertEqual(list(Path(self.tmp.name).iterdir()), [])
+        code, out, err = self.command('--hv-log', Path(self.tmp.name) / 'absent.log', '--serial', SERIAL,
+                                      '--origin', 'synthetic')
+        self.assertEqual((code, out), (3, ''))
+        self.assertRegex(err, 'REFUSED: cannot read an input: .*absent.log')
         code, _, err = self.command('--hv-log', HV, '--nohv-log', NOHV, '--serial', SERIAL, '--origin', 'synthetic')
         self.assertEqual(code, 2)  # argparse usage error: a pair needs an output directory
         self.assertIn('--nohv-log and --out-dir go together', err)
+        code, _, err = self.command('--hv-log', HV, '--serial', SERIAL, '--origin', 'synthetic', '--nohv-index', '0')
+        self.assertEqual(code, 2)
+        self.assertIn('--nohv-index needs --nohv-log', err)
         code, out, _ = self.command('--hv-log', HV, '--nohv-log', NOHV, '--serial', SERIAL, '--origin', 'synthetic',
                                     '--out-dir', self.tmp.name)
         self.assertEqual((code, json.loads(out)['pass_kind']), (0, 'profile-pass'))
