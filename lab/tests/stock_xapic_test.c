@@ -1,5 +1,15 @@
 /** @file Host control for the single-BSP stock timer. No APIC passthrough or SVM. */
+#include <stdint.h>
 #include <stdio.h>
+/* UEFI 2.11 §2.3.1 base types the board headers expect from the EFI prelude. */
+typedef unsigned char BOOLEAN;
+typedef uint8_t UINT8;
+typedef uint16_t UINT16;
+typedef uint32_t UINT32;
+typedef uint64_t UINT64;
+typedef uintptr_t UINTN;
+#define FALSE 0
+#define TRUE 1
 #include "../../firmware/stock_pei_ports.h"
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 static uint64_t ns;
