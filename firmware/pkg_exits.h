@@ -35,12 +35,14 @@ static const char *pkg_exits(UINT8 *vmcb)
     long_guest_gate(vmcb,(UINTN)vmcb,6,FixedGuestGpa+UdLayout.handler);
     UdTrace trace;
     ud_run(vmcb,&trace);
+#if HV_WITH_EXIT_TRACE
     volatile UdEvidence *e=(volatile UdEvidence *)(vmcb+GuestStack*EFI_PAGE_SIZE);
     pkg_observe("FAULT EXIT ",trace.first_exit);
     pkg_observe("FAULT RIP ",trace.first_ip);
     pkg_observe("UD COUNT ",e->count);
     pkg_observe("UD PHASE ",e->phase);
     pkg_observe("UD HLT RIP ",FIELD(UINT64,Rip));
+#endif
     return ud_passed(vmcb,&trace) ? NULL : "UD DELIVERY RETURN";
 }
 #endif

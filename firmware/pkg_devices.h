@@ -77,10 +77,11 @@ static BOOLEAN dev_raise(UINT8 *vmcb, DevController *c, unsigned tpr)
  * IDT gate, not by host I/O or an emulated physical APIC. A duplicate, early
  * or wrong-vector EOI cannot retire the edge. */
 static BOOLEAN dev_eoi(UINT8 *vmcb, DevController *c, volatile DevEvidence *e,
-                       const UINT8 *return_site, const char *label)
+                       const UINT8 *return_site)
 {
     if (!dev_run(vmcb,c,DevCall,P4Eoi)) return FALSE;
-    pkg_observe(label,e->stacked);
+    pkg_observe(return_site==P4AfterShadow ? "STI STACK " :
+                return_site==P4Wait ? "PRIO STACK " : "WAKE STACK ",e->stacked);
     UINT64 rsp=FIELD(UINT64,Rsp);
     if (!c->awaiting_eoi || (FIELD(UINT64,IntControl)&DevPending) || FIELD(UINT64,Rax)!=DevVector ||
         (FIELD(UINT64,Flags)&DevIf) || e->count!=c->eois+1u || e->shadow!=1 || e->woke ||
@@ -139,7 +140,7 @@ static const char *pkg_devices(UINT8 *vmcb)
     if (!dev_unstacked(vmcb,0) || ctrl!=dev_request_word(0) || e->count || e->shadow || e->woke ||
         e->stacked) return "MASK STATE";
     FIELD(UINT64,Rip)=dev_ip(P4Start)+3; /* STI, then a guest-local INC */
-    if (!dev_eoi(vmcb,&c,e,P4AfterShadow,"STI STACK ")) return "STI EOI";
+    if (!dev_eoi(vmcb,&c,e,P4AfterShadow)) return "STI EOI";
     if (!dev_run(vmcb,&c,DevCall,P4AfterShadow) || !dev_unstacked(vmcb,DevIf) || e->count!=1)
         return "STI RETURN";
 
@@ -153,7 +154,7 @@ static const char *pkg_devices(UINT8 *vmcb)
     /* Lower only V_TPR. Do not recreate the already queued request. */
     FIELD(UINT8,IntControl)=DevClass-1;
     FIELD(UINT64,Rip)=dev_ip(P4Wait);
-    if (!dev_eoi(vmcb,&c,e,P4Wait,"PRIO STACK ")) return "PRIORITY EOI";
+    if (!dev_eoi(vmcb,&c,e,P4Wait)) return "PRIORITY EOI";
     pkg_observe("LOWER TPR ",FIELD(UINT8,IntControl));
     if (FIELD(UINT8,IntControl)!=DevClass-1 || !dev_run(vmcb,&c,DevHlt,P4Wait) ||
         !dev_unstacked(vmcb,DevIf) || (FIELD(UINT64,IntControl)&DevPending) || e->count!=2 || e->woke)
@@ -164,7 +165,7 @@ static const char *pkg_devices(UINT8 *vmcb)
     if (!due) return "TIMER TIMEOUT";
     if (!dev_raise(vmcb,&c,DevClass-1)) return "TIMER ARM";
     FIELD(UINT64,Rip)=dev_ip(P4Wait)+1;
-    if (!dev_eoi(vmcb,&c,e,P4Wait+1,"WAKE STACK ")) return "WAKE EOI";
+    if (!dev_eoi(vmcb,&c,e,P4Wait+1)) return "WAKE EOI";
 
     UINTN bytes=0;
     while (bytes<sizeof(captured)-1) {

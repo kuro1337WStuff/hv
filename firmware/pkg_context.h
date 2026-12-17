@@ -20,6 +20,7 @@ static const char *pkg_context(UINT8 *vmcb)
 
     FpTrace t;
     fp_run(vmcb,&t);
+#if HV_WITH_EXIT_TRACE
     pkg_observe("FP ENTRIES ",t.count);
     pkg_observe("FP EXIT A ",t.exit[0].code);
     pkg_observe("FP CALL RIP ",t.exit[0].ip);
@@ -30,6 +31,7 @@ static const char *pkg_context(UINT8 *vmcb)
         pkg_observe("FP MARKER ",t.exit[1].ax);
         pkg_observe("SSE:X87 ",((UINT64)t.sse_result<<32)|t.x87_result);
     }
+#endif
     return t.checked==2 ? NULL : "FP MISMATCH";
 }
 #endif

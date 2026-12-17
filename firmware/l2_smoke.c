@@ -34,6 +34,7 @@ enum { AllocPages=Pages };
 #include "fixed_cpuid.h"
 #endif
 
+#if HV_WITH_EXIT_TRACE || defined(HV_FORENSIC_WRITE)
 static void hex(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, CHAR16 *label, UINT64 v)
 {
     CHAR16 buf[] = L"0x0000000000000000\r\n";
@@ -41,6 +42,7 @@ static void hex(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, CHAR16 *label, UINT64 v)
     out->OutputString(out,label);
     out->OutputString(out,buf);
 }
+#endif
 
 #ifdef HV_LONG_GUEST
 #include "long_guest.h"
@@ -347,25 +349,31 @@ static void smoke(EFI_SYSTEM_TABLE *st)
 #elif defined(HV_EXCEPTION_UD)
     ud_report(out,vmcb,&trace);
 #elif defined(HV_NPT_REMAP)
+#if HV_WITH_EXIT_TRACE
     for (UINTN i=0; i<remap.entries; ++i) {
         out->OutputString(out,i ? L"Frame B:\r\n" : L"Frame A:\r\n");
         hex(out,L"  EXITCODE: ",remap.arm[i].exit);
         hex(out,L"  RIP: ",remap.arm[i].ip);
         hex(out,L"  Guest RAX: ",remap.arm[i].ax);
     }
+#endif
     out->OutputString(out,!remap_error
         ? L"PASS: same GPA read A then B after remap.\r\n"
         : L"FAIL: unexpected halt or backing-frame marker.\r\n");
 #else
 #ifdef HV_CPUID_RESUME
+#if HV_WITH_EXIT_TRACE
     UINT64 exit=cpuid.exitcode, ip=cpuid.rip, ax=cpuid.rax;
+#endif
 #else
     UINT64 exit=FIELD(UINT64,ExitCode), ip=FIELD(UINT64,Rip);
 #endif
 #ifdef HV_NPT_WRITE
+#if HV_WITH_EXIT_TRACE || defined(HV_FORENSIC_WRITE)
     hex(out,L"RW EXITCODE: ",control_exit);
     hex(out,L"RW RIP: ",control_ip);
     hex(out,L"RW byte (expected A5): ",control_byte);
+#endif
     if (!control_ok) {
         out->OutputString(out,L"FAIL: writable control; protected arm not entered.\r\n");
     } else {
@@ -378,11 +386,13 @@ static void smoke(EFI_SYSTEM_TABLE *st)
             ? L"PASS: attempted write identified; no byte committed.\r\n"
             : L"FAIL: forensic event or backing byte differs from fixture.\r\n");
 #else
+#if HV_WITH_EXIT_TRACE
         hex(out,L"RO EXITCODE: ",exit);
         hex(out,L"RO RIP: ",ip);
         hex(out,L"RO EXITINFO1: ",info);
         hex(out,L"RO fault GPA: ",gpa);
         hex(out,L"RO byte (expected 5A): ",protected_byte);
+#endif
         /* P=1, W/R=1, RSVD=0, I/D=0; final data access, not a table walk. */
         if (exit==0x400 && ip==FixedGuestGpa && gpa==DataGpa &&
             (info & 0x30000001bull)==0x100000003ull && protected_byte==InitialByte)
@@ -393,18 +403,22 @@ static void smoke(EFI_SYSTEM_TABLE *st)
     }
 #else
 #ifdef HV_CPUID_RESUME
+#if HV_WITH_EXIT_TRACE
     hex(out,L"First EXITCODE: ",cpuid.first_exit);
     hex(out,L"CPUID RIP: ",cpuid.first_rip);
     hex(out,L"Leaf: ",cpuid.leaf);
     hex(out,L"Subleaf: ",cpuid.subleaf);
     hex(out,nrips ? L"Resume RIP (nRIP): " : L"Resume RIP (fixed length): ",cpuid.resume_rip);
     hex(out,L"VMRUN count: ",cpuid.entries);
+#endif
 #else
     UINT64 ax=FIELD(UINT64,Rax);
 #endif
+#if HV_WITH_EXIT_TRACE
     hex(out,L"EXITCODE: ",exit);
     hex(out,L"Guest RAX: ",ax);
     hex(out,L"Guest RIP: ",ip);
+#endif
 #ifdef HV_CPUID_RESUME
     if (!cpuid_error)
         out->OutputString(out,L"PASS: L2 validated EAX/EBX/ECX/EDX after resume.\r\n");
@@ -414,8 +428,10 @@ static void smoke(EFI_SYSTEM_TABLE *st)
 #endif
     else {
         out->OutputString(out,L"FAIL: unexpected guest exit or state.\r\n");
+#if HV_WITH_EXIT_TRACE
         hex(out,L"EXITINFO1: ",FIELD(UINT64,Info1));
         hex(out,L"EXITINFO2: ",FIELD(UINT64,Info2));
+#endif
     }
 #endif
 #endif

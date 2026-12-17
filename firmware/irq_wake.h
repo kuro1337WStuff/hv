@@ -125,7 +125,7 @@ static void irq_run(UINT8 *vmcb, IrqTrace *trace)
 #endif
 }
 
-#ifdef HV_IRQ_PRIORITY
+#if defined(HV_IRQ_PRIORITY) && HV_WITH_EXIT_TRACE
 /* Keep both snapshots visible on one 80x25 firmware console. */
 static void irq_pair(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, CHAR16 *label, UINT64 a, UINT64 b)
 {
@@ -144,6 +144,7 @@ static void irq_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
     volatile IrqEvidence *e=(volatile IrqEvidence *)(vmcb+GuestStack*EFI_PAGE_SIZE);
 #ifdef HV_IRQ_PRIORITY
     UINT64 control=FIELD(UINT64,IntControl);
+#if HV_WITH_EXIT_TRACE
     irq_pair(out,L"Checkpoint RIP / V_TPR: ",trace->checkpoint_ip,trace->checkpoint_control&15);
     irq_pair(out,L"Queued vector / priority: ",(trace->checkpoint_control>>32)&0xff,(trace->checkpoint_control>>16)&15);
     irq_pair(out,L"Equal pending / V_IGN_TPR: ",!!(trace->checkpoint_control&VIrq),(trace->checkpoint_control>>20)&1);
@@ -155,6 +156,7 @@ static void irq_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
     irq_pair(out,L"Stacked RIP / final phase: ",e->return_ip,e->progress);
     irq_pair(out,L"Final RIP / RSP: ",FIELD(UINT64,Rip),FIELD(UINT64,Rsp));
     irq_pair(out,L"Final exit / RAX: ",FIELD(UINT64,ExitCode),FIELD(UINT64,Rax));
+#endif
     if (trace->checkpoint_ok && trace->vmruns==2 && FIELD(UINT64,ExitCode)==0x78 &&
         FIELD(UINT64,Rip)==irq_ip(IrqLayout.pass) && FIELD(UINT64,Rax)==0x50415353 &&
         !(control&VIrq) && (control&15)==IrqPriority-1 &&
@@ -165,9 +167,12 @@ static void irq_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
         return;
     }
     out->OutputString(out,L"FAIL: priority checkpoint or delivery mismatch.\r\n");
+#if HV_WITH_EXIT_TRACE
     hex(out,L"VMRUN count: ",trace->vmruns);
     hex(out,L"EXITCODE: ",FIELD(UINT64,ExitCode));
+#endif
 #elif defined(HV_IRQ_SHADOW)
+#if HV_WITH_EXIT_TRACE
     hex(out,L"Checkpoint RIP: ",trace->checkpoint_ip);
     hex(out,L"Masked IF: ",(trace->checkpoint_flags>>9)&1);
     hex(out,L"Masked V_IRQ pending: ",!!(trace->checkpoint_control&VIrq));
@@ -182,6 +187,7 @@ static void irq_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
     hex(out,L"Handler count: ",e->count);
     hex(out,L"Stacked return RIP: ",e->return_ip);
     hex(out,L"Final phase: ",e->progress);
+#endif
     if (trace->vmruns==2 && trace->checkpoint_ok && FIELD(UINT64,ExitCode)==0x78 &&
         FIELD(UINT64,Rip)==irq_ip(IrqLayout.pass) && FIELD(UINT64,Rax)==0x50415353 &&
         !(FIELD(UINT32,IntControl)&VIrq) && FIELD(UINT64,Rsp)==LongInitialRsp &&
@@ -191,13 +197,16 @@ static void irq_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
         return;
     }
     out->OutputString(out,L"FAIL: masked IRQ checkpoint or shadow delivery mismatch.\r\n");
+#if HV_WITH_EXIT_TRACE
     hex(out,L"VMRUN count: ",trace->vmruns);
     hex(out,L"EXITCODE: ",FIELD(UINT64,ExitCode));
     hex(out,L"EXITINFO1: ",FIELD(UINT64,Info1));
     hex(out,L"EXITINFO2: ",FIELD(UINT64,Info2));
     hex(out,L"EXITINTINFO: ",FIELD(UINT64,0x088));
     hex(out,L"Interrupt shadow: ",FIELD(UINT64,IntShadow));
+#endif
 #else
+#if HV_WITH_EXIT_TRACE
     hex(out,L"Wait RIP: ",trace->checkpoint_ip);
     if (trace->vmruns==2) {
         out->OutputString(out,L"Wait HLT: IF=1, shadow=0, count=0, progress=0\r\n");
@@ -208,6 +217,7 @@ static void irq_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
     hex(out,L"Continuation progress: ",e->progress);
     hex(out,L"Final RIP: ",FIELD(UINT64,Rip));
     hex(out,L"Final RAX: ",FIELD(UINT64,Rax));
+#endif
     if (trace->vmruns==2 && FIELD(UINT64,ExitCode)==0x78 && FIELD(UINT64,Rip)==irq_ip(IrqLayout.pass) &&
         FIELD(UINT64,Rax)==0x50415353 && !(FIELD(UINT32,IntControl)&VIrq) &&
         FIELD(UINT64,Rsp)==LongInitialRsp && (FIELD(UINT64,Flags)&(1u<<9)) &&
@@ -216,6 +226,7 @@ static void irq_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
         return;
     }
     out->OutputString(out,L"FAIL: unexpected exit, interrupt delivery or continuation.\r\n");
+#if HV_WITH_EXIT_TRACE
     hex(out,L"VMRUN count: ",trace->vmruns);
     hex(out,L"EXITCODE: ",FIELD(UINT64,ExitCode));
     hex(out,L"EXITINFO1: ",FIELD(UINT64,Info1));
@@ -225,6 +236,7 @@ static void irq_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
     hex(out,L"Interrupt shadow: ",FIELD(UINT64,IntShadow));
     hex(out,L"RFLAGS: ",FIELD(UINT64,Flags));
     hex(out,L"RSP: ",FIELD(UINT64,Rsp));
+#endif
 #endif
 }
 

@@ -52,26 +52,35 @@ def verified(path: Path, url: str, expected: str) -> Path:
     return path
 
 
-def build_elf(wheel: Path, elf: Path, broadcast: bool) -> None:
+def build_elf(wheel: Path, elf: Path, broadcast: bool, mode: str | None) -> None:
     # Only the native clang/lld driver and builtin C headers are needed. Use a
     # fresh extraction of the verified wheel, not executables from PATH or WSL.
-    with TemporaryDirectory(dir=TOOLS) as tmp:
+    with TemporaryDirectory(dir=TOOLS if mode is None else elf.parent) as tmp:
         work = Path(tmp)
         with ZipFile(wheel) as z:
             for name in z.namelist():
                 if name == 'ziglang/zig.exe' or name.startswith('ziglang/lib/include/'):
                     z.extract(name, work)
         zig = work / 'ziglang' / 'zig.exe'
-        cflags = ['--target=x86_64-unknown-none-elf', '-std=c11', '-O2',
+        if mode == 'debug':
+            flags = ['-Og', '-g', '-fno-omit-frame-pointer', '-DHV_WITH_EXIT_TRACE=1',
+                     f'-fdebug-prefix-map={work}=.']
+        elif mode == 'release':
+            flags = ['-O3', '-DHV_WITH_EXIT_TRACE=0']
+        else:
+            flags = ['-O2']
+        cflags = ['--target=x86_64-unknown-none-elf', '-std=c11', *flags,
                   '-ffreestanding', '-fno-pic', '-mcmodel=kernel', '-mno-red-zone',
                   '-mgeneral-regs-only', '-fno-stack-protector', '-fno-unwind-tables',
                   '-fno-asynchronous-unwind-tables', '-Wall', '-Wextra', '-Werror',
                   '-nostdinc', '-isystem', zig.parent / 'lib/include', '-I', LIMINE_DIR]
         if broadcast:
             cflags.append('-DHV_NPT_BROADCAST')
+        objdir = work if mode is None else elf.parent / 'obj' / elf.stem
+        objdir.mkdir(parents=True, exist_ok=True)
         objects = []
         for name in ('main', 'svm'):
-            obj = work / (name + '.o')
+            obj = objdir / (name + '.o')
             subprocess.run([zig, 'clang', *cflags, '-c', CROSS / (name + '.c'), '-o', obj], check=True)
             objects.append(obj)
         subprocess.run([zig, 'ld.lld', '-m', 'elf_x86_64', '-static', '--build-id=none',
@@ -82,14 +91,18 @@ def build_elf(wheel: Path, elf: Path, broadcast: bool) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', nargs='?', choices=('npt-cross', 'npt-broadcast'), default='npt-cross')
-    profile = parser.parse_args().profile
+    parser.add_argument('--mode', choices=('debug', 'release'))
+    args = parser.parse_args()
+    profile = args.profile
+    output = BUILD / args.mode if args.mode else BUILD
     broadcast = profile == 'npt-broadcast'
     for name, digest in LIMINE_HASHES.items():
         verified(LIMINE_DIR / name, LIMINE_URL + name, digest)
     wheel = verified(TOOLS / WHEEL, WHEEL_URL, WHEEL_HASH)
-    elf = BUILD / ('broadcast.elf' if broadcast else 'cross.elf')
-    build_elf(wheel, elf, broadcast)
-    loader = BUILD / ('NPTBROADCAST.EFI' if broadcast else 'NPTCROSS.EFI')
+    output.mkdir(parents=True, exist_ok=True)
+    elf = output / ('broadcast.elf' if broadcast else 'cross.elf')
+    build_elf(wheel, elf, broadcast, args.mode)
+    loader = output / ('NPTBROADCAST.EFI' if broadcast else 'NPTCROSS.EFI')
     shutil.copyfile(LIMINE_DIR / 'BOOTX64.EFI', loader)
 
     # Both libraries consult the wall clock (including in the final ISO write).
@@ -98,7 +111,7 @@ def main() -> None:
     time.time = lambda: epoch
     time.localtime = lambda seconds=epoch: time.gmtime(seconds)
     DosDateTime.now = staticmethod(lambda tz=None: DosDateTime(2000, 1, 1))
-    pack(loader, BUILD / f'hv-{profile}.iso', (
+    pack(loader, output / f'hv-{profile}.iso', (
         ('limine.conf', CROSS / 'limine.conf'), ('cross.elf', elf),
         ('limine.txt', LIMINE_DIR / 'LICENSE'),
     ))

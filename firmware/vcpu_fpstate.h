@@ -71,29 +71,41 @@ static void fp_pattern(FpBank *b, UINTN g, BOOLEAN host, UINTN vmcb_pa, UINTN gu
     if (host) { b->gpr[1]=vmcb_pa; b->gpr[2]=guest; } /* live Microsoft x64 arguments */
 }
 
+#if HV_WITH_EXIT_TRACE
 typedef struct {
     UINT16 cw, top, tw, st0_high, xmm15_high, r15_low;
     UINT32 mx;
 } FpClue;
+#endif
 typedef struct {
+#if HV_WITH_EXIT_TRACE
     struct { UINT64 code, ip, ax; FpClue host, guest; } exit[2];
-    UINTN count, checked, index;
-    CHAR16 *source, *field;
+    UINTN count, index;
     UINT64 expected, actual;
+#endif
+    UINTN checked;
+    CHAR16 *source, *field;
     UINT32 sse_result, x87_result;
 } FpTrace;
 
+#if HV_WITH_EXIT_TRACE
 static void fp_clue(FpClue *c, const FpBank *b)
 {
     c->cw=b->fx.cw; c->top=(b->fx.sw>>11)&7; c->tw=b->fx.tw; c->mx=b->fx.mx;
     c->st0_high=(UINT16)(b->fx.st[0].sig>>48);
     c->xmm15_high=(UINT16)b->fx.xmm[31]; c->r15_low=(UINT16)b->gpr[13];
 }
+#endif
 
 static BOOLEAN fp_equal(FpTrace *t, CHAR16 *field, UINTN index, UINT64 expected, UINT64 actual)
 {
     if (actual==expected) return TRUE;
-    t->field=field; t->index=index; t->expected=expected; t->actual=actual;
+    t->field=field;
+#if HV_WITH_EXIT_TRACE
+    t->index=index; t->expected=expected; t->actual=actual;
+#else
+    (void)index;
+#endif
     return FALSE;
 }
 
@@ -131,18 +143,21 @@ static void fp_run(UINT8 *vmcb, FpTrace *t)
     const volatile FpBank *snap=(const volatile FpBank *)(vmcb+GuestStack*EFI_PAGE_SIZE);
     const volatile UINT32 *result=(const volatile UINT32 *)(snap+1);
     FpBank want;
-    t->count=t->checked=0; t->field=NULL;
+    t->checked=0; t->field=NULL;
     fp_pattern(&w->guest,1,FALSE,0,0); /* exactly once; VMEXIT writes the resume bank */
     for (UINTN i=0; i<2; ++i) {
         UINTN g=i+1;
         fp_pattern(&w->seed,g,TRUE,(UINTN)vmcb,(UINTN)&w->guest);
         ObserveLegacyRun((UINTN)vmcb,w);
+        UINT64 code=FIELD(UINT64,ExitCode), ip=FIELD(UINT64,Rip), ax=FIELD(UINT64,Rax);
+#if HV_WITH_EXIT_TRACE
         t->count=g;
-        t->exit[i].code=FIELD(UINT64,ExitCode);
-        t->exit[i].ip=FIELD(UINT64,Rip);
-        t->exit[i].ax=FIELD(UINT64,Rax);
+        t->exit[i].code=code;
+        t->exit[i].ip=ip;
+        t->exit[i].ax=ax;
         fp_clue(&t->exit[i].host,&w->live); fp_clue(&t->exit[i].guest,&w->guest);
-        t->sse_result=result[0]; t->x87_result=result[1];
+#endif
+        if (i) { t->sse_result=result[0]; t->x87_result=result[1]; }
         if (!fp_match(t,L"genuine caller",&w->before,&w->after,TRUE)) return;
         fp_pattern(&want,g,TRUE,(UINTN)vmcb,(UINTN)&w->guest);
         if (!fp_match(t,L"live L1 after switch",&want,&w->live,FALSE)) return;
@@ -154,9 +169,9 @@ static void fp_run(UINT8 *vmcb, FpTrace *t)
                 !fp_equal(t,L"x87 +11.25 rounded up",0,12,t->x87_result)) return;
         }
         t->source=L"VMCB exit";
-        if (!fp_equal(t,L"EXITCODE",0,i ? 0x78 : 0x81,t->exit[i].code) ||
-            !fp_equal(t,L"RIP",0,FixedGuestGpa+(i ? FpLayout.pass : FpLayout.call),t->exit[i].ip) ||
-            !fp_equal(t,L"RAX",0,i ? 0x50415353 : 0x46504332,t->exit[i].ax) ||
+        if (!fp_equal(t,L"EXITCODE",0,i ? 0x78 : 0x81,code) ||
+            !fp_equal(t,L"RIP",0,FixedGuestGpa+(i ? FpLayout.pass : FpLayout.call),ip) ||
+            !fp_equal(t,L"RAX",0,i ? 0x50415353 : 0x46504332,ax) ||
             !fp_equal(t,L"RSP",0,LongInitialRsp,FIELD(UINT64,Rsp))) return;
         fp_pattern(&want,g+1,FALSE,0,0);
         if (!fp_match(t,L"captured L2 at exit",&want,&w->guest,FALSE)) return;
@@ -170,6 +185,7 @@ static void fp_run(UINT8 *vmcb, FpTrace *t)
 }
 
 #ifndef HV_PACKAGE
+#if HV_WITH_EXIT_TRACE
 /* Fixed-width hex, no formatting library or full-bank console dump. */
 static void fp_word(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT64 v, UINTN digits)
 {
@@ -186,8 +202,10 @@ static void fp_row(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, CHAR16 *label, const Fp
     fp_word(out,c->st0_high,4); out->OutputString(out,L"      "); fp_word(out,c->xmm15_high,4);
     out->OutputString(out,L"      "); fp_word(out,c->r15_low,4); out->OutputString(out,L"\r\n");
 }
+#endif
 static void fp_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const FpTrace *t)
 {
+#if HV_WITH_EXIT_TRACE
     out->OutputString(out,L"     FCW   MXCSR     TOP/FTW ST0.sigHi X15H.lo16 R15.lo16 (hex)\r\n");
     for (UINTN i=0; i<t->count; ++i) {
         out->OutputString(out,i ? L"Resume:  EXIT " : L"Initial: EXIT "); fp_word(out,t->exit[i].code,16);
@@ -195,19 +213,31 @@ static void fp_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const F
         out->OutputString(out,L" RAX "); fp_word(out,t->exit[i].ax,16); out->OutputString(out,L"\r\n");
         fp_row(out,L" L1  ",&t->exit[i].host); fp_row(out,L" L2  ",&t->exit[i].guest);
     }
+#else
+    (void)vmcb;
+#endif
     if (t->checked==2) {
+#if HV_WITH_EXIT_TRACE
         out->OutputString(out,L"Resumed round-up: SSE(+0.25)="); fp_word(out,t->sse_result,2);
         out->OutputString(out,L", x87(5+6+0.25)="); fp_word(out,t->x87_result,2);
-        out->OutputString(out,L" (hex)\r\nPASS: GPR, x87, XMM0-15 and MXCSR retained; caller restored.\r\n");
+        out->OutputString(out,L" (hex)\r\n");
+#endif
+        out->OutputString(out,L"PASS: GPR, x87, XMM0-15 and MXCSR retained; caller restored.\r\n");
     } else {
         if (t->field) {
             out->OutputString(out,L"Mismatch: "); out->OutputString(out,t->source);
             out->OutputString(out,L" / "); out->OutputString(out,t->field);
+#if HV_WITH_EXIT_TRACE
             out->OutputString(out,L" ["); fp_word(out,t->index,2); out->OutputString(out,L"]\r\n");
             hex(out,L"Expected: ",t->expected); hex(out,L"Actual:   ",t->actual);
+#else
+            out->OutputString(out,L"\r\n");
+#endif
         }
+#if HV_WITH_EXIT_TRACE
         if (FIELD(UINT64,Rip)==FixedGuestGpa+FpLayout.fail)
             hex(out,L"L2 failure (generation:detail): ",FIELD(UINT64,Rax));
+#endif
         out->OutputString(out,L"FAIL: legacy vCPU context or checkpoint mismatch.\r\n");
     }
 }

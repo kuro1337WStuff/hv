@@ -30,9 +30,11 @@ static BOOLEAN gpr_layout_ok(UINTN length)
 }
 
 typedef struct {
+#if HV_WITH_EXIT_TRACE
     struct { UINT64 code, ip; } exits[GprEntries];
-    UINTN count, bad_round, bad_reg;
     UINT64 actual, expected;
+#endif
+    UINTN count, bad_round, bad_reg;
 } GprTrace;
 
 static BOOLEAN gpr_capture_ok(UINT8 *vmcb, const UINT64 frame[14], UINTN round, GprTrace *trace)
@@ -51,7 +53,9 @@ static BOOLEAN gpr_capture_ok(UINT8 *vmcb, const UINT64 frame[14], UINTN round, 
         }
         if (actual!=expected) {
             trace->bad_round=round; trace->bad_reg=reg;
+#if HV_WITH_EXIT_TRACE
             trace->actual=actual; trace->expected=expected;
+#endif
             return FALSE;
         }
     }
@@ -64,13 +68,16 @@ static void gpr_run(UINT8 *vmcb, UINT64 frame[14], BOOLEAN nrips, GprTrace *trac
     for (UINTN i=0; i<GprEntries; ++i) {
         FIELD(UINT64,ExitCode)=~0ull;
         RunGprGuest((UINTN)vmcb,frame);
-        trace->exits[i].code=FIELD(UINT64,ExitCode);
-        trace->exits[i].ip=FIELD(UINT64,Rip);
+        UINT64 code=FIELD(UINT64,ExitCode), ip=FIELD(UINT64,Rip);
+#if HV_WITH_EXIT_TRACE
+        trace->exits[i].code=code;
+        trace->exits[i].ip=ip;
+#endif
         ++trace->count;
-        if (i==2 || trace->exits[i].code!=0x72 || trace->exits[i].ip!=gpr_ip(gpr_sites[i])) break;
+        if (i==2 || code!=0x72 || ip!=gpr_ip(gpr_sites[i])) break;
         UINTN round=i+1;
         if (!gpr_capture_ok(vmcb,frame,round,trace)) break;
-        UINT64 resume_ip=nrips ? FIELD(UINT64,NextRip) : trace->exits[i].ip+2;
+        UINT64 resume_ip=nrips ? FIELD(UINT64,NextRip) : ip+2;
         if (resume_ip!=gpr_ip(gpr_after[i])) break;
         /* Emulate only this leaf. All other software-owned slots and RSP are
          * returned unmodified, not regenerated from the expected values. */
@@ -87,13 +94,17 @@ static void gpr_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
 {
     static CHAR16 *const names[]={L"RAX",L"RCX",L"RDX",L"RBX",L"RSP",L"RBP",L"RSI",L"RDI",
                                   L"R8",L"R9",L"R10",L"R11",L"R12",L"R13",L"R14",L"R15"};
+#if HV_WITH_EXIT_TRACE
     hex(out,L"VMRUN count: ",trace->count);
     for (UINTN i=0; i<trace->count; ++i) {
         hex(out,L"  EXITCODE: ",trace->exits[i].code);
         hex(out,L"  Guest RIP: ",trace->exits[i].ip);
     }
+#endif
     UINT64 code=FIELD(UINT64,ExitCode), ip=FIELD(UINT64,Rip), ax=FIELD(UINT64,Rax);
+#if HV_WITH_EXIT_TRACE
     hex(out,L"Final RAX: ",ax);
+#endif
     if (trace->count==3 && code==0x78 && ip==gpr_ip(GprPassHlt) && ax==0x50415353) {
         out->OutputString(out,L"PASS: integer GPRs survived both CPUID resumes.\r\n");
         return;
@@ -102,20 +113,26 @@ static void gpr_report(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINT8 *vmcb, const 
     if (round) {
         out->OutputString(out,L"FAIL: captured CPUID input state.\r\n");
         reg=trace->bad_reg;
+#if HV_WITH_EXIT_TRACE
         hex(out,L"  Actual: ",trace->actual);
         hex(out,L"  Expected: ",trace->expected);
+#endif
     } else if (code==0x78 && ip==gpr_ip(GprFailHlt) &&
                ((ax>>8)==1 || (ax>>8)==2) && (ax&255)<16) {
         out->OutputString(out,L"FAIL: guest detected wrong restored state.\r\n");
         round=(UINTN)(ax>>8); reg=(UINTN)(ax&255);
     } else {
         out->OutputString(out,L"FAIL: unexpected exit, RIP, resume target or marker.\r\n");
+#if HV_WITH_EXIT_TRACE
         hex(out,L"  nRIP: ",FIELD(UINT64,NextRip));
         hex(out,L"  EXITINFO1: ",FIELD(UINT64,Info1));
         hex(out,L"  EXITINFO2: ",FIELD(UINT64,Info2));
+#endif
         return;
     }
+#if HV_WITH_EXIT_TRACE
     hex(out,L"  Round: ",round);
+#endif
     out->OutputString(out,L"  Register: "); out->OutputString(out,names[reg]); out->OutputString(out,L"\r\n");
 }
 #endif
