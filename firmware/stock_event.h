@@ -26,7 +26,18 @@
  *  - a reflected INT3 followed, without any exit, by a second INT3 at the
  *    return address whose own delivery is interrupted is taken for the
  *    first one (possible only while the caller clears the #BP intercept for
- *    the entry that injects #BP).
+ *    the entry that injects #BP);
+ *  - INT1 (ICEBP, opcode F1h) is not intercepted, so its #DB is delivered by
+ *    the processor. If that delivery is interrupted, EXITINTINFO reports an
+ *    exception, type 3 vector 1 (§15.7.2), and it is queued and injected
+ *    again like any other fault or trap, at the saved RIP. That is the
+ *    whole event only if the saved RIP follows the INT1, which §15.12.2
+ *    states for trap-type #DB "whether indicated in EXITCODE or
+ *    EXITINTINFO" and §8.2.2 implies for INT1. The manual has no sentence
+ *    for this exact case, and §15.20 says EVENTINJ does not support the
+ *    #DB of an intercepted ICEBP. Were the saved RIP the INT1 itself, as it
+ *    is for INTn, the handler would run twice: once for the injected #DB
+ *    with that RIP, once when the INT1 executes again.
  */
 #ifndef HV_STOCK_EVENT_H
 #define HV_STOCK_EVENT_H

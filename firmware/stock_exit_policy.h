@@ -16,6 +16,14 @@
  * Base c26ac33 also set vector 3 bit 17 with the comment "VMMCALL"; Table
  * B-1 defines that bit as the POPF intercept (VMMCALL is vector 4 bit 1,
  * listed below) and no POPF handler ever existed, so it is not carried over.
+ * Base c26ac33 also set vector 4 bit 8, the ICEBP intercept, with no
+ * handler: the first guest INT1 (opcode F1h) stopped the run. It is not
+ * requested either. The processor then delivers the instruction's #DB
+ * through the guest IDT itself; that event does not trigger the #DB
+ * exception intercept of the row at 008h (§15.9 Table 15-7, §15.12.2), so
+ * it causes no exit at all. The other route, keeping the intercept and
+ * injecting the #DB, is one EVENTINJ does not support (§15.20: "Hypervisor
+ * software should emulate the injection of ICEBP").
  * Vector 5 (014h) is not listed here because each of its bits exists only
  * when the host CPU reports the instruction (STOCK_POLICY_VECTOR5_GATED). */
 #define STOCK_INTERCEPT_POLICY(X) \
@@ -48,7 +56,6 @@
     X(0x010,1u<<5,        "CLGI",                "SVM is not offered to the guest") \
     X(0x010,1u<<6,        "SKINIT",              "SVM is not offered to the guest") \
     X(0x010,1u<<7,        "RDTSCP",              "RDTSCP is not in the virtual CPU; TSC_AUX is not switched") \
-    X(0x010,1u<<8,        "ICEBP",               "undocumented debug trap") \
     X(0x010,1u<<9,        "WBINVD",              "global cache operation") \
     X(0x010,1u<<10,       "MONITOR",             "MONITOR/MWAIT are not in the virtual CPU") \
     X(0x010,1u<<11,       "MWAIT",               "MONITOR/MWAIT are not in the virtual CPU") \
