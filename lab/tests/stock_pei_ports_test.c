@@ -83,14 +83,30 @@ static int windows(Q35LowRam *ram_a, Q35LowRam *ram_b)
      * offset, foreign function/bus or truncated 64-bit GPA may alias. */
     CHECK(!mmio_write(&a,did,2,0) && mmio_eq(&a,did,1,0xc0));
     CHECK(read_refused(&a,pm+1,4) && read_refused(&a,pm,2) && read_refused(&a,acpi,4));
-    CHECK(read_refused(&a,pm+0x100,4) && read_refused(&a,pm+0x1000,4));
-    CHECK(read_refused(&a,pm+0x100000,4) && read_refused(&a,pm+UINT64_C(0x100000000),4));
+    /* Inside the enabled window an aligned read always completes, as a PCI
+     * bus scan requires: an absent function reads all ones (PCI Local Bus
+     * 3.0 §6.1, master abort) and a modelled function's extended config
+     * space reads zero (no extended capability list). Neither aliases
+     * PMBASE; a write to an absent function is dropped. */
+    CHECK(mmio_eq(&a,pm+0x100,4,0) && mmio_eq(&a,pm+0x1000,4,0xffffffff));
+    CHECK(mmio_eq(&a,pm+0x100000,4,0xffffffff) && mmio_eq(&a,pm+0x1000-0x40,2,0xffff));
+    CHECK(mmio_write(&a,pm+0x1000,4,0x1234) && mmio_eq(&a,pm+0x1000,4,0xffffffff) &&
+          mmio_eq(&a,pm,4,0x601));
+    /* Still refused: misaligned or 8-byte scans, a GPA past 4 GiB, and any
+     * scan on a board whose ECAM window is not enabled. */
+    CHECK(read_refused(&a,pm+0x1002,4) && read_refused(&a,pm+0x1001,2) &&
+          read_refused(&a,pm+0x1000,8));
+    CHECK(read_refused(&a,pm+UINT64_C(0x100000000),4) && read_refused(&b,pm+0x1000,4));
     CHECK(read_refused(&a,0xefffffff,2) && read_refused(&a,did+0x10000000,2));
     CHECK(read_refused(&a,gcs,1) && read_refused(&a,gcs+1,4) && read_refused(&a,gcs,8));
     CHECK(read_refused(&a,gcs+0x4000,4) && read_refused(&a,gcs-0x4000,4));
     CHECK(read_refused(&a,gcs+UINT64_C(0x100000000),4) && !mmio_write(&a,gcs,4,0));
     CHECK(out(&a,0xcf8,4,0x8000f840) && !out(&a,0xcfd,4,0) && !out(&a,0xcfc,2,0));
-    CHECK(out(&a,0xcf8,4,0x8000f844) && !out(&a,0xcfd,1,0x80));
+    /* Byte lane +1 selects the unmodelled LPC register 0x45: the write is
+     * dropped, not aliased onto ACPI_CNTL (checked below); a misaligned
+     * word on that lane is still refused. */
+    CHECK(out(&a,0xcf8,4,0x8000f844) && out(&a,0xcfd,1,0x80) && !out(&a,0xcfd,2,0x80) &&
+          read_eq(&a,0xcfc,1,0));
     CHECK(out(&a,0xcf8,4,0xf840) && !out(&a,0xcfc,4,0) && mmio_eq(&a,pm,4,0x601));
     CHECK(read_eq(&a,0xcf8,4,0xf840) && mmio_eq(&a,acpi,1,0));
 
