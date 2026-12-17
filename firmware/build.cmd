@@ -310,7 +310,7 @@ if "%STOCK_MODE%"=="release" (
   set "OPT=/O2"
 )
 rem HOOK (stock_smp.h): environment HV_STOCK_SMP=1 builds per-processor bring-up under its own names.
-rem Unset or 0 is the base image; any other value is refused, so no image can carry an -smp name over the empty hooks.
+rem Unset or 0 is the base image and 1 the SMP image; any other value is refused, so no image can carry an -smp name over the empty hooks.
 if defined STOCK_MODE if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" (echo HV_STOCK_SMP must be unset, 0 or 1. & exit /b 1)
 if defined STOCK_MODE if "%HV_STOCK_SMP%"=="1" (
   set "CASE_FLAGS=%CASE_FLAGS% /DHV_STOCK_SMP=1"

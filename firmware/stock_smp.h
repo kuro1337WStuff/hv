@@ -27,7 +27,10 @@
  * record and goes on, but cannot halt it. Such a processor may still be
  * running, and may after its TIMEOUT line adopt CR4/XCR0, set EFER.SVME,
  * run its one-instruction guest and park, also while the stock guest runs
- * on the BSP. It then writes only its own pages and its closed record. The
+ * on the BSP. It then writes only its own pages and its closed record, and
+ * its VMRUN sets Accessed/Dirty bits in the shared launch-test NPT
+ * ("Dirty/Accessed bits are set as needed in the nested page table", APM
+ * vol. 2 §15.25.7), which the BSP no longer uses after its own probe. The
  * STAGE in a TIMEOUT line is a snapshot, not a final state.
  * Failure to restore the BSP's own VM_HSAVE_PA stops the boot before AP
  * startup or entry to the stock guest.
@@ -39,8 +42,9 @@
  *
  * AMD APM vol. 2: §15.4 and §15.30.4 (EFER.SVME, VM_HSAVE_PA), §15.5
  * (VMRUN), §15.17 (GIF), §16.5 (INIT and STARTUP messages), §14.1.3 Table
- * 14-1 (after INIT: CR0 cleared except CD and NW, CR2/CR3/CR4 and EFER 0;
- * MTRRs, "Other Model-Specific Registers" and XCR0 "Not modified").
+ * 14-1 (after INIT: CR0 "CD and NW are unchanged, Bit 4 (reserved) = 1,
+ * All others = 0"; CR2/CR3/CR4 and EFER 0; MTRRs and XCR0 "Not modified";
+ * other MSRs "Not modified, except IbsBufferBase[IbsBufferEn] = 0").
  */
 #ifndef HV_STOCK_SMP_H
 #define HV_STOCK_SMP_H
@@ -357,7 +361,7 @@ static void stock_smp_report(UINTN slot, const char *timeout)
     if (timeout) { stock_uart(":"); stock_uart(timeout); stock_smp_kv(":STAGE=", c->stage); }
     else if (c->verdict != StockSmpAdmitted) {
         stock_uart(":REFUSED:"); stock_uart(stock_smp_admit_name(c->verdict));
-        /* Only these two refusals come after an EFER write: show whether SVME is clear. */
+        /* Only these two refusals come after stock_smp_enable's EFER write: show whether SVME is clear. */
         if (c->verdict == StockSmpEferStuck || c->verdict == StockSmpHsaveStuck) stock_smp_kv(":EFER=", c->efer);
     }
     else {
@@ -406,9 +410,10 @@ static void stock_smp_prepare_ap(UINTN slot)
  * 100 ms for each of three delivery-status waits (xAPIC mode), then at
  * most one second for its record. On a clock that stands still the wait
  * in progress ends on its poll count (stock_smp_wait_spins: 2 polls per
- * requested 100 ns tick, so up to 20,004,096 reference-counter reads for
- * the one-second wait) and AP start ends there; that is bounded, but how
- * long it takes depends on the cost of one read, which is not known here.
+ * requested 100 ns tick plus 4096, so up to 20,004,098 reference-counter
+ * reads for the one-second wait) and AP start ends there; that is bounded,
+ * but how long it takes depends on the cost of one read, which is not
+ * known here.
  * @return NULL to continue with the stock guest (including SMP off), or
  * a fatal reason if the BSP's VM_HSAVE_PA could not be restored. In that
  * case report only the BSP failure and return directly to host cleanup.
@@ -417,12 +422,18 @@ static void stock_smp_prepare_ap(UINTN slot)
  * `HV:SMP:SUMMARY` line. A wait that ended on its poll count adds
  * `HV:SMP:STOP:REFERENCE CLOCK` and ends AP start: no further processor
  * is sent INIT, and SUMMARY counts them as SKIPPED.
- * `HV:SMP:BSP:ROW` and `HV:SMP:BSP:MAP` come first, each before reads the
- * base image does not make on the BSP: the MTRR MSRs (FEh, 2FFh, 200h..,
- * 250h..26Fh) in the admission row, then the local APIC page and the
- * firmware's paging structures. The BSP's IDT is fail-stop, so if the
- * machine underneath answers one of those with #GP or #PF the boot halts
- * without a further line, and the last of these two markers says where. */
+ * Three markers precede steps the base image does not take on the BSP.
+ * Its IDT is fail-stop, so if the machine underneath answers one of them
+ * with #GP or #PF the boot halts without a further line, and the last
+ * marker says in which step:
+ *  - `HV:SMP:BSP:ROW` (only if SMP was not refused before this call):
+ *    the admission row, including the MTRR MSRs FEh, 2FFh, 200h..,
+ *    250h..26Fh.
+ *  - `HV:SMP:BSP:MAP` (only if that row was admitted): MSR 802h in x2APIC
+ *    mode or the local APIC page, the walks of the firmware's paging
+ *    structures, and the first write to the page below 1 MiB.
+ *  - `HV:SMP:BSP:PROBE` (after `HV:SMP:ROSTER` and the fill of the shared
+ *    pages): WRMSR VM_HSAVE_PA and the BSP's own VMRUN. */
 static const char *stock_smp_start(UINT8 *guest_vmcb)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
@@ -495,6 +506,7 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
           stock_smp_kv("HV:SMP:CPU=", 0); stock_smp_kv(":APIC=", bsp->apic_id); stock_uart(":SKIP:GUEST TLB CONTROL\r\n");
       } else {
           const UINT64 guest_hsave = (UINTN)w01_page(guest_vmcb, HostSave);
+          stock_uart("HV:SMP:BSP:PROBE\r\n");
           __writemsr(MSR_HSAVE, bsp->hsave);
           stock_smp_launch(0);
           const char *stop = stock_smp_finish_bsp_probe(&stock_smp_ops, guest_hsave, bsp->pass, &passed);
