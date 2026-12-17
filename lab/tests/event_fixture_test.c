@@ -13,7 +13,9 @@
  *    fixture assumes: a fetched page loses write, the write during a
  *    delivery is repaired by the lazy write owner and by no earlier owner,
  *    also with EXITINTINFO valid;
- *  - the event layer's answer to each of the four interrupted deliveries;
+ *  - the event layer's answer to each of the five interrupted deliveries,
+ *    and that the board leaves INT1 to the processor and answers the
+ *    guest's DR6 reads;
  *  - the board accepts the fixture's xAPIC stores, COM1 bytes and its
  *    APIC_BASE writes (same value retires, cleared enable bit stops).
  * No guest instruction runs: what a processor or an outer hypervisor
@@ -114,6 +116,7 @@ static void stock_uart_hex(UINT64 v) /* 16 upper-case digits, as the firmware pr
 
 #ifdef EVENT_FIXTURE_BLOB
 extern const UINT8 EfApicStore[], EfSoftSite[], EfBpSite[], EfUdSite[], EfHltSite[];
+extern const UINT8 EfIcebpSite[], EfIcebpNpfSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -122,11 +125,12 @@ extern const UINT8 EfApicStore[], EfSoftSite[], EfBpSite[], EfUdSite[], EfHltSit
 #define BP_AT ((size_t)(EfBpSite-EfStart))
 #define UD_AT ((size_t)(EfUdSite-EfStart))
 #define HLT_AT ((size_t)(EfHltSite-EfStart))
+#define ICEBP_NPF_AT ((size_t)(EfIcebpNpfSite-EfStart))
 #else
-/* Stand-in with the shape the builder needs: a first byte, four handler
- * offsets, four instruction sites. Its bytes never execute. */
-static const UINT8 stand_in[96]={0xfc,[32]=0xcd,0x41,[40]=0xcc,[48]=0x0f,0x0b,[55]=0xfb,0xf4,0xfa};
-static const EventFixtureGate stand_gates[]={{3,64},{6,72},{0x41,64},{0x42,80},{EF_GATE_DEFAULT,88}};
+/* Stand-in with the shape the builder needs: a first byte, five handler
+ * offsets, the instruction sites. Its bytes never execute. */
+static const UINT8 stand_in[96]={0xfc,[32]=0xcd,0x41,[40]=0xcc,[48]=0x0f,0x0b,[55]=0xfb,0xf4,0xfa,[60]=0xf1};
+static const EventFixtureGate stand_gates[]={{1,76},{3,64},{6,72},{0x41,64},{0x42,80},{EF_GATE_DEFAULT,88}};
 #define BLOB stand_in
 #define BLOB_BYTES sizeof(stand_in)
 #define GATES stand_gates
@@ -135,6 +139,7 @@ static const EventFixtureGate stand_gates[]={{3,64},{6,72},{0x41,64},{0x42,80},{
 #define BP_AT 40u
 #define UD_AT 48u
 #define HLT_AT 56u
+#define ICEBP_NPF_AT 60u
 #endif
 /* The one xAPIC store of the blob: mov dword ptr [rbx+rdx], eax. */
 static const UINT8 apic_store_insn[3]={0x89,0x04,0x13};
@@ -444,6 +449,29 @@ static int run(void)
     CHECK(!strcmp(push_fault(3,CODE+HLT_AT+1,0x80000042u),"lazy write"));
     CHECK(ev.queued==0x80000042u && ev.reinjected==3 && ev.reexecuted==1);
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000042u && !(FIELD(UINT32,IntControl)&(1u<<8)));
+
+    /* ICEBP: the cold VMCB does not request the INT1 intercept (010h bit 8),
+     * so the processor delivers its #DB (APM Vol. 2 §15.9 Table 15-7). A
+     * trap page whose RET was not executed is still writable: the first
+     * INT1 has no fault to take there. The blob's MOV RAX,DR6 before the
+     * INT1 and in its handler exits (20h + 6, EXITINFO1 = register number)
+     * and is answered from the VMCB. */
+    exited(0x400,0,0,CODE,0,0); FIELD(UINT64,Flags)=2;
+    CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
+    CHECK(!(FIELD(UINT32,SvmIntercepts)&(1u<<8)) && (FIELD(UINT32,0x004)&(1u<<6))); /* INT1 not requested; DR6 read is */
+    CHECK(writable(TRAP(4)) && !executable(TRAP(4)));
+    exited(0x26,0,0,CODE+ICEBP_NPF_AT,CODE+ICEBP_NPF_AT+3,0); FIELD(UINT64,Rax)=0x5a5a;
+    r=stock_exit_dr(vmcb,frame);
+    CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Rax)==0xffff0ff0u && FIELD(UINT64,Dr6)==0xffff0ff0u);
+    /* ICEBP-NPF: the push of the processor's own delivery faults. INT1 is
+     * an exception for EXITINTINFO (§15.7.2): type 3 vector 1, no error
+     * code. It is queued and injected again at the saved RIP, here the byte
+     * after the INT1 (§15.12.2, trap-type #DB). */
+    CHECK(BLOB[ICEBP_NPF_AT]==0xf1 && !arm(5));
+    CHECK(!strcmp(push_fault(5,CODE+ICEBP_NPF_AT+1,0x80000301u),"lazy write"));
+    CHECK(ev.queued==0x80000301u && ev.reinjected==4 && ev.reexecuted==1 && writable(TRAP(5)));
+    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+ICEBP_NPF_AT+1);
+    CHECK(writable(TRAP(4)) && !executable(TRAP(4))); /* the plain case's page was never armed */
     /* The handler's EOI, then the mask in ef_halt: no wake source is left. */
     exited(0x400,0,0,CODE,0,0); FIELD(UINT64,Flags)=2;
     CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
@@ -489,15 +517,23 @@ static int run(void)
     CHECK(!memcmp(EfApicStore,apic_store_insn,sizeof apic_store_insn) && EfApicStore[3]==0xc3);
     CHECK(EfSoftSite[0]==0xcd && EfBpSite[0]==0xcc && EfUdSite[0]==0x0f && EfUdSite[1]==0x0b);
     CHECK(EfHltSite[-1]==0xfb && EfHltSite[0]==0xf4 && EfHltSite[1]==0xfa); /* STI, HLT, CLI */
-    { unsigned bp=0, ud=0, soft=0, fallback=0, other=0;
+    /* Both INT1 sites follow the 16 bytes of ef_stack. Only the second is
+     * armed: CALL R10 (41 FF D2) before those bytes. The first has the last
+     * instruction of ef_dr6_before there, XOR R9D,R9D. */
+    { static const UINT8 call_r10[3]={0x41,0xff,0xd2}, xor_r9d[3]={0x45,0x33,0xc9};
+      CHECK(EfIcebpSite[0]==0xf1 && EfIcebpNpfSite[0]==0xf1 && EfIcebpSite<EfIcebpNpfSite);
+      CHECK(!memcmp(EfIcebpNpfSite-19,call_r10,3) && !memcmp(EfIcebpSite-19,xor_r9d,3));
+      CHECK(!memcmp(EfIcebpNpfSite-16,EfIcebpSite-16,16)); }
+    { unsigned db=0, bp=0, ud=0, soft=0, fallback=0, other=0;
       for (size_t i=0;i<GATE_COUNT;++i) {
-          if (GATES[i].vector==3) ++bp;
+          if (GATES[i].vector==1) ++db;
+          else if (GATES[i].vector==3) ++bp;
           else if (GATES[i].vector==6) ++ud;
           else if (GATES[i].vector==EfSoftSite[1]) ++soft;
           else if (GATES[i].vector==EF_GATE_DEFAULT) ++fallback;
           else { ++other; CHECK(GATES[i].vector>=0x20 && GATES[i].vector<0xf0); } /* the timer's: an APIC vector below class 15 */
       }
-      CHECK(bp==1 && ud==1 && soft==1 && fallback==1 && other==1 && EfSoftSite[1]>=0x20); }
+      CHECK(db==1 && bp==1 && ud==1 && soft==1 && fallback==1 && other==1 && EfSoftSite[1]>=0x20); }
 #endif
     return 0;
 }
@@ -530,9 +566,9 @@ int main(int argc, char **argv)
     dram=(UINT8 *)(((UINTN)reserve+Q35_LOW_DRAM_ALIGNMENT-1)&~(UINTN)(Q35_LOW_DRAM_ALIGNMENT-1));
     if (builder_refusals() || run()) return 1;
 #ifdef EVENT_FIXTURE_BLOB
-    puts("event fixture: PASS (assembled guest; image and start state; NPT owners; four interrupted deliveries; xAPIC, COM1, APIC_BASE)");
+    puts("event fixture: PASS (assembled guest; image and start state; NPT owners; five interrupted deliveries; INT1 not intercepted; xAPIC, COM1, APIC_BASE)");
 #else
-    puts("event fixture: PASS (stand-in blob; image and start state; NPT owners; four interrupted deliveries; xAPIC, COM1, APIC_BASE)");
+    puts("event fixture: PASS (stand-in blob; image and start state; NPT owners; five interrupted deliveries; INT1 not intercepted; xAPIC, COM1, APIC_BASE)");
 #endif
     return 0;
 }

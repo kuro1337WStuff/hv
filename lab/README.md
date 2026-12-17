@@ -270,6 +270,8 @@ The W01 pack command performs this structural readback automatically. For indepe
 
 The guest prints on the board's COM1, so its `EVENT:FIXTURE:` lines share the serial log with the hypervisor's `HV:` lines. It rewrites `APIC_BASE` with the value it read. It then raises four events whose delivery takes a nested page fault on the first push of the interrupt frame. Before each event it executes the `RET` at the start of a fresh page, which the stock policy then keeps read+execute and not writable, and points `RSP` at the end of that page. The fault leaves `EXITINTINFO` valid, the ordinary page owner makes the page writable, and the event layer has to finish the delivery: by letting `INT 41h` re-execute (type 4), by injecting the intercepted `#BP` and `#UD` again (type 3), and by injecting the xAPIC timer vector it had armed as a virtual interrupt (type 0). Each handler must run exactly once with the expected return `RIP` and stack. NMI (type 2) is not covered.
 
+Last it executes `INT1` (ICEBP, opcode `F1h`) twice. The board does not request that intercept, and the `#DB` of an `INT1` does not trigger the `#DB` exception intercept either (AMD64 APM Vol. 2 §15.9 Table 15-7, §15.12.2), so the processor delivers it. The first `INT1` runs on a writable stack: no exit belongs to its delivery, and no `HV:` line. The second runs on an armed page like the four events above, and `EXITINTINFO` reports it as an exception, type 3 vector 1 (§15.7.2), which the event layer injects again. In both cases the vector 1 handler must run once with the byte after the `INT1` as return `RIP` (§8.2.2), and `DR6` as the handler reads it must equal `DR6` read before the instruction: §13.1.1.3 defines no status bit for `INT1`.
+
 A passing run contains these lines in this order, with other `HV:` lines between them:
 
 ```text
@@ -285,13 +287,21 @@ HV:EVT:ID:EX=0000000000000400:EI=........80000306:Q=0000000080000306:RIP=<ud>
 EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=UD
 HV:EVT:ID:EX=0000000000000400:EI=........80000042:Q=0000000080000042:RIP=<hlt + 1>
 EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=TIMER
+EVENT:FIXTURE:SITES:ICEBP=<icebp>:ICEBP-NPF=<icebp-npf>
+EVENT:FIXTURE:DR6:OK:CASE=ICEBP:DR6=00000000FFFF0FF0
+EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=ICEBP
+HV:EVT:ID:EX=0000000000000400:EI=........80000301:Q=0000000080000301:RIP=<icebp-npf + 1>
+EVENT:FIXTURE:DR6:OK:CASE=ICEBP-NPF:DR6=00000000FFFF0FF0
+EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=ICEBP-NPF
 EVENT:FIXTURE:PASS
 HV:STOCK:STOP:GUEST HLT
 ```
 
 `HV:MSR:SAME` is the hypervisor's record of a `WRMSR` it accepted because the value equals the row's fixed value in the MSR contract (`APIC_BASE` today). It prints the MSR, the count so far and the guest `RIP` for the first four such writes of a run, in every `l1-stock-uefi` build, so a Windows boot that rewrites `APIC_BASE` shows it too.
 
-Both halves are needed. An `EVENT:FIXTURE:REINJECT:OK` line without its `HV:EVT:ID` line means the delivery was not interrupted, so nothing was re-injected; the guest cannot see that. The upper half of `EI` is undefined when the event has no error code. A failed part prints `EVENT:FIXTURE:REINJECT:FAIL:COUNT=...` or `EVENT:FIXTURE:APICBASE:SAME:FAIL:...` and the run ends with one `EVENT:FIXTURE:FAIL:<part>` line per failed part instead of `EVENT:FIXTURE:PASS`. All lines are listed at the top of `event_guest.asm`.
+Both halves are needed. An `EVENT:FIXTURE:REINJECT:OK` line without its `HV:EVT:ID` line means the delivery was not interrupted, so nothing was re-injected; the guest cannot see that. The reverse holds for the first `INT1`: between the `SITES:ICEBP` line and `DELIVER:OK` there must be no `HV:EVT:ID` line, no `HV:EXC=0000000000000001` line and no stop. An `HV:UNH:UNREQUESTED:...:K=VMEXIT_ICEBP` stop there means the outer hypervisor reported the intercept although it was not requested.
+
+The manual has no sentence for the `RIP` saved when the delivery of an `INT1` is interrupted; the expected line follows §15.12.2, which puts it after the instruction for trap-type `#DB`. If it is the `INT1` itself instead, the `HV:EVT:ID` line shows `RIP=<icebp-npf>`, the handler runs twice and the guest prints `EVENT:FIXTURE:REINJECT:FAIL:COUNT=0000000000000002:CASE=ICEBP-NPF:...` and `EVENT:FIXTURE:FAIL:ICEBP-NPF`. The upper half of `EI` is undefined when the event has no error code. A failed part prints `EVENT:FIXTURE:REINJECT:FAIL:COUNT=...`, `EVENT:FIXTURE:DELIVER:FAIL:COUNT=...`, `EVENT:FIXTURE:DR6:FAIL:...` or `EVENT:FIXTURE:APICBASE:SAME:FAIL:...` and the run ends with one `EVENT:FIXTURE:FAIL:<part>` line per failed part instead of `EVENT:FIXTURE:PASS`. All lines are listed at the top of `event_guest.asm`.
 
 `firmware\build.cmd l1-stock-uefi debug event-fixture-negative` builds `build\hv-l1-stock-uefi-debug-event-fixture-negative.iso`. Its guest only writes `APIC_BASE` with the enable bit cleared, which the board must refuse. Expected: `HV:EVT:FIXTURE:MODE=0000000000000002:...`, `EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE`, then `HV:UNH:EX=000000000000007C:...:RCX=000000000000001B:RAX=00000000FEE00100:K=VMEXIT_MSR` and `HV:STOCK:STOP:MSR WRITE REFUSED`. `EVENT:FIXTURE:FAIL:NEGATIVE` means the write was accepted. This image never prints `EVENT:FIXTURE:PASS`.
 
@@ -302,7 +312,7 @@ cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\event_fixture_test.c
 cl /nologo /std:c11 /O2 /W4 /WX /TC /DEVENT_FIXTURE_BLOB lab\tests\event_fixture_test.c /link build\stock-uefi-debug-event-fixture\event_guest.obj
 ```
 
-`lab/tests/event_fixture_replay.py` executes the assembled guest under Unicorn 2.1.4 on the image that second build writes, with a model of the board's page rights, devices and event delivery. It checks the serial lines above and that the guest's verdict fails when the model loses an event, delivers one twice, takes the timer vector at the `HLT`, changes `APIC_BASE` or accepts the cleared enable bit:
+`lab/tests/event_fixture_replay.py` executes the assembled guest under Unicorn 2.1.4 on the image that second build writes, with a model of the board's page rights, devices and event delivery. It checks the serial lines above and that the guest's verdict fails when the model loses an event, delivers one twice, takes the timer vector at the `HLT`, completes the interrupted `INT1` with the address of the `INT1`, changes `DR6` at the `INT1`, changes `APIC_BASE` or accepts the cleared enable bit:
 
 ```powershell
 .\event_fixture_test.exe --image build\event_fixture.img

@@ -9,20 +9,27 @@ runs here. A small model stands in for the stock board:
   and not executable until the page is fetched from, then read+execute, then
   writable and executable once it is written (stock_lazy_exec_page,
   stock_lazy_write_page);
-- COM1 output, the xAPIC registers the guest uses, APIC_BASE and CR8;
+- COM1 output, the xAPIC registers the guest uses, APIC_BASE, CR8 and reads
+  of DR6;
 - event delivery through the guest IDT (AMD64 APM Vol. 2 section 8.9.3),
   which Unicorn leaves to the caller. A delivery whose stack page is
   read+execute is recorded as an interrupted delivery, the page is made
   writable, and the delivery is then completed once, which is what the
-  hypervisor's event layer has to achieve.
+  hypervisor's event layer has to achieve;
+- INT1 (opcode F1h) as a trap through vector 1 that changes no DR6 bit, which
+  is how this file reads APM Vol. 2 sections 8.2.2 and 13.1.1.3. Unicorn
+  does not deliver it.
 
-It checks the guest's logic: its serial lines, that every case of part 2
-really starts its delivery on a page it may not write, that the guest writes
-no trap page before the event, and that its verdict fails when the model
-loses an event, delivers one twice, delivers the timer vector at the HLT,
-changes APIC_BASE under a same-value write or accepts the cleared enable bit.
+It checks the guest's logic: its serial lines, that every case of part 2 and
+the second INT1 really start their delivery on a page they may not write and
+the first INT1 does not, that the guest writes no trap page before the
+event, and that its verdict fails when the model loses an event, delivers
+one twice, delivers the timer vector at the HLT, completes an interrupted
+INT1 with the address of the INT1 itself, changes DR6 at the INT1, changes
+APIC_BASE under a same-value write or accepts the cleared enable bit.
 It cannot show what a processor or an outer hypervisor reports in
-EXITINTINFO; that is what the fixture image is booted for.
+EXITINTINFO, which RIP it saves or what DR6 holds; that is what the fixture
+image is booted for.
 
 Input: the image written by the host control built with the assembled guest
 (see lab/tests/event_fixture_test.c):
@@ -43,6 +50,8 @@ IMAGE = ROOT / 'build' / 'event_fixture.img'
 PAGE = 0x1000
 APIC = 0xFEE00000
 APIC_BASE_VALUE = 0xFEE00900  # stock_exit_msr.h, row 1Bh
+DR6_RESET = 0xFFFF0FF0        # fixed_vmcb.h
+MOV_RAX_DR6 = b'\x0f\x21\xf0'
 STATE = ('cr0', 'cr3', 'cr4', 'efer', 'rip', 'rsp', 'rflags', 'gdt_base', 'idt_base',
          'gdt_limit', 'idt_limit', 'rbx', 'rcx', 'rsi', 'rdi')
 RW, RX, RWX = 'rw', 'rx', 'rwx'
@@ -55,7 +64,11 @@ class Stop(Exception):
 class Board:
     """One run of the guest. `faults` selects deliberate model defects:
     'lose:<vector>', 'twice:<vector>', 'timer-at-hlt', 'msr-changes',
-    'accept-disable'."""
+    'accept-disable', 'icebp-rollback' (an interrupted INT1 delivery is
+    completed with the address of the INT1 as return RIP, so the INT1
+    executes again), 'icebp-at-site' (every INT1 is delivered once, with its
+    own address as return RIP), 'dr6-step' (the INT1 sets DR6.BS),
+    'wrong-rsp:<vector>' (the frame holds an RSP 8 below the real one)."""
 
     def __init__(self, image, mode=1, faults=()):
         data = Path(image).read_bytes()
@@ -70,6 +83,8 @@ class Board:
         self.delivered = []       # vectors delivered through the IDT
         self.apic = {'svr': 0xFF, 'lvt': 0x10000, 'divide': 0, 'count': 0, 'armed': False, 'isr': None}
         self.apic_base = APIC_BASE_VALUE
+        self.dr6 = DR6_RESET
+        self.int1_done = set()    # 'icebp-at-site': INT1 addresses already delivered
         self.same_writes = 0
         self.tpr = 0
         self.again = None         # (return rip, vector, kind) for the 'twice' defect
@@ -159,6 +174,7 @@ class Board:
             return
         code = bytes(m.mem_read(address, min(size, 4)))
         if code[:2] in (b'\x0f\x32', b'\x0f\x30') or code == b'\x44\x0f\x22\xc0' or \
+                code[:3] == MOV_RAX_DR6 or code[:1] == b'\xf1' or \
                 (code[:1] == b'\xf4' and 'timer-at-hlt' in self.faults and self.timer_vector() is not None):
             self.pending = ('insn', code)
             m.emu_stop()
@@ -196,7 +212,8 @@ class Board:
             self.rights[page] = RWX
         if self.rights.get((top - 40) & ~(PAGE - 1)) not in (RW, RWX) or self.rights.get(page) not in (RW, RWX):
             raise Stop('interrupt frame outside guest memory')
-        m.mem_write(top - 40, struct.pack('<5Q', rip, 0x08, flags, old, 0x10))
+        shown = old - 8 if 'wrong-rsp:%x' % vector in self.faults else old
+        m.mem_write(top - 40, struct.pack('<5Q', rip, 0x08, flags, shown, 0x10))
         self.reg(x.UC_X86_REG_RSP, top - 40)
         self.reg(x.UC_X86_REG_EFLAGS, flags & ~0x10300)  # IF, TF, RF
         self.reg(x.UC_X86_REG_RIP, handler)
@@ -241,6 +258,24 @@ class Board:
         code = pending[1]
         if code[:1] == b'\xf4':                     # defect: vector taken at the HLT, inside the STI shadow
             self.deliver(self.timer_vector(), 'intr', rip)
+            return True
+        if code[:1] == b'\xf1':                     # INT1: trap, the pushed rip is past it
+            if 'icebp-at-site' in self.faults:
+                if rip in self.int1_done:
+                    self.reg(x.UC_X86_REG_RIP, rip + 1)
+                else:
+                    self.int1_done.add(rip)
+                    self.deliver(1, 'exception', rip)
+                return True
+            if 'dr6-step' in self.faults:
+                self.dr6 |= 0x4000
+            stack = ((self.reg(x.UC_X86_REG_RSP) & ~0xF) - 8) & ~(PAGE - 1)
+            rollback = 'icebp-rollback' in self.faults and self.rights.get(stack) == RX
+            self.deliver(1, 'exception', rip if rollback else rip + 1)
+            return True
+        if code[:3] == MOV_RAX_DR6:
+            self.reg(x.UC_X86_REG_RAX, self.dr6)
+            self.reg(x.UC_X86_REG_RIP, rip + 3)
             return True
         if code == b'\x44\x0f\x22\xc0':             # mov cr8, rax
             self.tpr = (self.reg(x.UC_X86_REG_RAX) & 0xF) << 4
@@ -291,34 +326,45 @@ class EventFixtureReplay(unittest.TestCase):
         lines = b.lines()
         sites = hexes(lines[0])
         self.assertTrue(lines[0].startswith('EVENT:FIXTURE:SITES:SOFT='))
-        self.assertEqual(lines[1:], [
+        self.assertEqual(lines[1:6], [
             'EVENT:FIXTURE:APICBASE:SAME:OK:A=00000000FEE00900:B=00000000FEE00900',
             'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=SOFT',
             'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=BP',
             'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=UD',
-            'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=TIMER',
+            'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=TIMER'])
+        self.assertTrue(lines[6].startswith('EVENT:FIXTURE:SITES:ICEBP='))
+        icebp = hexes(lines[6])  # keys ICEBP and NPF (of ICEBP-NPF)
+        self.assertEqual(lines[7:], [
+            'EVENT:FIXTURE:DR6:OK:CASE=ICEBP:DR6=00000000FFFF0FF0',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=ICEBP',
+            'EVENT:FIXTURE:DR6:OK:CASE=ICEBP-NPF:DR6=00000000FFFF0FF0',
+            'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=ICEBP-NPF',
             'EVENT:FIXTURE:PASS', ''])
         trap = b.cpu['rsi']
         # Each case started its delivery on its own read+execute page. The
         # third field is the return RIP the delivery pushes: past the INT n
-        # and the INT3, at the UD2, past the HLT.
+        # and the INT3, at the UD2, past the HLT, past the INT1. The first
+        # INT1 is not in the list: its page was never fetched from.
         self.assertEqual(b.interrupted, [
             ('soft', 0x41, sites['SOFT'] + 2, trap),
             ('exception', 3, sites['BP'] + 1, trap + PAGE),
             ('exception', 6, sites['UD'], trap + 2 * PAGE),
-            ('intr', 0x42, sites['HLT'] + 1, trap + 3 * PAGE)])
-        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42])
+            ('intr', 0x42, sites['HLT'] + 1, trap + 3 * PAGE),
+            ('exception', 1, icebp['NPF'] + 1, trap + 5 * PAGE)])
+        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1])
+        self.assertEqual(bytes(b.m.mem_read(icebp['ICEBP'], 1)) + bytes(b.m.mem_read(icebp['NPF'], 1)), b'\xf1\xf1')
+        self.assertEqual(b.rights[trap + 4 * PAGE], RW)
         self.assertEqual(b.stray_writes, [])
         self.assertEqual(b.same_writes, 1)
         # Final stop: halted with IF = 0 and no wake source.
         self.assertEqual(b.stop, 'GUEST HLT')
         self.assertFalse(b.reg(x.UC_X86_REG_EFLAGS) & 0x200)
         self.assertTrue(b.apic['lvt'] & 0x10000 and b.apic['isr'] is None and b.tpr == 0xF0)
-        # Rights at the end: only the code page and the four trap pages were
-        # ever fetched from; the code page was never written.
+        # Rights at the end: only the code page and five of the six trap
+        # pages were ever fetched from; the code page was never written.
         code = b.cpu['rip'] & ~(PAGE - 1)
         self.assertEqual(b.rights[code], RX)
-        self.assertEqual([p for p, r in b.rights.items() if r == RWX], [trap + n * PAGE for n in range(4)])
+        self.assertEqual([p for p, r in b.rights.items() if r == RWX], [trap + n * PAGE for n in (0, 1, 2, 3, 5)])
 
     def test_negative_mode_stops_at_the_write(self):
         b = self.run_board(mode=2)
@@ -354,6 +400,64 @@ class EventFixtureReplay(unittest.TestCase):
             self.assertIn('COUNT=0000000000000002:CASE=%s:' % case, bad[0])
             self.assertEqual(lines[-2], 'EVENT:FIXTURE:FAIL:' + case)
             self.assertNotIn('EVENT:FIXTURE:PASS', lines)
+
+    def test_lost_int1_fails_both_of_its_cases(self):
+        lines = self.run_board(faults=['lose:1']).lines()
+        self.assertIn('EVENT:FIXTURE:DR6:FAIL:CASE=ICEBP:DR6=0000000000000000:WANT=00000000FFFF0FF0', lines)
+        self.assertIn('EVENT:FIXTURE:DR6:FAIL:CASE=ICEBP-NPF:DR6=0000000000000000:WANT=00000000FFFF0FF0', lines)
+        self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=ICEBP:')]), 1, lines)
+        self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:REINJECT:FAIL:COUNT=0000000000000000:CASE=ICEBP-NPF:')]), 1, lines)
+        self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:ICEBP', 'EVENT:FIXTURE:FAIL:ICEBP-NPF', ''])
+
+    def test_int1_delivered_twice_fails_the_plain_case(self):
+        lines = self.run_board(faults=['twice:1']).lines()
+        self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000002:CASE=ICEBP:')]), 1, lines)
+        self.assertIn('EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=ICEBP-NPF', lines)
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:ICEBP', ''])
+
+    def test_interrupted_int1_completed_at_the_int1_fails_with_two_entries(self):
+        b = self.run_board(faults=['icebp-rollback'])
+        lines = b.lines()
+        site = hexes(lines[6])['NPF']
+        # The completed delivery pushed the address of the INT1; the handler
+        # returned to it and it raised a second #DB.
+        self.assertEqual(b.interrupted[-1], ('exception', 1, site, b.cpu['rsi'] + 5 * PAGE))
+        self.assertEqual(b.delivered[-3:], [1, 1, 1])
+        self.assertIn('EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=ICEBP', lines)
+        bad = [l for l in lines if ':REINJECT:FAIL:' in l]
+        self.assertEqual(len(bad), 1, lines)
+        self.assertIn('COUNT=0000000000000002:CASE=ICEBP-NPF:RIP=%016X:WANT=%016X:' % (site + 1, site + 1), bad[0])
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:ICEBP-NPF', ''])
+
+    def test_int1_delivered_with_its_own_address_fails_both_cases(self):
+        b = self.run_board(faults=['icebp-at-site'])
+        lines = b.lines()
+        site = hexes(lines[6])
+        top = b.cpu['rsi'] + 5 * PAGE  # end of the fifth trap page
+        self.assertEqual([l for l in lines if ':FAIL:COUNT=' in l], [
+            'EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000001:CASE=ICEBP:RIP=%016X:WANT=%016X:RSP=%016X:WANT=%016X' % (
+                site['ICEBP'], site['ICEBP'] + 1, top, top),
+            'EVENT:FIXTURE:REINJECT:FAIL:COUNT=0000000000000001:CASE=ICEBP-NPF:RIP=%016X:WANT=%016X:RSP=%016X:WANT=%016X' % (
+                site['NPF'], site['NPF'] + 1, top + PAGE, top + PAGE)])
+        self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:ICEBP', 'EVENT:FIXTURE:FAIL:ICEBP-NPF', ''])
+
+    def test_wrong_pushed_rsp_fails_its_case(self):
+        for vector, cases in ((0x41, ['SOFT']), (1, ['ICEBP', 'ICEBP-NPF'])):
+            b = self.run_board(faults=['wrong-rsp:%x' % vector])
+            lines = b.lines()
+            bad = [l for l in lines if ':FAIL:COUNT=' in l]
+            self.assertEqual(len(bad), len(cases), lines)
+            for n, case in enumerate(cases):
+                self.assertIn('COUNT=0000000000000001:CASE=%s:' % case, bad[n])
+                got = hexes(bad[n].split(':RSP=')[0] + ':X=' + bad[n].split(':RSP=')[1])
+                self.assertEqual(got['X'] + 8, got['WANT'])
+            self.assertEqual(lines[-len(cases) - 1:-1], ['EVENT:FIXTURE:FAIL:' + c for c in cases])
+
+    def test_dr6_changed_by_the_int1_fails_its_case(self):
+        lines = self.run_board(faults=['dr6-step']).lines()
+        self.assertIn('EVENT:FIXTURE:DR6:FAIL:CASE=ICEBP:DR6=00000000FFFF4FF0:WANT=00000000FFFF0FF0', lines)
+        self.assertIn('EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=ICEBP', lines)
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:ICEBP', ''])
 
     def test_timer_taken_at_the_hlt_fails_with_its_rip(self):
         b = self.run_board(faults=['timer-at-hlt'])
