@@ -83,11 +83,10 @@ static int windows(Q35LowRam *ram_a, Q35LowRam *ram_b)
      * offset, foreign function/bus or truncated 64-bit GPA may alias. */
     CHECK(!mmio_write(&a,did,2,0) && mmio_eq(&a,did,1,0xc0));
     CHECK(read_refused(&a,pm+1,4) && read_refused(&a,pm,2) && read_refused(&a,acpi,4));
-    /* Inside the enabled window an aligned read always completes, as a PCI
-     * bus scan requires: an absent function reads all ones (PCI Local Bus
-     * 3.0 §6.1, master abort) and a modelled function's extended config
-     * space reads zero (no extended capability list). Neither aliases
-     * PMBASE; a write to an absent function is dropped. */
+    /* Inside the enabled window an aligned read always completes, as a
+     * bus scan requires (q35_pci_register): an absent function reads all
+     * ones and a modelled function's extended config space reads zero.
+     * Neither aliases PMBASE; a write to an absent function is dropped. */
     CHECK(mmio_eq(&a,pm+0x100,4,0) && mmio_eq(&a,pm+0x1000,4,0xffffffff));
     CHECK(mmio_eq(&a,pm+0x100000,4,0xffffffff) && mmio_eq(&a,pm+0x1000-0x40,2,0xffff));
     CHECK(mmio_write(&a,pm+0x1000,4,0x1234) && mmio_eq(&a,pm+0x1000,4,0xffffffff) &&
@@ -164,9 +163,22 @@ int main(void)
     CHECK(out(&a,0x21,1,0xff) && read_eq(&a,0xa1,1,0));
     CHECK(out(&a,0xa1,1,0xff) && read_eq(&a,0x21,1,0xff) && read_eq(&a,0xa1,1,0xff));
     CHECK(read_eq(&b,0x21,1,0) && read_eq(&b,0xa1,1,0));
-    CHECK(!out(&a,0x21,2,0) && !out(&a,0xa0,1,0x11));
+    CHECK(!out(&a,0x21,2,0) && !out(&a,0xa0,2,0x11));
     CHECK(!stock_pei_port(&a,0xa1,2,1,&untouched) && untouched==0xcafef00d);
     CHECK(read_eq(&a,0x21,1,0xff) && read_eq(&a,0xa1,1,0xff));
+    /* The OS reprograms the pair with its own vector bases. ICW1 clears
+     * only that chip's mask (8259A initialization sequence); a restart or
+     * an OCW in the middle of ICW2-4 is refused and changes nothing; the
+     * other chip and the other board are untouched. */
+    CHECK(out(&a,0xa0,1,0x11) && !out(&a,0xa0,1,0x11) && !out(&a,0xa0,1,0x20));
+    CHECK(read_eq(&a,0x21,1,0xff) && read_eq(&b,0xa1,1,0));
+    CHECK(out(&a,0xa1,1,0x70) && !out(&a,0xa0,1,0x0b) && out(&a,0xa1,1,0x02) &&
+          out(&a,0xa1,1,0x01));
+    CHECK(read_eq(&a,0xa1,1,0) && read_eq(&a,0x21,1,0xff));
+    /* Ready again: the data port is the mask, and an EOI or read-register
+     * command is accepted without touching either mask. */
+    CHECK(out(&a,0xa1,1,0xff) && out(&a,0xa0,1,0x20) && out(&a,0x20,1,0x0b));
+    CHECK(!out(&a,0x20,2,0x20) && read_eq(&a,0x21,1,0xff) && read_eq(&a,0xa1,1,0xff));
     uint64_t ns = 0;
     CHECK(!stock_pei_port(&a,0x608,4,1,&untouched) && untouched==0xcafef00d);
     CHECK(out(&a,0xcf8,4,0x80000000) && read_eq(&a,0xcfe,2,0x29c0));
@@ -184,7 +196,11 @@ int main(void)
     ns=280; CHECK(read_eq(&a,0x608,4,1) && read_eq(&a,0x608,4,1));
     ns=UINT64_C(5000000000); CHECK(read_eq(&a,0x608,4,(5u*3579545u)&0xffffffu));
     CHECK(out(&a,0xcf8,4,0x8000f840) && !out(&a,0xcfc,4,0));
+    /* Absent 00:02.0 scans as all ones through CFC, as through ECAM. With
+     * the CF8 enable bit clear the data port decodes nothing. */
     CHECK(out(&a,0xcf8,4,0x80001000) && read_eq(&a,0xcf8,4,0x80001000));
+    CHECK(read_eq(&a,0xcfc,4,0xffffffff) && read_eq(&a,0xcfe,2,0xffff));
+    CHECK(out(&a,0xcf8,4,0x00001000));
     CHECK(!stock_pei_port(&a,0xcfc,4,1,&untouched) && untouched==0xcafef00d);
     CHECK(out(&a,0xcf8,4,0x8000f844) && out(&a,0xcfc,1,0));
     CHECK(!stock_pei_port(&a,0x608,4,1,&untouched) && untouched==0xcafef00d);
@@ -214,8 +230,21 @@ int main(void)
     CHECK(!stock_pei_port(&a,0xcd8,1,1,&untouched) && untouched==0xcafef00d);
     CHECK(!out(&a,0x514,4,0x200000) && !out(&a,0x518,4,0x400000));
 
+    /* File directory (QEMU fw_cfg: big-endian count, then 64-byte entries
+     * of size, select, reserved, name): etc/ramfb, the ACPI tables blob
+     * and its loader script. The first entry is the 28-byte ramfb latch. */
     CHECK(out(&a,0x510,2,0x19));
-    for (unsigned i=0;i<4;++i) CHECK(read_eq(&a,0x511,1,0));
+    {
+        static const uint8_t head[]={0,0,0,3, 0,0,0,28, 0,0x22, 0,0,
+                                     'e','t','c','/','r','a','m','f','b',0};
+        for (unsigned i=0;i<sizeof(head);++i) CHECK(read_eq(&a,0x511,1,head[i]));
+    }
+    /* The directory is read-only, a write-only-latch item rejects bytes
+     * past its 28, and an unknown item reads as zeros. */
+    CHECK(!out(&a,0x511,1,0x5a));
+    CHECK(out(&a,0x510,2,0x22));
+    for (unsigned i=0;i<28;++i) CHECK(out(&a,0x511,1,0));
+    CHECK(!out(&a,0x511,1,0));
     CHECK(out(&a,0x510,2,0xffff) && read_eq(&a,0x511,1,0));
     CHECK(out(&a,0x70,1,0x35) && read_eq(&a,0x71,1,0x7f));
     CHECK(!out(&a,0x71,1,0x00) && read_eq(&a,0x71,1,0x7f));
@@ -223,6 +252,6 @@ int main(void)
     CHECK(!stock_pei_port(&a,0x71,1,1,&untouched) && untouched==0xcafef00d);
     CHECK(!stock_fw_cfg_input(&a,receive,&sink));
     CHECK(out(&b,0x510,2,0) && read_eq(&b,0x511,1,'Q'));
-    puts("stock PEI ports: fw_cfg signature, PIO revision, one BSP, empty directory; no hotplug or DMA");
+    puts("stock PEI ports: fw_cfg signature, PIO revision, one BSP, three-file directory; no hotplug or DMA");
     return 0;
 }

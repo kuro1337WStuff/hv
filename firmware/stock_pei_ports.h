@@ -269,15 +269,18 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
         *value = 2;
         return 1;
     }
-    /* SEC masks both PICs before programming the xAPIC. Only scalar IMR
-     * transactions are admitted; do not expose the Linux fixture's fixed
-     * vector setup, or pretend to acknowledge or deliver interrupts. */
+    /* SEC masks both PICs before programming the xAPIC; later firmware and
+     * the OS run the full ICW sequence and send OCWs. This board delivers
+     * nothing through the 8259 pair, so it uses the unrouted write
+     * (pic8259.h) rather than the Linux fixture's pinned vector setup. A
+     * one-byte read the model refuses (command port, or a data port during
+     * ICW programming) returns zero: no IRR/ISR is modelled. */
     if (port == PIC8259_MASTER_CMD || port == PIC8259_MASTER_DATA ||
         port == PIC8259_SLAVE_CMD || port == PIC8259_SLAVE_DATA) {
         uint8_t byte;
-        if (!input) return pic8259_write(&board->pic,port,bytes,(uint8_t)*value);
+        if (!input) return pic8259_write_unrouted(&board->pic,port,bytes,(uint8_t)*value);
         if (!pic8259_read(&board->pic,port,bytes,&byte)) {
-            if (bytes==1) { *value=0; return 1; } /* command-port read */
+            if (bytes==1) { *value=0; return 1; }
             return 0;
         }
         *value=byte;
