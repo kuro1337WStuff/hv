@@ -2,7 +2,9 @@
 
 Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; host-only checks are labeled separately. Neither qualifies the 9950X3D deployment target on bare metal.
 
-**Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
+**Start here:** [Current status, feature trials and integration order](status.md). The numbered sections further down describe the first integrated baseline, through 041. `main` now also carries the stock-board line recorded in [223](trials/223.md). Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
+
+**[223 · Windows 10 reached a logged-on desktop under VMware nested SVM, one vCPU](trials/223.md) — VMware bench, not the Hyper-V campaign.** Six development boots and one boot of committed source (`e164214`) ended with three accepted CPL 3 diagnostic-wire requests and no stop line. The committed-source boot before it stopped on an unhandled POPF intercept. One passing boot of committed source, no guest-log readback for it; W04 and W05 are not declared passed.
 
 **[222 · A host model of AMD-Vi tables, page tables and start order](trials/222.md) — host only.** At `a961ff2` the four host tests exited 0 against synthetic IVRS tables and a fake register file. Four review findings are open. No IOMMU was programmed, no real IVRS table was read and no isolation is claimed.
 
