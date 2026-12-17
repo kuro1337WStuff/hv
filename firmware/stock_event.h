@@ -13,7 +13,8 @@
  *
  * Per entry the caller runs: stock_event_exited() once after #VMEXIT,
  * then its exit dispatch (stock_event_exit(), stock_event_exception()),
- * then stock_event_enter() once immediately before VMRUN.
+ * then stock_event_enter() once immediately before VMRUN, then the
+ * per-entry gate stock_event_entry_legal().
  *
  * Known limits (no single-step is used; every case is a delay or an early
  * end of NMI blocking, never a lost event):
@@ -164,6 +165,28 @@ static inline int stock_event_controls_legal(uint64_t int_ctl, uint32_t intercep
     int window=((uint32_t)int_ctl&(StockEvtVIrq|StockEvtVIgnTpr))==(StockEvtVIrq|StockEvtVIgnTpr);
     return !(fixed3&STOCK_EVENT_DYNAMIC_INTERCEPTS) && (intercepts3&~STOCK_EVENT_DYNAMIC_INTERCEPTS)==fixed3 &&
            stock_event_int_ctl_legal(int_ctl) && window==((intercepts3&StockEvtVintrIntercept)!=0);
+}
+
+/** IRET intercept request of the state `e` under VMCB 060h[31:0] `ctl`:
+ * an EVENTINJ NMI is being handled (NMI-blocked), its IRET has not been
+ * intercepted yet, and vNMI (which tracks the blocking in hardware) is off. */
+static inline int stock_event_iret_wanted(const StockEvents *e, uint32_t ctl)
+{
+    return e->nmi_blocked && !e->iret_wait && !(ctl&StockEvtVNmiEnable);
+}
+
+/** Per-entry gate with the state: stock_event_controls_legal(), and the two
+ * dynamic intercept bits are exactly the ones stock_event_enter() requests
+ * for `e` (VINTR with the window, IRET per stock_event_iret_wanted), so a
+ * VINTR or IRET intercept nobody requested refuses the entry like any other
+ * changed intercept bit. Call between stock_event_enter() and VMRUN. Pure
+ * query. */
+static inline int stock_event_entry_legal(const StockEvents *e, uint64_t int_ctl, uint32_t intercepts3, uint32_t fixed3)
+{
+    uint32_t wanted=(e->window?(uint32_t)StockEvtVintrIntercept:0u)|
+                    (stock_event_iret_wanted(e,(uint32_t)int_ctl)?(uint32_t)StockEvtIretIntercept:0u);
+    return stock_event_controls_legal(int_ctl,intercepts3,fixed3) &&
+           (intercepts3&STOCK_EVENT_DYNAMIC_INTERCEPTS)==wanted;
 }
 
 /** Exception classes of the double-fault rule (APM vol. 2 §8.2.9). */
@@ -364,7 +387,7 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
     if (want_window) { ctl|=StockEvtVIrq|StockEvtVIgnTpr|StockEvtVPrio; vector=0; intercepts|=StockEvtVintrIntercept; }
     else if (armed) ctl|=StockEvtVIrq|((vector>>4)<<16);
     else vector=0;
-    if (e->nmi_blocked && !e->iret_wait && !(ctl&StockEvtVNmiEnable)) intercepts|=StockEvtIretIntercept;
+    if (stock_event_iret_wanted(e,ctl)) intercepts|=StockEvtIretIntercept;
     STOCK_EVT(uint64_t,StockEvtIntCtl)=ctl|((uint64_t)vector<<32);
     STOCK_EVT(uint32_t,StockEvtIntercepts3)=intercepts;
     return 0;

@@ -1,0 +1,9 @@
+{
+  "title": "W04 Windows paging-mode query return",
+  "records": [
+    {"label": "Paging query returned five-level paging inactive", "scope": "nested", "status": "passed", "trial": "163", "commit": "5c09dc5c61e0", "source": "journal/trials/163.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "163", "commit": "5c09dc5c61e0", "source": "journal/trials/163.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "163", "commit": "5c09dc5c61e0", "source": "journal/trials/163.md"}
+  ],
+  "comparisons": []
+}

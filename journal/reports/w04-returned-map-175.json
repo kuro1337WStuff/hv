@@ -1,0 +1,10 @@
+{
+  "title": "W04 returned memory map and descriptor use",
+  "records": [
+    {"label": "Return a valid map from nonempty GetMemoryMap", "scope": "nested", "status": "passed", "trial": "175", "commit": "591641677fd6", "source": "journal/trials/175.md"},
+    {"label": "Windows used the first descriptor type", "scope": "nested", "status": "passed", "trial": "175", "commit": "591641677fd6", "source": "journal/trials/175.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "175", "commit": "591641677fd6", "source": "journal/trials/175.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "175", "commit": "591641677fd6", "source": "journal/trials/175.md"}
+  ],
+  "comparisons": []
+}

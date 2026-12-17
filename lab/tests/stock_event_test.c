@@ -42,7 +42,7 @@ static void exit_with(uint64_t exitintinfo, uint64_t rip, int virq_taken)
 static const char *run(void)
 {
     const char *stop=stock_event_enter(&ev,vmcb,&apic);
-    return !stop && !gate() ? "GATE REJECTS ENTER" : stop;
+    return !stop && !(gate() && stock_event_entry_legal(&ev,ctl(),icpt(),FIXED3)) ? "GATE REJECTS ENTER" : stop;
 }
 static const char *left(void) { return stock_event_exited(&ev,vmcb,&apic); }
 static uint64_t image(unsigned type, unsigned vector, int has_error, uint32_t error)
@@ -304,6 +304,16 @@ int main(void)
     CHECK(!stock_event_controls_legal(StockEvtVIntrMasking|StockEvtVIrq|StockEvtVIgnTpr|StockEvtVPrio,FIXED3,FIXED3));
     CHECK(!stock_event_controls_legal(StockEvtVIntrMasking,FIXED3^1u,FIXED3) && !stock_event_controls_legal(StockEvtVIntrMasking,FIXED3,FIXED3|StockEvtVintrIntercept));
     CHECK(stock_event_controls_legal(StockEvtVIntrMasking,FIXED3|StockEvtIretIntercept,FIXED3));
+    /* With the state, each dynamic intercept is admitted exactly while it is requested. */
+    cold(StockEvtCpuNrips); CHECK(!run() && icpt()==FIXED3);
+    CHECK(!stock_event_entry_legal(&ev,ctl(),FIXED3|StockEvtIretIntercept,FIXED3));     /* no NMI handler is running */
+    apic.nmi=1; CHECK(!run() && ev.nmi_blocked && icpt()==(FIXED3|StockEvtIretIntercept));
+    CHECK(!stock_event_entry_legal(&ev,ctl(),FIXED3,FIXED3));                           /* its IRET must be watched */
+    exit_with(0,0x5040,0); CHECK(!left() && stock_event_exit(&ev,vmcb,0x74,&stop) && !stop);
+    CHECK(!stock_event_entry_legal(&ev,ctl(),icpt(),FIXED3) && !run() && icpt()==FIXED3); /* stale until the next enter */
+    cold(StockEvtCpuNrips); request(0x51); STOCK_EVT(uint64_t,StockEvtRflags)=2;
+    CHECK(!run() && ev.window); ev.window=0;
+    CHECK(gate() && !stock_event_entry_legal(&ev,ctl(),icpt(),FIXED3));                 /* a window nobody requested */
     /* AVIC is a recorded gate only. */
     cold(StockEvtCpuNrips); CHECK(stock_event_avic_reported(&ev)==0);
     cold(StockEvtCpuAvic|StockEvtCpuX2Avic); CHECK(stock_event_avic_reported(&ev)==3 && !run() && !(ctl()&(3u<<30)));

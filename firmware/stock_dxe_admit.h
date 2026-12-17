@@ -13,26 +13,6 @@ static UINT64 stock_lazy_stage;
 static UINT64 stock_dxe_deferred[256];
 static unsigned stock_dxe_deferred_count;
 
-static UINT64 stock_dxe_next_pool;
-static UINT64 stock_dxe_window_get(UINT8 *vmcb, UINT64 window, BOOLEAN create, UINT64 **pt_out)
-{
-    if (!vmcb || !stock_dxe_window_ok(window)) return 0;
-    UINT64 ti=stock_dxe_window_find(window);
-    if (!ti && create) {
-        if (window==0x7f400000ull) ti=StockDxePt;
-        else if (window==0x7f600000ull) ti=StockDxe2Pt;
-        else if (window==0x7fe00000ull) ti=StockDxe3Pt;
-        else {
-            if (stock_dxe_next_pool>=StockDxePoolPages) return 0;
-            ti=StockDxePool+stock_dxe_next_pool++;
-            volatile UINT64 *page=(volatile UINT64 *)w01_page(vmcb,ti);
-            for (UINTN i=0;i<512;++i) page[i]=0;
-        }
-        if (!stock_dxe_window_add(window,ti)) return 0;
-    }
-    if (pt_out) *pt_out=ti?w01_table(vmcb,ti):NULL;
-    return ti;
-}
 static BOOLEAN stock_dxe_window_table(UINT8 *vmcb, UINT64 window, UINT64 **pt_out)
 {
     UINT64 ti=stock_dxe_window_get(vmcb,window,FALSE,pt_out);
@@ -62,7 +42,7 @@ static BOOLEAN stock_dxe_restore_deferred(UINT8 *vmcb, UINT64 fault_page, BOOLEA
         *leaf=(stock_ram.backing_pa+page)|(stock_dxe_is_exec_any(page)?5ull:(W01_NX|7ull));
     }
     stock_dxe_deferred_count=0;
-    FIELD(UINT8,TlbControl)=1;
+    stock_npt_flush(vmcb);
     return TRUE;
 }
 static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT64 page)
@@ -81,7 +61,7 @@ static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT64 page)
      * from the image section manifest and restores RO+execute text. */
     *leaf=rw;
     stock_lazy_write_last_page=page;
-    FIELD(UINT8,TlbControl)=1;
+    stock_npt_flush(vmcb);
     return TRUE;
 }
 static BOOLEAN stock_dxe_rebuild_window(UINT8 *vmcb, UINT64 window, UINT64 base)
@@ -117,7 +97,7 @@ static BOOLEAN stock_dxe_rebuild_window(UINT8 *vmcb, UINT64 window, UINT64 base)
         UINT64 gpa=window+i*W01Page;
         pt[i]=(stock_ram.backing_pa+gpa)|(stock_dxe_is_exec_any(gpa)?5ull:(W01_NX|7ull));
     }
-    FIELD(UINT8,TlbControl)=1;
+    stock_npt_flush(vmcb);
     return TRUE;
 }
 static BOOLEAN stock_activate_dxe(UINT8 *vmcb)
@@ -226,7 +206,7 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb)
     stock_lazy_dbg_pde=pd?pd[(window>>21)&511]:0;
     if (cur!=rw && cur!=rx && cur!=0) { stock_lazy_stage=6; return FALSE; }
     *leaf=rx;
-    FIELD(UINT8,TlbControl)=1;
+    stock_npt_flush(vmcb);
     return TRUE;
 }
 /** A write to a lazily admitted RX page flips only that page to RW+NX; the
@@ -279,11 +259,11 @@ static BOOLEAN stock_lazy_write_page(UINT8 *vmcb)
     UINT64 cur=*leaf&~0x60ull;
     UINT64 back=stock_ram.backing_pa+page;
     UINT64 rx=back|5ull;
-    if (cur==0) { *leaf=back|(W01_NX|7ull); FIELD(UINT8,TlbControl)=1; return TRUE; }
+    if (cur==0) { *leaf=back|(W01_NX|7ull); stock_npt_flush(vmcb); return TRUE; }
     if (cur!=rx && cur!=(back|(W01_NX|7ull)) && cur!=(back|3ull) && cur!=(back|7ull)) return FALSE;
     *leaf=back|7ull;
     stock_lazy_write_last_page=page;
-    FIELD(UINT8,TlbControl)=1;
+    stock_npt_flush(vmcb);
     return TRUE;
 }
 #endif

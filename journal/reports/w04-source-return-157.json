@@ -1,0 +1,9 @@
+{
+  "title": "W04 registered source Device Path return",
+  "records": [
+    {"label": "Registered Device Path returned to Windows", "scope": "nested", "status": "passed", "trial": "157", "commit": "789b03ad774b", "source": "journal/trials/157.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "157", "commit": "789b03ad774b", "source": "journal/trials/157.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "157", "commit": "789b03ad774b", "source": "journal/trials/157.md"}
+  ],
+  "comparisons": []
+}
