@@ -18,9 +18,16 @@
  *
  * What a map request can never do, whatever the caller asks:
  *  - target a hypervisor-private frame, or a frame of this tree itself;
- *  - target a frame an IVMD block marks IR=IW=0 for the device (Table 112);
- *  - place anything other than the identity, with the IVMD's permissions,
- *    at a DVA an IVMD block requires to be a unity mapping, or remove it;
+ *  - target a frame an IVMD block marks IR=IW=0 for the device (section
+ *    5.2.2.2, page 308);
+ *  - target a frame of an IVMD block with a permission the block's IR/IW
+ *    flags do not grant, at any DVA (Table 113, page 309: the flags apply
+ *    to the memory block whether or not Unity is set);
+ *  - reach the memory of an IVMD block that requires a unity mapping other
+ *    than by the identity with the block's permissions: not at that DVA
+ *    with another target, not from another DVA, and not removed (Table
+ *    113, Unity: "virtual addresses must be the same value as physical
+ *    addresses");
  *  - use, as DVA or as SPA, the MSI window FEE0_0000h-FEEF_FFFFh (a DMA
  *    there is an interrupt message, sections 2.1.4.2 and 2.2.9) or the
  *    HyperTransport special range FD_0000_0000h-FF_FFFF_FFFFh (section
@@ -94,13 +101,14 @@ typedef enum {
     AMD_VI_PT_TABLE_FRAME,     /**< SPA is a frame of this page table pool */
     AMD_VI_PT_PRIVATE_FRAME,   /**< SPA is a hypervisor-private frame */
     AMD_VI_PT_IVMD_FORBIDDEN,  /**< SPA is in an IVMD block with IR=IW=0 */
-    AMD_VI_PT_UNITY_CONFLICT,  /**< DVA is in a unity range and the request is not that identity */
+    AMD_VI_PT_IVMD_PERMISSION, /**< SPA is in an IVMD block whose IR/IW do not grant a requested permission */
+    AMD_VI_PT_UNITY_CONFLICT,  /**< DVA or SPA is in a unity range and the request is not that identity */
     AMD_VI_PT_UNITY_REQUIRED,  /**< unmap would remove part of a unity range */
     AMD_VI_PT_ALREADY_MAPPED,  /**< a page of the DVA range is already mapped */
     AMD_VI_PT_NOT_MAPPED,      /**< unmap of a page that is not mapped */
     AMD_VI_PT_POOL_EXHAUSTED,  /**< not enough free table pages for the request */
     AMD_VI_PT_POLICY_FULL,     /**< policy holds AMD_VI_PT_POLICY_MAX_SPANS already */
-    AMD_VI_PT_SPAN_CONFLICT    /**< a unity range overlaps a private/forbidden/other unity range */
+    AMD_VI_PT_SPAN_CONFLICT    /**< a unity range overlaps a range it cannot coexist with */
 } AmdViPtStatus;
 
 /** Stable name of a status. */
@@ -123,6 +131,7 @@ static inline const char *amd_vi_pt_status_name(AmdViPtStatus status)
     case AMD_VI_PT_TABLE_FRAME: return "TABLE_FRAME";
     case AMD_VI_PT_PRIVATE_FRAME: return "PRIVATE_FRAME";
     case AMD_VI_PT_IVMD_FORBIDDEN: return "IVMD_FORBIDDEN";
+    case AMD_VI_PT_IVMD_PERMISSION: return "IVMD_PERMISSION";
     case AMD_VI_PT_UNITY_CONFLICT: return "UNITY_CONFLICT";
     case AMD_VI_PT_UNITY_REQUIRED: return "UNITY_REQUIRED";
     case AMD_VI_PT_ALREADY_MAPPED: return "ALREADY_MAPPED";
@@ -137,8 +146,9 @@ static inline const char *amd_vi_pt_status_name(AmdViPtStatus status)
 /** What a span of system physical memory means to a domain. */
 typedef enum {
     AMD_VI_SPAN_PRIVATE = 1,  /**< hypervisor-private: never a mapping target */
-    AMD_VI_SPAN_UNITY,        /**< IVMD unity/exclusion: DVA == SPA with @c perms, not removable */
-    AMD_VI_SPAN_FORBIDDEN     /**< IVMD IR=IW=0: never a mapping target for this domain */
+    AMD_VI_SPAN_UNITY,        /**< IVMD unity/exclusion: reached only as DVA == SPA with @c perms, not removable */
+    AMD_VI_SPAN_FORBIDDEN,    /**< IVMD IR=IW=0: never a mapping target for this domain */
+    AMD_VI_SPAN_LIMITED       /**< IVMD without Unity, IR or IW alone: a target at any DVA, with at most @c perms */
 } AmdViSpanKind;
 
 /** A 4K-aligned inclusive SPA range [first, last]. */
@@ -146,7 +156,7 @@ typedef struct {
     uint64_t first;
     uint64_t last;
     uint8_t kind;   /**< AmdViSpanKind */
-    uint8_t perms;  /**< UNITY: AMD_VI_PERM_* required; else 0 */
+    uint8_t perms;  /**< UNITY: the AMD_VI_PERM_* the identity carries; LIMITED: the most a mapping may carry; else 0 */
 } AmdViSpan;
 
 /** The memory rules of one domain (one page table tree). */
@@ -199,9 +209,14 @@ static inline AmdViPtStatus amd_vi_pt_policy_init(AmdViPtPolicy *policy, unsigne
 
 /* Append a span after checking it against the ones already present. An
  * identical span is accepted without being stored twice. A unity range may
- * not overlap private or forbidden memory, nor a different unity range:
- * firmware would be demanding device access to memory that must stay out
- * of reach, and that is reported, not resolved. */
+ * not overlap private or forbidden memory, nor a LIMITED range that does
+ * not grant its permissions: firmware would be demanding device access to
+ * memory that must stay out of reach, and that is reported, not resolved.
+ * Two different unity ranges that overlap are refused as well, even with
+ * equal permissions (ranges are not merged; a limit of this model, not a
+ * rule of the specification). PRIVATE, FORBIDDEN and LIMITED ranges may
+ * overlap each other: every one of them is checked on each map request, so
+ * the strictest applies. */
 static inline AmdViPtStatus amd_vi_pt_policy_add(AmdViPtPolicy *policy, uint64_t first, uint64_t last,
                                                  AmdViSpanKind kind, unsigned perms)
 {
@@ -216,7 +231,13 @@ static inline AmdViPtStatus amd_vi_pt_policy_add(AmdViPtPolicy *policy, uint64_t
         const AmdViSpan *s = &policy->spans[i];
         if (s->first == first && s->last == last && s->kind == kind && s->perms == perms) return AMD_VI_PT_OK;
         if (!amd_vi_ranges_meet(first, last, s->first, s->last)) continue;
-        if (kind == AMD_VI_SPAN_UNITY || s->kind == AMD_VI_SPAN_UNITY) return AMD_VI_PT_SPAN_CONFLICT;
+        if (kind == AMD_VI_SPAN_UNITY && s->kind == AMD_VI_SPAN_LIMITED) {
+            if (perms & ~(unsigned)s->perms) return AMD_VI_PT_SPAN_CONFLICT;
+        } else if (kind == AMD_VI_SPAN_LIMITED && s->kind == AMD_VI_SPAN_UNITY) {
+            if (s->perms & ~perms) return AMD_VI_PT_SPAN_CONFLICT;
+        } else if (kind == AMD_VI_SPAN_UNITY || s->kind == AMD_VI_SPAN_UNITY) {
+            return AMD_VI_PT_SPAN_CONFLICT;
+        }
     }
     if (policy->count >= AMD_VI_PT_POLICY_MAX_SPANS) return AMD_VI_PT_POLICY_FULL;
     policy->spans[policy->count].first = first;
@@ -246,7 +267,8 @@ static inline AmdViPtStatus amd_vi_pt_policy_add_private(AmdViPtPolicy *policy, 
 }
 
 /**
- * Add the IVMD requirements that apply to one device (Tables 112/113).
+ * Add the IVMD requirements that apply to one device (section 5.2.2.2,
+ * pages 307-309, Tables 112/113).
  *
  * @param ivrs         A description with status OK.
  * @param pci_segment  Segment of the device.
@@ -255,14 +277,28 @@ static inline AmdViPtStatus amd_vi_pt_policy_add_private(AmdViPtPolicy *policy, 
  *                     device's source DeviceID if it differs (IVMD blocks
  *                     may name either, section 5.2.2.2).
  *
- * Per applicable block, memory block rounded out to 4K:
- *  - ExclusionRange=1: a unity range, read and write. The exclusion range
- *    register is never programmed by this hypervisor; an identity mapping
- *    gives the device the same untranslated view of that memory.
+ * Per applicable block, memory block rounded out to 4K (Table 112 allows
+ * rounding the length up; a 4K leaf grants the whole page either way):
+ *  - ExclusionRange=1: a unity range, read and write (Table 113: IR, IW
+ *    and Unity are ignored). The exclusion range register is never
+ *    programmed by this hypervisor; an identity mapping gives the device
+ *    the same untranslated view of that memory. Refusing other DVAs for
+ *    that memory, as for any unity range, is stricter than the
+ *    specification asks for an exclusion range.
  *  - Unity=1: a unity range with the block's IR/IW.
- *  - IR=IW=0: forbidden as a mapping target.
- *  - otherwise (readable/writable, any address): no constraint, nothing
- *    is added.
+ *  - Unity=0, IR=IW=0: forbidden as a mapping target (page 308: "not to
+ *    be mapped into the peripheral device address space").
+ *  - Unity=0, IR or IW alone: a LIMITED range. Table 113 defines IW=0 as
+ *    "not writeable" and IR=0 as "not readable" for the memory block, and
+ *    Unity=0 as "any virtual address translation may be used": the block
+ *    may be a mapping target at any DVA, but never with the permission
+ *    its flags withhold.
+ *  - Unity=0, IR=IW=1: readable and writable at any address; nothing is
+ *    withheld, nothing is added.
+ *
+ * Nothing here maps a non-unity block: the specification does not say
+ * that system software must give the device a translation for it, and the
+ * DVA would be the caller's choice.
  *
  * @return OK, or NULL_ARGUMENT / OVERFLOW / SPA_RANGE / MSI_HOLE / HT_HOLE /
  *         SPAN_CONFLICT / POLICY_FULL. All or nothing: on refusal the
@@ -286,14 +322,12 @@ static inline AmdViPtStatus amd_vi_pt_policy_add_ivmd(AmdViPtPolicy *policy, con
         if (u->flags & AMD_VI_IVMD_FLAG_EXCLUSION) {
             kind = AMD_VI_SPAN_UNITY;
             perms = AMD_VI_PERM_READ | AMD_VI_PERM_WRITE;
-        } else if (u->flags & AMD_VI_IVMD_FLAG_UNITY) {
-            kind = AMD_VI_SPAN_UNITY;
+        } else {
             if (u->flags & AMD_VI_IVMD_FLAG_IR) perms |= AMD_VI_PERM_READ;
             if (u->flags & AMD_VI_IVMD_FLAG_IW) perms |= AMD_VI_PERM_WRITE;
-        } else if (!(u->flags & (AMD_VI_IVMD_FLAG_IR | AMD_VI_IVMD_FLAG_IW))) {
-            kind = AMD_VI_SPAN_FORBIDDEN;
-        } else {
-            continue;
+            if (u->flags & AMD_VI_IVMD_FLAG_UNITY) kind = AMD_VI_SPAN_UNITY;
+            else if (perms == (AMD_VI_PERM_READ | AMD_VI_PERM_WRITE)) continue;
+            else kind = perms ? AMD_VI_SPAN_LIMITED : AMD_VI_SPAN_FORBIDDEN;
         }
         status = amd_vi_round_out(u->start, u->length, &first, &last);
         if (status == AMD_VI_PT_OK) status = amd_vi_pt_policy_add(policy, first, last, kind, perms);
@@ -439,11 +473,16 @@ static inline AmdViPtStatus amd_vi_pt_check_map(const AmdViPt *pt, const AmdViPt
     if (amd_vi_ranges_meet(spa, spa_last, pt->pool_spa, pool_last)) return AMD_VI_PT_TABLE_FRAME;
     for (uint32_t i = 0; i < policy->count; ++i) {
         const AmdViSpan *s = &policy->spans[i];
+        const int target = amd_vi_ranges_meet(spa, spa_last, s->first, s->last);
         if (s->kind == AMD_VI_SPAN_UNITY) {
-            if (amd_vi_ranges_meet(dva, dva_last, s->first, s->last) && (spa != dva || perms != s->perms))
+            /* The range is reached only by the identity: neither another
+             * target at its DVAs nor its frames from another DVA. */
+            if ((target || amd_vi_ranges_meet(dva, dva_last, s->first, s->last)) && (spa != dva || perms != s->perms))
                 return AMD_VI_PT_UNITY_CONFLICT;
-        } else if (amd_vi_ranges_meet(spa, spa_last, s->first, s->last)) {
-            return s->kind == AMD_VI_SPAN_PRIVATE ? AMD_VI_PT_PRIVATE_FRAME : AMD_VI_PT_IVMD_FORBIDDEN;
+        } else if (target) {
+            if (s->kind == AMD_VI_SPAN_PRIVATE) return AMD_VI_PT_PRIVATE_FRAME;
+            if (s->kind == AMD_VI_SPAN_FORBIDDEN) return AMD_VI_PT_IVMD_FORBIDDEN;
+            if (perms & ~(unsigned)s->perms) return AMD_VI_PT_IVMD_PERMISSION;
         }
     }
     status = amd_vi_pt_check_free(pt, dva, dva_last, needed);
@@ -495,8 +534,8 @@ static inline void amd_vi_pt_commit_map(AmdViPt *pt, uint64_t dva, uint64_t spa,
  * @return OK, or the first failing check in this order: NULL_ARGUMENT,
  *         ADDRESS_WIDTH, PERMISSION, EMPTY, ALIGNMENT, OVERFLOW, DVA_RANGE,
  *         SPA_RANGE, MSI_HOLE, HT_HOLE, TABLE_FRAME, then per policy span
- *         UNITY_CONFLICT / PRIVATE_FRAME / IVMD_FORBIDDEN, then
- *         ALREADY_MAPPED, POOL_EXHAUSTED.
+ *         UNITY_CONFLICT / PRIVATE_FRAME / IVMD_FORBIDDEN /
+ *         IVMD_PERMISSION, then ALREADY_MAPPED, POOL_EXHAUSTED.
  *
  * All or nothing: on refusal no entry and no pool page has changed. On an
  * enabled IOMMU a new mapping needs no invalidation unless the unit

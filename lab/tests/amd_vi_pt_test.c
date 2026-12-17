@@ -361,6 +361,16 @@ static void ivmd_ranges(void)
     refused_unmap(&pt, &policy, UINT64_C(0x7a001000), 0x1000, AMD_VI_PT_UNITY_REQUIRED);
     refused_unmap(&pt, &policy, UINT64_C(0x7a002000), 0x2000, AMD_VI_PT_UNITY_REQUIRED);
     REFUSED_MAP(&pt, &policy, UINT64_C(0x7a000000), UINT64_C(0x7a000000), 0x3000, R | W, ALREADY_MAPPED);
+    /* Nor reached from another DVA (Table 113: virtual addresses must be
+     * the same value as physical addresses), with its permissions or less;
+     * the read-only range does not become writable through a second DVA. */
+    REFUSED_MAP(&pt, &policy, 0x900000, UINT64_C(0x7a001000), 0x1000, R | W, UNITY_CONFLICT);
+    REFUSED_MAP(&pt, &policy, 0x900000, UINT64_C(0x7a002000), 0x2000, R, UNITY_CONFLICT);   /* runs out of it */
+    REFUSED_MAP(&pt, &policy, 0x900000, UINT64_C(0x7b000000), 0x1000, R | W, UNITY_CONFLICT); /* exclusion block */
+    REFUSED_MAP(&pt, &policy, 0x900000, UINT64_C(0x7d000000), 0x1000, R | W, UNITY_CONFLICT);
+    REFUSED_MAP(&pt, &policy, 0x900000, UINT64_C(0x7d000000), 0x1000, R, UNITY_CONFLICT);
+    CHECK(amd_vi_pt_map(&pt, &policy, 0x900000, UINT64_C(0x7a003000), 0x1000, R | W) == AMD_VI_PT_OK); /* next frame */
+    CHECK(amd_vi_pt_unmap(&pt, &policy, 0x900000, 0x1000) == AMD_VI_PT_OK);
     {
         const AmdViPt was = pt;
         snapshot();
@@ -477,6 +487,109 @@ static void ivmd_ranges(void)
     CHECK(amd_vi_pt_map(&pt, &policy, 0x10000, BIT(36) - 0x1000, 0x1000, R) == AMD_VI_PT_OK);
 }
 
+/* No present leaf in the tree targets [first, last] with a permission
+ * outside @p allowed. */
+static void expect_ceiling(const AmdViPt *pt, uint64_t first, uint64_t last, unsigned allowed)
+{
+    for (size_t i = 0; i < (size_t)pt->pages_used * 512; ++i) {
+        const uint64_t e = pool[i], target = e & FRAME;
+        if (!(e & 1) || ((e >> 9) & 7) != 0 || target < first || target > last) continue;
+        CHECK(!((e & BIT(61)) && !(allowed & R)));
+        CHECK(!((e & BIT(62)) && !(allowed & W)));
+    }
+}
+
+/* Table 113 with Unity=0: "any virtual address translation may be used",
+ * yet IR and IW still say what the device may do with the memory block. A
+ * block that is readable but not writeable must not become writable
+ * because the caller picked another DVA for it. */
+static void ivmd_permissions(void)
+{
+    static AmdViIvrs d;
+    AmdViPt pt;
+    AmdViPtPolicy policy;
+    memset(&d, 0, sizeof(d));
+    d.status = AMD_VI_IVRS_OK;
+    add_block(&d, 0x21, 0x02, 0x0400, 0x0400, 0, 0x300000, 0x1000);            /* IR alone: read only, any DVA */
+    add_block(&d, 0x21, 0x04, 0x0400, 0x0400, 0, UINT64_C(0x310800), 0x1000);  /* IW alone, rounds out to two pages */
+    add_block(&d, 0x21, 0x06, 0x0400, 0x0400, 0, 0x320000, 0x1000);            /* IR and IW: nothing withheld */
+
+    /* The review's counterexample: an otherwise empty policy. */
+    CHECK(amd_vi_pt_policy_init(&policy, 48) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_policy_add_ivmd(&policy, &d, 0, 0x0400) == AMD_VI_PT_OK && policy.count == 2);
+    CHECK(policy.spans[0].kind == AMD_VI_SPAN_LIMITED && policy.spans[0].first == 0x300000 &&
+          policy.spans[0].last == 0x300fff && policy.spans[0].perms == R);
+    CHECK(policy.spans[1].kind == AMD_VI_SPAN_LIMITED && policy.spans[1].first == 0x310000 &&
+          policy.spans[1].last == 0x311fff && policy.spans[1].perms == W);
+    fresh(&pt, POOL_PAGES, 4, 4);
+    REFUSED_MAP(&pt, &policy, 0x200000, 0x300000, 0x1000, R | W, IVMD_PERMISSION);   /* the counterexample */
+    REFUSED_MAP(&pt, &policy, 0x200000, 0x300000, 0x1000, W, IVMD_PERMISSION);
+    REFUSED_MAP(&pt, &policy, 0x300000, 0x300000, 0x1000, R | W, IVMD_PERMISSION);   /* the identity is no exception */
+    REFUSED_MAP(&pt, &policy, 0x200000, 0x2ff000, 0x2000, R | W, IVMD_PERMISSION);   /* runs into it */
+    REFUSED_MAP(&pt, &policy, 0x200000, 0x300000, 0x2000, R | W, IVMD_PERMISSION);   /* runs out of it */
+    CHECK(leaves(&pt) == 0 && pt.pages_used == 1);
+    /* Read only, it may be mapped, at any DVA and more than once. */
+    CHECK(amd_vi_pt_map(&pt, &policy, 0x200000, 0x300000, 0x1000, R) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_map(&pt, &policy, 0x300000, 0x300000, 0x1000, R) == AMD_VI_PT_OK);
+    expect(&pt, 0x200000, 0x300000, R);
+    expect(&pt, 0x300000, 0x300000, R);
+    /* The write-only block, both of its rounded-out pages. */
+    REFUSED_MAP(&pt, &policy, 0x400000, 0x310000, 0x1000, R, IVMD_PERMISSION);
+    REFUSED_MAP(&pt, &policy, 0x400000, 0x311000, 0x1000, R | W, IVMD_PERMISSION);
+    CHECK(amd_vi_pt_map(&pt, &policy, 0x400000, 0x310000, 0x2000, W) == AMD_VI_PT_OK);
+    expect(&pt, 0x401000, 0x311000, W);
+    /* Neighbouring frames and the IR=IW=1 block carry no limit. */
+    CHECK(amd_vi_pt_map(&pt, &policy, 0x500000, 0x2ff000, 0x1000, R | W) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_map(&pt, &policy, 0x501000, 0x301000, 0x1000, R | W) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_map(&pt, &policy, 0x502000, 0x312000, 0x1000, R | W) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_map(&pt, &policy, 0x503000, 0x320000, 0x1000, R | W) == AMD_VI_PT_OK);
+    CHECK(leaves(&pt) == 8);
+    expect_ceiling(&pt, 0x300000, 0x300fff, R);
+    expect_ceiling(&pt, 0x310000, 0x311fff, W);
+    /* The blocks name device 0400h only. */
+    CHECK(amd_vi_pt_policy_init(&policy, 48) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_policy_add_ivmd(&policy, &d, 0, 0x0401) == AMD_VI_PT_OK && policy.count == 0);
+
+    /* Blocks that overlap: each limit applies. Read only for every device
+     * and write only for this one leaves no permission at all. */
+    memset(&d, 0, sizeof(d)); d.status = AMD_VI_IVRS_OK;
+    add_block(&d, 0x20, 0x02, 0, 0xffff, 0, 0x300000, 0x2000);
+    add_block(&d, 0x21, 0x04, 0x0400, 0x0400, 0, 0x301000, 0x1000);
+    add_block(&d, 0x20, 0x00, 0, 0xffff, 0, 0x300000, 0x1000);   /* and never map the first page */
+    CHECK(amd_vi_pt_policy_init(&policy, 48) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_policy_add_private(&policy, 0x301000, 0x1000) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_policy_add_ivmd(&policy, &d, 0, 0x0400) == AMD_VI_PT_OK && policy.count == 4);
+    fresh(&pt, POOL_PAGES, 4, 4);
+    REFUSED_MAP(&pt, &policy, 0x200000, 0x300000, 0x1000, R, IVMD_FORBIDDEN);
+    REFUSED_MAP(&pt, &policy, 0x200000, 0x301000, 0x1000, R, PRIVATE_FRAME);
+    CHECK(amd_vi_pt_policy_init(&policy, 48) == AMD_VI_PT_OK);
+    d.unity_count = 2;
+    CHECK(amd_vi_pt_policy_add_ivmd(&policy, &d, 0, 0x0400) == AMD_VI_PT_OK && policy.count == 2);
+    REFUSED_MAP(&pt, &policy, 0x200000, 0x301000, 0x1000, R, IVMD_PERMISSION);
+    REFUSED_MAP(&pt, &policy, 0x200000, 0x301000, 0x1000, W, IVMD_PERMISSION);
+    REFUSED_MAP(&pt, &policy, 0x200000, 0x301000, 0x1000, R | W, IVMD_PERMISSION);
+    CHECK(amd_vi_pt_map(&pt, &policy, 0x200000, 0x300000, 0x1000, R) == AMD_VI_PT_OK);
+
+    /* A unity block and a non-unity block on the same memory agree only
+     * when the limit grants what the identity must carry; either order. */
+#define UNITY_VS_LIMIT(unity_flags, limit_flags, unity_first, want, spans) do { \
+        memset(&d, 0, sizeof(d)); d.status = AMD_VI_IVRS_OK; \
+        add_block(&d, 0x21, (unity_first) ? (unity_flags) : (limit_flags), 0x0400, 0x0400, 0, 0x300000, 0x2000); \
+        add_block(&d, 0x20, (unity_first) ? (limit_flags) : (unity_flags), 0, 0xffff, 0, 0x301000, 0x2000); \
+        CHECK(amd_vi_pt_policy_init(&policy, 48) == AMD_VI_PT_OK); \
+        CHECK(amd_vi_pt_policy_add_ivmd(&policy, &d, 0, 0x0400) == AMD_VI_PT_##want && policy.count == (spans)); \
+    } while (0)
+    UNITY_VS_LIMIT(0x03, 0x02, 1, OK, 2);              /* unity read only, limit read only */
+    UNITY_VS_LIMIT(0x03, 0x02, 0, OK, 2);
+    UNITY_VS_LIMIT(0x07, 0x02, 1, SPAN_CONFLICT, 0);   /* unity must be writable, limit says not writeable */
+    UNITY_VS_LIMIT(0x07, 0x02, 0, SPAN_CONFLICT, 0);
+    UNITY_VS_LIMIT(0x05, 0x02, 1, SPAN_CONFLICT, 0);   /* write-only identity under a read-only limit */
+    UNITY_VS_LIMIT(0x05, 0x02, 0, SPAN_CONFLICT, 0);
+    UNITY_VS_LIMIT(0x08, 0x04, 1, SPAN_CONFLICT, 0);   /* exclusion range is read-write */
+#undef UNITY_VS_LIMIT
+    CHECK(strcmp(amd_vi_pt_status_name(AMD_VI_PT_SPAN_CONFLICT), "SPAN_CONFLICT") == 0);
+}
+
 /* The pool is never overrun and a request that fits is never refused. */
 static void pool_accounting(void)
 {
@@ -586,6 +699,7 @@ int main(void)
     private_frames();
     holes();
     ivmd_ranges();
+    ivmd_permissions();
     pool_accounting();
     levels();
     puts("PASS: I/O page tables walk per section 2.2.3; private, table, forbidden and hole frames are never mapped; refusals change nothing.");
