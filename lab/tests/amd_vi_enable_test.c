@@ -37,8 +37,9 @@ typedef struct {
     volatile uint64_t *cell;
     uint64_t cell_spa;
     /* Behaviour switches. */
-    int ia_sup, never_run, stall, halted;
+    int ia_sup, command_stopped, event_stopped, stall, halted;
     /* Observations. */
+    uint64_t last_status;
     Write writes[MAX_WRITES];
     unsigned write_count, reads, status_reads, violations, enable_writes;
     int enable_prerequisites_met;
@@ -53,7 +54,7 @@ static volatile uint64_t cell;
 
 static int fake_running(const Fake *f)
 {
-    return (f->control & BIT(0)) && (f->control & BIT(12)) && !f->halted && !f->never_run;
+    return (f->control & BIT(0)) && (f->control & BIT(12)) && !f->halted && !f->command_stopped;
 }
 
 static void fake_run_commands(Fake *f)
@@ -106,8 +107,9 @@ static uint64_t fake_read(void *context, uint32_t offset)
     case 0x2018: return f->event_tail;
     case 0x2020:
         ++f->status_reads;
-        return (fake_running(f) ? BIT(4) : 0) |
-               ((f->control & BIT(0)) && (f->control & BIT(2)) && !f->never_run ? BIT(3) : 0);
+        f->last_status = (fake_running(f) ? BIT(4) : 0) |
+                         ((f->control & BIT(0)) && (f->control & BIT(2)) && !f->event_stopped ? BIT(3) : 0);
+        return f->last_status;
     default: ++f->violations; return 0;
     }
 }
@@ -222,6 +224,7 @@ static void start_order(void)
     reset(&c);
     CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_OK);
     CHECK(unit.enabled == 1 && fake.violations == 0);
+    CHECK(fake.last_status == (BIT(4) | BIT(3)));
     CHECK(fake.write_count == 11);
     expect_write(0, 0x0000, DEVTAB_SPA | 0x1ff);              /* Device Table Base, Size = 2 MB */
     expect_write(1, 0x0008, RING_SPA | (UINT64_C(8) << 56));  /* Command Buffer Base, 256 entries */
@@ -403,6 +406,27 @@ static void configuration_gate(void)
     CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_OK && fake.violations == 0);
 }
 
+/** Status 2020h (section 3.4.16): without both Run bits, exhaust only the
+ * configured startup polls. IommuEn stays set, but neither sync API
+ * may access the unit or publish a command after that refusal. */
+static void incomplete_start(int command_stopped, int event_stopped, uint64_t expected_status, unsigned polls)
+{
+    AmdViEnableConfig c;
+    AmdViUnit unit;
+    reset(&c);
+    fake.command_stopped = command_stopped;
+    fake.event_stopped = event_stopped;
+    c.poll_budget = polls;
+    CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_NOT_RUNNING);
+    CHECK(fake.status_reads == polls && fake.last_status == expected_status);
+    CHECK(unit.enabled == 0 && (fake.control & BIT(0)) && fake.write_count == 10);
+    const unsigned reads = fake.reads;
+    CHECK(amd_vi_sync_device(&unit, 0x0400, 7) == AMD_VI_ENABLE_NOT_ENABLED);
+    CHECK(amd_vi_sync_pages(&unit, 7, 0x1000, 0x1000) == AMD_VI_ENABLE_NOT_ENABLED);
+    CHECK(fake.reads == reads && fake.write_count == 10 && fake.violations == 0);
+    CHECK(fake.command_count == 0 && fake.cmd_tail == 0 && ring[0] == 0 && cell == 0);
+}
+
 static void register_state_gate(void)
 {
     AmdViEnableConfig c;
@@ -424,13 +448,9 @@ static void register_state_gate(void)
     CHECK(strcmp(amd_vi_enable_status_name(AMD_VI_ENABLE_ALREADY_ENABLED), "ALREADY_ENABLED") == 0);
     CHECK(strcmp(amd_vi_enable_status_name(AMD_VI_ENABLE_CONTROL_UNEXPECTED), "CONTROL_UNEXPECTED") == 0);
 
-    /* The Run bits never come up: the enable write was made (the Device
-     * Table is in force) but the unit is not usable. */
-    reset(&c); fake.never_run = 1; c.poll_budget = 7;
-    CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_NOT_RUNNING);
-    CHECK(unit.enabled == 0 && fake.write_count == 10 && fake.status_reads == 7 && fake.command_count == 0);
-    CHECK(fake.control & BIT(0));
-    CHECK(amd_vi_sync_device(&unit, 0x0400, 7) == AMD_VI_ENABLE_NOT_ENABLED && fake.write_count == 10);
+    incomplete_start(1, 1, 0, 7);       /* neither engine running */
+    incomplete_start(1, 0, BIT(3), 1);  /* EventLogRun alone */
+    incomplete_start(0, 1, BIT(4), 3);  /* CmdBufRun alone */
 
     /* The IOMMU never executes the batch: bounded wait, named result. */
     reset(&c); fake.stall = 1; c.poll_budget = 9;
