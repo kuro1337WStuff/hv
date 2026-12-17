@@ -1,0 +1,9 @@
+{
+  "title": "W04 guest TSC answer and Windows resume",
+  "records": [
+    {"label": "Windows resumed after guest TSC MSR read", "scope": "nested", "status": "passed", "trial": "162", "commit": "a73561eb7cd1", "source": "journal/trials/162.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "162", "commit": "a73561eb7cd1", "source": "journal/trials/162.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "162", "commit": "a73561eb7cd1", "source": "journal/trials/162.md"}
+  ],
+  "comparisons": []
+}

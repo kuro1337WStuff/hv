@@ -1,0 +1,10 @@
+{
+  "title": "W04 guest descriptor tables restored",
+  "records": [
+    {"label": "Load guest GDTR from firmware GDT", "scope": "nested", "status": "passed", "trial": "166", "commit": "dfc47e66061e", "source": "journal/trials/166.md"},
+    {"label": "Guest IDTR persisted and null LLDT retired", "scope": "nested", "status": "passed", "trial": "166", "commit": "dfc47e66061e", "source": "journal/trials/166.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "166", "commit": "dfc47e66061e", "source": "journal/trials/166.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "166", "commit": "dfc47e66061e", "source": "journal/trials/166.md"}
+  ],
+  "comparisons": []
+}

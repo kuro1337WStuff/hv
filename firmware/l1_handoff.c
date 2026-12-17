@@ -3,8 +3,10 @@
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/PciIo.h>
+#ifdef HV_STOCK_UEFI
 #define HV_OUTER_NVME 1
 #include "outer_nvme.h"
+#endif
 #include <intrin.h>
 
 #ifdef HV_STOCK_DRAM
@@ -42,9 +44,10 @@ static volatile UINT32 *guest_pixels;
 static UINT32 guest_width, guest_height, guest_pitch;
 static UINT64 guest_ram_base;
 static BOOLEAN guest_frame_ready, outer_bgr;
-static uint64_t guest_ramfb_addr;
-static uint32_t guest_ramfb_width, guest_ramfb_height;
-static uint64_t guest_scan_ns;
+/* UEFI base types: the plain l1-handoff profile includes no <stdint.h>. */
+static UINT64 guest_ramfb_addr;
+static UINT32 guest_ramfb_width, guest_ramfb_height;
+static UINT64 guest_scan_ns;
 static unsigned guest_scan_log;
 #if defined(HV_W01) || defined(HV_STOCK_UEFI)
 #define LOG_ROWS 26u
@@ -147,11 +150,9 @@ static void stock_ramfb_bind(StockPeiPorts *board)
     guest_pixels = (volatile UINT32 *)(UINTN)(guest_ram_base + guest_ramfb_addr);
     guest_frame_ready = TRUE;
 }
-#endif
 
 static void stock_scanout(uint64_t now_ns)
 {
-#if defined(HV_STOCK_UEFI) && defined(HV_STANDALONE_L2)
     if (!guest_frame_ready || !pixels || !guest_pixels || !guest_ram_base ||
         !guest_ramfb_width || !guest_ramfb_height ||
         guest_scan_ns && now_ns >= guest_scan_ns && now_ns - guest_scan_ns < 333333ull)
@@ -181,10 +182,8 @@ static void stock_scanout(uint64_t now_ns)
         stock_uart(":H="); stock_uart_hex(guest_ramfb_height);
         stock_uart("\r\n");
     }
-#else
-    (void)now_ns;
-#endif
 }
+#endif
 
 static int use_gop(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
 {
@@ -602,6 +601,7 @@ static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
 }
 #endif
 
+#ifdef HV_STOCK_UEFI
 static void stock_find_outer_disk(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st)
 {
     (void)st;
@@ -641,6 +641,7 @@ static void stock_probe_pci(EFI_BOOT_SERVICES *bs)
         }
     }
 }
+#endif
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     EFI_BOOT_SERVICES *bs = st->BootServices;

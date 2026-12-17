@@ -1,0 +1,30 @@
+{
+  "title": "W04 Windows caller after HandleProtocol return",
+  "records": [
+    {
+      "label": "Windows JNZ fell through after EFI_SUCCESS",
+      "scope": "nested",
+      "status": "passed",
+      "trial": "154",
+      "commit": "fc6d364f2f6d",
+      "source": "journal/trials/154.md"
+    },
+    {
+      "label": "W04 boot progression toward kernel start",
+      "scope": "nested",
+      "status": "partial",
+      "trial": "154",
+      "commit": "fc6d364f2f6d",
+      "source": "journal/trials/154.md"
+    },
+    {
+      "label": "W05 installed-volume user-mode process",
+      "scope": "nested",
+      "status": "not-run",
+      "trial": "154",
+      "commit": "fc6d364f2f6d",
+      "source": "journal/trials/154.md"
+    }
+  ],
+  "comparisons": []
+}
