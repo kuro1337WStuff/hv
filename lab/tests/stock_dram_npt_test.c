@@ -27,6 +27,33 @@ typedef int64_t INT64;
 /* fixed_vmcb_defaults is not called by this control. */
 extern UINT64 __readmsr(unsigned int);
 #endif
+/* The cold map reads the host MTRRs and CPUID through two seams in
+ * firmware/w01_memory.h. Without replacements a host run executes RDMSR and
+ * dies with a privileged-instruction fault. Model one write-back range over
+ * everything, as stock_npt_paths_test.c does: this control checks the DRAM
+ * layout, not the MTRR split. The modelled processor has no FlushByAsid, so
+ * every narrowing edit below must request TLB_CONTROL 01h; the 03h choice
+ * is covered by stock_npt_paths_test.c and stock_npt_invalidate_test.c. */
+static void test_cpuid(int r[4], int leaf)
+{
+    r[0]=r[1]=r[2]=r[3]=0;
+    if (leaf==1) r[3]=1<<12;                                          /* MTRR */
+    if ((unsigned)leaf==0x80000008u) r[0]=48;                         /* physical address bits */
+    if ((unsigned)leaf==0x8000000au) { r[1]=0x8000; r[3]=1; }         /* NASID; NP, no FlushByAsid */
+    if ((unsigned)leaf==0x80000001u) r[3]=1<<26;                      /* 1 GiB pages */
+}
+static UINT64 test_rdmsr(UINT32 index)
+{
+    switch (index) {
+    case 0xfe: return 0x508;  /* VCNT 8, FIX */
+    case 0x2ff: return 0xc00; /* E, FE, default UC */
+    case 0x200: return 6;     /* WB, base 0 */
+    case 0x201: return 0x800; /* valid, empty mask: everything */
+    default: return 0;
+    }
+}
+#define STOCK_NPT_RDMSR(index) test_rdmsr((UINT32)(index))
+#define STOCK_NPT_CPUID(regs,leaf) test_cpuid(regs,leaf)
 #include "../../firmware/fixed_vmcb.h"
 #include "../../firmware/q35_low_ram.h"
 #include "../../firmware/hv_sha256.h"
