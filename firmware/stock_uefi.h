@@ -176,26 +176,17 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
     UINT64 *frame=w01_table(vmcb,Code);
     run->start_clock=run->last_clock=__readmsr(0x40000020);
     UINT64 tsc_bias=0, rtc_next_ns=0;
+    StockEvents events;
+    stock_event_init(&events,features); stock_event_trace_gates(&events);
     while (run->entries<67108864ull) {
-        /* Virtual-interrupt delivery clears V_IRQ; normalize the now-unused
-         * priority/vector request fields back to the admitted baseline. */
-        if (!(FIELD(UINT64,IntControl)&0x100ull)) FIELD(UINT64,IntControl)=(1ull<<24);
-        /* Arm a pending APIC vector only for a clean guest entry: no
-         * injected exception (EventInject), no interrupt shadow, IF=1, and
-         * no already-armed V_IRQ.  Never combine V_IRQ with EventInject in
-         * the same VMRUN. */
-        if (!(FIELD(UINT32,0xa8)&(1u<<31)) && !(FIELD(UINT32,0x68)&1) &&
-            (FIELD(UINT64,Flags)&0x200ull) && !(FIELD(UINT64,IntControl)&0x100ull)) {
-            unsigned pv=stock_apic_pending(&board.apic);
-            if (pv && stock_apic_accept(&board.apic,pv)) {
-                FIELD(UINT64,IntControl)=(1ull<<24)|(1ull<<8)|((UINT64)(pv>>4)<<16)|((UINT64)pv<<32);
-            }
-        }
+        /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
+         * entry (stock_event.h). */
+        { const char *event_stop=stock_event_enter(&events,vmcb,&board.apic); if (event_stop) return event_stop; }
         if (!stock_cpu_controls_ready(vmcb,vector5)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
-        StockEntryResult entered=stock_switch_enter(vmcb,xs,xcr0,&board.apic.tpr);
+        StockEntryResult entered=stock_switch_enter(vmcb,xs,xcr0,stock_event_fast_tpr(&events,&board.apic));
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++run->entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
@@ -203,19 +194,11 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         run->rip=FIELD(UINT64,Rip); run->cs_base=FIELD(UINT64,Cs+8); run->rcx=frame[1];
         if (stock_inject_vec<32u) { FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu; }
         if (entered==StockEntryFerrFreeze) return "FERR FREEZE";
-        if (FIELD(UINT32,0x88)&(1u<<31)) {
-            stock_uart("HV:ID:EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":EI="); stock_uart_hex(FIELD(UINT32,0x88));
-            stock_uart(":I1="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":EV="); stock_uart_hex(FIELD(UINT32,0xa8)); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
-            UINT64 idtb=FIELD(UINT64,0x488), pa3=0; StockDataWalk w3;
-            static const unsigned idvec[5]={0,1,3,13,14};
-            for (unsigned ii=0; ii<5; ++ii) {
-                if (stock_data_walk(vmcb,idtb+idvec[ii]*16,FALSE,&w3) && q35_low_ram_span(&stock_ram,w3.gpa,16,&pa3)) {
-                    stock_uart(":ID"); stock_uart_hex(idvec[ii]); stock_uart("="); stock_uart_hex(*(volatile UINT64 *)(UINTN)pa3); stock_uart("_"); stock_uart_hex(*(volatile UINT64 *)(UINTN)(pa3+8));
-                }
-            }
-            stock_uart("\r\n");
-            return "INTERRUPTED DELIVERY";
-        }
+        /* An interrupted IDT delivery (EXITINTINFO) is queued for the next
+         * entry instead of ending the run (stock_event.h). */
+        { const char *event_stop=stock_event_exited(&events,vmcb,&board.apic);
+          stock_event_trace_exit(&events,vmcb,FIELD(UINT64,ExitCode));
+          if (event_stop) return event_stop; }
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
@@ -321,19 +304,14 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
                         if (v) break;
                         if (deadline && ns>=deadline) break;
                     }
-                    if (!v) v=stock_apic_pending(&board.apic);
                 }
-                if (v && stock_apic_accept(&board.apic,v)) {
-                    FIELD(UINT64,IntControl)=(1ull<<24)|(1ull<<8)|((UINT64)(v>>4)<<16)|((UINT64)v<<32);
-                }
-                continue;
+                continue; /* the woken vector is armed by stock_event_enter() */
             }
             if (reason==~0ull) return "INVALID VMCB";
             if (reason>=0x40 && reason<0x60) {
                 static unsigned gexc_log;
                 unsigned vec=(unsigned)(reason-0x40);
                 UINT32 err=(UINT32)FIELD(UINT64,Info1);
-                BOOLEAN has_err=(vec==8||vec==10||vec==11||vec==12||vec==13||vec==14||vec==17||vec==21||vec==29||vec==30);
                 unsigned op=0; UINT64 pa=0; StockDataWalk w;
                 if (stock_data_walk(vmcb,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,1,&pa)) op=*(volatile UINT8 *)(UINTN)pa;
                 if (gexc_log<8) {
@@ -348,8 +326,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
                 }
                 if (vec==3 && op==0xcc) FIELD(UINT64,Rip)=FIELD(UINT64,Rip)+1;
                 if (vec==14) FIELD(UINT64,0x640)=FIELD(UINT64,Info2); /* guest linear fault address */
-                FIELD(UINT32,0xa8)=vec|(3u<<8)|(has_err?(1u<<11):0u)|(1u<<31);
-                FIELD(UINT32,0xac)=has_err?err:0u;
+                { const char *event_stop=stock_event_exception(&events,vmcb,&board.apic,vec,err); if (event_stop) return event_stop; }
                 FIELD(UINT32,Exceptions)=0xffffffffu & ~(1u<<vec);
                 stock_inject_vec=vec;
                 continue;
@@ -421,6 +398,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
 #endif
                 continue;
             }
+            { const char *event_stop; if (stock_event_exit(&events,vmcb,reason,&event_stop)) { if (event_stop) return event_stop; continue; } }
             UINT64 wire_before=stock_wire_stats.wire_requests;
             int cpu_ok=stock_cpu_exit(vmcb,frame);
             /* Guest receipt: one line per consumed diagnostic-wire request,

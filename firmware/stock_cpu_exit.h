@@ -8,6 +8,7 @@
 #define HV_STOCK_CPU_EXIT_H
 #include "stock_gpr.h"
 #include "stock_xapic.h"
+#include "stock_event.h"
 #include "stock_hypercall.h"
 
 #define STOCK_CPU_SIGNATURE 0x00020f32u /* virtual FMS, also cold EDX */
@@ -85,15 +86,13 @@ static inline int stock_cpu_controls_ready(UINT8 *vmcb, UINT32 vector5)
 {
     return vmcb && !(vector5&~0x15u) && (!(vector5&1) || (vector5&16)) &&
            FIELD(UINT32,0)==((1u<<8)|(1u<<20)|(1u<<24)) && FIELD(UINT32,4)==0xffffffffu &&
-           FIELD(UINT32,Exceptions)==(0xffffffffu & ~(stock_inject_vec<32u ? (1u<<stock_inject_vec) : 0u)) && FIELD(UINT32,Intercepts)==STOCK_CPU_VECTOR3 &&
+           FIELD(UINT32,Exceptions)==(0xffffffffu & ~(stock_inject_vec<32u ? (1u<<stock_inject_vec) : 0u)) &&
+           /* VMCB 060h and the VINTR/IRET intercept bits are owned by stock_event.h. */
+           stock_event_controls_legal(FIELD(UINT64,IntControl),FIELD(UINT32,Intercepts),STOCK_CPU_VECTOR3) &&
            FIELD(UINT32,SvmIntercepts)==STOCK_CPU_VECTOR4 && FIELD(UINT32,0x14)==vector5 &&
            FIELD(UINT64,IopmPa)==(UINTN)vmcb+Iopm*EFI_PAGE_SIZE &&
            FIELD(UINT64,MsrpmPa)==(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE &&
            FIELD(UINT64,NpEnable)==1 && FIELD(UINT32,Asid)==1 &&
-           (FIELD(UINT64,IntControl)==(1ull<<24) ||
-            (((UINT32)(FIELD(UINT64,IntControl)>>32))>0 && ((UINT32)(FIELD(UINT64,IntControl)>>32))<256 &&
-             (UINT32)FIELD(UINT64,IntControl)==((1u<<24)|(1u<<8)|((((UINT32)(FIELD(UINT64,IntControl)>>32))>>4)<<16)) &&
-             (((UINT32)(FIELD(UINT64,IntControl)>>32))>>4)!=0)) &&
            FIELD(UINT64,0xb8)==0 && FIELD(UINT32,0xc0)==0 &&
            !(FIELD(UINT64,GuestEfer)&~STOCK_CPU_EFER) && (FIELD(UINT64,GuestEfer)&SVME) &&
            !(FIELD(UINT64,Cr4)&~(UINT64)STOCK_CPU_CR4);
