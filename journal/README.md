@@ -2,101 +2,187 @@
 
 Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; host-only checks are labeled separately. Neither qualifies the 9950X3D deployment target on bare metal.
 
-## 056 · 2026-11-25 · Returning from a refused control-register write
+**Start here:** [Current status, feature trials and integration order](status.md). The numbered sections further down describe the first integrated baseline, through 041. `main` now also carries the stock-board line recorded in [223](trials/223.md). Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
-The fixed guest received one general-protection fault with error code zero. The hardware frame named the refused instruction, not the next instruction. The handler checked the frame and returned to its continuation; the read-only control reached the same HLT without entering the handler. CR4 stayed unchanged. [Contract and observations](test-report.md#056--deliver-a-general-protection-fault-after-a-refused-cr4-write).
+**[224 · Four topic images booted on the VMware bench, one run each](trials/224.md) — VMware bench, topic branches not in `main`.** Images for exit dispatch (`97008bb`), interrupt events (`8eb27b2`) and NPT policy (`be7e566`) each reached the three-request CPL 3 wire receipt with no stop line. The nested SVM fixture (`64757ba`) ran to `NESTED:FIXTURE:PASS` in 15 serial lines. No repeat, no guest-log readback, and no evidence of which new paths the guest exercised.
 
-![One handler and a stacked fault RIP, compared with the no-handler control](images/l1-cr4-gp-056.png)
+**[223 · Windows 10 reached a logged-on desktop under VMware nested SVM, one vCPU](trials/223.md) — VMware bench, not the Hyper-V campaign.** Six development boots and one boot of committed source (`e164214`) ended with three accepted CPL 3 diagnostic-wire requests and no stop line. The committed-source boot before it stopped on an unhandled POPF intercept. One passing boot of committed source, no guest-log readback for it; W04 and W05 are not declared passed.
 
-## 055 · 2026-11-25 · Refusing a control-register write before it takes effect
+**[222 · A host model of AMD-Vi tables, page tables and start order](trials/222.md) — host only.** At `a961ff2` the four host tests exited 0 against synthetic IVRS tables and a fake register file. Four review findings were open at that revision. No IOMMU was programmed, no real IVRS table was read and no isolation is claimed.
 
-With the CR4 write intercept armed, the read-only guest reached HLT. The matched write arm requested `40020h` but stopped on the write itself: CR4 remained `20h`, and the following instruction never changed the witness byte. [Source, instruction offsets and both exit records](test-report.md#055--intercept-a-cr4-write-before-guest-state-changes).
+**[176 · Bench A was Saved, not Running](trials/176.md).** The runner stopped before creating a checkpoint. The saved display matched 175, but the diagnostic did not boot.
 
-![Control arm reaches HLT; write arm exits at MOV CR4 with its original value and untouched marker](images/l1-cr4-guard-055.png)
+**[221 · Two cold VARS stores and stock CMOS memory discovery](trials/221.md) — host only.** A write to one VARS copy left the template and the next cold copy unchanged. The pinned OVMF sizing code computed 2 GiB from CMOS but only 640 KiB from the split E820 input. No guest boot.
 
-## 054 · 2026-11-25 · Staged-input regression after the handoff change
+**[175 · GetMemoryMap returned 14 descriptors to Boot Manager](trials/175.md).** Windows used the first descriptor’s Type (`4`, `EfiBootServicesData`) and copied 12 descriptor prefixes. The monitor stopped before a Windows call; a complete map walk was not observed.
 
-The rebuilt input-refusal guest matched run 045's unchanged oracle. Wrong kernel, initramfs and command line each stopped before any guest entry. Restored bytes took four expected NX faults. The queue reached `COMPLETE`; independent readback verified all three files inside the mounted ISO. [Batch, image and terminal](test-report.md#054--regression-of-staged-identity-through-the-new-handoff-guard).
+**[174 · Boot Manager freed two pages and reused one for GetMemoryMap](trials/174.md).** `FreePages` released both pages. Windows then obtained one page at the original base and passed its 4096 bytes to `GetMemoryMap`. The monitor stopped inside DXE before the service returned.
 
-![Three zero-entry refusals and four restored NX attempts from the fresh 054 boot](images/l1-linux-inputs-054.png)
+**[173 · Boot Manager received two pages of guest loader data](trials/173.md).** Windows called `AllocatePages` through Boot Services offset `0x28`. DXE returned success, and Windows read the allocated base `0x07de0000`. A later indirect call reached a different DXE entry whose source slot remained unknown.
 
-## 053 · 2026-11-25 · Which page table denied access?
+**[172 · Boot Manager used the GetMemoryMap sizing result](trials/172.md).** With a null buffer and zero input bytes, DXE returned `EFI_BUFFER_TOO_SMALL`. Windows tested the status and read the required size, 576 bytes. No map was returned; the next indirect DXE call reached an entry whose service slot was not identified.
 
-An L2 page-table execute denial reported guest linear address `18123h`; an NPT denial reported guest physical page `9000h`. Separate allowed fetch/write arms completed. The refused write left `5Ah` unchanged rather than applying the guest's `B6h`. [Five one-entry arms and fault bits](test-report.md#053--paired-guest-and-nested-page-faults).
+**[171 · Boot Manager read a CPUID reply and called GetMemoryMap](trials/171.md).** Both Windows CPUID helpers returned. The first caller read a result dword; the second caller was seen stepping, not necessarily reading its result. The trace stopped at the EFI service entry, before a memory map or status was observed.
 
-![Guest #PF and nested NPF with different address domains; permitted and rejected store witnesses](images/l1-page-pair-053.png)
+**[170 · Boot Manager set guest IF and consumed the STI shadow](trials/170.md).** Two single-step exits showed the shadow set before `RET` and clear at its caller, with IF still set. Windows continued to `CPUID` leaf 0, subleaf 0, but did not execute it. No IRQ delivery was tested.
 
-## 052 · 2026-11-25 · A guest checks the advertised instruction floor
+**[169 · Boot Manager returned from its segment-restore routine](trials/169.md).** The far-return landing passed the saved-state checks. Windows restored all five data selectors and returned to `0x07ef0c5a`. Later the caller reached `STI`; that instruction did not execute.
 
-L2 used compare-exchange, conditional moves and SSE2 across seven virtual CPUID requests. It observed both outcomes of the comparison and returned 42 from the SIMD calculation. L1 checked its own state eight times, then stopped on the unimplemented MSR read without forwarding it. [Measured operands and terminal](test-report.md#052--single-vcpu-feature-floor-across-exits).
+**[168 · Only the CS granularity bit differed](trials/168.md).** At the same post-return RIP as 167, all audited fields were readable. The GDT and saved CS attributes differed in `G` (`0x800`), not `P`. The saved-state check still failed.
 
-![Seven CPUID requests, independent guest instruction outcomes, eight restores and the refused MSR](images/l1-cpu-floor-052.png)
+**[167 · Boot Manager’s far return reached the requested RIP](trials/167.md).** A fresh single-step exit reported `RIP = 0x07f2e05e` after `RETFQ`. The full saved-state check failed without identifying the field; no data-selector restoration or near return was observed.
 
-## 051 · 2026-11-25 · A bad handoff never reaches guest entry
+**[166 · Boot Manager loaded both guest descriptor tables](trials/166.md).** The read-only firmware GDT and private-RAM IDT matched the guest context after re-entry. A null-selector `LLDT` retired. The later far-return frame was observed, but the return did not execute.
 
-An invalid RSI and an out-of-range CR3 each produced a distinct refusal with **zero** new VMRUN attempts. Restoring the pinned state allowed one attempt, stopped by the intended NPT execute denial. The saved guest RIP still pointed at the first instruction. [Control states, media and batch](test-report.md#051--pre-entry-state-guard-for-the-pinned-nx-fetch).
+**[165 · Boot Manager’s firmware GDT request was rejected](trials/165.md).** `LGDT` caused a GDTR-write intercept. The operand described 64 bytes starting at `0xfffffeb0`, outside the validator’s guest-private RAM range. The guest GDTR was not loaded.
 
-![Zero attempts for both malformed states, one denied fetch for the restored state](images/l1-entry-guard-051.png)
+**[164 · Boot Manager reloaded its existing CR3 and returned](trials/164.md).** The accepted write used the current guest page-table root, `0x00800000`. Windows retired the next instruction and returned to its caller. Its later `LGDT` was decoded but not executed.
 
-## 050 · 2026-11-25 · Shutdown is a port write, not a message
+**[163 · Boot Manager’s paging query returned to its caller](trials/163.md).** After reading guest CR0, EFER and CR4, Windows returned `AL = 0`: five-level paging was inactive. The next CR3 write was decoded but not executed; the trace does not show a new page-table root.
 
-Two guests printed the same `L2:S5` line. The first halted and remained waiting; the second set SLP_EN on virtual PM1a, and L1 stopped at that OUT without re-entering. Neither arm touched host power. [Build, counts and evidence](test-report.md#050--virtual-s5-request-versus-guest-text-and-hlt).
+**[162 · Boot Manager resumed after reading its virtual time-stamp counter](trials/162.md).** The answer to MSR `0x10` was `0x1400` guest ticks. The instruction following `RDMSR` retired. A later CR0 read was decoded but not executed.
 
-![Same six transmitted bytes; different PM1a values, terminal exits and lifecycle states](images/l1-power-s5-050.png)
+**[161 · Boot Manager entered boot-library initialization](trials/161.md).** The phase-zero firmware call returned zero. After one modeled guest-clock read, Windows requested the time-stamp counter MSR (`0x10`). The intercept stopped the read before a value was supplied.
 
-## 049 · 2026-11-25 · Bounded guest console capture
+**[160 · Windows built an application entry with an empty filename](trials/160.md).** Both path conversions returned zero. The builder returned to Boot Manager at RVA `0x313b5`; no file open or disk request was observed.
 
-Both polled transmit phases reached the receiver byte-for-byte. With capacity reduced to 24, L1 stopped on the next OUT rather than silently truncating or inventing a guest completion marker. Not a Linux tty handover. [Transcript and independent exit](test-report.md#049--two-phase-console-and-bounded-capture).
+**[159 · AllocatePages returned EFI_NOT_FOUND](trials/159.md).** The requested address remained `0x102000`; no page was granted. Back in Windows, a register comparison left carry clear and the conditional branch fell through to RVA `0x31333`. It did not test the EFI status.
 
-![Full 32-byte transcript and the short arm stopped on the first overflowing byte](images/l1-console-tx-049.png)
+**[158 · Windows called EFI AllocatePages](trials/158.md).** Boot Manager requested one page at `0x102000`. The call reached the allocator entry; the allocator had not executed.
 
-## 048 · 2026-11-25 · A pending IRQ and a later HLT wake
+**[157 · Windows received the registered source device path](trials/157.md).** The second `HandleProtocol` wrote the matching path interface into Windows’ output slot and returned `EFI_SUCCESS` to RVA `0x3128a` with RSP restored. The trace stopped before the instruction there.
 
-The first virtual PIT expiry stayed pending while IRQ0 was masked. The second woke a halted guest at its programmed tick, not one tick earlier. L2 recorded both return addresses, and L1 observed two specific EOIs. No Linux calibration or native latency is inferred. [Deadlines and exit accounting](test-report.md#048--pit-one-shot-legacy-irq0-and-a-specific-eoi).
+**[156 · Windows read a nonzero source-device handle](trials/156.md).** The repaired image changed `DeviceHandle` from null to `0x07fa8698`. The terminal stopped at `DEVICE`: the next field’s label exceeded the renderer’s width. The second protocol outcome is unknown.
 
-![Two guest IRQ return addresses and two independent virtual PIC acknowledgements](images/l1-pit-irq0-048.png)
+**[155 · Windows obtained an error from the source-device lookup](trials/155.md).** Windows passed a null source handle to its second `HandleProtocol` call and received `EFI_INVALID_PARAMETER` at RVA `0x3128a`. This isolates the EFI source-device handoff; it does not demonstrate a disk read or kernel entry.
 
-## 047 · 2026-11-25 · Serial bytes from the guest, not the monitor
+**[154 · Windows Boot Manager took the zero-status fallthrough](trials/154.md#result--windows-retired-the-branch--2144-utc).** In one cold boot on A, Windows retired NOP, TEST and JNZ after `HandleProtocol` returned success. Next RIP was RVA `0x31251`; its instruction did not run. No second protocol lookup, Windows loader, kernel or installed process was observed.
 
-**Passed in `HV-SVM-L1`.** The fixed L2 initialized virtual COM1 for 8N1, selected divisor 1, and polled until its last byte drained. L1 captured exactly `L2:8250` followed by LF. Both sides counted eight busy polls, and L2 reached its success halt. Programming the divisor did not accidentally transmit a byte.
+**[153 · Windows Boot Manager received EFI_SUCCESS from HandleProtocol](trials/153.md).** One cold boot on A: the guest returned to the pushed Windows PC with the original stack pointer. No subsequent caller instruction, Windows kernel or installed process was observed.
 
-A separate L2 write of `0xA5` to COM2 stopped at the `OUT` instruction. It was neither forwarded nor appended to the capture. This proves the polled transmit path, not a Linux console boot or interrupt-driven serial. [Commands and measured fields](test-report.md#047--polled-8250-compatible-serial-output).
+**[152 · Windows caller branch: host controls passed, no VM boot](trials/152.md).** A separate candidate distinguishes zero from nonzero EFI status after a verified return. The frozen 151 runner cannot dispatch as packaged ([#286](https://github.com/kuro1337WStuff/hv/issues/286)).
 
-![L2 status, captured COM1 bytes, guest halt and unchanged output after a refused COM2 write](images/l1-serial-8250-047.png)
+**[151 · W04 grant request withdrawn, no boot](trials/151.md).** The frozen runner misread an idle writer lock as STOP. A separately qualified runner retains all genuine vetoes; the 151 release cannot be transferred.
 
-## 046 · 2026-11-25 · What the fixed guest sees across a CPU exit
+**[150 · W04 window expired without an observed boot](trials/150.md).** After the 12:15 UTC cutoff, A was Off on its 21-checkpoint baseline. The protected runner was not installed and no run evidence was found.
 
-**Passed in `HV-SVM-L1`.** L2 saw one explicitly virtual CPU with SSE2 advertised and AVX/XSAVE absent from its feature bits. It put 21 in XMM0, took a CPUID exit, then doubled the preserved value to 42 after resume. L1 independently checked its own register state after all five exits.
+**[149 · Checkpoint created; guest not booted](trials/149.md#checkpoint-created-before-mount).** The old listener retired and one A submission ran. The VM parent changed before the new checkpoint appeared in enumeration. A later locked read confirmed the exact 21st child; 149 is spent.
 
-The fifth exit was the deliberate unsupported MSR read. L1 stopped at the guest's `RDMSR` instruction, without forwarding it or resuming L2. This was a fixed guest on the 9950X development VM, not Linux or a bare-metal qualification. [Run command, expected contract and observed fields](test-report.md#046--single-vcpu-contract-and-terminal-msr-refusal).
+**[148 · Checkpoint created; Windows guest not booted](trials/148.md#checkpoint-readback).** The A listener handoff succeeded. The receiver stopped before mount: it saw the old 19-checkpoint inventory immediately after the call returned. A later locked read confirmed the returned Off child as the twentieth checkpoint. The trial is spent.
 
-![CPU contract: four CPUID leaves, SSE2 result 2A, five restores, and final read-MSR exit 7C](images/l1-cpu-contract-046.png)
+**[147 · Bench A checkpoint created; guest not booted](trials/147.md#checkpoint-reconciliation).** The authorized sender submitted once. The receiver stopped during checkpoint verification before mounting the frozen image. A is Off with 19 checkpoints; the reservation is spent.
 
-## 045 · 2026-11-25 · Staged input verification before VMRUN
+**[146 · Boot Manager called the HandleProtocol entry](trials/146.md).** After 23 post-entry instructions A stopped before executing the firmware routine. A follow-up matched the register call and the exact DXE entry using the frozen inputs. Neither a service return nor a Windows kernel start was observed.
 
-**Passed in the nested VM.** Changing one bit of the kernel, initramfs, or command line in L1's private staging memory caused L1 to identify that specific input and reject it with **zero guest entries**. File lengths and the mounted ISO did not change.
+**[145 · W04 loader diagnostic frozen; VM not run](trials/145.md).** The checkpoint inventory guard stopped A before power-off. Read-only inspection verified the saved 144 screen and its ancestry. No Windows progress claimed.
 
-Restoring the original bytes made the same check accept them. The instruction-site counter then recorded four `VMRUN` attempts: three non-executable control fetches and one denied Linux entry fetch. Linux did not boot.
+**[144 · First Windows Boot Manager instruction retired](trials/144.md): W03 PASS on bench A.** One cold boot of the frozen 143 image advanced RIP by four bytes and reduced RSP by 40. The queue retained `ATTENTION` for the unapproved screen. Windows kernel start remains unverified.
 
-![Staged input trial: three distinct rejections with zero entries, followed by four restored-input NX fetches](images/l1-linux-inputs-045.png)
+**[143 · Windows entry prefix corrected; VM not run](trials/143.md):** the host rejected 1,020 altered entry encodings. Read-only follow-up established that the saved checkpoint displayed the exact 142 STOP with darker text. No boot occurred in trial 143.
 
-The [test ledger](test-report.md#045--staged-linux-input-identity-before-guest-entry) records the hashes, mutation sites, host checks, and first-capture queue outcome.
+**[142 · DXE write fault repaired](trials/142.md):** bench A reached load-ready and transferred to the signed Windows Boot Manager entry. The entry verifier rejected the REX prefix before executing the first instruction. W03 remains open; screenshot and exact next check in the trial.
 
-## 044 · 2026-11-25 · Why the Linux entry fetch reported a page base
+**[141 · Windows Boot Manager handoff](trials/141.md):** bench A reached DXE, then faulted writing its own sealed `.text`. The Windows load-ready marker and retired entry count were both zero. W03 remains open.
 
-**Admission passed with Linux execution still denied.** Two different byte offsets in one guest physical page returned the same raw fault address. Changing the mapped page changed that address. Saved RIP stayed exact throughout. The Linux entry then followed the same rule: RIP and the independent walk gave `0x1000200`, while `EXITINFO2` gave `0x1000000`. Run 043 correctly failed its exact-byte assertion; run 044 separates fault cause, instruction position and fault-address precision.
+**[140 · Guest PEI memory to DXE Core](trials/140.md):** in one cold bench A run, PEI reported verified guest-private page `0x07ff5000`, then DXE Core issued its marker at `0x07fd8365`. W02 passed on review; queue `ATTENTION` retained. Next: guest UEFI executes Windows Boot Manager.
 
-![Three nonidentity fetch controls and the Linux admission observation in the nested VM](images/l1-linux-admission-044.png)
+**[139 · L2 reset to OVMF SEC](trials/139.md):** on bench A, the cold reset fetch at `0xfffffff0` and the first fetch at the pinned SEC entry `0xfffd44d4` appeared in one run. W01 passed on review; the queue retained `ATTENTION` for the unpinned screen. Next: PEI to DXE, not Windows yet.
 
-The [ledger](test-report.md#044--2026-11-25--controlled-nested-fetch-address-precision) records the command, raw values, source and image hashes. The next boundary is verifying staged inputs before any executable Linux profile; this capture is not a Linux boot.
+**[138 · Bench A PIC recovery](trials/138.md):** one boot of the frozen 086 image showed the valid PIC initialization and the matched refusal, including all four missing refusal fields. The queue stopped at `ATTENTION` because the screen was unpinned. No Windows boot or firmware promotion.
 
-## 042–043 · 2026-11-25 · Linux layout verified; first-fetch admission stopped
+**[137 · Drive identity versus disc readiness](trials/137.md):** the same host target returned its 36-byte identity with and without media. Only the ready medium returned capacity and a known sector. An absent target returned neither identity nor data. No ISO or VM.
 
-The pinned Alpine kernel, initramfs and command line produced the same hashes in two offline preparations. The host verifier checked their placement, the reserved hole, guest page tables and boot parameters. In the nested VM, L1 then staged those inputs and attempted one kernel-entry fetch while keeping guest RAM non-executable.
+**[136 · Optical capacity and last readable sector](trials/136.md):** the final sector on an authored medium was readable; a straddle and the first out-of-range address were refused without a backing read. The candidate ISO's recorded size was checked without opening it.
 
-**043 failed.** SVM reported a final instruction-fetch protection fault, and saved RIP matched the entry `0x1000200`. The reported fault GPA was `0x1000000` instead of the expected `0x1000200`. These are the same 4 KiB page, **not the same address**. The private guard remained intact. The test did not resume or enable execution; there was no Linux userspace result. The [ledger](test-report.md#043--2026-11-25--linux-first-fetch-admission-failed) records the original oracle, raw fields, checkpoint, and next diagnostic.
+**[135 · Two-sector optical READ(10)](trials/135.md):** the host command returned all 4,096 expected bytes and matched [134](trials/134.md) across the sector boundary. Invalid requests left the output unchanged without a backing read. No AHCI controller or guest ran.
 
-![Failed Linux admission framebuffer showing the different fault GPA and entry RIP](images/l1-linux-admission-043.png)
+**[134 · Windows installation bytes on optical media](trials/134.md):** the named outer file and raw sectors agreed on a 64-byte boundary-crossing range; a one-sector shift and a shortened view both failed. [Reusable host witness](reports/install-content-134.witness.json). No guest read.
+
+**[133 · Reproducible journal figures](trials/133.md):** [Functional outcomes by build](reports/functional-outcomes.svg) · [matched benchmark ledger](reports/benchmark-ledger.svg) · [input manifest](reports/analytics.json). No eligible elapsed-time cohorts yet.
+
+**[132 · Windows Setup optical child](trials/132.md):** in the selected Setup index the optical model resolves to `cdrom.sys`; an otherwise identical disk does not match the named optical INF. [Source rows](reports/optical-child-132.json). No driver ran.
+
+**[131 · Windows optical storage decision](trials/131.md):** target a Q35 virtual chipset with AHCI and one read-only ATAPI drive for nested rehearsal. Setup has a candidate controller driver, not a demonstrated optical driver binding or readable disc. [130–131 figure](reports/windows-rehearsal-131.svg) · [source](reports/windows-rehearsal-131.json).
+
+**[130 · Firmware reset address](trials/130.md):** one read at `0xfffffff0` returned the final 16 bytes of an inert CODE buffer. Removing its last page produced no backing reads and no output change. No firmware instructions ran.
+
+**[129 · Loaded kernel identity](trials/129.md):** the post-load check matched the full authenticated payload and caught a changed last byte. It does not establish that the pages stay unchanged. [128–129 figure](reports/linux-admission-129.svg) · [source](reports/linux-admission-129.json).
+
+**[128 · Cold syscall state](trials/128.md):** the stored entry image passed clean and failed with each of eight stale fields. Host test only; effective CPU-state transfer is still open.
+
+**[127 · Windows Setup storage-driver inventory](trials/127.md):** boot image 2 contains an AMD64 AHCI driver. That does not establish a driver for the proposed virtio-SCSI controller, or prove that Setup can read a virtual CD. [126–127 figure](reports/cache-and-storage-127.svg) · [source](reports/cache-and-storage-127.json).
+
+**[126 · Windows L3 sharing](trials/126.md):** the 9950X had two OS-visible 32 MiB unified L3 caches, each shared by eight complete SMT cores. The observed masks cover all 32 logical processors exactly once. No 9950X3D was measured.
+
+**[125 · Guest UEFI memory-map key](trials/125.md):** allocating one page invalidated the previous key. The stale exit failed, the fresh exit succeeded, and boot-only operations became unavailable. [124–125 figure](reports/windows-prerequisites-125.svg) · [source](reports/windows-prerequisites-125.json).
+
+**[124 · Windows-visible cores and SMT siblings](trials/124.md):** the 9950X development host reported 16 two-thread cores; an independent Windows call counted the same 32 active logical processors. This does not qualify the 9950X3D or show that the hypervisor started any of those processors.
+
+**[123 · Overlapping ELF segment copies](trials/123.md):** the two file-backed destinations matched their immutable sources. Copying memory size instead of file size damaged the tail even though the entry-page digest still matched. [122–123 figure](reports/serial-and-segments-123.svg) · [source](reports/serial-and-segments-123.json).
+
+**[122 · Bounded UART capture](trials/122.md):** one shared UART recorded 20 binary bytes, preserved IRQ4 service at capacity, and rejected new bytes after S5. The original 16-byte fixture stayed fixed.
+
+**[121 · Relocated BSS boundaries](trials/121.md):** the pinned clear covers 103,656 bytes. Rounding its start down erased file-backed data; rounding its end up erased a suffix guard.
+
+**[120 · One clock for both PIT channels](trials/120.md):** at 8,401 virtual ns, bulk and partitioned advances both produced 10 pulses and the same IRQ0 regrant. Only the running S5 control advanced beyond that point. [120–121 figure](reports/shared-clock-and-loader-121.svg) · [source data](reports/shared-clock-and-loader-121.json).
+
+**[119 · Virtual S5 with pending interrupts](trials/119.md):** a busy timer, serial port and interrupt-controller pair stopped at tick 8. Its running twin granted four interrupts. [118–119 figure](reports/cold-state-and-shutdown-119.svg) · [source data](reports/cold-state-and-shutdown-119.json).
+
+**[118 · Cold legacy FP state](trials/118.md):** two different prior fills produced the same initialized 512 bytes without modifying the neighboring GPR bank. The existing CPU-floor EFI rebuilt with its reviewed `.text` digest.
+
+**[117 · Final Linux boot-input copies](trials/117.md):** the host layout contained the exact pinned command line and initramfs. Corruption after the copy failed independently of staging authentication.
+
+**[116 · Shared timer, SCI and serial priority](trials/116.md):** the modeled PIC pair accepted `30h`, `39h`, `34h`. A master-first EOI freed the UART without releasing SCI at the slave. [Paired report](reports/linux-platform-117.svg) · [source data](reports/linux-platform-117.json).
+
+**[115 · Timer and serial interrupt priority](trials/115.md):** one master PIC retained both masked requests and accepted IRQ0 before IRQ4. MSVC and hosted GCC matched across all 27 trace lines. [Paired report](reports/device-integration-115.svg) · [source data](reports/device-integration-115.json).
+
+**[114 · Hosted checks for feature PRs](trials/114.md):** Ubuntu reproduced the Windows COM classification and quick PIT results, including the frozen-clock controls. No guest boot.
+
+**[113 · Fast PIT calibration](trials/113.md):** the pinned algorithm recovered 610,909 kHz from a prescribed virtual clock at iteration 33. A missed final verification returned zero even with the same candidate frequency. [Paired host results](reports/linux-devices-113.svg) · [source records](reports/linux-devices-113.json).
+
+**[112 · Linux COM1 type identification](trials/112.md):** both scratch patterns read back on the modeled 16450. Each read-only scratch control matched only one pattern and was classified as an 8250, not an absent port. Host-only; no tty or IRQ delivery.
+
+**[111 · OVMF needs a guest platform, not just an ISO](trials/111.md):** the current L2 does not provide the high reset fetch required by the reviewed firmware, and its synthetic optical reader is not a storage controller. Windows is deferred; no firmware or installer ran. [Readiness figure](reports/entry-readiness-111.svg) · [source records](reports/entry-readiness-111.json).
+
+**[110 · Potential writes to the linked Linux entry page](trials/110.md):** five alternative-instruction records name three distinct sites covering 18 bytes. An on-disk page hash is not proof that the page remains immutable. Linux stayed non-executable; no guest ran.
+
+**[109 · BusyBox's declared library](trials/109.md):** the pinned archive supplies BusyBox's sole named dependency via a relative link to musl. The loader's own SONAME matches; it names no further libraries. Metadata only, not a PID 1 receipt. [Paired host results](reports/boot-media-109.svg) · [source records](reports/boot-media-109.json).
+
+**[108 · EFI optical file selection](trials/108.md):** the host reader found seven marked bytes in the EFI image, bypassing the BIOS decoy. A one-byte platform change stopped all image reads. This was synthetic media, not a Windows boot.
+
+**[107 · Windows optical boot path](trials/107.md):** the catalog selects a different EFI application than the same-named file in the outer filesystem. The EFI BCD points to Windows Setup. L2 has no demonstrated optical boot service; no installer ran. [Readiness figure](reports/guest-readiness-107.svg) · [source records](reports/guest-readiness-107.json).
+
+**[106 · Two independent cold-boot records](trials/106.md):** the host comparator rejected reused starts, resumes and overlapping terminal captures. Matching output from separate synthetic boots was accepted without changing either disposition. No qualifying Linux boots yet.
+
+**[105 · No device I/O after virtual S5](trials/105.md):** serial and ACPI traffic shared one running-state check. The capture stayed `AB` after shutdown; subsequent I/O left device state and operands untouched. [Paired host results](reports/fixed-platform-105.svg) · [source records](reports/fixed-platform-105.json).
+
+**[104 · Published ACPI register contract](trials/104.md):** the guest-RAM validator refused wrong SCI, PM1 and `_S5_` fields even after checksums were repaired. The writable FACS lock remained valid. Host test only.
+
+**[103 · Pinned initramfs interpreter chain](trials/103.md):** `/init` names `/bin/sh`, which resolves to BusyBox and its musl interpreter. The [boot-input figure](reports/boot-inputs-103.svg) and [source records](reports/boot-inputs-103.json) cover two offline checks, not a guest boot.
+
+**[102 · Linked kernel entry page](trials/102.md):** two independent file-offset calculations agreed on all 4,096 bytes. The page belongs to `.init.text` inside a writable, non-executable load segment. Linux stayed NX.
+
+**[101 · Feature-phase journal report](trials/101.md):** [rendered figure](reports/feature-phase.svg) and [source records](reports/feature-phase.json). Host and nested outcomes stay separate, including failure, hold and not-run. No performance baseline yet.
+
+**[100 · Byte access to the PM1a event block](trials/100.md):** byte writes independently cleared global or wake status. Deasserting IRQ9 did not acknowledge either interrupt controller or shut down a guest.
+
+**[099 · Legacy serial existence probe](trials/099.md):** COM1 returned `0/f` across the two IER reads. COM2–4 returned `f/f` and never touched COM1. This was a host replay, not guest serial discovery.
+
+**[098 · ACPI event through the PIC cascade](trials/098.md):** enabled GBL status produced IRQ9. The virtual controllers accepted vector `0x39`; both specific EOIs were needed before another acceptance. No CPU handler ran.
+
+**[097 · Linux fallback PIT calibration replay](trials/097.md):** both synthetic intervals returned 2,500,000 virtual kHz using the last low sample. Too few samples and excessive gaps were rejected; a frozen clock exhausted the test budget without returning a calibration result.
+
+**[096 · IRQ9 trigger configuration](trials/096.md):** the emitted FADT selected IRQ9. Programming the edge/level registers did not unmask IRQ9 or assert an ACPI event.
+
+**[095 · Virtual cycles and shared PIT time](trials/095.md):** a sampled channel-2 interval matched the independent calculation, including rounding. No host frequency was measured.
+
+**[094 · Bench B remains held](trials/094.md):** the prior batch ended, but a read-only check found an incompatible handle on the session lock. No worker was changed and no VM ran.
+
+Earlier platform trials: [093 · shared PIT pulses](trials/093.md), [092 · ACPI event registers](trials/092.md), [091 · PIT one-shot and disable](trials/091.md).
+
+Earlier host controls: [090 · independent virtual shutdown](trials/090.md), [089 · periodic IRQ0 service](trials/089.md), [088 · pinned init serial markers](trials/088.md), [087 · PIT periodic reload](trials/087.md). None established a Linux boot.
+
+Latest host-only trials: [086 · corrected PIC formatter and retained image](trials/086.md), [085 · PIC profile and formatter controls](trials/085.md), [084 · IRQ0 build comparison](trials/084.md), [083 · fixed-read guide and media readback](trials/083.md), [082 · PIC setup and IRQ0](trials/082.md), [081 · session startup success and refusal](trials/081.md), [080 · PIT integration and profile builds](trials/080.md), [079 · worker identity; B refused](trials/079.md), [078 · frozen UART media](trials/078.md). Earlier: [077 · lane and board controls](trials/077.md), [076 · UART EFI differences](trials/076.md), [073 · UART identity gate](trials/073.md), [074 · lane preflight](trials/074.md), [075 · external holds and STOP](trials/075.md). [072 · PIC formatter diagnosis](trials/072.md) does not change 068.
 
 ## 041 · 2026-11-25 · State, bounded exits, and timer wake after firmware handoff
 
