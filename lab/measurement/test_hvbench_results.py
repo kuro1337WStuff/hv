@@ -2,14 +2,18 @@
 not any machine. Set HVBENCH_SIM_DIR to a directory written by
 `build\\hvbench_wire_test.exe <dir>` to also parse the real program's (simulated-exit) output."""
 import atexit
+import contextlib
 import csv
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import sys
 from tempfile import TemporaryDirectory, mkdtemp
 import unittest
+from unittest import mock
 
 import hvbench_results as results
 import synthetic_hvbench
@@ -238,6 +242,57 @@ class TestHvbenchResults(unittest.TestCase):
                 text = text[:at] + f'{int(text[at:at + 16], 16) - 1000:016X}' + text[at + 16:]
             return text
         self.refused('different runs', serial=older_dump)
+
+    def test_one_hv_log_is_validated_with_its_serial_log_alone(self):
+        profile = results.validate(HV, SERIAL, 'synthetic')['summary']
+        self.assertEqual((profile['result'], profile['pass_kind'], profile['windows'], profile['workloads']),
+                         ('VALID', 'profile-pass', 10, 9))
+        self.assertEqual(profile['end_dump']['fast_count'], 2_400_000 + 3 * 4_096 * 6 + 3 * 50_000 // 2)
+        timing = results.validate(TIMING_HV, TIMING_SERIAL, 'synthetic')['summary']
+        self.assertEqual((timing['result'], timing['pass_kind'], timing['windows'], timing['end_dump']),
+                         ('VALID', 'timing-pass', 0, None))
+        # the other boot's serial log, a nohv log, an unfinished serial log and a marked fixture are refused
+        with self.assertRaisesRegex(ValueError, 'no receipt of the hv log\'s (first|final) exit count'):
+            results.validate(HV, TIMING_SERIAL, 'synthetic')
+        with self.assertRaisesRegex(ValueError, 'no arm=hv run'):
+            results.validate(NOHV, SERIAL, 'synthetic')
+        with self.assertRaisesRegex(ValueError, 'hv log marked synthetic'):
+            results.validate(HV, SERIAL, 'observed')
+        cut = Path(self.tmp.name) / 'cut-serial.txt'
+        text = SERIAL.read_text(encoding='utf-8')
+        cut.write_text(text[:text.rindex('HV:WIRE:')], encoding='utf-8', newline='')
+        with self.assertRaisesRegex(ValueError, 'profile pass: no end receipt'):
+            results.validate(HV, cut, 'synthetic')
+
+    def command(self, *arguments):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['hvbench_results.py', *map(str, arguments)]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                results.main()
+                code = 0
+            except SystemExit as stop:
+                code = stop.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_command_line_validates_or_names_the_refusal(self):
+        code, out, _ = self.command('--hv-log', HV, '--serial', SERIAL, '--origin', 'synthetic')
+        self.assertEqual((code, json.loads(out)['result'], json.loads(out)['pass_kind']), (0, 'VALID', 'profile-pass'))
+        self.assertEqual(list(Path(self.tmp.name).iterdir()), [])  # validation writes nothing
+        code, out, err = self.command('--hv-log', HV, '--serial', TIMING_SERIAL, '--origin', 'synthetic')
+        self.assertEqual((code, out), (2, ''))
+        self.assertRegex(err, 'REFUSED: serial log has no receipt of the hv log\'s first exit count')
+        code, _, err = self.command('--hv-log', HV, '--nohv-log', NOHV, '--serial', SERIAL, '--origin', 'observed',
+                                    '--out-dir', self.tmp.name)
+        self.assertEqual(code, 2)
+        self.assertRegex(err, 'REFUSED: hv log marked synthetic cannot be reported as observed')
+        self.assertEqual(list(Path(self.tmp.name).iterdir()), [])
+        code, _, err = self.command('--hv-log', HV, '--nohv-log', NOHV, '--serial', SERIAL, '--origin', 'synthetic')
+        self.assertEqual(code, 2)  # argparse usage error: a pair needs an output directory
+        self.assertIn('--nohv-log and --out-dir go together', err)
+        code, out, _ = self.command('--hv-log', HV, '--nohv-log', NOHV, '--serial', SERIAL, '--origin', 'synthetic',
+                                    '--out-dir', self.tmp.name)
+        self.assertEqual((code, json.loads(out)['pass_kind']), (0, 'profile-pass'))
 
     def test_exit_names_follow_table_c1(self):
         self.assertEqual([results.exit_name(c) for c in (0x72, 0x18, 0x08, 0x4e, 0x400, 0x7b, 2**64 - 1, 0xa7, 0x408)],

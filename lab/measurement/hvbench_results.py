@@ -6,6 +6,9 @@ Inputs are the files a run produced, named on the command line:
   --serial     the hypervisor's serial log of the hv run (HV:WIRE receipts, HV:XPROF lines)
 Every number written is copied or derived from those files; each CSV row names its source
 file and that file's SHA-256. Anything the grammar below does not allow stops with a message.
+Without --nohv-log and --out-dir the hv log is only validated against its serial log: the
+same checks of that one run, a JSON summary on stdout, no file written and no ratio.
+A refusal prints "REFUSED: <reason>" on stderr and exits 2.
 
 Two kinds of hv run, never mixed: a profile pass (profile=on in its HVBENCH_RUN line) carries
 exit-profile windows and must include the hypervisor's end-of-benchmark dump before the
@@ -24,6 +27,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
 
 ORIGINS = ('observed', 'synthetic')
@@ -274,21 +278,38 @@ def check_counts(hv, serial):
     return first, last
 
 
+def check_run(run, arm):
+    """One arm's log is what it claims, passed, and skipped nothing."""
+    wire = 'accepted' if arm == 'hv' else 'nohv'
+    require(run['run']['arm'] == arm and run['run']['wire'] == wire,
+            'hv log is not an accepted hv arm' if arm == 'hv' else 'nohv log is not a nohv arm')
+    require(run['end']['result'] == 'PASS', f'{arm} run did not PASS')
+    require(all(w.get('status') != 'skipped' for w in run['workloads']), f'{arm} run skipped a workload')
+    names = [w['workload'] for w in run['workloads']]
+    require(len(set(names)) == len(names), 'duplicate workload')
+
+
 def check_pair(hv, nohv, serial):
     """Cross-checks that make the three files one experiment. Returns the facts used downstream."""
-    require(hv['run']['arm'] == 'hv' and hv['run']['wire'] == 'accepted', 'hv log is not an accepted hv arm')
-    require(nohv['run']['arm'] == 'nohv' and nohv['run']['wire'] == 'nohv', 'nohv log is not a nohv arm')
-    for run, arm in ((hv, 'hv'), (nohv, 'nohv')):
-        require(run['end']['result'] == 'PASS', f'{arm} run did not PASS')
-        require(all(w.get('status') != 'skipped' for w in run['workloads']), f'{arm} run skipped a workload')
+    facts = check_hv(hv, serial)
+    check_run(nohv, 'nohv')
     require(not nohv['windows'], 'nohv run carries exit-profile windows')
-    require(not serial['stop_markers'], f'serial log has stop markers: {serial["stop_markers"][:3]}')
     timed = {w['workload']: w for w in hv['workloads']}
     other = {w['workload']: w for w in nohv['workloads']}
-    require(len(timed) == len(hv['workloads']) and len(other) == len(nohv['workloads']), 'duplicate workload')
     comparable = [n for n, w in timed.items() if w['ratio']]
     require(comparable and all(n in other and other[n]['ratio'] and other[n]['unit'] == timed[n]['unit']
                                for n in comparable), 'arms do not hold the same ratio workloads')
+    return facts
+
+
+def check_hv(hv, serial):
+    """Cross-checks that make one hv guest log and one serial log the same completed run:
+    the guest's exit counts are receipts on the serial log, the run ended there with its
+    final count and retire, and for a profile pass every window accounts for its exits and
+    ticks and the end-of-benchmark dump is this run's. Returns the facts used downstream."""
+    check_run(hv, 'hv')
+    require(not serial['stop_markers'], f'serial log has stop markers: {serial["stop_markers"][:3]}')
+    timed = {w['workload']: w for w in hv['workloads']}
     first_count, last_count = check_counts(hv, serial)
     if hv['run']['profile'] != 'on':
         require(not hv['windows'], 'timing pass carries exit-profile windows')
@@ -325,24 +346,45 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def load(hv_log, nohv_log, serial_log, origin, hv_index=None, nohv_index=None):
-    """Read and cross-check the files. A simulator or fixture banner vetoes 'observed'
-    even if a wrapper prepended lines. Absence of a banner does not prove provenance."""
+def read_input(role, path, origin):
+    """A simulator or fixture banner vetoes 'observed' even if a wrapper prepended lines.
+    Absence of a banner does not prove provenance."""
     require(origin in ORIGINS, 'unknown data origin')
+    text = Path(path).read_text(encoding='utf-8', errors='replace')
+    if origin == 'observed':
+        require('# SYNTHETIC:' not in text, f'{role} log marked synthetic cannot be reported as observed')
+    return text
 
-    def read_input(role, path):
-        text = Path(path).read_text(encoding='utf-8', errors='replace')
-        if origin == 'observed':
-            require('# SYNTHETIC:' not in text, f'{role} log marked synthetic cannot be reported as observed')
-        return text
 
-    hv = select_run(parse_log(read_input('hv', hv_log)), 'hv', hv_index)
-    nohv = select_run(parse_log(read_input('nohv', nohv_log)), 'nohv', nohv_index)
-    serial = parse_serial(read_input('serial', serial_log))
+def load(hv_log, nohv_log, serial_log, origin, hv_index=None, nohv_index=None):
+    """Read and cross-check the three files of a run pair."""
+    hv = select_run(parse_log(read_input('hv', hv_log, origin)), 'hv', hv_index)
+    nohv = select_run(parse_log(read_input('nohv', nohv_log, origin)), 'nohv', nohv_index)
+    serial = parse_serial(read_input('serial', serial_log, origin))
     facts = check_pair(hv, nohv, serial)
     sources = {name: dict(path=str(path), sha256=sha256(path))
                for name, path in (('hv', hv_log), ('nohv', nohv_log), ('serial', serial_log))}
     return dict(origin=origin, hv=hv, nohv=nohv, serial=serial, sources=sources, **facts)
+
+
+def validate(hv_log, serial_log, origin, hv_index=None):
+    """Read one hv guest log and the serial log of the same boot and apply check_hv().
+    Returns the facts plus a summary for a run record; raises ValueError naming the first
+    refusal. No nohv log is involved, so nothing here is a ratio or an overhead."""
+    hv = select_run(parse_log(read_input('hv', hv_log, origin)), 'hv', hv_index)
+    serial = parse_serial(read_input('serial', serial_log, origin))
+    facts = check_hv(hv, serial)
+    final = facts['final_dump']
+    summary = dict(
+        result='VALID', origin=origin, pass_kind='profile-pass' if facts['profile'] == 'on' else 'timing-pass',
+        hv_profile=facts['profile'], hv_log_sha256=sha256(hv_log), serial_sha256=sha256(serial_log),
+        workloads=len(hv['workloads']), windows=len(facts['windows']),
+        hv_exits_start=hv['run']['hv_exits_start'], hv_exits_end=hv['end']['hv_exits_end'],
+        serial_wire_lines=len(serial['wire']),
+        end_dump=dict(total_exits=final['total'], fast_count=final['fast']['count'],
+                      fast_cycles=final['fast']['cycles'], host_cycles=final['host'], guest_cycles=final['guest'],
+                      serial_cycles=final['serial'], tsc=final['tsc'], tsc_backward=final['back']) if final else None)
+    return dict(origin=origin, hv=hv, serial=serial, summary=summary, **facts)
 
 
 def ratio_rows(data):
@@ -455,14 +497,23 @@ def write_outputs(data, out_dir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--hv-log', required=True)
-    parser.add_argument('--nohv-log', required=True)
+    parser.add_argument('--nohv-log', help='with --out-dir: check the pair and write CSV and manifest')
     parser.add_argument('--serial', required=True)
     parser.add_argument('--origin', required=True, choices=ORIGINS)
     parser.add_argument('--hv-index', type=int)
     parser.add_argument('--nohv-index', type=int)
-    parser.add_argument('--out-dir', required=True)
+    parser.add_argument('--out-dir')
     args = parser.parse_args()
-    data = load(args.hv_log, args.nohv_log, args.serial, args.origin, args.hv_index, args.nohv_index)
+    if bool(args.nohv_log) != bool(args.out_dir):
+        parser.error('--nohv-log and --out-dir go together; give neither to validate one hv log with its serial log')
+    try:
+        if not args.nohv_log:
+            print(json.dumps(validate(args.hv_log, args.serial, args.origin, args.hv_index)['summary'], indent=2))
+            return
+        data = load(args.hv_log, args.nohv_log, args.serial, args.origin, args.hv_index, args.nohv_index)
+    except ValueError as refusal:
+        print(f'REFUSED: {refusal}', file=sys.stderr)
+        sys.exit(2)
     manifest = write_outputs(data, args.out_dir)
     print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], tsc_hz=manifest['tsc_hz'],
                           hv_exits_start=manifest['hv_exits_start']), indent=2))
