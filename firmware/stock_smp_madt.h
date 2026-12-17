@@ -2,8 +2,9 @@
  * entries of the guest's MADT.
  *
  * ACPI 6.6 §5.2.5.3 (RSDP), §5.2.8 (XSDT), §5.2.12 (MADT), §5.2.12.2
- * (Processor Local APIC, type 0), §5.2.12.12 (Processor Local x2APIC,
- * type 9). The roster decides which logical processors the hypervisor (L1
+ * (Processor Local APIC, type 0), §5.2.12.8 (Local APIC Address Override,
+ * type 5), §5.2.12.12 (Processor Local x2APIC, type 9). The roster decides
+ * which logical processors the hypervisor (L1
  * in the code's naming) tries to start; it is parsed from the tables the
  * outer firmware published on this boot, never from a configured count.
  * Pure: tables are reached through a caller-supplied mapper, so a host
@@ -24,7 +25,7 @@ typedef struct {
     uint32_t overflow;       /* enabled, addressable, but beyond STOCK_SMP_MAX_CPUS */
     uint32_t unaddressable;  /* enabled with an id > 254 (needs x2APIC destinations) */
     uint32_t disabled;       /* entries with Enabled = 0 */
-    uint32_t lapic_address;  /* MADT Local Interrupt Controller Address */
+    uint64_t lapic_address;  /* MADT Local Interrupt Controller Address, or the type-5 override when present */
 } StockSmpRoster;
 
 typedef enum {
@@ -61,6 +62,11 @@ static inline int stock_smp_sum_ok(const uint8_t *p, uint32_t len)
 { uint8_t s = 0; for (uint32_t i = 0; i < len; ++i) s = (uint8_t)(s + p[i]); return s == 0; }
 
 /** Parse one complete MADT image (`len` readable bytes at `madt`).
+ * A Local APIC Address Override (type 5, 12 bytes, 64-bit address at +4)
+ * replaces the header's 32-bit address wherever it stands in the table:
+ * "If defined, OSPM must use the address specified in this structure ...
+ * Only one Local APIC Address Override Structure may be defined" (ACPI 6.6
+ * §5.2.12.8). A second one, or one of another length, is StockMadtEntry.
  * @return StockMadtOk with *out filled; any other verdict leaves *out
  *         zeroed. Unknown entry types are skipped by their length. */
 static inline StockMadtVerdict stock_smp_madt_parse(const uint8_t *madt, uint32_t len, StockSmpRoster *out)
@@ -72,6 +78,7 @@ static inline StockMadtVerdict stock_smp_madt_parse(const uint8_t *madt, uint32_
         stock_smp_le32(madt + 4) != len) return StockMadtHeader;
     if (!stock_smp_sum_ok(madt, len)) return StockMadtChecksum;
     r.lapic_address = stock_smp_le32(madt + 36);
+    int overridden = 0;
     for (uint32_t off = 44; off < len;) {
         uint32_t type = madt[off], n = off + 1 < len ? madt[off + 1] : 0;
         if (n < 2 || n > len - off) return StockMadtEntry;
@@ -79,6 +86,9 @@ static inline StockMadtVerdict stock_smp_madt_parse(const uint8_t *madt, uint32_
         if (type == 0) {
             if (n != 8) return StockMadtEntry;
             id = madt[off + 3]; flags = stock_smp_le32(madt + off + 4); cpu = 1;
+        } else if (type == 5) {
+            if (n != 12 || overridden) return StockMadtEntry;
+            r.lapic_address = stock_smp_le64(madt + off + 4); overridden = 1;
         } else if (type == 9) {
             if (n != 16) return StockMadtEntry;
             id = stock_smp_le32(madt + off + 4); flags = stock_smp_le32(madt + off + 8); cpu = 1;

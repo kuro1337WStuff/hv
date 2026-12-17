@@ -56,6 +56,23 @@ int main(void)
     { uint8_t *m=mem+Madt; len+=x2apic(m+len,7,1); len+=x2apic(m+len,0x100,1); len+=lapic(m+len,0xff,1); len+=x2apic(m+len,9,0);
       le32(m+4,len); fix(m,len,9); }
     CHECK(stock_smp_roster(Base+Rsdp,map,0,&r)==StockMadtOk && r.count==3 && r.ids[2]==7 && r.unaddressable==2 && r.disabled==1);
+    /* Local APIC Address Override (type 5): its 64-bit address replaces the
+     * header's, before or after the processor entries; the roster is the
+     * same. A second override or a wrong length is a malformed table. */
+    { static const StockSmpRoster none={0};
+      const uint64_t over=UINT64_C(0x00000001fee00000);
+      len=build(ids4,on4,4);
+      uint8_t *m=mem+Madt, *e=m+len; memset(e,0,12); e[0]=5; e[1]=12; le32(e+4,(uint32_t)over); le32(e+8,(uint32_t)(over>>32));
+      le32(m+4,len+12); fix(m,len+12,9);
+      CHECK(stock_smp_roster(Base+Rsdp,map,0,&r)==StockMadtOk && r.lapic_address==over && r.count==4 && r.ids[3]==6);
+      memcpy(e+12,e,12); le32(m+4,len+24); fix(m,len+24,9);
+      CHECK(stock_smp_roster(Base+Rsdp,map,0,&r)==StockMadtEntry && !memcmp(&r,&none,sizeof r));
+      memset(e+12,0,12); e[1]=16; le32(m+4,len+16); fix(m,len+16,9);
+      CHECK(stock_smp_roster(Base+Rsdp,map,0,&r)==StockMadtEntry);
+      /* The override in front of the processor entries. */
+      len=build(ids4,on4,4); m=mem+Madt; memmove(m+44+12,m+44,len-44); e=m+44; memset(e,0,12); e[0]=5; e[1]=12;
+      le32(e+4,(uint32_t)over); le32(e+8,(uint32_t)(over>>32)); le32(m+4,len+12); fix(m,len+12,9);
+      CHECK(stock_smp_roster(Base+Rsdp,map,0,&r)==StockMadtOk && r.lapic_address==over && r.count==4 && r.ids[0]==0); }
 
     /* Wrong inputs: each has its own verdict and leaves the roster zeroed. */
     static const StockSmpRoster zero={0};
@@ -98,6 +115,6 @@ int main(void)
     le32(g+4,44+24); le32(g+36,0xfee00000u); le32(g+40,1); fix(g,44+24,9);
     CHECK(stock_smp_madt_parse(g,44+24,&r)==StockMadtOk && r.count==3 && r.ids[0]==0 && r.ids[1]==1 && r.ids[2]==2 &&
           g[44+8+2]==1 && g[44+16+3]==2);
-    puts("stock SMP roster: RSDP/XSDT/MADT walk, enabled-only, overflow and x2APIC counted, 13 malformed inputs refused by name, guest LAPIC entries round-trip: PASS");
+    puts("stock SMP roster: RSDP/XSDT/MADT walk, enabled-only, overflow and x2APIC counted, LAPIC address override, 15 malformed inputs refused by name, guest LAPIC entries round-trip: PASS");
     return 0;
 }
