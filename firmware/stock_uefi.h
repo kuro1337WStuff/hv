@@ -59,6 +59,7 @@ static uint64_t stock_elapsed_ns(void *context)
 static const char *stock_page_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *frame,
                                    UINT32 features, StockRun *run)
 {
+    { BOOLEAN done; const char *stop=stock_npf_gate(vmcb,&done); if (done) return stop; } /* stock_npt_ownership.h */
     if (stock_mmio_mov_exit(vmcb,board,frame,features)) return NULL;
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);

@@ -53,10 +53,16 @@ static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
         (cpl!=0 || !(FIELD(UINT64,Dr7)&0xff)) && !(FIELD(UINT64,0x68)&1);
 }
 
-/** Resolve an admitted 4 KiB or 2 MiB mapping to a GPA below 4 GiB.
- * A successful walk never grants access to that GPA. The caller must bind
- * it to its own RAM, flash or device. Stage, but do not mutate, A/D bits.
- * Caller owns all state, with no other running CPU, DMA or mapping changes. */
+/** Resolve a guest-virtual address through the guest's four-level tables
+ * (4 KiB, 2 MiB or 1 GiB guest leaf; AMD64 APM Vol. 2 §5.3.3-5.3.5) to a
+ * guest-physical address in w->gpa. Every table slot is itself read
+ * through the nested table (stock_ram_write_at: guest-writable DRAM only,
+ * §15.25.5), so this is the two-dimensional walk done in software.
+ * A successful walk never grants access to that GPA and is not a host
+ * address. The caller must bind it to its own RAM, flash or device. Stage,
+ * but do not mutate, A/D bits. A large leaf with PAT (bit 12) set is
+ * refused. Caller owns all state, with no other running CPU, DMA or
+ * mapping changes. */
 static BOOLEAN stock_data_walk(UINT8 *vmcb, UINT64 va, BOOLEAN store, StockDataWalk *w)
 {
     const UINT64 frames=0x000ffffffffff000ull;
@@ -72,7 +78,7 @@ static BOOLEAN stock_data_walk(UINT8 *vmcb, UINT64 va, BOOLEAN store, StockDataW
         w->entries[w->depth++]=address;
         table=raw&frames;
         if (shift==12 || (raw&0x80)) {
-            if ((raw&0x80) && shift!=21) return FALSE; /* unsupported PS/PAT */
+            if ((raw&0x80) && shift!=21 && shift!=30) return FALSE; /* PS in a PML4E is reserved */
             UINT64 mask=(1ull<<shift)-1;
             if (table&mask) return FALSE;
             w->gpa=table+(va&mask);
@@ -84,5 +90,50 @@ static BOOLEAN stock_data_walk(UINT8 *vmcb, UINT64 va, BOOLEAN store, StockDataW
 static void stock_data_commit(StockDataWalk *w, BOOLEAN store)
 {
     for (unsigned n=0;n<w->depth;++n) *w->entries[n]|=(store && n+1==w->depth)?0x60u:0x20u;
+}
+
+/** Longest guest copy one call may make, in bytes. */
+#define STOCK_GUEST_COPY_MAX 0x10000u
+
+/** Copy between hypervisor memory and a guest-virtual byte span on the
+ * stopped stock BSP, CPL 0 data access.
+ *
+ * The whole span is validated before the first byte moves: every 4 KiB
+ * linear page is walked on its own (adjacent linear pages need not be
+ * adjacent guest-physical pages), its guest-physical page must be ordinary
+ * DRAM (q35_low_ram_span: not the legacy hole, flash, a device or beyond
+ * DRAM; DRAM never contains a hypervisor frame), and for a store the
+ * nested table must map it guest-writable and unsealed (stock_ram_write_at).
+ * A refusal anywhere copies nothing and changes no accessed/dirty bit.
+ *
+ * @param va     guest-virtual address of the first byte.
+ * @param buffer hypervisor memory, `bytes` long; destination of a read,
+ *               source of a store.
+ * @param bytes  1..STOCK_GUEST_COPY_MAX.
+ * @param store  TRUE: buffer -> guest (guest A/D bits are then set as the
+ *               CPU would); FALSE: guest -> buffer (guest tables untouched).
+ * @return TRUE when all bytes were copied. No exception is injected on
+ *         refusal; that is the caller's decision. */
+static inline BOOLEAN stock_guest_copy(UINT8 *vmcb, UINT64 va, UINT8 *buffer, UINTN bytes, BOOLEAN store)
+{
+    if (!vmcb || !buffer || !bytes || bytes>STOCK_GUEST_COPY_MAX || va>~0ull-(bytes-1)) return FALSE;
+    for (unsigned pass=0;pass<2;++pass) {
+        for (UINTN done=0;done<bytes;) {
+            const UINT64 at=va+done;
+            UINTN chunk=(UINTN)(W01Page-(at&(W01Page-1)));
+            if (chunk>bytes-done) chunk=bytes-done;
+            StockDataWalk walk; UINT64 pa;
+            if (!stock_data_walk(vmcb,at,store,&walk) ||
+                !q35_low_ram_span(&stock_ram,walk.gpa,chunk,&pa) ||
+                (store && !stock_ram_write_at(vmcb,walk.gpa))) return FALSE;
+            if (pass) {
+                volatile UINT8 *guest=(volatile UINT8 *)(UINTN)pa;
+                if (store) { for (UINTN i=0;i<chunk;++i) guest[i]=buffer[done+i]; stock_data_commit(&walk,TRUE); }
+                else for (UINTN i=0;i<chunk;++i) buffer[done+i]=guest[i];
+            }
+            done+=chunk;
+        }
+    }
+    return TRUE;
 }
 #endif
