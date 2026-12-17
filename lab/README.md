@@ -264,6 +264,50 @@ For an instruction spanning two PEIFV pages, the fault GPA may name the next pag
 
 The W01 pack command performs this structural readback automatically. For independent offline review, run `python firmware\verify_w01_media.py build\hv-l1-stock-dram.iso --iso-sha256 ISO_DIGEST --efi-sha256 EFI_DIGEST --code-sha256 CODE_DIGEST --vars-sha256 VARS_DIGEST` with all four expected digests pinned outside the artifact. The verifier checks that the default EFI El Torito entry selects `ESP.IMG`, then reads the FAT and requires exactly `EFI/BOOT/BOOTX64.EFI`, `W01CODE.FD` and `W01VARS.FD` with the expected bytes. `python lab\tests\w01_media_test.py` covers package readback and swapped-pin/extra-payload refusals using synthetic inputs. Offline media verification does not qualify firmware execution or VM admission.
 
+### Stock board: event-delivery fixture (opt-in build)
+
+`firmware\build.cmd l1-stock-uefi debug event-fixture` builds `build\hv-l1-stock-uefi-debug-event-fixture.iso`. The board, its exit handlers, intercepts and nested page table policy are those of the default image. Only the cold guest differs: [`event_fixture.h`](../firmware/event_fixture.h) loads the fixed guest [`event_guest.asm`](../firmware/event_guest.asm) into the board's private DRAM and starts the vCPU there, in 64-bit mode at CPL 0, instead of at the OVMF reset vector. No OVMF or Windows code runs. Without the third argument the build is the default image.
+
+The guest prints on the board's COM1, so its `EVENT:FIXTURE:` lines share the serial log with the hypervisor's `HV:` lines. It rewrites `APIC_BASE` with the value it read. It then raises four events whose delivery takes a nested page fault on the first push of the interrupt frame. Before each event it executes the `RET` at the start of a fresh page, which the stock policy then keeps read+execute and not writable, and points `RSP` at the end of that page. The fault leaves `EXITINTINFO` valid, the ordinary page owner makes the page writable, and the event layer has to finish the delivery: by letting `INT 41h` re-execute (type 4), by injecting the intercepted `#BP` and `#UD` again (type 3), and by injecting the xAPIC timer vector it had armed as a virtual interrupt (type 0). Each handler must run exactly once with the expected return `RIP` and stack. NMI (type 2) is not covered.
+
+A passing run contains these lines in this order, with other `HV:` lines between them:
+
+```text
+HV:EVT:FIXTURE:MODE=0000000000000001:RIP=...:BYTES=...:TRAP=...
+EVENT:FIXTURE:SITES:SOFT=<soft>:BP=<bp>:UD=<ud>:HLT=<hlt>
+EVENT:FIXTURE:APICBASE:SAME:OK:A=00000000FEE00900:B=00000000FEE00900
+HV:EVT:ID:EX=0000000000000400:EI=........80000441:Q=0000000000000000:RIP=<soft>
+EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=SOFT
+HV:EVT:ID:EX=0000000000000400:EI=........80000303:Q=0000000080000303:RIP=<bp + 1>
+EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=BP
+HV:EVT:ID:EX=0000000000000400:EI=........80000306:Q=0000000080000306:RIP=<ud>
+EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=UD
+HV:EVT:ID:EX=0000000000000400:EI=........80000042:Q=0000000080000042:RIP=<hlt + 1>
+EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=TIMER
+EVENT:FIXTURE:PASS
+HV:STOCK:STOP:GUEST HLT
+```
+
+Both halves are needed. An `EVENT:FIXTURE:REINJECT:OK` line without its `HV:EVT:ID` line means the delivery was not interrupted, so nothing was re-injected; the guest cannot see that. The upper half of `EI` is undefined when the event has no error code. A failed part prints `EVENT:FIXTURE:REINJECT:FAIL:COUNT=...` or `EVENT:FIXTURE:APICBASE:SAME:FAIL:...` and the run ends with one `EVENT:FIXTURE:FAIL:<part>` line per failed part instead of `EVENT:FIXTURE:PASS`. All lines are listed at the top of `event_guest.asm`.
+
+`firmware\build.cmd l1-stock-uefi debug event-fixture-negative` builds `build\hv-l1-stock-uefi-debug-event-fixture-negative.iso`. Its guest only writes `APIC_BASE` with the enable bit cleared, which the board must refuse. Expected: `HV:EVT:FIXTURE:MODE=0000000000000002:...`, `EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE`, then `HV:UNH:EX=000000000000007C:...:RCX=000000000000001B:RAX=00000000FEE00100:K=VMEXIT_MSR` and `HV:STOCK:STOP:MSR WRITE REFUSED`. `EVENT:FIXTURE:FAIL:NEGATIVE` means the write was accepted. This image never prints `EVENT:FIXTURE:PASS`.
+
+Two host controls run without a VM. `lab/tests/event_fixture_test.c` drives the image builder and the firmware's own owners on authored exits: refused builder input, the guest's tables as the board walks them, the per-entry control check, the fetch and write faults of a trap page, the event layer's answer to each interrupted delivery, and the board's handling of the guest's xAPIC stores, COM1 bytes and `APIC_BASE` writes. Build it alone, or with the assembled guest as data:
+
+```powershell
+cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\event_fixture_test.c
+cl /nologo /std:c11 /O2 /W4 /WX /TC /DEVENT_FIXTURE_BLOB lab\tests\event_fixture_test.c /link build\stock-uefi-debug-event-fixture\event_guest.obj
+```
+
+`lab/tests/event_fixture_replay.py` executes the assembled guest under Unicorn 2.1.4 on the image that second build writes, with a model of the board's page rights, devices and event delivery. It checks the serial lines above and that the guest's verdict fails when the model loses an event, delivers one twice, takes the timer vector at the `HLT`, changes `APIC_BASE` or accepts the cleared enable bit:
+
+```powershell
+.\event_fixture_test.exe --image build\event_fixture.img
+python lab\tests\event_fixture_replay.py -v
+```
+
+Neither control runs SVM. What a processor or an outer hypervisor reports in `EXITINTINFO`, and whether the re-injected event arrives once, is only shown by booting the image.
+
 ### W01: pinned guest firmware reset to SEC (bench A)
 
 `l1-w01` is an opt-in standalone AMD SVM/NPT profile, not a Windows installer. Build the split OVMF image with `bash lab/w01/build.sh` in the pinned CI container, or download `w01-split-flash` from the corresponding successful project workflow into `build/w01`. Use the CODE and VARS SHA-256 values **from that build’s log**, not values first calculated from the download.

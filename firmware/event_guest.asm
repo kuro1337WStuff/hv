@@ -1,0 +1,456 @@
+option casemap:none
+
+; Event-delivery fixture guest for the stock board
+; (build.cmd l1-stock-uefi <debug|release> event-fixture[-negative]).
+;
+; event_fixture.h copies EfStart..EfEnd into one guest page and starts the
+; board's single vCPU there instead of at the OVMF reset vector. Everything
+; else is the stock board: its exit handlers, its nested page table policy
+; and its emulated COM1 and xAPIC. The blob prints its own verdict lines on
+; port 3F8h (one OUT per byte; the board drains the transmitter between
+; port exits, so LSR is not polled).
+;
+; What it makes the board do (AMD64 APM Vol. 2, 24593 r3.46):
+;  1. RDMSR/WRMSR/RDMSR of APIC_BASE (1Bh) with the value read.
+;  2. Four event deliveries that take a #VMEXIT in the middle of delivery
+;     (15.7.2), so that EXITINTINFO (Figure 15-1, Table 15-1) is valid and
+;     the hypervisor has to complete the delivery (15.7.3, 15.20):
+;       SOFT   INT 41h            type 4; not intercepted, re-executes
+;       BP     INT3               type 3 vector 3; #BP is intercepted with
+;                                 the rIP of the INT3 (15.12.4) and injected
+;                                 with the next rIP (15.7.1)
+;       UD     UD2                type 3 vector 6; #UD is intercepted
+;                                 (15.12.7) and injected at the same rIP
+;       TIMER  xAPIC one-shot     type 0; taken as a virtual interrupt, whose
+;                                 V_IRQ is cleared before the IDT is
+;                                 accessed (15.21.4)
+;     The exit is a nested page fault on the first stack push of the
+;     delivery: before each case the blob executes the RET at the start of
+;     a fresh "trap page" and then points RSP at the end of that page. The
+;     stock policy admits an executed page read+execute and not writable
+;     (stock_lazy_exec_page), and makes it writable again at the write
+;     fault (stock_lazy_write_page), so the fault happens once per page and
+;     the retried or re-injected delivery then completes. Nothing may be
+;     pushed on a trap page between its RET and the event.
+;  3. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
+;     the board must refuse with its terminal stop.
+;
+; Entry (set by event_fixture_build; not a callable procedure):
+;   64-bit mode, CPL 0, RFLAGS.IF = 0, DF undefined (cleared here).
+;   CR3 maps the fixture's 2 MiB block and the xAPIC page, both identity.
+;   GDTR: flat code 08h / data 10h. IDTR: the gates of EfGates below.
+;   RSP = top of a private writable stack page.
+;   RBX = virtual address of the xAPIC page (FEE00000h).
+;   RCX = mode: 1 run parts 1 and 2; 2 run part 3.
+;   RSI = virtual address of the first of RDI consecutive 4 KiB trap pages.
+;         Each starts with a RET (C3h) and has never been executed or
+;         written to through the guest.
+;   RDI = number of trap pages; at least EF_TRAP_PAGES.
+; Register use: RBX xAPIC base, R15 boot RSP, R10 current trap page, EBP
+; mask of failed parts, R14/R13/R12 handler entry count and the RIP and RSP
+; the CPU pushed. Clobbers every other general register.
+; Never returns: every path ends in ef_halt (CLI, timer masked, TPR class 15,
+; HLT), which the board reports as its "GUEST HLT" stop, except mode 2, which
+; is expected to end in the board's "MSR WRITE REFUSED" stop at the WRMSR.
+; Position independent: relative branches and RIP-relative data only.
+;
+; Serial lines, each ended by CR LF (hex fields are 16 upper-case digits):
+;   EVENT:FIXTURE:SITES:SOFT=<a>:BP=<a>:UD=<a>:HLT=<a>      addresses of the
+;       INT 41h, INT3, UD2 and HLT instructions, to compare with the RIP of
+;       the hypervisor's HV:EVT:ID lines (BP and HLT: one byte further)
+;   EVENT:FIXTURE:APICBASE:SAME:OK:A=<first read>:B=<read after the write>
+;   EVENT:FIXTURE:APICBASE:SAME:FAIL:A=<..>:B=<..>
+;   EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=<SOFT|BP|UD|TIMER>
+;   EVENT:FIXTURE:REINJECT:FAIL:COUNT=<n>:CASE=<..>:RIP=<pushed>:WANT=<..>
+;       :RSP=<pushed>:WANT=<..>
+;   EVENT:FIXTURE:PASS                       every part passed
+;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER>     one line per failed part
+;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
+;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
+;       a vector without a case; S0 is the error code or the RIP
+;   EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE     mode 2, before the WRMSR
+;   EVENT:FIXTURE:FAIL:NEGATIVE              mode 2: the WRMSR was accepted
+
+EF_VEC_BP     EQU 3
+EF_VEC_UD     EQU 6
+EF_VEC_SOFT   EQU 41h
+EF_VEC_TIMER  EQU 42h
+EF_TRAP_PAGES EQU 4            ; one per case of part 2
+EF_TIMER_NS   EQU 2000000      ; one-shot count; the board's virtual APIC bus
+                               ; ticks once per nanosecond at divide-by-1
+
+EF_FAIL_APICBASE EQU 1
+EF_FAIL_SOFT     EQU 2
+EF_FAIL_BP       EQU 4
+EF_FAIL_UD       EQU 8
+EF_FAIL_TIMER    EQU 16
+
+ef_text MACRO name, string     ;; name = text, name_len = its length
+name db string
+name&_len EQU $ - name
+ENDM
+
+ef_say MACRO name              ;; clobbers RAX, RCX, RDX, RSI
+    lea rsi, name
+    mov ecx, name&_len
+    call ef_print
+ENDM
+
+ef_apic MACRO register, value  ;; 32-bit store to an xAPIC register
+    mov edx, register
+    mov eax, value
+    call ef_apic_write
+ENDM
+
+;; Make the current trap page read+execute and not writable in the nested
+;; table by executing its RET, clear the handler record, then use the end of
+;; that page as the stack. The CALL is the last push before the event and it
+;; lands on the boot stack.
+ef_arm MACRO
+    call r10
+    xor r14d, r14d
+    xor r13d, r13d
+    xor r12d, r12d
+    lea rsp, [r10+1000h]
+ENDM
+
+;; Back on the boot stack: print the verdict of one case and move to the
+;; next trap page. want_rip is the RIP the CPU must have pushed.
+ef_verdict MACRO name, want_rip, fail_bit
+    mov rsp, r15
+    lea r9, want_rip
+    lea r11, name
+    mov r8d, name&_len
+    mov edi, fail_bit
+    call ef_report
+    add r10, 1000h
+ENDM
+
+ef_fail_line MACRO fail_bit, name
+    LOCAL passed
+    test ebp, fail_bit
+    jz short passed
+    ef_say name
+passed:
+ENDM
+
+.code
+PUBLIC EfStart, EfEnd, EfGates, EfGatesEnd
+PUBLIC EfApicStore, EfSoftSite, EfBpSite, EfUdSite, EfHltSite
+
+EfStart LABEL BYTE
+    cld
+    mov r15, rsp
+    mov r10, rsi
+    xor ebp, ebp
+    cmp ecx, 2
+    je ef_negative
+    cmp ecx, 1
+    jne ef_bad_entry
+    cmp edi, EF_TRAP_PAGES
+    jb ef_bad_entry
+
+    ef_say ef_t_sites
+    lea rax, EfSoftSite
+    call ef_hex
+    ef_say ef_t_site_bp
+    lea rax, EfBpSite
+    call ef_hex
+    ef_say ef_t_site_ud
+    lea rax, EfUdSite
+    call ef_hex
+    ef_say ef_t_site_hlt
+    lea rax, EfHltSite
+    call ef_hex
+    call ef_crlf
+
+    ; ---- Part 1: APIC_BASE rewritten with the value read ----
+    mov ecx, 1Bh
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov r8, rax                 ; A: first read
+    shr rdx, 32
+    mov eax, eax
+    mov ecx, 1Bh
+    wrmsr                       ; the board accepts exactly its own value
+    mov ecx, 1Bh
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov r9, rax                 ; B: read after the write
+    cmp r8, r9
+    jne short ef_apicbase_fail
+    ef_say ef_t_same_ok
+    jmp short ef_apicbase_values
+ef_apicbase_fail:
+    or ebp, EF_FAIL_APICBASE
+    ef_say ef_t_same_fail
+ef_apicbase_values:
+    mov rax, r8
+    call ef_hex
+    ef_say ef_t_b
+    mov rax, r9
+    call ef_hex
+    call ef_crlf
+
+    ; ---- Part 2, SOFT: software interrupt, EXITINTINFO type 4 ----
+    ef_arm
+EfSoftSite LABEL BYTE
+    int EF_VEC_SOFT
+ef_soft_after:
+    ef_verdict ef_n_soft, ef_soft_after, EF_FAIL_SOFT
+
+    ; ---- BP: INT3, intercepted #BP injected with the next rIP ----
+    ef_arm
+EfBpSite LABEL BYTE
+    db 0CCh                     ; INT3, the single-byte form
+ef_bp_after:
+    ef_verdict ef_n_bp, ef_bp_after, EF_FAIL_BP
+
+    ; ---- UD: UD2, intercepted #UD injected at the same rIP ----
+    ef_arm
+EfUdSite LABEL BYTE
+    ud2                         ; EfUd skips these two bytes
+    ef_verdict ef_n_ud, EfUdSite, EF_FAIL_UD
+
+    ; ---- TIMER: external interrupt from the board's xAPIC, type 0 ----
+    ef_apic 0F0h, 1FFh          ; SVR: software enable, spurious vector FFh
+    ef_apic 3E0h, 0Bh           ; divide configuration: by 1
+    ef_apic 320h, EF_VEC_TIMER  ; LVT timer: one-shot, not masked
+    ef_apic 380h, EF_TIMER_NS   ; initial count: starts the one-shot; IF = 0
+    ef_arm
+    sti                         ; shadow: nothing is taken before the HLT
+EfHltSite LABEL BYTE
+    hlt                         ; intercepted; the board waits for the timer
+ef_timer_after:
+    cli
+    ef_verdict ef_n_timer, ef_timer_after, EF_FAIL_TIMER
+
+    ; ---- Verdict ----
+    test ebp, ebp
+    jnz short ef_failed
+    ef_say ef_t_pass
+    jmp ef_halt
+ef_failed:
+    ef_fail_line EF_FAIL_APICBASE, ef_t_fail_apicbase
+    ef_fail_line EF_FAIL_SOFT, ef_t_fail_soft
+    ef_fail_line EF_FAIL_BP, ef_t_fail_bp
+    ef_fail_line EF_FAIL_UD, ef_t_fail_ud
+    ef_fail_line EF_FAIL_TIMER, ef_t_fail_timer
+    jmp ef_halt
+
+    ; ---- Part 3 (mode 2): a value the board must refuse ----
+ef_negative:
+    ef_say ef_t_negative
+    mov ecx, 1Bh
+    rdmsr
+    and eax, NOT 800h           ; APIC enable, bit 11
+    wrmsr                       ; expected: terminal stop, no return
+    ef_say ef_t_fail_negative
+    jmp ef_halt
+
+ef_bad_entry:
+    ef_say ef_t_fail_entry
+    ; fall through
+
+; Final stop. In: RBX = xAPIC base, a usable stack. No vector may wake or
+; re-enter the guest afterwards: the timer is masked and the task priority
+; class is 15, so the board's HLT handler finds no wake source.
+ef_halt:
+    cli
+    ef_apic 320h, 10000h        ; LVT timer masked
+    mov eax, 0Fh
+    mov cr8, rax
+    hlt
+    jmp ef_halt
+
+; In: R11 = case name, R8D = its length, R9 = RIP the CPU must have pushed,
+; R10 = trap page of the case, EDI = fail bit, R14D/R13/R12 = handler record.
+; Passes when the handler ran exactly once and the pushed RIP and RSP are
+; the expected ones. Out: EBP |= EDI on failure. Clobbers RAX, RCX, RDX, RSI.
+ef_report:
+    lea rax, [r10+1000h]
+    cmp r12, rax
+    jne short ef_report_bad
+    cmp r13, r9
+    jne short ef_report_bad
+    cmp r14d, 1
+    jne short ef_report_bad
+    ef_say ef_t_reinject_ok
+    call ef_name
+    jmp ef_crlf
+ef_report_bad:
+    or ebp, edi
+    ef_say ef_t_reinject_fail
+    mov eax, r14d
+    call ef_hex
+    ef_say ef_t_case
+    call ef_name
+    ef_say ef_t_rip
+    mov rax, r13
+    call ef_hex
+    ef_say ef_t_want
+    mov rax, r9
+    call ef_hex
+    ef_say ef_t_rsp
+    mov rax, r12
+    call ef_hex
+    ef_say ef_t_want
+    lea rax, [r10+1000h]
+    call ef_hex
+    jmp ef_crlf
+
+ef_name:                        ; In: R11 = text, R8D = length
+    mov rsi, r11
+    mov ecx, r8d
+    jmp ef_print
+
+ef_crlf:                        ; Clobbers RAX, RDX
+    mov edx, 3F8h
+    mov al, 13
+    out dx, al
+    mov al, 10
+    out dx, al
+    ret
+
+; In: RSI = text, ECX = length > 0, DF = 0. Clobbers RAX, RCX, RDX, RSI.
+ef_print:
+    mov edx, 3F8h
+ef_print_next:
+    lodsb
+    out dx, al
+    dec ecx
+    jnz ef_print_next
+    ret
+
+; In: RAX = value, printed as 16 hex digits. Clobbers RAX, RCX, RDX, RSI.
+ef_hex:
+    mov rsi, rax
+    mov ecx, 16
+    mov edx, 3F8h
+ef_hex_next:
+    rol rsi, 4
+    mov eax, esi
+    and eax, 0Fh
+    cmp al, 10
+    jb short ef_hex_decimal
+    add al, 7
+ef_hex_decimal:
+    add al, 30h
+    out dx, al
+    dec ecx
+    jnz ef_hex_next
+    ret
+
+; In: RBX = xAPIC base, EDX = register offset, EAX = value. The only store
+; to the xAPIC page: one MOV [base+index], r32, a form the board's MMIO
+; emulation decodes (stock_mmio_exit.h). Preserves every register.
+ef_apic_write:
+EfApicStore LABEL BYTE
+    mov dword ptr [rbx+rdx], eax
+    ret
+
+; ---- Interrupt handlers. Entered through an interrupt gate with IF = 0 on
+; the stack that was current at the event. Frame without error code:
+; [RSP] RIP, [RSP+8] CS, [RSP+10h] RFLAGS, [RSP+18h] RSP, [RSP+20h] SS.
+; Each counts its entry in R14D and records the pushed RIP in R13 and the
+; pushed RSP in R12; all other registers are preserved. ----
+
+; Vectors 3 (#BP) and 41h (INT 41h): the pushed RIP is already past the
+; instruction.
+EfTrapStyle LABEL BYTE
+    inc r14d
+    mov r13, [rsp]
+    mov r12, [rsp+18h]
+    iretq
+
+; Vector 6 (#UD): the pushed RIP is the UD2; return past its two bytes.
+EfUd LABEL BYTE
+    inc r14d
+    mov r13, [rsp]
+    mov r12, [rsp+18h]
+    add qword ptr [rsp], 2
+    iretq
+
+; Vector 42h (xAPIC timer): end of interrupt. If the vector was taken at
+; the HLT itself, inside the STI shadow, the HLT has not executed and
+; nothing would wake it: return past it, so the case reports the wrong RIP
+; instead of ending the run in a halt.
+EfTimer LABEL BYTE
+    inc r14d
+    mov r13, [rsp]
+    mov r12, [rsp+18h]
+    push rax
+    push rdx
+    lea rax, EfHltSite
+    cmp r13, rax
+    jne short ef_timer_eoi
+    inc qword ptr [rsp+10h]
+ef_timer_eoi:
+    ef_apic 0B0h, 0             ; EOI
+    pop rdx
+    pop rax
+    iretq
+
+; Every other vector: report the top of the frame and stop.
+EfTrap LABEL BYTE
+    mov r8, [rsp]
+    mov r9, [rsp+8]
+    mov r11, [rsp+10h]
+    ef_say ef_t_fail_trap
+    mov rax, r8
+    call ef_hex
+    ef_say ef_t_s1
+    mov rax, r9
+    call ef_hex
+    ef_say ef_t_s2
+    mov rax, r11
+    call ef_hex
+    call ef_crlf
+    jmp ef_halt
+
+ef_text ef_t_sites,         <'EVENT:FIXTURE:SITES:SOFT='>
+ef_text ef_t_site_bp,       <':BP='>
+ef_text ef_t_site_ud,       <':UD='>
+ef_text ef_t_site_hlt,      <':HLT='>
+ef_text ef_t_same_ok,       <'EVENT:FIXTURE:APICBASE:SAME:OK:A='>
+ef_text ef_t_same_fail,     <'EVENT:FIXTURE:APICBASE:SAME:FAIL:A='>
+ef_text ef_t_b,             <':B='>
+ef_text ef_t_reinject_ok,   <'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE='>
+ef_text ef_t_reinject_fail, <'EVENT:FIXTURE:REINJECT:FAIL:COUNT='>
+ef_text ef_t_case,          <':CASE='>
+ef_text ef_t_rip,           <':RIP='>
+ef_text ef_t_rsp,           <':RSP='>
+ef_text ef_t_want,          <':WANT='>
+ef_text ef_n_soft,          <'SOFT'>
+ef_text ef_n_bp,            <'BP'>
+ef_text ef_n_ud,            <'UD'>
+ef_text ef_n_timer,         <'TIMER'>
+ef_text ef_t_pass,          <'EVENT:FIXTURE:PASS', 13, 10>
+ef_text ef_t_fail_apicbase, <'EVENT:FIXTURE:FAIL:APICBASE', 13, 10>
+ef_text ef_t_fail_soft,     <'EVENT:FIXTURE:FAIL:SOFT', 13, 10>
+ef_text ef_t_fail_bp,       <'EVENT:FIXTURE:FAIL:BP', 13, 10>
+ef_text ef_t_fail_ud,       <'EVENT:FIXTURE:FAIL:UD', 13, 10>
+ef_text ef_t_fail_timer,    <'EVENT:FIXTURE:FAIL:TIMER', 13, 10>
+ef_text ef_t_fail_entry,    <'EVENT:FIXTURE:FAIL:ENTRY', 13, 10>
+ef_text ef_t_fail_trap,     <'EVENT:FIXTURE:FAIL:TRAP:S0='>
+ef_text ef_t_s1,            <':S1='>
+ef_text ef_t_s2,            <':S2='>
+ef_text ef_t_negative,      <'EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE', 13, 10>
+ef_text ef_t_fail_negative, <'EVENT:FIXTURE:FAIL:NEGATIVE', 13, 10>
+EfEnd LABEL BYTE
+
+; Host-side descriptor, not copied into the guest: the IDT gates
+; event_fixture_build installs, as pairs of doublewords {vector, handler
+; offset from EfStart}. Vector FFFFFFFFh is the gate of every vector that
+; has no pair of its own.
+    ALIGN 4
+EfGates LABEL DWORD
+    dd EF_VEC_BP,    EfTrapStyle - EfStart
+    dd EF_VEC_UD,    EfUd - EfStart
+    dd EF_VEC_SOFT,  EfTrapStyle - EfStart
+    dd EF_VEC_TIMER, EfTimer - EfStart
+    dd 0FFFFFFFFh,   EfTrap - EfStart
+EfGatesEnd LABEL DWORD
+END

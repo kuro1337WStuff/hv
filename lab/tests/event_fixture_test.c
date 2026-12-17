@@ -1,0 +1,527 @@
+/* Host control for the event-delivery fixture of the stock board
+ * (firmware/event_fixture.h, firmware/event_guest.asm). Windows host only:
+ * like stock_npt_paths_test.c it reserves 2 GiB of address space for the
+ * guest DRAM model and commits the pages it touches. No SVM, MSR or VM.
+ *
+ * What it shows, with the firmware's own functions on authored exits:
+ *  - event_fixture_build refuses bad input without writing, and the image
+ *    it writes (tables, GDT, IDT, blob, trap pages) is what the entry
+ *    contract in event_guest.asm states;
+ *  - event_fixture_cold leaves a VMCB that the board's per-entry control
+ *    check and its long-mode profiles accept;
+ *  - the nested page table policy handles the fixture's faults as the
+ *    fixture assumes: a fetched page loses write, the write during a
+ *    delivery is repaired by the lazy write owner and by no earlier owner,
+ *    also with EXITINTINFO valid;
+ *  - the event layer's answer to each of the four interrupted deliveries;
+ *  - the board accepts the fixture's xAPIC stores, COM1 bytes and its
+ *    APIC_BASE writes (same value retires, cleared enable bit stops).
+ * No guest instruction runs: what a processor or an outer hypervisor
+ * reports for these deliveries is exactly what the fixture image is for.
+ *
+ * The owner order of a nested page fault is copied from stock_page_exit
+ * (firmware/stock_uefi.h), which needs the EFI build; see page_exit().
+ *
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\event_fixture_test.c
+ * With the assembled guest as data (object from build.cmd l1-stock-uefi
+ * debug event-fixture), which also checks the real blob and gate table:
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC /DEVENT_FIXTURE_BLOB lab\tests\event_fixture_test.c
+ *    /link build\stock-uefi-debug-event-fixture\event_guest.obj
+ * That build also takes `--image FILE`: instead of testing, it writes the
+ * start state and the memory image event_fixture_build produces for the
+ * assembled guest (15 little-endian quadwords in EventFixtureCpu order, then
+ * EF_PAGES pages) for lab/tests/event_fixture_replay.py.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <intrin.h>
+/* windows.h is not included: its BOOLEAN is not the firmware's. */
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *address, size_t bytes,
+                                                   unsigned long type, unsigned long protect);
+enum { MEM_COMMIT=0x1000, MEM_RESERVE=0x2000, PAGE_NOACCESS=1, PAGE_READWRITE=4 };
+
+#define HV_STANDALONE_L2 1
+#define HV_STOCK_UEFI 1
+#define HV_STOCK_DRAM 1
+#define HV_EVENT_FIXTURE 1
+#define EFI_PAGE_SIZE 4096
+#define FALSE 0
+#define TRUE 1
+typedef uint8_t UINT8;
+typedef uint16_t UINT16;
+typedef uint32_t UINT32;
+typedef uint64_t UINT64;
+typedef uintptr_t UINTN;
+typedef int BOOLEAN;
+typedef int8_t INT8;
+typedef int32_t INT32;
+typedef int64_t INT64;
+
+/* The cold map reads CPUID and the MTRRs through two seams; model one
+ * write-back range over everything, as stock_npt_paths_test.c does. */
+static void test_cpuid(int r[4], int leaf)
+{
+    r[0]=r[1]=r[2]=r[3]=0;
+    if (leaf==1) r[3]=1<<12;
+    if ((unsigned)leaf==0x80000008u) r[0]=48;
+    if ((unsigned)leaf==0x8000000au) { r[1]=0x8000; r[3]=1|(1<<6); }
+    if ((unsigned)leaf==0x80000001u) r[3]=1<<26;
+}
+static UINT64 test_rdmsr(UINT32 index)
+{
+    switch (index) {
+    case 0xfe: return 0x508;
+    case 0x2ff: return 0xc00;
+    case 0x200: return 6;
+    case 0x201: return 0x800;
+    default: return 0;
+    }
+}
+#define STOCK_NPT_RDMSR(index) test_rdmsr((UINT32)(index))
+#define STOCK_NPT_CPUID(regs,leaf) test_cpuid(regs,leaf)
+
+#include "../../firmware/fixed_vmcb.h"
+#include "../../firmware/q35_low_ram.h"
+#include "../../firmware/hv_sha256.h"
+static Q35LowRam stock_ram;
+#include "../../firmware/w01_memory.h"
+#include "../../firmware/stock_npt_ownership.h"
+#include "../../firmware/stock_data_walk.h"
+#include "../../firmware/stock_dxe_admit.h"
+#include "../../firmware/stock_port_exit.h"
+#include "../../firmware/stock_mmio_exit.h"
+#include "../../firmware/stock_shadow_seal.h"
+#include "../../firmware/stock_pei_admit.h"
+#include "../../firmware/stock_cpu_exit.h"
+#include "../../firmware/event_fixture.h"
+
+static char serial[4096];
+static void stock_uart(const char *s)
+{
+    const size_t used=strlen(serial), more=strlen(s);
+    if (used+more<sizeof serial) memcpy(serial+used,s,more+1);
+}
+static void stock_uart_hex(UINT64 v) /* 16 upper-case digits, as the firmware prints */
+{
+    char b[17];
+    b[16]=0;
+    for (unsigned i=16;i;v>>=4) b[--i]="0123456789ABCDEF"[v&15];
+    stock_uart(b);
+}
+
+#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+
+#ifdef EVENT_FIXTURE_BLOB
+extern const UINT8 EfApicStore[], EfSoftSite[], EfBpSite[], EfUdSite[], EfHltSite[];
+#define BLOB EfStart
+#define BLOB_BYTES ((size_t)(EfEnd-EfStart))
+#define GATES EfGates
+#define GATE_COUNT ((size_t)(EfGatesEnd-EfGates))
+#define SOFT_AT ((size_t)(EfSoftSite-EfStart))
+#define BP_AT ((size_t)(EfBpSite-EfStart))
+#define UD_AT ((size_t)(EfUdSite-EfStart))
+#define HLT_AT ((size_t)(EfHltSite-EfStart))
+#else
+/* Stand-in with the shape the builder needs: a first byte, four handler
+ * offsets, four instruction sites. Its bytes never execute. */
+static const UINT8 stand_in[96]={0xfc,[32]=0xcd,0x41,[40]=0xcc,[48]=0x0f,0x0b,[55]=0xfb,0xf4,0xfa};
+static const EventFixtureGate stand_gates[]={{3,64},{6,72},{0x41,64},{0x42,80},{EF_GATE_DEFAULT,88}};
+#define BLOB stand_in
+#define BLOB_BYTES sizeof(stand_in)
+#define GATES stand_gates
+#define GATE_COUNT (sizeof(stand_gates)/sizeof(stand_gates[0]))
+#define SOFT_AT 32u
+#define BP_AT 40u
+#define UD_AT 48u
+#define HLT_AT 56u
+#endif
+/* The one xAPIC store of the blob: mov dword ptr [rbx+rdx], eax. */
+static const UINT8 apic_store_insn[3]={0x89,0x04,0x13};
+
+enum { Nrips=1u<<3, DecodeAssists=1u<<7, Vector5=0x15 };
+#define FINAL (1ull<<32)
+#define EXEC_FAULT (FINAL|0x15)   /* P, US, ID */
+#define WRITE_FAULT (FINAL|0x7)   /* P, RW, US */
+#define MMIO_WRITE (FINAL|0x6)    /* not present, RW, US */
+#define CODE (EF_G_BASE+(UINT64)EF_P_CODE*EF_PAGE)
+#define TRAP(n) (EF_G_BASE+(UINT64)(EF_P_TRAP+(n))*EF_PAGE)
+
+static _Alignas(4096) UINT64 arena[StandaloneGuestPages][512];
+static UINT8 *const vmcb=(UINT8 *)arena;
+static UINT64 *const frame=arena[Code]; /* RunGprGuest bank, as stock_switch_enter passes it */
+static UINT8 *dram; /* host address of guest-physical 0 */
+static StockPeiPorts board;
+static StockEvents ev;
+static uint64_t now_ns;
+static UINT8 sent[16];
+static unsigned sent_count;
+
+static uint64_t board_clock(void *context) { (void)context; return now_ns; }
+static void board_tx(uint8_t byte) { if (sent_count<sizeof sent) sent[sent_count++]=byte; }
+static UINT8 *ram(UINT64 gpa, UINT64 bytes)
+{
+    UINT8 *p=dram+gpa;
+    return VirtualAlloc(p,(size_t)bytes,MEM_COMMIT,PAGE_READWRITE) ? p : NULL;
+}
+static StockNptLookup look(UINT64 gpa)
+{
+    const StockNptPool pool={(UINT64 *)vmcb,(UINTN)vmcb,W01Flash,W01Flash};
+    return stock_npt_lookup(&pool,(UINTN)w01_page(vmcb,Pml4),gpa,48);
+}
+static BOOLEAN writable(UINT64 gpa) { const StockNptLookup l=look(gpa); return l.rights.present && l.rights.write; }
+static BOOLEAN executable(UINT64 gpa) { const StockNptLookup l=look(gpa); return l.rights.present && l.rights.exec; }
+
+/* The cold board as run_standalone_l2 has it before the fixture hook: cold
+ * nested table, intercept policy and maps, and the reset values the
+ * profiles read (w01_reset_state; fixed_vmcb_defaults itself reads an MSR). */
+static int cold(void)
+{
+    static const StockPeiPorts fresh=STOCK_PEI_COLD(&stock_ram);
+    memset(arena,0,sizeof arena); serial[0]=0;
+    stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
+    memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;
+    stock_inject_vec=0xffffffffu;
+    CHECK(q35_low_ram_bind(&stock_ram,(UINTN)dram,Q35_LOW_DRAM_BYTES));
+    w01_memory(vmcb);
+    FIELD(UINT64,IopmPa)=(UINTN)vmcb+Iopm*EFI_PAGE_SIZE;
+    FIELD(UINT64,MsrpmPa)=(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE;
+    FIELD(UINT32,Asid)=1; FIELD(UINT32,IntControl)=1u<<24;
+    FIELD(UINT64,NpEnable)=1; FIELD(UINT64,NestedCr3)=(UINTN)w01_page(vmcb,Pml4);
+    FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400; FIELD(UINT64,Flags)=2;
+    FIELD(UINT64,Cr0)=0x60000010u; FIELD(UINT64,GuestEfer)=SVME;
+    FIELD(UINT16,Cs)=0xf000; FIELD(UINT16,Cs+2)=0x9b; FIELD(UINT64,Cs+8)=0xffff0000ull;
+    FIELD(UINT64,Rip)=0xfff0;
+    CHECK(stock_cpu_controls(vmcb,Vector5) && stock_npt_owned(vmcb,TRUE));
+    board=fresh; board.elapsed_ns=board_clock; board.serial_tx=board_tx;
+    now_ns=0; sent_count=0;
+    stock_event_init(&ev,Nrips|DecodeAssists);
+    return 0;
+}
+
+/* A fresh #VMEXIT of the fixture guest: only the exit fields change, the
+ * CPU state stays what event_fixture_cold or an earlier step left. */
+static void exited(UINT64 code, UINT64 info1, UINT64 info2, UINT64 rip, UINT64 next, UINT64 exitintinfo)
+{
+    FIELD(UINT64,ExitCode)=code; FIELD(UINT64,Info1)=info1; FIELD(UINT64,Info2)=info2;
+    FIELD(UINT64,Rip)=rip; FIELD(UINT64,NextRip)=next; FIELD(UINT64,0x88)=exitintinfo;
+    FIELD(UINT8,TlbControl)=0; serial[0]=0;
+    /* the run loop restores the exception policy after an injecting entry */
+    if (stock_inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu; }
+}
+
+/* The owners stock_page_exit consults for a nested page fault, in its
+ * order, returning the name of the one that took it. Left out: the legacy
+ * hole and PEIFV branches (address-gated, not fixture addresses) and the
+ * two write owners after the lazy one (flash no-op, pinned PEI stores). */
+static const char *page_exit(void)
+{
+    BOOLEAN done;
+    const char *stop=stock_npf_gate(vmcb,&done);
+    if (done) return stop ? stop : "gate";
+    if (stock_mmio_mov_exit(vmcb,&board,frame,DecodeAssists)) return "mmio";
+    if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
+    const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
+    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb)) return "image data write";
+    if (info==(FINAL|3) && stock_lazy_write_page(vmcb)) return "lazy write";
+    if (info==(FINAL|0x11) && stock_seal_shadow(vmcb)) return "shadow seal";
+    if (info==(FINAL|0x11)) {
+        BOOLEAN restored=FALSE;
+        if (!stock_dxe_restore_deferred(vmcb,fault,&restored)) return "DEFERRED RESTORE FAIL";
+        if (restored) return "deferred restore";
+        if (stock_activate_pei(vmcb)) return "pei image";
+        if (stock_dxe_window_ok(fault&~0x1fffffull) && stock_activate_dxe(vmcb)) return "dxe image";
+        if (stock_lazy_exec_page(vmcb)) return "lazy exec";
+    }
+    return "NESTED PAGE FAULT";
+}
+static int took(const char *owner) { return !strcmp(page_exit(),owner); }
+
+static BOOLEAN identity(UINT64 va, BOOLEAN store)
+{
+    StockDataWalk w;
+    return stock_data_walk(vmcb,va,store,&w) && w.gpa==va;
+}
+static UINT64 gate_target(const UINT8 *idt, unsigned vector)
+{
+    UINT64 lo, hi;
+    memcpy(&lo,idt+16*vector,8); memcpy(&hi,idt+16*vector+8,8);
+    return (lo&0xffff)|((lo>>48)<<16)|(hi<<32);
+}
+/* One store of the blob to an xAPIC register, as a nested page fault with
+ * decode assist bytes (VMCB 0D0h count, 0D1h bytes). */
+static int apic_store(UINT32 reg, UINT32 value)
+{
+    const UINT64 rip=CODE+8;
+    exited(0x400,MMIO_WRITE,EF_APIC_VA+reg,rip,0,0);
+    FIELD(UINT8,0xd0)=sizeof apic_store_insn; memcpy(vmcb+0xd1,apic_store_insn,sizeof apic_store_insn);
+    *stock_cpu_gpr(vmcb,frame,3)=EF_APIC_VA; *stock_cpu_gpr(vmcb,frame,2)=reg; FIELD(UINT64,Rax)=value;
+    return took("mmio") && FIELD(UINT64,Rip)==rip+sizeof apic_store_insn;
+}
+/* Execute the RET of trap page n: the page must lose write and gain
+ * execute, as the blob's ef_arm relies on. */
+static int arm(unsigned n)
+{
+    CHECK(writable(TRAP(n)) && !executable(TRAP(n)));
+    exited(0x400,EXEC_FAULT,TRAP(n),TRAP(n),0,0);
+    CHECK(took("lazy exec") && !writable(TRAP(n)) && executable(TRAP(n)));
+    CHECK(strstr(serial,"HV:SHADOW:F=")); /* the board logs every such fetch fault */
+    return 0;
+}
+/* The first push of a delivery on trap page n faults; `info` is what
+ * EXITINTINFO reports. Returns the owner that repaired it. */
+static const char *push_fault(unsigned n, UINT64 rip, UINT64 info)
+{
+    exited(0x400,WRITE_FAULT,TRAP(n)+EF_PAGE-8,rip,0,info);
+    return stock_event_exited(&ev,vmcb,&board.apic) ? "EVENT STOP" : page_exit();
+}
+static int enter_ok(void)
+{
+    return !stock_event_enter(&ev,vmcb,&board.apic) && stock_cpu_controls_ready(vmcb,Vector5,&ev);
+}
+
+static int builder_refusals(void)
+{
+    static _Alignas(4096) UINT8 block[EF_PAGES*EF_PAGE+EF_PAGE];
+    static const UINT8 code[8]={0xfc,0x90,0x90,0x90,0x90,0x90,0x90,0xf4};
+    static UINT8 large[EF_PAGE+1];
+    const EventFixtureGate good[2]={{6,4},{EF_GATE_DEFAULT,7}};
+    EventFixtureCpu cpu, untouched;
+    memset(&cpu,0x5a,sizeof cpu); untouched=cpu;
+    memset(block,0xa5,sizeof block);
+#define REFUSED(call) do { CHECK(!(call)); CHECK(!memcmp(&cpu,&untouched,sizeof cpu)); \
+        for (size_t i=0;i<sizeof block;++i) CHECK(block[i]==0xa5); } while (0)
+    REFUSED(event_fixture_build(NULL,code,8,good,2,EF_MODE_RUN,&cpu));
+    REFUSED(event_fixture_build(block+8,code,8,good,2,EF_MODE_RUN,&cpu));       /* not page aligned */
+    REFUSED(event_fixture_build(block,NULL,8,good,2,EF_MODE_RUN,&cpu));
+    REFUSED(event_fixture_build(block,code,0,good,2,EF_MODE_RUN,&cpu));
+    REFUSED(event_fixture_build(block,large,sizeof large,good,2,EF_MODE_RUN,&cpu)); /* more than the code page */
+    REFUSED(event_fixture_build(block,code,8,NULL,2,EF_MODE_RUN,&cpu));
+    REFUSED(event_fixture_build(block,code,8,good,0,EF_MODE_RUN,&cpu));
+    REFUSED(event_fixture_build(block,code,8,good,2,0,&cpu));                   /* unknown mode */
+    REFUSED(event_fixture_build(block,code,8,good,2,3,&cpu));
+    REFUSED(event_fixture_build(block,code,8,good,2,EF_MODE_RUN,NULL));
+    { const EventFixtureGate g[2]={{6,8},{EF_GATE_DEFAULT,7}};                  /* handler outside the blob */
+      REFUSED(event_fixture_build(block,code,8,g,2,EF_MODE_RUN,&cpu)); }
+    { const EventFixtureGate g[1]={{6,4}};                                      /* no gate for other vectors */
+      REFUSED(event_fixture_build(block,code,8,g,1,EF_MODE_RUN,&cpu)); }
+    { const EventFixtureGate g[3]={{6,4},{EF_GATE_DEFAULT,7},{EF_GATE_DEFAULT,5}};
+      REFUSED(event_fixture_build(block,code,8,g,3,EF_MODE_RUN,&cpu)); }
+    { const EventFixtureGate g[3]={{6,4},{6,5},{EF_GATE_DEFAULT,7}};            /* one vector twice */
+      REFUSED(event_fixture_build(block,code,8,g,3,EF_MODE_RUN,&cpu)); }
+    { const EventFixtureGate g[2]={{256,4},{EF_GATE_DEFAULT,7}};                /* not a vector */
+      REFUSED(event_fixture_build(block,code,8,g,2,EF_MODE_RUN,&cpu)); }
+#undef REFUSED
+    /* Accepted: a whole page of blob. Every fixture page is rewritten (the
+     * stack page ends empty) and nothing past them is touched. */
+    CHECK(event_fixture_build(block,large,EF_PAGE,good,2,EF_MODE_NEGATIVE,&cpu) && cpu.rcx==EF_MODE_NEGATIVE);
+    for (size_t i=0;i<EF_PAGE;++i) CHECK(!block[EF_P_STACK*EF_PAGE+i] && !block[EF_P_CODE*EF_PAGE+i]);
+    for (size_t i=EF_PAGES*EF_PAGE;i<sizeof block;++i) CHECK(block[i]==0xa5);
+    return 0;
+}
+
+static int run(void)
+{
+    UINT8 *image=ram(EF_G_BASE,(UINT64)EF_PAGES*EF_PAGE);
+    static UINT8 before[EFI_PAGE_SIZE];
+    static UINT8 large[EF_PAGE+1];
+    StockExitResult r;
+    CHECK(image && !cold());
+
+    /* A refused blob is a named stop and leaves the reset state alone. */
+    memcpy(before,vmcb,sizeof before); serial[0]=0;
+    { const char *stop=event_fixture_cold(vmcb,large,sizeof large,GATES,GATE_COUNT,EF_MODE_RUN);
+      CHECK(stop && !strcmp(stop,"EVENT FIXTURE LAYOUT") && !memcmp(before,vmcb,sizeof before) && !serial[0]); }
+
+    CHECK(!event_fixture_cold(vmcb,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_RUN));
+    CHECK(strstr(serial,"HV:EVT:FIXTURE:MODE=0000000000000001:RIP=0000000001007000:"));
+    CHECK(strstr(serial,":TRAP=0000000001008000\r\n"));
+    CHECK(stock_npt_owned(vmcb,TRUE)); /* the nested table is still the audited cold one */
+
+    /* ---- Image and start state ---- */
+    CHECK(FIELD(UINT64,Rip)==CODE && !memcmp(image+EF_P_CODE*EF_PAGE,BLOB,BLOB_BYTES));
+    CHECK(FIELD(UINT64,Rsp)==EF_G_BASE+(UINT64)(EF_P_STACK+1)*EF_PAGE && FIELD(UINT64,Flags)==2);
+    CHECK(*stock_cpu_gpr(vmcb,frame,3)==EF_APIC_VA && *stock_cpu_gpr(vmcb,frame,1)==EF_MODE_RUN);
+    CHECK(*stock_cpu_gpr(vmcb,frame,6)==TRAP(0) && *stock_cpu_gpr(vmcb,frame,7)==EF_TRAP_PAGES);
+    for (unsigned n=0;n<EF_TRAP_PAGES;++n) {
+        CHECK(image[(EF_P_TRAP+n)*EF_PAGE]==0xc3);
+        for (unsigned i=1;i<EF_PAGE;++i) CHECK(!image[(EF_P_TRAP+n)*EF_PAGE+i]);
+    }
+    for (unsigned i=0;i<EF_PAGE;++i) CHECK(!image[EF_P_STACK*EF_PAGE+i]);
+    /* Flat 64-bit CPL 0 code and data; the profiles every exit owner asks for. */
+    CHECK(FIELD(UINT16,Cs)==EF_SEL_CODE && FIELD(UINT16,Ss)==EF_SEL_DATA && !FIELD(UINT64,Cs+8) && !FIELD(UINT8,0x4cb));
+    CHECK(stock_plain_long_mode(vmcb) && stock_restart_long_mode(vmcb) && stock_lazy_long_profile(vmcb));
+    CHECK((FIELD(UINT64,GuestEfer)&SVME) && enter_ok());
+    /* GDT: null, 64-bit code, flat data. IDT: 256 present 64-bit interrupt
+     * gates, DPL 0, IST 0, on the code selector; listed vectors reach their
+     * handler, every other vector the default one. */
+    { const UINT8 *gdt=image+EF_P_GDT*EF_PAGE, *idt=image+EF_P_IDT*EF_PAGE;
+      UINT64 d[3]; memcpy(d,gdt,sizeof d);
+      CHECK(FIELD(UINT64,0x468)==EF_G_BASE+(UINT64)EF_P_GDT*EF_PAGE && FIELD(UINT32,0x464)==23);
+      CHECK(!d[0] && d[1]==0x00209b0000000000ull && d[2]==0x00cf93000000ffffull);
+      CHECK(FIELD(UINT64,0x488)==EF_G_BASE+(UINT64)EF_P_IDT*EF_PAGE && FIELD(UINT32,0x484)==4095);
+      UINT64 fallback=0;
+      for (size_t i=0;i<GATE_COUNT;++i) if (GATES[i].vector==EF_GATE_DEFAULT) fallback=CODE+GATES[i].offset;
+      CHECK(fallback);
+      for (unsigned v=0;v<256;++v) {
+          UINT64 want=fallback;
+          for (size_t i=0;i<GATE_COUNT;++i) if (GATES[i].vector==v) want=CODE+GATES[i].offset;
+          CHECK(gate_target(idt,v)==want);
+          CHECK(idt[16*v+2]==EF_SEL_CODE && !idt[16*v+3] && !idt[16*v+4] && idt[16*v+5]==0x8e);
+          for (unsigned i=12;i<16;++i) CHECK(!idt[16*v+i]);
+      }
+      CHECK(gate_target(idt,3)!=fallback && gate_target(idt,6)!=fallback && gate_target(idt,3)!=gate_target(idt,6)); }
+    /* The guest's own tables, read as the board reads them: the fixture's
+     * block and the xAPIC page, identity; nothing else. */
+    CHECK(identity(CODE,FALSE) && identity(FIELD(UINT64,Rsp)-8,TRUE) && identity(FIELD(UINT64,0x488),FALSE));
+    CHECK(identity(FIELD(UINT64,0x468),FALSE) && identity(TRAP(EF_TRAP_PAGES-1)+EF_PAGE-8,TRUE));
+    CHECK(identity(EF_APIC_VA+0xb0,TRUE) && identity(EF_G_BASE+0x1ffff8,TRUE));
+    CHECK(!identity(EF_G_BASE-8,FALSE) && !identity(EF_G_BASE+0x200000,FALSE) && !identity(0x1000,FALSE));
+    CHECK(!identity(EF_APIC_VA-8,FALSE) && !identity(0xfffffff0ull,FALSE));
+
+    /* ---- Nested page table policy on the fixture's faults ---- */
+    /* Cold: all of it writable, none executable. The first fetch splits the
+     * block; only the code page becomes read+execute. */
+    for (unsigned p=0;p<EF_PAGES;++p) CHECK(writable(EF_G_BASE+(UINT64)p*EF_PAGE) && !executable(EF_G_BASE+(UINT64)p*EF_PAGE));
+    exited(0x400,EXEC_FAULT,CODE,CODE,0,0);
+    CHECK(took("lazy exec") && !writable(CODE) && executable(CODE));
+    for (unsigned p=0;p<EF_PAGES;++p) if (p!=EF_P_CODE)
+        CHECK(writable(EF_G_BASE+(UINT64)p*EF_PAGE) && !executable(EF_G_BASE+(UINT64)p*EF_PAGE));
+    CHECK(identity(FIELD(UINT64,Rsp)-8,TRUE) && identity(EF_APIC_VA+0xb0,TRUE)); /* tables still readable by the board */
+
+    /* SOFT: INT n is not intercepted. The push faults with EXITINTINFO
+     * type 4; nothing is queued and the instruction re-executes. */
+    CHECK(!arm(0) && enter_ok());
+    CHECK(!strcmp(push_fault(0,CODE+SOFT_AT,0x80000400u|BLOB[SOFT_AT+1]),"lazy write"));
+    CHECK(writable(TRAP(0)) && !ev.queued && ev.reexecuted==1 && !ev.reinjected);
+    CHECK(enter_ok() && !FIELD(UINT64,0xa8) && FIELD(UINT64,Rip)==CODE+SOFT_AT);
+    /* Without the RET first there is no fault to take: the page is writable. */
+    CHECK(writable(TRAP(1)));
+
+    /* BP: #BP is intercepted at the INT3, injected with the next rIP, and
+     * that injection is the delivery that faults: the same image again. */
+    CHECK(!arm(1));
+    exited(0x43,0,0,CODE+BP_AT,CODE+BP_AT+1,0);
+    CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
+    r=stock_exit_exception(vmcb,BLOB[BP_AT]);
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic));
+    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000303u && FIELD(UINT64,Rip)==CODE+BP_AT+1);
+    CHECK(!strcmp(push_fault(1,CODE+BP_AT+1,0x80000303u),"lazy write"));
+    CHECK(ev.queued==0x80000303u && ev.reinjected==1 && writable(TRAP(1)));
+    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000303u && FIELD(UINT64,Rip)==CODE+BP_AT+1 &&
+          FIELD(UINT64,NextRip)==CODE+BP_AT+1);
+
+    /* UD: #UD is intercepted and injected at the UD2 itself. */
+    CHECK(!arm(2));
+    exited(0x46,0,0,CODE+UD_AT,0,0);
+    CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
+    r=stock_exit_exception(vmcb,BLOB[UD_AT]);
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic));
+    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000306u);
+    CHECK(!strcmp(push_fault(2,CODE+UD_AT,0x80000306u),"lazy write"));
+    CHECK(ev.queued==0x80000306u && ev.reinjected==2);
+    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000306u && FIELD(UINT64,Rip)==CODE+UD_AT);
+
+    /* TIMER: the blob's four xAPIC stores, then the one-shot expires while
+     * the guest is halted with IF = 1. */
+    exited(0x400,0,0,CODE,0,0);
+    CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
+    CHECK(apic_store(0xf0,0x1ff) && board.apic.svr==0x1ff);
+    CHECK(apic_store(0x3e0,0xb) && stock_apic_shift(&board.apic)==0);
+    CHECK(apic_store(0x320,0x42) && apic_store(0x380,2000000));
+    CHECK(stock_apic_deadline(&board.apic)==2000000 && !stock_apic_pending(&board.apic));
+    CHECK(!arm(3));
+    now_ns=1999999; CHECK(stock_apic_advance(&board.apic,now_ns) && !stock_apic_pending(&board.apic));
+    now_ns=2000000; CHECK(stock_apic_advance(&board.apic,now_ns) && stock_apic_pending(&board.apic)==0x42);
+    /* HLT retired, RIP at the CLI: accepted and armed as V_IRQ. */
+    exited(0x78,0,0,CODE+HLT_AT+1,0,0); FIELD(UINT64,Flags)=0x202;
+    CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && enter_ok());
+    CHECK((FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==0x42 && !FIELD(UINT64,0xa8));
+    CHECK((board.apic.isr[2]>>2)&1);
+    /* Taken as a virtual interrupt: V_IRQ is cleared before the IDT is
+     * accessed (APM Vol. 2 §15.21.4), then the push faults, type 0. */
+    FIELD(UINT32,IntControl)&=~(1u<<8);
+    CHECK(!strcmp(push_fault(3,CODE+HLT_AT+1,0x80000042u),"lazy write"));
+    CHECK(ev.queued==0x80000042u && ev.reinjected==3 && ev.reexecuted==1);
+    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000042u && !(FIELD(UINT32,IntControl)&(1u<<8)));
+    /* The handler's EOI, then the mask in ef_halt: no wake source is left. */
+    exited(0x400,0,0,CODE,0,0); FIELD(UINT64,Flags)=2;
+    CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
+    CHECK(apic_store(0xb0,0) && !board.apic.isr[2] && !board.apic.irr[2]);
+    CHECK(apic_store(0x320,0x10000) && !stock_apic_deadline(&board.apic) && !stock_apic_pending(&board.apic));
+    /* A store the xAPIC model refuses is not retired: it would be the
+     * board's NESTED PAGE FAULT stop, so the blob must not make one. */
+    CHECK(!apic_store(0x30,1));
+
+    /* ---- COM1: consecutive OUT 3F8h bytes without polling LSR ---- */
+    for (unsigned i=0;i<3;++i) {
+        exited(0x7b,(0x3f8u<<16)|0x10,CODE+0x21,CODE+0x20,0,0);
+        FIELD(UINT64,Rax)='E'+i; *stock_cpu_gpr(vmcb,frame,2)=0x3f8;
+        CHECK(stock_port_exit(vmcb,&board,frame) && FIELD(UINT64,Rip)==CODE+0x21);
+    }
+    CHECK(sent_count==3 && sent[0]=='E' && sent[1]=='F' && sent[2]=='G');
+
+    /* ---- APIC_BASE: read, same value retires, cleared enable bit stops ---- */
+    static StockMsrBank bank;
+    exited(0x7c,0,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0x1b;
+    r=stock_exit_msr(vmcb,frame,&bank,0);
+    CHECK(r.outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==0xfee00900u && !(UINT32)*stock_cpu_gpr(vmcb,frame,2));
+    exited(0x7c,1,0,CODE+0x30,CODE+0x32,0);
+    CHECK(stock_exit_msr(vmcb,frame,&bank,0).outcome==StockOutcomeAdvance);
+    exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u&~0x800u;
+    r=stock_exit_msr(vmcb,frame,&bank,0);
+    CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH"));
+
+#ifdef EVENT_FIXTURE_BLOB
+    /* ---- The assembled guest ---- */
+    CHECK(BLOB_BYTES<=EF_PAGE && BLOB[0]==0xfc);
+    CHECK(!memcmp(EfApicStore,apic_store_insn,sizeof apic_store_insn) && EfApicStore[3]==0xc3);
+    CHECK(EfSoftSite[0]==0xcd && EfBpSite[0]==0xcc && EfUdSite[0]==0x0f && EfUdSite[1]==0x0b);
+    CHECK(EfHltSite[-1]==0xfb && EfHltSite[0]==0xf4 && EfHltSite[1]==0xfa); /* STI, HLT, CLI */
+    { unsigned bp=0, ud=0, soft=0, fallback=0, other=0;
+      for (size_t i=0;i<GATE_COUNT;++i) {
+          if (GATES[i].vector==3) ++bp;
+          else if (GATES[i].vector==6) ++ud;
+          else if (GATES[i].vector==EfSoftSite[1]) ++soft;
+          else if (GATES[i].vector==EF_GATE_DEFAULT) ++fallback;
+          else { ++other; CHECK(GATES[i].vector>=0x20 && GATES[i].vector<0xf0); } /* the timer's: an APIC vector below class 15 */
+      }
+      CHECK(bp==1 && ud==1 && soft==1 && fallback==1 && other==1 && EfSoftSite[1]>=0x20); }
+#endif
+    return 0;
+}
+
+#ifdef EVENT_FIXTURE_BLOB
+static int write_image(const char *path)
+{
+    static _Alignas(4096) UINT8 block[EF_PAGES*EF_PAGE];
+    EventFixtureCpu cpu;
+    if (!event_fixture_build(block,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_RUN,&cpu)) return 1;
+    const UINT64 state[15]={cpu.cr0,cpu.cr3,cpu.cr4,cpu.efer,cpu.rip,cpu.rsp,cpu.rflags,cpu.gdt_base,cpu.idt_base,
+                            cpu.gdt_limit,cpu.idt_limit,cpu.rbx,cpu.rcx,cpu.rsi,cpu.rdi};
+    FILE *out=fopen(path,"wb");
+    if (!out) return 1;
+    const int ok=fwrite(state,sizeof state,1,out)==1 && fwrite(block,sizeof block,1,out)==1;
+    return fclose(out) || !ok;
+}
+#endif
+
+int main(int argc, char **argv)
+{
+#ifdef EVENT_FIXTURE_BLOB
+    if (argc==3 && !strcmp(argv[1],"--image")) return write_image(argv[2]);
+#else
+    (void)argv;
+#endif
+    if (argc!=1) { fprintf(stderr,"unexpected argument\n"); return 2; }
+    UINT8 *reserve=VirtualAlloc(NULL,(size_t)(Q35_LOW_DRAM_BYTES+Q35_LOW_DRAM_ALIGNMENT),MEM_RESERVE,PAGE_NOACCESS);
+    if (!reserve) { fprintf(stderr,"cannot reserve the DRAM model\n"); return 2; }
+    dram=(UINT8 *)(((UINTN)reserve+Q35_LOW_DRAM_ALIGNMENT-1)&~(UINTN)(Q35_LOW_DRAM_ALIGNMENT-1));
+    if (builder_refusals() || run()) return 1;
+#ifdef EVENT_FIXTURE_BLOB
+    puts("event fixture: PASS (assembled guest; image and start state; NPT owners; four interrupted deliveries; xAPIC, COM1, APIC_BASE)");
+#else
+    puts("event fixture: PASS (stand-in blob; image and start state; NPT owners; four interrupted deliveries; xAPIC, COM1, APIC_BASE)");
+#endif
+    return 0;
+}

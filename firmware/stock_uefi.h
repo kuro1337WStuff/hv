@@ -18,6 +18,9 @@
 #include "stock_pei_admit.h"
 #include "stock_pe_store.h"
 #include "stock_flash_noop.h"
+#ifdef HV_EVENT_FIXTURE
+#include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
+#endif
 
 static void stock_observe(const char *label, UINT64 value);
 #if defined(HV_STOCK_UEFI)
@@ -658,6 +661,12 @@ static const char *run_standalone_l2(void *reservation)
     if (!stock_flash_xip_cold(vmcb)) return "COLD FLASH OR NPT";
     stock_xstate_cold(stock_cpu_banks(vmcb));
     w01_table(vmcb,Code)[2]=STOCK_CPU_SIGNATURE;
+#ifdef HV_EVENT_FIXTURE
+    /* build.cmd ... event-fixture[-negative]: the audited cold board starts
+     * in the event-delivery fixture guest instead of at the reset vector. */
+    reason=event_fixture_cold(vmcb,EfStart,(UINTN)(EfEnd-EfStart),EfGates,(UINTN)(EfGatesEnd-EfGates),HV_EVENT_FIXTURE);
+    if (reason) return reason;
+#endif
     UINT8 gdtrs[20];
     if (!W01PrepareHostGdt(w01_page(vmcb,W01HostGdt),gdtrs)) return "HOST GDT";
     StockRun run; __stosb((UINT8 *)&run,0,sizeof(run));
