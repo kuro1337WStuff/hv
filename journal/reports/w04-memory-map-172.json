@@ -1,0 +1,10 @@
+{
+  "title": "W04 GetMemoryMap sizing and caller use",
+  "records": [
+    {"label": "GetMemoryMap returned EFI_BUFFER_TOO_SMALL", "scope": "nested", "status": "passed", "trial": "172", "commit": "5b31907d129e", "source": "journal/trials/172.md"},
+    {"label": "Windows read the required map size", "scope": "nested", "status": "passed", "trial": "172", "commit": "5b31907d129e", "source": "journal/trials/172.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "172", "commit": "5b31907d129e", "source": "journal/trials/172.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "172", "commit": "5b31907d129e", "source": "journal/trials/172.md"}
+  ],
+  "comparisons": []
+}

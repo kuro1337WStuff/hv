@@ -3,17 +3,45 @@ include stock_xstate.inc
 EXTERN RunGprGuest:PROC
 .code
 PUBLIC StockSwitch
-; Microsoft x64, stopped BSP, interrupt-free critical section, no unwind.
+; Entry stub of the stock BSP (AMD APM vol. 2 §15.5.1 VMRUN, §15.5.2
+; VMSAVE/VMLOAD, §15.6 #VMEXIT, §15.17 GIF).
+; Calling convention: Microsoft x64, stopped BSP, no unwind.
 ; RCX = owned guest VMCB PA, RDX = private 14-qword GPR bank, R8 = distinct
 ; host VMSAVE page PA, R9 = aligned private StockXstatePair*. Fifth argument
 ; [rsp+28h] at entry = UINT32 *guest_tpr or 0. All four objects disjoint;
 ; actual BSP must meet the checked XSAVE contract. Never accept a guest pointer.
+;
+; GIF discipline: precondition GIF = 0. run_standalone_l2 executes CLGI once
+; before the run loop and STGI once after it; this stub executes neither.
+; VMRUN sets GIF = 1 for the guest and #VMEXIT clears it again, so every
+; instruction of L1 between two guest entries runs with host INTR, NMI, SMI
+; and INIT held pending. L1 opens no STGI window between exits because it
+; has no interrupt handlers after ExitBootServices. While the guest runs, a
+; physical NMI, SMI or INIT exits as 61h-63h and is a named stop; a physical
+; INTR stays pending, because the caller enters with host RFLAGS.IF = 0 and
+; V_INTR_MASKING = 1 lets that saved host IF gate physical INTR (§15.21.1).
+;
+; State switched here, in order:
+;   1 host x87/SSE/AVX image saved, guest image restored (stock_xstate.inc)
+;   2 VMSAVE host -> [R8], VMLOAD guest <- VMCB: FS, GS, TR, LDTR with hidden
+;     state, KernelGsBase, STAR, LSTAR, CSTAR, SFMASK, SYSENTER_CS/ESP/EIP.
+;     VMRUN itself switches none of these.
+;   3 RunGprGuest (vcpu_gpr.asm): 14 GPRs from/to the bank around VMRUN;
+;     VMRUN switches RAX, RSP, RIP, RFLAGS, CRs, DR6/DR7 and the other
+;     segments through the VMCB and the host save area.
+;   4 after the last #VMEXIT: VMSAVE guest -> VMCB, VMLOAD host <- [R8], then
+;     the extended-state images swapped back.
+; Not switched: DR0-DR3 (guest values are never loaded), CR2 and host
+; DR6/DR7 (saved and restored once by run_standalone_l2), XCR0 (fixed).
 ;
 ; Consecutive CR8 read/write exits (08h/18h) are retired in a tight loop
 ; without swapping host/guest XSAVE or VMSAVE/VMLOAD state, because the guest
 ; remains resident while only its GPR/TPR view changes. The loop returns to C
 ; on any other exit or after 1023 handled CR8 exits; the next CR8 exit is left
 ; unmodified in the VMCB for the C handler so RIP/NextRip semantics stay single.
+; The loop is the same emulation as stock_exit_cr (stock_cpu_exit.h) for exit
+; kind CR access; it retires with RIP <- nRIP (VMCB 0C8h) without the range
+; check that stock_exit_retire applies on the C path.
 ; Volatile GPRs/flags scratch, caller nonvolatile registers, extended
 ; segment/MSR state and enabled vector state restored on return.
 ; RunGprGuest returns after #VMEXIT (including invalid entry); no C, EFI or

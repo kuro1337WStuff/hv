@@ -94,7 +94,7 @@ static BOOLEAN stock_activate_pei(UINT8 *vmcb)
   pt[i]=(stock_ram.backing_pa+gpa)|(ex?5ull:(W01_NX|7ull));
  }
  info[1+2*n]=base; info[2+2*n]=end; info[0]=n+1;
- FIELD(UINT8,TlbControl)=1;
+ stock_npt_flush(vmcb);
  return TRUE;
 }
 #endif
