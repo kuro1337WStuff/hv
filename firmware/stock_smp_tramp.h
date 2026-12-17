@@ -1,8 +1,13 @@
 /** @file Real-mode start code for an application processor (AP) of the
  * machine the hypervisor runs on, as position-patched bytes.
  *
- * A STARTUP IPI with vector V starts the target in 16-bit real mode at
- * physical address V × 1000h (AMD APM vol. 2 §16.5; §14.1.5). ml64 cannot
+ * A STARTUP IPI with vector V is taken to start the target in 16-bit real
+ * mode at physical address V × 1000h (CS = V << 8, IP = 0). AMD APM vol. 2
+ * §16.5 says only that the processor starts "the platform firmware
+ * boot-strap routine whose address is specified by the Vector field"; that
+ * the field is a page number is the MultiProcessor Specification
+ * convention (version 1.4, B.4.2), which is not among this repository's
+ * manuals and is assumed here, not cited from them. ml64 cannot
  * assemble 16/32-bit code, so the three mode sections are bytes here; the
  * host tests lab/tests/stock_smp_tramp_test.c and
  * lab/tests/stock_smp_tramp_disasm_test.py disassemble the patched page
@@ -77,7 +82,8 @@ static const uint8_t stock_smp_tramp_code[StockTrampBytes] = {
 typedef struct {
     uint64_t base;    /* host-physical page for the code: 1000h..FF000h, page aligned */
     uint64_t cr3;     /* BSP CR3; must be below 4 GiB (loaded by 32-bit code) */
-    uint64_t cr4;     /* BSP CR4; only the bits legal before long mode are used */
+    uint64_t cr4;     /* BSP CR4; only the bits legal before long mode are used;
+                         with PCIDE (bit 17) CR3[11:0] must be 0 */
     uint64_t cr0;     /* BSP CR0; needs PE and PG */
     uint64_t efer;    /* BSP EFER; LME required, NXE and SCE copied, rest ignored */
     uint64_t entry;   /* canonical 64-bit address of the AP entry routine */
@@ -103,12 +109,18 @@ static inline unsigned stock_smp_tramp_vector(uint64_t base)
  * a->base, identity mapped for the caller).
  * @return 1 on success; 0 with the page untouched when an argument cannot
  *         be encoded: base not a SIPI-addressable page, CR3 at or above
- *         4 GiB, CR4 without PAE, CR0 without PE|PG, EFER without LME, or a
- *         null / non-canonical entry.
+ *         4 GiB, CR4 without PAE, CR0 without PE|PG, EFER without LME, a
+ *         null / non-canonical entry, or CR4.PCIDE with a non-zero PCID in
+ *         CR3[11:0]. The last cannot be carried over: this page loads CR3
+ *         with PCIDE clear, and the 64-bit code that later copies the BSP's
+ *         CR4 would fault, since "attempting to set CR4.PCIDE with a MOV to
+ *         CR4 if EFER.LMA = 0 or CR3[11:0] <> 0 causes a #GP exception"
+ *         (APM vol. 2 §5.5.1).
  */
 static inline int stock_smp_tramp_build(uint8_t *page, const StockSmpTrampArgs *a)
 {
     if (!page || !a || !stock_smp_tramp_vector(a->base) || (a->cr3 >> 32) || !(a->cr4 & 0x20u) ||
+        ((a->cr4 & 0x20000u) && (a->cr3 & 0xfffu)) ||
         (a->cr0 & UINT64_C(0x80000001)) != UINT64_C(0x80000001) || (a->cr0 >> 32) || !(a->efer & 0x100u) ||
         !a->entry || ((a->entry >> 47) != 0 && (a->entry >> 47) != 0x1ffffu)) return 0;
     /* volatile: the firmware links without a C runtime, so the compiler
