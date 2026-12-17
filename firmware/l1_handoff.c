@@ -3,8 +3,10 @@
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/PciIo.h>
+#ifdef HV_STOCK_UEFI
 #define HV_OUTER_NVME 1
 #include "outer_nvme.h"
+#endif
 #include <intrin.h>
 
 #ifdef HV_STOCK_DRAM
@@ -147,11 +149,9 @@ static void stock_ramfb_bind(StockPeiPorts *board)
     guest_pixels = (volatile UINT32 *)(UINTN)(guest_ram_base + guest_ramfb_addr);
     guest_frame_ready = TRUE;
 }
-#endif
 
 static void stock_scanout(uint64_t now_ns)
 {
-#if defined(HV_STOCK_UEFI) && defined(HV_STANDALONE_L2)
     if (!guest_frame_ready || !pixels || !guest_pixels || !guest_ram_base ||
         !guest_ramfb_width || !guest_ramfb_height ||
         guest_scan_ns && now_ns >= guest_scan_ns && now_ns - guest_scan_ns < 333333ull)
@@ -181,10 +181,8 @@ static void stock_scanout(uint64_t now_ns)
         stock_uart(":H="); stock_uart_hex(guest_ramfb_height);
         stock_uart("\r\n");
     }
-#else
-    (void)now_ns;
-#endif
 }
+#endif
 
 static int use_gop(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
 {
@@ -602,6 +600,7 @@ static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
 }
 #endif
 
+#ifdef HV_STOCK_UEFI
 static void stock_find_outer_disk(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st)
 {
     (void)st;
@@ -641,6 +640,7 @@ static void stock_probe_pci(EFI_BOOT_SERVICES *bs)
         }
     }
 }
+#endif
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     EFI_BOOT_SERVICES *bs = st->BootServices;
