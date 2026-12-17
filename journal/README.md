@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[223 · Windows 10 reached a logged-on desktop under VMware nested SVM, one vCPU](trials/223.md) — VMware bench, not the Hyper-V campaign.** Six development boots and one boot of committed source (`e164214`) ended with three accepted CPL 3 diagnostic-wire requests and no stop line. The committed-source boot before it stopped on an unhandled POPF intercept. One passing boot of committed source, no guest-log readback for it; W04 and W05 are not declared passed.
+
 **[176 · Bench A was Saved, not Running](trials/176.md).** The runner stopped before creating a checkpoint. The saved display matched 175, but the diagnostic did not boot.
 
 **[221 · Two cold VARS stores and stock CMOS memory discovery](trials/221.md) — host only.** A write to one VARS copy left the template and the next cold copy unchanged. The pinned OVMF sizing code computed 2 GiB from CMOS but only 640 KiB from the split E820 input. No guest boot.
