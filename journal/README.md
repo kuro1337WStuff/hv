@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[222 · A host model of AMD-Vi tables, page tables and start order](trials/222.md) — host only.** At `a961ff2` the four host tests exited 0 against synthetic IVRS tables and a fake register file. Four review findings are open. No IOMMU was programmed, no real IVRS table was read and no isolation is claimed.
+
 **[176 · Bench A was Saved, not Running](trials/176.md).** The runner stopped before creating a checkpoint. The saved display matched 175, but the diagnostic did not boot.
 
 **[221 · Two cold VARS stores and stock CMOS memory discovery](trials/221.md) — host only.** A write to one VARS copy left the template and the next cold copy unchanged. The pinned OVMF sizing code computed 2 GiB from CMOS but only 640 KiB from the split E820 input. No guest boot.
