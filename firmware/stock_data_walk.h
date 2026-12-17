@@ -105,34 +105,45 @@ static void stock_data_commit(StockDataWalk *w, BOOLEAN store)
  * DRAM; DRAM never contains a hypervisor frame), and for a store the
  * nested table must map it guest-writable and unsealed (stock_ram_write_at).
  * A refusal anywhere copies nothing and changes no accessed/dirty bit.
+ * As for stock_data_walk, the caller excludes concurrent changes and DMA.
+ * Stores use the original translations throughout. Commit all A/D updates
+ * before moving data, so a store to a paging slot can replace that slot
+ * verbatim without redirecting the rest of the copy (APM Vol. 2 §§5.4.2,
+ * 15.25.5; the all-or-nothing policy is local to this helper).
  *
+ * @param vmcb   stopped guest's VMCB.
  * @param va     guest-virtual address of the first byte.
- * @param buffer hypervisor memory, `bytes` long; destination of a read,
- *               source of a store.
+ * @param buffer private hypervisor memory disjoint from guest RAM, `bytes`
+ *               long; destination of a read, source of a store.
  * @param bytes  1..STOCK_GUEST_COPY_MAX.
- * @param store  TRUE: buffer -> guest (guest A/D bits are then set as the
- *               CPU would); FALSE: guest -> buffer (guest tables untouched).
+ * @param store  TRUE: buffer -> guest; FALSE: guest -> buffer (guest tables
+ *               untouched).
  * @return TRUE when all bytes were copied. No exception is injected on
  *         refusal; that is the caller's decision. */
 static inline BOOLEAN stock_guest_copy(UINT8 *vmcb, UINT64 va, UINT8 *buffer, UINTN bytes, BOOLEAN store)
 {
     if (!vmcb || !buffer || !bytes || bytes>STOCK_GUEST_COPY_MAX || va>~0ull-(bytes-1)) return FALSE;
-    for (unsigned pass=0;pass<2;++pass) {
-        for (UINTN done=0;done<bytes;) {
-            const UINT64 at=va+done;
-            UINTN chunk=(UINTN)(W01Page-(at&(W01Page-1)));
-            if (chunk>bytes-done) chunk=bytes-done;
-            StockDataWalk walk; UINT64 pa;
-            if (!stock_data_walk(vmcb,at,store,&walk) ||
-                !q35_low_ram_span(&stock_ram,walk.gpa,chunk,&pa) ||
-                (store && !stock_ram_write_at(vmcb,walk.gpa))) return FALSE;
-            if (pass) {
-                volatile UINT8 *guest=(volatile UINT8 *)(UINTN)pa;
-                if (store) { for (UINTN i=0;i<chunk;++i) guest[i]=buffer[done+i]; stock_data_commit(&walk,TRUE); }
-                else for (UINTN i=0;i<chunk;++i) buffer[done+i]=guest[i];
-            }
-            done+=chunk;
-        }
+    /* A maximum-length unaligned span touches at most 17 pages. */
+    struct Chunk { StockDataWalk walk; UINT64 pa; UINTN bytes; };
+    struct Chunk chunks[1+(STOCK_GUEST_COPY_MAX+W01Page-2)/W01Page];
+    unsigned count=0;
+    for (UINTN done=0;done<bytes;) {
+        const UINT64 at=va+done;
+        struct Chunk *chunk=&chunks[count++];
+        chunk->bytes=W01Page-(at&(W01Page-1));
+        if (chunk->bytes>bytes-done) chunk->bytes=bytes-done;
+        if (!stock_data_walk(vmcb,at,store,&chunk->walk) ||
+            !q35_low_ram_span(&stock_ram,chunk->walk.gpa,chunk->bytes,&chunk->pa) ||
+            (store && !stock_ram_write_at(vmcb,chunk->walk.gpa))) return FALSE;
+        done+=chunk->bytes;
+    }
+    if (store)
+        for (unsigned n=0;n<count;++n) stock_data_commit(&chunks[n].walk,TRUE);
+    for (unsigned n=0;n<count;++n) {
+        volatile UINT8 *guest=(volatile UINT8 *)(UINTN)chunks[n].pa;
+        if (store) for (UINTN i=0;i<chunks[n].bytes;++i) guest[i]=buffer[i];
+        else for (UINTN i=0;i<chunks[n].bytes;++i) buffer[i]=guest[i];
+        buffer+=chunks[n].bytes;
     }
     return TRUE;
 }

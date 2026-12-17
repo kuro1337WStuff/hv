@@ -183,6 +183,70 @@ static void fault(UINT64 info1, UINT64 gpa, UINT64 rip)
 #define EXEC_FAULT (FINAL|0x15)   /* P, US, ID */
 #define WRITE_FAULT (FINAL|0x7)   /* P, RW, US */
 
+/* A store through PT[510] replaces both its own slot and the translation
+ * for the next chunk. Neither re-walking nor setting A/D after copying is
+ * safe. Use fresh tables so any premature A/D update is visible. */
+static int copy_span_controls(void)
+{
+    const UINT64 t=0x11000000, data=0x11010000, va=0x5feff0;
+    UINT64 *tables=(UINT64 *)ram(t,4*W01Page);
+    UINT8 *dst=ram(data,17*W01Page);
+    static UINT64 saved[4*512];
+    static UINT8 src[STOCK_GUEST_COPY_MAX], out[STOCK_GUEST_COPY_MAX];
+    CHECK(tables && dst);
+    UINT64 *pdpt=tables+512, *pd=pdpt+512, *pt=pd+512;
+    memset(tables,0,sizeof saved);
+    memset(dst,0x5a,17*W01Page);
+    FIELD(UINT64,Cr3)=t;
+    tables[0]=(t+0x1000)|7; pdpt[0]=(t+0x2000)|7; pd[2]=(t+0x3000)|7;
+    pt[510]=(t+0x3000)|7;
+    memset(src,0,sizeof src);
+    for (unsigned i=16;i<sizeof src;++i) src[i]=(UINT8)(i*13+7);
+
+    /* A late guest permission denial or sealed NPT leaf must preserve the
+     * entire PT (also the first destination), all ancestor A/D and data. */
+    const UINT64 sealed=W01PeiFvGpa+0x2000;
+    UINT8 *rx=ram(sealed,16), original[16];
+    CHECK(rx);
+    memcpy(original,rx,sizeof original);
+    const UINT64 denied[]={data|5,sealed|7};
+    for (unsigned i=0;i<sizeof denied/sizeof denied[0];++i) {
+        pt[511]=denied[i];
+        memcpy(saved,tables,sizeof saved);
+        CHECK(!stock_guest_copy(vmcb,va,src,32,TRUE));
+        CHECK(!memcmp(saved,tables,sizeof saved) && !memcmp(original,rx,sizeof original));
+        for (unsigned j=0;j<16;++j) CHECK(dst[j]==0x5a);
+    }
+    pt[511]=data|7;
+    CHECK(stock_guest_copy(vmcb,va,src,32,TRUE));
+    CHECK(!memcmp(&pt[510],src,16) && !memcmp(dst,src+16,16) && dst[16]==0x5a);
+    CHECK(tables[0]==((t+0x1000)|0x27) && pdpt[0]==((t+0x2000)|0x27) &&
+          pd[2]==((t+0x3000)|0x27));
+
+    /* Maximum unaligned copy: exactly one byte on page 17. With that
+     * page absent, neither direction may modify even the first byte. */
+    tables[0]&=~0x20ull; pdpt[0]&=~0x20ull; pd[2]&=~0x20ull;
+    for (unsigned i=0;i<16;++i) pt[i]=(data+i*W01Page)|7;
+    memset(dst,0x5a,17*W01Page);
+    memset(out,0x33,sizeof out);
+    memcpy(saved,tables,sizeof saved);
+    CHECK(!stock_guest_copy(vmcb,0x400001,src,sizeof src,TRUE));
+    CHECK(!stock_guest_copy(vmcb,0x400001,out,sizeof out,FALSE));
+    CHECK(!memcmp(saved,tables,sizeof saved));
+    for (unsigned i=0;i<sizeof out;++i) CHECK(out[i]==0x33 && dst[i+1]==0x5a);
+
+    pt[16]=(data+16*W01Page)|7;
+    CHECK(stock_guest_copy(vmcb,0x400001,src,sizeof src,TRUE));
+    CHECK(dst[0]==0x5a && !memcmp(dst+1,src,sizeof src) && dst[1+sizeof src]==0x5a);
+    for (unsigned i=0;i<17;++i) CHECK(pt[i]==((data+i*W01Page)|0x67));
+    memcpy(tables,saved,sizeof saved);
+    pt[16]=(data+16*W01Page)|7;
+    memcpy(saved,tables,sizeof saved);
+    CHECK(stock_guest_copy(vmcb,0x400001,out,sizeof out,FALSE));
+    CHECK(!memcmp(src,out,sizeof src) && !memcmp(saved,tables,sizeof saved));
+    return 0;
+}
+
 static int run(BOOLEAN flush_by_asid)
 {
     const UINT8 want=(UINT8)(flush_by_asid?3:1);
@@ -385,6 +449,7 @@ static int run(BOOLEAN flush_by_asid)
       CHECK(!stock_guest_copy(vmcb,~0ull-3,out,8,FALSE));
       { static UINT8 huge[STOCK_GUEST_COPY_MAX+1];
         CHECK(!stock_guest_copy(vmcb,0x40000000,huge,sizeof huge,FALSE)); } }
+    CHECK(!copy_span_controls());
     CHECK(!no_private_leaf());
     return 0;
 }
@@ -396,6 +461,7 @@ int main(void)
     dram=(UINT8 *)(((UINTN)reserve+Q35_LOW_DRAM_ALIGNMENT-1)&~(UINTN)(Q35_LOW_DRAM_ALIGNMENT-1));
     if (run(FALSE) || run(TRUE)) return 1;
     puts("PASS: cold map follows the MTRR plan; every narrowing path requests 03h/01h before return; "
-         "no control-arena frame reachable; gate retries once then stops; guest copies checked whole.");
+         "no control-arena frame reachable; gate retries once then stops; "
+         "self-mapped and 17-page copies preserve bytes and A/D on refusal.");
     return 0;
 }
