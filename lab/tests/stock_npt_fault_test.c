@@ -144,16 +144,29 @@ int main(void)
      * reported with P = 0 is not spurious. */
     in=fault(final_write); in.installed=ro_x;
     CHECK(is(stock_npf_classify(&in,&retry),StockNpfCacheMiss,StockNpfMaterialize));
-    /* P = 1 reported for an access the installed leaf grants: no rule
-     * explains it, so it is not resumed. */
+    /* P = 1 reported for an access the installed leaf grants: no table
+     * explains it. Flush and resume once; the repeat is terminal; with no
+     * record to bound it, terminal at once. */
     in=fault(final_write|STOCK_NPF_P); in.installed=rwx;
+    memset(&retry,0,sizeof retry);
+    CHECK(is(stock_npf_classify(&in,&retry),StockNpfUnexplained,StockNpfFlushResume) && retry.pending);
+    CHECK(is(stock_npf_classify(&in,&retry),StockNpfUnexplained,StockNpfTerminal) && !retry.pending);
+    CHECK(is(stock_npf_classify(&in,NULL),StockNpfUnexplained,StockNpfTerminal));
+    /* The record is one per vCPU: a spurious fault and then an unexplained
+     * one at the same GPA and RIP is still a repeat. */
+    in.info1&=~STOCK_NPF_P;
+    CHECK(is(stock_npf_classify(&in,&retry),StockNpfSpurious,StockNpfResume));
+    in.info1|=STOCK_NPF_P;
     CHECK(is(stock_npf_classify(&in,&retry),StockNpfUnexplained,StockNpfTerminal));
 
-    /* Device page: emulate while absent; present there is unexplained. */
+    /* Device page: emulate while absent, and a write to a present read-only
+     * ROM leaf; a leaf that grants the access there is unexplained. */
     in=fault(final_write); in.kind=StockGpaDevice; in.host=absent;
     CHECK(is(stock_npf_classify(&in,&retry),StockNpfDevice,StockNpfEmulate));
+    in.info1|=STOCK_NPF_P; in.installed=ro_x;
+    CHECK(is(stock_npf_classify(&in,&retry),StockNpfDevice,StockNpfEmulate));
     in.installed=rwx;
-    CHECK(is(stock_npf_classify(&in,&retry),StockNpfUnexplained,StockNpfTerminal));
+    CHECK(is(stock_npf_classify(&in,NULL),StockNpfUnexplained,StockNpfTerminal));
 
     /* EXITINFO1 decode. Bit 33: a guest page-table access is a user write;
      * it needs a writable leaf, so a read-only table page is a miss. */

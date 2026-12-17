@@ -13,7 +13,8 @@
  *   spurious P = 0 -> StockNpfSpurious.
  * Two classes are not rows of that table: StockNpfDevice (a page that is
  * not present by design and is emulated, Figure 5 panel C) and
- * StockNpfUnexplained (a permission fault the installed table grants). */
+ * StockNpfUnexplained (a permission fault the installed table grants; it
+ * shares the retry bound of the spurious class, with a flush). */
 #ifndef HV_STOCK_NPT_FAULT_H
 #define HV_STOCK_NPT_FAULT_H
 #include "stock_npt_types.h"
@@ -41,7 +42,7 @@ typedef enum {
     StockNpfHostDenied,         /**< host policy denies: private, unbacked or beyond its rights */
     StockNpfHostTerminal,       /**< undecodable fault, reserved bit or unreadable host table */
     StockNpfSpurious,           /**< P = 0 reported although the installed leaf is valid */
-    StockNpfDevice,             /**< not present by design: an emulated device page */
+    StockNpfDevice,             /**< an emulated device page: absent by design, or a ROM write */
     StockNpfUnexplained,        /**< P = 1 reported although the installed leaf grants the access */
     StockNpfClassCount
 } StockNpfClass;
@@ -51,6 +52,7 @@ typedef enum {
     StockNpfMaterialize, /**< the owner of the page installs or changes the leaf, then resume */
     StockNpfEmulate,     /**< the device owner emulates the access */
     StockNpfResume,      /**< resume the guest with no change at all */
+    StockNpfFlushResume, /**< flush this guest's cached translations, then resume */
     StockNpfTerminal     /**< stop this guest; nothing is reflected, mapped or widened */
 } StockNpfOutcome;
 
@@ -88,7 +90,8 @@ typedef struct {
     StockNptRights installed; /**< the table hardware walked */
 } StockNpfInput;
 
-/** Retry record of the spurious class. Zero-initialised = no retry pending. */
+/** Retry record of the spurious and unexplained classes. Zero-initialised
+ * = no retry pending. */
 typedef struct {
     UINT64 gpa;    /**< guest-physical address of the fault that was resumed */
     UINT64 rip;    /**< guest RIP of that fault */
@@ -128,9 +131,9 @@ static inline BOOLEAN stock_npt_grants(const StockNptRights *r, BOOLEAN write, B
  * own table proves, and a host denial is never reflected or widened.
  *
  * @param in    the fault and its three views; not modified.
- * @param retry spurious-fault record of this vCPU; may be NULL, in which
- *              case a spurious fault is terminal at once. Updated: armed by
- *              a first spurious fault, cleared by every other verdict.
+ * @param retry retry record of this vCPU; may be NULL, in which case a
+ *              spurious or unexplained fault is terminal at once. Updated:
+ *              armed by a first such fault, cleared by every other verdict.
  * @return class and outcome. StockNpfTerminal means: stop, change nothing.
  *
  * Spurious rule (erratum 1621): P = 0 is reported while the installed leaf
@@ -138,6 +141,13 @@ static inline BOOLEAN stock_npt_grants(const StockNptRights *r, BOOLEAN write, B
  * guest-physical address at the same RIP again, with no other nested fault
  * classified in between, is terminal. That bound of one retry is hypervisor
  * policy, not an AMD rule.
+ *
+ * Unexplained rule: P = 1 is reported for an access the installed leaf
+ * grants. No table explains it; the only benign source is a translation
+ * cached before the leaf got its present value. The first such fault is
+ * answered with a flush of this guest's translations (APM §15.16) and a
+ * resume; a repeat under the same bound is terminal. Also hypervisor
+ * policy.
  *
  * Preconditions: the caller filled every view from tables it owns or has
  * validated; the vCPU is stopped. No side effect other than *retry. */
@@ -171,7 +181,9 @@ static inline StockNpfVerdict stock_npf_classify(const StockNpfInput *in, StockN
     if ((in->info1&STOCK_NPF_RSV) || !in->host.walked || in->host.reserved ||
         !in->installed.walked || in->installed.reserved) return v;
     if (in->kind==StockGpaDevice) {
-        if (in->installed.present) { v.cls=StockNpfUnexplained; return v; }
+        /* A device page is absent, or (ROM) present without the right the
+         * access needs. A leaf that grants the access is not a device. */
+        if (stock_npt_grants(&in->installed,write,fetch)) { v.cls=StockNpfUnexplained; return v; }
         v.cls=StockNpfDevice; v.outcome=StockNpfEmulate;
         return v;
     }
@@ -183,11 +195,10 @@ static inline StockNpfVerdict stock_npf_classify(const StockNpfInput *in, StockN
         v.cls=StockNpfCacheMiss; v.outcome=StockNpfMaterialize;
         return v;
     }
-    if (in->info1&STOCK_NPF_P) { v.cls=StockNpfUnexplained; return v; }
-    v.cls=StockNpfSpurious;
+    v.cls=(in->info1&STOCK_NPF_P) ? StockNpfUnexplained : StockNpfSpurious;
     if (!retry || (was.pending && was.gpa==in->info2 && was.rip==in->rip)) return v;
     retry->gpa=in->info2; retry->rip=in->rip; retry->pending=1;
-    v.outcome=StockNpfResume;
+    v.outcome=(in->info1&STOCK_NPF_P) ? StockNpfFlushResume : StockNpfResume;
     return v;
 }
 #endif
