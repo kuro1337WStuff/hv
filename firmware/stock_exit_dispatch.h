@@ -7,12 +7,16 @@
  *
  * Order per exit: EXITCODE -> Table C-1 row -> "was it requested" ->
  * kind -> handler -> outcome -> completion. A step that cannot name its
- * input returns a Terminal verdict; nothing falls through to a resume. */
+ * input returns a Terminal verdict; nothing falls through to a resume.
+ * EVENTINJ itself is written only by the guest event layer (stock_event.h):
+ * an Inject outcome is handed to it here and reaches VMCB 0A8h in
+ * stock_event_enter(). */
 #ifndef HV_STOCK_EXIT_DISPATCH_H
 #define HV_STOCK_EXIT_DISPATCH_H
 #include "stock_gpr.h"
 #include "stock_exit_table.h"
 #include "stock_exit_policy.h"
+#include "stock_event.h"
 
 /** Exception vectors 0-31 (APM vol. 2 Table 8-1): mnemonic and whether the
  * processor pushes an error code (§8.2.x "Error Code Returned"). EVENTINJ
@@ -49,20 +53,34 @@ static inline const char *stock_exit_retire(UINT8 *vmcb, UINT32 svm_features)
 }
 
 /** Queue one hardware exception (EVENTINJ type 3) for the next VMRUN at the
- * current guest RIP, and drop that vector's intercept for that one entry
- * (stock_inject_vec) exactly as the proven re-injection path does.
+ * current guest RIP (#BP and #OF: at the exit's nRIP, the return address
+ * the trap pushes), and drop that vector's intercept for that one entry
+ * (stock_inject_vec) exactly as the proven re-injection path does. The
+ * exception is handed to the guest event layer, the only writer of
+ * EVENTINJ: stock_event_enter() puts it into VMCB 0A8h before the VMRUN.
+ * `events` and `apic` are the vCPU's event state and board xAPIC.
  * Refuses, changing nothing, when: the vector is not 0-31 or is 2 (NMI is
  * not an exception: VMRUN would fail with VMEXIT_INVALID, §15.20);
- * `has_error` disagrees with the vector's definition; or an event is
- * already queued (EVENTINJ.V). Returns NULL on success, else the static
- * stop reason. */
-static inline const char *stock_exit_inject(UINT8 *vmcb, unsigned vector, int has_error, UINT32 error)
+ * `has_error` disagrees with the vector's definition; EVENTINJ.V is still
+ * set (stock_event_exited() has not consumed the last entry's event); or an
+ * event is already queued and this exception is not the one the exit
+ * intercepted.
+ * Only an intercepted exception (EXITCODE 40h + vector) may meet a queued
+ * event, namely the delivery it interrupted (EXITINTINFO, §15.7.2). The
+ * event layer then combines the two by the x86 rule (stock_event_exception:
+ * #DF, or the new exception with the first one put back) and can return its
+ * own stop, "GUEST TRIPLE FAULT" among them; after any stop the guest is
+ * never entered again. Returns NULL on success, else the static stop
+ * reason. */
+static inline const char *stock_exit_inject(UINT8 *vmcb, unsigned vector, int has_error, UINT32 error,
+                                            StockEvents *events, StockXapic *apic)
 {
     if (vector>=32 || vector==2) return "INJECT VECTOR";
     if ((has_error!=0)!=(stock_exception_rows[vector].has_error!=0)) return "INJECT ERROR CODE";
-    if (FIELD(UINT32,0xa8)&(1u<<31)) return "EVENT ALREADY QUEUED";
-    FIELD(UINT32,0xa8)=vector|(3u<<8)|(has_error?(1u<<11):0u)|(1u<<31);
-    FIELD(UINT32,0xac)=has_error?error:0u;
+    if ((FIELD(UINT32,0xa8)&(1u<<31)) || (events->queued && FIELD(UINT64,ExitCode)!=0x40u+vector))
+        return "EVENT ALREADY QUEUED";
+    const char *stop=stock_event_exception(events,vmcb,apic,vector,error);
+    if (stop) return stop;
     FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2 & ~(1u<<vector);
     stock_inject_vec=vector;
     return 0;
@@ -70,15 +88,16 @@ static inline const char *stock_exit_inject(UINT8 *vmcb, unsigned vector, int ha
 
 /** Apply a handler verdict to the VMCB. Returns NULL when the guest may be
  * entered again, else the static stop reason. Resume changes nothing here;
- * Advance retires through nRIP; Inject queues the exception; Terminal (or
- * any value outside the enum) stops. A Terminal verdict without a reason is
- * itself a named stop. */
-static inline const char *stock_exit_complete(UINT8 *vmcb, UINT32 svm_features, StockExitResult result)
+ * Advance retires through nRIP; Inject queues the exception in `events`
+ * (stock_exit_inject); Terminal (or any value outside the enum) stops. A
+ * Terminal verdict without a reason is itself a named stop. */
+static inline const char *stock_exit_complete(UINT8 *vmcb, UINT32 svm_features, StockExitResult result,
+                                              StockEvents *events, StockXapic *apic)
 {
     switch (result.outcome) {
     case StockOutcomeResume: return 0;
     case StockOutcomeAdvance: return stock_exit_retire(vmcb,svm_features);
-    case StockOutcomeInject: return stock_exit_inject(vmcb,result.vector,result.has_error,result.error);
+    case StockOutcomeInject: return stock_exit_inject(vmcb,result.vector,result.has_error,result.error,events,apic);
     case StockOutcomeTerminal: return result.reason ? result.reason : "TERMINAL WITHOUT REASON";
     default: return "UNKNOWN OUTCOME";
     }

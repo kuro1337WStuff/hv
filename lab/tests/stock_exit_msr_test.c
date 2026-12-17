@@ -26,6 +26,8 @@ static _Alignas(4096) UINT8 control[Pages*EFI_PAGE_SIZE];
 static UINT8 *const vmcb=control;
 static UINT64 regs[14];
 static StockMsrBank bank;
+static StockEvents ev;   /* the vCPU's event state: the only writer of EVENTINJ */
+static StockXapic apic;  /* software-disabled: no vector of its own joins an entry */
 static UINT8 map[StockMsrpmBytes+8];
 
 /* 64-bit CPL0 guest stopped on a two-byte RDMSR/WRMSR at 0x1000. */
@@ -54,7 +56,8 @@ int main(void)
     /* Table shape: ascending, disjoint, named; one disposition per MSR. */
     for (unsigned i=0;i<StockMsrRowCount;++i) {
         const StockMsrRow *r=&stock_msr_rows[i];
-        CHECK(r->first<=r->last && r->name && r->name[0] && r->backing<=StockMsrGp && r->write<=StockMsrWriteStop);
+        CHECK(r->first<=r->last && r->name && r->name[0] && r->backing<=StockMsrGp && r->write<=StockMsrWriteSame);
+        CHECK(r->write!=StockMsrWriteSame || r->backing==StockMsrConst);
         if (i) CHECK(stock_msr_rows[i-1].last<r->first);
         if (r->backing==StockMsrVmcb) CHECK(r->first==r->last && r->where>=0x400 && r->where<0x1000-7 && !(r->where&7));
         if (r->backing==StockMsrSlot) CHECK((unsigned)r->where+(r->last-r->first)<StockMsrSlotCount);
@@ -125,7 +128,7 @@ int main(void)
         stopped(unlisted[i],dir,UINT64_C(0x1122334455667788));
         CHECK(unchanged_by(&r));
         CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:UNLISTED"));
-        CHECK(!stock_exit_complete(vmcb,1u<<3,r));
+        CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
         CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
               FIELD(UINT64,Rip)==0x1000 && FIELD(UINT32,Exceptions)==(0xffffffffu&~(1u<<13)) && stock_inject_vec==13);
     }
@@ -138,7 +141,7 @@ int main(void)
     /* Listed MSRs: one case per backing. Vmcb: STAR round trip. */
     stopped(0xc0000081u,1,UINT64_C(0x0023001000000000)); r=stock_exit_msr(vmcb,regs,&bank,0);
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,0x600)==UINT64_C(0x0023001000000000));
-    CHECK(!stock_exit_complete(vmcb,1u<<3,r) && FIELD(UINT64,Rip)==0x1002);
+    CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic) && FIELD(UINT64,Rip)==0x1002);
     stopped(0xc0000081u,0,0); r=stock_exit_msr(vmcb,regs,&bank,0);
     CHECK(r.outcome==StockOutcomeAdvance && result64()==UINT64_C(0x0023001000000000));
     /* SYSENTER_CS keeps 32 bits; KernelGsBase, FS.base, GS.base, PAT are whole. */
@@ -160,12 +163,25 @@ int main(void)
     stopped(0xc0010015u,1,UINT64_C(0x9000011)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
     stopped(0xc0010015u,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0x9000011);
     /* Const: MTRRcap reads 8 and ignores a write; APIC_BASE reads the board
-     * value and a write is a containment stop that changes nothing. */
+     * value and a write that would change it is a containment stop that
+     * changes nothing. */
     stopped(0xfe,1,0x508); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
     stopped(0xfe,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==8);
     stopped(0x400,0,UINT64_C(0x5555555555555555)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0);
     stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
     stopped(0x1b,1,UINT64_C(0xfee00d00)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH"));
+    /* Rewriting the board value changes nothing and retires. Clearing the
+     * enable bit, moving the base, dropping the BSP flag or setting a high
+     * bit is still the stop above, with nothing changed. */
+    stopped(0x1b,1,UINT64_C(0xfee00900)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
+    stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
+    {
+        static const UINT64 other[]={UINT64_C(0xfee00100),UINT64_C(0xfed00900),UINT64_C(0xfee00800),UINT64_C(0x1fee00900),0};
+        for (unsigned i=0;i<sizeof(other)/sizeof(other[0]);++i) {
+            stopped(0x1b,1,other[i]);
+            CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED"));
+        }
+    }
     /* EFER: SVME hidden on read; legal write keeps SVME; reserved bit, LMA
      * flip and LME flip under paging are refused unchanged. */
     stopped(MSR_EFER,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0xd01);
@@ -189,7 +205,10 @@ int main(void)
     stopped(0x1a0,0,0); FIELD(UINT32,0x68)=1; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* gate precedes #GP */
     /* An exception cannot be queued on top of another one. */
     stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0); FIELD(UINT32,0xa8)=14u|(3u<<8)|(1u<<11)|(1u<<31);
-    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r),"EVENT ALREADY QUEUED") && (FIELD(UINT32,0xa8)&0xff)==14);
+    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic),"EVENT ALREADY QUEUED") && (FIELD(UINT32,0xa8)&0xff)==14 && !ev.queued);
+    /* Nor on top of one that is still in the event layer's queue. */
+    stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0); ev.queued=14u|(3u<<8)|(1u<<11)|(1u<<31);
+    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic),"EVENT ALREADY QUEUED") && (ev.queued&0xff)==14 && !FIELD(UINT32,0xa8));
     puts("stock exit msr: PASS (one disposition per MSR; unlisted -> #GP(0) + MSR:UNLISTED; MSRPM from table)");
     return 0;
 }

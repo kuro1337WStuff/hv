@@ -166,6 +166,7 @@ typedef struct {
     StockRun *run;          /* counters, reference-clock samples, last exit snapshot */
     UINT32 features;        /* CPUID Fn8000_000A_EDX of the BSP */
     UINT64 rtc_next_ns;     /* next RTC periodic edge, run-relative ns; 0 = disarmed */
+    StockEvents *events;    /* guest event state: EVENTINJ, V_IRQ, VINTR and IRET windows */
 } StockExitCtx;
 
 /** Log one named observation for the exit in the VMCB:
@@ -262,9 +263,11 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
  * handler. It retires HLT itself (nRIP when it is 1..15 bytes ahead, else
  * RIP+1: HLT is the one-byte opcode F4h), ends the interrupt shadow, then
  * polls the reference clock until the board xAPIC has a deliverable vector
- * or its timer deadline passes, and arms that vector as V_IRQ. A halt with
- * no possible wake source (no pending vector, no timer deadline, RTC
- * periodic interrupt off) stops with "GUEST HLT". Resume otherwise. */
+ * or its timer deadline passes. The woken vector is not armed here: the
+ * next stock_event_enter() arms it as V_IRQ, or requests the VINTR window
+ * when the guest halted with IF = 0. A halt with no possible wake source
+ * (no pending vector, no timer deadline, RTC periodic interrupt off) stops
+ * with "GUEST HLT". Resume otherwise. */
 static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -296,17 +299,30 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
             if (v) break;
             if (deadline && ns>=deadline) break;
         }
-        if (!v) v=stock_apic_pending(&board->apic);
-    }
-    if (v && stock_apic_accept(&board->apic,v)) {
-        FIELD(UINT64,IntControl)=(1ull<<24)|(1ull<<8)|((UINT64)(v>>4)<<16)|((UINT64)v<<32);
     }
     return stock_exit_resume();
 }
 
+/** VINTR (64h) and IRET (74h): the two intercepts the guest event layer
+ * requests per entry (stock_event.h). 64h: the guest reached an
+ * interruptible boundary and the next stock_event_enter() delivers the
+ * pending vector or NMI. 74h: NMI blocking ends once this IRET has retired.
+ * Neither retires an instruction: Resume. An exit the event state did not
+ * request stops under the event layer's name. */
+static StockExitResult stock_handle_event(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    StockExitCtx *c=context;
+    const char *stop;
+    (void)frame;
+    if (!stock_event_exit(c->events,vmcb,FIELD(UINT64,ExitCode),&stop)) return stock_exit_terminal("EVENT EXIT WITHOUT OWNER","UNH");
+    return stop ? stock_exit_terminal(stop,"UNH") : stock_exit_resume();
+}
+
 /** Exception intercept (40h + vector): log the first eight, read the
  * opcode byte at guest RIP through the bounded data walk (for INT3), then
- * re-inject through stock_exit_exception. */
+ * re-inject through stock_exit_exception. The Inject verdict is completed
+ * by the guest event layer, which combines it with an interrupted delivery
+ * (EXITINTINFO) when there is one. */
 static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -432,7 +448,7 @@ static StockExitResult stock_handle_ferr(void *context, UINT8 *vmcb, UINT64 fram
     (void)context; (void)vmcb; (void)frame;
     return stock_exit_terminal("FERR FREEZE",0);
 }
-/** Named refusal for a requested intercept that has no emulation: physical
+/** Named refusal for an intercept that has no emulation: physical
  * INTR/NMI/SMI/INIT (L1 has no host IDT window for them yet), RDPMC, RSM,
  * INVD, task switch, ICEBP, MONITOR/MWAIT, RDPRU, INVLPGB/INVPCID/TLBSYNC,
  * and the kinds the policy never requests. The stop reason is the Table C-1
@@ -455,11 +471,11 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitNmi]=stock_handle_refuse,
     [StockExitSmi]=stock_handle_refuse,
     [StockExitInit]=stock_handle_refuse,
-    [StockExitVintr]=stock_handle_refuse,
+    [StockExitVintr]=stock_handle_event,
     [StockExitDescriptor]=stock_handle_refuse,
     [StockExitRdtsc]=stock_handle_rdtsc,
     [StockExitCpuid]=stock_handle_cpuid,
-    [StockExitNmiWindow]=stock_handle_refuse,
+    [StockExitNmiWindow]=stock_handle_event,
     [StockExitPause]=stock_handle_refuse,
     [StockExitHlt]=stock_handle_hlt,
     [StockExitInvlpg]=stock_handle_refuse,
@@ -480,13 +496,24 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
 };
 
 /** Run the admitted board: one ordered pass per #VMEXIT until a terminal.
- *   1 arm a pending xAPIC vector as V_IRQ (clean entries only)
- *   2 check the control area against the intercept policy, enter (StockSwitch)
- *   3 snapshot EXITCODE/EXITINFO/RIP; restore the exception policy after an injection
- *   4 stop on FERR freeze or an interrupted delivery (EXITINTINFO.V)
+ *   1 decide this entry's events (stock_event_enter): EVENTINJ from the
+ *     queue, else a latched NMI, else the xAPIC vector above PPR as V_IRQ,
+ *     or the VINTR / IRET window; V_TPR
+ *   2 check the control area against the intercept policy and the event
+ *     gate, enter (StockSwitch)
+ *   3 snapshot EXITCODE/EXITINFO/RIP; restore the exception policy after an
+ *     injection; stop on FERR freeze
+ *   4 account for the entry's events (stock_event_exited): EVENTINJ is
+ *     consumed and an interrupted delivery (EXITINTINFO.V) is queued for
+ *     re-injection, before step 5 changes the xAPIC and before any handler
+ *     changes RIP or queues an exception
  *   5 sample the reference clock; advance xAPIC timer, RTC and scanout
- *   6 dispatch: EXITCODE -> kind -> handler (stock_exit_dispatch)
- *   7 complete: resume | advance (RIP <- nRIP) | inject (EVENTINJ) | terminal
+ *   6 dispatch: EXITCODE -> kind -> handler (stock_exit_dispatch); the
+ *     requested-intercept rule sees the VINTR / IRET bits of this entry
+ *   7 complete: resume | advance (RIP <- nRIP) | inject | terminal. Inject
+ *     hands the exception to the event layer (stock_exit_inject), the one
+ *     owner of EVENTINJ: an intercepted exception that interrupted a
+ *     delivery is combined with it there (#DF, triple-fault stop)
  * Long-mode CR8 exits skip step 5 except on every 256th entry: they are
  * very frequent in Windows and need no time base.
  * The entry count bounds L1 dispatches, NOT time spent between VMEXITs. A
@@ -509,30 +536,23 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
     UINT64 *frame=w01_table(vmcb,Code);
     UINT32 policy[6];
     if (!stock_policy_vectors(vector5,policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
-    StockExitCtx ctx={&board,run,features,0};
+    StockEvents events;
+    stock_event_init(&events,features);
+    StockExitCtx ctx={&board,run,features,0,&events};
     StockMarkLog marks;
     __stosb((UINT8 *)&marks,0,sizeof(marks));
     run->start_clock=run->last_clock=__readmsr(0x40000020);
+    stock_event_trace_gates(&events);
     while (run->entries<67108864ull) {
-        /* Virtual-interrupt delivery clears V_IRQ; normalize the now-unused
-         * priority/vector request fields back to the admitted baseline. */
-        if (!(FIELD(UINT64,IntControl)&0x100ull)) FIELD(UINT64,IntControl)=(1ull<<24);
-        /* Arm a pending APIC vector only for a clean guest entry: no
-         * injected exception (EventInject), no interrupt shadow, IF=1, and
-         * no already-armed V_IRQ.  Never combine V_IRQ with EventInject in
-         * the same VMRUN. */
-        if (!(FIELD(UINT32,0xa8)&(1u<<31)) && !(FIELD(UINT32,0x68)&1) &&
-            (FIELD(UINT64,Flags)&0x200ull) && !(FIELD(UINT64,IntControl)&0x100ull)) {
-            unsigned pv=stock_apic_pending(&board.apic);
-            if (pv && stock_apic_accept(&board.apic,pv)) {
-                FIELD(UINT64,IntControl)=(1ull<<24)|(1ull<<8)|((UINT64)(pv>>4)<<16)|((UINT64)pv<<32);
-            }
-        }
-        if (!stock_cpu_controls_ready(vmcb,vector5)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
+         * entry (stock_event.h). */
+        { const char *event_stop=stock_event_enter(&events,vmcb,&board.apic); if (event_stop) return event_stop; }
+        if (!stock_cpu_controls_ready(vmcb,vector5,&events)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
-        StockEntryResult entered=stock_switch_enter(vmcb,xs,xcr0,&board.apic.tpr);
+        STOCK_XPROF_ENTER(run); /* stock_exit_profile.h: closes the previous exit's interval */
+        StockEntryResult entered=stock_switch_enter(vmcb,xs,xcr0,stock_event_fast_tpr(&events,&board.apic));
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++run->entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
@@ -540,22 +560,17 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         run->rip=FIELD(UINT64,Rip); run->cs_base=FIELD(UINT64,Cs+8); run->rcx=frame[1];
         if (stock_inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu; }
         if (entered==StockEntryFerrFreeze) return "FERR FREEZE";
-        if (FIELD(UINT32,0x88)&(1u<<31)) {
-            stock_uart("HV:ID:EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":EI="); stock_uart_hex(FIELD(UINT32,0x88));
-            stock_uart(":I1="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":EV="); stock_uart_hex(FIELD(UINT32,0xa8)); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
-            UINT64 idtb=FIELD(UINT64,0x488), pa3=0; StockDataWalk w3;
-            static const unsigned idvec[5]={0,1,3,13,14};
-            for (unsigned ii=0; ii<5; ++ii) {
-                if (stock_data_walk(vmcb,idtb+idvec[ii]*16,FALSE,&w3) && q35_low_ram_span(&stock_ram,w3.gpa,16,&pa3)) {
-                    stock_uart(":ID"); stock_uart_hex(idvec[ii]); stock_uart("="); stock_uart_hex(*(volatile UINT64 *)(UINTN)pa3); stock_uart("_"); stock_uart_hex(*(volatile UINT64 *)(UINTN)(pa3+8));
-                }
-            }
-            stock_uart("\r\n");
-            return "INTERRUPTED DELIVERY";
-        }
+        /* An interrupted IDT delivery (EXITINTINFO) is queued for the next
+         * entry instead of ending the run (stock_event.h). This runs before
+         * the clock sample below changes the xAPIC and before any handler
+         * changes RIP or queues an exception. */
+        { const char *event_stop=stock_event_exited(&events,vmcb,&board.apic);
+          stock_event_trace_exit(&events,vmcb,FIELD(UINT64,ExitCode));
+          if (event_stop) return event_stop; }
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
+        STOCK_XPROF_EXIT(reason); /* per-EXITCODE count; same total as the line above */
         /* CR8 intercepts are very frequent in Windows memory-management
          * loops. They need no time base: sample wall time only on every
          * 256th entry so timers still progress. */
@@ -583,12 +598,16 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
                 stock_observe("SEC IO PC ",pc); stock_observe("SEC IO INFO ",FIELD(UINT64,Info1));
             }
         }
+        /* Vector 3 as the entry just left ran with it: the policy rows plus
+         * the VINTR / IRET bits stock_event_enter() requested, which
+         * stock_cpu_controls_ready() checked before the VMRUN. */
+        policy[3]=STOCK_POLICY_VECTOR3|(FIELD(UINT32,Intercepts)&STOCK_EVENT_DYNAMIC_INTERCEPTS);
         StockExitResult result=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
         /* A terminal always logs its marker; resumable observations (an
          * injected #GP or #UD) are throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || stock_exit_mark_due(&marks,result.marker)))
             stock_exit_mark(result.marker,vmcb,frame);
-        const char *stop=stock_exit_complete(vmcb,features,result);
+        const char *stop=stock_exit_complete(vmcb,features,result,&events,&board.apic);
         if (stop) {
             if (result.outcome!=StockOutcomeTerminal) stock_exit_mark("UNH:COMPLETE",vmcb,frame);
             return stop;
@@ -653,6 +672,7 @@ static const char *run_standalone_l2(void *reservation)
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
+    STOCK_XPROF_STOP(); /* serial HV:XPROF table of the whole run */
     pkg_observe("ENTRIES ",run.entries);
     if (run.entries) {
         pkg_observe("EXIT ",run.exitcode); pkg_observe("INFO1 ",run.info1);

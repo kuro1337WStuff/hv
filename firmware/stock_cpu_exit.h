@@ -10,6 +10,7 @@
 #define HV_STOCK_CPU_EXIT_H
 #include "stock_gpr.h"
 #include "stock_xapic.h"
+#include "stock_event.h"
 #include "stock_hypercall.h"
 #include "stock_exit_dispatch.h"
 #include "stock_exit_cpuid.h"
@@ -75,22 +76,23 @@ static inline int stock_cpu_controls(UINT8 *vmcb, UINT32 vector5)
 
 /** Cheap per-entry check that the control area still equals the policy.
  * vector5 is the immutable result of BSP admission. The exception vector
- * may lack the one bit stock_exit_inject dropped for this entry. Caller
- * separately owns the NPT, full-flush policy, XSAVE and backing. */
-static inline int stock_cpu_controls_ready(UINT8 *vmcb, UINT32 vector5)
+ * may lack the one bit stock_exit_inject dropped for this entry. VMCB 060h
+ * and the VINTR / IRET bits of vector 3 belong to the guest event layer:
+ * they must have a legal shape and equal what `events` requested for this
+ * entry (stock_event_entry_legal); every other bit of vector 3 is the
+ * policy table's. Call after stock_event_enter(). Caller separately owns
+ * the NPT, full-flush policy, XSAVE and backing. */
+_Static_assert(!(STOCK_POLICY_VECTOR3&STOCK_EVENT_DYNAMIC_INTERCEPTS),"VINTR and IRET intercepts are per-entry, not policy rows");
+static inline int stock_cpu_controls_ready(UINT8 *vmcb, UINT32 vector5, const StockEvents *events)
 {
-    return vmcb && !(vector5&~STOCK_POLICY_VECTOR5_GATED) && (!(vector5&1) || (vector5&16)) &&
+    return vmcb && events && !(vector5&~STOCK_POLICY_VECTOR5_GATED) && (!(vector5&1) || (vector5&16)) &&
            FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 &&
            FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2 & ~(stock_inject_vec<32u ? (1u<<stock_inject_vec) : 0u)) &&
-           FIELD(UINT32,Intercepts)==STOCK_POLICY_VECTOR3 &&
+           stock_event_entry_legal(events,FIELD(UINT64,IntControl),FIELD(UINT32,Intercepts),STOCK_POLICY_VECTOR3) &&
            FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==vector5 &&
            FIELD(UINT64,IopmPa)==(UINTN)vmcb+Iopm*EFI_PAGE_SIZE &&
            FIELD(UINT64,MsrpmPa)==(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE &&
            FIELD(UINT64,NpEnable)==1 && FIELD(UINT32,Asid)==1 &&
-           (FIELD(UINT64,IntControl)==(1ull<<24) ||
-            (((UINT32)(FIELD(UINT64,IntControl)>>32))>0 && ((UINT32)(FIELD(UINT64,IntControl)>>32))<256 &&
-             (UINT32)FIELD(UINT64,IntControl)==((1u<<24)|(1u<<8)|((((UINT32)(FIELD(UINT64,IntControl)>>32))>>4)<<16)) &&
-             (((UINT32)(FIELD(UINT64,IntControl)>>32))>>4)!=0)) &&
            FIELD(UINT64,0xb8)==0 && FIELD(UINT32,0xc0)==0 &&
            !(FIELD(UINT64,GuestEfer)&~STOCK_CPU_EFER) && (FIELD(UINT64,GuestEfer)&SVME) &&
            !(FIELD(UINT64,Cr4)&~(UINT64)STOCK_CPU_CR4);
@@ -215,6 +217,8 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_advance();
     }
     if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
+    if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==row->value)
+        return stock_exit_advance();
     if (row->write!=StockMsrWriteStore || row->backing==StockMsrConst)
         return stock_exit_terminal("MSR WRITE REFUSED","UNH");
     if (row->backing==StockMsrVmcb) FIELD(UINT64,row->where)=requested&row->value;
