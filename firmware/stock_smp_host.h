@@ -16,9 +16,32 @@
 
 enum { StockHostRead = 0, StockHostWrite = 1, StockHostExec = 2 };
 
+/** Exclusive upper bound for the physical address of a paging-structure
+ * page the walk may read: the lower of the range the caller's `read` can
+ * dereference (`identity_limit`) and MAXPHYADDR (CPUID Fn8000_0008_EAX
+ * [7:0]). An entry that names a table above MAXPHYADDR is not a usable
+ * mapping on the processor either: the 52-bit base-address field is "an
+ * architectural limit. A given implementation may support fewer bits"
+ * (APM vol. 2 §5.4.1), and a reserved bit set in a translation-table entry
+ * gives a reserved-bit page fault when the entry is used (definition of
+ * MBZ, vol. 2 preface). */
+static inline uint64_t stock_smp_host_table_limit(uint32_t phys_bits, uint64_t identity_limit)
+{
+    const uint64_t phys = phys_bits < 64 ? UINT64_C(1) << phys_bits : ~UINT64_C(0);
+    return phys < identity_limit ? phys : identity_limit;
+}
+
 /** Is linear address `va` mapped to physical `va` for supervisor access?
  * @param read  entry `index` of the table page at physical `table_pa`.
+ *   Called only for a page that lies wholly below `table_limit`: the
+ *   firmware caller reads the page through its own identity mapping, so an
+ *   address outside that range would fault instead of answering.
  * @param cr3,cr4,efer  the values every processor will run with.
+ * @param table_limit  see stock_smp_host_table_limit. CR3 or an entry that
+ *   names a table page at or above it refuses without a read. Inside the
+ *   limit the walk still assumes the table page itself is identity mapped
+ *   (UEFI 2.11 §2.3.4 maps the memory of the firmware memory map 1:1); that
+ *   is not proven here.
  * @param need  StockHostRead, or StockHostWrite and/or StockHostExec.
  * @return 1 only if every level is present, the leaf frame equals `va`,
  *   R/W is set on the whole path for a write (CR0.WP is assumed set), no NX
@@ -28,13 +51,14 @@ enum { StockHostRead = 0, StockHostWrite = 1, StockHostExec = 2 };
  */
 static inline int stock_smp_host_identity(uint64_t (*read)(void *ctx, uint64_t table_pa, unsigned index),
                                           void *ctx, uint64_t cr3, uint64_t cr4, uint64_t efer,
-                                          uint64_t va, unsigned need)
+                                          uint64_t table_limit, uint64_t va, unsigned need)
 {
     const uint64_t frame = UINT64_C(0x000ffffffffff000);
     uint64_t table = cr3 & frame;
     int user = 1, nx = 0;
     if ((cr4 & (1u << 12)) || (va >> 47)) return 0;
     for (unsigned shift = 39;; shift -= 9) {
+        if (table_limit < 0x1000 || table > table_limit - 0x1000) return 0;
         uint64_t e = read(ctx, table, (unsigned)(va >> shift) & 511u);
         if (!(e & 1u)) return 0;
         if ((need & StockHostWrite) && !(e & 2u)) return 0;
@@ -56,11 +80,11 @@ static inline int stock_smp_host_identity(uint64_t (*read)(void *ctx, uint64_t t
  * An empty or wrapping range is refused. */
 static inline int stock_smp_host_range(uint64_t (*read)(void *ctx, uint64_t table_pa, unsigned index),
                                        void *ctx, uint64_t cr3, uint64_t cr4, uint64_t efer,
-                                       uint64_t base, uint64_t bytes, unsigned need)
+                                       uint64_t table_limit, uint64_t base, uint64_t bytes, unsigned need)
 {
     if (!bytes || base + bytes < base) return 0;
     for (uint64_t va = base & ~UINT64_C(0xfff); va < base + bytes; va += 0x1000)
-        if (!stock_smp_host_identity(read, ctx, cr3, cr4, efer, va, need)) return 0;
+        if (!stock_smp_host_identity(read, ctx, cr3, cr4, efer, table_limit, va, need)) return 0;
     return 1;
 }
 

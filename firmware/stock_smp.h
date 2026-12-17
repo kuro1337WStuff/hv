@@ -94,7 +94,9 @@ static struct {
     EFI_PHYSICAL_ADDRESS low, block; /* start page (< 1 MiB) and the page block */
     UINTN block_pages;
     BOOLEAN covered;                 /* both allocations found in the final memory map */
-    UINT64 cr0, cr3, cr4, efer, xcr0;/* BSP values every AP adopts */
+    UINT64 cr0, cr3, cr4, efer;      /* BSP values every AP adopts */
+    UINT64 xcr0;                     /* BSP XCR0 every AP adopts; 0 = BSP has CR4.OSXSAVE clear, no XSETBV */
+    UINT64 table_limit;              /* paging-structure pages at or above this are never read (stock_smp_host.h) */
     StockSmpCpu cpu[STOCK_SMP_MAX_CPUS];
 } stock_smp;
 
@@ -184,6 +186,13 @@ static void stock_smp_delay(UINT64 ticks)
     for (UINT64 t0 = stock_smp_ticks(); stock_smp_ticks() - t0 < ticks;) _mm_pause();
 }
 
+/** Table reader for stock_smp_host_identity: the BSP reads a paging-
+ * structure page through its own identity mapping. The walk calls it only
+ * for pages below stock_smp.table_limit (never a non-canonical pointer,
+ * never above MAXPHYADDR). That such a page is itself mapped 1:1 is the
+ * firmware's contract (UEFI 2.11 §2.3.4), not something checked here: a
+ * table outside the firmware's own map would fault the BSP into its
+ * fail-stop IDT. */
 static uint64_t stock_smp_host_read(void *ctx, uint64_t table_pa, unsigned index)
 {
     (void)ctx;
@@ -192,7 +201,7 @@ static uint64_t stock_smp_host_read(void *ctx, uint64_t table_pa, unsigned index
 static int stock_smp_mapped(UINT64 base, UINT64 bytes, unsigned need)
 {
     return stock_smp_host_range(stock_smp_host_read, NULL, stock_smp.cr3, stock_smp.cr4, stock_smp.efer,
-                                base, bytes, need);
+                                stock_smp.table_limit, base, bytes, need);
 }
 
 /** Run `mov ax, imm16; hlt` once in real mode on this processor's own VMCB
@@ -252,10 +261,19 @@ static void stock_smp_launch(UINTN slot)
  * Entry state: long mode on the BSP's CR3/CR0/EFER(LME,NXE,SCE), start-page
  * GDT, shared fail-stop IDT, interrupts off, GIF = 1.
  * Order: claim the record (an abandoned record parks silently) -> own
- * GDT/TSS/IDT -> read-only admission against the BSP row -> BSP's CR4 and
- * XCR0 -> EFER.SVME and own VM_HSAVE_PA -> CLGI -> one-instruction guest
- * -> publish StockSmpDone -> park. A refused processor never sets
- * EFER.SVME and never executes VMRUN. No serial output from here. */
+ * GDT/TSS/IDT -> read-only admission against the BSP row, on the start
+ * page's CR4 (CR4.OSXSAVE still 0, so CPUID Fn0000_0001_ECX[27] reads 0
+ * here whatever the BSP row says; stock_smp_admit masks it) -> BSP's CR4,
+ * then XCR0 (XSETBV needs CR4.OSXSAVE; admission has checked that this
+ * processor has XSAVE and every XCR0 component) -> EFER.SVME and own
+ * VM_HSAVE_PA -> CLGI -> one-instruction guest -> publish StockSmpDone
+ * -> park.
+ * No refused processor executes CLGI or VMRUN. A processor refused by
+ * stock_smp_admit has written no MSR and never set EFER.SVME. One refused
+ * by stock_smp_enable has: EFER SVME STUCK wrote EFER and read SVME back
+ * as 0; HSAVE STUCK set EFER.SVME, wrote VM_HSAVE_PA, then cleared SVME
+ * again, and its record's `efer` holds the read-back of that clearing
+ * write. No serial output from here. */
 void StockSmpApMain(UINTN slot)
 {
     StockSmpCpu *c = &stock_smp.cpu[slot];
@@ -264,11 +282,11 @@ void StockSmpApMain(UINTN slot)
     c->stage = 1;
     StockApLoadTables(c->gdtr, c->idtr, 0x20);
     c->stage = 2;
-    c->verdict = stock_smp_admit(&stock_smp_ops, c->apic_id, &stock_smp.cpu[0].row, &c->row);
+    c->verdict = stock_smp_admit(&stock_smp_ops, c->apic_id, &stock_smp.cpu[0].row, stock_smp.xcr0, &c->row);
     if (c->verdict == StockSmpAdmitted) {
         c->stage = 3;
         __writecr4(stock_smp.cr4);
-        if (stock_smp.cr4 & (1u << 18)) _xsetbv(0, stock_smp.xcr0);
+        if (stock_smp.xcr0) _xsetbv(0, stock_smp.xcr0);
         c->hsave = (UINTN)stock_smp_page(slot, StockSmpHsave);
         c->verdict = stock_smp_enable(&stock_smp_ops, c->hsave, &c->row, &c->efer);
     }
@@ -357,7 +375,16 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
     stock_smp.cr0 = __readcr0(); stock_smp.cr3 = __readcr3(); stock_smp.cr4 = __readcr4();
-    stock_smp.efer = __readmsr(MSR_EFER); stock_smp.xcr0 = _xgetbv(0);
+    stock_smp.efer = __readmsr(MSR_EFER);
+    stock_smp.xcr0 = stock_smp.cr4 & (1u << 18) ? _xgetbv(0) : 0; /* XGETBV is #UD without CR4.OSXSAVE */
+    /* The BSP row first: read-only, and its MAXPHYADDR bounds the table
+     * walks below. */
+    StockSmpCpu *bsp = &stock_smp.cpu[0];
+    if (!stock_smp.refusal) {
+        bsp->verdict = stock_smp_admit(&stock_smp_ops, stock_smp.bsp_apic, NULL, stock_smp.xcr0, &bsp->row);
+        if (bsp->verdict != StockSmpAdmitted) stock_smp.refusal = stock_smp_admit_name(bsp->verdict);
+        stock_smp.table_limit = stock_smp_host_table_limit(bsp->row.phys_bits, STOCK_IDENTITY_LIMIT);
+    }
     volatile UINT32 *mmio = NULL;
     const UINT64 apic_base = __readmsr(STOCK_SMP_APIC_BASE_MSR);
     UINT32 id = 0;
@@ -382,11 +409,6 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
                                (UINT64)(UINTN)StockApEntry };
     if (!stock_smp.refusal && !stock_smp_tramp_build((UINT8 *)(UINTN)stock_smp.low, &args))
         stock_smp.refusal = "START CODE ARGUMENTS";
-    StockSmpCpu *bsp = &stock_smp.cpu[0];
-    if (!stock_smp.refusal) {
-        bsp->verdict = stock_smp_admit(&stock_smp_ops, stock_smp.bsp_apic, NULL, &bsp->row);
-        if (bsp->verdict != StockSmpAdmitted) stock_smp.refusal = stock_smp_admit_name(bsp->verdict);
-    }
     if (stock_smp.refusal) {
         stock_uart("HV:SMP:OFF:"); stock_uart(stock_smp.refusal); stock_uart("\r\n");
         return NULL;

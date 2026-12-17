@@ -3,7 +3,8 @@
  *
  * AMD APM vol. 2 §15.4 (enabling SVM: CPUID Fn8000_0001_ECX[SVM], then
  * VM_CR.SVMDIS, then EFER.SVME), §15.30.1 (VM_CR, MSR C001_0114h),
- * §15.30.4 (VM_HSAVE_PA, MSR C001_0117h), vol. 3 Appendix E (CPUID).
+ * §15.30.4 (VM_HSAVE_PA, MSR C001_0117h), §3.1.3 and §11.5 (CR4.OSXSAVE,
+ * XCR0), vol. 3 Appendix E (CPUID).
  *
  * Everything here is a pure function of a CPUID/MSR provider so the same
  * code runs on the processor being admitted (real instructions) and in a
@@ -28,6 +29,16 @@
 #define STOCK_SMP_MTRR_FIXED 11u
 #define STOCK_SMP_EFER_SVME (UINT64_C(1) << 12)
 #define STOCK_SMP_VM_CR_SVMDIS (UINT64_C(1) << 4)
+/** CPUID Fn0000_0001_ECX[26]: XSAVE, XGETBV/XSETBV and XCR0 exist. */
+#define STOCK_SMP_CPUID1_XSAVE (UINT32_C(1) << 26)
+/** CPUID Fn0000_0001_ECX[27] and Fn0000_0007_ECX_x0[4] are not
+ * capabilities: they read back this processor's CR4.OSXSAVE and CR4.PKE
+ * (APM vol. 3 Appendix E: "XSAVE (and related) instructions are enabled";
+ * vol. 2 §11.5.1). An AP is admitted before it adopts the BSP's CR4, with
+ * CR4 = the start page's subset (stock_smp_tramp.h), so these two bits
+ * legitimately differ from the BSP row and are never compared. */
+#define STOCK_SMP_CPUID1_OSXSAVE (UINT32_C(1) << 27)
+#define STOCK_SMP_CPUID7_OSPKE (UINT32_C(1) << 4)
 
 /** Instruction provider for the processor under admission. `cpuid` fills
  * out[0..3] = EAX, EBX, ECX, EDX. `rdmsr`/`wrmsr` must only be called for
@@ -51,7 +62,9 @@ typedef enum {
     StockSmpNoAsid,        /* Fn8000_000A_EBX < 2: no guest ASID */
     StockSmpWrongApicId,   /* executing processor is not the roster entry */
     StockSmpSvmRow,        /* lacks an SVM feature or ASID the BSP row has */
-    StockSmpCpuRow,        /* lacks a CPUID.1 / Fn8000_0001 feature of the BSP */
+    StockSmpNoXsave,       /* XCR0 must be loaded but CPUID Fn0000_0001_ECX[XSAVE] = 0 */
+    StockSmpXcr0Row,       /* XCR0 to load has a bit outside CPUID Fn0000_000D_x0 EDX:EAX */
+    StockSmpCpuRow,        /* lacks a CPUID.1 / Fn0000_0007_x0 / Fn8000_0001 feature of the BSP */
     StockSmpPhysBits,      /* MAXPHYADDR differs from the BSP */
     StockSmpPatRow,        /* PAT MSR differs from the BSP */
     StockSmpInterceptRow,  /* INVPCID / INVLPGB / TLBSYNC presence differs: shared intercept vector 5 */
@@ -71,7 +84,7 @@ static inline const char *stock_smp_admit_name(StockSmpAdmit a)
     static const char *const names[StockSmpAdmitCount] = {
         "ADMITTED", "NOT AMD", "NO SVM LEAF", "SVM ABSENT", "SVMDIS SET",
         "NO NESTED PAGING", "NO NRIPS", "NO GUEST ASID", "WRONG APIC ID",
-        "SVM FEATURE ROW", "CPU FEATURE ROW", "PHYS BITS", "PAT ROW",
+        "SVM FEATURE ROW", "NO XSAVE", "XCR0 COMPONENT", "CPU FEATURE ROW", "PHYS BITS", "PAT ROW",
         "INTERCEPT ROW", "TSC AUX ROW", "DEBUGCTL ROW", "LBR STACK", "MTRR ROW",
         "HSAVE RANGE", "EFER SVME STUCK", "HSAVE STUCK"
     };
@@ -88,6 +101,7 @@ typedef struct {
     uint32_t phys_bits;            /* CPUID Fn8000_0008_EAX[7:0] */
     uint64_t vm_cr, pat;
     uint32_t struct7_ebx, struct7_ecx; /* CPUID Fn0000_0007_x0: INVPCID EBX[10], RDPID ECX[22] */
+    uint64_t xcr0_supported;       /* CPUID Fn0000_000D_x0 EDX:EAX (XFeatureSupportedMask), 0 without XSAVE */
     uint32_t ext8_ebx;             /* CPUID Fn8000_0008_EBX: INVLPGB EBX[3] */
     uint32_t lbr_stack;            /* 1 when Fn8000_0022_EAX[1] and MSR C000_010F[6] */
     uint64_t tsc_aux, debugctl;    /* MSR C000_0103h (0 if neither RDTSCP nor RDPID), MSR 1D9h */
@@ -117,19 +131,35 @@ static inline uint32_t stock_smp_intercept_inputs(const StockSmpRow *row)
  *                  with: intercept-word inputs, TSC_AUX, DEBUGCTL, no LBR
  *                  stack, and identical MTRRs (INIT does not modify MTRRs,
  *                  APM vol. 2 Table 14-1; the VMCB must be WB, §15.5.1).
+ *                  Feature bits are capabilities only: the two CPUID bits
+ *                  that mirror CR4 (STOCK_SMP_CPUID1_OSXSAVE,
+ *                  STOCK_SMP_CPUID7_OSPKE) are masked on both sides. The
+ *                  Fn0000_0007_x0 words are compared because the caller
+ *                  copies the BSP's CR4 to an admitted AP: §3.1.3 requires
+ *                  CPUID support for a CR4 feature before its bit is set
+ *                  (an unsupported bit is reserved, MBZ: #GP).
+ * @param xcr0      the XCR0 value the caller will load on this processor
+ *                  with XSETBV once it is admitted (the BSP's value), or 0
+ *                  when the BSP runs with CR4.OSXSAVE = 0 and no XSETBV
+ *                  follows. Non-zero requires XSAVE and every bit inside
+ *                  this processor's own XFeatureSupportedMask: XSETBV
+ *                  raises #GP for a bit the processor reserves (APM vol. 2
+ *                  §11.5.2), and without XSAVE neither CR4.OSXSAVE nor
+ *                  XSETBV exists.
  * @param row       out: this processor's row (always written).
  * @return StockSmpAdmitted, or the first failing check. No MSR is written.
  *         VM_CR is read only after CPUID proved SVM present (the MSR does
  *         not exist otherwise, APM vol. 2 §15.30.1).
  */
 static inline StockSmpAdmit stock_smp_admit(const StockSmpCpuOps *ops, uint32_t apic_id,
-                                            const StockSmpRow *bsp, StockSmpRow *row)
+                                            const StockSmpRow *bsp, uint64_t xcr0, StockSmpRow *row)
 {
     uint32_t r[4];
     static const StockSmpRow zero = {0};
     *row = zero;
     ops->cpuid(ops->ctx, 0, 0, r);
-    if (r[0] < 1 || r[1] != 0x68747541u || r[3] != 0x69746e65u || r[2] != 0x444d4163u)
+    const uint32_t max_basic = r[0];
+    if (max_basic < 1 || r[1] != 0x68747541u || r[3] != 0x69746e65u || r[2] != 0x444d4163u)
         return StockSmpNotAmd;
     ops->cpuid(ops->ctx, 1, 0, r);
     row->apic_id = r[1] >> 24; row->basic_ecx = r[2]; row->basic_edx = r[3];
@@ -150,10 +180,13 @@ static inline StockSmpAdmit stock_smp_admit(const StockSmpCpuOps *ops, uint32_t 
     row->phys_bits = r[0] & 0xffu;
     row->ext8_ebx = r[1];
     row->pat = ops->rdmsr(ops->ctx, STOCK_SMP_MSR_PAT);
-    ops->cpuid(ops->ctx, 0, 0, r);
-    if (r[0] >= 7) {
+    if (max_basic >= 7) {
         ops->cpuid(ops->ctx, 7, 0, r);
         row->struct7_ebx = r[1]; row->struct7_ecx = r[2];
+    }
+    if (max_basic >= 0xd && (row->basic_ecx & STOCK_SMP_CPUID1_XSAVE)) {
+        ops->cpuid(ops->ctx, 0xd, 0, r);
+        row->xcr0_supported = (uint64_t)r[3] << 32 | r[0];
     }
     if ((row->ext_edx & (1u << 27)) || (row->struct7_ecx & (1u << 22)))
         row->tsc_aux = ops->rdmsr(ops->ctx, STOCK_SMP_MSR_TSC_AUX);
@@ -177,16 +210,24 @@ static inline StockSmpAdmit stock_smp_admit(const StockSmpCpuOps *ops, uint32_t 
         }
     }
     if (row->apic_id != apic_id) return StockSmpWrongApicId;
+    if (xcr0) {
+        if (!(row->basic_ecx & STOCK_SMP_CPUID1_XSAVE)) return StockSmpNoXsave;
+        if (xcr0 & ~row->xcr0_supported) return StockSmpXcr0Row;
+    }
     if (bsp) {
+        const uint32_t ecx1 = bsp->basic_ecx & ~STOCK_SMP_CPUID1_OSXSAVE;
+        const uint32_t ecx7 = bsp->struct7_ecx & ~STOCK_SMP_CPUID7_OSPKE;
         if ((row->svm_edx & bsp->svm_edx) != bsp->svm_edx || row->nasid < bsp->nasid)
             return StockSmpSvmRow;
-        if ((row->basic_ecx & bsp->basic_ecx) != bsp->basic_ecx ||
+        if ((row->basic_ecx & ecx1) != ecx1 ||
             (row->basic_edx & bsp->basic_edx) != bsp->basic_edx ||
             (row->ext_ecx & bsp->ext_ecx) != bsp->ext_ecx ||
             (row->ext_edx & bsp->ext_edx) != bsp->ext_edx) return StockSmpCpuRow;
         if (row->phys_bits != bsp->phys_bits) return StockSmpPhysBits;
         if (row->pat != bsp->pat) return StockSmpPatRow;
         if (stock_smp_intercept_inputs(row) != stock_smp_intercept_inputs(bsp)) return StockSmpInterceptRow;
+        if ((row->struct7_ebx & bsp->struct7_ebx) != bsp->struct7_ebx ||
+            (row->struct7_ecx & ecx7) != ecx7) return StockSmpCpuRow;
         if (row->tsc_aux != bsp->tsc_aux) return StockSmpTscAuxRow;
         if (row->debugctl != bsp->debugctl) return StockSmpDebugCtl;
         if (row->lbr_stack) return StockSmpLbrStack;
@@ -207,8 +248,13 @@ static inline StockSmpAdmit stock_smp_admit(const StockSmpCpuOps *ops, uint32_t 
  * @param row       this processor's admitted row (supplies MAXPHYADDR).
  * @param efer_out  out: EFER as read back after the write (0 on range error).
  * @return StockSmpAdmitted with EFER.SVME = 1 and VM_HSAVE_PA = hsave_pa;
- *         otherwise the reason. On StockSmpHsaveStuck EFER.SVME is cleared
- *         again so a refused processor can never execute VMRUN.
+ *         otherwise the reason. StockSmpHsaveRange writes nothing.
+ *         StockSmpEferStuck has written EFER once and SVME read back 0.
+ *         StockSmpHsaveStuck has set EFER.SVME and written VM_HSAVE_PA,
+ *         then writes EFER without SVME again; *efer_out is the read-back
+ *         of that last write, so the caller can see whether SVME is
+ *         really clear. VM_HSAVE_PA is left as the processor kept it. The
+ *         caller must not execute VMRUN after any refusal.
  */
 static inline StockSmpAdmit stock_smp_enable(const StockSmpCpuOps *ops, uint64_t hsave_pa,
                                              const StockSmpRow *row, uint64_t *efer_out)
