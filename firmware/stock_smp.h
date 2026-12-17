@@ -23,8 +23,14 @@
  *  - StockSmpApMain()      each AP, on its own stack, called from
  *    stock_ap_entry.asm. An AP never prints: the BSP reports its record.
  * A refused, failed or silent AP changes nothing for the BSP except the
- * line that names it. Failure to restore the BSP's own VM_HSAVE_PA stops
- * the boot before AP startup or entry to the stock guest.
+ * line that names it. A silent AP is not a stopped AP: the BSP closes its
+ * record and goes on, but cannot halt it. Such a processor may still be
+ * running, and may after its TIMEOUT line adopt CR4/XCR0, set EFER.SVME,
+ * run its one-instruction guest and park, also while the stock guest runs
+ * on the BSP. It then writes only its own pages and its closed record. The
+ * STAGE in a TIMEOUT line is a snapshot, not a final state.
+ * Failure to restore the BSP's own VM_HSAVE_PA stops the boot before AP
+ * startup or entry to the stock guest.
  *
  * Every BSP wait is bounded twice (stock_smp_wait.h): by the reference
  * clock and by a poll count that ends the wait when that clock does not
@@ -33,8 +39,8 @@
  *
  * AMD APM vol. 2: §15.4 and §15.30.4 (EFER.SVME, VM_HSAVE_PA), §15.5
  * (VMRUN), §15.17 (GIF), §16.5 (INIT and STARTUP messages), §14.1.3 Table
- * 14-1 (state after INIT: control registers and EFER cleared, MSRs, PAT,
- * MTRRs, XCR0 and the APIC mode not modified).
+ * 14-1 (after INIT: CR0 cleared except CD and NW, CR2/CR3/CR4 and EFER 0;
+ * MTRRs, "Other Model-Specific Registers" and XCR0 "Not modified").
  */
 #ifndef HV_STOCK_SMP_H
 #define HV_STOCK_SMP_H
@@ -284,12 +290,15 @@ static void stock_smp_launch(UINTN slot)
  * processor has XSAVE and every XCR0 component) -> EFER.SVME and own
  * VM_HSAVE_PA -> CLGI -> one-instruction guest -> publish StockSmpDone
  * -> park.
- * No refused processor executes CLGI or VMRUN. A processor refused by
- * stock_smp_admit has written no MSR and never set EFER.SVME. One refused
- * by stock_smp_enable has: EFER SVME STUCK wrote EFER and read SVME back
+ * No refused processor executes CLGI or VMRUN. Every arriving processor
+ * has written EFER once in the start page (LME, NXE, SCE). Beyond that:
+ * stock_smp_admit writes no MSR and a processor it refuses never set
+ * EFER.SVME and keeps the start page's CR4. A processor refused by
+ * stock_smp_enable has already adopted the BSP's CR4 and XCR0, and:
+ * HSAVE RANGE wrote no MSR; EFER SVME STUCK wrote EFER and read SVME back
  * as 0; HSAVE STUCK set EFER.SVME, wrote VM_HSAVE_PA, then cleared SVME
- * again, and its record's `efer` holds the read-back of that clearing
- * write. No serial output from here. */
+ * again. For the two STUCK cases the record's `efer` is the last EFER
+ * read-back and the BSP prints it. No serial output from here. */
 void StockSmpApMain(UINTN slot)
 {
     StockSmpCpu *c = &stock_smp.cpu[slot];
@@ -346,7 +355,11 @@ static void stock_smp_report(UINTN slot, const char *timeout)
     const StockSmpCpu *c = &stock_smp.cpu[slot];
     stock_smp_kv("HV:SMP:CPU=", slot); stock_smp_kv(":APIC=", c->apic_id);
     if (timeout) { stock_uart(":"); stock_uart(timeout); stock_smp_kv(":STAGE=", c->stage); }
-    else if (c->verdict != StockSmpAdmitted) { stock_uart(":REFUSED:"); stock_uart(stock_smp_admit_name(c->verdict)); }
+    else if (c->verdict != StockSmpAdmitted) {
+        stock_uart(":REFUSED:"); stock_uart(stock_smp_admit_name(c->verdict));
+        /* Only these two refusals come after an EFER write: show whether SVME is clear. */
+        if (c->verdict == StockSmpEferStuck || c->verdict == StockSmpHsaveStuck) stock_smp_kv(":EFER=", c->efer);
+    }
     else {
         stock_smp_kv(":EFER=", c->efer); stock_smp_kv(":HSAVE=", c->hsave);
         stock_smp_kv(":EXIT=", c->exitcode); stock_smp_kv(":RIP=", c->rip);
@@ -389,7 +402,13 @@ static void stock_smp_prepare_ap(UINTN slot)
  * has EFER.SVME|NXE, CR4.OSXSAVE, GIF = 0, VM_HSAVE_PA = its guest host-save
  * page, and the Hv reference counter exists; the guest VMCB at `guest_vmcb`
  * has not been entered yet. Launches slot 0 first, then starts each AP in
- * MADT order and waits at most one second for it.
+ * MADT order. Per AP on a working clock: 10 ms + 200 us of delays, up to
+ * 100 ms for each of three delivery-status waits (xAPIC mode), then at
+ * most one second for its record. On a clock that stands still the wait
+ * in progress ends on its poll count (stock_smp_wait_spins: 2 polls per
+ * requested 100 ns tick, so up to 20,004,096 reference-counter reads for
+ * the one-second wait) and AP start ends there; that is bounded, but how
+ * long it takes depends on the cost of one read, which is not known here.
  * @return NULL to continue with the stock guest (including SMP off), or
  * a fatal reason if the BSP's VM_HSAVE_PA could not be restored. In that
  * case report only the BSP failure and return directly to host cleanup.
@@ -397,7 +416,13 @@ static void stock_smp_prepare_ap(UINTN slot)
  * `HV:SMP:CPU=...` line per processor that was started, and a final
  * `HV:SMP:SUMMARY` line. A wait that ended on its poll count adds
  * `HV:SMP:STOP:REFERENCE CLOCK` and ends AP start: no further processor
- * is sent INIT, and SUMMARY counts them as SKIPPED. */
+ * is sent INIT, and SUMMARY counts them as SKIPPED.
+ * `HV:SMP:BSP:ROW` and `HV:SMP:BSP:MAP` come first, each before reads the
+ * base image does not make on the BSP: the MTRR MSRs (FEh, 2FFh, 200h..,
+ * 250h..26Fh) in the admission row, then the local APIC page and the
+ * firmware's paging structures. The BSP's IDT is fail-stop, so if the
+ * machine underneath answers one of those with #GP or #PF the boot halts
+ * without a further line, and the last of these two markers says where. */
 static const char *stock_smp_start(UINT8 *guest_vmcb)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
@@ -408,10 +433,12 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
      * walks below. */
     StockSmpCpu *bsp = &stock_smp.cpu[0];
     if (!stock_smp.refusal) {
+        stock_uart("HV:SMP:BSP:ROW\r\n");
         bsp->verdict = stock_smp_admit(&stock_smp_ops, stock_smp.bsp_apic, NULL, stock_smp.xcr0, &bsp->row);
         if (bsp->verdict != StockSmpAdmitted) stock_smp.refusal = stock_smp_admit_name(bsp->verdict);
         stock_smp.table_limit = stock_smp_host_table_limit(bsp->row.phys_bits, STOCK_IDENTITY_LIMIT);
     }
+    if (!stock_smp.refusal) stock_uart("HV:SMP:BSP:MAP\r\n");
     volatile UINT32 *mmio = NULL;
     const UINT64 apic_base = __readmsr(STOCK_SMP_APIC_BASE_MSR);
     UINT32 id = 0;

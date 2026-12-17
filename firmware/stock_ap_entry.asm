@@ -35,23 +35,34 @@ StockApEarlyIdtr WORD 0
 ;   StockSmpApMain(slot) with Microsoft x64 conventions (RCX = slot >= 1,
 ;   32 bytes of shadow space, RSP 16-byte aligned at the CALL).
 ; A processor with no row, or whose row is already claimed, halts here with
-;   interrupts off and touches no memory other than the table.
+;   interrupts off and touches no memory other than the table. It halts in
+;   the state of window 1 below (no usable IDT, no stack) and stays there:
+;   an NMI that wakes it cannot be delivered.
 ; Clobbers: everything; nothing is preserved.
 ;
 ; Exception and NMI coverage of an AP, in order (maskable interrupts are
 ; off throughout; SMI and INIT are not covered by any IDT):
 ;  1. STARTUP IPI .. the LIDT below: no usable IDT and no stack. IDTR is
-;     what INIT left (base 0, limit FFFFh, APM vol. 2 Table 14-1), which in
-;     long mode is not a table of 64-bit gates, and RSP is not a stack. An
-;     exception or NMI here cannot be delivered and ends in a shutdown of
-;     this processor (triple fault, APM vol. 2 §8.2.9). This window cannot
-;     be closed from here: a handler needs a stack, and a stack is only
-;     known after the row is claimed. It is kept short: the start page and
-;     the instructions up to the LIDT, which touch only the start page
-;     (checked mapped by the BSP) and this file's data (written by the BSP
-;     through the same page tables before the first STARTUP IPI). The BSP
-;     sees such a processor only as TIMEOUT:NO START. What the machine
-;     underneath does on an AP shutdown is not known from reading.
+;     what INIT left (base 0, limit FFFFh, APM vol. 2 Table 14-1) and RSP
+;     is 0.
+;     - Real-mode part of the start page: that IDTR is the real-mode
+;       vector table at address 0. An NMI held while the processor was in
+;       the INIT state ("All other interrupts (including SMI and NMI) are
+;       held pending until the STARTUP IPI has been accepted", §16.5) is
+;       taken here through the vector at 0000:0008 with SS:SP = 0:0, into
+;       whatever the firmware left there.
+;     - Protected- and long-mode part: address 0 does not hold gates of
+;       the current mode, so an exception or NMI cannot be delivered; "if
+;       a third interrupting event occurs while transferring control to
+;       the #DF handler, the processor shuts down" (§8.2.9).
+;     This window cannot be closed from here: a handler needs a stack, and
+;     a stack is only known after the row is claimed. It is kept short: the
+;     start page and the instructions up to the LIDT, which touch only the
+;     start page (checked mapped by the BSP) and this file's data (written
+;     by the BSP through the same page tables before the first STARTUP
+;     IPI). The BSP sees such a processor only as TIMEOUT:NO START. What
+;     the machine underneath does on an AP shutdown is not known from
+;     reading.
 ;  2. the LIDT below .. the LIDT in StockApLoadTables: StockApEarlyIdtr.
 ;     Its gates have IST = 0, so a handler needs no TSS and runs on the
 ;     row's stack. Selector 18h is the 64-bit code descriptor in both the
@@ -103,11 +114,12 @@ StockApEntry ENDP
 ; stack, with the early fail-stop IDT (IST 0 gates) loaded.
 ; Order: the caller's IDT may name IST stacks, and an IST gate takes its
 ; stack pointer from the TSS that TR selects (APM vol. 2 §8.9.4, §12.2.5).
-; Until LTR has run, TR is what INIT left (selector 0, base 0: Table 14-1),
-; which is not a TSS, so a gate with a non-zero IST index has no valid
-; stack to switch to. The new IDT is therefore loaded only after LTR; up
-; to that LIDT an exception or NMI still goes through the early IDT on
-; this stack.
+; Until LTR has run, TR is what INIT left: selector 0, base 0, limit FFFFh
+; (Table 14-1), typed "Busy 16-Bit TSS" (Table 14-2). A gate with IST
+; index 1 would then take RSP from offset 24h of that base, i.e. from
+; linear address 24h, which is not a stack pointer of ours. The new IDT is
+; therefore loaded only after LTR; up to that LIDT an exception or NMI
+; still goes through the early IDT on this stack.
 PUBLIC StockApLoadTables
 StockApLoadTables PROC
     lgdt fword ptr [rcx]
