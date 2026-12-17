@@ -8,10 +8,10 @@ Every number written is copied or derived from those files; each CSV row names i
 file and that file's SHA-256. Anything the grammar below does not allow stops with a message.
 
 Two kinds of hv run, never mixed: a profile pass (profile=on in its HVBENCH_RUN line) carries
-exit-profile windows and must end with the hypervisor's end-of-benchmark dump on the serial
-log; a timing pass (profile=off or unavailable) carries none and must end with its own
-receipt (second exit count at sequence 2, then retire). A serial log that only shows another
-client's establish/count/retire at logon is not a completed benchmark and is refused.
+exit-profile windows and must include the hypervisor's end-of-benchmark dump before the
+final count; a timing pass (profile=off or unavailable) carries none and takes its final
+count at sequence 2. Both need a retire immediately after that count. Another client's
+establish/count/retire at logon is not a completed benchmark and is refused.
 Record grammar: lab/guest/hvbench.c (HVBENCH*) and firmware/stock_exit_profile.h (HV:XPROF).
 """
 import argparse
@@ -218,6 +218,7 @@ def parse_serial(text):
             counted = sum(k['count'] for k in dump['kinds']) + dump['ovf']['count']
             require(counted == dump['sum'] == dump['total'],
                     f'serial line {number}: K counts {counted}, SUM {dump["sum"]}, TOTAL {dump["total"]} differ')
+            dump['wire_count'] = len(wire)  # index of the first receipt after END
             dumps.append(dump); dump = None
         else:
             require(False, f'serial line {number}: malformed HV:XPROF record')
@@ -239,15 +240,22 @@ def check_window(w):
 
 
 def check_counts(hv, serial):
-    """The guest's two exit-count replies must be on the serial log as accepted slot-32 receipts,
-    the first at sequence 1 and before the second: the log and the serial are from the same boot."""
-    accepted = [(rcx, rax) for rcx, r10, rax in serial['wire'] if r10 == WIRE_ACCEPTED]
+    """Return the wire indices of the guest's accepted slot-32 replies. Both modes send
+    RETIRE immediately after the final count; a later client's retire cannot stand in for it."""
+    wire = serial['wire']
     start, end = hv['run']['hv_exits_start'], hv['end']['hv_exits_end']
-    require((COUNT_FIRST, start) in accepted, 'serial log has no receipt of the hv log\'s first exit count')
-    first = accepted.index((COUNT_FIRST, start))
-    later = [i for i, (rcx, rax) in enumerate(accepted) if i > first and rcx >> 58 == 32 and rax == end]
-    require(later, 'serial log has no receipt of the hv log\'s final exit count: benchmark not complete on serial')
-    return accepted, later[-1]
+    first = next((i for i, reply in enumerate(wire) if reply == (COUNT_FIRST, WIRE_ACCEPTED, start)), None)
+    require(first is not None, 'serial log has no receipt of the hv log\'s first exit count')
+    last = next((i for i in range(first + 1, len(wire))
+                 if wire[i][0] >> 58 == 32 and wire[i][1] == WIRE_ACCEPTED and wire[i][2] == end), None)
+    require(last is not None,
+            'serial log has no receipt of the hv log\'s final exit count: benchmark not complete on serial')
+    profile = hv['run']['profile'] == 'on'
+    require(end > start, 'exit count did not advance during benchmark')
+    require((profile or wire[last][0] == COUNT_SECOND) and last + 1 < len(wire)
+            and wire[last + 1] == (RETIRE, WIRE_ACCEPTED, 0x32535348),
+            ('profile' if profile else 'timing') + ' pass: no end receipt (final count then retire) on the serial log')
+    return first, last
 
 
 def check_pair(hv, nohv, serial):
@@ -265,12 +273,9 @@ def check_pair(hv, nohv, serial):
     comparable = [n for n, w in timed.items() if w['ratio']]
     require(comparable and all(n in other and other[n]['ratio'] and other[n]['unit'] == timed[n]['unit']
                                for n in comparable), 'arms do not hold the same ratio workloads')
-    accepted, last_count = check_counts(hv, serial)
+    first_count, last_count = check_counts(hv, serial)
     if hv['run']['profile'] != 'on':
-        # timing pass: no slot-33 traffic at all, and its own completion receipt
         require(not hv['windows'], 'timing pass carries exit-profile windows')
-        require(accepted[last_count][0] == COUNT_SECOND and (RETIRE, 0x32535348) in accepted[last_count + 1:],
-                'timing pass: no end receipt (exit count at sequence 2, then retire) on the serial log')
         return dict(profile=hv['run']['profile'], windows={}, final_dump=None, tsc_hz=None)
     windows = {}
     for w in hv['windows']:
@@ -289,6 +294,8 @@ def check_pair(hv, nohv, serial):
     finals = [d for d in serial['dumps'] if d['mark'] == END_MARK]
     require(len(finals) == 1, f'serial log has {len(finals)} end-of-benchmark dumps, expected 1')
     final, at_end = finals[0], windows[('__at_end__', 'total')]
+    require(first_count < final['wire_count'] <= last_count and final['total'] < hv['end']['hv_exits_end'],
+            'serial end dump is not between the benchmark exit counts')
     serial_counts = {k['exitcode']: k['count'] for k in final['kinds']}
     require(final['total'] >= at_end['total_exits'] and
             all(serial_counts.get(e['exitcode'], 0) >= e['count'] for e in at_end['exits']),

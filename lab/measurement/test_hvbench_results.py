@@ -100,6 +100,19 @@ class TestHvbenchResults(unittest.TestCase):
             return text.replace('HV:WIRE:RCX=3000000000000001', 'HV:WIRE:RCX=3000000000000000')
         with self.assertRaisesRegex(ValueError, 'timing pass: no end receipt'):
             results.load(*self.edited(TIMING_HV, NOHV, TIMING_SERIAL, serial=no_retire), 'synthetic')
+        self.refused('profile pass: no end receipt', serial=no_retire)
+
+    def test_profile_completion_requires_dump_then_count_then_own_retire(self):
+        def move_dump_after_retire(text):
+            start = text.index('HV:XPROF:BEGIN')
+            after = text.index('HV:WIRE:', start)
+            return text[:start] + text[after:] + text[start:after]
+
+        truncated = lambda text: text[:text.rindex('HV:WIRE:')]
+        self.refused('not between the benchmark exit counts', serial=move_dump_after_retire)
+        self.refused('profile pass: no end receipt', serial=truncated)
+        self.refused('profile pass: no end receipt',
+                     serial=lambda t: truncated(t) + synthetic_hvbench.logon_receipts(9_000_000))
 
     def edited(self, hv, nohv, serial_path, serial):
         path = Path(self.tmp.name) / 'edited-serial.txt'
