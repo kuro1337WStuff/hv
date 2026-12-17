@@ -9,12 +9,17 @@
 #include "stock_exit_profile.h" /* HV_WITH_EXIT_PROFILE and, when it is 1, StockSwitchFast */
 #endif
 
-/** Microsoft x64, AMD APM vol. 2 §§15.5–15.6 and 11.5. Raw assembly entry
- * for an admitted BSP only. vmcb_pa and ext_host_pa are distinct L1 PAs;
- * frame and banks are disjoint, identity-mapped private L1 allocations.
- * VMRUN supplies guest RAX/RSP/RIP, frame supplies the other 14 GPRs.
- * Returns at #VMEXIT after restoring L1 vector and VMLOAD state. No EFI
- * calls, allocation, or live host interrupt handling in the transition.
+/** Microsoft x64, AMD APM vol. 2 §§15.5–15.6, 15.17 and 11.5. Raw assembly
+ * entry for an admitted BSP only. vmcb_pa and ext_host_pa are distinct L1
+ * host-physical addresses (identity-mapped); frame and banks are disjoint
+ * private L1 allocations. Precondition: GIF = 0 (the caller's CLGI); the
+ * stub executes neither CLGI nor STGI. VMRUN supplies guest RAX/RSP/RIP,
+ * frame supplies the other 14 GPRs; VMSAVE/VMLOAD switch FS, GS, TR, LDTR,
+ * KernelGsBase, STAR/LSTAR/CSTAR/SFMASK and the SYSENTER MSRs both ways.
+ * tpr_ptr, when non-null, lets the stub retire runs of long-mode CR8 exits
+ * itself. Returns at a #VMEXIT that needs dispatch, after restoring L1
+ * vector and VMLOAD state, still with GIF = 0. No EFI calls, allocation, or
+ * live host interrupt handling in the transition.
  *
  * stock_switch.asm exports exactly one of the two entries, chosen by
  * HV_WITH_EXIT_PROFILE on the ml64 command line; this header declares the

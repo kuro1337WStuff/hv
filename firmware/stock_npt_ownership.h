@@ -8,9 +8,6 @@
 #include "w01_memory.h"
 #include "stock_dxe_registry.h"
 
-/* The last SEC .text page contains only data. The reset page is separate. */
-#define STOCK_SEC_XIP_START 0xfffcc000u
-#define STOCK_SEC_XIP_END   0xfffd6000u
 static BOOLEAN stock_xip_frame(UINT32 gpa)
 {
     return (gpa>=STOCK_SEC_XIP_START && gpa<STOCK_SEC_XIP_END) || gpa==(W01_RESET_GPA&~0xfffu);
@@ -128,6 +125,74 @@ static BOOLEAN stock_npt_owned(UINT8 *vmcb, BOOLEAN cold)
         if ((entry&~0x60ull)!=((ram+gpa)|(exec?5ull:W01_NX|7ull))) { return FALSE; }
     }
     return !split || any;
+}
+
+/** Retry record of the single stock vCPU (spurious and unexplained
+ * faults), and the number of such resumes, which bounds their serial lines. */
+static StockNpfRetry stock_npf_retry;
+static UINT64 stock_npf_resumes;
+
+/** Classify the fresh #VMEXIT(NPF) in the VMCB before any page owner sees
+ * it (AMD64 APM Vol. 2 §15.25.7; classes in stock_npt_fault.h).
+ *
+ * Views: the installed table is walked in software from N_CR3 through
+ * table pages inside the control arena only; host policy comes from the
+ * view bound by stock_npt_bind. A present leaf must name exactly the frame
+ * policy assigns to the faulting page; any other frame, a private one
+ * included, makes the table unreadable for the classifier (host_terminal).
+ * A write to ROM is a device operation.
+ *
+ * @param vmcb host-virtual VMCB page of the stopped vCPU; EXITCODE must be
+ *        400h. EXITINFO2 is a guest-physical address, RIP guest-virtual.
+ * @param done set FALSE when the owners of the page must now decide
+ *        (cache_miss, device): the caller continues with its handlers,
+ *        which may still refuse. Set TRUE otherwise.
+ * @return with *done TRUE: NULL = resume the guest (a first spurious
+ *         fault, unchanged; a first unexplained fault, after requesting a
+ *         flush), or a terminal reason. Nothing is mapped, widened or
+ *         retired here. One "HV:NPF:CLASS=" line per terminal verdict;
+ *         "HV:NPT:RETRY:" for the first sixteen resumes. */
+static const char *stock_npf_gate(UINT8 *vmcb, BOOLEAN *done)
+{
+    static const char *const stop[StockNpfClassCount]={
+        "NPF GUEST DENIED","NPF GUEST MISCONFIGURATION","NPF CACHE MISS","NPF HOST DENIED",
+        "NPF HOST TERMINAL","NPF SPURIOUS REPEAT","NPF DEVICE","NPF UNEXPLAINED REPEAT"};
+    *done=TRUE;
+    if (!vmcb || !stock_npt_view_ready) return "NPT VIEW";
+    StockNpfInput in;
+    volatile UINT8 *zero=(volatile UINT8 *)&in;
+    for (UINTN i=0;i<sizeof(in);++i) zero[i]=0;
+    in.exitcode=FIELD(UINT64,ExitCode); in.info1=FIELD(UINT64,Info1);
+    in.info2=FIELD(UINT64,Info2); in.rip=FIELD(UINT64,Rip);
+    const UINT64 page=in.info2&~0xfffull;
+    const StockNptPool tables={(UINT64 *)vmcb,(UINTN)vmcb,W01Flash,W01Flash};
+    StockNptLookup leaf={{0,0,0,0,0,0},0,0};
+    if (FIELD(UINT64,NpEnable)==1 && FIELD(UINT64,NestedCr3)==(UINTN)w01_page(vmcb,Pml4))
+        leaf=stock_npt_lookup(&tables,FIELD(UINT64,NestedCr3),in.info2,stock_npt_mtrr.phys_bits);
+    const StockNptExtent *e=stock_npt_extent(&stock_npt_view,page,W01Page);
+    const BOOLEAN foreign=leaf.rights.walked && leaf.rights.present &&
+                          (!e || leaf.frame!=e->hpa+(page-e->gpa));
+    in.installed=leaf.rights;
+    if (foreign) in.installed.walked=0;
+    in.kind=stock_npt_kind(&stock_npt_view,page);
+    in.host.walked=1;
+    if (e) { in.host.present=1; in.host.user=1; in.host.write=e->write; in.host.exec=e->exec; }
+    if (e && e->rom && (in.info1&STOCK_NPF_RW)) in.kind=StockGpaDevice;
+    const StockNpfVerdict v=stock_npf_classify(&in,&stock_npf_retry);
+    if (v.outcome==StockNpfMaterialize || v.outcome==StockNpfEmulate) { *done=FALSE; return NULL; }
+    const BOOLEAN resume=v.outcome==StockNpfResume || v.outcome==StockNpfFlushResume;
+    if (v.outcome==StockNpfFlushResume) stock_npt_flush(vmcb);
+    if (!resume || stock_npf_resumes++<16) {
+        stock_uart(resume?"HV:NPT:RETRY:CLASS=":"HV:NPF:CLASS="); stock_uart(stock_npf_class_name(v.cls));
+        stock_uart(":GPA="); stock_uart_hex(in.info2);
+        stock_uart(":RIP="); stock_uart_hex(in.rip);
+        stock_uart(":INFO="); stock_uart_hex(in.info1);
+        stock_uart(":LEAF="); stock_uart_hex(leaf.shift);
+        stock_uart(":FRAME="); stock_uart_hex(leaf.frame);
+        stock_uart(":FOREIGN="); stock_uart_hex(foreign);
+        stock_uart("\r\n");
+    }
+    return resume ? NULL : stop[v.cls];
 }
 
 #endif

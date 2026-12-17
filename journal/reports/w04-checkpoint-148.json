@@ -1,0 +1,22 @@
+{
+  "title": "W04 return-witness handoff and checkpoint",
+  "records": [
+    {
+      "label": "A listener handoff and sender qualification",
+      "scope": "host",
+      "status": "passed",
+      "trial": "148",
+      "commit": "dd98481a6c56",
+      "source": "journal/trials/148.md"
+    },
+    {
+      "label": "Immediate checkpoint verification before mount",
+      "scope": "host",
+      "status": "failed",
+      "trial": "148",
+      "commit": "dd98481a6c56",
+      "source": "journal/trials/148.md"
+    }
+  ],
+  "comparisons": []
+}

@@ -1,0 +1,9 @@
+{
+  "title": "W04 Boot Manager source-device protocol return",
+  "records": [
+    {"label": "Null source returned EFI_INVALID_PARAMETER", "scope": "nested", "status": "passed", "trial": "155", "commit": "dab3a4afcda0", "source": "journal/trials/155.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "155", "commit": "dab3a4afcda0", "source": "journal/trials/155.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "155", "commit": "dab3a4afcda0", "source": "journal/trials/155.md"}
+  ],
+  "comparisons": []
+}

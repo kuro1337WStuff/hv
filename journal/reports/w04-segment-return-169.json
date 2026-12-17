@@ -1,0 +1,10 @@
+{
+  "title": "W04 segment restoration and near return",
+  "records": [
+    {"label": "Verify guest saved state after far return", "scope": "nested", "status": "passed", "trial": "169", "commit": "0c5039e68b14", "source": "journal/trials/169.md"},
+    {"label": "Restore five selectors and return to caller", "scope": "nested", "status": "passed", "trial": "169", "commit": "0c5039e68b14", "source": "journal/trials/169.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "169", "commit": "0c5039e68b14", "source": "journal/trials/169.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "169", "commit": "0c5039e68b14", "source": "journal/trials/169.md"}
+  ],
+  "comparisons": []
+}
