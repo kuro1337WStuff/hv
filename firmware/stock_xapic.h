@@ -1,7 +1,10 @@
-/** @file Guest-private xAPIC timer for the single-BSP stock board.
- * AMD APM vol. 2 §§16.4.1, 16.4.6, 16.6: local timer, errors and priority.
- * Fixed MMIO base, one timer source, no IPIs, x2APIC, hardware APIC mapping
- * or host interrupts. Call only while the owner has the BSP stopped.
+/** @file Guest-private xAPIC for the single-BSP stock board.
+ * AMD APM vol. 2 §§16.4.1, 16.4.6, 16.5, 16.6: local timer, errors, the
+ * interrupt command register and priority. Fixed MMIO base, one timer
+ * source, IPIs only to this one processor (fixed and NMI messages), no
+ * x2APIC, hardware APIC mapping, AVIC or host interrupts. Messages to other
+ * processors, INIT and STARTUP are stored in ICR and have no effect here.
+ * Call only while the owner has the BSP stopped.
  */
 #ifndef HV_STOCK_XAPIC_H
 #define HV_STOCK_XAPIC_H
@@ -13,10 +16,15 @@ typedef struct {
     uint64_t load_ns, last_ns;
     uint32_t initial, lvt, svr, divide, tpr, ldr, dfr, errors, esr, lvt0, lvt1, lvlt[8], icr_low, icr_high;
     uint32_t irr[8], isr[8];
+    /** NMI message addressed to this processor (ICR, message type 100b) and
+     * not yet handed to the CPU event layer (stock_event.h). One latch: a
+     * second NMI before the first is taken collapses, as on hardware. */
+    uint32_t nmi;
 } StockXapic;
 
-/** Match cold Q35 SVR and LVT state. Software enable is initially clear. */
-#define STOCK_XAPIC_COLD { .svr=0xff, .lvt=StockApicMask }
+/** Match cold Q35 SVR and LVT state. Software enable is initially clear.
+ * DFR resets to the flat model, FFFFFFFFh (APM vol. 2 Table 16-2). */
+#define STOCK_XAPIC_COLD { .svr=0xff, .lvt=StockApicMask, .dfr=0xffffffffu }
 
 /* Virtual bus clock: one tick/ns before DCR, independent of the host CPU.
  * Encoding 0,1,2,3,8,9,A,B gives /2,/4,/8,/16,/32,/64,/128,/1. */
@@ -58,14 +66,37 @@ static inline unsigned stock_apic_highest(const uint32_t bank[8])
     return 0;
 }
 
-/** Query the timer vector deliverable above task/in-service priority at
- * the last sample. Non-consuming; CPU IF/shadow and exception eligibility
- * must be checked separately. Zero means none, not a wakeup receipt. */
+/** Processor priority (APM vol. 2 §16.6.4, Figure 16-27): PP is the higher
+ * of TPR[7:4] and the class of the highest in-service vector; PPS equals
+ * TPR[3:0] only when PP equals TPR[7:4], else zero. Pure query. */
+static inline unsigned stock_apic_ppr(const StockXapic *a)
+{
+    unsigned isv=stock_apic_highest(a->isr)&0xf0u, tp=a->tpr&0xf0u;
+    return isv>tp ? isv : (a->tpr&0xffu);
+}
+
+/** Arbitration priority (APM vol. 2 §16.6.2, Figure 16-22): AP is the
+ * highest class among TPR, the highest in-service vector and the highest
+ * requested vector; APS equals TPR[3:0] when AP equals TPR[7:4], else zero.
+ * Pure query. */
+static inline unsigned stock_apic_apr(const StockXapic *a)
+{
+    unsigned tp=a->tpr&0xf0u, top=stock_apic_highest(a->isr)&0xf0u, req=stock_apic_highest(a->irr)&0xf0u;
+    if (req>top) top=req;
+    return top>tp ? top : (a->tpr&0xffu);
+}
+
+/** Query the highest requested vector whose priority class is above the
+ * processor priority (task and in-service) at the last sample: a vector at
+ * or below PPR is never returned, so a lower-priority request cannot
+ * overtake one in service. Non-consuming; CPU IF/shadow and exception
+ * eligibility must be checked separately. Zero means none, not a wakeup
+ * receipt. */
 static inline unsigned stock_apic_pending(const StockXapic *a)
 {
     if (!(a->svr & StockApicEnable)) return 0;
-    unsigned v=stock_apic_highest(a->irr), s=stock_apic_highest(a->isr);
-    return (v>>4)>(a->tpr>>4) && (v>>4)>(s>>4) ? v : 0;
+    unsigned v=stock_apic_highest(a->irr);
+    return (v>>4)>(stock_apic_ppr(a)>>4) ? v : 0;
 }
 
 /** Move exactly the selected IRR bit into ISR only on CPU acceptance.
@@ -76,6 +107,38 @@ static inline int stock_apic_accept(StockXapic *a, unsigned v)
     uint32_t bit=UINT32_C(1)<<(v & 31);
     a->irr[v>>5]&=~bit; a->isr[v>>5]|=bit;
     return 1;
+}
+
+/** Undo one acceptance whose IDT delivery did not complete and will not be
+ * re-injected as is (stock_event.h: an intercepted exception is delivered
+ * first, APM vol. 2 §15.7.2). The vector leaves ISR and is requested again,
+ * so it is delivered later instead of being lost. Refuses (zero, no change)
+ * unless v is a legal vector currently in service. */
+static inline int stock_apic_requeue(StockXapic *a, unsigned v)
+{
+    if (v<16 || v>255) return 0;
+    uint32_t bit=UINT32_C(1)<<(v & 31);
+    if (!(a->isr[v>>5]&bit)) return 0;
+    a->isr[v>>5]&=~bit; a->irr[v>>5]|=bit;
+    return 1;
+}
+
+/** Decide whether an ICR message with shorthand sh (ICR[19:18]) and
+ * destination dest (ICR[63:56]) addresses this single processor, APIC ID 0
+ * (APM vol. 2 §16.5, §16.6.1). Physical mode: ID 0 or broadcast FFh.
+ * Logical mode (ICR[11]): flat model (DFR[31:28]=Fh) matches any common bit
+ * with LDR[31:24]; cluster model (0h) needs the same cluster and a common
+ * member bit; broadcast FFh always matches. Pure query. */
+static inline int stock_apic_icr_self(const StockXapic *a, uint32_t low, uint32_t high)
+{
+    unsigned sh=(low>>18)&3u, dest=(high>>24)&0xffu, id=(a->ldr>>24)&0xffu;
+    if (sh==1 || sh==2) return 1; /* self; all including self */
+    if (sh==3) return 0;          /* all excluding self */
+    if (dest==0xffu) return 1;
+    if (!(low&0x800u)) return dest==0;
+    if ((a->dfr>>28)==0xfu) return (dest&id)!=0;
+    if ((a->dfr>>28)==0) return (dest>>4)==(id>>4) && (dest&id&0xfu)!=0;
+    return 0;
 }
 
 /** Return the next unmasked timer edge in elapsed board ns, not an IRQ
@@ -92,8 +155,9 @@ static inline uint64_t stock_apic_deadline(const StockXapic *a)
 
 /** Handle one decoded 32-bit MMIO operation at a guest physical address.
  * Validate the aperture, access and time before any effect. Unsupported
- * modes stop, including changing rate/mode with a nonzero initial count or
- * disabling the live controller. Guest code may stop/rearm with ICR=0.
+ * modes stop, including changing the timer mode with a nonzero initial
+ * count or disabling the live controller. A changed divide value restarts
+ * the count from this write. Guest code may stop/rearm with ICR=0.
  * No write can remap host state; no access retires a CPU instruction. */
 static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
                                   unsigned width, int input, uint32_t *value)
@@ -104,10 +168,10 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
     switch (reg) {
     case 0x020: if (!input) return 0; break; /* APIC ID: fixed BSP */
     case 0x030: if (!input) return 0; break; /* version: read-only */
-    case 0x090: if (!input) return 0; break; /* PPR: read-only */
+    case 0x090: if (!input) return 0; break; /* APR: read-only */
     case 0x0a0: if (!input) return 0; break; /* PPR: read-only */
     case 0x0d0: if (!input && (v & ~0xff000000u)) return 0; break; /* LDR */
-    case 0x0e0: break; /* DFR */
+    case 0x0e0: break; /* DFR: bits 27:0 read as ones */
     case 0x080: if (!input && v>255) return 0; break; /* TPR */
     case 0x0b0: if (input || v) return 0; break; /* EOI */
     case 0x0f0: if (!input && ((v & ~0x1ffu) || ((a->svr & StockApicEnable) && !(v & StockApicEnable)))) return 0; break;
@@ -132,12 +196,12 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
     case 0x020: *value=0; break;
     case 0x030: *value=0x00050014u; break;
     case 0x080: if (input) *value=a->tpr; else a->tpr=v; break;
-    case 0x090: { unsigned isv=stock_apic_highest(a->isr)&0xf0u, tp=a->tpr&0xf0u; *value=isv>tp?isv:tp; break; }
-    case 0x0a0: { unsigned isv=stock_apic_highest(a->isr)&0xf0u, tp=a->tpr&0xf0u; *value=isv>tp?isv:tp; break; }
+    case 0x090: *value=stock_apic_apr(a); break;
+    case 0x0a0: *value=stock_apic_ppr(a); break;
     case 0x0d0: if (input) *value=a->ldr; else a->ldr=v; break;
-    case 0x0e0: if (input) *value=a->dfr; else a->dfr=v; break;
+    case 0x0e0: if (input) *value=a->dfr; else a->dfr=v|0x0fffffffu; break;
     case 0x0b0: {
-        unsigned top=stock_apic_highest(a->isr);
+        unsigned top=stock_apic_highest(a->isr); /* zero when nothing is in service: no effect */
         a->isr[top>>5]&=~(UINT32_C(1)<<(top & 31)); break;
     }
     case 0x0f0: if (input) *value=a->svr; else a->svr=v; break;
@@ -149,9 +213,21 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
             if (reg==0x300) { a->icr_low=v; }
             else a->icr_high=v;
             if (reg==0x300 && !input) {
+                /* APM vol. 2 §16.5, Table 16-4, §16.6.1. Fixed (000b)
+                 * reaches the only processor's IRR; lowest priority (001b)
+                 * only with an explicit logical destination in the flat
+                 * model (unsupported in physical mode and in the cluster
+                 * model). An illegal vector is a send error (ESR bit 5),
+                 * never a CPU vector 0..15. NMI (100b) is valid only with
+                 * an explicit destination. Other message types and other
+                 * targets are not this file's: the value stays readable. */
                 uint32_t lo=v; unsigned vec=lo&0xffu, mode=(lo>>8)&7u, sh=(lo>>18)&3u;
-                uint32_t dest=(a->icr_high>>24)&0xffu;
-                if (mode==0 && vec>=16u && vec<256u && (sh==1u || (sh==0u && (dest==0u || dest==0xffu)))) a->irr[vec>>5]|=UINT32_C(1)<<(vec&31);
+                if (stock_apic_icr_self(a,lo,a->icr_high)) {
+                    if (mode==0 || (mode==1 && sh==0 && (lo&0x800u) && (a->dfr>>28)==0xfu)) {
+                        if (vec<16u) a->errors|=1u<<5;
+                        else a->irr[vec>>5]|=UINT32_C(1)<<(vec&31);
+                    } else if (mode==4 && sh==0) a->nmi=1;
+                }
             }
         }
         break;
