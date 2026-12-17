@@ -26,6 +26,11 @@
  * line that names it. Failure to restore the BSP's own VM_HSAVE_PA stops
  * the boot before AP startup or entry to the stock guest.
  *
+ * Every BSP wait is bounded twice (stock_smp_wait.h): by the reference
+ * clock and by a poll count that ends the wait when that clock does not
+ * advance. The second case is reported as TIMEOUT:REFERENCE CLOCK and
+ * ends AP start; the remaining processors are counted as skipped.
+ *
  * AMD APM vol. 2: §15.4 and §15.30.4 (EFER.SVME, VM_HSAVE_PA), §15.5
  * (VMRUN), §15.17 (GIF), §16.5 (INIT and STARTUP messages), §14.1.3 Table
  * 14-1 (state after INIT: control registers and EFER cleared, MSRs, PAT,
@@ -51,6 +56,7 @@ static const char *stock_smp_start(UINT8 *guest_vmcb) { (void)guest_vmcb; return
 #include "stock_smp_madt.h"
 #include "stock_smp_host.h"
 #include "stock_smp_tramp.h"
+#include "stock_smp_wait.h"
 
 extern void RunGprGuest(UINTN vmcb_pa, UINT64 frame[14]);
 extern void StockApEntry(void);
@@ -178,12 +184,22 @@ static void stock_smp_map_check(const UINT8 *map, UINTN bytes, UINTN stride, UIN
 
 static void stock_smp_kv(const char *key, UINT64 value) { stock_uart(key); stock_uart_hex(value); }
 
+/** Name of the stop when a wait ended on its poll count: the reference
+ * clock did not advance as stock_smp_wait.h requires. Compared by address. */
+static const char stock_smp_clock_stop[] = "TIMEOUT:REFERENCE CLOCK";
+
 /** Hv#1 partition reference counter, 100 ns units (TLFS). The caller of
- * stock_smp_start has already required it (stock_ref_clock_available). */
-static UINT64 stock_smp_ticks(void) { return __readmsr(0x40000020); }
-static void stock_smp_delay(UINT64 ticks)
+ * stock_smp_start has already required it (stock_ref_clock_available).
+ * Clock callback of every stock_smp_wait_until in this file. */
+static uint64_t stock_smp_clock(void *ctx) { (void)ctx; return __readmsr(0x40000020); }
+
+/** Wait `ticks` (100 ns units).
+ * @return NULL after the time has passed, stock_smp_clock_stop if the wait
+ * ended on its poll count instead; the delay was then not honoured. */
+static const char *stock_smp_delay(UINT64 ticks)
 {
-    for (UINT64 t0 = stock_smp_ticks(); stock_smp_ticks() - t0 < ticks;) _mm_pause();
+    return stock_smp_wait_until(stock_smp_clock, NULL, ticks, NULL, NULL) == StockSmpWaitElapsed
+        ? NULL : stock_smp_clock_stop;
 }
 
 /** Table reader for stock_smp_host_identity: the BSP reads a paging-
@@ -300,21 +316,29 @@ void StockSmpApMain(UINTN slot)
     StockApPark();
 }
 
+/** Wait condition: xAPIC ICR-low Delivery Status (bit 12) reads idle. */
+static int stock_smp_icr_idle(void *mmio) { return !(((volatile UINT32 *)mmio)[0x300 / 4] & (1u << 12)); }
+/** Wait condition: the processor published its record. */
+static int stock_smp_record_done(void *cpu) { return ((const StockSmpCpu *)cpu)->state == StockSmpDone; }
+
 /** Send one ICR message to xAPIC id `dest` from the BSP's local APIC.
- * x2APIC mode: one WRMSR 830h. xAPIC mode: ICR-high then ICR-low through
- * the MMIO page at `mmio` (checked mapped by the caller), then a bounded
- * wait for Delivery Status (bit 12) to clear.
- * @return 0 if the message still shows pending after 100 ms. */
-static int stock_smp_ipi(volatile UINT32 *mmio, UINT32 dest, UINT32 icr_low)
+ * x2APIC mode: one WRMSR 830h; the mode has no Delivery Status (APM vol. 2
+ * §16.13). xAPIC mode: ICR-high then ICR-low through the MMIO page at
+ * `mmio` (checked mapped by the caller), then a bounded wait for Delivery
+ * Status to clear.
+ * @return NULL when sent; "TIMEOUT:IPI PENDING" if the message still shows
+ * pending after 100 ms; stock_smp_clock_stop if that wait ended on its
+ * poll count. */
+static const char *stock_smp_ipi(volatile UINT32 *mmio, UINT32 dest, UINT32 icr_low)
 {
-    if (!mmio) { __writemsr(STOCK_SMP_X2APIC_ICR_MSR, stock_smp_x2apic_icr(icr_low, dest)); return 1; }
+    if (!mmio) { __writemsr(STOCK_SMP_X2APIC_ICR_MSR, stock_smp_x2apic_icr(icr_low, dest)); return NULL; }
     mmio[0x310 / 4] = dest << 24;
     mmio[0x300 / 4] = icr_low;
-    for (UINT64 t0 = stock_smp_ticks(); mmio[0x300 / 4] & (1u << 12);) {
-        if (stock_smp_ticks() - t0 > 1000000u) return 0;
-        _mm_pause();
+    switch (stock_smp_wait_until(stock_smp_clock, NULL, 1000000u, stock_smp_icr_idle, (void *)mmio)) {
+    case StockSmpWaitMet: return NULL;
+    case StockSmpWaitSpun: return stock_smp_clock_stop;
+    default: return "TIMEOUT:IPI PENDING";
     }
-    return 1;
 }
 
 static void stock_smp_report(UINTN slot, const char *timeout)
@@ -369,8 +393,11 @@ static void stock_smp_prepare_ap(UINTN slot)
  * @return NULL to continue with the stock guest (including SMP off), or
  * a fatal reason if the BSP's VM_HSAVE_PA could not be restored. In that
  * case report only the BSP failure and return directly to host cleanup.
- * Output otherwise: `HV:SMP:OFF:<reason>` or one `HV:SMP:CPU=...` line
- * per processor and a final `HV:SMP:SUMMARY` line. */
+ * Output otherwise: `HV:SMP:OFF:<reason>`, or `HV:SMP:ROSTER`, one
+ * `HV:SMP:CPU=...` line per processor that was started, and a final
+ * `HV:SMP:SUMMARY` line. A wait that ended on its poll count adds
+ * `HV:SMP:STOP:REFERENCE CLOCK` and ends AP start: no further processor
+ * is sent INIT, and SUMMARY counts them as SKIPPED. */
 static const char *stock_smp_start(UINT8 *guest_vmcb)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
@@ -456,31 +483,38 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
     StockApCount = stock_smp.cpus - 1;
     _mm_mfence();
     const UINT32 vector = stock_smp_tramp_vector(stock_smp.low);
-    for (UINTN slot = 1; slot < stock_smp.cpus; ++slot) {
+    UINTN slot = 1;
+    while (slot < stock_smp.cpus) {
         StockSmpCpu *c = &stock_smp.cpu[slot];
         /* INIT, 10 ms, STARTUP, 200 us, STARTUP: the usual universal start
          * sequence; the second STARTUP is ignored by a processor that left
-         * the INIT state on the first (§16.5). */
-        int sent = stock_smp_ipi(mmio, c->apic_id, STOCK_SMP_ICR_INIT);
-        stock_smp_delay(100000);
-        sent = sent && stock_smp_ipi(mmio, c->apic_id, STOCK_SMP_ICR_SIPI(vector));
-        stock_smp_delay(2000);
-        sent = sent && stock_smp_ipi(mmio, c->apic_id, STOCK_SMP_ICR_SIPI(vector));
-        for (UINT64 t0 = stock_smp_ticks(); c->state != StockSmpDone && stock_smp_ticks() - t0 < 10000000u;) _mm_pause();
+         * the INIT state on the first (§16.5). The first step that fails
+         * ends the sequence for this processor and names why. */
+        const char *cut = stock_smp_ipi(mmio, c->apic_id, STOCK_SMP_ICR_INIT);
+        if (!cut) cut = stock_smp_delay(100000);
+        if (!cut) cut = stock_smp_ipi(mmio, c->apic_id, STOCK_SMP_ICR_SIPI(vector));
+        if (!cut) cut = stock_smp_delay(2000);
+        if (!cut) cut = stock_smp_ipi(mmio, c->apic_id, STOCK_SMP_ICR_SIPI(vector));
+        /* At most one second for the record. Without a clock there is
+         * nothing to wait on: go straight to closing the record. */
+        if (cut != stock_smp_clock_stop &&
+            stock_smp_wait_until(stock_smp_clock, NULL, 10000000u, stock_smp_record_done, c) == StockSmpWaitSpun)
+            cut = stock_smp_clock_stop;
         /* Close the record: after this the AP can no longer publish it. */
-        long seen;
-        do seen = c->state;
-        while (seen != StockSmpDone && _InterlockedCompareExchange(&c->state, StockSmpAbandoned, seen) != seen);
-        if (c->state == StockSmpDone) {
+        const long seen = stock_smp_record_close(&c->state, StockSmpDone, StockSmpAbandoned);
+        if (seen == StockSmpDone) {
             stock_smp_report(slot, NULL);
             if (c->verdict != StockSmpAdmitted) ++refused; else passed += c->pass;
         } else {
-            stock_smp_report(slot, sent ? (seen == StockSmpWaiting ? "TIMEOUT:NO START" : "TIMEOUT:STARTED") : "TIMEOUT:IPI PENDING");
+            stock_smp_report(slot, cut ? cut : seen == StockSmpWaiting ? "TIMEOUT:NO START" : "TIMEOUT:STARTED");
             ++silent;
         }
+        ++slot;
+        if (cut == stock_smp_clock_stop) { stock_uart("HV:SMP:STOP:REFERENCE CLOCK\r\n"); break; }
     }
     stock_smp_kv("HV:SMP:SUMMARY:CPUS=", stock_smp.cpus); stock_smp_kv(":LAUNCHED=", passed);
-    stock_smp_kv(":REFUSED=", refused); stock_smp_kv(":SILENT=", silent); stock_uart("\r\n");
+    stock_smp_kv(":REFUSED=", refused); stock_smp_kv(":SILENT=", silent);
+    stock_smp_kv(":SKIPPED=", stock_smp.cpus - slot); stock_uart("\r\n");
     return NULL;
 }
 #endif
