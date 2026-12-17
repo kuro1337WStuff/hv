@@ -18,8 +18,13 @@
  *    log reader, no exclusion range, no Device Table segmentation, no
  *    suspend/resume, no SEV-SNP (which locks and repurposes MMIO 0020h/
  *    0028h, section 2.12.2).
- *  - A unit that is already enabled, or whose control register holds
- *    features this file does not know, is refused, not taken over.
+ *  - A unit that is already enabled, whose control register holds
+ *    features this file does not know, or whose status register still
+ *    reports the command buffer or the event log running, is refused, not
+ *    taken over.
+ *  - A start that fails after the enable write is not rolled back and
+ *    leaves a unit this file cannot manage. Nothing here establishes what
+ *    such a unit does with a device's DMA.
  *
  * Freestanding: <stddef.h>/<stdint.h> only, no library calls.
  */
@@ -63,7 +68,7 @@ enum {
  * 1. Anything else was turned on by firmware and is not understood here. */
 #define AMD_VI_CONTROL_EXPECTED_BEFORE (AMD_VI_CONTROL_IVHD_BITS | AMD_VI_CONTROL_BLK_STOP_MRK)
 
-/* Status register, MMIO 2020h (pages 254-256). */
+/* Status register, MMIO 2020h (section 3.4.16, pages 254-256). */
 #define AMD_VI_STATUS_EVENT_LOG_RUN  (UINT64_C(1) << 3)
 #define AMD_VI_STATUS_CMD_BUF_RUN    (UINT64_C(1) << 4)
 
@@ -109,6 +114,7 @@ typedef enum {
     AMD_VI_ENABLE_EFR_MISMATCH,       /**< MMIO EFR[HATS] differs from the IVHD image: wrong unit? nothing written */
     AMD_VI_ENABLE_ALREADY_ENABLED,    /**< IommuEn, CmdBufEn or EventLogEn already set; nothing written */
     AMD_VI_ENABLE_CONTROL_UNEXPECTED, /**< control holds bits outside AMD_VI_CONTROL_EXPECTED_BEFORE; nothing written */
+    AMD_VI_ENABLE_NOT_QUIESCENT,      /**< control shows the unit disabled, status still has CmdBufRun or EventLogRun; nothing written */
     AMD_VI_ENABLE_NOT_RUNNING,        /**< CmdBufRun/EventLogRun did not come up after the enable write */
     AMD_VI_ENABLE_NOT_ENABLED,        /**< command requested on a unit amd_vi_enable did not start */
     AMD_VI_ENABLE_RING_FULL,          /**< no free command slot */
@@ -135,6 +141,7 @@ static inline const char *amd_vi_enable_status_name(AmdViEnableStatus status)
     case AMD_VI_ENABLE_EFR_MISMATCH: return "EFR_MISMATCH";
     case AMD_VI_ENABLE_ALREADY_ENABLED: return "ALREADY_ENABLED";
     case AMD_VI_ENABLE_CONTROL_UNEXPECTED: return "CONTROL_UNEXPECTED";
+    case AMD_VI_ENABLE_NOT_QUIESCENT: return "NOT_QUIESCENT";
     case AMD_VI_ENABLE_NOT_RUNNING: return "NOT_RUNNING";
     case AMD_VI_ENABLE_NOT_ENABLED: return "NOT_ENABLED";
     case AMD_VI_ENABLE_RING_FULL: return "RING_FULL";
@@ -311,13 +318,32 @@ static inline AmdViEnableStatus amd_vi_queue_domain(AmdViUnit *unit, uint16_t do
  * (every entry deny or assigned, page tables built, unity ranges mapped),
  * the command ring and event log are zeroed, and all four areas are private
  * in every domain policy (amd_vi_enable_add_private). The IOMMU must be
- * disabled, as firmware leaves it without pre-boot DMA protection.
+ * disabled, as firmware leaves it without pre-boot DMA protection, and
+ * quiescent.
+ *
+ * Disabled and quiescent are two observations. Control (0018h) holds what
+ * software last asked for; Status (2020h) holds what the unit is doing.
+ * After CmdBufEn is cleared "commands previously fetched are completed"
+ * (MMIO 0018h, page 221), and CmdBufRun "does not change to 0 until
+ * command processing stops for cause" (MMIO 2020h, page 256). Writing the
+ * command head pointer while CmdBufRun = 1 or the event tail pointer while
+ * EventLogRun = 1 is undefined (section 3.4.15, pages 252 and 254), as is
+ * changing the event log base while EventLogRun = 1 (MMIO 0010h, page
+ * 216); "CmdBufRun must be 0b to modify the command buffer registers
+ * properly" (section 2.4, page 123). So clear enable bits alone do not
+ * license step 3: both Run bits must read 0 as well. Status is read once;
+ * a caller that expects the unit to drain may call again. PprLogRun and
+ * GALogRun are not examined: this file writes none of those logs'
+ * registers, and their enable bits are refused as unknown control bits.
  *
  * Sequence, in this order (section 2.3.1):
  *  1. capability gate on the IVHD image (amd_vi_check_capability) and
  *     configuration checks: no register access;
- *  2. read EFR (0030h) and Control (0018h): refuse a HATS mismatch, a unit
- *     that is already enabled, or unknown control bits: nothing written;
+ *  2. read EFR (0030h), Control (0018h) and Status (2020h), in that order,
+ *     stopping at the first refusal: a HATS mismatch (EFR_MISMATCH), a unit
+ *     that is already enabled (ALREADY_ENABLED), unknown control bits
+ *     (CONTROL_UNEXPECTED), a disabled unit whose Status still reports
+ *     CmdBufRun or EventLogRun (NOT_QUIESCENT): nothing written;
  *  3. write Device Table Base (0000h); Command Buffer Base (0008h), head
  *     (2000h) and tail (2008h) = 0; exclusion base and limit (0020h, 0028h)
  *     = 0, so no range bypasses translation; Event Log Base (0010h), head
@@ -333,14 +359,20 @@ static inline AmdViEnableStatus amd_vi_queue_domain(AmdViUnit *unit, uint16_t do
  * @param unit    Receives the running state; @c enabled is 1 only on OK.
  * @param config  See AmdViEnableConfig; not retained.
  * @return OK or the reason. Refusals in steps 1-2 leave the unit exactly
- *         as found. A failure in steps 5-6 leaves IommuEn set with the
- *         Device Table in force: DMA stays confined, but the unit cannot
- *         be managed and @c enabled stays 0.
+ *         as found. A failure in steps 5-6 (NOT_RUNNING, RING_FULL,
+ *         COMMAND_HALTED, COMPLETION_TIMEOUT) leaves the registers as
+ *         steps 3-4 wrote them, IommuEn included; nothing is rolled back
+ *         and @c enabled stays 0. That state is unmanaged, and no claim is
+ *         made about it: the start-up flush did not complete, so what the
+ *         unit cached before may still be in use, and command processing
+ *         or event logging may not be running. The caller must not treat
+ *         any device behind the unit as isolated.
  */
 static inline AmdViEnableStatus amd_vi_enable(AmdViUnit *unit, const AmdViEnableConfig *config)
 {
     AmdViEnableStatus status;
     uint64_t control, efr, device_table_bytes, command_bytes, event_bytes;
+    const uint64_t run = AMD_VI_STATUS_CMD_BUF_RUN | AMD_VI_STATUS_EVENT_LOG_RUN;
     uint32_t size_field = 0;
     unsigned command_code, event_code;
     const AmdViMmio *mmio;
@@ -391,6 +423,7 @@ static inline AmdViEnableStatus amd_vi_enable(AmdViUnit *unit, const AmdViEnable
     if (control & (AMD_VI_CONTROL_IOMMU_EN | AMD_VI_CONTROL_CMD_BUF_EN | AMD_VI_CONTROL_EVENT_LOG_EN))
         return AMD_VI_ENABLE_ALREADY_ENABLED;
     if (control & ~AMD_VI_CONTROL_EXPECTED_BEFORE) return AMD_VI_ENABLE_CONTROL_UNEXPECTED;
+    if (mmio->read64(mmio->context, AMD_VI_MMIO_STATUS) & run) return AMD_VI_ENABLE_NOT_QUIESCENT;
 
     unit->mmio = *mmio;
     unit->command_ring = config->command_ring;
@@ -424,7 +457,6 @@ static inline AmdViEnableStatus amd_vi_enable(AmdViUnit *unit, const AmdViEnable
 
     status = AMD_VI_ENABLE_NOT_RUNNING;
     for (uint32_t poll = 0; poll < config->poll_budget; ++poll) {
-        const uint64_t run = AMD_VI_STATUS_CMD_BUF_RUN | AMD_VI_STATUS_EVENT_LOG_RUN;
         if ((mmio->read64(mmio->context, AMD_VI_MMIO_STATUS) & run) == run) {
             status = AMD_VI_ENABLE_OK;
             break;

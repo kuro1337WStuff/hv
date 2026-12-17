@@ -38,6 +38,7 @@ typedef struct {
     uint64_t cell_spa;
     /* Behaviour switches. */
     int ia_sup, command_stopped, event_stopped, stall, halted;
+    uint64_t lingering;         /* Status Run bits still reported while Control has IommuEn clear */
     /* Observations. */
     uint64_t last_status;
     Write writes[MAX_WRITES];
@@ -108,7 +109,8 @@ static uint64_t fake_read(void *context, uint32_t offset)
     case 0x2020:
         ++f->status_reads;
         f->last_status = (fake_running(f) ? BIT(4) : 0) |
-                         ((f->control & BIT(0)) && (f->control & BIT(2)) && !f->event_stopped ? BIT(3) : 0);
+                         ((f->control & BIT(0)) && (f->control & BIT(2)) && !f->event_stopped ? BIT(3) : 0) |
+                         ((f->control & BIT(0)) ? 0 : f->lingering);
         return f->last_status;
     default: ++f->violations; return 0;
     }
@@ -118,6 +120,12 @@ static void fake_write(void *context, uint32_t offset, uint64_t value)
 {
     Fake *f = context;
     const int enabled = (f->control & BIT(0)) != 0;
+    /* What Status would report now, whatever Control says: the command
+     * buffer registers may not change while CmdBufRun = 1 (section 2.4,
+     * MMIO 2000h), nor the event log base and tail while EventLogRun = 1
+     * (MMIO 0010h, MMIO 2018h). */
+    const int cmd_run = fake_running(f) || (!enabled && (f->lingering & BIT(4)));
+    const int event_run = !enabled && (f->lingering & BIT(3));
     CHECK(f->write_count < MAX_WRITES);
     f->writes[f->write_count].offset = offset;
     f->writes[f->write_count].value = value;
@@ -128,10 +136,10 @@ static void fake_write(void *context, uint32_t offset, uint64_t value)
         if (enabled || (value & UINT64_C(0xfff0000000000e00))) ++f->violations;
         f->devtab = value; f->written_mask |= 1u << 0; break;
     case 0x0008:   /* bits 63:60, 55:52, 11:0 reserved; ComLen >= 1000b; resets head and tail */
-        if (enabled || (value & UINT64_C(0xf0f0000000000fff)) || ((value >> 56) & 15) < 8) ++f->violations;
+        if (enabled || cmd_run || (value & UINT64_C(0xf0f0000000000fff)) || ((value >> 56) & 15) < 8) ++f->violations;
         f->cmd_base = value; f->cmd_head = f->cmd_tail = 0; f->written_mask |= 1u << 1; break;
     case 0x0010:
-        if (enabled || (value & UINT64_C(0xf0f0000000000fff)) || ((value >> 56) & 15) < 8) ++f->violations;
+        if (enabled || event_run || (value & UINT64_C(0xf0f0000000000fff)) || ((value >> 56) & 15) < 8) ++f->violations;
         f->event_base = value; f->event_head = f->event_tail = 0; f->written_mask |= 1u << 2; break;
     case 0x0018:
         if (value & BIT(0)) {
@@ -147,7 +155,7 @@ static void fake_write(void *context, uint32_t offset, uint64_t value)
     case 0x0020: f->excl_base = value; break;
     case 0x0028: f->excl_limit = value; break;
     case 0x2000:
-        if (fake_running(f) || (value & ~UINT64_C(0x7fff0))) ++f->violations;
+        if (cmd_run || (value & ~UINT64_C(0x7fff0))) ++f->violations;
         f->cmd_head = value; f->written_mask |= 1u << 3; break;
     case 0x2008: {
         const uint64_t bytes = UINT64_C(16) << ((f->cmd_base >> 56) & 15);
@@ -160,7 +168,7 @@ static void fake_write(void *context, uint32_t offset, uint64_t value)
     }
     case 0x2010: if (value & ~UINT64_C(0x7fff0)) ++f->violations;
         f->event_head = value; f->written_mask |= 1u << 5; break;
-    case 0x2018: if (enabled || (value & ~UINT64_C(0x7fff0))) ++f->violations;
+    case 0x2018: if (enabled || event_run || (value & ~UINT64_C(0x7fff0))) ++f->violations;
         f->event_tail = value; f->written_mask |= 1u << 6; break;
     default: ++f->violations; break;
     }
@@ -418,7 +426,7 @@ static void incomplete_start(int command_stopped, int event_stopped, uint64_t ex
     fake.event_stopped = event_stopped;
     c.poll_budget = polls;
     CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_NOT_RUNNING);
-    CHECK(fake.status_reads == polls && fake.last_status == expected_status);
+    CHECK(fake.status_reads == 1 + polls && fake.last_status == expected_status);   /* quiescence read, then polls */
     CHECK(unit.enabled == 0 && (fake.control & BIT(0)) && fake.write_count == 10);
     const unsigned reads = fake.reads;
     CHECK(amd_vi_sync_device(&unit, 0x0400, 7) == AMD_VI_ENABLE_NOT_ENABLED);
@@ -448,6 +456,37 @@ static void register_state_gate(void)
     CHECK(strcmp(amd_vi_enable_status_name(AMD_VI_ENABLE_ALREADY_ENABLED), "ALREADY_ENABLED") == 0);
     CHECK(strcmp(amd_vi_enable_status_name(AMD_VI_ENABLE_CONTROL_UNEXPECTED), "CONTROL_UNEXPECTED") == 0);
 
+    /* Control shows the unit disabled, yet Status still reports an engine
+     * running (commands fetched before CmdBufEn was cleared are completed,
+     * MMIO 0018h). Rewriting the bases and pointers then is undefined, so
+     * the start is refused after three reads and no write; the same unit
+     * starts once Status is quiet. Without the check the fake counts the
+     * writes of step 3 as violations. */
+    {
+        static const uint64_t still_running[] = { BIT(4), BIT(3), BIT(4) | BIT(3) };
+        for (unsigned i = 0; i < 3; ++i) {
+            reset(&c); fake.lingering = still_running[i];
+            memset(&unit, 0xa5, sizeof(unit));
+            CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_NOT_QUIESCENT);
+            CHECK(unit.enabled == 0 && fake.write_count == 0 && fake.violations == 0);
+            CHECK(fake.reads == 3 && fake.status_reads == 1 && fake.last_status == still_running[i]);
+            CHECK(fake.control == BIT(10) && fake.command_count == 0);
+            CHECK(amd_vi_sync_device(&unit, 0x0400, 7) == AMD_VI_ENABLE_NOT_ENABLED && fake.reads == 3);
+            fake.lingering = 0;
+            CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_OK && unit.enabled == 1 && fake.violations == 0);
+        }
+        /* Status bits that do not say an engine is running do not refuse:
+         * EventOverflow, EventLogInt, ComWaitInt, and the PPR and GA log
+         * bits this file leaves alone. */
+        reset(&c); fake.lingering = BIT(0) | BIT(1) | BIT(2) | BIT(7) | BIT(8);
+        CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_OK && fake.violations == 0);
+        /* Control decides first: an enabled unit is ALREADY_ENABLED without
+         * Status being consulted. */
+        reset(&c); fake.control = BIT(10) | BIT(12); fake.lingering = BIT(4);
+        CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_ALREADY_ENABLED && fake.reads == 2 && fake.status_reads == 0);
+        CHECK(strcmp(amd_vi_enable_status_name(AMD_VI_ENABLE_NOT_QUIESCENT), "NOT_QUIESCENT") == 0);
+    }
+
     incomplete_start(1, 1, 0, 7);       /* neither engine running */
     incomplete_start(1, 0, BIT(3), 1);  /* EventLogRun alone */
     incomplete_start(0, 1, BIT(4), 3);  /* CmdBufRun alone */
@@ -455,13 +494,13 @@ static void register_state_gate(void)
     /* The IOMMU never executes the batch: bounded wait, named result. */
     reset(&c); fake.stall = 1; c.poll_budget = 9;
     CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_COMPLETION_TIMEOUT);
-    CHECK(unit.enabled == 0 && fake.write_count == 11 && fake.status_reads == 1 + 9 && cell == 0);
+    CHECK(unit.enabled == 0 && fake.write_count == 11 && fake.status_reads == 1 + 1 + 9 && cell == 0);
 
     /* The IVHD image claims IASup but the unit rejects the command: command
      * processing halts and CmdBufRun drops (section 2.4). */
     reset(&c); fake.ia_sup = 0;
     CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_COMMAND_HALTED);
-    CHECK(unit.enabled == 0 && fake.halted && fake.command_count == 1 && fake.status_reads == 2);
+    CHECK(unit.enabled == 0 && fake.halted && fake.command_count == 1 && fake.status_reads == 3);
     CHECK(strcmp(amd_vi_enable_status_name(AMD_VI_ENABLE_COMMAND_HALTED), "COMMAND_HALTED") == 0);
     CHECK(strcmp(amd_vi_enable_status_name(AMD_VI_ENABLE_COMPLETION_TIMEOUT), "COMPLETION_TIMEOUT") == 0);
     CHECK(strcmp(amd_vi_enable_status_name(AMD_VI_ENABLE_NOT_RUNNING), "NOT_RUNNING") == 0);
