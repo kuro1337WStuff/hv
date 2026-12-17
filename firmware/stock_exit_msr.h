@@ -31,8 +31,11 @@ typedef enum {
  * Store:  (EDX:EAX & value-mask) replaces the backing value.
  * Ignore: accepted and dropped (the base's behaviour for capability and
  *         machine-check registers the firmware and Windows write).
- * Stop:   containment stop; the write would change a fixed board fact. */
-typedef enum { StockMsrWriteStore, StockMsrWriteIgnore, StockMsrWriteStop } StockMsrWrite;
+ * Stop:   containment stop; the write would change a fixed board fact.
+ * Same:   Const rows only. A write of exactly the row's `value` changes
+ *         nothing and is accepted; any other value is the same containment
+ *         stop as Stop. */
+typedef enum { StockMsrWriteStore, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame } StockMsrWrite;
 
 /** Software MSR storage, one bank per vCPU. Zero at cold start. */
 enum {
@@ -62,7 +65,9 @@ typedef struct {
  * are additions that name registers of features the virtual CPU lacks. */
 static const StockMsrRow stock_msr_rows[]={
     {0x00000010u,0x00000010u,StockMsrTsc,  StockMsrWriteStore, StockMsrSlotTscBias,0,"TSC"},
-    {0x0000001bu,0x0000001bu,StockMsrConst,StockMsrWriteStop,  0,UINT64_C(0xfee00900),"APIC_BASE"}, /* xAPIC on, BSP, FEE0_0000h */
+    /* xAPIC on, BSP, FEE0_0000h. Windows was observed rewriting this exact
+     * value late in boot; disabling, relocating or x2APIC mode stay stops. */
+    {0x0000001bu,0x0000001bu,StockMsrConst,StockMsrWriteSame,  0,UINT64_C(0xfee00900),"APIC_BASE"},
     {0x0000008bu,0x0000008bu,StockMsrConst,StockMsrWriteIgnore,0,0,"PATCH_LEVEL"},
     {0x000000feu,0x000000feu,StockMsrConst,StockMsrWriteIgnore,0,8,"MTRRcap"},                      /* 8 variable, no fixed */
     {0x00000174u,0x00000174u,StockMsrVmcb, StockMsrWriteStore, 0x628,UINT64_C(0xffffffff),"SYSENTER_CS"},

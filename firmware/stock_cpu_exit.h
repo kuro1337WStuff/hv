@@ -217,6 +217,8 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_advance();
     }
     if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
+    if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==row->value)
+        return stock_exit_advance();
     if (row->write!=StockMsrWriteStore || row->backing==StockMsrConst)
         return stock_exit_terminal("MSR WRITE REFUSED","UNH");
     if (row->backing==StockMsrVmcb) FIELD(UINT64,row->where)=requested&row->value;

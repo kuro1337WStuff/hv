@@ -56,7 +56,8 @@ int main(void)
     /* Table shape: ascending, disjoint, named; one disposition per MSR. */
     for (unsigned i=0;i<StockMsrRowCount;++i) {
         const StockMsrRow *r=&stock_msr_rows[i];
-        CHECK(r->first<=r->last && r->name && r->name[0] && r->backing<=StockMsrGp && r->write<=StockMsrWriteStop);
+        CHECK(r->first<=r->last && r->name && r->name[0] && r->backing<=StockMsrGp && r->write<=StockMsrWriteSame);
+        CHECK(r->write!=StockMsrWriteSame || r->backing==StockMsrConst);
         if (i) CHECK(stock_msr_rows[i-1].last<r->first);
         if (r->backing==StockMsrVmcb) CHECK(r->first==r->last && r->where>=0x400 && r->where<0x1000-7 && !(r->where&7));
         if (r->backing==StockMsrSlot) CHECK((unsigned)r->where+(r->last-r->first)<StockMsrSlotCount);
@@ -162,12 +163,25 @@ int main(void)
     stopped(0xc0010015u,1,UINT64_C(0x9000011)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
     stopped(0xc0010015u,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0x9000011);
     /* Const: MTRRcap reads 8 and ignores a write; APIC_BASE reads the board
-     * value and a write is a containment stop that changes nothing. */
+     * value and a write that would change it is a containment stop that
+     * changes nothing. */
     stopped(0xfe,1,0x508); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
     stopped(0xfe,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==8);
     stopped(0x400,0,UINT64_C(0x5555555555555555)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0);
     stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
     stopped(0x1b,1,UINT64_C(0xfee00d00)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH"));
+    /* Rewriting the board value changes nothing and retires. Clearing the
+     * enable bit, moving the base, dropping the BSP flag or setting a high
+     * bit is still the stop above, with nothing changed. */
+    stopped(0x1b,1,UINT64_C(0xfee00900)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
+    stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
+    {
+        static const UINT64 other[]={UINT64_C(0xfee00100),UINT64_C(0xfed00900),UINT64_C(0xfee00800),UINT64_C(0x1fee00900),0};
+        for (unsigned i=0;i<sizeof(other)/sizeof(other[0]);++i) {
+            stopped(0x1b,1,other[i]);
+            CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED"));
+        }
+    }
     /* EFER: SVME hidden on read; legal write keeps SVME; reserved bit, LMA
      * flip and LME flip under paging are refused unchanged. */
     stopped(MSR_EFER,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0xd01);
