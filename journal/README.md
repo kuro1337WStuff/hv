@@ -4,6 +4,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Start here:** [Current status, feature trials and integration order](status.md). The numbered sections further down describe the first integrated baseline, through 041. `main` now also carries the stock-board line recorded in [223](trials/223.md). Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
 
+**[225 · Host controls for the loader reservation, boot recovery policy, runtime handoff and diagnostic-wire scope](trials/225.md) — host only.** Four host tests on two draft branches (`12e7467`, `fad1413`) exited 0 on synthetic inputs. No firmware profile includes the recovery or handoff header. No loader was started, nothing booted and no guest ran.
+
 **[224 · Four topic images booted on the VMware bench, one run each](trials/224.md) — VMware bench, topic branches not in `main`.** Images for exit dispatch (`97008bb`), interrupt events (`8eb27b2`) and NPT policy (`be7e566`) each reached the three-request CPL 3 wire receipt with no stop line. The nested SVM fixture (`64757ba`) ran to `NESTED:FIXTURE:PASS` in 15 serial lines. No repeat, no guest-log readback, and no evidence of which new paths the guest exercised.
 
 **[223 · Windows 10 reached a logged-on desktop under VMware nested SVM, one vCPU](trials/223.md) — VMware bench, not the Hyper-V campaign.** Six development boots and one boot of committed source (`e164214`) ended with three accepted CPL 3 diagnostic-wire requests and no stop line. The committed-source boot before it stopped on an unhandled POPF intercept. One passing boot of committed source, no guest-log readback for it; W04 and W05 are not declared passed.
