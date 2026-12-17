@@ -222,8 +222,8 @@ static StockExitResult stock_handle_npf(void *context, UINT8 *vmcb, UINT64 frame
 }
 
 /** IOIO (7Bh): stock_port_exit decodes EXITINFO1 and retires through
- * EXITINFO2 itself, so success is Resume. A refusal logs `HV:IOFAIL` and
- * stops; it is never skipped. */
+ * EXITINFO2 itself, so success is Resume. A refusal logs `HV:IOFAIL` with
+ * the decoder's reason (`:WHY=`) and stops; it is never skipped. */
 static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -251,6 +251,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
         stock_uart(":RWA="); stock_uart_hex(stock_ram_write_at(vmcb,g)?1u:0u);
         stock_uart(":DXW="); stock_uart_hex(stock_dxe_ram_write_at(vmcb,g)?1u:0u);
     }
+    stock_uart(":WHY="); stock_uart(stock_port_refusal ? stock_port_refusal : "?");
     stock_uart("\r\n");
     return stock_exit_terminal("IOIO REFUSED",0);
 }
