@@ -309,6 +309,13 @@ if "%STOCK_MODE%"=="release" (
   set "CASE_FLAGS=%CASE_FLAGS% /DHV_WITH_EXIT_TRACE=0"
   set "OPT=/O2"
 )
+rem HOOK (stock_smp.h): environment HV_STOCK_SMP=1 builds per-processor bring-up under its own names.
+if defined STOCK_MODE if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" (
+  set "CASE_FLAGS=%CASE_FLAGS% /DHV_STOCK_SMP=%HV_STOCK_SMP%"
+  set "EXTRA_ASM=%EXTRA_ASM% stock_ap_entry"
+  set "EFI=%EFI%-smp%HV_STOCK_SMP%"
+  set "ISO=%ISO%-smp%HV_STOCK_SMP%"
+)
 set "TOOLS=build\tools"
 set "INC_EDK=%TOOLS%\edk2\MdePkg\Include"
 set "PACK=%TOOLS%\packenv\Scripts\python.exe"

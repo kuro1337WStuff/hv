@@ -52,6 +52,7 @@ static uint64_t stock_elapsed_ns(void *context)
     const StockRun *run=context;
     return (run->last_clock-run->start_clock)*100;
 }
+#include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 
 /* Never interpret a guest-supplied address as a host pointer, or a generic
  * NPF as a code fault. A final fetch can report a page-granular GPA. Resolve
@@ -520,6 +521,7 @@ static const char *run_standalone_l2(void *reservation)
     UINT64 hsave=__readmsr(MSR_HSAVE);
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)w01_page(vmcb,HostSave));
+    stock_smp_start(vmcb); /* HOOK: BSP launch test, then every AP; returns with BSP state unchanged */
     reason=stock_run_board(vmcb,features,vector5,xs,xcr0,&run);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
