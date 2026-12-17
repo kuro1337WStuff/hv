@@ -6,6 +6,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **[176 · Bench A was Saved, not Running](trials/176.md).** The runner stopped before creating a checkpoint. The saved display matched 175, but the diagnostic did not boot.
 
+**[221 · Two cold VARS stores and stock CMOS memory discovery](trials/221.md) — host only.** A write to one VARS copy left the template and the next cold copy unchanged. The pinned OVMF sizing code computed 2 GiB from CMOS but only 640 KiB from the split E820 input. No guest boot.
+
 **[175 · GetMemoryMap returned 14 descriptors to Boot Manager](trials/175.md).** Windows used the first descriptor’s Type (`4`, `EfiBootServicesData`) and copied 12 descriptor prefixes. The monitor stopped before a Windows call; a complete map walk was not observed.
 
 **[174 · Boot Manager freed two pages and reused one for GetMemoryMap](trials/174.md).** `FreePages` released both pages. Windows then obtained one page at the original base and passed its 4096 bytes to `GetMemoryMap`. The monitor stopped inside DXE before the service returned.
