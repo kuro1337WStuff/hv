@@ -47,6 +47,15 @@ if /i "%~1"=="l2" (
   set "CASE_FLAGS=/DHV_STANDALONE_L2"
   set "ASM_OBJ=build\l1_l2_asm.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
+) else if /i "%~1"=="l1-nested-svm" (
+  set "SRC=l1_handoff"
+  set "EFI=L1NESTEDSVM"
+  set "ISO=hv-l1-nested-svm"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_NESTED_FIXTURE"
+  set "ASM_OBJ=build\l1_nested_handoff.obj"
+  set "ASM_SRC=firmware\l1_handoff.asm"
+  set "EXTRA_ASM=vcpu_gpr w01_switch nested_guest"
+  set "EXTRA_OBJ_PREFIX=build\nf_"
 ) else if defined STOCK_MODE (
   set "SRC=l1_handoff"
   set "EFI=L1STOCKUEFI-%STOCK_MODE%"

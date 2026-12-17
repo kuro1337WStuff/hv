@@ -1,0 +1,9 @@
+{
+  "title": "W04 buffer source: non-null DeviceHandle",
+  "records": [
+    {"label": "Non-null handle; second lookup unresolved", "scope": "nested", "status": "partial", "trial": "156", "commit": "d2e3501ba12c", "source": "journal/trials/156.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "156", "commit": "d2e3501ba12c", "source": "journal/trials/156.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "156", "commit": "d2e3501ba12c", "source": "journal/trials/156.md"}
+  ],
+  "comparisons": []
+}

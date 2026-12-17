@@ -1,0 +1,167 @@
+/** @file MSR contract of the stock BSP: one disposition per listed MSR.
+ * AMD APM vol. 2 (24593 r3.46) §15.11 (MSRPM, Table 15-8, EXITINFO1 0 =
+ * RDMSR / 1 = WRMSR), §15.5.2 (state moved by VMSAVE/VMLOAD), Table B-2
+ * (state-save area offsets); vol. 3 RDMSR/WRMSR (#GP(0) for an
+ * unimplemented MSR). Pure data and lookups: <stdint.h> only.
+ *
+ * An MSR with no row is outside the contract: the guest gets #GP(0), as it
+ * would for an unimplemented MSR on hardware, and L1 logs a named marker.
+ * Nothing in this file reads or writes a host MSR. */
+#ifndef HV_STOCK_EXIT_MSR_H
+#define HV_STOCK_EXIT_MSR_H
+#include <stdint.h>
+
+/** Where a listed MSR lives.
+ * Pass:  MSRPM read and write bits are clear; the guest reaches the
+ *        hardware register, which must be state that VMRUN or VMLOAD/VMSAVE
+ *        switch. An exit for a Pass MSR is a containment stop.
+ * Vmcb:  emulated from a state-save-area field of the guest VMCB (`where` =
+ *        byte offset from the VMCB page base).
+ * Slot:  emulated from L1 software storage (`where` + (msr - first) indexes
+ *        StockMsrBank.slot).
+ * Const: reads return `value`; no storage.
+ * Efer:  EFER rules (SVME hidden, LME/LMA/NXE/SCE only) in the handler.
+ * Tsc:   guest TSC derived from the reference clock in the handler.
+ * Gp:    listed on purpose as absent from the virtual CPU: #GP(0). */
+typedef enum {
+    StockMsrPass, StockMsrVmcb, StockMsrSlot, StockMsrConst, StockMsrEfer, StockMsrTsc, StockMsrGp
+} StockMsrBacking;
+
+/** What WRMSR does for Vmcb/Slot/Const rows.
+ * Store:  (EDX:EAX & value-mask) replaces the backing value.
+ * Ignore: accepted and dropped (the base's behaviour for capability and
+ *         machine-check registers the firmware and Windows write).
+ * Stop:   containment stop; the write would change a fixed board fact. */
+typedef enum { StockMsrWriteStore, StockMsrWriteIgnore, StockMsrWriteStop } StockMsrWrite;
+
+/** Software MSR storage, one bank per vCPU. Zero at cold start. */
+enum {
+    StockMsrSlotMtrr=0,                         /* 200h-2FFh, index = msr - 200h (277h unused) */
+    StockMsrSlotAmd=StockMsrSlotMtrr+0x100,     /* C001_0000h-C001_003Fh */
+    StockMsrSlotMcgCtl=StockMsrSlotAmd+0x40,
+    StockMsrSlotVmCr,
+    StockMsrSlotTscAux,
+    StockMsrSlotTscBias,                        /* guest TSC minus reference-derived TSC */
+    StockMsrSlotCount
+};
+typedef struct { uint64_t slot[StockMsrSlotCount]; } StockMsrBank;
+
+/** Contract row for the inclusive MSR range [first,last].
+ * `value`: Const -> the read value; Vmcb/Slot with Store -> write mask. */
+typedef struct {
+    uint32_t first, last;
+    uint8_t backing, write;
+    uint16_t where;
+    uint64_t value;
+    const char *name;
+} StockMsrRow;
+
+#define STOCK_MSR_ALL (~UINT64_C(0))
+/* Ascending and disjoint. Derived from what base c26ac33 answered during the
+ * proven Windows boot (stock_cpu_exit / stock_run_board); the four Gp rows
+ * are additions that name registers of features the virtual CPU lacks. */
+static const StockMsrRow stock_msr_rows[]={
+    {0x00000010u,0x00000010u,StockMsrTsc,  StockMsrWriteStore, StockMsrSlotTscBias,0,"TSC"},
+    {0x0000001bu,0x0000001bu,StockMsrConst,StockMsrWriteStop,  0,UINT64_C(0xfee00900),"APIC_BASE"}, /* xAPIC on, BSP, FEE0_0000h */
+    {0x0000008bu,0x0000008bu,StockMsrConst,StockMsrWriteIgnore,0,0,"PATCH_LEVEL"},
+    {0x000000feu,0x000000feu,StockMsrConst,StockMsrWriteIgnore,0,8,"MTRRcap"},                      /* 8 variable, no fixed */
+    {0x00000174u,0x00000174u,StockMsrVmcb, StockMsrWriteStore, 0x628,UINT64_C(0xffffffff),"SYSENTER_CS"},
+    {0x00000175u,0x00000175u,StockMsrVmcb, StockMsrWriteStore, 0x630,STOCK_MSR_ALL,"SYSENTER_ESP"},
+    {0x00000176u,0x00000176u,StockMsrVmcb, StockMsrWriteStore, 0x638,STOCK_MSR_ALL,"SYSENTER_EIP"},
+    {0x00000179u,0x00000179u,StockMsrConst,StockMsrWriteIgnore,0,0,"MCG_CAP"},
+    {0x0000017au,0x0000017au,StockMsrConst,StockMsrWriteIgnore,0,0,"MCG_STATUS"},
+    {0x0000017bu,0x0000017bu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMcgCtl,STOCK_MSR_ALL,"MCG_CTL"},
+    {0x00000200u,0x00000276u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMtrr,STOCK_MSR_ALL,"MTRR"},
+    {0x00000277u,0x00000277u,StockMsrVmcb, StockMsrWriteStore, 0x668,STOCK_MSR_ALL,"PAT"},          /* G_PAT */
+    {0x00000278u,0x000002ffu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMtrr+0x78,STOCK_MSR_ALL,"MTRR"},
+    {0x00000400u,0x000004ffu,StockMsrConst,StockMsrWriteIgnore,0,0,"MC bank"},
+    {0x00000800u,0x000008ffu,StockMsrGp,   StockMsrWriteStop,  0,0,"x2APIC"},
+    {0x40000000u,0x400000ffu,StockMsrGp,   StockMsrWriteStop,  0,0,"hypervisor synthetic"},
+    {0xc0000080u,0xc0000080u,StockMsrEfer, StockMsrWriteStore, 0x4d0,0,"EFER"},
+    {0xc0000081u,0xc0000081u,StockMsrVmcb, StockMsrWriteStore, 0x600,STOCK_MSR_ALL,"STAR"},
+    {0xc0000082u,0xc0000082u,StockMsrVmcb, StockMsrWriteStore, 0x608,STOCK_MSR_ALL,"LSTAR"},
+    {0xc0000083u,0xc0000083u,StockMsrVmcb, StockMsrWriteStore, 0x610,STOCK_MSR_ALL,"CSTAR"},
+    {0xc0000084u,0xc0000084u,StockMsrVmcb, StockMsrWriteStore, 0x618,STOCK_MSR_ALL,"SFMASK"},
+    {0xc0000100u,0xc0000100u,StockMsrVmcb, StockMsrWriteStore, 0x448,STOCK_MSR_ALL,"FS.base"},
+    {0xc0000101u,0xc0000101u,StockMsrVmcb, StockMsrWriteStore, 0x458,STOCK_MSR_ALL,"GS.base"},
+    {0xc0000102u,0xc0000102u,StockMsrVmcb, StockMsrWriteStore, 0x620,STOCK_MSR_ALL,"KernelGsBase"},
+    {0xc0000103u,0xc0000103u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotTscAux,UINT64_C(0xffffffff),"TSC_AUX"},
+    {0xc0000104u,0xc0000104u,StockMsrGp,   StockMsrWriteStop,  0,0,"TSC ratio"},
+    {0xc0010000u,0xc001003fu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotAmd,STOCK_MSR_ALL,"AMD C001_00xx"},
+    {0xc0010114u,0xc0010114u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotVmCr,STOCK_MSR_ALL,"VM_CR"},
+    {0xc0010117u,0xc0010117u,StockMsrGp,   StockMsrWriteStop,  0,0,"VM_HSAVE_PA"}
+};
+enum { StockMsrRowCount=sizeof(stock_msr_rows)/sizeof(stock_msr_rows[0]) };
+
+/** Row that lists `msr` in `rows[0..count)`, or NULL when the MSR is
+ * outside the contract. Rows must be ascending and disjoint. */
+static inline const StockMsrRow *stock_msr_find_in(const StockMsrRow *rows, unsigned count, uint32_t msr)
+{
+    unsigned lo=0, hi=count;
+    while (lo<hi) {
+        unsigned mid=lo+(hi-lo)/2;
+        if (msr<rows[mid].first) hi=mid;
+        else if (msr>rows[mid].last) lo=mid+1;
+        else return &rows[mid];
+    }
+    return 0;
+}
+static inline const StockMsrRow *stock_msr_find(uint32_t msr)
+{
+    return stock_msr_find_in(stock_msr_rows,StockMsrRowCount,msr);
+}
+
+enum { StockMsrpmBytes=2*4096 };
+/** Bit index of the READ permission bit of `msr` in the MSRPM (the write
+ * bit is the next one), per APM Table 15-8: 0000_0000h-1FFFh at byte 000h,
+ * C000_0000h-1FFFh at 800h, C001_0000h-1FFFh at 1000h; two bits per MSR.
+ * Returns 0 for an MSR outside the three ranges: such an MSR always
+ * intercepts and cannot be passed through. */
+static inline int stock_msrpm_bit(uint32_t msr, uint32_t *bit)
+{
+    uint32_t base;
+    if (msr<=0x1fffu) base=0;
+    else if (msr>=0xc0000000u && msr<=0xc0001fffu) base=0x800u*8;
+    else if (msr>=0xc0010000u && msr<=0xc0011fffu) base=0x1000u*8;
+    else return 0;
+    *bit=base+(msr&0x1fffu)*2;
+    return 1;
+}
+
+/** Build the 8 KiB MSRPM from contract rows: everything intercepts (also
+ * the reserved fourth vector) except both bits of each Pass MSR. Returns 0,
+ * leaving the map intercept-all, when a Pass row names an MSR the MSRPM
+ * cannot express. `msrpm` is an L1 host-virtual pointer to the two private
+ * pages named by MSRPM_BASE_PA; call before the first VMRUN. */
+static inline int stock_msrpm_build(uint8_t *msrpm, const StockMsrRow *rows, unsigned count)
+{
+    int ok=1;
+    volatile uint8_t *fill=msrpm; /* volatile: no memset call in a freestanding build */
+    for (unsigned i=0;i<StockMsrpmBytes;++i) fill[i]=0xff;
+    for (unsigned r=0;r<count && ok;++r) {
+        if (rows[r].backing!=StockMsrPass) continue;
+        uint32_t bit;
+        if (!stock_msrpm_bit(rows[r].first,&bit) || !stock_msrpm_bit(rows[r].last,&bit)) ok=0;
+    }
+    for (unsigned r=0;r<count && ok;++r) {
+        if (rows[r].backing!=StockMsrPass) continue;
+        for (uint32_t msr=rows[r].first;;++msr) {
+            uint32_t bit=0;
+            (void)stock_msrpm_bit(msr,&bit);
+            msrpm[bit>>3]&=(uint8_t)~(3u<<(bit&7));
+            if (msr==rows[r].last) break;
+        }
+    }
+    return ok;
+}
+
+/** Does the map intercept this access? `write` 0 = RDMSR, 1 = WRMSR. An
+ * MSR outside the three ranges always intercepts (APM §15.11). */
+static inline int stock_msrpm_intercepts(const uint8_t *msrpm, uint32_t msr, int write)
+{
+    uint32_t bit;
+    if (!stock_msrpm_bit(msr,&bit)) return 1;
+    bit+=write?1u:0u;
+    return (msrpm[bit>>3]>>(bit&7))&1;
+}
+#endif

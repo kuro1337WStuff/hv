@@ -1,0 +1,11 @@
+{
+  "title": "W04 page release, reuse and memory-map retry",
+  "records": [
+    {"label": "FreePages released both guest pages", "scope": "nested", "status": "passed", "trial": "174", "commit": "da67e76da731", "source": "journal/trials/174.md"},
+    {"label": "Windows reallocated one page for the map retry", "scope": "nested", "status": "passed", "trial": "174", "commit": "da67e76da731", "source": "journal/trials/174.md"},
+    {"label": "Return a valid map from nonempty GetMemoryMap", "scope": "nested", "status": "partial", "trial": "174", "commit": "da67e76da731", "source": "journal/trials/174.md"},
+    {"label": "W04 boot progression toward kernel start", "scope": "nested", "status": "partial", "trial": "174", "commit": "da67e76da731", "source": "journal/trials/174.md"},
+    {"label": "W05 installed-volume user-mode process", "scope": "nested", "status": "not-run", "trial": "174", "commit": "da67e76da731", "source": "journal/trials/174.md"}
+  ],
+  "comparisons": []
+}
