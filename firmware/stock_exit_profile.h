@@ -19,9 +19,10 @@
  *    stub (stock_switch.asm, StockSwitchProfiled) counts them and times each
  *    one with a pair of TSC samples; stock_xprof_exit() books the batch of
  *    the entry it closes as fast_count / fast_cycles and takes the cycles
- *    out of that entry's guest interval. The stub's three tests that
- *    classify the exit, the unbooked first sample of a CR8 exit it hands to
- *    C, and the latency of its two RDTSC stay in "guest cycles".
+ *    out of that entry's guest interval. A pair runs from its first sample
+ *    to its second, so it holds about one RDTSC latency. The stub's three
+ *    tests that classify the exit and the unbooked first sample of a CR8
+ *    exit it hands to C stay in "guest cycles".
  *    A CR8 exit is in kind[] only when the stub hands it to C: the 1024th of
  *    an uninterrupted run, one taken while the stub's fast path is off for
  *    that entry, or one outside 64-bit code.
@@ -397,10 +398,6 @@ static inline void stock_xprof_serial(StockExitProfile *p, UINT64 total_exits,
 
 /** The one profile of the single stock BSP. */
 static StockExitProfile stock_exit_profile;
-/** The stub report of that BSP's latest entry. BSP-private: the stub writes
- * it during the BSP's stock_switch_enter() and the STOCK_XPROF_EXIT that
- * follows reads it; no other processor or context uses it. */
-static StockSwitchFast stock_switch_fast;
 
 /** Hook target of stock_wire_dispatch for slot 33; see stock_xprof_wire_op. */
 static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 total_exits, UINT64 *reply)
@@ -409,7 +406,8 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
 }
 
 /* Run-loop hooks (stock_uefi.h). They expand where __rdtsc, stock_uart,
- * stock_uart_hex and stock_wire_stats are in scope. ENTER goes directly
+ * stock_uart_hex, stock_wire_stats and stock_switch_fast (the BSP's
+ * StockSwitchFast, stock_switch.h) are in scope. ENTER goes directly
  * before stock_switch_enter(), which hands stock_switch_fast to the stub;
  * EXIT beside ++stock_wire_stats.exits, STOP after the loop returned and
  * host state is restored. */

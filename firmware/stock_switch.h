@@ -5,7 +5,9 @@
 #ifndef HV_STOCK_SWITCH_H
 #define HV_STOCK_SWITCH_H
 #include "stock_xstate.h"
+#ifdef _MSC_VER /* like stock_switch_enter() below: other compilers only use the checks in this file */
 #include "stock_exit_profile.h" /* HV_WITH_EXIT_PROFILE and, when it is 1, StockSwitchFast */
+#endif
 
 /** Microsoft x64, AMD APM vol. 2 §§15.5–15.6 and 11.5. Raw assembly entry
  * for an admitted BSP only. vmcb_pa and ext_host_pa are distinct L1 PAs;
@@ -22,7 +24,7 @@
  * stub zeroes it on entry and reports the CR8 exits (EXITCODE 08h/18h, APM
  * vol. 2 Appendix C) it retired without returning, with their summed RDTSC
  * ticks (APM vol. 3, RDTSC). Guest-visible behaviour is identical. */
-#if HV_WITH_EXIT_PROFILE
+#if defined(_MSC_VER) && HV_WITH_EXIT_PROFILE
 extern void StockSwitchProfiled(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks,
                                 UINT32 *tpr_ptr, StockSwitchFast *fast);
 #else
@@ -61,6 +63,13 @@ static inline int stock_switch_fp_ready(UINT8 *vmcb, unsigned cpu_bytes, UINT64 
 typedef enum { StockEntryRefused, StockEntryExited, StockEntryFerrFreeze } StockEntryResult;
 
 #ifdef _MSC_VER
+#if HV_WITH_EXIT_PROFILE
+/** The stub's report of the single stock BSP's latest entry. BSP-private:
+ * StockSwitchProfiled writes it during stock_switch_enter() and the
+ * STOCK_XPROF_EXIT hook that follows in the run loop reads it by this name;
+ * no other processor or context uses it. */
+static StockSwitchFast stock_switch_fast;
+#endif
 /** Enter only after general admission, on the BSP that supplied the cold
  * CPUID size and XCR0. Changed controls or XCR0 refuse before entry.
  * Legacy FERR freeze is a distinct terminal after an actual entry, never

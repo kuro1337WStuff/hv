@@ -18,6 +18,7 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
 static StockHvStats stock_wire_stats; /* names used by the STOCK_XPROF_* hook macros */
+static StockSwitchFast stock_switch_fast; /* the firmware's is in stock_switch.h */
 static StockHvSession session;
 static struct { UINT64 last_clock; } run_storage, *run = &run_storage;
 static char serial[1 << 20];

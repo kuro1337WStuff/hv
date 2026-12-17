@@ -72,6 +72,7 @@ static void stock_uart_hex(UINT64 v)
 static UINT64 tsc, ref;
 static UINT64 want_count[STOCK_XPROF_KINDS + 1], want_cycles[STOCK_XPROF_KINDS + 1];
 static StockSwitchFast sim_fast;
+static StockSwitchFast stock_switch_fast; /* same name as the firmware's (stock_switch.h): STOCK_XPROF_EXIT reads it */
 
 static void sim_enter(void)
 {
