@@ -42,10 +42,10 @@ unsigned amd_vi_firmware_flags_probe(const uint8_t *table, size_t available, Amd
     result += (unsigned)amd_vi_pt_policy_add_private(policy, 0x100000, 0x100000);
     result += (unsigned)amd_vi_pt_policy_add_ivmd(policy, ivrs, 0, 0x0400);
     result += (unsigned)amd_vi_enable_add_private(config, policy);
-    result += (unsigned)amd_vi_pt_init(pt, pool, 0x40000000, 64, 4, 4);
-    result += (unsigned)amd_vi_pt_map_unity(pt, policy);
-    result += (unsigned)amd_vi_pt_map(pt, policy, 0x10000, 0x80000000u, 0x3000, AMD_VI_PERM_READ | AMD_VI_PERM_WRITE);
-    result += (unsigned)amd_vi_pt_unmap(pt, policy, 0x11000, 0x1000);
+    result += (unsigned)amd_vi_pt_init(pt, policy, pool, 0x40000000, 64, 4, 4);
+    result += (unsigned)amd_vi_pt_map_unity(pt);
+    result += (unsigned)amd_vi_pt_map(pt, 0x10000, 0x80000000u, 0x3000, AMD_VI_PERM_READ | AMD_VI_PERM_WRITE);
+    result += (unsigned)amd_vi_pt_unmap(pt, 0x11000, 0x1000);
     result += (unsigned)amd_vi_pt_lookup(pt, 0x10000, &spa, &perms);
     result += (unsigned)amd_vi_pt_status_name(AMD_VI_PT_OK)[0];
 

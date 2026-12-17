@@ -544,14 +544,17 @@ static void own_memory_is_private(void)
     reset(&c);
     CHECK(amd_vi_pt_policy_init(&policy, 48) == AMD_VI_PT_OK);
     CHECK(amd_vi_enable_add_private(&c, &policy) == AMD_VI_PT_OK && policy.count == 4);
-    CHECK(amd_vi_pt_init(&pt, pool, UINT64_C(0x40000000), 8, 4, 4) == AMD_VI_PT_OK);
-    CHECK(amd_vi_pt_map(&pt, &policy, 0x10000, DEVTAB_SPA, 0x1000, 3) == AMD_VI_PT_PRIVATE_FRAME);
-    CHECK(amd_vi_pt_map(&pt, &policy, 0x10000, DEVTAB_SPA + 0x1ff000, 0x1000, 3) == AMD_VI_PT_PRIVATE_FRAME);
-    CHECK(amd_vi_pt_map(&pt, &policy, 0x10000, RING_SPA, 0x1000, 1) == AMD_VI_PT_PRIVATE_FRAME);
-    CHECK(amd_vi_pt_map(&pt, &policy, 0x10000, EVENT_SPA + 0x1000, 0x1000, 2) == AMD_VI_PT_PRIVATE_FRAME);
-    CHECK(amd_vi_pt_map(&pt, &policy, 0x10000, CELL_SPA & ~UINT64_C(0xfff), 0x1000, 3) == AMD_VI_PT_PRIVATE_FRAME);
-    CHECK(amd_vi_pt_map(&pt, &policy, 0x10000, DEVTAB_SPA - 0x1000, 0x1000, 3) == AMD_VI_PT_OK);
-    CHECK(amd_vi_pt_map(&pt, &policy, 0x11000, CELL_SPA + 0xff8, 0x1000, 3) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_init(&pt, &policy, pool, UINT64_C(0x40000000), 8, 4, 4) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_map(&pt, 0x10000, DEVTAB_SPA, 0x1000, 3) == AMD_VI_PT_PRIVATE_FRAME);
+    CHECK(amd_vi_pt_map(&pt, 0x10000, DEVTAB_SPA + 0x1ff000, 0x1000, 3) == AMD_VI_PT_PRIVATE_FRAME);
+    CHECK(amd_vi_pt_map(&pt, 0x10000, RING_SPA, 0x1000, 1) == AMD_VI_PT_PRIVATE_FRAME);
+    CHECK(amd_vi_pt_map(&pt, 0x10000, EVENT_SPA + 0x1000, 0x1000, 2) == AMD_VI_PT_PRIVATE_FRAME);
+    CHECK(amd_vi_pt_map(&pt, 0x10000, CELL_SPA & ~UINT64_C(0xfff), 0x1000, 3) == AMD_VI_PT_PRIVATE_FRAME);
+    CHECK(amd_vi_pt_map(&pt, 0x10000, DEVTAB_SPA - 0x1000, 0x1000, 3) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_map(&pt, 0x11000, CELL_SPA + 0xff8, 0x1000, 3) == AMD_VI_PT_OK);
+    /* Once a tree exists the areas can no longer be added: a caller that
+     * forgot them finds out by name instead of running unprotected. */
+    CHECK(amd_vi_enable_add_private(&c, &policy) == AMD_VI_PT_POLICY_SEALED && policy.count == 4);
     CHECK(amd_vi_enable_add_private(NULL, &policy) == AMD_VI_PT_NULL_ARGUMENT);
     CHECK(amd_vi_enable_add_private(&c, NULL) == AMD_VI_PT_NULL_ARGUMENT);
 }

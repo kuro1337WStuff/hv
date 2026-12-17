@@ -219,8 +219,10 @@ static inline AmdViEnableStatus amd_vi_check_capability(const AmdViIommu *iommu,
  * Add the unit's own memory areas to a domain policy as hypervisor-private:
  * a device that could write the Device Table, the command buffer, the event
  * log or the completion cell could undo its own confinement. Call for every
- * policy whose tree is reachable through this unit.
- * @return the amd_vi_pt_policy_add_private result of the first failure.
+ * policy whose tree will be reachable through this unit, before the tree is
+ * created: amd_vi_pt_init seals the policy.
+ * @return OK, NULL_ARGUMENT, or the amd_vi_pt_policy_add_private result of
+ *         the first failure (POLICY_SEALED when a tree already exists).
  */
 static inline AmdViPtStatus amd_vi_enable_add_private(const AmdViEnableConfig *config, AmdViPtPolicy *policy)
 {
