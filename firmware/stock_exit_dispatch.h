@@ -53,7 +53,8 @@ static inline const char *stock_exit_retire(UINT8 *vmcb, UINT32 svm_features)
 }
 
 /** Queue one hardware exception (EVENTINJ type 3) for the next VMRUN at the
- * current guest RIP, and drop that vector's intercept for that one entry
+ * current guest RIP (#BP and #OF: at the exit's nRIP, the return address
+ * the trap pushes), and drop that vector's intercept for that one entry
  * (stock_inject_vec) exactly as the proven re-injection path does. The
  * exception is handed to the guest event layer, the only writer of
  * EVENTINJ: stock_event_enter() puts it into VMCB 0A8h before the VMRUN.

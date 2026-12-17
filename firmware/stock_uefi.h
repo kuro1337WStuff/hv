@@ -546,7 +546,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&events,vmcb,&board.apic); if (event_stop) return event_stop; }
-        if (!stock_cpu_controls_ready(vmcb,vector5,&events)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        if (!stock_cpu_controls_ready(vmcb,vector5,&events)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;

@@ -87,6 +87,21 @@ int main(void)
         if (code==stock_exit_rows[i].last) break;
     }
     CHECK(routed==101+2); /* 101 requested vector bits + NPF + VMEXIT_INVALID */
+    /* The VINTR and IRET intercepts are per-entry requests of the event
+     * layer, not policy rows. With the bit of the entry just left added to
+     * vector 3, exactly that one code becomes requested and reaches the
+     * handler of its kind. */
+    static const struct { unsigned bit; UINT64 code; int kind; } dynamic[]={{4,0x64,StockExitVintr},{20,0x74,StockExitNmiWindow}};
+    CHECK(STOCK_EVENT_DYNAMIC_INTERCEPTS==((1u<<4)|(1u<<20)));
+    for (unsigned i=0;i<2;++i) {
+        UINT32 entry[6]; unsigned widened=0;
+        memcpy(entry,policy,sizeof(entry)); entry[3]|=1u<<dynamic[i].bit;
+        for (UINT64 code=0;code<0x500;++code) widened+=stock_policy_requested(code,entry)!=stock_policy_requested(code,policy);
+        CHECK(widened==1 && stock_policy_requested(dynamic[i].code,entry));
+        FIELD(UINT64,ExitCode)=dynamic[i].code; seen.calls=0; seen.kind=-1;
+        r=stock_exit_dispatch(stubs,entry,&seen,vmcb,regs);
+        CHECK(r.outcome==StockOutcomeAdvance && seen.calls==1 && seen.kind==dynamic[i].kind);
+    }
     seen.calls=0;
     /* 4. A kind without an owner is contained, and the table check sees it. */
     StockExitHandler holed[StockExitKindCount];
