@@ -22,15 +22,20 @@
  *   --target-ms N calibrate each batch to at least N ms (default 40)
  *   --batches N   timed batches per workload, 1..31 (default 7)
  *   --only NAME   run one workload
- *   log-path      also append every line to this file
+ *   log-path      also append every line to this file; a log that cannot
+ *                 be opened or flushed to disk is a FAIL
  * Exit code: 0 PASS (either arm), 1 FAIL.
  *
  * Wire requests under the hypervisor, in order (each is one HV:WIRE serial
  * receipt): establish; exit count (slot 32); profile=on only: slot-33
  * requests around every workload, then the DUMP request that makes the
  * hypervisor print its HV:XPROF table with MARK=HVBENCH_MARK_END; exit
- * count (slot 32); retire. The run is complete on the serial side when
- *   profile=on : the HV:XPROF:END line of the dump with that mark is out;
+ * count (slot 32); retire. The retire is sent only after the log file,
+ * HVBENCH_END line included, has been flushed to disk, so it is the last
+ * thing a run does that a serial watcher can see. The run is complete on
+ * the serial side when
+ *   profile=on : the HV:XPROF:END line of the dump with that mark is out,
+ *                then an accepted exit count and the accepted retire;
  *   otherwise  : the second exit count was accepted with sequence 2
  *                (RCX=8000002000000000) and the retire after it. That
  *                fixed RCX holds for --no-profile with an undisturbed
@@ -68,6 +73,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <intrin.h>
+#include <io.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -428,7 +434,7 @@ int main(int argc, char **argv)
     }
     if (log_path) {
         g_log = fopen(log_path, "a");
-        if (!g_log) fprintf(stderr, "hvbench: cannot open %s\n", log_path);
+        if (!g_log) { fprintf(stderr, "hvbench: cannot open %s\n", log_path); return 1; } /* before any wire request */
     }
     for (i = 0; i < sizeof workloads / sizeof workloads[0]; ++i)
         if (workloads[i].run == work_sleep) workloads[i].min_units = workloads[i].max_units = idle_ms;
@@ -482,17 +488,26 @@ int main(int argc, char **argv)
              read_cost.qpc, g_qpc_hz, qpc_ns(read_cost.qpc), read_cost.tsc);
         if (!wire_call(0, STOCK_XPROF_OP_DUMP, HVBENCH_MARK_END, 0, &rax)) g_fail = 1;
     }
-    if (g_wire == WIRE_OK) {
-        if (!wire_op(HV_WIRE_SLOT_DIAG, 0, 0, 0, &exits_end, 1)) g_fail = 1;
-        wire_raw(wire_pack(HV_WIRE_SLOT_SESSION, 0, 1), HV_WIRE_CLASS_DIAG, HV_WIRE_VERSION, &rax); /* retire */
-    }
+    if (g_wire == WIRE_OK && !wire_op(HV_WIRE_SLOT_DIAG, 0, 0, 0, &exits_end, 1)) g_fail = 1;
     if (!done) g_fail = 1;
+    /* wire_requests counts the retire that follows this line */
     emit("HVBENCH_END v=1 result=%s arm=%s profile=%s workloads=%u wire_requests=%llu hv_exits_end=%llu "
          "run_qpc_ns=%.0f run_tsc_cycles=%llu tsc_hz_est=%.0f\n",
-         g_fail ? "FAIL" : "PASS", g_wire == WIRE_OK ? "hv" : "nohv", profile, done, g_requests, exits_end,
+         g_fail ? "FAIL" : "PASS", g_wire == WIRE_OK ? "hv" : "nohv", profile, done,
+         g_requests + (g_wire == WIRE_OK ? 1u : 0u), exits_end,
          qpc_ns((UINT64)(q1.QuadPart - q0.QuadPart)), tsc1 - tsc0,
          q1.QuadPart > q0.QuadPart ? (double)(tsc1 - tsc0) * (double)g_qpc_hz / (double)(q1.QuadPart - q0.QuadPart) : 0.0);
     fflush(stdout);
-    if (g_log && fclose(g_log) != 0) fprintf(stderr, "hvbench: log write failed\n");
+    /* The retire is the receipt a serial watcher waits for. Send it only when the log is on disk
+     * (FlushFileBuffers through _commit): whoever sees it may stop the machine without losing the
+     * log. Without it the watcher times out, which is the right outcome for a run with no log. */
+    if (g_log && (fflush(g_log) != 0 || _commit(_fileno(g_log)) != 0)) {
+        fprintf(stderr, "hvbench: log write failed\n");
+        fclose(g_log);
+        return 1;
+    }
+    if (g_wire == WIRE_OK)
+        wire_raw(wire_pack(HV_WIRE_SLOT_SESSION, 0, 1), HV_WIRE_CLASS_DIAG, HV_WIRE_VERSION, &rax); /* retire */
+    if (g_log) fclose(g_log);
     return g_fail ? 1 : 0;
 }

@@ -24,6 +24,9 @@ static char serial[1 << 20];
 static size_t serial_len;
 static int hv_present, slot33_refused;
 static UINT64 steal_at, refuse_from, wire_calls, last_count_rcx, accepted_receipts;
+static const char *bench_log; /* the running benchmark's log file */
+static int retire_after_end;  /* at the retire request that file, read back from disk, already ended the run */
+static char log_text[1 << 20];
 
 static void stock_uart(const char *s)
 {
@@ -63,6 +66,13 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
 {
     UINT64 rax = 1, rcx = rcx_packed, rdx = rdx_operand, r8 = r8_operand, r10 = HV_WIRE_SENTINEL, r11 = r11_tag;
     if (hv_present) {
+        if (rcx_packed == stock_wire_pack(HV_WIRE_SLOT_SESSION, 0, 1)) { /* the retire: the watcher's end marker */
+            FILE *f = fopen(bench_log, "rb");
+            size_t n = f ? fread(log_text, 1, sizeof log_text - 1, f) : 0;
+            if (f) fclose(f);
+            log_text[n] = 0;
+            retire_after_end = strstr(log_text, "\nHVBENCH_END v=1 result=") != NULL;
+        }
         if (++wire_calls == steal_at) { session.tag ^= 1; } /* another client took the single session */
         exit_begin(0x72);
         if ((slot33_refused || (refuse_from && wire_calls >= refuse_from)) && rcx >> 58 == HV_WIRE_SLOT_EXIT_PROFILE) {
@@ -97,7 +107,6 @@ UINT64 hvb_rdtsc_lfence_loop(UINT64 count)
     return 0;
 }
 
-static char log_text[1 << 20];
 static int run_bench(const char *log_path, int present, UINT64 steal, const char *mode)
 {
     char *argv[] = { "hvbench", "--quick", "--target-ms", "1", (char *)log_path, (char *)mode, 0 };
@@ -111,6 +120,7 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     last_count_rcx = 0; accepted_receipts = 0; fast_entries = 0; fast_retired = 0;
     g_log = NULL; g_seq = 0; g_requests = 0; g_wire = WIRE_NOHV; g_fail = 0; g_profile = 0; g_reestablished = 0;
     remove(log_path);
+    bench_log = log_path; retire_after_end = 0;
     exit_end(); /* first guest entry */
     rc = hvbench_main(mode ? 6 : 5, argv);
     f = fopen(log_path, "rb");
@@ -182,6 +192,10 @@ int main(int argc, char **argv)
     CHECK(save(fixtures, "hvbench-sim-hv.txt", log_text) && save(fixtures, "hvbench-sim-serial.txt", serial));
     CHECK(line_of("HVBENCH_RUN v=1 arm=hv wire=accepted profile=on "));
     CHECK(line_of("HVBENCH_END v=1 result=PASS arm=hv profile=on workloads=8 "));
+    /* the serial end marker (retire) is not sent before the complete log is in the file */
+    CHECK(retire_after_end && accepted_receipts == wire_calls);
+    line = line_of("HVBENCH_END v=1 ");
+    CHECK(field(line, "wire_requests", &v) && v == wire_calls); /* counts the retire that follows the line */
     /* the slot-32 exit counter at start and end brackets the run */
     line = line_of("HVBENCH_RUN v=1 ");
     CHECK(field(line, "hv_exits_start", &v) && v == 2); /* establish + this count */
@@ -275,6 +289,7 @@ int main(int argc, char **argv)
     CHECK(strstr(serial, "HV:WIRE:RCX=8000002000000000:R10=4856523341435054:RAX="));
     CHECK(!stock_exit_profile.marked && !stock_exit_profile.latched && !stock_exit_profile.serial_request);
     CHECK(accepted_receipts == 4 && last_count_rcx == 0x8000002000000000ull && !session.valid);
+    CHECK(retire_after_end);
 
     /* ---- slot 33 refused (profile compiled out below): falls back to a timing pass, same end marker ---- */
     slot33_refused = 1;
@@ -284,6 +299,14 @@ int main(int argc, char **argv)
     CHECK(line_of("HVBENCH_END v=1 result=PASS arm=hv profile=unavailable workloads=8 wire_requests=5 "));
     CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == 8 && !strstr(log_text, "HVBENCH_X") && !strstr(serial, "HV:XPROF"));
     CHECK(accepted_receipts == 4 && last_count_rcx == 0x8000002000000000ull && stock_wire_stats.session_gen == 1);
+
+    /* ---- a log that cannot be opened: FAIL before the first wire request, so no end marker
+     *      can appear on the serial port for a run whose log does not exist ---- */
+    {
+        char *bad[] = { "hvbench", "--quick", "build\\hvbench-no-such-directory\\run.log", 0 };
+        wire_calls = 0; serial_len = 0; serial[0] = 0; hv_present = 1; g_log = NULL;
+        CHECK(hvbench_main(3, bad) == 1 && wire_calls == 0 && serial_len == 0);
+    }
 
     /* ---- no hypervisor: same workload lines, no profile lines ---- */
     CHECK(run_bench(log_path, 0, 0, 0) == 0);
