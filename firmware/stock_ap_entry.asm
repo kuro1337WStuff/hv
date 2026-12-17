@@ -19,7 +19,8 @@ StockApRows      DWORD 8            ; capacity of StockApTable in rows
 StockApCount     DWORD 0            ; rows in use
 ALIGN 16
 ; 10-byte pseudo-descriptor of the shared fail-stop IDT (selector 18h gates,
-; IST 0) that covers an AP from its first stack use until it loads its own.
+; IST 0: the handler runs on the interrupted stack) that covers an AP from
+; its first stack use until its own TSS is in TR and it loads its own IDT.
 StockApEarlyIdtr WORD 0
                  QWORD 0
 
@@ -36,6 +37,27 @@ StockApEarlyIdtr WORD 0
 ; A processor with no row, or whose row is already claimed, halts here with
 ;   interrupts off and touches no memory other than the table.
 ; Clobbers: everything; nothing is preserved.
+;
+; Exception and NMI coverage of an AP, in order (maskable interrupts are
+; off throughout; SMI and INIT are not covered by any IDT):
+;  1. STARTUP IPI .. the LIDT below: no usable IDT and no stack. IDTR is
+;     what INIT left (base 0, limit FFFFh, APM vol. 2 Table 14-1), which in
+;     long mode is not a table of 64-bit gates, and RSP is not a stack. An
+;     exception or NMI here cannot be delivered and ends in a shutdown of
+;     this processor (triple fault, APM vol. 2 §8.2.9). This window cannot
+;     be closed from here: a handler needs a stack, and a stack is only
+;     known after the row is claimed. It is kept short: the start page and
+;     the instructions up to the LIDT, which touch only the start page
+;     (checked mapped by the BSP) and this file's data (written by the BSP
+;     through the same page tables before the first STARTUP IPI). The BSP
+;     sees such a processor only as TIMEOUT:NO START. What the machine
+;     underneath does on an AP shutdown is not known from reading.
+;  2. the LIDT below .. the LIDT in StockApLoadTables: StockApEarlyIdtr.
+;     Its gates have IST = 0, so a handler needs no TSS and runs on the
+;     row's stack. Selector 18h is the 64-bit code descriptor in both the
+;     start page's GDT and the processor's own GDT.
+;  3. after the LIDT in StockApLoadTables: the processor's own IDT, whose
+;     gates use IST1 of its own TSS. That IDT is loaded only after LTR.
 PUBLIC StockApEntry
 StockApEntry PROC
     mov eax, 1
@@ -73,13 +95,22 @@ StockApEntry ENDP
 ; of this processor's own GDT and IDT; R8W = selector of its 64-bit TSS.
 ; The GDT must hold a flat data descriptor at 10h and a 64-bit code
 ; descriptor at 18h (same selectors as the start page, so the return
-; address stays valid). Loads GDTR, IDTR, DS/ES/SS = 10h, FS/GS = 0, TR,
-; and CS = 18h through a far return. Clobbers RAX; preserves all else.
-; Precondition: interrupts off, called once per processor on its own stack.
+; address and the early IDT's gates stay valid), and an available 64-bit
+; TSS at the selector in R8W. Loads GDTR, DS/ES/SS = 10h, FS/GS = 0, TR,
+; then IDTR, and CS = 18h through a far return. Clobbers RAX; preserves
+; all else.
+; Precondition: interrupts off, called once per processor on its own
+; stack, with the early fail-stop IDT (IST 0 gates) loaded.
+; Order: the caller's IDT may name IST stacks, and an IST gate takes its
+; stack pointer from the TSS that TR selects (APM vol. 2 §8.9.4, §12.2.5).
+; Until LTR has run, TR is what INIT left (selector 0, base 0: Table 14-1),
+; which is not a TSS, so a gate with a non-zero IST index has no valid
+; stack to switch to. The new IDT is therefore loaded only after LTR; up
+; to that LIDT an exception or NMI still goes through the early IDT on
+; this stack.
 PUBLIC StockApLoadTables
 StockApLoadTables PROC
     lgdt fword ptr [rcx]
-    lidt fword ptr [rdx]
     mov eax, 10h
     mov ds, ax
     mov es, ax
@@ -88,6 +119,7 @@ StockApLoadTables PROC
     mov fs, ax
     mov gs, ax
     ltr r8w
+    lidt fword ptr [rdx]        ; IST gates only now that TR names the TSS
     pop rax
     push 18h
     push rax
