@@ -339,6 +339,9 @@ if /i "%~1"=="l2" (
   set "ISO=hv-npt-broadcast"
   set "CROSS_PROFILE=npt-broadcast"
 ) else if not "%~1"=="" (echo Unknown firmware profile: %~1 & exit /b 1)
+rem The fixture guest is written for one processor and has not been built with
+rem per-processor bring-up (HV_STOCK_SMP=1, below): refuse the combination.
+if defined STOCK_FIXTURE if "%HV_STOCK_SMP%"=="1" (echo The event fixture is not built with HV_STOCK_SMP=1. & exit /b 1)
 if defined STOCK_FIXTURE (
   set "CASE_FLAGS=%CASE_FLAGS% %STOCK_FIXTURE_FLAG%"
   set "EXTRA_ASM=%EXTRA_ASM% event_guest"
