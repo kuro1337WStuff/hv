@@ -265,6 +265,12 @@ static void start_order(void)
     fake.control = BIT(1) | BIT(8) | BIT(9) | BIT(10) | BIT(11);
     CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_OK && fake.violations == 0);
     expect_write(9, 0x0018, BIT(0) | BIT(2) | BIT(12));
+    /* CRW, bits 21:18 (page 220): the value read is to be ignored, and 0
+     * is what software may write. */
+    reset(&c);
+    fake.control = BIT(10) | BIT(18) | BIT(19) | BIT(20) | BIT(21);
+    CHECK(amd_vi_enable(&unit, &c) == AMD_VI_ENABLE_OK && fake.violations == 0);
+    expect_write(9, 0x0018, BIT(0) | BIT(2) | BIT(10) | BIT(12));
 
     /* Smaller table, larger rings, five levels where HATS says so. */
     reset(&c);

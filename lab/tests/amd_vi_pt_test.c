@@ -116,11 +116,10 @@ static void fresh(AmdViPt *pt, AmdViPtPolicy *policy, uint32_t pages, unsigned l
     memset(pt, 0, sizeof(*pt));
     CHECK(amd_vi_pt_init(pt, policy, pool, POOL_SPA, pages, level, max) == AMD_VI_PT_OK);
     CHECK(pt->pages_used == 1 && pt->root_level == level && leaves(pt) == 0);
-    CHECK(policy->sealed == 1 && pt->policy.sealed == 1 && pt->policy.count == policy->count &&
-          pt->policy.spa_bits == policy->spa_bits);
+    CHECK(policy->sealed == 1 && pt->rules.count == policy->count && pt->rules.spa_bits == policy->spa_bits);
     for (uint32_t i = 0; i < policy->count; ++i)
-        CHECK(pt->policy.spans[i].first == policy->spans[i].first && pt->policy.spans[i].last == policy->spans[i].last &&
-              pt->policy.spans[i].kind == policy->spans[i].kind && pt->policy.spans[i].perms == policy->spans[i].perms);
+        CHECK(pt->rules.spans[i].first == policy->spans[i].first && pt->rules.spans[i].last == policy->spans[i].last &&
+              pt->rules.spans[i].kind == policy->spans[i].kind && pt->rules.spans[i].perms == policy->spans[i].perms);
 }
 
 /* A policy with two hypervisor-private ranges: [1 MB, 2 MB) and one that
@@ -495,6 +494,27 @@ static void ivmd_ranges(void)
     CHECK(strcmp(amd_vi_pt_status_name(AMD_VI_PT_ADDRESS_WIDTH), "ADDRESS_WIDTH") == 0);
     CHECK(amd_vi_pt_policy_init(NULL, 48) == AMD_VI_PT_NULL_ARGUMENT);
     CHECK(amd_vi_pt_policy_init(&policy, 36) == AMD_VI_PT_OK);
+    /* The tables themselves must lie within the address width: the last
+     * pool page just beyond 2^36 is refused, just inside is accepted. */
+    memset(pool, 0xa5, sizeof(pool));
+    snapshot();
+    CHECK(amd_vi_pt_init(&pt, &policy, pool, BIT(40), 4, 4, 4) == AMD_VI_PT_POOL);
+    CHECK(amd_vi_pt_init(&pt, &policy, pool, BIT(36) - 0x3000, 4, 4, 4) == AMD_VI_PT_POOL);
+    CHECK(pt.root_level == 0 && policy.sealed == 0 && memcmp(pool_before, pool, sizeof(pool)) == 0);
+    CHECK(amd_vi_pt_init(&pt, &policy, pool, BIT(36) - 0x4000, 4, 4, 4) == AMD_VI_PT_OK);
+    CHECK(amd_vi_pt_policy_init(&policy, 36) == AMD_VI_PT_OK);
+    /* An object whose span count no policy function could have produced
+     * is not copied: the copy would run past the tree's own array. */
+    {
+        struct { AmdViPt pt; uint64_t canary[8]; } guarded;
+        memset(&guarded, 0x5a, sizeof(guarded));
+        policy.count = AMD_VI_PT_POLICY_MAX_SPANS + 1;
+        CHECK(amd_vi_pt_init(&guarded.pt, &policy, pool, POOL_SPA, POOL_PAGES, 4, 4) == AMD_VI_PT_POLICY_FULL);
+        CHECK(guarded.pt.root_level == 0 && guarded.pt.pages == NULL && policy.sealed == 0);
+        for (unsigned i = 0; i < 8; ++i) CHECK(guarded.canary[i] == UINT64_C(0x5a5a5a5a5a5a5a5a));
+        CHECK(guarded.pt.rules.count == UINT32_C(0x5a5a5a5a));
+        CHECK(amd_vi_pt_policy_init(&policy, 36) == AMD_VI_PT_OK);
+    }
     fresh(&pt, &policy, POOL_PAGES, 4, 4);
     REFUSED_MAP(&pt, 0x10000, BIT(36), 0x1000, R, SPA_RANGE);
     CHECK(amd_vi_pt_map(&pt, 0x10000, BIT(36) - 0x1000, 0x1000, R) == AMD_VI_PT_OK);
@@ -747,7 +767,7 @@ static void rules_are_fixed(void)
     CHECK(amd_vi_pt_policy_add_private(&policy, frame, 0x1000) == AMD_VI_PT_OK);
     REFUSED_MAP(&pt, 0x500000, 0x100000, 0x1000, R | W, PRIVATE_FRAME);
     CHECK(amd_vi_pt_map(&pt, 0x11000, frame + 0x1000, 0x1000, R) == AMD_VI_PT_OK);
-    CHECK(pt.policy.count == 2 && pt.policy.spans[0].first == 0x100000 && pt.policy.spans[1].first == 0x7f000000);
+    CHECK(pt.rules.count == 2 && pt.rules.spans[0].first == 0x100000 && pt.rules.spans[1].first == 0x7f000000);
 
     /* The late rule takes effect in a new tree made from a new policy. */
     fresh(&pt, &policy, POOL_PAGES, 4, 4);

@@ -60,13 +60,18 @@ enum {
 #define AMD_VI_CONTROL_ISOC          (UINT64_C(1) << 11)
 #define AMD_VI_CONTROL_CMD_BUF_EN    (UINT64_C(1) << 12)
 #define AMD_VI_CONTROL_BLK_STOP_MRK  (UINT64_C(1) << 41)  /* reset value 1 where supported */
+/** CRW, bits 21:18 (page 220): "Software may safely write 0h to this field,
+ * but should ignore the value read." Not judged on a read, written as 0. */
+#define AMD_VI_CONTROL_CRW           (UINT64_C(0xf) << 18)
 /** The five link settings the IVHD Flags recommend (Table 97). */
 #define AMD_VI_CONTROL_IVHD_BITS (AMD_VI_CONTROL_HT_TUN_EN | AMD_VI_CONTROL_PASS_PW | AMD_VI_CONTROL_RES_PASS_PW | \
                                   AMD_VI_CONTROL_COHERENT | AMD_VI_CONTROL_ISOC)
 /** Bits that may be set in a disabled unit's control register without the
- * start being refused: the link settings and the one feature that resets to
- * 1. Anything else was turned on by firmware and is not understood here. */
-#define AMD_VI_CONTROL_EXPECTED_BEFORE (AMD_VI_CONTROL_IVHD_BITS | AMD_VI_CONTROL_BLK_STOP_MRK)
+ * start being refused: the link settings, the one feature that resets to 1,
+ * and the field whose read value is to be ignored. Anything else was turned
+ * on by firmware and is not understood here; refusing it is this file's
+ * choice, not a rule of the specification. */
+#define AMD_VI_CONTROL_EXPECTED_BEFORE (AMD_VI_CONTROL_IVHD_BITS | AMD_VI_CONTROL_BLK_STOP_MRK | AMD_VI_CONTROL_CRW)
 
 /* Status register, MMIO 2020h (section 3.4.16, pages 254-256). */
 #define AMD_VI_STATUS_EVENT_LOG_RUN  (UINT64_C(1) << 3)
@@ -332,9 +337,12 @@ static inline AmdViEnableStatus amd_vi_queue_domain(AmdViUnit *unit, uint16_t do
  * 216); "CmdBufRun must be 0b to modify the command buffer registers
  * properly" (section 2.4, page 123). So clear enable bits alone do not
  * license step 3: both Run bits must read 0 as well. Status is read once;
- * a caller that expects the unit to drain may call again. PprLogRun and
- * GALogRun are not examined: this file writes none of those logs'
- * registers, and their enable bits are refused as unknown control bits.
+ * a caller that expects the unit to drain may call again. The text read
+ * for this file does not say that a Run bit clears when its enable bit is
+ * cleared; on a unit where it stays set the start is refused every time,
+ * and this file has no means to stop the unit. PprLogRun and GALogRun are
+ * not examined: this file writes none of those logs' registers, and their
+ * enable bits are refused as unknown control bits.
  *
  * Sequence, in this order (section 2.3.1):
  *  1. capability gate on the IVHD image (amd_vi_check_capability) and

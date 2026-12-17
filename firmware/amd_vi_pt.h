@@ -25,9 +25,10 @@
  *    to the memory block whether or not Unity is set);
  *  - reach the memory of an IVMD block that requires a unity mapping other
  *    than by the identity with the block's permissions: not at that DVA
- *    with another target, not from another DVA, and not removed (Table
- *    113, Unity: "virtual addresses must be the same value as physical
- *    addresses");
+ *    with another target, not from another DVA, and not removed. Table 113
+ *    says of Unity: "virtual addresses must be the same value as physical
+ *    addresses"; refusing a second DVA for that memory is this file's
+ *    reading of that sentence, on the strict side;
  *  - use, as DVA or as SPA, the MSI window FEE0_0000h-FEEF_FFFFh (a DMA
  *    there is an interrupt message, sections 2.1.4.2 and 2.2.9) or the
  *    HyperTransport special range FD_0000_0000h-FF_FFFF_FFFFh (section
@@ -47,11 +48,14 @@
  *
  * The rules are fixed before the first mapping. A policy is built first
  * (amd_vi_pt_policy_*), amd_vi_pt_init copies it into the tree and seals
- * the caller's object, and from then on no call changes the rules a tree
- * was created with: adding to a sealed policy is refused with
- * POLICY_SEALED, and map and unmap consult only the tree's own copy. A
- * rule that arrives late therefore cannot leave an earlier translation in
- * place that it would have refused; it needs a new policy and a new tree.
+ * the caller's object, and from then on no function of this file changes
+ * the rules a tree was created with: adding to a sealed policy is refused
+ * with POLICY_SEALED, and map and unmap consult only the tree's own copy,
+ * which has a type of its own (AmdViPtRules) that no policy function
+ * accepts. A rule that arrives late therefore cannot leave an earlier
+ * translation in place that it would have refused; it needs a new policy
+ * and a new tree. Code that writes the fields of an AmdViPt directly is
+ * outside what this file can promise.
  *
  * Requests are validated in full before the first entry is written; a
  * refused request changes nothing. Nothing here touches an IOMMU register
@@ -96,7 +100,7 @@ typedef enum {
     AMD_VI_PT_OK = 0,
     AMD_VI_PT_NULL_ARGUMENT,
     AMD_VI_PT_LEVEL,           /**< root level outside 1..max, or max outside 4..6 */
-    AMD_VI_PT_POOL,            /**< pool empty or its address not 4K aligned / wrapping */
+    AMD_VI_PT_POOL,            /**< pool empty, not 4K aligned, wrapping, or beyond the address width */
     AMD_VI_PT_ADDRESS_WIDTH,   /**< physical address width outside 13..52 */
     AMD_VI_PT_PERMISSION,      /**< permissions not READ, WRITE or both */
     AMD_VI_PT_EMPTY,           /**< zero length */
@@ -115,7 +119,7 @@ typedef enum {
     AMD_VI_PT_ALREADY_MAPPED,  /**< a page of the DVA range is already mapped */
     AMD_VI_PT_NOT_MAPPED,      /**< unmap of a page that is not mapped */
     AMD_VI_PT_POOL_EXHAUSTED,  /**< not enough free table pages for the request */
-    AMD_VI_PT_POLICY_FULL,     /**< policy holds AMD_VI_PT_POLICY_MAX_SPANS already */
+    AMD_VI_PT_POLICY_FULL,     /**< policy holds AMD_VI_PT_POLICY_MAX_SPANS already (or claims more) */
     AMD_VI_PT_POLICY_SEALED,   /**< a tree was created from the policy; it can no longer change */
     AMD_VI_PT_SPAN_CONFLICT    /**< a unity range overlaps a range it cannot coexist with */
 } AmdViPtStatus;
@@ -178,6 +182,16 @@ typedef struct {
     uint8_t sealed;    /**< 1 once a tree was created from it: every add is then refused */
 } AmdViPtPolicy;
 
+/** The rules of an existing tree: the content of the policy it was created
+ * from. A type of its own on purpose: no amd_vi_pt_policy_* function and no
+ * amd_vi_pt_init accepts it, so the tree's copy cannot be handed back to
+ * them by mistake. Written by amd_vi_pt_init only. */
+typedef struct {
+    AmdViSpan spans[AMD_VI_PT_POLICY_MAX_SPANS];
+    uint32_t count;
+    uint8_t spa_bits;  /**< IVinfo[PAsize] */
+} AmdViPtRules;
+
 /** One page table tree, bump-allocated from a caller-owned pool. */
 typedef struct {
     uint64_t *pages;      /**< host-virtual view of the pool, page_count * 512 entries */
@@ -185,7 +199,7 @@ typedef struct {
     uint32_t page_count;
     uint32_t pages_used;  /**< root included; pages are never returned */
     uint8_t root_level;   /**< the Device Table entry's Mode for this tree */
-    AmdViPtPolicy policy; /**< the tree's own copy of its rules, written by amd_vi_pt_init only */
+    AmdViPtRules rules;   /**< the tree's own copy of its rules */
 } AmdViPt;
 
 static inline int amd_vi_ranges_meet(uint64_t a_first, uint64_t a_last, uint64_t b_first, uint64_t b_last)
@@ -272,9 +286,11 @@ static inline AmdViPtStatus amd_vi_pt_policy_add(AmdViPtPolicy *policy, uint64_t
  * the Device Table, the IOMMU command buffer and event log, other guests.
  *
  * @param start, length  Byte range (SPA); rounded out to whole 4K pages.
- * @return OK; EMPTY, OVERFLOW; POLICY_SEALED once a tree was created from
- *         the policy; SPAN_CONFLICT when it overlaps a unity range already
- *         in the policy; POLICY_FULL. The policy is unchanged on refusal.
+ * @return OK; EMPTY, OVERFLOW; NULL_ARGUMENT; POLICY_SEALED once a tree
+ *         was created from the policy; ADDRESS_WIDTH for a policy whose
+ *         init was refused; SPAN_CONFLICT when it overlaps a unity range
+ *         already in the policy; POLICY_FULL. The policy is unchanged on
+ *         refusal.
  */
 static inline AmdViPtStatus amd_vi_pt_policy_add_private(AmdViPtPolicy *policy, uint64_t start, uint64_t length)
 {
@@ -318,8 +334,20 @@ static inline AmdViPtStatus amd_vi_pt_policy_add_private(AmdViPtPolicy *policy, 
  * that system software must give the device a translation for it, and the
  * DVA would be the caller's choice.
  *
- * @return OK, or NULL_ARGUMENT / POLICY_SEALED / OVERFLOW / SPA_RANGE /
- *         MSI_HOLE / HT_HOLE / SPAN_CONFLICT / POLICY_FULL. All or nothing:
+ * Which devices a block applies to is decided by its type, DeviceID fields
+ * and segment alone: a type 20h block applies to every device of every
+ * unit and segment (page 309: "to all devices in a system when IVMD type =
+ * 20h"), types 21h/22h to the DeviceIDs they name on their segment. The
+ * specification also says an IVMD "provides memory range information
+ * related to the IVHD that immediately precedes it" (section 5.2, page
+ * 290); the position of a block is not used here. Under that other
+ * reading a type 20h unity or exclusion block would give the identity
+ * mapping only to the devices of the preceding IVHD's unit, so this
+ * choice grants more where the two differ and restricts more for
+ * IR=IW=0 and LIMITED blocks.
+ *
+ * @return OK, or NULL_ARGUMENT / POLICY_SEALED / ADDRESS_WIDTH / OVERFLOW /
+ *         SPA_RANGE / MSI_HOLE / HT_HOLE / SPAN_CONFLICT / POLICY_FULL. All or nothing:
  *         on refusal the policy is exactly as before the call. A sealed
  *         policy is refused even when no block applies to the device.
  */
@@ -391,8 +419,9 @@ static inline uint64_t *amd_vi_pt_leaf_table(const AmdViPt *pt, uint64_t dva, un
 /**
  * Start an empty tree in a caller-owned pool and fix its rules.
  *
- * @param pt          Receives the tree state, including a copy of
- *                    @p policy that every later map and unmap consults.
+ * @param pt          Receives the tree state, including a copy of the
+ *                    rules of @p policy that every later map and unmap
+ *                    consults.
  * @param policy      The complete rules of the domain, from
  *                    amd_vi_pt_policy_init. Sealed on OK: later adds to it
  *                    are refused with POLICY_SEALED. A policy that is
@@ -408,9 +437,11 @@ static inline uint64_t *amd_vi_pt_leaf_table(const AmdViPt *pt, uint64_t dva, un
  *                    L translates DVAs below 2^(12+9L) (level 6: all).
  * @param max_level   4 + EFR[HATS] of the serving IOMMU: 4, 5 or 6.
  * @return OK; NULL_ARGUMENT, ADDRESS_WIDTH (the policy has no valid
- *         width), LEVEL, POOL. Only the root page is cleared; after a
- *         refusal @p pt is unusable (root_level 0) and @p policy is as it
- *         was.
+ *         width), POLICY_FULL (its span count exceeds what a policy can
+ *         hold: not an object the policy functions produced), LEVEL, POOL
+ *         (empty, misaligned, wrapping, or reaching beyond the policy's
+ *         address width). Only the root page is cleared; after a refusal
+ *         @p pt is unusable (root_level 0) and @p policy is as it was.
  */
 static inline AmdViPtStatus amd_vi_pt_init(AmdViPt *pt, AmdViPtPolicy *policy, uint64_t *pages, uint64_t pool_spa,
                                            uint32_t page_count, unsigned root_level, unsigned max_level)
@@ -424,25 +455,25 @@ static inline AmdViPtStatus amd_vi_pt_init(AmdViPt *pt, AmdViPtPolicy *policy, u
     pt->root_level = 0;
     if (!policy || !pages) return AMD_VI_PT_NULL_ARGUMENT;
     if (policy->spa_bits < 13 || policy->spa_bits > 52) return AMD_VI_PT_ADDRESS_WIDTH;
+    if (policy->count > AMD_VI_PT_POLICY_MAX_SPANS) return AMD_VI_PT_POLICY_FULL;
     if (max_level < 4 || max_level > 6 || root_level < 1 || root_level > max_level) return AMD_VI_PT_LEVEL;
     if (!page_count || (pool_spa & 0xfff) || !pool_spa ||
         pool_spa + (uint64_t)page_count * AMD_VI_PT_PAGE_BYTES - 1 < pool_spa ||
-        ((pool_spa + (uint64_t)page_count * AMD_VI_PT_PAGE_BYTES - 1) >> 52))
+        ((pool_spa + (uint64_t)page_count * AMD_VI_PT_PAGE_BYTES - 1) >> policy->spa_bits))
         return AMD_VI_PT_POOL;
     for (unsigned i = 0; i < AMD_VI_PT_ENTRIES; ++i) root[i] = 0;
     /* Field by field through a volatile pointer, so a freestanding build
      * keeps the loop instead of calling memcpy. */
     policy->sealed = 1;
-    spans = pt->policy.spans;
+    spans = pt->rules.spans;
     for (uint32_t i = 0; i < policy->count; ++i) {
         spans[i].first = policy->spans[i].first;
         spans[i].last = policy->spans[i].last;
         spans[i].kind = policy->spans[i].kind;
         spans[i].perms = policy->spans[i].perms;
     }
-    pt->policy.count = policy->count;
-    pt->policy.spa_bits = policy->spa_bits;
-    pt->policy.sealed = 1;
+    pt->rules.count = policy->count;
+    pt->rules.spa_bits = policy->spa_bits;
     pt->pages = pages;
     pt->pool_spa = pool_spa;
     pt->page_count = page_count;
@@ -494,18 +525,18 @@ static inline AmdViPtStatus amd_vi_pt_check_free(const AmdViPt *pt, uint64_t dva
 static inline AmdViPtStatus amd_vi_pt_check_map(const AmdViPt *pt, uint64_t dva, uint64_t spa, uint64_t length,
                                                 unsigned perms, uint64_t *needed)
 {
-    const AmdViPtPolicy *policy;
+    const AmdViPtRules *rules;
     uint64_t dva_last, spa_last, pool_last;
     AmdViPtStatus status;
     if (!pt || !pt->pages || !pt->root_level) return AMD_VI_PT_NULL_ARGUMENT;
-    policy = &pt->policy;
+    rules = &pt->rules;
     if (!perms || (perms & ~(unsigned)(AMD_VI_PERM_READ | AMD_VI_PERM_WRITE))) return AMD_VI_PT_PERMISSION;
     status = amd_vi_pt_check_dva(pt, dva, length, &dva_last);
     if (status != AMD_VI_PT_OK) return status;
     if (spa & 0xfff) return AMD_VI_PT_ALIGNMENT;
     if (spa + (length - 1) < spa) return AMD_VI_PT_OVERFLOW;
     spa_last = spa + (length - 1);
-    if (spa_last >> policy->spa_bits) return AMD_VI_PT_SPA_RANGE;
+    if (spa_last >> rules->spa_bits) return AMD_VI_PT_SPA_RANGE;
     if (amd_vi_ranges_meet(dva, dva_last, AMD_VI_MSI_HOLE_FIRST, AMD_VI_MSI_HOLE_LAST) ||
         amd_vi_ranges_meet(spa, spa_last, AMD_VI_MSI_HOLE_FIRST, AMD_VI_MSI_HOLE_LAST))
         return AMD_VI_PT_MSI_HOLE;
@@ -514,8 +545,8 @@ static inline AmdViPtStatus amd_vi_pt_check_map(const AmdViPt *pt, uint64_t dva,
         return AMD_VI_PT_HT_HOLE;
     pool_last = pt->pool_spa + (uint64_t)pt->page_count * AMD_VI_PT_PAGE_BYTES - 1;
     if (amd_vi_ranges_meet(spa, spa_last, pt->pool_spa, pool_last)) return AMD_VI_PT_TABLE_FRAME;
-    for (uint32_t i = 0; i < policy->count; ++i) {
-        const AmdViSpan *s = &policy->spans[i];
+    for (uint32_t i = 0; i < rules->count; ++i) {
+        const AmdViSpan *s = &rules->spans[i];
         const int target = amd_vi_ranges_meet(spa, spa_last, s->first, s->last);
         if (s->kind == AMD_VI_SPAN_UNITY) {
             /* The range is reached only by the identity: neither another
@@ -575,7 +606,7 @@ static inline void amd_vi_pt_commit_map(AmdViPt *pt, uint64_t dva, uint64_t spa,
  * @param perms   AMD_VI_PERM_READ, AMD_VI_PERM_WRITE or both.
  * @return OK, or the first failing check in this order: NULL_ARGUMENT,
  *         PERMISSION, EMPTY, ALIGNMENT, OVERFLOW, DVA_RANGE,
- *         SPA_RANGE, MSI_HOLE, HT_HOLE, TABLE_FRAME, then per policy span
+ *         SPA_RANGE, MSI_HOLE, HT_HOLE, TABLE_FRAME, then per span of its rules
  *         UNITY_CONFLICT / PRIVATE_FRAME / IVMD_FORBIDDEN /
  *         IVMD_PERMISSION, then ALREADY_MAPPED, POOL_EXHAUSTED.
  *
@@ -608,8 +639,8 @@ static inline AmdViPtStatus amd_vi_pt_map_unity(AmdViPt *pt)
     uint64_t total = 0;
     if (!pt || !pt->pages || !pt->root_level) return AMD_VI_PT_NULL_ARGUMENT;
     for (int commit = 0; commit < 2; ++commit) {
-        for (uint32_t i = 0; i < pt->policy.count; ++i) {
-            const AmdViSpan *s = &pt->policy.spans[i];
+        for (uint32_t i = 0; i < pt->rules.count; ++i) {
+            const AmdViSpan *s = &pt->rules.spans[i];
             const uint64_t length = s->last - s->first + 1;
             uint64_t needed;
             AmdViPtStatus status;
@@ -647,8 +678,8 @@ static inline AmdViPtStatus amd_vi_pt_unmap(AmdViPt *pt, uint64_t dva, uint64_t 
     if (!pt || !pt->pages || !pt->root_level) return AMD_VI_PT_NULL_ARGUMENT;
     status = amd_vi_pt_check_dva(pt, dva, length, &last);
     if (status != AMD_VI_PT_OK) return status;
-    for (uint32_t i = 0; i < pt->policy.count; ++i) {
-        const AmdViSpan *s = &pt->policy.spans[i];
+    for (uint32_t i = 0; i < pt->rules.count; ++i) {
+        const AmdViSpan *s = &pt->rules.spans[i];
         if (s->kind == AMD_VI_SPAN_UNITY && amd_vi_ranges_meet(dva, last, s->first, s->last))
             return AMD_VI_PT_UNITY_REQUIRED;
     }

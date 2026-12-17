@@ -230,7 +230,7 @@ static void every_kind(void)
     at = ivhd(&t, 0x40, 0x20, 0x0002, BASE, 0);
     e4(&t, 2, 0x0008, 0x01);
     e4(&t, 0, 0, 0);
-    alias(&t, 0x42, 0x0110, 0x02, 0x0100);
+    alias(&t, 0x42, 0x0110, 0x02, 0x0008);
     ext(&t, 0x46, 0x0120, 0x04, UINT32_C(0x80000001));
     ext(&t, 0x47, 0x0200, 0x08, 0); e4(&t, 4, 0x02ff, 0);
     hid = t.n;
@@ -254,7 +254,7 @@ static void every_kind(void)
     CHECK(d.iommus[1].mmio_base == UINT64_C(0xfd300000));
     CHECK(d.scopes[0].kind == AMD_VI_SCOPE_SELECT && d.scopes[0].first == 8 && d.scopes[0].last == 8 &&
           d.scopes[0].dte_setting == 0x01);
-    CHECK(d.scopes[1].kind == AMD_VI_SCOPE_ALIAS_SELECT && d.scopes[1].source_id == 0x0100);
+    CHECK(d.scopes[1].kind == AMD_VI_SCOPE_ALIAS_SELECT && d.scopes[1].source_id == 0x0008);
     CHECK(d.scopes[2].kind == AMD_VI_SCOPE_EXT_SELECT && d.scopes[2].ext_setting == UINT32_C(0x80000001));
     CHECK(d.scopes[3].kind == AMD_VI_SCOPE_EXT_RANGE && d.scopes[3].first == 0x0200 && d.scopes[3].last == 0x02ff);
     CHECK(d.scopes[4].kind == AMD_VI_SCOPE_ACPI_HID && d.scopes[4].source_id == 0x00a8 &&
@@ -269,8 +269,11 @@ static void every_kind(void)
     CHECK(d.unity[2].type == 0x20 && d.unity[2].flags == 0 && d.unity[2].first == 0 && d.unity[2].last == 0xffff &&
           d.unity[2].pci_segment == 0 && d.unity[2].start == UINT64_C(0xfed80000));
 
-    CHECK(amd_vi_ivrs_find_device(&d, 0, 0x0110, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x0100 &&
+    CHECK(amd_vi_ivrs_find_device(&d, 0, 0x0110, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x0008 &&
           f.dte_setting == 0x02);
+    /* The alias target is itself a listed device with its own settings. */
+    CHECK(amd_vi_ivrs_find_device(&d, 0, 0x0008, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x0008 &&
+          f.dte_setting == 0x01);
     CHECK(amd_vi_ivrs_find_device(&d, 0, 0x0120, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x0120 &&
           f.ext_setting == UINT32_C(0x80000001));
     CHECK(amd_vi_ivrs_find_device(&d, 0, 0x0280, &f) == AMD_VI_LOOKUP_FOUND && f.scope == 3);
@@ -392,7 +395,20 @@ static void f_alias_beside_range(Tab *t)
     e4(t, 3, 0x100, 0); e4(t, 4, 0x17f, 0);
     alias(t, 0x42, 0x180, 0, 0x100);            /* the alias target is a member of the range: no overlap */
     special(t, 0, 1, 0x180, 1);                 /* a special device's source is not a member */
-    alias(t, 0x43, 0x181, 0, 0x08); e4(t, 4, 0x1ff, 0);
+    alias(t, 0x43, 0x181, 0, 0x17f); e4(t, 4, 0x1ff, 0);
+}
+/* Section 5.2.2.1: a DeviceID used as an alias must be in the device list
+ * as a select or a range. */
+static void f_alias_target_unlisted(Tab *t) { e4(t, 2, 0x100, 0); alias(t, 0x42, 0x110, 0, 0x108); }
+static void f_alias_target_is_alias(Tab *t) { alias(t, 0x42, 0x110, 0, 0x111); alias(t, 0x42, 0x111, 0, 0x100); e4(t, 2, 0x100, 0); }
+static void f_alias_target_in_itself(Tab *t) { e4(t, 2, 0x200, 0); alias(t, 0x43, 0x100, 0, 0x100); e4(t, 4, 0x107, 0); }
+static void f_alias_target_special(Tab *t) { e4(t, 2, 0x200, 0); special(t, 0, 1, 0x108, 1); alias(t, 0x42, 0x110, 0, 0x108); }
+static void f_alias_target_later(Tab *t)
+{
+    alias(t, 0x42, 0x110, 0, 0x108);            /* the target's own entry may follow */
+    alias(t, 0x43, 0x120, 0, 0x300); e4(t, 4, 0x12f, 0);
+    ext(t, 0x46, 0x108, 0, 0);
+    e4(t, 3, 0x300, 0); e4(t, 4, 0x3ff, 0);
 }
 /* Entries that are not aliases: a select inside a range, an extended
  * select inside both. */
@@ -458,7 +474,20 @@ static void block_negatives(void)
         AmdViDeviceScope f;
         CHECK(amd_vi_ivrs_find_device(&d, 0, 0x17f, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x17f);
         CHECK(amd_vi_ivrs_find_device(&d, 0, 0x180, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x100);
-        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x181, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x08);
+        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x181, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x17f);
+        /* An alias whose target no select or range entry includes: not
+         * listed at all, listed only as another alias, inside its own
+         * alias range, or only the source of a special device. Refused at
+         * the alias entry. Order within the block does not matter. */
+        one_block(&t, 1, 0, 0x10, f_alias_target_unlisted); REFUSED_AT(&t, ALIAS_TARGET, 76);
+        one_block(&t, 1, 0, 0x10, f_alias_target_is_alias); REFUSED_AT(&t, ALIAS_TARGET, 72);
+        one_block(&t, 1, 0, 0x10, f_alias_target_in_itself); REFUSED_AT(&t, ALIAS_TARGET, 76);
+        one_block(&t, 1, 0, 0x10, f_alias_target_special); REFUSED_AT(&t, ALIAS_TARGET, 84);
+        one_block(&t, 1, 0, 0x10, f_alias_target_later); CHECK(amd_vi_ivrs_parse(t.b, t.n, &d) == AMD_VI_IVRS_OK);
+        CHECK(d.scope_count == 4 && d.scope_overlaps == 0);
+        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x110, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x108);
+        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x108, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x108);
+        CHECK(amd_vi_ivrs_find_device(&d, 0, 0x125, &f) == AMD_VI_LOOKUP_FOUND && f.source_id == 0x300);
         /* Entries that are not aliases may overlap; each overlapping entry
          * is counted once and the last one supplies the settings, never a
          * different source. */
@@ -469,9 +498,15 @@ static void block_negatives(void)
               f.source_id == 0x180 && f.dte_setting == 0x04 && f.ext_setting == UINT32_C(0x80000000));
     }
     /* A superseded block is not kept, so its entries are not compared with
-     * each other; the block that is kept decides. */
+     * each other and its pads are not counted; the block that is kept
+     * decides. */
     header(&t, 1, EFR);
-    at = ivhd(&t, 0x10, 0, 2, BASE, 0); f_alias_in_range(&t); end_block(&t, at);
+    at = ivhd(&t, 0x10, 0, 2, BASE, 0); e4(&t, 0, 0, 0); f_alias_in_range(&t); e4(&t, 0, 0, 0); end_block(&t, at);
+    at = ivhd(&t, 0x11, 0, 2, BASE, 0); f_select(&t); e4(&t, 0, 0, 0); end_block(&t, at);
+    seal(&t); CHECK(amd_vi_ivrs_parse(t.b, t.n, &d) == AMD_VI_IVRS_OK && d.superseded_blocks == 1);
+    CHECK(d.pad_entries == 1 && d.scope_count == 1);
+    header(&t, 1, EFR);
+    at = ivhd(&t, 0x10, 0, 2, BASE, 0); f_alias_target_unlisted(&t); end_block(&t, at);
     at = ivhd(&t, 0x11, 0, 2, BASE, 0); f_select(&t); end_block(&t, at);
     seal(&t); CHECK(amd_vi_ivrs_parse(t.b, t.n, &d) == AMD_VI_IVRS_OK && d.superseded_blocks == 1);
     header(&t, 1, EFR);
