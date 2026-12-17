@@ -195,6 +195,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
+        STOCK_XPROF_ENTER(run); /* stock_exit_profile.h: closes the previous exit's interval */
         StockEntryResult entered=stock_switch_enter(vmcb,xs,xcr0,&board.apic.tpr);
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++run->entries;
@@ -219,6 +220,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
+        STOCK_XPROF_EXIT(reason); /* per-EXITCODE count; same total as the line above */
         /* CR8 intercepts are very frequent in Windows memory-management
          * loops. Retire them before the clock/APIC/RTC work; sample wall
          * time every 256 entries so timers still progress. */
@@ -524,6 +526,7 @@ static const char *run_standalone_l2(void *reservation)
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
+    STOCK_XPROF_STOP(); /* serial HV:XPROF table of the whole run */
     pkg_observe("ENTRIES ",run.entries);
     if (run.entries) {
         pkg_observe("EXIT ",run.exitcode); pkg_observe("INFO1 ",run.info1);
