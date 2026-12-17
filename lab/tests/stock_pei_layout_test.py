@@ -1,0 +1,116 @@
+"""Run: python lab/tests/stock_pei_layout_test.py (requires #363 build/w01/W01CODE.FD)."""
+from hashlib import sha256
+from pathlib import Path
+import re
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'firmware'))
+import stock_pei_layout as layout
+
+
+def replace(data, offset, fragment):
+    result = bytearray(data)
+    result[offset:offset + len(fragment)] = fragment
+    return result
+
+
+class StockPeiLayoutTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with (ROOT / 'build/w01/W01CODE.FD').open('rb') as f:
+            cls.code = f.read(0x37c001)
+        cls.report = layout.inspect(cls.code)
+        cls.compact = memoryview(cls.code)[:0x348000]
+        cls.pei, _ = layout._extract(cls.compact)
+
+    def test_artifact_anchors(self):
+        # SEC entry is from SECFV.Fv.map; PEI anchors are the separate #363
+        # readback, not claimed to come from a missing PEI linker map.
+        r = self.report
+        self.assertEqual(r['sec_entry_gpa'], 0xfffd44d4)
+        self.assertEqual((r['pei_gpa'], r['pei_bytes'], r['pei_entry_gpa']), (0x830000, 0xd0000, 0x83703c))
+        self.assertEqual(r['pei_sha256'], 'd1bfc396a32eafa7f9d1782328bee2c79511601676a4b4edf128f1a8e692d079')
+        self.assertEqual((r['pei_expanded_offset'], r['lzma_code_offset']), (0x80, 0xa8))
+        modules = {m['ffs_guid']: m for m in r['modules']}
+        self.assertEqual(len(modules), 10)
+        core = modules['52c05b14-0b98-496c-bc3b-04b50211d680']
+        self.assertEqual((core['ui'], core['image_gpa'], core['entry_gpa']), ('PeiCore', 0x830140, 0x83703c))
+        self.assertEqual(core['image_sha256'], '9228c47bfd196c599a15bfbb164e5e1b128d5481cc802c7b92f3eb0aabf885b0')
+        actual = [(i['start'], i['end'], i['kind']) for i in r['intervals']
+                  if i.get('ffs_guid') == core['ffs_guid'] and 'characteristics' in i]
+        self.assertEqual(actual, [(0x830380, 0x8371c0, 'exec'), (0x8371c0, 0x837880, 'write'),
+                                  (0x837880, 0x837940, 'read')])
+        self.assertTrue(any(i['start'] == 0x837d00 and i['kind'] == 'exec'
+                            and modules[i['ffs_guid']]['ui'] == 'PcdPeim' for i in r['intervals']))
+
+    def test_partition_and_mixed_pages(self):
+        rows = self.report['intervals']
+        self.assertEqual((rows[0]['start'], rows[-1]['end']), (0x830000, 0x900000))
+        self.assertTrue(all(r['start'] < r['end'] for r in rows))
+        self.assertTrue(all(a['end'] == b['start'] for a, b in zip(rows, rows[1:])))
+        self.assertEqual(rows[-1]['kind'], 'erased')
+        pages = self.report['pages']
+        self.assertEqual([p['gpa'] for p in pages], list(range(0x830000, 0x900000, 4096)))
+        self.assertEqual([p['gpa'] for p in pages if p['classification'] == 'mixed-exec-write'],
+                         [0x837000, 0x839000, 0x83a000, 0x83c000, 0x84a000, 0x84d000,
+                          0x84f000, 0x85d000, 0x865000])
+        self.assertEqual(pages[-1]['kinds'], ['erased'])
+        self.assertIn('pe-headers', pages[0]['kinds'])
+        self.assertNotIn('write', pages[0]['kinds'])
+        self.assertEqual(pages[0]['classification'], 'exec-with-nontext')
+        for i, p in enumerate(pages):
+            self.assertEqual(p['sha256'], sha256(self.pei[i*4096:(i+1)*4096]).hexdigest())
+            self.assertEqual(p['classification'] == 'text-only', p['kinds'] == ['exec'])
+
+    def test_c_pins_are_whole_exec_pages(self):
+        # Independent of the generator's per-page kinds: select from the raw
+        # section intervals, then compare against bytes of the expanded volume.
+        rows = re.findall(r'\{0x([0-9a-f]+)ULL, \{([^}]+)\}\}', layout.c_exec_pins(self.report))
+        pins = [(int(gpa, 16), bytes(int(x, 16) for x in values.split(','))) for gpa, values in rows]
+        expected = []
+        for offset in range(0, len(self.pei), 4096):
+            gpa = layout.PEI_BASE + offset
+            if any(r['kind'] == 'exec' and r['start'] < gpa + 4096 and r['end'] > gpa
+                   for r in self.report['intervals']):
+                expected.append((gpa, sha256(self.pei[offset:offset+4096]).digest()))
+        self.assertEqual(pins, expected)
+
+    def test_authentication_no_pin_override(self):
+        for data in (self.code[:-1], self.code + b'\0', replace(self.code, 0xffff, bytes([self.code[0xffff] ^ 1]))):
+            with self.subTest(size=len(data)), self.assertRaisesRegex(ValueError, 'size/SHA-256'):
+                layout.inspect(data)
+
+    def test_compact_structural_refusals(self):
+        # Exercise parsing *below* the digest guard, not a CLI admission bypass.
+        for off, change in [(50, b'\0\0'), (0x78 + 16, b'\0'), (0x90, b'\xff\xff\xff'),
+                            (0x94, b'\0'), (0xa4, b'\x1c'), (0xad, b'\xff'*8)]:
+            with self.subTest(offset=off), self.assertRaises(ValueError):
+                layout._extract(memoryview(replace(self.compact, off, change)))
+        start, length = self.report['lzma_code_offset'], self.report['lzma_bytes']
+        stream = bytes(self.compact[start:start + length])
+        for candidate in (stream[:-100], stream + b'\0'):
+            with self.assertRaises(ValueError):
+                layout._inflate(candidate)
+
+    def test_xip_structural_refusals(self):
+        opt = 0x140 + 0x80 + 24
+        table = opt + 240
+        cases = [(0x40, b'\1'),                 # FV header checksum
+                 (0xe8 + 23, b'\x00'),         # FFS state
+                 (0x140 - 1, b'\x12'),         # TE instead of PE32
+                 (opt + 16, b'\0'*4),          # entry in header
+                 (opt + 24, b'\0'*8),          # preferred address is not XIP
+                 (table + 8, b'\x41\x6e'),     # implicit virtual tail
+                 (table + 40 + 12, b'\x40\x02'),  # overlapping RVA
+                 (table + 20, b'\x80\x02'),    # Raw != RVA
+                 (table + 39, b'\xe0'),        # writable executable section
+                 (0xcffff, b'\0')]             # hidden file/free-tail garbage
+        for off, change in cases:
+            with self.subTest(offset=off), self.assertRaises(ValueError):
+                layout._inventory(memoryview(replace(self.pei, off, change)))
+
+
+if __name__ == '__main__':
+    unittest.main()

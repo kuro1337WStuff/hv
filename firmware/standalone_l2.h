@@ -2,8 +2,24 @@
 #define HV_STANDALONE_L2_H
 #include "fixed_vmcb.h"
 
+#if defined(HV_STOCK_UEFI)
+static void pkg_observe(const char *label, UINT64 value);
+#include "stock_uefi.h"
+#elif defined(HV_W01)
+static void pkg_observe(const char *label, UINT64 value);
+#include "w01.h"
+#else
+
+#if defined(HV_CPU_CONTRACT) || defined(HV_SERIAL_CONTRACT) || defined(HV_TICK_CONTRACT) || \
+    defined(HV_TX_CONTRACT) || defined(HV_POWER_CONTRACT) || defined(HV_PAGE_PAIR) || \
+    defined(HV_PAGE_TRANSITION) || defined(HV_CR4_GUARD) || defined(HV_CR4_GP)
+#define HV_STANDALONE_CONTRACT
+#endif
 #ifdef HV_PACKAGE
 #include "package.h"
+#elif defined(HV_LINUX_ADMISSION)
+static void pkg_observe(const char *label, UINT64 value);
+#include "linux_admission.h"
 #elif defined(HV_NPT_WRITE)
 #include "fixed_npt_write.h"
 enum { StandaloneGuestPages=Data+1 };
@@ -62,19 +78,23 @@ typedef struct { UINT64 exitcode, rip, rax; } StandaloneSample;
 
 /* BSP only, interrupts already disabled. reservation is a contiguous identity
  * mapping retained by L1 after ExitBootServices; no firmware calls below. */
+#if defined(HV_LINUX_ADMISSION) || defined(HV_STANDALONE_CONTRACT)
+static const char *run_standalone_l2(void *reservation)
+#else
 static const char *run_standalone_l2(void *reservation, StandaloneSample *sample)
+#endif
 {
     UINTN base=(UINTN)reservation;
     UINT8 *vmcb=(UINT8 *)reservation;
     int r[4];
-#ifdef HV_PACKAGE
+#if defined(HV_PACKAGE) && !defined(HV_STANDALONE_CONTRACT)
     sample->completed=0;
 #elif defined(HV_NPT_WRITE)
     __stosb((UINT8 *)sample,0,sizeof(*sample));
     sample->rw_exit=sample->ro_exit=~0ull;
 #elif defined(HV_NPT_REMAP)
     fixed_remap_init_sample(sample);
-#else
+#elif !defined(HV_LINUX_ADMISSION) && !defined(HV_STANDALONE_CONTRACT)
     sample->exitcode=~0ull;
     sample->rip=sample->rax=0;
 #ifdef HV_CPUID_RESUME
@@ -98,6 +118,9 @@ static const char *run_standalone_l2(void *reservation, StandaloneSample *sample
     if ((UINT32)r[0]<0x8000000au) return "NO SVM LEAF";
     __cpuid(r,(int)0x80000001u);
     if (!(r[2]&4)) return "NO SVM";
+#if defined(HV_LINUX_ADMISSION) || defined(HV_PAGE_PAIR) || defined(HV_PAGE_TRANSITION)
+    if (!(r[3] & (1u<<20))) return "NX REQUIRED";
+#endif
     __cpuid(r,(int)0x8000000au);
 #ifdef HV_CPUID_RESUME
     sample->nrips=(r[3] & (1u<<3))!=0;
@@ -108,8 +131,15 @@ static const char *run_standalone_l2(void *reservation, StandaloneSample *sample
     if (__readmsr(MSR_VM_CR) & (1u<<4)) return "SVM DISABLED";
     UINT64 efer=__readmsr(MSR_EFER);
     if (efer & SVME) return "SVM IN USE";
+#if defined(HV_PAGE_PAIR) || defined(HV_PAGE_TRANSITION) || defined(HV_RANGE_AUDIT)
+    if (!(efer & (1u<<11))) return "HOST NXE REQUIRED";
+#endif
 
-#ifdef HV_PACKAGE
+#ifdef HV_RANGE_AUDIT
+    /* Map bytes only: leave EFER, HSAVE and the interrupt shadow untouched. */
+    return linux_range_audit(vmcb);
+#else
+#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION)
     __stosb(vmcb+HostSave*EFI_PAGE_SIZE,0,EFI_PAGE_SIZE);
 #else
     __stosb(vmcb,0,Iopm*EFI_PAGE_SIZE);
@@ -138,8 +168,30 @@ static const char *run_standalone_l2(void *reservation, StandaloneSample *sample
     UINT64 hsave=__readmsr(MSR_HSAVE);
     __svm_clgi();
     __writemsr(MSR_HSAVE,base+HostSave*EFI_PAGE_SIZE);
-#ifdef HV_PACKAGE
+#if defined(HV_PAGE_PAIR)
+    const char *error=page_pair_run(vmcb);
+#elif defined(HV_PAGE_TRANSITION)
+    const char *error=transition_run(vmcb);
+#elif defined(HV_CR4_GUARD)
+    const char *error=cr4_guard_run(vmcb);
+#elif defined(HV_CR4_GP)
+    const char *error=cr4_gp_run(vmcb);
+#elif defined(HV_FLOOR_CONTRACT)
+    const char *error=floor_contract_run(vmcb);
+#elif defined(HV_CPU_CONTRACT)
+    const char *error=cpu_contract_run(vmcb);
+#elif defined(HV_SERIAL_CONTRACT)
+    const char *error=serial_contract_run(vmcb);
+#elif defined(HV_TICK_CONTRACT)
+    const char *error=tick_contract_run(vmcb);
+#elif defined(HV_TX_CONTRACT)
+    const char *error=tx_contract_run(vmcb);
+#elif defined(HV_POWER_CONTRACT)
+    const char *error=power_fixture_run(vmcb);
+#elif defined(HV_PACKAGE)
     const char *error=pkg_run(vmcb,sample);
+#elif defined(HV_LINUX_ADMISSION)
+    const char *error=linux_admit(vmcb);
 #elif defined(HV_CPUID_RESUME)
     const char *error=fixed_cpuid_run(vmcb,sample);
 #elif defined(HV_NPT_WRITE)
@@ -156,7 +208,7 @@ static const char *run_standalone_l2(void *reservation, StandaloneSample *sample
     __svm_stgi();
     __writemsr(MSR_EFER,efer);
 
-#if defined(HV_PACKAGE) || defined(HV_CPUID_RESUME) || defined(HV_NPT_WRITE) || defined(HV_NPT_REMAP)
+#if defined(HV_PACKAGE) || defined(HV_LINUX_ADMISSION) || defined(HV_CPUID_RESUME) || defined(HV_NPT_WRITE) || defined(HV_NPT_REMAP)
     return error;
 #else
     sample->exitcode=FIELD(UINT64,ExitCode);
@@ -167,5 +219,7 @@ static const char *run_standalone_l2(void *reservation, StandaloneSample *sample
     if (sample->rax!=MARKER) return "UNEXPECTED RAX";
     return NULL;
 #endif
+#endif /* !HV_RANGE_AUDIT */
 }
+#endif /* !HV_W01 */
 #endif
