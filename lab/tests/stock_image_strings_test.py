@@ -16,7 +16,7 @@ contents. For each image:
 - every `HV:` string must be registered in FAMILIES. A new serial line is added
   there with its component, or it fails here.
 
-It prints the `HV:CFG` line the image prints at boot. Strings do not prove the
+It prints the expected `HV:CFG` line, not a boot observation. Strings do not prove the
 absence of code; that rests on the HV_LOG macros removing their body in the
 preprocessor (firmware/hv_config.h, lab/tests/hv_config_test.c).
 
@@ -24,18 +24,20 @@ preprocessor (firmware/hv_config.h, lab/tests/hv_config_test.c).
 `w01`, `w01_pin.h` under --inputs, default this checkout's `build`). In one
 scratch copy of `firmware/` it builds every preset, every preset with one
 component flipped, the fixtures and per-processor bring-up, under the
-compiler's /W4 /WX, and checks each image; then it builds and runs
-lab/tests/hv_config_test.c in its four configurations and requires the fifth
-to fail to compile. Nothing is written into the checkout.
+compiler's /W4 /WX, and checks each image. It exercises refused commands,
+a failed rebuild, the configuration header and the event fixture callers
+with diagnostics on and off. Nothing is written into the checkout.
 
 Exit status 0 on pass, 1 otherwise.
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from hashlib import sha256
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,12 +46,11 @@ ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS = ('npt', 'event', 'cpu', 'fwcfg', 'disk', 'boot', 'counters', 'profile')
 PRESETS = {
     'debug': dict.fromkeys(COMPONENTS, 1),
-    'release': {**dict.fromkeys(COMPONENTS, 0), 'boot': 1},
-    'bench': {**dict.fromkeys(COMPONENTS, 0), 'boot': 1, 'profile': 1},
+    'release': dict.fromkeys(COMPONENTS, 0),
+    'bench': {**dict.fromkeys(COMPONENTS, 0), 'profile': 1},
 }
 FIXTURES = {'event-fixture': 1, 'event-fixture-negative': 2, 'event-fixture-sti': 3}
 ALWAYS = 'always'    # never switched
-PENDING = 'pending'  # event component: its print sites are not behind HV_DBG_EVENT yet
 
 # (text, owner, condition). A text ending in '*' is a family: every string that
 # starts with the part before it. Otherwise the whole string. Trailing CR LF of
@@ -80,13 +81,13 @@ FAMILIES = (
     ('HV:DBG1=', 'npt', None),
     ('HV:DA:*', 'npt', None),
     ('HV:LAZYFAIL:GPA=', 'npt', None),
-    ('HV:EVT:GATE:F=', PENDING, None),
-    ('HV:EVT:ID:EX=', PENDING, None),
-    ('HV:EVT:INT1:', PENDING, None),
-    ('HV:EVT:FIXTURE:MODE=', PENDING, 'fixture'),
-    ('HV:APICW=', PENDING, None),
-    ('HV:HLT:RIP=', PENDING, None),
-    ('HV:EXC=', PENDING, None),
+    ('HV:EVT:GATE:F=', 'event', None),
+    ('HV:EVT:ID:EX=', 'event', None),
+    ('HV:EVT:INT1:', 'event', None),
+    ('HV:EVT:FIXTURE:MODE=', 'event', 'fixture'),
+    ('HV:APICW=', 'event', None),
+    ('HV:HLT:RIP=', 'event', None),
+    ('HV:EXC=', 'event', None),
     ('HV:MSR:SAME:MSR=', 'cpu', None),
     ('HV:EX:', 'cpu', None),
     ('HV:FWCFG:ITEM=', 'fwcfg', None),
@@ -98,10 +99,24 @@ FAMILIES = (
     ('HV:NVME:*', 'disk', None),
     ('HV:NPT:PLAN:L2M=', 'boot', None),
     ('HV:SMP:*', 'boot', 'smp'),
-    ('HV:XPROF:*', 'profile', None),
+    ('HV:XPROF:BEGIN:V=', 'profile', None),
+    ('HV:XPROF:K=', 'profile', None),
+    ('HV:XPROF:FAST:N=', 'profile', None),
+    ('HV:XPROF:OVF:N=', 'profile', None),
+    ('HV:XPROF:NOTE:M=', 'profile', None),
+    ('HV:XPROF:END:ROWS=', 'profile', None),
 )
-# Marker names of resumable outcomes (HV_CPU_MARK), printed after the 'HV:' prefix.
-MARKERS = ('MSR:UNLISTED', 'MSR:DENIED', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD')
+# C strings printed after a separate prefix, stop reasons and screen rows.
+MARKERS = {
+    ALWAYS: ('UNH', 'UNH:COMPLETE', 'UNH:CPUID:UNLISTED', 'UNH:UNLISTED', 'UNH:UNOWNED',
+             'UNH:UNREQUESTED', 'MSR WRITE REFUSED', 'NESTED PAGE FAULT', 'EXIT COUNT LIMIT'),
+    'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD'),
+    'counters': ('IO EXITS ', 'NPF EXITS ', 'CPU RETIRED '),
+    'event': ('REEXEC', 'RETIRED', 'AMBIGUOUS', 'NEITHER', 'UNREAD'),
+}
+# Guest assembly strings in the fixture object are not NUL-terminated.
+GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE',
+         'EVENT:FIXTURE:STI:PASS', 'EVENT:FIXTURE:STI:FAIL:TRAP:')
 
 
 class Config:
@@ -182,6 +197,8 @@ def config_of_name(file_name):
         switches[name] = int(state == 'on')
     config = Config(base_of(base.lower(), switches), switches, FIXTURES[fixture.lower()] if fixture else 0,
                     int(bool(smp)))
+    if config.fixture and config.smp:
+        raise ValueError('a fixture with smp')
     if config.name().lower() != file_name.lower():
         raise ValueError(f'{file_name} is not the name of its configuration ({config.name()})')
     return config
@@ -202,7 +219,7 @@ def allowed(config, owner, condition):
     """Whether a family may, and therefore must, be in an image of `config`."""
     if condition == 'smp' and not config.smp or condition == 'fixture' and not config.fixture:
         return False
-    return owner in (ALWAYS, PENDING) or bool(config.switches[owner])
+    return owner == ALWAYS or bool(config.switches[owner])
 
 
 def check(image, config):
@@ -221,10 +238,15 @@ def check(image, config):
     for entry in FAMILIES:
         if allowed(config, *entry[1:]) and entry not in seen:
             errors.append(f'{entry[0]!r} ({entry[1]}) is missing')
-    for marker in MARKERS:
-        present = b'\0' + marker.encode() + b'\0' in image
-        if present != bool(config.switches['cpu']):
-            errors.append(f'marker {marker!r} is {"in the image but cpu is off" if present else "missing"}')
+    for owner, markers in MARKERS.items():
+        for marker in markers:
+            present = b'\0' + marker.encode() + b'\0' in image
+            if present != allowed(config, owner, None):
+                errors.append(f'{marker!r} ({owner}) is {"unexpected" if present else "missing"}')
+    for marker in GUEST:
+        present = marker.encode() in image
+        if present != bool(config.fixture):
+            errors.append(f'{marker!r} (fixture guest) is {"unexpected" if present else "missing"}')
     return errors
 
 
@@ -242,45 +264,79 @@ def check_file(path):
     return not errors
 
 
-MATRIX = (['debug'], ['release'], ['bench'], ['release', '-boot'],
-          *(['debug', f'-{name}'] for name in COMPONENTS),
-          *(['release', f'+{name}'] for name in COMPONENTS if name not in ('boot', 'profile')),
-          ['debug', 'event-fixture'], ['debug', 'event-fixture-sti'], ['release', 'event-fixture'],
-          ['release', 'event-fixture-negative'], ['debug', 'profile-off', 'event-fixture'],
-          ['debug', '+smp'], ['release', '+smp'], ['release', '-boot', '+smp'])
-# hv_config_test.c: (compiler flags, must it build and pass).
-HEADER_CASES = (
-    ('', True),
-    ('/DHV_BUILD_DEBUG=0 /DEXPECT_MASK=0x20 /DEXPECT_DEF=0x20', True),
-    ('/DHV_BUILD_DEBUG=0 /DHV_DBG_NPT=1 /DHV_WITH_EXIT_PROFILE=1 /DEXPECT_MASK=0xa1 /DEXPECT_DEF=0x20', True),
-    ('/DHV_DBG_CPU=0 /DHV_DBG_BOOT=0 /DEXPECT_MASK=0xdb /DEXPECT_DEF=0xff', True),
-    ('/DHV_DBG_NPT=2', False),
+MATRIX = (*([base] for base in PRESETS),
+          *([base, ('-' if value else '+') + name] for base, switches in PRESETS.items()
+            for name, value in switches.items()),
+          *([base, fixture] for base in PRESETS for fixture in FIXTURES),
+          ['debug', 'profile-off', 'event-fixture'], ['release', '+event', '+cpu', '+npt', 'event-fixture'],
+          ['debug', '+smp'], ['release', '+smp'], ['release', '+boot', '+smp'])
+# Command suffix, environment HV_STOCK_SMP, expected reason.
+REFUSED = (
+    ('', '', 'requires debug, release or bench'),
+    ('fast', '', 'requires debug, release or bench'),
+    ('debug +unknown', '', 'Unexpected stock firmware build argument'),
+    ('bench +boot -boot', '', 'Contradictory stock firmware build arguments for boot'),
+    ('debug profile-off +profile', '', 'Contradictory stock firmware build arguments for profile'),
+    ('release event-fixture event-fixture-sti', '', 'a second fixture'),
+    ('debug event-fixture +smp', '', 'not built with per-processor bring-up'),
+    ('release event-fixture', '1', 'not built with per-processor bring-up'),
+    ('release -smp', '1', 'Contradictory stock firmware build arguments for smp'),
+    ('debug', '2', 'HV_STOCK_SMP must be unset, 0 or 1'),
+    ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
+)
+HOST_CASES = (
+    ('hv_config', ''),
+    ('hv_config', '/DHV_BUILD_DEBUG=0 /DEXPECT_MASK=0 /DEXPECT_DEF=0'),
+    ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1 /DEXPECT_MASK=0x80 /DEXPECT_DEF=0'),
+    ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_DBG_NPT=1 /DHV_DBG_BOOT=1 /DEXPECT_MASK=0x21 /DEXPECT_DEF=0'),
+    ('hv_config', '/DHV_DBG_CPU=0 /DHV_DBG_BOOT=0 /DEXPECT_MASK=0xdb /DEXPECT_DEF=0xff'),
+    ('event_fixture', ''), ('event_fixture', '/DHV_BUILD_DEBUG=0'),
+    ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
+    ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
 )
 
 
-def header_cases(scratch):
-    """Build and run hv_config_test.c in each configuration of HEADER_CASES. True when all behave."""
+def host_cases(scratch):
+    """Run the header and caller tests and require a bad switch to fail in the header."""
     lines = ['@echo off',
              'set "VSWHERE=%ProgramFiles(x86)%\\Microsoft Visual Studio\\Installer\\vswhere.exe"',
              'for /f "usebackq delims=" %%v in (`"%VSWHERE%" -latest -products * -requires '
              'Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do '
              'set "VCVARS=%%v\\VC\\Auxiliary\\Build\\vcvars64.bat"',
              'call "%VCVARS%" >nul || exit /b 1']
-    for index, (flags, _) in enumerate(HEADER_CASES):
-        exe = scratch / f'hv_config_{index}.exe'
-        lines.append(f'cl /nologo /std:c11 /O2 /W4 /WX /TC {flags} "{ROOT}\\lab\\tests\\hv_config_test.c" '
-                     f'/Fo"{scratch}\\hv_config_{index}.obj" /Fe"{exe}" >nul 2>&1 && "{exe}" >nul 2>&1 '
-                     f'&& echo CASE {index} PASS')
-    script = scratch / 'header_cases.cmd'
+    for index, (name, flags) in enumerate(HOST_CASES):
+        lines.extend([f'echo {name} {flags}',
+                      f'cl /nologo /std:c11 /O2 /W4 /WX /TC {flags} "{ROOT}\\lab\\tests\\{name}_test.c" '
+                      f'/Fo{index}.obj /Fe{index}.exe || exit /b 1',
+                      f'{index}.exe || exit /b 1'])
+    lines.extend([f'cl /nologo /std:c11 /c /DHV_DBG_NPT=2 "{ROOT}\\lab\\tests\\hv_config_test.c" >invalid.txt 2>&1',
+                  'if not errorlevel 1 exit /b 1',
+                  'findstr /c:"hv_config.h: HV_BUILD_DEBUG" invalid.txt || exit /b 1',
+                  'exit /b 0'])
+    script = scratch / 'host_cases.cmd'
     script.write_text('\r\n'.join(lines) + '\r\n', newline='')
-    out = subprocess.run(['cmd', '/c', str(script)], capture_output=True, text=True, errors='replace').stdout
-    good = True
-    for index, (flags, passes) in enumerate(HEADER_CASES):
-        passed = f'CASE {index} PASS' in out
-        good &= passed == passes
-        print(f'{"ok" if passed == passes else "FAIL"} hv_config_test {flags or "(no flags)"}: '
-              f'{"passes" if passed else "does not build or pass"}')
-    return good
+    return subprocess.run(['cmd', '/c', script.name], cwd=scratch).returncode == 0
+
+
+def refused_cases(scratch):
+    """Check the actual parser and stale-output handling without any staged inputs."""
+    import shutil
+    (scratch / 'firmware').mkdir()
+    shutil.copy2(ROOT / 'firmware' / 'build.cmd', scratch / 'firmware')
+    build = scratch / 'build'
+    build.mkdir()
+    stale = [build / name for name in ('L1STOCKUEFI-bench.EFI', 'L1STOCKUEFI-bench.map',
+                                       'hv-l1-stock-uefi-bench.iso', 'hv-l1-stock-uefi-bench.iso.build.txt')]
+    for path in stale:
+        path.write_bytes(b'stale')
+    for words, smp, reason in (*REFUSED, ('bench', '', 'Missing prepared W01 flash pin')):
+        done = subprocess.run(f'cmd /d /c firmware\\build.cmd l1-stock-uefi {words}', cwd=scratch,
+                              env={**os.environ, 'HV_STOCK_SMP': smp}, capture_output=True, text=True, errors='replace')
+        if done.returncode != 1 or reason not in done.stdout or any(p.exists() != (words != 'bench') for p in stale):
+            print(f'FAIL refusal: {words} HV_STOCK_SMP={smp}: {done.stdout}{done.stderr}')
+            return False
+    print('ok refused arguments and stale stock outputs')
+    return True
 
 
 def matrix(inputs):
@@ -296,16 +352,27 @@ def matrix(inputs):
         tree = scratch / 'tree'
         tree.mkdir()
         builder.make_tree(tree, inputs, None)
+        good &= refused_cases(scratch)
+        good &= host_cases(scratch)
         for words in MATRIX:
             config = config_of_words(words)
-            builder.build(tree, 'l1-stock-uefi ' + ' '.join(words))
+            command = 'l1-stock-uefi ' + ' '.join(words)
             image = tree / 'build' / config.name()
-            if not image.is_file():
-                print(f'FAIL {" ".join(words)}: build.cmd wrote no {config.name()}')
+            record = image.with_name('hv-l1-stock-uefi-' + image.stem.removeprefix('L1STOCKUEFI-') + '.iso.build.txt')
+            record.unlink(missing_ok=True)
+            image.unlink(missing_ok=True)
+            builder.build(tree, command)
+            if not image.is_file() or not record.is_file():
+                print(f'FAIL {command}: build.cmd wrote no {config.name()} or record')
                 good = False
-            else:
-                good &= check_file(image)
-        good &= header_cases(scratch)
+                continue
+            lines = record.read_text(encoding='ascii').splitlines()
+            digest = sha256(image.read_bytes()).hexdigest()
+            if (f'command: firmware\\build.cmd {command}' not in lines or
+                    f'image {image.name}: sha256={digest} bytes={image.stat().st_size}' not in lines):
+                print(f'FAIL stale record: {command}')
+                good = False
+            good &= check_file(image)
     finally:
         builder.remove(scratch)
     return good
@@ -315,7 +382,10 @@ def image_of(config, extra=(), without=()):
     """A synthetic image: the strings `config` must hold, NUL-separated, with edits for a test."""
     texts = [text.rstrip('*') + ('X' if text.endswith('*') else '') for text, owner, condition in FAMILIES
              if allowed(config, owner, condition) and text not in without]
-    texts += [marker for marker in MARKERS if config.switches['cpu'] and marker not in without]
+    texts += [marker for owner, markers in MARKERS.items() if allowed(config, owner, None)
+              for marker in markers if marker not in without]
+    if config.fixture:
+        texts += [marker for marker in GUEST if marker not in without]
     return b'\0' + b'\0'.join(text.encode() for text in (*texts, *extra)) + b'\0'
 
 
@@ -329,12 +399,30 @@ class Rules(unittest.TestCase):
     def test_off_component_string_is_refused(self):
         release = config_of_words(['release'])
         for text in ('HV:SHADOW:F=', 'HV:PS:RAW=', 'HV:FWCFG:ITEM=', 'HV:NVME:CAP=', 'HV:MSR:SAME:MSR=',
-                     'HV:XPROF:K=', 'SVM:UD'):
+                     'HV:XPROF:K=', 'SVM:UD', 'HV:NPT:PLAN:L2M=', 'CPU RETIRED ', 'REEXEC'):
             self.assertTrue(check(image_of(release, extra=[text]), release), text)
-        self.assertTrue(check(image_of(release, extra=['HV:NPT:PLAN:L2M=']), config_of_words(['release', '-boot'])))
+
+    def test_event_families_and_guest_verdicts(self):
+        for base in ('release', 'bench'):
+            quiet = config_of_words([base, 'event-fixture'])
+            tracing = config_of_words([base, '+event', 'event-fixture'])
+            for text in ('HV:EVT:GATE:F=', 'HV:EVT:ID:EX=', 'HV:EVT:INT1:', 'HV:EVT:FIXTURE:MODE=',
+                         'HV:APICW=', 'HV:HLT:RIP=', 'HV:EXC='):
+                self.assertTrue(check(image_of(quiet, extra=[text]), quiet), text)
+                self.assertTrue(check(image_of(tracing, without=[text]), tracing), text)
+            for text in (*GUEST, 'UNH', 'MSR WRITE REFUSED'):
+                self.assertTrue(check(image_of(quiet, without=[text]), quiet), text)
+
+    def test_only_the_profile_distinguishes_bench(self):
+        release, bench = config_of_words(['release']), config_of_words(['bench'])
+        self.assertEqual(release.mask(), 0)
+        self.assertEqual(bench.mask(), 0x80)
+        for text in ('HV:XPROF:BEGIN:V=', 'HV:XPROF:K=', 'HV:XPROF:END:ROWS='):
+            self.assertTrue(check(image_of(bench, without=[text]), bench), text)
+        self.assertTrue(check(image_of(bench, extra=['HV:NPT:PLAN:L2M=']), bench))
 
     def test_never_switched_lines_are_required(self):
-        for words in (['debug'], ['release'], ['release', '-boot']):
+        for words in (['debug'], ['release'], ['bench']):
             config = config_of_words(words)
             for text, owner, condition in FAMILIES:
                 if owner == ALWAYS:
@@ -342,7 +430,7 @@ class Rules(unittest.TestCase):
 
     def test_on_component_family_is_required(self):
         debug = config_of_words(['debug'])
-        for text in ('HV:SHADOW:*', 'HV:XPROF:*', 'HV:NPT:PLAN:L2M=', 'SVM:UD'):
+        for text in ('HV:SHADOW:*', 'HV:XPROF:K=', 'HV:NPT:PLAN:L2M=', 'SVM:UD'):
             self.assertTrue(check(image_of(debug, without=[text]), debug), text)
 
     def test_unregistered_string_is_refused(self):
@@ -355,7 +443,8 @@ class Rules(unittest.TestCase):
         self.assertTrue(check(image_of(debug, extra=['HV:SMP:CPU=']), debug))
         self.assertTrue(check(image_of(debug, extra=['HV:EVT:FIXTURE:MODE=']), debug))
         self.assertEqual(check(image_of(smp), smp), [])
-        self.assertTrue(check(image_of(smp), config_of_words(['release', '-boot', '+smp'])))
+        quiet = config_of_words(['release', '+smp'])
+        self.assertTrue(check(image_of(quiet, extra=['HV:SMP:CPU=']), quiet))
 
     def test_names_and_lines(self):
         line = lambda *words: config_of_words(words).cfg_line()
@@ -368,19 +457,22 @@ class Rules(unittest.TestCase):
         self.assertEqual(name('bench', '-profile'), 'L1STOCKUEFI-release.EFI')
         self.assertEqual(name('release', '+event', '+npt'), 'L1STOCKUEFI-release-npt-on-event-on.EFI')
         self.assertEqual(name('debug', '+npt'), 'L1STOCKUEFI-debug.EFI')
-        self.assertEqual(name('bench', '-boot', 'event-fixture-sti'), 'L1STOCKUEFI-bench-boot-off-event-fixture-sti.EFI')
+        self.assertEqual(name('bench', '-boot', 'event-fixture-sti'), 'L1STOCKUEFI-bench-event-fixture-sti.EFI')
+        self.assertEqual(name('release', '+boot'), 'L1STOCKUEFI-release-boot-on.EFI')
+        self.assertEqual(name('release', 'profile-off'), 'L1STOCKUEFI-release.EFI')
         zero = '0' * 14
         self.assertEqual(line('debug'), f'HV:CFG:V={zero}01:DEBUG={zero}01:MASK={zero}FF:DEF={zero}FF'
                                         f':OPT={zero}01:FIX={zero}00:SMP={zero}00')
-        self.assertEqual(line('release'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={zero}20:DEF={zero}20'
+        self.assertEqual(line('release'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={zero}00:DEF={zero}00'
                                           f':OPT={zero}02:FIX={zero}00:SMP={zero}00')
-        self.assertIn(f':MASK={zero}A0:DEF={zero}20:', line('bench'))
-        self.assertIn(f':MASK={zero}21:DEF={zero}20:', line('release', '+npt'))
+        self.assertIn(f':MASK={zero}80:DEF={zero}00:', line('bench'))
+        self.assertIn(f':MASK={zero}21:DEF={zero}00:', line('release', '+npt', '+boot'))
         self.assertIn(f':MASK={zero}7F:DEF={zero}FF:OPT={zero}01:FIX={zero}02:', line('debug', 'profile-off', 'event-fixture-negative'))
         for words in (['fast'], ['debug', 'frob'], ['debug', '+frob'], ['debug', '+npt', '-npt'],
                       ['debug', 'event-fixture', 'event-fixture-sti'], ['debug', '+smp', 'event-fixture']):
             self.assertRaises(ValueError, config_of_words, words)
         for bad in ('L1STOCKUEFI-debug-npt-on.EFI', 'L1STOCKUEFI-release-profile-on.EFI',
+                    'L1STOCKUEFI-release-boot-off.EFI', 'L1STOCKUEFI-debug-event-fixture-smp1.EFI',
                     'L1STOCKUEFI-release-event-on-npt-on.EFI', 'L1STOCKRAM.EFI'):
             self.assertRaises(ValueError, config_of_name, bad)
 

@@ -16,12 +16,14 @@ static UINT64 stock_lazy_dbg_cur, stock_lazy_dbg_new, stock_lazy_dbg_pde, stock_
  * owns. 6: the leaf is none of writable+NX, read+execute, absent. The
  * NESTED PAGE FAULT stop prints it as LZ (stock_uefi.h). */
 static UINT64 stock_lazy_stage;
+#if HV_DBG_NPT
 /** Lazy permission changes made while the guest was in an interrupt shadow
  * (stock_lazy_long_profile), and how many of them get a serial line. The
  * run prints the whole count once when it ends, if it is not zero, as
  * `HV:NPT:INTSHADOW:TOTAL=<count>` before its stop line (stock_uefi.h). */
 enum { StockLazyShadowLogLimit=8 };
 static UINT64 stock_lazy_shadow_restarts;
+#endif
 static UINT64 stock_dxe_deferred[256];
 static unsigned stock_dxe_deferred_count;
 
@@ -171,6 +173,7 @@ static UINT8 *stock_dxe_ram_write_at(UINT8 *vmcb, UINT64 gpa)
     if ((leaf&~0x60ull)!=((pa&~0xfffull)|W01_NX|7ull)) return NULL;
     return (UINT8 *)(UINTN)pa;
 }
+#if HV_DBG_NPT
 /** Account for a lazy permission change that a guest in an interrupt shadow
  * needed (VMCB 068h bit 0, AMD64 APM Vol. 2 §15.21.5). Call after the leaf
  * is changed, before the guest resumes; reads the VMCB only. The first
@@ -180,16 +183,14 @@ static UINT8 *stock_dxe_ram_write_at(UINT8 *vmcb, UINT64 gpa)
  * exit saved it. No effect outside a shadow. */
 static void stock_lazy_shadow_note(UINT8 *vmcb)
 {
-    (void)vmcb;
-    HV_LOG_NPT(
-        if (!(FIELD(UINT32,0x68)&1) || ++stock_lazy_shadow_restarts>StockLazyShadowLogLimit) return;
-        stock_uart("HV:NPT:INTSHADOW:GPA="); stock_uart_hex(FIELD(UINT64,Info2));
-        stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
-        stock_uart(":INFO="); stock_uart_hex(FIELD(UINT64,Info1)&~4ull);
-        stock_uart(":N="); stock_uart_hex(stock_lazy_shadow_restarts);
-        stock_uart("\r\n");
-    );
+    if (!(FIELD(UINT32,0x68)&1) || ++stock_lazy_shadow_restarts>StockLazyShadowLogLimit) return;
+    stock_uart("HV:NPT:INTSHADOW:GPA="); stock_uart_hex(FIELD(UINT64,Info2));
+    stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
+    stock_uart(":INFO="); stock_uart_hex(FIELD(UINT64,Info1)&~4ull);
+    stock_uart(":N="); stock_uart_hex(stock_lazy_shadow_restarts);
+    stock_uart("\r\n");
 }
+#endif
 /** Lazily admit an execute fetch from a low-RAM window (Windows kernel and
  * its loaded drivers use non-identity virtual addresses). The window is
  * split into 4 KiB leaves with NX, then this one page becomes RX.
@@ -243,7 +244,7 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb)
     if (cur!=rw && cur!=rx && cur!=0) { stock_lazy_stage=6; return FALSE; }
     *leaf=rx;
     stock_npt_flush(vmcb);
-    stock_lazy_shadow_note(vmcb);
+    HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );
     return TRUE;
 }
 /** A write to a lazily admitted RX page flips only that page to RW+NX; the
@@ -296,12 +297,12 @@ static BOOLEAN stock_lazy_write_page(UINT8 *vmcb)
     UINT64 cur=*leaf&~0x60ull;
     UINT64 back=stock_ram.backing_pa+page;
     UINT64 rx=back|5ull;
-    if (cur==0) { *leaf=back|(W01_NX|7ull); stock_npt_flush(vmcb); stock_lazy_shadow_note(vmcb); return TRUE; }
+    if (cur==0) { *leaf=back|(W01_NX|7ull); stock_npt_flush(vmcb); HV_LOG_NPT( stock_lazy_shadow_note(vmcb); ); return TRUE; }
     if (cur!=rx && cur!=(back|(W01_NX|7ull)) && cur!=(back|3ull) && cur!=(back|7ull)) return FALSE;
     *leaf=back|7ull;
     stock_lazy_write_last_page=page;
     stock_npt_flush(vmcb);
-    stock_lazy_shadow_note(vmcb);
+    HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );
     return TRUE;
 }
 #endif

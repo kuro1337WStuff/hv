@@ -34,6 +34,7 @@
  * (firmware/stock_uefi.h), which needs the EFI build; see page_exit().
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_lazy_shadow_test.c
+ * Add /DHV_DBG_EVENT=0 to check MMIO retirement without event lines.
  * With the assembled guest as data (object from build.cmd l1-stock-uefi
  * debug event-fixture-sti), which also checks the real blob, its stubs and
  * its gate table:
@@ -336,7 +337,7 @@ static int run(void)
     UINT64 hash;
     CHECK(image && !cold());
     CHECK(!event_fixture_cold(vmcb,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_STI));
-    CHECK(strstr(serial,"HV:EVT:FIXTURE:MODE=0000000000000003:RIP=0000000001007000:"));
+    CHECK((strstr(serial,"HV:EVT:FIXTURE:MODE=0000000000000003:RIP=0000000001007000:")!=NULL)==HV_DBG_EVENT);
     CHECK(*stock_cpu_gpr(vmcb,frame,1)==EF_MODE_STI && *stock_cpu_gpr(vmcb,frame,6)==TRAP(0));
     CHECK(*stock_cpu_gpr(vmcb,frame,7)>=Stubs+1); /* six boundaries: seven trap pages */
     CHECK(stock_lazy_long_profile(vmcb) && stock_plain_long_mode(vmcb));
@@ -365,7 +366,8 @@ static int run(void)
      * of it is pending afterwards. Then STI, and the crossing fetch faults
      * with the shadow set. ---- */
     CHECK(!strcmp(apic_access(MMIO_WRITE,0xb0,TRAP(1)+StubAt,stub[StiWrite],14,FALSE),"mmio"));
-    CHECK(FIELD(UINT64,Rip)==TRAP(1)+StubAt+6 && strstr(serial,"HV:APICW=00000000FEE000B0:0000000000000000:0000000000000004\r\n"));
+    CHECK(FIELD(UINT64,Rip)==TRAP(1)+StubAt+6);
+    CHECK((strstr(serial,"HV:APICW=00000000FEE000B0:0000000000000000:0000000000000004\r\n")!=NULL)==HV_DBG_EVENT);
     /* what a retired access leaves in the diagnostics of the MMIO owner */
     CHECK(stock_mmio_stage==3 && stock_mmio_va==EF_APIC_VA+0xb0 && stock_mmio_wgpa==EF_APIC_VA+0xb0);
     hash=table_hash();

@@ -286,7 +286,13 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
     FIELD(UINT32,0x68)&=~1u; /* HLT retires the STI interrupt-shadow instruction */
     uint64_t ns=stock_elapsed_ns(run);
     if (!stock_apic_advance(&board->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
-    { static unsigned hlt_log; if (hlt_log++<8) { stock_uart("HV:HLT:RIP="); stock_uart_hex(ip); stock_uart(":IF="); stock_uart_hex((FIELD(UINT64,Flags)>>9)&1); stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)&1); stock_uart(":V="); stock_uart_hex(stock_apic_pending(&board->apic)); stock_uart("\r\n"); } }
+    HV_LOG_EVENT(
+        static unsigned hlt_log;
+        if (hlt_log++<8) {
+            stock_uart("HV:HLT:RIP="); stock_uart_hex(ip); stock_uart(":IF="); stock_uart_hex((FIELD(UINT64,Flags)>>9)&1);
+            stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)&1); stock_uart(":V="); stock_uart_hex(stock_apic_pending(&board->apic)); stock_uart("\r\n");
+        }
+    );
     unsigned v=stock_apic_pending(&board->apic);
     if (!v) {
         uint64_t deadline=stock_apic_deadline(&board->apic);
@@ -325,13 +331,15 @@ static StockExitResult stock_handle_event(void *context, UINT8 *vmcb, UINT64 fra
     return stop ? stock_exit_terminal(stop,"UNH") : stock_exit_resume();
 }
 
-/** Exception intercept (40h + vector): log the first eight, with the opcode
- * byte at guest RIP as the bounded data walk reads it, then re-inject
- * through stock_exit_exception. The Inject verdict is completed
+/** Exception intercept (40h + vector): with HV_DBG_EVENT, log the first
+ * eight with the opcode byte at guest RIP and the stack word. The walks
+ * are diagnostic only. Always re-inject through stock_exit_exception.
+ * The Inject verdict is completed
  * by the guest event layer, which combines it with an interrupted delivery
  * (EXITINTINFO) when there is one. */
 static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
+#if HV_DBG_EVENT
     StockExitCtx *c=context;
     static unsigned gexc_log;
     unsigned vec=(unsigned)(FIELD(UINT64,ExitCode)-0x40);
@@ -347,6 +355,9 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
         if (q35_low_ram_span(&stock_ram,w.gpa,16,&pab)) { stock_uart(":B="); stock_uart_hex(*(volatile UINT64 *)(UINTN)pab); stock_uart("_"); stock_uart_hex(*(volatile UINT64 *)(UINTN)(pab+8)); }
         stock_uart("\r\n"); ++gexc_log;
     }
+#else
+    (void)context; (void)frame;
+#endif
     return stock_exit_exception(vmcb);
 }
 
@@ -564,7 +575,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
 #define STOCK_MARK_DUE(marker) 0
 #endif
     run->start_clock=run->last_clock=__readmsr(0x40000020);
-    stock_event_trace_gates(&events);
+    HV_LOG_EVENT( stock_event_trace_gates(&events); );
     while (run->entries<67108864ull) {
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
@@ -590,7 +601,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
          * (stock_event_int1.h). */
         { const char *event_stop=stock_event_exited(&events,vmcb,&board.apic);
           stock_event_int1_exit(&events,vmcb);
-          stock_event_trace_exit(&events,vmcb,FIELD(UINT64,ExitCode));
+          HV_LOG_EVENT( stock_event_trace_exit(&events,vmcb,FIELD(UINT64,ExitCode)); );
           if (event_stop) return event_stop; }
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);

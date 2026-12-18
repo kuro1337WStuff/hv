@@ -90,15 +90,18 @@ lab\guest\build_hvbench.cmd
 
 | Command | Output | Pass | Contents |
 |---|---|---|---|
-| `... release` | `build\hv-l1-stock-uefi-release.iso` | timing | `/O2`, no exit profile, no diagnostic component except the boot receipts |
+| `... release` | `build\hv-l1-stock-uefi-release.iso` | timing | `/O2`, all optional diagnostics off, including `boot` and the exit profile |
 | `... bench` | `build\hv-l1-stock-uefi-bench.iso` | profile | `release` with the exit profile (`HV_WITH_EXIT_PROFILE=1` for `cl` and `ml64`) |
 | `build_hvbench.cmd` | `build\hvbench.exe` | | guest program, static CRT, no driver, no installer |
 
 The presets, the per-component switches and the image names are described in
 [`lab/README.md`](../README.md#stock-board-build-configuration). Every image prints its configuration
 as its first serial line, `HV:CFG:...`; quote that line in the record of a run. The pairs of earlier
-records were `debug profile-off` (timing) and `debug` (profile): `/O1` images with every diagnostic
-component on. Both still build under the same names.
+records used `debug profile-off` (timing) and `debug` (profile). Both `/O1` images still build
+under the same names, with every diagnostic component other than the profile enabled in both.
+`release` and `bench` both keep `HV:CFG`, wire receipts and terminal errors. Expect
+`MASK=0000000000000000` for timing, `MASK=0000000000000080` for profiling and
+`DEF=0000000000000000` for both. Neither prints the optional NPT plan or SMP roster.
 
 Both outputs are reproducible: given the same sources, staged inputs and toolchain,
 `build\L1STOCKUEFI-<tag>.EFI` and `build\hv-l1-stock-uefi-<tag>.iso` have the same bytes from any

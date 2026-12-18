@@ -37,6 +37,7 @@
  * (firmware/stock_uefi.h), which needs the EFI build; see page_exit().
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\event_fixture_test.c
+ * Add /DHV_BUILD_DEBUG=0 to check the same decisions and stops without diagnostics.
  * With the assembled guest as data (object from build.cmd l1-stock-uefi
  * debug event-fixture), which also checks the real blob and gate table:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DEVENT_FIXTURE_BLOB lab\tests\event_fixture_test.c
@@ -290,7 +291,7 @@ static int arm(unsigned n)
     CHECK(writable(TRAP(n)) && !executable(TRAP(n)));
     exited(0x400,EXEC_FAULT,TRAP(n),TRAP(n),0,0);
     CHECK(took("lazy exec") && !writable(TRAP(n)) && executable(TRAP(n)));
-    CHECK(strstr(serial,"HV:SHADOW:F=")); /* the board logs every such fetch fault */
+    CHECK((strstr(serial,"HV:SHADOW:F=")!=NULL)==HV_DBG_NPT);
     return 0;
 }
 /* The first push of a delivery on trap page n faults; `info` is what
@@ -325,7 +326,7 @@ static int int1_line(const char *word, UINT64 rip, unsigned before, unsigned at)
     char want[128];
     snprintf(want,sizeof want,"HV:EVT:INT1:%s:RIP=%016llX:PREV=%016llX:AT=%016llX\r\n",word,
              (unsigned long long)rip,(unsigned long long)before,(unsigned long long)at);
-    return !strcmp(serial,want);
+    return HV_DBG_EVENT ? !strcmp(serial,want) : !serial[0];
 }
 
 static int builder_refusals(void)
@@ -391,8 +392,12 @@ static int run(void)
       CHECK(stop && !strcmp(stop,"EVENT FIXTURE LAYOUT") && !memcmp(before,vmcb,sizeof before) && !serial[0]); }
 
     CHECK(!event_fixture_cold(vmcb,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_RUN));
+#if HV_DBG_EVENT
     CHECK(strstr(serial,"HV:EVT:FIXTURE:MODE=0000000000000001:RIP=0000000001007000:"));
     CHECK(strstr(serial,":TRAP=0000000001008000\r\n"));
+#else
+    CHECK(!serial[0]);
+#endif
     CHECK(stock_npt_owned(vmcb,TRUE)); /* the nested table is still the audited cold one */
 
     /* ---- Image and start state ---- */
@@ -472,7 +477,8 @@ static int run(void)
      * type 4; nothing is queued and the instruction re-executes. */
     CHECK(!arm(0) && enter_ok());
     CHECK(!strcmp(push_fault(0,CODE+SOFT_AT,0x80000400u|BLOB[SOFT_AT+1]),"lazy write"));
-    CHECK(writable(TRAP(0)) && !ev.queued && ev.reexecuted==1 && !ev.reinjected);
+    CHECK(writable(TRAP(0)) && !ev.queued);
+    HV_LOG_EVENT( CHECK(ev.reexecuted==1 && !ev.reinjected); );
     CHECK(enter_ok() && !FIELD(UINT64,0xa8) && FIELD(UINT64,Rip)==CODE+SOFT_AT);
     /* Without the RET first there is no fault to take: the page is writable. */
     CHECK(writable(TRAP(1)));
@@ -484,7 +490,8 @@ static int run(void)
      * re-executes. */
     CHECK(!(FIELD(UINT32,Exceptions)&((1u<<3)|(1u<<4)|(1u<<14))) && BLOB[BP_AT]==0xcc && !arm(1) && enter_ok());
     CHECK(!strcmp(push_fault(1,CODE+BP_AT,0x80000303u),"lazy write") && int1_verdict==StockInt1None);
-    CHECK(writable(TRAP(1)) && !ev.queued && ev.reexecuted==2 && !ev.reinjected);
+    CHECK(writable(TRAP(1)) && !ev.queued);
+    HV_LOG_EVENT( CHECK(ev.reexecuted==2 && !ev.reinjected); );
     CHECK(enter_ok() && !FIELD(UINT64,0xa8) && FIELD(UINT64,Rip)==CODE+BP_AT);
 
     /* UD: #UD is intercepted and injected at the UD2 itself. */
@@ -495,7 +502,8 @@ static int run(void)
     CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000306u);
     CHECK(!strcmp(push_fault(2,CODE+UD_AT,0x80000306u),"lazy write"));
-    CHECK(ev.queued==0x80000306u && ev.reinjected==1);
+    CHECK(ev.queued==0x80000306u);
+    HV_LOG_EVENT( CHECK(ev.reinjected==1); );
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000306u && FIELD(UINT64,Rip)==CODE+UD_AT);
 
     /* TIMER: the blob's four xAPIC stores, then the one-shot expires while
@@ -518,7 +526,8 @@ static int run(void)
      * accessed (APM Vol. 2 §15.21.4), then the push faults, type 0. */
     FIELD(UINT32,IntControl)&=~(1u<<8);
     CHECK(!strcmp(push_fault(3,CODE+HLT_AT+1,0x80000042u),"lazy write"));
-    CHECK(ev.queued==0x80000042u && ev.reinjected==2 && ev.reexecuted==2);
+    CHECK(ev.queued==0x80000042u);
+    HV_LOG_EVENT( CHECK(ev.reinjected==2 && ev.reexecuted==2); );
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000042u && !(FIELD(UINT32,IntControl)&(1u<<8)));
 
     /* ICEBP: the cold VMCB does not request the INT1 intercept (010h bit 8),
@@ -542,11 +551,16 @@ static int run(void)
     CHECK(BLOB[ICEBP_NPF_AT]==0xf1 && BLOB[ICEBP_NPF_AT-1]!=0xf1 && !arm(5));
     CHECK(enter_ok() && ev.db_intercept==1);
     CHECK(!strcmp(push_fault(5,CODE+ICEBP_NPF_AT,0x80000301u),"lazy write") && int1_verdict==StockInt1Reexecute);
+#if HV_DBG_EVENT
     { char want[128];
       snprintf(want,sizeof want,"HV:EVT:INT1:REEXEC:RIP=%016llX:PREV=%016llX:AT=00000000000000F1\r\n",
                (unsigned long long)(CODE+ICEBP_NPF_AT),(unsigned long long)BLOB[ICEBP_NPF_AT-1]);
       CHECK(!strncmp(serial,want,strlen(want))); } /* before any line of the page owners */
-    CHECK(!ev.queued && ev.reinjected==2 && ev.reexecuted==3 && ev.int1_exits==1 && writable(TRAP(5)));
+    CHECK(ev.reinjected==2 && ev.reexecuted==3 && ev.int1_exits==1);
+#else
+    CHECK(!strstr(serial,"HV:EVT:"));
+#endif
+    CHECK(!ev.queued && writable(TRAP(5)));
     CHECK(enter_ok() && !FIELD(UINT64,0xa8) && FIELD(UINT64,Rip)==CODE+ICEBP_NPF_AT);
     CHECK(writable(TRAP(4)) && !executable(TRAP(4))); /* the plain case's page was never armed */
     /* With the saved RIP after the INT1, as APM §15.12.2 puts it for a
@@ -554,7 +568,8 @@ static int run(void)
      * at that RIP. */
     CHECK(int1_at(CODE+ICEBP_NPF_AT+1)==StockInt1Retired);
     CHECK(int1_line("RETIRED",CODE+ICEBP_NPF_AT+1,0xf1,BLOB[ICEBP_NPF_AT+1]));
-    CHECK(ev.queued==0x80000301u && ev.reinjected==3 && ev.reexecuted==3);
+    CHECK(ev.queued==0x80000301u);
+    HV_LOG_EVENT( CHECK(ev.reinjected==3 && ev.reexecuted==3); );
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+ICEBP_NPF_AT+1);
 
     /* The byte pairs, authored in a writable fixture page the guest maps.
@@ -580,7 +595,7 @@ static int run(void)
       code[-1]=0x00; code[0]=0xf1;
       FIELD(UINT64,Cs+8)=0x1000;
       CHECK(int1_at(at)==StockInt1Reexecute && int1_line("REEXEC",at,0x00,0xf1));
-      FIELD(UINT64,Cs+8)=0; ev.int1_exits=0;
+      FIELD(UINT64,Cs+8)=0; HV_LOG_EVENT( ev.int1_exits=0; );
       /* Compatibility mode: the linear address is the low 32 bits of
        * CS.base + RIP. */
       { const UINT16 attr=FIELD(UINT16,Cs+2);
@@ -592,7 +607,7 @@ static int run(void)
        *   before it is readable and is F1h; */
       { UINT8 *last=ram(EF_G_BASE+0x1ff000,EF_PAGE);
         CHECK(last && identity(EF_G_BASE+0x1ffff8,FALSE));
-        last[EF_PAGE-1]=0xf1; ev.int1_exits=0;
+        last[EF_PAGE-1]=0xf1; HV_LOG_EVENT( ev.int1_exits=0; );
         CHECK(int1_at(EF_G_BASE+0x200000)==StockInt1Unread && int1_line("UNREAD",EF_G_BASE+0x200000,0,0));
         CHECK(ev.queued==0x80000301u); }
       /* - mapped, but not DRAM (the xAPIC page); */
@@ -618,9 +633,11 @@ static int run(void)
       CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
       /* Only the first StockInt1LogLimit decisions are logged; later ones
        * still decide. */
-      ev.int1_exits=StockInt1LogLimit-1;
-      CHECK(int1_at(at)==StockInt1Reexecute && int1_line("REEXEC",at,0x00,0xf1) && ev.int1_exits==StockInt1LogLimit);
-      CHECK(int1_at(at)==StockInt1Reexecute && !serial[0] && !ev.queued && ev.int1_exits==StockInt1LogLimit+1);
+      HV_LOG_EVENT( ev.int1_exits=StockInt1LogLimit-1; );
+      CHECK(int1_at(at)==StockInt1Reexecute && int1_line("REEXEC",at,0x00,0xf1));
+      HV_LOG_EVENT( CHECK(ev.int1_exits==StockInt1LogLimit); );
+      CHECK(int1_at(at)==StockInt1Reexecute && !serial[0] && !ev.queued);
+      HV_LOG_EVENT( CHECK(ev.int1_exits==StockInt1LogLimit+1); );
       code[-1]=code[0]=code[1]=0; }
 
     /* STEP: the single-step trap has a cause and is intercepted (41h) with
@@ -648,9 +665,13 @@ static int run(void)
      * write owner refuses that state: the board's NESTED PAGE FAULT stop.
      * This is why the fixture steps on a writable stack. With TF clear the
      * same fault is repaired. */
-    { const UINT64 reinjected=ev.reinjected;
+    {
+#if HV_DBG_EVENT
+      const UINT64 reinjected=ev.reinjected;
+#endif
       CHECK(!strcmp(push_fault(6,CODE+STEP_AT+1,0x80000301u),"NESTED PAGE FAULT") && int1_verdict==StockInt1None);
-      CHECK(ev.queued==0x80000301u && ev.reinjected==reinjected+1 && !writable(TRAP(6)));
+      CHECK(ev.queued==0x80000301u && !writable(TRAP(6)));
+      HV_LOG_EVENT( CHECK(ev.reinjected==reinjected+1); );
       FIELD(UINT64,Flags)=2; CHECK(took("lazy write") && writable(TRAP(6)));
       CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && ev.db_intercept==1); }
     /* A #DB delivered in the entry that did not intercept #DB is not taken
@@ -674,10 +695,14 @@ static int run(void)
      * saved RIP is still the faulting store. */
     exited(0x400,0,0,CODE,0,0); FIELD(UINT64,Flags)=2;
     CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && BLOB[PF_NPF_AT]==0xc6 && !arm(8) && enter_ok());
-    { const UINT64 pf=UINT64_C(0x0000000280000b0e), reinjected=ev.reinjected, reexecuted=ev.reexecuted;
+    { const UINT64 pf=UINT64_C(0x0000000280000b0e);
+#if HV_DBG_EVENT
+      const UINT64 reinjected=ev.reinjected, reexecuted=ev.reexecuted;
+#endif
       FIELD(UINT64,0x640)=EF_UNMAPPED_VA;
       CHECK(!strcmp(push_fault(8,CODE+PF_NPF_AT,pf),"lazy write") && int1_verdict==StockInt1None);
-      CHECK(ev.queued==pf && ev.reinjected==reinjected+1 && ev.reexecuted==reexecuted && writable(TRAP(8)));
+      CHECK(ev.queued==pf && writable(TRAP(8)));
+      HV_LOG_EVENT( CHECK(ev.reinjected==reinjected+1 && ev.reexecuted==reexecuted); );
       CHECK(enter_ok() && FIELD(UINT64,0xa8)==pf && FIELD(UINT64,Rip)==CODE+PF_NPF_AT && FIELD(UINT64,0x640)==EF_UNMAPPED_VA);
       CHECK(FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2); /* a re-injection drops no intercept */
       exited(0x400,0,0,CODE,0,0);
@@ -712,16 +737,22 @@ static int run(void)
      * only the first StockMsrSameLogLimit do. The write with the enable bit
      * cleared is the board's stop and gets none, whatever the count is. */
     for (unsigned n=1;n<=StockMsrSameLogLimit+1;++n) {
+#if HV_DBG_CPU
         UINT64 same_before=bank.same_writes;
+#endif
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u;
         CHECK(stock_exit_msr(vmcb,frame,&bank,0).outcome==StockOutcomeAdvance);
+#if HV_DBG_CPU
         stock_msr_trace_same(&bank,vmcb,same_before);
         if (n==1) CHECK(!strcmp(serial,"HV:MSR:SAME:MSR=000000000000001B:N=0000000000000001:RIP=0000000001007030\r\n"));
         CHECK(!strncmp(serial,"HV:MSR:SAME:MSR=000000000000001B:N=",35)==(n<=StockMsrSameLogLimit) && (n<=StockMsrSameLogLimit || !serial[0]));
         same_before=bank.same_writes;
+#else
+        CHECK(!serial[0]);
+#endif
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u&~0x800u;
         r=stock_exit_msr(vmcb,frame,&bank,0);
-        stock_msr_trace_same(&bank,vmcb,same_before);
+        HV_LOG_CPU( stock_msr_trace_same(&bank,vmcb,same_before); );
         CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH") && !serial[0]);
     }
 

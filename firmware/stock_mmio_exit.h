@@ -170,7 +170,13 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
         reg=stock_cpu_gpr(vmcb,frame,r+((rex&4u)<<1));
         value=store?((UINT32)*reg&mask):0;
     }
-    if (store && gpa>=0xFEE00000ull && gpa<0xFEE01000ull) { static unsigned apicw_log; if (apicw_log++<4) { stock_uart("HV:APICW="); stock_uart_hex(gpa); stock_uart(":"); stock_uart_hex(value); stock_uart(":"); stock_uart_hex(bytes); stock_uart("\r\n"); } }
+    HV_LOG_EVENT( if (store && gpa>=0xFEE00000ull && gpa<0xFEE01000ull) {
+        static unsigned apicw_log;
+        if (apicw_log++<4) {
+            stock_uart("HV:APICW="); stock_uart_hex(gpa); stock_uart(":"); stock_uart_hex(value);
+            stock_uart(":"); stock_uart_hex(bytes); stock_uart("\r\n");
+        }
+    } );
     if (!stock_pei_mmio(b,gpa,bytes,!store,&value)) { stock_mmio_stage=6; return FALSE; }
     stock_data_commit(&walk,store);
     if (!store) {

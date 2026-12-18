@@ -169,7 +169,7 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14])
  *   row alone skips stock_cpu_insn_gate.
  * - Vmcb / Slot / Const rows: read the backing value; write per the row.
  *   An accepted write of a Same row's own value changes no guest state and
- *   is counted in bank->same_writes, with the MSR in bank->same_msr.
+ *   with HV_DBG_CPU is counted in same_writes, with the MSR in same_msr.
  * - EFER: SVME is hidden; only LME, NXE and SCE may be requested, LMA must
  *   match and LME may not change under paging; a change flushes the TLB.
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
@@ -221,7 +221,7 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
     }
     if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
     if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==row->value) {
-        ++bank->same_writes; bank->same_msr=msr;
+        HV_LOG_CPU( ++bank->same_writes; bank->same_msr=msr; );
         return stock_exit_advance();
     }
     if (row->write!=StockMsrWriteStore || row->backing==StockMsrConst)

@@ -271,8 +271,8 @@ The W01 pack command performs this structural readback automatically. For indepe
 | Preset | Compiler | Components on |
 |---|---|---|
 | `debug` | `/O1` | all |
-| `release` | `/O2` | `boot` only; no exit profile |
-| `bench` | `/O2` | `release` with the exit profile |
+| `release` | `/O2` | none |
+| `bench` | `/O2` | `profile` only |
 
 | Word | Meaning |
 |---|---|
@@ -286,7 +286,7 @@ Words may come in any order. An unknown word, a second fixture, `+NAME` with `-N
 | Component | Define | Serial lines and work it switches |
 |---|---|---|
 | `npt` | `HV_DBG_NPT` | `HV:SHADOW:*` (one line per execute fault the board resolves lazily: 4,271 of the 4,374 serial lines of one Windows boot of the debug image), `HV:PS:*`, `HV:PEIBA`, `HV:DCORE*`, `HV:MW:LV`, `HV:NPT:RETRY`, `HV:NPT:INTSHADOW` |
-| `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`. Not switched yet: these lines are in every image until their print sites are converted |
+| `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`, event counters and the exception log's opcode and stack walks. The code-byte reads that decide interrupted `INT1` delivery always run when due. |
 | `cpu` | `HV_DBG_CPU` | `HV:MSR:SAME`; the lines of injected faults `HV:MSR:UNLISTED`, `HV:MSR:DENIED`, `HV:XSETBV:UD`, `HV:SVM:UD`, `HV:VMMCALL:UD`, `HV:RDTSCP:UD` |
 | `fwcfg` | `HV_DBG_FWCFG` | `HV:FWCFG:ITEM`, `HV:RAMFBDIR`, `HV:RAMFB:*` |
 | `disk` | `HV_DBG_DISK` | `HV:DISK:*`, `HV:PCI:NOHANDLES`, `HV:NVME:*`, with the block-device listing and the three probe reads those lines report |
@@ -298,17 +298,19 @@ Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:S
 
 **Names.** The tag states the configuration, not the command line: `debug`, `release` or `bench` (release with the profile on is `bench`), then `-NAME-on` or `-NAME-off` for each component that differs from that name's defaults, in the order of the table, then the fixture, then `-smp1`. Outputs are `build\L1STOCKUEFI-<tag>.EFI`, `build\hv-l1-stock-uefi-<tag>.iso` and objects in `build\stock-uefi-<tag>\`. `debug profile-off` is `debug-profile-off`; `release +event +npt` in either order is `release-npt-on-event-on`.
 
-**Boot line.** The first serial line of every image states the same switches, each value as 16 hexadecimal digits:
+`release +profile` and `bench` name the same image; `bench -profile`, `release profile-off` and `release` also name one image. `release +boot` adds `-boot-on` to the tag; `release -boot` is already the default. A valid stock command removes the old EFI, map, ISO and build record for its tag before checking inputs. Use only a successful build with a matching record. A rejected argument does not start a rebuild.
+
+**Boot line.** After the outer-hypervisor check, the first serial line states the same switches, each value as 16 hexadecimal digits:
 
 ```text
-HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what the preset alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<fixture mode>:SMP=<0|1>
+HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<fixture mode>:SMP=<0|1>
 ```
 
-`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..20:DEF=..20`, `bench` `MASK=..A0:DEF=..20`.
+`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..00:DEF=..00`, `bench` `MASK=..80:DEF=..00`. `DEF` is the default for `HV_BUILD_DEBUG`, so `bench` shows profiling as an addition to `release`.
 
 **A fixture's evidence lines are component output.** `HV:EVT:*`, `HV:MSR:SAME`, `HV:NPT:INTSHADOW` and `HV:SHADOW:F=` are printed by the board, behind `event`, `cpu` and `npt`. The fixture guests print their own `EVENT:` lines through the emulated UART, in every image, and a fixture's verdict is its `EVENT:FIXTURE:...PASS` or `FAIL` line: it does not depend on the board's lines. A record that needs the board's lines uses `debug`, or `release +event +cpu +npt`. The stop of `event-fixture-negative` (`HV:UNH:...` and `HV:STOCK:STOP:MSR WRITE REFUSED`) is in every image.
 
-**Checks.** `python lab\tests\stock_image_strings_test.py` runs the rules on synthetic images; given `build\L1STOCKUEFI-<tag>.EFI` files it checks each against its name and prints its `HV:CFG` line; `--matrix` builds every preset with every single switch flipped in a scratch directory, checks each image, and runs `lab\tests\hv_config_test.c`.
+**Checks.** `python lab\tests\stock_image_strings_test.py` runs the rules on synthetic images. Given `build\L1STOCKUEFI-<tag>.EFI` files, it checks their strings against their names and prints the expected `HV:CFG` lines. `--matrix` builds every preset with each single switch flipped, fixtures and SMP in a scratch directory. It checks images and records, refused commands, stale outputs, the configuration header and event fixture callers with diagnostics on and off. It cannot observe serial output from a boot.
 
 ### Stock board: event-delivery fixture (opt-in build)
 
@@ -342,7 +344,7 @@ The last part is three guest page faults. The board intercepts neither `#PF` nor
 
 Only `REEXEC` changes what the board did before. The other four can still deliver one `#DB` too many where the instruction had not retired. None loses one when a nested page fault interrupted the delivery, which is the only kind the fixture produces. A delivery interrupted by an intercepted exception instead is an open limit that has not been observed: the event layer then delivers the new exception and drops the queued `#DB` as regenerated by re-execution, which is wrong for an `INT1` that had retired and for a single-step trap, so that `#DB` is lost.
 
-A passing run contains these lines in this order, with other `HV:` lines between them:
+A passing `debug` run contains these lines in this order, with other `HV:` lines between them:
 
 ```text
 HV:EVT:FIXTURE:MODE=0000000000000001:RIP=...:BYTES=...:TRAP=...
