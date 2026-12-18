@@ -390,21 +390,18 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
 #if HV_DBG_CPU
     const UINT64 same_before=stock_msr_bank.same_writes;
 #endif
-    StockExitResult r=stock_exit_msr(vmcb,frame,&stock_msr_bank,(c->run->last_clock-c->run->start_clock)*25ull);
+    StockExitResult r=stock_exit_msr(vmcb,frame,&stock_msr_bank,stock_tsc_base(c->run->start_clock,c->run->last_clock));
     HV_LOG_CPU( stock_msr_trace_same(&stock_msr_bank,vmcb,same_before); );
     return r;
 }
 
-/** RDTSC (6Eh): a fresh reference-clock sample scaled to 25 ticks per
- * 100 ns plus the guest's TSC bias. A clock that ran backwards or would
- * overflow the scaling stops with "TSC CLOCK". */
+/** Sample at the same point as RDMSR(10h), before device work on this
+ * exit. The loop stops on "REFERENCE CLOCK" before dispatch on a bad
+ * sample. Do not read the outer MSR again or move the board clock here. */
 static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
-    StockExitCtx *c=context;
-    UINT64 ref=__readmsr(0x40000020);
-    if (ref<c->run->start_clock || ref-c->run->start_clock>~0ull/25ull) return stock_exit_terminal("TSC CLOCK",0);
-    c->run->last_clock=ref;
-    return stock_exit_rdtsc(vmcb,frame,(ref-c->run->start_clock)*25ull+stock_msr_bank.slot[StockMsrSlotTscBias]);
+    const StockExitCtx *c=context;
+    return stock_exit_rdtsc(vmcb,frame,&stock_msr_bank,stock_tsc_base(c->run->start_clock,c->run->last_clock));
 }
 
 static StockExitResult stock_handle_cr(void *context, UINT8 *vmcb, UINT64 frame[14])

@@ -213,9 +213,23 @@ int main(void)
     for (unsigned i=0;i<sizeof(bad_efer)/sizeof(bad_efer[0]);++i) {
         stopped(MSR_EFER,1,bad_efer[i]); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"EFER WRITE REFUSED"));
     }
-    /* TSC: read = base + bias; a write sets the bias against the same base. */
-    stopped(0x10,1,UINT64_C(0x500000000)); CHECK(stock_exit_msr(vmcb,regs,&bank,1000).outcome==StockOutcomeAdvance);
-    stopped(0x10,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,1250).outcome==StockOutcomeAdvance && result64()==UINT64_C(0x500000000)+250);
+    /* A write at +40 reference ticks must be visible through both read
+     * paths. The next exit has a new sample, not the previous exit's. */
+    const UINT64 start=UINT64_C(0x100000002);
+    stopped(0x10,1,UINT64_C(0x500000000));
+    CHECK(stock_exit_msr(vmcb,regs,&bank,stock_tsc_base(start,start+40)).outcome==StockOutcomeAdvance);
+    stopped(0x10,0,0);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,stock_tsc_base(start,start+50)).outcome==StockOutcomeAdvance &&
+          result64()==UINT64_C(0x500000000)+250);
+    FIELD(UINT64,ExitCode)=0x6e;
+    CHECK(stock_exit_rdtsc(vmcb,regs,&bank,stock_tsc_base(start,start+51)).outcome==StockOutcomeAdvance &&
+          result64()==UINT64_C(0x500000000)+275);
+    /* Bias addition wraps, unlike the checked reference time conversion. */
+    stopped(0x10,1,UINT64_MAX-9);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,stock_tsc_base(start,start+52)).outcome==StockOutcomeAdvance);
+    FIELD(UINT64,ExitCode)=0x6e;
+    CHECK(stock_exit_rdtsc(vmcb,regs,&bank,stock_tsc_base(start,start+53)).outcome==StockOutcomeAdvance &&
+          FIELD(UINT64,Rax)==15 && regs[2]==0);
 
     /* Refused preconditions and encodings stop, unchanged, with a reason. */
     stopped(0xc0000081u,2,0); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR EXITINFO1"));
