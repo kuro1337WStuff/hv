@@ -41,8 +41,9 @@
  *    /link build\stock-uefi-debug-event-fixture-sti\event_guest.obj
  * That build also takes `--image FILE`: instead of testing, it writes the
  * start state and the memory image event_fixture_build produces for the
- * assembled guest (15 little-endian quadwords in EventFixtureCpu order, then
- * EF_PAGES pages) for lab/tests/event_fixture_sti_replay.py.
+ * assembled guest (17 little-endian quadwords in EventFixtureCpu order, then
+ * EF_PAGES pages, as event_fixture_test.c writes it) for
+ * lab/tests/event_fixture_sti_replay.py.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -588,8 +589,8 @@ static int write_image(const char *path)
     static _Alignas(4096) UINT8 block[EF_PAGES*EF_PAGE];
     EventFixtureCpu cpu;
     if (!event_fixture_build(block,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_STI,&cpu)) return 1;
-    const UINT64 state[15]={cpu.cr0,cpu.cr3,cpu.cr4,cpu.efer,cpu.rip,cpu.rsp,cpu.rflags,cpu.gdt_base,cpu.idt_base,
-                            cpu.gdt_limit,cpu.idt_limit,cpu.rbx,cpu.rcx,cpu.rsi,cpu.rdi};
+    const UINT64 state[17]={cpu.cr0,cpu.cr3,cpu.cr4,cpu.efer,cpu.rip,cpu.rsp,cpu.rflags,cpu.gdt_base,cpu.idt_base,
+                            cpu.gdt_limit,cpu.idt_limit,cpu.rbx,cpu.rcx,cpu.rsi,cpu.rdi,cpu.tr_base,cpu.tr_limit};
     FILE *out=fopen(path,"wb");
     if (!out) return 1;
     const int ok=fwrite(state,sizeof state,1,out)==1 && fwrite(block,sizeof block,1,out)==1;

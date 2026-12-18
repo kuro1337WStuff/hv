@@ -40,10 +40,8 @@ Input: the image written by the host control built with the assembled guest
     python lab/tests/event_fixture_sti_replay.py -v [build\\event_fixture_sti.img]
 """
 from pathlib import Path
-import os
 import struct
 import sys
-import tempfile
 import unittest
 
 from unicorn import x86_const as x
@@ -89,20 +87,7 @@ class StiBoard(base.Board):
         self.previous = b''      # the instruction executed before the current one
         self.in_shadow = False   # the current instruction follows an STI
         self.strayed = set()     # cases whose stray vector was delivered
-        # The image starts with the start state as quadwords, then whole
-        # pages. The base model may read more start-state fields than the
-        # writer of this image knew; this guest uses none of them, so the
-        # header is brought to the base model's length with zeros.
-        data = Path(image).read_bytes()
-        header, want = len(data) % PAGE, len(base.STATE) * 8
-        data = data[:min(header, want)] + bytes(max(0, want - header)) + data[header:]
-        handle, name = tempfile.mkstemp(suffix='.img')
-        try:
-            with os.fdopen(handle, 'wb') as out:
-                out.write(data)
-            super().__init__(name, mode, faults)
-        finally:
-            os.unlink(name)
+        super().__init__(image, mode, faults)
         if trap_pages is not None:
             self.m.reg_write(x.UC_X86_REG_RDI, trap_pages)
         self.trap = self.cpu['rsi']
