@@ -6,11 +6,8 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import time
 from urllib.request import urlopen
 from zipfile import ZipFile
-
-from pyfatfs.DosDateTime import DosDateTime
 
 CROSS = Path(__file__).resolve().parent
 sys.path.insert(0, str(CROSS.parent))
@@ -92,12 +89,7 @@ def main() -> None:
     loader = BUILD / ('NPTBROADCAST.EFI' if broadcast else 'NPTCROSS.EFI')
     shutil.copyfile(LIMINE_DIR / 'BOOTX64.EFI', loader)
 
-    # Both libraries consult the wall clock (including in the final ISO write).
-    # This standalone process only: give FAT and ISO records one UTC timestamp.
-    epoch = 946684800  # 2000-01-01 00:00:00 UTC
-    time.time = lambda: epoch
-    time.localtime = lambda seconds=epoch: time.gmtime(seconds)
-    DosDateTime.now = staticmethod(lambda tz=None: DosDateTime(2000, 1, 1))
+    # pack() writes one fixed time into every FAT and ISO 9660 record (pack_iso.py).
     pack(loader, BUILD / f'hv-{profile}.iso', (
         ('limine.conf', CROSS / 'limine.conf'), ('cross.elf', elf),
         ('limine.txt', LIMINE_DIR / 'LICENSE'),

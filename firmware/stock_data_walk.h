@@ -37,9 +37,63 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
 {
     return stock_long_mode_profile(vmcb,0x20100u);
 }
-/** Lazy NPT permission changes must also admit user-mode compatibility code
- * (WoW64) as well as 64-bit CPL0/CPL3 code. Other processor-state checks stay
- * identical to the 64-bit restart profile. */
+/** Processor state the lazy nested-table owners accept (stock_lazy_exec_page,
+ * stock_lazy_write_page). They change one nested leaf and let the faulting
+ * instruction execute again: nothing is retired and nothing is injected.
+ *
+ * Accepted: 64-bit code at CPL 0, 64-bit or compatibility code at CPL 3
+ * (WoW64); long mode with paging; CR4 inside the stock set, PAE on; RFLAGS
+ * without TF and VM (RF is consumed by the re-execution); at CPL 0 no
+ * armed DR7 breakpoint.
+ *
+ * Interrupt shadow (VMCB 068h bit 0; AMD64 APM Vol. 2 §15.21.5, Appendix B
+ * Table B-1): accepted when the exit interrupted no event delivery.
+ * #VMEXIT saves the field and VMRUN loads it, and these owners write
+ * neither RIP nor the field. That the faulting instruction has changed no
+ * state and executes again from the saved RIP is the premise of every lazy
+ * owner on this board, with or without a shadow; it is the board's
+ * assumption about a nested page fault, not a sentence quoted from the
+ * manual. The guest therefore resumes at the boundary it faulted at, still
+ * in the shadow of the STI, MOV SS or POP SS before it (Vol. 3).
+ * On that entry stock_event_enter() accepts no new vector and injects no
+ * NMI: inside a shadow it requests the VINTR window instead. Two things it
+ * leaves to the processor, which holds both back for the shadow: a vector
+ * already armed as V_IRQ before the exit, and a pending V_NMI (stock_event.h).
+ * The fault needs nothing unusual: the instruction after an STI is the
+ * first one fetched from its page, or crosses into a page not fetched from
+ * yet, or stores to a page the board holds read+execute. A Windows boot
+ * stopped on the second of these while every shadow was refused here
+ * (journal/trials/232.md); the fixture of event_fixture.h EF_MODE_STI takes
+ * all three, and a pending vector across one. On the nested bench all
+ * three were restarted (journal/trials/234.md), and the pending vector was
+ * delivered once, with the return RIP after the instruction the shadow
+ * covers (journal/trials/236.md). That run shows the vector was not taken
+ * before that instruction. It does not show what held it back: had the
+ * event layer armed the vector inside the shadow, the processor would have
+ * held it for the same instruction and the guest would have seen the same
+ * RIP. That the event layer arms nothing on that entry is pinned by the
+ * host control (lab/tests/stock_lazy_shadow_test.c), and the run's exit
+ * profile has the one VINTR exit the window takes instead.
+ *
+ * Still refused, as the caller's stop:
+ *  - a shadow together with a valid EXITINTINFO (VMCB 088h bit 31,
+ *    §15.7.2), whatever the event. For an exception or interrupt the event
+ *    layer queues, the next entry is not a plain restart: it injects
+ *    through EVENTINJ (§15.20) while 068h still holds the shadow, a
+ *    combination no run has shown. A software interrupt, INT3 or INTO that
+ *    the event layer lets re-execute would be a plain restart; it is
+ *    refused all the same, conservatively: this check does not look at the
+ *    event type;
+ *  - TF, VM, an armed DR7 breakpoint at CPL 0, and every mode outside the
+ *    list above, unchanged.
+ * Three other gates test the shadow and keep refusing it. Behind two of
+ * them the handlers retire the instruction, which ends the shadow, and do
+ * not model that: stock_plain_long_mode (MMIO, port and firmware-phase
+ * owners) and stock_cpu_insn_gate (stock_cpu_exit.h). The third,
+ * stock_restart_long_mode above, serves the two image owners of
+ * stock_dxe_admit.h, which restart like the lazy owners; it was left as it
+ * was, and a fault it refuses for the shadow goes on to the lazy owners.
+ * Nothing is said here about handlers behind none of these gates. */
 static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
 {
     UINT8 cpl=FIELD(UINT8,0x4cb);
@@ -47,10 +101,11 @@ static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
     BOOLEAN code64=(attrs&0x698)==0x298;
     BOOLEAN code32=(attrs&0x698)==0x498;
     BOOLEAN mode_ok=(cpl==0 && code64) || (cpl==3 && (code64 || code32));
+    BOOLEAN shadow=(FIELD(UINT32,0x68)&1)!=0, delivering=(FIELD(UINT32,0x88)&(1u<<31))!=0;
     return mode_ok && (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull &&
         (FIELD(UINT64,GuestEfer)&(1u<<10)) && !(FIELD(UINT64,Cr4)&~0x6f8ull) &&
         (FIELD(UINT64,Cr4)&0x20) && !(FIELD(UINT64,Flags)&0x20100u) &&
-        (cpl!=0 || !(FIELD(UINT64,Dr7)&0xff)) && !(FIELD(UINT64,0x68)&1);
+        (cpl!=0 || !(FIELD(UINT64,Dr7)&0xff)) && !(shadow && delivering);
 }
 
 /** Resolve a guest-virtual address through the guest's four-level tables

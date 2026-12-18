@@ -1,5 +1,5 @@
 /** @file Event-delivery fixture for the stock board
- * (build.cmd l1-stock-uefi <debug|release> event-fixture[-negative]).
+ * (build.cmd l1-stock-uefi <debug|release> event-fixture[-negative|-sti]).
  *
  * The opt-in build starts the board's one vCPU in a small 64-bit guest
  * (firmware/event_guest.asm) instead of at the OVMF reset vector. The board
@@ -23,6 +23,13 @@
  *    above. The handler also reads DR6 through the MOV DR intercept
  *    (§8.2.2, §13.1.1.3, §15.9 Table 15-7, §15.12.2). The interrupted one
  *    is what stock_event_int1() decides (stock_event.h).
+ *  - Guest page faults, which the intercept policy leaves to the processor
+ *    like INT3 (stock_exit_policy.h): a store to an address the guest's
+ *    tables do not map, once with no exit at all and once with the push of
+ *    its own delivery interrupted, and one taken inside the delivery of an
+ *    INT3, which the processor then restarts (§8.2.15, §8.2.9, §15.25.7).
+ *    The #PF gate uses IST 1 so that its handler has a stack when the
+ *    interrupted one is the unmapped address (§8.9.4).
  *  - One single-step trap (§13.1.4): a #DB with a cause, which the board
  *    does intercept (EXITCODE 41h) and injects. Its delivery is not
  *    interrupted: a nested page fault taken with RFLAGS.TF set is one the
@@ -73,19 +80,28 @@ enum {
     EF_P_STACK,       /**< boot stack, grows down from the end of the page */
     EF_P_CODE,        /**< the blob */
     EF_P_TRAP,        /**< first trap page */
-    EF_TRAP_PAGES=7,  /**< one per event of the blob (event_guest.asm EF_TRAP_PAGES) */
-    EF_PAGES=EF_P_TRAP+EF_TRAP_PAGES,
+    EF_TRAP_PAGES=10, /**< one per event of the blob (event_guest.asm EF_TRAP_PAGES) */
+    EF_P_TSS=EF_P_TRAP+EF_TRAP_PAGES, /**< 64-bit TSS; the rest of the page is the first IST 1 stack */
+    EF_PAGES=EF_P_TSS+1,
+    EF_TSS_BYTES=0x68, /**< 64-bit TSS without an I/O bitmap (APM Vol. 2 Figure 12-8) */
+    EF_TSS_IST1=0x24,  /**< offset of the IST 1 pointer in it */
     EF_SEL_CODE=0x08, EF_SEL_DATA=0x10,
     EF_MODE_RUN=1,       /**< every part; ends with the guest's verdict */
-    EF_MODE_NEGATIVE=2   /**< APIC_BASE with the enable bit cleared: must stop */
+    EF_MODE_NEGATIVE=2,  /**< APIC_BASE with the enable bit cleared: must stop */
+    EF_MODE_STI=3        /**< the interrupt-shadow blob (EfStiStart): lazy page owners inside an STI shadow */
 };
 #define EF_GATE_DEFAULT UINT32_C(0xffffffff)
+#define EF_GATE_IST1 UINT32_C(0x100) /**< added to a gate's vector: the gate uses IST 1 */
+/** First guest-virtual address after the fixture's 2 MiB block. The guest's
+ * tables map nothing from here to the end of the next 2 MiB. */
+#define EF_UNMAPPED_VA ((uint64_t)EF_G_BASE+UINT64_C(0x200000))
 #define EF_APIC_VA UINT64_C(0xfee00000) /**< xAPIC page, identity (stock_xapic.h STOCK_APIC_BASE) */
 _Static_assert(!(EF_G_BASE&0x1fffff) && EF_PAGES<=512, "the fixture lies in one 2 MiB block");
 
-/** One IDT gate of the blob: `vector` 0..255, or EF_GATE_DEFAULT for every
- * vector without an entry of its own; `offset` is the handler's offset in
- * the blob. The blob owns the table (event_guest.asm, EfGates). */
+/** One IDT gate of the blob: `vector` 0..255, optionally plus EF_GATE_IST1,
+ * or EF_GATE_DEFAULT for every vector without an entry of its own; `offset`
+ * is the handler's offset in the blob. The blob owns the table
+ * (event_guest.asm, EfGates). */
 typedef struct { uint32_t vector, offset; } EventFixtureGate;
 
 /** Start state of the fixture guest: control registers, descriptor tables
@@ -97,6 +113,8 @@ typedef struct {
     uint64_t gdt_base, idt_base;
     uint32_t gdt_limit, idt_limit;
     uint64_t rbx, rcx, rsi, rdi;
+    uint64_t tr_base;  /**< the 64-bit TSS; TR needs a busy 64-bit TSS type and this base */
+    uint32_t tr_limit;
 } EventFixtureCpu;
 
 static inline void ef_put64(uint8_t *at, uint64_t value)
@@ -113,9 +131,12 @@ static inline void ef_put64(uint8_t *at, uint64_t value)
  *                   first byte.
  * @param blob_bytes its size, 1..EF_PAGE.
  * @param gates      IDT gate table: exactly one EF_GATE_DEFAULT entry, no
- *                   vector twice, every offset inside the blob.
+ *                   vector twice (with or without EF_GATE_IST1), every
+ *                   offset inside the blob.
  * @param gate_count number of entries, 1..257.
- * @param mode       EF_MODE_RUN or EF_MODE_NEGATIVE, handed to the blob.
+ * @param mode       EF_MODE_RUN, EF_MODE_NEGATIVE or EF_MODE_STI, handed to
+ *                   the blob in RCX; which blob it is, is the caller's
+ *                   choice.
  * @param cpu        receives the start state.
  * @return 1 when built; 0 when an argument is refused, with nothing
  *         written to `block` or `cpu`.
@@ -123,11 +144,16 @@ static inline void ef_put64(uint8_t *at, uint64_t value)
  * Result: four-level tables whose only leaves are the fixture's 2 MiB
  * block and the 2 MiB block of the xAPIC page, both identity, writable and
  * supervisor (AMD64 APM Vol. 2 §5.3); GDT and IDT pages; an empty stack
- * page; the blob; EF_TRAP_PAGES pages that each start with RET (C3h).
- * Every gate is a 64-bit interrupt gate, DPL 0, IST 0 (§4.8.4, §8.9.1).
+ * page; the blob; EF_TRAP_PAGES pages that each start with RET (C3h); then
+ * one page that starts with a 64-bit TSS (§12.2.5) whose IST 1 pointer is
+ * the end of that same page. The blob may store another stack top there.
+ * Every gate is a 64-bit interrupt gate, DPL 0 (§4.8.4, §8.9.1), with IST
+ * 1 where the table asks for it and IST 0 otherwise.
  * With IST 0 and no privilege change the frame is pushed on the stack the
  * guest is using, after RSP is aligned down to 16 bytes (§8.9.3), which is
- * what the trap pages rely on. Long mode is on with paging and PAE; CR4
+ * what the trap pages rely on; with IST 1 it is pushed below the pointer
+ * in the TSS whatever RSP is (§8.9.4). Nothing is mapped at
+ * EF_UNMAPPED_VA. Long mode is on with paging and PAE; CR4
  * and EFER hold nothing the stock virtual CPU refuses (STOCK_CPU_CR4,
  * STOCK_CPU_EFER). */
 static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_t blob_bytes,
@@ -136,13 +162,16 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
 {
     if (!block || ((uintptr_t)block&(EF_PAGE-1)) || !blob || !blob_bytes || blob_bytes>EF_PAGE ||
         !gates || !gate_count || gate_count>257 || !cpu ||
-        (mode!=EF_MODE_RUN && mode!=EF_MODE_NEGATIVE)) return 0;
+        (mode!=EF_MODE_RUN && mode!=EF_MODE_NEGATIVE && mode!=EF_MODE_STI)) return 0;
     size_t fallback=gate_count;
     for (size_t i=0;i<gate_count;++i) {
         if (gates[i].offset>=blob_bytes) return 0;
         if (gates[i].vector==EF_GATE_DEFAULT) fallback=i;
-        else if (gates[i].vector>255) return 0;
-        for (size_t j=0;j<i;++j) if (gates[j].vector==gates[i].vector) return 0; /* also a second default */
+        else if (gates[i].vector&~(EF_GATE_IST1|0xffu)) return 0;
+        for (size_t j=0;j<i;++j) /* also a second default; one vector with and without IST is twice */
+            if (gates[j].vector==gates[i].vector ||
+                (gates[j].vector!=EF_GATE_DEFAULT && gates[i].vector!=EF_GATE_DEFAULT &&
+                 !((gates[j].vector^gates[i].vector)&0xffu))) return 0;
     }
     if (fallback==gate_count) return 0;
 
@@ -161,14 +190,19 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
     ef_put64(gdt+EF_SEL_DATA,UINT64_C(0x00cf93000000ffff)); /* flat, P, DPL 0, read/write, accessed */
     for (unsigned vector=0;vector<256;++vector) {
         size_t use=fallback;
-        for (size_t i=0;i<gate_count;++i) if (gates[i].vector==vector) use=i;
+        for (size_t i=0;i<gate_count;++i)
+            if (gates[i].vector!=EF_GATE_DEFAULT && (gates[i].vector&0xffu)==vector) use=i;
         const uint64_t handler=code+gates[use].offset;
-        ef_put64(idt+16*vector,(handler&0xffff)|((uint64_t)EF_SEL_CODE<<16)|(UINT64_C(0x8e)<<40)|
+        const uint64_t ist=(use!=fallback && (gates[use].vector&EF_GATE_IST1)) ? 1 : 0;
+        ef_put64(idt+16*vector,(handler&0xffff)|((uint64_t)EF_SEL_CODE<<16)|(ist<<32)|(UINT64_C(0x8e)<<40)|
                                ((handler>>16&0xffff)<<48));
         ef_put64(idt+16*vector+8,handler>>32);
     }
     for (size_t i=0;i<blob_bytes;++i) block[EF_P_CODE*EF_PAGE+i]=blob[i];
     for (unsigned n=0;n<EF_TRAP_PAGES;++n) block[(EF_P_TRAP+n)*EF_PAGE]=0xc3;
+    uint8_t *tss=block+EF_P_TSS*EF_PAGE;
+    ef_put64(tss+EF_TSS_IST1,base+(uint64_t)(EF_P_TSS+1)*EF_PAGE);
+    tss[0x66]=EF_TSS_BYTES; /* I/O bitmap base at the limit: no bitmap */
 
     cpu->cr0=UINT64_C(0x80000033); /* PG, NE, ET, MP, PE */
     cpu->cr3=base+EF_P_PML4*EF_PAGE;
@@ -181,6 +215,7 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
     cpu->idt_base=base+EF_P_IDT*EF_PAGE; cpu->idt_limit=EF_PAGE-1;
     cpu->rbx=EF_APIC_VA; cpu->rcx=mode;
     cpu->rsi=base+(uint64_t)EF_P_TRAP*EF_PAGE; cpu->rdi=EF_TRAP_PAGES;
+    cpu->tr_base=base+(uint64_t)EF_P_TSS*EF_PAGE; cpu->tr_limit=EF_TSS_BYTES-1;
     return 1;
 }
 
@@ -192,6 +227,22 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
  * event_fixture_cold only: the firmware never executes them. */
 extern const UINT8 EfStart[], EfEnd[];
 extern const EventFixtureGate EfGates[], EfGatesEnd[];
+/** event_guest.asm, the interrupt-shadow blob of EF_MODE_STI and its gate
+ * table (build.cmd ... event-fixture-sti). Loaded like the first blob, in
+ * its place: same code page, tables, stack and trap pages. It copies six
+ * stubs into the trap pages so that an instruction crosses from one page
+ * into one never fetched from, three of them behind an STI, and stores
+ * once to a read+execute page behind an STI. Behind an STI the nested page
+ * fault is taken with the interrupt shadow set (VMCB 068h bit 0, AMD64 APM
+ * Vol. 2 §15.21.5) and is still one for stock_lazy_exec_page or
+ * stock_lazy_write_page (stock_lazy_long_profile). One of the three runs
+ * with the xAPIC timer vector pending, which may then be taken only after
+ * the crossing instruction: the shadow has to outlive the restart. Entry
+ * contract, cases and serial lines are beside EfStiStart. EfStiStubs is
+ * the six 21-byte stubs, EfStiStoreSite the store; data for the host
+ * control only. */
+extern const UINT8 EfStiStart[], EfStiEnd[], EfStiStubs[], EfStiStoreSite[];
+extern const EventFixtureGate EfStiGates[], EfStiGatesEnd[];
 
 /** Replace the reset state of the cold stock BSP by the fixture guest.
  *
@@ -202,9 +253,12 @@ extern const EventFixtureGate EfGates[], EfGatesEnd[];
  * (q35_low_ram_span), never through a guest pointer.
  *
  * Changes only guest state: CR0/CR3/CR4/EFER (SVME kept, as VMRUN
- * requires), flat 64-bit CS and data segments, GDTR, IDTR, RIP, RSP,
- * RFLAGS and the four entry registers. Intercepts, permission maps, the
- * nested table, TR and LDTR stay as the cold board set them; the trap
+ * requires), flat 64-bit CS and data segments, GDTR, IDTR, TR as a busy
+ * 64-bit TSS at the fixture's TSS page (its selector is left alone and not
+ * used: the processor reads the IST pointer through the hidden base,
+ * §8.9.4), RIP, RSP, RFLAGS and the four entry registers.
+ * Intercepts, permission maps, the nested table and LDTR stay as the cold
+ * board set them; the trap
  * pages are therefore writable and not executable in the nested table,
  * like all cold DRAM. Logs one `HV:EVT:FIXTURE` line.
  * @return NULL, or the stop reason "EVENT FIXTURE LAYOUT" with the VMCB
@@ -228,6 +282,8 @@ static const char *event_fixture_cold(UINT8 *vmcb, const UINT8 *blob, UINTN blob
     FIELD(UINT8,0x4cb)=0; /* CPL */
     FIELD(UINT32,0x464)=cpu.gdt_limit; FIELD(UINT64,0x468)=cpu.gdt_base;
     FIELD(UINT32,0x484)=cpu.idt_limit; FIELD(UINT64,0x488)=cpu.idt_base;
+    FIELD(UINT16,0x492)=0x8b; /* TR (Table B-2, 490h): present, type Bh = busy 64-bit TSS */
+    FIELD(UINT32,0x494)=cpu.tr_limit; FIELD(UINT64,0x498)=cpu.tr_base;
     FIELD(UINT64,Rip)=cpu.rip; FIELD(UINT64,Rsp)=cpu.rsp; FIELD(UINT64,Flags)=cpu.rflags;
     UINT64 *frame=w01_table(vmcb,Code);
     *stock_cpu_gpr(vmcb,frame,3)=cpu.rbx; *stock_cpu_gpr(vmcb,frame,1)=cpu.rcx;

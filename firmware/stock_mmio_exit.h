@@ -18,11 +18,26 @@
  * with one stopped vCPU and no DMA. Resolve the actual guest linear operand;
  * neither RIP, nRIP nor the fault GPA identifies a device by itself. Provider
  * refusal leaves the GPRs, RIP and staged guest paging A/D bits untouched.
+ *
+ * The access is retired inside this one call or not at all: nothing is
+ * carried to a later exit. The three variables below describe the last
+ * call only and are reset at its start; the NESTED PAGE FAULT stop prints
+ * them as MST, MVA and MWG (stock_uefi.h).
  */
+/** How far the last stock_mmio_mov_exit() call got. 0: an entry
+ * precondition refused it (among them stock_plain_long_mode: an interrupt
+ * shadow, TF, RF, CPL above 0; a valid EXITINTINFO; no decode assists).
+ * 1: not a final, not-present data fault in a device hole. 2: instruction
+ * form refused. 3: operand address formed; a retired access also leaves 3.
+ * 4: operand misaligned or not mapped by the guest. 5: the operand
+ * translates to another address than EXITINFO2. 6: the device refused. */
 static unsigned stock_mmio_stage;
+/** Guest-virtual operand address (stage 3 and later) and its guest-physical
+ * translation (stages 5, 6 and a retired access) of that call; else 0. */
 static UINT64 stock_mmio_va, stock_mmio_wgpa;
 static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[14], UINT32 svm_features)
 {
+    stock_mmio_stage=0; stock_mmio_va=0; stock_mmio_wgpa=0;
     if (!vmcb || !frame || !b || b->ram!=&stock_ram || !stock_ram.backing_pa ||
         !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb) ||

@@ -304,18 +304,15 @@ static inline StockExitResult stock_exit_dr(UINT8 *vmcb, UINT64 frame[14])
 }
 
 /** Intercepted exception (EXITCODE 40h + vector; APM vol. 2 §15.12):
- * re-inject it. EXITINFO1 is the error code for vectors that define one;
- * for #PF, EXITINFO2 is the faulting guest-linear address and becomes guest
- * CR2. `opcode` is the guest byte at RIP as read by the caller (0 when
- * unreadable): an intercepted INT3 reports the rIP of the INT3 itself, and
- * a type-3 injection of #BP does not advance, so RIP steps over CCh first
- * (§15.12, §15.20). Returns Inject; the loop queues it. */
-static inline StockExitResult stock_exit_exception(UINT8 *vmcb, unsigned opcode)
+ * re-inject it at the saved RIP. EXITINFO1 is the error code for vectors
+ * that define one. Changes no guest state. #BP, #OF and #PF are not
+ * intercepted (stock_exit_policy.h) and never get here, so nothing steps
+ * over an INT3 and nothing loads CR2 from EXITINFO2. Returns Inject; the
+ * loop queues it. */
+static inline StockExitResult stock_exit_exception(UINT8 *vmcb)
 {
     unsigned vec=(unsigned)(FIELD(UINT64,ExitCode)-0x40);
     if (vec>=32) return stock_exit_terminal("EXCEPTION VECTOR","UNH");
-    if (vec==3 && opcode==0xcc) FIELD(UINT64,Rip)=FIELD(UINT64,Rip)+1;
-    if (vec==14) FIELD(UINT64,0x640)=FIELD(UINT64,Info2); /* guest CR2 */
     StockExitResult r={StockOutcomeInject,0,0,(uint8_t)vec,stock_exception_rows[vec].has_error,(UINT32)FIELD(UINT64,Info1)};
     return r;
 }
