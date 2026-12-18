@@ -264,6 +264,52 @@ For an instruction spanning two PEIFV pages, the fault GPA may name the next pag
 
 The W01 pack command performs this structural readback automatically. For independent offline review, run `python firmware\verify_w01_media.py build\hv-l1-stock-dram.iso --iso-sha256 ISO_DIGEST --efi-sha256 EFI_DIGEST --code-sha256 CODE_DIGEST --vars-sha256 VARS_DIGEST` with all four expected digests pinned outside the artifact. The verifier checks that the default EFI El Torito entry selects `ESP.IMG`, then reads the FAT and requires exactly `EFI/BOOT/BOOTX64.EFI`, `W01CODE.FD` and `W01VARS.FD` with the expected bytes. `python lab\tests\w01_media_test.py` covers package readback and swapped-pin/extra-payload refusals using synthetic inputs. Offline media verification does not qualify firmware execution or VM admission.
 
+### Stock board: build configuration
+
+`firmware\build.cmd l1-stock-uefi <preset> [word]...` builds the board with a chosen set of diagnostic components. A preset only chooses defaults; every component can be switched on its own with any preset.
+
+| Preset | Compiler | Components on |
+|---|---|---|
+| `debug` | `/O1` | all |
+| `release` | `/O2` | `boot` only; no exit profile |
+| `bench` | `/O2` | `release` with the exit profile |
+
+| Word | Meaning |
+|---|---|
+| `+NAME`, `-NAME` | one component on or off; `NAME` is a row of the next table, or `smp` |
+| `profile-off` | the same as `-profile` |
+| `event-fixture`, `event-fixture-negative`, `event-fixture-sti` | start the board in a fixture guest (below) |
+| `+smp` | per-processor bring-up (`HV_STOCK_SMP=1`); the environment variable `HV_STOCK_SMP=1` means the same |
+
+Words may come in any order. An unknown word, a second fixture, `+NAME` with `-NAME`, and a fixture with `smp` are refused.
+
+| Component | Define | Serial lines and work it switches |
+|---|---|---|
+| `npt` | `HV_DBG_NPT` | `HV:SHADOW:*` (one line per execute fault the board resolves lazily: 4,271 of the 4,374 serial lines of one Windows boot of the debug image), `HV:PS:*`, `HV:PEIBA`, `HV:DCORE*`, `HV:MW:LV`, `HV:NPT:RETRY`, `HV:NPT:INTSHADOW` |
+| `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`. Not switched yet: these lines are in every image until their print sites are converted |
+| `cpu` | `HV_DBG_CPU` | `HV:MSR:SAME`; the lines of injected faults `HV:MSR:UNLISTED`, `HV:MSR:DENIED`, `HV:XSETBV:UD`, `HV:SVM:UD`, `HV:VMMCALL:UD`, `HV:RDTSCP:UD` |
+| `fwcfg` | `HV_DBG_FWCFG` | `HV:FWCFG:ITEM`, `HV:RAMFBDIR`, `HV:RAMFB:*` |
+| `disk` | `HV_DBG_DISK` | `HV:DISK:*`, `HV:PCI:NOHANDLES`, `HV:NVME:*`, with the block-device listing and the three probe reads those lines report |
+| `boot` | `HV_DBG_BOOT` | once-per-boot receipts: `HV:NPT:PLAN`, and `HV:SMP:*` in an image with `smp` |
+| `counters` | `HV_DBG_COUNTERS` | the IOIO / NPF / retired-instruction counters and their three screen rows |
+| `profile` | `HV_WITH_EXIT_PROFILE` | the exit-cost profile and `HV:XPROF:*` (`lab/measurement/README.md`) |
+
+Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF:*`, `HV:UNH*`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED` and the wire receipt `HV:WIRE`. A component that is off leaves no code and no string in the image (`firmware/hv_config.h`).
+
+**Names.** The tag states the configuration, not the command line: `debug`, `release` or `bench` (release with the profile on is `bench`), then `-NAME-on` or `-NAME-off` for each component that differs from that name's defaults, in the order of the table, then the fixture, then `-smp1`. Outputs are `build\L1STOCKUEFI-<tag>.EFI`, `build\hv-l1-stock-uefi-<tag>.iso` and objects in `build\stock-uefi-<tag>\`. `debug profile-off` is `debug-profile-off`; `release +event +npt` in either order is `release-npt-on-event-on`.
+
+**Boot line.** The first serial line of every image states the same switches, each value as 16 hexadecimal digits:
+
+```text
+HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what the preset alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<fixture mode>:SMP=<0|1>
+```
+
+`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..20:DEF=..20`, `bench` `MASK=..A0:DEF=..20`.
+
+**A fixture's evidence lines are component output.** `HV:EVT:*`, `HV:MSR:SAME`, `HV:NPT:INTSHADOW` and `HV:SHADOW:F=` are printed by the board, behind `event`, `cpu` and `npt`. The fixture guests print their own `EVENT:` lines through the emulated UART, in every image, and a fixture's verdict is its `EVENT:FIXTURE:...PASS` or `FAIL` line: it does not depend on the board's lines. A record that needs the board's lines uses `debug`, or `release +event +cpu +npt`. The stop of `event-fixture-negative` (`HV:UNH:...` and `HV:STOCK:STOP:MSR WRITE REFUSED`) is in every image.
+
+**Checks.** `python lab\tests\stock_image_strings_test.py` runs the rules on synthetic images; given `build\L1STOCKUEFI-<tag>.EFI` files it checks each against its name and prints its `HV:CFG` line; `--matrix` builds every preset with every single switch flipped in a scratch directory, checks each image, and runs `lab\tests\hv_config_test.c`.
+
 ### Stock board: event-delivery fixture (opt-in build)
 
 `firmware\build.cmd l1-stock-uefi debug event-fixture` builds `build\hv-l1-stock-uefi-debug-event-fixture.iso`. The board, its exit handlers, intercepts and nested page table policy are those of the default image. Only the cold guest differs: [`event_fixture.h`](../firmware/event_fixture.h) loads the fixed guest [`event_guest.asm`](../firmware/event_guest.asm) into the board's private DRAM and starts the vCPU there, in 64-bit mode at CPL 0, instead of at the OVMF reset vector. No OVMF or Windows code runs. Without the third argument the build is the default image. The build refuses the fixture together with `HV_STOCK_SMP=1`.

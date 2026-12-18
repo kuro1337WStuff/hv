@@ -70,8 +70,8 @@ them as observed.
 
 | Pass | Hypervisor image | Guest command | Claim it supports |
 |---|---|---|---|
-| timing | profile off | `hvbench.exe --no-profile <log>` | workload times above the hypervisor, with no profile code in the run loop or the entry stub |
-| profile | profile on | `hvbench.exe <log>` | which exits each workload causes and what they cost the hypervisor; its times include the profile hooks |
+| timing | `release`: profile off | `hvbench.exe --no-profile <log>` | workload times above the hypervisor, with no profile code in the run loop or the entry stub |
+| profile | `bench`: profile on | `hvbench.exe <log>` | which exits each workload causes and what they cost the hypervisor; its times include the profile hooks |
 | control | none (same Windows image booted directly) | `hvbench.exe <log>` | `arm=nohv` times for the ratios |
 
 The two hypervisor passes are separate boots and separate claims. Times come from the timing pass, exit
@@ -83,16 +83,22 @@ From the repository root on a Windows host with the x64 MSVC build tools and the
 that every `l1-stock-uefi` build needs (`build\w01\`, `build\w01_pin.h`, `build\tools\`):
 
 ```bat
-firmware\build.cmd l1-stock-uefi debug
-firmware\build.cmd l1-stock-uefi debug profile-off
+firmware\build.cmd l1-stock-uefi release
+firmware\build.cmd l1-stock-uefi bench
 lab\guest\build_hvbench.cmd
 ```
 
-| Command | Output | Contents |
-|---|---|---|
-| `... debug` | `build\hv-l1-stock-uefi-debug.iso` | profile on: `HV_WITH_EXIT_PROFILE` defaults to 1 in C and in `stock_switch.asm` |
-| `... debug profile-off` | `build\hv-l1-stock-uefi-debug-profile-off.iso` | `/DHV_WITH_EXIT_PROFILE=0` for `cl` and `ml64`; objects in `build\stock-uefi-debug-profile-off\` |
-| `build_hvbench.cmd` | `build\hvbench.exe` | guest program, static CRT, no driver, no installer |
+| Command | Output | Pass | Contents |
+|---|---|---|---|
+| `... release` | `build\hv-l1-stock-uefi-release.iso` | timing | `/O2`, no exit profile, no diagnostic component except the boot receipts |
+| `... bench` | `build\hv-l1-stock-uefi-bench.iso` | profile | `release` with the exit profile (`HV_WITH_EXIT_PROFILE=1` for `cl` and `ml64`) |
+| `build_hvbench.cmd` | `build\hvbench.exe` | | guest program, static CRT, no driver, no installer |
+
+The presets, the per-component switches and the image names are described in
+[`lab/README.md`](../README.md#stock-board-build-configuration). Every image prints its configuration
+as its first serial line, `HV:CFG:...`; quote that line in the record of a run. The pairs of earlier
+records were `debug profile-off` (timing) and `debug` (profile): `/O1` images with every diagnostic
+component on. Both still build under the same names.
 
 Both outputs are reproducible: given the same sources, staged inputs and toolchain,
 `build\L1STOCKUEFI-<tag>.EFI` and `build\hv-l1-stock-uefi-<tag>.iso` have the same bytes from any
@@ -119,8 +125,8 @@ version line of `cl`, `link` and `ml64`, the packer's Python, pycdlib and pyfatf
 SHA-256 and size of `W01CODE.FD`, `W01VARS.FD`, `w01_pin.h`, the EFI and the ISO. Keep it with the ISO
 hash; a hash without it cannot be traced to a toolchain. Nothing of it is written into an image.
 
-`release` takes the same optional third argument. Record the SHA-256 of each ISO with the serial log of
-the boot that used it: a `--no-profile` guest log cannot tell which image it ran above.
+Record the SHA-256 of each ISO with the serial log of the boot that used it: a `--no-profile` guest log
+cannot tell which image it ran above.
 
 The profile-off image carries no profile code. Its entry stub assembles to the same object code as the
 stub without the hooks. To compare it, or any image, with another build, compare whole files or whole
