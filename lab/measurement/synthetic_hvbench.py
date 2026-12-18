@@ -97,7 +97,7 @@ def workload_line(arm, index, spec, scale=1.0, new=False):
 
 
 def window_lines(name, kind, rows, guest, serial=0, fast=(0, 0)):
-    """@rows {EXITCODE: (count, cycles)}, @fast (count, cycles) of the stub's CR8 loop; the totals
+    """@rows {EXITCODE: (count, cycles)}, @fast (count, cycles) of the fast-path row; the totals
     are derived so that the window is consistent."""
     total, host = sum(c for c, _ in rows.values()), sum(c for _, c in rows.values())
     elapsed = host + guest + serial + fast[1]

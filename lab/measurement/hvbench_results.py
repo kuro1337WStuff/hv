@@ -20,10 +20,11 @@ exit-profile windows and must include the hypervisor's end-of-benchmark dump bef
 final count; a timing pass (profile=off or unavailable) carries none and sends only exit
 counts, numbered without a gap. Both need a retire immediately after the final count. Another client's
 establish/count/retire at logon is not a completed benchmark and is refused.
-The fast-path row: CR8 exits that the hypervisor's entry stub retires without reaching its
-run loop are in no EXITCODE row and in no exit total. They are fast_count / fast_cycles of a
+The fast-path row: exits that a hypervisor's entry stub retires without reaching its run
+loop are in no EXITCODE row and in no exit total. They are fast_count / fast_cycles of a
 guest window and the HV:XPROF:FAST line of a serial dump, and every window and dump must
-satisfy host + guest + serial + fast cycles == elapsed TSC (or report a TSC anomaly).
+satisfy host + guest + serial + fast cycles == elapsed TSC (or report a TSC anomaly). An
+image that leaves CR8 to the processor's virtual TPR retires none and reports zero in both.
 Record grammar: lab/guest/hvbench.c (HVBENCH*) and firmware/stock_exit_profile.h (HV:XPROF).
 """
 import argparse
