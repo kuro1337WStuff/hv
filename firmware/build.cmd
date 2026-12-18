@@ -395,6 +395,11 @@ rem inputs and toolchain give the same EFI bytes from any checkout directory.
 rem /map writes the link map build\<EFI>.map beside the image; it changes no
 rem image byte. pack_iso.py packs the EFI with one fixed time, so the ISO
 rem repeats too. Check: python lab\tests\reproducible_image_test.py
+rem The hashes repeat for one toolchain version only, and no version is
+rem required here: build_record.py prints the cl, link and ml64 that ran, the
+rem packer's library versions and the input hashes, and writes them to
+rem build\<ISO>.iso.build.txt. A developer prompt's tools, if this is run from
+rem one, come before the ones vcvars64.bat adds below.
 if defined ASM_OBJ (
   ml64 /nologo /c /Brepro /I"%~dp0." /Fo"%ASM_OBJ%" "%ASM_SRC%" || exit /b 1
 )
@@ -413,6 +418,11 @@ if defined STOCK_MODE (
 ) else (
   "%PACK%" firmware\pack_iso.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
 )
+set "RECORD_INPUTS="
+if defined W01_MEDIA set "RECORD_INPUTS=--input build\w01\W01CODE.FD --input build\w01\W01VARS.FD --input build\w01_pin.h"
+if defined STOCK_MODE set "RECORD_INPUTS=--input build\w01\W01CODE.FD --input build\w01\W01VARS.FD --input build\w01_pin.h"
+if defined LINUX_MEDIA set "RECORD_INPUTS=--input build\linux-inputs\vmlinuz-virt --input build\linux-inputs\initramfs.cpio --input build\linux-inputs\cmdline.bin"
+"%PACK%" firmware\build_record.py --out build\%ISO%.iso.build.txt --command "firmware\build.cmd %*" --env HV_STOCK_SMP --image build\%EFI%.EFI --image build\%ISO%.iso %RECORD_INPUTS% || exit /b 1
 goto :done
 :cross
 "%PACK%" firmware\cross\build.py %CROSS_PROFILE% || exit /b 1

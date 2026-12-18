@@ -110,6 +110,15 @@ It builds the stock images in two scratch directories at least two seconds apart
 and ISO hashes and prints them, and requires the comparison to differ once `/Brepro` is taken out of
 the build and once the fixed time is taken out of the packer.
 
+Equal hashes hold for one toolchain version. Another compiler, linker or assembler version gives
+other bytes from the same sources: on one host, `cl` 19.50.35729 and 19.51.36246 give two different
+sets of images, each of which repeats. `build.cmd` requires no version. It uses the newest installed
+toolset, or the one already on `PATH` when it is run from a developer prompt, and prints what ran.
+Every build writes that beside the ISO as `build\hv-l1-stock-uefi-<tag>.iso.build.txt`: the command, the
+version line of `cl`, `link` and `ml64`, the packer's Python, pycdlib and pyfatfs versions, and the
+SHA-256 and size of `W01CODE.FD`, `W01VARS.FD`, `w01_pin.h`, the EFI and the ISO. Keep it with the ISO
+hash; a hash without it cannot be traced to a toolchain. Nothing of it is written into an image.
+
 `release` takes the same optional third argument. Record the SHA-256 of each ISO with the serial log of
 the boot that used it: a `--no-profile` guest log cannot tell which image it ran above.
 

@@ -13,8 +13,11 @@ Every command is one ``firmware\\build.cmd`` argument list; the default is the
 stock board's debug and release images and the four debug variants. The second
 tree is built at least two seconds after the first, so a recorded time shows.
 
-Pass: every ``build\\*.EFI`` and ``build\\*.iso`` exists in both trees with the
-same SHA-256, and both controls differ. Each control rebuilds the first command
+Pass: every ``build\\*.EFI``, ``build\\*.iso`` and build record
+(``build\\*.build.txt``) exists in both trees with the same SHA-256, and both
+controls differ. Equal hashes hold for one toolchain version: the compiler,
+linker and assembler versions and the packer's library versions are printed
+from the first build record. Each control rebuilds the first command
 in two fresh trees with one rule removed from the copied sources, because a
 comparison that cannot see a time stamp proves nothing:
 
@@ -82,9 +85,19 @@ def build(tree, command):
 
 
 def images(tree):
-    """SHA-256 of every EFI and ISO image the builds left in `tree`."""
-    found = sorted(p for p in (tree / 'build').iterdir() if p.suffix.lower() in ('.efi', '.iso'))
+    """SHA-256 of every EFI image, ISO image and build record the builds left in `tree`."""
+    found = sorted(p for p in (tree / 'build').iterdir() if p.suffix.lower() in ('.efi', '.iso', '.txt'))
     return {p.name: sha256(p.read_bytes()).hexdigest() for p in found}
+
+
+def print_tools(tree):
+    """Print the tool and library lines of the first build record in `tree`."""
+    records = sorted((tree / 'build').glob('*.build.txt'))
+    if not records:
+        raise SystemExit(f'no build record in {tree}')
+    for line in records[0].read_text(encoding='ascii').splitlines():
+        if not line.startswith(('command:', 'env ', 'input ', 'image ')):
+            print(line)
 
 
 def run(scratch, inputs, commands, control=None):
@@ -138,6 +151,7 @@ def main():
     scratch = Path(tempfile.mkdtemp(prefix='hv-repro-'))
     try:
         first, second = run(scratch / 'check', args.inputs, args.commands)
+        print_tools(scratch / 'check' / TREES[0])
         if not first or first.keys() != second.keys():
             print(f'FAIL image sets differ: {sorted(first)} / {sorted(second)}')
             failed = True
