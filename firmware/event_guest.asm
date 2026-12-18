@@ -3,12 +3,13 @@ option casemap:none
 ; Event-delivery fixture guest for the stock board
 ; (build.cmd l1-stock-uefi <debug|release> event-fixture[-negative]).
 ;
-; event_fixture.h copies EfStart..EfEnd into one guest page and starts the
-; board's single vCPU there instead of at the OVMF reset vector. Everything
-; else is the stock board: its exit handlers, its nested page table policy
-; and its emulated COM1 and xAPIC. The blob prints its own verdict lines on
-; port 3F8h (one OUT per byte; the board drains the transmitter between
-; port exits, so LSR is not polled).
+; event_fixture.h copies EfStart..EfEnd into as many consecutive guest pages
+; as its size needs ("Size" below) and starts the board's single vCPU there
+; instead of at the OVMF reset vector. Everything else is the stock board:
+; its exit handlers, its nested page table policy and its emulated COM1 and
+; xAPIC. The blob prints its own verdict lines on port 3F8h (one OUT per
+; byte; the board drains the transmitter between port exits, so LSR is not
+; polled).
 ;
 ; What it makes the board do (AMD64 APM Vol. 2, 24593 r3.46):
 ;  1. RDMSR/WRMSR/RDMSR of APIC_BASE (1Bh) with the value read.
@@ -106,6 +107,18 @@ option casemap:none
 ;         Each starts with a RET (C3h) and has never been executed or
 ;         written to through the guest.
 ;   RDI = number of trap pages; at least EF_TRAP_PAGES.
+; Size. The blob is code up to ef_code_end, then text. Nothing limits it to
+; one page: event_fixture.h gives it the pages EfEnd - EfStart needs, up to
+; the end of the 2 MiB block (EF_BLOB_MAX; a larger blob does not assemble).
+; The board admits each of those pages for execution at its first fetch, by
+; a nested page fault that its owner refuses in an interrupt shadow or with
+; RFLAGS.TF set (stock_lazy_long_profile). So that no case depends on where
+; a page boundary falls, EfStart first calls ef_touch_all, which executes
+; one RET in every page that holds code: the touch points, set with ef_touch
+; and ef_touch_here. Two of them, or EfStart and the first, or the last and
+; ef_touch_all, are never 4096 bytes apart (it does not assemble otherwise),
+; so every page with code has been fetched before part 1, with IF = 0, TF =
+; 0 and no shadow. Pages that hold only text are never fetched.
 ; Register use: RBX xAPIC base, R15 boot RSP, R10 current trap page, EBP
 ; mask of failed parts, R14/R13/R12 handler entry count and the RIP and RSP
 ; the CPU pushed; in parts 3 and 4 also RDI = DR6 the handler must read and
@@ -166,6 +179,11 @@ EF_VEC_TIMER  EQU 42h
 EF_TRAP_PAGES EQU 9            ; one per case of parts 2 to 5
 EF_TIMER_NS   EQU 2000000      ; one-shot count; the board's virtual APIC bus
                                ; ticks once per nanosecond at divide-by-1
+;; What is left of the 2 MiB block for the blob: the block less the pages
+;; before it, which are the 7 of event_fixture.h up to the boot stack
+;; (EF_P_TRAP) and the trap pages. EfBlobMax hands the value to the host
+;; test, which compares it with event_fixture.h.
+EF_BLOB_MAX   EQU 200000h - (7 + EF_TRAP_PAGES) * 1000h
 EF_TPR_CLASS  EQU EF_VEC_TIMER SHR 4   ; CR8 value that masks the timer vector
 EF_TPR_SUB    EQU 5            ; a nonzero TPR[3:0] for the xAPIC store
 EF_TPR_POLLS  EQU 100000h      ; IRR reads before part 5 gives up waiting for
@@ -268,6 +286,44 @@ bad:
 said:
 ENDM
 
+;; Touch points (see "Size" at the top). ef_touches counts them; touch
+;; point n is the label ef_touch_n at a RET.
+ef_touches = 0
+ef_touch_define MACRO n
+ef_touch_&n LABEL NEAR
+ENDM
+ef_touch_call MACRO n
+    call ef_touch_&n
+ENDM
+;; Refuse to assemble when a page or more lies between here and touch point
+;; n, or EfStart for n = 0.
+ef_touch_span MACRO n
+    IF n EQ 0
+        IF ($ - EfStart) GE 1000h
+            .ERR <EVENT FIXTURE TOUCH GAP: 4096 or more bytes of code from EfStart to the first touch point>
+        ENDIF
+    ELSE
+        IF ($ - ef_touch_&n) GE 1000h
+            .ERR <EVENT FIXTURE TOUCH GAP: 4096 or more bytes of code after a touch point>
+        ENDIF
+    ENDIF
+ENDM
+;; A touch point between two routines, where nothing falls into it.
+ef_touch_here MACRO
+    ef_touch_span %ef_touches
+    ef_touches = ef_touches + 1
+    ef_touch_define %ef_touches
+    ret
+ENDM
+;; A touch point in straight-line code, which jumps over it. Changes no
+;; register and no flag.
+ef_touch MACRO
+    LOCAL over
+    jmp short over
+    ef_touch_here
+over:
+ENDM
+
 ef_fail_line MACRO fail_bit, name
     LOCAL passed
     test ebp, fail_bit
@@ -277,13 +333,14 @@ passed:
 ENDM
 
 .code
-PUBLIC EfStart, EfEnd, EfGates, EfGatesEnd
+PUBLIC EfStart, EfEnd, EfGates, EfGatesEnd, EfBlobMax, EfCodeBytes
 PUBLIC EfApicStore, EfSoftSite, EfBpSite, EfUdSite, EfHltSite
 PUBLIC EfIcebpSite, EfIcebpNpfSite, EfStepSite
 PUBLIC EfApicLoad, EfTprSite, EfTprNpfSite
 
 EfStart LABEL BYTE
     cld
+    call ef_touch_all           ; every page with code, in the entry state
     mov r15, rsp
     mov r10, rsi
     xor ebp, ebp
@@ -370,6 +427,7 @@ EfHltSite LABEL BYTE
 ef_timer_after:
     cli
     ef_verdict ef_n_timer, ef_timer_after, EF_FAIL_TIMER
+    ef_touch
 
     ; ---- Part 3: INT1 (ICEBP), not intercepted ----
     ef_say ef_t_sites_icebp
@@ -414,6 +472,7 @@ EfStepSite LABEL BYTE
 ef_step_after:
     ef_dr6_after ef_n_step, EF_FAIL_STEP
     ef_verdict ef_n_step, ef_step_after, EF_FAIL_STEP, ef_report_plain
+    ef_touch
 
     ; ---- Part 5, TPR: CR8 is V_TPR, and it masks a virtual interrupt ----
     ef_say ef_t_sites_tpr
@@ -532,6 +591,7 @@ ef_tpr_npf_after:
     nop
     cli
     ef_verdict ef_n_tpr_npf, ef_tpr_npf_after, EF_FAIL_TPR_NPF
+    ef_touch
 
     ; ---- Verdict ----
     test ebp, ebp
@@ -575,6 +635,7 @@ ef_halt:
     mov cr8, rax
     hlt
     jmp ef_halt
+    ef_touch_here
 
 ; In: R11 = case name, R8D = its length, R9 = RIP the CPU must have pushed,
 ; R10 = trap page of the case, EDI = fail bit, R14D/R13/R12 = handler record.
@@ -730,6 +791,7 @@ ef_tpr_poll:
     jnz ef_tpr_poll
 ef_tpr_requested:
     ret
+    ef_touch_here
 
 ; ---- Interrupt handlers. Entered through an interrupt gate with IF = 0 on
 ; the stack that was current at the event. Frame without error code:
@@ -807,6 +869,21 @@ EfTrap LABEL BYTE
     call ef_crlf
     jmp ef_halt
 
+; Called once, first thing at EfStart, on the boot stack with IF = 0, TF = 0
+; and no interrupt shadow: executes the RET of every touch point, and by
+; running itself fetches the page or pages it lies in, so that every page
+; that holds code has been fetched ("Size" at the top). Changes no register
+; and no flag.
+ef_touch_all:
+    ef_touch_span %ef_touches
+    ef_touch_n = 0
+    REPEAT ef_touches
+        ef_touch_n = ef_touch_n + 1
+        ef_touch_call %ef_touch_n
+    ENDM
+    ret
+ef_code_end LABEL BYTE          ; text only from here to EfEnd
+
 ef_text ef_t_sites,         <'EVENT:FIXTURE:SITES:SOFT='>
 ef_text ef_t_site_bp,       <':BP='>
 ef_text ef_t_site_ud,       <':UD='>
@@ -869,6 +946,9 @@ ef_text ef_t_s2,            <':S2='>
 ef_text ef_t_negative,      <'EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE', 13, 10>
 ef_text ef_t_fail_negative, <'EVENT:FIXTURE:FAIL:NEGATIVE', 13, 10>
 EfEnd LABEL BYTE
+IF (EfEnd - EfStart) GT EF_BLOB_MAX
+    .ERR <EVENT FIXTURE BLOB TOO LARGE: EfStart to EfEnd must end inside the 2 MiB block (EF_BLOB_MAX)>
+ENDIF
 
 ; Host-side descriptor, not copied into the guest: the IDT gates
 ; event_fixture_build installs, as pairs of doublewords {vector, handler
@@ -883,4 +963,8 @@ EfGates LABEL DWORD
     dd EF_VEC_TIMER, EfTimer - EfStart
     dd 0FFFFFFFFh,   EfTrap - EfStart
 EfGatesEnd LABEL DWORD
+; Host-side too: the bound this file assembled against, and where its code
+; ends, both for the host test.
+EfBlobMax dd EF_BLOB_MAX
+EfCodeBytes dd ef_code_end - EfStart
 END

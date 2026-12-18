@@ -67,11 +67,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/** Guest-physical layout: EF_PAGES consecutive 4 KiB pages from EF_G_BASE,
- * identity-mapped by the guest's own tables. EF_G_BASE is the fixture's
- * choice, not an observed address: any 2 MiB-aligned block of low DRAM
- * above the first 2 MiB serves, because the board admits execution there
- * through stock_lazy_exec_page. It is kept below 1780000h, the lowest
+/** Guest-physical layout: consecutive 4 KiB pages from EF_G_BASE,
+ * identity-mapped by the guest's own tables, which map the whole 2 MiB
+ * block (EF_BLOCK_PAGES). The pages before the blob are fixed; the blob
+ * comes last and takes the pages its assembled size needs
+ * (event_fixture_pages), so no page count of it is written down anywhere,
+ * and EF_BLOB_MAX, the rest of the block, is its only bound. EF_G_BASE is
+ * the fixture's choice, not an observed address: any 2 MiB-aligned block of
+ * low DRAM above the first 2 MiB serves, because the board admits execution
+ * there through stock_lazy_exec_page. It is kept below 1780000h, the lowest
  * address at which the PEI allocation owners (stock_shadow_view,
  * stock_pei_admit_view) follow the guest IDTR to a HOB list, so those
  * owners refuse on the address alone. */
@@ -85,17 +89,29 @@ enum {
     EF_P_GDT,         /**< null, 64-bit code (08h), flat data (10h) */
     EF_P_IDT,         /**< 256 interrupt gates */
     EF_P_STACK,       /**< boot stack, grows down from the end of the page */
-    EF_P_CODE,        /**< the blob */
     EF_P_TRAP,        /**< first trap page */
     EF_TRAP_PAGES=9,  /**< one per event of the blob (event_guest.asm EF_TRAP_PAGES) */
-    EF_PAGES=EF_P_TRAP+EF_TRAP_PAGES,
+    EF_P_CODE=EF_P_TRAP+EF_TRAP_PAGES, /**< first page of the blob */
+    EF_BLOCK_PAGES=512, /**< the 2 MiB block the guest's tables map as one leaf */
     EF_SEL_CODE=0x08, EF_SEL_DATA=0x10,
     EF_MODE_RUN=1,       /**< every part; ends with the guest's verdict */
     EF_MODE_NEGATIVE=2   /**< APIC_BASE with the enable bit cleared: must stop */
 };
 #define EF_GATE_DEFAULT UINT32_C(0xffffffff)
 #define EF_APIC_VA UINT64_C(0xfee00000) /**< xAPIC page, identity (stock_xapic.h STOCK_APIC_BASE) */
-_Static_assert(!(EF_G_BASE&0x1fffff) && EF_PAGES<=512, "the fixture lies in one 2 MiB block");
+_Static_assert(!(EF_G_BASE&0x1fffff) && EF_P_CODE<EF_BLOCK_PAGES, "the fixture lies in one 2 MiB block");
+/** Largest blob: what the block has left after the fixed pages. The blob
+ * checks its own size against the same value when it is assembled
+ * (event_guest.asm, EF_BLOB_MAX and its named error). */
+#define EF_BLOB_MAX ((size_t)(EF_BLOCK_PAGES-EF_P_CODE)*EF_PAGE)
+/** Pages of the whole image for a blob of `blob_bytes`: the fixed pages
+ * and the pages the blob needs. Zero when the blob is empty or larger than
+ * EF_BLOB_MAX. Pure. */
+static inline size_t event_fixture_pages(size_t blob_bytes)
+{
+    if (!blob_bytes || blob_bytes>EF_BLOB_MAX) return 0;
+    return EF_P_CODE+(blob_bytes+EF_PAGE-1)/EF_PAGE;
+}
 
 /** One IDT gate of the blob: `vector` 0..255, or EF_GATE_DEFAULT for every
  * vector without an entry of its own; `offset` is the handler's offset in
@@ -120,12 +136,12 @@ static inline void ef_put64(uint8_t *at, uint64_t value)
 
 /** Write the guest image and describe its start state.
  *
- * @param block      host pointer to the EF_PAGES pages that back
- *                   guest-physical EF_G_BASE; page aligned. All of them are
- *                   overwritten.
- * @param blob       guest code, copied to page EF_P_CODE; entered at its
- *                   first byte.
- * @param blob_bytes its size, 1..EF_PAGE.
+ * @param block      host pointer to the event_fixture_pages(blob_bytes)
+ *                   pages that back guest-physical EF_G_BASE; page
+ *                   aligned. All of them are overwritten.
+ * @param blob       guest code, copied to page EF_P_CODE and the pages
+ *                   after it; entered at its first byte.
+ * @param blob_bytes its size, 1..EF_BLOB_MAX.
  * @param gates      IDT gate table: exactly one EF_GATE_DEFAULT entry, no
  *                   vector twice, every offset inside the blob.
  * @param gate_count number of entries, 1..257.
@@ -137,7 +153,8 @@ static inline void ef_put64(uint8_t *at, uint64_t value)
  * Result: four-level tables whose only leaves are the fixture's 2 MiB
  * block and the 2 MiB block of the xAPIC page, both identity, writable and
  * supervisor (AMD64 APM Vol. 2 §5.3); GDT and IDT pages; an empty stack
- * page; the blob; EF_TRAP_PAGES pages that each start with RET (C3h).
+ * page; EF_TRAP_PAGES pages that each start with RET (C3h); the blob, with
+ * zeros after it to the end of its last page.
  * Every gate is a 64-bit interrupt gate, DPL 0, IST 0 (§4.8.4, §8.9.1).
  * With IST 0 and no privilege change the frame is pushed on the stack the
  * guest is using, after RSP is aligned down to 16 bytes (§8.9.3), which is
@@ -148,7 +165,8 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
                                       const EventFixtureGate *gates, size_t gate_count,
                                       unsigned mode, EventFixtureCpu *cpu)
 {
-    if (!block || ((uintptr_t)block&(EF_PAGE-1)) || !blob || !blob_bytes || blob_bytes>EF_PAGE ||
+    const size_t pages=event_fixture_pages(blob_bytes);
+    if (!block || ((uintptr_t)block&(EF_PAGE-1)) || !blob || !pages ||
         !gates || !gate_count || gate_count>257 || !cpu ||
         (mode!=EF_MODE_RUN && mode!=EF_MODE_NEGATIVE)) return 0;
     size_t fallback=gate_count;
@@ -162,7 +180,7 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
 
     const uint64_t base=EF_G_BASE, code=base+(uint64_t)EF_P_CODE*EF_PAGE;
     volatile uint8_t *clear=block; /* freestanding image: no memset call */
-    for (size_t i=0;i<(size_t)EF_PAGES*EF_PAGE;++i) clear[i]=0;
+    for (size_t i=0;i<pages*EF_PAGE;++i) clear[i]=0;
     uint8_t *pml4=block+EF_P_PML4*EF_PAGE, *pdpt=block+EF_P_PDPT*EF_PAGE;
     uint8_t *gdt=block+EF_P_GDT*EF_PAGE, *idt=block+EF_P_IDT*EF_PAGE;
     /* Present + writable; leaves add PS. User, NX and global stay clear. */
@@ -228,7 +246,8 @@ static const char *event_fixture_cold(UINT8 *vmcb, const UINT8 *blob, UINTN blob
 {
     UINT64 pa;
     EventFixtureCpu cpu;
-    if (!q35_low_ram_span(&stock_ram,EF_G_BASE,(UINT64)EF_PAGES*EF_PAGE,&pa) ||
+    const UINT64 pages=event_fixture_pages(blob_bytes);
+    if (!pages || !q35_low_ram_span(&stock_ram,EF_G_BASE,pages*EF_PAGE,&pa) ||
         !event_fixture_build((UINT8 *)(UINTN)pa,blob,blob_bytes,gates,gate_count,mode,&cpu))
         return "EVENT FIXTURE LAYOUT";
     FIELD(UINT64,Cr0)=cpu.cr0; FIELD(UINT64,Cr3)=cpu.cr3; FIELD(UINT64,Cr4)=cpu.cr4;

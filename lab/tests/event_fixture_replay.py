@@ -115,6 +115,7 @@ class Board:
                      'irr': None, 'reads': 0}
         self.at = None            # (address, reason): stop before that instruction
         self.cr8_traps = 0        # MOV to CR8 with a sub-class set: the ones the board intercepts
+        self.first_fetch = {}     # guest page -> (serial bytes printed, RFLAGS IF|TF) at its first fetch
         self.apic_base = APIC_BASE_VALUE
         self.dr6 = DR6_RESET
         self.int1_done = set()    # 'icebp-at-site': INT1 addresses already delivered
@@ -238,6 +239,7 @@ class Board:
         page = address & ~(PAGE - 1)
         if self.rights[page] == RW:                 # first fetch from the page
             self.rights[page] = RX
+            self.first_fetch[page] = (len(self.text), m.reg_read(x.UC_X86_REG_EFLAGS) & 0x300)
         if self.again and address == self.again[0]:
             self.pending = ('again',)
             m.emu_stop()
@@ -495,6 +497,14 @@ class EventFixtureReplay(unittest.TestCase):
         # pages were ever fetched from; the code page was never written.
         code = b.cpu['rip'] & ~(PAGE - 1)
         self.assertEqual(b.rights[code], RX)
+        # The blob is the last thing in the image and may be longer than a
+        # page. Each of its pages that was ever fetched from was first
+        # fetched before the guest printed anything, with IF and TF clear:
+        # by the touch pass at its entry, not in the middle of a case.
+        blob = {page: state for page, state in b.first_fetch.items() if page >= code}
+        self.assertIn(code, blob)
+        self.assertEqual(set(blob.values()), {(0, 0)})
+        self.assertTrue(all(b.rights[p] == RW for p in b.rights if p >= code and p not in blob))  # text only
         self.assertEqual([p for p, r in b.rights.items() if r == RWX], [trap + n * PAGE for n in (0, 1, 2, 3, 5, 8)])
 
     def test_negative_mode_stops_at_the_write(self):

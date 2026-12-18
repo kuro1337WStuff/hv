@@ -48,7 +48,7 @@
  * That build also takes `--image FILE`: instead of testing, it writes the
  * start state and the memory image event_fixture_build produces for the
  * assembled guest (15 little-endian quadwords in EventFixtureCpu order, then
- * EF_PAGES pages) for lab/tests/event_fixture_replay.py.
+ * the pages of the image) for lab/tests/event_fixture_replay.py.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -135,6 +135,7 @@ static void stock_uart_hex(UINT64 v) /* 16 upper-case digits, as the firmware pr
 extern const UINT8 EfApicStore[], EfSoftSite[], EfBpSite[], EfUdSite[], EfHltSite[];
 extern const UINT8 EfIcebpSite[], EfIcebpNpfSite[], EfStepSite[];
 extern const UINT8 EfApicLoad[], EfTprSite[], EfTprNpfSite[];
+extern const UINT32 EfBlobMax, EfCodeBytes;
 #define APIC_STORE_AT ((size_t)(EfApicStore-EfStart))
 #define TPR_NPF_AT ((size_t)(EfTprNpfSite-EfStart))
 #define BLOB EfStart
@@ -356,20 +357,25 @@ static int int1_line(const char *word, UINT64 rip, unsigned before, unsigned at)
 
 static int builder_refusals(void)
 {
-    static _Alignas(4096) UINT8 block[EF_PAGES*EF_PAGE+EF_PAGE];
+    static _Alignas(4096) UINT8 block[(EF_P_CODE+3)*EF_PAGE];
     static const UINT8 code[8]={0xfc,0x90,0x90,0x90,0x90,0x90,0x90,0xf4};
     static UINT8 large[EF_PAGE+1];
     const EventFixtureGate good[2]={{6,4},{EF_GATE_DEFAULT,7}};
     EventFixtureCpu cpu, untouched;
     memset(&cpu,0x5a,sizeof cpu); untouched=cpu;
-    memset(block,0xa5,sizeof block);
+    memset(block,0xa5,sizeof block); memset(large,0x11,sizeof large);
+    /* The image has the fixed pages and the pages the blob's size needs,
+     * up to the end of the 2 MiB block. */
+    CHECK(event_fixture_pages(1)==EF_P_CODE+1 && event_fixture_pages(EF_PAGE)==EF_P_CODE+1);
+    CHECK(event_fixture_pages(EF_PAGE+1)==EF_P_CODE+2 && event_fixture_pages(EF_BLOB_MAX)==EF_BLOCK_PAGES);
+    CHECK(!event_fixture_pages(0) && !event_fixture_pages(EF_BLOB_MAX+1) && !event_fixture_pages(~(size_t)0));
 #define REFUSED(call) do { CHECK(!(call)); CHECK(!memcmp(&cpu,&untouched,sizeof cpu)); \
         for (size_t i=0;i<sizeof block;++i) CHECK(block[i]==0xa5); } while (0)
     REFUSED(event_fixture_build(NULL,code,8,good,2,EF_MODE_RUN,&cpu));
     REFUSED(event_fixture_build(block+8,code,8,good,2,EF_MODE_RUN,&cpu));       /* not page aligned */
     REFUSED(event_fixture_build(block,NULL,8,good,2,EF_MODE_RUN,&cpu));
     REFUSED(event_fixture_build(block,code,0,good,2,EF_MODE_RUN,&cpu));
-    REFUSED(event_fixture_build(block,large,sizeof large,good,2,EF_MODE_RUN,&cpu)); /* more than the code page */
+    REFUSED(event_fixture_build(block,large,EF_BLOB_MAX+1,good,2,EF_MODE_RUN,&cpu)); /* more than the block has left */
     REFUSED(event_fixture_build(block,code,8,NULL,2,EF_MODE_RUN,&cpu));
     REFUSED(event_fixture_build(block,code,8,good,0,EF_MODE_RUN,&cpu));
     REFUSED(event_fixture_build(block,code,8,good,2,0,&cpu));                   /* unknown mode */
@@ -386,30 +392,37 @@ static int builder_refusals(void)
     { const EventFixtureGate g[2]={{256,4},{EF_GATE_DEFAULT,7}};                /* not a vector */
       REFUSED(event_fixture_build(block,code,8,g,2,EF_MODE_RUN,&cpu)); }
 #undef REFUSED
-    /* Accepted: a whole page of blob. Every fixture page is rewritten (the
-     * stack page ends empty) and nothing past them is touched. */
-    CHECK(event_fixture_build(block,large,EF_PAGE,good,2,EF_MODE_NEGATIVE,&cpu) && cpu.rcx==EF_MODE_NEGATIVE);
-    for (size_t i=0;i<EF_PAGE;++i) CHECK(!block[EF_P_STACK*EF_PAGE+i] && !block[EF_P_CODE*EF_PAGE+i]);
-    for (size_t i=EF_PAGES*EF_PAGE;i<sizeof block;++i) CHECK(block[i]==0xa5);
+    /* Accepted: a blob one byte longer than a page gets two. Every page of
+     * the image is rewritten (the stack page ends empty, the blob's second
+     * page is zero after its one byte) and nothing past them is touched. */
+    CHECK(event_fixture_build(block,large,sizeof large,good,2,EF_MODE_NEGATIVE,&cpu) && cpu.rcx==EF_MODE_NEGATIVE);
+    CHECK(cpu.rip==EF_G_BASE+(UINT64)EF_P_CODE*EF_PAGE);
+    for (size_t i=0;i<EF_PAGE;++i) CHECK(!block[EF_P_STACK*EF_PAGE+i]);
+    for (size_t i=0;i<sizeof large;++i) CHECK(block[EF_P_CODE*EF_PAGE+i]==0x11);
+    for (size_t i=sizeof large;i<2*EF_PAGE;++i) CHECK(!block[EF_P_CODE*EF_PAGE+i]);
+    for (size_t i=(EF_P_CODE+2)*EF_PAGE;i<sizeof block;++i) CHECK(block[i]==0xa5);
     return 0;
 }
 
 static int run(void)
 {
-    UINT8 *image=ram(EF_G_BASE,(UINT64)EF_PAGES*EF_PAGE);
+    const unsigned pages=(unsigned)event_fixture_pages(BLOB_BYTES);
+    UINT8 *image=ram(EF_G_BASE,(UINT64)pages*EF_PAGE);
     static UINT8 before[EFI_PAGE_SIZE];
-    static UINT8 large[EF_PAGE+1];
     StockExitResult r;
-    CHECK(image && !cold());
+    CHECK(pages && image && !cold());
 
-    /* A refused blob is a named stop and leaves the reset state alone. */
+    /* A blob larger than the block has room for is a named stop and leaves
+     * the reset state alone; nothing of it is read. */
     memcpy(before,vmcb,sizeof before); serial[0]=0;
-    { const char *stop=event_fixture_cold(vmcb,large,sizeof large,GATES,GATE_COUNT,EF_MODE_RUN);
+    { const char *stop=event_fixture_cold(vmcb,BLOB,EF_BLOB_MAX+1,GATES,GATE_COUNT,EF_MODE_RUN);
       CHECK(stop && !strcmp(stop,"EVENT FIXTURE LAYOUT") && !memcmp(before,vmcb,sizeof before) && !serial[0]); }
 
     CHECK(!event_fixture_cold(vmcb,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_RUN));
-    CHECK(strstr(serial,"HV:EVT:FIXTURE:MODE=0000000000000001:RIP=0000000001007000:"));
-    CHECK(strstr(serial,":TRAP=0000000001008000\r\n"));
+    { char want[160];
+      snprintf(want,sizeof want,"HV:EVT:FIXTURE:MODE=0000000000000001:RIP=%016llX:BYTES=%016llX:TRAP=%016llX\r\n",
+               (unsigned long long)CODE,(unsigned long long)BLOB_BYTES,(unsigned long long)TRAP(0));
+      CHECK(!strcmp(serial,want)); }
     CHECK(stock_npt_owned(vmcb,TRUE)); /* the nested table is still the audited cold one */
 
     /* ---- Image and start state ---- */
@@ -456,10 +469,10 @@ static int run(void)
     /* ---- Nested page table policy on the fixture's faults ---- */
     /* Cold: all of it writable, none executable. The first fetch splits the
      * block; only the code page becomes read+execute. */
-    for (unsigned p=0;p<EF_PAGES;++p) CHECK(writable(EF_G_BASE+(UINT64)p*EF_PAGE) && !executable(EF_G_BASE+(UINT64)p*EF_PAGE));
+    for (unsigned p=0;p<pages;++p) CHECK(writable(EF_G_BASE+(UINT64)p*EF_PAGE) && !executable(EF_G_BASE+(UINT64)p*EF_PAGE));
     exited(0x400,EXEC_FAULT,CODE,CODE,0,0);
     CHECK(took("lazy exec") && !writable(CODE) && executable(CODE));
-    for (unsigned p=0;p<EF_PAGES;++p) if (p!=EF_P_CODE)
+    for (unsigned p=0;p<pages;++p) if (p!=EF_P_CODE)
         CHECK(writable(EF_G_BASE+(UINT64)p*EF_PAGE) && !executable(EF_G_BASE+(UINT64)p*EF_PAGE));
     CHECK(identity(FIELD(UINT64,Rsp)-8,TRUE) && identity(EF_APIC_VA+0xb0,TRUE)); /* tables still readable by the board */
 
@@ -780,7 +793,11 @@ static int run(void)
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u;
         CHECK(stock_exit_msr(vmcb,frame,&bank,0).outcome==StockOutcomeAdvance);
         stock_msr_trace_same(&bank,vmcb,same_before);
-        if (n==1) CHECK(!strcmp(serial,"HV:MSR:SAME:MSR=000000000000001B:N=0000000000000001:RIP=0000000001007030\r\n"));
+        if (n==1) {
+            char want[96];
+            snprintf(want,sizeof want,"HV:MSR:SAME:MSR=000000000000001B:N=0000000000000001:RIP=%016llX\r\n",(unsigned long long)(CODE+0x30));
+            CHECK(!strcmp(serial,want));
+        }
         CHECK(!strncmp(serial,"HV:MSR:SAME:MSR=000000000000001B:N=",35)==(n<=StockMsrSameLogLimit) && (n<=StockMsrSameLogLimit || !serial[0]));
         same_before=bank.same_writes;
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u&~0x800u;
@@ -791,7 +808,30 @@ static int run(void)
 
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
-    CHECK(BLOB_BYTES<=EF_PAGE && BLOB[0]==0xfc);
+    /* Size. The blob assembled against the bound event_fixture.h computes.
+     * Its first instruction after CLD calls ef_touch_all, the last routine
+     * of its code: a run of CALLs, each to a RET inside the code, then RET.
+     * Those RETs, EfStart and ef_touch_all's own bytes lie in every page
+     * that holds code, so the board has admitted all of them before the
+     * first case, whatever the blob's size is. */
+    { static UINT8 touched[EF_BLOCK_PAGES];
+      INT32 rel;
+      CHECK(EfBlobMax==EF_BLOB_MAX && BLOB_BYTES<=EF_BLOB_MAX && EfCodeBytes>6 && EfCodeBytes<=BLOB_BYTES);
+      CHECK(BLOB[0]==0xfc && BLOB[1]==0xe8);
+      memcpy(&rel,BLOB+2,4);
+      const size_t all=(size_t)(6+rel);
+      size_t at=all, points=0;
+      CHECK(all>6 && all<EfCodeBytes);
+      memset(touched,0,sizeof touched); touched[0]=1;
+      while (at+5<EfCodeBytes && BLOB[at]==0xe8) {
+          memcpy(&rel,BLOB+at+1,4);
+          const size_t target=(size_t)((INT64)at+5+rel);
+          CHECK(target>6 && target<all && BLOB[target]==0xc3);
+          touched[target/EF_PAGE]=1; at+=5; ++points;
+      }
+      CHECK(points && BLOB[at]==0xc3 && at+1==EfCodeBytes);
+      for (size_t b=all;b<=at;++b) touched[b/EF_PAGE]=1;
+      for (size_t p=0;p<=(EfCodeBytes-1)/EF_PAGE;++p) CHECK(touched[p]); }
     CHECK(!memcmp(EfApicStore,apic_store_insn,sizeof apic_store_insn) && EfApicStore[3]==0xc3);
     CHECK(EfSoftSite[0]==0xcd && EfBpSite[0]==0xcc && EfUdSite[0]==0x0f && EfUdSite[1]==0x0b);
     CHECK(EfHltSite[-1]==0xfb && EfHltSite[0]==0xf4 && EfHltSite[1]==0xfa); /* STI, HLT, CLI */
@@ -832,14 +872,15 @@ static int run(void)
 #ifdef EVENT_FIXTURE_BLOB
 static int write_image(const char *path)
 {
-    static _Alignas(4096) UINT8 block[EF_PAGES*EF_PAGE];
+    static _Alignas(4096) UINT8 block[EF_BLOCK_PAGES*EF_PAGE];
+    const size_t bytes=event_fixture_pages(BLOB_BYTES)*EF_PAGE;
     EventFixtureCpu cpu;
     if (!event_fixture_build(block,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_RUN,&cpu)) return 1;
     const UINT64 state[15]={cpu.cr0,cpu.cr3,cpu.cr4,cpu.efer,cpu.rip,cpu.rsp,cpu.rflags,cpu.gdt_base,cpu.idt_base,
                             cpu.gdt_limit,cpu.idt_limit,cpu.rbx,cpu.rcx,cpu.rsi,cpu.rdi};
     FILE *out=fopen(path,"wb");
     if (!out) return 1;
-    const int ok=fwrite(state,sizeof state,1,out)==1 && fwrite(block,sizeof block,1,out)==1;
+    const int ok=fwrite(state,sizeof state,1,out)==1 && fwrite(block,bytes,1,out)==1;
     return fclose(out) || !ok;
 }
 #endif
