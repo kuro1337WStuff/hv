@@ -6,7 +6,10 @@ FAT volume serial is the first four bytes of the SHA-256 of the EFI
 executable. The pinned libraries take no time argument: pycdlib 1.22.0 reads
 time.time() and converts with time.localtime(); pyfatfs 1.1.0 reads
 DosDateTime.now(). pack() replaces those three reads while it runs and
-restores them when it returns or raises.
+restores them when it returns or raises. The serial is passed to mkfs()
+explicitly because its default is not covered by that: without one, pyfatfs
+builds the serial from time.localtime() called with no argument, which is the
+real clock even while time.time() is replaced.
 """
 import sys
 import time
