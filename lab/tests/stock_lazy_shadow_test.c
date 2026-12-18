@@ -557,6 +557,33 @@ static int run(void)
       npf(EXEC_FAULT,base,base,FALSE,0);
       CHECK(took("lazy exec") && stock_lazy_shadow_restarts==StockLazyShadowLogLimit+2 && !strstr(serial,INTSHADOW)); }
 
+    /* ---- A request the task priority masks, across a shadowed restart
+     * (stock_event.h, "Task priority without CR8 exits"). The guest has
+     * written CR8 = 4 without an exit, the timer vector 42h is in IRR, and
+     * a fetch fault arrives in the shadow of an STI. The page is admitted
+     * and the entry offers the vector as V_IRQ with its priority, under a
+     * V_TPR that masks it. It is not accepted: IRR keeps it, ISR is empty
+     * and PPR is the task priority, so nothing is armed inside the shadow
+     * and no window is requested. The processor holds a virtual interrupt
+     * back for the shadow as for V_TPR (§15.21.4). Once it reports the
+     * vector taken, at an exit outside the shadow, it is accepted once. ---- */
+    { const UINT64 page=EF_G_BASE+0x181000, rip=EF_G_BASE+0x180ffb;
+      const UINT64 count=stock_lazy_shadow_restarts, taken=ev.taken;
+      CHECK(fresh(page) && !board.apic.isr[2] && !board.apic.irr[2] && (board.apic.svr&0x100));
+      FIELD(UINT8,IntControl)=4;
+      board.apic.irr[2]|=4;
+      npf(EXEC_FAULT,page,rip,TRUE,0);
+      CHECK(!strcmp(exit_and_enter(),"lazy exec") && admitted(page) && stock_lazy_shadow_restarts==count+1);
+      CHECK(FIELD(UINT64,Rip)==rip && (FIELD(UINT64,Shadow)&1) && !FIELD(UINT64,EventInj) && board.apic.tpr==0x40);
+      CHECK(ev.deferred && ev.offered==TimerVector && !ev.armed && !ev.window && !ev.queued);
+      CHECK((FIELD(UINT32,IntControl)&0x011f01ffu)==0x01040104u && FIELD(UINT8,0x64)==TimerVector);
+      CHECK(!(FIELD(UINT32,Intercepts)&(1u<<4)) && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0);
+      CHECK(board.apic.irr[2]==4 && !board.apic.isr[2] && stock_apic_ppr(&board.apic)==0x40 && ev.taken==taken);
+      /* MOV CR8,0 after the shadow: taken; the handler's EOI store exits. */
+      FIELD(UINT32,IntControl)&=~0x1ffu;
+      CHECK(apic_store(0xb0,0) && ev.took==TimerVector && ev.taken==taken+1 && !ev.deferred);
+      CHECK(!board.apic.isr[2] && !board.apic.irr[2] && !board.apic.tpr && !(FIELD(UINT32,IntControl)&(1u<<8))); }
+
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
     CHECK(BLOB_BYTES<=EF_BLOB_MAX && BLOB[0]==0xfc && GATE_COUNT==2);

@@ -56,9 +56,11 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  * manual. The guest therefore resumes at the boundary it faulted at, still
  * in the shadow of the STI, MOV SS or POP SS before it (Vol. 3).
  * On that entry stock_event_enter() accepts no new vector and injects no
- * NMI: inside a shadow it requests the VINTR window instead. Two things it
- * leaves to the processor, which holds both back for the shadow: a vector
- * already armed as V_IRQ before the exit, and a pending V_NMI (stock_event.h).
+ * NMI: inside a shadow it requests the VINTR window instead. Three things
+ * it leaves to the processor, which holds each back for the shadow: a
+ * vector already armed as V_IRQ before the exit, a vector that only the
+ * task priority masks, which it offers as V_IRQ without accepting it, and
+ * a pending V_NMI (stock_event.h).
  * The fault needs nothing unusual: the instruction after an STI is the
  * first one fetched from its page, or crosses into a page not fetched from
  * yet, or stores to a page the board holds read+execute. A Windows boot

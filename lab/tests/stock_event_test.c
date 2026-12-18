@@ -248,6 +248,39 @@ int main(void)
     cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
     exit_with(UINT64_C(0x80000031),0x6000,0);
     CHECK(!left() && ev.queued==UINT64_C(0x80000031) && ev.deferred && !ev.took && requested(0x51));
+    /* Interrupt shadow, as on the entry after a lazy page owner restarted the instruction behind
+     * an STI (stock_lazy_long_profile: shadow set, IF = 1, EXITINTINFO not valid). A request that
+     * TPR masks is offered there too. An offer accepts nothing, so nothing is armed inside the
+     * shadow: IRR keeps the vector and PPR is the task priority. The processor holds a virtual
+     * interrupt back for the shadow as it does for V_TPR (§15.21.4).
+     * Not early: the shadowed instruction is the MOV that lowers CR8. Nothing is taken inside the
+     * shadow; at the boundary after it the vector is taken, once. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; STOCK_EVT(uint32_t,StockEvtShadow)=1;
+    CHECK(!run() && ev.deferred && ev.offered==0x51 && !ev.armed && !ev.window && icpt()==FIXED3 && !inj());
+    CHECK(requested(0x51) && !in_service(0x51) && stock_apic_ppr(&apic)==0x50);
+    guest_cr8(0); CHECK(!cpu_takes());
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; CHECK(cpu_takes()==0x51 && !cpu_takes());
+    exit_with(0,0x1100,0);
+    CHECK(!left() && ev.took==0x51 && ev.taken==1 && in_service(0x51) && !requested(0x51));
+    /* An offer that is outstanding when such a restart exits is made again on the shadowed entry:
+     * the same offer, still not accepted, still not taken. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.offers==1);
+    STOCK_EVT(uint32_t,StockEvtShadow)=1; exit_with(0,0x1400,0); CHECK(!left() && !ev.took);
+    CHECK(!run() && ev.deferred && ev.offers==1 && !ev.armed && !ev.window && !in_service(0x51) && !cpu_takes());
+    /* Not lost, and never in service before it is delivered: the shadowed instruction is a CLI
+     * and CR8 drops with IF = 0. The next entry requests the window; a second STI whose next
+     * instruction faults in its shadow keeps the window and arms nothing; the vector is armed
+     * only at the entry after the VINTR exit, outside the shadow. */
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; STOCK_EVT(uint64_t,StockEvtRflags)=2;
+    guest_cr8(0); CHECK(!cpu_takes());
+    exit_with(0,0x1500,0); CHECK(!left() && !ev.took && apic.tpr==0 && !in_service(0x51));
+    CHECK(!run() && ev.window && !ev.armed && !ev.deferred && !in_service(0x51));
+    STOCK_EVT(uint64_t,StockEvtRflags)=0x202; STOCK_EVT(uint32_t,StockEvtShadow)=1;
+    exit_with(0,0x1600,0); CHECK(!left());
+    CHECK(!run() && ev.window && !ev.armed && !in_service(0x51) && icpt()==(FIXED3|StockEvtVintrIntercept) && !cpu_takes());
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; exit_with(0,0x1602,0);
+    CHECK(!left() && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop);
+    CHECK(!run() && ev.armed && in_service(0x51) && cpu_takes()==0x51 && ev.taken==0);
     /* The processor reports a vector taken that this xAPIC does not request: stop, accept nothing. */
     cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
     guest_cr8(0); CHECK(cpu_takes()==0x51); apic.irr[2]=0;
