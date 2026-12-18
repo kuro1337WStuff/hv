@@ -42,6 +42,11 @@ if /i "%~1"=="l1-stock-uefi" (
   ) else if /i "%~3"=="event-fixture-negative" (
     set "STOCK_FIXTURE=event-fixture-negative"
     set "STOCK_FIXTURE_FLAG=/DHV_EVENT_FIXTURE=2"
+  ) else if /i "%~3"=="event-fixture-sti" (
+    rem Mode 3: the interrupt-shadow blob of event_guest.asm (EfStiStart),
+    rem nested page faults of the lazy page owners inside an STI shadow.
+    set "STOCK_FIXTURE=event-fixture-sti"
+    set "STOCK_FIXTURE_FLAG=/DHV_EVENT_FIXTURE=3"
   ) else if not "%~3"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
   if not "%~4"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
 )

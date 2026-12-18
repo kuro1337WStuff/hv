@@ -1,5 +1,5 @@
 /** @file Event-delivery fixture for the stock board
- * (build.cmd l1-stock-uefi <debug|release> event-fixture[-negative]).
+ * (build.cmd l1-stock-uefi <debug|release> event-fixture[-negative|-sti]).
  *
  * The opt-in build starts the board's one vCPU in a small 64-bit guest
  * (firmware/event_guest.asm) instead of at the OVMF reset vector. The board
@@ -87,7 +87,8 @@ enum {
     EF_TSS_IST1=0x24,  /**< offset of the IST 1 pointer in it */
     EF_SEL_CODE=0x08, EF_SEL_DATA=0x10,
     EF_MODE_RUN=1,       /**< every part; ends with the guest's verdict */
-    EF_MODE_NEGATIVE=2   /**< APIC_BASE with the enable bit cleared: must stop */
+    EF_MODE_NEGATIVE=2,  /**< APIC_BASE with the enable bit cleared: must stop */
+    EF_MODE_STI=3        /**< the interrupt-shadow blob (EfStiStart): lazy page owners inside an STI shadow */
 };
 #define EF_GATE_DEFAULT UINT32_C(0xffffffff)
 #define EF_GATE_IST1 UINT32_C(0x100) /**< added to a gate's vector: the gate uses IST 1 */
@@ -133,7 +134,9 @@ static inline void ef_put64(uint8_t *at, uint64_t value)
  *                   vector twice (with or without EF_GATE_IST1), every
  *                   offset inside the blob.
  * @param gate_count number of entries, 1..257.
- * @param mode       EF_MODE_RUN or EF_MODE_NEGATIVE, handed to the blob.
+ * @param mode       EF_MODE_RUN, EF_MODE_NEGATIVE or EF_MODE_STI, handed to
+ *                   the blob in RCX; which blob it is, is the caller's
+ *                   choice.
  * @param cpu        receives the start state.
  * @return 1 when built; 0 when an argument is refused, with nothing
  *         written to `block` or `cpu`.
@@ -159,7 +162,7 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
 {
     if (!block || ((uintptr_t)block&(EF_PAGE-1)) || !blob || !blob_bytes || blob_bytes>EF_PAGE ||
         !gates || !gate_count || gate_count>257 || !cpu ||
-        (mode!=EF_MODE_RUN && mode!=EF_MODE_NEGATIVE)) return 0;
+        (mode!=EF_MODE_RUN && mode!=EF_MODE_NEGATIVE && mode!=EF_MODE_STI)) return 0;
     size_t fallback=gate_count;
     for (size_t i=0;i<gate_count;++i) {
         if (gates[i].offset>=blob_bytes) return 0;
@@ -224,6 +227,22 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
  * event_fixture_cold only: the firmware never executes them. */
 extern const UINT8 EfStart[], EfEnd[];
 extern const EventFixtureGate EfGates[], EfGatesEnd[];
+/** event_guest.asm, the interrupt-shadow blob of EF_MODE_STI and its gate
+ * table (build.cmd ... event-fixture-sti). Loaded like the first blob, in
+ * its place: same code page, tables, stack and trap pages. It copies six
+ * stubs into the trap pages so that an instruction crosses from one page
+ * into one never fetched from, three of them behind an STI, and stores
+ * once to a read+execute page behind an STI. Behind an STI the nested page
+ * fault is taken with the interrupt shadow set (VMCB 068h bit 0, AMD64 APM
+ * Vol. 2 §15.21.5) and is still one for stock_lazy_exec_page or
+ * stock_lazy_write_page (stock_lazy_long_profile). One of the three runs
+ * with the xAPIC timer vector pending, which may then be taken only after
+ * the crossing instruction: the shadow has to outlive the restart. Entry
+ * contract, cases and serial lines are beside EfStiStart. EfStiStubs is
+ * the six 21-byte stubs, EfStiStoreSite the store; data for the host
+ * control only. */
+extern const UINT8 EfStiStart[], EfStiEnd[], EfStiStubs[], EfStiStoreSite[];
+extern const EventFixtureGate EfStiGates[], EfStiGatesEnd[];
 
 /** Replace the reset state of the cold stock BSP by the fixture guest.
  *

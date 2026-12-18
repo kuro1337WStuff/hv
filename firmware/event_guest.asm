@@ -2,6 +2,8 @@ option casemap:none
 
 ; Event-delivery fixture guest for the stock board
 ; (build.cmd l1-stock-uefi <debug|release> event-fixture[-negative]).
+; The guest of event-fixture-sti is a second blob at the end of this file,
+; documented beside EfStiStart.
 ;
 ; event_fixture.h copies EfStart..EfEnd into one guest page and starts the
 ; board's single vCPU there instead of at the OVMF reset vector. Everything
@@ -893,4 +895,508 @@ EfGates LABEL DWORD
     dd EF_VEC_TIMER, EfTimer - EfStart
     dd 0FFFFFFFFh,   EfTrap - EfStart
 EfGatesEnd LABEL DWORD
+
+; =====================================================================
+; Interrupt-shadow guest (build.cmd l1-stock-uefi <debug|release>
+; event-fixture-sti; event_fixture.h EF_MODE_STI). A second blob,
+; EfStiStart..EfStiEnd, with its own gate table: event_fixture.h loads it in
+; place of the one above, into the same code page, with the same tables,
+; stack and trap pages. It shares no code with the first blob.
+;
+; What it makes the board do (AMD64 APM Vol. 2, 24593 r3.46). The board maps
+; guest DRAM writable and not executable and admits a page for execution at
+; the first fetch from it (stock_lazy_exec_page). An instruction that crosses
+; into such a page takes a nested page fault on the second page with its own
+; RIP on the first: EXITINFO1 = present + code read + final translation,
+; EXITINFO2 = the base of the second page (15.25.7). The instruction after
+; an STI executes in the interrupt shadow, which the #VMEXIT saves in VMCB
+; 068h bit 0 and the next VMRUN loads again (15.21.5; Vol. 3, STI). The
+; guest puts the two together, behind an access to the xAPIC page of the
+; kind an interrupt epilogue makes before it enables interrupts again:
+;   PLAIN       crossing MOV RAX,imm64; no shadow, no device. Control: the
+;               crossing alone
+;   STI-WRITE   MOV [xAPIC EOI],EAX; STI; crossing MOV RAX,imm64. The store
+;               is emulated to its end before the STI (stock_mmio_exit.h);
+;               the fetch fault is then taken in the shadow
+;   STI-READ    the same after MOV ECX,[xAPIC version]
+;   STI-STORE   STI; MOV [page],EAX to a page the board holds read+execute:
+;               the write fault of stock_lazy_write_page in the shadow
+;   STI-IRQ     the xAPIC timer vector is made pending with IF = 0; then
+;               STI; crossing MOV RAX,imm64; CLI. The vector may be taken
+;               only after the MOV, the instruction the shadow covers, so
+;               its handler must see the address of the CLI as return RIP.
+;               This is the case that shows the shadow outliving the
+;               restart: a board that cleared VMCB 068h, or an outer
+;               hypervisor that ignored it at VMRUN, delivers the vector
+;               before the MOV, and the first four cases would not notice
+;   MMIO-WRITE  a MOV [xAPIC EOI],EAX that itself crosses the boundary, no
+;               shadow. Control: the emulation of a crossing instruction
+;   MMIO-READ   the same for MOV ECX,[xAPIC version]
+; A board whose lazy owners refuse a fault taken in an interrupt shadow
+; stops at STI-WRITE with its NESTED PAGE FAULT stop; PLAIN has passed by
+; then.
+;
+; STI-IRQ on the board (stock_event.h). While the vector is pending and
+; IF = 0 the event layer requests the VINTR window (15.13.5). The fetch
+; fault of the MOV exits with the shadow set; the event layer accepts no
+; vector inside a shadow and keeps the window. After the MOV the processor
+; takes the VINTR intercept (EXITCODE 64h) at the CLI, the next entry arms
+; the vector as V_IRQ (15.21.4) and the processor delivers it there. The
+; board prints no line for the window or for that exit.
+;
+; Stubs. Six 21-byte stubs are copied into the trap pages before any of
+; them is fetched from, one per page boundary, bytes 0..13 at offsets
+; FF2h..FFFh of page n and bytes 14..20 at offsets 0..6 of page n + 1:
+;   0..5    six bytes: a NOP or the xAPIC access before the STI
+;   6..7    a two-byte NOP
+;   8       STI or NOP; page offset FFAh
+;   9..     the crossing instruction; page offset FFBh, so five of its bytes
+;           are on page n. MOV RAX,imm64 is 10 bytes; the crossing xAPIC
+;           access is 6 and MOV EAX,imm32 follows it
+;   19      CLI or NOP, at offset 5 of page n + 1; MOV EAX,imm32 ends here
+;   20      RET
+; Each stub is called with EAX = ECX = 0 and returns a marker in RAX, and
+; in ECX the xAPIC version where it read it. The stub of case n is entered
+; on trap page n: page 0 has never been fetched from, pages 1..5 were by the
+; tail of the stub before, so every crossing is the first fetch from the
+; second page and the only fetch fault of its case. STI-STORE stores to
+; trap page 0, which PLAIN has made read+execute by then.
+; Apart from STI-IRQ no interrupt is pending at any STI: the timer is the
+; only source this guest ever unmasks, as a one-shot that STI-IRQ consumes.
+;
+; Entry (set by event_fixture_build; not a callable procedure): as for
+; EfStart above, with RCX = 3 and at least 7 trap pages.
+; Register use: RBX xAPIC base, R14 first trap page, R10 trap page of the
+; current stub, R12/R13 case record and count, EBP nonzero once a case has
+; failed; in STI-IRQ also R11D = entries of the timer handler and RDI = the
+; RIP the processor pushed for it. Clobbers every other general register.
+; Never returns: every path ends in efs_halt (CLI, timer masked, TPR class
+; 15, HLT), the board's "GUEST HLT" stop.
+; Position independent: relative branches and RIP-relative data only.
+;
+; Serial lines, each ended by CR LF (hex fields are 16 upper-case digits):
+;   EVENT:FIXTURE:STI:SITES:FIRST=<a>:STORE=<a>     address of the crossing
+;       instruction of PLAIN (those of STI-WRITE, STI-READ, STI-IRQ,
+;       MMIO-WRITE and MMIO-READ follow at 1000h each) and of the store of
+;       STI-STORE
+;   EVENT:FIXTURE:STI:OK:CASE=<PLAIN|STI-WRITE|STI-READ|STI-STORE|STI-IRQ
+;       |MMIO-WRITE|MMIO-READ>
+;   EVENT:FIXTURE:STI:FAIL:CASE=<..>:RAX=<returned>:WANT=<..>:RCX=<returned>
+;       :WANT=<..>              STI-STORE: RAX = the doubleword read back
+;   EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:COUNT=<handler entries>:RIP=<pushed>
+;       :WANT=<address of the CLI>:RAX=<returned>:WANT=<..>
+;       RIP = WANT - 10 is the crossing MOV itself: taken inside the shadow
+;   EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:NO-VECTOR    the timer vector never
+;       showed in IRR; the stub was not run
+;   EVENT:FIXTURE:STI:PASS      every case passed
+;   EVENT:FIXTURE:STI:FAIL      at least one case failed
+;   EVENT:FIXTURE:STI:FAIL:ENTRY                 wrong mode or too few trap pages
+;   EVENT:FIXTURE:STI:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
+;       a vector other than the timer's; S0 is the error code or the RIP
+
+PUBLIC EfStiStart, EfStiEnd, EfStiGates, EfStiGatesEnd, EfStiStubs, EfStiStoreSite
+
+EFS_MODE        EQU 3              ; event_fixture.h EF_MODE_STI
+EFS_TRAP_PAGES  EQU 7              ; six boundaries: pages 0..6
+EFS_STUBS       EQU 6
+EFS_STUB_BYTES  EQU 21
+EFS_STUB_AT     EQU 0FF2h          ; page offset of a stub's first byte
+EFS_CROSS_AT    EQU 0FFBh          ; page offset of its crossing instruction
+EFS_AFTER_AT    EQU 1005h          ; the byte after a crossing MOV RAX,imm64
+EFS_STORE_AT    EQU 800h           ; address stored to, from the first trap page
+EFS_APIC_EOI    EQU 0B0h
+EFS_APIC_VERSION EQU 30h
+EFS_APIC_IRR    EQU 220h           ; IRR of vectors 40h..5Fh
+EFS_VERSION     EQU 00050014h      ; what the board's xAPIC reads there (stock_xapic.h)
+EFS_VEC_TIMER   EQU 42h
+EFS_TIMER_NS    EQU 100000         ; one-shot count; one tick per nanosecond at divide-by-1
+EFS_WAIT_LIMIT  EQU 100000         ; reads of IRR before STI-IRQ gives up
+EFS_RAX_PLAIN   EQU 0A1A2A3A4A5A6A7A8h
+EFS_RAX_WRITE   EQU 0B1B2B3B4B5B6B7B8h
+EFS_RAX_READ    EQU 0C1C2C3C4C5C6C7C8h
+EFS_RAX_IRQ     EQU 09192939495969798h
+EFS_EAX_MMIO_WRITE EQU 0D1D2D3D4h
+EFS_EAX_MMIO_READ  EQU 0E1E2E3E4h
+EFS_STORE_VALUE EQU 0F1F2F3F4h
+
+efs_say MACRO name             ;; clobbers RAX, RCX, RDX, RSI
+    lea rsi, name
+    mov ecx, name&_len
+    call efs_print
+ENDM
+
+efs_store MACRO register, value ;; 32-bit store to an xAPIC register; clobbers RAX, RDX
+    mov edx, register
+    mov eax, value
+    call efs_apic
+ENDM
+
+;; One case record: the RAX and RCX its stub must return, then its name.
+efs_case MACRO want_rax, want_rcx, string
+    LOCAL first, last
+    dq want_rax, want_rcx
+    db last - first
+first db string
+last LABEL BYTE
+ENDM
+
+EfStiStart LABEL BYTE
+    cld
+    mov r14, rsi
+    mov r10, rsi
+    xor ebp, ebp
+    cmp ecx, EFS_MODE
+    jne efs_bad_entry
+    cmp edi, EFS_TRAP_PAGES
+    jb efs_bad_entry
+
+    ; Every stub is in place before the first fetch from a trap page, so
+    ; no store of this copy meets a page the board holds read+execute.
+    lea rsi, EfStiStubs
+    lea rdi, [r10+EFS_STUB_AT]
+    mov edx, EFS_STUBS
+efs_copy:
+    mov ecx, EFS_STUB_BYTES
+    rep movsb
+    add rdi, 1000h - EFS_STUB_BYTES
+    dec edx
+    jnz efs_copy
+
+    efs_say efs_t_sites
+    lea rax, [r14+EFS_CROSS_AT]
+    call efs_hex
+    efs_say efs_t_site_store
+    lea rax, EfStiStoreSite
+    call efs_hex
+    call efs_crlf
+
+    lea r12, efs_cases
+    mov r13d, 3                 ; PLAIN, STI-WRITE, STI-READ
+    call efs_run
+
+    ; ---- STI-STORE: a store in the shadow to a read+execute page ----
+    mov eax, EFS_STORE_VALUE
+    sti                         ; shadow: nothing is taken before the store
+EfStiStoreSite LABEL BYTE
+    mov dword ptr [r14+EFS_STORE_AT], eax
+    cli
+    mov r8d, dword ptr [r14+EFS_STORE_AT]
+    xor r9d, r9d
+    lea r12, efs_case_store
+    call efs_verdict
+
+    ; ---- STI-IRQ: a pending vector may be taken only after the crossing
+    ; instruction that follows the STI ----
+    lea r12, efs_case_irq
+    efs_store 0F0h, 1FFh        ; SVR: software enable, spurious vector FFh
+    efs_store 3E0h, 0Bh         ; divide configuration: by 1
+    efs_store 320h, EFS_VEC_TIMER   ; LVT timer: one-shot, not masked
+    efs_store 380h, EFS_TIMER_NS    ; initial count: starts the one-shot; IF = 0
+    mov r8d, EFS_WAIT_LIMIT
+efs_irq_wait:                   ; each read is an exit, so the board's clock advances
+    mov ecx, dword ptr [rbx+EFS_APIC_IRR]
+    test ecx, 1 SHL (EFS_VEC_TIMER AND 1Fh)
+    jnz efs_irq_pending
+    dec r8d
+    jnz efs_irq_wait
+    mov ebp, 1
+    efs_say efs_t_fail
+    call efs_name
+    efs_say efs_t_no_vector
+    call efs_crlf
+    jmp efs_irq_done
+efs_irq_pending:
+    xor r11d, r11d
+    xor edi, edi
+    xor ecx, ecx
+    sub eax, eax
+    lea rdx, [r10+EFS_STUB_AT]
+    call rdx                    ; STI; crossing MOV; CLI; RET
+    mov r8, rax
+    lea r9, [r10+EFS_AFTER_AT]  ; the CLI: the first boundary outside the shadow
+    cmp r11d, 1
+    jne efs_irq_bad
+    cmp rdi, r9
+    jne efs_irq_bad
+    cmp r8, [r12]
+    jne efs_irq_bad
+    efs_say efs_t_ok
+    call efs_name
+    call efs_crlf
+    jmp efs_irq_done
+efs_irq_bad:
+    mov ebp, 1
+    efs_say efs_t_fail
+    call efs_name
+    efs_say efs_t_count
+    mov eax, r11d
+    call efs_hex
+    efs_say efs_t_rip
+    mov rax, rdi
+    call efs_hex
+    efs_say efs_t_want
+    mov rax, r9
+    call efs_hex
+    efs_say efs_t_rax
+    mov rax, r8
+    call efs_hex
+    efs_say efs_t_want
+    mov rax, [r12]
+    call efs_hex
+    call efs_crlf
+efs_irq_done:
+    add r10, 1000h
+
+    lea r12, efs_cases_mmio
+    mov r13d, 2                 ; MMIO-WRITE, MMIO-READ
+    call efs_run
+
+    test ebp, ebp
+    jnz short efs_failed
+    efs_say efs_t_pass
+    jmp short efs_halt
+efs_failed:
+    efs_say efs_t_fail_any
+    jmp short efs_halt
+
+efs_bad_entry:
+    efs_say efs_t_fail_entry
+    ; fall through
+
+; Final stop. In: RBX = xAPIC base, a usable stack. As ef_halt of the first
+; blob: timer masked, task priority class 15, so no vector can wake the HLT.
+efs_halt:
+    cli
+    efs_store 320h, 10000h      ; LVT timer masked
+    mov eax, 0Fh
+    mov cr8, rax
+    hlt
+    jmp efs_halt
+
+; Run R13D stubs. In: R12 = first case record, R13D = count > 0, R10 = trap
+; page the first of them starts on, RBX = xAPIC base. Each stub is called
+; with EAX = ECX = 0, with the status flags as SUB leaves them (ZF and PF
+; set, the others clear) and with IF = 0. Out: R10 and R12 advanced past
+; the cases run, EBP = 1 if one failed. Clobbers RAX, RCX, RDX, RSI, R8, R9,
+; R13.
+efs_run:
+    xor ecx, ecx
+    sub eax, eax
+    lea rdx, [r10+EFS_STUB_AT]
+    call rdx
+    mov r8, rax
+    mov r9, rcx
+    call efs_verdict
+    movzx eax, byte ptr [r12+16]
+    lea r12, [r12+rax+17]
+    add r10, 1000h
+    dec r13d
+    jnz efs_run
+    ret
+
+; Print the line of one case. In: R12 = its record, R8 = RAX and R9 = RCX
+; its stub returned. Out: EBP = 1 if they are not the recorded ones.
+; Clobbers RAX, RCX, RDX, RSI.
+efs_verdict:
+    cmp r8, [r12]
+    jne short efs_verdict_bad
+    cmp r9, [r12+8]
+    jne short efs_verdict_bad
+    efs_say efs_t_ok
+    call efs_name
+    jmp efs_crlf
+efs_verdict_bad:
+    mov ebp, 1
+    efs_say efs_t_fail
+    call efs_name
+    efs_say efs_t_rax
+    mov rax, r8
+    call efs_hex
+    efs_say efs_t_want
+    mov rax, [r12]
+    call efs_hex
+    efs_say efs_t_rcx
+    mov rax, r9
+    call efs_hex
+    efs_say efs_t_want
+    mov rax, [r12+8]
+    call efs_hex
+    jmp efs_crlf
+
+efs_name:                       ; In: R12 = case record. Clobbers RAX, RCX, RDX, RSI
+    lea rsi, [r12+17]
+    movzx ecx, byte ptr [r12+16]
+    jmp efs_print
+
+efs_crlf:                       ; Clobbers RAX, RDX
+    mov edx, 3F8h
+    mov al, 13
+    out dx, al
+    mov al, 10
+    out dx, al
+    ret
+
+; In: RSI = text, ECX = length > 0, DF = 0. Clobbers RAX, RCX, RDX, RSI.
+efs_print:
+    mov edx, 3F8h
+efs_print_next:
+    lodsb
+    out dx, al
+    dec ecx
+    jnz efs_print_next
+    ret
+
+; In: RAX = value, printed as 16 hex digits. Clobbers RAX, RCX, RDX, RSI.
+efs_hex:
+    mov rsi, rax
+    mov ecx, 16
+    mov edx, 3F8h
+efs_hex_next:
+    rol rsi, 4
+    mov eax, esi
+    and eax, 0Fh
+    cmp al, 10
+    jb short efs_hex_decimal
+    add al, 7
+efs_hex_decimal:
+    add al, 30h
+    out dx, al
+    dec ecx
+    jnz efs_hex_next
+    ret
+
+; In: RBX = xAPIC base, EDX = register offset, EAX = value. One MOV
+; [base+index], r32, the form EfApicStore of the first blob uses and the
+; board's MMIO emulation decodes. Preserves every register.
+efs_apic:
+    mov dword ptr [rbx+rdx], eax
+    ret
+
+; Vector 42h, the xAPIC timer of STI-IRQ. Entered through an interrupt gate
+; with IF = 0 on the boot stack; [RSP] is the pushed RIP. Counts its entry
+; in R11D, records that RIP in RDI and writes end of interrupt. Preserves
+; every other register.
+EfStiTimer LABEL BYTE
+    inc r11d
+    mov rdi, [rsp]
+    push rax
+    push rdx
+    efs_store EFS_APIC_EOI, 0
+    pop rdx
+    pop rax
+    iretq
+
+; Every other vector: report the top of the frame and stop. Entered through
+; an interrupt gate with IF = 0 on the stack that was current at the event.
+EfStiTrap LABEL BYTE
+    mov r8, [rsp]
+    mov r9, [rsp+8]
+    mov r11, [rsp+10h]
+    efs_say efs_t_fail_trap
+    mov rax, r8
+    call efs_hex
+    efs_say efs_t_s1
+    mov rax, r9
+    call efs_hex
+    efs_say efs_t_s2
+    mov rax, r11
+    call efs_hex
+    call efs_crlf
+    jmp efs_halt
+
+; The stubs, in the order of the trap pages they start on. Data here: only
+; the copies in the trap pages execute. Written as bytes because the layout
+; above depends on every length (the assembler would shorten the
+; displacement 30h).
+EfStiStubs LABEL BYTE
+    ; PLAIN
+    db 66h, 0Fh, 1Fh, 44h, 00h, 00h         ; NOP WORD PTR [RAX+RAX+0]
+    db 66h, 90h                             ; NOP
+    db 90h                                  ; NOP
+    db 48h, 0B8h                            ; MOV RAX, imm64
+    dq EFS_RAX_PLAIN
+    db 90h                                  ; NOP
+    db 0C3h                                 ; RET
+    ; STI-WRITE
+    db 89h, 83h                             ; MOV [RBX+disp32], EAX
+    dd EFS_APIC_EOI
+    db 66h, 90h
+    db 0FBh                                 ; STI
+    db 48h, 0B8h
+    dq EFS_RAX_WRITE
+    db 0FAh                                 ; CLI
+    db 0C3h
+    ; STI-READ
+    db 8Bh, 8Bh                             ; MOV ECX, [RBX+disp32]
+    dd EFS_APIC_VERSION
+    db 66h, 90h
+    db 0FBh
+    db 48h, 0B8h
+    dq EFS_RAX_READ
+    db 0FAh
+    db 0C3h
+    ; STI-IRQ: the timer vector is pending when the STI executes
+    db 66h, 0Fh, 1Fh, 44h, 00h, 00h
+    db 66h, 90h
+    db 0FBh                                 ; STI
+    db 48h, 0B8h                            ; in the shadow: nothing may be taken before it
+    dq EFS_RAX_IRQ
+    db 0FAh                                 ; CLI: the vector is taken here, before it executes
+    db 0C3h
+    ; MMIO-WRITE
+    db 66h, 0Fh, 1Fh, 44h, 00h, 00h
+    db 66h, 90h
+    db 90h
+    db 89h, 83h                             ; MOV [RBX+disp32], EAX: one byte on the next page
+    dd EFS_APIC_EOI
+    db 0B8h                                 ; MOV EAX, imm32
+    dd EFS_EAX_MMIO_WRITE
+    db 0C3h
+    ; MMIO-READ
+    db 66h, 0Fh, 1Fh, 44h, 00h, 00h
+    db 66h, 90h
+    db 90h
+    db 8Bh, 8Bh                             ; MOV ECX, [RBX+disp32]: one byte on the next page
+    dd EFS_APIC_VERSION
+    db 0B8h
+    dd EFS_EAX_MMIO_READ
+    db 0C3h
+
+efs_cases LABEL BYTE
+    efs_case EFS_RAX_PLAIN, 0, <'PLAIN'>
+    efs_case EFS_RAX_WRITE, 0, <'STI-WRITE'>
+    efs_case EFS_RAX_READ, EFS_VERSION, <'STI-READ'>
+efs_cases_mmio LABEL BYTE
+    efs_case EFS_EAX_MMIO_WRITE, 0, <'MMIO-WRITE'>
+    efs_case EFS_EAX_MMIO_READ, EFS_VERSION, <'MMIO-READ'>
+efs_case_store LABEL BYTE
+    efs_case EFS_STORE_VALUE, 0, <'STI-STORE'>
+efs_case_irq LABEL BYTE
+    efs_case EFS_RAX_IRQ, 0, <'STI-IRQ'>
+
+ef_text efs_t_sites,        <'EVENT:FIXTURE:STI:SITES:FIRST='>
+ef_text efs_t_site_store,   <':STORE='>
+ef_text efs_t_ok,           <'EVENT:FIXTURE:STI:OK:CASE='>
+ef_text efs_t_fail,         <'EVENT:FIXTURE:STI:FAIL:CASE='>
+ef_text efs_t_rax,          <':RAX='>
+ef_text efs_t_rcx,          <':RCX='>
+ef_text efs_t_want,         <':WANT='>
+ef_text efs_t_count,        <':COUNT='>
+ef_text efs_t_rip,          <':RIP='>
+ef_text efs_t_no_vector,    <':NO-VECTOR'>
+ef_text efs_t_pass,         <'EVENT:FIXTURE:STI:PASS', 13, 10>
+ef_text efs_t_fail_any,     <'EVENT:FIXTURE:STI:FAIL', 13, 10>
+ef_text efs_t_fail_entry,   <'EVENT:FIXTURE:STI:FAIL:ENTRY', 13, 10>
+ef_text efs_t_fail_trap,    <'EVENT:FIXTURE:STI:FAIL:TRAP:S0='>
+ef_text efs_t_s1,           <':S1='>
+ef_text efs_t_s2,           <':S2='>
+EfStiEnd LABEL BYTE
+
+; Host-side descriptor of this blob, as EfGates is of the first: the timer
+; vector reaches EfStiTimer, every other vector EfStiTrap.
+    ALIGN 4
+EfStiGates LABEL DWORD
+    dd EFS_VEC_TIMER, EfStiTimer - EfStiStart
+    dd 0FFFFFFFFh,   EfStiTrap - EfStiStart
+EfStiGatesEnd LABEL DWORD
 END
