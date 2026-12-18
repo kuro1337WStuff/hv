@@ -23,43 +23,43 @@ static BOOLEAN stock_pe_store_hash(const UINT8 *p, unsigned len, const UINT8 pin
 }
 static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, UINT64 frame[14])
 {
- stock_uart("HV:PS:RAW="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info2)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart("\r\n");
+ HV_LOG_NPT( stock_uart("HV:PS:RAW="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info2)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart("\r\n"); );
  if (!vmcb || !frame) return FALSE;
  UINT64 npi=FIELD(UINT64,Info1);
  if (FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
      (npi&~6ull)!=((1ull<<32)|1) || !(npi&2) || !w01_table(vmcb,StockShadowInfo)[0]) {
-  stock_uart("HV:PS:TOP="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT32,0x88)); stock_uart("\r\n"); return FALSE;
+  HV_LOG_NPT( stock_uart("HV:PS:TOP="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT32,0x88)); stock_uart("\r\n"); ); return FALSE;
  }
- if (!stock_plain_long_mode(vmcb)) { stock_uart("HV:PS:PL\r\n"); return FALSE; }
- if (!stock_npt_owned(vmcb,FALSE)) { stock_uart("HV:PS:NPT\r\n"); return FALSE; }
+ if (!stock_plain_long_mode(vmcb)) { HV_LOG_NPT( stock_uart("HV:PS:PL\r\n"); ); return FALSE; }
+ if (!stock_npt_owned(vmcb,FALSE)) { HV_LOG_NPT( stock_uart("HV:PS:NPT\r\n"); ); return FALSE; }
  int r[4]; __cpuid(r,0x40000000);
- if (r[1]!=0x61774d56 || r[2]!=0x4d566572 || r[3]!=0x65726177) { stock_uart("HV:PS:G2\r\n"); return FALSE; }
+ if (r[1]!=0x61774d56 || r[2]!=0x4d566572 || r[3]!=0x65726177) { HV_LOG_NPT( stock_uart("HV:PS:G2\r\n"); ); return FALSE; }
  UINT64 rip=FIELD(UINT64,Rip), fault=FIELD(UINT64,Info2);
- stock_uart("HV:PS:CR="); stock_uart_hex(FIELD(UINT64,NestedCr3)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart("\r\n");
- stock_uart("HV:PS:ENTRY\r\n");
+ HV_LOG_NPT( stock_uart("HV:PS:CR="); stock_uart_hex(FIELD(UINT64,NestedCr3)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart("\r\n"); );
+ HV_LOG_NPT( stock_uart("HV:PS:ENTRY\r\n"); );
  UINT64 *info=w01_table(vmcb,StockPeInfo); unsigned n=(unsigned)info[0];
- if (!info || n>16) { stock_uart("HV:PS:G3\r\n"); return FALSE; }
- stock_uart("HV:PS:LIST="); stock_uart_hex(n); stock_uart("\r\n");
- if (!(rip==0x7fc5d3d0ull || rip==0x7fc5d3dbull || rip==0x7fc5ead6ull)) {
+ if (!info || n>16) { HV_LOG_NPT( stock_uart("HV:PS:G3\r\n"); ); return FALSE; }
+ HV_LOG_NPT( stock_uart("HV:PS:LIST="); stock_uart_hex(n); stock_uart("\r\n"); );
+ HV_LOG_NPT( if (!(rip==0x7fc5d3d0ull || rip==0x7fc5d3dbull || rip==0x7fc5ead6ull)) {
   if (stock_npt_owned(vmcb,FALSE)) {
    stock_uart("HV:PS:UNKNOWN="); stock_uart_hex(rip); stock_uart(":"); stock_uart_hex(fault); UINT64 ipa; if(q35_low_ram_span(&stock_ram,rip,16,&ipa)){ stock_uart(":B="); for(unsigned bi=0;bi<16;++bi) stock_uart_hex(((const UINT8 *)(UINTN)ipa)[bi]); } stock_uart("\r\n");
   }
- }
+ } );
  for (unsigned si=0;si<STOCK_PE_STORE_SITE_COUNT;++si) {
   const StockPeStoreSite *s=&stock_pe_store_sites[si];
   unsigned rec=0; BOOLEAN found=FALSE;
   for (unsigned k=0;k<n;++k) if (info[1+2*k]==s->base && info[2+2*k]==s->base+0x2000) { found=TRUE; rec=k; }
-  if (!found) { if (si==3) stock_uart("HV:PS:NOFIND3\r\n"); continue; }
+  if (!found) { HV_LOG_NPT( if (si==3) stock_uart("HV:PS:NOFIND3\r\n"); ); continue; }
   UINT64 insn_pa, dest_pa;
-  if (!q35_low_ram_span(&stock_ram,rip,s->len,&insn_pa)) { if (si==2) stock_uart("HV:PS:IPA\r\n"); continue; }
-  if (!stock_pe_store_match(s,rip,fault,(const UINT8 *)(UINTN)insn_pa,s->len,0)) { if (si==3) stock_uart("HV:PS:NOINS3\r\n"); continue; }
+  if (!q35_low_ram_span(&stock_ram,rip,s->len,&insn_pa)) { HV_LOG_NPT( if (si==2) stock_uart("HV:PS:IPA\r\n"); ); continue; }
+  if (!stock_pe_store_match(s,rip,fault,(const UINT8 *)(UINTN)insn_pa,s->len,0)) { HV_LOG_NPT( if (si==3) stock_uart("HV:PS:NOINS3\r\n"); ); continue; }
   UINT32 hits=(UINT32)info[40+si];
-  if (hits>=s->max_hits) { if (si==2) stock_uart("HV:PS:HITS\r\n"); return FALSE; }
+  if (hits>=s->max_hits) { HV_LOG_NPT( if (si==2) stock_uart("HV:PS:HITS\r\n"); ); return FALSE; }
   StockDataWalk rwalk;
   { BOOLEAN ok=stock_data_walk(vmcb,rip,FALSE,&rwalk);
-    if (si==2) { stock_uart("HV:PS:RW="); stock_uart_hex(ok); stock_uart(":"); stock_uart_hex(rwalk.gpa); stock_uart(":DEP="); stock_uart_hex(rwalk.depth); stock_uart("\r\n"); }
+    HV_LOG_NPT( if (si==2) { stock_uart("HV:PS:RW="); stock_uart_hex(ok); stock_uart(":"); stock_uart_hex(rwalk.gpa); stock_uart(":DEP="); stock_uart_hex(rwalk.depth); stock_uart("\r\n"); } );
     if (!ok || rwalk.gpa!=rip) {
-     if (si==2) {
+     HV_LOG_NPT( if (si==2) {
       UINT64 table=FIELD(UINT64,Cr3);
       stock_uart("HV:PS:CR3="); stock_uart_hex(table); stock_uart("\r\n");
       for (int lvl=39;lvl>=12;lvl-=9) {
@@ -68,19 +68,19 @@ static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, UINT64 frame[14])
        if (!(raw&1)) break; table=raw&0xfffff000ull; if (raw&0x80) break;
       }
       stock_uart("HV:PS:IDRIP\r\n");
-     }
+     } );
      return FALSE;
     }
   }
   if (!stock_data_walk(vmcb,s->base,FALSE,&rwalk) || rwalk.gpa!=s->base) {
-   if (si==2) stock_uart("HV:PS:IDBASE\r\n"); return FALSE;
+   HV_LOG_NPT( if (si==2) stock_uart("HV:PS:IDBASE\r\n"); ); return FALSE;
   }
-  if (!q35_low_ram_span(&stock_ram,s->base,0x2000,&dest_pa)) { if (si==2) stock_uart("HV:PS:DESTPA\r\n"); return FALSE; }
+  if (!q35_low_ram_span(&stock_ram,s->base,0x2000,&dest_pa)) { HV_LOG_NPT( if (si==2) stock_uart("HV:PS:DESTPA\r\n"); ); return FALSE; }
   const UINT8 *img=(const UINT8 *)(UINTN)dest_pa;
   unsigned textlen=s->base==0x7fc5c000u?0x1740u:(s->base==0x7fc5e000u?0x1bc0u:0x1000u);
   const UINT8 *pin=s->base==0x7fc5c000u?stock_pe_store_s3_hash:(s->base==0x7fc5e000u?stock_pe_store_dxe_hash:stock_pe_store_dxe_hash);
-  if (!stock_pe_store_hash(img,textlen,pin)) { if (si==2) stock_uart("HV:PS:HASH\r\n"); return FALSE; }
-  if (si==2) stock_uart("HV:PS:OK\r\n");
+  if (!stock_pe_store_hash(img,textlen,pin)) { HV_LOG_NPT( if (si==2) stock_uart("HV:PS:HASH\r\n"); ); return FALSE; }
+  HV_LOG_NPT( if (si==2) stock_uart("HV:PS:OK\r\n"); );
   StockDataWalk walk;
   if (!stock_data_walk(vmcb,rip,FALSE,&walk) || walk.gpa!=rip) return FALSE;
   if (!stock_data_walk(vmcb,fault,TRUE,&walk) || walk.gpa!=fault) return FALSE;

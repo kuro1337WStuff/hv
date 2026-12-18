@@ -3,6 +3,7 @@
  */
 #ifndef HV_STOCK_MMIO_EXIT_H
 #define HV_STOCK_MMIO_EXIT_H
+#include "hv_config.h"
 #include "stock_data_walk.h"
 #include "stock_gpr.h"
 
@@ -143,6 +144,7 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
     stock_mmio_va=va; stock_mmio_wgpa=0; stock_mmio_stage=3;
     if ((va&(bytes-1)) || !stock_data_walk(vmcb,va,store,&walk)) {
 #ifdef HV_STOCK_UEFI
+        HV_LOG_NPT(
         UINT64 cr3pa=FIELD(UINT64,Cr3)&0x000ffffffffff000ull;
         for (unsigned s=39;;s-=9) {
             UINT64 slot=cr3pa+((va>>s)&511)*8;
@@ -154,6 +156,7 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
             if (!p || !(*p&1) || (*p&0x80) || s==12) break;
             cr3pa=*p&0x000ffffffffff000ull;
         }
+        );
 #endif
         stock_mmio_stage=4; return FALSE;
     }

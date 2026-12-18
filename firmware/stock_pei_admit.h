@@ -47,11 +47,11 @@ static BOOLEAN stock_dxe_core_admit(UINT8 *vmcb, UINT64 base, UINT64 end, UINT64
 {
  UINT64 pa;
  if (base==STOCK_DXE_CORE_BASE) {
-  stock_uart("HV:DCORECHK="); stock_uart_hex(base); stock_uart(":"); stock_uart_hex(end); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart("\r\n");
+  HV_LOG_NPT( stock_uart("HV:DCORECHK="); stock_uart_hex(base); stock_uart(":"); stock_uart_hex(end); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart("\r\n"); );
   if (end!=base+STOCK_DXE_CORE_SIZE || FIELD(UINT64,Rip)!=base+STOCK_DXE_CORE_ENTRY) return FALSE;
   if (!q35_low_ram_span(&stock_ram,base,STOCK_DXE_CORE_SIZE,&pa)) return FALSE;
   UINT8 h[32]; hv_sha256((const UINT8 *)(UINTN)pa,STOCK_DXE_CORE_SIZE,h);
-  stock_uart("HV:DCOREH="); for (unsigned hi=0;hi<32;++hi) stock_uart_hex(h[hi]); stock_uart("\r\n");
+  HV_LOG_NPT( stock_uart("HV:DCOREH="); for (unsigned hi=0;hi<32;++hi) stock_uart_hex(h[hi]); stock_uart("\r\n"); );
   for (unsigned i=0;i<32;++i) if (h[i]!=stock_dxe_core_hash[i]) return FALSE;
   (void)start; (void)finish;
   return TRUE;
@@ -62,10 +62,10 @@ static BOOLEAN stock_activate_pei(UINT8 *vmcb)
 {
  UINT64 base, end;
  if (!stock_pei_admit_view(vmcb,&base,&end)) return FALSE;
- stock_uart("HV:PEIBA="); stock_uart_hex(base); stock_uart(":"); stock_uart_hex(end); stock_uart("\r\n");
+ HV_LOG_NPT( stock_uart("HV:PEIBA="); stock_uart_hex(base); stock_uart(":"); stock_uart_hex(end); stock_uart("\r\n"); );
  UINT64 exec_start=base, exec_end=end;
  if (base==STOCK_DXE_CORE_BASE) {
-  if (!stock_dxe_core_admit(vmcb,base,end,exec_start,exec_end)) { stock_uart("HV:DCOREFAIL\r\n"); return FALSE; }
+  if (!stock_dxe_core_admit(vmcb,base,end,exec_start,exec_end)) { HV_LOG_NPT( stock_uart("HV:DCOREFAIL\r\n"); ); return FALSE; }
   exec_start=base+STOCK_DXE_CORE_TEXT_START; exec_end=base+STOCK_DXE_CORE_TEXT_END;
  }
  if (!w01_table(vmcb,StockShadowInfo)[0]) return FALSE;
@@ -86,7 +86,7 @@ static BOOLEAN stock_activate_pei(UINT8 *vmcb)
   for (UINTN i=0;i<512;++i) pt[i]=(stock_ram.backing_pa+window+i*W01Page)|W01_NX|7ull;
   w01_link(vmcb,W01PdRam+gig,pde,StockPePt);
  }
- if (base==STOCK_DXE_CORE_BASE) { stock_uart("HV:DCORE="); stock_uart_hex(exec_start); stock_uart(":"); stock_uart_hex(exec_end); stock_uart("\r\n"); }
+ HV_LOG_NPT( if (base==STOCK_DXE_CORE_BASE) { stock_uart("HV:DCORE="); stock_uart_hex(exec_start); stock_uart(":"); stock_uart_hex(exec_end); stock_uart("\r\n"); } );
  for (UINTN i=0;i<512;++i) {
   UINT64 gpa=window+i*W01Page;
   BOOLEAN ex=(gpa>=exec_start && gpa<exec_end);

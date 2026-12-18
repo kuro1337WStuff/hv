@@ -74,7 +74,7 @@ static BOOLEAN stock_seal_shadow(UINT8 *vmcb)
     const UINT64 *phit=(const UINT64 *)v.hobs;
     receipt[1]=v.hob; receipt[2]=v.hob_bytes; receipt[3]=phit[2]; receipt[4]=phit[4];
     FIELD(UINT8,TlbControl)=1;
-    stock_uart("HV:SHADOW:SEALED\r\n");
+    HV_LOG_NPT( stock_uart("HV:SHADOW:SEALED\r\n"); );
     return TRUE;
 }
 

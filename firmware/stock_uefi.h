@@ -112,9 +112,9 @@ static const char *stock_page_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *fr
         else {
             BOOLEAN ex=stock_lazy_exec_page(vmcb);
             if (ex) handler=3;
-            else if ((fault & ~0x1fffffull)==0x3a00000ull) {
+            else HV_LOG_NPT( if ((fault & ~0x1fffffull)==0x3a00000ull) {
                 stock_uart("HV:LAZYFAIL:GPA="); stock_uart_hex(fault); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":CUR="); stock_uart_hex(stock_lazy_dbg_cur); stock_uart(":NEW="); stock_uart_hex(stock_lazy_dbg_new); stock_uart(":TI="); stock_uart_hex(stock_lazy_dbg_ti); stock_uart(":PDE="); stock_uart_hex(stock_lazy_dbg_pde); stock_uart(":ST="); stock_uart_hex(stock_lazy_stage); stock_uart("\r\n");
-            }
+            } );
         }
         if (handler) {
             if (ep==last_ep) {
@@ -702,9 +702,9 @@ static const char *run_standalone_l2(void *reservation)
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
     STOCK_XPROF_STOP(); /* serial HV:XPROF table of the whole run */
-    if (stock_lazy_shadow_restarts) { /* all of them; HV:NPT:INTSHADOW lines exist for the first few only */
+    HV_LOG_NPT( if (stock_lazy_shadow_restarts) { /* all of them; HV:NPT:INTSHADOW lines exist for the first few only */
         stock_uart("HV:NPT:INTSHADOW:TOTAL="); stock_uart_hex(stock_lazy_shadow_restarts); stock_uart("\r\n");
-    }
+    } );
     pkg_observe("ENTRIES ",run.entries);
     if (run.entries) {
         pkg_observe("EXIT ",run.exitcode); pkg_observe("INFO1 ",run.info1);
