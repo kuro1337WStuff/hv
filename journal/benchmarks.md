@@ -27,4 +27,4 @@ All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
 ## Notes on rows
 
 - **233:** baseline 231. The 4Eh row, 790,680 exits in 231, is absent; exits to C are down 12.9 %. Host ticks did not fall (226.66 × 10⁹ to 248.51 × 10⁹), with the cost per exit of untouched rows up several-fold; the host was not quiet during the pair. Draft [#415](https://github.com/kuro1337WStuff/hv/pull/415), not on `main` when the record was written.
-- **232:** the control and the timing pass repeated; the profile-on image stopped before logon on a refused nested page fault, so the row has no exit counts and no figures. Its timing-pass CSV files are in `reports/hvbench/232/`. The record compares its times with 231's.
+- **232:** the control and the timing pass repeated; the profile-on image stopped before logon on a refused nested page fault, so the row has no exit counts and no figures. Its timing-pass CSV files are in `reports/hvbench/232/`. The record compares its times with 231's. The stop is reproduced in a fixture and a fix is in review in [234](trials/234.md).
