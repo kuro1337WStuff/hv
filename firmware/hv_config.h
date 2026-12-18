@@ -35,6 +35,13 @@
  *  - statements only, executed in a block of their own; a local that only
  *    the body uses is declared inside it, or the off build has an unused
  *    variable;
+ *  - the macro expands to a plain block followed by the caller's `;`, so it
+ *    cannot stand between `if (c)` and `else` without braces (a compile
+ *    error, not a silent change), and `break` / `continue` in a body act
+ *    on the caller's loop. It is not `do { } while (0)` on purpose: with a
+ *    loop or an `if` around the body the compiler lays out read-only data
+ *    in another order, and the debug image stops being byte-identical to
+ *    the same source without the macros;
  *  - no preprocessor directive inside the parentheses;
  *  - no effect the board depends on: the image must behave the same with
  *    the body removed.
@@ -116,17 +123,17 @@ enum {
 #define HV_CFG_LINE_VERSION 1
 
 #if HV_DBG_NPT
-#define HV_LOG_NPT(...) do { __VA_ARGS__ } while (0)
+#define HV_LOG_NPT(...) { __VA_ARGS__ }
 #else
 #define HV_LOG_NPT(...) ((void)0)
 #endif
 #if HV_DBG_EVENT
-#define HV_LOG_EVENT(...) do { __VA_ARGS__ } while (0)
+#define HV_LOG_EVENT(...) { __VA_ARGS__ }
 #else
 #define HV_LOG_EVENT(...) ((void)0)
 #endif
 #if HV_DBG_CPU
-#define HV_LOG_CPU(...) do { __VA_ARGS__ } while (0)
+#define HV_LOG_CPU(...) { __VA_ARGS__ }
 /** Marker name of a resumable outcome (an injected #UD or #GP), logged as
  * `HV:<name>`; null, and so never logged, when the component is off. */
 #define HV_CPU_MARK(name) (name)
@@ -135,17 +142,17 @@ enum {
 #define HV_CPU_MARK(name) ((const char *)0)
 #endif
 #if HV_DBG_FWCFG
-#define HV_LOG_FWCFG(...) do { __VA_ARGS__ } while (0)
+#define HV_LOG_FWCFG(...) { __VA_ARGS__ }
 #else
 #define HV_LOG_FWCFG(...) ((void)0)
 #endif
 #if HV_DBG_DISK
-#define HV_LOG_DISK(...) do { __VA_ARGS__ } while (0)
+#define HV_LOG_DISK(...) { __VA_ARGS__ }
 #else
 #define HV_LOG_DISK(...) ((void)0)
 #endif
 #if HV_DBG_BOOT
-#define HV_LOG_BOOT(...) do { __VA_ARGS__ } while (0)
+#define HV_LOG_BOOT(...) { __VA_ARGS__ }
 #else
 #define HV_LOG_BOOT(...) ((void)0)
 #endif
