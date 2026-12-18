@@ -423,7 +423,13 @@ cl /nologo /std:c11 /O2 /W4 /WX /TC /DEVENT_FIXTURE_BLOB lab\tests\stock_lazy_sh
 python lab\tests\event_fixture_sti_replay.py -v
 ```
 
-Neither control runs SVM. Whether a processor or an outer hypervisor reports the shadow in VMCB 068h at these faults is only shown by booting the image, and whether it then resumes the instruction inside the shadow only by `STI-IRQ` in such a boot. [Trial 234](../journal/trials/234.md) has the first boot, of the six cases without `STI-IRQ`.
+Neither control runs SVM. What a processor or an outer hypervisor does at these faults is shown only by booting the image. On the nested bench the run printed every line above: the shadow was reported at each of the four faults, and the vector of `STI-IRQ` was delivered once with the `CLI` as return `RIP` ([trial 236](../journal/trials/236.md), run 1; [234](../journal/trials/234.md) has the six cases before `STI-IRQ` existed). The same record has the stop without the rule, with `MST=0`, `LZ=1` and `EI=0`.
+
+What that run shows and what it does not:
+
+- It shows that the vector was not taken before the `MOV`, so the shadow survived the restart there.
+- It does not show what held the vector back. A board that armed the vector inside the shadow would be covered by the processor, which holds an armed virtual interrupt back for the same instruction, and the guest would print the same `OK` line. That the event layer arms nothing on that entry is pinned by `stock_lazy_shadow_test.c`; in the boot, the one EXITCODE 64h row of the exit profile is the window exit that would be absent otherwise.
+- Not run: a processor without an outer hypervisor, a shadow opened by `MOV SS` or `POP SS`, a vector already armed as V_IRQ or a pending V_NMI at such a restart, and a Windows boot that takes the path (no Windows log has an `HV:NPT:INTSHADOW` line yet).
 
 ### W01: pinned guest firmware reset to SEC (bench A)
 

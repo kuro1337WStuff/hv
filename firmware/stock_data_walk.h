@@ -64,8 +64,16 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  * yet, or stores to a page the board holds read+execute. A Windows boot
  * stopped on the second of these while every shadow was refused here
  * (journal/trials/232.md); the fixture of event_fixture.h EF_MODE_STI takes
- * all three, and a pending vector across one (journal/trials/234.md has
- * its first run).
+ * all three, and a pending vector across one. On the nested bench all
+ * three were restarted (journal/trials/234.md), and the pending vector was
+ * delivered once, with the return RIP after the instruction the shadow
+ * covers (journal/trials/236.md). That run shows the vector was not taken
+ * before that instruction. It does not show what held it back: had the
+ * event layer armed the vector inside the shadow, the processor would have
+ * held it for the same instruction and the guest would have seen the same
+ * RIP. That the event layer arms nothing on that entry is pinned by the
+ * host control (lab/tests/stock_lazy_shadow_test.c), and the run's exit
+ * profile has the one VINTR exit the window takes instead.
  *
  * Still refused, as the caller's stop:
  *  - a shadow together with a valid EXITINTINFO (VMCB 088h bit 31,
@@ -78,11 +86,14 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  *    event type;
  *  - TF, VM, an armed DR7 breakpoint at CPL 0, and every mode outside the
  *    list above, unchanged.
- * Two other gates test the shadow and keep refusing it, because the
- * handlers behind them retire the instruction, which ends the shadow, and
- * do not model that: stock_plain_long_mode (MMIO, port and firmware-phase
- * owners) and stock_cpu_insn_gate (stock_cpu_exit.h). Nothing is said here
- * about handlers behind neither gate. */
+ * Three other gates test the shadow and keep refusing it. Behind two of
+ * them the handlers retire the instruction, which ends the shadow, and do
+ * not model that: stock_plain_long_mode (MMIO, port and firmware-phase
+ * owners) and stock_cpu_insn_gate (stock_cpu_exit.h). The third,
+ * stock_restart_long_mode above, serves the two image owners of
+ * stock_dxe_admit.h, which restart like the lazy owners; it was left as it
+ * was, and a fault it refuses for the shadow goes on to the lazy owners.
+ * Nothing is said here about handlers behind none of these gates. */
 static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
 {
     UINT8 cpl=FIELD(UINT8,0x4cb);
