@@ -28,6 +28,16 @@
  *    interrupted: a nested page fault taken with RFLAGS.TF set is one the
  *    lazy write owner refuses (stock_lazy_long_profile), and the fixture
  *    relaxes no stop.
+ *  - The task priority without CR8 exits (stock_event.h, "Task priority
+ *    without CR8 exits"; §15.21.2, §15.21.4, §16.6.4): the guest raises
+ *    CR8 to the class of its timer vector, reads it back through CR8 and
+ *    through the xAPIC, waits with IF = 1 until IRR shows the vector,
+ *    checks that it is neither in service nor delivered, and lowers CR8.
+ *    The processor must then take the vector the event layer offered as
+ *    V_IRQ, once and before the next instruction; the event layer learns
+ *    it at the following exit and logs `HV:EVT:TPR:TAKEN`. No MOV CR8 of
+ *    the guest may exit: the exit profile of a passing run has no row for
+ *    EXITCODE 08h or 18h.
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched
@@ -73,7 +83,7 @@ enum {
     EF_P_STACK,       /**< boot stack, grows down from the end of the page */
     EF_P_CODE,        /**< the blob */
     EF_P_TRAP,        /**< first trap page */
-    EF_TRAP_PAGES=7,  /**< one per event of the blob (event_guest.asm EF_TRAP_PAGES) */
+    EF_TRAP_PAGES=8,  /**< one per event of the blob (event_guest.asm EF_TRAP_PAGES) */
     EF_PAGES=EF_P_TRAP+EF_TRAP_PAGES,
     EF_SEL_CODE=0x08, EF_SEL_DATA=0x10,
     EF_MODE_RUN=1,       /**< every part; ends with the guest's verdict */

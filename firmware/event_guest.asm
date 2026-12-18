@@ -63,7 +63,26 @@ option casemap:none
 ;     would be taken with TF set in the saved RFLAGS, and the board's lazy
 ;     write owner refuses that state (stock_lazy_long_profile), which is the
 ;     board's NESTED PAGE FAULT stop.
-;  5. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
+;  5. TPR: the task priority through CR8, which the board does not intercept
+;     (15.21.2: with V_INTR_MASKING, MOV to and from CR8 reads and writes
+;     V_TPR), and a vector that it masks (15.21.4):
+;       RAISE   MOV CR8,4, the class of the timer vector 42h. MOV from CR8
+;               must return 4 and the xAPIC TPR (offset 80h, an emulated
+;               access) must read 40h: the write reached the board's xAPIC.
+;       MASKED  the one-shot timer is started with IF = 1. The guest reads
+;               IRR until vector 42h is requested, then ISR and PPR: the
+;               vector must be requested, not in service, the handler must
+;               not have run, and PPR must be 40h.
+;       TPR     MOV CR8,0. The vector must be taken when that instruction
+;               completes (8.5.2): the handler runs once with the byte
+;               after the MOV as return RIP, on a writable stack, so no
+;               exit belongs to the delivery.
+;       AFTER   the handler has run once and sent its EOI: IRR and ISR no
+;               longer hold the vector and CR8 reads 0.
+;     No MOV to or from CR8 of the blob may cause a #VMEXIT, the one in
+;     ef_halt included: a hypervisor that counts exits by EXITCODE must
+;     show none with code 08h or 18h.
+;  6. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
 ;     the board must refuse with its terminal stop.
 ;
 ; Entry (set by event_fixture_build; not a callable procedure):
@@ -72,7 +91,7 @@ option casemap:none
 ;   GDTR: flat code 08h / data 10h. IDTR: the gates of EfGates below.
 ;   RSP = top of a private writable stack page.
 ;   RBX = virtual address of the xAPIC page (FEE00000h).
-;   RCX = mode: 1 run parts 1 to 4; 2 run part 5.
+;   RCX = mode: 1 run parts 1 to 5; 2 run part 6.
 ;   RSI = virtual address of the first of RDI consecutive 4 KiB trap pages.
 ;         Each starts with a RET (C3h) and has never been executed or
 ;         written to through the guest.
@@ -80,7 +99,8 @@ option casemap:none
 ; Register use: RBX xAPIC base, R15 boot RSP, R10 current trap page, EBP
 ; mask of failed parts, R14/R13/R12 handler entry count and the RIP and RSP
 ; the CPU pushed; in parts 3 and 4 also RDI = DR6 the handler must read and
-; R9 = DR6 it read. Clobbers every other general register.
+; R9 = DR6 it read; in part 5 R8/R9/R11 = the values of the line being
+; printed and EDI = polls left. Clobbers every other general register.
 ; Never returns: every path ends in ef_halt (CLI, timer masked, TPR class 15,
 ; HLT), which the board reports as its "GUEST HLT" stop, except mode 2, which
 ; is expected to end in the board's "MSR WRITE REFUSED" stop at the WRMSR.
@@ -106,8 +126,18 @@ option casemap:none
 ;       :RSP=<..>:WANT=<..>
 ;   EVENT:FIXTURE:REINJECT:<OK|FAIL>:...:CASE=ICEBP-NPF      as for part 2
 ;   EVENT:FIXTURE:SITES:STEP=<a>             address of the stepped NOP
+;   EVENT:FIXTURE:SITES:TPR=<a>              address of the MOV CR8 that lowers
+;   EVENT:FIXTURE:TPR:RAISE:<OK|FAIL>:CR8=<MOV from CR8>:APIC=<xAPIC TPR>
+;       OK: 4 and 40h
+;   EVENT:FIXTURE:TPR:MASKED:<OK|FAIL>:COUNT=<handler entries>:IRR=<xAPIC
+;       220h>:ISR=<xAPIC 120h>:PPR=<xAPIC A0h>
+;       OK: 0, bit 2 set, 0 and 40h
+;   EVENT:FIXTURE:DELIVER:<OK|FAIL>:...:CASE=TPR       as for parts 3 and 4
+;   EVENT:FIXTURE:TPR:AFTER:<OK|FAIL>:COUNT=<handler entries>:IRR=<..>:ISR=<..>
+;       :CR8=<MOV from CR8>
+;       OK: 1, bit 2 clear, 0 and 0
 ;   EVENT:FIXTURE:PASS                       every part passed
-;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP>
+;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP|TPR>
 ;       one line per failed part
 ;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
 ;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
@@ -120,9 +150,13 @@ EF_VEC_BP     EQU 3
 EF_VEC_UD     EQU 6
 EF_VEC_SOFT   EQU 41h
 EF_VEC_TIMER  EQU 42h
-EF_TRAP_PAGES EQU 7            ; one per case of parts 2 to 4
+EF_TRAP_PAGES EQU 8            ; one per case of parts 2 to 5
 EF_TIMER_NS   EQU 2000000      ; one-shot count; the board's virtual APIC bus
                                ; ticks once per nanosecond at divide-by-1
+EF_TPR_CLASS  EQU EF_VEC_TIMER SHR 4   ; CR8 value that masks the timer vector
+EF_TPR_POLLS  EQU 100000h      ; IRR reads before part 5 gives up waiting for
+                               ; the timer; each read is one exit, at which
+                               ; the board samples its clock
 
 EF_FAIL_APICBASE EQU 1
 EF_FAIL_SOFT     EQU 2
@@ -132,6 +166,7 @@ EF_FAIL_TIMER    EQU 16
 EF_FAIL_ICEBP    EQU 32
 EF_FAIL_ICEBP_NPF EQU 64
 EF_FAIL_STEP     EQU 128
+EF_FAIL_TPR      EQU 256
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -199,6 +234,25 @@ ef_dr6_after MACRO name, fail_bit
     call ef_dr6
 ENDM
 
+;; Print a label and one 16-digit value. Clobbers RAX, RCX, RDX, RSI.
+ef_field MACRO name, value
+    ef_say name
+    mov rax, value
+    call ef_hex
+ENDM
+
+;; Part 5: print the OK or the FAIL head of a line. `bad` is the label the
+;; checks before it jump to. Clobbers RAX, RCX, RDX, RSI; sets the fail bit.
+ef_tpr_head MACRO bad, ok_text, fail_text
+    LOCAL said
+    ef_say ok_text
+    jmp short said
+bad:
+    or ebp, EF_FAIL_TPR
+    ef_say fail_text
+said:
+ENDM
+
 ef_fail_line MACRO fail_bit, name
     LOCAL passed
     test ebp, fail_bit
@@ -211,6 +265,7 @@ ENDM
 PUBLIC EfStart, EfEnd, EfGates, EfGatesEnd
 PUBLIC EfApicStore, EfSoftSite, EfBpSite, EfUdSite, EfHltSite
 PUBLIC EfIcebpSite, EfIcebpNpfSite, EfStepSite
+PUBLIC EfApicLoad, EfTprSite
 
 EfStart LABEL BYTE
     cld
@@ -345,6 +400,102 @@ ef_step_after:
     ef_dr6_after ef_n_step, EF_FAIL_STEP
     ef_verdict ef_n_step, ef_step_after, EF_FAIL_STEP, ef_report_plain
 
+    ; ---- Part 5, TPR: CR8 is V_TPR, and it masks a virtual interrupt ----
+    ef_say ef_t_sites_tpr
+    lea rax, EfTprSite
+    call ef_hex
+    call ef_crlf
+    ef_stack                    ; never executed: writable. The calls below
+                                ; push on it and leave RSP where it is now.
+    ; RAISE: no exit for either MOV; the xAPIC read is an emulated access
+    mov eax, EF_TPR_CLASS
+    mov cr8, rax
+    mov rax, cr8
+    mov r8, rax
+    mov edx, 80h                ; xAPIC TPR
+    call ef_apic_read
+    mov r9, rax
+    cmp r8, EF_TPR_CLASS
+    jne short ef_tpr_raise_bad
+    cmp r9, EF_TPR_CLASS SHL 4
+    jne short ef_tpr_raise_bad
+    ef_tpr_head ef_tpr_raise_bad, ef_t_tpr_raise_ok, ef_t_tpr_raise_fail
+    mov rax, r8
+    call ef_hex
+    ef_field ef_t_apic, r9
+    call ef_crlf
+
+    ; MASKED: from the STI on only CR8 holds the vector back
+    ef_apic 320h, EF_VEC_TIMER  ; LVT timer: one-shot, not masked
+    ef_apic 380h, EF_TIMER_NS   ; initial count: starts the one-shot
+    sti
+    mov edi, EF_TPR_POLLS
+ef_tpr_poll:
+    mov edx, 220h               ; IRR, vectors 40h to 5Fh
+    call ef_apic_read
+    bt eax, EF_VEC_TIMER AND 31
+    jc short ef_tpr_requested
+    dec edi
+    jnz ef_tpr_poll
+ef_tpr_requested:
+    mov r8, rax
+    mov edx, 120h               ; ISR, vectors 40h to 5Fh
+    call ef_apic_read
+    mov r9, rax
+    mov edx, 0A0h               ; PPR
+    call ef_apic_read
+    mov r11, rax
+    test r14d, r14d
+    jnz short ef_tpr_masked_bad
+    bt r8d, EF_VEC_TIMER AND 31
+    jnc short ef_tpr_masked_bad
+    test r9, r9
+    jnz short ef_tpr_masked_bad
+    cmp r11, EF_TPR_CLASS SHL 4
+    jne short ef_tpr_masked_bad
+    ef_tpr_head ef_tpr_masked_bad, ef_t_tpr_masked_ok, ef_t_tpr_masked_fail
+    mov eax, r14d
+    call ef_hex
+    ef_field ef_t_irr, r8
+    ef_field ef_t_isr, r9
+    ef_field ef_t_ppr, r11
+    call ef_crlf
+
+    ; TPR: lowered with IF = 1; taken before the next instruction
+    xor eax, eax
+EfTprSite LABEL BYTE
+    mov cr8, rax
+ef_tpr_after:
+    nop                         ; a vector taken late shows its RIP here
+    nop
+    cli
+    ef_verdict ef_n_tpr, ef_tpr_after, EF_FAIL_TPR, ef_report_plain
+
+    ; AFTER: accepted once, EOI sent, CR8 still what the guest wrote
+    mov edx, 220h
+    call ef_apic_read
+    mov r8, rax
+    mov edx, 120h
+    call ef_apic_read
+    mov r9, rax
+    mov rax, cr8
+    mov r11, rax
+    cmp r14d, 1
+    jne short ef_tpr_after_bad
+    bt r8d, EF_VEC_TIMER AND 31
+    jc short ef_tpr_after_bad
+    test r9, r9
+    jnz short ef_tpr_after_bad
+    test r11, r11
+    jnz short ef_tpr_after_bad
+    ef_tpr_head ef_tpr_after_bad, ef_t_tpr_after_ok, ef_t_tpr_after_fail
+    mov eax, r14d
+    call ef_hex
+    ef_field ef_t_irr, r8
+    ef_field ef_t_isr, r9
+    ef_field ef_t_cr8, r11
+    call ef_crlf
+
     ; ---- Verdict ----
     test ebp, ebp
     jnz short ef_failed
@@ -359,9 +510,10 @@ ef_failed:
     ef_fail_line EF_FAIL_ICEBP, ef_t_fail_icebp
     ef_fail_line EF_FAIL_ICEBP_NPF, ef_t_fail_icebp_npf
     ef_fail_line EF_FAIL_STEP, ef_t_fail_step
+    ef_fail_line EF_FAIL_TPR, ef_t_fail_tpr
     jmp ef_halt
 
-    ; ---- Part 5 (mode 2): a value the board must refuse ----
+    ; ---- Part 6 (mode 2): a value the board must refuse ----
 ef_negative:
     ef_say ef_t_negative
     mov ecx, 1Bh
@@ -514,6 +666,15 @@ EfApicStore LABEL BYTE
     mov dword ptr [rbx+rdx], eax
     ret
 
+; In: RBX = xAPIC base, EDX = register offset. Out: RAX = the register,
+; zero-extended. The only load from the xAPIC page: one MOV r32, [base+index],
+; a form the board's MMIO emulation decodes (stock_mmio_exit.h). Preserves
+; every other register.
+ef_apic_read:
+EfApicLoad LABEL BYTE
+    mov eax, dword ptr [rbx+rdx]
+    ret
+
 ; ---- Interrupt handlers. Entered through an interrupt gate with IF = 0 on
 ; the stack that was current at the event. Frame without error code:
 ; [RSP] RIP, [RSP+8] CS, [RSP+10h] RFLAGS, [RSP+18h] RSP, [RSP+20h] SS.
@@ -611,6 +772,19 @@ ef_text ef_n_icebp,         <'ICEBP'>
 ef_text ef_n_icebp_npf,     <'ICEBP-NPF'>
 ef_text ef_n_step,          <'STEP'>
 ef_text ef_t_sites_step,    <'EVENT:FIXTURE:SITES:STEP='>
+ef_text ef_n_tpr,           <'TPR'>
+ef_text ef_t_sites_tpr,     <'EVENT:FIXTURE:SITES:TPR='>
+ef_text ef_t_tpr_raise_ok,  <'EVENT:FIXTURE:TPR:RAISE:OK:CR8='>
+ef_text ef_t_tpr_raise_fail, <'EVENT:FIXTURE:TPR:RAISE:FAIL:CR8='>
+ef_text ef_t_apic,          <':APIC='>
+ef_text ef_t_tpr_masked_ok, <'EVENT:FIXTURE:TPR:MASKED:OK:COUNT='>
+ef_text ef_t_tpr_masked_fail, <'EVENT:FIXTURE:TPR:MASKED:FAIL:COUNT='>
+ef_text ef_t_tpr_after_ok,  <'EVENT:FIXTURE:TPR:AFTER:OK:COUNT='>
+ef_text ef_t_tpr_after_fail, <'EVENT:FIXTURE:TPR:AFTER:FAIL:COUNT='>
+ef_text ef_t_irr,           <':IRR='>
+ef_text ef_t_isr,           <':ISR='>
+ef_text ef_t_ppr,           <':PPR='>
+ef_text ef_t_cr8,           <':CR8='>
 ef_text ef_t_sites_icebp,   <'EVENT:FIXTURE:SITES:ICEBP='>
 ef_text ef_t_site_icebp_npf, <':ICEBP-NPF='>
 ef_text ef_t_deliver_ok,    <'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE='>
@@ -627,6 +801,7 @@ ef_text ef_t_fail_timer,    <'EVENT:FIXTURE:FAIL:TIMER', 13, 10>
 ef_text ef_t_fail_icebp,    <'EVENT:FIXTURE:FAIL:ICEBP', 13, 10>
 ef_text ef_t_fail_icebp_npf, <'EVENT:FIXTURE:FAIL:ICEBP-NPF', 13, 10>
 ef_text ef_t_fail_step,     <'EVENT:FIXTURE:FAIL:STEP', 13, 10>
+ef_text ef_t_fail_tpr,      <'EVENT:FIXTURE:FAIL:TPR', 13, 10>
 ef_text ef_t_fail_entry,    <'EVENT:FIXTURE:FAIL:ENTRY', 13, 10>
 ef_text ef_t_fail_trap,     <'EVENT:FIXTURE:FAIL:TRAP:S0='>
 ef_text ef_t_s1,            <':S1='>
