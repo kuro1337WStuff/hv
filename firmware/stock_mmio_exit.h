@@ -3,6 +3,7 @@
  */
 #ifndef HV_STOCK_MMIO_EXIT_H
 #define HV_STOCK_MMIO_EXIT_H
+#include "hv_config.h"
 #include "stock_data_walk.h"
 #include "stock_gpr.h"
 
@@ -143,6 +144,7 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
     stock_mmio_va=va; stock_mmio_wgpa=0; stock_mmio_stage=3;
     if ((va&(bytes-1)) || !stock_data_walk(vmcb,va,store,&walk)) {
 #ifdef HV_STOCK_UEFI
+        HV_LOG_NPT(
         UINT64 cr3pa=FIELD(UINT64,Cr3)&0x000ffffffffff000ull;
         for (unsigned s=39;;s-=9) {
             UINT64 slot=cr3pa+((va>>s)&511)*8;
@@ -154,6 +156,7 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
             if (!p || !(*p&1) || (*p&0x80) || s==12) break;
             cr3pa=*p&0x000ffffffffff000ull;
         }
+        );
 #endif
         stock_mmio_stage=4; return FALSE;
     }
@@ -167,7 +170,13 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
         reg=stock_cpu_gpr(vmcb,frame,r+((rex&4u)<<1));
         value=store?((UINT32)*reg&mask):0;
     }
-    if (store && gpa>=0xFEE00000ull && gpa<0xFEE01000ull) { static unsigned apicw_log; if (apicw_log++<4) { stock_uart("HV:APICW="); stock_uart_hex(gpa); stock_uart(":"); stock_uart_hex(value); stock_uart(":"); stock_uart_hex(bytes); stock_uart("\r\n"); } }
+    HV_LOG_EVENT( if (store && gpa>=0xFEE00000ull && gpa<0xFEE01000ull) {
+        static unsigned apicw_log;
+        if (apicw_log++<4) {
+            stock_uart("HV:APICW="); stock_uart_hex(gpa); stock_uart(":"); stock_uart_hex(value);
+            stock_uart(":"); stock_uart_hex(bytes); stock_uart("\r\n");
+        }
+    } );
     if (!stock_pei_mmio(b,gpa,bytes,!store,&value)) { stock_mmio_stage=6; return FALSE; }
     stock_data_commit(&walk,store);
     if (!store) {

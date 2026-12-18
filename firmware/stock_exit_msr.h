@@ -2,14 +2,15 @@
  * AMD APM vol. 2 (24593 r3.46) §15.11 (MSRPM, Table 15-8, EXITINFO1 0 =
  * RDMSR / 1 = WRMSR), §15.5.2 (state moved by VMSAVE/VMLOAD), Table B-2
  * (state-save area offsets); vol. 3 RDMSR/WRMSR (#GP(0) for an
- * unimplemented MSR). Pure data and lookups: <stdint.h> only.
+ * unimplemented MSR). Pure data and lookups.
  *
  * An MSR with no row is outside the contract: the guest gets #GP(0), as it
- * would for an unimplemented MSR on hardware, and L1 logs a named marker.
+ * would for an unimplemented MSR on hardware. HV_DBG_CPU adds a named marker.
  * Nothing in this file reads or writes a host MSR. */
 #ifndef HV_STOCK_EXIT_MSR_H
 #define HV_STOCK_EXIT_MSR_H
 #include <stdint.h>
+#include "hv_config.h"
 
 /** Where a listed MSR lives.
  * Pass:  MSRPM read and write bits are clear; the guest reaches the
@@ -38,7 +39,7 @@ typedef enum {
 typedef enum { StockMsrWriteStore, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame } StockMsrWrite;
 
 /** Software MSR storage, one bank per vCPU. Zero at cold start.
- * `same_writes` counts the accepted same-value writes on Same rows since
+ * With HV_DBG_CPU, `same_writes` counts accepted writes on Same rows since
  * then and `same_msr` is the MSR of the latest one. Both are diagnostics
  * for the serial log: no guest-visible value depends on them. */
 enum {
@@ -50,7 +51,13 @@ enum {
     StockMsrSlotTscBias,                        /* guest TSC minus reference-derived TSC */
     StockMsrSlotCount
 };
-typedef struct { uint64_t slot[StockMsrSlotCount]; uint64_t same_writes; uint32_t same_msr; } StockMsrBank;
+typedef struct {
+    uint64_t slot[StockMsrSlotCount];
+#if HV_DBG_CPU
+    uint64_t same_writes;
+    uint32_t same_msr;
+#endif
+} StockMsrBank;
 
 /** Number of accepted same-value writes that get a serial line. */
 enum { StockMsrSameLogLimit=4 };

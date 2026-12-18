@@ -51,6 +51,7 @@
  */
 #ifndef HV_STOCK_SMP_H
 #define HV_STOCK_SMP_H
+#include "hv_config.h"
 #ifndef HV_STOCK_SMP
 #define HV_STOCK_SMP 0
 #endif
@@ -195,7 +196,9 @@ static void stock_smp_map_check(const UINT8 *map, UINTN bytes, UINTN stride, UIN
         loader_reservation_covered(map, bytes, stride, version, stock_smp.block, stock_smp.block_pages);
 }
 
+#if HV_DBG_BOOT /* the HV:SMP lines are boot receipts (hv_config.h) */
 static void stock_smp_kv(const char *key, UINT64 value) { stock_uart(key); stock_uart_hex(value); }
+#endif
 
 /** Name of the stop when a wait ended on its poll count: the reference
  * clock did not advance as stock_smp_wait.h requires. Compared by address. */
@@ -357,6 +360,7 @@ static const char *stock_smp_ipi(volatile UINT32 *mmio, UINT32 dest, UINT32 icr_
     }
 }
 
+#if HV_DBG_BOOT
 static void stock_smp_report(UINTN slot, const char *timeout)
 {
     const StockSmpCpu *c = &stock_smp.cpu[slot];
@@ -375,6 +379,7 @@ static void stock_smp_report(UINTN slot, const char *timeout)
     }
     stock_uart("\r\n");
 }
+#endif
 
 /** Fill one AP's private GDT (null, 32-bit code, flat data 10h, 64-bit code
  * 18h, 64-bit TSS 20h), its TSS (IST1 = top of its IST page) and its IDT
@@ -451,12 +456,12 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
      * walks below. */
     StockSmpCpu *bsp = &stock_smp.cpu[0];
     if (!stock_smp.refusal) {
-        stock_uart("HV:SMP:BSP:ROW\r\n");
+        HV_LOG_BOOT( stock_uart("HV:SMP:BSP:ROW\r\n"); );
         bsp->verdict = stock_smp_admit(&stock_smp_ops, stock_smp.bsp_apic, NULL, stock_smp.xcr0, &bsp->row);
         if (bsp->verdict != StockSmpAdmitted) stock_smp.refusal = stock_smp_admit_name(bsp->verdict);
         stock_smp.table_limit = stock_smp_host_table_limit(bsp->row.phys_bits, STOCK_IDENTITY_LIMIT);
     }
-    if (!stock_smp.refusal) stock_uart("HV:SMP:BSP:MAP\r\n");
+    HV_LOG_BOOT( if (!stock_smp.refusal) stock_uart("HV:SMP:BSP:MAP\r\n"); );
     volatile UINT32 *mmio = NULL;
     const UINT64 apic_base = __readmsr(STOCK_SMP_APIC_BASE_MSR);
     UINT32 id = 0;
@@ -482,13 +487,15 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
     if (!stock_smp.refusal && !stock_smp_tramp_build((UINT8 *)(UINTN)stock_smp.low, &args))
         stock_smp.refusal = "START CODE ARGUMENTS";
     if (stock_smp.refusal) {
-        stock_uart("HV:SMP:OFF:"); stock_uart(stock_smp.refusal); stock_uart("\r\n");
+        HV_LOG_BOOT( stock_uart("HV:SMP:OFF:"); stock_uart(stock_smp.refusal); stock_uart("\r\n"); );
         return NULL;
     }
+    HV_LOG_BOOT(
     stock_smp_kv("HV:SMP:ROSTER:CPUS=", stock_smp.cpus); stock_smp_kv(":OVERFLOW=", stock_smp.roster.overflow);
     stock_smp_kv(":X2ONLY=", stock_smp.roster.unaddressable); stock_smp_kv(":DISABLED=", stock_smp.roster.disabled);
     stock_smp_kv(":X2APIC=", mmio ? 0 : 1); stock_smp_kv(":VECTOR=", stock_smp_tramp_vector(stock_smp.low));
     stock_uart("\r\n");
+    );
     /* Shared launch-test pages. */
     __stosb(stock_smp_shared(0), 0, StockSmpSharedPages * EFI_PAGE_SIZE);
     build_fixed_npt((FixedNpt *)stock_smp_shared(StockSmpNpt), (UINTN)stock_smp_shared(StockSmpNpt),
@@ -510,19 +517,19 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
     UINT32 passed = 0, refused = 0, silent = 0;
     { UINT8 *vmcb = guest_vmcb;
       if (!FIELD(UINT8,TlbControl)) {
-          stock_smp_kv("HV:SMP:CPU=", 0); stock_smp_kv(":APIC=", bsp->apic_id); stock_uart(":SKIP:GUEST TLB CONTROL\r\n");
+          HV_LOG_BOOT( stock_smp_kv("HV:SMP:CPU=", 0); stock_smp_kv(":APIC=", bsp->apic_id); stock_uart(":SKIP:GUEST TLB CONTROL\r\n"); );
       } else {
           const UINT64 guest_hsave = (UINTN)w01_page(guest_vmcb, HostSave);
-          stock_uart("HV:SMP:BSP:PROBE\r\n");
+          HV_LOG_BOOT( stock_uart("HV:SMP:BSP:PROBE\r\n"); );
           __writemsr(MSR_HSAVE, bsp->hsave);
           stock_smp_launch(0);
           const char *stop = stock_smp_finish_bsp_probe(&stock_smp_ops, guest_hsave, bsp->pass, &passed);
           if (stop) {
               bsp->pass = FALSE;
-              stock_smp_report(0, stop);
+              HV_LOG_BOOT( stock_smp_report(0, stop); );
               return stop;
           }
-          stock_smp_report(0, NULL);
+          HV_LOG_BOOT( stock_smp_report(0, NULL); );
       } }
     StockApCount = 0;
     for (UINTN slot = 1; slot < stock_smp.cpus; ++slot) stock_smp_prepare_ap(slot);
@@ -549,18 +556,20 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
         /* Close the record: after this the AP can no longer publish it. */
         const long seen = stock_smp_record_close(&c->state, StockSmpDone, StockSmpAbandoned);
         if (seen == StockSmpDone) {
-            stock_smp_report(slot, NULL);
+            HV_LOG_BOOT( stock_smp_report(slot, NULL); );
             if (c->verdict != StockSmpAdmitted) ++refused; else passed += c->pass;
         } else {
-            stock_smp_report(slot, cut ? cut : seen == StockSmpWaiting ? "TIMEOUT:NO START" : "TIMEOUT:STARTED");
+            HV_LOG_BOOT( stock_smp_report(slot, cut ? cut : seen == StockSmpWaiting ? "TIMEOUT:NO START" : "TIMEOUT:STARTED"); );
             ++silent;
         }
         ++slot;
-        if (cut == stock_smp_clock_stop) { stock_uart("HV:SMP:STOP:REFERENCE CLOCK\r\n"); break; }
+        if (cut == stock_smp_clock_stop) { HV_LOG_BOOT( stock_uart("HV:SMP:STOP:REFERENCE CLOCK\r\n"); ); break; }
     }
+    HV_LOG_BOOT(
     stock_smp_kv("HV:SMP:SUMMARY:CPUS=", stock_smp.cpus); stock_smp_kv(":LAUNCHED=", passed);
     stock_smp_kv(":REFUSED=", refused); stock_smp_kv(":SILENT=", silent);
     stock_smp_kv(":SKIPPED=", stock_smp.cpus - slot); stock_uart("\r\n");
+    );
     return NULL;
 }
 #endif

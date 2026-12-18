@@ -1,0 +1,159 @@
+/** @file Build configuration of the stock board (`build.cmd l1-stock-uefi`):
+ * which diagnostic components are compiled into an image.
+ *
+ * One define per component, each 0 or 1. HV_BUILD_DEBUG only chooses the
+ * defaults; every define can be set on its own on the compiler command
+ * line, which is what `firmware\build.cmd` does (its `+name` / `-name`
+ * arguments). With nothing defined everything is on: a host test that
+ * includes a firmware header alone sees every line the debug image prints.
+ *
+ * | define                | build.cmd | switches                                                  |
+ * |-----------------------|-----------|-----------------------------------------------------------|
+ * | HV_DBG_NPT            | npt       | nested paging observations: shadow, PE store, PEI and DXE |
+ * |                       |           | admission, operand walks, classifier retries              |
+ * | HV_DBG_EVENT          | event     | event delivery, xAPIC, HLT and exception observations     |
+ * | HV_DBG_CPU            | cpu       | accepted same-value MSR writes; markers of injected #UD   |
+ * |                       |           | and #GP; the run loop's exit trace                        |
+ * | HV_DBG_FWCFG          | fwcfg     | fw_cfg selection, ramfb and scanout, the port trace       |
+ * | HV_DBG_DISK           | disk      | outer disk and NVMe discovery, with its probe reads       |
+ * | HV_DBG_BOOT           | boot      | once-per-boot receipts: nested page table plan, SMP roster |
+ * | HV_DBG_COUNTERS       | counters  | per-run IOIO / NPF / retired-instruction counters         |
+ * | HV_WITH_EXIT_PROFILE  | profile   | exit-cost profile (stock_exit_profile.h)                  |
+ *
+ * Release selects no components. Bench is release with just the exit
+ * profile enabled; both have HV_BUILD_DEBUG=0.
+ *
+ * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
+ * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
+ * `HV:NPT:REFUSED`), the wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the
+ * configuration line `HV:CFG`. Evidence and the bench's completion and stop
+ * rules depend on them.
+ *
+ * A component that is off leaves no code and no string in the image: its
+ * HV_LOG_<NAME>() body is removed by the preprocessor, at any optimisation
+ * level. Rules for a body:
+ *  - statements only, executed in a block of their own; a local that only
+ *    the body uses is declared inside it, or the off build has an unused
+ *    variable;
+ *  - the macro expands to a plain block followed by the caller's `;`, so it
+ *    cannot stand between `if (c)` and `else` without braces (a compile
+ *    error, not a silent change), and `break` / `continue` in a body act
+ *    on the caller's loop. It is not `do { } while (0)` on purpose: with a
+ *    loop or an `if` around the body the compiler lays out read-only data
+ *    in another order, and the debug image stops being byte-identical to
+ *    the same source without the macros;
+ *  - no preprocessor directive inside the parentheses;
+ *  - no effect the board depends on: the image must behave the same with
+ *    the body removed.
+ * lab/tests/stock_image_strings_test.py holds the table of `HV:` families
+ * per component and checks an image against it.
+ *
+ * No dependency: usable before any other header and from host tests. */
+#ifndef HV_CONFIG_H
+#define HV_CONFIG_H
+
+#ifndef HV_BUILD_DEBUG
+#define HV_BUILD_DEBUG 1
+#endif
+
+#ifndef HV_DBG_NPT
+#define HV_DBG_NPT HV_BUILD_DEBUG
+#endif
+#ifndef HV_DBG_EVENT
+#define HV_DBG_EVENT HV_BUILD_DEBUG
+#endif
+#ifndef HV_DBG_CPU
+#define HV_DBG_CPU HV_BUILD_DEBUG
+#endif
+#ifndef HV_DBG_FWCFG
+#define HV_DBG_FWCFG HV_BUILD_DEBUG
+#endif
+#ifndef HV_DBG_DISK
+#define HV_DBG_DISK HV_BUILD_DEBUG
+#endif
+#ifndef HV_DBG_BOOT
+#define HV_DBG_BOOT HV_BUILD_DEBUG
+#endif
+#ifndef HV_DBG_COUNTERS
+#define HV_DBG_COUNTERS HV_BUILD_DEBUG
+#endif
+#ifndef HV_WITH_EXIT_PROFILE
+#define HV_WITH_EXIT_PROFILE HV_BUILD_DEBUG
+#endif
+
+#if (HV_BUILD_DEBUG | HV_DBG_NPT | HV_DBG_EVENT | HV_DBG_CPU | HV_DBG_FWCFG | HV_DBG_DISK | \
+     HV_DBG_BOOT | HV_DBG_COUNTERS | HV_WITH_EXIT_PROFILE) & ~1
+#error hv_config.h: HV_BUILD_DEBUG, every HV_DBG_ switch and HV_WITH_EXIT_PROFILE are 0 or 1
+#endif
+
+/** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
+ * A new component takes the next free bit; a bit is never reused. */
+enum {
+    HvCfgNpt      = 1 << 0,
+    HvCfgEvent    = 1 << 1,
+    HvCfgCpu      = 1 << 2,
+    HvCfgFwcfg    = 1 << 3,
+    HvCfgDisk     = 1 << 4,
+    HvCfgBoot     = 1 << 5,
+    HvCfgCounters = 1 << 6,
+    HvCfgProfile  = 1 << 7,
+    HvCfgAll      = (1 << 8) - 1
+};
+/** Components compiled into this image. */
+#define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
+                     HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
+                     HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile)
+/** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
+ * in bench, whether selected by name or by `release +profile`. */
+#define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)
+
+/** Fields of the `HV:CFG` line that the build supplies. HV_CFG_OPT is the
+ * compiler's optimisation level as build.cmd chose it (1 = /O1, 2 = /O2;
+ * 0 = not stated). HV_CFG_FIXTURE is the fixture guest's mode, 0 for the
+ * board that starts at the reset vector. */
+#ifndef HV_CFG_OPT
+#define HV_CFG_OPT 0
+#endif
+#ifdef HV_EVENT_FIXTURE
+#define HV_CFG_FIXTURE HV_EVENT_FIXTURE
+#else
+#define HV_CFG_FIXTURE 0
+#endif
+/** Layout version of the `HV:CFG` line (l1_handoff.c: stock_config_line). */
+#define HV_CFG_LINE_VERSION 1
+
+#if HV_DBG_NPT
+#define HV_LOG_NPT(...) { __VA_ARGS__ }
+#else
+#define HV_LOG_NPT(...) ((void)0)
+#endif
+#if HV_DBG_EVENT
+#define HV_LOG_EVENT(...) { __VA_ARGS__ }
+#else
+#define HV_LOG_EVENT(...) ((void)0)
+#endif
+#if HV_DBG_CPU
+#define HV_LOG_CPU(...) { __VA_ARGS__ }
+/** Marker name of a resumable outcome (an injected #UD or #GP), logged as
+ * `HV:<name>`; null, and so never logged, when the component is off. */
+#define HV_CPU_MARK(name) (name)
+#else
+#define HV_LOG_CPU(...) ((void)0)
+#define HV_CPU_MARK(name) ((const char *)0)
+#endif
+#if HV_DBG_FWCFG
+#define HV_LOG_FWCFG(...) { __VA_ARGS__ }
+#else
+#define HV_LOG_FWCFG(...) ((void)0)
+#endif
+#if HV_DBG_DISK
+#define HV_LOG_DISK(...) { __VA_ARGS__ }
+#else
+#define HV_LOG_DISK(...) ((void)0)
+#endif
+#if HV_DBG_BOOT
+#define HV_LOG_BOOT(...) { __VA_ARGS__ }
+#else
+#define HV_LOG_BOOT(...) ((void)0)
+#endif
+#endif
