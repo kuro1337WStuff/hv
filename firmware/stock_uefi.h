@@ -524,26 +524,31 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
 /** Run the admitted board: one ordered pass per #VMEXIT until a terminal.
  *   1 decide this entry's events (stock_event_enter): EVENTINJ from the
  *     queue, else a latched NMI, else the xAPIC vector above PPR as V_IRQ,
- *     or the VINTR / IRET window; V_TPR
+ *     or the VINTR / IRET window, or the vector only TPR masks as an offer
+ *     the processor takes when the guest lowers CR8; V_TPR; the CR8-write
+ *     intercept for a nonzero TPR sub-class
  *   2 check the control area against the intercept policy and the event
  *     gate, enter (StockSwitch)
  *   3 snapshot EXITCODE/EXITINFO/RIP; restore the exception policy after an
  *     injection; stop on FERR freeze
- *   4 account for the entry's events (stock_event_exited): EVENTINJ is
- *     consumed and an interrupted delivery (EXITINTINFO.V) is queued for
- *     re-injection, or nothing is queued where the instruction executes
- *     again (INTn, INT3, INTO; an INT1 that stock_event_int1_exit finds
- *     not retired), before step 5 changes the xAPIC and before any handler
- *     changes RIP or queues an exception
+ *   4 account for the entry's events (stock_event_exited): the xAPIC TPR
+ *     follows a guest CR8 write (V_TPR), an offered vector the processor
+ *     took is accepted, EVENTINJ is consumed and an interrupted delivery
+ *     (EXITINTINFO.V) is queued for re-injection, or nothing is queued
+ *     where the instruction executes again (INTn, INT3, INTO; an INT1 that
+ *     stock_event_int1_exit finds not retired), before step 5 changes the
+ *     xAPIC and before any handler changes RIP or queues an exception
  *   5 sample the reference clock; advance xAPIC timer, RTC and scanout
  *   6 dispatch: EXITCODE -> kind -> handler (stock_exit_dispatch); the
- *     requested-intercept rule sees the VINTR / IRET bits of this entry
+ *     requested-intercept rule sees the VINTR / IRET / CR8-write bits of
+ *     this entry
  *   7 complete: resume | advance (RIP <- nRIP) | inject | terminal. Inject
  *     hands the exception to the event layer (stock_exit_inject), the one
  *     owner of EVENTINJ: an intercepted exception that interrupted a
  *     delivery is combined with it there (#DF, triple-fault stop)
- * Long-mode CR8 exits skip step 5 except on every 256th entry: they are
- * very frequent in Windows and need no time base.
+ * Ordinary CR8 accesses do not force step 5. Only a write with a nonzero
+ * TPR sub-class exits (stock_event.h). While the guest runs without an
+ * exit the board samples no clock and cannot raise a new timer edge.
  * The entry count bounds L1 dispatches, NOT time spent between VMEXITs. A
  * guest that never exits needs the independent attended capture/stop
  * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
@@ -580,12 +585,12 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&events,vmcb,&board.apic); if (event_stop) return event_stop; }
-        if (!stock_cpu_controls_ready(vmcb,vector5,&events)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        if (!stock_cpu_controls_ready(vmcb,vector5,&events)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
         STOCK_XPROF_ENTER(run); /* stock_exit_profile.h: closes the previous exit's interval */
-        StockEntryResult entered=stock_switch_enter(vmcb,xs,xcr0,stock_event_fast_tpr(&events,&board.apic));
+        StockEntryResult entered=stock_switch_enter(vmcb,xs,xcr0);
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++run->entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
@@ -593,12 +598,13 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         run->rip=FIELD(UINT64,Rip); run->cs_base=FIELD(UINT64,Cs+8); run->rcx=frame[1];
         if (stock_inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu; }
         if (entered==StockEntryFerrFreeze) return "FERR FREEZE";
-        /* An interrupted IDT delivery (EXITINTINFO) is queued for the next
-         * entry instead of ending the run (stock_event.h). This runs before
-         * the clock sample below changes the xAPIC and before any handler
-         * changes RIP or queues an exception. An interrupted INT1 is
-         * settled here too, while RIP is still the saved one
-         * (stock_event_int1.h). */
+        /* The xAPIC model takes over from the processor: TPR from V_TPR,
+         * and an offered vector the guest took. An interrupted IDT delivery
+         * (EXITINTINFO) is queued for the next entry instead of ending the
+         * run (stock_event.h). This runs before the clock sample below
+         * changes the xAPIC and before any handler changes RIP or queues an
+         * exception. An interrupted INT1 is settled here too, while RIP is
+         * still the saved one (stock_event_int1.h). */
         { const char *event_stop=stock_event_exited(&events,vmcb,&board.apic);
           stock_event_int1_exit(&events,vmcb);
           HV_LOG_EVENT( stock_event_trace_exit(&events,vmcb,FIELD(UINT64,ExitCode)); );
@@ -607,11 +613,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
         STOCK_XPROF_EXIT(reason); /* per-EXITCODE count; same total as the line above */
-        /* CR8 intercepts are very frequent in Windows memory-management
-         * loops. They need no time base: sample wall time only on every
-         * 256th entry so timers still progress. */
-        BOOLEAN cr8=(reason==0x08 || reason==0x18) && (FIELD(UINT16,Cs+2)&0x200);
-        if (!cr8 || (run->entries&255ull)==0) {
+        {
             UINT64 now=__readmsr(0x40000020);
             if (now<run->last_clock || now-run->start_clock>~0ull/100) return "REFERENCE CLOCK";
             run->last_clock=now;
@@ -621,24 +623,24 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
             stock_rtc_tick(&board,now_ns,&ctx.rtc_next_ns);
             stock_ramfb_bind(&board); stock_scanout(now_ns);
         }
-        if (!cr8) {
-            HV_LOG_CPU(
-            if (stock_probe_trace && stock_trace_exit<600 && reason!=0x6e &&
-                !(reason==0x7b && (((FIELD(UINT64,Info1)>>16)&0xffffu)>=0x3f8u) && (((FIELD(UINT64,Info1)>>16)&0xffffu)<=0x3ffu))) {
-                stock_trace_exit++;
-                stock_uart("HV:EX:"); stock_uart_hex(reason); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
-                stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart("\r\n");
-            }
-            );
-            UINT32 pc;
-            if (!run->sec_ip && reason==0x7b && w01_pc(vmcb,&pc) && pc>=STOCK_SEC_XIP_START && pc<STOCK_SEC_XIP_END) {
-                run->sec_ip=pc;
-                stock_observe("SEC IO PC ",pc); stock_observe("SEC IO INFO ",FIELD(UINT64,Info1));
-            }
+        HV_LOG_CPU(
+        if (stock_probe_trace && stock_trace_exit<600 && reason!=0x6e &&
+            !(reason==0x7b && (((FIELD(UINT64,Info1)>>16)&0xffffu)>=0x3f8u) && (((FIELD(UINT64,Info1)>>16)&0xffffu)<=0x3ffu))) {
+            stock_trace_exit++;
+            stock_uart("HV:EX:"); stock_uart_hex(reason); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
+            stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart("\r\n");
         }
-        /* Vector 3 as the entry just left ran with it: the policy rows plus
-         * the VINTR / IRET bits stock_event_enter() requested, which
-         * stock_cpu_controls_ready() checked before the VMRUN. */
+        );
+        UINT32 pc;
+        if (!run->sec_ip && reason==0x7b && w01_pc(vmcb,&pc) && pc>=STOCK_SEC_XIP_START && pc<STOCK_SEC_XIP_END) {
+            run->sec_ip=pc;
+            stock_observe("SEC IO PC ",pc); stock_observe("SEC IO INFO ",FIELD(UINT64,Info1));
+        }
+        /* Vectors 0 and 3 as the entry just left ran with them: the policy
+         * rows plus the CR8-write and VINTR / IRET bits stock_event_enter()
+         * requested, which stock_cpu_controls_ready() checked before the
+         * VMRUN. */
+        policy[0]=STOCK_POLICY_VECTOR0|(FIELD(UINT32,0)&STOCK_EVENT_DYNAMIC_CR_INTERCEPTS);
         policy[3]=STOCK_POLICY_VECTOR3|(FIELD(UINT32,Intercepts)&STOCK_EVENT_DYNAMIC_INTERCEPTS);
         StockExitResult result=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
         /* A terminal always logs its marker, in every build; resumable

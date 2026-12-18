@@ -43,7 +43,7 @@
  * That build also takes `--image FILE`: instead of testing, it writes the
  * start state and the memory image event_fixture_build produces for the
  * assembled guest (17 little-endian quadwords in EventFixtureCpu order, then
- * EF_PAGES pages, as event_fixture_test.c writes it) for
+ * the pages of the image, as event_fixture_test.c writes it) for
  * lab/tests/event_fixture_sti_replay.py.
  */
 #include <stdint.h>
@@ -337,7 +337,9 @@ static int run(void)
     UINT64 hash;
     CHECK(image && !cold());
     CHECK(!event_fixture_cold(vmcb,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_STI));
-    CHECK((strstr(serial,"HV:EVT:FIXTURE:MODE=0000000000000003:RIP=0000000001007000:")!=NULL)==HV_DBG_EVENT);
+    { char want[96];
+      snprintf(want,sizeof want,"HV:EVT:FIXTURE:MODE=0000000000000003:RIP=%016llX:",(unsigned long long)CODE);
+      CHECK((strstr(serial,want)!=NULL)==HV_DBG_EVENT); }
     CHECK(*stock_cpu_gpr(vmcb,frame,1)==EF_MODE_STI && *stock_cpu_gpr(vmcb,frame,6)==TRAP(0));
     CHECK(*stock_cpu_gpr(vmcb,frame,7)>=Stubs+1); /* six boundaries: seven trap pages */
     CHECK(stock_lazy_long_profile(vmcb) && stock_plain_long_mode(vmcb));
@@ -360,7 +362,9 @@ static int run(void)
     CHECK(!strcmp(exit_and_enter(),"lazy exec") && admitted(TRAP(0)) && fresh(TRAP(1)));
     CHECK(!strcmp(cross(Plain,FALSE,0),"lazy exec") && admitted(TRAP(1)) && fresh(TRAP(2)));
     CHECK(restarts(TRAP(0)+CrossAt,FALSE) && !stock_lazy_shadow_restarts);
-    CHECK(strstr(serial,"HV:SHADOW:F=0000000001009000:IP=0000000001008FFB:") && !strstr(serial,INTSHADOW));
+    { char want[96];
+      snprintf(want,sizeof want,"HV:SHADOW:F=%016llX:IP=%016llX:",(unsigned long long)TRAP(1),(unsigned long long)(TRAP(0)+CrossAt));
+      CHECK(strstr(serial,want) && !strstr(serial,INTSHADOW)); }
 
     /* ---- STI-WRITE: MOV [xAPIC EOI],EAX is emulated to its end; nothing
      * of it is pending afterwards. Then STI, and the crossing fetch faults
@@ -555,9 +559,51 @@ static int run(void)
       npf(EXEC_FAULT,base,base,FALSE,0);
       CHECK(took("lazy exec") && stock_lazy_shadow_restarts==StockLazyShadowLogLimit+2 && !strstr(serial,INTSHADOW)); }
 
+    /* ---- A request the task priority masks, across a shadowed restart
+     * (stock_event.h, "Task priority without CR8 exits"). The guest has
+     * written CR8 = 4 without an exit, the timer vector 42h is in IRR, and
+     * a fetch fault arrives in the shadow of an STI. The page is admitted
+     * and the entry offers the vector as V_IRQ with its priority, under a
+     * V_TPR that masks it. It is not accepted: IRR keeps it, ISR is empty
+     * and PPR is the task priority, so nothing is armed inside the shadow
+     * and no window is requested. The processor holds a virtual interrupt
+     * back for the shadow as for V_TPR (§15.21.4). Once it reports the
+     * vector taken, at an exit outside the shadow, it is accepted once. ---- */
+    { const UINT64 page=EF_G_BASE+0x181000, rip=EF_G_BASE+0x180ffb;
+      const UINT64 count=stock_lazy_shadow_restarts;
+#if HV_DBG_EVENT
+      const UINT64 taken=ev.taken;
+#endif
+      CHECK(fresh(page) && !board.apic.isr[2] && !board.apic.irr[2] && (board.apic.svr&0x100));
+      FIELD(UINT8,IntControl)=4;
+      board.apic.irr[2]|=4;
+      npf(EXEC_FAULT,page,rip,TRUE,0);
+      CHECK(!strcmp(exit_and_enter(),"lazy exec") && admitted(page) && stock_lazy_shadow_restarts==count+1);
+      CHECK(FIELD(UINT64,Rip)==rip && (FIELD(UINT64,Shadow)&1) && !FIELD(UINT64,EventInj) && board.apic.tpr==0x40);
+      CHECK(ev.deferred && ev.offered==TimerVector && !ev.armed && !ev.window && !ev.queued);
+      CHECK((FIELD(UINT32,IntControl)&0x011f01ffu)==0x01040104u && FIELD(UINT8,0x64)==TimerVector);
+      CHECK(!(FIELD(UINT32,Intercepts)&(1u<<4)) && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0);
+      CHECK(board.apic.irr[2]==4 && !board.apic.isr[2] && stock_apic_ppr(&board.apic)==0x40);
+      HV_LOG_EVENT( CHECK(ev.taken==taken); );
+      /* MOV CR8,0 after the shadow: taken; the handler's EOI store exits. */
+      FIELD(UINT32,IntControl)&=~0x1ffu;
+      CHECK(apic_store(0xb0,0) && !ev.deferred);
+      HV_LOG_EVENT( CHECK(ev.took==TimerVector && ev.taken==taken+1); );
+      CHECK(!board.apic.isr[2] && !board.apic.irr[2] && !board.apic.tpr && !(FIELD(UINT32,IntControl)&(1u<<8))); }
+
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
-    CHECK(BLOB_BYTES<=EF_PAGE && BLOB[0]==0xfc && GATE_COUNT==2);
+    CHECK(BLOB_BYTES<=EF_BLOB_MAX && BLOB[0]==0xfc && GATE_COUNT==2);
+    /* After CLD the blob calls its touch pass (event_guest.asm, "Size"):
+     * the last routine of its code, right before the stubs. This blob has
+     * no touch point today, so the pass is the RET alone, and that is
+     * enough only while one page holds all its code. A blob that grows
+     * past that fails here and needs the walk of event_fixture_test.c. */
+    { INT32 rel;
+      CHECK(BLOB[1]==0xe8);
+      memcpy(&rel,BLOB+2,4);
+      const size_t pass=(size_t)(6+rel);
+      CHECK(pass>6 && pass<EF_PAGE && BLOB[pass]==0xc3 && BLOB+pass+1==EfStiStubs); }
     CHECK(GATES[0].vector==TimerVector && GATES[1].vector==EF_GATE_DEFAULT && GATES[0].offset!=GATES[1].offset);
     CHECK(!memcmp(EfStiStubs,stub,sizeof stub) && EfStiStubs+sizeof stub<=EfStiEnd);
     CHECK(!memcmp(EfStiStoreSite-1,store_insn,sizeof store_insn));
@@ -588,14 +634,15 @@ static int run(void)
 #ifdef EVENT_FIXTURE_BLOB
 static int write_image(const char *path)
 {
-    static _Alignas(4096) UINT8 block[EF_PAGES*EF_PAGE];
+    static _Alignas(4096) UINT8 block[EF_BLOCK_PAGES*EF_PAGE];
+    const size_t bytes=event_fixture_pages(BLOB_BYTES)*EF_PAGE;
     EventFixtureCpu cpu;
     if (!event_fixture_build(block,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_STI,&cpu)) return 1;
     const UINT64 state[17]={cpu.cr0,cpu.cr3,cpu.cr4,cpu.efer,cpu.rip,cpu.rsp,cpu.rflags,cpu.gdt_base,cpu.idt_base,
                             cpu.gdt_limit,cpu.idt_limit,cpu.rbx,cpu.rcx,cpu.rsi,cpu.rdi,cpu.tr_base,cpu.tr_limit};
     FILE *out=fopen(path,"wb");
     if (!out) return 1;
-    const int ok=fwrite(state,sizeof state,1,out)==1 && fwrite(block,sizeof block,1,out)==1;
+    const int ok=fwrite(state,sizeof state,1,out)==1 && fwrite(block,bytes,1,out)==1;
     return fclose(out) || !ok;
 }
 #endif

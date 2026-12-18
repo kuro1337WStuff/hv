@@ -9,6 +9,7 @@
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 #define FIXED3 0x7d4ec00fu /* any static vector with bits 4 and 20 clear */
+#define FIXED0 (1u<<20)    /* any static CR vector with bits 8 and 24 clear */
 static _Alignas(4096) uint8_t page[4096];
 static uint8_t *const vmcb=page;
 static StockEvents ev;
@@ -18,7 +19,7 @@ static void cold(uint32_t features)
 {
     static const StockXapic reset=STOCK_XAPIC_COLD;
     memset(page,0,sizeof(page)); apic=reset; apic.svr=0x1ff;
-    STOCK_EVT(uint32_t,StockEvtCrIntercepts)=(1u<<8)|(1u<<20)|(1u<<24);
+    STOCK_EVT(uint32_t,StockEvtCrIntercepts)=FIXED0;
     STOCK_EVT(uint32_t,StockEvtIntercepts3)=FIXED3;
     STOCK_EVT(uint64_t,StockEvtIntCtl)=StockEvtVIntrMasking;
     STOCK_EVT(uint64_t,StockEvtRflags)=0x202; STOCK_EVT(uint64_t,StockEvtRip)=0x1000;
@@ -30,6 +31,7 @@ static int requested(unsigned v) { return (apic.irr[v>>5]>>(v&31))&1; }
 static uint64_t inj(void) { return STOCK_EVT(uint64_t,StockEvtInject); }
 static uint64_t ctl(void) { return STOCK_EVT(uint64_t,StockEvtIntCtl); }
 static uint32_t icpt(void) { return STOCK_EVT(uint32_t,StockEvtIntercepts3); }
+static uint32_t cr(void) { return STOCK_EVT(uint32_t,StockEvtCrIntercepts); }
 static int gate(void) { return stock_event_controls_legal(ctl(),icpt(),FIXED3); }
 /* What VMRUN + #VMEXIT do to the fields this module reads. */
 static void exit_with(uint64_t exitintinfo, uint64_t rip, int virq_taken)
@@ -38,11 +40,31 @@ static void exit_with(uint64_t exitintinfo, uint64_t rip, int virq_taken)
     STOCK_EVT(uint64_t,StockEvtRip)=rip;
     if (virq_taken) STOCK_EVT(uint32_t,StockEvtIntCtl)&=~(uint32_t)StockEvtVIrq;
 }
-/* Every entry must leave the control fields in a shape the per-entry gate admits. */
+/* The processor's side of V_IRQ (APM vol. 2 §15.21.4): a virtual interrupt is taken when IF is
+ * set, there is no interrupt shadow, and its priority is above V_TPR or V_IGN_TPR is set; V_IRQ
+ * is cleared then. With the VINTR intercept it is a #VMEXIT instead (§15.21.6), which is not
+ * this function. Returns the vector taken, or 0. The firmware has no such code: this is the
+ * test's model. */
+static unsigned cpu_takes(void)
+{
+    uint32_t c=STOCK_EVT(uint32_t,StockEvtIntCtl);
+    if (!(c&StockEvtVIrq) || (!(c&StockEvtVIgnTpr) && ((c>>16)&0xfu)<=(c&StockEvtVTpr)) ||
+        (STOCK_EVT(uint32_t,StockEvtIntercepts3)&StockEvtVintrIntercept) ||
+        !(STOCK_EVT(uint64_t,StockEvtRflags)&0x200) || (STOCK_EVT(uint32_t,StockEvtShadow)&1)) return 0;
+    STOCK_EVT(uint32_t,StockEvtIntCtl)=c&~(uint32_t)StockEvtVIrq;
+    return STOCK_EVT(uint8_t,StockEvtIntVector);
+}
+/* A guest MOV to CR8 that is not intercepted: it changes V_TPR and nothing else (§15.21.2). */
+static void guest_cr8(unsigned value) { STOCK_EVT(uint8_t,StockEvtIntCtl)=(uint8_t)(value&0xfu); }
+/* Every entry must leave the control fields in a shape the per-entry gates admit, and intercept
+ * CR8 writes exactly while the TPR sub-class is nonzero (never CR8 reads). */
 static const char *run(void)
 {
     const char *stop=stock_event_enter(&ev,vmcb,&apic);
-    return !stop && !(gate() && stock_event_entry_legal(&ev,ctl(),icpt(),FIXED3)) ? "GATE REJECTS ENTER" : stop;
+    if (stop) return stop;
+    if (!gate() || !stock_event_entry_legal(&ev,ctl(),icpt(),FIXED3) || !stock_event_cr_legal(&ev,cr(),FIXED0))
+        return "GATE REJECTS ENTER";
+    return cr()==(FIXED0|((apic.tpr&0xfu)?(uint32_t)StockEvtCr8WriteIntercept:0u)) ? 0 : "CR8 INTERCEPT";
 }
 static const char *left(void) { return stock_event_exited(&ev,vmcb,&apic); }
 static uint64_t image(unsigned type, unsigned vector, int has_error, uint32_t error)
@@ -103,7 +125,6 @@ int main(void)
     cold(StockEvtCpuNrips);
     exit_with(0,0x3000,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,13,6));
     CHECK(!run() && inj()==UINT64_C(0x0000000680000b0d));
-    CHECK(!stock_event_fast_tpr(&ev,&apic));                     /* one VMRUN per submitted event */
     exit_with(UINT64_C(0x0000000680000b0d),0x3000,0);
     CHECK(!left() && !inj() && !run() && inj()==UINT64_C(0x0000000680000b0d) && ev.reinjected==1);
     /* A #PF the processor delivered itself, interrupted by a nested page
@@ -155,21 +176,153 @@ int main(void)
     exit_with(UINT64_C(0x80000303),0x4201,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,13,0));
     CHECK(STOCK_EVT(uint64_t,StockEvtRip)==0x4200);
 
-    /* Row 3 / negative: a request at or below PPR is not delivered; one in service is not overtaken. */
+    /* Row 3: a request that only TPR masks is offered to the processor, not accepted, and not
+     * taken while it is masked: neither at entry nor after CR8 writes that keep it masked. */
     cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50;
-    CHECK(!run() && ctl()==(StockEvtVIntrMasking|5u) && !inj() && requested(0x51) && !in_service(0x51) && gate());
-    CHECK(!stock_event_fast_tpr(&ev,&apic));                     /* only TPR masks it: C must see the CR8 write */
-    apic.tpr=0x40; CHECK(stock_event_fast_tpr(&ev,&apic)==&apic.tpr);
+    CHECK(!run() && ctl()==((UINT64_C(0x51)<<32)|StockEvtVIntrMasking|StockEvtVIrq|(5u<<16)|5u) && !inj());
+    CHECK(ev.deferred && ev.offered==0x51 && !ev.armed && ev.offers==1 && icpt()==FIXED3 && cr()==FIXED0);
+    CHECK(requested(0x51) && !in_service(0x51) && stock_apic_ppr(&apic)==0x50); /* an offer is not an acceptance */
+    CHECK(!cpu_takes());
+    exit_with(0,0x1000,0);                                       /* any exit while it is still offered */
+    CHECK(!left() && !ev.took && requested(0x51) && !in_service(0x51));
+    CHECK(!run() && ev.deferred && ev.offers==1 && (ctl()>>32)==0x51 && !cpu_takes()); /* the same offer */
+    guest_cr8(9); CHECK(!cpu_takes());
+    guest_cr8(5); CHECK(!cpu_takes());                           /* class 5 is not above TPR class 5 */
+    /* The guest lowers CR8 below the class: the processor takes the vector there, once, and no
+     * entry of this sequence intercepted CR8 (run() checks that on every entry). The model
+     * catches up at the next exit, whatever the guest did to CR8 in its handler. */
+    guest_cr8(4); CHECK(cpu_takes()==0x51 && !cpu_takes());
+    guest_cr8(0xd);
+    exit_with(0,0x1100,0);                                       /* e.g. the handler's EOI store */
+    CHECK(!left() && ev.took==0x51 && ev.taken==1 && in_service(0x51) && !requested(0x51));
+    CHECK(apic.tpr==0xd0 && stock_apic_ppr(&apic)==0xd0);
+    CHECK(!run() && ctl()==(StockEvtVIntrMasking|0xdu) && !ev.deferred && !ev.armed);
+    exit_with(0,0x1200,0); CHECK(!left() && !ev.took && ev.taken==1 && in_service(0x51) && !run());
+    /* Lowered with IF = 0 and an exit before IF is set: only IF holds it now, so the window. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; STOCK_EVT(uint64_t,StockEvtRflags)=2;
+    CHECK(!run() && ev.deferred && !ev.window);
+    guest_cr8(0); CHECK(!cpu_takes());
+    exit_with(0,0x1000,0); CHECK(!left() && apic.tpr==0 && !ev.took && !in_service(0x51));
+    CHECK(!run() && ev.window && !ev.deferred && !in_service(0x51) && icpt()==(FIXED3|StockEvtVintrIntercept));
+    STOCK_EVT(uint64_t,StockEvtRflags)=0x202; exit_with(0,0x1002,0);
+    CHECK(!left() && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop);
+    CHECK(!run() && ev.armed && in_service(0x51) && cpu_takes()==0x51);
+    /* A request above TPR that arrives meanwhile is accepted; the offer is made again later. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.offered==0x51);
+    exit_with(0,0x1000,0); CHECK(!left()); request(0x91);
+    CHECK(!run() && ev.armed && !ev.deferred && (ctl()>>32)==0x91 && in_service(0x91) && requested(0x51));
+    CHECK(cpu_takes()==0x91);
+    exit_with(0,0x1100,0); CHECK(!left() && !ev.took && !in_service(0x51));
+    CHECK(!run() && !(ctl()&StockEvtVIrq) && !ev.deferred);     /* class 5 is below the in-service class 9 */
+    apic.isr[4]=0;                                               /* EOI of 91h */
+    CHECK(!run() && ev.deferred && ev.offered==0x51 && ev.offers==2 && !cpu_takes());
+    /* Only a class above every in-service class is offered. */
+    cold(StockEvtCpuNrips); apic.isr[3]=1u<<1; apic.tpr=0x70; request(0x51); request(0x6f);
+    CHECK(!run() && !(ctl()&StockEvtVIrq) && !ev.deferred && stock_apic_ppr(&apic)==0x70);
+    request(0x71);
+    CHECK(!run() && ev.deferred && ev.offered==0x71 && ((ctl()>>16)&0xf)==7 && (ctl()&0xf)==7 && !cpu_takes());
+    apic.svr=0xff; CHECK(!run() && !(ctl()&StockEvtVIrq) && !ev.deferred); /* software-disabled APIC offers nothing */
+    /* The offer may accompany EVENTINJ and a due V_NMI: nothing is accepted in such an entry. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run()); exit_with(0,0x1000,0);
+    CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,13,0));
+    CHECK(!run() && inj()==UINT64_C(0x80000b0d) && ev.deferred && (ctl()>>32)==0x51 && icpt()==FIXED3 && !in_service(0x51));
+    CHECK(ev.offers==1 && !cpu_takes());
+    cold(StockEvtCpuNrips|StockEvtCpuVNmi); apic.nmi=1; request(0x51); apic.tpr=0x50;
+    CHECK(!run() && (ctl()&StockEvtVNmi) && ev.deferred && (ctl()>>32)==0x51 && icpt()==FIXED3 && !in_service(0x51));
+    /* A taken offer whose delivery was interrupted is in service and re-injected like any other;
+     * an exception intercepted during the re-injection puts it back in IRR. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
+    guest_cr8(0); CHECK(cpu_takes()==0x51);
+    exit_with(UINT64_C(0x80000051),0x6000,0);                   /* e.g. NPF on the first push */
+    CHECK(!left() && ev.took==0x51 && in_service(0x51) && !requested(0x51) && ev.queued==UINT64_C(0x80000051));
+    CHECK(!run() && inj()==UINT64_C(0x80000051) && !(ctl()&StockEvtVIrq));
+    exit_with(UINT64_C(0x80000051),0x6000,0); CHECK(!left() && !ev.took && !stock_event_exception(&ev,vmcb,&apic,14,2));
+    CHECK(requested(0x51) && !in_service(0x51) && ev.taken==1 && ev.requeued==1);
+    /* EXITINTINFO shows the offered vector being delivered while V_IRQ is still set: §15.21.4
+     * clears V_IRQ before the IDT is accessed, so the offer cannot be told from a second request.
+     * Stop; nothing is accepted or queued. Another vector's type 0 image is not this case. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
+    exit_with(UINT64_C(0x80000051),0x6000,0);
+    CHECK((stop=left())!=0 && !strcmp(stop,"VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET"));
+    CHECK(!ev.took && !ev.taken && !ev.queued && requested(0x51) && !in_service(0x51));
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
+    exit_with(UINT64_C(0x80000031),0x6000,0);
+    CHECK(!left() && ev.queued==UINT64_C(0x80000031) && ev.deferred && !ev.took && requested(0x51));
+    /* Interrupt shadow, as on the entry after a lazy page owner restarted the instruction behind
+     * an STI (stock_lazy_long_profile: shadow set, IF = 1, EXITINTINFO not valid). A request that
+     * TPR masks is offered there too. An offer accepts nothing, so nothing is armed inside the
+     * shadow: IRR keeps the vector and PPR is the task priority. The processor holds a virtual
+     * interrupt back for the shadow as it does for V_TPR (§15.21.4).
+     * Not early: the shadowed instruction is the MOV that lowers CR8. Nothing is taken inside the
+     * shadow; at the boundary after it the vector is taken, once. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; STOCK_EVT(uint32_t,StockEvtShadow)=1;
+    CHECK(!run() && ev.deferred && ev.offered==0x51 && !ev.armed && !ev.window && icpt()==FIXED3 && !inj());
+    CHECK(requested(0x51) && !in_service(0x51) && stock_apic_ppr(&apic)==0x50);
+    guest_cr8(0); CHECK(!cpu_takes());
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; CHECK(cpu_takes()==0x51 && !cpu_takes());
+    exit_with(0,0x1100,0);
+    CHECK(!left() && ev.took==0x51 && ev.taken==1 && in_service(0x51) && !requested(0x51));
+    /* An offer that is outstanding when such a restart exits is made again on the shadowed entry:
+     * the same offer, still not accepted, still not taken. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.offers==1);
+    STOCK_EVT(uint32_t,StockEvtShadow)=1; exit_with(0,0x1400,0); CHECK(!left() && !ev.took);
+    CHECK(!run() && ev.deferred && ev.offers==1 && !ev.armed && !ev.window && !in_service(0x51) && !cpu_takes());
+    /* Not lost, and never in service before it is delivered: the shadowed instruction is a CLI
+     * and CR8 drops with IF = 0. The next entry requests the window; a second STI whose next
+     * instruction faults in its shadow keeps the window and arms nothing; the vector is armed
+     * only at the entry after the VINTR exit, outside the shadow. */
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; STOCK_EVT(uint64_t,StockEvtRflags)=2;
+    guest_cr8(0); CHECK(!cpu_takes());
+    exit_with(0,0x1500,0); CHECK(!left() && !ev.took && apic.tpr==0 && !in_service(0x51));
+    CHECK(!run() && ev.window && !ev.armed && !ev.deferred && !in_service(0x51));
+    STOCK_EVT(uint64_t,StockEvtRflags)=0x202; STOCK_EVT(uint32_t,StockEvtShadow)=1;
+    exit_with(0,0x1600,0); CHECK(!left());
+    CHECK(!run() && ev.window && !ev.armed && !in_service(0x51) && icpt()==(FIXED3|StockEvtVintrIntercept) && !cpu_takes());
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; exit_with(0,0x1602,0);
+    CHECK(!left() && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop);
+    CHECK(!run() && ev.armed && in_service(0x51) && cpu_takes()==0x51 && ev.taken==0);
+    /* A taken offer is accepted at the exit that reports it even when that exit carries a shadow
+     * (the handler's STI, then a lazy fetch fault): it has been delivered. Once, and not offered
+     * again on the shadowed entry or after it. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.deferred);
+    guest_cr8(0); CHECK(cpu_takes()==0x51);
+    STOCK_EVT(uint32_t,StockEvtShadow)=1; exit_with(0,0x1700,0);
+    CHECK(!left() && ev.took==0x51 && ev.taken==1 && in_service(0x51) && !requested(0x51));
+    CHECK(!run() && !ev.deferred && !ev.armed && !ev.window && !(ctl()&StockEvtVIrq) && !inj());
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; CHECK(!cpu_takes());
+    exit_with(0,0x1702,0); CHECK(!left() && !ev.took && ev.taken==1 && !run() && !(ctl()&StockEvtVIrq));
+    /* The offer shares a shadowed entry with EVENTINJ (an intercepted #GP inside the shadow) and
+     * with a pending vNMI. Neither accepts it; it is taken once when CR8 drops. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.offers==1);
+    STOCK_EVT(uint32_t,StockEvtShadow)=1; exit_with(0,0x1800,0);
+    CHECK(!left() && !ev.took && !stock_event_exception(&ev,vmcb,&apic,13,0));
+    CHECK(!run() && inj()==UINT64_C(0x80000b0d) && ev.deferred && ev.offers==1 && (ctl()>>32)==0x51 && icpt()==FIXED3);
+    CHECK(!ev.armed && !ev.window && !in_service(0x51) && requested(0x51) && !cpu_takes());
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; CHECK(!cpu_takes());
+    guest_cr8(0); CHECK(cpu_takes()==0x51 && !cpu_takes());
+    exit_with(0,0x1900,0); CHECK(!left() && ev.took==0x51 && ev.taken==1 && in_service(0x51) && !ev.queued);
+    cold(StockEvtCpuNrips|StockEvtCpuVNmi); request(0x51); apic.tpr=0x50; STOCK_EVT(uint32_t,StockEvtShadow)=1;
+    stock_event_raise_nmi(&ev);
+    CHECK(!run() && !inj() && (ctl()&StockEvtVNmi) && ev.deferred && (ctl()>>32)==0x51 && !ev.window);
+    CHECK(!in_service(0x51) && requested(0x51) && !cpu_takes());
+    /* The processor reports a vector taken that this xAPIC does not request: stop, accept nothing. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
+    guest_cr8(0); CHECK(cpu_takes()==0x51); apic.irr[2]=0;
+    exit_with(0,0x1000,0);
+    CHECK((stop=left())!=0 && !strcmp(stop,"VIRTUAL INTERRUPT NOT REQUESTED") && !in_service(0x51) && !ev.taken);
+
+    /* Row 3 / negative: a request above TPR is accepted at entry; one in service is not overtaken. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x40;
     CHECK(!run() && ctl()==((UINT64_C(0x51)<<32)|StockEvtVIntrMasking|StockEvtVIrq|(5u<<16)|4u));
     CHECK(in_service(0x51) && !requested(0x51) && !inj() && icpt()==FIXED3 && gate());
-    CHECK(ev.armed && !stock_event_fast_tpr(&ev,&apic));         /* the asm loop never sees an armed vector */
+    CHECK(ev.armed && !ev.deferred);
     exit_with(0,0x1000,0);                                       /* e.g. physical INTR first: not taken yet */
     request(0x5f); request(0x42);
     CHECK(!left() && !run() && (ctl()>>32)==0x51 && requested(0x5f) && requested(0x42) && gate());
     exit_with(0,0x1100,1);                                       /* taken */
     CHECK(!left() && !run() && ctl()==(StockEvtVIntrMasking|4u) && requested(0x5f) && !in_service(0x5f));
-    CHECK(!ev.armed && stock_event_fast_tpr(&ev,&apic)==&apic.tpr); /* 5Fh is held by ISR, not by TPR */
-    apic.svr=0xff; request(0xe1); CHECK(stock_event_fast_tpr(&ev,&apic)==&apic.tpr && !run() && !(ctl()&StockEvtVIrq));
+    CHECK(!ev.armed && !ev.deferred);                            /* 5Fh is held by ISR, not by TPR: no offer */
+    apic.svr=0xff; request(0xe1); CHECK(!run() && !(ctl()&StockEvtVIrq));
     apic.svr=0x1ff; apic.irr[7]=0;                               /* software-disabled APIC delivers nothing */
     request(0x61);                                               /* a higher class may nest */
     CHECK(!run() && (ctl()>>32)==0x61 && in_service(0x61) && in_service(0x51));
@@ -179,14 +332,29 @@ int main(void)
     apic.isr[2]=0;                                               /* EOI of 51h */
     CHECK(!run() && (ctl()>>32)==0x5f && in_service(0x5f));
     exit_with(0,0x1300,1); CHECK(!left()); apic.isr[2]=0;
-    CHECK(!run() && !(ctl()&StockEvtVIrq) && requested(0x42));   /* class 4 is not above TPR class 4 */
-    apic.tpr=0x30;
-    CHECK(!run() && (ctl()>>32)==0x42 && ((ctl()>>16)&0xf)==4 && (ctl()&0xf)==3);
-    /* V_TPR follows the APIC TPR; a guest CR8 write is copied back only when it is not intercepted. */
-    cold(StockEvtCpuNrips); apic.tpr=0xa3; CHECK(!run() && (ctl()&0xff)==0xa);
-    STOCK_EVT(uint8_t,StockEvtIntCtl)=0x0c; exit_with(0,0x1000,0); CHECK(!left() && apic.tpr==0xa3);
-    STOCK_EVT(uint32_t,StockEvtCrIntercepts)&=~(uint32_t)StockEvtCr8WriteIntercept;
-    CHECK(!left() && apic.tpr==0xc0 && !run() && (ctl()&0xff)==0xc);
+    CHECK(!run() && ev.deferred && (ctl()>>32)==0x42 && requested(0x42) && !in_service(0x42)); /* class 4 is not above TPR class 4: offered */
+    CHECK(!cpu_takes());
+    apic.tpr=0x30;                                               /* e.g. a store to the xAPIC TPR */
+    CHECK(!run() && (ctl()>>32)==0x42 && ((ctl()>>16)&0xf)==4 && (ctl()&0xf)==3 && ev.armed && !ev.deferred && in_service(0x42));
+    /* V_TPR follows the APIC TPR. With a nonzero sub-class the entry intercepts CR8 writes (the
+     * write has to clear it, §16.6.4) and V_TPR is not read back; without one CR8 writes are not
+     * intercepted and a changed V_TPR is the guest's CR8 write. */
+    cold(StockEvtCpuNrips); apic.tpr=0xa3;
+    CHECK(!run() && (ctl()&0xff)==0xa && ev.cr8_trap && cr()==(FIXED0|StockEvtCr8WriteIntercept));
+    guest_cr8(0xc); exit_with(0,0x1000,0); CHECK(!left() && apic.tpr==0xa3);
+    apic.tpr=0xc0;                                               /* the intercepted write as stock_exit_cr emulates it */
+    CHECK(!run() && (ctl()&0xff)==0xc && !ev.cr8_trap && cr()==FIXED0);
+    guest_cr8(2); exit_with(0,0x1000,0); CHECK(!left() && apic.tpr==0x20 && !run() && (ctl()&0xff)==2);
+    /* A store to the xAPIC TPR and CR8 agree in both directions; PPR follows either. */
+    { uint32_t value=0x70;
+      CHECK(stock_apic_mmio(&apic,0,STOCK_APIC_BASE+0x80,4,0,&value));
+      CHECK(!run() && (ctl()&0xf)==7 && cr()==FIXED0);           /* MOV from CR8 returns V_TPR (§15.21.2) */
+      guest_cr8(3); exit_with(0,0x1000,0); CHECK(!left());
+      value=0; CHECK(stock_apic_mmio(&apic,0,STOCK_APIC_BASE+0x80,4,1,&value) && value==0x30);
+      value=0; CHECK(stock_apic_mmio(&apic,0,STOCK_APIC_BASE+0xa0,4,1,&value) && value==0x30);
+      value=0x7b; CHECK(stock_apic_mmio(&apic,0,STOCK_APIC_BASE+0x80,4,0,&value));
+      CHECK(!run() && (ctl()&0xf)==7 && cr()==(FIXED0|StockEvtCr8WriteIntercept)); /* the class; the sub-class needs the intercept */
+      value=0; CHECK(stock_apic_mmio(&apic,0,STOCK_APIC_BASE+0xa0,4,1,&value) && value==0x7b); }
 
     /* Row 4: nothing is injected inside an interrupt shadow; the window is requested instead. */
     cold(StockEvtCpuNrips); request(0x51); stock_event_raise_nmi(&ev);
@@ -205,10 +373,12 @@ int main(void)
     STOCK_EVT(uint64_t,StockEvtRflags)=0x202; exit_with(0,0x1002,0);
     CHECK(!left() && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop);
     CHECK(!run() && (ctl()>>32)==0x51 && !(ctl()&StockEvtVIgnTpr) && icpt()==FIXED3 && in_service(0x51) && gate());
-    /* The window is dropped when the request disappears, and 64h without a request stops. */
+    /* The window gives way to the offer when TPR comes to mask the request, and 64h without a
+     * window stops. */
     cold(StockEvtCpuNrips); request(0x51); STOCK_EVT(uint64_t,StockEvtRflags)=2;
     CHECK(!run() && ev.window); apic.tpr=0x60;
-    CHECK(!run() && !ev.window && icpt()==FIXED3 && ctl()==(StockEvtVIntrMasking|6u));
+    CHECK(!run() && !ev.window && ev.deferred && icpt()==FIXED3);
+    CHECK(ctl()==((UINT64_C(0x51)<<32)|StockEvtVIntrMasking|StockEvtVIrq|(5u<<16)|6u));
     CHECK(stock_event_exit(&ev,vmcb,0x64,&stop) && stop && !strcmp(stop,"UNREQUESTED VINTR"));
     CHECK(stock_event_exit(&ev,vmcb,0x74,&stop) && stop && !strcmp(stop,"UNREQUESTED IRET"));
     CHECK(!stock_event_exit(&ev,vmcb,0x78,&stop) && !stop);
@@ -330,6 +500,20 @@ int main(void)
     cold(StockEvtCpuNrips); request(0x51); STOCK_EVT(uint64_t,StockEvtRflags)=2;
     CHECK(!run() && ev.window); ev.window=0;
     CHECK(gate() && !stock_event_entry_legal(&ev,ctl(),icpt(),FIXED3));                 /* a window nobody requested */
+    /* An offer must be the recorded vector and masked by V_TPR at entry; a vector in V_IRQ that
+     * the state neither accepted nor offered refuses the entry. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.deferred);
+    CHECK(!stock_event_entry_legal(&ev,ctl()-1,icpt(),FIXED3));                         /* V_TPR 4: taken at once */
+    CHECK(!stock_event_entry_legal(&ev,ctl()^(UINT64_C(1)<<32),icpt(),FIXED3));         /* vector 50h, same class */
+    ev.deferred=0; CHECK(gate() && !stock_event_entry_legal(&ev,ctl(),icpt(),FIXED3));
+    ev.deferred=1; ev.armed=1; CHECK(!stock_event_entry_legal(&ev,ctl(),icpt(),FIXED3)); /* never both */
+    /* VMCB 000h: the static vector, plus the CR8-write bit exactly while the state recorded a
+     * sub-class; never the CR8-read bit. */
+    cold(StockEvtCpuNrips); CHECK(!run() && stock_event_cr_legal(&ev,FIXED0,FIXED0));
+    CHECK(!stock_event_cr_legal(&ev,FIXED0|StockEvtCr8WriteIntercept,FIXED0) && !stock_event_cr_legal(&ev,FIXED0|StockEvtCr8ReadIntercept,FIXED0));
+    CHECK(!stock_event_cr_legal(&ev,0,FIXED0) && !stock_event_cr_legal(&ev,FIXED0|StockEvtCr8WriteIntercept,FIXED0|StockEvtCr8WriteIntercept));
+    apic.tpr=0x01; CHECK(!run() && stock_event_cr_legal(&ev,FIXED0|StockEvtCr8WriteIntercept,FIXED0) && !stock_event_cr_legal(&ev,FIXED0,FIXED0));
+    CHECK(!stock_event_cr_legal(&ev,FIXED0|StockEvtCr8WriteIntercept|StockEvtCr8ReadIntercept,FIXED0));
     /* AVIC is a recorded gate only. */
     cold(StockEvtCpuNrips); CHECK(stock_event_avic_reported(&ev)==0);
     cold(StockEvtCpuAvic|StockEvtCpuX2Avic); CHECK(stock_event_avic_reported(&ev)==3 && !run() && !(ctl()&(3u<<30)));

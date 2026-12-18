@@ -5,18 +5,98 @@
  * vNMI), Appendix B Table B-1 (VMCB 00Ch, 060h, 068h, 088h, 0A8h, 0C8h).
  *
  * This file is the only writer of EVENTINJ (VMCB 0A8h), of the virtual
- * interrupt bits of VMCB 060h and of the VINTR (bit 4) and IRET (bit 20)
- * intercept bits of VMCB 00Ch. All state belongs to one stopped vCPU; call
- * only between #VMEXIT and the next VMRUN. `vmcb` is the host-virtual
- * address of the L1-owned VMCB page, never a guest address. No function
- * here retires an instruction, touches the host APIC or sleeps.
+ * interrupt bits of VMCB 060h, of the VINTR (bit 4) and IRET (bit 20)
+ * intercept bits of VMCB 00Ch and of the CR8-write intercept (bit 24) of
+ * VMCB 000h. All state belongs to one stopped vCPU; call only between
+ * #VMEXIT and the next VMRUN. `vmcb` is the host-virtual address of the
+ * L1-owned VMCB page, never a guest address. No function here retires an
+ * instruction, touches the host APIC or sleeps.
+ *
+ * Task priority without CR8 exits (§15.21.2, §15.21.4, §16.6.4).
+ * With V_INTR_MASKING set, a guest MOV to or from CR8 (and its LOCK MOV
+ * CR0 form, §15.21.3) normally accesses V_TPR directly. The only intercept
+ * is a write with a nonzero TPR sub-class, as described below.
+ * §15.21 names no separate feature flag for V_TPR. The board's SVM
+ * admission is the only gate, and a host that runs this
+ * board nested has to be shown to honour §15.21.2 and §15.21.4 by the
+ * fixture cases TPR and TPR-NPF (event_guest.asm) before a guest that
+ * depends on it is trusted there.
+ *  - One owner at a time. While the vCPU is stopped the owner is the xAPIC
+ *    model's TPR (stock_xapic.h, 8 bits). While the guest runs, the owner
+ *    of TPR[7:4] is V_TPR in the processor and nothing in L1 reads the
+ *    model: every reader (delivery decision, PPR, APR and TPR reads of the
+ *    emulated xAPIC page, the HLT wait) runs between a #VMEXIT and the next
+ *    VMRUN.
+ *  - To the processor: stock_event_enter() writes V_TPR = TPR[7:4] on
+ *    every entry, so an emulated store to the xAPIC TPR (offset 80h, always
+ *    an exit) is in force at the next instruction the guest executes.
+ *  - From the processor: stock_event_exited() is the first thing after
+ *    every #VMEXIT that looks at the model. If V_TPR differs from TPR[7:4]
+ *    the guest wrote CR8, and the model becomes V_TPR << 4: a CR8 write
+ *    clears the sub-class TPR[3:0] (§16.6.4).
+ *  - The sub-class is the one thing V_TPR cannot carry: a CR8 write of the
+ *    class TPR already has would have to clear a nonzero TPR[3:0], and
+ *    leaves V_TPR as it was. So while TPR[3:0] is nonzero (only an xAPIC
+ *    store can make it so) the entry intercepts CR8 writes, the write is
+ *    emulated (stock_exit_cr, EXITCODE 18h) and the intercept is gone again
+ *    with the sub-class. CR8 reads need no such help: they return the
+ *    class.
+ *  - Delivery of a request that TPR masks. A request whose class is above
+ *    the in-service class but not above TPR[7:4] is offered to the
+ *    processor as V_IRQ with its vector and V_INTR_PRIO, V_IGN_TPR clear,
+ *    and stays in IRR. The processor compares V_INTR_PRIO with the live
+ *    V_TPR (§15.21.4) and takes the interrupt at the first boundary at
+ *    which the guest's CR8 allows it, with IF set and outside an interrupt
+ *    shadow, without any #VMEXIT. V_IRQ is cleared when it is taken and
+ *    written back at the next #VMEXIT (§15.21.4); stock_event_exited() then
+ *    moves the vector from IRR to ISR, before any xAPIC access of that exit
+ *    is emulated. Until then the model lacks an in-service bit the guest
+ *    cannot observe: every xAPIC access, the EOI included, is an exit.
+ *    Nothing else can be delivered in between (one V_IRQ, and EVENTINJ only
+ *    acts at VMRUN), so the in-service class the offer was made under still
+ *    holds when it is taken. An offer the processor has not taken is
+ *    withdrawn and decided again at every entry.
+ *  - No stale value decides a delivery. A vector is accepted at entry only
+ *    with the TPR of that entry, which the processor uses unchanged for its
+ *    first boundary; an offered vector is not decided here at all.
+ *  - Interrupt shadow. At entry a vector is accepted only outside a shadow
+ *    (inside one the window is requested, rule 3 of stock_event_enter):
+ *    acceptance moves it to ISR, and the shadowed instruction may still be
+ *    a CLI or a MOV that raises CR8. A vector the processor has taken is
+ *    accepted at the exit that reports it, whatever shadow that exit
+ *    carries: it has been delivered. An offer accepts nothing, so it is
+ *    made inside a shadow too, for instance on the entry after a lazy page
+ *    owner has restarted the instruction behind an STI
+ *    (stock_lazy_long_profile). The processor holds a virtual interrupt
+ *    back for the shadow as it does for V_TPR (§15.21.4), so a request
+ *    offered there cannot be taken before the shadowed instruction ends.
+ *    If a MOV lowers CR8 without an exit, the offer is still in V_IRQ at
+ *    that boundary. If the MOV exits for a nonzero TPR sub-class, however,
+ *    stock_exit_retire advances RIP but leaves the saved shadow bit set.
+ *    Re-entry requests a window instead of arming the now eligible vector.
+ *    The delay is not bounded by one instruction: a following CLI can
+ *    keep the window closed until the guest enables interrupts again.
+ * What a guest can newly observe:
+ *  - Time. The board samples its reference clock only at a #VMEXIT, and
+ *    physical interrupts do not end a guest run, so the xAPIC timer raises
+ *    its request at the first exit after its deadline. The old CR8 path
+ *    sampled every 256th C entry, not every 256th MOV: the stub could
+ *    retire 1,023 CR8 exits before returning one to C. Ordinary CR8 moves
+ *    no longer exit. Code that executes only those moves and non-exiting
+ *    instructions now waits for its timer interrupt until its next exit of
+ *    any kind (port, MSR, RDTSC, CPUID, HLT, an emulated device access, a
+ *    nested page fault), as code without CR8 moves always did. Nothing in
+ *    L1 bounds that wait.
+ *  - Outside 64-bit mode the LOCK MOV CR0 form used to end the run ("CR8
+ *    OUTSIDE LONG MODE"); it now executes as on any AMD processor, and
+ *    still stops when it is a write that the sub-class rule intercepts.
  *
  * Per entry the caller runs: stock_event_exited() once after #VMEXIT,
  * then stock_event_int1() when stock_event_int1_due() (the firmware does
  * both through stock_event_int1_exit(), stock_event_int1.h), then its exit
  * dispatch (stock_event_exit(), stock_event_exception()), then
  * stock_event_enter() once immediately before VMRUN, then the per-entry
- * gate stock_event_entry_legal().
+ * gates stock_event_entry_legal() and stock_event_cr_legal().
  *
  * Known limits (no single-step is used; every case but the last two is a
  * delay or an early end of NMI blocking, never a lost event):
@@ -97,10 +177,12 @@ enum {
     StockEvtVTpr=0xfu, StockEvtVIrq=1u<<8, StockEvtVNmi=1u<<11, StockEvtVNmiMask=1u<<12,
     StockEvtVPrio=0xfu<<16, StockEvtVIgnTpr=1u<<20, StockEvtVIntrMasking=1u<<24, StockEvtVNmiEnable=1u<<26,
     StockEvtVintrIntercept=1u<<4, StockEvtIretIntercept=1u<<20,
-    StockEvtCr8WriteIntercept=1u<<24
+    StockEvtCr8ReadIntercept=1u<<8, StockEvtCr8WriteIntercept=1u<<24
 };
 /** Intercept bits of VMCB 00Ch that this file sets and clears per entry. */
 #define STOCK_EVENT_DYNAMIC_INTERCEPTS ((uint32_t)(StockEvtVintrIntercept|StockEvtIretIntercept))
+/** Intercept bit of VMCB 000h that this file sets and clears per entry. */
+#define STOCK_EVENT_DYNAMIC_CR_INTERCEPTS ((uint32_t)StockEvtCr8WriteIntercept)
 /** CPUID Fn8000_000A_EDX bits read here: NRIPS, AVIC, vNMI, x2AVIC. */
 enum { StockEvtCpuNrips=1u<<3, StockEvtCpuAvic=1u<<13, StockEvtCpuX2Avic=1u<<18, StockEvtCpuVNmi=1u<<25 };
 #define STOCK_EVENT_VALID (UINT64_C(1)<<31)
@@ -124,11 +206,18 @@ typedef struct {
     uint8_t iret_wait;        /**< IRET was intercepted; waiting for RIP to move. */
     uint8_t window;           /**< VINTR window (V_IRQ + V_IGN_TPR, no vector) armed. */
     uint8_t armed;            /**< V_IRQ carries an accepted vector the guest has not taken. */
+    uint8_t deferred;         /**< V_IRQ offers `offered`: requested, masked by TPR at entry, not accepted. */
+    uint8_t offered;          /**< Vector of that offer. */
+#if HV_DBG_EVENT
+    uint8_t took;             /**< Offered vector the last exit reported taken; 0 = none. Per exit. */
+#endif
+    uint8_t cr8_trap;         /**< The entry intercepts CR8 writes: TPR[3:0] is nonzero. */
     uint8_t vnmi;             /**< V_NMI_ENABLE in use (CPUID gate passed). */
     uint8_t db_intercept;     /**< The entry in progress or just exited intercepts #DB (VMCB 008h bit 1). */
     uint8_t int1;             /**< The last exit queued an INT1's #DB that stock_event_int1() has to decide. */
 #if HV_DBG_EVENT
     uint64_t injected, reinjected, reexecuted, requeued, double_faults, windows, nmis;
+    uint64_t offers, taken;   /**< Offers made (one per run of entries) and offers the processor took. */
     uint64_t int1_exits;      /**< Decisions stock_event_int1() has made. */
 #endif
 } StockEvents;
@@ -198,8 +287,9 @@ static inline int stock_event_same(uint64_t a, uint64_t b)
 /** Legal shapes of VMCB 060h for this board: V_INTR_MASKING set; V_TPR in
  * bits 3:0; no VGIF, AVIC or x2AVIC; V_NMI bits only under V_NMI_ENABLE;
  * V_IRQ clear with no priority/vector, or a fixed vector 16..255 with
- * PRIO = vector>>4 and V_IGN_TPR clear, or the vector-less window request
- * (V_IGN_TPR, PRIO 15). Stateless: usable as the per-entry control gate. */
+ * PRIO = vector>>4 and V_IGN_TPR clear (accepted, or offered under TPR),
+ * or the vector-less window request (V_IGN_TPR, PRIO 15). Stateless:
+ * usable as the per-entry control gate. */
 static inline int stock_event_int_ctl_legal(uint64_t int_ctl)
 {
     uint32_t low=(uint32_t)int_ctl, vector=(uint32_t)(int_ctl>>32), prio=(low>>16)&0xfu;
@@ -235,14 +325,33 @@ static inline int stock_event_iret_wanted(const StockEvents *e, uint32_t ctl)
  * dynamic intercept bits are exactly the ones stock_event_enter() requests
  * for `e` (VINTR with the window, IRET per stock_event_iret_wanted), so a
  * VINTR or IRET intercept nobody requested refuses the entry like any other
- * changed intercept bit. Call between stock_event_enter() and VMRUN. Pure
- * query. */
+ * changed intercept bit. V_IRQ carries a vector exactly when the state
+ * says so: `armed` (accepted; which vector is not recorded outside the
+ * VMCB, so any vector of a legal shape passes) or `deferred` (the offer),
+ * and the offer must be the recorded vector with a priority that V_TPR
+ * masks at this entry, so that it cannot be taken before the guest lowers
+ * CR8. Call between stock_event_enter() and VMRUN. Pure query. */
 static inline int stock_event_entry_legal(const StockEvents *e, uint64_t int_ctl, uint32_t intercepts3, uint32_t fixed3)
 {
+    uint32_t low=(uint32_t)int_ctl, vector=(uint32_t)(int_ctl>>32);
     uint32_t wanted=(e->window?(uint32_t)StockEvtVintrIntercept:0u)|
-                    (stock_event_iret_wanted(e,(uint32_t)int_ctl)?(uint32_t)StockEvtIretIntercept:0u);
-    return stock_event_controls_legal(int_ctl,intercepts3,fixed3) &&
-           (intercepts3&STOCK_EVENT_DYNAMIC_INTERCEPTS)==wanted;
+                    (stock_event_iret_wanted(e,low)?(uint32_t)StockEvtIretIntercept:0u);
+    int carried=(low&StockEvtVIrq) && !(low&StockEvtVIgnTpr); /* V_IRQ with a vector */
+    if (!stock_event_controls_legal(int_ctl,intercepts3,fixed3) ||
+        (intercepts3&STOCK_EVENT_DYNAMIC_INTERCEPTS)!=wanted) return 0;
+    if (e->deferred) return carried && !e->armed && vector==e->offered && ((low>>16)&0xfu)<=(low&StockEvtVTpr);
+    return carried==(e->armed!=0);
+}
+
+/** Per-entry gate for VMCB 000h. `fixed0` is the board's static CR
+ * intercept vector, which requests neither CR8 intercept: reads are never
+ * intercepted, and writes exactly while `e` recorded a nonzero TPR
+ * sub-class at stock_event_enter() (the file comment has the rule). Pure
+ * query. */
+static inline int stock_event_cr_legal(const StockEvents *e, uint32_t cr_intercepts, uint32_t fixed0)
+{
+    return !(fixed0&(StockEvtCr8ReadIntercept|StockEvtCr8WriteIntercept)) &&
+           cr_intercepts==(fixed0|(e->cr8_trap?(uint32_t)StockEvtCr8WriteIntercept:0u));
 }
 
 /** Exception classes of the double-fault rule (APM vol. 2 §8.2.9). */
@@ -256,10 +365,14 @@ static inline int stock_event_class(unsigned vector)
 /** Latch one NMI for the guest (for callers without an APIC message). */
 static inline void stock_event_raise_nmi(StockEvents *e) { e->nmi_pending=1; }
 
-/** Call once after every #VMEXIT, before any device or APIC state changes.
- * Consumes the submitted EVENTINJ, copies V_TPR back when CR8 writes are
- * not intercepted, ends NMI blocking once the intercepted IRET has retired
- * (RIP moved) and records an interrupted delivery (EXITINTINFO.V = 1):
+/** Call once after every #VMEXIT, before any device or APIC state changes
+ * and before anything reads the xAPIC model. Consumes the submitted
+ * EVENTINJ; makes the model's TPR the owner again (V_TPR << 4 when the
+ * guest changed it through CR8, which it can only where CR8 writes were
+ * not intercepted); accepts an offered vector the processor reports taken
+ * (V_IRQ clear, §15.21.4: IRR to ISR, `took`); ends NMI blocking once the
+ * intercepted IRET has retired (RIP moved) and records an interrupted
+ * delivery (EXITINTINFO.V = 1):
  *  - an event this file injected (same image, RIP unchanged since that
  *    entry): the identical image is queued again with its nRIP; guest state
  *    is still the state it was injected into;
@@ -283,21 +396,38 @@ static inline void stock_event_raise_nmi(StockEvents *e) { e->nmi_pending=1; }
  *    (§15.12). stock_event_int1_due() then reports it and
  *    stock_event_int1() may still cancel the queued event.
  * @return Null, or a terminal stop name when EXITINTINFO is not a legal
- * event (nothing queued, state otherwise updated). */
+ * event (nothing queued, state otherwise updated), or when the processor
+ * and the model disagree about an offer and nothing can be accepted or
+ * queued safely: it took an offered vector that this xAPIC no longer
+ * requests above its in-service class ("VIRTUAL INTERRUPT NOT REQUESTED"),
+ * or EXITINTINFO reports the delivery of the offered vector while V_IRQ is
+ * still set ("VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET"; §15.21.4 clears
+ * V_IRQ before the IDT is accessed, and no other source delivers that
+ * vector as an external interrupt: an EVENTINJ of type 0 re-injects a
+ * vector that is in service, which the offered one is not). */
 static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, StockXapic *apic)
 {
     uint64_t submitted=e->submitted, info=STOCK_EVT(uint64_t,StockEvtExitIntInfo);
     uint64_t rip=STOCK_EVT(uint64_t,StockEvtRip);
     uint32_t ctl=STOCK_EVT(uint32_t,StockEvtIntCtl);
-    e->submitted=0; e->exit_rip=rip; e->int1=0;
+    e->submitted=0; e->exit_rip=rip; e->int1=0; HV_LOG_EVENT( e->took=0; );
     STOCK_EVT(uint64_t,StockEvtInject)=0; /* taken by VMRUN: delivered, or reported below */
     if (!(STOCK_EVT(uint32_t,StockEvtCrIntercepts)&StockEvtCr8WriteIntercept) && (ctl&StockEvtVTpr)!=((apic->tpr>>4)&0xfu))
         apic->tpr=(ctl&StockEvtVTpr)<<4; /* a CR8 write clears the sub-class (APM §16.6.4) */
+    if (e->deferred && !(ctl&StockEvtVIrq)) {
+        /* The offer was taken while the guest ran: the acknowledge the
+         * model owes. An offer still in V_IRQ stays recorded and
+         * stock_event_enter() decides it again. */
+        e->deferred=0;
+        if (!stock_apic_take(apic,e->offered)) return "VIRTUAL INTERRUPT NOT REQUESTED";
+        HV_LOG_EVENT( e->took=e->offered; ++e->taken; );
+    }
     if (e->vnmi && (ctl&StockEvtVNmiEnable)) e->nmi_blocked=(ctl&StockEvtVNmiMask)!=0;
     else if (e->iret_wait && rip!=e->iret_rip) e->iret_wait=e->nmi_blocked=0;
     if (!(info&STOCK_EVENT_VALID)) return 0;
     if (!stock_event_image_legal(info)) return "EXITINTINFO RESERVED";
     unsigned type=(unsigned)(info>>8)&7u, vector=(unsigned)info&0xffu;
+    if (e->deferred && type==StockEvtIntr && vector==e->offered) return "VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET";
     if (submitted && rip==e->submitted_rip && stock_event_same(submitted,info)) {
         e->queued=submitted; e->queued_soft=e->submitted_soft;
         e->queued_next_rip=e->submitted_next_rip; e->queued_rewind=e->submitted_rewind;
@@ -432,23 +562,9 @@ static inline int stock_event_soft_interrupt(StockEvents *e, uint8_t *vmcb, unsi
     return 1;
 }
 
-/** Give the entry stub the TPR cell for its CR8 fast loop, or null when C
- * must see the very next exit: (a) an event was submitted for this entry,
- * so `submitted` describes exactly one VMRUN; (b) a vector is armed in
- * V_IRQ: the loop does not refresh V_TPR, so hardware must not gate that
- * vector against a stale value; (c) a requested vector is masked only by
- * TPR and would otherwise stay undelivered after the CR8 write that
- * unmasks it. Call after stock_event_enter(). Pure query. */
-static inline uint32_t *stock_event_fast_tpr(const StockEvents *e, StockXapic *apic)
-{
-    unsigned v=stock_apic_highest(apic->irr), s=stock_apic_highest(apic->isr);
-    if (e->submitted || e->armed) return 0;
-    if ((apic->svr&StockApicEnable) && (v>>4)>(s>>4) && (v>>4)<=((apic->tpr>>4)&0xfu)) return 0;
-    return &apic->tpr;
-}
-
-/** Call once immediately before VMRUN. Writes EVENTINJ, VMCB 060h and the
- * VINTR/IRET intercept bits from the state, in priority order:
+/** Call once immediately before VMRUN. Writes EVENTINJ, VMCB 060h, the
+ * VINTR/IRET intercept bits and the CR8-write intercept from the state, in
+ * priority order:
  *  1. a queued event (re-injection or reflected exception): unconditional;
  *  2. a latched NMI when not NMI-blocked and not in an interrupt shadow:
  *     V_NMI with vNMI, else EVENTINJ type 2 plus the IRET intercept;
@@ -460,9 +576,20 @@ static inline uint32_t *stock_event_fast_tpr(const StockEvents *e, StockXapic *a
  *     exits with 64h at its first interruptible boundary. The same window
  *     is requested for a latched NMI that an injected event or a shadow
  *     holds back. The window may accompany EVENTINJ (APM §15.20: the
- *     injected event is taken first, unconditionally).
- * V_TPR always mirrors the APIC TPR class; V_INTR_MASKING stays set. An
- * armed vector that the last entry did not take stays armed unchanged.
+ *     injected event is taken first, unconditionally);
+ *  4. with none of the above, the APIC vector that only TPR masks
+ *     (stock_apic_candidate): offered as V_IRQ with its vector and
+ *     V_INTR_PRIO and not accepted. The processor takes it when the guest's
+ *     CR8 drops below its class (§15.21.4) and stock_event_exited() accepts
+ *     it afterwards. It may accompany EVENTINJ and a pending V_NMI: nothing
+ *     is accepted here, so nothing depends on what is taken first. Every
+ *     entry that leaves a candidate undelivered therefore carries a window
+ *     or the offer, and a window exits no later than the offer could be
+ *     taken (it needs IF and no shadow, and ignores TPR).
+ * V_TPR always mirrors the APIC TPR class; V_INTR_MASKING stays set. CR8
+ * writes are intercepted exactly while TPR[3:0] is nonzero. An armed
+ * vector that the last entry did not take stays armed unchanged; an offer
+ * it did not take is made again from the current state.
  * Also records whether this entry intercepts #DB (VMCB 008h bit 1), which
  * the caller must have settled by now; stock_event_exited() needs it to
  * recognise the #DB of an INT1.
@@ -472,8 +599,9 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
 {
     uint32_t ctl=STOCK_EVT(uint32_t,StockEvtIntCtl), vector=STOCK_EVT(uint8_t,StockEvtIntVector);
     uint32_t intercepts=STOCK_EVT(uint32_t,StockEvtIntercepts3)&~STOCK_EVENT_DYNAMIC_INTERCEPTS;
+    uint32_t cr=STOCK_EVT(uint32_t,StockEvtCrIntercepts)&~STOCK_EVENT_DYNAMIC_CR_INTERCEPTS;
     int shadow=STOCK_EVT(uint32_t,StockEvtShadow)&1, iflag=(STOCK_EVT(uint64_t,StockEvtRflags)>>9)&1;
-    int armed=!e->window && (ctl&StockEvtVIrq), injecting=0;
+    int armed=!e->window && !e->deferred && (ctl&StockEvtVIrq), injecting=0;
     uint64_t image;
     e->db_intercept=(uint8_t)((STOCK_EVT(uint32_t,StockEvtExceptions)>>1)&1u);
     if (apic->nmi) { apic->nmi=0; e->nmi_pending=1; }
@@ -496,23 +624,32 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
         e->nmi_pending=0; e->nmi_blocked=1; e->iret_wait=0; injecting=1;
         HV_LOG_EVENT( ++e->nmis; ++e->injected; );
     }
-    unsigned pending=stock_apic_pending(apic);
+    unsigned pending=stock_apic_pending(apic), offer=0;
     int vnmi_due=(ctl&StockEvtVNmi) && !(ctl&StockEvtVNmiMask); /* hardware takes it before any INTR */
     int want_window=0;
     if (!armed) {
         if (pending && !injecting && !vnmi_due && iflag && !shadow && stock_apic_accept(apic,pending)) {
             armed=1; vector=pending;
-        } else want_window=pending || (e->nmi_pending && !e->vnmi && !e->nmi_blocked);
+        } else if (pending || (e->nmi_pending && !e->vnmi && !e->nmi_blocked)) want_window=1;
+        else offer=stock_apic_candidate(apic); /* pending is zero: only TPR holds it back */
     }
-    HV_LOG_EVENT( if (want_window && !e->window) ++e->windows; );
+    HV_LOG_EVENT(
+        if (want_window && !e->window) ++e->windows;
+        if (offer && !(e->deferred && e->offered==offer)) ++e->offers;
+    );
     e->window=(uint8_t)want_window; e->armed=(uint8_t)armed;
+    e->deferred=(uint8_t)(offer!=0); e->offered=(uint8_t)offer;
+    e->cr8_trap=(uint8_t)((apic->tpr&0xfu)!=0);
     ctl=(ctl&(StockEvtVNmiEnable|StockEvtVNmi|StockEvtVNmiMask))|StockEvtVIntrMasking|((apic->tpr>>4)&0xfu);
     if (want_window) { ctl|=StockEvtVIrq|StockEvtVIgnTpr|StockEvtVPrio; vector=0; intercepts|=StockEvtVintrIntercept; }
     else if (armed) ctl|=StockEvtVIrq|((vector>>4)<<16);
+    else if (offer) { vector=offer; ctl|=StockEvtVIrq|((offer>>4)<<16); }
     else vector=0;
     if (stock_event_iret_wanted(e,ctl)) intercepts|=StockEvtIretIntercept;
+    if (e->cr8_trap) cr|=StockEvtCr8WriteIntercept;
     STOCK_EVT(uint64_t,StockEvtIntCtl)=ctl|((uint64_t)vector<<32);
     STOCK_EVT(uint32_t,StockEvtIntercepts3)=intercepts;
+    STOCK_EVT(uint32_t,StockEvtCrIntercepts)=cr;
     return 0;
 }
 
@@ -555,10 +692,21 @@ static inline void stock_event_trace_gates(const StockEvents *e)
 }
 /** COM1 record of the first eight interrupted deliveries: exit code,
  * EXITINTINFO, the image queued for re-injection (zero when the instruction
- * re-executes) and guest RIP. Call right after stock_event_exited(). */
+ * re-executes) and guest RIP. Before that, for the first eight offered
+ * vectors the processor took without an exit (`took`), one line with the
+ * vector, the exit that reported it, V_TPR at that exit and guest RIP:
+ *   HV:EVT:TPR:TAKEN:V=<vector>:EX=<EXITCODE>:TPR=<V_TPR>:RIP=<rip>
+ * Call right after stock_event_exited(). */
 static inline void stock_event_trace_exit(const StockEvents *e, uint8_t *vmcb, UINT64 exitcode)
 {
-    static unsigned logged;
+    static unsigned logged, taken_logged;
+    if (e->took && taken_logged<8) {
+        ++taken_logged;
+        stock_uart("HV:EVT:TPR:TAKEN:V="); stock_uart_hex(e->took);
+        stock_uart(":EX="); stock_uart_hex(exitcode);
+        stock_uart(":TPR="); stock_uart_hex(STOCK_EVT(uint32_t,StockEvtIntCtl)&StockEvtVTpr);
+        stock_uart(":RIP="); stock_uart_hex(STOCK_EVT(uint64_t,StockEvtRip)); stock_uart("\r\n");
+    }
     if (!(STOCK_EVT(uint64_t,StockEvtExitIntInfo)&STOCK_EVENT_VALID) || logged>=8) return;
     ++logged;
     stock_uart("HV:EVT:ID:EX="); stock_uart_hex(exitcode);

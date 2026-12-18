@@ -63,8 +63,8 @@ if /i "%~1"=="l2" (
   set "ASM_OBJ=build\stock-uefi-%STOCK_TAG%\l1_handoff.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
   rem w01_switch also provides the private host GDT prepare/load helpers.
+  rem Exit accounting is C-only. Both profile settings use the same entry stub.
   set "EXTRA_ASM=vcpu_gpr stock_switch w01_switch%STOCK_EXTRA_ASM%"
-  set "EXTRA_ASM_FLAGS=/DHV_WITH_EXIT_PROFILE=%SW_profile%"
   set "EXTRA_OBJ_PREFIX=build\stock-uefi-%STOCK_TAG%\"
   set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_STOCK_DRAM /DHV_STOCK_UEFI %STOCK_FLAGS% /Ibuild\stock-uefi-%STOCK_TAG%"
 ) else if defined W01_MEDIA (
