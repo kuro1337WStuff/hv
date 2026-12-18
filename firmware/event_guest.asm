@@ -145,7 +145,11 @@ option casemap:none
 ; and ef_touch_here. Two of them, or EfStart and the first, or the last and
 ; ef_touch_all, are never 4096 bytes apart (it does not assemble otherwise),
 ; so every page with code has been fetched before part 1, with IF = 0, TF =
-; 0 and no shadow. Pages that hold only text are never fetched. The second
+; 0 and no shadow. The assembler measures these distances, and the blob's
+; size, on its first pass, where a forward branch still counts at its long
+; form: it refuses somewhat before 4096 final bytes and never after. Every
+; handler of EfGates lies before ef_code_end (the host test checks it).
+; Pages that hold only text are never fetched. The second
 ; blob of this file (EfStiStart) is built the same way, with its own touch
 ; pass, so that its cases keep the one fetch fault each of them is about.
 ; Register use: RBX xAPIC base, R15 boot RSP, R10 current trap page, EBP
@@ -427,7 +431,7 @@ passed:
 ENDM
 
 .code
-PUBLIC EfStart, EfEnd, EfGates, EfGatesEnd, EfBlobMax, EfCodeBytes
+PUBLIC EfStart, EfEnd, EfGates, EfGatesEnd, EfBlobMax, EfCodeBytes, EfTssBack
 PUBLIC EfApicStore, EfSoftSite, EfBpSite, EfUdSite, EfHltSite
 PUBLIC EfIcebpSite, EfIcebpNpfSite, EfStepSite
 PUBLIC EfApicLoad, EfTprSite, EfTprNpfSite
@@ -1223,10 +1227,12 @@ EfGates LABEL DWORD
     dd EF_VEC_TIMER, EfTimer - EfStart
     dd 0FFFFFFFFh,   EfTrap - EfStart
 EfGatesEnd LABEL DWORD
-; Host-side too: the bound this file assembled against, and where its code
-; ends, both for the host test.
+; Host-side too, for the host test to compare with event_fixture.h and with
+; the blob: the bound this file assembled against, where its code ends, and
+; how far before EfStart it expects the TSS page.
 EfBlobMax dd EF_BLOB_MAX
 EfCodeBytes dd ef_code_end - EfStart
+EfTssBack dd -EF_TSS_OFFSET
 
 ; =====================================================================
 ; Interrupt-shadow guest (build.cmd l1-stock-uefi <debug|release>

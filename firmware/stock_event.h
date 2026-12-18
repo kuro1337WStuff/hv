@@ -59,17 +59,24 @@
  *  - No stale value decides a delivery. A vector is accepted at entry only
  *    with the TPR of that entry, which the processor uses unchanged for its
  *    first boundary; an offered vector is not decided here at all.
- *  - Interrupt shadow. A vector is accepted only outside a shadow (inside
- *    one the window is requested, rule 3 of stock_event_enter): acceptance
- *    moves it to ISR, and the shadowed instruction may still be a CLI or a
- *    MOV that raises CR8. An offer accepts nothing, so it is made inside a
- *    shadow too, for instance on the entry after a lazy page owner has
- *    restarted the instruction behind an STI (stock_lazy_long_profile). The
- *    processor holds a virtual interrupt back for the shadow as it does
- *    for V_TPR (§15.21.4), so a request offered there is not taken before
+ *  - Interrupt shadow. At entry a vector is accepted only outside a shadow
+ *    (inside one the window is requested, rule 3 of stock_event_enter):
+ *    acceptance moves it to ISR, and the shadowed instruction may still be
+ *    a CLI or a MOV that raises CR8. A vector the processor has taken is
+ *    accepted at the exit that reports it, whatever shadow that exit
+ *    carries: it has been delivered. An offer accepts nothing, so it is
+ *    made inside a shadow too, for instance on the entry after a lazy page
+ *    owner has restarted the instruction behind an STI
+ *    (stock_lazy_long_profile). The processor holds a virtual interrupt
+ *    back for the shadow as it does for V_TPR (§15.21.4), so a request
+ *    offered there is not taken before
  *    the shadowed instruction has ended, and it is not lost when that
- *    instruction is the MOV that lowers CR8: the offer is in V_IRQ when the
- *    shadow ends.
+ *    instruction is a MOV that lowers CR8 without an exit: the offer is in
+ *    V_IRQ when the shadow ends. A MOV to CR8 that exits (TPR sub-class,
+ *    above) is emulated like any other instruction, and stock_exit_retire
+ *    leaves the shadow bit as the processor saved it; the next entry then
+ *    requests the window, and the vector is armed one instruction later
+ *    than on a processor.
  * What a guest can newly observe:
  *  - Time. The board samples its reference clock only at a #VMEXIT, and
  *    physical interrupts do not end a guest run, so the xAPIC timer raises

@@ -281,6 +281,30 @@ int main(void)
     STOCK_EVT(uint32_t,StockEvtShadow)=0; exit_with(0,0x1602,0);
     CHECK(!left() && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop);
     CHECK(!run() && ev.armed && in_service(0x51) && cpu_takes()==0x51 && ev.taken==0);
+    /* A taken offer is accepted at the exit that reports it even when that exit carries a shadow
+     * (the handler's STI, then a lazy fetch fault): it has been delivered. Once, and not offered
+     * again on the shadowed entry or after it. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.deferred);
+    guest_cr8(0); CHECK(cpu_takes()==0x51);
+    STOCK_EVT(uint32_t,StockEvtShadow)=1; exit_with(0,0x1700,0);
+    CHECK(!left() && ev.took==0x51 && ev.taken==1 && in_service(0x51) && !requested(0x51));
+    CHECK(!run() && !ev.deferred && !ev.armed && !ev.window && !(ctl()&StockEvtVIrq) && !inj());
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; CHECK(!cpu_takes());
+    exit_with(0,0x1702,0); CHECK(!left() && !ev.took && ev.taken==1 && !run() && !(ctl()&StockEvtVIrq));
+    /* The offer shares a shadowed entry with EVENTINJ (an intercepted #GP inside the shadow) and
+     * with a pending vNMI. Neither accepts it; it is taken once when CR8 drops. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.offers==1);
+    STOCK_EVT(uint32_t,StockEvtShadow)=1; exit_with(0,0x1800,0);
+    CHECK(!left() && !ev.took && !stock_event_exception(&ev,vmcb,&apic,13,0));
+    CHECK(!run() && inj()==UINT64_C(0x80000b0d) && ev.deferred && ev.offers==1 && (ctl()>>32)==0x51 && icpt()==FIXED3);
+    CHECK(!ev.armed && !ev.window && !in_service(0x51) && requested(0x51) && !cpu_takes());
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; CHECK(!cpu_takes());
+    guest_cr8(0); CHECK(cpu_takes()==0x51 && !cpu_takes());
+    exit_with(0,0x1900,0); CHECK(!left() && ev.took==0x51 && ev.taken==1 && in_service(0x51) && !ev.queued);
+    cold(StockEvtCpuNrips|StockEvtCpuVNmi); request(0x51); apic.tpr=0x50; STOCK_EVT(uint32_t,StockEvtShadow)=1;
+    stock_event_raise_nmi(&ev);
+    CHECK(!run() && !inj() && (ctl()&StockEvtVNmi) && ev.deferred && (ctl()>>32)==0x51 && !ev.window);
+    CHECK(!in_service(0x51) && requested(0x51) && !cpu_takes());
     /* The processor reports a vector taken that this xAPIC does not request: stop, accept nothing. */
     cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
     guest_cr8(0); CHECK(cpu_takes()==0x51); apic.irr[2]=0;

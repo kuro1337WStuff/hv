@@ -140,7 +140,7 @@ static void stock_uart_hex(UINT64 v) /* 16 upper-case digits, as the firmware pr
 extern const UINT8 EfApicStore[], EfSoftSite[], EfBpSite[], EfUdSite[], EfHltSite[];
 extern const UINT8 EfIcebpSite[], EfIcebpNpfSite[], EfStepSite[];
 extern const UINT8 EfApicLoad[], EfTprSite[], EfTprNpfSite[];
-extern const UINT32 EfBlobMax, EfCodeBytes;
+extern const UINT32 EfBlobMax, EfCodeBytes, EfTssBack;
 #define APIC_STORE_AT ((size_t)(EfApicStore-EfStart))
 #define TPR_NPF_AT ((size_t)(EfTprNpfSite-EfStart))
 extern const UINT8 EfPfSite[], EfPfNpfSite[], EfBpPfSite[];
@@ -877,6 +877,10 @@ static int run(void)
     { static UINT8 touched[EF_BLOCK_PAGES];
       INT32 rel;
       CHECK(EfBlobMax==EF_BLOB_MAX && BLOB_BYTES<=EF_BLOB_MAX && EfCodeBytes>6 && EfCodeBytes<=BLOB_BYTES);
+      /* The blob looks for the TSS where the loader put it, and every
+       * handler the IDT names is code the touch pass covers. */
+      CHECK(EfTssBack==(EF_P_CODE-EF_P_TSS)*EF_PAGE);
+      for (size_t i=0;i<GATE_COUNT;++i) CHECK(GATES[i].offset<EfCodeBytes);
       CHECK(BLOB[0]==0xfc && BLOB[1]==0xe8);
       memcpy(&rel,BLOB+2,4);
       const size_t all=(size_t)(6+rel);

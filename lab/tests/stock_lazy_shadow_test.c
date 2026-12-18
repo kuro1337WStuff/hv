@@ -588,9 +588,10 @@ static int run(void)
     /* ---- The assembled guest ---- */
     CHECK(BLOB_BYTES<=EF_BLOB_MAX && BLOB[0]==0xfc && GATE_COUNT==2);
     /* After CLD the blob calls its touch pass (event_guest.asm, "Size"):
-     * the last routine of its code, right before the stubs. It has no
-     * touch point to call while that routine is within a page of the
-     * first byte, so it is the RET alone, and one page holds all code. */
+     * the last routine of its code, right before the stubs. This blob has
+     * no touch point today, so the pass is the RET alone, and that is
+     * enough only while one page holds all its code. A blob that grows
+     * past that fails here and needs the walk of event_fixture_test.c. */
     { INT32 rel;
       CHECK(BLOB[1]==0xe8);
       memcpy(&rel,BLOB+2,4);
