@@ -17,9 +17,41 @@
 #include "../../firmware/stock_hypercall.h" /* identical HV_WIRE_* redefinitions in hvbench.c must compile */
 static void sim_cpuid(int regs[4], unsigned leaf);
 #define HVB_CPUID(regs, leaf) sim_cpuid((regs), (leaf)) /* the simulated guest's CPUID feature bits */
+/* Exercise resource failures without requiring a large-page privilege or a
+ * particular CPU layout. Keep the real OS events, page protections and thread. */
+static UINT64 protects;
+static HANDLE failed_peer;
+static int refuse_affinity, limit_large;
+static BOOL counted_protect(void *page, SIZE_T size, DWORD flags, DWORD *old)
+{
+    ++protects;
+    return VirtualProtect(page, size, flags, old);
+}
+static DWORD_PTR set_affinity(HANDLE thread, DWORD_PTR mask)
+{
+    if (refuse_affinity && thread != GetCurrentThread()) {
+        DuplicateHandle(GetCurrentProcess(), thread, GetCurrentProcess(), &failed_peer, SYNCHRONIZE, FALSE, 0);
+        return 0;
+    }
+    return SetThreadAffinityMask(thread, mask);
+}
+static void *allocate(void *address, SIZE_T bytes, DWORD flags, DWORD protection)
+{
+    if (limit_large && (flags & MEM_LARGE_PAGES)) {
+        if (bytes > 4096) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+        flags &= ~MEM_LARGE_PAGES;
+    }
+    return VirtualAlloc(address, bytes, flags, protection);
+}
+#define VirtualProtect counted_protect
+#define SetThreadAffinityMask set_affinity
+#define VirtualAlloc allocate
 #define main hvbench_main
 #include "../guest/hvbench.c"
 #undef main
+#undef VirtualAlloc
+#undef SetThreadAffinityMask
+#undef VirtualProtect
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
 static StockHvStats stock_wire_stats; /* names used by the STOCK_XPROF_* hook macros */
@@ -146,17 +178,27 @@ UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count)
 {
     UINT64 i;
     if (hv_present) for (i = 0; i < count; ++i) { exit_begin(0x72); exit_end(); }
+    else {
+        /* A no-op control rounded down to 0.000 ns per unit. Execute each real instruction. */
+        int regs[4];
+        UINT64 sum = 0;
+        for (i = 0; i < count; ++i) { __cpuid(regs, (int)leaf); sum += (unsigned)regs[0]; }
+        return sum;
+    }
     return count * (leaf + 6u);
 }
 UINT64 hvb_rdtsc_lfence_loop(UINT64 count)
 {
     UINT64 i;
     if (hv_present) for (i = 0; i < count; ++i) { exit_begin(0x6e); exit_end(); }
+    else for (i = 0; i < count; ++i) { _mm_lfence(); (void)__rdtsc(); }
     return 0;
 }
 UINT64 hvb_rdtscp_loop(UINT64 count)
 {
+    unsigned aux;
     if (hv_present) rdtscp_under_hv += count;
+    else while (count--) (void)__rdtscp(&aux);
     return 0;
 }
 
@@ -258,8 +300,62 @@ int main(int argc, char **argv)
     char end_line[96], temp_file[MAX_PATH + 24], *slash;
 
     if (argc == 2 && !strcmp(argv[1], "--spawn-child")) return 0; /* started by the process_spawn row */
+    if (argc == 2 && !strcmp(argv[1], "--fail-child")) return 3;
+    if (argc == 2 && !strcmp(argv[1], "--slow-child")) { Sleep(10000); return 0; }
+    CHECK(setup_spawn() == SETUP_OK);
+    CHECK(spawn_children(1, L"--fail-child", 30000) == 1);
+    CHECK(spawn_children(1, L"--slow-child", 50) == 1);
+    {   /* Read back the thread's mask after an actual affinity change, not just the saved copy. */
+        DWORD_PTR process_mask, system_mask, old, restored;
+        CHECK(GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask) && process_mask);
+        old = SetThreadAffinityMask(GetCurrentThread(), process_mask);
+        CHECK(old && setup_switch() == SETUP_OK);
+        teardown_switch();
+        restored = SetThreadAffinityMask(GetCurrentThread(), old);
+        CHECK(restored == process_mask);
+    }
+    {   /* The row may not silently use a different timer from the header. */
+        HANDLE timer = timer_create(&g_timer_high);
+        CHECK(timer); CloseHandle(timer);
+        g_timer_high = !g_timer_high;
+        CHECK(setup_timer() == SETUP_FAILED && !g_timer);
+    }
     CHECK(GetModuleFileNameA(NULL, temp_file, MAX_PATH) && (slash = strrchr(temp_file, '\\')) != NULL);
     strcpy(slash + 1, "hvbench-file.tmp");
+    {   /* A pre-existing file is neither scratch space nor ours to remove, even on setup failure. */
+        HANDLE sentinel = CreateFileA(temp_file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        DWORD n;
+        char data[4];
+        CHECK(sentinel != INVALID_HANDLE_VALUE);
+        CHECK(WriteFile(sentinel, "keep", 4, &n, NULL) && n == 4);
+        CHECK(setup_file() == SETUP_FAILED);
+        CloseHandle(sentinel);
+        CHECK(setup_file() == SETUP_FAILED);
+        file_close();
+        sentinel = CreateFileA(temp_file, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        CHECK(sentinel != INVALID_HANDLE_VALUE && ReadFile(sentinel, data, 4, &n, NULL) && n == 4);
+        CHECK(!memcmp(data, "keep", 4));
+        CloseHandle(sentinel);
+        CHECK(DeleteFileA(temp_file));
+    }
+    CHECK(setup_protect() == SETUP_OK);
+    CHECK(!work_protect(64) && protects == 64);
+    teardown_protect();
+    refuse_affinity = 1;
+    CHECK(setup_switch() == SETUP_FAILED && failed_peer && WaitForSingleObject(failed_peer, 0) == WAIT_OBJECT_0);
+    CloseHandle(failed_peer);
+    refuse_affinity = 0;
+    {   /* One page succeeds, the next calibration step cannot allocate two. */
+        Workload large = { "mem_first_touch_large_page", "page", 0, work_touch_large,
+                           prepare_large, cleanup_mem, 1, 2, 0, 0, 0, 0 };
+        g_log = tmpfile();
+        CHECK(g_log);
+        limit_large = 1; g_large_page = 4096; g_qpc_hz = 10000000;
+        CHECK(measure(&large, 0, 10000, 1) && !g_fail);
+        rewind(g_log);
+        CHECK(fgets(log_text, sizeof log_text, g_log) && strstr(log_text, "status=unsupported reason=large_pages_error_8"));
+        fclose(g_log); g_log = NULL; limit_large = 0;
+    }
 
     {   /* the chase rows' successor table is one cycle through every node: a walk returns to its
          * start after exactly as many loads as there are nodes, and not before */
@@ -415,6 +511,16 @@ int main(int argc, char **argv)
     snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=FAIL arm=hv profile=off workloads=%u ", table);
     CHECK(line_of(end_line));
 
+    {   /* One failed timed unit, no calibration. Its check must also count as an error. */
+        Workload ping = { "hypercall_ping", "request", 0, work_ping, 0, 0, 1, 1, 0, 0, 1, 1 };
+        g_log = tmpfile(); g_fail = 0;
+        CHECK(g_log && wire_establish() == WIRE_OK);
+        lose_count_at = wire_calls + 1;
+        CHECK(measure(&ping, 0, 1, 1) && g_fail);
+        rewind(g_log);
+        CHECK(fgets(log_text, sizeof log_text, g_log) && strstr(log_text, "errors=1 calib_units=0"));
+        fclose(g_log); g_log = NULL; lose_count_at = 0;
+    }
     /* ---- slot 33 refused (profile compiled out below): falls back to a timing pass, same end marker ---- */
     slot33_refused = 1;
     CHECK(run_bench(log_path, 1, 0, 0) == 0);

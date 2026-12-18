@@ -2,7 +2,7 @@
 rem Builds build\hvbench.exe (Windows x64 user mode, static CRT) from
 rem lab\guest\hvbench.asm and lab\guest\hvbench.c. Toolchain lookup and
 rem flags match lab\guest\build_hvwire.cmd. The program prints the commit it
-rem was built from (rev=, 12 hex digits; "-dirty" when lab\guest or the wire
+rem was built from (rev=, at least 12 hex digits; "-dirty" when lab\guest or the wire
 rem header differs from that commit; "unknown" outside a git checkout), so
 rem the result tools can refuse to pool runs of different builds.
 setlocal

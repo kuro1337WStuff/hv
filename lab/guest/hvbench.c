@@ -114,7 +114,7 @@ UINT64 hvb_rdtsc_lfence_loop(UINT64 count);
 UINT64 hvb_rdtscp_loop(UINT64 count);
 
 /** Source revision this program was built from: build_hvbench.cmd passes the
- * commit (12 hex digits, "-dirty" when lab\guest differs from it). It is
+ * commit (at least 12 hex digits, "-dirty" for modified inputs). It is
  * printed in HVBENCH_RUN so that runs of different builds are not pooled. */
 #ifndef HVBENCH_REV
 #define HVBENCH_REV "unknown"
@@ -402,7 +402,7 @@ static __declspec(noinline) UINT64 work_protect(UINT64 calls)
         failed += !VirtualProtect((void *)g_protect_page, 4096, (i & 1) ? PAGE_READWRITE : PAGE_READONLY, &old);
         failed += g_protect_page[0] != 1;
     }
-    failed += !VirtualProtect((void *)g_protect_page, 4096, PAGE_READWRITE, &old);
+    /* Every batch is even, so the final unit already restored read/write. */
     return failed;
 }
 
@@ -453,6 +453,7 @@ static __declspec(noinline) UINT64 work_switch_thread(UINT64 units)
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
 static HANDLE g_timer;
+static int g_timer_high;
 static HANDLE timer_create(int *high_resolution)
 {
     HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -463,7 +464,12 @@ static int setup_timer(void)
 {
     int high;
     g_timer = timer_create(&high);
-    return g_timer ? SETUP_OK : SETUP_FAILED;
+    if (!g_timer) return SETUP_FAILED;
+    if (high != g_timer_high) {
+        CloseHandle(g_timer); g_timer = NULL;
+        return SETUP_FAILED; /* do not time a different timer than the run header advertises */
+    }
+    return SETUP_OK;
 }
 static void teardown_timer(void) { if (g_timer) CloseHandle(g_timer); g_timer = NULL; }
 static __declspec(noinline) UINT64 work_timer_arm_cancel(UINT64 units)
@@ -498,16 +504,20 @@ static DWORD_PTR g_switch_old_mask;
 static DWORD WINAPI switch_peer(LPVOID unused)
 {
     (void)unused;
-    WaitForSingleObject(g_switch_peer, INFINITE);
-    while (!g_switch_stop) SignalObjectAndWait(g_switch_here, g_switch_peer, INFINITE, FALSE);
+    if (WaitForSingleObject(g_switch_peer, INFINITE) != WAIT_OBJECT_0) return 1;
+    while (!InterlockedCompareExchange(&g_switch_stop, 0, 0))
+        if (SignalObjectAndWait(g_switch_here, g_switch_peer, INFINITE, FALSE) != WAIT_OBJECT_0) return 1;
     return 0;
 }
 static void teardown_switch(void)
 {
     if (g_switch_thread) {
-        g_switch_stop = 1;
+        DWORD code;
+        InterlockedExchange(&g_switch_stop, 1);
         SetEvent(g_switch_peer);
-        WaitForSingleObject(g_switch_thread, 5000);
+        /* Even a peer whose affinity could not be set must exit before its events close. */
+        WaitForSingleObject(g_switch_thread, INFINITE);
+        if (!GetExitCodeThread(g_switch_thread, &code) || code) g_fail = 1;
         CloseHandle(g_switch_thread);
     }
     if (g_switch_here) CloseHandle(g_switch_here);
@@ -523,8 +533,8 @@ static int setup_switch(void)
     g_switch_here = CreateEventW(NULL, FALSE, FALSE, NULL);
     g_switch_peer = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (g_switch_old_mask && g_switch_here && g_switch_peer)
-        g_switch_thread = CreateThread(NULL, 0, switch_peer, NULL, CREATE_SUSPENDED, NULL);
-    if (!g_switch_thread || !SetThreadAffinityMask(g_switch_thread, mask) || ResumeThread(g_switch_thread) == (DWORD)-1) {
+        g_switch_thread = CreateThread(NULL, 0, switch_peer, NULL, 0, NULL);
+    if (!g_switch_thread || !SetThreadAffinityMask(g_switch_thread, mask)) {
         teardown_switch();
         return SETUP_FAILED;
     }
@@ -532,9 +542,9 @@ static int setup_switch(void)
 }
 static __declspec(noinline) UINT64 work_switch(UINT64 roundtrips)
 {
-    UINT64 failed = 0;
-    while (roundtrips--) failed += SignalObjectAndWait(g_switch_peer, g_switch_here, 5000, FALSE) != WAIT_OBJECT_0;
-    return failed;
+    while (roundtrips--)
+        if (SignalObjectAndWait(g_switch_peer, g_switch_here, 5000, FALSE) != WAIT_OBJECT_0) return 1;
+    return 0;
 }
 
 /* process_spawn: CreateProcess of this program with the single argument
@@ -547,24 +557,29 @@ static int exe_path(void)
     return n > 0 && n < MAX_PATH;
 }
 static int setup_spawn(void) { return exe_path() ? SETUP_OK : SETUP_FAILED; }
-static __declspec(noinline) UINT64 work_spawn(UINT64 processes)
+static UINT64 spawn_children(UINT64 processes, const WCHAR *mode, DWORD timeout)
 {
-    UINT64 failed = 0;
     while (processes--) {
         STARTUPINFOW startup;
         PROCESS_INFORMATION child;
         DWORD code = 1;
         memset(&startup, 0, sizeof startup); startup.cb = sizeof startup;
-        _snwprintf(g_child_command, sizeof g_child_command / sizeof g_child_command[0], L"\"%ls\" --spawn-child", g_exe);
-        if (!CreateProcessW(g_exe, g_child_command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &child)) {
-            ++failed;
-            continue;
-        }
-        failed += WaitForSingleObject(child.hProcess, 30000) != WAIT_OBJECT_0 ||
-                  !GetExitCodeProcess(child.hProcess, &code) || code != 0;
+        _snwprintf(g_child_command, sizeof g_child_command / sizeof g_child_command[0], L"\"%ls\" %ls", g_exe, mode);
+        if (!CreateProcessW(g_exe, g_child_command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &child))
+            return 1;
+        if (WaitForSingleObject(child.hProcess, timeout) != WAIT_OBJECT_0) {
+            /* Only our own short-lived child. Reap it before leaving this failed batch. */
+            TerminateProcess(child.hProcess, 1);
+            WaitForSingleObject(child.hProcess, INFINITE);
+        } else if (!GetExitCodeProcess(child.hProcess, &code)) code = 1;
         CloseHandle(child.hThread); CloseHandle(child.hProcess);
+        if (code) return 1;
     }
-    return failed;
+    return 0;
+}
+static __declspec(noinline) UINT64 work_spawn(UINT64 processes)
+{
+    return spawn_children(processes, L"--spawn-child", 30000);
 }
 
 /* file_write_unbuffered / file_read_unbuffered: one file, hvbench-file.tmp,
@@ -574,14 +589,13 @@ static __declspec(noinline) UINT64 work_spawn(UINT64 processes)
  * buffer, wrapping at the end. Setup writes the whole file once, so a timed
  * write overwrites allocated, valid data and a timed read finds on disk
  * what it verifies. Each block starts with its own index; a read checks it.
- * The file is deleted when the read row or the program ends.
+ * Only a new file is accepted. Its exclusive handle owns its lifetime,
+ * including between the two rows; closing that handle deletes that file.
  * check = failed or short transfers, plus blocks with the wrong index. */
 #define FILE_MIB 8u
-static WCHAR g_file_path[MAX_PATH + 24];
 static HANDLE g_file = INVALID_HANDLE_VALUE;
 static UINT8 *g_block;
 static UINT64 g_file_block;
-static int g_file_filled; /* this process wrote the whole file */
 
 static void file_close(void)
 {
@@ -589,12 +603,6 @@ static void file_close(void)
     g_file = INVALID_HANDLE_VALUE;
     if (g_block) VirtualFree(g_block, 0, MEM_RELEASE);
     g_block = NULL;
-}
-static void file_delete(void)
-{
-    file_close();
-    if (g_file_path[0]) DeleteFileW(g_file_path);
-    g_file_filled = 0;
 }
 static int file_transfer(int write, UINT64 block)
 {
@@ -612,26 +620,23 @@ static int file_transfer(int write, UINT64 block)
 }
 static int setup_file(void)
 {
-    WCHAR *slash;
+    WCHAR path[MAX_PATH + 24], *slash;
     UINT64 block;
+    g_file_block = 0;
+    if (g_file != INVALID_HANDLE_VALUE) return FlushFileBuffers(g_file) ? SETUP_OK : SETUP_FAILED;
     if (!exe_path()) return SETUP_FAILED;
-    wcscpy(g_file_path, g_exe);
-    slash = wcsrchr(g_file_path, L'\\');
-    wcscpy(slash ? slash + 1 : g_file_path, L"hvbench-file.tmp");
+    wcscpy(path, g_exe);
+    slash = wcsrchr(path, L'\\');
+    wcscpy(slash ? slash + 1 : path, L"hvbench-file.tmp");
     g_block = VirtualAlloc(NULL, MIB, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!g_block) return SETUP_FAILED;
     memset(g_block, 0x5a, MIB);
-    /* a file this process did not write (left by a run that was cut short) is replaced */
-    g_file = CreateFileW(g_file_path, GENERIC_READ | GENERIC_WRITE, 0, NULL, g_file_filled ? OPEN_EXISTING : CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING, NULL);
+    g_file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                         FILE_FLAG_NO_BUFFERING | FILE_FLAG_DELETE_ON_CLOSE, NULL);
     if (g_file == INVALID_HANDLE_VALUE) { file_close(); return SETUP_FAILED; }
-    if (!g_file_filled) {
-        for (block = 0; block < FILE_MIB; ++block)
-            if (!file_transfer(1, block)) { file_delete(); return SETUP_FAILED; }
-        if (!FlushFileBuffers(g_file)) { file_delete(); return SETUP_FAILED; }
-        g_file_filled = 1;
-    }
-    g_file_block = 0;
+    for (block = 0; block < FILE_MIB; ++block)
+        if (!file_transfer(1, block)) { file_close(); return SETUP_FAILED; }
+    if (!FlushFileBuffers(g_file)) { file_close(); return SETUP_FAILED; }
     return SETUP_OK;
 }
 static UINT64 file_work(int write, UINT64 mib)
@@ -766,8 +771,8 @@ static Workload workloads[] = {
     { "mem_dense_chase_64mib",      "access",    1, work_chase, 0, 0, 4096, 1u << 28, setup_chase_64, buffer_teardown, 0, 0 },
     { "mem_dense_chase_256mib",     "access",    1, work_chase, 0, 0, 4096, 1u << 28, setup_chase_256, buffer_teardown, 0, 0 },
     { "process_spawn",              "process",   1, work_spawn, 0, 0, 1, 16, setup_spawn, 0, 1, 0 },
-    { "file_write_unbuffered",      "MiB",       1, work_file_write, 0, 0, 1, 64, setup_file, file_close, 1, 0 },
-    { "file_read_unbuffered",       "MiB",       1, work_file_read, 0, 0, 1, 64, setup_file, file_delete, 1, 0 },
+    { "file_write_unbuffered",      "MiB",       1, work_file_write, 0, 0, 1, 64, setup_file, 0, 1, 0 },
+    { "file_read_unbuffered",       "MiB",       1, work_file_read, 0, 0, 1, 64, setup_file, file_close, 1, 0 },
     { "mem_first_touch_large_page", "page",      0, work_touch_large, prepare_large, cleanup_mem, 1, 64, setup_large, 0, 0, 0 },
     { "hypercall_ping",             "request",   0, work_ping, 0, 0, 1, 64, 0, 0, 1, 1 },
     { "idle_sleep",                 "ms",        0, work_sleep, 0, 0, 1000, 1000, 0, 0, 0, 0 },
@@ -788,7 +793,8 @@ static int run_batch(const Workload *w, UINT64 units, Batch *batch)
     if (w->cleanup) w->cleanup();
     batch->qpc = (UINT64)(q1.QuadPart - q0.QuadPart);
     batch->tsc = t1 - t0;
-    return 1;
+    /* No further calibration or timing after a failed child or peer handoff. */
+    return !batch->check || (w->run != work_spawn && w->run != work_switch);
 }
 
 static double qpc_ns(UINT64 ticks) { return (double)ticks * 1e9 / (double)g_qpc_hz; }
@@ -866,11 +872,7 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
 
     if (w->hv_only && g_wire != WIRE_OK) ready = unsupported("no_hypervisor", 0);
     else if (w->setup) ready = w->setup();
-    if (ready == SETUP_UNSUPPORTED) { /* this machine cannot run the row: reported, not a failure */
-        emit("HVBENCH v=1 workload=%s index=%u unit=%s ratio=%d status=unsupported reason=%s\n", w->name, index,
-             w->unit, w->ratio, g_reason);
-        return 1;
-    }
+    if (ready == SETUP_UNSUPPORTED) goto unavailable;
     if (ready != SETUP_OK) goto skipped;
     if (w->min_units == w->max_units) batches = 1;
     else for (;;) { /* calibration, outside the profile window */
@@ -913,7 +915,17 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
                   qpc, &rax);
     }
     return 1;
+unavailable:
+    emit("HVBENCH v=1 workload=%s index=%u unit=%s ratio=%d status=unsupported reason=%s\n", w->name, index,
+         w->unit, w->ratio, g_reason);
+    return 1;
 skipped:
+    /* One large page at setup does not guarantee a whole batch later. A failed
+     * prepare has no allocation to free, and no partial timing is a result. */
+    if (ready == SETUP_OK && w->prepare == prepare_large) {
+        unsupported("large_pages_error", GetLastError());
+        goto unavailable;
+    }
     if (ready == SETUP_OK && w->teardown) w->teardown();
     emit("HVBENCH v=1 workload=%s index=%u unit=%s status=skipped\n", w->name, index, w->unit);
     g_fail = 1;
@@ -946,7 +958,6 @@ int main(int argc, char **argv)
     SYSTEM_INFO system;
     MEMORYSTATUSEX memory;
     char windows[40] = "unknown";
-    int timer_high = 0;
 
     if (argc == 2 && !strcmp(argv[1], "--spawn-child")) return 0; /* the child of process_spawn */
     for (a = 1; a < argc; ++a) {
@@ -982,7 +993,7 @@ int main(int argc, char **argv)
         HMODULE ntdll = GetModuleHandleA("ntdll.dll");
         RtlGetVersionFn get = ntdll ? (RtlGetVersionFn)(void *)GetProcAddress(ntdll, "RtlGetVersion") : NULL;
         RTL_OSVERSIONINFOW version;
-        HANDLE timer = timer_create(&timer_high);
+        HANDLE timer = timer_create(&g_timer_high);
         memset(&version, 0, sizeof version); version.dwOSVersionInfoSize = sizeof version;
         if (get && get(&version) == 0)
             snprintf(windows, sizeof windows, "%lu.%lu.%lu", version.dwMajorVersion, version.dwMinorVersion,
@@ -1007,7 +1018,7 @@ int main(int argc, char **argv)
          system.dwNumberOfProcessors, (UINT64)GetTickCount64(), vendor, (unsigned)r[0],
          hv_vendor[0] ? hv_vendor : "none", exits_start, HVBENCH_REV,
          (unsigned)(sizeof workloads / sizeof workloads[0]), windows, (UINT64)(memory.ullTotalPhys >> 20),
-         timer_high ? "high_resolution" : "clock_tick");
+         g_timer_high ? "high_resolution" : "clock_tick");
     if (g_wire == WIRE_REJECTED || (g_wire == WIRE_OK && !counted)) g_fail = 1; /* answered, then refused */
     if (g_profile) print_window("__at_start__", 0, read_window(0, g_reestablished));
 
@@ -1035,7 +1046,7 @@ int main(int argc, char **argv)
              read_cost.qpc, g_qpc_hz, qpc_ns(read_cost.qpc), read_cost.tsc);
         if (!wire_call(0, STOCK_XPROF_OP_DUMP, HVBENCH_MARK_END, 0, &rax)) g_fail = 1;
     }
-    file_delete(); /* the file rows' file, when --only left it behind */
+    file_close(); /* --only file_write_unbuffered has no read row to close the file */
     if (g_wire == WIRE_OK && !wire_op(HV_WIRE_SLOT_DIAG, 0, 0, 0, &exits_end, 1)) g_fail = 1;
     if (!done) g_fail = 1;
     /* wire_requests counts the retire that follows this line */
