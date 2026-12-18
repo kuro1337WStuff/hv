@@ -1,10 +1,13 @@
 /* Host end-to-end test of the guest benchmark's hypervisor arm: the real
- * lab/guest/hvbench.c is compiled into this program and its three assembly
+ * lab/guest/hvbench.c is compiled into this program and its four assembly
  * entry points are replaced by a simulated guest/hypervisor boundary that
  * drives the real wire dispatcher and the real exit-profile hooks (host
  * TSC). No VM, SVM or privileged instruction; CPUID and RDTSC "exits" are
  * simulated calls. Also covers the no-hypervisor arm and a session that
- * another client replaces mid-run. */
+ * another client replaces mid-run. The rows that call Windows (timers,
+ * threads, files, a child process, 256 MiB of memory) do so for real on
+ * this workstation: the file rows write hvbench-file.tmp beside this
+ * program and process_spawn starts this program with --spawn-child. */
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -12,6 +15,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../firmware/stock_hypercall.h" /* identical HV_WIRE_* redefinitions in hvbench.c must compile */
+static void sim_cpuid(int regs[4], unsigned leaf);
+#define HVB_CPUID(regs, leaf) sim_cpuid((regs), (leaf)) /* the simulated guest's CPUID feature bits */
 #define main hvbench_main
 #include "../guest/hvbench.c"
 #undef main
@@ -25,6 +30,17 @@ static char serial[1 << 20];
 static size_t serial_len;
 static int hv_present, slot33_refused;
 static UINT64 steal_at, refuse_from, wire_calls, last_count_rcx, accepted_receipts;
+static UINT64 lose_count_at;  /* wire request from which two slot-32 requests in a row are refused */
+static unsigned lose_counts;
+static UINT64 rdtscp_under_hv; /* RDTSCP executed although the virtual CPU does not offer it (#UD on the bench) */
+
+/* The virtual CPU of the lab hypervisor does not offer RDTSCP (firmware/stock_cpu_exit.h):
+ * CPUID Fn8000_0001_EDX[27] reads 0 under the simulated hypervisor. */
+static void sim_cpuid(int regs[4], unsigned leaf)
+{
+    __cpuid(regs, (int)leaf);
+    if (hv_present && leaf == 0x80000001u) regs[3] &= ~(1 << 27);
+}
 static UINT64 spoil_log_at;   /* wire request at which one write to the benchmark's log file fails */
 static const char *bench_log; /* the running benchmark's log file */
 static int retire_after_end;  /* at the retire request that file, read back from disk, already ended the run */
@@ -101,7 +117,12 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
         }
         if (++wire_calls == steal_at) { session.tag ^= 1; } /* another client took the single session */
         if (wire_calls == spoil_log_at) lose_one_log_write();
+        if (lose_count_at && wire_calls == lose_count_at) lose_counts = 2;
         exit_begin(0x72);
+        if (lose_counts && rcx >> 58 == HV_WIRE_SLOT_DIAG) {
+            /* a count request and its retry after the re-establish are both refused */
+            --lose_counts; ++stock_wire_stats.wire_requests; r10 = HV_WIRE_REJECTED; rax = HV_WIRE_FAILURE;
+        } else
         if ((slot33_refused || (refuse_from && wire_calls >= refuse_from)) && rcx >> 58 == HV_WIRE_SLOT_EXIT_PROFILE) {
             /* a hypervisor built with HV_WITH_EXIT_PROFILE=0: consumed, REJECTED, nothing else changes */
             ++stock_wire_stats.wire_requests; r10 = HV_WIRE_REJECTED; rax = HV_WIRE_FAILURE;
@@ -133,6 +154,11 @@ UINT64 hvb_rdtsc_lfence_loop(UINT64 count)
     if (hv_present) for (i = 0; i < count; ++i) { exit_begin(0x6e); exit_end(); }
     return 0;
 }
+UINT64 hvb_rdtscp_loop(UINT64 count)
+{
+    if (hv_present) rdtscp_under_hv += count;
+    return 0;
+}
 
 static int run_bench(const char *log_path, int present, UINT64 steal, const char *mode)
 {
@@ -148,6 +174,7 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     g_log = NULL; g_seq = 0; g_requests = 0; g_wire = WIRE_NOHV; g_fail = 0; g_profile = 0; g_reestablished = 0;
     remove(log_path);
     bench_log = log_path; retire_after_end = 0;
+    lose_counts = 0; rdtscp_under_hv = 0;
     exit_end(); /* first guest entry */
     rc = hvbench_main(mode ? 6 : 5, argv);
     f = fopen(log_path, "rb");
@@ -178,6 +205,19 @@ static unsigned count_of(const char *text, const char *needle)
     for (text = strstr(text, needle); text; text = strstr(text + 1, needle)) ++n;
     return n;
 }
+/* Accepted slot-32 (exit count) receipts on the simulated serial log. */
+static unsigned count_receipts(void)
+{
+    unsigned n = 0;
+    const char *at;
+    for (at = strstr(serial, "HV:WIRE:RCX="); at; at = strstr(at + 1, "HV:WIRE:RCX=")) {
+        unsigned long long rcx = 0, r10 = 0;
+        if (sscanf(at, "HV:WIRE:RCX=%llx:R10=%llx", &rcx, &r10) == 2 && rcx >> 58 == HV_WIRE_SLOT_DIAG &&
+            r10 == HV_WIRE_ACCEPTED) ++n;
+    }
+    return n;
+}
+static int file_exists(const char *path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
 
 /* Optional argument: a directory that receives the simulated logs, so the
  * result parser can be run on the real program's output:
@@ -212,13 +252,44 @@ enum {
 int main(int argc, char **argv)
 {
     const char *log_path = "build\\hvbench_wire_test.log", *line, *fixtures = argc > 1 ? argv[1] : 0;
-    UINT64 units, count, total, sum, rows, cycles, v, host, guest, ser, fast_count, fast_cycles, elapsed;
+    UINT64 units, count, total, sum, rows, cycles, v, host, guest, ser, fast_count, fast_cycles, elapsed, pings;
+    const unsigned table = (unsigned)(sizeof workloads / sizeof workloads[0]); /* rows of the benchmark */
+    unsigned unsupported_rows, measured;
+    char end_line[96], temp_file[MAX_PATH + 24], *slash;
+
+    if (argc == 2 && !strcmp(argv[1], "--spawn-child")) return 0; /* started by the process_spawn row */
+    CHECK(GetModuleFileNameA(NULL, temp_file, MAX_PATH) && (slash = strrchr(temp_file, '\\')) != NULL);
+    strcpy(slash + 1, "hvbench-file.tmp");
+
+    {   /* the chase rows' successor table is one cycle through every node: a walk returns to its
+         * start after exactly as many loads as there are nodes, and not before */
+        static UINT8 nodes[1024 * 64];
+        UINT64 at = 0, steps = 0;
+        chase_build(nodes, 1024);
+        do { at = *(UINT64 *)(nodes + (at << 6)); ++steps; } while (at && steps <= 1024);
+        CHECK(steps == 1024);
+    }
 
     /* ---- hypervisor arm ---- */
     CHECK(run_bench(log_path, 1, 0, 0) == 0);
     CHECK(save(fixtures, "hvbench-sim-hv.txt", log_text) && save(fixtures, "hvbench-sim-serial.txt", serial));
     CHECK(line_of("HVBENCH_RUN v=1 arm=hv wire=accepted profile=on "));
-    CHECK(line_of("HVBENCH_END v=1 result=PASS arm=hv profile=on workloads=8 "));
+    /* every row of the table is accounted for: measured, or unsupported with a reason. RDTSCP is
+     * not in the virtual CPU, so that row is never executed there; large pages depend on this
+     * workstation's account, so that row is either */
+    unsupported_rows = count_of(log_text, " status=unsupported reason=");
+    measured = table - unsupported_rows;
+    CHECK(line_of("HVBENCH v=1 workload=rdtscp index=7 unit=op ratio=1 status=unsupported "
+                  "reason=cpuid_80000001_edx27_clear\r\n") && rdtscp_under_hv == 0);
+    CHECK(unsupported_rows == 1u + (line_of("workload=mem_first_touch_large_page index=25 unit=page ratio=0 "
+                                            "status=unsupported reason=") != NULL));
+    CHECK(!strstr(log_text, "status=skipped") && count_of(log_text, " errors=0 ") == measured);
+    CHECK(!file_exists(temp_file)); /* the file rows removed their file */
+    snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=PASS arm=hv profile=on workloads=%u ", table);
+    CHECK(line_of(end_line));
+    line = line_of("HVBENCH_RUN v=1 ");
+    CHECK(field(line, "rows", &v) && v == table && strstr(line, " rev=unknown ") && strstr(line, " windows=") &&
+          field(line, "mem_mb", &v) && v);
     /* the serial end marker (retire) is not sent before the complete log is in the file */
     CHECK(retire_after_end && accepted_receipts == wire_calls);
     line = line_of("HVBENCH_END v=1 ");
@@ -228,10 +299,18 @@ int main(int argc, char **argv)
     CHECK(field(line, "hv_exits_start", &v) && v == 2); /* establish + this count */
     line = line_of("HVBENCH_END v=1 ");
     CHECK(field(line, "hv_exits_end", &v) && v == stock_wire_stats.exits - 1); /* the retire came after it */
-    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == 9); /* 8 workloads + wire_xprof_read */
-    CHECK(count_of(log_text, "HVBENCH_XPROF v=1 ") == 10);     /* at_start, 8 deltas, at_end */
-    CHECK(count_of(log_text, " status=ok ") == 10 && count_of(log_text, " sum=ok ") == 10 &&
-          count_of(log_text, " tiling=ok ") == 10 && !strstr(log_text, "MISMATCH"));
+    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == table + 1); /* the table + wire_xprof_read */
+    CHECK(count_of(log_text, "HVBENCH_XPROF v=1 ") == measured + 2);   /* at_start, one delta per measured row, at_end */
+    CHECK(count_of(log_text, " status=ok ") == measured + 2 && count_of(log_text, " sum=ok ") == measured + 2 &&
+          count_of(log_text, " tiling=ok ") == measured + 2 && !strstr(log_text, "MISMATCH"));
+    /* hypercall_ping: every request is one CPUID exit in its window and one accepted slot-32
+     * receipt; calibration requests are outside the window and are in calib_units */
+    line = line_of("HVBENCH v=1 workload=hypercall_ping index=26 unit=request ratio=0 ");
+    CHECK(field(line, "units", &units) && units && field(line, "calib_units", &pings) && pings);
+    pings += units;
+    CHECK(count_receipts() == pings + 2); /* + the first and the final count */
+    line = line_of("HVBENCH_XEXIT v=1 workload=hypercall_ping window=delta exitcode=0x72 ");
+    CHECK(field(line, "count", &count) && count == units);
     /* cpuid window: exactly the timed CPUIDs, the two wire requests excluded */
     line = line_of("HVBENCH v=1 workload=cpuid_leaf0 ");
     CHECK(field(line, "units", &units) && units >= 3 * 16);
@@ -265,8 +344,8 @@ int main(int argc, char **argv)
     line = line_of("HVBENCH_XPROF v=1 workload=compute_splitmix window=delta ");
     CHECK(field(line, "total_exits", &total) && total == 0 && field(line, "rows", &rows) && rows == 0);
     CHECK(!line_of("HVBENCH_XEXIT v=1 workload=compute_splitmix "));
-    /* serial side: one NOTE per workload, one final dump whose SUM equals TOTAL */
-    CHECK(count_of(serial, "HV:XPROF:NOTE:M=") == 8);
+    /* serial side: one NOTE per measured workload, one final dump whose SUM equals TOTAL */
+    CHECK(count_of(serial, "HV:XPROF:NOTE:M=") == measured);
     CHECK(count_of(serial, "HV:XPROF:BEGIN:") == 1 && strstr(serial, ":MARK=0048564245454E44:"));
     line = strstr(serial, "HV:XPROF:BEGIN:");
     CHECK(sscanf(strstr(line, ":TOTAL="), ":TOTAL=%llx:SUM=%llx", &total, &sum) == 2 && total == sum && total);
@@ -287,45 +366,70 @@ int main(int argc, char **argv)
     /* ---- the single session is replaced between two windows (at the first NOTE):
      *      one re-establish, one retry, run complete ---- */
     CHECK(run_bench(log_path, 1, REQ_FIRST_NOTE, 0) == 0);
-    CHECK(line_of("HVBENCH_END v=1 result=PASS arm=hv profile=on workloads=8 "));
-    CHECK(count_of(log_text, " status=ok ") == 10 && count_of(log_text, " sum=ok ") == 10);
+    CHECK(line_of(end_line));
+    CHECK(count_of(log_text, " status=ok ") == measured + 2 && count_of(log_text, " sum=ok ") == measured + 2);
     CHECK(stock_wire_stats.session_gen == 2 && g_reestablished == 1);
 
     /* ---- replaced inside a window (at a READ of the cpuid_leaf1 window): that window
      *      may hold another client's exits or latch, so it is not reported as ok and the run fails ---- */
     CHECK(run_bench(log_path, 1, REQ_CPUID1_META_READ, 0) == 1);
     CHECK(line_of("HVBENCH_XPROF v=1 workload=cpuid_leaf1 window=delta status=session_replaced "));
-    CHECK(count_of(log_text, " status=ok ") == 9 && count_of(log_text, "status=session_replaced") == 1);
-    CHECK(line_of("HVBENCH_END v=1 result=FAIL arm=hv profile=on workloads=8 "));
+    CHECK(count_of(log_text, " status=ok ") == measured + 1 && count_of(log_text, "status=session_replaced") == 1);
+    snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=FAIL arm=hv profile=on workloads=%u ", table);
+    CHECK(line_of(end_line));
 
     /* ---- slot 33 starts refusing after the run began: failed windows are FAIL, never a silent PASS ---- */
     refuse_from = REQ_CPUID0_MARK;
     CHECK(run_bench(log_path, 1, 0, 0) == 1);
     refuse_from = 0;
-    CHECK(count_of(log_text, "status=mark_failed") == 7 && line_of("workload=__at_end__ window=total status=rejected "));
-    CHECK(line_of("HVBENCH_END v=1 result=FAIL arm=hv profile=on workloads=8 "));
-    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == 9); /* the timing lines are still all there */
+    CHECK(count_of(log_text, "status=mark_failed") == measured - 1 &&
+          line_of("workload=__at_end__ window=total status=rejected "));
+    CHECK(line_of(end_line));
+    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == table + 1); /* the timing lines are still all there */
 
     /* ---- timing pass under the hypervisor: no slot-33 request, no profile output, own end marker ---- */
     CHECK(run_bench(log_path, 1, 0, "--no-profile") == 0);
     CHECK(save(fixtures, "hvbench-sim-hv-timing.txt", log_text) && save(fixtures, "hvbench-sim-serial-timing.txt", serial));
     CHECK(line_of("HVBENCH_RUN v=1 arm=hv wire=accepted profile=off "));
-    CHECK(line_of("HVBENCH_END v=1 result=PASS arm=hv profile=off workloads=8 wire_requests=4 "));
-    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == 8 && !strstr(log_text, "HVBENCH_X"));
-    CHECK(!strstr(serial, "HV:XPROF") && count_of(serial, "HV:WIRE:RCX=") == 4);
-    CHECK(strstr(serial, "HV:WIRE:RCX=8000002000000000:R10=4856523341435054:RAX="));
+    /* establish, count, the pings, count, retire: the final count's sequence number is 2 + pings */
+    line = line_of("HVBENCH v=1 workload=hypercall_ping ");
+    CHECK(field(line, "units", &units) && field(line, "calib_units", &pings));
+    pings += units;
+    snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=PASS arm=hv profile=off workloads=%u wire_requests=%llu ",
+             table, pings + 4);
+    CHECK(line_of(end_line));
+    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == table && !strstr(log_text, "HVBENCH_X"));
+    CHECK(!strstr(serial, "HV:XPROF") && count_of(serial, "HV:WIRE:RCX=") == pings + 4);
     CHECK(!stock_exit_profile.marked && !stock_exit_profile.latched && !stock_exit_profile.serial_request);
-    CHECK(accepted_receipts == 4 && last_count_rcx == 0x8000002000000000ull && !session.valid);
+    CHECK(accepted_receipts == pings + 4 && last_count_rcx == stock_wire_pack(HV_WIRE_SLOT_DIAG, (UINT32)pings + 2, 0) &&
+          !session.valid);
     CHECK(retire_after_end);
+
+    /* ---- one ping is refused twice (the request and its retry): that row reports the failed
+     *      unit and the run is a FAIL, not a row with a smaller count ---- */
+    lose_count_at = 5; /* establish, count, two pings, then this one */
+    CHECK(run_bench(log_path, 1, 0, "--no-profile") == 1);
+    lose_count_at = 0;
+    line = line_of("HVBENCH v=1 workload=hypercall_ping ");
+    CHECK(field(line, "errors", &v) && v == 1 && count_of(log_text, " errors=0 ") == measured - 1);
+    snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=FAIL arm=hv profile=off workloads=%u ", table);
+    CHECK(line_of(end_line));
 
     /* ---- slot 33 refused (profile compiled out below): falls back to a timing pass, same end marker ---- */
     slot33_refused = 1;
     CHECK(run_bench(log_path, 1, 0, 0) == 0);
     slot33_refused = 0;
     CHECK(line_of("HVBENCH_RUN v=1 arm=hv wire=accepted profile=unavailable "));
-    CHECK(line_of("HVBENCH_END v=1 result=PASS arm=hv profile=unavailable workloads=8 wire_requests=5 "));
-    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == 8 && !strstr(log_text, "HVBENCH_X") && !strstr(serial, "HV:XPROF"));
-    CHECK(accepted_receipts == 4 && last_count_rcx == 0x8000002000000000ull && stock_wire_stats.session_gen == 1);
+    line = line_of("HVBENCH v=1 workload=hypercall_ping ");
+    CHECK(field(line, "units", &units) && field(line, "calib_units", &pings));
+    pings += units;
+    snprintf(end_line, sizeof end_line,
+             "HVBENCH_END v=1 result=PASS arm=hv profile=unavailable workloads=%u wire_requests=%llu ", table, pings + 5);
+    CHECK(line_of(end_line));
+    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == table && !strstr(log_text, "HVBENCH_X") &&
+          !strstr(serial, "HV:XPROF"));
+    CHECK(accepted_receipts == pings + 4 && last_count_rcx == stock_wire_pack(HV_WIRE_SLOT_DIAG, (UINT32)pings + 2, 0) &&
+          stock_wire_stats.session_gen == 1);
 
     /* ---- a log that cannot be opened: FAIL before the first wire request, so no end marker
      *      can appear on the serial port for a run whose log does not exist ---- */
@@ -347,8 +451,21 @@ int main(int argc, char **argv)
     CHECK(run_bench(log_path, 0, 0, 0) == 0);
     CHECK(save(fixtures, "hvbench-sim-nohv.txt", log_text));
     CHECK(line_of("HVBENCH_RUN v=1 arm=nohv wire=nohv profile=off "));
-    CHECK(line_of("HVBENCH_END v=1 result=PASS arm=nohv profile=off workloads=8 "));
-    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == 8 && !strstr(log_text, "HVBENCH_X") && serial_len == 0);
+    snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=PASS arm=nohv profile=off workloads=%u ", table);
+    CHECK(line_of(end_line));
+    CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == table && !strstr(log_text, "HVBENCH_X") && serial_len == 0);
+    /* the wire row has no counterpart without the hypervisor: reported, not failed, not skipped */
+    CHECK(line_of("HVBENCH v=1 workload=hypercall_ping index=26 unit=request ratio=0 status=unsupported "
+                  "reason=no_hypervisor\r\n") && !strstr(log_text, "status=skipped"));
+    CHECK(!file_exists(temp_file));
+
+    /* ---- --only the row that writes the file and leaves it for the read row: the program still
+     *      removes it before it ends ---- */
+    {
+        char *only[] = { "hvbench", "--quick", "--only", "file_write_unbuffered", (char *)log_path, 0 };
+        hv_present = 0; g_log = NULL; g_fail = 0; g_wire = WIRE_NOHV; g_profile = 0; g_requests = 0;
+        CHECK(hvbench_main(5, only) == 0 && !file_exists(temp_file));
+    }
     remove(log_path);
     puts("hvbench wire arm: PASS");
     return 0;
