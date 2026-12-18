@@ -94,12 +94,41 @@ lab\guest\build_hvbench.cmd
 | `... debug profile-off` | `build\hv-l1-stock-uefi-debug-profile-off.iso` | `/DHV_WITH_EXIT_PROFILE=0` for `cl` and `ml64`; objects in `build\stock-uefi-debug-profile-off\` |
 | `build_hvbench.cmd` | `build\hvbench.exe` | guest program, static CRT, no driver, no installer |
 
+Both outputs are reproducible: given the same sources, staged inputs and toolchain,
+`build\L1STOCKUEFI-<tag>.EFI` and `build\hv-l1-stock-uefi-<tag>.iso` have the same bytes from any
+checkout directory and at any time, so each is identified by the SHA-256 of the whole file.
+`firmware\build.cmd` links with `/Brepro`, and `firmware\pack_iso.py` writes one
+fixed time into every FAT and ISO 9660 time field and takes the FAT volume serial from the EFI's
+SHA-256. The link map is `build\L1STOCKUEFI-<tag>.map`. To check after a change to the build or the
+packer, with `build\tools`, `build\w01` and `build\w01_pin.h` staged:
+
+```bat
+python lab\tests\reproducible_image_test.py
+```
+
+It builds the stock images in two scratch directories at least two seconds apart, requires equal EFI
+and ISO hashes and prints them, and requires the comparison to differ once `/Brepro` is taken out of
+the build and once the fixed time is taken out of the packer.
+
+Equal hashes hold for one toolchain version. Another compiler, linker or assembler version gives
+other bytes from the same sources: on one host, `cl` 19.50.35729 and 19.51.36246 give two different
+sets of images, each of which repeats. `build.cmd` requires no version. It uses the newest installed
+toolset, or the one already on `PATH` when it is run from a developer prompt, and prints what ran.
+Every build writes that beside the ISO as `build\hv-l1-stock-uefi-<tag>.iso.build.txt`: the command, the
+version line of `cl`, `link` and `ml64`, the packer's Python, pycdlib and pyfatfs versions, and the
+SHA-256 and size of `W01CODE.FD`, `W01VARS.FD`, `w01_pin.h`, the EFI and the ISO. Keep it with the ISO
+hash; a hash without it cannot be traced to a toolchain. Nothing of it is written into an image.
+
 `release` takes the same optional third argument. Record the SHA-256 of each ISO with the serial log of
 the boot that used it: a `--no-profile` guest log cannot tell which image it ran above.
 
 The profile-off image carries no profile code. Its entry stub assembles to the same object code as the
-stub without the hooks, and the linked EFI differs from a build of the base revision only in the PE link
-timestamp (two copies) and the PE checksum. The two builds export different stub entry names
+stub without the hooks. To compare it, or any image, with another build, compare whole files or whole
+sections. Since the build links with `/Brepro`, the PE link time stamp, the stamps and the 32-byte
+record of the debug directory, and with them the PE checksum, no longer hold the time of the build: the
+linker computes them from what it links, so they are equal in two builds of the same thing and differ
+as soon as any other byte does. The comparison "every byte outside the time stamps and the checksum"
+applies only to images built before that. The two builds export different stub entry names
 (`StockSwitch`, `StockSwitchProfiled`), so C and assembly objects built with different values do not
 link. `hvbench.exe` and the profile-on image must come from the same revision: the wire layout version
 is checked at run time, and a mismatch shows as `profile=unavailable`.
