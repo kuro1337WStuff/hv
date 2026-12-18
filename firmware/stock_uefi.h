@@ -324,9 +324,9 @@ static StockExitResult stock_handle_event(void *context, UINT8 *vmcb, UINT64 fra
     return stop ? stock_exit_terminal(stop,"UNH") : stock_exit_resume();
 }
 
-/** Exception intercept (40h + vector): log the first eight, read the
- * opcode byte at guest RIP through the bounded data walk (for INT3), then
- * re-inject through stock_exit_exception. The Inject verdict is completed
+/** Exception intercept (40h + vector): log the first eight, with the opcode
+ * byte at guest RIP as the bounded data walk reads it, then re-inject
+ * through stock_exit_exception. The Inject verdict is completed
  * by the guest event layer, which combines it with an interrupted delivery
  * (EXITINTINFO) when there is one. */
 static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64 frame[14])
@@ -334,9 +334,9 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
     StockExitCtx *c=context;
     static unsigned gexc_log;
     unsigned vec=(unsigned)(FIELD(UINT64,ExitCode)-0x40);
-    unsigned op=0; UINT64 pa=0; StockDataWalk w;
-    if (stock_data_walk(vmcb,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,1,&pa)) op=*(volatile UINT8 *)(UINTN)pa;
     if (gexc_log<8) {
+        unsigned op=0; UINT64 pa=0; StockDataWalk w;
+        if (stock_data_walk(vmcb,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,1,&pa)) op=*(volatile UINT8 *)(UINTN)pa;
         UINT64 rsp=FIELD(UINT64,Rsp), ret=0, pa2=0; StockDataWalk wr;
         if (stock_data_walk(vmcb,rsp,FALSE,&wr) && q35_low_ram_span(&stock_ram,wr.gpa,8,&pa2)) ret=*(volatile UINT64 *)(UINTN)pa2;
         stock_uart("HV:EXC="); stock_uart_hex(vec); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":I1="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2)); stock_uart(":OP="); stock_uart_hex(op); if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); }
@@ -346,7 +346,7 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
         if (q35_low_ram_span(&stock_ram,w.gpa,16,&pab)) { stock_uart(":B="); stock_uart_hex(*(volatile UINT64 *)(UINTN)pab); stock_uart("_"); stock_uart_hex(*(volatile UINT64 *)(UINTN)(pab+8)); }
         stock_uart("\r\n"); ++gexc_log;
     }
-    return stock_exit_exception(vmcb,op);
+    return stock_exit_exception(vmcb);
 }
 
 /** CPUID (72h): leaf policy or diagnostic wire. Emits one `HV:WIRE` receipt
