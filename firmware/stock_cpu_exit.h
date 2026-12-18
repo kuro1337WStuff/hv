@@ -167,6 +167,8 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14])
  *   100 ns) + the bias slot; a write sets the bias. As in the base this
  *   row alone skips stock_cpu_insn_gate.
  * - Vmcb / Slot / Const rows: read the backing value; write per the row.
+ *   An accepted write of a Same row's own value changes no guest state and
+ *   is counted in bank->same_writes, with the MSR in bank->same_msr.
  * - EFER: SVME is hidden; only LME, NXE and SCE may be requested, LMA must
  *   match and LME may not change under paging; a change flushes the TLB.
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
@@ -217,8 +219,10 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_advance();
     }
     if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
-    if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==row->value)
+    if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==row->value) {
+        ++bank->same_writes; bank->same_msr=msr;
         return stock_exit_advance();
+    }
     if (row->write!=StockMsrWriteStore || row->backing==StockMsrConst)
         return stock_exit_terminal("MSR WRITE REFUSED","UNH");
     if (row->backing==StockMsrVmcb) FIELD(UINT64,row->where)=requested&row->value;
@@ -337,4 +341,21 @@ static inline StockExitResult stock_exit_xsetbv(UINT8 *vmcb)
 static inline StockExitResult stock_exit_svm_insn(void) { return stock_exit_inject_ud("SVM:UD"); }
 static inline StockExitResult stock_exit_vmmcall(void) { return stock_exit_inject_ud("VMMCALL:UD"); }
 static inline StockExitResult stock_exit_rdtscp(void) { return stock_exit_inject_ud("RDTSCP:UD"); }
+
+#ifdef HV_STOCK_UEFI
+static void stock_uart(const char *s);
+static void stock_uart_hex(UINT64 v);
+/** COM1 record of the first StockMsrSameLogLimit accepted same-value
+ * writes: `HV:MSR:SAME:MSR=<msr>:N=<count so far>:RIP=<guest RIP of the
+ * WRMSR>`. Call right after stock_exit_msr() with bank->same_writes as
+ * sampled before it; RIP is not yet advanced then. Host serial output
+ * only; no guest-visible effect. */
+static inline void stock_msr_trace_same(const StockMsrBank *bank, UINT8 *vmcb, UINT64 before)
+{
+    if (!stock_msr_same_log_due(before,bank->same_writes)) return;
+    stock_uart("HV:MSR:SAME:MSR="); stock_uart_hex(bank->same_msr);
+    stock_uart(":N="); stock_uart_hex(bank->same_writes);
+    stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart("\r\n");
+}
+#endif
 #endif

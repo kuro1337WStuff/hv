@@ -17,6 +17,8 @@ set "W01_MEDIA="
 set "STOCK_MODE="
 set "STOCK_TAG="
 set "STOCK_PROFILE_FLAG="
+set "STOCK_FIXTURE="
+set "STOCK_FIXTURE_FLAG="
 set "OPT=/O1"
 set "EXTRA_OBJ_PREFIX=build\pkg_"
 if /i "%~1"=="l1-stock-uefi" (
@@ -26,13 +28,26 @@ if /i "%~1"=="l1-stock-uefi" (
   rem Optional third argument profile-off: exit profile compiled out of the C
   rem run loop and of stock_switch.asm (HV_WITH_EXIT_PROFILE=0 for both), with
   rem its own object directory, EFI and ISO names beside the default build.
+  rem Optional third argument event-fixture or event-fixture-negative: the
+  rem board is unchanged, but its one vCPU starts in the event-delivery
+  rem fixture guest (event_fixture.h, event_guest.asm) instead of at the
+  rem OVMF reset vector. HV_EVENT_FIXTURE is the guest's mode: 1 runs every
+  rem part, 2 only writes APIC_BASE with the enable bit cleared and must end
+  rem in the MSR WRITE REFUSED stop. Own object directory, EFI and ISO names.
   if /i "%~3"=="profile-off" (
     set "STOCK_PROFILE_FLAG=/DHV_WITH_EXIT_PROFILE=0"
+  ) else if /i "%~3"=="event-fixture" (
+    set "STOCK_FIXTURE=event-fixture"
+    set "STOCK_FIXTURE_FLAG=/DHV_EVENT_FIXTURE=1"
+  ) else if /i "%~3"=="event-fixture-negative" (
+    set "STOCK_FIXTURE=event-fixture-negative"
+    set "STOCK_FIXTURE_FLAG=/DHV_EVENT_FIXTURE=2"
   ) else if not "%~3"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
   if not "%~4"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
 )
 if defined STOCK_MODE set "STOCK_TAG=%STOCK_MODE%"
 if defined STOCK_PROFILE_FLAG set "STOCK_TAG=%STOCK_MODE%-profile-off"
+if defined STOCK_FIXTURE set "STOCK_TAG=%STOCK_MODE%-%STOCK_FIXTURE%"
 if /i "%~1"=="l1-w01" set "W01_MEDIA=1"
 if /i "%~1"=="l1-stock-dram" set "W01_MEDIA=1"
 if /i "%~1"=="l1-linux-admission" set "LINUX_MEDIA=1"
@@ -324,6 +339,13 @@ if /i "%~1"=="l2" (
   set "ISO=hv-npt-broadcast"
   set "CROSS_PROFILE=npt-broadcast"
 ) else if not "%~1"=="" (echo Unknown firmware profile: %~1 & exit /b 1)
+rem The fixture guest is written for one processor and has not been built with
+rem per-processor bring-up (HV_STOCK_SMP=1, below): refuse the combination.
+if defined STOCK_FIXTURE if "%HV_STOCK_SMP%"=="1" (echo The event fixture is not built with HV_STOCK_SMP=1. & exit /b 1)
+if defined STOCK_FIXTURE (
+  set "CASE_FLAGS=%CASE_FLAGS% %STOCK_FIXTURE_FLAG%"
+  set "EXTRA_ASM=%EXTRA_ASM% event_guest"
+)
 if "%STOCK_MODE%"=="debug" set "CASE_FLAGS=%CASE_FLAGS% /DHV_WITH_EXIT_TRACE=1"
 if "%STOCK_MODE%"=="release" (
   set "CASE_FLAGS=%CASE_FLAGS% /DHV_WITH_EXIT_TRACE=0"

@@ -11,6 +11,7 @@
 #include "stock_mmio_exit.h"
 #include "stock_switch.h"
  #include "stock_cpu_exit.h"
+#include "stock_event_int1.h"
  #include "stock_hypercall.h"
  #include "stock_pei_pins.h"
 #include "stock_pei_fetch.h"
@@ -18,6 +19,9 @@
 #include "stock_pei_admit.h"
 #include "stock_pe_store.h"
 #include "stock_flash_noop.h"
+#ifdef HV_EVENT_FIXTURE
+#include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
+#endif
 
 static void stock_observe(const char *label, UINT64 value);
 #if defined(HV_STOCK_UEFI)
@@ -363,11 +367,16 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
 }
 
 /** MSR (7Ch): the MSR contract, with the guest TSC base taken from the
- * loop's latest reference-clock sample (25 TSC ticks per 100 ns). */
+ * loop's latest reference-clock sample (25 TSC ticks per 100 ns). Emits one
+ * `HV:MSR:SAME` line for each of the first accepted same-value writes
+ * (stock_msr_trace_same). */
 static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
-    return stock_exit_msr(vmcb,frame,&stock_msr_bank,(c->run->last_clock-c->run->start_clock)*25ull);
+    const UINT64 same_before=stock_msr_bank.same_writes;
+    StockExitResult r=stock_exit_msr(vmcb,frame,&stock_msr_bank,(c->run->last_clock-c->run->start_clock)*25ull);
+    stock_msr_trace_same(&stock_msr_bank,vmcb,same_before);
+    return r;
 }
 
 /** RDTSC (6Eh): a fresh reference-clock sample scaled to 25 ticks per
@@ -506,7 +515,9 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  *     injection; stop on FERR freeze
  *   4 account for the entry's events (stock_event_exited): EVENTINJ is
  *     consumed and an interrupted delivery (EXITINTINFO.V) is queued for
- *     re-injection, before step 5 changes the xAPIC and before any handler
+ *     re-injection, or nothing is queued where the instruction executes
+ *     again (INTn, INT3, INTO; an INT1 that stock_event_int1_exit finds
+ *     not retired), before step 5 changes the xAPIC and before any handler
  *     changes RIP or queues an exception
  *   5 sample the reference clock; advance xAPIC timer, RTC and scanout
  *   6 dispatch: EXITCODE -> kind -> handler (stock_exit_dispatch); the
@@ -564,8 +575,11 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         /* An interrupted IDT delivery (EXITINTINFO) is queued for the next
          * entry instead of ending the run (stock_event.h). This runs before
          * the clock sample below changes the xAPIC and before any handler
-         * changes RIP or queues an exception. */
+         * changes RIP or queues an exception. An interrupted INT1 is
+         * settled here too, while RIP is still the saved one
+         * (stock_event_int1.h). */
         { const char *event_stop=stock_event_exited(&events,vmcb,&board.apic);
+          stock_event_int1_exit(&events,vmcb);
           stock_event_trace_exit(&events,vmcb,FIELD(UINT64,ExitCode));
           if (event_stop) return event_stop; }
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
@@ -660,6 +674,12 @@ static const char *run_standalone_l2(void *reservation)
     if (!stock_flash_xip_cold(vmcb)) return "COLD FLASH OR NPT";
     stock_xstate_cold(stock_cpu_banks(vmcb));
     w01_table(vmcb,Code)[2]=STOCK_CPU_SIGNATURE;
+#ifdef HV_EVENT_FIXTURE
+    /* build.cmd ... event-fixture[-negative]: the audited cold board starts
+     * in the event-delivery fixture guest instead of at the reset vector. */
+    reason=event_fixture_cold(vmcb,EfStart,(UINTN)(EfEnd-EfStart),EfGates,(UINTN)(EfGatesEnd-EfGates),HV_EVENT_FIXTURE);
+    if (reason) return reason;
+#endif
     UINT8 gdtrs[20];
     if (!W01PrepareHostGdt(w01_page(vmcb,W01HostGdt),gdtrs)) return "HOST GDT";
     StockRun run; __stosb((UINT8 *)&run,0,sizeof(run));
