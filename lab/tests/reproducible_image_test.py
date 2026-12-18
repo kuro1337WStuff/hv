@@ -1,4 +1,4 @@
-"""Build firmware images in two scratch trees and require byte-identical EFI files.
+"""Build firmware images in two scratch trees and require byte-identical EFI and ISO files.
 
 Run from any directory on a Windows host with the x64 MSVC build tools:
 
@@ -10,15 +10,17 @@ included) under a different path of a different length, with its own ``build/``.
 ``firmware\\build.cmd`` does not create offline: ``tools`` (edk2 headers and the
 pack environment; linked, not copied), ``w01`` and ``w01_pin.h`` (copied).
 Every command is one ``firmware\\build.cmd`` argument list; the default is the
-stock board's debug and release images and the three debug variants.
+stock board's debug and release images and the three debug variants. The second
+tree is built at least two seconds after the first, so a recorded time shows.
 
-Pass: every ``build\\*.EFI`` exists in both trees with the same SHA-256, and the
-control differs. The control rebuilds the first command in both trees with
-``/Brepro`` removed from the copied ``build.cmd`` and requires different EFI
-bytes there: a comparison that cannot see a link time stamp proves nothing.
+Pass: every ``build\\*.EFI`` and ``build\\*.iso`` exists in both trees with the
+same SHA-256, and both controls differ. Each control rebuilds the first command
+in two fresh trees with one rule removed from the copied sources, because a
+comparison that cannot see a time stamp proves nothing:
 
-Only EFI images are compared. The ISO around an image is not reproducible: the
-FAT and ISO 9660 writers record the time of packing.
+- link control: ``/Brepro`` removed from ``build.cmd``; the EFI must differ;
+- pack control: the fixed media clock removed from ``pack_iso.py``; the EFI
+  must still be equal and the ISO must differ.
 
 Exit status 0 on pass, 1 on a difference, a failed build or a missing input.
 The hashes are printed either way; nothing is written into the checkout.
@@ -29,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from hashlib import sha256
 from pathlib import Path
 
@@ -42,9 +45,14 @@ DEFAULT_COMMANDS = (
 )
 # Two roots that differ in depth and length, so a recorded path cannot match by accident.
 TREES = ('a', os.path.join('second-tree-with-a-longer-path', 'nested', 'b'))
+# Control name -> (file under firmware/, bytes to find, replacement).
+MUTATIONS = {
+    'link': ('build.cmd', b' /Brepro ', b' '),
+    'pack': ('pack_iso.py', b' as tmp, media_clock():', b' as tmp:'),
+}
 
 
-def make_tree(tree, inputs, strip_repro):
+def make_tree(tree, inputs, control):
     """Create one scratch checkout: firmware/ copied, build/ with the staged inputs."""
     shutil.copytree(ROOT / 'firmware', tree / 'firmware')
     build = tree / 'build'
@@ -54,12 +62,13 @@ def make_tree(tree, inputs, strip_repro):
     # A junction needs no privilege and keeps the pack environment's own paths valid.
     subprocess.run(['cmd', '/c', 'mklink', '/J', str(build / 'tools'), str((inputs / 'tools').resolve())],
                    check=True, capture_output=True)
-    if strip_repro:
-        script = tree / 'firmware' / 'build.cmd'
-        text = script.read_bytes()
-        if b' /Brepro ' not in text:
-            raise SystemExit('control: build.cmd has no /Brepro to remove')
-        script.write_bytes(text.replace(b' /Brepro ', b' '))
+    if control:
+        name, find, replacement = MUTATIONS[control]
+        source = tree / 'firmware' / name
+        text = source.read_bytes()
+        if find not in text:
+            raise SystemExit(f'{control} control: {name} has no {find!r} to remove')
+        source.write_bytes(text.replace(find, replacement))
 
 
 def build(tree, command):
@@ -72,17 +81,20 @@ def build(tree, command):
 
 
 def images(tree):
-    """SHA-256 of every EFI image the builds left in `tree`."""
-    return {p.name: sha256(p.read_bytes()).hexdigest() for p in sorted((tree / 'build').glob('*.EFI'))}
+    """SHA-256 of every EFI and ISO image the builds left in `tree`."""
+    found = sorted(p for p in (tree / 'build').iterdir() if p.suffix.lower() in ('.efi', '.iso'))
+    return {p.name: sha256(p.read_bytes()).hexdigest() for p in found}
 
 
-def run(scratch, inputs, commands, strip_repro):
+def run(scratch, inputs, commands, control=None):
     """Build `commands` in both trees under `scratch`; return the two name -> digest maps."""
     result = []
     for name in TREES:
+        if result:
+            time.sleep(2)  # one FAT time unit; ISO 9660 records whole seconds
         tree = scratch / name
         tree.mkdir(parents=True)
-        make_tree(tree, inputs, strip_repro)
+        make_tree(tree, inputs, control)
         for command in commands:
             build(tree, command)
         result.append(images(tree))
@@ -94,6 +106,19 @@ def remove(scratch):
     for link in scratch.rglob('build/tools'):
         os.rmdir(link)
     shutil.rmtree(scratch)
+
+
+def control_failed(scratch, inputs, command, control, must_differ, must_match):
+    """Run one control; print its verdict. True when a file that must differ did not, or the reverse."""
+    first, second = run(scratch / control, inputs, [command], control)
+    blind = [n for n in first if n.lower().endswith(must_differ) and first[n] == second.get(n)]
+    moved = [n for n in first if n.lower().endswith(must_match) and first[n] != second.get(n)]
+    seen = [n for n in first if n.lower().endswith(must_differ)]
+    if not seen or blind or moved:
+        print(f'FAIL {control} control: no difference in {blind or seen}, unexpected difference in {moved}')
+        return True
+    print(f'{control} control differs as required: {", ".join(sorted(seen))}')
+    return False
 
 
 def main():
@@ -111,7 +136,7 @@ def main():
     failed = False
     scratch = Path(tempfile.mkdtemp(prefix='hv-repro-'))
     try:
-        first, second = run(scratch / 'check', args.inputs, args.commands, strip_repro=False)
+        first, second = run(scratch / 'check', args.inputs, args.commands)
         if not first or first.keys() != second.keys():
             print(f'FAIL image sets differ: {sorted(first)} / {sorted(second)}')
             failed = True
@@ -119,13 +144,8 @@ def main():
             same = first[name] == second[name]
             failed |= not same
             print(f'{"same" if same else "DIFF"} {name} {first[name]}' + ('' if same else f' {second[name]}'))
-        first, second = run(scratch / 'control', args.inputs, args.commands[:1], strip_repro=True)
-        blind = [name for name in first if first[name] == second.get(name)]
-        if not first or blind:
-            print(f'FAIL control: images without /Brepro did not differ: {blind}')
-            failed = True
-        else:
-            print(f'control differs without /Brepro: {", ".join(sorted(first))}')
+        failed |= control_failed(scratch, args.inputs, args.commands[0], 'link', '.efi', ())
+        failed |= control_failed(scratch, args.inputs, args.commands[0], 'pack', '.iso', '.efi')
     finally:
         if args.keep:
             print(f'kept {scratch}')

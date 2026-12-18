@@ -94,18 +94,21 @@ lab\guest\build_hvbench.cmd
 | `... debug profile-off` | `build\hv-l1-stock-uefi-debug-profile-off.iso` | `/DHV_WITH_EXIT_PROFILE=0` for `cl` and `ml64`; objects in `build\stock-uefi-debug-profile-off\` |
 | `build_hvbench.cmd` | `build\hvbench.exe` | guest program, static CRT, no driver, no installer |
 
-`firmware\build.cmd` compiles, assembles and links with `/Brepro`: `build\L1STOCKUEFI-<tag>.EFI` has the
-same bytes from any checkout directory and at any time, given the same sources, staged inputs and
-toolchain, so an image is identified by the SHA-256 of the whole EFI file. The ISO is not: its FAT and
-ISO 9660 writers record the time of packing. The link map is `build\L1STOCKUEFI-<tag>.map`. To check
-after a change to the build, with `build\tools`, `build\w01` and `build\w01_pin.h` staged:
+Both outputs are reproducible: given the same sources, staged inputs and toolchain,
+`build\L1STOCKUEFI-<tag>.EFI` and `build\hv-l1-stock-uefi-<tag>.iso` have the same bytes from any
+checkout directory and at any time, so each is identified by the SHA-256 of the whole file.
+`firmware\build.cmd` compiles, assembles and links with `/Brepro`, and `firmware\pack_iso.py` writes one
+fixed time into every FAT and ISO 9660 time field and takes the FAT volume serial from the EFI's
+SHA-256. The link map is `build\L1STOCKUEFI-<tag>.map`. To check after a change to the build or the
+packer, with `build\tools`, `build\w01` and `build\w01_pin.h` staged:
 
 ```bat
 python lab\tests\reproducible_image_test.py
 ```
 
-It builds the stock images in two scratch directories, requires equal EFI hashes and prints them, and
-requires that the same comparison differs once `/Brepro` is taken out.
+It builds the stock images in two scratch directories at least two seconds apart, requires equal EFI
+and ISO hashes and prints them, and requires the comparison to differ once `/Brepro` is taken out of
+the build and once the fixed time is taken out of the packer.
 
 `release` takes the same optional third argument. Record the SHA-256 of each ISO with the serial log of
 the boot that used it: a `--no-profile` guest log cannot tell which image it ran above.

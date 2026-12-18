@@ -1,22 +1,57 @@
-"""Place the removable-media x64 EFI executable inside an El Torito FAT image."""
+"""Place the removable-media x64 EFI executable inside an El Torito FAT image.
+
+The same inputs give the same ISO bytes on any host at any time. Every FAT
+and ISO 9660 time field is MEDIA_TIME, with a zero offset from UTC, and the
+FAT volume serial is the first four bytes of the SHA-256 of the EFI
+executable. The pinned libraries take no time argument: pycdlib 1.22.0 reads
+time.time() and converts with time.localtime(); pyfatfs 1.1.0 reads
+DosDateTime.now(). pack() replaces those three reads while it runs and
+restores them when it returns or raises.
+"""
 import sys
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 import pycdlib
+from pyfatfs.DosDateTime import DosDateTime
 from pyfatfs.PyFat import PyFat
 from pyfatfs.PyFatFS import PyFatFS
 
+# The earliest instant a FAT directory entry can hold.
+MEDIA_TIME = datetime(1980, 1, 1, tzinfo=timezone.utc)
+
+
+@contextmanager
+def media_clock():
+    """Make both image writers see MEDIA_TIME in UTC instead of the host clock and time zone."""
+    seconds = MEDIA_TIME.timestamp()
+    fat_now = staticmethod(lambda tz=None: DosDateTime(1980, 1, 1, tzinfo=tz))
+    with mock.patch.object(DosDateTime, 'now', fat_now), \
+            mock.patch.object(time, 'time', lambda: seconds), \
+            mock.patch.object(time, 'localtime', time.gmtime):
+        yield
+
+
+def volume_serial(binary: Path) -> int:
+    """FAT volume serial for the image that boots `binary`: nonzero, from the file's SHA-256."""
+    return int.from_bytes(sha256(binary.read_bytes()).digest()[:4], 'little') or 1
+
 
 def pack(binary: Path, output: Path, root_files=(), *, esp_files=()) -> None:
-    with TemporaryDirectory(dir=output.parent) as tmp:
+    with TemporaryDirectory(dir=output.parent) as tmp, media_clock():
         esp = Path(tmp) / 'esp.img'
         esp.touch()
         fat = PyFat()
+        serial = volume_serial(binary)
         if esp_files:
-            fat.mkfs(str(esp), PyFat.FAT_TYPE_FAT16, size=32 * 1024 * 1024, label='HVPROBE')
+            fat.mkfs(str(esp), PyFat.FAT_TYPE_FAT16, size=32 * 1024 * 1024, label='HVPROBE', volume_id=serial)
         else:
-            fat.mkfs(str(esp), PyFat.FAT_TYPE_FAT12, size=1440 * 1024, label='HVPROBE')
+            fat.mkfs(str(esp), PyFat.FAT_TYPE_FAT12, size=1440 * 1024, label='HVPROBE', volume_id=serial)
         fat.close()
         with PyFatFS(str(esp), utc=True) as fs:
             fs.makedirs('EFI/BOOT')

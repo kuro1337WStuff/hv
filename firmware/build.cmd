@@ -388,7 +388,8 @@ rem and no build path: the COFF TimeDateStamp of the EFI and the stamp of its
 rem debug directory become a hash of the image contents, so the same sources,
 rem inputs and toolchain give the same EFI bytes from any checkout directory.
 rem /map writes the link map build\<EFI>.map beside the image; it changes no
-rem image byte. Check: python lab\tests\reproducible_image_test.py
+rem image byte. pack_iso.py packs the EFI with one fixed time, so the ISO
+rem repeats too. Check: python lab\tests\reproducible_image_test.py
 if defined ASM_OBJ (
   ml64 /nologo /c /Brepro /I"%~dp0." /Fo"%ASM_OBJ%" "%ASM_SRC%" || exit /b 1
 )
