@@ -169,8 +169,8 @@ lab\guest\build_hvbench.cmd
 
 | Command | Output | Contents |
 |---|---|---|
-| `... debug` | `build\hv-l1-stock-uefi-debug.iso` | profile on: `HV_WITH_EXIT_PROFILE` defaults to 1 in C and in `stock_switch.asm` |
-| `... debug profile-off` | `build\hv-l1-stock-uefi-debug-profile-off.iso` | `/DHV_WITH_EXIT_PROFILE=0` for `cl` and `ml64`; objects in `build\stock-uefi-debug-profile-off\` |
+| `... debug` | `build\hv-l1-stock-uefi-debug.iso` | profile on: `HV_WITH_EXIT_PROFILE` defaults to 1 in C |
+| `... debug profile-off` | `build\hv-l1-stock-uefi-debug-profile-off.iso` | `/DHV_WITH_EXIT_PROFILE=0` for `cl`; objects in `build\stock-uefi-debug-profile-off\` |
 | `build_hvbench.cmd` | `build\hvbench.exe` | guest program, static CRT, no driver, no installer |
 
 Both outputs are reproducible: given the same sources, staged inputs and toolchain,

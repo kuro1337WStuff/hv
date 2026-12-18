@@ -213,6 +213,15 @@ class TestCohort(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f'has {pings - 1} exit-count receipts'):
             results.validate(hv, self.edited(serial, drop_first_ping), 'synthetic')
 
+    def test_profile_ping_exits_are_counted_once_including_calibration(self):
+        with_ping = synthetic_hvbench.COHORT_WORKLOADS
+        without_ping = tuple(w for w in with_ping if w[0] != 'hypercall_ping')
+        def cpuid_count(table):
+            serial = results.parse_serial(synthetic_hvbench.records(table, boot=0)['serial'])
+            return next(k['count'] for k in serial['dumps'][0]['kinds'] if k['exitcode'] == 0x72)
+        # 15 calibration, 24 timed, MARK, LATCH, 14 meta + 3 field reads, NOTE.
+        self.assertEqual(cpuid_count(with_ping) - cpuid_count(without_ping), 15 + 24 + 1 + 1 + 14 + 3 + 1)
+
     def test_profile_ping_belongs_inside_its_window_of_receipts(self):
         hv, serial = COHORT_HV[0]
         def move_ping(text):
@@ -272,6 +281,9 @@ class TestCohort(unittest.TestCase):
         self.refused('wrong unit/ratio', nohv=control(lambda t: t.replace('unit=op ratio=1', 'unit=op ratio=0', 1)))
         self.refused('wrong unit/ratio', nohv=control(lambda t: t.replace('unit=op ratio=1', 'unit=wait ratio=1', 1)))
         self.refused('nohv runs differ in mem_mb', nohv=control(lambda t: t.replace('mem_mb=4095', 'mem_mb=2047')))
+        self.refused('nohv run carries hypervisor evidence', nohv=control(
+            lambda t: t.replace('HVBENCH_END', synthetic_hvbench.window_lines('idle_sleep', 'delta', {}, 1)
+                               + 'HVBENCH_END')))
         self.refused('arms differ in target_ms', nohv=[self.edited(
             p, lambda t: t.replace(' target_ms=40 ', ' target_ms=20 ')) for p in COHORT_NOHV])
         self.refused('the same hv log is given twice', hv=[COHORT_HV[0], (COHORT_HV[0][0], COHORT_HV[1][1])])
@@ -671,6 +683,9 @@ class TestHvbenchResults(unittest.TestCase):
         timing = results.load(sim / 'hvbench-sim-hv-timing.txt', sim / 'hvbench-sim-nohv.txt',
                               sim / 'hvbench-sim-serial-timing.txt', 'synthetic')
         self.assertEqual(timing['profile'], 'off')
+        unavailable = results.validate(sim / 'hvbench-sim-hv-unavailable.txt',
+                                       sim / 'hvbench-sim-serial-unavailable.txt', 'synthetic')
+        self.assertEqual(unavailable['summary']['hv_profile'], 'unavailable')
 
 
 if __name__ == '__main__':

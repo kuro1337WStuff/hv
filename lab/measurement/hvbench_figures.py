@@ -433,7 +433,7 @@ def rdtsc_fact(data):
     if not window or not units:
         return 'RDTSC workload not run'
     hits = next((e['count'] for e in window['exits'] if e['exitcode'] == 0x6e), 0)
-    return 'Guest RDTSC exits (6Eh): TSC is synthesized' if hits >= units else 'Guest RDTSC does not exit'
+    return 'RDTSC: ≥1 exit/op in first profile run' if hits >= units else 'RDTSC: <1 exit/op in first profile run'
 
 
 def figure8(data, template_dir, out_path, hv_label, nohv_label):
@@ -455,6 +455,12 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
     require(done, 'no hvbench workload matches a Figure 8 row')
     first, second = subtitle(data, f'{done} of 38 rows comparable.', hv_label, nohv_label)
     drawn = [r for r in rows if f'>{r["workload"]}</text>' in t.text]
+    partial = [o for o in results.other_rows(data)
+               if o['state'] == 'measured' and results.ROW_CONTRACT[o['workload']][1]]
+    if partial:  # RDTSCP is the only ratio row the guest can report as unsupported.
+        row = partial[0]
+        arm = 'no-hv' if row['arm'] == 'nohv' else 'hv'
+        t.line('No regression statement can be made', f'{row["workload"]}: {arm} only, no comparison', CARD_CHARS)
     classes = {k: sum(r['classification'] == k for r in drawn) for k in DIAMOND}
     t.replace('<!-- AMD SVM measurement template derived from images/guest-benchmark-20261026.svg (source SHA-256 prefix '
               '2e65e2697c94). Contains no measured data. -->',
@@ -629,8 +635,10 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
     def whole(code, label=None):
         values = [micro(run['total'][code], run) for run in runs if code in run['total']]
         rows, rng, heavy = users(code)
-        return dict(label=label or f'{code:X}h {results.exit_name(code)}', value=results.median(values) if values else None,
-                    rng=rng, rows=rows, users=heavy)
+        name = label or f'{code:X}h {results.exit_name(code)}'
+        if cohort:
+            name += f' ({len(values)}/{len(runs)})'
+        return dict(label=name, value=results.median(values) if values else None, rng=rng, rows=rows, users=heavy)
 
     cycles = {}
     for run in runs:
@@ -722,8 +730,8 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
            f'{number(hz / 1e6)} MHz from the run\'s reference clock.', 170)
     t.line('Host time = L0 handling between #VMEXIT and the next VMRUN. Nothing in this figure is a measurement: every row is '
            'an empty slot.',
-           f'C dispatch only (stub excluded): mean per exit, median of {len(runs)} runs where present. ROW RANGE and ROWS: '
-           'windows with that exit.' if cohort else
+           'C dispatch only: mean per exit, median where present. Whole-run labels: contributing runs/total. '
+           'ROW RANGE and ROWS: windows with that exit.' if cohort else
            'Host time = C dispatch between #VMEXIT and the next VMRUN call (entry stub excluded), mean per exit. ROW RANGE and '
            'ROWS: the workload windows.', 170)
     t.line("Rows mirror the Intel figure's exit sources, re-keyed by AMD EXITCODE (APM Vol. 2 App. C); an AMD run may rank "

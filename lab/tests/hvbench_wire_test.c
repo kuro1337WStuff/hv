@@ -285,7 +285,7 @@ int main(int argc, char **argv)
     unsigned unsupported_rows, measured;
     char end_line[96], temp_file[MAX_PATH + 24], *slash;
 
-    if (argc == 2 && !strcmp(argv[1], "--spawn-child")) return 0; /* started by the process_spawn row */
+    if (argc == 2 && !strcmp(argv[1], "--spawn-child")) return hvbench_main(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--fail-child")) return 3;
     if (argc == 2 && !strcmp(argv[1], "--slow-child")) { Sleep(10000); return 0; }
     CHECK(setup_spawn() == SETUP_OK);
@@ -372,6 +372,7 @@ int main(int argc, char **argv)
     line = line_of("HVBENCH_RUN v=1 ");
     CHECK(field(line, "rows", &v) && v == table && strstr(line, " rev=unknown ") && strstr(line, " windows=") &&
           field(line, "mem_mb", &v) && v);
+    CHECK(strstr(line, g_timer_high ? " timer=high_resolution\r\n" : " timer=clock_tick\r\n"));
     /* the serial end marker (retire) is not sent before the complete log is in the file */
     CHECK(retire_after_end && accepted_receipts == wire_calls);
     line = line_of("HVBENCH_END v=1 ");
@@ -509,6 +510,8 @@ int main(int argc, char **argv)
     slot33_refused = 1;
     CHECK(run_bench(log_path, 1, 0, 0) == 0);
     slot33_refused = 0;
+    CHECK(save(fixtures, "hvbench-sim-hv-unavailable.txt", log_text) &&
+          save(fixtures, "hvbench-sim-serial-unavailable.txt", serial));
     CHECK(line_of("HVBENCH_RUN v=1 arm=hv wire=accepted profile=unavailable "));
     line = line_of("HVBENCH v=1 workload=hypercall_ping ");
     CHECK(field(line, "units", &units) && field(line, "calib_units", &pings));

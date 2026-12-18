@@ -378,7 +378,7 @@ def check_counts(hv, serial):
         # BAD_VERSION probe consumes it and is not a profile-off timing pass.
         probe = hv['run']['profile'] == 'unavailable'
         require(not probe or wire[first + 1] == REJECTED_PROBE, 'timing pass: no rejected profile probe')
-        require(last - first == pings + 1 + probe and
+        require(last - first == pings + 1 + probe and hv['end']['wire_requests'] == 4 + pings + probe and
                 all(wire_sequence(c[0]) == seq for seq, c in enumerate(counts, 1)),
                 'timing pass: no end receipt (unexpected request or count sequence)')
     require(last + 1 < len(wire)
@@ -409,7 +409,8 @@ def check_run(run, arm):
             f'{arm} run has duplicate or out-of-range row indices')
     if arm == 'nohv':
         require(header['profile'] == 'off' and not run['windows'] and not header['hv_exits_start']
-                and not run['end']['hv_exits_end'], 'nohv run carries hypervisor evidence')
+                and not run['end']['hv_exits_end'] and run['end']['wire_requests'] == 1,
+                'nohv run carries hypervisor evidence')
     for w in rows:
         if w['workload'] == PING:
             require((arm == 'hv') == ('status' not in w), 'hypercall_ping requires the hypervisor')
@@ -518,7 +519,7 @@ def read_input(role, path, origin):
 ARM_FACTS = ('profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor', 'rev',
              'rows', 'windows', 'mem_mb', 'timer')  # HVBENCH_RUN fields that must agree within one arm
 BOTH_ARMS = ('target_ms', 'batches', 'rev', 'rows', 'windows', 'timer')  # ... and between the arms
-CLEAN_REV = re.compile('[0-9a-f]{7,40}')             # what build_hvbench.cmd prints for an unmodified checkout
+CLEAN_REV = re.compile('[0-9a-f]{12,40}')            # git rev-parse --short=12 may extend a colliding prefix
 
 
 def check_arm(arm, runs, cohort):

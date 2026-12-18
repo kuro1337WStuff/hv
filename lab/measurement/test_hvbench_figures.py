@@ -246,13 +246,15 @@ class TestCohortFill(unittest.TestCase):
         self.assertIn('<text class="m b" x="26" y="1058">hypercall_ping</text>', self.seven)
         self.assertIn('<text class="m" x="250" y="1058">5.00 [4.85–5.20] ms</text>', self.seven)  # 5 ms x 1, 1.04, 0.97
         self.assertIn('>hv only: slot-32 exit count, one serial receipt per request; no ratio<', self.seven)
+        self.assertIn('>rdtscp: no-hv only, no comparison<', self.eight)
         y = re.search(r'<text class="m b" x="26" y="([0-9.]+)">rdtscp</text>', self.seven)[1]
         self.assertIn(f'<text class="m mu" x="252" y="{y}" text-anchor="start">—</text>', self.seven)  # hv cannot run it
         self.assertNotIn(f'cy="{float(y) - 4:.1f}"', self.seven)
 
     def test_figure_9_shows_the_median_over_the_profile_runs(self):
         self.assertIn('hv: 3 boots (cohort-profile)', self.nine)
-        self.assertIn('median of 3 runs', self.nine)
+        self.assertIn('median where present', self.nine)
+        self.assertIn('18h CR8 write (C-visible only) (3/3)', self.nine)
         y = re.search(r'<text class="m b" x="26" y="([0-9.]+)">72h CPUID \(cpuid_leaf0\)</text>', self.nine)[1]
         self.assertIn(f'<text class="m" x="546" y="{y}">3.00</text>', self.nine)  # 9000 cycles at 3 GHz in every run
         self.assertIn(f'<text class="m" x="688" y="{y}">3</text>', self.nine)     # one window per run
@@ -274,7 +276,7 @@ class TestCohortFill(unittest.TestCase):
             text = paths[2].read_text(encoding='utf-8')
             self.assertIn('7Bh IOIO (qpc_read)', text)
             self.assertIn('x="688" y="283.0">2</text>', text)
-            self.assertIn('runs where present', text)
+            self.assertIn('median where present', text)
             profile['hv_runs'].reverse()
 
     def test_different_controls_or_profile_guest_shape_cannot_share_one_figure(self):
