@@ -1,0 +1,23 @@
+# Benchmark ledger · hvbench records
+
+One row per `hvbench` record, newest last. It tracks how many exits the stock hypervisor takes, from the first baseline through every change made to reduce them.
+
+**Exit counts are the tracked quantity.** They say which guest operations leave the guest and how often, and that does not depend on the outer hypervisor the bench runs under. Times are shown in each record. On the nested bench they are mostly the outer hypervisor's cost of emulating VMRUN and `#VMEXIT`, and they are not comparable to bare metal.
+
+This ledger is separate from the [matched benchmark ledger](reports/benchmark-ledger.svg) of [133](trials/133.md), which compares elapsed times of matched boot cohorts and has no eligible cohort yet.
+
+## How to read a row
+
+- **Exits to C** and **CR8 in stub** are whole-run counts of the profile pass, from the first guest entry to the end of the benchmark, read from the serial end table. They are dominated by boot and logon and move with the length of the boot.
+- **CR8 in stub** counts CR8 reads and writes that the entry stub retired without reaching C. They are in no EXITCODE row.
+- **The workload columns** are exits per operation in the profile pass, written as *exits to C + CR8 exits in the stub*. They include whatever else ran in the workload's window.
+- A change record names the previous row as its baseline. Its **Change** cell says what differs in the hypervisor; everything else in the procedure stays the same.
+- Artifacts of record NNN are in `reports/hvbench/NNN/`: the three figures and the CSV files, with the file names the tools gave them.
+
+## Records
+
+| Record | Date | Commit | Change against the previous row | Exits to C | CR8 in stub | `cpuid_leaf0` | `syscall_nt_query_process` | `mem_first_touch_4k` | `qpc_read` | `rdtsc_lfence` | Figures |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| [231](trials/231.md) | 2026-12-18 | `ce352ad` | baseline | 7,552,417 | 60,340,017 | 1.132 + 0.226 | 0.006 + 3.997 | 0.561 + 4.037 | 1.214 + 1.587 | 1.114 + 0.120 | [7](reports/hvbench/231/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/231/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/231/guest-exit-cost.vmware-nested.svg) |
+
+All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
