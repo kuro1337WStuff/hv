@@ -532,9 +532,9 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  *     hands the exception to the event layer (stock_exit_inject), the one
  *     owner of EVENTINJ: an intercepted exception that interrupted a
  *     delivery is combined with it there (#DF, triple-fault stop)
- * Guest CR8 reads and writes cause no exit (stock_event.h), so step 5 is
- * the only time base and it runs at exits only: a guest that does not exit
- * gets no timer edge until it does.
+ * Ordinary CR8 accesses do not force step 5. Only a write with a nonzero
+ * TPR sub-class exits (stock_event.h). While the guest runs without an
+ * exit the board samples no clock and cannot raise a new timer edge.
  * The entry count bounds L1 dispatches, NOT time spent between VMEXITs. A
  * guest that never exits needs the independent attended capture/stop
  * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and

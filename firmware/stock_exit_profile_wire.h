@@ -35,9 +35,9 @@
  * ascending; the overflow bucket is reported through the meta fields.
  * The FAST_COUNT / FAST_CYCLES meta fields are for exits retired without
  * reaching the run loop, which are in no row and in neither TOTAL_EXITS nor
- * SUM_COUNTS. The firmware retires none (it used to retire CR8 exits in its
- * entry stub; CR8 is no longer intercepted), so both read zero; they stay
- * in layout 2 for the clients built against it. A window satisfies
+ * SUM_COUNTS. Both read zero now that the stub retires no exits. An
+ * intercepted CR8 write (nonzero TPR sub-class) counts in row 18h, not
+ * FAST_COUNT. Layout 2 retains both fields. A window satisfies
  *   HOST_CYCLES + GUEST_CYCLES + SERIAL_CYCLES + FAST_CYCLES == TSC_ELAPSED
  * unless TSC_BACKWARD is nonzero or a counter saturated.
  * Cycles are host TSC ticks (RDTSC in the hypervisor); under VMware that is

@@ -15,8 +15,9 @@
  *  - The fast-path row is empty. Every #VMEXIT reaches C and has a kind[]
  *    cell: the entry stub (stock_switch.asm) retires none itself. It used
  *    to retire CR8 exits in a loop and reported them as fast_count /
- *    fast_cycles; CR8 is no longer intercepted (stock_event.h). The wire
- *    layout and the serial table keep both fields, always zero, so that
+ *    fast_cycles. A CR8 write intercepted for a nonzero TPR sub-class
+ *    now counts in row 18h (stock_event.h). The wire layout and the
+ *    serial table keep both fast-path fields, always zero, so that
  *    guest clients and the result scripts built for layout 2 read on
  *    unchanged (stock_exit_profile_wire.h).
  * The profile reads no guest state and writes none; it only samples the TSC.

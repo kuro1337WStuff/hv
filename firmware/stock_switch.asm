@@ -35,8 +35,9 @@ EXTERN RunGprGuest:PROC
 ; DR6/DR7 (saved and restored once by run_standalone_l2), XCR0 (fixed).
 ;
 ; One VMRUN per call: every #VMEXIT returns to C and the stub emulates
-; nothing. (Guest MOV to and from CR8 is not intercepted; it reads and
-; writes V_TPR, APM vol. 2 §15.21.2, stock_event.h.)
+; nothing. Guest MOV to and from CR8 normally accesses V_TPR directly
+; (APM vol. 2 §15.21.2). A write with a nonzero xAPIC TPR sub-class
+; exits to C to clear the sub-class (§16.6.4, stock_event.h).
 ; Volatile GPRs/flags scratch, caller nonvolatile registers, extended
 ; segment/MSR state and enabled vector state restored on return.
 ; RunGprGuest returns after #VMEXIT (including invalid entry); no C, EFI or

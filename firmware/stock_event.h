@@ -13,11 +13,11 @@
  * instruction, touches the host APIC or sleeps.
  *
  * Task priority without CR8 exits (§15.21.2, §15.21.4, §16.6.4).
- * V_INTR_MASKING is always set, so a guest MOV to or from CR8 (and its
- * LOCK MOV CR0 form, §15.21.3) reads and writes the processor's V_TPR and
- * nothing else. Neither is intercepted. §15.21 describes V_TPR as part of
- * SVM's virtual interrupt control and names no feature flag for it, so
- * the board's SVM admission is the only gate, and a host that runs this
+ * With V_INTR_MASKING set, a guest MOV to or from CR8 (and its LOCK MOV
+ * CR0 form, §15.21.3) normally accesses V_TPR directly. The only intercept
+ * is a write with a nonzero TPR sub-class, as described below.
+ * §15.21 names no separate feature flag for V_TPR. The board's SVM
+ * admission is the only gate, and a host that runs this
  * board nested has to be shown to honour §15.21.2 and §15.21.4 by the
  * fixture cases TPR and TPR-NPF (event_guest.asm) before a guest that
  * depends on it is trusted there.
@@ -69,20 +69,20 @@
  *    owner has restarted the instruction behind an STI
  *    (stock_lazy_long_profile). The processor holds a virtual interrupt
  *    back for the shadow as it does for V_TPR (§15.21.4), so a request
- *    offered there is not taken before
- *    the shadowed instruction has ended, and it is not lost when that
- *    instruction is a MOV that lowers CR8 without an exit: the offer is in
- *    V_IRQ when the shadow ends. A MOV to CR8 that exits (TPR sub-class,
- *    above) is emulated like any other instruction, and stock_exit_retire
- *    leaves the shadow bit as the processor saved it; the next entry then
- *    requests the window, and the vector is armed one instruction later
- *    than on a processor.
+ *    offered there cannot be taken before the shadowed instruction ends.
+ *    If a MOV lowers CR8 without an exit, the offer is still in V_IRQ at
+ *    that boundary. If the MOV exits for a nonzero TPR sub-class, however,
+ *    stock_exit_retire advances RIP but leaves the saved shadow bit set.
+ *    Re-entry requests a window instead of arming the now eligible vector.
+ *    The delay is not bounded by one instruction: a following CLI can
+ *    keep the window closed until the guest enables interrupts again.
  * What a guest can newly observe:
  *  - Time. The board samples its reference clock only at a #VMEXIT, and
  *    physical interrupts do not end a guest run, so the xAPIC timer raises
- *    its request at the first exit after its deadline. CR8 exits used to
- *    be such exits (the run loop sampled at every 256th of them); they are
- *    gone. Code that executes nothing but CR8 moves and other non-exiting
+ *    its request at the first exit after its deadline. The old CR8 path
+ *    sampled every 256th C entry, not every 256th MOV: the stub could
+ *    retire 1,023 CR8 exits before returning one to C. Ordinary CR8 moves
+ *    no longer exit. Code that executes only those moves and non-exiting
  *    instructions now waits for its timer interrupt until its next exit of
  *    any kind (port, MSR, RDTSC, CPUID, HLT, an emulated device access, a
  *    nested page fault), as code without CR8 moves always did. Nothing in
