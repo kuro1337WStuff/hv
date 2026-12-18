@@ -72,7 +72,7 @@ them as observed.
 | Pass | Hypervisor image | Guest command | Claim it supports |
 |---|---|---|---|
 | timing | `release`: profile off | `hvbench.exe --no-profile <log>` | workload times above the hypervisor, with no profile code in the run loop or the entry stub |
-| profile | `bench`: profile on | `hvbench.exe <log>` | which exits each workload causes and what they cost the hypervisor; its times include the profile hooks |
+| profile | `bench`: profile on | `hvbench.exe <log>` | exits and cycles observed during each workload window, including background activity; its times include the profile hooks |
 | control | none (same Windows image booted directly) | `hvbench.exe <log>` | `arm=nohv` times for the ratios |
 
 The two hypervisor passes are separate boots and separate claims. Times come from the timing pass, exit
@@ -217,9 +217,12 @@ sections. Since the build links with `/Brepro`, the PE link time stamp, the stam
 record of the debug directory, and with them the PE checksum, no longer hold the time of the build: the
 linker computes them from what it links, so they are equal in two builds of the same thing and differ
 as soon as any other byte does. The comparison "every byte outside the time stamps and the checksum"
-applies only to images built before that. `hvbench.exe` and the profile-on image must come from the
-same revision: the wire layout version is checked at run time, and a mismatch shows as
-`profile=unavailable`.
+applies only to images built before that.
+
+Build both images and `hvbench.exe` and run the result tools from one clean revision. Before a boot,
+check the image hashes against the build records and compare the tool and staged input versions.
+Keep the revision and all three SHA-256 hashes. Match each runner receipt and serial configuration
+to the intended pass. Stop on a swapped image or an unexpected mask, even if the guest log validates.
 
 ## 2. Stage the guest
 
@@ -234,24 +237,25 @@ Staging is done while the guest Windows image is booted without the hypervisor.
 | Control command | `"%USERPROFILE%\hvbench\hvbench.exe" "%USERPROFILE%\hvbench\hvbench-nohv.log"` |
 | Logs | the path given on the command line; one file per pass, in `%USERPROFILE%\hvbench\` |
 
-Steps:
+Use the bench runner for the whole pair. Give the control the same vCPU count and memory as the
+guest above the hypervisor, or record the mismatch.
 
-1. Boot the guest image without the hypervisor. Create `%USERPROFILE%\hvbench\` and copy `hvbench.exe`
-   into it.
-2. Run the control command in that boot and copy `hvbench-nohv.log` to the host.
-3. Arm one pass: make the pass command the last line of the logon script that already runs at
-   auto-logon (the script that runs `hvwire.exe`, if the image has one), or put a one-line `.cmd` with
-   it into the user's Startup folder. It must run after `hvwire.exe` has finished, never beside it: the
-   hypervisor keeps one diagnostic session, and a window during which another client took it is
-   reported as `status=session_replaced` and fails the run.
-4. Shut the guest down, boot the matching ISO with the serial port captured to a file, and wait for the
-   end marker of section 3. Stop the machine and boot without the hypervisor. The armed line runs in
-   this boot too: wait until that `hvbench.exe` has exited, then copy the pass log to the host.
-5. Replace the armed line with the other pass command and repeat step 4 with the other ISO. Remove the
-   line when both passes are done.
+1. On the installation boot, check the original logon script byte for byte, stage the executable and
+   run `--quick` as a smoke test only. Arm the control command at the end of the logon script.
+2. Boot without the hypervisor again for the control. Run all three commands at the same point in
+   logon, after `hvwire.exe` exits. A concurrent client can replace the session and invalidate the run
+   (`status=session_replaced`). Wait for `hvbench.exe` to exit before collecting the control log.
+3. Arm timing, boot `release` and capture serial through the benchmark's own end marker (section 3)
+   and the post-receipt hold. On the next direct boot, wait for the armed command to exit, collect
+   the timing log and arm profiling. Repeat with `bench` and a separate serial log.
+4. Restore the original script on the final direct boot, including after a failed pass. Require a
+   byte comparison (`fc /b`), exactly one `ARMED receipt-original.cmd` acknowledgement, guest command
+   exit 0 and a confirmed shutdown without a hard stop. A successful host command alone does not
+   establish restoration. If the state is uncertain, reconcile the receipts before another boot.
 
 `hvbench.exe` appends to its log. The run of the armed line in the boot without the hypervisor appends
-an `arm=nohv` run to the pass log; the tools select the `arm=hv` run. A log copied while that run is
+an `arm=nohv` run to the pass log. Do not use that run as the control. The tools select the `arm=hv`
+run from the pass log and take the control from `hvbench-nohv.log`. A log copied while a run is
 still going ends in a run without `HVBENCH_END` and is refused as truncated. A pass that is repeated
 into the same file needs `--hv-index N` (0-based among the `arm=hv` runs), so delete the pass log before
 repeating a pass. A log that cannot be opened makes `hvbench.exe` exit 1 before it sends anything to the
@@ -274,7 +278,7 @@ order, with nothing but other serial text between them:
 | profile | `HV:XPROF:BEGIN:V=0000000000000002:MARK=0048564245454E44:...` through `HV:XPROF:END:ROWS=...` (the end-of-benchmark table, with its `HV:XPROF:FAST:N=...:C=...` line), then an accepted exit count `HV:WIRE:RCX=80...:R10=4856523341435054:...`, then the retire line above |
 
 The retire is sent only after the guest log, `HVBENCH_END` line included, has been flushed to disk, so
-the machine may be stopped once it is seen. A watcher must not take any of these for the end:
+start the post-receipt hold at that retire. A watcher must not take any of these for the end:
 
 - `hvwire.exe` at logon prints establish, a first exit count (`RCX=8000001000000000`) and the same
   retire line. A retire that does not directly follow the pass's own final count is not the end. With
@@ -304,12 +308,32 @@ is present, and for a profile pass every window's rows sum to its exit total, ho
 fast-path cycles equal its elapsed TSC, each workload line has its `HV:XPROF:NOTE` receipt, and the
 end-of-benchmark table lies between the two counts and is not older than the guest's last window.
 
+For a measured pair require `timing-pass` with `hv_profile=off` and `profile-pass` with
+`hv_profile=on`. A rejected probe can validate as `unavailable` for analysis of an older log
+([Refusals](#refusals)). It cannot replace either requested pass.
+
 The pair, once the control log exists (writes CSV files and a manifest into `--out-dir`):
 
 ```bat
 python lab\measurement\hvbench_results.py --hv-log hvbench-timing.log --nohv-log hvbench-nohv.log --serial serial-timing.log --origin observed --out-dir out\timing
 python lab\measurement\hvbench_results.py --hv-log hvbench-profile.log --nohv-log hvbench-nohv.log --serial serial-profile.log --origin observed --out-dir out\profile
 ```
+
+To fill all three figures, set `HV_AMD_FIGURES` to the directory of the three pinned SVG templates.
+Use the profile logs for exit counts, separate timing logs for times and the same control for both.
+Replace the labels with the record number, arm and revision. Keep the templates read-only.
+
+```bat
+python lab\measurement\hvbench_figures.py --origin observed --template-dir "%HV_AMD_FIGURES%" --out-dir out\figures ^
+  --hv-log hvbench-profile.log --serial serial-profile.log --hv-label profile ^
+  --timing-hv-log hvbench-timing.log --timing-serial serial-timing.log --timing-label timing ^
+  --nohv-log hvbench-nohv.log --nohv-label control
+```
+
+Publish the three SVGs and five CSVs under `journal/reports/hvbench/NNN/`. Keep the manifests
+private: they include local paths. Record coverage out of 38 ratio rows and why each missing row
+did not run. Add the run to [the benchmark ledger](../../journal/benchmarks.md). Keep a stopped
+run as its own record, not a successful pair.
 
 ### Cohorts
 
@@ -331,8 +355,9 @@ python lab\measurement\hvbench_results.py --origin observed --out-dir out\timing
 ```
 
 The n-th `--hv-log` belongs to the n-th `--serial`. The profile cohort is the same command with the
-profile logs and another `--out-dir`. `hvbench_figures.py` takes the same repeated options, plus
-`--timing-hv-log` and `--timing-serial` repeated for the timing boots.
+profile logs and another `--out-dir`. In the combined figure command above, repeat `--hv-log` and
+`--serial` for profile boots, `--timing-hv-log` and `--timing-serial` for timing boots, and
+`--nohv-log` for controls. Give each arm one label for the whole cohort.
 
 What the tools compute, per row:
 
@@ -475,8 +500,8 @@ above VMware; the control runs the same Windows image directly on VMware.
 It can say:
 
 - that a row runs to completion above the hypervisor and what it returns;
-- which exits a row causes and how many per unit (the profile pass): these counts follow from the
-  intercepts and the guest's behaviour, not from how fast VMware emulates an exit;
+- how many exits of each kind occurred per unit in a row's profile window. Background work can
+  contribute exits, so the window alone does not identify their cause;
 - how the rows rank by added time on this bench, and whether a change to the hypervisor moves a row
   between two cohorts taken on this bench.
 
