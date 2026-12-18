@@ -94,6 +94,19 @@ lab\guest\build_hvbench.cmd
 | `... debug profile-off` | `build\hv-l1-stock-uefi-debug-profile-off.iso` | `/DHV_WITH_EXIT_PROFILE=0` for `cl` and `ml64`; objects in `build\stock-uefi-debug-profile-off\` |
 | `build_hvbench.cmd` | `build\hvbench.exe` | guest program, static CRT, no driver, no installer |
 
+`firmware\build.cmd` compiles, assembles and links with `/Brepro`: `build\L1STOCKUEFI-<tag>.EFI` has the
+same bytes from any checkout directory and at any time, given the same sources, staged inputs and
+toolchain, so an image is identified by the SHA-256 of the whole EFI file. The ISO is not: its FAT and
+ISO 9660 writers record the time of packing. The link map is `build\L1STOCKUEFI-<tag>.map`. To check
+after a change to the build, with `build\tools`, `build\w01` and `build\w01_pin.h` staged:
+
+```bat
+python lab\tests\reproducible_image_test.py
+```
+
+It builds the stock images in two scratch directories, requires equal EFI hashes and prints them, and
+requires that the same comparison differs once `/Brepro` is taken out.
+
 `release` takes the same optional third argument. Record the SHA-256 of each ISO with the serial log of
 the boot that used it: a `--no-profile` guest log cannot tell which image it ran above.
 

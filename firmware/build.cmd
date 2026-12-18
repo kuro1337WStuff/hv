@@ -383,15 +383,21 @@ set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq delims=" %%v in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VCVARS=%%v\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS (echo x64 MSVC build tools not found. & exit /b 1)
 call "%VCVARS%" >nul || exit /b 1
+rem Reproducible images. /Brepro makes cl, ml64 and link record no build time
+rem and no build path: the COFF TimeDateStamp of the EFI and the stamp of its
+rem debug directory become a hash of the image contents, so the same sources,
+rem inputs and toolchain give the same EFI bytes from any checkout directory.
+rem /map writes the link map build\<EFI>.map beside the image; it changes no
+rem image byte. Check: python lab\tests\reproducible_image_test.py
 if defined ASM_OBJ (
-  ml64 /nologo /c /I"%~dp0." /Fo"%ASM_OBJ%" "%ASM_SRC%" || exit /b 1
+  ml64 /nologo /c /Brepro /I"%~dp0." /Fo"%ASM_OBJ%" "%ASM_SRC%" || exit /b 1
 )
 if defined CPUID_OBJ (
-  ml64 /nologo /c /Fo"%CPUID_OBJ%" firmware\cpuid_resume.asm || exit /b 1
+  ml64 /nologo /c /Brepro /Fo"%CPUID_OBJ%" firmware\cpuid_resume.asm || exit /b 1
 )
 for %%s in (%EXTRA_ASM%) do call :extra_asm %%s || exit /b 1
-cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
-link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /out:build\%EFI%.EFI build\%EFI%.obj %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX /Brepro %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\%EFI%.map /out:build\%EFI%.EFI build\%EFI%.obj %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
 if defined STOCK_MODE (
   "%PACK%" firmware\w01_media.py pack build\%EFI%.EFI build\%ISO%.iso --inputs build\w01 --require-stock-pair || exit /b 1
 ) else if defined W01_MEDIA (
@@ -409,6 +415,6 @@ echo Built build\%ISO%.iso
 popd
 exit /b 0
 :extra_asm
-ml64 /nologo /c %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"%EXTRA_OBJ_PREFIX%%1.obj" "firmware\%1.asm" || exit /b 1
+ml64 /nologo /c /Brepro %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"%EXTRA_OBJ_PREFIX%%1.obj" "firmware\%1.asm" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%%1.obj"
 exit /b 0
