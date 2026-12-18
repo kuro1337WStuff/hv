@@ -560,6 +560,15 @@ static int run(void)
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
     CHECK(BLOB_BYTES<=EF_BLOB_MAX && BLOB[0]==0xfc && GATE_COUNT==2);
+    /* After CLD the blob calls its touch pass (event_guest.asm, "Size"):
+     * the last routine of its code, right before the stubs. It has no
+     * touch point to call while that routine is within a page of the
+     * first byte, so it is the RET alone, and one page holds all code. */
+    { INT32 rel;
+      CHECK(BLOB[1]==0xe8);
+      memcpy(&rel,BLOB+2,4);
+      const size_t pass=(size_t)(6+rel);
+      CHECK(pass>6 && pass<EF_PAGE && BLOB[pass]==0xc3 && BLOB+pass+1==EfStiStubs); }
     CHECK(GATES[0].vector==TimerVector && GATES[1].vector==EF_GATE_DEFAULT && GATES[0].offset!=GATES[1].offset);
     CHECK(!memcmp(EfStiStubs,stub,sizeof stub) && EfStiStubs+sizeof stub<=EfStiEnd);
     CHECK(!memcmp(EfStiStoreSite-1,store_insn,sizeof store_insn));

@@ -145,7 +145,9 @@ option casemap:none
 ; and ef_touch_here. Two of them, or EfStart and the first, or the last and
 ; ef_touch_all, are never 4096 bytes apart (it does not assemble otherwise),
 ; so every page with code has been fetched before part 1, with IF = 0, TF =
-; 0 and no shadow. Pages that hold only text are never fetched.
+; 0 and no shadow. Pages that hold only text are never fetched. The second
+; blob of this file (EfStiStart) is built the same way, with its own touch
+; pass, so that its cases keep the one fetch fault each of them is about.
 ; Register use: RBX xAPIC base, R15 boot RSP, R10 current trap page, EBP
 ; mask of failed parts, R14/R13/R12 handler entry count and the RIP and RSP
 ; the CPU pushed; in parts 3 and 4 also RDI = DR6 the handler must read and
@@ -343,6 +345,9 @@ ENDM
 ;; Touch points (see "Size" at the top). ef_touches counts them; touch
 ;; point n is the label ef_touch_n at a RET.
 ef_touches = 0
+;; The blob being assembled: its first byte, and ef_touches when it began.
+ef_touch_origin TEXTEQU <EfStart>
+ef_touch_base = 0
 ef_touch_define MACRO n
 ef_touch_&n LABEL NEAR
 ENDM
@@ -350,11 +355,11 @@ ef_touch_call MACRO n
     call ef_touch_&n
 ENDM
 ;; Refuse to assemble when a page or more lies between here and touch point
-;; n, or EfStart for n = 0.
+;; n, or the blob's first byte when n is not a touch point of this blob.
 ef_touch_span MACRO n
-    IF n EQ 0
-        IF ($ - EfStart) GE 1000h
-            .ERR <EVENT FIXTURE TOUCH GAP: 4096 or more bytes of code from EfStart to the first touch point>
+    IF n EQ ef_touch_base
+        IF ($ - ef_touch_origin) GE 1000h
+            .ERR <EVENT FIXTURE TOUCH GAP: 4096 or more bytes of code from the start of a blob to its first touch point>
         ENDIF
     ELSE
         IF ($ - ef_touch_&n) GE 1000h
@@ -400,6 +405,17 @@ ef_pf_verdict MACRO name, want_rip, fail_bit
     mov r8d, name&_len
     mov edi, fail_bit
     call ef_pf_report
+ENDM
+
+;; The body of a blob's touch pass: a CALL to each of its touch points. The
+;; routine that holds it is the last code of the blob and ends with RET.
+ef_touch_calls MACRO
+    ef_touch_span %ef_touches
+    ef_touch_n = ef_touch_base
+    REPEAT ef_touches - ef_touch_base
+        ef_touch_n = ef_touch_n + 1
+        ef_touch_call %ef_touch_n
+    ENDM
 ENDM
 
 ef_fail_line MACRO fail_bit, name
@@ -1108,12 +1124,7 @@ ef_trap:
 ; that holds code has been fetched ("Size" at the top). Changes no register
 ; and no flag.
 ef_touch_all:
-    ef_touch_span %ef_touches
-    ef_touch_n = 0
-    REPEAT ef_touches
-        ef_touch_n = ef_touch_n + 1
-        ef_touch_call %ef_touch_n
-    ENDM
+    ef_touch_calls
     ret
 ef_code_end LABEL BYTE          ; text only from here to EfEnd
 
@@ -1294,6 +1305,9 @@ EfCodeBytes dd ef_code_end - EfStart
 ; Never returns: every path ends in efs_halt (CLI, timer masked, TPR class
 ; 15, HLT), the board's "GUEST HLT" stop.
 ; Position independent: relative branches and RIP-relative data only.
+; Size: as "Size" of the first blob. EfStiStart first calls efs_touch_all,
+; so every page that holds this blob's code is fetched in the entry state
+; and the only fetch faults of a case are the ones its stub is about.
 ;
 ; Serial lines, each ended by CR LF (hex fields are 16 upper-case digits):
 ;   EVENT:FIXTURE:STI:SITES:FIRST=<a>:STORE=<a>     address of the crossing
@@ -1361,8 +1375,11 @@ first db string
 last LABEL BYTE
 ENDM
 
+ef_touch_origin TEXTEQU <EfStiStart>
+ef_touch_base = ef_touches
 EfStiStart LABEL BYTE
     cld
+    call efs_touch_all          ; every page with code, in the entry state
     mov r14, rsi
     mov r10, rsi
     xor ebp, ebp
@@ -1625,6 +1642,13 @@ EfStiTrap LABEL BYTE
     call efs_crlf
     jmp efs_halt
 
+; The touch pass of this blob (ef_touch_all of the first). Called once,
+; first thing at EfStiStart, on the boot stack with IF = 0, TF = 0 and no
+; interrupt shadow. Changes no register and no flag.
+efs_touch_all:
+    ef_touch_calls
+    ret
+
 ; The stubs, in the order of the trap pages they start on. Data here: only
 ; the copies in the trap pages execute. Written as bytes because the layout
 ; above depends on every length (the assembler would shorten the
@@ -1712,6 +1736,9 @@ ef_text efs_t_fail_trap,    <'EVENT:FIXTURE:STI:FAIL:TRAP:S0='>
 ef_text efs_t_s1,           <':S1='>
 ef_text efs_t_s2,           <':S2='>
 EfStiEnd LABEL BYTE
+IF (EfStiEnd - EfStiStart) GT EF_BLOB_MAX
+    .ERR <EVENT FIXTURE BLOB TOO LARGE: EfStiStart to EfStiEnd must end inside the 2 MiB block (EF_BLOB_MAX)>
+ENDIF
 
 ; Host-side descriptor of this blob, as EfGates is of the first: the timer
 ; vector reaches EfStiTimer, every other vector EfStiTrap.
