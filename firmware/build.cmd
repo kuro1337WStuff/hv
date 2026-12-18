@@ -16,43 +16,13 @@ set "LINUX_MEDIA="
 set "W01_MEDIA="
 set "STOCK_MODE="
 set "STOCK_TAG="
-set "STOCK_PROFILE_FLAG="
+set "STOCK_FLAGS="
 set "STOCK_FIXTURE="
-set "STOCK_FIXTURE_FLAG="
+set "STOCK_EXTRA_ASM="
 set "OPT=/O1"
 set "EXTRA_OBJ_PREFIX=build\pkg_"
-if /i "%~1"=="l1-stock-uefi" (
-  if /i "%~2"=="debug" set "STOCK_MODE=debug"
-  if /i "%~2"=="release" set "STOCK_MODE=release"
-  if not defined STOCK_MODE (echo l1-stock-uefi requires debug or release. & exit /b 1)
-  rem Optional third argument profile-off: exit profile compiled out of the C
-  rem run loop and of stock_switch.asm (HV_WITH_EXIT_PROFILE=0 for both), with
-  rem its own object directory, EFI and ISO names beside the default build.
-  rem Optional third argument event-fixture or event-fixture-negative: the
-  rem board is unchanged, but its one vCPU starts in the event-delivery
-  rem fixture guest (event_fixture.h, event_guest.asm) instead of at the
-  rem OVMF reset vector. HV_EVENT_FIXTURE is the guest's mode: 1 runs every
-  rem part, 2 only writes APIC_BASE with the enable bit cleared and must end
-  rem in the MSR WRITE REFUSED stop. Own object directory, EFI and ISO names.
-  if /i "%~3"=="profile-off" (
-    set "STOCK_PROFILE_FLAG=/DHV_WITH_EXIT_PROFILE=0"
-  ) else if /i "%~3"=="event-fixture" (
-    set "STOCK_FIXTURE=event-fixture"
-    set "STOCK_FIXTURE_FLAG=/DHV_EVENT_FIXTURE=1"
-  ) else if /i "%~3"=="event-fixture-negative" (
-    set "STOCK_FIXTURE=event-fixture-negative"
-    set "STOCK_FIXTURE_FLAG=/DHV_EVENT_FIXTURE=2"
-  ) else if /i "%~3"=="event-fixture-sti" (
-    rem Mode 3: the interrupt-shadow blob of event_guest.asm (EfStiStart),
-    rem nested page faults of the lazy page owners inside an STI shadow.
-    set "STOCK_FIXTURE=event-fixture-sti"
-    set "STOCK_FIXTURE_FLAG=/DHV_EVENT_FIXTURE=3"
-  ) else if not "%~3"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
-  if not "%~4"=="" (echo Unexpected stock firmware build argument. & exit /b 1)
-)
-if defined STOCK_MODE set "STOCK_TAG=%STOCK_MODE%"
-if defined STOCK_PROFILE_FLAG set "STOCK_TAG=%STOCK_MODE%-profile-off"
-if defined STOCK_FIXTURE set "STOCK_TAG=%STOCK_MODE%-%STOCK_FIXTURE%"
+rem l1-stock-uefi: preset, fixture and component switches (:stock_config below).
+if /i "%~1"=="l1-stock-uefi" (call :stock_config %* || exit /b 1)
 if /i "%~1"=="l1-w01" set "W01_MEDIA=1"
 if /i "%~1"=="l1-stock-dram" set "W01_MEDIA=1"
 if /i "%~1"=="l1-linux-admission" set "LINUX_MEDIA=1"
@@ -93,10 +63,10 @@ if /i "%~1"=="l2" (
   set "ASM_OBJ=build\stock-uefi-%STOCK_TAG%\l1_handoff.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
   rem w01_switch also provides the private host GDT prepare/load helpers.
-  set "EXTRA_ASM=vcpu_gpr stock_switch w01_switch"
-  set "EXTRA_ASM_FLAGS=%STOCK_PROFILE_FLAG%"
+  set "EXTRA_ASM=vcpu_gpr stock_switch w01_switch%STOCK_EXTRA_ASM%"
+  set "EXTRA_ASM_FLAGS=/DHV_WITH_EXIT_PROFILE=%SW_profile%"
   set "EXTRA_OBJ_PREFIX=build\stock-uefi-%STOCK_TAG%\"
-  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_STOCK_DRAM /DHV_STOCK_UEFI %STOCK_PROFILE_FLAG% /Ibuild\stock-uefi-%STOCK_TAG%"
+  set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_STOCK_DRAM /DHV_STOCK_UEFI %STOCK_FLAGS% /Ibuild\stock-uefi-%STOCK_TAG%"
   if not exist build\w01_pin.h (echo Missing prepared W01 flash pin. & exit /b 1)
 ) else if defined W01_MEDIA (
   set "SRC=l1_handoff"
@@ -344,27 +314,6 @@ if /i "%~1"=="l2" (
   set "ISO=hv-npt-broadcast"
   set "CROSS_PROFILE=npt-broadcast"
 ) else if not "%~1"=="" (echo Unknown firmware profile: %~1 & exit /b 1)
-rem The fixture guest is written for one processor and has not been built with
-rem per-processor bring-up (HV_STOCK_SMP=1, below): refuse the combination.
-if defined STOCK_FIXTURE if "%HV_STOCK_SMP%"=="1" (echo The event fixture is not built with HV_STOCK_SMP=1. & exit /b 1)
-if defined STOCK_FIXTURE (
-  set "CASE_FLAGS=%CASE_FLAGS% %STOCK_FIXTURE_FLAG%"
-  set "EXTRA_ASM=%EXTRA_ASM% event_guest"
-)
-if "%STOCK_MODE%"=="debug" set "CASE_FLAGS=%CASE_FLAGS% /DHV_WITH_EXIT_TRACE=1"
-if "%STOCK_MODE%"=="release" (
-  set "CASE_FLAGS=%CASE_FLAGS% /DHV_WITH_EXIT_TRACE=0"
-  set "OPT=/O2"
-)
-rem HOOK (stock_smp.h): environment HV_STOCK_SMP=1 builds per-processor bring-up under its own names.
-rem Unset or 0 is the base image and 1 the SMP image; any other value is refused, so no image can carry an -smp name over the empty hooks.
-if defined STOCK_MODE if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" (echo HV_STOCK_SMP must be unset, 0 or 1. & exit /b 1)
-if defined STOCK_MODE if "%HV_STOCK_SMP%"=="1" (
-  set "CASE_FLAGS=%CASE_FLAGS% /DHV_STOCK_SMP=1"
-  set "EXTRA_ASM=%EXTRA_ASM% stock_ap_entry"
-  set "EFI=%EFI%-smp1"
-  set "ISO=%ISO%-smp1"
-)
 set "TOOLS=build\tools"
 set "INC_EDK=%TOOLS%\edk2\MdePkg\Include"
 set "PACK=%TOOLS%\packenv\Scripts\python.exe"
@@ -423,4 +372,115 @@ exit /b 0
 :extra_asm
 ml64 /nologo /c /Brepro %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"%EXTRA_OBJ_PREFIX%%1.obj" "firmware\%1.asm" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%%1.obj"
+exit /b 0
+rem ---- l1-stock-uefi configuration (firmware\hv_config.h) ----
+rem   build.cmd l1-stock-uefi debug|release|bench [word]...
+rem Preset: chooses the defaults only.
+rem   debug    every component on, /O1
+rem   release  every component off except boot, exit profile off, /O2
+rem   bench    release with the exit profile on
+rem Words, in any order:
+rem   +NAME / -NAME   one component on / off, for any preset. NAME is one of
+rem                   npt event cpu fwcfg disk boot counters profile, or smp.
+rem   profile-off     the same as -profile
+rem   event-fixture, event-fixture-negative, event-fixture-sti
+rem                   the board is unchanged, but its one vCPU starts in a
+rem                   fixture guest (event_fixture.h, event_guest.asm) instead
+rem                   of at the OVMF reset vector. HV_EVENT_FIXTURE is the
+rem                   guest's mode: 1 runs every part of the event-delivery
+rem                   guest; 2 only writes APIC_BASE with the enable bit
+rem                   cleared and must end in the MSR WRITE REFUSED stop; 3 is
+rem                   the interrupt-shadow blob (EfStiStart), nested page
+rem                   faults of the lazy page owners inside an STI shadow.
+rem smp is per-processor bring-up (stock_smp.h, HV_STOCK_SMP=1), not an output
+rem component; environment HV_STOCK_SMP=1 is +smp. A fixture guest is written
+rem for one processor: the combination is refused.
+rem Refused: an unknown word, a second fixture, +NAME together with -NAME.
+rem
+rem Names. The tag states the configuration, not the command line, so one
+rem configuration has one name and its own object directory:
+rem   debug | release | bench          release with the profile on is bench
+rem   -NAME-on / -NAME-off             each component that differs from that
+rem                                    name's defaults, in the order above
+rem   -event-fixture[-negative|-sti]   the fixture
+rem   -smp1                            per-processor bring-up
+rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
+rem objects in build\stock-uefi-<tag>\. The image prints the same switches at
+rem boot as its HV:CFG line.
+rem Sets STOCK_MODE, STOCK_TAG, STOCK_FLAGS, STOCK_FIXTURE, STOCK_EXTRA_ASM,
+rem SW_profile and OPT. Exit code 1 with a message on a refused command.
+:stock_config
+if /i "%~2"=="debug" set "STOCK_MODE=debug"
+if /i "%~2"=="release" set "STOCK_MODE=release"
+if /i "%~2"=="bench" set "STOCK_MODE=bench"
+if not defined STOCK_MODE (echo l1-stock-uefi requires debug, release or bench. & exit /b 1)
+set "STOCK_COMPONENTS=npt event cpu fwcfg disk boot counters profile"
+for %%c in (%STOCK_COMPONENTS% smp) do set "SW_%%c="
+set "STOCK_FIXTURE_MODE="
+:stock_word
+if "%~3"=="" goto :stock_resolve
+set "WORD=%~3"
+shift /3
+if /i "%WORD%"=="profile-off" set "WORD=-profile"
+set "FIXTURE_MODE="
+if /i "%WORD%"=="event-fixture" set "FIXTURE_MODE=1"
+if /i "%WORD%"=="event-fixture-negative" set "FIXTURE_MODE=2"
+if /i "%WORD%"=="event-fixture-sti" set "FIXTURE_MODE=3"
+if defined FIXTURE_MODE goto :stock_fixture
+set "VALUE="
+if "%WORD:~0,1%"=="+" set "VALUE=1"
+if "%WORD:~0,1%"=="-" set "VALUE=0"
+set "KNOWN="
+if defined VALUE for %%c in (%STOCK_COMPONENTS% smp) do if /i "%WORD:~1%"=="%%c" set "KNOWN=%%c"
+if not defined KNOWN (echo Unexpected stock firmware build argument: %WORD% & exit /b 1)
+call :stock_switch %KNOWN% %VALUE% || exit /b 1
+goto :stock_word
+:stock_fixture
+if defined STOCK_FIXTURE (echo Unexpected stock firmware build argument: a second fixture, %WORD% & exit /b 1)
+set "STOCK_FIXTURE=%WORD%"
+set "STOCK_FIXTURE_MODE=%FIXTURE_MODE%"
+goto :stock_word
+:stock_resolve
+if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" (echo HV_STOCK_SMP must be unset, 0 or 1. & exit /b 1)
+if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
+if not defined SW_smp set "SW_smp=0"
+if defined STOCK_FIXTURE if "%SW_smp%"=="1" (echo A fixture guest is not built with per-processor bring-up. & exit /b 1)
+set "STOCK_DEBUG=0"
+if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"
+if "%STOCK_DEBUG%"=="0" set "OPT=/O2"
+for %%c in (%STOCK_COMPONENTS%) do set "DEF_%%c=%STOCK_DEBUG%"
+set "DEF_boot=1"
+if "%STOCK_MODE%"=="bench" set "DEF_profile=1"
+for %%c in (%STOCK_COMPONENTS%) do if not defined SW_%%c call set "SW_%%c=%%DEF_%%c%%"
+rem Name the configuration: release and bench differ in the profile only.
+set "STOCK_TAG=debug"
+if "%STOCK_DEBUG%"=="0" set "STOCK_TAG=release"
+if "%STOCK_DEBUG%"=="0" set "DEF_profile=0"
+if "%STOCK_DEBUG%%SW_profile%"=="01" set "STOCK_TAG=bench"
+if "%STOCK_DEBUG%%SW_profile%"=="01" set "DEF_profile=1"
+for %%c in (%STOCK_COMPONENTS%) do call :stock_name %%c
+set "STOCK_FLAGS=/DHV_BUILD_DEBUG=%STOCK_DEBUG% /DHV_CFG_OPT=%OPT:~2% /DHV_DBG_NPT=%SW_npt% /DHV_DBG_EVENT=%SW_event% /DHV_DBG_CPU=%SW_cpu% /DHV_DBG_FWCFG=%SW_fwcfg% /DHV_DBG_DISK=%SW_disk% /DHV_DBG_BOOT=%SW_boot% /DHV_DBG_COUNTERS=%SW_counters% /DHV_WITH_EXIT_PROFILE=%SW_profile%"
+if defined STOCK_FIXTURE (
+  set "STOCK_TAG=%STOCK_TAG%-%STOCK_FIXTURE%"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_EVENT_FIXTURE=%STOCK_FIXTURE_MODE%"
+  set "STOCK_EXTRA_ASM= event_guest"
+)
+if "%SW_smp%"=="1" (
+  set "STOCK_TAG=%STOCK_TAG%-smp1"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_STOCK_SMP=1"
+  set "STOCK_EXTRA_ASM= stock_ap_entry"
+)
+exit /b 0
+rem %1 = component or smp, %2 = 0 or 1 as the command line asks for it.
+:stock_switch
+call set "ASKED=%%SW_%1%%"
+if defined ASKED if not "%ASKED%"=="%2" (echo Contradictory stock firmware build arguments for %1. & exit /b 1)
+set "SW_%1=%2"
+exit /b 0
+rem %1 = component: append its deviation from the named defaults to STOCK_TAG.
+:stock_name
+call set "CHOSEN=%%SW_%1%%"
+call set "NAMED=%%DEF_%1%%"
+if "%CHOSEN%"=="%NAMED%" exit /b 0
+if "%CHOSEN%"=="1" (set "STOCK_TAG=%STOCK_TAG%-%1-on") else (set "STOCK_TAG=%STOCK_TAG%-%1-off")
 exit /b 0

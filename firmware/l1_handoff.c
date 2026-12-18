@@ -4,6 +4,7 @@
 #include <Protocol/BlockIo.h>
 #include <Protocol/PciIo.h>
 #ifdef HV_STOCK_UEFI
+#include "hv_config.h"
 #define HV_OUTER_NVME 1
 #include "outer_nvme.h"
 #endif

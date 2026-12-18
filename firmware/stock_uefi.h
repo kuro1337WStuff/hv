@@ -3,6 +3,7 @@
  * last hardware exit or a named L1 refusal; neither is a boot verdict. */
 #ifndef HV_STOCK_UEFI_H
 #define HV_STOCK_UEFI_H
+#include "hv_config.h"
 #include "w01_flash.h"
 #include "w01_cold.h"
 #include "stock_flash_xip.h"
@@ -36,7 +37,7 @@ static void stock_scanout(uint64_t now_ns);
 typedef struct {
     UINT64 entries, sec_ip, pei_fault, last_clock, start_clock;
     UINT64 exitcode, info1, info2, rip, cs_base, rcx;
-#if HV_WITH_EXIT_TRACE
+#if HV_DBG_COUNTERS
     UINT64 io, cpu, npf;
 #endif
 } StockRun;
@@ -223,7 +224,7 @@ static void stock_exit_mark(const char *marker, UINT8 *vmcb, UINT64 *frame)
 static StockExitResult stock_handle_npf(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
-#if HV_WITH_EXIT_TRACE
+#if HV_DBG_COUNTERS
     ++c->run->npf;
 #endif
     const char *stop=stock_page_exit(vmcb,c->board,frame,c->features,c->run);
@@ -237,7 +238,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
 {
     StockExitCtx *c=context;
     StockPeiPorts *board=c->board;
-#if HV_WITH_EXIT_TRACE
+#if HV_DBG_COUNTERS
     ++c->run->io;
 #endif
     if (stock_port_exit(vmcb,board,frame)) return stock_exit_resume();
@@ -629,7 +630,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
             if (result.outcome!=StockOutcomeTerminal) stock_exit_mark("UNH:COMPLETE",vmcb,frame);
             return stop;
         }
-#if HV_WITH_EXIT_TRACE
+#if HV_DBG_COUNTERS
         if (result.outcome==StockOutcomeAdvance) ++run->cpu;
 #endif
     }
@@ -710,7 +711,7 @@ static const char *run_standalone_l2(void *reservation)
         pkg_observe("INFO2 ",run.info2); pkg_observe("RIP ",run.rip);
         pkg_observe("CS BASE ",run.cs_base); pkg_observe("RCX ",run.rcx);
     }
-#if HV_WITH_EXIT_TRACE
+#if HV_DBG_COUNTERS
     pkg_observe("IO EXITS ",run.io); pkg_observe("NPF EXITS ",run.npf); pkg_observe("CPU RETIRED ",run.cpu);
 #endif
     return reason;

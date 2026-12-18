@@ -40,9 +40,7 @@
 #define HV_STOCK_EXIT_PROFILE_H
 #include "stock_exit_profile_wire.h"
 
-#ifndef HV_WITH_EXIT_PROFILE
-#define HV_WITH_EXIT_PROFILE 1
-#endif
+#include "hv_config.h" /* HV_WITH_EXIT_PROFILE: 0 or 1; 1 unless the build says otherwise */
 
 #if HV_WITH_EXIT_PROFILE
 /* Table C-1, APM 24593 r3.46: 000h-0A6h (CR/DR access .. IDLE_HLT),
