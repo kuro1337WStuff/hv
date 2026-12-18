@@ -424,9 +424,14 @@ __declspec(noreturn) void L1OwnedMain(void)
     stock_observe("DRAM BYTES ",Q35_LOW_DRAM_BYTES);
     /* Even a stopped HLT is not evidence of PEI, DXE, or a boot. */
     if (outer_nvme_bar) {
+        HV_LOG_DISK(
         stock_uart("HV:NVME:CAP="); stock_uart_hex(onvme_r64(0));
         stock_uart(":VS="); stock_uart_hex(onvme_r32(8)); stock_uart(":CSTS="); stock_uart_hex(onvme_r32(0x1c)); stock_uart("\r\n");
+        );
         BOOLEAN ok=onvme_init();
+        (void)ok;
+        /* With HV_DBG_DISK: the first sector and two probe reads, for the line only. */
+        HV_LOG_DISK(
         stock_uart("HV:NVME:INIT="); stock_uart_hex(ok);
         if (ok) {
             { volatile UINT8 *dd=onvme_data; for (UINTN i=0;i<512;++i) dd[i]=0; }
@@ -440,6 +445,7 @@ __declspec(noreturn) void L1OwnedMain(void)
             stock_uart(":BCHK="); stock_uart_hex((UINT32)onvme_check_big());
         }
         stock_uart("\r\n");
+        );
     }
     stock_uart("HV:STOCK:RUN\r\n");
     const char *stock_end=run_standalone_l2(reservation);
@@ -607,6 +613,10 @@ static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
 #endif
 
 #ifdef HV_STOCK_UEFI
+#if HV_DBG_DISK
+/** List the outer firmware's fixed 512-byte block devices (`HV:DISK:`).
+ * Nothing on the board uses the result: the disk backend is the NVMe
+ * controller stock_probe_pci() finds. Boot services only. */
 static void stock_find_outer_disk(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st)
 {
     (void)st;
@@ -623,11 +633,12 @@ static void stock_find_outer_disk(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st)
         }
     }
 }
+#endif
 static void stock_probe_pci(EFI_BOOT_SERVICES *bs)
 {
     EFI_GUID guid=EFI_PCI_IO_PROTOCOL_GUID;
     UINTN count=0; EFI_HANDLE *handles=NULL;
-    if (bs->LocateHandleBuffer(ByProtocol,&guid,NULL,&count,&handles)!=EFI_SUCCESS) { stock_uart("HV:PCI:NOHANDLES\r\n"); return; }
+    if (bs->LocateHandleBuffer(ByProtocol,&guid,NULL,&count,&handles)!=EFI_SUCCESS) { HV_LOG_DISK( stock_uart("HV:PCI:NOHANDLES\r\n"); ); return; }
     for (UINTN i=0;i<count;++i) {
         EFI_PCI_IO_PROTOCOL *io=NULL;
         if (bs->HandleProtocol(handles[i],&guid,(void **)&io)!=EFI_SUCCESS || !io) continue;
@@ -637,12 +648,14 @@ static void stock_probe_pci(EFI_BOOT_SERVICES *bs)
         if ((cc>>24)==1 && ((cc>>16)&0xff)==8 && ((cc>>8)&0xff)==2) {
             io->Pci.Read(io,EfiPciIoWidthUint32,0x10,2,bars);
             outer_nvme_bar=(UINT64)bars[0]&~0xfull;
+            HV_LOG_DISK(
             stock_uart("HV:NVME:VID="); stock_uart_hex(ids[0]&0xffff);
             stock_uart(":DID="); stock_uart_hex((ids[0]>>16)&0xffff);
             stock_uart(":CC="); stock_uart_hex(cc);
             stock_uart(":B0="); stock_uart_hex(bars[0]);
             stock_uart(":B1="); stock_uart_hex(bars[1]);
             stock_uart("\r\n");
+            );
         }
     }
 }
@@ -690,7 +703,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     const char *media_error=w01_read_media(image,st,(UINT8 *)(UINTN)owned_base);
     if (media_error) fail(media_error);
 #if defined(HV_STANDALONE_L2) && defined(HV_STOCK_UEFI)
-    stock_find_outer_disk(bs,st);
+    HV_LOG_DISK( stock_find_outer_disk(bs,st); );
     stock_probe_pci(bs);
     stock_smp_reserve(bs,st); /* HOOK: processor roster + AP pages; no-op unless HV_STOCK_SMP */
 #endif

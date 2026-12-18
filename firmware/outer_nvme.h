@@ -5,6 +5,7 @@
 #define HV_OUTER_NVME_H
 #include <Uefi.h>
 #include <intrin.h>
+#include "hv_config.h"
 static UINT64 outer_nvme_bar;
 #define ONVME_ADMIN_Q 64u
 #define ONVME_IO_Q 64u
@@ -14,8 +15,10 @@ __declspec(align(4096)) static UINT8 onvme_iosq[4096];
 __declspec(align(4096)) static UINT8 onvme_iocq[4096];
 __declspec(align(4096)) static UINT8 onvme_data[4096];
 __declspec(align(4096)) static UINT8 onvme_prplist[4096];
+#if HV_DBG_DISK /* buffers of the two probe reads below */
 __declspec(align(4096)) static UINT8 onvme_testbuf[16384];
 __declspec(align(4096)) static UINT8 onvme_big[131072];
+#endif
 static UINT32 onvme_asq_tail, onvme_acq_head, onvme_iosq_tail, onvme_iocq_head;
 static UINT16 onvme_acq_phase, onvme_iocq_phase;
 static UINT16 onvme_cid = 1;
@@ -124,6 +127,9 @@ static BOOLEAN onvme_init(void)
     return TRUE;
 }
 static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf);
+#if HV_DBG_DISK
+/* Probe reads for the HV:NVME:INIT line only: a multi-sector read compared
+ * with the same sectors read one by one. Read-only; -1 = equal. */
 static int onvme_check_multi(void)
 {
     if (!onvme_ready) return -2;
@@ -135,6 +141,7 @@ static int onvme_check_multi(void)
     }
     return -1;
 }
+#endif
 static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf)
 {
     if (!onvme_ready || !buf || !sectors) return FALSE;
@@ -159,6 +166,7 @@ static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *bu
     }
     return TRUE;
 }
+#if HV_DBG_DISK
 static int onvme_check_big(void)
 {
     if (!onvme_ready) return -2;
@@ -170,4 +178,5 @@ static int onvme_check_big(void)
     }
     return -1;
 }
+#endif
 #endif
