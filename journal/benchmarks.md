@@ -23,10 +23,13 @@ This ledger is separate from the [matched benchmark ledger](reports/benchmark-le
 | [233](trials/233.md) | 2026-12-18 | `ffa1e95` | against 231: guest `#PF`, `#BP` and `#OF` no longer intercepted | 6,581,230 | 61,336,389 | 1.134 + 0.354 | 0.021 + 4.056 | 0.361 + 2.956 | 1.171 + 1.311 | 1.146 + 0.482 | [7](reports/hvbench/233/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/233/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/233/guest-exit-cost.vmware-nested.svg) |
 | [235](trials/235.md) | 2026-12-18 | `cb43e39` | against 231: CR8 not intercepted (virtual TPR). Does not contain the change of 233 | 5,345,082 | 0 | 1.100 + 0 | 0.000 + 0 | 0.220 + 0 | 1.183 + 0 | 1.102 + 0 | [7](reports/hvbench/235/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/235/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/235/guest-exit-cost.vmware-nested.svg) |
 | [238](trials/238.md) | 2026-12-18 | `f2d695b` | against 231: 233 and 235 together, with the shadow fix and reproducible build | 4,551,832 | 0 | 1.126 + 0 | 0.000148 + 0 | 0.122 + 0 | 1.094 + 0 | 1.105 + 0 | [7](reports/hvbench/238/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/238/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/238/guest-exit-cost.vmware-nested.svg) |
+| [239](trials/239.md) | 2026-12-18 | `5154ffc` | against 238: quiet `release` and `bench` builds | 4,502,586 | 0 | 1.087 + 0 | 0.000547 + 0 | 0.118 + 0 | 1.090 + 0 | 1.091 + 0 | [7](reports/hvbench/239/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/239/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/239/guest-exit-cost.vmware-nested.svg) |
 
 All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
 
 ## Notes on rows
+
+- **239:** the timing run logged 11 lines, the profile run 433. The latter counted 57,344 CPUID exits in 57,344 leaf 0 operations and 2,009 exits of other kinds in 3,670,016 system calls. Same guest program source as 238, different builds. No timing comparison.
 
 - **238:** no 08h, 18h or 4Eh row in the Windows profile. The system-call window held 544 exits for 3,670,016 calls; the leaf 0 control held 57,348 CPUID exits for 57,344 operations. Draft [#419](https://github.com/kuro1337WStuff/hv/pull/419), not on `main` when recorded. Busy host, one vCPU under the hypervisor versus four in the control; no timing claim.
 
