@@ -5,6 +5,7 @@
  */
 #ifndef HV_STOCK_NPT_OWNERSHIP_H
 #define HV_STOCK_NPT_OWNERSHIP_H
+#include "hv_config.h"
 #include "w01_memory.h"
 #include "stock_dxe_registry.h"
 
@@ -150,8 +151,16 @@ static UINT64 stock_npf_resumes;
  * @return with *done TRUE: NULL = resume the guest (a first spurious
  *         fault, unchanged; a first unexplained fault, after requesting a
  *         flush), or a terminal reason. Nothing is mapped, widened or
- *         retired here. One "HV:NPF:CLASS=" line per terminal verdict;
- *         "HV:NPT:RETRY:" for the first sixteen resumes. */
+ *         retired here. One "HV:NPF:CLASS=" line per terminal verdict, in
+ *         every build: it is a stop line. "HV:NPT:RETRY:" for the first
+ *         sixteen resumes (HV_DBG_NPT). */
+#if HV_DBG_NPT
+#define STOCK_NPF_LINE_DUE(resume) (!(resume) || stock_npf_resumes++<16)
+#define STOCK_NPF_LINE_PREFIX(resume) ((resume)?"HV:NPT:RETRY:CLASS=":"HV:NPF:CLASS=")
+#else
+#define STOCK_NPF_LINE_DUE(resume) (!(resume))
+#define STOCK_NPF_LINE_PREFIX(resume) "HV:NPF:CLASS="
+#endif
 static const char *stock_npf_gate(UINT8 *vmcb, BOOLEAN *done)
 {
     static const char *const stop[StockNpfClassCount]={
@@ -182,8 +191,8 @@ static const char *stock_npf_gate(UINT8 *vmcb, BOOLEAN *done)
     if (v.outcome==StockNpfMaterialize || v.outcome==StockNpfEmulate) { *done=FALSE; return NULL; }
     const BOOLEAN resume=v.outcome==StockNpfResume || v.outcome==StockNpfFlushResume;
     if (v.outcome==StockNpfFlushResume) stock_npt_flush(vmcb);
-    if (!resume || stock_npf_resumes++<16) {
-        stock_uart(resume?"HV:NPT:RETRY:CLASS=":"HV:NPF:CLASS="); stock_uart(stock_npf_class_name(v.cls));
+    if (STOCK_NPF_LINE_DUE(resume)) {
+        stock_uart(STOCK_NPF_LINE_PREFIX(resume)); stock_uart(stock_npf_class_name(v.cls));
         stock_uart(":GPA="); stock_uart_hex(in.info2);
         stock_uart(":RIP="); stock_uart_hex(in.rip);
         stock_uart(":INFO="); stock_uart_hex(in.info1);

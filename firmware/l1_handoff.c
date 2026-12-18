@@ -4,6 +4,7 @@
 #include <Protocol/BlockIo.h>
 #include <Protocol/PciIo.h>
 #ifdef HV_STOCK_UEFI
+#include "hv_config.h"
 #define HV_OUTER_NVME 1
 #include "outer_nvme.h"
 #endif
@@ -16,8 +17,10 @@
 #include "stock_dram.h"
 static EFI_PHYSICAL_ADDRESS stock_dram_base;
 static Q35LowRam stock_ram;
+#if defined(HV_STOCK_UEFI) && HV_DBG_DISK
 static EFI_BLOCK_IO_PROTOCOL *outer_disk;
 static UINT32 outer_disk_media;
+#endif
 #endif
 
 #ifdef HV_STANDALONE_L2
@@ -48,7 +51,9 @@ static BOOLEAN guest_frame_ready, outer_bgr;
 static UINT64 guest_ramfb_addr;
 static UINT32 guest_ramfb_width, guest_ramfb_height;
 static UINT64 guest_scan_ns;
+#if defined(HV_STOCK_UEFI) && HV_DBG_FWCFG
 static unsigned guest_scan_log;
+#endif
 #if defined(HV_W01) || defined(HV_STOCK_UEFI)
 #define LOG_ROWS 26u
 #define LOG_Y(i) (66u + 17u * (i))
@@ -176,12 +181,12 @@ static void stock_scanout(uint64_t now_ns)
         for (UINTN x = 0; x < width; ++x) dst[x] = 0;
     }
     _mm_sfence();
-    if (guest_scan_log++ < 2) {
+    HV_LOG_FWCFG( if (guest_scan_log++ < 2) {
         stock_uart("HV:RAMFB:SCAN="); stock_uart_hex(guest_ramfb_addr);
         stock_uart(":W="); stock_uart_hex(guest_ramfb_width);
         stock_uart(":H="); stock_uart_hex(guest_ramfb_height);
         stock_uart("\r\n");
-    }
+    } );
 }
 #endif
 
@@ -299,6 +304,25 @@ static void stock_uart_hex(UINT64 v)
     char b[17]; b[16]=0;
     for (unsigned i=16;i; ) b[--i]=h[v&15],v>>=4;
     stock_uart(b);
+}
+/** The first serial line of the image, in every build: its configuration
+ * (hv_config.h), every value as 16 hexadecimal digits.
+ *   HV:CFG:V=<line layout, 1>:DEBUG=<HV_BUILD_DEBUG>:MASK=<components
+ *   compiled in, HvCfg* bits>:DEF=<the mask DEBUG alone selects>:OPT=<1 /O1,
+ *   2 /O2, 0 not stated>:FIX=<fixture guest mode, 0 none>:SMP=<HV_STOCK_SMP>
+ * Bench has MASK=80h, DEF=0: it adds profiling to release. The image
+ * name states the same switches (firmware\build.cmd). Nothing reads this
+ * line back; it is never gated. */
+static void stock_config_line(void)
+{
+    stock_uart("HV:CFG:V="); stock_uart_hex(HV_CFG_LINE_VERSION);
+    stock_uart(":DEBUG="); stock_uart_hex(HV_BUILD_DEBUG);
+    stock_uart(":MASK="); stock_uart_hex(HV_CFG_MASK);
+    stock_uart(":DEF="); stock_uart_hex(HV_CFG_DEFAULT_MASK);
+    stock_uart(":OPT="); stock_uart_hex(HV_CFG_OPT);
+    stock_uart(":FIX="); stock_uart_hex(HV_CFG_FIXTURE);
+    stock_uart(":SMP="); stock_uart_hex(HV_STOCK_SMP);
+    stock_uart("\r\n");
 }
 #endif
 
@@ -423,9 +447,14 @@ __declspec(noreturn) void L1OwnedMain(void)
     stock_observe("DRAM BYTES ",Q35_LOW_DRAM_BYTES);
     /* Even a stopped HLT is not evidence of PEI, DXE, or a boot. */
     if (outer_nvme_bar) {
+        HV_LOG_DISK(
         stock_uart("HV:NVME:CAP="); stock_uart_hex(onvme_r64(0));
         stock_uart(":VS="); stock_uart_hex(onvme_r32(8)); stock_uart(":CSTS="); stock_uart_hex(onvme_r32(0x1c)); stock_uart("\r\n");
+        );
         BOOLEAN ok=onvme_init();
+        (void)ok;
+        /* With HV_DBG_DISK: the first sector and two probe reads, for the line only. */
+        HV_LOG_DISK(
         stock_uart("HV:NVME:INIT="); stock_uart_hex(ok);
         if (ok) {
             { volatile UINT8 *dd=onvme_data; for (UINTN i=0;i<512;++i) dd[i]=0; }
@@ -439,6 +468,7 @@ __declspec(noreturn) void L1OwnedMain(void)
             stock_uart(":BCHK="); stock_uart_hex((UINT32)onvme_check_big());
         }
         stock_uart("\r\n");
+        );
     }
     stock_uart("HV:STOCK:RUN\r\n");
     const char *stock_end=run_standalone_l2(reservation);
@@ -606,6 +636,10 @@ static int map_covers_reservation(UINTN bytes, UINTN stride, UINT32 version)
 #endif
 
 #ifdef HV_STOCK_UEFI
+#if HV_DBG_DISK
+/** List the outer firmware's fixed 512-byte block devices (`HV:DISK:`).
+ * Nothing on the board uses the result: the disk backend is the NVMe
+ * controller stock_probe_pci() finds. Boot services only. */
 static void stock_find_outer_disk(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st)
 {
     (void)st;
@@ -622,26 +656,32 @@ static void stock_find_outer_disk(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st)
         }
     }
 }
+#endif
 static void stock_probe_pci(EFI_BOOT_SERVICES *bs)
 {
     EFI_GUID guid=EFI_PCI_IO_PROTOCOL_GUID;
     UINTN count=0; EFI_HANDLE *handles=NULL;
-    if (bs->LocateHandleBuffer(ByProtocol,&guid,NULL,&count,&handles)!=EFI_SUCCESS) { stock_uart("HV:PCI:NOHANDLES\r\n"); return; }
+    if (bs->LocateHandleBuffer(ByProtocol,&guid,NULL,&count,&handles)!=EFI_SUCCESS) { HV_LOG_DISK( stock_uart("HV:PCI:NOHANDLES\r\n"); ); return; }
     for (UINTN i=0;i<count;++i) {
         EFI_PCI_IO_PROTOCOL *io=NULL;
         if (bs->HandleProtocol(handles[i],&guid,(void **)&io)!=EFI_SUCCESS || !io) continue;
-        UINT32 cc=0; UINT32 ids[2]={0,0}; UINT32 bars[2]={0,0};
+        UINT32 cc=0; UINT32 bars[2]={0,0};
         io->Pci.Read(io,EfiPciIoWidthUint32,0x08,1,&cc);
+#if HV_DBG_DISK
+        UINT32 ids[2]={0,0};
         io->Pci.Read(io,EfiPciIoWidthUint32,0x00,2,ids);
+#endif
         if ((cc>>24)==1 && ((cc>>16)&0xff)==8 && ((cc>>8)&0xff)==2) {
             io->Pci.Read(io,EfiPciIoWidthUint32,0x10,2,bars);
             outer_nvme_bar=(UINT64)bars[0]&~0xfull;
+            HV_LOG_DISK(
             stock_uart("HV:NVME:VID="); stock_uart_hex(ids[0]&0xffff);
             stock_uart(":DID="); stock_uart_hex((ids[0]>>16)&0xffff);
             stock_uart(":CC="); stock_uart_hex(cc);
             stock_uart(":B0="); stock_uart_hex(bars[0]);
             stock_uart(":B1="); stock_uart_hex(bars[1]);
             stock_uart("\r\n");
+            );
         }
     }
 }
@@ -654,6 +694,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     /* No hardware bring-up on physical machines or other hypervisors. */
     if ((regs[1] != 0x7263694d || regs[2] != 0x666f736f || regs[3] != 0x76482074) &&
         (regs[1] != 0x61774d56 || regs[2] != 0x4d566572 || regs[3] != 0x65726177)) return EFI_UNSUPPORTED;
+#if defined(HV_STOCK_UEFI)
+    stock_config_line();
+#endif
     EFI_STATUS watchdog = bs->SetWatchdogTimer(0, 0, 0, NULL);
 #ifndef HV_STANDALONE_L2
     uart_init();
@@ -689,7 +732,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     const char *media_error=w01_read_media(image,st,(UINT8 *)(UINTN)owned_base);
     if (media_error) fail(media_error);
 #if defined(HV_STANDALONE_L2) && defined(HV_STOCK_UEFI)
-    stock_find_outer_disk(bs,st);
+    HV_LOG_DISK( stock_find_outer_disk(bs,st); );
     stock_probe_pci(bs);
     stock_smp_reserve(bs,st); /* HOOK: processor roster + AP pages; no-op unless HV_STOCK_SMP */
 #endif

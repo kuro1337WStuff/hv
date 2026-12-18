@@ -8,6 +8,7 @@
 #if !defined(HV_STOCK_DRAM) || defined(HV_W01)
 #error Stock PEI page transitions are separate from the W01 diagnostic
 #endif
+#include "hv_config.h"
 #include "hv_sha256.h"
 #include "stock_pei_ports.h"
 #include "stock_npt_plan.h"
@@ -205,6 +206,16 @@ static UINT64 stock_dxe_window_get(UINT8 *vmcb, UINT64 window, BOOLEAN create, U
     if (pt_out) *pt_out=ti?w01_table(vmcb,ti):NULL;
     return ti;
 }
+/* The one serial line of w01_memory(). A refused plan is followed by the
+ * cold audit's stop, so its line is printed in every build; the accepted
+ * plan is a boot receipt. */
+#if HV_DBG_BOOT
+#define W01_PLAN_LINE_DUE(refused) 1
+#define W01_PLAN_LINE_PREFIX(refused) ((refused)?"HV:NPT:REFUSED:L2M=":"HV:NPT:PLAN:L2M=")
+#else
+#define W01_PLAN_LINE_DUE(refused) (refused)
+#define W01_PLAN_LINE_PREFIX(refused) "HV:NPT:REFUSED:L2M="
+#endif
 #endif
 
 /** Build the cold nested table of the guest in the zeroed control arena.
@@ -214,7 +225,8 @@ static UINT64 stock_dxe_window_get(UINT8 *vmcb, UINT64 window, BOOLEAN create, U
  * into 4 KiB leaves in a pool table. If the view cannot be bound or a table
  * is missing, DRAM is left unmapped or incomplete, which the cold audit
  * (stock_npt_owned) refuses before any entry. One serial line reports the
- * plan. No guest runs; the caller requests the first-entry flush. */
+ * plan: `HV:NPT:PLAN` (HV_DBG_BOOT), or `HV:NPT:REFUSED` in every build.
+ * No guest runs; the caller requests the first-entry flush. */
 static void w01_memory(UINT8 *base)
 {
     /* This root covers only L2-private RAM and flash. No L1 control frames,
@@ -256,13 +268,15 @@ static void w01_memory(UINT8 *base)
         }
         w01_link(base,W01Pdpt,gig,W01PdRam+gig);
     }
-    stock_uart(refused?"HV:NPT:REFUSED:L2M=":"HV:NPT:PLAN:L2M="); stock_uart_hex(large);
-    stock_uart(":L4K="); stock_uart_hex(small);
-    stock_uart(":FBA="); stock_uart_hex(stock_npt_tlb.flush_by_asid);
-    stock_uart(":NASID="); stock_uart_hex(stock_npt_tlb.nasid);
-    stock_uart(":P1G="); stock_uart_hex(stock_npt_view.page1g);
-    stock_uart(":MTRR="); stock_uart_hex(((UINT64)stock_npt_mtrr.enabled<<16)|((UINT64)stock_npt_mtrr.count<<8)|stock_npt_mtrr.default_type);
-    stock_uart("\r\n");
+    if (W01_PLAN_LINE_DUE(refused)) {
+        stock_uart(W01_PLAN_LINE_PREFIX(refused)); stock_uart_hex(large);
+        stock_uart(":L4K="); stock_uart_hex(small);
+        stock_uart(":FBA="); stock_uart_hex(stock_npt_tlb.flush_by_asid);
+        stock_uart(":NASID="); stock_uart_hex(stock_npt_tlb.nasid);
+        stock_uart(":P1G="); stock_uart_hex(stock_npt_view.page1g);
+        stock_uart(":MTRR="); stock_uart_hex(((UINT64)stock_npt_mtrr.enabled<<16)|((UINT64)stock_npt_mtrr.count<<8)|stock_npt_mtrr.default_type);
+        stock_uart("\r\n");
+    }
 #else
     const UINT64 backing=stock_ram.backing_pa;
     for (UINTN i=0; i<512; ++i) {

@@ -23,8 +23,7 @@
  * The profile reads no guest state and writes none; it only samples the TSC.
  *
  * Compile with HV_WITH_EXIT_PROFILE=0 to remove the table, the hooks and the
- * wire handler (slot 33 then stays REJECTED as before; the firmware image is
- * then byte-identical to one built without this header, link stamp aside).
+ * wire handler (slot 33 then stays REJECTED). Layout 2 is unchanged.
  * stock_switch.asm has no part in the profile: both builds use the same
  * stub. The includer supplies UINT8, UINT32 and UINT64; no CRT, intrinsic
  * or allocation is used outside the STOCK_XPROF_* hook macros. */
@@ -32,9 +31,7 @@
 #define HV_STOCK_EXIT_PROFILE_H
 #include "stock_exit_profile_wire.h"
 
-#ifndef HV_WITH_EXIT_PROFILE
-#define HV_WITH_EXIT_PROFILE 1
-#endif
+#include "hv_config.h" /* HV_WITH_EXIT_PROFILE: debug and bench on, release off */
 
 #if HV_WITH_EXIT_PROFILE
 /* Table C-1, APM 24593 r3.46: 000h-0A6h (CR/DR access .. IDLE_HLT),

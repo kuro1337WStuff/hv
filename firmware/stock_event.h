@@ -161,6 +161,7 @@
 #ifndef HV_STOCK_EVENT_H
 #define HV_STOCK_EVENT_H
 #include <stdint.h>
+#include "hv_config.h"
 #include "stock_xapic.h"
 
 /** VMCB byte offsets used here (APM vol. 2 Appendix B). */
@@ -207,14 +208,18 @@ typedef struct {
     uint8_t armed;            /**< V_IRQ carries an accepted vector the guest has not taken. */
     uint8_t deferred;         /**< V_IRQ offers `offered`: requested, masked by TPR at entry, not accepted. */
     uint8_t offered;          /**< Vector of that offer. */
+#if HV_DBG_EVENT
     uint8_t took;             /**< Offered vector the last exit reported taken; 0 = none. Per exit. */
+#endif
     uint8_t cr8_trap;         /**< The entry intercepts CR8 writes: TPR[3:0] is nonzero. */
     uint8_t vnmi;             /**< V_NMI_ENABLE in use (CPUID gate passed). */
     uint8_t db_intercept;     /**< The entry in progress or just exited intercepts #DB (VMCB 008h bit 1). */
     uint8_t int1;             /**< The last exit queued an INT1's #DB that stock_event_int1() has to decide. */
+#if HV_DBG_EVENT
     uint64_t injected, reinjected, reexecuted, requeued, double_faults, windows, nmis;
     uint64_t offers, taken;   /**< Offers made (one per run of entries) and offers the processor took. */
     uint64_t int1_exits;      /**< Decisions stock_event_int1() has made. */
+#endif
 } StockEvents;
 
 /** Bind the state to the SVM feature word read with CPUID Fn8000_000A on
@@ -405,7 +410,7 @@ static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, Stoc
     uint64_t submitted=e->submitted, info=STOCK_EVT(uint64_t,StockEvtExitIntInfo);
     uint64_t rip=STOCK_EVT(uint64_t,StockEvtRip);
     uint32_t ctl=STOCK_EVT(uint32_t,StockEvtIntCtl);
-    e->submitted=0; e->exit_rip=rip; e->int1=0; e->took=0;
+    e->submitted=0; e->exit_rip=rip; e->int1=0; HV_LOG_EVENT( e->took=0; );
     STOCK_EVT(uint64_t,StockEvtInject)=0; /* taken by VMRUN: delivered, or reported below */
     if (!(STOCK_EVT(uint32_t,StockEvtCrIntercepts)&StockEvtCr8WriteIntercept) && (ctl&StockEvtVTpr)!=((apic->tpr>>4)&0xfu))
         apic->tpr=(ctl&StockEvtVTpr)<<4; /* a CR8 write clears the sub-class (APM §16.6.4) */
@@ -415,7 +420,7 @@ static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, Stoc
          * stock_event_enter() decides it again. */
         e->deferred=0;
         if (!stock_apic_take(apic,e->offered)) return "VIRTUAL INTERRUPT NOT REQUESTED";
-        e->took=e->offered; ++e->taken;
+        HV_LOG_EVENT( e->took=e->offered; ++e->taken; );
     }
     if (e->vnmi && (ctl&StockEvtVNmiEnable)) e->nmi_blocked=(ctl&StockEvtVNmiMask)!=0;
     else if (e->iret_wait && rip!=e->iret_rip) e->iret_wait=e->nmi_blocked=0;
@@ -426,13 +431,13 @@ static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, Stoc
     if (submitted && rip==e->submitted_rip && stock_event_same(submitted,info)) {
         e->queued=submitted; e->queued_soft=e->submitted_soft;
         e->queued_next_rip=e->submitted_next_rip; e->queued_rewind=e->submitted_rewind;
-        ++e->reinjected;
+        HV_LOG_EVENT( ++e->reinjected; );
     } else if (type==StockEvtSoft || (type==StockEvtException && (vector==3 || vector==4))) {
-        ++e->reexecuted;
+        HV_LOG_EVENT( ++e->reexecuted; );
     } else {
         e->queued=(info&0x800u)?info:(info&UINT64_C(0xffffffff));
         e->queued_soft=0; e->queued_next_rip=e->queued_rewind=0;
-        ++e->reinjected;
+        HV_LOG_EVENT( ++e->reinjected; );
         e->int1=(uint8_t)(type==StockEvtException && vector==1 && e->db_intercept);
     }
     return 0;
@@ -470,10 +475,10 @@ enum { StockInt1None, StockInt1Reexecute, StockInt1Retired, StockInt1Ambiguous, 
 static inline int stock_event_int1(StockEvents *e, int readable, unsigned before, unsigned at)
 {
     if (!e->int1) return StockInt1None;
-    e->int1=0; ++e->int1_exits;
+    e->int1=0; HV_LOG_EVENT( ++e->int1_exits; );
     if (!readable) return StockInt1Unread;
     if (at==0xf1u && before!=0xf1u) {
-        e->queued=0; --e->reinjected; ++e->reexecuted;
+        e->queued=0; HV_LOG_EVENT( --e->reinjected; ++e->reexecuted; );
         return StockInt1Reexecute;
     }
     if (at==0xf1u) return StockInt1Ambiguous;
@@ -513,13 +518,13 @@ static inline const char *stock_event_exception(StockEvents *e, uint8_t *vmcb, S
             int c1=stock_event_class(fvec), c2=stock_event_class(vector);
             if (vector!=8 && ((c1==StockEvtContributory && c2==StockEvtContributory) ||
                               (c1==StockEvtPageFault && c2!=StockEvtBenign))) {
-                vector=8; error=0; ++e->double_faults;
+                vector=8; error=0; HV_LOG_EVENT( ++e->double_faults; );
             }
         } else if (ftype==StockEvtIntr) {
             /* Not in service means the vector did not come from this APIC:
              * stop rather than drop it silently. */
             if (!stock_apic_requeue(apic,fvec)) return "INTERRUPT REQUEUE";
-            ++e->requeued;
+            HV_LOG_EVENT( ++e->requeued; );
         } else if (ftype==StockEvtNmi) {
             e->nmi_pending=1; e->nmi_blocked=e->iret_wait=0;
         }
@@ -607,16 +612,17 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
         e->submitted=e->queued; e->submitted_soft=e->queued_soft; e->submitted_rip=STOCK_EVT(uint64_t,StockEvtRip);
         e->submitted_next_rip=e->queued_next_rip; e->submitted_rewind=e->queued_rewind;
         if (((e->queued>>8)&7u)==StockEvtNmi) { e->nmi_blocked=1; e->iret_wait=0; }
-        e->queued=0; e->queued_soft=0; injecting=1; ++e->injected;
+        e->queued=0; e->queued_soft=0; injecting=1; HV_LOG_EVENT( ++e->injected; );
     } else if (e->nmi_pending && e->vnmi) {
         ctl|=StockEvtVNmiEnable|StockEvtVNmi; /* hardware applies shadow and V_NMI_MASK */
-        e->nmi_pending=0; ++e->nmis;
+        e->nmi_pending=0; HV_LOG_EVENT( ++e->nmis; );
     } else if (e->nmi_pending && !e->nmi_blocked && !shadow &&
                stock_event_encode(StockEvtNmi,2,0,0,&image)) {
         STOCK_EVT(uint64_t,StockEvtInject)=image;
         e->submitted=image; e->submitted_soft=0; e->submitted_next_rip=e->submitted_rewind=0;
         e->submitted_rip=STOCK_EVT(uint64_t,StockEvtRip);
-        e->nmi_pending=0; e->nmi_blocked=1; e->iret_wait=0; injecting=1; ++e->nmis; ++e->injected;
+        e->nmi_pending=0; e->nmi_blocked=1; e->iret_wait=0; injecting=1;
+        HV_LOG_EVENT( ++e->nmis; ++e->injected; );
     }
     unsigned pending=stock_apic_pending(apic), offer=0;
     int vnmi_due=(ctl&StockEvtVNmi) && !(ctl&StockEvtVNmiMask); /* hardware takes it before any INTR */
@@ -627,8 +633,10 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
         } else if (pending || (e->nmi_pending && !e->vnmi && !e->nmi_blocked)) want_window=1;
         else offer=stock_apic_candidate(apic); /* pending is zero: only TPR holds it back */
     }
-    if (want_window && !e->window) ++e->windows;
-    if (offer && !(e->deferred && e->offered==offer)) ++e->offers;
+    HV_LOG_EVENT(
+        if (want_window && !e->window) ++e->windows;
+        if (offer && !(e->deferred && e->offered==offer)) ++e->offers;
+    );
     e->window=(uint8_t)want_window; e->armed=(uint8_t)armed;
     e->deferred=(uint8_t)(offer!=0); e->offered=(uint8_t)offer;
     e->cr8_trap=(uint8_t)((apic->tpr&0xfu)!=0);
@@ -670,7 +678,7 @@ static inline int stock_event_exit(StockEvents *e, uint8_t *vmcb, uint64_t exitc
     return 0;
 }
 
-#ifdef HV_STOCK_UEFI
+#if defined(HV_STOCK_UEFI) && HV_DBG_EVENT
 static void stock_uart(const char *s);
 static void stock_uart_hex(UINT64 v);
 /** COM1 record of the run-time feature gates, once per run: SVM feature

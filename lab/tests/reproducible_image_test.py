@@ -45,6 +45,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_COMMANDS = (
     'l1-stock-uefi debug',
     'l1-stock-uefi release',
+    'l1-stock-uefi bench',
     'l1-stock-uefi debug profile-off',
     'l1-stock-uefi debug event-fixture',
     'l1-stock-uefi debug event-fixture-negative',

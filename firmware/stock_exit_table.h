@@ -56,9 +56,9 @@ typedef enum {
 } StockExitOutcome;
 
 /** Handler verdict. `reason` is a static string, required for Terminal.
- * `marker` is an optional static name the loop logs as `HV:<marker>`; it is
- * mandatory whenever a handler refuses or injects for input outside a
- * contract table. vector/has_error/error describe the Inject exception
+ * `marker` is an optional static name the loop logs as `HV:<marker>`.
+ * Out-of-contract refusals keep their terminal markers; injected-fault
+ * markers depend on CPU diagnostics. vector/has_error/error describe the Inject exception
  * (APM vol. 2 §15.20; error is the pushed error code, 0 when unused). */
 typedef struct {
     StockExitOutcome outcome;

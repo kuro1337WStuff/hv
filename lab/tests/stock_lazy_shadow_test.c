@@ -34,6 +34,7 @@
  * (firmware/stock_uefi.h), which needs the EFI build; see page_exit().
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_lazy_shadow_test.c
+ * Add /DHV_DBG_EVENT=0 to check MMIO retirement without event lines.
  * With the assembled guest as data (object from build.cmd l1-stock-uefi
  * debug event-fixture-sti), which also checks the real blob, its stubs and
  * its gate table:
@@ -338,7 +339,7 @@ static int run(void)
     CHECK(!event_fixture_cold(vmcb,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_STI));
     { char want[96];
       snprintf(want,sizeof want,"HV:EVT:FIXTURE:MODE=0000000000000003:RIP=%016llX:",(unsigned long long)CODE);
-      CHECK(strstr(serial,want)); }
+      CHECK((strstr(serial,want)!=NULL)==HV_DBG_EVENT); }
     CHECK(*stock_cpu_gpr(vmcb,frame,1)==EF_MODE_STI && *stock_cpu_gpr(vmcb,frame,6)==TRAP(0));
     CHECK(*stock_cpu_gpr(vmcb,frame,7)>=Stubs+1); /* six boundaries: seven trap pages */
     CHECK(stock_lazy_long_profile(vmcb) && stock_plain_long_mode(vmcb));
@@ -369,7 +370,8 @@ static int run(void)
      * of it is pending afterwards. Then STI, and the crossing fetch faults
      * with the shadow set. ---- */
     CHECK(!strcmp(apic_access(MMIO_WRITE,0xb0,TRAP(1)+StubAt,stub[StiWrite],14,FALSE),"mmio"));
-    CHECK(FIELD(UINT64,Rip)==TRAP(1)+StubAt+6 && strstr(serial,"HV:APICW=00000000FEE000B0:0000000000000000:0000000000000004\r\n"));
+    CHECK(FIELD(UINT64,Rip)==TRAP(1)+StubAt+6);
+    CHECK((strstr(serial,"HV:APICW=00000000FEE000B0:0000000000000000:0000000000000004\r\n")!=NULL)==HV_DBG_EVENT);
     /* what a retired access leaves in the diagnostics of the MMIO owner */
     CHECK(stock_mmio_stage==3 && stock_mmio_va==EF_APIC_VA+0xb0 && stock_mmio_wgpa==EF_APIC_VA+0xb0);
     hash=table_hash();
@@ -568,7 +570,10 @@ static int run(void)
      * back for the shadow as for V_TPR (§15.21.4). Once it reports the
      * vector taken, at an exit outside the shadow, it is accepted once. ---- */
     { const UINT64 page=EF_G_BASE+0x181000, rip=EF_G_BASE+0x180ffb;
-      const UINT64 count=stock_lazy_shadow_restarts, taken=ev.taken;
+      const UINT64 count=stock_lazy_shadow_restarts;
+#if HV_DBG_EVENT
+      const UINT64 taken=ev.taken;
+#endif
       CHECK(fresh(page) && !board.apic.isr[2] && !board.apic.irr[2] && (board.apic.svr&0x100));
       FIELD(UINT8,IntControl)=4;
       board.apic.irr[2]|=4;
@@ -578,10 +583,12 @@ static int run(void)
       CHECK(ev.deferred && ev.offered==TimerVector && !ev.armed && !ev.window && !ev.queued);
       CHECK((FIELD(UINT32,IntControl)&0x011f01ffu)==0x01040104u && FIELD(UINT8,0x64)==TimerVector);
       CHECK(!(FIELD(UINT32,Intercepts)&(1u<<4)) && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0);
-      CHECK(board.apic.irr[2]==4 && !board.apic.isr[2] && stock_apic_ppr(&board.apic)==0x40 && ev.taken==taken);
+      CHECK(board.apic.irr[2]==4 && !board.apic.isr[2] && stock_apic_ppr(&board.apic)==0x40);
+      HV_LOG_EVENT( CHECK(ev.taken==taken); );
       /* MOV CR8,0 after the shadow: taken; the handler's EOI store exits. */
       FIELD(UINT32,IntControl)&=~0x1ffu;
-      CHECK(apic_store(0xb0,0) && ev.took==TimerVector && ev.taken==taken+1 && !ev.deferred);
+      CHECK(apic_store(0xb0,0) && !ev.deferred);
+      HV_LOG_EVENT( CHECK(ev.took==TimerVector && ev.taken==taken+1); );
       CHECK(!board.apic.isr[2] && !board.apic.irr[2] && !board.apic.tpr && !(FIELD(UINT32,IntControl)&(1u<<8))); }
 
 #ifdef EVENT_FIXTURE_BLOB

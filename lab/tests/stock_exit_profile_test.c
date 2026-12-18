@@ -43,8 +43,11 @@ int main(void)
     UINT64 rax, r10;
     struct { UINT64 last_clock; } run = { 0 };
     CHECK(establish(HV_WIRE_CLASS_DIAG));
-    /* Compiled out: slot 33 is consumed and REJECTED, as before the feature. */
-    CHECK(wire33(1, 1, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED && rax == HV_WIRE_FAILURE);
+    /* A valid layout-2 request must hit the compiled-out path too, not
+     * just an old client that the profile could reject for its version. */
+    CHECK(wire33(STOCK_XPROF_OP_LATCH_TOTAL, 2, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED && rax == HV_WIRE_FAILURE);
+    CHECK(session.next_seq == 1);
+    CHECK(wire33(STOCK_XPROF_OP_LATCH_TOTAL, 1, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED && rax == HV_WIRE_FAILURE);
     CHECK(session.next_seq == 1);
     STOCK_XPROF_ENTER(&run); STOCK_XPROF_EXIT(0x72); STOCK_XPROF_STOP();
     (void)run;
