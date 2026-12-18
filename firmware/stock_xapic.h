@@ -99,12 +99,44 @@ static inline unsigned stock_apic_pending(const StockXapic *a)
     return (v>>4)>(stock_apic_ppr(a)>>4) ? v : 0;
 }
 
+/** Query the highest requested vector whose priority class is above the
+ * class of the highest in-service vector, whatever the task priority: the
+ * vector this APIC hands to the processor as soon as TPR[7:4] is below its
+ * class (APM vol. 2 §16.6.4: a request "remain[s] pending in the IRR until
+ * the PPR is lowered below the pending interrupt priority level"). Equal to
+ * stock_apic_pending() whenever that is nonzero; nonzero with
+ * stock_apic_pending() zero means the request is held back by TPR alone.
+ * Non-consuming. Zero means none. */
+static inline unsigned stock_apic_candidate(const StockXapic *a)
+{
+    if (!(a->svr & StockApicEnable)) return 0;
+    unsigned v=stock_apic_highest(a->irr);
+    return (v>>4)>(stock_apic_highest(a->isr)>>4) ? v : 0;
+}
+
 /** Move exactly the selected IRR bit into ISR only on CPU acceptance.
  * Never call for a speculative wake, a blocked event or failed injection. */
 static inline int stock_apic_accept(StockXapic *a, unsigned v)
 {
     if (!v || v!=stock_apic_pending(a)) return 0;
     uint32_t bit=UINT32_C(1)<<(v & 31);
+    a->irr[v>>5]&=~bit; a->isr[v>>5]|=bit;
+    return 1;
+}
+
+/** Record that the processor has taken vector v: IRR to ISR, as the
+ * interrupt acknowledge does. For a vector that was offered to the
+ * processor while TPR still masked it (stock_event.h, V_IRQ with the
+ * priority comparison left to hardware, APM vol. 2 §15.21.4), so the task
+ * priority is deliberately not consulted: the guest may have raised it
+ * again since. Refuses (zero, no change) unless v is requested and its
+ * class is above every in-service class, which is what the offer was made
+ * under. */
+static inline int stock_apic_take(StockXapic *a, unsigned v)
+{
+    if (v<16 || v>255) return 0;
+    uint32_t bit=UINT32_C(1)<<(v & 31);
+    if (!(a->irr[v>>5]&bit) || (v>>4)<=(stock_apic_highest(a->isr)>>4)) return 0;
     a->irr[v>>5]&=~bit; a->isr[v>>5]|=bit;
     return 1;
 }

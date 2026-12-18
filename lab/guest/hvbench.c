@@ -321,8 +321,9 @@ static void print_window(const char *name, int delta, int status)
         return;
     }
     /* SUM == TOTAL: every exit the run loop counted has a kind. host + guest
-     * + serial + fast == elapsed: the intervals tile the window, the entry
-     * stub's CR8 loop included. */
+     * + serial + fast == elapsed: the intervals tile the window. fast is
+     * what a hypervisor's entry stub retired without reaching its run loop,
+     * zero where it retires nothing. */
     {
         int sum_ok = meta[STOCK_XPROF_META_SUM_COUNTS] == meta[STOCK_XPROF_META_TOTAL_EXITS];
         int tile_ok = meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] +

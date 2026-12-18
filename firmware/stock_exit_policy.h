@@ -24,12 +24,16 @@
  * it causes no exit at all. The other route, keeping the intercept and
  * injecting the #DB, is one EVENTINJ does not support (§15.20: "Hypervisor
  * software should emulate the injection of ICEBP").
+ * Neither CR8 intercept (vector 0 bits 8 and 24) is a row. V_INTR_MASKING
+ * is always set, so MOV to and from CR8 reads and writes V_TPR and nothing
+ * else (§15.21.2), and the processor compares a pending virtual interrupt
+ * with it (§15.21.4). The CR8-write bit is set per entry by the guest event
+ * layer for one state only, a nonzero TPR sub-class (stock_event.h); the
+ * CR8-read bit is never set.
  * Vector 5 (014h) is not listed here because each of its bits exists only
  * when the host CPU reports the instruction (STOCK_POLICY_VECTOR5_GATED). */
 #define STOCK_INTERCEPT_POLICY(X) \
-    X(0x000,1u<<8,        "CR8 read",            "guest TPR is board xAPIC state, not physical CR8") \
     X(0x000,1u<<20,       "CR4 write",           "CR4 is checked against the virtual CPU before it takes effect") \
-    X(0x000,1u<<24,       "CR8 write",           "guest TPR is board xAPIC state, not physical CR8") \
     X(0x004,0xffffffffu,  "DR0-15 read/write",   "guest debug registers are never loaded into the BSP") \
     X(0x008,0xffffffffu,  "exception 0-31",      "every exception is observed and re-injected") \
     X(0x00c,1u<<0,        "INTR",                "physical interrupt belongs to L1") \

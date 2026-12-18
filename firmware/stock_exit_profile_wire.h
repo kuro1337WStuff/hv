@@ -7,8 +7,10 @@
  *
  * Request: CPUID with EAX=1, R10=sentinel, R11=tag (stock_hypercall.h),
  * RCX = pack(slot 33, next sequence, op data = sub-op), operands in RDX/R8.
- * Layout version 2 is defined here (version 1 had no fast-path fields and
- * counted the stub's CR8 loop as guest cycles); the figure names a
+ * Layout version 2 is defined here. Version 1 had no fast-path fields;
+ * version 2 added them for exits an entry stub retired without reaching
+ * the run loop. No exit is retired there now, so both fields read zero;
+ * the layout is kept for the programs that read it. The figure names a
  * "layout v3" of another project without specifying it, so that number is
  * not claimed.
  *
@@ -31,9 +33,11 @@
  * request's #VMEXIT and excludes both wire requests, so every counted exit
  * has its cycles. Rows are the EXITCODEs with a nonzero count in the window,
  * ascending; the overflow bucket is reported through the meta fields.
- * CR8 exits that the entry stub retires without reaching the run loop are
- * in no row and in neither TOTAL_EXITS nor SUM_COUNTS; they are the
- * FAST_COUNT / FAST_CYCLES meta fields, and a window satisfies
+ * The FAST_COUNT / FAST_CYCLES meta fields are for exits retired without
+ * reaching the run loop, which are in no row and in neither TOTAL_EXITS nor
+ * SUM_COUNTS. The firmware retires none (it used to retire CR8 exits in its
+ * entry stub; CR8 is no longer intercepted), so both read zero; they stay
+ * in layout 2 for the clients built against it. A window satisfies
  *   HOST_CYCLES + GUEST_CYCLES + SERIAL_CYCLES + FAST_CYCLES == TSC_ELAPSED
  * unless TSC_BACKWARD is nonzero or a counter saturated.
  * Cycles are host TSC ticks (RDTSC in the hypervisor); under VMware that is
@@ -72,7 +76,7 @@
 #define STOCK_XPROF_META_OVF_CYCLES   3u
 #define STOCK_XPROF_META_OVF_LAST     4u  /* most recent such EXITCODE since boot */
 #define STOCK_XPROF_META_HOST_CYCLES  5u  /* all #VMEXIT -> VMRUN intervals */
-#define STOCK_XPROF_META_GUEST_CYCLES 6u  /* VMRUN call -> #VMEXIT: guest + world switch, minus FAST_CYCLES */
+#define STOCK_XPROF_META_GUEST_CYCLES 6u  /* VMRUN call -> #VMEXIT: guest + world switch */
 #define STOCK_XPROF_META_SERIAL_CYCLES 7u /* NOTE/DUMP serial output, in neither of the above */
 #define STOCK_XPROF_META_TSC_ELAPSED  8u  /* window length in TSC ticks */
 /* REF is sampled at a request's #VMEXIT: a delta window's REF span starts at
@@ -81,8 +85,8 @@
 #define STOCK_XPROF_META_REF_ELAPSED  9u  /* window length, 100 ns reference-clock ticks */
 #define STOCK_XPROF_META_TSC_BACKWARD 10u /* intervals dropped or cut: TSC ran backwards */
 #define STOCK_XPROF_META_WINDOW       11u /* 0 total, 1 delta */
-#define STOCK_XPROF_META_FAST_COUNT   12u /* CR8 exits retired in the entry stub; in no row and no total */
-#define STOCK_XPROF_META_FAST_CYCLES  13u /* their summed #VMEXIT handling ticks, sampled in the stub */
+#define STOCK_XPROF_META_FAST_COUNT   12u /* exits retired below the run loop: always 0 */
+#define STOCK_XPROF_META_FAST_CYCLES  13u /* their cycles: always 0 */
 #define STOCK_XPROF_META_COUNT        14u
 
 typedef struct { UINT64 key, count, cycles; } StockXprofRow;

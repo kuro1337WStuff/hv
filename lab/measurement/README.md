@@ -97,12 +97,10 @@ lab\guest\build_hvbench.cmd
 `release` takes the same optional third argument. Record the SHA-256 of each ISO with the serial log of
 the boot that used it: a `--no-profile` guest log cannot tell which image it ran above.
 
-The profile-off image carries no profile code. Its entry stub assembles to the same object code as the
-stub without the hooks, and the linked EFI differs from a build of the base revision only in the PE link
-timestamp (two copies) and the PE checksum. The two builds export different stub entry names
-(`StockSwitch`, `StockSwitchProfiled`), so C and assembly objects built with different values do not
-link. `hvbench.exe` and the profile-on image must come from the same revision: the wire layout version
-is checked at run time, and a mismatch shows as `profile=unavailable`.
+The profile-off image carries no profile code. The entry stub (`firmware/stock_switch.asm`) has none in
+either build: both assemble it without a profile switch, and all accounting is C code around the call.
+`hvbench.exe` and the profile-on image must come from the same revision: the wire layout version is
+checked at run time, and a mismatch shows as `profile=unavailable`.
 
 ## 2. Stage the guest
 
@@ -221,19 +219,21 @@ on the layout version, the refused probe has consumed a sequence number and vali
 
 ## The fast-path row
 
-Windows writes CR8 often. The entry stub (`firmware/stock_switch.asm`) retires up to 1,023 consecutive
-CR8 exits per entry without returning to the C run loop, so those exits have no EXITCODE row and are in
-no exit total. The profile-on stub counts them and times each one with a pair of TSC samples. They are
-reported apart:
+Layout 2 of the profile has a row for exits that an entry stub retires without returning to the C run
+loop, which therefore have no EXITCODE row and are in no exit total:
 
 - guest log: `fast_count` and `fast_cycles` of every `HVBENCH_XPROF` line;
 - serial table: `HV:XPROF:FAST:N=<count>:C=<cycles>`;
 - CSV: rows with `exitcode` `fast-cr8` in `hvbench-exit-profile.csv`.
 
-Their cycles are taken out of guest time, so `host + guest + serial + fast = elapsed TSC` for every
-window. `total_exits` and the EXITCODE rows count only exits that reached C, as before. A pair runs from
-its first sample to its second, so it holds about one RDTSC latency; the stub's three tests that
-recognise the exit come before the pair and stay in guest time.
+The row was written for a stub that retired CR8 exits. The stock board no longer intercepts CR8 while
+the xAPIC task priority has no sub-class: the guest reads and writes the processor's virtual TPR
+(AMD64 APM Vol. 2 §15.21.2; design in [`stock_event.h`](../../firmware/stock_event.h), "Task priority
+without CR8 exits"), and its stub retires nothing. An image of this revision therefore reports zero in
+both fields, and a CR8 write that does exit (EXITCODE 18h, only while the guest has set a TPR sub-class
+through the xAPIC page) is an ordinary row. The fields, the serial line and the identity
+`host + guest + serial + fast = elapsed TSC` stay as they are, so logs of earlier images, whose fast-path
+row is not zero, remain valid input.
 
 ## Host tests
 
@@ -243,9 +243,6 @@ From the repository root in an x64 MSVC developer prompt:
 cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_exit_profile_test.c /Fobuild\stock_exit_profile_test.obj /Febuild\stock_exit_profile_test.exe && build\stock_exit_profile_test.exe
 cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_WITH_EXIT_PROFILE=0 lab\tests\stock_exit_profile_test.c /Fobuild\stock_exit_profile_off_test.obj /Febuild\stock_exit_profile_off_test.exe && build\stock_exit_profile_off_test.exe
 cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\hvbench_wire_test.c /Fobuild\hvbench_wire_test.obj /Febuild\hvbench_wire_test.exe && build\hvbench_wire_test.exe build\sim
-ml64 /nologo /c /Ifirmware /DHV_WITH_EXIT_PROFILE=0 /Fobuild\stock_switch_off.obj firmware\stock_switch.asm
-ml64 /nologo /c /Ifirmware /DHV_WITH_EXIT_PROFILE=1 /Fobuild\stock_switch_on.obj firmware\stock_switch.asm
-cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_switch_fast_test.c /Fobuild\stock_switch_fast_test.obj /Febuild\stock_switch_fast_test.exe /link build\stock_switch_off.obj build\stock_switch_on.obj && build\stock_switch_fast_test.exe
 ```
 
 `build\sim` must exist before `hvbench_wire_test.exe` is given it. Then, from `lab\measurement`:
@@ -255,13 +252,11 @@ set HVBENCH_SIM_DIR=..\..\build\sim
 python -B -m unittest test_hvbench_results test_hvbench_figures test_cohort
 ```
 
-- `stock_exit_profile_test`: the accounting on a simulated run loop, including the identity above and
-  the failure when the fast-path row is left out.
+- `stock_exit_profile_test`: the accounting on a simulated run loop, including the identity above with
+  an empty fast-path row.
 - `hvbench_wire_test`: the real `hvbench.c` against the real wire dispatcher and hooks, with simulated
   exits. Its optional argument is a directory for its logs, which carry the `# SYNTHETIC` banner and
   the workstation's clocks; keep them out of the repository.
-- `stock_switch_fast_test`: the real stub, both builds, against a C stand-in for the guest. It
-  executes no VMRUN.
 - The Python tests use only `synthetic_hvbench.py` (invented numbers) and, when `HVBENCH_SIM_DIR` is
   set, the simulator logs. `test_hvbench_figures` needs the figure templates named in that file.
 

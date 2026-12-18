@@ -173,16 +173,25 @@ int main(void)
     long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
     regs[13]=0x698; stopped(0x14,(UINT64_C(1)<<63)|15,4); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 VALUE OUTSIDE VIRTUAL CPU")); /* PAE off under LMA */
-    /* CR8: guest TPR is board state, bits 7:4; 64-bit code only. */
-    tpr=0xd0; regs[6]=upper|0xffff; stopped(0x08,(UINT64_C(1)<<63)|8,4);
-    CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && regs[6]==0xd && tpr==0xd0);
-    FIELD(UINT64,Rax)=upper|0x1f3; stopped(0x18,UINT64_C(1)<<63,3);
-    CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && tpr==0x30 && FIELD(UINT64,Rax)==(upper|0x1f3));
+    /* CR8 write, the one CR8 exit left (requested only while the xAPIC TPR
+     * has a sub-class): the class from the register, the sub-class cleared,
+     * the register untouched; 64-bit code only. Reserved bits are #GP(0), as
+     * they are when the write is not intercepted. */
+    tpr=0xd7; FIELD(UINT64,Rax)=3; stopped(0x18,UINT64_C(1)<<63,3);
+    CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && tpr==0x30 && FIELD(UINT64,Rax)==3);
+    tpr=0xd7; regs[6]=0xf; stopped(0x18,(UINT64_C(1)<<63)|8,4);
+    CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && tpr==0xf0 && regs[6]==0xf);
+    tpr=0xd7; FIELD(UINT64,Rax)=0x10; stopped(0x18,UINT64_C(1)<<63,3); snapshot();
+    r=stock_exit_cr(vmcb,regs,&tpr);
+    CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"CR8:GP") && unchanged());
+    FIELD(UINT64,Rax)=upper|3; snapshot(); r=stock_exit_cr(vmcb,regs,&tpr);
+    CHECK(r.outcome==StockOutcomeInject && r.vector==13 && unchanged());
+    FIELD(UINT64,Rax)=3;
     FIELD(UINT16,Cs+2)=0x9b; stopped(0x18,UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR8 OUTSIDE LONG MODE"));
-    stopped(0x08,UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR8 OUTSIDE LONG MODE"));
     FIELD(UINT16,Cs+2)=0x29b;
-    /* A CR code the policy never requests has no emulation here. */
-    static const UINT64 other_cr[]={0x00,0x03,0x04,0x10,0x13,0x65,0x90,0x93,0x94};
+    /* A CR code the board never requests has no emulation here; that
+     * includes every CR8 read (the processor answers it from V_TPR). */
+    static const UINT64 other_cr[]={0x00,0x03,0x04,0x08,0x10,0x13,0x65,0x90,0x93,0x94};
     for (unsigned i=0;i<sizeof(other_cr)/sizeof(other_cr[0]);++i) {
         stopped(other_cr[i],UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR ACCESS WITHOUT HANDLER"));
     }

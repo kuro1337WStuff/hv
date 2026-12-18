@@ -26,10 +26,17 @@ int main(void)
           sum[3]==STOCK_POLICY_VECTOR3 && sum[4]==STOCK_POLICY_VECTOR4);
 
     /* Values of base c26ac33 (stock_cpu_controls), written out bit by bit
-     * from Table B-1, with two deliberate differences: vector 3 bit 17 (POPF)
-     * and vector 4 bit 8 (ICEBP). Neither had a handler, so the first guest
-     * POPF or INT1 ended the run. */
-    CHECK(STOCK_POLICY_VECTOR0==((1u<<8)|(1u<<20)|(1u<<24)));
+     * from Table B-1, with these deliberate differences: vector 3 bit 17
+     * (POPF) and vector 4 bit 8 (ICEBP), neither of which had a handler, so
+     * the first guest POPF or INT1 ended the run; and vector 0 bits 8 and 24
+     * (CR8 read and write), which the base set and emulated. */
+    /* Vector 0 (000h): exactly the two CR8 bits left the base value 01100100h.
+     * With V_INTR_MASKING, MOV to and from CR8 is the processor's access to
+     * V_TPR (APM §15.21.2), so EXITCODE 08h is not expected from this policy
+     * at all and 18h only from the per-entry bit of the event layer
+     * (stock_event.h, pinned in stock_event_test). CR4 write stays. */
+    CHECK(STOCK_POLICY_VECTOR0==(1u<<20));
+    CHECK((STOCK_POLICY_VECTOR0^0x01100100u)==((1u<<8)|(1u<<24)));
     CHECK(STOCK_POLICY_VECTOR1==0xffffffffu && STOCK_POLICY_VECTOR2==0xffffffffu);
     const uint32_t base_vector3=(1u<<17)|0x0fu|(3u<<14)|(1u<<18)|(1u<<19)|(1u<<22)|(1u<<24)|(0x3fu<<26);
     CHECK(STOCK_POLICY_VECTOR3==(base_vector3&~(1u<<17)));
@@ -62,16 +69,16 @@ int main(void)
         CHECK(stock_policy_requested(code,v)==want);
         if (want) { ++requested; CHECK(stock_exit_kind(code)!=StockExitUnlisted); }
     }
-    CHECK(requested==3+32+32+16+14+3);
-    /* Exits the base handled are all requested... */
-    static const uint64_t taken[]={0x08,0x18,0x14,0x20,0x27,0x30,0x37,0x4e,0x6e,0x72,0x78,0x7b,0x7c,0x89,0x400};
+    CHECK(requested==1+32+32+16+14+3);
+    /* Exits the base handled are all requested, except the two CR8 codes... */
+    static const uint64_t taken[]={0x14,0x20,0x27,0x30,0x37,0x4e,0x6e,0x72,0x78,0x7b,0x7c,0x89,0x400};
     for (unsigned i=0;i<sizeof(taken)/sizeof(taken[0]);++i) CHECK(stock_policy_requested(taken[i],v));
     CHECK(stock_policy_requested(~UINT64_C(0),v)); /* VMEXIT_INVALID needs no request */
-    /* ...and codes of intercepts L1 never sets are not: POPF, PUSHF, ICEBP,
-     * CR0/CR3 access, descriptor tables, IRET, INTn, PAUSE, INVLPG, VINTR,
-     * EFER/CR write traps, BUSLOCK, IDLE_HLT, AVIC, VMGEXIT, PML, SEV-ES
-     * codes. */
-    static const uint64_t never[]={0x71,0x70,0x88,0x00,0x03,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,
+    /* ...and codes of intercepts the policy never sets are not: POPF, PUSHF,
+     * ICEBP, CR0/CR3/CR8 access, descriptor tables, IRET, INTn, PAUSE,
+     * INVLPG, VINTR, EFER/CR write traps, BUSLOCK, IDLE_HLT, AVIC, VMGEXIT,
+     * PML, SEV-ES codes. */
+    static const uint64_t never[]={0x08,0x18,0x71,0x70,0x88,0x00,0x03,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,
         0x8f,0x90,0x93,0x94,0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,~UINT64_C(1),~UINT64_C(5),0xc0,0x3ff};
     for (unsigned i=0;i<sizeof(never)/sizeof(never[0]);++i) CHECK(!stock_policy_requested(never[i],v));
     /* 88h is the only code of vector 4 that stopped being requested: its
@@ -80,6 +87,10 @@ int main(void)
      * Table C-1 row and name, so the stop that contains it is a named one
      * (the dispatcher's refusal is pinned in stock_exit_dispatch_test). */
     for (uint64_t code=0x80;code<=0x8e;++code) CHECK(stock_policy_requested(code,v)==(code!=0x88));
+    /* 14h is the only code of vector 0 that is requested: no MOV from a CR
+     * (00h-0Fh) and no other MOV to a CR (10h-1Fh). */
+    for (uint64_t code=0x00;code<=0x1f;++code) CHECK(stock_policy_requested(code,v)==(code==0x14));
+    CHECK(stock_exit_kind(0x08)==StockExitCrAccess && stock_exit_kind(0x18)==StockExitCrAccess);
     CHECK(stock_exit_kind(0x88)==StockExitOther && !strcmp(stock_exit_find(0x88)->name,"VMEXIT_ICEBP"));
     /* A host without INVLPGB/INVPCID/TLBSYNC requests none of A0h-A4h. */
     CHECK(stock_policy_vectors(0,v));
