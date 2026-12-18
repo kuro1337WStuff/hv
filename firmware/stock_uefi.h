@@ -515,7 +515,9 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  *     injection; stop on FERR freeze
  *   4 account for the entry's events (stock_event_exited): EVENTINJ is
  *     consumed and an interrupted delivery (EXITINTINFO.V) is queued for
- *     re-injection, before step 5 changes the xAPIC and before any handler
+ *     re-injection, or nothing is queued where the instruction executes
+ *     again (INTn, INT3, INTO; an INT1 that stock_event_int1_exit finds
+ *     not retired), before step 5 changes the xAPIC and before any handler
  *     changes RIP or queues an exception
  *   5 sample the reference clock; advance xAPIC timer, RTC and scanout
  *   6 dispatch: EXITCODE -> kind -> handler (stock_exit_dispatch); the

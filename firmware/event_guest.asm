@@ -37,12 +37,16 @@ option casemap:none
 ;     15.12.2), so the processor delivers it through the IDT:
 ;       ICEBP      on a writable stack: no exit belongs to the delivery
 ;       ICEBP-NPF  on an armed trap page: EXITINTINFO type 3 vector 1
-;                  (15.7.2), which the event layer injects again
-;     INT1 is trap-like: the pushed RIP is the byte after it (8.2.2). For
-;     the interrupted delivery that holds only if the RIP saved at the exit
-;     already follows the INT1, which 15.12.2 states for trap-type #DB and
-;     no sentence states for INT1 itself; saved at the INT1, the handler
-;     would run twice and the case reports COUNT=2.
+;                  (15.7.2), which the event layer has to complete
+;     INT1 is trap-like: the pushed RIP is the byte after it (8.2.2). No
+;     sentence of the manual states which RIP is saved when its delivery is
+;     interrupted, so the event layer decides from the code bytes around
+;     the saved RIP (stock_event_int1, stock_event.h). Saved at the INT1,
+;     the instruction has not retired: nothing is injected and it executes
+;     again (HV:EVT:INT1:REEXEC). Saved after it, as 15.12.2 puts it for a
+;     trap-type #DB, it has retired: the #DB is injected again
+;     (HV:EVT:INT1:RETIRED). Either way the handler must run once; COUNT=2
+;     means the #DB was injected for an INT1 that then executed again.
 ;     The handler reads DR6. 13.1.1.3 defines a status bit for a breakpoint
 ;     match, general detect, single step, task switch and bus lock, none for
 ;     INT1, so the value has to be the one read before the instruction.
