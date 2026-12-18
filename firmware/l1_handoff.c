@@ -301,6 +301,25 @@ static void stock_uart_hex(UINT64 v)
     for (unsigned i=16;i; ) b[--i]=h[v&15],v>>=4;
     stock_uart(b);
 }
+/** The first serial line of the image, in every build: its configuration
+ * (hv_config.h), every value as 16 hexadecimal digits.
+ *   HV:CFG:V=<line layout, 1>:DEBUG=<HV_BUILD_DEBUG>:MASK=<components
+ *   compiled in, HvCfg* bits>:DEF=<the mask DEBUG alone selects>:OPT=<1 /O1,
+ *   2 /O2, 0 not stated>:FIX=<fixture guest mode, 0 none>:SMP=<HV_STOCK_SMP>
+ * MASK differs from DEF exactly when a switch was set on its own. The image
+ * name states the same switches (firmware\build.cmd). Nothing reads this
+ * line back; it is never gated. */
+static void stock_config_line(void)
+{
+    stock_uart("HV:CFG:V="); stock_uart_hex(HV_CFG_LINE_VERSION);
+    stock_uart(":DEBUG="); stock_uart_hex(HV_BUILD_DEBUG);
+    stock_uart(":MASK="); stock_uart_hex(HV_CFG_MASK);
+    stock_uart(":DEF="); stock_uart_hex(HV_CFG_DEFAULT_MASK);
+    stock_uart(":OPT="); stock_uart_hex(HV_CFG_OPT);
+    stock_uart(":FIX="); stock_uart_hex(HV_CFG_FIXTURE);
+    stock_uart(":SMP="); stock_uart_hex(HV_STOCK_SMP);
+    stock_uart("\r\n");
+}
 #endif
 
 __declspec(noreturn) static void fail(const char *reason)
@@ -668,6 +687,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     /* No hardware bring-up on physical machines or other hypervisors. */
     if ((regs[1] != 0x7263694d || regs[2] != 0x666f736f || regs[3] != 0x76482074) &&
         (regs[1] != 0x61774d56 || regs[2] != 0x4d566572 || regs[3] != 0x65726177)) return EFI_UNSUPPORTED;
+#if defined(HV_STOCK_UEFI)
+    stock_config_line();
+#endif
     EFI_STATUS watchdog = bs->SetWatchdogTimer(0, 0, 0, NULL);
 #ifndef HV_STANDALONE_L2
     uart_init();
