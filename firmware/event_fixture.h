@@ -21,7 +21,13 @@
  *    processor (stock_exit_policy.h): once on a writable stack, where no
  *    exit belongs to the delivery, and once interrupted like the events
  *    above. The handler also reads DR6 through the MOV DR intercept
- *    (§8.2.2, §13.1.1.3, §15.9 Table 15-7, §15.12.2).
+ *    (§8.2.2, §13.1.1.3, §15.9 Table 15-7, §15.12.2). The interrupted one
+ *    is what stock_event_int1() decides (stock_event.h).
+ *  - One single-step trap (§13.1.4): a #DB with a cause, which the board
+ *    does intercept (EXITCODE 41h) and injects. Its delivery is not
+ *    interrupted: a nested page fault taken with RFLAGS.TF set is one the
+ *    lazy write owner refuses (stock_lazy_long_profile), and the fixture
+ *    relaxes no stop.
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched
@@ -35,7 +41,7 @@
  * ordinary owner repairs the page and the event layer has to complete the
  * delivery. Each trap page serves one case because it stays writable. A
  * trap page whose RET the guest does not execute is an ordinary writable
- * stack: the first INT1 uses one that way.
+ * stack: the first INT1 and the single step use one that way.
  *
  * Two parts. The first is pure: it lays out the guest's memory image and
  * describes its start state; a host test drives it. The second, compiled
@@ -67,7 +73,7 @@ enum {
     EF_P_STACK,       /**< boot stack, grows down from the end of the page */
     EF_P_CODE,        /**< the blob */
     EF_P_TRAP,        /**< first trap page */
-    EF_TRAP_PAGES=6,  /**< one per event of the blob (event_guest.asm EF_TRAP_PAGES) */
+    EF_TRAP_PAGES=7,  /**< one per event of the blob (event_guest.asm EF_TRAP_PAGES) */
     EF_PAGES=EF_P_TRAP+EF_TRAP_PAGES,
     EF_SEL_CODE=0x08, EF_SEL_DATA=0x10,
     EF_MODE_RUN=1,       /**< every part; ends with the guest's verdict */

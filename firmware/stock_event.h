@@ -12,9 +12,11 @@
  * here retires an instruction, touches the host APIC or sleeps.
  *
  * Per entry the caller runs: stock_event_exited() once after #VMEXIT,
- * then its exit dispatch (stock_event_exit(), stock_event_exception()),
- * then stock_event_enter() once immediately before VMRUN, then the
- * per-entry gate stock_event_entry_legal().
+ * then stock_event_int1() when stock_event_int1_due() (the firmware does
+ * both through stock_event_int1_exit(), stock_event_int1.h), then its exit
+ * dispatch (stock_event_exit(), stock_event_exception()), then
+ * stock_event_enter() once immediately before VMRUN, then the per-entry
+ * gate stock_event_entry_legal().
  *
  * Known limits (no single-step is used; every case is a delay or an early
  * end of NMI blocking, never a lost event):
@@ -28,16 +30,27 @@
  *    first one (possible only while the caller clears the #BP intercept for
  *    the entry that injects #BP);
  *  - INT1 (ICEBP, opcode F1h) is not intercepted, so its #DB is delivered by
- *    the processor. If that delivery is interrupted, EXITINTINFO reports an
- *    exception, type 3 vector 1 (§15.7.2), and it is queued and injected
- *    again like any other fault or trap, at the saved RIP. That is the
- *    whole event only if the saved RIP follows the INT1, which §15.12.2
- *    states for trap-type #DB "whether indicated in EXITCODE or
- *    EXITINTINFO" and §8.2.2 implies for INT1. The manual has no sentence
- *    for this exact case, and §15.20 says EVENTINJ does not support the
- *    #DB of an intercepted ICEBP. Were the saved RIP the INT1 itself, as it
- *    is for INTn, the handler would run twice: once for the injected #DB
- *    with that RIP, once when the INT1 executes again.
+ *    the processor, and an interrupted delivery is reported as an
+ *    exception, type 3 vector 1 (§15.7.2). The manual has no sentence for
+ *    the RIP saved with it. §8.2.2 makes INT1 trap-like and §15.12.2 puts
+ *    the saved rIP of a trap-type #DB after the instruction; §15.12.2
+ *    writes "whether indicated in EXITCODE or EXITINTINFO" only for the
+ *    fault type. Observed once, on a nested SVM implementation (not an AMD
+ *    processor), with the fixture of event_fixture.h: the saved RIP was
+ *    the INT1 itself, and injecting the event again at that RIP ran the
+ *    handler twice. stock_event_int1() therefore decides per exit from the
+ *    two code bytes around the saved RIP; its comment has the rule. What
+ *    stays as before, re-injected at the saved RIP, which is one #DB too
+ *    many if the instruction had not retired, and is never a lost event:
+ *      - F1h both before and at the saved RIP (two INT1 in a row, or an
+ *        INT1 after an instruction whose last byte is F1h): the two
+ *        readings cannot be told apart;
+ *      - an INT1 with prefixes that had not retired (F1h is not the byte
+ *        at the saved RIP);
+ *      - an INT1 in the one entry in which this file injects a #DB for the
+ *        caller, because the caller drops the #DB intercept for that entry;
+ *      - code bytes that cannot be read (not long mode, not mapped, not
+ *        DRAM).
  */
 #ifndef HV_STOCK_EVENT_H
 #define HV_STOCK_EVENT_H
@@ -46,7 +59,7 @@
 
 /** VMCB byte offsets used here (APM vol. 2 Appendix B). */
 enum {
-    StockEvtCrIntercepts=0x000, StockEvtIntercepts3=0x00c, StockEvtIntCtl=0x060, StockEvtIntVector=0x064,
+    StockEvtCrIntercepts=0x000, StockEvtExceptions=0x008, StockEvtIntercepts3=0x00c, StockEvtIntCtl=0x060, StockEvtIntVector=0x064,
     StockEvtShadow=0x068, StockEvtExitIntInfo=0x088, StockEvtInject=0x0a8, StockEvtNextRip=0x0c8,
     StockEvtRflags=0x570, StockEvtRip=0x578
 };
@@ -85,7 +98,10 @@ typedef struct {
     uint8_t window;           /**< VINTR window (V_IRQ + V_IGN_TPR, no vector) armed. */
     uint8_t armed;            /**< V_IRQ carries an accepted vector the guest has not taken. */
     uint8_t vnmi;             /**< V_NMI_ENABLE in use (CPUID gate passed). */
+    uint8_t db_intercept;     /**< The entry in progress or just exited intercepts #DB (VMCB 008h bit 1). */
+    uint8_t int1;             /**< The last exit queued an INT1's #DB that stock_event_int1() has to decide. */
     uint64_t injected, reinjected, reexecuted, requeued, double_faults, windows, nmis;
+    uint64_t int1_exits;      /**< Decisions stock_event_int1() has made. */
 } StockEvents;
 
 /** Bind the state to the SVM feature word read with CPUID Fn8000_000A on
@@ -223,6 +239,12 @@ static inline void stock_event_raise_nmi(StockEvents *e) { e->nmi_pending=1; }
  *    (nRIP is zero on such exits, so the event cannot be rebuilt);
  *  - any other event (external or virtual interrupt, NMI, fault, trap): the
  *    recorded type, vector and error code are queued for the next entry.
+ *    If it is an exception with vector 1 and the entry just left
+ *    intercepted #DB, it is the #DB of an INT1: every other vector 1
+ *    exception would have caused the #DB intercept instead of being
+ *    delivered (§15.12.2, §15.9 Table 15-7), and INT n is type 4
+ *    (§15.12). stock_event_int1_due() then reports it and
+ *    stock_event_int1() may still cancel the queued event.
  * @return Null, or a terminal stop name when EXITINTINFO is not a legal
  * event (nothing queued, state otherwise updated). */
 static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, StockXapic *apic)
@@ -230,7 +252,7 @@ static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, Stoc
     uint64_t submitted=e->submitted, info=STOCK_EVT(uint64_t,StockEvtExitIntInfo);
     uint64_t rip=STOCK_EVT(uint64_t,StockEvtRip);
     uint32_t ctl=STOCK_EVT(uint32_t,StockEvtIntCtl);
-    e->submitted=0; e->exit_rip=rip;
+    e->submitted=0; e->exit_rip=rip; e->int1=0;
     STOCK_EVT(uint64_t,StockEvtInject)=0; /* taken by VMRUN: delivered, or reported below */
     if (!(STOCK_EVT(uint32_t,StockEvtCrIntercepts)&StockEvtCr8WriteIntercept) && (ctl&StockEvtVTpr)!=((apic->tpr>>4)&0xfu))
         apic->tpr=(ctl&StockEvtVTpr)<<4; /* a CR8 write clears the sub-class (APM §16.6.4) */
@@ -249,8 +271,51 @@ static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, Stoc
         e->queued=(info&0x800u)?info:(info&UINT64_C(0xffffffff));
         e->queued_soft=0; e->queued_next_rip=e->queued_rewind=0;
         ++e->reinjected;
+        e->int1=(uint8_t)(type==StockEvtException && vector==1 && e->db_intercept);
     }
     return 0;
+}
+
+/** Whether the last stock_event_exited() queued the #DB of an INT1 that
+ * stock_event_int1() has to decide. Pure query. */
+static inline int stock_event_int1_due(const StockEvents *e) { return e->int1; }
+
+/** What stock_event_int1() decided. Only Reexecute cancels the queued #DB. */
+enum { StockInt1None, StockInt1Reexecute, StockInt1Retired, StockInt1Ambiguous, StockInt1Neither, StockInt1Unread };
+
+/** Decide whether the INT1 whose delivery was interrupted had retired.
+ * Call right after stock_event_exited(), before the exit dispatch, when
+ * stock_event_int1_due(). Not calling it leaves the #DB queued for
+ * re-injection at the saved RIP.
+ *
+ * The manual does not say which RIP is saved (see the file comment), so
+ * the two code bytes decide, and only an unambiguous pair changes anything:
+ *  - saved RIP after the INT1 (it retired): the byte before RIP is the
+ *    opcode F1h, also with prefixes, which precede it. The #DB is injected
+ *    again at RIP, as for any trap.
+ *  - saved RIP at the INT1 (it did not retire): the byte at RIP is F1h.
+ *    Nothing is injected and the instruction executes again, as for INTn.
+ * @param readable zero when either byte could not be read.
+ * @param before   the code byte at saved RIP - 1.
+ * @param at       the code byte at the saved RIP.
+ * @return StockInt1None when nothing was due (no change);
+ *   Reexecute  `at` is F1h and `before` is not: the queued #DB is dropped;
+ *   Retired    `before` is F1h and `at` is not: the #DB stays queued;
+ *   Ambiguous  both are F1h: stays queued (one #DB too many if the INT1
+ *              had not retired; dropping it would lose one if it had);
+ *   Neither    neither is F1h: stays queued;
+ *   Unread     `readable` is zero: stays queued. */
+static inline int stock_event_int1(StockEvents *e, int readable, unsigned before, unsigned at)
+{
+    if (!e->int1) return StockInt1None;
+    e->int1=0; ++e->int1_exits;
+    if (!readable) return StockInt1Unread;
+    if (at==0xf1u && before!=0xf1u) {
+        e->queued=0; --e->reinjected; ++e->reexecuted;
+        return StockInt1Reexecute;
+    }
+    if (at==0xf1u) return StockInt1Ambiguous;
+    return before==0xf1u ? StockInt1Retired : StockInt1Neither;
 }
 
 /** Reflect one intercepted exception (EXITCODE 40h + vector, error code
@@ -356,6 +421,9 @@ static inline uint32_t *stock_event_fast_tpr(const StockEvents *e, StockXapic *a
  *     injected event is taken first, unconditionally).
  * V_TPR always mirrors the APIC TPR class; V_INTR_MASKING stays set. An
  * armed vector that the last entry did not take stays armed unchanged.
+ * Also records whether this entry intercepts #DB (VMCB 008h bit 1), which
+ * the caller must have settled by now; stock_event_exited() needs it to
+ * recognise the #DB of an INT1.
  * @return Null, or a terminal stop name when the queued image is not a
  * legal event (EVENTINJ is then left clear). */
 static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, StockXapic *apic)
@@ -365,6 +433,7 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
     int shadow=STOCK_EVT(uint32_t,StockEvtShadow)&1, iflag=(STOCK_EVT(uint64_t,StockEvtRflags)>>9)&1;
     int armed=!e->window && (ctl&StockEvtVIrq), injecting=0;
     uint64_t image;
+    e->db_intercept=(uint8_t)((STOCK_EVT(uint32_t,StockEvtExceptions)>>1)&1u);
     if (apic->nmi) { apic->nmi=0; e->nmi_pending=1; }
     if (e->queued) {
         if (!stock_event_image_legal(e->queued)) { e->queued=0; return "EVENTINJ RESERVED"; }

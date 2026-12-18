@@ -46,7 +46,20 @@ option casemap:none
 ;     The handler reads DR6. 13.1.1.3 defines a status bit for a breakpoint
 ;     match, general detect, single step, task switch and bus lock, none for
 ;     INT1, so the value has to be the one read before the instruction.
-;  4. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
+;  4. STEP: one single-step trap, a #DB that has a cause. POPF sets
+;     RFLAGS.TF and the trap follows the next instruction, a NOP (13.1.4).
+;     Unlike the #DB of an INT1 it does trigger the #DB intercept (15.12.2),
+;     so the board sees EXITCODE 41h and injects it; the stack is writable
+;     and nothing interrupts the delivery. The handler must run once with
+;     the byte after the NOP as return RIP and read DR6 with BS (bit 14) set
+;     (13.1.1.3, 13.1.4). It clears TF in the pushed RFLAGS, as single
+;     stepping would otherwise resume at its IRET (13.1.4), and writes DR6
+;     back, since the processor never clears BS (13.1.1.3).
+;     The same trap on an armed page is not a case: the nested page fault
+;     would be taken with TF set in the saved RFLAGS, and the board's lazy
+;     write owner refuses that state (stock_lazy_long_profile), which is the
+;     board's NESTED PAGE FAULT stop.
+;  5. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
 ;     the board must refuse with its terminal stop.
 ;
 ; Entry (set by event_fixture_build; not a callable procedure):
@@ -55,15 +68,15 @@ option casemap:none
 ;   GDTR: flat code 08h / data 10h. IDTR: the gates of EfGates below.
 ;   RSP = top of a private writable stack page.
 ;   RBX = virtual address of the xAPIC page (FEE00000h).
-;   RCX = mode: 1 run parts 1 to 3; 2 run part 4.
+;   RCX = mode: 1 run parts 1 to 4; 2 run part 5.
 ;   RSI = virtual address of the first of RDI consecutive 4 KiB trap pages.
 ;         Each starts with a RET (C3h) and has never been executed or
 ;         written to through the guest.
 ;   RDI = number of trap pages; at least EF_TRAP_PAGES.
 ; Register use: RBX xAPIC base, R15 boot RSP, R10 current trap page, EBP
 ; mask of failed parts, R14/R13/R12 handler entry count and the RIP and RSP
-; the CPU pushed; in part 3 also RDI = DR6 before the INT1 and R9 = DR6 read
-; by its handler. Clobbers every other general register.
+; the CPU pushed; in parts 3 and 4 also RDI = DR6 the handler must read and
+; R9 = DR6 it read. Clobbers every other general register.
 ; Never returns: every path ends in ef_halt (CLI, timer masked, TPR class 15,
 ; HLT), which the board reports as its "GUEST HLT" stop, except mode 2, which
 ; is expected to end in the board's "MSR WRITE REFUSED" stop at the WRMSR.
@@ -81,14 +94,16 @@ option casemap:none
 ;   EVENT:FIXTURE:SITES:ICEBP=<a>:ICEBP-NPF=<a>     addresses of the two INT1
 ;       bytes; printed after the TIMER case so that the addresses of the
 ;       first line do not depend on part 3
-;   EVENT:FIXTURE:DR6:OK:CASE=<ICEBP|ICEBP-NPF>:DR6=<read by the handler>
-;   EVENT:FIXTURE:DR6:FAIL:CASE=<..>:DR6=<read by the handler>:WANT=<before>
-;   EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=ICEBP
-;   EVENT:FIXTURE:DELIVER:FAIL:COUNT=<n>:CASE=ICEBP:RIP=<..>:WANT=<..>
+;   EVENT:FIXTURE:DR6:OK:CASE=<ICEBP|ICEBP-NPF|STEP>:DR6=<read by the handler>
+;   EVENT:FIXTURE:DR6:FAIL:CASE=<..>:DR6=<read by the handler>:WANT=<the value
+;       read before the event, for STEP with bit 14 set>
+;   EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=<ICEBP|STEP>
+;   EVENT:FIXTURE:DELIVER:FAIL:COUNT=<n>:CASE=<..>:RIP=<..>:WANT=<..>
 ;       :RSP=<..>:WANT=<..>
 ;   EVENT:FIXTURE:REINJECT:<OK|FAIL>:...:CASE=ICEBP-NPF      as for part 2
+;   EVENT:FIXTURE:SITES:STEP=<a>             address of the stepped NOP
 ;   EVENT:FIXTURE:PASS                       every part passed
-;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF>
+;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP>
 ;       one line per failed part
 ;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
 ;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
@@ -101,7 +116,7 @@ EF_VEC_BP     EQU 3
 EF_VEC_UD     EQU 6
 EF_VEC_SOFT   EQU 41h
 EF_VEC_TIMER  EQU 42h
-EF_TRAP_PAGES EQU 6            ; one per case of parts 2 and 3
+EF_TRAP_PAGES EQU 7            ; one per case of parts 2 to 4
 EF_TIMER_NS   EQU 2000000      ; one-shot count; the board's virtual APIC bus
                                ; ticks once per nanosecond at divide-by-1
 
@@ -112,6 +127,7 @@ EF_FAIL_UD       EQU 8
 EF_FAIL_TIMER    EQU 16
 EF_FAIL_ICEBP    EQU 32
 EF_FAIL_ICEBP_NPF EQU 64
+EF_FAIL_STEP     EQU 128
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -162,7 +178,7 @@ ef_verdict MACRO name, want_rip, fail_bit, routine:=<ef_report>
     add r10, 1000h
 ENDM
 
-;; Before an INT1: RDI = DR6 now, R9 = 0 (no handler has read it yet). The
+;; Before a #DB: RDI = DR6 now, R9 = 0 (no handler has read it yet). The
 ;; MOV from DR6 is intercepted and answered from the VMCB (stock_exit_dr).
 ef_dr6_before MACRO
     mov rax, dr6
@@ -170,7 +186,7 @@ ef_dr6_before MACRO
     xor r9d, r9d
 ENDM
 
-;; After an INT1, back on the boot stack: print the DR6 line of the case.
+;; After a #DB, back on the boot stack: print the DR6 line of the case.
 ef_dr6_after MACRO name, fail_bit
     mov rsp, r15
     lea r11, name
@@ -190,7 +206,7 @@ ENDM
 .code
 PUBLIC EfStart, EfEnd, EfGates, EfGatesEnd
 PUBLIC EfApicStore, EfSoftSite, EfBpSite, EfUdSite, EfHltSite
-PUBLIC EfIcebpSite, EfIcebpNpfSite
+PUBLIC EfIcebpSite, EfIcebpNpfSite, EfStepSite
 
 EfStart LABEL BYTE
     cld
@@ -308,6 +324,23 @@ ef_icebp_npf_after:
     ef_dr6_after ef_n_icebp_npf, EF_FAIL_ICEBP_NPF
     ef_verdict ef_n_icebp_npf, ef_icebp_npf_after, EF_FAIL_ICEBP_NPF
 
+    ; ---- Part 4, STEP: single-step trap, intercepted #DB injected once ----
+    ef_say ef_t_sites_step
+    lea rax, EfStepSite
+    call ef_hex
+    call ef_crlf
+    ef_dr6_before
+    bts rdi, 14                 ; the handler must read DR6 with BS set
+    ef_stack                    ; never executed: writable, also for PUSHFQ
+    pushfq
+    or qword ptr [rsp], 100h    ; TF
+    popfq                       ; the trap follows the next instruction
+EfStepSite LABEL BYTE
+    nop
+ef_step_after:
+    ef_dr6_after ef_n_step, EF_FAIL_STEP
+    ef_verdict ef_n_step, ef_step_after, EF_FAIL_STEP, ef_report_plain
+
     ; ---- Verdict ----
     test ebp, ebp
     jnz short ef_failed
@@ -321,9 +354,10 @@ ef_failed:
     ef_fail_line EF_FAIL_TIMER, ef_t_fail_timer
     ef_fail_line EF_FAIL_ICEBP, ef_t_fail_icebp
     ef_fail_line EF_FAIL_ICEBP_NPF, ef_t_fail_icebp_npf
+    ef_fail_line EF_FAIL_STEP, ef_t_fail_step
     jmp ef_halt
 
-    ; ---- Part 4 (mode 2): a value the board must refuse ----
+    ; ---- Part 5 (mode 2): a value the board must refuse ----
 ef_negative:
     ef_say ef_t_negative
     mov ecx, 1Bh
@@ -402,8 +436,8 @@ ef_report_values:
     call ef_hex
     jmp ef_crlf
 
-; In: R9 = DR6 read by the #DB handler (0 if it never ran), RDI = DR6 read
-; before the INT1, R11 = case name, R8D = its length, ECX = fail bit.
+; In: R9 = DR6 read by the #DB handler (0 if it never ran), RDI = DR6 it
+; must have read, R11 = case name, R8D = its length, ECX = fail bit.
 ; Out: EBP |= ECX when the two differ. Clobbers RAX, RCX, RDX, RSI.
 ef_dr6:
     cmp r9, rdi
@@ -490,7 +524,10 @@ EfTrapStyle LABEL BYTE
     mov r12, [rsp+18h]
     iretq
 
-; Vector 1 (#DB from INT1): as above, and R9 = DR6 as this handler reads it.
+; Vector 1 (#DB): as above, and R9 = DR6 as this handler reads it. It then
+; clears TF in the pushed RFLAGS and writes DR6 back with BS clear and the
+; other bits as read. That ends a single step and changes nothing after an
+; INT1.
 EfDb LABEL BYTE
     inc r14d
     mov r13, [rsp]
@@ -498,6 +535,9 @@ EfDb LABEL BYTE
     push rax
     mov rax, dr6                ; intercepted; answered from the VMCB
     mov r9, rax
+    and qword ptr [rsp+18h], NOT 100h   ; RFLAGS image, above the saved RAX
+    btr eax, 14
+    mov dr6, rax                ; intercepted; stored in the VMCB
     pop rax
     iretq
 
@@ -565,6 +605,8 @@ ef_text ef_n_ud,            <'UD'>
 ef_text ef_n_timer,         <'TIMER'>
 ef_text ef_n_icebp,         <'ICEBP'>
 ef_text ef_n_icebp_npf,     <'ICEBP-NPF'>
+ef_text ef_n_step,          <'STEP'>
+ef_text ef_t_sites_step,    <'EVENT:FIXTURE:SITES:STEP='>
 ef_text ef_t_sites_icebp,   <'EVENT:FIXTURE:SITES:ICEBP='>
 ef_text ef_t_site_icebp_npf, <':ICEBP-NPF='>
 ef_text ef_t_deliver_ok,    <'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE='>
@@ -580,6 +622,7 @@ ef_text ef_t_fail_ud,       <'EVENT:FIXTURE:FAIL:UD', 13, 10>
 ef_text ef_t_fail_timer,    <'EVENT:FIXTURE:FAIL:TIMER', 13, 10>
 ef_text ef_t_fail_icebp,    <'EVENT:FIXTURE:FAIL:ICEBP', 13, 10>
 ef_text ef_t_fail_icebp_npf, <'EVENT:FIXTURE:FAIL:ICEBP-NPF', 13, 10>
+ef_text ef_t_fail_step,     <'EVENT:FIXTURE:FAIL:STEP', 13, 10>
 ef_text ef_t_fail_entry,    <'EVENT:FIXTURE:FAIL:ENTRY', 13, 10>
 ef_text ef_t_fail_trap,     <'EVENT:FIXTURE:FAIL:TRAP:S0='>
 ef_text ef_t_s1,            <':S1='>

@@ -10,7 +10,7 @@ runs here. A small model stands in for the stock board:
   writable and executable once it is written (stock_lazy_exec_page,
   stock_lazy_write_page);
 - COM1 output, the xAPIC registers the guest uses, APIC_BASE, CR8 and reads
-  of DR6;
+  and writes of DR6;
 - event delivery through the guest IDT (AMD64 APM Vol. 2 section 8.9.3),
   which Unicorn leaves to the caller. A delivery whose stack page is
   read+execute is recorded as an interrupted delivery, the page is made
@@ -18,15 +18,19 @@ runs here. A small model stands in for the stock board:
   hypervisor's event layer has to achieve;
 - INT1 (opcode F1h) as a trap through vector 1 that changes no DR6 bit, which
   is how this file reads APM Vol. 2 sections 8.2.2 and 13.1.1.3. Unicorn
-  does not deliver it.
+  does not deliver it;
+- the single-step trap Unicorn raises one instruction after POPF sets
+  RFLAGS.TF, delivered through vector 1 with DR6.BS set (section 13.1.4).
 
 It checks the guest's logic: its serial lines, that every case of part 2 and
 the second INT1 really start their delivery on a page they may not write and
 the first INT1 does not, that the guest writes no trap page before the
 event, and that its verdict fails when the model loses an event, delivers
 one twice, delivers the timer vector at the HLT, completes an interrupted
-INT1 with the address of the INT1 itself, changes DR6 at the INT1, changes
-APIC_BASE under a same-value write or accepts the cleared enable bit.
+INT1 with the address of the INT1 itself, changes DR6 at the INT1, takes the
+single-step trap before the stepped instruction or reports it with a wrong
+DR6, changes APIC_BASE under a same-value write or accepts the cleared
+enable bit.
 It cannot show what a processor or an outer hypervisor reports in
 EXITINTINFO, which RIP it saves or what DR6 holds; that is what the fixture
 image is booted for.
@@ -52,6 +56,7 @@ APIC = 0xFEE00000
 APIC_BASE_VALUE = 0xFEE00900  # stock_exit_msr.h, row 1Bh
 DR6_RESET = 0xFFFF0FF0        # fixed_vmcb.h
 MOV_RAX_DR6 = b'\x0f\x21\xf0'
+MOV_DR6_RAX = b'\x0f\x23\xf0'
 STATE = ('cr0', 'cr3', 'cr4', 'efer', 'rip', 'rsp', 'rflags', 'gdt_base', 'idt_base',
          'gdt_limit', 'idt_limit', 'rbx', 'rcx', 'rsi', 'rdi')
 RW, RX, RWX = 'rw', 'rx', 'rwx'
@@ -68,7 +73,10 @@ class Board:
     completed with the address of the INT1 as return RIP, so the INT1
     executes again), 'icebp-at-site' (every INT1 is delivered once, with its
     own address as return RIP), 'dr6-step' (the INT1 sets DR6.BS),
-    'wrong-rsp:<vector>' (the frame holds an RSP 8 below the real one)."""
+    'wrong-rsp:<vector>' (the frame holds an RSP 8 below the real one),
+    'step-early' (the single-step trap is taken before the stepped
+    instruction), 'step-b0' (it also sets DR6.B0). 'lose:1' loses the
+    single-step trap too and ends the stepping."""
 
     def __init__(self, image, mode=1, faults=()):
         data = Path(image).read_bytes()
@@ -174,7 +182,7 @@ class Board:
             return
         code = bytes(m.mem_read(address, min(size, 4)))
         if code[:2] in (b'\x0f\x32', b'\x0f\x30') or code == b'\x44\x0f\x22\xc0' or \
-                code[:3] == MOV_RAX_DR6 or code[:1] == b'\xf1' or \
+                code[:3] in (MOV_RAX_DR6, MOV_DR6_RAX) or code[:1] == b'\xf1' or \
                 (code[:1] == b'\xf4' and 'timer-at-hlt' in self.faults and self.timer_vector() is not None):
             self.pending = ('insn', code)
             m.emu_stop()
@@ -252,6 +260,12 @@ class Board:
                 self.deliver(number, 'soft', rip)   # trap: rip is past the INT n
             elif number == 6 and bytes(m.mem_read(rip, 2)) == b'\x0f\x0b':
                 self.deliver(6, 'exception', rip)   # fault: rip is the UD2
+            elif number == 1 and self.reg(x.UC_X86_REG_EFLAGS) & 0x100:
+                # Single step: rip is past the stepped instruction.
+                self.dr6 |= 0x4001 if 'step-b0' in self.faults else 0x4000
+                if 'lose:1' in self.faults:
+                    self.reg(x.UC_X86_REG_EFLAGS, self.reg(x.UC_X86_REG_EFLAGS) & ~0x100)
+                self.deliver(1, 'exception', rip - 1 if 'step-early' in self.faults else rip)
             else:
                 raise Stop('exception %x at %x' % (number, rip))
             return True
@@ -275,6 +289,10 @@ class Board:
             return True
         if code[:3] == MOV_RAX_DR6:
             self.reg(x.UC_X86_REG_RAX, self.dr6)
+            self.reg(x.UC_X86_REG_RIP, rip + 3)
+            return True
+        if code[:3] == MOV_DR6_RAX:
+            self.dr6 = self.reg(x.UC_X86_REG_RAX)
             self.reg(x.UC_X86_REG_RIP, rip + 3)
             return True
         if code == b'\x44\x0f\x22\xc0':             # mov cr8, rax
@@ -334,11 +352,16 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=TIMER'])
         self.assertTrue(lines[6].startswith('EVENT:FIXTURE:SITES:ICEBP='))
         icebp = hexes(lines[6])  # keys ICEBP and NPF (of ICEBP-NPF)
-        self.assertEqual(lines[7:], [
+        self.assertEqual(lines[7:11], [
             'EVENT:FIXTURE:DR6:OK:CASE=ICEBP:DR6=00000000FFFF0FF0',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=ICEBP',
             'EVENT:FIXTURE:DR6:OK:CASE=ICEBP-NPF:DR6=00000000FFFF0FF0',
-            'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=ICEBP-NPF',
+            'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=ICEBP-NPF'])
+        self.assertTrue(lines[11].startswith('EVENT:FIXTURE:SITES:STEP='))
+        step = hexes(lines[11])['STEP']
+        self.assertEqual(lines[12:], [
+            'EVENT:FIXTURE:DR6:OK:CASE=STEP:DR6=00000000FFFF4FF0',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP',
             'EVENT:FIXTURE:PASS', ''])
         trap = b.cpu['rsi']
         # Each case started its delivery on its own read+execute page. The
@@ -351,16 +374,21 @@ class EventFixtureReplay(unittest.TestCase):
             ('exception', 6, sites['UD'], trap + 2 * PAGE),
             ('intr', 0x42, sites['HLT'] + 1, trap + 3 * PAGE),
             ('exception', 1, icebp['NPF'] + 1, trap + 5 * PAGE)])
-        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1])
+        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1])
         self.assertEqual(bytes(b.m.mem_read(icebp['ICEBP'], 1)) + bytes(b.m.mem_read(icebp['NPF'], 1)), b'\xf1\xf1')
-        self.assertEqual(b.rights[trap + 4 * PAGE], RW)
+        self.assertEqual((b.rights[trap + 4 * PAGE], b.rights[trap + 6 * PAGE]), (RW, RW))
+        # The stepped instruction is the NOP after the POPFQ; the handler
+        # ended the stepping and wrote DR6 back without BS.
+        self.assertEqual(bytes(b.m.mem_read(step - 1, 2)), b'\x9d\x90')
+        self.assertFalse(b.reg(x.UC_X86_REG_EFLAGS) & 0x100)
+        self.assertEqual(b.dr6, DR6_RESET)
         self.assertEqual(b.stray_writes, [])
         self.assertEqual(b.same_writes, 1)
         # Final stop: halted with IF = 0 and no wake source.
         self.assertEqual(b.stop, 'GUEST HLT')
         self.assertFalse(b.reg(x.UC_X86_REG_EFLAGS) & 0x200)
         self.assertTrue(b.apic['lvt'] & 0x10000 and b.apic['isr'] is None and b.tpr == 0xF0)
-        # Rights at the end: only the code page and five of the six trap
+        # Rights at the end: only the code page and five of the seven trap
         # pages were ever fetched from; the code page was never written.
         code = b.cpu['rip'] & ~(PAGE - 1)
         self.assertEqual(b.rights[code], RX)
@@ -407,7 +435,9 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertIn('EVENT:FIXTURE:DR6:FAIL:CASE=ICEBP-NPF:DR6=0000000000000000:WANT=00000000FFFF0FF0', lines)
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=ICEBP:')]), 1, lines)
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:REINJECT:FAIL:COUNT=0000000000000000:CASE=ICEBP-NPF:')]), 1, lines)
-        self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:ICEBP', 'EVENT:FIXTURE:FAIL:ICEBP-NPF', ''])
+        self.assertIn('EVENT:FIXTURE:DR6:FAIL:CASE=STEP:DR6=0000000000000000:WANT=00000000FFFF4FF0', lines)
+        self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=STEP:')]), 1, lines)
+        self.assertEqual(lines[-4:], ['EVENT:FIXTURE:FAIL:ICEBP', 'EVENT:FIXTURE:FAIL:ICEBP-NPF', 'EVENT:FIXTURE:FAIL:STEP', ''])
 
     def test_int1_delivered_twice_fails_the_plain_case(self):
         lines = self.run_board(faults=['twice:1']).lines()
@@ -442,7 +472,7 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:ICEBP', 'EVENT:FIXTURE:FAIL:ICEBP-NPF', ''])
 
     def test_wrong_pushed_rsp_fails_its_case(self):
-        for vector, cases in ((0x41, ['SOFT']), (1, ['ICEBP', 'ICEBP-NPF'])):
+        for vector, cases in ((0x41, ['SOFT']), (1, ['ICEBP', 'ICEBP-NPF', 'STEP'])):
             b = self.run_board(faults=['wrong-rsp:%x' % vector])
             lines = b.lines()
             bad = [l for l in lines if ':FAIL:COUNT=' in l]
@@ -454,10 +484,28 @@ class EventFixtureReplay(unittest.TestCase):
             self.assertEqual(lines[-len(cases) - 1:-1], ['EVENT:FIXTURE:FAIL:' + c for c in cases])
 
     def test_dr6_changed_by_the_int1_fails_its_case(self):
+        # The handler writes DR6 back without BS, so both INT1 cases see it.
         lines = self.run_board(faults=['dr6-step']).lines()
         self.assertIn('EVENT:FIXTURE:DR6:FAIL:CASE=ICEBP:DR6=00000000FFFF4FF0:WANT=00000000FFFF0FF0', lines)
+        self.assertIn('EVENT:FIXTURE:DR6:FAIL:CASE=ICEBP-NPF:DR6=00000000FFFF4FF0:WANT=00000000FFFF0FF0', lines)
         self.assertIn('EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=ICEBP', lines)
-        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:ICEBP', ''])
+        self.assertIn('EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP', lines)
+        self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:ICEBP', 'EVENT:FIXTURE:FAIL:ICEBP-NPF', ''])
+
+    def test_single_step_taken_before_the_instruction_fails_with_its_rip(self):
+        lines = self.run_board(faults=['step-early']).lines()
+        step = hexes(lines[11])['STEP']
+        bad = [l for l in lines if ':FAIL:COUNT=' in l]
+        self.assertEqual(len(bad), 1, lines)
+        self.assertIn('DELIVER:FAIL:COUNT=0000000000000001:CASE=STEP:RIP=%016X:WANT=%016X:' % (step, step + 1), bad[0])
+        self.assertIn('EVENT:FIXTURE:DR6:OK:CASE=STEP:DR6=00000000FFFF4FF0', lines)
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:STEP', ''])
+
+    def test_single_step_with_another_dr6_bit_fails_its_case(self):
+        lines = self.run_board(faults=['step-b0']).lines()
+        self.assertIn('EVENT:FIXTURE:DR6:FAIL:CASE=STEP:DR6=00000000FFFF4FF1:WANT=00000000FFFF4FF0', lines)
+        self.assertIn('EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP', lines)
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:STEP', ''])
 
     def test_timer_taken_at_the_hlt_fails_with_its_rip(self):
         b = self.run_board(faults=['timer-at-hlt'])

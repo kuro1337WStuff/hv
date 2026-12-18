@@ -317,6 +317,82 @@ int main(void)
     /* AVIC is a recorded gate only. */
     cold(StockEvtCpuNrips); CHECK(stock_event_avic_reported(&ev)==0);
     cold(StockEvtCpuAvic|StockEvtCpuX2Avic); CHECK(stock_event_avic_reported(&ev)==3 && !run() && !(ctl()&(3u<<30)));
-    puts("stock event: EVENTINJ kinds and refusals, EXITINTINFO re-injection, #DF combine, PPR, shadow, VINTR window, NMI blocking, vNMI gate; authored VMCB, no VMRUN: PASS");
+
+    /* INT1 (ICEBP): the #DB of an INT1 is the only vector 1 exception that
+     * is delivered while the #DB intercept is set (APM vol. 2 §15.12.2).
+     * Interrupted, it is queued like any trap and reported as due; the two
+     * code bytes around the saved RIP then decide. */
+    const uint64_t db=UINT64_C(0x80000301);
+    const uint32_t all=0xffffffffu;
+    static const struct { int readable; unsigned before, at; int verdict; } bytes[]={
+        {1,0x00,0xf1,StockInt1Reexecute},  /* RIP is the INT1: it did not retire */
+        {1,0x48,0xf1,StockInt1Reexecute},
+        {1,0xf1,0x90,StockInt1Retired},    /* RIP follows the INT1: a trap, as the manual reads */
+        {1,0xf1,0x00,StockInt1Retired},
+        {1,0xf1,0xf1,StockInt1Ambiguous},  /* either reading: never dropped */
+        {1,0x90,0x90,StockInt1Neither},
+        {1,0x00,0x66,StockInt1Neither},    /* a prefix at RIP is not taken for the opcode */
+        {1,0x00,0xcc,StockInt1Neither},
+        {0,0x00,0xf1,StockInt1Unread},     /* unread bytes decide nothing */
+        {0,0xf1,0x90,StockInt1Unread},
+    };
+    for (unsigned n=0;n<sizeof(bytes)/sizeof(bytes[0]);++n) {
+        cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtExceptions)=all;
+        CHECK(!run() && !inj() && ev.db_intercept==1);
+        exit_with(db,0x7305,0);
+        CHECK(!left() && stock_event_int1_due(&ev) && ev.queued==db && ev.reinjected==1 && !ev.reexecuted);
+        CHECK(stock_event_int1(&ev,bytes[n].readable,bytes[n].before,bytes[n].at)==bytes[n].verdict);
+        CHECK(!stock_event_int1_due(&ev) && ev.int1_exits==1);
+        if (bytes[n].verdict==StockInt1Reexecute) {
+            CHECK(!ev.queued && !ev.reinjected && ev.reexecuted==1 && !run() && !inj());
+            CHECK(STOCK_EVT(uint64_t,StockEvtRip)==0x7305); /* the instruction executes again */
+        } else {
+            CHECK(ev.queued==db && ev.reinjected==1 && !ev.reexecuted && !run() && inj()==db);
+        }
+        /* Decided once: a second call changes nothing. */
+        CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && ev.int1_exits==1);
+    }
+    /* Not decided at all: the #DB is injected again, as before. */
+    cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtExceptions)=all; CHECK(!run());
+    exit_with(db,0x7305,0); CHECK(!left() && stock_event_int1_due(&ev) && !run() && inj()==db);
+    /* ...and the next exit without an interrupted delivery is not due. */
+    exit_with(0,0x7306,0); CHECK(!left() && !stock_event_int1_due(&ev) && !ev.queued);
+    CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && !ev.int1_exits);
+    /* Not an INT1, never due, whatever the bytes are:
+     * - the entry did not intercept #DB (the one in which the caller injects
+     *   a #DB): a single-step or breakpoint #DB can be delivered there; */
+    cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtExceptions)=all&~2u;
+    CHECK(!run() && !ev.db_intercept);
+    exit_with(db,0x7305,0);
+    CHECK(!left() && !stock_event_int1_due(&ev) && ev.queued==db);
+    CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && ev.queued==db && !run() && inj()==db);
+    /*   the state is the one of the entry just left, not of an earlier one; */
+    exit_with(0,0x7306,0); CHECK(!left());
+    STOCK_EVT(uint32_t,StockEvtExceptions)=all; CHECK(!run() && ev.db_intercept==1);
+    exit_with(0,0x7307,0); CHECK(!left());
+    STOCK_EVT(uint32_t,StockEvtExceptions)=all&~2u; CHECK(!run() && !ev.db_intercept);
+    exit_with(db,0x7308,0); CHECK(!left() && !stock_event_int1_due(&ev) && ev.queued==db);
+    /* - a #DB this file injected (a reflected single-step trap) whose own
+     *   delivery is interrupted: the same image again, once; */
+    cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtExceptions)=all;
+    exit_with(0,0x7400,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,1,0));
+    CHECK(!run() && inj()==db);
+    exit_with(db,0x7400,0);
+    CHECK(!left() && !stock_event_int1_due(&ev) && ev.queued==db && ev.reinjected==1 && !run() && inj()==db);
+    exit_with(0,0x7401,0); CHECK(!left() && !ev.queued && !run() && !inj());
+    /* - INT 1 (CD 01) is a software interrupt, type 4, and re-executes;
+     *   other exception vectors, and vector 1 as an external interrupt or
+     *   in an NMI image, are queued. */
+    cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtExceptions)=all; CHECK(!run());
+    exit_with(UINT64_C(0x80000401),0x7500,0); CHECK(!left() && !stock_event_int1_due(&ev) && !ev.queued && ev.reexecuted==1);
+    static const uint64_t other[]={UINT64_C(0x80000306),UINT64_C(0x80000300),UINT64_C(0x0000001880000b0d),
+                                   UINT64_C(0x80000001),UINT64_C(0x80000201)};
+    for (unsigned n=0;n<sizeof(other)/sizeof(other[0]);++n) {
+        cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtExceptions)=all; CHECK(!run());
+        exit_with(other[n],0x7600,0);
+        CHECK(!left() && !stock_event_int1_due(&ev) && ev.queued==other[n]);
+        CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && ev.queued==other[n]);
+    }
+    puts("stock event: EVENTINJ kinds and refusals, EXITINTINFO re-injection, interrupted INT1, #DF combine, PPR, shadow, VINTR window, NMI blocking, vNMI gate; authored VMCB, no VMRUN: PASS");
     return 0;
 }

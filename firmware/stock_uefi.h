@@ -11,6 +11,7 @@
 #include "stock_mmio_exit.h"
 #include "stock_switch.h"
  #include "stock_cpu_exit.h"
+#include "stock_event_int1.h"
  #include "stock_hypercall.h"
  #include "stock_pei_pins.h"
 #include "stock_pei_fetch.h"
@@ -572,8 +573,11 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         /* An interrupted IDT delivery (EXITINTINFO) is queued for the next
          * entry instead of ending the run (stock_event.h). This runs before
          * the clock sample below changes the xAPIC and before any handler
-         * changes RIP or queues an exception. */
+         * changes RIP or queues an exception. An interrupted INT1 is
+         * settled here too, while RIP is still the saved one
+         * (stock_event_int1.h). */
         { const char *event_stop=stock_event_exited(&events,vmcb,&board.apic);
+          stock_event_int1_exit(&events,vmcb);
           stock_event_trace_exit(&events,vmcb,FIELD(UINT64,ExitCode));
           if (event_stop) return event_stop; }
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */

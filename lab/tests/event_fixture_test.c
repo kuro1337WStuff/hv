@@ -16,6 +16,13 @@
  *  - the event layer's answer to each of the five interrupted deliveries,
  *    and that the board leaves INT1 to the processor and answers the
  *    guest's DR6 reads;
+ *  - an interrupted INT1 through stock_event_int1_exit: the two code bytes
+ *    are read through the guest's own tables, the decision and its serial
+ *    line for both saved-RIP readings and for every pair that must not
+ *    drop the event, unreadable bytes included;
+ *  - the single-step trap as an intercepted #DB that is injected once, and
+ *    why the fixture cannot interrupt that delivery (the write owner
+ *    refuses a fault taken with RFLAGS.TF set);
  *  - the board accepts the fixture's xAPIC stores, COM1 bytes and its
  *    APIC_BASE writes (same value retires, cleared enable bit stops).
  * No guest instruction runs: what a processor or an outer hypervisor
@@ -97,6 +104,7 @@ static Q35LowRam stock_ram;
 #include "../../firmware/stock_pei_admit.h"
 #include "../../firmware/stock_cpu_exit.h"
 #include "../../firmware/event_fixture.h"
+#include "../../firmware/stock_event_int1.h"
 
 static char serial[4096];
 static void stock_uart(const char *s)
@@ -116,7 +124,7 @@ static void stock_uart_hex(UINT64 v) /* 16 upper-case digits, as the firmware pr
 
 #ifdef EVENT_FIXTURE_BLOB
 extern const UINT8 EfApicStore[], EfSoftSite[], EfBpSite[], EfUdSite[], EfHltSite[];
-extern const UINT8 EfIcebpSite[], EfIcebpNpfSite[];
+extern const UINT8 EfIcebpSite[], EfIcebpNpfSite[], EfStepSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -126,10 +134,11 @@ extern const UINT8 EfIcebpSite[], EfIcebpNpfSite[];
 #define UD_AT ((size_t)(EfUdSite-EfStart))
 #define HLT_AT ((size_t)(EfHltSite-EfStart))
 #define ICEBP_NPF_AT ((size_t)(EfIcebpNpfSite-EfStart))
+#define STEP_AT ((size_t)(EfStepSite-EfStart))
 #else
 /* Stand-in with the shape the builder needs: a first byte, five handler
  * offsets, the instruction sites. Its bytes never execute. */
-static const UINT8 stand_in[96]={0xfc,[32]=0xcd,0x41,[40]=0xcc,[48]=0x0f,0x0b,[55]=0xfb,0xf4,0xfa,[60]=0xf1};
+static const UINT8 stand_in[96]={0xfc,[32]=0xcd,0x41,[40]=0xcc,[48]=0x0f,0x0b,[55]=0xfb,0xf4,0xfa,[60]=0xf1,[62]=0x90};
 static const EventFixtureGate stand_gates[]={{1,76},{3,64},{6,72},{0x41,64},{0x42,80},{EF_GATE_DEFAULT,88}};
 #define BLOB stand_in
 #define BLOB_BYTES sizeof(stand_in)
@@ -140,6 +149,7 @@ static const EventFixtureGate stand_gates[]={{1,76},{3,64},{6,72},{0x41,64},{0x4
 #define UD_AT 48u
 #define HLT_AT 56u
 #define ICEBP_NPF_AT 60u
+#define STEP_AT 62u
 #endif
 /* The one xAPIC store of the blob: mov dword ptr [rbx+rdx], eax. */
 static const UINT8 apic_store_insn[3]={0x89,0x04,0x13};
@@ -275,14 +285,37 @@ static int arm(unsigned n)
 }
 /* The first push of a delivery on trap page n faults; `info` is what
  * EXITINTINFO reports. Returns the owner that repaired it. */
+static int int1_verdict; /* what stock_event_int1_exit decided at the last push_fault or int1_at */
 static const char *push_fault(unsigned n, UINT64 rip, UINT64 info)
 {
     exited(0x400,WRITE_FAULT,TRAP(n)+EF_PAGE-8,rip,0,info);
-    return stock_event_exited(&ev,vmcb,&board.apic) ? "EVENT STOP" : page_exit();
+    if (stock_event_exited(&ev,vmcb,&board.apic)) return "EVENT STOP";
+    int1_verdict=stock_event_int1_exit(&ev,vmcb); /* as the run loop does, before the page owners */
+    return page_exit();
 }
 static int enter_ok(void)
 {
     return !stock_event_enter(&ev,vmcb,&board.apic) && stock_cpu_controls_ready(vmcb,Vector5,&ev);
+}
+
+/* An INT1 whose delivery was interrupted with `rip` saved, from a clean
+ * entry that intercepts #DB: whatever an earlier step queued is delivered
+ * first. Leaves the decision's serial line, if any, alone in `serial`. */
+static int int1_at(UINT64 rip)
+{
+    if (!enter_ok()) return -1;
+    exited(0x400,0,0,CODE,0,0);
+    if (stock_event_exited(&ev,vmcb,&board.apic) || ev.queued || !enter_ok() || !ev.db_intercept) return -1;
+    exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,rip,0,0x80000301u);
+    if (stock_event_exited(&ev,vmcb,&board.apic)) return -1;
+    return int1_verdict=stock_event_int1_exit(&ev,vmcb);
+}
+static int int1_line(const char *word, UINT64 rip, unsigned before, unsigned at)
+{
+    char want[128];
+    snprintf(want,sizeof want,"HV:EVT:INT1:%s:RIP=%016llX:PREV=%016llX:AT=%016llX\r\n",word,
+             (unsigned long long)rip,(unsigned long long)before,(unsigned long long)at);
+    return !strcmp(serial,want);
 }
 
 static int builder_refusals(void)
@@ -465,13 +498,136 @@ static int run(void)
     CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Rax)==0xffff0ff0u && FIELD(UINT64,Dr6)==0xffff0ff0u);
     /* ICEBP-NPF: the push of the processor's own delivery faults. INT1 is
      * an exception for EXITINTINFO (§15.7.2): type 3 vector 1, no error
-     * code. It is queued and injected again at the saved RIP, here the byte
-     * after the INT1 (§15.12.2, trap-type #DB). */
-    CHECK(BLOB[ICEBP_NPF_AT]==0xf1 && !arm(5));
-    CHECK(!strcmp(push_fault(5,CODE+ICEBP_NPF_AT+1,0x80000301u),"lazy write"));
-    CHECK(ev.queued==0x80000301u && ev.reinjected==4 && ev.reexecuted==1 && writable(TRAP(5)));
-    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+ICEBP_NPF_AT+1);
+     * code. With the saved RIP at the INT1, as a nested implementation
+     * reported it, the instruction has not retired: nothing is queued and
+     * it executes again on the repaired page. */
+    CHECK(BLOB[ICEBP_NPF_AT]==0xf1 && BLOB[ICEBP_NPF_AT-1]!=0xf1 && !arm(5));
+    CHECK(enter_ok() && ev.db_intercept==1);
+    CHECK(!strcmp(push_fault(5,CODE+ICEBP_NPF_AT,0x80000301u),"lazy write") && int1_verdict==StockInt1Reexecute);
+    { char want[128];
+      snprintf(want,sizeof want,"HV:EVT:INT1:REEXEC:RIP=%016llX:PREV=%016llX:AT=00000000000000F1\r\n",
+               (unsigned long long)(CODE+ICEBP_NPF_AT),(unsigned long long)BLOB[ICEBP_NPF_AT-1]);
+      CHECK(!strncmp(serial,want,strlen(want))); } /* before any line of the page owners */
+    CHECK(!ev.queued && ev.reinjected==3 && ev.reexecuted==2 && ev.int1_exits==1 && writable(TRAP(5)));
+    CHECK(enter_ok() && !FIELD(UINT64,0xa8) && FIELD(UINT64,Rip)==CODE+ICEBP_NPF_AT);
     CHECK(writable(TRAP(4)) && !executable(TRAP(4))); /* the plain case's page was never armed */
+    /* With the saved RIP after the INT1, as APM §15.12.2 puts it for a
+     * trap-type #DB, the instruction has retired: the #DB is injected again
+     * at that RIP. */
+    CHECK(int1_at(CODE+ICEBP_NPF_AT+1)==StockInt1Retired);
+    CHECK(int1_line("RETIRED",CODE+ICEBP_NPF_AT+1,0xf1,BLOB[ICEBP_NPF_AT+1]));
+    CHECK(ev.queued==0x80000301u && ev.reinjected==4 && ev.reexecuted==2);
+    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+ICEBP_NPF_AT+1);
+
+    /* The byte pairs, authored in a writable fixture page the guest maps.
+     * Only F1h at RIP without F1h before it drops the queued #DB. */
+    { const UINT64 at=TRAP(4)+0x800;
+      UINT8 *code=image+(EF_P_TRAP+4)*EF_PAGE+0x800;
+      static const struct { UINT8 before, at; int verdict; const char *word; } pair[]={
+          {0x00,0xf1,StockInt1Reexecute,"REEXEC"}, {0xf1,0x90,StockInt1Retired,"RETIRED"},
+          {0xf1,0xf1,StockInt1Ambiguous,"AMBIGUOUS"}, {0x90,0x66,StockInt1Neither,"NEITHER"},
+      };
+      for (unsigned n=0;n<sizeof(pair)/sizeof(pair[0]);++n) {
+          code[-1]=pair[n].before; code[0]=pair[n].at; code[1]=0xf1; /* 66 F1: a prefixed INT1 is not decided */
+          CHECK(int1_at(at)==pair[n].verdict && int1_line(pair[n].word,at,pair[n].before,pair[n].at));
+          CHECK(ev.queued==(pair[n].verdict==StockInt1Reexecute ? 0 : 0x80000301u) && FIELD(UINT64,Rip)==at);
+      }
+      /* RIP - 1 is translated on its own: the last byte of one page and the
+       * first of the next (the RET of trap page 5). */
+      image[(EF_P_TRAP+5)*EF_PAGE-1]=0xf1;
+      CHECK(int1_at(TRAP(5))==StockInt1Retired && int1_line("RETIRED",TRAP(5),0xf1,0xc3));
+      image[(EF_P_TRAP+5)*EF_PAGE-1]=0;
+      /* 64-bit mode ignores the CS base (APM vol. 2 §4.8.1): the byte is
+       * still the one at RIP. */
+      code[-1]=0x00; code[0]=0xf1;
+      FIELD(UINT64,Cs+8)=0x1000;
+      CHECK(int1_at(at)==StockInt1Reexecute && int1_line("REEXEC",at,0x00,0xf1));
+      FIELD(UINT64,Cs+8)=0; ev.int1_exits=0;
+      /* Compatibility mode: the linear address is the low 32 bits of
+       * CS.base + RIP. */
+      { const UINT16 attr=FIELD(UINT16,Cs+2);
+        FIELD(UINT16,Cs+2)=(UINT16)(attr&~0x200u); FIELD(UINT64,Cs+8)=0xfffff000u;
+        CHECK(int1_at(at+0x1000)==StockInt1Reexecute && int1_line("REEXEC",at+0x1000,0x00,0xf1));
+        FIELD(UINT16,Cs+2)=attr; FIELD(UINT64,Cs+8)=0; }
+      /* Unreadable bytes decide nothing, and the #DB stays queued:
+       * - the byte at RIP is not mapped by the guest, although the byte
+       *   before it is readable and is F1h; */
+      { UINT8 *last=ram(EF_G_BASE+0x1ff000,EF_PAGE);
+        CHECK(last && identity(EF_G_BASE+0x1ffff8,FALSE));
+        last[EF_PAGE-1]=0xf1; ev.int1_exits=0;
+        CHECK(int1_at(EF_G_BASE+0x200000)==StockInt1Unread && int1_line("UNREAD",EF_G_BASE+0x200000,0,0));
+        CHECK(ev.queued==0x80000301u); }
+      /* - mapped, but not DRAM (the xAPIC page); */
+      CHECK(int1_at(EF_APIC_VA+0x10)==StockInt1Unread && int1_line("UNREAD",EF_APIC_VA+0x10,0,0) && ev.queued==0x80000301u);
+      /* - not long mode, or paging off: the four-level walk does not apply. */
+      { const UINT64 efer=FIELD(UINT64,GuestEfer), cr0=FIELD(UINT64,Cr0);
+        CHECK(enter_ok());
+        exited(0x400,0,0,CODE,0,0); CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && enter_ok());
+        for (unsigned n=0;n<3;++n) {
+            exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,at,0,0x80000301u);
+            CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_due(&ev));
+            if (n==0) FIELD(UINT64,GuestEfer)=efer&~(UINT64)(1u<<10);
+            if (n==1) FIELD(UINT64,Cr0)=cr0&~0x80000000ull;
+            if (n==2) FIELD(UINT64,Cr0)=cr0&~1ull;
+            CHECK(stock_event_int1_exit(&ev,vmcb)==StockInt1Unread && int1_line("UNREAD",at,0,0) && ev.queued==0x80000301u);
+            FIELD(UINT64,GuestEfer)=efer; FIELD(UINT64,Cr0)=cr0;
+            ev.queued=0; /* this loop re-uses one entry */
+        }
+      }
+      /* Nothing due: nothing read, decided or logged. */
+      CHECK(enter_ok());
+      exited(0x400,0,0,at,0,0);
+      CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
+      /* Only the first StockInt1LogLimit decisions are logged; later ones
+       * still decide. */
+      ev.int1_exits=StockInt1LogLimit-1;
+      CHECK(int1_at(at)==StockInt1Reexecute && int1_line("REEXEC",at,0x00,0xf1) && ev.int1_exits==StockInt1LogLimit);
+      CHECK(int1_at(at)==StockInt1Reexecute && !serial[0] && !ev.queued && ev.int1_exits==StockInt1LogLimit+1);
+      code[-1]=code[0]=code[1]=0; }
+
+    /* STEP: the single-step trap has a cause and is intercepted (41h) with
+     * the RIP after the stepped NOP and DR6.BS already in the VMCB
+     * (§15.12.2). It is not an INT1 and nothing is decided: the board
+     * injects it, dropping the #DB intercept for that one entry. */
+    CHECK(BLOB[STEP_AT]==0x90 && !arm(6) && enter_ok());
+    exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102; FIELD(UINT64,Dr6)=0xffff4ff0u;
+    CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
+    r=stock_exit_exception(vmcb,BLOB[STEP_AT+1]);
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic));
+    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1);
+    CHECK(FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~2u) && !ev.db_intercept && FIELD(UINT64,Dr6)==0xffff4ff0u);
+    /* The handler's MOV DR6,RAX (30h + 6) with BS cleared is stored in the
+     * VMCB; here on a copy, the steps below keep the stepping state. */
+    { static UINT8 copy[EFI_PAGE_SIZE];
+      memcpy(copy,vmcb,sizeof copy);
+      exited(0x36,0,0,CODE+0x40,CODE+0x43,0); FIELD(UINT64,Rax)=0xffff0ff0u;
+      r=stock_exit_dr(vmcb,frame);
+      CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff0ff0u && FIELD(UINT64,Dr7)==0x400);
+      memcpy(vmcb,copy,sizeof copy); stock_inject_vec=1; }
+    /* Were that delivery interrupted on an armed page, the event layer
+     * would queue the same image once more, as its own event. But the
+     * fault is taken with TF still set in the saved RFLAGS, and the lazy
+     * write owner refuses that state: the board's NESTED PAGE FAULT stop.
+     * This is why the fixture steps on a writable stack. With TF clear the
+     * same fault is repaired. */
+    { const UINT64 reinjected=ev.reinjected;
+      CHECK(!strcmp(push_fault(6,CODE+STEP_AT+1,0x80000301u),"NESTED PAGE FAULT") && int1_verdict==StockInt1None);
+      CHECK(ev.queued==0x80000301u && ev.reinjected==reinjected+1 && !writable(TRAP(6)));
+      FIELD(UINT64,Flags)=2; CHECK(took("lazy write") && writable(TRAP(6)));
+      CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && ev.db_intercept==1); }
+    /* A #DB delivered in the entry that did not intercept #DB is not taken
+     * for an INT1, even with F1h at its saved RIP: it is injected again. */
+    { const UINT64 at=TRAP(4)+0x800;
+      image[(EF_P_TRAP+4)*EF_PAGE+0x800]=0xf1;
+      exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102;
+      CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
+      r=stock_exit_exception(vmcb,BLOB[STEP_AT+1]);
+      CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic));
+      CHECK(enter_ok() && !ev.db_intercept);
+      exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,at,0,0x80000301u);
+      CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
+      CHECK(ev.queued==0x80000301u && enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==at);
+      image[(EF_P_TRAP+4)*EF_PAGE+0x800]=0; }
     /* The handler's EOI, then the mask in ef_halt: no wake source is left. */
     exited(0x400,0,0,CODE,0,0); FIELD(UINT64,Flags)=2;
     CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
@@ -523,7 +679,12 @@ static int run(void)
     { static const UINT8 call_r10[3]={0x41,0xff,0xd2}, xor_r9d[3]={0x45,0x33,0xc9};
       CHECK(EfIcebpSite[0]==0xf1 && EfIcebpNpfSite[0]==0xf1 && EfIcebpSite<EfIcebpNpfSite);
       CHECK(!memcmp(EfIcebpNpfSite-19,call_r10,3) && !memcmp(EfIcebpSite-19,xor_r9d,3));
-      CHECK(!memcmp(EfIcebpNpfSite-16,EfIcebpSite-16,16)); }
+      CHECK(!memcmp(EfIcebpNpfSite-16,EfIcebpSite-16,16));
+      /* STEP: PUSHFQ, OR QWORD PTR [RSP],100h, POPFQ, then the stepped
+       * NOP, on the same 16 bytes of ef_stack and not armed. */
+      static const UINT8 set_tf[10]={0x9c,0x48,0x81,0x0c,0x24,0x00,0x01,0x00,0x00,0x9d};
+      CHECK(!memcmp(EfStepSite-10,set_tf,10) && EfStepSite[0]==0x90 && EfIcebpNpfSite<EfStepSite);
+      CHECK(!memcmp(EfStepSite-26,EfIcebpSite-16,16) && memcmp(EfStepSite-29,call_r10,3)); }
     { unsigned db=0, bp=0, ud=0, soft=0, fallback=0, other=0;
       for (size_t i=0;i<GATE_COUNT;++i) {
           if (GATES[i].vector==1) ++db;
@@ -566,9 +727,9 @@ int main(int argc, char **argv)
     dram=(UINT8 *)(((UINTN)reserve+Q35_LOW_DRAM_ALIGNMENT-1)&~(UINTN)(Q35_LOW_DRAM_ALIGNMENT-1));
     if (builder_refusals() || run()) return 1;
 #ifdef EVENT_FIXTURE_BLOB
-    puts("event fixture: PASS (assembled guest; image and start state; NPT owners; five interrupted deliveries; INT1 not intercepted; xAPIC, COM1, APIC_BASE)");
+    puts("event fixture: PASS (assembled guest; image and start state; NPT owners; five interrupted deliveries; INT1 decided from its code bytes; single step injected; xAPIC, COM1, APIC_BASE)");
 #else
-    puts("event fixture: PASS (stand-in blob; image and start state; NPT owners; five interrupted deliveries; INT1 not intercepted; xAPIC, COM1, APIC_BASE)");
+    puts("event fixture: PASS (stand-in blob; image and start state; NPT owners; five interrupted deliveries; INT1 decided from its code bytes; single step injected; xAPIC, COM1, APIC_BASE)");
 #endif
     return 0;
 }
