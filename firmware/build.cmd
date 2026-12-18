@@ -26,8 +26,8 @@ if /i "%~1"=="l1-stock-uefi" (
   if /i "%~2"=="release" set "STOCK_MODE=release"
   if not defined STOCK_MODE (echo l1-stock-uefi requires debug or release. & exit /b 1)
   rem Optional third argument profile-off: exit profile compiled out of the C
-  rem run loop and of stock_switch.asm (HV_WITH_EXIT_PROFILE=0 for both), with
-  rem its own object directory, EFI and ISO names beside the default build.
+  rem run loop (HV_WITH_EXIT_PROFILE=0; stock_switch.asm is the same in both),
+  rem with its own object directory, EFI and ISO names beside the default build.
   rem Optional third argument event-fixture or event-fixture-negative: the
   rem board is unchanged, but its one vCPU starts in the event-delivery
   rem fixture guest (event_fixture.h, event_guest.asm) instead of at the
@@ -94,7 +94,6 @@ if /i "%~1"=="l2" (
   set "ASM_SRC=firmware\l1_handoff.asm"
   rem w01_switch also provides the private host GDT prepare/load helpers.
   set "EXTRA_ASM=vcpu_gpr stock_switch w01_switch"
-  set "EXTRA_ASM_FLAGS=%STOCK_PROFILE_FLAG%"
   set "EXTRA_OBJ_PREFIX=build\stock-uefi-%STOCK_TAG%\"
   set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_STOCK_DRAM /DHV_STOCK_UEFI %STOCK_PROFILE_FLAG% /Ibuild\stock-uefi-%STOCK_TAG%"
   if not exist build\w01_pin.h (echo Missing prepared W01 flash pin. & exit /b 1)

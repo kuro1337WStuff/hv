@@ -18,7 +18,6 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
 static StockHvStats stock_wire_stats; /* names used by the STOCK_XPROF_* hook macros */
-static StockSwitchFast stock_switch_fast; /* the firmware's is in stock_switch.h */
 static StockHvSession session;
 static struct { UINT64 last_clock; } run_storage, *run = &run_storage;
 static char serial[1 << 20];
@@ -64,22 +63,9 @@ static void lose_one_log_write(void)
     _close(keep);
 }
 
-/* one simulated #VMEXIT in run-loop order: the entry stub's report, counter,
- * EXIT hook, ... ENTER hook. Every seventh entry also "retires" three CR8
- * exits in the stub: a real TSC pair inside the ENTER..EXIT interval,
- * reported the way stock_switch.asm reports it (zeroed at entry). */
-static UINT64 fast_entries, fast_retired;
+/* one simulated #VMEXIT in run-loop order: counter, EXIT hook, ... ENTER hook */
 static void exit_begin(UINT64 code)
 {
-    memset(&stock_switch_fast, 0, sizeof stock_switch_fast);
-    if (++fast_entries % 7 == 0) {
-        volatile unsigned spin;
-        UINT64 begin = __rdtsc();
-        for (spin = 0; spin < 20; ++spin) { }
-        stock_switch_fast.cycles = __rdtsc() - begin;
-        stock_switch_fast.retired = 3;
-        fast_retired += 3;
-    }
     ++stock_wire_stats.exits;
     STOCK_XPROF_EXIT(code);
     run->last_clock += 7;
@@ -144,7 +130,7 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     memset(&session, 0, sizeof session);
     serial_len = 0; serial[0] = 0; hv_present = present; steal_at = steal; wire_calls = 0;
-    last_count_rcx = 0; accepted_receipts = 0; fast_entries = 0; fast_retired = 0;
+    last_count_rcx = 0; accepted_receipts = 0;
     g_log = NULL; g_seq = 0; g_requests = 0; g_wire = WIRE_NOHV; g_fail = 0; g_profile = 0; g_reestablished = 0;
     remove(log_path);
     bench_log = log_path; retire_after_end = 0;
@@ -241,13 +227,13 @@ int main(int argc, char **argv)
     CHECK(field(line, "total_exits", &total) && field(line, "sum_counts", &sum) && field(line, "rows", &rows));
     CHECK(total == units && sum == units && rows == 1);
     CHECK(field(line, "host_cycles", &v) && v == cycles);
-    /* the stub's CR8 loop ran during this window too: its exits are in no row and not in the
-     * total checked above, and the window tiles only with their cycles */
-    CHECK(field(line, "fast_count", &fast_count) && fast_count >= 3 * (units / 7) && fast_count % 3 == 0);
+    /* the hypervisor retires no exit below its run loop: the two fast fields are still on the
+     * line, both zero, and the window tiles without them */
+    CHECK(field(line, "fast_count", &fast_count) && fast_count == 0);
     CHECK(field(line, "host_cycles", &host) && field(line, "guest_cycles", &guest) &&
           field(line, "serial_cycles", &ser) && field(line, "fast_cycles", &fast_cycles) &&
           field(line, "tsc_elapsed", &elapsed));
-    CHECK(fast_cycles && host + guest + ser + fast_cycles == elapsed && host + guest + ser < elapsed);
+    CHECK(fast_cycles == 0 && host + guest + ser == elapsed);
     {   /* serial receipt of the guest's own line: M = index:8 | units:56, V = QPC ticks */
         char expect[80];
         line = line_of("HVBENCH v=1 workload=cpuid_leaf0 index=1 ");
@@ -272,15 +258,13 @@ int main(int argc, char **argv)
     CHECK(sscanf(strstr(line, ":TOTAL="), ":TOTAL=%llx:SUM=%llx", &total, &sum) == 2 && total == sum && total);
     CHECK(strstr(serial, "HV:XPROF:K=000000000000006E:N=") && strstr(serial, "HV:XPROF:K=0000000000000072:N="));
     CHECK(strstr(serial, "HV:XPROF:OVF:N=0000000000000000:") && strstr(serial, "HV:XPROF:END:ROWS=0000000000000002\r\n"));
-    /* the whole-run table has the fast row and tiles with it; it is newer than the guest's end window */
+    /* the whole-run table keeps its fast row, empty, and tiles without it */
     {
-        UINT64 at_end = 0;
+        UINT64 at_end = 1;
         CHECK(sscanf(strstr(line, ":HOST="), ":HOST=%llx:GUEST=%llx:SERIAL=%llx:TSC=%llx", &host, &guest, &ser, &elapsed) == 4);
-        line = strstr(serial, "HV:XPROF:FAST:N=");
-        CHECK(line && sscanf(line, "HV:XPROF:FAST:N=%llx:C=%llx\r\n", &fast_count, &fast_cycles) == 2);
-        CHECK(host + guest + ser + fast_cycles == elapsed && host + guest + ser < elapsed);
-        CHECK(field(line_of("HVBENCH_XPROF v=1 workload=__at_end__ window=total "), "fast_count", &at_end));
-        CHECK(at_end && at_end <= fast_count && fast_count <= fast_retired);
+        CHECK(strstr(serial, "HV:XPROF:FAST:N=0000000000000000:C=0000000000000000\r\n"));
+        CHECK(host + guest + ser == elapsed);
+        CHECK(field(line_of("HVBENCH_XPROF v=1 workload=__at_end__ window=total "), "fast_count", &at_end) && at_end == 0);
     }
     CHECK(!session.valid); /* retired */
 

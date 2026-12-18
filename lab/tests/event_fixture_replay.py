@@ -10,7 +10,15 @@ runs here. A small model stands in for the stock board:
   writable and executable once it is written (stock_lazy_exec_page,
   stock_lazy_write_page);
 - COM1 output, the xAPIC registers the guest uses, APIC_BASE, CR8 and reads
-  and writes of DR6;
+  and writes of DR6. CR8 and the xAPIC TPR are one register (APM Vol. 2
+  section 16.6.4): a store to the xAPIC TPR sets all eight bits, a MOV to
+  CR8 sets the class and clears the sub-class. The one-shot timer has no
+  clock here: it expires when the guest halts, or at the third read of IRR
+  after it was started, which is where the board would have sampled its
+  clock;
+- a requested vector that the task priority holds back stays in IRR and is
+  taken when a MOV to CR8 with RFLAGS.IF set lowers the priority below its
+  class, before the next instruction (sections 8.5.2 and 15.21.4);
 - event delivery through the guest IDT (AMD64 APM Vol. 2 section 8.9.3),
   which Unicorn leaves to the caller. A delivery whose stack page is
   read+execute is recorded as an interrupted delivery, the page is made
@@ -38,10 +46,13 @@ single-step trap before the stepped instruction or reports it with a wrong
 DR6, never delivers a page fault, delivers it with a wrong error code, CR2
 or RSP, returns past the INT3 after the page fault inside its delivery,
 changes APIC_BASE under a same-value write or accepts the cleared enable
-bit.
+bit, and when the model lets CR8 and the xAPIC TPR disagree, keeps the
+sub-class across a MOV to CR8, shows a masked vector in service, takes it
+while it is masked, or takes it late, twice or never once CR8 is lowered.
 It cannot show what a processor or an outer hypervisor reports in
-EXITINTINFO, which RIP it saves or what DR6 holds; that is what the fixture
-image is booted for.
+EXITINTINFO, which RIP it saves, what DR6 holds, whether a MOV CR8 exits or
+when a virtual interrupt is taken; that is what the fixture image is booted
+for.
 
 Input: the image written by the host control built with the assembled guest
 (see lab/tests/event_fixture_test.c):
@@ -65,6 +76,9 @@ APIC_BASE_VALUE = 0xFEE00900  # stock_exit_msr.h, row 1Bh
 DR6_RESET = 0xFFFF0FF0        # fixed_vmcb.h
 MOV_RAX_DR6 = b'\x0f\x21\xf0'
 MOV_DR6_RAX = b'\x0f\x23\xf0'
+MOV_CR8_RAX = b'\x44\x0f\x22\xc0'
+MOV_RAX_CR8 = b'\x44\x0f\x20\xc0'
+TIMER_READS = 3               # IRR reads after which a started one-shot has expired
 STATE = ('cr0', 'cr3', 'cr4', 'efer', 'rip', 'rsp', 'rflags', 'gdt_base', 'idt_base',
          'gdt_limit', 'idt_limit', 'rbx', 'rcx', 'rsi', 'rdi', 'tr_base', 'tr_limit')
 RW, RX, RWX = 'rw', 'rx', 'rwx'
@@ -89,7 +103,15 @@ class Board:
     'pf-cr2' and 'pf-cr2-low' (CR2 eight bytes above or below), 'pf-after'
     (a #PF inside the delivery of an INT3 returns past the INT3, so the
     breakpoint is lost), 'stray-pf' (the first event of the run arrives as
-    a #PF with error code 0 that no case asked for)."""
+    a #PF with error code 0 that no case asked for).
+    Task priority: 'cr8-stale' (MOV from CR8 reads 0), 'tpr-split' (the
+    xAPIC TPR and PPR do not see CR8), 'subclass-kept' (a MOV to CR8 leaves
+    TPR[3:0] as it was), 'isr-at-request' (a requested vector
+    shows in ISR before it is taken), 'tpr-ignored' (the timer vector is
+    taken when it is requested although CR8 masks it), 'tpr-never' (lowering
+    CR8 takes nothing), 'tpr-late' (the vector is taken one instruction
+    after the MOV to CR8), 'tpr-twice' (it is taken again when its handler
+    returns)."""
 
     def __init__(self, image, mode=1, faults=()):
         data = Path(image).read_bytes()
@@ -103,7 +125,11 @@ class Board:
         self.nested = []          # (vector, address): a delivery that took a guest #PF
         self.stray_writes = []    # guest stores to a read+execute page
         self.delivered = []       # vectors delivered through the IDT
-        self.apic = {'svr': 0xFF, 'lvt': 0x10000, 'divide': 0, 'count': 0, 'armed': False, 'isr': None}
+        self.apic = {'svr': 0xFF, 'lvt': 0x10000, 'divide': 0, 'count': 0, 'armed': False, 'isr': None,
+                     'irr': None, 'reads': 0}
+        self.at = None            # (address, reason): stop before that instruction
+        self.cr8_traps = 0        # MOV to CR8 with a sub-class set: the ones the board intercepts
+        self.first_fetch = {}     # guest page -> (serial bytes printed, RFLAGS IF|TF) at its first fetch
         self.apic_base = APIC_BASE_VALUE
         self.dr6 = DR6_RESET
         self.int1_done = set()    # 'icebp-at-site': INT1 addresses already delivered
@@ -157,7 +183,29 @@ class Board:
             raise Stop('IOIO REFUSED %x' % port)
         self.text.append(value & 0xFF)
 
+    @staticmethod
+    def bit(vector):
+        """`vector` in the 32-bit IRR/ISR word of vectors 40h to 5Fh."""
+        return 1 << (vector & 31) if vector is not None and 0x40 <= vector < 0x60 else 0
+
     def apic_read(self, m, offset, size, user):
+        a = self.apic
+        if size != 4:
+            raise Stop('xAPIC load width %d' % size)
+        tpr = 0 if 'tpr-split' in self.faults else self.tpr
+        if offset == 0x80:
+            return tpr
+        if offset == 0xA0:                          # PPR, section 16.6.4
+            return tpr if tpr >> 4 >= (a['isr'] or 0) >> 4 else a['isr'] & 0xF0
+        if offset == 0x220:
+            a['reads'] += 1
+            if a['armed'] and a['reads'] >= TIMER_READS and a['svr'] & 0x100 and not a['lvt'] & 0x10000:
+                a['irr'], a['armed'] = a['lvt'] & 0xFF, False
+                if 'tpr-ignored' in self.faults and m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200:
+                    self.at = (None, 'early')       # before the next instruction
+            return self.bit(a['irr'])
+        if offset == 0x120:
+            return self.bit(a['irr'] if a['isr'] is None and 'isr-at-request' in self.faults else a['isr'])
         raise Stop('xAPIC read %x' % offset)
 
     def apic_write(self, m, offset, size, value, user):
@@ -166,6 +214,8 @@ class Board:
             raise Stop('xAPIC store width %d' % size)
         if offset == 0xF0 and not value & ~0x1FF:
             a['svr'] = value
+        elif offset == 0x80 and not value & ~0xFF:
+            self.tpr = value
         elif offset == 0x3E0 and not value & ~0xB:
             a['divide'] = value
         elif offset == 0x320 and not value & ~0x300FF and (a['svr'] & 0x100 or value & 0x10000):
@@ -173,13 +223,26 @@ class Board:
         elif offset == 0x380:
             a['count'] = value
             a['armed'] = bool(value)
+            a['reads'] = 0
         elif offset == 0xB0 and value == 0:
             a['isr'] = None
         else:
             raise Stop('xAPIC store %x <- %x' % (offset, value))
 
-    def timer_vector(self):
+    def requested(self):
+        """The vector in IRR, if the processor may take it: nothing in
+        service and its class above the task priority."""
         a = self.apic
+        if a['irr'] is not None and a['isr'] is None and (a['irr'] & 0xF0) > self.tpr:
+            return a['irr']
+        return None
+
+    def timer_vector(self):
+        """The vector a halted guest wakes with: the requested one, or the
+        timer's once its started one-shot expires."""
+        a = self.apic
+        if self.requested() is not None:
+            return self.requested()
         if a['armed'] and a['svr'] & 0x100 and not a['lvt'] & 0x10000 and a['isr'] is None and \
                 (a['lvt'] & 0xF0) > self.tpr:
             return a['lvt'] & 0xFF
@@ -190,12 +253,17 @@ class Board:
         page = address & ~(PAGE - 1)
         if self.rights[page] == RW:                 # first fetch from the page
             self.rights[page] = RX
+            self.first_fetch[page] = (len(self.text), m.reg_read(x.UC_X86_REG_EFLAGS) & 0x300)
         if self.again and address == self.again[0]:
             self.pending = ('again',)
             m.emu_stop()
             return
+        if self.at and self.at[0] in (None, address):
+            self.pending, self.at = ('taken', self.at[1]), None
+            m.emu_stop()
+            return
         code = bytes(m.mem_read(address, min(size, 4)))
-        if code[:2] in (b'\x0f\x32', b'\x0f\x30') or code == b'\x44\x0f\x22\xc0' or \
+        if code[:2] in (b'\x0f\x32', b'\x0f\x30') or code in (MOV_CR8_RAX, MOV_RAX_CR8) or \
                 code[:3] in (MOV_RAX_DR6, MOV_DR6_RAX) or code[:1] == b'\xf1' or \
                 (code[:1] == b'\xf4' and 'timer-at-hlt' in self.faults and self.timer_vector() is not None):
             self.pending = ('insn', code)
@@ -276,6 +344,7 @@ class Board:
         self.delivered.append(vector)
         if kind == 'intr':
             self.apic['armed'] = False
+            self.apic['irr'] = None
             self.apic['isr'] = vector
         if 'twice:%x' % vector in self.faults and not self.again:
             self.again = (rip, vector, kind)
@@ -298,6 +367,11 @@ class Board:
             _, vector, kind = self.again
             self.again = (None, None, None)
             self.deliver(vector, kind, rip)
+            return True
+        if pending[0] == 'taken':                   # defects: masked, or one instruction late
+            vector = self.apic['irr'] if pending[1] == 'early' else self.requested()
+            if vector is not None:
+                self.deliver(vector, 'intr', rip)
             return True
         if pending[0] == 'exception':
             number = pending[1]
@@ -356,9 +430,23 @@ class Board:
             self.dr6 = self.reg(x.UC_X86_REG_RAX)
             self.reg(x.UC_X86_REG_RIP, rip + 3)
             return True
-        if code == b'\x44\x0f\x22\xc0':             # mov cr8, rax
-            self.tpr = (self.reg(x.UC_X86_REG_RAX) & 0xF) << 4
+        if code == MOV_RAX_CR8:
+            self.reg(x.UC_X86_REG_RAX, 0 if 'cr8-stale' in self.faults else self.tpr >> 4)
             self.reg(x.UC_X86_REG_RIP, rip + 4)
+            return True
+        if code == MOV_CR8_RAX:
+            self.cr8_traps += bool(self.tpr & 0xF)
+            self.tpr = (self.reg(x.UC_X86_REG_RAX) & 0xF) << 4 | (self.tpr & 0xF if 'subclass-kept' in self.faults else 0)
+            rip = self.reg(x.UC_X86_REG_RIP, rip + 4)
+            vector = self.requested()
+            if vector is None or not self.reg(x.UC_X86_REG_EFLAGS) & 0x200 or 'tpr-never' in self.faults:
+                return True
+            if 'tpr-late' in self.faults:
+                self.at = (rip + 1, 'late')         # after the NOP that follows
+                return True
+            self.deliver(vector, 'intr', rip)       # taken when the MOV completes
+            if 'tpr-twice' in self.faults and not self.again:
+                self.again = (rip, vector, 'intr')
             return True
         if self.reg(x.UC_X86_REG_RCX) & 0xFFFFFFFF != 0x1B:
             raise Stop('MSR %x' % self.reg(x.UC_X86_REG_RCX))
@@ -423,15 +511,25 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(lines[12:14], [
             'EVENT:FIXTURE:DR6:OK:CASE=STEP:DR6=00000000FFFF4FF0',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP'])
+        self.assertTrue(lines[14].startswith('EVENT:FIXTURE:SITES:TPR='))
+        lower = hexes(lines[14])  # keys TPR and TPR-NPF
+        self.assertEqual(lines[15:20], [
+            'EVENT:FIXTURE:TPR:RAISE:OK:CR8=0000000000000004:APIC=0000000000000040:SUB=0000000000000040',
+            'EVENT:FIXTURE:TPR:MASKED:OK:COUNT=0000000000000000:IRR=0000000000000004'
+            ':ISR=0000000000000000:PPR=0000000000000040',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=TPR',
+            'EVENT:FIXTURE:TPR:AFTER:OK:COUNT=0000000000000001:IRR=0000000000000000'
+            ':ISR=0000000000000000:CR8=0000000000000000',
+            'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=TPR-NPF'])
         trap = b.cpu['rsi']
-        self.assertTrue(lines[14].startswith('EVENT:FIXTURE:SITES:PF='))
-        pf = hexes(lines[14])
+        self.assertTrue(lines[20].startswith('EVENT:FIXTURE:SITES:PF='))
+        pf = hexes(lines[20])
         bad = pf['BAD']
-        self.assertEqual(lines[15:], [
+        self.assertEqual(lines[21:], [
             'EVENT:FIXTURE:PF:OK:CASE=PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
-                1, pf['PF'], trap + 8 * PAGE, 2, bad),
+                1, pf['PF'], trap + 10 * PAGE, 2, bad),
             'EVENT:FIXTURE:PF:OK:CASE=PF-NPF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
-                1, pf['PF-NPF'], trap + 9 * PAGE, 2, bad),
+                1, pf['PF-NPF'], trap + 11 * PAGE, 2, bad),
             'EVENT:FIXTURE:PF:OK:CASE=BP-PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
                 1, pf['BP-PF'], bad + PAGE, 2, bad + PAGE - 8),
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=BP-PF',
@@ -455,10 +553,19 @@ class EventFixtureReplay(unittest.TestCase):
             ('exception', 6, sites['UD'], trap + 2 * PAGE),
             ('intr', 0x42, sites['HLT'] + 1, trap + 3 * PAGE),
             ('exception', 1, icebp['ICEBP-NPF'] + 1, trap + 5 * PAGE),
-            ('exception', 14, pf['PF-NPF'], trap + 8 * PAGE)])
-        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 14, 14, 14, 3])
+            ('intr', 0x42, lower['TPR-NPF'] + len(MOV_CR8_RAX), trap + 8 * PAGE),
+            ('exception', 14, pf['PF-NPF'], trap + 10 * PAGE)])
+        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 0x42, 0x42, 14, 14, 14, 3])
         self.assertEqual(bytes(b.m.mem_read(icebp['ICEBP'], 1)) + bytes(b.m.mem_read(icebp['ICEBP-NPF'], 1)), b'\xf1\xf1')
-        self.assertEqual([b.rights[trap + n * PAGE] for n in (4, 6, 7, 9, 10)], [RW] * 5)
+        # Never fetched from: the trap pages of ICEBP, STEP, TPR, PF and
+        # BP-PF, and the TSS page after the last trap page.
+        self.assertEqual([b.rights[trap + n * PAGE] for n in (4, 6, 7, 9, 11, 12)], [RW] * 6)
+        # Each MOV that lowers CR8 follows XOR EAX,EAX; the two NOPs and the
+        # CLI after it are where a late vector would show. Of the guest's
+        # MOVs to CR8 exactly one found a sub-class to clear.
+        for site in (lower['TPR'], lower['TPR-NPF']):
+            self.assertEqual(bytes(b.m.mem_read(site - 2, 9)), b'\x33\xc0' + MOV_CR8_RAX + b'\x90\x90\xfa')
+        self.assertEqual(b.cr8_traps, 1)
         # The stepped instruction is the NOP after the POPFQ; the handler
         # ended the stepping and wrote DR6 back without BS.
         self.assertEqual(bytes(b.m.mem_read(step - 1, 2)), b'\x9d\x90')
@@ -470,11 +577,20 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(b.stop, 'GUEST HLT')
         self.assertFalse(b.reg(x.UC_X86_REG_EFLAGS) & 0x200)
         self.assertTrue(b.apic['lvt'] & 0x10000 and b.apic['isr'] is None and b.tpr == 0xF0)
-        # Rights at the end: only the code page and six of the ten trap
-        # pages were ever fetched from; the code page was never written.
+        # Rights at the end: only the blob and seven of the twelve trap
+        # pages were ever fetched from; the blob was never written.
         code = b.cpu['rip'] & ~(PAGE - 1)
         self.assertEqual(b.rights[code], RX)
-        self.assertEqual([p for p, r in b.rights.items() if r == RWX], [trap + n * PAGE for n in (0, 1, 2, 3, 5, 8)])
+        # The blob is the last thing in the image and may be longer than a
+        # page. Each of its pages that was ever fetched from was first
+        # fetched before the guest printed anything, with IF and TF clear:
+        # by the touch pass at its entry, not in the middle of a case.
+        blob = {page: state for page, state in b.first_fetch.items() if page >= code}
+        self.assertIn(code, blob)
+        self.assertEqual(set(blob.values()), {(0, 0)})
+        self.assertTrue(all(b.rights[p] == RW for p in b.rights if p >= code and p not in blob))  # text only
+        self.assertTrue(all(b.rights[p] == RX for p in blob))
+        self.assertEqual([p for p, r in b.rights.items() if r == RWX], [trap + n * PAGE for n in (0, 1, 2, 3, 5, 8, 10)])
 
     def test_negative_mode_stops_at_the_write(self):
         b = self.run_board(mode=2)
@@ -491,16 +607,19 @@ class EventFixtureReplay(unittest.TestCase):
         b = self.run_board(mode=0)
         self.assertEqual(b.lines(), ['EVENT:FIXTURE:FAIL:ENTRY', ''])
 
+    # Vector 42h is delivered in three cases, TIMER, TPR and TPR-NPF: a
+    # defect that loses every delivery of it fails all three, one that
+    # repeats the first delivery fails that one.
     def test_lost_event_fails_its_case(self):
         # A lost #BP also fails BP-PF: its INT3 never reaches a handler, so
         # neither the #PF inside its delivery nor the #BP is seen.
-        for vector, cases in ((0x41, ['SOFT']), (3, ['BP', 'BP-PF']), (0x42, ['TIMER'])):
+        for vector, cases in ((0x41, ['SOFT']), (3, ['BP', 'BP-PF']), (0x42, ['TIMER', 'TPR', 'TPR-NPF'])):
             b = self.run_board(faults=['lose:%x' % vector])
             lines = b.lines()
             bad = [l for l in lines if ':REINJECT:FAIL:' in l]
-            self.assertEqual(len(bad), 1, lines)
+            self.assertEqual(len(bad), 2 if vector == 0x42 else 1, lines)  # TIMER and TPR-NPF
             self.assertIn('COUNT=0000000000000000:CASE=%s:' % cases[0], bad[0])
-            self.assertEqual(lines[-len(cases) - 1:-1], ['EVENT:FIXTURE:FAIL:' + c for c in cases])
+            self.assertEqual([l for l in lines if l.startswith('EVENT:FIXTURE:FAIL:')], ['EVENT:FIXTURE:FAIL:' + c for c in cases])
             self.assertNotIn('EVENT:FIXTURE:PASS', lines)
         lines = self.run_board(faults=['lose:3']).lines()
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=BP-PF:')]), 1, lines)
@@ -513,7 +632,7 @@ class EventFixtureReplay(unittest.TestCase):
             bad = [l for l in lines if ':REINJECT:FAIL:' in l]
             self.assertEqual(len(bad), 1, lines)
             self.assertIn('COUNT=0000000000000002:CASE=%s:' % case, bad[0])
-            self.assertEqual(lines[-2], 'EVENT:FIXTURE:FAIL:' + case)
+            self.assertEqual([l for l in lines if l.startswith('EVENT:FIXTURE:FAIL:')], ['EVENT:FIXTURE:FAIL:' + case])
             self.assertNotIn('EVENT:FIXTURE:PASS', lines)
 
     def test_lost_int1_fails_both_of_its_cases(self):
@@ -597,7 +716,7 @@ class EventFixtureReplay(unittest.TestCase):
     def pf_lines(self, **kw):
         b = self.run_board(**kw)
         lines = b.lines()
-        return b, lines, hexes(lines[14]), [l for l in lines if ':PF:FAIL:' in l]
+        return b, lines, hexes(lines[20]), [l for l in lines if ':PF:FAIL:' in l]
 
     def test_page_fault_never_delivered_fails_the_store_cases(self):
         b, lines, pf, bad = self.pf_lines(faults=['lose:e'])
@@ -612,7 +731,7 @@ class EventFixtureReplay(unittest.TestCase):
         for line in bad:
             self.assertIn(':COUNT=0000000000000001:', line)
             self.assertIn(':ERR=0000000000000000:', line)
-        self.assertIn('EVENT:FIXTURE:PF:OK:CASE=BP-PF:', lines[17])  # the model's nested #PF keeps its code
+        self.assertIn('EVENT:FIXTURE:PF:OK:CASE=BP-PF:', lines[23])  # the model's nested #PF keeps its code
         self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:PF', 'EVENT:FIXTURE:FAIL:PF-NPF', ''])
 
     def test_page_fault_with_wrong_cr2_fails(self):
@@ -662,6 +781,108 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertIn('COUNT=0000000000000001:CASE=TIMER:RIP=%016X:WANT=%016X:' % (sites['HLT'], sites['HLT'] + 1), bad[0])
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:TIMER', ''])
         self.assertEqual(b.stop, 'GUEST HLT')
+
+    # ---- part 5: the task priority ----
+    def tpr_lines(self, fault, failed=('TPR',)):
+        """One run under one defect of the task priority model. Every part
+        before part 5 and part 6 after it pass, and the run ends with the
+        FAIL lines of `failed`. Returns the board, the return RIPs the two
+        deliveries must push (TPR, TPR-NPF) and the five lines RAISE,
+        MASKED, DELIVER, AFTER and REINJECT."""
+        b = self.run_board(faults=[fault])
+        lines = b.lines()
+        start = [n for n, l in enumerate(lines) if l.startswith('EVENT:FIXTURE:SITES:TPR=')]
+        self.assertEqual(len(start), 1, lines)
+        self.assertEqual([l for l in lines[:start[0]] if ':FAIL:' in l], [], lines)
+        self.assertTrue(lines[start[0] + 6].startswith('EVENT:FIXTURE:SITES:PF='), lines)
+        self.assertEqual([l for l in lines[start[0] + 6:start[0] + 11] if ':FAIL:' in l], [], lines)
+        self.assertEqual(lines[start[0] + 11:], ['EVENT:FIXTURE:FAIL:' + part for part in failed] + [''], lines)
+        self.assertEqual(b.stop, 'GUEST HLT')
+        sites = hexes(lines[start[0]])
+        return b, [sites[k] + len(MOV_CR8_RAX) for k in ('TPR', 'TPR-NPF')], lines[start[0] + 1:start[0] + 6]
+
+    RAISE_OK = 'EVENT:FIXTURE:TPR:RAISE:OK:CR8=0000000000000004:APIC=0000000000000040:SUB=0000000000000040'
+    MASKED_OK = ('EVENT:FIXTURE:TPR:MASKED:OK:COUNT=0000000000000000:IRR=0000000000000004'
+                 ':ISR=0000000000000000:PPR=0000000000000040')
+    AFTER_OK = ('EVENT:FIXTURE:TPR:AFTER:OK:COUNT=0000000000000001:IRR=0000000000000000'
+                ':ISR=0000000000000000:CR8=0000000000000000')
+    TAKEN_OK = 'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=TPR'
+    NPF_OK = 'EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=TPR-NPF'
+
+    def test_stale_cr8_read_fails_the_tpr_case(self):
+        _, _, lines = self.tpr_lines('cr8-stale')
+        self.assertEqual(lines, [
+            'EVENT:FIXTURE:TPR:RAISE:FAIL:CR8=0000000000000000:APIC=0000000000000040:SUB=0000000000000040',
+            self.MASKED_OK, self.TAKEN_OK, self.AFTER_OK, self.NPF_OK])
+
+    def test_xapic_tpr_that_misses_cr8_fails_the_tpr_case(self):
+        _, _, lines = self.tpr_lines('tpr-split')
+        self.assertEqual(lines, [
+            'EVENT:FIXTURE:TPR:RAISE:FAIL:CR8=0000000000000004:APIC=0000000000000000:SUB=0000000000000000',
+            'EVENT:FIXTURE:TPR:MASKED:FAIL:COUNT=0000000000000000:IRR=0000000000000004'
+            ':ISR=0000000000000000:PPR=0000000000000000',
+            self.TAKEN_OK, self.AFTER_OK, self.NPF_OK])
+
+    def test_sub_class_kept_by_a_cr8_write_fails_the_tpr_case(self):
+        b, _, lines = self.tpr_lines('subclass-kept')
+        self.assertEqual(lines, [
+            'EVENT:FIXTURE:TPR:RAISE:FAIL:CR8=0000000000000004:APIC=0000000000000040:SUB=0000000000000045',
+            'EVENT:FIXTURE:TPR:MASKED:FAIL:COUNT=0000000000000000:IRR=0000000000000004'
+            ':ISR=0000000000000000:PPR=0000000000000045',
+            self.TAKEN_OK, self.AFTER_OK, self.NPF_OK])
+        self.assertGreater(b.cr8_traps, 1)  # every later MOV to CR8 still finds the sub-class
+
+    def test_masked_vector_shown_in_service_fails_the_tpr_case(self):
+        _, _, lines = self.tpr_lines('isr-at-request')
+        self.assertEqual(lines, [
+            self.RAISE_OK,
+            'EVENT:FIXTURE:TPR:MASKED:FAIL:COUNT=0000000000000000:IRR=0000000000000004'
+            ':ISR=0000000000000004:PPR=0000000000000040',
+            self.TAKEN_OK, self.AFTER_OK, self.NPF_OK])
+
+    def test_vector_taken_while_masked_fails_both_tpr_cases(self):
+        b, after, lines = self.tpr_lines('tpr-ignored', failed=('TPR', 'TPR-NPF'))
+        self.assertEqual(lines[0], self.RAISE_OK)
+        # Taken right after the read of IRR that showed it, with CR8 still
+        # 4: the handler ran before the guest looked at its count, and
+        # nothing is left to take when CR8 drops.
+        self.assertEqual(lines[1], 'EVENT:FIXTURE:TPR:MASKED:FAIL:COUNT=0000000000000001:IRR=0000000000000004'
+                                   ':ISR=0000000000000000:PPR=0000000000000040')
+        self.assertTrue(lines[2].startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000001:CASE=TPR:RIP='), lines)
+        self.assertNotEqual(hexes(lines[2].split(':WANT=')[0])['RIP'], after[0])
+        self.assertEqual(lines[3], self.AFTER_OK)
+        # TPR-NPF: taken during the wait on the boot stack, so the armed
+        # page sees no delivery at all.
+        self.assertTrue(lines[4].startswith('EVENT:FIXTURE:REINJECT:FAIL:COUNT=0000000000000000:CASE=TPR-NPF:'), lines)
+        self.assertEqual(b.delivered.count(0x42), 3)
+        self.assertEqual([i for i in b.interrupted if i[1] == 0x42 and i[3] == b.cpu['rsi'] + 8 * PAGE], [])
+
+    def test_vector_never_taken_fails_both_tpr_cases(self):
+        _, _, lines = self.tpr_lines('tpr-never', failed=('TPR', 'TPR-NPF'))
+        self.assertEqual(lines[:2], [self.RAISE_OK, self.MASKED_OK])
+        self.assertTrue(lines[2].startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=TPR:'), lines)
+        self.assertEqual(lines[3], 'EVENT:FIXTURE:TPR:AFTER:FAIL:COUNT=0000000000000000:IRR=0000000000000004'
+                                   ':ISR=0000000000000000:CR8=0000000000000000')
+        self.assertTrue(lines[4].startswith('EVENT:FIXTURE:REINJECT:FAIL:COUNT=0000000000000000:CASE=TPR-NPF:'), lines)
+
+    def test_vector_taken_one_instruction_late_fails_with_its_rip(self):
+        b, after, lines = self.tpr_lines('tpr-late', failed=('TPR', 'TPR-NPF'))
+        self.assertEqual(lines[:2], [self.RAISE_OK, self.MASKED_OK])
+        self.assertTrue(lines[2].startswith(
+            'EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000001:CASE=TPR:RIP=%016X:WANT=%016X:' % (after[0] + 1, after[0])), lines)
+        self.assertEqual(lines[3], self.AFTER_OK)
+        self.assertTrue(lines[4].startswith(
+            'EVENT:FIXTURE:REINJECT:FAIL:COUNT=0000000000000001:CASE=TPR-NPF:RIP=%016X:WANT=%016X:' % (after[1] + 1, after[1])), lines)
+        self.assertIn(('intr', 0x42, after[1] + 1, b.cpu['rsi'] + 8 * PAGE), b.interrupted)
+
+    def test_vector_taken_twice_fails_the_tpr_case(self):
+        # The model repeats one delivery per run: the first lowering's.
+        _, after, lines = self.tpr_lines('tpr-twice')
+        self.assertEqual(lines[:2], [self.RAISE_OK, self.MASKED_OK])
+        self.assertTrue(lines[2].startswith(
+            'EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000002:CASE=TPR:RIP=%016X:WANT=%016X:' % (after[0], after[0])), lines)
+        self.assertEqual(lines[3:], ['EVENT:FIXTURE:TPR:AFTER:FAIL:COUNT=0000000000000002:IRR=0000000000000000'
+                                     ':ISR=0000000000000000:CR8=0000000000000000', self.NPF_OK])
 
     def test_changed_apic_base_fails_part_one(self):
         b = self.run_board(faults=['msr-changes'])
