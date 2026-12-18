@@ -26,11 +26,23 @@ int main(void)
           sum[3]==STOCK_POLICY_VECTOR3 && sum[4]==STOCK_POLICY_VECTOR4);
 
     /* Values of base c26ac33 (stock_cpu_controls), written out bit by bit
-     * from Table B-1, with two deliberate differences: vector 3 bit 17 (POPF)
-     * and vector 4 bit 8 (ICEBP). Neither had a handler, so the first guest
-     * POPF or INT1 ended the run. */
+     * from Table B-1, with these deliberate differences: vector 3 bit 17
+     * (POPF) and vector 4 bit 8 (ICEBP), which had no handler, so the first
+     * guest POPF or INT1 ended the run; and in vector 2 the exception
+     * intercepts of #BP, #OF and #PF, which the processor delivers. */
     CHECK(STOCK_POLICY_VECTOR0==((1u<<8)|(1u<<20)|(1u<<24)));
-    CHECK(STOCK_POLICY_VECTOR1==0xffffffffu && STOCK_POLICY_VECTOR2==0xffffffffu);
+    CHECK(STOCK_POLICY_VECTOR1==0xffffffffu);
+    /* Vector 2 (008h): exactly bits 3, 4 and 14 left the base value
+     * FFFFFFFFh; the other 29 exception intercepts are unchanged. */
+    CHECK(STOCK_POLICY_VECTOR2==0xffffbfe7u);
+    CHECK((STOCK_POLICY_VECTOR2^0xffffffffu)==((1u<<3)|(1u<<4)|(1u<<14)));
+    CHECK(!(STOCK_POLICY_VECTOR2&(1u<<14)) && !(STOCK_POLICY_VECTOR2&(1u<<3)) && !(STOCK_POLICY_VECTOR2&(1u<<4)));
+    /* The entry stub's CR8 loop is allowed for exactly that vector: not for
+     * the base value, and not with any one bit added or dropped, which is
+     * what an entry that injects an exception looks like. */
+    CHECK(stock_policy_exceptions_whole(STOCK_POLICY_VECTOR2) && !stock_policy_exceptions_whole(0xffffffffu) &&
+          !stock_policy_exceptions_whole(0));
+    for (unsigned bit=0;bit<32;++bit) CHECK(!stock_policy_exceptions_whole(STOCK_POLICY_VECTOR2^(1u<<bit)));
     const uint32_t base_vector3=(1u<<17)|0x0fu|(3u<<14)|(1u<<18)|(1u<<19)|(1u<<22)|(1u<<24)|(0x3fu<<26);
     CHECK(STOCK_POLICY_VECTOR3==(base_vector3&~(1u<<17)));
     CHECK(!(STOCK_POLICY_VECTOR3&(1u<<17)) && !(STOCK_POLICY_VECTOR3&(1u<<16))); /* POPF, PUSHF not requested */
@@ -62,9 +74,10 @@ int main(void)
         CHECK(stock_policy_requested(code,v)==want);
         if (want) { ++requested; CHECK(stock_exit_kind(code)!=StockExitUnlisted); }
     }
-    CHECK(requested==3+32+32+16+14+3);
-    /* Exits the base handled are all requested... */
-    static const uint64_t taken[]={0x08,0x18,0x14,0x20,0x27,0x30,0x37,0x4e,0x6e,0x72,0x78,0x7b,0x7c,0x89,0x400};
+    CHECK(requested==3+32+29+16+14+3);
+    /* Exits the base handled are all requested, except the three exception
+     * intercepts that were dropped (below)... */
+    static const uint64_t taken[]={0x08,0x18,0x14,0x20,0x27,0x30,0x37,0x41,0x46,0x48,0x4d,0x6e,0x72,0x78,0x7b,0x7c,0x7f,0x89,0x400};
     for (unsigned i=0;i<sizeof(taken)/sizeof(taken[0]);++i) CHECK(stock_policy_requested(taken[i],v));
     CHECK(stock_policy_requested(~UINT64_C(0),v)); /* VMEXIT_INVALID needs no request */
     /* ...and codes of intercepts L1 never sets are not: POPF, PUSHF, ICEBP,
@@ -81,6 +94,15 @@ int main(void)
      * (the dispatcher's refusal is pinned in stock_exit_dispatch_test). */
     for (uint64_t code=0x80;code<=0x8e;++code) CHECK(stock_policy_requested(code,v)==(code!=0x88));
     CHECK(stock_exit_kind(0x88)==StockExitOther && !strcmp(stock_exit_find(0x88)->name,"VMEXIT_ICEBP"));
+    /* 43h (#BP), 44h (#OF) and 4Eh (#PF) are the only exception codes that
+     * are not requested: every other code 40h-5Fh still is. Each keeps its
+     * Table C-1 row, name and kind, so one that arrives anyway is a named
+     * stop (pinned in stock_exit_dispatch_test). */
+    for (uint64_t code=0x40;code<=0x5f;++code)
+        CHECK(stock_policy_requested(code,v)==(code!=0x43 && code!=0x44 && code!=0x4e));
+    CHECK(stock_exit_kind(0x4e)==StockExitException && stock_exit_kind(0x43)==StockExitException &&
+          stock_exit_kind(0x44)==StockExitException);
+    CHECK(!strcmp(stock_exit_find(0x4e)->name,stock_exit_find(0x4d)->name) && stock_exit_find(0x4e)->first<=0x43);
     /* A host without INVLPGB/INVPCID/TLBSYNC requests none of A0h-A4h. */
     CHECK(stock_policy_vectors(0,v));
     for (uint64_t code=0xa0;code<=0xa6;++code) CHECK(!stock_policy_requested(code,v));
@@ -99,6 +121,6 @@ int main(void)
         CHECK(intercept==!(port==0x80 || (port>=0x3f8 && port<=0x3ff)));
     }
     for (unsigned i=0x2000;i<StockIopmBytes;++i) CHECK(iopm[i]==0xff);
-    puts("stock exit policy: PASS (vectors = table; POPF and ICEBP not requested; unrequested codes named; IOPM built)");
+    puts("stock exit policy: PASS (vectors = table; POPF, ICEBP, #BP, #OF and #PF not requested; unrequested codes named; IOPM built)");
     return 0;
 }

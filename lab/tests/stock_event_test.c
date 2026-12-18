@@ -96,13 +96,25 @@ int main(void)
     exit_with(UINT64_C(0x80000541),0x2000,0);                   /* reserved type from the VMCB stops */
     CHECK((stop=left())!=0 && !strcmp(stop,"EXITINTINFO RESERVED") && !ev.queued);
 
-    /* Our own injected #PF, interrupted: resubmitted bit for bit. */
+    /* Our own injected #GP, interrupted: resubmitted bit for bit. (The
+     * stock policy no longer intercepts #PF, #BP or #OF. Scenarios below
+     * that used an intercepted #PF as the example now use #GP, which still
+     * exits; the #BP ones stay, because the layer still reflects #BP and
+     * #OF for a caller that intercepts them.) */
     cold(StockEvtCpuNrips);
-    exit_with(0,0x3000,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,14,6));
-    CHECK(!run() && inj()==UINT64_C(0x0000000680000b0e));
+    exit_with(0,0x3000,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,13,6));
+    CHECK(!run() && inj()==UINT64_C(0x0000000680000b0d));
     CHECK(!stock_event_fast_tpr(&ev,&apic));                     /* one VMRUN per submitted event */
-    exit_with(UINT64_C(0x0000000680000b0e),0x3000,0);
-    CHECK(!left() && !inj() && !run() && inj()==UINT64_C(0x0000000680000b0e) && ev.reinjected==1);
+    exit_with(UINT64_C(0x0000000680000b0d),0x3000,0);
+    CHECK(!left() && !inj() && !run() && inj()==UINT64_C(0x0000000680000b0d) && ev.reinjected==1);
+    /* A #PF the processor delivered itself, interrupted by a nested page
+     * fault: EXITINTINFO carries its error code, and both are injected
+     * again. CR2 is not this layer's: the processor wrote it before the
+     * delivery began (APM vol. 2 §8.2.15, §15.12.15). */
+    cold(StockEvtCpuNrips); CHECK(!run());
+    exit_with(UINT64_C(0x0000000280000b0e),0x3100,0);
+    CHECK(!left() && ev.queued==UINT64_C(0x0000000280000b0e) && ev.reinjected==1 && !stock_event_int1_due(&ev));
+    CHECK(!run() && inj()==UINT64_C(0x0000000280000b0e) && STOCK_EVT(uint64_t,StockEvtRip)==0x3100);
     /* #BP: return RIP from nRIP; an interrupted delivery restores nRIP (zero after an NPF). */
     cold(StockEvtCpuNrips);
     exit_with(0,0x4000,0); STOCK_EVT(uint64_t,StockEvtNextRip)=0x4001; CHECK(!left());
@@ -117,8 +129,8 @@ int main(void)
     CHECK(!stock_event_exception(&ev,vmcb,&apic,3,0) && !run() && inj()==UINT64_C(0x80000303));
     /* ... and an exception intercepted during that delivery sees the INT3 address again. */
     exit_with(UINT64_C(0x80000303),0x4001,0); CHECK(!left());
-    CHECK(!stock_event_exception(&ev,vmcb,&apic,14,2) && STOCK_EVT(uint64_t,StockEvtRip)==0x4000);
-    CHECK(!run() && inj()==UINT64_C(0x0000000280000b0e));
+    CHECK(!stock_event_exception(&ev,vmcb,&apic,13,2) && STOCK_EVT(uint64_t,StockEvtRip)==0x4000);
+    CHECK(!run() && inj()==UINT64_C(0x0000000280000b0d));
     /* #BP without a usable nRIP and without an advanced RIP is refused, not guessed. */
     cold(StockEvtCpuNrips); exit_with(0,0x4000,0); CHECK(!left());
     CHECK((stop=stock_event_exception(&ev,vmcb,&apic,3,0))!=0 && !strcmp(stop,"SOFT EXCEPTION WITHOUT NRIP") && !ev.queued);
@@ -256,10 +268,10 @@ int main(void)
     /* Negative: an exception intercepted during delivery of another event does not lose the first. */
     cold(StockEvtCpuNrips); request(0x51);
     CHECK(!run() && in_service(0x51));
-    exit_with(UINT64_C(0x80000051),0x6000,1);                   /* #PF while delivering interrupt 51h */
-    CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,14,2));
+    exit_with(UINT64_C(0x80000051),0x6000,1);                   /* #GP while delivering interrupt 51h */
+    CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,13,2));
     CHECK(requested(0x51) && !in_service(0x51) && ev.requeued==1);
-    CHECK(!run() && inj()==UINT64_C(0x0000000280000b0e) && (ctl()&StockEvtVIgnTpr) && !(ctl()>>32) && !in_service(0x51));
+    CHECK(!run() && inj()==UINT64_C(0x0000000280000b0d) && (ctl()&StockEvtVIgnTpr) && !(ctl()>>32) && !in_service(0x51));
     exit_with(0,0x6100,0); CHECK(!left() && !run() && (ctl()>>32)==0x51 && in_service(0x51)); /* delivered again */
     /* The same when the interrupt was already being re-injected through EVENTINJ. */
     cold(StockEvtCpuNrips); request(0x51); CHECK(!run() && in_service(0x51));
@@ -268,11 +280,15 @@ int main(void)
     CHECK(requested(0x51) && !in_service(0x51) && !run() && inj()==UINT64_C(0x0000002880000b0d));
     cold(StockEvtCpuNrips);                                      /* an interrupt this APIC never accepted stops */
     exit_with(UINT64_C(0x80000051),0x6000,0); CHECK(!left());
-    CHECK((stop=stock_event_exception(&ev,vmcb,&apic,14,2))!=0 && !strcmp(stop,"INTERRUPT REQUEUE"));
+    CHECK((stop=stock_event_exception(&ev,vmcb,&apic,13,2))!=0 && !strcmp(stop,"INTERRUPT REQUEUE"));
     cold(StockEvtCpuNrips);                                      /* #GP during NMI delivery */
     exit_with(UINT64_C(0x80000202),0x6000,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,13,0x10));
     CHECK(ev.nmi_pending && !ev.nmi_blocked && !run() && inj()==UINT64_C(0x0000001080000b0d));
     exit_with(0,0x6200,0); CHECK(!left() && !run() && inj()==UINT64_C(0x80000202));
+    /* The double-fault rule, APM vol. 2 §8.2.9 Table 8-3. The two rows whose
+     * second exception is #PF pin the rule for a caller that intercepts
+     * #PF; under the stock policy the processor applies them itself and
+     * the #DF of the first one arrives as the last row does. */
     static const struct { uint64_t first; unsigned second; uint64_t expect; } pair[]={
         {UINT64_C(0x0000001880000b0d),11,UINT64_C(0x80000b08)},  /* #GP + #NP -> #DF(0) */
         {UINT64_C(0x0000000280000b0e),14,UINT64_C(0x80000b08)},  /* #PF + #PF -> #DF(0) */
@@ -282,6 +298,7 @@ int main(void)
         {UINT64_C(0x0000000280000b0e),1,UINT64_C(0x80000301)},   /* #PF + #DB: serial */
         {UINT64_C(0x80000306),13,UINT64_C(0x0000007780000b0d)},  /* #UD + #GP: serial */
         {UINT64_C(0x0000001880000b0d),8,UINT64_C(0x80000b08)},   /* the CPU already resolved #DF */
+        {UINT64_C(0x0000000280000b0e),8,UINT64_C(0x80000b08)},   /* ... also #PF + #PF, with the first #PF recorded */
     };
     for (unsigned n=0;n<sizeof(pair)/sizeof(pair[0]);++n) {
         cold(StockEvtCpuNrips); exit_with(pair[n].first,0x7000,0);
@@ -289,7 +306,7 @@ int main(void)
         CHECK(!run() && inj()==pair[n].expect);
     }
     cold(StockEvtCpuNrips); exit_with(UINT64_C(0x80000b08),0x7000,0);
-    CHECK(!left() && (stop=stock_event_exception(&ev,vmcb,&apic,14,0))!=0 && !strcmp(stop,"GUEST TRIPLE FAULT"));
+    CHECK(!left() && (stop=stock_event_exception(&ev,vmcb,&apic,13,0))!=0 && !strcmp(stop,"GUEST TRIPLE FAULT"));
 
     /* Control gate: only the shapes this module writes are admitted. */
     CHECK(stock_event_int_ctl_legal(StockEvtVIntrMasking|0xf) && !stock_event_int_ctl_legal(0));
