@@ -65,7 +65,8 @@ class TestStatistics(unittest.TestCase):
         share = differences.count(88) / len(differences)
         self.assertAlmostEqual(share, 49 / 729, delta=0.01)  # the resampling is uniform over the runs
         self.assertEqual(results.classify(hv, nohv, 'row'),
-                         dict(classification='slower', delta_ci_low_ns=88, delta_ci_high_ns=93, run_spread_ns=3))
+                         dict(classification='slower', delta_ci_low_ns=88, delta_ci_high_ns=93, run_spread_ns=3,
+                              excess_ns=90))
         self.assertEqual(results.classify(nohv, hv, 'row')['classification'], 'faster')
 
     def test_interval_ends_are_the_two_and_a_half_percent_points_not_the_extremes(self):
@@ -91,6 +92,16 @@ class TestStatistics(unittest.TestCase):
         # Delta equals spread; separately, the CI just touches zero even though delta > spread.
         self.assertEqual(results.classify([10, 12, 15], [7, 7, 7], 'row')['classification'], 'unresolved')
         self.assertEqual(results.classify([10, 20, 21], [8, 8.5, 10], 'row')['classification'], 'unresolved')
+
+    def test_decimal_tie_is_not_resolved_in_either_direction(self):
+        higher, lower = [1.000, 1.100, 1.200], [0.900, 0.900]
+        for hv, nohv in ((higher, lower), (lower, higher)):
+            row = results.classify(hv, nohv, 'compute_splitmix')
+            self.assertGreater(row['delta_ci_low_ns'] * row['delta_ci_high_ns'], 0)
+            self.assertEqual(abs(row['excess_ns']), row['run_spread_ns'])
+            self.assertEqual(row['classification'], 'unresolved')
+        # Half a thousandth more than the spread must still resolve.
+        self.assertEqual(results.classify(higher, [0.899, 0.900], 'compute_splitmix')['classification'], 'slower')
 
     def test_bootstrap_depends_on_the_inputs_only(self):
         hv, nohv = [31.0, 32.5, 30.25, 33.75, 29.5], [1.5, 2.25, 1.75, 2.0]
@@ -221,6 +232,15 @@ class TestCohort(unittest.TestCase):
             return next(k['count'] for k in serial['dumps'][0]['kinds'] if k['exitcode'] == 0x72)
         # 15 calibration, 24 timed, MARK, LATCH, 14 meta + 3 field reads, NOTE.
         self.assertEqual(cpuid_count(with_ping) - cpuid_count(without_ping), 15 + 24 + 1 + 1 + 14 + 3 + 1)
+
+    def test_profile_count_never_has_sequence_zero_even_after_reestablish(self):
+        hv, serial = COHORT_HV[0]
+        for index in (-2, -1):  # last ping, final count
+            def clear_sequence(text):
+                counts = re.findall(r'HV:WIRE:RCX=80[0-9A-F]{14}', text)
+                return text.replace(counts[index], 'HV:WIRE:RCX=8000000000000000')
+            with self.assertRaisesRegex(ValueError, 'sequence zero'):
+                results.validate(hv, self.edited(serial, clear_sequence), 'synthetic')
 
     def test_profile_ping_belongs_inside_its_window_of_receipts(self):
         hv, serial = COHORT_HV[0]

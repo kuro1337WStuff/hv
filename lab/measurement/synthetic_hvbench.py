@@ -214,10 +214,13 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
         hv += workload_line('hv', index, spec, hv_scale, new) + window_lines(spec[0], 'delta', rows, guest, fast=fast)
         wire = 17 + 3 * len(rows)            # MARK, LATCH, row and 14 meta READs, NOTE
         if spec[0] == 'hypercall_ping':      # its units and its calibration are slot-32 requests with receipts
-            pings, seen = calibration(spec) + spec[3] * len(spec[4]), sum(c for c, _ in running.values())
-            serial += ''.join(receipt(wire_pack(32, requests - 1 + j), seen + j) for j in range(1, pings + 1))
-            requests += pings - calibration(spec)
-            wire += calibration(spec)       # timed pings already occur in the delta rows
+            calib, timed_pings = calibration(spec), spec[3] * len(spec[4])
+            seen = sum(c for c, _ in running.values())
+            for j in range(calib + timed_pings):
+                offset = j + (j >= calib)   # MARK separates calibration from timed requests
+                serial += receipt(wire_pack(32, requests + offset), seen + 1 + offset)
+            requests += timed_pings
+            wire += calib                   # timed pings already occur in the delta rows
         serial += f'HV:XPROF:NOTE:M={(index << 56) | spec[3] * len(spec[4]):016X}:V={ticks:016X}\r\n'
         running = merged(running, rows, {0x72: (wire, wire * WIRE_COST)})
         guest_total += guest + 5_000_000
@@ -240,7 +243,7 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
     serial += (f'HV:XPROF:OVF:N={0:016X}:C={0:016X}:LAST={0:016X}\r\n'
                f'HV:XPROF:FAST:N={fast_total[0]:016X}:C={fast_total[1]:016X}\r\n'
                f'HV:XPROF:END:ROWS={len(final):016X}\r\n')
-    requests += reads + 4
+    requests += reads + 3                   # DUMP, final count, retire
     serial += receipt(wire_pack(32, requests - 2), total + 1) + receipt(wire_pack(12, 0, 1), ACK)
     hv += end_line('hv', 'on', requests, total + 1, table, hv_scale)
 

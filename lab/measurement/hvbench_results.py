@@ -28,6 +28,7 @@ image that leaves CR8 to the processor's virtual TPR retires none and reports ze
 Record grammar: lab/guest/hvbench.c (HVBENCH*) and firmware/stock_exit_profile.h (HV:XPROF).
 """
 import argparse
+from decimal import Decimal
 import csv
 import hashlib
 import json
@@ -368,6 +369,7 @@ def check_counts(hv, serial):
     indices = [i for i in range(first, last + 1) if wire[i][0] >> 58 == 32 and wire[i][1] == WIRE_ACCEPTED]
     counts = [wire[i] for i in indices]
     require(all(not (c[0] & ((1 << 36) - 1)) for c in counts), 'exit-count request has nonzero data')
+    require(all(wire_sequence(c[0]) for c in counts), 'exit-count request has sequence zero')
     pings = ping_requests(hv)
     require(len(counts) == pings + 2,
             f'serial log has {len(counts) - 2} exit-count receipts between the benchmark\'s first and final count, '
@@ -682,12 +684,17 @@ def classify(hv, nohv, name):
     'faster' when the 95 % percentile interval of the bootstrap differences excludes 0 and
     |median(hv) - median(nohv)| exceeds the run spread; otherwise 'unresolved', which is not
     a statement of equivalence. No multiplicity correction over the rows."""
+    # The guest prints decimal ns. Keep comparisons exact through even-sized resamples:
+    # in binary64, 1.100 - 0.900 > 1.200 - 1.000 would falsely resolve an equality.
+    hv = [Decimal(str(value)) for value in hv]
+    nohv = [Decimal(str(value)) for value in nohv]
     delta, spread = median(hv) - median(nohv), run_spread(hv, nohv)
     differences = bootstrap_differences(hv, nohv, name)
     low, high = differences[BOOTSTRAP_LOW], differences[BOOTSTRAP_HIGH]
     resolved = (low > 0 or high < 0) and abs(delta) > spread
     return dict(classification=('slower' if delta > 0 else 'faster') if resolved else 'unresolved',
-                delta_ci_low_ns=low, delta_ci_high_ns=high, run_spread_ns=spread)
+                delta_ci_low_ns=float(low), delta_ci_high_ns=float(high), run_spread_ns=float(spread),
+                excess_ns=float(delta))
 
 
 def ratio_rows(data):
@@ -720,7 +727,6 @@ def ratio_rows(data):
             nohv_ns_p50=nohv_p50, nohv_ns_min=min(nohv_p50s) if cohort else nohv[0]['ns_per_unit_min'],
             nohv_ns_max=max(nohv_p50s) if cohort else nohv[0]['ns_per_unit_max'],
             ratio=hv_p50 / nohv_p50,
-            excess_ns=hv_p50 - nohv_p50,
             hv_units=sum(x['units'] for x in hv), nohv_units=sum(x['units'] for x in nohv),
             # profile facts, present only when these very runs were profile passes (median over the runs)
             exits_per_unit=median([p[0]['total_exits'] / p[1] for p in profiled]) if profiled else '',
@@ -728,7 +734,8 @@ def ratio_rows(data):
             range_of='per-run p50s' if cohort else 'batches of one process',
             hv_runs=len(hv), nohv_runs=len(nohv), hv_run_p50s=hv_p50s, nohv_run_p50s=nohv_p50s)
         row.update(classify(hv_p50s, nohv_p50s, name) if cohort else
-                   dict(classification='', delta_ci_low_ns='', delta_ci_high_ns='', run_spread_ns=''))
+                   dict(classification='', delta_ci_low_ns='', delta_ci_high_ns='', run_spread_ns='',
+                        excess_ns=hv_p50 - nohv_p50))
         rows.append(row)
     data['_ratio_rows'] = rows
     return rows

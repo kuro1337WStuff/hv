@@ -624,7 +624,7 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
         seen = [(run, e) for run, w in have for e in w['exits'] if e['exitcode'] == code]
         if not seen:
             name = f'{code:X}h {results.exit_name(code)}' if code is not None else 'no exits'
-            return dict(label=f'{name} ({workload})', value=None, rng='—', rows=str(len(have)), users='—')
+            return dict(label=f'{name} ({workload})', value=None, rng='—', rows='0', users='—')
         values = [micro(e, run) for run, e in seen]
         n, unit = seen[0][0]['units'][workload]
         return dict(label=f'{code:X}h {results.exit_name(code)} ({workload})', value=results.median(values),

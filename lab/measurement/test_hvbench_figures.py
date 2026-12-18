@@ -279,6 +279,16 @@ class TestCohortFill(unittest.TestCase):
             self.assertIn('median where present', text)
             profile['hv_runs'].reverse()
 
+    def test_empty_qpc_windows_contribute_no_rows(self):
+        from copy import deepcopy
+        profile = deepcopy(self.profile)
+        for run in profile['hv_runs']:
+            run['windows'][('qpc_read', 'delta')]['exits'] = []
+        paths = figures.fill_all(profile, TEMPLATE_DIR, Path(self.tmp.name) / 'empty-qpc', 'p', 'c')
+        text = paths[2].read_text(encoding='utf-8')
+        self.assertIn('no exits (qpc_read)', text)
+        self.assertIn('x="688" y="283.0">0</text>', text)
+
     def test_different_controls_or_profile_guest_shape_cannot_share_one_figure(self):
         from copy import deepcopy
         for message, change in (('different controls', lambda d: d['nohv_runs'].reverse()),
