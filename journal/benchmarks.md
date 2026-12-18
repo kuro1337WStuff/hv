@@ -19,5 +19,10 @@ This ledger is separate from the [matched benchmark ledger](reports/benchmark-le
 | Record | Date | Commit | Change against the previous row | Exits to C | CR8 in stub | `cpuid_leaf0` | `syscall_nt_query_process` | `mem_first_touch_4k` | `qpc_read` | `rdtsc_lfence` | Figures |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | [231](trials/231.md) | 2026-12-18 | `ce352ad` | baseline | 7,552,417 | 60,340,017 | 1.132 + 0.226 | 0.006 + 3.997 | 0.561 + 4.037 | 1.214 + 1.587 | 1.114 + 0.120 | [7](reports/hvbench/231/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/231/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/231/guest-exit-cost.vmware-nested.svg) |
+| [232](trials/232.md) | 2026-12-18 | `ce352ad` | repeat of 231, same binaries | no profile pass (stopped) | — | — | — | — | — | — | none |
 
 All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
+
+## Notes on rows
+
+- **232:** the control and the timing pass repeated; the profile-on image stopped before logon on a refused nested page fault, so the row has no exit counts and no figures. Its timing-pass CSV files are in `reports/hvbench/232/`. The record compares its times with 231's.
