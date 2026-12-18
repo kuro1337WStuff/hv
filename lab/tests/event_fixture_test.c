@@ -337,7 +337,7 @@ static int builder_refusals(void)
     REFUSED(event_fixture_build(block,code,8,NULL,2,EF_MODE_RUN,&cpu));
     REFUSED(event_fixture_build(block,code,8,good,0,EF_MODE_RUN,&cpu));
     REFUSED(event_fixture_build(block,code,8,good,2,0,&cpu));                   /* unknown mode */
-    REFUSED(event_fixture_build(block,code,8,good,2,3,&cpu));
+    REFUSED(event_fixture_build(block,code,8,good,2,4,&cpu));
     REFUSED(event_fixture_build(block,code,8,good,2,EF_MODE_RUN,NULL));
     { const EventFixtureGate g[2]={{6,8},{EF_GATE_DEFAULT,7}};                  /* handler outside the blob */
       REFUSED(event_fixture_build(block,code,8,g,2,EF_MODE_RUN,&cpu)); }

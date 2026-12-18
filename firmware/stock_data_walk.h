@@ -37,9 +37,38 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
 {
     return stock_long_mode_profile(vmcb,0x20100u);
 }
-/** Lazy NPT permission changes must also admit user-mode compatibility code
- * (WoW64) as well as 64-bit CPL0/CPL3 code. Other processor-state checks stay
- * identical to the 64-bit restart profile. */
+/** Processor state the lazy nested-table owners accept (stock_lazy_exec_page,
+ * stock_lazy_write_page). They change one nested leaf and let the faulting
+ * instruction execute again: nothing is retired and nothing is injected.
+ *
+ * Accepted: 64-bit code at CPL 0, 64-bit or compatibility code at CPL 3
+ * (WoW64); long mode with paging; CR4 inside the stock set, PAE on; RFLAGS
+ * without TF and VM (RF is consumed by the re-execution); at CPL 0 no
+ * armed DR7 breakpoint.
+ *
+ * Interrupt shadow (VMCB 068h bit 0; AMD64 APM Vol. 2 §15.21.5, Appendix B
+ * Table B-1): accepted when the exit interrupted no event delivery.
+ * #VMEXIT saves the field and VMRUN loads it; the nested page fault was
+ * taken before the instruction completed (§15.25.7); these owners write
+ * neither RIP nor the field. The guest therefore resumes at the boundary it
+ * faulted at, still in the shadow of the STI, MOV SS or POP SS before it
+ * (Vol. 3), and stock_event_enter() arms no vector inside a shadow. The
+ * fault needs nothing unusual: the instruction after an STI is the first
+ * one fetched from its page, or crosses into a page not fetched from yet,
+ * or stores to a page the board holds read+execute. A Windows boot
+ * stopped on the second of these while every shadow was refused here
+ * (journal/trials/232.md).
+ *
+ * Still refused, as the caller's stop:
+ *  - a shadow together with a valid EXITINTINFO (VMCB 088h bit 31,
+ *    §15.7.2). The next entry would not be a plain restart: the event layer
+ *    injects the interrupted event through EVENTINJ (§15.20) while 068h
+ *    still holds the shadow, a combination no run has shown;
+ *  - TF, VM, an armed DR7 breakpoint at CPL 0, and every mode outside the
+ *    list above, unchanged.
+ * Handlers that retire the instruction themselves keep refusing every
+ * shadow (stock_plain_long_mode, stock_cpu_insn_gate): retiring ends the
+ * shadow and they do not model that. */
 static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
 {
     UINT8 cpl=FIELD(UINT8,0x4cb);
@@ -47,10 +76,11 @@ static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
     BOOLEAN code64=(attrs&0x698)==0x298;
     BOOLEAN code32=(attrs&0x698)==0x498;
     BOOLEAN mode_ok=(cpl==0 && code64) || (cpl==3 && (code64 || code32));
+    BOOLEAN shadow=(FIELD(UINT32,0x68)&1)!=0, delivering=(FIELD(UINT32,0x88)&(1u<<31))!=0;
     return mode_ok && (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull &&
         (FIELD(UINT64,GuestEfer)&(1u<<10)) && !(FIELD(UINT64,Cr4)&~0x6f8ull) &&
         (FIELD(UINT64,Cr4)&0x20) && !(FIELD(UINT64,Flags)&0x20100u) &&
-        (cpl!=0 || !(FIELD(UINT64,Dr7)&0xff)) && !(FIELD(UINT64,0x68)&1);
+        (cpl!=0 || !(FIELD(UINT64,Dr7)&0xff)) && !(shadow && delivering);
 }
 
 /** Resolve a guest-virtual address through the guest's four-level tables

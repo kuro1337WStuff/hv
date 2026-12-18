@@ -133,6 +133,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *fr
     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":INFO="); stock_uart_hex(info);
     if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart(":MST="); stock_uart_hex(stock_mmio_stage); stock_uart(":MVA="); stock_uart_hex(stock_mmio_va); stock_uart(":MWG="); stock_uart_hex(stock_mmio_wgpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":CS="); stock_uart_hex(FIELD(UINT16,Cs+2)); stock_uart(":EFER="); stock_uart_hex(FIELD(UINT64,GuestEfer)); stock_uart(":CR0="); stock_uart_hex(FIELD(UINT64,Cr0)); stock_uart(":CR4="); stock_uart_hex(FIELD(UINT64,Cr4)); stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); }
+    stock_uart(":LZ="); stock_uart_hex(stock_lazy_stage); /* why the lazy execute owner refused; 0: it was not the one */
     stock_uart("\r\n");
     return "NESTED PAGE FAULT";
 }
@@ -675,9 +676,14 @@ static const char *run_standalone_l2(void *reservation)
     stock_xstate_cold(stock_cpu_banks(vmcb));
     w01_table(vmcb,Code)[2]=STOCK_CPU_SIGNATURE;
 #ifdef HV_EVENT_FIXTURE
-    /* build.cmd ... event-fixture[-negative]: the audited cold board starts
-     * in the event-delivery fixture guest instead of at the reset vector. */
+    /* build.cmd ... event-fixture[-negative|-sti]: the audited cold board
+     * starts in a fixture guest instead of at the reset vector. Mode 3
+     * (EF_MODE_STI) has a blob of its own in event_guest.asm. */
+#if HV_EVENT_FIXTURE==3
+    reason=event_fixture_cold(vmcb,EfStiStart,(UINTN)(EfStiEnd-EfStiStart),EfStiGates,(UINTN)(EfStiGatesEnd-EfStiGates),EF_MODE_STI);
+#else
     reason=event_fixture_cold(vmcb,EfStart,(UINTN)(EfEnd-EfStart),EfGates,(UINTN)(EfGatesEnd-EfGates),HV_EVENT_FIXTURE);
+#endif
     if (reason) return reason;
 #endif
     UINT8 gdtrs[20];
