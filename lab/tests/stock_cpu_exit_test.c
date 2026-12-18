@@ -63,6 +63,15 @@ static void stopped(UINT64 code, UINT64 info, unsigned len)
 static UINT8 saved[EFI_PAGE_SIZE]; static UINT64 saved_frame[14]; static UINT32 saved_tpr;
 static void snapshot(void) { memcpy(saved,vmcb,sizeof(saved)); memcpy(saved_frame,regs,sizeof(saved_frame)); saved_tpr=tpr; }
 static int unchanged(void) { return !memcmp(saved,vmcb,sizeof(saved)) && !memcmp(saved_frame,regs,sizeof(saved_frame)) && saved_tpr==tpr; }
+static int cpu_marker(StockExitResult r, const char *name)
+{
+#if HV_DBG_CPU
+    return r.marker && !strcmp(r.marker,name);
+#else
+    (void)name;
+    return !r.marker;
+#endif
+}
 static int terminal(StockExitResult r, const char *reason)
 {
     return r.outcome==StockOutcomeTerminal && r.reason && !strcmp(r.reason,reason) && r.marker && !strncmp(r.marker,"UNH",3) && unchanged();
@@ -193,9 +202,9 @@ int main(void)
     CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && tpr==0xf0 && regs[6]==0xf);
     tpr=0xd7; FIELD(UINT64,Rax)=0x10; stopped(0x18,UINT64_C(1)<<63,3); snapshot();
     r=stock_exit_cr(vmcb,regs,&tpr);
-    CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"CR8:GP") && unchanged());
+    CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && cpu_marker(r,"CR8:GP") && unchanged());
     FIELD(UINT64,Rax)=upper|3; snapshot(); r=stock_exit_cr(vmcb,regs,&tpr);
-    CHECK(r.outcome==StockOutcomeInject && r.vector==13 && unchanged());
+    CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && cpu_marker(r,"CR8:GP") && unchanged());
     FIELD(UINT64,Rax)=3;
     FIELD(UINT16,Cs+2)=0x9b; stopped(0x18,UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR8 OUTSIDE LONG MODE"));
     FIELD(UINT16,Cs+2)=0x29b;
@@ -255,14 +264,29 @@ int main(void)
      * #UD, named, no state change. XSETBV with CR4.OSXSAVE set contradicts
      * the CR4 policy and stops instead. */
     snapshot();
-    r=stock_exit_svm_insn(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && !strcmp(r.marker,"SVM:UD"));
-    r=stock_exit_vmmcall(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"VMMCALL:UD"));
-    r=stock_exit_rdtscp(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"RDTSCP:UD"));
-    r=stock_exit_xsetbv(vmcb); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"XSETBV:UD") && unchanged());
+    r=stock_exit_svm_insn(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && cpu_marker(r,"SVM:UD"));
+    r=stock_exit_vmmcall(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && cpu_marker(r,"VMMCALL:UD"));
+    r=stock_exit_rdtscp(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && cpu_marker(r,"RDTSCP:UD"));
+    r=stock_exit_xsetbv(vmcb); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && cpu_marker(r,"XSETBV:UD") && unchanged());
     CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic) &&
           FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT64,Rip)==0xfffff80000003000ull);
     FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
     FIELD(UINT64,Cr4)|=1u<<18; snapshot(); CHECK(terminal(stock_exit_xsetbv(vmcb),"XSETBV WITH OSXSAVE"));
+
+    /* Carry a reserved-bit MOV CR8 all the way to the next entry. The
+     * diagnostic name is optional, the precise fault and priority are not. */
+    CHECK(cold());
+    long_mode();
+    memset(&ev,0,sizeof ev);
+    apic.tpr=0xd7;
+    FIELD(UINT64,Rip)=0xfffff80000002310ull;
+    FIELD(UINT64,Rax)=0x10;
+    stopped(0x18,UINT64_C(1)<<63,4);
+    r=stock_exit_cr(vmcb,regs,&apic.tpr);
+    CHECK(r.outcome==StockOutcomeInject && cpu_marker(r,"CR8:GP"));
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
+    CHECK(FIELD(UINT64,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)));
+    CHECK(FIELD(UINT64,Rip)==0xfffff80000002310ull && FIELD(UINT64,Rax)==0x10 && apic.tpr==0xd7);
     puts("stock cpu exit: PASS (policy controls; CPUID table; CR4/CR8; DR; exceptions re-injected; absent features #UD)");
     return 0;
 }

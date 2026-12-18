@@ -267,7 +267,7 @@ static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT3
         /* Bits 63:4 are MBZ (§8.5.2). A processor checks that before the
          * intercept (Table 15-7: all normal exception checks take
          * precedence for MOV CRn), so this is for a host that does not. */
-        if (value>>4) return stock_exit_inject_gp0("CR8:GP");
+        if (value>>4) return stock_exit_inject_gp0(HV_CPU_MARK("CR8:GP"));
         *tpr=(UINT32)value<<4;
         return stock_exit_advance();
     }
