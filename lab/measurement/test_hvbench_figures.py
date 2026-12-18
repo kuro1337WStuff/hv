@@ -98,7 +98,10 @@ class TestFill(unittest.TestCase):
             self.assertIn('hv run: run-timing', text)
             self.assertNotIn('run-profile', text)
             self.assertIn(timing['sources']['hv']['sha256'], text)
-            self.assertNotIn(self.data['sources']['hv']['sha256'], text)
+        self.assertNotIn(self.data['sources']['hv']['sha256'], eight)
+        self.assertIn('idle profile: hv log sha256 ' + self.data['sources']['hv']['sha256'], seven)
+        self.assertIn('>128 exits/s</text>', seven)
+        self.assertIn('Inset timing: hv log sha256 ' + timing['sources']['hv']['sha256'], nine)
         row = {r['workload']: r for r in results.ratio_rows(timing)}['compute_splitmix']
         self.assertIn(f'>{figures.range_text(row["hv_ns_p50"], row["hv_ns_min"], row["hv_ns_max"])}</text>', seven)
         self.assertIn('hv run: run-profile', nine)          # exit costs: the profile pass
@@ -117,12 +120,8 @@ class TestFill(unittest.TestCase):
 
     def test_no_ratio_is_invented_when_the_comparison_arm_has_no_time(self):
         zero = lambda text: re.sub(r'(workload=rdtsc_lfence .*?ns_per_unit_p50=)[0-9.]+', r'\g<1>0.000', text)
-        data = load_edited(self.tmp.name, nohv=zero)
-        self.assertIsNone({r['workload']: r for r in results.ratio_rows(data)}['rdtsc_lfence']['ratio'])
-        seven = figures.fill_all(data, TEMPLATE_DIR, Path(self.tmp.name) / 'out', 'a', 'b')[0].read_text(encoding='utf-8')
-        y = re.search(r'<text class="m b" x="26" y="([0-9.]+)">rdtsc_lfence</text>', seven)[1]
-        self.assertIn(f'<text class="m" x="940" y="{y}" text-anchor="end">n/a</text>', seven)
-        self.assertNotIn(f'cy="{float(y) - 4:.1f}"', seven)
+        with self.assertRaisesRegex(ValueError, 'rdtsc_lfence needs positive'):
+            load_edited(self.tmp.name, nohv=zero)
 
     def test_ratio_marker_sits_on_the_template_axis(self):
         template = figures.Template(TEMPLATE_DIR, 'guest-benchmark.svg')
@@ -259,6 +258,33 @@ class TestCohortFill(unittest.TestCase):
         self.assertIn(f'<text class="m" x="688" y="{y}">3</text>', self.nine)     # one window per run
         self.assertIn('medians of 3 hv and 2 no-hv runs', self.nine)
         self.assertIn('>2 runs, VMware guest<', self.nine)
+
+    def test_long_revision_and_sparse_qpc_in_either_order(self):
+        from copy import deepcopy
+        profile = deepcopy(self.profile)
+        for run in profile['hv_runs']:
+            run['hv']['run']['rev'] = '0123456789abcdef0123'
+        for run in profile['nohv_runs']:
+            run['nohv']['run']['rev'] = '0123456789abcdef0123'
+        qpc = profile['hv_runs'][0]['windows'][('qpc_read', 'delta')]
+        qpc['exits'] = []
+        for i in range(2):
+            paths = figures.fill_all(profile, TEMPLATE_DIR, Path(self.tmp.name) / f'sparse-{i}', 'p', 'c')
+            self.assertIn('>hvbench 0123456789abcdef0123<', paths[1].read_text(encoding='utf-8'))
+            text = paths[2].read_text(encoding='utf-8')
+            self.assertIn('7Bh IOIO (qpc_read)', text)
+            self.assertIn('x="688" y="283.0">2</text>', text)
+            self.assertIn('runs where present', text)
+            profile['hv_runs'].reverse()
+
+    def test_different_controls_or_profile_guest_shape_cannot_share_one_figure(self):
+        from copy import deepcopy
+        for message, change in (('different controls', lambda d: d['nohv_runs'].reverse()),
+                                ('differ in cpus', lambda d: d['hv']['run'].update(cpus=2))):
+            timing = deepcopy(self.timing)
+            change(timing)
+            with self.assertRaisesRegex(ValueError, message):
+                figures.fill_all(self.profile, TEMPLATE_DIR, Path(self.tmp.name) / 'mixed', 'p', 'c', timing, 't')
 
     def test_a_pair_and_a_cohort_are_not_combined(self):
         pair = results.load(TIMING_HV, NOHV, TIMING_SERIAL, 'synthetic')

@@ -212,12 +212,13 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
         guest = ticks * HOST_TSC_PER_TICK + 60_000 - sum(c for _, c in rows.values()) - fast[1]
         assert guest > 0, spec[0]
         hv += workload_line('hv', index, spec, hv_scale, new) + window_lines(spec[0], 'delta', rows, guest, fast=fast)
-        serial += f'HV:XPROF:NOTE:M={(index << 56) | spec[3] * len(spec[4]):016X}:V={ticks:016X}\r\n'
-        wire = 18 + 3 * len(rows)            # MARK, LATCH, row and 14 meta READs, NOTE
+        wire = 17 + 3 * len(rows)            # MARK, LATCH, row and 14 meta READs, NOTE
         if spec[0] == 'hypercall_ping':      # its units and its calibration are slot-32 requests with receipts
             pings, seen = calibration(spec) + spec[3] * len(spec[4]), sum(c for c, _ in running.values())
             serial += ''.join(receipt(wire_pack(32, requests - 1 + j), seen + j) for j in range(1, pings + 1))
-            wire += pings
+            requests += pings - calibration(spec)
+            wire += calibration(spec)       # timed pings already occur in the delta rows
+        serial += f'HV:XPROF:NOTE:M={(index << 56) | spec[3] * len(spec[4]):016X}:V={ticks:016X}\r\n'
         running = merged(running, rows, {0x72: (wire, wire * WIRE_COST)})
         guest_total += guest + 5_000_000
         fast_total = (fast_total[0] + fast[0], fast_total[1] + fast[1])

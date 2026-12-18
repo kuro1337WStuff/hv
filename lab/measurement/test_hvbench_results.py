@@ -88,6 +88,9 @@ class TestStatistics(unittest.TestCase):
         self.assertEqual((straddling['classification'], straddling['run_spread_ns'], straddling['delta_ci_low_ns']),
                          ('unresolved', 11, -0.5))
         self.assertEqual(results.classify([10, 11, 12], [10, 11, 12], 'row')['classification'], 'unresolved')
+        # Delta equals spread; separately, the CI just touches zero even though delta > spread.
+        self.assertEqual(results.classify([10, 12, 15], [7, 7, 7], 'row')['classification'], 'unresolved')
+        self.assertEqual(results.classify([10, 20, 21], [8, 8.5, 10], 'row')['classification'], 'unresolved')
 
     def test_bootstrap_depends_on_the_inputs_only(self):
         hv, nohv = [31.0, 32.5, 30.25, 33.75, 29.5], [1.5, 2.25, 1.75, 2.0]
@@ -95,18 +98,20 @@ class TestStatistics(unittest.TestCase):
         # (assertTrue, not assertEqual: a failure must not try to print the difference of two 10000-item lists)
         self.assertTrue(first == results.bootstrap_differences(hv, nohv, 'cpuid_leaf0'))  # no clock, no global state
         self.assertTrue(first != results.bootstrap_differences(hv, nohv, 'cpuid_leaf1'))  # each row its own stream
-        # the stream is splitmix64 from the documented seed: its first resample, worked outside this module
+        # Independently generate the whole seeded stream, including the percentile ranks.
+        from statistics import median
         state = results.BOOTSTRAP_SEED ^ int.from_bytes(hashlib.sha256(b'cpuid_leaf0').digest()[:8], 'big')
-        picks = []
-        for count in (len(hv), len(nohv)):
-            for _ in range(count):
+        def draw(arm):
+            nonlocal state
+            for _ in arm:
                 state = (state + 0x9E3779B97F4A7C15) % 2**64
                 z = state
                 z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) % 2**64
                 z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) % 2**64
-                picks.append(((z ^ (z >> 31)) * count) >> 64)
-        expected = results.median([hv[i] for i in picks[:5]]) - results.median([nohv[i] for i in picks[5:]])
-        self.assertIn(expected, first)
+                yield arm[((z ^ (z >> 31)) * len(arm)) // 2**64]
+        expected = sorted(median(draw(hv)) - median(draw(nohv)) for _ in range(10_000))
+        self.assertTrue(expected == first)
+        self.assertEqual((results.BOOTSTRAP_LOW, results.BOOTSTRAP_HIGH), (250, 9749))
 
 
 class TestCohort(unittest.TestCase):
@@ -193,7 +198,7 @@ class TestCohort(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exit-count receipts do not increase'):
             results.validate(hv, self.edited(serial, lambda t: re.sub(
                 r'(HV:WIRE:RCX=800000B000000000:R10=[0-9A-F]{16}:RAX=)[0-9A-F]{16}', r'\g<1>' + '0' * 16, t)), 'synthetic')
-        with self.assertRaisesRegex(ValueError, 'does not state its calibration requests'):
+        with self.assertRaisesRegex(ValueError, 'missing calib_units'):
             results.validate(self.edited(hv, lambda t: re.sub(
                 r'(workload=hypercall_ping .*) calib_units=\d+', r'\1', t)), serial, 'synthetic')
         # a profile pass counts them too, among its slot-33 requests
@@ -207,6 +212,75 @@ class TestCohort(unittest.TestCase):
             return ''.join(lines)
         with self.assertRaisesRegex(ValueError, f'has {pings - 1} exit-count receipts'):
             results.validate(hv, self.edited(serial, drop_first_ping), 'synthetic')
+
+    def test_profile_ping_belongs_inside_its_window_of_receipts(self):
+        hv, serial = COHORT_HV[0]
+        def move_ping(text):
+            lines = text.splitlines(keepends=True)
+            ping = lines.pop([i for i, line in enumerate(lines) if 'HV:WIRE:RCX=80' in line][-2])
+            lines.insert(-2, ping)  # count still rises; same number of receipts, but after END
+            return ''.join(lines)
+        with self.assertRaisesRegex(ValueError, 'receipt outside its workload'):
+            results.validate(hv, self.edited(serial, move_ping), 'synthetic')
+        with self.assertRaisesRegex(ValueError, 'fewer CPUID exits'):
+            results.validate(self.edited(hv, lambda t: t.replace('workload=hypercall_ping window=delta exitcode=0x72',
+                                                                  'workload=hypercall_ping window=delta exitcode=0x7b')),
+                             serial, 'synthetic')
+
+    def test_timing_count_requires_exact_payload_and_rejected_probe_only_on_fallback(self):
+        with self.assertRaisesRegex(ValueError, 'nonzero data'):
+            results.validate(TIMING_HV, self.edited(TIMING_SERIAL, lambda t: t.replace('8000002000000000',
+                                                                                      '8000002000000001')), 'synthetic')
+        probe = synthetic_hvbench.receipt(synthetic_hvbench.wire_pack(33, 2), 0xfffffffffffffe00, 0x4856523352454a54)
+        serial = self.edited(TIMING_SERIAL, lambda t: t.replace('HV:WIRE:RCX=8000002000000000',
+                                                                 probe + 'HV:WIRE:RCX=8000002000000000'))
+        fallback = self.edited(TIMING_HV, lambda t: t.replace('profile=off', 'profile=unavailable')
+                                                     .replace('wire_requests=4', 'wire_requests=5'))
+        self.assertEqual(results.validate(fallback, serial, 'synthetic')['summary']['hv_profile'], 'unavailable')
+        with self.assertRaisesRegex(ValueError, 'unexpected request'):
+            results.validate(TIMING_HV, serial, 'synthetic')
+        with self.assertRaisesRegex(ValueError, 'no rejected profile probe'):
+            results.validate(fallback, TIMING_SERIAL, 'synthetic')
+
+    def test_incomplete_run_facts_or_partial_measured_rows_stop_before_export(self):
+        for field in ('uptime_ms', 'windows', 'mem_mb', 'timer', 'cpuid1_eax', 'rev', 'rows'):
+            with self.subTest(field=field):
+                self.refused('missing ' + field, nohv=[self.edited(
+                    p, lambda t: re.sub(rf' {field}=\S+', '', t, count=1)) for p in COHORT_NOHV])
+        for field in ('ns_per_unit_p50', 'ns_per_unit_min', 'ns_per_unit_max', 'errors', 'calib_units'):
+            with self.subTest(field=field):
+                self.refused('missing ' + field, nohv=[self.edited(
+                    COHORT_NOHV[0], lambda t: re.sub(rf'(workload=rdtscp .*) {field}=\S+', r'\1', t)), COHORT_NOHV[1]])
+        for name in ('compute_splitmix', 'yield_sleep0'):
+            for value in ('0.000', 'nan', 'inf', '-1'):
+                def invalid(t):
+                    return re.sub(rf'(workload={name} .*?ns_per_unit_p50=)\S+', rf'\g<1>{value}', t)
+                with self.subTest(name=name, value=value):
+                    self.refused('positive ordered|invalid ns_per_unit', nohv=[self.edited(COHORT_NOHV[0], invalid),
+                                                                               COHORT_NOHV[1]])
+                    hv, serial = COHORT_TIMING[0]
+                    self.refused('positive ordered|invalid ns_per_unit', hv=[(self.edited(hv, invalid), serial),
+                                                                              *COHORT_TIMING[1:]])
+
+    def test_arm_options_fixed_sleep_and_unsupported_reasons_are_not_interchangeable(self):
+        def control(change):
+            return [self.edited(COHORT_NOHV[0], change), COHORT_NOHV[1]]
+        self.refused('unsupported workload carries measurements', nohv=control(
+            lambda t: t.replace('reason=no_hypervisor', 'reason=no_hypervisor errors=1 calib_units=1')))
+        self.refused('missing reason', nohv=control(lambda t: t.replace(' reason=no_hypervisor', '')))
+        self.refused('same unsupported rows', nohv=control(lambda t: t.replace('large_pages_error_1300', 'large_pages_error_8')))
+        self.refused('wrong unit/ratio', nohv=control(lambda t: t.replace('unit=op ratio=1', 'unit=op ratio=0', 1)))
+        self.refused('wrong unit/ratio', nohv=control(lambda t: t.replace('unit=op ratio=1', 'unit=wait ratio=1', 1)))
+        self.refused('nohv runs differ in mem_mb', nohv=control(lambda t: t.replace('mem_mb=4095', 'mem_mb=2047')))
+        self.refused('arms differ in target_ms', nohv=[self.edited(
+            p, lambda t: t.replace(' target_ms=40 ', ' target_ms=20 ')) for p in COHORT_NOHV])
+        self.refused('the same hv log is given twice', hv=[COHORT_HV[0], (COHORT_HV[0][0], COHORT_HV[1][1])])
+        def quick_sleep(text):
+            return re.sub(r'workload=idle_sleep .*', lambda m: m[0].replace('units=1000', 'units=100')
+                          .replace('qpc_ticks=10001000', 'qpc_ticks=1000100').replace('qpc_ns=1000100000', 'qpc_ns=100010000'),
+                          text)
+        self.refused('same measured rows', nohv=control(quick_sleep))
+        self.refused('same ratio workloads', nohv=[self.edited(p, quick_sleep) for p in COHORT_NOHV])
 
     def test_runs_of_different_revisions_are_not_pooled(self):
         other = lambda text: text.replace(f' rev={synthetic_hvbench.REV} ', ' rev=fedcba987654 ')
@@ -270,6 +344,9 @@ class TestCohort(unittest.TestCase):
                           manifest['statistics']['multiplicity_correction']),
                          (10_000, '0x6876626E63683031 xor SHA-256(row name)[:8]', None))
         self.assertEqual(manifest['arms']['hv']['windows'], '10.0.19045')
+        self.assertEqual(manifest['saturation']['excluded_by_tool'], 0)
+        # hvbench rounds each per-unit time to 0.001 ns before it reaches the tool.
+        self.assertEqual(manifest['saturation']['compute_splitmix_max_over_min']['nohv'], 1.285 / 1.260)
         with open(Path(self.tmp.name) / 'hvbench-ratios.timing-pass.csv', newline='', encoding='utf-8') as f:
             ratios = {r['workload']: r for r in csv.DictReader(f)}
         self.assertEqual((ratios['cpuid_leaf0']['hv_run_p50s'], ratios['cpuid_leaf0']['classification']),
@@ -308,7 +385,8 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertEqual(rows['compute_splitmix']['exits_per_unit'], 0.0)
         self.assertEqual(rows['mem_first_touch_4k']['exits_per_unit'], 0.3125)  # 18h at 1/4 + 400h at 1/16 per page
         self.assertAlmostEqual(rows['cpuid_leaf0']['ratio'], 31_000 / 1_900)
-        self.assertAlmostEqual(rows['cpuid_leaf0']['host_ns_per_unit'], 9_000 / 3.0)  # 9000 cycles at the invented 3 GHz
+        # The serial reference is truncated to whole ticks; the conversion is exact at the derived rate.
+        self.assertEqual(rows['cpuid_leaf0']['host_ns_per_unit'], 9_000 * 1e9 / data['tsc_hz'])
         self.assertAlmostEqual(data['tsc_hz'], 3.0e9, delta=3.0e9 * 1e-6)
         final = data['final_dump']
         self.assertEqual(final['total'], sum(k['count'] for k in final['kinds']) + final['ovf']['count'])
@@ -548,7 +626,7 @@ class TestHvbenchResults(unittest.TestCase):
         code, out, err = self.command('--hv-log', Path(self.tmp.name) / 'absent.log', '--serial', SERIAL,
                                       '--origin', 'synthetic')
         self.assertEqual((code, out), (3, ''))
-        self.assertRegex(err, 'REFUSED: cannot read an input: .*absent.log')
+        self.assertRegex(err, 'REFUSED: cannot read an input or write an output: .*absent.log')
         code, _, err = self.command('--hv-log', HV, '--nohv-log', NOHV, '--serial', SERIAL, '--origin', 'synthetic')
         self.assertEqual(code, 2)  # argparse usage error: a pair needs an output directory
         self.assertIn('--nohv-log and --out-dir go together', err)

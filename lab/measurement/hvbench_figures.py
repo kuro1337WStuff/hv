@@ -27,6 +27,7 @@ import hashlib
 import math
 from pathlib import Path
 import re
+import sys
 from xml.dom import minidom
 from xml.sax.saxutils import escape
 
@@ -179,17 +180,18 @@ def boots_line(data, arm):
     named = run.get('rev', 'unknown') != 'unknown'  # a build outside a checkout prints rev=unknown
     build = f'hvbench {run["rev"]}' if named else 'hvbench log ' + data['sources'][arm]['sha256'][:8]
     if data['cohort']:
-        return first_fit(CARD_CHARS, f'{len(data[arm + "_runs"])} boots, 1 process each; {build}',
-                         f'{len(data[arm + "_runs"])} boots, 1 process each')
+        boots = len(data[arm + '_runs'])
+        return first_fit(CARD_CHARS, f'{boots} boots, 1 process each; {build}',
+                         f'{boots} boots, 1 process each; hvbench {run["rev"][:12]}…', f'{boots} boots, 1 process each')
     return first_fit(CARD_CHARS, f'1 boot, 1 process, {build}', '1 boot, 1 process')
 
 
 def windows_line(data, arm):
     """Windows version as hvbench read it (RtlGetVersion) and the guest uptime when each run began."""
     runs = arm_runs(data, arm)
-    seconds = [run['uptime_ms'] / 1000 for run in runs if 'uptime_ms' in run]
-    low, high = (f'{min(seconds):.0f}', f'{max(seconds):.0f}') if seconds else ('', '')
-    uptime = 'uptime not recorded' if not seconds else f'up {low if low == high else low + "–" + high} s at start'
+    seconds = [run['uptime_ms'] / 1000 for run in runs]
+    low, high = f'{min(seconds):.0f}', f'{max(seconds):.0f}'
+    uptime = f'up {low if low == high else low + "–" + high} s at start'
     version = runs[0].get('windows', 'not recorded')
     return first_fit(CARD_CHARS, f'Windows {version}; {uptime}', f'Windows {version}')
 
@@ -197,7 +199,7 @@ def windows_line(data, arm):
 def machine_line(data, arm):
     """Processors and memory Windows reports to hvbench, and the QPC rate."""
     run = arm_runs(data, arm)[0]
-    memory = f'{run["mem_mb"]} MiB' if 'mem_mb' in run else 'memory not recorded'
+    memory = f'{run["mem_mb"]} MiB' if run.get('mem_mb') else 'memory not recorded'
     return first_fit(CARD_CHARS, f'{run["cpus"]} CPU, {memory}; QPC {run["qpc_hz"]} Hz', f'{run["cpus"]} CPU, {memory}')
 
 
@@ -205,8 +207,9 @@ def shape_line(data):
     """Figure 8's "VP count, memory, Windows build" line, hv value / no-hv value."""
     hv, nohv = arm_runs(data, 'hv')[0], arm_runs(data, 'nohv')[0]
     cpus = f'vCPU {hv["cpus"]}/{nohv["cpus"]}'
-    if not all(key in run for run in (hv, nohv) for key in ('mem_mb', 'windows')):
-        return first_fit(CARD_CHARS, f'hv/no-hv: {cpus}; memory, build not recorded')
+    if not all(run.get('mem_mb') and run.get('windows') not in (None, 'unknown') for run in (hv, nohv)):
+        return first_fit(CARD_CHARS, f'hv/no-hv: {cpus}; memory, build not recorded',
+                         f'{cpus}; incomplete memory/build')
     builds = [run['windows'].rpartition('.')[2] for run in (hv, nohv)]
     build = builds[0] if builds[0] == builds[1] else '/'.join(builds)
     rest = f'{cpus}, MiB {hv["mem_mb"]}/{nohv["mem_mb"]}, build {build}'
@@ -239,7 +242,7 @@ def row_marks(row, y, x_one, per_decade, x_min, x_max, classified):
     cy, base = float(y) - 4, row['nohv_ns_p50']
 
     def x(value):
-        return x_min if value <= 0 else min(max(x_one + per_decade * math.log10(value / base), x_min), x_max)
+        return min(max(x_one + per_decade * math.log10(value / base), x_min), x_max)
 
     if row['hv_runs'] == 1 and row['nohv_runs'] == 1:
         at = x_one + per_decade * math.log10(row['ratio'])
@@ -248,10 +251,10 @@ def row_marks(row, y, x_one, per_decade, x_min, x_max, classified):
     low, high, at = x(row['nohv_ns_min']), x(row['nohv_ns_max']), x(row['hv_ns_p50'])
     marks = [f'<rect class="nat" x="{low:.1f}" y="{cy - 5:.1f}" width="{max(high - low, 1.0):.1f}" height="10"/>']
     marks += [f'<rect class="natd" x="{x(p) - 0.5:.1f}" y="{cy - 5:.1f}" width="1" height="10"/>'
-              for p in row['nohv_run_p50s'] if p > 0]
+              for p in row['nohv_run_p50s']]
     marks.append(f'<line class="whk" x1="{x(row["hv_ns_min"]):.1f}" x2="{x(row["hv_ns_max"]):.1f}" '
                  f'y1="{cy:.1f}" y2="{cy:.1f}"/>')
-    marks += [f'<circle class="dot" cx="{x(p):.1f}" cy="{cy:.1f}" r="2.5"/>' for p in row['hv_run_p50s'] if p > 0]
+    marks += [f'<circle class="dot" cx="{x(p):.1f}" cy="{cy:.1f}" r="2.5"/>' for p in row['hv_run_p50s']]
     marks.append(f'<path class="{DIAMOND[row["classification"]] if classified else "mhv"}" '
                  f'd="M{at:.1f} {cy - 4.5:.1f} L{at + 4.5:.1f} {cy:.1f} L{at:.1f} {cy + 4.5:.1f} L{at - 4.5:.1f} {cy:.1f} Z"/>')
     return marks
@@ -267,15 +270,15 @@ def fill_ratio_rows(t, rows, cells, x_one, per_decade, x_min, x_max, classified=
         y = m[1]
         for old, new in cells(row, y):
             t.replace(old, new)
-        if row['ratio'] and row['hv_ns_p50'] > 0:
-            marks = row_marks(row, y, x_one, per_decade, x_min, x_max, classified)
-            t.replace(f'<text class="m" x="940" y="{y}" text-anchor="end">',
-                      '\n  '.join(marks) + f'\n  <text class="m" x="940" y="{y}" text-anchor="end">')
+        marks = row_marks(row, y, x_one, per_decade, x_min, x_max, classified)
+        t.replace(f'<text class="m" x="940" y="{y}" text-anchor="end">',
+                  '\n  '.join(marks) + f'\n  <text class="m" x="940" y="{y}" text-anchor="end">')
         done += 1
     return done
 
 
-def figure7(data, template_dir, out_path, hv_label, nohv_label):
+def figure7(data, template_dir, out_path, hv_label, nohv_label, profile=None):
+    """Use timing-pass rows when available; only the idle exit rate comes from a separate profile."""
     t = Template(template_dir, 'guest-benchmark.svg')
     rows = results.ratio_rows(data)
     x_one, per_decade = log_axis(t.text, t.name)
@@ -289,17 +292,18 @@ def figure7(data, template_dir, out_path, hv_label, nohv_label):
                  value.format(x=420, y=y, a='start',
                               v=range_text(row['nohv_ns_p50'], row['nohv_ns_min'], row['nohv_ns_max']))),
                 (dash.format(x=940, y=y, a='end'),
-                 value.format(x=940, y=y, a='end', v=ratio_text(row['ratio']) if row['ratio'] else 'n/a'))]
+                 value.format(x=940, y=y, a='end', v=ratio_text(row['ratio'])))]
 
     done = fill_ratio_rows(t, rows, cells, x_one, per_decade, 576.0, 900.0)
     require(done, 'no hvbench workload matches a Figure 7 row')
-    first, second = subtitle(data, f'{done} of 38 ratio rows run, the rest not run.', hv_label, nohv_label)
+    first, second = subtitle(data, f'{done} of 38 rows comparable.', hv_label, nohv_label)
+    idle_sources = f'; idle profile: {source_text(profile, ("hv", "serial"))}' if profile else ''
     hv, nohv, cohort = data['hv']['run'], data['nohv']['run'], data['cohort']
     counts = f'hv {len(data["hv_runs"])}, no-hv {len(data["nohv_runs"])}'
     t.replace('<!-- AMD SVM measurement template derived from images/guest-benchmark.svg (source SHA-256 prefix '
               '3e369f9ecfcf). Contains no measured data. -->',
               f'<!-- Filled copy of the AMD template guest-benchmark.svg, generated by lab/measurement/hvbench_figures.py. '
-              f'origin={data["origin"]}; {source_text(data)}. -->')
+              f'origin={data["origin"]}; {source_text(data)}{idle_sources}. -->')
     t.replace('>Physical guest benchmark, hv versus native: AMD SVM measurement template</title>',
               f'>Guest benchmark, hv versus no hv, AMD SVM: {bench_phrase(data)}</title>')
     t.replace(t.text[t.text.index('<desc id="desc">'):t.text.index('</desc>')],
@@ -307,8 +311,8 @@ def figure7(data, template_dir, out_path, hv_label, nohv_label):
                   f'{first} {second} {done} of the 38 ratio rows carry '
                   + ('the median of the per-run hvbench batch medians with the smallest and largest of them'
                      if cohort else 'the hvbench batch median with its minimum and maximum') +
-                  ' for Windows above the lab hypervisor and for Windows on the same VMware virtual hardware '
-                  'without it, and their ratio on a logarithmic axis. Rows showing a dash were not run. Both arms are '
+                  ' for Windows above the lab hypervisor and for Windows on VMware '
+                  'without it, and their ratio on a logarithmic axis. Dashes mean no comparison. Both arms are '
                   'VMware guests: nested-bench numbers, not bare metal.'))
     t.replace('</tspan> Physical guest benchmark, hv versus native: AMD template (no AMD data)</text>',
               f'</tspan> Guest benchmark, hv versus no hv: AMD SVM, {bench_phrase(data)}</text>')
@@ -374,12 +378,13 @@ def figure7(data, template_dir, out_path, hv_label, nohv_label):
         t.line('no native counterpart: without hv there is nothing to ping, so no ratio',
                'hv only: slot-33 read incl. one debug serial receipt per request', 72)
     t.line('idle_exit_profile', 'idle_sleep window', 26)
-    rates = [rate for rate in map(idle_rate, data['hv_runs']) if rate is not None]
+    rates = [rate for rate in map(idle_rate, (profile or data)['hv_runs']) if rate is not None]
     idle_text = f'{number(results.median(rates))} exits/s' if rates else '—'
     if len(rates) > 1:
         idle_text += f' [{number(min(rates))}–{number(max(rates))}]'
     t.replace('<text class="m" x="250" y="1078">—</text>', f'<text class="m" x="250" y="1078">{escape(idle_text)}</text>')
-    t.line('hv-only idle window; not a workload ratio', 'hv-only Sleep window; exit rate, not a workload ratio', 72)
+    t.line('hv-only idle window; not a workload ratio', 'Profile pass: Sleep window, exits/s; not a ratio' if rates else
+           'No idle profile supplied', 72)
     t.line('No data marks are drawn: native bands, hv process points and ratio markers appear only once an AMD run is recorded.',
            'Band, ticks = no-hv per-run p50s; whisker, points = hv per-run p50s; diamond = ratio; all ÷ no-hv median. '
            'Axis edge = beyond it.' if cohort else
@@ -393,12 +398,12 @@ def figure7(data, template_dir, out_path, hv_label, nohv_label):
            'QueryPerformanceCounter.', 170)
     t.line('Nothing in this figure is a measurement: every cell is an empty slot. Row order follows the Intel figure; it is '
            'not an AMD ranking.',
-           'Rows showing a dash were not run. Row order follows the Intel figure; it is not an AMD ranking.', 170)
+           'Dash = no comparison; see workload CSV for unsupported rows. Row order follows the Intel figure.', 170)
     t.line('Workload and idle profile passes are separate and are not subtracted from timing; profile host-time totals are '
            'not guest latency.',
-           'Profile windows bracket the timed batches; the wire requests are outside the timed region. Profile host-time '
-           'totals are not guest latency.' if data['profile'] == 'on' else
-           'Timing pass: no exit-profile request was sent. Exit attribution (Figure 9) comes from a separate profile pass.',
+           'Profile windows bracket the batches; hypercall_ping times wire requests. Profile host-time totals are not guest latency.'
+           if data['profile'] == 'on' else
+           'Timing pass: no exit profiling. Exit attribution requires a separate profile pass.',
            170)
     t.line('hv is a type-1 hypervisor: both arms run on the same bare-metal machine. Record boots, processes, quiet '
            'qualification, Windows Hyper-V presence and VBS services per arm.',
@@ -443,13 +448,12 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
         return [(dash.format(x=318, y=y), value.format(x=318, y=y, v=time_text(row['nohv_ns_p50']))),
                 (dash.format(x=388, y=y), value.format(x=388, y=y, v=time_text(row['hv_ns_p50']))),
                 (dash.format(x=458, y=y), value.format(x=458, y=y, v=fit(excess, 10))),
-                (dash.format(x=940, y=y), value.format(x=940, y=y, v=ratio_text(row['ratio']) if row['ratio'] else 'n/a'))]
+                (dash.format(x=940, y=y), value.format(x=940, y=y, v=ratio_text(row['ratio'])))]
 
     cohort, n, m = data['cohort'], len(data['hv_runs']), len(data['nohv_runs'])
     done = fill_ratio_rows(t, rows, cells, x_one, per_decade, 492.0, 900.0, classified=cohort)
     require(done, 'no hvbench workload matches a Figure 8 row')
-    first, second = subtitle(data, f'{done} of 38 rows run, the rest not run.', hv_label, nohv_label)
-    splitmix = next((r for r in rows if r['workload'] == 'compute_splitmix'), None)
+    first, second = subtitle(data, f'{done} of 38 rows comparable.', hv_label, nohv_label)
     drawn = [r for r in rows if f'>{r["workload"]}</text>' in t.text]
     classes = {k: sum(r['classification'] == k for r in drawn) for k in DIAMOND}
     t.replace('<!-- AMD SVM measurement template derived from images/guest-benchmark-20261026.svg (source SHA-256 prefix '
@@ -461,7 +465,7 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
     t.replace(t.text[t.text.index('<desc id="desc">'):t.text.index('</desc>')],
               '<desc id="desc">' + escape(
                   f'{first} {second} {done} of the 38 workload rows carry the hvbench batch median per unit without the lab '
-                  f'hypervisor, with it, the excess, and the ratio on a logarithmic axis. Rows showing a dash were not run. '
+                  f'hypervisor, with it, the excess, and the ratio on a logarithmic axis. Dashes mean no comparison. '
                   + (f'Each value is the median of the per-run medians ({n} hv runs, {m} no-hv runs). Rows are classified '
                      f'by a bootstrap over the runs with a fixed seed: {classes["slower"]} slower, {classes["faster"]} '
                      f'faster, {classes["unresolved"]} unresolved; unresolved is not equivalence. ' if cohort else
@@ -478,14 +482,16 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
     rev = arm_runs(data, 'hv')[0].get('rev')
     t.line('hv group (no AMD runs recorded)', f'hv group ({n} runs, VMware nested)' if cohort else
            'hv group (1 run, VMware nested)', CARD_CHARS)
-    t.line('Source, build kind, profile: not recorded', f'hvbench {rev}; hashes in the manifest' if cohort else
+    t.line('Source, build kind, profile: not recorded',
+           first_fit(CARD_CHARS, f'hvbench {rev}; hashes in the manifest', f'hvbench {rev}',
+                     f'hvbench {rev[:12]}…; see manifest') if cohort else
            'hvbench log sha256 ' + data['sources']['hv']['sha256'][:16], CARD_CHARS)
     t.replace('<text class="t0" x="30" y="143.5" style="font-size:11.5px">Runs: none</text>',
               f'<text class="t0" x="30" y="143.5" style="font-size:11.5px">Runs: {n} (one boot each, one process)</text>'
               if cohort else
               '<text class="t0" x="30" y="143.5" style="font-size:11.5px">Runs: 1 (one boot, one process)</text>')
     t.line('Fresh restore per run; per-run p50 per row', 'Per-run p50 per row; restores not recorded' if cohort else
-           'No fresh restore; batch p50 per row', CARD_CHARS)
+           'Batch p50 only; restores not recorded', CARD_CHARS)
     t.line('Type-1 target: bare metal; nested is dev-only', 'NESTED under VMware: a development check', CARD_CHARS)
     t.line('Earlier-package comparison: none', PROFILE_LINES[data['profile']], CARD_CHARS)
     t.line('Native group (no AMD runs recorded)', f'No-hv group ({m} runs, VMware guest)' if cohort else
@@ -499,13 +505,14 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
     if not cohort:  # one log per arm: its hash fits here; a cohort's hashes are in the manifest and the line stays
         t.line('Secure Boot and SVM exposure: not recorded', 'hvbench log sha256 ' + data['sources']['nohv']['sha256'][:16],
                CARD_CHARS)
-    t.line('Outer host and excluded runs: not recorded', 'Outer host: VMware Workstation; none excluded', CARD_CHARS)
-    if cohort and splitmix:  # what a saturation check would look at; no run is excluded on it here
-        spread = [max(splitmix[key]) / min(splitmix[key]) for key in ('hv_run_p50s', 'nohv_run_p50s')]
-        saturation = f'compute_splitmix max÷min: hv {number(spread[0])}×, no-hv {number(spread[1])}×'
+    t.line('Outer host and excluded runs: not recorded', 'VMware; tool excludes no runs', CARD_CHARS)
+    spread = results.saturation(data)
+    if spread:
+        saturation = first_fit(CARD_CHARS,
+                               f'compute_splitmix max÷min: hv {ratio_text(spread["hv"])}, no-hv {ratio_text(spread["nohv"])}',
+                               f'SplitMix max÷min (hv/no-hv) {spread["hv"]:.2g}/{spread["nohv"]:.2g}')
     else:
-        saturation = (f'compute_splitmix ratio: {ratio_text(splitmix["ratio"])}' if splitmix and splitmix['ratio']
-                      else 'compute_splitmix: not run')
+        saturation = 'compute_splitmix: no cohort range'
     t.line('Saturation check on compute_splitmix: not run', saturation, CARD_CHARS)
     t.line('38 rows: none classified (no AMD cohort)',
            f'{len(drawn)} rows: {classes["slower"]} slower, {classes["faster"]} faster, {classes["unresolved"]} unresolved'
@@ -527,8 +534,8 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
            'Ratio = hv batch p50 ÷ no-hv batch p50, one process per arm; EXCESS = hv − no-hv batch p50 per unit.', 170)
     t.line('Points would show each run’s p50 ÷ native median. Nothing in this figure is a measurement: every cell is an empty slot.',
            'Bootstrap: runs resampled per arm, fixed seed (same logs, same classes). Run spread = the larger min–max of the '
-           'two arms’ per-run p50s. Rows showing a dash were not run.' if cohort else
-           'One run per arm: no run points and no spread across boots. Rows showing a dash were not run.', 170)
+           'two arms’ per-run p50s. Dash = no comparison.' if cohort else
+           'One run per arm supports counts only, not timing conclusions. Dash = no comparison.', 170)
     t.line('hv is a type-1 hypervisor: the AMD cohort of record is bare metal. A run nested beneath Hyper-V is a development '
            'check. Exit counts are not latency.',
            'hv is a type-1 hypervisor: a cohort of record would be bare metal. '
@@ -598,10 +605,16 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
         return str(len(seen)), compact_range(min(values), max(values), 12), text or '—'
 
     def isolated(workload, code=None):
-        """Row for one workload window; @code None picks the most frequent EXITCODE of the first run's window."""
+        """For QPC choose the most frequent code across all windows, breaking ties by EXITCODE."""
         have = [(run, run['windows'][(workload, 'delta')]) for run in runs if (workload, 'delta') in run['windows']]
-        if have and code is None and have[0][1]['exits']:
-            code = max(have[0][1]['exits'], key=lambda e: e['count'])['exitcode']
+        if not have:
+            return dict(label=workload, value=None, rng='—', rows='0', users='—', missing=True)
+        if code is None:
+            counts = {}
+            for _, window in have:
+                for e in window['exits']:
+                    counts[e['exitcode']] = counts.get(e['exitcode'], 0) + e['count']
+            code = min(counts, key=lambda k: (-counts[k], k), default=None)
         seen = [(run, e) for run, w in have for e in w['exits'] if e['exitcode'] == code]
         if not seen:
             name = f'{code:X}h {results.exit_name(code)}' if code is not None else 'no exits'
@@ -636,7 +649,7 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
             t.replace(f'<text class="cap" x="{x}" y="{y}" text-anchor="middle"{style}>{2 * i}</text>',
                       f'<text class="cap" x="{x}" y="{y}" text-anchor="middle"{style}>{step * i:g}</text>')
     for (y, old), row in zip(FIGURE9_ROWS, filled):
-        value = number(row['value']) if row['value'] is not None else '0 exits'
+        value = number(row['value']) if row['value'] is not None else 'not run' if row.get('missing') else '0 exits'
         bar = ''
         if row['value']:
             width = min(row['value'] / (8 * step), 1.0) * 236.0
@@ -684,7 +697,8 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
     t.replace('<!-- AMD SVM equivalent of images/guest-exit-cost.svg (source SHA-256 prefix e78d98b57222). Hardware facts: '
               'AMD64 APM 24593 r3.46. Design mapping, not a run record. -->',
               f'<!-- Filled copy of the AMD template guest-exit-cost.svg, generated by lab/measurement/hvbench_figures.py. '
-              f'origin={data["origin"]}; {source_text(data, ("hv", "serial"))}. Hardware facts: AMD64 APM 24593 r3.46. -->')
+              f'origin={data["origin"]}; {source_text(data)}. '
+              + (f'Inset timing: {source_text(timing)}. ' if timing else '') + 'Hardware facts: AMD64 APM 24593 r3.46. -->')
     t.replace('>AMD SVM exit-source keys for hv host time per #VMEXIT: measurement template, no AMD data</title>',
               f'>hv host time per #VMEXIT by EXITCODE, AMD SVM: {bench_phrase(data)}</title>')
     t.replace(t.text[t.text.index('<desc id="desc">'):t.text.index('</desc>')],
@@ -692,7 +706,7 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
                   f'{first} {second} Twelve rows give the mean hypervisor host time per exit in microseconds, keyed by '
                   f'EXITCODE only: CPUID and timer-read exits isolated by hvbench workload windows, the six EXITCODEs with '
                   f'the most host cycles over the whole run, VINTR and CR8 write. The whole run counted {counted}. '
-                  + (f'Each value is the median over {len(runs)} profile runs. ' if cohort else '') +
+                  + ('Each value is the median over runs where that exit occurred. ' if cohort else '') +
                   'The inset compares the time per CPUID with and without the lab hypervisor. Every hypervisor exit '
                   'on this bench is itself emulated by VMware: these are not bare-metal exit costs.'))
     t.replace('</tspan> hv host time per #VMEXIT: AMD exit-source keys (template, no AMD data)</text>',
@@ -708,8 +722,8 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
            f'{number(hz / 1e6)} MHz from the run\'s reference clock.', 170)
     t.line('Host time = L0 handling between #VMEXIT and the next VMRUN. Nothing in this figure is a measurement: every row is '
            'an empty slot.',
-           f'Host time = C dispatch between #VMEXIT and the next VMRUN call (entry stub excluded), mean per exit; median of '
-           f'{len(runs)} runs. ROW RANGE, ROWS: the windows of all runs.' if cohort else
+           f'C dispatch only (stub excluded): mean per exit, median of {len(runs)} runs where present. ROW RANGE and ROWS: '
+           'windows with that exit.' if cohort else
            'Host time = C dispatch between #VMEXIT and the next VMRUN call (entry stub excluded), mean per exit. ROW RANGE and '
            'ROWS: the workload windows.', 170)
     t.line("Rows mirror the Intel figure's exit sources, re-keyed by AMD EXITCODE (APM Vol. 2 App. C); an AMD run may rank "
@@ -734,20 +748,18 @@ def fill_all(data, template_dir, out_dir, hv_label, nohv_label, timing=None, tim
     pass of the same benchmark; Figures 7 and 8 and the Figure 9 inset then come from it."""
     template_dir, out = Path(template_dir).resolve(), Path(out_dir).resolve()
     require(out != template_dir, 'refusing to write into the template directory')
-    require(timing is None or (timing['profile'] != 'on' and timing['origin'] == data['origin'] and timing_label),
-            'the timing pass must be a profile=off/unavailable run of the same origin, with its own label')
-    require(timing is None or timing['cohort'] == data['cohort'],
-            'the timing pass and the profile pass must both be run pairs or both be cohorts')
+    if timing is not None:
+        results.check_passes(data, timing)
+        require(timing_label, 'the timing pass needs its own label')
     for label in (hv_label, nohv_label) + ((timing_label,) if timing else ()):
         require(0 < len(label) <= LABEL_CHARS and re.fullmatch(r'[\w.\-+ ]+', label),
                 f'run label {label!r}: 1..{LABEL_CHARS} characters of letters, digits, . - + _ and space')
     out.mkdir(parents=True, exist_ok=True)
     suffix = 'synthetic' if data['origin'] == 'synthetic' else 'vmware-nested'
     timed, timed_label = (timing, timing_label) if timing else (data, hv_label)
-    paths = []
-    for name, fill in (('guest-benchmark', figure7), ('guest-benchmark-20261026', figure8)):
-        paths.append(out / f'{name}.{suffix}.svg')
-        fill(timed, template_dir, paths[-1], timed_label, nohv_label)
+    paths = [out / f'{name}.{suffix}.svg' for name in ('guest-benchmark', 'guest-benchmark-20261026')]
+    figure7(timed, template_dir, paths[0], timed_label, nohv_label, data if timing else None)
+    figure8(timed, template_dir, paths[1], timed_label, nohv_label)
     if data['profile'] == 'on':
         paths.append(out / f'guest-exit-cost.{suffix}.svg')
         figure9(data, template_dir, paths[-1], hv_label, nohv_label, timing)
@@ -775,18 +787,25 @@ def main():
     args = parser.parse_args()
     require(len(args.hv_log) == len(args.serial), 'every --hv-log needs its own --serial')
     data = results.load_cohort(zip(args.hv_log, args.serial), args.nohv_log, args.origin, args.hv_index, args.nohv_index)
-    results.write_outputs(data, args.out_dir)
     timing = None
+    require(args.timing_hv_log or not (args.timing_serial or args.timing_label or args.timing_hv_index is not None),
+            'timing options require --timing-hv-log')
     if args.timing_hv_log:
         require(args.timing_serial and len(args.timing_serial) == len(args.timing_hv_log) and args.timing_label,
                 '--timing-hv-log needs its own --timing-serial each, and --timing-label')
         timing = results.load_cohort(zip(args.timing_hv_log, args.timing_serial), args.nohv_log, args.origin,
                                      args.timing_hv_index, args.nohv_index)
+    paths = fill_all(data, args.template_dir, args.out_dir, args.hv_label, args.nohv_label, timing, args.timing_label)
+    results.write_outputs(data, args.out_dir)
+    if timing:
         results.write_outputs(timing, args.out_dir)
-    for path in fill_all(data, args.template_dir, args.out_dir, args.hv_label, args.nohv_label, timing,
-                         args.timing_label):
+    for path in paths:
         print(path)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (ValueError, OSError) as refusal:
+        print(f'REFUSED: {refusal}', file=sys.stderr)
+        sys.exit(3)

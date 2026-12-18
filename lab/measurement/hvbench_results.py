@@ -30,6 +30,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -41,7 +42,8 @@ TEXT_FIELDS = {'workload', 'unit', 'window', 'status', 'sum', 'tiling', 'arm', '
                'hv_vendor', 'result', 'profile', 'reason', 'rev', 'windows', 'timer'}
 PROFILE_STATES = ('on', 'off', 'unavailable')
 WIRE_ACCEPTED = 0x4856523341435054
-COUNT_FIRST, COUNT_SECOND, RETIRE = 0x8000001000000000, 0x8000002000000000, 0x3000000000000001
+COUNT_FIRST, RETIRE = 0x8000001000000000, 0x3000000000000001
+REJECTED_PROBE = (0x8400002000000000, 0x4856523352454A54, 0xFFFFFFFFFFFFFE00)  # slot 33 MARK, sequence 2
 PING = 'hypercall_ping'  # the row whose units are slot-32 requests: each is one more receipt on the serial log
 FLOAT_FIELDS = {'qpc_ns', 'run_qpc_ns', 'tsc_hz_est'}
 WORKLOAD_FIELDS = ('workload', 'index', 'unit', 'ratio', 'batches', 'batch_units', 'units', 'capped',
@@ -53,6 +55,21 @@ WINDOW_FIELDS = ('workload', 'window', 'status', 'rows', 'total_exits', 'sum_cou
                  'fast_cycles', 'tsc_elapsed', 'tiling', 'ref_100ns', 'tsc_backward')
 LAYOUT = 2  # STOCK_XPROF_LAYOUT in firmware/stock_exit_profile_wire.h
 FAST_ROW = 'fast-cr8'  # CSV exitcode column of the row for CR8 exits retired in the entry stub
+BUILD_FIELDS = ('rev', 'rows', 'windows', 'mem_mb', 'timer')  # added together after the first eight-row logs
+# The fixed unit labels in the figures are not derived from the logs. A matching
+# name alone is not sufficient to put an input number under one of those labels.
+RATIO_UNITS = {
+    'op': ('cpuid_leaf0', 'cpuid_leaf1', 'qpc_read', 'rdtsc_lfence', 'rdtscp', 'syscall_nt_query_process',
+           'syscall_process_id', 'current_processor_number', 'yield_sleep0', 'yield_switch_thread', 'timer_arm_cancel'),
+    'iteration': ('compute_splitmix',), 'page': ('mem_first_touch_4k', 'mem_page_touch'),
+    'access': ('mem_dense_chase_64mib', 'mem_dense_chase_256mib'),
+    'MiB': ('file_write_unbuffered', 'file_read_unbuffered', 'mem_bandwidth_read_64mib', 'mem_bandwidth_read_256mib'),
+    'wait': ('timer_wake_500us', 'timer_wake_5ms'), 'protect': ('tlb_shootdown_protect',),
+    'process': ('process_spawn',), 'roundtrip': ('context_switch_same_vp',),
+}
+ROW_CONTRACT = {name: (unit, 1) for unit, names in RATIO_UNITS.items() for name in names}
+ROW_CONTRACT.update(mem_first_touch_large_page=('page', 0), idle_sleep=('ms', 0),
+                    hypercall_ping=('request', 0), wire_xprof_read=('request', 0))
 
 # AMD64 APM vol. 2 Appendix C, Table C-1 (24593 r3.46). Ranges are generated, the rest is the table.
 EXIT_NAMES = {0x60: 'INTR', 0x61: 'NMI', 0x62: 'SMI', 0x63: 'INIT', 0x64: 'VINTR', 0x65: 'CR0_SEL_WRITE',
@@ -94,21 +111,54 @@ def fields(line, number):
     out = {}
     for part in parts[1:]:
         key, sep, value = part.partition('=')
-        require(sep and key and key not in out, f'line {number}: malformed field {part!r}')
+        require(sep and key and value and key not in out, f'line {number}: malformed field {part!r}')
         if key in TEXT_FIELDS:
             out[key] = value
         elif key in FLOAT_FIELDS or '_per_unit_' in key:
             out[key] = float(value)
+            require(math.isfinite(out[key]) and out[key] >= 0, f'line {number}: invalid {key}')
         else:
             require(re.fullmatch('0x[0-9a-f]+|[0-9]+', value), f'line {number}: {key} is not a number')
             out[key] = int(value, 0)
-    require(out.pop('v', 1) == 1, f'line {number}: unsupported record version')
+            require(out[key] < 1 << 64, f'line {number}: {key} exceeds 64 bits')
+    require(out.pop('v', None) == 1, f'line {number}: unsupported record version')
     return parts[0], out
 
 
 def need(record, names, number):
     missing = [n for n in names if n not in record]
     require(not missing, f'line {number}: missing {", ".join(missing)}')
+
+
+def check_measurement(row, header, number):
+    """Check the emitted batch summary before it can supply a ratio, range or saturation check."""
+    name = row['workload']
+    need(row, WORKLOAD_FIELDS, number)
+    require(row['units'] == row['batches'] * row['batch_units'] and 0 < row['units'] < 1 << 56,
+            f'line {number}: units != batches * batch_units')
+    require(row['qpc_hz'] == header['qpc_hz'] and row['qpc_hz'] > 0,
+            f'line {number}: QPC frequency differs from the run header')
+    require(row['batches'] == (1 if name in ('idle_sleep', 'wire_xprof_read') else header['batches']),
+            f'line {number}: {name} batch count differs from the run')
+    elapsed = row['qpc_ticks'] * 1e9 / row['qpc_hz']
+    require(elapsed > 0 and row['qpc_ns'] == round(elapsed), f'line {number}: {name} inconsistent QPC elapsed time')
+    if name == 'wire_xprof_read':  # one interval, not a table workload and no batch statistics
+        require(header['profile'] == 'on', f'line {number}: profile reader outside a profile pass')
+        return
+    need(row, STAT_FIELDS, number)
+    if 'rev' in header:
+        need(row, ('errors', 'calib_units'), number)
+    lo, mid, hi = (row[f'ns_per_unit_{key}'] for key in ('min', 'p50', 'max'))
+    require(0 < lo <= mid <= hi, f'line {number}: {name} needs positive ordered QPC min/p50/max')
+    # The guest prints ns to three decimals and uses the upper middle batch for even counts.
+    # Bound the possible mean by putting every unreported batch at its two extremes.
+    n = row['batches']
+    k = n // 2
+    lower = (k * lo + (n - k - 1) * mid + hi) / n
+    upper = (lo + k * mid + (n - k - 1) * hi) / n
+    require((n != 1 or lo == mid == hi) and (n != 2 or mid == hi)
+            and lower - 0.000501 <= elapsed / row['units'] <= upper + 0.000501,
+            f'line {number}: {name} QPC statistics disagree with elapsed ticks')
 
 
 def parse_log(text):
@@ -129,8 +179,14 @@ def parse_log(text):
         kind, record = fields(line, number)
         if kind == 'HVBENCH_RUN':
             require(run is None, f'line {number}: run starts inside an unfinished run')
-            need(record, ('arm', 'wire', 'profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'hv_exits_start'),
-                 number)
+            need(record, ('arm', 'wire', 'profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'hv_exits_start',
+                          'uptime_ms', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor'), number)
+            require(0 < record['batches'] <= 31 and 0 < record['target_ms'] <= 10000 and record['cpus'] > 0,
+                    f'line {number}: invalid run options')
+            if any(k in record for k in BUILD_FIELDS):
+                need(record, BUILD_FIELDS, number)
+                require(record['timer'] in ('high_resolution', 'clock_tick') and 0 < record['rows'] < 256,
+                        f'line {number}: invalid timer or row count')
             require(record['profile'] in PROFILE_STATES, f'line {number}: unknown profile state')
             run = dict(run=record, workloads=[], unsupported=[], windows=[], first_line=number)
             window = None
@@ -139,20 +195,20 @@ def parse_log(text):
         if kind == 'HVBENCH':
             close_window(number); window = None
             need(record, ('workload', 'index', 'unit'), number)
+            if record.get('status') != 'skipped':
+                need(record, ('ratio',), number)
+                require(ROW_CONTRACT.get(record['workload']) == (record['unit'], record['ratio']),
+                        f'line {number}: unknown workload or wrong unit/ratio for {record["workload"]}')
             if record.get('status') == 'unsupported':
                 # the machine cannot run this row (hvbench says why): accounted for, never a number
                 need(record, ('ratio', 'reason'), number)
-                require(not set(record) & set(WORKLOAD_FIELDS[4:] + STAT_FIELDS),
+                require(not set(record) & set(WORKLOAD_FIELDS[4:] + STAT_FIELDS + ('errors', 'calib_units')),
                         f'line {number}: unsupported workload carries measurements')
                 run['unsupported'].append(record)
                 continue
             require(record.get('status') in (None, 'skipped'), f'line {number}: unknown workload status')
             if record.get('status') != 'skipped':
-                need(record, WORKLOAD_FIELDS, number)
-                require(record['units'] == record['batches'] * record['batch_units'] and record['units'] > 0,
-                        f'line {number}: units != batches * batch_units')
-                require(record['qpc_hz'] == run['run']['qpc_hz'] and record['qpc_hz'] > 0,
-                        f'line {number}: QPC frequency differs from the run header')
+                check_measurement(record, run['run'], number)
             run['workloads'].append(record)
         elif kind == 'HVBENCH_XPROF':
             close_window(number)
@@ -212,7 +268,7 @@ def parse_serial(text):
     from its K lines, or whose SUM differs from TOTAL is an error: the table would not account
     for every exit. So is a dump without its FAST line, or one whose HOST + GUEST + SERIAL +
     FAST cycles differ from TSC while BACK is zero: it would not account for every tick."""
-    dumps, notes, dump, stops, wire = [], [], None, [], []
+    dumps, notes, note_positions, dump, stops, wire = [], [], [], None, [], []
     for number, line in enumerate(text.splitlines(), start=1):
         if STOP_MARKERS.search(line):
             stops.append(line.strip())
@@ -224,6 +280,7 @@ def parse_serial(text):
         line = line[at:].strip()
         if (m := SERIAL_NOTE.fullmatch(line)):
             notes.append((int(m[1], 16), int(m[2], 16)))
+            note_positions.append(len(wire))
         elif (m := SERIAL_BEGIN.fullmatch(line)):
             require(dump is None, f'serial line {number}: dump starts inside a dump')
             names = ('layout', 'mark', 'total', 'sum', 'host', 'guest', 'serial', 'tsc', 'ref', 'back')
@@ -259,7 +316,7 @@ def parse_serial(text):
         else:
             require(False, f'serial line {number}: malformed HV:XPROF record')
     require(dump is None, f'serial line {dump and dump["line"]}: truncated dump')
-    return dict(dumps=dumps, notes=notes, stop_markers=stops, wire=wire)
+    return dict(dumps=dumps, notes=notes, note_positions=note_positions, stop_markers=stops, wire=wire)
 
 
 def check_window(w):
@@ -287,7 +344,7 @@ def ping_requests(hv):
     row = next((w for w in hv['workloads'] if w['workload'] == PING), None)
     if row is None:
         return 0
-    require('calib_units' in row, f'{PING} row does not state its calibration requests (calib_units)')
+    require('calib_units' in row, f'{PING} row missing calib_units')
     return row['units'] + row['calib_units']
 
 
@@ -307,17 +364,26 @@ def check_counts(hv, serial):
             'serial log has no receipt of the hv log\'s final exit count: benchmark not complete on serial')
     profile = hv['run']['profile'] == 'on'
     require(end > start, 'exit count did not advance during benchmark')
-    counts = [wire[i] for i in range(first, last + 1) if wire[i][0] >> 58 == 32 and wire[i][1] == WIRE_ACCEPTED]
+    indices = [i for i in range(first, last + 1) if wire[i][0] >> 58 == 32 and wire[i][1] == WIRE_ACCEPTED]
+    counts = [wire[i] for i in indices]
+    require(all(not (c[0] & ((1 << 36) - 1)) for c in counts), 'exit-count request has nonzero data')
     pings = ping_requests(hv)
     require(len(counts) == pings + 2,
             f'serial log has {len(counts) - 2} exit-count receipts between the benchmark\'s first and final count, '
             f'the hv log\'s {PING} row accounts for {pings}')
     require(all(a[2] < b[2] for a, b in zip(counts, counts[1:])), 'exit-count receipts do not increase')
-    in_order = [wire_sequence(c[0]) for c in counts] == list(range(1, pings + 3))
-    require((profile or in_order) and last + 1 < len(wire)
+    if not profile:
+        # A compiled-out slot rejects MARK without consuming sequence 2. An accepted
+        # BAD_VERSION probe consumes it and is not a profile-off timing pass.
+        probe = hv['run']['profile'] == 'unavailable'
+        require(not probe or wire[first + 1] == REJECTED_PROBE, 'timing pass: no rejected profile probe')
+        require(last - first == pings + 1 + probe and
+                all(wire_sequence(c[0]) == seq for seq, c in enumerate(counts, 1)),
+                'timing pass: no end receipt (unexpected request or count sequence)')
+    require(last + 1 < len(wire)
             and wire[last + 1] == (RETIRE, WIRE_ACCEPTED, 0x32535348),
             ('profile' if profile else 'timing') + ' pass: no end receipt (final count then retire) on the serial log')
-    return first, last
+    return first, last, indices[1:-1]
 
 
 def check_run(run, arm):
@@ -335,13 +401,31 @@ def check_run(run, arm):
     listed = len([n for n in names if n != 'wire_xprof_read'])
     require(run['end']['workloads'] == listed,
             f'{arm} run ended after {run["end"]["workloads"]} workloads, its log holds {listed}')
+    header = run['run']
+    rows = run['workloads'] + run['unsupported']
+    indices = [w['index'] for w in rows if w['workload'] != 'wire_xprof_read']
+    require(len(set(indices)) == listed and all(i < header.get('rows', 256) for i in indices),
+            f'{arm} run has duplicate or out-of-range row indices')
+    if arm == 'nohv':
+        require(header['profile'] == 'off' and not run['windows'] and not header['hv_exits_start']
+                and not run['end']['hv_exits_end'], 'nohv run carries hypervisor evidence')
+    for w in rows:
+        if w['workload'] == PING:
+            require((arm == 'hv') == ('status' not in w), 'hypercall_ping requires the hypervisor')
+        if w.get('status') == 'unsupported':
+            require(w['workload'] in ('rdtscp', 'mem_first_touch_large_page', PING),
+                    f'{arm} cannot report {w["workload"]} unsupported')
+
+
+def row_key(w):
+    """Calibration can change the timed unit count except for the fixed Sleep interval."""
+    return w['index'], w['workload'], w['unit'], w['ratio'], w['units'] if w['workload'] == 'idle_sleep' else None
 
 
 def check_pair(hv, nohv, serial):
     """Cross-checks that make the three files one experiment. Returns the facts used downstream."""
     facts = check_hv(hv, serial)
     check_run(nohv, 'nohv')
-    require(not nohv['windows'], 'nohv run carries exit-profile windows')
     check_same_rows(hv, nohv)
     return facts
 
@@ -349,14 +433,14 @@ def check_pair(hv, nohv, serial):
 def check_same_rows(hv, nohv):
     """The two arms went through the same ratio rows. A row one arm could not run (status
     unsupported) is accounted for and simply has no ratio; a row missing from one log is not."""
-    timed = {w['workload']: w for w in hv['workloads']}
-    other = {w['workload']: w for w in nohv['workloads']}
-    excused = {arm: {w['workload'] for w in run['unsupported']} for arm, run in (('hv', hv), ('nohv', nohv))}
-    comparable = [n for n, w in timed.items() if w['ratio'] and n not in excused['nohv']]
-    require(comparable and all(n in other and other[n]['ratio'] and other[n]['unit'] == timed[n]['unit']
-                               for n in comparable), 'arms do not hold the same ratio workloads')
-    require(all(n in timed or n in excused['hv'] for n, w in other.items() if w['ratio']),
-            'arms do not hold the same ratio workloads')
+    def table(run):
+        return {row_key(w) for w in run['workloads'] + run['unsupported'] if w['workload'] != 'wire_xprof_read'}
+
+    timed = lambda run: {w['workload'] for w in run['workloads'] if w['ratio']}
+    require(table(hv) == table(nohv) and timed(hv) & timed(nohv), 'arms do not hold the same ratio workloads or table')
+    for fact in BOTH_ARMS:
+        require(hv['run'].get(fact) == nohv['run'].get(fact),
+                f'arms differ in {fact}: hv {hv["run"].get(fact)!r}, nohv {nohv["run"].get(fact)!r}')
 
 
 def check_hv(hv, serial):
@@ -367,9 +451,10 @@ def check_hv(hv, serial):
     check_run(hv, 'hv')
     require(not serial['stop_markers'], f'serial log has stop markers: {serial["stop_markers"][:3]}')
     timed = {w['workload']: w for w in hv['workloads']}
-    first_count, last_count = check_counts(hv, serial)
+    first_count, last_count, ping_indices = check_counts(hv, serial)
     if hv['run']['profile'] != 'on':
-        require(not hv['windows'], 'timing pass carries exit-profile windows')
+        require(not hv['windows'] and not serial['notes'] and not serial['dumps'],
+                'timing pass carries exit-profile windows')
         return dict(profile=hv['run']['profile'], windows={}, final_dump=None, tsc_hz=None)
     windows = {}
     for w in hv['windows']:
@@ -378,20 +463,33 @@ def check_hv(hv, serial):
         windows[(w['workload'], w['window'])] = w
     require(('__at_start__', 'total') in windows and ('__at_end__', 'total') in windows,
             'hv run lacks its start/end total windows')
+    expected = {(name, 'delta') for name in timed if name != 'wire_xprof_read'}
+    require(windows.keys() == expected | {('__at_start__', 'total'), ('__at_end__', 'total')},
+            'profile windows differ from measured rows')
+    previous = first_count + 1
+    note = 0
     for name, w in timed.items():
         if name == 'wire_xprof_read':
             continue
-        require((name, 'delta') in windows, f'hv workload {name} has no profile window')
         # the hypervisor's serial receipt of this guest line: M = index:8 | units:56, V = QPC ticks
         receipt = ((w['index'] << 56) | w['units'], w['qpc_ticks'])
-        require(receipt in serial['notes'], f'serial log has no NOTE receipt for hv workload {name}')
+        require(note < len(serial['notes']) and serial['notes'][note] == receipt,
+                f'serial log has no NOTE receipt for hv workload {name} in order')
+        position = serial['note_positions'][note]
+        require(first_count < position <= last_count, 'NOTE outside benchmark counts')
+        if name == PING:
+            require(all(previous <= i < position for i in ping_indices),
+                    'hypercall_ping receipt outside its workload')
+        previous = position
+        note += 1
+    require(note == len(serial['notes']), 'unexpected extra NOTE receipt')
     if PING in timed:  # each request is a CPUID exit (72h) inside that row's window
         cpuid = next((e['count'] for e in windows[(PING, 'delta')]['exits'] if e['exitcode'] == 0x72), 0)
         require(cpuid >= timed[PING]['units'], f'{PING} window holds fewer CPUID exits than requests')
     finals = [d for d in serial['dumps'] if d['mark'] == END_MARK]
     require(len(finals) == 1, f'serial log has {len(finals)} end-of-benchmark dumps, expected 1')
     final, at_end = finals[0], windows[('__at_end__', 'total')]
-    require(first_count < final['wire_count'] <= last_count and final['total'] < hv['end']['hv_exits_end'],
+    require(first_count < final['wire_count'] == last_count and final['total'] < hv['end']['hv_exits_end'],
             'serial end dump is not between the benchmark exit counts')
     serial_counts = {k['exitcode']: k['count'] for k in final['kinds']}
     require(final['total'] >= at_end['total_exits'] and final['fast']['count'] >= at_end['fast_count'] and
@@ -418,7 +516,7 @@ def read_input(role, path, origin):
 
 ARM_FACTS = ('profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor', 'rev',
              'rows', 'windows', 'mem_mb', 'timer')  # HVBENCH_RUN fields that must agree within one arm
-BOTH_ARMS = ('target_ms', 'batches', 'rev')         # ... and between the arms
+BOTH_ARMS = ('target_ms', 'batches', 'rev', 'rows', 'windows', 'timer')  # ... and between the arms
 CLEAN_REV = re.compile('[0-9a-f]{7,40}')             # what build_hvbench.cmd prints for an unmodified checkout
 
 
@@ -431,15 +529,36 @@ def check_arm(arm, runs, cohort):
             require(run['run'].get(fact) == first['run'].get(fact),
                     f'{arm} runs differ in {fact}: {first["run"].get(fact)!r} and {run["run"].get(fact)!r}')
         for kind in ('workloads', 'unsupported'):
-            require([(w['workload'], w['unit']) for w in run[kind]] == [(w['workload'], w['unit']) for w in first[kind]],
+            require([(row_key(w), w.get('reason')) for w in run[kind]] ==
+                    [(row_key(w), w.get('reason')) for w in first[kind]],
                     f'{arm} runs do not hold the same {"measured" if kind == "workloads" else "unsupported"} rows')
     if cohort:
         for run in runs:
             require(CLEAN_REV.fullmatch(str(run['run'].get('rev', ''))),
                     f'{arm} run of a cohort does not name a clean hvbench revision (rev={run["run"].get("rev")!r})')
+            require(run['run']['mem_mb'] > 0 and run['run']['windows'] != 'unknown',
+                    f'{arm} cohort lacks memory or Windows version')
             require(run['end']['workloads'] == run['run'].get('rows'),
                     f'{arm} run of a cohort is not a full pass ({run["end"]["workloads"]} of '
                     f'{run["run"].get("rows")} rows)')
+
+
+def check_passes(profile, timing):
+    """Separate passes must use the very same controls and the same guest configuration and row plan."""
+    require(profile['profile'] == 'on' and timing['profile'] != 'on' and profile['origin'] == timing['origin'],
+            'the timing pass must be a profile=off/unavailable run of the same origin as the profile pass')
+    require(timing['cohort'] == profile['cohort'], 'the timing pass and the profile pass must both be run pairs or both be cohorts')
+    def controls(data):
+        return [(r['sources']['nohv']['sha256'], r['nohv']['first_line']) for r in data['nohv_runs']]
+    require(controls(profile) == controls(timing), 'profile and timing use different controls')
+    for fact in ARM_FACTS:
+        if fact != 'profile':
+            require(profile['hv']['run'].get(fact) == timing['hv']['run'].get(fact),
+                    f'profile and timing differ in {fact}')
+    for kind in ('workloads', 'unsupported'):
+        def rows(data):
+            return [(row_key(w), w.get('reason')) for w in data['hv'][kind] if w['workload'] != 'wire_xprof_read']
+        require(rows(profile) == rows(timing), f'profile and timing differ in {kind}')
 
 
 def load_cohort(hv_pairs, nohv_logs, origin, hv_index=None, nohv_index=None):
@@ -477,15 +596,11 @@ def load_cohort(hv_pairs, nohv_logs, origin, hv_index=None, nohv_index=None):
     for nohv_log in nohv_logs:
         nohv = select_run(parse_log(text[('nohv', str(nohv_log))]), 'nohv', nohv_index)
         check_run(nohv, 'nohv')
-        require(not nohv['windows'], 'nohv run carries exit-profile windows')
         nohv_runs.append(dict(nohv=nohv, sources=dict(nohv=source[('nohv', str(nohv_log))])))
     check_arm('hv', [r['hv'] for r in hv_runs], cohort)
     check_arm('nohv', [r['nohv'] for r in nohv_runs], cohort)
     hv, nohv = hv_runs[0], nohv_runs[0]
     check_same_rows(hv['hv'], nohv['nohv'])
-    for fact in BOTH_ARMS:
-        require(hv['hv']['run'].get(fact) == nohv['nohv']['run'].get(fact),
-                f'arms differ in {fact}: hv {hv["hv"]["run"].get(fact)!r}, nohv {nohv["nohv"]["run"].get(fact)!r}')
     return dict(origin=origin, cohort=cohort, hv_runs=hv_runs, nohv_runs=nohv_runs, hv=hv['hv'], nohv=nohv['nohv'],
                 serial=hv['serial'], sources=dict(hv['sources'], nohv=nohv['sources']['nohv']), profile=hv['profile'],
                 windows=hv['windows'], final_dump=hv['final_dump'], tsc_hz=hv['tsc_hz'])
@@ -602,7 +717,7 @@ def ratio_rows(data):
             hv_ns_max=max(hv_p50s) if cohort else w['ns_per_unit_max'],
             nohv_ns_p50=nohv_p50, nohv_ns_min=min(nohv_p50s) if cohort else nohv[0]['ns_per_unit_min'],
             nohv_ns_max=max(nohv_p50s) if cohort else nohv[0]['ns_per_unit_max'],
-            ratio=hv_p50 / nohv_p50 if nohv_p50 > 0 else None,
+            ratio=hv_p50 / nohv_p50,
             excess_ns=hv_p50 - nohv_p50,
             hv_units=sum(x['units'] for x in hv), nohv_units=sum(x['units'] for x in nohv),
             # profile facts, present only when these very runs were profile passes (median over the runs)
@@ -615,6 +730,14 @@ def ratio_rows(data):
         rows.append(row)
     data['_ratio_rows'] = rows
     return rows
+
+
+def saturation(data):
+    """Report the SplitMix range without guessing a saturation threshold or dropping any run."""
+    row = next((r for r in ratio_rows(data) if r['workload'] == 'compute_splitmix'), None)
+    if not data['cohort'] or row is None:
+        return None
+    return {arm: row[f'{arm}_ns_max'] / row[f'{arm}_ns_min'] for arm in ('hv', 'nohv')}
 
 
 def other_rows(data):
@@ -744,6 +867,7 @@ def write_outputs(data, out_dir):
                   nohv=[dict(sources=run['sources'], uptime_ms=run['nohv']['run'].get('uptime_ms'))
                         for run in data['nohv_runs']]),
         rows_without_ratio=other_rows(data),
+        saturation=dict(compute_splitmix_max_over_min=saturation(data), threshold=None, excluded_by_tool=0),
         statistics=dict(
             value='median of the per-run p50s', range='minimum and maximum of the per-run p50s',
             classification='slower/faster: the 95 % percentile interval of the bootstrap differences excludes 0 '
@@ -784,13 +908,13 @@ def main():
             print(json.dumps(validate(args.hv_log[0], args.serial[0], args.origin, args.hv_index)['summary'], indent=2))
             return
         data = load_cohort(zip(args.hv_log, args.serial), args.nohv_log, args.origin, args.hv_index, args.nohv_index)
+        manifest = write_outputs(data, args.out_dir)
     except ValueError as refusal:
         print(f'REFUSED: {refusal}', file=sys.stderr)
         sys.exit(3)
     except OSError as unreadable:
-        print(f'REFUSED: cannot read an input: {unreadable}', file=sys.stderr)
+        print(f'REFUSED: cannot read an input or write an output: {unreadable}', file=sys.stderr)
         sys.exit(3)
-    manifest = write_outputs(data, args.out_dir)
     print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], tsc_hz=manifest['tsc_hz'],
                           hv_exits_start=manifest['hv_exits_start'], run_counts=manifest['run_counts']), indent=2))
 
