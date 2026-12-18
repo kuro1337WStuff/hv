@@ -45,8 +45,8 @@ static BOOLEAN stock_code_byte(UINT8 *vmcb, UINT64 rip, UINT8 *byte)
  * hands them to stock_event_int1(), which alone changes the event state.
  * A byte that cannot be read is not a stop and not a dropped event: the
  * #DB stays queued for re-injection, which is what the layer did before it
- * looked at the bytes, and the line below says so. The first
- * StockInt1LogLimit decisions of a run are logged on COM1:
+ * looked at the bytes. With HV_DBG_EVENT, the first StockInt1LogLimit
+ * decisions of a run are logged on COM1:
  *   HV:EVT:INT1:<REEXEC|RETIRED|AMBIGUOUS|NEITHER|UNREAD>:RIP=<saved RIP>
  *       :PREV=<byte at RIP - 1>:AT=<byte at RIP>
  * (both bytes print as zero for UNREAD). Only REEXEC drops the queued #DB.
@@ -54,19 +54,21 @@ static BOOLEAN stock_code_byte(UINT8 *vmcb, UINT64 rip, UINT8 *byte)
  *         nothing read or logged. */
 static int stock_event_int1_exit(StockEvents *e, UINT8 *vmcb)
 {
+#if HV_DBG_EVENT
     static const char *const word[]={"","REEXEC","RETIRED","AMBIGUOUS","NEITHER","UNREAD"};
+#endif
     if (!stock_event_int1_due(e)) return StockInt1None;
     const UINT64 rip=FIELD(UINT64,Rip);
     UINT8 before=0, at=0;
     const BOOLEAN readable=stock_code_byte(vmcb,rip-1,&before) && stock_code_byte(vmcb,rip,&at);
-    if (!readable) before=at=0;
+    HV_LOG_EVENT( if (!readable) before=at=0; );
     const int verdict=stock_event_int1(e,readable,before,at);
-    if (e->int1_exits<=StockInt1LogLimit) {
+    HV_LOG_EVENT( if (e->int1_exits<=StockInt1LogLimit) {
         stock_uart("HV:EVT:INT1:"); stock_uart(word[verdict]);
         stock_uart(":RIP="); stock_uart_hex(rip);
         stock_uart(":PREV="); stock_uart_hex(before);
         stock_uart(":AT="); stock_uart_hex(at); stock_uart("\r\n");
-    }
+    } );
     return verdict;
 }
 #endif

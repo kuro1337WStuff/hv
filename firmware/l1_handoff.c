@@ -17,8 +17,10 @@
 #include "stock_dram.h"
 static EFI_PHYSICAL_ADDRESS stock_dram_base;
 static Q35LowRam stock_ram;
+#if defined(HV_STOCK_UEFI) && HV_DBG_DISK
 static EFI_BLOCK_IO_PROTOCOL *outer_disk;
 static UINT32 outer_disk_media;
+#endif
 #endif
 
 #ifdef HV_STANDALONE_L2
@@ -49,7 +51,9 @@ static BOOLEAN guest_frame_ready, outer_bgr;
 static UINT64 guest_ramfb_addr;
 static UINT32 guest_ramfb_width, guest_ramfb_height;
 static UINT64 guest_scan_ns;
+#if defined(HV_STOCK_UEFI) && HV_DBG_FWCFG
 static unsigned guest_scan_log;
+#endif
 #if defined(HV_W01) || defined(HV_STOCK_UEFI)
 #define LOG_ROWS 26u
 #define LOG_Y(i) (66u + 17u * (i))
@@ -306,7 +310,7 @@ static void stock_uart_hex(UINT64 v)
  *   HV:CFG:V=<line layout, 1>:DEBUG=<HV_BUILD_DEBUG>:MASK=<components
  *   compiled in, HvCfg* bits>:DEF=<the mask DEBUG alone selects>:OPT=<1 /O1,
  *   2 /O2, 0 not stated>:FIX=<fixture guest mode, 0 none>:SMP=<HV_STOCK_SMP>
- * MASK differs from DEF exactly when a switch was set on its own. The image
+ * Bench has MASK=80h, DEF=0: it adds profiling to release. The image
  * name states the same switches (firmware\build.cmd). Nothing reads this
  * line back; it is never gated. */
 static void stock_config_line(void)
@@ -661,9 +665,12 @@ static void stock_probe_pci(EFI_BOOT_SERVICES *bs)
     for (UINTN i=0;i<count;++i) {
         EFI_PCI_IO_PROTOCOL *io=NULL;
         if (bs->HandleProtocol(handles[i],&guid,(void **)&io)!=EFI_SUCCESS || !io) continue;
-        UINT32 cc=0; UINT32 ids[2]={0,0}; UINT32 bars[2]={0,0};
+        UINT32 cc=0; UINT32 bars[2]={0,0};
         io->Pci.Read(io,EfiPciIoWidthUint32,0x08,1,&cc);
+#if HV_DBG_DISK
+        UINT32 ids[2]={0,0};
         io->Pci.Read(io,EfiPciIoWidthUint32,0x00,2,ids);
+#endif
         if ((cc>>24)==1 && ((cc>>16)&0xff)==8 && ((cc>>8)&0xff)==2) {
             io->Pci.Read(io,EfiPciIoWidthUint32,0x10,2,bars);
             outer_nvme_bar=(UINT64)bars[0]&~0xfull;

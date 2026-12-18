@@ -52,11 +52,11 @@
  *                 check = sum of the batches' check values (see each
  *                 workload; 0 for the failure/backward-step counters)
  *   HVBENCH_XPROF one per profile window (arm=hv only): window totals.
- *                 fast_count / fast_cycles are the CR8 exits the
- *                 hypervisor's entry stub retired without reaching its run
- *                 loop: they are in no HVBENCH_XEXIT row and not in
- *                 total_exits; tiling=ok means host + guest + serial + fast
- *                 cycles equal tsc_elapsed
+ *                 fast_count / fast_cycles are the exits the hypervisor's
+ *                 entry stub retired without reaching its run loop (zero
+ *                 where it retires none): they are in no HVBENCH_XEXIT row
+ *                 and not in total_exits; tiling=ok means host + guest +
+ *                 serial + fast cycles equal tsc_elapsed
  *   HVBENCH_XEXIT one per EXITCODE with exits in that window
  *   HVBENCH_END   result
  *
@@ -321,8 +321,9 @@ static void print_window(const char *name, int delta, int status)
         return;
     }
     /* SUM == TOTAL: every exit the run loop counted has a kind. host + guest
-     * + serial + fast == elapsed: the intervals tile the window, the entry
-     * stub's CR8 loop included. */
+     * + serial + fast == elapsed: the intervals tile the window. fast is
+     * what a hypervisor's entry stub retired without reaching its run loop,
+     * zero where it retires nothing. */
     {
         int sum_ok = meta[STOCK_XPROF_META_SUM_COUNTS] == meta[STOCK_XPROF_META_TOTAL_EXITS];
         int tile_ok = meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] +

@@ -63,11 +63,10 @@ if /i "%~1"=="l2" (
   set "ASM_OBJ=build\stock-uefi-%STOCK_TAG%\l1_handoff.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
   rem w01_switch also provides the private host GDT prepare/load helpers.
+  rem Exit accounting is C-only. Both profile settings use the same entry stub.
   set "EXTRA_ASM=vcpu_gpr stock_switch w01_switch%STOCK_EXTRA_ASM%"
-  set "EXTRA_ASM_FLAGS=/DHV_WITH_EXIT_PROFILE=%SW_profile%"
   set "EXTRA_OBJ_PREFIX=build\stock-uefi-%STOCK_TAG%\"
   set "CASE_FLAGS=/DHV_STANDALONE_L2 /DHV_STOCK_DRAM /DHV_STOCK_UEFI %STOCK_FLAGS% /Ibuild\stock-uefi-%STOCK_TAG%"
-  if not exist build\w01_pin.h (echo Missing prepared W01 flash pin. & exit /b 1)
 ) else if defined W01_MEDIA (
   set "SRC=l1_handoff"
   set "EFI=L1W01"
@@ -318,6 +317,13 @@ set "TOOLS=build\tools"
 set "INC_EDK=%TOOLS%\edk2\MdePkg\Include"
 set "PACK=%TOOLS%\packenv\Scripts\python.exe"
 if defined CROSS_PROFILE goto :packenv
+rem A failed stock rebuild must not leave an earlier image under the
+rem requested tag. Do this after argument validation, before staging.
+if defined STOCK_MODE for %%f in (build\%ISO%.iso.build.txt build\%ISO%.iso build\%EFI%.EFI build\%EFI%.map) do (
+  if exist "%%f" del "%%f"
+  if exist "%%f" (echo Cannot remove previous stock output: %%f & exit /b 1)
+)
+if defined STOCK_MODE if not exist build\w01_pin.h (echo Missing prepared W01 flash pin. & exit /b 1)
 if not exist "%INC_EDK%\Uefi.h" (
   if defined STOCK_MODE (echo Missing staged edk2 headers for stock build. & exit /b 1)
   git clone --depth 1 --branch edk2-stable202502 --filter=blob:none --sparse https://github.com/tianocore/edk2.git "%TOOLS%\edk2" || exit /b 1
@@ -352,7 +358,7 @@ rem packer's library versions and the input hashes, and writes them to
 rem build\<ISO>.iso.build.txt. A developer prompt's tools, if this is run from
 rem one, come before the ones vcvars64.bat adds above. The record of an
 rem earlier build is removed first: a build that fails leaves none.
-if exist build\%ISO%.iso.build.txt del build\%ISO%.iso.build.txt || exit /b 1
+if not defined STOCK_MODE if exist build\%ISO%.iso.build.txt del build\%ISO%.iso.build.txt || exit /b 1
 if defined ASM_OBJ (
   ml64 /nologo /c /I"%~dp0." /Fo"%ASM_OBJ%" "%ASM_SRC%" || exit /b 1
 )
@@ -393,7 +399,7 @@ rem ---- l1-stock-uefi configuration (firmware\hv_config.h) ----
 rem   build.cmd l1-stock-uefi debug|release|bench [word]...
 rem Preset: chooses the defaults only.
 rem   debug    every component on, /O1
-rem   release  every component off except boot, exit profile off, /O2
+rem   release  every component off, /O2
 rem   bench    release with the exit profile on
 rem Words, in any order:
 rem   +NAME / -NAME   one component on / off, for any preset. NAME is one of
@@ -434,7 +440,8 @@ set "STOCK_COMPONENTS=npt event cpu fwcfg disk boot counters profile"
 for %%c in (%STOCK_COMPONENTS% smp) do set "SW_%%c="
 set "STOCK_FIXTURE_MODE="
 :stock_word
-if "%~3"=="" goto :stock_resolve
+if "%3"=="" goto :stock_resolve
+if "%~3"=="" (echo Unexpected empty stock firmware build argument. & exit /b 1)
 set "WORD=%~3"
 shift /3
 if /i "%WORD%"=="profile-off" set "WORD=-profile"
@@ -465,7 +472,6 @@ set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"
 if "%STOCK_DEBUG%"=="0" set "OPT=/O2"
 for %%c in (%STOCK_COMPONENTS%) do set "DEF_%%c=%STOCK_DEBUG%"
-set "DEF_boot=1"
 if "%STOCK_MODE%"=="bench" set "DEF_profile=1"
 for %%c in (%STOCK_COMPONENTS%) do if not defined SW_%%c call set "SW_%%c=%%DEF_%%c%%"
 rem Name the configuration: release and bench differ in the profile only.

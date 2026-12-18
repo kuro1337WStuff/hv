@@ -85,6 +85,27 @@ int main(void)
       CHECK(put(&c,0x310,0) && put(&c,0x300,0x00400) && p->nmi==1 && get(&c,0x300,0x00400));
       /* EOI with nothing in service changes nothing. */
       CHECK(put(&c,0xb0,0) && put(&c,0xb0,0) && put(&c,0xb0,0) && get(&c,0x100,0) && get(&c,0x230,0x380022)); }
-    puts("stock xAPIC: SEC mask sequence, elapsed count, vector refusal, priority, PPR, self-IPI, NMI latch, requeue, IRR/ISR and EOI; no vCPU entry: PASS");
+    /* A request that only TPR masks: the candidate. It changes neither PPR,
+     * APR's task part, IRR nor ISR; stock_apic_take is the acknowledge of a
+     * vector the processor took once TPR allowed it, whatever TPR is by then,
+     * and it refuses what is not requested or not above the in-service class. */
+    { Board c={STOCK_XAPIC_COLD}; StockXapic *p=&c.apic; ns=0;
+      CHECK(put(&c,0xf0,0x1ff) && put(&c,0x80,0x5a) && put(&c,0x300,0x40051));
+      CHECK(!stock_apic_pending(p) && stock_apic_candidate(p)==0x51 && !stock_apic_accept(p,0x51));
+      CHECK(get(&c,0xa0,0x5a) && get(&c,0x80,0x5a) && get(&c,0x220,0x20000) && get(&c,0x120,0));
+      CHECK(put(&c,0x80,0x40) && stock_apic_pending(p)==0x51 && stock_apic_candidate(p)==0x51); /* same vector once unmasked */
+      CHECK(put(&c,0x80,0xf0) && !stock_apic_pending(p) && stock_apic_candidate(p)==0x51);      /* TPR 15 masks, it stays the candidate */
+      CHECK(!stock_apic_take(p,0x52) && !stock_apic_take(p,0x41) && !stock_apic_take(p,5) && !stock_apic_take(p,256));
+      CHECK(get(&c,0x220,0x20000) && get(&c,0x120,0));
+      CHECK(stock_apic_take(p,0x51) && get(&c,0x220,0) && get(&c,0x120,0x20000) && !stock_apic_take(p,0x51));
+      CHECK(get(&c,0xa0,0xf0) && put(&c,0x80,0x20) && get(&c,0xa0,0x50));                       /* in service: PPR as after any acceptance */
+      /* Same or lower class than the one in service: neither candidate nor takable. */
+      CHECK(put(&c,0x300,0x4005f) && put(&c,0x300,0x40042) && !stock_apic_candidate(p) && !stock_apic_take(p,0x5f) && !stock_apic_take(p,0x42));
+      CHECK(put(&c,0x300,0x40061) && stock_apic_candidate(p)==0x61 && stock_apic_pending(p)==0x61);
+      CHECK(put(&c,0xb0,0) && stock_apic_candidate(p)==0x61 && put(&c,0x80,0x60) && stock_apic_candidate(p)==0x61 && !stock_apic_pending(p));
+      /* A software-disabled APIC has no candidate. */
+      p->svr=0xff; CHECK(!stock_apic_candidate(p)); p->svr=0x1ff;
+      CHECK(stock_apic_take(p,0x61) && get(&c,0x130,2) && get(&c,0xa0,0x60)); }
+    puts("stock xAPIC: SEC mask sequence, elapsed count, vector refusal, priority, PPR, self-IPI, NMI latch, requeue, TPR-masked candidate and take, IRR/ISR and EOI; no vCPU entry: PASS");
     return 0;
 }

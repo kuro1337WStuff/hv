@@ -7,15 +7,16 @@
  * these builds and prints PASS:
  *
  *   cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\hv_config_test.c
- *   cl ... /DHV_BUILD_DEBUG=0 /DEXPECT_MASK=0x20 /DEXPECT_DEF=0x20 lab\tests\hv_config_test.c
- *   cl ... /DHV_BUILD_DEBUG=0 /DHV_DBG_NPT=1 /DHV_WITH_EXIT_PROFILE=1 /DEXPECT_MASK=0xa1 /DEXPECT_DEF=0x20 lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DEXPECT_MASK=0 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1 /DEXPECT_MASK=0x80 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DHV_DBG_NPT=1 /DHV_DBG_BOOT=1 /DEXPECT_MASK=0x21 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
  *   cl ... /DHV_DBG_CPU=0 /DHV_DBG_BOOT=0 /DEXPECT_MASK=0xdb /DEXPECT_DEF=0xff lab\tests\hv_config_test.c
  *
  * and this one must fail to compile, on the header's own #error:
  *
  *   cl ... /DHV_DBG_NPT=2 lab\tests\hv_config_test.c
  *
- * lab\tests\stock_image_strings_test.py --matrix runs all five. */
+ * lab\tests\stock_image_strings_test.py --matrix runs all six. */
 #include <stdio.h>
 #include "../../firmware/hv_config.h"
 

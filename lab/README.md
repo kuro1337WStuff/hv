@@ -271,8 +271,8 @@ The W01 pack command performs this structural readback automatically. For indepe
 | Preset | Compiler | Components on |
 |---|---|---|
 | `debug` | `/O1` | all |
-| `release` | `/O2` | `boot` only; no exit profile |
-| `bench` | `/O2` | `release` with the exit profile |
+| `release` | `/O2` | none |
+| `bench` | `/O2` | `profile` only |
 
 | Word | Meaning |
 |---|---|
@@ -286,7 +286,7 @@ Words may come in any order. An unknown word, a second fixture, `+NAME` with `-N
 | Component | Define | Serial lines and work it switches |
 |---|---|---|
 | `npt` | `HV_DBG_NPT` | `HV:SHADOW:*` (one line per execute fault the board resolves lazily: 4,271 of the 4,374 serial lines of one Windows boot of the debug image), `HV:PS:*`, `HV:PEIBA`, `HV:DCORE*`, `HV:MW:LV`, `HV:NPT:RETRY`, `HV:NPT:INTSHADOW` |
-| `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`. Not switched yet: these lines are in every image until their print sites are converted |
+| `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`, event counters and the exception log's opcode and stack walks. The code-byte reads that decide interrupted `INT1` delivery always run when due. |
 | `cpu` | `HV_DBG_CPU` | `HV:MSR:SAME`; the lines of injected faults `HV:MSR:UNLISTED`, `HV:MSR:DENIED`, `HV:XSETBV:UD`, `HV:SVM:UD`, `HV:VMMCALL:UD`, `HV:RDTSCP:UD` |
 | `fwcfg` | `HV_DBG_FWCFG` | `HV:FWCFG:ITEM`, `HV:RAMFBDIR`, `HV:RAMFB:*` |
 | `disk` | `HV_DBG_DISK` | `HV:DISK:*`, `HV:PCI:NOHANDLES`, `HV:NVME:*`, with the block-device listing and the three probe reads those lines report |
@@ -298,21 +298,23 @@ Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:S
 
 **Names.** The tag states the configuration, not the command line: `debug`, `release` or `bench` (release with the profile on is `bench`), then `-NAME-on` or `-NAME-off` for each component that differs from that name's defaults, in the order of the table, then the fixture, then `-smp1`. Outputs are `build\L1STOCKUEFI-<tag>.EFI`, `build\hv-l1-stock-uefi-<tag>.iso` and objects in `build\stock-uefi-<tag>\`. `debug profile-off` is `debug-profile-off`; `release +event +npt` in either order is `release-npt-on-event-on`.
 
-**Boot line.** The first serial line of every image states the same switches, each value as 16 hexadecimal digits:
+`release +profile` and `bench` name the same image; `bench -profile`, `release profile-off` and `release` also name one image. `release +boot` adds `-boot-on` to the tag; `release -boot` is already the default. A valid stock command removes the old EFI, map, ISO and build record for its tag before checking inputs. Use only a successful build with a matching record. A rejected argument does not start a rebuild.
+
+**Boot line.** After the outer-hypervisor check, the first serial line states the same switches, each value as 16 hexadecimal digits:
 
 ```text
-HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what the preset alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<fixture mode>:SMP=<0|1>
+HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<fixture mode>:SMP=<0|1>
 ```
 
-`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..20:DEF=..20`, `bench` `MASK=..A0:DEF=..20`.
+`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..00:DEF=..00`, `bench` `MASK=..80:DEF=..00`. `DEF` is the default for `HV_BUILD_DEBUG`, so `bench` shows profiling as an addition to `release`.
 
 **A fixture's evidence lines are component output.** `HV:EVT:*`, `HV:MSR:SAME`, `HV:NPT:INTSHADOW` and `HV:SHADOW:F=` are printed by the board, behind `event`, `cpu` and `npt`. The fixture guests print their own `EVENT:` lines through the emulated UART, in every image, and a fixture's verdict is its `EVENT:FIXTURE:...PASS` or `FAIL` line: it does not depend on the board's lines. A record that needs the board's lines uses `debug`, or `release +event +cpu +npt`. The stop of `event-fixture-negative` (`HV:UNH:...` and `HV:STOCK:STOP:MSR WRITE REFUSED`) is in every image.
 
-**Checks.** `python lab\tests\stock_image_strings_test.py` runs the rules on synthetic images; given `build\L1STOCKUEFI-<tag>.EFI` files it checks each against its name and prints its `HV:CFG` line; `--matrix` builds every preset with every single switch flipped in a scratch directory, checks each image, and runs `lab\tests\hv_config_test.c`.
+**Checks.** `python lab\tests\stock_image_strings_test.py` runs the rules on synthetic images. Given `build\L1STOCKUEFI-<tag>.EFI` files, it checks their strings against their names and prints the expected `HV:CFG` lines. `--matrix` builds every preset with each single switch flipped, fixtures and SMP in a scratch directory. It checks images and records, refused commands, stale outputs, the configuration header and event fixture callers with diagnostics on and off. It cannot observe serial output from a boot.
 
 ### Stock board: event-delivery fixture (opt-in build)
 
-`firmware\build.cmd l1-stock-uefi debug event-fixture` builds `build\hv-l1-stock-uefi-debug-event-fixture.iso`. The board, its exit handlers, intercepts and nested page table policy are those of the default image. Only the cold guest differs: [`event_fixture.h`](../firmware/event_fixture.h) loads the fixed guest [`event_guest.asm`](../firmware/event_guest.asm) into the board's private DRAM and starts the vCPU there, in 64-bit mode at CPL 0, instead of at the OVMF reset vector. No OVMF or Windows code runs. Without the third argument the build is the default image. The build refuses the fixture together with `HV_STOCK_SMP=1`.
+`firmware\build.cmd l1-stock-uefi debug event-fixture` builds `build\hv-l1-stock-uefi-debug-event-fixture.iso`. The board, its exit handlers, intercepts and nested page table policy are those of the default image. Only the cold guest differs: [`event_fixture.h`](../firmware/event_fixture.h) loads the fixed guest [`event_guest.asm`](../firmware/event_guest.asm) into the board's private DRAM and starts the vCPU there, in 64-bit mode at CPL 0, instead of at the OVMF reset vector. No OVMF or Windows code runs. The guest takes as many pages as its assembled size needs. The board admits a page for execution at its first fetch and refuses that with `RFLAGS.TF` set, so each guest first executes one `RET` in every page that holds its code (one `HV:SHADOW:F=` line each, before the first `EVENT:FIXTURE:` line); a guest with 4096 bytes of code without such a touch point, or one that would not end inside its 2 MiB block, does not assemble (`EVENT FIXTURE TOUCH GAP`, `EVENT FIXTURE BLOB TOO LARGE`). Without the third argument the build is the default image. The build refuses the fixture together with `HV_STOCK_SMP=1`.
 
 The guest prints on the board's COM1, so its `EVENT:FIXTURE:` lines share the serial log with the hypervisor's `HV:` lines. It rewrites `APIC_BASE` with the value it read. It then raises four events whose delivery takes a nested page fault on the first push of the interrupt frame. Before each event it executes the `RET` at the start of a fresh page, which the stock policy then keeps read+execute and not writable, and points `RSP` at the end of that page. The fault leaves `EXITINTINFO` valid, the ordinary page owner makes the page writable, and the event layer has to finish the delivery: by letting `INT 41h` (type 4) and `INT3` (type 3, vector 3) execute again, by injecting the intercepted `#UD` again (type 3), and by injecting the xAPIC timer vector it had armed as a virtual interrupt (type 0). The board does not intercept `#BP`, so the `INT3` is the processor's own delivery. The manual has no sentence for the `RIP` saved when a nested page fault interrupts it (§15.12 speaks of an intercept caused by the instruction); a nested SVM implementation saved the `INT3` itself ([trial 233](../journal/trials/233.md)). Each handler must run exactly once with the expected return `RIP` and stack. NMI (type 2) is not covered.
 
@@ -330,6 +332,14 @@ The last part is three guest page faults. The board intercepts neither `#PF` nor
 
 `BP-PF` is the case that reflecting `#BP` from the hypervisor would fail: a `#BP` injected at an advanced `RIP` makes the `#PF` return past the `INT3`, the breakpoint is lost, and the guest prints `PF:FAIL` with `RIP=<bp-pf + 1>` and `DELIVER:FAIL:COUNT=0000000000000000:CASE=BP-PF`. A `#PF` that no case asked for ends the run with `EVENT:FIXTURE:FAIL:TRAP:S0=<error code>:S1=<RIP>:S2=<CS>`.
 
+Between STEP and the page faults the guest runs the TPR case. With `V_INTR_MASKING`, `MOV` to and from `CR8` normally accesses the processor's virtual TPR directly (§15.21.2). The event layer offers a vector masked only by task priority as `V_IRQ` with its priority, so the processor can take it when the guest lowers `CR8` (§15.21.4; see [stock_event.h](../firmware/stock_event.h)).
+
+The guest writes `CR8` = 4, the class of its timer vector `42h`, and must read 4 back from `CR8` and `40h` from the xAPIC TPR. It then stores `45h` to the xAPIC TPR and writes `CR8` = 4 again. The virtual TPR cannot carry the sub-class, so the board intercepts `CR8` writes while one is set (EXITCODE 18h). This write must clear it (§16.6.4), which the guest checks by reading `40h` from the xAPIC TPR.
+
+The guest starts the one-shot timer with `IF` = 1 and reads `IRR` until the vector is requested; the vector must then be absent from `ISR`, the handler must not have run and `PPR` must read `40h`. It writes `CR8` = 0 and the handler must run once with the byte after that `MOV` as return `RIP`; afterwards `IRR` and `ISR` no longer hold the vector and `CR8` reads 0. The stack of this case is writable, so no exit belongs to the delivery. The hypervisor learns that the processor took the vector at the next exit, the handler's EOI store, and prints `HV:EVT:TPR:TAKEN:V=<vector>:EX=<EXITCODE>:TPR=<V_TPR>:RIP=<rip>` for the first eight vectors taken this way.
+
+A second case, TPR-NPF, repeats the raise, the wait and the lowering on an armed page, so that the delivery the processor started is interrupted by a nested page fault: the event layer must then accept the vector and inject it again, once. The manual names no feature flag for the virtual TPR, so whether a processor or an outer hypervisor implements it this way is what these cases are booted for; run this image before any other image of the same revision on a platform.
+
 **Interrupted `INT1`.** The manual has no sentence for the `RIP` saved when the delivery of an `INT1` is interrupted. §15.12.2 puts it after the instruction for a trap-type `#DB`; a nested SVM implementation reported the `INT1` itself, and re-injecting the `#DB` at that `RIP` ran the handler twice ([trial 229](../journal/trials/229.md), run 4). The event layer therefore decides at each such exit (`stock_event_int1`, [`stock_event.h`](../firmware/stock_event.h)). An interrupted exception with vector 1 that the board did not inject, from an entry that intercepted `#DB`, can only be the `#DB` of an `INT1`, because every other `#DB` would have caused EXITCODE 41h instead (§15.12.2). The hypervisor then reads the two code bytes around the saved `RIP` and prints `HV:EVT:INT1:<word>:RIP=<saved RIP>:PREV=<byte before>:AT=<byte at>`:
 
 | Word | Bytes | Meaning | Action |
@@ -342,7 +352,7 @@ The last part is three guest page faults. The board intercepts neither `#PF` nor
 
 Only `REEXEC` changes what the board did before. The other four can still deliver one `#DB` too many where the instruction had not retired. None loses one when a nested page fault interrupted the delivery, which is the only kind the fixture produces. A delivery interrupted by an intercepted exception instead is an open limit that has not been observed: the event layer then delivers the new exception and drops the queued `#DB` as regenerated by re-execution, which is wrong for an `INT1` that had retired and for a single-step trap, so that `#DB` is lost.
 
-A passing run contains these lines in this order, with other `HV:` lines between them:
+A passing `debug` run contains these lines in this order, with other `HV:` lines between them:
 
 ```text
 HV:EVT:FIXTURE:MODE=0000000000000001:RIP=...:BYTES=...:TRAP=...
@@ -368,6 +378,15 @@ EVENT:FIXTURE:SITES:STEP=<step>
 HV:EXC=0000000000000001:RIP=<step + 1>:...:DR6=00000000FFFF4FF0:...
 EVENT:FIXTURE:DR6:OK:CASE=STEP:DR6=00000000FFFF4FF0
 EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP
+EVENT:FIXTURE:SITES:TPR=<tpr>:TPR-NPF=<tpr-npf>
+EVENT:FIXTURE:TPR:RAISE:OK:CR8=0000000000000004:APIC=0000000000000040:SUB=0000000000000040
+EVENT:FIXTURE:TPR:MASKED:OK:COUNT=0000000000000000:IRR=0000000000000004:ISR=0000000000000000:PPR=0000000000000040
+HV:EVT:TPR:TAKEN:V=0000000000000042:EX=0000000000000400:TPR=0000000000000000:RIP=...
+EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=TPR
+EVENT:FIXTURE:TPR:AFTER:OK:COUNT=0000000000000001:IRR=0000000000000000:ISR=0000000000000000:CR8=0000000000000000
+HV:EVT:TPR:TAKEN:V=0000000000000042:EX=0000000000000400:TPR=0000000000000000:RIP=<tpr-npf + 4>
+HV:EVT:ID:EX=0000000000000400:EI=........80000042:Q=0000000080000042:RIP=<tpr-npf + 4>
+EVENT:FIXTURE:REINJECT:OK:COUNT=1:CASE=TPR-NPF
 EVENT:FIXTURE:SITES:PF=<pf>:PF-NPF=<pf-npf>:BP-PF=<bp-pf>:BAD=<bad>
 EVENT:FIXTURE:PF:OK:CASE=PF:COUNT=0000000000000001:RIP=<pf>:RSP=...:ERR=0000000000000002:CR2=<bad>
 HV:EVT:ID:EX=0000000000000400:EI=0000000280000B0E:Q=0000000280000B0E:RIP=<pf-npf>
@@ -378,24 +397,26 @@ EVENT:FIXTURE:PASS
 HV:STOCK:STOP:GUEST HLT
 ```
 
+Each TPR case needs its `HV:EVT:TPR:TAKEN` line, two in the run, with `EX=0000000000000400` and `TPR=0`: without it the vector was not delivered through the offer. The first is reported at the handler's EOI store, and between `SITES:TPR` and `TPR:AFTER` there must be no `HV:EVT:ID` line; the second is reported at the nested page fault that interrupted the delivery and is followed by its `HV:EVT:ID` line. In the exit profile that a profile-on image prints at the stop, the whole run must have no row `HV:XPROF:K=0000000000000008` (CR8 read), the row `HV:XPROF:K=0000000000000018:N=0000000000000001` (the one CR8 write after the sub-class store), and `HV:XPROF:FAST:N=0000000000000000:C=0000000000000000`: of the guest's six `MOV` to `CR8` and two from it, five and two caused no exit. `TPR:RAISE:FAIL` with `SUB=45` means the intercepted write did not clear the sub-class. `TPR:RAISE:FAIL` with `APIC=0` means the processor did not write the virtual TPR back to the VMCB; `TPR:MASKED:FAIL` with `COUNT=1` that it took the vector against the virtual TPR; `DELIVER:FAIL:COUNT=0...:CASE=TPR` that lowering `CR8` did not deliver it, and a `RIP` one byte past `WANT` that it was delivered an instruction late. `HV:STOCK:STOP:VIRTUAL INTERRUPT NOT REQUESTED` means the processor took a vector the xAPIC model no longer requested, and `HV:STOCK:STOP:VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET` that `EXITINTINFO` reported the offered vector while `V_IRQ` was still set, against §15.21.4.
+
 `HV:MSR:SAME` is the hypervisor's record of a `WRMSR` it accepted because the value equals the row's fixed value in the MSR contract (`APIC_BASE` today). It prints the MSR, the count so far and the guest `RIP` for the first four such writes of a run, in every `l1-stock-uefi` build, so a Windows boot that rewrites `APIC_BASE` shows it too.
 
-Both halves are needed. An `EVENT:FIXTURE:REINJECT:OK` line without its `HV:EVT:ID` line means the delivery was not interrupted, so nothing was re-injected; the guest cannot see that. The reverse holds for the first `INT1`: between the `SITES:ICEBP` line and `DELIVER:OK` there must be no `HV:EVT:ID` line, no `HV:EXC=0000000000000001` line and no stop. An `HV:UNH:UNREQUESTED:...:K=VMEXIT_ICEBP` stop there means the outer hypervisor reported the intercept although it was not requested. The page-fault part has the same rule: the only `HV:EVT:ID` line after `SITES:PF` is the one of PF-NPF, and the log has no `HV:EXC=000000000000000E`, `HV:EXC=0000000000000003` or `HV:EXC=0000000000000004` line anywhere. A stop `HV:STOCK:STOP:EXIT NOT IN INTERCEPT POLICY` with `EX=000000000000004E`, `43` or `44` means the outer hypervisor reported an exception intercept the board did not request.
+Both halves are needed. An `EVENT:FIXTURE:REINJECT:OK` line without its `HV:EVT:ID` line means the delivery was not interrupted, so nothing was re-injected; the guest cannot see that. `EVENT:FIXTURE:PASS` alone does not show that `CR8` stayed out of the exit path either: that is the `HV:EVT:TPR:TAKEN` lines and the profile rows above. The reverse holds for the first `INT1`: between the `SITES:ICEBP` line and `DELIVER:OK` there must be no `HV:EVT:ID` line, no `HV:EXC=0000000000000001` line and no stop. An `HV:UNH:UNREQUESTED:...:K=VMEXIT_ICEBP` stop there means the outer hypervisor reported the intercept although it was not requested. The page-fault part has the same rule: the only `HV:EVT:ID` line after `SITES:PF` is the one of PF-NPF, and the log has no `HV:EXC=000000000000000E`, `HV:EXC=0000000000000003` or `HV:EXC=0000000000000004` line anywhere. A stop `HV:STOCK:STOP:EXIT NOT IN INTERCEPT POLICY` with `EX=000000000000004E`, `43` or `44` means the outer hypervisor reported an exception intercept the board did not request.
 
 The BP line is the one for a saved `RIP` at the `INT3`, as observed in trial 233. A platform that saved the address after it would lose that `#BP`, because nothing is injected, and the guest prints `EVENT:FIXTURE:REINJECT:FAIL:COUNT=0000000000000000:CASE=BP`.
 
-The two ICEBP-NPF lines above are the ones for a saved `RIP` at the `INT1`. Where the saved `RIP` follows the `INT1`, they read `HV:EVT:INT1:RETIRED:RIP=<icebp-npf + 1>:PREV=00000000000000F1:AT=...` and `HV:EVT:ID:...:Q=0000000080000301:RIP=<icebp-npf + 1>`; the guest's lines are the same in both. The STEP case needs its `HV:EXC=0000000000000001` line: without it the trap was not intercepted, and the reasoning above about which vector 1 exceptions can be delivered does not hold on that platform. The upper half of `EI` is undefined when the event has no error code. A failed part prints `EVENT:FIXTURE:REINJECT:FAIL:COUNT=...`, `EVENT:FIXTURE:DELIVER:FAIL:COUNT=...`, `EVENT:FIXTURE:DR6:FAIL:...`, `EVENT:FIXTURE:PF:FAIL:CASE=...` or `EVENT:FIXTURE:APICBASE:SAME:FAIL:...` and the run ends with one `EVENT:FIXTURE:FAIL:<part>` line per failed part instead of `EVENT:FIXTURE:PASS`. All lines are listed at the top of `event_guest.asm`.
+The two ICEBP-NPF lines above are the ones for a saved `RIP` at the `INT1`. Where the saved `RIP` follows the `INT1`, they read `HV:EVT:INT1:RETIRED:RIP=<icebp-npf + 1>:PREV=00000000000000F1:AT=...` and `HV:EVT:ID:...:Q=0000000080000301:RIP=<icebp-npf + 1>`; the guest's lines are the same in both. The STEP case needs its `HV:EXC=0000000000000001` line: without it the trap was not intercepted, and the reasoning above about which vector 1 exceptions can be delivered does not hold on that platform. The upper half of `EI` is undefined when the event has no error code. A failed part prints `EVENT:FIXTURE:REINJECT:FAIL:COUNT=...`, `EVENT:FIXTURE:DELIVER:FAIL:COUNT=...`, `EVENT:FIXTURE:DR6:FAIL:...`, `EVENT:FIXTURE:TPR:<RAISE|MASKED|AFTER>:FAIL:...`, `EVENT:FIXTURE:PF:FAIL:CASE=...` or `EVENT:FIXTURE:APICBASE:SAME:FAIL:...` and the run ends with one `EVENT:FIXTURE:FAIL:<part>` line per failed part instead of `EVENT:FIXTURE:PASS`. All lines are listed at the top of `event_guest.asm`.
 
 `firmware\build.cmd l1-stock-uefi debug event-fixture-negative` builds `build\hv-l1-stock-uefi-debug-event-fixture-negative.iso`. Its guest only writes `APIC_BASE` with the enable bit cleared, which the board must refuse. Expected: `HV:EVT:FIXTURE:MODE=0000000000000002:...`, `EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE`, then `HV:UNH:EX=000000000000007C:...:RCX=000000000000001B:RAX=00000000FEE00100:K=VMEXIT_MSR` and `HV:STOCK:STOP:MSR WRITE REFUSED`. `EVENT:FIXTURE:FAIL:NEGATIVE` means the write was accepted. This image never prints `EVENT:FIXTURE:PASS`.
 
-Two host controls run without a VM. `lab/tests/event_fixture_test.c` drives the image builder and the firmware's own owners on authored exits: refused builder input, the guest's tables as the board walks them, the per-entry control check, the fetch and write faults of a trap page, the event layer's answer to each interrupted delivery, and the board's handling of the guest's xAPIC stores, COM1 bytes and `APIC_BASE` writes. Build it alone, or with the assembled guest as data:
+Two host controls run without a VM. `lab/tests/event_fixture_test.c` drives the image builder and the firmware's own owners on authored exits: refused builder input, the guest's tables as the board walks them, the per-entry control check, the fetch and write faults of a trap page, the event layer's answer to each interrupted delivery, the offer and acceptance of the vector of the TPR case with no `CR8` intercept in any entry, and the board's handling of the guest's xAPIC stores and loads, COM1 bytes and `APIC_BASE` writes. Build it alone, or with the assembled guest as data:
 
 ```powershell
 cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\event_fixture_test.c
 cl /nologo /std:c11 /O2 /W4 /WX /TC /DEVENT_FIXTURE_BLOB lab\tests\event_fixture_test.c /link build\stock-uefi-debug-event-fixture\event_guest.obj
 ```
 
-`lab/tests/event_fixture_replay.py` executes the assembled guest under Unicorn 2.1.4 on the image that second build writes, with a model of the board's page rights, devices and event delivery. It checks the serial lines above and that the guest's verdict fails when the model loses an event, delivers one twice, takes the timer vector at the `HLT`, completes the interrupted `INT1` with the address of the `INT1`, changes `DR6` at the `INT1`, takes the single-step trap before the stepped instruction or with another `DR6` bit, never delivers a page fault, delivers it with a wrong error code, `CR2` or `RSP`, delivers one no case asked for, returns past the `INT3` after the page fault inside its delivery, changes `APIC_BASE` or accepts the cleared enable bit:
+`lab/tests/event_fixture_replay.py` executes the assembled guest under Unicorn 2.1.4 on the image that second build writes, with a model of the board's page rights, devices and event delivery. It checks the serial lines above and that the guest's verdict fails when the model loses an event, delivers one twice, takes the timer vector at the `HLT`, completes the interrupted `INT1` with the address of the `INT1`, changes `DR6` at the `INT1`, takes the single-step trap before the stepped instruction or with another `DR6` bit, never delivers a page fault, delivers it with a wrong error code, `CR2` or `RSP`, delivers one no case asked for, returns past the `INT3` after the page fault inside its delivery, changes `APIC_BASE` or accepts the cleared enable bit, lets `CR8` and the xAPIC TPR disagree, keeps the sub-class across a `MOV` to `CR8`, shows a masked vector in service, or takes it while masked, late, twice or never:
 
 ```powershell
 .\event_fixture_test.exe --image build\event_fixture.img

@@ -20,8 +20,8 @@
  * | HV_DBG_COUNTERS       | counters  | per-run IOIO / NPF / retired-instruction counters         |
  * | HV_WITH_EXIT_PROFILE  | profile   | exit-cost profile (stock_exit_profile.h)                  |
  *
- * HV_DBG_BOOT is on in both defaults: its lines are printed before the guest
- * runs and cost nothing afterwards.
+ * Release selects no components. Bench is release with just the exit
+ * profile enabled; both have HV_BUILD_DEBUG=0.
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
@@ -72,7 +72,7 @@
 #define HV_DBG_DISK HV_BUILD_DEBUG
 #endif
 #ifndef HV_DBG_BOOT
-#define HV_DBG_BOOT 1
+#define HV_DBG_BOOT HV_BUILD_DEBUG
 #endif
 #ifndef HV_DBG_COUNTERS
 #define HV_DBG_COUNTERS HV_BUILD_DEBUG
@@ -103,9 +103,9 @@ enum {
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile)
-/** What HV_BUILD_DEBUG alone would have selected; MASK != DEF shows the
- * switches that were set on their own. */
-#define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : HvCfgBoot)
+/** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
+ * in bench, whether selected by name or by `release +profile`. */
+#define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)
 
 /** Fields of the `HV:CFG` line that the build supplies. HV_CFG_OPT is the
  * compiler's optimisation level as build.cmd chose it (1 = /O1, 2 = /O2;

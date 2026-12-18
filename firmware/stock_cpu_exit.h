@@ -77,17 +77,20 @@ static inline int stock_cpu_controls(UINT8 *vmcb, UINT32 vector5)
 
 /** Cheap per-entry check that the control area still equals the policy.
  * vector5 is the immutable result of BSP admission. The exception vector
- * may lack the one bit stock_exit_inject dropped for this entry. VMCB 060h
- * and the VINTR / IRET bits of vector 3 belong to the guest event layer:
- * they must have a legal shape and equal what `events` requested for this
- * entry (stock_event_entry_legal); every other bit of vector 3 is the
- * policy table's. Call after stock_event_enter(). Caller separately owns
- * the NPT, full-flush policy, XSAVE and backing. */
+ * may lack the one bit stock_exit_inject dropped for this entry. VMCB 060h,
+ * the VINTR / IRET bits of vector 3 and the CR8-write bit of vector 0
+ * belong to the guest event layer: they must have a legal shape and equal
+ * what `events` requested for this entry (stock_event_entry_legal,
+ * stock_event_cr_legal); every other bit of vectors 0 and 3 is the policy
+ * table's, and the CR8-read bit is never set. Call after
+ * stock_event_enter(). Caller separately owns the NPT, full-flush policy,
+ * XSAVE and backing. */
 _Static_assert(!(STOCK_POLICY_VECTOR3&STOCK_EVENT_DYNAMIC_INTERCEPTS),"VINTR and IRET intercepts are per-entry, not policy rows");
+_Static_assert(!(STOCK_POLICY_VECTOR0&(StockEvtCr8ReadIntercept|StockEvtCr8WriteIntercept)),"CR8 is the processor's V_TPR, not a policy row");
 static inline int stock_cpu_controls_ready(UINT8 *vmcb, UINT32 vector5, const StockEvents *events)
 {
     return vmcb && events && !(vector5&~STOCK_POLICY_VECTOR5_GATED) && (!(vector5&1) || (vector5&16)) &&
-           FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 &&
+           stock_event_cr_legal(events,FIELD(UINT32,0),STOCK_POLICY_VECTOR0) && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 &&
            FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2 & ~(stock_inject_vec<32u ? (1u<<stock_inject_vec) : 0u)) &&
            stock_event_entry_legal(events,FIELD(UINT64,IntControl),FIELD(UINT32,Intercepts),STOCK_POLICY_VECTOR3) &&
            FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==vector5 &&
@@ -169,7 +172,7 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14])
  *   row alone skips stock_cpu_insn_gate.
  * - Vmcb / Slot / Const rows: read the backing value; write per the row.
  *   An accepted write of a Same row's own value changes no guest state and
- *   is counted in bank->same_writes, with the MSR in bank->same_msr.
+ *   with HV_DBG_CPU is counted in same_writes, with the MSR in same_msr.
  * - EFER: SVME is hidden; only LME, NXE and SCE may be requested, LMA must
  *   match and LME may not change under paging; a change flushes the TLB.
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
@@ -221,7 +224,7 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
     }
     if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
     if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==row->value) {
-        ++bank->same_writes; bank->same_msr=msr;
+        HV_LOG_CPU( ++bank->same_writes; bank->same_msr=msr; );
         return stock_exit_advance();
     }
     if (row->write!=StockMsrWriteStore || row->backing==StockMsrConst)
@@ -241,10 +244,15 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], UI
     return stock_exit_advance();
 }
 
-/** MOV CR exits the policy requests (APM vol. 2 §15.8.1: EXITINFO1 bits
+/** MOV CR exits the board requests (APM vol. 2 §15.8.1: EXITINFO1 bits
  * 3:0 = GPR number, bit 63 = MOV CR).
- * - CR8 read 08h / write 18h, 64-bit code only: the guest TPR is the board
- *   xAPIC TPR `*tpr` (bits 7:4); physical CR8 is never touched.
+ * - CR8 write 18h, 64-bit code only. Requested per entry by the guest
+ *   event layer while the board xAPIC TPR `*tpr` has a nonzero sub-class
+ *   (stock_event.h): the write sets TPR[7:4] and clears TPR[3:0] (§16.6.4);
+ *   the next entry loads V_TPR from it. A CR8 write in any other state, and
+ *   every CR8 read, is the processor's own access to V_TPR (§15.21.2) and
+ *   never exits; a CR8 read that arrives here was not requested and is
+ *   refused like any other CR code.
  * - CR4 write 14h: pre-effect; the value must stay inside STOCK_CPU_CR4 and
  *   keep PAE under long mode, else the exit is refused. A change flushes
  *   the TLB. The host CR4 is not loaded.
@@ -253,11 +261,14 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], UI
 static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT32 *tpr)
 {
     UINT64 code=FIELD(UINT64,ExitCode);
-    if (code==0x08 || code==0x18) {
+    if (code==0x18) {
         if (!(FIELD(UINT16,Cs+2)&0x200)) return stock_exit_terminal("CR8 OUTSIDE LONG MODE","UNH");
-        volatile UINT64 *reg=stock_cpu_gpr(vmcb,frame,(unsigned)(FIELD(UINT64,Info1)&15));
-        if (code==0x08) *reg=(*tpr>>4)&0xf;
-        else *tpr=((UINT32)*reg&0xf)<<4;
+        UINT64 value=*stock_cpu_gpr(vmcb,frame,(unsigned)(FIELD(UINT64,Info1)&15));
+        /* Bits 63:4 are MBZ (§8.5.2). A processor checks that before the
+         * intercept (Table 15-7: all normal exception checks take
+         * precedence for MOV CRn), so this is for a host that does not. */
+        if (value>>4) return stock_exit_inject_gp0("CR8:GP");
+        *tpr=(UINT32)value<<4;
         return stock_exit_advance();
     }
     if (code!=0x14) return stock_exit_terminal("CR ACCESS WITHOUT HANDLER","UNH");

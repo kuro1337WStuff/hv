@@ -43,8 +43,11 @@ int main(void)
     UINT64 rax, r10;
     struct { UINT64 last_clock; } run = { 0 };
     CHECK(establish(HV_WIRE_CLASS_DIAG));
-    /* Compiled out: slot 33 is consumed and REJECTED, as before the feature. */
-    CHECK(wire33(1, 1, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED && rax == HV_WIRE_FAILURE);
+    /* A valid layout-2 request must hit the compiled-out path too, not
+     * just an old client that the profile could reject for its version. */
+    CHECK(wire33(STOCK_XPROF_OP_LATCH_TOTAL, 2, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED && rax == HV_WIRE_FAILURE);
+    CHECK(session.next_seq == 1);
+    CHECK(wire33(STOCK_XPROF_OP_LATCH_TOTAL, 1, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED && rax == HV_WIRE_FAILURE);
     CHECK(session.next_seq == 1);
     STOCK_XPROF_ENTER(&run); STOCK_XPROF_EXIT(0x72); STOCK_XPROF_STOP();
     (void)run;
@@ -67,12 +70,9 @@ static void stock_uart_hex(UINT64 v)
     stock_uart(b);
 }
 
-/* Simulated run loop state. sim_fast is the entry stub's report for the
- * entry in progress: zero unless a test fills it before the exit. */
+/* Simulated run loop state. */
 static UINT64 tsc, ref;
 static UINT64 want_count[STOCK_XPROF_KINDS + 1], want_cycles[STOCK_XPROF_KINDS + 1];
-static StockSwitchFast sim_fast;
-static StockSwitchFast stock_switch_fast; /* same name as the firmware's (stock_switch.h): STOCK_XPROF_EXIT reads it */
 
 static void sim_enter(void)
 {
@@ -83,15 +83,13 @@ static void sim_enter(void)
         stock_xprof_resume(&stock_exit_profile, tsc);
     }
 }
-/* @guest ticks pass between entry and the exit with @code that reaches C
- * (sim_fast says how much of that the stub spent on CR8 exits it retired
- * itself), then L1 handles the exit for @host ticks */
+/* @guest ticks pass between entry and the exit with @code, then L1 handles
+ * the exit for @host ticks */
 static void sim_exit_begin(UINT64 code, UINT64 guest)
 {
     tsc += guest; ref += guest / 250;
     ++stock_wire_stats.exits;
-    stock_xprof_exit(&stock_exit_profile, code, tsc, &sim_fast);
-    memset(&sim_fast, 0, sizeof sim_fast); /* as the stub does at its next entry */
+    stock_xprof_exit(&stock_exit_profile, code, tsc);
 }
 static void sim_exit(UINT64 code, UINT64 guest, UINT64 host)
 {
@@ -126,7 +124,6 @@ static void reset(void)
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     memset(&session, 0, sizeof session);
     memset(want_count, 0, sizeof want_count); memset(want_cycles, 0, sizeof want_cycles);
-    memset(&sim_fast, 0, sizeof sim_fast);
     tsc = 1000000; ref = 5000; out_len = 0; out[0] = 0;
     sim_enter(); /* first guest entry */
 }
@@ -186,7 +183,7 @@ static int test_sum_and_overflow(void)
     for (unsigned i = 0; i < 300000; ++i) {
         UINT64 code = (i & 3) == 3 ? lcg() : codes[lcg() % (sizeof codes / sizeof codes[0])];
         t += 11; ++total;
-        stock_xprof_exit(&box.p, code, t, 0);
+        stock_xprof_exit(&box.p, code, t);
         if (!in_table(code)) { ++overflow; last_overflow = code; }
         t += 5;
         stock_xprof_enter(&box.p, t, &r);
@@ -220,26 +217,26 @@ static int test_saturation(void)
     CHECK(stock_xprof_sub(3, 4) == 0 && stock_xprof_sub(9, 4) == 5);
     /* cycles: two intervals of 2^63 + 5 would wrap to 10 */
     stock_xprof_enter(&p, 0, &r);
-    stock_xprof_exit(&p, 0x72, 1, 0);
+    stock_xprof_exit(&p, 0x72, 1);
     stock_xprof_enter(&p, 1 + (1ull << 63) + 5, &r);
     CHECK(p.live.kind[0x72].cycles == (1ull << 63) + 5);
-    stock_xprof_exit(&p, 0x72, 1 + (1ull << 63) + 5, 0);
+    stock_xprof_exit(&p, 0x72, 1 + (1ull << 63) + 5);
     p.exit_tsc = 0; /* same span again without needing a 2^64 clock */
     stock_xprof_enter(&p, (1ull << 63) + 5, &r);
     CHECK(p.live.kind[0x72].cycles == ~0ull && p.live.host_cycles == ~0ull);
-    stock_xprof_exit(&p, 0x72, (1ull << 63) + 6, 0);
+    stock_xprof_exit(&p, 0x72, (1ull << 63) + 6);
     stock_xprof_enter(&p, (1ull << 63) + 7, &r);
     CHECK(p.live.kind[0x72].cycles == ~0ull && p.live.host_cycles == ~0ull); /* stays pinned */
     /* count */
     p.live.kind[0x7b].count = ~0ull - 1;
-    stock_xprof_exit(&p, 0x7b, (1ull << 63) + 8, 0); stock_xprof_enter(&p, (1ull << 63) + 9, &r);
+    stock_xprof_exit(&p, 0x7b, (1ull << 63) + 8); stock_xprof_enter(&p, (1ull << 63) + 9, &r);
     CHECK(p.live.kind[0x7b].count == ~0ull);
-    stock_xprof_exit(&p, 0x7b, (1ull << 63) + 10, 0); stock_xprof_enter(&p, (1ull << 63) + 11, &r);
+    stock_xprof_exit(&p, 0x7b, (1ull << 63) + 10); stock_xprof_enter(&p, (1ull << 63) + 11, &r);
     CHECK(p.live.kind[0x7b].count == ~0ull);
     /* a TSC that runs backwards adds nothing and is counted */
     memset(&p, 0, sizeof p);
     stock_xprof_enter(&p, 1000, &r);
-    stock_xprof_exit(&p, 0x400, 900, 0);         /* guest interval backwards */
+    stock_xprof_exit(&p, 0x400, 900);         /* guest interval backwards */
     CHECK(p.live.guest_cycles == 0 && p.live.tsc_backward == 1);
     stock_xprof_enter(&p, 800, &r);              /* host interval backwards */
     CHECK(p.live.kind[stock_xprof_kind(0x400)].cycles == 0 && p.live.host_cycles == 0 && p.live.tsc_backward == 2);
@@ -458,86 +455,49 @@ static int test_serial(void)
     return 0;
 }
 
-/* The entry stub's CR8 loop (stock_switch.asm): the exits it retires are a
- * row of their own, their cycles leave guest time, and the count of exits
- * that reach C does not move. Dropping the row breaks the tiling. */
-static int test_fast_path(void)
+/* The fast-path row is empty: the entry stub retires no exit, so every exit
+ * is in a row, a CR8 exit that reaches C (18h, intercepted for a TPR
+ * sub-class) included, and host + guest + serial tile the window alone. The
+ * two meta fields and the serial line stay in layout 2 and read zero. */
+static int test_fast_row_empty(void)
 {
     StockXprofRow rows[STOCK_XPROF_KINDS];
-    UINT64 meta[STOCK_XPROF_META_COUNT], rax, guest = 0, host = 0, fast = 0, retired = 0, m[10], n = 0, c = 0, r = 0;
+    UINT64 meta[STOCK_XPROF_META_COUNT], rax, guest = 0, host = 0, m[10];
     UINT32 row_count = 0;
     const char *line;
-    StockExitProfile p;
-    StockSwitchFast report;
 
     reset();
     CHECK(establish(HV_WIRE_CLASS_DIAG));
-    /* a full batch before the window: it must stay out of the delta */
-    sim_fast.retired = 1023; sim_fast.cycles = 4000;
-    sim_exit(0x7b, 5000, 80);
+    sim_exit(0x7b, 5000, 80); /* before the window: stays out of the delta */
     CHECK(sim_wire(STOCK_XPROF_OP_MARK, STOCK_XPROF_LAYOUT, 0, &rax));
     for (unsigned i = 0; i < 2000; ++i) {
-        UINT64 batch = i % 5 ? i % 1024 : 0, in_stub = batch * 37, span = in_stub + 900 + i;
-        sim_fast.retired = batch; sim_fast.cycles = in_stub;
-        sim_exit(i & 1 ? 0x7b : 0x400, span, 60);
-        guest += span - in_stub; host += 60; fast += in_stub; retired += batch;
+        sim_exit(i & 1 ? 0x7b : 0x400, 900 + i, 60);
+        guest += 900 + i; host += 60;
     }
-    /* 1023 retired, then the 1024th CR8 exit of the batch is the one C sees */
-    sim_fast.retired = 1023; sim_fast.cycles = 1023 * 50;
-    sim_exit(0x18, 1023 * 50 + 10, 6);
-    guest += 10; host += 6; fast += 1023 * 50; retired += 1023;
-    CHECK(retired > 100 * 2001 && fast); /* far more exits retired in the stub than reach C */
+    sim_exit(0x18, 10, 6);
+    guest += 10; host += 6;
     CHECK(stock_xprof_client_read(client_call, 0, 1, rows, STOCK_XPROF_KINDS, &row_count, meta) == StockXprofClientOk);
-    CHECK(meta[STOCK_XPROF_META_FAST_COUNT] == retired && meta[STOCK_XPROF_META_FAST_CYCLES] == fast);
-    /* exits that reach C: 2001, whatever the stub retired; the fast row is in no kind */
+    CHECK(meta[STOCK_XPROF_META_FAST_COUNT] == 0 && meta[STOCK_XPROF_META_FAST_CYCLES] == 0);
     CHECK(meta[STOCK_XPROF_META_TOTAL_EXITS] == 2001 && meta[STOCK_XPROF_META_SUM_COUNTS] == 2001);
     CHECK(row_count == 3 && rows[0].key == 0x18 && rows[0].count == 1 && rows[0].cycles == 6 &&
           rows[1].key == 0x7b && rows[1].count == 1000 && rows[2].key == 0x400 && rows[2].count == 1000);
     CHECK(meta[STOCK_XPROF_META_HOST_CYCLES] == host);
     CHECK(meta[STOCK_XPROF_META_GUEST_CYCLES] == guest + 40); /* +40: run-up to the LATCH exit */
     CHECK(meta[STOCK_XPROF_META_TSC_BACKWARD] == 0 && meta[STOCK_XPROF_META_SERIAL_CYCLES] == 0);
-    CHECK(meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] +
-          meta[STOCK_XPROF_META_SERIAL_CYCLES] + meta[STOCK_XPROF_META_FAST_CYCLES] ==
-          meta[STOCK_XPROF_META_TSC_ELAPSED]);
-    /* the row carries weight: the three other terms alone are short by exactly its cycles */
-    CHECK(meta[STOCK_XPROF_META_TSC_ELAPSED] - (meta[STOCK_XPROF_META_HOST_CYCLES] +
-          meta[STOCK_XPROF_META_GUEST_CYCLES] + meta[STOCK_XPROF_META_SERIAL_CYCLES]) == fast);
+    CHECK(meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] == meta[STOCK_XPROF_META_TSC_ELAPSED]);
 
-    /* whole-run serial table: FAST line, not a K line, and the same identity */
+    /* whole-run serial table: the FAST line is still there, between OVF and
+     * END, with both fields zero */
     out_len = 0; out[0] = 0;
     CHECK(sim_wire(STOCK_XPROF_OP_DUMP, 0xfa57, 0, &rax));
     CHECK(sscanf(out, "HV:XPROF:BEGIN:V=%llx:MARK=%llx:TOTAL=%llx:SUM=%llx:HOST=%llx:GUEST=%llx:SERIAL=%llx:TSC=%llx:REF=%llx:BACK=%llx\r\n",
                  &m[0], &m[1], &m[2], &m[3], &m[4], &m[5], &m[6], &m[7], &m[8], &m[9]) == 10);
-    line = strstr(out, "HV:XPROF:FAST:");
-    CHECK(line && sscanf(line, "HV:XPROF:FAST:N=%llx:C=%llx\r\n", &n, &c) == 2);
-    CHECK(n == retired + 1023 && c == fast + 4000);
+    line = strstr(out, "HV:XPROF:FAST:N=0000000000000000:C=0000000000000000\r\n");
+    CHECK(line && !strstr(line + 1, "HV:XPROF:FAST:"));
     CHECK(m[2] == stock_wire_stats.exits && m[3] == m[2] && m[9] == 0);
-    CHECK(m[4] + m[5] + m[6] + c == m[7] && m[4] + m[5] + m[6] != m[7]);
+    CHECK(m[4] + m[5] + m[6] == m[7]);
     CHECK(strstr(line, "HV:XPROF:END:ROWS=") && strstr(out, "HV:XPROF:OVF:") < line);
-    CHECK(!strstr(out, "HV:XPROF:K=0000000000000008:")); /* no CR8 read reached C */
-
-    /* a report larger than its interval (only a TSC that did not run forward
-     * can produce one) is cut to the interval and counted; the stub's own
-     * backward pairs are carried over; the window still tiles */
-    memset(&p, 0, sizeof p);
-    stock_xprof_enter(&p, 100, &r);
-    report.retired = 3; report.cycles = 500; report.backward = 2;
-    stock_xprof_exit(&p, 0x7b, 400, &report);
-    CHECK(p.live.fast_count == 3 && p.live.fast_cycles == 300 && p.live.guest_cycles == 0 &&
-          p.live.tsc_backward == 3);
-    stock_xprof_enter(&p, 450, &r);
-    report.retired = 1; report.cycles = 20; report.backward = 0;
-    stock_xprof_exit(&p, 0x7b, 500, &report);
-    stock_xprof_window_meta(&p, 0, 2, meta);
-    CHECK(meta[STOCK_XPROF_META_FAST_COUNT] == 4 && meta[STOCK_XPROF_META_FAST_CYCLES] == 320 &&
-          meta[STOCK_XPROF_META_GUEST_CYCLES] == 30 && meta[STOCK_XPROF_META_HOST_CYCLES] == 50 &&
-          meta[STOCK_XPROF_META_TSC_ELAPSED] == 400 && meta[STOCK_XPROF_META_TSC_BACKWARD] == 3);
-    /* saturating, like every other accumulator */
-    p.live.fast_count = ~0ull - 1; p.live.fast_cycles = ~0ull - 5;
-    stock_xprof_enter(&p, 600, &r);
-    report.retired = 9; report.cycles = 50;
-    stock_xprof_exit(&p, 0x7b, 700, &report);
-    CHECK(p.live.fast_count == ~0ull && p.live.fast_cycles == ~0ull);
+    CHECK(strstr(out, "HV:XPROF:K=0000000000000018:N=0000000000000001:"));
     return 0;
 }
 
@@ -545,24 +505,13 @@ static int test_fast_path(void)
 static int test_hooks(void)
 {
     struct { UINT64 last_clock; } run_storage = { 123 }, *run = &run_storage;
-    UINT64 meta[STOCK_XPROF_META_COUNT], in_stub = 0;
-    volatile unsigned spin;
+    UINT64 meta[STOCK_XPROF_META_COUNT];
     memset(&stock_exit_profile, 0, sizeof stock_exit_profile);
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     out_len = 0; out[0] = 0;
     for (unsigned i = 0; i < 1000; ++i) {
         UINT64 reason = (i & 1) ? 0x7b : 0x400;
         STOCK_XPROF_ENTER(run);
-        /* what the stub does between the two hooks: zero its report, then
-         * time each CR8 exit it retires with a pair of TSC samples */
-        memset(&stock_switch_fast, 0, sizeof stock_switch_fast);
-        if (i % 4 == 0) {
-            UINT64 begin = __rdtsc();
-            for (spin = 0; spin < 50; ++spin) { }
-            stock_switch_fast.cycles = __rdtsc() - begin;
-            stock_switch_fast.retired = 2;
-            in_stub += stock_switch_fast.cycles;
-        }
         ++stock_wire_stats.exits;
         STOCK_XPROF_EXIT(reason);
         run->last_clock += 3;
@@ -571,15 +520,13 @@ static int test_hooks(void)
     CHECK(meta[STOCK_XPROF_META_SUM_COUNTS] == 1000 && meta[STOCK_XPROF_META_TOTAL_EXITS] == 1000);
     CHECK(stock_exit_profile.live.kind[0x7b].count == 500);
     CHECK(meta[STOCK_XPROF_META_TSC_BACKWARD] == 0);
-    CHECK(meta[STOCK_XPROF_META_FAST_COUNT] == 500 && in_stub && meta[STOCK_XPROF_META_FAST_CYCLES] == in_stub);
-    CHECK(meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] +
-          meta[STOCK_XPROF_META_FAST_CYCLES] == meta[STOCK_XPROF_META_TSC_ELAPSED]);
-    CHECK(meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] < meta[STOCK_XPROF_META_TSC_ELAPSED]);
+    CHECK(meta[STOCK_XPROF_META_FAST_COUNT] == 0 && meta[STOCK_XPROF_META_FAST_CYCLES] == 0);
+    CHECK(meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] == meta[STOCK_XPROF_META_TSC_ELAPSED]);
     CHECK(meta[STOCK_XPROF_META_REF_ELAPSED] == 3000);
     STOCK_XPROF_STOP();
     CHECK(strstr(out, "HV:XPROF:BEGIN:V=0000000000000002:MARK=0000000053544F50:TOTAL=00000000000003E8:SUM=00000000000003E8:"));
     CHECK(strstr(out, "HV:XPROF:K=000000000000007B:N=00000000000001F4:C="));
-    CHECK(strstr(out, "HV:XPROF:FAST:N=00000000000001F4:C="));
+    CHECK(strstr(out, "HV:XPROF:FAST:N=0000000000000000:C=0000000000000000\r\n"));
     CHECK(strstr(out, "HV:XPROF:END:ROWS=0000000000000002\r\n"));
     return 0;
 }
@@ -592,7 +539,7 @@ int main(void)
     if (test_wire()) return 1;
     if (test_client_defence()) return 1;
     if (test_serial()) return 1;
-    if (test_fast_path()) return 1;
+    if (test_fast_row_empty()) return 1;
     if (test_hooks()) return 1;
     puts("stock exit profile: PASS");
     return 0;
