@@ -17,6 +17,7 @@
  * continues as a timing pass (profile=unavailable).
  *
  * Usage: hvbench.exe [--quick] [--no-profile] [--target-ms N] [--batches N] [--only NAME] [log-path]
+ *        hvbench.exe --spawn-child   (returns 0 at once: the child that process_spawn starts)
  *   --quick       5 ms batches, 3 batches, 100 ms idle window (smoke test)
  *   --no-profile  timing pass: never use the exit-profile operation
  *   --target-ms N calibrate each batch to at least N ms (default 40)
@@ -28,7 +29,9 @@
  *
  * Wire requests under the hypervisor, in order (each is one HV:WIRE serial
  * receipt): establish; exit count (slot 32); profile=on only: slot-33
- * requests around every workload, then the DUMP request that makes the
+ * requests around every workload; the exit counts of hypercall_ping
+ * (slot 32, as many as that row's log line gives as units, plus its
+ * calibration); profile=on only: the DUMP request that makes the
  * hypervisor print its HV:XPROF table with MARK=HVBENCH_MARK_END; exit
  * count (slot 32); retire. The retire is sent only after the log file,
  * HVBENCH_END line included, has been flushed to disk, so it is the last
@@ -36,17 +39,20 @@
  * the serial side when
  *   profile=on : the HV:XPROF:END line of the dump with that mark is out,
  *                then an accepted exit count and the accepted retire;
- *   otherwise  : the second exit count was accepted with sequence 2
- *                (RCX=8000002000000000) and the retire after it. That
- *                fixed RCX holds for --no-profile with an undisturbed
- *                session; after a re-establish or an accepted-but-refused
- *                probe the sequence differs, a watcher times out, and the
- *                result checker decides from the count values instead.
- * A watcher that stops at the first establish/count/retire receipt of
- * another client (hvwire at logon) stops before this program has run.
+ *   otherwise  : an accepted exit count directly followed by the accepted
+ *                retire. The sequence number of that count is 2 plus the
+ *                hypercall_ping requests sent, so no fixed RCX names it;
+ *                the result checker ties the receipts to the logged
+ *                counts instead.
+ * A watcher counts accepted retire receipts: this program's is the one
+ * after hvwire's at logon. One that stops at the first establish/count/
+ * retire receipt stops before this program has run.
  *
  * Output (space-separated key=value; one line each):
- *   HVBENCH_RUN   arm, profile state, clocks, CPUID vendor strings, options
+ *   HVBENCH_RUN   arm, profile state, clocks, CPUID vendor strings, options;
+ *                 rev = source revision of this build, rows = size of the
+ *                 workload table, windows = RtlGetVersion major.minor.build,
+ *                 mem_mb = physical memory, timer = kind of the timer rows
  *   HVBENCH       one per workload: units, qpc_ticks, qpc_hz, qpc_ns,
  *                 tsc_cycles, per-unit p50/min/max over the batches, and
  *                 check = sum of the batches' check values (see each
@@ -59,6 +65,14 @@
  *                 serial + fast cycles equal tsc_elapsed
  *   HVBENCH_XEXIT one per EXITCODE with exits in that window
  *   HVBENCH_END   result
+ *
+ * A workload line carries status=unsupported reason=<token> instead of
+ * numbers when this machine cannot run the row (no RDTSCP in CPUID, no
+ * large-page privilege, hypercall_ping without the hypervisor); that is
+ * reported and is not a failure. errors=<n> is the number of units whose
+ * call failed, calibration included, for the rows that can tell; a nonzero
+ * value fails the run. calib_units=<n> is the work done while calibrating,
+ * before the timed batches and outside the profile window.
  *
  * Method. Each workload is first run with a doubling unit count until one
  * batch takes target-ms (or the workload's cap); that count is then timed
@@ -79,6 +93,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../firmware/stock_exit_profile_wire.h"
+#pragma comment(lib, "advapi32.lib") /* the token calls of mem_first_touch_large_page */
 
 /* Identical to firmware\stock_hypercall.h. */
 #define HV_WIRE_SENTINEL     0x4856523353454e54ull
@@ -96,6 +111,14 @@
 UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10);
 UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count);
 UINT64 hvb_rdtsc_lfence_loop(UINT64 count);
+UINT64 hvb_rdtscp_loop(UINT64 count);
+
+/** Source revision this program was built from: build_hvbench.cmd passes the
+ * commit (at least 12 hex digits, "-dirty" for modified inputs). It is
+ * printed in HVBENCH_RUN so that runs of different builds are not pooled. */
+#ifndef HVBENCH_REV
+#define HVBENCH_REV "unknown"
+#endif
 
 /* Identical to stock_wire_pack. */
 static UINT64 wire_pack(unsigned slot, UINT32 seq, UINT64 data)
@@ -241,6 +264,474 @@ static __declspec(noinline) UINT64 work_qpc(UINT64 units)
 
 static UINT64 work_sleep(UINT64 ms) { Sleep((DWORD)ms); return 0; }
 
+/* ---- rows added for the benchmark figures' row list ----
+ * A setup function runs once per workload, before calibration and outside
+ * the profile window. It returns SETUP_OK, SETUP_FAILED (the row is
+ * reported skipped and fails the run) or SETUP_UNSUPPORTED with g_reason
+ * set: this machine cannot run the row, which is reported and is not a
+ * failure. The matching teardown runs after the window is closed. */
+enum { SETUP_UNSUPPORTED = -1, SETUP_FAILED = 0, SETUP_OK = 1 };
+static char g_reason[48]; /* one token, no spaces */
+
+static int unsupported(const char *what, DWORD code)
+{
+    if (code) snprintf(g_reason, sizeof g_reason, "%s_%lu", what, code);
+    else snprintf(g_reason, sizeof g_reason, "%s", what);
+    return SETUP_UNSUPPORTED;
+}
+
+static UINT64 splitmix_next(UINT64 *state)
+{
+    UINT64 z = (*state += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+/* One committed buffer for the memory rows; every 4 KiB page is written
+ * once in setup, so no timed access is a first touch. */
+#define MIB (1024u * 1024u)
+static UINT8 *g_buf;
+static UINT64 g_buf_bytes, g_cursor;
+
+static void buffer_teardown(void)
+{
+    if (g_buf) VirtualFree(g_buf, 0, MEM_RELEASE);
+    g_buf = NULL; g_buf_bytes = 0;
+}
+static int buffer_setup(UINT64 bytes)
+{
+    UINT64 at;
+    g_buf = VirtualAlloc(NULL, (SIZE_T)bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!g_buf) return SETUP_FAILED;
+    g_buf_bytes = bytes; g_cursor = 0;
+    for (at = 0; at < bytes; at += 4096u) g_buf[at] = (UINT8)(at >> 12 | 1u);
+    return SETUP_OK;
+}
+
+/* mem_page_touch: one byte written in each 4 KiB page of a 64 MiB buffer
+ * that is already present, pages in address order, wrapping. check = pages. */
+static int setup_page_touch(void) { return buffer_setup(64ull * MIB); }
+static __declspec(noinline) UINT64 work_page_touch(UINT64 pages)
+{
+    UINT64 i, at = g_cursor;
+    for (i = 0; i < pages; ++i) {
+        g_buf[at] = (UINT8)i;
+        at += 4096u;
+        if (at >= g_buf_bytes) at = 0;
+    }
+    g_cursor = at;
+    return pages;
+}
+
+/* mem_bandwidth_read_*: every 64-bit word of the buffer read once in
+ * address order, 1 MiB per unit, wrapping. check = sum of the words. */
+static int setup_bandwidth_64(void) { return buffer_setup(64ull * MIB); }
+static int setup_bandwidth_256(void) { return buffer_setup(256ull * MIB); }
+static __declspec(noinline) UINT64 work_bandwidth_read(UINT64 mib)
+{
+    UINT64 sum = 0, at = g_cursor;
+    while (mib--) {
+        const UINT64 *word = (const UINT64 *)(g_buf + at), *end = word + MIB / 8u;
+        while (word < end) sum += *word++;
+        at += MIB;
+        if (at >= g_buf_bytes) at = 0;
+    }
+    g_cursor = at;
+    return sum;
+}
+
+/* mem_dense_chase_*: the buffer is an array of 64-byte nodes, one per cache
+ * line and none left out ("dense"). Each node holds the index of its
+ * successor; the successors form ONE cycle through all nodes in random
+ * order (Sattolo's algorithm, fixed seed), so every load depends on the
+ * previous one and no stride predicts it. One unit = one load.
+ * check = index reached. */
+static void chase_build(UINT8 *buffer, UINT64 nodes)
+{
+    UINT64 i, state = 0x6876626e63686173ull; /* fixed: the same cycle in every run */
+    for (i = 0; i < nodes; ++i) *(UINT64 *)(buffer + (i << 6)) = i;
+    for (i = nodes - 1; i > 0; --i) { /* Sattolo: swap with a strictly lower index => a single cycle */
+        UINT64 j = splitmix_next(&state) % i;
+        UINT64 *a = (UINT64 *)(buffer + (i << 6)), *b = (UINT64 *)(buffer + (j << 6)), t = *a;
+        *a = *b; *b = t;
+    }
+}
+static int chase_setup(UINT64 bytes)
+{
+    g_buf = VirtualAlloc(NULL, (SIZE_T)bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!g_buf) return SETUP_FAILED;
+    g_buf_bytes = bytes; g_cursor = 0;
+    chase_build(g_buf, bytes >> 6);
+    return SETUP_OK;
+}
+static int setup_chase_64(void) { return chase_setup(64ull * MIB); }
+static int setup_chase_256(void) { return chase_setup(256ull * MIB); }
+static __declspec(noinline) UINT64 work_chase(UINT64 loads)
+{
+    UINT64 at = g_cursor;
+    const UINT8 *base = g_buf;
+    while (loads--) at = *(const UINT64 *)(base + (at << 6));
+    g_cursor = at;
+    return at;
+}
+
+/* tlb_shootdown_protect: VirtualProtect on one committed, present page,
+ * alternating PAGE_READONLY and PAGE_READWRITE, with one read of the page
+ * after each call so that a translation exists for the next call to
+ * invalidate. With one processor there is no other processor to interrupt:
+ * the row is then the call and the local invalidation. check = failed calls. */
+static volatile UINT8 *g_protect_page;
+static int setup_protect(void)
+{
+    g_protect_page = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!g_protect_page) return SETUP_FAILED;
+    g_protect_page[0] = 1;
+    return SETUP_OK;
+}
+static void teardown_protect(void)
+{
+    if (g_protect_page) VirtualFree((void *)g_protect_page, 0, MEM_RELEASE);
+    g_protect_page = NULL;
+}
+static __declspec(noinline) UINT64 work_protect(UINT64 calls)
+{
+    UINT64 i, failed = 0;
+    DWORD old;
+    for (i = 0; i < calls; ++i) {
+        failed += !VirtualProtect((void *)g_protect_page, 4096, (i & 1) ? PAGE_READWRITE : PAGE_READONLY, &old);
+        failed += g_protect_page[0] != 1;
+    }
+    /* Every batch is even, so the final unit already restored read/write. */
+    return failed;
+}
+
+/* syscall_process_id: GetProcessId on a real handle to this process, which
+ * asks the kernel (GetCurrentProcessId does not). check = wrong answers. */
+static HANDLE g_self;
+static int setup_process_id(void)
+{
+    return DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &g_self,
+                           PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0) ? SETUP_OK : SETUP_FAILED;
+}
+static void teardown_process_id(void) { if (g_self) CloseHandle(g_self); g_self = NULL; }
+static __declspec(noinline) UINT64 work_process_id(UINT64 units)
+{
+    UINT64 wrong = 0;
+    DWORD self = GetCurrentProcessId();
+    while (units--) wrong += GetProcessId(g_self) != self;
+    return wrong;
+}
+
+/* current_processor_number: GetCurrentProcessorNumber. check = sum. */
+static __declspec(noinline) UINT64 work_processor_number(UINT64 units)
+{
+    UINT64 sum = 0;
+    while (units--) sum += GetCurrentProcessorNumber();
+    return sum;
+}
+
+/* yield_sleep0: Sleep(0). yield_switch_thread: SwitchToThread; check = calls
+ * that switched to another ready thread. */
+static __declspec(noinline) UINT64 work_sleep0(UINT64 units) { while (units--) Sleep(0); return 0; }
+static __declspec(noinline) UINT64 work_switch_thread(UINT64 units)
+{
+    UINT64 switched = 0;
+    while (units--) switched += SwitchToThread() != 0;
+    return switched;
+}
+
+/* Timer rows: one waitable timer, auto-reset. It is created with
+ * CREATE_WAITABLE_TIMER_HIGH_RESOLUTION where the system accepts that flag
+ * (Windows 10 1803 and later), otherwise as an ordinary timer whose expiry
+ * falls on the system clock tick; HVBENCH_RUN says which (timer=).
+ *   timer_arm_cancel  SetWaitableTimer(due in 10 s) then CancelWaitableTimer
+ *   timer_wake_500us  SetWaitableTimer(due in 500 us), wait for it
+ *   timer_wake_5ms    SetWaitableTimer(due in 5 ms), wait for it
+ * check = failed calls or waits. */
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+static HANDLE g_timer;
+static int g_timer_high;
+static HANDLE timer_create(int *high_resolution)
+{
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    *high_resolution = timer != NULL;
+    return timer ? timer : CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
+}
+static int setup_timer(void)
+{
+    int high;
+    g_timer = timer_create(&high);
+    if (!g_timer) return SETUP_FAILED;
+    if (high != g_timer_high) {
+        CloseHandle(g_timer); g_timer = NULL;
+        return SETUP_FAILED; /* do not time a different timer than the run header advertises */
+    }
+    return SETUP_OK;
+}
+static void teardown_timer(void) { if (g_timer) CloseHandle(g_timer); g_timer = NULL; }
+static __declspec(noinline) UINT64 work_timer_arm_cancel(UINT64 units)
+{
+    UINT64 failed = 0;
+    LARGE_INTEGER due;
+    due.QuadPart = -100000000ll; /* 10 s from now, in 100 ns units */
+    while (units--) failed += !SetWaitableTimer(g_timer, &due, 0, NULL, NULL, FALSE) || !CancelWaitableTimer(g_timer);
+    return failed;
+}
+static UINT64 timer_wake(UINT64 units, LONGLONG due_100ns)
+{
+    UINT64 failed = 0;
+    LARGE_INTEGER due;
+    due.QuadPart = -due_100ns;
+    while (units--)
+        failed += !SetWaitableTimer(g_timer, &due, 0, NULL, NULL, FALSE) ||
+                  WaitForSingleObject(g_timer, 5000) != WAIT_OBJECT_0;
+    return failed;
+}
+static __declspec(noinline) UINT64 work_timer_wake_500us(UINT64 units) { return timer_wake(units, 5000); }
+static __declspec(noinline) UINT64 work_timer_wake_5ms(UINT64 units) { return timer_wake(units, 50000); }
+
+/* context_switch_same_vp: this thread and one helper thread, both bound to
+ * the processor this thread is on, hand control to each other through two
+ * auto-reset events with SignalObjectAndWait. One roundtrip = here ->
+ * helper -> here: two thread switches on one processor.
+ * check = roundtrips that failed or timed out. */
+static HANDLE g_switch_here, g_switch_peer, g_switch_thread;
+static volatile LONG g_switch_stop;
+static DWORD_PTR g_switch_old_mask;
+static DWORD WINAPI switch_peer(LPVOID unused)
+{
+    (void)unused;
+    if (WaitForSingleObject(g_switch_peer, INFINITE) != WAIT_OBJECT_0) return 1;
+    while (!InterlockedCompareExchange(&g_switch_stop, 0, 0))
+        if (SignalObjectAndWait(g_switch_here, g_switch_peer, INFINITE, FALSE) != WAIT_OBJECT_0) return 1;
+    return 0;
+}
+static void teardown_switch(void)
+{
+    if (g_switch_thread) {
+        DWORD code;
+        InterlockedExchange(&g_switch_stop, 1);
+        SetEvent(g_switch_peer);
+        /* Even a peer whose affinity could not be set must exit before its events close. */
+        WaitForSingleObject(g_switch_thread, INFINITE);
+        if (!GetExitCodeThread(g_switch_thread, &code) || code) g_fail = 1;
+        CloseHandle(g_switch_thread);
+    }
+    if (g_switch_here) CloseHandle(g_switch_here);
+    if (g_switch_peer) CloseHandle(g_switch_peer);
+    if (g_switch_old_mask) SetThreadAffinityMask(GetCurrentThread(), g_switch_old_mask);
+    g_switch_thread = g_switch_here = g_switch_peer = NULL; g_switch_old_mask = 0;
+}
+static int setup_switch(void)
+{
+    DWORD_PTR mask = (DWORD_PTR)1 << (GetCurrentProcessorNumber() % (8u * sizeof(DWORD_PTR)));
+    g_switch_stop = 0;
+    g_switch_old_mask = SetThreadAffinityMask(GetCurrentThread(), mask);
+    g_switch_here = CreateEventW(NULL, FALSE, FALSE, NULL);
+    g_switch_peer = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (g_switch_old_mask && g_switch_here && g_switch_peer)
+        g_switch_thread = CreateThread(NULL, 0, switch_peer, NULL, 0, NULL);
+    if (!g_switch_thread || !SetThreadAffinityMask(g_switch_thread, mask)) {
+        teardown_switch();
+        return SETUP_FAILED;
+    }
+    return SETUP_OK;
+}
+static __declspec(noinline) UINT64 work_switch(UINT64 roundtrips)
+{
+    while (roundtrips--)
+        if (SignalObjectAndWait(g_switch_peer, g_switch_here, 5000, FALSE) != WAIT_OBJECT_0) return 1;
+    return 0;
+}
+
+/* process_spawn: CreateProcess of this program with the single argument
+ * --spawn-child (main returns 0 at once), wait for its exit, read the exit
+ * code, close both handles. check = spawns that failed. */
+static WCHAR g_exe[MAX_PATH], g_child_command[MAX_PATH + 32];
+static int exe_path(void)
+{
+    DWORD n = GetModuleFileNameW(NULL, g_exe, MAX_PATH);
+    return n > 0 && n < MAX_PATH;
+}
+static int setup_spawn(void) { return exe_path() ? SETUP_OK : SETUP_FAILED; }
+static UINT64 spawn_children(UINT64 processes, const WCHAR *mode, DWORD timeout)
+{
+    while (processes--) {
+        STARTUPINFOW startup;
+        PROCESS_INFORMATION child;
+        DWORD code = 1;
+        memset(&startup, 0, sizeof startup); startup.cb = sizeof startup;
+        _snwprintf(g_child_command, sizeof g_child_command / sizeof g_child_command[0], L"\"%ls\" %ls", g_exe, mode);
+        if (!CreateProcessW(g_exe, g_child_command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &child))
+            return 1;
+        if (WaitForSingleObject(child.hProcess, timeout) != WAIT_OBJECT_0) {
+            /* Only our own short-lived child. Reap it before leaving this failed batch. */
+            TerminateProcess(child.hProcess, 1);
+            WaitForSingleObject(child.hProcess, INFINITE);
+        } else if (!GetExitCodeProcess(child.hProcess, &code)) code = 1;
+        CloseHandle(child.hThread); CloseHandle(child.hProcess);
+        if (code) return 1;
+    }
+    return 0;
+}
+static __declspec(noinline) UINT64 work_spawn(UINT64 processes)
+{
+    return spawn_children(processes, L"--spawn-child", 30000);
+}
+
+/* file_write_unbuffered / file_read_unbuffered: one file, hvbench-file.tmp,
+ * in the directory of this program, FILE_MIB long, opened with
+ * FILE_FLAG_NO_BUFFERING (no system cache; not FILE_FLAG_WRITE_THROUGH) and
+ * transferred sequentially in 1 MiB requests from or into a page-aligned
+ * buffer, wrapping at the end. Setup writes the whole file once, so a timed
+ * write overwrites allocated, valid data and a timed read finds on disk
+ * what it verifies. Each block starts with its own index; a read checks it.
+ * Only a new file is accepted. Its exclusive handle owns its lifetime,
+ * including between the two rows; closing that handle deletes that file.
+ * check = failed or short transfers, plus blocks with the wrong index. */
+#define FILE_MIB 8u
+static HANDLE g_file = INVALID_HANDLE_VALUE;
+static UINT8 *g_block;
+static UINT64 g_file_block;
+
+static void file_close(void)
+{
+    if (g_file != INVALID_HANDLE_VALUE) CloseHandle(g_file);
+    g_file = INVALID_HANDLE_VALUE;
+    if (g_block) VirtualFree(g_block, 0, MEM_RELEASE);
+    g_block = NULL;
+}
+static int file_transfer(int write, UINT64 block)
+{
+    LARGE_INTEGER at;
+    DWORD done = 0;
+    at.QuadPart = (LONGLONG)(block * MIB);
+    if (!SetFilePointerEx(g_file, at, NULL, FILE_BEGIN)) return 0;
+    if (write) {
+        *(UINT64 *)g_block = block ^ 0x6876626e66696c65ull;
+        return WriteFile(g_file, g_block, MIB, &done, NULL) && done == MIB;
+    }
+    *(UINT64 *)g_block = 0;
+    return ReadFile(g_file, g_block, MIB, &done, NULL) && done == MIB &&
+           *(UINT64 *)g_block == (block ^ 0x6876626e66696c65ull);
+}
+static int setup_file(void)
+{
+    WCHAR path[MAX_PATH + 24], *slash;
+    UINT64 block;
+    g_file_block = 0;
+    if (g_file != INVALID_HANDLE_VALUE) return FlushFileBuffers(g_file) ? SETUP_OK : SETUP_FAILED;
+    if (!exe_path()) return SETUP_FAILED;
+    wcscpy(path, g_exe);
+    slash = wcsrchr(path, L'\\');
+    wcscpy(slash ? slash + 1 : path, L"hvbench-file.tmp");
+    g_block = VirtualAlloc(NULL, MIB, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!g_block) return SETUP_FAILED;
+    memset(g_block, 0x5a, MIB);
+    g_file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                         FILE_FLAG_NO_BUFFERING | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (g_file == INVALID_HANDLE_VALUE) { file_close(); return SETUP_FAILED; }
+    for (block = 0; block < FILE_MIB; ++block)
+        if (!file_transfer(1, block)) { file_close(); return SETUP_FAILED; }
+    if (!FlushFileBuffers(g_file)) { file_close(); return SETUP_FAILED; }
+    return SETUP_OK;
+}
+static UINT64 file_work(int write, UINT64 mib)
+{
+    UINT64 failed = 0;
+    while (mib--) {
+        failed += !file_transfer(write, g_file_block);
+        if (++g_file_block == FILE_MIB) g_file_block = 0;
+    }
+    return failed;
+}
+static __declspec(noinline) UINT64 work_file_write(UINT64 mib) { return file_work(1, mib); }
+static __declspec(noinline) UINT64 work_file_read(UINT64 mib) { return file_work(0, mib); }
+
+/* rdtscp: the RDTSCP instruction, where CPUID Fn8000_0001_EDX[27] offers it
+ * (AMD APM vol. 3, CPUID and RDTSCP). A processor that does not offer it
+ * raises #UD, so the row is reported unsupported instead of being tried.
+ * check = samples lower than their predecessor. */
+#ifndef HVB_CPUID /* the host test substitutes the simulated guest's CPUID */
+#define HVB_CPUID(regs, leaf) __cpuid((regs), (int)(leaf))
+#endif
+static int setup_rdtscp(void)
+{
+    int r[4];
+    HVB_CPUID(r, 0x80000000u);
+    if ((unsigned)r[0] < 0x80000001u) return unsupported("no_cpuid_80000001", 0);
+    HVB_CPUID(r, 0x80000001u);
+    return ((unsigned)r[3] >> 27) & 1u ? SETUP_OK : unsupported("cpuid_80000001_edx27_clear", 0);
+}
+static UINT64 work_rdtscp(UINT64 units) { return hvb_rdtscp_loop(units); }
+
+/* mem_first_touch_large_page: like mem_first_touch_4k with large pages:
+ * the region is allocated outside the timed part (MEM_LARGE_PAGES, one
+ * GetLargePageMinimum() page per unit) and the first write to each large
+ * page is timed. Windows commits and zeroes large pages when it allocates
+ * them, so the timed write takes no demand-zero fault. Needs
+ * SeLockMemoryPrivilege; without it, or when the allocation fails, the row
+ * is unsupported and the reason carries the Win32 error.
+ * check = large pages whose byte reads back. */
+static UINT64 g_large_page;
+static int prepare_large(UINT64 pages)
+{
+    g_mem = VirtualAlloc(NULL, (SIZE_T)(pages * g_large_page), MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
+    return g_mem != NULL;
+}
+static int setup_large(void)
+{
+    HANDLE token;
+    TOKEN_PRIVILEGES privileges;
+    DWORD error;
+    g_large_page = GetLargePageMinimum();
+    if (!g_large_page) return unsupported("no_large_page_support", 0);
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token))
+        return unsupported("large_pages_error", GetLastError());
+    privileges.PrivilegeCount = 1;
+    privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (!LookupPrivilegeValueW(NULL, L"SeLockMemoryPrivilege", &privileges.Privileges[0].Luid)) {
+        error = GetLastError(); CloseHandle(token);
+        return unsupported("large_pages_error", error);
+    }
+    AdjustTokenPrivileges(token, FALSE, &privileges, 0, NULL, NULL);
+    error = GetLastError(); /* ERROR_NOT_ALL_ASSIGNED (1300): the account does not hold the privilege */
+    CloseHandle(token);
+    if (error) return unsupported("large_pages_error", error);
+    if (!prepare_large(1)) return unsupported("large_pages_error", GetLastError());
+    cleanup_mem();
+    return SETUP_OK;
+}
+static __declspec(noinline) UINT64 work_touch_large(UINT64 pages)
+{
+    UINT64 i, ok = 0;
+    for (i = 0; i < pages; ++i) g_mem[i * g_large_page] = (UINT8)(i | 1u);
+    for (i = 0; i < pages; ++i) ok += g_mem[i * g_large_page] == (UINT8)(i | 1u);
+    return ok;
+}
+
+/* hypercall_ping: one diagnostic-wire request that the hypervisor answers
+ * with its exit counter (slot 32), the request this program also sends at
+ * its start and end. Each request is one CPUID exit and one HV:WIRE serial
+ * receipt line, and takes one sequence number. Needs the hypervisor.
+ * check = requests that were not accepted. */
+static __declspec(noinline) UINT64 work_ping(UINT64 requests)
+{
+    UINT64 failed = 0, reply = 0;
+    while (requests--) failed += !wire_op(HV_WIRE_SLOT_DIAG, 0, 0, 0, &reply, 1);
+    return failed;
+}
+
+/** One row of the benchmark.
+ * run(units) does @units units of work and returns the row's check value.
+ * prepare/cleanup run around every batch, inside the profile window but
+ * outside the timed region; setup/teardown run once, outside the window.
+ * strict: the check value counts failed units and must be 0, else the run
+ * fails. hv_only: the row needs the hypervisor's wire and is unsupported
+ * without it. */
 typedef struct {
     const char *name, *unit;
     int ratio;              /* 1: comparable between the two arms */
@@ -248,18 +739,43 @@ typedef struct {
     int (*prepare)(UINT64);
     void (*cleanup)(void);
     UINT64 min_units, max_units; /* equal: fixed work, one batch */
+    int (*setup)(void);
+    void (*teardown)(void);
+    int strict, hv_only;
 } Workload;
 
-/* Names follow the rows of the benchmark figures where the work matches. */
+/* Names and units are those of the benchmark figures' rows (lab/measurement/README.md has the
+ * table: what each row does and which rows are not implemented). The caps bound one batch where
+ * a unit is slow or where one exit per unit could otherwise run for millions of units. */
 static Workload workloads[] = {
-    { "compute_splitmix",         "iteration", 1, work_splitmix, 0, 0, 1u << 16, 1ull << 34 },
-    { "cpuid_leaf0",              "op",        1, work_cpuid0, 0, 0, 16, 1u << 24 },
-    { "cpuid_leaf1",              "op",        1, work_cpuid1, 0, 0, 16, 1u << 24 },
-    { "mem_first_touch_4k",       "page",      1, work_touch, prepare_mem, cleanup_mem, 256, 16384 },
-    { "syscall_nt_query_process", "op",        1, work_syscall, prepare_syscall, 0, 64, 1u << 26 },
-    { "qpc_read",                 "op",        1, work_qpc, 0, 0, 64, 1u << 28 },
-    { "rdtsc_lfence",             "op",        1, work_rdtsc, 0, 0, 64, 1u << 28 },
-    { "idle_sleep",               "ms",        0, work_sleep, 0, 0, 1000, 1000 },
+    { "compute_splitmix",           "iteration", 1, work_splitmix, 0, 0, 1u << 16, 1ull << 34, 0, 0, 0, 0 },
+    { "cpuid_leaf0",                "op",        1, work_cpuid0, 0, 0, 16, 1u << 24, 0, 0, 0, 0 },
+    { "cpuid_leaf1",                "op",        1, work_cpuid1, 0, 0, 16, 1u << 24, 0, 0, 0, 0 },
+    { "mem_first_touch_4k",         "page",      1, work_touch, prepare_mem, cleanup_mem, 256, 16384, 0, 0, 0, 0 },
+    { "syscall_nt_query_process",   "op",        1, work_syscall, prepare_syscall, 0, 64, 1u << 26, 0, 0, 1, 0 },
+    { "qpc_read",                   "op",        1, work_qpc, 0, 0, 64, 1u << 28, 0, 0, 0, 0 },
+    { "rdtsc_lfence",               "op",        1, work_rdtsc, 0, 0, 64, 1u << 28, 0, 0, 0, 0 },
+    { "rdtscp",                     "op",        1, work_rdtscp, 0, 0, 64, 1u << 28, setup_rdtscp, 0, 0, 0 },
+    { "syscall_process_id",         "op",        1, work_process_id, 0, 0, 64, 1u << 26, setup_process_id, teardown_process_id, 1, 0 },
+    { "current_processor_number",   "op",        1, work_processor_number, 0, 0, 1024, 1ull << 30, 0, 0, 0, 0 },
+    { "yield_sleep0",               "op",        1, work_sleep0, 0, 0, 64, 1u << 26, 0, 0, 0, 0 },
+    { "yield_switch_thread",        "op",        1, work_switch_thread, 0, 0, 64, 1u << 26, 0, 0, 0, 0 },
+    { "context_switch_same_vp",     "roundtrip", 1, work_switch, 0, 0, 16, 1u << 22, setup_switch, teardown_switch, 1, 0 },
+    { "timer_arm_cancel",           "op",        1, work_timer_arm_cancel, 0, 0, 64, 1u << 24, setup_timer, teardown_timer, 1, 0 },
+    { "timer_wake_500us",           "wait",      1, work_timer_wake_500us, 0, 0, 1, 256, setup_timer, teardown_timer, 1, 0 },
+    { "timer_wake_5ms",             "wait",      1, work_timer_wake_5ms, 0, 0, 1, 64, setup_timer, teardown_timer, 1, 0 },
+    { "tlb_shootdown_protect",      "protect",   1, work_protect, 0, 0, 64, 1u << 24, setup_protect, teardown_protect, 1, 0 },
+    { "mem_page_touch",             "page",      1, work_page_touch, 0, 0, 1024, 1u << 26, setup_page_touch, buffer_teardown, 0, 0 },
+    { "mem_bandwidth_read_64mib",   "MiB",       1, work_bandwidth_read, 0, 0, 16, 1u << 16, setup_bandwidth_64, buffer_teardown, 0, 0 },
+    { "mem_bandwidth_read_256mib",  "MiB",       1, work_bandwidth_read, 0, 0, 16, 1u << 16, setup_bandwidth_256, buffer_teardown, 0, 0 },
+    { "mem_dense_chase_64mib",      "access",    1, work_chase, 0, 0, 4096, 1u << 28, setup_chase_64, buffer_teardown, 0, 0 },
+    { "mem_dense_chase_256mib",     "access",    1, work_chase, 0, 0, 4096, 1u << 28, setup_chase_256, buffer_teardown, 0, 0 },
+    { "process_spawn",              "process",   1, work_spawn, 0, 0, 1, 16, setup_spawn, 0, 1, 0 },
+    { "file_write_unbuffered",      "MiB",       1, work_file_write, 0, 0, 1, 64, setup_file, 0, 1, 0 },
+    { "file_read_unbuffered",       "MiB",       1, work_file_read, 0, 0, 1, 64, setup_file, file_close, 1, 0 },
+    { "mem_first_touch_large_page", "page",      0, work_touch_large, prepare_large, cleanup_mem, 1, 64, setup_large, 0, 0, 0 },
+    { "hypercall_ping",             "request",   0, work_ping, 0, 0, 1, 64, 0, 0, 1, 1 },
+    { "idle_sleep",                 "ms",        0, work_sleep, 0, 0, 1000, 1000, 0, 0, 0, 0 },
 };
 
 typedef struct { UINT64 qpc, tsc, check; } Batch;
@@ -277,7 +793,8 @@ static int run_batch(const Workload *w, UINT64 units, Batch *batch)
     if (w->cleanup) w->cleanup();
     batch->qpc = (UINT64)(q1.QuadPart - q0.QuadPart);
     batch->tsc = t1 - t0;
-    return 1;
+    /* No further calibration or timing after a failed child or peer handoff. */
+    return !batch->check || (w->run != work_spawn && w->run != work_switch);
 }
 
 static double qpc_ns(UINT64 ticks) { return (double)ticks * 1e9 / (double)g_qpc_hz; }
@@ -350,13 +867,18 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
 {
     Batch batch[MAX_BATCHES];
     double ns[MAX_BATCHES], cycles[MAX_BATCHES];
-    UINT64 units = w->min_units, qpc = 0, tsc = 0, check = 0, rax = 0, since;
+    UINT64 units = w->min_units, qpc = 0, tsc = 0, check = 0, rax = 0, since, calib_units = 0, errors = 0;
     unsigned i, capped = 0;
-    int marked = 0, window = StockXprofClientRejected;
+    int marked = 0, window = StockXprofClientRejected, ready = SETUP_OK;
 
+    if (w->hv_only && g_wire != WIRE_OK) ready = unsupported("no_hypervisor", 0);
+    else if (w->setup) ready = w->setup();
+    if (ready == SETUP_UNSUPPORTED) goto unavailable;
+    if (ready != SETUP_OK) goto skipped;
     if (w->min_units == w->max_units) batches = 1;
     else for (;;) { /* calibration, outside the profile window */
         if (!run_batch(w, units, &batch[0])) goto skipped;
+        calib_units += units; errors += batch[0].check;
         if (qpc_ns(batch[0].qpc) >= (double)target_ms * 1e6) break;
         if (units >= w->max_units) { capped = 1; break; }
         units = units * 2 > w->max_units ? w->max_units : units * 2;
@@ -373,14 +895,19 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     }
     /* close the window before anything is printed: console and file output are not the workload */
     if (marked) window = read_window(1, since);
+    if (w->teardown) w->teardown();
+    errors = w->strict ? errors + check : 0; /* the check value of such a row counts units that failed */
+    if (errors) g_fail = 1;
     qsort(ns, batches, sizeof ns[0], compare_double);
     qsort(cycles, batches, sizeof cycles[0], compare_double);
     emit("HVBENCH v=1 workload=%s index=%u unit=%s ratio=%d batches=%u batch_units=%llu units=%llu capped=%u "
          "qpc_ticks=%llu qpc_hz=%llu qpc_ns=%.0f tsc_cycles=%llu "
          "ns_per_unit_p50=%.3f ns_per_unit_min=%.3f ns_per_unit_max=%.3f "
-         "tsc_per_unit_p50=%.3f tsc_per_unit_min=%.3f tsc_per_unit_max=%.3f check=0x%llx\n",
+         "tsc_per_unit_p50=%.3f tsc_per_unit_min=%.3f tsc_per_unit_max=%.3f check=0x%llx errors=%llu "
+         "calib_units=%llu\n",
          w->name, index, w->unit, w->ratio, batches, units, units * batches, capped, qpc, g_qpc_hz, qpc_ns(qpc), tsc,
-         ns[batches / 2], ns[0], ns[batches - 1], cycles[batches / 2], cycles[0], cycles[batches - 1], check);
+         ns[batches / 2], ns[0], ns[batches - 1], cycles[batches / 2], cycles[0], cycles[batches - 1], check,
+         errors, calib_units);
     if (g_profile) {
         if (marked) print_window(w->name, 1, window);
         else { emit("HVBENCH_XPROF v=1 workload=%s window=delta status=mark_failed rows=0\n", w->name); g_fail = 1; }
@@ -389,7 +916,18 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
                   qpc, &rax);
     }
     return 1;
+unavailable:
+    emit("HVBENCH v=1 workload=%s index=%u unit=%s ratio=%d status=unsupported reason=%s\n", w->name, index,
+         w->unit, w->ratio, g_reason);
+    return 1;
 skipped:
+    /* One large page at setup does not guarantee a whole batch later. A failed
+     * prepare has no allocation to free, and no partial timing is a result. */
+    if (ready == SETUP_OK && w->prepare == prepare_large) {
+        unsupported("large_pages_error", GetLastError());
+        goto unavailable;
+    }
+    if (ready == SETUP_OK && w->teardown) w->teardown();
     emit("HVBENCH v=1 workload=%s index=%u unit=%s status=skipped\n", w->name, index, w->unit);
     g_fail = 1;
     return 0;
@@ -419,7 +957,10 @@ int main(int argc, char **argv)
     int r[4], a;
     LARGE_INTEGER hz, q0, q1;
     SYSTEM_INFO system;
+    MEMORYSTATUSEX memory;
+    char windows[40] = "unknown";
 
+    if (argc == 2 && !strcmp(argv[1], "--spawn-child")) return 0; /* the child of process_spawn */
     for (a = 1; a < argc; ++a) {
         if (!strcmp(argv[a], "--quick")) { target_ms = 5; batches = 3; idle_ms = 100; }
         else if (!strcmp(argv[a], "--no-profile")) want_profile = 0;
@@ -446,6 +987,20 @@ int main(int argc, char **argv)
     __cpuid(r, 1);
     if ((unsigned)r[2] >> 31) cpuid_text(0x40000000u, hv_vendor);
     GetSystemInfo(&system);
+    memory.dwLength = sizeof memory;
+    if (!GlobalMemoryStatusEx(&memory)) memory.ullTotalPhys = 0;
+    {   /* RtlGetVersion reports the running system; GetVersionEx answers from the program's manifest */
+        typedef LONG (NTAPI *RtlGetVersionFn)(RTL_OSVERSIONINFOW *);
+        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        RtlGetVersionFn get = ntdll ? (RtlGetVersionFn)(void *)GetProcAddress(ntdll, "RtlGetVersion") : NULL;
+        RTL_OSVERSIONINFOW version;
+        HANDLE timer = timer_create(&g_timer_high);
+        memset(&version, 0, sizeof version); version.dwOSVersionInfoSize = sizeof version;
+        if (get && get(&version) == 0)
+            snprintf(windows, sizeof windows, "%lu.%lu.%lu", version.dwMajorVersion, version.dwMinorVersion,
+                     version.dwBuildNumber);
+        if (timer) CloseHandle(timer);
+    }
     g_wire = wire_establish();
     if (g_wire == WIRE_OK) {
         /* the hypervisor's own exit counter (slot 32), present with or without the profile */
@@ -458,10 +1013,13 @@ int main(int argc, char **argv)
         }
     }
     emit("HVBENCH_RUN v=1 arm=%s wire=%s profile=%s qpc_hz=%llu target_ms=%llu batches=%u cpus=%lu uptime_ms=%llu "
-         "cpu_vendor=%s cpuid1_eax=0x%08x hv_vendor=%s hv_exits_start=%llu\n",
+         "cpu_vendor=%s cpuid1_eax=0x%08x hv_vendor=%s hv_exits_start=%llu rev=%s rows=%u windows=%s mem_mb=%llu "
+         "timer=%s\n",
          g_wire == WIRE_OK ? "hv" : "nohv", wire_names[g_wire], profile, g_qpc_hz, target_ms, batches,
          system.dwNumberOfProcessors, (UINT64)GetTickCount64(), vendor, (unsigned)r[0],
-         hv_vendor[0] ? hv_vendor : "none", exits_start);
+         hv_vendor[0] ? hv_vendor : "none", exits_start, HVBENCH_REV,
+         (unsigned)(sizeof workloads / sizeof workloads[0]), windows, (UINT64)(memory.ullTotalPhys >> 20),
+         g_timer_high ? "high_resolution" : "clock_tick");
     if (g_wire == WIRE_REJECTED || (g_wire == WIRE_OK && !counted)) g_fail = 1; /* answered, then refused */
     if (g_profile) print_window("__at_start__", 0, read_window(0, g_reestablished));
 
@@ -489,6 +1047,7 @@ int main(int argc, char **argv)
              read_cost.qpc, g_qpc_hz, qpc_ns(read_cost.qpc), read_cost.tsc);
         if (!wire_call(0, STOCK_XPROF_OP_DUMP, HVBENCH_MARK_END, 0, &rax)) g_fail = 1;
     }
+    file_close(); /* --only file_write_unbuffered has no read row to close the file */
     if (g_wire == WIRE_OK && !wire_op(HV_WIRE_SLOT_DIAG, 0, 0, 0, &exits_end, 1)) g_fail = 1;
     if (!done) g_fail = 1;
     /* wire_requests counts the retire that follows this line */
