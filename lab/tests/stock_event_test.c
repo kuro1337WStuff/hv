@@ -97,10 +97,9 @@ int main(void)
     CHECK((stop=left())!=0 && !strcmp(stop,"EXITINTINFO RESERVED") && !ev.queued);
 
     /* Our own injected #GP, interrupted: resubmitted bit for bit. (The
-     * stock policy no longer intercepts #PF, #BP or #OF. Scenarios below
-     * that used an intercepted #PF as the example now use #GP, which still
-     * exits; the #BP ones stay, because the layer still reflects #BP and
-     * #OF for a caller that intercepts them.) */
+     * stock policy does not intercept #PF, #BP or #OF, so the scenarios
+     * below use #GP as the intercepted exception. The #BP ones are for a
+     * caller that intercepts #BP and #OF, which the layer reflects.) */
     cold(StockEvtCpuNrips);
     exit_with(0,0x3000,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,13,6));
     CHECK(!run() && inj()==UINT64_C(0x0000000680000b0d));

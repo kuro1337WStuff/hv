@@ -16,9 +16,10 @@ option casemap:none
 ;     (15.7.2), so that EXITINTINFO (Figure 15-1, Table 15-1) is valid and
 ;     the hypervisor has to complete the delivery (15.7.3, 15.20):
 ;       SOFT   INT 41h            type 4; not intercepted, re-executes
-;       BP     INT3               type 3 vector 3; not intercepted, saved
-;                                 with the rIP of the INT3 (15.12) and
-;                                 re-executes
+;       BP     INT3               type 3 vector 3; not intercepted. Saved
+;                                 with the rIP of the INT3 as observed,
+;                                 journal/trials/233.md (no sentence of
+;                                 the manual covers it), and re-executes
 ;       UD     UD2                type 3 vector 6; #UD is intercepted
 ;                                 (15.12.7) and injected at the same rIP
 ;       TIMER  xAPIC one-shot     type 0; taken as a virtual interrupt, whose

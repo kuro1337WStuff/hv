@@ -217,11 +217,10 @@ int main(void)
     CHECK(stock_exit_rdtsc(vmcb,regs,UINT64_C(0x123456789abcdef0)).outcome==StockOutcomeAdvance &&
           FIELD(UINT64,Rax)==0x9abcdef0u && regs[2]==0x12345678u);
 
-    /* Exception intercepts re-inject the same vector at the saved RIP;
-     * error code only where the vector defines one. Nothing else changes:
-     * #PF and #BP are not intercepted any more, so the handler loads no CR2
-     * from EXITINFO2 and steps over no INT3 (the two checks that pinned
-     * those were removed with the code). */
+    /* Exception intercepts re-inject the same vector at the saved RIP, with
+     * an error code only where the vector defines one. The handler changes
+     * no guest state: CR2 keeps its value whatever EXITINFO2 holds and RIP
+     * does not move, for every vector. */
     FIELD(UINT64,Rip)=0xfffff80000003000ull; FIELD(UINT64,0x640)=0x1234;
     FIELD(UINT64,ExitCode)=0x4d; FIELD(UINT64,Info1)=0x2; FIELD(UINT64,Info2)=0xffff978b15200000ull;
     r=stock_exit_exception(vmcb);

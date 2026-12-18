@@ -262,11 +262,15 @@ static inline void stock_event_raise_nmi(StockEvents *e) { e->nmi_pending=1; }
  *    is still the state it was injected into;
  *  - a native INTn, INT3 or INTO (type 4, or type 3 vector 3/4): nothing is
  *    queued, RIP still addresses the instruction and it re-executes
- *    (nRIP is zero on such exits, so the event cannot be rebuilt). For
- *    INT3 and INTO this rests on §15.12: when an interrupt-based
- *    instruction causes an intercept, the rIP of the instruction is stored;
- *    the stock policy intercepts neither, so every interrupted INT3
- *    delivery takes this branch;
+ *    (nRIP is zero on such exits, so the event cannot be rebuilt). The
+ *    stock policy intercepts neither #BP nor #OF, so every interrupted
+ *    INT3 delivery takes this branch. The manual has no sentence for the
+ *    RIP saved with it: §15.12 stores the rIP of the instruction when an
+ *    interrupt-based instruction causes an intercept, which is not a
+ *    delivery cut short by a nested page fault. Observed on a nested SVM
+ *    implementation (not an AMD processor) with the fixture of
+ *    event_fixture.h, journal/trials/233.md: the saved RIP was the INT3,
+ *    nothing was queued and the handler ran once. INTO was not observed;
  *  - any other event (external or virtual interrupt, NMI, fault, trap): the
  *    recorded type, vector and error code are queued for the next entry.
  *    If it is an exception with vector 1 and the entry just left

@@ -88,24 +88,44 @@ int main(void)
     }
     CHECK(routed==97+2); /* 97 requested vector bits + NPF + VMEXIT_INVALID */
     /* #PF (4Eh), #BP (43h) and #OF (44h) are not intercepted. An exit with
-     * one of those codes, with or without an interrupted delivery recorded
-     * in EXITINTINFO, is the named stop above: no handler runs, nothing is
-     * injected, CR2 is not loaded from EXITINFO2, and completing the verdict
-     * changes nothing. Were the bit set again, the code would reach the
-     * exception handler. */
+     * one of those codes is the named stop above: no handler runs, CR2 is
+     * not loaded from EXITINFO2, and completing the verdict changes
+     * nothing. With the bit set, the code reaches the exception handler. */
     { static const UINT64 guest_owned[]={0x4e,0x43,0x44};
-      for (unsigned i=0;i<3;++i) for (unsigned interrupted=0;interrupted<2;++interrupted) {
+      for (unsigned i=0;i<3;++i) {
           FIELD(UINT64,ExitCode)=guest_owned[i]; FIELD(UINT64,Info1)=2; FIELD(UINT64,Info2)=0xffff978b15200000ull;
-          FIELD(UINT64,0x640)=0x1234; FIELD(UINT64,0x88)=interrupted ? UINT64_C(0x80000051) : 0;
-          seen.calls=0;
+          FIELD(UINT64,0x640)=0x1234; seen.calls=0;
           r=stock_exit_dispatch(stubs,policy,&seen,vmcb,regs);
           CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"EXIT NOT IN INTERCEPT POLICY") &&
                 !strcmp(r.marker,"UNH:UNREQUESTED") && !seen.calls);
-          CHECK(unchanged_complete(Nrips,r,"EXIT NOT IN INTERCEPT POLICY") && FIELD(UINT64,0x640)==0x1234 && !ev.queued);
+          CHECK(unchanged_complete(Nrips,r,"EXIT NOT IN INTERCEPT POLICY") && FIELD(UINT64,0x640)==0x1234);
           UINT32 again[6]; memcpy(again,policy,sizeof(again)); again[2]|=1u<<(guest_owned[i]-0x40); seen.kind=-1;
           r=stock_exit_dispatch(stubs,again,&seen,vmcb,regs);
           CHECK(r.outcome==StockOutcomeAdvance && seen.calls==1 && seen.kind==StockExitException);
       }
+      /* The same exit while interrupt 51h was being delivered. As in the run
+       * loop, stock_event_exited() runs before the dispatcher and queues the
+       * interrupt, which is in service, for the next entry. The stop leaves
+       * both as they are. Completing the verdict of an exception handler
+       * instead moves the vector from ISR back to IRR and queues the #PF. */
+      const UINT32 bit51=1u<<(0x51&31);
+      for (unsigned i=0;i<3;++i) {
+          stock_event_init(&ev,Nrips); apic.isr[0x51>>5]=bit51;
+          FIELD(UINT64,ExitCode)=guest_owned[i]; FIELD(UINT64,0x88)=UINT64_C(0x80000051); seen.calls=0;
+          CHECK(!stock_event_exited(&ev,vmcb,&apic) && ev.queued==UINT64_C(0x80000051));
+          const StockXapic held=apic;
+          r=stock_exit_dispatch(stubs,policy,&seen,vmcb,regs);
+          CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"EXIT NOT IN INTERCEPT POLICY") && !seen.calls);
+          CHECK(unchanged_complete(Nrips,r,"EXIT NOT IN INTERCEPT POLICY"));
+          CHECK(ev.queued==UINT64_C(0x80000051) && !ev.requeued && !memcmp(&held,&apic,sizeof(apic)));
+      }
+      { const StockExitResult reflect={StockOutcomeInject,0,0,14,1,2};
+        const UINT32 exceptions=FIELD(UINT32,Exceptions);
+        FIELD(UINT64,ExitCode)=0x4e;
+        CHECK(!stock_exit_complete(vmcb,Nrips,reflect,&ev,&apic) && ev.requeued==1 &&
+              !(apic.isr[0x51>>5]&bit51) && (apic.irr[0x51>>5]&bit51) && ev.queued==UINT64_C(0x0000000280000b0e));
+        FIELD(UINT32,Exceptions)=exceptions; stock_inject_vec=0xffffffffu; apic.irr[0x51>>5]=0; }
+      stock_event_init(&ev,Nrips);
       FIELD(UINT64,0x88)=0; FIELD(UINT64,Info1)=0; FIELD(UINT64,Info2)=0; FIELD(UINT64,0x640)=0; seen.calls=0; }
     /* ICEBP (88h) is not requested. An exit with that code is the named,
      * contained stop above and reaches no handler, and completing that

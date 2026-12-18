@@ -18,7 +18,7 @@
  *  - INT3 and #PF as events the board does not intercept: an interrupted
  *    INT3 re-executes, an interrupted #PF is injected again with its error
  *    code and with CR2 left as the processor wrote it;
- *  - the event layer's answer to each of the five interrupted deliveries,
+ *  - the event layer's answer to each of the six interrupted deliveries,
  *    and that the board leaves INT1 to the processor and answers the
  *    guest's DR6 reads;
  *  - an interrupted INT1 through stock_event_int1_exit: the two code bytes
@@ -479,8 +479,9 @@ static int run(void)
 
     /* BP: #BP is not intercepted, so the INT3 is delivered by the processor
      * like INT n. The push faults with EXITINTINFO type 3 vector 3 and the
-     * rIP of the INT3 (APM Vol. 2 §15.12); nothing is queued and the
-     * instruction re-executes. */
+     * rIP of the INT3 (as observed, journal/trials/233.md; the manual has
+     * no sentence for it); nothing is queued and the instruction
+     * re-executes. */
     CHECK(!(FIELD(UINT32,Exceptions)&((1u<<3)|(1u<<4)|(1u<<14))) && BLOB[BP_AT]==0xcc && !arm(1) && enter_ok());
     CHECK(!strcmp(push_fault(1,CODE+BP_AT,0x80000303u),"lazy write") && int1_verdict==StockInt1None);
     CHECK(writable(TRAP(1)) && !ev.queued && ev.reexecuted==2 && !ev.reinjected);

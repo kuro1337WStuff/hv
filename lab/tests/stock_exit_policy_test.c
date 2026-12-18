@@ -34,12 +34,13 @@ int main(void)
     CHECK(STOCK_POLICY_VECTOR1==0xffffffffu);
     /* Vector 2 (008h): exactly bits 3, 4 and 14 left the base value
      * FFFFFFFFh; the other 29 exception intercepts are unchanged. */
-    CHECK(STOCK_POLICY_VECTOR2==0xffffbfe7u);
-    CHECK((STOCK_POLICY_VECTOR2^0xffffffffu)==((1u<<3)|(1u<<4)|(1u<<14)));
-    CHECK(!(STOCK_POLICY_VECTOR2&(1u<<14)) && !(STOCK_POLICY_VECTOR2&(1u<<3)) && !(STOCK_POLICY_VECTOR2&(1u<<4)));
-    /* The entry stub's CR8 loop is allowed for exactly that vector: not for
-     * the base value, and not with any one bit added or dropped, which is
-     * what an entry that injects an exception looks like. */
+    CHECK(STOCK_POLICY_VECTOR2==(0xffffffffu^((1u<<3)|(1u<<4)|(1u<<14)))); /* FFFFBFE7h */
+    /* The predicate that allows the entry stub's CR8 loop is true when the
+     * mask in effect equals the policy and for no other value: not the base
+     * value, not zero, not the policy with any one bit flipped. It is not
+     * the guard against an injection in that entry, since injecting vector
+     * 3, 4 or 14 clears no bit; that guard is `submitted` in
+     * stock_event_fast_tpr (stock_event_test.c). */
     CHECK(stock_policy_exceptions_whole(STOCK_POLICY_VECTOR2) && !stock_policy_exceptions_whole(0xffffffffu) &&
           !stock_policy_exceptions_whole(0));
     for (unsigned bit=0;bit<32;++bit) CHECK(!stock_policy_exceptions_whole(STOCK_POLICY_VECTOR2^(1u<<bit)));

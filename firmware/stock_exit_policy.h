@@ -37,7 +37,7 @@
  *    §15.12): what that changes is in the limits of stock_event.h.
  *  - #BP and #OF (vectors 3 and 4). L1 reflected an intercepted INT3 or
  *    INTO with the RIP already advanced. A guest #PF inside that delivery,
- *    which L1 no longer sees, would return past the instruction and lose
+ *    which L1 does not see, would return past the instruction and lose
  *    the trap, where a processor restarts it (§8.2.15: the saved pointer
  *    is the instruction that caused the #PF). Nothing on the board needs to
  *    see either trap, so the processor delivers them.
@@ -93,10 +93,14 @@
 #define STOCK_POLICY_VECTOR2 (0u STOCK_INTERCEPT_POLICY(STOCK_POLICY_AT008))
 #define STOCK_POLICY_VECTOR3 (0u STOCK_INTERCEPT_POLICY(STOCK_POLICY_AT00C))
 #define STOCK_POLICY_VECTOR4 (0u STOCK_INTERCEPT_POLICY(STOCK_POLICY_AT010))
-/** Whether `vector2`, the exception intercept vector of the entry about to
- * run (VMCB 008h), is the whole policy: no bit was dropped for an exception
- * L1 injects in that entry (stock_exit_inject), and none was added. The
- * entry stub's CR8 loop is allowed only then (stock_switch_enter). Pure. */
+/** Whether `vector2`, the exception intercept vector in effect for the
+ * entry about to run (VMCB 008h), equals the policy. stock_switch_enter
+ * allows the entry stub's CR8 loop only then. stock_exit_inject clears the
+ * bit of an intercepted vector for the one entry that injects it, and the
+ * mask then differs. This is not the guard against an injection in that
+ * entry: injecting vector 3, 4 or 14 clears no bit, because the policy
+ * sets none for them. That guard is `submitted` in stock_event_fast_tpr
+ * (stock_event.h), which hands stock_switch_enter no TPR cell. Pure. */
 static inline int stock_policy_exceptions_whole(uint32_t vector2) { return vector2==STOCK_POLICY_VECTOR2; }
 
 /** Vector 5 bits L1 sets when, and only when, the host BSP reports the
