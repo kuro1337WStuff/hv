@@ -10,7 +10,7 @@ included) under a different path of a different length, with its own ``build/``.
 ``firmware\\build.cmd`` does not create offline: ``tools`` (edk2 headers and the
 pack environment; linked, not copied), ``w01`` and ``w01_pin.h`` (copied).
 Every command is one ``firmware\\build.cmd`` argument list; the default is the
-stock board's debug and release images and the three debug variants. The second
+stock board's debug and release images and the four debug variants. The second
 tree is built at least two seconds after the first, so a recorded time shows.
 
 Pass: every ``build\\*.EFI`` and ``build\\*.iso`` exists in both trees with the
@@ -42,6 +42,7 @@ DEFAULT_COMMANDS = (
     'l1-stock-uefi debug profile-off',
     'l1-stock-uefi debug event-fixture',
     'l1-stock-uefi debug event-fixture-negative',
+    'l1-stock-uefi debug event-fixture-sti',
 )
 # Two roots that differ in depth and length, so a recorded path cannot match by accident.
 TREES = ('a', os.path.join('second-tree-with-a-longer-path', 'nested', 'b'))
