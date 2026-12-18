@@ -370,15 +370,17 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
 }
 
 /** MSR (7Ch): the MSR contract, with the guest TSC base taken from the
- * loop's latest reference-clock sample (25 TSC ticks per 100 ns). Emits one
- * `HV:MSR:SAME` line for each of the first accepted same-value writes
- * (stock_msr_trace_same). */
+ * loop's latest reference-clock sample (25 TSC ticks per 100 ns). With
+ * HV_DBG_CPU, emits one `HV:MSR:SAME` line for each of the first accepted
+ * same-value writes (stock_msr_trace_same). */
 static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
+#if HV_DBG_CPU
     const UINT64 same_before=stock_msr_bank.same_writes;
+#endif
     StockExitResult r=stock_exit_msr(vmcb,frame,&stock_msr_bank,(c->run->last_clock-c->run->start_clock)*25ull);
-    stock_msr_trace_same(&stock_msr_bank,vmcb,same_before);
+    HV_LOG_CPU( stock_msr_trace_same(&stock_msr_bank,vmcb,same_before); );
     return r;
 }
 
@@ -554,8 +556,13 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
     StockEvents events;
     stock_event_init(&events,features);
     StockExitCtx ctx={&board,run,features,0,&events};
+#if HV_DBG_CPU
     StockMarkLog marks;
     __stosb((UINT8 *)&marks,0,sizeof(marks));
+#define STOCK_MARK_DUE(marker) stock_exit_mark_due(&marks,marker)
+#else /* the markers of resumable outcomes are null then (HV_CPU_MARK) */
+#define STOCK_MARK_DUE(marker) 0
+#endif
     run->start_clock=run->last_clock=__readmsr(0x40000020);
     stock_event_trace_gates(&events);
     while (run->entries<67108864ull) {
@@ -604,12 +611,14 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
             stock_ramfb_bind(&board); stock_scanout(now_ns);
         }
         if (!cr8) {
+            HV_LOG_CPU(
             if (stock_probe_trace && stock_trace_exit<600 && reason!=0x6e &&
                 !(reason==0x7b && (((FIELD(UINT64,Info1)>>16)&0xffffu)>=0x3f8u) && (((FIELD(UINT64,Info1)>>16)&0xffffu)<=0x3ffu))) {
                 stock_trace_exit++;
                 stock_uart("HV:EX:"); stock_uart_hex(reason); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
                 stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart("\r\n");
             }
+            );
             UINT32 pc;
             if (!run->sec_ip && reason==0x7b && w01_pc(vmcb,&pc) && pc>=STOCK_SEC_XIP_START && pc<STOCK_SEC_XIP_END) {
                 run->sec_ip=pc;
@@ -621,9 +630,10 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
          * stock_cpu_controls_ready() checked before the VMRUN. */
         policy[3]=STOCK_POLICY_VECTOR3|(FIELD(UINT32,Intercepts)&STOCK_EVENT_DYNAMIC_INTERCEPTS);
         StockExitResult result=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
-        /* A terminal always logs its marker; resumable observations (an
-         * injected #GP or #UD) are throttled per marker name. */
-        if (result.marker && (result.outcome==StockOutcomeTerminal || stock_exit_mark_due(&marks,result.marker)))
+        /* A terminal always logs its marker, in every build; resumable
+         * observations (an injected #GP or #UD) are component output
+         * (HV_DBG_CPU), throttled per marker name. */
+        if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
             stock_exit_mark(result.marker,vmcb,frame);
         const char *stop=stock_exit_complete(vmcb,features,result,&events,&board.apic);
         if (stop) {

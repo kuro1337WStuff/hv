@@ -8,6 +8,7 @@
  */
 #ifndef HV_STOCK_CPU_EXIT_H
 #define HV_STOCK_CPU_EXIT_H
+#include "hv_config.h"
 #include "stock_gpr.h"
 #include "stock_xapic.h"
 #include "stock_event.h"
@@ -192,11 +193,11 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
     }
     const char *gate=stock_cpu_insn_gate(vmcb,0x7c);
     if (gate) return stock_exit_terminal(gate,"UNH");
-    if (!row) return stock_exit_inject_gp0("MSR:UNLISTED");
+    if (!row) return stock_exit_inject_gp0(HV_CPU_MARK("MSR:UNLISTED"));
     UINT64 efer=FIELD(UINT64,GuestEfer), value;
     int wide=(FIELD(UINT16,Cs+2)&0x200)!=0;
     switch (row->backing) {
-    case StockMsrGp: return stock_exit_inject_gp0("MSR:DENIED");
+    case StockMsrGp: return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     case StockMsrEfer:
         if (!(efer&SVME) || (efer&~STOCK_CPU_EFER)) return stock_exit_terminal("GUEST EFER STATE","UNH");
         value=efer&~SVME; break;
@@ -325,7 +326,7 @@ static inline StockExitResult stock_exit_exception(UINT8 *vmcb)
 static inline StockExitResult stock_exit_xsetbv(UINT8 *vmcb)
 {
     if (FIELD(UINT64,Cr4)&(1ull<<18)) return stock_exit_terminal("XSETBV WITH OSXSAVE","UNH");
-    return stock_exit_inject_ud("XSETBV:UD");
+    return stock_exit_inject_ud(HV_CPU_MARK("XSETBV:UD"));
 }
 
 /** Instructions of features the virtual CPU does not offer: the guest
@@ -335,11 +336,11 @@ static inline StockExitResult stock_exit_xsetbv(UINT8 *vmcb)
  * vol. 2 §15.18) -> `HV:VMMCALL:UD`; RDTSCP 87h -> `HV:RDTSCP:UD`.
  * Inject #UD at the unchanged RIP; no guest state changes. Replace these
  * when nested SVM, a VMMCALL interface or RDTSCP is offered. */
-static inline StockExitResult stock_exit_svm_insn(void) { return stock_exit_inject_ud("SVM:UD"); }
-static inline StockExitResult stock_exit_vmmcall(void) { return stock_exit_inject_ud("VMMCALL:UD"); }
-static inline StockExitResult stock_exit_rdtscp(void) { return stock_exit_inject_ud("RDTSCP:UD"); }
+static inline StockExitResult stock_exit_svm_insn(void) { return stock_exit_inject_ud(HV_CPU_MARK("SVM:UD")); }
+static inline StockExitResult stock_exit_vmmcall(void) { return stock_exit_inject_ud(HV_CPU_MARK("VMMCALL:UD")); }
+static inline StockExitResult stock_exit_rdtscp(void) { return stock_exit_inject_ud(HV_CPU_MARK("RDTSCP:UD")); }
 
-#ifdef HV_STOCK_UEFI
+#if defined(HV_STOCK_UEFI) && HV_DBG_CPU
 static void stock_uart(const char *s);
 static void stock_uart_hex(UINT64 v);
 /** COM1 record of the first StockMsrSameLogLimit accepted same-value
