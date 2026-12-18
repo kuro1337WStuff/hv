@@ -1,6 +1,7 @@
 """Invented records only (synthetic_hvbench.py): tests the figure fill mechanics and refusals, not any machine.
 Needs the read-only AMD templates: HV_AMD_FIGURES, or ~/Downloads/images-amd (skipped when absent)."""
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -11,7 +12,8 @@ from xml.dom import minidom
 
 import hvbench_figures as figures
 import hvbench_results as results
-from test_hvbench_results import HV, NOHV, SERIAL, TIMING_HV, TIMING_SERIAL, load_edited
+from test_hvbench_results import (COHORT_HV, COHORT_NOHV, COHORT_TIMING, HV, NOHV, SERIAL, TIMING_HV, TIMING_SERIAL,
+                                  load_edited)
 
 TEMPLATE_DIR = Path(os.environ.get('HV_AMD_FIGURES') or Path.home() / 'Downloads' / 'images-amd')
 HAVE_TEMPLATES = all((TEMPLATE_DIR / name).is_file() for name in figures.TEMPLATES)
@@ -138,6 +140,23 @@ class TestFill(unittest.TestCase):
             self.assertIn('not bare metal', re.search('<title id="title">(.*?)</title>', text)[1])
             self.assertNotIn('SYNTHETIC', text)
 
+    def test_one_run_per_arm_says_so_and_draws_no_run_marks(self):
+        paths = figures.fill_all(self.data, TEMPLATE_DIR, self.tmp.name, 'run-hv-0001', 'run-nohv-0001')
+        seven, eight, nine = (p.read_text(encoding='utf-8') for p in paths)
+        for text in (seven, eight, nine):
+            self.assertIn('one boot and one process per arm', text)
+            for mark in ('class="nat" x', 'class="natd"', 'class="whk"', 'class="dot"', '<path class="m'):
+                self.assertNotIn(mark, text.replace('<rect class="nat" x="200.0"', ''))  # Figure 9's inset bar aside
+        self.assertIn('>38 rows: none classified (1 run per arm)<', eight)
+        self.assertIn('>Run counts per arm: hv 1, no-hv 1<', eight)
+        self.assertIn('>Not applied here: needs several runs per arm<', eight)
+        self.assertIn('>One run per arm: no spread across boots<', seven)
+        # these records are older than the fields hvbench now prints: the cards say so instead of guessing
+        self.assertIn('>Windows not recorded; up 200 s at start<', seven)
+        self.assertIn('>1 CPU, memory not recorded; QPC 10000000 Hz<', seven)
+        self.assertIn('>hv/no-hv: vCPU 1/4; memory, build not recorded<', eight)
+        self.assertIn('>wire_xprof_read<', seven)  # and they have no hypercall_ping row
+
     def test_refusals(self):
         with self.assertRaisesRegex(ValueError, 'template directory'):
             figures.fill_all(self.data, TEMPLATE_DIR, TEMPLATE_DIR, 'a', 'b')
@@ -151,6 +170,100 @@ class TestFill(unittest.TestCase):
         target.write_text(target.read_text(encoding='utf-8').replace('ROW RANGE', 'ROW  RANGE'), encoding='utf-8', newline='\n')
         with self.assertRaisesRegex(ValueError, 'guest-exit-cost.svg: template SHA-256'):
             figures.fill_all(self.data, changed, Path(self.tmp.name) / 'out', 'a', 'b')
+
+
+@unittest.skipUnless(HAVE_TEMPLATES, f'AMD templates not found in {TEMPLATE_DIR}')
+class TestCohortFill(unittest.TestCase):
+    """Several runs per arm: every run drawn, the median shown, Figure 8 classified as its card states."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.profile = results.load_cohort(COHORT_HV, COHORT_NOHV, 'synthetic')
+        cls.timing = results.load_cohort(COHORT_TIMING, COHORT_NOHV, 'synthetic')
+        cls.paths = figures.fill_all(cls.profile, TEMPLATE_DIR, cls.tmp.name, 'cohort-profile', 'cohort-nohv',
+                                     cls.timing, 'cohort-timing')
+        cls.seven, cls.eight, cls.nine = (p.read_text(encoding='utf-8') for p in cls.paths)
+        cls.rows = {r['workload']: r for r in results.ratio_rows(cls.timing)}
+
+    def test_every_run_is_drawn_and_named(self):
+        self.assertEqual(len(self.rows), 9)
+        for text in (self.seven, self.eight):
+            minidom.parseString(text.encode('utf-8'))
+            self.assertIn('hv: 3 boots (cohort-timing) · no-hv: 2 boots (cohort-nohv) · 1 process per boot', text)
+            self.assertNotIn('one boot and one process per arm', text)
+            # per row: one band and a tick per no-hv run, one whisker and a point per hv run, one median diamond
+            self.assertEqual([len(re.findall(mark, text)) for mark in (
+                '<rect class="nat"', '<rect class="natd"', '<line class="whk"', '<circle class="dot"', '<path class="m')],
+                [9, 9 * 2, 9, 9 * 3, 9])
+            for hv, serial in COHORT_TIMING:  # every input is named by its hash
+                self.assertIn(results.sha256(hv), text)
+                self.assertIn(results.sha256(serial), text)
+            for nohv in COHORT_NOHV:
+                self.assertIn(results.sha256(nohv), text)
+            for phrase in figures.STALE:
+                self.assertNotIn(phrase, text)
+        row = self.rows['cpuid_leaf0']
+        y = re.search(r'<text class="m b" x="26" y="([0-9.]+)">cpuid_leaf0</text>', self.seven)[1]
+        self.assertIn(f'<text class="m" x="252" y="{y}" text-anchor="start">31.0 [30.1–32.2] µs</text>', self.seven)
+        self.assertIn(f'<text class="m" x="420" y="{y}" text-anchor="start">1.92 [1.90–1.94] µs</text>', self.seven)
+        # a run point sits at that run's p50 over the no-hv median on the template's own axis
+        x_one, per_decade = figures.log_axis(self.seven, 'figure 7')
+        for p50 in row['hv_run_p50s']:
+            x = x_one + per_decade * math.log10(p50 / row['nohv_ns_p50'])
+            self.assertIn(f'<circle class="dot" cx="{x:.1f}" cy="{float(y) - 4:.1f}" r="2.5"/>', self.seven)
+        self.assertIn('>3 boots, 1 process each; hvbench 0123456789ab<', self.seven)
+        self.assertIn('>Windows 10.0.19045; up 200–203 s at start<', self.seven)
+        self.assertIn('>1 CPU, 2047 MiB; QPC 10000000 Hz<', self.seven)
+        self.assertIn('>4 CPU, 4095 MiB; QPC 10000000 Hz<', self.seven)
+        self.assertIn('>Runs: hv 3, no-hv 2; not quiet-qualified<', self.seven)
+        self.assertIn('>[min–max] = spread of the per-run p50s, not CIs<', self.seven)
+
+    def test_figure_8_classifies_as_its_card_states(self):
+        classes = [r['classification'] for r in self.rows.values()]
+        counts = [classes.count(k) for k in ('slower', 'faster', 'unresolved')]
+        self.assertEqual(counts, [6, 1, 2])
+        self.assertEqual([len(re.findall(f'<path class="{k}"', self.eight)) for k in ('msg', 'mhv', 'mun')], counts)
+        self.assertEqual(len(re.findall('<path class="mhv"', self.seven)), 9)  # Figure 7 classifies nothing
+        y = re.search(r'<text class="m b" x="26" y="([0-9.]+)">yield_sleep0</text>', self.eight)[1]
+        self.assertRegex(self.eight, rf'<path class="mhv" d="M[0-9.]+ {float(y) - 8.5:.1f} ')  # the one faster row
+        for line in ('9 rows: 6 slower, 1 faster, 2 unresolved', 'Resolved = 95% bootstrap CI of the median',
+                     'difference excludes 0 and |Δ| &gt; run spread', '10000 run resamples; no multiplicity correction',
+                     'Run counts per arm: hv 3, no-hv 2', 'Unresolved is not equivalent',
+                     'hv group (3 runs, VMware nested)', 'No-hv group (2 runs, VMware guest)',
+                     'hv/no-hv: vCPU 1/4, MiB 2047/4095, build 19045', 'Secure Boot and SVM exposure: not recorded',
+                     'compute_splitmix max÷min: hv 1.07×, no-hv 1.02×'):
+            self.assertIn(f'>{line}<', self.eight)
+        self.assertIn('fixed seed (same logs, same classes)', self.eight)  # the figure says the bootstrap is deterministic
+        self.assertIn('Run spread = the larger min–max of the two arms’ per-run p50s', self.eight)
+        again = figures.fill_all(self.profile, TEMPLATE_DIR, Path(self.tmp.name) / 'again', 'cohort-profile',
+                                 'cohort-nohv', self.timing, 'cohort-timing')
+        self.assertEqual([p.read_bytes() for p in again], [p.read_bytes() for p in self.paths])
+
+    def test_rows_without_a_ratio_say_what_the_logs_say(self):
+        self.assertIn('<text class="m" x="250" y="1038">not run</text>', self.seven)
+        self.assertIn('>hv: large_pages_error_1300; no-hv: large_pages_error_1300<', self.seven)
+        self.assertIn('<text class="m b" x="26" y="1058">hypercall_ping</text>', self.seven)
+        self.assertIn('<text class="m" x="250" y="1058">5.00 [4.85–5.20] ms</text>', self.seven)  # 5 ms x 1, 1.04, 0.97
+        self.assertIn('>hv only: slot-32 exit count, one serial receipt per request; no ratio<', self.seven)
+        y = re.search(r'<text class="m b" x="26" y="([0-9.]+)">rdtscp</text>', self.seven)[1]
+        self.assertIn(f'<text class="m mu" x="252" y="{y}" text-anchor="start">—</text>', self.seven)  # hv cannot run it
+        self.assertNotIn(f'cy="{float(y) - 4:.1f}"', self.seven)
+
+    def test_figure_9_shows_the_median_over_the_profile_runs(self):
+        self.assertIn('hv: 3 boots (cohort-profile)', self.nine)
+        self.assertIn('median of 3 runs', self.nine)
+        y = re.search(r'<text class="m b" x="26" y="([0-9.]+)">72h CPUID \(cpuid_leaf0\)</text>', self.nine)[1]
+        self.assertIn(f'<text class="m" x="546" y="{y}">3.00</text>', self.nine)  # 9000 cycles at 3 GHz in every run
+        self.assertIn(f'<text class="m" x="688" y="{y}">3</text>', self.nine)     # one window per run
+        self.assertIn('medians of 3 hv and 2 no-hv runs', self.nine)
+        self.assertIn('>2 runs, VMware guest<', self.nine)
+
+    def test_a_pair_and_a_cohort_are_not_combined(self):
+        pair = results.load(TIMING_HV, NOHV, TIMING_SERIAL, 'synthetic')
+        with self.assertRaisesRegex(ValueError, 'both be run pairs or both be cohorts'):
+            figures.fill_all(self.profile, TEMPLATE_DIR, Path(self.tmp.name) / 'mixed', 'a', 'b', pair, 'c')
 
 
 if __name__ == '__main__':

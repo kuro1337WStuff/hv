@@ -4,6 +4,7 @@ not any machine. Set HVBENCH_SIM_DIR to a directory written by
 import atexit
 import contextlib
 import csv
+import hashlib
 import io
 import json
 import os
@@ -25,6 +26,12 @@ for _name, _text in synthetic_hvbench.texts().items():
 HV, NOHV, SERIAL = (FIXTURES / n for n in ('hv.txt', 'nohv.txt', 'serial.txt'))
 TIMING_HV, TIMING_SERIAL = FIXTURES / 'timing_hv.txt', FIXTURES / 'timing_serial.txt'
 SIM_DIR = os.environ.get('HVBENCH_SIM_DIR')
+# a cohort in today's record format: 3 hv boots (profile and timing pass each) and 2 no-hv boots
+for _name, _text in synthetic_hvbench.cohort_texts().items():
+    (FIXTURES / f'cohort_{_name}.txt').write_text(_text, encoding='utf-8', newline='')
+COHORT_HV = [(FIXTURES / f'cohort_hv_{i}.txt', FIXTURES / f'cohort_serial_{i}.txt') for i in range(3)]
+COHORT_TIMING = [(FIXTURES / f'cohort_timing_hv_{i}.txt', FIXTURES / f'cohort_timing_serial_{i}.txt') for i in range(3)]
+COHORT_NOHV = [FIXTURES / f'cohort_nohv_{i}.txt' for i in range(2)]
 
 
 def load_edited(directory, hv=None, nohv=None, serial=None, **kwargs):
@@ -36,6 +43,248 @@ def load_edited(directory, hv=None, nohv=None, serial=None, **kwargs):
         path.write_text(edit(text) if edit else text, encoding='utf-8', newline='')
         paths.append(path)
     return results.load(*paths, 'synthetic', **kwargs)
+
+
+class TestStatistics(unittest.TestCase):
+    """The cohort rules on plain numbers, each against a case worked by hand."""
+
+    def test_median_of_odd_and_even_counts(self):
+        self.assertEqual(results.median([20, 10, 12]), 12)
+        self.assertEqual(results.median([10, 1, 3, 2]), 2.5)  # mean of the two middle values
+        self.assertEqual(results.median([7]), 7)
+
+    def test_bootstrap_interval_of_a_three_against_three_case(self):
+        # Resampling 3 of 3 with replacement gives the smallest value as median with probability
+        # 7/27, likewise the largest. The smallest difference, 100 - 12 = 88, therefore has
+        # probability 49/729 = 6.7 %, more than 2.5 %, and so has the largest, 103 - 10 = 93:
+        # the 95 % percentile interval is [88, 93] for any reasonable random stream.
+        hv, nohv = [100, 101, 103], [10, 11, 12]
+        differences = results.bootstrap_differences(hv, nohv, 'row')
+        self.assertEqual((len(differences), min(differences), max(differences)), (10_000, 88, 93))
+        self.assertTrue(differences == sorted(differences))
+        share = differences.count(88) / len(differences)
+        self.assertAlmostEqual(share, 49 / 729, delta=0.01)  # the resampling is uniform over the runs
+        self.assertEqual(results.classify(hv, nohv, 'row'),
+                         dict(classification='slower', delta_ci_low_ns=88, delta_ci_high_ns=93, run_spread_ns=3))
+        self.assertEqual(results.classify(nohv, hv, 'row')['classification'], 'faster')
+
+    def test_interval_ends_are_the_two_and_a_half_percent_points_not_the_extremes(self):
+        # hv = 1..7 against a constant arm: a difference is the median of 7 draws from 1..7. That median is 1 only
+        # when at least 4 of the 7 draws are the 1: probability 1.0 %, less than 2.5 %. It is at most 2 with
+        # probability 12 %. So the 2.5 % point is 2, and by symmetry the 97.5 % point is 6, though 1 and 7 occur.
+        hv, nohv = [1, 2, 3, 4, 5, 6, 7], [0, 0]
+        differences = results.bootstrap_differences(hv, nohv, 'row')
+        self.assertEqual((differences[0], differences[-1]), (1, 7))
+        result = results.classify(hv, nohv, 'row')
+        self.assertEqual((result['delta_ci_low_ns'], result['delta_ci_high_ns']), (2, 6))
+
+    def test_both_conditions_are_needed_to_resolve_a_row(self):
+        # interval excludes 0 (every difference is at least 10 - 9 = 1) but |12 - 5| = 7 is within the run spread 10
+        inside = results.classify([10, 12, 20], [4, 5, 9], 'row')
+        self.assertEqual((inside['classification'], inside['run_spread_ns']), ('unresolved', 10))
+        self.assertGreater(inside['delta_ci_low_ns'], 0)
+        # |20 - 8.5| = 11.5 exceeds the run spread 11, but 10 - 10.5 < 0 has probability 49/729: the interval holds 0
+        straddling = results.classify([10, 20, 21], [8, 8.5, 10.5], 'row')
+        self.assertEqual((straddling['classification'], straddling['run_spread_ns'], straddling['delta_ci_low_ns']),
+                         ('unresolved', 11, -0.5))
+        self.assertEqual(results.classify([10, 11, 12], [10, 11, 12], 'row')['classification'], 'unresolved')
+
+    def test_bootstrap_depends_on_the_inputs_only(self):
+        hv, nohv = [31.0, 32.5, 30.25, 33.75, 29.5], [1.5, 2.25, 1.75, 2.0]
+        first = results.bootstrap_differences(hv, nohv, 'cpuid_leaf0')
+        # (assertTrue, not assertEqual: a failure must not try to print the difference of two 10000-item lists)
+        self.assertTrue(first == results.bootstrap_differences(hv, nohv, 'cpuid_leaf0'))  # no clock, no global state
+        self.assertTrue(first != results.bootstrap_differences(hv, nohv, 'cpuid_leaf1'))  # each row its own stream
+        # the stream is splitmix64 from the documented seed: its first resample, worked outside this module
+        state = results.BOOTSTRAP_SEED ^ int.from_bytes(hashlib.sha256(b'cpuid_leaf0').digest()[:8], 'big')
+        picks = []
+        for count in (len(hv), len(nohv)):
+            for _ in range(count):
+                state = (state + 0x9E3779B97F4A7C15) % 2**64
+                z = state
+                z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) % 2**64
+                z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) % 2**64
+                picks.append(((z ^ (z >> 31)) * count) >> 64)
+        expected = results.median([hv[i] for i in picks[:5]]) - results.median([nohv[i] for i in picks[5:]])
+        self.assertIn(expected, first)
+
+
+class TestCohort(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def edited(self, path, edit):
+        out = Path(self.tmp.name) / ('edited-' + Path(path).name)
+        out.write_text(edit(Path(path).read_text(encoding='utf-8')), encoding='utf-8', newline='')
+        return out
+
+    def refused(self, message, hv=COHORT_HV, nohv=COHORT_NOHV):
+        with self.assertRaisesRegex(ValueError, message):
+            results.load_cohort(hv, nohv, 'synthetic')
+
+    def test_row_value_is_the_median_of_the_per_run_p50s_and_its_range_their_extremes(self):
+        data = results.load_cohort(COHORT_HV, COHORT_NOHV, 'synthetic')
+        self.assertTrue(data['cohort'])
+        row = {r['workload']: r for r in results.ratio_rows(data)}['cpuid_leaf0']
+        # by hand: the fixture's batch p50 is 31000 ns in the hv arm and 1900 ns in the no-hv arm; its three hv runs
+        # are scaled by 1, 1.04 and 0.97 and its two no-hv runs by 1 and 1.02
+        self.assertEqual(row['hv_run_p50s'], [31000.0, 32240.0, 30070.0])
+        self.assertEqual(row['nohv_run_p50s'], [1900.0, 1938.0])
+        self.assertEqual((row['hv_ns_p50'], row['hv_ns_min'], row['hv_ns_max']), (31000.0, 30070.0, 32240.0))
+        self.assertEqual((row['nohv_ns_p50'], row['nohv_ns_min'], row['nohv_ns_max']), (1919.0, 1900.0, 1938.0))
+        self.assertEqual((row['ratio'], row['excess_ns']), (31000.0 / 1919.0, 29081.0))
+        self.assertEqual((row['hv_runs'], row['nohv_runs'], row['range_of']), (3, 2, 'per-run p50s'))
+        # run spread: the larger of 32240 - 30070 and 1938 - 1900. Interval: the extreme differences 30070 - 1938 and
+        # 32240 - 1900 each have probability 7/27 * 1/4 = 6.5 % > 2.5 %
+        self.assertEqual((row['run_spread_ns'], row['delta_ci_low_ns'], row['delta_ci_high_ns'], row['classification']),
+                         (2170.0, 28132.0, 30340.0, 'slower'))
+        classes = {r['workload']: r['classification'] for r in results.ratio_rows(data)}
+        self.assertEqual((classes['yield_sleep0'], classes['compute_splitmix']), ('faster', 'unresolved'))
+        # exits per unit do not vary between the invented runs: the median is each run's value
+        self.assertEqual(row['exits_per_unit'], 1.0)
+        self.assertAlmostEqual(row['host_ns_per_unit'], 9_000 / 3.0, delta=0.01)  # 9000 cycles at the invented 3 GHz
+
+    def test_every_row_is_accounted_for_measured_or_unsupported(self):
+        data = results.load_cohort(COHORT_TIMING, COHORT_NOHV, 'synthetic')
+        ratio = [r['workload'] for r in results.ratio_rows(data)]
+        self.assertEqual(len(ratio), 9)
+        self.assertNotIn('rdtscp', ratio)  # the virtual CPU has no RDTSCP: one arm alone is not a ratio
+        other = {(o['workload'], o['arm']): (o['state'], o['reason']) for o in results.other_rows(data)}
+        self.assertEqual(other[('rdtscp', 'hv')], ('unsupported', 'cpuid_80000001_edx27_clear'))
+        self.assertEqual(other[('rdtscp', 'nohv')], ('measured', ''))
+        self.assertEqual(other[('hypercall_ping', 'hv')], ('measured', ''))
+        self.assertEqual(other[('hypercall_ping', 'nohv')], ('unsupported', 'no_hypervisor'))
+        self.assertEqual({other[('mem_first_touch_large_page', arm)] for arm in ('hv', 'nohv')},
+                         {('unsupported', 'large_pages_error_1300')})
+        table = len(synthetic_hvbench.COHORT_WORKLOADS)
+        for arm, runs in (('hv', data['hv_runs']), ('nohv', data['nohv_runs'])):
+            for run in runs:  # every line of the table is one or the other
+                self.assertEqual(len(run[arm]['workloads']) + len(run[arm]['unsupported']), table)
+        # an unsupported row has no numbers to carry, and a row that failed units is not a result
+        hv, serial = COHORT_TIMING[0]
+        with self.assertRaisesRegex(ValueError, 'unsupported workload carries measurements'):
+            results.validate(self.edited(hv, lambda t: t.replace(
+                'status=unsupported reason=cpuid_80000001_edx27_clear', 'status=unsupported reason=x units=3')),
+                serial, 'synthetic')
+        with self.assertRaisesRegex(ValueError, 'hv run reports failed units'):
+            results.validate(self.edited(hv, lambda t: t.replace(' errors=0 ', ' errors=2 ', 1)), serial, 'synthetic')
+        with self.assertRaisesRegex(ValueError, 'unknown workload status'):
+            results.validate(self.edited(hv, lambda t: t.replace('status=unsupported', 'status=later', 1)), serial,
+                             'synthetic')
+
+    def test_ping_requests_are_tied_to_the_serial_receipts(self):
+        hv, serial = COHORT_TIMING[0]
+        pings = 2 * 8 - 1 + 3 * 8  # the fixture's calibration and its three batches of eight
+        valid = results.validate(hv, serial, 'synthetic')
+        self.assertEqual(results.ping_requests(valid['hv']), pings)
+        self.assertEqual(valid['hv']['end']['wire_requests'], pings + 4)
+
+        def drop_one_receipt(text):  # the 10th ping's receipt is missing
+            lines = text.splitlines(keepends=True)
+            del lines[next(i for i, line in enumerate(lines) if 'HV:WIRE:RCX=800000B000000000' in line)]
+            return ''.join(lines)
+        with self.assertRaisesRegex(ValueError, f'has {pings - 1} exit-count receipts .* accounts for {pings}'):
+            results.validate(hv, self.edited(serial, drop_one_receipt), 'synthetic')
+        # the same number of receipts, but one sequence number twice: not one uninterrupted session
+        with self.assertRaisesRegex(ValueError, 'timing pass: no end receipt'):
+            results.validate(hv, self.edited(serial, lambda t: t.replace(
+                'HV:WIRE:RCX=800000B000000000', 'HV:WIRE:RCX=800000A000000000')), 'synthetic')
+        with self.assertRaisesRegex(ValueError, 'exit-count receipts do not increase'):
+            results.validate(hv, self.edited(serial, lambda t: re.sub(
+                r'(HV:WIRE:RCX=800000B000000000:R10=[0-9A-F]{16}:RAX=)[0-9A-F]{16}', r'\g<1>' + '0' * 16, t)), 'synthetic')
+        with self.assertRaisesRegex(ValueError, 'does not state its calibration requests'):
+            results.validate(self.edited(hv, lambda t: re.sub(
+                r'(workload=hypercall_ping .*) calib_units=\d+', r'\1', t)), serial, 'synthetic')
+        # a profile pass counts them too, among its slot-33 requests
+        hv, serial = COHORT_HV[0]
+        self.assertEqual(results.validate(hv, serial, 'synthetic')['summary']['result'], 'VALID')
+
+        def drop_first_ping(text):
+            lines = text.splitlines(keepends=True)
+            counts = [i for i, line in enumerate(lines) if 'HV:WIRE:RCX=8' in line]
+            del lines[counts[3]]  # logon count, first count, then the pings
+            return ''.join(lines)
+        with self.assertRaisesRegex(ValueError, f'has {pings - 1} exit-count receipts'):
+            results.validate(hv, self.edited(serial, drop_first_ping), 'synthetic')
+
+    def test_runs_of_different_revisions_are_not_pooled(self):
+        other = lambda text: text.replace(f' rev={synthetic_hvbench.REV} ', ' rev=fedcba987654 ')
+        hv = [COHORT_HV[0], (self.edited(COHORT_HV[1][0], other), COHORT_HV[1][1]), COHORT_HV[2]]
+        self.refused("hv runs differ in rev: '0123456789ab' and 'fedcba987654'", hv=hv)
+        self.refused('nohv runs differ in rev', nohv=[COHORT_NOHV[0], self.edited(COHORT_NOHV[1], other)])
+        # both no-hv runs from another build than the hv runs: each arm is uniform, the comparison is not
+        self.refused("arms differ in rev: hv '0123456789ab', nohv 'fedcba987654'",
+                     nohv=[self.edited(path, other) for path in COHORT_NOHV])
+        for bad in ('unknown', '0123456789ab-dirty'):  # a cohort must name the build it ran
+            unnamed = lambda text: text.replace(f' rev={synthetic_hvbench.REV} ', f' rev={bad} ')
+            with self.subTest(rev=bad), self.assertRaisesRegex(ValueError, 'does not name a clean hvbench revision'):
+                results.load_cohort([(self.edited(hv, unnamed), serial) for hv, serial in COHORT_HV],
+                                    [self.edited(path, unnamed) for path in COHORT_NOHV], 'synthetic')
+        self.refused('hv runs differ in target_ms', hv=[COHORT_HV[0], COHORT_HV[1], (self.edited(
+            COHORT_HV[2][0], lambda t: t.replace(' target_ms=40 ', ' target_ms=20 ')), COHORT_HV[2][1])])
+
+    def test_synthetic_and_observed_records_are_not_pooled(self):
+        unmarked = lambda text: text.split('\n', 1)[1]  # one input without the fixture banner
+        self.refused('inputs mix synthetic and observed records',
+                     nohv=[COHORT_NOHV[0], self.edited(COHORT_NOHV[1], unmarked)])
+        self.refused('inputs mix synthetic and observed records',
+                     hv=[COHORT_HV[0], COHORT_HV[1], (COHORT_HV[2][0], self.edited(COHORT_HV[2][1], unmarked))])
+        with self.assertRaisesRegex(ValueError, 'log marked synthetic cannot be reported as observed'):
+            results.load_cohort(COHORT_HV, COHORT_NOHV, 'observed')
+
+    def test_a_cohort_is_whole_runs_each_given_once(self):
+        self.refused('the same nohv log is given twice', nohv=[COHORT_NOHV[0], COHORT_NOHV[0]])
+        copy = self.edited(COHORT_NOHV[0], lambda text: text)  # another path, the same bytes
+        self.refused('the same nohv log is given twice', nohv=[COHORT_NOHV[0], copy])
+        self.refused('the same serial log is given twice',
+                     hv=[COHORT_HV[0], (COHORT_HV[1][0], COHORT_HV[0][1]), COHORT_HV[2]])
+        self.refused('a cohort needs at least two runs in each arm', nohv=COHORT_NOHV[:1])
+        self.refused('a cohort needs at least two runs in each arm', hv=COHORT_HV[:1])
+        self.refused('at least one run in each arm', nohv=[])
+        with self.assertRaisesRegex(ValueError, 'no run index'):
+            results.load_cohort(COHORT_HV, COHORT_NOHV, 'synthetic', hv_index=0)
+        # the serial log of another boot of the same cohort does not validate this boot's guest log
+        self.refused('no NOTE receipt', hv=[(COHORT_HV[0][0], COHORT_HV[1][1]), (COHORT_HV[1][0], COHORT_HV[0][1]),
+                                            COHORT_HV[2]])
+
+        table = len(synthetic_hvbench.COHORT_WORKLOADS)
+
+        def without_yield(text):  # a complete run of fewer rows, as --only or an older table would give
+            text = '\n'.join(line for line in text.splitlines() if ' workload=yield_sleep0 ' not in line) + '\n'
+            return text.replace(f' workloads={table} ', f' workloads={table - 1} ')
+        self.refused('nohv runs do not hold the same measured rows',
+                     nohv=[COHORT_NOHV[0], self.edited(COHORT_NOHV[1], without_yield)])
+        self.refused(rf'nohv run of a cohort is not a full pass \({table - 1} of {table} rows\)',
+                     nohv=[self.edited(path, without_yield) for path in COHORT_NOHV])
+
+    def test_cohort_outputs_name_every_run_and_the_statistics(self):
+        data = results.load_cohort(COHORT_TIMING, COHORT_NOHV, 'synthetic')
+        manifest = results.write_outputs(data, self.tmp.name)
+        self.assertEqual(manifest['run_counts'], dict(hv=3, nohv=2))
+        self.assertEqual([run['sources']['hv']['sha256'] for run in manifest['runs']['hv']],
+                         [results.sha256(hv) for hv, _ in COHORT_TIMING])
+        self.assertEqual([run['sources']['nohv']['sha256'] for run in manifest['runs']['nohv']],
+                         [results.sha256(path) for path in COHORT_NOHV])
+        self.assertEqual((manifest['statistics']['bootstrap']['resamples'], manifest['statistics']['bootstrap']['seed'],
+                          manifest['statistics']['multiplicity_correction']),
+                         (10_000, '0x6876626E63683031 xor SHA-256(row name)[:8]', None))
+        self.assertEqual(manifest['arms']['hv']['windows'], '10.0.19045')
+        with open(Path(self.tmp.name) / 'hvbench-ratios.timing-pass.csv', newline='', encoding='utf-8') as f:
+            ratios = {r['workload']: r for r in csv.DictReader(f)}
+        self.assertEqual((ratios['cpuid_leaf0']['hv_run_p50s'], ratios['cpuid_leaf0']['classification']),
+                         ('31000.0;32240.0;30070.0', 'slower'))
+        with open(Path(self.tmp.name) / 'hvbench-workloads.timing-pass.csv', newline='', encoding='utf-8') as f:
+            lines = list(csv.DictReader(f))
+        table = len(synthetic_hvbench.COHORT_WORKLOADS)
+        self.assertEqual(len(lines), 5 * table)  # every row of every run, measured or not
+        self.assertEqual(sum(r['status'] == 'unsupported' for r in lines), 3 * 2 + 2 * 2)
+        # one run per arm keeps its meaning: batch p50, batch range, no class
+        single = results.load(TIMING_HV, NOHV, TIMING_SERIAL, 'synthetic')
+        row = results.ratio_rows(single)[0]
+        self.assertEqual((single['cohort'], row['range_of'], row['classification'], row['hv_runs'], row['nohv_runs']),
+                         (False, 'batches of one process', '', 1, 1))
+        self.assertIsNone(results.write_outputs(single, Path(self.tmp.name) / 'single')['statistics']['classification'])
 
 
 class TestHvbenchResults(unittest.TestCase):
@@ -204,8 +453,11 @@ class TestHvbenchResults(unittest.TestCase):
             results.load(NOHV, NOHV, SERIAL, 'synthetic')
         with self.assertRaisesRegex(ValueError, 'no arm=nohv run'):
             results.load(HV, HV, SERIAL, 'synthetic')
-        self.refused('same ratio workloads', nohv=lambda t: '\n'.join(
-            line for line in t.splitlines() if ' workload=qpc_read ' not in line))
+        without_qpc = lambda t: '\n'.join(line for line in t.splitlines() if ' workload=qpc_read ' not in line)
+        # a log that lost a line no longer accounts for the rows its END line counts ...
+        self.refused('nohv run ended after 8 workloads, its log holds 7', nohv=without_qpc)
+        # ... and a complete run of fewer rows is not the other arm's counterpart
+        self.refused('same ratio workloads', nohv=lambda t: without_qpc(t).replace(' workloads=8 ', ' workloads=7 '))
         with self.assertRaisesRegex(ValueError, 'unknown data origin'):
             results.load(HV, NOHV, SERIAL, 'measured')
 
