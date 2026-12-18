@@ -35,9 +35,13 @@
  *    checks that it is neither in service nor delivered, and lowers CR8.
  *    The processor must then take the vector the event layer offered as
  *    V_IRQ, once and before the next instruction; the event layer learns
- *    it at the following exit and logs `HV:EVT:TPR:TAKEN`. No MOV CR8 of
- *    the guest may exit: the exit profile of a passing run has no row for
- *    EXITCODE 08h or 18h.
+ *    it at the following exit and logs `HV:EVT:TPR:TAKEN`. The case runs
+ *    twice: on a writable stack, and on an armed trap page, where the
+ *    delivery the processor started is interrupted and the event layer
+ *    has to complete it. One MOV to CR8 follows a store that gave the
+ *    xAPIC TPR a sub-class: that one is intercepted and must clear it.
+ *    No other MOV CR8 of the guest may exit: the exit profile of a
+ *    passing run has one exit with EXITCODE 18h and no row for 08h.
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched
@@ -83,7 +87,7 @@ enum {
     EF_P_STACK,       /**< boot stack, grows down from the end of the page */
     EF_P_CODE,        /**< the blob */
     EF_P_TRAP,        /**< first trap page */
-    EF_TRAP_PAGES=8,  /**< one per event of the blob (event_guest.asm EF_TRAP_PAGES) */
+    EF_TRAP_PAGES=9,  /**< one per event of the blob (event_guest.asm EF_TRAP_PAGES) */
     EF_PAGES=EF_P_TRAP+EF_TRAP_PAGES,
     EF_SEL_CODE=0x08, EF_SEL_DATA=0x10,
     EF_MODE_RUN=1,       /**< every part; ends with the guest's verdict */

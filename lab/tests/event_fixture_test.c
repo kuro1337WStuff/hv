@@ -23,11 +23,14 @@
  *  - the single-step trap as an intercepted #DB that is injected once, and
  *    why the fixture cannot interrupt that delivery (the write owner
  *    refuses a fault taken with RFLAGS.TF set);
- *  - the task priority case: no entry intercepts CR8, the xAPIC loads of
- *    the blob return what an unintercepted MOV CR8 left in V_TPR, a vector
- *    the priority masks is offered and stays requested, and once the
- *    processor has taken it the event layer accepts it once, with its
- *    serial line, before the handler's EOI is emulated;
+ *  - the task priority cases: no entry intercepts CR8 except the one that
+ *    follows a store of a sub-class to the xAPIC TPR, whose CR8 write is
+ *    emulated and clears it; the xAPIC loads of the blob return what an
+ *    unintercepted MOV CR8 left in V_TPR; a vector the priority masks is
+ *    offered and stays requested, and once the processor has taken it the
+ *    event layer accepts it once, with its serial line, before the
+ *    handler's EOI is emulated, also when that delivery was interrupted
+ *    and has to be injected again;
  *  - the board accepts the fixture's xAPIC stores and loads, COM1 bytes
  *    and its APIC_BASE writes (same value retires, cleared enable bit
  *    stops).
@@ -131,8 +134,9 @@ static void stock_uart_hex(UINT64 v) /* 16 upper-case digits, as the firmware pr
 #ifdef EVENT_FIXTURE_BLOB
 extern const UINT8 EfApicStore[], EfSoftSite[], EfBpSite[], EfUdSite[], EfHltSite[];
 extern const UINT8 EfIcebpSite[], EfIcebpNpfSite[], EfStepSite[];
-extern const UINT8 EfApicLoad[], EfTprSite[];
+extern const UINT8 EfApicLoad[], EfTprSite[], EfTprNpfSite[];
 #define APIC_STORE_AT ((size_t)(EfApicStore-EfStart))
+#define TPR_NPF_AT ((size_t)(EfTprNpfSite-EfStart))
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -159,6 +163,7 @@ static const EventFixtureGate stand_gates[]={{1,76},{3,64},{6,72},{0x41,64},{0x4
 #define ICEBP_NPF_AT 60u
 #define STEP_AT 62u
 #define APIC_STORE_AT 8u
+#define TPR_NPF_AT 66u
 #endif
 /* The one xAPIC store of the blob: mov dword ptr [rbx+rdx], eax. */
 static const UINT8 apic_store_insn[3]={0x89,0x04,0x13};
@@ -672,6 +677,20 @@ static int run(void)
     CHECK(vintr()==0x01000000u);
     FIELD(UINT8,IntControl)=4;
     CHECK(left() && board.apic.tpr==0x40 && apic_load(0x80)==0x40);
+    /* A store to the xAPIC TPR gives it a sub-class, which V_TPR cannot
+     * carry: the next entry intercepts CR8 writes, and the blob's second
+     * MOV CR8,4 is EXITCODE 18h (EXITINFO1 bit 63 and GPR 0, §15.8.1).
+     * V_TPR is not copied back at that exit; stock_exit_cr clears the
+     * sub-class (§16.6.4) and the intercept is gone at the next entry. */
+    CHECK(apic_store(0x80,0x45) && board.apic.tpr==0x45);
+    CHECK(enter_ok() && FIELD(UINT32,0)==(STOCK_POLICY_VECTOR0|(1u<<24)) && vintr()==0x01000004u);
+    exited(0x18,1ull<<63,0,CODE+0x50,CODE+0x54,0); FIELD(UINT64,Rax)=4;
+    CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && board.apic.tpr==0x45);
+    r=stock_exit_cr(vmcb,frame,&board.apic.tpr);
+    CHECK(r.outcome==StockOutcomeAdvance && board.apic.tpr==0x40);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic) && FIELD(UINT64,Rip)==CODE+0x54);
+    CHECK(enter_ok() && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && vintr()==0x01000004u);
+    CHECK(left() && apic_load(0x80)==0x40);
     /* The one-shot is started and expires with IF = 1. Its vector is
      * requested and masked by the task priority: offered to the processor
      * as V_IRQ with the vector and its class, V_IGN_TPR clear (§15.21.4),
@@ -707,6 +726,32 @@ static int run(void)
     CHECK(left() && !ev.took && ev.taken==1 && !apic_load(0x220) && !apic_load(0x120));
     /* A load the xAPIC model refuses is not retired either. */
     CHECK(apic_load(0x30)!=~0ull && apic_load(0x400)==~0ull);
+
+    /* TPR-NPF: the same offer, taken on an armed page. The page is armed
+     * with IF = 0, before the wait. When CR8 drops the processor clears
+     * V_IRQ and its first push faults: EXITINTINFO type 0 with the offered
+     * vector. The event layer accepts the vector and queues its image; the
+     * next entry injects it and offers nothing. */
+    CHECK(enter_ok() && left() && !arm(8) && enter_ok());
+    FIELD(UINT8,IntControl)=4;
+    CHECK(left() && board.apic.tpr==0x40 && apic_store(0x380,2000000));
+    now_ns+=2000000;
+    CHECK(stock_apic_advance(&board.apic,now_ns) && !stock_apic_pending(&board.apic) && stock_apic_candidate(&board.apic)==0x42);
+    FIELD(UINT64,Flags)=0x202;
+    CHECK(enter_ok() && vintr()==0x01040104u && FIELD(UINT8,0x64)==0x42 && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0);
+    FIELD(UINT32,IntControl)&=~0x1ffu;
+    CHECK(!strcmp(push_fault(8,CODE+TPR_NPF_AT+4,0x80000042u),"lazy write") && writable(TRAP(8)));
+    CHECK(ev.took==0x42 && ev.taken==2 && ev.queued==0x80000042u && !board.apic.tpr);
+    CHECK(board.apic.isr[2]==1u<<2 && !board.apic.irr[2]);
+    serial[0]=0; stock_event_trace_exit(&ev,vmcb,FIELD(UINT64,ExitCode));
+    { char want[256];
+      snprintf(want,sizeof want,"HV:EVT:TPR:TAKEN:V=0000000000000042:EX=0000000000000400:TPR=0000000000000000:RIP=%016llX\r\n"
+               "HV:EVT:ID:EX=0000000000000400:EI=0000000080000042:Q=0000000080000042:RIP=%016llX\r\n",
+               (unsigned long long)(CODE+TPR_NPF_AT+4),(unsigned long long)(CODE+TPR_NPF_AT+4));
+      CHECK(!strcmp(serial,want)); }
+    CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000042u && vintr()==0x01000000u && !ev.deferred);
+    FIELD(UINT64,Flags)=2;
+    CHECK(left() && !ev.took && !ev.queued && apic_store(0xb0,0) && !board.apic.isr[2] && !board.apic.irr[2]);
 
     /* The mask in ef_halt: no wake source is left. */
     CHECK(apic_store(0x320,0x10000) && !stock_apic_deadline(&board.apic) && !stock_apic_pending(&board.apic));
@@ -766,6 +811,9 @@ static int run(void)
      * taken late; CLI. The xAPIC load is the form apic_load() authors. */
     { static const UINT8 lower[9]={0x33,0xc0,0x44,0x0f,0x22,0xc0,0x90,0x90,0xfa};
       CHECK(!memcmp(EfTprSite-2,lower,sizeof lower) && EfStepSite<EfTprSite);
+      /* TPR-NPF: the same bytes, right after the 16 bytes of ef_stack. */
+      CHECK(!memcmp(EfTprNpfSite-2,lower,sizeof lower) && EfTprSite<EfTprNpfSite);
+      CHECK(!memcmp(EfTprNpfSite-18,EfIcebpSite-16,16));
       CHECK(!memcmp(EfApicLoad,apic_load_insn,sizeof apic_load_insn) && EfApicLoad[3]==0xc3); }
     { unsigned db=0, bp=0, ud=0, soft=0, fallback=0, other=0;
       for (size_t i=0;i<GATE_COUNT;++i) {
@@ -809,9 +857,9 @@ int main(int argc, char **argv)
     dram=(UINT8 *)(((UINTN)reserve+Q35_LOW_DRAM_ALIGNMENT-1)&~(UINTN)(Q35_LOW_DRAM_ALIGNMENT-1));
     if (builder_refusals() || run()) return 1;
 #ifdef EVENT_FIXTURE_BLOB
-    puts("event fixture: PASS (assembled guest; image and start state; NPT owners; five interrupted deliveries; INT1 decided from its code bytes; single step injected; masked vector offered and taken without a CR8 intercept; xAPIC, COM1, APIC_BASE)");
+    puts("event fixture: PASS (assembled guest; image and start state; NPT owners; five interrupted deliveries; INT1 decided from its code bytes; single step injected; masked vector offered and taken without a CR8 intercept, also interrupted; sub-class CR8 write; xAPIC, COM1, APIC_BASE)");
 #else
-    puts("event fixture: PASS (stand-in blob; image and start state; NPT owners; five interrupted deliveries; INT1 decided from its code bytes; single step injected; masked vector offered and taken without a CR8 intercept; xAPIC, COM1, APIC_BASE)");
+    puts("event fixture: PASS (stand-in blob; image and start state; NPT owners; five interrupted deliveries; INT1 decided from its code bytes; single step injected; masked vector offered and taken without a CR8 intercept, also interrupted; sub-class CR8 write; xAPIC, COM1, APIC_BASE)");
 #endif
     return 0;
 }
