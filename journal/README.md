@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[240 · LFENCE; RDTSC, original build 1/10](trials/240.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
 **[239 · Quiet timing and profiling builds](trials/239.md) — VMware bench, #425 at `5154ffc`.** The timing run produced 11 serial lines instead of 4,367 in 238. Both passes validated. The event fixture gave the same 20 guest checks with tracing on and off, and the negative still stopped by name. The system-call window contained more exits, not fewer.
 
 **[238 · Virtual TPR and guest page faults together](trials/238.md) — VMware bench, draft #419 at `f2d695b` with #415, #416 and #420.** The Windows profile had 4,551,832 exits to C against 7,552,417 in 231, no CR8 or guest `#PF` row and zero stub exits. The system-call window still contained 544 other exits across 3,670,016 calls. The event and interrupt-shadow fixtures passed; the negative image stopped at `MSR WRITE REFUSED`. One boot per arm on a busy host supports counts only.
