@@ -5,8 +5,10 @@
 A hash of an image repeats only for the same sources, inputs and tools. This
 record names the tools and inputs, so a hash can be traced to them:
 
-    command: the build command line
-    env NAME=VALUE: each named environment variable that is set (it changes the build)
+    command: the build command line, in lower case (build.cmd compares its
+             arguments without regard to case)
+    env NAME=VALUE: each --env variable, and each of CL, _CL_, LINK, _LINK_
+             and ML (options the tools read from the environment), that is set
     cl / link / ml64: the version line each tool on PATH prints
     python, pycdlib, pyfatfs: the packer's interpreter and library versions
     input NAME: sha256=... bytes=...   each staged input file
@@ -16,8 +18,12 @@ record names the tools and inputs, so a hash can be traced to them:
 environment that ran them, which is how firmware\\build.cmd calls it. The tool a
 developer prompt put on PATH first wins over the one build.cmd asks for, so the
 record reads the tools themselves and no installation path. It holds no time,
-host name or path outside the checkout: the same build gives the same record.
-Nothing here goes into an image.
+host name or path outside the checkout: one command in one environment gives
+one record, wherever and whenever it runs. Nothing here goes into an image.
+
+Not identified, although each can change an image: the source revision, the
+edk2 header tree under build\\tools, and the Windows SDK and compiler headers of
+the installation.
 
 Exit status 1 when a tool is not on PATH or a named file is missing.
 """
@@ -50,10 +56,14 @@ def file_line(kind, path):
     return f'{kind} {Path(path).name}: sha256={sha256(data).hexdigest()} bytes={len(data)}'
 
 
+# Options cl, link and ml64 take from the environment in addition to their command lines.
+TOOL_ENV = ('CL', '_CL_', 'LINK', '_LINK_', 'ML')
+
+
 def record(command, images, inputs, env_names):
     """The record as a list of lines, in a fixed order."""
-    lines = [f'command: {command}']
-    lines += [f'env {name}={os.environ[name]}' for name in env_names if os.environ.get(name)]
+    lines = [f'command: {command.lower()}']
+    lines += [f'env {name}={os.environ[name]}' for name in (*env_names, *TOOL_ENV) if os.environ.get(name)]
     lines += [f'{name}: {tool_version(name)}' for name in ('cl', 'link', 'ml64')]
     lines.append(f'python: {platform.python_version()}')
     lines += [f'{name}: {metadata.version(name)}' for name in ('pycdlib', 'pyfatfs')]

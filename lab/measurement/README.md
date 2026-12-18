@@ -97,7 +97,7 @@ lab\guest\build_hvbench.cmd
 Both outputs are reproducible: given the same sources, staged inputs and toolchain,
 `build\L1STOCKUEFI-<tag>.EFI` and `build\hv-l1-stock-uefi-<tag>.iso` have the same bytes from any
 checkout directory and at any time, so each is identified by the SHA-256 of the whole file.
-`firmware\build.cmd` compiles, assembles and links with `/Brepro`, and `firmware\pack_iso.py` writes one
+`firmware\build.cmd` links with `/Brepro`, and `firmware\pack_iso.py` writes one
 fixed time into every FAT and ISO 9660 time field and takes the FAT volume serial from the EFI's
 SHA-256. The link map is `build\L1STOCKUEFI-<tag>.map`. To check after a change to the build or the
 packer, with `build\tools`, `build\w01` and `build\w01_pin.h` staged:
@@ -123,8 +123,12 @@ hash; a hash without it cannot be traced to a toolchain. Nothing of it is writte
 the boot that used it: a `--no-profile` guest log cannot tell which image it ran above.
 
 The profile-off image carries no profile code. Its entry stub assembles to the same object code as the
-stub without the hooks, and the linked EFI differs from a build of the base revision only in the PE link
-timestamp (two copies) and the PE checksum. The two builds export different stub entry names
+stub without the hooks. To compare it, or any image, with another build, compare whole files or whole
+sections. Since the build links with `/Brepro`, the PE link time stamp, the stamps and the 32-byte
+record of the debug directory, and with them the PE checksum, no longer hold the time of the build: the
+linker computes them from what it links, so they are equal in two builds of the same thing and differ
+as soon as any other byte does. The comparison "every byte outside the time stamps and the checksum"
+applies only to images built before that. The two builds export different stub entry names
 (`StockSwitch`, `StockSwitchProfiled`), so C and assembly objects built with different values do not
 link. `hvbench.exe` and the profile-on image must come from the same revision: the wire layout version
 is checked at run time, and a mismatch shows as `profile=unavailable`.
