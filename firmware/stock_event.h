@@ -15,11 +15,12 @@
  * Task priority without CR8 exits (§15.21.2, §15.21.4, §16.6.4).
  * V_INTR_MASKING is always set, so a guest MOV to or from CR8 (and its
  * LOCK MOV CR0 form, §15.21.3) reads and writes the processor's V_TPR and
- * nothing else. Neither is intercepted. There is no CPUID bit for this:
- * V_TPR belongs to SVM itself, so the board's SVM admission is the only
- * gate, and a host that runs this board nested has to be shown to honour
- * §15.21.2 and §15.21.4 by the fixture case TPR (event_guest.asm) before a
- * guest that depends on it is trusted there.
+ * nothing else. Neither is intercepted. §15.21 describes V_TPR as part of
+ * SVM's virtual interrupt control and names no feature flag for it, so
+ * the board's SVM admission is the only gate, and a host that runs this
+ * board nested has to be shown to honour §15.21.2 and §15.21.4 by the
+ * fixture cases TPR and TPR-NPF (event_guest.asm) before a guest that
+ * depends on it is trusted there.
  *  - One owner at a time. While the vCPU is stopped the owner is the xAPIC
  *    model's TPR (stock_xapic.h, 8 bits). While the guest runs, the owner
  *    of TPR[7:4] is V_TPR in the processor and nothing in L1 reads the
@@ -58,10 +59,19 @@
  *  - No stale value decides a delivery. A vector is accepted at entry only
  *    with the TPR of that entry, which the processor uses unchanged for its
  *    first boundary; an offered vector is not decided here at all.
- * What a guest can newly observe: nothing in 64-bit mode. Outside it the
- * LOCK MOV CR0 form used to end the run ("CR8 OUTSIDE LONG MODE"); it now
- * executes as on any AMD processor, and still stops when it is a write
- * that the sub-class rule intercepts.
+ * What a guest can newly observe:
+ *  - Time. The board samples its reference clock only at a #VMEXIT, and
+ *    physical interrupts do not end a guest run, so the xAPIC timer raises
+ *    its request at the first exit after its deadline. CR8 exits used to
+ *    be such exits (the run loop sampled at every 256th of them); they are
+ *    gone. Code that executes nothing but CR8 moves and other non-exiting
+ *    instructions now waits for its timer interrupt until its next exit of
+ *    any kind (port, MSR, RDTSC, CPUID, HLT, an emulated device access, a
+ *    nested page fault), as code without CR8 moves always did. Nothing in
+ *    L1 bounds that wait.
+ *  - Outside 64-bit mode the LOCK MOV CR0 form used to end the run ("CR8
+ *    OUTSIDE LONG MODE"); it now executes as on any AMD processor, and
+ *    still stops when it is a write that the sub-class rule intercepts.
  *
  * Per entry the caller runs: stock_event_exited() once after #VMEXIT,
  * then stock_event_int1() when stock_event_int1_due() (the firmware does
@@ -276,11 +286,12 @@ static inline int stock_event_iret_wanted(const StockEvents *e, uint32_t ctl)
  * dynamic intercept bits are exactly the ones stock_event_enter() requests
  * for `e` (VINTR with the window, IRET per stock_event_iret_wanted), so a
  * VINTR or IRET intercept nobody requested refuses the entry like any other
- * changed intercept bit. A vector in V_IRQ must be the state's: accepted
- * (`armed`), or the offer (`deferred`), and the offer must be the recorded
- * vector with a priority that V_TPR masks at this entry, so that it cannot
- * be taken before the guest lowers CR8. Call between stock_event_enter()
- * and VMRUN. Pure query. */
+ * changed intercept bit. V_IRQ carries a vector exactly when the state
+ * says so: `armed` (accepted; which vector is not recorded outside the
+ * VMCB, so any vector of a legal shape passes) or `deferred` (the offer),
+ * and the offer must be the recorded vector with a priority that V_TPR
+ * masks at this entry, so that it cannot be taken before the guest lowers
+ * CR8. Call between stock_event_enter() and VMRUN. Pure query. */
 static inline int stock_event_entry_legal(const StockEvents *e, uint64_t int_ctl, uint32_t intercepts3, uint32_t fixed3)
 {
     uint32_t low=(uint32_t)int_ctl, vector=(uint32_t)(int_ctl>>32);
@@ -339,9 +350,14 @@ static inline void stock_event_raise_nmi(StockEvents *e) { e->nmi_pending=1; }
  *    stock_event_int1() may still cancel the queued event.
  * @return Null, or a terminal stop name when EXITINTINFO is not a legal
  * event (nothing queued, state otherwise updated), or when the processor
- * took an offered vector that this xAPIC no longer requests above its
- * in-service class ("VIRTUAL INTERRUPT NOT REQUESTED": the model and the
- * processor disagree, nothing accepted). */
+ * and the model disagree about an offer and nothing can be accepted or
+ * queued safely: it took an offered vector that this xAPIC no longer
+ * requests above its in-service class ("VIRTUAL INTERRUPT NOT REQUESTED"),
+ * or EXITINTINFO reports the delivery of the offered vector while V_IRQ is
+ * still set ("VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET"; §15.21.4 clears
+ * V_IRQ before the IDT is accessed, and no other source delivers that
+ * vector as an external interrupt: an EVENTINJ of type 0 re-injects a
+ * vector that is in service, which the offered one is not). */
 static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, StockXapic *apic)
 {
     uint64_t submitted=e->submitted, info=STOCK_EVT(uint64_t,StockEvtExitIntInfo);
@@ -364,6 +380,7 @@ static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, Stoc
     if (!(info&STOCK_EVENT_VALID)) return 0;
     if (!stock_event_image_legal(info)) return "EXITINTINFO RESERVED";
     unsigned type=(unsigned)(info>>8)&7u, vector=(unsigned)info&0xffu;
+    if (e->deferred && type==StockEvtIntr && vector==e->offered) return "VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET";
     if (submitted && rip==e->submitted_rip && stock_event_same(submitted,info)) {
         e->queued=submitted; e->queued_soft=e->submitted_soft;
         e->queued_next_rip=e->submitted_next_rip; e->queued_rewind=e->submitted_rewind;

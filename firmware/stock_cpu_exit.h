@@ -263,7 +263,10 @@ static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT3
     if (code==0x18) {
         if (!(FIELD(UINT16,Cs+2)&0x200)) return stock_exit_terminal("CR8 OUTSIDE LONG MODE","UNH");
         UINT64 value=*stock_cpu_gpr(vmcb,frame,(unsigned)(FIELD(UINT64,Info1)&15));
-        if (value>>4) return stock_exit_inject_gp0("CR8:GP"); /* bits 63:4 are MBZ (§8.5.2), as without the intercept */
+        /* Bits 63:4 are MBZ (§8.5.2). A processor checks that before the
+         * intercept (Table 15-7: all normal exception checks take
+         * precedence for MOV CRn), so this is for a host that does not. */
+        if (value>>4) return stock_exit_inject_gp0("CR8:GP");
         *tpr=(UINT32)value<<4;
         return stock_exit_advance();
     }

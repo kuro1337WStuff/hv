@@ -227,6 +227,16 @@ int main(void)
     CHECK(!run() && inj()==UINT64_C(0x80000051) && !(ctl()&StockEvtVIrq));
     exit_with(UINT64_C(0x80000051),0x6000,0); CHECK(!left() && !ev.took && !stock_event_exception(&ev,vmcb,&apic,14,2));
     CHECK(requested(0x51) && !in_service(0x51) && ev.taken==1 && ev.requeued==1);
+    /* EXITINTINFO shows the offered vector being delivered while V_IRQ is still set: §15.21.4
+     * clears V_IRQ before the IDT is accessed, so the offer cannot be told from a second request.
+     * Stop; nothing is accepted or queued. Another vector's type 0 image is not this case. */
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
+    exit_with(UINT64_C(0x80000051),0x6000,0);
+    CHECK((stop=left())!=0 && !strcmp(stop,"VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET"));
+    CHECK(!ev.took && !ev.taken && !ev.queued && requested(0x51) && !in_service(0x51));
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
+    exit_with(UINT64_C(0x80000031),0x6000,0);
+    CHECK(!left() && ev.queued==UINT64_C(0x80000031) && ev.deferred && !ev.took && requested(0x51));
     /* The processor reports a vector taken that this xAPIC does not request: stop, accept nothing. */
     cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run());
     guest_cr8(0); CHECK(cpu_takes()==0x51); apic.irr[2]=0;
