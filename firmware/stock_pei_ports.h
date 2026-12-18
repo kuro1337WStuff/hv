@@ -6,6 +6,7 @@
 #ifndef HV_STOCK_PEI_PORTS_H
 #define HV_STOCK_PEI_PORTS_H
 
+#include "hv_config.h"
 #include "q35_low_ram.h"
 #include "q35_pci_windows.h"
 #include "stock_ahci.h"
@@ -122,7 +123,7 @@ static inline int stock_pei_pci(StockPeiPorts *b, uint16_t port, unsigned bytes,
  * On refusal the next read sees the same byte. Completed earlier elements
  * stay committed. Instruction retirement and count/index updates are separate.
  */
-#ifdef HV_STOCK_UEFI
+#if defined(HV_STOCK_UEFI) && HV_DBG_FWCFG
 static unsigned stock_ramfb_trace;
 static unsigned stock_ramfb_dir_log;
 static void stock_ramfb_log(const char *label, uint64_t a, uint64_t b, uint64_t c);
@@ -146,6 +147,7 @@ static inline int stock_fw_cfg_input(StockPeiPorts *board,
     }
     uint8_t byte = (data && off < size) ? data[off] : 0u;
 #ifdef HV_STOCK_UEFI
+    HV_LOG_FWCFG(
     if (board->item == STOCK_ACPI_DIR_ITEM && stock_ramfb_dir_log < 24u &&
         (off == 0u || off == 4u || off == 8u || off == 136u || off == 137u ||
          (off >= 140u && off <= 148u) || off == 132u)) {
@@ -154,6 +156,7 @@ static inline int stock_fw_cfg_input(StockPeiPorts *board,
         stock_uart(":B="); stock_uart_hex(byte);
         stock_uart(":N="); stock_uart_hex(size); stock_uart("\r\n");
     }
+    );
 #endif
     if (!deliver(context, byte)) return 0;
     if (data && off < size) board->offset = off + 1u; /* EOF stays at EOF */
@@ -166,7 +169,7 @@ static inline int stock_fw_cfg_register_byte(void *context, uint8_t byte)
     return 1;
 }
 
- #ifdef HV_STOCK_UEFI
+ #if defined(HV_STOCK_UEFI) && HV_DBG_FWCFG
  static void stock_ramfb_log(const char *label, uint64_t a, uint64_t b, uint64_t c)
 {
     if (stock_ramfb_trace++ >= 8) return;
@@ -212,7 +215,7 @@ static inline int stock_fw_cfg_ramfb_write(StockPeiPorts *board, uint8_t byte)
         ((uint32_t)stock_ramfb_config[25] << 16) |
         ((uint32_t)stock_ramfb_config[26] << 8) | stock_ramfb_config[27];
 #ifdef HV_STOCK_UEFI
-    {   /* Own cap: the shared trace budget is spent on directory selects. */
+    HV_LOG_FWCFG(   /* Own cap: the shared trace budget is spent on directory selects. */
         static unsigned mode_log;
         if (mode_log++ < 4u) {
             stock_uart("HV:RAMFB:MODE:A="); stock_uart_hex(addr);
@@ -222,7 +225,7 @@ static inline int stock_fw_cfg_ramfb_write(StockPeiPorts *board, uint8_t byte)
             stock_uart(":S="); stock_uart_hex(board->ramfb_stride);
             stock_uart("\r\n");
         }
-    }
+    );
 #endif
     if (board->ramfb_format != 0x34325258u || board->ramfb_stride != board->ramfb_width * 4u ||
         board->ramfb_width < 320u || board->ramfb_height < 200u ||
@@ -242,7 +245,7 @@ static inline int stock_fw_cfg_ramfb_write(StockPeiPorts *board, uint8_t byte)
  * next byte. This function does not translate guest pointers or advance RIP.
  * Unsupported ports, directions or widths return zero without changing state.
  */
-#ifdef HV_STOCK_UEFI
+#if defined(HV_STOCK_UEFI) && HV_DBG_FWCFG
 static inline void stock_trace_port(uint32_t port, int input, uint32_t value)
 {
     if (stock_probe_trace && !(port>=0x3f8u && port<=0x3ffu) && stock_trace_pio<600) {
@@ -256,7 +259,7 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
                                  int input, uint32_t *value)
 {
 #ifdef HV_STOCK_UEFI
-    if (value) stock_trace_port(port,input,input?0u:(uint32_t)*value);
+    HV_LOG_FWCFG( if (value) stock_trace_port(port,input,input?0u:(uint32_t)*value); );
 #endif
     if (!board->ram || !board->ram->backing_pa) return 0;
     /* PlatformMiscInitialization (edk2 556dcfb4) does IoOr8(0x92,BIT1).
@@ -348,6 +351,7 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
         board->item = (uint16_t)*value;
         board->offset = 0;
 #ifdef HV_STOCK_UEFI
+        HV_LOG_FWCFG(
         if (board->item == STOCK_ACPI_DIR_ITEM || board->item == STOCK_RAMFB_ITEM)
             stock_ramfb_log("SEL", board->item, stock_acpi_dir_len, stock_ramfb_len);
         {   /* Every fw_cfg item selected, once per distinct run of selects. */
@@ -357,6 +361,7 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
                 stock_uart("HV:FWCFG:ITEM="); stock_uart_hex(board->item); stock_uart("\r\n");
             }
         }
+        );
 #endif
         return 1;
     }
@@ -365,8 +370,10 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
         if (board->item != STOCK_RAMFB_ITEM) return 0;
         int r = stock_fw_cfg_ramfb_write(board,(uint8_t)*value);
 #ifdef HV_STOCK_UEFI
+        HV_LOG_FWCFG(
         if (board->offset == 1 || board->offset == STOCK_RAMFB_BYTES || !r)
             stock_ramfb_log("WR", board->offset, (uint8_t)*value, (uint64_t)r);
+        );
 #endif
         return r;
     }

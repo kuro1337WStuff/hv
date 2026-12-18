@@ -177,12 +177,12 @@ static void stock_scanout(uint64_t now_ns)
         for (UINTN x = 0; x < width; ++x) dst[x] = 0;
     }
     _mm_sfence();
-    if (guest_scan_log++ < 2) {
+    HV_LOG_FWCFG( if (guest_scan_log++ < 2) {
         stock_uart("HV:RAMFB:SCAN="); stock_uart_hex(guest_ramfb_addr);
         stock_uart(":W="); stock_uart_hex(guest_ramfb_width);
         stock_uart(":H="); stock_uart_hex(guest_ramfb_height);
         stock_uart("\r\n");
-    }
+    } );
 }
 #endif
 
