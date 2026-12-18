@@ -165,6 +165,28 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14])
     return stock_exit_advance();
 }
 
+/** Stock board clock: 25 guest TSC ticks per 100 ns of elapsed partition
+ * reference time (Microsoft TLFS, Timers, Reference Counter). Both inputs
+ * are from the same run. The exit loop has already checked monotonicity
+ * and bounded the delta for its larger conversion to nanoseconds. */
+static inline UINT64 stock_tsc_base(UINT64 start_clock, UINT64 last_clock)
+{
+    return (last_clock-start_clock)*25ull;
+}
+
+/** Read the guest TSC for RDTSC (6Eh) or RDMSR(10h). Use this exit's
+ * checked base plus the guest's write bias, modulo 2^64. Write EDX:EAX,
+ * clearing both upper halves, and request advance. RDTSC exceptions
+ * precede the intercept; RDTSCP has a separate handler.
+ * AMD APM vol. 2 §§13.2.4, 15.9 Table 15-7; vol. 3 RDTSC. */
+static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], const StockMsrBank *bank, UINT64 tsc_base)
+{
+    UINT64 tsc=tsc_base+bank->slot[StockMsrSlotTscBias];
+    *stock_cpu_gpr(vmcb,frame,0)=(UINT32)tsc;
+    *stock_cpu_gpr(vmcb,frame,2)=(UINT32)(tsc>>32);
+    return stock_exit_advance();
+}
+
 /** RDMSR/WRMSR (EXITCODE 7Ch; EXITINFO1 0 = read, 1 = write; ECX = MSR,
  * EDX:EAX = value) against the contract stock_msr_rows.
  * - TSC (10h): guest TSC = `tsc_base` (reference-derived, 25 ticks per
@@ -187,11 +209,8 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
     const StockMsrRow *row=stock_msr_find(msr);
     UINT64 requested=((UINT64)(UINT32)frame[2]<<32)|(UINT32)FIELD(UINT64,Rax);
     if (row && row->backing==StockMsrTsc) {
-        if (!dir) {
-            UINT64 tsc=tsc_base+bank->slot[row->where];
-            *stock_cpu_gpr(vmcb,frame,0)=(UINT32)tsc;
-            *stock_cpu_gpr(vmcb,frame,2)=(UINT32)(tsc>>32);
-        } else bank->slot[row->where]=requested-tsc_base;
+        if (!dir) return stock_exit_rdtsc(vmcb,frame,bank,tsc_base);
+        bank->slot[row->where]=requested-tsc_base;
         return stock_exit_advance();
     }
     const char *gate=stock_cpu_insn_gate(vmcb,0x7c);
@@ -231,16 +250,6 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_terminal("MSR WRITE REFUSED","UNH");
     if (row->backing==StockMsrVmcb) FIELD(UINT64,row->where)=requested&row->value;
     else bank->slot[row->where+(msr-row->first)]=requested&row->value;
-    return stock_exit_advance();
-}
-
-/** RDTSC (EXITCODE 6Eh): EDX:EAX <- `tsc`, the guest TSC the caller derived
- * from the reference clock. Both registers are written whole, as the base
- * did. Advance. RDTSCP is a separate kind (not in the virtual CPU). */
-static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], UINT64 tsc)
-{
-    *stock_cpu_gpr(vmcb,frame,0)=(UINT32)tsc;
-    *stock_cpu_gpr(vmcb,frame,2)=(UINT32)(tsc>>32);
     return stock_exit_advance();
 }
 
