@@ -5,6 +5,7 @@
 #ifndef HV_STOCK_SWITCH_H
 #define HV_STOCK_SWITCH_H
 #include "stock_xstate.h"
+#include "stock_exit_policy.h" /* stock_policy_exceptions_whole */
 #ifdef _MSC_VER /* like stock_switch_enter() below: other compilers only use the checks in this file */
 #include "stock_exit_profile.h" /* HV_WITH_EXIT_PROFILE and, when it is 1, StockSwitchFast */
 #endif
@@ -84,7 +85,7 @@ static inline StockEntryResult stock_switch_enter(UINT8 *vmcb, unsigned cpu_byte
 {
     if (!stock_switch_fp_ready(vmcb,cpu_bytes,__readcr0(),__readcr4(),__readmsr(MSR_EFER)) ||
         _xgetbv(0)!=cold_xcr0 || !stock_xstate_shape(cold_xcr0,cold_xcr0,cpu_bytes)) return StockEntryRefused;
-    UINT32 *fast=(tpr_ptr && FIELD(UINT32,Exceptions)==0xffffffffu)?tpr_ptr:0;
+    UINT32 *fast=(tpr_ptr && stock_policy_exceptions_whole(FIELD(UINT32,Exceptions)))?tpr_ptr:0;
 #if HV_WITH_EXIT_PROFILE
     StockSwitchProfiled((UINTN)vmcb,(UINT64 *)w01_page(vmcb,Code),(UINTN)w01_page(vmcb,W01ExtHost),
                         stock_cpu_banks(vmcb),fast,&stock_switch_fast);

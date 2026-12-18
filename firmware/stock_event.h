@@ -18,8 +18,8 @@
  * stock_event_enter() once immediately before VMRUN, then the per-entry
  * gate stock_event_entry_legal().
  *
- * Known limits (no single-step is used; every case but the last is a delay
- * or an early end of NMI blocking, never a lost event):
+ * Known limits (no single-step is used; every case but the last two is a
+ * delay or an early end of NMI blocking, never a lost event):
  *  - without vNMI, an NMI latched while the guest is NMI-blocked is
  *    injected at the first exit after the intercepted IRET has retired, not
  *    at the IRET boundary itself; likewise after a MOV SS shadow with IF=0;
@@ -27,8 +27,9 @@
  *    intercepted IRET, also when that IRET faulted instead of retiring;
  *  - a reflected INT3 followed, without any exit, by a second INT3 at the
  *    return address whose own delivery is interrupted is taken for the
- *    first one (possible only while the caller clears the #BP intercept for
- *    the entry that injects #BP);
+ *    first one (possible only for a caller that intercepts #BP and clears
+ *    that intercept for the entry that injects it; the stock policy does
+ *    not intercept #BP or #OF, so its INT3 and INTO are always native);
  *  - INT1 (ICEBP, opcode F1h) is not intercepted, so its #DB is delivered by
  *    the processor, and an interrupted delivery is reported as an
  *    exception, type 3 vector 1 (§15.7.2). The manual has no sentence for
@@ -53,6 +54,20 @@
  *        caller, because the caller drops the #DB intercept for that entry;
  *      - code bytes that cannot be read (not long mode, not mapped, not
  *        DRAM);
+ *  - a guest #PF is not intercepted (stock_exit_policy.h), so one that
+ *    occurs inside the delivery of another event never reaches this file:
+ *    the processor combines the two itself (§8.2.9 Table 8-3, §15.12). It
+ *    delivers the #PF and the first event is gone, as on a processor
+ *    without a hypervisor: an external or virtual interrupt stays in
+ *    service in the board's xAPIC although its handler never ran (V_IRQ is
+ *    cleared before the IDT is accessed, §15.21.4), and an NMI is not
+ *    latched again. While #PF was intercepted, stock_event_exception() put
+ *    that vector back from ISR to IRR and latched that NMI again, which no
+ *    processor does; it still does so for the exceptions that remain
+ *    intercepted. A #PF during the delivery of a #PF is a #DF, which is
+ *    intercepted (EXITCODE 48h) and injected; a #PF while that #DF is
+ *    delivered is a shutdown, which the board stops on as GUEST SHUTDOWN
+ *    (EXITCODE 7Fh) and no longer as GUEST TRIPLE FAULT;
  *  - open, not observed: a delivery interrupted by an intercepted exception
  *    (EXITCODE 40h + vector with EXITINTINFO valid) rather than by a nested
  *    page fault. stock_event_exception() delivers the new exception and
@@ -60,7 +75,8 @@
  *    holds for a fault and for an instruction that has not retired. It
  *    does not hold for a trap saved with the RIP after its instruction: an
  *    INT1 that stock_event_int1() found retired, or left queued without
- *    knowing, and a single-step trap. That #DB is lost.
+ *    knowing, and a single-step trap. That #DB is lost. The same loss
+ *    happens inside the processor when the second exception is a #PF.
  */
 #ifndef HV_STOCK_EVENT_H
 #define HV_STOCK_EVENT_H
@@ -246,7 +262,15 @@ static inline void stock_event_raise_nmi(StockEvents *e) { e->nmi_pending=1; }
  *    is still the state it was injected into;
  *  - a native INTn, INT3 or INTO (type 4, or type 3 vector 3/4): nothing is
  *    queued, RIP still addresses the instruction and it re-executes
- *    (nRIP is zero on such exits, so the event cannot be rebuilt);
+ *    (nRIP is zero on such exits, so the event cannot be rebuilt). The
+ *    stock policy intercepts neither #BP nor #OF, so every interrupted
+ *    INT3 delivery takes this branch. The manual has no sentence for the
+ *    RIP saved with it: §15.12 stores the rIP of the instruction when an
+ *    interrupt-based instruction causes an intercept, which is not a
+ *    delivery cut short by a nested page fault. Observed on a nested SVM
+ *    implementation (not an AMD processor) with the fixture of
+ *    event_fixture.h, journal/trials/233.md: the saved RIP was the INT3,
+ *    nothing was queued and the handler ran once. INTO was not observed;
  *  - any other event (external or virtual interrupt, NMI, fault, trap): the
  *    recorded type, vector and error code are queued for the next entry.
  *    If it is an exception with vector 1 and the entry just left
@@ -341,7 +365,9 @@ static inline int stock_event_int1(StockEvents *e, int readable, unsigned before
  *    instruction is not regenerated and is lost: the open limit in the
  *    file comment.
  * For #BP/#OF the return RIP comes from the exit's nRIP (VMCB 0C8h); the
- * caller may already have advanced RIP by the same amount.
+ * caller may already have advanced RIP by the same amount. The stock policy
+ * intercepts neither of them nor #PF, so on that board `vector` is never 3,
+ * 4 or 14; a #PF can still be the interrupted first event (EXITINTINFO).
  * @param error Used only when the vector pushes an error code; #DF always pushes zero.
  * @return Null with the event queued for stock_event_enter(), or a terminal
  * stop name (vector 2 or above 31, triple fault, an interrupted external

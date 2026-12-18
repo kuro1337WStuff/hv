@@ -67,7 +67,7 @@ int main(void)
         CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,r,&ev,&apic),"UNLISTED EXITCODE"));
     }
     /* 2. A listed code whose intercept the policy never set is contained too. */
-    static const UINT64 unrequested[]={0x71,0x70,0x88,0x00,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,0x8f,0x90,0x94,
+    static const UINT64 unrequested[]={0x71,0x70,0x88,0x4e,0x43,0x44,0x00,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,0x8f,0x90,0x94,
         0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,~UINT64_C(1)};
     for (unsigned i=0;i<sizeof(unrequested)/sizeof(unrequested[0]);++i) {
         FIELD(UINT64,ExitCode)=unrequested[i];
@@ -86,7 +86,47 @@ int main(void)
         }
         if (code==stock_exit_rows[i].last) break;
     }
-    CHECK(routed==100+2); /* 100 requested vector bits + NPF + VMEXIT_INVALID */
+    CHECK(routed==97+2); /* 97 requested vector bits + NPF + VMEXIT_INVALID */
+    /* #PF (4Eh), #BP (43h) and #OF (44h) are not intercepted. An exit with
+     * one of those codes is the named stop above: no handler runs, CR2 is
+     * not loaded from EXITINFO2, and completing the verdict changes
+     * nothing. With the bit set, the code reaches the exception handler. */
+    { static const UINT64 guest_owned[]={0x4e,0x43,0x44};
+      for (unsigned i=0;i<3;++i) {
+          FIELD(UINT64,ExitCode)=guest_owned[i]; FIELD(UINT64,Info1)=2; FIELD(UINT64,Info2)=0xffff978b15200000ull;
+          FIELD(UINT64,0x640)=0x1234; seen.calls=0;
+          r=stock_exit_dispatch(stubs,policy,&seen,vmcb,regs);
+          CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"EXIT NOT IN INTERCEPT POLICY") &&
+                !strcmp(r.marker,"UNH:UNREQUESTED") && !seen.calls);
+          CHECK(unchanged_complete(Nrips,r,"EXIT NOT IN INTERCEPT POLICY") && FIELD(UINT64,0x640)==0x1234);
+          UINT32 again[6]; memcpy(again,policy,sizeof(again)); again[2]|=1u<<(guest_owned[i]-0x40); seen.kind=-1;
+          r=stock_exit_dispatch(stubs,again,&seen,vmcb,regs);
+          CHECK(r.outcome==StockOutcomeAdvance && seen.calls==1 && seen.kind==StockExitException);
+      }
+      /* The same exit while interrupt 51h was being delivered. As in the run
+       * loop, stock_event_exited() runs before the dispatcher and queues the
+       * interrupt, which is in service, for the next entry. The stop leaves
+       * both as they are. Completing the verdict of an exception handler
+       * instead moves the vector from ISR back to IRR and queues the #PF. */
+      const UINT32 bit51=1u<<(0x51&31);
+      for (unsigned i=0;i<3;++i) {
+          stock_event_init(&ev,Nrips); apic.isr[0x51>>5]=bit51;
+          FIELD(UINT64,ExitCode)=guest_owned[i]; FIELD(UINT64,0x88)=UINT64_C(0x80000051); seen.calls=0;
+          CHECK(!stock_event_exited(&ev,vmcb,&apic) && ev.queued==UINT64_C(0x80000051));
+          const StockXapic held=apic;
+          r=stock_exit_dispatch(stubs,policy,&seen,vmcb,regs);
+          CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"EXIT NOT IN INTERCEPT POLICY") && !seen.calls);
+          CHECK(unchanged_complete(Nrips,r,"EXIT NOT IN INTERCEPT POLICY"));
+          CHECK(ev.queued==UINT64_C(0x80000051) && !ev.requeued && !memcmp(&held,&apic,sizeof(apic)));
+      }
+      { const StockExitResult reflect={StockOutcomeInject,0,0,14,1,2};
+        const UINT32 exceptions=FIELD(UINT32,Exceptions);
+        FIELD(UINT64,ExitCode)=0x4e;
+        CHECK(!stock_exit_complete(vmcb,Nrips,reflect,&ev,&apic) && ev.requeued==1 &&
+              !(apic.isr[0x51>>5]&bit51) && (apic.irr[0x51>>5]&bit51) && ev.queued==UINT64_C(0x0000000280000b0e));
+        FIELD(UINT32,Exceptions)=exceptions; stock_inject_vec=0xffffffffu; apic.irr[0x51>>5]=0; }
+      stock_event_init(&ev,Nrips);
+      FIELD(UINT64,0x88)=0; FIELD(UINT64,Info1)=0; FIELD(UINT64,Info2)=0; FIELD(UINT64,0x640)=0; seen.calls=0; }
     /* ICEBP (88h) is not requested. An exit with that code is the named,
      * contained stop above and reaches no handler, and completing that
      * verdict never resumes or retires. Were the bit set again, the code
@@ -155,29 +195,31 @@ int main(void)
     CHECK(unchanged_complete(Nrips,stock_exit_inject_gp0("X"),"EVENT ALREADY QUEUED"));
     CHECK(!stock_event_enter(&ev,vmcb,&apic) && !ev.queued);
     CHECK(FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT32,0xac)==0 && FIELD(UINT64,Rip)==0x1000 &&
-          FIELD(UINT32,Exceptions)==(0xffffffffu&~(1u<<6)) && stock_inject_vec==6);
+          FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~(1u<<6)) && stock_inject_vec==6);
     /* A second event cannot overwrite the queued one. */
     CHECK(unchanged_complete(Nrips,stock_exit_inject_gp0("X"),"EVENT ALREADY QUEUED"));
     FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
-    StockExitResult pf={StockOutcomeInject,0,0,14,1,0x6};
-    CHECK(!stock_exit_complete(vmcb,Nrips,pf,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
-    CHECK(FIELD(UINT32,0xa8)==(14u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==6 && stock_inject_vec==14);
+    StockExitResult gp={StockOutcomeInject,0,0,13,1,0x6};
+    CHECK(!stock_exit_complete(vmcb,Nrips,gp,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
+    CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==6 && stock_inject_vec==13);
     FIELD(UINT32,0xa8)=0; FIELD(UINT32,0xac)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
     /* The one exception that may meet a queued event is the one this exit
      * intercepted while that event was being delivered (EXITINTINFO): the
-     * event layer combines them. #PF during the delivery of #PF is #DF(0);
-     * a further fault during #DF is the triple-fault stop. A handler-made
-     * exception at the same point is still refused. */
-    FIELD(UINT64,ExitCode)=0x4e; FIELD(UINT32,0x88)=14u|(3u<<8)|(1u<<11)|(1u<<31); FIELD(UINT32,0x8c)=2;
+     * event layer combines them. The interrupted event here is a #PF the
+     * processor was delivering by itself, since #PF is not intercepted;
+     * #GP during the delivery of #PF is #DF(0), and a further intercepted
+     * fault during #DF is the triple-fault stop. A handler-made exception
+     * at the same point is still refused. */
+    FIELD(UINT64,ExitCode)=0x4d; FIELD(UINT32,0x88)=14u|(3u<<8)|(1u<<11)|(1u<<31); FIELD(UINT32,0x8c)=2;
     CHECK(!stock_event_exited(&ev,vmcb,&apic) && ev.queued);
-    CHECK(unchanged_complete(Nrips,stock_exit_inject_gp0("X"),"EVENT ALREADY QUEUED"));
-    CHECK(!stock_exit_complete(vmcb,Nrips,pf,&ev,&apic) && stock_inject_vec==14 && !stock_event_enter(&ev,vmcb,&apic));
+    CHECK(unchanged_complete(Nrips,stock_exit_inject_ud("X"),"EVENT ALREADY QUEUED"));
+    CHECK(!stock_exit_complete(vmcb,Nrips,gp,&ev,&apic) && stock_inject_vec==13 && !stock_event_enter(&ev,vmcb,&apic));
     CHECK(FIELD(UINT32,0xa8)==(8u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
-          FIELD(UINT32,Exceptions)==(0xffffffffu&~(1u<<14)));
+          FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~(1u<<13)));
     FIELD(UINT32,0x88)=8u|(3u<<8)|(1u<<11)|(1u<<31); FIELD(UINT32,0x8c)=0;
     FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
     CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8));
-    CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,pf,&ev,&apic),"GUEST TRIPLE FAULT") && stock_inject_vec==0xffffffffu);
+    CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,gp,&ev,&apic),"GUEST TRIPLE FAULT") && stock_inject_vec==0xffffffffu);
     FIELD(UINT32,0x88)=0; FIELD(UINT32,0x8c)=0; FIELD(UINT64,ExitCode)=0x72;
     CHECK(!stock_event_exited(&ev,vmcb,&apic)); stock_event_init(&ev,Nrips);
     /* Wrong shape refuses unchanged: vector outside 0-31, NMI, EV mismatch either way. */
