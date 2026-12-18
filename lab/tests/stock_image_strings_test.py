@@ -112,7 +112,7 @@ MARKERS = {
     ALWAYS: ('UNH', 'UNH:COMPLETE', 'UNH:CPUID:UNLISTED', 'UNH:UNLISTED', 'UNH:UNOWNED',
              'UNH:UNREQUESTED', 'MSR WRITE REFUSED', 'NESTED PAGE FAULT', 'EXIT COUNT LIMIT',
              'VIRTUAL INTERRUPT NOT REQUESTED', 'VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET'),
-    'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD'),
+    'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'CR8:GP', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD'),
     'counters': ('IO EXITS ', 'NPF EXITS ', 'CPU RETIRED '),
     'event': ('REEXEC', 'RETIRED', 'AMBIGUOUS', 'NEITHER', 'UNREAD'),
 }
@@ -296,6 +296,7 @@ HOST_CASES = (
     ('event_fixture', ''), ('event_fixture', '/DHV_BUILD_DEBUG=0'),
     ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
+    ('stock_cpu_exit', ''), ('stock_cpu_exit', '/DHV_DBG_CPU=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
 )
@@ -408,6 +409,14 @@ class Rules(unittest.TestCase):
         for text in ('HV:SHADOW:F=', 'HV:PS:RAW=', 'HV:FWCFG:ITEM=', 'HV:NVME:CAP=', 'HV:MSR:SAME:MSR=',
                      'HV:XPROF:K=', 'SVM:UD', 'HV:NPT:PLAN:L2M=', 'CPU RETIRED ', 'REEXEC'):
             self.assertTrue(check(image_of(release, extra=[text]), release), text)
+
+    def test_cr8_fault_marker_follows_cpu_only(self):
+        for words in (['release'], ['bench'], ['debug', '-cpu']):
+            quiet = config_of_words(words)
+            self.assertTrue(check(image_of(quiet, extra=['CR8:GP']), quiet), words)
+        for words in (['debug'], ['release', '+cpu'], ['bench', '+cpu']):
+            tracing = config_of_words(words)
+            self.assertTrue(check(image_of(tracing, without=['CR8:GP']), tracing), words)
 
     def test_event_families_and_guest_verdicts(self):
         for base in ('release', 'bench'):
