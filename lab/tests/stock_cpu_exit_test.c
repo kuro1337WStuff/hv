@@ -94,11 +94,21 @@ int main(void)
     FIELD(UINT64,IopmPa)+=EFI_PAGE_SIZE; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
     FIELD(UINT64,IopmPa)-=EFI_PAGE_SIZE;
     /* One dropped exception intercept is accepted only for the queued vector. */
-    FIELD(UINT32,Exceptions)=0xffffffffu&~(1u<<13); CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
+    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2&~(1u<<13); CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
     stock_inject_vec=13; CHECK(stock_cpu_controls_ready(vmcb,0x15,&ev));
-    stock_inject_vec=14; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
-    stock_inject_vec=0xffffffffu; FIELD(UINT32,Exceptions)=0xffffffffu;
+    stock_inject_vec=12; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
+    stock_inject_vec=0xffffffffu; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     CHECK(stock_cpu_controls_ready(vmcb,0x15,&ev));
+    /* An intercept the policy does not request is refused as well: every
+     * exception vector, #PF, #BP or #OF alone, with or without an injection. */
+    FIELD(UINT32,Exceptions)=0xffffffffu; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
+    static const unsigned guest_owned[]={14,3,4};
+    for (unsigned n=0;n<3;++n) {
+        FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2|(1u<<guest_owned[n]); CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
+        stock_inject_vec=guest_owned[n]; CHECK(!stock_cpu_controls_ready(vmcb,0x15,&ev));
+        stock_inject_vec=0xffffffffu;
+    }
+    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; CHECK(stock_cpu_controls_ready(vmcb,0x15,&ev));
     /* The VINTR and IRET intercepts are the event layer's: each is accepted
      * exactly while its state requests it, together with the control shape
      * stock_event_enter() writes, and refused again once the state is gone. */
@@ -216,28 +226,30 @@ int main(void)
     CHECK(stock_exit_rdtsc(vmcb,regs,UINT64_C(0x123456789abcdef0)).outcome==StockOutcomeAdvance &&
           FIELD(UINT64,Rax)==0x9abcdef0u && regs[2]==0x12345678u);
 
-    /* Exception intercepts re-inject the same vector; error code only where
-     * the vector defines one; #PF loads CR2; INT3 steps over CCh. */
-    FIELD(UINT64,Rip)=0xfffff80000003000ull; FIELD(UINT64,0x640)=0;
-    FIELD(UINT64,ExitCode)=0x4e; FIELD(UINT64,Info1)=0x2; FIELD(UINT64,Info2)=0xffff978b15200000ull;
-    r=stock_exit_exception(vmcb,0x0f);
-    CHECK(r.outcome==StockOutcomeInject && r.vector==14 && r.has_error && r.error==2 && !r.marker &&
-          FIELD(UINT64,0x640)==0xffff978b15200000ull && FIELD(UINT64,Rip)==0xfffff80000003000ull);
+    /* Exception intercepts re-inject the same vector at the saved RIP, with
+     * an error code only where the vector defines one. The handler changes
+     * no guest state: CR2 keeps its value whatever EXITINFO2 holds and RIP
+     * does not move, for every vector. */
+    FIELD(UINT64,Rip)=0xfffff80000003000ull; FIELD(UINT64,0x640)=0x1234;
+    FIELD(UINT64,ExitCode)=0x4d; FIELD(UINT64,Info1)=0x2; FIELD(UINT64,Info2)=0xffff978b15200000ull;
+    r=stock_exit_exception(vmcb);
+    CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==2 && !r.marker &&
+          FIELD(UINT64,0x640)==0x1234 && FIELD(UINT64,Rip)==0xfffff80000003000ull);
     CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic) &&
-          FIELD(UINT32,0xa8)==(14u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==2);
-    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu;
-    FIELD(UINT64,ExitCode)=0x46; FIELD(UINT64,Info1)=0x55; r=stock_exit_exception(vmcb,0x0f);
-    CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && FIELD(UINT64,0x640)==0xffff978b15200000ull);
+          FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==2);
+    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    FIELD(UINT64,ExitCode)=0x46; FIELD(UINT64,Info1)=0x55; r=stock_exit_exception(vmcb);
+    CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && FIELD(UINT64,0x640)==0x1234);
     CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic) &&
           FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT32,0xac)==0);
-    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu;
-    FIELD(UINT64,ExitCode)=0x43; r=stock_exit_exception(vmcb,0xcc);
-    CHECK(r.outcome==StockOutcomeInject && r.vector==3 && FIELD(UINT64,Rip)==0xfffff80000003001ull);
-    r=stock_exit_exception(vmcb,0xcd); CHECK(r.vector==3 && FIELD(UINT64,Rip)==0xfffff80000003001ull); /* INT 3 (CD 03): no step */
-    for (unsigned vec=0;vec<32;++vec) {
-        FIELD(UINT64,ExitCode)=0x40+vec; r=stock_exit_exception(vmcb,0);
-        CHECK(r.outcome==StockOutcomeInject && r.vector==vec && r.has_error==stock_exception_rows[vec].has_error);
-    }
+    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    { static UINT8 before[EFI_PAGE_SIZE];
+      for (unsigned vec=0;vec<32;++vec) {
+          FIELD(UINT64,ExitCode)=0x40+vec; memcpy(before,vmcb,sizeof before); r=stock_exit_exception(vmcb);
+          CHECK(r.outcome==StockOutcomeInject && r.vector==vec && r.has_error==stock_exception_rows[vec].has_error);
+          CHECK(!memcmp(before,vmcb,sizeof before));
+      } }
+    FIELD(UINT64,ExitCode)=0x60; snapshot(); CHECK(terminal(stock_exit_exception(vmcb),"EXCEPTION VECTOR"));
 
     /* Features outside the virtual CPU are undefined opcodes for the guest:
      * #UD, named, no state change. XSETBV with CR4.OSXSAVE set contradicts
@@ -248,8 +260,8 @@ int main(void)
     r=stock_exit_rdtscp(); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"RDTSCP:UD"));
     r=stock_exit_xsetbv(vmcb); CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !strcmp(r.marker,"XSETBV:UD") && unchanged());
     CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic) &&
-          FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT64,Rip)==0xfffff80000003001ull);
-    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=0xffffffffu; stock_inject_vec=0xffffffffu;
+          FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT64,Rip)==0xfffff80000003000ull);
+    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
     FIELD(UINT64,Cr4)|=1u<<18; snapshot(); CHECK(terminal(stock_exit_xsetbv(vmcb),"XSETBV WITH OSXSAVE"));
     puts("stock cpu exit: PASS (policy controls; CPUID table; CR4/CR8; DR; exceptions re-injected; absent features #UD)");
     return 0;

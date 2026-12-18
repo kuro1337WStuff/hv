@@ -1,0 +1,32 @@
+# Benchmark ledger · hvbench records
+
+One row per `hvbench` record, newest last. It tracks how many exits the stock hypervisor takes, from the first baseline through every change made to reduce them.
+
+**Exit counts are the tracked quantity.** They say which guest operations leave the guest and how often, and that does not depend on the outer hypervisor the bench runs under. Times are shown in each record. On the nested bench they are mostly the outer hypervisor's cost of emulating VMRUN and `#VMEXIT`, and they are not comparable to bare metal.
+
+This ledger is separate from the [matched benchmark ledger](reports/benchmark-ledger.svg) of [133](trials/133.md), which compares elapsed times of matched boot cohorts and has no eligible cohort yet.
+
+## How to read a row
+
+- **Exits to C** and **CR8 in stub** are whole-run counts of the profile pass, from the first guest entry to the end of the benchmark, read from the serial end table. They are dominated by boot and logon and move with the length of the boot.
+- **CR8 in stub** counts CR8 reads and writes that the entry stub retired without reaching C. They are in no EXITCODE row.
+- **The workload columns** are exits per operation in the profile pass, written as *exits to C + CR8 exits in the stub*. They include whatever else ran in the workload's window.
+- A change record names the previous row as its baseline. Its **Change** cell says what differs in the hypervisor; everything else in the procedure stays the same.
+- Artifacts of record NNN are in `reports/hvbench/NNN/`: the three figures and the CSV files, with the file names the tools gave them.
+
+## Records
+
+| Record | Date | Commit | Change against the previous row | Exits to C | CR8 in stub | `cpuid_leaf0` | `syscall_nt_query_process` | `mem_first_touch_4k` | `qpc_read` | `rdtsc_lfence` | Figures |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| [231](trials/231.md) | 2026-12-18 | `ce352ad` | baseline | 7,552,417 | 60,340,017 | 1.132 + 0.226 | 0.006 + 3.997 | 0.561 + 4.037 | 1.214 + 1.587 | 1.114 + 0.120 | [7](reports/hvbench/231/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/231/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/231/guest-exit-cost.vmware-nested.svg) |
+| [232](trials/232.md) | 2026-12-18 | `ce352ad` | repeat of 231, same binaries | no profile pass (stopped) | — | — | — | — | — | — | none |
+| [233](trials/233.md) | 2026-12-18 | `ffa1e95` | against 231: guest `#PF`, `#BP` and `#OF` no longer intercepted | 6,581,230 | 61,336,389 | 1.134 + 0.354 | 0.021 + 4.056 | 0.361 + 2.956 | 1.171 + 1.311 | 1.146 + 0.482 | [7](reports/hvbench/233/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/233/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/233/guest-exit-cost.vmware-nested.svg) |
+| [235](trials/235.md) | 2026-12-18 | `cb43e39` | against 231: CR8 not intercepted (virtual TPR). Does not contain the change of 233 | 5,345,082 | 0 | 1.100 + 0 | 0.000 + 0 | 0.220 + 0 | 1.183 + 0 | 1.102 + 0 | [7](reports/hvbench/235/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/235/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/235/guest-exit-cost.vmware-nested.svg) |
+
+All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
+
+## Notes on rows
+
+- **235:** baseline 231; the branch starts from the revision 231 measured. No CR8 exit is left: 60,340,017 in the stub and 538,280 reaching C in 231, none here. A system call went from 3.997 exits to none. The run reached the end of the benchmark at 56.5 s of the reference clock instead of 164.7 s. Rows the change does not touch moved too (IOIO, RDTSC and MSR lower, HLT exits new) and are not explained. The host was not quiet. Draft [#419](https://github.com/kuro1337WStuff/hv/pull/419), not on `main` when the record was written.
+- **233:** baseline 231. The 4Eh row, 790,680 exits in 231, is absent; exits to C are down 12.9 %. Host ticks did not fall (226.66 × 10⁹ to 248.51 × 10⁹), with the cost per exit of untouched rows up several-fold; the host was not quiet during the pair. Draft [#415](https://github.com/kuro1337WStuff/hv/pull/415), not on `main` when the record was written.
+- **232:** the control and the timing pass repeated; the profile-on image stopped before logon on a refused nested page fault, so the row has no exit counts and no figures. Its timing-pass CSV files are in `reports/hvbench/232/`. The record compares its times with 231's. The stop is reproduced in a fixture and a fix is in review in [234](trials/234.md).

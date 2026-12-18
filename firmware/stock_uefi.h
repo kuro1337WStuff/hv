@@ -133,6 +133,8 @@ static const char *stock_page_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *fr
     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":INFO="); stock_uart_hex(info);
     if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart(":MST="); stock_uart_hex(stock_mmio_stage); stock_uart(":MVA="); stock_uart_hex(stock_mmio_va); stock_uart(":MWG="); stock_uart_hex(stock_mmio_wgpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":CS="); stock_uart_hex(FIELD(UINT16,Cs+2)); stock_uart(":EFER="); stock_uart_hex(FIELD(UINT64,GuestEfer)); stock_uart(":CR0="); stock_uart_hex(FIELD(UINT64,Cr0)); stock_uart(":CR4="); stock_uart_hex(FIELD(UINT64,Cr4)); stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); }
+    stock_uart(":LZ="); stock_uart_hex(stock_lazy_stage); /* why the lazy execute owner refused; 0: it was not the one */
+    stock_uart(":EI="); stock_uart_hex(FIELD(UINT64,0x88)); /* EXITINTINFO; bit 31: the fault interrupted a delivery */
     stock_uart("\r\n");
     return "NESTED PAGE FAULT";
 }
@@ -322,9 +324,9 @@ static StockExitResult stock_handle_event(void *context, UINT8 *vmcb, UINT64 fra
     return stop ? stock_exit_terminal(stop,"UNH") : stock_exit_resume();
 }
 
-/** Exception intercept (40h + vector): log the first eight, read the
- * opcode byte at guest RIP through the bounded data walk (for INT3), then
- * re-inject through stock_exit_exception. The Inject verdict is completed
+/** Exception intercept (40h + vector): log the first eight, with the opcode
+ * byte at guest RIP as the bounded data walk reads it, then re-inject
+ * through stock_exit_exception. The Inject verdict is completed
  * by the guest event layer, which combines it with an interrupted delivery
  * (EXITINTINFO) when there is one. */
 static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64 frame[14])
@@ -332,9 +334,9 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
     StockExitCtx *c=context;
     static unsigned gexc_log;
     unsigned vec=(unsigned)(FIELD(UINT64,ExitCode)-0x40);
-    unsigned op=0; UINT64 pa=0; StockDataWalk w;
-    if (stock_data_walk(vmcb,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,1,&pa)) op=*(volatile UINT8 *)(UINTN)pa;
     if (gexc_log<8) {
+        unsigned op=0; UINT64 pa=0; StockDataWalk w;
+        if (stock_data_walk(vmcb,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,1,&pa)) op=*(volatile UINT8 *)(UINTN)pa;
         UINT64 rsp=FIELD(UINT64,Rsp), ret=0, pa2=0; StockDataWalk wr;
         if (stock_data_walk(vmcb,rsp,FALSE,&wr) && q35_low_ram_span(&stock_ram,wr.gpa,8,&pa2)) ret=*(volatile UINT64 *)(UINTN)pa2;
         stock_uart("HV:EXC="); stock_uart_hex(vec); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":I1="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2)); stock_uart(":OP="); stock_uart_hex(op); if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); }
@@ -344,7 +346,7 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
         if (q35_low_ram_span(&stock_ram,w.gpa,16,&pab)) { stock_uart(":B="); stock_uart_hex(*(volatile UINT64 *)(UINTN)pab); stock_uart("_"); stock_uart_hex(*(volatile UINT64 *)(UINTN)(pab+8)); }
         stock_uart("\r\n"); ++gexc_log;
     }
-    return stock_exit_exception(vmcb,op);
+    return stock_exit_exception(vmcb);
 }
 
 /** CPUID (72h): leaf policy or diagnostic wire. Emits one `HV:WIRE` receipt
@@ -677,9 +679,14 @@ static const char *run_standalone_l2(void *reservation)
     stock_xstate_cold(stock_cpu_banks(vmcb));
     w01_table(vmcb,Code)[2]=STOCK_CPU_SIGNATURE;
 #ifdef HV_EVENT_FIXTURE
-    /* build.cmd ... event-fixture[-negative]: the audited cold board starts
-     * in the event-delivery fixture guest instead of at the reset vector. */
+    /* build.cmd ... event-fixture[-negative|-sti]: the audited cold board
+     * starts in a fixture guest instead of at the reset vector. Mode 3
+     * (EF_MODE_STI) has a blob of its own in event_guest.asm. */
+#if HV_EVENT_FIXTURE==3
+    reason=event_fixture_cold(vmcb,EfStiStart,(UINTN)(EfStiEnd-EfStiStart),EfStiGates,(UINTN)(EfStiGatesEnd-EfStiGates),EF_MODE_STI);
+#else
     reason=event_fixture_cold(vmcb,EfStart,(UINTN)(EfEnd-EfStart),EfGates,(UINTN)(EfGatesEnd-EfGates),HV_EVENT_FIXTURE);
+#endif
     if (reason) return reason;
 #endif
     UINT8 gdtrs[20];
@@ -696,6 +703,9 @@ static const char *run_standalone_l2(void *reservation)
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
     STOCK_XPROF_STOP(); /* serial HV:XPROF table of the whole run */
+    if (stock_lazy_shadow_restarts) { /* all of them; HV:NPT:INTSHADOW lines exist for the first few only */
+        stock_uart("HV:NPT:INTSHADOW:TOTAL="); stock_uart_hex(stock_lazy_shadow_restarts); stock_uart("\r\n");
+    }
     pkg_observe("ENTRIES ",run.entries);
     if (run.entries) {
         pkg_observe("EXIT ",run.exitcode); pkg_observe("INFO1 ",run.info1);

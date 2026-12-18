@@ -30,12 +30,31 @@
  * with it (§15.21.4). The CR8-write bit is set per entry by the guest event
  * layer for one state only, a nonzero TPR sub-class (stock_event.h); the
  * CR8-read bit is never set.
+ * Base c26ac33 intercepted all 32 exception vectors and injected each one
+ * again. Three are not requested:
+ *  - #PF (vector 14, bit 14 at 008h). The board runs with nested paging, so
+ *    the guest's own page tables are its business: "Guest faults ... are
+ *    delivered to the guest as normal #PF exceptions without any VMM
+ *    intervention, unless the VMM is intercepting guest #PF exceptions"
+ *    (§15.25.7). The processor writes CR2 and pushes the error code
+ *    (§8.2.15); the intercept did the same from EXITINFO2 and EXITINFO1
+ *    (§15.12.15) at one #VMEXIT per guest page fault. A #PF during the
+ *    delivery of another event is then combined by the processor (§8.2.9,
+ *    §15.12): what that changes is in the limits of stock_event.h.
+ *  - #BP and #OF (vectors 3 and 4). L1 reflected an intercepted INT3 or
+ *    INTO with the RIP already advanced. A guest #PF inside that delivery,
+ *    which L1 does not see, would return past the instruction and lose
+ *    the trap, where a processor restarts it (§8.2.15: the saved pointer
+ *    is the instruction that caused the #PF). Nothing on the board needs to
+ *    see either trap, so the processor delivers them.
+ * EXITCODEs 43h, 44h and 4Eh keep their Table C-1 rows: one that arrives
+ * anyway is contained by the dispatcher as an exit nobody requested.
  * Vector 5 (014h) is not listed here because each of its bits exists only
  * when the host CPU reports the instruction (STOCK_POLICY_VECTOR5_GATED). */
 #define STOCK_INTERCEPT_POLICY(X) \
     X(0x000,1u<<20,       "CR4 write",           "CR4 is checked against the virtual CPU before it takes effect") \
     X(0x004,0xffffffffu,  "DR0-15 read/write",   "guest debug registers are never loaded into the BSP") \
-    X(0x008,0xffffffffu,  "exception 0-31",      "every exception is observed and re-injected") \
+    X(0x008,0xffffbfe7u,  "exception 0-2, 5-13, 15-31", "observed and re-injected; #BP, #OF and #PF are the guest's") \
     X(0x00c,1u<<0,        "INTR",                "physical interrupt belongs to L1") \
     X(0x00c,1u<<1,        "NMI",                 "physical NMI belongs to L1") \
     X(0x00c,1u<<2,        "SMI",                 "physical SMI belongs to L1") \
