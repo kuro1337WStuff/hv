@@ -18,7 +18,6 @@
 #ifdef HV_STOCK_UEFI
 static void stock_uart(const char *s);
 static void stock_uart_hex(UINT64 v);
-static unsigned stock_probe_trace, stock_trace_pio, stock_trace_exit;
 #endif
 #include "uart16450.h"
 
@@ -245,22 +244,9 @@ static inline int stock_fw_cfg_ramfb_write(StockPeiPorts *board, uint8_t byte)
  * next byte. This function does not translate guest pointers or advance RIP.
  * Unsupported ports, directions or widths return zero without changing state.
  */
-#if defined(HV_STOCK_UEFI) && HV_DBG_FWCFG
-static inline void stock_trace_port(uint32_t port, int input, uint32_t value)
-{
-    if (stock_probe_trace && !(port>=0x3f8u && port<=0x3ffu) && stock_trace_pio<600) {
-        stock_trace_pio++;
-        stock_uart("HV:PIO:"); stock_uart_hex(port); stock_uart(input?":R:":":W:");
-        if (!input) stock_uart_hex(value); stock_uart("\r\n");
-    }
-}
-#endif
 static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned bytes,
                                  int input, uint32_t *value)
 {
-#ifdef HV_STOCK_UEFI
-    HV_LOG_FWCFG( if (value) stock_trace_port(port,input,input?0u:(uint32_t)*value); );
-#endif
     if (!board->ram || !board->ram->backing_pa) return 0;
     /* PlatformMiscInitialization (edk2 556dcfb4) does IoOr8(0x92,BIT1).
      * This board's guest-physical decode already distinguishes bit 20. Report

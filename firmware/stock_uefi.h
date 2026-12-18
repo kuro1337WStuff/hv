@@ -109,13 +109,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *fr
         int handler=0;
         if (stock_activate_pei(vmcb)) handler=1;
         else if (stock_dxe_window_ok(ep&~0x1fffffull) && stock_activate_dxe(vmcb)) handler=2;
-        else {
-            BOOLEAN ex=stock_lazy_exec_page(vmcb);
-            if (ex) handler=3;
-            else HV_LOG_NPT( if ((fault & ~0x1fffffull)==0x3a00000ull) {
-                stock_uart("HV:LAZYFAIL:GPA="); stock_uart_hex(fault); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":CUR="); stock_uart_hex(stock_lazy_dbg_cur); stock_uart(":NEW="); stock_uart_hex(stock_lazy_dbg_new); stock_uart(":TI="); stock_uart_hex(stock_lazy_dbg_ti); stock_uart(":PDE="); stock_uart_hex(stock_lazy_dbg_pde); stock_uart(":ST="); stock_uart_hex(stock_lazy_stage); stock_uart("\r\n");
-            } );
-        }
+        else if (stock_lazy_exec_page(vmcb)) handler=3;
         if (handler) {
             if (ep==last_ep) {
                 ++rep;
@@ -611,14 +605,6 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
             stock_ramfb_bind(&board); stock_scanout(now_ns);
         }
         if (!cr8) {
-            HV_LOG_CPU(
-            if (stock_probe_trace && stock_trace_exit<600 && reason!=0x6e &&
-                !(reason==0x7b && (((FIELD(UINT64,Info1)>>16)&0xffffu)>=0x3f8u) && (((FIELD(UINT64,Info1)>>16)&0xffffu)<=0x3ffu))) {
-                stock_trace_exit++;
-                stock_uart("HV:EX:"); stock_uart_hex(reason); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
-                stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart("\r\n");
-            }
-            );
             UINT32 pc;
             if (!run->sec_ip && reason==0x7b && w01_pc(vmcb,&pc) && pc>=STOCK_SEC_XIP_START && pc<STOCK_SEC_XIP_END) {
                 run->sec_ip=pc;

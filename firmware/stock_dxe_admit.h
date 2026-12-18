@@ -119,19 +119,8 @@ static BOOLEAN stock_activate_dxe(UINT8 *vmcb)
     UINT64 window=page&~0x1fffffull;
     if (!stock_dxe_window_ok(window)) return FALSE;
     StockDxeImageInfo im;
-    HV_LOG_NPT( if (page==0x7edfc000ull) {
-        StockDxeImageInfo tt;
-        BOOLEAN ok=stock_dxe_parse_pe(0x7edf6000ull,&tt);
-        stock_uart("HV:DBG1="); stock_uart_hex(ok); stock_uart(":S="); stock_uart_hex(tt.size); stock_uart(":X="); stock_uart_hex(tt.exec_count?tt.exec[0].start:0); stock_uart(":E="); stock_uart_hex(tt.exec_count?tt.exec[0].end:0); stock_uart(":R="); stock_uart_hex(ok?stock_dxe_range_exec(&tt,rip):0); stock_uart("\r\n");
-    } );
-    if (!stock_dxe_find_covering(page,rip,TRUE,&im)) {
-        HV_LOG_NPT( if (page==0x7edfc000ull) stock_uart("HV:DA:NF\r\n"); );
-        return FALSE;
-    }
-    HV_LOG_NPT( if (page==0x7edfc000ull) { stock_uart("HV:DA:B="); stock_uart_hex(im.base); stock_uart(":S="); stock_uart_hex(im.size); stock_uart(":R="); stock_uart_hex(rip); stock_uart("\r\n"); } );
-    UINT64 w=page&~0x1fffffull;
-    if (!stock_dxe_rebuild_window(vmcb,w,im.base)) { HV_LOG_NPT( if (page==0x7edfc000ull) stock_uart("HV:DA:RBF\r\n"); ); return FALSE; }
-    return TRUE;
+    if (!stock_dxe_find_covering(page,rip,TRUE,&im)) return FALSE;
+    return stock_dxe_rebuild_window(vmcb,window,im.base);
 }
 static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb)
 {
