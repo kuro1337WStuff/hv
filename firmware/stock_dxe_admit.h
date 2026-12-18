@@ -17,7 +17,9 @@ static UINT64 stock_lazy_dbg_cur, stock_lazy_dbg_new, stock_lazy_dbg_pde, stock_
  * NESTED PAGE FAULT stop prints it as LZ (stock_uefi.h). */
 static UINT64 stock_lazy_stage;
 /** Lazy permission changes made while the guest was in an interrupt shadow
- * (stock_lazy_long_profile), and how many of them get a serial line. */
+ * (stock_lazy_long_profile), and how many of them get a serial line. The
+ * run prints the whole count once when it ends, if it is not zero, as
+ * `HV:NPT:INTSHADOW:TOTAL=<count>` before its stop line (stock_uefi.h). */
 enum { StockLazyShadowLogLimit=8 };
 static UINT64 stock_lazy_shadow_restarts;
 static UINT64 stock_dxe_deferred[256];

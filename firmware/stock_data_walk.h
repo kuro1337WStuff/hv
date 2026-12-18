@@ -48,27 +48,41 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  *
  * Interrupt shadow (VMCB 068h bit 0; AMD64 APM Vol. 2 §15.21.5, Appendix B
  * Table B-1): accepted when the exit interrupted no event delivery.
- * #VMEXIT saves the field and VMRUN loads it; the nested page fault was
- * taken before the instruction completed (§15.25.7); these owners write
- * neither RIP nor the field. The guest therefore resumes at the boundary it
- * faulted at, still in the shadow of the STI, MOV SS or POP SS before it
- * (Vol. 3), and stock_event_enter() arms no vector inside a shadow. The
- * fault needs nothing unusual: the instruction after an STI is the first
- * one fetched from its page, or crosses into a page not fetched from yet,
- * or stores to a page the board holds read+execute. A Windows boot
+ * #VMEXIT saves the field and VMRUN loads it, and these owners write
+ * neither RIP nor the field. That the faulting instruction has changed no
+ * state and executes again from the saved RIP is the premise of every lazy
+ * owner on this board, with or without a shadow; it is the board's
+ * assumption about a nested page fault, not a sentence quoted from the
+ * manual. The guest therefore resumes at the boundary it faulted at, still
+ * in the shadow of the STI, MOV SS or POP SS before it (Vol. 3).
+ * On that entry stock_event_enter() accepts no new vector and injects no
+ * NMI: inside a shadow it requests the VINTR window instead. Two things it
+ * leaves to the processor, which holds both back for the shadow: a vector
+ * already armed as V_IRQ before the exit, and a pending V_NMI (stock_event.h).
+ * The fault needs nothing unusual: the instruction after an STI is the
+ * first one fetched from its page, or crosses into a page not fetched from
+ * yet, or stores to a page the board holds read+execute. A Windows boot
  * stopped on the second of these while every shadow was refused here
- * (journal/trials/232.md).
+ * (journal/trials/232.md); the fixture of event_fixture.h EF_MODE_STI takes
+ * all three, and a pending vector across one (journal/trials/234.md has
+ * its first run).
  *
  * Still refused, as the caller's stop:
  *  - a shadow together with a valid EXITINTINFO (VMCB 088h bit 31,
- *    §15.7.2). The next entry would not be a plain restart: the event layer
- *    injects the interrupted event through EVENTINJ (§15.20) while 068h
- *    still holds the shadow, a combination no run has shown;
+ *    §15.7.2), whatever the event. For an exception or interrupt the event
+ *    layer queues, the next entry is not a plain restart: it injects
+ *    through EVENTINJ (§15.20) while 068h still holds the shadow, a
+ *    combination no run has shown. A software interrupt, INT3 or INTO that
+ *    the event layer lets re-execute would be a plain restart; it is
+ *    refused all the same, conservatively: this check does not look at the
+ *    event type;
  *  - TF, VM, an armed DR7 breakpoint at CPL 0, and every mode outside the
  *    list above, unchanged.
- * Handlers that retire the instruction themselves keep refusing every
- * shadow (stock_plain_long_mode, stock_cpu_insn_gate): retiring ends the
- * shadow and they do not model that. */
+ * Two other gates test the shadow and keep refusing it, because the
+ * handlers behind them retire the instruction, which ends the shadow, and
+ * do not model that: stock_plain_long_mode (MMIO, port and firmware-phase
+ * owners) and stock_cpu_insn_gate (stock_cpu_exit.h). Nothing is said here
+ * about handlers behind neither gate. */
 static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
 {
     UINT8 cpl=FIELD(UINT8,0x4cb);

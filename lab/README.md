@@ -346,7 +346,7 @@ Neither control runs SVM. What a processor or an outer hypervisor reports in `EX
 
 The board admits a guest page for execution at the first fetch from it and makes a read+execute page writable at the first store to it. Both are nested page faults that restart the instruction: nothing is retired and nothing is injected. The guest takes such faults in the one-instruction interrupt shadow that follows `STI` (AMD64 APM Vol. 2 §15.21.5: the shadow is saved in VMCB 068h bit 0 at `#VMEXIT` and loaded again by `VMRUN`). A Windows boot stopped on such a fetch fault when the board still refused every shadow ([trial 232](../journal/trials/232.md)). The lazy page owners accept that state when the exit interrupted no event delivery, and leave `RIP` and the shadow as the exit saved them (`stock_lazy_long_profile`, [`stock_data_walk.h`](../firmware/stock_data_walk.h)). A fault taken in a shadow together with a valid `EXITINTINFO` stays the board's `NESTED PAGE FAULT` stop, as do `TF`, an armed `DR7` breakpoint and an emulated device access inside a shadow.
 
-The guest copies five 21-byte stubs into the trap pages, each across one page boundary, so that the instruction at page offset `FFBh` crosses into a page that has never been fetched from. It then runs six cases:
+The guest copies six 21-byte stubs into the trap pages, each across one page boundary, so that the instruction at page offset `FFBh` crosses into a page that has never been fetched from. It then runs seven cases:
 
 | Case | What executes | Nested page fault under test |
 |---|---|---|
@@ -354,10 +354,15 @@ The guest copies five 21-byte stubs into the trap pages, each across one page bo
 | `STI-WRITE` | `MOV [xAPIC EOI],EAX`; `STI`; crossing `MOV RAX,imm64`; `CLI` | fetch on the second page, in the shadow |
 | `STI-READ` | `MOV ECX,[xAPIC version]`; `STI`; crossing `MOV RAX,imm64`; `CLI` | the same |
 | `STI-STORE` | `STI`; `MOV [page],EAX` to a read+execute page; `CLI` | write, in the shadow |
+| `STI-IRQ` | with the xAPIC timer vector pending and IF = 0: `STI`; crossing `MOV RAX,imm64`; `CLI` | fetch on the second page, in the shadow, and the shadow after the restart: the vector's handler must see the `CLI` as return `RIP` |
 | `MMIO-WRITE` | a `MOV [xAPIC EOI],EAX` that itself crosses the boundary | fetch on the second page, then the emulated store (control) |
 | `MMIO-READ` | a crossing `MOV ECX,[xAPIC version]` | the same for a load (control) |
 
-The xAPIC access before each `STI` is emulated to its end inside its own exit; nothing of it is pending when the fetch faults. A passing run contains these lines in this order, with other `HV:` lines between them. `<t>` is the `TRAP=` address of the first line; page `n` is `<t> + n * 1000h`:
+The xAPIC access before each `STI` is emulated to its end inside its own exit; nothing of it is pending when the fetch faults.
+
+`STI-IRQ` is the case that shows the shadow outliving the restart. The first four cases pass on a board that clears VMCB 068h in the page owner, and under an outer hypervisor that ignores the field at `VMRUN`: with nothing pending, nobody can tell whether the restarted instruction ran inside a shadow. Here the timer vector is pending when the `STI` executes. The event layer has requested the VINTR window; the fetch fault of the `MOV` exits with the shadow set, and the next entry keeps the window and arms nothing. The processor then runs the `MOV`, takes the VINTR intercept at the `CLI`, and the vector is armed and delivered there. Had the shadow been lost, the vector would arrive before the `MOV` and the case prints `EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:COUNT=...:RIP=<page 3 + FFBh>:WANT=<page 4 + 5>:...`. The board prints no line for the window or the VINTR exit; with the exit profile on, the `HV:XPROF` table has a row for EXITCODE 64h.
+
+A passing run contains these lines in this order, with other `HV:` lines between them. `<t>` is the `TRAP=` address of the first line; page `n` is `<t> + n * 1000h`:
 
 ```text
 HV:EVT:FIXTURE:MODE=0000000000000003:RIP=...:BYTES=...:TRAP=<t>
@@ -369,24 +374,29 @@ HV:NPT:INTSHADOW:GPA=<page 2>:RIP=<page 1 + FFBh>:INFO=0000000100000011:N=000000
 EVENT:FIXTURE:STI:OK:CASE=STI-WRITE
 HV:NPT:INTSHADOW:GPA=<page 3>:RIP=<page 2 + FFBh>:INFO=0000000100000011:N=0000000000000002
 EVENT:FIXTURE:STI:OK:CASE=STI-READ
-HV:NPT:INTSHADOW:GPA=<page 6 + 800h>:RIP=<store>:INFO=0000000100000003:N=0000000000000003
+HV:NPT:INTSHADOW:GPA=<page 0 + 800h>:RIP=<store>:INFO=0000000100000003:N=0000000000000003
 EVENT:FIXTURE:STI:OK:CASE=STI-STORE
-HV:SHADOW:F=<page 4>:IP=<page 3 + FFBh>:IDT=...
-HV:APICW=00000000FEE000B0:0000000000000000:0000000000000004
-EVENT:FIXTURE:STI:OK:CASE=MMIO-WRITE
+HV:APICW=00000000FEE000F0:00000000000001FF:0000000000000004
+HV:APICW=00000000FEE003E0:000000000000000B:0000000000000004
+HV:APICW=00000000FEE00320:0000000000000042:0000000000000004
+HV:NPT:INTSHADOW:GPA=<page 4>:RIP=<page 3 + FFBh>:INFO=0000000100000011:N=0000000000000004
+EVENT:FIXTURE:STI:OK:CASE=STI-IRQ
 HV:SHADOW:F=<page 5>:IP=<page 4 + FFBh>:IDT=...
+EVENT:FIXTURE:STI:OK:CASE=MMIO-WRITE
+HV:SHADOW:F=<page 6>:IP=<page 5 + FFBh>:IDT=...
 EVENT:FIXTURE:STI:OK:CASE=MMIO-READ
 EVENT:FIXTURE:STI:PASS
+HV:NPT:INTSHADOW:TOTAL=0000000000000004
 HV:STOCK:STOP:GUEST HLT
 ```
 
-`HV:NPT:INTSHADOW` is the board's record of a lazy permission change made for a guest in an interrupt shadow: the faulting guest-physical address, the guest `RIP`, `EXITINFO1` without its U/S bit and the count so far. It prints the first eight of a run in every `l1-stock-uefi` build. `HV:SHADOW:F=` is the existing line for a fetch fault outside a shadow; none may appear for the two `STI` crossings. Both halves are needed: an `OK` line for an `STI` case without its `HV:NPT:INTSHADOW` line means the fault was not taken in the shadow, or not reported so, and the case showed nothing.
+`HV:NPT:INTSHADOW` is the board's record of a lazy permission change made for a guest in an interrupt shadow: the faulting guest-physical address, the guest `RIP`, `EXITINFO1` without its U/S bit and the count so far. It prints the first eight of a run in every `l1-stock-uefi` build, and when the run ends `HV:NPT:INTSHADOW:TOTAL=<count>` with all of them, if there were any. `HV:SHADOW:F=` is the existing line for a fetch fault outside a shadow; none may appear for the three `STI` crossings. Both halves are needed: an `OK` line for an `STI` case without its `HV:NPT:INTSHADOW` line means the fault was not taken in the shadow, or not reported so, and the case showed nothing.
 
-A board whose lazy owners refuse a fault taken in a shadow passes `PLAIN` and then stops at `STI-WRITE`: `HV:NPF:GPA=<page 2>:RIP=<page 1 + FFBh>:INFO=0000000100000011:...:SH=0000000000000001:...:LZ=0000000000000001` and `HV:STOCK:STOP:NESTED PAGE FAULT`, with no later `EVENT:FIXTURE:STI:` line. A failed case prints `EVENT:FIXTURE:STI:FAIL:CASE=<case>:RAX=...:WANT=...:RCX=...:WANT=...` and the run ends with `EVENT:FIXTURE:STI:FAIL`; an event delivered to the guest prints `EVENT:FIXTURE:STI:FAIL:TRAP:...`. All lines are listed beside `EfStiStart`.
+A board whose lazy owners refuse a fault taken in a shadow passes `PLAIN` and then stops at `STI-WRITE`: `HV:NPF:GPA=<page 2>:RIP=<page 1 + FFBh>:INFO=0000000100000011:...:SH=0000000000000001:...:LZ=0000000000000001:EI=...` and `HV:STOCK:STOP:NESTED PAGE FAULT`, with no later `EVENT:FIXTURE:STI:` line ([trial 234](../journal/trials/234.md), run 1). A failed case prints `EVENT:FIXTURE:STI:FAIL:CASE=<case>:RAX=...:WANT=...:RCX=...:WANT=...` and the run ends with `EVENT:FIXTURE:STI:FAIL`; an event delivered to the guest prints `EVENT:FIXTURE:STI:FAIL:TRAP:...`. All lines are listed beside `EfStiStart`.
 
-In every `HV:NPF:` stop line, `MST`, `MVA` and `MWG` describe what the MMIO owner did with the stopping exit and nothing earlier (`MST=0`: refused at its entry check, which an interrupt shadow causes; a device access is retired inside one exit or not at all), and `LZ` is the stage at which the lazy execute owner refused (`LZ=1`: fault shape or processor state; `0`: it was not asked or did not refuse). The stages are listed beside `stock_mmio_stage` ([`stock_mmio_exit.h`](../firmware/stock_mmio_exit.h)) and `stock_lazy_stage` ([`stock_dxe_admit.h`](../firmware/stock_dxe_admit.h)).
+In every `HV:NPF:` stop line, `MST`, `MVA` and `MWG` describe what the MMIO owner did with the stopping exit and nothing earlier (`MST=0`: refused at its entry check, which an interrupt shadow causes; a device access is retired inside one exit or not at all), and `LZ` is the stage at which the lazy execute owner refused (`LZ=1`: fault shape or processor state; `0`: it was not asked or did not refuse). `EI` is EXITINTINFO (VMCB 088h); with bit 31 set the fault interrupted an event delivery, which together with `SH=1` is a state both lazy owners refuse. The stages are listed beside `stock_mmio_stage` ([`stock_mmio_exit.h`](../firmware/stock_mmio_exit.h)) and `stock_lazy_stage` ([`stock_dxe_admit.h`](../firmware/stock_dxe_admit.h)).
 
-Two host controls run without a VM. `lab/tests/stock_lazy_shadow_test.c` drives the firmware's own page owners, MMIO emulation and event layer over the exits of the six cases, then over the refused ones. `lab/tests/event_fixture_sti_replay.py` executes the assembled guest under Unicorn 2.1.4 with the board model of `event_fixture_replay.py`, on a board that admits the faults and on one that refuses them:
+Two host controls run without a VM. `lab/tests/stock_lazy_shadow_test.c` drives the firmware's own page owners, MMIO emulation and event layer over the exits of the seven cases, then over the refused ones. `lab/tests/event_fixture_sti_replay.py` executes the assembled guest under Unicorn 2.1.4 with the board model of `event_fixture_replay.py`, on a board that admits the faults and on one that refuses them:
 
 ```powershell
 cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_lazy_shadow_test.c
@@ -395,7 +405,7 @@ cl /nologo /std:c11 /O2 /W4 /WX /TC /DEVENT_FIXTURE_BLOB lab\tests\stock_lazy_sh
 python lab\tests\event_fixture_sti_replay.py -v
 ```
 
-Neither control runs SVM. Whether a processor or an outer hypervisor reports the shadow in VMCB 068h at these faults, and resumes the instruction inside it, is only shown by booting the image.
+Neither control runs SVM. Whether a processor or an outer hypervisor reports the shadow in VMCB 068h at these faults is only shown by booting the image, and whether it then resumes the instruction inside the shadow only by `STI-IRQ` in such a boot. [Trial 234](../journal/trials/234.md) has the first boot, of the six cases without `STI-IRQ`.
 
 ### W01: pinned guest firmware reset to SEC (bench A)
 

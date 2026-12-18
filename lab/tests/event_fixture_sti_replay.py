@@ -12,20 +12,27 @@ lab/tests/event_fixture_replay.py; this file adds what the blob needs:
 - the interrupt shadow of STI: the instruction after an STI. A first fetch
   from a page, or a store to a read+execute page, by that instruction is
   recorded as a nested page fault taken in the shadow;
-- a read of the xAPIC version register.
+- delivery of the pending xAPIC timer vector at the first instruction
+  boundary with IF = 1 that is not inside the shadow (the base model
+  delivers it at a HLT only);
+- reads of the xAPIC version register and of the IRR word of the timer
+  vector.
 
 It checks the guest's logic: its serial lines, that exactly the crossing
-instructions of STI-WRITE and STI-READ and the store of STI-STORE meet a
-page fault in the shadow, that every crossing is the first fetch from its
-second page, the order of the xAPIC accesses, and that the guest's verdict
-fails when the model does not execute a crossing instruction, loses the
-store, reads another version, or takes an interrupt inside the shadow.
+instructions of STI-WRITE, STI-READ and STI-IRQ and the store of STI-STORE
+meet a page fault in the shadow, that every crossing is the first fetch
+from its second page, that the vector of STI-IRQ is delivered once with the
+address after the crossing instruction, the order of the xAPIC accesses,
+and that the guest's verdict fails when the model does not execute a
+crossing instruction, loses the store, reads another version, takes a stray
+vector inside the shadow, delivers the timer vector inside the shadow,
+loses it or never makes it pending.
 With the fault 'refuse-shadow' the model is a board whose lazy page owners
 refuse a fault taken in an interrupt shadow: the run then ends at STI-WRITE
 with the board's stop, after PLAIN has passed.
 It cannot show what a processor or an outer hypervisor saves in VMCB 068h
-or reports in EXITINFO1 and EXITINFO2 for these faults; that is what the
-fixture image is booted for.
+or reports in EXITINFO1 and EXITINFO2 for these faults, nor when it takes a
+virtual interrupt; that is what the fixture image is booted for.
 
 Input: the image written by the host control built with the assembled guest
 (see lab/tests/stock_lazy_shadow_test.c):
@@ -34,6 +41,7 @@ Input: the image written by the host control built with the assembled guest
 """
 from pathlib import Path
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -49,12 +57,16 @@ IMAGE = base.ROOT / 'build' / 'event_fixture_sti.img'
 MODE_STI = 3
 STUB_AT = 0xFF2
 CROSS_AT = 0xFFB
-STORE_PAGE = 6
-STORE_AT = 0x800
+AFTER_AT = 0x1005  # the byte after a crossing MOV RAX,imm64, from its page
+STORE_AT = 0x800   # STI-STORE stores here on the first trap page
 VERSION = 0x00050014  # stock_xapic.h, register 30h
-CASES = ('PLAIN', 'STI-WRITE', 'STI-READ', 'STI-STORE', 'MMIO-WRITE', 'MMIO-READ')
+TIMER = 0x42
+STRAY = 0x51       # a vector the guest has no handler for
+WAIT_LIMIT = 100000  # event_guest.asm EFS_WAIT_LIMIT
+CASES = ('PLAIN', 'STI-WRITE', 'STI-READ', 'STI-STORE', 'STI-IRQ', 'MMIO-WRITE', 'MMIO-READ')
 # Trap page each crossing instruction starts on.
-CROSSING = {'PLAIN': 0, 'STI-WRITE': 1, 'STI-READ': 2, 'MMIO-WRITE': 3, 'MMIO-READ': 4}
+CROSSING = {'PLAIN': 0, 'STI-WRITE': 1, 'STI-READ': 2, 'STI-IRQ': 3, 'MMIO-WRITE': 4, 'MMIO-READ': 5}
+STORE_INSN = b'\xfb\x41\x89\x86\x00\x08\x00\x00\xfa'  # STI; MOV [R14+800h],EAX; CLI
 
 
 class StiBoard(base.Board):
@@ -63,15 +75,20 @@ class StiBoard(base.Board):
     nested page fault taken in an interrupt shadow), 'drop:<case>' (the
     crossing instruction of that case, or the store of STI-STORE, does not
     execute), 'version:<hex>' (the xAPIC version register reads that value),
-    'irq:<case>' (vector 42h is delivered at the crossing instruction of that
-    case, inside its shadow)."""
+    'irq:<case>' (a stray vector is delivered at the crossing instruction of
+    that case, inside its shadow), 'drop-shadow' (the shadow does not hold a
+    pending vector back: the timer vector is delivered before the
+    instruction after the STI), 'lose:42' (the timer vector is dropped),
+    'no-timer' (the one-shot never expires). `wait_limit` replaces the
+    number of IRR reads the guest makes before it gives up."""
 
-    def __init__(self, image, mode=MODE_STI, faults=(), trap_pages=None):
+    def __init__(self, image, mode=MODE_STI, faults=(), trap_pages=None, wait_limit=None):
         self.fetched = []        # (rip, page): first fetch from a page
         self.shadow_faults = []  # (kind, rip, page): page fault taken in the shadow
         self.apic_log = []       # ('r', offset) / ('w', offset, value)
         self.previous = b''      # the instruction executed before the current one
         self.in_shadow = False   # the current instruction follows an STI
+        self.strayed = set()     # cases whose stray vector was delivered
         # The image starts with the start state as quadwords, then whole
         # pages. The base model may read more start-state fields than the
         # writer of this image knew; this guest uses none of them, so the
@@ -89,19 +106,18 @@ class StiBoard(base.Board):
         if trap_pages is not None:
             self.m.reg_write(x.UC_X86_REG_RDI, trap_pages)
         self.trap = self.cpu['rsi']
-
-    def site(self, case):
-        """Address of the instruction a fault flag names for `case`."""
-        if case == 'STI-STORE':
-            return self.store_site()
-        return self.trap + CROSSING[case] * PAGE + CROSS_AT
-
-    def store_site(self):
-        """The store of STI-STORE: MOV [R14+6800h],EAX between STI and CLI."""
         code = self.cpu['rip']
         blob = bytes(self.m.mem_read(code, PAGE))
-        at = blob.index(b'\xfb\x41\x89\x86\x00\x68\x00\x00\xfa')
-        return code + at + 1
+        self.store = code + blob.index(STORE_INSN) + 1
+        self.sites = {self.trap + page * PAGE + CROSS_AT: case for case, page in CROSSING.items()}
+        self.sites[self.store] = 'STI-STORE'
+        if wait_limit is not None:
+            at = blob.index(b'\x41\xb8' + struct.pack('<I', WAIT_LIMIT))  # MOV R8D, EFS_WAIT_LIMIT
+            self.m.mem_write(code + at + 2, struct.pack('<I', wait_limit))
+
+    def site(self, case):
+        """Address of the crossing instruction of `case`, or of the store."""
+        return next(address for address, name in self.sites.items() if name == case)
 
     # ---- nested page rights ----
     def refuse(self, kind, rip, page):
@@ -115,18 +131,16 @@ class StiBoard(base.Board):
     def on_code(self, m, address, size, user):
         self.in_shadow = self.previous == b'\xfb'
         self.previous = bytes(m.mem_read(address, size))
-        for case in CASES:
-            if address != self.site(case):
-                continue
-            if 'drop:' + case in self.faults:
-                self.pending = ('skip', size)
-                m.emu_stop()
-                return
-            if 'irq:' + case in self.faults and ('irq', case) not in self.apic_log:
-                self.apic_log.append(('irq', case))
-                self.pending = ('irq',)
-                m.emu_stop()
-                return
+        case = self.sites.get(address)
+        if case and 'drop:' + case in self.faults:
+            self.pending = ('skip', size)
+            m.emu_stop()
+            return
+        if case and 'irq:' + case in self.faults and case not in self.strayed:
+            self.strayed.add(case)
+            self.pending = ('stray',)
+            m.emu_stop()
+            return
         # Every page the instruction's bytes lie on, lowest first.
         for page in sorted({address & ~(PAGE - 1), (address + size - 1) & ~(PAGE - 1)}):
             if self.rights[page] == RW:
@@ -134,6 +148,13 @@ class StiBoard(base.Board):
                     return
                 self.rights[page] = RX
                 self.fetched.append((address, page))
+        # The pending timer vector, at this boundary: after the fetch fault
+        # of the instruction, before it executes.
+        if self.timer_vector() is not None and m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200 and \
+                (not self.in_shadow or 'drop-shadow' in self.faults):
+            self.pending = ('timer',)
+            m.emu_stop()
+            return
         super().on_code(m, address, size, user)
 
     def on_write(self, m, access, address, size, value, user):
@@ -150,8 +171,11 @@ class StiBoard(base.Board):
     # ---- devices ----
     def apic_read(self, m, offset, size, user):
         self.apic_log.append(('r', offset))
-        if offset != 0x30 or size != 4:
+        if size != 4 or offset not in (0x30, 0x220):
             raise base.Stop('xAPIC read %x' % offset)
+        if offset == 0x220:  # IRR of vectors 40h..5Fh
+            vector = self.timer_vector()
+            return 1 << (vector & 31) if vector is not None and vector >> 5 == 2 else 0
         for fault in self.faults:
             if fault.startswith('version:'):
                 return int(fault[8:], 16)
@@ -160,6 +184,8 @@ class StiBoard(base.Board):
     def apic_write(self, m, offset, size, value, user):
         self.apic_log.append(('w', offset, value))
         super().apic_write(m, offset, size, value, user)
+        if offset == 0x380 and 'no-timer' in self.faults:
+            self.apic['armed'] = False
 
     def step(self):
         pending = self.pending
@@ -171,9 +197,17 @@ class StiBoard(base.Board):
             self.pending = None
             self.reg(x.UC_X86_REG_RIP, self.reg(x.UC_X86_REG_RIP) + pending[1])
             return True
-        if pending and pending[0] == 'irq':
+        if pending and pending[0] == 'stray':
             self.pending = None
-            self.deliver(0x42, 'intr', self.reg(x.UC_X86_REG_RIP))
+            self.deliver(STRAY, 'exception', self.reg(x.UC_X86_REG_RIP))
+            return True
+        if pending and pending[0] == 'timer':
+            self.pending = None
+            vector = self.timer_vector()
+            if 'lose:%x' % vector in self.faults:
+                self.apic['armed'] = False
+            else:
+                self.deliver(vector, 'intr', self.reg(x.UC_X86_REG_RIP))
             return True
         return super().step()
 
@@ -191,51 +225,51 @@ class EventFixtureStiReplay(unittest.TestCase):
         b = self.run_board()
         lines = b.lines()
         trap, code = b.trap, b.cpu['rip']
-        store = b.store_site()
         self.assertEqual(lines, [
-            'EVENT:FIXTURE:STI:SITES:FIRST=%016X:STORE=%016X' % (trap + CROSS_AT, store),
+            'EVENT:FIXTURE:STI:SITES:FIRST=%016X:STORE=%016X' % (trap + CROSS_AT, b.store),
             'EVENT:FIXTURE:STI:OK:CASE=PLAIN',
             'EVENT:FIXTURE:STI:OK:CASE=STI-WRITE',
             'EVENT:FIXTURE:STI:OK:CASE=STI-READ',
             'EVENT:FIXTURE:STI:OK:CASE=STI-STORE',
+            'EVENT:FIXTURE:STI:OK:CASE=STI-IRQ',
             'EVENT:FIXTURE:STI:OK:CASE=MMIO-WRITE',
             'EVENT:FIXTURE:STI:OK:CASE=MMIO-READ',
             'EVENT:FIXTURE:STI:PASS', ''])
         page = lambda n: trap + n * PAGE
         # First fetches, in order: the blob; the first stub's own page; then
-        # one crossing per case, each with its RIP five bytes before the end
-        # of one page and the fetch from the next; the RET of trap page 6
-        # between the STI cases and the MMIO cases.
-        self.assertEqual(b.fetched, [
-            (code, code),
-            (page(0) + STUB_AT, page(0)),
-            (page(0) + CROSS_AT, page(1)),
-            (page(1) + CROSS_AT, page(2)),
-            (page(2) + CROSS_AT, page(3)),
-            (page(STORE_PAGE), page(STORE_PAGE)),
-            (page(3) + CROSS_AT, page(4)),
-            (page(4) + CROSS_AT, page(5))])
-        # Exactly three of the guest's page faults are taken in the shadow.
+        # one crossing per stub, each with its RIP five bytes before the end
+        # of one page and the fetch from the next.
+        self.assertEqual(b.fetched, [(code, code), (page(0) + STUB_AT, page(0))] +
+                         [(page(n) + CROSS_AT, page(n + 1)) for n in range(6)])
+        # Exactly four of the guest's page faults are taken in the shadow.
         self.assertEqual(b.shadow_faults, [
             ('fetch', page(1) + CROSS_AT, page(2)),
             ('fetch', page(2) + CROSS_AT, page(3)),
-            ('store', store, page(STORE_PAGE))])
-        # The xAPIC accesses before the two STIs, the two crossing ones, and
-        # the mask of the final halt.
-        self.assertEqual(b.apic_log, [('w', 0xB0, 0), ('r', 0x30), ('w', 0xB0, 0), ('r', 0x30), ('w', 0x320, 0x10000)])
-        # The copy of the stubs met no read+execute page, no event was
-        # delivered, and the store arrived.
-        self.assertEqual((b.stray_writes, b.delivered, b.interrupted), ([], [], []))
-        self.assertEqual(bytes(b.m.mem_read(page(STORE_PAGE) + STORE_AT, 4)), bytes.fromhex('f4f3f2f1'))
+            ('store', b.store, page(0)),
+            ('fetch', page(3) + CROSS_AT, page(4))])
+        # The timer vector: once, on the writable boot stack. The guest's OK
+        # line says its return RIP was the CLI after the crossing MOV of
+        # STI-IRQ; test_timer_vector_delivered_inside_the_shadow_fails_sti_irq
+        # shows the line fails for the other RIP.
+        self.assertEqual((b.delivered, b.interrupted), ([TIMER], []))
+        self.assertEqual(bytes(b.m.mem_read(page(3) + AFTER_AT, 2)), b'\xfa\xc3')
+        # The xAPIC accesses: before the two STIs; the one-shot, one read of
+        # IRR and the handler's EOI; the two crossing ones; the final mask.
+        self.assertEqual(b.apic_log, [
+            ('w', 0xB0, 0), ('r', 0x30),
+            ('w', 0xF0, 0x1FF), ('w', 0x3E0, 0xB), ('w', 0x320, TIMER), ('w', 0x380, 100000), ('r', 0x220), ('w', 0xB0, 0),
+            ('w', 0xB0, 0), ('r', 0x30), ('w', 0x320, 0x10000)])
+        # The copy of the stubs met no read+execute page and the store arrived.
+        self.assertEqual(b.stray_writes, [])
+        self.assertEqual(bytes(b.m.mem_read(page(0) + STORE_AT, 4)), bytes.fromhex('f4f3f2f1'))
         self.assertEqual(b.rights[code], RX)
-        self.assertEqual([b.rights[page(n)] for n in range(7)], [RX] * 6 + [RWX])
+        self.assertEqual([b.rights[page(n)] for n in range(7)], [RWX] + [RX] * 6)
         self.assert_halted(b)
 
     def test_stub_layout_in_the_trap_pages(self):
         b = self.run_board()
-        for n, case in enumerate(('PLAIN', 'STI-WRITE', 'STI-READ', 'MMIO-WRITE', 'MMIO-READ')):
-            at = b.trap + n * PAGE
-            stub = bytes(b.m.mem_read(at + STUB_AT, 21))
+        for case, n in CROSSING.items():
+            stub = bytes(b.m.mem_read(b.trap + n * PAGE + STUB_AT, 21))
             sti = case.startswith('STI')
             self.assertEqual(stub[8:9], b'\xfb' if sti else b'\x90', case)
             self.assertEqual(stub[20:], b'\xc3', case)
@@ -262,6 +296,42 @@ class EventFixtureStiReplay(unittest.TestCase):
         self.assertEqual((b.reg(x.UC_X86_REG_RAX), b.reg(x.UC_X86_REG_RCX)), (0, 0))
         self.assertEqual(b.rights[b.trap + 2 * PAGE], RW)
 
+    def test_timer_vector_delivered_inside_the_shadow_fails_sti_irq(self):
+        # What a lost shadow looks like to the guest: the vector arrives at
+        # the crossing MOV, ten bytes before the address it must arrive at.
+        b = self.run_board(faults=['drop-shadow'])
+        lines = b.lines()
+        site = b.site('STI-IRQ')
+        self.assertIn('EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:COUNT=0000000000000001:RIP=%016X:WANT=%016X'
+                      ':RAX=9192939495969798:WANT=9192939495969798' % (site, site + 10), lines)
+        self.assertEqual(site + 10, b.trap + 3 * PAGE + AFTER_AT)
+        self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), 6, lines)
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
+        # the fetch fault of the MOV was still taken in the shadow, before the vector
+        self.assertIn(('fetch', site, b.trap + 4 * PAGE), b.shadow_faults)
+        self.assertEqual(b.delivered, [TIMER])
+
+    def test_lost_timer_vector_fails_sti_irq(self):
+        b = self.run_board(faults=['lose:%x' % TIMER])
+        lines = b.lines()
+        want = b.trap + 3 * PAGE + AFTER_AT
+        self.assertIn('EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:COUNT=0000000000000000:RIP=0000000000000000:WANT=%016X'
+                      ':RAX=9192939495969798:WANT=9192939495969798' % want, lines)
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
+        self.assertEqual(b.delivered, [])
+
+    def test_timer_that_never_expires_fails_sti_irq_without_running_its_stub(self):
+        b = self.run_board(faults=['no-timer'], wait_limit=3)
+        lines = b.lines()
+        self.assertIn('EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:NO-VECTOR', lines)
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
+        self.assertEqual(b.apic_log.count(('r', 0x220)), 3)
+        self.assertNotIn(b.site('STI-IRQ'), [rip for rip, _ in b.fetched])
+        # the stubs after it still run, on their own pages
+        self.assertIn('EVENT:FIXTURE:STI:OK:CASE=MMIO-WRITE', lines)
+        self.assertIn('EVENT:FIXTURE:STI:OK:CASE=MMIO-READ', lines)
+        self.assert_halted(b)
+
     def test_crossing_instruction_not_executed_fails_its_case(self):
         want = {'PLAIN': 0xA1A2A3A4A5A6A7A8, 'STI-WRITE': 0xB1B2B3B4B5B6B7B8, 'STI-READ': 0xC1C2C3C4C5C6C7C8}
         for case, rax in want.items():
@@ -271,7 +341,16 @@ class EventFixtureStiReplay(unittest.TestCase):
             self.assertTrue(bad[0].startswith(
                 'EVENT:FIXTURE:STI:FAIL:CASE=%s:RAX=0000000000000000:WANT=%016X:RCX=' % (case, rax)), bad[0])
             self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
-            self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), 5, lines)
+            self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), 6, lines)
+
+    def test_crossing_instruction_of_sti_irq_not_executed_fails_it(self):
+        b = self.run_board(faults=['drop:STI-IRQ'])
+        lines = b.lines()
+        want = b.trap + 3 * PAGE + AFTER_AT
+        # the vector is still delivered at the right place; the marker is missing
+        self.assertIn('EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:COUNT=0000000000000001:RIP=%016X:WANT=%016X'
+                      ':RAX=0000000000000000:WANT=9192939495969798' % (want, want), lines)
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
 
     def test_crossing_read_not_executed_fails_its_case(self):
         lines = self.run_board(faults=['drop:MMIO-READ']).lines()
@@ -293,10 +372,10 @@ class EventFixtureStiReplay(unittest.TestCase):
                       ':RCX=0000000000050015:WANT=0000000000050014', lines)
         self.assertIn('EVENT:FIXTURE:STI:FAIL:CASE=MMIO-READ:RAX=00000000E1E2E3E4:WANT=00000000E1E2E3E4'
                       ':RCX=0000000000050015:WANT=0000000000050014', lines)
-        self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), 4, lines)
+        self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), 5, lines)
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
 
-    def test_interrupt_taken_in_the_shadow_is_reported_and_ends_the_run(self):
+    def test_stray_vector_in_the_shadow_is_reported_and_ends_the_run(self):
         for case in ('STI-WRITE', 'STI-READ'):
             b = self.run_board(faults=['irq:' + case])
             lines = b.lines()
@@ -305,7 +384,7 @@ class EventFixtureStiReplay(unittest.TestCase):
                 'EVENT:FIXTURE:STI:FAIL:TRAP:S0=%016X:S1=0000000000000008:S2=0000000000000246' % site, ''])
             self.assertNotIn('EVENT:FIXTURE:STI:PASS', lines)
             self.assertNotIn('EVENT:FIXTURE:STI:OK:CASE=' + case, lines)
-            self.assertEqual(b.delivered, [0x42])
+            self.assertEqual(b.delivered, [STRAY])
             self.assertEqual(b.stop, 'GUEST HLT')
 
     def test_wrong_mode_or_too_few_trap_pages_is_refused_by_the_guest(self):

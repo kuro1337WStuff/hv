@@ -197,15 +197,18 @@ extern const UINT8 EfStart[], EfEnd[];
 extern const EventFixtureGate EfGates[], EfGatesEnd[];
 /** event_guest.asm, the interrupt-shadow blob of EF_MODE_STI and its gate
  * table (build.cmd ... event-fixture-sti). Loaded like the first blob, in
- * its place: same code page, tables, stack and trap pages. It copies five
+ * its place: same code page, tables, stack and trap pages. It copies six
  * stubs into the trap pages so that an instruction crosses from one page
- * into one never fetched from, two of them behind an STI, and stores once
- * to a read+execute page behind an STI. Behind an STI the nested page
+ * into one never fetched from, three of them behind an STI, and stores
+ * once to a read+execute page behind an STI. Behind an STI the nested page
  * fault is taken with the interrupt shadow set (VMCB 068h bit 0, AMD64 APM
  * Vol. 2 §15.21.5) and is still one for stock_lazy_exec_page or
- * stock_lazy_write_page (stock_lazy_long_profile). Entry contract, cases
- * and serial lines are beside EfStiStart. EfStiStubs is the five 21-byte
- * stubs, EfStiStoreSite the store; data for the host control only. */
+ * stock_lazy_write_page (stock_lazy_long_profile). One of the three runs
+ * with the xAPIC timer vector pending, which may then be taken only after
+ * the crossing instruction: the shadow has to outlive the restart. Entry
+ * contract, cases and serial lines are beside EfStiStart. EfStiStubs is
+ * the six 21-byte stubs, EfStiStoreSite the store; data for the host
+ * control only. */
 extern const UINT8 EfStiStart[], EfStiEnd[], EfStiStubs[], EfStiStoreSite[];
 extern const EventFixtureGate EfStiGates[], EfStiGatesEnd[];
 

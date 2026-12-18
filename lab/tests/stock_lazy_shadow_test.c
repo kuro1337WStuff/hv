@@ -15,13 +15,19 @@
  *    (STI-STORE). RIP and VMCB 068h are left as the exit saved them, the
  *    next entry injects nothing, and each restart in a shadow gets its
  *    HV:NPT:INTSHADOW line, the first StockLazyShadowLogLimit only;
+ *  - with a vector pending across such a restart (STI-IRQ) the next entry
+ *    keeps the VINTR window and arms nothing; the vector is armed at the
+ *    entry after the VINTR exit, whose RIP is past the instruction the
+ *    shadow covered. The same fault without the shadow arms it at once,
+ *    which is what the guest's case detects;
  *  - the xAPIC access before the STI is retired inside its own exit and
  *    leaves nothing pending: the MMIO diagnostics a later stop prints
  *    describe that later exit, not the retired access;
  *  - an xAPIC access that itself crosses the page boundary is admitted and
  *    then emulated (MMIO-WRITE, MMIO-READ);
  *  - what stays a stop: a shadow together with an interrupted delivery
- *    (EXITINTINFO valid), TF, VM, an armed DR7 breakpoint, a mode outside
+ *    (EXITINTINFO valid, also for an event that would only re-execute),
+ *    TF, VM, an armed DR7 breakpoint, a mode outside
  *    the profile, an emulated xAPIC access inside a shadow, and a fetch
  *    from a page that is not DRAM or that policy never makes executable.
  * The owner order of a nested page fault is copied from stock_page_exit
@@ -118,21 +124,28 @@ static void stock_uart_hex(UINT64 v) /* 16 upper-case digits, as the firmware pr
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 
-/* The five stubs of the guest (event_guest.asm EfStiStubs), in the order
- * PLAIN, STI-WRITE, STI-READ, MMIO-WRITE, MMIO-READ. Byte 0 goes to page
- * offset FF2h, so byte 9, the crossing instruction, is at FFBh and byte 14
- * is the first of the next page. */
-enum { StubBytes=21, StubAt=0xff2, CrossAt=0xffb, Stubs=5, StorePage=6, StoreAt=0x800,
-       Plain=0, StiWrite, StiRead, MmioWrite, MmioRead };
+/* The six stubs of the guest (event_guest.asm EfStiStubs), in the order of
+ * the trap pages they start on: PLAIN, STI-WRITE, STI-READ, STI-IRQ,
+ * MMIO-WRITE, MMIO-READ. Byte 0 goes to page offset FF2h, so byte 9, the
+ * crossing instruction, is at FFBh, byte 14 is the first of the next page
+ * and byte 19, what follows a crossing MOV RAX,imm64, is at its offset 5.
+ * STI-STORE has no stub: it stores to trap page 0 once PLAIN has run. */
+enum { StubBytes=21, StubAt=0xff2, CrossAt=0xffb, AfterAt=5, Stubs=6, StorePage=0, StoreAt=0x800,
+       Plain=0, StiWrite, StiRead, StiIrq, MmioWrite, MmioRead, TimerVector=0x42, TimerNs=100000 };
 static const UINT8 stub[Stubs][StubBytes]={
     {0x66,0x0f,0x1f,0x44,0x00,0x00, 0x66,0x90, 0x90, 0x48,0xb8,0xa8,0xa7,0xa6,0xa5,0xa4,0xa3,0xa2,0xa1, 0x90, 0xc3},
     {0x89,0x83,0xb0,0x00,0x00,0x00, 0x66,0x90, 0xfb, 0x48,0xb8,0xb8,0xb7,0xb6,0xb5,0xb4,0xb3,0xb2,0xb1, 0xfa, 0xc3},
     {0x8b,0x8b,0x30,0x00,0x00,0x00, 0x66,0x90, 0xfb, 0x48,0xb8,0xc8,0xc7,0xc6,0xc5,0xc4,0xc3,0xc2,0xc1, 0xfa, 0xc3},
+    {0x66,0x0f,0x1f,0x44,0x00,0x00, 0x66,0x90, 0xfb, 0x48,0xb8,0x98,0x97,0x96,0x95,0x94,0x93,0x92,0x91, 0xfa, 0xc3},
     {0x66,0x0f,0x1f,0x44,0x00,0x00, 0x66,0x90, 0x90, 0x89,0x83,0xb0,0x00,0x00,0x00, 0xb8,0xd4,0xd3,0xd2,0xd1, 0xc3},
     {0x66,0x0f,0x1f,0x44,0x00,0x00, 0x66,0x90, 0x90, 0x8b,0x8b,0x30,0x00,0x00,0x00, 0xb8,0xe4,0xe3,0xe2,0xe1, 0xc3},
 };
-/* STI; MOV [R14+6800h],EAX; CLI: the store of STI-STORE. */
-static const UINT8 store_insn[9]={0xfb,0x41,0x89,0x86,0x00,0x68,0x00,0x00,0xfa};
+/* STI; MOV [R14+800h],EAX; CLI: the store of STI-STORE. */
+static const UINT8 store_insn[9]={0xfb,0x41,0x89,0x86,0x00,0x08,0x00,0x00,0xfa};
+/* The blob's stores to the xAPIC, MOV [RBX+RDX],EAX, and its read of the
+ * IRR word of vectors 40h..5Fh, MOV ECX,[RBX+220h]. */
+static const UINT8 apic_store_insn[3]={0x89,0x04,0x13};
+static const UINT8 irr_read_insn[6]={0x8b,0x8b,0x20,0x02,0x00,0x00};
 
 #ifdef EVENT_FIXTURE_BLOB
 #define BLOB EfStiStart
@@ -141,10 +154,10 @@ static const UINT8 store_insn[9]={0xfb,0x41,0x89,0x86,0x00,0x68,0x00,0x00,0xfa};
 #define GATE_COUNT ((size_t)(EfStiGatesEnd-EfStiGates))
 #define STORE_SITE ((size_t)(EfStiStoreSite-EfStiStart))
 #else
-/* Stand-in with the shape the builder needs: a first byte, the store and a
- * handler offset. Its bytes never execute. */
-static const UINT8 stand_in[32]={0xfc,[8]=0xfb,0x41,0x89,0x86,0x00,0x68,0x00,0x00,0xfa};
-static const EventFixtureGate stand_gates[]={{EF_GATE_DEFAULT,24}};
+/* Stand-in with the shape the builder needs: a first byte, the store and
+ * two handler offsets. Its bytes never execute. */
+static const UINT8 stand_in[32]={0xfc,[8]=0xfb,0x41,0x89,0x86,0x00,0x08,0x00,0x00,0xfa};
+static const EventFixtureGate stand_gates[]={{TimerVector,20},{EF_GATE_DEFAULT,24}};
 #define BLOB stand_in
 #define BLOB_BYTES sizeof(stand_in)
 #define GATES stand_gates
@@ -288,6 +301,15 @@ static const char *apic_access(UINT64 info1, UINT32 reg, UINT64 rip, const UINT8
     *stock_cpu_gpr(vmcb,frame,3)=EF_APIC_VA; *stock_cpu_gpr(vmcb,frame,1)=0; FIELD(UINT64,Rax)=0;
     return exit_and_enter();
 }
+/* One store of the blob to an xAPIC register through efs_apic, IF = 0. */
+static int apic_store(UINT32 reg, UINT32 value)
+{
+    const UINT64 rip=CODE+8;
+    npf(MMIO_WRITE,EF_APIC_VA+reg,rip,FALSE,0);
+    FIELD(UINT8,0xd0)=sizeof apic_store_insn; memcpy(vmcb+0xd1,apic_store_insn,sizeof apic_store_insn);
+    *stock_cpu_gpr(vmcb,frame,3)=EF_APIC_VA; *stock_cpu_gpr(vmcb,frame,2)=reg; FIELD(UINT64,Rax)=value;
+    return !strcmp(exit_and_enter(),"mmio") && FIELD(UINT64,Rip)==rip+sizeof apic_store_insn;
+}
 /* The crossing fetch of stub `n`: RIP on trap page n, the fault on page
  * n + 1, which has never been fetched from. */
 static const char *cross(unsigned n, BOOLEAN shadow, UINT64 exitintinfo)
@@ -315,14 +337,14 @@ static int run(void)
     CHECK(!event_fixture_cold(vmcb,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_STI));
     CHECK(strstr(serial,"HV:EVT:FIXTURE:MODE=0000000000000003:RIP=0000000001007000:"));
     CHECK(*stock_cpu_gpr(vmcb,frame,1)==EF_MODE_STI && *stock_cpu_gpr(vmcb,frame,6)==TRAP(0));
-    CHECK(*stock_cpu_gpr(vmcb,frame,7)>=StorePage+1); /* five boundaries and the page of STI-STORE */
+    CHECK(*stock_cpu_gpr(vmcb,frame,7)>=Stubs+1); /* six boundaries: seven trap pages */
     CHECK(stock_lazy_long_profile(vmcb) && stock_plain_long_mode(vmcb));
 
     /* The guest's first fetch, then its copy of the stubs: every trap page
      * is still writable and never fetched from, so the copy takes no exit. */
     npf(EXEC_FAULT,CODE,CODE,FALSE,0);
     CHECK(!strcmp(exit_and_enter(),"lazy exec") && admitted(CODE));
-    for (unsigned n=0;n<=StorePage;++n) CHECK(fresh(TRAP(n)));
+    for (unsigned n=0;n<=Stubs;++n) CHECK(fresh(TRAP(n)));
     for (unsigned n=0;n<Stubs;++n) {
         memcpy(image+(EF_P_TRAP+n)*EF_PAGE+StubAt,stub[n],EF_PAGE-StubAt);
         memcpy(image+(EF_P_TRAP+n+1)*EF_PAGE,stub[n]+(EF_PAGE-StubAt),StubBytes-(EF_PAGE-StubAt));
@@ -362,39 +384,70 @@ static int run(void)
     CHECK(restarts(TRAP(2)+CrossAt,TRUE) && line_is(INTSHADOW,TRAP(3),TRAP(2)+CrossAt,FINAL|0x11,2));
     CHECK(*stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION && !stock_mmio_stage);
 
-    /* ---- STI-STORE: the RET of trap page 6 makes it read+execute; the
-     * store behind the STI is the lazy write owner's fault, in the shadow. ---- */
-    npf(EXEC_FAULT,TRAP(StorePage),TRAP(StorePage),FALSE,0);
-    CHECK(!strcmp(exit_and_enter(),"lazy exec") && admitted(TRAP(StorePage)));
+    /* ---- STI-STORE: trap page 0 is read+execute since PLAIN; the store
+     * behind the STI is the lazy write owner's fault, in the shadow. ---- */
+    CHECK(admitted(TRAP(StorePage)));
     npf(WRITE_FAULT,TRAP(StorePage)+StoreAt,CODE+STORE_SITE,TRUE,0);
     CHECK(!strcmp(exit_and_enter(),"lazy write") && writable(TRAP(StorePage)));
     CHECK(restarts(CODE+STORE_SITE,TRUE) && line_is(INTSHADOW,TRAP(StorePage)+StoreAt,CODE+STORE_SITE,FINAL|0x3,3));
+
+    /* ---- STI-IRQ: the guest starts the one-shot with IF = 0 and reads IRR
+     * until the vector shows. From then on every entry requests the VINTR
+     * window. ---- */
+    CHECK(apic_store(0xf0,0x1ff) && apic_store(0x3e0,0xb) && apic_store(0x320,TimerVector) && apic_store(0x380,TimerNs));
+    CHECK(stock_apic_deadline(&board.apic)==TimerNs && !stock_apic_pending(&board.apic));
+    now_ns=TimerNs-1;
+    CHECK(!strcmp(apic_access(MMIO_READ,0x220,CODE+8,irr_read_insn,sizeof irr_read_insn,FALSE),"mmio"));
+    CHECK(!(*stock_cpu_gpr(vmcb,frame,1)&4) && !ev.window);
+    now_ns=TimerNs;
+    CHECK(!strcmp(apic_access(MMIO_READ,0x220,CODE+8,irr_read_insn,sizeof irr_read_insn,FALSE),"mmio"));
+    CHECK((*stock_cpu_gpr(vmcb,frame,1)&4) && stock_apic_pending(&board.apic)==TimerVector && ev.window && !ev.armed);
+    /* STI, then the crossing fetch faults in the shadow with IF = 1. The
+     * page is admitted; the entry keeps the window and arms nothing, so
+     * the vector cannot be taken before the instruction the shadow covers. */
+    CHECK(!strcmp(cross(StiIrq,TRUE,0),"lazy exec") && admitted(TRAP(StiIrq+1)) && fresh(TRAP(StiIrq+2)));
+    CHECK(FIELD(UINT64,Rip)==TRAP(StiIrq)+CrossAt && (FIELD(UINT64,Shadow)&1) && !FIELD(UINT64,EventInj));
+    CHECK(ev.window && !ev.armed && !ev.queued && !board.apic.isr[2] && stock_apic_pending(&board.apic)==TimerVector);
+    CHECK(line_is(INTSHADOW,TRAP(StiIrq+1),TRAP(StiIrq)+CrossAt,FINAL|0x11,4));
+    /* The processor runs the MOV and takes the VINTR intercept at the next
+     * boundary, the CLI, outside the shadow. Only the entry after that
+     * exit arms the vector, with the RIP past the MOV. */
+    { const char *stop="";
+      FIELD(UINT64,ExitCode)=0x64; FIELD(UINT64,Info1)=0; FIELD(UINT64,Info2)=0; FIELD(UINT64,ExitIntInfo)=0;
+      FIELD(UINT64,Rip)=TRAP(StiIrq+1)+AfterAt; FIELD(UINT64,Shadow)=0; FIELD(UINT64,Flags)=0x246; serial[0]=0;
+      CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop && !ev.window);
+      CHECK(!stock_event_enter(&ev,vmcb,&board.apic) && stock_cpu_controls_ready(vmcb,Vector5,&ev));
+      CHECK(ev.armed && (FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==TimerVector && (board.apic.isr[2]&4));
+      CHECK(!FIELD(UINT64,EventInj) && FIELD(UINT64,Rip)==TRAP(StiIrq+1)+AfterAt && !serial[0]); }
+    /* Taken (V_IRQ cleared by the processor); the handler writes EOI. */
+    FIELD(UINT32,IntControl)&=~(1u<<8);
+    CHECK(apic_store(0xb0,0) && !board.apic.isr[2] && !board.apic.irr[2] && !ev.armed && !ev.window);
 
     /* ---- MMIO-WRITE, MMIO-READ: the xAPIC access is the crossing
      * instruction. Its second page is admitted by an ordinary fetch fault;
      * the access then exits with the bytes of both pages and is retired
      * onto the second page. No shadow anywhere. ---- */
-    CHECK(!strcmp(cross(MmioWrite,FALSE,0),"lazy exec") && admitted(TRAP(4)) && fresh(TRAP(5)));
-    CHECK(!strcmp(apic_access(MMIO_WRITE,0xb0,TRAP(3)+CrossAt,stub[MmioWrite]+9,12,FALSE),"mmio"));
-    CHECK(FIELD(UINT64,Rip)==TRAP(4)+1 && strstr(serial,"HV:APICW=00000000FEE000B0:"));
-    CHECK(!strcmp(cross(MmioRead,FALSE,0),"lazy exec") && admitted(TRAP(5)));
-    CHECK(!strcmp(apic_access(MMIO_READ,0x30,TRAP(4)+CrossAt,stub[MmioRead]+9,12,FALSE),"mmio"));
-    CHECK(FIELD(UINT64,Rip)==TRAP(5)+1 && *stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION);
-    CHECK(stock_lazy_shadow_restarts==3);
+    CHECK(!strcmp(cross(MmioWrite,FALSE,0),"lazy exec") && admitted(TRAP(MmioWrite+1)) && fresh(TRAP(MmioRead+1)));
+    CHECK(!strcmp(apic_access(MMIO_WRITE,0xb0,TRAP(MmioWrite)+CrossAt,stub[MmioWrite]+9,12,FALSE),"mmio"));
+    CHECK(FIELD(UINT64,Rip)==TRAP(MmioWrite+1)+1 && !board.apic.isr[2]);
+    CHECK(!strcmp(cross(MmioRead,FALSE,0),"lazy exec") && admitted(TRAP(MmioRead+1)));
+    CHECK(!strcmp(apic_access(MMIO_READ,0x30,TRAP(MmioRead)+CrossAt,stub[MmioRead]+9,12,FALSE),"mmio"));
+    CHECK(FIELD(UINT64,Rip)==TRAP(MmioRead+1)+1 && *stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION);
+    CHECK(stock_lazy_shadow_restarts==4);
 
-    /* ---- The next entry after a restart in a shadow arms no vector, even
-     * with one pending and IF = 1: only the window is requested, so the
-     * vector is taken after the instruction the shadow covers. ---- */
-    board.apic.svr=0x1ff; board.apic.irr[2]|=1u<<2;
-    CHECK(stock_apic_pending(&board.apic)==0x42);
-    { UINT8 *more=ram(EF_G_BASE+0x100000,2*EF_PAGE); CHECK(more); }
-    npf(EXEC_FAULT,EF_G_BASE+0x101000,EF_G_BASE+0x100ffb,TRUE,0);
-    CHECK(!strcmp(exit_and_enter(),"lazy exec") && admitted(EF_G_BASE+0x101000));
-    CHECK(FIELD(UINT64,Rip)==EF_G_BASE+0x100ffb && (FIELD(UINT64,Shadow)&1) && !FIELD(UINT64,EventInj));
-    CHECK(ev.window && !ev.armed && !board.apic.isr[2] && stock_apic_pending(&board.apic)==0x42);
-    board.apic.irr[2]=0; board.apic.svr=0xff;
-    npf(EXEC_FAULT,CODE,CODE,FALSE,0); /* an exit without the vector: the window is dropped again */
-    CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && !stock_event_enter(&ev,vmcb,&board.apic) && !ev.window);
+    /* ---- Why STI-IRQ tells: the same fault with the vector pending and
+     * IF = 1 but without the shadow, as it would arrive had VMCB 068h been
+     * lost. The entry arms the vector at once, at the RIP of the crossing
+     * instruction, which is the RIP the guest's handler would then see. ---- */
+    { const UINT64 rip=EF_G_BASE+0x100ffb;
+      board.apic.irr[2]|=4;
+      npf(EXEC_FAULT,EF_G_BASE+0x101000,rip,FALSE,0); FIELD(UINT64,Flags)=0x246;
+      CHECK(!strcmp(exit_and_enter(),"lazy exec") && admitted(EF_G_BASE+0x101000));
+      CHECK(ev.armed && !ev.window && (FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==TimerVector);
+      CHECK(FIELD(UINT64,Rip)==rip && (board.apic.isr[2]&4) && stock_lazy_shadow_restarts==4);
+      FIELD(UINT32,IntControl)&=~(1u<<8);
+      CHECK(apic_store(0xb0,0) && !board.apic.isr[2] && !ev.armed);
+      CHECK(apic_store(0x320,0x10000) && !stock_apic_deadline(&board.apic)); } /* as efs_halt leaves it */
 
     /* ---- What stays a stop. Each is tried on a page never fetched from
      * and must leave the nested table, RIP and the counters alone. ---- */
@@ -407,9 +460,13 @@ static int run(void)
         CHECK(took("NESTED PAGE FAULT") && hash==table_hash() && FIELD(UINT64,Rip)==rip && \
               !FIELD(UINT8,TlbControl) && stock_lazy_shadow_restarts==count && !strstr(serial,INTSHADOW)); \
         CHECK(stock_lazy_stage==1); restore; } while (0)
-      /* An interrupted delivery (EXITINTINFO valid: #BP, type 3) in a
-       * shadow: the next entry would inject, not merely restart. */
-      REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000303u,FIELD(UINT64,ExitIntInfo)=0);
+      /* An interrupted delivery in a shadow. #PF with an error code (type
+       * 3, vector 14) is an event the event layer injects again: the next
+       * entry would not be a plain restart. INT 41h (type 4) would only
+       * re-execute; the profile does not look at the type and refuses it
+       * too, conservatively. */
+      REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000b0eu,FIELD(UINT64,ExitIntInfo)=0);
+      REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000441u,FIELD(UINT64,ExitIntInfo)=0);
       /* Single step, virtual-8086 flag, an armed breakpoint: as without a shadow. */
       REFUSED(FIELD(UINT64,Flags)|=0x100,(void)0);
       REFUSED(FIELD(UINT64,Flags)|=0x20000,(void)0);
@@ -423,7 +480,7 @@ static int run(void)
 #undef REFUSED
       /* The same delivery without a shadow, and the same shadow at CPL 3
        * (MOV SS opens one there), are restarts like any other. */
-      npf(EXEC_FAULT,page,rip,FALSE,0x80000303u);
+      npf(EXEC_FAULT,page,rip,FALSE,0x80000b0eu);
       CHECK(stock_lazy_long_profile(vmcb));
       npf(EXEC_FAULT,page,rip,TRUE,0); FIELD(UINT8,0x4cb)=3;
       CHECK(stock_lazy_long_profile(vmcb));
@@ -439,9 +496,9 @@ static int run(void)
         npf(EXEC_FAULT,page+EF_PAGE,page+EF_PAGE,FALSE,0);
         CHECK(took("lazy exec") && admitted(page+EF_PAGE));
         hash=table_hash();
-        npf(WRITE_FAULT,page+2*EF_PAGE-8,CODE,TRUE,0x80000303u);
+        npf(WRITE_FAULT,page+2*EF_PAGE-8,CODE,TRUE,0x80000b0eu);
         CHECK(took("NESTED PAGE FAULT") && hash==table_hash() && !FIELD(UINT8,TlbControl) && !strstr(serial,INTSHADOW));
-        npf(WRITE_FAULT,page+2*EF_PAGE-8,CODE,FALSE,0x80000303u);
+        npf(WRITE_FAULT,page+2*EF_PAGE-8,CODE,FALSE,0x80000b0eu);
         CHECK(took("lazy write") && writable(page+EF_PAGE) && stock_lazy_shadow_restarts==count); }
 
       /* An emulated access inside a shadow is not retired: retiring would
@@ -497,18 +554,28 @@ static int run(void)
 
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
-    CHECK(BLOB_BYTES<=EF_PAGE && BLOB[0]==0xfc && GATE_COUNT==1 && GATES[0].vector==EF_GATE_DEFAULT);
+    CHECK(BLOB_BYTES<=EF_PAGE && BLOB[0]==0xfc && GATE_COUNT==2);
+    CHECK(GATES[0].vector==TimerVector && GATES[1].vector==EF_GATE_DEFAULT && GATES[0].offset!=GATES[1].offset);
     CHECK(!memcmp(EfStiStubs,stub,sizeof stub) && EfStiStubs+sizeof stub<=EfStiEnd);
     CHECK(!memcmp(EfStiStoreSite-1,store_insn,sizeof store_insn));
+    /* The timer handler ends with the EOI store and IRETQ (48 CF); the
+     * blob stores to the xAPIC through one routine of the decoded form. */
+    { const UINT8 *handler=EfStiStart+GATES[0].offset, *end=EfStiStart+GATES[1].offset;
+      CHECK(handler<end && end[-2]==0x48 && end[-1]==0xcf);
+      unsigned stores=0;
+      for (const UINT8 *p=EfStiStart;p+4<=EfStiStubs;++p) if (!memcmp(p,apic_store_insn,3) && p[3]==0xc3) ++stores;
+      CHECK(stores==1); }
     /* Each stub: STI or NOP at page offset FFAh, the crossing instruction
-     * from FFBh over the boundary, RET last. Only the two STI stubs open a
-     * shadow, and they close it with CLI right after the crossing MOV. */
+     * from FFBh over the boundary, RET last. Only the three STI stubs open
+     * a shadow, and they close it with CLI right after the crossing MOV. */
     for (unsigned n=0;n<Stubs;++n) {
-        const BOOLEAN sti=n==StiWrite || n==StiRead;
+        const BOOLEAN sti=n==StiWrite || n==StiRead || n==StiIrq;
         CHECK(stub[n][8]==(sti?0xfb:0x90) && stub[n][StubBytes-1]==0xc3);
-        if (n<=StiRead) CHECK(stub[n][9]==0x48 && stub[n][10]==0xb8 && stub[n][19]==(sti?0xfa:0x90));
+        if (n<=StiIrq) CHECK(stub[n][9]==0x48 && stub[n][10]==0xb8 && stub[n][19]==(sti?0xfa:0x90));
         else CHECK(!memcmp(stub[n]+9,stub[n==MmioWrite?StiWrite:StiRead],6) && stub[n][15]==0xb8);
     }
+    /* STI-IRQ opens its shadow with nothing but NOPs before the STI. */
+    CHECK(!memcmp(stub[StiIrq],stub[Plain],8));
 #else
     CHECK(!memcmp(BLOB+STORE_SITE-1,store_insn,sizeof store_insn));
 #endif
@@ -543,9 +610,9 @@ int main(int argc, char **argv)
     dram=(UINT8 *)(((UINTN)reserve+Q35_LOW_DRAM_ALIGNMENT-1)&~(UINTN)(Q35_LOW_DRAM_ALIGNMENT-1));
     if (run()) return 1;
 #ifdef EVENT_FIXTURE_BLOB
-    puts("stock lazy shadow: PASS (assembled guest; crossing fetch and store admitted in an interrupt shadow; MMIO retired within its exit; refusals kept)");
+    puts("stock lazy shadow: PASS (assembled guest; crossing fetch and store admitted in an interrupt shadow; pending vector held to the VINTR exit; MMIO retired within its exit; refusals kept)");
 #else
-    puts("stock lazy shadow: PASS (stand-in blob; crossing fetch and store admitted in an interrupt shadow; MMIO retired within its exit; refusals kept)");
+    puts("stock lazy shadow: PASS (stand-in blob; crossing fetch and store admitted in an interrupt shadow; pending vector held to the VINTR exit; MMIO retired within its exit; refusals kept)");
 #endif
     return 0;
 }

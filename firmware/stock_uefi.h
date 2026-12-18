@@ -134,6 +134,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *fr
     stock_uart(":INFO="); stock_uart_hex(info);
     if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart(":MST="); stock_uart_hex(stock_mmio_stage); stock_uart(":MVA="); stock_uart_hex(stock_mmio_va); stock_uart(":MWG="); stock_uart_hex(stock_mmio_wgpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":CS="); stock_uart_hex(FIELD(UINT16,Cs+2)); stock_uart(":EFER="); stock_uart_hex(FIELD(UINT64,GuestEfer)); stock_uart(":CR0="); stock_uart_hex(FIELD(UINT64,Cr0)); stock_uart(":CR4="); stock_uart_hex(FIELD(UINT64,Cr4)); stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); }
     stock_uart(":LZ="); stock_uart_hex(stock_lazy_stage); /* why the lazy execute owner refused; 0: it was not the one */
+    stock_uart(":EI="); stock_uart_hex(FIELD(UINT64,0x88)); /* EXITINTINFO; bit 31: the fault interrupted a delivery */
     stock_uart("\r\n");
     return "NESTED PAGE FAULT";
 }
@@ -700,6 +701,9 @@ static const char *run_standalone_l2(void *reservation)
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
     STOCK_XPROF_STOP(); /* serial HV:XPROF table of the whole run */
+    if (stock_lazy_shadow_restarts) { /* all of them; HV:NPT:INTSHADOW lines exist for the first few only */
+        stock_uart("HV:NPT:INTSHADOW:TOTAL="); stock_uart_hex(stock_lazy_shadow_restarts); stock_uart("\r\n");
+    }
     pkg_observe("ENTRIES ",run.entries);
     if (run.entries) {
         pkg_observe("EXIT ",run.exitcode); pkg_observe("INFO1 ",run.info1);
