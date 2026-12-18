@@ -91,7 +91,7 @@ lab\guest\build_hvbench.cmd
 | Command | Output | Pass | Contents |
 |---|---|---|---|
 | `... release` | `build\hv-l1-stock-uefi-release.iso` | timing | `/O2`, all optional diagnostics off, including `boot` and the exit profile |
-| `... bench` | `build\hv-l1-stock-uefi-bench.iso` | profile | `release` with the exit profile (`HV_WITH_EXIT_PROFILE=1` for `cl` and `ml64`) |
+| `... bench` | `build\hv-l1-stock-uefi-bench.iso` | profile | `release` with the C exit profile (`HV_WITH_EXIT_PROFILE=1` for `cl`; the assembly stub is unchanged) |
 | `build_hvbench.cmd` | `build\hvbench.exe` | | guest program, static CRT, no driver, no installer |
 
 The presets, the per-component switches and the image names are described in

@@ -84,6 +84,7 @@ FAMILIES = (
     ('HV:EVT:GATE:F=', 'event', None),
     ('HV:EVT:ID:EX=', 'event', None),
     ('HV:EVT:INT1:', 'event', None),
+    ('HV:EVT:TPR:TAKEN:V=', 'event', None),
     ('HV:EVT:FIXTURE:MODE=', 'event', 'fixture'),
     ('HV:APICW=', 'event', None),
     ('HV:HLT:RIP=', 'event', None),
@@ -109,13 +110,15 @@ FAMILIES = (
 # C strings printed after a separate prefix, stop reasons and screen rows.
 MARKERS = {
     ALWAYS: ('UNH', 'UNH:COMPLETE', 'UNH:CPUID:UNLISTED', 'UNH:UNLISTED', 'UNH:UNOWNED',
-             'UNH:UNREQUESTED', 'MSR WRITE REFUSED', 'NESTED PAGE FAULT', 'EXIT COUNT LIMIT'),
+             'UNH:UNREQUESTED', 'MSR WRITE REFUSED', 'NESTED PAGE FAULT', 'EXIT COUNT LIMIT',
+             'VIRTUAL INTERRUPT NOT REQUESTED', 'VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET'),
     'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD'),
     'counters': ('IO EXITS ', 'NPF EXITS ', 'CPU RETIRED '),
     'event': ('REEXEC', 'RETIRED', 'AMBIGUOUS', 'NEITHER', 'UNREAD'),
 }
 # Guest assembly strings in the fixture object are not NUL-terminated.
 GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE',
+         'EVENT:FIXTURE:TPR:RAISE:OK:', 'EVENT:FIXTURE:TPR:MASKED:OK:', 'EVENT:FIXTURE:TPR:AFTER:OK:',
          'EVENT:FIXTURE:STI:PASS', 'EVENT:FIXTURE:STI:FAIL:TRAP:')
 
 
@@ -250,14 +253,14 @@ def check(image, config):
     return errors
 
 
-def check_file(path):
+def check_file(path, image=None):
     """Check one built image by its name; print the verdict. True when it conforms."""
     try:
         config = config_of_name(path.name)
     except ValueError as error:
         print(f'FAIL {path.name}: {error}')
         return False
-    errors = check(path.read_bytes(), config)
+    errors = check(path.read_bytes() if image is None else image, config)
     print(f'{"FAIL" if errors else "ok"} {path.name} {config.cfg_line()}')
     for error in errors:
         print(f'     {error}')
@@ -293,6 +296,8 @@ HOST_CASES = (
     ('event_fixture', ''), ('event_fixture', '/DHV_BUILD_DEBUG=0'),
     ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
+    ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
+    ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
 )
 
 
@@ -311,7 +316,8 @@ def host_cases(scratch):
                       f'{index}.exe || exit /b 1'])
     lines.extend([f'cl /nologo /std:c11 /c /DHV_DBG_NPT=2 "{ROOT}\\lab\\tests\\hv_config_test.c" >invalid.txt 2>&1',
                   'if not errorlevel 1 exit /b 1',
-                  'findstr /c:"hv_config.h: HV_BUILD_DEBUG" invalid.txt || exit /b 1',
+                  'findstr /c:"hv_config.h: HV_BUILD_DEBUG" invalid.txt >nul || (type invalid.txt & exit /b 1)',
+                  'echo ok invalid switch rejected by hv_config.h',
                   'exit /b 0'])
     script = scratch / 'host_cases.cmd'
     script.write_text('\r\n'.join(lines) + '\r\n', newline='')
@@ -367,12 +373,13 @@ def matrix(inputs):
                 good = False
                 continue
             lines = record.read_text(encoding='ascii').splitlines()
-            digest = sha256(image.read_bytes()).hexdigest()
+            data = image.read_bytes()
+            digest = sha256(data).hexdigest()
             if (f'command: firmware\\build.cmd {command}' not in lines or
-                    f'image {image.name}: sha256={digest} bytes={image.stat().st_size}' not in lines):
+                    f'image {image.name}: sha256={digest} bytes={len(data)}' not in lines):
                 print(f'FAIL stale record: {command}')
                 good = False
-            good &= check_file(image)
+            good &= check_file(image, data)
     finally:
         builder.remove(scratch)
     return good
@@ -407,10 +414,10 @@ class Rules(unittest.TestCase):
             quiet = config_of_words([base, 'event-fixture'])
             tracing = config_of_words([base, '+event', 'event-fixture'])
             for text in ('HV:EVT:GATE:F=', 'HV:EVT:ID:EX=', 'HV:EVT:INT1:', 'HV:EVT:FIXTURE:MODE=',
-                         'HV:APICW=', 'HV:HLT:RIP=', 'HV:EXC='):
+                         'HV:EVT:TPR:TAKEN:V=', 'HV:APICW=', 'HV:HLT:RIP=', 'HV:EXC='):
                 self.assertTrue(check(image_of(quiet, extra=[text]), quiet), text)
                 self.assertTrue(check(image_of(tracing, without=[text]), tracing), text)
-            for text in (*GUEST, 'UNH', 'MSR WRITE REFUSED'):
+            for text in (*GUEST, *MARKERS[ALWAYS]):
                 self.assertTrue(check(image_of(quiet, without=[text]), quiet), text)
 
     def test_only_the_profile_distinguishes_bench(self):
