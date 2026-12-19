@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[247 · LFENCE; RDTSC, patched build 4/10](trials/247.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
 **[246 · LFENCE; RDTSC, original build 4/10](trials/246.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
 
 **[245 · LFENCE; RDTSC, patched build 3/10](trials/245.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
