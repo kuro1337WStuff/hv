@@ -8,9 +8,15 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[264 · Clock-fault image with the corrected benchmark program](trials/264.md) — image of #458 at `af3a98b`, program and tools of #455 at `eb48d00`.** The same faulty clock as in 263. The program counted 1,250 backward samples, ended `result=FAIL`, and the tool refused the log naming `rdtsc_lfence`. The control run on the same program passed.
+
+**[263 · Clock-fault image with the benchmark program of `main`](trials/263.md) — image of #458 at `d145049`.** The image hands the guest a backward time-stamp counter value inside a tight loop. The program of `main` counted 1,253 backward samples in `rdtsc_lfence`, ended `result=PASS`, and the tool of `main` printed `VALID`. The parser of #455 refuses the same log by name.
+
 **[262 · Display copy at 60 Hz, repeated with the usual collection procedure](trials/262.md) — `main` after #441, at `1caaf9c`.** Same images as 261. The row times repeated (`rdtsc_lfence` 2,710 against 2,718 ns per op) and the profile boot was normal: 3.92 million exits before the benchmark, 5.27 million at its end. The abnormal boot of 261 did not return; the firmware change is not shown to cause it.
 
 **[261 · Guest frame copied to the outer display at 60 Hz](trials/261.md) — #441 at `b2bedb9`.** One pair against the five boots of the parent in 249: rows made of exits took about 40 % less time, rows without exits did not move, the row's own exits per operation unchanged. The profile boot started the benchmark late with three times the usual exits; its whole-run totals are not comparable and the cause is not established.
+
+**[259 · LFENCE; RDTSC comparison, ten pairs per build](trials/259.md) — #424 and #430.** `rdtsc_lfence` under the hypervisor took 5,028 ns per op on the original build and 4,611 on the patched, lower in all ten adjacent pairs. By the rule fixed before the second half the patched build is faster; the rows that should not move are unresolved. Every pair is kept.
 
 **[258 · LFENCE; RDTSC, original build 10/10](trials/258.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
 
@@ -30,7 +36,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **[250 · LFENCE; RDTSC, original build 6/10](trials/250.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
 
-**[249 · LFENCE; RDTSC comparison, five pairs per build](trials/249.md) — #424 and #430.** The patched timing was lower in all five blocks. The planned ten repetitions per build are on hold. Both sets of on/off figures and the individual results are linked in the trial.
+**[249 · LFENCE; RDTSC comparison, five pairs per build](trials/249.md) — #424 and #430.** The patched timing was lower in all five blocks. The ten repetitions per build were completed in [259](trials/259.md). Both sets of on/off figures and the individual results are linked in the trial.
 
 **[248 · LFENCE; RDTSC, original build 5/10](trials/248.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
 
