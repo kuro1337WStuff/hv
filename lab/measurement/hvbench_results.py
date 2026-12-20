@@ -25,10 +25,11 @@ not say which of its runs was used. Every run that enters a result carries an id
 (identify(): arm, file hash, number of runs in the file, index among the runs of its arm,
 line of its HVBENCH_RUN record, hash of its own bytes, and for an hv run the hash and the
 HV:CFG: line of its serial log) in the manifest and in the validation summary. A serial log
-must be the capture of one boot from its start: exactly one HV:STOCK:RUN line, at most one
-HV:CFG: line and no two tables of one mark; anything else is refused, and so is one run given
-through two files. What a serial log cannot show is an earlier boot whose start was not
-captured at all. --provenance FILE (one file per pair, in the order of the logs) names what
+must be the capture of one boot from before its run loop was entered: exactly one
+HV:STOCK:RUN line, at most one HV:CFG: line and no two tables of one mark; anything else is
+refused, and so is one run given through two files. What a serial log cannot show is an
+earlier boot whose start was not captured at all.
+--provenance FILE (one file per pair, in the order of the logs) names what
 the tools cannot see, the image that was booted and the receipt that the guest was restored;
 its run statements are checked against the loaded runs (check_provenance()) and a matching
 file is embedded in the manifest. --require-provenance refuses a result without one.
@@ -298,16 +299,18 @@ def parse_serial(text):
     from its K lines, or whose SUM differs from TOTAL is an error: the table would not account
     for every exit. So is a dump without its FAST line, or one whose HOST + GUEST + SERIAL +
     FAST cycles differ from TSC while BACK is zero: it would not account for every tick.
-    One file is the capture of one boot from its start, because every later check would take
-    the first receipt or table that fits without saying which boot it came from. Refused:
+    One file is the capture of one boot from before its run loop was entered, because every
+    later check would take the first receipt or table that fits without saying which boot it
+    came from. Refused:
     more than one HV:STOCK:RUN line; more than one HV:CFG: line (a boot can print its
     configuration and stop before HV:STOCK:RUN, so that line alone does not count boots); no
-    HV:STOCK:RUN line (the capture began after the start of the boot); and a table whose
+    HV:STOCK:RUN line (the capture began after the run loop was entered); and a table whose
     MARK any earlier table of the log has. Both lines are found anywhere in a line, like
     the receipts, so a capture that puts something before each line is still one boot. What
     the log cannot show, and this check cannot refuse: an earlier boot whose start was not
     captured at all. config_lines holds the text of the HV:CFG: line, from HV:CFG: to the
-    end of the line: one entry, or none for an image older than that line."""
+    end of the line: one entry, or none for an older image, or for a capture that began after
+    that line."""
     dumps, notes, note_positions, dump, stops, wire, config, boots = [], [], [], None, [], [], [], 0
     for number, line in enumerate(text.splitlines(), start=1):
         if STOP_MARKERS.search(line):
@@ -888,9 +891,11 @@ def parse_provenance(raw, where):
     Checked here, whatever was loaded: exactly these keys, none twice; v is 1; at least one
     role is not null; HEX is 64 lowercase hexadecimal digits; TEXT is 1..120 printable ASCII
     characters without / and \\; timing and profile have arm hv, hexadecimal serial_sha256
-    and image_sha256 and as config null or a whole configuration line as an image prints it
-    (CONFIG_LINE), so that no free text rides in it; control has arm nohv and null in those
-    three; run_index >= 0 and first_line >= 1 are integers; the restore, which the file
+    and image_sha256 and as config null or a text of the form CONFIG_LINE: the prefix HV:CFG
+    followed, for each field, by :NAME= and 16 hexadecimal digits, with any field names (for
+    a loaded role check_provenance() also requires it to equal the line of the serial log);
+    control has arm nohv and null in those three; run_index >= 0 and first_line >= 1 are
+    integers; the restore, which the file
     always states because it is written after it, is acknowledged with exactly RESTORE_ACK,
     its command exit is the integer 0 and shutdown_confirmed is true. Not checked and not
     checkable here: that image_sha256, boot_receipt_sha256, outcome and the restore

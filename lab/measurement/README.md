@@ -405,13 +405,14 @@ A selection that could mean two things is refused:
 | an index that names no run of the arm (with one run of the arm in the log, only index 0 is accepted) | `arm=<arm> run index N out of range` |
 | a serial log with more than one `HV:STOCK:RUN` line: two boots in one file | `serial log holds N HV:STOCK:RUN lines: more than one boot in one file` |
 | a serial log with more than one `HV:CFG:` line: a boot can print its configuration and stop before `HV:STOCK:RUN` | `serial log holds N HV:CFG: lines: more than one boot in one file` |
-| a serial log without an `HV:STOCK:RUN` line: the capture began after the start of the boot | `serial log holds no HV:STOCK:RUN line: the start of the boot is missing` |
+| a serial log without an `HV:STOCK:RUN` line: the capture began after the run loop was entered | `serial log holds no HV:STOCK:RUN line: the start of the boot is missing` |
 | a serial log with a table whose `MARK` an earlier table of the log has, wherever it stands | `serial line N: second table with MARK=<mark> in one serial log` |
 | one run given through two files (another file hash, identical run bytes) | `the same <arm> run is given twice: two logs hold identical run bytes` |
 | a guest log with the serial log of another boot | `serial log has no receipt of the hv log's first exit count` (the exit counts differ), `serial log has no NOTE receipt for hv workload <name> in order` or `serial end dump is older than the guest end window ...` for a profile pass |
 
-A serial log is therefore the capture of one boot from its start: exactly one `HV:STOCK:RUN` line and
-at most one `HV:CFG:` line (images older than that line print none). Both are found anywhere in a
+A serial log is therefore the capture of one boot from before its run loop was entered: exactly one
+`HV:STOCK:RUN` line and at most one `HV:CFG:` line (none for an older image, or for a capture that
+began after that line). Both are found anywhere in a
 line, like the receipts. What a serial log cannot show, and no check refuses, is an earlier boot
 whose start was not captured at all: its later lines in front of the capture of the next boot look
 like lines of that boot.

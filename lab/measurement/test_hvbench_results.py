@@ -1076,6 +1076,8 @@ class TestRunIdentity(unittest.TestCase):
                         serial_sha256=hashlib.sha256(TIMING_SERIAL.read_bytes()).hexdigest(), config_lines=[])
         summary = results.validate(TIMING_HV, TIMING_SERIAL, 'synthetic')['summary']
         self.assertEqual((summary['identity'], summary['provenance']), (expected, 'not recorded'))
+        self.assertEqual((summary['hv_log_sha256'], summary['serial_sha256']),  # the two keys the summary had before
+                         (expected['guest_log_sha256'], expected['serial_sha256']))
         self.assertNotIn(FIXTURES.name, json.dumps(summary))
         manifest = results.write_outputs(results.load(TIMING_HV, NOHV, TIMING_SERIAL, 'synthetic'), self.tmp.name)
         self.assertEqual(manifest['runs']['hv'][0]['identity'], expected)
