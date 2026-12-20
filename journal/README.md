@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[265 · Benchmark with clock rows that fail the run, one pair](trials/265.md) — #455 at `aa8b030`.** The corrected program on the normal images of 262: all clock rows clean, both runs `result=PASS`, both passes validated, exits per operation as in 262. The host was not quiet, so the times are not claimed.
+
 **[264 · Clock-fault image with the corrected benchmark program](trials/264.md) — image of #458 at `af3a98b`, program and tools of #455 at `eb48d00`.** The same faulty clock as in 263. The program counted 1,250 backward samples, ended `result=FAIL`, and the tool refused the log naming `rdtsc_lfence`. The control run on the same program passed.
 
 **[263 · Clock-fault image with the benchmark program of `main`](trials/263.md) — image of #458 at `d145049`.** The image hands the guest a backward time-stamp counter value inside a tight loop. The program of `main` counted 1,253 backward samples in `rdtsc_lfence`, ended `result=PASS`, and the tool of `main` printed `VALID`. The parser of #455 refuses the same log by name.
