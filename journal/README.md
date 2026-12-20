@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[261 · Guest frame copied to the outer display at 60 Hz](trials/261.md) — #441 at `b2bedb9`.** One pair against the five boots of the parent in 249: rows made of exits took about 40 % less time, rows without exits did not move, the row's own exits per operation unchanged. The profile boot started the benchmark late with three times the usual exits; its whole-run totals are not comparable and the cause is not established.
+
 **[249 · LFENCE; RDTSC comparison, five pairs per build](trials/249.md) — #424 and #430.** The patched timing was lower in all five blocks. The planned ten repetitions per build are on hold. Both sets of on/off figures and the individual results are linked in the trial.
 
 **[248 · LFENCE; RDTSC, original build 5/10](trials/248.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
