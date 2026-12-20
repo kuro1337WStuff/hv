@@ -48,6 +48,7 @@ This ledger is separate from the [matched benchmark ledger](reports/benchmark-le
 | [262](trials/262.md) | 2026-12-20 | `1caaf9c` | repeat of 261 on `main` after #441, collection procedure of 240 to 249 | 5,272,348 | 0 | 1.050 + 0 | 0.000025 + 0 | 0.111 + 0 | 1.057 + 0 | 1.051 + 0 | [7](reports/hvbench/262/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/262/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/262/guest-exit-cost.vmware-nested.svg) |
 | [265](trials/265.md) | 2026-12-20 | `aa8b030` | against 262: program and tools with clock rows that fail the run, #455; host not quiet, counts only | 5,339,224 | 0 | 1.050 + 0 | 0.000025 + 0 | 0.110 + 0 | 1.060 + 0 | 1.052 + 0 | [7](reports/hvbench/265/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/265/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/265/guest-exit-cost.vmware-nested.svg) |
 | [266](trials/266.md) | 2026-12-20 | `7d4c1f5` | against 262: result tools with run identity and required provenance, #453 | 5,244,749 | 0 | 1.065 + 0 | 0.000027 + 0 | 0.108 + 0 | 1.059 + 0 | 1.051 + 0 | [7](reports/hvbench/266/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/266/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/266/guest-exit-cost.vmware-nested.svg) |
+| [268](trials/268.md) | 2026-12-20 | `4766994` | against 266: program and tools with the further clock checks, #457 | 5,445,888 | 0 | 1.051 + 0 | 0.000026 + 0 | 0.107 + 0 | 1.054 + 0 | 1.052 + 0 | [7](reports/hvbench/268/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/268/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/268/guest-exit-cost.vmware-nested.svg) |
 
 All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
 
@@ -57,6 +58,7 @@ All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
 - **262:** the images of 261 again, with the collection procedure of 240 to 249. Row times as in 261 (`rdtsc_lfence` 2,710 ns per op). The profile boot was normal, so this whole-run total is comparable with 249 (5,207,661); CPUID exits are higher because the calibrated CPUID rows run more operations per batch.
 - **265:** the images of 262 with the program and tools of #455. Clock rows clean, both runs passed. A leftover test process ran on the host during the pair, so only the counts of this row are to be used. Trials 263 and 264 are single boots of a faulty image and have no row here.
 - **266:** the images of 262 again. First row whose result carries a provenance file checked by the tools; Figure 8 says so.
+- **268:** the images of 262 again. The program reads its clocks more often (eight reads around each profile window, each an exit), so the whole-run total is higher than in 262 to 266 for that reason. Trial 267 is a single boot of the faulty image and has no row here.
 
 - **239:** the timing run logged 11 lines, the profile run 433. The latter counted 57,344 CPUID exits in 57,344 leaf 0 operations and 2,009 exits of other kinds in 3,670,016 system calls. Same guest program source as 238, different builds. No timing comparison.
 
