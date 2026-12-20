@@ -7,10 +7,10 @@
  * limit therefore bounds the share of time between two guest entries that
  * the display may take, not only how fresh the picture is.
  *
- * The limit is a display period. It was 333,333 ns before, which let an
- * exit-dense guest trigger about 3,000 copies a second; measured on VMware
- * nested SVM in journal/trials/261.md. Nothing here touches a device and no
- * hardware behaviour is implied. */
+ * The limit is a display period. It was 333,333 ns before, which allowed up
+ * to 3,000 copies a second (10^9 / 333,333). What that cost an exit-dense
+ * guest on VMware nested SVM is recorded in journal/trials/261.md. Nothing
+ * here touches a device and no hardware behaviour is implied. */
 #ifndef HV_STOCK_SCANOUT_H
 #define HV_STOCK_SCANOUT_H
 #include <stdint.h>
@@ -26,8 +26,9 @@
  *         or when the clock reads earlier than the previous copy (a clock
  *         that restarted must not freeze the picture); zero otherwise.
  * Pure: no state and no device access. The caller that copies stores
- * `now_ns` as the next `last_ns`. A first copy taken at reference time 0 is
- * followed by another on the next call; that costs one extra copy per run. */
+ * `now_ns` as the next `last_ns`. While the clock still reads 0 that stored
+ * value means "none yet", so every call copies until the first sample
+ * above 0. */
 static inline int stock_scanout_due(uint64_t last_ns, uint64_t now_ns)
 {
     return !last_ns || now_ns < last_ns || now_ns - last_ns >= STOCK_SCANOUT_PERIOD_NS;
