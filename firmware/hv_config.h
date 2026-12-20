@@ -23,6 +23,13 @@
  * Release selects no components. Bench is release with just the exit
  * profile enabled; both have HV_BUILD_DEBUG=0.
  *
+ * HV_FAULT_CLOCK (build.cmd word `clock-fault`) is not a component. It is a
+ * test fixture that changes what the guest reads: the image hands a guest
+ * that reads the TSC in a tight loop at CPL 3 one value below the one
+ * before it (stock_clock_fault.h). It has no MASK bit and HV_BUILD_DEBUG
+ * does not select it: it is 0 unless the build sets it, also with nothing
+ * defined. With 0 the image holds no code, no state and no string of it.
+ *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
  * `HV:NPT:REFUSED`), the wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the
@@ -86,6 +93,20 @@
 #error hv_config.h: HV_BUILD_DEBUG, every HV_DBG_ switch and HV_WITH_EXIT_PROFILE are 0 or 1
 #endif
 
+/** 1 only in the clock-fault image: `stock_handle_rdtsc` (stock_uefi.h)
+ * passes every RDTSC value through `stock_clock_fault_tsc`. 0 in every
+ * other image. A fixture guest replaces the guest that starts at the reset
+ * vector, the one the fault is for: the two are not built together. */
+#ifndef HV_FAULT_CLOCK
+#define HV_FAULT_CLOCK 0
+#endif
+#if HV_FAULT_CLOCK != 0 && HV_FAULT_CLOCK != 1
+#error hv_config.h: HV_FAULT_CLOCK is 0 or 1
+#endif
+#if HV_FAULT_CLOCK && defined(HV_EVENT_FIXTURE)
+#error hv_config.h: HV_FAULT_CLOCK is not built together with HV_EVENT_FIXTURE
+#endif
+
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
  * A new component takes the next free bit; a bit is never reused. */
 enum {
@@ -109,13 +130,17 @@ enum {
 
 /** Fields of the `HV:CFG` line that the build supplies. HV_CFG_OPT is the
  * compiler's optimisation level as build.cmd chose it (1 = /O1, 2 = /O2;
- * 0 = not stated). HV_CFG_FIXTURE is the fixture guest's mode, 0 for the
- * board that starts at the reset vector. */
+ * 0 = not stated). HV_CFG_FIXTURE is the FIX field: 0 for the board that
+ * starts at the reset vector and is otherwise unchanged; 1 to 3 the mode of
+ * a fixture guest (HV_EVENT_FIXTURE); 10h the clock fault (HV_FAULT_CLOCK)
+ * on the board that starts at the reset vector. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
 #ifdef HV_EVENT_FIXTURE
 #define HV_CFG_FIXTURE HV_EVENT_FIXTURE
+#elif HV_FAULT_CLOCK
+#define HV_CFG_FIXTURE 0x10
 #else
 #define HV_CFG_FIXTURE 0
 #endif

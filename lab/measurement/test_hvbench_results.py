@@ -1,7 +1,6 @@
 """Invented records only (synthetic_hvbench.py): they test parsing, cross-checks and refusals,
 not any machine. Set HVBENCH_SIM_DIR to a directory written by
-`build\\hvbench_wire_test.exe <dir>` to also parse the real program's (simulated-exit) output;
-that test adds the HV:STOCK:RUN line a boot prints to a copy of each simulator serial log."""
+`build\\hvbench_wire_test.exe <dir>` to also parse the real program's (simulated-exit) output."""
 import atexit
 import contextlib
 import csv
@@ -234,7 +233,7 @@ class TestCohort(unittest.TestCase):
             results.validate(self.edited(hv, lambda t: t.replace(
                 'status=unsupported reason=cpuid_80000001_edx27_clear', 'status=unsupported reason=x units=3')),
                 serial, 'synthetic')
-        with self.assertRaisesRegex(ValueError, 'hv run reports failed units'):
+        with self.assertRaisesRegex(ValueError, r'hv run: row compute_splitmix \(index 0\) failed: errors=2$'):
             results.validate(self.edited(hv, lambda t: t.replace(' errors=0 ', ' errors=2 ', 1)), serial, 'synthetic')
         with self.assertRaisesRegex(ValueError, 'unknown workload status'):
             results.validate(self.edited(hv, lambda t: t.replace('status=unsupported', 'status=later', 1)), serial,
@@ -411,12 +410,12 @@ class TestCohort(unittest.TestCase):
 
         table = len(synthetic_hvbench.COHORT_WORKLOADS)
 
-        def without_yield(text):  # a complete run of fewer rows, as --only or an older table would give
+        def without_yield(text):  # a run that went through every row but one its header counts
             text = '\n'.join(line for line in text.splitlines() if ' workload=yield_sleep0 ' not in line) + '\n'
             return text.replace(f' workloads={table} ', f' workloads={table - 1} ')
-        self.refused('nohv runs do not hold the same measured rows',
+        self.refused(rf'nohv run: row index 8 missing: the run header counts {table} rows$',
                      nohv=[COHORT_NOHV[0], self.edited(COHORT_NOHV[1], without_yield)])
-        self.refused(rf'nohv run of a cohort is not a full pass \({table - 1} of {table} rows\)',
+        self.refused(rf'nohv run: row index 8 missing: the run header counts {table} rows$',
                      nohv=[self.edited(path, without_yield) for path in COHORT_NOHV])
 
     def test_one_run_given_through_two_files_is_one_run(self):
@@ -468,6 +467,152 @@ class TestCohort(unittest.TestCase):
         self.assertEqual((single['cohort'], row['range_of'], row['classification'], row['hv_runs'], row['nohv_runs']),
                          (False, 'batches of one process', '', 1, 1))
         self.assertIsNone(results.write_outputs(single, Path(self.tmp.name) / 'single')['statistics']['classification'])
+
+
+class TestRowStates(unittest.TestCase):
+    """The five row states and the clock rule, each on an invented log that differs from a valid one
+    in that one respect."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def edited(self, path, edit):
+        out = Path(self.tmp.name) / ('edited-' + Path(path).name)
+        out.write_text(edit(Path(path).read_text(encoding='utf-8')), encoding='utf-8', newline='')
+        return out
+
+    def run_of(self, path, arm):
+        return results.select_run(results.parse_log(Path(path).read_text(encoding='utf-8')), arm)
+
+    def test_measured_and_unsupported_rows_give_a_clean_verdict_that_lists_them(self):
+        hv, serial = COHORT_TIMING[0]
+        states = results.row_states(self.run_of(hv, 'hv'))
+        self.assertEqual([s['index'] for s in states], list(range(len(synthetic_hvbench.COHORT_WORKLOADS))))
+        self.assertEqual({s['workload']: (s['state'], s['detail']) for s in states if s['state'] != 'measured'},
+                         {'rdtscp': ('unsupported', 'cpuid_80000001_edx27_clear'),
+                          'mem_first_touch_large_page': ('unsupported', 'large_pages_error_1300')})
+        summary = results.validate(hv, serial, 'synthetic')['summary']
+        self.assertEqual((summary['result'], summary['measured_rows'], summary['unsupported']),
+                         ('VALID', 11, {'rdtscp': 'cpuid_80000001_edx27_clear',
+                                        'mem_first_touch_large_page': 'large_pages_error_1300'}))
+        data = results.load_cohort(COHORT_TIMING, COHORT_NOHV, 'synthetic')
+        results.write_outputs(data, self.tmp.name)
+        with open(Path(self.tmp.name) / 'hvbench-workloads.timing-pass.csv', newline='', encoding='utf-8') as f:
+            lines = list(csv.DictReader(f))
+        self.assertEqual({(r['state'], r['status']) for r in lines}, {('measured', 'ok'), ('unsupported', 'unsupported')})
+        self.assertEqual(sum(r['state'] == 'unsupported' for r in lines), 3 * 2 + 2 * 2)
+
+    def test_a_value_row_may_carry_any_check(self):
+        # cpuid_leaf0's check is the sum of the EAX results: nonzero on every real run
+        cpuid = lambda t: re.sub(r'(workload=cpuid_leaf0 .*?) check=0x0', r'\1 check=0xa8000', t)
+        self.assertEqual(results.validate(self.edited(HV, cpuid), SERIAL, 'synthetic')['summary']['result'], 'VALID')
+        hv, serial = COHORT_TIMING[0]
+        self.assertEqual(results.validate(self.edited(hv, cpuid), serial, 'synthetic')['summary']['result'], 'VALID')
+        older = self.edited(hv, lambda t: re.sub(r' check_kind=\S+', '', cpuid(t)))  # before check_kind existed
+        self.assertEqual(results.validate(older, serial, 'synthetic')['summary']['result'], 'VALID')
+
+    CLOCK_INDEX = dict(qpc_read=5, rdtsc_lfence=6, rdtscp=7)  # rows of the cohort table
+
+    def check_row(self, name, edit):
+        """Validate today's cohort records with @edit applied to the run that measures clock row @name:
+        the timing-pass hv run, or the first no-hv run for rdtscp (the hv arm has no RDTSCP).
+        Returns the arm whose run was edited."""
+        if name == 'rdtscp':
+            results.load_cohort(COHORT_TIMING, [self.edited(COHORT_NOHV[0], edit), COHORT_NOHV[1]], 'synthetic')
+            return 'nohv'
+        hv, serial = COHORT_TIMING[0]
+        results.validate(self.edited(hv, edit), serial, 'synthetic')
+        return 'hv'
+
+    def test_a_clock_fault_is_refused_even_in_a_complete_passing_log(self):
+        clock = lambda name: lambda t: re.sub(rf'(workload={name} .*?) check=0x0', r'\1 check=0x3', t)
+        refusal = r'run: row {} \(index {}\) failed: 3 clock fault\(s\) in its timed batches \(check=0x3\)$'
+        # the first record format: no errors, no check_kind; the run says result=PASS
+        for name in ('qpc_read', 'rdtsc_lfence'):
+            timing = self.edited(TIMING_HV, clock(name))
+            self.assertIn('result=PASS', timing.read_text(encoding='utf-8'))
+            with self.subTest(name=name, log='first format'), \
+                    self.assertRaisesRegex(ValueError, 'hv ' + refusal.format(name, self.CLOCK_INDEX[name])):
+                results.validate(timing, TIMING_SERIAL, 'synthetic')
+        for name, index in self.CLOCK_INDEX.items():
+            for stripped in (False, True):  # today's format (errors=0 contradicts it), and check_kind stripped
+                edit = (lambda n, s: lambda t: re.sub(r' check_kind=\S+', '', clock(n)(t)) if s else clock(n)(t))(
+                    name, stripped)
+                with self.subTest(name=name, stripped=stripped), \
+                        self.assertRaisesRegex(ValueError, refusal.format(name, index)):
+                    self.check_row(name, edit)
+
+    def test_a_clock_row_cannot_claim_another_kind(self):
+        for name in self.CLOCK_INDEX:
+            for kind in ('value', 'failed_units'):
+                with self.subTest(name=name, kind=kind), self.assertRaisesRegex(
+                        ValueError, rf'line \d+: clock row {name} claims check_kind={kind}$'):
+                    self.check_row(name, lambda t: re.sub(rf'(workload={name} .*) check_kind=clock',
+                                                          rf'\1 check_kind={kind}', t))
+            # the same line without the claim is a clock row by name, and valid while its check is 0
+            with self.subTest(name=name, stripped=True):
+                self.check_row(name, lambda t: re.sub(rf'(workload={name} .*) check_kind=clock', r'\1', t))
+        hv, serial = COHORT_TIMING[0]
+        with self.assertRaisesRegex(ValueError, "unknown check_kind 'checksum'"):
+            results.validate(self.edited(hv, lambda t: t.replace('check_kind=value', 'check_kind=checksum', 1)),
+                             serial, 'synthetic')
+
+    def test_failed_rows_name_their_failure(self):
+        hv, serial = COHORT_TIMING[0]
+        table = len(synthetic_hvbench.COHORT_WORKLOADS)
+
+        def skipped(text):  # what hvbench prints for a row that could not run; it does not count it as done
+            text = re.sub(r'HVBENCH v=1 workload=yield_sleep0 .*',
+                          'HVBENCH v=1 workload=yield_sleep0 index=8 unit=op status=skipped', text)
+            return text.replace(f' workloads={table} ', f' workloads={table - 1} ')
+        with self.assertRaisesRegex(ValueError, r'hv run: row yield_sleep0 \(index 8\) failed: status=skipped'):
+            results.validate(self.edited(hv, skipped), serial, 'synthetic')
+        failed_units = lambda t: re.sub(r'(workload=syscall_nt_query_process .*?) errors=0', r'\1 errors=4', t)
+        with self.assertRaisesRegex(ValueError, r'hv run: row syscall_nt_query_process \(index 4\) failed: errors=4 '
+                                                r'\(units whose call failed, calibration included\)$'):
+            results.validate(self.edited(hv, failed_units), serial, 'synthetic')
+        # a failed_units row whose check counts failed units, even while it claims errors=0
+        failed_check = lambda t: re.sub(r'(workload=syscall_nt_query_process .*?) check=0x0', r'\1 check=0x2', t)
+        with self.assertRaisesRegex(ValueError, r'hv run: row syscall_nt_query_process \(index 4\) failed: 2 failed '
+                                                r'unit\(s\) in its timed batches \(check=0x2\)$'):
+            results.validate(self.edited(hv, failed_check), serial, 'synthetic')
+        # a clock fault seen only while calibrating: check 0, errors 1
+        calibration = lambda t: re.sub(r'(workload=rdtsc_lfence .*?) errors=0', r'\1 errors=1', t)
+        with self.assertRaisesRegex(ValueError, r'hv run: row rdtsc_lfence \(index 6\) failed: errors=1 '
+                                                r'\(clock faults, calibration included\)$'):
+            results.validate(self.edited(hv, calibration), serial, 'synthetic')
+
+    def test_a_row_the_log_lost_is_missing(self):
+        hv, serial = COHORT_TIMING[0]
+        table = len(synthetic_hvbench.COHORT_WORKLOADS)
+        lost = lambda t: '\n'.join(line for line in t.splitlines() if ' workload=yield_sleep0 ' not in line) + '\n'
+        with self.assertRaisesRegex(ValueError, rf'hv run: row index 8 missing: the run header counts {table} rows; '
+                                                rf'the run ended after {table} workloads, its log holds {table - 1}$'):
+            results.validate(self.edited(hv, lost), serial, 'synthetic')
+        states = results.row_states(self.run_of(self.edited(hv, lost), 'hv'), self.run_of(COHORT_NOHV[0], 'nohv'))
+        self.assertEqual([(s['workload'], s['state']) for s in states if s['index'] == 8], [('yield_sleep0', 'missing')])
+
+    def test_rows_an_only_run_did_not_attempt_are_not_measured(self):
+        table = len(synthetic_hvbench.COHORT_WORKLOADS)
+
+        def only_yield(text):  # hvbench --only yield_sleep0: the header, one row, the end line
+            lines = [line for line in text.splitlines() if not line.startswith('HVBENCH v=1 ')
+                     or ' workload=yield_sleep0 ' in line]
+            return '\n'.join(lines).replace(f' workloads={table} ', ' workloads=1 ') + '\n'
+        only = self.edited(COHORT_NOHV[0], only_yield)
+        run = self.run_of(only, 'nohv')
+        states = results.row_states(run)
+        self.assertEqual([s['state'] for s in states], ['not_measured'] * 8 + ['measured'] + ['not_measured'] * 4)
+        named = results.row_states(run, self.run_of(COHORT_NOHV[1], 'nohv'))
+        self.assertEqual((named[0]['workload'], named[0]['state']), ('compute_splitmix', 'not_measured'))
+        with self.assertRaisesRegex(ValueError, r'nohv run: row index 0 not_measured: not attempted: the run went '
+                                                r'through 1 row\(s\), as a run made with --only does$'):
+            results.check_run(run, 'nohv')
+        # the same log with its one line lost: the row it went through is missing, not unattempted
+        lost = self.run_of(self.edited(only, lambda t: re.sub(r'HVBENCH v=1 workload=yield_sleep0 .*\n', '', t)),
+                           'nohv')
+        self.assertEqual({s['state'] for s in results.row_states(lost)}, {'missing'})
 
 
 class TestHvbenchResults(unittest.TestCase):
@@ -639,10 +784,12 @@ class TestHvbenchResults(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no arm=nohv run'):
             results.load(HV, HV, SERIAL, 'synthetic')
         without_qpc = lambda t: '\n'.join(line for line in t.splitlines() if ' workload=qpc_read ' not in line)
-        # a log that lost a line no longer accounts for the rows its END line counts ...
-        self.refused('nohv run ended after 8 workloads, its log holds 7', nohv=without_qpc)
-        # ... and a complete run of fewer rows is not the other arm's counterpart
-        self.refused('same ratio workloads', nohv=lambda t: without_qpc(t).replace(' workloads=8 ', ' workloads=7 '))
+        # a log that lost a line no longer accounts for the rows its END line counts: the gap is named ...
+        self.refused('nohv run: row index 5 missing: the run ended after 8 workloads, its log holds 7$',
+                     nohv=without_qpc)
+        # ... and a complete run of fewer rows lacks a row the other arm holds
+        self.refused(r'nohv run: row qpc_read \(index 5\) missing: the other arm holds it$',
+                     nohv=lambda t: without_qpc(t).replace(' workloads=8 ', ' workloads=7 '))
         with self.assertRaisesRegex(ValueError, 'unknown data origin'):
             results.load(HV, NOHV, SERIAL, 'measured')
 
@@ -831,23 +978,28 @@ class TestHvbenchResults(unittest.TestCase):
     @unittest.skipUnless(SIM_DIR, 'HVBENCH_SIM_DIR not set')
     def test_output_of_the_real_program_parses(self):
         sim = Path(SIM_DIR)
-
-        def serial(name):
-            # The simulator runs the wire dispatcher without a boot, so its serial text has no HV:STOCK:RUN
-            # line and the tools refuse it as a capture without its start. Until the simulator prints the
-            # line, this test puts it in front of a temporary copy.
-            copy = Path(self.tmp.name) / name
-            copy.write_bytes(b'HV:STOCK:RUN\r\n' + (sim / name).read_bytes())
-            return copy
-        data = results.load(sim / 'hvbench-sim-hv.txt', sim / 'hvbench-sim-nohv.txt', serial('hvbench-sim-serial.txt'),
+        data = results.load(sim / 'hvbench-sim-hv.txt', sim / 'hvbench-sim-nohv.txt', sim / 'hvbench-sim-serial.txt',
                             'synthetic')
         self.assertEqual(data['profile'], 'on')
         timing = results.load(sim / 'hvbench-sim-hv-timing.txt', sim / 'hvbench-sim-nohv.txt',
-                              serial('hvbench-sim-serial-timing.txt'), 'synthetic')
+                              sim / 'hvbench-sim-serial-timing.txt', 'synthetic')
         self.assertEqual(timing['profile'], 'off')
         unavailable = results.validate(sim / 'hvbench-sim-hv-unavailable.txt',
-                                       serial('hvbench-sim-serial-unavailable.txt'), 'synthetic')
+                                       sim / 'hvbench-sim-serial-unavailable.txt', 'synthetic')
         self.assertEqual(unavailable['summary']['hv_profile'], 'unavailable')
+        self.assertTrue(all(w['check_kind'] in results.CHECK_KINDS for w in data['hv']['workloads']
+                            if w['workload'] != 'wire_xprof_read'))
+        # The real hvbench.c with one sample of the simulator's rdtsc_lfence loop below its predecessor, in a
+        # timed batch and in a calibration call. The simulator replaces the assembly loops and computes the
+        # backward count itself: the compare in hvbench.asm is run by no host test, only by a boot of the
+        # firmware's clock-fault image (build word clock-fault, firmware/stock_clock_fault.h).
+        with self.assertRaisesRegex(ValueError, r'hv run: row rdtsc_lfence \(index 6\) failed: 1 clock fault\(s\) '
+                                                r'in its timed batches \(check=0x1\); errors=1 \(clock faults'):
+            results.validate(sim / 'hvbench-sim-hv-tsc-back.txt', sim / 'hvbench-sim-serial-tsc-back.txt', 'synthetic')
+        with self.assertRaisesRegex(ValueError, r'hv run: row rdtsc_lfence \(index 6\) failed: errors=1 \(clock '
+                                                r'faults, calibration included\)$'):
+            results.validate(sim / 'hvbench-sim-hv-tsc-calibration.txt', sim / 'hvbench-sim-serial-tsc-calibration.txt',
+                             'synthetic')
 
 
 class TestRunIdentity(unittest.TestCase):

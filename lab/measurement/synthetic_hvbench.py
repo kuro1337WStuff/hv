@@ -45,6 +45,9 @@ COHORT_WORKLOADS = WORKLOADS[:-1] + (
 UNSUPPORTED = {('hv', 'rdtscp'): 'cpuid_80000001_edx27_clear', ('nohv', 'hypercall_ping'): 'no_hypervisor',
                ('hv', 'mem_first_touch_large_page'): 'large_pages_error_1300',
                ('nohv', 'mem_first_touch_large_page'): 'large_pages_error_1300'}
+# check_kind of today's records, as hvbench's table gives it; every other row is 'value'
+CHECK_KIND = {'syscall_nt_query_process': 'failed_units', 'timer_wake_500us': 'failed_units',
+              'hypercall_ping': 'failed_units', 'qpc_read': 'clock', 'rdtsc_lfence': 'clock', 'rdtscp': 'clock'}
 REV = '0123456789ab'                      # invented hvbench revision of the cohort records
 CONFIG_MASK = {'on': 0x80, 'off': 0}      # invented component masks of the cohort records' images, by profile state
 NEW_RUN = dict(windows='10.0.19045', mem_mb={'hv': 2047, 'nohv': 4095}, timer='high_resolution')
@@ -80,7 +83,7 @@ def calibration(spec):
 
 
 def workload_line(arm, index, spec, scale=1.0, new=False):
-    """@new: today's record (errors, calib_units, unsupported rows) instead of the first format."""
+    """@new: today's record (errors, calib_units, check_kind, unsupported rows) instead of the first format."""
     name, unit, ratio, batch_units, hv_ns, nohv_ns, _ = spec
     per_unit = hv_ns if arm == 'hv' else nohv_ns
     if per_unit is None:
@@ -88,7 +91,7 @@ def workload_line(arm, index, spec, scale=1.0, new=False):
                 f'reason={UNSUPPORTED[(arm, name)]}\n')
     ticks, ns, cycles = timed(arm, batch_units, per_unit, scale)
     n = len(per_unit)
-    tail = f' errors=0 calib_units={calibration(spec)}' if new else ''
+    tail = f' errors=0 calib_units={calibration(spec)} check_kind={CHECK_KIND.get(name, "value")}' if new else ''
     return (f'HVBENCH v=1 workload={name} index={index} unit={unit} ratio={ratio} batches={n} '
             f'batch_units={batch_units} units={batch_units * n} capped=0 qpc_ticks={ticks} qpc_hz={QPC_HZ} '
             f'qpc_ns={ticks * 1e9 / QPC_HZ:.0f} tsc_cycles={ticks * GUEST_TSC_PER_TICK[arm]} '

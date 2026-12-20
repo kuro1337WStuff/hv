@@ -83,7 +83,9 @@ are descriptive samples, not evidence of a timing difference.
 
 `hvbench.exe` goes through 28 rows in a fixed order. Their names and units are those of the three figure
 templates (38 ratio rows and 3 rows without a ratio); a template row that is not in the program is
-listed below with the reason. `--only NAME` runs one row.
+listed below with the reason. `--only NAME` runs one row; such a log cannot be validated (its other rows
+are `not_measured`). The one exception is a log without `rows=` in its `HVBENCH_RUN` header (the first
+eight-row format), which names no absent row and so validates with the one row it holds.
 
 Except for the fixed sleep, each row runs with a doubling unit count until one batch takes
 `--target-ms` (40 ms) or reaches the row's cap; that count is then timed for `--batches` (7) batches.
@@ -91,9 +93,25 @@ A batch is timed from one `QueryPerformanceCounter` and RDTSC read immediately b
 immediately after it. The row's value is the median batch time divided by the units of a batch
 (`ns_per_unit_p50`, upper middle for even batch counts); its range in one process is the fastest and
 the slowest batch. Setup and teardown are outside the timed batches and profile window. The first-touch
-rows allocate and release memory per batch, outside the timing but inside the window. `errors=` counts units whose call failed, for
-the rows that can tell, calibration included; a nonzero count fails the run. `calib_units=` is the work
-done during calibration.
+rows allocate and release memory per batch, outside the timing but inside the window. `calib_units=` is
+the work done during calibration.
+
+Every measured line of the table says what its `check=` value is with `check_kind=` (the profile
+reader's own `wire_xprof_read` line has neither field):
+
+| `check_kind` | Rows | `check` is | Must be 0 |
+|---|---|---|---|
+| `value` | the compute, CPUID, memory, processor-number and yield rows, `idle_sleep` | a checksum, a sum or a count of successes | no: any value is legitimate |
+| `failed_units` | the syscall, context-switch, timer, protect, spawn, file and `hypercall_ping` rows | units whose call failed | yes |
+| `clock` | `qpc_read`, `rdtsc_lfence`, `rdtscp` | clock faults: samples lower than their predecessor within one call of the sampling loop (the predecessor restarts in every call, so a step between two batches is not counted by this row; equal samples count as forward) | yes |
+
+For `failed_units` and `clock` rows `errors=` is the sum of the check values of every batch, calibration
+included, and a nonzero value fails the run (`result=FAIL`); for `value` rows it is 0. `check=` covers
+the timed batches only. Logs printed before `check_kind` existed have no such field: the result tools
+treat the three clock rows as `clock` by name and every other row by its `errors=` alone, so a clock row
+with a nonzero `check` is refused in those logs too, even where they say `result=PASS`. In those logs a
+clock row's `check` covers its timed batches only and its `errors=` is 0 by construction, so a clock
+fault during calibration is not visible there.
 
 Rows with a ratio (hv time ÷ no-hv time), in the order the program runs them. "Exits" is what the
 profile pass is expected to show above this hypervisor, stated from its intercepts; it is not a
@@ -302,9 +320,23 @@ python lab\measurement\hvbench_results.py --hv-log hvbench-profile.log --serial 
 python lab\measurement\hvbench_results.py --hv-log hvbench-timing.log --serial serial-timing.log --origin observed
 ```
 
-Exit 0 prints a JSON summary with `"result": "VALID"`, the pass kind and the identity of the run
+Exit 0 prints a JSON summary with `"result": "VALID"`, the pass kind, `measured_rows` (the number of rows
+measured), `unsupported` (each unsupported row with its reason) and the identity of the run
 ([Run identity and provenance](#run-identity-and-provenance)); nothing is written. Exit 3
-prints `REFUSED: <reason>` on stderr; exit 2 is a usage error. The checks: the guest's first and final
+prints `REFUSED: <reason>` on stderr; exit 2 is a usage error.
+
+Every row of a run is in one of five states, and only the first two give a clean verdict:
+
+| State | Meaning |
+|---|---|
+| `measured` | a line with numbers, `errors=0`, and for a `clock` or `failed_units` row `check=0x0` |
+| `unsupported` | `status=unsupported` with its reason (the machine cannot run the row) |
+| `failed` | `status=skipped`, `errors` > 0, or a `clock` or `failed_units` row whose `check` is not 0 |
+| `missing` | absent from the log although the run header counts it (`rows=`), the `HVBENCH_END` line counts more rows than the log holds, or the other arm's log holds it. A log without `rows=` (the first eight-row format) is checked against its END count and the other arm only |
+| `not_measured` | absent because the run did not attempt it: a run made with `--only` goes through one row. Refused; a log without `rows=` names no such row |
+
+A refusal names the first row (in table order) that is `failed`, `missing` or `not_measured`, with its
+state; the workloads CSV carries each row's state in its `state` column. The other checks: the guest's first and final
 exit counts are receipts on that serial log, the final count is followed by the retire, no stop marker
 is present, and for a profile pass every window's rows sum to its exit total, host + guest + serial +
 fast-path cycles equal its elapsed TSC, each workload line has its `HV:XPROF:NOTE` receipt, and the
@@ -549,8 +581,11 @@ does not identify the hypervisor image.
 
 | Reason printed | Meaning |
 |---|---|
-| `<arm> run ended after N workloads, its log holds M` | a workload line is missing from the guest log |
-| `<arm> run reports failed units (errors)` | a row counted calls that failed |
+| `<arm> run: row <name> (index N) failed: ...` | the row was skipped, counted failed units (`errors=`; `K failed unit(s) in its timed batches` for a nonzero `check`), or, for a clock row, counted clock faults (`K clock fault(s) in its timed batches`) |
+| `<arm> run: row <name or index N> missing: ...` | a row the run header counts, the END line counts or the other arm holds has no line in this log |
+| `<arm> run: row <name or index N> not_measured: ...` | a run made with `--only`: it did not attempt the other rows |
+| `line N: clock row <name> claims check_kind=<kind>` | `qpc_read`, `rdtsc_lfence` and `rdtscp` are always `clock` rows |
+| `<arm> run ended after N workloads, its log holds M` | the END line and the log disagree on the number of rows and no absent row can be named |
 | `... needs positive ordered QPC min/p50/max` | the row cannot supply a timing comparison; zero or nonfinite times are not silently omitted |
 | `... QPC statistics disagree with elapsed ticks` | the printed range and p50 cannot produce the measured average |
 | `... unknown workload or wrong unit/ratio` | the row does not match the program and figure units |
@@ -561,7 +596,6 @@ does not identify the hypervisor image.
 | `inputs mix synthetic and observed records` | some inputs carry the `# SYNTHETIC` banner and some do not |
 | `<arm> runs differ in <fact>`, `arms differ in <fact>` | runs of different `hvbench` builds or options, or guests of different shape, are not pooled |
 | `<arm> run of a cohort does not name a clean hvbench revision` | `hvbench.exe` was built outside a checkout or from modified sources (`rev=unknown`, `rev=...-dirty`) |
-| `<arm> run of a cohort is not a full pass` | a run made with `--only` |
 | `<arm> runs do not hold the same measured rows` | the runs of one arm did not go through the same rows |
 | `a cohort needs at least two runs in each arm` | one arm has several runs, the other one |
 | `serial log has no receipt of the hv log's first exit count` | the serial log is from another boot, or the benchmark never started |
@@ -635,9 +669,7 @@ python -B -m unittest test_hvbench_results test_hvbench_figures test_cohort
   exits. Its optional argument is a directory for its logs, which carry the `# SYNTHETIC` banner and
   the workstation's clocks; keep them out of the repository.
 - The Python tests use only `synthetic_hvbench.py` (invented numbers) and, when `HVBENCH_SIM_DIR` is
-  set, the simulator logs. The simulator has no boot, so its serial logs have no `HV:STOCK:RUN` line
-  and the tools refuse them as they are; the test puts the line in front of a temporary copy.
-  `test_hvbench_figures` needs the figure templates named in that file.
+  set, the simulator logs. `test_hvbench_figures` needs the figure templates named in that file.
 
 ## Limits
 
