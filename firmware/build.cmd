@@ -414,10 +414,20 @@ rem                   guest; 2 only writes APIC_BASE with the enable bit
 rem                   cleared and must end in the MSR WRITE REFUSED stop; 3 is
 rem                   the interrupt-shadow blob (EfStiStart), nested page
 rem                   faults of the lazy page owners inside an STI shadow.
+rem   clock-fault     a negative benchmark image, not a board to measure: the
+rem                   board is unchanged and starts at the reset vector, but
+rem                   a guest that reads the TSC in a tight loop gets one
+rem                   value below the one before it, once for every 4096
+rem                   RDTSC exits in a row from one RIP (stock_clock_fault.h,
+rem                   HV_FAULT_CLOCK=1). The first four are logged as
+rem                   HV:FAULT:TSC lines.
 rem smp is per-processor bring-up (stock_smp.h, HV_STOCK_SMP=1), not an output
 rem component; environment HV_STOCK_SMP=1 is +smp. A fixture guest is written
-rem for one processor: the combination is refused.
-rem Refused: an unknown word, a second fixture, +NAME together with -NAME.
+rem for one processor: the combination is refused. The clock fault counts the
+rem exits of one processor and belongs to the board that starts at the reset
+rem vector: it is refused with smp and with a fixture guest.
+rem Refused: an unknown word, a second fixture, a second clock-fault, +NAME
+rem together with -NAME.
 rem
 rem Names. The tag states the configuration, not the command line, so one
 rem configuration has one name and its own object directory:
@@ -425,12 +435,14 @@ rem   debug | release | bench          release with the profile on is bench
 rem   -NAME-on / -NAME-off             each component that differs from that
 rem                                    name's defaults, in the order above
 rem   -event-fixture[-negative|-sti]   the fixture
+rem   -clock-fault                     the clock fault
 rem   -smp1                            per-processor bring-up
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
 rem objects in build\stock-uefi-<tag>\. The image prints the same switches at
 rem boot as its HV:CFG line.
-rem Sets STOCK_MODE, STOCK_TAG, STOCK_FLAGS, STOCK_FIXTURE, STOCK_EXTRA_ASM,
-rem SW_profile and OPT. Exit code 1 with a message on a refused command.
+rem Sets STOCK_MODE, STOCK_TAG, STOCK_FLAGS, STOCK_FIXTURE, STOCK_FAULT,
+rem STOCK_EXTRA_ASM, SW_profile and OPT. Exit code 1 with a message on a
+rem refused command.
 :stock_config
 if /i "%~2"=="debug" set "STOCK_MODE=debug"
 if /i "%~2"=="release" set "STOCK_MODE=release"
@@ -439,6 +451,7 @@ if not defined STOCK_MODE (echo l1-stock-uefi requires debug, release or bench. 
 set "STOCK_COMPONENTS=npt event cpu fwcfg disk boot counters profile"
 for %%c in (%STOCK_COMPONENTS% smp) do set "SW_%%c="
 set "STOCK_FIXTURE_MODE="
+set "STOCK_FAULT="
 :stock_word
 if "%3"=="" goto :stock_resolve
 if "%~3"=="" (echo Unexpected empty stock firmware build argument. & exit /b 1)
@@ -450,6 +463,7 @@ if /i "%WORD%"=="event-fixture" set "FIXTURE_MODE=1"
 if /i "%WORD%"=="event-fixture-negative" set "FIXTURE_MODE=2"
 if /i "%WORD%"=="event-fixture-sti" set "FIXTURE_MODE=3"
 if defined FIXTURE_MODE goto :stock_fixture
+if /i "%WORD%"=="clock-fault" goto :stock_fault
 set "VALUE="
 if "%WORD:~0,1%"=="+" set "VALUE=1"
 if "%WORD:~0,1%"=="-" set "VALUE=0"
@@ -463,11 +477,17 @@ if defined STOCK_FIXTURE (echo Unexpected stock firmware build argument: a secon
 set "STOCK_FIXTURE=%WORD%"
 set "STOCK_FIXTURE_MODE=%FIXTURE_MODE%"
 goto :stock_word
+:stock_fault
+if defined STOCK_FAULT (echo Unexpected stock firmware build argument: a second clock-fault & exit /b 1)
+set "STOCK_FAULT=1"
+goto :stock_word
 :stock_resolve
 if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" (echo HV_STOCK_SMP must be unset, 0 or 1. & exit /b 1)
 if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
 if not defined SW_smp set "SW_smp=0"
 if defined STOCK_FIXTURE if "%SW_smp%"=="1" (echo A fixture guest is not built with per-processor bring-up. & exit /b 1)
+if defined STOCK_FAULT if defined STOCK_FIXTURE (echo The clock fault is not built with a fixture guest. & exit /b 1)
+if defined STOCK_FAULT if "%SW_smp%"=="1" (echo The clock fault is not built with per-processor bring-up. & exit /b 1)
 set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"
 if "%STOCK_DEBUG%"=="0" set "OPT=/O2"
@@ -486,6 +506,10 @@ if defined STOCK_FIXTURE (
   set "STOCK_TAG=%STOCK_TAG%-%STOCK_FIXTURE%"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_EVENT_FIXTURE=%STOCK_FIXTURE_MODE%"
   set "STOCK_EXTRA_ASM= event_guest"
+)
+if defined STOCK_FAULT (
+  set "STOCK_TAG=%STOCK_TAG%-clock-fault"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_CLOCK=1"
 )
 if "%SW_smp%"=="1" (
   set "STOCK_TAG=%STOCK_TAG%-smp1"

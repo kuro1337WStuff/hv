@@ -23,6 +23,9 @@
 #ifdef HV_EVENT_FIXTURE
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
+#if HV_FAULT_CLOCK
+#include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
+#endif
 
 static void stock_observe(const char *label, UINT64 value);
 #if defined(HV_STOCK_UEFI)
@@ -39,6 +42,9 @@ typedef struct {
     UINT64 exitcode, info1, info2, rip, cs_base, rcx;
 #if HV_DBG_COUNTERS
     UINT64 io, cpu, npf;
+#endif
+#if HV_FAULT_CLOCK
+    StockClockFault clock_fault; /* rule state of this run; zero at its start */
 #endif
 } StockRun;
 
@@ -395,13 +401,72 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
     return r;
 }
 
+#if HV_FAULT_CLOCK
+#if HV_STOCK_SMP
+#error stock_uefi.h: HV_FAULT_CLOCK counts the exits of one processor and is not built with HV_STOCK_SMP
+#endif
+/** Serial lines of the clock fault: one for each of the first this many
+ * injections of a run, none after. */
+#define STOCK_CLOCK_FAULT_LINES 4u
+
+/** Clock-fault image only (HV_FAULT_CLOCK, hv_config.h): pass the value
+ * stock_exit_rdtsc has just written through the rule of stock_clock_fault.h
+ * and, on an injection, replace it. RDMSR(10h) does not come here.
+ * @param run   this run. `run->clock_fault` is the rule's state; the run
+ *              starts with it all zero.
+ * @param vmcb  VMCB of the stopped guest. RAX holds the low half of the
+ *              true guest TSC of this exit, upper half clear. RIP is still
+ *              that of the intercepted RDTSC: the dispatcher advances it
+ *              after the handler returns. It is the guest's RIP as the VMCB
+ *              holds it, not a linear address.
+ * @param frame the guest's other registers; RDX holds the high half of
+ *              the true value, upper half clear.
+ * Precondition: stock_wire_stats.exits was incremented once for this exit
+ * and for every other exit of the run, of any kind; it is the rule's exit
+ * number.
+ * Side effects: `run->clock_fault` on every call. On an injection only:
+ * RAX and RDX get the faulted value in the same form, and for the first
+ * STOCK_CLOCK_FAULT_LINES injections of the run one serial line, every
+ * number as 16 hexadecimal digits:
+ *   HV:FAULT:TSC:N=<injections so far>:X=<exit number>:RIP=<guest RIP>
+ *   :V=<value handed out, guest TSC ticks>:P=<value handed out by the
+ *   RDTSC exit before it> */
+static void stock_clock_fault_rdtsc(StockRun *run, UINT8 *vmcb, UINT64 frame[14])
+{
+    StockClockFault *f=&run->clock_fault;
+    volatile UINT64 *rax=stock_cpu_gpr(vmcb,frame,0), *rdx=stock_cpu_gpr(vmcb,frame,2);
+    const UINT64 previous=f->last_value, injected=f->injected, rip=FIELD(UINT64,Rip);
+    UINT64 tsc=*rdx<<32;
+    tsc|=*rax;
+    const UINT64 value=stock_clock_fault_tsc(f,stock_wire_stats.exits,rip,tsc);
+    if (f->injected==injected) return;
+    *rax=(UINT32)value;
+    *rdx=(UINT32)(value>>32);
+    if (f->injected>STOCK_CLOCK_FAULT_LINES) return;
+    stock_uart("HV:FAULT:TSC:N="); stock_uart_hex(f->injected);
+    stock_uart(":X="); stock_uart_hex(stock_wire_stats.exits);
+    stock_uart(":RIP="); stock_uart_hex(rip);
+    stock_uart(":V="); stock_uart_hex(value);
+    stock_uart(":P="); stock_uart_hex(previous);
+    stock_uart("\r\n");
+}
+#endif
+
 /** Sample at the same point as RDMSR(10h), before device work on this
  * exit. The loop stops on "REFERENCE CLOCK" before dispatch on a bad
- * sample. Do not read the outer MSR again or move the board clock here. */
+ * sample. Do not read the outer MSR again or move the board clock here.
+ * In the clock-fault image only (HV_FAULT_CLOCK), the value then passes
+ * through stock_clock_fault_rdtsc. */
 static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     const StockExitCtx *c=context;
+#if HV_FAULT_CLOCK
+    const StockExitResult r=stock_exit_rdtsc(vmcb,frame,&stock_msr_bank,stock_tsc_base(c->run->start_clock,c->run->last_clock));
+    stock_clock_fault_rdtsc(c->run,vmcb,frame);
+    return r;
+#else
     return stock_exit_rdtsc(vmcb,frame,&stock_msr_bank,stock_tsc_base(c->run->start_clock,c->run->last_clock));
+#endif
 }
 
 static StockExitResult stock_handle_cr(void *context, UINT8 *vmcb, UINT64 frame[14])
