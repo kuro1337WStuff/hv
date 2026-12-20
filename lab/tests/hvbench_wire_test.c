@@ -1015,10 +1015,17 @@ int main(int argc, char **argv)
     /* the three sampling clock rows (RDTSCP where this workstation offers it) without a fault, a
      * clean harness chain, no window and so no reference comparison */
     CHECK(count_of(log_text, clean_clock_row) == 2u + !line_of("workload=rdtscp index=7 unit=op ratio=1 status="));
-    /* without the hypervisor both CPUID leaves are read where this workstation lists them */
-    CHECK(in_line(line_of("HVBENCH_RUN v=1 "), " lfence_serializing=") &&
-          !in_line(line_of("HVBENCH_RUN v=1 "), " lfence_serializing=unknown") &&
-          !in_line(line_of("HVBENCH_RUN v=1 "), " tsc_invariant=unknown") && !strstr(log_text, " run_ref_check="));
+    /* without the hypervisor each CPUID leaf is read where this host lists it (Fn8000_0000 EAX at or
+     * above it) and is "unknown" where it does not */
+    {
+        int host_max[4];
+        __cpuid(host_max, (int)0x80000000u);
+        line = line_of("HVBENCH_RUN v=1 ");
+        CHECK(in_line(line, " lfence_serializing=") && in_line(line, " tsc_invariant=") &&
+              in_line(line, " lfence_serializing=unknown") == ((unsigned)host_max[0] < 0x80000021u) &&
+              in_line(line, " tsc_invariant=unknown") == ((unsigned)host_max[0] < 0x80000007u) &&
+              !strstr(log_text, " run_ref_check="));
+    }
     CHECK(in_line(line_of("HVBENCH_END v=1 "), " qpc_backward=0 tsc_backward=0\r\n") && !strstr(log_text, "ref_check="));
     /* the wire row has no counterpart without the hypervisor: reported, not failed, not skipped */
     CHECK(line_of("HVBENCH v=1 workload=hypercall_ping index=26 unit=request ratio=0 status=unsupported "
