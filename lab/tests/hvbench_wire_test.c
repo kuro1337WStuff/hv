@@ -375,6 +375,7 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     memset(&session, 0, sizeof session);
     serial_len = 0; serial[0] = 0; hv_present = present; steal_at = steal; wire_calls = 0;
+    if (present) stock_uart("HV:STOCK:RUN\r\n"); /* what a boot prints on entering its run loop, before any receipt */
     last_count_rcx = 0; accepted_receipts = 0;
     g_log = NULL; g_seq = 0; g_requests = 0; g_wire = WIRE_NOHV; g_fail = 0; g_profile = 0; g_reestablished = 0;
     remove(log_path);

@@ -18,6 +18,11 @@ each row by the bootstrap its card states (hvbench_results.classify: 10000 resam
 runs, fixed seed, so the same logs always give the same classes). Figure 9 then shows the
 median over the profile runs.
 
+--provenance FILE (one per pair, in the order of the logs) and --require-provenance are those
+of hvbench_results.py: the files are checked against the runs of every loaded pass before a
+figure is written and embedded in the manifests. One card line of Figure 8 says whether a
+provenance file was recorded; Figures 7 and 9 have no line for it.
+
 The templates are matched literally. A template whose SHA-256 is not the one this table was
 written against, or a line that is not found exactly once, stops the fill: the replacement
 table has to be re-derived, not guessed.
@@ -499,8 +504,9 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
               f'<text class="t0" x="30" y="143.5" style="font-size:11.5px">Runs: {n} (one boot each, one process)</text>'
               if cohort else
               '<text class="t0" x="30" y="143.5" style="font-size:11.5px">Runs: 1 (one boot, one process)</text>')
-    t.line('Fresh restore per run; per-run p50 per row', 'Per-run p50 per row; restores not recorded' if cohort else
-           'Batch p50 only; restores not recorded', CARD_CHARS)
+    # the restore receipt is part of a provenance file (hvbench_results.check_provenance); without one nothing states it
+    t.line('Fresh restore per run; per-run p50 per row', ('Per-run p50 per row; ' if cohort else 'Batch p50 only; ') +
+           ('provenance recorded' if data['provenance'] else 'provenance not recorded'), CARD_CHARS)
     t.line('Type-1 target: bare metal; nested is dev-only', 'NESTED under VMware: a development check', CARD_CHARS)
     t.line('Earlier-package comparison: none', PROFILE_LINES[data['profile']], CARD_CHARS)
     t.line('Native group (no AMD runs recorded)', f'No-hv group ({m} runs, VMware guest)' if cohort else
@@ -795,6 +801,10 @@ def main():
     parser.add_argument('--timing-serial', action='append', help='serial log of that boot')
     parser.add_argument('--timing-label', help='run (or cohort) directory name of the timing boots')
     parser.add_argument('--timing-hv-index', type=int)
+    parser.add_argument('--provenance', action='append',
+                        help='provenance file of a pair (lab/measurement/README.md, "Provenance file"); repeat for a '
+                             'cohort: the n-th file goes with the n-th log of every arm')
+    parser.add_argument('--require-provenance', action='store_true', help='refuse to fill without --provenance')
     args = parser.parse_args()
     require(len(args.hv_log) == len(args.serial), 'every --hv-log needs its own --serial')
     data = results.load_cohort(zip(args.hv_log, args.serial), args.nohv_log, args.origin, args.hv_index, args.nohv_index)
@@ -806,6 +816,8 @@ def main():
                 '--timing-hv-log needs its own --timing-serial each, and --timing-label')
         timing = results.load_cohort(zip(args.timing_hv_log, args.timing_serial), args.nohv_log, args.origin,
                                      args.timing_hv_index, args.nohv_index)
+        results.check_passes(data, timing)  # one profile pass and one timing pass before a file is matched to them
+    results.record_provenance(args.provenance, args.require_provenance, data, *((timing,) if timing else ()))
     paths = fill_all(data, args.template_dir, args.out_dir, args.hv_label, args.nohv_label, timing, args.timing_label)
     results.write_outputs(data, args.out_dir)
     if timing:
