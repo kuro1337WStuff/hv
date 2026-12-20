@@ -439,35 +439,48 @@ class TestRowStates(unittest.TestCase):
         older = self.edited(hv, lambda t: re.sub(r' check_kind=\S+', '', cpuid(t)))  # before check_kind existed
         self.assertEqual(results.validate(older, serial, 'synthetic')['summary']['result'], 'VALID')
 
-    def test_a_clock_fault_is_refused_even_in_a_complete_passing_log(self):
-        clock = lambda t: re.sub(r'(workload=rdtsc_lfence .*?) check=0x0', r'\1 check=0x3', t)
-        refusal = r'hv run: row rdtsc_lfence \(index 6\) failed: 3 clock fault\(s\) in its timed batches \(check=0x3\)$'
-        # the first record format: no errors, no check_kind; the run says result=PASS
-        timing = self.edited(TIMING_HV, clock)
-        self.assertIn('result=PASS', timing.read_text(encoding='utf-8'))
-        with self.assertRaisesRegex(ValueError, refusal):
-            results.validate(timing, TIMING_SERIAL, 'synthetic')
-        with self.assertRaisesRegex(ValueError, refusal):
-            results.validate(self.edited(HV, clock), SERIAL, 'synthetic')
+    CLOCK_INDEX = dict(qpc_read=5, rdtsc_lfence=6, rdtscp=7)  # rows of the cohort table
+
+    def check_row(self, name, edit):
+        """Validate today's cohort records with @edit applied to the run that measures clock row @name:
+        the timing-pass hv run, or the first no-hv run for rdtscp (the hv arm has no RDTSCP).
+        Returns the arm whose run was edited."""
+        if name == 'rdtscp':
+            results.load_cohort(COHORT_TIMING, [self.edited(COHORT_NOHV[0], edit), COHORT_NOHV[1]], 'synthetic')
+            return 'nohv'
         hv, serial = COHORT_TIMING[0]
-        with self.assertRaisesRegex(ValueError, refusal):  # today's format, errors=0 as a contradicting claim
-            results.validate(self.edited(hv, clock), serial, 'synthetic')
-        with self.assertRaisesRegex(ValueError, refusal):  # a log printed between the two formats
-            results.validate(self.edited(hv, lambda t: re.sub(r' check_kind=\S+', '', clock(t))), serial, 'synthetic')
-        qpc = lambda t: re.sub(r'(workload=qpc_read .*?) check=0x0', r'\1 check=0x1', t)
-        with self.assertRaisesRegex(ValueError, r'hv run: row qpc_read \(index 5\) failed: 1 clock fault'):
-            results.validate(self.edited(TIMING_HV, qpc), TIMING_SERIAL, 'synthetic')
-        with self.assertRaisesRegex(ValueError, r'nohv run: row rdtscp \(index 7\) failed: 1 clock fault'):
-            results.load_cohort(COHORT_TIMING, [self.edited(COHORT_NOHV[0], lambda t: re.sub(
-                r'(workload=rdtscp .*?) check=0x0', r'\1 check=0x1', t)), COHORT_NOHV[1]], 'synthetic')
+        results.validate(self.edited(hv, edit), serial, 'synthetic')
+        return 'hv'
+
+    def test_a_clock_fault_is_refused_even_in_a_complete_passing_log(self):
+        clock = lambda name: lambda t: re.sub(rf'(workload={name} .*?) check=0x0', r'\1 check=0x3', t)
+        refusal = r'run: row {} \(index {}\) failed: 3 clock fault\(s\) in its timed batches \(check=0x3\)$'
+        # the first record format: no errors, no check_kind; the run says result=PASS
+        for name in ('qpc_read', 'rdtsc_lfence'):
+            timing = self.edited(TIMING_HV, clock(name))
+            self.assertIn('result=PASS', timing.read_text(encoding='utf-8'))
+            with self.subTest(name=name, log='first format'), \
+                    self.assertRaisesRegex(ValueError, 'hv ' + refusal.format(name, self.CLOCK_INDEX[name])):
+                results.validate(timing, TIMING_SERIAL, 'synthetic')
+        for name, index in self.CLOCK_INDEX.items():
+            for stripped in (False, True):  # today's format (errors=0 contradicts it), and check_kind stripped
+                edit = (lambda n, s: lambda t: re.sub(r' check_kind=\S+', '', clock(n)(t)) if s else clock(n)(t))(
+                    name, stripped)
+                with self.subTest(name=name, stripped=stripped), \
+                        self.assertRaisesRegex(ValueError, refusal.format(name, index)):
+                    self.check_row(name, edit)
 
     def test_a_clock_row_cannot_claim_another_kind(self):
+        for name in self.CLOCK_INDEX:
+            for kind in ('value', 'failed_units'):
+                with self.subTest(name=name, kind=kind), self.assertRaisesRegex(
+                        ValueError, rf'line \d+: clock row {name} claims check_kind={kind}$'):
+                    self.check_row(name, lambda t: re.sub(rf'(workload={name} .*) check_kind=clock',
+                                                          rf'\1 check_kind={kind}', t))
+            # the same line without the claim is a clock row by name, and valid while its check is 0
+            with self.subTest(name=name, stripped=True):
+                self.check_row(name, lambda t: re.sub(rf'(workload={name} .*) check_kind=clock', r'\1', t))
         hv, serial = COHORT_TIMING[0]
-        for kind in ('value', 'failed_units'):
-            with self.subTest(kind=kind), self.assertRaisesRegex(
-                    ValueError, rf'line \d+: clock row rdtsc_lfence claims check_kind={kind}$'):
-                results.validate(self.edited(hv, lambda t: re.sub(
-                    r'(workload=rdtsc_lfence .*) check_kind=clock', rf'\1 check_kind={kind}', t)), serial, 'synthetic')
         with self.assertRaisesRegex(ValueError, "unknown check_kind 'checksum'"):
             results.validate(self.edited(hv, lambda t: t.replace('check_kind=value', 'check_kind=checksum', 1)),
                              serial, 'synthetic')
@@ -486,6 +499,11 @@ class TestRowStates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'hv run: row syscall_nt_query_process \(index 4\) failed: errors=4 '
                                                 r'\(units whose call failed, calibration included\)$'):
             results.validate(self.edited(hv, failed_units), serial, 'synthetic')
+        # a failed_units row whose check counts failed units, even while it claims errors=0
+        failed_check = lambda t: re.sub(r'(workload=syscall_nt_query_process .*?) check=0x0', r'\1 check=0x2', t)
+        with self.assertRaisesRegex(ValueError, r'hv run: row syscall_nt_query_process \(index 4\) failed: 2 failed '
+                                                r'unit\(s\) in its timed batches \(check=0x2\)$'):
+            results.validate(self.edited(hv, failed_check), serial, 'synthetic')
         # a clock fault seen only while calibrating: check 0, errors 1
         calibration = lambda t: re.sub(r'(workload=rdtsc_lfence .*?) errors=0', r'\1 errors=1', t)
         with self.assertRaisesRegex(ValueError, r'hv run: row rdtsc_lfence \(index 6\) failed: errors=1 '
@@ -838,10 +856,17 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertEqual(unavailable['summary']['hv_profile'], 'unavailable')
         self.assertTrue(all(w['check_kind'] in results.CHECK_KINDS for w in data['hv']['workloads']
                             if w['workload'] != 'wire_xprof_read'))
-        # the real program, its guest TSC stepping back once inside a timed rdtsc_lfence batch
+        # The real hvbench.c with one sample of the simulator's rdtsc_lfence loop below its predecessor, in a
+        # timed batch and in a calibration call. The simulator replaces the assembly loops and computes the
+        # backward count itself: the compare in hvbench.asm is run by no host test, only by a boot of the
+        # firmware's clock-fault image (build word clock-fault, firmware/stock_clock_fault.h).
         with self.assertRaisesRegex(ValueError, r'hv run: row rdtsc_lfence \(index 6\) failed: 1 clock fault\(s\) '
                                                 r'in its timed batches \(check=0x1\); errors=1 \(clock faults'):
             results.validate(sim / 'hvbench-sim-hv-tsc-back.txt', sim / 'hvbench-sim-serial-tsc-back.txt', 'synthetic')
+        with self.assertRaisesRegex(ValueError, r'hv run: row rdtsc_lfence \(index 6\) failed: errors=1 \(clock '
+                                                r'faults, calibration included\)$'):
+            results.validate(sim / 'hvbench-sim-hv-tsc-calibration.txt', sim / 'hvbench-sim-serial-tsc-calibration.txt',
+                             'synthetic')
 
 
 if __name__ == '__main__':

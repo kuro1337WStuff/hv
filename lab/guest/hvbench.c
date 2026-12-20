@@ -733,9 +733,12 @@ static __declspec(noinline) UINT64 work_ping(UINT64 requests)
 /** What the check value of a row is; printed as check_kind=<name>.
  * CHECK_VALUE: informational (a checksum, a sum, a count of successes); any
  * value is legitimate and none fails the run. CHECK_FAILED_UNITS: units whose
- * call failed. CHECK_CLOCK: clock faults of a clock row (samples lower than
- * their predecessor). For the last two every nonzero check of any batch,
- * calibration included, is added to errors= and fails the run. */
+ * call failed. CHECK_CLOCK: clock faults of a clock row: samples lower than
+ * their predecessor within one call of the sampling loop. The predecessor
+ * restarts in every call, so a step between two batches is not counted by
+ * the row; equal samples count as forward. For the last two every nonzero
+ * check of any batch, calibration included, is added to errors= and fails
+ * the run. */
 enum { CHECK_VALUE, CHECK_FAILED_UNITS, CHECK_CLOCK };
 static const char *const check_kind_names[] = { "value", "failed_units", "clock" };
 
