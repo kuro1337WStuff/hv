@@ -192,9 +192,11 @@ def measured(arm, table):
 
 
 def end_line(arm, profile, requests, exits_end, table=WORKLOADS, scale=1.0, new=False):
-    """@new: today's record, with the harness clock chain."""
+    """@new: today's record, with the harness clock chain and the outer TSC span around the run's QPC
+    span (invented: one QPC tick's worth of TSC on each side)."""
     ticks = sum(timed(arm, s[3], s[4] if arm == 'hv' else s[5], scale)[0] for _, s in measured(arm, table))
-    chain = f' clock_reads={CLOCK_READS} qpc_backward=0 tsc_backward=0' if new else ''
+    chain = (f' run_tsc_outer={(ticks + 2) * GUEST_TSC_PER_TICK[arm]} clock_reads={CLOCK_READS} qpc_backward=0 '
+             f'tsc_backward=0' if new else '')
     return (f'HVBENCH_END v=1 result=PASS arm={arm} profile={profile} workloads={len(table)} '
             f'wire_requests={requests} hv_exits_end={exits_end} run_qpc_ns={ticks * 1e9 / QPC_HZ:.0f} '
             f'run_tsc_cycles={ticks * GUEST_TSC_PER_TICK[arm]} tsc_hz_est={GUEST_TSC_PER_TICK[arm] * QPC_HZ:.0f}'

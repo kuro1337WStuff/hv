@@ -101,6 +101,11 @@ static BOOL WINAPI sim_qpc(LARGE_INTEGER *out)
     if (cross_skew == 3 && GetCurrentThreadId() != main_thread) out->QuadPart -= 10000000;
     return TRUE;
 }
+static UINT64 g_clock_reads; /* hvbench.c's count of harness reads (a tentative definition of the same object) */
+/* run_gap_ms: the harness QPC read that follows the program's first harness read (in a run without
+ * windows, the run's first QPC read, after its outer TSC read) sleeps this long after taking its value, so
+ * the run's QPC span holds a gap that its inner TSC span does not and its outer TSC span does. */
+static DWORD run_gap_ms;
 /* A harness QPC read: it ends a call of the sampling loop */
 static BOOL WINAPI sim_harness_qpc(LARGE_INTEGER *out)
 {
@@ -110,7 +115,9 @@ static BOOL WINAPI sim_harness_qpc(LARGE_INTEGER *out)
         qpc_call_samples = 0;
         qpc_frozen = 0;
     }
-    return sim_qpc(out);
+    sim_qpc(out);
+    if (run_gap_ms && g_clock_reads == 1) { Sleep(run_gap_ms); run_gap_ms = 0; }
+    return TRUE;
 }
 static void qpc_slow_start(void) { qpc_slow_from = real_qpc(); qpc_slow = 1; }
 static void qpc_slow_stop(void)
@@ -304,18 +311,25 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
     *out_r10 = r10;
     return rax;
 }
+/* qpc_lag_in_batch: during the first timed batch of the first row that calls this loop (cpuid_leaf0: the
+ * first call whose count repeats the previous call's; calibration doubles the count), the simulated guest
+ * QPC loses 5 % of the call's duration while the TSC runs on; no clock row, so no sample sees it. */
+static int qpc_lag_in_batch;
+static UINT64 cpuid_previous_count;
 UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count)
 {
-    UINT64 i;
+    UINT64 i, result = count * (leaf + 6u);
+    LONGLONG start = real_qpc();
+    int lag = qpc_lag_in_batch && count == cpuid_previous_count;
+    cpuid_previous_count = count;
     if (hv_present) for (i = 0; i < count; ++i) { exit_begin(0x72); exit_end(); }
     else {
         /* A no-op control rounded down to 0.000 ns per unit. Execute each real instruction. */
         int regs[4];
-        UINT64 sum = 0;
-        for (i = 0; i < count; ++i) { __cpuid(regs, (int)leaf); sum += (unsigned)regs[0]; }
-        return sum;
+        for (result = 0, i = 0; i < count; ++i) { __cpuid(regs, (int)leaf); result += (unsigned)regs[0]; }
     }
-    return count * (leaf + 6u);
+    if (lag) { qpc_slow_base += (real_qpc() - start) * 5 / 100; qpc_lag_in_batch = 0; }
+    return result;
 }
 /* Replaces the assembly loop with its contract, with and without the simulated hypervisor: RAX = samples
  * lower than their predecessor in this call, computed here, not by the compare in hvbench.asm;
@@ -665,8 +679,9 @@ int main(int argc, char **argv)
     CHECK(in_line(line_of("HVBENCH_RUN v=1 "), " clock_proof=1 lfence_serializing=unknown tsc_invariant=0\r\n") &&
           cpuid_beyond_max == 0);
     line = line_of("HVBENCH_END v=1 ");
-    CHECK(field(line, "clock_reads", &v) && v >= 4u * 3u * measured + 8u * measured + 16u &&
+    CHECK(field(line, "clock_reads", &v) && v >= 4u * 3u * measured + 8u * measured + 18u &&
           in_line(line, " qpc_backward=0 tsc_backward=0\r\n"));
+    CHECK(field(line, "run_tsc_cycles", &cycles) && field(line, "run_tsc_outer", &v) && v >= cycles);
     CHECK(count_of(log_text, " ref_check=ok ") == measured && !strstr(log_text, " ref_check=slow") &&
           !strstr(log_text, " ref_check=fast") && count_of(log_text, " ref_slack_ns=") == measured);
     /* the whole run against the reference, from the LATCH_TOTAL of __at_start__ to that of __at_end__ */
@@ -912,6 +927,26 @@ int main(int argc, char **argv)
     CHECK(accepted_receipts == pings + 4 && last_count_rcx == stock_wire_pack(HV_WIRE_SLOT_DIAG, (UINT32)pings + 2, 0) &&
           !session.valid);
     CHECK(retire_after_end);
+
+    /* ---- the guest QPC loses 5 % of one timed cpuid_leaf0 batch while the TSC runs: no check of the
+     *      program sees it (no clock row, no window in this pass), so the run passes; the result tools
+     *      refuse the row (its QPC span is shorter than its TSC span allows) ---- */
+    qpc_lag_in_batch = 1; cpuid_previous_count = 0;
+    CHECK(run_bench(log_path, 1, 0, "--no-profile") == 0);
+    CHECK(!qpc_lag_in_batch && line_of("HVBENCH_END v=1 result=PASS arm=hv profile=off "));
+    CHECK(save(fixtures, "hvbench-sim-hv-qpc-lag.txt", log_text) &&
+          save(fixtures, "hvbench-sim-serial-qpc-lag.txt", serial));
+
+    /* ---- 200 ms between the run's first QPC read and its inner TSC read: the outer TSC span holds
+     *      them, the inner one does not; the result tools accept the run (they bound the clocks'
+     *      ratio with the outer span) ---- */
+    run_gap_ms = 200;
+    CHECK(run_bench(log_path, 1, 0, "--no-profile") == 0);
+    line = line_of("HVBENCH_END v=1 result=PASS arm=hv profile=off ");
+    CHECK(!run_gap_ms && field(line, "run_tsc_cycles", &cycles) && field(line, "run_tsc_outer", &v) &&
+          field(line, "tsc_hz_est", &host) && v - cycles > host / 10); /* at least 100 ms of TSC between them */
+    CHECK(save(fixtures, "hvbench-sim-hv-run-gap.txt", log_text) &&
+          save(fixtures, "hvbench-sim-serial-run-gap.txt", serial));
 
     /* ---- one ping is refused twice (the request and its retry): that row reports the failed
      *      unit and the run is a FAIL, not a row with a smaller count ---- */

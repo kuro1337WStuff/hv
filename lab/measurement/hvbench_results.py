@@ -66,7 +66,8 @@ CLOCK_ROWS = SAMPLED_CLOCK_ROWS + ('tsc_cross_lp_monotonic',)  # check = clock f
 # field below; a log without it is read under the earlier rules and its summary says so.
 CLOCK_PROOF = 1
 CLOCK_FAULTS = ('clock_backward', 'clock_early', 'clock_late', 'clock_stalled')  # of a sampled clock row
-CHAIN_FIELDS = ('clock_reads', 'qpc_backward', 'tsc_backward', 'run_qpc_ns', 'run_tsc_cycles')  # HVBENCH_END
+# HVBENCH_END; the first four exist only in a log with the marker
+CHAIN_FIELDS = ('clock_reads', 'qpc_backward', 'tsc_backward', 'run_tsc_outer', 'run_qpc_ns', 'run_tsc_cycles')
 GUEST_WINDOW_FIELDS = ('guest_qpc_span', 'guest_qpc_mark', 'guest_qpc_latch', 'guest_tsc_span', 'guest_tsc_inner',
                        'tsc_per_ref', 'ref_check', 'ref_slack_ns', 'ref_slack_frac')  # a delta window with status=ok
 RUN_REF_FIELDS = ('run_guest_qpc_span', 'run_guest_qpc_start', 'run_guest_qpc_end', 'run_ref_100ns', 'run_ref_check',
@@ -75,7 +76,7 @@ ORDER_FIELDS = ('lfence_serializing', 'tsc_invariant')  # HVBENCH_RUN: CPUID fac
 ORDER_VALUES = ('0', '1', 'unknown')
 # every field that only a log with the marker may carry (END's tsc_backward shares its name with a window field)
 PROOF_ONLY = {'HVBENCH_RUN': ORDER_FIELDS, 'HVBENCH': CLOCK_FAULTS, 'HVBENCH_XPROF': GUEST_WINDOW_FIELDS + RUN_REF_FIELDS,
-              'HVBENCH_END': CHAIN_FIELDS[:3]}
+              'HVBENCH_END': CHAIN_FIELDS[:4]}
 REF_CHECKS = ('ok', 'slow', 'fast')
 REF_HZ = 10_000_000  # the hypervisor's reference clock counts 100 ns units (ref_100ns)
 # row_states(): a clean verdict needs every row measured or unsupported
@@ -608,6 +609,39 @@ def check_reference(name, printed, span, opening, closing, ref, qpc_hz, slack_ns
     return slack, slack / (ref * 100)
 
 
+def check_row_spans(run, arm):
+    """Refuse a measured row whose QPC span is shorter than its TSC span allows (README "Clock checks", 5).
+    A batch reads QPC, TSC, the work, TSC, QPC, each TSC read fenced by LFENCE on both sides, so its TSC
+    interval lies inside its QPC interval; the run reads TSC, QPC, ..., QPC, TSC, so its QPC interval
+    lies inside its outer TSC interval (run_tsc_outer). A difference of two reads is within one tick of
+    the true span. With r = QPC ticks per TSC tick, constant over the run:
+      run:  r > (P - 1) / (S + 1) = r_low, P the run's QPC ticks, S = run_tsc_outer;
+      batch: q_i > r * (t_i - 1) - 1, so over the row's n timed batches qpc_ticks > r * (tsc_cycles - n) - n.
+    The row is refused when qpc_ticks <= r_low * (tsc_cycles - n) - n (exact integer arithmetic). P is
+    recovered from run_qpc_ns (printed rounded to 1 ns) as the smallest tick count it allows. Returns
+    (rows compared, the row with the least margin and that margin in QPC ticks)."""
+    end, hz = run['end'], run['run']['qpc_hz']
+    outer = end['run_tsc_outer']
+    require(outer >= end['run_tsc_cycles'],
+            f'{arm} run: run_tsc_outer={outer} is below run_tsc_cycles={end["run_tsc_cycles"]}: the outer TSC '
+            f'reads do not contain the inner ones')
+    run_qpc = -(-(round(end['run_qpc_ns']) - 1) * hz // 10**9)  # ceil: the fewest ticks run_qpc_ns can stand for
+    compared, tightest = 0, None
+    for w in table_rows(run):
+        if 'status' in w:
+            continue
+        n, q, t = w['batches'], w['qpc_ticks'], w['tsc_cycles']
+        least = Fraction((run_qpc - 1) * (t - n), outer + 1) - n  # qpc_ticks must exceed this
+        require(q > least,
+                f'{arm} run: row {w["workload"]} (index {w["index"]}): its QPC span is shorter than its TSC span '
+                f'allows (qpc_ticks={q} over {n} timed batch(es) must exceed {float(least):.1f} = r_low x '
+                f'(tsc_cycles {t} - {n}) - {n}, r_low = (run QPC ticks {run_qpc} - 1) / (run_tsc_outer {outer} + 1))')
+        compared += 1
+        if tightest is None or q - least < tightest[1]:
+            tightest = (w['workload'], q - least)
+    return compared, tightest
+
+
 def check_clock_proof(run, arm):
     """The clock proof of a run whose HVBENCH_RUN carries clock_proof=1; None for an earlier log, which
     has none. Refused: a harness read of QPC or TSC below the previous harness read of the same clock
@@ -618,8 +652,9 @@ def check_clock_proof(run, arm):
     rate that is not constant: each window bounds the guest TSC ticks per reference unit to
       [(guest_tsc_inner - 1) / (ref + 1), (guest_tsc_span + 1) / (ref - 1)]
     (the inner bracket lies within the reference span, the outer one contains it), and the run is
-    refused when no one rate lies in every window's interval. lfence_serializing and tsc_invariant are
-    carried into the summary and not judged. Returns the summary facts."""
+    refused when no one rate lies in every window's interval. Then every measured row's QPC span
+    against its TSC span (check_row_spans). lfence_serializing and tsc_invariant are carried into the
+    summary and not judged. Returns the summary facts."""
     header, end = run['run'], run['end']
     if 'clock_proof' not in header:
         return None
@@ -631,7 +666,7 @@ def check_clock_proof(run, arm):
             f'run_tsc_cycles={end["run_tsc_cycles"]})')
     profile = header['profile'] == 'on'  # only a profile pass has windows to compare (check_hv refuses others)
     deltas = [w for w in run['windows'] if profile and w['window'] == 'delta' and w['status'] == 'ok']
-    implied = 4 + 4 * sum(w['batches'] for w in table_rows(run) if 'batches' in w)
+    implied = 6 + 4 * sum(w['batches'] for w in table_rows(run) if 'batches' in w)  # the run: three at each end
     if profile:
         implied += 4 + 8 * len(deltas) + 8  # the profile reader's interval; two brackets per window; two LATCH_TOTAL
     require(end['clock_reads'] >= implied,
@@ -669,11 +704,15 @@ def check_clock_proof(run, arm):
                                 end_window['run_ref_100ns'], qpc_hz, end_window['run_ref_slack_ns'],
                                 end_window['run_ref_slack_frac'])
         whole = dict(ref_100ns=end_window['run_ref_100ns'], slack_ns=round(slack[0]), slack_frac=slack[1])
+    spans, tightest = check_row_spans(run, arm)  # after the windows: a window names a slow QPC more precisely
     return dict(recorded=True, harness_clock_reads=end['clock_reads'], windows_compared=len(deltas),
                 tsc_per_ref=[float(low[0]), float(high[0])] if low else None,
                 widest_window_slack=dict(window=widest[0], slack_ns=round(widest[1]), slack_frac=widest[2])
                 if widest else None,
-                whole_run=whole, **{k: header[k] for k in ORDER_FIELDS})
+                whole_run=whole, rows_qpc_against_tsc=dict(
+                    rows=spans, tightest=tightest and tightest[0],
+                    margin_qpc_ticks=tightest and round(float(tightest[1]), 1)),
+                **{k: header[k] for k in ORDER_FIELDS})
 
 
 def check_run(run, arm):

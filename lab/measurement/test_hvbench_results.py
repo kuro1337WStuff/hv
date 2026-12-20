@@ -4,9 +4,11 @@ not any machine. Set HVBENCH_SIM_DIR to a directory written by
 import atexit
 import contextlib
 import csv
+from fractions import Fraction
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -50,7 +52,7 @@ def unmarked(text, check_kind=False):
                   r'guest_qpc_span|guest_qpc_mark|guest_qpc_latch|guest_tsc_span|guest_tsc_inner|tsc_per_ref|'
                   r'ref_check|ref_slack_ns|ref_slack_frac|run_guest_qpc_span|run_guest_qpc_start|run_guest_qpc_end|'
                   r'run_ref_100ns|run_ref_check|run_ref_slack_ns|run_ref_slack_frac|lfence_serializing|'
-                  r'tsc_invariant)=\S+', '', text)
+                  r'tsc_invariant|run_tsc_outer)=\S+', '', text)
     if not check_kind:
         text = re.sub(r' check_kind=\S+', '', text)
     return re.sub(r'(HVBENCH_END .*) tsc_backward=\S+', r'\1', text)
@@ -392,7 +394,8 @@ class TestCohort(unittest.TestCase):
         self.refused('the same hv log is given twice', hv=[COHORT_HV[0], (COHORT_HV[0][0], COHORT_HV[1][1])])
         def quick_sleep(text):
             return re.sub(r'workload=idle_sleep .*', lambda m: m[0].replace('units=1000', 'units=100')
-                          .replace('qpc_ticks=10001000', 'qpc_ticks=1000100').replace('qpc_ns=1000100000', 'qpc_ns=100010000'),
+                          .replace('qpc_ticks=10001000', 'qpc_ticks=1000100').replace('qpc_ns=1000100000', 'qpc_ns=100010000')
+                          .replace('tsc_cycles=3000300000', 'tsc_cycles=300030000'),
                           text)
         self.refused('same measured rows', nohv=control(quick_sleep))
         self.refused('same ratio workloads', nohv=[self.edited(p, quick_sleep) for p in COHORT_NOHV])
@@ -736,10 +739,39 @@ class TestClockProof(unittest.TestCase):
                 ' qpc_backward=0', ' qpc_backward=1')), COHORT_NOHV[1]], 'synthetic')
         self.refused(r'^hv run: a clock did not advance across the run \(run_qpc_ns=\d+, run_tsc_cycles=0\)$',
                      lambda t: re.sub(r'run_tsc_cycles=\d+', 'run_tsc_cycles=0', t), COHORT_TIMING[0])
-        # 10 measured rows of 3 batches and idle_sleep's one, 4 reads each, the run's 4; 11 windows of 8, the reader's
+        # 10 measured rows of 3 batches and idle_sleep's one, 4 reads each, the run's 6; 11 windows of 8, the reader's
         # 4, two LATCH_TOTAL brackets of 4
-        self.refused(r'^hv run: clock_reads=99 is below the 228 harness reads its batches and windows imply$',
+        self.refused(r'^hv run: clock_reads=99 is below the 230 harness reads its batches and windows imply$',
                      lambda t: t.replace(f'clock_reads={synthetic_hvbench.CLOCK_READS}', 'clock_reads=99'))
+
+    def test_no_row_has_a_qpc_span_shorter_than_its_tsc_span_allows(self):
+        pair = COHORT_TIMING[0]
+        text = pair[0].read_text(encoding='utf-8')
+        end = dict(f.split('=', 1) for f in re.search(r'HVBENCH_END v=1 (.*)', text)[1].split())
+        row = dict(f.split('=', 1) for f in re.search(r'HVBENCH v=1 (workload=cpuid_leaf0 .*)', text)[1].split())
+        hz, n, q, t = (int(row[k]) for k in ('qpc_hz', 'batches', 'qpc_ticks', 'tsc_cycles'))
+        outer, run_ns = int(end['run_tsc_outer']), int(end['run_qpc_ns'])
+        run_qpc = math.ceil(Fraction((run_ns - 1) * hz, 10**9))  # the fewest ticks the printed ns allow
+        # the fewest TSC cycles the bound refuses with this row's QPC span: (q + n)(S + 1) <= (P - 1)(t - n)
+        edge = n + math.ceil(Fraction((q + n) * (outer + 1), run_qpc - 1))
+
+        def tsc(cycles):  # the row's TSC span set to @cycles (its QPC span, and so its printed times, stay)
+            return lambda s: re.sub(r'(workload=cpuid_leaf0 .*) tsc_cycles=\d+ ', rf'\1 tsc_cycles={cycles} ', s)
+        refusal = r'^hv run: row cpuid_leaf0 \(index 1\): its QPC span is shorter than its TSC span allows '
+        # the QPC stood still for 5 % of one 40 ms batch (2 ms) while the TSC ran: the TSC span is 2 ms longer
+        lag = round(Fraction(t, q) * hz // 500)
+        self.refused(refusal + rf'\(qpc_ticks={q} over 3 timed batch\(es\) must exceed ', tsc(t + lag), pair)
+        # the edge: the fewest cycles the bound refuses, and one cycle fewer
+        self.refused(refusal, tsc(edge), pair)
+        self.assertEqual(results.validate(self.edited(pair[0], tsc(edge - 1)), pair[1], 'synthetic')['summary']
+                         ['result'], 'VALID')
+        # the invented run's tolerance: n ticks, n cycles and the run's two outer ticks, a few QPC ticks' worth
+        self.assertLess(edge - t, 10 * Fraction(t, q))
+        # the outer reads must contain the inner ones
+        self.refused(r'^hv run: run_tsc_outer=1 is below run_tsc_cycles=\d+: the outer TSC reads do not contain',
+                     lambda s: s.replace(f'run_tsc_outer={outer}', 'run_tsc_outer=1'), pair)
+        rows = results.validate(*pair, 'synthetic')['summary']['clock_proof']['rows_qpc_against_tsc']
+        self.assertEqual((rows['rows'], rows['tightest'] is not None), (11, True))
 
     def test_the_guest_qpc_keeps_pace_with_the_hypervisor_reference(self):
         def slow(f):  # 3 % short of the reference span
@@ -1232,7 +1264,26 @@ class TestHvbenchResults(unittest.TestCase):
                             if w['workload'] != 'wire_xprof_read'))
         proof = results.validate(sim / 'hvbench-sim-hv.txt', sim / 'hvbench-sim-serial.txt', 'synthetic')['summary']
         self.assertEqual(proof['clock_proof']['windows_compared'], proof['measured_rows'])
+        self.assertEqual(proof['clock_proof']['rows_qpc_against_tsc']['rows'], proof['measured_rows'])
         self.assertEqual(timing['hv']['run']['clock_proof'], 1)
+        # The guest QPC lost 5 % of one timed cpuid_leaf0 batch while the TSC ran: the program's own checks
+        # pass (no clock row, no window in a timing pass); the row's spans do not.
+        lag = sim / 'hvbench-sim-hv-qpc-lag.txt'
+        self.assertIn('HVBENCH_END v=1 result=PASS ', lag.read_text(encoding='utf-8'))
+        with self.assertRaisesRegex(ValueError, r'^hv run: row cpuid_leaf0 \(index 1\): its QPC span is shorter than '
+                                                r'its TSC span allows'):
+            results.validate(lag, sim / 'hvbench-sim-serial-qpc-lag.txt', 'synthetic')
+        # 200 ms between the run's first QPC read and its inner TSC read: within the outer TSC span, accepted;
+        # bounded with the inner span instead, the same run's rows would be refused
+        gap = sim / 'hvbench-sim-hv-run-gap.txt'
+        self.assertEqual(results.validate(gap, sim / 'hvbench-sim-serial-run-gap.txt', 'synthetic')['summary']
+                         ['result'], 'VALID')
+        inner = Path(self.tmp.name) / 'run-gap-inner.txt'
+        inner.write_text(re.sub(r'run_tsc_cycles=(\d+) run_tsc_outer=\d+', r'run_tsc_cycles=\1 run_tsc_outer=\1',
+                                gap.read_text(encoding='utf-8')), encoding='utf-8', newline='')
+        with self.assertRaisesRegex(ValueError, r'^hv run: row \w+ \(index \d+\): its QPC span is shorter than its '
+                                                r'TSC span allows'):
+            results.validate(inner, sim / 'hvbench-sim-serial-run-gap.txt', 'synthetic')
         # The real hvbench.c with a simulated clock fault, each ending result=FAIL: the refusal names it. The
         # simulator replaces the assembly loops and computes the backward count itself. The compare in
         # hvbench.asm executes in every real run; its backward branch is exercised only by a boot of the

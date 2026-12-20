@@ -93,9 +93,12 @@
  *                 comparison over the whole run between the LATCH_TOTAL
  *                 requests of __at_start__ and __at_end__ (run_*)
  *   HVBENCH_XEXIT one per EXITCODE with exits in that window
- *   HVBENCH_END   result; clock_reads = QPC and RDTSC reads of the harness
- *                 itself, qpc_backward / tsc_backward = those lower than
- *                 the previous harness read of the same clock
+ *   HVBENCH_END   result; run_qpc_ns / run_tsc_cycles = the run's QPC span
+ *                 and the TSC span inside it, run_tsc_outer = the TSC span
+ *                 of the two reads around that QPC span; clock_reads = QPC
+ *                 and RDTSC reads of the harness itself, qpc_backward /
+ *                 tsc_backward = those lower than the previous harness read
+ *                 of the same clock
  *
  * A workload line carries status=unsupported reason=<token> instead of
  * numbers when this machine cannot run the row (no RDTSCP in CPUID, no
@@ -236,10 +239,15 @@ static int wire_op(unsigned slot, UINT64 data, UINT64 rdx, UINT64 r8, UINT64 *ra
  * Each read must be >= the previous harness read of the same clock, across
  * batch and row boundaries; a lower one is counted in its chain's backward
  * and fails the run (HVBENCH_END clock_reads, qpc_backward, tsc_backward).
- * harness_tsc() executes LFENCE before RDTSC, so the read does not execute
- * before the instructions ahead of it have completed where LFENCE is
+ * harness_tsc() executes LFENCE, RDTSC, LFENCE: the read does not execute
+ * before the instructions ahead of it have completed, and the instructions
+ * after it (a QPC read) do not start before it has, where LFENCE is
  * dispatch serializing (AMD APM vol. 3, 24594 rev. 3.39, LFENCE p. 221 and
- * RDTSC p. 443); HVBENCH_RUN records whether it is (lfence_serializing). */
+ * RDTSC p. 443); HVBENCH_RUN records whether it is (lfence_serializing).
+ * So a TSC read that follows a QPC read in program order samples after it,
+ * and one that precedes a QPC read samples before it: the TSC interval of a
+ * batch (QPC, TSC, work, TSC, QPC) lies inside its QPC interval, and the
+ * run's QPC interval lies inside its outer TSC interval (run_tsc_outer). */
 #ifndef HVB_RDTSC /* the host test substitutes the simulated guest's TSC */
 #define HVB_RDTSC() __rdtsc()
 #endif
@@ -265,8 +273,11 @@ static UINT64 harness_qpc(void)
 }
 static UINT64 harness_tsc(void)
 {
+    UINT64 now;
     _mm_lfence();
-    return chain_read(&g_tsc_chain, HVB_RDTSC());
+    now = HVB_RDTSC();
+    _mm_lfence();
+    return chain_read(&g_tsc_chain, now);
 }
 
 /** Nonzero when at least two ticks of clock @c passed while the other clock @o advanced from
@@ -1303,7 +1314,7 @@ static const char *cpuid_flag(unsigned leaf, unsigned reg, unsigned bit)
 int main(int argc, char **argv)
 {
     const char *only = NULL, *log_path = NULL, *profile = "off";
-    UINT64 target_ms = 40, rax = 0, q0, q1, tsc0, tsc1, idle_ms = 1000, exits_start = 0, exits_end = 0;
+    UINT64 target_ms = 40, rax = 0, q0, q1, tsc0, tsc1, outer0, outer1, idle_ms = 1000, exits_start = 0, exits_end = 0;
     unsigned batches = 7, done = 0, i;
     int want_profile = 1, counted = 0;
     char vendor[13], hv_vendor[13] = "";
@@ -1379,12 +1390,17 @@ int main(int argc, char **argv)
     if (g_wire == WIRE_REJECTED || (g_wire == WIRE_OK && !counted)) g_fail = 1; /* answered, then refused */
     if (g_profile) print_window("__at_start__", 0, read_window(0, g_reestablished, &g_total_start));
 
+    /* The run's reads: TSC (outer), QPC, TSC, the rows, TSC, QPC, TSC (outer). The inner TSC span lies
+     * inside the QPC span and the QPC span inside the outer TSC span, so the two TSC spans bound the
+     * ratio of the two clocks from both sides (hvbench_results.py uses the outer one). */
+    outer0 = harness_tsc();
     q0 = harness_qpc();
     tsc0 = harness_tsc();
     for (i = 0; i < sizeof workloads / sizeof workloads[0]; ++i)
         if (!only || !strcmp(only, workloads[i].name)) done += (unsigned)measure(&workloads[i], i, target_ms, batches);
     tsc1 = harness_tsc();
     q1 = harness_qpc();
+    outer1 = harness_tsc();
     if (q1 <= q0 || tsc1 <= tsc0) g_fail = 1; /* a clock that did not advance across the whole run */
 
     if (g_profile) {
@@ -1408,10 +1424,11 @@ int main(int argc, char **argv)
     if (g_qpc_chain.backward || g_tsc_chain.backward) g_fail = 1;
     /* wire_requests counts the retire that follows this line */
     emit("HVBENCH_END v=1 result=%s arm=%s profile=%s workloads=%u wire_requests=%llu hv_exits_end=%llu "
-         "run_qpc_ns=%.0f run_tsc_cycles=%llu tsc_hz_est=%.0f clock_reads=%llu qpc_backward=%llu tsc_backward=%llu\n",
+         "run_qpc_ns=%.0f run_tsc_cycles=%llu run_tsc_outer=%llu tsc_hz_est=%.0f clock_reads=%llu qpc_backward=%llu "
+         "tsc_backward=%llu\n",
          g_fail ? "FAIL" : "PASS", g_wire == WIRE_OK ? "hv" : "nohv", profile, done,
          g_requests + (g_wire == WIRE_OK ? 1u : 0u), exits_end,
-         qpc_ns(q1 - q0), tsc1 - tsc0,
+         qpc_ns(q1 - q0), tsc1 - tsc0, outer1 - outer0,
          q1 > q0 ? (double)(tsc1 - tsc0) * (double)g_qpc_hz / (double)(q1 - q0) : 0.0,
          g_clock_reads, g_qpc_chain.backward, g_tsc_chain.backward);
     fflush(stdout);

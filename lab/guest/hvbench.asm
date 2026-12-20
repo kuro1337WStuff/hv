@@ -8,9 +8,11 @@
 ;   sample vs. predecessor (RDTSC)     LFENCE; RDTSC       LFENCE; RDTSC
 ;   sample vs. predecessor (RDTSCP)    RDTSCP              RDTSCP: waits for all earlier
 ;                                                          instructions to execute
-;   harness chain, edges (TSC)         LFENCE; RDTSC       LFENCE; RDTSC (harness_tsc), or
-;                                                          the loop's LFENCE; RDTSC / RDTSCP
-;   last sample vs. read after loop    loop's last read    LFENCE; RDTSC (harness_tsc)
+;   harness chain, edges (TSC)         LFENCE; RDTSC;      LFENCE; RDTSC; LFENCE (harness_tsc),
+;                                      LFENCE              or the loop's LFENCE; RDTSC / RDTSCP
+;   last sample vs. read after loop    loop's last read    LFENCE; RDTSC; LFENCE (harness_tsc)
+;   harness QPC vs. adjacent harness   the earlier one     the later one: harness_tsc is fenced
+;   TSC read (batch, run, window)                          on both sides
 ;   QPC chain, edges, samples          QueryPerformanceCounter, monotonic as Windows defines
 ;                                      it; above the lab hypervisor an I/O intercept
 ;   cross-processor handover           publisher: RDTSC, stores, then a locked exchange;
