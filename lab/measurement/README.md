@@ -83,7 +83,9 @@ are descriptive samples, not evidence of a timing difference.
 
 `hvbench.exe` goes through 29 rows in a fixed order. Their names and units are those of the three figure
 templates (38 ratio rows and 3 rows without a ratio); a template row that is not in the program is
-listed below with the reason. `--only NAME` runs one row.
+listed below with the reason. `--only NAME` runs one row; such a log cannot be validated (its other rows
+are `not_measured`). The one exception is a log without `rows=` in its `HVBENCH_RUN` header (the first
+eight-row format), which names no absent row and so validates with the one row it holds.
 
 Except for the fixed sleep, each row runs with a doubling unit count until one batch takes
 `--target-ms` (40 ms) or reaches the row's cap; that count is then timed for `--batches` (7) batches.
@@ -94,19 +96,22 @@ the slowest batch. Setup and teardown are outside the timed batches and profile 
 rows allocate and release memory per batch, outside the timing but inside the window. `calib_units=` is
 the work done during calibration.
 
-Every measured line says what its `check=` value is with `check_kind=`:
+Every measured line of the table says what its `check=` value is with `check_kind=` (the profile
+reader's own `wire_xprof_read` line has neither field):
 
 | `check_kind` | Rows | `check` is | Must be 0 |
 |---|---|---|---|
 | `value` | the compute, CPUID, memory, processor-number and yield rows, `idle_sleep` | a checksum, a sum or a count of successes | no: any value is legitimate |
 | `failed_units` | the syscall, context-switch, timer, protect, spawn, file and `hypercall_ping` rows | units whose call failed | yes |
-| `clock` | `qpc_read`, `rdtsc_lfence`, `rdtscp`, `tsc_cross_lp_monotonic` | clock faults ([Clock checks](#clock-checks)) | yes |
+| `clock` | `qpc_read`, `rdtsc_lfence`, `rdtscp`, `tsc_cross_lp_monotonic` | clock faults ([Clock checks](#clock-checks)); for the three sampling rows, samples lower than their predecessor within one call of the sampling loop (the predecessor restarts in every call, so a step between two batches is not counted by this row; equal samples count as forward) plus the edge and stall faults | yes |
 
 For `failed_units` and `clock` rows `errors=` is the sum of the check values of every batch, calibration
 included, and a nonzero value fails the run (`result=FAIL`); for `value` rows it is 0. `check=` covers
 the timed batches only. Logs printed before `check_kind` existed have no such field: the result tools
 treat the three clock rows as `clock` by name and every other row by its `errors=` alone, so a clock row
-with a nonzero `check` is refused in those logs too, even where they say `result=PASS`.
+with a nonzero `check` is refused in those logs too, even where they say `result=PASS`. In those logs a
+clock row's `check` covers its timed batches only and its `errors=` is 0 by construction, so a clock
+fault during calibration is not visible there.
 
 Rows with a ratio (hv time ÷ no-hv time), in the order the program runs them. "Exits" is what the
 profile pass is expected to show above this hypervisor, stated from its intercepts; it is not a
@@ -398,11 +403,11 @@ Every row of a run is in one of five states, and only the first two give a clean
 
 | State | Meaning |
 |---|---|
-| `measured` | a line with numbers, `errors=0`, and for a clock row `check=0x0` |
+| `measured` | a line with numbers, `errors=0`, and for a `clock` or `failed_units` row `check=0x0` |
 | `unsupported` | `status=unsupported` with its reason (the machine cannot run the row) |
-| `failed` | `status=skipped`, `errors` > 0, or a clock row whose `check` is not 0 |
-| `missing` | absent from the log although the run header counts it (`rows=`), the `HVBENCH_END` line counts more rows than the log holds, or the other arm's log holds it |
-| `not_measured` | absent because the run did not attempt it: a run made with `--only` goes through one row |
+| `failed` | `status=skipped`, `errors` > 0, or a `clock` or `failed_units` row whose `check` is not 0 |
+| `missing` | absent from the log although the run header counts it (`rows=`), the `HVBENCH_END` line counts more rows than the log holds, or the other arm's log holds it. A log without `rows=` (the first eight-row format) is checked against its END count and the other arm only |
+| `not_measured` | absent because the run did not attempt it: a run made with `--only` goes through one row. Refused; a log without `rows=` names no such row |
 
 A refusal names the first row (in table order) that is `failed`, `missing` or `not_measured`, with its
 state; the workloads CSV carries each row's state in its `state` column. The other checks: the guest's first and final
@@ -502,7 +507,7 @@ does not identify the hypervisor image.
 
 | Reason printed | Meaning |
 |---|---|
-| `<arm> run: row <name> (index N) failed: ...` | the row was skipped, counted failed units (`errors=`), or, for a clock row, counted clock faults (`N clock fault(s) in its timed batches`) |
+| `<arm> run: row <name> (index N) failed: ...` | the row was skipped, counted failed units (`errors=`; `K failed unit(s) in its timed batches` for a nonzero `check`), or, for a clock row, counted clock faults (`K clock fault(s) in its timed batches`) |
 | `<arm> run: row <name or index N> missing: ...` | a row the run header counts, the END line counts or the other arm holds has no line in this log |
 | `<arm> run: row <name or index N> not_measured: ...` | a run made with `--only`: it did not attempt the other rows |
 | `line N: clock row <name> claims check_kind=<kind>` | `qpc_read`, `rdtsc_lfence`, `rdtscp` and `tsc_cross_lp_monotonic` are always `clock` rows |

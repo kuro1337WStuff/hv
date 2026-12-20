@@ -378,7 +378,8 @@ def wire_sequence(rcx):
 
 def ping_requests(hv):
     """Slot-32 requests the hypercall_ping row sent: its timed units plus its calibration.
-    0 when the run has no such row (logs older than the row, or --only another one)."""
+    0 when the run has no such row: a log older than the row, or a log without rows= in its header
+    made with --only another row (with rows=, such a log is refused: row_states not_measured)."""
     row = next((w for w in hv['workloads'] if w['workload'] == PING), None)
     if row is None:
         return 0
@@ -441,11 +442,15 @@ def row_states(run, other=None):
     """Classify every row of a parsed run, in index order, as dict(index, workload, state, detail):
       measured      a line with numbers, no error and, for a clock row, no clock fault;
       unsupported   status=unsupported; detail is the reason the program printed;
-      failed        status=skipped, errors > 0, or a clock row (check_kind()) whose check is not 0;
+      failed        status=skipped, errors > 0, or a clock or failed_units row (check_kind()) whose
+                    check is not 0;
       missing       absent from this log although the run header counts it (rows=), the run's END
                     line counts more rows than the log holds, or @other (the other arm's run) holds it;
       not_measured  absent because the run did not attempt it: a run made with --only goes through
-                    one row (END workloads <= 1 and equal to the rows its log holds).
+                    one row (END workloads <= 1 and equal to the rows its log holds). Such a log is
+                    refused. A log without rows= in its header (the first eight-row format) names no
+                    absent row unless its END line counts more rows than it holds, so an --only log of
+                    that format is the one that validates.
     workload is None for an absent row whose name no log gives (only its index is known)."""
     lines = table_rows(run)
     present = {w['index']: w for w in lines}
@@ -464,6 +469,8 @@ def row_states(run, other=None):
                 faults.append(f'{w["check"]} clock fault(s) in its timed batches (check=0x{w["check"]:x})' +
                               (' [' + ', '.join(f'{k[6:]} {w[k]}' for k in CLOCK_FAULTS) + ']'
                                if CLOCK_FAULTS[0] in w else ''))
+            if kind == 'failed_units' and w['check']:
+                faults.append(f'{w["check"]} failed unit(s) in its timed batches (check=0x{w["check"]:x})')
             if w.get('errors'):
                 what = {'clock': 'clock faults', 'failed_units': 'units whose call failed'}.get(kind)
                 faults.append(f'errors={w["errors"]}' + (f' ({what}, calibration included)' if what else ''))
