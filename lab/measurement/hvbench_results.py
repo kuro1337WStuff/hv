@@ -29,6 +29,7 @@ Record grammar: lab/guest/hvbench.c (HVBENCH*) and firmware/stock_exit_profile.h
 """
 import argparse
 from decimal import Decimal
+from fractions import Fraction
 import csv
 import hashlib
 import json
@@ -41,11 +42,21 @@ import sys
 ORIGINS = ('observed', 'synthetic')
 END_MARK = 0x48564245454E44  # HVBENCH_MARK_END in lab/guest/hvbench.c
 TEXT_FIELDS = {'workload', 'unit', 'window', 'status', 'sum', 'tiling', 'arm', 'wire', 'cpu_vendor',
-               'hv_vendor', 'result', 'profile', 'reason', 'rev', 'windows', 'timer', 'check_kind'}
+               'hv_vendor', 'result', 'profile', 'reason', 'rev', 'windows', 'timer', 'check_kind', 'ref_check'}
 # check_kind= of a measured workload line (lab/guest/hvbench.c): what its check value is. 'value' is
 # informational (a checksum or a sum: any value is legitimate); 'failed_units' and 'clock' must be 0.
 CHECK_KINDS = ('value', 'failed_units', 'clock')
-CLOCK_ROWS = ('qpc_read', 'rdtsc_lfence', 'rdtscp')  # check = clock faults, also on lines without check_kind
+SAMPLED_CLOCK_ROWS = ('qpc_read', 'rdtsc_lfence', 'rdtscp')  # one clock sampled in a loop
+CLOCK_ROWS = SAMPLED_CLOCK_ROWS + ('tsc_cross_lp_monotonic',)  # check = clock faults, with or without check_kind
+# The clock proof (lab/guest/hvbench.c, HVBENCH_RUN clock_proof=1). A log with the marker carries every
+# field below; a log without it is read under the earlier rules and its summary says so.
+CLOCK_PROOF = 1
+CLOCK_FAULTS = ('clock_backward', 'clock_early', 'clock_late', 'clock_stalled')  # of a sampled clock row
+CHAIN_FIELDS = ('clock_reads', 'qpc_backward', 'tsc_backward', 'run_qpc_ns', 'run_tsc_cycles')  # HVBENCH_END
+GUEST_WINDOW_FIELDS = ('guest_qpc_span', 'guest_qpc_mark', 'guest_qpc_latch', 'guest_tsc_span', 'guest_tsc_inner',
+                       'tsc_per_ref', 'ref_check')  # a delta window with status=ok in a profile pass
+REF_CHECKS = ('ok', 'slow', 'fast')
+REF_HZ = 10_000_000  # the hypervisor's reference clock counts 100 ns units (ref_100ns)
 # row_states(): a clean verdict needs every row measured or unsupported
 ROW_STATES = ('measured', 'unsupported', 'failed', 'missing', 'not_measured')
 PROFILE_STATES = ('on', 'off', 'unavailable')
@@ -53,7 +64,7 @@ WIRE_ACCEPTED = 0x4856523341435054
 COUNT_FIRST, RETIRE = 0x8000001000000000, 0x3000000000000001
 REJECTED_PROBE = (0x8400002000000000, 0x4856523352454A54, 0xFFFFFFFFFFFFFE00)  # slot 33 MARK, sequence 2
 PING = 'hypercall_ping'  # the row whose units are slot-32 requests: each is one more receipt on the serial log
-FLOAT_FIELDS = {'qpc_ns', 'run_qpc_ns', 'tsc_hz_est'}
+FLOAT_FIELDS = {'qpc_ns', 'run_qpc_ns', 'tsc_hz_est', 'tsc_per_ref'}
 WORKLOAD_FIELDS = ('workload', 'index', 'unit', 'ratio', 'batches', 'batch_units', 'units', 'capped',
                    'qpc_ticks', 'qpc_hz', 'qpc_ns', 'tsc_cycles')
 STAT_FIELDS = ('ns_per_unit_p50', 'ns_per_unit_min', 'ns_per_unit_max',
@@ -73,7 +84,7 @@ RATIO_UNITS = {
     'access': ('mem_dense_chase_64mib', 'mem_dense_chase_256mib'),
     'MiB': ('file_write_unbuffered', 'file_read_unbuffered', 'mem_bandwidth_read_64mib', 'mem_bandwidth_read_256mib'),
     'wait': ('timer_wake_500us', 'timer_wake_5ms'), 'protect': ('tlb_shootdown_protect',),
-    'process': ('process_spawn',), 'roundtrip': ('context_switch_same_vp',),
+    'process': ('process_spawn',), 'roundtrip': ('context_switch_same_vp', 'tsc_cross_lp_monotonic'),
 }
 ROW_CONTRACT = {name: (unit, 1) for unit, names in RATIO_UNITS.items() for name in names}
 ROW_CONTRACT.update(mem_first_touch_large_page=('page', 0), idle_sleep=('ms', 0),
@@ -196,6 +207,8 @@ def parse_log(text):
                 require(record['timer'] in ('high_resolution', 'clock_tick') and 0 < record['rows'] < 256,
                         f'line {number}: invalid timer or row count')
             require(record['profile'] in PROFILE_STATES, f'line {number}: unknown profile state')
+            require(record.get('clock_proof', CLOCK_PROOF) == CLOCK_PROOF,
+                    f'line {number}: unknown clock_proof revision {record.get("clock_proof")}')
             run = dict(run=record, workloads=[], unsupported=[], windows=[], first_line=number)
             window = None
             continue
@@ -223,6 +236,12 @@ def parse_log(text):
                         f'line {number}: unknown check_kind {record["check_kind"]!r}')
                 require(record['workload'] not in CLOCK_ROWS or record['check_kind'] == 'clock',
                         f'line {number}: clock row {record["workload"]} claims check_kind={record["check_kind"]}')
+            if 'clock_proof' in run['run'] and 'status' not in record and record['workload'] != 'wire_xprof_read':
+                sampled = record['workload'] in SAMPLED_CLOCK_ROWS
+                need(record, ('check_kind',) + (CLOCK_FAULTS if sampled else ()), number)
+                faults = sum(record[k] for k in CLOCK_FAULTS) if sampled else record['check']
+                require(faults == record['check'],
+                        f'line {number}: {record["workload"]} clock faults add up to {faults}, check is {record["check"]}')
             run['workloads'].append(record)
         elif kind == 'HVBENCH_XPROF':
             close_window(number)
@@ -230,6 +249,9 @@ def parse_log(text):
             require(record['window'] in ('total', 'delta'), f'line {number}: unknown window')
             if record['status'] == 'ok':
                 need(record, WINDOW_FIELDS, number)
+                if 'clock_proof' in run['run'] and run['run']['profile'] == 'on' and record['window'] == 'delta':
+                    need(record, GUEST_WINDOW_FIELDS, number)
+                    require(record['ref_check'] in REF_CHECKS, f'line {number}: unknown ref_check')
             window = dict(record, exits=[])
             run['windows'].append(window)
         elif kind == 'HVBENCH_XEXIT':
@@ -243,6 +265,8 @@ def parse_log(text):
         elif kind == 'HVBENCH_END':
             close_window(number); window = None
             need(record, ('result', 'arm', 'profile', 'workloads', 'wire_requests', 'hv_exits_end'), number)
+            if 'clock_proof' in run['run']:
+                need(record, CHAIN_FIELDS, number)
             require(record['arm'] == run['run']['arm'] and record['profile'] == run['run']['profile'],
                     f'line {number}: END arm or profile differs from RUN')
             run['end'] = record
@@ -437,7 +461,9 @@ def row_states(run, other=None):
         else:
             faults, kind = [], check_kind(w)
             if kind == 'clock' and w['check']:
-                faults.append(f'{w["check"]} clock fault(s) in its timed batches (check=0x{w["check"]:x})')
+                faults.append(f'{w["check"]} clock fault(s) in its timed batches (check=0x{w["check"]:x})' +
+                              (' [' + ', '.join(f'{k[6:]} {w[k]}' for k in CLOCK_FAULTS) + ']'
+                               if CLOCK_FAULTS[0] in w else ''))
             if w.get('errors'):
                 what = {'clock': 'clock faults', 'failed_units': 'units whose call failed'}.get(kind)
                 faults.append(f'errors={w["errors"]}' + (f' ({what}, calibration included)' if what else ''))
@@ -479,9 +505,81 @@ def check_states(run, arm, other=None):
             require(False, f'{arm} run: row {label} {s["state"]}: {s["detail"]}')
 
 
+def reference_verdict(w, qpc_hz):
+    """'ok', 'slow' or 'fast': the guest's QPC against the hypervisor's reference clock over one delta
+    window, the rule of lab/guest/hvbench.c reference_check() in exact integers. ref_100ns runs from
+    the reference sample at the MARK request's #VMEXIT to the one at the LATCH_DELTA request's; both
+    lie inside the guest's brackets of those requests, so for clocks that run at the same rate
+      guest_qpc_span >= ref - (1 QPC tick + 1 reference unit)                              (else slow)
+      guest_qpc_span <= ref + guest_qpc_mark + guest_qpc_latch + 3 QPC ticks + 1 reference unit (else fast)."""
+    span, mark, latch, ref = (w[k] for k in ('guest_qpc_span', 'guest_qpc_mark', 'guest_qpc_latch', 'ref_100ns'))
+    if span * REF_HZ + REF_HZ + qpc_hz < ref * qpc_hz:
+        return 'slow'
+    if span * REF_HZ > (ref + 1) * qpc_hz + (mark + latch + 3) * REF_HZ:
+        return 'fast'
+    return 'ok'
+
+
+def check_clock_proof(run, arm):
+    """The clock proof of a run whose HVBENCH_RUN carries clock_proof=1; None for an earlier log, which
+    has none. Refused: a harness read of QPC or TSC below the previous harness read of the same clock
+    (qpc_backward, tsc_backward); a run over which a clock did not advance; fewer harness reads than
+    the run's batches (four each), windows (eight each) and the run itself imply. In a profile pass,
+    per delta window: a printed ref_check that its numbers contradict, a guest QPC slower or faster
+    than the reference (reference_verdict) and, across the windows, a guest TSC rate that is not
+    constant: each window bounds the guest TSC ticks per reference unit to
+      [(guest_tsc_inner - 1) / (ref + 1), (guest_tsc_span + 1) / (ref - 1)]
+    (the inner bracket lies within the reference span, the outer one contains it), and the run is
+    refused when no one rate lies in every window's interval. Returns the summary facts."""
+    header, end = run['run'], run['end']
+    if 'clock_proof' not in header:
+        return None
+    require(not end['qpc_backward'] and not end['tsc_backward'],
+            f'{arm} run: harness clock chain: {end["qpc_backward"]} QPC and {end["tsc_backward"]} TSC read(s) below '
+            f'the previous harness read of the same clock among {end["clock_reads"]} harness clock reads')
+    require(end['run_qpc_ns'] > 0 and end['run_tsc_cycles'] > 0,
+            f'{arm} run: a clock did not advance across the run (run_qpc_ns={end["run_qpc_ns"]:.0f}, '
+            f'run_tsc_cycles={end["run_tsc_cycles"]})')
+    profile = header['profile'] == 'on'  # only a profile pass has windows to compare (check_hv refuses others)
+    deltas = [w for w in run['windows'] if profile and w['window'] == 'delta' and w['status'] == 'ok']
+    implied = 4 + 4 * sum(w['batches'] for w in table_rows(run) if 'batches' in w)
+    if profile:
+        implied += 4 + 8 * len(deltas)  # the profile reader's interval; two brackets per window
+    require(end['clock_reads'] >= implied,
+            f'{arm} run: clock_reads={end["clock_reads"]} is below the {implied} harness reads its batches and '
+            f'windows imply')
+    low = high = None
+    for w in deltas:
+        name, ref, verdict = w['workload'], w['ref_100ns'], reference_verdict(w, header['qpc_hz'])
+        require(w['ref_check'] == verdict, f'window {name}: ref_check={w["ref_check"]} contradicts its numbers ({verdict})')
+        require(verdict != 'slow',
+                f'window {name}: guest QPC span of {w["guest_qpc_span"]} ticks is shorter than the hypervisor reference '
+                f'span of {ref} x 100 ns by more than one QPC tick and one reference unit: the guest clock ran slower '
+                f'than the reference')
+        require(verdict != 'fast',
+                f'window {name}: guest QPC span of {w["guest_qpc_span"]} ticks is longer than the hypervisor reference '
+                f'span of {ref} x 100 ns by more than its two request brackets ({w["guest_qpc_mark"]} + '
+                f'{w["guest_qpc_latch"]} ticks), three QPC ticks and one reference unit')
+        require(ref >= 2, f'window {name}: reference span of {ref} x 100 ns is too short to bound a TSC rate')
+        require(abs(w['tsc_per_ref'] - w['guest_tsc_span'] / ref) <= 1e-6,  # printed with six decimals
+                f'window {name}: tsc_per_ref={w["tsc_per_ref"]} is not guest_tsc_span / ref_100ns')
+        lo, hi = Fraction(max(w['guest_tsc_inner'] - 1, 0), ref + 1), Fraction(w['guest_tsc_span'] + 1, ref - 1)
+        if low is None or lo > low[0]:
+            low = (lo, name)
+        if high is None or hi < high[0]:
+            high = (hi, name)
+    require(low is None or low[0] <= high[0],
+            f'{arm} run: guest TSC ticks per reference unit are not constant across the profile windows: window '
+            f'{low and low[1]} needs at least {float(low[0]) if low else 0:.6f}, window {high and high[1]} at most '
+            f'{float(high[0]) if high else 0:.6f}')
+    return dict(recorded=True, harness_clock_reads=end['clock_reads'], windows_compared=len(deltas),
+                tsc_per_ref=[float(low[0]), float(high[0])] if low else None)
+
+
 def check_run(run, arm):
     """One arm's log is what it claims, every row of it is measured or unsupported (check_states:
-    the first row that failed, is missing or was not measured is named), and it passed."""
+    the first row that failed, is missing or was not measured is named), its clock proof holds where
+    it carries one (check_clock_proof), and it passed."""
     wire = 'accepted' if arm == 'hv' else 'nohv'
     require(run['run']['arm'] == arm and run['run']['wire'] == wire,
             'hv log is not an accepted hv arm' if arm == 'hv' else 'nohv log is not a nohv arm')
@@ -496,7 +594,7 @@ def check_run(run, arm):
         if w['workload'] == PING:
             require((arm == 'hv') == ('status' not in w), 'hypercall_ping requires the hypervisor')
         if w.get('status') == 'unsupported':
-            require(w['workload'] in ('rdtscp', 'mem_first_touch_large_page', PING),
+            require(w['workload'] in ('rdtscp', 'mem_first_touch_large_page', PING, 'tsc_cross_lp_monotonic'),
                     f'{arm} cannot report {w["workload"]} unsupported')
     check_states(run, arm)
     # row accounting: every row the run says it went through is a line, measured or unsupported
@@ -507,6 +605,7 @@ def check_run(run, arm):
         require(header['profile'] == 'off' and not run['windows'] and not header['hv_exits_start']
                 and not run['end']['hv_exits_end'] and run['end']['wire_requests'] == 1,
                 'nohv run carries hypervisor evidence')
+    check_clock_proof(run, arm)
     require(run['end']['result'] == 'PASS', f'{arm} run did not PASS')
 
 
@@ -718,6 +817,7 @@ def validate(hv_log, serial_log, origin, hv_index=None):
         workloads=len(hv['workloads']),
         measured_rows=sum(s['state'] == 'measured' for s in row_states(hv)),
         unsupported={w['workload']: w['reason'] for w in hv['unsupported']},
+        clock_proof=check_clock_proof(hv, 'hv') or 'not recorded',
         windows=len(facts['windows']),
         hv_exits_start=hv['run']['hv_exits_start'], hv_exits_end=hv['end']['hv_exits_end'],
         serial_wire_lines=len(serial['wire']),

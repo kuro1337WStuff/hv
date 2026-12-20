@@ -66,25 +66,38 @@ cpuid_done:
         ret
 hvb_cpuid_loop endp
 
-; UINT64 hvb_rdtsc_lfence_loop(UINT64 count);
+; UINT64 hvb_rdtsc_lfence_loop(UINT64 count, UINT64 first_last[2]);
 ;
 ; Executes LFENCE; RDTSC count times. Calling convention: Windows x64, leaf.
-;   RCX = count (0 executes nothing).
+;   RCX = count (0 executes nothing and writes nothing).
+;   RDX = first_last: for count > 0 receives the first sample at [RDX] and
+;         the last at [RDX+8]. The pointer is moved to R11 at entry because
+;         RDTSC writes EDX. The caller compares them with its own clock reads
+;         before and after the call (lab\guest\hvbench.c, run_batch).
 ; Returns: RAX = number of samples that were lower than their predecessor
-;   (0 for a monotonic counter).
-; Clobbers: RAX, RCX, RDX, R8-R10. Preserved: all nonvolatile registers, RSP.
+;   (0 for a monotonic counter; the first sample is never counted).
+; Clobbers: RAX, RCX, RDX, R8-R11. Writes 16 bytes at first_last.
+; Preserved: all nonvolatile registers, RSP.
 ; LFENCE needs SSE2, which every x64 processor has.
 hvb_rdtsc_lfence_loop proc
+        mov     r11, rdx                    ; first_last
         mov     r9, rcx                     ; remaining
         xor     r8, r8                      ; previous sample
         xor     r10, r10                    ; backward steps
         test    r9, r9
         jz      rdtsc_done
+        lfence
+        rdtsc
+        shl     rdx, 32
+        or      rax, rdx
+        mov     [r11], rax                  ; first sample
+        jmp     rdtsc_compare
 rdtsc_again:
         lfence
         rdtsc
         shl     rdx, 32
         or      rax, rdx
+rdtsc_compare:
         cmp     rax, r8
         jae     rdtsc_forward
         inc     r10
@@ -92,31 +105,42 @@ rdtsc_forward:
         mov     r8, rax
         dec     r9
         jnz     rdtsc_again
+        mov     [r11 + 8], r8               ; last sample
 rdtsc_done:
         mov     rax, r10
         ret
 hvb_rdtsc_lfence_loop endp
 
-; UINT64 hvb_rdtscp_loop(UINT64 count);
+; UINT64 hvb_rdtscp_loop(UINT64 count, UINT64 first_last[2]);
 ;
 ; Executes RDTSCP count times. Calling convention: Windows x64, leaf.
-;   RCX = count (0 executes nothing).
+;   RCX = count (0 executes nothing and writes nothing).
+;   RDX = first_last: for count > 0 receives the first sample at [RDX] and
+;         the last at [RDX+8]. The pointer is moved to R11 at entry because
+;         RDTSCP writes EDX.
 ; Returns: RAX = number of samples that were lower than their predecessor
-;   (0 for a monotonic counter).
-; Clobbers: RAX, RCX (RDTSCP loads TSC_AUX into ECX), RDX, R8-R10.
-; Preserved: all nonvolatile registers, RSP.
+;   (0 for a monotonic counter; the first sample is never counted).
+; Clobbers: RAX, RCX (RDTSCP loads TSC_AUX into ECX), RDX, R8-R11. Writes
+; 16 bytes at first_last. Preserved: all nonvolatile registers, RSP.
 ; The caller must have seen CPUID Fn8000_0001_EDX[27] = 1: without that
 ; feature RDTSCP raises #UD (AMD APM vol. 3, RDTSCP).
 hvb_rdtscp_loop proc
+        mov     r11, rdx                    ; first_last
         mov     r9, rcx                     ; remaining
         xor     r8, r8                      ; previous sample
         xor     r10, r10                    ; backward steps
         test    r9, r9
         jz      rdtscp_done
+        rdtscp
+        shl     rdx, 32
+        or      rax, rdx
+        mov     [r11], rax                  ; first sample
+        jmp     rdtscp_compare
 rdtscp_again:
         rdtscp
         shl     rdx, 32
         or      rax, rdx
+rdtscp_compare:
         cmp     rax, r8
         jae     rdtscp_forward
         inc     r10
@@ -124,6 +148,7 @@ rdtscp_forward:
         mov     r8, rax
         dec     r9
         jnz     rdtscp_again
+        mov     [r11 + 8], r8               ; last sample
 rdtscp_done:
         mov     rax, r10
         ret

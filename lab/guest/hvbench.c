@@ -52,7 +52,9 @@
  *   HVBENCH_RUN   arm, profile state, clocks, CPUID vendor strings, options;
  *                 rev = source revision of this build, rows = size of the
  *                 workload table, windows = RtlGetVersion major.minor.build,
- *                 mem_mb = physical memory, timer = kind of the timer rows
+ *                 mem_mb = physical memory, timer = kind of the timer rows,
+ *                 clock_proof=1: this program records the clock checks
+ *                 below (the result tools then require every field of them)
  *   HVBENCH       one per workload: units, qpc_ticks, qpc_hz, qpc_ns,
  *                 tsc_cycles, per-unit p50/min/max over the batches,
  *                 check = sum of the timed batches' check values (see each
@@ -60,20 +62,40 @@
  *                 (informational: a checksum, a sum or a count of
  *                 successes; any value is legitimate), failed_units (units
  *                 whose call failed; must be 0) or clock (clock faults of a
- *                 clock row; must be 0)
+ *                 clock row; must be 0). The rows that sample one clock in
+ *                 a loop (qpc_read, rdtsc_lfence, rdtscp) also print the
+ *                 four kinds of fault their check adds up: clock_backward
+ *                 (a sample below its predecessor), clock_early (the first
+ *                 sample below the harness read just before the loop),
+ *                 clock_late (the last sample above the harness read just
+ *                 after it) and clock_stalled (last <= first although the
+ *                 batch lasted at least two ticks of that clock, by the rate
+ *                 the harness reads showed so far)
  *   HVBENCH_XPROF one per profile window (arm=hv only): window totals.
  *                 fast_count / fast_cycles are the exits the hypervisor's
  *                 entry stub retired without reaching its run loop (zero
  *                 where it retires none): they are in no HVBENCH_XEXIT row
  *                 and not in total_exits; tiling=ok means host + guest +
  *                 serial + fast cycles equal tsc_elapsed
+ *                 A delta window with status=ok also carries the guest's
+ *                 own clocks around its two requests (reference_check()):
+ *                 guest_qpc_span (QPC before the MARK to QPC after the
+ *                 LATCH_DELTA), guest_qpc_mark / guest_qpc_latch (QPC
+ *                 across each request), guest_tsc_span (RDTSC, same outer
+ *                 bracket), guest_tsc_inner (RDTSC after the MARK to RDTSC
+ *                 before the LATCH_DELTA), tsc_per_ref = guest_tsc_span /
+ *                 ref_100ns and ref_check = ok, slow or fast
  *   HVBENCH_XEXIT one per EXITCODE with exits in that window
- *   HVBENCH_END   result
+ *   HVBENCH_END   result; clock_reads = QPC and RDTSC reads of the harness
+ *                 itself, qpc_backward / tsc_backward = those lower than
+ *                 the previous harness read of the same clock
  *
  * A workload line carries status=unsupported reason=<token> instead of
  * numbers when this machine cannot run the row (no RDTSCP in CPUID, no
  * large-page privilege, hypercall_ping without the hypervisor); that is
- * reported and is not a failure. errors=<n> is the sum of the check values
+ * reported and is not a failure (tsc_cross_lp_monotonic says
+ * reason=one_processor when the process can use one processor only).
+ * errors=<n> is the sum of the check values
  * of every batch, calibration included, for the rows whose check_kind is
  * failed_units or clock (0 for value rows); a nonzero value fails the run.
  * calib_units=<n> is the work done while calibrating, before the timed
@@ -84,11 +106,20 @@
  * for `batches` batches. Calibration and all printing are outside the
  * profile window; the window holds the timed batches plus, per batch, two
  * QPC and two RDTSC reads and the workload's prepare/cleanup
- * (VirtualAlloc/VirtualFree for mem_first_touch_4k). A window during which
+ * (VirtualAlloc/VirtualFree for mem_first_touch_4k), and one RDTSC and one
+ * QPC read after its MARK and before its LATCH_DELTA. A window during which
  * the wire session had to be re-established (another client used the
  * hypervisor's single session) is reported as status=session_replaced and
  * fails the run. Under the lab hypervisor RDTSC is intercepted, so
- * the guest's TSC is a synthesized clock and the timer rows measure exits. */
+ * the guest's TSC is a synthesized clock and the timer rows measure exits.
+ *
+ * Clock checks, each of which fails the run: (1) chain: every QPC and RDTSC
+ * read of the harness (around every batch, around each window's two requests
+ * and around the run) is >= the previous harness read of the same clock; the
+ * run's own QPC and TSC spans are > 0. (2) clock rows: the faults above.
+ * (3) reference, profile pass only: per delta window the guest's QPC span
+ * against the hypervisor's reference span (reference_check()).
+ * (4) tsc_cross_lp_monotonic: RDTSC and QPC handed between two processors. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <intrin.h>
@@ -115,8 +146,8 @@
 
 UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10);
 UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count);
-UINT64 hvb_rdtsc_lfence_loop(UINT64 count);
-UINT64 hvb_rdtscp_loop(UINT64 count);
+UINT64 hvb_rdtsc_lfence_loop(UINT64 count, UINT64 first_last[2]);
+UINT64 hvb_rdtscp_loop(UINT64 count, UINT64 first_last[2]);
 
 /** Source revision this program was built from: build_hvbench.cmd passes the
  * commit (at least 12 hex digits, "-dirty" for modified inputs). It is
@@ -189,11 +220,88 @@ static int wire_op(unsigned slot, UINT64 data, UINT64 rdx, UINT64 r8, UINT64 *ra
     return 1;
 }
 
-/* StockXprofCall transport for slot 33. */
+/* ---- the harness's own clock reads ----
+ * Every QPC and RDTSC read the harness makes (around each batch, each delta
+ * window's two requests and the run) goes through harness_qpc() and
+ * harness_tsc(). Each read must be >= the previous harness read of the same
+ * clock, across batch and row boundaries; a lower one is counted in its
+ * chain's backward and fails the run (HVBENCH_END clock_reads, qpc_backward,
+ * tsc_backward). */
+#ifndef HVB_RDTSC /* the host test substitutes the simulated guest's TSC */
+#define HVB_RDTSC() __rdtsc()
+#endif
+/** One clock's harness reads: first and latest value, reads below their predecessor. */
+typedef struct { UINT64 first, last, backward; int seen; } ClockChain;
+static ClockChain g_qpc_chain, g_tsc_chain;
+static UINT64 g_clock_reads; /* harness reads of both clocks */
+static UINT64 g_samples[2];  /* first and last sample of the latest clock-row batch */
+
+static UINT64 chain_read(ClockChain *chain, UINT64 value)
+{
+    ++g_clock_reads;
+    if (!chain->seen) { chain->first = value; chain->seen = 1; }
+    else if (value < chain->last) ++chain->backward;
+    chain->last = value;
+    return value;
+}
+static UINT64 harness_qpc(void)
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return chain_read(&g_qpc_chain, (UINT64)now.QuadPart);
+}
+static UINT64 harness_tsc(void) { return chain_read(&g_tsc_chain, HVB_RDTSC()); }
+
+/** Nonzero when at least two ticks of clock @c passed while the other clock @o advanced from
+ * @o0 to @o1 (its harness reads around one batch), by a lower bound of @c's rate per tick of @o
+ * from the harness reads since the run began: (c_now - c.first - 1) / (o_now - o.first + 1),
+ * c_now and o_now being the latest harness reads before the batch. Until @c has shown more than
+ * one tick the answer is 0: no claim. Doubles: the products exceed 64 bits on long runs. */
+static int lasted_two_ticks(const ClockChain *c, UINT64 c_now, const ClockChain *o, UINT64 o_now, UINT64 o0, UINT64 o1)
+{
+    double c_ticks = (double)c_now - (double)c->first - 1.0, o_ticks = (double)o_now - (double)o->first + 1.0;
+    if (!c->seen || !o->seen || c_ticks < 1.0 || o1 <= o0 + 1) return 0;
+    return ((double)(o1 - o0) - 1.0) * c_ticks >= 2.0 * o_ticks;
+}
+
+/** Guest clocks around one delta window, all harness reads: index 0 before its MARK request,
+ * 1 after it, 2 before its LATCH_DELTA request, 3 after it. Before a request QPC is read first,
+ * after it last, so the QPC brackets contain the RDTSC ones. */
+typedef struct { UINT64 q[4], t[4]; } WindowClocks;
+static WindowClocks g_window_clocks;
+
+/* StockXprofCall transport for slot 33. @context: null, or the WindowClocks whose LATCH_DELTA
+ * this read brackets (q[2]/t[2] before the request, t[3]/q[3] after it). */
 static int wire_call(void *context, UINT64 subop, UINT64 rdx, UINT64 r8, UINT64 *rax)
 {
-    (void)context;
-    return wire_op(HV_WIRE_SLOT_EXIT_PROFILE, subop, rdx, r8, rax, 1);
+    WindowClocks *clocks = subop == STOCK_XPROF_OP_LATCH_DELTA ? context : NULL;
+    int accepted;
+    if (clocks) { clocks->q[2] = harness_qpc(); clocks->t[2] = harness_tsc(); }
+    accepted = wire_op(HV_WIRE_SLOT_EXIT_PROFILE, subop, rdx, r8, rax, 1);
+    if (clocks) { clocks->t[3] = harness_tsc(); clocks->q[3] = harness_qpc(); }
+    return accepted;
+}
+
+enum { REF_OK, REF_SLOW, REF_FAST };
+static const char *const ref_check_names[] = { "ok", "slow", "fast" };
+/** The guest's QPC against the hypervisor's reference clock over one delta window.
+ * @ref: the window's REF span (meta STOCK_XPROF_META_REF_ELAPSED, 100 ns units): from the
+ * reference sample the run loop takes at the MARK request's #VMEXIT to the one at the
+ * LATCH_DELTA request's #VMEXIT. Both samples lie inside the guest's brackets of those requests
+ * (WindowClocks), so in seconds
+ *   span(q0..q3) >= ref - (one QPC tick + one reference unit)             (reading quantization)
+ *   span(q0..q3) <= ref + (q1 - q0) + (q3 - q2) + 3 QPC ticks + 1 reference unit
+ * hold for clocks that run at the same rate, whatever lies in the brackets (one RDTSC and one
+ * QPC read, the request's CPUID exit with its HV:WIRE receipt line, an interrupt or a thread
+ * switch). REF_SLOW: the first is violated (the guest's QPC ran slower than the reference);
+ * REF_FAST: the second. Exact in 64-bit integers for windows of minutes. */
+static int reference_check(const WindowClocks *c, UINT64 ref)
+{
+    const UINT64 unit_hz = 10000000ull; /* reference units per second */
+    UINT64 span = c->q[3] - c->q[0], mark = c->q[1] - c->q[0], latch = c->q[3] - c->q[2];
+    if (span * unit_hz + unit_hz + g_qpc_hz < ref * g_qpc_hz) return REF_SLOW;
+    if (span * unit_hz > (ref + 1u) * g_qpc_hz + (mark + latch + 3u) * unit_hz) return REF_FAST;
+    return REF_OK;
 }
 
 /* ---- workloads: run `units` units, return a check value ---- */
@@ -212,7 +320,7 @@ static __declspec(noinline) UINT64 work_splitmix(UINT64 units)
 
 static UINT64 work_cpuid0(UINT64 units) { return hvb_cpuid_loop(0, units); }
 static UINT64 work_cpuid1(UINT64 units) { return hvb_cpuid_loop(1, units); }
-static UINT64 work_rdtsc(UINT64 units) { return hvb_rdtsc_lfence_loop(units); }
+static UINT64 work_rdtsc(UINT64 units) { return hvb_rdtsc_lfence_loop(units, g_samples); }
 
 static volatile UINT8 *g_mem;
 static int prepare_mem(UINT64 pages)
@@ -253,17 +361,22 @@ static __declspec(noinline) UINT64 work_syscall(UINT64 units)
     return failed;
 }
 
-/* check (kind clock) = samples lower than their predecessor */
+/* check (kind clock) = samples lower than their predecessor; g_samples = first and last sample */
 static __declspec(noinline) UINT64 work_qpc(UINT64 units)
 {
     LARGE_INTEGER now;
-    LONGLONG previous = 0;
+    LONGLONG previous;
     UINT64 backward = 0;
-    while (units--) {
+    if (!units) return 0;
+    QueryPerformanceCounter(&now);
+    previous = now.QuadPart;
+    g_samples[0] = (UINT64)previous;
+    while (--units) {
         QueryPerformanceCounter(&now);
         backward += now.QuadPart < previous;
         previous = now.QuadPart;
     }
+    g_samples[1] = (UINT64)previous;
     return backward;
 }
 
@@ -671,7 +784,7 @@ static int setup_rdtscp(void)
     HVB_CPUID(r, 0x80000001u);
     return ((unsigned)r[3] >> 27) & 1u ? SETUP_OK : unsupported("cpuid_80000001_edx27_clear", 0);
 }
-static UINT64 work_rdtscp(UINT64 units) { return hvb_rdtscp_loop(units); }
+static UINT64 work_rdtscp(UINT64 units) { return hvb_rdtscp_loop(units, g_samples); }
 
 /* mem_first_touch_large_page: like mem_first_touch_4k with large pages:
  * the region is allocated outside the timed part (MEM_LARGE_PAGES, one
@@ -728,6 +841,90 @@ static __declspec(noinline) UINT64 work_ping(UINT64 requests)
     UINT64 failed = 0, reply = 0;
     while (requests--) failed += !wire_op(HV_WIRE_SLOT_DIAG, 0, 0, 0, &reply, 1);
     return failed;
+}
+
+/* tsc_cross_lp_monotonic: this thread (A) and one helper thread (B), bound to the first two
+ * processors of the process affinity mask, hand a token back and forth through one shared
+ * word (busy wait). On receiving the token each reads RDTSC and QPC, after an LFENCE so that
+ * neither read executes before the load that saw the token, and compares them with the values
+ * the other thread read and published just before it handed the token over: a lower value is
+ * a cross-processor monotonicity violation. One roundtrip = A -> B -> A, two handovers.
+ * check (kind clock) = violations of both threads, both clocks. With fewer than two processors
+ * in the mask the row is unsupported (reason=one_processor). */
+static struct {
+    volatile LONG turn, stop;          /* turn 1: B holds the token; stop: B returns */
+    volatile UINT64 tsc, qpc;          /* published by the token's latest holder */
+    volatile UINT64 peer_violations;   /* B's count; read by A only while A holds the token */
+} g_cross;
+static HANDLE g_cross_thread;
+static DWORD_PTR g_cross_old_mask;
+
+/* One reception: read both clocks, count those below the other thread's published values, publish. */
+static void cross_receive(volatile UINT64 *violations)
+{
+    LARGE_INTEGER now;
+    UINT64 tsc;
+    _mm_lfence();
+    tsc = HVB_RDTSC();
+    QueryPerformanceCounter(&now);
+    *violations += (tsc < g_cross.tsc) + ((UINT64)now.QuadPart < g_cross.qpc);
+    g_cross.tsc = tsc;
+    g_cross.qpc = (UINT64)now.QuadPart;
+}
+static DWORD WINAPI cross_peer(LPVOID unused)
+{
+    (void)unused;
+    for (;;) {
+        while (g_cross.turn != 1) {
+            if (g_cross.stop) return 0;
+            YieldProcessor();
+        }
+        cross_receive(&g_cross.peer_violations);
+        InterlockedExchange(&g_cross.turn, 0);
+    }
+}
+static void teardown_cross(void)
+{
+    if (g_cross_thread) {
+        DWORD code;
+        InterlockedExchange(&g_cross.stop, 1);
+        ResumeThread(g_cross_thread); /* a peer still suspended by a failed setup */
+        WaitForSingleObject(g_cross_thread, INFINITE);
+        if (!GetExitCodeThread(g_cross_thread, &code) || code) g_fail = 1;
+        CloseHandle(g_cross_thread);
+    }
+    if (g_cross_old_mask) SetThreadAffinityMask(GetCurrentThread(), g_cross_old_mask);
+    g_cross_thread = NULL; g_cross_old_mask = 0;
+}
+static int setup_cross(void)
+{
+    DWORD_PTR process_mask, system_mask, a = 0, b = 0, bit;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask)) return SETUP_FAILED;
+    for (bit = 1; bit && !b; bit <<= 1)
+        if (process_mask & bit) { if (a) b = bit; else a = bit; }
+    if (!b) return unsupported("one_processor", 0);
+    g_cross.turn = 0; g_cross.stop = 0; g_cross.tsc = 0; g_cross.qpc = 0; g_cross.peer_violations = 0;
+    g_cross_old_mask = SetThreadAffinityMask(GetCurrentThread(), a);
+    /* created suspended: B never runs on A's processor */
+    if (g_cross_old_mask) g_cross_thread = CreateThread(NULL, 0, cross_peer, NULL, CREATE_SUSPENDED, NULL);
+    if (!g_cross_thread || !SetThreadAffinityMask(g_cross_thread, b) || ResumeThread(g_cross_thread) == (DWORD)-1) {
+        teardown_cross();
+        return SETUP_FAILED;
+    }
+    return SETUP_OK;
+}
+static __declspec(noinline) UINT64 work_cross(UINT64 roundtrips)
+{
+    UINT64 violations = 0;
+    unsigned spins = 0;
+    g_cross.peer_violations = 0;
+    while (roundtrips--) {
+        cross_receive(&violations);
+        InterlockedExchange(&g_cross.turn, 1);
+        while (g_cross.turn != 0)
+            if (++spins & 4095u) YieldProcessor(); else SwitchToThread();
+    }
+    return violations + g_cross.peer_violations;
 }
 
 /** What the check value of a row is; printed as check_kind=<name>.
@@ -789,23 +986,49 @@ static Workload workloads[] = {
     { "mem_first_touch_large_page", "page",      0, work_touch_large, prepare_large, cleanup_mem, 1, 64, setup_large, 0, CHECK_VALUE, 0 },
     { "hypercall_ping",             "request",   0, work_ping, 0, 0, 1, 64, 0, 0, CHECK_FAILED_UNITS, 1 },
     { "idle_sleep",                 "ms",        0, work_sleep, 0, 0, 1000, 1000, 0, 0, CHECK_VALUE, 0 },
+    { "tsc_cross_lp_monotonic",     "roundtrip", 1, work_cross, 0, 0, 16, 1u << 24, setup_cross, teardown_cross, CHECK_CLOCK, 0 },
 };
 
-typedef struct { UINT64 qpc, tsc, check; } Batch;
+/** Clock faults of a row that samples one clock in a loop (printed as clock_backward,
+ * clock_early, clock_late, clock_stalled); their sum is the batch's check. */
+enum { FAULT_BACKWARD, FAULT_EARLY, FAULT_LATE, FAULT_STALLED, FAULT_KINDS };
+typedef struct { UINT64 qpc, tsc, check, fault[FAULT_KINDS]; } Batch;
 
+enum { SAMPLES_NONE, SAMPLES_QPC, SAMPLES_TSC };
+/* The clock a row samples in one loop that reports its first and last sample in g_samples. */
+static int sampled_clock(const Workload *w)
+{
+    return w->run == work_qpc ? SAMPLES_QPC : w->run == work_rdtsc || w->run == work_rdtscp ? SAMPLES_TSC
+                                                                                             : SAMPLES_NONE;
+}
+
+/* One batch between four harness reads: QPC, RDTSC, the work, RDTSC, QPC. For a row that samples
+ * a clock, the faults of its samples against those reads are added to the batch's check. */
 static int run_batch(const Workload *w, UINT64 units, Batch *batch)
 {
-    LARGE_INTEGER q0, q1;
-    UINT64 t0, t1;
+    UINT64 q0, q1, t0, t1;
+    unsigned i;
+    int clock = sampled_clock(w);
     if (w->prepare && !w->prepare(units)) return 0;
-    QueryPerformanceCounter(&q0);
-    t0 = __rdtsc();
+    q0 = harness_qpc();
+    t0 = harness_tsc();
     batch->check = w->run(units);
-    t1 = __rdtsc();
-    QueryPerformanceCounter(&q1);
+    t1 = harness_tsc();
+    q1 = harness_qpc();
     if (w->cleanup) w->cleanup();
-    batch->qpc = (UINT64)(q1.QuadPart - q0.QuadPart);
+    batch->qpc = q1 - q0;
     batch->tsc = t1 - t0;
+    memset(batch->fault, 0, sizeof batch->fault);
+    if (clock != SAMPLES_NONE) {
+        int qpc = clock == SAMPLES_QPC;
+        batch->fault[FAULT_BACKWARD] = batch->check;
+        batch->fault[FAULT_EARLY] = g_samples[0] < (qpc ? q0 : t0);
+        batch->fault[FAULT_LATE] = g_samples[1] > (qpc ? q1 : t1);
+        batch->fault[FAULT_STALLED] = g_samples[1] <= g_samples[0] &&
+            (qpc ? lasted_two_ticks(&g_qpc_chain, q0, &g_tsc_chain, t0, t0, t1)
+                 : lasted_two_ticks(&g_tsc_chain, t0, &g_qpc_chain, q0, q0, q1));
+        for (batch->check = 0, i = 0; i < FAULT_KINDS; ++i) batch->check += batch->fault[i];
+    }
     /* No further calibration or timing after a failed child or peer handoff. */
     return !batch->check || (w->run != work_spawn && w->run != work_switch);
 }
@@ -832,13 +1055,17 @@ enum { WINDOW_SESSION_REPLACED = StockXprofClientNoMark + 1 };
  * session_replaced instead of ok. */
 static int read_window(int delta, UINT64 since)
 {
-    int status = stock_xprof_client_read(wire_call, 0, delta, g_rows, MAX_ROWS, &g_row_count, g_meta);
+    int status = stock_xprof_client_read(wire_call, delta ? &g_window_clocks : NULL, delta, g_rows, MAX_ROWS,
+                                         &g_row_count, g_meta);
     return status == StockXprofClientOk && g_reestablished != since ? WINDOW_SESSION_REPLACED : status;
 }
 
-/* Print the window read by read_window(), whose result is @status. */
+/* Print the window read by read_window(), whose result is @status. A delta window also carries
+ * the guest's clocks of g_window_clocks and their reference_check() against its REF span; a
+ * verdict other than ok fails the run. */
 static void print_window(const char *name, int delta, int status)
 {
+    char guest[256] = "";
     static const char *const status_names[] = { "ok", "rejected", "protocol", "short", "bad_version", "no_mark",
                                                 "session_replaced" };
     const StockXprofRow *rows = g_rows;
@@ -860,16 +1087,27 @@ static void print_window(const char *name, int delta, int status)
                       meta[STOCK_XPROF_META_SERIAL_CYCLES] + meta[STOCK_XPROF_META_FAST_CYCLES] ==
                       meta[STOCK_XPROF_META_TSC_ELAPSED];
         if (!sum_ok) g_fail = 1;
+        if (delta) {
+            const WindowClocks *c = &g_window_clocks;
+            UINT64 ref = meta[STOCK_XPROF_META_REF_ELAPSED];
+            int verdict = reference_check(c, ref);
+            if (verdict != REF_OK) g_fail = 1;
+            snprintf(guest, sizeof guest,
+                     " guest_qpc_span=%llu guest_qpc_mark=%llu guest_qpc_latch=%llu guest_tsc_span=%llu "
+                     "guest_tsc_inner=%llu tsc_per_ref=%.6f ref_check=%s",
+                     c->q[3] - c->q[0], c->q[1] - c->q[0], c->q[3] - c->q[2], c->t[3] - c->t[0], c->t[2] - c->t[1],
+                     ref ? (double)(c->t[3] - c->t[0]) / (double)ref : 0.0, ref_check_names[verdict]);
+        }
         emit("HVBENCH_XPROF v=1 workload=%s window=%s status=ok rows=%u total_exits=%llu sum_counts=%llu sum=%s "
              "ovf_count=%llu ovf_cycles=%llu ovf_last=0x%llx host_cycles=%llu guest_cycles=%llu serial_cycles=%llu "
-             "fast_count=%llu fast_cycles=%llu tsc_elapsed=%llu tiling=%s ref_100ns=%llu tsc_backward=%llu\n",
+             "fast_count=%llu fast_cycles=%llu tsc_elapsed=%llu tiling=%s ref_100ns=%llu tsc_backward=%llu%s\n",
              name, delta ? "delta" : "total", count, meta[STOCK_XPROF_META_TOTAL_EXITS],
              meta[STOCK_XPROF_META_SUM_COUNTS], sum_ok ? "ok" : "MISMATCH", meta[STOCK_XPROF_META_OVF_COUNT],
              meta[STOCK_XPROF_META_OVF_CYCLES], meta[STOCK_XPROF_META_OVF_LAST], meta[STOCK_XPROF_META_HOST_CYCLES],
              meta[STOCK_XPROF_META_GUEST_CYCLES], meta[STOCK_XPROF_META_SERIAL_CYCLES],
              meta[STOCK_XPROF_META_FAST_COUNT], meta[STOCK_XPROF_META_FAST_CYCLES],
              meta[STOCK_XPROF_META_TSC_ELAPSED], tile_ok ? "ok" : "gap", meta[STOCK_XPROF_META_REF_ELAPSED],
-             meta[STOCK_XPROF_META_TSC_BACKWARD]);
+             meta[STOCK_XPROF_META_TSC_BACKWARD], guest);
     }
     for (i = 0; i < count; ++i)
         emit("HVBENCH_XEXIT v=1 workload=%s window=%s exitcode=0x%llx count=%llu cycles=%llu\n", name,
@@ -881,7 +1119,9 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     Batch batch[MAX_BATCHES];
     double ns[MAX_BATCHES], cycles[MAX_BATCHES];
     UINT64 units = w->min_units, qpc = 0, tsc = 0, check = 0, rax = 0, since, calib_units = 0, errors = 0;
-    unsigned i, capped = 0;
+    UINT64 faults[FAULT_KINDS] = { 0 };
+    char fault_text[128] = "";
+    unsigned i, k, capped = 0;
     int marked = 0, window = StockXprofClientRejected, ready = SETUP_OK;
 
     if (w->hv_only && g_wire != WIRE_OK) ready = unsupported("no_hypervisor", 0);
@@ -896,13 +1136,17 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
         if (units >= w->max_units) { capped = 1; break; }
         units = units * 2 > w->max_units ? w->max_units : units * 2;
     }
-    if (g_profile)
+    if (g_profile) { /* the MARK between the window's first two pairs of harness reads (WindowClocks) */
+        g_window_clocks.q[0] = harness_qpc(); g_window_clocks.t[0] = harness_tsc();
         marked = wire_call(0, STOCK_XPROF_OP_MARK, STOCK_XPROF_LAYOUT, 0, &rax) &&
                  rax >> 32 == ((STOCK_XPROF_TAG << 8) | STOCK_XPROF_ST_OK);
+        g_window_clocks.t[1] = harness_tsc(); g_window_clocks.q[1] = harness_qpc();
+    }
     since = g_reestablished;
     for (i = 0; i < batches; ++i) {
         if (!run_batch(w, units, &batch[i])) goto skipped;
         qpc += batch[i].qpc; tsc += batch[i].tsc; check += batch[i].check;
+        for (k = 0; k < FAULT_KINDS; ++k) faults[k] += batch[i].fault[k];
         ns[i] = qpc_ns(batch[i].qpc) / (double)units;
         cycles[i] = (double)batch[i].tsc / (double)units;
     }
@@ -914,14 +1158,17 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     if (errors) g_fail = 1;
     qsort(ns, batches, sizeof ns[0], compare_double);
     qsort(cycles, batches, sizeof cycles[0], compare_double);
+    if (sampled_clock(w) != SAMPLES_NONE)
+        snprintf(fault_text, sizeof fault_text, " clock_backward=%llu clock_early=%llu clock_late=%llu clock_stalled=%llu",
+                 faults[FAULT_BACKWARD], faults[FAULT_EARLY], faults[FAULT_LATE], faults[FAULT_STALLED]);
     emit("HVBENCH v=1 workload=%s index=%u unit=%s ratio=%d batches=%u batch_units=%llu units=%llu capped=%u "
          "qpc_ticks=%llu qpc_hz=%llu qpc_ns=%.0f tsc_cycles=%llu "
          "ns_per_unit_p50=%.3f ns_per_unit_min=%.3f ns_per_unit_max=%.3f "
          "tsc_per_unit_p50=%.3f tsc_per_unit_min=%.3f tsc_per_unit_max=%.3f check=0x%llx errors=%llu "
-         "calib_units=%llu check_kind=%s\n",
+         "calib_units=%llu check_kind=%s%s\n",
          w->name, index, w->unit, w->ratio, batches, units, units * batches, capped, qpc, g_qpc_hz, qpc_ns(qpc), tsc,
          ns[batches / 2], ns[0], ns[batches - 1], cycles[batches / 2], cycles[0], cycles[batches - 1], check,
-         errors, calib_units, check_kind_names[w->check_kind]);
+         errors, calib_units, check_kind_names[w->check_kind], fault_text);
     if (g_profile) {
         if (marked) print_window(w->name, 1, window);
         else { emit("HVBENCH_XPROF v=1 workload=%s window=delta status=mark_failed rows=0\n", w->name); g_fail = 1; }
@@ -964,12 +1211,12 @@ static void cpuid_text(unsigned leaf, char text[13])
 int main(int argc, char **argv)
 {
     const char *only = NULL, *log_path = NULL, *profile = "off";
-    UINT64 target_ms = 40, rax = 0, tsc0, tsc1, idle_ms = 1000, exits_start = 0, exits_end = 0;
+    UINT64 target_ms = 40, rax = 0, q0, q1, tsc0, tsc1, idle_ms = 1000, exits_start = 0, exits_end = 0;
     unsigned batches = 7, done = 0, i;
     int want_profile = 1, counted = 0;
     char vendor[13], hv_vendor[13] = "";
     int r[4], a;
-    LARGE_INTEGER hz, q0, q1;
+    LARGE_INTEGER hz;
     SYSTEM_INFO system;
     MEMORYSTATUSEX memory;
     char windows[40] = "unknown";
@@ -997,6 +1244,9 @@ int main(int argc, char **argv)
 
     QueryPerformanceFrequency(&hz);
     g_qpc_hz = (UINT64)hz.QuadPart;
+    memset(&g_qpc_chain, 0, sizeof g_qpc_chain); /* the chains begin with this run's first harness read */
+    memset(&g_tsc_chain, 0, sizeof g_tsc_chain);
+    g_clock_reads = 0;
     cpuid_text(0, vendor);
     __cpuid(r, 1);
     if ((unsigned)r[2] >> 31) cpuid_text(0x40000000u, hv_vendor);
@@ -1028,7 +1278,7 @@ int main(int argc, char **argv)
     }
     emit("HVBENCH_RUN v=1 arm=%s wire=%s profile=%s qpc_hz=%llu target_ms=%llu batches=%u cpus=%lu uptime_ms=%llu "
          "cpu_vendor=%s cpuid1_eax=0x%08x hv_vendor=%s hv_exits_start=%llu rev=%s rows=%u windows=%s mem_mb=%llu "
-         "timer=%s\n",
+         "timer=%s clock_proof=1\n",
          g_wire == WIRE_OK ? "hv" : "nohv", wire_names[g_wire], profile, g_qpc_hz, target_ms, batches,
          system.dwNumberOfProcessors, (UINT64)GetTickCount64(), vendor, (unsigned)r[0],
          hv_vendor[0] ? hv_vendor : "none", exits_start, HVBENCH_REV,
@@ -1037,23 +1287,22 @@ int main(int argc, char **argv)
     if (g_wire == WIRE_REJECTED || (g_wire == WIRE_OK && !counted)) g_fail = 1; /* answered, then refused */
     if (g_profile) print_window("__at_start__", 0, read_window(0, g_reestablished));
 
-    QueryPerformanceCounter(&q0);
-    tsc0 = __rdtsc();
+    q0 = harness_qpc();
+    tsc0 = harness_tsc();
     for (i = 0; i < sizeof workloads / sizeof workloads[0]; ++i)
         if (!only || !strcmp(only, workloads[i].name)) done += (unsigned)measure(&workloads[i], i, target_ms, batches);
-    tsc1 = __rdtsc();
-    QueryPerformanceCounter(&q1);
+    tsc1 = harness_tsc();
+    q1 = harness_qpc();
+    if (q1 <= q0 || tsc1 <= tsc0) g_fail = 1; /* a clock that did not advance across the whole run */
 
     if (g_profile) {
-        UINT64 before = g_requests;
+        UINT64 before = g_requests, r0;
         Batch read_cost;
-        LARGE_INTEGER r0, r1;
-        QueryPerformanceCounter(&r0);
-        read_cost.tsc = __rdtsc();
+        r0 = harness_qpc();
+        read_cost.tsc = harness_tsc();
         print_window("__at_end__", 0, read_window(0, g_reestablished));
-        read_cost.tsc = __rdtsc() - read_cost.tsc;
-        QueryPerformanceCounter(&r1);
-        read_cost.qpc = (UINT64)(r1.QuadPart - r0.QuadPart);
+        read_cost.tsc = harness_tsc() - read_cost.tsc;
+        read_cost.qpc = harness_qpc() - r0;
         /* not a workload ratio: includes printing, and the hypervisor writes one serial receipt per request */
         emit("HVBENCH v=1 workload=wire_xprof_read index=%u unit=request ratio=0 batches=1 batch_units=%llu units=%llu "
              "capped=0 qpc_ticks=%llu qpc_hz=%llu qpc_ns=%.0f tsc_cycles=%llu\n",
@@ -1064,13 +1313,15 @@ int main(int argc, char **argv)
     file_close(); /* --only file_write_unbuffered has no read row to close the file */
     if (g_wire == WIRE_OK && !wire_op(HV_WIRE_SLOT_DIAG, 0, 0, 0, &exits_end, 1)) g_fail = 1;
     if (!done) g_fail = 1;
+    if (g_qpc_chain.backward || g_tsc_chain.backward) g_fail = 1;
     /* wire_requests counts the retire that follows this line */
     emit("HVBENCH_END v=1 result=%s arm=%s profile=%s workloads=%u wire_requests=%llu hv_exits_end=%llu "
-         "run_qpc_ns=%.0f run_tsc_cycles=%llu tsc_hz_est=%.0f\n",
+         "run_qpc_ns=%.0f run_tsc_cycles=%llu tsc_hz_est=%.0f clock_reads=%llu qpc_backward=%llu tsc_backward=%llu\n",
          g_fail ? "FAIL" : "PASS", g_wire == WIRE_OK ? "hv" : "nohv", profile, done,
          g_requests + (g_wire == WIRE_OK ? 1u : 0u), exits_end,
-         qpc_ns((UINT64)(q1.QuadPart - q0.QuadPart)), tsc1 - tsc0,
-         q1.QuadPart > q0.QuadPart ? (double)(tsc1 - tsc0) * (double)g_qpc_hz / (double)(q1.QuadPart - q0.QuadPart) : 0.0);
+         qpc_ns(q1 - q0), tsc1 - tsc0,
+         q1 > q0 ? (double)(tsc1 - tsc0) * (double)g_qpc_hz / (double)(q1 - q0) : 0.0,
+         g_clock_reads, g_qpc_chain.backward, g_tsc_chain.backward);
     fflush(stdout);
     /* The retire is the receipt a serial watcher waits for. Send it only when the log is on disk
      * (FlushFileBuffers through _commit): whoever sees it may stop the machine without losing the

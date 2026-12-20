@@ -34,6 +34,37 @@ COHORT_TIMING = [(FIXTURES / f'cohort_timing_hv_{i}.txt', FIXTURES / f'cohort_ti
 COHORT_NOHV = [FIXTURES / f'cohort_nohv_{i}.txt' for i in range(2)]
 
 
+def clock_fault(name, count, kind='backward'):
+    """An edit that gives row @name @count clock faults of @kind: its check and, in a log with the
+    clock proof, the matching clock_<kind> count."""
+    def line(match):
+        text = match[0].replace(' check=0x0', f' check=0x{count:x}', 1)
+        return text.replace(f' clock_{kind}=0', f' clock_{kind}={count}', 1)
+    return lambda text: re.sub(rf'HVBENCH v=1 workload={name} .*', line, text)
+
+
+def unmarked(text, check_kind=False):
+    """A log with the clock proof as an earlier hvbench printed it: no clock_proof marker and none of
+    the fields that came with it; with @check_kind the field check_kind stays (the revision between)."""
+    text = re.sub(r' (clock_proof|clock_backward|clock_early|clock_late|clock_stalled|clock_reads|qpc_backward|'
+                  r'guest_qpc_span|guest_qpc_mark|guest_qpc_latch|guest_tsc_span|guest_tsc_inner|tsc_per_ref|'
+                  r'ref_check)=\S+', '', text)
+    if not check_kind:
+        text = re.sub(r' check_kind=\S+', '', text)
+    return re.sub(r'(HVBENCH_END .*) tsc_backward=\S+', r'\1', text)
+
+
+def window_edit(name, change):
+    """An edit of the fields of @name's delta window: change(fields as strings) returns the new values."""
+    def line(match):
+        fields = dict(part.split('=', 1) for part in match[0].split()[1:])
+        out = match[0]
+        for key, value in change(fields).items():
+            out = re.sub(rf' {key}=\S+', f' {key}={value}', out)
+        return out
+    return lambda text: re.sub(rf'HVBENCH_XPROF v=1 workload={name} window=delta .*', line, text)
+
+
 def load_edited(directory, hv=None, nohv=None, serial=None, **kwargs):
     """load() with one fixture's text replaced by edit(text)."""
     paths = []
@@ -436,12 +467,12 @@ class TestRowStates(unittest.TestCase):
         self.assertEqual(results.validate(self.edited(HV, cpuid), SERIAL, 'synthetic')['summary']['result'], 'VALID')
         hv, serial = COHORT_TIMING[0]
         self.assertEqual(results.validate(self.edited(hv, cpuid), serial, 'synthetic')['summary']['result'], 'VALID')
-        older = self.edited(hv, lambda t: re.sub(r' check_kind=\S+', '', cpuid(t)))  # before check_kind existed
+        older = self.edited(hv, lambda t: unmarked(cpuid(t)))  # before check_kind existed
         self.assertEqual(results.validate(older, serial, 'synthetic')['summary']['result'], 'VALID')
 
     def test_a_clock_fault_is_refused_even_in_a_complete_passing_log(self):
-        clock = lambda t: re.sub(r'(workload=rdtsc_lfence .*?) check=0x0', r'\1 check=0x3', t)
-        refusal = r'hv run: row rdtsc_lfence \(index 6\) failed: 3 clock fault\(s\) in its timed batches \(check=0x3\)$'
+        clock = clock_fault('rdtsc_lfence', 3)
+        refusal = r'hv run: row rdtsc_lfence \(index 6\) failed: 3 clock fault\(s\) in its timed batches \(check=0x3\)'
         # the first record format: no errors, no check_kind; the run says result=PASS
         timing = self.edited(TIMING_HV, clock)
         self.assertIn('result=PASS', timing.read_text(encoding='utf-8'))
@@ -450,16 +481,19 @@ class TestRowStates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, refusal):
             results.validate(self.edited(HV, clock), SERIAL, 'synthetic')
         hv, serial = COHORT_TIMING[0]
-        with self.assertRaisesRegex(ValueError, refusal):  # today's format, errors=0 as a contradicting claim
-            results.validate(self.edited(hv, clock), serial, 'synthetic')
-        with self.assertRaisesRegex(ValueError, refusal):  # a log printed between the two formats
-            results.validate(self.edited(hv, lambda t: re.sub(r' check_kind=\S+', '', clock(t))), serial, 'synthetic')
-        qpc = lambda t: re.sub(r'(workload=qpc_read .*?) check=0x0', r'\1 check=0x1', t)
+        with self.assertRaisesRegex(ValueError, refusal + r' \[backward 3, early 0, late 0, stalled 0\]$'):
+            results.validate(self.edited(hv, clock), serial, 'synthetic')  # today's format, errors=0 contradicting
+        with self.assertRaisesRegex(ValueError, refusal + '$'):  # a log printed before the clock proof
+            results.validate(self.edited(hv, lambda t: unmarked(clock(t), check_kind=True)), serial, 'synthetic')
+        with self.assertRaisesRegex(ValueError, refusal + '$'):  # ... and before check_kind
+            results.validate(self.edited(hv, lambda t: unmarked(clock(t))), serial, 'synthetic')
         with self.assertRaisesRegex(ValueError, r'hv run: row qpc_read \(index 5\) failed: 1 clock fault'):
-            results.validate(self.edited(TIMING_HV, qpc), TIMING_SERIAL, 'synthetic')
+            results.validate(self.edited(TIMING_HV, clock_fault('qpc_read', 1)), TIMING_SERIAL, 'synthetic')
         with self.assertRaisesRegex(ValueError, r'nohv run: row rdtscp \(index 7\) failed: 1 clock fault'):
-            results.load_cohort(COHORT_TIMING, [self.edited(COHORT_NOHV[0], lambda t: re.sub(
-                r'(workload=rdtscp .*?) check=0x0', r'\1 check=0x1', t)), COHORT_NOHV[1]], 'synthetic')
+            results.load_cohort(COHORT_TIMING, [self.edited(COHORT_NOHV[0], clock_fault('rdtscp', 1)), COHORT_NOHV[1]],
+                                'synthetic')
+        with self.assertRaisesRegex(ValueError, r'stalled 2\]$'):  # last sample not above the first
+            results.validate(self.edited(hv, clock_fault('rdtsc_lfence', 2, 'stalled')), serial, 'synthetic')
 
     def test_a_clock_row_cannot_claim_another_kind(self):
         hv, serial = COHORT_TIMING[0]
@@ -522,6 +556,139 @@ class TestRowStates(unittest.TestCase):
         lost = self.run_of(self.edited(only, lambda t: re.sub(r'HVBENCH v=1 workload=yield_sleep0 .*\n', '', t)),
                            'nohv')
         self.assertEqual({s['state'] for s in results.row_states(lost)}, {'missing'})
+
+
+class TestClockProof(unittest.TestCase):
+    """The checks a log with clock_proof=1 carries (invented records of today's format), each against
+    a log that differs from a valid one in that one respect."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def edited(self, path, edit):
+        out = Path(self.tmp.name) / ('edited-' + Path(path).name)
+        out.write_text(edit(Path(path).read_text(encoding='utf-8')), encoding='utf-8', newline='')
+        return out
+
+    def refused(self, message, edit, pair=COHORT_HV[0]):
+        with self.assertRaisesRegex(ValueError, message):
+            results.validate(self.edited(pair[0], edit), pair[1], 'synthetic')
+
+    def test_a_log_with_the_proof_says_what_it_proved(self):
+        profile = results.validate(*COHORT_HV[0], 'synthetic')['summary']
+        proof = profile['clock_proof']
+        self.assertEqual((proof['recorded'], proof['harness_clock_reads'], proof['windows_compared']),
+                         (True, synthetic_hvbench.CLOCK_READS, 11))
+        # every invented window allows 250 guest TSC ticks per 100 ns, the invented rate, and only a narrow band
+        self.assertLess(proof['tsc_per_ref'][0], 250)
+        self.assertGreater(proof['tsc_per_ref'][1], 250)
+        self.assertLess(proof['tsc_per_ref'][1] - proof['tsc_per_ref'][0], 1)
+        timing = results.validate(*COHORT_TIMING[0], 'synthetic')['summary']['clock_proof']
+        self.assertEqual((timing['windows_compared'], timing['tsc_per_ref']), (0, None))
+
+    def test_a_log_without_the_marker_is_read_under_the_earlier_rules(self):
+        for check_kind in (True, False):
+            with self.subTest(check_kind=check_kind):
+                older = self.edited(COHORT_HV[0][0], lambda t: unmarked(t, check_kind))
+                self.assertEqual(results.validate(older, COHORT_HV[0][1], 'synthetic')['summary']['clock_proof'],
+                                 'not recorded')
+        self.assertEqual(results.validate(HV, SERIAL, 'synthetic')['summary']['clock_proof'], 'not recorded')
+        # without the marker a backward harness read is not a field the parser knows to read
+        self.assertEqual(results.validate(self.edited(COHORT_HV[0][0], lambda t: re.sub(
+            r'(HVBENCH_END .*) tsc_backward=0', r'\1 tsc_backward=5', t.replace(' clock_proof=1', ''))),
+            COHORT_HV[0][1], 'synthetic')['summary']['result'], 'VALID')
+
+    def test_a_log_with_the_marker_carries_every_field(self):
+        for field, line in (('clock_reads', 'HVBENCH_END'), ('qpc_backward', 'HVBENCH_END'),
+                            ('clock_stalled', 'HVBENCH v=1 workload=rdtsc_lfence'),
+                            ('clock_early', 'HVBENCH v=1 workload=qpc_read'),
+                            ('check_kind', 'HVBENCH v=1 workload=cpuid_leaf0'),
+                            ('guest_qpc_span', 'HVBENCH_XPROF v=1 workload=cpuid_leaf0 window=delta'),
+                            ('ref_check', 'HVBENCH_XPROF v=1 workload=idle_sleep window=delta')):
+            with self.subTest(field=field):
+                self.refused(f'line \\d+: missing {field}$', lambda t: re.sub(
+                    rf'({re.escape(line)} .*?) {field}=\S+', r'\1', t, count=1))
+        self.refused('line \\d+: unknown clock_proof revision 2', lambda t: t.replace('clock_proof=1', 'clock_proof=2'))
+        self.refused('line \\d+: rdtsc_lfence clock faults add up to 1, check is 0',
+                     lambda t: re.sub(r'(workload=rdtsc_lfence .*) clock_late=0', r'\1 clock_late=1', t))
+
+    def test_the_harness_clock_chain_never_steps_back(self):
+        self.refused(r'^hv run: harness clock chain: 0 QPC and 1 TSC read\(s\) below the previous harness read of '
+                     rf'the same clock among {synthetic_hvbench.CLOCK_READS} harness clock reads$',
+                     lambda t: re.sub(r'(HVBENCH_END .*) tsc_backward=0', r'\1 tsc_backward=1', t))
+        self.refused(r'^hv run: harness clock chain: 2 QPC and 0 TSC', lambda t: t.replace(' qpc_backward=0', ' qpc_backward=2'),
+                     COHORT_TIMING[0])
+        with self.assertRaisesRegex(ValueError, r'^nohv run: harness clock chain: 1 QPC'):
+            results.load_cohort(COHORT_TIMING, [self.edited(COHORT_NOHV[0], lambda t: t.replace(
+                ' qpc_backward=0', ' qpc_backward=1')), COHORT_NOHV[1]], 'synthetic')
+        self.refused(r'^hv run: a clock did not advance across the run \(run_qpc_ns=\d+, run_tsc_cycles=0\)$',
+                     lambda t: re.sub(r'run_tsc_cycles=\d+', 'run_tsc_cycles=0', t), COHORT_TIMING[0])
+        # 10 measured rows of 3 batches and idle_sleep's one, 4 reads each, the run's 4; 11 windows of 8, the reader's 4
+        self.refused(r'^hv run: clock_reads=99 is below the 220 harness reads its batches and windows imply$',
+                     lambda t: t.replace(f'clock_reads={synthetic_hvbench.CLOCK_READS}', 'clock_reads=99'))
+
+    def test_the_guest_qpc_keeps_pace_with_the_hypervisor_reference(self):
+        def slow(f):  # 3 % short of the reference span
+            return dict(guest_qpc_span=int(f['ref_100ns']) * 97 // 100, ref_check='slow')
+        self.refused(r'^window cpuid_leaf0: guest QPC span of \d+ ticks is shorter than the hypervisor reference span '
+                     r'of \d+ x 100 ns by more than one QPC tick and one reference unit: the guest clock ran slower',
+                     window_edit('cpuid_leaf0', slow))
+        self.refused('^window cpuid_leaf0: ref_check=ok contradicts its numbers \\(slow\\)$',
+                     window_edit('cpuid_leaf0', lambda f: dict(slow(f), ref_check='ok')))
+        # the reference span lies within the outer bracket: one tick and one unit short is still in time
+        edge = window_edit('cpuid_leaf0', lambda f: dict(guest_qpc_span=int(f['ref_100ns']) - 2))
+        self.assertEqual(results.validate(self.edited(COHORT_HV[0][0], edge), COHORT_HV[0][1], 'synthetic')
+                         ['summary']['result'], 'VALID')
+        self.refused('^window cpuid_leaf0: ref_check=ok contradicts its numbers \\(slow\\)$',
+                     window_edit('cpuid_leaf0', lambda f: dict(guest_qpc_span=int(f['ref_100ns']) - 3)))
+        bound = 2 * synthetic_hvbench.BRACKET + 4  # both brackets, three ticks and one unit at 1 tick = 1 unit
+        self.refused(r'^window cpuid_leaf0: guest QPC span of \d+ ticks is longer than the hypervisor reference span '
+                     r'of \d+ x 100 ns by more than its two request brackets \(2000 \+ 2000 ticks\)',
+                     window_edit('cpuid_leaf0', lambda f: dict(guest_qpc_span=int(f['ref_100ns']) + bound + 1,
+                                                               ref_check='fast')))
+        longest = window_edit('cpuid_leaf0', lambda f: dict(guest_qpc_span=int(f['ref_100ns']) + bound))
+        self.assertEqual(results.validate(self.edited(COHORT_HV[0][0], longest), COHORT_HV[0][1], 'synthetic')
+                         ['summary']['result'], 'VALID')
+
+    def test_the_guest_tsc_runs_at_one_rate_in_every_window(self):
+        def faster(f):  # the guest TSC 3 % faster in the longest window
+            span, inner, ref = (int(f[k]) for k in ('guest_tsc_span', 'guest_tsc_inner', 'ref_100ns'))
+            return dict(guest_tsc_span=span * 103 // 100, guest_tsc_inner=inner * 103 // 100,
+                        tsc_per_ref=f'{span * 103 // 100 / ref:.6f}')
+        self.refused(r'^hv run: guest TSC ticks per reference unit are not constant across the profile windows: '
+                     r'window idle_sleep needs at least 257\.\d+, window \w+ at most 250\.\d+$',
+                     window_edit('idle_sleep', faster))
+        self.refused(r'^window idle_sleep: tsc_per_ref=1\.0 is not guest_tsc_span / ref_100ns$',
+                     window_edit('idle_sleep', lambda f: dict(tsc_per_ref='1.000000')))
+
+    def test_the_cross_processor_row_is_a_clock_row(self):
+        hv, serial = COHORT_TIMING[0]
+        table = len(synthetic_hvbench.COHORT_WORKLOADS)
+
+        def add_row(line):
+            def edit(text):
+                text = text.replace(f' rows={table} ', f' rows={table + 1} ').replace(
+                    f' workloads={table} ', f' workloads={table + 1} ')
+                return text.replace('HVBENCH_END', line + '\nHVBENCH_END')
+            return edit
+        one = 'HVBENCH v=1 workload=tsc_cross_lp_monotonic index=13 unit=roundtrip ratio=1 status=unsupported ' \
+              'reason=one_processor'
+        self.assertEqual(results.validate(self.edited(hv, add_row(one)), serial, 'synthetic')['summary']['unsupported']
+                         ['tsc_cross_lp_monotonic'], 'one_processor')
+        with self.assertRaisesRegex(ValueError, r'line \d+: clock row tsc_cross_lp_monotonic claims check_kind=value'):
+            results.validate(self.edited(hv, add_row(
+                'HVBENCH v=1 workload=tsc_cross_lp_monotonic index=13 unit=roundtrip ratio=1 batches=3 batch_units=8 '
+                'units=24 capped=0 qpc_ticks=30 qpc_hz=10000000 qpc_ns=3000 tsc_cycles=7500 ns_per_unit_p50=125.000 '
+                'ns_per_unit_min=125.000 ns_per_unit_max=125.000 tsc_per_unit_p50=312.500 tsc_per_unit_min=312.500 '
+                'tsc_per_unit_max=312.500 check=0x2 errors=0 calib_units=15 check_kind=value')), serial, 'synthetic')
+        with self.assertRaisesRegex(ValueError, r'hv run: row tsc_cross_lp_monotonic \(index 13\) failed: 2 clock '
+                                                r'fault\(s\) in its timed batches \(check=0x2\); errors=3'):
+            results.validate(self.edited(hv, add_row(
+                'HVBENCH v=1 workload=tsc_cross_lp_monotonic index=13 unit=roundtrip ratio=1 batches=3 batch_units=8 '
+                'units=24 capped=0 qpc_ticks=30 qpc_hz=10000000 qpc_ns=3000 tsc_cycles=7500 ns_per_unit_p50=125.000 '
+                'ns_per_unit_min=125.000 ns_per_unit_max=125.000 tsc_per_unit_p50=312.500 tsc_per_unit_min=312.500 '
+                'tsc_per_unit_max=312.500 check=0x2 errors=3 calib_units=15 check_kind=clock')), serial, 'synthetic')
 
 
 class TestHvbenchResults(unittest.TestCase):
@@ -838,10 +1005,31 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertEqual(unavailable['summary']['hv_profile'], 'unavailable')
         self.assertTrue(all(w['check_kind'] in results.CHECK_KINDS for w in data['hv']['workloads']
                             if w['workload'] != 'wire_xprof_read'))
-        # the real program, its guest TSC stepping back once inside a timed rdtsc_lfence batch
-        with self.assertRaisesRegex(ValueError, r'hv run: row rdtsc_lfence \(index 6\) failed: 1 clock fault\(s\) '
-                                                r'in its timed batches \(check=0x1\); errors=1 \(clock faults'):
-            results.validate(sim / 'hvbench-sim-hv-tsc-back.txt', sim / 'hvbench-sim-serial-tsc-back.txt', 'synthetic')
+        proof = results.validate(sim / 'hvbench-sim-hv.txt', sim / 'hvbench-sim-serial.txt', 'synthetic')['summary']
+        self.assertEqual(proof['clock_proof']['windows_compared'], proof['measured_rows'])
+        self.assertEqual(timing['hv']['run']['clock_proof'], 1)
+        # the real program with a simulated clock fault, each ending result=FAIL: the refusal names it
+        for case, refusal in (
+                ('tsc-back', r'hv run: row rdtsc_lfence \(index 6\) failed: 1 clock fault\(s\) in its timed batches '
+                             r'\(check=0x1\) \[backward 1, early 0, late 0, stalled 0\]; errors=1 \(clock faults'),
+                ('tsc-boundary', r'^hv run: harness clock chain: 0 QPC and 1 TSC read\(s\) below the previous harness '
+                                 r'read of the same clock'),
+                ('tsc-stall', r'hv run: row rdtsc_lfence \(index 6\) failed: 3 clock fault\(s\) in its timed batches '
+                              r'\(check=0x3\) \[backward 0, early 0, late 0, stalled 3\]'),
+                ('tsc-early', r'hv run: row rdtsc_lfence \(index 6\) failed: 1 clock fault\(s\) in its timed batches '
+                              r'\(check=0x1\) \[backward 0, early 1, late 0, stalled 0\]'),
+                ('tsc-late', r'hv run: row rdtsc_lfence \(index 6\) failed: 1 clock fault\(s\) in its timed batches '
+                             r'\(check=0x1\) \[backward 0, early 0, late 1, stalled 0\]'),
+                ('qpc-slow', r'^window cpuid_leaf0: guest QPC span of \d+ ticks is shorter than the hypervisor '
+                             r'reference span .* the guest clock ran slower than the reference$'),
+                ('cross', r'hv run: row tsc_cross_lp_monotonic \(index 28\) failed: \d+ clock fault\(s\)')):
+            hv, serial = sim / f'hvbench-sim-hv-{case}.txt', sim / f'hvbench-sim-serial-{case}.txt'
+            if case == 'cross' and not hv.exists():
+                continue  # hvbench_wire_test.exe ran on one processor: no cross-processor case
+            with self.subTest(case=case):
+                self.assertIn('result=FAIL', hv.read_text(encoding='utf-8'))
+                with self.assertRaisesRegex(ValueError, refusal):
+                    results.validate(hv, serial, 'synthetic')
 
 
 if __name__ == '__main__':
