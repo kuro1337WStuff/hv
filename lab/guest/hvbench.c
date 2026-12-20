@@ -54,9 +54,13 @@
  *                 workload table, windows = RtlGetVersion major.minor.build,
  *                 mem_mb = physical memory, timer = kind of the timer rows
  *   HVBENCH       one per workload: units, qpc_ticks, qpc_hz, qpc_ns,
- *                 tsc_cycles, per-unit p50/min/max over the batches, and
- *                 check = sum of the batches' check values (see each
- *                 workload; 0 for the failure/backward-step counters)
+ *                 tsc_cycles, per-unit p50/min/max over the batches,
+ *                 check = sum of the timed batches' check values (see each
+ *                 workload) and check_kind = what that value is: value
+ *                 (informational: a checksum, a sum or a count of
+ *                 successes; any value is legitimate), failed_units (units
+ *                 whose call failed; must be 0) or clock (clock faults of a
+ *                 clock row; must be 0)
  *   HVBENCH_XPROF one per profile window (arm=hv only): window totals.
  *                 fast_count / fast_cycles are the exits the hypervisor's
  *                 entry stub retired without reaching its run loop (zero
@@ -69,10 +73,11 @@
  * A workload line carries status=unsupported reason=<token> instead of
  * numbers when this machine cannot run the row (no RDTSCP in CPUID, no
  * large-page privilege, hypercall_ping without the hypervisor); that is
- * reported and is not a failure. errors=<n> is the number of units whose
- * call failed, calibration included, for the rows that can tell; a nonzero
- * value fails the run. calib_units=<n> is the work done while calibrating,
- * before the timed batches and outside the profile window.
+ * reported and is not a failure. errors=<n> is the sum of the check values
+ * of every batch, calibration included, for the rows whose check_kind is
+ * failed_units or clock (0 for value rows); a nonzero value fails the run.
+ * calib_units=<n> is the work done while calibrating, before the timed
+ * batches and outside the profile window.
  *
  * Method. Each workload is first run with a doubling unit count until one
  * batch takes target-ms (or the workload's cap); that count is then timed
@@ -248,7 +253,7 @@ static __declspec(noinline) UINT64 work_syscall(UINT64 units)
     return failed;
 }
 
-/* check = samples lower than their predecessor */
+/* check (kind clock) = samples lower than their predecessor */
 static __declspec(noinline) UINT64 work_qpc(UINT64 units)
 {
     LARGE_INTEGER now;
@@ -654,7 +659,7 @@ static __declspec(noinline) UINT64 work_file_read(UINT64 mib) { return file_work
 /* rdtscp: the RDTSCP instruction, where CPUID Fn8000_0001_EDX[27] offers it
  * (AMD APM vol. 3, CPUID and RDTSCP). A processor that does not offer it
  * raises #UD, so the row is reported unsupported instead of being tried.
- * check = samples lower than their predecessor. */
+ * check (kind clock) = samples lower than their predecessor. */
 #ifndef HVB_CPUID /* the host test substitutes the simulated guest's CPUID */
 #define HVB_CPUID(regs, leaf) __cpuid((regs), (int)(leaf))
 #endif
@@ -725,13 +730,21 @@ static __declspec(noinline) UINT64 work_ping(UINT64 requests)
     return failed;
 }
 
+/** What the check value of a row is; printed as check_kind=<name>.
+ * CHECK_VALUE: informational (a checksum, a sum, a count of successes); any
+ * value is legitimate and none fails the run. CHECK_FAILED_UNITS: units whose
+ * call failed. CHECK_CLOCK: clock faults of a clock row (samples lower than
+ * their predecessor). For the last two every nonzero check of any batch,
+ * calibration included, is added to errors= and fails the run. */
+enum { CHECK_VALUE, CHECK_FAILED_UNITS, CHECK_CLOCK };
+static const char *const check_kind_names[] = { "value", "failed_units", "clock" };
+
 /** One row of the benchmark.
  * run(units) does @units units of work and returns the row's check value.
  * prepare/cleanup run around every batch, inside the profile window but
  * outside the timed region; setup/teardown run once, outside the window.
- * strict: the check value counts failed units and must be 0, else the run
- * fails. hv_only: the row needs the hypervisor's wire and is unsupported
- * without it. */
+ * check_kind: CHECK_VALUE, CHECK_FAILED_UNITS or CHECK_CLOCK (above).
+ * hv_only: the row needs the hypervisor's wire and is unsupported without it. */
 typedef struct {
     const char *name, *unit;
     int ratio;              /* 1: comparable between the two arms */
@@ -741,41 +754,41 @@ typedef struct {
     UINT64 min_units, max_units; /* equal: fixed work, one batch */
     int (*setup)(void);
     void (*teardown)(void);
-    int strict, hv_only;
+    int check_kind, hv_only;
 } Workload;
 
 /* Names and units are those of the benchmark figures' rows (lab/measurement/README.md has the
  * table: what each row does and which rows are not implemented). The caps bound one batch where
  * a unit is slow or where one exit per unit could otherwise run for millions of units. */
 static Workload workloads[] = {
-    { "compute_splitmix",           "iteration", 1, work_splitmix, 0, 0, 1u << 16, 1ull << 34, 0, 0, 0, 0 },
-    { "cpuid_leaf0",                "op",        1, work_cpuid0, 0, 0, 16, 1u << 24, 0, 0, 0, 0 },
-    { "cpuid_leaf1",                "op",        1, work_cpuid1, 0, 0, 16, 1u << 24, 0, 0, 0, 0 },
-    { "mem_first_touch_4k",         "page",      1, work_touch, prepare_mem, cleanup_mem, 256, 16384, 0, 0, 0, 0 },
-    { "syscall_nt_query_process",   "op",        1, work_syscall, prepare_syscall, 0, 64, 1u << 26, 0, 0, 1, 0 },
-    { "qpc_read",                   "op",        1, work_qpc, 0, 0, 64, 1u << 28, 0, 0, 0, 0 },
-    { "rdtsc_lfence",               "op",        1, work_rdtsc, 0, 0, 64, 1u << 28, 0, 0, 0, 0 },
-    { "rdtscp",                     "op",        1, work_rdtscp, 0, 0, 64, 1u << 28, setup_rdtscp, 0, 0, 0 },
-    { "syscall_process_id",         "op",        1, work_process_id, 0, 0, 64, 1u << 26, setup_process_id, teardown_process_id, 1, 0 },
-    { "current_processor_number",   "op",        1, work_processor_number, 0, 0, 1024, 1ull << 30, 0, 0, 0, 0 },
-    { "yield_sleep0",               "op",        1, work_sleep0, 0, 0, 64, 1u << 26, 0, 0, 0, 0 },
-    { "yield_switch_thread",        "op",        1, work_switch_thread, 0, 0, 64, 1u << 26, 0, 0, 0, 0 },
-    { "context_switch_same_vp",     "roundtrip", 1, work_switch, 0, 0, 16, 1u << 22, setup_switch, teardown_switch, 1, 0 },
-    { "timer_arm_cancel",           "op",        1, work_timer_arm_cancel, 0, 0, 64, 1u << 24, setup_timer, teardown_timer, 1, 0 },
-    { "timer_wake_500us",           "wait",      1, work_timer_wake_500us, 0, 0, 1, 256, setup_timer, teardown_timer, 1, 0 },
-    { "timer_wake_5ms",             "wait",      1, work_timer_wake_5ms, 0, 0, 1, 64, setup_timer, teardown_timer, 1, 0 },
-    { "tlb_shootdown_protect",      "protect",   1, work_protect, 0, 0, 64, 1u << 24, setup_protect, teardown_protect, 1, 0 },
-    { "mem_page_touch",             "page",      1, work_page_touch, 0, 0, 1024, 1u << 26, setup_page_touch, buffer_teardown, 0, 0 },
-    { "mem_bandwidth_read_64mib",   "MiB",       1, work_bandwidth_read, 0, 0, 16, 1u << 16, setup_bandwidth_64, buffer_teardown, 0, 0 },
-    { "mem_bandwidth_read_256mib",  "MiB",       1, work_bandwidth_read, 0, 0, 16, 1u << 16, setup_bandwidth_256, buffer_teardown, 0, 0 },
-    { "mem_dense_chase_64mib",      "access",    1, work_chase, 0, 0, 4096, 1u << 28, setup_chase_64, buffer_teardown, 0, 0 },
-    { "mem_dense_chase_256mib",     "access",    1, work_chase, 0, 0, 4096, 1u << 28, setup_chase_256, buffer_teardown, 0, 0 },
-    { "process_spawn",              "process",   1, work_spawn, 0, 0, 1, 16, setup_spawn, 0, 1, 0 },
-    { "file_write_unbuffered",      "MiB",       1, work_file_write, 0, 0, 1, 64, setup_file, 0, 1, 0 },
-    { "file_read_unbuffered",       "MiB",       1, work_file_read, 0, 0, 1, 64, setup_file, file_close, 1, 0 },
-    { "mem_first_touch_large_page", "page",      0, work_touch_large, prepare_large, cleanup_mem, 1, 64, setup_large, 0, 0, 0 },
-    { "hypercall_ping",             "request",   0, work_ping, 0, 0, 1, 64, 0, 0, 1, 1 },
-    { "idle_sleep",                 "ms",        0, work_sleep, 0, 0, 1000, 1000, 0, 0, 0, 0 },
+    { "compute_splitmix",           "iteration", 1, work_splitmix, 0, 0, 1u << 16, 1ull << 34, 0, 0, CHECK_VALUE, 0 },
+    { "cpuid_leaf0",                "op",        1, work_cpuid0, 0, 0, 16, 1u << 24, 0, 0, CHECK_VALUE, 0 },
+    { "cpuid_leaf1",                "op",        1, work_cpuid1, 0, 0, 16, 1u << 24, 0, 0, CHECK_VALUE, 0 },
+    { "mem_first_touch_4k",         "page",      1, work_touch, prepare_mem, cleanup_mem, 256, 16384, 0, 0, CHECK_VALUE, 0 },
+    { "syscall_nt_query_process",   "op",        1, work_syscall, prepare_syscall, 0, 64, 1u << 26, 0, 0, CHECK_FAILED_UNITS, 0 },
+    { "qpc_read",                   "op",        1, work_qpc, 0, 0, 64, 1u << 28, 0, 0, CHECK_CLOCK, 0 },
+    { "rdtsc_lfence",               "op",        1, work_rdtsc, 0, 0, 64, 1u << 28, 0, 0, CHECK_CLOCK, 0 },
+    { "rdtscp",                     "op",        1, work_rdtscp, 0, 0, 64, 1u << 28, setup_rdtscp, 0, CHECK_CLOCK, 0 },
+    { "syscall_process_id",         "op",        1, work_process_id, 0, 0, 64, 1u << 26, setup_process_id, teardown_process_id, CHECK_FAILED_UNITS, 0 },
+    { "current_processor_number",   "op",        1, work_processor_number, 0, 0, 1024, 1ull << 30, 0, 0, CHECK_VALUE, 0 },
+    { "yield_sleep0",               "op",        1, work_sleep0, 0, 0, 64, 1u << 26, 0, 0, CHECK_VALUE, 0 },
+    { "yield_switch_thread",        "op",        1, work_switch_thread, 0, 0, 64, 1u << 26, 0, 0, CHECK_VALUE, 0 },
+    { "context_switch_same_vp",     "roundtrip", 1, work_switch, 0, 0, 16, 1u << 22, setup_switch, teardown_switch, CHECK_FAILED_UNITS, 0 },
+    { "timer_arm_cancel",           "op",        1, work_timer_arm_cancel, 0, 0, 64, 1u << 24, setup_timer, teardown_timer, CHECK_FAILED_UNITS, 0 },
+    { "timer_wake_500us",           "wait",      1, work_timer_wake_500us, 0, 0, 1, 256, setup_timer, teardown_timer, CHECK_FAILED_UNITS, 0 },
+    { "timer_wake_5ms",             "wait",      1, work_timer_wake_5ms, 0, 0, 1, 64, setup_timer, teardown_timer, CHECK_FAILED_UNITS, 0 },
+    { "tlb_shootdown_protect",      "protect",   1, work_protect, 0, 0, 64, 1u << 24, setup_protect, teardown_protect, CHECK_FAILED_UNITS, 0 },
+    { "mem_page_touch",             "page",      1, work_page_touch, 0, 0, 1024, 1u << 26, setup_page_touch, buffer_teardown, CHECK_VALUE, 0 },
+    { "mem_bandwidth_read_64mib",   "MiB",       1, work_bandwidth_read, 0, 0, 16, 1u << 16, setup_bandwidth_64, buffer_teardown, CHECK_VALUE, 0 },
+    { "mem_bandwidth_read_256mib",  "MiB",       1, work_bandwidth_read, 0, 0, 16, 1u << 16, setup_bandwidth_256, buffer_teardown, CHECK_VALUE, 0 },
+    { "mem_dense_chase_64mib",      "access",    1, work_chase, 0, 0, 4096, 1u << 28, setup_chase_64, buffer_teardown, CHECK_VALUE, 0 },
+    { "mem_dense_chase_256mib",     "access",    1, work_chase, 0, 0, 4096, 1u << 28, setup_chase_256, buffer_teardown, CHECK_VALUE, 0 },
+    { "process_spawn",              "process",   1, work_spawn, 0, 0, 1, 16, setup_spawn, 0, CHECK_FAILED_UNITS, 0 },
+    { "file_write_unbuffered",      "MiB",       1, work_file_write, 0, 0, 1, 64, setup_file, 0, CHECK_FAILED_UNITS, 0 },
+    { "file_read_unbuffered",       "MiB",       1, work_file_read, 0, 0, 1, 64, setup_file, file_close, CHECK_FAILED_UNITS, 0 },
+    { "mem_first_touch_large_page", "page",      0, work_touch_large, prepare_large, cleanup_mem, 1, 64, setup_large, 0, CHECK_VALUE, 0 },
+    { "hypercall_ping",             "request",   0, work_ping, 0, 0, 1, 64, 0, 0, CHECK_FAILED_UNITS, 1 },
+    { "idle_sleep",                 "ms",        0, work_sleep, 0, 0, 1000, 1000, 0, 0, CHECK_VALUE, 0 },
 };
 
 typedef struct { UINT64 qpc, tsc, check; } Batch;
@@ -896,7 +909,8 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     /* close the window before anything is printed: console and file output are not the workload */
     if (marked) window = read_window(1, since);
     if (w->teardown) w->teardown();
-    errors = w->strict ? errors + check : 0; /* the check value of such a row counts units that failed */
+    /* failed units or clock faults: every batch counts, calibration included */
+    errors = w->check_kind != CHECK_VALUE ? errors + check : 0;
     if (errors) g_fail = 1;
     qsort(ns, batches, sizeof ns[0], compare_double);
     qsort(cycles, batches, sizeof cycles[0], compare_double);
@@ -904,10 +918,10 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
          "qpc_ticks=%llu qpc_hz=%llu qpc_ns=%.0f tsc_cycles=%llu "
          "ns_per_unit_p50=%.3f ns_per_unit_min=%.3f ns_per_unit_max=%.3f "
          "tsc_per_unit_p50=%.3f tsc_per_unit_min=%.3f tsc_per_unit_max=%.3f check=0x%llx errors=%llu "
-         "calib_units=%llu\n",
+         "calib_units=%llu check_kind=%s\n",
          w->name, index, w->unit, w->ratio, batches, units, units * batches, capped, qpc, g_qpc_hz, qpc_ns(qpc), tsc,
          ns[batches / 2], ns[0], ns[batches - 1], cycles[batches / 2], cycles[0], cycles[batches - 1], check,
-         errors, calib_units);
+         errors, calib_units, check_kind_names[w->check_kind]);
     if (g_profile) {
         if (marked) print_window(w->name, 1, window);
         else { emit("HVBENCH_XPROF v=1 workload=%s window=delta status=mark_failed rows=0\n", w->name); g_fail = 1; }
