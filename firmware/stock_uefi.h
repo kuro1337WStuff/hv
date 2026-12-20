@@ -421,6 +421,14 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
  *              holds it, not a linear address. The privilege level the
  *              guest ran at is the VMCB's CPL byte, read as
  *              stock_cpu_insn_gate reads it; the rule counts CPL 3 only.
+ *              VMCB byte 4CBh = 400h + 0CBh: the state save area starts
+ *              at offset 400h of the VMCB page and CPL is the byte at
+ *              offset 0CBh of that area. "If the guest is real-mode then
+ *              the CPL is forced to 0; if the guest is virtual-mode then
+ *              the CPL is forced to 3". AMD64 Architecture Programmer's
+ *              Manual Volume 2, publication 24593 Rev. 3.46 (October
+ *              2026), Appendix B, Table B-2 "VMCB Layout, State Save
+ *              Area" (document pages 786-787).
  * @param frame the guest's other registers; RDX holds the high half of
  *              the true value, upper half clear.
  * Precondition: stock_wire_stats.exits was incremented once for this exit

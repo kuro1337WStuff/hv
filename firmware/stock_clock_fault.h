@@ -52,7 +52,8 @@ typedef struct {
  *                 RDTSC, 0 to 3. Only CPL 3 counts: a stall loop of the
  *                 guest's kernel reads the TSC in the same tight way and
  *                 must not be faulted, and the serial lines should name the
- *                 benchmark's loop.
+ *                 benchmark's loop. A real-mode guest reports 0 and so
+ *                 never counts; a virtual-8086 guest reports 3 and counts.
  * @param rip      guest RIP of the intercepted RDTSC instruction.
  * @param tsc      the true guest TSC for this exit, in guest TSC ticks.
  * @return `tsc`, except on the exit that completes a streak: then the value
