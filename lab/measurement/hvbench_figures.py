@@ -462,10 +462,13 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
     drawn = [r for r in rows if f'>{r["workload"]}</text>' in t.text]
     partial = [o for o in results.other_rows(data)
                if o['state'] == 'measured' and results.ROW_CONTRACT[o['workload']][1]]
-    if partial:  # RDTSCP is the only ratio row the guest can report as unsupported.
+    if partial:  # ratio rows one arm measured and the other reported unsupported (rdtscp, tsc_cross_lp_monotonic)
         row = partial[0]
         arm = 'no-hv' if row['arm'] == 'nohv' else 'hv'
-        t.line('No regression statement can be made', f'{row["workload"]}: {arm} only, no comparison', CARD_CHARS)
+        text = f'{row["workload"]}: {arm} only, no comparison'
+        if len(partial) > 1 or len(text) > CARD_CHARS:
+            text = f'{len(partial)} ratio row(s) in one arm only: no comparison'
+        t.line('No regression statement can be made', text, CARD_CHARS)
     classes = {k: sum(r['classification'] == k for r in drawn) for k in DIAMOND}
     t.replace('<!-- AMD SVM measurement template derived from images/guest-benchmark-20261026.svg (source SHA-256 prefix '
               '2e65e2697c94). Contains no measured data. -->',

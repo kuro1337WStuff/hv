@@ -48,6 +48,12 @@ UNSUPPORTED = {('hv', 'rdtscp'): 'cpuid_80000001_edx27_clear', ('nohv', 'hyperca
 # check_kind of today's records, as hvbench's table gives it; every other row is 'value'
 CHECK_KIND = {'syscall_nt_query_process': 'failed_units', 'timer_wake_500us': 'failed_units',
               'hypercall_ping': 'failed_units', 'qpc_read': 'clock', 'rdtsc_lfence': 'clock', 'rdtscp': 'clock'}
+SAMPLED_CLOCK_ROWS = ('qpc_read', 'rdtsc_lfence', 'rdtscp')  # they print the four clock-fault counts
+# today's records carry the clock proof (clock_proof=1): an invented bracket of 2000 QPC ticks around each
+# of a window's two requests, the hypervisor's reference sample in the middle of each, and an invented
+# number of harness clock reads, more than the batches and windows imply
+BRACKET, CLOCK_READS = 2_000, 10_000
+ORDER = {'hv': ('unknown', '0'), 'nohv': ('1', '1')}  # lfence_serializing, tsc_invariant as each arm's CPUID says
 REV = '0123456789ab'                      # invented hvbench revision of the cohort records
 CONFIG_MASK = {'on': 0x80, 'off': 0}      # invented component masks of the cohort records' images, by profile state
 NEW_RUN = dict(windows='10.0.19045', mem_mb={'hv': 2047, 'nohv': 4095}, timer='high_resolution')
@@ -92,6 +98,8 @@ def workload_line(arm, index, spec, scale=1.0, new=False):
     ticks, ns, cycles = timed(arm, batch_units, per_unit, scale)
     n = len(per_unit)
     tail = f' errors=0 calib_units={calibration(spec)} check_kind={CHECK_KIND.get(name, "value")}' if new else ''
+    if new and name in SAMPLED_CLOCK_ROWS:
+        tail += ' clock_backward=0 clock_early=0 clock_late=0 clock_stalled=0'
     return (f'HVBENCH v=1 workload={name} index={index} unit={unit} ratio={ratio} batches={n} '
             f'batch_units={batch_units} units={batch_units * n} capped=0 qpc_ticks={ticks} qpc_hz={QPC_HZ} '
             f'qpc_ns={ticks * 1e9 / QPC_HZ:.0f} tsc_cycles={ticks * GUEST_TSC_PER_TICK[arm]} '
@@ -100,16 +108,44 @@ def workload_line(arm, index, spec, scale=1.0, new=False):
             f'tsc_per_unit_max={cycles[-1]:.3f} check=0x0{tail}\n')
 
 
-def window_lines(name, kind, rows, guest, serial=0, fast=(0, 0)):
+def window_ref(rows, guest, serial=0, fast=(0, 0)):
+    """ref_100ns of a window built by window_lines() from the same arguments."""
+    return (sum(c for _, c in rows.values()) + guest + serial + fast[1]) // HOST_TSC_PER_TICK
+
+
+def slack(ref):
+    """(ns, fraction of the reference span) that the reference bound allows with two BRACKET brackets."""
+    ns = (2 * BRACKET + 3) * 1e9 / QPC_HZ + 100
+    return ns, ns / (ref * 100)
+
+
+def window_lines(name, kind, rows, guest, serial=0, fast=(0, 0), clocks=False, run_from=None):
     """@rows {EXITCODE: (count, cycles)}, @fast (count, cycles) of the fast-path row; the totals
-    are derived so that the window is consistent."""
+    are derived so that the window is consistent. @clocks: a delta window of today's records also
+    carries the guest's clocks around its two requests (BRACKET each, the reference sample in the
+    middle of each bracket; QPC_HZ ticks are 100 ns, the reference unit). @run_from: the ref_100ns of
+    __at_start__; the __at_end__ window of today's records then carries the whole-run comparison, its
+    LATCH_TOTAL brackets BRACKET each."""
     total, host = sum(c for c, _ in rows.values()), sum(c for _, c in rows.values())
     elapsed = host + guest + serial + fast[1]
+    ref = elapsed // HOST_TSC_PER_TICK
+    guest_clocks = ''
+    if clocks and kind == 'delta':
+        span, per_tick = ref + BRACKET, GUEST_TSC_PER_TICK['hv']
+        guest_clocks = (f' guest_qpc_span={span} guest_qpc_mark={BRACKET} guest_qpc_latch={BRACKET} '
+                        f'guest_tsc_span={span * per_tick} guest_tsc_inner={(ref - BRACKET) * per_tick} '
+                        f'tsc_per_ref={span * per_tick / ref:.6f} ref_check=ok ref_slack_ns={slack(ref)[0]:.0f} '
+                        f'ref_slack_frac={slack(ref)[1]:.6e}')
+    if run_from is not None:
+        run = ref - run_from
+        guest_clocks = (f' run_guest_qpc_span={run + BRACKET} run_guest_qpc_start={BRACKET} '
+                        f'run_guest_qpc_end={BRACKET} run_ref_100ns={run} run_ref_check=ok '
+                        f'run_ref_slack_ns={slack(run)[0]:.0f} run_ref_slack_frac={slack(run)[1]:.6e}')
     text = (f'HVBENCH_XPROF v=1 workload={name} window={kind} status=ok rows={len(rows)} total_exits={total} '
             f'sum_counts={total} sum=ok ovf_count=0 ovf_cycles=0 ovf_last=0x0 host_cycles={host} '
             f'guest_cycles={guest} serial_cycles={serial} fast_count={fast[0]} fast_cycles={fast[1]} '
             f'tsc_elapsed={elapsed} tiling=ok '
-            f'ref_100ns={elapsed // HOST_TSC_PER_TICK} tsc_backward=0\n')
+            f'ref_100ns={ref} tsc_backward=0{guest_clocks}\n')
     for code in sorted(rows):
         text += (f'HVBENCH_XEXIT v=1 workload={name} window={kind} exitcode=0x{code:x} count={rows[code][0]} '
                  f'cycles={rows[code][1]}\n')
@@ -141,7 +177,8 @@ def run_lines(arm, profile, exits_start, table=WORKLOADS, boot=None):
     """@boot None: the first record format; otherwise today's fields, for the @boot-th run of an arm."""
     a = ARMS[arm]
     tail = '' if boot is None else (f' rev={REV} rows={len(table)} windows={NEW_RUN["windows"]} '
-                                    f'mem_mb={NEW_RUN["mem_mb"][arm]} timer={NEW_RUN["timer"]}')
+                                    f'mem_mb={NEW_RUN["mem_mb"][arm]} timer={NEW_RUN["timer"]} clock_proof=1 '
+                                    f'lfence_serializing={ORDER[arm][0]} tsc_invariant={ORDER[arm][1]}')
     return (f'HVBENCH_RUN v=1 arm={arm} wire={"accepted" if arm == "hv" else "nohv"} profile={profile} '
             f'qpc_hz={QPC_HZ} target_ms={TARGET_MS} batches={BATCHES} cpus={a["cpus"]} '
             f'uptime_ms={a["uptime_ms"] + 1_500 * (boot or 0)} '
@@ -154,11 +191,16 @@ def measured(arm, table):
     return [(i, s) for i, s in enumerate(table) if (s[4] if arm == 'hv' else s[5]) is not None]
 
 
-def end_line(arm, profile, requests, exits_end, table=WORKLOADS, scale=1.0):
+def end_line(arm, profile, requests, exits_end, table=WORKLOADS, scale=1.0, new=False):
+    """@new: today's record, with the harness clock chain and the outer TSC span around the run's QPC
+    span (invented: one QPC tick's worth of TSC on each side)."""
     ticks = sum(timed(arm, s[3], s[4] if arm == 'hv' else s[5], scale)[0] for _, s in measured(arm, table))
+    chain = (f' run_tsc_outer={(ticks + 2) * GUEST_TSC_PER_TICK[arm]} clock_reads={CLOCK_READS} qpc_backward=0 '
+             f'tsc_backward=0' if new else '')
     return (f'HVBENCH_END v=1 result=PASS arm={arm} profile={profile} workloads={len(table)} '
             f'wire_requests={requests} hv_exits_end={exits_end} run_qpc_ns={ticks * 1e9 / QPC_HZ:.0f} '
-            f'run_tsc_cycles={ticks * GUEST_TSC_PER_TICK[arm]} tsc_hz_est={GUEST_TSC_PER_TICK[arm] * QPC_HZ:.0f}\n')
+            f'run_tsc_cycles={ticks * GUEST_TSC_PER_TICK[arm]} tsc_hz_est={GUEST_TSC_PER_TICK[arm] * QPC_HZ:.0f}'
+            f'{chain}\n')
 
 
 def receipt(rcx, rax, r10=ACCEPTED):
@@ -205,7 +247,7 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
     new = boot is not None
     nohv = run_lines('nohv', 'off', 0, table, boot)
     nohv += ''.join(workload_line('nohv', i, s, nohv_scale, new) for i, s in enumerate(table))
-    nohv += end_line('nohv', 'off', 1, 0, table, nohv_scale)
+    nohv += end_line('nohv', 'off', 1, 0, table, nohv_scale, new)
 
     # profile pass
     start_total = sum(c for c, _ in AT_START.values())
@@ -223,7 +265,8 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
         rows, fast = delta_rows(spec), delta_fast(spec)
         guest = ticks * HOST_TSC_PER_TICK + 60_000 - sum(c for _, c in rows.values()) - fast[1]
         assert guest > 0, spec[0]
-        hv += workload_line('hv', index, spec, hv_scale, new) + window_lines(spec[0], 'delta', rows, guest, fast=fast)
+        hv += workload_line('hv', index, spec, hv_scale, new) + window_lines(spec[0], 'delta', rows, guest, fast=fast,
+                                                                             clocks=new)
         wire = 17 + 3 * len(rows)            # MARK, LATCH, row and 14 meta READs, NOTE
         if spec[0] == 'hypercall_ping':      # its units and its calibration are slot-32 requests with receipts
             calib, timed_pings = calibration(spec), spec[3] * len(spec[4])
@@ -239,7 +282,8 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
         fast_total = (fast_total[0] + fast[0], fast_total[1] + fast[1])
         requests += wire
     notes = len(measured('hv', table)) * 150_000
-    hv += window_lines('__at_end__', 'total', running, guest_total, serial=notes, fast=fast_total)
+    hv += window_lines('__at_end__', 'total', running, guest_total, serial=notes, fast=fast_total,
+                       run_from=window_ref(AT_START, 300_000_000_000, fast=FAST_AT_START) if new else None)
     reads = 15 + 3 * len(running)
     hv += (f'HVBENCH v=1 workload=wire_xprof_read index={len(table)} unit=request ratio=0 batches=1 '
            f'batch_units={reads} units={reads} capped=0 qpc_ticks={reads * 1_500} qpc_hz={QPC_HZ} '
@@ -257,7 +301,7 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
                f'HV:XPROF:END:ROWS={len(final):016X}\r\n')
     requests += reads + 3                   # DUMP, final count, retire
     serial += receipt(wire_pack(32, requests - 2), total + 1) + receipt(wire_pack(12, 0, 1), ACK)
-    hv += end_line('hv', 'on', requests, total + 1, table, hv_scale)
+    hv += end_line('hv', 'on', requests, total + 1, table, hv_scale, new)
 
     # timing pass: another boot, no slot-33 request; the only requests between its two counts are the pings
     t_start = 6_010_000 + 7_000 * (boot or 0)
@@ -265,7 +309,7 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
     pings = sum(calibration(s) + s[3] * len(s[4]) for s in table if s[0] == 'hypercall_ping')
     timing = run_lines('hv', 'off', t_start, table, boot)
     timing += ''.join(workload_line('hv', i, s, hv_scale, new) for i, s in enumerate(table))
-    timing += end_line('hv', 'off', 4 + pings, t_end, table, hv_scale)
+    timing += end_line('hv', 'off', 4 + pings, t_end, table, hv_scale, new)
     timing_serial = ((config_line('off') if new else '') + logon_receipts(t_start - 5_000) +
                      receipt(wire_pack(12, 0, 0), ACK) +
                      receipt(wire_pack(32, 1), t_start) +

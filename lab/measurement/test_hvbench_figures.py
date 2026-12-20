@@ -309,6 +309,22 @@ class TestCohortFill(unittest.TestCase):
         self.assertIn(f'<text class="m mu" x="252" y="{y}" text-anchor="start">—</text>', self.seven)  # hv cannot run it
         self.assertNotIn(f'cy="{float(y) - 4:.1f}"', self.seven)
 
+    def test_two_rows_in_one_arm_only_are_both_counted(self):
+        # a guest with one processor reports tsc_cross_lp_monotonic unsupported; the control measures it
+        from copy import deepcopy
+        timing = deepcopy(self.timing)
+        for run in timing['nohv_runs']:
+            row = next(w for w in run['nohv']['workloads'] if w['workload'] == 'rdtscp')
+            run['nohv']['workloads'].append(dict(row, workload='tsc_cross_lp_monotonic', unit='roundtrip', index=13))
+        for run in timing['hv_runs']:
+            run['hv']['unsupported'].append(dict(workload='tsc_cross_lp_monotonic', index=13, unit='roundtrip',
+                                                 ratio=1, status='unsupported', reason='one_processor'))
+        out = Path(self.tmp.name) / 'two-partial.svg'
+        figures.figure8(timing, TEMPLATE_DIR, out, 'cohort-timing', 'cohort-nohv')
+        text = out.read_text(encoding='utf-8')
+        self.assertIn('>2 ratio row(s) in one arm only: no comparison<', text)
+        self.assertNotIn('>rdtscp: no-hv only, no comparison<', text)
+
     def test_figure_9_shows_the_median_over_the_profile_runs(self):
         self.assertIn('hv: 3 boots (cohort-profile)', self.nine)
         self.assertIn('median where present', self.nine)
