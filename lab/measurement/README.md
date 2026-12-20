@@ -62,7 +62,8 @@ The SVG shows cohort IDs, build commits, number of independent boots per arm, th
 # hvbench measurement pair
 
 How to build, stage, run and validate one benchmark pair of the stock single-vCPU hypervisor
-(`l1-stock-uefi`) with the Windows guest program `hvbench.exe`. No `hvbench` measurement is stored in
+(`l1-stock-uefi`) with the Windows guest program `hvbench.exe`, and how to repeat it into a cohort of
+several boots per arm ([Cohorts](#cohorts)). No `hvbench` measurement is stored in
 this directory: its fixtures are invented records, marked `# SYNTHETIC`, and the tools refuse to report
 them as observed.
 
@@ -71,11 +72,89 @@ them as observed.
 | Pass | Hypervisor image | Guest command | Claim it supports |
 |---|---|---|---|
 | timing | `release`: profile off | `hvbench.exe --no-profile <log>` | workload times above the hypervisor, with no profile code in the run loop or the entry stub |
-| profile | `bench`: profile on | `hvbench.exe <log>` | which exits each workload causes and what they cost the hypervisor; its times include the profile hooks |
+| profile | `bench`: profile on | `hvbench.exe <log>` | exits and cycles observed during each workload window, including background activity; its times include the profile hooks |
 | control | none (same Windows image booted directly) | `hvbench.exe <log>` | `arm=nohv` times for the ratios |
 
 The two hypervisor passes are separate boots and separate claims. Times come from the timing pass, exit
-counts and cycles from the profile pass; the tools never merge them.
+counts and cycles from the profile pass. One boot per arm supports counts only. The displayed times
+are descriptive samples, not evidence of a timing difference.
+
+## Rows
+
+`hvbench.exe` goes through 28 rows in a fixed order. Their names and units are those of the three figure
+templates (38 ratio rows and 3 rows without a ratio); a template row that is not in the program is
+listed below with the reason. `--only NAME` runs one row.
+
+Except for the fixed sleep, each row runs with a doubling unit count until one batch takes
+`--target-ms` (40 ms) or reaches the row's cap; that count is then timed for `--batches` (7) batches.
+A batch is timed from one `QueryPerformanceCounter` and RDTSC read immediately before the work to one
+immediately after it. The row's value is the median batch time divided by the units of a batch
+(`ns_per_unit_p50`, upper middle for even batch counts); its range in one process is the fastest and
+the slowest batch. Setup and teardown are outside the timed batches and profile window. The first-touch
+rows allocate and release memory per batch, outside the timing but inside the window. `errors=` counts units whose call failed, for
+the rows that can tell, calibration included; a nonzero count fails the run. `calib_units=` is the work
+done during calibration.
+
+Rows with a ratio (hv time ÷ no-hv time), in the order the program runs them. "Exits" is what the
+profile pass is expected to show above this hypervisor, stated from its intercepts; it is not a
+measurement.
+
+| Row | Unit | One unit is | Exits expected |
+|---|---|---|---|
+| `compute_splitmix` | iteration | one splitmix64 step in registers | none |
+| `cpuid_leaf0`, `cpuid_leaf1` | op | `CPUID` leaf 0 / leaf 1 (assembly loop) | CPUID 72h, one per op |
+| `mem_first_touch_4k` | page | first write to a 4 KiB page of a fresh `VirtualAlloc` region (allocation and release are outside the timed part, inside the profile window) | NPF 400h where the guest-physical page has no nested mapping yet |
+| `syscall_nt_query_process` | op | `NtQueryInformationProcess(ProcessBasicInformation)` on the own process | none from the call itself |
+| `qpc_read` | op | `QueryPerformanceCounter` | IOIO 7Bh, one per op, while Windows reads the ACPI PM timer |
+| `rdtsc_lfence` | op | `LFENCE; RDTSC` (assembly loop) | RDTSC 6Eh, one per op |
+| `rdtscp` | op | `RDTSCP` (assembly loop), only where CPUID Fn8000_0001_EDX[27] is set | unsupported above this hypervisor: its virtual CPU does not offer RDTSCP |
+| `syscall_process_id` | op | `GetProcessId` on a real handle to the own process | none from the call itself |
+| `current_processor_number` | op | `GetCurrentProcessorNumber` | none |
+| `yield_sleep0` | op | `Sleep(0)` | none from the call itself |
+| `yield_switch_thread` | op | `SwitchToThread` | none from the call itself |
+| `context_switch_same_vp` | roundtrip | this thread and a helper bound to the same processor hand over with `SignalObjectAndWait` on two events and back: two thread switches | none from the switch itself |
+| `timer_arm_cancel` | op | `SetWaitableTimer` (due in 10 s) then `CancelWaitableTimer` | timer reprogramming, if Windows touches the timer device |
+| `timer_wake_500us`, `timer_wake_5ms` | wait | `SetWaitableTimer` (due in 500 µs / 5 ms) then `WaitForSingleObject` on it | HLT 78h while idle, timer device access, possibly VINTR 64h for an interrupt window (not the timer interrupt itself) |
+| `tlb_shootdown_protect` | protect | `VirtualProtect` of one present page, alternately read-only and read-write, with one read after each call | none expected with one processor: there is no other processor to interrupt |
+| `mem_page_touch` | page | one byte written in the next 4 KiB page of a 64 MiB buffer that is already present | none |
+| `mem_bandwidth_read_64mib`, `_256mib` | MiB | every 64-bit word of the next 1 MiB of the buffer read in address order | none |
+| `mem_dense_chase_64mib`, `_256mib` | access | one load of the next node's index; the nodes are every 64-byte line of the buffer, linked into one cycle in random order (fixed seed) | none |
+| `process_spawn` | process | `CreateProcess` of `hvbench.exe --spawn-child` (returns at once), wait for its exit, read the exit code, close the handles | whatever process creation costs: page faults, disk reads of the image |
+| `file_write_unbuffered`, `file_read_unbuffered` | MiB | one 1 MiB `WriteFile` / `ReadFile` at the next offset of an 8 MiB file opened with `FILE_FLAG_NO_BUFFERING` | NPF 400h on the AHCI registers, the disk interrupt |
+
+The file rows exclusively create `hvbench-file.tmp` beside `hvbench.exe`. An existing file makes
+setup fail; it is never replaced. Setup writes and flushes all eight blocks. The two rows share
+the handle, flushing before reads; each read checks the block index. Closing the handle after the
+read row or at program exit deletes the scratch file. `FILE_FLAG_WRITE_THROUGH` is not set.
+A failed child launch, wait, exit status or thread handoff stops that row and fails the run.
+
+Rows without a ratio:
+
+| Template row | Program row | What it is |
+|---|---|---|
+| `mem_first_touch_large_page` | same name, unit page | like `mem_first_touch_4k` with `MEM_LARGE_PAGES`; needs `SeLockMemoryPrivilege`. Without it the row is `status=unsupported reason=large_pages_error_1300`. Windows zeroes large pages when it allocates them, so the timed write takes no demand-zero fault |
+| `hypercall_ping` | same name, unit request | one diagnostic-wire exit-count request (slot 32): a CPUID exit plus one serial receipt line. `status=unsupported reason=no_hypervisor` in the control |
+| `idle_exit_profile` | `idle_sleep`, unit ms | one `Sleep(1000)` (`Sleep(100)` with `--quick`); Figure 7 shows exits/s when a profile window is available |
+
+An unsupported row is reported with its reason and does not fail the run. The tools account for it and
+give it no number. A large-page allocation can also fail during calibration or timing, even after
+one page succeeded. The row then reports the allocation error without partial measurements.
+
+Template rows the program does not have:
+
+| Rows | Why |
+|---|---|
+| `ipi_broadcast_flush`, `ipi_wake_pingpong`, `tlb_remote_decommit`, `tlb_remote_protect`, `tsc_cross_lp_monotonic` | they need a second processor; this guest has one |
+| `file_write_unbuffered_v2`, `file_read_unbuffered_v2`, `mem_random_chase_v2`, `mem_dense_chase_64mib_v2`, `mem_dense_chase_256mib_v2` | the source figures do not say what the second version changes |
+| `mem_random_chase` | working-set size and node layout are not given, so it cannot be told apart from the dense rows |
+| `mem_seq_read` | not given: one load per page or the whole page, and the buffer size |
+| `timer_wait_500us` | not given: how a "wait" differs from the "wake" row of the same period |
+
+Choices the templates leave open, made here and recorded in the log where they can differ: buffer sizes
+of 64 MiB where the row name gives none, the 8 MiB file, the 10 s due time of `timer_arm_cancel`, and
+the timer kind. The timer rows use a high-resolution waitable timer where Windows offers one, otherwise
+one that expires on the clock tick; `HVBENCH_RUN` says which (`timer=high_resolution` or
+`timer=clock_tick`).
 
 ## 1. Build
 
@@ -138,9 +217,12 @@ sections. Since the build links with `/Brepro`, the PE link time stamp, the stam
 record of the debug directory, and with them the PE checksum, no longer hold the time of the build: the
 linker computes them from what it links, so they are equal in two builds of the same thing and differ
 as soon as any other byte does. The comparison "every byte outside the time stamps and the checksum"
-applies only to images built before that. `hvbench.exe` and the profile-on image must come from the
-same revision: the wire layout version is checked at run time, and a mismatch shows as
-`profile=unavailable`.
+applies only to images built before that.
+
+Build both images and `hvbench.exe` and run the result tools from one clean revision. Before a boot,
+check the image hashes against the build records and compare the tool and staged input versions.
+Keep the revision and all three SHA-256 hashes. Match each runner receipt and serial configuration
+to the intended pass. Stop on a swapped image or an unexpected mask, even if the guest log validates.
 
 ## 2. Stage the guest
 
@@ -155,24 +237,25 @@ Staging is done while the guest Windows image is booted without the hypervisor.
 | Control command | `"%USERPROFILE%\hvbench\hvbench.exe" "%USERPROFILE%\hvbench\hvbench-nohv.log"` |
 | Logs | the path given on the command line; one file per pass, in `%USERPROFILE%\hvbench\` |
 
-Steps:
+Use the bench runner for the whole pair. Give the control the same vCPU count and memory as the
+guest above the hypervisor, or record the mismatch.
 
-1. Boot the guest image without the hypervisor. Create `%USERPROFILE%\hvbench\` and copy `hvbench.exe`
-   into it.
-2. Run the control command in that boot and copy `hvbench-nohv.log` to the host.
-3. Arm one pass: make the pass command the last line of the logon script that already runs at
-   auto-logon (the script that runs `hvwire.exe`, if the image has one), or put a one-line `.cmd` with
-   it into the user's Startup folder. It must run after `hvwire.exe` has finished, never beside it: the
-   hypervisor keeps one diagnostic session, and a window during which another client took it is
-   reported as `status=session_replaced` and fails the run.
-4. Shut the guest down, boot the matching ISO with the serial port captured to a file, and wait for the
-   end marker of section 3. Stop the machine and boot without the hypervisor. The armed line runs in
-   this boot too: wait until that `hvbench.exe` has exited, then copy the pass log to the host.
-5. Replace the armed line with the other pass command and repeat step 4 with the other ISO. Remove the
-   line when both passes are done.
+1. On the installation boot, check the original logon script byte for byte, stage the executable and
+   run `--quick` as a smoke test only. Arm the control command at the end of the logon script.
+2. Boot without the hypervisor again for the control. Run all three commands at the same point in
+   logon, after `hvwire.exe` exits. A concurrent client can replace the session and invalidate the run
+   (`status=session_replaced`). Wait for `hvbench.exe` to exit before collecting the control log.
+3. Arm timing, boot `release` and capture serial through the benchmark's own end marker (section 3)
+   and the post-receipt hold. On the next direct boot, wait for the armed command to exit, collect
+   the timing log and arm profiling. Repeat with `bench` and a separate serial log.
+4. Restore the original script on the final direct boot, including after a failed pass. Require a
+   byte comparison (`fc /b`), exactly one `ARMED receipt-original.cmd` acknowledgement, guest command
+   exit 0 and a confirmed shutdown without a hard stop. A successful host command alone does not
+   establish restoration. If the state is uncertain, reconcile the receipts before another boot.
 
 `hvbench.exe` appends to its log. The run of the armed line in the boot without the hypervisor appends
-an `arm=nohv` run to the pass log; the tools select the `arm=hv` run. A log copied while that run is
+an `arm=nohv` run to the pass log. Do not use that run as the control. The tools select the `arm=hv`
+run from the pass log and take the control from `hvbench-nohv.log`. A log copied while a run is
 still going ends in a run without `HVBENCH_END` and is refused as truncated. A pass that is repeated
 into the same file needs `--hv-index N` (0-based among the `arm=hv` runs), so delete the pass log before
 repeating a pass. A log that cannot be opened makes `hvbench.exe` exit 1 before it sends anything to the
@@ -191,14 +274,16 @@ order, with nothing but other serial text between them:
 
 | Pass | Lines that end it |
 |---|---|
-| timing | `HV:WIRE:RCX=8000002000000000:R10=4856523341435054:RAX=<exit count>` (second exit count, sequence 2), then `HV:WIRE:RCX=3000000000000001:R10=4856523341435054:RAX=0000000032535348` (retire) |
+| timing | an accepted exit count `HV:WIRE:RCX=80...:R10=4856523341435054:RAX=<exit count>`, then `HV:WIRE:RCX=3000000000000001:R10=4856523341435054:RAX=0000000032535348` (retire). The sequence number in that count's `RCX` is 2 plus the requests of the `hypercall_ping` row, so it differs between runs |
 | profile | `HV:XPROF:BEGIN:V=0000000000000002:MARK=0048564245454E44:...` through `HV:XPROF:END:ROWS=...` (the end-of-benchmark table, with its `HV:XPROF:FAST:N=...:C=...` line), then an accepted exit count `HV:WIRE:RCX=80...:R10=4856523341435054:...`, then the retire line above |
 
 The retire is sent only after the guest log, `HVBENCH_END` line included, has been flushed to disk, so
-the machine may be stopped once it is seen. Three things a watcher must not take for the end:
+start the post-receipt hold at that retire. A watcher must not take any of these for the end:
 
 - `hvwire.exe` at logon prints establish, a first exit count (`RCX=8000001000000000`) and the same
-  retire line. A retire that does not directly follow the pass's own final count is not the end.
+  retire line. A retire that does not directly follow the pass's own final count is not the end. With
+  one `hvwire.exe` run at logon, the pass's retire is the second accepted retire line of the boot.
+- The `hypercall_ping` row prints accepted exit counts in mid-run. None of them is followed by a retire.
 - The profile table alone is not the end: the final count and the retire follow it.
 - A hypervisor stop is not the end. Any line matching `HV:(STOCK:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)`
   means the run loop stopped; keep the log as a failed run. A profile-on image then also prints its
@@ -223,6 +308,10 @@ is present, and for a profile pass every window's rows sum to its exit total, ho
 fast-path cycles equal its elapsed TSC, each workload line has its `HV:XPROF:NOTE` receipt, and the
 end-of-benchmark table lies between the two counts and is not older than the guest's last window.
 
+For a measured pair require `timing-pass` with `hv_profile=off` and `profile-pass` with
+`hv_profile=on`. A rejected probe can validate as `unavailable` for analysis of an older log
+([Refusals](#refusals)). It cannot replace either requested pass.
+
 The pair, once the control log exists (writes CSV files and a manifest into `--out-dir`):
 
 ```bat
@@ -230,13 +319,104 @@ python lab\measurement\hvbench_results.py --hv-log hvbench-timing.log --nohv-log
 python lab\measurement\hvbench_results.py --hv-log hvbench-profile.log --nohv-log hvbench-nohv.log --serial serial-profile.log --origin observed --out-dir out\profile
 ```
 
+To fill all three figures, set `HV_AMD_FIGURES` to the directory of the three pinned SVG templates.
+Use the profile logs for exit counts, separate timing logs for times and the same control for both.
+Replace the labels with the record number, arm and revision. Keep the templates read-only.
+
+```bat
+python lab\measurement\hvbench_figures.py --origin observed --template-dir "%HV_AMD_FIGURES%" --out-dir out\figures ^
+  --hv-log hvbench-profile.log --serial serial-profile.log --hv-label profile ^
+  --timing-hv-log hvbench-timing.log --timing-serial serial-timing.log --timing-label timing ^
+  --nohv-log hvbench-nohv.log --nohv-label control
+```
+
+Publish the three SVGs and five CSVs under `journal/reports/hvbench/NNN/`. Keep the manifests
+private: they include local paths. Record coverage out of 38 ratio rows and why each missing row
+did not run. Add the run to [the benchmark ledger](../../journal/benchmarks.md). Keep a stopped
+run as its own record, not a successful pair.
+
+### Cohorts
+
+A cohort is the pair repeated: N control boots, N timing boots and N profile boots, each its own boot
+with its own guest log and, for the hypervisor passes, its own serial log. Keep one run per log file:
+give every boot its own log name or copy the log away and delete it before the next boot. At least two
+boots per arm are needed; one boot per arm is a run pair and stays one. Alternate the arms on a
+quiet host and record boot order, image hashes, guest configuration and any stops. These conditions
+cannot be verified from the logs alone. Unequal arm sizes are supported; each arm is resampled at
+its own size. The tools report a vCPU or memory mismatch; such a comparison does not isolate the
+effect of the hypervisor.
+
+```bat
+python lab\measurement\hvbench_results.py --origin observed --out-dir out\timing ^
+  --hv-log timing-1\hvbench-timing.log --serial timing-1\serial.log ^
+  --hv-log timing-2\hvbench-timing.log --serial timing-2\serial.log ^
+  --hv-log timing-3\hvbench-timing.log --serial timing-3\serial.log ^
+  --nohv-log control-1\hvbench-nohv.log --nohv-log control-2\hvbench-nohv.log --nohv-log control-3\hvbench-nohv.log
+```
+
+The n-th `--hv-log` belongs to the n-th `--serial`. The profile cohort is the same command with the
+profile logs and another `--out-dir`. In the combined figure command above, repeat `--hv-log` and
+`--serial` for profile boots, `--timing-hv-log` and `--timing-serial` for timing boots, and
+`--nohv-log` for controls. Give each arm one label for the whole cohort.
+
+What the tools compute, per row:
+
+- per-run p50: each run's `ns_per_unit_p50`, the middle batch (upper middle for even counts);
+- value: the median of the per-run p50s (the mean of the two middle ones for an even count);
+- range: the smallest and the largest per-run p50;
+- ratio: hv value ÷ no-hv value; excess: their difference;
+- class (Figure 8 and the ratios CSV): `slower` or `faster` when the 95 % percentile interval of a
+  bootstrap of the difference of the medians excludes 0 and the absolute difference exceeds the run spread,
+  otherwise `unresolved`. The bootstrap resamples the runs with replacement, each arm independently,
+  10000 times, from a fixed seed, so the same logs always give the same classes. Run spread is the
+  larger of the two arms' ranges. The rows are not corrected for multiplicity, and `unresolved` is not
+  a statement that the arms are equal.
+
+The source figures do not define run spread or a portable saturation threshold. Figure 8 and the
+manifest report each arm's `compute_splitmix` maximum divided by its minimum across per-run p50s.
+No run is excluded. The interval uses sorted differences at zero-based ranks 250 and 9749; the
+manifest records the generator and seed. Timing comparisons require the timing pass; any times
+and classes generated from profile logs alone describe the instrumented pass only.
+
+Figure 9 reports medians only over runs in which the exit occurred. The QPC row uses the EXITCODE
+with the largest count across all QPC windows (lowest code on ties). Exit counts in a window include
+background work; an EXITCODE alone does not identify a call site. A dash in a ratio row means there
+is no comparison, even when the control measured the row. See the workload CSV for each arm's status.
+
+One run per arm keeps the earlier meaning: the value is the batch p50, the range is the batch minimum
+and maximum, and nothing is classified.
+
+The arm cards of the figures are filled from the `HVBENCH_RUN` lines: processors, memory, QPC rate,
+Windows version (`RtlGetVersion`), profile state, the `hvbench` revision and the run count. A fact that
+no log holds stays "not recorded". Older eight-row logs without build fields work as single pairs,
+not cohorts. A modern header must carry all five build fields together. Cohorts need the same clean
+program revision, row table, batch options, fixed sleep interval, Windows version and timer kind.
+Within an arm, the guest configuration and unsupported reasons must agree too. Combined figures
+require the same control logs, configuration and row plan in both comparisons. The program revision
+does not identify the hypervisor image.
+
 ### Refusals
 
 | Reason printed | Meaning |
 |---|---|
+| `<arm> run ended after N workloads, its log holds M` | a workload line is missing from the guest log |
+| `<arm> run reports failed units (errors)` | a row counted calls that failed |
+| `... needs positive ordered QPC min/p50/max` | the row cannot supply a timing comparison; zero or nonfinite times are not silently omitted |
+| `... QPC statistics disagree with elapsed ticks` | the printed range and p50 cannot produce the measured average |
+| `... unknown workload or wrong unit/ratio` | the row does not match the program and figure units |
+| `hypercall_ping receipt outside its workload` | a slot-32 count was moved outside its row's NOTE interval |
+| `serial log has N exit-count receipts between the benchmark's first and final count, ...` | the receipts of the `hypercall_ping` requests do not match the guest log: lost serial lines, or logs of different boots |
+| `exit-count receipts do not increase` | the same |
+| `the same <role> log is given twice` | one file, or two files with the same bytes, in a cohort |
+| `inputs mix synthetic and observed records` | some inputs carry the `# SYNTHETIC` banner and some do not |
+| `<arm> runs differ in <fact>`, `arms differ in <fact>` | runs of different `hvbench` builds or options, or guests of different shape, are not pooled |
+| `<arm> run of a cohort does not name a clean hvbench revision` | `hvbench.exe` was built outside a checkout or from modified sources (`rev=unknown`, `rev=...-dirty`) |
+| `<arm> run of a cohort is not a full pass` | a run made with `--only` |
+| `<arm> runs do not hold the same measured rows` | the runs of one arm did not go through the same rows |
+| `a cohort needs at least two runs in each arm` | one arm has several runs, the other one |
 | `serial log has no receipt of the hv log's first exit count` | the serial log is from another boot, or the benchmark never started |
 | `... final exit count: benchmark not complete on serial` | the capture stopped before the final count |
-| `timing pass: no end receipt ...` / `profile pass: no end receipt ...` | no retire directly after the final count, or a timing pass whose final count is not sequence 2 |
+| `timing pass: no end receipt ...` / `profile pass: no end receipt ...` | no retire directly after the final count, or a timing pass whose exit counts do not carry the sequence numbers 1, 2, ... without a gap |
 | `serial log has N end-of-benchmark dumps, expected 1` | the end-of-benchmark table is missing, or there are several |
 | `serial end dump is not between the benchmark exit counts` | the end-of-benchmark table is not where this run printed it |
 | `serial end dump is older than the guest end window ...` | guest log and serial log are from different runs |
@@ -245,7 +425,7 @@ python lab\measurement\hvbench_results.py --hv-log hvbench-profile.log --nohv-lo
 | `window <name>: rows ..., sum ..., total ... differ` | an exit the run loop counted has no EXITCODE row |
 | `window <name>: tiling flag contradicts its numbers`, `... intervals do not tile and no TSC anomaly` | host + guest + serial + fast-path cycles differ from the elapsed TSC |
 | `... fast_cycles without a fast_count`, `... FAST cycles without a FAST count` | fast-path cycles that no row would carry |
-| `cannot read an input: ...` | a named file is missing or unreadable |
+| `cannot read an input or write an output: ...` | an input or output path is inaccessible |
 | `line N: missing fast_count, fast_cycles`, `dump has no FAST line (fast-path row dropped)` | a log from a program or image without the fast-path row |
 | `serial line N: unsupported layout` | serial table of another layout version |
 | `run has no HVBENCH_END (truncated log)` | the guest log is incomplete |
@@ -255,7 +435,8 @@ python lab\measurement\hvbench_results.py --hv-log hvbench-profile.log --nohv-lo
 A guest log that says `profile=unavailable` is not a profile pass: slot 33 was refused. Above a
 profile-off image the run validates as a timing pass. When `hvbench.exe` and a profile-on image disagree
 on the layout version, the refused probe has consumed a sequence number and validation stops with
-`timing pass: no end receipt`; rebuild both from one revision.
+`timing pass: no rejected profile probe`; rebuild both from one revision. A real rejection of MARK
+leaves the sequence unchanged. `profile=off` allows no such probe.
 
 ## The fast-path row
 
@@ -308,3 +489,34 @@ python -B -m unittest test_hvbench_results test_hvbench_figures test_cohort
 - RDTSC is not fenced, in C or in the stub.
 - HLT time is idle wait, and every wire request prints a serial line; neither is handling cost.
 - The run loop stops after 2^26 entries (`HV:LIMIT`). Boot to logon plus one pass must stay below it.
+  The unit cap bounds work per batch, not elapsed time or exit count. `--target-ms` is a calibration
+  target, not a deadline. Enforce a separate outer timeout.
+
+## What a nested bench can and cannot say
+
+Both arms of this bench are VMware Workstation guests. The hv arm runs Windows above the lab hypervisor
+above VMware; the control runs the same Windows image directly on VMware.
+
+It can say:
+
+- that a row runs to completion above the hypervisor and what it returns;
+- how many exits of each kind occurred per unit in a row's profile window. Background work can
+  contribute exits, so the window alone does not identify their cause;
+- how the rows rank by added time on this bench, and whether a change to the hypervisor moves a row
+  between two cohorts taken on this bench.
+
+It cannot say:
+
+- what a row costs on bare metal. Every exit of the lab hypervisor is itself emulated by VMware
+  (VMRUN, #VMEXIT and each intercepted instruction in the host path), so neither the exit costs nor
+  the ratios here are those of hardware;
+- anything about absolute time: the guest's TSC is the hypervisor's synthesized clock, and
+  `QueryPerformanceCounter` above the hypervisor reads the emulated ACPI PM timer, one exit per read;
+- that the arms differ only by the hypervisor. The two guests do not have the same shape: processors,
+  memory, timer source and device models differ, and the figures' cards print each arm's values;
+- anything that needs more than one processor: the hypervisor runs one virtual CPU;
+- equivalence. An unresolved row is a row this cohort could not separate, and no multiplicity correction
+  is applied across rows;
+- that one pair establishes a timing change. The two hypervisor boots of
+  [trial 231](../../journal/trials/231.md) used distinct profile-off and profile-on images.
+  A quiet host, matched start uptime and balanced order require separate records.

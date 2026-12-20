@@ -1,9 +1,13 @@
-"""Parse one hvbench run pair and the hypervisor's serial log into checked records and CSV.
+"""Parse one hvbench run pair, or a cohort of runs, with the hypervisor's serial logs into checked records and CSV.
 
 Inputs are the files a run produced, named on the command line:
   --hv-log     hvbench output from Windows above the lab hypervisor (arm=hv)
   --nohv-log   hvbench output from Windows on the same virtual hardware without it (arm=nohv)
   --serial     the hypervisor's serial log of the hv run (HV:WIRE receipts, HV:XPROF lines)
+Repeating --hv-log with its --serial, and --nohv-log, makes a cohort: several boots per arm,
+one run per file. A row's value is then the median of the per-run p50s, its range their
+minimum and maximum, and each row is classified by a bootstrap over the runs (classify()).
+Runs are pooled only if they name the same clean hvbench revision and the same options.
 Every number written is copied or derived from those files; each CSV row names its source
 file and that file's SHA-256. Anything the grammar below does not allow stops with a message.
 Without --nohv-log and --out-dir the hv log is only validated against its serial log: the
@@ -13,8 +17,8 @@ A refusal, an unreadable input included, prints "REFUSED: <reason>" on stderr an
 
 Two kinds of hv run, never mixed: a profile pass (profile=on in its HVBENCH_RUN line) carries
 exit-profile windows and must include the hypervisor's end-of-benchmark dump before the
-final count; a timing pass (profile=off or unavailable) carries none and takes its final
-count at sequence 2. Both need a retire immediately after that count. Another client's
+final count; a timing pass (profile=off or unavailable) carries none and sends only exit
+counts, numbered without a gap. Both need a retire immediately after the final count. Another client's
 establish/count/retire at logon is not a completed benchmark and is refused.
 The fast-path row: exits that a hypervisor's entry stub retires without reaching its run
 loop are in no EXITCODE row and in no exit total. They are fast_count / fast_cycles of a
@@ -24,9 +28,11 @@ image that leaves CR8 to the processor's virtual TPR retires none and reports ze
 Record grammar: lab/guest/hvbench.c (HVBENCH*) and firmware/stock_exit_profile.h (HV:XPROF).
 """
 import argparse
+from decimal import Decimal
 import csv
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -35,10 +41,12 @@ import sys
 ORIGINS = ('observed', 'synthetic')
 END_MARK = 0x48564245454E44  # HVBENCH_MARK_END in lab/guest/hvbench.c
 TEXT_FIELDS = {'workload', 'unit', 'window', 'status', 'sum', 'tiling', 'arm', 'wire', 'cpu_vendor',
-               'hv_vendor', 'result', 'profile'}
+               'hv_vendor', 'result', 'profile', 'reason', 'rev', 'windows', 'timer'}
 PROFILE_STATES = ('on', 'off', 'unavailable')
 WIRE_ACCEPTED = 0x4856523341435054
-COUNT_FIRST, COUNT_SECOND, RETIRE = 0x8000001000000000, 0x8000002000000000, 0x3000000000000001
+COUNT_FIRST, RETIRE = 0x8000001000000000, 0x3000000000000001
+REJECTED_PROBE = (0x8400002000000000, 0x4856523352454A54, 0xFFFFFFFFFFFFFE00)  # slot 33 MARK, sequence 2
+PING = 'hypercall_ping'  # the row whose units are slot-32 requests: each is one more receipt on the serial log
 FLOAT_FIELDS = {'qpc_ns', 'run_qpc_ns', 'tsc_hz_est'}
 WORKLOAD_FIELDS = ('workload', 'index', 'unit', 'ratio', 'batches', 'batch_units', 'units', 'capped',
                    'qpc_ticks', 'qpc_hz', 'qpc_ns', 'tsc_cycles')
@@ -49,6 +57,21 @@ WINDOW_FIELDS = ('workload', 'window', 'status', 'rows', 'total_exits', 'sum_cou
                  'fast_cycles', 'tsc_elapsed', 'tiling', 'ref_100ns', 'tsc_backward')
 LAYOUT = 2  # STOCK_XPROF_LAYOUT in firmware/stock_exit_profile_wire.h
 FAST_ROW = 'fast-cr8'  # CSV exitcode column of the row for CR8 exits retired in the entry stub
+BUILD_FIELDS = ('rev', 'rows', 'windows', 'mem_mb', 'timer')  # added together after the first eight-row logs
+# The fixed unit labels in the figures are not derived from the logs. A matching
+# name alone is not sufficient to put an input number under one of those labels.
+RATIO_UNITS = {
+    'op': ('cpuid_leaf0', 'cpuid_leaf1', 'qpc_read', 'rdtsc_lfence', 'rdtscp', 'syscall_nt_query_process',
+           'syscall_process_id', 'current_processor_number', 'yield_sleep0', 'yield_switch_thread', 'timer_arm_cancel'),
+    'iteration': ('compute_splitmix',), 'page': ('mem_first_touch_4k', 'mem_page_touch'),
+    'access': ('mem_dense_chase_64mib', 'mem_dense_chase_256mib'),
+    'MiB': ('file_write_unbuffered', 'file_read_unbuffered', 'mem_bandwidth_read_64mib', 'mem_bandwidth_read_256mib'),
+    'wait': ('timer_wake_500us', 'timer_wake_5ms'), 'protect': ('tlb_shootdown_protect',),
+    'process': ('process_spawn',), 'roundtrip': ('context_switch_same_vp',),
+}
+ROW_CONTRACT = {name: (unit, 1) for unit, names in RATIO_UNITS.items() for name in names}
+ROW_CONTRACT.update(mem_first_touch_large_page=('page', 0), idle_sleep=('ms', 0),
+                    hypercall_ping=('request', 0), wire_xprof_read=('request', 0))
 
 # AMD64 APM vol. 2 Appendix C, Table C-1 (24593 r3.46). Ranges are generated, the rest is the table.
 EXIT_NAMES = {0x60: 'INTR', 0x61: 'NMI', 0x62: 'SMI', 0x63: 'INIT', 0x64: 'VINTR', 0x65: 'CR0_SEL_WRITE',
@@ -90,21 +113,54 @@ def fields(line, number):
     out = {}
     for part in parts[1:]:
         key, sep, value = part.partition('=')
-        require(sep and key and key not in out, f'line {number}: malformed field {part!r}')
+        require(sep and key and value and key not in out, f'line {number}: malformed field {part!r}')
         if key in TEXT_FIELDS:
             out[key] = value
         elif key in FLOAT_FIELDS or '_per_unit_' in key:
             out[key] = float(value)
+            require(math.isfinite(out[key]) and out[key] >= 0, f'line {number}: invalid {key}')
         else:
             require(re.fullmatch('0x[0-9a-f]+|[0-9]+', value), f'line {number}: {key} is not a number')
             out[key] = int(value, 0)
-    require(out.pop('v', 1) == 1, f'line {number}: unsupported record version')
+            require(out[key] < 1 << 64, f'line {number}: {key} exceeds 64 bits')
+    require(out.pop('v', None) == 1, f'line {number}: unsupported record version')
     return parts[0], out
 
 
 def need(record, names, number):
     missing = [n for n in names if n not in record]
     require(not missing, f'line {number}: missing {", ".join(missing)}')
+
+
+def check_measurement(row, header, number):
+    """Check the emitted batch summary before it can supply a ratio, range or saturation check."""
+    name = row['workload']
+    need(row, WORKLOAD_FIELDS, number)
+    require(row['units'] == row['batches'] * row['batch_units'] and 0 < row['units'] < 1 << 56,
+            f'line {number}: units != batches * batch_units')
+    require(row['qpc_hz'] == header['qpc_hz'] and row['qpc_hz'] > 0,
+            f'line {number}: QPC frequency differs from the run header')
+    require(row['batches'] == (1 if name in ('idle_sleep', 'wire_xprof_read') else header['batches']),
+            f'line {number}: {name} batch count differs from the run')
+    elapsed = row['qpc_ticks'] * 1e9 / row['qpc_hz']
+    require(elapsed > 0 and row['qpc_ns'] == round(elapsed), f'line {number}: {name} inconsistent QPC elapsed time')
+    if name == 'wire_xprof_read':  # one interval, not a table workload and no batch statistics
+        require(header['profile'] == 'on', f'line {number}: profile reader outside a profile pass')
+        return
+    need(row, STAT_FIELDS, number)
+    if 'rev' in header:
+        need(row, ('errors', 'calib_units'), number)
+    lo, mid, hi = (row[f'ns_per_unit_{key}'] for key in ('min', 'p50', 'max'))
+    require(0 < lo <= mid <= hi, f'line {number}: {name} needs positive ordered QPC min/p50/max')
+    # The guest prints ns to three decimals and uses the upper middle batch for even counts.
+    # Bound the possible mean by putting every unreported batch at its two extremes.
+    n = row['batches']
+    k = n // 2
+    lower = (k * lo + (n - k - 1) * mid + hi) / n
+    upper = (lo + k * mid + (n - k - 1) * hi) / n
+    require((n != 1 or lo == mid == hi) and (n != 2 or mid == hi)
+            and lower - 0.000501 <= elapsed / row['units'] <= upper + 0.000501,
+            f'line {number}: {name} QPC statistics disagree with elapsed ticks')
 
 
 def parse_log(text):
@@ -125,10 +181,16 @@ def parse_log(text):
         kind, record = fields(line, number)
         if kind == 'HVBENCH_RUN':
             require(run is None, f'line {number}: run starts inside an unfinished run')
-            need(record, ('arm', 'wire', 'profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'hv_exits_start'),
-                 number)
+            need(record, ('arm', 'wire', 'profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'hv_exits_start',
+                          'uptime_ms', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor'), number)
+            require(0 < record['batches'] <= 31 and 0 < record['target_ms'] <= 10000 and record['cpus'] > 0,
+                    f'line {number}: invalid run options')
+            if any(k in record for k in BUILD_FIELDS):
+                need(record, BUILD_FIELDS, number)
+                require(record['timer'] in ('high_resolution', 'clock_tick') and 0 < record['rows'] < 256,
+                        f'line {number}: invalid timer or row count')
             require(record['profile'] in PROFILE_STATES, f'line {number}: unknown profile state')
-            run = dict(run=record, workloads=[], windows=[], first_line=number)
+            run = dict(run=record, workloads=[], unsupported=[], windows=[], first_line=number)
             window = None
             continue
         require(run is not None, f'line {number}: {kind} outside a run')
@@ -136,11 +198,19 @@ def parse_log(text):
             close_window(number); window = None
             need(record, ('workload', 'index', 'unit'), number)
             if record.get('status') != 'skipped':
-                need(record, WORKLOAD_FIELDS, number)
-                require(record['units'] == record['batches'] * record['batch_units'] and record['units'] > 0,
-                        f'line {number}: units != batches * batch_units')
-                require(record['qpc_hz'] == run['run']['qpc_hz'] and record['qpc_hz'] > 0,
-                        f'line {number}: QPC frequency differs from the run header')
+                need(record, ('ratio',), number)
+                require(ROW_CONTRACT.get(record['workload']) == (record['unit'], record['ratio']),
+                        f'line {number}: unknown workload or wrong unit/ratio for {record["workload"]}')
+            if record.get('status') == 'unsupported':
+                # the machine cannot run this row (hvbench says why): accounted for, never a number
+                need(record, ('ratio', 'reason'), number)
+                require(not set(record) & set(WORKLOAD_FIELDS[4:] + STAT_FIELDS + ('errors', 'calib_units')),
+                        f'line {number}: unsupported workload carries measurements')
+                run['unsupported'].append(record)
+                continue
+            require(record.get('status') in (None, 'skipped'), f'line {number}: unknown workload status')
+            if record.get('status') != 'skipped':
+                check_measurement(record, run['run'], number)
             run['workloads'].append(record)
         elif kind == 'HVBENCH_XPROF':
             close_window(number)
@@ -200,7 +270,7 @@ def parse_serial(text):
     from its K lines, or whose SUM differs from TOTAL is an error: the table would not account
     for every exit. So is a dump without its FAST line, or one whose HOST + GUEST + SERIAL +
     FAST cycles differ from TSC while BACK is zero: it would not account for every tick."""
-    dumps, notes, dump, stops, wire = [], [], None, [], []
+    dumps, notes, note_positions, dump, stops, wire = [], [], [], None, [], []
     for number, line in enumerate(text.splitlines(), start=1):
         if STOP_MARKERS.search(line):
             stops.append(line.strip())
@@ -212,6 +282,7 @@ def parse_serial(text):
         line = line[at:].strip()
         if (m := SERIAL_NOTE.fullmatch(line)):
             notes.append((int(m[1], 16), int(m[2], 16)))
+            note_positions.append(len(wire))
         elif (m := SERIAL_BEGIN.fullmatch(line)):
             require(dump is None, f'serial line {number}: dump starts inside a dump')
             names = ('layout', 'mark', 'total', 'sum', 'host', 'guest', 'serial', 'tsc', 'ref', 'back')
@@ -247,7 +318,7 @@ def parse_serial(text):
         else:
             require(False, f'serial line {number}: malformed HV:XPROF record')
     require(dump is None, f'serial line {dump and dump["line"]}: truncated dump')
-    return dict(dumps=dumps, notes=notes, stop_markers=stops, wire=wire)
+    return dict(dumps=dumps, notes=notes, note_positions=note_positions, stop_markers=stops, wire=wire)
 
 
 def check_window(w):
@@ -264,9 +335,27 @@ def check_window(w):
     require(tiled or w['tsc_backward'], f'window {w["workload"]}: intervals do not tile and no TSC anomaly')
 
 
+def wire_sequence(rcx):
+    """Sequence number of a packed wire header (stock_wire_pack: two 11-bit halves)."""
+    return ((rcx >> 47) & 0x7ff) << 11 | (rcx >> 36) & 0x7ff
+
+
+def ping_requests(hv):
+    """Slot-32 requests the hypercall_ping row sent: its timed units plus its calibration.
+    0 when the run has no such row (logs older than the row, or --only another one)."""
+    row = next((w for w in hv['workloads'] if w['workload'] == PING), None)
+    if row is None:
+        return 0
+    require('calib_units' in row, f'{PING} row missing calib_units')
+    return row['units'] + row['calib_units']
+
+
 def check_counts(hv, serial):
-    """Return the wire indices of the guest's accepted slot-32 replies. Both modes send
-    RETIRE immediately after the final count; a later client's retire cannot stand in for it."""
+    """Return the wire indices of the guest's first and final accepted slot-32 replies. Both
+    modes send RETIRE immediately after the final count; a later client's retire cannot stand
+    in for it. Between the two lie exactly the requests of the hypercall_ping row, each with
+    a larger exit count than the one before; a timing pass sends nothing else, so its counts
+    carry the sequence numbers 1, 2, ... without a gap."""
     wire = serial['wire']
     start, end = hv['run']['hv_exits_start'], hv['end']['hv_exits_end']
     first = next((i for i, reply in enumerate(wire) if reply == (COUNT_FIRST, WIRE_ACCEPTED, start)), None)
@@ -277,10 +366,27 @@ def check_counts(hv, serial):
             'serial log has no receipt of the hv log\'s final exit count: benchmark not complete on serial')
     profile = hv['run']['profile'] == 'on'
     require(end > start, 'exit count did not advance during benchmark')
-    require((profile or wire[last][0] == COUNT_SECOND) and last + 1 < len(wire)
+    indices = [i for i in range(first, last + 1) if wire[i][0] >> 58 == 32 and wire[i][1] == WIRE_ACCEPTED]
+    counts = [wire[i] for i in indices]
+    require(all(not (c[0] & ((1 << 36) - 1)) for c in counts), 'exit-count request has nonzero data')
+    require(all(wire_sequence(c[0]) for c in counts), 'exit-count request has sequence zero')
+    pings = ping_requests(hv)
+    require(len(counts) == pings + 2,
+            f'serial log has {len(counts) - 2} exit-count receipts between the benchmark\'s first and final count, '
+            f'the hv log\'s {PING} row accounts for {pings}')
+    require(all(a[2] < b[2] for a, b in zip(counts, counts[1:])), 'exit-count receipts do not increase')
+    if not profile:
+        # A compiled-out slot rejects MARK without consuming sequence 2. An accepted
+        # BAD_VERSION probe consumes it and is not a profile-off timing pass.
+        probe = hv['run']['profile'] == 'unavailable'
+        require(not probe or wire[first + 1] == REJECTED_PROBE, 'timing pass: no rejected profile probe')
+        require(last - first == pings + 1 + probe and hv['end']['wire_requests'] == 4 + pings + probe and
+                all(wire_sequence(c[0]) == seq for seq, c in enumerate(counts, 1)),
+                'timing pass: no end receipt (unexpected request or count sequence)')
+    require(last + 1 < len(wire)
             and wire[last + 1] == (RETIRE, WIRE_ACCEPTED, 0x32535348),
             ('profile' if profile else 'timing') + ' pass: no end receipt (final count then retire) on the serial log')
-    return first, last
+    return first, last, indices[1:-1]
 
 
 def check_run(run, arm):
@@ -290,21 +396,55 @@ def check_run(run, arm):
             'hv log is not an accepted hv arm' if arm == 'hv' else 'nohv log is not a nohv arm')
     require(run['end']['result'] == 'PASS', f'{arm} run did not PASS')
     require(all(w.get('status') != 'skipped' for w in run['workloads']), f'{arm} run skipped a workload')
-    names = [w['workload'] for w in run['workloads']]
+    require(all(w.get('errors', 0) == 0 for w in run['workloads']), f'{arm} run reports failed units (errors)')
+    names = [w['workload'] for w in run['workloads'] + run['unsupported']]
     require(len(set(names)) == len(names), 'duplicate workload')
+    # row accounting: every row the run says it went through is a line, measured or unsupported
+    # (wire_xprof_read is the profile reader's own line, not a row of the table)
+    listed = len([n for n in names if n != 'wire_xprof_read'])
+    require(run['end']['workloads'] == listed,
+            f'{arm} run ended after {run["end"]["workloads"]} workloads, its log holds {listed}')
+    header = run['run']
+    rows = run['workloads'] + run['unsupported']
+    indices = [w['index'] for w in rows if w['workload'] != 'wire_xprof_read']
+    require(len(set(indices)) == listed and all(i < header.get('rows', 256) for i in indices),
+            f'{arm} run has duplicate or out-of-range row indices')
+    if arm == 'nohv':
+        require(header['profile'] == 'off' and not run['windows'] and not header['hv_exits_start']
+                and not run['end']['hv_exits_end'] and run['end']['wire_requests'] == 1,
+                'nohv run carries hypervisor evidence')
+    for w in rows:
+        if w['workload'] == PING:
+            require((arm == 'hv') == ('status' not in w), 'hypercall_ping requires the hypervisor')
+        if w.get('status') == 'unsupported':
+            require(w['workload'] in ('rdtscp', 'mem_first_touch_large_page', PING),
+                    f'{arm} cannot report {w["workload"]} unsupported')
+
+
+def row_key(w):
+    """Calibration can change the timed unit count except for the fixed Sleep interval."""
+    return w['index'], w['workload'], w['unit'], w['ratio'], w['units'] if w['workload'] == 'idle_sleep' else None
 
 
 def check_pair(hv, nohv, serial):
     """Cross-checks that make the three files one experiment. Returns the facts used downstream."""
     facts = check_hv(hv, serial)
     check_run(nohv, 'nohv')
-    require(not nohv['windows'], 'nohv run carries exit-profile windows')
-    timed = {w['workload']: w for w in hv['workloads']}
-    other = {w['workload']: w for w in nohv['workloads']}
-    comparable = [n for n, w in timed.items() if w['ratio']]
-    require(comparable and all(n in other and other[n]['ratio'] and other[n]['unit'] == timed[n]['unit']
-                               for n in comparable), 'arms do not hold the same ratio workloads')
+    check_same_rows(hv, nohv)
     return facts
+
+
+def check_same_rows(hv, nohv):
+    """The two arms went through the same ratio rows. A row one arm could not run (status
+    unsupported) is accounted for and simply has no ratio; a row missing from one log is not."""
+    def table(run):
+        return {row_key(w) for w in run['workloads'] + run['unsupported'] if w['workload'] != 'wire_xprof_read'}
+
+    timed = lambda run: {w['workload'] for w in run['workloads'] if w['ratio']}
+    require(table(hv) == table(nohv) and timed(hv) & timed(nohv), 'arms do not hold the same ratio workloads or table')
+    for fact in BOTH_ARMS:
+        require(hv['run'].get(fact) == nohv['run'].get(fact),
+                f'arms differ in {fact}: hv {hv["run"].get(fact)!r}, nohv {nohv["run"].get(fact)!r}')
 
 
 def check_hv(hv, serial):
@@ -315,9 +455,10 @@ def check_hv(hv, serial):
     check_run(hv, 'hv')
     require(not serial['stop_markers'], f'serial log has stop markers: {serial["stop_markers"][:3]}')
     timed = {w['workload']: w for w in hv['workloads']}
-    first_count, last_count = check_counts(hv, serial)
+    first_count, last_count, ping_indices = check_counts(hv, serial)
     if hv['run']['profile'] != 'on':
-        require(not hv['windows'], 'timing pass carries exit-profile windows')
+        require(not hv['windows'] and not serial['notes'] and not serial['dumps'],
+                'timing pass carries exit-profile windows')
         return dict(profile=hv['run']['profile'], windows={}, final_dump=None, tsc_hz=None)
     windows = {}
     for w in hv['windows']:
@@ -326,17 +467,33 @@ def check_hv(hv, serial):
         windows[(w['workload'], w['window'])] = w
     require(('__at_start__', 'total') in windows and ('__at_end__', 'total') in windows,
             'hv run lacks its start/end total windows')
+    expected = {(name, 'delta') for name in timed if name != 'wire_xprof_read'}
+    require(windows.keys() == expected | {('__at_start__', 'total'), ('__at_end__', 'total')},
+            'profile windows differ from measured rows')
+    previous = first_count + 1
+    note = 0
     for name, w in timed.items():
         if name == 'wire_xprof_read':
             continue
-        require((name, 'delta') in windows, f'hv workload {name} has no profile window')
         # the hypervisor's serial receipt of this guest line: M = index:8 | units:56, V = QPC ticks
         receipt = ((w['index'] << 56) | w['units'], w['qpc_ticks'])
-        require(receipt in serial['notes'], f'serial log has no NOTE receipt for hv workload {name}')
+        require(note < len(serial['notes']) and serial['notes'][note] == receipt,
+                f'serial log has no NOTE receipt for hv workload {name} in order')
+        position = serial['note_positions'][note]
+        require(first_count < position <= last_count, 'NOTE outside benchmark counts')
+        if name == PING:
+            require(all(previous <= i < position for i in ping_indices),
+                    'hypercall_ping receipt outside its workload')
+        previous = position
+        note += 1
+    require(note == len(serial['notes']), 'unexpected extra NOTE receipt')
+    if PING in timed:  # each request is a CPUID exit (72h) inside that row's window
+        cpuid = next((e['count'] for e in windows[(PING, 'delta')]['exits'] if e['exitcode'] == 0x72), 0)
+        require(cpuid >= timed[PING]['units'], f'{PING} window holds fewer CPUID exits than requests')
     finals = [d for d in serial['dumps'] if d['mark'] == END_MARK]
     require(len(finals) == 1, f'serial log has {len(finals)} end-of-benchmark dumps, expected 1')
     final, at_end = finals[0], windows[('__at_end__', 'total')]
-    require(first_count < final['wire_count'] <= last_count and final['total'] < hv['end']['hv_exits_end'],
+    require(first_count < final['wire_count'] == last_count and final['total'] < hv['end']['hv_exits_end'],
             'serial end dump is not between the benchmark exit counts')
     serial_counts = {k['exitcode']: k['count'] for k in final['kinds']}
     require(final['total'] >= at_end['total_exits'] and final['fast']['count'] >= at_end['fast_count'] and
@@ -361,15 +518,101 @@ def read_input(role, path, origin):
     return text
 
 
+ARM_FACTS = ('profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor', 'rev',
+             'rows', 'windows', 'mem_mb', 'timer')  # HVBENCH_RUN fields that must agree within one arm
+BOTH_ARMS = ('target_ms', 'batches', 'rev', 'rows', 'windows', 'timer')  # ... and between the arms
+CLEAN_REV = re.compile('[0-9a-f]{12,40}')            # git rev-parse --short=12 may extend a colliding prefix
+
+
+def check_arm(arm, runs, cohort):
+    """Runs pooled as one arm are the same experiment repeated: same hvbench build and
+    options, same guest shape, same rows measured and the same rows unsupported."""
+    first = runs[0]
+    for run in runs[1:]:
+        for fact in ARM_FACTS:
+            require(run['run'].get(fact) == first['run'].get(fact),
+                    f'{arm} runs differ in {fact}: {first["run"].get(fact)!r} and {run["run"].get(fact)!r}')
+        for kind in ('workloads', 'unsupported'):
+            require([(row_key(w), w.get('reason')) for w in run[kind]] ==
+                    [(row_key(w), w.get('reason')) for w in first[kind]],
+                    f'{arm} runs do not hold the same {"measured" if kind == "workloads" else "unsupported"} rows')
+    if cohort:
+        for run in runs:
+            require(CLEAN_REV.fullmatch(str(run['run'].get('rev', ''))),
+                    f'{arm} run of a cohort does not name a clean hvbench revision (rev={run["run"].get("rev")!r})')
+            require(run['run']['mem_mb'] > 0 and run['run']['windows'] != 'unknown',
+                    f'{arm} cohort lacks memory or Windows version')
+            require(run['end']['workloads'] == run['run'].get('rows'),
+                    f'{arm} run of a cohort is not a full pass ({run["end"]["workloads"]} of '
+                    f'{run["run"].get("rows")} rows)')
+
+
+def check_passes(profile, timing):
+    """Separate passes must use the very same controls and the same guest configuration and row plan."""
+    require(profile['profile'] == 'on' and timing['profile'] != 'on' and profile['origin'] == timing['origin'],
+            'the timing pass must be a profile=off/unavailable run of the same origin as the profile pass')
+    require(timing['cohort'] == profile['cohort'], 'the timing pass and the profile pass must both be run pairs or both be cohorts')
+    def controls(data):
+        return [(r['sources']['nohv']['sha256'], r['nohv']['first_line']) for r in data['nohv_runs']]
+    require(controls(profile) == controls(timing), 'profile and timing use different controls')
+    for fact in ARM_FACTS:
+        if fact != 'profile':
+            require(profile['hv']['run'].get(fact) == timing['hv']['run'].get(fact),
+                    f'profile and timing differ in {fact}')
+    for kind in ('workloads', 'unsupported'):
+        def rows(data):
+            return [(row_key(w), w.get('reason')) for w in data['hv'][kind] if w['workload'] != 'wire_xprof_read']
+        require(rows(profile) == rows(timing), f'profile and timing differ in {kind}')
+
+
+def load_cohort(hv_pairs, nohv_logs, origin, hv_index=None, nohv_index=None):
+    """Read and cross-check the runs of one comparison: @hv_pairs is a list of (hv guest log,
+    serial log of the same boot), @nohv_logs a list of no-hv guest logs. One of each is a run
+    pair; more is a cohort and needs at least two per arm. Every hv log is checked against
+    its own serial log (check_hv). Refused: the same file given twice; inputs that mix
+    synthetic and observed records; runs of different hvbench revisions or options; and, in
+    a cohort, a run that names no clean revision or is not a full pass.
+    The result carries the per-run records (hv_runs, nohv_runs) and, under the single-run
+    keys (hv, nohv, serial, sources, windows, final_dump, tsc_hz), those of each arm's first run."""
+    hv_pairs, nohv_logs = [tuple(p) for p in hv_pairs], list(nohv_logs)
+    require(hv_pairs and nohv_logs, 'a comparison needs at least one run in each arm')
+    cohort = len(hv_pairs) > 1 or len(nohv_logs) > 1
+    if cohort:
+        require(len(hv_pairs) > 1 and len(nohv_logs) > 1,
+                'a cohort needs at least two runs in each arm (one run in each arm is a run pair)')
+        require(hv_index is None and nohv_index is None, 'a cohort takes one run per log file: no run index')
+    inputs = ([('hv', hv_log) for hv_log, _ in hv_pairs] + [('nohv', path) for path in nohv_logs] +
+              [('serial', serial_log) for _, serial_log in hv_pairs])
+    text = {(role, str(path)): read_input(role, path, origin) for role, path in inputs}
+    marked = ['# SYNTHETIC:' in t for t in text.values()]
+    require(all(marked) or not any(marked), 'inputs mix synthetic and observed records')
+    source = {key: dict(path=key[1], sha256=sha256(key[1])) for key in text}
+    for role in ('hv', 'serial', 'nohv'):  # by path and by content
+        given = [str(path) for r, path in inputs if r == role]
+        digests = {source[(role, path)]['sha256'] for path in given}
+        require(len(digests) == len(given), f'the same {role} log is given twice')
+    hv_runs, nohv_runs = [], []
+    for hv_log, serial_log in hv_pairs:
+        hv = select_run(parse_log(text[('hv', str(hv_log))]), 'hv', hv_index)
+        serial = parse_serial(text[('serial', str(serial_log))])
+        hv_runs.append(dict(hv=hv, serial=serial, **check_hv(hv, serial),
+                            sources=dict(hv=source[('hv', str(hv_log))], serial=source[('serial', str(serial_log))])))
+    for nohv_log in nohv_logs:
+        nohv = select_run(parse_log(text[('nohv', str(nohv_log))]), 'nohv', nohv_index)
+        check_run(nohv, 'nohv')
+        nohv_runs.append(dict(nohv=nohv, sources=dict(nohv=source[('nohv', str(nohv_log))])))
+    check_arm('hv', [r['hv'] for r in hv_runs], cohort)
+    check_arm('nohv', [r['nohv'] for r in nohv_runs], cohort)
+    hv, nohv = hv_runs[0], nohv_runs[0]
+    check_same_rows(hv['hv'], nohv['nohv'])
+    return dict(origin=origin, cohort=cohort, hv_runs=hv_runs, nohv_runs=nohv_runs, hv=hv['hv'], nohv=nohv['nohv'],
+                serial=hv['serial'], sources=dict(hv['sources'], nohv=nohv['sources']['nohv']), profile=hv['profile'],
+                windows=hv['windows'], final_dump=hv['final_dump'], tsc_hz=hv['tsc_hz'])
+
+
 def load(hv_log, nohv_log, serial_log, origin, hv_index=None, nohv_index=None):
     """Read and cross-check the three files of a run pair."""
-    hv = select_run(parse_log(read_input('hv', hv_log, origin)), 'hv', hv_index)
-    nohv = select_run(parse_log(read_input('nohv', nohv_log, origin)), 'nohv', nohv_index)
-    serial = parse_serial(read_input('serial', serial_log, origin))
-    facts = check_pair(hv, nohv, serial)
-    sources = {name: dict(path=str(path), sha256=sha256(path))
-               for name, path in (('hv', hv_log), ('nohv', nohv_log), ('serial', serial_log))}
-    return dict(origin=origin, hv=hv, nohv=nohv, serial=serial, sources=sources, **facts)
+    return load_cohort([(hv_log, serial_log)], [nohv_log], origin, hv_index, nohv_index)
 
 
 def validate(hv_log, serial_log, origin, hv_index=None):
@@ -383,7 +626,8 @@ def validate(hv_log, serial_log, origin, hv_index=None):
     summary = dict(
         result='VALID', origin=origin, pass_kind='profile-pass' if facts['profile'] == 'on' else 'timing-pass',
         hv_profile=facts['profile'], hv_log_sha256=sha256(hv_log), serial_sha256=sha256(serial_log),
-        workloads=len(hv['workloads']), windows=len(facts['windows']),
+        workloads=len(hv['workloads']), unsupported={w['workload']: w['reason'] for w in hv['unsupported']},
+        windows=len(facts['windows']),
         hv_exits_start=hv['run']['hv_exits_start'], hv_exits_end=hv['end']['hv_exits_end'],
         serial_wire_lines=len(serial['wire']),
         end_dump=dict(total_exits=final['total'], fast_count=final['fast']['count'],
@@ -392,81 +636,208 @@ def validate(hv_log, serial_log, origin, hv_index=None):
     return dict(origin=origin, hv=hv, serial=serial, summary=summary, **facts)
 
 
+# ---- cohort statistics (Figure 8's card: "Resolved = 95% bootstrap CI of the median difference
+#      excludes 0 and |delta| > run spread; 10000 run resamples; no multiplicity correction") ----
+BOOTSTRAP_RESAMPLES = 10_000
+BOOTSTRAP_SEED = 0x6876626E63683031  # fixed: the same inputs classify the same way on every machine
+BOOTSTRAP_LOW, BOOTSTRAP_HIGH = 250, 9_749  # 0-based ranks of the 2.5 % and 97.5 % points among 10000 sorted values
+
+
+def median(values):
+    """Middle value; the mean of the two middle values for an even count."""
+    ordered = sorted(values)
+    half = len(ordered) // 2
+    return ordered[half] if len(ordered) % 2 else (ordered[half - 1] + ordered[half]) / 2
+
+
+def run_spread(hv, nohv):
+    """The card does not define "run spread". Used here: the larger of the two arms' ranges
+    (max - min) of the per-run p50s, in the row's time unit."""
+    return max(max(hv) - min(hv), max(nohv) - min(nohv))
+
+
+def bootstrap_differences(hv, nohv, name):
+    """BOOTSTRAP_RESAMPLES values of median(hv*) - median(nohv*), sorted, where hv* and nohv*
+    are the per-run p50s of each arm resampled with replacement, the arms independently. The
+    generator is splitmix64 seeded from BOOTSTRAP_SEED and the row name, so the list depends
+    on the inputs only: not on the Python version, the platform or the time."""
+    state = BOOTSTRAP_SEED ^ int.from_bytes(hashlib.sha256(name.encode('utf-8')).digest()[:8], 'big')
+    mask = 2**64 - 1
+
+    def draw(values):
+        nonlocal state
+        picked = []
+        for _ in values:
+            state = (state + 0x9E3779B97F4A7C15) & mask
+            z = state
+            z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & mask
+            z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & mask
+            z ^= z >> 31
+            picked.append(values[(z * len(values)) >> 64])
+        return picked
+
+    return sorted(median(draw(hv)) - median(draw(nohv)) for _ in range(BOOTSTRAP_RESAMPLES))
+
+
+def classify(hv, nohv, name):
+    """Figure 8's rule for one row, from the per-run p50s of the two arms: 'slower' or
+    'faster' when the 95 % percentile interval of the bootstrap differences excludes 0 and
+    |median(hv) - median(nohv)| exceeds the run spread; otherwise 'unresolved', which is not
+    a statement of equivalence. No multiplicity correction over the rows."""
+    # The guest prints decimal ns. Keep comparisons exact through even-sized resamples:
+    # in binary64, 1.100 - 0.900 > 1.200 - 1.000 would falsely resolve an equality.
+    hv = [Decimal(str(value)) for value in hv]
+    nohv = [Decimal(str(value)) for value in nohv]
+    delta, spread = median(hv) - median(nohv), run_spread(hv, nohv)
+    differences = bootstrap_differences(hv, nohv, name)
+    low, high = differences[BOOTSTRAP_LOW], differences[BOOTSTRAP_HIGH]
+    resolved = (low > 0 or high < 0) and abs(delta) > spread
+    return dict(classification=('slower' if delta > 0 else 'faster') if resolved else 'unresolved',
+                delta_ci_low_ns=float(low), delta_ci_high_ns=float(high), run_spread_ns=float(spread),
+                excess_ns=float(delta))
+
+
 def ratio_rows(data):
-    """One row per ratio workload: per-unit times of both arms and the exits behind the hv time."""
-    other = {w['workload']: w for w in data['nohv']['workloads']}
+    """One row per ratio workload both arms measured: per-unit times of both arms and the
+    exits behind the hv time.
+    Run pair: the times are the one process's batch p50 with the batch minimum and maximum.
+    Cohort: each run contributes its batch p50 (the per-run p50); the row's value is the
+    median of those, its minimum and maximum are the smallest and largest per-run p50, and the
+    row is classified by classify(). ratio = hv value / nohv value, excess = their difference."""
+    if '_ratio_rows' in data:
+        return data['_ratio_rows']
+    cohort = data['cohort']
+    other = [{w['workload']: w for w in run['nohv']['workloads']} for run in data['nohv_runs']]
     rows = []
-    for w in data['hv']['workloads']:
-        if not w['ratio']:
+    for position, w in enumerate(data['hv']['workloads']):
+        if not w['ratio'] or w['workload'] not in other[0]:
             continue
-        n, window = other[w['workload']], data['windows'].get((w['workload'], 'delta'))
-        rows.append(dict(
+        name = w['workload']
+        hv = [run['hv']['workloads'][position] for run in data['hv_runs']]
+        nohv = [run[name] for run in other]
+        hv_p50s, nohv_p50s = [x['ns_per_unit_p50'] for x in hv], [x['ns_per_unit_p50'] for x in nohv]
+        hv_p50, nohv_p50 = median(hv_p50s), median(nohv_p50s)
+        profiled = [(run['windows'][(name, 'delta')], x['units'], run['tsc_hz'])
+                    for run, x in zip(data['hv_runs'], hv) if (name, 'delta') in run['windows']]
+        row = dict(
             hv_profile=data['profile'],
-            workload=w['workload'], unit=w['unit'],
-            hv_ns_p50=w['ns_per_unit_p50'], hv_ns_min=w['ns_per_unit_min'], hv_ns_max=w['ns_per_unit_max'],
-            nohv_ns_p50=n['ns_per_unit_p50'], nohv_ns_min=n['ns_per_unit_min'], nohv_ns_max=n['ns_per_unit_max'],
-            ratio=w['ns_per_unit_p50'] / n['ns_per_unit_p50'] if n['ns_per_unit_p50'] > 0 else None,
-            excess_ns=w['ns_per_unit_p50'] - n['ns_per_unit_p50'],
-            hv_units=w['units'], nohv_units=n['units'],
-            # profile facts, present only when this very run was a profile pass
-            exits_per_unit=window['total_exits'] / w['units'] if window else '',
-            host_ns_per_unit=window['host_cycles'] / w['units'] * 1e9 / data['tsc_hz'] if window else ''))
+            workload=name, unit=w['unit'],
+            hv_ns_p50=hv_p50, hv_ns_min=min(hv_p50s) if cohort else w['ns_per_unit_min'],
+            hv_ns_max=max(hv_p50s) if cohort else w['ns_per_unit_max'],
+            nohv_ns_p50=nohv_p50, nohv_ns_min=min(nohv_p50s) if cohort else nohv[0]['ns_per_unit_min'],
+            nohv_ns_max=max(nohv_p50s) if cohort else nohv[0]['ns_per_unit_max'],
+            ratio=hv_p50 / nohv_p50,
+            hv_units=sum(x['units'] for x in hv), nohv_units=sum(x['units'] for x in nohv),
+            # profile facts, present only when these very runs were profile passes (median over the runs)
+            exits_per_unit=median([p[0]['total_exits'] / p[1] for p in profiled]) if profiled else '',
+            host_ns_per_unit=median([p[0]['host_cycles'] / p[1] * 1e9 / p[2] for p in profiled]) if profiled else '',
+            range_of='per-run p50s' if cohort else 'batches of one process',
+            hv_runs=len(hv), nohv_runs=len(nohv), hv_run_p50s=hv_p50s, nohv_run_p50s=nohv_p50s)
+        row.update(classify(hv_p50s, nohv_p50s, name) if cohort else
+                   dict(classification='', delta_ci_low_ns='', delta_ci_high_ns='', run_spread_ns='',
+                        excess_ns=hv_p50 - nohv_p50))
+        rows.append(row)
+    data['_ratio_rows'] = rows
+    return rows
+
+
+def saturation(data):
+    """Report the SplitMix range without guessing a saturation threshold or dropping any run."""
+    row = next((r for r in ratio_rows(data) if r['workload'] == 'compute_splitmix'), None)
+    if not data['cohort'] or row is None:
+        return None
+    return {arm: row[f'{arm}_ns_max'] / row[f'{arm}_ns_min'] for arm in ('hv', 'nohv')}
+
+
+def other_rows(data):
+    """What the logs say about every row that has no ratio: [dict(workload, unit, arm,
+    state, reason, ns_p50, ns_min, ns_max, runs)], hv arm first. state is 'measured' (the
+    numbers follow ratio_rows' rule for a pair or a cohort) or 'unsupported' (reason says why)."""
+    ratio = {r['workload'] for r in ratio_rows(data)}
+    rows = []
+    for arm, runs in (('hv', data['hv_runs']), ('nohv', data['nohv_runs'])):
+        first = runs[0][arm]
+        for position, w in enumerate(first['workloads']):
+            if w['workload'] in ratio or w['workload'] == 'wire_xprof_read':
+                continue
+            p50s = [run[arm]['workloads'][position]['ns_per_unit_p50'] for run in runs]
+            rows.append(dict(workload=w['workload'], unit=w['unit'], arm=arm, state='measured', reason='',
+                             ns_p50=median(p50s), ns_min=min(p50s) if data['cohort'] else w['ns_per_unit_min'],
+                             ns_max=max(p50s) if data['cohort'] else w['ns_per_unit_max'], runs=len(runs)))
+        for w in first['unsupported']:
+            rows.append(dict(workload=w['workload'], unit=w['unit'], arm=arm, state='unsupported',
+                             reason=w['reason'], ns_p50='', ns_min='', ns_max='', runs=len(runs)))
     return rows
 
 
 def profile_rows(data):
-    """One row per (window, EXITCODE): guest-read windows first, then the serial dumps. A
-    window or dump in which the entry stub retired CR8 exits has one more row, exitcode
-    FAST_ROW: those exits are not part of any EXITCODE row or exit total above it."""
-    hz, rows = data['tsc_hz'], []
-    units = {w['workload']: w['units'] for w in data['hv']['workloads']}
+    """One row per (run, window, EXITCODE): guest-read windows first, then the serial dumps,
+    run by run (@run is the 0-based position of the hv log on the command line). A window or
+    dump in which the entry stub retired CR8 exits has one more row, exitcode FAST_ROW: those
+    exits are not part of any EXITCODE row or exit total above it."""
+    rows = []
+    for index, run in enumerate(data['hv_runs']):
+        hz = run['tsc_hz']
+        units = {w['workload']: w['units'] for w in run['hv']['workloads']}
 
-    def add(source, window, name, code, count, cycles, per_unit_of):
-        fast = code == FAST_ROW
-        rows.append(dict(
-            source=source, source_sha256=data['sources'][source]['sha256'], window=window, workload=name,
-            exitcode=code if fast else f'0x{code:x}',
-            exit_name='CR8 retired in entry stub' if fast else exit_name(code), count=count, cycles=cycles,
-            cycles_per_exit=cycles / count, us_per_exit=cycles / count * 1e6 / hz,
-            exits_per_unit=count / units[per_unit_of] if per_unit_of in units else ''))
+        def add(source, window, name, code, count, cycles, per_unit_of):
+            fast = code == FAST_ROW
+            rows.append(dict(
+                run=index, source=source, source_sha256=run['sources'][source]['sha256'], window=window,
+                workload=name, exitcode=code if fast else f'0x{code:x}',
+                exit_name='CR8 retired in entry stub' if fast else exit_name(code), count=count, cycles=cycles,
+                cycles_per_exit=cycles / count, us_per_exit=cycles / count * 1e6 / hz,
+                exits_per_unit=count / units[per_unit_of] if per_unit_of in units else ''))
 
-    for w in data['hv']['windows']:
-        per_unit_of = w['workload'] if w['window'] == 'delta' else None
-        for e in w['exits']:
-            add('hv', w['window'], w['workload'], e['exitcode'], e['count'], e['cycles'], per_unit_of)
-        if w['fast_count']:
-            add('hv', w['window'], w['workload'], FAST_ROW, w['fast_count'], w['fast_cycles'], per_unit_of)
-        if w['ovf_count']:
-            rows.append(dict(source='hv', source_sha256=data['sources']['hv']['sha256'], window=w['window'],
-                             workload=w['workload'], exitcode='overflow',
-                             exit_name=f'last=0x{w["ovf_last"]:x}', count=w['ovf_count'],
-                             cycles=w['ovf_cycles'], cycles_per_exit=w['ovf_cycles'] / w['ovf_count'],
-                             us_per_exit=w['ovf_cycles'] / w['ovf_count'] * 1e6 / hz, exits_per_unit=''))
-    for d in data['serial']['dumps']:
-        for k in d['kinds']:
-            add('serial', 'serial-dump', f'mark=0x{d["mark"]:x}', k['exitcode'], k['count'], k['cycles'], None)
-        if d['fast']['count']:
-            add('serial', 'serial-dump', f'mark=0x{d["mark"]:x}', FAST_ROW, d['fast']['count'],
-                d['fast']['cycles'], None)
+        for w in run['hv']['windows']:
+            per_unit_of = w['workload'] if w['window'] == 'delta' else None
+            for e in w['exits']:
+                add('hv', w['window'], w['workload'], e['exitcode'], e['count'], e['cycles'], per_unit_of)
+            if w['fast_count']:
+                add('hv', w['window'], w['workload'], FAST_ROW, w['fast_count'], w['fast_cycles'], per_unit_of)
+            if w['ovf_count']:
+                rows.append(dict(run=index, source='hv', source_sha256=run['sources']['hv']['sha256'],
+                                 window=w['window'], workload=w['workload'], exitcode='overflow',
+                                 exit_name=f'last=0x{w["ovf_last"]:x}', count=w['ovf_count'],
+                                 cycles=w['ovf_cycles'], cycles_per_exit=w['ovf_cycles'] / w['ovf_count'],
+                                 us_per_exit=w['ovf_cycles'] / w['ovf_count'] * 1e6 / hz, exits_per_unit=''))
+        for d in run['serial']['dumps']:
+            for k in d['kinds']:
+                add('serial', 'serial-dump', f'mark=0x{d["mark"]:x}', k['exitcode'], k['count'], k['cycles'], None)
+            if d['fast']['count']:
+                add('serial', 'serial-dump', f'mark=0x{d["mark"]:x}', FAST_ROW, d['fast']['count'],
+                    d['fast']['cycles'], None)
     return rows
 
 
 def write_csv(path, rows, origin):
+    """@rows as CSV with an origin column; a list value (per-run numbers) is joined with ';'."""
     names = ['origin'] + list(rows[0])
     with open(path, 'w', newline='', encoding='utf-8') as f:
         writer = csv.DictWriter(f, fieldnames=names)
         writer.writeheader()
         for row in rows:
-            writer.writerow(dict(row, origin=origin))
+            writer.writerow({k: ';'.join(repr(x) for x in v) if isinstance(v, list) else v
+                             for k, v in dict(row, origin=origin).items()})
 
 
 def workload_rows(data):
+    """Every workload line of every run, measured or unsupported, with its run and source."""
     rows = []
-    for arm in ('hv', 'nohv'):
-        for w in data[arm]['workloads']:
-            rows.append(dict(arm=arm, source_sha256=data['sources'][arm]['sha256'],
-                             **{k: w.get(k, '') for k in WORKLOAD_FIELDS + STAT_FIELDS}))
+    for arm, runs in (('hv', data['hv_runs']), ('nohv', data['nohv_runs'])):
+        for index, run in enumerate(runs):
+            lines = sorted(run[arm]['workloads'] + run[arm]['unsupported'], key=lambda w: w['index'])
+            for w in lines:
+                rows.append(dict(arm=arm, run=index, source_sha256=run['sources'][arm]['sha256'],
+                                 status=w.get('status', 'ok'), reason=w.get('reason', ''),
+                                 **{k: w.get(k, '') for k in WORKLOAD_FIELDS + STAT_FIELDS + ('errors', 'calib_units')}))
     return rows
+
+
+def run_facts(run):
+    """The HVBENCH_RUN facts a manifest and the figures' arm cards quote."""
+    return {k: run['run'][k] for k in ('qpc_hz', 'cpus', 'target_ms', 'batches', 'cpu_vendor', 'hv_vendor',
+                                       'uptime_ms', 'rev', 'rows', 'windows', 'mem_mb', 'timer') if k in run['run']}
 
 
 def write_outputs(data, out_dir):
@@ -480,30 +851,54 @@ def write_outputs(data, out_dir):
     final = data['final_dump']
     if final:
         write_csv(out / 'hvbench-exit-profile.csv', profile_rows(data), data['origin'])
+
+    def end_dump(final):
+        return dict(total_exits=final['total'], tsc=final['tsc'], ref_100ns=final['ref'],
+                    host_cycles=final['host'], guest_cycles=final['guest'], serial_cycles=final['serial'],
+                    fast_count=final['fast']['count'], fast_cycles=final['fast']['cycles'],
+                    tsc_backward=final['back']) if final else None
+
     manifest = dict(
         origin=data['origin'], sources=data['sources'], pass_kind=kind, hv_profile=data['profile'],
         bench='VMware Workstation nested bench; not bare metal',
         tsc_hz=data['tsc_hz'],
         tsc_hz_derivation='end-of-benchmark serial dump: TSC ticks * 1e7 / REF (100 ns reference-clock ticks)'
                           if final else None,
-        end_dump=dict(total_exits=final['total'], tsc=final['tsc'], ref_100ns=final['ref'],
-                      host_cycles=final['host'], guest_cycles=final['guest'], serial_cycles=final['serial'],
-                      fast_count=final['fast']['count'], fast_cycles=final['fast']['cycles'],
-                      tsc_backward=final['back']) if final else None,
+        end_dump=end_dump(final),
         hv_exits_start=data['hv']['run']['hv_exits_start'], hv_exits_end=data['hv']['end']['hv_exits_end'],
         serial_wire_lines=len(data['serial']['wire']),
-        arms={arm: {k: data[arm]['run'][k] for k in ('qpc_hz', 'cpus', 'target_ms', 'batches', 'cpu_vendor',
-                                                      'hv_vendor', 'uptime_ms') if k in data[arm]['run']}
-              for arm in ('hv', 'nohv')})
+        arms={arm: run_facts(data[arm]) for arm in ('hv', 'nohv')},
+        run_counts=dict(hv=len(data['hv_runs']), nohv=len(data['nohv_runs'])),
+        runs=dict(hv=[dict(sources=run['sources'], uptime_ms=run['hv']['run'].get('uptime_ms'),
+                           hv_exits_start=run['hv']['run']['hv_exits_start'],
+                           hv_exits_end=run['hv']['end']['hv_exits_end'], tsc_hz=run['tsc_hz'],
+                           end_dump=end_dump(run['final_dump'])) for run in data['hv_runs']],
+                  nohv=[dict(sources=run['sources'], uptime_ms=run['nohv']['run'].get('uptime_ms'))
+                        for run in data['nohv_runs']]),
+        rows_without_ratio=other_rows(data),
+        saturation=dict(compute_splitmix_max_over_min=saturation(data), threshold=None, excluded_by_tool=0),
+        statistics=dict(
+            value='median of the per-run p50s', range='minimum and maximum of the per-run p50s',
+            classification='slower/faster: the 95 % percentile interval of the bootstrap differences excludes 0 '
+                           'and |median hv - median nohv| > run spread; otherwise unresolved (not equivalence)',
+            run_spread='larger of the two arms\' (max - min) of the per-run p50s',
+            bootstrap=dict(resamples=BOOTSTRAP_RESAMPLES, seed=f'0x{BOOTSTRAP_SEED:016X} xor SHA-256(row name)[:8]',
+                           generator='splitmix64', interval_ranks=[BOOTSTRAP_LOW, BOOTSTRAP_HIGH],
+                           resampled='runs, with replacement, each arm independently'),
+            multiplicity_correction=None) if data['cohort'] else dict(
+            value='batch p50 of one process per arm', range='minimum and maximum over the batches',
+            classification=None))
     (out / f'manifest.{kind}.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     return manifest
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--hv-log', required=True)
-    parser.add_argument('--nohv-log', help='with --out-dir: check the pair and write CSV and manifest')
-    parser.add_argument('--serial', required=True)
+    parser.add_argument('--hv-log', required=True, action='append',
+                        help='repeat with --serial for a cohort: the n-th --hv-log goes with the n-th --serial')
+    parser.add_argument('--nohv-log', action='append',
+                        help='with --out-dir: check the pair (or, repeated, the cohort) and write CSV and manifest')
+    parser.add_argument('--serial', required=True, action='append')
     parser.add_argument('--origin', required=True, choices=ORIGINS)
     parser.add_argument('--hv-index', type=int)
     parser.add_argument('--nohv-index', type=int)
@@ -513,20 +908,24 @@ def main():
         parser.error('--nohv-log and --out-dir go together; give neither to validate one hv log with its serial log')
     if args.nohv_index is not None and not args.nohv_log:
         parser.error('--nohv-index needs --nohv-log')
+    if len(args.hv_log) != len(args.serial):
+        parser.error('every --hv-log needs its own --serial')
+    if not args.nohv_log and len(args.hv_log) != 1:
+        parser.error('validation takes one --hv-log and its --serial')
     try:
         if not args.nohv_log:
-            print(json.dumps(validate(args.hv_log, args.serial, args.origin, args.hv_index)['summary'], indent=2))
+            print(json.dumps(validate(args.hv_log[0], args.serial[0], args.origin, args.hv_index)['summary'], indent=2))
             return
-        data = load(args.hv_log, args.nohv_log, args.serial, args.origin, args.hv_index, args.nohv_index)
+        data = load_cohort(zip(args.hv_log, args.serial), args.nohv_log, args.origin, args.hv_index, args.nohv_index)
+        manifest = write_outputs(data, args.out_dir)
     except ValueError as refusal:
         print(f'REFUSED: {refusal}', file=sys.stderr)
         sys.exit(3)
     except OSError as unreadable:
-        print(f'REFUSED: cannot read an input: {unreadable}', file=sys.stderr)
+        print(f'REFUSED: cannot read an input or write an output: {unreadable}', file=sys.stderr)
         sys.exit(3)
-    manifest = write_outputs(data, args.out_dir)
     print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], tsc_hz=manifest['tsc_hz'],
-                          hv_exits_start=manifest['hv_exits_start']), indent=2))
+                          hv_exits_start=manifest['hv_exits_start'], run_counts=manifest['run_counts']), indent=2))
 
 
 if __name__ == '__main__':

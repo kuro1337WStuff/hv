@@ -97,5 +97,37 @@ rdtsc_done:
         ret
 hvb_rdtsc_lfence_loop endp
 
+; UINT64 hvb_rdtscp_loop(UINT64 count);
+;
+; Executes RDTSCP count times. Calling convention: Windows x64, leaf.
+;   RCX = count (0 executes nothing).
+; Returns: RAX = number of samples that were lower than their predecessor
+;   (0 for a monotonic counter).
+; Clobbers: RAX, RCX (RDTSCP loads TSC_AUX into ECX), RDX, R8-R10.
+; Preserved: all nonvolatile registers, RSP.
+; The caller must have seen CPUID Fn8000_0001_EDX[27] = 1: without that
+; feature RDTSCP raises #UD (AMD APM vol. 3, RDTSCP).
+hvb_rdtscp_loop proc
+        mov     r9, rcx                     ; remaining
+        xor     r8, r8                      ; previous sample
+        xor     r10, r10                    ; backward steps
+        test    r9, r9
+        jz      rdtscp_done
+rdtscp_again:
+        rdtscp
+        shl     rdx, 32
+        or      rax, rdx
+        cmp     rax, r8
+        jae     rdtscp_forward
+        inc     r10
+rdtscp_forward:
+        mov     r8, rax
+        dec     r9
+        jnz     rdtscp_again
+rdtscp_done:
+        mov     rax, r10
+        ret
+hvb_rdtscp_loop endp
+
 _TEXT ends
         end
