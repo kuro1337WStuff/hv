@@ -310,9 +310,14 @@ is present, and for a profile pass every window's rows sum to its exit total, ho
 fast-path cycles equal its elapsed TSC, each workload line has its `HV:XPROF:NOTE` receipt, and the
 end-of-benchmark table lies between the two counts and is not older than the guest's last window.
 
+This validation, done directly after a pass, runs without `--provenance`: the provenance file is
+written only after the guest has been restored, at the end of the pair. Give the file to the pair,
+cohort and figure commands below, or to a validation that is repeated once the pair is complete.
+
 For a measured pair require `timing-pass` with `hv_profile=off` and `profile-pass` with
 `hv_profile=on`. A rejected probe can validate as `unavailable` for analysis of an older log
-([Refusals](#refusals)). It cannot replace either requested pass.
+([Refusals](#refusals)). It cannot replace either requested pass, and it is refused with a
+provenance file, which has no role for it.
 
 The pair, once the control log exists (writes CSV files and a manifest into `--out-dir`):
 
@@ -349,10 +354,10 @@ profile or control, by an identity of its own:
 | `guest_log_sha256` | SHA-256 of the whole guest log as it was read |
 | `runs_in_log` | complete runs of either arm in that file |
 | `run_index` | 0-based position of the run among the runs of its arm in the file: the number `--hv-index` and `--nohv-index` take |
-| `first_line` | 1-based line of its `HVBENCH_RUN` record |
+| `first_line` | 1-based line of its `HVBENCH_RUN` record: the number `run_identity` returns, counted the way Python's `str.splitlines` cuts the decoded log (a form feed and a few other characters end a line there, as CR, LF and CR LF do) |
 | `run_sha256` | SHA-256 of the run's own bytes: every line from its `HVBENCH_RUN` line through its `HVBENCH_END` line as stored, line ends included; lines a wrapper wrote in between belong to it |
 | `rev` | the `hvbench` revision, when the run prints one |
-| `serial_sha256`, `config_lines` | hypervisor runs only: SHA-256 of the serial log of that boot and the text of each `HV:CFG:` line in it |
+| `serial_sha256`, `config_lines` | hypervisor runs only: SHA-256 of the serial log of that boot and a list with the text of its `HV:CFG:` line, empty when the log holds none |
 
 `run_sha256` stays the same when a later run is appended or a wrapper adds lines before or after the
 run. It changes with any byte of the run, so a copy with other line ends is another byte sequence
@@ -367,9 +372,17 @@ A selection that could mean two things is refused:
 | several runs of the arm in the log and no index | `N runs of arm=<arm>: choose one with an index` |
 | an index that names no run of the arm (with one run of the arm in the log, only index 0 is accepted) | `arm=<arm> run index N out of range` |
 | a serial log with more than one `HV:STOCK:RUN` line: two boots in one file | `serial log holds N HV:STOCK:RUN lines: more than one boot in one file` |
-| a serial log with two tables of the same `MARK` | `serial line N: second table with MARK=<mark> in one serial log` |
+| a serial log with more than one `HV:CFG:` line: a boot can print its configuration and stop before `HV:STOCK:RUN` | `serial log holds N HV:CFG: lines: more than one boot in one file` |
+| a serial log without an `HV:STOCK:RUN` line: the capture began after the start of the boot | `serial log holds no HV:STOCK:RUN line: the start of the boot is missing` |
+| a serial log with a table whose `MARK` an earlier table of the log has, wherever it stands | `serial line N: second table with MARK=<mark> in one serial log` |
 | one run given through two files (another file hash, identical run bytes) | `the same <arm> run is given twice: two logs hold identical run bytes` |
 | a guest log with the serial log of another boot | `serial log has no receipt of the hv log's first exit count` (the exit counts differ), `serial log has no NOTE receipt for hv workload <name> in order` or `serial end dump is older than the guest end window ...` for a profile pass |
+
+A serial log is therefore the capture of one boot from its start: exactly one `HV:STOCK:RUN` line and
+at most one `HV:CFG:` line (images older than that line print none). Both are found anywhere in a
+line, like the receipts. What a serial log cannot show, and no check refuses, is an earlier boot
+whose start was not captured at all: its later lines in front of the capture of the next boot look
+like lines of that boot.
 
 A timing pass is tied to its serial log by its exit counts and the receipts of the `hypercall_ping`
 row only. Two boots with the same first and final exit count and the same ping counts could not be
@@ -378,8 +391,10 @@ told apart from the logs.
 #### Provenance file
 
 The logs do not say which image was booted, what the runner's receipt of the boot was or whether the
-guest was restored afterwards. The bench driver states that in one JSON file per pair. No path and no
-host name belongs in it:
+guest was restored afterwards. The bench driver states that in one JSON file per pair, written after
+the restore. Machine names, user names and paths do not belong in it. The tools refuse `/` and `\`
+in its two texts and nothing else of that kind: keeping names and paths out of `record` and
+`outcome` is the driver's duty.
 
 ```json
 {"v": 1, "record": "<text>",
@@ -394,10 +409,13 @@ host name belongs in it:
  "outcome": "<text>"}
 ```
 
-`RUN` has exactly these ten keys. `timing` and `profile` have `arm` `hv`; `control` has `arm` `nohv`
-and `null` for `serial_sha256`, `image_sha256` and `config`. `config` is the `HV:CFG:` line of the
-serial log, or `null` for an image that prints none. A hash is 64 lowercase hexadecimal digits. A text
-is 1 to 120 printable ASCII characters without `/` and `\`, so no path fits in it.
+`RUN` is `null` for a role that was not run, and otherwise has exactly these ten keys. At least one
+role is not `null`. `restore` is always there: the file is written after the restore, whichever
+roles ran. `timing` and `profile` have `arm` `hv`; `control` has `arm` `nohv` and `null` for
+`serial_sha256`, `image_sha256` and `config`. `config` is the whole `HV:CFG:` line of the serial log
+as the image printed it (`HV:CFG` followed by `:NAME=` and 16 hexadecimal digits for each value), and
+`null` whenever the serial log holds no such line. A hash is 64 lowercase hexadecimal digits. A text
+is 1 to 120 printable ASCII characters without `/` and `\`.
 
 The driver does not compute these hashes itself. Two functions of `hvbench_results.py` return what
 the tools will compare:
@@ -411,11 +429,14 @@ serial = hvbench_results.serial_identity('serial-timing.log')
 `run_identity(guest_log, arm, index=None)` returns the identity above for the run the tools select
 from that file: the only run of the arm, or the `index`-th of several. It refuses what the tools
 refuse (a log they cannot parse, several runs without an index, an index out of range).
-`serial_identity(serial_log)` returns `serial_sha256` and `config_lines`. A `RUN` takes
-`guest_log_sha256`, `run_index`, `first_line` and `run_sha256` from the first, and `serial_sha256`
-and the one configuration line, or `null`, from the second.
+`serial_identity(serial_log)` returns `serial_sha256` and `config_lines`, a list with the one
+configuration line or with nothing. A `RUN` takes `guest_log_sha256`, `run_index`, `first_line` and
+`run_sha256` from the first, and `serial_sha256` and the configuration line, or `null` for an empty
+list, from the second.
 
-Give the file to either tool with `--provenance FILE`. For a cohort repeat the option: there is one
+Give the file to either tool with `--provenance FILE`, once the pair is complete and the guest is
+restored: to the pair, cohort and figure commands, or to a validation of one pass that is repeated
+then. A validation directly after a pass has no file yet. For a cohort repeat the option: there is one
 file per pair, and the n-th file goes with the n-th `--hv-log` (and `--timing-hv-log`) and the n-th
 `--nohv-log`. The number of files must equal the number of runs of every arm that is loaded, so a
 cohort with unequal arms cannot carry provenance: it is refused with `--provenance` and, with
@@ -433,12 +454,15 @@ What the tools check, and refuse by name:
 | one file per pair | `N provenance files for M <role> runs: one file per pair, in the order of the logs` |
 | the file is UTF-8 JSON, no key twice | `provenance N: not a UTF-8 JSON file (...)`, `provenance N: a key is given twice` |
 | exactly the keys of the schema, version 1 | `provenance N: <part> must hold exactly the keys ...`, `provenance N: unsupported provenance version` |
-| hashes, texts and numbers have their form | `provenance N: <field> is not a SHA-256 (64 lowercase hexadecimal digits)`, `... must be 1..120 printable ASCII characters without / or \ (no path)`, `... run_index or first_line is not a line or run number` |
+| a pass with `profile=unavailable` is neither a timing nor a profile run | `provenance 1: the loaded pass has profile=unavailable and is neither a timing nor a profile run` |
+| at least one role was run | `provenance N: runs states no run: timing, profile and control are all null` |
+| a role this command loads is stated | `provenance N: <role> is null but a <role> run is loaded` |
+| hashes, texts and numbers have their form | `provenance N: <field> is not a SHA-256 (64 lowercase hexadecimal digits)`, `... must be 1..120 printable ASCII characters without / or \`, `... run_index or first_line is not a line or run number` |
 | the arm of each role | `provenance N: <role> arm is '<arm>', a <role> run has arm '<arm>'` |
 | a control names no hypervisor | `provenance N: control names a serial log, an image or a configuration: it ran without the hypervisor` |
-| `config` is a configuration line | `provenance N: <role> config is neither an HV:CFG: line nor null` |
+| `config` of `timing` and `profile`, loaded or not, is a whole configuration line of the printed form or `null` | `provenance N: <role> config is neither an HV:CFG: line nor null` |
 | guest log hash, run index, first line, run hash and serial log hash equal those of the loaded run | `provenance N: <role> <field> differs from the loaded run (file ..., loaded ...)` |
-| `config` equals the `HV:CFG:` line of the loaded serial log, `null` when it has none | `provenance N: <role> config differs from the HV:CFG: line of the serial log`, `provenance N: the serial log holds K HV:CFG: lines, <role> config cannot name one` |
+| `config` equals the `HV:CFG:` line of the loaded serial log, `null` when it holds none | `provenance N: <role> config differs from the HV:CFG: line of the serial log` |
 | the restore was acknowledged with exactly `ARMED receipt-original.cmd` | `provenance N: restore is not acknowledged with exactly 'ARMED receipt-original.cmd'` |
 | the restoring command exited 0 | `provenance N: restore command exit is not 0` |
 | the shutdown was confirmed | `provenance N: shutdown after the restore is not confirmed` |
@@ -446,15 +470,16 @@ What the tools check, and refuse by name:
 Only the runs a command loads are compared: `hvbench_results.py` loads one pass and, for a pair or a
 cohort, the controls; `hvbench_figures.py` with a timing pass loads all three. The other statements of
 the file are checked for form. A file that passes is embedded in the manifest under `provenance`,
-one entry per file with the file's SHA-256 (`sha256`), the roles compared (`checked`), the roles not
-loaded (`not_loaded`) and the file's content (`file`). Without a file the manifest says
+one entry per file with the file's SHA-256 (`sha256`), the roles compared (`checked`), the roles this
+command did not load, stated or `null` (`not_loaded`), and the file's content (`file`). Without a file the manifest says
 `"provenance": null` and the printed summary says `not recorded`. One line of the hv card of
 Figure 8 ends in `provenance recorded` or `provenance not recorded`. Figures 7 and 9 have no line
 for it.
 
 What the tools cannot know: whether `image_sha256` is the image that was booted, whether
 `boot_receipt_sha256` and `receipt_sha256` are hashes of real receipts, what `outcome` and `record`
-mean, and whether the guest was in fact restored and shut down. Those are the driver's statements;
+mean, whether those two texts name a machine, a user or a directory, and whether the guest was in
+fact restored and shut down. Those are the driver's statements;
 the tools check their form and the three restore values, and embed them. Nor can they tell that the
 `HV:CFG:` line is the configuration of the image named: they compare the line with the serial log,
 and the mask with nothing. Arms of different sizes cannot be stated pair by pair, so such a cohort
@@ -544,7 +569,8 @@ does not identify the hypervisor image.
 | `timing pass: no end receipt ...` / `profile pass: no end receipt ...` | no retire directly after the final count, or a timing pass whose exit counts do not carry the sequence numbers 1, 2, ... without a gap |
 | `serial log has N end-of-benchmark dumps, expected 1` | the end-of-benchmark table is missing |
 | `serial line N: second table with MARK=<mark> in one serial log` | a table was printed twice, the end-of-benchmark table included: nothing says which one belongs to the run |
-| `serial log holds N HV:STOCK:RUN lines: more than one boot in one file` | the capture holds two boots; keep one serial log per boot |
+| `serial log holds N HV:STOCK:RUN lines: more than one boot in one file`, `serial log holds N HV:CFG: lines: more than one boot in one file` | the capture holds two boots; keep one serial log per boot |
+| `serial log holds no HV:STOCK:RUN line: the start of the boot is missing` | the capture began after the hypervisor entered its run loop |
 | `the same <arm> run is given twice: two logs hold identical run bytes` | two files that differ only outside the run |
 | `provenance ...` | [Provenance file](#provenance-file) |
 | `serial end dump is not between the benchmark exit counts` | the end-of-benchmark table is not where this run printed it |
@@ -609,7 +635,9 @@ python -B -m unittest test_hvbench_results test_hvbench_figures test_cohort
   exits. Its optional argument is a directory for its logs, which carry the `# SYNTHETIC` banner and
   the workstation's clocks; keep them out of the repository.
 - The Python tests use only `synthetic_hvbench.py` (invented numbers) and, when `HVBENCH_SIM_DIR` is
-  set, the simulator logs. `test_hvbench_figures` needs the figure templates named in that file.
+  set, the simulator logs. The simulator has no boot, so its serial logs have no `HV:STOCK:RUN` line
+  and the tools refuse them as they are; the test puts the line in front of a temporary copy.
+  `test_hvbench_figures` needs the figure templates named in that file.
 
 ## Limits
 

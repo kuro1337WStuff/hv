@@ -1,6 +1,7 @@
 """Invented records only (synthetic_hvbench.py): they test parsing, cross-checks and refusals,
 not any machine. Set HVBENCH_SIM_DIR to a directory written by
-`build\\hvbench_wire_test.exe <dir>` to also parse the real program's (simulated-exit) output."""
+`build\\hvbench_wire_test.exe <dir>` to also parse the real program's (simulated-exit) output;
+that test adds the HV:STOCK:RUN line a boot prints to a copy of each simulator serial log."""
 import atexit
 import contextlib
 import csv
@@ -54,18 +55,16 @@ def provenance_file(path, timing=None, profile=None, control=None, edit=None):
     """Write the provenance file of one pair (README, "Provenance file") the way the bench
     driver is meant to: a run given as (guest log, serial log[, index]) for @timing and
     @profile or as (guest log[, index]) for @control is stated through results.run_identity()
-    and results.serial_identity(); a run that is not given, and everything the tools cannot
-    see, is invented. @edit(record) changes the object before it is written. Returns @path."""
+    and results.serial_identity(); a role that is not given was not run and is null. What the
+    tools cannot see (image, receipts) is invented. @edit(record) changes the object before it
+    is written. Returns @path."""
     def stated(role, given):
-        hv = role != 'control'
         if given is None:
-            identity = dict(guest_log_sha256=invented(role + ' log'), run_index=0, first_line=1,
-                            run_sha256=invented(role + ' run'))
-            serial = dict(serial_sha256=invented(role + ' serial'), config_lines=[])
-        else:
-            log, *rest = given
-            serial = results.serial_identity(rest.pop(0)) if hv else None
-            identity = results.run_identity(log, 'hv' if hv else 'nohv', rest[0] if rest else None)
+            return None
+        hv = role != 'control'
+        log, *rest = given
+        serial = results.serial_identity(rest.pop(0)) if hv else None
+        identity = results.run_identity(log, 'hv' if hv else 'nohv', rest[0] if rest else None)
         return dict(arm='hv' if hv else 'nohv', guest_log_sha256=identity['guest_log_sha256'],
                     run_index=identity['run_index'], first_line=identity['first_line'],
                     run_sha256=identity['run_sha256'], serial_sha256=serial['serial_sha256'] if hv else None,
@@ -673,7 +672,7 @@ class TestHvbenchResults(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f'arm=hv run index {index} out of range'):
                     results.load(HV, NOHV, SERIAL, 'synthetic', hv_index=index)
 
-    def test_a_serial_log_of_two_boots_or_with_two_tables_of_one_mark_is_refused(self):
+    def test_a_serial_log_is_the_capture_of_one_boot_from_its_start(self):
         # two captures of the same boot's text in one file: every receipt is there twice and the first would be taken
         text = TIMING_SERIAL.read_text(encoding='utf-8')
         doubled = Path(self.tmp.name) / 'two-boots.txt'
@@ -681,10 +680,28 @@ class TestHvbenchResults(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'serial log holds 2 HV:STOCK:RUN lines: more than one boot in one file'):
             results.validate(TIMING_HV, doubled, 'synthetic')
         self.refused('serial log holds 2 HV:STOCK:RUN lines', serial=lambda t: t + 'HV:STOCK:RUN\r\n')
-        # a capture that began after the line, and a longer word, are no second boot
-        late = lambda t: t.replace('HV:STOCK:RUN\n', '').replace('HV:STOCK:RUN\r\n', '') + 'HV:STOCK:RUNS:2\r\n'
-        self.assertEqual(load_edited(self.tmp.name, serial=late)['serial']['boots'], 0)
+        # a longer word is not that line: still the one boot
+        self.assertEqual(load_edited(self.tmp.name, serial=lambda t: t + 'HV:STOCK:RUNS:2\r\n')['serial']['boots'], 1)
+        # a capture that began after the line does not show which boot its receipts belong to
+        late = lambda t: t.replace('HV:STOCK:RUN\n', '')
+        self.refused('serial log holds no HV:STOCK:RUN line: the start of the boot is missing', serial=late)
+        self.refused('serial log holds no HV:STOCK:RUN line', serial=lambda t: late(t) + 'HV:STOCK:RUNS:2\r\n')
+        # the line is found anywhere in a line, like the receipts: a capture that prefixes each line is one boot
+        prefixed = load_edited(self.tmp.name, serial=lambda t: ''.join(
+            '[00:00:01] ' + line for line in t.splitlines(keepends=True)))
+        self.assertEqual((prefixed['serial']['boots'], prefixed['profile']), (1, 'on'))
+        # a boot that printed its configuration and stopped before HV:STOCK:RUN, then the boot that ran: one
+        # HV:STOCK:RUN line, two boots
+        hv, serial = COHORT_TIMING[0]
+        ran, stopped = (synthetic_hvbench.config_line(profile).strip() for profile in ('off', 'on'))
+        two = Path(self.tmp.name) / 'two-config.txt'
+        two.write_text(serial.read_text(encoding='utf-8').replace(ran, stopped + '\n' + ran), encoding='utf-8', newline='')
+        for refused in (lambda: results.validate(hv, two, 'synthetic'), lambda: results.serial_identity(two)):
+            with self.assertRaisesRegex(ValueError, 'serial log holds 2 HV:CFG: lines: more than one boot in one file'):
+                refused()
+        self.assertEqual(results.serial_identity(serial)['config_lines'], [ran])  # the capture of the one boot
 
+    def test_two_tables_of_one_mark_in_a_serial_log_are_refused(self):
         def table(text, mark):
             start = text.index('HV:XPROF:BEGIN')
             end = text.index('\n', text.index('HV:XPROF:END')) + 1
@@ -698,6 +715,12 @@ class TestHvbenchResults(unittest.TestCase):
         once = load_edited(self.tmp.name, serial=lambda t: other(t) + t)
         self.assertEqual([d['mark'] for d in once['serial']['dumps']], [0x1234, results.END_MARK])
         self.refused('serial line [0-9]+: second table with MARK=0000000000001234', serial=lambda t: other(t) * 2 + t)
+        # every earlier table counts, not only the one before: A, B, A
+        between = lambda t: table(t, '0000000000005678')[0]
+        self.refused('serial line [0-9]+: second table with MARK=0000000000001234',
+                     serial=lambda t: other(t) + between(t) + other(t) + t)
+        apart = load_edited(self.tmp.name, serial=lambda t: other(t) + between(t) + t)
+        self.assertEqual([d['mark'] for d in apart['serial']['dumps']], [0x1234, 0x5678, results.END_MARK])
 
     def test_serial_log_must_be_complete_consistent_and_from_this_run(self):
         self.refused('truncated dump', serial=lambda t: t[:t.index('HV:XPROF:END')])
@@ -808,14 +831,22 @@ class TestHvbenchResults(unittest.TestCase):
     @unittest.skipUnless(SIM_DIR, 'HVBENCH_SIM_DIR not set')
     def test_output_of_the_real_program_parses(self):
         sim = Path(SIM_DIR)
-        data = results.load(sim / 'hvbench-sim-hv.txt', sim / 'hvbench-sim-nohv.txt', sim / 'hvbench-sim-serial.txt',
+
+        def serial(name):
+            # The simulator runs the wire dispatcher without a boot, so its serial text has no HV:STOCK:RUN
+            # line and the tools refuse it as a capture without its start. Until the simulator prints the
+            # line, this test puts it in front of a temporary copy.
+            copy = Path(self.tmp.name) / name
+            copy.write_bytes(b'HV:STOCK:RUN\r\n' + (sim / name).read_bytes())
+            return copy
+        data = results.load(sim / 'hvbench-sim-hv.txt', sim / 'hvbench-sim-nohv.txt', serial('hvbench-sim-serial.txt'),
                             'synthetic')
         self.assertEqual(data['profile'], 'on')
         timing = results.load(sim / 'hvbench-sim-hv-timing.txt', sim / 'hvbench-sim-nohv.txt',
-                              sim / 'hvbench-sim-serial-timing.txt', 'synthetic')
+                              serial('hvbench-sim-serial-timing.txt'), 'synthetic')
         self.assertEqual(timing['profile'], 'off')
         unavailable = results.validate(sim / 'hvbench-sim-hv-unavailable.txt',
-                                       sim / 'hvbench-sim-serial-unavailable.txt', 'synthetic')
+                                       serial('hvbench-sim-serial-unavailable.txt'), 'synthetic')
         self.assertEqual(unavailable['summary']['hv_profile'], 'unavailable')
 
 
@@ -976,6 +1007,49 @@ class TestProvenance(unittest.TestCase):
         elsewhere = self.pair(self.change('profile', run_sha256=invented('another run')))
         self.assertEqual(results.record_provenance([elsewhere], True, self.timing)[0]['checked'], ['timing', 'control'])
 
+    def test_a_role_that_did_not_run_is_null_and_a_loaded_role_is_not(self):
+        # the profile pass of this pair was not run: the file says so, and the timing pair is what it states
+        entry = results.record_provenance([self.pair(profile=None)], True, self.timing)[0]
+        self.assertEqual((entry['checked'], entry['not_loaded'], entry['file']['runs']['profile']),
+                         (['timing', 'control'], ['profile'], None))
+        self.timing['provenance'] = None
+        self.refused('provenance 1: timing is null but a timing run is loaded', timing=None)
+        self.refused('provenance 1: control is null but a control run is loaded', control=None)
+        self.refused('provenance 1: runs states no run: timing, profile and control are all null',
+                     timing=None, profile=None, control=None)
+        # the restore is stated whichever roles ran: the file is written after it
+        self.refused('provenance 1: the file must hold exactly the keys', lambda record: record.pop('restore'),
+                     profile=None)
+        self.refused('provenance 1: shutdown after the restore is not confirmed',
+                     lambda record: record['restore'].update(shutdown_confirmed=False), profile=None)
+        # one pass validated after the pair is complete: its own role must be there, the others need not
+        alone = provenance_file(Path(self.tmp.name) / 'alone.json', profile=(HV, SERIAL))
+        self.assertEqual(results.validate(HV, SERIAL, 'synthetic', provenance=[alone])['provenance'][0]['checked'],
+                         ['profile'])
+        with self.assertRaisesRegex(ValueError, 'provenance 1: timing is null but a timing run is loaded'):
+            results.validate(TIMING_HV, TIMING_SERIAL, 'synthetic', provenance=[alone])
+
+    def test_a_pass_whose_profile_was_unavailable_is_neither_a_timing_nor_a_profile_run(self):
+        # the fixture's timing pass as hvbench reports it when slot 33 refused the probe (one more wire request)
+        probe = synthetic_hvbench.receipt(synthetic_hvbench.wire_pack(33, 2), 0xfffffffffffffe00, 0x4856523352454a54)
+        hv, serial = Path(self.tmp.name) / 'unavailable-hv.txt', Path(self.tmp.name) / 'unavailable-serial.txt'
+        hv.write_text(TIMING_HV.read_text(encoding='utf-8').replace('profile=off', 'profile=unavailable')
+                      .replace('wire_requests=4', 'wire_requests=5'), encoding='utf-8', newline='')
+        serial.write_text(TIMING_SERIAL.read_text(encoding='utf-8').replace(
+            'HV:WIRE:RCX=8000002000000000', probe + 'HV:WIRE:RCX=8000002000000000'), encoding='utf-8', newline='')
+        self.assertEqual(results.validate(hv, serial, 'synthetic')['summary']['hv_profile'], 'unavailable')
+        refusal = 'provenance 1: the loaded pass has profile=unavailable and is neither a timing nor a profile run'
+        for role in ('timing', 'profile'):  # whichever role the file gives it
+            path = provenance_file(Path(self.tmp.name) / 'unavailable.json', control=(NOHV,), **{role: (hv, serial)})
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, refusal):
+                results.validate(hv, serial, 'synthetic', provenance=[path])
+            data = results.load(hv, NOHV, serial, 'synthetic')
+            with self.subTest(role=role, tool='pair'), self.assertRaisesRegex(ValueError, refusal):
+                results.record_provenance([path], False, data)
+            self.assertIsNone(data['provenance'])
+        with self.assertRaisesRegex(ValueError, 'provenance is required'):
+            results.validate(hv, serial, 'synthetic', require_provenance=True)
+
     def test_without_a_file_the_result_says_not_recorded_and_can_be_required(self):
         one = ('--hv-log', TIMING_HV, '--serial', TIMING_SERIAL, '--origin', 'synthetic')
         code, out, _ = self.command(*one)
@@ -1024,9 +1098,9 @@ class TestProvenance(unittest.TestCase):
                      self.change('timing', config=timing_line))
         hv, serial = COHORT_TIMING[0]
 
-        def validated(serial_log=serial, edit=None):
-            path = provenance_file(Path(self.tmp.name) / 'config.json', timing=(hv, serial_log), edit=edit)
-            return results.validate(hv, serial_log, 'synthetic', provenance=[path], require_provenance=True)
+        def validated(edit=None):
+            path = provenance_file(Path(self.tmp.name) / 'config.json', timing=(hv, serial), edit=edit)
+            return results.validate(hv, serial, 'synthetic', provenance=[path], require_provenance=True)
         valid = validated()
         self.assertEqual(valid['identity']['config_lines'], [timing_line])
         self.assertEqual(valid['provenance'][0]['file']['runs']['timing']['config'], timing_line)
@@ -1035,16 +1109,15 @@ class TestProvenance(unittest.TestCase):
             with self.subTest(config=wrong), self.assertRaisesRegex(
                     ValueError, 'provenance 1: timing config differs from the HV:CFG: line of the serial log'):
                 validated(edit=self.change('timing', config=wrong))
-        with self.assertRaisesRegex(ValueError, 'timing config is neither an HV:CFG: line nor null'):
-            validated(edit=self.change('timing', config='MASK=0000000000000000'))
-        # a capture with two configuration lines holds two image starts: no statement can name one of them
-        two = Path(self.tmp.name) / 'two-config.txt'
-        two.write_text(serial.read_text(encoding='utf-8').replace(timing_line, timing_line + '\n' + profile_line),
-                       encoding='utf-8', newline='')
-        self.assertEqual(results.serial_identity(two)['config_lines'], [timing_line, profile_line])
-        with self.assertRaisesRegex(ValueError, 'provenance 1: the serial log holds 2 HV:CFG: lines, timing config '
-                                                'cannot name one'):
-            validated(two)
+        # a whole line as an image prints it, for a loaded role and for one that is not loaded: nothing else rides in it
+        for role in ('timing', 'profile'):
+            for text in ('MASK=0000000000000000', 'HV:CFG:', 'HV:CFG:see the notes of the run', timing_line + ' and more',
+                         timing_line.lower(), timing_line[:-1], timing_line + '\n' + profile_line, ' ' + timing_line):
+                with self.subTest(role=role, config=text), self.assertRaisesRegex(
+                        ValueError, f'provenance 1: {role} config is neither an HV:CFG: line nor null'):
+                    path = provenance_file(Path(self.tmp.name) / 'config.json', timing=(hv, serial), profile=COHORT_HV[0],
+                                           edit=self.change(role, config=text))
+                    results.validate(hv, serial, 'synthetic', provenance=[path])
 
     def test_the_file_must_be_well_formed_whatever_was_loaded(self):
         other, change = invented('something else'), self.change
@@ -1058,7 +1131,8 @@ class TestProvenance(unittest.TestCase):
             ('runs must hold exactly the keys', lambda r: r.update(runs=[])),
             ('runs.control must hold exactly the keys', change('control', path='x')),
             ('runs.timing must hold exactly the keys', lambda r: r['runs']['timing'].pop('image_sha256')),
-            ('runs.profile must hold exactly the keys', lambda r: r['runs'].update(profile=None)),
+            ('runs.profile must hold exactly the keys', lambda r: r['runs'].update(profile=[])),
+            ('runs.profile must hold exactly the keys', lambda r: r['runs'].update(profile={})),
             ('restore must hold exactly the keys', lambda r: r['restore'].pop('receipt_sha256')),
             ('restore must hold exactly the keys', lambda r: r['restore'].update(host='bench')),
             ('record must be 1..120 printable ASCII characters without / or', lambda r: r.update(record='D:\\logs\\run')),

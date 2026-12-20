@@ -24,9 +24,11 @@ Which run a result came from: a guest log is appended to, so the hash of the who
 not say which of its runs was used. Every run that enters a result carries an identity
 (identify(): arm, file hash, number of runs in the file, index among the runs of its arm,
 line of its HVBENCH_RUN record, hash of its own bytes, and for an hv run the hash and the
-HV:CFG: lines of its serial log) in the manifest and in the validation summary. A serial log
-of more than one boot, or with two tables of one mark, is refused, and so is one run given
-through two files. --provenance FILE (one file per pair, in the order of the logs) names what
+HV:CFG: line of its serial log) in the manifest and in the validation summary. A serial log
+must be the capture of one boot from its start: exactly one HV:STOCK:RUN line, at most one
+HV:CFG: line and no two tables of one mark; anything else is refused, and so is one run given
+through two files. What a serial log cannot show is an earlier boot whose start was not
+captured at all. --provenance FILE (one file per pair, in the order of the logs) names what
 the tools cannot see, the image that was booted and the receipt that the guest was restored;
 its run statements are checked against the loaded runs (check_provenance()) and a matching
 file is embedded in the manifest. --require-provenance refuses a result without one.
@@ -275,6 +277,7 @@ SERIAL_WIRE = re.compile('HV:WIRE:RCX=([0-9A-F]{16}):R10=([0-9A-F]{16}):RAX=([0-
 STOP_MARKERS = re.compile('HV:(STOCK:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
 SERIAL_BOOT = re.compile(r'HV:STOCK:RUN(?![\w:])')  # printed once per boot, when the run loop is entered
 SERIAL_CONFIG = 'HV:CFG:'                           # an image's configuration, its first serial line
+CONFIG_LINE = re.compile('HV:CFG(:[A-Z][A-Z0-9_]*=[0-9A-F]{16})+')  # as printed: every value 16 hexadecimal digits
 
 
 def parse_serial(text):
@@ -283,12 +286,16 @@ def parse_serial(text):
     from its K lines, or whose SUM differs from TOTAL is an error: the table would not account
     for every exit. So is a dump without its FAST line, or one whose HOST + GUEST + SERIAL +
     FAST cycles differ from TSC while BACK is zero: it would not account for every tick.
-    One file is one boot: a log with more than one HV:STOCK:RUN line, or with two tables of
-    the same MARK, is refused, because every later check would take the first receipt or
-    table that fits without saying which boot it came from. A log without HV:STOCK:RUN (a
-    capture that began later, a simulator) is accepted. config_lines holds the text of every
-    HV:CFG: line, from HV:CFG: to the end of the line, in order; images older than that line
-    print none."""
+    One file is the capture of one boot from its start, because every later check would take
+    the first receipt or table that fits without saying which boot it came from. Refused:
+    more than one HV:STOCK:RUN line; more than one HV:CFG: line (a boot can print its
+    configuration and stop before HV:STOCK:RUN, so that line alone does not count boots); no
+    HV:STOCK:RUN line (the capture began after the start of the boot); and a table whose
+    MARK any earlier table of the log has. Both lines are found anywhere in a line, like
+    the receipts, so a capture that puts something before each line is still one boot. What
+    the log cannot show, and this check cannot refuse: an earlier boot whose start was not
+    captured at all. config_lines holds the text of the HV:CFG: line, from HV:CFG: to the
+    end of the line: one entry, or none for an image older than that line."""
     dumps, notes, note_positions, dump, stops, wire, config, boots = [], [], [], None, [], [], [], 0
     for number, line in enumerate(text.splitlines(), start=1):
         if STOP_MARKERS.search(line):
@@ -343,7 +350,9 @@ def parse_serial(text):
         else:
             require(False, f'serial line {number}: malformed HV:XPROF record')
     require(dump is None, f'serial line {dump and dump["line"]}: truncated dump')
-    require(boots <= 1, f'serial log holds {boots} HV:STOCK:RUN lines: more than one boot in one file')
+    require(len(config) <= 1, f'serial log holds {len(config)} HV:CFG: lines: more than one boot in one file')
+    require(boots, 'serial log holds no HV:STOCK:RUN line: the start of the boot is missing')
+    require(boots == 1, f'serial log holds {boots} HV:STOCK:RUN lines: more than one boot in one file')
     return dict(dumps=dumps, notes=notes, note_positions=note_positions, stop_markers=stops, wire=wire,
                 config_lines=config, boots=boots)
 
@@ -599,10 +608,10 @@ def run_identity(guest_log, arm, index=None):
 
 
 def serial_identity(serial_log):
-    """For the bench driver: serial_sha256 (the whole file) and config_lines (the text of each
-    HV:CFG: line, as parse_serial() cuts it) of the serial log of one boot. A provenance RUN
-    quotes the hash as serial_sha256 and the one line, or null when there is none, as config.
-    Raises ValueError for a serial log the tools refuse to parse."""
+    """For the bench driver: serial_sha256 (the whole file) and config_lines (the text of the
+    HV:CFG: line as parse_serial() cuts it: one entry or none) of the serial log of one boot.
+    A provenance RUN quotes the hash as serial_sha256 and the line, or null when the log holds
+    none, as config. Raises ValueError for a serial log the tools refuse to parse."""
     raw = Path(serial_log).read_bytes()
     return dict(serial_sha256=hashlib.sha256(raw).hexdigest(), config_lines=parse_serial(decoded(raw))['config_lines'])
 
@@ -728,8 +737,9 @@ def validate(hv_log, serial_log, origin, hv_index=None, provenance=(), require_p
     refusal. No nohv log is involved, so nothing here is a ratio or an overhead.
     The summary names the run (identity: identify() plus serial_sha256 and config_lines of
     the serial log). @provenance: at most one provenance file; its statement of this pass
-    (timing or profile, by the run's profile state) is checked by check_provenance() and
-    the summary then holds the checked file, otherwise the text 'not recorded'.
+    (PASS_ROLE of the run's profile state) is checked by check_provenance() and the summary
+    then holds the checked file, otherwise the text 'not recorded'. The file exists only
+    once the guest is restored, so a validation directly after a pass has none.
     @require_provenance refuses a run without one."""
     raw, text = read_source('hv', hv_log, origin)
     runs = parse_log(text)
@@ -739,8 +749,7 @@ def validate(hv_log, serial_log, origin, hv_index=None, provenance=(), require_p
     facts = check_hv(hv, serial)
     identity = dict(identify(raw, runs, hv), serial_sha256=hashlib.sha256(serial_raw).hexdigest(),
                     config_lines=serial['config_lines'])
-    recorded = check_provenance(provenance, {'profile' if facts['profile'] == 'on' else 'timing': [identity]},
-                                require_provenance)
+    recorded = check_provenance(provenance, {PASS_ROLE.get(facts['profile']): [identity]}, require_provenance)
     final = facts['final_dump']
     summary = dict(
         result='VALID', origin=origin, pass_kind='profile-pass' if facts['profile'] == 'on' else 'timing-pass',
@@ -759,11 +768,12 @@ def validate(hv_log, serial_log, origin, hv_index=None, provenance=(), require_p
 
 RESTORE_ACK = 'ARMED receipt-original.cmd'  # the guest's acknowledgement that its original logon script is back
 PROVENANCE_ARMS = {'timing': 'hv', 'profile': 'hv', 'control': 'nohv'}  # role of a run in a pair -> its arm
+PASS_ROLE = {'off': 'timing', 'on': 'profile'}  # profile state of an hv pass -> its role; 'unavailable' is neither
 PROVENANCE_RUN = ('arm', 'guest_log_sha256', 'run_index', 'first_line', 'run_sha256', 'serial_sha256',
                   'image_sha256', 'config', 'boot_receipt_sha256', 'outcome')
 PROVENANCE_RESTORE = ('acknowledged', 'command_exit', 'shutdown_confirmed', 'receipt_sha256')
 SHA256_HEX = re.compile('[0-9a-f]{64}')
-PROVENANCE_TEXT = re.compile(r'[ -.0-\[\]-~]{1,120}')  # printable ASCII without / and \: no path fits
+PROVENANCE_TEXT = re.compile(r'[ -.0-\[\]-~]{1,120}')  # printable ASCII without / and \
 
 
 def parse_provenance(raw, where):
@@ -774,18 +784,22 @@ def parse_provenance(raw, where):
       {"v": 1, "record": TEXT, "runs": {"timing": RUN, "profile": RUN, "control": RUN},
        "restore": {"acknowledged": TEXT, "command_exit": INT, "shutdown_confirmed": BOOL,
                    "receipt_sha256": HEX}}
-      RUN = {"arm", "guest_log_sha256", "run_index", "first_line", "run_sha256",
+      RUN = null, for a role that was not run, or
+            {"arm", "guest_log_sha256", "run_index", "first_line", "run_sha256",
              "serial_sha256", "image_sha256", "config", "boot_receipt_sha256", "outcome"}
 
-    Checked here, whatever was loaded: exactly these keys, none twice; v is 1; HEX is 64
-    lowercase hexadecimal digits; TEXT is 1..120 printable ASCII characters without / and \\,
-    so that no path fits; timing and profile have arm hv, hexadecimal serial_sha256 and
-    image_sha256 and as config an HV:CFG: line or null; control has arm nohv and null in
-    those three; run_index >= 0 and first_line >= 1 are integers; the restore is
-    acknowledged with exactly RESTORE_ACK, its command exit is the integer 0 and
-    shutdown_confirmed is true. Not checked and not checkable here: that image_sha256,
-    boot_receipt_sha256, outcome and the restore statements are true. They are the
-    driver's statements."""
+    Checked here, whatever was loaded: exactly these keys, none twice; v is 1; at least one
+    role is not null; HEX is 64 lowercase hexadecimal digits; TEXT is 1..120 printable ASCII
+    characters without / and \\; timing and profile have arm hv, hexadecimal serial_sha256
+    and image_sha256 and as config null or a whole configuration line as an image prints it
+    (CONFIG_LINE), so that no free text rides in it; control has arm nohv and null in those
+    three; run_index >= 0 and first_line >= 1 are integers; the restore, which the file
+    always states because it is written after it, is acknowledged with exactly RESTORE_ACK,
+    its command exit is the integer 0 and shutdown_confirmed is true. Not checked and not
+    checkable here: that image_sha256, boot_receipt_sha256, outcome and the restore
+    statements are true, and that record and outcome name no machine, user or directory.
+    Those are the driver's statements, and keeping names and paths out of them is the
+    driver's duty; the tools only refuse the two path separators."""
     def unique(pairs):
         keys = [key for key, _ in pairs]
         require(len(set(keys)) == len(keys), f'{where}: a key is given twice')
@@ -801,7 +815,7 @@ def parse_provenance(raw, where):
 
     def plain(value, what):
         require(isinstance(value, str) and PROVENANCE_TEXT.fullmatch(value),
-                f'{where}: {what} must be 1..120 printable ASCII characters without / or \\ (no path)')
+                f'{where}: {what} must be 1..120 printable ASCII characters without / or \\')
 
     try:
         record = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
@@ -811,8 +825,12 @@ def parse_provenance(raw, where):
     require(type(record['v']) is int and record['v'] == 1, f'{where}: unsupported provenance version')
     plain(record['record'], 'record')
     exactly(record['runs'], tuple(PROVENANCE_ARMS), 'runs')
+    require(any(run is not None for run in record['runs'].values()),
+            f'{where}: runs states no run: timing, profile and control are all null')
     for role, arm in PROVENANCE_ARMS.items():
         run = record['runs'][role]
+        if run is None:  # that role was not run
+            continue
         exactly(run, PROVENANCE_RUN, f'runs.{role}')
         require(run['arm'] == arm, f'{where}: {role} arm is {run["arm"]!r}, a {role} run has arm {arm!r}')
         for key in ('guest_log_sha256', 'run_sha256', 'boot_receipt_sha256'):
@@ -824,7 +842,7 @@ def parse_provenance(raw, where):
             digest(run['serial_sha256'], f'{role} serial_sha256')
             digest(run['image_sha256'], f'{role} image_sha256')
             require(run['config'] is None or isinstance(run['config'], str) and
-                    run['config'].startswith(SERIAL_CONFIG), f'{where}: {role} config is neither an HV:CFG: line nor null')
+                    CONFIG_LINE.fullmatch(run['config']), f'{where}: {role} config is neither an HV:CFG: line nor null')
         else:
             require(run['serial_sha256'] is None and run['image_sha256'] is None and run['config'] is None,
                     f'{where}: {role} names a serial log, an image or a configuration: it ran without the hypervisor')
@@ -844,13 +862,15 @@ def check_provenance(paths, loaded, required=False):
     """Check the provenance files @paths against the runs that were loaded and return what a
     manifest embeds, or None when no file is given (refused when @required).
     @loaded: {'timing' | 'profile' | 'control': [identity, ...]} of the runs of this result
-    in the order of their logs. There is one file per pair and the n-th file states the
-    n-th run of every loaded role; any other number of files is refused. For each loaded
+    in the order of their logs; the hv pass under PASS_ROLE of its profile state. A pass
+    with profile=unavailable has no role (key None) and is refused once a file is given.
+    There is one file per pair and the n-th file states the n-th run of every loaded role;
+    any other number of files is refused, and so is null for a loaded role. For each loaded
     role the file's guest_log_sha256, run_index, first_line and run_sha256 must equal those
     of the loaded run, and for an hv run its serial_sha256 the loaded serial log's and its
-    config the one HV:CFG: line of that log (null when the log has none; a log with several
-    cannot be matched). The first difference is refused by the name of its field. A role
-    that this call did not load is checked for form only (parse_provenance()).
+    config the HV:CFG: line of that log (null when the log holds none). The first
+    difference is refused by the name of its field. A role that this call did not load is
+    checked for form only (parse_provenance()).
     Returns [dict(sha256, checked, not_loaded, file)] per file: the SHA-256 of the file, the
     roles compared with loaded runs, the roles that were not, and the file's object. No path
     is kept."""
@@ -858,6 +878,8 @@ def check_provenance(paths, loaded, required=False):
     if not paths:
         require(not required, 'provenance is required (--require-provenance) and no --provenance file is given')
         return None
+    require(None not in loaded,
+            'provenance 1: the loaded pass has profile=unavailable and is neither a timing nor a profile run')
     for role, runs in loaded.items():
         require(len(paths) == len(runs), f'{len(paths)} provenance files for {len(runs)} {role} runs: '
                                          'one file per pair, in the order of the logs')
@@ -868,14 +890,13 @@ def check_provenance(paths, loaded, required=False):
         record = parse_provenance(raw, where)
         for role, runs in loaded.items():
             have, stated = runs[number - 1], record['runs'][role]
+            require(stated is not None, f'{where}: {role} is null but a {role} run is loaded')
             for field in ('guest_log_sha256', 'run_index', 'first_line', 'run_sha256', 'serial_sha256'):
                 require(stated[field] == have.get(field),
                         f'{where}: {role} {field} differs from the loaded run '
                         f'(file {str(stated[field])[:12]}, loaded {str(have.get(field))[:12]})')
             if role != 'control':
                 lines = have['config_lines']
-                require(len(lines) <= 1,
-                        f'{where}: the serial log holds {len(lines)} HV:CFG: lines, {role} config cannot name one')
                 require(stated['config'] == (lines[0] if lines else None),
                         f'{where}: {role} config differs from the HV:CFG: line of the serial log')
         recorded.append(dict(sha256=hashlib.sha256(raw).hexdigest(), checked=[r for r in PROVENANCE_ARMS if r in loaded],
@@ -887,11 +908,12 @@ def record_provenance(paths, required, *passes):
     """check_provenance() of the files @paths against every loaded pass, and its result under
     'provenance' in each. @passes: load_cohort() results of one benchmark, either one pass
     or a profile pass and the timing pass that check_passes() accepted with it (they share
-    the controls). A pass with profile=on is the files' "profile" run, any other hv pass
-    their "timing" run, the no-hv runs their "control"."""
+    the controls). A pass with profile=on is the files' "profile" run, one with profile=off
+    their "timing" run (PASS_ROLE), the no-hv runs their "control"; a pass with
+    profile=unavailable is neither and is refused when a file is given."""
     loaded = {}
     for data in passes:
-        loaded['profile' if data['profile'] == 'on' else 'timing'] = [run['identity'] for run in data['hv_runs']]
+        loaded[PASS_ROLE.get(data['profile'])] = [run['identity'] for run in data['hv_runs']]
         loaded['control'] = [run['identity'] for run in data['nohv_runs']]
     recorded = check_provenance(paths, loaded, required)
     for data in passes:
