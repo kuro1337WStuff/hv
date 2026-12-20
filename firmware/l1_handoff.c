@@ -7,6 +7,7 @@
 #include "hv_config.h"
 #define HV_OUTER_NVME 1
 #include "outer_nvme.h"
+#include "stock_scanout.h"
 #endif
 #include <intrin.h>
 
@@ -137,9 +138,10 @@ static void screen(const char *title, const char *reason, UINT32 color)
     _mm_sfence();
 }
 
-/** Publish a latched guest framebuffer to the outer GOP once per reference
- * clock window. The guest owns the bytes; L1 only clips, translates BGRX for
- * a blue-green-red outer surface, and writes L1's private outer scanout. */
+/** Publish a latched guest framebuffer to the outer GOP at most once per
+ * display period (stock_scanout.h). The guest owns the bytes; L1 only clips,
+ * translates BGRX for a blue-green-red outer surface, and writes L1's
+ * private outer scanout. */
 #ifdef HV_STOCK_UEFI
 /** Bind the board-private latched guest framebuffer to L1's scanout state.
  * The guest address is a GPA; L1 translates only through its owned low-RAM
@@ -156,11 +158,24 @@ static void stock_ramfb_bind(StockPeiPorts *board)
     guest_frame_ready = TRUE;
 }
 
+/** Copy the bound guest frame to the outer surface when a copy is due.
+ * @param now_ns board reference time of the caller's clock sample
+ *        (`stock_elapsed_ns`), the clock `stock_scanout_due` compares.
+ * Called from the exit path after every clock sample, so the whole copy
+ * (width x height pixel loads and stores, then SFENCE) is L1 time between
+ * two guest entries; the limit keeps it to one copy per display period.
+ * Copies at most min(guest, outer) columns and rows and clears the outer
+ * rows below; columns right of a narrower guest frame are left as they were.
+ * Does nothing before a frame is bound or without an outer surface. A run
+ * that ends in a stop replaces the picture with L1's own stop screen
+ * (`screen`). A guest that stops exiting keeps the last copied picture, as
+ * before; it can now lack what the guest drew in the last period before its
+ * final exit, where the earlier limit bounded that to 333,333 ns. */
 static void stock_scanout(uint64_t now_ns)
 {
     if (!guest_frame_ready || !pixels || !guest_pixels || !guest_ram_base ||
         !guest_ramfb_width || !guest_ramfb_height ||
-        guest_scan_ns && now_ns >= guest_scan_ns && now_ns - guest_scan_ns < 333333ull)
+        !stock_scanout_due(guest_scan_ns, now_ns))
         return;
     guest_scan_ns = now_ns;
     uint32_t gw = guest_ramfb_width, gh = guest_ramfb_height;
