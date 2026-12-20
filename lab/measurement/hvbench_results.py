@@ -41,7 +41,13 @@ import sys
 ORIGINS = ('observed', 'synthetic')
 END_MARK = 0x48564245454E44  # HVBENCH_MARK_END in lab/guest/hvbench.c
 TEXT_FIELDS = {'workload', 'unit', 'window', 'status', 'sum', 'tiling', 'arm', 'wire', 'cpu_vendor',
-               'hv_vendor', 'result', 'profile', 'reason', 'rev', 'windows', 'timer'}
+               'hv_vendor', 'result', 'profile', 'reason', 'rev', 'windows', 'timer', 'check_kind'}
+# check_kind= of a measured workload line (lab/guest/hvbench.c): what its check value is. 'value' is
+# informational (a checksum or a sum: any value is legitimate); 'failed_units' and 'clock' must be 0.
+CHECK_KINDS = ('value', 'failed_units', 'clock')
+CLOCK_ROWS = ('qpc_read', 'rdtsc_lfence', 'rdtscp')  # check = clock faults, also on lines without check_kind
+# row_states(): a clean verdict needs every row measured or unsupported
+ROW_STATES = ('measured', 'unsupported', 'failed', 'missing', 'not_measured')
 PROFILE_STATES = ('on', 'off', 'unavailable')
 WIRE_ACCEPTED = 0x4856523341435054
 COUNT_FIRST, RETIRE = 0x8000001000000000, 0x3000000000000001
@@ -204,13 +210,19 @@ def parse_log(text):
             if record.get('status') == 'unsupported':
                 # the machine cannot run this row (hvbench says why): accounted for, never a number
                 need(record, ('ratio', 'reason'), number)
-                require(not set(record) & set(WORKLOAD_FIELDS[4:] + STAT_FIELDS + ('errors', 'calib_units')),
+                require(not set(record) & set(WORKLOAD_FIELDS[4:] + STAT_FIELDS +
+                                              ('errors', 'calib_units', 'check_kind')),
                         f'line {number}: unsupported workload carries measurements')
                 run['unsupported'].append(record)
                 continue
             require(record.get('status') in (None, 'skipped'), f'line {number}: unknown workload status')
             if record.get('status') != 'skipped':
                 check_measurement(record, run['run'], number)
+            if 'check_kind' in record:
+                require(record['check_kind'] in CHECK_KINDS,
+                        f'line {number}: unknown check_kind {record["check_kind"]!r}')
+                require(record['workload'] not in CLOCK_ROWS or record['check_kind'] == 'clock',
+                        f'line {number}: clock row {record["workload"]} claims check_kind={record["check_kind"]}')
             run['workloads'].append(record)
         elif kind == 'HVBENCH_XPROF':
             close_window(number)
@@ -342,7 +354,8 @@ def wire_sequence(rcx):
 
 def ping_requests(hv):
     """Slot-32 requests the hypercall_ping row sent: its timed units plus its calibration.
-    0 when the run has no such row (logs older than the row, or --only another one)."""
+    0 when the run has no such row: a log older than the row, or a log without rows= in its header
+    made with --only another row (with rows=, such a log is refused: row_states not_measured)."""
     row = next((w for w in hv['workloads'] if w['workload'] == PING), None)
     if row is None:
         return 0
@@ -389,36 +402,119 @@ def check_counts(hv, serial):
     return first, last, indices[1:-1]
 
 
+def check_kind(row):
+    """What the check value of a measured line is: its check_kind field when the line has one. A line
+    printed before that field existed: 'clock' for the three CLOCK_ROWS (their check has always counted
+    samples lower than their predecessor), None for every other row, whose errors field alone tells."""
+    return row.get('check_kind') or ('clock' if row['workload'] in CLOCK_ROWS else None)
+
+
+def table_rows(run):
+    """The lines of @run that are rows of the workload table (not the profile reader's wire_xprof_read)."""
+    return [w for w in run['workloads'] + run['unsupported'] if w['workload'] != 'wire_xprof_read']
+
+
+def row_states(run, other=None):
+    """Classify every row of a parsed run, in index order, as dict(index, workload, state, detail):
+      measured      a line with numbers, no error and, for a clock row, no clock fault;
+      unsupported   status=unsupported; detail is the reason the program printed;
+      failed        status=skipped, errors > 0, or a clock or failed_units row (check_kind()) whose
+                    check is not 0;
+      missing       absent from this log although the run header counts it (rows=), the run's END
+                    line counts more rows than the log holds, or @other (the other arm's run) holds it;
+      not_measured  absent because the run did not attempt it: a run made with --only goes through
+                    one row (END workloads <= 1 and equal to the rows its log holds). Such a log is
+                    refused. A log without rows= in its header (the first eight-row format) names no
+                    absent row unless its END line counts more rows than it holds, so an --only log of
+                    that format is the one that validates.
+    workload is None for an absent row whose name no log gives (only its index is known)."""
+    lines = table_rows(run)
+    present = {w['index']: w for w in lines}
+    names = {w['workload'] for w in lines}
+    done = sum(w.get('status') != 'skipped' for w in lines)  # hvbench counts every row but a skipped one
+    ended, rows = run['end']['workloads'], run['run'].get('rows')
+    states = []
+    for w in lines:
+        if w.get('status') == 'unsupported':
+            state, detail = 'unsupported', w['reason']
+        elif w.get('status') == 'skipped':
+            state, detail = 'failed', 'status=skipped (setup, a prepare or a batch failed; no numbers)'
+        else:
+            faults, kind = [], check_kind(w)
+            if kind == 'clock' and w['check']:
+                faults.append(f'{w["check"]} clock fault(s) in its timed batches (check=0x{w["check"]:x})')
+            if kind == 'failed_units' and w['check']:
+                faults.append(f'{w["check"]} failed unit(s) in its timed batches (check=0x{w["check"]:x})')
+            if w.get('errors'):
+                what = {'clock': 'clock faults', 'failed_units': 'units whose call failed'}.get(kind)
+                faults.append(f'errors={w["errors"]}' + (f' ({what}, calibration included)' if what else ''))
+            state, detail = ('failed', '; '.join(faults)) if faults else ('measured', '')
+        states.append(dict(index=w['index'], workload=w['workload'], state=state, detail=detail))
+    absent = {}  # index -> [workload or None, reasons]
+    if rows is not None:
+        for i in range(rows):
+            if i not in present:
+                absent[i] = [None, [f'the run header counts {rows} rows']]
+    elif ended > done > 0:  # an older log without rows=: a run of the whole table numbers its rows 0, 1, ...
+        for i in range(ended + len(lines) - done):
+            if i not in present:
+                absent[i] = [None, []]
+    for w in table_rows(other) if other else ():
+        if w['workload'] not in names and w['index'] not in present:
+            absent.setdefault(w['index'], [None, []])[0] = w['workload']
+            absent[w['index']][1].append('the other arm holds it')
+    only = ended == done <= 1  # --only: the program went through the one row it was given
+    for index, (name, reasons) in absent.items():
+        if only:
+            state = 'not_measured'
+            detail = f'not attempted: the run went through {done} row(s), as a run made with --only does'
+        else:
+            state = 'missing'
+            if ended > done:
+                reasons.append(f'the run ended after {ended} workloads, its log holds {done}')
+            detail = '; '.join(reasons)
+        states.append(dict(index=index, workload=name, state=state, detail=detail))
+    return sorted(states, key=lambda s: s['index'])
+
+
+def check_states(run, arm, other=None):
+    """Refuse the run unless every row is measured or unsupported (row_states). The refusal names the
+    first offending row in index order and its state."""
+    for s in row_states(run, other):
+        if s['state'] not in ROW_STATES[:2]:  # measured, unsupported
+            label = f'{s["workload"]} (index {s["index"]})' if s['workload'] else f'index {s["index"]}'
+            require(False, f'{arm} run: row {label} {s["state"]}: {s["detail"]}')
+
+
 def check_run(run, arm):
-    """One arm's log is what it claims, passed, and skipped nothing."""
+    """One arm's log is what it claims, every row of it is measured or unsupported (check_states:
+    the first row that failed, is missing or was not measured is named), and it passed."""
     wire = 'accepted' if arm == 'hv' else 'nohv'
     require(run['run']['arm'] == arm and run['run']['wire'] == wire,
             'hv log is not an accepted hv arm' if arm == 'hv' else 'nohv log is not a nohv arm')
-    require(run['end']['result'] == 'PASS', f'{arm} run did not PASS')
-    require(all(w.get('status') != 'skipped' for w in run['workloads']), f'{arm} run skipped a workload')
-    require(all(w.get('errors', 0) == 0 for w in run['workloads']), f'{arm} run reports failed units (errors)')
     names = [w['workload'] for w in run['workloads'] + run['unsupported']]
     require(len(set(names)) == len(names), 'duplicate workload')
-    # row accounting: every row the run says it went through is a line, measured or unsupported
-    # (wire_xprof_read is the profile reader's own line, not a row of the table)
-    listed = len([n for n in names if n != 'wire_xprof_read'])
-    require(run['end']['workloads'] == listed,
-            f'{arm} run ended after {run["end"]["workloads"]} workloads, its log holds {listed}')
     header = run['run']
-    rows = run['workloads'] + run['unsupported']
-    indices = [w['index'] for w in rows if w['workload'] != 'wire_xprof_read']
-    require(len(set(indices)) == listed and all(i < header.get('rows', 256) for i in indices),
+    rows = table_rows(run)
+    indices = [w['index'] for w in rows]
+    require(len(set(indices)) == len(rows) and all(i < header.get('rows', 256) for i in indices),
             f'{arm} run has duplicate or out-of-range row indices')
-    if arm == 'nohv':
-        require(header['profile'] == 'off' and not run['windows'] and not header['hv_exits_start']
-                and not run['end']['hv_exits_end'] and run['end']['wire_requests'] == 1,
-                'nohv run carries hypervisor evidence')
     for w in rows:
         if w['workload'] == PING:
             require((arm == 'hv') == ('status' not in w), 'hypercall_ping requires the hypervisor')
         if w.get('status') == 'unsupported':
             require(w['workload'] in ('rdtscp', 'mem_first_touch_large_page', PING),
                     f'{arm} cannot report {w["workload"]} unsupported')
+    check_states(run, arm)
+    # row accounting: every row the run says it went through is a line, measured or unsupported
+    # (a log that lost a line has its row named missing above; this is the case no row can be named for)
+    require(run['end']['workloads'] == len(rows),
+            f'{arm} run ended after {run["end"]["workloads"]} workloads, its log holds {len(rows)}')
+    if arm == 'nohv':
+        require(header['profile'] == 'off' and not run['windows'] and not header['hv_exits_start']
+                and not run['end']['hv_exits_end'] and run['end']['wire_requests'] == 1,
+                'nohv run carries hypervisor evidence')
+    require(run['end']['result'] == 'PASS', f'{arm} run did not PASS')
 
 
 def row_key(w):
@@ -440,6 +536,8 @@ def check_same_rows(hv, nohv):
     def table(run):
         return {row_key(w) for w in run['workloads'] + run['unsupported'] if w['workload'] != 'wire_xprof_read'}
 
+    check_states(hv, 'hv', nohv)
+    check_states(nohv, 'nohv', hv)
     timed = lambda run: {w['workload'] for w in run['workloads'] if w['ratio']}
     require(table(hv) == table(nohv) and timed(hv) & timed(nohv), 'arms do not hold the same ratio workloads or table')
     for fact in BOTH_ARMS:
@@ -542,9 +640,6 @@ def check_arm(arm, runs, cohort):
                     f'{arm} run of a cohort does not name a clean hvbench revision (rev={run["run"].get("rev")!r})')
             require(run['run']['mem_mb'] > 0 and run['run']['windows'] != 'unknown',
                     f'{arm} cohort lacks memory or Windows version')
-            require(run['end']['workloads'] == run['run'].get('rows'),
-                    f'{arm} run of a cohort is not a full pass ({run["end"]["workloads"]} of '
-                    f'{run["run"].get("rows")} rows)')
 
 
 def check_passes(profile, timing):
@@ -570,8 +665,9 @@ def load_cohort(hv_pairs, nohv_logs, origin, hv_index=None, nohv_index=None):
     serial log of the same boot), @nohv_logs a list of no-hv guest logs. One of each is a run
     pair; more is a cohort and needs at least two per arm. Every hv log is checked against
     its own serial log (check_hv). Refused: the same file given twice; inputs that mix
-    synthetic and observed records; runs of different hvbench revisions or options; and, in
-    a cohort, a run that names no clean revision or is not a full pass.
+    synthetic and observed records; runs of different hvbench revisions or options; a run with a
+    row that is not measured or unsupported (check_run, check_same_rows); and, in a cohort, a
+    run that names no clean revision.
     The result carries the per-run records (hv_runs, nohv_runs) and, under the single-run
     keys (hv, nohv, serial, sources, windows, final_dump, tsc_hz), those of each arm's first run."""
     hv_pairs, nohv_logs = [tuple(p) for p in hv_pairs], list(nohv_logs)
@@ -626,7 +722,9 @@ def validate(hv_log, serial_log, origin, hv_index=None):
     summary = dict(
         result='VALID', origin=origin, pass_kind='profile-pass' if facts['profile'] == 'on' else 'timing-pass',
         hv_profile=facts['profile'], hv_log_sha256=sha256(hv_log), serial_sha256=sha256(serial_log),
-        workloads=len(hv['workloads']), unsupported={w['workload']: w['reason'] for w in hv['unsupported']},
+        workloads=len(hv['workloads']),
+        measured_rows=sum(s['state'] == 'measured' for s in row_states(hv)),
+        unsupported={w['workload']: w['reason'] for w in hv['unsupported']},
         windows=len(facts['windows']),
         hv_exits_start=hv['run']['hv_exits_start'], hv_exits_end=hv['end']['hv_exits_end'],
         serial_wire_lines=len(serial['wire']),
@@ -822,14 +920,18 @@ def write_csv(path, rows, origin):
 
 
 def workload_rows(data):
-    """Every workload line of every run, measured or unsupported, with its run and source."""
+    """Every workload line of every run, measured or unsupported, with its run and source. state is the
+    row's row_states() state; wire_xprof_read, not a row of the table, has none."""
     rows = []
     for arm, runs in (('hv', data['hv_runs']), ('nohv', data['nohv_runs'])):
         for index, run in enumerate(runs):
+            states = {s['index']: s['state'] for s in row_states(run[arm])}
             lines = sorted(run[arm]['workloads'] + run[arm]['unsupported'], key=lambda w: w['index'])
             for w in lines:
                 rows.append(dict(arm=arm, run=index, source_sha256=run['sources'][arm]['sha256'],
-                                 status=w.get('status', 'ok'), reason=w.get('reason', ''),
+                                 status=w.get('status', 'ok'),
+                                 state='' if w['workload'] == 'wire_xprof_read' else states[w['index']],
+                                 reason=w.get('reason', ''),
                                  **{k: w.get(k, '') for k in WORKLOAD_FIELDS + STAT_FIELDS + ('errors', 'calib_units')}))
     return rows
 

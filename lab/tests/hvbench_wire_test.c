@@ -64,6 +64,17 @@ static UINT64 steal_at, refuse_from, wire_calls, last_count_rcx, accepted_receip
 static UINT64 lose_count_at;  /* wire request from which two slot-32 requests in a row are refused */
 static unsigned lose_counts;
 static UINT64 rdtscp_under_hv; /* RDTSCP executed although the virtual CPU does not offer it (#UD on the bench) */
+/* The samples of the simulated RDTSC loop (hvb_rdtsc_lfence_loop below replaces the assembly loop and
+ * counts the backward samples itself, so the compare in lab/guest/hvbench.asm is run by no host test;
+ * only a boot of the firmware's clock-fault image runs it): the hypervisor's reference clock
+ * (run->last_clock) times 25 above a fixed base, minus tsc_step_back.
+ * tsc_back_in_batch: from the middle of the first timed rdtsc_lfence batch on (the first call whose
+ *   count repeats the previous call's; calibration doubles the count), every sample the simulated loop
+ *   computes is 1000 lower (more than one exit's 7 * 25): one sample below its predecessor.
+ * tsc_back_in_calibration: the same, in the middle of the row's first call, which is a calibration
+ *   call (the timed batches are separate calls that follow calibration). */
+static int tsc_back_in_batch, tsc_back_in_calibration;
+static UINT64 rdtsc_previous_count, tsc_step_back;
 
 /* The virtual CPU of the lab hypervisor does not offer RDTSCP (firmware/stock_cpu_exit.h):
  * CPUID Fn8000_0001_EDX[27] reads 0 under the simulated hypervisor. */
@@ -173,12 +184,22 @@ UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count)
     }
     return count * (leaf + 6u);
 }
+/* Replaces the assembly loop with the same contract (RAX = samples lower than their predecessor in this
+ * call), computing that count here: no host test runs the compare in hvbench.asm. */
 UINT64 hvb_rdtsc_lfence_loop(UINT64 count)
 {
-    UINT64 i;
-    if (hv_present) for (i = 0; i < count; ++i) { exit_begin(0x6e); exit_end(); }
+    UINT64 i, sample, previous = 0, backward = 0;
+    int step = (tsc_back_in_batch && count == rdtsc_previous_count) || (tsc_back_in_calibration && !rdtsc_previous_count);
+    rdtsc_previous_count = count;
+    if (hv_present) for (i = 0; i < count; ++i) {
+        exit_begin(0x6e); exit_end();
+        if (step && i == count / 2) { tsc_step_back += 1000; tsc_back_in_batch = tsc_back_in_calibration = 0; }
+        sample = (1ull << 40) + run->last_clock * 25u - tsc_step_back;
+        backward += sample < previous;
+        previous = sample;
+    }
     else for (i = 0; i < count; ++i) { _mm_lfence(); (void)__rdtsc(); }
-    return 0;
+    return backward;
 }
 UINT64 hvb_rdtscp_loop(UINT64 count)
 {
@@ -202,7 +223,7 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     g_log = NULL; g_seq = 0; g_requests = 0; g_wire = WIRE_NOHV; g_fail = 0; g_profile = 0; g_reestablished = 0;
     remove(log_path);
     bench_log = log_path; retire_after_end = 0;
-    lose_counts = 0; rdtscp_under_hv = 0;
+    lose_counts = 0; rdtscp_under_hv = 0; rdtsc_previous_count = 0; tsc_step_back = 0;
     exit_end(); /* first guest entry */
     rc = hvbench_main(mode ? 6 : 5, argv);
     f = fopen(log_path, "rb");
@@ -226,6 +247,12 @@ static int field(const char *line, const char *key, UINT64 *value)
     if (!at || !end || at > end) return 0;
     *value = strtoull(at + strlen(pattern), 0, 0);
     return 1;
+}
+/* Nonzero when @needle occurs in the one line that starts at @line (up to and including its \n). */
+static int in_line(const char *line, const char *needle)
+{
+    const char *at = line ? strstr(line, needle) : 0, *end = line ? strchr(line, '\n') : 0;
+    return at && end && at + strlen(needle) <= end + 1;
 }
 static unsigned count_of(const char *text, const char *needle)
 {
@@ -333,7 +360,7 @@ int main(int argc, char **argv)
     refuse_affinity = 0;
     {   /* One page succeeds, the next calibration step cannot allocate two. */
         Workload large = { "mem_first_touch_large_page", "page", 0, work_touch_large,
-                           prepare_large, cleanup_mem, 1, 2, 0, 0, 0, 0 };
+                           prepare_large, cleanup_mem, 1, 2, 0, 0, CHECK_VALUE, 0 };
         g_log = tmpfile();
         CHECK(g_log);
         limit_large = 1; g_large_page = 4096; g_qpc_hz = 10000000;
@@ -366,6 +393,38 @@ int main(int argc, char **argv)
     CHECK(unsupported_rows == 1u + (line_of("workload=mem_first_touch_large_page index=25 unit=page ratio=0 "
                                             "status=unsupported reason=") != NULL));
     CHECK(!strstr(log_text, "status=skipped") && count_of(log_text, " errors=0 ") == measured);
+    /* every measured row says what its check value is, as this list (written here, not taken from the
+     * program's table) says it must */
+    {
+        static const char *const kinds[][2] = {
+            { "compute_splitmix", "value" }, { "cpuid_leaf0", "value" }, { "cpuid_leaf1", "value" },
+            { "mem_first_touch_4k", "value" }, { "syscall_nt_query_process", "failed_units" },
+            { "qpc_read", "clock" }, { "rdtsc_lfence", "clock" }, { "rdtscp", "clock" },
+            { "syscall_process_id", "failed_units" }, { "current_processor_number", "value" },
+            { "yield_sleep0", "value" }, { "yield_switch_thread", "value" },
+            { "context_switch_same_vp", "failed_units" }, { "timer_arm_cancel", "failed_units" },
+            { "timer_wake_500us", "failed_units" }, { "timer_wake_5ms", "failed_units" },
+            { "tlb_shootdown_protect", "failed_units" }, { "mem_page_touch", "value" },
+            { "mem_bandwidth_read_64mib", "value" }, { "mem_bandwidth_read_256mib", "value" },
+            { "mem_dense_chase_64mib", "value" }, { "mem_dense_chase_256mib", "value" },
+            { "process_spawn", "failed_units" }, { "file_write_unbuffered", "failed_units" },
+            { "file_read_unbuffered", "failed_units" }, { "mem_first_touch_large_page", "value" },
+            { "hypercall_ping", "failed_units" }, { "idle_sleep", "value" } };
+        char prefix[96], kind[40];
+        unsigned k, checked = 0;
+        CHECK(sizeof kinds / sizeof kinds[0] == table);
+        for (k = 0; k < table; ++k) {
+            snprintf(prefix, sizeof prefix, "HVBENCH v=1 workload=%s index=%u ", kinds[k][0], k);
+            line = line_of(prefix);
+            CHECK(line);
+            if (in_line(line, " status=unsupported ")) continue;
+            snprintf(kind, sizeof kind, " check_kind=%s\r\n", kinds[k][1]);
+            CHECK(in_line(line, kind));
+            ++checked;
+        }
+        CHECK(checked == measured && count_of(log_text, " check_kind=") == measured);
+    }
+    CHECK(in_line(line_of("HVBENCH v=1 workload=rdtsc_lfence "), " check=0x0 errors=0 "));
     CHECK(!file_exists(temp_file)); /* the file rows removed their file */
     snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=PASS arm=hv profile=on workloads=%u ", table);
     CHECK(line_of(end_line));
@@ -444,6 +503,32 @@ int main(int argc, char **argv)
     }
     CHECK(!session.valid); /* retired */
 
+    /* ---- one sample the simulated rdtsc_lfence loop computes falls below its predecessor inside a timed
+     *      batch: that row counts one clock fault in check and in errors, and the run is a FAIL although
+     *      every call succeeded ---- */
+    tsc_back_in_batch = 1;
+    CHECK(run_bench(log_path, 1, 0, 0) == 1);
+    CHECK(!tsc_back_in_batch && tsc_step_back == 1000);
+    CHECK(save(fixtures, "hvbench-sim-hv-tsc-back.txt", log_text) &&
+          save(fixtures, "hvbench-sim-serial-tsc-back.txt", serial));
+    line = line_of("HVBENCH v=1 workload=rdtsc_lfence ");
+    CHECK(in_line(line, " check=0x1 errors=1 ") && in_line(line, " check_kind=clock\r\n"));
+    CHECK(count_of(log_text, " errors=0 ") == measured - 1 && !strstr(log_text, "status=skipped"));
+    snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=FAIL arm=hv profile=on workloads=%u ", table);
+    CHECK(line_of(end_line));
+
+    /* ---- the same in the row's first calibration call: the timed batches are clean (check=0x0), the
+     *      calibration fault is in errors, and the run is a FAIL ---- */
+    tsc_back_in_calibration = 1;
+    CHECK(run_bench(log_path, 1, 0, 0) == 1);
+    CHECK(!tsc_back_in_calibration && tsc_step_back == 1000);
+    CHECK(save(fixtures, "hvbench-sim-hv-tsc-calibration.txt", log_text) &&
+          save(fixtures, "hvbench-sim-serial-tsc-calibration.txt", serial));
+    line = line_of("HVBENCH v=1 workload=rdtsc_lfence ");
+    CHECK(in_line(line, " check=0x0 errors=1 ") && in_line(line, " check_kind=clock\r\n"));
+    CHECK(count_of(log_text, " errors=0 ") == measured - 1 && line_of(end_line));
+    snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=PASS arm=hv profile=on workloads=%u ", table);
+
     /* ---- the single session is replaced between two windows (at the first NOTE):
      *      one re-establish, one retry, run complete ---- */
     CHECK(run_bench(log_path, 1, REQ_FIRST_NOTE, 0) == 0);
@@ -497,7 +582,7 @@ int main(int argc, char **argv)
     CHECK(line_of(end_line));
 
     {   /* One failed timed unit, no calibration. Its check must also count as an error. */
-        Workload ping = { "hypercall_ping", "request", 0, work_ping, 0, 0, 1, 1, 0, 0, 1, 1 };
+        Workload ping = { "hypercall_ping", "request", 0, work_ping, 0, 0, 1, 1, 0, 0, CHECK_FAILED_UNITS, 1 };
         g_log = tmpfile(); g_fail = 0;
         CHECK(g_log && wire_establish() == WIRE_OK);
         lose_count_at = wire_calls + 1;
