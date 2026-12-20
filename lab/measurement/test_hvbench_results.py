@@ -1529,7 +1529,7 @@ class TestProvenance(unittest.TestCase):
             with self.subTest(config=wrong), self.assertRaisesRegex(
                     ValueError, 'provenance 1: timing config differs from the HV:CFG: line of the serial log'):
                 validated(edit=self.change('timing', config=wrong))
-        # a whole line as an image prints it, for a loaded role and for one that is not loaded: nothing else rides in it
+        # a whole line as an image prints it, for a loaded role and for one that is not loaded: a line of the printed form
         for role in ('timing', 'profile'):
             for text in ('MASK=0000000000000000', 'HV:CFG:', 'HV:CFG:see the notes of the run', timing_line + ' and more',
                          timing_line.lower(), timing_line[:-1], timing_line + '\n' + profile_line, ' ' + timing_line):
