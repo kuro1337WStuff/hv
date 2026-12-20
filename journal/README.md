@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[262 · Display copy at 60 Hz, repeated with the usual collection procedure](trials/262.md) — `main` after #441, at `1caaf9c`.** Same images as 261. The row times repeated (`rdtsc_lfence` 2,710 against 2,718 ns per op) and the profile boot was normal: 3.92 million exits before the benchmark, 5.27 million at its end. The abnormal boot of 261 did not return; the firmware change is not shown to cause it.
+
 **[261 · Guest frame copied to the outer display at 60 Hz](trials/261.md) — #441 at `b2bedb9`.** One pair against the five boots of the parent in 249: rows made of exits took about 40 % less time, rows without exits did not move, the row's own exits per operation unchanged. The profile boot started the benchmark late with three times the usual exits; its whole-run totals are not comparable and the cause is not established.
 
 **[249 · LFENCE; RDTSC comparison, five pairs per build](trials/249.md) — #424 and #430.** The patched timing was lower in all five blocks. The planned ten repetitions per build are on hold. Both sets of on/off figures and the individual results are linked in the trial.
