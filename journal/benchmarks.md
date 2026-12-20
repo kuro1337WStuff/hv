@@ -34,10 +34,13 @@ This ledger is separate from the [matched benchmark ledger](reports/benchmark-le
 | [247](trials/247.md) | 2026-12-19 | `07d7dcf` | against 246: one clock sample per RDTSC exit, #430 | 5,138,467 | 0 | 1.089 + 0 | 0.000025 + 0 | 0.121 + 0 | 1.088 + 0 | 1.096 + 0 | [7](reports/hvbench/247/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/247/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/247/guest-exit-cost.vmware-nested.svg) |
 | [248](trials/248.md) | 2026-12-19 | `d283849` | return to the original #424 build, repeat 5 | 5,224,006 | 0 | 1.088 + 0 | 0.000138 + 0 | 0.116 + 0 | 1.088 + 0 | 1.093 + 0 | [7](reports/hvbench/248/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/248/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/248/guest-exit-cost.vmware-nested.svg) |
 | [249](trials/249.md) | 2026-12-19 | `07d7dcf` | against 248: one clock sample per RDTSC exit, #430 | 5,207,661 | 0 | 1.091 + 0 | 0.000025 + 0 | 0.118 + 0 | 1.094 + 0 | 1.085 + 0 | [7](reports/hvbench/249/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/249/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/249/guest-exit-cost.vmware-nested.svg) |
+| [261](trials/261.md) | 2026-12-20 | `b2bedb9` | against 249: guest frame copied to the outer display at 60 Hz, #441. Whole-run total not comparable (see note) | 16,510,651 | 0 | 1.059 + 0 | 0.000025 + 0 | 0.109 + 0 | 1.057 + 0 | 1.051 + 0 | [7](reports/hvbench/261/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/261/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/261/guest-exit-cost.vmware-nested.svg) |
 
 All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
 
 ## Notes on rows
+
+- **261:** against the five boots of `07d7dcf` in 249. Rows made of exits took about 40 % less time (`rdtsc_lfence` 2,718 against 4,639 ns per op); exits per operation did not change. The profile boot reached the benchmark at 115 s of guest uptime with 15.05 million exits already taken, so its whole-run total is not comparable with other rows; cause not established. Trials 250 to 260 are reserved for the held clock series and are not in this table yet.
 
 - **239:** the timing run logged 11 lines, the profile run 433. The latter counted 57,344 CPUID exits in 57,344 leaf 0 operations and 2,009 exits of other kinds in 3,670,016 system calls. Same guest program source as 238, different builds. No timing comparison.
 
