@@ -164,7 +164,8 @@ static void stock_ramfb_bind(StockPeiPorts *board)
  * Called from the exit path after every clock sample, so the whole copy
  * (width x height pixel loads and stores, then SFENCE) is L1 time between
  * two guest entries; the limit keeps it to one copy per display period.
- * Copies at most min(guest, outer) columns and rows and clears the rest.
+ * Copies at most min(guest, outer) columns and rows and clears the outer
+ * rows below; columns right of a narrower guest frame are left as they were.
  * Does nothing before a frame is bound or without an outer surface. A run
  * that ends in a stop replaces the picture with L1's own stop screen
  * (`screen`). A guest that stops exiting keeps the last copied picture, as
