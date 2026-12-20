@@ -279,9 +279,12 @@ they rely on LFENCE being dispatch serializing, which the run header records.
      about one wire request each, so a guest QPC that runs slow by less than that is not seen by the
      lower bound either. An error in either direction is caught only beyond the slack the line prints
      (`ref_slack_ns`, `ref_slack_frac`; `run_ref_slack_ns`, `run_ref_slack_frac` for the whole run). On
-     the bench (trial 268) that slack was at most 3.05 ms per window and 3.06 ms over the whole run
-     (0.022 % of 13.98 s): a 1 % error is caught over the whole run and over a window of about 280 ms
-     or longer (a default row: 7 batches of at least 40 ms), not over a 40 ms window or a `--quick` one.
+     the bench (trial 268) that slack was 3.00 to 3.17 ms per window and 3.06 ms over the whole run
+     (0.022 % of 13.98 s): a 1 % error is caught over the whole run. Per window the slack is about
+     1.1 % of a 280 ms window (a default row: 7 batches of at least 40 ms), so a 1 % error is caught
+     only in windows of about 320 ms or longer. The windows of trial 268 last 71 ms to 1.01 s; in the
+     shortest, the capped `mem_first_touch_4k` row, about 4 % is the limit. A 40 ms or `--quick`
+     window catches less.
    - **TSC rate.** Each window bounds the guest's TSC ticks per reference unit to
      [(`guest_tsc_inner` − 1) / (`ref_100ns` + 1), (`guest_tsc_span` + 1) / (`ref_100ns` − 1)]: the inner
      bracket lies within the reference span, the outer one contains it. The tolerance is that interval,
@@ -310,7 +313,9 @@ they rely on LFENCE being dispatch serializing, which the run header records.
    the run's QPC interval lies inside it. Without the hypervisor a difference of two reads is within
    one tick of the true span. Above the lab hypervisor both clocks are computed from the reference
    sample taken at each read's exit (the TSC in steps of 25), so there the containment holds exactly
-   by the order of the reads, and the one-tick terms only add room. With r the QPC ticks per TSC tick,
+   by the order of the reads and the TSC's one-tick terms only add room; the QPC is still a floor of
+   the reference, so its one tick per batch and the minus one on the run's QPC count are needed there
+   too. With r the QPC ticks per TSC tick,
    assumed constant over the run (a constant-rate TSC; see **Ordering** for `tsc_invariant`):
    - run: r > r_low = (P − 1) / (`run_tsc_outer` + 1), P the run's QPC ticks, taken as the fewest that
      `run_qpc_ns` (printed to the nearest ns) can stand for;
@@ -326,7 +331,7 @@ they rely on LFENCE being dispatch serializing, which the run header records.
    hypervisor (3.58 MHz QPC) about 3 ticks for one 40 ms batch and about 44 ticks for a 1 s row, taking
    the end gaps as up to 1.2e-5 of the run as in the earlier logs; a thread descheduled between the
    outer and inner reads adds up to that time's share of the run. The gaps inside each batch are not
-   bounded by the program: in the logs of trial 266, under the hypervisor, they were 5 to 23 µs per
+   bounded by the program: in the logs of trial 266, under the hypervisor, they were 5 to 53 µs per
    batch in rows with exits and 0.2 to 0.8 ms per batch in rows without exits (cause not established),
    so a loss smaller than that is not caught in those rows. The summary's `margin_qpc_ticks`
    (`rows_qpc_against_tsc`) shows the room left in the tightest row (trial 268: 31.6 ticks under the
