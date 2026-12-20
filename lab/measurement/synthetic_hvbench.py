@@ -49,6 +49,7 @@ UNSUPPORTED = {('hv', 'rdtscp'): 'cpuid_80000001_edx27_clear', ('nohv', 'hyperca
 CHECK_KIND = {'syscall_nt_query_process': 'failed_units', 'timer_wake_500us': 'failed_units',
               'hypercall_ping': 'failed_units', 'qpc_read': 'clock', 'rdtsc_lfence': 'clock', 'rdtscp': 'clock'}
 REV = '0123456789ab'                      # invented hvbench revision of the cohort records
+CONFIG_MASK = {'on': 0x80, 'off': 0}      # invented component masks of the cohort records' images, by profile state
 NEW_RUN = dict(windows='10.0.19045', mem_mb={'hv': 2047, 'nohv': 4095}, timer='high_resolution')
 # exits since first guest entry when the profile pass starts: {EXITCODE: (count, cycles)}
 AT_START = {0x18: (150_000, 90_000_000), 0x60: (20_000, 240_000_000), 0x6e: (400_000, 3_200_000_000),
@@ -164,6 +165,13 @@ def receipt(rcx, rax, r10=ACCEPTED):
     return f'HV:WIRE:RCX={rcx:016X}:R10={r10:016X}:RAX={rax:016X}:CPL=0000000000000003:CR3=0000000012345000\r\n'
 
 
+def config_line(profile):
+    """An invented configuration line in the layout an image prints as its first serial line
+    (HV:CFG, firmware/l1_handoff.c) for an image with the exit profile @profile ('on' or 'off')."""
+    values = (('V', 1), ('DEBUG', 0), ('MASK', CONFIG_MASK[profile]), ('DEF', 0), ('OPT', 2), ('FIX', 0), ('SMP', 0))
+    return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in values) + '\r\n'
+
+
 def logon_receipts(count):
     """Another client's establish / exit count / retire at logon (what hvwire sends)."""
     return ('HV:STOCK:RUN\r\n' + receipt(wire_pack(12, 0, 0), ACK) + receipt(wire_pack(32, 1), count) +
@@ -180,7 +188,7 @@ def cohort_texts(hv_scales=(1.0, 1.04, 0.97), nohv_scales=(1.0, 1.02)):
     and, per @hv_scales entry, a profile-pass log with its serial log (hv_0, serial_0, ...) and a
     timing-pass log with its serial log (timing_hv_0, timing_serial_0, ...). Each run's invented
     times are the table's times multiplied by its scale, so the per-run p50s differ by exactly
-    those factors."""
+    those factors. Each serial log begins with its image's config_line()."""
     out = {}
     for boot, scale in enumerate(nohv_scales):
         out[f'nohv_{boot}'] = records(COHORT_WORKLOADS, nohv_scale=scale, boot=boot)['nohv']
@@ -192,7 +200,8 @@ def cohort_texts(hv_scales=(1.0, 1.04, 0.97), nohv_scales=(1.0, 1.02)):
 
 def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
     """One nohv log, one profile-pass hv log + serial and one timing-pass hv log + serial over
-    @table. @boot None: the first record format; otherwise today's, as the @boot-th run."""
+    @table. @boot None: the first record format, from images older than the HV:CFG line;
+    otherwise today's, as the @boot-th run, each serial log with its config_line()."""
     new = boot is not None
     nohv = run_lines('nohv', 'off', 0, table, boot)
     nohv += ''.join(workload_line('nohv', i, s, nohv_scale, new) for i, s in enumerate(table))
@@ -203,7 +212,7 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
     exits_start = start_total - 2            # the count request precedes the MARK probe and the first latch
     hv = run_lines('hv', 'on', exits_start, table, boot)
     hv += window_lines('__at_start__', 'total', AT_START, guest=300_000_000_000, fast=FAST_AT_START)
-    serial = logon_receipts(exits_start - 5_000)
+    serial = (config_line('on') if new else '') + logon_receipts(exits_start - 5_000)
     serial += receipt(wire_pack(12, 0, 0), ACK) + receipt(wire_pack(32, 1), exits_start)
     running, guest_total, requests, fast_total = AT_START, 300_000_000_000, 42, FAST_AT_START
     for index, spec in enumerate(table):
@@ -257,7 +266,8 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
     timing = run_lines('hv', 'off', t_start, table, boot)
     timing += ''.join(workload_line('hv', i, s, hv_scale, new) for i, s in enumerate(table))
     timing += end_line('hv', 'off', 4 + pings, t_end, table, hv_scale)
-    timing_serial = (logon_receipts(t_start - 5_000) + receipt(wire_pack(12, 0, 0), ACK) +
+    timing_serial = ((config_line('off') if new else '') + logon_receipts(t_start - 5_000) +
+                     receipt(wire_pack(12, 0, 0), ACK) +
                      receipt(wire_pack(32, 1), t_start) +
                      ''.join(receipt(wire_pack(32, 1 + j), t_start + 40 * j) for j in range(1, pings + 1)) +
                      receipt(wire_pack(32, 2 + pings), t_end) + receipt(wire_pack(12, 0, 1), ACK))

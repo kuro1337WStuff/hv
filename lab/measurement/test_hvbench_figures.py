@@ -1,19 +1,24 @@
 """Invented records only (synthetic_hvbench.py): tests the figure fill mechanics and refusals, not any machine.
 Needs the read-only AMD templates: HV_AMD_FIGURES, or ~/Downloads/images-amd (skipped when absent)."""
+import contextlib
 import hashlib
+import io
+import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 from xml.dom import minidom
 
 import hvbench_figures as figures
 import hvbench_results as results
 from test_hvbench_results import (COHORT_HV, COHORT_NOHV, COHORT_TIMING, HV, NOHV, SERIAL, TIMING_HV, TIMING_SERIAL,
-                                  load_edited)
+                                  cohort_with_provenance, invented, load_edited, provenance_file)
 
 TEMPLATE_DIR = Path(os.environ.get('HV_AMD_FIGURES') or Path.home() / 'Downloads' / 'images-amd')
 HAVE_TEMPLATES = all((TEMPLATE_DIR / name).is_file() for name in figures.TEMPLATES)
@@ -156,6 +161,51 @@ class TestFill(unittest.TestCase):
         self.assertIn('>hv/no-hv: vCPU 1/4; memory, build not recorded<', eight)
         self.assertIn('>wire_xprof_read<', seven)  # and they have no hypercall_ping row
 
+    def command(self, out_dir, *arguments):
+        """hvbench_figures.py for the fixture pair with its separate timing pass; returns what it printed."""
+        argv = ['hvbench_figures.py', '--origin', 'synthetic', '--template-dir', TEMPLATE_DIR, '--out-dir', out_dir,
+                '--hv-log', HV, '--serial', SERIAL, '--hv-label', 'run-profile', '--nohv-log', NOHV, '--nohv-label',
+                'run-nohv', '--timing-hv-log', TIMING_HV, '--timing-serial', TIMING_SERIAL, '--timing-label',
+                'run-timing', *arguments]
+        printed = io.StringIO()
+        with mock.patch.object(sys, 'argv', [str(a) for a in argv]), contextlib.redirect_stdout(printed):
+            figures.main()
+        return printed.getvalue()
+
+    def test_figure_8_says_whether_a_provenance_file_was_recorded(self):
+        out = Path(self.tmp.name) / 'out'
+        self.command(out)
+        eight = (out / 'guest-benchmark-20261026.synthetic.svg').read_text(encoding='utf-8')
+        self.assertIn('>Batch p50 only; provenance not recorded<', eight)
+        self.assertNotIn('provenance recorded', eight)
+        self.assertIn('"provenance": null', (out / 'manifest.timing-pass.json').read_text(encoding='utf-8'))
+        # one file for the pair: all three of its runs are loaded here, and all three are compared
+        path = provenance_file(Path(self.tmp.name) / 'provenance.json', timing=(TIMING_HV, TIMING_SERIAL),
+                               profile=(HV, SERIAL), control=(NOHV,))
+        with_file = Path(self.tmp.name) / 'with-file'
+        printed = self.command(with_file, '--provenance', path, '--require-provenance')
+        self.assertEqual(len(printed.splitlines()), 3)
+        eight = (with_file / 'guest-benchmark-20261026.synthetic.svg').read_text(encoding='utf-8')
+        self.assertIn('>Batch p50 only; provenance recorded<', eight)
+        self.assertNotIn('provenance not recorded', eight)
+        for kind in ('timing-pass', 'profile-pass'):
+            manifest = json.loads((with_file / f'manifest.{kind}.json').read_text(encoding='utf-8'))
+            self.assertEqual([(entry['sha256'], entry['checked'], entry['not_loaded']) for entry in manifest['provenance']],
+                             [(results.sha256(path), ['timing', 'profile', 'control'], [])])
+        # the other two figures have no card line for it and are the same with and without a file
+        for name in ('guest-benchmark.synthetic.svg', 'guest-exit-cost.synthetic.svg'):
+            self.assertEqual((with_file / name).read_bytes(), (out / name).read_bytes())
+        # required and absent, or a statement that is not the loaded run: refused before a figure is written
+        refused = Path(self.tmp.name) / 'refused'
+        with self.assertRaisesRegex(ValueError, 'provenance is required'):
+            self.command(refused, '--require-provenance')
+        wrong = provenance_file(Path(self.tmp.name) / 'wrong.json', timing=(TIMING_HV, TIMING_SERIAL), profile=(HV, SERIAL),
+                                control=(NOHV,),
+                                edit=lambda record: record['runs']['profile'].update(run_sha256=invented('another run')))
+        with self.assertRaisesRegex(ValueError, 'provenance 1: profile run_sha256 differs from the loaded run'):
+            self.command(refused, '--provenance', wrong)
+        self.assertFalse(refused.exists())
+
     def test_refusals(self):
         with self.assertRaisesRegex(ValueError, 'template directory'):
             figures.fill_all(self.data, TEMPLATE_DIR, TEMPLATE_DIR, 'a', 'b')
@@ -218,6 +268,14 @@ class TestCohortFill(unittest.TestCase):
         self.assertIn('>4 CPU, 4095 MiB; QPC 10000000 Hz<', self.seven)
         self.assertIn('>Runs: hv 3, no-hv 2; not quiet-qualified<', self.seven)
         self.assertIn('>[min–max] = spread of the per-run p50s, not CIs<', self.seven)
+
+    def test_figure_8_of_a_cohort_says_whether_provenance_files_were_recorded(self):
+        self.assertIn('>Per-run p50 per row; provenance not recorded<', self.eight)
+        controls, files = cohort_with_provenance(self.tmp.name)
+        data = results.load_cohort(COHORT_TIMING, controls, 'synthetic')
+        results.record_provenance(files, True, data)
+        paths = figures.fill_all(data, TEMPLATE_DIR, Path(self.tmp.name) / 'recorded', 'cohort-timing', 'cohort-nohv')
+        self.assertIn('>Per-run p50 per row; provenance recorded<', paths[1].read_text(encoding='utf-8'))
 
     def test_figure_8_classifies_as_its_card_states(self):
         classes = [r['classification'] for r in self.rows.values()]

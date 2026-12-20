@@ -20,6 +20,19 @@ exit-profile windows and must include the hypervisor's end-of-benchmark dump bef
 final count; a timing pass (profile=off or unavailable) carries none and sends only exit
 counts, numbered without a gap. Both need a retire immediately after the final count. Another client's
 establish/count/retire at logon is not a completed benchmark and is refused.
+Which run a result came from: a guest log is appended to, so the hash of the whole file does
+not say which of its runs was used. Every run that enters a result carries an identity
+(identify(): arm, file hash, number of runs in the file, index among the runs of its arm,
+line of its HVBENCH_RUN record, hash of its own bytes, and for an hv run the hash and the
+HV:CFG: line of its serial log) in the manifest and in the validation summary. A serial log
+must be the capture of one boot from before its run loop was entered: exactly one
+HV:STOCK:RUN line, at most one HV:CFG: line and no two tables of one mark; anything else is
+refused, and so is one run given through two files. What a serial log cannot show is an
+earlier boot whose start was not captured at all.
+--provenance FILE (one file per pair, in the order of the logs) names what
+the tools cannot see, the image that was booted and the receipt that the guest was restored;
+its run statements are checked against the loaded runs (check_provenance()) and a matching
+file is embedded in the manifest. --require-provenance refuses a result without one.
 The fast-path row: exits that a hypervisor's entry stub retires without reaching its run
 loop are in no EXITCODE row and in no exit total. They are fast_count / fast_cycles of a
 guest window and the HV:XPROF:FAST line of a serial dump, and every window and dump must
@@ -246,6 +259,7 @@ def parse_log(text):
             require(record['arm'] == run['run']['arm'] and record['profile'] == run['run']['profile'],
                     f'line {number}: END arm or profile differs from RUN')
             run['end'] = record
+            run['last_line'] = number
             runs.append(run); run = None
         else:
             require(False, f'line {number}: unknown record {kind}')
@@ -274,6 +288,9 @@ SERIAL_END = re.compile('HV:XPROF:END:ROWS=([0-9A-F]{16})')
 SERIAL_NOTE = re.compile('HV:XPROF:NOTE:M=([0-9A-F]{16}):V=([0-9A-F]{16})')
 SERIAL_WIRE = re.compile('HV:WIRE:RCX=([0-9A-F]{16}):R10=([0-9A-F]{16}):RAX=([0-9A-F]{16}):')
 STOP_MARKERS = re.compile('HV:(STOCK:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
+SERIAL_BOOT = re.compile(r'HV:STOCK:RUN(?![\w:])')  # printed once per boot, when the run loop is entered
+SERIAL_CONFIG = 'HV:CFG:'                           # an image's configuration, its first serial line
+CONFIG_LINE = re.compile('HV:CFG(:[A-Z][A-Z0-9_]*=[0-9A-F]{16})+')  # as printed: every value 16 hexadecimal digits
 
 
 def parse_serial(text):
@@ -281,11 +298,27 @@ def parse_serial(text):
     HV:WIRE receipts as (RCX, R10, RAX) in order. A dump that is truncated, whose ROWS differs
     from its K lines, or whose SUM differs from TOTAL is an error: the table would not account
     for every exit. So is a dump without its FAST line, or one whose HOST + GUEST + SERIAL +
-    FAST cycles differ from TSC while BACK is zero: it would not account for every tick."""
-    dumps, notes, note_positions, dump, stops, wire = [], [], [], None, [], []
+    FAST cycles differ from TSC while BACK is zero: it would not account for every tick.
+    One file is the capture of one boot from before its run loop was entered, because every
+    later check would take the first receipt or table that fits without saying which boot it
+    came from. Refused:
+    more than one HV:STOCK:RUN line; more than one HV:CFG: line (a boot can print its
+    configuration and stop before HV:STOCK:RUN, so that line alone does not count boots); no
+    HV:STOCK:RUN line (the capture began after the run loop was entered); and a table whose
+    MARK any earlier table of the log has. Both lines are found anywhere in a line, like
+    the receipts, so a capture that puts something before each line is still one boot. What
+    the log cannot show, and this check cannot refuse: an earlier boot whose start was not
+    captured at all. config_lines holds the text of the HV:CFG: line, from HV:CFG: to the
+    end of the line: one entry, or none for an older image, or for a capture that began after
+    that line."""
+    dumps, notes, note_positions, dump, stops, wire, config, boots = [], [], [], None, [], [], [], 0
     for number, line in enumerate(text.splitlines(), start=1):
         if STOP_MARKERS.search(line):
             stops.append(line.strip())
+        if SERIAL_BOOT.search(line):
+            boots += 1
+        if (at := line.find(SERIAL_CONFIG)) >= 0:
+            config.append(line[at:].strip())
         if (m := SERIAL_WIRE.search(line)):
             wire.append(tuple(int(g, 16) for g in m.groups()))
         at = line.find('HV:XPROF:')
@@ -300,6 +333,8 @@ def parse_serial(text):
             names = ('layout', 'mark', 'total', 'sum', 'host', 'guest', 'serial', 'tsc', 'ref', 'back')
             dump = dict(zip(names, (int(g, 16) for g in m.groups())), kinds=[], line=number)
             require(dump['layout'] == LAYOUT, f'serial line {number}: unsupported layout')
+            require(all(d['mark'] != dump['mark'] for d in dumps),
+                    f'serial line {number}: second table with MARK={dump["mark"]:016X} in one serial log')
         elif (m := SERIAL_KIND.fullmatch(line)):
             require(dump is not None and 'ovf' not in dump, f'serial line {number}: K row outside a dump')
             row = dict(exitcode=int(m[1], 16), count=int(m[2], 16), cycles=int(m[3], 16))
@@ -330,7 +365,11 @@ def parse_serial(text):
         else:
             require(False, f'serial line {number}: malformed HV:XPROF record')
     require(dump is None, f'serial line {dump and dump["line"]}: truncated dump')
-    return dict(dumps=dumps, notes=notes, note_positions=note_positions, stop_markers=stops, wire=wire)
+    require(len(config) <= 1, f'serial log holds {len(config)} HV:CFG: lines: more than one boot in one file')
+    require(boots, 'serial log holds no HV:STOCK:RUN line: the start of the boot is missing')
+    require(boots == 1, f'serial log holds {boots} HV:STOCK:RUN lines: more than one boot in one file')
+    return dict(dumps=dumps, notes=notes, note_positions=note_positions, stop_markers=stops, wire=wire,
+                config_lines=config, boots=boots)
 
 
 def check_window(w):
@@ -606,14 +645,76 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def read_input(role, path, origin):
-    """A simulator or fixture banner vetoes 'observed' even if a wrapper prepended lines.
+def decoded(raw):
+    """The text the parsers read from an input's bytes: UTF-8 with U+FFFD for an invalid
+    byte, CR LF and a lone CR as LF."""
+    return raw.decode('utf-8', errors='replace').replace('\r\n', '\n').replace('\r', '\n')
+
+
+def read_source(role, path, origin):
+    """(bytes, text) of one input, read once: every hash is of the bytes that were parsed.
+    A simulator or fixture banner vetoes 'observed' even if a wrapper prepended lines.
     Absence of a banner does not prove provenance."""
     require(origin in ORIGINS, 'unknown data origin')
-    text = Path(path).read_text(encoding='utf-8', errors='replace')
+    raw = Path(path).read_bytes()
+    text = decoded(raw)
     if origin == 'observed':
         require('# SYNTHETIC:' not in text, f'{role} log marked synthetic cannot be reported as observed')
-    return text
+    return raw, text
+
+
+def run_bytes(raw, run):
+    """The bytes of @run in its guest log @raw: every line from its HVBENCH_RUN line through
+    its HVBENCH_END line, each with its line terminator as stored, the END line's included
+    when the file has one. Lines of a wrapper between the two are part of it. The lines are
+    cut exactly where parse_log() cut the text of the same bytes, so first_line and last_line
+    index them; a byte that is not UTF-8 is hashed as it is, not as its replacement."""
+    lines = raw.decode('utf-8', errors='surrogateescape').splitlines(keepends=True)
+    return ''.join(lines[run['first_line'] - 1:run['last_line']]).encode('utf-8', errors='surrogateescape')
+
+
+def identify(raw, runs, run):
+    """What names @run, one of @runs = parse_log() of the guest log bytes @raw:
+      arm              'hv' or 'nohv'
+      guest_log_sha256 SHA-256 of the whole file
+      runs_in_log      complete runs of any arm in that file
+      run_index        0-based position of the run among the runs of its arm (what --hv-index
+                       and --nohv-index count)
+      first_line       1-based line of its HVBENCH_RUN record
+      run_sha256       SHA-256 of run_bytes(): the run alone, whatever was appended later
+      rev              hvbench revision, only when the run prints one
+    The file hash names a file that grows with every run; index, line and run hash name the
+    run. No path and no host name is part of it."""
+    arm = run['run']['arm']
+    same_arm = [r for r in runs if r['run']['arm'] == arm]
+    identity = dict(arm=arm, guest_log_sha256=hashlib.sha256(raw).hexdigest(), runs_in_log=len(runs),
+                    run_index=next(i for i, r in enumerate(same_arm) if r is run), first_line=run['first_line'],
+                    run_sha256=hashlib.sha256(run_bytes(raw, run)).hexdigest())
+    if 'rev' in run['run']:
+        identity['rev'] = run['run']['rev']
+    return identity
+
+
+def run_identity(guest_log, arm, index=None):
+    """For the bench driver: the identity (identify()) of the run of @arm ('hv' or 'nohv') that
+    the tools select from the file @guest_log, as they select it: the only run of that arm, or
+    the @index-th (0-based) of several. Its guest_log_sha256, run_index, first_line and
+    run_sha256 are the fields of the same names of a RUN in a provenance file. Raises
+    ValueError with the tools' own refusal for a log they would not parse, for no run or
+    several runs of the arm without an index, and for an index out of range; OSError for an
+    unreadable file. The origin is not examined: a marked fixture has an identity too."""
+    raw = Path(guest_log).read_bytes()
+    runs = parse_log(decoded(raw))
+    return identify(raw, runs, select_run(runs, arm, index))
+
+
+def serial_identity(serial_log):
+    """For the bench driver: serial_sha256 (the whole file) and config_lines (the text of the
+    HV:CFG: line as parse_serial() cuts it: one entry or none) of the serial log of one boot.
+    A provenance RUN quotes the hash as serial_sha256 and the line, or null when the log holds
+    none, as config. Raises ValueError for a serial log the tools refuse to parse."""
+    raw = Path(serial_log).read_bytes()
+    return dict(serial_sha256=hashlib.sha256(raw).hexdigest(), config_lines=parse_serial(decoded(raw))['config_lines'])
 
 
 ARM_FACTS = ('profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor', 'rev',
@@ -664,12 +765,15 @@ def load_cohort(hv_pairs, nohv_logs, origin, hv_index=None, nohv_index=None):
     """Read and cross-check the runs of one comparison: @hv_pairs is a list of (hv guest log,
     serial log of the same boot), @nohv_logs a list of no-hv guest logs. One of each is a run
     pair; more is a cohort and needs at least two per arm. Every hv log is checked against
-    its own serial log (check_hv). Refused: the same file given twice; inputs that mix
-    synthetic and observed records; runs of different hvbench revisions or options; a run with a
-    row that is not measured or unsupported (check_run, check_same_rows); and, in a cohort, a
-    run that names no clean revision.
-    The result carries the per-run records (hv_runs, nohv_runs) and, under the single-run
-    keys (hv, nohv, serial, sources, windows, final_dump, tsc_hz), those of each arm's first run."""
+    its own serial log (check_hv). Refused: the same file given twice; the same run given
+    twice through two files whose run bytes are identical (run_sha256), whatever else the
+    files hold; inputs that mix synthetic and observed records; runs of different hvbench
+    revisions or options; a run with a row that is not measured or unsupported (check_run,
+    check_same_rows); and, in a cohort, a run that names no clean revision.
+    The result carries the per-run records (hv_runs, nohv_runs), each with the identity of its
+    run (identify(), an hv run's with serial_sha256 and config_lines of its serial log), and,
+    under the single-run keys (hv, nohv, serial, sources, windows, final_dump, tsc_hz), those of
+    each arm's first run. provenance is None until record_provenance() has checked a file."""
     hv_pairs, nohv_logs = [tuple(p) for p in hv_pairs], list(nohv_logs)
     require(hv_pairs and nohv_logs, 'a comparison needs at least one run in each arm')
     cohort = len(hv_pairs) > 1 or len(nohv_logs) > 1
@@ -679,31 +783,45 @@ def load_cohort(hv_pairs, nohv_logs, origin, hv_index=None, nohv_index=None):
         require(hv_index is None and nohv_index is None, 'a cohort takes one run per log file: no run index')
     inputs = ([('hv', hv_log) for hv_log, _ in hv_pairs] + [('nohv', path) for path in nohv_logs] +
               [('serial', serial_log) for _, serial_log in hv_pairs])
-    text = {(role, str(path)): read_input(role, path, origin) for role, path in inputs}
-    marked = ['# SYNTHETIC:' in t for t in text.values()]
+    read = {(role, str(path)): read_source(role, path, origin) for role, path in inputs}
+    marked = ['# SYNTHETIC:' in text for _, text in read.values()]
     require(all(marked) or not any(marked), 'inputs mix synthetic and observed records')
-    source = {key: dict(path=key[1], sha256=sha256(key[1])) for key in text}
+    source = {key: dict(path=key[1], sha256=hashlib.sha256(raw).hexdigest()) for key, (raw, _) in read.items()}
     for role in ('hv', 'serial', 'nohv'):  # by path and by content
         given = [str(path) for r, path in inputs if r == role]
         digests = {source[(role, path)]['sha256'] for path in given}
         require(len(digests) == len(given), f'the same {role} log is given twice')
-    hv_runs, nohv_runs = [], []
+    hv_runs, nohv_runs, selected = [], [], set()
+
+    def select(arm, path, index):
+        """The run of @arm in that log and its identity. Two files that differ only outside
+        the run (a wrapper's lines, another run appended) still hold the same run."""
+        raw, text = read[(arm, str(path))]
+        runs = parse_log(text)
+        run = select_run(runs, arm, index)
+        identity = identify(raw, runs, run)
+        require(identity['run_sha256'] not in selected,
+                f'the same {arm} run is given twice: two logs hold identical run bytes')
+        selected.add(identity['run_sha256'])
+        return run, identity
+
     for hv_log, serial_log in hv_pairs:
-        hv = select_run(parse_log(text[('hv', str(hv_log))]), 'hv', hv_index)
-        serial = parse_serial(text[('serial', str(serial_log))])
-        hv_runs.append(dict(hv=hv, serial=serial, **check_hv(hv, serial),
-                            sources=dict(hv=source[('hv', str(hv_log))], serial=source[('serial', str(serial_log))])))
+        hv, identity = select('hv', hv_log, hv_index)
+        serial = parse_serial(read[('serial', str(serial_log))][1])
+        sources = dict(hv=source[('hv', str(hv_log))], serial=source[('serial', str(serial_log))])
+        identity.update(serial_sha256=sources['serial']['sha256'], config_lines=serial['config_lines'])
+        hv_runs.append(dict(hv=hv, serial=serial, identity=identity, **check_hv(hv, serial), sources=sources))
     for nohv_log in nohv_logs:
-        nohv = select_run(parse_log(text[('nohv', str(nohv_log))]), 'nohv', nohv_index)
+        nohv, identity = select('nohv', nohv_log, nohv_index)
         check_run(nohv, 'nohv')
-        nohv_runs.append(dict(nohv=nohv, sources=dict(nohv=source[('nohv', str(nohv_log))])))
+        nohv_runs.append(dict(nohv=nohv, identity=identity, sources=dict(nohv=source[('nohv', str(nohv_log))])))
     check_arm('hv', [r['hv'] for r in hv_runs], cohort)
     check_arm('nohv', [r['nohv'] for r in nohv_runs], cohort)
     hv, nohv = hv_runs[0], nohv_runs[0]
     check_same_rows(hv['hv'], nohv['nohv'])
     return dict(origin=origin, cohort=cohort, hv_runs=hv_runs, nohv_runs=nohv_runs, hv=hv['hv'], nohv=nohv['nohv'],
                 serial=hv['serial'], sources=dict(hv['sources'], nohv=nohv['sources']['nohv']), profile=hv['profile'],
-                windows=hv['windows'], final_dump=hv['final_dump'], tsc_hz=hv['tsc_hz'])
+                windows=hv['windows'], final_dump=hv['final_dump'], tsc_hz=hv['tsc_hz'], provenance=None)
 
 
 def load(hv_log, nohv_log, serial_log, origin, hv_index=None, nohv_index=None):
@@ -711,17 +829,30 @@ def load(hv_log, nohv_log, serial_log, origin, hv_index=None, nohv_index=None):
     return load_cohort([(hv_log, serial_log)], [nohv_log], origin, hv_index, nohv_index)
 
 
-def validate(hv_log, serial_log, origin, hv_index=None):
+def validate(hv_log, serial_log, origin, hv_index=None, provenance=(), require_provenance=False):
     """Read one hv guest log and the serial log of the same boot and apply check_hv().
     Returns the facts plus a summary for a run record; raises ValueError naming the first
-    refusal. No nohv log is involved, so nothing here is a ratio or an overhead."""
-    hv = select_run(parse_log(read_input('hv', hv_log, origin)), 'hv', hv_index)
-    serial = parse_serial(read_input('serial', serial_log, origin))
+    refusal. No nohv log is involved, so nothing here is a ratio or an overhead.
+    The summary names the run (identity: identify() plus serial_sha256 and config_lines of
+    the serial log). @provenance: at most one provenance file; its statement of this pass
+    (PASS_ROLE of the run's profile state) is checked by check_provenance() and the summary
+    then holds the checked file, otherwise the text 'not recorded'. The file exists only
+    once the guest is restored, so a validation directly after a pass has none.
+    @require_provenance refuses a run without one."""
+    raw, text = read_source('hv', hv_log, origin)
+    runs = parse_log(text)
+    hv = select_run(runs, 'hv', hv_index)
+    serial_raw, serial_text = read_source('serial', serial_log, origin)
+    serial = parse_serial(serial_text)
     facts = check_hv(hv, serial)
+    identity = dict(identify(raw, runs, hv), serial_sha256=hashlib.sha256(serial_raw).hexdigest(),
+                    config_lines=serial['config_lines'])
+    recorded = check_provenance(provenance, {PASS_ROLE.get(facts['profile']): [identity]}, require_provenance)
     final = facts['final_dump']
     summary = dict(
         result='VALID', origin=origin, pass_kind='profile-pass' if facts['profile'] == 'on' else 'timing-pass',
-        hv_profile=facts['profile'], hv_log_sha256=sha256(hv_log), serial_sha256=sha256(serial_log),
+        hv_profile=facts['profile'], hv_log_sha256=identity['guest_log_sha256'],
+        serial_sha256=identity['serial_sha256'], identity=identity,
         workloads=len(hv['workloads']),
         measured_rows=sum(s['state'] == 'measured' for s in row_states(hv)),
         unsupported={w['workload']: w['reason'] for w in hv['unsupported']},
@@ -730,8 +861,166 @@ def validate(hv_log, serial_log, origin, hv_index=None):
         serial_wire_lines=len(serial['wire']),
         end_dump=dict(total_exits=final['total'], fast_count=final['fast']['count'],
                       fast_cycles=final['fast']['cycles'], host_cycles=final['host'], guest_cycles=final['guest'],
-                      serial_cycles=final['serial'], tsc=final['tsc'], tsc_backward=final['back']) if final else None)
-    return dict(origin=origin, hv=hv, serial=serial, summary=summary, **facts)
+                      serial_cycles=final['serial'], tsc=final['tsc'], tsc_backward=final['back']) if final else None,
+        provenance=recorded or 'not recorded')
+    return dict(origin=origin, hv=hv, serial=serial, identity=identity, provenance=recorded, summary=summary, **facts)
+
+
+RESTORE_ACK = 'ARMED receipt-original.cmd'  # the guest's acknowledgement that its original logon script is back
+PROVENANCE_ARMS = {'timing': 'hv', 'profile': 'hv', 'control': 'nohv'}  # role of a run in a pair -> its arm
+PASS_ROLE = {'off': 'timing', 'on': 'profile'}  # profile state of an hv pass -> its role; 'unavailable' is neither
+PROVENANCE_RUN = ('arm', 'guest_log_sha256', 'run_index', 'first_line', 'run_sha256', 'serial_sha256',
+                  'image_sha256', 'config', 'boot_receipt_sha256', 'outcome')
+PROVENANCE_RESTORE = ('acknowledged', 'command_exit', 'shutdown_confirmed', 'receipt_sha256')
+SHA256_HEX = re.compile('[0-9a-f]{64}')
+PROVENANCE_TEXT = re.compile(r'[ -.0-\[\]-~]{1,120}')  # printable ASCII without / and \
+
+
+def parse_provenance(raw, where):
+    """The object of one provenance file (version 1), or a refusal that starts with @where.
+    The file states what the logs cannot: which image each hypervisor boot used, the
+    runner's receipt of each boot, how each ended and that the guest was restored.
+
+      {"v": 1, "record": TEXT, "runs": {"timing": RUN, "profile": RUN, "control": RUN},
+       "restore": {"acknowledged": TEXT, "command_exit": INT, "shutdown_confirmed": BOOL,
+                   "receipt_sha256": HEX}}
+      RUN = null, for a role that was not run, or
+            {"arm", "guest_log_sha256", "run_index", "first_line", "run_sha256",
+             "serial_sha256", "image_sha256", "config", "boot_receipt_sha256", "outcome"}
+
+    Checked here, whatever was loaded: exactly these keys, none twice; v is 1; at least one
+    role is not null; HEX is 64 lowercase hexadecimal digits; TEXT is 1..120 printable ASCII
+    characters without / and \\; timing and profile have arm hv, hexadecimal serial_sha256
+    and image_sha256 and as config null or a text of the form CONFIG_LINE: the prefix HV:CFG
+    followed, for each field, by :NAME= and 16 hexadecimal digits, with any field names (for
+    a loaded role check_provenance() also requires it to equal the line of the serial log);
+    control has arm nohv and null in those three; run_index >= 0 and first_line >= 1 are
+    integers; the restore, which the file
+    always states because it is written after it, is acknowledged with exactly RESTORE_ACK,
+    its command exit is the integer 0 and shutdown_confirmed is true. Not checked and not
+    checkable here: that image_sha256, boot_receipt_sha256, outcome and the restore
+    statements are true, and that record and outcome name no machine, user or directory.
+    Those are the driver's statements, and keeping names and paths out of them is the
+    driver's duty; the tools only refuse the two path separators."""
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        require(len(set(keys)) == len(keys), f'{where}: a key is given twice')
+        return dict(pairs)
+
+    def exactly(value, names, what):
+        require(isinstance(value, dict) and set(value) == set(names),
+                f'{where}: {what} must hold exactly the keys {", ".join(names)}')
+
+    def digest(value, what):
+        require(isinstance(value, str) and SHA256_HEX.fullmatch(value),
+                f'{where}: {what} is not a SHA-256 (64 lowercase hexadecimal digits)')
+
+    def plain(value, what):
+        require(isinstance(value, str) and PROVENANCE_TEXT.fullmatch(value),
+                f'{where}: {what} must be 1..120 printable ASCII characters without / or \\')
+
+    try:
+        record = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f'{where}: not a UTF-8 JSON file ({error})') from None
+    exactly(record, ('v', 'record', 'runs', 'restore'), 'the file')
+    require(type(record['v']) is int and record['v'] == 1, f'{where}: unsupported provenance version')
+    plain(record['record'], 'record')
+    exactly(record['runs'], tuple(PROVENANCE_ARMS), 'runs')
+    require(any(run is not None for run in record['runs'].values()),
+            f'{where}: runs states no run: timing, profile and control are all null')
+    for role, arm in PROVENANCE_ARMS.items():
+        run = record['runs'][role]
+        if run is None:  # that role was not run
+            continue
+        exactly(run, PROVENANCE_RUN, f'runs.{role}')
+        require(run['arm'] == arm, f'{where}: {role} arm is {run["arm"]!r}, a {role} run has arm {arm!r}')
+        for key in ('guest_log_sha256', 'run_sha256', 'boot_receipt_sha256'):
+            digest(run[key], f'{role} {key}')
+        require(type(run['run_index']) is int and run['run_index'] >= 0 and
+                type(run['first_line']) is int and run['first_line'] >= 1,
+                f'{where}: {role} run_index or first_line is not a line or run number')
+        if arm == 'hv':
+            digest(run['serial_sha256'], f'{role} serial_sha256')
+            digest(run['image_sha256'], f'{role} image_sha256')
+            require(run['config'] is None or isinstance(run['config'], str) and
+                    CONFIG_LINE.fullmatch(run['config']), f'{where}: {role} config is neither an HV:CFG: line nor null')
+        else:
+            require(run['serial_sha256'] is None and run['image_sha256'] is None and run['config'] is None,
+                    f'{where}: {role} names a serial log, an image or a configuration: it ran without the hypervisor')
+        plain(run['outcome'], f'{role} outcome')
+    restore = record['restore']
+    exactly(restore, PROVENANCE_RESTORE, 'restore')
+    require(restore['acknowledged'] == RESTORE_ACK,
+            f'{where}: restore is not acknowledged with exactly {RESTORE_ACK!r}')
+    require(type(restore['command_exit']) is int and restore['command_exit'] == 0,
+            f'{where}: restore command exit is not 0')
+    require(restore['shutdown_confirmed'] is True, f'{where}: shutdown after the restore is not confirmed')
+    digest(restore['receipt_sha256'], 'restore receipt_sha256')
+    return record
+
+
+def check_provenance(paths, loaded, required=False):
+    """Check the provenance files @paths against the runs that were loaded and return what a
+    manifest embeds, or None when no file is given (refused when @required).
+    @loaded: {'timing' | 'profile' | 'control': [identity, ...]} of the runs of this result
+    in the order of their logs; the hv pass under PASS_ROLE of its profile state. A pass
+    with profile=unavailable has no role (key None) and is refused once a file is given.
+    There is one file per pair and the n-th file states the n-th run of every loaded role;
+    any other number of files is refused, and so is null for a loaded role. For each loaded
+    role the file's guest_log_sha256, run_index, first_line and run_sha256 must equal those
+    of the loaded run, and for an hv run its serial_sha256 the loaded serial log's and its
+    config the HV:CFG: line of that log (null when the log holds none). The first
+    difference is refused by the name of its field. A role that this call did not load is
+    checked for form only (parse_provenance()).
+    Returns [dict(sha256, checked, not_loaded, file)] per file: the SHA-256 of the file, the
+    roles compared with loaded runs, the roles that were not, and the file's object. No path
+    is kept."""
+    paths = list(paths or ())
+    if not paths:
+        require(not required, 'provenance is required (--require-provenance) and no --provenance file is given')
+        return None
+    require(None not in loaded,
+            'provenance 1: the loaded pass has profile=unavailable and is neither a timing nor a profile run')
+    for role, runs in loaded.items():
+        require(len(paths) == len(runs), f'{len(paths)} provenance files for {len(runs)} {role} runs: '
+                                         'one file per pair, in the order of the logs')
+    recorded = []
+    for number, path in enumerate(paths, start=1):
+        where = f'provenance {number}'
+        raw = Path(path).read_bytes()
+        record = parse_provenance(raw, where)
+        for role, runs in loaded.items():
+            have, stated = runs[number - 1], record['runs'][role]
+            require(stated is not None, f'{where}: {role} is null but a {role} run is loaded')
+            for field in ('guest_log_sha256', 'run_index', 'first_line', 'run_sha256', 'serial_sha256'):
+                require(stated[field] == have.get(field),
+                        f'{where}: {role} {field} differs from the loaded run '
+                        f'(file {str(stated[field])[:12]}, loaded {str(have.get(field))[:12]})')
+            if role != 'control':
+                lines = have['config_lines']
+                require(stated['config'] == (lines[0] if lines else None),
+                        f'{where}: {role} config differs from the HV:CFG: line of the serial log')
+        recorded.append(dict(sha256=hashlib.sha256(raw).hexdigest(), checked=[r for r in PROVENANCE_ARMS if r in loaded],
+                             not_loaded=[r for r in PROVENANCE_ARMS if r not in loaded], file=record))
+    return recorded
+
+
+def record_provenance(paths, required, *passes):
+    """check_provenance() of the files @paths against every loaded pass, and its result under
+    'provenance' in each. @passes: load_cohort() results of one benchmark, either one pass
+    or a profile pass and the timing pass that check_passes() accepted with it (they share
+    the controls). A pass with profile=on is the files' "profile" run, one with profile=off
+    their "timing" run (PASS_ROLE), the no-hv runs their "control"; a pass with
+    profile=unavailable is neither and is refused when a file is given."""
+    loaded = {}
+    for data in passes:
+        loaded[PASS_ROLE.get(data['profile'])] = [run['identity'] for run in data['hv_runs']]
+        loaded['control'] = [run['identity'] for run in data['nohv_runs']]
+    recorded = check_provenance(paths, loaded, required)
+    for data in passes:
+        data['provenance'] = recorded
+    return recorded
 
 
 # ---- cohort statistics (Figure 8's card: "Resolved = 95% bootstrap CI of the median difference
@@ -944,7 +1233,9 @@ def run_facts(run):
 
 def write_outputs(data, out_dir):
     """hvbench-workloads.csv, hvbench-ratios.csv, manifest.json and, for a profile pass,
-    hvbench-exit-profile.csv. File names carry @data's pass kind so the two are never merged."""
+    hvbench-exit-profile.csv. File names carry @data's pass kind so the two are never merged.
+    The manifest names every run by its identity (runs.<arm>[n].identity) and holds under
+    provenance what record_provenance() checked, or null when no provenance file was given."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     kind = 'profile-pass' if data['profile'] == 'on' else 'timing-pass'
@@ -971,12 +1262,14 @@ def write_outputs(data, out_dir):
         serial_wire_lines=len(data['serial']['wire']),
         arms={arm: run_facts(data[arm]) for arm in ('hv', 'nohv')},
         run_counts=dict(hv=len(data['hv_runs']), nohv=len(data['nohv_runs'])),
-        runs=dict(hv=[dict(sources=run['sources'], uptime_ms=run['hv']['run'].get('uptime_ms'),
+        provenance=data['provenance'],
+        runs=dict(hv=[dict(sources=run['sources'], identity=run['identity'],
+                           uptime_ms=run['hv']['run'].get('uptime_ms'),
                            hv_exits_start=run['hv']['run']['hv_exits_start'],
                            hv_exits_end=run['hv']['end']['hv_exits_end'], tsc_hz=run['tsc_hz'],
                            end_dump=end_dump(run['final_dump'])) for run in data['hv_runs']],
-                  nohv=[dict(sources=run['sources'], uptime_ms=run['nohv']['run'].get('uptime_ms'))
-                        for run in data['nohv_runs']]),
+                  nohv=[dict(sources=run['sources'], identity=run['identity'],
+                             uptime_ms=run['nohv']['run'].get('uptime_ms')) for run in data['nohv_runs']]),
         rows_without_ratio=other_rows(data),
         saturation=dict(compute_splitmix_max_over_min=saturation(data), threshold=None, excluded_by_tool=0),
         statistics=dict(
@@ -1005,6 +1298,10 @@ def main():
     parser.add_argument('--hv-index', type=int)
     parser.add_argument('--nohv-index', type=int)
     parser.add_argument('--out-dir')
+    parser.add_argument('--provenance', action='append',
+                        help='provenance file of a pair (README, "Provenance file"); repeat for a cohort: the n-th '
+                             'file goes with the n-th --hv-log and the n-th --nohv-log')
+    parser.add_argument('--require-provenance', action='store_true', help='refuse a result without --provenance')
     args = parser.parse_args()
     if bool(args.nohv_log) != bool(args.out_dir):
         parser.error('--nohv-log and --out-dir go together; give neither to validate one hv log with its serial log')
@@ -1016,9 +1313,11 @@ def main():
         parser.error('validation takes one --hv-log and its --serial')
     try:
         if not args.nohv_log:
-            print(json.dumps(validate(args.hv_log[0], args.serial[0], args.origin, args.hv_index)['summary'], indent=2))
+            print(json.dumps(validate(args.hv_log[0], args.serial[0], args.origin, args.hv_index, args.provenance,
+                                      args.require_provenance)['summary'], indent=2))
             return
         data = load_cohort(zip(args.hv_log, args.serial), args.nohv_log, args.origin, args.hv_index, args.nohv_index)
+        record_provenance(args.provenance, args.require_provenance, data)
         manifest = write_outputs(data, args.out_dir)
     except ValueError as refusal:
         print(f'REFUSED: {refusal}', file=sys.stderr)
@@ -1026,8 +1325,11 @@ def main():
     except OSError as unreadable:
         print(f'REFUSED: cannot read an input or write an output: {unreadable}', file=sys.stderr)
         sys.exit(3)
+    recorded = manifest['provenance']
     print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], tsc_hz=manifest['tsc_hz'],
-                          hv_exits_start=manifest['hv_exits_start'], run_counts=manifest['run_counts']), indent=2))
+                          hv_exits_start=manifest['hv_exits_start'], run_counts=manifest['run_counts'],
+                          provenance=f'{len(recorded)} file(s) checked against the loaded runs' if recorded
+                          else 'not recorded'), indent=2))
 
 
 if __name__ == '__main__':

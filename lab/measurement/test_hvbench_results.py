@@ -45,6 +45,56 @@ def load_edited(directory, hv=None, nohv=None, serial=None, **kwargs):
     return results.load(*paths, 'synthetic', **kwargs)
 
 
+def invented(label):
+    """A SHA-256 that stands for something the tools never see (an image, a runner's receipt)."""
+    return hashlib.sha256(label.encode('utf-8')).hexdigest()
+
+
+def provenance_file(path, timing=None, profile=None, control=None, edit=None):
+    """Write the provenance file of one pair (README, "Provenance file") the way the bench
+    driver is meant to: a run given as (guest log, serial log[, index]) for @timing and
+    @profile or as (guest log[, index]) for @control is stated through results.run_identity()
+    and results.serial_identity(); a role that is not given was not run and is null. What the
+    tools cannot see (image, receipts) is invented. @edit(record) changes the object before it
+    is written. Returns @path."""
+    def stated(role, given):
+        if given is None:
+            return None
+        hv = role != 'control'
+        log, *rest = given
+        serial = results.serial_identity(rest.pop(0)) if hv else None
+        identity = results.run_identity(log, 'hv' if hv else 'nohv', rest[0] if rest else None)
+        return dict(arm='hv' if hv else 'nohv', guest_log_sha256=identity['guest_log_sha256'],
+                    run_index=identity['run_index'], first_line=identity['first_line'],
+                    run_sha256=identity['run_sha256'], serial_sha256=serial['serial_sha256'] if hv else None,
+                    image_sha256=invented(role + ' image') if hv else None,
+                    config=(serial['config_lines'] or [None])[0] if hv else None,
+                    boot_receipt_sha256=invented(role + ' boot receipt'), outcome='invented: complete')
+
+    record = dict(v=1, record='synthetic fixture 000',
+                  runs={role: stated(role, given)
+                        for role, given in (('timing', timing), ('profile', profile), ('control', control))},
+                  restore=dict(acknowledged='ARMED receipt-original.cmd', command_exit=0, shutdown_confirmed=True,
+                               receipt_sha256=invented('restore receipt')))
+    if edit:
+        edit(record)
+    path = Path(path)
+    path.write_text(json.dumps(record, indent=1), encoding='utf-8')
+    return path
+
+
+def cohort_with_provenance(directory):
+    """The cohort fixture as three whole pairs: its two control logs and a third one written
+    into @directory, and one provenance file per pair. Returns (control logs, files)."""
+    third = Path(directory) / 'cohort_nohv_2.txt'
+    third.write_text(synthetic_hvbench.cohort_texts(nohv_scales=(1.0, 1.02, 0.99))['nohv_2'], encoding='utf-8',
+                     newline='')
+    controls = COHORT_NOHV + [third]
+    files = [provenance_file(Path(directory) / f'pair-{n}.json', timing=COHORT_TIMING[n], profile=COHORT_HV[n],
+                             control=(controls[n],)) for n in range(3)]
+    return controls, files
+
+
 class TestStatistics(unittest.TestCase):
     """The cohort rules on plain numbers, each against a case worked by hand."""
 
@@ -353,6 +403,10 @@ class TestCohort(unittest.TestCase):
         # the serial log of another boot of the same cohort does not validate this boot's guest log
         self.refused('no NOTE receipt', hv=[(COHORT_HV[0][0], COHORT_HV[1][1]), (COHORT_HV[1][0], COHORT_HV[0][1]),
                                             COHORT_HV[2]])
+        # a timing boot has no NOTE receipts: its exit counts alone tie it to its serial log, and another boot's differ
+        self.refused("serial log has no receipt of the hv log's first exit count",
+                     hv=[(COHORT_TIMING[0][0], COHORT_TIMING[1][1]), (COHORT_TIMING[1][0], COHORT_TIMING[0][1]),
+                         COHORT_TIMING[2]])
 
         table = len(synthetic_hvbench.COHORT_WORKLOADS)
 
@@ -363,6 +417,25 @@ class TestCohort(unittest.TestCase):
                      nohv=[COHORT_NOHV[0], self.edited(COHORT_NOHV[1], without_yield)])
         self.refused(rf'nohv run: row index 8 missing: the run header counts {table} rows$',
                      nohv=[self.edited(path, without_yield) for path in COHORT_NOHV])
+
+    def test_one_run_given_through_two_files_is_one_run(self):
+        # a copy with a wrapper's line in front is another file with another hash and the very same run
+        wrapped = self.edited(COHORT_NOHV[0], lambda text: 'wrapper: copied later\n' + text)
+        self.assertNotEqual(results.sha256(wrapped), results.sha256(COHORT_NOHV[0]))
+        self.assertEqual(results.run_identity(wrapped, 'nohv')['run_sha256'],
+                         results.run_identity(COHORT_NOHV[0], 'nohv')['run_sha256'])
+        same = 'the same nohv run is given twice: two logs hold identical run bytes'
+        self.refused(same, nohv=[COHORT_NOHV[0], wrapped])
+        self.refused(same, nohv=[wrapped, COHORT_NOHV[1], COHORT_NOHV[0]])  # wherever the two stand
+        hv, serial = COHORT_HV[0]
+        again = (self.edited(hv, lambda text: text + 'wrapper: end of logon\n'),
+                 self.edited(serial, lambda text: text + 'another line of serial text\n'))
+        self.refused('the same hv run is given twice: two logs hold identical run bytes',
+                     hv=[COHORT_HV[0], again, COHORT_HV[2]])
+        # one byte of the run changed is another run: the wrapped copy with another uptime passes this check
+        later = self.edited(COHORT_NOHV[1], lambda text: 'wrapper: copied later\n' + text.replace(
+            'uptime_ms=91500 ', 'uptime_ms=91501 '))
+        self.assertTrue(results.load_cohort(COHORT_HV, [COHORT_NOHV[0], COHORT_NOHV[1], later], 'synthetic')['cohort'])
 
     def test_cohort_outputs_name_every_run_and_the_statistics(self):
         data = results.load_cohort(COHORT_TIMING, COHORT_NOHV, 'synthetic')
@@ -674,8 +747,9 @@ class TestHvbenchResults(unittest.TestCase):
         truncated = lambda text: text[:text.rindex('HV:WIRE:')]
         self.refused('not between the benchmark exit counts', serial=move_dump_after_retire)
         self.refused('profile pass: no end receipt', serial=truncated)
-        self.refused('profile pass: no end receipt',
-                     serial=lambda t: truncated(t) + synthetic_hvbench.logon_receipts(9_000_000))
+        # another client of the same boot (a second HV:STOCK:RUN would be a second boot: refused by that name)
+        client = synthetic_hvbench.logon_receipts(9_000_000).replace('HV:STOCK:RUN\r\n', '')
+        self.refused('profile pass: no end receipt', serial=lambda t: truncated(t) + client)
 
     def edited(self, hv, nohv, serial_path, serial):
         path = Path(self.tmp.name) / 'edited-serial.txt'
@@ -735,6 +809,65 @@ class TestHvbenchResults(unittest.TestCase):
         self.refused('2 runs of arm=nohv: choose one', nohv=twice)
         self.assertEqual(load_edited(self.tmp.name, nohv=twice, nohv_index=1)['nohv']['end']['result'], 'PASS')
         self.refused('index 2 out of range', nohv=twice, nohv_index=2)
+        # an index for the only run of an arm is accepted when it names that run, and refused otherwise
+        single = results.load(HV, NOHV, SERIAL, 'synthetic', hv_index=0, nohv_index=0)
+        self.assertEqual([run['identity']['run_index'] for run in single['hv_runs'] + single['nohv_runs']], [0, 0])
+        for index in (1, -1):
+            with self.subTest(index=index):
+                with self.assertRaisesRegex(ValueError, f'arm=nohv run index {index} out of range'):
+                    results.load(HV, NOHV, SERIAL, 'synthetic', nohv_index=index)
+                with self.assertRaisesRegex(ValueError, f'arm=hv run index {index} out of range'):
+                    results.load(HV, NOHV, SERIAL, 'synthetic', hv_index=index)
+
+    def test_a_serial_log_is_the_capture_of_one_boot_from_its_start(self):
+        # two captures of the same boot's text in one file: every receipt is there twice and the first would be taken
+        text = TIMING_SERIAL.read_text(encoding='utf-8')
+        doubled = Path(self.tmp.name) / 'two-boots.txt'
+        doubled.write_text(text + text, encoding='utf-8', newline='')
+        with self.assertRaisesRegex(ValueError, 'serial log holds 2 HV:STOCK:RUN lines: more than one boot in one file'):
+            results.validate(TIMING_HV, doubled, 'synthetic')
+        self.refused('serial log holds 2 HV:STOCK:RUN lines', serial=lambda t: t + 'HV:STOCK:RUN\r\n')
+        # a longer word is not that line: still the one boot
+        self.assertEqual(load_edited(self.tmp.name, serial=lambda t: t + 'HV:STOCK:RUNS:2\r\n')['serial']['boots'], 1)
+        # a capture that began after the line does not show which boot its receipts belong to
+        late = lambda t: t.replace('HV:STOCK:RUN\n', '')
+        self.refused('serial log holds no HV:STOCK:RUN line: the start of the boot is missing', serial=late)
+        self.refused('serial log holds no HV:STOCK:RUN line', serial=lambda t: late(t) + 'HV:STOCK:RUNS:2\r\n')
+        # the line is found anywhere in a line, like the receipts: a capture that prefixes each line is one boot
+        prefixed = load_edited(self.tmp.name, serial=lambda t: ''.join(
+            '[00:00:01] ' + line for line in t.splitlines(keepends=True)))
+        self.assertEqual((prefixed['serial']['boots'], prefixed['profile']), (1, 'on'))
+        # a boot that printed its configuration and stopped before HV:STOCK:RUN, then the boot that ran: one
+        # HV:STOCK:RUN line, two boots
+        hv, serial = COHORT_TIMING[0]
+        ran, stopped = (synthetic_hvbench.config_line(profile).strip() for profile in ('off', 'on'))
+        two = Path(self.tmp.name) / 'two-config.txt'
+        two.write_text(serial.read_text(encoding='utf-8').replace(ran, stopped + '\n' + ran), encoding='utf-8', newline='')
+        for refused in (lambda: results.validate(hv, two, 'synthetic'), lambda: results.serial_identity(two)):
+            with self.assertRaisesRegex(ValueError, 'serial log holds 2 HV:CFG: lines: more than one boot in one file'):
+                refused()
+        self.assertEqual(results.serial_identity(serial)['config_lines'], [ran])  # the capture of the one boot
+
+    def test_two_tables_of_one_mark_in_a_serial_log_are_refused(self):
+        def table(text, mark):
+            start = text.index('HV:XPROF:BEGIN')
+            end = text.index('\n', text.index('HV:XPROF:END')) + 1
+            return text[start:end].replace(':MARK=0048564245454E44:', f':MARK={mark}:'), end
+        # the end-of-benchmark table a second time, directly after the first
+        self.refused('serial line [0-9]+: second table with MARK=0048564245454E44 in one serial log',
+                     serial=lambda t: t[:table(t, '0048564245454E44')[1]] + table(t, '0048564245454E44')[0]
+                     + t[table(t, '0048564245454E44')[1]:])
+        # one table of another mark is that table; a second one of the same mark has no telling them apart
+        other = lambda t: table(t, '0000000000001234')[0]
+        once = load_edited(self.tmp.name, serial=lambda t: other(t) + t)
+        self.assertEqual([d['mark'] for d in once['serial']['dumps']], [0x1234, results.END_MARK])
+        self.refused('serial line [0-9]+: second table with MARK=0000000000001234', serial=lambda t: other(t) * 2 + t)
+        # every earlier table counts, not only the one before: A, B, A
+        between = lambda t: table(t, '0000000000005678')[0]
+        self.refused('serial line [0-9]+: second table with MARK=0000000000001234',
+                     serial=lambda t: other(t) + between(t) + other(t) + t)
+        apart = load_edited(self.tmp.name, serial=lambda t: other(t) + between(t) + t)
+        self.assertEqual([d['mark'] for d in apart['serial']['dumps']], [0x1234, 0x5678, results.END_MARK])
 
     def test_serial_log_must_be_complete_consistent_and_from_this_run(self):
         self.refused('truncated dump', serial=lambda t: t[:t.index('HV:XPROF:END')])
@@ -867,6 +1000,419 @@ class TestHvbenchResults(unittest.TestCase):
                                                 r'faults, calibration included\)$'):
             results.validate(sim / 'hvbench-sim-hv-tsc-calibration.txt', sim / 'hvbench-sim-serial-tsc-calibration.txt',
                              'synthetic')
+
+
+class TestRunIdentity(unittest.TestCase):
+    """What names a run: worked by hand on bytes built here, not read back from the tool."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'guest.log'
+        # the fixture's control run without its banner, with the CR LF line ends hvbench writes
+        self.run = NOHV.read_text(encoding='utf-8').split('\n', 1)[1].replace('\n', '\r\n').encode('utf-8')
+        self.assertTrue(self.run.startswith(b'HVBENCH_RUN ') and self.run.endswith(b'\r\n'))
+        self.assertIn(b'HVBENCH_END ', self.run.splitlines()[-1])
+
+    def identity(self, raw, arm='nohv', index=None):
+        self.path.write_bytes(raw)
+        return results.run_identity(self.path, arm, index)
+
+    def test_a_run_is_named_by_its_own_lines_and_not_by_the_file_that_grows(self):
+        first, lines = self.run, self.run.count(b'\n')
+        second = first.replace(b'uptime_ms=90000 ', b'uptime_ms=90123 ')  # the next boot appends its run
+        self.assertNotEqual(first, second)
+        raw = b'wrapper: logon\r\n' + first + b'wrapper: next boot\r\n' + second
+        whole = hashlib.sha256(raw).hexdigest()
+        self.assertEqual(self.identity(raw, index=0),
+                         dict(arm='nohv', guest_log_sha256=whole, runs_in_log=2, run_index=0, first_line=2,
+                              run_sha256=hashlib.sha256(first).hexdigest()))
+        self.assertEqual(self.identity(raw, index=1),
+                         dict(arm='nohv', guest_log_sha256=whole, runs_in_log=2, run_index=1, first_line=lines + 3,
+                              run_sha256=hashlib.sha256(second).hexdigest()))
+        # a third run is appended: the file's hash changes, the second run's own does not
+        grown = self.identity(raw + first.replace(b'uptime_ms=90000 ', b'uptime_ms=95000 '), index=1)
+        self.assertEqual((grown['run_sha256'], grown['runs_in_log'], grown['first_line']),
+                         (hashlib.sha256(second).hexdigest(), 3, lines + 3))
+        self.assertNotEqual(grown['guest_log_sha256'], whole)
+        for refusal, index in (('2 runs of arm=nohv: choose one with an index', None), ('index 2 out of range', 2)):
+            with self.assertRaisesRegex(ValueError, refusal):
+                self.identity(raw, index=index)
+        with self.assertRaisesRegex(ValueError, 'no arm=hv run in the log'):
+            self.identity(raw, arm='hv')
+
+    def test_the_run_bytes_are_the_stored_bytes_of_the_lines_the_parser_numbered(self):
+        run = self.run
+        digest = lambda raw: hashlib.sha256(raw).hexdigest()
+        # a wrapper's line inside the run, with a byte that is not UTF-8, is hashed as stored
+        inside = run.replace(b'HVBENCH_END', b'wrapper \xff inside\r\nHVBENCH_END')
+        self.assertEqual(self.identity(inside)['run_sha256'], digest(inside))
+        # no terminator after the END record: the run ends where the file ends
+        self.assertEqual(self.identity(run[:-2])['run_sha256'], digest(run[:-2]))
+        # LF line ends are other bytes and another hash; the lines are the same lines
+        unix = run.replace(b'\r\n', b'\n')
+        self.assertEqual((self.identity(unix)['run_sha256'], self.identity(unix)['first_line']), (digest(unix), 1))
+        self.assertNotEqual(digest(unix), digest(run))
+        # a form feed ends a line of text: the parser numbers the run from line 3, and line 3 is where its bytes start
+        paged = self.identity(b'wrapper\x0cpage\r\n' + run)
+        self.assertEqual((paged['first_line'], paged['run_sha256']), (3, digest(run)))
+        # text before and after the run is not part of it
+        self.assertEqual(self.identity(b'before\r\n' + run + b'after\r\n')['run_sha256'], digest(run))
+
+    def test_a_pass_log_holds_both_arms_and_the_index_counts_the_runs_of_one(self):
+        hv_log = TIMING_HV.read_bytes()
+        raw = hv_log + NOHV.read_bytes()  # the armed line ran once more in the boot without the hypervisor
+        hv, nohv = self.identity(raw, 'hv'), self.identity(raw, 'nohv')
+        self.assertEqual((hv['runs_in_log'], hv['run_index'], hv['first_line']), (2, 0, 2))  # line 1 is the banner
+        self.assertEqual((nohv['runs_in_log'], nohv['run_index'], nohv['first_line']), (2, 0, hv_log.count(b'\n') + 2))
+        self.assertEqual(hv['run_sha256'], hashlib.sha256(hv_log.split(b'\n', 1)[1]).hexdigest())
+        self.assertNotIn('rev', hv)  # the first record format prints none
+        self.assertEqual(results.run_identity(COHORT_NOHV[0], 'nohv')['rev'], synthetic_hvbench.REV)
+
+    def test_manifest_and_validation_summary_name_the_run_and_hold_no_path(self):
+        expected = dict(arm='hv', guest_log_sha256=hashlib.sha256(TIMING_HV.read_bytes()).hexdigest(), runs_in_log=1,
+                        run_index=0, first_line=2,
+                        run_sha256=hashlib.sha256(TIMING_HV.read_bytes().split(b'\n', 1)[1]).hexdigest(),
+                        serial_sha256=hashlib.sha256(TIMING_SERIAL.read_bytes()).hexdigest(), config_lines=[])
+        summary = results.validate(TIMING_HV, TIMING_SERIAL, 'synthetic')['summary']
+        self.assertEqual((summary['identity'], summary['provenance']), (expected, 'not recorded'))
+        self.assertEqual((summary['hv_log_sha256'], summary['serial_sha256']),  # the two keys the summary had before
+                         (expected['guest_log_sha256'], expected['serial_sha256']))
+        self.assertNotIn(FIXTURES.name, json.dumps(summary))
+        manifest = results.write_outputs(results.load(TIMING_HV, NOHV, TIMING_SERIAL, 'synthetic'), self.tmp.name)
+        self.assertEqual(manifest['runs']['hv'][0]['identity'], expected)
+        control = manifest['runs']['nohv'][0]['identity']
+        self.assertEqual(control, dict(arm='nohv', guest_log_sha256=hashlib.sha256(NOHV.read_bytes()).hexdigest(),
+                                       runs_in_log=1, run_index=0, first_line=2,
+                                       run_sha256=hashlib.sha256(NOHV.read_bytes().split(b'\n', 1)[1]).hexdigest()))
+        self.assertIsNone(manifest['provenance'])
+        self.assertIn('"provenance": null', (Path(self.tmp.name) / 'manifest.timing-pass.json').read_text(encoding='utf-8'))
+        self.assertNotIn(FIXTURES.name, json.dumps([run['identity'] for run in manifest['runs']['hv'] + manifest['runs']['nohv']]))
+        # records of today's format: the serial log's configuration line and the program revision are part of it
+        cohort = results.write_outputs(results.load_cohort(COHORT_HV, COHORT_NOHV, 'synthetic'), self.tmp.name)
+        self.assertEqual([run['identity']['config_lines'] for run in cohort['runs']['hv']],
+                         [['HV:CFG:V=0000000000000001:DEBUG=0000000000000000:MASK=0000000000000080:'
+                           'DEF=0000000000000000:OPT=0000000000000002:FIX=0000000000000000:SMP=0000000000000000']] * 3)
+        self.assertEqual({run['identity']['rev'] for run in cohort['runs']['hv'] + cohort['runs']['nohv']},
+                         {synthetic_hvbench.REV})
+        self.assertEqual(len({run['identity']['run_sha256'] for run in cohort['runs']['hv'] + cohort['runs']['nohv']}), 5)
+        self.assertEqual(results.serial_identity(COHORT_TIMING[0][1]),
+                         dict(serial_sha256=hashlib.sha256(COHORT_TIMING[0][1].read_bytes()).hexdigest(),
+                              config_lines=[synthetic_hvbench.config_line('off').strip()]))
+
+
+class TestProvenance(unittest.TestCase):
+    """A provenance file against the runs that were loaded. Records, images and receipts are invented."""
+    command = TestHvbenchResults.command
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / 'out'
+        self.timing = results.load(TIMING_HV, NOHV, TIMING_SERIAL, 'synthetic')
+
+    def pair(self, edit=None, **runs):
+        """The provenance file of the fixture pair; @runs replace the runs it states, @edit changes the object."""
+        given = dict(timing=(TIMING_HV, TIMING_SERIAL), profile=(HV, SERIAL), control=(NOHV,))
+        given.update(runs)
+        return provenance_file(Path(self.tmp.name) / 'provenance.json', edit=edit, **given)
+
+    def refused(self, message, edit=None, **runs):
+        """The timing pair is refused with that file, by @message, and stays without provenance."""
+        with self.assertRaisesRegex(ValueError, message):
+            results.record_provenance([self.pair(edit, **runs)], False, self.timing)
+        self.assertIsNone(self.timing['provenance'])
+
+    @staticmethod
+    def change(role, **fields):
+        return lambda record: record['runs'][role].update(fields)
+
+    def test_a_matching_file_is_embedded_and_says_what_was_compared(self):
+        path = self.pair()
+        stated = json.loads(path.read_text(encoding='utf-8'))
+        pair = ('--nohv-log', NOHV, '--origin', 'synthetic', '--out-dir', self.out, '--provenance', path,
+                '--require-provenance')
+        code, out, err = self.command('--hv-log', TIMING_HV, '--serial', TIMING_SERIAL, *pair)
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out)['provenance'], '1 file(s) checked against the loaded runs')
+        manifest = json.loads((self.out / 'manifest.timing-pass.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest['provenance'], [dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                                       checked=['timing', 'control'], not_loaded=['profile'],
+                                                       file=stated)])
+        for role, arm in (('timing', 'hv'), ('control', 'nohv')):  # the run the manifest names is the run the file states
+            identity = manifest['runs'][arm][0]['identity']
+            self.assertEqual([identity[field] for field in ('guest_log_sha256', 'run_index', 'first_line', 'run_sha256')],
+                             [stated['runs'][role][field] for field in ('guest_log_sha256', 'run_index', 'first_line',
+                                                                        'run_sha256')])
+        self.assertNotIn(Path(self.tmp.name).name, json.dumps(manifest['provenance']))  # the file's own path is not kept
+        # the profile pass of the same pair is checked against the same file's other statement
+        code, _, err = self.command('--hv-log', HV, '--serial', SERIAL, *pair)
+        self.assertEqual((code, err), (0, ''))
+        profile = json.loads((self.out / 'manifest.profile-pass.json').read_text(encoding='utf-8'))
+        self.assertEqual((profile['provenance'][0]['checked'], profile['provenance'][0]['not_loaded']),
+                         (['profile', 'control'], ['timing']))
+        # one pass validated alone
+        code, out, _ = self.command('--hv-log', HV, '--serial', SERIAL, '--origin', 'synthetic', '--provenance', path)
+        summary = json.loads(out)
+        self.assertEqual((code, summary['result'], summary['provenance'][0]['checked'],
+                          summary['provenance'][0]['not_loaded'], summary['provenance'][0]['file']),
+                         (0, 'VALID', ['profile'], ['timing', 'control'], stated))
+        # a statement about the pass that was not loaded is compared with nothing: only its form is checked
+        elsewhere = self.pair(self.change('profile', run_sha256=invented('another run')))
+        self.assertEqual(results.record_provenance([elsewhere], True, self.timing)[0]['checked'], ['timing', 'control'])
+
+    def test_a_role_that_did_not_run_is_null_and_a_loaded_role_is_not(self):
+        # the profile pass of this pair was not run: the file says so, and the timing pair is what it states
+        entry = results.record_provenance([self.pair(profile=None)], True, self.timing)[0]
+        self.assertEqual((entry['checked'], entry['not_loaded'], entry['file']['runs']['profile']),
+                         (['timing', 'control'], ['profile'], None))
+        self.timing['provenance'] = None
+        self.refused('provenance 1: timing is null but a timing run is loaded', timing=None)
+        self.refused('provenance 1: control is null but a control run is loaded', control=None)
+        self.refused('provenance 1: runs states no run: timing, profile and control are all null',
+                     timing=None, profile=None, control=None)
+        # the restore is stated whichever roles ran: the file is written after it
+        self.refused('provenance 1: the file must hold exactly the keys', lambda record: record.pop('restore'),
+                     profile=None)
+        self.refused('provenance 1: shutdown after the restore is not confirmed',
+                     lambda record: record['restore'].update(shutdown_confirmed=False), profile=None)
+        # one pass validated after the pair is complete: its own role must be there, the others need not
+        alone = provenance_file(Path(self.tmp.name) / 'alone.json', profile=(HV, SERIAL))
+        self.assertEqual(results.validate(HV, SERIAL, 'synthetic', provenance=[alone])['provenance'][0]['checked'],
+                         ['profile'])
+        with self.assertRaisesRegex(ValueError, 'provenance 1: timing is null but a timing run is loaded'):
+            results.validate(TIMING_HV, TIMING_SERIAL, 'synthetic', provenance=[alone])
+
+    def test_a_pass_whose_profile_was_unavailable_is_neither_a_timing_nor_a_profile_run(self):
+        # the fixture's timing pass as hvbench reports it when slot 33 refused the probe (one more wire request)
+        probe = synthetic_hvbench.receipt(synthetic_hvbench.wire_pack(33, 2), 0xfffffffffffffe00, 0x4856523352454a54)
+        hv, serial = Path(self.tmp.name) / 'unavailable-hv.txt', Path(self.tmp.name) / 'unavailable-serial.txt'
+        hv.write_text(TIMING_HV.read_text(encoding='utf-8').replace('profile=off', 'profile=unavailable')
+                      .replace('wire_requests=4', 'wire_requests=5'), encoding='utf-8', newline='')
+        serial.write_text(TIMING_SERIAL.read_text(encoding='utf-8').replace(
+            'HV:WIRE:RCX=8000002000000000', probe + 'HV:WIRE:RCX=8000002000000000'), encoding='utf-8', newline='')
+        self.assertEqual(results.validate(hv, serial, 'synthetic')['summary']['hv_profile'], 'unavailable')
+        refusal = 'provenance 1: the loaded pass has profile=unavailable and is neither a timing nor a profile run'
+        for role in ('timing', 'profile'):  # whichever role the file gives it
+            path = provenance_file(Path(self.tmp.name) / 'unavailable.json', control=(NOHV,), **{role: (hv, serial)})
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, refusal):
+                results.validate(hv, serial, 'synthetic', provenance=[path])
+            data = results.load(hv, NOHV, serial, 'synthetic')
+            with self.subTest(role=role, tool='pair'), self.assertRaisesRegex(ValueError, refusal):
+                results.record_provenance([path], False, data)
+            self.assertIsNone(data['provenance'])
+        with self.assertRaisesRegex(ValueError, 'provenance is required'):
+            results.validate(hv, serial, 'synthetic', require_provenance=True)
+
+    def test_without_a_file_the_result_says_not_recorded_and_can_be_required(self):
+        one = ('--hv-log', TIMING_HV, '--serial', TIMING_SERIAL, '--origin', 'synthetic')
+        code, out, _ = self.command(*one)
+        self.assertEqual((code, json.loads(out)['provenance']), (0, 'not recorded'))
+        code, out, err = self.command(*one, '--require-provenance')
+        self.assertEqual((code, out), (3, ''))
+        self.assertRegex(err, r'REFUSED: provenance is required \(--require-provenance\) and no --provenance file is given')
+        pair = one + ('--nohv-log', NOHV, '--out-dir', self.out)
+        code, out, _ = self.command(*pair)
+        self.assertEqual((code, json.loads(out)['provenance']), (0, 'not recorded'))
+        self.assertIn('"provenance": null', (self.out / 'manifest.timing-pass.json').read_text(encoding='utf-8'))
+        shutil.rmtree(self.out)
+        code, out, err = self.command(*pair, '--require-provenance')
+        self.assertEqual((code, out), (3, ''))
+        self.assertRegex(err, 'REFUSED: provenance is required')
+        self.assertFalse(self.out.exists())  # refused before anything is written
+        code, _, err = self.command(*pair, '--provenance', Path(self.tmp.name) / 'absent.json')
+        self.assertEqual(code, 3)
+        self.assertRegex(err, 'REFUSED: cannot read an input or write an output: .*absent.json')
+        code, _, err = self.command(*pair, '--provenance', self.pair(self.change('timing', run_index=1)))
+        self.assertEqual(code, 3)
+        self.assertRegex(err, r'REFUSED: provenance 1: timing run_index differs from the loaded run \(file 1, loaded 0\)')
+        self.assertFalse(self.out.exists())
+
+    def test_every_statement_about_a_loaded_run_must_be_that_run(self):
+        other = invented('another file')
+        for role in ('timing', 'control'):
+            for field, value in (('guest_log_sha256', other), ('run_index', 1), ('first_line', 3), ('run_sha256', other)):
+                with self.subTest(role=role, field=field):
+                    self.refused(f'provenance 1: {role} {field} differs from the loaded run',
+                                 self.change(role, **{field: value}))
+        self.refused('provenance 1: timing serial_sha256 differs from the loaded run',
+                     self.change('timing', serial_sha256=other))
+        # the statements of another boot under this role: the profile boot's log is not the timing boot's
+        self.refused('provenance 1: timing guest_log_sha256 differs from the loaded run', timing=(HV, SERIAL))
+        # the right guest log with the serial log of the other boot
+        self.refused('provenance 1: timing serial_sha256 differs from the loaded run',
+                     self.change('timing', serial_sha256=results.sha256(SERIAL)))
+        with self.assertRaisesRegex(ValueError, '2 provenance files for 1 timing runs: one file per pair'):
+            results.record_provenance([self.pair(), self.pair()], False, self.timing)
+
+    def test_config_is_the_one_configuration_line_of_the_serial_log_or_null(self):
+        timing_line, profile_line = (synthetic_hvbench.config_line(p).strip() for p in ('off', 'on'))
+        # the pair fixtures are of images older than the line: null is their statement, a line is not
+        self.refused('provenance 1: timing config differs from the HV:CFG: line of the serial log',
+                     self.change('timing', config=timing_line))
+        hv, serial = COHORT_TIMING[0]
+
+        def validated(edit=None):
+            path = provenance_file(Path(self.tmp.name) / 'config.json', timing=(hv, serial), edit=edit)
+            return results.validate(hv, serial, 'synthetic', provenance=[path], require_provenance=True)
+        valid = validated()
+        self.assertEqual(valid['identity']['config_lines'], [timing_line])
+        self.assertEqual(valid['provenance'][0]['file']['runs']['timing']['config'], timing_line)
+        self.assertIn('MASK=0000000000000000', timing_line)
+        for wrong in (None, profile_line):  # no statement, or the line of the other image of the pair
+            with self.subTest(config=wrong), self.assertRaisesRegex(
+                    ValueError, 'provenance 1: timing config differs from the HV:CFG: line of the serial log'):
+                validated(edit=self.change('timing', config=wrong))
+        # a whole line as an image prints it, for a loaded role and for one that is not loaded: nothing else rides in it
+        for role in ('timing', 'profile'):
+            for text in ('MASK=0000000000000000', 'HV:CFG:', 'HV:CFG:see the notes of the run', timing_line + ' and more',
+                         timing_line.lower(), timing_line[:-1], timing_line + '\n' + profile_line, ' ' + timing_line):
+                with self.subTest(role=role, config=text), self.assertRaisesRegex(
+                        ValueError, f'provenance 1: {role} config is neither an HV:CFG: line nor null'):
+                    path = provenance_file(Path(self.tmp.name) / 'config.json', timing=(hv, serial), profile=COHORT_HV[0],
+                                           edit=self.change(role, config=text))
+                    results.validate(hv, serial, 'synthetic', provenance=[path])
+
+    def test_the_file_must_be_well_formed_whatever_was_loaded(self):
+        other, change = invented('something else'), self.change
+        cases = (
+            ('provenance 1: unsupported provenance version', lambda r: r.update(v=2)),
+            ('unsupported provenance version', lambda r: r.update(v=True)),
+            ('unsupported provenance version', lambda r: r.update(v='1')),
+            ('the file must hold exactly the keys v, record, runs, restore', lambda r: r.update(host='bench')),
+            ('the file must hold exactly the keys', lambda r: r.pop('restore')),
+            ('runs must hold exactly the keys timing, profile, control', lambda r: r['runs'].pop('profile')),
+            ('runs must hold exactly the keys', lambda r: r.update(runs=[])),
+            ('runs.control must hold exactly the keys', change('control', path='x')),
+            ('runs.timing must hold exactly the keys', lambda r: r['runs']['timing'].pop('image_sha256')),
+            ('runs.profile must hold exactly the keys', lambda r: r['runs'].update(profile=[])),
+            ('runs.profile must hold exactly the keys', lambda r: r['runs'].update(profile={})),
+            ('restore must hold exactly the keys', lambda r: r['restore'].pop('receipt_sha256')),
+            ('restore must hold exactly the keys', lambda r: r['restore'].update(host='bench')),
+            ('record must be 1..120 printable ASCII characters without / or', lambda r: r.update(record='D:\\logs\\run')),
+            ('record must be', lambda r: r.update(record='logs/run-7')),
+            ('record must be', lambda r: r.update(record='')),
+            ('record must be', lambda r: r.update(record='x' * 121)),
+            ('record must be', lambda r: r.update(record='line\nbreak')),
+            ('record must be', lambda r: r.update(record=249)),
+            ('profile outcome must be', change('profile', outcome=None)),
+            ('control outcome must be', change('control', outcome='see ..\\receipts')),
+            ("timing arm is 'nohv', a timing run has arm 'hv'", change('timing', arm='nohv')),
+            ("profile arm is 'nohv'", change('profile', arm='nohv')),
+            ("control arm is 'hv', a control run has arm 'nohv'", change('control', arm='hv')),
+            ('timing image_sha256 is not a SHA-256', change('timing', image_sha256=None)),
+            ('timing image_sha256 is not a SHA-256', change('timing', image_sha256=other.upper())),
+            ('timing image_sha256 is not a SHA-256', change('timing', image_sha256=other + '0')),
+            ('profile serial_sha256 is not a SHA-256', change('profile', serial_sha256=None)),
+            ('control boot_receipt_sha256 is not a SHA-256', change('control', boot_receipt_sha256=other[:40])),
+            ('control guest_log_sha256 is not a SHA-256', change('control', guest_log_sha256=7)),
+            ('timing run_sha256 is not a SHA-256', change('timing', run_sha256='')),
+            ('control names a serial log, an image or a configuration', change('control', image_sha256=other)),
+            ('control names a serial log, an image or a configuration', change('control', serial_sha256=other)),
+            ('control names a serial log, an image or a configuration', change('control', config='HV:CFG:V=1')),
+            ('profile config is neither an HV:CFG: line nor null', change('profile', config='')),
+            ('control run_index or first_line is not a line or run number', change('control', first_line=0)),
+            ('timing run_index or first_line is not a line or run number', change('timing', run_index=-1)),
+            ('timing run_index or first_line', change('timing', run_index=False)),
+            ('profile run_index or first_line', change('profile', first_line='2')),
+            ('restore receipt_sha256 is not a SHA-256', lambda r: r['restore'].update(receipt_sha256=None)),
+        )
+        for message, edit in cases:
+            with self.subTest(message=message):
+                self.refused(message, edit)
+        valid = self.pair().read_bytes()
+        raw = Path(self.tmp.name) / 'raw.json'
+        for message, content in (('provenance 1: not a UTF-8 JSON file', valid[:-1]),
+                                 ('provenance 1: not a UTF-8 JSON file', b'\xff\xfe' + valid),
+                                 ('provenance 1: a key is given twice', valid.rstrip()[:-1] + b', "v": 1}'),
+                                 ('provenance 1: a key is given twice',
+                                  valid.replace(b'"command_exit": 0', b'"command_exit": 1, "command_exit": 0')),
+                                 ('the file must hold exactly the keys', b'[]')):
+            raw.write_bytes(content)
+            with self.subTest(message=message, content=content[-24:]), self.assertRaisesRegex(ValueError, message):
+                results.record_provenance([raw], False, self.timing)
+        self.assertIn(b'"command_exit": 0', valid)
+
+    def test_the_restore_must_be_acknowledged_exit_zero_and_shut_down(self):
+        def restore(**fields):
+            return lambda record: record['restore'].update(fields)
+        for text in ('ARMED receipt-original.cmd ', 'armed receipt-original.cmd', 'ARMED', 'ARMED receipt-original.cmd\n',
+                     'ARMED receipt-original.cmd ARMED receipt-original.cmd', None):
+            with self.subTest(acknowledged=text):
+                self.refused("provenance 1: restore is not acknowledged with exactly 'ARMED receipt-original.cmd'",
+                             restore(acknowledged=text))
+        for code in (1, -1, False, '0', None, 0.0):
+            with self.subTest(command_exit=code):
+                self.refused('provenance 1: restore command exit is not 0', restore(command_exit=code))
+        for value in (False, 1, 'true', None):
+            with self.subTest(shutdown_confirmed=value):
+                self.refused('provenance 1: shutdown after the restore is not confirmed', restore(shutdown_confirmed=value))
+
+    def test_a_cohort_takes_one_file_per_pair_in_the_order_of_its_logs(self):
+        controls, files = cohort_with_provenance(self.tmp.name)
+        arguments = ['--origin', 'synthetic', '--out-dir', self.out, '--require-provenance']
+        for (hv, serial), control, path in zip(COHORT_TIMING, controls, files):
+            arguments += ['--hv-log', hv, '--serial', serial, '--nohv-log', control, '--provenance', path]
+        code, out, err = self.command(*arguments)
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out)['provenance'], '3 file(s) checked against the loaded runs')
+        manifest = json.loads((self.out / 'manifest.timing-pass.json').read_text(encoding='utf-8'))
+        self.assertEqual([entry['sha256'] for entry in manifest['provenance']], [results.sha256(path) for path in files])
+        self.assertEqual({tuple(entry['checked']) for entry in manifest['provenance']}, {('timing', 'control')})
+        line = synthetic_hvbench.config_line('off').strip()
+        self.assertEqual([entry['file']['runs']['timing']['config'] for entry in manifest['provenance']], [line] * 3)
+        for n, entry in enumerate(manifest['provenance']):  # the n-th file states the n-th run of each arm
+            self.assertEqual(entry['file']['runs']['timing']['run_sha256'], manifest['runs']['hv'][n]['identity']['run_sha256'])
+            self.assertEqual(entry['file']['runs']['control']['run_sha256'],
+                             manifest['runs']['nohv'][n]['identity']['run_sha256'])
+        data = results.load_cohort(COHORT_TIMING, controls, 'synthetic')
+        # the files of two pairs exchanged: each states another boot's runs
+        with self.assertRaisesRegex(ValueError, 'provenance 1: timing guest_log_sha256 differs from the loaded run'):
+            results.record_provenance([files[1], files[0], files[2]], False, data)
+        with self.assertRaisesRegex(ValueError, '2 provenance files for 3 timing runs: one file per pair'):
+            results.record_provenance(files[:2], False, data)
+        # arms of different sizes are not whole pairs
+        unequal = results.load_cohort(COHORT_TIMING, COHORT_NOHV, 'synthetic')
+        with self.assertRaisesRegex(ValueError, '3 provenance files for 2 control runs: one file per pair'):
+            results.record_provenance(files, False, unequal)
+        self.assertIsNone(data['provenance'])
+        # the profile cohort of the same pairs: the same files, their other statement
+        profile = results.load_cohort(COHORT_HV, controls, 'synthetic')
+        self.assertEqual([entry['checked'] for entry in results.record_provenance(files, True, profile)],
+                         [['profile', 'control']] * 3)
+        self.assertEqual(profile['provenance'][2]['file']['runs']['profile']['config'],
+                         synthetic_hvbench.config_line('on').strip())
+
+    def test_a_file_that_names_the_second_of_two_appended_runs_needs_the_index_of_that_run(self):
+        # the control log of two boots: the fixture's run, then a run that began later
+        text = NOHV.read_text(encoding='utf-8')
+        appended = Path(self.tmp.name) / 'nohv-two-runs.txt'
+        appended.write_text(text + text.split('\n', 1)[1].replace('uptime_ms=90000 ', 'uptime_ms=97000 '),
+                            encoding='utf-8', newline='')
+        path = self.pair(control=(appended, 1))
+        stated = json.loads(path.read_text(encoding='utf-8'))['runs']['control']
+        self.assertEqual((stated['run_index'], stated['first_line']), (1, text.count('\n') + 1))
+        arguments = ('--hv-log', TIMING_HV, '--serial', TIMING_SERIAL, '--nohv-log', appended, '--origin', 'synthetic',
+                     '--out-dir', self.out, '--provenance', path)
+        code, _, err = self.command(*arguments, '--nohv-index', '1')
+        self.assertEqual((code, err), (0, ''))
+        manifest = json.loads((self.out / 'manifest.timing-pass.json').read_text(encoding='utf-8'))
+        identity = manifest['runs']['nohv'][0]['identity']
+        self.assertEqual((identity['run_index'], identity['runs_in_log'], identity['first_line'], identity['run_sha256']),
+                         (1, 2, stated['first_line'], stated['run_sha256']))
+        shutil.rmtree(self.out)
+        code, out, err = self.command(*arguments, '--nohv-index', '0')  # a valid run of the same file, and not the one named
+        self.assertEqual((code, out), (3, ''))
+        self.assertRegex(err, r'REFUSED: provenance 1: control run_index differs from the loaded run \(file 1, loaded 0\)')
+        self.assertFalse(self.out.exists())
+        code, _, err = self.command(*arguments)  # and without an index the tool does not choose for the file
+        self.assertEqual(code, 3)
+        self.assertRegex(err, 'REFUSED: 2 runs of arm=nohv: choose one with an index')
+        # the first run stated with the second run's line: the hash of the file alone would have passed
+        mixed = self.pair(self.change('control', run_index=0), control=(appended, 1))
+        code, _, err = self.command(*arguments[:-1], mixed, '--nohv-index', '0')
+        self.assertEqual(code, 3)
+        self.assertRegex(err, 'REFUSED: provenance 1: control first_line differs from the loaded run')
 
 
 if __name__ == '__main__':
