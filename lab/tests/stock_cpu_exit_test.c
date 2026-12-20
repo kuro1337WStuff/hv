@@ -232,7 +232,8 @@ int main(void)
 
     /* RDTSC writes EDX:EAX whole. */
     FIELD(UINT64,Rax)=upper; regs[2]=upper; stopped(0x6e,0,2);
-    CHECK(stock_exit_rdtsc(vmcb,regs,UINT64_C(0x123456789abcdef0)).outcome==StockOutcomeAdvance &&
+    static const StockMsrBank reset_bank={0};
+    CHECK(stock_exit_rdtsc(vmcb,regs,&reset_bank,UINT64_C(0x123456789abcdef0)).outcome==StockOutcomeAdvance &&
           FIELD(UINT64,Rax)==0x9abcdef0u && regs[2]==0x12345678u);
 
     /* Exception intercepts re-inject the same vector at the saved RIP, with
