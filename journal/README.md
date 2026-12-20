@@ -12,6 +12,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **[261 · Guest frame copied to the outer display at 60 Hz](trials/261.md) — #441 at `b2bedb9`.** One pair against the five boots of the parent in 249: rows made of exits took about 40 % less time, rows without exits did not move, the row's own exits per operation unchanged. The profile boot started the benchmark late with three times the usual exits; its whole-run totals are not comparable and the cause is not established.
 
+**[259 · LFENCE; RDTSC comparison, ten pairs per build](trials/259.md) — #424 and #430.** `rdtsc_lfence` under the hypervisor took 5,028 ns per op on the original build and 4,611 on the patched, lower in all ten adjacent pairs. By the rule fixed before the second half the patched build is faster; the rows that should not move are unresolved. Every pair is kept.
+
 **[258 · LFENCE; RDTSC, original build 10/10](trials/258.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
 
 **[257 · LFENCE; RDTSC, patched build 9/10](trials/257.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
