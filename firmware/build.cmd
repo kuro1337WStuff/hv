@@ -416,11 +416,11 @@ rem                   the interrupt-shadow blob (EfStiStart), nested page
 rem                   faults of the lazy page owners inside an STI shadow.
 rem   clock-fault     a negative benchmark image, not a board to measure: the
 rem                   board is unchanged and starts at the reset vector, but
-rem                   a guest that reads the TSC in a tight loop gets one
-rem                   value below the one before it, once for every 4096
-rem                   RDTSC exits in a row from one RIP (stock_clock_fault.h,
-rem                   HV_FAULT_CLOCK=1). The first four are logged as
-rem                   HV:FAULT:TSC lines.
+rem                   a guest that reads the TSC in a tight user-mode loop
+rem                   gets one value below the one before it, once for every
+rem                   64 RDTSC exits in a row from one RIP
+rem                   (stock_clock_fault.h, HV_FAULT_CLOCK=1). The first four
+rem                   are logged as HV:FAULT:TSC lines.
 rem smp is per-processor bring-up (stock_smp.h, HV_STOCK_SMP=1), not an output
 rem component; environment HV_STOCK_SMP=1 is +smp. A fixture guest is written
 rem for one processor: the combination is refused. The clock fault counts the

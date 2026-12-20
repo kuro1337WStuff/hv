@@ -418,7 +418,8 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
  *              true guest TSC of this exit, upper half clear. RIP is still
  *              that of the intercepted RDTSC: the dispatcher advances it
  *              after the handler returns. It is the guest's RIP as the VMCB
- *              holds it, not a linear address.
+ *              holds it, not a linear address; the rule takes a value in
+ *              the kernel half of the address space as not the benchmark's.
  * @param frame the guest's other registers; RDX holds the high half of
  *              the true value, upper half clear.
  * Precondition: stock_wire_stats.exits was incremented once for this exit

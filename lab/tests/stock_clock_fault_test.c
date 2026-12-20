@@ -7,8 +7,11 @@
 #include "../../firmware/stock_clock_fault.h"
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
-enum { Streak=4096, Back=1000 }; /* stated here, not taken from the header */
-static const uint64_t Rip=UINT64_C(0x140001000), Other=UINT64_C(0x140001002);
+enum { Streak=64, Back=1000 }; /* stated here, not taken from the header */
+/* Two instructions of a user-mode program, the highest user-mode page, and
+ * kernel-half addresses: a typical one and the lowest canonical one. */
+static const uint64_t Rip=UINT64_C(0x140001000), Other=UINT64_C(0x140001002), UserTop=UINT64_C(0x00007ffffffff000);
+static const uint64_t Kernel=UINT64_C(0xfffff80000001000), KernelLow=UINT64_C(0xffff800000000000);
 
 /* A true clock that the rule cannot produce by accident: it starts high and
  * every exit is 137 ticks after the one before it. */
@@ -31,7 +34,7 @@ int main(void)
 {
     CHECK(STOCK_CLOCK_FAULT_STREAK==Streak && STOCK_CLOCK_FAULT_BACK==Back);
 
-    /* No fault in 4095 consecutive exits at one RIP; the 4096th is exactly
+    /* No fault in 63 consecutive exits at one RIP; the 64th is exactly
      * 1000 ticks below the value handed out before it. The numbering starts
      * at 1, as the run loop's does, and at any other number alike. */
     for (uint64_t first=1; first<=UINT64_C(900001); first+=UINT64_C(900000)) {
@@ -46,7 +49,7 @@ int main(void)
         ++seq;
         const uint64_t after=rd(&f,seq,Rip);
         CHECK(after==true_tsc(seq) && after>faulted && f.injected==1);
-        /* It repeats: 4095 more true values, counting the one above, then the
+        /* It repeats: 63 more true values, counting the one above, then the
          * next fault, again 1000 below its predecessor; and a third time. */
         ++seq;
         for (unsigned round=2; round<=3; ++round) {
@@ -95,7 +98,37 @@ int main(void)
         CHECK(rd(&f,seq,Other)==true_tsc(seq-1)-Back && f.injected==1);
     }
 
-    /* `injected` counts the faults of a long loop: one per 4096 exits. */
+    /* Only user-mode loops count. A loop in the kernel half of the address
+     * space never gets a fault, however long, and does not open a streak:
+     * the user-mode loop after it needs all 64 exits. */
+    {
+        StockClockFault f={0};
+        uint64_t seq=1;
+        CHECK(run(&f,&seq,Kernel,Streak)==0 && f.injected==0);
+        CHECK(run(&f,&seq,Kernel,10*Streak)==0 && f.injected==0);
+        CHECK(run(&f,&seq,KernelLow,10*Streak)==0 && f.injected==0);
+        CHECK(run(&f,&seq,Rip,Streak-1)==0 && f.injected==0);
+        CHECK(rd(&f,seq,Rip)==true_tsc(seq-1)-Back && f.injected==1);
+    }
+    /* A kernel-half exit in the middle of a user-mode streak restarts it
+     * and gets the true value itself. */
+    for (unsigned at=1; at<Streak; at+=Streak-2) {
+        StockClockFault f={0};
+        uint64_t seq=1;
+        CHECK(run(&f,&seq,Rip,at)==0);
+        CHECK(run(&f,&seq,Kernel,1)==0);
+        CHECK(run(&f,&seq,Rip,Streak-1)==0 && f.injected==0);
+        CHECK(rd(&f,seq,Rip)==true_tsc(seq-1)-Back && f.injected==1);
+    }
+    /* The whole user half counts, up to its last page. */
+    {
+        StockClockFault f={0};
+        uint64_t seq=1;
+        CHECK(run(&f,&seq,UserTop,Streak-1)==0 && f.injected==0);
+        CHECK(rd(&f,seq,UserTop)==true_tsc(seq-1)-Back && f.injected==1);
+    }
+
+    /* `injected` counts the faults of a long loop: one per 64 exits. */
     {
         StockClockFault f={0};
         uint64_t seq=1;
@@ -117,6 +150,6 @@ int main(void)
         CHECK(stock_clock_fault_tsc(&f,Streak,Rip,Back+2)==1 && f.injected==1);
     }
 
-    puts("stock clock fault: PASS (none in 4095 exits; 4096th is 1000 below its predecessor; true value after; a gap or another RIP restarts; repeats; small previous value gives 0)");
+    puts("stock clock fault: PASS (none in 63 exits; 64th is 1000 below its predecessor; true value after; a gap, another RIP or a kernel RIP restarts; no fault at a kernel RIP; repeats; small previous value gives 0)");
     return 0;
 }
