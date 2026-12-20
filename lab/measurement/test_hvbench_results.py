@@ -1100,9 +1100,11 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertEqual(proof['clock_proof']['windows_compared'], proof['measured_rows'])
         self.assertEqual(timing['hv']['run']['clock_proof'], 1)
         # The real hvbench.c with a simulated clock fault, each ending result=FAIL: the refusal names it. The
-        # simulator replaces the assembly loops and computes the backward count itself: the compare in
-        # hvbench.asm is run by no host test, only by a boot of the firmware's clock-fault image (build word
-        # clock-fault, firmware/stock_clock_fault.h).
+        # simulator replaces the assembly loops and computes the backward count itself. The compare in
+        # hvbench.asm executes in every real run; its backward branch is exercised only by a boot of the
+        # firmware's clock-fault image (build word clock-fault, firmware/stock_clock_fault.h), and only in
+        # the rdtsc_lfence loop (the image alters RDTSC; RDTSCP is not offered under the hypervisor). No test
+        # or image feeds a backward sample to the rdtscp loop. QPC faults go through work_qpc's own C compare.
         for case, refusal in (
                 ('tsc-back', r'hv run: row rdtsc_lfence \(index 6\) failed: 1 clock fault\(s\) in its timed batches '
                              r'\(check=0x1\) \[backward 1, early 0, late 0, stalled 0\]; errors=1 \(clock faults'),

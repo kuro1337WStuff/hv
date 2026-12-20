@@ -163,9 +163,14 @@ static UINT64 steal_at, refuse_from, wire_calls, last_count_rcx, accepted_receip
 static UINT64 lose_count_at;  /* wire request from which two slot-32 requests in a row are refused */
 static unsigned lose_counts;
 static UINT64 rdtscp_under_hv; /* RDTSCP executed although the virtual CPU does not offer it (#UD on the bench) */
-/* Clock faults a case injects into the simulated guest clocks (sim_qpc, sim_rdtsc). The simulated sampling
- * loops below replace the assembly loops and count the backward samples themselves, so the compare in
- * lab/guest/hvbench.asm is run by no host test; only a boot of the firmware's clock-fault image runs it.
+/* Clock faults a case injects into the simulated guest clocks (sim_qpc, sim_rdtsc). The simulated
+ * hvb_rdtsc_lfence_loop and hvb_rdtscp_loop below replace the assembly loops and count the backward samples
+ * themselves (hvb_rdtscp_loop only without the simulated hypervisor; under it the row is unsupported and the
+ * loop returns 0). The compare in lab/guest/hvbench.asm executes in every real run; its backward branch is
+ * exercised only by a boot of the firmware's clock-fault image (firmware/stock_clock_fault.h, build word
+ * clock-fault), and only in the rdtsc_lfence loop: that image alters RDTSC values, and RDTSCP is not offered
+ * under the hypervisor. No test or image feeds a backward sample to the rdtscp loop, here or on the bench.
+ * The QPC faults below go through sim_qpc into work_qpc, whose compare is the program's own C code.
  * tsc_back_in_batch  the simulated guest TSC is set back once, so that one sample of the simulated
  *                    rdtsc_lfence loop lies 1000 ticks below its predecessor, in the middle of the
  *                    first timed batch: the first call whose count repeats the previous call's
@@ -312,9 +317,10 @@ UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count)
     }
     return count * (leaf + 6u);
 }
-/* Replaces the assembly loop with the same contract: RAX = samples lower than their predecessor in this
- * call, computed here (no host test runs the compare in hvbench.asm); first_last receives the first and
- * the last sample (count > 0). Under the simulated hypervisor every sample is an RDTSC exit. */
+/* Replaces the assembly loop with its contract, with and without the simulated hypervisor: RAX = samples
+ * lower than their predecessor in this call, computed here, not by the compare in hvbench.asm;
+ * first_last receives the first and the last sample (count > 0). Under the simulated hypervisor every
+ * sample is an RDTSC exit; without it each is LFENCE and the workstation's RDTSC less any injected step. */
 UINT64 hvb_rdtsc_lfence_loop(UINT64 count, UINT64 first_last[2])
 {
     UINT64 i, sample, previous = 0, backward = 0;
@@ -339,6 +345,10 @@ UINT64 hvb_rdtsc_lfence_loop(UINT64 count, UINT64 first_last[2])
     if (edge == 2) { tsc_back_total += 100000u; tsc_edge = 0; }
     return backward;
 }
+/* Replaces the assembly loop. Without the simulated hypervisor it has the loop's contract (backward count
+ * computed here, first and last sample), with the workstation's RDTSCP; no case injects a backward sample.
+ * Under the simulated hypervisor it is never called (the row is unsupported there): it counts the call in
+ * rdtscp_under_hv and returns 0 without writing first_last. */
 UINT64 hvb_rdtscp_loop(UINT64 count, UINT64 first_last[2])
 {
     UINT64 i, sample, previous = 0, backward = 0;
@@ -409,6 +419,49 @@ static unsigned count_of(const char *text, const char *needle)
     for (text = strstr(text, needle); text; text = strstr(text + 1, needle)) ++n;
     return n;
 }
+/* A measured clock row of a log with clock_proof=1 ends with its kind and four fault counts, all 0. */
+static const char clean_clock_row[] =
+    " check_kind=clock clock_backward=0 clock_early=0 clock_late=0 clock_stalled=0\r\n";
+/* The check kind every row must print, written here rather than taken from the program's table; "sampled"
+ * marks the three sampling clock rows, which must also end clean (clean_clock_row). */
+static const char *const row_kinds[][2] = {
+    { "compute_splitmix", "value" }, { "cpuid_leaf0", "value" }, { "cpuid_leaf1", "value" },
+    { "mem_first_touch_4k", "value" }, { "syscall_nt_query_process", "failed_units" },
+    { "qpc_read", "sampled" }, { "rdtsc_lfence", "sampled" }, { "rdtscp", "sampled" },
+    { "syscall_process_id", "failed_units" }, { "current_processor_number", "value" },
+    { "yield_sleep0", "value" }, { "yield_switch_thread", "value" },
+    { "context_switch_same_vp", "failed_units" }, { "timer_arm_cancel", "failed_units" },
+    { "timer_wake_500us", "failed_units" }, { "timer_wake_5ms", "failed_units" },
+    { "tlb_shootdown_protect", "failed_units" }, { "mem_page_touch", "value" },
+    { "mem_bandwidth_read_64mib", "value" }, { "mem_bandwidth_read_256mib", "value" },
+    { "mem_dense_chase_64mib", "value" }, { "mem_dense_chase_256mib", "value" },
+    { "process_spawn", "failed_units" }, { "file_write_unbuffered", "failed_units" },
+    { "file_read_unbuffered", "failed_units" }, { "mem_first_touch_large_page", "value" },
+    { "hypercall_ping", "failed_units" }, { "idle_sleep", "value" }, { "tsc_cross_lp_monotonic", "clock" } };
+/* Checks the current log (log_text, a clean run with clock_proof=1): every one of the table rows is present
+ * in row_kinds' order, every row that is not status=unsupported prints the kind row_kinds gives it, and
+ * check_kind= appears on those rows only. Run over both arms, so that a row unsupported in one is checked
+ * in the other. Returns 0 when all hold, 1 (after printing the failed condition) otherwise. */
+static int row_kinds_hold(unsigned table)
+{
+    char prefix[96], kind[96];
+    const char *line;
+    unsigned k, checked = 0;
+    CHECK(sizeof row_kinds / sizeof row_kinds[0] == table);
+    for (k = 0; k < table; ++k) {
+        snprintf(prefix, sizeof prefix, "HVBENCH v=1 workload=%s index=%u ", row_kinds[k][0], k);
+        line = line_of(prefix);
+        CHECK(line);
+        if (in_line(line, " status=unsupported ")) continue;
+        if (!strcmp(row_kinds[k][1], "sampled")) snprintf(kind, sizeof kind, "%s", clean_clock_row);
+        else snprintf(kind, sizeof kind, " check_kind=%s\r\n", row_kinds[k][1]);
+        CHECK(in_line(line, kind));
+        ++checked;
+    }
+    CHECK(checked == table - count_of(log_text, " status=unsupported ") && count_of(log_text, " check_kind=") == checked);
+    return 0;
+}
+
 /* Accepted slot-32 (exit count) receipts on the simulated serial log. */
 static unsigned count_receipts(void)
 {
@@ -460,8 +513,6 @@ int main(int argc, char **argv)
     const unsigned table = (unsigned)(sizeof workloads / sizeof workloads[0]); /* rows of the benchmark */
     unsigned unsupported_rows, measured;
     char end_line[96], temp_file[MAX_PATH + 24], *slash;
-    static const char clean_clock_row[] =
-        " check_kind=clock clock_backward=0 clock_early=0 clock_late=0 clock_stalled=0\r\n";
     DWORD_PTR process_mask = 0, system_mask = 0;
     int two_processors;
 
@@ -597,38 +648,8 @@ int main(int argc, char **argv)
     CHECK(unsupported_rows == 1u + (line_of("workload=mem_first_touch_large_page index=25 unit=page ratio=0 "
                                             "status=unsupported reason=") != NULL) + !two_processors);
     CHECK(!strstr(log_text, "status=skipped") && count_of(log_text, " errors=0 ") == measured);
-    /* every measured row says what its check value is, as this list (written here, not taken from the
-     * program's table) says it must; the three sampling clock rows end with their four fault counts, 0 */
-    {
-        static const char *const kinds[][2] = {
-            { "compute_splitmix", "value" }, { "cpuid_leaf0", "value" }, { "cpuid_leaf1", "value" },
-            { "mem_first_touch_4k", "value" }, { "syscall_nt_query_process", "failed_units" },
-            { "qpc_read", "sampled" }, { "rdtsc_lfence", "sampled" }, { "rdtscp", "sampled" },
-            { "syscall_process_id", "failed_units" }, { "current_processor_number", "value" },
-            { "yield_sleep0", "value" }, { "yield_switch_thread", "value" },
-            { "context_switch_same_vp", "failed_units" }, { "timer_arm_cancel", "failed_units" },
-            { "timer_wake_500us", "failed_units" }, { "timer_wake_5ms", "failed_units" },
-            { "tlb_shootdown_protect", "failed_units" }, { "mem_page_touch", "value" },
-            { "mem_bandwidth_read_64mib", "value" }, { "mem_bandwidth_read_256mib", "value" },
-            { "mem_dense_chase_64mib", "value" }, { "mem_dense_chase_256mib", "value" },
-            { "process_spawn", "failed_units" }, { "file_write_unbuffered", "failed_units" },
-            { "file_read_unbuffered", "failed_units" }, { "mem_first_touch_large_page", "value" },
-            { "hypercall_ping", "failed_units" }, { "idle_sleep", "value" }, { "tsc_cross_lp_monotonic", "clock" } };
-        char prefix[96], kind[96];
-        unsigned k, checked = 0;
-        CHECK(sizeof kinds / sizeof kinds[0] == table);
-        for (k = 0; k < table; ++k) {
-            snprintf(prefix, sizeof prefix, "HVBENCH v=1 workload=%s index=%u ", kinds[k][0], k);
-            line = line_of(prefix);
-            CHECK(line);
-            if (in_line(line, " status=unsupported ")) continue;
-            if (!strcmp(kinds[k][1], "sampled")) snprintf(kind, sizeof kind, "%s", clean_clock_row);
-            else snprintf(kind, sizeof kind, " check_kind=%s\r\n", kinds[k][1]);
-            CHECK(in_line(line, kind));
-            ++checked;
-        }
-        CHECK(checked == measured && count_of(log_text, " check_kind=") == measured);
-    }
+    /* every measured row says what its check value is, as row_kinds says it must */
+    CHECK(row_kinds_hold(table) == 0 && count_of(log_text, " check_kind=") == measured);
     CHECK(in_line(line_of("HVBENCH v=1 workload=rdtsc_lfence "), " check=0x0 errors=0 "));
     /* the cross-processor row: two processors hand RDTSC and QPC back and forth without a violation */
     CHECK(two_processors ? in_line(line_of("HVBENCH v=1 workload=tsc_cross_lp_monotonic index=28 unit=roundtrip "
@@ -952,6 +973,9 @@ int main(int argc, char **argv)
     snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=PASS arm=nohv profile=off workloads=%u ", table);
     CHECK(line_of(end_line));
     CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == table && !strstr(log_text, "HVBENCH_X") && serial_len == 0);
+    /* the kinds again, now for the rows the hypervisor arm leaves unsupported: rdtscp where this
+     * workstation offers RDTSCP (its kind and its four fault counts are asserted only here) */
+    CHECK(row_kinds_hold(table) == 0);
     /* the three sampling clock rows (RDTSCP where this workstation offers it) without a fault, a
      * clean harness chain, no window and so no reference comparison */
     CHECK(count_of(log_text, clean_clock_row) == 2u + !line_of("workload=rdtscp index=7 unit=op ratio=1 status="));

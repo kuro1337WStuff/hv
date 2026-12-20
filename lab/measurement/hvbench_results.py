@@ -468,8 +468,9 @@ def row_states(run, other=None):
       not_measured  absent because the run did not attempt it: a run made with --only goes through
                     one row (END workloads <= 1 and equal to the rows its log holds). Such a log is
                     refused. A log without rows= in its header (the first eight-row format) names no
-                    absent row unless its END line counts more rows than it holds, so an --only log of
-                    that format is the one that validates.
+                    absent row unless its END line counts more rows than it holds or the other arm's
+                    log holds them, so an --only log of that format validates on its own (single-log
+                    validation), not in a pair with a full other arm.
     workload is None for an absent row whose name no log gives (only its index is known)."""
     lines = table_rows(run)
     present = {w['index']: w for w in lines}

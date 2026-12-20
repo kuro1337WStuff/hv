@@ -85,7 +85,8 @@ are descriptive samples, not evidence of a timing difference.
 templates (38 ratio rows and 3 rows without a ratio); a template row that is not in the program is
 listed below with the reason. `--only NAME` runs one row; such a log cannot be validated (its other rows
 are `not_measured`). The one exception is a log without `rows=` in its `HVBENCH_RUN` header (the first
-eight-row format), which names no absent row and so validates with the one row it holds.
+eight-row format), which names no absent row unless the other arm's log holds them, and so validates
+on its own with the one row it holds.
 
 Except for the fixed sleep, each row runs with a doubling unit count until one batch takes
 `--target-ms` (40 ms) or reaches the row's cap; that count is then timed for `--batches` (7) batches.
@@ -110,8 +111,8 @@ included, and a nonzero value fails the run (`result=FAIL`); for `value` rows it
 the timed batches only. Logs printed before `check_kind` existed have no such field: the result tools
 treat the three clock rows as `clock` by name and every other row by its `errors=` alone, so a clock row
 with a nonzero `check` is refused in those logs too, even where they say `result=PASS`. In those logs a
-clock row's `check` covers its timed batches only and its `errors=` is 0 by construction, so a clock
-fault during calibration is not visible there.
+clock row's `check` covers its timed batches only and its `errors=` is 0 or absent (the first format
+prints none) by construction, so a clock fault during calibration is not visible there.
 
 Rows with a ratio (hv time ÷ no-hv time), in the order the program runs them. "Exits" is what the
 profile pass is expected to show above this hypervisor, stated from its intercepts; it is not a
@@ -307,8 +308,12 @@ hypervisor on a guest with several processors. The lab hypervisor runs one virtu
 unsupported in its arm today; the control's result says nothing about the hypervisor.
 
 The host simulator (`lab/tests/hvbench_wire_test.c`) replaces the assembly loops and counts backward
-samples itself: the compares in `hvbench.asm` are run by no host test, only by a boot of the
-firmware's `clock-fault` image.
+samples itself (for `rdtscp` only without the simulated hypervisor, where the row is measured; no case
+feeds it a backward sample). The compares in `hvbench.asm` execute in every real run; their backward
+branch is exercised only by a boot of the firmware's `clock-fault` image (`firmware/stock_clock_fault.h`,
+build word `clock-fault`), and only in the `rdtsc_lfence` loop: that image alters RDTSC values, and
+RDTSCP is not offered under the hypervisor. No test or image feeds a backward sample to the `rdtscp`
+loop. The QPC faults of the simulator go through `work_qpc`, whose compare is the program's own C code.
 
 Choices the templates leave open, made here and recorded in the log where they can differ: buffer sizes
 of 64 MiB where the row name gives none, the 8 MiB file, the 10 s due time of `timer_arm_cancel`, and
@@ -475,7 +480,7 @@ Every row of a run is in one of five states, and only the first two give a clean
 | `unsupported` | `status=unsupported` with its reason (the machine cannot run the row) |
 | `failed` | `status=skipped`, `errors` > 0, or a `clock` or `failed_units` row whose `check` is not 0 |
 | `missing` | absent from the log although the run header counts it (`rows=`), the `HVBENCH_END` line counts more rows than the log holds, or the other arm's log holds it. A log without `rows=` (the first eight-row format) is checked against its END count and the other arm only |
-| `not_measured` | absent because the run did not attempt it: a run made with `--only` goes through one row. Refused; a log without `rows=` names no such row |
+| `not_measured` | absent because the run did not attempt it: a run made with `--only` goes through one row. Refused; a log without `rows=` names no such row, unless the other arm's log holds it (then it is `missing`) |
 
 A refusal names the first row (in table order) that is `failed`, `missing` or `not_measured`, with its
 state; the workloads CSV carries each row's state in its `state` column. The other checks: the guest's first and final
