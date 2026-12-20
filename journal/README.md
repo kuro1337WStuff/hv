@@ -32,7 +32,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **[250 · LFENCE; RDTSC, original build 6/10](trials/250.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
 
-**[249 · LFENCE; RDTSC comparison, five pairs per build](trials/249.md) — #424 and #430.** The patched timing was lower in all five blocks. The planned ten repetitions per build are on hold. Both sets of on/off figures and the individual results are linked in the trial.
+**[249 · LFENCE; RDTSC comparison, five pairs per build](trials/249.md) — #424 and #430.** The patched timing was lower in all five blocks. The ten repetitions per build were completed in [259](trials/259.md). Both sets of on/off figures and the individual results are linked in the trial.
 
 **[248 · LFENCE; RDTSC, original build 5/10](trials/248.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
 
