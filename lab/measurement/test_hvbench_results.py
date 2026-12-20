@@ -1215,7 +1215,8 @@ class TestHvbenchResults(unittest.TestCase):
             ratios = list(csv.DictReader(f))
         self.assertEqual((len(ratios), {r['hv_profile'] for r in ratios}), (7, {'on'}))
 
-    @unittest.skipUnless(SIM_DIR, 'HVBENCH_SIM_DIR not set')
+    @unittest.skipUnless(SIM_DIR, 'HVBENCH_SIM_DIR not set: the logs of the real program come from the '
+                                  'simulator (lab/tests/hvbench_wire_test.c), built on Windows only')
     def test_output_of_the_real_program_parses(self):
         sim = Path(SIM_DIR)
         data = results.load(sim / 'hvbench-sim-hv.txt', sim / 'hvbench-sim-nohv.txt', sim / 'hvbench-sim-serial.txt',

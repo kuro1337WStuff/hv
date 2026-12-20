@@ -835,6 +835,9 @@ python -B -m unittest test_hvbench_results test_hvbench_figures test_cohort
   the workstation's clocks; keep them out of the repository.
 - The Python tests use only `synthetic_hvbench.py` (invented numbers) and, when `HVBENCH_SIM_DIR` is
   set, the simulator logs. `test_hvbench_figures` needs the figure templates named in that file.
+- The tests that read the real program's output run only where the simulator has been built and
+  `HVBENCH_SIM_DIR` names its log directory; elsewhere (the Linux CI job) they are skipped, naming
+  `HVBENCH_SIM_DIR`.
 
 ## Limits
 
