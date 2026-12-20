@@ -25,7 +25,7 @@
  *
  * HV_FAULT_CLOCK (build.cmd word `clock-fault`) is not a component. It is a
  * test fixture that changes what the guest reads: the image hands a guest
- * that reads the TSC in a tight user-mode loop one value below the one
+ * that reads the TSC in a tight loop at CPL 3 one value below the one
  * before it (stock_clock_fault.h). It has no MASK bit and HV_BUILD_DEBUG
  * does not select it: it is 0 unless the build sets it, also with nothing
  * defined. With 0 the image holds no code, no state and no string of it.

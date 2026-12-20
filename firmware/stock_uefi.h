@@ -418,8 +418,9 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
  *              true guest TSC of this exit, upper half clear. RIP is still
  *              that of the intercepted RDTSC: the dispatcher advances it
  *              after the handler returns. It is the guest's RIP as the VMCB
- *              holds it, not a linear address; the rule takes a value in
- *              the kernel half of the address space as not the benchmark's.
+ *              holds it, not a linear address. The privilege level the
+ *              guest ran at is the VMCB's CPL byte, read as
+ *              stock_cpu_insn_gate reads it; the rule counts CPL 3 only.
  * @param frame the guest's other registers; RDX holds the high half of
  *              the true value, upper half clear.
  * Precondition: stock_wire_stats.exits was incremented once for this exit
@@ -431,15 +432,20 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
  * number as 16 hexadecimal digits:
  *   HV:FAULT:TSC:N=<injections so far>:X=<exit number>:RIP=<guest RIP>
  *   :V=<value handed out, guest TSC ticks>:P=<value handed out by the
- *   RDTSC exit before it> */
+ *   RDTSC exit before it>
+ * No host test covers this function: not the read of the two halves, not
+ * the write of both halves on an injection and not the line. The
+ * observation of it is the boot of journal trial 263, whose lines show
+ * `V=` and `P=` 1000 apart with values above 2^32. */
 static void stock_clock_fault_rdtsc(StockRun *run, UINT8 *vmcb, UINT64 frame[14])
 {
     StockClockFault *f=&run->clock_fault;
     volatile UINT64 *rax=stock_cpu_gpr(vmcb,frame,0), *rdx=stock_cpu_gpr(vmcb,frame,2);
     const UINT64 previous=f->last_value, injected=f->injected, rip=FIELD(UINT64,Rip);
+    const UINT8 cpl=FIELD(UINT8,0x4cb);
     UINT64 tsc=*rdx<<32;
     tsc|=*rax;
-    const UINT64 value=stock_clock_fault_tsc(f,stock_wire_stats.exits,rip,tsc);
+    const UINT64 value=stock_clock_fault_tsc(f,stock_wire_stats.exits,cpl,rip,tsc);
     if (f->injected==injected) return;
     *rax=(UINT32)value;
     *rdx=(UINT32)(value>>32);
