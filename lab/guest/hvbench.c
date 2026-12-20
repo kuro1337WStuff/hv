@@ -54,7 +54,10 @@
  *                 workload table, windows = RtlGetVersion major.minor.build,
  *                 mem_mb = physical memory, timer = kind of the timer rows,
  *                 clock_proof=1: this program records the clock checks
- *                 below (the result tools then require every field of them)
+ *                 below (the result tools then require every field of them),
+ *                 lfence_serializing / tsc_invariant = CPUID Fn8000_0021_EAX[2]
+ *                 / Fn8000_0007_EDX[8] as 1 or 0, unknown where the
+ *                 processor does not list that leaf (cpuid_flag())
  *   HVBENCH       one per workload: units, qpc_ticks, qpc_hz, qpc_ns,
  *                 tsc_cycles, per-unit p50/min/max over the batches,
  *                 check = sum of the timed batches' check values (see each
@@ -78,13 +81,17 @@
  *                 and not in total_exits; tiling=ok means host + guest +
  *                 serial + fast cycles equal tsc_elapsed
  *                 A delta window with status=ok also carries the guest's
- *                 own clocks around its two requests (reference_check()):
+ *                 own clocks around its two requests (reference_bound()):
  *                 guest_qpc_span (QPC before the MARK to QPC after the
  *                 LATCH_DELTA), guest_qpc_mark / guest_qpc_latch (QPC
  *                 across each request), guest_tsc_span (RDTSC, same outer
  *                 bracket), guest_tsc_inner (RDTSC after the MARK to RDTSC
  *                 before the LATCH_DELTA), tsc_per_ref = guest_tsc_span /
- *                 ref_100ns and ref_check = ok, slow or fast
+ *                 ref_100ns, ref_check = ok, slow or fast, and the slack the
+ *                 bound allowed (ref_slack_ns, ref_slack_frac of the
+ *                 reference span). __at_end__ also carries the same
+ *                 comparison over the whole run between the LATCH_TOTAL
+ *                 requests of __at_start__ and __at_end__ (run_*)
  *   HVBENCH_XEXIT one per EXITCODE with exits in that window
  *   HVBENCH_END   result; clock_reads = QPC and RDTSC reads of the harness
  *                 itself, qpc_backward / tsc_backward = those lower than
@@ -117,9 +124,11 @@
  * read of the harness (around every batch, around each window's two requests
  * and around the run) is >= the previous harness read of the same clock; the
  * run's own QPC and TSC spans are > 0. (2) clock rows: the faults above.
- * (3) reference, profile pass only: per delta window the guest's QPC span
- * against the hypervisor's reference span (reference_check()).
- * (4) tsc_cross_lp_monotonic: RDTSC and QPC handed between two processors. */
+ * (3) reference, profile pass only: per delta window and over the whole run
+ * the guest's QPC span against the hypervisor's reference span
+ * (reference_bound()); whether the guest's TSC ran at one rate in all windows
+ * is judged by the result tools only. (4) tsc_cross_lp_monotonic: RDTSC and
+ * QPC handed between the first processor and each other one. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <intrin.h>
@@ -221,12 +230,16 @@ static int wire_op(unsigned slot, UINT64 data, UINT64 rdx, UINT64 r8, UINT64 *ra
 }
 
 /* ---- the harness's own clock reads ----
- * Every QPC and RDTSC read the harness makes (around each batch, each delta
- * window's two requests and the run) goes through harness_qpc() and
- * harness_tsc(). Each read must be >= the previous harness read of the same
- * clock, across batch and row boundaries; a lower one is counted in its
- * chain's backward and fails the run (HVBENCH_END clock_reads, qpc_backward,
- * tsc_backward). */
+ * Every QPC and RDTSC read the harness makes (around each batch, around each
+ * profile window's two requests, around the two whole-run LATCH_TOTAL
+ * requests and around the run) goes through harness_qpc() and harness_tsc().
+ * Each read must be >= the previous harness read of the same clock, across
+ * batch and row boundaries; a lower one is counted in its chain's backward
+ * and fails the run (HVBENCH_END clock_reads, qpc_backward, tsc_backward).
+ * harness_tsc() executes LFENCE before RDTSC, so the read does not execute
+ * before the instructions ahead of it have completed where LFENCE is
+ * dispatch serializing (AMD APM vol. 3, 24594 rev. 3.39, LFENCE p. 221 and
+ * RDTSC p. 443); HVBENCH_RUN records whether it is (lfence_serializing). */
 #ifndef HVB_RDTSC /* the host test substitutes the simulated guest's TSC */
 #define HVB_RDTSC() __rdtsc()
 #endif
@@ -250,31 +263,43 @@ static UINT64 harness_qpc(void)
     QueryPerformanceCounter(&now);
     return chain_read(&g_qpc_chain, (UINT64)now.QuadPart);
 }
-static UINT64 harness_tsc(void) { return chain_read(&g_tsc_chain, HVB_RDTSC()); }
+static UINT64 harness_tsc(void)
+{
+    _mm_lfence();
+    return chain_read(&g_tsc_chain, HVB_RDTSC());
+}
 
 /** Nonzero when at least two ticks of clock @c passed while the other clock @o advanced from
  * @o0 to @o1 (its harness reads around one batch), by a lower bound of @c's rate per tick of @o
  * from the harness reads since the run began: (c_now - c.first - 1) / (o_now - o.first + 1),
- * c_now and o_now being the latest harness reads before the batch. Until @c has shown more than
- * one tick the answer is 0: no claim. Doubles: the products exceed 64 bits on long runs. */
+ * c_now and o_now being the latest harness reads before the batch. This assumes that the ratio
+ * of the two clocks' rates is the same over the run as during the batch (a constant-rate TSC;
+ * HVBENCH_RUN records tsc_invariant). Until @c has shown more than one tick the answer is 0: no
+ * claim. Each difference is taken in 64 bits before it becomes a double; the products exceed 64
+ * bits on long runs. */
 static int lasted_two_ticks(const ClockChain *c, UINT64 c_now, const ClockChain *o, UINT64 o_now, UINT64 o0, UINT64 o1)
 {
-    double c_ticks = (double)c_now - (double)c->first - 1.0, o_ticks = (double)o_now - (double)o->first + 1.0;
-    if (!c->seen || !o->seen || c_ticks < 1.0 || o1 <= o0 + 1) return 0;
-    return ((double)(o1 - o0) - 1.0) * c_ticks >= 2.0 * o_ticks;
+    double c_ticks, o_ticks;
+    if (!c->seen || !o->seen || c_now <= c->first + 1u || o1 <= o0 + 1u) return 0;
+    c_ticks = (double)(c_now - c->first - 1u);
+    o_ticks = (double)(o_now - o->first) + 1.0;
+    return (double)(o1 - o0 - 1u) * c_ticks >= 2.0 * o_ticks;
 }
 
-/** Guest clocks around one delta window, all harness reads: index 0 before its MARK request,
- * 1 after it, 2 before its LATCH_DELTA request, 3 after it. Before a request QPC is read first,
- * after it last, so the QPC brackets contain the RDTSC ones. */
+/** Guest clocks around the requests that open and close one profile window, all harness reads:
+ * index 0 before its MARK request, 1 after it, 2 before its LATCH_DELTA (or LATCH_TOTAL) request,
+ * 3 after it. Before a request QPC is read first, then RDTSC; after it RDTSC first, then QPC, so
+ * each QPC bracket contains the two RDTSC reads of that request and the request itself. */
 typedef struct { UINT64 q[4], t[4]; } WindowClocks;
-static WindowClocks g_window_clocks;
+static WindowClocks g_window_clocks;            /* the current row's delta window */
+static WindowClocks g_total_start, g_total_end; /* the LATCH_TOTAL of __at_start__ and of __at_end__ */
+static UINT64 g_start_ref;                      /* ref_100ns of __at_start__ (since first guest entry) */
 
-/* StockXprofCall transport for slot 33. @context: null, or the WindowClocks whose LATCH_DELTA
- * this read brackets (q[2]/t[2] before the request, t[3]/q[3] after it). */
+/* StockXprofCall transport for slot 33. @context: null, or the WindowClocks whose LATCH_DELTA or
+ * LATCH_TOTAL this read brackets (q[2]/t[2] before the request, t[3]/q[3] after it). */
 static int wire_call(void *context, UINT64 subop, UINT64 rdx, UINT64 r8, UINT64 *rax)
 {
-    WindowClocks *clocks = subop == STOCK_XPROF_OP_LATCH_DELTA ? context : NULL;
+    WindowClocks *clocks = subop == STOCK_XPROF_OP_LATCH_DELTA || subop == STOCK_XPROF_OP_LATCH_TOTAL ? context : NULL;
     int accepted;
     if (clocks) { clocks->q[2] = harness_qpc(); clocks->t[2] = harness_tsc(); }
     accepted = wire_op(HV_WIRE_SLOT_EXIT_PROFILE, subop, rdx, r8, rax, 1);
@@ -284,23 +309,24 @@ static int wire_call(void *context, UINT64 subop, UINT64 rdx, UINT64 r8, UINT64 
 
 enum { REF_OK, REF_SLOW, REF_FAST };
 static const char *const ref_check_names[] = { "ok", "slow", "fast" };
-/** The guest's QPC against the hypervisor's reference clock over one delta window.
- * @ref: the window's REF span (meta STOCK_XPROF_META_REF_ELAPSED, 100 ns units): from the
- * reference sample the run loop takes at the MARK request's #VMEXIT to the one at the
- * LATCH_DELTA request's #VMEXIT. Both samples lie inside the guest's brackets of those requests
- * (WindowClocks), so in seconds
- *   span(q0..q3) >= ref - (one QPC tick + one reference unit)             (reading quantization)
- *   span(q0..q3) <= ref + (q1 - q0) + (q3 - q2) + 3 QPC ticks + 1 reference unit
- * hold for clocks that run at the same rate, whatever lies in the brackets (one RDTSC and one
- * QPC read, the request's CPUID exit with its HV:WIRE receipt line, an interrupt or a thread
- * switch). REF_SLOW: the first is violated (the guest's QPC ran slower than the reference);
- * REF_FAST: the second. Exact in 64-bit integers for windows of minutes. */
-static int reference_check(const WindowClocks *c, UINT64 ref)
+/** The guest's QPC against the hypervisor's reference clock over one interval whose two ends are
+ * wire requests. @ref: the reference span (100 ns units) between the reference samples the run
+ * loop takes at the #VMEXIT of the opening and of the closing request. @span: guest QPC from the
+ * read before the opening request to the read after the closing one; @open, @close: guest QPC
+ * across each request. Both reference samples lie inside those brackets, so in seconds
+ *   span >= ref - (one QPC tick + one reference unit)                       (reading quantization)
+ *   span <= ref + open + close + 3 QPC ticks + 1 reference unit             (*slack_ns = this excess)
+ * hold for clocks that run at the same rate, whatever lies in the brackets: a QPC bracket holds
+ * one QPC read's tail, two RDTSC reads and the request (a CPUID exit with its HV:WIRE receipt
+ * line), and any interrupt or descheduling of the thread there widens the bracket and the bound.
+ * REF_SLOW: the first is violated (the guest's QPC ran slower than the reference); REF_FAST: the
+ * second. Exact in 64-bit integers for intervals of minutes. */
+static int reference_bound(UINT64 span, UINT64 open, UINT64 close, UINT64 ref, double *slack_ns)
 {
     const UINT64 unit_hz = 10000000ull; /* reference units per second */
-    UINT64 span = c->q[3] - c->q[0], mark = c->q[1] - c->q[0], latch = c->q[3] - c->q[2];
+    *slack_ns = (double)(open + close + 3u) * 1e9 / (double)g_qpc_hz + 100.0;
     if (span * unit_hz + unit_hz + g_qpc_hz < ref * g_qpc_hz) return REF_SLOW;
-    if (span * unit_hz > (ref + 1u) * g_qpc_hz + (mark + latch + 3u) * unit_hz) return REF_FAST;
+    if (span * unit_hz > (ref + 1u) * g_qpc_hz + (open + close + 3u) * unit_hz) return REF_FAST;
     return REF_OK;
 }
 
@@ -362,17 +388,20 @@ static __declspec(noinline) UINT64 work_syscall(UINT64 units)
 }
 
 /* check (kind clock) = samples lower than their predecessor; g_samples = first and last sample */
+#ifndef HVB_QPC_SAMPLE /* the host test substitutes the samples of this loop */
+#define HVB_QPC_SAMPLE(now) QueryPerformanceCounter(now)
+#endif
 static __declspec(noinline) UINT64 work_qpc(UINT64 units)
 {
     LARGE_INTEGER now;
     LONGLONG previous;
     UINT64 backward = 0;
     if (!units) return 0;
-    QueryPerformanceCounter(&now);
+    HVB_QPC_SAMPLE(&now);
     previous = now.QuadPart;
     g_samples[0] = (UINT64)previous;
     while (--units) {
-        QueryPerformanceCounter(&now);
+        HVB_QPC_SAMPLE(&now);
         backward += now.QuadPart < previous;
         previous = now.QuadPart;
     }
@@ -843,21 +872,30 @@ static __declspec(noinline) UINT64 work_ping(UINT64 requests)
     return failed;
 }
 
-/* tsc_cross_lp_monotonic: this thread (A) and one helper thread (B), bound to the first two
- * processors of the process affinity mask, hand a token back and forth through one shared
- * word (busy wait). On receiving the token each reads RDTSC and QPC, after an LFENCE so that
- * neither read executes before the load that saw the token, and compares them with the values
- * the other thread read and published just before it handed the token over: a lower value is
- * a cross-processor monotonicity violation. One roundtrip = A -> B -> A, two handovers.
- * check (kind clock) = violations of both threads, both clocks. With fewer than two processors
- * in the mask the row is unsupported (reason=one_processor). */
+/* tsc_cross_lp_monotonic: this thread (A), bound to the first processor of the process affinity
+ * mask, and one helper thread (B) hand a token back and forth through one shared word (busy
+ * wait). B visits every other processor of the mask in turn: after each handover back to A it
+ * binds itself to the next one, so roundtrip n is received by B on the (n mod others)-th other
+ * processor. On receiving the token each reads RDTSC and QPC, after an LFENCE so that neither
+ * read executes before the load that saw the token, and compares them with the values the other
+ * thread read and published just before it handed the token over: a lower value is a
+ * cross-processor monotonicity violation. One roundtrip = A -> B -> A, two handovers.
+ * check (kind clock) = violations of both threads, both clocks. A handover that B does not
+ * return within g_cross_timeout_ms (5 s, as context_switch_same_vp's wait) adds one fault and
+ * stops the row like a failed thread handoff (status=skipped, the run fails). With fewer than
+ * two processors in the mask the row is unsupported (reason=one_processor). Only the first
+ * processor group is used (a DWORD_PTR affinity mask). */
 static struct {
     volatile LONG turn, stop;          /* turn 1: B holds the token; stop: B returns */
     volatile UINT64 tsc, qpc;          /* published by the token's latest holder */
     volatile UINT64 peer_violations;   /* B's count; read by A only while A holds the token */
+    DWORD_PTR others[8u * sizeof(DWORD_PTR)]; /* the other processors of the mask, one bit each */
+    unsigned other_count, next;        /* B's next processor: others[next] */
+    int timed_out;                     /* a handover timed out: the row stops */
 } g_cross;
 static HANDLE g_cross_thread;
 static DWORD_PTR g_cross_old_mask;
+static DWORD g_cross_timeout_ms = 5000; /* the host test shortens it */
 
 /* One reception: read both clocks, count those below the other thread's published values, publish. */
 static void cross_receive(volatile UINT64 *violations)
@@ -871,6 +909,7 @@ static void cross_receive(volatile UINT64 *violations)
     g_cross.tsc = tsc;
     g_cross.qpc = (UINT64)now.QuadPart;
 }
+/* B: receive, hand back, move on to the next other processor. Exit code 1 when it cannot. */
 static DWORD WINAPI cross_peer(LPVOID unused)
 {
     (void)unused;
@@ -881,6 +920,10 @@ static DWORD WINAPI cross_peer(LPVOID unused)
         }
         cross_receive(&g_cross.peer_violations);
         InterlockedExchange(&g_cross.turn, 0);
+        if (g_cross.other_count > 1) {
+            g_cross.next = (g_cross.next + 1) % g_cross.other_count;
+            if (!SetThreadAffinityMask(GetCurrentThread(), g_cross.others[g_cross.next])) return 1;
+        }
     }
 }
 static void teardown_cross(void)
@@ -896,18 +939,26 @@ static void teardown_cross(void)
     if (g_cross_old_mask) SetThreadAffinityMask(GetCurrentThread(), g_cross_old_mask);
     g_cross_thread = NULL; g_cross_old_mask = 0;
 }
+/* Every failure after CreateThread goes through teardown_cross(), which resumes B before it
+ * waits for it to return. */
 static int setup_cross(void)
 {
-    DWORD_PTR process_mask, system_mask, a = 0, b = 0, bit;
+    DWORD_PTR process_mask, system_mask, a = 0, bit;
     if (!GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask)) return SETUP_FAILED;
-    for (bit = 1; bit && !b; bit <<= 1)
-        if (process_mask & bit) { if (a) b = bit; else a = bit; }
-    if (!b) return unsupported("one_processor", 0);
+    g_cross.other_count = 0; g_cross.next = 0;
+    for (bit = 1; bit; bit <<= 1)
+        if (process_mask & bit) {
+            if (!a) a = bit;
+            else g_cross.others[g_cross.other_count++] = bit;
+        }
+    if (!g_cross.other_count) return unsupported("one_processor", 0);
     g_cross.turn = 0; g_cross.stop = 0; g_cross.tsc = 0; g_cross.qpc = 0; g_cross.peer_violations = 0;
+    g_cross.timed_out = 0;
     g_cross_old_mask = SetThreadAffinityMask(GetCurrentThread(), a);
     /* created suspended: B never runs on A's processor */
     if (g_cross_old_mask) g_cross_thread = CreateThread(NULL, 0, cross_peer, NULL, CREATE_SUSPENDED, NULL);
-    if (!g_cross_thread || !SetThreadAffinityMask(g_cross_thread, b) || ResumeThread(g_cross_thread) == (DWORD)-1) {
+    if (!g_cross_thread || !SetThreadAffinityMask(g_cross_thread, g_cross.others[0]) ||
+        ResumeThread(g_cross_thread) == (DWORD)-1) {
         teardown_cross();
         return SETUP_FAILED;
     }
@@ -915,14 +966,21 @@ static int setup_cross(void)
 }
 static __declspec(noinline) UINT64 work_cross(UINT64 roundtrips)
 {
-    UINT64 violations = 0;
+    UINT64 violations = 0, start = GetTickCount64();
     unsigned spins = 0;
     g_cross.peer_violations = 0;
     while (roundtrips--) {
         cross_receive(&violations);
         InterlockedExchange(&g_cross.turn, 1);
-        while (g_cross.turn != 0)
-            if (++spins & 4095u) YieldProcessor(); else SwitchToThread();
+        while (g_cross.turn != 0) {
+            if (++spins & 4095u) { YieldProcessor(); continue; }
+            SwitchToThread();
+            if (GetTickCount64() - start > g_cross_timeout_ms) { /* B did not hand the token back */
+                g_cross.timed_out = 1;
+                return violations + g_cross.peer_violations + 1;
+            }
+        }
+        start = GetTickCount64();
     }
     return violations + g_cross.peer_violations;
 }
@@ -1033,7 +1091,7 @@ static int run_batch(const Workload *w, UINT64 units, Batch *batch)
         for (batch->check = 0, i = 0; i < FAULT_KINDS; ++i) batch->check += batch->fault[i];
     }
     /* No further calibration or timing after a failed child or peer handoff. */
-    return !batch->check || (w->run != work_spawn && w->run != work_switch);
+    return !batch->check || (w->run != work_spawn && w->run != work_switch && !(w->run == work_cross && g_cross.timed_out));
 }
 
 static double qpc_ns(UINT64 ticks) { return (double)ticks * 1e9 / (double)g_qpc_hz; }
@@ -1056,19 +1114,22 @@ enum { WINDOW_SESSION_REPLACED = StockXprofClientNoMark + 1 };
  * re-established since then, another client was active on the single
  * session: the window may hold its exits or its latch, and is reported as
  * session_replaced instead of ok. */
-static int read_window(int delta, UINT64 since)
+static int read_window(int delta, UINT64 since, WindowClocks *clocks)
 {
-    int status = stock_xprof_client_read(wire_call, delta ? &g_window_clocks : NULL, delta, g_rows, MAX_ROWS,
-                                         &g_row_count, g_meta);
+    int status = stock_xprof_client_read(wire_call, clocks, delta, g_rows, MAX_ROWS, &g_row_count, g_meta);
     return status == StockXprofClientOk && g_reestablished != since ? WINDOW_SESSION_REPLACED : status;
 }
 
 /* Print the window read by read_window(), whose result is @status. A delta window also carries
- * the guest's clocks of g_window_clocks and their reference_check() against its REF span; a
- * verdict other than ok fails the run. */
+ * the guest's clocks of g_window_clocks, their reference_bound() against its REF span and the
+ * slack that bound allowed (ns and as a fraction of the reference span). __at_start__ keeps its
+ * REF; __at_end__, when both total windows were read, carries the whole-run comparison: guest QPC
+ * from before the LATCH_TOTAL of __at_start__ to after that of __at_end__ against the REF between
+ * them, same bounds (run_*). A verdict other than ok fails the run. */
+static int g_start_ok;
 static void print_window(const char *name, int delta, int status)
 {
-    char guest[256] = "";
+    char guest[320] = "";
     static const char *const status_names[] = { "ok", "rejected", "protocol", "short", "bad_version", "no_mark",
                                                 "session_replaced" };
     const StockXprofRow *rows = g_rows;
@@ -1090,17 +1151,31 @@ static void print_window(const char *name, int delta, int status)
                       meta[STOCK_XPROF_META_SERIAL_CYCLES] + meta[STOCK_XPROF_META_FAST_CYCLES] ==
                       meta[STOCK_XPROF_META_TSC_ELAPSED];
         if (!sum_ok) g_fail = 1;
+        UINT64 ref = meta[STOCK_XPROF_META_REF_ELAPSED];
+        double slack;
         if (delta) {
             const WindowClocks *c = &g_window_clocks;
-            UINT64 ref = meta[STOCK_XPROF_META_REF_ELAPSED];
-            int verdict = reference_check(c, ref);
+            int verdict = reference_bound(c->q[3] - c->q[0], c->q[1] - c->q[0], c->q[3] - c->q[2], ref, &slack);
             if (verdict != REF_OK) g_fail = 1;
             snprintf(guest, sizeof guest,
                      " guest_qpc_span=%llu guest_qpc_mark=%llu guest_qpc_latch=%llu guest_tsc_span=%llu "
-                     "guest_tsc_inner=%llu tsc_per_ref=%.6f ref_check=%s",
+                     "guest_tsc_inner=%llu tsc_per_ref=%.6f ref_check=%s ref_slack_ns=%.0f ref_slack_frac=%.6e",
                      c->q[3] - c->q[0], c->q[1] - c->q[0], c->q[3] - c->q[2], c->t[3] - c->t[0], c->t[2] - c->t[1],
-                     ref ? (double)(c->t[3] - c->t[0]) / (double)ref : 0.0, ref_check_names[verdict]);
-        }
+                     ref ? (double)(c->t[3] - c->t[0]) / (double)ref : 0.0, ref_check_names[verdict], slack,
+                     ref ? slack / ((double)ref * 100.0) : 0.0);
+        } else if (!strcmp(name, "__at_start__")) {
+            g_start_ref = ref; g_start_ok = 1;
+        } else if (g_start_ok && ref > g_start_ref) {
+            const WindowClocks *s = &g_total_start, *e = &g_total_end;
+            UINT64 run_ref = ref - g_start_ref;
+            int verdict = reference_bound(e->q[3] - s->q[2], s->q[3] - s->q[2], e->q[3] - e->q[2], run_ref, &slack);
+            if (verdict != REF_OK) g_fail = 1;
+            snprintf(guest, sizeof guest,
+                     " run_guest_qpc_span=%llu run_guest_qpc_start=%llu run_guest_qpc_end=%llu run_ref_100ns=%llu "
+                     "run_ref_check=%s run_ref_slack_ns=%.0f run_ref_slack_frac=%.6e",
+                     e->q[3] - s->q[2], s->q[3] - s->q[2], e->q[3] - e->q[2], run_ref, ref_check_names[verdict], slack,
+                     slack / ((double)run_ref * 100.0));
+        } else g_fail = 1; /* no reference span between the two total windows */
         emit("HVBENCH_XPROF v=1 workload=%s window=%s status=ok rows=%u total_exits=%llu sum_counts=%llu sum=%s "
              "ovf_count=%llu ovf_cycles=%llu ovf_last=0x%llx host_cycles=%llu guest_cycles=%llu serial_cycles=%llu "
              "fast_count=%llu fast_cycles=%llu tsc_elapsed=%llu tiling=%s ref_100ns=%llu tsc_backward=%llu%s\n",
@@ -1154,7 +1229,7 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
         cycles[i] = (double)batch[i].tsc / (double)units;
     }
     /* close the window before anything is printed: console and file output are not the workload */
-    if (marked) window = read_window(1, since);
+    if (marked) window = read_window(1, since, &g_window_clocks);
     if (w->teardown) w->teardown();
     /* failed units or clock faults: every batch counts, calibration included */
     errors = w->check_kind != CHECK_VALUE ? errors + check : 0;
@@ -1211,6 +1286,20 @@ static void cpuid_text(unsigned leaf, char text[13])
         if (text[leaf] && (text[leaf] < 0x21 || text[leaf] > 0x7e)) text[leaf] = '_';
 }
 
+/** "1" or "0": bit @bit of register @reg (0 EAX .. 3 EDX) of extended CPUID leaf @leaf, or "unknown"
+ * when CPUID Fn8000_0000 EAX (the highest extended leaf) is below @leaf. The leaf is read only when
+ * it is listed: the lab hypervisor reports 8000_0008h as its highest extended leaf and stops the
+ * guest on a leaf it does not list. Used for Fn8000_0021_EAX[2] (LFENCE is always dispatch
+ * serializing) and Fn8000_0007_EDX[8] (invariant TSC). */
+static const char *cpuid_flag(unsigned leaf, unsigned reg, unsigned bit)
+{
+    int r[4];
+    HVB_CPUID(r, 0x80000000u);
+    if ((unsigned)r[0] < leaf) return "unknown";
+    HVB_CPUID(r, leaf);
+    return ((unsigned)r[reg] >> bit) & 1u ? "1" : "0";
+}
+
 int main(int argc, char **argv)
 {
     const char *only = NULL, *log_path = NULL, *profile = "off";
@@ -1249,7 +1338,7 @@ int main(int argc, char **argv)
     g_qpc_hz = (UINT64)hz.QuadPart;
     memset(&g_qpc_chain, 0, sizeof g_qpc_chain); /* the chains begin with this run's first harness read */
     memset(&g_tsc_chain, 0, sizeof g_tsc_chain);
-    g_clock_reads = 0;
+    g_clock_reads = 0; g_start_ok = 0;
     cpuid_text(0, vendor);
     __cpuid(r, 1);
     if ((unsigned)r[2] >> 31) cpuid_text(0x40000000u, hv_vendor);
@@ -1281,14 +1370,14 @@ int main(int argc, char **argv)
     }
     emit("HVBENCH_RUN v=1 arm=%s wire=%s profile=%s qpc_hz=%llu target_ms=%llu batches=%u cpus=%lu uptime_ms=%llu "
          "cpu_vendor=%s cpuid1_eax=0x%08x hv_vendor=%s hv_exits_start=%llu rev=%s rows=%u windows=%s mem_mb=%llu "
-         "timer=%s clock_proof=1\n",
+         "timer=%s clock_proof=1 lfence_serializing=%s tsc_invariant=%s\n",
          g_wire == WIRE_OK ? "hv" : "nohv", wire_names[g_wire], profile, g_qpc_hz, target_ms, batches,
          system.dwNumberOfProcessors, (UINT64)GetTickCount64(), vendor, (unsigned)r[0],
          hv_vendor[0] ? hv_vendor : "none", exits_start, HVBENCH_REV,
          (unsigned)(sizeof workloads / sizeof workloads[0]), windows, (UINT64)(memory.ullTotalPhys >> 20),
-         g_timer_high ? "high_resolution" : "clock_tick");
+         g_timer_high ? "high_resolution" : "clock_tick", cpuid_flag(0x80000021u, 0, 2), cpuid_flag(0x80000007u, 3, 8));
     if (g_wire == WIRE_REJECTED || (g_wire == WIRE_OK && !counted)) g_fail = 1; /* answered, then refused */
-    if (g_profile) print_window("__at_start__", 0, read_window(0, g_reestablished));
+    if (g_profile) print_window("__at_start__", 0, read_window(0, g_reestablished, &g_total_start));
 
     q0 = harness_qpc();
     tsc0 = harness_tsc();
@@ -1303,7 +1392,7 @@ int main(int argc, char **argv)
         Batch read_cost;
         r0 = harness_qpc();
         read_cost.tsc = harness_tsc();
-        print_window("__at_end__", 0, read_window(0, g_reestablished));
+        print_window("__at_end__", 0, read_window(0, g_reestablished, &g_total_end));
         read_cost.tsc = harness_tsc() - read_cost.tsc;
         read_cost.qpc = harness_qpc() - r0;
         /* not a workload ratio: includes printing, and the hypervisor writes one serial receipt per request */

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../firmware/stock_hypercall.h" /* identical HV_WIRE_* redefinitions in hvbench.c must compile */
+#include "../../firmware/stock_exit_cpuid.h" /* the lab hypervisor's CPUID policy */
 static void sim_cpuid(int regs[4], unsigned leaf);
 #define HVB_CPUID(regs, leaf) sim_cpuid((regs), (leaf)) /* the simulated guest's CPUID feature bits */
 /* Exercise resource failures without requiring a large-page privilege or a
@@ -32,8 +33,11 @@ static BOOL counted_protect(void *page, SIZE_T size, DWORD flags, DWORD *old)
     ++protects;
     return VirtualProtect(page, size, flags, old);
 }
+static DWORD helper_test_thread;   /* the thread that runs the unit tests (and the benchmark) */
+static DWORD_PTR helper_masks;     /* affinity masks set on any other thread, OR-ed */
 static DWORD_PTR set_affinity(HANDLE thread, DWORD_PTR mask)
 {
+    if (thread != GetCurrentThread() || GetCurrentThreadId() != helper_test_thread) helper_masks |= mask;
     if (refuse_affinity && thread != GetCurrentThread()) {
         DuplicateHandle(GetCurrentProcess(), thread, GetCurrentProcess(), &failed_peer, SYNCHRONIZE, FALSE, 0);
         return 0;
@@ -54,20 +58,59 @@ static UINT64 tsc_back_total;      /* ticks the guest TSC has been set back so f
 static int tsc_frozen;             /* the guest TSC stopped at tsc_frozen_at */
 static UINT64 tsc_frozen_at;
 static int cross_skew;             /* 1: the guest TSC of every thread but main_thread lags by 10^9 ticks;
-                                    * 2: that of main_thread lags instead */
+                                    * 2: that of main_thread lags instead; 3: the guest QPC of every thread
+                                    * but main_thread lags by 10^7 ticks */
+static DWORD cross_stall_ms;       /* the next RDTSC of a thread other than main_thread first sleeps this long */
 static int qpc_slow;               /* the guest QPC runs 3 % slower than the workstation's since qpc_slow_from */
-static LONGLONG qpc_slow_from, qpc_slow_base; /* ... and has lost qpc_slow_base ticks in earlier slow spans */
+static LONGLONG qpc_slow_from, qpc_slow_base; /* ... and has lost qpc_slow_base ticks in earlier steps and spans */
 static LONGLONG real_qpc(void)
 {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     return now.QuadPart;
 }
+static BOOL WINAPI sim_qpc(LARGE_INTEGER *out);
+/* The samples of qpc_read's loop (HVB_QPC_SAMPLE in hvbench.c; the harness reads go through sim_qpc).
+ * A call of the loop is the run of samples between two harness reads; calibration doubles the count,
+ * so once two calls in a row had the same count, the next one is a timed batch.
+ * qpc_back_in_batch: in the middle of such a call the QPC is set back for good, one sample to 1000
+ *   ticks below its predecessor; qpc_freeze_in_batch: during one such call every sample reads the
+ *   value of its first one (the QPC stood still for that batch; the harness reads around it run). */
+static int qpc_back_in_batch, qpc_freeze_in_batch, qpc_frozen;
+static UINT64 qpc_call_samples, qpc_previous_calls[2];
+static LONGLONG qpc_last_sample, qpc_frozen_at;
+static BOOL WINAPI sim_qpc_sample(LARGE_INTEGER *out)
+{
+    int timed = qpc_previous_calls[0] && qpc_previous_calls[0] == qpc_previous_calls[1];
+    sim_qpc(out);
+    if (!qpc_call_samples && timed && qpc_freeze_in_batch) { qpc_frozen = 1; qpc_frozen_at = out->QuadPart; qpc_freeze_in_batch = 0; }
+    if (qpc_frozen) out->QuadPart = qpc_frozen_at;
+    if (timed && qpc_back_in_batch && qpc_call_samples == qpc_previous_calls[0] / 2) {
+        qpc_slow_base += out->QuadPart - (qpc_last_sample - 1000);
+        out->QuadPart = qpc_last_sample - 1000;
+        qpc_back_in_batch = 0;
+    }
+    ++qpc_call_samples;
+    qpc_last_sample = out->QuadPart;
+    return TRUE;
+}
 static BOOL WINAPI sim_qpc(LARGE_INTEGER *out)
 {
     LONGLONG now = real_qpc();
     out->QuadPart = now - qpc_slow_base - (qpc_slow ? (now - qpc_slow_from) * 3 / 100 : 0);
+    if (cross_skew == 3 && GetCurrentThreadId() != main_thread) out->QuadPart -= 10000000;
     return TRUE;
+}
+/* A harness QPC read: it ends a call of the sampling loop */
+static BOOL WINAPI sim_harness_qpc(LARGE_INTEGER *out)
+{
+    if (qpc_call_samples) {
+        qpc_previous_calls[1] = qpc_previous_calls[0];
+        qpc_previous_calls[0] = qpc_call_samples;
+        qpc_call_samples = 0;
+        qpc_frozen = 0;
+    }
+    return sim_qpc(out);
 }
 static void qpc_slow_start(void) { qpc_slow_from = real_qpc(); qpc_slow = 1; }
 static void qpc_slow_stop(void)
@@ -77,9 +120,12 @@ static void qpc_slow_stop(void)
 }
 static UINT64 sim_rdtsc(void)
 {
-    UINT64 now = __rdtsc() - tsc_back_total;
+    UINT64 now;
+    if (cross_stall_ms && GetCurrentThreadId() != main_thread) { DWORD ms = cross_stall_ms; cross_stall_ms = 0; Sleep(ms); }
+    now = __rdtsc() - tsc_back_total;
     if (tsc_frozen) return tsc_frozen_at;
-    if (cross_skew && (GetCurrentThreadId() == main_thread) == (cross_skew == 2)) now -= 1000000000ull;
+    if ((cross_skew == 1 || cross_skew == 2) && (GetCurrentThreadId() == main_thread) == (cross_skew == 2))
+        now -= 1000000000ull;
     return now;
 }
 /* one_processor: the process affinity mask the program sees holds only its lowest processor */
@@ -92,7 +138,8 @@ static BOOL sim_process_affinity(HANDLE process, PDWORD_PTR process_mask, PDWORD
 }
 #define GetProcessAffinityMask sim_process_affinity
 #define HVB_RDTSC() sim_rdtsc()
-#define QueryPerformanceCounter sim_qpc
+#define HVB_QPC_SAMPLE(now) sim_qpc_sample(now)
+#define QueryPerformanceCounter sim_harness_qpc
 #define VirtualProtect counted_protect
 #define SetThreadAffinityMask set_affinity
 #define VirtualAlloc allocate
@@ -137,11 +184,19 @@ static int tsc_back_in_batch, tsc_back_in_calibration, tsc_freeze, tsc_edge;
 static UINT64 rdtsc_previous_count, tsc_back_at, slow_qpc_from, slow_qpc_to;
 
 /* The virtual CPU of the lab hypervisor does not offer RDTSCP (firmware/stock_cpu_exit.h):
- * CPUID Fn8000_0001_EDX[27] reads 0 under the simulated hypervisor. */
+ * CPUID Fn8000_0001_EDX[27] reads 0 under the simulated hypervisor. Under it the program's
+ * extended leaves are answered from the hypervisor's own table (firmware/stock_exit_cpuid.h),
+ * whose highest extended leaf is 8000_0008h; a leaf above the highest one it reports is counted
+ * in cpuid_beyond_max (the real hypervisor answers or stops; the program must not ask). */
+static UINT64 cpuid_beyond_max;
 static void sim_cpuid(int regs[4], unsigned leaf)
 {
-    __cpuid(regs, (int)leaf);
-    if (hv_present && leaf == 0x80000001u) regs[3] &= ~(1 << 27);
+    const StockCpuidRow *row;
+    if (!hv_present || leaf < 0x80000000u) { __cpuid(regs, (int)leaf); return; }
+    if (leaf > stock_cpuid_find(0x80000000u)->eax) ++cpuid_beyond_max;
+    row = stock_cpuid_find(leaf);
+    regs[0] = row ? (int)row->eax : 0; regs[1] = row ? (int)row->ebx : 0;
+    regs[2] = row ? (int)row->ecx : 0; regs[3] = row ? (int)row->edx : 0;
 }
 static UINT64 spoil_log_at;   /* wire request at which one write to the benchmark's log file fails */
 static const char *bench_log; /* the running benchmark's log file */
@@ -316,6 +371,7 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     bench_log = log_path; retire_after_end = 0;
     lose_counts = 0; rdtscp_under_hv = 0; rdtsc_previous_count = 0;
     tsc_back_total = 0; tsc_frozen = 0; qpc_slow = 0; qpc_slow_base = 0;
+    qpc_call_samples = 0; qpc_previous_calls[0] = qpc_previous_calls[1] = 0; qpc_frozen = 0; cpuid_beyond_max = 0;
     run->last_clock = sim_reference(); /* the run loop's first reference sample */
     exit_end(); /* first guest entry */
     rc = hvbench_main(mode ? 6 : 5, argv);
@@ -412,7 +468,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--spawn-child")) return hvbench_main(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--fail-child")) return 3;
     if (argc == 2 && !strcmp(argv[1], "--slow-child")) { Sleep(10000); return 0; }
-    main_thread = GetCurrentThreadId();
+    main_thread = helper_test_thread = GetCurrentThreadId();
     /* tsc_cross_lp_monotonic needs two processors in this process's affinity mask */
     CHECK(GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask) && process_mask);
     two_processors = (process_mask & (process_mask - 1)) != 0;
@@ -473,10 +529,27 @@ int main(int argc, char **argv)
     {   /* tsc_cross_lp_monotonic: two processors start a pinned peer that stops cleanly; a process
          * that may use one processor reports the row unsupported for that reason */
         if (two_processors) {
-            g_fail = 0;
+            /* the helper is bound to every other processor of the mask in turn, the first one as well */
+            DWORD_PTR others = process_mask & (process_mask - 1);
+            g_fail = 0; helper_masks = 0;
             CHECK(setup_cross() == SETUP_OK && g_cross_thread);
+            CHECK(work_cross(2u * g_cross.other_count) == 0);
             teardown_cross();
-            CHECK(!g_cross_thread && !g_fail);
+            CHECK(!g_cross_thread && !g_fail && helper_masks == others);
+            /* the helper's affinity cannot be set: setup fails and the suspended helper is resumed, so it
+             * returns before its handle is closed */
+            refuse_affinity = 1;
+            CHECK(setup_cross() == SETUP_FAILED && !g_cross_thread && failed_peer &&
+                  WaitForSingleObject(failed_peer, 0) == WAIT_OBJECT_0);
+            CloseHandle(failed_peer); failed_peer = NULL;
+            refuse_affinity = 0;
+            /* the helper does not hand the token back within the timeout: one fault, and the row stops */
+            g_cross_timeout_ms = 50; cross_stall_ms = 500; g_fail = 0;
+            CHECK(setup_cross() == SETUP_OK);
+            CHECK(work_cross(4) == 1 && g_cross.timed_out);
+            teardown_cross();
+            CHECK(!g_cross_thread && !g_fail && !cross_stall_ms);
+            g_cross_timeout_ms = 5000;
         }
         one_processor = 1;
         CHECK(setup_cross() == SETUP_UNSUPPORTED && !strcmp(g_reason, "one_processor") && !g_cross_thread);
@@ -492,14 +565,14 @@ int main(int argc, char **argv)
         CHECK(!lasted_two_ticks(&never, 1000, &o, 10000, 10000, 1000000)); /* C never advanced: no rate, no claim */
     }
     {   /* reference rule at QPC 10 MHz (one tick = one reference unit), reference span 1000, brackets 5 and 8:
-         * the guest span may be 2 short (one tick + one unit) and 17 long (brackets + 3 ticks + 1 unit) */
-        WindowClocks w = { { 0, 5, 0, 0 }, { 0 } };
+         * the guest span may be 2 short (one tick + one unit) and 17 long (brackets + 3 ticks + 1 unit), the
+         * slack the bound allowed, 16 ticks and one unit = 1700 ns */
         UINT64 span;
+        double slack = 0;
         g_qpc_hz = 10000000;
-        for (span = 990; span <= 1030; ++span) {
-            w.q[3] = span; w.q[2] = span - 8;
-            CHECK(reference_check(&w, 1000) == (span < 998 ? REF_SLOW : span > 1017 ? REF_FAST : REF_OK));
-        }
+        for (span = 990; span <= 1030; ++span)
+            CHECK(reference_bound(span, 5, 8, 1000, &slack) == (span < 998 ? REF_SLOW : span > 1017 ? REF_FAST : REF_OK));
+        CHECK(slack == 1700.0);
     }
     {   /* the chase rows' successor table is one cycle through every node: a walk returns to its
          * start after exactly as many loads as there are nodes, and not before */
@@ -565,12 +638,21 @@ int main(int argc, char **argv)
                                    "status=unsupported reason=one_processor\r\n") != NULL);
     /* clock proof: the marker, a harness chain without a backward read, every delta window's guest
      * clocks agree with the hypervisor's reference clock */
-    CHECK(strstr(line_of("HVBENCH_RUN v=1 "), " clock_proof=1\r\n"));
+    /* the hypervisor's highest extended leaf is 8000_0008h: the program does not read 8000_0021h there and
+     * says so; Fn8000_0007_EDX of its virtual CPU is 0 */
+    CHECK(in_line(line_of("HVBENCH_RUN v=1 "), " clock_proof=1 lfence_serializing=unknown tsc_invariant=0\r\n") &&
+          cpuid_beyond_max == 0);
     line = line_of("HVBENCH_END v=1 ");
-    CHECK(field(line, "clock_reads", &v) && v >= 4u * 3u * measured + 8u * measured + 8u &&
+    CHECK(field(line, "clock_reads", &v) && v >= 4u * 3u * measured + 8u * measured + 16u &&
           in_line(line, " qpc_backward=0 tsc_backward=0\r\n"));
-    CHECK(count_of(log_text, " ref_check=ok\r\n") == measured && !strstr(log_text, " ref_check=slow") &&
-          !strstr(log_text, " ref_check=fast"));
+    CHECK(count_of(log_text, " ref_check=ok ") == measured && !strstr(log_text, " ref_check=slow") &&
+          !strstr(log_text, " ref_check=fast") && count_of(log_text, " ref_slack_ns=") == measured);
+    /* the whole run against the reference, from the LATCH_TOTAL of __at_start__ to that of __at_end__ */
+    line = line_of("HVBENCH_XPROF v=1 workload=__at_end__ window=total status=ok ");
+    CHECK(in_line(line, " run_ref_check=ok ") && field(line, "run_guest_qpc_span", &v) &&
+          field(line, "run_guest_qpc_start", &count) && field(line, "run_guest_qpc_end", &total) &&
+          v > count + total && count && total && in_line(line, " run_ref_slack_frac="));
+    CHECK(!in_line(line_of("HVBENCH_XPROF v=1 workload=__at_start__ window=total status=ok "), " run_"));
     line = line_of("HVBENCH_XPROF v=1 workload=cpuid_leaf0 window=delta ");
     CHECK(field(line, "guest_qpc_span", &v) && field(line, "guest_qpc_mark", &count) &&
           field(line, "guest_qpc_latch", &total) && v > count + total &&
@@ -581,7 +663,7 @@ int main(int argc, char **argv)
     line = line_of("HVBENCH_RUN v=1 ");
     CHECK(field(line, "rows", &v) && v == table && strstr(line, " rev=unknown ") && strstr(line, " windows=") &&
           field(line, "mem_mb", &v) && v);
-    CHECK(strstr(line, g_timer_high ? " timer=high_resolution clock_proof=1\r\n" : " timer=clock_tick clock_proof=1\r\n"));
+    CHECK(strstr(line, g_timer_high ? " timer=high_resolution clock_proof=1 " : " timer=clock_tick clock_proof=1 "));
     /* the serial end marker (retire) is not sent before the complete log is in the file */
     CHECK(retire_after_end && accepted_receipts == wire_calls);
     line = line_of("HVBENCH_END v=1 ");
@@ -689,7 +771,7 @@ int main(int argc, char **argv)
     CHECK(save(fixtures, "hvbench-sim-hv-tsc-boundary.txt", log_text) &&
           save(fixtures, "hvbench-sim-serial-tsc-boundary.txt", serial));
     CHECK(in_line(line_of("HVBENCH_END v=1 result=FAIL "), " qpc_backward=0 tsc_backward=1\r\n"));
-    CHECK(count_of(log_text, " errors=0 ") == measured && count_of(log_text, " ref_check=ok\r\n") == measured);
+    CHECK(count_of(log_text, " errors=0 ") == measured && count_of(log_text, " ref_check=ok ") == measured);
 
     /* ---- the guest TSC steps back just before (1) or just after (2) the samples of one timed
      *      rdtsc_lfence batch: no sample is below its predecessor and no harness read below the
@@ -720,6 +802,21 @@ int main(int argc, char **argv)
           in_line(line, " clock_backward=0 clock_early=0 clock_late=0 clock_stalled=3\r\n"));
     CHECK(in_line(line_of("HVBENCH_END v=1 result=FAIL "), " qpc_backward=0 tsc_backward=0\r\n"));
 
+    /* ---- the QPC steps back once inside a timed batch of qpc_read's loop (1), or stands still for one
+     *      such batch while the harness reads around it run (2): that row counts the clock fault ---- */
+    for (v = 1; v <= 2; ++v) {
+        if (v == 1) qpc_back_in_batch = 1; else qpc_freeze_in_batch = 1;
+        CHECK(run_bench(log_path, 1, 0, 0) == 1);
+        CHECK(!qpc_back_in_batch && !qpc_freeze_in_batch);
+        CHECK(save(fixtures, v == 1 ? "hvbench-sim-hv-qpc-back.txt" : "hvbench-sim-hv-qpc-stall.txt", log_text) &&
+              save(fixtures, v == 1 ? "hvbench-sim-serial-qpc-back.txt" : "hvbench-sim-serial-qpc-stall.txt", serial));
+        line = line_of("HVBENCH v=1 workload=qpc_read ");
+        CHECK(in_line(line, " check=0x1 errors=1 ") &&
+              in_line(line, v == 1 ? " clock_backward=1 clock_early=0 clock_late=0 clock_stalled=0\r\n"
+                                   : " clock_backward=0 clock_early=0 clock_late=0 clock_stalled=1\r\n"));
+        CHECK(in_line(line_of("HVBENCH_END v=1 result=FAIL "), " qpc_backward=0 tsc_backward=0\r\n"));
+    }
+
     /* ---- the guest's QPC runs 3 % slower than the hypervisor's reference clock from cpuid_leaf0's
      *      MARK until after its LATCH_DELTA: that window, and only that one, is slow ---- */
     slow_qpc_from = REQ_CPUID0_MARK; slow_qpc_to = REQ_CPUID0_MARK + 2;
@@ -727,19 +824,21 @@ int main(int argc, char **argv)
     slow_qpc_from = slow_qpc_to = 0;
     CHECK(save(fixtures, "hvbench-sim-hv-qpc-slow.txt", log_text) &&
           save(fixtures, "hvbench-sim-serial-qpc-slow.txt", serial));
-    CHECK(in_line(line_of("HVBENCH_XPROF v=1 workload=cpuid_leaf0 window=delta status=ok "), " ref_check=slow\r\n"));
-    CHECK(count_of(log_text, " ref_check=ok\r\n") == measured - 1 && line_of("HVBENCH_END v=1 result=FAIL "));
+    CHECK(in_line(line_of("HVBENCH_XPROF v=1 workload=cpuid_leaf0 window=delta status=ok "), " ref_check=slow "));
+    CHECK(count_of(log_text, " ref_check=ok ") == measured - 1 && line_of("HVBENCH_END v=1 result=FAIL "));
     CHECK(count_of(log_text, " errors=0 ") == measured);
 
     /* ---- the cross-processor peer reads a TSC 10^9 ticks behind the benchmark's thread (1), or the
-     *      benchmark's thread one behind the peer (2): every handover to the lagging thread is a
-     *      violation, counted in that clock row, whichever thread sees it ---- */
+     *      benchmark's thread one behind the peer (2), or the peer reads a QPC 10^7 ticks behind (3): every
+     *      handover to the lagging thread is a violation, counted in that clock row, whichever thread and
+     *      whichever clock sees it ---- */
     if (two_processors) {
-        for (cross_skew = 1; cross_skew <= 2; ++cross_skew) {
+        for (cross_skew = 1; cross_skew <= 3; ++cross_skew) {
             CHECK(run_bench(log_path, 1, 0, 0) == 1);
-            if (cross_skew == 1)
-                CHECK(save(fixtures, "hvbench-sim-hv-cross.txt", log_text) &&
-                      save(fixtures, "hvbench-sim-serial-cross.txt", serial));
+            if (cross_skew != 2)
+                CHECK(save(fixtures, cross_skew == 1 ? "hvbench-sim-hv-cross.txt" : "hvbench-sim-hv-cross-qpc.txt", log_text) &&
+                      save(fixtures, cross_skew == 1 ? "hvbench-sim-serial-cross.txt" : "hvbench-sim-serial-cross-qpc.txt",
+                           serial));
             line = line_of("HVBENCH v=1 workload=tsc_cross_lp_monotonic ");
             /* one reception per roundtrip is the lagging thread's: one violation per timed roundtrip */
             CHECK(field(line, "units", &units) && field(line, "check", &v) && v == units &&
@@ -856,6 +955,10 @@ int main(int argc, char **argv)
     /* the three sampling clock rows (RDTSCP where this workstation offers it) without a fault, a
      * clean harness chain, no window and so no reference comparison */
     CHECK(count_of(log_text, clean_clock_row) == 2u + !line_of("workload=rdtscp index=7 unit=op ratio=1 status="));
+    /* without the hypervisor both CPUID leaves are read where this workstation lists them */
+    CHECK(in_line(line_of("HVBENCH_RUN v=1 "), " lfence_serializing=") &&
+          !in_line(line_of("HVBENCH_RUN v=1 "), " lfence_serializing=unknown") &&
+          !in_line(line_of("HVBENCH_RUN v=1 "), " tsc_invariant=unknown") && !strstr(log_text, " run_ref_check="));
     CHECK(in_line(line_of("HVBENCH_END v=1 "), " qpc_backward=0 tsc_backward=0\r\n") && !strstr(log_text, "ref_check="));
     /* the wire row has no counterpart without the hypervisor: reported, not failed, not skipped */
     CHECK(line_of("HVBENCH v=1 workload=hypercall_ping index=26 unit=request ratio=0 status=unsupported "

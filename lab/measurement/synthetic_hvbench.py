@@ -53,6 +53,7 @@ SAMPLED_CLOCK_ROWS = ('qpc_read', 'rdtsc_lfence', 'rdtscp')  # they print the fo
 # of a window's two requests, the hypervisor's reference sample in the middle of each, and an invented
 # number of harness clock reads, more than the batches and windows imply
 BRACKET, CLOCK_READS = 2_000, 10_000
+ORDER = {'hv': ('unknown', '0'), 'nohv': ('1', '1')}  # lfence_serializing, tsc_invariant as each arm's CPUID says
 REV = '0123456789ab'                      # invented hvbench revision of the cohort records
 NEW_RUN = dict(windows='10.0.19045', mem_mb={'hv': 2047, 'nohv': 4095}, timer='high_resolution')
 # exits since first guest entry when the profile pass starts: {EXITCODE: (count, cycles)}
@@ -106,11 +107,24 @@ def workload_line(arm, index, spec, scale=1.0, new=False):
             f'tsc_per_unit_max={cycles[-1]:.3f} check=0x0{tail}\n')
 
 
-def window_lines(name, kind, rows, guest, serial=0, fast=(0, 0), clocks=False):
+def window_ref(rows, guest, serial=0, fast=(0, 0)):
+    """ref_100ns of a window built by window_lines() from the same arguments."""
+    return (sum(c for _, c in rows.values()) + guest + serial + fast[1]) // HOST_TSC_PER_TICK
+
+
+def slack(ref):
+    """(ns, fraction of the reference span) that the reference bound allows with two BRACKET brackets."""
+    ns = (2 * BRACKET + 3) * 1e9 / QPC_HZ + 100
+    return ns, ns / (ref * 100)
+
+
+def window_lines(name, kind, rows, guest, serial=0, fast=(0, 0), clocks=False, run_from=None):
     """@rows {EXITCODE: (count, cycles)}, @fast (count, cycles) of the fast-path row; the totals
     are derived so that the window is consistent. @clocks: a delta window of today's records also
     carries the guest's clocks around its two requests (BRACKET each, the reference sample in the
-    middle of each bracket; QPC_HZ ticks are 100 ns, the reference unit)."""
+    middle of each bracket; QPC_HZ ticks are 100 ns, the reference unit). @run_from: the ref_100ns of
+    __at_start__; the __at_end__ window of today's records then carries the whole-run comparison, its
+    LATCH_TOTAL brackets BRACKET each."""
     total, host = sum(c for c, _ in rows.values()), sum(c for _, c in rows.values())
     elapsed = host + guest + serial + fast[1]
     ref = elapsed // HOST_TSC_PER_TICK
@@ -119,7 +133,13 @@ def window_lines(name, kind, rows, guest, serial=0, fast=(0, 0), clocks=False):
         span, per_tick = ref + BRACKET, GUEST_TSC_PER_TICK['hv']
         guest_clocks = (f' guest_qpc_span={span} guest_qpc_mark={BRACKET} guest_qpc_latch={BRACKET} '
                         f'guest_tsc_span={span * per_tick} guest_tsc_inner={(ref - BRACKET) * per_tick} '
-                        f'tsc_per_ref={span * per_tick / ref:.6f} ref_check=ok')
+                        f'tsc_per_ref={span * per_tick / ref:.6f} ref_check=ok ref_slack_ns={slack(ref)[0]:.0f} '
+                        f'ref_slack_frac={slack(ref)[1]:.6e}')
+    if run_from is not None:
+        run = ref - run_from
+        guest_clocks = (f' run_guest_qpc_span={run + BRACKET} run_guest_qpc_start={BRACKET} '
+                        f'run_guest_qpc_end={BRACKET} run_ref_100ns={run} run_ref_check=ok '
+                        f'run_ref_slack_ns={slack(run)[0]:.0f} run_ref_slack_frac={slack(run)[1]:.6e}')
     text = (f'HVBENCH_XPROF v=1 workload={name} window={kind} status=ok rows={len(rows)} total_exits={total} '
             f'sum_counts={total} sum=ok ovf_count=0 ovf_cycles=0 ovf_last=0x0 host_cycles={host} '
             f'guest_cycles={guest} serial_cycles={serial} fast_count={fast[0]} fast_cycles={fast[1]} '
@@ -156,7 +176,8 @@ def run_lines(arm, profile, exits_start, table=WORKLOADS, boot=None):
     """@boot None: the first record format; otherwise today's fields, for the @boot-th run of an arm."""
     a = ARMS[arm]
     tail = '' if boot is None else (f' rev={REV} rows={len(table)} windows={NEW_RUN["windows"]} '
-                                    f'mem_mb={NEW_RUN["mem_mb"][arm]} timer={NEW_RUN["timer"]} clock_proof=1')
+                                    f'mem_mb={NEW_RUN["mem_mb"][arm]} timer={NEW_RUN["timer"]} clock_proof=1 '
+                                    f'lfence_serializing={ORDER[arm][0]} tsc_invariant={ORDER[arm][1]}')
     return (f'HVBENCH_RUN v=1 arm={arm} wire={"accepted" if arm == "hv" else "nohv"} profile={profile} '
             f'qpc_hz={QPC_HZ} target_ms={TARGET_MS} batches={BATCHES} cpus={a["cpus"]} '
             f'uptime_ms={a["uptime_ms"] + 1_500 * (boot or 0)} '
@@ -250,7 +271,8 @@ def records(table=WORKLOADS, hv_scale=1.0, nohv_scale=1.0, boot=None):
         fast_total = (fast_total[0] + fast[0], fast_total[1] + fast[1])
         requests += wire
     notes = len(measured('hv', table)) * 150_000
-    hv += window_lines('__at_end__', 'total', running, guest_total, serial=notes, fast=fast_total)
+    hv += window_lines('__at_end__', 'total', running, guest_total, serial=notes, fast=fast_total,
+                       run_from=window_ref(AT_START, 300_000_000_000, fast=FAST_AT_START) if new else None)
     reads = 15 + 3 * len(running)
     hv += (f'HVBENCH v=1 workload=wire_xprof_read index={len(table)} unit=request ratio=0 batches=1 '
            f'batch_units={reads} units={reads} capped=0 qpc_ticks={reads * 1_500} qpc_hz={QPC_HZ} '

@@ -1,6 +1,27 @@
 ; hvbench.asm - instruction loops and the wire v5 CPUID request for
 ; lab\guest\hvbench.c. Assemble with ml64 (x64 only). The loops are in
 ; assembly so the compiler cannot change the instruction under test.
+;
+; What orders each clock comparison of hvbench.c (AMD APM vol. 3, 24594
+; rev. 3.39: LFENCE p. 221, RDTSC p. 443, RDTSCP p. 445):
+;   comparison                         earlier read        later read
+;   sample vs. predecessor (RDTSC)     LFENCE; RDTSC       LFENCE; RDTSC
+;   sample vs. predecessor (RDTSCP)    RDTSCP              RDTSCP: waits for all earlier
+;                                                          instructions to execute
+;   harness chain, edges (TSC)         LFENCE; RDTSC       LFENCE; RDTSC (harness_tsc), or
+;                                                          the loop's LFENCE; RDTSC / RDTSCP
+;   last sample vs. read after loop    loop's last read    LFENCE; RDTSC (harness_tsc)
+;   QPC chain, edges, samples          QueryPerformanceCounter, monotonic as Windows defines
+;                                      it; above the lab hypervisor an I/O intercept
+;   cross-processor handover           publisher: RDTSC, stores, then a locked exchange;
+;                                      receiver: load that sees the token, LFENCE, RDTSC
+; LFENCE keeps RDTSC from executing before earlier instructions only where
+; LFENCE is dispatch serializing; HVBENCH_RUN records CPUID Fn8000_0021_EAX[2]
+; as lfence_serializing (unknown where that leaf is not listed). Above the
+; lab hypervisor every RDTSC is an intercept: the value is computed by the
+; hypervisor from its reference sample at that exit (firmware\stock_cpu_exit.h,
+; stock_exit_rdtsc), so there the TSC comparisons test that computation. In
+; the other arm they rely on LFENCE being dispatch serializing.
 
 HV_WIRE_SENTINEL equ 4856523353454e54h      ; "HVR3SENT", firmware\stock_hypercall.h
 
@@ -76,8 +97,8 @@ hvb_cpuid_loop endp
 ;         before and after the call (lab\guest\hvbench.c, run_batch).
 ; Returns: RAX = number of samples that were lower than their predecessor
 ;   (0 for a monotonic counter; the first sample is never counted).
-; Clobbers: RAX, RCX, RDX, R8-R11. Writes 16 bytes at first_last.
-; Preserved: all nonvolatile registers, RSP.
+; Clobbers: RAX, RDX, R8-R11. RCX is read, not written. Writes 16 bytes at
+; first_last. Preserved: all nonvolatile registers, RCX, RSP.
 ; LFENCE needs SSE2, which every x64 processor has.
 hvb_rdtsc_lfence_loop proc
         mov     r11, rdx                    ; first_last

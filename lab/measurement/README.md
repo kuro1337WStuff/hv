@@ -139,7 +139,7 @@ measurement.
 | `mem_dense_chase_64mib`, `_256mib` | access | one load of the next node's index; the nodes are every 64-byte line of the buffer, linked into one cycle in random order (fixed seed) | none |
 | `process_spawn` | process | `CreateProcess` of `hvbench.exe --spawn-child` (returns at once), wait for its exit, read the exit code, close the handles | whatever process creation costs: page faults, disk reads of the image |
 | `file_write_unbuffered`, `file_read_unbuffered` | MiB | one 1 MiB `WriteFile` / `ReadFile` at the next offset of an 8 MiB file opened with `FILE_FLAG_NO_BUFFERING` | NPF 400h on the AHCI registers, the disk interrupt |
-| `tsc_cross_lp_monotonic` | roundtrip | this thread and a helper, bound to the first two processors of the process affinity mask, hand a token through one shared word (busy wait); each reads RDTSC and QPC after `LFENCE` on receiving it and compares them with the values the other published before handing over: A → B → A. `status=unsupported reason=one_processor` with one processor | RDTSC 6Eh and the QPC read's exit per handover, above a hypervisor that intercepts them |
+| `tsc_cross_lp_monotonic` | roundtrip | this thread, bound to the first processor of the process affinity mask, and a helper that moves to each other processor of the mask in turn hand a token through one shared word (busy wait); each reads RDTSC and QPC after `LFENCE` on receiving it and compares them with the values the other published before handing over: A → B → A, the helper's processor change included. `status=unsupported reason=one_processor` with one processor | RDTSC 6Eh and the QPC read's exit per handover, above a hypervisor that intercepts them |
 
 The file rows exclusively create `hvbench-file.tmp` beside `hvbench.exe`. An existing file makes
 setup fail; it is never replaced. Setup writes and flushes all eight blocks. The two rows share
@@ -172,32 +172,59 @@ Template rows the program does not have:
 ## Clock checks
 
 Every time in this benchmark is a difference of two clock reads. A clock that steps back, stops or
-runs at the wrong rate gives a wrong time without any call failing, so the program checks its clocks
-and fails the run (`result=FAIL`) on any of the faults below, and `hvbench_results.py` refuses the log
-naming the fault. A program that makes these checks says so with `clock_proof=1` in `HVBENCH_RUN`; such
-a log must carry every field below or it is refused. A log without the marker (earlier revisions) is
-read under the earlier rules, and its accepted summary says `"clock_proof": "not recorded"`.
+runs at the wrong rate gives a wrong time without any call failing. The program checks its clocks and
+fails the run (`result=FAIL`) on the faults of checks 1, 2 and 4 and on the reference bounds of check 3;
+the rule that the guest TSC runs at one rate in every profile window (check 3) is applied by
+`hvbench_results.py` only. The tool refuses the log naming each fault. A program that makes these checks
+says so with `clock_proof=1` in `HVBENCH_RUN`; such a log must carry every field below or it is refused,
+and a log without the marker that carries one of them is refused as well. A log without the marker
+(earlier revisions) is read under the earlier rules, and its accepted summary says
+`"clock_proof": "not recorded"`; the pair and cohort manifests and their printed JSON state the clock
+proof of every run of every arm (`runs.<arm>[n].clock_proof`).
+
+**Ordering.** `HVBENCH_RUN` records `lfence_serializing` (CPUID Fn8000_0021_EAX[2]) and `tsc_invariant`
+(CPUID Fn8000_0007_EDX[8]) as `1`, `0` or `unknown`; a leaf is read only when CPUID Fn8000_0000_EAX
+lists it (the lab hypervisor reports 8000_0008h as its highest extended leaf, so there
+`lfence_serializing=unknown`). The tool carries both into the summary and does not judge them. What
+orders each comparison (AMD APM vol. 3, 24594 rev. 3.39: LFENCE p. 221, RDTSC p. 443, RDTSCP p. 445):
+
+| Comparison | Earlier read | Later read |
+|---|---|---|
+| `rdtsc_lfence` sample against its predecessor | `LFENCE; RDTSC` | `LFENCE; RDTSC` |
+| `rdtscp` sample against its predecessor | `RDTSCP` | `RDTSCP`, which waits for all earlier instructions to execute |
+| harness TSC chain, first sample against the read before the loop | `LFENCE; RDTSC` (harness) | `LFENCE; RDTSC` (harness or loop), or `RDTSCP` |
+| last sample against the read after the loop | the loop's last read | `LFENCE; RDTSC` (harness) |
+| QPC chain, QPC samples and edges | `QueryPerformanceCounter` | `QueryPerformanceCounter` (above the lab hypervisor an I/O intercept of the ACPI PM timer) |
+| cross-processor handover | publisher: `RDTSC`, then stores and a locked exchange | receiver: the load that sees the token, `LFENCE`, `RDTSC` |
+
+Above the lab hypervisor every RDTSC is an intercept whose value the hypervisor computes from its
+reference sample at that exit, so there the TSC comparisons test that computation. In the other arm
+they rely on LFENCE being dispatch serializing, which the run header records.
 
 1. **Within a batch (clock rows).** `qpc_read`, `rdtsc_lfence` and `rdtscp` sample one clock in a loop.
    Each batch counts, and the line prints summed over the timed batches: `clock_backward` (a sample
    below its predecessor), `clock_early` (the first sample below the harness read just before the
    loop), `clock_late` (the last sample above the harness read just after it) and `clock_stalled` (the
    last sample not above the first although the batch lasted at least two ticks of that clock). The
-   length of the batch is taken from the other clock's harness reads around it and the clock's rate
-   from a lower bound over the harness reads since the run began, so a clock that has never advanced
-   is not called stalled by this rule (the chain's run spans below catch it). Two ticks, not one: the
-   samples cover slightly less than the batch. A QPC tick is 1/`qpc_hz` s; equal neighbouring samples
-   are not a fault. `check` is the sum. *Proves:* inside each batch the clock never went back, and it
-   advanced across a batch that lasted two of its ticks. *Does not prove:* anything between batches or
-   about the rate.
-2. **Chain (harness reads).** Every QPC and RDTSC read the harness makes (four around each batch,
-   calibration included, four around each profile window's two requests, two at each end of the run
-   and four around the profile reader) must be at least the previous harness read of the same clock,
-   across batch and row boundaries. `HVBENCH_END` prints `clock_reads`, `qpc_backward` and
-   `tsc_backward`; both counts must be 0, `run_qpc_ns` and `run_tsc_cycles` must be above 0, and
-   `clock_reads` must reach what the batches and windows imply. *Proves:* the two clocks never went
-   back between any two reads of the harness. *Does not prove:* their rate; a clock that is stopped
-   during one batch only, outside a clock row, passes the chain.
+   length of the batch is taken from the other clock's harness reads around it, and the sampled
+   clock's rate from a lower bound over the harness reads since the run began. That assumes the ratio
+   of the two clocks' rates is the same over the run as during the batch (a constant-rate TSC; the run
+   header records `tsc_invariant`). Until the sampled clock has advanced by more than one tick since
+   the run began, the rule makes no claim; a clock that never advances over the whole run is caught by
+   the chain's run spans (`run_qpc_ns`, `run_tsc_cycles` above 0), one that stops after advancing is
+   caught here. Two ticks, not one: the samples cover slightly less than the batch. A QPC tick is
+   1/`qpc_hz` s; equal neighbouring samples are not a fault. `check` is the sum. *Proves:* inside each
+   batch the clock never went back, and it advanced across a batch that lasted two of its ticks.
+   *Does not prove:* anything between batches or about the rate.
+2. **Chain (harness reads).** Every QPC and RDTSC read the harness makes must be at least the previous
+   harness read of the same clock, across batch and row boundaries: four around each batch,
+   calibration included; eight per profile window (QPC and RDTSC before and after each of its two
+   requests); four around each of the two `LATCH_TOTAL` requests; two at each end of the run; and four
+   around the profile reader. `HVBENCH_END` prints `clock_reads`, `qpc_backward` and `tsc_backward`;
+   both counts must be 0, `run_qpc_ns` and `run_tsc_cycles` must be above 0, and `clock_reads` must
+   reach what the batches and windows imply. *Proves:* the two clocks never went back between any two
+   reads of the harness. *Does not prove:* their rate; a clock that stands still during one batch
+   only, outside a clock row, passes the chain.
 3. **Reference (profile pass of the hypervisor arm only).** For each row's window the hypervisor
    reports `ref_100ns`: its reference clock (the outer partition reference counter, 100 ns units)
    sampled at the `#VMEXIT` of the MARK request and at the `#VMEXIT` of the LATCH_DELTA request that
@@ -205,42 +232,83 @@ read under the earlier rules, and its accepted summary says `"clock_proof": "not
    QPC just after it, and prints `guest_qpc_span` (QPC before the MARK to QPC after the LATCH_DELTA),
    `guest_qpc_mark` and `guest_qpc_latch` (QPC across each request), `guest_tsc_span` (the same outer
    bracket in RDTSC), `guest_tsc_inner` (RDTSC after the MARK to RDTSC before the LATCH_DELTA),
-   `tsc_per_ref` = `guest_tsc_span` / `ref_100ns` and `ref_check`. *Proves:* over every window the
-   guest's QPC ran at the reference rate within the bounds below, and the guest's TSC ran at one rate
-   in all windows. *Does not prove:* anything in the timing pass or the no-hv arm (no reference there),
-   or the reference clock itself, which is the outer hypervisor's.
+   `tsc_per_ref` = `guest_tsc_span` / `ref_100ns`, `ref_check`, and the slack the upper bound allowed
+   in that window (`ref_slack_ns`, and `ref_slack_frac` as a fraction of the reference span). The
+   `__at_end__` line carries the same comparison over the whole run, from the guest read before the
+   `LATCH_TOTAL` of `__at_start__` to the one after the `LATCH_TOTAL` of `__at_end__` against the
+   reference span between their two exits (`run_guest_qpc_span`, `run_guest_qpc_start`,
+   `run_guest_qpc_end`, `run_ref_100ns`, `run_ref_check`, `run_ref_slack_ns`, `run_ref_slack_frac`).
+   The summary carries the widest window slack and the whole-run slack.
+
+   *What the reference is.* In the hypervisor arm the guest's TSC is 25 times the same reference
+   sample (`firmware/stock_cpu_exit.h`, `stock_tsc_base`) and the guest's QPC is the ACPI PM timer
+   computed from it (`firmware/stock_pei_ports.h`). So this check tests the hypervisor's clock
+   arithmetic and the guest's read path against the reference, not the reference against another
+   clock. The TSC-rate rule can fail only on that arithmetic or on a guest write to the TSC.
+   *Proves:* over every window and over the whole run the guest's QPC followed the reference within
+   the bounds below, and the guest's TSC ran at one rate in all windows. *Does not prove:* anything in
+   the timing pass or the no-hv arm (no reference there), or the reference clock itself, which is the
+   outer hypervisor's.
    - **Lower bound.** Both hypervisor samples lie inside the outer bracket, so
      `guest_qpc_span` ≥ `ref_100ns` − (one QPC tick + one reference unit), the two read quantizations.
      A shorter span (`ref_check=slow`) means the guest's QPC ran slower than the reference.
    - **Upper bound.** The span exceeds the reference span by the time from the first guest read to the
      MARK's sample plus the time from the LATCH_DELTA's sample to the last guest read. Each of these
-     lies inside the guest's own bracket of that request, so
+     lies inside the guest's own QPC bracket of that request, so
      `guest_qpc_span` ≤ `ref_100ns` + `guest_qpc_mark` + `guest_qpc_latch` + 3 QPC ticks + one reference
-     unit (one quantization for the outer span and one for each bracket). What a bracket holds: one RDTSC
-     and one QPC read of the guest (above this hypervisor an RDTSC exit, 6Eh, and the ACPI PM timer
-     read's I/O exit, 7Bh) and one wire request, which is one CPUID exit whose dispatch copies the
-     profile table (MARK) or builds the window's row table (LATCH_DELTA) and then writes one
-     `HV:WIRE` receipt line (five 16-digit fields, 114 characters) to the serial port, after the
-     reference sample. Neither request asks for NOTE or DUMP output. An interrupt or a thread switch
-     inside a bracket lengthens the bracket too, so the bound holds for them; the bound is measured per
-     window, not assumed. Expect each bracket to be about one `hypercall_ping` unit (also one CPUID exit
-     with one receipt line); the first real run shows the actual sizes. A longer span (`ref_check=fast`)
-     means the guest's QPC ran faster than the reference.
+     unit (one quantization for the outer span and one for each bracket). What a QPC bracket holds: the
+     tail of the QPC read before the request, two RDTSC reads of the guest (above this hypervisor two
+     RDTSC exits, 6Eh), the head of the QPC read after it (the ACPI PM timer read's I/O exit, 7Bh), and
+     one wire request, which is one CPUID exit whose dispatch copies the profile table (MARK) or builds
+     the window's row table (LATCH) and then writes one `HV:WIRE` receipt line (five 16-digit fields,
+     114 characters) to the serial port, after the reference sample. Neither request asks for NOTE or
+     DUMP output. An interrupt inside a bracket, or the thread being descheduled there, widens the
+     bracket and with it the bound; the bound is measured per window, not assumed. A longer span
+     (`ref_check=fast`) means the guest's QPC ran faster than the reference.
+   - **Tolerance in words.** The slow side allows one QPC tick and one reference unit (about 0.38 µs
+     at 3.58 MHz), so a slower guest QPC is caught in any window. The fast side allows one wire request
+     on each side: in the earlier logs of this bench one request took about 1.6 ms (the `hypercall_ping`
+     p50 of the retained profile and timing passes, 1.64 to 1.97 ms), so about 3.3 ms per window. A
+     default window holds 7 batches of at least 40 ms, about 280 ms: there the fast side catches an
+     error above about 1.2 %, not a 1 % one. Over the whole run (about 15 s) the same 3.3 ms is about
+     0.02 %, so a 1 % error either way is caught there. A `--quick` window (3 × 5 ms) catches only a
+     fast error above about 22 %. `ref_slack_frac` and `run_ref_slack_frac` print what each comparison
+     actually allowed.
    - **TSC rate.** Each window bounds the guest's TSC ticks per reference unit to
      [(`guest_tsc_inner` − 1) / (`ref_100ns` + 1), (`guest_tsc_span` + 1) / (`ref_100ns` − 1)]: the inner
      bracket lies within the reference span, the outer one contains it. The tolerance is that interval,
-     taken from the window's own brackets; no rate is assumed. The run is refused when no one rate lies
-     in every window's interval. The accepted summary prints the common range as `tsc_per_ref`.
-4. **Cross-processor (`tsc_cross_lp_monotonic`).** Two threads on two different processors hand a
-   token back and forth; each value read on receiving it must not be lower than the value the other
-   thread published before the handover. `check` (kind `clock`) counts the violations of both clocks.
-   *Proves:* RDTSC and QPC are monotonic across those two processors at handover granularity.
-   *Does not prove:* anything on a guest with one processor, where the row is
-   `status=unsupported reason=one_processor`.
+     taken from the window's own brackets; no rate is assumed. The tool refuses the run when no one rate
+     lies in every window's interval; the program does not apply this rule. The accepted summary prints
+     the common range as `tsc_per_ref`.
+4. **Cross-processor (`tsc_cross_lp_monotonic`).** This thread, bound to the first processor of the
+   process affinity mask, and a helper thread hand a token back and forth through one shared word; the
+   helper binds itself to each other processor of the mask in turn, one per roundtrip. Each value read
+   on receiving the token (RDTSC after `LFENCE`, then QPC) must not be lower than the value the other
+   thread published before the handover. `check` (kind `clock`) counts the violations of both
+   threads and both clocks. A handover that does not come back within 5 s adds one fault and stops the
+   row (`status=skipped`), and the run fails. *Proves:* RDTSC and QPC are monotonic between the first
+   processor and each other processor of the mask, at handover granularity. *Does not prove:* pairs
+   of processors that do not include the first one; processors outside the process affinity mask or
+   outside the first processor group (a 64-bit mask); differences smaller than one handover, or
+   between reads not ordered by a handover; anything on a guest with one processor, where the row is
+   `status=unsupported reason=one_processor` (the tool accepts that only from a run whose header
+   counts one processor).
+5. **Not checked: a clock that stops outside a clock row.** A row's TSC span against its QPC span
+   would catch one clock standing still or running off while the other ran. With the four harness
+   reads around a batch (QPC, RDTSC, work, RDTSC, QPC) the TSC interval lies inside the QPC interval,
+   which bounds the row's TSC/QPC ratio from above by the true rate ratio only; the run's own ratio
+   bounds the true ratio from below only, so no sound limit follows, and the gaps between the QPC and
+   RDTSC reads (a preemption there) make a row's ratio fall below the run's without any fault. In the
+   retained logs of this bench rows of the hypervisor arm fall up to 6.7 % below the run's ratio, more
+   than a 5 % error over a 40 ms batch. This check is not made.
 
 **Gate.** No timing claim for more than one processor until `tsc_cross_lp_monotonic` passes under the
 hypervisor on a guest with several processors. The lab hypervisor runs one virtual CPU, so this row is
 unsupported in its arm today; the control's result says nothing about the hypervisor.
+
+The host simulator (`lab/tests/hvbench_wire_test.c`) replaces the assembly loops and counts backward
+samples itself: the compares in `hvbench.asm` are run by no host test, only by a boot of the
+firmware's `clock-fault` image.
 
 Choices the templates leave open, made here and recorded in the log where they can differ: buffer sizes
 of 64 MiB where the row name gives none, the 8 MiB file, the 10 s due time of `timer_arm_cancel`, and
@@ -512,6 +580,12 @@ does not identify the hypervisor image.
 | `<arm> run: row <name or index N> not_measured: ...` | a run made with `--only`: it did not attempt the other rows |
 | `line N: clock row <name> claims check_kind=<kind>` | `qpc_read`, `rdtsc_lfence`, `rdtscp` and `tsc_cross_lp_monotonic` are always `clock` rows |
 | `line N: missing <field>` on a log with `clock_proof=1` | a field of the clock checks is absent |
+| `line N: clock proof field(s) <fields> without clock_proof=1 in the run header` | a log without the marker carries a field of the clock checks |
+| `line N: lfence_serializing and tsc_invariant must be 0, 1 or unknown` | an ordering fact the program cannot print |
+| `<arm> run: tsc_cross_lp_monotonic unsupported (reason=...) on a run with N processors` | the cross-processor row was skipped although the run header counts more than one processor |
+| `whole run: guest QPC span ... shorter/longer than the hypervisor reference span ...`, `whole run: ref_check=... contradicts its numbers` | the guest's QPC against the reference between the two `LATCH_TOTAL` requests |
+| `<arm> run: run_ref_100ns=N is not the reference span between the two total windows ...` | the whole-run reference span does not follow from the two total windows |
+| `<window or whole run>: ref_slack_ns=... or ref_slack_frac=... is not the slack its brackets allow ...` | a printed tolerance its brackets do not give |
 | `line N: <row> clock faults add up to N, check is M` | the four fault counts of a clock row do not make its `check` |
 | `<arm> run: harness clock chain: N QPC and M TSC read(s) below the previous harness read ...` | a clock went back between two harness reads |
 | `<arm> run: a clock did not advance across the run ...` | `run_qpc_ns` or `run_tsc_cycles` is 0 |
