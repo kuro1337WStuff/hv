@@ -646,8 +646,7 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
     board.disk_rw=onvme_buf_rw;
 #endif
     UINT64 *frame=v->frame;
-    UINT32 policy[6];
-    if (!stock_policy_vectors(vector5,policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
+    if (!stock_policy_vectors(vector5,v->policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
     stock_event_init(&v->events,features);
     StockExitCtx ctx={&board,run,features,0,v};
 #if HV_DBG_CPU
@@ -718,9 +717,9 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
          * rows plus the CR8-write and VINTR / IRET bits stock_event_enter()
          * requested, which stock_cpu_controls_ready() checked before the
          * VMRUN. */
-        policy[0]=STOCK_POLICY_VECTOR0|(FIELD(UINT32,0)&STOCK_EVENT_DYNAMIC_CR_INTERCEPTS);
-        policy[3]=STOCK_POLICY_VECTOR3|(FIELD(UINT32,Intercepts)&STOCK_EVENT_DYNAMIC_INTERCEPTS);
-        StockExitResult result=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
+        v->policy[0]=STOCK_POLICY_VECTOR0|(FIELD(UINT32,0)&STOCK_EVENT_DYNAMIC_CR_INTERCEPTS);
+        v->policy[3]=STOCK_POLICY_VECTOR3|(FIELD(UINT32,Intercepts)&STOCK_EVENT_DYNAMIC_INTERCEPTS);
+        StockExitResult result=stock_exit_dispatch(stock_exit_handlers,v->policy,&ctx,vmcb,frame);
         /* A terminal always logs its marker, in every build; resumable
          * observations (an injected #GP or #UD) are component output
          * (HV_DBG_CPU), throttled per marker name. */

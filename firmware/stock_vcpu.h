@@ -64,6 +64,13 @@ typedef struct {
      * stock_event_init() before the first entry; afterwards only the event
      * layer writes it, on this vCPU's own entries and exits. */
     StockEvents events;
+    /** The six intercept vectors (VMCB 000h-014h) as the entry just left
+     * ran with them: the policy rows (stock_policy_vectors) plus, in words
+     * 0 and 3, the CR8-write and VINTR / IRET bits the event layer
+     * requested for that entry. The run loop fills it before the first
+     * entry and rewrites words 0 and 3 after every exit; the dispatcher
+     * reads it to decide whether an exit was requested. */
+    UINT32 policy[6];
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run

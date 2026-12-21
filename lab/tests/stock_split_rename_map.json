@@ -164,10 +164,15 @@
     [
      "&events",
      "&v->events"
+    ],
+    [
+     "policy",
+     "v->policy"
     ]
    ],
    "dropped": [
-    "StockEvents events;"
+    "StockEvents events;",
+    "UINT32 policy[6];"
    ]
   },
   "run_standalone_l2": {
