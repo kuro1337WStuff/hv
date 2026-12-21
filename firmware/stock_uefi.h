@@ -633,9 +633,10 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * interrupts disabled, may call. Returns a non-null terminal reason (static
  * string); never restart an exhausted trial. No allocation and no blocking
  * wait other than the halted-vCPU poll. */
-static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5, StockCpu *cpu,
+static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5, StockCpu *cpu,
                                    StockRun *run)
 {
+    UINT8 *vmcb=v->vmcb;
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     StockPeiPorts board;
     __movsb((UINT8 *)&board,(const UINT8 *)&cold,sizeof(board));
@@ -644,7 +645,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
 #ifdef HV_OUTER_NVME
     board.disk_rw=onvme_buf_rw;
 #endif
-    UINT64 *frame=w01_table(vmcb,Code);
+    UINT64 *frame=v->frame;
     UINT32 policy[6];
     if (!stock_policy_vectors(vector5,policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
     StockEvents events;
@@ -749,6 +750,13 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
  * reached only through the pointer that function hands on. */
 static StockCpu stock_bsp;
 
+/** Record of the board's first vCPU: the one the first processor runs.
+ * Static storage for the same reason. Given its cold state by
+ * stock_vcpu_cold_first() in run_standalone_l2, before the cold reset of
+ * the control arena, and reached only through the pointer that function
+ * hands on. */
+static StockVcpu stock_vcpu0;
+
 /** Post-ExitBootServices L1 entry. Both reservations were admitted against
  * the outer final memory map. Consume fresh private split flash, cleared
  * DRAM and control pages. No EFI calls, host port I/O or disk. Restore host
@@ -782,11 +790,13 @@ static const char *run_standalone_l2(void *reservation)
     UINT64 xcr0=_xgetbv(0);
     StockCpu *cpu=&stock_bsp;
     stock_cpu_bind_first(cpu,vmcb,xs,xcr0);
+    StockVcpu *v=&stock_vcpu0;
+    stock_vcpu_cold_first(v,vmcb);
     w01_reset_state(vmcb);
     if (!stock_cpu_controls(vmcb,vector5)) return "MSR CONTRACT";
     if (!stock_flash_xip_cold(vmcb)) return "COLD FLASH OR NPT";
     stock_xstate_cold(cpu->banks);
-    w01_table(vmcb,Code)[2]=STOCK_CPU_SIGNATURE;
+    v->frame[2]=STOCK_CPU_SIGNATURE;
 #ifdef HV_EVENT_FIXTURE
     /* build.cmd ... event-fixture[-negative|-sti]: the audited cold board
      * starts in a fixture guest instead of at the reset vector. Mode 3
@@ -807,7 +817,7 @@ static const char *run_standalone_l2(void *reservation)
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(vmcb); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
-    if (!reason) reason=stock_run_board(vmcb,features,vector5,cpu,&run);
+    if (!reason) reason=stock_run_board(v,features,vector5,cpu,&run);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);

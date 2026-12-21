@@ -4,6 +4,7 @@
  * the VMCB, which is also the base of the control arena. The records here
  * give each owner its own name, so that a function is handed what it may
  * touch:
+ *  - StockVcpu: what one processor of the guest owns;
  *  - StockCpu: what one physical processor of the machine owns while it
  *    runs a guest.
  * One processor runs one vCPU of one board, exactly as before: nothing here
@@ -15,6 +16,40 @@
 #ifndef HV_STOCK_VCPU_H
 #define HV_STOCK_VCPU_H
 #include "stock_switch.h"
+
+/** What one processor of the guest (vCPU) owns.
+ *
+ * Ownership: the physical processor that runs this vCPU. That processor is
+ * the only writer of every member and of the pages the pointers name; the
+ * guest reaches none of it except through VMRUN and the entry stub.
+ * Filled by stock_vcpu_cold_first() before the first entry.
+ *
+ * Invariants: `vmcb` and `frame` are distinct 4 KiB aligned pages of the L1
+ * reservation and stay bound for the life of the boot. */
+typedef struct {
+    /** VMCB page of this vCPU: control area and state save area (APM
+     * vol. 2 §15.5.1: "a 4-Kbyte-aligned page that describes a virtual
+     * machine to be executed"). FIELD() reads it through a local of this
+     * name. */
+    UINT8 *vmcb;
+    /** The 14 general registers VMRUN does not switch (RBX, RCX, RDX, RBP,
+     * RSI, RDI, R8-R15), in the order of the entry stub (vcpu_gpr.asm);
+     * valid while the vCPU is stopped. */
+    UINT64 *frame;
+} StockVcpu;
+
+/** Give the first vCPU its cold state and bind it to the pages the run
+ * loop has always used for it: page Vmcb (the first page) of the control
+ * arena as VMCB and page Code as register frame.
+ * @param v     record to fill; every member is written.
+ * @param arena base of the control arena (the L1 reservation).
+ * Computes addresses and writes the record only: no page of the arena is
+ * read or written, so the call may precede the cold reset of the arena. */
+static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
+{
+    v->vmcb=w01_page(arena,Vmcb);
+    v->frame=w01_table(arena,Code);
+}
 
 /** What one physical processor owns while it runs a guest: the pages its
  * own host state is saved in, and the extended-state facts admitted for it.
