@@ -11,6 +11,7 @@
  * One processor runs one vCPU of one board, exactly as before: nothing here
  * adds a processor, a lock or a second vCPU, and every address a record
  * holds is the address the run loop derived from the arena base before.
+ * lab/tests/stock_vcpu_layout_test.c compares the two for arbitrary bases.
  *
  * Include after the fixed VMCB and the stock memory layout (fixed_vmcb.h,
  * w01_memory.h), like stock_switch.h. */
@@ -22,6 +23,7 @@
 #include "stock_event.h"
 #include "stock_xapic.h"
 #include "stock_pei_ports.h"
+#include "stock_exit_dispatch.h"
 #include "hv_config.h"
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
@@ -159,6 +161,12 @@ typedef struct {
      * of the first port exit inside the SEC image, and the address of the
      * first admitted fetch fault in the PEI firmware volume. */
     UINT64 sec_ip, pei_fault;
+#if HV_DBG_CPU
+    /** Log throttle of the markers of resumable outcomes, one slot per
+     * marker name (stock_exit_mark_due). One per board, so that a marker
+     * is throttled once however many vCPUs raise it. Cold: all zero. */
+    StockMarkLog marks;
+#endif
 } StockBoard;
 /* The cold copy of the devices used to size itself by the run loop's local
  * StockPeiPorts; it sizes itself by this member now. Same bytes. */

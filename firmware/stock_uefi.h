@@ -583,7 +583,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitOther]=stock_handle_refuse
 };
 
-/** Run the admitted board: one ordered pass per #VMEXIT until a terminal.
+/** Run one vCPU of the admitted board on the calling processor: one ordered
+ * pass per #VMEXIT until a terminal.
  *   1 decide this entry's events (stock_event_enter): EVENTINJ from the
  *     queue, else a latched NMI, else the xAPIC vector above PPR as V_IRQ,
  *     or the VINTR / IRET window, or the vector only TPR masks as an offer
@@ -616,8 +617,17 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
  * interrupts disabled, may call. Returns a non-null terminal reason (static
  * string); never restart an exhausted trial. No allocation and no blocking
- * wait other than the halted-vCPU poll. */
-static const char *stock_run_board(StockBoard *board, StockCpu *cpu, StockVcpu *v)
+ * wait other than the halted-vCPU poll.
+ * @param board the board the vCPU belongs to: devices, admitted constants,
+ *              clock. stock_board_cold() has given it its cold state and
+ *              started its clock; nothing of the board is constructed here.
+ * @param cpu   the calling processor's host pages and XSAVE facts.
+ * @param v     the vCPU to run, cold from stock_vcpu_cold_first(); its
+ *              intercept vectors and event state get their cold values
+ *              here, before the first entry.
+ * The function keeps nothing of its own beyond the exit context: all state
+ * that outlives one pass is in the three records. */
+static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)
 {
     UINT8 *vmcb=v->vmcb;
     UINT64 *frame=v->frame;
@@ -625,13 +635,10 @@ static const char *stock_run_board(StockBoard *board, StockCpu *cpu, StockVcpu *
     stock_event_init(&v->events,board->features);
     StockExitCtx ctx={board,v};
 #if HV_DBG_CPU
-    StockMarkLog marks;
-    __stosb((UINT8 *)&marks,0,sizeof(marks));
-#define STOCK_MARK_DUE(marker) stock_exit_mark_due(&marks,marker)
+#define STOCK_MARK_DUE(marker) stock_exit_mark_due(&board->marks,marker)
 #else /* the markers of resumable outcomes are null then (HV_CPU_MARK) */
 #define STOCK_MARK_DUE(marker) 0
 #endif
-    board->start_clock=board->last_clock=__readmsr(0x40000020);
     HV_LOG_EVENT( stock_event_trace_gates(&v->events); );
     while (v->run.entries<67108864ull) {
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
@@ -726,8 +733,10 @@ static const char *stock_run_board(StockBoard *board, StockCpu *cpu, StockVcpu *
  * The devices get the cold values of STOCK_PEI_COLD over the board's DRAM
  * descriptor, the clock and serial hooks and, with HV_OUTER_NVME, the disk
  * backend. Also binds the fw_cfg alternate write check
- * (stock_fw_cfg_alt_write), of which the image has one. The board clock
- * itself is not started here: the run loop still does that at its start. */
+ * (stock_fw_cfg_alt_write), of which the image has one. Last, it starts
+ * the board clock: epoch and latest sample are one read of the reference
+ * counter, so the board's time is zero when this returns. Call it directly
+ * before the run loop: time that passes between the two is guest time. */
 static void stock_board_cold(StockBoard *board, UINT32 features, UINT32 vector5)
 {
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
@@ -740,6 +749,7 @@ static void stock_board_cold(StockBoard *board, UINT32 features, UINT32 vector5)
 #ifdef HV_OUTER_NVME
     board->ports.disk_rw=onvme_buf_rw;
 #endif
+    board->start_clock=board->last_clock=__readmsr(0x40000020);
 }
 
 /** Record of the one board. Static storage, like the two records below. */
@@ -820,7 +830,7 @@ static const char *run_standalone_l2(void *reservation)
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(vmcb); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
     stock_board_cold(board,features,vector5);
-    if (!reason) reason=stock_run_board(board,cpu,v);
+    if (!reason) reason=stock_run_vcpu(board,cpu,v);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);

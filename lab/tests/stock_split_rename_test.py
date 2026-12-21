@@ -35,8 +35,8 @@ kinds are closed shapes, each checked here:
   inserted  calls of the functions listed under `new`, put into a function;
   constructed  statements without control flow taken out of a function
             because a function listed under `new`, called in the same
-            function, now does their work (cold values: covered by the cold
-            test, not by this check);
+            function (or in the one named by `in`), now does their work
+            (cold values: covered by the cold test, not by this check);
   decl      one declaration replaced by another of the same name.
 
 Functions listed under `new` have no base text: they construct the records
@@ -342,10 +342,11 @@ class Split:
             old = tokens(item['old'])
             check_plain_statements(old, where)
             toks = remove_once(toks, old, where + ' constructed')
-            calls = [tokens(s)[0] for s in e.get('inserted', [])]
+            caller = item.get('in', name)  # the function whose inserted statement calls the constructor
+            calls = [tokens(s)[0] for s in self.entry(caller).get('inserted', [])]
             if item['by'] not in self.new_functions or item['by'] not in calls:
                 raise AssertionError(f'{where}: "constructed" names {item["by"]}, which is not a function listed '
-                                     f'under "new" and called by an inserted statement of this function')
+                                     f'under "new" and called by an inserted statement of {caller}')
         for move in e.get('moved', []):
             old = tokens(move['old'])
             check_plain_statements(old, where)

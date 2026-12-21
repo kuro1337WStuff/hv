@@ -65,7 +65,8 @@ typedef enum { StockEntryRefused, StockEntryExited, StockEntryFerrFreeze } Stock
  * The caller owns all four and keeps them distinct; nothing here writes
  * through them except the stub. For the first vCPU on the first processor
  * they are pages Vmcb, Code, W01ExtHost and StockHostX of the control
- * arena. */
+ * arena (bound by stock_vcpu_cold_first and stock_cpu_bind_first,
+ * stock_vcpu.h). */
 static inline StockEntryResult stock_switch_enter(UINT8 *vmcb, UINT64 *frame, UINT8 *ext_host, StockXstatePair *banks,
                                                   unsigned cpu_bytes, UINT64 cold_xcr0)
 {

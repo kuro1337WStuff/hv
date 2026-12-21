@@ -83,7 +83,7 @@ typedef struct {
 
 #define STOCK_MSR_ALL (~UINT64_C(0))
 /* Ascending and disjoint. Derived from what base c26ac33 answered during the
- * proven Windows boot (stock_cpu_exit / stock_run_board); the four Gp rows
+ * proven Windows boot (stock_cpu_exit / stock_run_vcpu); the four Gp rows
  * are additions that name registers of features the virtual CPU lacks. */
 static const StockMsrRow stock_msr_rows[]={
     {0x00000010u,0x00000010u,StockMsrTsc,  StockMsrWriteStore, StockMsrSlotTscBias,0,"TSC"},

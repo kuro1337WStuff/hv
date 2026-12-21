@@ -3,6 +3,7 @@
  "files": [
   "firmware/stock_cpu_exit.h",
   "firmware/stock_exit_dispatch.h",
+  "firmware/stock_exit_msr.h",
   "firmware/stock_mmio_exit.h",
   "firmware/stock_npt_ownership.h",
   "firmware/stock_pei_ports.h",
@@ -18,7 +19,7 @@
   "stock_cpu_bind_first",
   "stock_vcpu_cold_first"
  ],
- "selftest_function": "stock_run_board",
+ "selftest_function": "stock_run_vcpu",
  "global": [],
  "functions": {
   "stock_switch_enter": {
@@ -153,154 +154,6 @@
     ]
    ]
   },
-  "stock_run_board": {
-   "aliases": [
-    "UINT8 *vmcb=v->vmcb;"
-   ],
-   "dropped": [
-    "StockPeiPorts board;",
-    "StockEvents events;",
-    "UINT32 policy[6];"
-   ],
-   "decl": [
-    [
-     "StockExitCtx ctx={&board,run,features,0,&events};",
-     "StockExitCtx ctx={board,v};"
-    ]
-   ],
-   "rules": [
-    [
-     "(UINT8 *vmcb, UINT32 features, UINT32 vector5, unsigned xs, UINT64 xcr0, StockRun *run)",
-     "(StockBoard *board, StockCpu *cpu, StockVcpu *v)"
-    ],
-    [
-     "w01_table(vmcb,Code)",
-     "v->frame"
-    ],
-    [
-     "stock_switch_enter(vmcb,xs,xcr0)",
-     "stock_switch_enter(vmcb,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0)"
-    ],
-    [
-     "stock_inject_vec",
-     "v->inject_vec"
-    ],
-    [
-     "stock_cpu_controls_ready(vmcb,vector5,&events)",
-     "stock_cpu_controls_ready(vmcb,board->vector5,&events,v->inject_vec)"
-    ],
-    [
-     "stock_exit_complete(vmcb,features,result,&events,&board.apic)",
-     "stock_exit_complete(vmcb,board->features,result,&events,&board.apic,&v->inject_vec)"
-    ],
-    [
-     "stock_event_init(&events,features)",
-     "stock_event_init(&events,board->features)"
-    ],
-    [
-     "&events",
-     "&v->events"
-    ],
-    [
-     "stock_policy_vectors(vector5,policy)",
-     "stock_policy_vectors(board->vector5,policy)"
-    ],
-    [
-     "policy",
-     "v->policy"
-    ],
-    [
-     "&board.apic",
-     "&v->apic"
-    ],
-    [
-     "stock_rtc_tick(&board,now_ns,&ctx.rtc_next_ns)",
-     "stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns)"
-    ],
-    [
-     "stock_ramfb_bind(&board)",
-     "stock_ramfb_bind(&board->ports)"
-    ],
-    [
-     "STOCK_XPROF_ENTER(run)",
-     "STOCK_XPROF_ENTER(board)"
-    ],
-    [
-     "run->start_clock",
-     "board->start_clock"
-    ],
-    [
-     "run->last_clock",
-     "board->last_clock"
-    ],
-    [
-     "run->sec_ip",
-     "board->sec_ip"
-    ],
-    [
-     "run->",
-     "v->run."
-    ]
-   ],
-   "moved": [
-    {
-     "old": "static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);",
-     "to": "stock_board_cold",
-     "new": "static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);",
-     "rules": []
-    },
-    {
-     "old": "__movsb((UINT8 *)&board,(const UINT8 *)&cold,sizeof(board));",
-     "to": "stock_board_cold",
-     "new": "__movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));",
-     "rules": [
-      [
-       "(UINT8 *)&board",
-       "(UINT8 *)&board->ports"
-      ],
-      {
-       "sizeof": [
-        "board",
-        "board->ports"
-       ],
-       "pinned_by": "_Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),\"the board's devices are one StockPeiPorts\");"
-      }
-     ]
-    },
-    {
-     "old": "board.elapsed_ns=stock_elapsed_ns; board.clock_context=run; board.serial_tx=stock_uart_tx;",
-     "to": "stock_board_cold",
-     "new": "board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=board; board->ports.serial_tx=stock_uart_tx;",
-     "rules": [
-      [
-       "board.",
-       "board->ports."
-      ],
-      [
-       "run",
-       "board"
-      ]
-     ]
-    },
-    {
-     "old": "stock_fw_cfg_alt_write=stock_dxe_ram_write_at;",
-     "to": "stock_board_cold",
-     "new": "stock_fw_cfg_alt_write=stock_dxe_ram_write_at;",
-     "rules": []
-    },
-    {
-     "old": "#ifdef HV_OUTER_NVME\n board.disk_rw=onvme_buf_rw;\n#endif\n",
-     "to": "stock_board_cold",
-     "new": "#ifdef HV_OUTER_NVME\n board->ports.disk_rw=onvme_buf_rw;\n#endif\n",
-     "rules": [
-      [
-       "board.",
-       "board->ports."
-      ]
-     ]
-    }
-   ]
-  },
   "run_standalone_l2": {
    "aliases": [
     "StockCpu *cpu=&stock_bsp;",
@@ -330,12 +183,12 @@
      "cpu->hsave"
     ],
     [
-     "stock_run_board(vmcb,features,vector5,xs,xcr0,&run)",
-     "stock_run_board(board,cpu,v)"
-    ],
-    [
      "run.",
      "v->run."
+    ],
+    [
+     "stock_run_board(vmcb,features,vector5,xs,xcr0,&run)",
+     "stock_run_vcpu(board,cpu,v)"
     ]
    ],
    "constructed": [
@@ -462,6 +315,182 @@
      "run",
      "board"
     ]
+   ]
+  },
+  "stock_run_vcpu": {
+   "aliases": [
+    "UINT8 *vmcb=v->vmcb;"
+   ],
+   "dropped": [
+    "StockPeiPorts board;",
+    "StockEvents events;",
+    "UINT32 policy[6];",
+    "StockMarkLog marks;"
+   ],
+   "decl": [
+    [
+     "StockExitCtx ctx={&board,run,features,0,&events};",
+     "StockExitCtx ctx={board,v};"
+    ]
+   ],
+   "rules": [
+    [
+     "stock_run_board",
+     "stock_run_vcpu"
+    ],
+    [
+     "(UINT8 *vmcb, UINT32 features, UINT32 vector5, unsigned xs, UINT64 xcr0, StockRun *run)",
+     "(StockBoard *board, StockCpu *cpu, StockVcpu *v)"
+    ],
+    [
+     "w01_table(vmcb,Code)",
+     "v->frame"
+    ],
+    [
+     "stock_switch_enter(vmcb,xs,xcr0)",
+     "stock_switch_enter(vmcb,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0)"
+    ],
+    [
+     "stock_inject_vec",
+     "v->inject_vec"
+    ],
+    [
+     "stock_cpu_controls_ready(vmcb,vector5,&events)",
+     "stock_cpu_controls_ready(vmcb,board->vector5,&events,v->inject_vec)"
+    ],
+    [
+     "stock_exit_complete(vmcb,features,result,&events,&board.apic)",
+     "stock_exit_complete(vmcb,board->features,result,&events,&board.apic,&v->inject_vec)"
+    ],
+    [
+     "stock_event_init(&events,features)",
+     "stock_event_init(&events,board->features)"
+    ],
+    [
+     "&events",
+     "&v->events"
+    ],
+    [
+     "stock_policy_vectors(vector5,policy)",
+     "stock_policy_vectors(board->vector5,policy)"
+    ],
+    [
+     "policy",
+     "v->policy"
+    ],
+    [
+     "&board.apic",
+     "&v->apic"
+    ],
+    [
+     "stock_rtc_tick(&board,now_ns,&ctx.rtc_next_ns)",
+     "stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns)"
+    ],
+    [
+     "stock_ramfb_bind(&board)",
+     "stock_ramfb_bind(&board->ports)"
+    ],
+    [
+     "STOCK_XPROF_ENTER(run)",
+     "STOCK_XPROF_ENTER(board)"
+    ],
+    [
+     "run->start_clock",
+     "board->start_clock"
+    ],
+    [
+     "run->last_clock",
+     "board->last_clock"
+    ],
+    [
+     "run->sec_ip",
+     "board->sec_ip"
+    ],
+    [
+     "run->",
+     "v->run."
+    ],
+    [
+     "&marks",
+     "&board->marks"
+    ]
+   ],
+   "moved": [
+    {
+     "old": "static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);",
+     "to": "stock_board_cold",
+     "new": "static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);",
+     "rules": []
+    },
+    {
+     "old": "__movsb((UINT8 *)&board,(const UINT8 *)&cold,sizeof(board));",
+     "to": "stock_board_cold",
+     "new": "__movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));",
+     "rules": [
+      [
+       "(UINT8 *)&board",
+       "(UINT8 *)&board->ports"
+      ],
+      {
+       "sizeof": [
+        "board",
+        "board->ports"
+       ],
+       "pinned_by": "_Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),\"the board's devices are one StockPeiPorts\");"
+      }
+     ]
+    },
+    {
+     "old": "board.elapsed_ns=stock_elapsed_ns; board.clock_context=run; board.serial_tx=stock_uart_tx;",
+     "to": "stock_board_cold",
+     "new": "board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=board; board->ports.serial_tx=stock_uart_tx;",
+     "rules": [
+      [
+       "board.",
+       "board->ports."
+      ],
+      [
+       "run",
+       "board"
+      ]
+     ]
+    },
+    {
+     "old": "stock_fw_cfg_alt_write=stock_dxe_ram_write_at;",
+     "to": "stock_board_cold",
+     "new": "stock_fw_cfg_alt_write=stock_dxe_ram_write_at;",
+     "rules": []
+    },
+    {
+     "old": "#ifdef HV_OUTER_NVME\n board.disk_rw=onvme_buf_rw;\n#endif\n",
+     "to": "stock_board_cold",
+     "new": "#ifdef HV_OUTER_NVME\n board->ports.disk_rw=onvme_buf_rw;\n#endif\n",
+     "rules": [
+      [
+       "board.",
+       "board->ports."
+      ]
+     ]
+    },
+    {
+     "old": "run->start_clock=run->last_clock=__readmsr(0x40000020);",
+     "to": "stock_board_cold",
+     "new": "board->start_clock=board->last_clock=__readmsr(0x40000020);",
+     "rules": [
+      [
+       "run->",
+       "board->"
+      ]
+     ]
+    }
+   ],
+   "base": "stock_run_board",
+   "constructed": [
+    {
+     "old": "__stosb((UINT8 *)&marks,0,sizeof(marks));",
+     "by": "stock_board_cold",
+     "in": "run_standalone_l2"
+    }
    ]
   }
  },
