@@ -22,6 +22,26 @@
 #include "stock_event.h"
 #include "stock_xapic.h"
 #include "stock_pei_ports.h"
+#include "hv_config.h"
+#if HV_FAULT_CLOCK
+#include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
+#endif
+
+/** Counters and the last-exit snapshot of one vCPU's run loop. All zero at
+ * the cold state. Written by the run loop of that vCPU only; read after
+ * the loop returned to report the stop. */
+typedef struct {
+    UINT64 entries; /**< VMRUNs of this vCPU; the loop's bound counts them */
+    /** The last #VMEXIT, taken before any emulation: EXITCODE, EXITINFO1,
+     * EXITINFO2, guest RIP, CS base, and RCX from the register frame. */
+    UINT64 exitcode, info1, info2, rip, cs_base, rcx;
+#if HV_DBG_COUNTERS
+    UINT64 io, cpu, npf;
+#endif
+#if HV_FAULT_CLOCK
+    StockClockFault clock_fault; /* rule state of this run; zero at its start */
+#endif
+} StockRun;
 
 /** What one processor of the guest (vCPU) owns.
  *
@@ -80,6 +100,8 @@ typedef struct {
      * (RTC edge, AHCI interrupt), which latch a vector in its IRR.
      * Cold: STOCK_XAPIC_COLD. */
     StockXapic apic;
+    /** Entry count, last-exit snapshot and counters of this vCPU's loop. */
+    StockRun run;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run
@@ -125,6 +147,18 @@ typedef struct {
     /** Next periodic edge of the board's RTC, in ns since the board's
      * epoch; 0 = disarmed. Written by stock_rtc_tick() only. Cold: 0. */
     UINT64 rtc_next_ns;
+    /** The board clock, in 100 ns ticks of the reference counter the run
+     * loop reads (MSR 40000020h): `start_clock` is the epoch, sampled once
+     * before the first entry; `last_clock` is the latest sample the loop
+     * took (one per exit, more while the vCPU is halted). The devices read
+     * "now" as the difference (stock_elapsed_ns) and the guest TSC is
+     * derived from it (stock_tsc_base). With one vCPU the board's latest
+     * sample is that vCPU's sample of the current exit. */
+    UINT64 start_clock, last_clock;
+    /** First observations of the firmware phase, zero until made: the PC
+     * of the first port exit inside the SEC image, and the address of the
+     * first admitted fetch fault in the PEI firmware volume. */
+    UINT64 sec_ip, pei_fault;
 } StockBoard;
 /* The cold copy of the devices used to size itself by the run loop's local
  * StockPeiPorts; it sizes itself by this member now. Same bytes. */
