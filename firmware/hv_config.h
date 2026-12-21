@@ -30,11 +30,19 @@
  * does not select it: it is 0 unless the build sets it, also with nothing
  * defined. With 0 the image holds no code, no state and no string of it.
  *
+ * HV_FAULT_DISK (build.cmd word `disk-lost`) is the second such fixture: the
+ * first disk command issued after the board starts to run is never handed to
+ * the device, so the image must stop with DISK TIMEOUT (outer_nvme.h). The
+ * same rules hold: no MASK bit, 0 unless the build sets it, no code and no
+ * state with 0. It has no string of its own. The two fixtures are not built
+ * together.
+ *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
- * `HV:NPT:REFUSED`), the wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the
- * configuration line `HV:CFG`. Evidence and the bench's completion and stop
- * rules depend on them.
+ * `HV:NPT:REFUSED`), the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the
+ * wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the configuration line
+ * `HV:CFG`. Evidence and the bench's completion and stop rules depend on
+ * them.
  *
  * A component that is off leaves no code and no string in the image: its
  * HV_LOG_<NAME>() body is removed by the preprocessor, at any optimisation
@@ -107,6 +115,22 @@
 #error hv_config.h: HV_FAULT_CLOCK is not built together with HV_EVENT_FIXTURE
 #endif
 
+/** 1 only in the disk-lost image: the board owner arms `onvme_fault_armed`
+ * (outer_nvme.h) when the board starts, and the next disk command gets no
+ * doorbell. 0 in every other image. */
+#ifndef HV_FAULT_DISK
+#define HV_FAULT_DISK 0
+#endif
+#if HV_FAULT_DISK != 0 && HV_FAULT_DISK != 1
+#error hv_config.h: HV_FAULT_DISK is 0 or 1
+#endif
+#if HV_FAULT_DISK && defined(HV_EVENT_FIXTURE)
+#error hv_config.h: HV_FAULT_DISK is not built together with HV_EVENT_FIXTURE
+#endif
+#if HV_FAULT_DISK && HV_FAULT_CLOCK
+#error hv_config.h: HV_FAULT_DISK is not built together with HV_FAULT_CLOCK
+#endif
+
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
  * A new component takes the next free bit; a bit is never reused. */
 enum {
@@ -133,7 +157,8 @@ enum {
  * 0 = not stated). HV_CFG_FIXTURE is the FIX field: 0 for the board that
  * starts at the reset vector and is otherwise unchanged; 1 to 3 the mode of
  * a fixture guest (HV_EVENT_FIXTURE); 10h the clock fault (HV_FAULT_CLOCK)
- * on the board that starts at the reset vector. */
+ * and 20h the disk fault (HV_FAULT_DISK), both on the board that starts at
+ * the reset vector. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -141,6 +166,8 @@ enum {
 #define HV_CFG_FIXTURE HV_EVENT_FIXTURE
 #elif HV_FAULT_CLOCK
 #define HV_CFG_FIXTURE 0x10
+#elif HV_FAULT_DISK
+#define HV_CFG_FIXTURE 0x20
 #else
 #define HV_CFG_FIXTURE 0
 #endif

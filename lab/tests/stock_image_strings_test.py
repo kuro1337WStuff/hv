@@ -6,24 +6,27 @@
 
 The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
-`-NAME-off`, fixture, `-clock-fault`, `-smp1`), so the check also holds the
-name to the contents. For each image:
+`-NAME-off`, fixture, `-clock-fault` or `-disk-lost`, `-smp1`), so the check
+also holds the name to the contents. For each image:
 
 - a string of a component that is off must not be in the image (FAMILIES,
   MARKERS): a switched-off component leaves no string behind;
 - every family of a component that is on, and every line that is never
-  switched (stop lines, `HV:WIRE`, `HV:STOCK:RUN`, `HV:CFG`), must be there;
+  switched (stop lines, `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:WIRE`,
+  `HV:STOCK:RUN`, `HV:CFG`), must be there. The two disk lines are exact
+  entries; every other `HV:NVME:` string belongs to component `disk`;
 - the `HV:FAULT:` family belongs to the build word `clock-fault` alone: it
   must be in an image with `-clock-fault` in its name, whatever its
-  components, and in no other image;
+  components, and in no other image. `disk-lost` has no string of its own;
 - every `HV:` string must be registered in FAMILIES. A new serial line is added
   there with its component, or it fails here.
 
 It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
-the fixture guest's mode, 10h for a clock-fault image, 0 otherwise. Strings do
-not prove the absence of code; that rests on the HV_LOG macros removing their
-body in the preprocessor (firmware/hv_config.h, lab/tests/hv_config_test.c),
-and for the clock fault on `#if HV_FAULT_CLOCK` around its code (stock_uefi.h).
+the fixture guest's mode, 10h for a clock-fault image, 20h for a disk-lost
+image, 0 otherwise. Strings do not prove the absence of code; that rests on the
+HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
+lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
+and `#if HV_FAULT_DISK` around their code.
 
 `--matrix` needs the x64 MSVC build tools and the staged stock inputs (`tools`,
 `w01`, `w01_pin.h` under --inputs, default this checkout's `build`). In one
@@ -55,14 +58,18 @@ PRESETS = {
     'bench': {**dict.fromkeys(COMPONENTS, 0), 'profile': 1},
 }
 FIXTURES = {'event-fixture': 1, 'event-fixture-negative': 2, 'event-fixture-sti': 3}
-FAULT_WORD = 'clock-fault'
-FAULT_FIX = 0x10     # FIX field of a clock-fault image (hv_config.h: HV_CFG_FIXTURE)
+# Fault word -> (FIX field of its image (hv_config.h: HV_CFG_FIXTURE), its define, the word in refusals).
+FAULTS = {
+    'clock-fault': (0x10, 'HV_FAULT_CLOCK', 'clock'),
+    'disk-lost': (0x20, 'HV_FAULT_DISK', 'disk'),
+}
 ALWAYS = 'always'    # never switched
 
 # (text, owner, condition). A text ending in '*' is a family: every string that
-# starts with the part before it. Otherwise the whole string. Trailing CR LF of
-# a literal is not part of the text. condition: None, 'smp', 'fixture' or
-# 'fault' (the build word clock-fault).
+# starts with the part before it. Otherwise the whole string, which belongs to
+# that entry even when a family also covers it. Trailing CR LF of a literal is
+# not part of the text. condition: None, 'smp', 'fixture' or 'clock-fault'
+# (that build word).
 FAMILIES = (
     ('HV:', ALWAYS, None),                    # prefix of every marker line, stock_exit_mark
     ('HV:CFG:V=', ALWAYS, None),
@@ -79,7 +86,9 @@ FAMILIES = (
     ('HV:CC:IC=', ALWAYS, None),
     ('HV:XSTATE:P1ECX=', ALWAYS, None),
     ('HV:WIRE:RCX=', ALWAYS, None),
-    ('HV:FAULT:*', ALWAYS, 'fault'),          # the injected backward TSC values, first four of a run
+    ('HV:FAULT:*', ALWAYS, 'clock-fault'),    # the injected backward TSC values, first four of a run
+    ('HV:NVME:LOST:W=', ALWAYS, None),        # a disk command whose completion was not seen
+    ('HV:NVME:SLOW:W=', ALWAYS, None),        # a disk command that took 1 s or longer
     ('HV:SHADOW:*', 'npt', None),
     ('HV:PEIBA=', 'npt', None),
     ('HV:DCORE*', 'npt', None),
@@ -132,9 +141,9 @@ GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATI
 
 
 class Config:
-    """One build configuration: preset base, component switches, fixture mode, bring-up, clock fault."""
+    """One build configuration: preset base, component switches, fixture mode, bring-up, fault word."""
 
-    def __init__(self, base, switches, fixture=0, smp=0, fault=0):
+    def __init__(self, base, switches, fixture=0, smp=0, fault=''):
         self.base, self.switches, self.fixture, self.smp, self.fault = base, dict(switches), fixture, smp, fault
 
     @property
@@ -155,14 +164,14 @@ class Config:
             if mode == self.fixture:
                 tag += '-' + word
         if self.fault:
-            tag += '-' + FAULT_WORD
+            tag += '-' + self.fault
         return f'L1STOCKUEFI-{tag}{"-smp1" if self.smp else ""}.EFI'
 
     def cfg_line(self):
         """The `HV:CFG` line the image prints (l1_handoff.c: stock_config_line)."""
         default = PRESETS['debug' if self.debug else 'release']
         fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask()), ('DEF', self.mask(default)),
-                  ('OPT', 1 if self.debug else 2), ('FIX', FAULT_FIX if self.fault else self.fixture),
+                  ('OPT', 1 if self.debug else 2), ('FIX', FAULTS[self.fault][0] if self.fault else self.fixture),
                   ('SMP', self.smp))
         return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in fields)
 
@@ -172,7 +181,7 @@ def config_of_words(words):
     preset, *rest = words
     if preset not in PRESETS:
         raise ValueError(f'preset: {preset}')
-    asked, fixture, fault = {}, 0, 0
+    asked, fixture, fault = {}, 0, ''
     for word in rest:
         if word == 'profile-off':
             word = '-profile'
@@ -180,10 +189,10 @@ def config_of_words(words):
             if fixture:
                 raise ValueError('a second fixture')
             fixture = FIXTURES[word]
-        elif word == FAULT_WORD:
+        elif word in FAULTS:
             if fault:
-                raise ValueError('a second clock-fault')
-            fault = 1
+                raise ValueError(f'a second fault word, {word}')
+            fault = word
         elif word[:1] in '+-' and word[1:] in COMPONENTS + ('smp',):
             if asked.setdefault(word[1:], word[0] == '+') != (word[0] == '+'):
                 raise ValueError(f'contradictory: {word[1:]}')
@@ -193,7 +202,7 @@ def config_of_words(words):
     if smp and fixture:
         raise ValueError('a fixture with smp')
     if fault and (fixture or smp):
-        raise ValueError('the clock fault with a fixture or smp')
+        raise ValueError(f'the {FAULTS[fault][2]} fault with a fixture or smp')
     switches = {**PRESETS[preset], **{name: int(on) for name, on in asked.items()}}
     return Config(base_of(preset, switches), switches, fixture, smp, fault)
 
@@ -203,8 +212,8 @@ def base_of(preset, switches):
     return 'debug' if preset == 'debug' else 'bench' if switches['profile'] else 'release'
 
 
-NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(-%s)?(-smp1)?\.EFI\Z'
-                  % ('|'.join(COMPONENTS), '|'.join(sorted(FIXTURES, key=len, reverse=True)), FAULT_WORD), re.I)
+NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(?:-(%s))?(-smp1)?\.EFI\Z'
+                  % ('|'.join(COMPONENTS), '|'.join(sorted(FIXTURES, key=len, reverse=True)), '|'.join(FAULTS)), re.I)
 
 
 def config_of_name(file_name):
@@ -217,11 +226,11 @@ def config_of_name(file_name):
     for name, state in re.findall(r'-(\w+)-(on|off)', deviations.lower()):
         switches[name] = int(state == 'on')
     config = Config(base_of(base.lower(), switches), switches, FIXTURES[fixture.lower()] if fixture else 0,
-                    int(bool(smp)), int(bool(fault)))
+                    int(bool(smp)), (fault or '').lower())
     if config.fixture and config.smp:
         raise ValueError('a fixture with smp')
     if config.fault and (config.fixture or config.smp):
-        raise ValueError('the clock fault with a fixture or smp')
+        raise ValueError(f'the {FAULTS[config.fault][2]} fault with a fixture or smp')
     if config.name().lower() != file_name.lower():
         raise ValueError(f'{file_name} is not the name of its configuration ({config.name()})')
     return config
@@ -233,15 +242,15 @@ def hv_strings(image):
 
 
 def owners(text):
-    """The FAMILIES entries a string belongs to."""
-    return [entry for entry in FAMILIES
-            if (text.startswith(entry[0][:-1]) if entry[0].endswith('*') else text == entry[0])]
+    """The FAMILIES entries a string belongs to: its exact entry, else every family that covers it."""
+    return ([entry for entry in FAMILIES if entry[0] == text] or
+            [entry for entry in FAMILIES if entry[0].endswith('*') and text.startswith(entry[0][:-1])])
 
 
 def allowed(config, owner, condition):
     """Whether a family may, and therefore must, be in an image of `config`."""
     if (condition == 'smp' and not config.smp or condition == 'fixture' and not config.fixture or
-            condition == 'fault' and not config.fault):
+            condition in FAULTS and config.fault != condition):
         return False
     return owner == ALWAYS or bool(config.switches[owner])
 
@@ -292,7 +301,8 @@ MATRIX = (*([base] for base in PRESETS),
           *([base, ('-' if value else '+') + name] for base, switches in PRESETS.items()
             for name, value in switches.items()),
           *([base, fixture] for base in PRESETS for fixture in FIXTURES),
-          *([base, FAULT_WORD] for base in PRESETS), ['release', '+cpu', FAULT_WORD],
+          *([base, fault] for base in PRESETS for fault in FAULTS), ['release', '+cpu', 'clock-fault'],
+          ['release', '+disk', 'disk-lost'],
           ['debug', 'profile-off', 'event-fixture'], ['release', '+event', '+cpu', '+npt', 'event-fixture'],
           ['debug', '+smp'], ['release', '+smp'], ['release', '+boot', '+smp'])
 # Command suffix, environment HV_STOCK_SMP, expected reason.
@@ -305,7 +315,14 @@ REFUSED = (
     ('release event-fixture event-fixture-sti', '', 'a second fixture'),
     ('debug event-fixture +smp', '', 'not built with per-processor bring-up'),
     ('release event-fixture', '1', 'not built with per-processor bring-up'),
-    ('bench clock-fault clock-fault', '', 'a second clock-fault'),
+    ('bench clock-fault clock-fault', '', 'a second fault word, clock-fault'),
+    ('release disk-lost disk-lost', '', 'a second fault word, disk-lost'),
+    ('release disk-lost clock-fault', '', 'a second fault word, clock-fault'),
+    ('release clock-fault disk-lost', '', 'a second fault word, disk-lost'),
+    ('release disk-lost event-fixture', '', 'The disk fault is not built with a fixture guest'),
+    ('debug event-fixture-negative disk-lost', '', 'The disk fault is not built with a fixture guest'),
+    ('release +smp disk-lost', '', 'The disk fault is not built with per-processor bring-up'),
+    ('release disk-lost', '1', 'The disk fault is not built with per-processor bring-up'),
     ('bench clock-fault event-fixture', '', 'The clock fault is not built with a fixture guest'),
     ('release event-fixture-sti clock-fault', '', 'The clock fault is not built with a fixture guest'),
     ('bench +smp clock-fault', '', 'The clock fault is not built with per-processor bring-up'),
@@ -333,6 +350,9 @@ INVALID_CASES = (
     ('/DHV_DBG_NPT=2', 'hv_config.h: HV_BUILD_DEBUG'),
     ('/DHV_FAULT_CLOCK=2', 'hv_config.h: HV_FAULT_CLOCK is 0 or 1'),
     ('/DHV_FAULT_CLOCK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_CLOCK is not built together'),
+    ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
+    ('/DHV_FAULT_DISK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_EVENT_FIXTURE'),
+    ('/DHV_FAULT_DISK=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_FAULT_CLOCK'),
 )
 
 
@@ -473,21 +493,40 @@ class Rules(unittest.TestCase):
         self.assertTrue(check(image_of(bench, extra=['HV:NPT:PLAN:L2M=']), bench))
 
     def test_never_switched_lines_are_required(self):
-        for words in (['debug'], ['release'], ['bench'], ['bench', FAULT_WORD]):
+        for words in (['debug'], ['release'], ['bench'], ['bench', 'clock-fault'], ['release', 'disk-lost']):
             config = config_of_words(words)
             for text, owner, condition in FAMILIES:
                 if owner == ALWAYS and allowed(config, owner, condition):
                     self.assertTrue(check(image_of(config, without=[text]), config), text)
 
+    def test_disk_stop_lines_are_in_every_image_and_the_other_disk_lines_are_not(self):
+        lines = ['HV:NVME:LOST:W=', 'HV:NVME:SLOW:W=']
+        for words in (['debug'], ['release'], ['bench'], ['release', 'disk-lost'], ['debug', '-disk']):
+            config = config_of_words(words)
+            image = image_of(config)
+            self.assertEqual(check(image, config), [], words)
+            for text in lines:
+                self.assertIn(b'\0' + text.encode() + b'\0', image, words)
+                self.assertEqual(check(image_of(config, without=[text]), config),
+                                 [f'{text!r} (always) is missing'], words)
+        for words in (['release'], ['bench'], ['release', 'disk-lost'], ['debug', '-disk']):
+            config = config_of_words(words)
+            for text in ('HV:NVME:INIT=', 'HV:NVME:CAP=', 'HV:NVME:LOST=', 'HV:NVME:SLOW:'):
+                self.assertEqual(check(image_of(config, extra=[text]), config),
+                                 [f'{text!r} is in the image but disk is off or its build option is not set'], words)
+        # With the component on, the two stop lines do not stand in for its own lines.
+        debug = config_of_words(['debug'])
+        self.assertEqual(check(image_of(debug, without=['HV:NVME:*']), debug), ["'HV:NVME:*' (disk) is missing"])
+
     def test_clock_fault_line_follows_its_build_word_only(self):
         for base in PRESETS:
             for extra in ([], ['+cpu'], ['-profile']):
-                plain, fault = config_of_words([base, *extra]), config_of_words([base, *extra, FAULT_WORD])
+                plain, fault = config_of_words([base, *extra]), config_of_words([base, *extra, 'clock-fault'])
                 self.assertTrue(check(image_of(plain, extra=['HV:FAULT:TSC:N=']), plain), base)
                 self.assertTrue(check(image_of(fault, without=['HV:FAULT:*']), fault), base)
                 # Nothing else differs: the plain image fails as a clock-fault image on that line alone.
                 self.assertEqual(check(image_of(plain), fault), ["'HV:FAULT:*' (always) is missing"], base)
-        for words in (['debug', 'event-fixture'], ['debug', '+smp']):
+        for words in (['debug', 'event-fixture'], ['debug', '+smp'], ['debug', 'disk-lost']):
             other = config_of_words(words)
             self.assertTrue(check(image_of(other, extra=['HV:FAULT:TSC:N=']), other), words)
 
@@ -526,7 +565,11 @@ class Rules(unittest.TestCase):
         self.assertEqual(name('release', 'clock-fault'), 'L1STOCKUEFI-release-clock-fault.EFI')
         self.assertEqual(name('release', 'clock-fault', '+profile'), 'L1STOCKUEFI-bench-clock-fault.EFI')
         self.assertEqual(name('debug', 'clock-fault', '-cpu'), 'L1STOCKUEFI-debug-cpu-off-clock-fault.EFI')
+        self.assertEqual(name('release', 'disk-lost'), 'L1STOCKUEFI-release-disk-lost.EFI')
+        self.assertEqual(name('release', 'disk-lost', '+profile'), 'L1STOCKUEFI-bench-disk-lost.EFI')
+        self.assertEqual(config_of_name('L1STOCKUEFI-debug-cpu-off-disk-lost.EFI').fault, 'disk-lost')
         zero = '0' * 14
+        self.assertIn(f':MASK={zero}00:DEF={zero}00:OPT={zero}02:FIX={zero}20:', line('release', 'disk-lost'))
         self.assertEqual(line('debug'), f'HV:CFG:V={zero}01:DEBUG={zero}01:MASK={zero}FF:DEF={zero}FF'
                                         f':OPT={zero}01:FIX={zero}00:SMP={zero}00')
         self.assertEqual(line('release'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={zero}00:DEF={zero}00'
@@ -541,13 +584,17 @@ class Rules(unittest.TestCase):
                       ['debug', 'event-fixture', 'event-fixture-sti'], ['debug', '+smp', 'event-fixture'],
                       ['bench', 'clock-fault', 'clock-fault'], ['bench', 'clock-fault', 'event-fixture'],
                       ['release', 'event-fixture-negative', 'clock-fault'], ['bench', 'clock-fault', '+smp'],
-                      ['bench', 'clock-faults'], ['bench', '+clock-fault']):
+                      ['bench', 'clock-faults'], ['bench', '+clock-fault'],
+                      ['release', 'disk-lost', 'disk-lost'], ['release', 'disk-lost', 'clock-fault'],
+                      ['release', 'disk-lost', 'event-fixture'], ['release', 'disk-lost', '+smp'], ['release', '+disk-lost']):
             self.assertRaises(ValueError, config_of_words, words)
         for bad in ('L1STOCKUEFI-debug-npt-on.EFI', 'L1STOCKUEFI-release-profile-on.EFI',
                     'L1STOCKUEFI-release-boot-off.EFI', 'L1STOCKUEFI-debug-event-fixture-smp1.EFI',
                     'L1STOCKUEFI-release-event-on-npt-on.EFI', 'L1STOCKRAM.EFI',
                     'L1STOCKUEFI-bench-clock-fault-smp1.EFI', 'L1STOCKUEFI-bench-event-fixture-clock-fault.EFI',
-                    'L1STOCKUEFI-bench-clock-fault-event-fixture.EFI', 'L1STOCKUEFI-bench-clock-fault-cpu-on.EFI'):
+                    'L1STOCKUEFI-bench-clock-fault-event-fixture.EFI', 'L1STOCKUEFI-bench-clock-fault-cpu-on.EFI',
+                    'L1STOCKUEFI-release-disk-lost-smp1.EFI', 'L1STOCKUEFI-release-clock-fault-disk-lost.EFI',
+                    'L1STOCKUEFI-release-event-fixture-disk-lost.EFI'):
             self.assertRaises(ValueError, config_of_name, bad)
 
     def test_sources_agree_on_the_components(self):
@@ -565,15 +612,16 @@ class Rules(unittest.TestCase):
         for define in defines:
             self.assertIn(f'#ifndef {define}\n', header)
 
-    def test_sources_agree_on_the_clock_fault(self):
-        """build.cmd's word, its cl flag and the FIX value in hv_config.h are the ones modelled here."""
+    def test_sources_agree_on_the_fault_words(self):
+        """build.cmd's words, their cl flags and the FIX values in hv_config.h are the ones modelled here."""
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
-        self.assertIn(f'#elif HV_FAULT_CLOCK\n#define HV_CFG_FIXTURE 0x{FAULT_FIX:x}\n', header)
-        self.assertIn('#ifndef HV_FAULT_CLOCK\n#define HV_FAULT_CLOCK 0\n', header)
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
-        self.assertIn(f'if /i "%WORD%"=="{FAULT_WORD}" goto :stock_fault', script)
-        self.assertIn(f'  set "STOCK_TAG=%STOCK_TAG%-{FAULT_WORD}"\n  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_CLOCK=1"\n',
-                      script)
+        for word, (fix, define, _) in FAULTS.items():
+            self.assertIn(f'#elif {define}\n#define HV_CFG_FIXTURE 0x{fix:x}\n', header)
+            self.assertIn(f'#ifndef {define}\n#define {define} 0\n', header)
+            self.assertIn(f'if /i "%WORD%"=="{word}" set "FAULT={word}"', script)
+            self.assertIn(f'  set "STOCK_TAG=%STOCK_TAG%-{word}"\n  set "STOCK_FLAGS=%STOCK_FLAGS% /D{define}=1"\n',
+                          script)
 
 
 def main():

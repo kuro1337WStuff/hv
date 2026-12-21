@@ -284,9 +284,10 @@ The W01 pack command performs this structural readback automatically. For indepe
 | `profile-off` | the same as `-profile` |
 | `event-fixture`, `event-fixture-negative`, `event-fixture-sti` | start the board in a fixture guest (below) |
 | `clock-fault` | a negative benchmark image, not a board to measure: a guest that reads the TSC in a tight loop at CPL 3 gets one value 1000 ticks below the one before it, once for every 64 RDTSC exits in a row from one RIP (`firmware/stock_clock_fault.h`, `HV_FAULT_CLOCK=1`). The first four of a run are logged as `HV:FAULT:TSC:N=..:X=..:RIP=..:V=..:P=..`. No other image holds this code or line. |
+| `disk-lost` | a negative image of the disk backend, not a board to measure: the first disk command issued after the board starts is never handed to the device (`HV_FAULT_DISK=1`), so after 60 s the image must print `HV:NVME:LOST` and stop with `DISK TIMEOUT`. No disk write is submitted before that command. No other image holds this code. |
 | `+smp` | per-processor bring-up (`HV_STOCK_SMP=1`); the environment variable `HV_STOCK_SMP=1` means the same |
 
-Words may come in any order. An unknown word, a second fixture, a second `clock-fault`, `+NAME` with `-NAME`, a fixture with `smp`, and `clock-fault` with a fixture or with `smp` are refused.
+Words may come in any order. An unknown word, a second fixture, a second fault word (`clock-fault` or `disk-lost`), `+NAME` with `-NAME`, a fixture with `smp`, and a fault word with a fixture or with `smp` are refused.
 
 | Component | Define | Serial lines and work it switches |
 |---|---|---|
@@ -294,28 +295,30 @@ Words may come in any order. An unknown word, a second fixture, a second `clock-
 | `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`, event counters and the exception log's opcode and stack walks. The code-byte reads that decide interrupted `INT1` delivery always run when due. |
 | `cpu` | `HV_DBG_CPU` | `HV:MSR:SAME`; the lines of injected faults `HV:MSR:UNLISTED`, `HV:MSR:DENIED`, `HV:XSETBV:UD`, `HV:SVM:UD`, `HV:VMMCALL:UD`, `HV:RDTSCP:UD` |
 | `fwcfg` | `HV_DBG_FWCFG` | `HV:FWCFG:ITEM`, `HV:RAMFBDIR`, `HV:RAMFB:*` |
-| `disk` | `HV_DBG_DISK` | `HV:DISK:*`, `HV:PCI:NOHANDLES`, `HV:NVME:*`, with the block-device listing and the three probe reads those lines report |
+| `disk` | `HV_DBG_DISK` | `HV:DISK:*`, `HV:PCI:NOHANDLES`, `HV:NVME:*` except `LOST` and `SLOW`, with the block-device listing and the three probe reads those lines report |
 | `boot` | `HV_DBG_BOOT` | once-per-boot receipts: `HV:NPT:PLAN`, and `HV:SMP:*` in an image with `smp` |
 | `counters` | `HV_DBG_COUNTERS` | the IOIO / NPF / retired-instruction counters and their three screen rows |
 | `profile` | `HV_WITH_EXIT_PROFILE` | the exit-cost profile and `HV:XPROF:*` (`lab/measurement/README.md`) |
 
-Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF:*`, `HV:UNH*`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED` and the wire receipt `HV:WIRE`. A component that is off leaves no code and no string in the image (`firmware/hv_config.h`).
+Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF:*`, `HV:UNH*`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED`, the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW` (below) and the wire receipt `HV:WIRE`. A component that is off leaves no code and no string in the image (`firmware/hv_config.h`).
 
-**Names.** The tag states the configuration, not the command line: `debug`, `release` or `bench` (release with the profile on is `bench`), then `-NAME-on` or `-NAME-off` for each component that differs from that name's defaults, in the order of the table, then the fixture, then `-clock-fault`, then `-smp1`. Outputs are `build\L1STOCKUEFI-<tag>.EFI`, `build\hv-l1-stock-uefi-<tag>.iso` and objects in `build\stock-uefi-<tag>\`. `debug profile-off` is `debug-profile-off`; `release +event +npt` in either order is `release-npt-on-event-on`.
+**Disk commands.** The board serves a guest disk command inside one exit, with one command outstanding on the outer NVMe controller: either its completion is seen, or the run ends. The wait is bounded by 60 s of the reference counter (100 ns ticks), far above the 22.5 s one write was observed to take on the VMware bench. When the bound passes, or the counter goes backwards, the board prints `HV:NVME:LOST:W=..:LBA=..:N=..:MS=..` and stops with `HV:STOCK:STOP:DISK TIMEOUT`. The guest does not execute again, so it is not told that the command failed; nothing further is submitted, and the buffer of the lost command is not written again. A command that completes 1 s or longer after the first clock sample of its wait (taken after 4096 polls) prints `HV:NVME:SLOW:` with the same fields, the first four of a run. `W` is 1 for a write; `LBA`, `N` (512-byte sectors) and `MS` (milliseconds) are 16 hexadecimal digits. A command that completes with an error status is reported to the guest as an error and does not stop the run.
+
+**Names.** The tag states the configuration, not the command line: `debug`, `release` or `bench` (release with the profile on is `bench`), then `-NAME-on` or `-NAME-off` for each component that differs from that name's defaults, in the order of the table, then the fixture, then `-clock-fault` or `-disk-lost`, then `-smp1`. Outputs are `build\L1STOCKUEFI-<tag>.EFI`, `build\hv-l1-stock-uefi-<tag>.iso` and objects in `build\stock-uefi-<tag>\`. `debug profile-off` is `debug-profile-off`; `release +event +npt` in either order is `release-npt-on-event-on`.
 
 `release +profile` and `bench` name the same image; `bench -profile`, `release profile-off` and `release` also name one image. `release +boot` adds `-boot-on` to the tag; `release -boot` is already the default. A valid stock command removes the old EFI, map, ISO and build record for its tag before checking inputs. Use only a successful build with a matching record. A rejected argument does not start a rebuild.
 
 **Boot line.** After the outer-hypervisor check, the first serial line states the same switches, each value as 16 hexadecimal digits:
 
 ```text
-HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<0 board at the reset vector; 1-3 fixture guest mode; 10h clock fault>:SMP=<0|1>
+HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<0 board at the reset vector; 1-3 fixture guest mode; 10h clock fault; 20h disk fault>:SMP=<0|1>
 ```
 
-`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..00:DEF=..00`, `bench` `MASK=..80:DEF=..00`. `DEF` is the default for `HV_BUILD_DEBUG`, so `bench` shows profiling as an addition to `release`. `FIX` is 1 to 3 for a fixture guest, 10h for a `clock-fault` image and 0 otherwise.
+`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..00:DEF=..00`, `bench` `MASK=..80:DEF=..00`. `DEF` is the default for `HV_BUILD_DEBUG`, so `bench` shows profiling as an addition to `release`. `FIX` is 1 to 3 for a fixture guest, 10h for a `clock-fault` image, 20h for a `disk-lost` image and 0 otherwise.
 
 **A fixture's evidence lines are component output.** `HV:EVT:*`, `HV:MSR:SAME`, `HV:NPT:INTSHADOW` and `HV:SHADOW:F=` are printed by the board, behind `event`, `cpu` and `npt`. The fixture guests print their own `EVENT:` lines through the emulated UART, in every image, and a fixture's verdict is its `EVENT:FIXTURE:...PASS` or `FAIL` line: it does not depend on the board's lines. A record that needs the board's lines uses `debug`, or `release +event +cpu +npt`. The stop of `event-fixture-negative` (`HV:UNH:...` and `HV:STOCK:STOP:MSR WRITE REFUSED`) is in every image.
 
-**Checks.** `python lab\tests\stock_image_strings_test.py` runs the rules on synthetic images. Given `build\L1STOCKUEFI-<tag>.EFI` files, it checks their strings against their names and prints the expected `HV:CFG` lines. `--matrix` builds every preset with each single switch flipped, fixtures, the clock fault and SMP in a scratch directory. It checks images and records, refused commands, stale outputs, the configuration header and event fixture callers with diagnostics on and off. It cannot observe serial output from a boot.
+**Checks.** `python lab\tests\stock_image_strings_test.py` runs the rules on synthetic images. Given `build\L1STOCKUEFI-<tag>.EFI` files, it checks their strings against their names and prints the expected `HV:CFG` lines. `--matrix` builds every preset with each single switch flipped, fixtures, the two fault words and SMP in a scratch directory. It checks images and records, refused commands, stale outputs, the configuration header and event fixture callers with diagnostics on and off. It cannot observe serial output from a boot.
 
 ### Stock board: event-delivery fixture (opt-in build)
 

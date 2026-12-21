@@ -1,9 +1,25 @@
 /** @file Minimal polled outer VMware NVMe backend for the L1 private board.
  * Invoked only after ExitBootServices with the outer guest's own physical
- * pages. Buffers are identity-mapped L1 physical pages, never L2 GPAs. */
+ * pages. Buffers are identity-mapped L1 physical pages, never L2 GPAs.
+ *
+ * Ownership of an I/O command (onvme_io_rw). One command is outstanding at a
+ * time. From the doorbell write until its completion is seen, this backend
+ * treats the command, its data pages and onvme_prplist as the device's.
+ * Either the completion is seen, or the command is declared lost (onvme_lost)
+ * and the run ends: after that nothing is submitted, no queue index or
+ * doorbell changes, and no memory of the lost command is reused. Without this
+ * a late completion would be taken as the completion of the next command, and
+ * every later command would be paired one behind. The command identifier is
+ * not compared, and there is no controller reset or retry.
+ *
+ * The header prints nothing: it is included before the serial output exists.
+ * It records slow and lost commands, and the board owner (stock_uefi.h:
+ * stock_disk_report) prints them and stops the run with DISK TIMEOUT.
+ *
+ * The includer provides the UEFI base types (UINT8 to UINT64, UINTN,
+ * BOOLEAN, TRUE, FALSE, NULL). Host test: lab/tests/outer_nvme_test.c. */
 #ifndef HV_OUTER_NVME_H
 #define HV_OUTER_NVME_H
-#include <Uefi.h>
 #include <intrin.h>
 #include "hv_config.h"
 static UINT64 outer_nvme_bar;
@@ -24,6 +40,49 @@ static UINT16 onvme_acq_phase, onvme_iocq_phase;
 static UINT16 onvme_cid = 1;
 static UINT64 onvme_nsze = 0;
 static BOOLEAN onvme_ready = FALSE;
+
+/** Bound of the wait for one I/O completion: 60 s in 100 ns ticks of
+ * onvme_clock. A write that took 22.5 s was observed on the VMware bench; the
+ * bound only has to be far above that and below the time the bench runner
+ * gives a boot. */
+#define ONVME_IO_TIMEOUT_TICKS 600000000ull
+/** A completed command that took at least this long (1 s, 100 ns ticks) is
+ * recorded in onvme_slow_io. */
+#define ONVME_SLOW_TICKS 10000000ull
+/** Slow commands recorded in one run: the first this many. */
+#define ONVME_SLOW_RECORDS 4u
+/** Completion polls before the first clock sample, and between samples. A
+ * command whose completion is seen earlier reads no clock. */
+#define ONVME_POLLS_PER_SAMPLE 4096u
+
+/** One slow or lost I/O command. */
+typedef struct {
+    UINT64 lba;      /**< first logical block */
+    UINT64 ms;       /**< milliseconds since the first clock sample of the wait, which follows ONVME_POLLS_PER_SAMPLE polls */
+    UINT32 sectors;  /**< logical blocks */
+    BOOLEAN write;
+} OnvmeIoRecord;
+
+/** Time source of the completion wait, in ticks of 100 ns that do not go
+ * backwards. The board owner binds it before the first I/O command
+ * (l1_handoff.c); while it is NULL onvme_io_rw submits nothing. */
+static UINT64 (*onvme_clock)(void);
+/** A command was lost: its completion was not seen in time and the device may
+ * still own it. Never cleared. */
+static BOOLEAN onvme_lost;
+static OnvmeIoRecord onvme_lost_io;                       /* valid while onvme_lost */
+static OnvmeIoRecord onvme_slow_io[ONVME_SLOW_RECORDS];   /* the first onvme_slow_count are valid */
+static UINT32 onvme_slow_count;
+#if HV_FAULT_DISK
+/** disk-lost image only (HV_FAULT_DISK, hv_config.h). Set by the board owner
+ * when the board starts to run: the next I/O command is not handed to the
+ * device, so its completion never comes. */
+static BOOLEAN onvme_fault_armed;
+#endif
+static void onvme_record(OnvmeIoRecord *r, BOOLEAN write, UINT64 lba, UINT32 sectors, UINT64 ticks)
+{
+    r->write=write; r->lba=lba; r->sectors=sectors; r->ms=ticks/10000u;
+}
 static inline volatile UINT32 *onvme_reg32(UINT64 off) { return (volatile UINT32 *)(UINTN)(outer_nvme_bar + off); }
 static inline UINT32 onvme_r32(UINT64 off) { return *onvme_reg32(off); }
 static inline void onvme_w32(UINT64 off, UINT32 v) { *onvme_reg32(off)=v; _mm_mfence(); }
@@ -57,8 +116,22 @@ static BOOLEAN onvme_admin(const UINT32 cmd[16], UINT32 *res)
     }
     return FALSE;
 }
+/** Issue one read or write on I/O queue 1 and poll for its completion.
+ * @param prp1, prp2 physical region page entries of the caller's buffer.
+ * @param status     optional; receives the completion status field, or FFFFh
+ *                   when no completion was taken.
+ * @return TRUE when the completion was seen with status 0. FALSE with that
+ *         status when the device reported an error: the command has ended,
+ *         nothing is lost and the next one may be issued. FALSE with FFFFh
+ *         when nothing was submitted (no clock bound, or a command was lost
+ *         earlier) or when this command is lost now; onvme_lost tells a loss
+ *         apart, and then the buffer still belongs to the device.
+ * The wait is bounded by time, not by polls: a command is lost when
+ * ONVME_IO_TIMEOUT_TICKS have passed since the first clock sample, or when
+ * the clock goes backwards. A clock that stands still is not detected. */
 static BOOLEAN onvme_io_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT64 prp1, UINT64 prp2, UINT16 *status)
 {
+    if (!onvme_clock || onvme_lost) { if (status) *status=0xffff; return FALSE; }
     UINT32 cmd[16];
     onvme_zero(cmd,16);
     UINT16 cid=onvme_cid++;
@@ -71,8 +144,15 @@ static BOOLEAN onvme_io_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT64 prp
     UINT32 *slot=(UINT32 *)(onvme_iosq+onvme_iosq_tail*64);
     __movsb((UINT8 *)slot,(const UINT8 *)cmd,64);
     UINT32 t=(onvme_iosq_tail+1)%ONVME_IO_Q; onvme_iosq_tail=t;
-    _mm_mfence(); onvme_w32(0x1000+2*1*4,t);
-    for (UINT64 i=0;i<100000000ull;++i) {
+    _mm_mfence();
+#if HV_FAULT_DISK
+    if (onvme_fault_armed) onvme_fault_armed=FALSE; else /* the injected loss: no doorbell */
+#endif
+    onvme_w32(0x1000+2*1*4,t);
+    UINT64 first=0, last=0;
+    UINT32 polls=0;
+    BOOLEAN timed=FALSE;
+    for (;;) {
         volatile UINT32 *cq=(volatile UINT32 *)(onvme_iocq+onvme_iocq_head*16);
         UINT32 dw3=cq[3];
         if (((dw3>>16)&1u)==onvme_iocq_phase) {
@@ -80,11 +160,26 @@ static BOOLEAN onvme_io_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT64 prp
             UINT32 head=(onvme_iocq_head+1)%ONVME_IO_Q; onvme_iocq_head=head;
             if (head==0) onvme_iocq_phase^=1;
             onvme_w32(0x1000+(2*1+1)*4,head);
+            if (timed) {
+                const UINT64 now=onvme_clock();
+                const UINT64 ticks=(now<last?last:now)-first;
+                if (ticks>=ONVME_SLOW_TICKS && onvme_slow_count<ONVME_SLOW_RECORDS)
+                    onvme_record(&onvme_slow_io[onvme_slow_count++],write,lba,sectors,ticks);
+            }
             if (status) *status=(UINT16)st;
             return st==0;
         }
         _mm_pause();
+        if (++polls<ONVME_POLLS_PER_SAMPLE) continue;
+        polls=0;
+        const UINT64 now=onvme_clock();
+        if (!timed) { timed=TRUE; first=last=now; continue; }
+        if (now<last) break;
+        last=now;
+        if (now-first>=ONVME_IO_TIMEOUT_TICKS) break;
     }
+    onvme_record(&onvme_lost_io,write,lba,sectors,last-first);
+    onvme_lost=TRUE;
     if (status) *status=0xffff;
     return FALSE;
 }
@@ -144,7 +239,7 @@ static int onvme_check_multi(void)
 #endif
 static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf)
 {
-    if (!onvme_ready || !buf || !sectors) return FALSE;
+    if (!onvme_ready || onvme_lost || !buf || !sectors) return FALSE; /* lost: onvme_prplist is still the device's */
     if (((UINT64)(UINTN)buf & 0xfffull)!=0) return FALSE;
     UINT64 total=(UINT64)sectors*512ull, done=0;
     while (done<total) {
