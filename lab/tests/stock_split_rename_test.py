@@ -17,7 +17,12 @@ neither side may hold a keyword of control flow, a comparison, an arithmetic
 or logical operator, an assignment, a brace or a semicolon: only names,
 numbers and `( ) , -> . & * [ ]`. A changed condition, a changed constant in
 a comparison, a new branch or a reordered statement therefore cannot be
-written as a rule, and the function fails the comparison. The other entry
+written as a rule, and the function fails the comparison. `sizeof` is not a
+name a rule may hold. The one exception is written as its own form,
+`{"sizeof": [old operand, new operand], "pinned_by": assertion}`: it replaces
+exactly `sizeof(old)` by `sizeof(new)`, both operands plain member paths, and
+only if the present source holds the given `_Static_assert` that compares two
+sizes, so the compiler proves that the size did not change. The other entry
 kinds are closed shapes, each checked here:
 
   aliases   declarations put at the top of a function, `T *name=a->b;`: a
@@ -205,10 +210,33 @@ def check_rule(old, new, where):
         raise AssertionError(f'{where}: empty left side')
 
 
-def apply_rules(toks, rules, where, need_match=True):
-    for old_text, new_text in rules:
-        old, new = tokens(old_text), tokens(new_text)
-        check_rule(old, new, where)
+def size_rule(rule, where, source):
+    """The explicit sizeof form -> (old tokens, new tokens). `source` is the
+    present token stream that must hold the pinning assertion."""
+    if set(rule) != {'sizeof', 'pinned_by'} or len(rule['sizeof']) != 2:
+        raise AssertionError(f'{where}: a size rule is {{"sizeof": [old, new], "pinned_by": assertion}}')
+    operands = [tokens(text) for text in rule['sizeof']]
+    for operand in operands:
+        if not operand or any(not (t in ('->', '.') or (NAME.match(t) and t not in CONTROL)) for t in operand):
+            raise AssertionError(f'{where}: a size operand is a member path: {" ".join(operand)}')
+    pin = tokens(rule['pinned_by'])
+    if (pin[:2] != ['_Static_assert', '('] or pin[-2:] != [')', ';'] or pin.count('sizeof') != 2
+            or pin.count('==') != 1 or any(t in CONTROL - {'sizeof'} or t in ('?', '||', '&&', '!=') for t in pin)):
+        raise AssertionError(f'{where}: "pinned_by" is one _Static_assert(sizeof ... == sizeof ..., "text");')
+    if source is None or find(source, pin) < 0:
+        raise AssertionError(f'{where}: the present source does not hold the assertion {rule["pinned_by"]}')
+    return [['sizeof', '('] + operand + [')'] for operand in operands]
+
+
+def apply_rules(toks, rules, where, need_match=True, source=None):
+    for rule in rules:
+        if isinstance(rule, dict):
+            old, new = size_rule(rule, where, source)
+            old_text = ' '.join(old)
+        else:
+            old_text, new_text = rule
+            old, new = tokens(old_text), tokens(new_text)
+            check_rule(old, new, where)
         toks, count = replace_all(toks, old, new)
         if need_match and not count:
             raise AssertionError(f'{where}: rule matches nothing: {old_text}')
@@ -267,12 +295,15 @@ class Split:
         self.new_functions = set(mapping.get('new', []))
         self.base_fn, self.now_fn, self.base_top, self.now_top = {}, {}, {}, {}
         self.where = {}
+        self.source = []  # every present token of the listed files: where a size pin must stand
         for path in mapping['files']:
             if path not in mapping.get('new_files', []):
                 fn, top = split_functions(tokens(read_base(path)))
                 self._merge(self.base_fn, fn, path, 'base')
                 self.base_top[path] = top
-            fn, top = split_functions(tokens(read_now(path)))
+            now = tokens(read_now(path))
+            self.source += now
+            fn, top = split_functions(now)
             self._merge(self.now_fn, fn, path, 'present')
             for name in fn:
                 self.where[name] = path
@@ -317,7 +348,7 @@ class Split:
             old = tokens(move['old'])
             check_plain_statements(old, where)
             toks = remove_once(toks, old, where + ' moved')
-            renamed = apply_rules(old, move.get('rules', []), where + ' moved')
+            renamed = apply_rules(old, move.get('rules', []), where + ' moved', source=self.source)
             if renamed != tokens(move['new']):
                 raise AssertionError(f'{where}: moved text is not its renamed base text: {move["new"]}')
             if move['to'] not in self.now_fn or find(self.now_fn[move['to']], renamed) < 0:
@@ -329,7 +360,7 @@ class Split:
             if at < 0 or find(toks, old, at + 1) >= 0:
                 raise AssertionError(f'{where} decl: not found exactly once: {old_text}')
             toks = toks[:at] + new + toks[at + len(old):]
-        toks = apply_rules(toks, e.get('rules', []), where)
+        toks = apply_rules(toks, e.get('rules', []), where, source=self.source)
         toks = apply_rules(toks, self.map.get('global', []), where, need_match=False)
         return toks
 
@@ -484,7 +515,7 @@ class RenameOnly(unittest.TestCase):
         self.assertIsNone(self.split.compare_function(name))
         with self.assertRaises(AssertionError):
             check_rule(tokens('a < b'), tokens('a <= b'), 'self-test')
-        for text in ('if', 'x ? y', 'a = b', 'a ; b', '{', 'a == b', 'a || b', '! a', 'return'):
+        for text in ('if', 'x ? y', 'a = b', 'a ; b', '{', 'a == b', 'a || b', '! a', 'return', 'sizeof(a)'):
             with self.assertRaises(AssertionError, msg=text):
                 check_rule(tokens(text), tokens('a'), 'self-test')
 
@@ -521,6 +552,16 @@ class Tokeniser(unittest.TestCase):
             check_inserted(tokens('other(&a);'), {'make'}, 't')
         with self.assertRaises(AssertionError):
             check_plain_statements(tokens('if (a) b();'), 't')
+        pin = '_Static_assert(sizeof(((B *)0)->p)==sizeof(P),"same");'
+        good = {'sizeof': ['b', 'b->p'], 'pinned_by': pin}
+        self.assertEqual(apply_rules(tokens('f(sizeof(b));'), [good], 't', source=tokens(pin)),
+                         tokens('f(sizeof(b->p));'))
+        for bad, source in ((good, tokens('x;')),                                   # assertion not in the source
+                            ({'sizeof': ['b', 'b+1'], 'pinned_by': pin}, tokens(pin)),   # not a member path
+                            ({'sizeof': ['b', 'b->p'], 'pinned_by': '_Static_assert(1,"x");'},
+                             tokens('_Static_assert(1,"x");'))):                    # does not compare sizes
+            with self.assertRaises(AssertionError):
+                apply_rules(tokens('f(sizeof(b));'), [bad], 't', source=source)
 
 
 def report():

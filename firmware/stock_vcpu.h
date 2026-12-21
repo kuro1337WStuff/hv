@@ -5,6 +5,7 @@
  * give each owner its own name, so that a function is handed what it may
  * touch:
  *  - StockVcpu: what one processor of the guest owns;
+ *  - StockBoard: what the one emulated board owns, shared by its vCPUs;
  *  - StockCpu: what one physical processor of the machine owns while it
  *    runs a guest.
  * One processor runs one vCPU of one board, exactly as before: nothing here
@@ -20,6 +21,7 @@
 #include "stock_npt_fault.h"
 #include "stock_event.h"
 #include "stock_xapic.h"
+#include "stock_pei_ports.h"
 
 /** What one processor of the guest (vCPU) owns.
  *
@@ -101,6 +103,32 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
     volatile UINT8 *to=(volatile UINT8 *)&v->apic;
     for (unsigned i=0;i<sizeof(v->apic);++i) to[i]=from[i];
 }
+
+/** What the one emulated Q35 board owns: state every vCPU of the board
+ * shares.
+ *
+ * Ownership: the board. Today the board has one vCPU and the processor
+ * that runs it is the only reader and writer. Given its cold state once by
+ * stock_board_cold() (stock_uefi.h) before the first entry.
+ *
+ * Invariants: `features` and `vector5` do not change after the cold call. */
+typedef struct {
+    /** The devices: PCI configuration, fw_cfg cursor, ramfb latch, PIC,
+     * I/O APIC, HPET, UART, PM1, AHCI (stock_pei_ports.h). The local APIC
+     * is not a board device: it is StockVcpu.apic. */
+    StockPeiPorts ports;
+    /** CPUID Fn8000_000A_EDX of the first processor, as admitted. */
+    UINT32 features;
+    /** Intercept vector 5 (VMCB 014h) as admitted by
+     * stock_cpu_host_ready(); the per-entry gate compares the VMCB with it. */
+    UINT32 vector5;
+    /** Next periodic edge of the board's RTC, in ns since the board's
+     * epoch; 0 = disarmed. Written by stock_rtc_tick() only. Cold: 0. */
+    UINT64 rtc_next_ns;
+} StockBoard;
+/* The cold copy of the devices used to size itself by the run loop's local
+ * StockPeiPorts; it sizes itself by this member now. Same bytes. */
+_Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),"the board's devices are one StockPeiPorts");
 
 /** What one physical processor owns while it runs a guest: the pages its
  * own host state is saved in, and the extended-state facts admitted for it.

@@ -14,6 +14,7 @@
   "firmware/stock_vcpu.h"
  ],
  "new": [
+  "stock_board_cold",
   "stock_cpu_bind_first",
   "stock_vcpu_cold_first"
  ],
@@ -91,24 +92,28 @@
   "stock_page_exit": {
    "rules": [
     [
-     "(UINT8 *vmcb, StockPeiPorts *board",
-     "(UINT8 *vmcb, StockVcpu *v, StockPeiPorts *board"
+     "(UINT8 *vmcb, StockPeiPorts *board, UINT64 *frame, UINT32 features, StockRun *run)",
+     "(UINT8 *vmcb, StockVcpu *v, StockBoard *board, UINT64 *frame, StockRun *run)"
     ],
     [
      "stock_npf_gate(vmcb,&done)",
      "stock_npf_gate(vmcb,&v->npf_retry,&done)"
     ],
     [
-     "stock_mmio_mov_exit(vmcb,board,frame",
-     "stock_mmio_mov_exit(vmcb,board,&v->apic,frame"
+     "stock_mmio_mov_exit(vmcb,board,frame,features)",
+     "stock_mmio_mov_exit(vmcb,&board->ports,&v->apic,frame,board->features)"
+    ],
+    [
+     "stock_flash_noop_write(vmcb,frame,features)",
+     "stock_flash_noop_write(vmcb,frame,board->features)"
     ]
    ]
   },
   "stock_handle_npf": {
    "rules": [
     [
-     "stock_page_exit(vmcb,c->board",
-     "stock_page_exit(vmcb,c->vcpu,c->board"
+     "stock_page_exit(vmcb,c->board,frame,c->features,c->run)",
+     "stock_page_exit(vmcb,c->vcpu,c->board,frame,c->run)"
     ]
    ]
   },
@@ -132,44 +137,53 @@
    "aliases": [
     "UINT8 *vmcb=v->vmcb;"
    ],
+   "dropped": [
+    "StockPeiPorts board;",
+    "StockEvents events;",
+    "UINT32 policy[6];"
+   ],
    "decl": [
     [
      "StockExitCtx ctx={&board,run,features,0,&events};",
-     "StockExitCtx ctx={&board,run,features,0,v};"
+     "StockExitCtx ctx={board,run,v};"
     ]
    ],
    "rules": [
     [
-     "stock_inject_vec",
-     "v->inject_vec"
-    ],
-    [
-     "stock_cpu_controls_ready(vmcb,vector5,&events)",
-     "stock_cpu_controls_ready(vmcb,vector5,&events,v->inject_vec)"
-    ],
-    [
-     "stock_exit_complete(vmcb,features,result,&events,&board.apic)",
-     "stock_exit_complete(vmcb,features,result,&events,&board.apic,&v->inject_vec)"
-    ],
-    [
-     "UINT8 *vmcb, UINT32 features",
-     "StockVcpu *v, UINT32 features"
+     "(UINT8 *vmcb, UINT32 features, UINT32 vector5, unsigned xs, UINT64 xcr0, StockRun *run)",
+     "(StockBoard *board, StockCpu *cpu, StockVcpu *v, StockRun *run)"
     ],
     [
      "w01_table(vmcb,Code)",
      "v->frame"
     ],
     [
-     "unsigned xs, UINT64 xcr0",
-     "StockCpu *cpu"
-    ],
-    [
      "stock_switch_enter(vmcb,xs,xcr0)",
      "stock_switch_enter(vmcb,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0)"
     ],
     [
+     "stock_inject_vec",
+     "v->inject_vec"
+    ],
+    [
+     "stock_cpu_controls_ready(vmcb,vector5,&events)",
+     "stock_cpu_controls_ready(vmcb,board->vector5,&events,v->inject_vec)"
+    ],
+    [
+     "stock_exit_complete(vmcb,features,result,&events,&board.apic)",
+     "stock_exit_complete(vmcb,board->features,result,&events,&board.apic,&v->inject_vec)"
+    ],
+    [
+     "stock_event_init(&events,features)",
+     "stock_event_init(&events,board->features)"
+    ],
+    [
      "&events",
      "&v->events"
+    ],
+    [
+     "stock_policy_vectors(vector5,policy)",
+     "stock_policy_vectors(board->vector5,policy)"
     ],
     [
      "policy",
@@ -180,23 +194,40 @@
      "&v->apic"
     ],
     [
-     "stock_rtc_tick(&board,now_ns",
-     "stock_rtc_tick(&board,&v->apic,now_ns"
+     "stock_rtc_tick(&board,now_ns,&ctx.rtc_next_ns)",
+     "stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns)"
+    ],
+    [
+     "(UINT8 *)&board",
+     "(UINT8 *)&board->ports"
+    ],
+    {
+     "sizeof": [
+      "board",
+      "board->ports"
+     ],
+     "pinned_by": "_Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),\"the board's devices are one StockPeiPorts\");"
+    },
+    [
+     "board.",
+     "board->ports."
+    ],
+    [
+     "stock_ramfb_bind(&board)",
+     "stock_ramfb_bind(&board->ports)"
     ]
-   ],
-   "dropped": [
-    "StockEvents events;",
-    "UINT32 policy[6];"
    ]
   },
   "run_standalone_l2": {
    "aliases": [
     "StockCpu *cpu=&stock_bsp;",
-    "StockVcpu *v=&stock_vcpu0;"
+    "StockVcpu *v=&stock_vcpu0;",
+    "StockBoard *board=&stock_board;"
    ],
    "inserted": [
     "stock_cpu_bind_first(cpu,vmcb,xs,xcr0);",
-    "stock_vcpu_cold_first(v,vmcb);"
+    "stock_vcpu_cold_first(v,vmcb);",
+    "stock_board_cold(board,features,vector5);"
    ],
    "rules": [
     [
@@ -217,7 +248,7 @@
     ],
     [
      "stock_run_board(vmcb,features,vector5,xs,xcr0,&run)",
-     "stock_run_board(v,features,vector5,cpu,&run)"
+     "stock_run_board(board,cpu,v,&run)"
     ]
    ]
   },
@@ -270,14 +301,20 @@
    ]
   },
   "stock_handle_hlt": {
+   "decl": [
+    [
+     "StockPeiPorts *board=c->board;",
+     "StockPeiPorts *board=&c->board->ports;"
+    ]
+   ],
    "rules": [
     [
      "&board->apic",
      "&c->vcpu->apic"
     ],
     [
-     "stock_rtc_tick(board,ns",
-     "stock_rtc_tick(board,&c->vcpu->apic,ns"
+     "stock_rtc_tick(board,ns,&c->rtc_next_ns)",
+     "stock_rtc_tick(board,&c->vcpu->apic,ns,&c->board->rtc_next_ns)"
     ]
    ]
   },
@@ -294,6 +331,14 @@
     [
      "c->board->apic",
      "c->vcpu->apic"
+    ]
+   ]
+  },
+  "stock_handle_ioio": {
+   "decl": [
+    [
+     "StockPeiPorts *board=c->board;",
+     "StockPeiPorts *board=&c->board->ports;"
     ]
    ]
   }
@@ -317,11 +362,16 @@
   "firmware/stock_uefi.h": {
    "added": [
     "#include \"stock_vcpu.h\"\n",
+    "StockBoard *board;",
+    "StockVcpu *vcpu;",
+    "static StockBoard stock_board;",
     "static StockCpu stock_bsp;",
-    "static StockVcpu stock_vcpu0;",
-    "StockVcpu *vcpu;"
+    "static StockVcpu stock_vcpu0;"
    ],
    "removed": [
+    "StockPeiPorts *board;",
+    "UINT32 features;",
+    "UINT64 rtc_next_ns;",
     "StockEvents *events;"
    ]
   },
