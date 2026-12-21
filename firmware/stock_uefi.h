@@ -664,7 +664,7 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&events,vmcb,&board.apic); if (event_stop) return event_stop; }
-        if (!stock_cpu_controls_ready(vmcb,vector5,&events)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        if (!stock_cpu_controls_ready(vmcb,vector5,&events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
@@ -675,7 +675,7 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
         /* Snapshot before emulation, including a terminal fault or refusal. */
         run->exitcode=FIELD(UINT64,ExitCode); run->info1=FIELD(UINT64,Info1); run->info2=FIELD(UINT64,Info2);
         run->rip=FIELD(UINT64,Rip); run->cs_base=FIELD(UINT64,Cs+8); run->rcx=frame[1];
-        if (stock_inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu; }
+        if (v->inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; v->inject_vec=0xffffffffu; }
         if (entered==StockEntryFerrFreeze) return "FERR FREEZE";
         /* The xAPIC model takes over from the processor: TPR from V_TPR,
          * and an offered vector the guest took. An interrupted IDT delivery
@@ -727,7 +727,7 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
             stock_exit_mark(result.marker,vmcb,frame);
-        const char *stop=stock_exit_complete(vmcb,features,result,&events,&board.apic);
+        const char *stop=stock_exit_complete(vmcb,features,result,&events,&board.apic,&v->inject_vec);
         if (stop) {
             if (result.outcome!=StockOutcomeTerminal) stock_exit_mark("UNH:COMPLETE",vmcb,frame);
             return stop;

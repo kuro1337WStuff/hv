@@ -108,6 +108,7 @@ static Q35LowRam stock_ram;
 #include "../../firmware/stock_shadow_seal.h"
 #include "../../firmware/stock_pei_admit.h"
 #include "../../firmware/stock_cpu_exit.h"
+static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 #include "../../firmware/event_fixture.h"
 
 static char serial[4096];
@@ -281,7 +282,7 @@ static const char *exit_and_enter(void)
     if (stock_event_exited(&ev,vmcb,&board.apic)) return "EVENT STOP";
     const char *owner=page_exit();
     if (strcmp(owner,"lazy exec") && strcmp(owner,"lazy write") && strcmp(owner,"mmio")) return owner;
-    if (stock_event_enter(&ev,vmcb,&board.apic) || !stock_cpu_controls_ready(vmcb,Vector5,&ev)) return "ENTRY";
+    if (stock_event_enter(&ev,vmcb,&board.apic) || !stock_cpu_controls_ready(vmcb,Vector5,&ev,stock_inject_vec)) return "ENTRY";
     return owner;
 }
 static int line_is(const char *prefix, UINT64 gpa, UINT64 rip, UINT64 info, UINT64 n)
@@ -423,7 +424,7 @@ static int run(void)
       FIELD(UINT64,ExitCode)=0x64; FIELD(UINT64,Info1)=0; FIELD(UINT64,Info2)=0; FIELD(UINT64,ExitIntInfo)=0;
       FIELD(UINT64,Rip)=TRAP(StiIrq+1)+AfterAt; FIELD(UINT64,Shadow)=0; FIELD(UINT64,Flags)=0x246; serial[0]=0;
       CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop && !ev.window);
-      CHECK(!stock_event_enter(&ev,vmcb,&board.apic) && stock_cpu_controls_ready(vmcb,Vector5,&ev));
+      CHECK(!stock_event_enter(&ev,vmcb,&board.apic) && stock_cpu_controls_ready(vmcb,Vector5,&ev,stock_inject_vec));
       CHECK(ev.armed && (FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==TimerVector && (board.apic.isr[2]&4));
       CHECK(!FIELD(UINT64,EventInj) && FIELD(UINT64,Rip)==TRAP(StiIrq+1)+AfterAt && !serial[0]); }
     /* Taken (V_IRQ cleared by the processor); the handler writes EOI. */

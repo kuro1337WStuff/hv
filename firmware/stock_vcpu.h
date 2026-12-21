@@ -36,6 +36,12 @@ typedef struct {
      * RSI, RDI, R8-R15), in the order of the entry stub (vcpu_gpr.asm);
      * valid while the vCPU is stopped. */
     UINT64 *frame;
+    /** Vector whose exception intercept is dropped for exactly one entry
+     * because L1 queued that exception itself; 32 or more means none.
+     * stock_exit_inject() sets it, the run loop restores the full vector-2
+     * policy after that entry returns and sets it back to FFFFFFFFh, and
+     * stock_cpu_controls_ready() accounts for it. Cold: FFFFFFFFh. */
+    unsigned inject_vec;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run
@@ -49,6 +55,7 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
 {
     v->vmcb=w01_page(arena,Vmcb);
     v->frame=w01_table(arena,Code);
+    v->inject_vec=0xffffffffu;
 }
 
 /** What one physical processor owns while it runs a guest: the pages its

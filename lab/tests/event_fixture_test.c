@@ -120,6 +120,7 @@ static Q35LowRam stock_ram;
 #include "../../firmware/stock_cpu_exit.h"
 #include "../../firmware/event_fixture.h"
 #include "../../firmware/stock_event_int1.h"
+static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 
 static char serial[4096];
 static void stock_uart(const char *s)
@@ -334,7 +335,7 @@ static const char *push_fault(unsigned n, UINT64 rip, UINT64 info)
 }
 static int enter_ok(void)
 {
-    return !stock_event_enter(&ev,vmcb,&board.apic) && stock_cpu_controls_ready(vmcb,Vector5,&ev);
+    return !stock_event_enter(&ev,vmcb,&board.apic) && stock_cpu_controls_ready(vmcb,Vector5,&ev,stock_inject_vec);
 }
 /* An exit of the fixture guest that interrupted no delivery, as far as the
  * event layer is concerned. */
@@ -548,7 +549,7 @@ static int run(void)
     exited(0x46,0,0,CODE+UD_AT,0,0);
     CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
     r=stock_exit_exception(vmcb);
-    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic));
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic,&stock_inject_vec));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000306u);
     CHECK(!strcmp(push_fault(2,CODE+UD_AT,0x80000306u),"lazy write"));
     CHECK(ev.queued==0x80000306u);
@@ -697,7 +698,7 @@ static int run(void)
     exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102; FIELD(UINT64,Dr6)=0xffff4ff0u;
     CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
     r=stock_exit_exception(vmcb);
-    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic));
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic,&stock_inject_vec));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1);
     CHECK(FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~2u) && !ev.db_intercept && FIELD(UINT64,Dr6)==0xffff4ff0u);
     /* The handler's MOV DR6,RAX (30h + 6) with BS cleared is stored in the
@@ -730,7 +731,7 @@ static int run(void)
       exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102;
       CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
       r=stock_exit_exception(vmcb);
-      CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic));
+      CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic,&stock_inject_vec));
       CHECK(enter_ok() && !ev.db_intercept);
       exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,at,0,0x80000301u);
       CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
@@ -760,7 +761,7 @@ static int run(void)
     CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && board.apic.tpr==0x45);
     r=stock_exit_cr(vmcb,frame,&board.apic.tpr);
     CHECK(r.outcome==StockOutcomeAdvance && board.apic.tpr==0x40);
-    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic) && FIELD(UINT64,Rip)==CODE+0x54);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic,&stock_inject_vec) && FIELD(UINT64,Rip)==CODE+0x54);
     CHECK(enter_ok() && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && vintr()==0x01000004u);
     CHECK(left() && apic_load(0x80)==0x40);
     /* The one-shot is started and expires with IF = 1. Its vector is
