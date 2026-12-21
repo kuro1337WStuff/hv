@@ -625,8 +625,17 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * @param v     the vCPU to run, cold from stock_vcpu_cold_first(); its
  *              intercept vectors and event state get their cold values
  *              here, before the first entry.
- * The function keeps nothing of its own beyond the exit context: all state
- * that outlives one pass is in the three records. */
+ * The function keeps nothing of its own beyond the exit context. In the
+ * three records: the state of the vCPU, the board's devices, clock and
+ * marker log, and the processor's pages. Still outside them, in file-scope
+ * objects as before the split, and outliving a pass: the wire statistics
+ * and session (stock_wire_stats, stock_wire_session), the exit profile
+ * (stock_exit_profile), the exit trace (stock_probe_trace,
+ * stock_trace_exit), the last-call and stage words of the port, MMIO,
+ * fw_cfg and page owners (stock_port_refusal, stock_mmio_stage,
+ * stock_fw_cfg_*, stock_lazy_*), the repeat detector of stock_page_exit
+ * (last_ep, rep) and the log throttles (stock_npf_resumes, hlt_log,
+ * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)
 {
     UINT8 *vmcb=v->vmcb;
@@ -829,8 +838,7 @@ static const char *run_standalone_l2(void *reservation)
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(vmcb); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
-    stock_board_cold(board,features,vector5);
-    if (!reason) reason=stock_run_vcpu(board,cpu,v);
+    if (!reason) { stock_board_cold(board,features,vector5); reason=stock_run_vcpu(board,cpu,v); }
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);

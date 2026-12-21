@@ -156,14 +156,33 @@
   },
   "run_standalone_l2": {
    "aliases": [
-    "StockCpu *cpu=&stock_bsp;",
-    "StockVcpu *v=&stock_vcpu0;",
-    "StockBoard *board=&stock_board;"
+    {
+     "stmt": "StockCpu *cpu=&stock_bsp;",
+     "after": "UINT64 xcr0=_xgetbv(0);"
+    },
+    {
+     "stmt": "StockVcpu *v=&stock_vcpu0;",
+     "after": "stock_cpu_bind_first(cpu,vmcb,xs,xcr0);"
+    },
+    {
+     "stmt": "StockBoard *board=&stock_board;",
+     "after": "stock_vcpu_cold_first(v,vmcb);"
+    }
    ],
    "inserted": [
-    "stock_cpu_bind_first(cpu,vmcb,xs,xcr0);",
-    "stock_vcpu_cold_first(v,vmcb);",
-    "stock_board_cold(board,features,vector5);"
+    {
+     "stmt": "stock_cpu_bind_first(cpu,vmcb,xs,xcr0);",
+     "after": "StockCpu *cpu=&stock_bsp;"
+    },
+    {
+     "stmt": "stock_vcpu_cold_first(v,vmcb);",
+     "after": "StockVcpu *v=&stock_vcpu0;"
+    },
+    {
+     "stmt": "stock_board_cold(board,features,vector5);",
+     "before": "reason=stock_run_vcpu(board,cpu,v);",
+     "under": "if"
+    }
    ],
    "rules": [
     [
@@ -319,7 +338,10 @@
   },
   "stock_run_vcpu": {
    "aliases": [
-    "UINT8 *vmcb=v->vmcb;"
+    {
+     "stmt": "UINT8 *vmcb=v->vmcb;",
+     "after": "(StockBoard *board, StockCpu *cpu, StockVcpu *v) {"
+    }
    ],
    "dropped": [
     "StockPeiPorts board;",
@@ -420,7 +442,8 @@
      "old": "static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);",
      "to": "stock_board_cold",
      "new": "static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);",
-     "rules": []
+     "rules": [],
+     "after": "(StockBoard *board, UINT32 features, UINT32 vector5) {"
     },
     {
      "old": "__movsb((UINT8 *)&board,(const UINT8 *)&cold,sizeof(board));",
@@ -438,7 +461,8 @@
        ],
        "pinned_by": "_Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),\"the board's devices are one StockPeiPorts\");"
       }
-     ]
+     ],
+     "after": "board->vector5=vector5;"
     },
     {
      "old": "board.elapsed_ns=stock_elapsed_ns; board.clock_context=run; board.serial_tx=stock_uart_tx;",
@@ -453,13 +477,15 @@
        "run",
        "board"
       ]
-     ]
+     ],
+     "after": "__movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));"
     },
     {
      "old": "stock_fw_cfg_alt_write=stock_dxe_ram_write_at;",
      "to": "stock_board_cold",
      "new": "stock_fw_cfg_alt_write=stock_dxe_ram_write_at;",
-     "rules": []
+     "rules": [],
+     "after": "board->ports.serial_tx=stock_uart_tx;"
     },
     {
      "old": "#ifdef HV_OUTER_NVME\n board.disk_rw=onvme_buf_rw;\n#endif\n",
@@ -470,7 +496,8 @@
        "board.",
        "board->ports."
       ]
-     ]
+     ],
+     "after": "stock_fw_cfg_alt_write=stock_dxe_ram_write_at;"
     },
     {
      "old": "run->start_clock=run->last_clock=__readmsr(0x40000020);",
@@ -481,7 +508,8 @@
        "run->",
        "board->"
       ]
-     ]
+     ],
+     "after": "board->ports.disk_rw=onvme_buf_rw;\n#endif\n"
     }
    ],
    "base": "stock_run_board",
@@ -534,5 +562,10 @@
     ".apic=STOCK_XAPIC_COLD,"
    ]
   }
+ },
+ "selftest_move": {
+  "function": "run_standalone_l2",
+  "stmt": "stock_board_cold(board,features,vector5);",
+  "in_front_of": "reason=stock_smp_start(vmcb);"
  }
 }

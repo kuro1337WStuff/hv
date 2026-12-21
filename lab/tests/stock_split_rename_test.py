@@ -12,27 +12,47 @@ stream and requires the result to equal the token stream of the present
 source. Comments and white space are not tokens; everything else is,
 preprocessor lines included.
 
-What a rename may be. A rule replaces one token sequence by another, and
-neither side may hold a keyword of control flow, a comparison, an arithmetic
-or logical operator, an assignment, a brace or a semicolon: only names,
-numbers and `( ) , -> . & * [ ]`. A changed condition, a changed constant in
-a comparison, a new branch or a reordered statement therefore cannot be
-written as a rule, and the function fails the comparison. `sizeof` is not a
-name a rule may hold. The one exception is written as its own form,
+What a rename may be. A rule replaces one token sequence by another. Enforced
+for both sides of every rule (check_rule):
+  - the only tokens are names, numbers and `( ) , -> . & * [ ]`; no keyword of
+    control flow, no `sizeof`, no comparison, no arithmetic or logical
+    operator, no assignment, no brace, no semicolon;
+  - the number tokens of the two sides are the same, in the same order: a
+    rule cannot change, add or drop a constant;
+  - `*` and `&` are accepted only where they are not binary operators: at
+    the start of a side or behind `( , [ * &` (address-of, dereference),
+    behind a cast, and `*` behind a type name (a declarator). A type name is
+    one of a fixed list of scalar types or a record type that a firmware
+    header declares (`} Name;`). `a*b` and `a&b` are refused.
+Not enforced, and left to the reader of the map: a rule may replace one name
+by another, and `,`, `[ ]` and `( )` may regroup names (an added argument, an
+index). So a rule can make code read a different object; it cannot change a
+constant, a comparison or an operator, add a branch or reorder statements.
+The one exception to `sizeof` is its own form,
 `{"sizeof": [old operand, new operand], "pinned_by": assertion}`: it replaces
 exactly `sizeof(old)` by `sizeof(new)`, both operands plain member paths, and
 only if the present source holds the given `_Static_assert` that compares two
-sizes, so the compiler proves that the size did not change. The other entry
-kinds are closed shapes, each checked here:
+sizes, so the compiler proves that the size did not change.
 
-  aliases   declarations put at the top of a function, `T *name=a->b;`: a
-            name for a member, no call and no arithmetic;
-  unaliased the same kind of declaration taken out of a function;
+The other entry kinds are closed shapes, each checked here. Every statement
+the map says was put into a function names where it stands, and the check
+fails if it stands anywhere else:
+
+  aliases   `{"stmt": "T *name=a->b;", "after": tokens}`: a declaration that
+            names a member (no call, no arithmetic), directly behind the
+            given tokens;
+  inserted  a call of a function listed under `new`, either
+            `{"stmt", "after"}` as above, or `{"stmt", "before": statement,
+            "under": "if"}`: the present text `if (...) { stmt statement }`
+            stands for the base text `if (...) statement`, that is, the call
+            was put under the same condition directly in front of the one
+            statement it guards;
+  unaliased an alias declaration taken out of a function;
   dropped   declarations without an initialiser taken out of a function (the
             object is a member of a record now);
   moved     statements taken out of a function; the same statements, after
-            the renames given with them, must stand in the function named;
-  inserted  calls of the functions listed under `new`, put into a function;
+            the renames given with them, must stand in the function named
+            by `to`, directly behind the tokens of `after`;
   constructed  statements without control flow taken out of a function
             because a function listed under `new`, called in the same
             function (or in the one named by `in`), now does their work
@@ -43,15 +63,19 @@ Functions listed under `new` have no base text: they construct the records
 (addresses and cold values). They are not covered here, and that is the
 point of listing them: lab/tests/stock_vcpu_layout_test.c compares every
 address they bind and lab/tests/stock_vcpu_cold_test.c every cold byte.
+Their inner order is fixed only as far as moved statements name it.
 
 Text outside functions (types, macros, objects, includes) is compared too:
 per file, the base text with the listed `removed` pieces taken out and the
 file's renames applied must equal the present text with the listed `added`
-pieces taken out.
+pieces taken out. A new file's text outside functions is not compared.
 
-Without the base revision this check cannot run. A checkout without history
-(the hosted checks use a depth-1 clone) is reported as SKIPPED with the
-reason, on standard output and in the unittest result; it is not a pass.
+Without the base revision this check cannot run, and it does not end as a
+pass. Run as a script it prints the reason as its last line (`NOT RUN: ...`)
+and exits with status 77; run through `python -m unittest` the class
+RenameOnly ends in an error with the same text (`FAILED (errors=1)`). A
+checkout without history (the hosted checks use a depth-1 clone) is that
+case. The tests of class Tokeniser need no history and run either way.
 """
 import json
 import re
@@ -200,14 +224,59 @@ def rename_token_ok(t):
     return t in RENAME_PUNCT or NUMBER.match(t) or (NAME.match(t) and t not in CONTROL)
 
 
+SCALAR_TYPES = {'UINT8', 'UINT16', 'UINT32', 'UINT64', 'UINTN', 'BOOLEAN', 'unsigned', 'int', 'char', 'void',
+                'const', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t'}
+_firmware_text = None
+
+
+def is_type(name):
+    """A scalar type name, or a record type a firmware header declares."""
+    global _firmware_text
+    if name in SCALAR_TYPES:
+        return True
+    if not re.fullmatch(r'[A-Z]\w*', name):
+        return False
+    if _firmware_text is None:
+        _firmware_text = '\n'.join(p.read_text(encoding='utf-8', errors='replace')
+                                   for p in sorted((ROOT / 'firmware').glob('*.h')))
+    return re.search(r'\}\s*' + re.escape(name) + r'\s*;', _firmware_text) is not None
+
+
+def binary_operators(side):
+    """The `*` and `&` of one side of a rule that are not address-of,
+    dereference or part of a declarator."""
+    out = []
+    for i, t in enumerate(side):
+        if t not in ('*', '&'):
+            continue
+        prev = side[i - 1] if i else None
+        if prev is None or prev in ('(', ',', '[', '*', '&'):
+            continue
+        if t == '*' and NAME.match(prev) and is_type(prev):
+            continue
+        if prev == ')' and i >= 2 and (side[i - 2] == '*' or (NAME.match(side[i - 2]) and is_type(side[i - 2]))):
+            continue  # behind a cast
+        out.append(f'{prev} {t}')
+    return out
+
+
+def check_names(side, where):
+    bad = [t for t in side if not rename_token_ok(t)]
+    if bad:
+        raise AssertionError(f'{where}: a rename may not contain {bad}: {" ".join(side)}')
+    bad = binary_operators(side)
+    if bad:
+        raise AssertionError(f'{where}: a rename may not hold a binary operator ({bad}): {" ".join(side)}')
+
+
 def check_rule(old, new, where):
     """A rule may only rename: see the module text."""
     for side in (old, new):
-        bad = [t for t in side if not rename_token_ok(t)]
-        if bad:
-            raise AssertionError(f'{where}: a rename may not contain {bad}: {" ".join(side)}')
+        check_names(side, where)
     if not old:
         raise AssertionError(f'{where}: empty left side')
+    if [t for t in old if NUMBER.match(t)] != [t for t in new if NUMBER.match(t)]:
+        raise AssertionError(f'{where}: a rename may not change a number: {" ".join(old)} -> {" ".join(new)}')
 
 
 def size_rule(rule, where, source):
@@ -276,7 +345,7 @@ def check_inserted(stmt, new_functions, where):
     """`constructor ( names ) ;`"""
     if len(stmt) < 4 or stmt[0] not in new_functions or stmt[1] != '(' or stmt[-2:] != [')', ';']:
         raise AssertionError(f'{where}: an inserted statement calls a function listed under "new": {" ".join(stmt)}')
-    check_rule(stmt[2:-2] or ['0'], [], where)
+    check_names(stmt[2:-2], where)
 
 
 def check_decl(old, new, where):
@@ -343,7 +412,7 @@ class Split:
             check_plain_statements(old, where)
             toks = remove_once(toks, old, where + ' constructed')
             caller = item.get('in', name)  # the function whose inserted statement calls the constructor
-            calls = [tokens(s)[0] for s in self.entry(caller).get('inserted', [])]
+            calls = [tokens(s['stmt'])[0] for s in self.entry(caller).get('inserted', [])]
             if item['by'] not in self.new_functions or item['by'] not in calls:
                 raise AssertionError(f'{where}: "constructed" names {item["by"]}, which is not a function listed '
                                      f'under "new" and called by an inserted statement of {caller}')
@@ -354,8 +423,10 @@ class Split:
             renamed = apply_rules(old, move.get('rules', []), where + ' moved', source=self.source)
             if renamed != tokens(move['new']):
                 raise AssertionError(f'{where}: moved text is not its renamed base text: {move["new"]}')
-            if move['to'] not in self.now_fn or find(self.now_fn[move['to']], renamed) < 0:
-                raise AssertionError(f'{where}: moved text is not in {move["to"]}: {move["new"]}')
+            anchor = tokens(move['after'])
+            if move['to'] not in self.now_fn or not anchor or find(self.now_fn[move['to']], anchor + renamed) < 0:
+                raise AssertionError(f'{where}: moved text does not stand in {move["to"]} directly behind '
+                                     f'"{move["after"]}": {move["new"]}')
         for old_text, new_text in e.get('decl', []):
             old, new = tokens(old_text), tokens(new_text)
             check_decl(old, new, where)
@@ -372,15 +443,48 @@ class Split:
         e = self.entry(name)
         where = f'function {name}'
         toks = list(self.now_fn[name])
-        for stmt_text in e.get('aliases', []):
-            stmt = tokens(stmt_text)
+        cuts = []  # every place is looked up in the text as it stands, then all are cut
+        for item in e.get('aliases', []):
+            stmt = tokens(item['stmt'])
             check_alias(stmt, where)
-            toks = remove_once(toks, stmt, where + ' alias')
-        for stmt_text in e.get('inserted', []):
-            stmt = tokens(stmt_text)
+            cuts += self.place(toks, stmt, item, where + ' alias')
+        for item in e.get('inserted', []):
+            stmt = tokens(item['stmt'])
             check_inserted(stmt, self.new_functions, where)
-            toks = remove_once(toks, stmt, where + ' inserted')
+            cuts += self.place(toks, stmt, item, where + ' inserted')
+        for first, last in sorted(cuts, reverse=True):
+            del toks[first:last]
         return toks
+
+    @staticmethod
+    def place(toks, stmt, item, where):
+        """Token ranges to cut for one statement the map says was put in.
+        The entry fixes where the statement stands; anywhere else fails."""
+        if 'after' in item and 'before' not in item:
+            anchor = tokens(item['after'])
+            at = find(toks, anchor + stmt)
+            if not anchor or at < 0 or find(toks, anchor + stmt, at + 1) >= 0:
+                raise AssertionError(f'{where}: not exactly once directly behind "{item["after"]}": {item["stmt"]}')
+            return [(at + len(anchor), at + len(anchor) + len(stmt))]
+        if 'before' in item and item.get('under') == 'if' and 'after' not in item:
+            follower = tokens(item['before'])
+            check_plain_statements(follower, where)
+            block = ['{'] + stmt + follower + ['}']
+            at = find(toks, block)
+            if follower.count(';') != 1 or at < 2 or find(toks, block, at + 1) >= 0 or toks[at - 1] != ')':
+                raise AssertionError(f'{where}: not exactly once as `if (...) {{ {item["stmt"]} {item["before"]} }}`')
+            depth, k = 0, at - 1
+            while k >= 0:  # the parenthesis in front must close the condition of an if
+                depth += (toks[k] == ')') - (toks[k] == '(')
+                if not depth:
+                    break
+                k -= 1
+            if k < 1 or toks[k - 1] != 'if':
+                raise AssertionError(f'{where}: the block of {item["stmt"]} is not the statement of an if')
+            end = at + len(block)
+            return [(at, at + 1 + len(stmt)), (end - 1, end)]
+        raise AssertionError(f'{where}: the entry must say where the statement stands: "after", or "before" '
+                             f'with "under": "if": {item}')
 
     def compare_function(self, name):
         """None, or a message that says where `name` differs from its base."""
@@ -471,7 +575,12 @@ def load():
     return mapping, read_base, read_now
 
 
-SKIP_TEXT = 'SKIPPED, NOT RUN: the rename check needs the base revision: '
+NOT_RUN_TEXT = 'NOT RUN: the rename check needs the base revision: '
+NOT_RUN_STATUS = 77
+
+
+class BaseRevisionMissing(Exception):
+    """The check did not run. An error, so that no runner counts a pass."""
 
 
 class RenameOnly(unittest.TestCase):
@@ -480,8 +589,7 @@ class RenameOnly(unittest.TestCase):
         cls.mapping = json.loads(MAP_PATH.read_text(encoding='utf-8'))
         cls.reason = base_missing(cls.mapping['base'])
         if cls.reason:
-            print(SKIP_TEXT + cls.reason, flush=True)
-            raise unittest.SkipTest(SKIP_TEXT + cls.reason)
+            raise BaseRevisionMissing(NOT_RUN_TEXT + cls.reason)
         mapping, read_base, read_now = load()
         cls.split = Split(read_base, read_now, mapping)
 
@@ -522,6 +630,42 @@ class RenameOnly(unittest.TestCase):
             with self.assertRaises(AssertionError, msg=text):
                 check_rule(tokens(text), tokens('a'), 'self-test')
 
+    def test_a_map_rule_that_changes_a_number_is_refused(self):
+        """A mutation of the map: the rule `32u -> 33u`, with the source
+        changed to match it, must not be accepted."""
+        name = self.mapping['selftest_function']
+        original, rules = self.split.now_fn[name], self.split.map['functions'][name]['rules']
+        self.assertIn('32u', original)
+        try:
+            self.split.now_fn[name] = ['33u' if t == '32u' else t for t in original]
+            rules.append(['32u', '33u'])
+            with self.assertRaisesRegex(AssertionError, 'may not change a number'):
+                self.split.compare_function(name)
+        finally:
+            self.split.now_fn[name] = original
+            rules.pop()
+        self.assertIsNone(self.split.compare_function(name))
+
+    def test_an_inserted_call_that_stands_elsewhere_fails(self):
+        """The constructor call named by the map's `selftest_move`, cut out
+        and put in front of an earlier statement, must fail."""
+        move = self.mapping['selftest_move']
+        name, call, target = move['function'], tokens(move['stmt']), tokens(move['in_front_of'])
+        original = self.split.now_fn[name]
+        at = find(original, call)
+        self.assertGreaterEqual(at, 0)
+        moved = original[:at] + original[at + len(call):]
+        to = find(moved, target)
+        self.assertGreaterEqual(to, 0)
+        self.assertLess(to, at)
+        try:
+            self.split.now_fn[name] = moved[:to] + call + moved[to:]
+            with self.assertRaises(AssertionError):
+                self.assertIsNone(self.split.compare_function(name))
+        finally:
+            self.split.now_fn[name] = original
+        self.assertIsNone(self.split.compare_function(name))
+
 
 class Tokeniser(unittest.TestCase):
     """Runs without history: the parts of the check that need no base."""
@@ -542,6 +686,22 @@ class Tokeniser(unittest.TestCase):
         self.assertNotIn('return', top)
 
     def test_shapes(self):
+        for old, new in (('32u', '33u'), ('a', 'a*b'), ('a', 'a&b'), ('a', 'a,1'), ('f(a)', 'f(a)*c'), ('a[2]', 'a[3]')):
+            with self.assertRaises(AssertionError, msg=f'{old} -> {new}'):
+                check_rule(tokens(old), tokens(new), 't')
+        for old, new in (('a', '*a'), ('a', '&b->a'), ('UINT8 *a)', 'UINT8 *a, unsigned *b)'),
+                         ('(UINT8 *)&a', '(UINT8 *)&b->a'), ('f(a,2)', 'f(b,2)')):
+            check_rule(tokens(old), tokens(new), 't')
+        toks = tokens('f(){ if (!r) { make(a); r=go(a); } }')
+        cut = Split.place(toks, tokens('make(a);'), {'stmt': 'make(a);', 'before': 'r=go(a);', 'under': 'if'}, 't')
+        for first, last in sorted(cut, reverse=True):
+            del toks[first:last]
+        self.assertEqual(toks, tokens('f(){ if (!r) r=go(a); }'))
+        with self.assertRaises(AssertionError):  # not directly behind the named statement
+            Split.place(tokens('{ a(); x(); make(a); }'), tokens('make(a);'), {'stmt': 'make(a);', 'after': 'a();'}, 't')
+        with self.assertRaises(AssertionError):  # a block that is not under an if
+            Split.place(tokens('f(){ while (r) { make(a); r=go(a); } }'), tokens('make(a);'),
+                        {'stmt': 'make(a);', 'before': 'r=go(a);', 'under': 'if'}, 't')
         check_alias(tokens('UINT8 *vmcb=v->vmcb;'), 't')
         check_alias(tokens('StockPeiPorts *ports=&board->ports;'), 't')
         for bad in ('UINT8 *vmcb=f(v);', 'int a=b+1;', 'int a=b; c=d;'):
@@ -571,8 +731,8 @@ def report():
     mapping, read_base, read_now = load()
     reason = base_missing(mapping['base'])
     if reason:
-        print(SKIP_TEXT + reason)
-        return 0
+        print(NOT_RUN_TEXT + reason)
+        return NOT_RUN_STATUS
     split = Split(read_base, read_now, mapping)
     for line in split.function_failures() + split.toplevel_failures():
         print(line)
@@ -584,4 +744,9 @@ def report():
 if __name__ == '__main__':
     if '--report' in sys.argv:
         sys.exit(report())
-    unittest.main(verbosity=2)
+    program = unittest.main(verbosity=2, exit=False)
+    not_run = base_missing(json.loads(MAP_PATH.read_text(encoding='utf-8'))['base'])
+    if not_run:
+        print(NOT_RUN_TEXT + not_run)  # last line; status 77: neither a pass nor a failure of the check
+        sys.exit(NOT_RUN_STATUS)
+    sys.exit(0 if program.result.wasSuccessful() else 1)
