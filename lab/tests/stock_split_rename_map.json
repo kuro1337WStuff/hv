@@ -1,6 +1,6 @@
 {
  "base": "42549e3bae79e012b66b6d8f2d2a043cec42d7da",
- "files": ["firmware/stock_cpu_exit.h", "firmware/stock_exit_dispatch.h", "firmware/stock_switch.h", "firmware/stock_uefi.h", "firmware/stock_vcpu.h"],
+ "files": ["firmware/stock_cpu_exit.h", "firmware/stock_exit_dispatch.h", "firmware/stock_npt_ownership.h", "firmware/stock_switch.h", "firmware/stock_uefi.h", "firmware/stock_vcpu.h"],
  "new_files": ["firmware/stock_vcpu.h"],
  "new": ["stock_cpu_bind_first", "stock_vcpu_cold_first"],
  "selftest_function": "stock_run_board",
@@ -20,6 +20,14 @@
   "stock_cpu_controls_ready": {"rules": [
    ["const StockEvents *events)", "const StockEvents *events, unsigned inject_vec)"],
    ["stock_inject_vec", "inject_vec"]]},
+  "stock_npf_gate": {"rules": [
+   ["(UINT8 *vmcb, BOOLEAN *done)", "(UINT8 *vmcb, StockNpfRetry *retry, BOOLEAN *done)"],
+   ["&stock_npf_retry", "retry"]]},
+  "stock_page_exit": {"rules": [
+   ["(UINT8 *vmcb, StockPeiPorts *board", "(UINT8 *vmcb, StockVcpu *v, StockPeiPorts *board"],
+   ["stock_npf_gate(vmcb,&done)", "stock_npf_gate(vmcb,&v->npf_retry,&done)"]]},
+  "stock_handle_npf": {"rules": [
+   ["stock_page_exit(vmcb,c->board", "stock_page_exit(vmcb,c->vcpu,c->board"]]},
   "stock_handle_msr": {"rules": [["stock_msr_bank", "c->vcpu->msr"]]},
   "stock_handle_rdtsc": {"rules": [["stock_msr_bank", "c->vcpu->msr"]]},
   "stock_run_board": {
@@ -46,6 +54,7 @@
  "toplevel": {
   "firmware/stock_exit_dispatch.h": {"removed": ["static unsigned stock_inject_vec=0xffffffffu;"]},
   "firmware/stock_cpu_exit.h": {"removed": ["static StockMsrBank stock_msr_bank;"]},
+  "firmware/stock_npt_ownership.h": {"removed": ["static StockNpfRetry stock_npf_retry;"]},
   "firmware/stock_uefi.h": {"added": ["#include \"stock_vcpu.h\"\n", "static StockCpu stock_bsp;", "static StockVcpu stock_vcpu0;", "StockVcpu *vcpu;"]}
  }
 }

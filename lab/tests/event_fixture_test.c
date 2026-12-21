@@ -111,6 +111,7 @@ static UINT64 test_rdmsr(UINT32 index)
 static Q35LowRam stock_ram;
 #include "../../firmware/w01_memory.h"
 #include "../../firmware/stock_npt_ownership.h"
+static StockNpfRetry stock_npf_retry; /* the one vCPU's retry record (StockVcpu.npf_retry) */
 #include "../../firmware/stock_data_walk.h"
 #include "../../firmware/stock_dxe_admit.h"
 #include "../../firmware/stock_port_exit.h"
@@ -262,7 +263,7 @@ static void exited(UINT64 code, UINT64 info1, UINT64 info2, UINT64 rip, UINT64 n
 static const char *page_exit(void)
 {
     BOOLEAN done;
-    const char *stop=stock_npf_gate(vmcb,&done);
+    const char *stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     if (done) return stop ? stop : "gate";
     if (stock_mmio_mov_exit(vmcb,&board,frame,DecodeAssists)) return "mmio";
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";

@@ -17,6 +17,7 @@
 #define HV_STOCK_VCPU_H
 #include "stock_switch.h"
 #include "stock_exit_msr.h"
+#include "stock_npt_fault.h"
 
 /** What one processor of the guest (vCPU) owns.
  *
@@ -50,6 +51,12 @@ typedef struct {
      * by stock_exit_msr() on this vCPU's own MSR exits only. Cold: all
      * zero, so the guest TSC starts at the reference-derived value. */
     StockMsrBank msr;
+    /** Retry record of the nested-page-fault classifier (stock_npt_fault.h):
+     * the address and RIP of the one spurious or unexplained fault of this
+     * vCPU that was resumed and not yet superseded. Read and written by
+     * stock_npf_gate() on this vCPU's own faults only. Cold: all zero (no
+     * retry pending). */
+    StockNpfRetry npf_retry;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run

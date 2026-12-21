@@ -71,6 +71,7 @@ static UINT64 test_rdmsr(UINT32 index)
 static Q35LowRam stock_ram;
 #include "../../firmware/w01_memory.h"
 #include "../../firmware/stock_npt_ownership.h"
+static StockNpfRetry stock_npf_retry; /* the one vCPU's retry record (StockVcpu.npf_retry) */
 #include "../../firmware/stock_data_walk.h"
 #include "../../firmware/stock_dxe_admit.h"
 
@@ -279,7 +280,7 @@ static int run(BOOLEAN flush_by_asid)
     CHECK(!cold() && !stock_npt_view_ready && !stock_npt_owned(vmcb,TRUE));
     CHECK(strstr(serial,"HV:NPT:REFUSED:") && !look(0x200000).rights.present);
     fault(EXEC_FAULT,0x200000,0x200000);
-    stop=stock_npf_gate(vmcb,&done); CHECK(done && stop && !strcmp(stop,"NPT VIEW"));
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPT VIEW"));
     cpu.mtrr=TRUE;
     CHECK(!cold());
 
@@ -322,52 +323,52 @@ static int run(BOOLEAN flush_by_asid)
     /* Fault gate. */
     hash=table_hash();
     fault(EXEC_FAULT,W+0x6000,0xfffff80000006000ull);         /* NX leaf, policy allows: owners decide */
-    stop=stock_npf_gate(vmcb,&done); CHECK(!done && !stop);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done && !stop);
     fault(FINAL|0x6,0xfee000b0ull,0x1000);                    /* absent device page: emulate */
-    stop=stock_npf_gate(vmcb,&done); CHECK(!done && !stop);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done && !stop);
     fault(FINAL|0x4,0xa0000,0x1000);                          /* legacy hole: mapped on first touch */
-    stop=stock_npf_gate(vmcb,&done); CHECK(!done && !stop);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done && !stop);
     fault(WRITE_FAULT,0xfffcc010ull,0x1000);                  /* ROM write: a device operation */
-    stop=stock_npf_gate(vmcb,&done); CHECK(!done && !stop);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done && !stop);
     fault(FINAL|0x15,0xffc00000ull,0xffc00000ull);            /* fetch from the variable store */
-    stop=stock_npf_gate(vmcb,&done);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     CHECK(done && stop && !strcmp(stop,"NPF HOST DENIED") && strstr(serial,"HV:NPF:CLASS=host_denied:"));
     fault(FINAL|0x4,0x100000000ull,0x1000);                   /* nothing decodes above 4 GiB */
-    stop=stock_npf_gate(vmcb,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST DENIED"));
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST DENIED"));
     fault(FINAL|0xd,0x300000,0x1000);                         /* RSV = 1 */
-    stop=stock_npf_gate(vmcb,&done);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL") && strstr(serial,"CLASS=host_terminal:"));
     fault(0x4,0x300000,0x1000);                               /* no translation stage: undecodable */
-    stop=stock_npf_gate(vmcb,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL"));
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL"));
     fault(FINAL|0x4,0x300000,0x1000); FIELD(UINT64,NestedCr3)+=4096; /* not our root */
-    stop=stock_npf_gate(vmcb,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL"));
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL"));
     FIELD(UINT64,NestedCr3)-=4096;
     CHECK(hash==table_hash() && tlb()==0);                    /* none of these mapped or flushed */
 
     /* Spurious P = 0 on a valid leaf: resumed unchanged once, no flush;
      * the repeat at the same GPA and RIP is terminal. */
     fault(FINAL|0x4,0x300010,0xfffff80000001234ull);
-    stop=stock_npf_gate(vmcb,&done);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     CHECK(done && !stop && tlb()==0 && hash==table_hash() && strstr(serial,"HV:NPT:RETRY:CLASS=spurious:"));
     fault(FINAL|0x4,0x300010,0xfffff80000001234ull);
-    stop=stock_npf_gate(vmcb,&done);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     CHECK(done && stop && !strcmp(stop,"NPF SPURIOUS REPEAT") && strstr(serial,"HV:NPF:CLASS=spurious:"));
     CHECK(tlb()==0 && hash==table_hash());
     /* Another fault in between, or another RIP: one retry each. */
     fault(FINAL|0x4,0x300010,0xfffff80000001234ull);
-    stop=stock_npf_gate(vmcb,&done); CHECK(done && !stop);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && !stop);
     fault(EXEC_FAULT,W+0x6000,0xfffff80000006000ull);
-    stop=stock_npf_gate(vmcb,&done); CHECK(!done);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done);
     fault(FINAL|0x4,0x300010,0xfffff80000001234ull);
-    stop=stock_npf_gate(vmcb,&done); CHECK(done && !stop);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && !stop);
     fault(FINAL|0x4,0x300010,0xfffff80000001238ull);
-    stop=stock_npf_gate(vmcb,&done); CHECK(done && !stop);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && !stop);
     /* P = 1 on an access the leaf grants: flush and resume once, then stop. */
     fault(WRITE_FAULT,0x300020,0xfffff80000002000ull);
-    stop=stock_npf_gate(vmcb,&done);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     CHECK(done && !stop && tlb()==want && strstr(serial,"HV:NPT:RETRY:CLASS=unexplained:"));
     fault(WRITE_FAULT,0x300020,0xfffff80000002000ull);
-    stop=stock_npf_gate(vmcb,&done);
+    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     CHECK(done && stop && !strcmp(stop,"NPF UNEXPLAINED REPEAT") && tlb()==0 && hash==table_hash());
 
     /* A leaf that names a control-arena frame (planted here; no path of the
@@ -378,10 +379,10 @@ static int run(BOOLEAN flush_by_asid)
       CHECK(no_private_leaf());                               /* the test's own audit sees it */
       hash=table_hash();
       fault(FINAL|0x4,W+0x7000,0x1000);
-      stop=stock_npf_gate(vmcb,&done);
+      stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
       CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL") && strstr(serial,":FOREIGN=1"));
       fault(WRITE_FAULT,W+0x7000,0x1000);
-      stop=stock_npf_gate(vmcb,&done);
+      stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
       CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL") && hash==table_hash() && tlb()==0);
       CHECK(!stock_ram_write_at(vmcb,W+0x7000));              /* nor a software store target */
       pt[7]=good; CHECK(!no_private_leaf()); }
