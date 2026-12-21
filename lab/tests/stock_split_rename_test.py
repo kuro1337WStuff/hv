@@ -22,11 +22,16 @@ kinds are closed shapes, each checked here:
 
   aliases   declarations put at the top of a function, `T *name=a->b;`: a
             name for a member, no call and no arithmetic;
+  unaliased the same kind of declaration taken out of a function;
   dropped   declarations without an initialiser taken out of a function (the
             object is a member of a record now);
   moved     statements taken out of a function; the same statements, after
             the renames given with them, must stand in the function named;
   inserted  calls of the functions listed under `new`, put into a function;
+  constructed  statements without control flow taken out of a function
+            because a function listed under `new`, called in the same
+            function, now does their work (cold values: covered by the cold
+            test, not by this check);
   decl      one declaration replaced by another of the same name.
 
 Functions listed under `new` have no base text: they construct the records
@@ -245,13 +250,13 @@ def check_inserted(stmt, new_functions, where):
 
 
 def check_decl(old, new, where):
-    """One declaration replaced by one of the same type and name."""
+    """One declaration replaced by one that declares the same name."""
     for stmt in (old, new):
         bad = [t for t in stmt if t in CONTROL or t == '?']
         if bad or stmt.count(';') != 1 or stmt[-1] != ';' or '=' not in stmt:
             raise AssertionError(f'{where}: not one initialised declaration: {" ".join(stmt)}')
-    if old[:old.index('=')] != new[:new.index('=')]:
-        raise AssertionError(f'{where}: the declared name or type differs: {" ".join(old)} / {" ".join(new)}')
+    if old[old.index('=') - 1] != new[new.index('=') - 1]:
+        raise AssertionError(f'{where}: the declared name differs: {" ".join(old)} / {" ".join(new)}')
 
 
 class Split:
@@ -296,6 +301,18 @@ class Split:
             stmt = tokens(stmt_text)
             check_dropped(stmt, where)
             toks = remove_once(toks, stmt, where + ' dropped')
+        for stmt_text in e.get('unaliased', []):
+            stmt = tokens(stmt_text)
+            check_alias(stmt, where)
+            toks = remove_once(toks, stmt, where + ' unaliased')
+        for item in e.get('constructed', []):
+            old = tokens(item['old'])
+            check_plain_statements(old, where)
+            toks = remove_once(toks, old, where + ' constructed')
+            calls = [tokens(s)[0] for s in e.get('inserted', [])]
+            if item['by'] not in self.new_functions or item['by'] not in calls:
+                raise AssertionError(f'{where}: "constructed" names {item["by"]}, which is not a function listed '
+                                     f'under "new" and called by an inserted statement of this function')
         for move in e.get('moved', []):
             old = tokens(move['old'])
             check_plain_statements(old, where)

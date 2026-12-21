@@ -180,7 +180,6 @@ typedef struct {
     StockRun *run;          /* counters, reference-clock samples, last exit snapshot */
     UINT32 features;        /* CPUID Fn8000_000A_EDX of the BSP */
     UINT64 rtc_next_ns;     /* next RTC periodic edge, run-relative ns; 0 = disarmed */
-    StockEvents *events;    /* guest event state: EVENTINJ, V_IRQ, VINTR and IRET windows */
     StockVcpu *vcpu;        /* the vCPU whose exit is dispatched */
 } StockExitCtx;
 
@@ -335,7 +334,7 @@ static StockExitResult stock_handle_event(void *context, UINT8 *vmcb, UINT64 fra
     StockExitCtx *c=context;
     const char *stop;
     (void)frame;
-    if (!stock_event_exit(c->events,vmcb,FIELD(UINT64,ExitCode),&stop)) return stock_exit_terminal("EVENT EXIT WITHOUT OWNER","UNH");
+    if (!stock_event_exit(&c->vcpu->events,vmcb,FIELD(UINT64,ExitCode),&stop)) return stock_exit_terminal("EVENT EXIT WITHOUT OWNER","UNH");
     return stop ? stock_exit_terminal(stop,"UNH") : stock_exit_resume();
 }
 
@@ -649,9 +648,8 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
     UINT64 *frame=v->frame;
     UINT32 policy[6];
     if (!stock_policy_vectors(vector5,policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
-    StockEvents events;
-    stock_event_init(&events,features);
-    StockExitCtx ctx={&board,run,features,0,&events,v};
+    stock_event_init(&v->events,features);
+    StockExitCtx ctx={&board,run,features,0,v};
 #if HV_DBG_CPU
     StockMarkLog marks;
     __stosb((UINT8 *)&marks,0,sizeof(marks));
@@ -660,12 +658,12 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
 #define STOCK_MARK_DUE(marker) 0
 #endif
     run->start_clock=run->last_clock=__readmsr(0x40000020);
-    HV_LOG_EVENT( stock_event_trace_gates(&events); );
+    HV_LOG_EVENT( stock_event_trace_gates(&v->events); );
     while (run->entries<67108864ull) {
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
-        { const char *event_stop=stock_event_enter(&events,vmcb,&board.apic); if (event_stop) return event_stop; }
-        if (!stock_cpu_controls_ready(vmcb,vector5,&events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        { const char *event_stop=stock_event_enter(&v->events,vmcb,&board.apic); if (event_stop) return event_stop; }
+        if (!stock_cpu_controls_ready(vmcb,vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
@@ -685,9 +683,9 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
          * changes the xAPIC and before any handler changes RIP or queues an
          * exception. An interrupted INT1 is settled here too, while RIP is
          * still the saved one (stock_event_int1.h). */
-        { const char *event_stop=stock_event_exited(&events,vmcb,&board.apic);
-          stock_event_int1_exit(&events,vmcb);
-          HV_LOG_EVENT( stock_event_trace_exit(&events,vmcb,FIELD(UINT64,ExitCode)); );
+        { const char *event_stop=stock_event_exited(&v->events,vmcb,&board.apic);
+          stock_event_int1_exit(&v->events,vmcb);
+          HV_LOG_EVENT( stock_event_trace_exit(&v->events,vmcb,FIELD(UINT64,ExitCode)); );
           if (event_stop) return event_stop; }
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
@@ -728,7 +726,7 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
             stock_exit_mark(result.marker,vmcb,frame);
-        const char *stop=stock_exit_complete(vmcb,features,result,&events,&board.apic,&v->inject_vec);
+        const char *stop=stock_exit_complete(vmcb,features,result,&v->events,&board.apic,&v->inject_vec);
         if (stop) {
             if (result.outcome!=StockOutcomeTerminal) stock_exit_mark("UNH:COMPLETE",vmcb,frame);
             return stop;

@@ -18,6 +18,7 @@
 #include "stock_switch.h"
 #include "stock_exit_msr.h"
 #include "stock_npt_fault.h"
+#include "stock_event.h"
 
 /** What one processor of the guest (vCPU) owns.
  *
@@ -57,6 +58,12 @@ typedef struct {
      * stock_npf_gate() on this vCPU's own faults only. Cold: all zero (no
      * retry pending). */
     StockNpfRetry npf_retry;
+    /** Event state between two VMRUNs (stock_event.h): the EVENTINJ queue,
+     * NMI pending and blocked, the VINTR and IRET windows and the V_IRQ
+     * offer of this vCPU. The run loop gives it its cold state with
+     * stock_event_init() before the first entry; afterwards only the event
+     * layer writes it, on this vCPU's own entries and exits. */
+    StockEvents events;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run
