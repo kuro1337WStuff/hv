@@ -16,6 +16,7 @@
 #ifndef HV_STOCK_VCPU_H
 #define HV_STOCK_VCPU_H
 #include "stock_switch.h"
+#include "stock_exit_msr.h"
 
 /** What one processor of the guest (vCPU) owns.
  *
@@ -42,17 +43,28 @@ typedef struct {
      * policy after that entry returns and sets it back to FFFFFFFFh, and
      * stock_cpu_controls_ready() accounts for it. Cold: FFFFFFFFh. */
     unsigned inject_vec;
+    /** Software storage of the MSRs the contract emulates from memory
+     * (stock_msr_rows, backing Slot): MTRR, MCG_CTL, VM_CR, the C001_00xx
+     * rows, TSC_AUX, and the TSC bias (StockMsrSlotTscBias: guest TSC minus
+     * the reference-derived TSC, set by a guest write of MSR 10h). Written
+     * by stock_exit_msr() on this vCPU's own MSR exits only. Cold: all
+     * zero, so the guest TSC starts at the reference-derived value. */
+    StockMsrBank msr;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run
  * loop has always used for it: page Vmcb (the first page) of the control
  * arena as VMCB and page Code as register frame.
- * @param v     record to fill; every member is written.
+ * @param v     record to fill; every byte is written: zero first, so the
+ *              cold state does not depend on what the storage held, then
+ *              the members whose cold value is not zero.
  * @param arena base of the control arena (the L1 reservation).
  * Computes addresses and writes the record only: no page of the arena is
  * read or written, so the call may precede the cold reset of the arena. */
 static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
 {
+    volatile UINT8 *bytes=(volatile UINT8 *)v; /* freestanding image: no memset call */
+    for (unsigned i=0;i<sizeof(*v);++i) bytes[i]=0;
     v->vmcb=w01_page(arena,Vmcb);
     v->frame=w01_table(arena,Code);
     v->inject_vec=0xffffffffu;

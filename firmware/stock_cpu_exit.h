@@ -111,8 +111,8 @@ static inline void stock_cpu_put32(volatile UINT64 *reg, UINT32 value, int wide)
     *reg=wide ? value : (*reg&0xffffffff00000000ull)|value;
 }
 
-/** Software MSR storage of the BSP and the diagnostic-wire session. */
-static StockMsrBank stock_msr_bank;
+/** The diagnostic-wire session and its counters: one of each per board.
+ * (The software MSR storage is per vCPU: StockVcpu.msr, stock_vcpu.h.) */
 static StockHvSession stock_wire_session;
 static StockHvStats stock_wire_stats;
 

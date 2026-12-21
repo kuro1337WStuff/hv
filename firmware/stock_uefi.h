@@ -181,6 +181,7 @@ typedef struct {
     UINT32 features;        /* CPUID Fn8000_000A_EDX of the BSP */
     UINT64 rtc_next_ns;     /* next RTC periodic edge, run-relative ns; 0 = disarmed */
     StockEvents *events;    /* guest event state: EVENTINJ, V_IRQ, VINTR and IRET windows */
+    StockVcpu *vcpu;        /* the vCPU whose exit is dispatched */
 } StockExitCtx;
 
 /** Log one named observation for the exit in the VMCB:
@@ -395,10 +396,10 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
 {
     StockExitCtx *c=context;
 #if HV_DBG_CPU
-    const UINT64 same_before=stock_msr_bank.same_writes;
+    const UINT64 same_before=c->vcpu->msr.same_writes;
 #endif
-    StockExitResult r=stock_exit_msr(vmcb,frame,&stock_msr_bank,stock_tsc_base(c->run->start_clock,c->run->last_clock));
-    HV_LOG_CPU( stock_msr_trace_same(&stock_msr_bank,vmcb,same_before); );
+    StockExitResult r=stock_exit_msr(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->run->start_clock,c->run->last_clock));
+    HV_LOG_CPU( stock_msr_trace_same(&c->vcpu->msr,vmcb,same_before); );
     return r;
 }
 
@@ -477,11 +478,11 @@ static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 fra
 {
     const StockExitCtx *c=context;
 #if HV_FAULT_CLOCK
-    const StockExitResult r=stock_exit_rdtsc(vmcb,frame,&stock_msr_bank,stock_tsc_base(c->run->start_clock,c->run->last_clock));
+    const StockExitResult r=stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->run->start_clock,c->run->last_clock));
     stock_clock_fault_rdtsc(c->run,vmcb,frame);
     return r;
 #else
-    return stock_exit_rdtsc(vmcb,frame,&stock_msr_bank,stock_tsc_base(c->run->start_clock,c->run->last_clock));
+    return stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->run->start_clock,c->run->last_clock));
 #endif
 }
 
@@ -650,7 +651,7 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
     if (!stock_policy_vectors(vector5,policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
     StockEvents events;
     stock_event_init(&events,features);
-    StockExitCtx ctx={&board,run,features,0,&events};
+    StockExitCtx ctx={&board,run,features,0,&events,v};
 #if HV_DBG_CPU
     StockMarkLog marks;
     __stosb((UINT8 *)&marks,0,sizeof(marks));
