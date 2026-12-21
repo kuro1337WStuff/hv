@@ -1,0 +1,29 @@
+/** @file What the exit owners record about their last call, one set per vCPU.
+ *
+ * Diagnostics only: no owner decides anything from these words. A stop line
+ * of the same vCPU prints them, so they belong to StockVcpu (stock_vcpu.h):
+ * shared between vCPUs, one vCPU's stop could print what another one did.
+ * Each owner is handed the record it writes. All zero at the cold state.
+ *
+ * The includer supplies UINT64. */
+#ifndef HV_STOCK_LAST_CALL_H
+#define HV_STOCK_LAST_CALL_H
+
+/** The last stock_mmio_mov_exit() call of one vCPU (stock_mmio_exit.h). The
+ * call resets the three members at its start; the NESTED PAGE FAULT stop
+ * prints them as MST, MVA and MWG (stock_uefi.h). */
+typedef struct {
+    /** How far the call got. 0: an entry precondition refused it (among them
+     * stock_plain_long_mode: an interrupt shadow, TF, RF, CPL above 0; a
+     * valid EXITINTINFO; no decode assists). 1: not a final, not-present
+     * data fault in a device hole. 2: instruction form refused. 3: operand
+     * address formed; a retired access also leaves 3. 4: operand misaligned
+     * or not mapped by the guest. 5: the operand translates to another
+     * address than EXITINFO2. 6: the device refused. */
+    unsigned stage;
+    /** Guest-virtual operand address (stage 3 and later) and its
+     * guest-physical translation (stages 5, 6 and a retired access); else 0. */
+    UINT64 va, wgpa;
+} StockMmioLast;
+
+#endif

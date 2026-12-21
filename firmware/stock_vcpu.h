@@ -24,6 +24,7 @@
 #include "stock_xapic.h"
 #include "stock_pei_ports.h"
 #include "stock_exit_dispatch.h"
+#include "stock_last_call.h"
 #include "hv_config.h"
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
@@ -111,6 +112,9 @@ typedef struct {
      * Cold: both zero. */
     UINT64 last_ep;
     unsigned rep;
+    /** What the MMIO owner did with this vCPU's last nested page fault
+     * (stock_last_call.h). Cold: all zero. */
+    StockMmioLast mmio;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run

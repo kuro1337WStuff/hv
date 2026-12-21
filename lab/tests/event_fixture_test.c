@@ -199,6 +199,7 @@ static UINT64 *const frame=arena[Code]; /* RunGprGuest bank, as stock_switch_ent
 static UINT8 *dram; /* host address of guest-physical 0 */
 static StockPeiPorts board;
 static StockXapic vapic; /* the one vCPU's local APIC (StockVcpu.apic) */
+static StockMmioLast vmmio; /* the one vCPU's MMIO last-call record (StockVcpu.mmio) */
 static StockEvents ev;
 static uint64_t now_ns;
 static UINT8 sent[16];
@@ -267,7 +268,7 @@ static const char *page_exit(void)
     BOOLEAN done;
     const char *stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     if (done) return stop ? stop : "gate";
-    if (stock_mmio_mov_exit(vmcb,&board,&vapic,frame,DecodeAssists)) return "mmio";
+    if (stock_mmio_mov_exit(vmcb,&board,&vapic,frame,DecodeAssists,&vmmio)) return "mmio";
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb)) return "image data write";
