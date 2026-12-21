@@ -1,0 +1,194 @@
+/* Host harness for the run loop of the stock board: firmware/stock_uefi.h
+ * compiled as it is, with the processor replaced by a script.
+ *
+ * The firmware's own stock_board_cold(), stock_vcpu_cold_first(),
+ * stock_cpu_bind_first() and stock_run_vcpu() run here unchanged. What a
+ * host process cannot do is replaced at four seams:
+ *  - StockSwitch (the entry stub, stock_switch.asm) is harness_switch
+ *    below: it records its four arguments, calls the test's entry hook and
+ *    writes the next scripted #VMEXIT into the VMCB it was given;
+ *  - __readmsr reads the reference counter 40000020h and EFER from the
+ *    harness, and CR0, CR4 and XCR0 are harness values;
+ *  - CPUID and the MTRRs behind the nested-page-table plan are the two
+ *    seams the other nested-page-table tests use;
+ *  - serial output and the outer display are captured or dropped.
+ * No guest instruction runs and nothing privileged is executed:
+ * run_standalone_l2 (admission, GDT, HSAVE, CLGI) is compiled and never
+ * called.
+ *
+ * Like the firmware image itself this needs the staged build inputs: the
+ * edk2 headers under build\tools, build\w01_pin.h, and stock_pei_pins.h of
+ * one built configuration (any `firmware\build.cmd l1-stock-uefi ...`).
+ * The includer's compile line gives the three include directories; see
+ * stock_vcpu_state_test.c. Windows host only: guest DRAM is 2 GiB of
+ * reserved address space, committed where touched. */
+#ifndef STOCK_VCPU_HARNESS_H
+#define STOCK_VCPU_HARNESS_H
+#include <Uefi.h>
+#include <intrin.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+/* windows.h is not included: its BOOLEAN is not the firmware's. */
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *address, size_t bytes,
+                                                   unsigned long type, unsigned long protect);
+enum { HARNESS_MEM_COMMIT=0x1000, HARNESS_MEM_RESERVE=0x2000, HARNESS_PAGE_NOACCESS=1, HARNESS_PAGE_READWRITE=4 };
+
+#ifndef HV_STANDALONE_L2
+#define HV_STANDALONE_L2 1
+#endif
+#ifndef HV_STOCK_UEFI
+#define HV_STOCK_UEFI 1
+#endif
+#ifndef HV_STOCK_DRAM
+#define HV_STOCK_DRAM 1
+#endif
+
+/* ---- seams: the host processor as the firmware reads it ---- */
+static UINT64 harness_clock=1000000; /* reference counter 40000020h, 100 ns ticks; advances by 7 per read */
+static UINT64 harness_cr0=0x80050033ull, harness_cr4=(1u<<5)|(1u<<9)|(1u<<18), harness_xcr0=7;
+static UINT64 harness_msr(unsigned index)
+{
+    if (index==0x40000020u) return harness_clock+=7;
+    return index==0xc0000080u ? 0x1d01 : 0; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
+}
+#define __readmsr(index) harness_msr((unsigned)(index))
+#define __readcr0() harness_cr0
+#define __readcr4() harness_cr4
+#define _xgetbv(index) harness_xcr0
+static void harness_cpuid(int r[4], int leaf)
+{
+    r[0]=r[1]=r[2]=r[3]=0;
+    if (leaf==1) r[3]=1<<12;
+    if ((unsigned)leaf==0x80000008u) r[0]=48;
+    if ((unsigned)leaf==0x8000000au) { r[1]=0x8000; r[3]=1|(1<<6); }
+    if ((unsigned)leaf==0x80000001u) r[3]=1<<26;
+}
+static UINT64 harness_mtrr(UINT32 index) /* one write-back range over everything */
+{
+    switch (index) {
+    case 0xfe: return 0x508;
+    case 0x2ff: return 0xc00;
+    case 0x200: return 6;
+    case 0x201: return 0x800;
+    default: return 0;
+    }
+}
+#define STOCK_NPT_RDMSR(index) harness_mtrr((UINT32)(index))
+#define STOCK_NPT_CPUID(regs,leaf) harness_cpuid(regs,leaf)
+
+/* ---- the firmware, as firmware/l1_handoff.c includes it ---- */
+#include "../../firmware/hv_config.h"
+#include "../../firmware/stock_dram.h"
+static Q35LowRam stock_ram;
+#include "../../firmware/fixed_vmcb.h"
+static void pkg_observe(const char *label, UINT64 value);
+#include "../../firmware/stock_uefi.h"
+
+/* ---- seams: output ---- */
+static char harness_serial[1<<16];
+static void stock_uart(const char *s)
+{
+    const size_t used=strlen(harness_serial), more=strlen(s);
+    if (used+more<sizeof harness_serial) memcpy(harness_serial+used,s,more+1);
+}
+static void stock_uart_hex(UINT64 v)
+{
+    char b[17];
+    b[16]=0;
+    for (unsigned i=16;i;v>>=4) b[--i]="0123456789ABCDEF"[v&15];
+    stock_uart(b);
+}
+static void pkg_observe(const char *label, UINT64 value) { (void)label; (void)value; }
+static void stock_observe(const char *label, UINT64 value) { (void)label; (void)value; }
+static unsigned harness_ramfb_binds;
+static const StockPeiPorts *harness_ramfb_ports; /* the device record the loop handed to the display binding */
+static void stock_ramfb_bind(StockPeiPorts *board) { ++harness_ramfb_binds; harness_ramfb_ports=board; }
+static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
+/* Host-table helpers of w01_switch.asm; only run_standalone_l2 names them. */
+int W01PrepareHostGdt(UINT8 *page, UINT8 *gdtrs) { (void)page; (void)gdtrs; return 0; }
+void W01LoadGdtr(const UINT8 *gdtr) { (void)gdtr; }
+
+/* ---- the scripted processor ---- */
+/** One #VMEXIT: `prepare` (may be null) changes guest state the way the
+ * guest or the processor would before the exit, then the codes are stored
+ * and nRIP is set `length` bytes behind RIP. */
+typedef struct {
+    UINT64 exitcode, info1, info2;
+    unsigned length;
+    void (*prepare)(UINT8 *vmcb, UINT64 *frame);
+} HarnessExit;
+static const HarnessExit *harness_script;
+static unsigned harness_exits, harness_entries;
+/** Arguments of the last StockSwitch call. */
+static struct { UINTN vmcb_pa, ext_host_pa; UINT64 *frame; StockXstatePair *banks; } harness_seen;
+/** Called at every entry with its ordinal (0 = first VMRUN), before the
+ * scripted exit is written: what it reads is the state the entry runs with. */
+static void (*harness_on_entry)(unsigned entry);
+
+void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks)
+{
+    UINT8 *vmcb=(UINT8 *)vmcb_pa;
+    harness_seen.vmcb_pa=vmcb_pa; harness_seen.frame=frame; harness_seen.ext_host_pa=ext_host_pa; harness_seen.banks=banks;
+    const unsigned entry=harness_entries++;
+    if (harness_on_entry) harness_on_entry(entry);
+    if (entry>=harness_exits) { FIELD(UINT64,ExitCode)=~0ull; return; } /* script over: VMEXIT_INVALID ends the loop */
+    const HarnessExit *e=&harness_script[entry];
+    FIELD(UINT64,0x88)=0; /* EXITINTINFO: no delivery was interrupted */
+    if (e->prepare) e->prepare(vmcb,frame);
+    FIELD(UINT64,ExitCode)=e->exitcode; FIELD(UINT64,Info1)=e->info1; FIELD(UINT64,Info2)=e->info2;
+    FIELD(UINT64,NextRip)=FIELD(UINT64,Rip)+e->length;
+}
+
+/* ---- one cold board with its memory ---- */
+enum { HarnessVector5=0x15, HarnessXstateBytes=832 };
+#define HARNESS_FEATURES ((UINT32)((1u<<3)|(1u<<7))) /* NRIPS, decode assists; no vNMI, no AVIC */
+
+/** Host address of guest-physical 0: 2 GiB reserved once at the alignment
+ * the board requires, nothing committed. */
+static UINT8 *harness_dram(void)
+{
+    static UINT8 *dram;
+    if (!dram) {
+        UINT8 *reserve=VirtualAlloc(0,(size_t)(Q35_LOW_DRAM_BYTES+Q35_LOW_DRAM_ALIGNMENT),HARNESS_MEM_RESERVE,HARNESS_PAGE_NOACCESS);
+        if (reserve) dram=(UINT8 *)(((UINTN)reserve+Q35_LOW_DRAM_ALIGNMENT-1)&~(UINTN)(Q35_LOW_DRAM_ALIGNMENT-1));
+    }
+    return dram;
+}
+/** Commit the host bytes behind a guest-physical range. */
+static UINT8 *harness_ram(UINT64 gpa, UINT64 bytes)
+{
+    return VirtualAlloc(harness_dram()+gpa,bytes,HARNESS_MEM_COMMIT,HARNESS_PAGE_READWRITE);
+}
+
+/** Cold control arena for a vCPU whose VMCB is its first page: cleared, the
+ * board's nested page table over the DRAM model, the intercept policy and
+ * permission maps, and a 64-bit CPL 0 guest at RIP 0xfffff80000001000 with
+ * interrupts enabled and CR3 = 0. Returns 0 on success. */
+static int harness_arena_cold(UINT8 *vmcb)
+{
+    if (!harness_dram()) return 1;
+    __stosb(vmcb,0,(size_t)W01Flash*W01Page);
+    if (!q35_low_ram_bind(&stock_ram,(UINTN)harness_dram(),Q35_LOW_DRAM_BYTES)) return 2;
+    w01_memory(vmcb);
+    /* Guest CR3 is 0: commit the page a diagnostic walk of the guest's own
+     * tables reads first. It is zero, so every such walk ends there. */
+    if (!harness_ram(0,W01Page)) return 4;
+    FIELD(UINT32,Cs+4)=0xffffffffu; FIELD(UINT16,Cs+2)=0x29b;
+    FIELD(UINT64,GuestEfer)=SVME|0xd01; FIELD(UINT64,Cr0)=0x80000033u; FIELD(UINT64,Cr4)=0x6f8;
+    FIELD(UINT64,Dr7)=0x400; FIELD(UINT64,Flags)=0x202; FIELD(UINT64,Rip)=0xfffff80000001000ull;
+    FIELD(UINT64,IopmPa)=(UINTN)vmcb+Iopm*EFI_PAGE_SIZE;
+    FIELD(UINT64,MsrpmPa)=(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE;
+    FIELD(UINT64,NpEnable)=1; FIELD(UINT32,Asid)=1;
+    FIELD(UINT64,NestedCr3)=(UINTN)w01_page(vmcb,Pml4);
+    FIELD(UINT32,IntControl)=1u<<24;
+    return stock_cpu_controls(vmcb,HarnessVector5) ? 0 : 3;
+}
+
+/** Run `count` scripted exits on vCPU `v`; returns the loop's stop reason. */
+static const char *harness_run(StockBoard *board, StockCpu *cpu, StockVcpu *v, const HarnessExit *script, unsigned count)
+{
+    harness_script=script; harness_exits=count; harness_entries=0;
+    return stock_run_vcpu(board,cpu,v);
+}
+#endif
