@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[272 · The cohort for the per-vCPU state split](trials/272.md) — draft #465 against `main`.** Ten pairs started, three completed: after a silent hypervisor boot in pair 4 the guest's disk held a damaged user profile. The declared question is not answered and no row is classified; #465 stays unmerged.
+
 **[271 · One pair at the per-vCPU state split](trials/271.md) — draft #465 at `2bc46f6`.** Counts only, host not quiet: 15 of 24 rows inside the spread of the pairs on `main`; three intercepted rows are just above it. One exit per operation is unchanged; whether an exit takes longer is left to a cohort.
 
 **[270 · Boots for the per-vCPU state split](trials/270.md) — draft #465 against `main`.** Fixture images agree with the base and every Windows boot reached the receipt, but one declared rule fails: one of five split boots has an exit count at the receipt 0.7 % above the base range. The change is not cleared by this trial.
