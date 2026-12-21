@@ -91,7 +91,19 @@
    ]
   },
   "stock_page_exit": {
+   "dropped": [
+    "static UINT64 last_ep;",
+    "static unsigned rep;"
+   ],
    "rules": [
+    [
+     "last_ep",
+     "v->last_ep"
+    ],
+    [
+     "rep",
+     "v->rep"
+    ],
     [
      "(UINT8 *vmcb, StockPeiPorts *board, UINT64 *frame, UINT32 features, StockRun *run)",
      "(UINT8 *vmcb, StockVcpu *v, StockBoard *board, UINT64 *frame)"

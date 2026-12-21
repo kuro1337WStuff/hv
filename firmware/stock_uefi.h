@@ -100,7 +100,6 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     }
     if (info==((1ull<<32)|0x11)) {
         UINT64 ep=fault&~0xfffull;
-        static UINT64 last_ep; static unsigned rep;
         int handler=0;
         if (stock_activate_pei(vmcb)) handler=1;
         else if (stock_dxe_window_ok(ep&~0x1fffffull) && stock_activate_dxe(vmcb)) handler=2;
@@ -112,16 +111,16 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
             } );
         }
         if (handler) {
-            if (ep==last_ep) {
-                ++rep;
-                if (rep<=5 || rep==100 || rep==1000) {
+            if (ep==v->last_ep) {
+                ++v->rep;
+                if (v->rep<=5 || v->rep==100 || v->rep==1000) {
                     stock_uart("HV:REPEXE:P="); stock_uart_hex(ep); stock_uart(":H="); stock_uart_hex(handler);
                     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
                     stock_uart(":CUR="); stock_uart_hex(stock_lazy_dbg_cur); stock_uart(":NEW="); stock_uart_hex(stock_lazy_dbg_new);
                     stock_uart(":TI="); stock_uart_hex(stock_lazy_dbg_ti); stock_uart(":PDE="); stock_uart_hex(stock_lazy_dbg_pde);
                     stock_uart(":LW="); stock_uart_hex(stock_lazy_write_last_page); stock_uart("\r\n");
                 }
-            } else { last_ep=ep; rep=0; }
+            } else { v->last_ep=ep; v->rep=0; }
             return NULL;
         }
     }
@@ -633,8 +632,7 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * (stock_exit_profile), the exit trace (stock_probe_trace,
  * stock_trace_exit), the last-call and stage words of the port, MMIO,
  * fw_cfg and page owners (stock_port_refusal, stock_mmio_stage,
- * stock_fw_cfg_*, stock_lazy_*), the repeat detector of stock_page_exit
- * (last_ep, rep) and the log throttles (stock_npf_resumes, hlt_log,
+ * stock_fw_cfg_*, stock_lazy_*) and the log throttles (stock_npf_resumes, hlt_log,
  * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)
 {

@@ -104,6 +104,13 @@ typedef struct {
     StockXapic apic;
     /** Entry count, last-exit snapshot and counters of this vCPU's loop. */
     StockRun run;
+    /** Repeat detector of stock_page_exit (stock_uefi.h): `last_ep` is the
+     * page of the last execute fault of this vCPU that an admission took,
+     * `rep` how often in a row that page came back. Some of the repeats
+     * print `HV:REPEXE`, which the result tools treat as a stop marker.
+     * Cold: both zero. */
+    UINT64 last_ep;
+    unsigned rep;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run
