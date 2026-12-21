@@ -344,6 +344,8 @@ HOST_CASES = (
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_clock_fault', ''),
+    ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'),
+    ('stock_ahci_lost', ''),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
