@@ -1,0 +1,74 @@
+/** @file State of the stock board, sorted by owner.
+ *
+ * The run loop used to find everything through one pointer: the address of
+ * the VMCB, which is also the base of the control arena. The records here
+ * give each owner its own name, so that a function is handed what it may
+ * touch:
+ *  - StockCpu: what one physical processor of the machine owns while it
+ *    runs a guest.
+ * One processor runs one vCPU of one board, exactly as before: nothing here
+ * adds a processor, a lock or a second vCPU, and every address a record
+ * holds is the address the run loop derived from the arena base before.
+ *
+ * Include after the fixed VMCB and the stock memory layout (fixed_vmcb.h,
+ * w01_memory.h), like stock_switch.h. */
+#ifndef HV_STOCK_VCPU_H
+#define HV_STOCK_VCPU_H
+#include "stock_switch.h"
+
+/** What one physical processor owns while it runs a guest: the pages its
+ * own host state is saved in, and the extended-state facts admitted for it.
+ *
+ * Ownership: the processor the record describes. It is filled once, by
+ * stock_cpu_bind_first() on that processor before its first VMRUN, and is
+ * read-only afterwards; no other processor reads or writes it. The pages
+ * are in the L1 reservation and never reachable from the guest.
+ *
+ * Invariants: the four pages are distinct, 4 KiB aligned and private to
+ * this processor; `banks` is two consecutive pages (StockXstatePair). */
+typedef struct {
+    /** Host save area: the page whose address this processor's VM_HSAVE_PA
+     * MSR holds while a guest may run. "The 64-bit read/write VM_HSAVE_PA
+     * MSR holds the physical address of a 4KB block of memory where VMRUN
+     * saves host state, and from which #VMEXIT reloads host state" (AMD64
+     * Architecture Programmer's Manual Volume 2, publication 24593
+     * Rev. 3.46, §15.30.4). Written by the processor only. */
+    UINT8 *hsave;
+    /** Page that receives this processor's copy of the host GDT
+     * (W01PrepareHostGdt); GDTR points into it while a guest may run. */
+    UINT8 *host_gdt;
+    /** Page the entry stub stores the host's VMSAVE state in before VMRUN
+     * and reloads it from after #VMEXIT (StockSwitch; the register list is
+     * that of APM vol. 2 §15.5.2). */
+    UINT8 *ext_host;
+    /** Extended-state images the entry stub switches: the host image of
+     * this processor first, then the guest image of the vCPU bound to it.
+     * One pointer, because StockSwitch takes one and finds the guest image
+     * one page behind the host image. */
+    StockXstatePair *banks;
+    /** XSAVE area size of this processor (stock_xstate_cpu_bytes) and its
+     * XCR0, both as read at admission. stock_switch_enter compares the
+     * live XCR0 with `xcr0` before every entry. */
+    unsigned xstate_bytes;
+    UINT64 xcr0;
+} StockCpu;
+
+/** Bind the record of the first processor (the one that runs the board
+ * today) to the pages it has always used: HostSave, W01HostGdt, W01ExtHost
+ * and the StockHostX/StockGuestX pair of the control arena.
+ * @param cpu          record to fill; every member is written.
+ * @param arena        base of the control arena (the L1 reservation).
+ * @param xstate_bytes successful result of stock_xstate_cpu_bytes() on this
+ *                     processor.
+ * @param xcr0         XCR0 of this processor at the same moment.
+ * Computes addresses only: no page is read or written. */
+static inline void stock_cpu_bind_first(StockCpu *cpu, UINT8 *arena, unsigned xstate_bytes, UINT64 xcr0)
+{
+    cpu->hsave=w01_page(arena,HostSave);
+    cpu->host_gdt=w01_page(arena,W01HostGdt);
+    cpu->ext_host=w01_page(arena,W01ExtHost);
+    cpu->banks=stock_cpu_banks(arena);
+    cpu->xstate_bytes=xstate_bytes;
+    cpu->xcr0=xcr0;
+}
+#endif

@@ -26,6 +26,7 @@
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
 #endif
+#include "stock_vcpu.h"
 
 static void stock_observe(const char *label, UINT64 value);
 #if defined(HV_STOCK_UEFI)
@@ -632,8 +633,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * interrupts disabled, may call. Returns a non-null terminal reason (static
  * string); never restart an exhausted trial. No allocation and no blocking
  * wait other than the halted-vCPU poll. */
-static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5, unsigned xs,
-                                   UINT64 xcr0, StockRun *run)
+static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5, StockCpu *cpu,
+                                   StockRun *run)
 {
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     StockPeiPorts board;
@@ -667,7 +668,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
         STOCK_XPROF_ENTER(run); /* stock_exit_profile.h: closes the previous exit's interval */
-        StockEntryResult entered=stock_switch_enter(vmcb,frame,w01_page(vmcb,W01ExtHost),stock_cpu_banks(vmcb),xs,xcr0);
+        StockEntryResult entered=stock_switch_enter(vmcb,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++run->entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
@@ -741,6 +742,13 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
     return "EXIT COUNT LIMIT";
 }
 
+/** Record of the first processor: the one that enters run_standalone_l2
+ * and runs the board. Static storage, so that it exists in every
+ * configuration (with HV_STOCK_SMP off there are no per-processor slot
+ * pages). Written once by stock_cpu_bind_first() in run_standalone_l2 and
+ * reached only through the pointer that function hands on. */
+static StockCpu stock_bsp;
+
 /** Post-ExitBootServices L1 entry. Both reservations were admitted against
  * the outer final memory map. Consume fresh private split flash, cleared
  * DRAM and control pages. No EFI calls, host port I/O or disk. Restore host
@@ -772,10 +780,12 @@ static const char *run_standalone_l2(void *reservation)
         return "HOST XSTATE LAYOUT";
     }
     UINT64 xcr0=_xgetbv(0);
+    StockCpu *cpu=&stock_bsp;
+    stock_cpu_bind_first(cpu,vmcb,xs,xcr0);
     w01_reset_state(vmcb);
     if (!stock_cpu_controls(vmcb,vector5)) return "MSR CONTRACT";
     if (!stock_flash_xip_cold(vmcb)) return "COLD FLASH OR NPT";
-    stock_xstate_cold(stock_cpu_banks(vmcb));
+    stock_xstate_cold(cpu->banks);
     w01_table(vmcb,Code)[2]=STOCK_CPU_SIGNATURE;
 #ifdef HV_EVENT_FIXTURE
     /* build.cmd ... event-fixture[-negative|-sti]: the audited cold board
@@ -789,15 +799,15 @@ static const char *run_standalone_l2(void *reservation)
     if (reason) return reason;
 #endif
     UINT8 gdtrs[20];
-    if (!W01PrepareHostGdt(w01_page(vmcb,W01HostGdt),gdtrs)) return "HOST GDT";
+    if (!W01PrepareHostGdt(cpu->host_gdt,gdtrs)) return "HOST GDT";
     StockRun run; __stosb((UINT8 *)&run,0,sizeof(run));
     UINT64 cr2=__readcr2(), dr6=__readdr(6), dr7=__readdr(7);
     __writemsr(MSR_EFER,efer|SVME|0x800);
     UINT64 hsave=__readmsr(MSR_HSAVE);
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
-    __writemsr(MSR_HSAVE,(UINTN)w01_page(vmcb,HostSave));
+    __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(vmcb); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
-    if (!reason) reason=stock_run_board(vmcb,features,vector5,xs,xcr0,&run);
+    if (!reason) reason=stock_run_board(vmcb,features,vector5,cpu,&run);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
