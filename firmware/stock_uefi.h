@@ -634,13 +634,6 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
 static const char *stock_run_board(StockBoard *board, StockCpu *cpu, StockVcpu *v, StockRun *run)
 {
     UINT8 *vmcb=v->vmcb;
-    static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
-    __movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));
-    board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=run; board->ports.serial_tx=stock_uart_tx;
-    stock_fw_cfg_alt_write=stock_dxe_ram_write_at;
-#ifdef HV_OUTER_NVME
-    board->ports.disk_rw=onvme_buf_rw;
-#endif
     UINT64 *frame=v->frame;
     if (!stock_policy_vectors(board->vector5,v->policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
     stock_event_init(&v->events,board->features);
@@ -737,19 +730,32 @@ static const char *stock_run_board(StockBoard *board, StockCpu *cpu, StockVcpu *
     return "EXIT COUNT LIMIT";
 }
 
-/** Give the board its cold state. Call once, on the first processor, after
- * admission and before the first entry.
+/** Give the board its cold state: the admitted constants and the devices.
+ * Call once, on the first processor, after admission and before the first
+ * entry.
  * @param board    record to fill; every byte is written, zero first, so
  *                 the cold state does not depend on what the storage held.
  * @param features CPUID Fn8000_000A_EDX of the first processor.
  * @param vector5  intercept vector 5 as admitted (stock_cpu_host_ready).
- * The devices and the board clock are not set up here: the run loop still
- * does that at its start. */
-static void stock_board_cold(StockBoard *board, UINT32 features, UINT32 vector5)
+ * @param run      run record the devices read the board clock from
+ *                 (stock_elapsed_ns); it must outlive the board.
+ * The devices get the cold values of STOCK_PEI_COLD over the board's DRAM
+ * descriptor, the clock and serial hooks and, with HV_OUTER_NVME, the disk
+ * backend. Also binds the fw_cfg alternate write check
+ * (stock_fw_cfg_alt_write), of which the image has one. The board clock
+ * itself is not started here: the run loop still does that at its start. */
+static void stock_board_cold(StockBoard *board, UINT32 features, UINT32 vector5, StockRun *run)
 {
+    static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     __stosb((UINT8 *)board,0,sizeof(*board));
     board->features=features;
     board->vector5=vector5;
+    __movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));
+    board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=run; board->ports.serial_tx=stock_uart_tx;
+    stock_fw_cfg_alt_write=stock_dxe_ram_write_at;
+#ifdef HV_OUTER_NVME
+    board->ports.disk_rw=onvme_buf_rw;
+#endif
 }
 
 /** Record of the one board. Static storage, like the two records below. */
@@ -830,7 +836,7 @@ static const char *run_standalone_l2(void *reservation)
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(vmcb); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
-    stock_board_cold(board,features,vector5);
+    stock_board_cold(board,features,vector5,&run);
     if (!reason) reason=stock_run_board(board,cpu,v,&run);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);

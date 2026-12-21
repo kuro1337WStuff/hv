@@ -264,8 +264,10 @@ def check_dropped(stmt, where):
 
 
 def check_plain_statements(stmt, where):
-    """Statements without control flow and without a block."""
-    bad = [t for t in stmt if t in CONTROL or t in ('{', '}', '?')]
+    """Statements without control flow and without a block. The text is
+    matched as it stands (a sizeof in it may stay); what changes in it goes
+    through the rules, which may not hold a sizeof outside the pinned form."""
+    bad = [t for t in stmt if t in CONTROL - {'sizeof'} or t in ('{', '}', '?')]
     if bad or stmt[-1] not in (';', EOL):
         raise AssertionError(f'{where}: moved text holds {bad or "no final ;"}: {" ".join(stmt)}')
 

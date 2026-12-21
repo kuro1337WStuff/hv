@@ -198,24 +198,63 @@
      "stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns)"
     ],
     [
-     "(UINT8 *)&board",
-     "(UINT8 *)&board->ports"
-    ],
-    {
-     "sizeof": [
-      "board",
-      "board->ports"
-     ],
-     "pinned_by": "_Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),\"the board's devices are one StockPeiPorts\");"
-    },
-    [
-     "board.",
-     "board->ports."
-    ],
-    [
      "stock_ramfb_bind(&board)",
      "stock_ramfb_bind(&board->ports)"
     ]
+   ],
+   "moved": [
+    {
+     "old": "static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);",
+     "to": "stock_board_cold",
+     "new": "static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);",
+     "rules": []
+    },
+    {
+     "old": "__movsb((UINT8 *)&board,(const UINT8 *)&cold,sizeof(board));",
+     "to": "stock_board_cold",
+     "new": "__movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));",
+     "rules": [
+      [
+       "(UINT8 *)&board",
+       "(UINT8 *)&board->ports"
+      ],
+      {
+       "sizeof": [
+        "board",
+        "board->ports"
+       ],
+       "pinned_by": "_Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),\"the board's devices are one StockPeiPorts\");"
+      }
+     ]
+    },
+    {
+     "old": "board.elapsed_ns=stock_elapsed_ns; board.clock_context=run; board.serial_tx=stock_uart_tx;",
+     "to": "stock_board_cold",
+     "new": "board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=run; board->ports.serial_tx=stock_uart_tx;",
+     "rules": [
+      [
+       "board.",
+       "board->ports."
+      ]
+     ]
+    },
+    {
+     "old": "stock_fw_cfg_alt_write=stock_dxe_ram_write_at;",
+     "to": "stock_board_cold",
+     "new": "stock_fw_cfg_alt_write=stock_dxe_ram_write_at;",
+     "rules": []
+    },
+    {
+     "old": "#ifdef HV_OUTER_NVME\n board.disk_rw=onvme_buf_rw;\n#endif\n",
+     "to": "stock_board_cold",
+     "new": "#ifdef HV_OUTER_NVME\n board->ports.disk_rw=onvme_buf_rw;\n#endif\n",
+     "rules": [
+      [
+       "board.",
+       "board->ports."
+      ]
+     ]
+    }
    ]
   },
   "run_standalone_l2": {
@@ -227,7 +266,7 @@
    "inserted": [
     "stock_cpu_bind_first(cpu,vmcb,xs,xcr0);",
     "stock_vcpu_cold_first(v,vmcb);",
-    "stock_board_cold(board,features,vector5);"
+    "stock_board_cold(board,features,vector5,&run);"
    ],
    "rules": [
     [
