@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[271 · One pair at the per-vCPU state split](trials/271.md) — draft #465 at `2bc46f6`.** Counts only, host not quiet: 15 of 24 rows inside the spread of the pairs on `main`; three intercepted rows are just above it. One exit per operation is unchanged; whether an exit takes longer is left to a cohort.
+
+**[270 · Boots for the per-vCPU state split](trials/270.md) — draft #465 against `main`.** Fixture images agree with the base and every Windows boot reached the receipt, but one declared rule fails: one of five split boots has an exit count at the receipt 0.7 % above the base range. The change is not cleared by this trial.
+
 **[269 · Forty boots, default and per-processor probe image](trials/269.md) — `main` at `42549e3`.** Twenty boots of each, alternating, rule declared first: all forty reached the receipt and held 60 s with no stop line; four of four processors launched in every probe boot. The timeout of 226 did not recur; one in 30 boots of the probe image overall.
 
 **[268 · Clock checks on a normal pair](trials/268.md) — #457 at `4766994`.** On the images of 262, provenance required. No clock read went back, no clock row saw a fault, all 26 profile windows kept pace with the hypervisor's reference within about 3 ms, the whole run within 0.022 %. The reference is the source of the guest's clocks, so this checks the hypervisor's arithmetic, not an independent clock.
