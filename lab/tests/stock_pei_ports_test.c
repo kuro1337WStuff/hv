@@ -24,19 +24,20 @@ static int read_eq(StockPeiPorts *board, uint16_t port, unsigned bytes, uint32_t
 }
 static uint64_t elapsed(void *context) { return *(const uint64_t *)context; }
 
+static StockXapic vapic=STOCK_XAPIC_COLD; /* the one vCPU's local APIC (StockVcpu.apic) */
 static int mmio_eq(StockPeiPorts *b, uint64_t gpa, unsigned bytes, uint32_t expected)
 {
     uint32_t value=~expected;
-    return stock_pei_mmio(b,gpa,bytes,1,&value) && value==expected;
+    return stock_pei_mmio(b,&vapic,gpa,bytes,1,&value) && value==expected;
 }
 static int mmio_write(StockPeiPorts *b, uint64_t gpa, unsigned bytes, uint32_t value)
 {
-    return stock_pei_mmio(b,gpa,bytes,0,&value);
+    return stock_pei_mmio(b,&vapic,gpa,bytes,0,&value);
 }
 static int read_refused(StockPeiPorts *b, uint64_t gpa, unsigned bytes)
 {
     uint32_t value=0xcafef00d;
-    return !stock_pei_mmio(b,gpa,bytes,1,&value) && value==0xcafef00d;
+    return !stock_pei_mmio(b,&vapic,gpa,bytes,1,&value) && value==0xcafef00d;
 }
 
 /* Exercise independent boards through their bus interfaces, not C fields.

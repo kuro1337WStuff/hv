@@ -19,6 +19,7 @@
 #include "stock_exit_msr.h"
 #include "stock_npt_fault.h"
 #include "stock_event.h"
+#include "stock_xapic.h"
 
 /** What one processor of the guest (vCPU) owns.
  *
@@ -71,6 +72,12 @@ typedef struct {
      * entry and rewrites words 0 and 3 after every exit; the dispatcher
      * reads it to decide whether an exit was requested. */
     UINT32 policy[6];
+    /** Local APIC of this vCPU (stock_xapic.h): timer, IRR/ISR, TPR, LDR/DFR,
+     * ICR and the NMI latch. Written by this vCPU's own exits (xAPIC MMIO,
+     * CR8, the event layer) and by the board devices those exits drive
+     * (RTC edge, AHCI interrupt), which latch a vector in its IRR.
+     * Cold: STOCK_XAPIC_COLD. */
+    StockXapic apic;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run
@@ -89,6 +96,10 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
     v->vmcb=w01_page(arena,Vmcb);
     v->frame=w01_table(arena,Code);
     v->inject_vec=0xffffffffu;
+    static const StockXapic cold_apic=STOCK_XAPIC_COLD;
+    const UINT8 *from=(const UINT8 *)&cold_apic;
+    volatile UINT8 *to=(volatile UINT8 *)&v->apic;
+    for (unsigned i=0;i<sizeof(v->apic);++i) to[i]=from[i];
 }
 
 /** What one physical processor owns while it runs a guest: the pages its

@@ -135,6 +135,7 @@ static uint64_t mmio_ns(void *clock) { return *(const uint64_t *)clock; }
 
 /* Authored, final-data #NPFs in the hardware layout. A high virtual alias,
  * not identity, points at the device. No guest address is used as a host PA. */
+static StockXapic vapic=STOCK_XAPIC_COLD; /* the one vCPU's local APIC (StockVcpu.apic) */
 static int check_apic_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *guest, UINT64 high)
 {
     const UINT64 ip=0x100000, read_fault=(1ull<<32)|4;
@@ -146,25 +147,25 @@ static int check_apic_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 *guest, UIN
     FIELD(UINT64,NextRip)=~0ull; FIELD(UINT64,Rax)=~0ull;
     FIELD(UINT8,0xd0)=15; FIELD(UINT8,0xd1)=0x8b; FIELD(UINT8,0xd2)=0x07;
     frame[5]=high+0xf0; /* MOV EAX,[RDI], distinct high VA */
-    CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0) && FIELD(UINT64,Rax)==~0ull);
-    CHECK(stock_mmio_mov_exit(vmcb,board,frame,0x80) && FIELD(UINT64,Rax)==0xff &&
+    CHECK(!stock_mmio_mov_exit(vmcb,board,&vapic,frame,0) && FIELD(UINT64,Rax)==~0ull);
+    CHECK(stock_mmio_mov_exit(vmcb,board,&vapic,frame,0x80) && FIELD(UINT64,Rax)==0xff &&
           FIELD(UINT64,Rip)==ip+2 && guest[1536]==(STOCK_APIC_BASE|0x23));
     FIELD(UINT64,Info1)=read_fault|2; FIELD(UINT8,0xd0)=3;
     FIELD(UINT8,0xd1)=0x44; FIELD(UINT8,0xd2)=0x89; FIELD(UINT8,0xd3)=0x23;
     frame[0]=high+0xf0; frame[10]=UINT64_C(0xcafef00d000001ff); /* MOV [RBX],R12D */
     guest[1536]=0x600003; /* same offset, but the operand translates to RAM */
-    CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80) && guest[1536]==0x600003);
+    CHECK(!stock_mmio_mov_exit(vmcb,board,&vapic,frame,0x80) && guest[1536]==0x600003);
     guest[1536]=STOCK_APIC_BASE|3;
-    FIELD(UINT8,0xd0)=2; CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80));
+    FIELD(UINT8,0xd0)=2; CHECK(!stock_mmio_mov_exit(vmcb,board,&vapic,frame,0x80));
     FIELD(UINT8,0xd0)=3; FIELD(UINT64,Info1)=read_fault;
-    CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80));
-    FIELD(UINT64,Info1)=read_fault|2|(1ull<<33); CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80));
+    CHECK(!stock_mmio_mov_exit(vmcb,board,&vapic,frame,0x80));
+    FIELD(UINT64,Info1)=read_fault|2|(1ull<<33); CHECK(!stock_mmio_mov_exit(vmcb,board,&vapic,frame,0x80));
     FIELD(UINT64,Info1)=read_fault|2; FIELD(UINT32,0x88)=1u<<31;
-    CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80)); FIELD(UINT32,0x88)=0;
+    CHECK(!stock_mmio_mov_exit(vmcb,board,&vapic,frame,0x80)); FIELD(UINT32,0x88)=0;
     UINT64 *absent=&control[W01PdFlash][(STOCK_APIC_BASE>>21)&511];
-    *absent=0x87; CHECK(!stock_mmio_mov_exit(vmcb,board,frame,0x80)); *absent=0;
-    CHECK(board->apic.svr==0xff && FIELD(UINT64,Rip)==ip+2 && guest[1536]==(STOCK_APIC_BASE|3));
-    CHECK(stock_mmio_mov_exit(vmcb,board,frame,0x80) && board->apic.svr==0x1ff &&
+    *absent=0x87; CHECK(!stock_mmio_mov_exit(vmcb,board,&vapic,frame,0x80)); *absent=0;
+    CHECK(vapic.svr==0xff && FIELD(UINT64,Rip)==ip+2 && guest[1536]==(STOCK_APIC_BASE|3));
+    CHECK(stock_mmio_mov_exit(vmcb,board,&vapic,frame,0x80) && vapic.svr==0x1ff &&
           FIELD(UINT64,Rip)==ip+5 && guest[1536]==(STOCK_APIC_BASE|0x63) && *absent==0);
     /* A Windows lazy W^X flip leaves the exact backing frame writable with
      * NPT.NX clear. It may be recycled as a guest paging frame, so the
@@ -217,7 +218,7 @@ static int refused_mmio(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[14], UIN
     UINT64 regs[14], a=guest[256], b=guest[512], c=guest[1024], d=guest[1536];
     memcpy(before,vmcb,sizeof(before)); memcpy(devices,board,sizeof(devices));
     memcpy(regs,frame,sizeof(regs));
-    return !stock_mmio_mov_exit(vmcb,board,frame,0x80) &&
+    return !stock_mmio_mov_exit(vmcb,board,&vapic,frame,0x80) &&
            !memcmp(before,vmcb,sizeof(before)) && !memcmp(devices,board,sizeof(devices)) &&
            !memcmp(regs,frame,sizeof(regs)) && guest[256]==a && guest[512]==b &&
            guest[1024]==c && guest[1536]==d;
@@ -231,6 +232,7 @@ static int cf8_write(StockPeiPorts *board, UINT32 selector, UINT32 value)
 static int check_aperture_exit(UINT8 *vmcb, UINT64 *guest, UINT64 high)
 {
     StockPeiPorts board=STOCK_PEI_COLD(&stock_ram);
+    vapic=(StockXapic)STOCK_XAPIC_COLD;
     UINT64 frame[14]={0}, now=123;
     board.elapsed_ns=mmio_ns; board.clock_context=&now;
     const UINT64 gcs=0xfed1f410, pm=0xe00f8040, acpi=pm+4, did=0xe0000002;
@@ -245,36 +247,36 @@ static int check_aperture_exit(UINT8 *vmcb, UINT64 *guest, UINT64 high)
     CHECK(refused_mmio(vmcb,&board,frame,guest));
     CHECK(cf8_write(&board,0x8000f8f0,0xfed1c001));
     frame[10]=~0ull;
-    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && frame[10]==0x20 &&
+    CHECK(stock_mmio_mov_exit(vmcb,&board,&vapic,frame,0x80) && frame[10]==0x20 &&
           FIELD(UINT64,Rip)==ip+sizeof(rd) && guest[1536]==((gcs&~0xfffull)|0x23));
     aperture_fault(vmcb,frame,guest,high,pm,0,rd,sizeof(rd));
     CHECK(refused_mmio(vmcb,&board,frame,guest));
     CHECK(cf8_write(&board,0x80000060,0) && cf8_write(&board,0x80000064,0) &&
           cf8_write(&board,0x80000060,0xe0000001) && cf8_write(&board,0x8000f840,0x601));
-    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && frame[10]==0x601 &&
+    CHECK(stock_mmio_mov_exit(vmcb,&board,&vapic,frame,0x80) && frame[10]==0x601 &&
           board.pci_address==0x8000f840);
 
     aperture_fault(vmcb,frame,guest,high,pm,1,wr,sizeof(wr));
     FIELD(UINT64,Rax)=0; /* disable PMBASE over ECAM, observe through CF8 */
     UINT32 value=0;
-    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) &&
+    CHECK(stock_mmio_mov_exit(vmcb,&board,&vapic,frame,0x80) &&
           guest[1536]==((pm&~0xfffull)|0x63) &&
           stock_pei_port(&board,0xcfc,4,1,&value) && value==1);
     CHECK(cf8_write(&board,0x8000f840,0x601));
     aperture_fault(vmcb,frame,guest,high,acpi,1,wr8,sizeof(wr8));
     FIELD(UINT64,Rax)=UINT64_C(0x1223334444555580);
-    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && FIELD(UINT64,Rax)==UINT64_C(0x1223334444555580));
+    CHECK(stock_mmio_mov_exit(vmcb,&board,&vapic,frame,0x80) && FIELD(UINT64,Rax)==UINT64_C(0x1223334444555580));
     const UINT64 initial=UINT64_C(0xcafef00ddeadbeef);
     frame[4]=initial; /* RSI: SIL and SI retain non-destination bits */
     aperture_fault(vmcb,frame,guest,high,acpi,0,sil,sizeof(sil));
-    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && frame[4]==((initial&~0xffull)|0x80));
+    CHECK(stock_mmio_mov_exit(vmcb,&board,&vapic,frame,0x80) && frame[4]==((initial&~0xffull)|0x80));
     aperture_fault(vmcb,frame,guest,high,did,0,si,sizeof(si));
-    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && frame[4]==((initial&~0xffffull)|0x29c0));
+    CHECK(stock_mmio_mov_exit(vmcb,&board,&vapic,frame,0x80) && frame[4]==((initial&~0xffffull)|0x29c0));
     aperture_fault(vmcb,frame,guest,high,acpi,0,zx8,sizeof(zx8));
-    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && FIELD(UINT64,Rax)==0x80);
+    CHECK(stock_mmio_mov_exit(vmcb,&board,&vapic,frame,0x80) && FIELD(UINT64,Rax)==0x80);
     FIELD(UINT64,Rax)=~0ull;
     aperture_fault(vmcb,frame,guest,high,did,0,zx16,sizeof(zx16));
-    CHECK(stock_mmio_mov_exit(vmcb,&board,frame,0x80) && FIELD(UINT64,Rax)==0x29c0);
+    CHECK(stock_mmio_mov_exit(vmcb,&board,&vapic,frame,0x80) && FIELD(UINT64,Rax)==0x29c0);
 
     aperture_fault(vmcb,frame,guest,high,acpi,0,rd,sizeof(rd)); /* bad register width */
     CHECK(refused_mmio(vmcb,&board,frame,guest));
@@ -372,6 +374,7 @@ static int check_shadow_view(UINT8 *vmcb, char **captures)
     FIELD(UINT64,Rip)=FIELD(UINT64,Info2)=base+0x5457; FIELD(UINT8,TlbControl)=0;
     StockShadowView v={0};
     StockPeiPorts board=STOCK_PEI_COLD(&stock_ram);
+    vapic=(StockXapic)STOCK_XAPIC_COLD;
     UINT64 frame[14]={0};
     FIELD(UINT64,ExitCode)=0x7b; FIELD(UINT64,Rip)=0x800000;
     FIELD(UINT64,Info1)=(0x21ull<<16)|0x210; FIELD(UINT64,Info2)=0x800002;
@@ -607,6 +610,7 @@ int main(int argc, char **argv)
     /* Partial REP stream: success on the byte before a sealed page, refusal
      * on that page, then resume on a writable GPA without losing 'E'. */
     StockPeiPorts board=STOCK_PEI_COLD(&stock_ram);
+    vapic=(StockXapic)STOCK_XAPIC_COLD;
     UINT32 selector=0;
     CHECK(stock_pei_port(&board,0x510,2,0,&selector));
     CHECK(stock_fw_cfg_input_gpa(vmcb,&board,first.gpa-1) && peifv_text[0x6fff]=='Q');

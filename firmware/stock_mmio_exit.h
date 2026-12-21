@@ -36,7 +36,7 @@ static unsigned stock_mmio_stage;
 /** Guest-virtual operand address (stage 3 and later) and its guest-physical
  * translation (stages 5, 6 and a retired access) of that call; else 0. */
 static UINT64 stock_mmio_va, stock_mmio_wgpa;
-static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[14], UINT32 svm_features)
+static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, StockXapic *apic, UINT64 frame[14], UINT32 svm_features)
 {
     stock_mmio_stage=0; stock_mmio_va=0; stock_mmio_wgpa=0;
     if (!vmcb || !frame || !b || b->ram!=&stock_ram || !stock_ram.backing_pa ||
@@ -177,7 +177,7 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
             stock_uart(":"); stock_uart_hex(bytes); stock_uart("\r\n");
         }
     } );
-    if (!stock_pei_mmio(b,gpa,bytes,!store,&value)) { stock_mmio_stage=6; return FALSE; }
+    if (!stock_pei_mmio(b,apic,gpa,bytes,!store,&value)) { stock_mmio_stage=6; return FALSE; }
     stock_data_commit(&walk,store);
     if (!store) {
         if (extend || bytes==4) *reg=value; /* destination r32 clears high half */

@@ -198,6 +198,7 @@ static UINT8 *const vmcb=(UINT8 *)arena;
 static UINT64 *const frame=arena[Code]; /* RunGprGuest bank, as stock_switch_enter passes it */
 static UINT8 *dram; /* host address of guest-physical 0 */
 static StockPeiPorts board;
+static StockXapic vapic; /* the one vCPU's local APIC (StockVcpu.apic) */
 static StockEvents ev;
 static uint64_t now_ns;
 static UINT8 sent[16];
@@ -224,6 +225,7 @@ static BOOLEAN executable(UINT64 gpa) { const StockNptLookup l=look(gpa); return
 static int cold(void)
 {
     static const StockPeiPorts fresh=STOCK_PEI_COLD(&stock_ram);
+    static const StockXapic fresh_apic=STOCK_XAPIC_COLD; vapic=fresh_apic;
     memset(arena,0,sizeof arena); serial[0]=0;
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;
@@ -265,7 +267,7 @@ static const char *page_exit(void)
     BOOLEAN done;
     const char *stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     if (done) return stop ? stop : "gate";
-    if (stock_mmio_mov_exit(vmcb,&board,frame,DecodeAssists)) return "mmio";
+    if (stock_mmio_mov_exit(vmcb,&board,&vapic,frame,DecodeAssists)) return "mmio";
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb)) return "image data write";
@@ -330,20 +332,20 @@ static int int1_verdict; /* what stock_event_int1_exit decided at the last push_
 static const char *push_fault(unsigned n, UINT64 rip, UINT64 info)
 {
     exited(0x400,WRITE_FAULT,TRAP(n)+EF_PAGE-8,rip,0,info);
-    if (stock_event_exited(&ev,vmcb,&board.apic)) return "EVENT STOP";
+    if (stock_event_exited(&ev,vmcb,&vapic)) return "EVENT STOP";
     int1_verdict=stock_event_int1_exit(&ev,vmcb); /* as the run loop does, before the page owners */
     return page_exit();
 }
 static int enter_ok(void)
 {
-    return !stock_event_enter(&ev,vmcb,&board.apic) && stock_cpu_controls_ready(vmcb,Vector5,&ev,stock_inject_vec);
+    return !stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,Vector5,&ev,stock_inject_vec);
 }
 /* An exit of the fixture guest that interrupted no delivery, as far as the
  * event layer is concerned. */
 static int left(void)
 {
     exited(0x400,0,0,CODE,0,0);
-    return !stock_event_exited(&ev,vmcb,&board.apic);
+    return !stock_event_exited(&ev,vmcb,&vapic);
 }
 /* V_TPR, V_IRQ, V_INTR_PRIO, V_IGN_TPR and V_INTR_MASKING of VMCB 060h. */
 static UINT32 vintr(void) { return FIELD(UINT32,IntControl)&0x011f01ffu; }
@@ -355,9 +357,9 @@ static int int1_at(UINT64 rip)
 {
     if (!enter_ok()) return -1;
     exited(0x400,0,0,CODE,0,0);
-    if (stock_event_exited(&ev,vmcb,&board.apic) || ev.queued || !enter_ok() || !ev.db_intercept) return -1;
+    if (stock_event_exited(&ev,vmcb,&vapic) || ev.queued || !enter_ok() || !ev.db_intercept) return -1;
     exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,rip,0,0x80000301u);
-    if (stock_event_exited(&ev,vmcb,&board.apic)) return -1;
+    if (stock_event_exited(&ev,vmcb,&vapic)) return -1;
     return int1_verdict=stock_event_int1_exit(&ev,vmcb);
 }
 static int int1_line(const char *word, UINT64 rip, unsigned before, unsigned at)
@@ -548,9 +550,9 @@ static int run(void)
     /* UD: #UD is intercepted and injected at the UD2 itself. */
     CHECK(!arm(2));
     exited(0x46,0,0,CODE+UD_AT,0,0);
-    CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
+    CHECK(!stock_event_exited(&ev,vmcb,&vapic));
     r=stock_exit_exception(vmcb);
-    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic,&stock_inject_vec));
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000306u);
     CHECK(!strcmp(push_fault(2,CODE+UD_AT,0x80000306u),"lazy write"));
     CHECK(ev.queued==0x80000306u);
@@ -560,19 +562,19 @@ static int run(void)
     /* TIMER: the blob's four xAPIC stores, then the one-shot expires while
      * the guest is halted with IF = 1. */
     exited(0x400,0,0,CODE,0,0);
-    CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
-    CHECK(apic_store(0xf0,0x1ff) && board.apic.svr==0x1ff);
-    CHECK(apic_store(0x3e0,0xb) && stock_apic_shift(&board.apic)==0);
+    CHECK(!stock_event_exited(&ev,vmcb,&vapic));
+    CHECK(apic_store(0xf0,0x1ff) && vapic.svr==0x1ff);
+    CHECK(apic_store(0x3e0,0xb) && stock_apic_shift(&vapic)==0);
     CHECK(apic_store(0x320,0x42) && apic_store(0x380,2000000));
-    CHECK(stock_apic_deadline(&board.apic)==2000000 && !stock_apic_pending(&board.apic));
+    CHECK(stock_apic_deadline(&vapic)==2000000 && !stock_apic_pending(&vapic));
     CHECK(!arm(3));
-    now_ns=1999999; CHECK(stock_apic_advance(&board.apic,now_ns) && !stock_apic_pending(&board.apic));
-    now_ns=2000000; CHECK(stock_apic_advance(&board.apic,now_ns) && stock_apic_pending(&board.apic)==0x42);
+    now_ns=1999999; CHECK(stock_apic_advance(&vapic,now_ns) && !stock_apic_pending(&vapic));
+    now_ns=2000000; CHECK(stock_apic_advance(&vapic,now_ns) && stock_apic_pending(&vapic)==0x42);
     /* HLT retired, RIP at the CLI: accepted and armed as V_IRQ. */
     exited(0x78,0,0,CODE+HLT_AT+1,0,0); FIELD(UINT64,Flags)=0x202;
-    CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && enter_ok());
+    CHECK(!stock_event_exited(&ev,vmcb,&vapic) && enter_ok());
     CHECK((FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==0x42 && !FIELD(UINT64,0xa8));
-    CHECK((board.apic.isr[2]>>2)&1);
+    CHECK((vapic.isr[2]>>2)&1);
     /* Taken as a virtual interrupt: V_IRQ is cleared before the IDT is
      * accessed (APM Vol. 2 §15.21.4), then the push faults, type 0. */
     FIELD(UINT32,IntControl)&=~(1u<<8);
@@ -588,7 +590,7 @@ static int run(void)
      * INT1 and in its handler exits (20h + 6, EXITINFO1 = register number)
      * and is answered from the VMCB. */
     exited(0x400,0,0,CODE,0,0); FIELD(UINT64,Flags)=2;
-    CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
+    CHECK(!stock_event_exited(&ev,vmcb,&vapic));
     CHECK(!(FIELD(UINT32,SvmIntercepts)&(1u<<8)) && (FIELD(UINT32,0x004)&(1u<<6))); /* INT1 not requested; DR6 read is */
     CHECK(writable(TRAP(4)) && !executable(TRAP(4)));
     exited(0x26,0,0,CODE+ICEBP_NPF_AT,CODE+ICEBP_NPF_AT+3,0); FIELD(UINT64,Rax)=0x5a5a;
@@ -666,10 +668,10 @@ static int run(void)
       /* - not long mode, or paging off: the four-level walk does not apply. */
       { const UINT64 efer=FIELD(UINT64,GuestEfer), cr0=FIELD(UINT64,Cr0);
         CHECK(enter_ok());
-        exited(0x400,0,0,CODE,0,0); CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && enter_ok());
+        exited(0x400,0,0,CODE,0,0); CHECK(!stock_event_exited(&ev,vmcb,&vapic) && enter_ok());
         for (unsigned n=0;n<3;++n) {
             exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,at,0,0x80000301u);
-            CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_due(&ev));
+            CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_due(&ev));
             if (n==0) FIELD(UINT64,GuestEfer)=efer&~(UINT64)(1u<<10);
             if (n==1) FIELD(UINT64,Cr0)=cr0&~0x80000000ull;
             if (n==2) FIELD(UINT64,Cr0)=cr0&~1ull;
@@ -681,7 +683,7 @@ static int run(void)
       /* Nothing due: nothing read, decided or logged. */
       CHECK(enter_ok());
       exited(0x400,0,0,at,0,0);
-      CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
+      CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
       /* Only the first StockInt1LogLimit decisions are logged; later ones
        * still decide. */
       HV_LOG_EVENT( ev.int1_exits=StockInt1LogLimit-1; );
@@ -697,9 +699,9 @@ static int run(void)
      * injects it, dropping the #DB intercept for that one entry. */
     CHECK(BLOB[STEP_AT]==0x90 && !arm(6) && enter_ok());
     exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102; FIELD(UINT64,Dr6)=0xffff4ff0u;
-    CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
+    CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
     r=stock_exit_exception(vmcb);
-    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic,&stock_inject_vec));
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1);
     CHECK(FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~2u) && !ev.db_intercept && FIELD(UINT64,Dr6)==0xffff4ff0u);
     /* The handler's MOV DR6,RAX (30h + 6) with BS cleared is stored in the
@@ -730,17 +732,17 @@ static int run(void)
     { const UINT64 at=TRAP(4)+0x800;
       image[(EF_P_TRAP+4)*EF_PAGE+0x800]=0xf1;
       exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102;
-      CHECK(!stock_event_exited(&ev,vmcb,&board.apic));
+      CHECK(!stock_event_exited(&ev,vmcb,&vapic));
       r=stock_exit_exception(vmcb);
-      CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic,&stock_inject_vec));
+      CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec));
       CHECK(enter_ok() && !ev.db_intercept);
       exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,at,0,0x80000301u);
-      CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
+      CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_exit(&ev,vmcb)==StockInt1None && !serial[0]);
       CHECK(ev.queued==0x80000301u && enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==at);
       image[(EF_P_TRAP+4)*EF_PAGE+0x800]=0; }
     /* The timer handler's EOI of the TIMER case. */
     FIELD(UINT64,Flags)=2;
-    CHECK(left() && apic_store(0xb0,0) && !board.apic.isr[2] && !board.apic.irr[2]);
+    CHECK(left() && apic_store(0xb0,0) && !vapic.isr[2] && !vapic.irr[2]);
 
     /* TPR: no entry intercepts a read or a write of CR8 (VMCB 000h bits 8
      * and 24), so the blob's MOV CR8,4 and its MOV from CR8 do not exit;
@@ -750,19 +752,19 @@ static int run(void)
     CHECK(enter_ok() && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && !(STOCK_POLICY_VECTOR0&((1u<<8)|(1u<<24))));
     CHECK(vintr()==0x01000000u);
     FIELD(UINT8,IntControl)=4;
-    CHECK(left() && board.apic.tpr==0x40 && apic_load(0x80)==0x40);
+    CHECK(left() && vapic.tpr==0x40 && apic_load(0x80)==0x40);
     /* A store to the xAPIC TPR gives it a sub-class, which V_TPR cannot
      * carry: the next entry intercepts CR8 writes, and the blob's second
      * MOV CR8,4 is EXITCODE 18h (EXITINFO1 bit 63 and GPR 0, §15.8.1).
      * V_TPR is not copied back at that exit; stock_exit_cr clears the
      * sub-class (§16.6.4) and the intercept is gone at the next entry. */
-    CHECK(apic_store(0x80,0x45) && board.apic.tpr==0x45);
+    CHECK(apic_store(0x80,0x45) && vapic.tpr==0x45);
     CHECK(enter_ok() && FIELD(UINT32,0)==(STOCK_POLICY_VECTOR0|(1u<<24)) && vintr()==0x01000004u);
     exited(0x18,1ull<<63,0,CODE+0x50,CODE+0x54,0); FIELD(UINT64,Rax)=4;
-    CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && board.apic.tpr==0x45);
-    r=stock_exit_cr(vmcb,frame,&board.apic.tpr);
-    CHECK(r.outcome==StockOutcomeAdvance && board.apic.tpr==0x40);
-    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&board.apic,&stock_inject_vec) && FIELD(UINT64,Rip)==CODE+0x54);
+    CHECK(!stock_event_exited(&ev,vmcb,&vapic) && vapic.tpr==0x45);
+    r=stock_exit_cr(vmcb,frame,&vapic.tpr);
+    CHECK(r.outcome==StockOutcomeAdvance && vapic.tpr==0x40);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec) && FIELD(UINT64,Rip)==CODE+0x54);
     CHECK(enter_ok() && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && vintr()==0x01000004u);
     CHECK(left() && apic_load(0x80)==0x40);
     /* The one-shot is started and expires with IF = 1. Its vector is
@@ -772,7 +774,7 @@ static int run(void)
      * with PPR at the task priority, at every exit until CR8 drops. */
     CHECK(apic_store(0x320,0x42) && apic_store(0x380,2000000));
     now_ns+=2000000;
-    CHECK(stock_apic_advance(&board.apic,now_ns) && !stock_apic_pending(&board.apic) && stock_apic_candidate(&board.apic)==0x42);
+    CHECK(stock_apic_advance(&vapic,now_ns) && !stock_apic_pending(&vapic) && stock_apic_candidate(&vapic)==0x42);
     FIELD(UINT64,Flags)=0x202;
     { static const UINT32 reg[3]={0x220,0x120,0xa0};
       static const UINT64 want[3]={1u<<2,0,0x40};
@@ -789,8 +791,8 @@ static int run(void)
      * moves the vector from IRR to ISR before the EOI is emulated: once. */
     FIELD(UINT32,IntControl)&=~0x1ffu; FIELD(UINT64,Flags)=2;
     exited(0x400,MMIO_WRITE,EF_APIC_VA+0xb0,CODE+APIC_STORE_AT,0,0);
-    CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && !board.apic.tpr);
-    CHECK(board.apic.isr[2]==1u<<2 && !board.apic.irr[2]);
+    CHECK(!stock_event_exited(&ev,vmcb,&vapic) && !vapic.tpr);
+    CHECK(vapic.isr[2]==1u<<2 && !vapic.irr[2]);
 #if HV_DBG_EVENT
     CHECK(ev.took==0x42 && ev.taken==1);
     stock_event_trace_exit(&ev,vmcb,FIELD(UINT64,ExitCode));
@@ -801,7 +803,7 @@ static int run(void)
 #else
     CHECK(!serial[0]);
 #endif
-    CHECK(apic_store(0xb0,0) && !board.apic.isr[2] && !board.apic.irr[2]);
+    CHECK(apic_store(0xb0,0) && !vapic.isr[2] && !vapic.irr[2]);
     CHECK(enter_ok() && vintr()==0x01000000u && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0);
     CHECK(left() && !apic_load(0x220) && !apic_load(0x120));
     HV_LOG_EVENT( CHECK(!ev.took && ev.taken==1); );
@@ -815,15 +817,15 @@ static int run(void)
      * next entry injects it and offers nothing. */
     CHECK(enter_ok() && left() && !arm(8) && enter_ok());
     FIELD(UINT8,IntControl)=4;
-    CHECK(left() && board.apic.tpr==0x40 && apic_store(0x380,2000000));
+    CHECK(left() && vapic.tpr==0x40 && apic_store(0x380,2000000));
     now_ns+=2000000;
-    CHECK(stock_apic_advance(&board.apic,now_ns) && !stock_apic_pending(&board.apic) && stock_apic_candidate(&board.apic)==0x42);
+    CHECK(stock_apic_advance(&vapic,now_ns) && !stock_apic_pending(&vapic) && stock_apic_candidate(&vapic)==0x42);
     FIELD(UINT64,Flags)=0x202;
     CHECK(enter_ok() && vintr()==0x01040104u && FIELD(UINT8,0x64)==0x42 && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0);
     FIELD(UINT32,IntControl)&=~0x1ffu;
     CHECK(!strcmp(push_fault(8,CODE+TPR_NPF_AT+4,0x80000042u),"lazy write") && writable(TRAP(8)));
-    CHECK(ev.queued==0x80000042u && !board.apic.tpr);
-    CHECK(board.apic.isr[2]==1u<<2 && !board.apic.irr[2]);
+    CHECK(ev.queued==0x80000042u && !vapic.tpr);
+    CHECK(vapic.isr[2]==1u<<2 && !vapic.irr[2]);
 #if HV_DBG_EVENT
     CHECK(ev.took==0x42 && ev.taken==2);
     serial[0]=0; stock_event_trace_exit(&ev,vmcb,FIELD(UINT64,ExitCode));
@@ -837,7 +839,7 @@ static int run(void)
 #endif
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000042u && vintr()==0x01000000u && !ev.deferred);
     FIELD(UINT64,Flags)=2;
-    CHECK(left() && !ev.queued && apic_store(0xb0,0) && !board.apic.isr[2] && !board.apic.irr[2]);
+    CHECK(left() && !ev.queued && apic_store(0xb0,0) && !vapic.isr[2] && !vapic.irr[2]);
     HV_LOG_EVENT( CHECK(!ev.took); );
 
     /* PF-NPF: #PF is not intercepted. The processor wrote CR2, started the
@@ -848,7 +850,7 @@ static int run(void)
      * saved RIP is still the faulting store. */
     CHECK(enter_ok());
     exited(0x400,0,0,CODE,0,0); FIELD(UINT64,Flags)=2;
-    CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && BLOB[PF_NPF_AT]==0xc6 && !arm(10) && enter_ok());
+    CHECK(!stock_event_exited(&ev,vmcb,&vapic) && BLOB[PF_NPF_AT]==0xc6 && !arm(10) && enter_ok());
     { const UINT64 pf=UINT64_C(0x0000000280000b0e);
 #if HV_DBG_EVENT
       const UINT64 reinjected=ev.reinjected, reexecuted=ev.reexecuted;
@@ -860,14 +862,14 @@ static int run(void)
       CHECK(enter_ok() && FIELD(UINT64,0xa8)==pf && FIELD(UINT64,Rip)==CODE+PF_NPF_AT && FIELD(UINT64,0x640)==EF_UNMAPPED_VA);
       CHECK(FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2); /* a re-injection drops no intercept */
       exited(0x400,0,0,CODE,0,0);
-      CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && !ev.queued && FIELD(UINT64,0x640)==EF_UNMAPPED_VA);
+      CHECK(!stock_event_exited(&ev,vmcb,&vapic) && !ev.queued && FIELD(UINT64,0x640)==EF_UNMAPPED_VA);
       FIELD(UINT64,0x640)=0; }
     /* PF and BP-PF cause no exit: nothing to author. The unmapped address
      * is the guest's own (above), and an exit 4Eh or 43h is the dispatcher's
      * stop (stock_exit_dispatch_test). */
 
     /* The mask in ef_halt: no wake source is left. */
-    CHECK(apic_store(0x320,0x10000) && !stock_apic_deadline(&board.apic) && !stock_apic_pending(&board.apic));
+    CHECK(apic_store(0x320,0x10000) && !stock_apic_deadline(&vapic) && !stock_apic_pending(&vapic));
     /* A store the xAPIC model refuses is not retired: it would be the
      * board's NESTED PAGE FAULT stop, so the blob must not make one. */
     CHECK(!apic_store(0x30,1));

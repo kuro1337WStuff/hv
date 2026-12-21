@@ -73,7 +73,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockPeiPorts *boa
                                    UINT32 features, StockRun *run)
 {
     { BOOLEAN done; const char *stop=stock_npf_gate(vmcb,&v->npf_retry,&done); if (done) return stop; } /* stock_npt_ownership.h */
-    if (stock_mmio_mov_exit(vmcb,board,frame,features)) return NULL;
+    if (stock_mmio_mov_exit(vmcb,board,&v->apic,frame,features)) return NULL;
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb)) return NULL;
@@ -153,7 +153,7 @@ static void stock_uart_tx(UINT8 c)
     char s[2]={(char)c,0};
     stock_uart(s);
 }
-static void stock_rtc_tick(StockPeiPorts *board, uint64_t now_ns, uint64_t *next_ns)
+static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_ns, uint64_t *next_ns)
 {
     if (!board || !board->ram || !next_ns) return;
     uint8_t rb=(board->ram->cmos_written[0x0b]?board->ram->cmos[0x0b]:0x02u);
@@ -169,7 +169,7 @@ static void stock_rtc_tick(StockPeiPorts *board, uint64_t now_ns, uint64_t *next
         uint32_t lo=board->ioapic.redir[16];
         if (!(lo&0x10000u)) {
             unsigned vec=lo&0xffu;
-            if (vec>=16u && vec<256u) board->apic.irr[vec>>5]|=UINT32_C(1)<<(vec&31);
+            if (vec>=16u && vec<256u) apic->irr[vec>>5]|=UINT32_C(1)<<(vec&31);
         }
         *next_ns=now_ns+period;
     }
@@ -292,17 +292,17 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
     FIELD(UINT64,Rip)=(nr>ip && nr<=ip+15)?nr:ip+1;
     FIELD(UINT32,0x68)&=~1u; /* HLT retires the STI interrupt-shadow instruction */
     uint64_t ns=stock_elapsed_ns(run);
-    if (!stock_apic_advance(&board->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
+    if (!stock_apic_advance(&c->vcpu->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
     HV_LOG_EVENT(
         static unsigned hlt_log;
         if (hlt_log++<8) {
             stock_uart("HV:HLT:RIP="); stock_uart_hex(ip); stock_uart(":IF="); stock_uart_hex((FIELD(UINT64,Flags)>>9)&1);
-            stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)&1); stock_uart(":V="); stock_uart_hex(stock_apic_pending(&board->apic)); stock_uart("\r\n");
+            stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)&1); stock_uart(":V="); stock_uart_hex(stock_apic_pending(&c->vcpu->apic)); stock_uart("\r\n");
         }
     );
-    unsigned v=stock_apic_pending(&board->apic);
+    unsigned v=stock_apic_pending(&c->vcpu->apic);
     if (!v) {
-        uint64_t deadline=stock_apic_deadline(&board->apic);
+        uint64_t deadline=stock_apic_deadline(&c->vcpu->apic);
         uint8_t hrb=(board->ram->cmos_written[0x0b]?board->ram->cmos[0x0b]:0x02u);
         uint8_t hra=(board->ram->cmos_written[0x0a]?board->ram->cmos[0x0a]:0x26u);
         BOOLEAN rtc_on=((hrb&0x40u) && (hra&0x0fu)>=1u && (hra&0x0fu)<=15u);
@@ -312,10 +312,10 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
             if (nowt<run->start_clock) return stock_exit_terminal("REFERENCE CLOCK",0);
             run->last_clock=nowt;
             ns=(nowt-run->start_clock)*100;
-            if (!stock_apic_advance(&board->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
-            stock_rtc_tick(board,ns,&c->rtc_next_ns);
+            if (!stock_apic_advance(&c->vcpu->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
+            stock_rtc_tick(board,&c->vcpu->apic,ns,&c->rtc_next_ns);
             stock_ramfb_bind(board); stock_scanout(ns);
-            v=stock_apic_pending(&board->apic);
+            v=stock_apic_pending(&c->vcpu->apic);
             if (v) break;
             if (deadline && ns>=deadline) break;
         }
@@ -357,7 +357,7 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
         if (stock_data_walk(vmcb,rsp,FALSE,&wr) && q35_low_ram_span(&stock_ram,wr.gpa,8,&pa2)) ret=*(volatile UINT64 *)(UINTN)pa2;
         stock_uart("HV:EXC="); stock_uart_hex(vec); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":I1="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2)); stock_uart(":OP="); stock_uart_hex(op); if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); }
         stock_uart(":RSP="); stock_uart_hex(rsp); stock_uart(":RET="); stock_uart_hex(ret);
-        stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":GPA="); stock_uart_hex(w.gpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":DR6="); stock_uart_hex(FIELD(UINT64,Dr6)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); stock_uart(":TPR="); stock_uart_hex(c->board->apic.tpr);
+        stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":GPA="); stock_uart_hex(w.gpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":DR6="); stock_uart_hex(FIELD(UINT64,Dr6)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); stock_uart(":TPR="); stock_uart_hex(c->vcpu->apic.tpr);
         UINT64 pab=0;
         if (q35_low_ram_span(&stock_ram,w.gpa,16,&pab)) { stock_uart(":B="); stock_uart_hex(*(volatile UINT64 *)(UINTN)pab); stock_uart("_"); stock_uart_hex(*(volatile UINT64 *)(UINTN)(pab+8)); }
         stock_uart("\r\n"); ++gexc_log;
@@ -488,7 +488,7 @@ static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 fra
 static StockExitResult stock_handle_cr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
-    return stock_exit_cr(vmcb,frame,&c->board->apic.tpr);
+    return stock_exit_cr(vmcb,frame,&c->vcpu->apic.tpr);
 }
 static StockExitResult stock_handle_dr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
@@ -661,7 +661,7 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
     while (run->entries<67108864ull) {
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
-        { const char *event_stop=stock_event_enter(&v->events,vmcb,&board.apic); if (event_stop) return event_stop; }
+        { const char *event_stop=stock_event_enter(&v->events,vmcb,&v->apic); if (event_stop) return event_stop; }
         if (!stock_cpu_controls_ready(vmcb,vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
@@ -682,7 +682,7 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
          * changes the xAPIC and before any handler changes RIP or queues an
          * exception. An interrupted INT1 is settled here too, while RIP is
          * still the saved one (stock_event_int1.h). */
-        { const char *event_stop=stock_event_exited(&v->events,vmcb,&board.apic);
+        { const char *event_stop=stock_event_exited(&v->events,vmcb,&v->apic);
           stock_event_int1_exit(&v->events,vmcb);
           HV_LOG_EVENT( stock_event_trace_exit(&v->events,vmcb,FIELD(UINT64,ExitCode)); );
           if (event_stop) return event_stop; }
@@ -696,8 +696,8 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
             run->last_clock=now;
             /* Deliver LAPIC timer edges even while the guest is not halted. */
             UINT64 now_ns=(now-run->start_clock)*100;
-            if (!stock_apic_advance(&board.apic,now_ns)) return "REFERENCE CLOCK";
-            stock_rtc_tick(&board,now_ns,&ctx.rtc_next_ns);
+            if (!stock_apic_advance(&v->apic,now_ns)) return "REFERENCE CLOCK";
+            stock_rtc_tick(&board,&v->apic,now_ns,&ctx.rtc_next_ns);
             stock_ramfb_bind(&board); stock_scanout(now_ns);
         }
         HV_LOG_CPU(
@@ -725,7 +725,7 @@ static const char *stock_run_board(StockVcpu *v, UINT32 features, UINT32 vector5
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
             stock_exit_mark(result.marker,vmcb,frame);
-        const char *stop=stock_exit_complete(vmcb,features,result,&v->events,&board.apic,&v->inject_vec);
+        const char *stop=stock_exit_complete(vmcb,features,result,&v->events,&v->apic,&v->inject_vec);
         if (stop) {
             if (result.outcome!=StockOutcomeTerminal) stock_exit_mark("UNH:COMPLETE",vmcb,frame);
             return stop;

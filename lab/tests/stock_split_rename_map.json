@@ -3,7 +3,9 @@
  "files": [
   "firmware/stock_cpu_exit.h",
   "firmware/stock_exit_dispatch.h",
+  "firmware/stock_mmio_exit.h",
   "firmware/stock_npt_ownership.h",
+  "firmware/stock_pei_ports.h",
   "firmware/stock_switch.h",
   "firmware/stock_uefi.h",
   "firmware/stock_vcpu.h"
@@ -95,6 +97,10 @@
     [
      "stock_npf_gate(vmcb,&done)",
      "stock_npf_gate(vmcb,&v->npf_retry,&done)"
+    ],
+    [
+     "stock_mmio_mov_exit(vmcb,board,frame",
+     "stock_mmio_mov_exit(vmcb,board,&v->apic,frame"
     ]
    ]
   },
@@ -168,6 +174,14 @@
     [
      "policy",
      "v->policy"
+    ],
+    [
+     "&board.apic",
+     "&v->apic"
+    ],
+    [
+     "stock_rtc_tick(&board,now_ns",
+     "stock_rtc_tick(&board,&v->apic,now_ns"
     ]
    ],
    "dropped": [
@@ -214,6 +228,74 @@
      "&c->vcpu->events"
     ]
    ]
+  },
+  "stock_pei_mmio": {
+   "rules": [
+    [
+     "(StockPeiPorts *board, uint64_t gpa",
+     "(StockPeiPorts *board, StockXapic *apic, uint64_t gpa"
+    ],
+    [
+     "&board->apic",
+     "apic"
+    ],
+    [
+     "board->apic.",
+     "apic->"
+    ]
+   ]
+  },
+  "stock_mmio_mov_exit": {
+   "rules": [
+    [
+     "StockPeiPorts *b, UINT64 frame[14]",
+     "StockPeiPorts *b, StockXapic *apic, UINT64 frame[14]"
+    ],
+    [
+     "stock_pei_mmio(b,gpa",
+     "stock_pei_mmio(b,apic,gpa"
+    ]
+   ]
+  },
+  "stock_rtc_tick": {
+   "rules": [
+    [
+     "(StockPeiPorts *board, uint64_t now_ns",
+     "(StockPeiPorts *board, StockXapic *apic, uint64_t now_ns"
+    ],
+    [
+     "board->apic.",
+     "apic->"
+    ]
+   ]
+  },
+  "stock_handle_hlt": {
+   "rules": [
+    [
+     "&board->apic",
+     "&c->vcpu->apic"
+    ],
+    [
+     "stock_rtc_tick(board,ns",
+     "stock_rtc_tick(board,&c->vcpu->apic,ns"
+    ]
+   ]
+  },
+  "stock_handle_exception": {
+   "rules": [
+    [
+     "c->board->apic",
+     "c->vcpu->apic"
+    ]
+   ]
+  },
+  "stock_handle_cr": {
+   "rules": [
+    [
+     "c->board->apic",
+     "c->vcpu->apic"
+    ]
+   ]
   }
  },
  "toplevel": {
@@ -241,6 +323,12 @@
    ],
    "removed": [
     "StockEvents *events;"
+   ]
+  },
+  "firmware/stock_pei_ports.h": {
+   "removed": [
+    "StockXapic apic;",
+    ".apic=STOCK_XAPIC_COLD,"
    ]
   }
  }
