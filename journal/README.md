@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[269 · Forty boots, default and per-processor probe image](trials/269.md) — `main` at `42549e3`.** Twenty boots of each, alternating, rule declared first: all forty reached the receipt and held 60 s with no stop line; four of four processors launched in every probe boot. The timeout of 226 did not recur; one in 30 boots of the probe image overall.
+
 **[268 · Clock checks on a normal pair](trials/268.md) — #457 at `4766994`.** On the images of 262, provenance required. No clock read went back, no clock row saw a fault, all 26 profile windows kept pace with the hypervisor's reference within about 3 ms, the whole run within 0.022 %. The reference is the source of the guest's clocks, so this checks the hypervisor's arithmetic, not an independent clock.
 
 **[267 · Clock-fault image with the program of #457](trials/267.md) — image of `main`, program and tools of #457 at `4766994`.** The faulty clock of 263 and 264 again. The program counted 1,245 backward samples and none of the other kinds, its chain of harness reads stayed clean, the run ended `result=FAIL` and the tool refused the log naming row and kind.
