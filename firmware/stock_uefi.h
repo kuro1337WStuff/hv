@@ -667,7 +667,7 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
         STOCK_XPROF_ENTER(run); /* stock_exit_profile.h: closes the previous exit's interval */
-        StockEntryResult entered=stock_switch_enter(vmcb,xs,xcr0);
+        StockEntryResult entered=stock_switch_enter(vmcb,frame,w01_page(vmcb,W01ExtHost),stock_cpu_banks(vmcb),xs,xcr0);
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++run->entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
