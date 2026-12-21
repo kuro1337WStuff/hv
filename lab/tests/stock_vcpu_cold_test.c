@@ -4,7 +4,15 @@
  * names; it cannot show what the new records hold before the first entry,
  * because the code that constructs them is new. This test compares every
  * cold byte with what the initialisers of the base revision (42549e3b)
- * gave, written out here as numbers and not taken from the code under test:
+ * gave. Plain numbers are written out here (FFFFFFFFh, the three xAPIC
+ * words, zero, and the PCIEXBAR and HPET words). The other expected values
+ * come from headers this change does not touch, so they are the base
+ * revision's own: STOCK_XAPIC_COLD (stock_xapic.h), Q35_PCI_COLD
+ * (q35_pci_windows.h), STOCK_HPET_COLD (stock_hpet.h), stock_event_init
+ * and stock_event_enter (stock_event.h) and STOCK_POLICY_VECTOR0-4
+ * (stock_exit_policy.h). The rename check requires every firmware file
+ * that differs from the base to be listed in its map; none of these is.
+ * The objects and their cold values in the base revision:
  *
  *   object (base revision)                 cold value there
  *   stock_msr_bank (static)                all zero, the TSC bias slot included
