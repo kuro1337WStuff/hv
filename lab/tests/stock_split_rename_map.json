@@ -1,0 +1,51 @@
+{
+ "base": "42549e3bae79e012b66b6d8f2d2a043cec42d7da",
+ "files": ["firmware/stock_cpu_exit.h", "firmware/stock_exit_dispatch.h", "firmware/stock_switch.h", "firmware/stock_uefi.h", "firmware/stock_vcpu.h"],
+ "new_files": ["firmware/stock_vcpu.h"],
+ "new": ["stock_cpu_bind_first", "stock_vcpu_cold_first"],
+ "selftest_function": "stock_run_board",
+ "global": [],
+ "functions": {
+  "stock_switch_enter": {"rules": [
+   ["(UINT8 *vmcb, unsigned cpu_bytes, UINT64 cold_xcr0)", "(UINT8 *vmcb, UINT64 *frame, UINT8 *ext_host, StockXstatePair *banks, unsigned cpu_bytes, UINT64 cold_xcr0)"],
+   ["(UINT64 *)w01_page(vmcb,Code)", "frame"],
+   ["w01_page(vmcb,W01ExtHost)", "ext_host"],
+   ["stock_cpu_banks(vmcb)", "banks"]]},
+  "stock_exit_inject": {"rules": [
+   ["StockXapic *apic)", "StockXapic *apic, unsigned *inject_vec)"],
+   ["stock_inject_vec", "*inject_vec"]]},
+  "stock_exit_complete": {"rules": [
+   ["StockXapic *apic)", "StockXapic *apic, unsigned *inject_vec)"],
+   ["events,apic)", "events,apic,inject_vec)"]]},
+  "stock_cpu_controls_ready": {"rules": [
+   ["const StockEvents *events)", "const StockEvents *events, unsigned inject_vec)"],
+   ["stock_inject_vec", "inject_vec"]]},
+  "stock_handle_msr": {"rules": [["stock_msr_bank", "c->vcpu->msr"]]},
+  "stock_handle_rdtsc": {"rules": [["stock_msr_bank", "c->vcpu->msr"]]},
+  "stock_run_board": {
+   "aliases": ["UINT8 *vmcb=v->vmcb;"],
+   "decl": [["StockExitCtx ctx={&board,run,features,0,&events};", "StockExitCtx ctx={&board,run,features,0,&events,v};"]],
+   "rules": [
+   ["stock_inject_vec", "v->inject_vec"],
+   ["stock_cpu_controls_ready(vmcb,vector5,&events)", "stock_cpu_controls_ready(vmcb,vector5,&events,v->inject_vec)"],
+   ["stock_exit_complete(vmcb,features,result,&events,&board.apic)", "stock_exit_complete(vmcb,features,result,&events,&board.apic,&v->inject_vec)"],
+   ["UINT8 *vmcb, UINT32 features", "StockVcpu *v, UINT32 features"],
+   ["w01_table(vmcb,Code)", "v->frame"],
+   ["unsigned xs, UINT64 xcr0", "StockCpu *cpu"],
+   ["stock_switch_enter(vmcb,xs,xcr0)", "stock_switch_enter(vmcb,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0)"]]},
+  "run_standalone_l2": {
+   "aliases": ["StockCpu *cpu=&stock_bsp;", "StockVcpu *v=&stock_vcpu0;"],
+   "inserted": ["stock_cpu_bind_first(cpu,vmcb,xs,xcr0);", "stock_vcpu_cold_first(v,vmcb);"],
+   "rules": [
+    ["w01_table(vmcb,Code)", "v->frame"],
+    ["stock_cpu_banks(vmcb)", "cpu->banks"],
+    ["w01_page(vmcb,W01HostGdt)", "cpu->host_gdt"],
+    ["w01_page(vmcb,HostSave)", "cpu->hsave"],
+    ["stock_run_board(vmcb,features,vector5,xs,xcr0,&run)", "stock_run_board(v,features,vector5,cpu,&run)"]]}
+ },
+ "toplevel": {
+  "firmware/stock_exit_dispatch.h": {"removed": ["static unsigned stock_inject_vec=0xffffffffu;"]},
+  "firmware/stock_cpu_exit.h": {"removed": ["static StockMsrBank stock_msr_bank;"]},
+  "firmware/stock_uefi.h": {"added": ["#include \"stock_vcpu.h\"\n", "static StockCpu stock_bsp;", "static StockVcpu stock_vcpu0;", "StockVcpu *vcpu;"]}
+ }
+}
