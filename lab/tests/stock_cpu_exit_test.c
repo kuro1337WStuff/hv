@@ -120,13 +120,13 @@ int main(void)
 #ifdef _MSC_VER
     /* Admission requires every extended flag the guest is told: a processor
      * with all of them (and RDTSCP) is admitted, one that lacks any one of
-     * the nine shared flags added to the extended word is refused. */
+     * them is refused. */
     { UINT32 vector5=0;
       host_ext_edx=0x2191fbfdu|(1u<<27);
       CHECK(stock_cpu_host_ready(&vector5)==1);
-      static const unsigned shared[9]={2,3,4,7,12,13,14,16,23};
-      for (unsigned i=0;i<9;++i) {
-          host_ext_edx=(0x2191fbfdu|(1u<<27))&~(1u<<shared[i]);
+      for (unsigned bit=0;bit<32;++bit) {
+          if (!(0x2191fbfdu&(1u<<bit))) continue;
+          host_ext_edx=(0x2191fbfdu|(1u<<27))&~(1u<<bit);
           CHECK(!stock_cpu_host_ready(&vector5));
       } }
 #endif
