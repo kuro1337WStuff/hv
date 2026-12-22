@@ -399,6 +399,7 @@ HOST_CASES = (
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
     ('stock_cpu_exit', ''), ('stock_cpu_exit', '/DHV_DBG_CPU=0'),
     ('stock_exit_handlers', ''), ('stock_exit_handlers', '/DHV_BUILD_DEBUG=0'),
+    ('stock_exit_handlers', '/DHV_FORCED_EXIT=1'), ('stock_exit_handlers', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
@@ -410,6 +411,7 @@ HOST_CASES = (
     ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1'),
     ('stock_disk_stop', '/DHV_FAULT_DISK=1'),
     ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_FAULT_DISK=1'),
+    ('stock_disk_stop', '/DHV_FORCED_EXIT=1'), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (

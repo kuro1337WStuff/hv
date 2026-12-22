@@ -111,6 +111,7 @@ static struct {
     UINT64 loaded_at, vm_cr;
     int pending, take_nothing, spurious, stray, nmi;
     unsigned windows, eois, writes;
+    unsigned open_if; /* windows opened with host IF still 1; the window's contract is IF = 0 */
     struct { unsigned offset; UINT32 value; UINT64 clock_reads; } log[64];
 } harness_apic;
 static uint32_t harness_apic_read(void *context, unsigned offset)
@@ -145,6 +146,7 @@ static void harness_window(void *context, StockFexitCounts *counts)
 {
     (void)context;
     ++harness_apic.windows;
+    harness_apic.open_if+=harness_if;
     if (harness_apic.spurious) ++counts->spurious;
     if (harness_apic.stray) { ++counts->stray; counts->vector=0xf5; }
     if (harness_apic.nmi) ++counts->nmi;

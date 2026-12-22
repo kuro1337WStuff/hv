@@ -29,7 +29,7 @@ static StockVcpu vcpu;
 
 static struct {
     unsigned host_if, writes;
-    UINT64 rip, shadow, intctl, eventinj;
+    UINT64 rip, shadow, intctl, eventinj, armed, rtc_next;
     UINT32 isr;
 } entry[8];
 static void seen(unsigned n)
@@ -40,6 +40,7 @@ static void seen(unsigned n)
     entry[n].rip=FIELD(UINT64,Rip); entry[n].shadow=FIELD(UINT32,Shadow);
     entry[n].intctl=FIELD(UINT64,IntControl); entry[n].eventinj=FIELD(UINT64,EventInj);
     entry[n].isr=vcpu.apic.isr[TimerVector>>5];
+    entry[n].armed=cpu.fexit.armed; entry[n].rtc_next=board.rtc_next_ns;
 }
 
 /** A cold board and vCPU with the forced exit set up, and the guest's timer
@@ -160,6 +161,8 @@ static int check_interrupt(void)
     CHECK(entry[1].host_if==1);
     CHECK(harness_if==0);
     CHECK(harness_stis==2);
+    /* and 0 already when the window is opened for the exit */
+    CHECK(harness_apic.windows==1 && harness_apic.open_if==0);
     /* armed once before the first entry, for the edge 1 ms after the board's
      * epoch: the 50000 counts of 1 ms less the little time already gone */
     CHECK(entry[0].writes==1);
@@ -197,9 +200,32 @@ static int check_missed_exit(void)
     static const HarnessExit script[]={ {0x81,0,0,3,ran_past}, {0x60,0,0,0,0} };
     CHECK(!cold());
     run(script,2);
-    CHECK(harness_entries==3);
+    CHECK(harness_entries==3); /* a stale interrupt does not end the run */
     CHECK(cpu.fexit.exits==1 && cpu.fexit.stale==1);
     CHECK(cpu.fexit.maxlate>=189000000 && cpu.fexit.maxlate<189100000);
+    return 0;
+}
+
+/* The RTC's periodic interrupt is the only timer: 1024 Hz, IRQ8 unmasked,
+ * enabled by the guest before its first exit. */
+static void rtc_on(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)vmcb; (void)frame;
+    stock_ram.cmos[0x0b]=0x42; stock_ram.cmos_written[0x0b]=1;
+    board.ports.ioapic.redir[16]=0x28;
+}
+static int check_rtc(void)
+{
+    static const HarnessExit script[]={ {0x81,0,0,3,rtc_on}, {0x81,0,0,3,0} };
+    CHECK(!cold());
+    vcpu.apic.initial=0;
+    run(script,2);
+    CHECK(harness_entries==3);
+    CHECK(!entry[0].armed && !entry[0].writes); /* no timer yet: nothing is touched */
+    /* the board's own next edge, one period (976562 ns) behind the first exit */
+    CHECK(entry[1].rtc_next>900000);
+    CHECK(entry[1].armed==entry[1].rtc_next);
+    CHECK(entry[2].armed==entry[1].armed && entry[2].writes==entry[1].writes);
     return 0;
 }
 
@@ -311,8 +337,8 @@ static int check_halt(void)
 
 int main(void)
 {
-    if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_unchanged_state() || check_eoi_and_lines() ||
-        check_cut_delivery() || check_stops() || check_halt()) return 1;
+    if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
+        check_eoi_and_lines() || check_cut_delivery() || check_stops() || check_halt()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;

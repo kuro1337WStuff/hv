@@ -39,6 +39,7 @@ typedef struct Machine {
     int vm_cr_ignored, clock_stopped, count_frozen, no_delivery;
     uint64_t post_late; /* the expired timer is posted this many clock units after it was armed */
     int clock_dies;     /* the clock stands still once the timer is unmasked, and the count reads 0 */
+    unsigned step[3], tries; /* clock units per clock read in each rate measurement; 0: 100 */
     int inject_spurious, inject_stray, inject_nmi, inject_sx;
 } Machine;
 
@@ -100,6 +101,7 @@ static void mmio_write(void *context, unsigned offset, uint32_t value)
     m->reg[offset / 16u] = value;
     if (offset == 0x320u && m->clock_dies && !(value & 0x10000u)) m->clock_stopped = 1;
     if (offset == 0x380u) {
+        if (value == 0xFFFFFFFFu) ++m->tries;
         m->initial = value;
         m->loaded_at = m->clock;
     }
@@ -108,7 +110,8 @@ static void mmio_write(void *context, unsigned offset, uint32_t value)
 static uint64_t mmio_clock(void *context)
 {
     Machine *m = context;
-    if (!m->clock_stopped) m->clock += 100u;
+    const unsigned step = m->tries >= 1u && m->tries <= 3u ? m->step[m->tries - 1u] : 0u;
+    if (!m->clock_stopped) m->clock += step ? step : 100u;
     return m->clock;
 }
 
@@ -202,6 +205,14 @@ static int find_write(const Machine *m, unsigned what, unsigned from)
     return -1;
 }
 
+/* A non-zero EOI is #GP in x2APIC mode: every EOI written so far was 0. */
+static int eois_are_zero(const Machine *m)
+{
+    for (int i = find_write(m, 0xB0, 0); i >= 0; i = find_write(m, 0xB0, (unsigned)i + 1u))
+        if (m->log[i].value) return 0;
+    return 1;
+}
+
 static int check_success(void)
 {
     cold(&machine);
@@ -240,6 +251,7 @@ static int check_success(void)
     CHECK(machine.reg[0x320 / 16] == 0xF0u);
     CHECK(machine.reg[0x380 / 16] == 0u);
     CHECK(machine.eois == 1u);
+    CHECK(eois_are_zero(&machine));
     CHECK(s.counts.taken == 1);
     CHECK(s.passes == 1u && machine.windows == 1u);
     CHECK(s.test_units >= 1000u && s.test_units < 2000u); /* the one-shot is 100 us */
@@ -272,8 +284,15 @@ static int check_success(void)
         CHECK(memcmp(machine.idt + 16u * v, before.idt + 16u * v, 16) == 0);
     }
 
+    /* the run ends with a count still running */
+    stock_fexit_arm(&s, 5000000, machine.clock);
+    CHECK(machine.reg[0x380 / 16] != 0u);
     const unsigned mark = machine.writes;
     stock_fexit_teardown(&s);
+    /* the timer is stopped first; the sources come back before TPR lets them through */
+    CHECK(machine.log[mark].what == 0x380u && machine.log[mark].value == 0u);
+    CHECK(find_write(&machine, 0x80, mark) > find_write(&machine, 0xF0, mark));
+    CHECK(find_write(&machine, 0x80, mark) > find_write(&machine, 0x330, mark));
     CHECK(machine.reg[0x80 / 16] == before.reg[0x80 / 16]);
     CHECK(machine.reg[0xF0 / 16] == before.reg[0xF0 / 16]);
     CHECK(machine.reg[0x320 / 16] == before.reg[0x320 / 16]);
@@ -476,6 +495,25 @@ static int check_refusals(void)
     return 0;
 }
 
+/* Three measurements of different width: the narrowest is used, wherever it is. */
+static int check_narrowest(void)
+{
+    static const unsigned steps[3][3] = { {300, 100, 200}, {100, 300, 200}, {300, 200, 100} };
+    set_targets();
+    for (unsigned i = 0; i < 3; ++i) {
+        cold(&machine);
+        for (unsigned t = 0; t < 3; ++t) machine.step[t] = steps[i][t];
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        CHECK(stock_fexit_setup(&s, &ops, machine.idt, targets) == NULL);
+        CHECK(machine.tries == 3u);
+        /* 100 units per read give 0.22 %, 200 give 0.42 %, 300 give 0.62 % */
+        CHECK(s.rate.hi - s.rate.lo < s.rate.lo / 300u);
+        stock_fexit_teardown(&s);
+    }
+    return 0;
+}
+
 /* An outer hypervisor that shows the count at 0 before it posts the interrupt:
  * accepted when that takes 5 ms, HOST TIMER when it takes 20 ms. */
 static int check_late_post(void)
@@ -609,6 +647,7 @@ int main(void)
     if (check_extended()) return 1;
     if (check_software_disabled()) return 1;
     if (check_refusals()) return 1;
+    if (check_narrowest()) return 1;
     if (check_late_post()) return 1;
     if (check_take()) return 1;
     if (check_apic_mode()) return 1;
