@@ -14,7 +14,7 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **[292 · Four vCPUs at once](trials/292.md) — draft #498 at `abb3ee9`.** Seven declared boots end as declared: the stress guest passes four times, with 7,296 messages and 128 rounds of a race each, and three planted faults stop by their names. Not shown: an event injected at the same moment as a kick.
 
-**[291 · Forced exits among events](trials/291.md) — draft #489 at `c51c9ed`.** Six of eight declared boots end as declared. The new guest `fexit-events` passes four of its five parts with the word `+forced-exit`; in the single-step part no forced exit met a step, and the guest says so. Not shown: a forced exit that cuts a delivery, and Windows with the word.
+**[291 · Forced exits among events](trials/291.md) — draft #489 at `c51c9ed`.** Six of eight declared boots end as declared. The new guest `fexit-events` passes four of its five parts with the word `+forced-exit`; in the single-step part no forced exit met a step, and the guest says so. Not shown: a forced exit taken at an injected event or in an interrupt shadow, one that cuts a delivery, and Windows with the word. Corrected after publication.
 
 **[290 · Windows on the board that accepts the resume flag](trials/290.md) — draft #496 at `5b30451`.** Three declared boots with one vCPU, `release`, `debug` and `release +boot +smp`, end as declared. Not shown: that Windows runs the changed path.
 
