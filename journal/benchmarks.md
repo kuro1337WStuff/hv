@@ -54,6 +54,7 @@ This ledger is separate from the [matched benchmark ledger](reports/benchmark-le
 | [272](trials/272.md) | 2026-12-21 | `2bc46f6` | against the row above: per-vCPU state split, draft #465, pair 1 | 5,270,128 | 0 | 1.050 + 0 | 0.000026 + 0 | 0.125 + 0 | 1.053 + 0 | 1.058 + 0 | [7](reports/hvbench/272/split1/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/272/split1/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/272/split1/guest-exit-cost.vmware-nested.svg) |
 | [272](trials/272.md) | 2026-12-21 | `42549e3` | return to `main`, pair 2 | 5,273,994 | 0 | 1.054 + 0 | 0.000026 + 0 | 0.109 + 0 | 1.054 + 0 | 1.051 + 0 | [7](reports/hvbench/272/base2/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/272/base2/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/272/base2/guest-exit-cost.vmware-nested.svg) |
 | [274](trials/274.md) | 2026-12-22 | `b2dc98e` | against the pairs on `main`: a lost disk completion ends in a named stop, draft #469 | 5,294,059 | 0 | 1.050 + 0 | 0.000194 + 0 | 0.119 + 0 | 1.055 + 0 | 1.052 + 0 | [7](reports/hvbench/274/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/274/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/274/guest-exit-cost.vmware-nested.svg) |
+| [278](trials/278.md) | 2026-12-22 | `74ddbc9` | new guest program, 31 rows, draft #473; hypervisor images of `main` at `880db22`. Whole-run total not comparable with earlier rows (see note) | 5,298,693 | 0 | 1.052 + 0 | 0.000426 + 0 | 0.109 + 0 | 1.056 + 0 | 1.061 + 0 | [7](reports/hvbench/278/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/278/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/278/guest-exit-cost.vmware-nested.svg) |
 
 All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
 
@@ -67,6 +68,7 @@ All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
 - **271:** a draft change, not `main`; the host was not quiet during the pair, so its times are not to be compared. Trials 269 and 270 are boot series without a benchmark and have no row here.
 - **272:** one row for each of the three complete pairs of a cohort that did not finish; pairs 4 to 10 have no row. Their times are description, not a comparison between the builds.
 - **274:** a draft change, not `main`; the host was not quiet during the pair, so its times are not to be compared. Trial 273 is a boot series without a benchmark and has no row here.
+- **278:** the guest program is new and has 31 rows, two more than before, so the whole-run total is not comparable with earlier rows. The host was not quiet, so its times are not to be compared. The control's `timer_wait_500us` ratio is not usable.
 
 - **239:** the timing run logged 11 lines, the profile run 433. The latter counted 57,344 CPUID exits in 57,344 leaf 0 operations and 2,009 exits of other kinds in 3,670,016 system calls. Same guest program source as 238, different builds. No timing comparison.
 

@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[278 · One pair with two new benchmark rows](trials/278.md) — draft #473 at `74ddbc9`.** Counts only, host not quiet: `mem_random_chase` and `timer_wait_500us` measure without errors; 19 of 24 earlier rows are inside the range of six pairs on `main`. The `timer_wait_500us` ratio is not usable: its control waited about 15 ms.
+
 **[276 · Boots of the complete per-vCPU state split](trials/276.md) — draft #465 at `52d86ae`.** Fifteen declared boots end as declared: the fixture images agree with `main`, the injected disk loss stops by name and five Windows boots reach the receipt. Whether an exit takes longer is left to a cohort.
 
 **[275 · One `debug` boot after the review fixes](trials/275.md) — draft #469 at `a222775`.** `release`, `bench` and `disk-lost` came out byte-identical to the images already booted; the changed `debug` image reached the receipt with no stop line. The stop for a lost probe read is shown by the host test only.
