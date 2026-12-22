@@ -33,7 +33,11 @@ _Static_assert(HvCfgNpt == 0x01 && HvCfgEvent == 0x02 && HvCfgCpu == 0x04 && HvC
                HvCfgAll == 0xff, "component bits");
 _Static_assert(HV_CFG_MASK == EXPECT_MASK, "components compiled in");
 _Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG alone selects");
-_Static_assert(HV_CFG_LINE_VERSION == 1 && HV_CFG_OPT == 0 && HV_CFG_FIXTURE == 0, "fields the build did not state");
+#ifndef EXPECT_FIX
+#define EXPECT_FIX 0 /* no fixture guest and no fault */
+#endif
+_Static_assert(HV_CFG_LINE_VERSION == 1 && HV_CFG_OPT == 0 && HV_CFG_FIXTURE == EXPECT_FIX,
+               "fields the build did not state");
 
 int main(void)
 {

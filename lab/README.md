@@ -295,9 +295,12 @@ The W01 pack command performs this structural readback automatically. For indepe
 | `event-fixture`, `event-fixture-negative`, `event-fixture-sti` | start the board in a fixture guest (below) |
 | `clock-fault` | a negative benchmark image, not a board to measure: a guest that reads the TSC in a tight loop at CPL 3 gets one value 1000 ticks below the one before it, once for every 64 RDTSC exits in a row from one RIP (`firmware/stock_clock_fault.h`, `HV_FAULT_CLOCK=1`). The first four of a run are logged as `HV:FAULT:TSC:N=..:X=..:RIP=..:V=..:P=..`. No other image holds this code or line. |
 | `disk-lost` | a negative image of the disk backend, not a board to measure: the first disk command issued after the board starts is never handed to the device (`HV_FAULT_DISK=1`), so after 60 s the image must print `HV:NVME:LOST` and stop with `DISK TIMEOUT`. No disk write is submitted before that command. No other image holds this code. |
-| `+smp` | per-processor bring-up (`HV_STOCK_SMP=1`); the environment variable `HV_STOCK_SMP=1` means the same |
+| `+smp` | per-processor bring-up (`HV_STOCK_SMP=1`): every processor is admitted and probed, the others then park; the environment variable `HV_STOCK_SMP=1` means the same |
+| `+smp2` | one vCPU per admitted processor (`HV_STOCK_SMP=2`); the environment variable `HV_STOCK_SMP=2` means the same. Links only with the run loop's `StockSmpRunAp` |
+| `smp-fixture`, `smp-fixture-absent` | start the `HV_STOCK_SMP=2` board, which these words imply, in the multiprocessor fixture guest (below) |
+| `nokick`, `editlive`, `noflush` | with `smp-fixture` only: a negative image of the nested-table protocol (`HV_FAULT_SMP=1`, `2`, `3`), which must stop by name. Refused at compile time until the run loop has the switches |
 
-Words may come in any order. An unknown word, a second fixture, a second fault word (`clock-fault` or `disk-lost`), `+NAME` with `-NAME`, a fixture with `smp`, and a fault word with a fixture or with `smp` are refused.
+Words may come in any order. An unknown word, a second fixture, a second fault word, `+NAME` with `-NAME`, `+smp` with `+smp2`, an event fixture with `smp`, a multiprocessor fixture with `+smp` or `-smp`, `clock-fault` or `disk-lost` with a fixture or with `smp`, and `nokick`, `editlive` or `noflush` without `smp-fixture` are refused.
 
 | Component | Define | Serial lines and work it switches |
 |---|---|---|
@@ -316,21 +319,21 @@ Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:S
 
 **Disk commands.** The board serves a guest disk command inside one exit, with one command outstanding on the outer NVMe controller: while the reference counter advances, either its completion is seen or the run ends. The wait is bounded by 60 s of that counter (100 ns ticks), far above the 22.5 s one write was observed to take on the VMware bench (journal trial 272). No poll count stands behind the counter: if it stands still and no completion arrives, the wait does not end and nothing is printed. When the bound passes, or the counter goes backwards, the board prints `HV:NVME:LOST:W=..:LBA=..:N=..:MS=..` and stops with `HV:STOCK:STOP:DISK TIMEOUT`. The guest does not execute again, so it is not told that the command failed; nothing further is submitted, and the buffer of the lost command is not written again. In an image with the `disk` component, one of its probe reads lost before the board runs stops the run the same way, before the guest is entered. A command that completes 1 s or longer after the first clock sample of its wait (taken after 4096 polls) prints `HV:NVME:SLOW:` with the same fields, the first four of a run. `W` is 1 for a write; `LBA`, `N` (512-byte sectors) and `MS` (milliseconds) are 16 hexadecimal digits. A command that completes with an error status is reported to the guest as an error and does not stop the run.
 
-**Names.** The tag states the configuration, not the command line: `debug`, `release` or `bench` (release with the profile on is `bench`), then `-NAME-on` or `-NAME-off` for each component that differs from that name's defaults, in the order of the table, then the fixture, then `-clock-fault` or `-disk-lost`, then `-smp1`. Outputs are `build\L1STOCKUEFI-<tag>.EFI`, `build\hv-l1-stock-uefi-<tag>.iso` and objects in `build\stock-uefi-<tag>\`. `debug profile-off` is `debug-profile-off`; `release +event +npt` in either order is `release-npt-on-event-on`.
+**Names.** The tag states the configuration, not the command line: `debug`, `release` or `bench` (release with the profile on is `bench`), then `-NAME-on` or `-NAME-off` for each component that differs from that name's defaults, in the order of the table, then the fixture, then the fault word, then `-smp1` or `-smp2`. Outputs are `build\L1STOCKUEFI-<tag>.EFI`, `build\hv-l1-stock-uefi-<tag>.iso` and objects in `build\stock-uefi-<tag>\`. `debug profile-off` is `debug-profile-off`; `release +event +npt` in either order is `release-npt-on-event-on`.
 
 `release +profile` and `bench` name the same image; `bench -profile`, `release profile-off` and `release` also name one image. `release +boot` adds `-boot-on` to the tag; `release -boot` is already the default. A valid stock command removes the old EFI, map, ISO and build record for its tag before checking inputs. Use only a successful build with a matching record. A rejected argument does not start a rebuild.
 
 **Boot line.** After the outer-hypervisor check, the first serial line states the same switches, each value as 16 hexadecimal digits:
 
 ```text
-HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<0 board at the reset vector; 1-3 fixture guest mode; 10h clock fault; 20h disk fault>:SMP=<0|1>
+HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<0 board at the reset vector; 1-5 fixture guest; 10h clock fault; 20h disk fault; 31h-33h nokick, editlive, noflush>:SMP=<0|1|2>
 ```
 
-`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..00:DEF=..00`, `bench` `MASK=..80:DEF=..00`. `DEF` is the default for `HV_BUILD_DEBUG`, so `bench` shows profiling as an addition to `release`. `FIX` is 1 to 3 for a fixture guest, 10h for a `clock-fault` image, 20h for a `disk-lost` image and 0 otherwise.
+`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..00:DEF=..00`, `bench` `MASK=..80:DEF=..00`. `DEF` is the default for `HV_BUILD_DEBUG`, so `bench` shows profiling as an addition to `release`. `FIX` is 1 to 3 for an event fixture guest, 4 for `smp-fixture`, 5 for `smp-fixture-absent`, 10h for a `clock-fault` image, 20h for a `disk-lost` image, 31h to 33h for a `nokick`, `editlive` or `noflush` image and 0 otherwise.
 
 **A fixture's evidence lines are component output.** `HV:EVT:*`, `HV:MSR:SAME`, `HV:NPT:INTSHADOW` and `HV:SHADOW:F=` are printed by the board, behind `event`, `cpu` and `npt`. The fixture guests print their own `EVENT:` lines through the emulated UART, in every image, and a fixture's verdict is its `EVENT:FIXTURE:...PASS` or `FAIL` line: it does not depend on the board's lines. A record that needs the board's lines uses `debug`, or `release +event +cpu +npt`. The stop of `event-fixture-negative` (`HV:UNH:...` and `HV:STOCK:STOP:MSR WRITE REFUSED`) is in every image.
 
-**Checks.** `python lab\tests\stock_image_strings_test.py` runs the rules on synthetic images. Given `build\L1STOCKUEFI-<tag>.EFI` files, it checks their strings against their names and prints the expected `HV:CFG` lines. `--matrix` builds every preset with each single switch flipped, fixtures, the two fault words and SMP in a scratch directory. It checks images and records, refused commands, stale outputs, the configuration header and event fixture callers with diagnostics on and off. It cannot observe serial output from a boot.
+**Checks.** `python lab\tests\stock_image_strings_test.py` runs the rules on synthetic images. Given `build\L1STOCKUEFI-<tag>.EFI` files, it checks their strings against their names and prints the expected `HV:CFG` lines. `--matrix` builds every preset with each single switch flipped, fixtures, the clock and disk fault words and SMP in a scratch directory; its `smp2` and multiprocessor-fixture images need the run loop's `StockSmpRunAp`. It checks images and records, refused commands, stale outputs, the configuration header and event fixture callers with diagnostics on and off. It cannot observe serial output from a boot.
 
 ### Stock board: event-delivery fixture (opt-in build)
 
@@ -530,6 +533,18 @@ What that run shows and what it does not:
 - It shows that the vector was not taken before the `MOV`, so the shadow survived the restart there.
 - It does not show what held the vector back. A board that armed the vector inside the shadow would be covered by the processor, which holds an armed virtual interrupt back for the same instruction, and the guest would print the same `OK` line. That the event layer arms nothing on that entry is pinned by `stock_lazy_shadow_test.c`; in the boot, the one EXITCODE 64h row of the exit profile is the window exit that would be absent otherwise.
 - Not run: a processor without an outer hypervisor, a shadow opened by `MOV SS` or `POP SS`, a vector already armed as V_IRQ or a pending V_NMI at such a restart, and a Windows boot that takes the path (no Windows log has an `HV:NPT:INTSHADOW` line yet).
+
+### Stock board: multiprocessor fixture (opt-in build)
+
+`firmware\build.cmd l1-stock-uefi debug smp-fixture` builds `build\hv-l1-stock-uefi-debug-smp-fixture-smp2.iso`, the `HV_STOCK_SMP=2` board whose vCPU 0 starts in [`smp_guest.asm`](../firmware/smp_guest.asm) instead of at the OVMF reset vector; [`smp_fixture.h`](../firmware/smp_fixture.h) lays out its memory and the start pages through which the guest starts vCPU 1 with INIT and STARTUP. The other vCPUs are never started. The guest needs a processor count of at least 2.
+
+It runs eight parts and prints one verdict line each on COM1: `IDENTITY`, `START`, `MESSAGES`, `HALT`, `NOVCPU`, `CLOCK`, `REGS` and `SPIN`. A passing run ends with `SMP:FIXTURE:PASS`, every vCPU halted and the board's `GUEST HLT` stop. A failure is `SMP:FIXTURE:<part>:FAIL:CASE=<case>:GOT=..:WANT=..:AP=<vCPU 1's code>` and ends the run at that part. All lines and every wait of the guest are described at the head of `smp_guest.asm`.
+
+`smp-fixture-absent` builds the same guest with `SMP_FIXTURE_ABSENT`: vCPU 0 sends INIT and STARTUP to the APIC ID that does not exist and halts. It prints `SMP:FIXTURE:ABSENT:SENT:ID=<n>`, never a `PASS` line, and must end in `GUEST HLT`.
+
+`nokick`, `editlive` and `noflush` break one step of the board's nested-table protocol in the `smp-fixture` image. Part 8 of the guest, where vCPU 1 runs a loop that only the board's kick can end and vCPU 0 makes the first fetch from a page, then reaches the stop at the latest: `PROCESSOR NO ANSWER`, `NPT EDIT WITH PROCESSOR IN GUEST` or `ENTRY WITH STALE EPOCH`. These words are refused until the run loop has the switches.
+
+Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_fixture_replay.py` runs the assembled guest under Unicorn 2.1.4 as two processors over one memory against a model of the board, on several fixed schedules, and checks that a defect of the model ends in the guest line that names it. It runs no hypervisor code and no SVM; its file comment lists what it cannot show.
 
 ### W01: pinned guest firmware reset to SEC (bench A)
 

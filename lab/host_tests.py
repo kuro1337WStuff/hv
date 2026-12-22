@@ -63,7 +63,8 @@ C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com leg
 ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_acpi
 stock_ahci_lost""".split()
 # Names above are without the `_test.c` suffix.
-PY_SCRIPTS = ['stock_kick_entry_test', 'stock_smp_entry_test', 'stock_status_records_test', 'w01_media_test']
+PY_SCRIPTS = ['smp_fixture_replay', 'stock_kick_entry_test', 'stock_smp_entry_test', 'stock_status_records_test',
+              'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test inspect_exec_layout_test install_content_witness_test
 install_udf_extent_test paired_boot_evidence_test plan_cards_test verify_initramfs_test
 win_core_inventory_test winpe_optical_test winpe_storage_test""".split()

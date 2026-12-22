@@ -28,7 +28,7 @@ anything that would exit, that the page is fetched while vCPU 1 is in its
 loop and that the guest checks vCPU 1's registers across that exit; how late
 a real NMI or wake arrives; the nested walk; real time
 (one instruction is 2,500 TSC ticks here); that a real processor starts at
-vector x 1000h (assumed, the MultiProcessor Specification is not on disk).
+vector x 1000h, as the MultiProcessor Specification 1.4 (B.4.2) says.
 """
 import ctypes
 import shutil

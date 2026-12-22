@@ -10,17 +10,15 @@
  * handlers, its nested page table policy, its message router and its
  * emulated COM1 and local APICs. The fixture relaxes no stop.
  *
- * Start pages. A STARTUP message with vector V is taken to start the target
- * in real mode at physical address V x 1000h (CS = V << 8, IP = 0). AMD APM
- * vol. 2 section 16.5 says only that the processor starts "the platform
- * firmware boot-strap routine whose address is specified by the Vector
- * field"; that the field is a page number is the convention of the
- * MultiProcessor Specification, which is not among this repository's
- * manuals and is assumed here (as in stock_smp_tramp.h). There are two
- * pages with the same code: SF_START_PAGE, whose vector the guest sends
- * first, and SF_LATE_PAGE, whose vector it sends in a second STARTUP that
- * has to be ignored. They differ only in the 64-bit address the code jumps
- * to, so that a vCPU that took the second message says so.
+ * Start pages. A STARTUP message with vector V starts the target in real mode
+ * at CS:IP = V00h:0000h, physical address V x 1000h (Intel MultiProcessor
+ * Specification 1.4, B.4.2; AMD APM vol. 2 section 16.5 says only that the
+ * processor starts "the platform firmware boot-strap routine whose address
+ * is specified by the Vector field"). There are two pages with the same code:
+ * SF_START_PAGE, whose vector the guest sends first, and SF_LATE_PAGE, whose
+ * vector it sends in a second STARTUP that has to be ignored. They differ only
+ * in the 64-bit address the code jumps to, so that a vCPU that took the second
+ * message says so.
  *
  * The nested table maps cold DRAM writable and not executable, and the
  * owners that admit execution require long mode. A real-mode fetch by vCPU 1
@@ -206,9 +204,9 @@ static inline void sf_put64(uint8_t *at, uint64_t value)
  * zeros elsewhere. `page` is its host pointer. */
 static inline void smp_fixture_start_page(uint8_t *page, uint32_t base, uint32_t cr3, uint64_t entry)
 {
-    volatile uint8_t *clear=page; /* freestanding image: no memset call */
+    volatile uint8_t *clear=page; /* freestanding image: no memset or memcpy call */
     for (size_t i=0;i<SF_PAGE;++i) clear[i]=0;
-    for (size_t i=0;i<sizeof smp_fixture_tramp;++i) page[i]=smp_fixture_tramp[i];
+    for (size_t i=0;i<sizeof smp_fixture_tramp;++i) clear[i]=smp_fixture_tramp[i];
     stock_tramp_put32(page,SF_TR_PM_PTR,base+SF_TR_PM);
     stock_tramp_put32(page,SF_TR_CR3,cr3);
     stock_tramp_put32(page,SF_TR_LM_PTR,base+SF_TR_LM);
@@ -297,7 +295,7 @@ static inline int smp_fixture_build(uint8_t *block, uint8_t *low, const uint8_t 
                                ((handler>>16&0xffff)<<48));
         sf_put64(idt+16*vector+8,handler>>32);
     }
-    for (size_t i=0;i<blob_bytes;++i) block[SF_P_CODE*SF_PAGE+i]=blob[i];
+    for (size_t i=0;i<blob_bytes;++i) clear[SF_P_CODE*SF_PAGE+i]=blob[i];
     block[SF_P_TOUCH*SF_PAGE]=block[SF_P_SPIN*SF_PAGE]=0xc3;
     const uint32_t cr3=SF_G_BASE+SF_P_PML4*SF_PAGE;
     smp_fixture_start_page(low,SF_START_PAGE,cr3,code+ap_entry);
@@ -332,19 +330,19 @@ extern const SmpFixtureGate SfGates[], SfGatesEnd[];
  *
  * Call once, on vCPU 0, after w01_reset_state, stock_cpu_controls and the
  * cold flash and NPT audit, before the first VMRUN. The other vCPUs keep
- * the INIT state the board gives them. `vmcb` is the host-virtual base of
- * vCPU 0's control arena. The image goes into the board's private DRAM
- * through the DRAM descriptor (q35_low_ram_span), never through a guest
- * pointer.
+ * the INIT state the board gives them. `vmcb` is vCPU 0's VMCB and `frame`
+ * its general-register bank (StockVcpu.vmcb and .frame). The image goes into
+ * the board's private DRAM through the DRAM descriptor (q35_low_ram_span),
+ * never through a guest pointer.
  *
  * Changes only guest state: CR0/CR3/CR4/EFER (SVME kept, as VMRUN
  * requires), flat 64-bit CS and data segments, GDTR, IDTR, RIP, RSP,
  * RFLAGS and RBX. Intercepts, permission maps, the nested table, TR and LDTR
  * stay as the cold board set them. Logs one `HV:SMP:FIXTURE` line with
- * HV_DBG_EVENT.
- * @return NULL, or the stop reason "SMP FIXTURE LAYOUT" with the VMCB
- *         unchanged when a DRAM span or the blob is refused. */
-static const char *smp_fixture_cold(UINT8 *vmcb)
+ * HV_DBG_BOOT, the component of every other `HV:SMP:` receipt.
+ * @return NULL, or the stop reason "SMP FIXTURE LAYOUT" with the VMCB and
+ *         the bank unchanged when a DRAM span or the blob is refused. */
+static const char *smp_fixture_cold(UINT8 *vmcb, UINT64 frame[14])
 {
     UINT64 pa, low;
     SmpFixtureCpu cpu;
@@ -367,8 +365,8 @@ static const char *smp_fixture_cold(UINT8 *vmcb)
     FIELD(UINT32,0x464)=cpu.gdt_limit; FIELD(UINT64,0x468)=cpu.gdt_base;
     FIELD(UINT32,0x484)=cpu.idt_limit; FIELD(UINT64,0x488)=cpu.idt_base;
     FIELD(UINT64,Rip)=cpu.rip; FIELD(UINT64,Rsp)=cpu.rsp; FIELD(UINT64,Flags)=cpu.rflags;
-    *stock_cpu_gpr(vmcb,w01_table(vmcb,Code),3)=cpu.rbx;
-    HV_LOG_EVENT(
+    *stock_cpu_gpr(vmcb,frame,3)=cpu.rbx;
+    HV_LOG_BOOT(
         stock_uart("HV:SMP:FIXTURE:RIP="); stock_uart_hex(cpu.rip);
         stock_uart(":BYTES="); stock_uart_hex(bytes); stock_uart("\r\n");
     );
