@@ -52,7 +52,9 @@ typedef struct {
  * Ownership: the physical processor that runs this vCPU. That processor is
  * the only writer of every member and of the pages the pointers name; the
  * guest reaches none of it except through VMRUN and the entry stub.
- * Filled by stock_vcpu_cold_first() before the first entry.
+ * Filled before the first entry by stock_vcpu_cold_first() (vCPU 0) or
+ * stock_vcpu_cold_waiting() (the others, stock_vcpu_start.h). An INIT the
+ * guest sends resets the members stock_vcpu_apply_init() names.
  *
  * Invariants: `vmcb` and `frame` are distinct 4 KiB aligned pages of the L1
  * reservation and stay bound for the life of the boot. */
@@ -127,12 +129,33 @@ typedef struct {
     /** What the lazy page owners did last for this vCPU (stock_last_call.h).
      * Cold: all zero. */
     StockLazyLast lazy;
+    /** Nonzero while this vCPU has retired a HLT and nothing has woken it.
+     * Written by its own processor inside the board lock only: set when the
+     * HLT is retired, cleared when the wait returns with a wake and by an
+     * INIT (stock_vcpu_start.h). Another processor may read it inside the
+     * lock, to decide whether any vCPU can still run. Cold: 0. */
+    UINT8 halted;
 #if HV_WITH_EXIT_PROFILE
     /** Exit-cost timeline of this vCPU (stock_exit_profile.h). Cold: all
      * zero. */
     StockXprofTimeline xprof;
 #endif
 } StockVcpu;
+
+/** Give the local APIC model of vCPU `index` its state after reset and INIT
+ * (STOCK_XAPIC_COLD; APM vol. 2 Table 16-2, p. 1125). `index` is the vCPU's
+ * number and its APIC ID (§16.3.3, p. 1126: the initial ID is the value of
+ * CPUID Fn0000_0001_EBX[31:24]), which the constant initialiser cannot
+ * carry. Every byte of the model is written, the NMI latch included.
+ * Writes the model only. */
+static inline void stock_vcpu_apic_cold(StockXapic *apic, unsigned index)
+{
+    static const StockXapic cold=STOCK_XAPIC_COLD;
+    const UINT8 *from=(const UINT8 *)&cold;
+    volatile UINT8 *to=(volatile UINT8 *)apic; /* freestanding image: no memcpy call */
+    for (unsigned i=0;i<sizeof(*apic);++i) to[i]=from[i];
+    (void)index; /* the model has no ID member: its ID register reads 0 */
+}
 
 /** Give the first vCPU its cold state and bind it to the pages the run
  * loop has always used for it: page Vmcb (the first page) of the control
@@ -150,10 +173,7 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
     v->vmcb=w01_page(arena,Vmcb);
     v->frame=w01_table(arena,Code);
     v->inject_vec=0xffffffffu;
-    static const StockXapic cold_apic=STOCK_XAPIC_COLD;
-    const UINT8 *from=(const UINT8 *)&cold_apic;
-    volatile UINT8 *to=(volatile UINT8 *)&v->apic;
-    for (unsigned i=0;i<sizeof(v->apic);++i) to[i]=from[i];
+    stock_vcpu_apic_cold(&v->apic,0);
 }
 
 /** What the one emulated Q35 board owns: state every vCPU of the board

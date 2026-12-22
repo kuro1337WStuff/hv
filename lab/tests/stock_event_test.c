@@ -72,6 +72,99 @@ static uint64_t image(unsigned type, unsigned vector, int has_error, uint32_t er
     uint64_t i=0; return stock_event_encode(type,vector,has_error,error,&i) ? i : 0;
 }
 
+/* The caller gives the entry up and decides again, with no VMRUN and no exit between: nothing
+ * in the VMCB, the event state or the xAPIC may change. */
+static int again(void)
+{
+    static uint8_t before[4096];
+    static StockEvents events;
+    static StockXapic model;
+    memcpy(before,page,sizeof(page)); memcpy(&events,&ev,sizeof(ev)); memcpy(&model,&apic,sizeof(apic));
+    for (unsigned n=0;n<3;++n)
+        if (run() || memcmp(before,page,sizeof(page)) || memcmp(&events,&ev,sizeof(ev)) ||
+            memcmp(&model,&apic,sizeof(apic))) return 0;
+    return 1;
+}
+
+/* An entry given up after stock_event_enter(): an event no VMRUN has taken stays submitted. */
+static int given_up(void)
+{
+    const uint64_t gp=UINT64_C(0x0000001880000b0d), nmi=UINT64_C(0x80000202);
+    const uint32_t window=StockEvtVIntrMasking|StockEvtVIrq|StockEvtVIgnTpr|StockEvtVPrio;
+    const char *stop;
+
+    /* An NMI latched between the two calls: EVENTINJ and `submitted` are unchanged, the NMI is
+     * pending and has its window, and it is delivered after the event it waited for. */
+    cold(StockEvtCpuNrips); ev.queued=gp;
+    CHECK(!run() && inj()==gp && ev.submitted==gp);
+    apic.nmi=1;
+    CHECK(!run() && inj()==gp && ev.submitted==gp && ev.injected==1);
+    CHECK(ev.nmi_pending && !apic.nmi && !ev.nmi_blocked && ev.nmis==0 && ev.window);
+    CHECK(ctl()==window && icpt()==(FIXED3|StockEvtVintrIntercept));
+    CHECK(again());
+    exit_with(0,0x1000,0); CHECK(!left() && !ev.submitted && !ev.queued && !inj());
+    CHECK(stock_event_exit(&ev,vmcb,0x64,&stop) && !stop && !run() && inj()==nmi && !ev.nmi_pending);
+
+    /* A vector requested between the two calls is not accepted next to the injected event. */
+    cold(StockEvtCpuNrips); ev.queued=gp; CHECK(!run());
+    request(0x51);
+    CHECK(!run() && inj()==gp && requested(0x51) && !in_service(0x51) && !ev.armed && ev.window && ctl()==window);
+    CHECK(again());
+
+    /* The NMI that the second branch of rule 2 injected, and a second NMI latched meanwhile. */
+    cold(StockEvtCpuNrips); stock_event_raise_nmi(&ev);
+    CHECK(!run() && inj()==nmi && ev.submitted==nmi && ev.nmi_blocked);
+    apic.nmi=1;
+    CHECK(!run() && inj()==nmi && ev.submitted==nmi && ev.nmi_pending && ev.nmis==1 && !ev.window);
+    CHECK(icpt()==(FIXED3|StockEvtIretIntercept) && again());
+
+    /* With vNMI an NMI that arrives waits behind the injected event, as behind a queued one. */
+    cold(StockEvtCpuNrips|StockEvtCpuVNmi); ev.queued=gp; CHECK(!run());
+    apic.nmi=1;
+    CHECK(!run() && inj()==gp && ev.submitted==gp && ev.nmi_pending && !(ctl()&StockEvtVNmi) && again());
+
+    /* Every kind of queued event, alone, with a vector that waits in a window and with one that
+     * only TPR masks: any number of calls delivers it exactly once. */
+    static const uint64_t kinds[]={UINT64_C(0x80000051),UINT64_C(0x80000202),UINT64_C(0x80000306),
+        UINT64_C(0x0000001880000b0d),UINT64_C(0x0000000280000b0e),UINT64_C(0x8000042e),UINT64_C(0x80000303)};
+    for (unsigned n=0;n<sizeof(kinds)/sizeof(kinds[0]);++n) for (unsigned beside=0;beside<3;++beside) {
+        cold(StockEvtCpuNrips);
+        if (kinds[n]==UINT64_C(0x8000042e)) CHECK(stock_event_soft_interrupt(&ev,vmcb,0x2e,0x1002));
+        else if (kinds[n]==UINT64_C(0x80000303)) {
+            STOCK_EVT(uint64_t,StockEvtNextRip)=0x1001; CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,3,0));
+        } else ev.queued=kinds[n];
+        if (beside) request(0x51);
+        if (beside==2) apic.tpr=0x50;
+        CHECK(!run() && inj()==kinds[n] && ev.submitted==kinds[n] && !ev.queued);
+        CHECK(beside!=1 || ev.window);
+        CHECK(beside!=2 || (ev.deferred && ev.offered==0x51));
+        CHECK(again() && ev.injected==1);
+        exit_with(0,0x1000,0); CHECK(!left() && !ev.submitted && !ev.queued && !inj());
+        CHECK(!run() && !inj() && ev.injected==1);
+        /* Cut short instead: queued once more, and that entry can be given up as well. */
+        cold(StockEvtCpuNrips); ev.queued=kinds[n]; ev.queued_soft=kinds[n]==UINT64_C(0x8000042e);
+        CHECK(!run() && again());
+        exit_with(kinds[n],0x1000,0); CHECK(!left() && !ev.submitted);
+        CHECK(!run() && again());
+    }
+
+    /* An armed vector, an offer, a window, V_NMI and the window of an NMI in a shadow. */
+    cold(StockEvtCpuNrips); request(0x51);
+    CHECK(!run() && ev.armed && in_service(0x51) && again() && cpu_takes()==0x51 && !cpu_takes());
+    exit_with(0,0x1000,0); CHECK(!left() && !run() && !(ctl()&StockEvtVIrq) && in_service(0x51));
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50;
+    CHECK(!run() && ev.deferred && again() && ev.offers==1 && !in_service(0x51));
+    guest_cr8(0); CHECK(cpu_takes()==0x51);
+    exit_with(0,0x1000,0); CHECK(!left() && ev.taken==1 && in_service(0x51) && !requested(0x51));
+    cold(StockEvtCpuNrips); request(0x51); STOCK_EVT(uint64_t,StockEvtRflags)=2;
+    CHECK(!run() && ev.window && again() && ev.windows==1 && requested(0x51));
+    cold(StockEvtCpuNrips|StockEvtCpuVNmi); apic.nmi=1; request(0x51);
+    CHECK(!run() && (ctl()&StockEvtVNmi) && again() && ev.nmis==1 && !in_service(0x51));
+    cold(StockEvtCpuNrips); stock_event_raise_nmi(&ev); STOCK_EVT(uint32_t,StockEvtShadow)=1;
+    CHECK(!run() && ev.window && ev.nmi_pending && !inj() && again() && ev.windows==1);
+    return 0;
+}
+
 int main(void)
 {
     uint64_t i=0x5a5a; const char *stop;
@@ -593,6 +686,7 @@ int main(void)
         CHECK(!left() && !stock_event_int1_due(&ev) && ev.queued==other[n]);
         CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && ev.queued==other[n]);
     }
-    puts("stock event: EVENTINJ kinds and refusals, EXITINTINFO re-injection, interrupted INT1, #DF combine, PPR, shadow, VINTR window, NMI blocking, vNMI gate; authored VMCB, no VMRUN: PASS");
+    CHECK(!given_up());
+    puts("stock event: EVENTINJ kinds and refusals, EXITINTINFO re-injection, entry given up, interrupted INT1, #DF combine, PPR, shadow, VINTR window, NMI blocking, vNMI gate; authored VMCB, no VMRUN: PASS");
     return 0;
 }
