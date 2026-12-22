@@ -101,7 +101,7 @@ static int processor_state(UINT16 cs, UINT64 cs_base, UINT64 rip, UINT64 cr0)
     CHECK(segment(Es,0,0x93,0xffff,0) && segment(Ss,0,0x93,0xffff,0) && segment(Ds,0,0x93,0xffff,0));
     CHECK(segment(0x440,0,0x93,0xffff,0) && segment(0x450,0,0x93,0xffff,0));
     CHECK(segment(0x460,0,0,0xffff,0) && segment(0x470,0,0x82,0xffff,0));
-    CHECK(segment(0x480,0,0,0xffff,0) && segment(0x490,0,0x8b,0xffff,0));
+    CHECK(segment(0x480,0,0,0xffff,0) && segment(0x490,0,0x83,0xffff,0));
     CHECK(FIELD(UINT64,Cr0)==cr0 && !FIELD(UINT64,Cr3) && !FIELD(UINT64,Cr4) && !FIELD(UINT64,0x640));
     CHECK(FIELD(UINT64,GuestEfer)==SVME && FIELD(UINT64,Flags)==2 && !FIELD(UINT8,0x4cb));
     CHECK(FIELD(UINT64,Dr6)==0xffff0ff0u && FIELD(UINT64,Dr7)==0x400);

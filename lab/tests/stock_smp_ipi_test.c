@@ -329,7 +329,7 @@ static int register_state(void)
           stock_smp_get64(vmcb,0x548)==0 && stock_smp_get64(vmcb,0x550)==0 && stock_smp_get64(vmcb,0x570)==2);
     CHECK(stock_smp_get64(vmcb,0x560)==0x400 && stock_smp_get64(vmcb,0x568)==UINT64_C(0xffff0ff0) &&
           stock_smp_get64(vmcb,0x5f8)==0 && stock_smp_get64(vmcb,0x5d8)==0 && vmcb[0x4cb]==0);
-    CHECK(vmcb[0x432]==0x93 && stock_smp_get64(vmcb,0x438)==0 && vmcb[0x472]==0x82 && vmcb[0x492]==0x8b &&
+    CHECK(vmcb[0x432]==0x93 && stock_smp_get64(vmcb,0x438)==0 && vmcb[0x472]==0x82 && vmcb[0x492]==0x83 &&
           stock_smp_get64(vmcb,0x488)==0 && stock_smp_get64(vmcb,0x484)%0x100000000ull==0xffff);
     CHECK(stock_smp_get64(vmcb,0x600)==UINT64_C(0x1122334455667788) && vmcb[0x00c]==0xef && vmcb[0x00f]==0xde);
     CHECK(frame[2]==0x00a40f41u && frame[0]==0 && frame[1]==0 && frame[13]==0);

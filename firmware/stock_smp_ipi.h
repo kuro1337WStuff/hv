@@ -361,7 +361,9 @@ static inline void stock_smp_vmcb_seg(uint8_t *vmcb, unsigned off, uint16_t sel,
 }
 
 /** Load the processor state after INIT (Table 14-1, Table 14-2) into the
- * state-save area of a vCPU that is not executing. The control area
+ * state-save area of a vCPU that is not executing. TR is a busy 16-bit TSS,
+ * type 0011b (Table 14-2); of its attributes the processor observes P, S and
+ * the type, 32- or 16-bit TSS (§15.5.1). The control area
  * (intercepts, ASID, nCR3, permission maps) and every MSR-backed save field
  * (STAR, LSTAR, SYSENTER, KernelGsBase, PAT) are left alone: INIT does not
  * modify MSRs. EFER is the exception (Table 14-1: 0); the VMCB copy keeps
@@ -379,7 +381,7 @@ static inline void stock_smp_vmcb_init_state(uint8_t *vmcb, uint64_t frame[14], 
     stock_smp_vmcb_seg(vmcb, 0x460, 0, 0, 0xffff, 0);       /* GDTR */
     stock_smp_vmcb_seg(vmcb, 0x470, 0, 0x82, 0xffff, 0);    /* LDTR */
     stock_smp_vmcb_seg(vmcb, 0x480, 0, 0, 0xffff, 0);       /* IDTR */
-    stock_smp_vmcb_seg(vmcb, 0x490, 0, 0x8b, 0xffff, 0);    /* TR */
+    stock_smp_vmcb_seg(vmcb, 0x490, 0, 0x83, 0xffff, 0);    /* TR: busy 16-bit TSS */
     vmcb[0x4cb] = 0;                                         /* CPL */
     stock_smp_put64(vmcb, 0x4d0, UINT64_C(1) << 12);        /* EFER = 0 (+SVME) */
     stock_smp_put64(vmcb, 0x548, 0);                         /* CR4 */
