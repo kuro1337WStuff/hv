@@ -405,7 +405,9 @@ static inline void stock_smp_vmcb_init_state(uint8_t *vmcb, uint64_t frame[14], 
     stock_smp_put64(vmcb, 0x640, 0);                         /* CR2 */
     stock_smp_put64(vmcb, 0x068, 0);                         /* interrupt shadow */
     stock_smp_put64(vmcb, 0x0a8, 0);                         /* EVENTINJ */
-    for (unsigned i = 0; i < 14; ++i) frame[i] = 0;
+    /* volatile: the image links no C runtime, and the compiler turns the plain
+     * loop into a call of memset (seen in the debug image with HV_STOCK_SMP = 2). */
+    for (unsigned i = 0; i < 14; ++i) ((volatile uint64_t *)frame)[i] = 0;
     frame[2] = signature;                                    /* RDX */
 }
 
