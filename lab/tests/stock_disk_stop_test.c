@@ -10,7 +10,8 @@
  * MSVC only (#pragma include_alias stands in for the generated pin header).
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_disk_stop_test.c /Fobuild\stock_disk_stop_test.obj /Febuild\stock_disk_stop_test.exe
  * With /DHV_BUILD_DEBUG=0 the disk component is off: the board then reads no
- * disk before it runs, and that case is not compiled. */
+ * disk before it runs, and that case is not compiled. With
+ * /DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1 it is on without the debug preset. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -87,6 +88,16 @@ static void complete(UINT32 status)
     cq[3]=((UINT32)onvme_iocq_phase<<16)|(status<<17);
 }
 static int is(const char *a, const char *b) { return a && !strcmp(a,b); }
+#if HV_DBG_DISK
+/* stock_run_board up to its first check after the disk report. A vector5 of
+ * all ones is one that check refuses (stock_policy_vectors), so the call
+ * returns before any privileged instruction, whatever the report says. */
+static const char *run_board(StockRun *run)
+{
+    __declspec(align(4096)) static UINT8 vmcb[4096];
+    return stock_run_board(vmcb,0,~0u,0,0,run);
+}
+#endif
 
 int main(void)
 {
@@ -113,6 +124,15 @@ int main(void)
     CHECK(is(serial,"HV:NVME:SLOW:W=0:LBA=0000000000000007:N=0000000000000001:MS=00000000000057E4\r\n"));
     serial[0]=0;
 
+#if HV_DBG_DISK
+    /* Nothing lost: the report before the first guest entry prints nothing and
+     * does not end the run; the board goes on to the check that refuses it. */
+    {
+        static StockRun run;
+        CHECK(is(run_board(&run),"EXIT TABLE INCOMPLETE") && !run.entries && !serial[0]);
+    }
+#endif
+
     /* No completion: lost, not an error, and the run stops after the LOST line. */
     CHECK(stock_disk_rw(TRUE,0xba4f38,8,buffer)==StockDiskLost && onvme_lost);
     CHECK(stock_disk_rw(FALSE,9,1,buffer)==StockDiskLost); /* refused after a loss: still lost */
@@ -121,14 +141,11 @@ int main(void)
 
 #if HV_DBG_DISK
     /* The same loss by a probe read before the board runs: stock_run_board
-     * returns the stop without entering a guest. A vector5 of all ones is one
-     * its next step refuses (stock_policy_vectors), so a missing report ends
-     * in that refusal here and no privileged instruction is reached. */
+     * returns the stop without entering a guest. */
     {
-        __declspec(align(4096)) static UINT8 vmcb[4096];
         static StockRun run;
         serial[0]=0;
-        CHECK(is(stock_run_board(vmcb,0,~0u,0,0,&run),"DISK TIMEOUT"));
+        CHECK(is(run_board(&run),"DISK TIMEOUT"));
         CHECK(!run.entries && is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
     }
 #endif
