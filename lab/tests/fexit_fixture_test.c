@@ -73,11 +73,13 @@ static StockExitResult call(UINT64 command, UINT64 rcx, UINT64 reason)
     *stock_cpu_gpr(vmcb,frame,11)=0x14; *stock_cpu_gpr(vmcb,frame,6)=0x15;
     return stock_fevt_call(&stock_fevt,vmcb,frame);
 }
+static int vector_requested; /* what the wait of a held entry finds */
 /** One entry with EVENTINJ `event` that ends with `code`. Returns 1 when it was to be held back. */
 static int run(UINT64 event, UINT64 code, UINT32 cut, UINT64 flags, UINT32 shadow, UINT32 tpr)
 {
     FIELD(UINT64,0xa8)=event;
     const int hold=stock_fevt_enter(&stock_fevt,vmcb);
+    if (hold) stock_fevt_waited(&stock_fevt,vector_requested);
     FIELD(UINT64,ExitCode)=code; FIELD(UINT64,0x88)=cut; FIELD(UINT64,Flags)=flags;
     FIELD(UINT32,0x68)=shadow; FIELD(UINT32,IntControl)=(1u<<24)|tpr;
     stock_fevt_exit(&stock_fevt,vmcb);
@@ -134,8 +136,8 @@ static int check_met(void)
 {
     static const struct { UINT32 part; UINT64 event, flags; UINT32 shadow, tpr, met; } cases[]={
         { StockFevtLoop,0,0x202,0,0,1 },
-        { StockFevtInject,0,0x202,0,0,0 }, { StockFevtInject,SoftInt,0x202,0,0,1 },
-        { StockFevtStep,0,0x202,0,0,0 }, { StockFevtStep,0,0x302,0,0,1 }, { StockFevtStep,0x80000306,0x2,0,0,1 },
+        { StockFevtInject,0,0x202,0,0,0 }, { StockFevtInject,SoftInt,0x202,0,0,0 }, /* the guest may have run on */
+        { StockFevtStep,0,0x202,0,0,0 }, { StockFevtStep,0,0x302,0,0,1 }, { StockFevtStep,0x80000306,0x2,0,0,0 },
         { StockFevtShadow,0,0x202,0,0,0 }, { StockFevtShadow,0,0x2,0,0,1 }, { StockFevtShadow,0,0x202,1,0,1 },
         { StockFevtTpr,0,0x202,0,3,0 }, { StockFevtTpr,0,0x202,0,4,1 }, { StockFevtTpr,0,0x202,0,15,1 },
     };
@@ -150,13 +152,25 @@ static int check_met(void)
             CHECK(!"met");
         }
     }
-    /* cut by the forced exit, and the entry that repeats the event */
-    reset();
-    CHECK(advanced(call(StockFevtCallBegin,StockFevtInject,0)));
-    run(SoftInt,0x60,0x80000306,2,0,0);
-    CHECK(stock_fevt.cuts==1 && stock_fevt.met==1);
-    run(0,0x60,0,2,0,0);
-    CHECK(stock_fevt.cuts==1 && stock_fevt.met==2 && stock_fevt.forced==2);
+    for (UINT32 part=StockFevtInject;part<=StockFevtStep;++part) {
+        /* cut by the forced exit; the entry that repeats the event may run on */
+        reset();
+        CHECK(advanced(call(StockFevtCallBegin,part,0)));
+        run(SoftInt,0x60,0x80000306,2,0,0);
+        CHECK(stock_fevt.cuts==1 && stock_fevt.met==1);
+        run(0,0x60,0,2,0,0);
+        CHECK(stock_fevt.cuts==1 && stock_fevt.met==1 && stock_fevt.forced==2);
+        /* held back: only when the vector was requested, and only this entry */
+        for (vector_requested=0;vector_requested<2;++vector_requested) {
+            reset();
+            CHECK(advanced(call(StockFevtCallBegin,part,0)) && advanced(call(StockFevtCallStall,0,0)));
+            CHECK(run(SoftInt,0x60,0,2,0,0));
+            CHECK(stock_fevt.met==(UINT64)vector_requested && stock_fevt.held==(UINT64)vector_requested);
+            run(SoftInt,0x60,0,2,0,0);
+            CHECK(stock_fevt.met==(UINT64)vector_requested && stock_fevt.forced==2);
+        }
+        vector_requested=0;
+    }
     return 0;
 }
 

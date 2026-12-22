@@ -70,6 +70,7 @@ static void cut_int(UINT8 *vmcb, UINT64 *frame)
     FIELD(UINT64,ExitIntInfo)=SoftInt;
     harness_apic.spurious=1;
 }
+static void forced(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.spurious=1; }
 static void step(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)|=0x100; FIELD(UINT64,Rax)=0; }
 
 static int check_hold(void)
@@ -82,9 +83,9 @@ static int check_hold(void)
     const char *stop=run(script,5);
     CHECK(stop && !strcmp(stop,"FEXIT EVENTS COMPLETE") && harness_entries==5);
     CHECK(!entry[2].held && entry[3].held==1 && entry[4].held==1);
-    CHECK(strstr(harness_serial,"HV:FEVT:INJECT:NOTSHOWN:")); /* cut, but no event had been submitted at that entry */
-    CHECK(strstr(harness_serial,":FORCED=0000000000000001:MET=0000000000000000:HELD=0000000000000001:CUT=0000000000000001:"));
-    CHECK(strstr(harness_serial,"HV:FEVT:DONE:FAIL=0000000000000000:NOTSHOWN=0000000000000001\r\n"));
+    CHECK(strstr(harness_serial,"HV:FEVT:INJECT:PASS:"));
+    CHECK(strstr(harness_serial,":FORCED=0000000000000001:MET=0000000000000001:HELD=0000000000000001:CUT=0000000000000001:"));
+    CHECK(strstr(harness_serial,"HV:FEVT:DONE:FAIL=0000000000000000:NOTSHOWN=0000000000000000\r\n"));
 
     /* never requested: the wait ends behind the armed deadline and is not counted */
     CHECK(!cold());
@@ -93,11 +94,23 @@ static int check_hold(void)
     CHECK(entry[3].clock-board.start_clock>=TIMER_NS/100+STOCK_FEVT_HOLD_UNITS);
     CHECK(entry[3].clock-board.start_clock<TIMER_NS/100+STOCK_FEVT_HOLD_UNITS+1000);
 
+    /* an injected #UD (an unknown command) on a held entry that ends with 60h:
+     * met when the vector was requested before the entry, else not */
+    static const HarnessExit injected[]={ {0x81,0,0,3,begin_inject}, {0x81,0,0,3,stall}, {0x81,0,0,3,stranger},
+        {0x60,0,0,0,forced} };
+    for (UINT64 requested=0;requested<2;++requested) {
+        CHECK(!cold());
+        harness_apic.reg[HostIrr/16]=(UINT32)requested<<(StockFexitTimerVector&31);
+        run(injected,4);
+        CHECK((entry[3].eventinj&0x800007ffu)==0x80000306u);
+        CHECK(stock_fevt.forced==1 && stock_fevt.held==requested && stock_fevt.met==requested && !stock_fevt.cuts);
+    }
+
     /* a second forced exit on the entry that repeats the INT meets it */
     static const HarnessExit twice[]={ {0x81,0,0,3,begin_inject}, {0x60,0,0,0,cut_int}, {0x60,0,0,0,cut_int} };
     CHECK(!cold());
     run(twice,3);
-    CHECK(stock_fevt.forced==2 && stock_fevt.met==1 && stock_fevt.cuts==2 && !stock_fevt.held);
+    CHECK(stock_fevt.forced==2 && stock_fevt.met==2 && stock_fevt.cuts==2 && !stock_fevt.held);
 #if HV_FEXIT_EVENTS == 2
     CHECK(entry[3].rip==entry[2].rip+2);
 #else

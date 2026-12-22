@@ -1017,7 +1017,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
 #if HV_FEXIT_EVENTS
         if (stock_fevt_enter(&stock_fevt,vmcb)) { /* the guest asked to hold this entry back */
 #if HV_FORCED_EXIT
-            stock_fevt.held+=(UINT64)stock_fevt_hold(&cpu->fexit,board->start_clock);
+            stock_fevt_waited(&stock_fevt,stock_fevt_hold(&cpu->fexit,board->start_clock));
 #endif
         }
 #endif

@@ -34,9 +34,11 @@
  *     held back until the vector was requested>:CUT=<exits 60h that
  *     interrupted a delivery>:SH=<exits 60h in an interrupt shadow>
  *     [:FOUND=..:WANT=..]                           with FAIL only
- *   MET counts exits 60h of entries that had to deliver or repeat an event
- *   (INJECT, STEP), that found RFLAGS.TF (STEP), IF = 0 or a shadow (SHADOW),
- *   a V_TPR of the timer's class or above (TPR), and all of them (LOOP).
+ *   MET counts the exits 60h of held entries and those that interrupted a
+ *   delivery (INJECT, STEP), those that found RFLAGS.TF (STEP), IF = 0 or a
+ *   shadow (SHADOW), a V_TPR of the timer's class or above (TPR), and all of
+ *   them (LOOP). An entry that only carried an event does not count: the guest
+ *   may have run on for long behind it.
  *   NOTSHOWN: the guest found nothing wrong, but MET is 0, so the part shows
  *   nothing about forced exits.
  *   Reasons: LOST a tick did not come, EXTRA more ticks than armed, INSIDE a
@@ -80,6 +82,7 @@ typedef struct {
     UINT32 part;         /**< the part that runs; 0 between parts */
     UINT32 completing;   /**< the entry in progress has an event to deliver or repeat */
     UINT32 cut;          /**< the last exit interrupted a delivery */
+    UINT32 waited;       /**< the entry in progress was held back until the vector was requested */
     UINT64 hold;         /**< hold back the entry with the n-th event from now; 0 = none */
     UINT64 forced, met, held, cuts, shadows; /**< of this part, as in the lines */
     UINT32 failed, unshown;
@@ -111,15 +114,23 @@ static inline int stock_fevt_hold(const StockFexit *f, UINT64 epoch)
 /** Directly before VMRUN, after the per-entry gate and, in a forced-exit
  * image, after the timer has been armed.
  * @return 1 when this entry is one the guest asked to hold back: the caller
- * then calls stock_fevt_hold() and counts it. */
+ * then calls stock_fevt_hold() and hands its result to stock_fevt_waited(). */
 static inline int stock_fevt_enter(StockFevt *p, UINT8 *vmcb)
 {
+    p->waited = 0;
     p->completing = p->part && (p->cut || (FIELD(UINT64, 0xa8) & (1u << 31)));
 #if HV_FEXIT_EVENTS == 2
     if (p->part == StockFevtStep && (FIELD(UINT64, 0xa8) & 0x800007ffu) == 0x80000301u && ++p->planted == 20)
         FIELD(UINT64, 0xa8) = 0;
 #endif
     return p->completing && p->hold && !--p->hold;
+}
+
+/** The entry in progress was held back; `requested`: until its vector was. */
+static inline void stock_fevt_waited(StockFevt *p, int requested)
+{
+    p->waited = requested != 0;
+    p->held += p->waited;
 }
 
 /** Directly after #VMEXIT, before the event layer looks at the VMCB. */
@@ -140,8 +151,8 @@ static inline void stock_fevt_exit(StockFevt *p, UINT8 *vmcb)
     p->cuts += p->cut;
     p->shadows += shadow;
     switch (p->part) {
-    case StockFevtInject: p->met += p->completing; break;
-    case StockFevtStep:   p->met += p->completing || (flags & 0x100u); break;
+    case StockFevtInject: p->met += p->waited || p->cut; break;
+    case StockFevtStep:   p->met += p->waited || p->cut || (flags & 0x100u); break;
     case StockFevtShadow: p->met += shadow || !(flags & 0x200u); break;
     case StockFevtTpr:    p->met += (FIELD(UINT32, IntControl) & 0xfu) >= (StockFevtTimerVector >> 4); break;
     default:              ++p->met;
