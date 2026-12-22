@@ -8,8 +8,12 @@
 #ifndef HV_STOCK_IOAPIC_H
 #define HV_STOCK_IOAPIC_H
 #include <stdint.h>
+/** Register state; all zero is the cold state. `id` is the ID register's
+ * content once the guest has written it, which `id_written` records: every
+ * value of `id`, 0 included, can have been written. */
 typedef struct {
     uint32_t id, regsel;
+    uint32_t id_written;
     uint32_t redir[48];
 } StockIoapic;
 
@@ -42,9 +46,11 @@ static inline uint8_t stock_ioapic_id(unsigned n) { return (uint8_t)n; }
 
 /** One decoded 32-bit access to IOREGSEL (offset 0) or IOWIN (offset 10h).
  * @param vcpus the board's vCPU count (StockPeiPorts.vcpus): the ID register
- *              reads stock_ioapic_id(vcpus) while `id` is 0: before a guest
- *              write, and also after a write of 0, which this model does not
- *              yet tell apart.
+ *              reads stock_ioapic_id(vcpus) until the guest writes it, and
+ *              afterwards exactly the last value written. A written 0 reads 0,
+ *              on a one-vCPU board too: the register is read/write (82093AA
+ *              p. 9) and the operating system may assign the ID itself (MPS
+ *              p. 33).
  * @return One on completion, zero without changing the operand or the model
  *         (another offset, width or register). */
 static inline int stock_ioapic_mmio(StockIoapic *io, unsigned vcpus, uint64_t gpa, unsigned width,
@@ -60,7 +66,7 @@ static inline int stock_ioapic_mmio(StockIoapic *io, unsigned vcpus, uint64_t gp
     uint32_t reg=io->regsel;
     if (input) {
         uint32_t v=0;
-        if (reg==0) v=io->id ? io->id : (uint32_t)stock_ioapic_id(vcpus)<<24;
+        if (reg==0) v=io->id_written ? io->id : (uint32_t)stock_ioapic_id(vcpus)<<24;
         else if (reg==1) v=0x00170011u; /* version 0x11, 24 redirection entries */
         else if (reg==2) v=0;
         else if (reg>=0x10 && reg<0x10+48) v=io->redir[reg-0x10];
@@ -68,7 +74,7 @@ static inline int stock_ioapic_mmio(StockIoapic *io, unsigned vcpus, uint64_t gp
         *value=v;
     } else {
         uint32_t v=*value;
-        if (reg==0) io->id=v;
+        if (reg==0) { io->id=v; io->id_written=1; }
         else if (reg==1 || reg==2) { /* read-only: ignore writes */ }
         else if (reg>=0x10 && reg<0x10+48) io->redir[reg-0x10]=v;
         else return 0;

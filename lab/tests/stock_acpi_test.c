@@ -347,18 +347,19 @@ int main(void)
     }
     CHECK(stock_acpi_blob_len==10116 && sizeof stock_acpi_blob==10116);
 
-    /* The ID register before any write, and what a write leaves in it: another
-     * ID, the default itself and 0, each on a board that was never written. A
-     * written 0 reads as the unwritten register does. */
+    /* The ID register before any write, and what a write leaves in it, on a
+     * board that was never written: 0 as the first write, another ID, the
+     * default itself and 0 again each read back as written. */
     static const struct { unsigned n; uint32_t id; } cold_id[]={
         {1,0x01000000u},{2,0x02000000u},{15,0x0f000000u},{16,0x10000000u},{254,0xfe000000u}};
     for (unsigned i=0;i<sizeof(cold_id)/sizeof(cold_id[0]);++i) {
         StockPeiPorts fresh=STOCK_PEI_COLD(&ram);
         fresh.vcpus=(uint16_t)cold_id[i].n;
         CHECK(ioapic_id_reads(&fresh,cold_id[i].id));
+        CHECK(ioapic_id_write(&fresh,0) && ioapic_id_reads(&fresh,0));
         CHECK(ioapic_id_write(&fresh,0x0a000000u) && ioapic_id_reads(&fresh,0x0a000000u));
         CHECK(ioapic_id_write(&fresh,cold_id[i].id) && ioapic_id_reads(&fresh,cold_id[i].id));
-        CHECK(ioapic_id_write(&fresh,0) && ioapic_id_reads(&fresh,cold_id[i].id));
+        CHECK(ioapic_id_write(&fresh,0) && ioapic_id_reads(&fresh,0));
     }
 
     /* A count outside 1..254 is refused, writes nothing and leaves no file of
