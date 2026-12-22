@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[283 · First boots of the forced exit](trials/283.md) — draft #489 at `ab4b202`.** Four declared boots end as declared: with the build word `+forced-exit` the guest's timer handler runs in a loop without exits, on both boots, and without the word it does not. With the guest's timer masked no exit is forced. Not shown: Windows with the word, and a forced exit during the delivery of an event.
+
 **[282 · Boots of two fixes for what a guest program can do with `CPUID`](trials/282.md) — drafts #485 at `c1a5e0e` and #486 at `36045bc`.** Sixteen declared boots, six of them Windows, end as declared; the host was not kept as quiet as declared during several of the Windows boots. A single-stepped `CPUID`, `RDTSC` and `IN` each give one `#DB`, a `CPUID` after `MOV SS` completes, and leaf `80000001h` `EDX` repeats the nine flags it lacked. The two boards without the fixes fail by name. Not shown: that Windows ran one of the changed paths.
 
 **[281 · Boots of the TSC offset probe](trials/281.md) — draft #483 at `b4825ec`.** Twelve declared boots, two rounds of six, end as declared: on the bench a cleared RDTSC intercept is honoured, the TSC offset is applied and the four processors' readings agree. The guest's timer handler did not run in a loop without exits. Not shown: a TSC ratio of exactly 1, `RDTSCP` and MSR 10h.
