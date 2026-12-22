@@ -40,7 +40,8 @@ option casemap:none
 ;   8 SPIN      "spin and touch": vCPU 1 runs a loop that cannot exit while
 ;               vCPU 0 makes the first fetch from a page. vCPU 1 holds the
 ;               patterns of part 7 in its registers across that loop, so the
-;               exit of the board's kick is checked as well.
+;               exit of the board's kick is checked as well, and that the
+;               kick reached vCPU 1 as no NMI.
 ; The guest stops at the first part that fails.
 ;
 ; SMP_FIXTURE_ABSENT (ml64 /DSMP_FIXTURE_ABSENT, the image
@@ -258,6 +259,7 @@ CMD_CLOCK     EQU 6            ; take the odd turns of the token
 CMD_REGS      EQU 7            ; part 7
 CMD_SPIN      EQU 8            ; part 8
 CMD_HALT      EQU 9            ; CLI; HLT for good
+SF_CASE_DE    EQU 18           ; the DE case of part 7
 SF_CASE_SPIN  EQU 21           ; the register case of part 8, after part 7's
 SF_ROUNDS     EQU 256          ; reads of each vCPU in part 6
 
@@ -541,6 +543,8 @@ ENDIF
     call sf_delay               ; time for a second delivery to show
     sf_want <qword ptr [SFA1+A_HITS]>, 1, sf_p_msg, sf_c_to1
     sf_want <qword ptr [SFA0+A_HITS+8]>, 1, sf_p_msg, sf_c_to0
+    sf_want <qword ptr [SFA0+A_HITS]>, 0, sf_p_msg, sf_c_to1    ; the senders'
+    sf_want <qword ptr [SFA1+A_HITS+8]>, 0, sf_p_msg, sf_c_to0  ; own counts
     sf_want <qword ptr [SFA0+A_HITS+16]>, 1, sf_p_msg, sf_c_self
     sf_want <qword ptr [SFA1+A_HITS+16]>, 0, sf_p_msg, sf_c_self
     sf_want <qword ptr [SFA1+A_HITS+24]>, 1, sf_p_msg, sf_c_others
@@ -752,6 +756,8 @@ sf_ready:
     sf_fail sf_p_spin, sf_c_kick, <qword ptr [SFM+M_AP_GOT]>, <qword ptr [SFM+M_AP_WANT]>
 sf_spin_kept:
     sf_want <qword ptr [SFM+M_OUT]>, 1, sf_p_spin, sf_c_out
+    ; the three NMIs of parts 3 and 4: the board's kick is none
+    sf_want <qword ptr [SFA1+A_NMI]>, 3, sf_p_spin, sf_c_nmicount
     sf_say sf_t_spin
 
     ; ---- Verdict: vCPU 1 halts, then the last line, then vCPU 0 halts ----
@@ -1059,7 +1065,7 @@ sf_regs_pass:
     call sf_pattern
     sf_input 1, 0               ; the divisor
     mov qword ptr gs:[A_UDSKIP], 2
-    sf_case 18, sf_stub_de, 0
+    sf_case SF_CASE_DE, sf_stub_de, 0
     ; the own timer ends the HLT; its handler preserves every register
     mov ebx, SF_APIC
     sf_apic SF_R_TDCR, 0Bh
@@ -1200,7 +1206,7 @@ sf_regs_xmm:
     cmp qword ptr gs:[A_UDSKIP], 0
     jne short sf_regs_noud
     ret
-sf_regs_noud:                   ; the instruction raised no #UD
+sf_regs_noud:                   ; the case's #UD or #DE did not arrive
     mov eax, 1
     xor ecx, ecx
 ; In: RAX = the value found, RCX = the value that was loaded, GS:[A_KIND] =
@@ -1316,8 +1322,13 @@ sf_stub_store:
     sf_touch_here
 
 ; #UD and #DE: expected once per armed case of part 7; the handler steps over
-; the instruction. Preserves every register.
-sf_ud:
+; the instruction and clears the word. Each vector has its own gate. A #UD in
+; the DE case (a #DE injected as #UD) is stepped over but leaves the word set,
+; so that the case fails; a #DE in any other case traps. Both preserve every
+; register.
+sf_de:
+    cmp qword ptr gs:[A_KIND], SF_CASE_DE
+    jne sf_trap
     cmp qword ptr gs:[A_UDSKIP], 0
     je sf_trap
     push rax
@@ -1325,6 +1336,18 @@ sf_ud:
     add qword ptr [rsp+8], rax
     mov qword ptr gs:[A_UDSKIP], 0
     pop rax
+    iretq
+sf_ud:
+    cmp qword ptr gs:[A_UDSKIP], 0
+    je sf_trap
+    push rax
+    mov rax, gs:[A_UDSKIP]
+    add qword ptr [rsp+8], rax
+    pop rax
+    cmp qword ptr gs:[A_KIND], SF_CASE_DE
+    je short sf_ud_kept
+    mov qword ptr gs:[A_UDSKIP], 0
+sf_ud_kept:
     iretq
     sf_touch_here
 
@@ -1662,7 +1685,7 @@ ENDIF
 ; of its own.
     ALIGN 4
 SfGates LABEL DWORD
-    dd 0,               sf_ud - SfStart
+    dd 0,               sf_de - SfStart
     dd 2,               sf_nmi - SfStart
     dd 6,               sf_ud - SfStart
     dd SF_VEC_BASE,     sf_irq_0 - SfStart

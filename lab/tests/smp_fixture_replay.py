@@ -382,6 +382,8 @@ class Board:
                 for other in self.vcpus[:2]:        # the table change kicks
                     if other is not v and other.life == 'running' and other.m and not other.halted:
                         self.exit(other, 'kick-spin' if spinning else 'kick')
+                        if spinning and 'kick-nmi' in self.faults:
+                            other.nmi = True    # the kick reaches the guest
         if v.iret:
             v.iret, v.blocked = False, False
         if self.quantum <= 0 or v.life != 'running' or v.vector is not None:
@@ -445,6 +447,10 @@ class Board:
             kind, vector = FAULTING[code]
             if vector == 0 and m.reg_read(x.UC_X86_REG_ECX):
                 raise Stop('DIV by a nonzero ECX')
+            if vector == 0 and 'de-as-ud' in self.faults:
+                vector = 6
+            elif vector == 6 and 'ud-as-de' in self.faults:
+                vector = 0
             self.exit(v, kind)
             self.deliver(v, vector, rip)
             return
@@ -651,6 +657,8 @@ class Board:
         if kind in (0, 1):
             if 'lose:%x' % vector in self.faults:
                 return
+            if 'echo:%x' % vector in self.faults and source not in accepting:
+                accepting = accepting + [source]    # the sender takes it too
             for v in accepting:
                 v.apic.irr.add(vector)
         elif kind == 4:
@@ -879,6 +887,20 @@ class Replay(unittest.TestCase):
 
     def test_same_apic_id(self):
         self.fails('same-id', 'IDENTITY', 'VCPU1-APICID')
+
+    def test_fixed_message_also_in_the_sender(self):
+        self.fails('echo:50', 'MESSAGES', 'FIXED-TO-VCPU1')
+        self.fails('echo:51', 'MESSAGES', 'FIXED-TO-VCPU0')
+
+    def test_kick_delivered_as_nmi(self):
+        self.fails('kick-nmi', 'SPIN', 'NMI-COUNT')
+
+    def test_divide_error_injected_as_invalid_opcode(self):
+        self.fails('de-as-ud', 'REGS', 'DE')
+
+    def test_invalid_opcode_injected_as_divide_error(self):
+        lines = board(faults=['ud-as-de']).lines()
+        self.assertTrue(lines[-2].startswith('SMP:FIXTURE:FAIL:TRAP:S0='), lines)
 
     def test_wrong_lowest_priority_winner(self):
         self.fails('lowest-highest', 'MESSAGES', 'LOWEST-WINNER-VCPU1')
