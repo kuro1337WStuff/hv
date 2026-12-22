@@ -7,7 +7,11 @@ forced exits, held entries, armed stack pages, single steps, interrupt shadows
 and the task priority. It proves what the guest reports for a given behavior
 of board and processor, not how either of them behaves.
 
-  - honest board: every part passes, and forced exits meet what it is about;
+  - honest board: the guest finds nothing wrong in any part;
+  - the same when the processor runs on behind an entry although the interrupt
+    is requested (LATE). INJECT and STEP count as shown only where a forced exit
+    came directly behind an event, cut its delivery or found TF set, and the
+    held entries of STEP's DR6 passes end as in journal trial 291;
   - board without the forced exit: every part ends with LOST at its first tick;
   - one defect at a time: exactly the part it belongs to fails, by name;
   - the five defects of the negative image together: each part fails by its own name.
@@ -17,6 +21,7 @@ Time is the model's own: OUTSIDE ns per instruction, HANDLER ns in a handler.
 Needs unicorn, and ml64 on PATH or a current build/fexit_guest_test.obj.
 Run from the checkout root: python -B lab/tests/fexit_guest_test.py
 """
+import collections
 import pathlib
 import re
 import struct
@@ -38,18 +43,22 @@ P_STACK, P_CODE = 6, 20            # event_fixture.h EF_P_STACK, EF_P_CODE (chec
 TSS = BLOCK + (P_CODE - 1) * PAGE
 CODE = BLOCK + P_CODE * PAGE
 STACK_TOP = BLOCK + (P_STACK + 1) * PAGE
-BEGIN, STALL, END, DONE, TRAP = 1, 2, 3, 4, 5
-LOOP, INJECT, STEP, SHADOW, TPR = 1, 2, 3, 4, 5
+BEGIN, NEXT, END, DONE, TRAP = 1, 2, 3, 4, 5
+LOOP, INJECT, STEP, CLI, SHADOW, TPR = PARTS = range(1, 7)
 PASS, LOST, EXTRA, INSIDE, EARLY, EVENT, RIP, RSP, ERROR, CR2, DR6 = range(11)
 IF, TF = 0x200, 0x100
 OUTSIDE, HANDLER = 5000, 500
 BOUND, SPIN = 3000, 40
+DR6_PASS, WAIT, QUIET = range(3)   # kinds of a STEP pass
+CUT = 'cut'                        # the interrupt ends the delivery of the event itself
 
 
 class Guest:
-    """One run. `forced`: the board has the forced exit. `defects`: names used below."""
+    """One run. `forced`: the board has the forced exit. `defects`: names used below.
+    `behind`, `plain`: instructions the processor still runs after an entry with and without an injected event
+    before it takes an interrupt that was requested at that entry; `behind` may be CUT."""
 
-    def __init__(self, text, names, forced=True, defects=()):
+    def __init__(self, text, names, forced=True, defects=(), behind=0, plain=0):
         self.at = {name: CODE + value - names['FxStart'] for name, value in names.items()}
         self.gates = gates_of(text, names)
         self.forced, self.defects = forced, defects
@@ -58,9 +67,15 @@ class Guest:
         self.cr8, self.cr2, self.dr6 = 0, 0, 0xffff0ff0
         self.tf = self.trap = self.shadow = False
         self.armed, self.used = set(), set()
+        self.behind, self.plain = behind, plain
+        self.requested = self.held = False                 # the board's own timer; the entry in progress was held back
+        self.left = self.handler = self.kind = self.low = self.high = 0
+        self.ended = collections.Counter()                 # (part, kind, exit that ended a held entry)
+        self.n = collections.Counter()                     # (part, kind, count of fexit_fixture.h)
+        self.stale = collections.Counter()
+        self.entered, self.to_dr6 = 0, set()               # instructions of the #DB handler before it reads DR6
         self.hold = self.part = self.count = 0
         self.seen = {}                                     # defect counters
-        self.met = dict.fromkeys(range(6), 0)
         self.ticks_before = {True: 0, False: 0}            # INJECT, moving events: was their tick taken before them?
         self.reports, self.calls = {}, []
         uc = self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
@@ -98,25 +113,62 @@ class Guest:
         return self.edge and self.now + ahead >= self.deadline
 
     def sample(self):
-        """An exit: the board reads its clock and raises the timer's edge if it is due."""
+        """An exit that is not forced, and the entry behind it."""
+        self.end_held('other')
+        self.left = self.plain
+        self.clock()
+
+    def end_held(self, code):
+        if self.held:
+            self.ended[self.part, self.kind, code] += 1
+        self.held = False
+
+    def clock(self):
+        """The board reads its clock and raises the timer's edge if it is due."""
         if self.due():
             self.edge = False
             if self.part == LOOP and self.nth('lost tick', 4):
                 return
             self.irr = 2 if self.part == LOOP and self.nth('double tick', 4) else 1
 
-    def force(self, met):
-        """The board's own timer ends the guest."""
-        self.met[self.part] += bool(met)
-        self.sample()
+    def add(self, name, yes=True):
+        self.n[self.part, self.kind, name] += bool(yes)
 
-    def complete(self):
-        """An entry that delivers or repeats an event, held back when the guest asked for it."""
+    def total(self, part, name):
+        return sum(n for (p, _, what), n in self.n.items() if (p, what) == (part, name))
+
+    def shown(self, part):
+        """stock_fevt_shown() of fexit_fixture.h: False is a NOTSHOWN."""
+        names = {INJECT: ('AT', 'CUT'), STEP: ('AT', 'CUT', 'TF')}.get(part, ('MET',))
+        return any(self.total(part, name) for name in names)
+
+    def force(self, shadowed=False, cut=False):
+        """The board's own timer ends the guest. `cut`: during the delivery of an event."""
+        rip = self.reg(UC_X86_REG_RIP)
+        there, closed = self.low <= rip <= self.high, not self.reg(UC_X86_REG_EFLAGS) & IF
+        self.add('FORCED')
+        self.add('MET', {LOOP: there, INJECT: self.held or cut, STEP: self.held or cut or self.tf, CLI: there and closed,
+                         SHADOW: shadowed, TPR: there and self.cr8 >= 4}.get(self.part))
+        self.add('CUT', cut)
+        self.add('SH', shadowed)
+        self.add('AT', self.held and not cut and rip == self.handler)
+        self.add('TF', self.tf)
+        self.stale[self.part] += not self.edge
+        self.end_held('60h')
+        self.requested = False
+        self.clock()
+
+    def complete(self, injected):
+        """An entry that injects an event or repeats its instruction, held back when the guest asked for it."""
+        self.left = self.behind if injected else self.plain
         if self.hold:
             self.hold -= 1
             if not self.hold and self.forced and self.edge:
                 self.now = max(self.now, self.deadline)
-                self.force(self.part in (INJECT, STEP))
+                self.requested = self.held = True
+                self.add('HELD')
+        if self.requested and self.left == CUT:
+            self.force(cut=True)
 
     def apic_store(self, uc, access, address, size, value, data):
         assert size == 4, 'the board decodes a 32-bit store'
@@ -143,11 +195,13 @@ class Guest:
         self.calls.append((command, rcx))
         if command == BEGIN:
             assert not self.part
-            self.part = rcx
+            self.part, self.kind = rcx, 0
+            self.low, self.high = self.reg(UC_X86_REG_RDX), self.reg(UC_X86_REG_R8)
             self.reg(UC_X86_REG_RDX, BOUND)
             self.reg(UC_X86_REG_R8, SPIN)
-        elif command == STALL:
-            self.hold = rcx + 1
+        elif command == NEXT:
+            assert rcx < {INJECT: 4, STEP: 3, SHADOW: 2}[self.part], 'the board knows this kind'
+            self.kind, self.hold, self.handler = rcx, self.reg(UC_X86_REG_RDX), self.reg(UC_X86_REG_R8)
         elif command == END:
             assert rcx == self.part
             self.reports[rcx] = tuple(self.reg(r) for r in (UC_X86_REG_RDI, UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_R10,
@@ -173,6 +227,8 @@ class Guest:
         self.reg(UC_X86_REG_EFLAGS, flags & ~(IF | TF))
         self.tf = False
         self.reg(UC_X86_REG_RIP, CODE + offset)
+        if vector == 1:
+            self.entered = self.count
 
     def stack_page(self, vector):
         top = self.quad(TSS + 0x24) if self.gates.get(vector, self.gates[None])[1] else self.reg(UC_X86_REG_RSP) & ~15
@@ -187,7 +243,7 @@ class Guest:
             if vector == 0x41 and self.nth('skipped INT', 2):
                 self.reg(UC_X86_REG_RIP, address + length)
                 return
-            self.complete()
+            self.complete(False)
             self.reg(UC_X86_REG_RIP, address)
         else:
             self.event_order()
@@ -204,7 +260,7 @@ class Guest:
         self.event_order()
         self.armed.discard(self.stack_page(vector))
         self.sample()
-        self.complete()
+        self.complete(True)
         if vector == 14 and self.nth('wrong error code', 3):
             error = 0
         if vector == 14 and self.nth('wrong CR2', 3):
@@ -219,6 +275,8 @@ class Guest:
         if self.uc.mem_read(self.reg(UC_X86_REG_RIP), 1) and self.in_handler(self.reg(UC_X86_REG_RIP)) and closed:
             return False                                   # the defects are about the parts, not the handlers
         blocked = [name[why] for why, holds in (('IF', closed), ('shadow', shadowed), ('TPR', self.cr8 >= 4)) if holds]
+        if shadowed and self.part != SHADOW:               # as the negative image: the STI behind the CLI stretch is intact
+            return False
         return all(why in self.defects for why in blocked)
 
     def in_handler(self, address):
@@ -226,21 +284,29 @@ class Guest:
 
     def instruction(self, uc, address, size, data):
         self.count += 1
-        assert self.count < 600000, 'the guest does not end'
+        assert self.count < 2000000, 'the guest does not end'
         self.now += HANDLER if self.in_handler(address) else OUTSIDE
         shadowed, self.shadow = self.shadow, False
         if self.trap:
             self.trap = False
-            self.dr6 |= 0 if self.nth('no DR6.BS', 9) else 0x4000
+            quiet = self.kind == QUIET and 'no DR6.BS in QUIET' in self.defects
+            self.dr6 |= 0 if quiet or self.nth('no DR6.BS', 9) else 0x4000
             self.sample()
-            self.complete()
+            self.complete(True)
             if not self.nth('lost step', 20):
                 self.deliver(1, address)
                 return
         flags = self.reg(UC_X86_REG_EFLAGS)
-        if self.forced and self.due():
-            self.force({LOOP: True, STEP: self.tf, SHADOW: shadowed or not flags & IF, TPR: self.cr8 >= 4}.get(self.part))
+        if self.requested:
+            if self.left:
+                self.left -= 1
+            else:
+                self.force(shadowed)
+        elif self.forced and self.due():
+            self.force(shadowed)
         if self.interruptible(shadowed):
+            if self.requested and not self.plain:          # the entry behind the window: physical first (p. 1019)
+                self.force(shadowed)
             self.irr -= 1
             self.isr = 1
             self.deliver(0x42, address)
@@ -300,6 +366,8 @@ class Guest:
             self.reg(UC_X86_REG_RAX, self.cr2)
             after = 3
         elif raw[:3] == b'\x0f\x21\xf1':                       # MOV RCX, DR6
+            if self.kind == DR6_PASS and self.in_handler(address):
+                self.to_dr6.add(self.count - self.entered - 1)
             self.sample()
             self.reg(UC_X86_REG_RCX, self.dr6)
             after = 3
@@ -320,7 +388,7 @@ class Guest:
         return self
 
     def reasons(self):
-        return [self.reports[part][0] for part in range(1, 6)]
+        return [self.reports[part][0] for part in PARTS]
 
 
 def gates_of(text, names):
@@ -348,6 +416,8 @@ def check_sources(text, names):
     order = re.search(r'why\[\] = \{(.*?)\}', header, re.S).group(1)
     assert re.findall(r'":(?:FAIL:)?(\w+)"', order) == ['PASS', 'LOST', 'EXTRA', 'INSIDE', 'EARLY', 'EVENT', 'RIP', 'RSP',
                                                         'ERROR', 'CR2', 'DR6'], 'the reasons are numbered alike'
+    parts = re.search(r'part\[\] = \{(.*?)\}', header, re.S).group(1)
+    assert re.findall(r'"(\w+)"', parts) == ['LOOP', 'INJECT', 'STEP', 'CLI', 'SHADOW', 'TPR'], 'and the parts'
 
 
 # Defect -> (the part that must fail, its reason).
@@ -362,24 +432,60 @@ DEFECTS = {
     'wrong CR2': (INJECT, CR2),
     'lost step': (STEP, RIP),
     'no DR6.BS': (STEP, DR6),
-    'ignored IF': (SHADOW, INSIDE),
+    'no DR6.BS in QUIET': (STEP, DR6),
+    'ignored IF': (CLI, INSIDE),
     'ignored shadow': (SHADOW, INSIDE),
     'ignored TPR': (TPR, INSIDE),
 }
 # What HV_FEXIT_EVENTS = 2 plants (fexit_fixture.h), one per part.
-NEGATIVE = ('lost tick', 'skipped INT', 'lost step', 'ignored IF', 'ignored TPR')
-# ticks armed, ticks taken, events taken of a part that passes
-PASSED = {LOOP: (64, 64, 0), INJECT: (128, 128, 128), STEP: (48, 48, 48 * 14), SHADOW: (96, 96, 0), TPR: (32, 32, 0)}
+NEGATIVE = ('lost tick', 'skipped INT', 'lost step', 'ignored IF', 'ignored shadow', 'ignored TPR')
+# ticks armed, ticks taken, events taken of a part in which the guest finds nothing wrong
+PASSED = {LOOP: (64, 64, 0), INJECT: (128, 128, 128), STEP: (48, 48, 48 * 14), CLI: (32, 32, 0), SHADOW: (64, 64, 0),
+          TPR: (32, 32, 0)}
+# (behind, plain) of Guest: is INJECT, is STEP shown? At once; one instruction late; as late as the boots of trial 291
+# allow, whether every entry is late or only one with an event; and an interrupt that ends the delivery.
+LATE = {(0, 0): (True, True), (1, 0): (False, False), (24, 24): (False, False), (5000, 0): (False, True),
+        (CUT, 0): (True, True)}
+
+
+def honest_run(text, names, behind=0, plain=0):
+    """A run on a board without a defect."""
+    guest = Guest(text, names, behind=behind, plain=plain).run()
+    late = f'behind {behind}, plain {plain}'
+    assert guest.calls[-1][0] == DONE, (late, guest.calls[-3:])
+    for part, counts in PASSED.items():
+        assert guest.reports[part] == (PASS, *counts, 0, 0), (late, part, guest.reports[part])
+    held = {part: {kind: {code: n for (p, k, code), n in guest.ended.items() if (p, k) == (part, kind)}
+                   for kind in range(kinds)} for part, kinds in ((INJECT, 4), (STEP, 3))}
+    print(late)
+    for part in PASSED:
+        print(f'  part {part} shown {guest.shown(part)}', {name: guest.total(part, name) for name in
+              ('FORCED', 'MET', 'HELD', 'CUT', 'SH', 'AT', 'TF')}, 'STALE', guest.stale[part], held.get(part, ''))
+    for part, met in ((LOOP, 64), (CLI, 32), (TPR, 32)):
+        assert guest.total(part, 'MET') == met, f'{late}: one forced exit per tick in the stretch of part {part}'
+    assert all(ended == {'60h': 16} for ended in held[INJECT].values()), f'{late}: nothing else exits in INJECT'
+    assert held[STEP][WAIT] == {'60h': 16}, f'{late}: nor in the held handler of a WAIT pass'
+    assert guest.to_dr6 == {21, 22}, f'the control is not the handler of trial 291: {guest.to_dr6}'
+    return guest, held[STEP]
+
+
+def check_late(text, names):
+    runs = {}
+    for late, shown in LATE.items():
+        guest, step = runs[late] = honest_run(text, names, *late)
+        assert (guest.shown(INJECT), guest.shown(STEP)) == shown, late
+        at = (guest.total(INJECT, 'AT'), guest.total(STEP, 'AT'))
+        assert at == ((32, 48) if late == (0, 0) else (0, 0)), (late, at, 'AT: the first instruction only')
+        assert step[DR6_PASS] == ({'other': 16} if late[0] in (24, 5000) else {'60h': 16}), (late, step)
+    assert all(runs[late][0].stale[STEP] >= 16 for late in ((24, 24), (5000, 0))), 'as in trial 291'
+    late = runs[5000, 0][0]
+    assert late.n[STEP, QUIET, 'TF'] == late.total(STEP, 'TF') >= 8, 'only QUIET brings trap flag and forced exit together'
+    return runs[0, 0][0]
 
 
 def check(text, names):
     check_sources(text, names)
-    honest = Guest(text, names).run()
-    assert honest.calls[-1][0] == DONE, honest.calls[-3:]
-    for part, counts in PASSED.items():
-        assert honest.reports[part] == (PASS, *counts, 0, 0), (part, honest.reports[part])
-        assert honest.met[part], f'no forced exit met part {part}'
-    print('forced exits that met their part:', {part: honest.met[part] for part in PASSED})
+    honest = check_late(text, names)
     print('INJECT moving events before and behind their tick:', honest.ticks_before[False], honest.ticks_before[True])
     assert min(honest.ticks_before.values()) >= 8, 'the moving events must fall on both sides of the tick'
 
@@ -390,7 +496,7 @@ def check(text, names):
 
     for defect, (part, reason) in DEFECTS.items():
         guest = Guest(text, names, defects=(defect,)).run()
-        wanted = [reason if p == part else PASS for p in range(1, 6)]
+        wanted = [reason if p == part else PASS for p in PARTS]
         assert guest.reasons() == wanted, (defect, guest.reasons(), guest.reports)
         print(f'{defect}: {guest.reports[part]}')
 

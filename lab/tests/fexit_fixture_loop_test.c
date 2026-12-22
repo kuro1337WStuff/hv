@@ -28,13 +28,14 @@ static StockBoard board;
 static StockCpu cpu;
 static StockVcpu vcpu;
 
+#define ALL(what) stock_fevt.n[StockFevtAll][StockFevtCnt##what]
 static struct { UINT64 rip, flags, eventinj, intctl, held, clock; } entry[32];
 static void seen(unsigned n)
 {
     UINT8 *vmcb=vcpu.vmcb;
     if (n>=32) return;
     entry[n].rip=FIELD(UINT64,Rip); entry[n].flags=FIELD(UINT64,Flags); entry[n].eventinj=FIELD(UINT64,EventInj);
-    entry[n].intctl=FIELD(UINT64,IntControl); entry[n].held=stock_fevt.held; entry[n].clock=harness_clock;
+    entry[n].intctl=FIELD(UINT64,IntControl); entry[n].held=ALL(Held); entry[n].clock=harness_clock;
 }
 
 /** A cold board whose guest has armed its one-shot (vector 42h, TIMER_NS). */
@@ -57,9 +58,20 @@ static void command(UINT8 *vmcb, UINT64 *frame, UINT64 rax, UINT64 rcx)
 {
     *stock_cpu_gpr(vmcb,frame,0)=rax; *stock_cpu_gpr(vmcb,frame,1)=rcx; *stock_cpu_gpr(vmcb,frame,7)=0;
 }
-static void begin_inject(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,StockFevtCallBegin,StockFevtInject); }
-static void begin_step(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,StockFevtCallBegin,StockFevtStep); }
-static void stall(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,StockFevtCallStall,0); }
+/* BEGIN with a stretch that holds every address. */
+static void begin(UINT8 *vmcb, UINT64 *frame, UINT64 part)
+{
+    command(vmcb,frame,StockFevtCallBegin,part);
+    *stock_cpu_gpr(vmcb,frame,2)=0; *stock_cpu_gpr(vmcb,frame,8)=~0ull;
+}
+static void begin_inject(UINT8 *vmcb, UINT64 *frame) { begin(vmcb,frame,StockFevtInject); }
+static void begin_step(UINT8 *vmcb, UINT64 *frame) { begin(vmcb,frame,StockFevtStep); }
+/* A pass of the first kind: hold back the entry with the next event. */
+static void stall(UINT8 *vmcb, UINT64 *frame)
+{
+    command(vmcb,frame,StockFevtCallPass,0);
+    *stock_cpu_gpr(vmcb,frame,2)=1; *stock_cpu_gpr(vmcb,frame,8)=0;
+}
 static void end_inject(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,StockFevtCallEnd,StockFevtInject); }
 static void done(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,StockFevtCallDone,0); }
 static void stranger(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,77,0); }
@@ -103,14 +115,14 @@ static int check_hold(void)
         harness_apic.reg[HostIrr/16]=(UINT32)requested<<(StockFexitTimerVector&31);
         run(injected,4);
         CHECK((entry[3].eventinj&0x800007ffu)==0x80000306u);
-        CHECK(stock_fevt.forced==1 && stock_fevt.held==requested && stock_fevt.met==requested && !stock_fevt.cuts);
+        CHECK(ALL(Forced)==1 && ALL(Held)==requested && ALL(Met)==requested && !ALL(Cut));
     }
 
     /* a second forced exit on the entry that repeats the INT meets it */
     static const HarnessExit twice[]={ {0x81,0,0,3,begin_inject}, {0x60,0,0,0,cut_int}, {0x60,0,0,0,cut_int} };
     CHECK(!cold());
     run(twice,3);
-    CHECK(stock_fevt.forced==2 && stock_fevt.met==2 && stock_fevt.cuts==2 && !stock_fevt.held);
+    CHECK(ALL(Forced)==2 && ALL(Met)==2 && ALL(Cut)==2 && !ALL(Held));
 #if HV_FEXIT_EVENTS == 2
     CHECK(entry[3].rip==entry[2].rip+2);
 #else
@@ -138,24 +150,54 @@ static int check_steps(void)
     return 0;
 }
 
-/* The guest's timer is due at a forced exit with IF = 0, or under a raised TPR. */
+/* STEP as journal trial 291 reported it: the entry that injects the #DB is held
+ * until the vector is requested, the handler's read of DR6 exits first, and the
+ * interrupt ends the entry behind that. The read's clock sample has raised the
+ * guest's tick and left nothing armed, so the interrupt counts as stale. */
+static void read_dr6(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT64,Flags)&=~UINT64_C(0x300);
+    harness_clock=board.start_clock+TIMER_NS/100+50;
+}
+static void late(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.pending=1; }
+static void end_step(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,StockFevtCallEnd,StockFevtStep); }
+static int check_late_interrupt(void)
+{
+    static const HarnessExit script[]={ {0x81,0,0,3,begin_step}, {0x81,0,0,3,stall}, {0x72,0,0,2,step},
+        {0x26,1,0,3,read_dr6}, {0x60,0,0,0,late}, {0x81,0,0,3,end_step} };
+    CHECK(!cold());
+    harness_apic.reg[HostIrr/16]=1u<<(StockFexitTimerVector&31);
+    run(script,6);
+    CHECK(harness_entries==7 && entry[3].eventinj==StepDb && entry[4].held==1);
+    CHECK(ALL(Held)==1 && ALL(Forced)==1 && !ALL(Met) && !ALL(Cut));
+    CHECK(cpu.fexit.exits==1 && cpu.fexit.stale==1 && !cpu.fexit.samerip);
+    CHECK(strstr(harness_serial,"HV:FEVT:STEP:NOTSHOWN:"));
+    CHECK(strstr(harness_serial,"HV:FEVT:HELD:DR6:EVENT=0000000080000301:"));
+    CHECK(strstr(harness_serial,":EXIT=0000000000000026:") && strstr(harness_serial,":BEHIND=0000000000000001:"));
+    return 0;
+}
+
+/* The guest's timer is due at a forced exit with IF = 0, in the shadow of an STI,
+ * or under a raised TPR. */
 static UINT32 part;
-static void begin_part(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,StockFevtCallBegin,part); }
+static void begin_part(UINT8 *vmcb, UINT64 *frame) { begin(vmcb,frame,part); }
 static void due(UINT8 *vmcb, UINT64 *frame)
 {
     (void)frame;
     harness_clock=board.start_clock+TIMER_NS/100+50;
     harness_apic.pending=1;
-    if (part==StockFevtShadow) FIELD(UINT64,Flags)&=~UINT64_C(0x200);
+    if (part==StockFevtCli) FIELD(UINT64,Flags)&=~UINT64_C(0x200);
+    else if (part==StockFevtShadow) FIELD(UINT32,Shadow)|=1u;
     else FIELD(UINT32,IntControl)=(FIELD(UINT32,IntControl)&~0xfu)|(StockFevtTimerVector>>4);
 }
 static int check_masked(void)
 {
     static const HarnessExit script[]={ {0x81,0,0,3,begin_part}, {0x60,0,0,0,due} };
-    for (part=StockFevtShadow;part<=StockFevtTpr;++part) {
+    for (part=StockFevtCli;part<=StockFevtTpr;++part) {
         CHECK(!cold());
         run(script,2);
-        CHECK(harness_entries==3 && stock_fevt.forced==1 && stock_fevt.met==1);
+        CHECK(harness_entries==3 && ALL(Forced)==1 && ALL(Met)==1);
         /* the vector goes to the processor as a virtual interrupt: may the guest take it now? */
         const int offered=((entry[2].intctl>>32)&0xff)==StockFevtTimerVector && (entry[2].intctl&(1u<<8));
         const int taken=offered && (entry[2].flags&0x200) && (entry[2].intctl&0xf)<(StockFevtTimerVector>>4);
@@ -178,7 +220,7 @@ static int check_guest(void)
 
 int main(void)
 {
-    if (check_hold() || check_steps() || check_masked() || check_guest()) return 1;
+    if (check_hold() || check_steps() || check_late_interrupt() || check_masked() || check_guest()) return 1;
     puts("fexit fixture loop: PASS");
     return 0;
 }

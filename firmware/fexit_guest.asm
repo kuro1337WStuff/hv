@@ -26,16 +26,39 @@ option casemap:none
 ;             handler must run once per event, with the right RIP and RSP and,
 ;             for #PF, error code and CR2. For half of the events the board is
 ;             asked to hold back the entry that completes the event until its
-;             own timer has expired (CALL_STALL); for the other half the event
+;             own timer has expired (CALL_PASS); for the other half the event
 ;             comes at a changing distance from the tick.
+;             No handler here exits, nor does the wait behind it. So a held
+;             entry ends with the forced exit however late that comes; how close
+;             it came to the event is in AT and CUT (fexit_fixture.h).
 ;   3 STEP    48 times a block of 14 instructions with RFLAGS.TF set: one #DB
 ;             behind each, at the right RIP, with DR6.BS. CPUID, RDTSC and IN
 ;             are completed by the board, the others by the processor. The
 ;             board holds back one of the 14 injections, another one each time.
-;   4 SHADOW  96 ticks in turn: a stretch with IF = 0, a loop of STI; NOP; CLI
-;             and a loop of MOV SS; NOP. No tick may interrupt the stretch, nor
-;             arrive at the instruction behind an STI or a MOV SS.
-;   5 TPR     32 ticks that expire while CR8 holds the class of their vector:
+;             A processor may run on behind the injected #DB although the
+;             interrupt is already requested. The handler's first access to DR6
+;             then exits before the interrupt does, and that exit raises the
+;             tick. So the passes take turns:
+;               DR6    every handler reads and clears DR6. The control: up to
+;                      that read the handler has as many instructions as the
+;                      one of journal trial 291.
+;               WAIT   the same, but the handler of the held #DB first sets IF
+;                      and waits for the tick without an exit: the forced exit
+;                      is the one that ends the held entry, however late it
+;                      comes.
+;               QUIET  no handler of the block exits; DR6 is read once behind
+;                      the block, so BS is judged for the block and not for
+;                      each trap. An interrupt that every entry with a #DB
+;                      leaves pending can then be taken at a stepped
+;                      instruction, with TF set, where the board ends its
+;                      interrupt window.
+;             WAIT alone does not depend on when the interrupt is taken, and so
+;             says nothing about it.
+;   4 CLI     32 ticks that expire in a stretch with IF = 0: none in it.
+;   5 SHADOW  64 ticks in turn in a loop of STI; NOP; CLI and in one of MOV SS;
+;             NOP. None may arrive at the instruction behind an STI or a MOV SS.
+;             Whether a forced exit falls on that one instruction is luck.
+;   6 TPR     32 ticks that expire while CR8 holds the class of their vector:
 ;             none before CR8 is lowered, one after it.
 ; In every part ticks = arms: none lost, none twice, none before the count has
 ; run down. A part ends at its first failure, so that later passes do not run
@@ -57,11 +80,14 @@ option casemap:none
 ; Never returns: the board ends the run at CALL_DONE or CALL_TRAP.
 ;
 ; VMMCALL, command in RAX (fexit_fixture.h):
-;   1 BEGIN  RCX = part. Returns RDX = turns of a wait before the tick counts
-;            as lost, R8 = turns that stand for one tick until part 1 has
-;            measured it.
-;   2 STALL  RCX = n: hold back the entry that completes or injects the event
-;            number n from now (0 = the next one) until the timer has expired.
+;   1 BEGIN  RCX = part, RDX and R8 = first and last address of the stretch in
+;            which its forced exits count (LOOP, CLI, TPR). Returns RDX = turns
+;            of a wait before the tick counts as lost, R8 = turns that stand for
+;            one tick until part 1 has measured it.
+;   2 PASS   RCX = kind of the pass that begins (INJECT, STEP, SHADOW), RDX = n:
+;            hold back the entry that completes or injects the n-th event from
+;            now until the timer has expired (0 = none), R8 = first instruction
+;            of that event's handler.
 ;   3 END    RCX = part, RDI = reason (0 = passed), R8 = ticks armed, R9 =
 ;            ticks taken, R10 = events taken, R11 = value found, RSI = value
 ;            wanted.
@@ -69,7 +95,7 @@ option casemap:none
 ;   5 TRAP   RCX = quadword at the handler's RSP, for a vector without a case.
 
 CALL_BEGIN  EQU 1
-CALL_STALL  EQU 2
+CALL_PASS   EQU 2
 CALL_END    EQU 3
 CALL_DONE   EQU 4
 CALL_TRAP   EQU 5
@@ -89,9 +115,13 @@ WHY_DR6     EQU 10              ; #DB without DR6.BS
 PASSES_LOOP   EQU 64
 PASSES_INJECT EQU 128
 PASSES_STEP   EQU 48
-PASSES_SHADOW EQU 96
+PASSES_CLI    EQU 32
+PASSES_SHADOW EQU 64
 PASSES_TPR    EQU 32
 STEPS         EQU 14            ; instructions of a stepped block
+STEP_WAIT     EQU 1             ; kinds of a STEP pass; 0 is DR6
+STEP_QUIET    EQU 2
+STEP_KINDS    EQU 3
 
 VEC_DB      EQU 1
 VEC_BP      EQU 3
@@ -131,8 +161,9 @@ FX_BOUND    EQU 70h
 FX_SPIN     EQU 78h             ; turns of an average wait of part 1
 FX_STEP     EQU 80h             ; single-step traps of the block
 FX_NEXT     EQU 88h             ; where #UD and #PF go on; 0 = none expected
-FX_KIND     EQU 90h
-FX_BYTES    EQU 98h
+FX_KIND     EQU 90h             ; of the pass of STEP
+FX_HOLD     EQU 98h             ; number of the held trap in the block
+FX_BYTES    EQU 0A0h
 
 apic MACRO register, value      ;; 32-bit store to an xAPIC register
     mov edx, register
@@ -167,6 +198,21 @@ inside MACRO low, high, but
     mov [r15+FX_BUT], rax
 ENDM
 
+;; DR6.BS has to be set; clears it. Two exits: both accesses are intercepted
+;; and answered from the VMCB. Clobbers RAX, RCX, RDX.
+take_dr6 MACRO
+    LOCAL is_set
+    mov rcx, dr6
+    bt ecx, 14                  ;; BS (APM vol. 2 p. 857)
+    jc is_set
+    mov edx, 4000h
+    mov eax, WHY_DR6
+    call fx_record
+is_set:
+    btr rcx, 14                 ;; the processor never clears it
+    mov dr6, rcx
+ENDM
+
 outside MACRO                   ;; and allow them everywhere again
     mov qword ptr [r15+FX_LOW], 1
     mov qword ptr [r15+FX_HIGH], 0
@@ -174,7 +220,7 @@ ENDM
 
 .code
 PUBLIC FxStart, FxEnd, FxGates, FxGatesEnd, FxCodeEnd, FxStepTable
-PUBLIC FxTimer, FxEvent, FxUd, FxPf, FxDb, FxTrap, FxWait
+PUBLIC FxTimer, FxEvent, FxUd, FxPf, FxDb, FxTrap, FxWait, FxWaitOver
 PUBLIC FxSoftSite, FxBpSite, FxPfSite, FxUdSite, FxStepBlock
 PUBLIC FxCliLow, FxCliHigh, FxStiLow, FxStiOk, FxStiHigh, FxSsNext, FxTprLow, FxTprHigh
 
@@ -193,6 +239,8 @@ FxStart LABEL BYTE
 
     ; ---- 1 LOOP ----
     mov ecx, 1
+    lea rdx, FxWait
+    lea r8, FxWaitOver
     call fx_begin
     xor ebx, ebx                ; turns of all waits
 loop_pass:
@@ -228,10 +276,19 @@ inject_pass:
     mov byte ptr [r13], 0C3h
     call r13                    ; armed: read+execute in the nested table
 inject_no_page:
+    lea r8, FxEvent
+    lea rax, FxPf
+    lea rcx, FxUd
+    cmp ebx, 2
+    cmove r8, rax
+    cmova r8, rcx
+    mov ecx, ebx
+    xor edx, edx
+    test ebp, 4
+    setz dl                     ; held: the entry with the next event
+    call_board CALL_PASS
     test ebp, 4
     jnz inject_moving
-    xor ecx, ecx
-    call_board CALL_STALL
     mov eax, TICK_EVENT
     call fx_arm
     jmp inject_event
@@ -327,8 +384,17 @@ step_pass:
     xor edx, edx
     mov ecx, STEPS
     div ecx
-    mov ecx, edx                ; the trap whose injection is held back
-    call_board CALL_STALL
+    mov [r15+FX_HOLD], rdx      ; the trap whose injection is held back
+    mov eax, ebp                ; 3 kinds and 14 traps: each kind holds each
+    xor edx, edx
+    mov ecx, STEP_KINDS
+    div ecx
+    mov [r15+FX_KIND], rdx
+    mov ecx, edx
+    mov rdx, [r15+FX_HOLD]
+    inc edx
+    lea r8, FxDb
+    call_board CALL_PASS
     add qword ptr [r15+FX_DUE], STEPS
     mov qword ptr [r15+FX_STEP], 0
     mov eax, TICK_STEP
@@ -366,6 +432,10 @@ step_13:
     nop
 step_14:
     call FxWait
+    cmp qword ptr [r15+FX_KIND], STEP_QUIET
+    jne step_check
+    take_dr6
+step_check:
     call fx_check
     jc step_done
     inc ebp
@@ -375,18 +445,14 @@ step_done:
     mov ecx, 3
     call fx_end
 
-    ; ---- 4 SHADOW ----
+    ; ---- 4 CLI ----
     mov ecx, 4
+    lea rdx, FxCliLow
+    lea r8, FxCliHigh
     call fx_begin
-    mov qword ptr [r15+FX_KIND], 0
-shadow_pass:
+cli_pass:
     mov eax, TICK_SHORT
     call fx_arm
-    mov rcx, [r15+FX_KIND]
-    cmp ecx, 1
-    je shadow_sti
-    ja shadow_ss
-
     inside FxCliLow, FxCliHigh, FxStart
     mov rcx, [r15+FX_SPIN]
     shl rcx, 2
@@ -396,9 +462,30 @@ FxCliLow LABEL BYTE
     sti
 FxCliHigh LABEL BYTE
     nop                         ; the shadow of the STI
-    jmp shadow_wait
+    call FxWait
+    outside
+    call fx_check
+    jc cli_done
+    inc ebp
+    cmp ebp, PASSES_CLI
+    jb cli_pass
+cli_done:
+    mov ecx, 4
+    call fx_end
 
-shadow_sti:
+    ; ---- 5 SHADOW ----
+    mov ecx, 5
+    call fx_begin
+shadow_pass:
+    mov ecx, ebp
+    and ecx, 1                  ; kind: 0 STI, 1 MOV SS
+    xor edx, edx
+    call_board CALL_PASS
+    mov eax, TICK_SHORT
+    call fx_arm
+    test ebp, 1
+    jnz shadow_ss
+
     inside FxStiLow, FxStiHigh, FxStiOk
     mov rcx, [r15+FX_BOUND]
     shr rcx, 4                  ; a turn is slower here; FxWait has the last word
@@ -439,21 +526,17 @@ shadow_wait:
     outside
     call fx_check
     jc shadow_done
-    mov rcx, [r15+FX_KIND]
-    inc ecx
-    xor eax, eax
-    cmp ecx, 3
-    cmove ecx, eax
-    mov [r15+FX_KIND], rcx
     inc ebp
     cmp ebp, PASSES_SHADOW
     jb shadow_pass
 shadow_done:
-    mov ecx, 4
+    mov ecx, 5
     call fx_end
 
-    ; ---- 5 TPR ----
-    mov ecx, 5
+    ; ---- 6 TPR ----
+    mov ecx, 6
+    lea rdx, FxTprLow
+    lea r8, FxTprHigh
     call fx_begin
 tpr_pass:
     inside FxTprLow, FxTprHigh, FxStart
@@ -479,7 +562,7 @@ FxTprHigh LABEL BYTE
     cmp ebp, PASSES_TPR
     jb tpr_pass
 tpr_done:
-    mov ecx, 5
+    mov ecx, 6
     call fx_end
 
     call_board CALL_DONE
@@ -489,7 +572,8 @@ fx_stop:
 
 ; ---- Routines. Boot stack. ----
 
-; In: ECX = part. Clears the part's record, RBP = 0, IF = 1.
+; In: ECX = part, RDX and R8 = the stretch of BEGIN. Clears the part's record,
+; RBP = 0, IF = 1.
 fx_begin:
     call_board CALL_BEGIN
     mov [r15+FX_BOUND], rdx
@@ -548,7 +632,7 @@ FxWait LABEL NEAR
     mov rax, [r15+FX_ARMS]
 fx_wait_turn:
     cmp qword ptr [r15+FX_TICKS], rax
-    jae fx_wait_over
+    jae FxWaitOver
     dec rcx
     jnz fx_wait_turn
     mov rdx, rax
@@ -556,7 +640,7 @@ fx_wait_turn:
     mov eax, WHY_LOST
     call fx_record
     xor ecx, ecx
-fx_wait_over:
+FxWaitOver LABEL NEAR
     mov rax, [r15+FX_BOUND]
     sub rax, rcx
     ret
@@ -702,6 +786,9 @@ FxPf LABEL BYTE
 
 ; 1, the single-step trap. TF stays set in the pushed RFLAGS until the last
 ; trap of the block, which clears it; a trap behind that is one too many.
+; No exit before db_dr6, and none at all in a QUIET pass. In a DR6 pass 21
+; instructions run before the first exit, 22 at the last trap, as in trial 291:
+; whatever only the other kinds need stands behind db_kind.
 FxDb LABEL BYTE
     push rax
     push rcx
@@ -718,26 +805,42 @@ FxDb LABEL BYTE
     add rdx, rax
     mov rcx, [rsp+20h]
     mov eax, WHY_RIP
-    call fx_same
+    cmp rcx, rdx
+    jne db_wrong_rip
+db_rip_judged:
+    cmp qword ptr [r15+FX_KIND], 0
+    jne db_kind
+db_go_on:
     cmp rbx, STEPS-1
     jb db_dr6
 db_last:
     and qword ptr [rsp+30h], NOT 100h
 db_dr6:
-    mov rcx, dr6                ; intercepted; answered from the VMCB
-    bt ecx, 14                  ; BS (APM vol. 2 p. 857)
-    jc db_bs
-    mov edx, 4000h
-    mov eax, WHY_DR6
-    call fx_record
-db_bs:
-    btr rcx, 14                 ; the processor never clears it
-    mov dr6, rcx
+    take_dr6
+db_out:
     pop rbx
     pop rdx
     pop rcx
     pop rax
     iretq
+
+db_wrong_rip:
+    call fx_record
+    jmp db_rip_judged
+db_kind:
+    cmp qword ptr [r15+FX_KIND], STEP_QUIET
+    je db_quiet
+    cmp rbx, [r15+FX_HOLD]      ; WAIT
+    jne db_go_on
+    sti
+    call FxWait
+    cli
+    jmp db_go_on
+db_quiet:
+    cmp rbx, STEPS-1
+    jb db_out
+    and qword ptr [rsp+30h], NOT 100h
+    jmp db_out
 
 ; Every other vector.
 FxTrap LABEL NEAR
