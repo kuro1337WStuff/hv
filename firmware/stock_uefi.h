@@ -794,7 +794,8 @@ static int stock_board_line_taken(void *arg) { return ((const StockBoard *)arg)-
 static void stock_board_print_holder(const StockBoard *board)
 {
     const StockBoardSmp *smp=board->smp;
-    const uint64_t holder=smp->vcpu[board->stop.vcpu]->lock_holder;
+    /* The stopper's number is past the tables when it was refused for that. */
+    const uint64_t holder=board->stop.vcpu<smp->count ? smp->vcpu[board->stop.vcpu]->lock_holder : 0;
     if (!holder) return;
     stock_uart("HV:SMP:STOP:LOCK HOLDER:CPU=");
     stock_uart_hex(holder-1u<smp->count ? smp->slot_of[holder-1u] : STOCK_BOARD_LOCK_NOBODY);
@@ -848,7 +849,7 @@ static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v,
  * processor took the stop. */
 static StockVcpu *stock_board_stopped_vcpu(const StockBoard *board, StockVcpu *v)
 {
-    return board->smp ? board->smp->vcpu[board->stop.vcpu] : v;
+    return board->smp && board->stop.vcpu<board->smp->count ? board->smp->vcpu[board->stop.vcpu] : v;
 }
 
 /** The line before the stop of a processor that did not answer: what was asked

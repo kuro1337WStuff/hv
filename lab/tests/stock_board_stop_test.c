@@ -156,6 +156,18 @@ static int other_stops_unanswered(void)
     return 0;
 }
 
+/* A vCPU refused because its number is past the tables is the stopper all the
+ * same: the others are told, and nothing is looked up by that number. */
+static int stopper_beyond_the_tables(void)
+{
+    CHECK(setup());
+    vcpu[2].index=Vcpus;
+    CHECK(!run(2));
+    CHECK(count("HV:STOCK:STOP:VCPU NOT READY\r\n")==1 && !count("LOCK HOLDER"));
+    CHECK(stock_board_stopped_vcpu(&board,&vcpu[0])==&vcpu[0]);
+    return 0;
+}
+
 static unsigned reads;
 static void first_answers(void) { if (++reads==3) (void)stock_board_stop_take_line(&board.stop); }
 /* The first processor takes the stop while the other waits: nothing printed
@@ -225,6 +237,7 @@ int main(void)
     CHECK(!silent_processors());
     CHECK(!blocked_sender());
     CHECK(!other_stops_unanswered());
+    CHECK(!stopper_beyond_the_tables());
     CHECK(!other_stops_answered());
     CHECK(!follower_parks());
     CHECK(!waiter_never_enters());
