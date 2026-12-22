@@ -60,6 +60,11 @@
  *    intercepted RDTSC and an emulated port IN with RFLAGS.TF set must each
  *    give one #DB after the instruction with DR6.BS, and CPUID in the shadow
  *    of a MOV SS must answer from the leaf table (event_guest.asm part 8).
+ *  - WRMSR values the board checks for the processor (stock_exit_msr.h): a
+ *    non-canonical FS.base and a PAT with an undefined memory type must each
+ *    give one #GP(0) at the instruction and leave the register alone, and
+ *    ones in SFMASK bits 63:32 must read back as zero (event_guest.asm
+ *    part 9).
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched
