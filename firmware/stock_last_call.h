@@ -15,8 +15,8 @@
  * prints them as MST, MVA and MWG (stock_uefi.h). */
 typedef struct {
     /** How far the call got. 0: an entry precondition refused it (among them
-     * stock_plain_long_mode: an interrupt shadow, TF, RF, CPL above 0; a
-     * valid EXITINTINFO; no decode assists). 1: not a final, not-present
+     * stock_completing_long_mode: RF, CPL above 0; a valid EXITINTINFO; no
+     * decode assists). 1: not a final, not-present
      * data fault in a device hole. 2: instruction form refused. 3: operand
      * address formed; a retired access also leaves 3. 4: operand misaligned
      * or not mapped by the guest. 5: the operand translates to another
@@ -32,7 +32,8 @@ typedef struct {
 typedef struct {
     /** Where the last call refused: 1 preconditions or form, 2 next RIP,
      * 3 guest walk, 4 the guest page is not one it may access, 5 the board
-     * refused the byte; 0 after a byte was moved. */
+     * refused the byte, 6 a single-stepped REP with more than one element
+     * left (StockInsStageStep); 0 after a byte was moved. */
     unsigned stage;
     /** Guest-physical address the last element resolved to. */
     UINT64 gpa;

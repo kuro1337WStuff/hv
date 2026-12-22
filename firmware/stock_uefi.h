@@ -20,7 +20,7 @@
 #include "stock_pei_admit.h"
 #include "stock_pe_store.h"
 #include "stock_flash_noop.h"
-#ifdef HV_EVENT_FIXTURE
+#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
 #if HV_FAULT_CLOCK
@@ -53,6 +53,12 @@ static uint64_t stock_elapsed_ns(void *context)
     const StockBoard *board=context;
     return (board->last_clock-board->start_clock)*100;
 }
+#if HV_TSC_PROBE
+#include "stock_tsc_probe.h" /* tsc-probe image only */
+/* tsc_probe_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
+extern const UINT8 TscStart[], TscEnd[];
+extern const EventFixtureGate TscGates[], TscGatesEnd[];
+#endif
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 
 #ifdef HV_OUTER_NVME
@@ -100,7 +106,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
 {
     StockArena *const arena=board->arena;
     { BOOLEAN done; const char *stop=stock_npf_gate(vmcb,arena,&v->npf_retry,&done); if (done) return stop; } /* stock_npt_ownership.h */
-    if (stock_mmio_mov_exit(vmcb,arena,&board->ports,&v->apic,frame,board->features,&v->mmio)) {
+    if (stock_mmio_mov_exit(vmcb,arena,&board->ports,&v->apic,frame,board->features,&v->mmio,&v->events)) {
 #ifdef HV_OUTER_NVME
         return stock_disk_report(); /* guest disk commands run inside this exit */
 #else
@@ -111,8 +117,8 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
     if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_flash_noop_write(vmcb,arena,frame,board->features)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_pe_store_exit(vmcb,arena,frame)) return NULL;
+    if (info==((1ull<<32)|0x3) && stock_flash_noop_write(vmcb,arena,frame,board->features,&v->events)) return NULL;
+    if (info==((1ull<<32)|0x3) && stock_pe_store_exit(vmcb,arena,frame,&v->events)) return NULL;
     if (fault>=Q35_PC_HOLE_START && fault<Q35_PC_HOLE_END) {
         /* Late OS runtime may probe the legacy VGA/ROM hole. Back the page
          * with its private RAM frame (zero-filled by the board owner). */
@@ -278,7 +284,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
 #if HV_DBG_COUNTERS
     ++c->vcpu->run.io;
 #endif
-    if (stock_port_exit(vmcb,c->board->arena,board,frame,&c->vcpu->port)) return stock_exit_resume();
+    if (stock_port_exit(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events)) return stock_exit_resume();
     stock_uart("HV:IOFAIL="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rax)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2));
     stock_uart(":RCX="); stock_uart_hex(frame[1]); stock_uart(":RDX="); stock_uart_hex(frame[2]);
@@ -288,7 +294,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
     stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode));
     stock_uart(":NCR="); stock_uart_hex(FIELD(UINT64,NestedCr3));
     stock_uart(":IT="); stock_uart_hex(board->item);
-    stock_uart(":PLM="); stock_uart_hex(stock_plain_long_mode(vmcb)?1u:0u);
+    stock_uart(":PLM="); stock_uart_hex(stock_completing_long_mode(vmcb)?1u:0u);
     if (c->vcpu->port.fw_cfg.stage==4) {
         UINT64 g=c->vcpu->port.fw_cfg.gpa, w=g&~0x1fffffull;
         UINT64 ti=stock_dxe_window_find(w);
@@ -304,22 +310,26 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
 }
 
 /** HLT (78h). SVM has no halted activity state: the halted vCPU is this
- * handler. It retires HLT itself (nRIP when it is 1..15 bytes ahead, else
- * RIP+1: HLT is the one-byte opcode F4h), ends the interrupt shadow, then
+ * handler. It completes HLT itself (stock_event_insn_done; next RIP is nRIP
+ * when that is 1..15 bytes ahead, else RIP+1: HLT is the one-byte opcode
+ * F4h), which ends the interrupt shadow, then
  * polls the reference clock until the board xAPIC has a deliverable vector
  * or its timer deadline passes. The woken vector is not armed here: the
  * next stock_event_enter() arms it as V_IRQ, or requests the VINTR window
  * when the guest halted with IF = 0. A halt with no possible wake source
  * (no pending vector, no timer deadline, RTC periodic interrupt off) stops
- * with "GUEST HLT". Resume otherwise. */
+ * with "GUEST HLT". A single-stepped HLT (RFLAGS.TF) stops with "HLT WITH
+ * TF" before it retires: a #DB follows an instruction that completes
+ * (AMD64 APM Vol. 2, physical p. 516), and the manual does not say whether
+ * that is before or after the halt. Resume otherwise. */
 static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
     StockPeiPorts *board=&c->board->ports;
     (void)frame;
     UINT64 nr=FIELD(UINT64,NextRip), ip=FIELD(UINT64,Rip);
-    FIELD(UINT64,Rip)=(nr>ip && nr<=ip+15)?nr:ip+1;
-    FIELD(UINT32,0x68)&=~1u; /* HLT retires the STI interrupt-shadow instruction */
+    if (FIELD(UINT64,Flags)&0x100u) return stock_exit_terminal("HLT WITH TF","UNH");
+    (void)stock_event_insn_done(&c->vcpu->events,vmcb,(nr>ip && nr<=ip+15)?nr:ip+1); /* refuses only with TF */
     uint64_t ns=stock_elapsed_ns(c->board);
     if (!stock_apic_advance(&c->vcpu->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
     HV_LOG_EVENT(
@@ -550,8 +560,13 @@ static StockExitResult stock_handle_svm_insn(void *context, UINT8 *vmcb, UINT64 
 }
 static StockExitResult stock_handle_vmmcall(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
+#if HV_TSC_PROBE
+    const StockExitCtx *c=context;
+    return stock_tsc_probe_call(vmcb,frame,c->board->last_clock);
+#else
     (void)context; (void)vmcb; (void)frame;
     return stock_exit_vmmcall();
+#endif
 }
 static StockExitResult stock_handle_rdtscp(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
@@ -726,7 +741,13 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
         STOCK_XPROF_ENTER(&v->xprof,board); /* stock_exit_profile.h: closes the previous exit's interval */
+#if HV_TSC_PROBE
+        stock_tsc_probe_enter(vmcb); /* after the gate: a probe case may change 00Ch and 050h */
+#endif
         StockEntryResult entered=stock_switch_enter(vmcb,board->arena,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
+#if HV_TSC_PROBE
+        stock_tsc_probe_exit(vmcb);
+#endif
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
@@ -915,6 +936,12 @@ static const char *run_standalone_l2(void *reservation)
 #else
     reason=event_fixture_cold(v->vmcb,arena,EfStart,(UINTN)(EfEnd-EfStart),EfGates,(UINTN)(EfGatesEnd-EfGates),HV_EVENT_FIXTURE);
 #endif
+    if (reason) return reason;
+#endif
+#if HV_TSC_PROBE
+    /* build.cmd ... tsc-probe[-negative]: the audited cold board starts in
+     * the probe guest (stock_tsc_probe.h). */
+    reason=event_fixture_cold(v->vmcb,arena,TscStart,(UINTN)(TscEnd-TscStart),TscGates,(UINTN)(TscGatesEnd-TscGates),EF_MODE_RUN);
     if (reason) return reason;
 #endif
     UINT8 gdtrs[20];

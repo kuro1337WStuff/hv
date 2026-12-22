@@ -116,6 +116,21 @@
 #error hv_config.h: HV_FAULT_CLOCK is not built together with HV_EVENT_FIXTURE
 #endif
 
+/** 1 in the tsc-probe image, 2 in its negative, 0 in every other image
+ * (stock_tsc_probe.h): the board's one vCPU starts in tsc_probe_guest.asm.
+ * It is a guest of its own, so it is not built together with a fixture guest
+ * or a fault word; with per-processor bring-up it also measures every
+ * processor's TSC against the first's. */
+#ifndef HV_TSC_PROBE
+#define HV_TSC_PROBE 0
+#endif
+#if HV_TSC_PROBE < 0 || HV_TSC_PROBE > 2
+#error hv_config.h: HV_TSC_PROBE is 0, 1 or 2
+#endif
+#if HV_TSC_PROBE && (defined(HV_EVENT_FIXTURE) || HV_FAULT_CLOCK)
+#error hv_config.h: HV_TSC_PROBE is not built together with HV_EVENT_FIXTURE or a fault
+#endif
+
 /** 1 only in the disk-lost image: the board owner arms `onvme_fault_armed`
  * (outer_nvme.h) when the board starts, and the next disk command gets no
  * doorbell. 0 in every other image. */
@@ -130,6 +145,9 @@
 #endif
 #if HV_FAULT_DISK && HV_FAULT_CLOCK
 #error hv_config.h: HV_FAULT_DISK is not built together with HV_FAULT_CLOCK
+#endif
+#if HV_FAULT_DISK && HV_TSC_PROBE
+#error hv_config.h: HV_TSC_PROBE is not built together with HV_EVENT_FIXTURE or a fault
 #endif
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
@@ -159,7 +177,7 @@ enum {
  * starts at the reset vector and is otherwise unchanged; 1 to 3 the mode of
  * a fixture guest (HV_EVENT_FIXTURE); 10h the clock fault (HV_FAULT_CLOCK)
  * and 20h the disk fault (HV_FAULT_DISK), both on the board that starts at
- * the reset vector. */
+ * the reset vector; 31h the TSC probe and 32h its negative (HV_TSC_PROBE). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -169,6 +187,8 @@ enum {
 #define HV_CFG_FIXTURE 0x10
 #elif HV_FAULT_DISK
 #define HV_CFG_FIXTURE 0x20
+#elif HV_TSC_PROBE
+#define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)
 #else
 #define HV_CFG_FIXTURE 0
 #endif
