@@ -172,6 +172,21 @@ static void stock_fexit_snapshot(StockFexit *s, UINT64 epoch)
     stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
 }
 
+/** An exit that stock_fexit_unreturned() names, printed at once, because a
+ * guest that lost the event may hang and never bring the lines of the run:
+ *   HV:FEXIT:SAMERIP:NOW=<1 or 2>:EVENT=<EVENTINJ>:RIP=<guest RIP>
+ * At most StockFexitNows times in a run. It ends nothing and injects nothing.
+ * Call it before the exit's clock sample: the time of the print is kept out
+ * of the lateness, as in stock_fexit_snapshot(). */
+static void stock_fexit_now(StockFexit *s, UINT64 event, UINT64 rip, UINT64 epoch)
+{
+    if (s->nows>=StockFexitNows) return;
+    const UINT64 from=s->ops->clock(s->ops->context);
+    stock_fexit_kv("HV:FEXIT:SAMERIP:NOW=",++s->nows); stock_fexit_kv(":EVENT=",event);
+    stock_fexit_kv(":RIP=",rip); stock_uart("\r\n");
+    stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
+}
+
 /** The end of a run that stock_fexit_start() accepted: its lines and the
  * teardown. Nothing for a run that was not started. GIF = 0, RFLAGS.IF = 0.
  * Every stop that stock_run_vcpu() returns gets here. These ends do not, and
@@ -1016,9 +1031,11 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         if (entered==StockEntryFerrFreeze) return "FERR FREEZE";
 #if HV_FORCED_EXIT
         /* before stock_event_exited() forgets what this entry injected */
-        if (v->run.exitcode==0x60)
+        if (v->run.exitcode==0x60 &&
             stock_fexit_same_rip(&cpu->fexit,v->events.submitted,entry_place,FIELD(UINT64,0x88),
-                (StockFexitPlace){v->run.rip,*stock_cpu_gpr(vmcb,frame,4)});
+                (StockFexitPlace){v->run.rip,*stock_cpu_gpr(vmcb,frame,4)}) &&
+            stock_fexit_unreturned(v->events.submitted,v->apic.isr,v->events.vnmi))
+            stock_fexit_now(&cpu->fexit,v->events.submitted,v->run.rip,board->start_clock);
 #endif
         /* The xAPIC model takes over from the processor: TPR from V_TPR,
          * and an offered vector the guest took. An interrupted IDT delivery

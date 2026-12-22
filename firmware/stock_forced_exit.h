@@ -137,7 +137,8 @@ enum {
     StockFexitWindows = 16,          /**< passes of the window before "nothing taken" */
     StockFexitTries = 3,             /**< rate measurements; the narrowest is used */
     StockFexitRecords = 4,           /**< INTR exits of a run that are kept one by one */
-    StockFexitSnapshots = 4          /**< times the lines of a run are printed while it goes on */
+    StockFexitSnapshots = 4,         /**< times the lines of a run are printed while it goes on */
+    StockFexitNows = 2               /**< exits of a run that are printed at once (stock_fexit_unreturned) */
 };
 /** Time one rate measurement waits, and each of the self-test's two waits, in
  * reference counter units: 10 ms. */
@@ -210,7 +211,7 @@ typedef struct {
     /** When the lines of the run were last printed while it goes on, board ns
      * (stock_fexit_printed), and how often they were. */
     uint64_t print_from, print_to;
-    unsigned snapshots;
+    unsigned snapshots, nows;
     /** INTR exits at the RIP an event was injected at (stock_fexit_same_rip),
      * and the first min(samerip, StockFexitRecords) of them. */
     uint64_t samerip;
@@ -331,16 +332,34 @@ static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexi
  * again here.
  * @param entry       where the event was injected.
  * @param exitintinfo EXITINTINFO of this exit; bit 31 is V.
- * @param now         where the guest is at this exit. */
-static inline void stock_fexit_same_rip(StockFexit *s, uint64_t event, StockFexitPlace entry, uint64_t exitintinfo,
-                                        StockFexitPlace now)
+ * @param now         where the guest is at this exit.
+ * @return 1 if it was counted. */
+static inline int stock_fexit_same_rip(StockFexit *s, uint64_t event, StockFexitPlace entry, uint64_t exitintinfo,
+                                       StockFexitPlace now)
 {
-    if (!event || now.rip != entry.rip || now.rsp != entry.rsp || (exitintinfo & UINT64_C(0x80000000))) return;
+    if (!event || now.rip != entry.rip || now.rsp != entry.rsp || (exitintinfo & UINT64_C(0x80000000))) return 0;
     if (s->samerip < StockFexitRecords) {
         s->same[s->samerip].event = event;
         s->same[s->samerip].rip = now.rip;
     }
     ++s->samerip;
+    return 1;
+}
+
+/** Whether the handler of `event`, whose exit stock_fexit_same_rip() has just
+ * counted, would have made an exit of its own before it returned. If so, the
+ * guest most likely never ran it: the entry that injected the event is the one
+ * that 60h ended, so no other exit came between.
+ *  - type 0, its vector still in service: a handler ends with an EOI, and the
+ *    guest's xAPIC page is not mapped, so the EOI is an exit;
+ *  - type 2 without vNMI: the entry intercepts IRET (stock_event.h), ahead of
+ *    any exception (APM vol. 2 Table 15-7, physical p. 999).
+ * Not certain: a guest may return without EOI, or leave an NMI handler
+ * without IRET. Types 3 and 4 return with no exit and are never named here. */
+static inline int stock_fexit_unreturned(uint64_t event, const uint32_t isr[8], int vnmi)
+{
+    const unsigned type = (unsigned)(event >> 8) & 7u, vector = (unsigned)event & 0xffu;
+    return type == 0 ? (int)((isr[vector >> 5] >> (vector & 31u)) & 1u) : type == 2 && !vnmi;
 }
 
 /** Which local APIC L1 runs with, from its APIC_BASE (MSR 1Bh: ABA bits

@@ -335,6 +335,12 @@ static void in_handler(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,R
 /* The event came at its handler's first instruction: that RIP again, with the
  * new frame of five quadwords on the stack. */
 static void at_handler_start(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,4)-=0x28; harness_apic.spurious=1; }
+static unsigned count_of(const char *what)
+{
+    unsigned n=0;
+    for (const char *p=harness_serial;(p=strstr(p,what))!=NULL;++p) ++n;
+    return n;
+}
 static int check_same_rip(void)
 {
     static const struct { UINT64 exitcode; void (*prepare)(UINT8 *, UINT64 *); unsigned counted; } rows[]={
@@ -375,6 +381,75 @@ static int check_same_rip(void)
     return 0;
 }
 
+/* The delivery of vector 40h was cut: it is queued for the next entry. The
+ * second one was never in service. */
+static void cut_timer(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT64,ExitIntInfo)=(1ull<<31)|TimerVector; FIELD(UINT64,IntControl)&=~(1ull<<8);
+    harness_apic.pending=1;
+}
+static void cut_foreign(UINT8 *vmcb, UINT64 *frame) { cut_timer(vmcb,frame); FIELD(UINT64,ExitIntInfo)=(1ull<<31)|0x50; }
+static void cut_nmi(UINT8 *vmcb, UINT64 *frame) { cut_timer(vmcb,frame); FIELD(UINT64,ExitIntInfo)=(1ull<<31)|(2u<<8)|2u; }
+/* The line takes 2 ms on the serial port, past the guest's edge at 1 ms. */
+static void slow_now(const char *s) { if (!strcmp(s,"HV:FEXIT:SAMERIP:NOW=")) harness_clock+=20000; }
+static int check_unreturned(void)
+{
+#define ROW(nmi,vnmi,counted,event,...) { nmi,vnmi,counted,event,{ __VA_ARGS__ } }
+    static const struct { int nmi, vnmi; unsigned counted; const char *event; HarnessExit script[3]; } rows[]={
+        /* vector 40h, in service, and an NMI: their handlers could not have returned without an exit */
+        ROW(0,0,1,"80000040", {0x60,0,0,0,expired}, {0x60,0,0,0,cut_timer}, {0x60,0,0,0,dropped}),
+        ROW(1,0,1,"80000202", {0x60,0,0,0,dropped}, {0x60,0,0,0,spurious}, {0x60,0,0,0,spurious}),
+        /* inside the handler, on its frame of 28h bytes */
+        ROW(0,0,0,NULL, {0x60,0,0,0,expired}, {0x60,0,0,0,cut_timer}, {0x60,0,0,0,at_handler_start}),
+        /* the NMI handler reached its IRET */
+        ROW(1,0,0,NULL, {0x74,0,0,0,0}, {0x60,0,0,0,dropped}, {0x60,0,0,0,spurious}),
+        /* an exception's handler returns without any exit */
+        ROW(0,0,1,NULL, {0x81,0,0,3,0}, {0x60,0,0,0,dropped}, {0x60,0,0,0,spurious}),
+        /* a vector that is not in service */
+        ROW(0,0,1,NULL, {0x60,0,0,0,cut_foreign}, {0x60,0,0,0,dropped}, {0x60,0,0,0,spurious}),
+        /* with vNMI the entry does not intercept IRET */
+        ROW(0,1,1,NULL, {0x60,0,0,0,cut_nmi}, {0x60,0,0,0,dropped}, {0x60,0,0,0,spurious}) };
+#undef ROW
+    for (unsigned i=0;i<sizeof rows/sizeof rows[0];++i) {
+        CHECK(!cold());
+        vcpu.apic.nmi=(uint32_t)rows[i].nmi;
+        if (rows[i].vnmi) board.features|=1u<<25;
+        harness_serial[0]=0;
+        run(rows[i].script,3);
+        CHECK(harness_entries==4); /* it does not end the run */
+        CHECK(vcpu.events.vnmi==rows[i].vnmi);
+        CHECK(cpu.fexit.samerip==rows[i].counted);
+        CHECK(count_of("HV:FEXIT:")==(rows[i].event ? 1u : 0u)); /* printed at the exit, not at the end */
+        if (!rows[i].event) continue;
+        char line[96];
+        snprintf(line,sizeof line,"HV:FEXIT:SAMERIP:NOW=0000000000000001:EVENT=00000000%s:RIP=FFFFF80000001000\r\n",rows[i].event);
+        CHECK(strstr(harness_serial,line));
+        /* the first entry after it injects nothing again */
+        CHECK(!entry[i==0 ? 3 : 1].eventinj);
+    }
+
+    /* two lines in a run, however many there are */
+    HarnessExit many[7]={ {0x60,0,0,0,expired} };
+    for (unsigned i=1;i<7;++i) many[i]=(HarnessExit){0x60,0,0,0,i&1 ? cut_timer : dropped};
+    CHECK(!cold());
+    harness_serial[0]=0;
+    run(many,7);
+    CHECK(cpu.fexit.samerip==3);
+    CHECK(count_of("HV:FEXIT:SAMERIP:NOW=")==2 && strstr(harness_serial,"NOW=0000000000000002:"));
+
+    /* the guest's edge falls due while the line goes out: that is no lateness */
+    static const HarnessExit slow[]={ {0x60,0,0,0,dropped} };
+    CHECK(!cold());
+    vcpu.apic.nmi=1;
+    harness_on_uart=slow_now;
+    run(slow,1);
+    harness_on_uart=NULL;
+    CHECK(harness_clock-board.start_clock>20000);
+    CHECK(cpu.fexit.maxlate>0 && cpu.fexit.maxlate<100000);
+    return 0;
+}
+
 /* A user program's wire session: establish and retire (stock_hypercall.h). */
 static void wire(UINT8 *vmcb, UINT64 *frame, UINT64 data, UINT64 tag)
 {
@@ -387,12 +462,6 @@ static void retire(UINT8 *vmcb, UINT64 *frame) { wire(vmcb,frame,1,0x77); }
 static void retire_other(UINT8 *vmcb, UINT64 *frame) { wire(vmcb,frame,1,0x78); }
 /* The totals take 2 ms on the serial port, past the guest's edge at 1 ms. */
 static void slow_totals(const char *s) { if (!strcmp(s,"HV:FEXIT:TOTAL:EXITS=")) harness_clock+=20000; }
-static unsigned count_of(const char *what)
-{
-    unsigned n=0;
-    for (const char *p=harness_serial;(p=strstr(p,what))!=NULL;++p) ++n;
-    return n;
-}
 static int check_snapshot(void)
 {
     /* an INTR exit, then a session: the lines go out before the receipt of
@@ -457,7 +526,7 @@ static int check_halt(void)
 int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
-        check_eoi_and_lines() || check_cut_delivery() || check_same_rip() || check_stops() || check_snapshot() ||
+        check_eoi_and_lines() || check_cut_delivery() || check_same_rip() || check_unreturned() || check_stops() || check_snapshot() ||
         check_halt()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
