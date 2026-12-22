@@ -43,7 +43,10 @@ runs here. A small model stands in for the stock board:
   registers zero;
 - the instructions the board completes: CPUID leaf 0 from the leaf table,
   RDTSC and IN AL,DX from COM1's line status register, each followed by the
-  single-step trap through vector 1 with DR6.BS set when RFLAGS.TF is set.
+  single-step trap through vector 1 with DR6.BS set when RFLAGS.TF is set;
+- RDMSR and WRMSR of FS.base, SFMASK and PAT with the board's value checks
+  (stock_exit_msr.h): a refused value is a #GP(0) through vector 13 at the
+  WRMSR and changes nothing; SFMASK keeps bits 31:0.
 
 It checks the guest's logic: its serial lines, that every case of part 2 and
 the second INT1 really start their delivery on a page they may not write and
@@ -64,7 +67,12 @@ register or an upper half unwritten, omits a shared flag from the extended
 EDX or adds one to it that leaf 1 lacks, completes an instruction without
 its single-step trap (so that the trap comes one instruction late, or
 never), delivers that trap twice or without DR6.BS, or answers CPUID leaf 0
-wrongly.
+wrongly, and when it stores a refused MSR value, with or without the #GP,
+loses that #GP, delivers it twice, with the address after the WRMSR or with
+another error code, or keeps SFMASK bits 63:32. It also shows where the guest
+gets to on a board without those value checks: by the manual to the PAT write,
+after which VMRUN refuses the VMCB; on a platform that does not refuse it, as
+VMware nested SVM in trial 285, to its end with both #GP cases failed.
 It cannot show what a processor or an outer hypervisor reports in
 EXITINTINFO, which RIP it saves, what DR6 holds, whether a MOV CR8 exits or
 when a virtual interrupt is taken; that is what the fixture image is booted
@@ -90,6 +98,12 @@ PAGE = 0x1000
 APIC = 0xFEE00000
 APIC_BASE_VALUE = 0xFEE00900  # stock_exit_msr.h, row 1Bh
 DR6_RESET = 0xFFFF0FF0        # fixed_vmcb.h
+FS_BASE, SFMASK, PAT = 0xC0000100, 0xC0000084, 0x277
+MSR_RESET = {FS_BASE: 0, SFMASK: 0, PAT: 0x0007040600070406}  # event_fixture.h, w01_cold.h
+CHECKED = {FS_BASE: 'addr', PAT: 'pat'}  # the MSRs of part 9 whose bad value is a #GP
+FS_LEGAL, FS_BAD = 0x0000123456789000, 0x0000800000000000  # event_guest.asm EF_FS_LEGAL, EF_FS_BAD
+PAT_BAD = MSR_RESET[PAT] & (1 << 56) - 1 | 2 << 56
+SFMASK_WRITE = 0xFFFFFFFF00047700                          # event_guest.asm EF_SFMASK_WRITE
 MOV_RAX_DR6 = b'\x0f\x21\xf0'
 MOV_DR6_RAX = b'\x0f\x23\xf0'
 MOV_CR8_RAX = b'\x44\x0f\x22\xc0'
@@ -144,7 +158,16 @@ class Board:
     answers 7). Completed instructions, <name> one of 'cpuid', 'rdtsc', 'in':
     'trap-late:<name>' (no trap from the board, so the processor's own comes
     after the next instruction), 'trap-never:<name>' (TF is dropped),
-    'trap-twice:<name>', 'trap-nobs:<name>' (DR6.BS clear)."""
+    'trap-twice:<name>', 'trap-nobs:<name>' (DR6.BS clear). MSR value checks,
+    <name> a value of CHECKED: 'msr-open:<name>' (the refused value is stored
+    and no #GP comes), 'msr-stored:<name>' (it is stored and the #GP comes),
+    'gp-lose:<name>' (neither), 'gp-twice:<name>', 'gp-past:<name>' (the frame
+    holds the address after the WRMSR), 'gp-err:<name>' (error code 8),
+    'sfmask-wide' (SFMASK keeps bits 63:32), 'pat-invalid' (a refused PAT is
+    stored and the next VMRUN refuses the VMCB)."""
+
+    # The board before the value checks, with the VMRUN the manual describes.
+    NO_MSR_CHECKS = ('msr-open:addr', 'sfmask-wide', 'pat-invalid')
 
     def __init__(self, image, mode=1, faults=()):
         data = Path(image).read_bytes()
@@ -164,6 +187,7 @@ class Board:
         self.cr8_traps = 0        # MOV to CR8 with a sub-class set: the ones the board intercepts
         self.first_fetch = {}     # guest page -> (serial bytes printed, RFLAGS IF|TF) at its first fetch
         self.apic_base = APIC_BASE_VALUE
+        self.msrs = dict(MSR_RESET)
         self.dr6 = DR6_RESET
         self.int1_done = set()    # 'icebp-at-site': INT1 addresses already delivered
         self.same_writes = 0
@@ -406,7 +430,7 @@ class Board:
         if pending[0] == 'again':
             _, vector, kind = self.again
             self.again = (None, None, None)
-            self.deliver(vector, kind, rip)
+            self.deliver(vector, kind, rip, error=0 if vector == 13 else None)
             return True
         if pending[0] == 'taken':                   # defects: masked, or one instruction late
             vector = self.apic['irr'] if pending[1] == 'early' else self.requested()
@@ -526,6 +550,8 @@ class Board:
             if 'tpr-twice' in self.faults and not self.again:
                 self.again = (rip, vector, 'intr')
             return True
+        if self.reg(x.UC_X86_REG_RCX) & 0xFFFFFFFF in self.msrs:
+            return self.checked_msr(rip, self.reg(x.UC_X86_REG_RCX) & 0xFFFFFFFF, code[:2] == b'\x0f\x30')
         if self.reg(x.UC_X86_REG_RCX) & 0xFFFFFFFF != 0x1B:
             raise Stop('MSR %x' % self.reg(x.UC_X86_REG_RCX))
         if code[:2] == b'\x0f\x32':                 # rdmsr
@@ -540,6 +566,35 @@ class Board:
             if 'msr-changes' in self.faults:
                 self.apic_base ^= 0x100
         self.reg(x.UC_X86_REG_RIP, rip + 2)
+        return True
+
+    def checked_msr(self, rip, msr, write):
+        """RDMSR or WRMSR of a register of part 9. False ends the run."""
+        name = CHECKED.get(msr)
+        if not write:
+            self.reg(x.UC_X86_REG_RAX, self.msrs[msr] & 0xFFFFFFFF)
+            self.reg(x.UC_X86_REG_RDX, self.msrs[msr] >> 32)
+            self.reg(x.UC_X86_REG_RIP, rip + 2)
+            return True
+        value = (self.reg(x.UC_X86_REG_RDX) & 0xFFFFFFFF) << 32 | self.reg(x.UC_X86_REG_RAX) & 0xFFFFFFFF
+        if msr == SFMASK and 'sfmask-wide' not in self.faults:
+            value &= 0xFFFFFFFF
+        if msr == FS_BASE:
+            refused = value >> 47 not in (0, 0x1FFFF)
+        else:
+            refused = msr == PAT and any(b not in (0, 1, 4, 5, 6, 7) for b in value.to_bytes(8, 'little'))
+        if refused and msr == PAT and 'pat-invalid' in self.faults:
+            self.stop = 'INVALID VMCB'
+            return False
+        if not refused or 'msr-open:' + name in self.faults or 'msr-stored:' + name in self.faults:
+            self.msrs[msr] = value
+        if not refused or 'msr-open:' + name in self.faults or 'gp-lose:' + name in self.faults:
+            self.reg(x.UC_X86_REG_RIP, rip + 2)
+            return True
+        self.deliver(13, 'exception', rip + 2 if 'gp-past:' + name in self.faults else rip,
+                     error=8 if 'gp-err:' + name in self.faults else 0)
+        if 'gp-twice:' + name in self.faults:
+            self.again = (rip + 2, 13, 'exception')
         return True
 
     def single_step(self, rip):
@@ -657,7 +712,17 @@ class EventFixtureReplay(unittest.TestCase):
                 6, 0x68747541, 0x444D4163, 0x69746E65),
             'EVENT:FIXTURE:DR6:OK:CASE=STEP-IN:DR6=00000000FFFF4FF0',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP-IN',
+            lines[40],
+            'EVENT:FIXTURE:MSR:OK:CASE=MSR-ADDR:ERR=%016X:OLD=%016X:READ=%016X' % (0, FS_LEGAL, FS_LEGAL),
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MSR-ADDR',
+            'EVENT:FIXTURE:MSR:OK:CASE=MSR-SFMASK:WROTE=%016X:READ=%016X' % (SFMASK_WRITE, SFMASK_WRITE & 0xFFFFFFFF),
+            'EVENT:FIXTURE:MSR:OK:CASE=MSR-PAT:ERR=%016X:OLD=%016X:READ=%016X' % (0, MSR_RESET[PAT], MSR_RESET[PAT]),
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MSR-PAT',
             'EVENT:FIXTURE:PASS', ''])
+        self.assertTrue(lines[40].startswith('EVENT:FIXTURE:SITES:MSR-ADDR='))
+        for site in hexes(lines[40]).values():
+            self.assertEqual(bytes(b.m.mem_read(site, 2)), b'\x0f\x30')
+        self.assertEqual(b.msrs, MSR_RESET)  # every register of part 9 written back
         self.assertTrue(lines[32].startswith('EVENT:FIXTURE:SITES:STEP-CPUID='))
         done = hexes(lines[32])
         for name, insn in (('STEP-CPUID', b'\x0f\xa2'), ('STEP-RDTSC', b'\x0f\x31\x90'),
@@ -687,7 +752,7 @@ class EventFixtureReplay(unittest.TestCase):
             ('exception', 1, icebp['ICEBP-NPF'] + 1, trap + 5 * PAGE),
             ('intr', 0x42, lower['TPR-NPF'] + len(MOV_CR8_RAX), trap + 8 * PAGE),
             ('exception', 14, pf['PF-NPF'], trap + 10 * PAGE)])
-        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 0x42, 0x42, 14, 14, 14, 3, 6, 6, 6, 6, 1, 1, 1])
+        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 0x42, 0x42, 14, 14, 14, 3, 6, 6, 6, 6, 1, 1, 1, 13, 13])
         self.assertEqual(bytes(b.m.mem_read(icebp['ICEBP'], 1)) + bytes(b.m.mem_read(icebp['ICEBP-NPF'], 1)), b'\xf1\xf1')
         # Never fetched from: the trap pages of ICEBP, STEP, TPR, PF and
         # BP-PF, and the TSS page after the last trap page.
@@ -903,7 +968,7 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:PF:FAIL:CASE=BP-PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
                 1, pf['BP-PF'] + 1, pf['BAD'] + PAGE, 2, pf['BAD'] + PAGE - 8)])
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=BP-PF:')]), 1, lines)
-        self.assertEqual(b.delivered[-9:], [14, 14, 6, 6, 6, 6, 1, 1, 1])  # parts 7 and 8 follow
+        self.assertEqual(b.delivered[-11:], [14, 14, 6, 6, 6, 6, 1, 1, 1, 13, 13])  # parts 7 to 9 follow
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:BP-PF', ''])
 
     def test_timer_taken_at_the_hlt_fails_with_its_rip(self):
@@ -1121,6 +1186,105 @@ class EventFixtureReplay(unittest.TestCase):
         _, bad = self.done_run('leaf0-wrong', 'SS-CPUID')
         self.assertEqual(bad, ['EVENT:FIXTURE:SSCPUID:FAIL:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
             7, 0x68747541, 0x444D4163, 0x69746E65)])
+
+    # ---- part 9: MSR values the processor does not take as they are ----
+    MSR_CASES = {'addr': ('MSR-ADDR', FS_LEGAL, FS_BAD), 'pat': ('MSR-PAT', MSR_RESET[PAT], PAT_BAD)}
+
+    def msr_run(self, fault, case):
+        """One run under one defect of part 9: only `case` fails and every
+        register ends with its first value. Returns the address of the
+        WRMSR of the case (None for MSR-SFMASK) and its failed lines."""
+        b = self.run_board(faults=[fault])
+        lines = b.lines()
+        self.assertEqual([l for l in lines if l.startswith('EVENT:FIXTURE:FAIL:')], ['EVENT:FIXTURE:FAIL:' + case], lines)
+        self.assertNotIn('EVENT:FIXTURE:PASS', lines)
+        self.assertEqual((b.stop, b.msrs), ('GUEST HLT', MSR_RESET))
+        sites = hexes(next(l for l in lines if l.startswith('EVENT:FIXTURE:SITES:MSR-ADDR=')))
+        return sites.get(case), [l for l in lines if ':FAIL:' in l and not l.startswith('EVENT:FIXTURE:FAIL:')]
+
+    @staticmethod
+    def msr_line(case, error, old, read):
+        return 'EVENT:FIXTURE:MSR:FAIL:CASE=%s:ERR=%016X:OLD=%016X:READ=%016X' % (case, error, old, read)
+
+    def test_refused_msr_value_stored_without_the_gp_fails_its_case(self):
+        for name, (case, old, bad) in self.MSR_CASES.items():
+            _, lines = self.msr_run('msr-open:' + name, case)
+            self.assertEqual(lines[0], self.msr_line(case, 0xFFFFFFFFFFFFFFFF, old, bad))
+            self.assertTrue(lines[1].startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=%s:' % case), lines)
+
+    def test_refused_msr_value_stored_behind_the_gp_fails_its_case(self):
+        for name, (case, old, bad) in self.MSR_CASES.items():
+            _, lines = self.msr_run('msr-stored:' + name, case)
+            self.assertEqual(lines, [self.msr_line(case, 0, old, bad)])
+
+    def test_gp_never_delivered_fails_its_case(self):
+        for name, (case, old, _) in self.MSR_CASES.items():
+            _, lines = self.msr_run('gp-lose:' + name, case)
+            self.assertEqual(lines[0], self.msr_line(case, 0xFFFFFFFFFFFFFFFF, old, old))
+            self.assertTrue(lines[1].startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=%s:' % case), lines)
+
+    def test_gp_with_another_count_or_rip_fails_its_case(self):
+        for name, (case, _, _) in self.MSR_CASES.items():
+            site, lines = self.msr_run('gp-past:' + name, case)
+            self.assertEqual(len(lines), 1, lines)
+            self.assertTrue(lines[0].startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000001:CASE=%s:RIP=%016X:WANT=%016X:' %
+                                                (case, site + 2, site)), lines)
+            _, lines = self.msr_run('gp-twice:' + name, case)
+            self.assertEqual(len(lines), 1, lines)
+            self.assertTrue(lines[0].startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000002:CASE=%s:' % case), lines)
+
+    def test_gp_with_another_error_code_fails_its_case(self):
+        for name, (case, old, _) in self.MSR_CASES.items():
+            _, lines = self.msr_run('gp-err:' + name, case)
+            self.assertEqual(lines, [self.msr_line(case, 8, old, old)])
+
+    def test_sfmask_upper_half_kept_fails_its_case(self):
+        _, lines = self.msr_run('sfmask-wide', 'MSR-SFMASK')
+        self.assertEqual(lines, ['EVENT:FIXTURE:MSR:FAIL:CASE=MSR-SFMASK:WROTE=%016X:READ=%016X' % (SFMASK_WRITE, SFMASK_WRITE)])
+
+    def test_board_without_the_msr_checks_ends_at_the_pat_write(self):
+        b = self.run_board(faults=Board.NO_MSR_CHECKS)
+        lines = b.lines()
+        self.assertEqual(b.stop, 'INVALID VMCB')
+        start = [n for n, l in enumerate(lines) if l.startswith('EVENT:FIXTURE:SITES:MSR-ADDR=')][0]
+        self.assertEqual([l for l in lines[:start] if ':FAIL' in l], [], lines)
+        self.assertEqual(b.reg(x.UC_X86_REG_RIP), hexes(lines[start])['MSR-PAT'])
+        self.assertEqual(lines[start + 1], self.msr_line('MSR-ADDR', 0xFFFFFFFFFFFFFFFF, FS_LEGAL, FS_BAD))
+        self.assertTrue(lines[start + 2].startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=MSR-ADDR:'), lines)
+        self.assertEqual(lines[start + 3:], ['EVENT:FIXTURE:MSR:FAIL:CASE=MSR-SFMASK:WROTE=%016X:READ=%016X' %
+                                             (SFMASK_WRITE, SFMASK_WRITE), ''])
+
+    def test_platform_that_enters_with_the_undefined_pat_type_fails_both_cases(self):
+        b = self.run_board(faults=['msr-open:addr', 'msr-open:pat'])
+        self.assertEqual([l for l in b.lines() if l.startswith('EVENT:FIXTURE:FAIL:')],
+                         ['EVENT:FIXTURE:FAIL:MSR-ADDR', 'EVENT:FIXTURE:FAIL:MSR-PAT'])
+        self.assertEqual((b.stop, b.msrs), ('GUEST HLT', MSR_RESET))
+
+    def test_gp_no_case_asked_for_stops_the_run(self):
+        # One more #GP, raised while the guest prints the line of MSR-SFMASK
+        # and the handler is not armed: it reports the frame and stops.
+        b = Board(IMAGE)
+        raised = []
+
+        def outside(m, port, size, value, user):
+            if not raised and b.text.endswith(b'CASE=MSR-SFMASK'):
+                raised.append(m.reg_read(x.UC_X86_REG_RIP))
+                b.pending = ('gp',)
+                m.emu_stop()
+        b.m.hook_add(uc.UC_HOOK_INSN, outside, None, 1, 0, x.UC_X86_INS_OUT)
+        step = b.step
+
+        def stepped():
+            if b.pending == ('gp',):
+                b.pending = None
+                b.deliver(13, 'exception', b.reg(x.UC_X86_REG_RIP), error=0)
+                return True
+            return step()
+        b.step = stepped
+        lines = b.run().lines()
+        self.assertEqual(len(raised), 1)
+        self.assertTrue(any('EVENT:FIXTURE:FAIL:TRAP:S0=0000000000000000:S1=' in l for l in lines), lines)
+        self.assertEqual(b.stop, 'GUEST HLT')
 
     def test_changed_apic_base_fails_part_one(self):
         b = self.run_board(faults=['msr-changes'])

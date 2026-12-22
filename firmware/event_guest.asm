@@ -150,7 +150,28 @@ option casemap:none
 ;     The three #DB come from the board, not from the processor: it injects
 ;     them (15.20), so no HV:EXC line appears for them. The handler is the
 ;     one of part 4.
-;  9. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
+;  9. WRMSR values the processor does not take as they are. The board checks
+;     them itself (stock_exit_msr.h), because the checks of a given MSR come
+;     after its intercept (15.11).
+;       MSR-ADDR    FS.base = 0000_8000_0000_0000h, the first address that is
+;                   not canonical with 48 bits (4.5.3): one #GP with error
+;                   code 0 and the WRMSR as saved rIP (8.2.14), and FS.base
+;                   still reads the canonical value written just before
+;       MSR-SFMASK  ones in bits 63:32, which read as zero (Figure 6-1): no
+;                   exception, and only bits 31:0 read back. The value goes
+;                   through the processor's own register between the write
+;                   and the read (VMLOAD, VMSAVE), which may drop the bits
+;                   by itself: a pass does not show that the board did
+;       MSR-PAT     the PAT value read before, with the undefined memory type
+;                   02h in PA7 (7.8.1): one #GP as for MSR-ADDR, and the old
+;                   value reads back. By the manual a board that stores the
+;                   value loses the vCPU at its next VMRUN (G_PAT, 15.25.4),
+;                   so this case is the last of the three. VMware nested SVM
+;                   entered the guest instead (trial 285); the case then
+;                   fails with READ = the bad value. No page of the guest is
+;                   mapped through PA7
+;     The guest writes the first value of each register back afterwards.
+; 10. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
 ;     the board must refuse with its terminal stop.
 ;
 ; Entry (set by event_fixture_build; not a callable procedure):
@@ -159,7 +180,7 @@ option casemap:none
 ;   GDTR: flat code 08h / data 10h. IDTR: the gates of EfGates below.
 ;   RSP = top of a private writable stack page.
 ;   RBX = virtual address of the xAPIC page (FEE00000h).
-;   RCX = mode: 1 run parts 1 to 8; 2 run part 9.
+;   RCX = mode: 1 run parts 1 to 9; 2 run part 10.
 ;   RSI = virtual address of the first of RDI consecutive 4 KiB trap pages.
 ;         Each starts with a RET (C3h) and has never been executed or
 ;         written to through the guest.
@@ -192,7 +213,9 @@ option casemap:none
 ; mask of failed parts, R14/R13/R12 handler entry count and the RIP and RSP
 ; the CPU pushed; in parts 3 and 4 also RDI = DR6 the handler must read and
 ; R9 = DR6 it read; in part 5 R8/R9/R11 = the values of the line being
-; printed and EDI = IRR reads left. Clobbers every other general register.
+; printed and EDI = IRR reads left; in part 9 RDI = the value an MSR must read
+; back and R9 = the error code of its #GP. Clobbers every other general
+; register.
 ; Never returns: every path ends in ef_halt (CLI, timer masked, TPR class 15,
 ; HLT), which the board reports as its "GUEST HLT" stop, except mode 2, which
 ; is expected to end in the board's "MSR WRITE REFUSED" stop at the WRMSR.
@@ -257,10 +280,19 @@ option casemap:none
 ;       STEP: once, RIP = the byte after the instruction
 ;   EVENT:FIXTURE:SSCPUID:<OK|FAIL>:EAX=<..>:EBX=<..>:ECX=<..>:EDX=<..>
 ;       OK: 6, 68747541h, 444D4163h and 69746E65h
+;   EVENT:FIXTURE:SITES:MSR-ADDR=<a>:MSR-PAT=<a>     addresses of the two WRMSR
+;                                            of part 9 that must fault
+;   EVENT:FIXTURE:MSR:<OK|FAIL>:CASE=<MSR-ADDR|MSR-PAT>:ERR=<error code>
+;       :OLD=<value before the refused write>:READ=<value after it>
+;       OK: ERR = 0 and READ = OLD. ERR is all ones when no #GP came
+;   EVENT:FIXTURE:DELIVER:...:CASE=<MSR-ADDR|MSR-PAT>  the #GP handler, as for
+;       part 3: once, RIP = the WRMSR
+;   EVENT:FIXTURE:MSR:<OK|FAIL>:CASE=MSR-SFMASK:WROTE=<..>:READ=<..>
+;       OK: READ = bits 31:0 of WROTE
 ;   EVENT:FIXTURE:PASS                       every part passed
 ;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP|TPR
 ;       |TPR-NPF|PF|PF-NPF|BP-PF|RSM|RDPRU|MONITORX|MWAITX|CPUID|EDX
-;       |STEP-CPUID|STEP-RDTSC|SS-CPUID|STEP-IN>
+;       |STEP-CPUID|STEP-RDTSC|SS-CPUID|STEP-IN|MSR-ADDR|MSR-SFMASK|MSR-PAT>
 ;                                            one line per failed part
 ;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
 ;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
@@ -269,6 +301,7 @@ option casemap:none
 ;   EVENT:FIXTURE:FAIL:NEGATIVE              mode 2: the WRMSR was accepted
 
 EF_VEC_DB     EQU 1
+EF_VEC_GP     EQU 13
 EF_VEC_PF     EQU 14
 EF_GATE_IST1  EQU 100h         ; added to a gate's vector: IST 1 (event_fixture.h)
 EF_VEC_BP     EQU 3
@@ -277,7 +310,7 @@ EF_VEC_SOFT   EQU 41h
 EF_VEC_TIMER  EQU 42h
 EF_TRAP_PAGES EQU 12           ; one per case of parts 2 to 6
 ;; The TSS page: the page before EfStart. The blob keeps the record of its
-;; #PF handler in the unused part of that page.
+;; #PF handler and two words of part 9 in the unused part of that page.
 EF_TSS_OFFSET EQU -1000h
 EF_TSS_IST1   EQU 24h          ; IST 1 pointer in the 64-bit TSS (12.2.5)
 EF_PF_AREA    EQU 80h          ; record: quadwords at the offsets below
@@ -287,6 +320,15 @@ EF_PF_RIP     EQU 10h          ; pushed RIP
 EF_PF_RSP     EQU 18h          ; pushed RSP
 EF_PF_ERR     EQU 20h          ; pushed error code
 EF_PF_CR2     EQU 28h          ; CR2 as the handler read it
+EF_GP_ARMED   EQU 0B0h         ; 1 while a case of part 9 expects a #GP
+EF_MSR_FIRST  EQU 0B8h         ; FS.base as part 9 found it
+EF_MSR_PAT    EQU 277h
+EF_MSR_SFMASK EQU 0C0000084h
+EF_MSR_FS_BASE EQU 0C0000100h
+EF_FS_LEGAL   EQU 0000123456789000h
+EF_FS_BAD     EQU 0000800000000000h    ; bit 47 set, bits 63:48 clear
+EF_SFMASK_WRITE EQU 0FFFFFFFF00047700h
+EF_PAT_UNDEFINED EQU 0200000000000000h ; type 02h in PA7
 EF_TIMER_NS   EQU 2000000      ; one-shot count; the board's virtual APIC bus
                                ; ticks once per nanosecond at divide-by-1
 ;; What is left of the 2 MiB block for the blob: the block less the pages
@@ -325,6 +367,9 @@ EF_FAIL_STEP_RDTSC EQU 80000h
 EF_FAIL_SS_CPUID EQU 100000h
 EF_FAIL_STEP_IN  EQU 200000h
 EF_FAIL_EDX      EQU 400000h
+EF_FAIL_MSR_ADDR EQU 800000h
+EF_FAIL_MSR_SFMASK EQU 1000000h
+EF_FAIL_MSR_PAT  EQU 2000000h
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -399,6 +444,31 @@ ef_dr6_after MACRO name, fail_bit
     mov r8d, name&_len
     mov ecx, fail_bit
     call ef_dr6
+ENDM
+
+;; Before a WRMSR of part 9 that must fault, with RAX = its value: split the
+;; value into EDX:EAX, arm the #GP handler with `after` as the address to
+;; continue at, set R9 to all ones (no handler has read an error code yet)
+;; and take the current trap page as the stack. ECX is the caller's.
+ef_gp_case MACRO after
+    lea rsi, after
+    mov rdx, rax
+    shr rdx, 32
+    mov r9, -1
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 1
+    ef_stack
+ENDM
+
+;; After it: back on the boot stack, read the MSR in ECX and print the MSR
+;; line of the case. RDI = the value it must still hold.
+ef_gp_after MACRO name, fail_bit
+    mov rsp, r15
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
+    call ef_rdmsr
+    lea r11, name
+    mov r8d, name&_len
+    mov ecx, fail_bit
+    call ef_msr
 ENDM
 
 ;; Print a label and one 16-digit value. Clobbers RAX, RCX, RDX, RSI.
@@ -512,6 +582,7 @@ PUBLIC EfApicLoad, EfTprSite, EfTprNpfSite
 PUBLIC EfPfSite, EfPfNpfSite, EfBpPfSite
 PUBLIC EfRsmSite, EfRdpruSite, EfMonitorxSite, EfMwaitxSite, EfCpuidSite
 PUBLIC EfStepCpuidSite, EfStepRdtscSite, EfSsCpuidSite, EfStepInSite
+PUBLIC EfMsrAddrSite, EfMsrPatSite
 
 EfStart LABEL BYTE
     cld
@@ -1021,6 +1092,78 @@ ef_step_in_after:
     ef_verdict ef_n_step_in, ef_step_in_after, EF_FAIL_STEP_IN, ef_report_plain, 0
     ef_touch
 
+    ; ---- Part 9: MSR values the processor does not take as they are ----
+    ef_say ef_t_sites_msr_addr
+    lea rax, EfMsrAddrSite
+    call ef_hex
+    ef_say ef_t_site_msr_pat
+    lea rax, EfMsrPatSite
+    call ef_hex
+    call ef_crlf
+
+    ; MSR-ADDR: a canonical FS.base first, so that the value that has to
+    ; survive is neither zero nor what the board started with
+    mov ecx, EF_MSR_FS_BASE
+    call ef_rdmsr
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_MSR_FIRST], rax
+    mov rax, EF_FS_LEGAL
+    call ef_wrmsr
+    mov rdi, rax
+    mov rax, EF_FS_BAD
+    ef_gp_case ef_msr_addr_after
+EfMsrAddrSite LABEL BYTE
+    wrmsr
+ef_msr_addr_after:
+    ef_gp_after ef_n_msr_addr, EF_FAIL_MSR_ADDR
+    mov ecx, EF_MSR_FS_BASE
+    mov rax, qword ptr [EfStart + EF_TSS_OFFSET + EF_MSR_FIRST]
+    call ef_wrmsr
+    ef_verdict ef_n_msr_addr, EfMsrAddrSite, EF_FAIL_MSR_ADDR, ef_report_plain, 0
+
+    ; MSR-SFMASK: no exception; the handler is not armed for one
+    mov ecx, EF_MSR_SFMASK
+    call ef_rdmsr
+    mov rdi, rax                ; the first value
+    mov rax, EF_SFMASK_WRITE
+    call ef_wrmsr
+    mov r9, rax
+    call ef_rdmsr
+    mov r8, rax
+    mov rax, rdi
+    call ef_wrmsr
+    mov eax, r9d                ; bits 63:32 clear
+    cmp r8, rax
+    jne short ef_msr_sfmask_bad
+    ef_say ef_t_msr_ok
+    jmp short ef_msr_sfmask_values
+ef_msr_sfmask_bad:
+    or ebp, EF_FAIL_MSR_SFMASK
+    ef_say ef_t_msr_fail
+ef_msr_sfmask_values:
+    ef_say ef_n_msr_sfmask
+    ef_field ef_t_wrote, r9
+    ef_field ef_t_read, r8
+    call ef_crlf
+
+    ; MSR-PAT: the last, see part 9 at the top
+    mov ecx, EF_MSR_PAT
+    call ef_rdmsr
+    mov rdi, rax                ; the first value, which must survive
+    shl rax, 8
+    shr rax, 8                  ; PA7 out
+    mov rdx, EF_PAT_UNDEFINED
+    or rax, rdx
+    ef_gp_case ef_msr_pat_after
+EfMsrPatSite LABEL BYTE
+    wrmsr
+ef_msr_pat_after:
+    ef_gp_after ef_n_msr_pat, EF_FAIL_MSR_PAT
+    mov ecx, EF_MSR_PAT
+    mov rax, rdi
+    call ef_wrmsr
+    ef_verdict ef_n_msr_pat, EfMsrPatSite, EF_FAIL_MSR_PAT, ef_report_plain, 0
+    ef_touch
+
     ; ---- Verdict ----
     test ebp, ebp
     jnz short ef_failed
@@ -1050,9 +1193,12 @@ ef_failed:
     ef_fail_line EF_FAIL_STEP_RDTSC, ef_t_fail_step_rdtsc
     ef_fail_line EF_FAIL_SS_CPUID, ef_t_fail_ss_cpuid
     ef_fail_line EF_FAIL_STEP_IN, ef_t_fail_step_in
+    ef_fail_line EF_FAIL_MSR_ADDR, ef_t_fail_msr_addr
+    ef_fail_line EF_FAIL_MSR_SFMASK, ef_t_fail_msr_sfmask
+    ef_fail_line EF_FAIL_MSR_PAT, ef_t_fail_msr_pat
     jmp ef_halt
 
-    ; ---- Part 9 (mode 2): a value the board must refuse ----
+    ; ---- Part 10 (mode 2): a value the board must refuse ----
 ef_negative:
     ef_say ef_t_negative
     mov ecx, 1Bh
@@ -1226,6 +1372,45 @@ ef_dr6_bad:
     call ef_hex
     jmp ef_crlf
 
+; In: ECX = MSR. Out: RAX = its 64 bits. Clobbers RDX.
+ef_rdmsr:
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    ret
+
+; In: ECX = MSR, RAX = the 64 bits to write. Clobbers RDX.
+ef_wrmsr:
+    mov rdx, rax
+    shr rdx, 32
+    wrmsr
+    ret
+
+; In: RAX = value an MSR holds after a refused write, RDI = the value it held
+; before, R9 = error code the #GP handler read (all ones if it never ran),
+; R11 = case name, R8D = its length, ECX = fail bit. Passes when the value is
+; unchanged and the error code is 0. Out: EBP |= ECX on failure. Clobbers
+; RAX, RCX, RDX, RSI.
+ef_msr:
+    push rax
+    cmp rax, rdi
+    jne short ef_msr_bad
+    test r9, r9
+    jnz short ef_msr_bad
+    ef_say ef_t_msr_ok
+    jmp short ef_msr_values
+ef_msr_bad:
+    or ebp, ecx
+    ef_say ef_t_msr_fail
+ef_msr_values:
+    call ef_name
+    ef_field ef_t_err, r9
+    ef_field ef_t_old, rdi
+    ef_say ef_t_read
+    pop rax
+    call ef_hex
+    jmp ef_crlf
+
 ef_name:                        ; In: R11 = text, R8D = length
     mov rsi, r11
     mov ecx, r8d
@@ -1368,6 +1553,20 @@ EfUd LABEL BYTE
     mov r13, [rsp]
     mov r12, [rsp+18h]
     mov [rsp], rsi
+    iretq
+
+; Vector 13 (#GP), with an error code below the frame: [RSP] error code,
+; [RSP+8] RIP, [RSP+20h] RSP. As for #UD, and R9 = the error code. A #GP no
+; case armed goes to EfTrap, which reports the frame and stops.
+EfGp LABEL BYTE
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
+    je ef_trap
+    inc r14d
+    mov r9, [rsp]
+    mov r13, [rsp+8]
+    mov r12, [rsp+20h]
+    mov [rsp+8], rsi
+    add rsp, 8
     iretq
 
 ; Vector 42h (xAPIC timer): end of interrupt. If the vector was taken at
@@ -1523,6 +1722,19 @@ ef_text ef_t_fail_step_cpuid, <'EVENT:FIXTURE:FAIL:STEP-CPUID', 13, 10>
 ef_text ef_t_fail_step_rdtsc, <'EVENT:FIXTURE:FAIL:STEP-RDTSC', 13, 10>
 ef_text ef_t_fail_ss_cpuid, <'EVENT:FIXTURE:FAIL:SS-CPUID', 13, 10>
 ef_text ef_t_fail_step_in,  <'EVENT:FIXTURE:FAIL:STEP-IN', 13, 10>
+ef_text ef_t_sites_msr_addr, <'EVENT:FIXTURE:SITES:MSR-ADDR='>
+ef_text ef_t_site_msr_pat,  <':MSR-PAT='>
+ef_text ef_n_msr_addr,      <'MSR-ADDR'>
+ef_text ef_n_msr_sfmask,    <'MSR-SFMASK'>
+ef_text ef_n_msr_pat,       <'MSR-PAT'>
+ef_text ef_t_msr_ok,        <'EVENT:FIXTURE:MSR:OK:CASE='>
+ef_text ef_t_msr_fail,      <'EVENT:FIXTURE:MSR:FAIL:CASE='>
+ef_text ef_t_old,           <':OLD='>
+ef_text ef_t_read,          <':READ='>
+ef_text ef_t_wrote,         <':WROTE='>
+ef_text ef_t_fail_msr_addr, <'EVENT:FIXTURE:FAIL:MSR-ADDR', 13, 10>
+ef_text ef_t_fail_msr_sfmask, <'EVENT:FIXTURE:FAIL:MSR-SFMASK', 13, 10>
+ef_text ef_t_fail_msr_pat,  <'EVENT:FIXTURE:FAIL:MSR-PAT', 13, 10>
 ef_text ef_t_fail_entry,    <'EVENT:FIXTURE:FAIL:ENTRY', 13, 10>
 ef_text ef_t_fail_trap,     <'EVENT:FIXTURE:FAIL:TRAP:S0='>
 ef_text ef_t_s1,            <':S1='>
@@ -1542,6 +1754,7 @@ ENDIF
 EfGates LABEL DWORD
     dd EF_VEC_DB,    EfDb - EfStart
     dd EF_VEC_PF + EF_GATE_IST1, EfPf - EfStart
+    dd EF_VEC_GP,    EfGp - EfStart
     dd EF_VEC_BP,    EfTrapStyle - EfStart
     dd EF_VEC_UD,    EfUd - EfStart
     dd EF_VEC_SOFT,  EfTrapStyle - EfStart

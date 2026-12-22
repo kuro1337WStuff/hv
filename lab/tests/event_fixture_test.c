@@ -38,7 +38,8 @@
  *    and has to be injected again;
  *  - the board accepts the fixture's xAPIC stores and loads, COM1 bytes
  *    and its APIC_BASE writes (same value retires, cleared enable bit
- *    stops).
+ *    stops), refuses its bad FS.base and PAT values with #GP(0) and keeps
+ *    bits 31:0 of its SFMASK value.
  * No guest instruction runs: what a processor or an outer hypervisor
  * reports for these deliveries is exactly what the fixture image is for.
  *
@@ -155,6 +156,7 @@ extern const UINT32 EfBlobMax, EfCodeBytes, EfTssBack;
 extern const UINT8 EfPfSite[], EfPfNpfSite[], EfBpPfSite[];
 extern const UINT8 EfRsmSite[], EfRdpruSite[], EfMonitorxSite[], EfMwaitxSite[], EfCpuidSite[];
 extern const UINT8 EfStepCpuidSite[], EfStepRdtscSite[], EfSsCpuidSite[], EfStepInSite[];
+extern const UINT8 EfMsrAddrSite[], EfMsrPatSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -940,6 +942,20 @@ static int run(void)
         CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH") && !serial[0]);
     }
 
+    /* ---- Part 9: the values the blob writes to FS.base, SFMASK and PAT ---- */
+    { static const struct { UINT32 msr, field; UINT64 first, wrote, kept; int gp; } writes[3]={
+          {0xc0000100u,0x448,UINT64_C(0x0000123456789000),UINT64_C(0x0000800000000000),UINT64_C(0x0000123456789000),1},
+          {0xc0000084u,0x618,0,UINT64_C(0xffffffff00047700),0x47700,0},
+          {0x277,0x668,UINT64_C(0x0007040600070406),UINT64_C(0x0207040600070406),UINT64_C(0x0007040600070406),1}};
+      for (unsigned i=0;i<3;++i) {
+          FIELD(UINT64,writes[i].field)=writes[i].first;
+          exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=writes[i].msr;
+          FIELD(UINT64,Rax)=(UINT32)writes[i].wrote; *stock_cpu_gpr(vmcb,frame,2)=writes[i].wrote>>32;
+          r=stock_exit_msr(vmcb,frame,&bank,0);
+          CHECK(r.outcome==(writes[i].gp ? StockOutcomeInject : StockOutcomeAdvance) && FIELD(UINT64,writes[i].field)==writes[i].kept);
+          CHECK(!writes[i].gp || (r.vector==13 && r.has_error && !r.error));
+      } }
+
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
     /* Size. The blob assembled against the bound event_fixture.h computes.
@@ -993,17 +1009,18 @@ static int run(void)
       CHECK(!memcmp(EfTprNpfSite-2,lower,sizeof lower) && EfTprSite<EfTprNpfSite);
       CHECK(!memcmp(EfTprNpfSite-18,EfIcebpSite-16,16));
       CHECK(!memcmp(EfApicLoad,apic_load_insn,sizeof apic_load_insn) && EfApicLoad[3]==0xc3); }
-    { unsigned db=0, pf=0, bp=0, ud=0, soft=0, fallback=0, other=0;
+    { unsigned db=0, pf=0, bp=0, ud=0, gp=0, soft=0, fallback=0, other=0;
       for (size_t i=0;i<GATE_COUNT;++i) {
           if (GATES[i].vector==1) ++db;
           else if (GATES[i].vector==(14|EF_GATE_IST1)) ++pf;
           else if (GATES[i].vector==3) ++bp;
           else if (GATES[i].vector==6) ++ud;
+          else if (GATES[i].vector==13) ++gp;
           else if (GATES[i].vector==EfSoftSite[1]) ++soft;
           else if (GATES[i].vector==EF_GATE_DEFAULT) ++fallback;
           else { ++other; CHECK(GATES[i].vector>=0x20 && GATES[i].vector<0xf0); } /* the timer's: an APIC vector below class 15 */
       }
-      CHECK(db==1 && pf==1 && bp==1 && ud==1 && soft==1 && fallback==1 && other==1 && EfSoftSite[1]>=0x20); }
+      CHECK(db==1 && pf==1 && bp==1 && ud==1 && gp==1 && soft==1 && fallback==1 && other==1 && EfSoftSite[1]>=0x20); }
     /* Part 6. The two stores are MOV BYTE PTR [RAX],0 (C6 00 00), the three
      * bytes the #PF handler skips; BP-PF is an INT3 that follows LEA
      * RSP,[RAX+1000h] (48 8D A0 00 10 00 00). Only PF-NPF is armed: CALL
@@ -1039,6 +1056,11 @@ static int run(void)
       CHECK(!memcmp(EfStepRdtscSite-10,set_tf,10) && EfStepRdtscSite[0]==0x0f && EfStepRdtscSite[1]==0x31 && EfStepRdtscSite[2]==0x90);
       CHECK(EfSsCpuidSite[-2]==0x8e && EfSsCpuidSite[-1]==0xd1 && EfSsCpuidSite[0]==0x0f && EfSsCpuidSite[1]==0xa2);
       CHECK(!memcmp(EfStepInSite-10,set_tf,10) && EfStepInSite[0]==0xec && EfStepInSite[1]==0x90); }
+    /* Part 9. The two WRMSR that must fault, each right after the 16 bytes
+     * of ef_stack and not armed. */
+    CHECK(EfStepInSite<EfMsrAddrSite && EfMsrAddrSite<EfMsrPatSite);
+    CHECK(EfMsrAddrSite[0]==0x0f && EfMsrAddrSite[1]==0x30 && EfMsrPatSite[0]==0x0f && EfMsrPatSite[1]==0x30);
+    CHECK(!memcmp(EfMsrAddrSite-16,EfIcebpSite-16,16) && !memcmp(EfMsrPatSite-16,EfIcebpSite-16,16));
 #endif
     CHECK(poison_kept());
     return 0;
