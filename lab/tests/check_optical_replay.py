@@ -1,4 +1,4 @@
-"""Linux CI: exercise the file adapter using a sparse, entirely authored ISO-sized file."""
+"""Exercise the file adapter using an entirely authored ISO-sized file (on NTFS it takes its full length on disk)."""
 from pathlib import Path
 import subprocess
 import sys

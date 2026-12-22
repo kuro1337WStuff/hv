@@ -332,6 +332,7 @@ REFUSED = (
     ('debug', '2', 'HV_STOCK_SMP must be unset, 0 or 1'),
     ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
 )
+# lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
     ('hv_config', ''),
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DEXPECT_MASK=0 /DEXPECT_DEF=0'),
@@ -344,11 +345,14 @@ HOST_CASES = (
     ('stock_cpu_exit', ''), ('stock_cpu_exit', '/DHV_DBG_CPU=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
+    ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
     ('stock_clock_fault', ''),
     ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'),
     ('stock_ahci_lost', ''),
     ('stock_disk_stop', ''), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0'),
     ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1'),
+    ('stock_disk_stop', '/DHV_FAULT_DISK=1'),
+    ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_FAULT_DISK=1'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (

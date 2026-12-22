@@ -5,6 +5,7 @@ CFFI caches its local board binding under build. No network or physical I/O.
 """
 from hashlib import sha256
 from pathlib import Path
+import re
 import struct
 import sys
 import unittest
@@ -25,6 +26,19 @@ PEI_SERVICES, REP_INSB = 0x8375e0, 0x847b00
 PLATFORM_GUID = UUID('dec9b486-1f16-47c7-8f68-df1a41888ba5').bytes_le
 
 
+def local_headers(name):
+    """Return `name` and every firmware header it reaches through quoted includes."""
+    found, pending = set(), [name]
+    while pending:
+        header = pending.pop()
+        path = ROOT / 'firmware' / header
+        if header not in found and path.is_file():
+            found.add(header)
+            pending += re.findall(r'^\s*#\s*include\s+"([^"]+)"',
+                                  path.read_text(encoding='utf-8'), re.MULTILINE)
+    return sorted(found)
+
+
 class SizingReplay(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -36,20 +50,32 @@ class SizingReplay(unittest.TestCase):
         pei, _ = layout._extract(memoryview(code)[:layout.SEC_OFFSET])
         # CFFI loads an existing extension by module name before rebuilding it.
         # Include transitive local header identities in that name's source key.
-        headers = ('q35_low_ram.h', 'pic8259.h', 'stock_xapic.h',
-                   'q35_pci_windows.h', 'stock_pei_ports.h')
+        headers = local_headers('stock_pei_ports.h')
         header_key = ' '.join(sha256((ROOT / 'firmware' / f).read_bytes()).hexdigest()
                               for f in headers)
         cls.pei = bytes(pei)
         cls.ffi = FFI()
         cls.ffi.cdef('int cold(int bound); int bus(unsigned short, unsigned, int, unsigned int *);'
-                     'int mmio_read(unsigned int gpa, unsigned int *value);')
+                     'int mmio_read(unsigned int gpa, unsigned int *value); unsigned int cursor(void);\n'
+                     '#define STOCK_RAMFB_ITEM ...\n#define STOCK_RAMFB_BYTES ...\n'
+                     '#define STOCK_ACPI_TABLES_ITEM ...\n#define STOCK_ACPI_LOADER_ITEM ...\n')
         cache = ROOT / 'build/stock-sizing-cffi'
         cache.mkdir(parents=True, exist_ok=True)
         cls.board = cls.ffi.verify(f'/* {header_key} */\n' + '''
+            #include <stdint.h>
+            /* UEFI 2.11 §2.3.1 base types the board headers expect from the EFI prelude. */
+            typedef unsigned char BOOLEAN;
+            typedef uint8_t UINT8;
+            typedef uint16_t UINT16;
+            typedef uint32_t UINT32;
+            typedef uint64_t UINT64;
+            typedef uintptr_t UINTN;
+            #define FALSE 0
+            #define TRUE 1
             #include "stock_pei_ports.h"
             static StockPeiPorts board;
             static Q35LowRam owner;
+            static StockXapic apic = STOCK_XAPIC_COLD;
             int cold(int bound) {
                 owner = (Q35LowRam){0};
                 board = (StockPeiPorts)STOCK_PEI_COLD(&owner);
@@ -59,8 +85,9 @@ class SizingReplay(unittest.TestCase):
                 return stock_pei_port(&board,port,width,input,value);
             }
             int mmio_read(unsigned int gpa, unsigned int *value) {
-                return stock_pei_mmio(&board,gpa,4,1,value);
+                return stock_pei_mmio(&board,&apic,gpa,4,1,value);
             }
+            unsigned int cursor(void) { return board.offset; }
         ''', include_dirs=[str(ROOT / 'firmware')], tmpdir=str(cache),
             depends=[str(ROOT / 'firmware' / f) for f in headers],
             extra_compile_args=['/std:c11'] if sys.platform == 'win32' else ['-std=c11'])
@@ -123,7 +150,18 @@ class SizingReplay(unittest.TestCase):
             self.assertEqual(self.cpu.reg_read(x86.UC_X86_REG_RIP), end, 'did not return')
         return self.cpu.reg_read(x86.UC_X86_REG_RAX)
 
+    def served(self, item):
+        """Bytes the board delivers for fw_cfg `item` before its cursor stops at EOF."""
+        value = self.ffi.new('unsigned int *', item)
+        self.assertTrue(self.board.bus(0x510, 2, 0, value))
+        length = -1
+        while length != self.board.cursor():
+            length = self.board.cursor()
+            self.assertTrue(self.board.bus(0x511, 1, 1, value))
+        return length
+
     def test_cold_pio_fallback(self):
+        """PlatformPei finds no `etc/e820` in the file directory and sizes RAM from CMOS."""
         self.assertTrue(self.board.cold(1))
         self.call(LOW)
         self.assertIsNone(self.refused)
@@ -131,13 +169,32 @@ class SizingReplay(unittest.TestCase):
         self.assertEqual(self.call(HIGH), 0)
         self.assertIsNone(self.refused)
         self.assertTrue(self.fifo_seen)
-        expected = []
-        for item, payload in [(0, b'QEMU'), (1, b'\x01\0\0\0'), (0x19, bytes(4))]:
-            expected.append((False, 0x510, 2, item))
-            expected.extend((True, 0x511, 1, b) for b in payload)
+        # fw_cfg: signature, revision, then the file directory (item 0x19).
+        head = []
+        for item, payload in [(0, b'QEMU'), (1, b'\x01\0\0\0'), (0x19, b'')]:
+            head.append((False, 0x510, 2, item))
+            head.extend((True, 0x511, 1, b) for b in payload)
+        cmos = []
         for reg, byte in [(0x34, 0), (0x35, 0x7f), (0x5d, 0), (0x5c, 0), (0x5b, 0)]:
-            expected.extend([(False, 0x70, 1, reg), (True, 0x71, 1, byte)])
-        self.assertEqual(self.trace, expected)
+            cmos.extend([(False, 0x70, 1, reg), (True, 0x71, 1, byte)])
+        self.assertEqual(self.trace[:len(head)], head)
+        self.assertEqual(self.trace[-len(cmos):], cmos)
+        reads = self.trace[len(head):-len(cmos)]
+        self.assertEqual({op[:3] for op in reads}, {(True, 0x511, 1)})
+        directory = bytes(op[3] for op in reads)
+        # QEMU fw_cfg: big-endian count, then 64-byte size/select/reserved/name entries.
+        count = int.from_bytes(directory[:4], 'big')
+        self.assertEqual(len(directory), 4 + 64 * count)
+        entries = {}
+        for size, item, name in struct.iter_unpack('>IH2x56s', directory[4:]):
+            entries[name.rstrip(b'\0')] = (item, size)
+        self.assertNotIn(b'etc/e820', entries, 'RAM would be sized from e820, not CMOS')
+        self.assertEqual(count, 3)
+        items = {b'etc/ramfb': self.board.STOCK_RAMFB_ITEM,
+                 b'etc/acpi/tables': self.board.STOCK_ACPI_TABLES_ITEM,
+                 b'etc/table-loader': self.board.STOCK_ACPI_LOADER_ITEM}
+        self.assertEqual(entries, {name: (item, self.served(item)) for name, item in items.items()})
+        self.assertEqual(entries[b'etc/ramfb'][1], self.board.STOCK_RAMFB_BYTES)
 
     def test_unbound_board_does_not_report_memory(self):
         self.assertTrue(self.board.cold(0))
