@@ -52,7 +52,7 @@
  *   HVBENCH_RUN   arm, profile state, clocks, CPUID vendor strings, options;
  *                 rev = source revision of this build, rows = size of the
  *                 workload table, windows = RtlGetVersion major.minor.build,
- *                 mem_mb = physical memory, timer = kind of the timer rows,
+ *                 mem_mb = physical memory, timer = kind of the waitable timer rows,
  *                 clock_proof=1: this program records the clock checks
  *                 below (the result tools then require every field of them),
  *                 lfence_serializing / tsc_invariant = CPUID Fn8000_0021_EAX[2]
@@ -64,7 +64,8 @@
  *                 workload) and check_kind = what that value is: value
  *                 (informational: a checksum, a sum or a count of
  *                 successes; any value is legitimate), failed_units (units
- *                 whose call failed; must be 0) or clock (clock faults of a
+ *                 whose call failed, or whose work the row's check did not
+ *                 find done; must be 0) or clock (clock faults of a
  *                 clock row; must be 0). The rows that sample one clock in
  *                 a loop (qpc_read, rdtsc_lfence, rdtscp) also print the
  *                 four kinds of fault their check adds up: clock_backward
@@ -998,10 +999,87 @@ static __declspec(noinline) UINT64 work_cross(UINT64 roundtrips)
     return violations + g_cross.peer_violations;
 }
 
+/* mem_random_chase: one node in each of RANDOM_NODES 4 KiB pages of a 256 MiB buffer, at the
+ * 64-byte line (page mod 64) of its page; each node holds the address of its successor. The
+ * successors form one cycle through all nodes in random order (Fisher-Yates over the page
+ * numbers, fixed seed), recorded in g_random_order. One unit = one load. RANDOM_NODES is odd,
+ * so a batch of a power-of-two number of loads does not end where it began.
+ * check = all loads of a batch whose walk does not end on the node the recorded order gives
+ * for its load count. */
+#define RANDOM_NODES 65535u
+static UINT32 *g_random_order; /* RANDOM_NODES entries, allocated by the row's setup: the program's image does not hold them */
+static UINT64 g_random_step; /* position in g_random_order of the node the next batch starts on */
+static UINT8 *random_node(UINT32 page) { return g_buf + ((UINT64)page << 12) + ((page & 63u) << 6); }
+static void teardown_random_chase(void)
+{
+    if (g_random_order) VirtualFree(g_random_order, 0, MEM_RELEASE);
+    g_random_order = NULL;
+    buffer_teardown();
+}
+static int setup_random_chase(void)
+{
+    UINT64 i, state = 0x6876626e72616e64ull; /* fixed: the same cycle in every run */
+    g_random_order = VirtualAlloc(NULL, RANDOM_NODES * sizeof *g_random_order, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    g_buf = VirtualAlloc(NULL, (SIZE_T)(256ull * MIB), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!g_random_order || !g_buf) { teardown_random_chase(); return SETUP_FAILED; }
+    g_buf_bytes = 256ull * MIB;
+    for (i = 0; i < RANDOM_NODES; ++i) g_random_order[i] = (UINT32)i;
+    for (i = RANDOM_NODES - 1; i > 0; --i) {
+        UINT64 j = splitmix_next(&state) % (i + 1);
+        UINT32 t = g_random_order[i];
+        g_random_order[i] = g_random_order[j]; g_random_order[j] = t;
+    }
+    /* writes every page used, so no timed load is a first touch */
+    for (i = 0; i < RANDOM_NODES; ++i)
+        *(UINT8 **)random_node(g_random_order[i]) = random_node(g_random_order[(i + 1) % RANDOM_NODES]);
+    g_random_step = 0;
+    return SETUP_OK;
+}
+static __declspec(noinline) UINT64 work_random_chase(UINT64 loads)
+{
+    const UINT8 *at = random_node(g_random_order[g_random_step]);
+    UINT64 i;
+    for (i = 0; i < loads; ++i) at = *(const UINT8 *const *)at;
+    g_random_step = (g_random_step + loads) % RANDOM_NODES;
+    return at == random_node(g_random_order[g_random_step]) ? 0 : loads;
+}
+
+/* timer_wait_500us: NtDelayExecution with a relative timeout of 500 us (no timer object), with a
+ * timer resolution of 1 ms requested for the length of the row (timeBeginPeriod). One unit = one
+ * wait. check = waits that did not return STATUS_SUCCESS; run_batch() counts all waits of a
+ * batch that took less than waits x 500 us, less 1 ms. A batch holds at least 8 waits, so that
+ * floor is never below 3 ms. */
+typedef LONG (NTAPI *NtDelayExecutionFn)(BOOLEAN, PLARGE_INTEGER);
+typedef UINT (WINAPI *TimePeriodFn)(UINT);
+static NtDelayExecutionFn g_nt_delay;
+static TimePeriodFn g_time_end_period;
+/* winmm is loaded here and not linked: process_spawn times the start of this program, whose
+ * imports stay as they were. timeBeginPeriod returns 0 (TIMERR_NOERROR) on success. */
+static int setup_timer_wait(void)
+{
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    HMODULE winmm = LoadLibraryExW(L"winmm.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    TimePeriodFn begin = winmm ? (TimePeriodFn)(void *)GetProcAddress(winmm, "timeBeginPeriod") : NULL;
+    g_time_end_period = winmm ? (TimePeriodFn)(void *)GetProcAddress(winmm, "timeEndPeriod") : NULL;
+    if (ntdll && !g_nt_delay)
+        g_nt_delay = (NtDelayExecutionFn)(void *)GetProcAddress(ntdll, "NtDelayExecution");
+    return g_nt_delay && begin && g_time_end_period && begin(1) == 0 ? SETUP_OK : SETUP_FAILED;
+}
+static void teardown_timer_wait(void) { g_time_end_period(1); }
+static __declspec(noinline) UINT64 work_timer_wait_500us(UINT64 units)
+{
+    UINT64 failed = 0;
+    LARGE_INTEGER due;
+    due.QuadPart = -5000ll; /* 500 us from now, in 100 ns units */
+    while (units--) failed += g_nt_delay(FALSE, &due) != 0;
+    return failed;
+}
+
 /** What the check value of a row is; printed as check_kind=<name>.
  * CHECK_VALUE: informational (a checksum, a sum, a count of successes); any
  * value is legitimate and none fails the run. CHECK_FAILED_UNITS: units whose
- * call failed. CHECK_CLOCK: clock faults of a clock row: samples lower than
+ * call failed, or whose work the row's check did not find done (mem_random_chase,
+ * timer_wait_500us). CHECK_CLOCK: clock faults of a clock row: samples lower than
  * their predecessor within one call of the sampling loop. The predecessor
  * restarts in every call, so a step between two batches is not counted by
  * the row; equal samples count as forward. For the last two every nonzero
@@ -1061,6 +1139,8 @@ static Workload workloads[] = {
     { "hypercall_ping",             "request",   0, work_ping, 0, 0, 1, 64, 0, 0, CHECK_FAILED_UNITS, 1 },
     { "idle_sleep",                 "ms",        0, work_sleep, 0, 0, 1000, 1000, 0, 0, CHECK_VALUE, 0 },
     { "tsc_cross_lp_monotonic",     "roundtrip", 1, work_cross, 0, 0, 16, 1u << 24, setup_cross, teardown_cross, CHECK_CLOCK, 0 },
+    { "mem_random_chase",           "access",    1, work_random_chase, 0, 0, 4096, 1u << 28, setup_random_chase, teardown_random_chase, CHECK_FAILED_UNITS, 0 },
+    { "timer_wait_500us",           "wait",      1, work_timer_wait_500us, 0, 0, 8, 256, setup_timer_wait, teardown_timer_wait, CHECK_FAILED_UNITS, 0 },
 };
 
 /** Clock faults of a row that samples one clock in a loop (printed as clock_backward,
@@ -1075,6 +1155,8 @@ static int sampled_clock(const Workload *w)
     return w->run == work_qpc ? SAMPLES_QPC : w->run == work_rdtsc || w->run == work_rdtscp ? SAMPLES_TSC
                                                                                              : SAMPLES_NONE;
 }
+
+static double qpc_ns(UINT64 ticks) { return (double)ticks * 1e9 / (double)g_qpc_hz; }
 
 /* One batch between four harness reads: QPC, RDTSC, the work, RDTSC, QPC. For a row that samples
  * a clock, the faults of its samples against those reads are added to the batch's check. */
@@ -1103,11 +1185,11 @@ static int run_batch(const Workload *w, UINT64 units, Batch *batch)
                  : lasted_two_ticks(&g_tsc_chain, t0, &g_qpc_chain, q0, q0, q1));
         for (batch->check = 0, i = 0; i < FAULT_KINDS; ++i) batch->check += batch->fault[i];
     }
+    /* timer_wait_500us: the batch must have lasted the time its waits asked for */
+    if (w->run == work_timer_wait_500us && qpc_ns(batch->qpc) + 1e6 < (double)units * 500e3) batch->check = units;
     /* No further calibration or timing after a failed child or peer handoff. */
     return !batch->check || (w->run != work_spawn && w->run != work_switch && !(w->run == work_cross && g_cross.timed_out));
 }
-
-static double qpc_ns(UINT64 ticks) { return (double)ticks * 1e9 / (double)g_qpc_hz; }
 
 static int compare_double(const void *a, const void *b)
 {
