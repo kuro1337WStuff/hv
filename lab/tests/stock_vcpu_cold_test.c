@@ -29,7 +29,7 @@
  *   board (STOCK_PEI_COLD, then the hooks) ram, PCIEXBAR B0000000h, HPET capabilities, clock and serial hooks
  *   ctx.rtc_next_ns                        0
  *   marks (cleared with __stosb)           all zero
- *   start_clock = last_clock               one read of the reference counter
+ *   clock epoch = floor, cpu's reading     one read of the reference counter
  *   stock_fw_cfg_alt_write                 stock_dxe_ram_write_at
  *
  * The records are filled with A5h before they are constructed, so a member
@@ -81,7 +81,7 @@ int main(void)
     stock_vcpu_cold_first(&vcpu,arena);
     const UINT64 clock_before=harness_clock;
     CHECK(!stock_acpi_blob_len && !stock_acpi_dir_len);
-    CHECK(!stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,1));
+    CHECK(!stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,1,&cpu.clock));
     CHECK(stock_acpi_blob_len==716u && stock_acpi_dir_len==196u); /* built before the first entry */
 
     /* vCPU record: every byte, against a record built from the numbers above. */
@@ -113,9 +113,10 @@ int main(void)
       memcpy(&want.ports.pci,&pci,sizeof pci); memcpy(&want.ports.hpet,&hpet,sizeof hpet);
       want.ports.elapsed_ns=stock_elapsed_ns; want.ports.clock_context=&board; want.ports.serial_tx=stock_uart_tx;
       want.arena=arena; want.features=HARNESS_FEATURES; want.vector5=HarnessVector5;
-      want.start_clock=want.last_clock=clock_before+7; /* one read of the counter */
+      want.clock.epoch=want.clock.floor=clock_before+7; /* one read of the counter */
       CHECK(!memcmp(&board,&want,sizeof want)); }
-    CHECK(board.rtc_next_ns==0 && board.sec_ip==0 && board.pei_fault==0 && board.start_clock==board.last_clock);
+    CHECK(board.rtc_next_ns==0 && board.sec_ip==0 && board.pei_fault==0 && board.clock.epoch==board.clock.floor);
+    CHECK(cpu.clock.last_raw==board.clock.epoch);
     CHECK(harness_clock==clock_before+7);
     CHECK(board.ports.elapsed_ns(board.ports.clock_context)==0); /* the board's time starts at zero */
 #if HV_DBG_CPU
@@ -149,11 +150,11 @@ int main(void)
 #if HV_WITH_EXIT_PROFILE
     /* the hook before the first entry has started the timeline; no exit is counted yet */
     CHECK(zero(&at_entry.xprof.live,sizeof at_entry.xprof.live) && zero(&at_entry.xprof.base,sizeof at_entry.xprof.base) &&
-          at_entry.xprof.started && at_entry.xprof.ref_now==&board.last_clock);
+          at_entry.xprof.started && at_entry.xprof.ref_now==&board.clock.floor);
 #endif
     /* nor of the board: the loop constructs nothing of it */
     CHECK(!memcmp(&board_at_entry.ports,&board.ports,sizeof board.ports) && board_at_entry.rtc_next_ns==0 &&
-          board_at_entry.start_clock==clock_before+7 && board_at_entry.last_clock==clock_before+7);
+          board_at_entry.clock.epoch==clock_before+7 && board_at_entry.clock.floor==clock_before+7);
     /* the four pointers the entry stub received */
     CHECK(harness_seen.vmcb_pa==(UINTN)vmcb && harness_seen.frame==(UINT64 *)(arena_bytes+6*4096) &&
           harness_seen.ext_host_pa==(UINTN)arena+4*4096 && (UINT8 *)harness_seen.banks==w01_page(arena,StockHostX));
@@ -165,7 +166,7 @@ int main(void)
       CHECK(!stock_acpi_build(2));
       const UINT32 two=stock_acpi_blob_len;
       CHECK(two!=716u);
-      CHECK(!stock_board_cold(&second,arena,HARNESS_FEATURES,HarnessVector5,2));
+      CHECK(!stock_board_cold(&second,arena,HARNESS_FEATURES,HarnessVector5,2,&cpu.clock));
       CHECK(second.ports.vcpus==2 && stock_acpi_blob_len==two); }
     puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, dropped intercept, retry record, local APIC, event state, intercept vectors, run record, repeat detector, MMIO, port, fw_cfg and lazy-owner records, profile timeline, devices, RTC edge, marker log, clock epoch: the cold values the objects had before the move, on storage that held A5h)");
     return 0;

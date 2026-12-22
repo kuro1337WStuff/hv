@@ -184,7 +184,7 @@ int main(void)
     stock_cpu_bind_first(&cpu,arena_a,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&a,arena_a);
     a.vmcb=vmcb_a; /* not arena page Vmcb, where the first vCPU of the image has it */
-    stock_board_cold(&board,arena_a,HARNESS_FEATURES,HarnessVector5,1);
+    stock_board_cold(&board,arena_a,HARNESS_FEATURES,HarnessVector5,1,&cpu.clock);
     CHECK(a.vmcb!=b.vmcb && a.frame!=b.frame);
     CHECK(stock_cpu_controls_ready(b.vmcb,arena_a,HarnessVector5,&b.events,b.inject_vec));
 
@@ -241,8 +241,9 @@ int main(void)
     CHECK(b.inject_vec==0xffffffffu && !b.npf_retry.pending && !b.msr.slot[StockMsrSlotTscBias] && !b.run.entries);
 
     /* The board: the latest clock sample (one read per exit) and nothing else. */
-    CHECK(board.last_clock==board_before.last_clock+(UINT64)(Exits+1)*7 && board.start_clock==board_before.start_clock);
-    board_before.last_clock=board.last_clock;
+    CHECK(board.clock.floor==board_before.clock.floor+(UINT64)(Exits+1)*7 && board.clock.epoch==board_before.clock.epoch);
+    CHECK(cpu.clock.last_raw==board.clock.floor);
+    board_before.clock.floor=board.clock.floor;
     CHECK(!memcmp(&board,&board_before,sizeof board));
     CHECK(stock_wire_stats.exits==exits_before+Exits+1); /* the board's exit total, outside the record */
     CHECK(harness_ramfb_ports==&board.ports);
@@ -268,7 +269,7 @@ int main(void)
           strstr(harness_serial,":WHY=IOIO FW_CFG STREAM\r\n"));
     CHECK(!memcmp(&b,&b_before,sizeof b));
     CHECK(!memcmp(arena_b,arena_b_before,sizeof arena_b));
-    board_before.last_clock=board.last_clock;
+    board_before.clock.floor=board.clock.floor;
     CHECK(!memcmp(&board,&board_before,sizeof board));
 
     /* ---- the third run: a fetch fault the lazy execute owner refuses, so the

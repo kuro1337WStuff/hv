@@ -4,10 +4,16 @@
  * Source. In this header only stock_clock_read() reads it and only
  * stock_clock_available() asks whether it is there. Every other function sees
  * a 64-bit count in units of 100 ns, so another source changes those two and
- * no user of this header. The run loop, the processor start and the disk wait
- * do not use this header yet and read the source themselves. Nothing relied on
- * here says that two processors get counts that agree, and the rules below do
- * not need it.
+ * no user of this header. The processor start and the disk wait do not use
+ * this header yet and read the source themselves.
+ *
+ * What the source promises. Microsoft Hypervisor Top Level Functional
+ * Specification 6.0b (TLFS), physical p. 144: "successive accesses to it
+ * return strictly monotonically increasing (time) values as seen by any and
+ * all virtual processors of a partition", at a constant rate. Under a
+ * hypervisor that keeps this no reading lags. The floor and the lag count
+ * below stay: they show a departure from it, and another source may promise
+ * less.
  *
  * Rules of one sample (stock_clock_sample):
  *  - the epoch is one board value, taken once by stock_clock_start();
@@ -54,8 +60,10 @@ typedef struct {
  * the partition the counter. Call, and require non-zero, before anything else
  * here touches the source. AMD APM vol. 3 (24594 Rev. 3.39) §E.3.14 only
  * reserves the functions 4000_0000h-4000_00FFh for the virtual machine
- * monitor; what these leaves hold is Microsoft's hypervisor specification,
- * which was not read: assumed. */
+ * monitor; what these leaves hold is in the TLFS: physical pp. 15-16 (the leaf
+ * range and the interface signature), p. 17 (leaf 4000_0003h EAX holds the
+ * partition privilege bits) and p. 42 (AccessPartitionReferenceCounter is bit
+ * 1 of them). */
 static inline int stock_clock_available(void)
 {
     int r[4]; __cpuid(r, 0x40000000);
@@ -65,9 +73,9 @@ static inline int stock_clock_available(void)
 }
 
 /** The source's count as the calling processor reads it now, in 100 ns ticks.
- * The source is the partition reference counter of the hypervisor underneath
- * (Microsoft's hypervisor specification, not read: assumed). Raw: not to be
- * compared with a count another processor read, and no board state changes.
+ * The source is the partition reference counter of the hypervisor underneath,
+ * a read-only MSR (TLFS physical p. 146). Raw: no floor is applied and no
+ * board state changes.
  * For bounded waits and for stock_clock_sample(); what the guest can see as
  * time comes from a sample. Requires stock_clock_available(). */
 static inline uint64_t stock_clock_read(void)

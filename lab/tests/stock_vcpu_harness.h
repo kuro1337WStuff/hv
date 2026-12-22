@@ -104,7 +104,14 @@ static void pkg_observe(const char *label, UINT64 value) { (void)label; (void)va
 static void stock_observe(const char *label, UINT64 value) { (void)label; (void)value; }
 static unsigned harness_ramfb_binds;
 static const StockPeiPorts *harness_ramfb_ports; /* the device record the loop handed to the display binding */
-static void stock_ramfb_bind(StockPeiPorts *board) { ++harness_ramfb_binds; harness_ramfb_ports=board; }
+/** Called where the loop binds the display: after the clock sample of an exit
+ * and after each sample of the halted vCPU's poll. */
+static void (*harness_on_ramfb)(void);
+static void stock_ramfb_bind(StockPeiPorts *board)
+{
+    ++harness_ramfb_binds; harness_ramfb_ports=board;
+    if (harness_on_ramfb) harness_on_ramfb();
+}
 static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
 /* Host-table helpers of w01_switch.asm; only run_standalone_l2 names them. */
 int W01PrepareHostGdt(UINT8 *page, UINT8 *gdtrs) { (void)page; (void)gdtrs; return 0; }

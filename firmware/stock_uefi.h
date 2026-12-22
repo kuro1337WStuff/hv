@@ -48,10 +48,12 @@ static BOOLEAN stock_ref_clock_available(void)
     __cpuid(r,0x40000001); if ((UINT32)r[0]!=0x31237648u) return FALSE;
     __cpuid(r,0x40000003); return (r[0]&2)!=0;
 }
+/** The devices' clock (StockPeiPorts.elapsed_ns): board time in ns at the
+ * loop's latest sample. @param context the StockBoard. */
 static uint64_t stock_elapsed_ns(void *context)
 {
-    const StockBoard *board=context;
-    return (board->last_clock-board->start_clock)*100;
+    StockBoard *board=context;
+    return stock_clock_elapsed_ns(&board->clock);
 }
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 
@@ -210,6 +212,7 @@ static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_
 typedef struct {
     StockBoard *board;      /* the board: devices, admitted constants, RTC edge */
     StockVcpu *vcpu;        /* the vCPU whose exit is dispatched */
+    StockCpu *cpu;          /* the processor running it: its side of the clock */
 } StockExitCtx;
 
 /** Log one named observation for the exit in the VMCB:
@@ -337,10 +340,9 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
         BOOLEAN rtc_on=((hrb&0x40u) && (hra&0x0fu)>=1u && (hra&0x0fu)<=15u);
         if (!deadline && !rtc_on) return stock_exit_terminal("GUEST HLT",0);
         for (;;) {
-            UINT64 nowt=__readmsr(0x40000020);
-            if (nowt<c->board->start_clock) return stock_exit_terminal("REFERENCE CLOCK",0);
-            c->board->last_clock=nowt;
-            ns=(nowt-c->board->start_clock)*100;
+            const char *clock_stop=stock_clock_sample(&c->board->clock,&c->cpu->clock);
+            if (clock_stop) return stock_exit_terminal(clock_stop,0);
+            ns=stock_clock_elapsed_ns(&c->board->clock);
             if (!stock_apic_advance(&c->vcpu->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
             stock_rtc_tick(board,&c->vcpu->apic,ns,&c->board->rtc_next_ns);
             stock_ramfb_bind(board); stock_scanout(ns);
@@ -426,7 +428,7 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
 #if HV_DBG_CPU
     const UINT64 same_before=c->vcpu->msr.same_writes;
 #endif
-    StockExitResult r=stock_exit_msr(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->start_clock,c->board->last_clock),
+    StockExitResult r=stock_exit_msr(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->clock.epoch,c->board->clock.floor),
                                      c->vcpu->index);
     HV_LOG_CPU( stock_msr_trace_same(&c->vcpu->msr,vmcb,same_before); );
     return r;
@@ -507,11 +509,11 @@ static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 fra
 {
     const StockExitCtx *c=context;
 #if HV_FAULT_CLOCK
-    const StockExitResult r=stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->start_clock,c->board->last_clock));
+    const StockExitResult r=stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->clock.epoch,c->board->clock.floor));
     stock_clock_fault_rdtsc(&c->vcpu->run,vmcb,frame);
     return r;
 #else
-    return stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->start_clock,c->board->last_clock));
+    return stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->clock.epoch,c->board->clock.floor));
 #endif
 }
 
@@ -723,7 +725,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
 {
     UINT8 *vmcb=v->vmcb;
     UINT64 *frame=v->frame;
-    StockExitCtx ctx={board,v};
+    StockExitCtx ctx={board,v,cpu};
 #if HV_DBG_CPU
 #define STOCK_MARK_DUE(marker) stock_exit_mark_due(&board->marks,marker)
 #else /* the markers of resumable outcomes are null then (HV_CPU_MARK) */
@@ -737,7 +739,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
-        STOCK_XPROF_ENTER(&v->xprof,board); /* stock_exit_profile.h: closes the previous exit's interval */
+        STOCK_XPROF_ENTER(&v->xprof,&board->clock.floor); /* stock_exit_profile.h: closes the previous exit's interval */
         StockEntryResult entered=stock_switch_enter(vmcb,board->arena,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
@@ -762,11 +764,10 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
         STOCK_XPROF_EXIT(&v->xprof,reason); /* per-EXITCODE count; same total as the line above */
         {
-            UINT64 now=__readmsr(0x40000020);
-            if (now<board->last_clock || now-board->start_clock>~0ull/100) return "REFERENCE CLOCK";
-            board->last_clock=now;
+            const char *clock_stop=stock_clock_sample(&board->clock,&cpu->clock);
+            if (clock_stop) return clock_stop;
             /* Deliver LAPIC timer edges even while the guest is not halted. */
-            UINT64 now_ns=(now-board->start_clock)*100;
+            const UINT64 now_ns=stock_clock_elapsed_ns(&board->clock);
             if (!stock_apic_advance(&v->apic,now_ns)) return "REFERENCE CLOCK";
             stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns);
             stock_ramfb_bind(&board->ports); stock_scanout(now_ns);
@@ -807,8 +808,8 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
     }
     if (v->run.entries) { stock_uart("HV:LIMIT:EX="); stock_uart_hex(v->run.exitcode); stock_uart(":RIP="); stock_uart_hex(v->run.rip);
         stock_uart(":I1="); stock_uart_hex(v->run.info1); stock_uart(":I2="); stock_uart_hex(v->run.info2);
-        stock_uart(":ST="); stock_uart_hex(board->start_clock); stock_uart(":LT="); stock_uart_hex(board->last_clock);
-        stock_uart(":NOW="); stock_uart_hex(__readmsr(0x40000020)); stock_uart("\r\n"); }
+        stock_uart(":ST="); stock_uart_hex(board->clock.epoch); stock_uart(":LT="); stock_uart_hex(board->clock.floor);
+        stock_uart(":NOW="); stock_uart_hex(stock_clock_read()); stock_uart("\r\n"); }
     return "EXIT COUNT LIMIT";
 }
 
@@ -828,16 +829,16 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
  * descriptor, the clock and serial hooks and, with HV_OUTER_NVME, the disk
  * backend. Also binds the fw_cfg alternate write check
  * (stock_fw_cfg_alt_write), of which the image has one, and builds the
- * guest's ACPI tables. Last, it starts the board clock: epoch and latest sample are
- * one read of the reference counter, so the board's time is zero when this
- * returns. Call it directly before the run loop: time that passes between
- * the two is guest time.
+ * guest's ACPI tables. Last, it starts the board clock (stock_clock_start) on
+ * the calling processor, so the board's time is zero when this returns; that
+ * processor's record `first` receives the reading. Call it directly before
+ * the run loop: time that passes between the two is guest time.
  * @return NULL when the board may run. "DISK TIMEOUT" when a disk read made
  *         before the board existed was lost (stock_disk_report), or
  *         stock_acpi_build()'s refusal ("ACPI BLOB CAPACITY"): enter no
  *         guest; the clock is not started then. */
 static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32 features, UINT32 vector5,
-                                    unsigned vcpus)
+                                    unsigned vcpus, StockCpuClock *first)
 {
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     __stosb((UINT8 *)board,0,sizeof(*board));
@@ -864,7 +865,7 @@ static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32
 #endif
 #endif
     { const char *acpi_stop=stock_acpi_build(board->ports.vcpus); if (acpi_stop) return acpi_stop; }
-    board->start_clock=board->last_clock=__readmsr(0x40000020);
+    stock_clock_start(&board->clock,first);
     return NULL;
 }
 
@@ -945,7 +946,7 @@ static const char *run_standalone_l2(void *reservation)
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(v->vmcb,arena); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
-    if (!reason) reason=stock_board_cold(board,arena,features,vector5,1);
+    if (!reason) reason=stock_board_cold(board,arena,features,vector5,1,&cpu->clock);
     if (!reason) reason=stock_vcpu_ready(board,v);
     if (!reason) reason=stock_run_vcpu(board,cpu,v);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);

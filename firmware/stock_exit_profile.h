@@ -638,7 +638,9 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
 
 /* Run-loop hooks (stock_uefi.h). They expand where __rdtsc, stock_uart,
  * stock_uart_hex and stock_wire_stats are in scope. `timeline` is the
- * running vCPU's (evaluated more than once). ENTER goes directly before
+ * running vCPU's (evaluated more than once), `reference` the address of the
+ * run loop's latest reference-clock value (stock_xprof_enter's `ref_now`).
+ * ENTER goes directly before
  * stock_switch_enter(), with the board lock held where there is one (its
  * serial output reads every timeline); EXIT beside ++stock_wire_stats.exits,
  * STOP after the loop returned and host state is restored.
@@ -646,10 +648,10 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
  * A loop that runs a second vCPU without STOCK_XPROF_BOARD gets the line
  * HV:XPROF:NOBOARD at that vCPU's first entry. It is no record of a table, so
  * the result tools refuse the log. */
-#define STOCK_XPROF_ENTER(timeline,run) do { \
+#define STOCK_XPROF_ENTER(timeline,reference) do { \
         if (!(timeline)->started && stock_xprof_unregistered(&stock_xprof_latch, (timeline))) \
             stock_uart("HV:XPROF:NOBOARD\r\n"); \
-        stock_xprof_enter((timeline), __rdtsc(), &(run)->last_clock); \
+        stock_xprof_enter((timeline), __rdtsc(), (reference)); \
         if (stock_xprof_latch.serial_request) { \
             stock_xprof_serial(&stock_xprof_latch, stock_wire_stats.exits, stock_uart, stock_uart_hex, (timeline)); \
             stock_xprof_resume((timeline), __rdtsc()); \
@@ -684,7 +686,7 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
 #else /* !HV_WITH_EXIT_PROFILE: no table, no handler; the slot-33 hook is compiled out with it */
 typedef struct StockXprofTimeline StockXprofTimeline; /* never defined: only a null pointer to it exists */
 #define STOCK_XPROF_OF(vcpu) ((void)(vcpu),(StockXprofTimeline *)0)
-#define STOCK_XPROF_ENTER(timeline,run) ((void)0)
+#define STOCK_XPROF_ENTER(timeline,reference) ((void)0)
 #define STOCK_XPROF_EXIT(timeline,exitcode) ((void)0)
 #define STOCK_XPROF_STOP(timeline) ((void)0)
 #define STOCK_XPROF_BOARD(table,count) ((void)(table), (void)(count))

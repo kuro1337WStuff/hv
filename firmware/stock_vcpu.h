@@ -27,6 +27,7 @@
 #include "stock_exit_profile.h"
 #include "stock_last_call.h"
 #include "hv_config.h"
+#include "stock_clock.h"
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
 #endif
@@ -204,14 +205,13 @@ typedef struct {
     /** Next periodic edge of the board's RTC, in ns since the board's
      * epoch; 0 = disarmed. Written by stock_rtc_tick() only. Cold: 0. */
     UINT64 rtc_next_ns;
-    /** The board clock, in 100 ns ticks of the reference counter the run
-     * loop reads (MSR 40000020h): `start_clock` is the epoch, sampled once
-     * before the first entry; `last_clock` is the latest sample the loop
-     * took (one per exit, more while the vCPU is halted). The devices read
-     * "now" as the difference (stock_elapsed_ns) and the guest TSC is
-     * derived from it (stock_tsc_base). With one vCPU the board's latest
-     * sample is that vCPU's sample of the current exit. */
-    UINT64 start_clock, last_clock;
+    /** The board clock (stock_clock.h), started by stock_board_cold() and
+     * sampled by the run loop once per exit, and on each pass while the vCPU
+     * is halted. The devices read "now" as the latest value minus the epoch
+     * (stock_elapsed_ns) and the guest TSC is derived from the same two
+     * (stock_tsc_base). With one vCPU the latest value is that vCPU's sample
+     * of the current exit. */
+    StockBoardClock clock;
     /** First observations of the firmware phase, zero until made: the PC
      * of the first port exit inside the SEC image, and the address of the
      * first admitted fetch fault in the PEI firmware volume. */
@@ -232,8 +232,8 @@ _Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),"the boar
  *
  * Ownership: the processor the record describes. It is filled once, by
  * stock_cpu_bind_first() on that processor before its first VMRUN, and is
- * read-only afterwards; no other processor reads or writes it. The pages
- * are in the L1 reservation and never reachable from the guest.
+ * read-only afterwards except for `clock`; no other processor reads or writes
+ * it. The pages are in the L1 reservation and never reachable from the guest.
  *
  * Invariants: the four pages are distinct, 4 KiB aligned and private to
  * this processor; `banks` is two consecutive pages (StockXstatePair). */
@@ -262,6 +262,9 @@ typedef struct {
      * live XCR0 with `xcr0` before every entry. */
     unsigned xstate_bytes;
     UINT64 xcr0;
+    /** This processor's side of the board clock (stock_clock.h): its latest
+     * reading of the source, written by it at every sample. Cold: zero. */
+    StockCpuClock clock;
 } StockCpu;
 
 /** Bind the record of the first processor (the one that runs the board
@@ -281,5 +284,6 @@ static inline void stock_cpu_bind_first(StockCpu *cpu, StockArena *arena, unsign
     cpu->banks=stock_cpu_banks(arena);
     cpu->xstate_bytes=xstate_bytes;
     cpu->xcr0=xcr0;
+    cpu->clock.last_raw=0;
 }
 #endif

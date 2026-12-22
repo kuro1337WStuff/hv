@@ -845,8 +845,8 @@ static const char *one_sample(void *c, uint64_t *ns)
 {
     (void)c;
     const UINT64 nowt=__readmsr(0x40000020);
-    board.last_clock=nowt;
-    *ns=(nowt-board.start_clock)*100;
+    board.clock.floor=nowt;
+    *ns=(nowt-board.clock.epoch)*100;
     if (!stock_apic_advance(&vcpu.apic,*ns)) return "REFERENCE CLOCK";
     static StockXapic routed;
     memset(&routed,0,sizeof routed);
@@ -896,7 +896,9 @@ static int test_one_vcpu(void)
             board.ports.ioapic.redir[16]=redir;
             stock_ram.cmos[0x0b]=rtc ? 0x42 : 0x02; stock_ram.cmos[0x0a]=(uint8_t)(0x20|rate);
             stock_ram.cmos_written[0x0a]=stock_ram.cmos_written[0x0b]=1;
-            board.start_clock=epoch; board.last_clock=t0;
+            static StockCpu cpu;
+            memset(&cpu,0,sizeof cpu);
+            board.clock.epoch=epoch; board.clock.floor=t0; cpu.clock.last_raw=t0;
             vcpu.apic=a; vcpu.events.nmi_pending=(uint8_t)held; vcpu.events.nmi_blocked=(uint8_t)blocked;
             set_flags(one_vmcb,iflag); one_vmcb[0x68]=(UINT8)shadow;
             virq(one_vmcb,&vcpu.events,v_irq,carried,a.tpr);
@@ -905,7 +907,7 @@ static int test_one_vcpu(void)
             o[side].end=Endless;
             if (!setjmp(counter_budget)) {
                 if (!side) {
-                    StockExitCtx ctx={&board,&vcpu};
+                    StockExitCtx ctx={&board,&vcpu,&cpu};
                     const StockExitResult res=stock_handle_hlt(&ctx,one_vmcb,one_frame);
                     o[side].end=res.outcome!=StockOutcomeTerminal ? Resumed :
                                 !strcmp(res.reason,"GUEST HLT") ? Halted_ : OtherStop;

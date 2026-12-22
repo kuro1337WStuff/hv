@@ -56,7 +56,7 @@ int main(void)
     CHECK(session.next_seq == 1);
     CHECK(wire33(STOCK_XPROF_OP_LATCH_TOTAL, 1, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED && rax == HV_WIRE_FAILURE);
     CHECK(session.next_seq == 1);
-    STOCK_XPROF_ENTER(0,&run); STOCK_XPROF_EXIT(0,0x72); STOCK_XPROF_STOP(0);
+    STOCK_XPROF_ENTER(0,&run.last_clock); STOCK_XPROF_EXIT(0,0x72); STOCK_XPROF_STOP(0);
     { UINT64 at = STOCK_XPROF_TSC();
       STOCK_XPROF_BOARD(0,2); STOCK_XPROF_EXIT_LOCKED(0,0x72,at,at); STOCK_XPROF_ABORT(0,at,at); }
     (void)run;
@@ -975,7 +975,7 @@ static int entry_says(StockXprofTimeline *t, const char *line)
 {
     struct { UINT64 last_clock; } storage = { 1 }, *run = &storage;
     out_len = 0; out[0] = 0;
-    STOCK_XPROF_ENTER(t, run);
+    STOCK_XPROF_ENTER(t, &run->last_clock);
     return !strcmp(out, line);
 }
 
@@ -1264,7 +1264,7 @@ static int test_hooks(void)
     out_len = 0; out[0] = 0;
     for (unsigned i = 0; i < 1000; ++i) {
         UINT64 reason = (i & 1) ? 0x7b : 0x400;
-        STOCK_XPROF_ENTER(&timeline,run);
+        STOCK_XPROF_ENTER(&timeline,&run->last_clock);
         ++stock_wire_stats.exits;
         STOCK_XPROF_EXIT(&timeline,reason);
         run->last_clock += 3;
