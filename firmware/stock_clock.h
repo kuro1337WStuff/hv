@@ -50,8 +50,10 @@ typedef struct {
 /** Is the source present? The hypervisor's CPUID range reaches leaf
  * 4000_0003h, its interface is "Hv#1", and leaf 4000_0003h EAX bit 1 grants
  * the partition the counter. Call, and require non-zero, before anything else
- * here touches the source. The leaves are those of Microsoft's hypervisor
- * specification, which was not read: assumed. */
+ * here touches the source. AMD APM vol. 3 (24594 Rev. 3.39) §E.3.14 only
+ * reserves the functions 4000_0000h-4000_00FFh for the virtual machine
+ * monitor; what these leaves hold is Microsoft's hypervisor specification,
+ * which was not read: assumed. */
 static inline int stock_clock_available(void)
 {
     int r[4]; __cpuid(r, 0x40000000);
