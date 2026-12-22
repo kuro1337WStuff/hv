@@ -301,9 +301,10 @@ The W01 pack command performs this structural readback automatically. For indepe
 | `+smp` | per-processor bring-up (`HV_STOCK_SMP=1`): every processor is admitted and probed, the others then park; the environment variable `HV_STOCK_SMP=1` means the same |
 | `+smp2` | one vCPU per admitted processor (`HV_STOCK_SMP=2`); the environment variable `HV_STOCK_SMP=2` means the same. |
 | `smp-fixture`, `smp-fixture-absent` | start the `HV_STOCK_SMP=2` board, which these words imply, in the multiprocessor fixture guest (below) |
-| `nokick`, `editlive`, `noflush` | with `smp-fixture` only: a negative image of the nested-table protocol (`HV_FAULT_SMP=1`, `2`, `3`), which must stop by name: `PROCESSOR NO ANSWER`, `NPT EDIT WITH PROCESSOR IN GUEST` and `ENTRY WITH STALE EPOCH` |
+| `smp-stress` | start the same board in the multiprocessor stress guest (below) |
+| `nokick`, `editlive`, `noflush` | with `smp-fixture` or `smp-stress` only: a negative image of the nested-table protocol (`HV_FAULT_SMP=1`, `2`, `3`), which must stop by name: `PROCESSOR NO ANSWER`, `NPT EDIT WITH PROCESSOR IN GUEST` and `ENTRY WITH STALE EPOCH` |
 
-Words may come in any order. An unknown word, a second fixture, a second fault word, a second probe word, `+NAME` with `-NAME`, `+smp` with `+smp2`, an event fixture with `smp`, a multiprocessor fixture with `+smp` or `-smp`, `clock-fault` or `disk-lost` with a fixture or with `smp`, a probe word with a fixture, a fault word or `+smp2`, and `nokick`, `editlive` or `noflush` without `smp-fixture` are refused.
+Words may come in any order. An unknown word, a second fixture, a second fault word, a second probe word, `+NAME` with `-NAME`, `+smp` with `+smp2`, an event fixture with `smp`, a multiprocessor fixture with `+smp` or `-smp`, `clock-fault` or `disk-lost` with a fixture or with `smp`, a probe word with a fixture, a fault word or `+smp2`, and `nokick`, `editlive` or `noflush` without `smp-fixture` or `smp-stress` are refused.
 
 | Component | Define | Serial lines and work it switches |
 |---|---|---|
@@ -340,10 +341,10 @@ Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:S
 **Boot line.** After the outer-hypervisor check, the first serial line states the same switches, each value as 16 hexadecimal digits:
 
 ```text
-HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<0 board at the reset vector; 1-5 fixture guest; 10h clock fault; 20h disk fault; 31h, 32h TSC probe and its negative; 41h-43h nokick, editlive, noflush>:SMP=<0|1|2>
+HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<0 board at the reset vector; 1-5 fixture guest; 10h clock fault; 20h disk fault; 31h, 32h TSC probe and its negative; 41h-43h nokick, editlive, noflush; 61h stress guest; 62h-64h the same with nokick, editlive, noflush>:SMP=<0|1|2>
 ```
 
-`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..00:DEF=..00`, `bench` `MASK=..80:DEF=..00`. `DEF` is the default for `HV_BUILD_DEBUG`, so `bench` shows profiling as an addition to `release`. `FIX` is 1 to 3 for an event fixture guest, 4 for `smp-fixture`, 5 for `smp-fixture-absent`, 10h for a `clock-fault` image, 20h for a `disk-lost` image, 31h and 32h for a `tsc-probe` and a `tsc-probe-negative` image, 41h to 43h for a `nokick`, `editlive` or `noflush` image and 0 otherwise.
+`MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..00:DEF=..00`, `bench` `MASK=..80:DEF=..00`. `DEF` is the default for `HV_BUILD_DEBUG`, so `bench` shows profiling as an addition to `release`. `FIX` is 1 to 3 for an event fixture guest, 4 for `smp-fixture`, 5 for `smp-fixture-absent`, 10h for a `clock-fault` image, 20h for a `disk-lost` image, 31h and 32h for a `tsc-probe` and a `tsc-probe-negative` image, 41h to 43h for a `nokick`, `editlive` or `noflush` image of `smp-fixture`, 61h for `smp-stress`, 62h to 64h for its `nokick`, `editlive` and `noflush` images and 0 otherwise.
 
 **A fixture's evidence lines are component output.** `HV:EVT:*`, `HV:MSR:SAME`, `HV:NPT:INTSHADOW` and `HV:SHADOW:F=` are printed by the board, behind `event`, `cpu` and `npt`. The fixture guests print their own `EVENT:` lines through the emulated UART, in every image, and a fixture's verdict is its `EVENT:FIXTURE:...PASS` or `FAIL` line: it does not depend on the board's lines. A record that needs the board's lines uses `debug`, or `release +event +cpu +npt`. The stop of `event-fixture-negative` (`HV:UNH:...` and `HV:STOCK:STOP:MSR WRITE REFUSED`) is in every image.
 
@@ -570,6 +571,16 @@ It runs eight parts and prints one verdict line each on COM1: `IDENTITY`, `START
 `nokick`, `editlive` and `noflush` break one step of the board's nested-table protocol in the `smp-fixture` image. Part 8 of the guest, where vCPU 1 runs a loop that only the board's kick can end and vCPU 0 makes the first fetch from a page, then reaches the stop at the latest: `PROCESSOR NO ANSWER`, `NPT EDIT WITH PROCESSOR IN GUEST` or `ENTRY WITH STALE EPOCH`.
 
 Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_fixture_replay.py` runs the assembled guest under Unicorn 2.1.4 as two processors over one memory against a model of the board, on several fixed schedules, and checks that a defect of the model ends in the guest line that names it. It runs no hypervisor code and no SVM; its file comment lists what it cannot show.
+
+### Stock board: multiprocessor stress guest (opt-in build)
+
+`firmware\build.cmd l1-stock-uefi release smp-stress` builds `build\hv-l1-stock-uefi-release-smp-stress-smp2.iso`, the same board with vCPU 0 in [`smp_stress_guest.asm`](../firmware/smp_stress_guest.asm). It starts and uses every vCPU, two to eight of them, and repeats a few operations often and on all of them at once. It needs no disk.
+
+It prints one verdict line for each of its four parts: `START`, `MESSAGES` (each vCPU sends fixed interrupts to each other one, running and halted, and no two equal vectors are ever outstanding, so that every loss shows), `TOUCH` (a page's rights change while the other vCPUs run without an exit, and no vCPU may go on with the old ones) and `RACE` (all vCPUs make the first fetch and the first store in fresh pages at the same moment). The lines carry the numbers of messages, halts, checks and rounds that really happened. A passing run ends with `SMP:STRESS:PASS` and the board's `GUEST HLT` stop. A failure is `SMP:STRESS:<part>:FAIL:CASE=<case>:VCPU=..:AT=..:GOT=..:WANT=..:ROUND=..:BY=..` and ends the run. The head of `smp_stress_guest.asm` describes the lines, the cases and what a pass cannot show.
+
+With `nokick`, `editlive` or `noflush` the run passes `START` and `MESSAGES` and must take the named stop at the first change of the table in `TOUCH`.
+
+Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_stress_replay.py`, with the same limits as the replay of the fixture.
 
 ### W01: pinned guest firmware reset to SEC (bench A)
 

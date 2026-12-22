@@ -40,10 +40,12 @@
  *
  * HV_SMP_FIXTURE (build.cmd words `smp-fixture` = 1, `smp-fixture-absent` =
  * 2) puts vCPU 0 of the multiprocessor board (HV_STOCK_SMP = 2) into a
- * fixture guest (smp_fixture.h). HV_FAULT_SMP (build.cmd words `nokick` = 1,
- * `editlive` = 2, `noflush` = 3, with that guest 1 only) makes the board break
- * one step of its nested-table protocol, so that it must stop by name. Both
- * are 0 or absent unless the build sets them, and neither has a MASK bit.
+ * fixture guest (smp_fixture.h), HV_SMP_STRESS (`smp-stress`) into the stress
+ * guest (smp_stress.h). HV_FAULT_SMP (build.cmd words `nokick` = 1,
+ * `editlive` = 2, `noflush` = 3, with HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only)
+ * makes the board break one step of its nested-table protocol, so that it must
+ * stop by name. All are 0 or absent unless the build sets them, and none has a
+ * MASK bit.
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
@@ -178,6 +180,20 @@
 #endif
 #endif
 
+/** 1 only in the images of the stress guest for several vCPUs. */
+#ifndef HV_SMP_STRESS
+#define HV_SMP_STRESS 0
+#endif
+#if HV_SMP_STRESS != 0 && HV_SMP_STRESS != 1
+#error hv_config.h: HV_SMP_STRESS is 0 or 1
+#endif
+#if HV_SMP_STRESS && (!defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2)
+#error hv_config.h: HV_SMP_STRESS is built with HV_STOCK_SMP = 2 only
+#endif
+#if HV_SMP_STRESS && (defined(HV_SMP_FIXTURE) || defined(HV_EVENT_FIXTURE) || HV_FAULT_CLOCK || HV_FAULT_DISK)
+#error hv_config.h: HV_SMP_STRESS is not built together with another guest or a fault of the one-processor board
+#endif
+
 /** Non-zero only in a negative image of the nested-table protocol: 1 a table
  * change kicks nobody, 2 it edits while a processor is in the guest, 3 an
  * entry misses the flush another vCPU's change asked for. The run loop has all
@@ -188,8 +204,8 @@
 #if HV_FAULT_SMP < 0 || HV_FAULT_SMP > 3
 #error hv_config.h: HV_FAULT_SMP is 0 to 3
 #endif
-#if HV_FAULT_SMP && (!defined(HV_SMP_FIXTURE) || HV_SMP_FIXTURE != 1)
-#error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 only
+#if HV_FAULT_SMP && !HV_SMP_STRESS && (!defined(HV_SMP_FIXTURE) || HV_SMP_FIXTURE != 1)
+#error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only
 #endif
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
@@ -222,12 +238,15 @@ enum {
  * fault (HV_FAULT_CLOCK) and 20h the disk fault (HV_FAULT_DISK), both on the
  * board that starts at the reset vector; 31h the TSC probe and 32h its
  * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
- * HV_FAULT_SMP 1 to 3. */
+ * HV_FAULT_SMP 1 to 3; 61h the stress guest (HV_SMP_STRESS), 62h to 64h the
+ * same with HV_FAULT_SMP 1 to 3. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
 #ifdef HV_EVENT_FIXTURE
 #define HV_CFG_FIXTURE HV_EVENT_FIXTURE
+#elif HV_SMP_STRESS
+#define HV_CFG_FIXTURE (0x61 + HV_FAULT_SMP)
 #elif HV_FAULT_SMP
 #define HV_CFG_FIXTURE (0x40 + HV_FAULT_SMP)
 #elif defined(HV_SMP_FIXTURE)

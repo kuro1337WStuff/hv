@@ -435,13 +435,17 @@ rem                   vCPU 0 starts in a fixture guest (smp_fixture.h,
 rem                   smp_guest.asm) instead of at the reset vector. The guest
 rem                   starts vCPU 1 itself. The -absent variant sends INIT and
 rem                   STARTUP to the APIC ID that does not exist and halts.
+rem   smp-stress      the same board in a second guest (smp_stress.h,
+rem                   smp_stress_guest.asm, HV_SMP_STRESS=1) for two to eight
+rem                   processors: messages and changes of the nested table
+rem                   from all of them at once, many times
 rem   nokick, editlive, noflush
 rem                   negative images of the table protocol, with smp-fixture
-rem                   only (HV_FAULT_SMP=1, 2, 3): the board does not kick for
+rem                   or smp-stress (HV_FAULT_SMP=1, 2, 3): the board does not kick for
 rem                   a table change, edits while the other processor is in
 rem                   the guest, or enters without the flush. Each must stop by
 rem                   name. The run loop has all three (stock_uefi.h,
-rem                   STOCK_SMP_FAULT_SWITCHES); refused without smp-fixture.
+rem                   STOCK_SMP_FAULT_SWITCHES); refused without either guest.
 rem   tsc-probe, tsc-probe-negative
 rem                   a fixture image, not a board to run an operating system
 rem                   on: the one vCPU starts in tsc_probe_guest.asm, which
@@ -469,6 +473,7 @@ rem   -NAME-on / -NAME-off             each component that differs from that
 rem                                    name's defaults, in the order above
 rem   -event-fixture[-negative|-sti]   the event fixture
 rem   -smp-fixture[-absent]            the multiprocessor fixture
+rem   -smp-stress                      the multiprocessor stress guest
 rem   -clock-fault | -disk-lost        the clock or the disk fault
 rem   -nokick | -editlive | -noflush   a fault of the table protocol
 rem   -tsc-probe[-negative]            the TSC probe
@@ -504,6 +509,7 @@ if /i "%WORD%"=="event-fixture-negative" set "FIXTURE_MODE=2"
 if /i "%WORD%"=="event-fixture-sti" set "FIXTURE_MODE=3"
 if /i "%WORD%"=="smp-fixture" set "FIXTURE_MODE=4"
 if /i "%WORD%"=="smp-fixture-absent" set "FIXTURE_MODE=5"
+if /i "%WORD%"=="smp-stress" set "FIXTURE_MODE=6"
 if defined FIXTURE_MODE goto :stock_fixture
 set "SMP_FAULT="
 if /i "%WORD%"=="nokick" set "SMP_FAULT=nokick" & set "SMP_FAULT_MODE=1"
@@ -553,11 +559,13 @@ goto :stock_word
 if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" if not "%HV_STOCK_SMP%"=="2" (echo HV_STOCK_SMP must be unset, 0, 1 or 2. & exit /b 1)
 if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
 if "%HV_STOCK_SMP%"=="2" (call :stock_switch smp 2 || exit /b 1)
-rem Modes 1 to 3 are event fixtures, 4 and 5 the multiprocessor fixture, which
-rem is HV_SMP_FIXTURE 1 and 2 and needs the multiprocessor board.
+rem Modes 1 to 3 are event fixtures; 4 and 5 are the multiprocessor fixture,
+rem HV_SMP_FIXTURE 1 and 2, and 6 the stress guest, HV_SMP_STRESS 1: these
+rem need the multiprocessor board.
 set "SMP_GUEST="
 if "%STOCK_FIXTURE_MODE%"=="4" set "SMP_GUEST=1"
 if "%STOCK_FIXTURE_MODE%"=="5" set "SMP_GUEST=2"
+if "%STOCK_FIXTURE_MODE%"=="6" set "SMP_GUEST=stress"
 if defined SMP_GUEST if not defined SW_smp set "SW_smp=2"
 if not defined SW_smp set "SW_smp=0"
 if defined SMP_GUEST if not "%SW_smp%"=="2" (echo The %STOCK_FIXTURE% guest is built with HV_STOCK_SMP = 2 only. & exit /b 1)
@@ -566,7 +574,7 @@ set "FAULT_NAME=clock"
 if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
 if defined STOCK_FAULT if defined STOCK_FIXTURE (echo The %FAULT_NAME% fault is not built with a fixture guest. & exit /b 1)
 if defined STOCK_FAULT if not "%SW_smp%"=="0" (echo The %FAULT_NAME% fault is not built with per-processor bring-up. & exit /b 1)
-if defined STOCK_SMP_FAULT if not "%STOCK_FIXTURE_MODE%"=="4" (echo The %STOCK_SMP_FAULT% fault is built with the smp-fixture guest only. & exit /b 1)
+if defined STOCK_SMP_FAULT if not "%STOCK_FIXTURE_MODE%"=="4" if not "%STOCK_FIXTURE_MODE%"=="6" (echo The %STOCK_SMP_FAULT% fault is built with the smp-fixture or smp-stress guest only. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The TSC probe is not built with a fixture guest. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FAULT (echo The TSC probe is not built with a fault word. & exit /b 1)
 if defined STOCK_PROBE if "%SW_smp%"=="2" (echo The TSC probe is not built with HV_STOCK_SMP = 2. & exit /b 1)
@@ -589,10 +597,15 @@ if defined STOCK_FIXTURE if not defined SMP_GUEST (
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_EVENT_FIXTURE=%STOCK_FIXTURE_MODE%"
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% event_guest"
 )
-if defined SMP_GUEST (
+if defined SMP_GUEST if not "%SMP_GUEST%"=="stress" (
   set "STOCK_TAG=%STOCK_TAG%-%STOCK_FIXTURE%"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_SMP_FIXTURE=%SMP_GUEST%"
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% smp_guest"
+)
+if "%SMP_GUEST%"=="stress" (
+  set "STOCK_TAG=%STOCK_TAG%-%STOCK_FIXTURE%"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_SMP_STRESS=1"
+  set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% smp_stress_guest"
 )
 if "%SMP_GUEST%"=="2" set "EXTRA_ASM_FLAGS=/DSMP_FIXTURE_ABSENT"
 if defined STOCK_SMP_FAULT (

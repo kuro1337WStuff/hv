@@ -26,6 +26,9 @@
 #ifdef HV_SMP_FIXTURE
 #include "smp_fixture.h" /* opt-in guest for two or more vCPUs; see run_standalone_l2 */
 #endif
+#if HV_SMP_STRESS
+#include "smp_stress.h" /* opt-in guest for two to eight vCPUs; see run_standalone_l2 */
+#endif
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
 #endif
@@ -1790,6 +1793,12 @@ static const char *run_standalone_l2(void *reservation)
      * instead of at the reset vector; the other vCPUs keep the INIT state
      * until the guest starts them (smp_fixture.h). */
     reason=smp_fixture_cold(v->vmcb,v->frame);
+    if (reason) return reason;
+#endif
+#if HV_SMP_STRESS
+    /* build.cmd ... smp-stress: the same, with the stress guest, which
+     * starts every other vCPU (smp_stress.h). */
+    reason=smp_stress_cold(v->vmcb,v->frame);
     if (reason) return reason;
 #endif
 #if HV_TSC_PROBE

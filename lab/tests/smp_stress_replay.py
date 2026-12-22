@@ -1,0 +1,760 @@
+"""Run the stress guest for several processors (firmware/smp_stress_guest.asm,
+image built by firmware/smp_stress.h) with Unicorn, as two to eight virtual
+processors over one memory, against a small model of the stock board.
+
+Run from the worktree root inside a vcvars64 prompt:
+    python -B lab/tests/smp_stress_replay.py
+The test assembles the guest with ml64 and builds a small program with cl that
+links it, calls smp_stress_build and writes the image. Everything it writes is
+under build/.
+
+The model: COM1; CPUID leaf 1 and the board's exit count over the diagnostic
+wire; the guest TSC; one local APIC per vCPU with INIT, STARTUP, fixed and NMI
+messages, one request bit per vector; HLT with wake; one nested table (a page
+is writable and not executable until the first fetch, then read+execute until
+a store, then all three) and for each vCPU the rights it has cached: a change
+is one exit of every other running vCPU and a flush of all of them, a fault
+that the table grants already is flushed and tried again. A fault is handled
+in the vCPU's next turn, so that another one can take the same fault before.
+The vCPUs run in turn, each for a number of instructions the schedule gives or
+until it exits; an interrupt is taken where a turn begins.
+
+It cannot show: anything of the hypervisor's own code, which this model
+replaces, its MMIO decoder included; two processors running at the same time,
+weak ordering or a lock; a real TLB; how late a kick or a wake arrives; real
+time. That the board takes its three named stops where the guest's comment says
+rests on test_first_change_meets_running_vcpus: there every other vCPU stays in
+a loop without an exit.
+"""
+import ctypes
+import random
+import re
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+import unicorn as uc
+from unicorn import x86_const as x
+
+from smp_fixture_replay import APIC, PAGE, Stop, run
+
+BLOCK, BLOCKS = 0x1000000, 0x400000     # smp_stress.h: SS_G_BASE, both 2 MiB blocks
+START_PAGE = 0x9000
+P_MAIL, P_AREA, P_TOUCH, P_CODE = 6, 8, 24, 32      # smp_stress.h, SS_P_
+RACE = BLOCK + 0x200000
+A_STEP, A_ROUND, A_ASLEEP = 0x08, 0x10, 0x28        # smp_stress_guest.asm: a vCPU's record
+M_PART, M_FAILED, M_GO = 0x58, 0x88, 0x100          # and the mailbox
+P_SHARED = 0x100
+LONE_ROUNDS, RUN_ROUNDS, SLEEP_TURNS, RACE_ROUNDS = 32, 256, 16, 128
+TICKS = 25                              # guest TSC ticks per instruction of a turn
+RWX = {'rw': uc.UC_PROT_READ | uc.UC_PROT_WRITE, 'rx': uc.UC_PROT_READ | uc.UC_PROT_EXEC, 'rwx': uc.UC_PROT_ALL}
+WIRE_ASK, WIRE_OK, WIRE_NO = 0x4856523353454E54, 0x4856523341435054, 0x4856523352454A54
+
+BUILD = Path('build')
+ASM = Path('firmware/smp_stress_guest.asm')
+
+# Writes the image: rip, rsp, cr3, cr4, cr0, efer, rflags, rbx, gdt base, gdt
+# limit, idt base, idt limit, pages, the offsets of SsApStart and SsTurns and
+# the blob's size, then the first block and the start page. With the argument
+# "refuse" it checks that bad arguments write nothing.
+DUMPER = r'''
+#include <stdio.h>
+#include <string.h>
+#include <malloc.h>
+#include "smp_stress.h"
+extern const uint8_t SsStart[], SsEnd[], SsApStart[], SsTurns[];
+extern const SmpFixtureGate SsGates[], SsGatesEnd[];
+extern const uint32_t SsBlobMax;
+int main(int argc, char **argv)
+{
+    const size_t bytes=(size_t)(SsEnd-SsStart), count=(size_t)(SsGatesEnd-SsGates);
+    const size_t ap=(size_t)(SsApStart-SsStart), pages=smp_stress_pages(bytes);
+    uint8_t *block=_aligned_malloc(pages*SF_PAGE,SF_PAGE), *low=_aligned_malloc(2*SF_PAGE,SF_PAGE);
+    SmpFixtureCpu cpu;
+    if (argc!=2 || !pages || !block || !low) return 2;
+    if (!strcmp(argv[1],"refuse")) {
+        SmpFixtureGate two[2]={{SF_GATE_DEFAULT,0},{SF_GATE_DEFAULT,0}}, wide[2]={{256,0},{SF_GATE_DEFAULT,0}};
+        memset(block,0xab,pages*SF_PAGE); memset(low,0xab,SF_PAGE);
+        if (smp_stress_build(block,low,SsStart,bytes,SsGates,count,bytes,&cpu) ||
+            smp_stress_build(block,low,SsStart,bytes,SsGates,count-1,ap,&cpu) ||
+            smp_stress_build(block,low,SsStart,bytes,two,2,ap,&cpu) ||
+            smp_stress_build(block,low,SsStart,bytes,wide,2,ap,&cpu) ||
+            smp_stress_build(block,low+1,SsStart,bytes,SsGates,count,ap,&cpu) ||
+            smp_stress_build(block+1,low,SsStart,bytes,SsGates,count,ap,&cpu) ||
+            smp_stress_build(block,low,SsStart,0,SsGates,count,ap,&cpu) ||
+            smp_stress_build(block,low,SsStart,SS_BLOB_MAX+1,SsGates,count,ap,&cpu)) return 3;
+        for (size_t i=0;i<pages*SF_PAGE;++i) if (block[i]!=0xab) return 4;
+        for (size_t i=0;i<SF_PAGE;++i) if (low[i]!=0xab) return 5;
+        return SsBlobMax==SS_BLOB_MAX && smp_stress_pages(SS_BLOB_MAX)==SS_BLOCK_PAGES ? 0 : 6;
+    }
+    if (!smp_stress_build(block,low,SsStart,bytes,SsGates,count,ap,&cpu)) return 7;
+    const uint64_t head[16]={cpu.rip,cpu.rsp,cpu.cr3,cpu.cr4,cpu.cr0,cpu.efer,cpu.rflags,cpu.rbx,
+        cpu.gdt_base,cpu.gdt_limit,cpu.idt_base,cpu.idt_limit,pages,ap,(uint64_t)(SsTurns-SsStart),bytes};
+    FILE *out=fopen(argv[1],"wb");
+    if (!out || fwrite(head,8,16,out)!=16 || fwrite(block,SF_PAGE,pages,out)!=pages ||
+        fwrite(low,SF_PAGE,1,out)!=1 || fclose(out)) return 8;
+    return 0;
+}
+'''
+HEAD = ('rip', 'rsp', 'cr3', 'cr4', 'cr0', 'efer', 'rflags', 'rbx', 'gdt_base', 'gdt_limit', 'idt_base',
+        'idt_limit', 'pages', 'ap', 'turns', 'bytes')
+
+
+def build():
+    """Assemble, link and write the image: (header dict, first block, start page)."""
+    BUILD.mkdir(exist_ok=True)
+    obj, source, exe, image = (BUILD / ('smp_stress' + end) for end in ('.obj', '_dump.c', '_dump.exe', '.img'))
+    run(['ml64', '/nologo', '/c', '/W3', '/WX', '/Fo%s' % obj, str(ASM)])
+    source.write_text(DUMPER)
+    run(['cl', '/nologo', '/std:c11', '/W4', '/WX', '/D_CRT_SECURE_NO_WARNINGS', '/Ifirmware',
+         '/Fo%s\\' % BUILD, '/Fe%s' % exe, '/Tc%s' % source, str(obj)])
+    run([str(exe), str(image)])
+    run([str(exe), 'refuse'])
+    data = image.read_bytes()
+    head = dict(zip(HEAD, struct.unpack_from('<16Q', data)))
+    end = 128 + head['pages'] * PAGE
+    return head, data[128:end], data[end:]
+
+
+class Vcpu:
+    """One vCPU: its local APIC and, once it runs, its emulator, whose page
+    rights are the translations it has cached."""
+
+    def __init__(self, number):
+        self.k = number
+        self.m = None
+        self.life = 'running' if number == 0 else 'wait'
+        self.vector = None              # accepted STARTUP not yet applied
+        self.halted = False
+        self.nmi = self.blocked = False
+        self.svr, self.icr_high = 0xFF, 0
+        self.irr, self.isr = set(), set()
+        self.unseen = set()             # for 'no-kick': vectors it learns of at its next exit
+        self.retry = None               # (page, RIP) of a fault that was only tried again
+        self.fault = None               # (access, address) of a fault not yet handled
+        self.exits = 0
+        self.starts = 0
+        self.got = 0                    # fixed messages sent to it
+
+
+class Board:
+    """The model with `n` vCPUs. `schedule` gives the length of the next turn
+    of vCPU k; `faults` are defects of the model; `turns` replaces the guest's
+    bound of a wait."""
+
+    def __init__(self, image, n, schedule, faults=(), turns=1 << 16):
+        self.head, block, low = image
+        self.n, self.schedule, self.faults = n, schedule, dict(faults)
+        self.ticks = 10 ** 13
+        self.text = bytearray()
+        self.stop = None
+        self.exits = 0
+        self.kinds = {}                 # (part, kind) -> exits
+        self.rights = {}
+        self.changes = []               # (vCPU, page, new rights, part, exits of each other running vCPU)
+        self.retried = 0
+        self.merged = 0
+        self.sent = 0
+        self.wire = None                # next sequence number of the open session
+        self.trapped = None
+        self.memory = (ctypes.c_uint8 * BLOCKS)()
+        self.low = (ctypes.c_uint8 * 0x200000)()
+        ctypes.memmove(self.memory, block, len(block))
+        ctypes.memmove(ctypes.addressof(self.low) + START_PAGE, low, PAGE)
+        self.code = BLOCK + P_CODE * PAGE
+        struct.pack_into('<I', self.memory, P_CODE * PAGE + self.head['turns'], turns)
+        blob = block[P_CODE * PAGE:]
+        # The guest's only STI; HLT, CLI; HLT and RDTSC: the model stops there.
+        self.hlt = [self.code + m.start() + 1 for m in re.finditer(rb'[\xfa\xfb]\xf4', blob)]
+        self.rdtsc = [self.code + m.start() for m in re.finditer(rb'\x0f\x31', blob)]
+        assert len(self.hlt) == 2 and len(self.rdtsc) == 1, (self.hlt, self.rdtsc)
+        self.vcpus = [Vcpu(k) for k in range(n)]
+        m = self.engine(self.vcpus[0], self.head['gdt_base'], self.head['gdt_limit'], 8)
+        m.reg_write(x.UC_X86_REG_IDTR, (0, self.head['idt_base'], self.head['idt_limit'], 0))
+        for reg, name in ((x.UC_X86_REG_RIP, 'rip'), (x.UC_X86_REG_RSP, 'rsp'), (x.UC_X86_REG_EFLAGS, 'rflags'),
+                          (x.UC_X86_REG_RBX, 'rbx')):
+            m.reg_write(reg, self.head[name])
+
+    # ---- memory ----
+    def word(self, address):
+        """A quadword of the guest's blocks."""
+        return struct.unpack_from('<Q', self.memory, address - BLOCK)[0]
+
+    def mail(self, offset):
+        return self.word(BLOCK + P_MAIL * PAGE + offset)
+
+    def area(self, k, offset):
+        return self.word(BLOCK + (P_AREA + k) * PAGE + offset)
+
+    def map_memory(self, m):
+        """Give the emulator `m` the shared memory with the table's rights."""
+        m.mem_map_ptr(0, len(self.low), RWX['rw'], ctypes.addressof(self.low))
+        m.mem_map_ptr(BLOCK, len(self.memory), RWX['rw'], ctypes.addressof(self.memory))
+        for page, right in self.rights.items():
+            m.mem_protect(page, PAGE, RWX[right])
+
+    def engine(self, v, gdt, limit, cs):
+        """A 64-bit emulator for `v` on the guest's tables."""
+        m = v.m = uc.Uc(uc.UC_ARCH_X86, uc.UC_MODE_64)
+        self.map_memory(m)
+        m.mmio_map(APIC, PAGE, lambda m, o, s, u: self.apic_read(o), None,
+                   lambda m, o, s, value, u: self.apic_write(v, o, s, value), None)
+        m.reg_write(x.UC_X86_REG_GDTR, (0, gdt, limit, 0))
+        m.reg_write(x.UC_X86_REG_CR4, self.head['cr4'])
+        m.reg_write(x.UC_X86_REG_CR3, self.head['cr3'])
+        m.msr_write(0xC0000080, self.head['efer'])
+        m.reg_write(x.UC_X86_REG_CR0, self.head['cr0'])
+        for reg in (x.UC_X86_REG_SS, x.UC_X86_REG_DS, x.UC_X86_REG_ES):
+            m.reg_write(reg, 0x10)
+        m.reg_write(x.UC_X86_REG_CS, cs)
+        m.hook_add(uc.UC_HOOK_INSN, lambda m, u: self.cpuid(v), None, 1, 0, x.UC_X86_INS_CPUID)
+        m.hook_add(uc.UC_HOOK_INSN, lambda m, port, size, value, u: self.out(v, port, size, value), None, 1, 0,
+                   x.UC_X86_INS_OUT)
+        m.hook_add(uc.UC_HOOK_MEM_WRITE_PROT | uc.UC_HOOK_MEM_FETCH_PROT, self.on_protected)
+        m.hook_add(uc.UC_HOOK_INTR, lambda m, number, u: self.on_exception(v, number))
+        for address in self.hlt + self.rdtsc:
+            m.hook_add(uc.UC_HOOK_CODE, self.on_trapped, None, address, address)
+        return m
+
+    def on_protected(self, m, access, address, size, value, user):
+        self.trapped = ('fault', 'fetch' if access == uc.UC_MEM_FETCH_PROT else 'store', address)
+        return False
+
+    def on_trapped(self, m, address, size, user):
+        self.trapped = ('instruction', address)
+        m.emu_stop()
+
+    def on_exception(self, v, number):
+        raise Stop('EXCEPTION %d on vCPU %d at %x' % (number, v.k, v.m.reg_read(x.UC_X86_REG_RIP)))
+
+    # ---- exits ----
+    def exit(self, v, kind):
+        """Book one #VMEXIT of `v`."""
+        self.exits += 1
+        v.exits += 1
+        key = (self.mail(M_PART), kind)
+        self.kinds[key] = self.kinds.get(key, 0) + 1
+        self.request(v, v.unseen)
+        v.unseen = set()
+
+    def request(self, v, vectors):
+        """Set request bits of `v`; two equal ones become one."""
+        self.merged += len(vectors & (v.irr | v.isr))
+        v.irr |= vectors
+
+    def cpuid(self, v):
+        m = v.m
+        read, write = m.reg_read, m.reg_write
+        self.exit(v, 'cpuid')
+        rax, rcx, r10 = read(x.UC_X86_REG_RAX), read(x.UC_X86_REG_RCX), read(x.UC_X86_REG_R10)
+        if rax == 1 and r10 == WIRE_ASK and read(x.UC_X86_REG_R11):
+            slot, sequence, good = rcx >> 58, rcx >> 36 & 0x3FFFFF, False
+            if slot == 12 and not sequence and read(x.UC_X86_REG_R8) == 5 and read(x.UC_X86_REG_RDX) == 0x10:
+                self.wire, value, good = 1, 0x32535348, True
+            elif slot == 32 and sequence == self.wire:
+                self.wire, value, good = self.wire + 1, self.exits, 'refuse-count' not in self.faults
+            write(x.UC_X86_REG_R10, WIRE_OK if good else WIRE_NO)
+            write(x.UC_X86_REG_RAX, value if good else 2 ** 64 - 0x200)
+            return 1
+        if rax & 0xFFFFFFFF == 1:
+            ident = self.faults.get('same-id', v.k) if v.k else 0
+            values = 0x20F32, ident << 24 | self.n << 16 | 0x800, 0, 1 << 28 | 1 << 9
+        else:
+            values = 0, 0, 0, 0
+        for reg, value in zip((x.UC_X86_REG_RAX, x.UC_X86_REG_RBX, x.UC_X86_REG_RCX, x.UC_X86_REG_RDX), values):
+            write(reg, value)
+        return 1
+
+    def out(self, v, port, size, value):
+        if port != 0x3F8 or size != 1:
+            raise Stop('IOIO REFUSED %x' % port)
+        if v.k:
+            raise Stop('vCPU %d WRITES TO COM1' % v.k)
+        self.exit(v, 'serial')
+        self.text.append(value & 0xFF)
+
+    def fault(self, v, access, address):
+        """A nested page fault: a change of the table, or a second try."""
+        page, rip = address & ~(PAGE - 1), v.m.reg_read(x.UC_X86_REG_RIP)
+        right = self.rights.get(page, 'rw')
+        self.exit(v, 'npf')
+        if ('x' if access == 'fetch' else 'w') in right:
+            if v.retry == (page, rip):
+                raise Stop('NPF UNEXPLAINED REPEAT')
+            v.retry = page, rip
+            self.retried += 1
+            v.m.mem_protect(page, PAGE, RWX[right])
+            return
+        v.retry = None
+        others = [o for o in self.vcpus if o is not v and o.life == 'running' and o.m and not o.halted and not o.fault]
+        self.changes.append((v.k, page, 'rx' if access == 'fetch' else 'rwx', self.mail(M_PART), len(others)))
+        if 'nokick' in self.faults and others:
+            # Nobody is asked to leave guest mode: does any vCPU do so by itself?
+            for o in others:
+                before, self.trapped = o.exits, None
+                o.m.emu_start(o.m.reg_read(x.UC_X86_REG_RIP), 0, count=20000)
+                if o.exits == before and not self.trapped:
+                    raise Stop('PROCESSOR NO ANSWER %d' % o.k)
+        for o in others:
+            self.exit(o, 'kick')
+            if 'kick-nmi' in self.faults:
+                o.nmi = True
+        if access == 'store' and page >= RACE:
+            if 'skip-store' in self.faults:         # retired without being made: both forms have 8 bytes
+                del self.faults['skip-store']
+                v.m.reg_write(x.UC_X86_REG_RIP, rip + 8)
+            if 'undo-shared' in self.faults:
+                del self.faults['undo-shared']
+                struct.pack_into('<Q', self.memory, page + P_SHARED - BLOCK,
+                                 self.word(page + P_SHARED) - 1 & 2 ** 64 - 1)
+        self.rights[page] = right = 'rx' if access == 'fetch' else 'rwx'
+        for o in self.vcpus:
+            if not o.m:
+                continue
+            wider = right == 'rwx'
+            if o is not v and self.faults.get('keep-narrow' if wider else 'keep-wide') == o.k:
+                continue                            # it is not flushed
+            o.m.mem_protect(page, PAGE, RWX[right])
+        if self.faults.get('wrong-frame') == v.k and access == 'fetch' and page >= RACE:
+            v.m.mem_unmap(page, PAGE)
+            v.m.mem_map_ptr(page, PAGE, RWX[right], ctypes.addressof(self.memory) + (page ^ PAGE) - BLOCK)
+
+    # ---- local APIC ----
+    def apic_read(self, offset):
+        raise Stop('xAPIC load of %x' % offset)
+
+    def apic_write(self, v, offset, size, value):
+        if size != 4:
+            raise Stop('xAPIC store width %d' % size)
+        self.exit(v, 'apic')
+        if offset == 0xB0:
+            v.isr.discard(max(v.isr, default=None))
+        elif offset == 0xF0:
+            v.svr = value
+        elif offset == 0x310:
+            v.icr_high = value
+        elif offset == 0x300:
+            self.message(v, value)
+        else:
+            raise Stop('xAPIC store to %x' % offset)
+
+    def message(self, source, low):
+        """One ICR write: AMD APM vol. 2 section 16.5."""
+        kind, vector, shorthand = low >> 8 & 7, low & 0xFF, low >> 18 & 3
+        if shorthand == 3:
+            targets = [v for v in self.vcpus if v is not source]
+        elif shorthand == 0:
+            targets = [v for v in self.vcpus if v.k == source.icr_high >> 24]
+        else:
+            raise Stop('SHORTHAND %d' % shorthand)
+        if kind == 0:
+            self.sent += 1
+            if len(targets) != 1 or not targets[0].svr & 0x100:
+                raise Stop('MESSAGE TO NOBODY')
+            self.fixed(source, targets[0], vector)
+        elif kind == 4:
+            for v in targets:
+                v.nmi = True
+        elif kind == 5:
+            for v in targets:
+                v.life, v.vector, v.m = 'wait', None, None
+        elif kind == 6:
+            for v in targets:
+                if v.life == 'wait' and v.vector is None and self.faults.get('no-start') != v.k:
+                    v.vector = vector
+        else:
+            raise Stop('MESSAGE TYPE %d' % kind)
+
+    def fixed(self, source, target, vector):
+        """Deliver a fixed message, or do what a defect does with it."""
+        lose = self.faults.get('lose')          # (vCPU, n): the n-th message to it
+        target.got += 1
+        if lose == (target.k, target.got) or lose == 'halted' and target.halted:
+            return
+        if self.faults.get('wrong-vector') == self.sent:
+            vector = 0x4F
+        if self.faults.get('wrong-target') == self.sent:
+            target = self.vcpus[(target.k + 1) % self.n]
+        if 'no-kick' in self.faults and not target.halted:
+            target.unseen.add(vector)
+            return
+        self.request(target, {vector})
+        if self.faults.get('twice') == self.sent:
+            self.again = target, vector
+        if self.faults.get('echo') == self.sent:
+            self.request(source, {vector})
+
+    # ---- interrupts ----
+    def flags(self, v):
+        return v.m.reg_read(x.UC_X86_REG_EFLAGS)
+
+    def top(self, v):
+        """The vector `v` would take now, or None."""
+        vector = max(v.irr, default=None)
+        return vector if vector is not None and vector >> 4 > max(v.isr, default=0) >> 4 else None
+
+    def deliverable(self, v):
+        return v.nmi and not v.blocked or bool(self.flags(v) & 0x200) and self.top(v) is not None
+
+    def take(self, v):
+        """Enter the handler of the NMI or of the highest vector: long-mode
+        frame, interrupt gate, IST 0 (AMD APM vol. 2 section 8.9.3)."""
+        if v.nmi and not v.blocked:
+            v.nmi, v.blocked, vector = False, True, 2
+        else:
+            vector = self.top(v)
+            v.irr.remove(vector)
+            v.isr.add(vector)
+        m = v.m
+        base = m.reg_read(x.UC_X86_REG_IDTR)[1]
+        low, high = struct.unpack('<QQ', m.mem_read(base + 16 * vector, 16))
+        if (low >> 32) & 0xFF07 != 0x8E00 or (low >> 16) & 0xFFFF != 8:
+            raise Stop('IDT gate %x' % vector)
+        old, flags = m.reg_read(x.UC_X86_REG_RSP), self.flags(v)
+        top = (old & ~0xF) - 40
+        m.mem_write(top, struct.pack('<5Q', m.reg_read(x.UC_X86_REG_RIP), m.reg_read(x.UC_X86_REG_CS), flags, old, 0x10))
+        m.reg_write(x.UC_X86_REG_RSP, top)
+        m.reg_write(x.UC_X86_REG_EFLAGS, flags & ~0x10300)
+        m.reg_write(x.UC_X86_REG_RIP, low & 0xFFFF | (low >> 48) << 16 | (high & 0xFFFFFFFF) << 32)
+
+    # ---- the run ----
+    def start(self, v):
+        """Apply an accepted STARTUP: the start page from real mode to its jump
+        into the guest's code, then a 64-bit emulator."""
+        base, v.vector, v.life, v.halted = v.vector << 12, None, 'running', False
+        v.starts += 1
+        m = uc.Uc(uc.UC_ARCH_X86, uc.UC_MODE_16)
+        self.map_memory(m)
+        m.reg_write(x.UC_X86_REG_CS, base >> 4)
+        entry, arrived = self.code + self.head['ap'], []
+        m.hook_add(uc.UC_HOOK_CODE, lambda m, address, size, u: (arrived.append(address), m.emu_stop()), None,
+                   self.code, self.code + self.head['bytes'])
+        try:
+            m.emu_start(base, 2 ** 64 - 1, count=64)
+        except uc.UcError as error:
+            raise Stop('START CODE: %s' % error)
+        if arrived[:1] != [entry]:
+            raise Stop('START CODE DOES NOT ARRIVE')
+        control = [m.reg_read(r) for r in (x.UC_X86_REG_CR0, x.UC_X86_REG_CR3, x.UC_X86_REG_CR4)]
+        if control + [m.msr_read(0xC0000080)] != [self.head[name] for name in ('cr0', 'cr3', 'cr4', 'efer')]:
+            raise Stop('START CODE CONTROL REGISTERS')
+        _, gdt, limit, _ = m.reg_read(x.UC_X86_REG_GDTR)
+        self.engine(v, gdt, limit, 0x18)
+        v.m.reg_write(x.UC_X86_REG_RIP, entry)
+        v.m.reg_write(x.UC_X86_REG_EFLAGS, 2)
+        if self.faults.get('start-twice') == v.k and v.starts == 1:
+            self.second = v, base >> 12
+
+    def step(self, v, quantum):
+        """Run `v` for `quantum` instructions or to its next stop; False when
+        it cannot run."""
+        stalled = self.faults.get('stall')
+        if stalled and stalled(self, v):
+            return False
+        if v.vector is not None:
+            self.start(v)
+        if v.life != 'running':
+            return False
+        if v.halted:
+            if not self.deliverable(v) or self.faults.get('no-wake') == v.k and not v.nmi:
+                return False
+            v.halted = False
+        if v.fault:
+            (access, address), v.fault = v.fault, None
+            self.fault(v, access, address)
+            return True
+        rip = v.m.reg_read(x.UC_X86_REG_RIP)
+        # No interrupt between STI and the HLT behind it.
+        if rip != self.sleep_hlt and self.deliverable(v):
+            self.take(v)
+            rip = v.m.reg_read(x.UC_X86_REG_RIP)
+        self.trapped = None
+        try:
+            v.m.emu_start(rip, 0, count=quantum)
+        except uc.UcError as error:
+            if not self.trapped or self.trapped[0] != 'fault':
+                raise Stop('%s on vCPU %d at %x' % (error, v.k, v.m.reg_read(x.UC_X86_REG_RIP)))
+            v.fault = self.trapped[1:]
+            return True
+        if self.trapped:
+            address = self.trapped[1]
+            if address in self.hlt:
+                self.exit(v, 'hlt')
+                v.halted = True
+                if 'hlt-forgets' in self.faults and self.mail(M_FAILED) == 0:
+                    v.irr.clear()
+            else:
+                self.exit(v, 'rdtsc')
+                v.m.reg_write(x.UC_X86_REG_RAX, self.ticks & 0xFFFFFFFF)
+                v.m.reg_write(x.UC_X86_REG_RDX, self.ticks >> 32)
+            v.m.reg_write(x.UC_X86_REG_RIP, address + (1 if address in self.hlt else 2))
+        return True
+
+    @property
+    def sleep_hlt(self):
+        return self.hlt[0]
+
+    def run(self, limit=3_000_000):
+        """Run until no vCPU can run (stop 'GUEST HLT') or a stop."""
+        self.again = self.second = None
+        try:
+            for _ in range(limit):
+                ran = False
+                for v in self.vcpus:
+                    quantum = self.schedule(v.k)
+                    ran |= self.step(v, quantum)
+                    self.ticks += quantum * TICKS
+                if self.again and self.again[1] not in self.again[0].irr | self.again[0].isr:
+                    self.request(self.again[0], {self.again[1]})
+                    self.again = None
+                if self.second and self.mail(M_PART):
+                    v, vector = self.second
+                    self.second, v.life, v.vector, v.m = None, 'wait', vector, None
+                if not ran:
+                    raise Stop('GUEST HLT')
+            raise Stop('RUN LIMIT')
+        except Stop as reason:
+            self.stop = str(reason)
+        return self
+
+    def lines(self):
+        """The serial output split into lines; a final '' after a CR LF."""
+        return self.text.decode('ascii').split('\r\n')
+
+
+def fixed(*quanta):
+    """A schedule: the same turn lengths again and again."""
+    return lambda k: quanta[k % len(quanta)]
+
+
+def drawn(seed):
+    """A schedule: turn lengths from a seeded generator, short ones often."""
+    source = random.Random(seed)
+    return lambda k: source.choice((1, 1, 2, 3, 5, 9, 20, 60, 200))
+
+
+IMAGE = None
+SCHEDULES = {'equal': lambda: fixed(40), 'single': lambda: fixed(1), 'odd': lambda: fixed(11, 13, 17, 19),
+             'skewed': lambda: fixed(300, 9, 60, 25), **{'drawn %d' % s: (lambda s=s: drawn(s)) for s in range(3)}}
+
+
+def board(n=4, schedule='equal', turns=1 << 16, **faults):
+    """One run."""
+    return Board(IMAGE, n, SCHEDULES[schedule](), {k.replace('_', '-'): v for k, v in faults.items()}, turns).run()
+
+
+FAIL = re.compile(r'SMP:STRESS:(\w+):FAIL:CASE=([\w-]+):VCPU=(\w{16}):AT=(\w{16}):GOT=(\w{16}):WANT=(\w{16})'
+                  r':ROUND=(\w{16}):BY=(\w{16})\Z')
+PARTS = ('START', 'MESSAGES', 'TOUCH', 'RACE')
+
+
+def values(line):
+    """The numbers of a line's fields, by name."""
+    return {name: int(value, 16) for name, value in re.findall(r':(\w+)=([0-9A-F]{16})', line)}
+
+
+class Replay(unittest.TestCase):
+    """Passing runs on every schedule, and one defect of the model per case,
+    which the guest has to name."""
+
+    def check_pass(self, b, n):
+        """The lines and the end state of a passing run of `n` vCPUs."""
+        lines = b.lines()
+        self.assertEqual(b.stop, 'GUEST HLT', lines)
+        self.assertEqual([re.sub(r'=[0-9A-F]{16}', '=', line) for line in lines],
+                         ['SMP:STRESS:VCPUS=', 'SMP:STRESS:START:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=:TAKEN=:HALTS=',
+                          'SMP:STRESS:TOUCH:PASS:CHECKS=:EXTRA=', 'SMP:STRESS:RACE:PASS:ROUNDS=:METF=:METW=',
+                          'SMP:STRESS:PASS', ''])
+        self.assertEqual(values(lines[0]), {'VCPUS': n})
+        said = values(lines[2])
+        messages = 2 * n * (n - 1) * (LONE_ROUNDS + RUN_ROUNDS + SLEEP_TURNS)
+        self.assertEqual((said['SENT'], said['TAKEN'], b.sent), (messages,) * 3)
+        self.assertEqual(b.merged, 0)               # no merge was ever possible
+        # each odd turn's sleeper is halted before anybody sends to it
+        self.assertGreaterEqual(said['HALTS'], n * SLEEP_TURNS // 2)
+        self.assertEqual(values(lines[3])['CHECKS'], n)
+        self.assertEqual(values(lines[4])['ROUNDS'], RACE_ROUNDS)
+        for v in b.vcpus:
+            self.assertTrue(v.halted and not b.flags(v) & 0x200 and not v.irr | v.isr and not v.nmi)
+            self.assertEqual(v.starts, int(v.k > 0))
+        # the table changes twice for each fresh page and for nothing else
+        # once the other vCPUs run
+        late = [change for change in b.changes if change[3] >= 2]
+        self.assertFalse([change for change in b.changes if change[3] < 2 and change[4]])
+        touch = [BLOCK + (P_TOUCH + k) * PAGE for k in range(n)]
+        self.assertEqual([(k, page, right) for k, page, right, part, _ in late if part == 2],
+                         [entry for k in range(n)
+                          for entry in ((k, touch[k], 'rx'), ((k + 1) % n, touch[k], 'rwx'))])
+        self.assertEqual(sorted((page, right) for _, page, right, part, _ in late if part == 3),
+                         sorted((RACE + p * PAGE, right) for p in range(4 * RACE_ROUNDS) for right in ('rx', 'rwx')))
+        return lines
+
+    def test_passes_on_every_schedule(self):
+        met, retried = [0, 0], 0
+        for name in SCHEDULES:
+            with self.subTest(schedule=name):
+                b = board(schedule=name)
+                said = values(self.check_pass(b, 4)[4])
+                met = [met[0] + said['METF'], met[1] + said['METW']]
+                retried += b.retried
+        # some run lets all vCPUs meet at the page, and some fault finds the
+        # page changed already
+        self.assertTrue(met[0] and met[1] and retried, (met, retried))
+
+    def test_two_three_and_eight_vcpus(self):
+        for n in (2, 3, 8):
+            for name in ('equal', 'drawn 1'):
+                with self.subTest(n=n, schedule=name):
+                    self.check_pass(board(n=n, schedule=name), n)
+
+    def test_waits_do_not_exit(self):
+        # In MESSAGES nobody but the senders and the delays before a sleeper
+        # exits; the running receivers do not, or a lost kick would not show.
+        b = board()
+        self.assertEqual({kind for part, kind in b.kinds if part == 1}, {'apic', 'rdtsc', 'hlt', 'serial'})
+        self.assertEqual({kind for part, kind in b.kinds if part == 3}, {'cpuid', 'npf', 'kick', 'serial', 'hlt'})
+
+    def test_no_page_starts_like_an_image(self):
+        _, block, low = IMAGE
+        self.assertEqual([p for p in range(0, len(block), PAGE) if block[p:p + 2] == b'MZ'] + [low[:2] == b'MZ'],
+                         [False])
+
+    def test_first_change_meets_running_vcpus(self):
+        # the place of the three hypervisor fault images
+        for n in (2, 3, 4):
+            for name in ('equal', 'odd', 'drawn 2'):
+                with self.subTest(n=n, schedule=name):
+                    b = board(n=n, schedule=name, nokick=True)
+                    self.assertEqual(b.stop, 'PROCESSOR NO ANSWER 1')
+                    self.assertEqual(b.changes[-1], (0, BLOCK + P_TOUCH * PAGE, 'rx', 2, n - 1))
+                    self.assertFalse([change for change in b.changes[:-1] if change[4]])
+                    self.assertTrue(b.lines()[-2].startswith('SMP:STRESS:MESSAGES:PASS:'), b.lines())
+
+    def fails(self, part, case, vcpu=None, schedules=('equal', 'odd'), n=4, stop='GUEST HLT', **faults):
+        """Under `faults` the guest passes the parts before `part` and ends
+        with the FAIL line of `case`. Returns the fields of the last one."""
+        fields = {}
+        for name in schedules:
+            with self.subTest(case=case, schedule=name, faults=faults):
+                b = board(n=n, schedule=name, turns=1 << 13, **faults)
+                lines = b.lines()
+                match = FAIL.match(lines[-2]) if len(lines) > 1 else None
+                self.assertTrue(match, (b.stop, lines))
+                self.assertEqual(match.group(1, 2), (part, case), lines)
+                self.assertEqual([line.split(':')[2] for line in lines[1:-2]], list(PARTS[:PARTS.index(part)]), lines)
+                self.assertEqual(b.stop, stop, lines)
+                fields = values(lines[-2])
+                if vcpu is not None:
+                    self.assertEqual(fields['VCPU'], vcpu, lines)
+        return fields
+
+    def test_count(self):
+        for n in (1, 9):
+            fields = self.fails('START', 'COUNT', n=n)
+            self.assertEqual((fields['GOT'], fields['WANT']), (n, 8))
+
+    def test_start(self):
+        for k in (1, 2, 3):
+            self.fails('START', 'VCPU-ARRIVES', k, no_start=k)
+        self.fails('START', 'VCPU-NUMBER', 1, same_id=1)
+        self.fails('START', 'VCPU-NUMBER', 4, same_id=4)
+        self.fails('MESSAGES', 'VCPU-NUMBER', 2, start_twice=2)
+
+    def test_message_to_a_running_vcpu_lost(self):
+        # a round of one sender at a time: lane 1 of each other vCPU, then lane 2
+        for k in range(4):
+            others = [s for s in range(4) if s != k]
+            for nth in (1, 5, 6 * LONE_ROUNDS):
+                fields = self.fails('MESSAGES', 'RUNNING-LOST', k, lose=(k, nth))
+                turn, place = divmod(nth - 1, 6)
+                self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['BY']),
+                                 (0x50 + others[place % 3] + 0x10 * (place // 3), turn, turn + 1, k))
+            for nth in (6 * LONE_ROUNDS + 1, 6 * (LONE_ROUNDS + RUN_ROUNDS)):
+                self.fails('MESSAGES', 'CROSSED-LOST', k, schedules=('equal',), lose=(k, nth))
+
+    def test_message_without_a_kick(self):
+        # set in the request register, but a running vCPU learns of it only at
+        # an exit of its own: the first message of all shows it. Not with the
+        # skewed schedule, where vCPU 0 is through its barrier's bound before
+        # the slow target is through its own.
+        for name in SCHEDULES:
+            if name != 'skewed':
+                fields = self.fails('MESSAGES', 'RUNNING-LOST', schedules=(name,), no_kick=True)
+                self.assertEqual((fields['AT'], fields['ROUND']), (0x50, 1))
+
+    def test_message_to_a_halted_vcpu_lost(self):
+        self.fails('MESSAGES', 'HALTED-LOST', 0, lose='halted')
+        for k in range(4):
+            self.fails('MESSAGES', 'HALTED-LOST', k, no_wake=k)
+
+    def test_message_that_meets_the_hlt_lost(self):
+        # what is requested when the HLT executes is forgotten. In turns of one
+        # instruction no message ever arrives between the sleeper's last look
+        # and its HLT, so that schedule cannot show it.
+        for name in SCHEDULES:
+            if name != 'single':
+                self.fails('MESSAGES', 'HALTED-LOST', schedules=(name,), hlt_forgets=True)
+
+    def test_message_delivered_wrongly(self):
+        self.fails('MESSAGES', 'MESSAGE-EXTRA', twice=100)
+        self.fails('MESSAGES', 'MESSAGE-EXTRA', echo=100)
+        self.fails('MESSAGES', 'RUNNING-LOST', wrong_target=101)
+        fields = self.fails('MESSAGES', 'TRAP', wrong_vector=100)
+        self.assertEqual(fields['VCPU'], fields['BY'])
+
+    def test_vcpu_that_stops_running(self):
+        # while vCPU 0 is the sender: the others miss vCPU k at the next barrier
+        for k in (1, 3):
+            self.fails('MESSAGES', 'BARRIER', k,
+                       stall=lambda b, v, k=k: v.k == k and b.mail(M_PART) == 1 and b.area(k, A_STEP) == 1)
+        # the sleeper between the barrier and its HLT: one barrier for each
+        # sender and lane, one for each round of all, one for each sleeper
+        self.fails('MESSAGES', 'SLEEPER-READY', 2,
+                   stall=lambda b, v: v.k == 2 and b.area(2, A_STEP) == 8 * LONE_ROUNDS + RUN_ROUNDS + 3
+                   and b.area(2, A_ASLEEP) == 0)
+        # the vCPU that has to store
+        self.fails('TOUCH', 'WRITER', 1, stall=lambda b, v: v.k == 1 and b.mail(M_GO) == 1)
+        # after the last barrier; only turns of one instruction stop it there
+        self.fails('RACE', 'HALTS', 0, schedules=('single',), stall=lambda b, v: v.k == 3 and b.mail(M_PART) == 3
+                   and b.area(3, A_ROUND) == RACE_ROUNDS)
+
+    def test_kick_that_reaches_the_guest(self):
+        self.fails('TOUCH', 'STRAY-NMI', kick_nmi=True)
+
+    def test_exit_count_refused(self):
+        self.fails('TOUCH', 'EXIT-COUNT', 0, refuse_count=True)
+
+    def test_translation_kept_after_a_right_was_taken(self):
+        for k in range(4):
+            fields = self.fails('TOUCH', 'OLD-TRANSLATION', k, keep_wide=k)
+            self.assertEqual((fields['GOT'], fields['WANT']), (1, 2))
+            self.assertEqual(fields['AT'], BLOCK + (P_TOUCH + (k - 1) % 4) * PAGE)
+
+    def test_translation_kept_after_a_right_was_given(self):
+        # legal: one more fault, which the count shows
+        for k in range(4):
+            b = board(keep_narrow=k)
+            self.assertGreater(values(b.lines()[3])['EXTRA'], 0, b.lines())
+            self.assertEqual(b.lines()[-2], 'SMP:STRESS:PASS')
+        self.assertEqual(values(board().lines()[3])['EXTRA'], 0)
+
+    def test_code_of_another_page(self):
+        fields = self.fails('RACE', 'CODE', wrong_frame=1)
+        self.assertEqual((fields['GOT'], fields['WANT']),
+                         (0x5A000000 + (fields['AT'] >> 12 ^ 1), 0x5A000000 + (fields['AT'] >> 12)))
+
+    def test_store_lost(self):
+        self.fails('RACE', 'STORE-LOST', skip_store=True)
+        fields = self.fails('RACE', 'SHARED-LOST', undo_shared=True)
+        self.assertEqual((fields['GOT'], fields['WANT']), (19, 20))
+
+
+def setUpModule():
+    """Build the image once."""
+    global IMAGE
+    IMAGE = build()
+
+
+if __name__ == '__main__':
+    sys.exit(unittest.main())
