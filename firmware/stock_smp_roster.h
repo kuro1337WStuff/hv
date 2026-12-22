@@ -166,7 +166,8 @@ static inline const char *stock_smp_roster_fill(uint64_t rsdp_pa, StockSmpAcpiMa
     const char *refusal = v != StockMadtOk ? stock_smp_madt_name(v) :
                           c.count != counted->count || c.lapic_address != counted->lapic_address ? "MADT CHANGED" :
                           c.count > room ? "MADT ROOM" : 0;
-    if (refusal) for (uint32_t i = 0; i < room; ++i) ids[i] = 0;
+    /* freestanding image: no memset call */
+    if (refusal) for (uint32_t i = 0; i < room; ++i) ((volatile uint32_t *)ids)[i] = 0;
     return refusal;
 }
 #endif
