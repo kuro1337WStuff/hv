@@ -233,7 +233,14 @@ int main(void)
 
     /* File directory (QEMU fw_cfg: big-endian count, then 64-byte entries
      * of size, select, reserved, name): etc/ramfb, the ACPI tables blob
-     * and its loader script. The first entry is the 28-byte ramfb latch. */
+     * and its loader script. The first entry is the 28-byte ramfb latch.
+     * Until stock_acpi_build() has run, the directory reads as zeros (no
+     * files) however often it is read; item 5 does not depend on it. */
+    CHECK(out(&a,0x510,2,0x19));
+    for (unsigned i=0;i<8;++i) CHECK(read_eq(&a,0x511,1,0));
+    CHECK(out(&a,0x510,2,5) && read_eq(&a,0x511,1,1) && read_eq(&a,0x511,1,0));
+    CHECK(out(&a,0x510,2,0x19) && read_eq(&a,0x511,1,0));
+    CHECK(!stock_acpi_build(1));
     CHECK(out(&a,0x510,2,0x19));
     {
         static const uint8_t head[]={0,0,0,3, 0,0,0,28, 0,0x22, 0,0,

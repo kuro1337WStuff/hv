@@ -72,6 +72,11 @@ typedef struct {
      * policy after that entry returns and sets it back to FFFFFFFFh, and
      * stock_cpu_controls_ready() accounts for it. Cold: FFFFFFFFh. */
     unsigned inject_vec;
+    /** Number of this vCPU, 0 up to the board's count (StockPeiPorts.vcpus)
+     * minus one. It is also the vCPU's guest APIC ID, so `apic.id` holds the
+     * same value. Decides what CPUID and APIC_BASE tell this vCPU. Fixed
+     * before the first entry. Cold: 0. */
+    unsigned index;
     /** Software storage of the MSRs the contract emulates from memory
      * (stock_msr_rows, backing Slot): MTRR, MCG_CTL, VM_CR, the C001_00xx
      * rows, TSC_AUX, and the TSC bias (StockMsrSlotTscBias: guest TSC minus
@@ -157,6 +162,9 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
  * Ownership: the board. Today the board has one vCPU and the processor
  * that runs it is the only reader and writer. Given its cold state once by
  * stock_board_cold() (stock_uefi.h) before the first entry.
+ *
+ * The vCPU count is `ports.vcpus` (stock_pei_ports.h), cold 1; the board
+ * keeps no second copy.
  *
  * Invariants: `features` and `vector5` do not change after the cold call. */
 typedef struct {

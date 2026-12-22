@@ -1,6 +1,9 @@
 /** @file CPUID leaf policy of the stock virtual CPU (EXITCODE 72h).
  * AMD APM vol. 3 (24594) CPUID instruction and Appendix E; vol. 2 §15.9
  * (CPUID intercept). Pure data and lookup: <stdint.h> only.
+ * On a board with several vCPUs the processor-count and APIC-ID fields are
+ * not the table's: stock_cpuid_answer() derives them from the vCPU count and
+ * the asking vCPU's index.
  *
  * No host CPUID word reaches the guest: every answer is a table constant.
  * A leaf is answered only if a row lists it. Exact rows carry feature
@@ -68,5 +71,49 @@ static inline const StockCpuidRow *stock_cpuid_find(uint32_t leaf)
         else return &stock_cpuid_rows[mid];
     }
     return 0;
+}
+
+/** What stock_cpuid_answer() did. */
+typedef enum {
+    StockCpuidAnswered=0, /* a row lists the leaf; the four words are set */
+    StockCpuidUnlisted,   /* no row lists the leaf; the four words are zero */
+    StockCpuidBadVcpu     /* caller error in k or n; nothing is written */
+} StockCpuidVerdict;
+
+/** The four CPUID words of `leaf` as vCPU `k` of `n` reads them: the leaf's
+ * row, and for n >= 2 the fields that describe one package of n
+ * single-threaded cores (AMD APM vol. 3 (24594) App. E, Table E-5,
+ * p. 2007):
+ *  - Fn0000_0001 EBX[31:24] LocalApicId = k and EBX[23:16]
+ *    LogicalProcessorCount = n (p. 1956); EDX[28] HTT = 1;
+ *  - Fn8000_0001 ECX[1] CmpLegacy = 1;
+ *  - Fn8000_0008 ECX[7:0] NC = n-1 and ECX[15:12] ApicIdSize = the least s
+ *    with 2^s >= n (p. 1985: 2^ApicIdSize is the number of IDs of the
+ *    package; zero would mean the legacy method).
+ * With n = 1 every word is the row's.
+ * @param leaf guest EAX at CPUID; every row ignores ECX.
+ * @param k    index of the asking vCPU, which is its guest APIC ID.
+ * @param n    vCPU count, 1..255: the 8-bit APIC ID without the broadcast
+ *             FFh.
+ * @param w    receives EAX, EBX, ECX, EDX.
+ * A count of 0 or above 255, or k >= n, is refused and not clamped. Pure. */
+static inline StockCpuidVerdict stock_cpuid_answer(uint32_t leaf, unsigned k, unsigned n, uint32_t w[4])
+{
+    if (!n || n>255u || k>=n) return StockCpuidBadVcpu;
+    const StockCpuidRow *row=stock_cpuid_find(leaf);
+    w[0]=row?row->eax:0; w[1]=row?row->ebx:0; w[2]=row?row->ecx:0; w[3]=row?row->edx:0;
+    if (!row) return StockCpuidUnlisted;
+    if (n>1u) {
+        if (leaf==1u) {
+            w[1]=(w[1]&0x0000ffffu)|(n<<16)|(k<<24);
+            w[3]|=1u<<28;
+        } else if (leaf==0x80000001u) w[2]|=1u<<1;
+        else if (leaf==0x80000008u) {
+            unsigned size=0;
+            while ((1u<<size)<n) ++size;
+            w[2]=(w[2]&~0xf0ffu)|(size<<12)|(n-1u);
+        }
+    }
+    return StockCpuidAnswered;
 }
 #endif
