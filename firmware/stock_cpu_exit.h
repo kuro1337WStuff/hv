@@ -127,18 +127,20 @@ static StockHvStats stock_wire_stats;
  * here (CPUID 72h, MSR 7Ch, MOV-to-CR4 14h, WBINVD 89h). Returns NULL when
  * the exit may be emulated, else the static stop reason; reads only.
  * Refused: CPL above 0 (CPUID alone is also taken at CPL 3); an interrupted
- * delivery (EXITINTINFO.V), a queued event (EVENTINJ.V) or an interrupt
- * shadow; TF, VM or (except CPUID) RF; an armed DR7 breakpoint at CPL 0;
- * and an nRIP that is not a plausible end of this instruction (2..15 bytes,
- * 3 for MOV CR; canonical in 64-bit code, inside the CS limit otherwise).
- * Hardware NRIPS supplies the length, never a firmware site table. */
+ * delivery (EXITINTINFO.V) or a queued event (EVENTINJ.V); VM or (except
+ * CPUID) RF; an armed DR7 breakpoint at CPL 0; and an nRIP that is not a
+ * plausible end of this instruction (2..15 bytes, 3 for MOV CR; canonical in
+ * 64-bit code, inside the CS limit otherwise). Hardware NRIPS supplies the
+ * length, never a firmware site table. An interrupt shadow and RFLAGS.TF are
+ * not refused: the completion ends the one and delivers the trap of the
+ * other (stock_event_insn_done). */
 static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
 {
     UINT8 cpl=FIELD(UINT8,0x4cb);
     if (cpl!=0 && !(code==0x72 && cpl==3)) return "INSTRUCTION EXIT ABOVE CPL0";
-    if ((FIELD(UINT32,0x88)&(1u<<31)) || (FIELD(UINT32,0xa8)&(1u<<31)) || (FIELD(UINT32,0x68)&1))
-        return "INSTRUCTION EXIT WITH EVENT OR SHADOW";
-    if ((FIELD(UINT64,Flags)&(code==0x72?0x20100u:0x30100u)) || (cpl==0 && (FIELD(UINT64,Dr7)&0xff)))
+    if ((FIELD(UINT32,0x88)&(1u<<31)) || (FIELD(UINT32,0xa8)&(1u<<31)))
+        return "INSTRUCTION EXIT WITH EVENT";
+    if ((FIELD(UINT64,Flags)&(code==0x72?0x20000u:0x30000u)) || (cpl==0 && (FIELD(UINT64,Dr7)&0xff)))
         return "INSTRUCTION EXIT WITH DEBUG STATE";
     UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,NextRip);
     UINT64 efer=FIELD(UINT64,GuestEfer);

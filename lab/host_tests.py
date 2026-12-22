@@ -56,7 +56,8 @@ stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stoc
 stock_exit_dispatch stock_exit_handlers stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
 stock_hypercall stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan stock_pe_store
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
-stock_smp_npt stock_smp_tramp stock_smp_wait stock_tsc_probe stock_vcpu_layout stock_xapic uart16450""".split()
+stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_xapic
+uart16450""".split()
 # The documented command of these has no /O2.
 C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com legacy_elcr outer_nvme
 ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_ahci_lost""".split()
