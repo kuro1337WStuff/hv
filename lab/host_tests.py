@@ -4,7 +4,7 @@ The hosted checks and local use share this runner. From an x64 MSVC developer
 prompt, run `python lab\\host_tests.py`. Besides `cl`, `ml64`, `dumpbin`,
 `powershell.exe`, the packages in firmware/pack-requirements.txt, and
 capstone==5.0.7 and unicorn==2.1.4, it needs git on PATH, Python 3.12 or
-later and about 3.7 GB of free temporary space (check_optical_replay.py writes
+later and about 3.9 GB of free temporary space (check_optical_replay.py writes
 an ISO-sized file there).
 
 It builds each test into a temporary directory, runs it from the repository
@@ -80,7 +80,9 @@ NOT_RUN = {
 
 # Parts of a test that runs here and passes without them.
 PART_NOT_RUN = {'stock_dram_npt_test.c':
-                'check_split_fetch, check_shadow_view and check_xip need the staged W01 firmware under build/w01'}
+                'check_split_fetch, check_shadow_view and check_xip need the staged W01 firmware under build/w01',
+                'stock_image_strings_test.py':
+                'its --matrix part builds images: needs build/tools and the staged inputs'}
 SUPPORT_SUFFIXES = {'.h', '.asm', '.json'}
 
 CL = ['cl', '/nologo', '/std:c11', '/O2', '/W4', '/WX', '/TC']
