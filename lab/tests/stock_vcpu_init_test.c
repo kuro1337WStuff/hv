@@ -7,9 +7,6 @@
  * vCPU 0. No guest instruction runs: what the processor does between VMRUN
  * and #VMEXIT is written into the VMCB by the test.
  *
- * /DSTOCK_VCPU_APIC_ID adds the cases for the vCPU's number in the records
- * (StockXapic.id, StockVcpu.index); it needs both members.
- *
  * Needs the staged build inputs (see the harness). From the checkout root:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
@@ -80,9 +77,7 @@ static int model_cold(int nmi)
     StockXapic want;
     memset(&want,0,sizeof want);
     want.svr=0xff; want.lvt=0x10000; want.dfr=0xffffffffu; want.nmi=(uint32_t)nmi;
-#ifdef STOCK_VCPU_APIC_ID /* needs StockXapic.id */
     want.id=self;
-#endif
     CHECK(!memcmp(&v.apic,&want,sizeof want));
     return 0;
 }
@@ -341,9 +336,7 @@ static int cold_waiting(void)
     { static StockVcpu want; static StockXapic model;
       memset(&want,0,sizeof want); want.vmcb=vmcb; want.frame=bank; want.inject_vec=0xffffffffu;
       stock_vcpu_apic_cold(&model,3); want.apic=model;
-#ifdef STOCK_VCPU_APIC_ID
       want.index=3;
-#endif
       CHECK(!memcmp(&v,&want,sizeof want)); }
     CHECK(!model_cold(0));
     CHECK(!memcmp(control,vmcb,sizeof control));
@@ -360,7 +353,6 @@ static int cold_waiting(void)
     return 0;
 }
 
-#ifdef STOCK_VCPU_APIC_ID /* needs StockXapic.id */
 /* An INIT leaves the APIC ID of the vCPU, not that of vCPU 0. */
 static int apic_id(void)
 {
@@ -370,7 +362,6 @@ static int apic_id(void)
     CHECK(stock_apic_mmio(&v.apic,0,STOCK_APIC_BASE+0x20,4,1,&value) && value==3u<<24);
     return 0;
 }
-#endif
 
 int main(void)
 {
@@ -382,9 +373,7 @@ int main(void)
     CHECK(!kept_and_cleared());
     CHECK(!startup());
     CHECK(!cold_waiting());
-#ifdef STOCK_VCPU_APIC_ID
     CHECK(!apic_id());
-#endif
     puts("stock vcpu init: INIT after the booked exit, every held event dropped, NMI latch kept, record settled and MSRs kept, flush requested, STARTUP state, STARTUP alone ignored, cold waiting vCPU: PASS");
     return 0;
 }

@@ -136,6 +136,7 @@ static inline void stock_vcpu_cold_waiting(StockVcpu *v, UINT8 *vmcb, UINT64 *fr
     for (unsigned i=0;i<sizeof(*v);++i) bytes[i]=0;
     v->vmcb=vmcb;
     v->frame=frame;
+    v->index=index;
     v->inject_vec=0xffffffffu;
     stock_vcpu_apic_cold(&v->apic,index);
     /* What Table 14-1 does not set after INIT, and the MSRs the VMCB holds,

@@ -154,7 +154,7 @@ static inline void stock_vcpu_apic_cold(StockXapic *apic, unsigned index)
     const UINT8 *from=(const UINT8 *)&cold;
     volatile UINT8 *to=(volatile UINT8 *)apic; /* freestanding image: no memcpy call */
     for (unsigned i=0;i<sizeof(*apic);++i) to[i]=from[i];
-    (void)index; /* the model has no ID member: its ID register reads 0 */
+    apic->id=index;
 }
 
 /** Give the first vCPU its cold state and bind it to the pages the run
