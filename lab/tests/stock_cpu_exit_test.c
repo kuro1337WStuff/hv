@@ -304,6 +304,23 @@ int main(void)
           FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT64,Rip)==0xfffff80000003000ull);
     FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
     FIELD(UINT64,Cr4)|=1u<<18; snapshot(); CHECK(terminal(stock_exit_xsetbv(vmcb),"XSETBV WITH OSXSAVE"));
+    FIELD(UINT64,Cr4)&=~(UINT64)(1u<<18);
+    /* RSM, RDPRU, MONITOR/MONITORX and MWAIT/MWAITX: the same #UD. Taken
+     * behind an STI, neither the handler nor the completion touches RIP or
+     * the interrupt shadow; the next entry carries vector 6 without an error
+     * code. */
+    { static StockExitResult (*const absent[])(void)={stock_exit_rsm,stock_exit_rdpru,stock_exit_monitor,stock_exit_mwait};
+      static const char *const marks[]={"RSM:UD","RDPRU:UD","MONITOR:UD","MWAIT:UD"};
+      FIELD(UINT32,0x68)=1;
+      for (unsigned i=0;i<4;++i) {
+          snapshot(); r=absent[i]();
+          CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && cpu_marker(r,marks[i]) && unchanged());
+          CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic) &&
+                FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT64,Rip)==0xfffff80000003000ull &&
+                FIELD(UINT32,0x68)==1);
+          FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+      }
+      FIELD(UINT32,0x68)=0; }
 
     /* Carry a reserved-bit MOV CR8 all the way to the next entry. The
      * diagnostic name is optional, the precise fault and priority are not. */

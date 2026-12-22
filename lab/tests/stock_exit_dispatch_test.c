@@ -35,11 +35,11 @@ typedef struct { unsigned calls; int kind; } Seen;
     { Seen *s=context; (void)v; (void)f; ++s->calls; s->kind=k; return stock_exit_advance(); }
 STUB(1) STUB(2) STUB(3) STUB(4) STUB(5) STUB(6) STUB(7) STUB(8) STUB(9) STUB(10) STUB(11) STUB(12) STUB(13) STUB(14)
 STUB(15) STUB(16) STUB(17) STUB(18) STUB(19) STUB(20) STUB(21) STUB(22) STUB(23) STUB(24) STUB(25) STUB(26) STUB(27)
-STUB(28) STUB(29)
+STUB(28) STUB(29) STUB(30) STUB(31)
 static const StockExitHandler stubs[StockExitKindCount]={0,stub_1,stub_2,stub_3,stub_4,stub_5,stub_6,stub_7,stub_8,
     stub_9,stub_10,stub_11,stub_12,stub_13,stub_14,stub_15,stub_16,stub_17,stub_18,stub_19,stub_20,stub_21,stub_22,
-    stub_23,stub_24,stub_25,stub_26,stub_27,stub_28,stub_29};
-_Static_assert(StockExitKindCount==30,"add a stub for the new kind");
+    stub_23,stub_24,stub_25,stub_26,stub_27,stub_28,stub_29,stub_30,stub_31};
+_Static_assert(StockExitKindCount==32,"add a stub for the new kind");
 
 static int unchanged_complete(UINT32 features, StockExitResult r, const char *want)
 {
@@ -249,7 +249,9 @@ int main(void)
 
     /* 8. Marker throttle: every marker logs from its first use, however many
      *    other markers came before; a repeated one thins out but never stops. */
-    static const char *const names[]={"MSR:UNLISTED","MSR:DENIED","SVM:UD","VMMCALL:UD","RDTSCP:UD","XSETBV:UD"};
+    static const char *const names[]={"MSR:UNLISTED","MSR:DENIED","CR8:GP","SVM:UD","VMMCALL:UD","RDTSCP:UD",
+        "XSETBV:UD","RSM:UD","RDPRU:UD","MONITOR:UD","MWAIT:UD","CPUID:ZERO"}; /* every resumable marker */
+    enum { Names=sizeof(names)/sizeof(names[0]) };
     StockMarkLog log; memset(&log,0,sizeof(log));
     unsigned logged=0;
     for (unsigned n=1;n<=100000;++n) {
@@ -258,15 +260,15 @@ int main(void)
         logged+=due;
     }
     CHECK(logged==16+12); /* 1..16, then 32, 64, ... 65536 */
-    for (unsigned i=1;i<6;++i) {
+    for (unsigned i=1;i<Names;++i) {
         CHECK(stock_exit_mark_due(&log,names[i]));          /* first use after 100000 others: logged */
         for (unsigned n=2;n<=16;++n) CHECK(stock_exit_mark_due(&log,names[i]));
         CHECK(!stock_exit_mark_due(&log,names[i]));         /* 17th */
     }
     /* More distinct markers than slots: the overflow is always logged. */
-    static const char *const extra[]={"A","B","C","D"};
-    for (unsigned i=0;i<4;++i) for (unsigned n=0;n<40;++n)
-        CHECK(stock_exit_mark_due(&log,extra[i])==(i>=2 || n<16 || n==31));
+    static const char extra[StockMarkSlots][2]={{0}};
+    for (unsigned i=0;i<StockMarkSlots-Names+2;++i) for (unsigned n=0;n<40;++n)
+        CHECK(stock_exit_mark_due(&log,extra[i])==(i>=StockMarkSlots-Names || n<16 || n==31));
     puts("stock exit dispatch: PASS (unlisted/unrequested/unowned contained; nRIP retire; EVENTINJ; terminal)");
     return 0;
 }

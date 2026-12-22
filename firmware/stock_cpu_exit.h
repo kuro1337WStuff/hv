@@ -370,6 +370,29 @@ static inline StockExitResult stock_exit_svm_insn(void) { return stock_exit_inje
 static inline StockExitResult stock_exit_vmmcall(void) { return stock_exit_inject_ud(HV_CPU_MARK("VMMCALL:UD")); }
 static inline StockExitResult stock_exit_rdtscp(void) { return stock_exit_inject_ud(HV_CPU_MARK("RDTSCP:UD")); }
 
+/** More instructions of features the virtual CPU does not offer, each an
+ * undefined opcode for the guest, so that a user-mode program cannot end
+ * the run with one. Inject #UD at the unchanged RIP; no guest state
+ * changes and no precondition is checked, as above.
+ * - RSM 73h -> `HV:RSM:UD`. The board has no guest SMM, and RSM outside SMM
+ *   is #UD (vol. 3 RSM, physical p. 1791). The intercept takes priority
+ *   over any exception (vol. 2 Table 15-7, p. 999).
+ * - RDPRU 8Eh -> `HV:RDPRU:UD`. Fn8000_0008_EBX[4] is 0 (vol. 3 RDPRU,
+ *   p. 1635).
+ * - MONITOR, MONITORX 8Ah -> `HV:MONITOR:UD`; MWAIT, MWAITX 8Bh and 8Ch ->
+ *   `HV:MWAIT:UD`. Fn0000_0001_ECX[3] and Fn8000_0001_ECX[29] are 0 (vol. 3
+ *   MONITOR p. 1751, MONITORX pp. 1565-1566, MWAITX pp. 1595-1596).
+ * A processor that lacks the instruction raises #UD by itself; that one is
+ * an exception exit (46h, stock_exit_exception re-injects it) with no
+ * `HV:<name>:UD` line. Limit: for the MONITOR/MWAIT family the processor "checks all
+ * exceptions before the intercept" (Table 15-7, p. 1000), so where it has
+ * the instruction a bad operand (ECX, or the address of MONITOR/MONITORX:
+ * #GP, #SS, #PF) reaches the guest as that exception, not as #UD. */
+static inline StockExitResult stock_exit_rsm(void) { return stock_exit_inject_ud(HV_CPU_MARK("RSM:UD")); }
+static inline StockExitResult stock_exit_rdpru(void) { return stock_exit_inject_ud(HV_CPU_MARK("RDPRU:UD")); }
+static inline StockExitResult stock_exit_monitor(void) { return stock_exit_inject_ud(HV_CPU_MARK("MONITOR:UD")); }
+static inline StockExitResult stock_exit_mwait(void) { return stock_exit_inject_ud(HV_CPU_MARK("MWAIT:UD")); }
+
 #if defined(HV_STOCK_UEFI) && HV_DBG_CPU
 static void stock_uart(const char *s);
 static void stock_uart_hex(UINT64 v);

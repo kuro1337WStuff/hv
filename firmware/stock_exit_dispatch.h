@@ -116,7 +116,7 @@ typedef StockExitResult (*StockExitHandler)(void *context, UINT8 *vmcb, UINT64 f
  * a CPUID leaf answered with zero).
  * One slot per distinct marker name (compared by address: each name is one
  * string literal). Zero-initialise once per run. */
-enum { StockMarkSlots=8 };
+enum { StockMarkSlots=16 }; /* not fewer than the resumable marker names: one without a slot is not throttled */
 typedef struct { const char *marker[StockMarkSlots]; UINT32 count[StockMarkSlots]; } StockMarkLog;
 
 /** Count one occurrence of `marker` and say whether to log it: the first
