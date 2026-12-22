@@ -132,6 +132,7 @@ int main(void)
         CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
         CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
               FIELD(UINT64,Rip)==0x1000 && FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~(1u<<13)) && stock_inject_vec==13);
+        CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
     }
     /* A listed-as-absent MSR does the same under its own marker. */
     stopped(0x802,0,0); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13 && !strcmp(r.marker,"MSR:DENIED"));
