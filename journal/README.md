@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[294 · The small guests on the run loop branch](trials/294.md) — draft #493 at `6d8f05d`.** Eleven of thirteen declared boots end as declared. The two others had images built without a word that their rule needs; two boots with the right images follow and meet it. Not shown: Windows on this revision.
+
+**[293 · The stock firmware starts its second processor](trials/293.md) — draft #499 at `66a0a78`.** Three declared boots end as declared: on the observation image OVMF reaches its boot manager with two processors, twice. The boots also show that its DXE core is then admitted without the hash check, because it lies at another address. Not shown: an image that enforces the limits, and Windows.
+
+**[292 · Four vCPUs at once](trials/292.md) — draft #498 at `abb3ee9`.** Seven declared boots end as declared: the stress guest passes four times, with 7,296 messages and 128 rounds of a race each, and three planted faults stop by their names. Not shown: an event injected at the same moment as a kick.
+
 **[291 · Forced exits among events](trials/291.md) — draft #489 at `c51c9ed`.** Six of eight declared boots end as declared. The new guest `fexit-events` passes four of its five parts with the word `+forced-exit`; in the single-step part no forced exit met a step, and the guest says so. Not shown: a forced exit that cuts a delivery, and Windows with the word.
 
 **[290 · Windows on the board that accepts the resume flag](trials/290.md) — draft #496 at `5b30451`.** Three declared boots with one vCPU, `release`, `debug` and `release +boot +smp`, end as declared. Not shown: that Windows runs the changed path.
