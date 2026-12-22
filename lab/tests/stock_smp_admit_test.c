@@ -12,7 +12,8 @@ typedef struct {
     uint64_t xcr0_supported;       /* CPUID.0Dh.0 EDX:EAX when XSAVE exists */
     uint64_t vm_cr, efer, hsave, pat, tsc_aux, debugctl, lbr_select, mtrr_cap, mtrr_def, mtrr[0x100];
     uint32_t leaf7_ebx, leaf7_ecx, ext8_ebx, leaf22_eax;
-    int efer_sticky, hsave_sticky; /* 0 = writes are lost */
+    int efer_sticky, hsave_sticky, vm_cr_sticky; /* 0 = writes are lost */
+    uint32_t xsave_bytes;          /* CPUID.0Dh.0 EBX */
     unsigned vm_cr_reads, writes, efer_writes, hsave_writes, illegal;
 } FakeCpu;
 
@@ -24,7 +25,7 @@ static void fake_cpuid(void *ctx, uint32_t leaf, uint32_t sub, uint32_t out[4])
     case 0: out[0]=c->max_basic; out[1]=c->vendor_b; out[3]=0x69746e65u; out[2]=0x444d4163u; break;
     case 1: out[1]=c->apic_id<<24; out[2]=c->basic_ecx; out[3]=0x0789f3fdu; break;
     case 0xd: if (c->max_basic<0xd) ++c->illegal; /* beyond the maximum leaf: undefined data */
-        if (c->basic_ecx&STOCK_SMP_CPUID1_XSAVE) { out[0]=(uint32_t)c->xcr0_supported; out[3]=(uint32_t)(c->xcr0_supported>>32); }
+        if (c->basic_ecx&STOCK_SMP_CPUID1_XSAVE) { out[0]=(uint32_t)c->xcr0_supported; out[1]=c->xsave_bytes; out[3]=(uint32_t)(c->xcr0_supported>>32); }
         break;
     case 0x80000000u: out[0]=c->max_ext; break;
     case 0x80000001u: out[2]=c->ext_ecx; out[3]=0x21108b61u; break;
@@ -64,7 +65,8 @@ static void fake_wrmsr(void *ctx, uint32_t msr, uint64_t value)
         ++c->hsave_writes;
         if ((value&0xfff) || (value>>c->phys_bits)) ++c->illegal; /* #GP per 15.30.4 */
         else if (c->hsave_sticky) c->hsave=value;
-    } else ++c->illegal;
+    } else if (msr==STOCK_SMP_MSR_VM_CR) { if (c->vm_cr_sticky) c->vm_cr=value; }
+    else ++c->illegal;
 }
 static FakeCpu good(uint32_t id)
 {
@@ -240,7 +242,24 @@ int main(void)
       CHECK(stock_smp_admit(&o,5,&br,bsp_xcr0,&r)==StockSmpAdmitted && !c.illegal && r.tsc_aux==0 && !r.lbr_stack);
       CHECK(row[0].mtrr_count==8 && row[0].mtrr_def==0xc06 && row[0].mtrr_var[15]==0x80000000ull*16+6 &&
             row[0].mtrr_fixed[10]==0x0606060606060606ull && stock_smp_intercept_inputs(&row[0])==1); }
+    /* XSAVE area size under the first processor's XCR0 (CPUID 0Dh.0 EBX):
+     * equal passes, any other size is refused by name; nothing is written. */
+    { FakeCpu c=good(5); StockSmpCpuOps o=ops_for(&c);
+      c.xsave_bytes=832;
+      CHECK(stock_smp_xstate_row(&o,832)==StockSmpAdmitted);
+      CHECK(stock_smp_xstate_row(&o,2432)==StockSmpXstateRow && stock_smp_xstate_row(&o,576)==StockSmpXstateRow);
+      CHECK(!strcmp(stock_smp_admit_name(StockSmpXstateRow),"XSTATE ROW") && !c.writes && !c.illegal); }
+    /* INIT redirection: VM_CR bit 1 is set, every other bit is written back
+     * as read and the old value is handed out; a bit that does not stay is
+     * refused by name. */
+    { FakeCpu c=good(5); StockSmpCpuOps o=ops_for(&c); uint64_t old=~0ull;
+      c.vm_cr=(1u<<0)|(1u<<2)|(1u<<3); c.vm_cr_sticky=1;
+      CHECK(stock_smp_redirect_init(&o,&old)==StockSmpAdmitted && old==0xdu && c.vm_cr==0xfu && c.writes==1);
+      CHECK(stock_smp_redirect_init(&o,&old)==StockSmpAdmitted && old==0xfu && c.vm_cr==0xfu);
+      c=good(5); c.vm_cr=1u<<3; o=ops_for(&c);
+      CHECK(stock_smp_redirect_init(&o,&old)==StockSmpRInitStuck && old==8 && c.vm_cr==8 && c.writes==1 && !c.illegal);
+      CHECK(!strcmp(stock_smp_admit_name(StockSmpRInitStuck),"VM CR R_INIT STUCK")); }
     CHECK(!strcmp(stock_smp_admit_name((StockSmpAdmit)99),"UNKNOWN"));
-    puts("stock SMP admission: SVM absent and SVMDIS refused by name, rest enabled with own host save area; 17 gates; OSXSAVE/OSPKE mirrors ignored, XSAVE and XCR0 components required; enable range/stuck; BSP HSAVE restore gate: PASS");
+    puts("stock SMP admission: SVM absent and SVMDIS refused by name, rest enabled with own host save area; 17 gates; OSXSAVE/OSPKE mirrors ignored, XSAVE and XCR0 components required; enable range/stuck; XSAVE area size; VM_CR.R_INIT set, kept bits, stuck; BSP HSAVE restore gate: PASS");
     return 0;
 }
