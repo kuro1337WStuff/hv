@@ -147,7 +147,7 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
  * Otherwise the leaf in EAX is answered from stock_cpuid_rows; ECX is not
  * an input. A leaf outside the policy stops with marker
  * `HV:UNH:CPUID:UNLISTED` and changes no guest register. Advance on success. */
-static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14])
+static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], StockXprofTimeline *xprof)
 {
     const char *gate=stock_cpu_insn_gate(vmcb,0x72);
     if (gate) return stock_exit_terminal(gate,"UNH");
@@ -158,7 +158,7 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14])
     volatile UINT64 *r8=stock_cpu_gpr(vmcb,frame,8);
     volatile UINT64 *r10=stock_cpu_gpr(vmcb,frame,10);
     volatile UINT64 *r11=stock_cpu_gpr(vmcb,frame,11);
-    if (stock_wire_dispatch(rax,rcx,rdx,r8,r10,r11,FIELD(UINT8,0x4cb),&stock_wire_session,&stock_wire_stats))
+    if (stock_wire_dispatch(rax,rcx,rdx,r8,r10,r11,FIELD(UINT8,0x4cb),&stock_wire_session,&stock_wire_stats,xprof))
         return stock_exit_advance();
     const StockCpuidRow *row=stock_cpuid_find((UINT32)FIELD(UINT64,Rax));
     if (!row) return stock_exit_terminal("CPUID LEAF OUTSIDE POLICY","UNH:CPUID:UNLISTED");

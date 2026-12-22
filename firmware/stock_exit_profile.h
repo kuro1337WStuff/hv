@@ -59,7 +59,11 @@ typedef struct {
     UINT64 host_cycles, guest_cycles, serial_cycles, tsc_backward;
 } StockXprofTable;
 
-/** All profile state. Zero-initialized static storage is the cold state. */
+/** The exit profile is two records with two owners. */
+
+/** One vCPU's timeline of #VMEXIT / VMRUN intervals (StockVcpu.xprof): the
+ * TSC is that of the processor that runs the vCPU. All zero is the cold
+ * state. */
 typedef struct {
     StockXprofTable live; /**< since first guest entry */
     StockXprofTable base; /**< copy of live taken by MARK */
@@ -69,12 +73,18 @@ typedef struct {
      * ticks); null until the first entry. Never a guest pointer. */
     const UINT64 *ref_now;
     unsigned pending_kind; /**< kind of the exit being dispatched */
-    UINT8 started, running, pending, marked, mark_pending, latched, serial_request;
+    UINT8 started, running, pending, marked, mark_pending;
+} StockXprofTimeline;
+
+/** What the wire client latched and asked to have printed. The client is one
+ * per board. All zero is the cold state. */
+typedef struct {
+    UINT8 latched, serial_request;
     UINT32 rows;           /**< valid entries of row[] */
     StockXprofRow row[STOCK_XPROF_KINDS];
     UINT64 meta[STOCK_XPROF_META_COUNT];
     UINT64 dump_mark, note_mark, note_value;
-} StockExitProfile;
+} StockXprofLatch;
 
 /** Map an EXITCODE to its table index. Total function: any 64-bit input
  * returns an index in [0, STOCK_XPROF_KINDS]; STOCK_XPROF_KINDS means
@@ -112,7 +122,7 @@ static inline UINT64 stock_xprof_sub(UINT64 a, UINT64 b)
 
 /** TSC ticks from @p from to @p to. A counter that ran backwards yields 0
  * and is counted in tsc_backward; it is never added as a huge interval. */
-static inline UINT64 stock_xprof_span(StockExitProfile *p, UINT64 from, UINT64 to)
+static inline UINT64 stock_xprof_span(StockXprofTimeline *p, UINT64 from, UINT64 to)
 {
     if (to >= from) return to - from;
     p->live.tsc_backward = stock_xprof_add(p->live.tsc_backward, 1);
@@ -125,7 +135,7 @@ static inline UINT64 stock_xprof_span(StockExitProfile *p, UINT64 from, UINT64 t
  * Charges the interval since the pending exit to that exit's kind and to
  * host_cycles, then starts a guest interval. After a MARK it also charges
  * the same interval to the base, so the delta window starts at this entry. */
-static inline void stock_xprof_enter(StockExitProfile *p, UINT64 tsc, const UINT64 *ref_now)
+static inline void stock_xprof_enter(StockXprofTimeline *p, UINT64 tsc, const UINT64 *ref_now)
 {
     p->ref_now = ref_now;
     if (!p->started) { p->started = 1; p->first_tsc = tsc; p->first_ref = ref_now ? *ref_now : 0; }
@@ -154,7 +164,7 @@ static inline void stock_xprof_enter(StockExitProfile *p, UINT64 tsc, const UINT
  * pending until the next stock_xprof_enter(). An entry whose exit is never
  * dispatched (the run loop stopped) contributes no time: the window ends at
  * that entry. */
-static inline void stock_xprof_exit(StockExitProfile *p, UINT64 exitcode, UINT64 tsc)
+static inline void stock_xprof_exit(StockXprofTimeline *p, UINT64 exitcode, UINT64 tsc)
 {
     unsigned k = stock_xprof_kind(exitcode);
     if (p->running) {
@@ -170,7 +180,7 @@ static inline void stock_xprof_exit(StockExitProfile *p, UINT64 exitcode, UINT64
 
 /** After serial output requested through the wire: restart the guest
  * interval at @p tsc and book the gap as serial_cycles. */
-static inline void stock_xprof_resume(StockExitProfile *p, UINT64 tsc)
+static inline void stock_xprof_resume(StockXprofTimeline *p, UINT64 tsc)
 {
     p->live.serial_cycles = stock_xprof_add(p->live.serial_cycles, stock_xprof_span(p, p->enter_tsc, tsc));
     p->enter_tsc = tsc;
@@ -178,7 +188,7 @@ static inline void stock_xprof_resume(StockExitProfile *p, UINT64 tsc)
 
 /** One cell of a window. @p delta nonzero: live minus the MARK base, minus
  * the request being dispatched (pending), which belongs to the reader. */
-static inline void stock_xprof_cell(const StockExitProfile *p, int delta, unsigned k,
+static inline void stock_xprof_cell(const StockXprofTimeline *p, int delta, unsigned k,
                                     UINT64 *count, UINT64 *cycles)
 {
     UINT64 n = p->live.kind[k].count, c = p->live.kind[k].cycles;
@@ -192,7 +202,7 @@ static inline void stock_xprof_cell(const StockExitProfile *p, int delta, unsign
 
 /** Fill the STOCK_XPROF_META_* totals of a window. @p total_exits is the
  * run loop's own exit counter (StockHvStats.exits) at this moment. */
-static inline void stock_xprof_window_meta(const StockExitProfile *p, int delta, UINT64 total_exits,
+static inline void stock_xprof_window_meta(const StockXprofTimeline *p, int delta, UINT64 total_exits,
                                            UINT64 *meta)
 {
     UINT64 sum = 0, n = 0, c = 0;
@@ -225,9 +235,10 @@ static inline void stock_xprof_window_meta(const StockExitProfile *p, int delta,
  * dereferenced. @return nonzero: ACCEPTED with *reply as RAX; zero:
  * the caller answers REJECTED and consumes no sequence number. A latch
  * that does not fit the caller's stated capacity changes nothing and
- * keeps the previous latch readable. */
-static inline int stock_xprof_wire_op(StockExitProfile *p, UINT64 data, UINT64 rdx, UINT64 r8,
-                                      UINT64 total_exits, UINT64 *reply)
+ * keeps the previous latch readable.
+ * @param p the board's latch. @param t timeline of the vCPU that asks. */
+static inline int stock_xprof_wire_op(StockXprofLatch *p, UINT64 data, UINT64 rdx, UINT64 r8,
+                                      UINT64 total_exits, UINT64 *reply, StockXprofTimeline *t)
 {
     if (!p || !reply) return 0;
     if (data == STOCK_XPROF_OP_MARK || data == STOCK_XPROF_OP_LATCH_TOTAL ||
@@ -239,13 +250,13 @@ static inline int stock_xprof_wire_op(StockExitProfile *p, UINT64 data, UINT64 r
     }
     if (data == STOCK_XPROF_OP_MARK) {
         /* word-wise through a volatile destination: no memcpy in firmware */
-        volatile UINT64 *dst = (volatile UINT64 *)&p->base;
-        const UINT64 *src = (const UINT64 *)&p->live;
-        for (unsigned i = 0; i < sizeof(p->live) / sizeof(UINT64); ++i) dst[i] = src[i];
-        p->base_total = total_exits;
-        p->base_ref = p->ref_now ? *p->ref_now : 0;
-        p->base_tsc = p->pending ? p->exit_tsc : p->enter_tsc;
-        p->marked = 1; p->mark_pending = 1;
+        volatile UINT64 *dst = (volatile UINT64 *)&t->base;
+        const UINT64 *src = (const UINT64 *)&t->live;
+        for (unsigned i = 0; i < sizeof(t->live) / sizeof(UINT64); ++i) dst[i] = src[i];
+        t->base_total = total_exits;
+        t->base_ref = t->ref_now ? *t->ref_now : 0;
+        t->base_tsc = t->pending ? t->exit_tsc : t->enter_tsc;
+        t->marked = 1; t->mark_pending = 1;
         *reply = stock_xprof_tagged(STOCK_XPROF_ST_OK, STOCK_XPROF_KINDS);
         return 1;
     }
@@ -253,15 +264,15 @@ static inline int stock_xprof_wire_op(StockExitProfile *p, UINT64 data, UINT64 r
         int delta = data == STOCK_XPROF_OP_LATCH_DELTA;
         UINT32 rows = 0;
         UINT64 n, c;
-        if (delta && !p->marked) { *reply = stock_xprof_tagged(STOCK_XPROF_ST_NO_MARK, 0); return 1; }
+        if (delta && !t->marked) { *reply = stock_xprof_tagged(STOCK_XPROF_ST_NO_MARK, 0); return 1; }
         for (unsigned k = 0; k < STOCK_XPROF_KINDS; ++k) {
-            stock_xprof_cell(p, delta, k, &n, &c);
+            stock_xprof_cell(t, delta, k, &n, &c);
             if (n) ++rows;
         }
         if (r8 < rows) { *reply = stock_xprof_tagged(STOCK_XPROF_ST_SHORT_BUFFER, rows); return 1; }
         rows = 0;
         for (unsigned k = 0; k < STOCK_XPROF_KINDS; ++k) {
-            stock_xprof_cell(p, delta, k, &n, &c);
+            stock_xprof_cell(t, delta, k, &n, &c);
             if (!n) continue;
             p->row[rows].key = stock_xprof_key(k);
             p->row[rows].count = n;
@@ -269,7 +280,7 @@ static inline int stock_xprof_wire_op(StockExitProfile *p, UINT64 data, UINT64 r
             ++rows;
         }
         p->rows = rows;
-        stock_xprof_window_meta(p, delta, total_exits, p->meta);
+        stock_xprof_window_meta(t, delta, total_exits, p->meta);
         p->latched = 1;
         *reply = stock_xprof_tagged(STOCK_XPROF_ST_OK, rows);
         return 1;
@@ -311,7 +322,7 @@ static inline int stock_xprof_wire_op(StockExitProfile *p, UINT64 data, UINT64 r
  * TOTAL is the run loop's counter, SUM the table's; they must be equal, and
  * neither includes the FAST count. HOST + GUEST + SERIAL + the FAST cycles
  * equal TSC unless BACK is nonzero. */
-static inline void stock_xprof_dump(const StockExitProfile *p, UINT64 total_exits, UINT64 mark,
+static inline void stock_xprof_dump(const StockXprofTimeline *p, UINT64 total_exits, UINT64 mark,
                                     void (*text)(const char *), void (*hex)(UINT64))
 {
     UINT64 meta[STOCK_XPROF_META_COUNT], n, c, rows = 0;
@@ -346,45 +357,52 @@ static inline void stock_xprof_dump(const StockExitProfile *p, UINT64 total_exit
 
 /** Emit what the wire requested since the last entry (NOTE line, DUMP
  * table) and clear the request. Call only between exit and entry. */
-static inline void stock_xprof_serial(StockExitProfile *p, UINT64 total_exits,
-                                      void (*text)(const char *), void (*hex)(UINT64))
+static inline void stock_xprof_serial(StockXprofLatch *p, UINT64 total_exits,
+                                      void (*text)(const char *), void (*hex)(UINT64), StockXprofTimeline *t)
 {
     if (p->serial_request & STOCK_XPROF_REQ_NOTE) {
         text("HV:XPROF:NOTE:M="); hex(p->note_mark);
         text(":V="); hex(p->note_value); text("\r\n");
     }
-    if (p->serial_request & STOCK_XPROF_REQ_DUMP) stock_xprof_dump(p, total_exits, p->dump_mark, text, hex);
+    if (p->serial_request & STOCK_XPROF_REQ_DUMP) stock_xprof_dump(t, total_exits, p->dump_mark, text, hex);
     p->serial_request = 0;
 }
 
-/** The one profile of the single stock BSP. */
-static StockExitProfile stock_exit_profile;
+/** The latch of the one board. The timelines are in the vCPU records. */
+static StockXprofLatch stock_xprof_latch;
 
 /** Hook target of stock_wire_dispatch for slot 33; see stock_xprof_wire_op. */
-static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 total_exits, UINT64 *reply)
+static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 total_exits, UINT64 *reply,
+                                   StockXprofTimeline *t)
 {
-    return stock_xprof_wire_op(&stock_exit_profile, data, rdx, r8, total_exits, reply);
+    return stock_xprof_wire_op(&stock_xprof_latch, data, rdx, r8, total_exits, reply, t);
 }
 
+/** The timeline of a vCPU record, for code that hands it on. */
+#define STOCK_XPROF_OF(vcpu) (&(vcpu)->xprof)
+
 /* Run-loop hooks (stock_uefi.h). They expand where __rdtsc, stock_uart,
- * stock_uart_hex and stock_wire_stats are in scope. ENTER goes directly
- * before stock_switch_enter(); EXIT beside ++stock_wire_stats.exits, STOP
- * after the loop returned and host state is restored. */
-#define STOCK_XPROF_ENTER(run) do { \
-        stock_xprof_enter(&stock_exit_profile, __rdtsc(), &(run)->last_clock); \
-        if (stock_exit_profile.serial_request) { \
-            stock_xprof_serial(&stock_exit_profile, stock_wire_stats.exits, stock_uart, stock_uart_hex); \
-            stock_xprof_resume(&stock_exit_profile, __rdtsc()); \
+ * stock_uart_hex and stock_wire_stats are in scope. `timeline` is the
+ * running vCPU's (evaluated more than once). ENTER goes directly before
+ * stock_switch_enter(); EXIT beside ++stock_wire_stats.exits, STOP after
+ * the loop returned and host state is restored. */
+#define STOCK_XPROF_ENTER(timeline,run) do { \
+        stock_xprof_enter((timeline), __rdtsc(), &(run)->last_clock); \
+        if (stock_xprof_latch.serial_request) { \
+            stock_xprof_serial(&stock_xprof_latch, stock_wire_stats.exits, stock_uart, stock_uart_hex, (timeline)); \
+            stock_xprof_resume((timeline), __rdtsc()); \
         } \
     } while (0)
-#define STOCK_XPROF_EXIT(exitcode) \
-    stock_xprof_exit(&stock_exit_profile, (exitcode), __rdtsc())
-#define STOCK_XPROF_STOP() \
-    stock_xprof_dump(&stock_exit_profile, stock_wire_stats.exits, STOCK_XPROF_MARK_STOP, stock_uart, stock_uart_hex)
+#define STOCK_XPROF_EXIT(timeline,exitcode) \
+    stock_xprof_exit((timeline), (exitcode), __rdtsc())
+#define STOCK_XPROF_STOP(timeline) \
+    stock_xprof_dump((timeline), stock_wire_stats.exits, STOCK_XPROF_MARK_STOP, stock_uart, stock_uart_hex)
 
 #else /* !HV_WITH_EXIT_PROFILE: no table, no handler; the slot-33 hook is compiled out with it */
-#define STOCK_XPROF_ENTER(run) ((void)0)
-#define STOCK_XPROF_EXIT(exitcode) ((void)0)
-#define STOCK_XPROF_STOP() ((void)0)
+typedef struct StockXprofTimeline StockXprofTimeline; /* never defined: only a null pointer to it exists */
+#define STOCK_XPROF_OF(vcpu) ((void)(vcpu),(StockXprofTimeline *)0)
+#define STOCK_XPROF_ENTER(timeline,run) ((void)0)
+#define STOCK_XPROF_EXIT(timeline,exitcode) ((void)0)
+#define STOCK_XPROF_STOP(timeline) ((void)0)
 #endif
 #endif

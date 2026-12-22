@@ -13,7 +13,9 @@
   "firmware/stock_last_call.h",
   "firmware/stock_port_exit.h",
   "firmware/stock_fw_cfg_ins.h",
-  "firmware/stock_dxe_admit.h"
+  "firmware/stock_dxe_admit.h",
+  "firmware/stock_exit_profile.h",
+  "firmware/stock_hypercall.h"
  ],
  "new_files": [
   "firmware/stock_vcpu.h",
@@ -246,6 +248,10 @@
     [
      "stock_run_board(vmcb,features,vector5,xs,xcr0,&run)",
      "stock_run_vcpu(board,cpu,v)"
+    ],
+    [
+     "STOCK_XPROF_STOP()",
+     "STOCK_XPROF_STOP(&v->xprof)"
     ]
    ],
    "constructed": [
@@ -527,7 +533,7 @@
     ],
     [
      "STOCK_XPROF_ENTER(run)",
-     "STOCK_XPROF_ENTER(board)"
+     "STOCK_XPROF_ENTER(&v->xprof,board)"
     ],
     [
      "run->start_clock",
@@ -548,6 +554,10 @@
     [
      "&marks",
      "&board->marks"
+    ],
+    [
+     "STOCK_XPROF_EXIT(reason)",
+     "STOCK_XPROF_EXIT(&v->xprof,reason)"
     ]
    ],
    "moved": [
@@ -633,9 +643,85 @@
      "in": "run_standalone_l2"
     }
    ]
+  },
+  "stock_handle_cpuid": {
+   "dropped": ["(void)context;"],
+   "aliases": [{"stmt": "StockExitCtx *c=context;", "after": "(void *context, UINT8 *vmcb, UINT64 frame[14]) {"}],
+   "rules": [["stock_exit_cpuid(vmcb,frame)", "stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu))"]]
+  },
+  "stock_exit_cpuid": {
+   "rules": [
+    ["UINT64 frame[14])", "UINT64 frame[14], StockXprofTimeline *xprof)"],
+    ["&stock_wire_stats))", "&stock_wire_stats,xprof))"]
+   ]
+  },
+  "stock_wire_dispatch": {
+   "inserted": [{"stmt": "(void)xprof;", "after": "StockXprofTimeline *xprof) {"}],
+   "rules": [
+    ["StockHvStats *stats)", "StockHvStats *stats, StockXprofTimeline *xprof)"],
+    ["&reply))", "&reply,xprof))"]
+   ]
+  },
+  "stock_xprof_span": {"rules": [["StockExitProfile", "StockXprofTimeline"]]},
+  "stock_xprof_enter": {"rules": [["StockExitProfile", "StockXprofTimeline"]]},
+  "stock_xprof_exit": {"rules": [["StockExitProfile", "StockXprofTimeline"]]},
+  "stock_xprof_resume": {"rules": [["StockExitProfile", "StockXprofTimeline"]]},
+  "stock_xprof_cell": {"rules": [["StockExitProfile", "StockXprofTimeline"]]},
+  "stock_xprof_window_meta": {"rules": [["StockExitProfile", "StockXprofTimeline"]]},
+  "stock_xprof_dump": {"rules": [["StockExitProfile", "StockXprofTimeline"]]},
+  "stock_xprof_wire_op": {
+   "rules": [
+    ["StockExitProfile", "StockXprofLatch"],
+    ["UINT64 *reply)", "UINT64 *reply, StockXprofTimeline *t)"],
+    ["p->base", "t->base"], ["p->live", "t->live"], ["p->base_total", "t->base_total"],
+    ["p->base_ref", "t->base_ref"], ["p->base_tsc", "t->base_tsc"], ["p->ref_now", "t->ref_now"],
+    ["p->pending", "t->pending"], ["p->exit_tsc", "t->exit_tsc"], ["p->enter_tsc", "t->enter_tsc"],
+    ["p->marked", "t->marked"], ["p->mark_pending", "t->mark_pending"],
+    ["stock_xprof_cell(p", "stock_xprof_cell(t"], ["stock_xprof_window_meta(p", "stock_xprof_window_meta(t"]
+   ]
+  },
+  "stock_xprof_serial": {
+   "rules": [
+    ["StockExitProfile", "StockXprofLatch"],
+    ["void (*hex)(UINT64))", "void (*hex)(UINT64), StockXprofTimeline *t)"],
+    ["stock_xprof_dump(p", "stock_xprof_dump(t"]
+   ]
+  },
+  "stock_xprof_wire": {
+   "rules": [
+    ["UINT64 *reply)", "UINT64 *reply, StockXprofTimeline *t)"],
+    ["&stock_exit_profile", "&stock_xprof_latch"],
+    ["total_exits, reply)", "total_exits, reply, t)"]
+   ]
   }
  },
  "toplevel": {
+  "firmware/stock_exit_profile.h": {
+   "removed": [
+    "typedef struct { StockXprofTable live; StockXprofTable base; UINT64 overflow_last; UINT64 enter_tsc, exit_tsc, first_tsc, first_ref, base_tsc, base_ref, base_total; const UINT64 *ref_now; unsigned pending_kind; UINT8 started, running, pending, marked, mark_pending, latched, serial_request; UINT32 rows; StockXprofRow row[STOCK_XPROF_KINDS]; UINT64 meta[STOCK_XPROF_META_COUNT]; UINT64 dump_mark, note_mark, note_value; } StockExitProfile;",
+    "static StockExitProfile stock_exit_profile;",
+    "#define STOCK_XPROF_ENTER(run) do { stock_xprof_enter(&stock_exit_profile, __rdtsc(), &(run)->last_clock); if (stock_exit_profile.serial_request) { stock_xprof_serial(&stock_exit_profile, stock_wire_stats.exits, stock_uart, stock_uart_hex); stock_xprof_resume(&stock_exit_profile, __rdtsc()); } } while (0)\n",
+    "#define STOCK_XPROF_EXIT(exitcode) stock_xprof_exit(&stock_exit_profile, (exitcode), __rdtsc())\n",
+    "#define STOCK_XPROF_STOP() stock_xprof_dump(&stock_exit_profile, stock_wire_stats.exits, STOCK_XPROF_MARK_STOP, stock_uart, stock_uart_hex)\n",
+    "#define STOCK_XPROF_ENTER(run) ((void)0)\n",
+    "#define STOCK_XPROF_EXIT(exitcode) ((void)0)\n",
+    "#define STOCK_XPROF_STOP() ((void)0)\n"
+   ],
+   "added": [
+    "typedef struct { StockXprofTable live; StockXprofTable base; UINT64 overflow_last; UINT64 enter_tsc, exit_tsc, first_tsc, first_ref, base_tsc, base_ref, base_total; const UINT64 *ref_now; unsigned pending_kind; UINT8 started, running, pending, marked, mark_pending; } StockXprofTimeline;",
+    "typedef struct { UINT8 latched, serial_request; UINT32 rows; StockXprofRow row[STOCK_XPROF_KINDS]; UINT64 meta[STOCK_XPROF_META_COUNT]; UINT64 dump_mark, note_mark, note_value; } StockXprofLatch;",
+    "static StockXprofLatch stock_xprof_latch;",
+    "#define STOCK_XPROF_OF(vcpu) (&(vcpu)->xprof)\n",
+    "#define STOCK_XPROF_ENTER(timeline,run) do { stock_xprof_enter((timeline), __rdtsc(), &(run)->last_clock); if (stock_xprof_latch.serial_request) { stock_xprof_serial(&stock_xprof_latch, stock_wire_stats.exits, stock_uart, stock_uart_hex, (timeline)); stock_xprof_resume((timeline), __rdtsc()); } } while (0)\n",
+    "#define STOCK_XPROF_EXIT(timeline,exitcode) stock_xprof_exit((timeline), (exitcode), __rdtsc())\n",
+    "#define STOCK_XPROF_STOP(timeline) stock_xprof_dump((timeline), stock_wire_stats.exits, STOCK_XPROF_MARK_STOP, stock_uart, stock_uart_hex)\n",
+    "typedef struct StockXprofTimeline StockXprofTimeline;",
+    "#define STOCK_XPROF_OF(vcpu) ((void)(vcpu),(StockXprofTimeline *)0)\n",
+    "#define STOCK_XPROF_ENTER(timeline,run) ((void)0)\n",
+    "#define STOCK_XPROF_EXIT(timeline,exitcode) ((void)0)\n",
+    "#define STOCK_XPROF_STOP(timeline) ((void)0)\n"
+   ]
+  },
   "firmware/stock_exit_dispatch.h": {
    "removed": [
     "static unsigned stock_inject_vec=0xffffffffu;"

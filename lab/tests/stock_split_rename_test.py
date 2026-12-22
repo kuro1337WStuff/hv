@@ -49,7 +49,7 @@ fails if it stands anywhere else:
             statement it guards;
   unaliased an alias declaration taken out of a function;
   dropped   declarations without an initialiser taken out of a function (the
-            object is a member of a record now);
+            object is a member of a record now); A `(void)name;` may be dropped or put in the same way.
   moved     statements taken out of a function; the same statements, after
             the renames given with them, must stand in the function named
             by `to`, directly behind the tokens of `after`;
@@ -324,8 +324,16 @@ def check_alias(stmt, where):
         raise AssertionError(f'{where}: an alias names a member, nothing else: {" ".join(stmt)}')
 
 
+def is_void_use(stmt):
+    """`(void)name;`: names a parameter and does nothing."""
+    return (len(stmt) == 5 and stmt[:3] == ['(', 'void', ')'] and bool(NAME.match(stmt[3]))
+            and stmt[3] not in CONTROL and stmt[4] == ';')
+
+
 def check_dropped(stmt, where):
-    """`T [*] name [ [N] ] ;`: a declaration without an initialiser."""
+    """`T [*] name [ [N] ] ;`: a declaration without an initialiser; or `(void)name;`."""
+    if is_void_use(stmt):
+        return
     body = stmt[:-1]
     if stmt[-1] != ';' or any(not (NAME.match(t) or NUMBER.match(t) or t in ('*', '[', ']')) or t in CONTROL
                               for t in body) or len([t for t in body if NAME.match(t)]) < 2:
@@ -342,7 +350,9 @@ def check_plain_statements(stmt, where):
 
 
 def check_inserted(stmt, new_functions, where):
-    """`constructor ( names ) ;`"""
+    """`constructor ( names ) ;` or `(void)name;`"""
+    if is_void_use(stmt):
+        return
     if len(stmt) < 4 or stmt[0] not in new_functions or stmt[1] != '(' or stmt[-2:] != [')', ';']:
         raise AssertionError(f'{where}: an inserted statement calls a function listed under "new": {" ".join(stmt)}')
     check_names(stmt[2:-2], where)
@@ -711,6 +721,13 @@ class Tokeniser(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check_dropped(tokens('UINT32 policy=1;'), 't')
         check_inserted(tokens('make(&a,b->c);'), {'make'}, 't')
+        check_inserted(tokens('(void)x;'), {'make'}, 't')
+        check_dropped(tokens('(void)x;'), 't')
+        for bad in ('(void)f(a);', '(void)a=b;'):
+            with self.assertRaises(AssertionError, msg=bad):
+                check_inserted(tokens(bad), {'make'}, 't')
+            with self.assertRaises(AssertionError, msg=bad):
+                check_dropped(tokens(bad), 't')
         with self.assertRaises(AssertionError):
             check_inserted(tokens('other(&a);'), {'make'}, 't')
         with self.assertRaises(AssertionError):

@@ -24,6 +24,7 @@
 #include "stock_xapic.h"
 #include "stock_pei_ports.h"
 #include "stock_exit_dispatch.h"
+#include "stock_exit_profile.h"
 #include "stock_last_call.h"
 #include "hv_config.h"
 #if HV_FAULT_CLOCK
@@ -121,6 +122,11 @@ typedef struct {
     /** What the lazy page owners did last for this vCPU (stock_last_call.h).
      * Cold: all zero. */
     StockLazyLast lazy;
+#if HV_WITH_EXIT_PROFILE
+    /** Exit-cost timeline of this vCPU (stock_exit_profile.h). Cold: all
+     * zero. */
+    StockXprofTimeline xprof;
+#endif
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run

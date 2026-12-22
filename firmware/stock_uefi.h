@@ -356,9 +356,9 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
  * identifies an L2 user process (stock_hypercall.h). */
 static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
-    (void)context;
+    StockExitCtx *c=context;
     UINT64 wire_before=stock_wire_stats.wire_requests;
-    StockExitResult r=stock_exit_cpuid(vmcb,frame);
+    StockExitResult r=stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu));
     if (stock_wire_stats.wire_requests!=wire_before) {
         stock_uart("HV:WIRE:RCX="); stock_uart_hex(stock_wire_stats.wire_last_rcx);
         stock_uart(":R10="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,10));
@@ -628,8 +628,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * three records: the state of the vCPU, the board's devices, clock and
  * marker log, and the processor's pages. Still outside them, in file-scope
  * objects as before the split, and outliving a pass: the wire statistics
- * and session (stock_wire_stats, stock_wire_session), the exit profile
- * (stock_exit_profile), the exit trace (stock_probe_trace,
+ * and session (stock_wire_stats, stock_wire_session), the profile latch
+ * (stock_xprof_latch), the exit trace (stock_probe_trace,
  * stock_trace_exit) and
  * the log throttles (stock_npf_resumes, hlt_log,
  * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
@@ -654,7 +654,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
-        STOCK_XPROF_ENTER(board); /* stock_exit_profile.h: closes the previous exit's interval */
+        STOCK_XPROF_ENTER(&v->xprof,board); /* stock_exit_profile.h: closes the previous exit's interval */
         StockEntryResult entered=stock_switch_enter(vmcb,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
@@ -677,7 +677,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
-        STOCK_XPROF_EXIT(reason); /* per-EXITCODE count; same total as the line above */
+        STOCK_XPROF_EXIT(&v->xprof,reason); /* per-EXITCODE count; same total as the line above */
         {
             UINT64 now=__readmsr(0x40000020);
             if (now<board->last_clock || now-board->start_clock>~0ull/100) return "REFERENCE CLOCK";
@@ -839,7 +839,7 @@ static const char *run_standalone_l2(void *reservation)
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
-    STOCK_XPROF_STOP(); /* serial HV:XPROF table of the whole run */
+    STOCK_XPROF_STOP(&v->xprof); /* serial HV:XPROF table of the whole run */
     HV_LOG_NPT( if (stock_lazy_shadow_restarts) { /* all of them; HV:NPT:INTSHADOW lines exist for the first few only */
         stock_uart("HV:NPT:INTSHADOW:TOTAL="); stock_uart_hex(stock_lazy_shadow_restarts); stock_uart("\r\n");
     } );

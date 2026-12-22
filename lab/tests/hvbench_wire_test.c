@@ -162,6 +162,7 @@ static BOOL sim_process_affinity(HANDLE process, PDWORD_PTR process_mask, PDWORD
 
 static StockHvStats stock_wire_stats; /* names used by the STOCK_XPROF_* hook macros */
 static StockHvSession session;
+static StockXprofTimeline timeline; /* the one vCPU's (StockVcpu.xprof) */
 static struct { UINT64 last_clock; } run_storage, *run = &run_storage;
 static char serial[1 << 20];
 static size_t serial_len;
@@ -263,10 +264,10 @@ static UINT64 sim_reference(void)
 static void exit_begin(UINT64 code)
 {
     ++stock_wire_stats.exits;
-    STOCK_XPROF_EXIT(code);
+    STOCK_XPROF_EXIT(&timeline,code);
     run->last_clock = sim_reference();
 }
-static void exit_end(void) { STOCK_XPROF_ENTER(run); }
+static void exit_end(void) { STOCK_XPROF_ENTER(&timeline,run); }
 
 UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10)
 {
@@ -295,7 +296,7 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
         if ((slot33_refused || (refuse_from && wire_calls >= refuse_from)) && rcx >> 58 == HV_WIRE_SLOT_EXIT_PROFILE) {
             /* a hypervisor built with HV_WITH_EXIT_PROFILE=0: consumed, REJECTED, nothing else changes */
             ++stock_wire_stats.wire_requests; r10 = HV_WIRE_REJECTED; rax = HV_WIRE_FAILURE;
-        } else if (!stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, 3, &session, &stock_wire_stats))
+        } else if (!stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, 3, &session, &stock_wire_stats, &timeline))
             rax = 0x00020f32;
         if (r10 == HV_WIRE_ACCEPTED) {
             ++accepted_receipts;
@@ -385,7 +386,7 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     FILE *f;
     size_t n;
     int rc;
-    memset(&stock_exit_profile, 0, sizeof stock_exit_profile);
+    memset(&timeline, 0, sizeof timeline); memset(&stock_xprof_latch, 0, sizeof stock_xprof_latch);
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     memset(&session, 0, sizeof session);
     serial_len = 0; serial[0] = 0; hv_present = present; steal_at = steal; wire_calls = 0;
@@ -923,7 +924,7 @@ int main(int argc, char **argv)
     CHECK(line_of(end_line));
     CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == table && !strstr(log_text, "HVBENCH_X"));
     CHECK(!strstr(serial, "HV:XPROF") && count_of(serial, "HV:WIRE:RCX=") == pings + 4);
-    CHECK(!stock_exit_profile.marked && !stock_exit_profile.latched && !stock_exit_profile.serial_request);
+    CHECK(!timeline.marked && !stock_xprof_latch.latched && !stock_xprof_latch.serial_request);
     CHECK(accepted_receipts == pings + 4 && last_count_rcx == stock_wire_pack(HV_WIRE_SLOT_DIAG, (UINT32)pings + 2, 0) &&
           !session.valid);
     CHECK(retire_after_end);

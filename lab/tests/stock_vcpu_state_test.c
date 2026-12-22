@@ -167,9 +167,9 @@ int main(void)
     CHECK(a.run.npf==1 && a.run.io==0);
 #endif
 #if HV_WITH_EXIT_PROFILE
-    CHECK(stock_exit_profile.live.kind[stock_xprof_kind(0x72)].count==2 &&
-          stock_exit_profile.live.kind[stock_xprof_kind(0x7c)].count==3 &&
-          stock_exit_profile.live.kind[stock_xprof_kind(0x400)].count==1);
+    CHECK(a.xprof.live.kind[stock_xprof_kind(0x72)].count==2 &&
+          a.xprof.live.kind[stock_xprof_kind(0x7c)].count==3 &&
+          a.xprof.live.kind[stock_xprof_kind(0x400)].count==1);
 #endif
 
     /* B: not one byte. */
