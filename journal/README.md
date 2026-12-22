@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[279 · Instructions the virtual CPU does not offer](trials/279.md) — draft #478 at `20038a7`.** Twelve declared boots end as declared; a program at CPL 3 gets `#UD` and zero answers. The restore stage failed once and passed in its declared repeat. The boots show the new handlers for `RSM` and `CPUID` only; in the nested guest `RDPRU`, `MONITORX` and `MWAITX` raise `#UD` without an exit for the instruction.
+
+**[277 · The cohort for the per-vCPU state split](trials/277.md) — draft #465 at `59d316d`.** All ten pairs completed. No row is classified, which is unresolved and not equivalence. Host tests and an image build on the same computer overlapped the start of the timing pass of pair 1, before the benchmark ran; no row is classified with or without that boot.
+
 **[278 · One pair with two new benchmark rows](trials/278.md) — draft #473 at `74ddbc9`.** Counts only, host not quiet: `mem_random_chase` and `timer_wait_500us` measure without errors; 19 of 24 earlier rows are inside the range of six pairs on `main`. The `timer_wait_500us` ratio is not usable: its control waited about 15 ms.
 
 **[276 · Boots of the complete per-vCPU state split](trials/276.md) — draft #465 at `52d86ae`.** Fifteen declared boots end as declared: the fixture images agree with `main`, the injected disk loss stops by name and five Windows boots reach the receipt. Whether an exit takes longer is left to a cohort.

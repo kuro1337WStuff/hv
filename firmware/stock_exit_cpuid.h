@@ -2,12 +2,15 @@
  * AMD APM vol. 3 (24594) CPUID instruction and Appendix E; vol. 2 §15.9
  * (CPUID intercept). Pure data and lookup: <stdint.h> only.
  *
- * No host CPUID word reaches the guest: every answer is a table constant.
- * A leaf is answered only if a row lists it. Exact rows carry feature
- * words; Reserved rows answer zero for a whole function-number range that
- * the virtual CPU declares empty. A leaf outside every row is outside the
- * policy: the handler stops with a named marker instead of inventing an
- * answer (the CPUID instruction has no fault to inject). */
+ * No host CPUID word reaches the guest: every answer is a constant.
+ * Exact rows carry feature words; Reserved rows answer zero for a whole
+ * function-number range that the virtual CPU declares empty. A leaf
+ * outside every row has no row here and the handler (stock_exit_cpuid)
+ * answers zero in all four registers. CPUID has no exception that fits
+ * (vol. 3 CPUID: only #GP under HWCR[CpuidUserDis], physical p. 1500) and
+ * the manual gives no value for a function number outside the standard and
+ * extended ranges (§E.2, p. 1954): zero is this board's choice, like the
+ * Reserved rows. */
 #ifndef HV_STOCK_EXIT_CPUID_H
 #define HV_STOCK_EXIT_CPUID_H
 #include <stdint.h>
@@ -57,7 +60,7 @@ static const StockCpuidRow stock_cpuid_rows[]={
 enum { StockCpuidRowCount=sizeof(stock_cpuid_rows)/sizeof(stock_cpuid_rows[0]) };
 
 /** Row that answers `leaf` (the guest's EAX at CPUID), or NULL when the
- * leaf is outside the policy. Subleaf-independent; no side effects. */
+ * leaf is outside every row. Subleaf-independent; no side effects. */
 static inline const StockCpuidRow *stock_cpuid_find(uint32_t leaf)
 {
     unsigned lo=0, hi=StockCpuidRowCount;

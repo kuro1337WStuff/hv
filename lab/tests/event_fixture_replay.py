@@ -34,7 +34,11 @@ runs here. A small model stands in for the stock board:
   code 2 (not present, write, supervisor; section 8.4.2) on the IST 1 stack
   the gate asks for (section 8.9.4). A delivery whose own stack is unmapped
   becomes a #PF with the address of the instruction that raised the first
-  event as return RIP (sections 8.2.9 and 8.2.15).
+  event as return RIP (sections 8.2.9 and 8.2.15);
+- RSM, RDPRU, MONITORX and MWAITX as a #UD through vector 6 at the
+  instruction, which is what the board injects, and CPUID as the board
+  answers a leaf outside its policy: zero in all four registers. No other
+  CPUID leaf is modelled.
 
 It checks the guest's logic: its serial lines, that every case of part 2 and
 the second INT1 really start their delivery on a page they may not write and
@@ -48,7 +52,10 @@ or RSP, returns past the INT3 after the page fault inside its delivery,
 changes APIC_BASE under a same-value write or accepts the cleared enable
 bit, and when the model lets CR8 and the xAPIC TPR disagree, keeps the
 sub-class across a MOV to CR8, shows a masked vector in service, takes it
-while it is masked, or takes it late, twice or never once CR8 is lowered.
+while it is masked, or takes it late, twice or never once CR8 is lowered,
+and when the model drops the #UD of an instruction the CPU does not offer,
+delivers it twice or with the address after the instruction, or leaves a
+CPUID register or an upper half unwritten.
 It cannot show what a processor or an outer hypervisor reports in
 EXITINTINFO, which RIP it saves, what DR6 holds, whether a MOV CR8 exits or
 when a virtual interrupt is taken; that is what the fixture image is booted
@@ -79,6 +86,9 @@ MOV_DR6_RAX = b'\x0f\x23\xf0'
 MOV_CR8_RAX = b'\x44\x0f\x22\xc0'
 MOV_RAX_CR8 = b'\x44\x0f\x20\xc0'
 TIMER_READS = 3               # IRR reads after which a started one-shot has expired
+ABSENT = {'rsm': b'\x0f\xaa', 'rdpru': b'\x0f\x01\xfd', 'monitorx': b'\x0f\x01\xfa', 'mwaitx': b'\x0f\x01\xfb'}
+LEAF_OUTSIDE = 0x20000000     # event_guest.asm EF_LEAF_OUTSIDE
+CPUID_REGS = {'eax': x.UC_X86_REG_RAX, 'ebx': x.UC_X86_REG_RBX, 'ecx': x.UC_X86_REG_RCX, 'edx': x.UC_X86_REG_RDX}
 STATE = ('cr0', 'cr3', 'cr4', 'efer', 'rip', 'rsp', 'rflags', 'gdt_base', 'idt_base',
          'gdt_limit', 'idt_limit', 'rbx', 'rcx', 'rsi', 'rdi', 'tr_base', 'tr_limit')
 RW, RX, RWX = 'rw', 'rx', 'rwx'
@@ -111,7 +121,11 @@ class Board:
     taken when it is requested although CR8 masks it), 'tpr-never' (lowering
     CR8 takes nothing), 'tpr-late' (the vector is taken one instruction
     after the MOV to CR8), 'tpr-twice' (it is taken again when its handler
-    returns)."""
+    returns). Absent instructions, <name> a key of ABSENT: 'ud-lose:<name>'
+    (retired without the #UD), 'ud-twice:<name>' (delivered again when the
+    handler returns), 'ud-past:<name>' (the frame holds the address after
+    the instruction). CPUID: 'cpuid-keeps:<register>' (the register is not
+    written), 'cpuid-low' (only the low halves are cleared)."""
 
     def __init__(self, image, mode=1, faults=()):
         data = Path(image).read_bytes()
@@ -263,8 +277,9 @@ class Board:
             m.emu_stop()
             return
         code = bytes(m.mem_read(address, min(size, 4)))
-        if code[:2] in (b'\x0f\x32', b'\x0f\x30') or code in (MOV_CR8_RAX, MOV_RAX_CR8) or \
+        if code[:2] in (b'\x0f\x32', b'\x0f\x30', b'\x0f\xa2') or code in (MOV_CR8_RAX, MOV_RAX_CR8) or \
                 code[:3] in (MOV_RAX_DR6, MOV_DR6_RAX) or code[:1] == b'\xf1' or \
+                any(code.startswith(v) for v in ABSENT.values()) or \
                 (code[:1] == b'\xf4' and 'timer-at-hlt' in self.faults and self.timer_vector() is not None):
             self.pending = ('insn', code)
             m.emu_stop()
@@ -405,6 +420,25 @@ class Board:
                 raise Stop('exception %x at %x' % (number, rip))
             return True
         code = pending[1]
+        for name, insn in ABSENT.items():           # not offered: #UD at the instruction
+            if not code.startswith(insn):
+                continue
+            if 'ud-lose:' + name in self.faults:
+                self.reg(x.UC_X86_REG_RIP, rip + len(insn))
+                return True
+            self.deliver(6, 'exception', rip + len(insn) if 'ud-past:' + name in self.faults else rip)
+            if 'ud-twice:' + name in self.faults:
+                self.again = (rip + len(insn), 6, 'exception')
+            return True
+        if code[:2] == b'\x0f\xa2':                 # CPUID
+            leaf = self.reg(x.UC_X86_REG_RAX) & 0xFFFFFFFF
+            if leaf != LEAF_OUTSIDE:
+                raise Stop('CPUID leaf %x' % leaf)
+            for name, register in CPUID_REGS.items():
+                if 'cpuid-keeps:' + name not in self.faults:
+                    self.reg(register, self.reg(register) & ~0xFFFFFFFF if 'cpuid-low' in self.faults else 0)
+            self.reg(x.UC_X86_REG_RIP, rip + 2)
+            return True
         if code[:1] == b'\xf4':                     # defect: vector taken at the HLT, inside the STI shadow
             self.deliver(self.timer_vector(), 'intr', rip)
             return True
@@ -525,15 +559,25 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertTrue(lines[20].startswith('EVENT:FIXTURE:SITES:PF='))
         pf = hexes(lines[20])
         bad = pf['BAD']
-        self.assertEqual(lines[21:], [
+        self.assertEqual(lines[21:25], [
             'EVENT:FIXTURE:PF:OK:CASE=PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
                 1, pf['PF'], trap + 10 * PAGE, 2, bad),
             'EVENT:FIXTURE:PF:OK:CASE=PF-NPF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
                 1, pf['PF-NPF'], trap + 11 * PAGE, 2, bad),
             'EVENT:FIXTURE:PF:OK:CASE=BP-PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
                 1, pf['BP-PF'], bad + PAGE, 2, bad + PAGE - 8),
-            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=BP-PF',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=BP-PF'])
+        self.assertTrue(lines[25].startswith('EVENT:FIXTURE:SITES:RSM='))
+        absent = hexes(lines[25])
+        self.assertEqual(lines[26:], [
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RSM',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RDPRU',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MONITORX',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MWAITX',
+            'EVENT:FIXTURE:CPUID:OK:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (0, 0, 0, 0),
             'EVENT:FIXTURE:PASS', ''])
+        for name, insn in ABSENT.items():
+            self.assertEqual(bytes(b.m.mem_read(absent[name.upper()], len(insn))), insn)
         # The unmapped address is the 2 MiB boundary above the code and the
         # guest maps nothing there; the TSS follows the last trap page.
         self.assertEqual(bad, (b.cpu['rip'] & ~0x1FFFFF) + 0x200000)
@@ -555,7 +599,7 @@ class EventFixtureReplay(unittest.TestCase):
             ('exception', 1, icebp['ICEBP-NPF'] + 1, trap + 5 * PAGE),
             ('intr', 0x42, lower['TPR-NPF'] + len(MOV_CR8_RAX), trap + 8 * PAGE),
             ('exception', 14, pf['PF-NPF'], trap + 10 * PAGE)])
-        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 0x42, 0x42, 14, 14, 14, 3])
+        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 0x42, 0x42, 14, 14, 14, 3, 6, 6, 6, 6])
         self.assertEqual(bytes(b.m.mem_read(icebp['ICEBP'], 1)) + bytes(b.m.mem_read(icebp['ICEBP-NPF'], 1)), b'\xf1\xf1')
         # Never fetched from: the trap pages of ICEBP, STEP, TPR, PF and
         # BP-PF, and the TSS page after the last trap page.
@@ -769,7 +813,7 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:PF:FAIL:CASE=BP-PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
                 1, pf['BP-PF'] + 1, pf['BAD'] + PAGE, 2, pf['BAD'] + PAGE - 8)])
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=BP-PF:')]), 1, lines)
-        self.assertEqual(b.delivered[-2:], [14, 14])
+        self.assertEqual(b.delivered[-6:], [14, 14, 6, 6, 6, 6])  # the four #UDs of part 7 follow
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:BP-PF', ''])
 
     def test_timer_taken_at_the_hlt_fails_with_its_rip(self):
@@ -795,8 +839,9 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(len(start), 1, lines)
         self.assertEqual([l for l in lines[:start[0]] if ':FAIL:' in l], [], lines)
         self.assertTrue(lines[start[0] + 6].startswith('EVENT:FIXTURE:SITES:PF='), lines)
-        self.assertEqual([l for l in lines[start[0] + 6:start[0] + 11] if ':FAIL:' in l], [], lines)
-        self.assertEqual(lines[start[0] + 11:], ['EVENT:FIXTURE:FAIL:' + part for part in failed] + [''], lines)
+        verdict = ['EVENT:FIXTURE:FAIL:' + part for part in failed]
+        self.assertEqual([l for l in lines[start[0] + 6:] if ':FAIL:' in l], verdict, lines)
+        self.assertEqual(lines[-len(verdict) - 1:], verdict + [''], lines)
         self.assertEqual(b.stop, 'GUEST HLT')
         sites = hexes(lines[start[0]])
         return b, [sites[k] + len(MOV_CR8_RAX) for k in ('TPR', 'TPR-NPF')], lines[start[0] + 1:start[0] + 6]
@@ -883,6 +928,52 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000002:CASE=TPR:RIP=%016X:WANT=%016X:' % (after[0], after[0])), lines)
         self.assertEqual(lines[3:], ['EVENT:FIXTURE:TPR:AFTER:FAIL:COUNT=0000000000000002:IRR=0000000000000000'
                                      ':ISR=0000000000000000:CR8=0000000000000000', self.NPF_OK])
+
+    # ---- part 7: what the virtual CPU does not offer ----
+    def absent_run(self, fault, case):
+        """One run under one defect of part 7: only `case` fails and the run
+        reaches its end. Returns the case's site and its verdict line."""
+        b = self.run_board(faults=[fault])
+        lines = b.lines()
+        self.assertEqual([l for l in lines if l.startswith('EVENT:FIXTURE:FAIL:')], ['EVENT:FIXTURE:FAIL:' + case], lines)
+        self.assertNotIn('EVENT:FIXTURE:PASS', lines)
+        self.assertEqual(b.stop, 'GUEST HLT')
+        sites = hexes(next(l for l in lines if l.startswith('EVENT:FIXTURE:SITES:RSM=')))
+        bad = [l for l in lines if ':FAIL:' in l and not l.startswith('EVENT:FIXTURE:FAIL:')]
+        self.assertEqual(len(bad), 1, lines)
+        return sites.get(case), bad[0]
+
+    def test_ud_never_delivered_fails_its_case(self):
+        for name in ABSENT:
+            case = name.upper()
+            site, line = self.absent_run('ud-lose:' + name, case)
+            self.assertTrue(line.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=%s:RIP=%016X:WANT=%016X:' %
+                                            (case, 0, site)), line)
+
+    def test_ud_delivered_twice_fails_its_case(self):
+        for name in ABSENT:
+            case = name.upper()
+            _, line = self.absent_run('ud-twice:' + name, case)
+            self.assertTrue(line.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000002:CASE=%s:' % case), line)
+
+    def test_ud_at_a_wrong_rip_fails_its_case(self):
+        for name, insn in ABSENT.items():
+            case = name.upper()
+            site, line = self.absent_run('ud-past:' + name, case)
+            self.assertTrue(line.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000001:CASE=%s:RIP=%016X:WANT=%016X:' %
+                                            (case, site + len(insn), site)), line)
+
+    def test_cpuid_register_left_unwritten_fails_its_case(self):
+        for n, name in enumerate(CPUID_REGS):
+            want = [0, 0, 0, 0]
+            want[n] = LEAF_OUTSIDE if name == 'eax' else 0xFFFFFFFFFFFFFFFF
+            _, line = self.absent_run('cpuid-keeps:' + name, 'CPUID')
+            self.assertEqual(line, 'EVENT:FIXTURE:CPUID:FAIL:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % tuple(want))
+
+    def test_cpuid_upper_halves_left_fails_its_case(self):
+        _, line = self.absent_run('cpuid-low', 'CPUID')
+        self.assertEqual(line, 'EVENT:FIXTURE:CPUID:FAIL:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
+            0, *[0xFFFFFFFF00000000] * 3))
 
     def test_changed_apic_base_fails_part_one(self):
         b = self.run_board(faults=['msr-changes'])

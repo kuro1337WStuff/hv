@@ -127,10 +127,11 @@ FAMILIES = (
 )
 # C strings printed after a separate prefix, stop reasons and screen rows.
 MARKERS = {
-    ALWAYS: ('UNH', 'UNH:COMPLETE', 'UNH:CPUID:UNLISTED', 'UNH:UNLISTED', 'UNH:UNOWNED',
+    ALWAYS: ('UNH', 'UNH:COMPLETE', 'UNH:UNLISTED', 'UNH:UNOWNED',
              'UNH:UNREQUESTED', 'MSR WRITE REFUSED', 'NESTED PAGE FAULT', 'EXIT COUNT LIMIT',
              'VIRTUAL INTERRUPT NOT REQUESTED', 'VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET'),
-    'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'CR8:GP', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD'),
+    'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'CR8:GP', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD',
+            'RSM:UD', 'RDPRU:UD', 'MONITOR:UD', 'MWAIT:UD', 'CPUID:ZERO'),
     'counters': ('IO EXITS ', 'NPF EXITS ', 'CPU RETIRED '),
     'event': ('REEXEC', 'RETIRED', 'AMBIGUOUS', 'NEITHER', 'UNREAD'),
 }
@@ -331,6 +332,7 @@ REFUSED = (
     ('debug', '2', 'HV_STOCK_SMP must be unset, 0 or 1'),
     ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
 )
+# lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
     ('hv_config', ''),
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DEXPECT_MASK=0 /DEXPECT_DEF=0'),
@@ -341,13 +343,17 @@ HOST_CASES = (
     ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
     ('stock_cpu_exit', ''), ('stock_cpu_exit', '/DHV_DBG_CPU=0'),
+    ('stock_exit_handlers', ''), ('stock_exit_handlers', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
+    ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
     ('stock_clock_fault', ''),
     ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'),
     ('stock_ahci_lost', ''),
     ('stock_disk_stop', ''), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0'),
     ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1'),
+    ('stock_disk_stop', '/DHV_FAULT_DISK=1'),
+    ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_FAULT_DISK=1'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (

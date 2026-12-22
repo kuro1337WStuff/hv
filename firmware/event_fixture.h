@@ -49,6 +49,11 @@
  *    xAPIC TPR a sub-class: that one is intercepted and must clear it.
  *    No other MOV CR8 of the guest may exit: the exit profile of a
  *    passing run has one exit with EXITCODE 18h and no row for 08h.
+ *  - What the virtual CPU does not offer (stock_cpu_exit.h): RSM, RDPRU,
+ *    MONITORX and MWAITX must each raise one #UD at the instruction, which
+ *    the board injects (a processor without RDPRU or MONITORX raises it by
+ *    itself), and CPUID leaf 20000000h must return four zeros and go on.
+ *    All at CPL 0; event_guest.asm part 7 says why that is enough.
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched
