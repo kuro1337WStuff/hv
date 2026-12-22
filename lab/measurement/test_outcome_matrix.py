@@ -66,6 +66,23 @@ class TestOutcomeMatrix(unittest.TestCase):
         self.assertIn('S002   B002   host   trial 002   commit 1234567890abcdef', text)
         self.assertLess(text.index('Console & boot'), text.index('Disk "ready"'))
 
+    def test_latest_trial_across_scopes_builds_and_mixed_trial_column(self):
+        old = self.report('old.json', [row('Earlier record', trial='999')])
+        new = self.report('new.json', [row('First result', trial='1000'),
+                                       row('Second result', trial='1000', commit='2345678'),
+                                       row('Nested result', trial='1000', scope='nested')])
+        older = self.report('earlier.json', [row('Older build', trial='998', commit='3456789')])
+        text = [el.text for el in ET.fromstring(self.render(new, older, old)).findall(NS + 'text')]
+        self.assertIn('Latest cited trial: 1000', text)
+        self.assertEqual(text.count('LATEST'), 3)
+        self.assertEqual([t for t in text if t.endswith(' · latest')],
+                         ['S003 · latest', 'S004 · latest', 'S005 · latest'])
+        self.assertIn('S002', text)  # Earlier record on a build also cited by the latest trial.
+        self.assertLess(text.index('First result'), text.index('Earlier record'))
+        self.assertIn('Trial 998', text)
+        self.assertLess(text.index('B002'), text.index('B001'))
+        self.assertLess(text.index('B003'), text.index('B001'))
+
     def test_conflicts_in_result_or_provenance_rejected(self):
         a = self.report('a.json', [row()])
         for changes in ({'status': 'passed'}, {'trial': '002'}, {'source': 'journal/other.md'}):
@@ -103,7 +120,7 @@ class TestOutcomeMatrix(unittest.TestCase):
     def test_panel_width_and_bounded_size(self):
         files = [self.report(f'{i}.json', [row(commit=f'{i:07x}', trial=f'{i:03}')]) for i in range(5)]
         text = [el.text for el in ET.fromstring(self.render(*files)).findall(NS + 'text')]
-        self.assertEqual(text.count('HOST   /   CHECK'), 2)
+        self.assertEqual(text.count('Host'), 2)
         self.assertIn('B005', text)
         # Keep the last source visible after growing beyond the original 32-report archive.
         more = [self.report(f'{i}.json', [row(commit=f'{i:07x}', trial=f'{i:03}')]) for i in range(5, 33)]
@@ -120,6 +137,7 @@ class TestOutcomeMatrix(unittest.TestCase):
         text = [el.text for el in ET.fromstring(self.render()).findall(NS + 'text')]
         self.assertIn('No archived functional records.', text)
         self.assertNotIn('PASSED', text)
+        self.assertFalse(any('latest' in t.casefold() for t in text))
 
 
 if __name__ == '__main__':
