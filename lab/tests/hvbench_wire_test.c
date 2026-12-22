@@ -730,8 +730,11 @@ int main(int argc, char **argv)
         /* the same over exactly one cycle: a walk that left out whole cycles would end where it should */
         CHECK(work_random_chase(RANDOM_NODES) == RANDOM_NODES);
         teardown_random_chase();
-        /* every run visits the pages in the same order */
+        /* every run visits the pages in the same order: a second set-up repeats it, and its ends are those a
+         * separate calculation gives for the row's fixed seed, so a seed that differs between runs fails */
         CHECK(setup_random_chase() == SETUP_OK && !memcmp(first_order, g_random_order, sizeof first_order));
+        CHECK(first_order[0] == 38765 && first_order[1] == 23118 && first_order[2] == 6379 &&
+              first_order[RANDOM_NODES - 1] == 37689);
         teardown_random_chase();
         CHECK(!g_random_order && !g_buf);
     }
