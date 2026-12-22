@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include "q35_low_ram.h"
 #include "stock_ioapic.h"
+#include "stock_smp_host.h" /* stock_smp_host_range: is the xAPIC page mapped on L1's tables */
 #include "stock_xapic.h"
 
 /** Floor F of an armed delay, ns: a guest with a tiny timer period must not
@@ -113,6 +114,34 @@ typedef struct {
 } StockFexitCounts;
 _Static_assert(sizeof(StockFexitCounts) == 48, "the gates of stock_forced_exit.asm use these offsets");
 
+/** Local APIC registers by their MMIO offset (Table 16-2, p. 1125). */
+enum {
+    StockFexitVersion = 0x30, StockFexitTpr = 0x80, StockFexitEoi = 0xb0, StockFexitSvr = 0xf0,
+    StockFexitTimerLvt = 0x320, StockFexitInitialCount = 0x380, StockFexitCurrentCount = 0x390,
+    StockFexitDivideConfig = 0x3e0, StockFexitExtFeature = 0x400, StockFexitExtLvt = 0x500
+};
+
+enum {
+    StockFexitTimerVector = 0xf0,    /**< the board's own timer, priority class F */
+    StockFexitSpuriousVector = 0xff, /**< written to the spurious register */
+    StockFexitPriority = 0xe0,       /**< TPR while installed: only class F gets through */
+    StockFexitLegacyLvts = 6,        /**< 320h-370h: timer, thermal, counter, LINT0, LINT1, error */
+    StockFexitExtendedLvts = 8,      /**< 500h-570h (p. 1133) */
+    StockFexitLvts = StockFexitLegacyLvts + StockFexitExtendedLvts,
+    StockFexitGates = 18,            /**< F0h-FFh, NMI, #SX */
+    StockFexitWindows = 16,          /**< passes of the window before "nothing taken" */
+    StockFexitTries = 3              /**< rate measurements; the narrowest is used */
+};
+/** Time one rate measurement waits, in reference counter units: 10 ms. */
+#define STOCK_FEXIT_WAIT_UNITS UINT64_C(100000)
+/** The self-test's one-shot, ns. */
+#define STOCK_FEXIT_TEST_NS UINT64_C(100000)
+/** Bound of every wait on a register or the reference counter, in reads: a
+ * counter that stands still ends the setup by name instead of hanging. */
+#ifndef STOCK_FEXIT_POLLS
+#define STOCK_FEXIT_POLLS (UINT64_C(1) << 24)
+#endif
+
 /** What the component reads and writes of the processor it runs on. The
  * firmware's set is in stock_uefi.h; the host tests give a fake. */
 typedef struct {
@@ -146,9 +175,14 @@ typedef struct {
      * armed, and the largest lateness in ns. */
     uint64_t exits, arms, early, stale, maxlate;
     StockFexitCounts counts;
+    /* What stock_fexit_setup found, for stock_fexit_teardown to put back;
+     * nothing to put back while `installed` is 0. */
+    uint8_t installed, ext, pic[2];
+    uint32_t tpr, svr, divide, lvt[StockFexitLvts];
+    uint64_t vm_cr;
+    uint8_t *idt;
+    uint8_t gates[StockFexitGates][16];
 } StockFexit;
-
-enum { StockFexitInitialCount = 0x380 };
 
 /** Before VMRUN: make the running count match `deadline` (board ns, 0 = none).
  * Unchanged and not yet fired: nothing is touched. Otherwise the reference
@@ -196,5 +230,223 @@ static inline StockFexitHit stock_fexit_fired(StockFexit *s, uint64_t now)
     }
     s->armed = 0;
     return hit;
+}
+
+/** Which local APIC L1 runs with, from its APIC_BASE (MSR 1Bh: ABA bits
+ * 51:12, AE bit 11, EXTD bit 10, p. 1124). In xAPIC mode the register page
+ * must be mapped writable 1:1 on L1's page tables (stock_smp_host_range,
+ * whose `read` and `table_limit` these are); its cacheability is not
+ * checked. No register is touched.
+ * @param x2   receives 1 for x2APIC mode: registers are MSRs.
+ * @param base receives the register page's address (xAPIC mode).
+ * @return NULL, or the stop name. */
+static inline const char *stock_fexit_apic_mode(uint64_t apic_base,
+                                                uint64_t (*read)(void *ctx, uint64_t table_pa, unsigned index),
+                                                void *ctx, uint64_t cr3, uint64_t cr4, uint64_t efer,
+                                                uint64_t table_limit, int *x2, uint64_t *base)
+{
+    if (!(apic_base & 0x800u)) return "HOST APIC DISABLED";
+    *x2 = (apic_base & 0x400u) != 0;
+    *base = apic_base & UINT64_C(0x000ffffffffff000);
+    if (!*x2 && !stock_smp_host_range(read, ctx, cr3, cr4, efer, table_limit, *base, 0x1000, StockHostWrite))
+        return "HOST APIC UNMAPPED";
+    return 0;
+}
+
+/** Vector of gate `i` in the order of StockDlGateTargets
+ * (stock_forced_exit.asm): F0h-FFh, then NMI (2), then #SX (30). */
+static inline unsigned stock_fexit_gate_vector(unsigned i)
+{
+    return i < 16 ? (unsigned)StockFexitTimerVector + i : i == 16 ? 2u : 30u;
+}
+
+/** Point the 16-byte long-mode gate at `gate` to `target` and leave its
+ * selector, IST and type bytes (p. 566). */
+static inline void stock_fexit_gate_target(volatile uint8_t *gate, uint64_t target)
+{
+    gate[0] = (uint8_t)target;
+    gate[1] = (uint8_t)(target >> 8);
+    for (unsigned i = 0; i < 6; ++i) gate[6 + i] = (uint8_t)(target >> (16 + 8 * i));
+}
+
+static inline unsigned stock_fexit_lvt_offset(unsigned i)
+{
+    return i < StockFexitLegacyLvts ? StockFexitTimerLvt + 16u * i :
+           StockFexitExtLvt + 16u * (i - StockFexitLegacyLvts);
+}
+
+/** Whether setup masks an LVT entry other than the timer's: unmasked (bit
+ * 16) with message type (bits 10:8) fixed or external (p. 1129). NMI and SMI
+ * entries stay. */
+static inline int stock_fexit_lvt_silenced(uint32_t value)
+{
+    const unsigned type = (value >> 8) & 7u;
+    return !(value & 0x10000u) && (type == 0 || type == 7u);
+}
+/** Delivery Status (12) and Remote IRR (14) of an LVT entry are read-only. */
+#define STOCK_FEXIT_LVT_READONLY UINT32_C(0x5000)
+
+/** What one pass over the window found. */
+typedef enum {
+    StockFexitTookTimer, StockFexitTookSpurious, StockFexitTookNothing,
+    StockFexitTookStray, StockFexitTookNmi, StockFexitTookInit
+} StockFexitTook;
+
+/** The stop name of a result, NULL for one the run goes on from. */
+static inline const char *stock_fexit_took_stop(StockFexitTook took)
+{
+    return took == StockFexitTookNothing ? "INTR NOT TAKEN" : took == StockFexitTookStray ? "HOST VECTOR" :
+           took == StockFexitTookNmi ? "PHYSICAL NMI" : took == StockFexitTookInit ? "PHYSICAL INIT" : 0;
+}
+
+/** Take what the local APIC holds pending for L1: open the window until a
+ * gate counts something, at most StockFexitWindows times. A taken timer
+ * vector gets its EOI (a write of 0, p. 1146; a non-zero one is #GP in x2APIC
+ * mode, p. 1152); the spurious vector gets none (p. 1134). An NMI, a
+ * redirected INIT or another vector of class F is named, not handled. */
+static inline StockFexitTook stock_fexit_take(StockFexit *s)
+{
+    StockFexitCounts *n = &s->counts;
+    const int64_t taken = n->taken, spurious = n->spurious;
+    for (unsigned i = 0; i < StockFexitWindows; ++i) {
+        s->ops->window(s->ops->context, n);
+        if (n->taken != taken || n->spurious != spurious || n->stray || n->nmi || n->sx) break;
+    }
+    if (n->taken != taken) s->ops->write(s->ops->context, StockFexitEoi, 0);
+    if (n->sx) return StockFexitTookInit;
+    if (n->nmi) return StockFexitTookNmi;
+    if (n->stray) return StockFexitTookStray;
+    if (n->taken != taken) return StockFexitTookTimer;
+    return n->spurious != spurious ? StockFexitTookSpurious : StockFexitTookNothing;
+}
+
+/** One rate measurement with the timer masked and dividing by 16. The timer
+ * is stopped again. @return 1 and the bracket; 0 when refused. */
+static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *out)
+{
+    void *c = ops->context;
+    ops->write(c, StockFexitInitialCount, 0xffffffffu);
+    const uint64_t a0 = ops->clock(c);
+    const uint32_t c0 = ops->read(c, StockFexitCurrentCount);
+    const uint64_t b0 = ops->clock(c);
+    uint64_t a1 = b0, polls = 0;
+    while (a1 - b0 < STOCK_FEXIT_WAIT_UNITS && polls++ < STOCK_FEXIT_POLLS) a1 = ops->clock(c);
+    const uint32_t c1 = ops->read(c, StockFexitCurrentCount);
+    const uint64_t b1 = ops->clock(c);
+    ops->write(c, StockFexitInitialCount, 0);
+    return a1 - b0 >= STOCK_FEXIT_WAIT_UNITS && stock_fexit_rate(a0, c0, b0, a1, c1, b1, out);
+}
+
+/** Prepare the calling processor's host for forced exits, once, before the
+ * first guest entry. Preconditions: L1 on its own IDT `idt` (256 gates),
+ * GIF = 0, RFLAGS.IF = 0, `s` cold.
+ *
+ * In order: read and keep what is about to change; TPR E0h, so that fixed
+ * interrupts of classes 1-14 stay pending (they must exceed PPR, p. 1145;
+ * with V_INTR_MASKING the APIC TPR governs physical interrupts while the
+ * guest runs, p. 1018); mask both 8259s (ports 21h and A1h; ExtINT goes
+ * straight to the core, p. 1141); software-enable the APIC with spurious
+ * vector FFh (with ASE = 0 no LVT mask can be cleared, p. 1123); mask every
+ * fixed or external LVT entry; the timer masked, dividing by 16 (Table 16-3,
+ * p. 1132); the gates; VM_CR.R_INIT, so that an INIT the window releases is
+ * #SX (p. 1070); the rate; a self-test one-shot taken through the window.
+ * What is done to the host's interrupt sources (the 8259 masks, the LVT
+ * masks, TPR) carries the marker "observed on VMware nested SVM" as its only
+ * claim; no boot had happened when this was written. Nothing is claimed for a
+ * physical machine: what platform firmware leaves armed is not known.
+ *
+ * @param targets gate targets, StockDlGateTargets of stock_forced_exit.asm.
+ * @return NULL, or the stop name: enter no guest then. Either way
+ * stock_fexit_teardown() puts back what was changed. */
+static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *ops, uint8_t *idt,
+                                            const uint64_t targets[StockFexitGates])
+{
+    void *c = ops->context;
+    s->ops = ops;
+    const uint32_t version = ops->read(c, StockFexitVersion);
+    /* Extended APIC space: version bit 31; XLC = bits 23:16 of 400h (p. 1127). */
+    const unsigned ext = version & 0x80000000u ? (ops->read(c, StockFexitExtFeature) >> 16) & 0xffu : 0;
+    /* Max LVT Entries, bits 23:16, is the number of entries less one. */
+    if (((version >> 16) & 0xffu) + 1u < StockFexitLegacyLvts || ext > StockFexitExtendedLvts)
+        return "HOST TIMER LVT";
+    s->ext = (uint8_t)ext;
+    s->tpr = ops->read(c, StockFexitTpr);
+    s->svr = ops->read(c, StockFexitSvr);
+    s->divide = ops->read(c, StockFexitDivideConfig);
+    for (unsigned i = 0; i < StockFexitLegacyLvts + ext; ++i) s->lvt[i] = ops->read(c, stock_fexit_lvt_offset(i));
+    s->pic[0] = ops->in8(c, 0x21);
+    s->pic[1] = ops->in8(c, 0xa1);
+    s->vm_cr = ops->vm_cr_read(c);
+    s->idt = idt;
+    for (unsigned g = 0; g < StockFexitGates; ++g) {
+        const volatile uint8_t *from = idt + 16u * stock_fexit_gate_vector(g);
+        for (unsigned i = 0; i < 16; ++i) ((volatile uint8_t *)s->gates[g])[i] = from[i];
+    }
+    s->installed = 1;
+
+    /* The host's interrupt sources, here and in the LVT loop below; put back
+     * by stock_fexit_teardown(). Observed on VMware nested SVM. */
+    ops->write(c, StockFexitTpr, StockFexitPriority);
+    ops->out8(c, 0x21, 0xff);
+    ops->out8(c, 0xa1, 0xff);
+    /* Spurious register: VEC 7:0, ASE 8 (p. 1135). */
+    ops->write(c, StockFexitSvr, (s->svr & ~0xffu) | 0x100u | StockFexitSpuriousVector);
+    for (unsigned i = 1; i < StockFexitLegacyLvts + ext; ++i)
+        if (stock_fexit_lvt_silenced(s->lvt[i]))
+            ops->write(c, stock_fexit_lvt_offset(i), (s->lvt[i] | 0x10000u) & ~STOCK_FEXIT_LVT_READONLY);
+    /* Timer entry: VEC 7:0, M 16, TMM 17 = 0 one-shot; no message type (p. 1130). */
+    ops->write(c, StockFexitTimerLvt, 0x10000u | StockFexitTimerVector);
+    ops->write(c, StockFexitDivideConfig, 3); /* DV = 011b: by 16 */
+    for (unsigned g = 0; g < StockFexitGates; ++g)
+        stock_fexit_gate_target(idt + 16u * stock_fexit_gate_vector(g), targets[g]);
+    ops->vm_cr_write(c, s->vm_cr | 2u);
+    if (!(ops->vm_cr_read(c) & 2u)) return "HOST INIT REDIRECT";
+
+    int measured = 0;
+    for (unsigned t = 0; t < StockFexitTries; ++t) {
+        StockFexitRate r;
+        if (stock_fexit_measure(ops, &r) && (!measured || r.hi - r.lo < s->rate.hi - s->rate.lo)) {
+            s->rate.lo = r.lo;
+            s->rate.hi = r.hi;
+            measured = 1;
+        }
+    }
+    if (!measured) return "HOST TIMER RATE";
+
+    ops->write(c, StockFexitTimerLvt, StockFexitTimerVector);
+    ops->write(c, StockFexitInitialCount, stock_fexit_count(STOCK_FEXIT_TEST_NS, s->rate.hi));
+    uint64_t polls = 0;
+    while (ops->read(c, StockFexitCurrentCount) && polls < STOCK_FEXIT_POLLS) ++polls;
+    const StockFexitTook took = polls < STOCK_FEXIT_POLLS ? stock_fexit_take(s) : StockFexitTookNothing;
+    ops->write(c, StockFexitInitialCount, 0);
+    if (took == StockFexitTookTimer) return 0;
+    return took == StockFexitTookNothing || took == StockFexitTookSpurious ? "HOST TIMER" : stock_fexit_took_stop(took);
+}
+
+/** Put back what stock_fexit_setup changed, with the timer stopped: timer
+ * entry and divide, the LVT masks it set, the spurious register, TPR, the
+ * 8259 masks, VM_CR and the gates. Preconditions of the setup. No effect
+ * when nothing was changed. */
+static inline void stock_fexit_teardown(StockFexit *s)
+{
+    if (!s->installed) return;
+    void *c = s->ops->context;
+    s->ops->write(c, StockFexitInitialCount, 0);
+    s->ops->write(c, StockFexitTimerLvt, s->lvt[0] & ~STOCK_FEXIT_LVT_READONLY);
+    s->ops->write(c, StockFexitDivideConfig, s->divide);
+    for (unsigned i = 1; i < (unsigned)StockFexitLegacyLvts + s->ext; ++i)
+        if (stock_fexit_lvt_silenced(s->lvt[i]))
+            s->ops->write(c, stock_fexit_lvt_offset(i), s->lvt[i] & ~STOCK_FEXIT_LVT_READONLY);
+    s->ops->write(c, StockFexitSvr, s->svr);
+    s->ops->write(c, StockFexitTpr, s->tpr);
+    s->ops->out8(c, 0x21, s->pic[0]);
+    s->ops->out8(c, 0xa1, s->pic[1]);
+    s->ops->vm_cr_write(c, s->vm_cr);
+    for (unsigned g = 0; g < StockFexitGates; ++g) {
+        volatile uint8_t *to = s->idt + 16u * stock_fexit_gate_vector(g);
+        for (unsigned i = 0; i < 16; ++i) to[i] = s->gates[g][i];
+    }
+    s->installed = 0;
+    s->armed = 0;
 }
 #endif

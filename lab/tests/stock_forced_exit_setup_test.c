@@ -1,0 +1,551 @@
+/* Host test of the host setup in firmware/stock_forced_exit.h: the TPR, PIC,
+ * LVT, spurious, divide, VM_CR and gate changes, the timer self-test, the
+ * teardown restores, the version/switch refusals, stock_fexit_take, and the
+ * APIC mode query.
+ *
+ * Build:
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_forced_exit_setup_test.c /Fobuild\stock_forced_exit_setup_test.obj /Febuild\stock_forced_exit_setup_test.exe
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define STOCK_FEXIT_POLLS (UINT64_C(1) << 14)
+#include "../../firmware/stock_forced_exit.h"
+
+#define CHECK(e) do { if (!(e)) { fprintf(stderr, "line %d: %s\n", __LINE__, #e); return 1; } } while (0)
+
+typedef struct Machine {
+    uint32_t reg[0x60];
+    uint8_t pic[2];
+    uint64_t vm_cr;
+    uint8_t idt[4096];
+    uint64_t clock;
+    uint32_t initial;
+    uint64_t loaded_at;
+    unsigned rate;
+    int pending, in_service;
+    unsigned windows, eois;
+    struct {
+        unsigned what;
+        uint32_t value;
+    } log[256];
+    unsigned writes;
+    int vm_cr_ignored, clock_stopped, count_frozen, no_delivery;
+    int inject_spurious, inject_stray, inject_nmi, inject_sx;
+} Machine;
+
+static Machine machine;
+
+static void cold(Machine *m)
+{
+    memset(m, 0, sizeof *m);
+    m->reg[0x30 / 16] = 0x00050010u;
+    m->reg[0x80 / 16] = 0x20u;
+    m->reg[0xF0 / 16] = 0x1FFu;
+    m->reg[0x320 / 16] = 0x00010000u;
+    m->reg[0x330 / 16] = 0x00000031u;
+    m->reg[0x340 / 16] = 0x00000400u;
+    m->reg[0x350 / 16] = 0x00000700u;
+    m->reg[0x360 / 16] = 0x00000400u;
+    m->reg[0x370 / 16] = 0x00005032u;
+    m->reg[0x3E0 / 16] = 0xBu;
+    m->pic[0] = 0xF8u;
+    m->pic[1] = 0x8Fu;
+    m->vm_cr = 0x8u;
+    m->clock = 1000u;
+    m->rate = 5u;
+    for (unsigned i = 0; i < 4096u; ++i)
+        m->idt[i] = (uint8_t)(i * 7u + 3u);
+}
+
+static uint32_t mmio_read(void *context, unsigned offset)
+{
+    Machine *m = context;
+    if (offset != 0x390u) return m->reg[offset / 16u];
+    if (!m->clock_stopped) m->clock += 10u;
+    if (m->count_frozen && !(m->reg[0x320 / 16] & 0x10000u)) return 1u;
+    const uint64_t elapsed = (m->clock - m->loaded_at) * m->rate;
+    if (m->initial == 0u) return 0u;
+    if (elapsed >= m->initial) {
+        if (!(m->reg[0x320 / 16] & 0x10000u)) m->pending = 1;
+        return 0u;
+    }
+    return m->initial - (uint32_t)elapsed;
+}
+
+static void mmio_write(void *context, unsigned offset, uint32_t value)
+{
+    Machine *m = context;
+    m->log[m->writes].what = offset;
+    m->log[m->writes].value = value;
+    ++m->writes;
+    if (offset == 0xB0u) {
+        ++m->eois;
+        m->in_service = 0;
+        return;
+    }
+    if (((offset >= 0x320u && offset <= 0x370u) || (offset >= 0x500u && offset <= 0x570u)) &&
+        (m->reg[0xF0 / 16] & 0x100u) == 0u)
+        value |= 0x10000u;
+    m->reg[offset / 16u] = value;
+    if (offset == 0x380u) {
+        m->initial = value;
+        m->loaded_at = m->clock;
+    }
+}
+
+static uint64_t mmio_clock(void *context)
+{
+    Machine *m = context;
+    if (!m->clock_stopped) m->clock += 100u;
+    return m->clock;
+}
+
+static uint8_t port_in(void *context, uint16_t port)
+{
+    Machine *m = context;
+    return port == 0x21u ? m->pic[0] : m->pic[1];
+}
+
+static void port_out(void *context, uint16_t port, uint8_t value)
+{
+    Machine *m = context;
+    m->log[m->writes].what = 0x1000u | (unsigned)port;
+    m->log[m->writes].value = value;
+    ++m->writes;
+    if (port == 0x21u) m->pic[0] = value;
+    else m->pic[1] = value;
+}
+
+static uint64_t vm_cr_read(void *context)
+{
+    Machine *m = context;
+    return m->vm_cr;
+}
+
+static void vm_cr_write(void *context, uint64_t value)
+{
+    Machine *m = context;
+    m->log[m->writes].what = 0x2000u;
+    m->log[m->writes].value = (uint32_t)value;
+    ++m->writes;
+    if (!m->vm_cr_ignored) m->vm_cr = value;
+}
+
+static void window(void *context, StockFexitCounts *counts)
+{
+    Machine *m = context;
+    ++m->windows;
+    if (m->inject_stray) {
+        ++counts->stray;
+        counts->vector = 0xF5;
+    }
+    if (m->inject_nmi) ++counts->nmi;
+    if (m->inject_sx) ++counts->sx;
+    if (m->inject_spurious) ++counts->spurious;
+    if (m->pending && !m->no_delivery && !m->in_service && (m->reg[0x80 / 16] >> 4) < 0xFu) {
+        ++counts->taken;
+        m->pending = 0;
+        m->in_service = 1;
+    }
+}
+
+static StockFexitOps machine_ops(Machine *m)
+{
+    StockFexitOps o = {0};
+    o.context = m;
+    o.read = mmio_read;
+    o.write = mmio_write;
+    o.clock = mmio_clock;
+    o.in8 = port_in;
+    o.out8 = port_out;
+    o.vm_cr_read = vm_cr_read;
+    o.vm_cr_write = vm_cr_write;
+    o.window = window;
+    return o;
+}
+
+static uint64_t targets[StockFexitGates];
+
+static void set_targets(void)
+{
+    for (unsigned i = 0; i < StockFexitGates; ++i)
+        targets[i] = UINT64_C(0x1122334455660000) + i;
+}
+
+static int find_write(const Machine *m, unsigned what, unsigned from)
+{
+    for (unsigned i = from; i < m->writes; ++i)
+        if (m->log[i].what == what) return (int)i;
+    return -1;
+}
+
+static int check_success(void)
+{
+    cold(&machine);
+    const Machine before = machine;
+    StockFexitOps ops = machine_ops(&machine);
+    set_targets();
+    StockFexit s = {0};
+    const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+    CHECK(r == NULL);
+    CHECK(machine.reg[0x80 / 16] == 0xE0u);
+    CHECK(machine.pic[0] == 0xFFu);
+    CHECK(machine.pic[1] == 0xFFu);
+    CHECK(machine.reg[0xF0 / 16] == 0x1FFu);
+    CHECK(machine.reg[0x330 / 16] == 0x10031u);
+    CHECK(machine.reg[0x350 / 16] == 0x10700u);
+    CHECK(machine.reg[0x370 / 16] == 0x10032u);
+    CHECK(find_write(&machine, 0x340, 0) == -1);
+    CHECK(find_write(&machine, 0x360, 0) == -1);
+    CHECK(find_write(&machine, 0x400, 0) == -1);
+    CHECK(find_write(&machine, 0x500, 0) == -1);
+    CHECK(machine.reg[0x3E0 / 16] == 3u);
+    CHECK(machine.vm_cr == 0xAu);
+    CHECK(machine.log[0].what == 0x80u);
+    CHECK(find_write(&machine, 0xF0, 0) < find_write(&machine, 0x330, 0));
+    CHECK(find_write(&machine, 0x320, 0) < find_write(&machine, 0x380, 0));
+    CHECK(find_write(&machine, 0x3E0, 0) < find_write(&machine, 0x380, 0));
+    const int first_timer = find_write(&machine, 0x320, 0);
+    CHECK(first_timer >= 0);
+    CHECK(machine.log[(unsigned)first_timer].value == 0x100F0u);
+    CHECK(machine.reg[0x320 / 16] == 0xF0u);
+    CHECK(machine.reg[0x380 / 16] == 0u);
+    CHECK(machine.eois == 1u);
+    CHECK(s.counts.taken == 1);
+    CHECK(s.rate.lo <= ((uint64_t)5 << 32));
+    CHECK(s.rate.hi >= ((uint64_t)5 << 32));
+
+    for (unsigned i = 0; i < StockFexitGates; ++i) {
+        const unsigned v = stock_fexit_gate_vector(i);
+        const uint8_t *g = machine.idt + 16u * v;
+        const uint64_t back = (uint64_t)g[0]
+                            | ((uint64_t)g[1] << 8)
+                            | ((uint64_t)g[6] << 16)
+                            | ((uint64_t)g[7] << 24)
+                            | ((uint64_t)g[8] << 32)
+                            | ((uint64_t)g[9] << 40)
+                            | ((uint64_t)g[10] << 48)
+                            | ((uint64_t)g[11] << 56);
+        CHECK(back == targets[i]);
+        for (unsigned j = 2; j <= 5; ++j)
+            CHECK(g[j] == before.idt[16u * v + j]);
+        for (unsigned j = 12; j <= 15; ++j)
+            CHECK(g[j] == before.idt[16u * v + j]);
+    }
+    CHECK(stock_fexit_gate_vector(0) == 0xF0u);
+    CHECK(stock_fexit_gate_vector(15) == 0xFFu);
+    CHECK(stock_fexit_gate_vector(16) == 2u);
+    CHECK(stock_fexit_gate_vector(17) == 30u);
+    for (unsigned v = 0; v < 256u; ++v) {
+        if (v == 2u || v == 30u || (v >= 0xF0u && v <= 0xFFu)) continue;
+        CHECK(memcmp(machine.idt + 16u * v, before.idt + 16u * v, 16) == 0);
+    }
+
+    const unsigned mark = machine.writes;
+    stock_fexit_teardown(&s);
+    CHECK(machine.reg[0x80 / 16] == before.reg[0x80 / 16]);
+    CHECK(machine.reg[0xF0 / 16] == before.reg[0xF0 / 16]);
+    CHECK(machine.reg[0x320 / 16] == before.reg[0x320 / 16]);
+    CHECK(machine.reg[0x330 / 16] == before.reg[0x330 / 16]);
+    CHECK(machine.reg[0x340 / 16] == before.reg[0x340 / 16]);
+    CHECK(machine.reg[0x350 / 16] == before.reg[0x350 / 16]);
+    CHECK(machine.reg[0x360 / 16] == before.reg[0x360 / 16]);
+    CHECK(machine.reg[0x3E0 / 16] == before.reg[0x3E0 / 16]);
+    CHECK(machine.reg[0x370 / 16] == 0x32u);
+    CHECK(machine.pic[0] == 0xF8u);
+    CHECK(machine.pic[1] == 0x8Fu);
+    CHECK(machine.vm_cr == 0x8u);
+    CHECK(memcmp(machine.idt, before.idt, 4096) == 0);
+    CHECK(machine.reg[0x380 / 16] == 0u);
+    CHECK(find_write(&machine, 0x330, mark) < find_write(&machine, 0xF0, mark));
+    const unsigned mark2 = machine.writes;
+    stock_fexit_teardown(&s);
+    CHECK(machine.writes == mark2);
+    return 0;
+}
+
+static int check_extended(void)
+{
+    cold(&machine);
+    machine.reg[0x30 / 16] = 0x80050010u;
+    machine.reg[0x400 / 16] = 0x00020000u;
+    machine.reg[0x500 / 16] = 0x40u;
+    machine.reg[0x510 / 16] = 0x400u;
+    StockFexitOps ops = machine_ops(&machine);
+    set_targets();
+    StockFexit s = {0};
+    const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+    CHECK(r == NULL);
+    CHECK(machine.reg[0x500 / 16] == 0x10040u);
+    CHECK(find_write(&machine, 0x510, 0) == -1);
+    CHECK(find_write(&machine, 0x520, 0) == -1);
+    stock_fexit_teardown(&s);
+    CHECK(machine.reg[0x500 / 16] == 0x40u);
+    return 0;
+}
+
+static int check_software_disabled(void)
+{
+    cold(&machine);
+    machine.reg[0xF0 / 16] = 0xFFu;
+    machine.reg[0x320 / 16] |= 0x10000u;
+    machine.reg[0x330 / 16] |= 0x10000u;
+    machine.reg[0x340 / 16] |= 0x10000u;
+    machine.reg[0x350 / 16] |= 0x10000u;
+    machine.reg[0x360 / 16] |= 0x10000u;
+    machine.reg[0x370 / 16] |= 0x10000u;
+    StockFexitOps ops = machine_ops(&machine);
+    set_targets();
+    StockFexit s = {0};
+    const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+    CHECK(r == NULL);
+    CHECK(machine.reg[0xF0 / 16] == 0x1FFu);
+    CHECK(machine.reg[0x320 / 16] == 0xF0u);
+    CHECK(find_write(&machine, 0x330, 0) == -1);
+    stock_fexit_teardown(&s);
+    CHECK(machine.reg[0xF0 / 16] == 0xFFu);
+    CHECK(machine.reg[0x320 / 16] == 0x10000u);
+    return 0;
+}
+
+static int finish_refusal(StockFexit *s)
+{
+    stock_fexit_teardown(s);
+    CHECK(machine.pic[0] == 0xF8u);
+    CHECK(machine.reg[0x80 / 16] == 0x20u);
+    CHECK(machine.vm_cr == 0x8u);
+    for (unsigned i = 0; i < 4096u; ++i)
+        CHECK(machine.idt[i] == (uint8_t)(i * 7u + 3u));
+    return 0;
+}
+
+static int check_refusals(void)
+{
+    set_targets();
+
+    {
+        cold(&machine);
+        machine.reg[0x30 / 16] = 0x00040010u;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "HOST TIMER LVT") == 0);
+        CHECK(machine.writes == 0u);
+        CHECK(finish_refusal(&s) == 0);
+        CHECK(machine.writes == 0u);
+    }
+    {
+        cold(&machine);
+        machine.vm_cr_ignored = 1;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "HOST INIT REDIRECT") == 0);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    {
+        cold(&machine);
+        machine.rate = 0;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "HOST TIMER RATE") == 0);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    {
+        cold(&machine);
+        machine.clock_stopped = 1;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "HOST TIMER RATE") == 0);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    {
+        cold(&machine);
+        machine.count_frozen = 1;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "HOST TIMER") == 0);
+        CHECK(machine.windows == 0u);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    {
+        cold(&machine);
+        machine.no_delivery = 1;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "HOST TIMER") == 0);
+        CHECK(machine.windows == 16u);
+        CHECK(machine.eois == 0u);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    {
+        cold(&machine);
+        machine.no_delivery = 1;
+        machine.inject_spurious = 1;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "HOST TIMER") == 0);
+        CHECK(machine.eois == 0u);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    {
+        cold(&machine);
+        machine.inject_stray = 1;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "HOST VECTOR") == 0);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    {
+        cold(&machine);
+        machine.inject_nmi = 1;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "PHYSICAL NMI") == 0);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    {
+        cold(&machine);
+        machine.inject_sx = 1;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "PHYSICAL INIT") == 0);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    return 0;
+}
+
+static int check_take(void)
+{
+    cold(&machine);
+    StockFexitOps ops = machine_ops(&machine);
+    set_targets();
+    StockFexit s = {0};
+    const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+    CHECK(r == NULL);
+
+    unsigned eois = machine.eois;
+    unsigned windows = machine.windows;
+    machine.pending = 1;
+    CHECK(stock_fexit_take(&s) == StockFexitTookTimer);
+    CHECK(machine.eois == eois + 1u);
+    CHECK(machine.windows == windows + 1u);
+
+    eois = machine.eois;
+    windows = machine.windows;
+    CHECK(stock_fexit_take(&s) == StockFexitTookNothing);
+    CHECK(machine.eois == eois);
+    CHECK(machine.windows == windows + 16u);
+
+    machine.pending = 0;
+    machine.inject_spurious = 1;
+    eois = machine.eois;
+    CHECK(stock_fexit_take(&s) == StockFexitTookSpurious);
+    CHECK(machine.eois == eois);
+    machine.inject_spurious = 0;
+
+    CHECK(stock_fexit_took_stop(StockFexitTookTimer) == NULL);
+    CHECK(stock_fexit_took_stop(StockFexitTookSpurious) == NULL);
+    CHECK(stock_fexit_took_stop(StockFexitTookNothing) != NULL);
+    CHECK(strcmp(stock_fexit_took_stop(StockFexitTookNothing), "INTR NOT TAKEN") == 0);
+    CHECK(stock_fexit_took_stop(StockFexitTookStray) != NULL);
+    CHECK(strcmp(stock_fexit_took_stop(StockFexitTookStray), "HOST VECTOR") == 0);
+    CHECK(stock_fexit_took_stop(StockFexitTookNmi) != NULL);
+    CHECK(strcmp(stock_fexit_took_stop(StockFexitTookNmi), "PHYSICAL NMI") == 0);
+    CHECK(stock_fexit_took_stop(StockFexitTookInit) != NULL);
+    CHECK(strcmp(stock_fexit_took_stop(StockFexitTookInit), "PHYSICAL INIT") == 0);
+
+    machine.inject_stray = 1;
+    machine.pending = 1;
+    eois = machine.eois;
+    CHECK(stock_fexit_take(&s) == StockFexitTookStray);
+    CHECK(machine.eois == eois + 1u);
+    machine.inject_stray = 0;
+    machine.pending = 0;
+    return 0;
+}
+
+typedef struct {
+    uint64_t pml4e0, pdpte3;
+    unsigned reads;
+} Tables;
+
+static uint64_t tables(void *ctx, uint64_t table_pa, unsigned index)
+{
+    Tables *t = ctx;
+    ++t->reads;
+    if (table_pa == 0x1000u && index == 0u) return t->pml4e0;
+    if (table_pa == 0x2000u && index == 3u) return t->pdpte3;
+    return 0;
+}
+
+static int check_apic_mode(void)
+{
+    Tables t;
+    t.pml4e0 = 0x2003u;
+    t.pdpte3 = 0xC0000083u;
+    t.reads = 0;
+    int x2 = 0;
+    uint64_t base = 0;
+    const char *r;
+
+    r = stock_fexit_apic_mode(0xFEE00100u, tables, &t, 0x1000u, 0x20u, 0xD00u, UINT64_C(1) << 40, &x2, &base);
+    CHECK(r != NULL);
+    CHECK(strcmp(r, "HOST APIC DISABLED") == 0);
+
+    t.reads = 0;
+    r = stock_fexit_apic_mode(0xFEE00900u, tables, &t, 0x1000u, 0x20u, 0xD00u, UINT64_C(1) << 40, &x2, &base);
+    CHECK(r == NULL);
+    CHECK(x2 == 0);
+    CHECK(base == 0xFEE00000u);
+    CHECK(t.reads > 0u);
+
+    t.reads = 0;
+    r = stock_fexit_apic_mode(0xFEE00D00u, tables, &t, 0x1000u, 0x20u, 0xD00u, UINT64_C(1) << 40, &x2, &base);
+    CHECK(r == NULL);
+    CHECK(x2 == 1);
+    CHECK(t.reads == 0u);
+
+    t.pdpte3 = 0;
+    r = stock_fexit_apic_mode(0xFEE00900u, tables, &t, 0x1000u, 0x20u, 0xD00u, UINT64_C(1) << 40, &x2, &base);
+    CHECK(r != NULL);
+    CHECK(strcmp(r, "HOST APIC UNMAPPED") == 0);
+
+    t.pdpte3 = 0xC0000081u;
+    r = stock_fexit_apic_mode(0xFEE00900u, tables, &t, 0x1000u, 0x20u, 0xD00u, UINT64_C(1) << 40, &x2, &base);
+    CHECK(r != NULL);
+    CHECK(strcmp(r, "HOST APIC UNMAPPED") == 0);
+    return 0;
+}
+
+int main(void)
+{
+    if (check_success()) return 1;
+    if (check_extended()) return 1;
+    if (check_software_disabled()) return 1;
+    if (check_refusals()) return 1;
+    if (check_take()) return 1;
+    if (check_apic_mode()) return 1;
+    printf("stock forced exit setup: PASS\n");
+    return 0;
+}

@@ -562,9 +562,11 @@ if "%SW_smp%"=="1" (
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_STOCK_SMP=1"
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_ap_entry"
 )
+rem Appended: the fixture, probe and smp lines above assign STOCK_EXTRA_ASM.
 if "%SW_forced-exit%"=="1" (
   set "STOCK_TAG=%STOCK_TAG%-forced-exit"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FORCED_EXIT=1"
+  set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_forced_exit"
 )
 exit /b 0
 rem %1 = component, smp or forced-exit, %2 = 0 or 1 as the command line asks for it.
