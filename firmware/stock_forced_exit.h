@@ -495,9 +495,10 @@ static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *
  * halted in that step or behind it, before the next line; behind VMCR comes
  * the rate measurement.
  * What is done to the host's interrupt sources (the 8259 masks, the LVT
- * masks, TPR) is meant for VMware nested SVM and has not been observed there:
- * no image with it had been booted when this was written. Nothing is claimed
- * for a physical machine: what platform firmware leaves armed is not known.
+ * masks, TPR) is meant for VMware nested SVM. Observed there
+ * (journal/trials/283.md): the setup is accepted and no run ended on another
+ * vector; what TPR held back does not show. Nothing is claimed for a physical
+ * machine: what platform firmware leaves armed is not known.
  *
  * @param targets gate targets, StockDlGateTargets of stock_forced_exit.asm.
  * @return NULL, or the stop name: enter no guest then. Either way
@@ -530,7 +531,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     s->installed = 1;
 
     /* The host's interrupt sources, here and in the LVT loop below; put back
-     * by stock_fexit_teardown(). Not yet observed on any machine. */
+     * by stock_fexit_teardown(). Observed on VMware nested SVM only. */
     ops->write(c, StockFexitTpr, StockFexitPriority);
     ops->out8(c, 0x21, 0xff);
     ops->out8(c, 0xa1, 0xff);

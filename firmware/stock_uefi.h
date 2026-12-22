@@ -836,8 +836,8 @@ static StockExitResult stock_handle_ferr(void *context, UINT8 *vmcb, UINT64 fram
  * stay as the exit left them: the guest's timer edge comes from the clock
  * sample the loop has already taken for this exit, and the next
  * stock_event_enter() delivers it. An interrupted delivery was queued again
- * before dispatch. An exit the run goes on from prints nothing; the first
- * ones are kept for stock_fexit_end().
+ * before dispatch. An exit the run goes on from prints nothing here; the
+ * first ones are kept for stock_fexit_lines().
  * Stops by name when nothing, another vector (its number is printed), an NMI
  * or an INIT was taken. */
 static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 frame[14])
