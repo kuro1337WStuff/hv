@@ -92,7 +92,7 @@ static int lock_and_stop(void)
 {
     static const HarnessExit script[3]={{0x72,0,0,2,cpuid0},{0x6e,0,0,2,0},{0x72,0,0,2,cpuid0}};
     CHECK(fresh());
-    vcpu.index=3; board.ports.vcpus=4; /* vCPU 3 of 4: CPUID refuses a number outside the count */
+    vcpu.index=3; board.ports.vcpus=4; board.router.count=4; /* vCPU 3 of 4: CPUID refuses a number outside the count */
     harness_on_entry=free_at_entry; harness_on_ramfb=held_after_exit;
     lock_faults=lock_entries=lock_exits=0;
     const UINT64 reads=harness_clock;

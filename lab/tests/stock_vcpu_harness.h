@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <setjmp.h>
 /* windows.h is not included: its BOOLEAN is not the firmware's. */
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *address, size_t bytes,
                                                    unsigned long type, unsigned long protect);
@@ -86,6 +87,37 @@ static Q35LowRam stock_ram;
 #include "../../firmware/fixed_vmcb.h"
 static void pkg_observe(const char *label, UINT64 value);
 #include "../../firmware/stock_uefi.h"
+
+#if HV_STOCK_SMP >= 2
+/* ---- seams of several processors: what the assembly of value 2 provides ---- */
+/** An NMI message is pending at the processor under test. */
+static int harness_nmi_pending;
+/** Called where the processor under test sleeps, before the pending NMI is taken. */
+static void (*harness_on_sleep)(void);
+void StockAbsorbWindow(volatile int64_t *taken)
+{
+    if (harness_nmi_pending) { harness_nmi_pending=0; (void)_InterlockedIncrement64(taken); }
+}
+void StockSleepWindow(volatile int64_t *taken)
+{
+    if (harness_on_sleep) harness_on_sleep();
+    StockAbsorbWindow(taken);
+}
+/** Where a processor that halts for good ends up: the test's setjmp. */
+static jmp_buf harness_parked;
+__declspec(noreturn) void StockApPark(void) { longjmp(harness_parked,1); }
+__declspec(noreturn) void StockSmpRunAp(UINTN slot) { (void)slot; exit(3); }
+void RunGprGuest(UINTN vmcb_pa, UINT64 frame[14]) { (void)vmcb_pa; (void)frame; }
+void StockApLoadTables(const UINT8 *gdtr, const UINT8 *idtr, UINT16 tss) { (void)gdtr; (void)idtr; (void)tss; }
+void StockApEntry(void) {}
+void StockApFault(void) {}
+void StockNmiGate(void) {}
+volatile long StockNmiBoardStop;
+StockSmpApRow *StockApTable;
+UINT32 StockApCount;
+volatile UINT32 *StockApMarks[256];
+UINT8 StockApEarlyIdtr[10];
+#endif
 
 /* ---- seams: output ---- */
 static char harness_serial[1<<16];

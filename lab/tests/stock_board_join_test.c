@@ -1,0 +1,115 @@
+/* Host check of how a board with several vCPUs is put together
+ * (firmware/stock_board_join.h) and of what the run loop refuses of it.
+ *
+ * Compiled as the image with HV_STOCK_SMP = 2 compiles the firmware, through
+ * stock_vcpu_harness.h. No processor is started and no guest instruction runs.
+ *
+ * Needs the staged build inputs (see the harness). From the checkout root:
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
+ *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
+ *    lab\tests\stock_board_join_test.c
+ */
+#define HV_STOCK_SMP 2
+#include "stock_vcpu_harness.h"
+
+#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+
+static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
+static StockArena *const arena=(StockArena *)arena_bytes;
+static _Alignas(4096) UINT8 first_vmcb[EFI_PAGE_SIZE], second_vmcb[EFI_PAGE_SIZE];
+static _Alignas(4096) StockXstatePair second_banks;
+static UINT64 second_frame[14];
+static StockBoard board;
+static StockBoardSmp smp;
+static StockCpu cpu[2];
+static StockVcpu vcpu[2];
+
+static unsigned char usable[256];
+static int bindable(void *ctx, uint32_t slot) { (void)ctx; return usable[slot]; }
+static uint64_t clock_of(void *ctx) { (void)ctx; return stock_clock_read(); }
+
+/* vCPU numbers have no gaps; slots do. */
+static int numbering(void)
+{
+    memset(usable,0,sizeof usable);
+    usable[2]=usable[4]=1;
+    CHECK(!stock_board_join_number(&smp,5,bindable,0));
+    CHECK(smp.count==3 && smp.slot_of[0]==0 && smp.slot_of[1]==2 && smp.slot_of[2]==4);
+    CHECK(smp.wait.count==3 && smp.wait.vcpu==smp.view && smp.wait.timekeeper==STOCK_VCPU_WAIT_NOBODY);
+    CHECK(smp.world.count==3 && smp.world.vcpu==smp.world_vcpu && smp.world.editor==&smp.editor && smp.world.shoot==&smp.shoot);
+    CHECK(smp.ops.ready==stock_kick_ipi_ready && smp.ops.send==stock_kick_send_nmi);
+    /* No processor beside the first one. */
+    CHECK(!stock_board_join_number(&smp,1,bindable,0) && smp.count==1);
+    CHECK(!stock_board_join_number(&smp,0,bindable,0) && smp.count==1);
+    /* 254 vCPUs fit; one more is refused by name and nothing is written past the table. */
+    memset(usable,1,sizeof usable);
+    CHECK(!stock_board_join_number(&smp,254,bindable,0) && smp.count==254 && smp.slot_of[253]==253);
+    StockVcpu *const marker=(StockVcpu *)(uintptr_t)0x1234;
+    smp.vcpu[0]=marker;
+    const char *stop=stock_board_join_number(&smp,255,bindable,0);
+    CHECK(stop && !strcmp(stop,"ACPI VCPU COUNT") && !smp.count && smp.vcpu[0]==marker);
+    return 0;
+}
+
+/* Two vCPUs as the first processor puts them together: vCPU 1 on slot 2. */
+static int join_two(void)
+{
+    harness_on_entry=0; harness_on_ramfb=0; harness_serial[0]=0;
+    if (harness_arena_cold(first_vmcb,arena)) return 0;
+    memset(usable,0,sizeof usable);
+    usable[2]=1;
+    memset(&smp,0,sizeof smp);
+    if (stock_board_join_number(&smp,3,bindable,0)) return 0;
+    memset(cpu,0xa5,sizeof cpu);
+    stock_cpu_bind_first(&cpu[0],arena,HarnessXstateBytes,harness_xcr0);
+    stock_cpu_bind_first(&cpu[1],arena,HarnessXstateBytes,harness_xcr0);
+    stock_vcpu_cold_first(&vcpu[0],arena);
+    vcpu[0].vmcb=first_vmcb;
+    memset(second_vmcb,0,sizeof second_vmcb);
+    stock_vcpu_cold_waiting(&vcpu[1],second_vmcb,second_frame,&second_banks,1);
+    stock_board_join_vcpu(&smp,0,&vcpu[0],&cpu[0],10,0,clock_of);
+    stock_board_join_vcpu(&smp,1,&vcpu[1],&cpu[1],20,0,clock_of);
+    return !stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,smp.count,smp.record,&cpu[0].clock);
+}
+
+static int tables(void)
+{
+    CHECK(join_two());
+    for (unsigned k=0;k<2;++k) {
+        CHECK(smp.vcpu[k]==&vcpu[k] && smp.cpu[k]==&cpu[k]);
+        CHECK(cpu[k].slot==(k?2u:0u) && !cpu[k].kick.pending && !cpu[k].kick.sent && !cpu[k].kick.taken &&
+              !cpu[k].kick.taken_seen && !cpu[k].kick_blocked);
+        CHECK(vcpu[k].flush_seen==STOCK_SMP_SHOOT_NEVER && !vcpu[k].words.request && !vcpu[k].words.state && !vcpu[k].deadline_ns);
+        CHECK(smp.view[k].words==&vcpu[k].words && smp.view[k].ipi==&smp.record[k] && smp.view[k].events==&vcpu[k].events &&
+              smp.view[k].vmcb==vcpu[k].vmcb && smp.view[k].halted==&vcpu[k].halted && smp.view[k].deadline_ns==&vcpu[k].deadline_ns);
+        CHECK(smp.ipi[k].apic_id==(k?20u:10u) && !smp.ipi[k].mmio && smp.ipi[k].clock==clock_of);
+        CHECK(smp.world_vcpu[k].words==&vcpu[k].words && smp.world_vcpu[k].kick==&cpu[k].kick && smp.world_vcpu[k].ipi==&smp.ipi[k]);
+#if HV_WITH_EXIT_PROFILE
+        CHECK(smp.timeline[k]==&vcpu[k].xprof);
+#endif
+    }
+    CHECK(board.router.count==2 && board.router.vcpu==smp.record);
+    CHECK(!stock_vcpu_ready(&board,&vcpu[0]) && !stock_vcpu_ready(&board,&vcpu[1]));
+    CHECK(smp.record[0].apic==&vcpu[0].apic && smp.record[0].life==StockVcpuStarted);
+    CHECK(smp.record[1].apic==&vcpu[1].apic && smp.record[1].life==StockVcpuWaitSipi);
+
+    /* A vCPU number the board does not have is refused before the router is indexed. */
+    static StockVcpu beyond;
+    beyond=vcpu[1]; beyond.index=2;
+    const char *stop=stock_vcpu_ready(&board,&beyond);
+    CHECK(stop && !strcmp(stop,"VCPU NOT READY"));
+    harness_entries=0;
+    smp.record[2].apic=&beyond.apic; /* bound beyond the count: only the count refuses it */
+    stop=stock_run_vcpu(&board,&cpu[1],&beyond);
+    CHECK(stop && !strcmp(stop,"VCPU NOT READY") && !harness_entries);
+    return 0;
+}
+
+int main(void)
+{
+    CHECK(!numbering());
+    CHECK(!tables());
+    printf("stock board join: PASS (numbering without gaps, 254 and no more, tables of two vCPUs, a number beyond the count refused; %u KiB of tables)\n",
+           (unsigned)(sizeof smp/1024));
+    return 0;
+}

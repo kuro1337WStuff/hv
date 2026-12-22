@@ -56,6 +56,9 @@ static uint64_t stock_elapsed_ns(void *context)
     return stock_clock_elapsed_ns(&board->clock);
 }
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
+#if HV_STOCK_SMP >= 2
+#include "stock_board_join.h"
+#endif
 
 #ifdef HV_OUTER_NVME
 /** The board's block callback (stock_ahci.h: StockDiskRw) over onvme_buf_rw:
@@ -660,10 +663,15 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * call and before stock_run_vcpu(). With HV_DBG_EVENT the call for vCPU 0
  * prints the board's event gates (stock_event_trace_gates).
  * @return NULL, or "EXIT TABLE INCOMPLETE" (a kind without a handler, or a
- *         vector 5 the policy cannot express): enter no guest then. */
+ *         vector 5 the policy cannot express): enter no guest then. In images
+ *         with HV_STOCK_SMP = 2 also "VCPU NOT READY" for a vCPU number the
+ *         router does not have. */
 static const char *stock_vcpu_ready(const StockBoard *board, StockVcpu *v)
 {
     if (!stock_policy_vectors(board->vector5,v->policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
+#if HV_STOCK_SMP >= 2
+    if (v->index>=board->router.count) return "VCPU NOT READY";
+#endif
     stock_event_init(&v->events,board->features);
     StockSmpIpiVcpu *message=&board->router.vcpu[v->index];
     message->apic=&v->apic;
@@ -759,7 +767,11 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
     int held=0;
     /* A router record that stock_vcpu_ready() has not bound holds no local APIC
      * to merge into. */
-    const char *reason=board->router.vcpu[v->index].apic!=&v->apic ? "VCPU NOT READY" : stock_board_take(board,v);
+    const char *reason=
+#if HV_STOCK_SMP >= 2
+        v->index>=board->router.count ? "VCPU NOT READY" :
+#endif
+        board->router.vcpu[v->index].apic!=&v->apic ? "VCPU NOT READY" : stock_board_take(board,v);
     if (!reason) { held=1; reason=stock_vcpu_passes(board,cpu,v,&held); }
     /* An earlier stop keeps its name: a loser never reports its own. */
     if (!stock_board_stop_claim(&board->stop,reason,v->index)) reason=board->stop.reason;

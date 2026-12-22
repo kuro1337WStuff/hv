@@ -288,7 +288,7 @@ int main(void)
     CHECK(harness_poison_kept(arena_a));
 
     /* ---- the fifth run: B is vCPU 1 of 2. ---- */
-    b.index=1; b.apic.id=1; board.ports.vcpus=2;
+    b.index=1; b.apic.id=1; board.ports.vcpus=2; board.router.count=2;
     stop=harness_run(&board,&cpu,&b,fifth,2);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3); /* both exits retired */
     vmcb=b.vmcb;

@@ -31,6 +31,11 @@
 #include "stock_board_lock.h"
 #include "stock_board_stop.h"
 #include "stock_smp_ipi.h"
+#if HV_STOCK_SMP >= 2
+#include "stock_vcpu_words.h"
+#include "stock_kick.h"
+#include "stock_smp_npt.h" /* STOCK_SMP_SHOOT_NEVER */
+#endif
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
 #endif
@@ -140,6 +145,17 @@ typedef struct {
      * INIT (stock_vcpu_start.h). Another processor may read it inside the
      * lock, to decide whether any vCPU can still run. Cold: 0. */
     UINT8 halted;
+#if HV_STOCK_SMP >= 2
+    /** The request word and run state of this vCPU (stock_vcpu_words.h). Cold:
+     * no request, host mode. */
+    StockVcpuWords words;
+    /** Epoch of the nested tables at this vCPU's last flush request
+     * (stock_npt_world.h). stock_board_join_vcpu() makes it "never". */
+    UINT64 flush_seen;
+    /** Timer deadline in board ns this vCPU published while it waits; 0 = none
+     * (stock_vcpu_wait.h). Cold: 0. */
+    UINT64 deadline_ns;
+#endif
 #if HV_WITH_EXIT_PROFILE
     /** Exit-cost timeline of this vCPU (stock_exit_profile.h). Cold: all
      * zero. */
@@ -208,6 +224,11 @@ typedef struct {
      * stock_vcpu_ready() (stock_uefi.h) binds it to the vCPU's local APIC.
      * With one vCPU nothing posts to it. */
     StockSmpIpi router;
+#if HV_STOCK_SMP >= 2
+    /** What the processors of several vCPUs share (stock_board_join.h). Set
+     * before the first entry when the board has more than one vCPU; else NULL. */
+    struct StockBoardSmp *smp;
+#endif
     /** The devices: PCI configuration, fw_cfg cursor, ramfb latch, PIC,
      * I/O APIC, HPET, UART, PM1, AHCI (stock_pei_ports.h). The local APIC
      * is not a board device: it is StockVcpu.apic. */
@@ -280,6 +301,17 @@ typedef struct {
     /** This processor's side of the board clock (stock_clock.h): its latest
      * reading of the source, written by it at every sample. Cold: zero. */
     StockCpuClock clock;
+#if HV_STOCK_SMP >= 2
+    /** Kicks sent to this processor and NMIs it took (stock_kick.h): the one
+     * part of the record other processors write. */
+    StockKick kick;
+    /** This processor's slot (stock_smp.h); the vCPU numbers have no gaps,
+     * the slots do. */
+    UINT32 slot;
+    /** Nonzero once this processor's ICR did not become ready: it sends no
+     * further kick. */
+    UINT8 kick_blocked;
+#endif
 } StockCpu;
 
 /** Bind the record of the first processor (the one that runs the board
