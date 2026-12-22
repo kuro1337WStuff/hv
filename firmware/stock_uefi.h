@@ -132,10 +132,14 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
  *   HV:FEXIT:N=<exit>:RIP=<guest RIP>:D=<armed deadline, board ns>
  *   :LATE=<ns past it>:EARLY=<ns before it>
  * (D, LATE and EARLY are 0 when nothing was armed or the vector taken was
- * not the timer's). Then
+ * not the timer's). Then as many of the exits stock_fexit_same_rip() counted,
+ * which are no errors by themselves:
+ *   HV:FEXIT:SAMERIP=<number>:EVENT=<EVENTINJ>:RIP=<guest RIP>
+ * Then
  *   HV:FEXIT:TOTAL:EXITS=<INTR exits>:ARMS=<initial counts written>
  *   :EARLY=<interrupts before their deadline>:STALE=<with nothing armed>
  *   :MAXLATE=<largest lateness at the clock sample of any exit, ns>
+ *   :SAMERIP=<how many stock_fexit_same_rip() counted>
  * They can come more than once in a run (stock_fexit_snapshot): the last
  * HV:FEXIT:TOTAL is the one that counts. */
 static void stock_fexit_lines(const StockFexit *s)
@@ -145,9 +149,13 @@ static void stock_fexit_lines(const StockFexit *s)
         stock_fexit_kv("HV:FEXIT:N=",i+1); stock_fexit_kv(":RIP=",r->rip); stock_fexit_kv(":D=",r->hit.deadline);
         stock_fexit_kv(":LATE=",r->hit.late); stock_fexit_kv(":EARLY=",r->hit.early); stock_uart("\r\n");
     }
+    for (UINT64 i=0;i<s->samerip && i<StockFexitRecords;++i) {
+        stock_fexit_kv("HV:FEXIT:SAMERIP=",i+1); stock_fexit_kv(":EVENT=",s->same[i].event);
+        stock_fexit_kv(":RIP=",s->same[i].rip); stock_uart("\r\n");
+    }
     stock_fexit_kv("HV:FEXIT:TOTAL:EXITS=",s->exits); stock_fexit_kv(":ARMS=",s->arms);
     stock_fexit_kv(":EARLY=",s->early); stock_fexit_kv(":STALE=",s->stale);
-    stock_fexit_kv(":MAXLATE=",s->maxlate); stock_uart("\r\n");
+    stock_fexit_kv(":MAXLATE=",s->maxlate); stock_fexit_kv(":SAMERIP=",s->samerip); stock_uart("\r\n");
 }
 
 /** The lines of a run that goes on, because its end may never print them: a
@@ -1005,6 +1013,11 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         v->run.rip=FIELD(UINT64,Rip); v->run.cs_base=FIELD(UINT64,Cs+8); v->run.rcx=frame[1];
         if (v->inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; v->inject_vec=0xffffffffu; }
         if (entered==StockEntryFerrFreeze) return "FERR FREEZE";
+#if HV_FORCED_EXIT
+        /* before stock_event_exited() forgets what this entry injected */
+        if (v->run.exitcode==0x60)
+            stock_fexit_same_rip(&cpu->fexit,v->events.submitted,v->events.submitted_rip,FIELD(UINT64,0x88),v->run.rip);
+#endif
         /* The xAPIC model takes over from the processor: TPR from V_TPR,
          * and an offered vector the guest took. An interrupted IDT delivery
          * (EXITINTINFO) is queued for the next entry instead of ending the

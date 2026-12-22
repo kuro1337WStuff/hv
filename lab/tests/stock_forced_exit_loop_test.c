@@ -110,7 +110,7 @@ static int check_start_and_end(void)
     CHECK(!strcmp(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=0000000000001234:D=0000000000000050:"
         "LATE=0000000000000006:EARLY=0000000000000000\r\n"
         "HV:FEXIT:TOTAL:EXITS=0000000000000001:ARMS=0000000000000002:"
-        "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005\r\n"));
+        "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005:SAMERIP=0000000000000000\r\n"));
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);
     harness_serial[0]=0;
     stock_fexit_end(&cpu.fexit); /* not started, or ended: no line */
@@ -326,6 +326,52 @@ static int check_stops(void)
     return 0;
 }
 
+/* An entry that injects an event ends with 60h at the same RIP, with nothing
+ * in EXITINTINFO: the event was dropped, or its handler ran and came back. */
+static void dropped(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.spurious=1; }
+/* The handler changed RCX and returned to the RIP it came from. */
+static void handler_returned(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; frame[1]=0x5000; harness_apic.spurious=1; }
+static void in_handler(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=0x5000; harness_apic.spurious=1; }
+static int check_same_rip(void)
+{
+    static const struct { UINT64 exitcode; void (*prepare)(UINT8 *, UINT64 *); unsigned counted; } rows[]={
+        {0x60,dropped,1}, {0x60,handler_returned,1}, /* counted alike: L1 cannot tell them apart */
+        {0x60,in_handler,0}, {0x60,cut,0}, {0x81,0,0} };
+    for (unsigned i=0;i<5;++i) {
+        /* VMMCALL raises an event into the guest at its RIP */
+        const HarnessExit script[]={ {0x81,0,0,3,0}, {rows[i].exitcode,0,0,3,rows[i].prepare}, {0x60,0,0,0,spurious} };
+        CHECK(!cold());
+        const UINT64 rip=guest_rip();
+        run(script,3);
+        CHECK(harness_entries==4); /* it does not end the run */
+        CHECK(entry[1].eventinj&(1ull<<31));
+        if (!rows[i].counted) continue;
+        CHECK(entry[2].eventinj==0); /* and is not injected again */
+        CHECK(cpu.fexit.samerip==1);
+        CHECK(cpu.fexit.same[0].event==entry[1].eventinj && cpu.fexit.same[0].rip==rip);
+        CHECK((vcpu.run.rcx==0x5000)==(rows[i].prepare==handler_returned));
+    }
+    for (unsigned i=2;i<5;++i) {
+        const HarnessExit script[]={ {0x81,0,0,3,0}, {rows[i].exitcode,0,0,3,rows[i].prepare} };
+        CHECK(!cold());
+        run(script,2);
+        CHECK(cpu.fexit.samerip==0);
+    }
+
+    /* four have a line each, all are counted */
+    HarnessExit many[10];
+    for (unsigned i=0;i<10;++i) many[i]=i&1 ? (HarnessExit){0x60,0,0,0,dropped} : (HarnessExit){0x81,0,0,3,0};
+    CHECK(!cold());
+    harness_serial[0]=0;
+    run(many,10);
+    stock_fexit_end(&cpu.fexit);
+    CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000001:EVENT=0000000080000306:RIP=FFFFF80000001000\r\n"));
+    CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000004:EVENT=0000000080000306:RIP=FFFFF80000001000\r\n"));
+    CHECK(!strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000005:"));
+    CHECK(strstr(harness_serial,":SAMERIP=0000000000000005\r\n"));
+    return 0;
+}
+
 /* A user program's wire session: establish and retire (stock_hypercall.h). */
 static void wire(UINT8 *vmcb, UINT64 *frame, UINT64 data, UINT64 tag)
 {
@@ -408,7 +454,8 @@ static int check_halt(void)
 int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
-        check_eoi_and_lines() || check_cut_delivery() || check_stops() || check_snapshot() || check_halt()) return 1;
+        check_eoi_and_lines() || check_cut_delivery() || check_same_rip() || check_stops() || check_snapshot() ||
+        check_halt()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;

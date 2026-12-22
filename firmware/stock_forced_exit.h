@@ -186,6 +186,12 @@ typedef struct {
     StockFexitHit hit;
 } StockFexitRecord;
 
+/** One INTR exit counted by stock_fexit_same_rip. */
+typedef struct {
+    uint64_t event; /**< the EVENTINJ image of the entry: vector 7:0, type 10:8 */
+    uint64_t rip;   /**< guest RIP of the entry and of the exit */
+} StockFexitSameRip;
+
 /** State of the forced exit on one processor. Cold: all zero, then `ops`. */
 typedef struct {
     const StockFexitOps *ops;
@@ -202,6 +208,10 @@ typedef struct {
      * (stock_fexit_printed), and how often they were. */
     uint64_t print_from, print_to;
     unsigned snapshots;
+    /** INTR exits at the RIP an event was injected at (stock_fexit_same_rip),
+     * and the first min(samerip, StockFexitRecords) of them. */
+    uint64_t samerip;
+    StockFexitSameRip same[StockFexitRecords];
     /** The first INTR exits of the run, min(exits, StockFexitRecords) of
      * them. Kept and not printed at the exit: the guest would wait for the
      * serial port, and that wait would count as lateness. */
@@ -302,6 +312,29 @@ static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexi
         s->first[s->exits].hit = hit;
     }
     ++s->exits;
+}
+
+/** An INTR exit of an entry that injected `event` (EVENTINJ, 0 = none): count
+ * it if the guest is still at the RIP the event was injected at and
+ * EXITINTINFO names no interrupted delivery. This is an observation and not a
+ * loss. The processor takes an injected event before the first guest
+ * instruction and records it in EXITINTINFO while it is being delivered (APM
+ * vol. 2 §15.20, physical p. 1016); V = 0 stands for a delivery that succeeded
+ * (§15.7.3, p. 995), and a handler that has already returned to this RIP looks
+ * the same. An outer hypervisor that dropped the event would look the same
+ * too, and no field tells the two apart, so nothing is stopped or injected
+ * again here.
+ * @param entry_rip   guest RIP the event was injected at.
+ * @param exitintinfo EXITINTINFO of this exit; bit 31 is V.
+ * @param rip         guest RIP of this exit. */
+static inline void stock_fexit_same_rip(StockFexit *s, uint64_t event, uint64_t entry_rip, uint64_t exitintinfo, uint64_t rip)
+{
+    if (!event || rip != entry_rip || (exitintinfo & UINT64_C(0x80000000))) return;
+    if (s->samerip < StockFexitRecords) {
+        s->same[s->samerip].event = event;
+        s->same[s->samerip].rip = rip;
+    }
+    ++s->samerip;
 }
 
 /** Which local APIC L1 runs with, from its APIC_BASE (MSR 1Bh: ABA bits
