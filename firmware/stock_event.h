@@ -580,9 +580,12 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  *  - with RFLAGS.TF set, one #DB is queued (exception, vector 1, no error
  *    code), DR6.BS is set and DR6.B3-B0 are cleared; no other DR6 bit
  *    changes. BD, BS and BT are never cleared by the processor, BLD changes
- *    only for a bus lock, and B3-B0 are written on every breakpoint
- *    condition, none of which can be enabled on this board (§13.1.1.3,
- *    pp. 857-858; Table 13-2, p. 869).
+ *    only for a bus lock, and B3-B0 are updated on every debug breakpoint
+ *    or general-detect condition (§13.1.1.3, pp. 857-858; Table 13-2,
+ *    p. 869). The guest can enable no address breakpoint on this board
+ *    (stock_exit_dr stops a DR7 write with a bit of 7:0 set), so none of
+ *    the four is set here. A DR7 value with GD set is accepted; this
+ *    function does not produce the general-detect condition.
  * TF is the value at the start of the instruction (p. 516): no instruction
  * the board completes writes RFLAGS.
  *
