@@ -2,6 +2,7 @@
  * No host port, guest pointer, or instruction bytes are used. */
 #ifndef HV_STOCK_PORT_EXIT_H
 #define HV_STOCK_PORT_EXIT_H
+#include "stock_event.h"
 #include "stock_fw_cfg_ins.h"
 #include "stock_exit_ioio.h"
 #include "stock_last_call.h"
@@ -14,15 +15,21 @@
  * streams on port 511h (REP INSB to ES:RDI, REP OUTSB from DS:RSI, 64-bit
  * addressing) under their bounded guest translation contract. Returns FALSE
  * for anything else: a malformed or unsupported EXITINFO1, a mode other
- * than plain 64-bit CPL0, an implausible EXITINFO2 or a port the board
- * refuses. A refusal neither retires nor changes RAX and records its name
- * in `last->refusal`; the caller stops.
- * @param last the stopped vCPU's record (stock_last_call.h). */
-static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last)
+ * than 64-bit CPL0 (stock_completing_long_mode), an implausible EXITINFO2 or
+ * a port the board refuses. A refusal neither retires nor changes RAX and
+ * records its name in `last->refusal`; the caller stops. A served access is
+ * completed by stock_event_insn_done(); a REP string with elements left is
+ * not, and leaves RIP, the interrupt shadow and the event queue alone.
+ * @param last   the stopped vCPU's record (stock_last_call.h).
+ * @param events the same vCPU's event state. */
+static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last,
+                               StockEvents *events)
 {
     last->refusal="IOIO PRECONDITION";
-    if (!vmcb || !frame || !board || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||
-        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb)) return FALSE;
+    if (!vmcb || !frame || !board || !events || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||
+        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_completing_long_mode(vmcb)) return FALSE;
+    last->refusal=stock_event_step_refused(events,vmcb);
+    if (last->refusal) return FALSE;
     StockIoio io;
     last->refusal=stock_ioio_decode(FIELD(UINT64,Info1),&io);
     /* A string form refused before the fw_cfg handlers run reports their
@@ -36,9 +43,11 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[1
             last->fw_cfg.stage=1;
             return FALSE;
         }
-        last->refusal="IOIO FW_CFG STREAM";
-        if ((io.in ? stock_fw_cfg_rep_insb(vmcb,board,frame,&last->fw_cfg) : stock_fw_cfg_rep_outsb(vmcb,board,frame,&last->fw_cfg))==StockInsRefused)
+        if ((io.in ? stock_fw_cfg_rep_insb(vmcb,board,frame,&last->fw_cfg,events)
+                   : stock_fw_cfg_rep_outsb(vmcb,board,frame,&last->fw_cfg,events))==StockInsRefused) {
+            last->refusal=last->fw_cfg.stage==StockInsStageStep ? "IOIO REP WITH TF" : "IOIO FW_CFG STREAM";
             return FALSE;
+        }
         last->refusal=0;
         return TRUE;
     }
@@ -53,8 +62,7 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[1
         UINT64 mask=io.bytes==1?0xffull:io.bytes==2?0xffffull:0xffffffffull;
         FIELD(UINT64,Rax)=(io.bytes==4?0:ax&~mask)|(value&mask);
     }
-    FIELD(UINT64,Rip)=next;
-    last->refusal=0;
-    return TRUE;
+    last->refusal=stock_event_insn_done(events,vmcb,next);
+    return !last->refusal;
 }
 #endif

@@ -1,10 +1,13 @@
 /** @file Emulate the pinned PEI stores that cannot execute on their R+X page.
  * No NPT permission changes and no TLB flush are requested. Only exact pinned
  * instruction bytes, image text hashes, identity translations and one-shot
- * hit budgets can retire a store. */
+ * hit budgets can retire a store. A retired store is completed by
+ * stock_event_insn_done() on the stopped vCPU's event state; a refusal
+ * touches neither that state nor the VMCB. */
 #ifndef HV_STOCK_PE_STORE_H
 #define HV_STOCK_PE_STORE_H
 #include "stock_shadow_capture.h"
+#include "stock_event.h"
 #include "stock_gpr.h"
 #include "stock_pe_store_state.h"
 static const UINT8 stock_pe_store_s3_hash[32] = {
@@ -21,16 +24,16 @@ static BOOLEAN stock_pe_store_hash(const UINT8 *p, unsigned len, const UINT8 pin
  for (unsigned i=0;i<32;++i) if (h[i]!=pin[i]) return FALSE;
  return TRUE;
 }
-static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, UINT64 frame[14])
+static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, UINT64 frame[14], StockEvents *events)
 {
  HV_LOG_NPT( stock_uart("HV:PS:RAW="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info2)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart("\r\n"); );
- if (!vmcb || !frame) return FALSE;
+ if (!vmcb || !frame || !events) return FALSE;
  UINT64 npi=FIELD(UINT64,Info1);
  if (FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
      (npi&~6ull)!=((1ull<<32)|1) || !(npi&2) || !w01_table(vmcb,StockShadowInfo)[0]) {
   HV_LOG_NPT( stock_uart("HV:PS:TOP="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT32,0x88)); stock_uart("\r\n"); ); return FALSE;
  }
- if (!stock_plain_long_mode(vmcb)) { HV_LOG_NPT( stock_uart("HV:PS:PL\r\n"); ); return FALSE; }
+ if (!stock_completing_long_mode(vmcb) || stock_event_step_refused(events,vmcb)) { HV_LOG_NPT( stock_uart("HV:PS:PL\r\n"); ); return FALSE; }
  if (!stock_npt_owned(vmcb,FALSE)) { HV_LOG_NPT( stock_uart("HV:PS:NPT\r\n"); ); return FALSE; }
  int r[4]; __cpuid(r,0x40000000);
  if (r[1]!=0x61774d56 || r[2]!=0x4d566572 || r[3]!=0x65726177) { HV_LOG_NPT( stock_uart("HV:PS:G2\r\n"); ); return FALSE; }
@@ -91,8 +94,7 @@ static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, UINT64 frame[14])
   *(volatile UINT64 *)(UINTN)dst_pa=value;
   stock_data_commit(&walk,TRUE);
   info[40+si]=hits+1;
-  FIELD(UINT64,Rip)=rip+s->len;
-  return TRUE;
+  return !stock_event_insn_done(events,vmcb,rip+s->len);
  }
  return FALSE;
 }

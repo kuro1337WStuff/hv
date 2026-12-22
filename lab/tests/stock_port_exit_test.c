@@ -28,6 +28,7 @@ extern UINT64 __readmsr(unsigned int);
 static Q35LowRam stock_ram;
 #include "../../firmware/stock_port_exit.h"
 static StockPortLast vport; /* the one vCPU's port last-call record (StockVcpu.port) */
+static StockEvents ev;      /* the one vCPU's event state (StockVcpu.events) */
 /* Board diagnostics sinks declared by stock_pei_ports.h under HV_STOCK_UEFI. */
 static void stock_uart(const char *s) { (void)s; }
 static void stock_uart_hex(UINT64 v) { (void)v; }
@@ -57,7 +58,7 @@ static int refused(UINT64 info, const char *why)
     UINT8 save[EFI_PAGE_SIZE]; UINT64 regs[14];
     stopped(info);
     memcpy(save,page,sizeof(save)); memcpy(regs,frame,sizeof(regs));
-    BOOLEAN ok=stock_port_exit(vmcb,&board,frame,&vport);
+    BOOLEAN ok=stock_port_exit(vmcb,&board,frame,&vport,&ev);
     if (ok || !vport.refusal || strcmp(vport.refusal,why)) {
         fprintf(stderr,"info %llx: %s, reason %s, want %s\n",(unsigned long long)info,ok?"served":"refused",
                 vport.refusal?vport.refusal:"(none)",why);
@@ -69,7 +70,7 @@ static int refused(UINT64 info, const char *why)
 /* A served access retires to EXITINFO2 and clears the refusal name. */
 static int served(void)
 {
-    if (!stock_port_exit(vmcb,&board,frame,&vport)) { fprintf(stderr,"refused: %s\n",vport.refusal?vport.refusal:"(none)"); return 0; }
+    if (!stock_port_exit(vmcb,&board,frame,&vport,&ev)) { fprintf(stderr,"refused: %s\n",vport.refusal?vport.refusal:"(none)"); return 0; }
     return !vport.refusal && FIELD(UINT64,Rip)==0x800002;
 }
 
@@ -114,20 +115,20 @@ int main(void)
     CHECK(refused(UINT64_C(0x05110e1c),"IOIO FW_CFG STREAM"));
     /* EXITINFO2 must be 1..15 bytes past RIP and canonical. */
     stopped(PORT(0x21)|Sz8|A64); FIELD(UINT64,Info2)=0x800000;
-    CHECK(!stock_port_exit(vmcb,&board,frame,&vport) && !strcmp(vport.refusal,"IOIO NEXT RIP") && FIELD(UINT64,Rip)==0x800000);
+    CHECK(!stock_port_exit(vmcb,&board,frame,&vport,&ev) && !strcmp(vport.refusal,"IOIO NEXT RIP") && FIELD(UINT64,Rip)==0x800000);
     stopped(PORT(0x21)|Sz8|A64); FIELD(UINT64,Info2)=0x800010;
-    CHECK(!stock_port_exit(vmcb,&board,frame,&vport) && !strcmp(vport.refusal,"IOIO NEXT RIP"));
+    CHECK(!stock_port_exit(vmcb,&board,frame,&vport,&ev) && !strcmp(vport.refusal,"IOIO NEXT RIP"));
     stopped(PORT(0x21)|Sz8|A64); FIELD(UINT64,Rip)=UINT64_C(0x00007fffffffffff); FIELD(UINT64,Info2)=UINT64_C(0x0000800000000001);
-    CHECK(!stock_port_exit(vmcb,&board,frame,&vport) && !strcmp(vport.refusal,"IOIO NEXT RIP"));
+    CHECK(!stock_port_exit(vmcb,&board,frame,&vport,&ev) && !strcmp(vport.refusal,"IOIO NEXT RIP"));
     /* Mode, pending delivery and wrong exit code are preconditions. */
     stopped(PORT(0x21)|Sz8|A64); FIELD(UINT8,0x4cb)=3;
-    CHECK(!stock_port_exit(vmcb,&board,frame,&vport) && !strcmp(vport.refusal,"IOIO PRECONDITION"));
+    CHECK(!stock_port_exit(vmcb,&board,frame,&vport,&ev) && !strcmp(vport.refusal,"IOIO PRECONDITION"));
     stopped(PORT(0x21)|Sz8|A64); FIELD(UINT16,Cs+2)=0xc9b;
-    CHECK(!stock_port_exit(vmcb,&board,frame,&vport) && !strcmp(vport.refusal,"IOIO PRECONDITION"));
+    CHECK(!stock_port_exit(vmcb,&board,frame,&vport,&ev) && !strcmp(vport.refusal,"IOIO PRECONDITION"));
     stopped(PORT(0x21)|Sz8|A64); FIELD(UINT32,0x88)=1u<<31;
-    CHECK(!stock_port_exit(vmcb,&board,frame,&vport) && !strcmp(vport.refusal,"IOIO PRECONDITION"));
+    CHECK(!stock_port_exit(vmcb,&board,frame,&vport,&ev) && !strcmp(vport.refusal,"IOIO PRECONDITION"));
     stopped(PORT(0x21)|Sz8|A64); FIELD(UINT64,ExitCode)=0x7c;
-    CHECK(!stock_port_exit(vmcb,&board,frame,&vport) && !strcmp(vport.refusal,"IOIO PRECONDITION"));
+    CHECK(!stock_port_exit(vmcb,&board,frame,&vport,&ev) && !strcmp(vport.refusal,"IOIO PRECONDITION"));
     puts("stock port exit: PASS (scalar IN/OUT via EXITINFO2; malformed and unsupported forms refused by name, unchanged)");
     return 0;
 }

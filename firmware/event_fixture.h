@@ -54,6 +54,10 @@
  *    the board injects (a processor without RDPRU or MONITORX raises it by
  *    itself), and CPUID leaf 20000000h must return four zeros and go on.
  *    All at CPL 0; event_guest.asm part 7 says why that is enough.
+ *  - Instructions the board completes (stock_event_insn_done): CPUID, an
+ *    intercepted RDTSC and an emulated port IN with RFLAGS.TF set must each
+ *    give one #DB after the instruction with DR6.BS, and CPUID in the shadow
+ *    of a MOV SS must answer from the leaf table (event_guest.asm part 8).
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched

@@ -5,6 +5,7 @@
 #define HV_STOCK_MMIO_EXIT_H
 #include "hv_config.h"
 #include "stock_data_walk.h"
+#include "stock_event.h"
 #include "stock_gpr.h"
 #include "stock_last_call.h"
 
@@ -25,15 +26,16 @@
  *
  * The access is retired inside this one call or not at all: nothing is
  * carried to a later exit. `last` describes this call only and is reset at
- * its start.
+ * its start. A retired access is completed by stock_event_insn_done() on
+ * `events`, the stopped vCPU's event state.
  */
 static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, StockXapic *apic, UINT64 frame[14], UINT32 svm_features,
-                                   StockMmioLast *last)
+                                   StockMmioLast *last, StockEvents *events)
 {
     last->stage=0; last->va=0; last->wgpa=0;
-    if (!vmcb || !frame || !b || b->ram!=&stock_ram || !stock_ram.backing_pa ||
+    if (!vmcb || !frame || !b || !events || b->ram!=&stock_ram || !stock_ram.backing_pa ||
         !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
-        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb) ||
+        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_completing_long_mode(vmcb) || stock_event_step_refused(events,vmcb) ||
         FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info1), gpa=FIELD(UINT64,Info2);
     last->stage=1; last->va=0; last->wgpa=0;
@@ -175,7 +177,6 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, StockXapic *ap
         if (extend || bytes==4) *reg=value; /* destination r32 clears high half */
         else *reg=(*reg&~(UINT64)mask)|value; /* r8/r16 preserve upper bits */
     }
-    FIELD(UINT64,Rip)=next;
-    return TRUE;
+    return !stock_event_insn_done(events,vmcb,next);
 }
 #endif
