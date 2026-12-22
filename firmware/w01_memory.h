@@ -46,6 +46,11 @@ enum { W01Page=4096, W01RamGpa=0x800000, W01RamPages=0x20,
        StandaloneGuestPages=W01Flash+(W01VarsBytes+W01CodeBytes)/W01Page };
 _Static_assert(W01CodeBytes+W01VarsBytes==0x400000 && EFI_PAGE_SIZE==W01Page,
                "split flash geometry");
+static BOOLEAN stock_canonical48(UINT64 va)
+{
+    return va>>47==0 || va>>47==0x1ffffu;
+}
+
 /** The control arena: the StandaloneGuestPages 4 KiB pages of the L1
  * reservation that hold the tables, maps and images numbered by fixed_vmcb.h
  * and the enumeration above. A pointer to it is its page-aligned base and

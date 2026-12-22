@@ -8,11 +8,6 @@
 
 typedef struct { UINT64 *entries[4]; unsigned depth; UINT64 gpa; } StockDataWalk;
 
-static BOOLEAN stock_canonical48(UINT64 va)
-{
-    return va>>47==0 || va>>47==0x1ffffu;
-}
-
 /** Restrictive data-access profile: flat 64-bit CPL0, no debug, shadow,
  * LA57, SMAP, protection keys or CET. No exception injection on refusal. */
 static BOOLEAN stock_long_mode_profile_cpl(UINT8 *vmcb, UINT32 refused_flags, BOOLEAN allow_user)
