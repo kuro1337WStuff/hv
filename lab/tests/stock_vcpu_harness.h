@@ -47,9 +47,11 @@ enum { HARNESS_MEM_COMMIT=0x1000, HARNESS_MEM_RESERVE=0x2000, HARNESS_PAGE_NOACC
 /* ---- seams: the host processor as the firmware reads it ---- */
 static UINT64 harness_clock=1000000; /* reference counter 40000020h, 100 ns ticks; advances by 7 per read */
 static UINT64 harness_cr0=0x80050033ull, harness_cr4=(1u<<5)|(1u<<9)|(1u<<18), harness_xcr0=7;
+static UINT64 harness_apic_base; /* MSR 1Bh; 0 unless a test sets it */
 static UINT64 harness_msr(unsigned index)
 {
     if (index==0x40000020u) return harness_clock+=7;
+    if (index==0x1bu) return harness_apic_base;
     return index==0xc0000080u ? 0x1d01 : 0; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
 }
 #define __readmsr(index) harness_msr((unsigned)(index))

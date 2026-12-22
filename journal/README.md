@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[282 · Boots of two fixes for what a guest program can do with `CPUID`](trials/282.md) — drafts #485 at `c1a5e0e` and #486 at `36045bc`.** Sixteen declared boots, six of them Windows, end as declared; the host was not kept as quiet as declared during several of the Windows boots. A single-stepped `CPUID`, `RDTSC` and `IN` each give one `#DB`, a `CPUID` after `MOV SS` completes, and leaf `80000001h` `EDX` repeats the nine flags it lacked. The two boards without the fixes fail by name. Not shown: that Windows ran one of the changed paths.
+
+**[281 · Boots of the TSC offset probe](trials/281.md) — draft #483 at `b4825ec`.** Twelve declared boots, two rounds of six, end as declared: on the bench a cleared RDTSC intercept is honoured, the TSC offset is applied and the four processors' readings agree. The guest's timer handler did not run in a loop without exits. Not shown: a TSC ratio of exactly 1, `RDTSCP` and MSR 10h.
+
 **[280 · Boots of the separate control-arena and VMCB pointers](trials/280.md) — draft #480 at `adf5ab5`.** Sixteen declared boots end as declared: the four fixture images agree with `main` and four Windows boots reach the receipt. No booted image has a VMCB outside the arena.
 
 **[279 · Instructions the virtual CPU does not offer](trials/279.md) — draft #478 at `20038a7`.** Twelve declared boots end as declared; a program at CPL 3 gets `#UD` and zero answers. The restore stage failed once and passed in its declared repeat. The boots show the new handlers for `RSM` and `CPUID` only; in the nested guest `RDPRU`, `MONITORX` and `MWAITX` raise `#UD` without an exit for the instruction.

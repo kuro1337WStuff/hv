@@ -426,6 +426,14 @@ rem                   measure: the first disk command issued after the board
 rem                   starts is never handed to the device (HV_FAULT_DISK=1),
 rem                   so after 60 s the image must print HV:NVME:LOST and stop
 rem                   with DISK TIMEOUT.
+rem   tsc-probe, tsc-probe-negative
+rem                   a fixture image, not a board to run an operating system
+rem                   on: the one vCPU starts in tsc_probe_guest.asm, which
+rem                   reads the TSC with the RDTSC intercept clear and waits
+rem                   for its timer in three kinds of loop (HV_TSC_PROBE=1|2,
+rem                   stock_tsc_probe.h). With smp it also measures every
+rem                   processor's TSC against the first's. The negative must
+rem                   fail by name. Not with a fixture guest or a fault word.
 rem smp is per-processor bring-up (stock_smp.h, HV_STOCK_SMP=1), not an output
 rem component; environment HV_STOCK_SMP=1 is +smp. A fixture guest is written
 rem for one processor: the combination is refused. The clock fault counts the
@@ -442,12 +450,13 @@ rem   -NAME-on / -NAME-off             each component that differs from that
 rem                                    name's defaults, in the order above
 rem   -event-fixture[-negative|-sti]   the fixture
 rem   -clock-fault | -disk-lost        the clock or the disk fault
+rem   -tsc-probe[-negative]            the TSC probe
 rem   -smp1                            per-processor bring-up
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
 rem objects in build\stock-uefi-<tag>\. The image prints the same switches at
 rem boot as its HV:CFG line.
 rem Sets STOCK_MODE, STOCK_TAG, STOCK_FLAGS, STOCK_FIXTURE, STOCK_FAULT,
-rem STOCK_EXTRA_ASM, SW_profile and OPT. Exit code 1 with a message on a
+rem STOCK_PROBE, STOCK_EXTRA_ASM, SW_profile and OPT. Exit code 1 with a message on a
 rem refused command.
 :stock_config
 if /i "%~2"=="debug" set "STOCK_MODE=debug"
@@ -458,6 +467,8 @@ set "STOCK_COMPONENTS=npt event cpu fwcfg disk boot counters profile"
 for %%c in (%STOCK_COMPONENTS% smp) do set "SW_%%c="
 set "STOCK_FIXTURE_MODE="
 set "STOCK_FAULT="
+set "STOCK_PROBE="
+set "STOCK_PROBE_MODE="
 :stock_word
 if "%3"=="" goto :stock_resolve
 if "%~3"=="" (echo Unexpected empty stock firmware build argument. & exit /b 1)
@@ -469,6 +480,10 @@ if /i "%WORD%"=="event-fixture" set "FIXTURE_MODE=1"
 if /i "%WORD%"=="event-fixture-negative" set "FIXTURE_MODE=2"
 if /i "%WORD%"=="event-fixture-sti" set "FIXTURE_MODE=3"
 if defined FIXTURE_MODE goto :stock_fixture
+set "PROBE_MODE="
+if /i "%WORD%"=="tsc-probe" set "PROBE_MODE=1"
+if /i "%WORD%"=="tsc-probe-negative" set "PROBE_MODE=2"
+if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
 if /i "%WORD%"=="disk-lost" set "FAULT=disk-lost"
@@ -490,6 +505,11 @@ goto :stock_word
 if defined STOCK_FAULT (echo Unexpected stock firmware build argument: a second fault word, %WORD% & exit /b 1)
 set "STOCK_FAULT=%FAULT%"
 goto :stock_word
+:stock_probe
+if defined STOCK_PROBE (echo Unexpected stock firmware build argument: a second probe word, %WORD% & exit /b 1)
+set "STOCK_PROBE=%WORD%"
+set "STOCK_PROBE_MODE=%PROBE_MODE%"
+goto :stock_word
 :stock_resolve
 if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" (echo HV_STOCK_SMP must be unset, 0 or 1. & exit /b 1)
 if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
@@ -499,6 +519,8 @@ set "FAULT_NAME=clock"
 if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
 if defined STOCK_FAULT if defined STOCK_FIXTURE (echo The %FAULT_NAME% fault is not built with a fixture guest. & exit /b 1)
 if defined STOCK_FAULT if "%SW_smp%"=="1" (echo The %FAULT_NAME% fault is not built with per-processor bring-up. & exit /b 1)
+if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The TSC probe is not built with a fixture guest. & exit /b 1)
+if defined STOCK_PROBE if defined STOCK_FAULT (echo The TSC probe is not built with a fault word. & exit /b 1)
 set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"
 if "%STOCK_DEBUG%"=="0" set "OPT=/O2"
@@ -526,10 +548,15 @@ if "%STOCK_FAULT%"=="disk-lost" (
   set "STOCK_TAG=%STOCK_TAG%-disk-lost"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_DISK=1"
 )
+if defined STOCK_PROBE (
+  set "STOCK_TAG=%STOCK_TAG%-%STOCK_PROBE%"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_TSC_PROBE=%STOCK_PROBE_MODE%"
+  set "STOCK_EXTRA_ASM= tsc_probe_guest"
+)
 if "%SW_smp%"=="1" (
   set "STOCK_TAG=%STOCK_TAG%-smp1"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_STOCK_SMP=1"
-  set "STOCK_EXTRA_ASM= stock_ap_entry"
+  set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_ap_entry"
 )
 exit /b 0
 rem %1 = component or smp, %2 = 0 or 1 as the command line asks for it.

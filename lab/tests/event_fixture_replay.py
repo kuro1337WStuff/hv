@@ -38,7 +38,12 @@ runs here. A small model stands in for the stock board:
 - RSM, RDPRU, MONITORX and MWAITX as a #UD through vector 6 at the
   instruction, which is what the board injects, and CPUID as the board
   answers a leaf outside its policy: zero in all four registers. No other
-  CPUID leaf is modelled.
+  CPUID leaf is modelled here; see the next item;
+- CPUID leaves 1 and 80000001h: EDX from the board's leaf table, the other
+  registers zero;
+- the instructions the board completes: CPUID leaf 0 from the leaf table,
+  RDTSC and IN AL,DX from COM1's line status register, each followed by the
+  single-step trap through vector 1 with DR6.BS set when RFLAGS.TF is set.
 
 It checks the guest's logic: its serial lines, that every case of part 2 and
 the second INT1 really start their delivery on a page they may not write and
@@ -54,8 +59,12 @@ bit, and when the model lets CR8 and the xAPIC TPR disagree, keeps the
 sub-class across a MOV to CR8, shows a masked vector in service, takes it
 while it is masked, or takes it late, twice or never once CR8 is lowered,
 and when the model drops the #UD of an instruction the CPU does not offer,
-delivers it twice or with the address after the instruction, or leaves a
-CPUID register or an upper half unwritten.
+delivers it twice or with the address after the instruction, leaves a CPUID
+register or an upper half unwritten, omits a shared flag from the extended
+EDX or adds one to it that leaf 1 lacks, completes an instruction without
+its single-step trap (so that the trap comes one instruction late, or
+never), delivers that trap twice or without DR6.BS, or answers CPUID leaf 0
+wrongly.
 It cannot show what a processor or an outer hypervisor reports in
 EXITINTINFO, which RIP it saves, what DR6 holds, whether a MOV CR8 exits or
 when a virtual interrupt is taken; that is what the fixture image is booted
@@ -88,6 +97,10 @@ MOV_RAX_CR8 = b'\x44\x0f\x20\xc0'
 TIMER_READS = 3               # IRR reads after which a started one-shot has expired
 ABSENT = {'rsm': b'\x0f\xaa', 'rdpru': b'\x0f\x01\xfd', 'monitorx': b'\x0f\x01\xfa', 'mwaitx': b'\x0f\x01\xfb'}
 LEAF_OUTSIDE = 0x20000000     # event_guest.asm EF_LEAF_OUTSIDE
+LEAF_EDX = {1: 0x0789F3FD, 0x80000001: 0x2191FBFD}  # stock_exit_cpuid.h
+SHARED_EDX = 0x0183F3FF       # event_guest.asm EF_EDX_SHARED
+LEAF0 = {'eax': 6, 'ebx': 0x68747541, 'ecx': 0x444D4163, 'edx': 0x69746E65}  # stock_exit_cpuid.h
+LSR_EMPTY = 0x60              # COM1 line status: transmitter empty
 CPUID_REGS = {'eax': x.UC_X86_REG_RAX, 'ebx': x.UC_X86_REG_RBX, 'ecx': x.UC_X86_REG_RCX, 'edx': x.UC_X86_REG_RDX}
 STATE = ('cr0', 'cr3', 'cr4', 'efer', 'rip', 'rsp', 'rflags', 'gdt_base', 'idt_base',
          'gdt_limit', 'idt_limit', 'rbx', 'rcx', 'rsi', 'rdi', 'tr_base', 'tr_limit')
@@ -125,7 +138,13 @@ class Board:
     (retired without the #UD), 'ud-twice:<name>' (delivered again when the
     handler returns), 'ud-past:<name>' (the frame holds the address after
     the instruction). CPUID: 'cpuid-keeps:<register>' (the register is not
-    written), 'cpuid-low' (only the low halves are cleared)."""
+    written), 'cpuid-low' (only the low halves are cleared), 'ext-edx-lacks:<bit>'
+    and 'ext-edx-adds:<bit>' (leaf 80000001h answers EDX without or with that
+    bit), 'leaf0-wrong' (leaf 0
+    answers 7). Completed instructions, <name> one of 'cpuid', 'rdtsc', 'in':
+    'trap-late:<name>' (no trap from the board, so the processor's own comes
+    after the next instruction), 'trap-never:<name>' (TF is dropped),
+    'trap-twice:<name>', 'trap-nobs:<name>' (DR6.BS clear)."""
 
     def __init__(self, image, mode=1, faults=()):
         data = Path(image).read_bytes()
@@ -277,8 +296,8 @@ class Board:
             m.emu_stop()
             return
         code = bytes(m.mem_read(address, min(size, 4)))
-        if code[:2] in (b'\x0f\x32', b'\x0f\x30', b'\x0f\xa2') or code in (MOV_CR8_RAX, MOV_RAX_CR8) or \
-                code[:3] in (MOV_RAX_DR6, MOV_DR6_RAX) or code[:1] == b'\xf1' or \
+        if code[:2] in (b'\x0f\x32', b'\x0f\x30', b'\x0f\xa2', b'\x0f\x31') or code in (MOV_CR8_RAX, MOV_RAX_CR8) or \
+                code[:3] in (MOV_RAX_DR6, MOV_DR6_RAX) or code[:1] in (b'\xf1', b'\xec') or \
                 any(code.startswith(v) for v in ABSENT.values()) or \
                 (code[:1] == b'\xf4' and 'timer-at-hlt' in self.faults and self.timer_vector() is not None):
             self.pending = ('insn', code)
@@ -370,6 +389,12 @@ class Board:
         rip = self.reg(x.UC_X86_REG_RIP)
         pending, self.pending = self.pending, None
         if pending is None:
+            # With TF already set when emu_start began, Unicorn returns after
+            # one instruction and reports nothing: that is the processor's own
+            # single-step trap.
+            if self.reg(x.UC_X86_REG_EFLAGS) & 0x100:
+                self.single_step(rip)
+                return True
             if bytes(m.mem_read(rip - 1, 1)) != b'\xf4':
                 raise Stop('emulation ended at %x' % rip)
             vector = self.timer_vector()             # HLT retired
@@ -411,11 +436,7 @@ class Board:
             elif number == 6 and bytes(m.mem_read(rip, 2)) == b'\x0f\x0b':
                 self.deliver(6, 'exception', rip)   # fault: rip is the UD2
             elif number == 1 and self.reg(x.UC_X86_REG_EFLAGS) & 0x100:
-                # Single step: rip is past the stepped instruction.
-                self.dr6 |= 0x4001 if 'step-b0' in self.faults else 0x4000
-                if 'lose:1' in self.faults:
-                    self.reg(x.UC_X86_REG_EFLAGS, self.reg(x.UC_X86_REG_EFLAGS) & ~0x100)
-                self.deliver(1, 'exception', rip - 1 if 'step-early' in self.faults else rip)
+                self.single_step(rip)
             else:
                 raise Stop('exception %x at %x' % (number, rip))
             return True
@@ -432,13 +453,36 @@ class Board:
             return True
         if code[:2] == b'\x0f\xa2':                 # CPUID
             leaf = self.reg(x.UC_X86_REG_RAX) & 0xFFFFFFFF
+            if leaf in LEAF_EDX:
+                edx = LEAF_EDX[leaf]
+                for bit in range(32):
+                    if leaf == 0x80000001 and 'ext-edx-lacks:%d' % bit in self.faults:
+                        edx &= ~(1 << bit)
+                    if leaf == 0x80000001 and 'ext-edx-adds:%d' % bit in self.faults:
+                        edx |= 1 << bit
+                for register in CPUID_REGS.values():
+                    self.reg(register, 0)
+                self.reg(x.UC_X86_REG_RDX, edx)
+                return self.completed('cpuid', rip + 2)
+            if leaf == 0:
+                for name, register in CPUID_REGS.items():
+                    self.reg(register, 7 if name == 'eax' and 'leaf0-wrong' in self.faults else LEAF0[name])
+                return self.completed('cpuid', rip + 2)
             if leaf != LEAF_OUTSIDE:
                 raise Stop('CPUID leaf %x' % leaf)
             for name, register in CPUID_REGS.items():
                 if 'cpuid-keeps:' + name not in self.faults:
                     self.reg(register, self.reg(register) & ~0xFFFFFFFF if 'cpuid-low' in self.faults else 0)
-            self.reg(x.UC_X86_REG_RIP, rip + 2)
-            return True
+            return self.completed('cpuid', rip + 2)
+        if code[:2] == b'\x0f\x31':                 # RDTSC
+            self.reg(x.UC_X86_REG_RAX, 0x1234)
+            self.reg(x.UC_X86_REG_RDX, 0)
+            return self.completed('rdtsc', rip + 2)
+        if code[:1] == b'\xec':                     # IN AL,DX
+            if self.reg(x.UC_X86_REG_RDX) & 0xFFFF != 0x3FD:
+                raise Stop('IOIO REFUSED %x' % (self.reg(x.UC_X86_REG_RDX) & 0xFFFF))
+            self.reg(x.UC_X86_REG_RAX, self.reg(x.UC_X86_REG_RAX) & ~0xFF | LSR_EMPTY)
+            return self.completed('in', rip + 1)
         if code[:1] == b'\xf4':                     # defect: vector taken at the HLT, inside the STI shadow
             self.deliver(self.timer_vector(), 'intr', rip)
             return True
@@ -496,6 +540,34 @@ class Board:
             if 'msr-changes' in self.faults:
                 self.apic_base ^= 0x100
         self.reg(x.UC_X86_REG_RIP, rip + 2)
+        return True
+
+    def single_step(self, rip):
+        """The single-step trap after an instruction the processor executed
+        itself: `rip` is past it. 'lose:1' loses the delivery and ends the
+        stepping."""
+        self.dr6 |= 0x4001 if 'step-b0' in self.faults else 0x4000
+        if 'lose:1' in self.faults:
+            self.reg(x.UC_X86_REG_EFLAGS, self.reg(x.UC_X86_REG_EFLAGS) & ~0x100)
+        self.deliver(1, 'exception', rip - 1 if 'step-early' in self.faults else rip)
+
+    def completed(self, name, after):
+        """The board completes an intercepted or emulated instruction: RIP
+        moves to `after`, and with RFLAGS.TF set the single-step trap follows
+        at once (stock_event_insn_done)."""
+        self.reg(x.UC_X86_REG_RIP, after)
+        flags = self.reg(x.UC_X86_REG_EFLAGS)
+        if not flags & 0x100 or 'trap-late:' + name in self.faults:
+            return True
+        if 'trap-never:' + name in self.faults:
+            self.reg(x.UC_X86_REG_EFLAGS, flags & ~0x100)
+            return True
+        self.dr6 |= 0 if 'trap-nobs:' + name in self.faults else 0x4000
+        if 'lose:1' in self.faults:
+            self.reg(x.UC_X86_REG_EFLAGS, flags & ~0x100)
+        self.deliver(1, 'exception', after)
+        if 'trap-twice:' + name in self.faults:
+            self.again = (after, 1, 'exception')
         return True
 
     def run(self, steps=4000):
@@ -575,7 +647,23 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MONITORX',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MWAITX',
             'EVENT:FIXTURE:CPUID:OK:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (0, 0, 0, 0),
+            'EVENT:FIXTURE:EDX:OK:EDX1=000000000789F3FD:EDX81=000000002191FBFD',
+            lines[32],
+            'EVENT:FIXTURE:DR6:OK:CASE=STEP-CPUID:DR6=00000000FFFF4FF0',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP-CPUID',
+            'EVENT:FIXTURE:DR6:OK:CASE=STEP-RDTSC:DR6=00000000FFFF4FF0',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP-RDTSC',
+            'EVENT:FIXTURE:SSCPUID:OK:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
+                6, 0x68747541, 0x444D4163, 0x69746E65),
+            'EVENT:FIXTURE:DR6:OK:CASE=STEP-IN:DR6=00000000FFFF4FF0',
+            'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP-IN',
             'EVENT:FIXTURE:PASS', ''])
+        self.assertTrue(lines[32].startswith('EVENT:FIXTURE:SITES:STEP-CPUID='))
+        done = hexes(lines[32])
+        for name, insn in (('STEP-CPUID', b'\x0f\xa2'), ('STEP-RDTSC', b'\x0f\x31\x90'),
+                           ('SS-CPUID', b'\x0f\xa2'), ('STEP-IN', b'\xec\x90')):
+            self.assertEqual(bytes(b.m.mem_read(done[name], len(insn))), insn, name)
+        self.assertEqual(bytes(b.m.mem_read(done['SS-CPUID'] - 2, 2)), b'\x8e\xd1')  # MOV SS,CX
         for name, insn in ABSENT.items():
             self.assertEqual(bytes(b.m.mem_read(absent[name.upper()], len(insn))), insn)
         # The unmapped address is the 2 MiB boundary above the code and the
@@ -599,7 +687,7 @@ class EventFixtureReplay(unittest.TestCase):
             ('exception', 1, icebp['ICEBP-NPF'] + 1, trap + 5 * PAGE),
             ('intr', 0x42, lower['TPR-NPF'] + len(MOV_CR8_RAX), trap + 8 * PAGE),
             ('exception', 14, pf['PF-NPF'], trap + 10 * PAGE)])
-        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 0x42, 0x42, 14, 14, 14, 3, 6, 6, 6, 6])
+        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 0x42, 0x42, 14, 14, 14, 3, 6, 6, 6, 6, 1, 1, 1])
         self.assertEqual(bytes(b.m.mem_read(icebp['ICEBP'], 1)) + bytes(b.m.mem_read(icebp['ICEBP-NPF'], 1)), b'\xf1\xf1')
         # Never fetched from: the trap pages of ICEBP, STEP, TPR, PF and
         # BP-PF, and the TSS page after the last trap page.
@@ -687,7 +775,9 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:REINJECT:FAIL:COUNT=0000000000000000:CASE=ICEBP-NPF:')]), 1, lines)
         self.assertIn('EVENT:FIXTURE:DR6:FAIL:CASE=STEP:DR6=0000000000000000:WANT=00000000FFFF4FF0', lines)
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=STEP:')]), 1, lines)
-        self.assertEqual(lines[-4:], ['EVENT:FIXTURE:FAIL:ICEBP', 'EVENT:FIXTURE:FAIL:ICEBP-NPF', 'EVENT:FIXTURE:FAIL:STEP', ''])
+        for case in self.CASES.values():
+            self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=%s:' % case)]), 1, lines)
+        self.assertEqual(lines[-7:], ['EVENT:FIXTURE:FAIL:' + c for c in ('ICEBP', 'ICEBP-NPF', 'STEP', *self.CASES.values())] + [''])
 
     def test_int1_delivered_twice_fails_the_plain_case(self):
         lines = self.run_board(faults=['twice:1']).lines()
@@ -702,7 +792,7 @@ class EventFixtureReplay(unittest.TestCase):
         # The completed delivery pushed the address of the INT1; the handler
         # returned to it and it raised a second #DB.
         self.assertEqual([e for e in b.interrupted if e[1] == 1], [('exception', 1, site, b.cpu['rsi'] + 5 * PAGE)])
-        self.assertEqual(b.delivered.count(1), 4)  # ICEBP, ICEBP-NPF twice, STEP
+        self.assertEqual(b.delivered.count(1), 7)  # ICEBP, ICEBP-NPF twice, STEP, the three of part 8
         self.assertIn('EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=ICEBP', lines)
         bad = [l for l in lines if ':REINJECT:FAIL:' in l]
         self.assertEqual(len(bad), 1, lines)
@@ -722,7 +812,7 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:ICEBP', 'EVENT:FIXTURE:FAIL:ICEBP-NPF', ''])
 
     def test_wrong_pushed_rsp_fails_its_case(self):
-        for vector, cases in ((0x41, ['SOFT']), (1, ['ICEBP', 'ICEBP-NPF', 'STEP'])):
+        for vector, cases in ((0x41, ['SOFT']), (1, ['ICEBP', 'ICEBP-NPF', 'STEP', 'STEP-CPUID', 'STEP-RDTSC', 'STEP-IN'])):
             b = self.run_board(faults=['wrong-rsp:%x' % vector])
             lines = b.lines()
             bad = [l for l in lines if ':FAIL:COUNT=' in l]
@@ -813,7 +903,7 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:PF:FAIL:CASE=BP-PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
                 1, pf['BP-PF'] + 1, pf['BAD'] + PAGE, 2, pf['BAD'] + PAGE - 8)])
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=BP-PF:')]), 1, lines)
-        self.assertEqual(b.delivered[-6:], [14, 14, 6, 6, 6, 6])  # the four #UDs of part 7 follow
+        self.assertEqual(b.delivered[-9:], [14, 14, 6, 6, 6, 6, 1, 1, 1])  # parts 7 and 8 follow
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:BP-PF', ''])
 
     def test_timer_taken_at_the_hlt_fails_with_its_rip(self):
@@ -974,6 +1064,63 @@ class EventFixtureReplay(unittest.TestCase):
         _, line = self.absent_run('cpuid-low', 'CPUID')
         self.assertEqual(line, 'EVENT:FIXTURE:CPUID:FAIL:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
             0, *[0xFFFFFFFF00000000] * 3))
+
+    def test_shared_flag_missing_from_the_extended_word_fails(self):
+        for bit in range(32):
+            if (LEAF_EDX[1] & SHARED_EDX) >> bit & 1:
+                _, line = self.absent_run('ext-edx-lacks:%d' % bit, 'EDX')
+                self.assertEqual(line, 'EVENT:FIXTURE:EDX:FAIL:EDX1=000000000789F3FD:EDX81=%016X' %
+                                 (LEAF_EDX[0x80000001] & ~(1 << bit)))
+
+    def test_shared_flag_only_the_extended_word_has_fails(self):
+        for bit in (1, 17):  # VME and PSE36: shared flags that neither word has
+            _, line = self.absent_run('ext-edx-adds:%d' % bit, 'EDX')
+            self.assertEqual(line, 'EVENT:FIXTURE:EDX:FAIL:EDX1=000000000789F3FD:EDX81=%016X' %
+                             (LEAF_EDX[0x80000001] | 1 << bit))
+
+    # ---- part 8: completed instructions under TF and in a shadow ----
+    CASES = {'cpuid': 'STEP-CPUID', 'rdtsc': 'STEP-RDTSC', 'in': 'STEP-IN'}
+
+    def done_run(self, fault, case):
+        """One run under one defect of part 8: only `case` fails. Returns the
+        case's site and its failed lines. Under 'trap-*:cpuid' the defect
+        touches only the stepped CPUID: no other CPUID runs with TF."""
+        b = self.run_board(faults=[fault])
+        lines = b.lines()
+        self.assertEqual([l for l in lines if l.startswith('EVENT:FIXTURE:FAIL:')], ['EVENT:FIXTURE:FAIL:' + case], lines)
+        self.assertEqual(b.stop, 'GUEST HLT')
+        sites = hexes(next(l for l in lines if l.startswith('EVENT:FIXTURE:SITES:STEP-CPUID=')))
+        return sites[case], [l for l in lines if ':FAIL:' in l and not l.startswith('EVENT:FIXTURE:FAIL:')]
+
+    def test_trap_one_instruction_late_fails_with_its_rip(self):
+        for name, size in (('cpuid', 2), ('rdtsc', 2), ('in', 1)):
+            case = self.CASES[name]
+            site, bad = self.done_run('trap-late:' + name, case)
+            self.assertEqual(len(bad), 1, bad)
+            self.assertTrue(bad[0].startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000001:CASE=%s:RIP=%016X:WANT=%016X:' %
+                                              (case, site + size + 1, site + size)), bad)
+
+    def test_trap_never_delivered_fails_its_case(self):
+        for name, case in self.CASES.items():
+            _, bad = self.done_run('trap-never:' + name, case)
+            self.assertTrue(any(l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=%s:' % case)
+                                for l in bad), bad)
+
+    def test_trap_delivered_twice_fails_its_case(self):
+        for name, case in self.CASES.items():
+            _, bad = self.done_run('trap-twice:' + name, case)
+            self.assertTrue(any(l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000002:CASE=%s:' % case)
+                                for l in bad), bad)
+
+    def test_trap_without_bs_fails_its_case(self):
+        for name, case in self.CASES.items():
+            _, bad = self.done_run('trap-nobs:' + name, case)
+            self.assertEqual(bad, ['EVENT:FIXTURE:DR6:FAIL:CASE=%s:DR6=00000000FFFF0FF0:WANT=00000000FFFF4FF0' % case])
+
+    def test_wrong_leaf_in_the_shadow_fails_its_case(self):
+        _, bad = self.done_run('leaf0-wrong', 'SS-CPUID')
+        self.assertEqual(bad, ['EVENT:FIXTURE:SSCPUID:FAIL:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
+            7, 0x68747541, 0x444D4163, 0x69746E65)])
 
     def test_changed_apic_base_fails_part_one(self):
         b = self.run_board(faults=['msr-changes'])
