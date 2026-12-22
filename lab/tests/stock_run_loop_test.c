@@ -118,6 +118,13 @@ static int lock_and_stop(void)
     CHECK(stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",5));
     stop=harness_run(&board,&cpu,&vcpu,script,3);
     CHECK(stop && !strcmp(stop,"OTHER PROCESSOR") && !harness_entries && harness_stop_after.vcpu==5);
+
+    /* Claimed by another processor whose flag is not up yet: this one runs on
+     * to its own terminal and reports the other's reason. */
+    CHECK(fresh());
+    board.stop.reason="WINNER";
+    stop=harness_run(&board,&cpu,&vcpu,script,3);
+    CHECK(stop && !strcmp(stop,"WINNER") && harness_entries==4 && !harness_stop_after.raised);
     return 0;
 }
 

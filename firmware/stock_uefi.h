@@ -756,8 +756,8 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
     int held=0;
     const char *reason=stock_board_take(board,v);
     if (!reason) { held=1; reason=stock_vcpu_passes(board,cpu,v,&held); }
-    /* An earlier stop keeps its name. */
-    if (!stock_board_stop_claim(&board->stop,reason,v->index) && stock_board_stop_raised(&board->stop)) reason=board->stop.reason;
+    /* An earlier stop keeps its name: a loser never reports its own. */
+    if (!stock_board_stop_claim(&board->stop,reason,v->index)) reason=board->stop.reason;
     if (held) stock_board_lock_release(&board->lock);
     return reason;
 }
