@@ -30,8 +30,8 @@
  *  - TSC, offset 0, +2^48 and minus the host TSC (the guest then reads near
  *    zero): one VMRUN with the intercept clear, in which the guest reads the
  *    TSC. NOEXIT passes when no RDTSC exit was taken; OFFSET passes when the
- *    value lies between the host readings before VMRUN and after #VMEXIT,
- *    plus the offset. Negative: offset 0 keeps the intercept (NOEXIT and
+ *    host reading after #VMEXIT is not below the one before VMRUN and the
+ *    value lies between the two, plus the offset. Negative: offset 0 keeps the intercept (NOEXIT and
  *    OFFSET fail); the other two write an offset 2^40 above the one judged
  *    (OFFSET fails).
  *  - TIMER: the guest arms a one-shot of its local APIC and runs a loop of a
@@ -180,8 +180,10 @@ static inline void stock_tsc_probe_begin(StockTscProbe *p, UINT32 which, UINT64 
 static inline void stock_tsc_report_read(StockTscProbe *p, UINT64 value, UINT64 pair)
 {
     const int noexit = !p->rdtsc_exits;
-    /* Modulo 2^64: true also when the offset wraps the value. */
-    const int inside = value - p->offset - p->h0 <= p->h1 - p->h0;
+    /* The offset is taken out modulo 2^64, so a value it wrapped is judged
+     * right. h0 and h1 are two readings of one host counter: h1 below h0 is a
+     * counter that went back, and h1 - h0 would then admit nearly any value. */
+    const int inside = p->h1 >= p->h0 && value - p->offset - p->h0 <= p->h1 - p->h0;
     stock_tsc_kv(noexit ? "HV:TSCP:NOEXIT:PASS:CASE=" : "HV:TSCP:NOEXIT:FAIL:CASE=", p->which);
     stock_tsc_kv(":RDTSCEXITS=", p->rdtsc_exits); stock_uart("\r\n");
     stock_tsc_kv(inside ? "HV:TSCP:OFFSET:PASS:CASE=" : "HV:TSCP:OFFSET:FAIL:CASE=", p->which);

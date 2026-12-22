@@ -166,7 +166,8 @@ static int check_value_bounds(void)
         {1000,500,900,1500,1}, {1000,500,900,1900,1}, {1000,500,900,1499,0}, {1000,500,900,1901,0},
         {0-UINT64_C(700),500,900,UINT64_MAX-199,1},  /* 500 - 700 wraps */
         {0-UINT64_C(700),500,900,200,1}, {0-UINT64_C(700),500,900,201,0},
-        {0-UINT64_C(700),500,900,UINT64_MAX-200,0} };
+        {0-UINT64_C(700),500,900,UINT64_MAX-200,0},
+        {UINT64_C(1)<<48,1000,999,12345,0} };       /* the host's counter went back: no value passes */
     for (unsigned i=0;i<sizeof rows/sizeof rows[0];++i) {
         reset();
         stock_tsc_probe.offset=rows[i].offset; stock_tsc_probe.h0=rows[i].h0; stock_tsc_probe.h1=rows[i].h1;
