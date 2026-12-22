@@ -138,7 +138,7 @@ enum {
     StockFexitTries = 3,             /**< rate measurements; the narrowest is used */
     StockFexitRecords = 4            /**< INTR exits of a run that are kept one by one */
 };
-/** Time one rate measurement waits, and the limit of the self-test, in
+/** Time one rate measurement waits, and each of the self-test's two waits, in
  * reference counter units: 10 ms. */
 #define STOCK_FEXIT_WAIT_UNITS UINT64_C(100000)
 /** The self-test's one-shot, ns. */
@@ -400,9 +400,10 @@ static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *
  * #SX (p. 1070); the rate; a self-test one-shot taken through the window.
  * The self-test opens the window once the count reads 0, and again until the
  * timer's vector is taken: an outer hypervisor may show the count at 0 before
- * it posts the interrupt. It gives up 10 ms after arming, or, should the
- * reference counter stand still, after STOCK_FEXIT_POLLS count reads and
- * window passes.
+ * it posts the interrupt. When 10 ms have passed since arming it waits once
+ * more, 10 ms from the clock read that showed it: L1 may have been descheduled
+ * for all of the first wait. Then it gives up, or, should the reference
+ * counter stand still, after STOCK_FEXIT_POLLS count reads and window passes.
  * Three lines go out through ops->mark: HV:FEXIT:SETUP:APIC before the first
  * local APIC register is touched, HV:FEXIT:SETUP:VMCR before VM_CR is written
  * and HV:FEXIT:SETUP:TEST before the self-test, the first time L1 takes an
@@ -480,15 +481,22 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     const uint64_t from = ops->clock(c);
     ops->write(c, StockFexitInitialCount, stock_fexit_count(STOCK_FEXIT_TEST_NS, s->rate.hi));
     StockFexitTook took = StockFexitTookNothing;
-    for (uint64_t polls = 0, now = from; now - from < STOCK_FEXIT_WAIT_UNITS && polls < STOCK_FEXIT_POLLS; ++polls) {
-        /* Read before the passes: the last round begins at or after the
-         * limit, so a processor descheduled past it still gets one. */
-        now = ops->clock(c);
+    uint64_t until = from + STOCK_FEXIT_WAIT_UNITS;
+    int second = 0;
+    for (uint64_t polls = 0; polls < STOCK_FEXIT_POLLS; ++polls) {
+        /* Read before the passes and judged behind them: time lost during a
+         * round does not end the test before another round has looked. */
+        const uint64_t now = ops->clock(c);
         s->test_count = ops->read(c, StockFexitCurrentCount);
-        if (s->test_count) continue;
-        took = stock_fexit_take(s);
-        if (took != StockFexitTookNothing && took != StockFexitTookSpurious) break;
-        polls += StockFexitWindows;
+        if (!s->test_count) {
+            took = stock_fexit_take(s);
+            if (took != StockFexitTookNothing && took != StockFexitTookSpurious) break;
+            polls += StockFexitWindows;
+        }
+        if (now < until) continue;
+        if (second) break;
+        second = 1;
+        until = now + STOCK_FEXIT_WAIT_UNITS;
     }
     s->test_units = ops->clock(c) - from;
     ops->write(c, StockFexitInitialCount, 0);
