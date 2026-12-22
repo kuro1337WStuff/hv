@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[291 · Forced exits among events](trials/291.md) — draft #489 at `c51c9ed`.** Six of eight declared boots end as declared. The new guest `fexit-events` passes four of its five parts with the word `+forced-exit`; in the single-step part no forced exit met a step, and the guest says so. Not shown: a forced exit that cuts a delivery, and Windows with the word.
+
+**[290 · Windows on the board that accepts the resume flag](trials/290.md) — draft #496 at `5b30451`.** Three declared boots with one vCPU, `release`, `debug` and `release +boot +smp`, end as declared. Not shown: that Windows runs the changed path.
+
+**[289 · The resume flag at instruction exits](trials/289.md) — draft #496 at `5b30451`.** The four new cases of the event fixture pass, and two images without the whole fix stop where declared. One line of the fixture was declared wrongly, and one boot gave no result because the host's drive stalled; a declared boot of the same image replaces it.
+
 **[288 · The stock firmware on two processors](trials/288.md) — draft #493 at `3a29b4b`.** Four declared boots end as declared: with one processor an image with `+smp2` reaches the boot manager like the control; with two the run stops at the first instruction of the second vCPU, in real mode at `9F000h`. Not shown: anything the firmware does after it.
 
 **[287 · Windows on the board with both CPU fixes](trials/287.md) — draft #492 at `5810877`, which contains #491.** Three declared boots with one vCPU, `release`, `debug` and `release +boot +smp`, end as declared. Not shown: that Windows runs one of the changed paths.
