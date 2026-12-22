@@ -868,8 +868,11 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * Ordinary CR8 accesses do not force step 5. Only a write with a nonzero
  * TPR sub-class exits (stock_event.h). While the guest runs without an
  * exit the board samples no clock and cannot raise a new timer edge; with
- * HV_FORCED_EXIT the processor's own timer makes that exit when the edge is
- * due, and only then.
+ * HV_FORCED_EXIT the processor's own timer makes that exit once the edge is
+ * due: later than it by up to STOCK_FEXIT_FLOOR_NS when the edge was nearer
+ * than that, plus what the timer and the exit take. It also makes exits at
+ * which no edge is due: at the end of each slice of a far deadline, and for a
+ * count that expired but no longer belongs to a deadline.
  * The entry count bounds L1 dispatches, NOT time spent between VMEXITs. A
  * guest that never exits needs the independent attended capture/stop
  * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
@@ -1089,8 +1092,10 @@ static StockVcpu stock_vcpu0;
 
 /** Post-ExitBootServices L1 entry. Both reservations were admitted against
  * the outer final memory map. Consume fresh private split flash, cleared
- * DRAM and control pages. No EFI calls, host port I/O or disk. Restore host
- * software-owned registers, GDTR, HSAVE and EFER before reporting a stop. */
+ * DRAM and control pages. No EFI calls. Host port I/O is the serial line and,
+ * with HV_FORCED_EXIT, the mask registers of the two 8259s (ports 21h and
+ * A1h: stock_fexit_setup, stock_fexit_teardown). Restore host software-owned
+ * registers, GDTR, HSAVE and EFER before reporting a stop. */
 static const char *run_standalone_l2(void *reservation)
 {
     StockArena *arena=reservation; /* base of the control arena */

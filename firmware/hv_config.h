@@ -39,7 +39,8 @@
  * together.
  *
  * HV_FORCED_EXIT (build.cmd word `+forced-exit`) is not a component either:
- * it changes what the board does, not what it prints (stock_forced_exit.h).
+ * it changes what the board does (stock_forced_exit.h). Its image also prints
+ * the HV:FEXIT lines, which no component gates.
  * HV_BUILD_DEBUG does not select it: it is 0 unless the build sets it, also
  * with nothing defined. With 0 the image holds no code, no object and no
  * string of it.

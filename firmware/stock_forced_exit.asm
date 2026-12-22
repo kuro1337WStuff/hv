@@ -29,7 +29,7 @@ PUBLIC StockDlReported
 StockDlReported DWORD 0
 
 .const
-; The gate targets in the order stock_fexit_vector gives their vectors:
+; The gate targets in the order stock_fexit_gate_vector gives their vectors:
 ; F0h the timer, F1h-FEh the other vectors of class F, FFh the spurious
 ; vector, 2 NMI, 30 #SX.
 StockDlGateTargets QWORD StockDlTimerGate

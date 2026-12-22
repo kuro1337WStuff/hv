@@ -154,7 +154,7 @@ enum {
 typedef struct {
     void *context;
     /** 32-bit local APIC register at MMIO offset `offset`, in xAPIC mode, or
-     * the x2APIC MSR 800h + offset/16 (p. 1152). */
+     * the x2APIC MSR 800h + offset/16 (p. 1151). */
     uint32_t (*read)(void *context, unsigned offset);
     void (*write)(void *context, unsigned offset, uint32_t value);
     /** The reference counter, 100 ns units; the board's time is this less the
@@ -325,7 +325,8 @@ static inline int stock_fexit_lvt_silenced(uint32_t value)
     const unsigned type = (value >> 8) & 7u;
     return !(value & 0x10000u) && (type == 0 || type == 7u);
 }
-/** Delivery Status (12) and Remote IRR (14) of an LVT entry are read-only. */
+/** Delivery Status (12) and Remote IRR (14) of an LVT entry are read-only
+ * (Figure 16-7, p. 1129). */
 #define STOCK_FEXIT_LVT_READONLY UINT32_C(0x5000)
 
 /** What one pass over the window found. */
@@ -403,9 +404,9 @@ static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *
  * written. If the machine halts with one of them as its last line, it halted
  * in that step or behind it, before the next line.
  * What is done to the host's interrupt sources (the 8259 masks, the LVT
- * masks, TPR) carries the marker "observed on VMware nested SVM" as its only
- * claim; no boot had happened when this was written. Nothing is claimed for a
- * physical machine: what platform firmware leaves armed is not known.
+ * masks, TPR) is meant for VMware nested SVM and has not been observed there:
+ * no image with it had been booted when this was written. Nothing is claimed
+ * for a physical machine: what platform firmware leaves armed is not known.
  *
  * @param targets gate targets, StockDlGateTargets of stock_forced_exit.asm.
  * @return NULL, or the stop name: enter no guest then. Either way
@@ -438,7 +439,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     s->installed = 1;
 
     /* The host's interrupt sources, here and in the LVT loop below; put back
-     * by stock_fexit_teardown(). Observed on VMware nested SVM. */
+     * by stock_fexit_teardown(). Not yet observed on any machine. */
     ops->write(c, StockFexitTpr, StockFexitPriority);
     ops->out8(c, 0x21, 0xff);
     ops->out8(c, 0xa1, 0xff);
