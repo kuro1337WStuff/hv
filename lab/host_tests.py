@@ -16,7 +16,9 @@ assembly or data file (`.h`, `.asm`, `.json`); a file in none, or a listed file
 that is gone, fails the run. Add a new test to a list; put it in NOT_RUN with
 its reason only if it needs input that a clean checkout lacks. Build variants
 come from HOST_CASES and INVALID_CASES in lab/tests/stock_image_strings_test.py,
-the table its `--matrix` runs.
+the table its `--matrix` runs. For stock_image_strings_test.py it also calls
+refused_cases(), the refused build arguments that --matrix checks and that need
+no staged input.
 
 Cases a unittest skips are counted on the test's line and in the last line;
 they do not fail the run.
@@ -28,6 +30,9 @@ Exit status: 0 if all ran tests passed; 1 if a test failed or did not build,
 or the lists and lab/tests disagree; 2 if the MSVC tools are not on PATH.
 """
 from pathlib import Path
+import contextlib
+import io
+import os
 import re
 import shutil
 import subprocess
@@ -40,7 +45,7 @@ BUILD = ROOT / 'build'
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(TESTS))
-from stock_image_strings_test import HOST_CASES, INVALID_CASES  # noqa: E402  (--matrix builds these too)
+from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  # noqa: E402  (--matrix runs these too)
 
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
 C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fp_cold
@@ -51,12 +56,12 @@ stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stoc
 stock_exit_dispatch stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
 stock_hypercall stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan stock_pe_store
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
-stock_smp_npt stock_smp_tramp stock_smp_wait stock_xapic uart16450""".split()
+stock_smp_npt stock_smp_tramp stock_smp_wait stock_vcpu_layout stock_xapic uart16450""".split()
 # The documented command of these has no /O2.
 C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com legacy_elcr outer_nvme
 ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_ahci_lost""".split()
 # Names above are without the `_test.c` suffix.
-PY_SCRIPTS = ['stock_image_strings_test', 'stock_smp_entry_test', 'stock_status_records_test', 'w01_media_test']
+PY_SCRIPTS = ['stock_smp_entry_test', 'stock_status_records_test', 'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test inspect_exec_layout_test install_content_witness_test
 install_udf_extent_test paired_boot_evidence_test plan_cards_test verify_initramfs_test
 win_core_inventory_test winpe_optical_test winpe_storage_test""".split()
@@ -66,6 +71,8 @@ NOT_RUN = {
     'hv_handoff_test.c': 'needs the EDK II headers under build/tools',
     'loader_reservation_scope_test.c': 'needs the EDK II headers under build/tools',
     'stock_dram_reservation_test.c': 'needs the EDK II headers under build/tools',
+    'stock_vcpu_cold_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
+    'stock_vcpu_state_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'entry_guard_test.c': 'needs the staged Linux inputs',
     'linux_entry_test.c': 'needs the staged Linux inputs',
     'linux_final_inputs_test.c': 'needs the staged Linux inputs',
@@ -82,8 +89,10 @@ NOT_RUN = {
 PART_NOT_RUN = {'stock_dram_npt_test.c':
                 'check_split_fetch, check_shadow_view and check_xip need the staged W01 firmware under build/w01',
                 'stock_image_strings_test.py':
-                'its --matrix part builds images: needs build/tools and the staged inputs'}
+                'the image builds of --matrix need build/tools and the staged inputs'}
 SUPPORT_SUFFIXES = {'.h', '.asm', '.json'}
+# Python 3.14 can colour unittest's summary; the skip count is read from plain text.
+CHILD_ENV = {**os.environ, 'PYTHON_COLORS': '0'}
 
 CL = ['cl', '/nologo', '/std:c11', '/O2', '/W4', '/WX', '/TC']
 CL_PLAIN = ['cl', '/nologo', '/std:c11', '/W4', '/WX', '/TC']
@@ -98,7 +107,7 @@ skipped = 0
 
 def sh(cmd):
     try:
-        p = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        p = subprocess.run(cmd, cwd=ROOT, env=CHILD_ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, errors='replace', timeout=600)
         return p.returncode, p.stdout, None
     except subprocess.TimeoutExpired as e:
@@ -307,6 +316,18 @@ def test_py_script(name, tmp):
     finish(name, msg, out)
 
 
+def test_image_strings(name, tmp):
+    msg, out = ok_run([sys.executable, '-B', str(TESTS / name)], 'run')
+    if msg is None:
+        (tmp / 'refused').mkdir()
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            refusals_hold = refused_cases(tmp / 'refused')
+        if not refusals_hold:
+            msg, out = 'refused_cases() failed', said.getvalue()
+    finish(name, msg, out)
+
+
 def test_hvbench_wire(name, tmp):
     (BUILD / 'sim').mkdir(parents=True, exist_ok=True)
     msg, out, _ = build_and_run(name, tmp, args=[str(Path('build') / 'sim')])
@@ -334,6 +355,7 @@ SPECIAL = [
     ('stock_smp_tramp_emu_test.py', test_py_script),
     ('hvbench_wire_test.c', test_hvbench_wire),
     ('test_journal_gate.py', test_journal_gate),
+    ('stock_image_strings_test.py', test_image_strings),
 ]
 
 
