@@ -56,7 +56,8 @@ stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stoc
 stock_exit_dispatch stock_exit_handlers stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
 stock_hypercall stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan stock_pe_store
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
-stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_vcpu_layout stock_xapic uart16450""".split()
+stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_xapic
+uart16450""".split()
 # The documented command of these has no /O2.
 C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com legacy_elcr outer_nvme
 ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_ahci_lost""".split()
@@ -73,6 +74,8 @@ NOT_RUN = {
     'stock_dram_reservation_test.c': 'needs the EDK II headers under build/tools',
     'stock_vcpu_cold_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'stock_vcpu_state_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
+    'stock_tsc_probe_loop_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
+    'stock_tsc_probe_smp_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'entry_guard_test.c': 'needs the staged Linux inputs',
     'linux_entry_test.c': 'needs the staged Linux inputs',
     'linux_final_inputs_test.c': 'needs the staged Linux inputs',
@@ -353,6 +356,7 @@ SPECIAL = [
     ('check_optical_replay.py', test_check_optical_replay),
     ('stock_smp_tramp_disasm_test.py', test_py_script),
     ('stock_smp_tramp_emu_test.py', test_py_script),
+    ('stock_tsc_probe_guest_test.py', test_py_script),
     ('hvbench_wire_test.c', test_hvbench_wire),
     ('test_journal_gate.py', test_journal_gate),
     ('stock_image_strings_test.py', test_image_strings),
