@@ -128,9 +128,8 @@ static BOOLEAN stock_npt_owned(UINT8 *vmcb, BOOLEAN cold)
     return !split || any;
 }
 
-/** Retry record of the single stock vCPU (spurious and unexplained
- * faults), and the number of such resumes, which bounds their serial lines. */
-static StockNpfRetry stock_npf_retry;
+/** Number of resumed spurious and unexplained faults; it bounds their serial
+ * lines. (The retry record itself is per vCPU: StockVcpu.npf_retry.) */
 static UINT64 stock_npf_resumes;
 
 /** Classify the fresh #VMEXIT(NPF) in the VMCB before any page owner sees
@@ -145,6 +144,9 @@ static UINT64 stock_npf_resumes;
  *
  * @param vmcb host-virtual VMCB page of the stopped vCPU; EXITCODE must be
  *        400h. EXITINFO2 is a guest-physical address, RIP guest-virtual.
+ * @param retry retry record of that vCPU (StockVcpu.npf_retry): read and
+ *        written by the classifier, never NULL. A fault of one vCPU never
+ *        reads the record of another.
  * @param done set FALSE when the owners of the page must now decide
  *        (cache_miss, device): the caller continues with its handlers,
  *        which may still refuse. Set TRUE otherwise.
@@ -161,7 +163,7 @@ static UINT64 stock_npf_resumes;
 #define STOCK_NPF_LINE_DUE(resume) (!(resume))
 #define STOCK_NPF_LINE_PREFIX(resume) "HV:NPF:CLASS="
 #endif
-static const char *stock_npf_gate(UINT8 *vmcb, BOOLEAN *done)
+static const char *stock_npf_gate(UINT8 *vmcb, StockNpfRetry *retry, BOOLEAN *done)
 {
     static const char *const stop[StockNpfClassCount]={
         "NPF GUEST DENIED","NPF GUEST MISCONFIGURATION","NPF CACHE MISS","NPF HOST DENIED",
@@ -187,7 +189,7 @@ static const char *stock_npf_gate(UINT8 *vmcb, BOOLEAN *done)
     in.host.walked=1;
     if (e) { in.host.present=1; in.host.user=1; in.host.write=e->write; in.host.exec=e->exec; }
     if (e && e->rom && (in.info1&STOCK_NPF_RW)) in.kind=StockGpaDevice;
-    const StockNpfVerdict v=stock_npf_classify(&in,&stock_npf_retry);
+    const StockNpfVerdict v=stock_npf_classify(&in,retry);
     if (v.outcome==StockNpfMaterialize || v.outcome==StockNpfEmulate) { *done=FALSE; return NULL; }
     const BOOLEAN resume=v.outcome==StockNpfResume || v.outcome==StockNpfFlushResume;
     if (v.outcome==StockNpfFlushResume) stock_npt_flush(vmcb);

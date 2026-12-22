@@ -1,17 +1,17 @@
 /* Host contract test for the board side of the disk timeout
- * (firmware/stock_uefi.h: stock_disk_rw, stock_disk_report and the report
- * stock_run_board makes before the first guest entry), over the real backend
- * (firmware/outer_nvme.h) with plain memory for its registers and queues and a
- * clock the test owns. The firmware headers are included unchanged; what they
- * need from the EFI build is a stand-in here. No VM, MSR, device or guest
- * instruction: stock_run_board is called only where it returns before its
- * first privileged instruction.
+ * (firmware/stock_uefi.h: stock_disk_rw, stock_disk_report and what
+ * stock_board_cold does with the disk before the first guest entry), over the
+ * real backend (firmware/outer_nvme.h) with plain memory for its registers and
+ * queues and a clock the test owns. The firmware headers are included unchanged; what they
+ * need from the EFI build is a stand-in here, and so is __readmsr, which
+ * returns a fixed reference counter. No VM, MSR, device or guest instruction.
  *
  * MSVC only (#pragma include_alias stands in for the generated pin header).
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_disk_stop_test.c /Fobuild\stock_disk_stop_test.obj /Febuild\stock_disk_stop_test.exe
- * With /DHV_BUILD_DEBUG=0 the disk component is off: the board then reads no
- * disk before it runs, and that case is not compiled. With
- * /DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1 it is on without the debug preset. */
+ * With /DHV_BUILD_DEBUG=0 the disk component is off: nothing reads the disk
+ * before the board starts, and the case of such a read being lost is not
+ * compiled. With /DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1 it is on without the debug
+ * preset. With /DHV_FAULT_DISK=1 the start must also arm the injected loss. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -36,6 +36,10 @@ typedef int32_t INT32;
 typedef int64_t INT64;
 typedef struct EFI_BOOT_SERVICES EFI_BOOT_SERVICES;
 typedef struct EFI_SYSTEM_TABLE EFI_SYSTEM_TABLE;
+
+#define REF_COUNTER 12340000ull
+static UINT64 test_msr(unsigned long index) { return index==0x40000020ul ? REF_COUNTER : 0; }
+#define __readmsr(index) test_msr(index)
 
 #include "../../firmware/outer_nvme.h"
 #include "../../firmware/fixed_vmcb.h"
@@ -88,16 +92,7 @@ static void complete(UINT32 status)
     cq[3]=((UINT32)onvme_iocq_phase<<16)|(status<<17);
 }
 static int is(const char *a, const char *b) { return a && !strcmp(a,b); }
-#if HV_DBG_DISK
-/* stock_run_board up to its first check after the disk report. A vector5 of
- * all ones is one that check refuses (stock_policy_vectors), so the call
- * returns before any privileged instruction, whatever the report says. */
-static const char *run_board(StockRun *run)
-{
-    __declspec(align(4096)) static UINT8 vmcb[4096];
-    return stock_run_board(vmcb,0,~0u,0,0,run);
-}
-#endif
+static StockBoard board;
 
 int main(void)
 {
@@ -124,13 +119,14 @@ int main(void)
     CHECK(is(serial,"HV:NVME:SLOW:W=0:LBA=0000000000000007:N=0000000000000001:MS=00000000000057E4\r\n"));
     serial[0]=0;
 
-#if HV_DBG_DISK
-    /* Nothing lost: the report before the first guest entry prints nothing and
-     * does not end the run; the board goes on to the check that refuses it. */
-    {
-        static StockRun run;
-        CHECK(is(run_board(&run),"EXIT TABLE INCOMPLETE") && !run.entries && !serial[0]);
-    }
+    /* Nothing lost: the board starts, prints nothing, starts its clock and
+     * hands the guest's disk commands to the callback above. */
+    CHECK(!stock_board_cold(&board,0,0) && !serial[0]);
+    CHECK(board.start_clock==REF_COUNTER && board.last_clock==REF_COUNTER);
+    CHECK(board.ports.disk_rw==stock_disk_rw);
+#if HV_FAULT_DISK
+    CHECK(onvme_fault_armed);
+    onvme_fault_armed=FALSE; /* the loss below is one without a completion, not the injected one */
 #endif
 
     /* No completion: lost, not an error, and the run stops after the LOST line. */
@@ -140,14 +136,14 @@ int main(void)
     CHECK(is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
 
 #if HV_DBG_DISK
-    /* The same loss by a probe read before the board runs: stock_run_board
-     * returns the stop without entering a guest. */
-    {
-        static StockRun run;
-        serial[0]=0;
-        CHECK(is(run_board(&run),"DISK TIMEOUT"));
-        CHECK(!run.entries && is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
-    }
+    /* The same loss by a probe read before the board starts: stock_board_cold
+     * returns the stop, with the clock not started and no fault armed. */
+    serial[0]=0;
+    CHECK(is(stock_board_cold(&board,0,0),"DISK TIMEOUT") && !board.start_clock);
+    CHECK(is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
+#if HV_FAULT_DISK
+    CHECK(!onvme_fault_armed);
+#endif
 #endif
     puts("PASS stock_disk_stop: loss, slow lines and the DISK TIMEOUT stop");
     return 0;

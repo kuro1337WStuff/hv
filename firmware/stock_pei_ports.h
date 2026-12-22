@@ -45,7 +45,6 @@ typedef struct {
     /** Cold Q35 IMRs are zero (QEMU i8259_common_reset), not the Linux
      * probe fixture's pre-masked initial state. No IRQ sources yet. */
     Pic8259 pic;
-    StockXapic apic;
     StockIoapic ioapic;
     StockHpet hpet;
     Uart16450 uart;
@@ -56,15 +55,18 @@ typedef struct {
 } StockPeiPorts;
 
 /** Cold initializer; no board clock or host interrupt controller is inherited. */
-#define STOCK_PEI_COLD(owner) { .ram=(owner), .pci=Q35_PCI_COLD, .apic=STOCK_XAPIC_COLD, .hpet=STOCK_HPET_COLD }
+#define STOCK_PEI_COLD(owner) { .ram=(owner), .pci=Q35_PCI_COLD, .hpet=STOCK_HPET_COLD }
 
 /** Dispatch a decoded data transaction to the stopped board. xAPIC, ECAM
  * and RCRB must remain absent from NPT; no path maps the faulting GPA.
  * The xAPIC requires the PM timer's elapsed-time epoch. Config accesses
  * do not sample time.
+ * @param apic local APIC of the vCPU whose access this is (StockVcpu.apic):
+ *        the target of an xAPIC access, and where the AHCI interrupt of
+ *        that access is latched. The board holds no local APIC.
  * @return One on completion, zero without changing the operand or device.
  */
-static inline int stock_pei_mmio(StockPeiPorts *board, uint64_t gpa, unsigned bytes,
+static inline int stock_pei_mmio(StockPeiPorts *board, StockXapic *apic, uint64_t gpa, unsigned bytes,
                                  int input, uint32_t *value)
 {
     if (!board->ram || !board->ram->backing_pa || !value) return 0;
@@ -75,7 +77,7 @@ static inline int stock_pei_mmio(StockPeiPorts *board, uint64_t gpa, unsigned by
         return stock_hpet_mmio(&board->hpet,gpa,bytes,input,value);
     }
     if (gpa >= STOCK_APIC_BASE && gpa < STOCK_APIC_BASE+4096)
-        return board->elapsed_ns && stock_apic_mmio(&board->apic,board->elapsed_ns(board->clock_context),
+        return board->elapsed_ns && stock_apic_mmio(apic,board->elapsed_ns(board->clock_context),
                                                      gpa,bytes,input,value);
     if (board->pci.ahci_bar && (board->pci.ahci_cmd & 2u)) {
         uint64_t base=board->pci.ahci_bar & ~0xFFFull;
@@ -86,7 +88,7 @@ static inline int stock_pei_mmio(StockPeiPorts *board, uint64_t gpa, unsigned by
                 uint32_t lo=board->ioapic.redir[16*2];
                 if (!(lo&0x10000u)) {
                     unsigned vec=lo&0xffu;
-                    if (vec>=16u && vec<256u) board->apic.irr[vec>>5]|=UINT32_C(1)<<(vec&31);
+                    if (vec>=16u && vec<256u) apic->irr[vec>>5]|=UINT32_C(1)<<(vec&31);
                 }
             }
             return r;

@@ -17,6 +17,12 @@ typedef uint64_t UINT64;
 #define TAG 0xABCDEF0123456789ull
 static StockHvStats stock_wire_stats; /* same name as the firmware's: the hook macros use it */
 static StockHvSession session;
+#if HV_WITH_EXIT_PROFILE
+static StockXprofTimeline timeline; /* the one vCPU's (StockVcpu.xprof) */
+#define TIMELINE (&timeline)
+#else
+#define TIMELINE 0
+#endif
 static UINT8 cpl = 3;
 
 /* One slot-33 request exactly as stock_cpu_exit hands it to the dispatcher. */
@@ -24,7 +30,7 @@ static int wire33(UINT64 subop, UINT64 rdx_in, UINT64 r8_in, UINT64 *rax_out, UI
 {
     UINT64 rax = 1, rcx = stock_wire_pack(HV_WIRE_SLOT_EXIT_PROFILE, session.next_seq, subop);
     UINT64 rdx = rdx_in, r8 = r8_in, r10 = HV_WIRE_SENTINEL, r11 = TAG;
-    int consumed = stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, cpl, &session, &stock_wire_stats);
+    int consumed = stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, cpl, &session, &stock_wire_stats, TIMELINE);
     *rax_out = rax; *r10_out = r10;
     return consumed;
 }
@@ -33,7 +39,7 @@ static int establish(UINT64 cls)
 {
     UINT64 rax = 1, rcx = stock_wire_pack(HV_WIRE_SLOT_SESSION, 0, 0), rdx = cls, r8 = HV_WIRE_VERSION,
            r10 = HV_WIRE_SENTINEL, r11 = TAG;
-    return stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, cpl, &session, &stock_wire_stats) &&
+    return stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, cpl, &session, &stock_wire_stats, TIMELINE) &&
            r10 == HV_WIRE_ACCEPTED && rax == HV_WIRE_ACK;
 }
 
@@ -49,7 +55,7 @@ int main(void)
     CHECK(session.next_seq == 1);
     CHECK(wire33(STOCK_XPROF_OP_LATCH_TOTAL, 1, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED && rax == HV_WIRE_FAILURE);
     CHECK(session.next_seq == 1);
-    STOCK_XPROF_ENTER(&run); STOCK_XPROF_EXIT(0x72); STOCK_XPROF_STOP();
+    STOCK_XPROF_ENTER(0,&run); STOCK_XPROF_EXIT(0,0x72); STOCK_XPROF_STOP(0);
     (void)run;
     puts("stock exit profile compiled out: PASS");
     return 0;
@@ -76,11 +82,11 @@ static UINT64 want_count[STOCK_XPROF_KINDS + 1], want_cycles[STOCK_XPROF_KINDS +
 
 static void sim_enter(void)
 {
-    stock_xprof_enter(&stock_exit_profile, tsc, &ref);
-    if (stock_exit_profile.serial_request) {
-        stock_xprof_serial(&stock_exit_profile, stock_wire_stats.exits, stock_uart, stock_uart_hex);
+    stock_xprof_enter(&timeline, tsc, &ref);
+    if (stock_xprof_latch.serial_request) {
+        stock_xprof_serial(&stock_xprof_latch, stock_wire_stats.exits, stock_uart, stock_uart_hex, &timeline);
         tsc += 900; /* serial output time */
-        stock_xprof_resume(&stock_exit_profile, tsc);
+        stock_xprof_resume(&timeline, tsc);
     }
 }
 /* @guest ticks pass between entry and the exit with @code, then L1 handles
@@ -89,7 +95,7 @@ static void sim_exit_begin(UINT64 code, UINT64 guest)
 {
     tsc += guest; ref += guest / 250;
     ++stock_wire_stats.exits;
-    stock_xprof_exit(&stock_exit_profile, code, tsc);
+    stock_xprof_exit(&timeline, code, tsc);
 }
 static void sim_exit(UINT64 code, UINT64 guest, UINT64 host)
 {
@@ -120,7 +126,7 @@ static int client_call(void *context, UINT64 subop, UINT64 rdx, UINT64 r8, UINT6
 
 static void reset(void)
 {
-    memset(&stock_exit_profile, 0, sizeof stock_exit_profile);
+    memset(&timeline, 0, sizeof timeline); memset(&stock_xprof_latch, 0, sizeof stock_xprof_latch);
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     memset(&session, 0, sizeof session);
     memset(want_count, 0, sizeof want_count); memset(want_cycles, 0, sizeof want_cycles);
@@ -175,7 +181,7 @@ static int test_sum_and_overflow(void)
 {
     static const UINT64 codes[] = { 0x72, 0x7b, 0x400, 0x78, 0x18, 0x08, 0x6e, 0x7c, 0x60, 0x4e, ~0ull,
         0xa7, 0x408, 0x123456789ull, ~0ull - 1, 0x80000000ull };
-    struct { UINT64 before[8]; StockExitProfile p; UINT64 after[8]; } box;
+    struct { UINT64 before[8]; StockXprofTimeline p; UINT64 after[8]; } box;
     UINT64 total = 0, overflow = 0, sum = 0, t = 77, last_overflow = 0, meta[STOCK_XPROF_META_COUNT], r = 9;
     memset(&box, 0, sizeof box);
     memset(box.before, 0xa5, sizeof box.before); memset(box.after, 0x5a, sizeof box.after);
@@ -209,7 +215,7 @@ static int test_sum_and_overflow(void)
 
 static int test_saturation(void)
 {
-    StockExitProfile p;
+    StockXprofTimeline p;
     UINT64 r = 0;
     memset(&p, 0, sizeof p);
     CHECK(stock_xprof_add(~0ull - 5, 5) == ~0ull && stock_xprof_add(~0ull - 5, 6) == ~0ull &&
@@ -272,31 +278,31 @@ static int test_wire(void)
     UINT64 meta[STOCK_XPROF_META_COUNT], rax, r10, seq, snap_count[STOCK_XPROF_KINDS + 1],
            snap_cycles[STOCK_XPROF_KINDS + 1], total_at_latch;
     UINT32 n = 0, need = 0;
-    StockExitProfile saved;
+    StockXprofLatch saved; StockXprofTimeline saved_timeline;
 
     /* --- unestablished session: consumed, REJECTED, nothing latched or changed --- */
     reset(); workload();
-    saved = stock_exit_profile;
+    saved = stock_xprof_latch; saved_timeline = timeline;
     CHECK(wire33(STOCK_XPROF_OP_LATCH_TOTAL, STOCK_XPROF_LAYOUT, 1000, &rax, &r10));
     CHECK(r10 == HV_WIRE_REJECTED && rax == HV_WIRE_FAILURE);
-    CHECK(!memcmp(&saved, &stock_exit_profile, sizeof saved) && !stock_exit_profile.latched);
+    CHECK(!memcmp(&saved, &stock_xprof_latch, sizeof saved) && !memcmp(&saved_timeline, &timeline, sizeof timeline) && !stock_xprof_latch.latched);
     CHECK(wire33(STOCK_XPROF_OP_DUMP, 1, 0, &rax, &r10) && r10 == HV_WIRE_REJECTED);
-    CHECK(!stock_exit_profile.serial_request);
+    CHECK(!stock_xprof_latch.serial_request);
     memset(rows, 0x11, sizeof rows); memcpy(before, rows, sizeof rows);
     CHECK(stock_xprof_client_read(client_call, 0, 0, rows, STOCK_XPROF_KINDS, &n, meta) == StockXprofClientRejected);
-    CHECK(n == 0 && !memcmp(rows, before, sizeof rows) && !stock_exit_profile.latched);
+    CHECK(n == 0 && !memcmp(rows, before, sizeof rows) && !stock_xprof_latch.latched);
 
     /* --- a session of another class does not open the diagnostic slot --- */
     reset(); workload();
     CHECK(establish(HV_WIRE_CLASS_QUERY));
     CHECK(wire33(STOCK_XPROF_OP_LATCH_TOTAL, STOCK_XPROF_LAYOUT, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED);
-    CHECK(session.next_seq == 1 && !stock_exit_profile.latched);
+    CHECK(session.next_seq == 1 && !stock_xprof_latch.latched);
     /* --- another caller tag or CPL is refused by the existing admission --- */
     CHECK(establish(HV_WIRE_CLASS_DIAG));
     cpl = 0;
     CHECK(wire33(STOCK_XPROF_OP_LATCH_TOTAL, STOCK_XPROF_LAYOUT, 1000, &rax, &r10) && r10 == HV_WIRE_REJECTED);
     cpl = 3;
-    CHECK(!stock_exit_profile.latched);
+    CHECK(!stock_xprof_latch.latched);
 
     /* --- valid total read through the client --- */
     reset(); workload();
@@ -352,7 +358,7 @@ static int test_wire(void)
           rax == stock_xprof_tagged(STOCK_XPROF_ST_BAD_VERSION, STOCK_XPROF_LAYOUT));
     CHECK(sim_wire(STOCK_XPROF_OP_MARK, 0x100000001ull, 0, &rax) &&
           rax == stock_xprof_tagged(STOCK_XPROF_ST_BAD_VERSION, STOCK_XPROF_LAYOUT));
-    CHECK(!stock_exit_profile.marked);
+    CHECK(!timeline.marked);
     CHECK(sim_wire(STOCK_XPROF_OP_LATCH_DELTA, STOCK_XPROF_LAYOUT, 1000, &rax) &&
           rax == stock_xprof_tagged(STOCK_XPROF_ST_NO_MARK, 0));
     CHECK(stock_xprof_client_read(client_call, 0, 1, rows, STOCK_XPROF_KINDS, &n, meta) == StockXprofClientNoMark);
@@ -426,7 +432,7 @@ static int test_serial(void)
     tsc += 70; sim_enter();
     ++want_count[0x72]; want_cycles[0x72] += 70;
     CHECK(!strcmp(out, "HV:XPROF:NOTE:M=1122334455667788:V=0000000000000099\r\n"));
-    CHECK(stock_exit_profile.live.serial_cycles == 900 && !stock_exit_profile.serial_request);
+    CHECK(timeline.live.serial_cycles == 900 && !stock_xprof_latch.serial_request);
     /* DUMP on request */
     out_len = 0; out[0] = 0;
     CHECK(sim_wire(STOCK_XPROF_OP_DUMP, 0xfeed, 0, &rax) && rax == stock_xprof_tagged(STOCK_XPROF_ST_OK, 0));
@@ -449,9 +455,9 @@ static int test_serial(void)
     line = strstr(out, "HV:XPROF:END:ROWS=");
     CHECK(line && sscanf(line, "HV:XPROF:END:ROWS=%llx\r\n", &rows) == 1 && rows == klines);
     CHECK(!strcmp(line + strlen("HV:XPROF:END:ROWS=0000000000000005"), "\r\n"));
-    CHECK(stock_exit_profile.live.serial_cycles == 1800);
+    CHECK(timeline.live.serial_cycles == 1800);
     /* a dump never disturbs the guest's latch */
-    CHECK(!stock_exit_profile.latched);
+    CHECK(!stock_xprof_latch.latched);
     return 0;
 }
 
@@ -506,24 +512,24 @@ static int test_hooks(void)
 {
     struct { UINT64 last_clock; } run_storage = { 123 }, *run = &run_storage;
     UINT64 meta[STOCK_XPROF_META_COUNT];
-    memset(&stock_exit_profile, 0, sizeof stock_exit_profile);
+    memset(&timeline, 0, sizeof timeline); memset(&stock_xprof_latch, 0, sizeof stock_xprof_latch);
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     out_len = 0; out[0] = 0;
     for (unsigned i = 0; i < 1000; ++i) {
         UINT64 reason = (i & 1) ? 0x7b : 0x400;
-        STOCK_XPROF_ENTER(run);
+        STOCK_XPROF_ENTER(&timeline,run);
         ++stock_wire_stats.exits;
-        STOCK_XPROF_EXIT(reason);
+        STOCK_XPROF_EXIT(&timeline,reason);
         run->last_clock += 3;
     }
-    stock_xprof_window_meta(&stock_exit_profile, 0, stock_wire_stats.exits, meta);
+    stock_xprof_window_meta(&timeline, 0, stock_wire_stats.exits, meta);
     CHECK(meta[STOCK_XPROF_META_SUM_COUNTS] == 1000 && meta[STOCK_XPROF_META_TOTAL_EXITS] == 1000);
-    CHECK(stock_exit_profile.live.kind[0x7b].count == 500);
+    CHECK(timeline.live.kind[0x7b].count == 500);
     CHECK(meta[STOCK_XPROF_META_TSC_BACKWARD] == 0);
     CHECK(meta[STOCK_XPROF_META_FAST_COUNT] == 0 && meta[STOCK_XPROF_META_FAST_CYCLES] == 0);
     CHECK(meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] == meta[STOCK_XPROF_META_TSC_ELAPSED]);
     CHECK(meta[STOCK_XPROF_META_REF_ELAPSED] == 3000);
-    STOCK_XPROF_STOP();
+    STOCK_XPROF_STOP(&timeline);
     CHECK(strstr(out, "HV:XPROF:BEGIN:V=0000000000000002:MARK=0000000053544F50:TOTAL=00000000000003E8:SUM=00000000000003E8:"));
     CHECK(strstr(out, "HV:XPROF:K=000000000000007B:N=00000000000001F4:C="));
     CHECK(strstr(out, "HV:XPROF:FAST:N=0000000000000000:C=0000000000000000\r\n"));
