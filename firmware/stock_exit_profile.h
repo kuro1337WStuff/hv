@@ -625,16 +625,19 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
                      stock_uart, stock_uart_hex)
 /* For a loop with several vCPUs. BOARD once, before the first entry. TSC is
  * sampled right after VMRUN returns (or at an abort) and again right after
- * the lock is taken. EXIT_LOCKED replaces EXIT, under the lock; it books the
- * lock wait only on a board with more than one vCPU, so that a one-vCPU
- * window still tiles without it. ABORT goes under the lock too, and only a
- * board with more than one vCPU aborts an entry. A wait that drops and
- * retakes the lock inside one exit calls neither again. */
+ * the lock is taken. EXIT_LOCKED replaces EXIT, under the lock. On a board
+ * with one vCPU it is EXIT: it samples the TSC itself, where the hook stands,
+ * and uses neither argument, so that the layout 2 numbers do not depend on
+ * where the loop samples. ABORT goes under the lock too, and only a board
+ * with more than one vCPU aborts an entry. A wait that drops and retakes the
+ * lock inside one exit calls neither again. */
 #define STOCK_XPROF_BOARD(table,count) stock_xprof_board((table), (count))
 #define STOCK_XPROF_TSC() __rdtsc()
 #define STOCK_XPROF_EXIT_LOCKED(timeline,exitcode,exit_tsc,lock_tsc) do { \
-        stock_xprof_exit((timeline), (exitcode), (exit_tsc)); \
-        if (stock_xprof_latch.board.count > 1u) stock_xprof_locked((timeline), (lock_tsc)); \
+        if (stock_xprof_latch.board.count > 1u) { \
+            stock_xprof_exit((timeline), (exitcode), (exit_tsc)); \
+            stock_xprof_locked((timeline), (lock_tsc)); \
+        } else STOCK_XPROF_EXIT((timeline), (exitcode)); \
     } while (0)
 #define STOCK_XPROF_ABORT(timeline,abort_tsc,lock_tsc) do { \
         stock_xprof_abort((timeline), (abort_tsc)); \

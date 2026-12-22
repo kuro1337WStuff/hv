@@ -748,6 +748,11 @@ static int test_mark_states(void)
     v_exit(0, 0x72, 90, 6);
     CHECK(v_wire(0, 2, 4, 1000, &rax) && rax == 0x5850040000000005ull);
     CHECK(!latch_is(0, rows, 5, meta, vcpu, 4));
+    /* too small a buffer keeps the latch, vCPU rows included, although every
+     * total has moved on since */
+    v_enter(0, 3); v_exit(0, 0x60, 8, 1);
+    CHECK(v_wire(0, 2, 4, 0, &rax) && (rax >> 32) == 0x58500401ull);
+    CHECK(!latch_is(0, rows, 5, meta, vcpu, 4));
 
     /* a second MARK replaces the first on every vCPU: 0 asks, 1 and 2 are in
      * guest mode, 3 waits */
@@ -862,11 +867,6 @@ static int test_vcpu_anomalies(void)
     v_enter(0, 0); v_exit(0, 0x72, 1, 100);
     CHECK(vt[0].live.lock_cycles == ~0ull);
 
-    /* a board with one vCPU books no lock time: the exit's interval starts at
-     * the #VMEXIT, so that layout 2 tiles without it */
-    reset_vcpus(1);
-    v_enter(0, 0); v_exit(0, 0x72, 100, 30); v_enter(0, 5);
-    CHECK(vt[0].live.lock_cycles == 0 && vt[0].live.kind[0x72].cycles == 35);
     return 0;
 }
 
@@ -1125,6 +1125,11 @@ static int test_hooks(void)
     CHECK(vt[0].live.guest_cycles == 30 && vt[0].live.lock_cycles == 25 && vt[0].live.host_cycles == 18 &&
           vt[0].live.kind[0x72].cycles == 13 && vt[0].live.kind[STOCK_XPROF_ABORTED].cycles == 5);
     CHECK(STOCK_XPROF_TSC() <= STOCK_XPROF_TSC());
+    /* with one vCPU the hook is EXIT: the loop's two samples are not used */
+    reset_vcpus(1);
+    stock_xprof_enter(&vt[0], __rdtsc(), &ref);
+    STOCK_XPROF_EXIT_LOCKED(&vt[0], 0x72, 1, 2);
+    CHECK(vt[0].live.kind[0x72].count == 1 && vt[0].live.lock_cycles == 0 && vt[0].live.tsc_backward == 0);
     return 0;
 }
 
