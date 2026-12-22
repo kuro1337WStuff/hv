@@ -2,8 +2,8 @@
 
 The hosted checks and local use share this runner. From an x64 MSVC developer
 prompt, run `python lab\\host_tests.py`. Besides `cl`, `ml64`, `dumpbin`,
-`powershell.exe` and the packages in firmware/pack-requirements.txt
-(capstone==5.0.7 and unicorn==2.1.4), it needs git on PATH, Python 3.12 or
+`powershell.exe`, the packages in firmware/pack-requirements.txt, and
+capstone==5.0.7 and unicorn==2.1.4, it needs git on PATH, Python 3.12 or
 later and about 3.7 GB of free temporary space (check_optical_replay.py writes
 an ISO-sized file there).
 
