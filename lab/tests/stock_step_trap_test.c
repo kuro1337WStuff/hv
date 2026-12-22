@@ -8,8 +8,9 @@
  * exit is authored. No VM, MSR, device or guest instruction.
  *
  * The PE store owner admits only pinned image bytes under the VMware outer
- * hypervisor: for that header alone CPUID and SHA-256 are stand-ins, so what
- * is tested there is its completion, not its admission.
+ * hypervisor, and WBINVD retires only there: the vendor leaf is a stand-in
+ * for both, SHA-256 for the PE store, so what is tested there is completion,
+ * not admission.
  *
  * Windows and MSVC only (VirtualAlloc; #pragma include_alias stands in for
  * the generated pin header).
@@ -101,7 +102,9 @@ static void test_vmware(int r[4]) { r[0]=0x40000010; r[1]=0x61774d56; r[2]=0x4d5
 
 #pragma warning(push)
 #pragma warning(disable: 4505 4702)
+#define __cpuid(r,leaf) test_vmware(r) /* WBINVD retires only under VMware */
 #include "../../firmware/stock_uefi.h"
+#undef __cpuid
 static void stock_ramfb_bind(StockPeiPorts *board) { (void)board; }
 static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
 void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks)
@@ -218,17 +221,33 @@ static int untouched(UINT64 queued)
 }
 
 /* ---- the sites. Each prepares and runs one exit; 0 means it was served. */
-static const char *retire_advance(void)
+static const char *intercept(void)
 {
-    exited(0x72,0,0,CODE+2); FIELD(UINT64,Rax)=0;
     UINT32 policy[6];
     stock_policy_vectors(Vector5,policy);
     const StockExitResult r=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
     return stock_exit_complete(vmcb,board.features,r,&vcpu.events,&vcpu.apic,&inject_vec);
 }
+static const char *retire_advance(void) { exited(0x72,0,0,CODE+2); FIELD(UINT64,Rax)=0; return intercept(); }
+static const char *retire_cpl3(void)
+{
+    exited(0x72,0,0,CODE+2); FIELD(UINT64,Rax)=0; FIELD(UINT8,0x4cb)=3;
+    return intercept();
+}
+static const char *cr4_write(void)
+{
+    exited(0x14,(1ull<<63)|3,0,CODE+3); *stock_cpu_gpr(vmcb,frame,3)=0x6f8; /* MOV CR4,RBX */
+    return intercept();
+}
+static const char *wbinvd(void) { exited(0x89,0,0,CODE+2); return intercept(); }
 static const char *port_in(void)
 {
     exited(0x7b,(0x21ull<<16)|(1u<<9)|(1u<<4)|1u,CODE+1,0); FIELD(UINT64,Rax)=0;
+    return stock_handle_ioio(&ctx,vmcb,frame).outcome==StockOutcomeResume ? 0 : vcpu.port.refusal;
+}
+static const char *port_out(void)
+{
+    exited(0x7b,(0x21ull<<16)|(1u<<9)|(1u<<4),CODE+1,0); FIELD(UINT64,Rax)=0;
     return stock_handle_ioio(&ctx,vmcb,frame).outcome==StockOutcomeResume ? 0 : vcpu.port.refusal;
 }
 static const char *string_port(int in, UINT64 count)
@@ -249,6 +268,15 @@ static const char *mmio_store(void)
     *stock_cpu_gpr(vmcb,frame,3)=STOCK_APIC_BASE; FIELD(UINT64,Rax)=0;
     return stock_page_exit(vmcb,&vcpu,&board,frame);
 }
+static const char *mmio_load(void)
+{
+    static const UINT8 load[6]={0x8b,0x83,0x30,0x00,0x00,0x00}; /* MOV EAX,[RBX+30h]: xAPIC version */
+    exited(0x400,FINAL|4,STOCK_APIC_BASE+0x30,0);
+    FIELD(UINT8,0xd0)=6; memcpy(vmcb+0xd1,load,6);
+    *stock_cpu_gpr(vmcb,frame,3)=STOCK_APIC_BASE; FIELD(UINT64,Rax)=0;
+    const char *stop=stock_page_exit(vmcb,&vcpu,&board,frame);
+    return stop || FIELD(UINT64,Rax)==0x00050014u ? stop : "LOADED VALUE";
+}
 static const char *flash_store(void)
 {
     static const UINT8 store[2]={0x89,0x08}; /* MOV [RAX],ECX */
@@ -259,7 +287,7 @@ static const char *flash_store(void)
 }
 static const char *hlt(void)
 {
-    exited(0x78,0,0,CODE+1);
+    exited(0x78,0,0,CODE+2);
     vcpu.apic.svr=0x1ff; vcpu.apic.irr[0x42>>5]=1u<<(0x42&31); /* a wake source that is already there */
     const StockExitResult r=stock_handle_hlt(&ctx,vmcb,frame);
     return r.outcome==StockOutcomeResume ? 0 : r.reason;
@@ -300,14 +328,19 @@ static const char *pe_store(void)
 
 static const struct { const char *name; const char *(*run)(void); UINT64 next; int pe; } sites[]={
     {"intercept retire",retire_advance,CODE+2,0},
+    {"intercept retire: CPUID at CPL 3",retire_cpl3,CODE+2,0},
+    {"intercept retire: CR4 write",cr4_write,CODE+3,0},
+    {"intercept retire: WBINVD",wbinvd,CODE+2,0},
     {"IN",port_in,CODE+1,0},
+    {"OUT",port_out,CODE+1,0},
     {"REP INSB last element",insb_one,CODE+2,0},
     {"REP INSB count zero",insb_zero,CODE+2,0},
     {"REP OUTSB last element",outsb_one,CODE+2,0},
     {"device MMIO store",mmio_store,CODE+6,0},
+    {"device MMIO load",mmio_load,CODE+6,0},
     {"CODE flash store",flash_store,CODE+2,0},
     {"pinned PE store",pe_store,0,1},
-    {"HLT",hlt,CODE+1,0},
+    {"HLT",hlt,CODE+2,0},
 };
 enum { Sites=sizeof sites/sizeof sites[0] };
 
@@ -350,10 +383,12 @@ static int every_site(void)
  * memory (buffer, image, paging A/D bits), no device and no APIC state. */
 static int queued_event(void)
 {
-    const UINT64 other=(UINT64_C(0x80000000)|(3u<<8)|6u);
+    /* A queued exception (#UD), external interrupt and NMI: none is overwritten. */
+    static const UINT64 others[3]={UINT64_C(0x80000306),UINT64_C(0x80000042),UINT64_C(0x80000202)};
     static UINT8 buffer[16], image[0x2000], tables[0x5000];
     tf=1; shadow=1;
-    for (unsigned n=0;n<Sites;++n) {
+    for (unsigned k=0;k<3;++k) for (unsigned n=0;n<Sites;++n) {
+        const UINT64 other=others[k];
         if (sites[n].run==hlt) continue;
         site_name=sites[n].name;
         CHECK(cold());
@@ -367,6 +402,7 @@ static int queued_event(void)
         const char *stop=sites[n].run();
         pending=0;
         CHECK(stop!=NULL);
+        CHECK(sites[n].run!=mmio_load || !FIELD(UINT64,Rax));
         if (FIELD(UINT64,ExitCode)!=0x400) CHECK(!strcmp(stop,"SINGLE STEP WITH EVENT QUEUED"));
         const UINT64 rip=sites[n].pe ? PE_BASE+stock_pe_store_sites[0].rip_rva : CODE;
         CHECK(FIELD(UINT64,Rip)==rip && FIELD(UINT32,0x68)==1 && FIELD(UINT64,Dr6)==DR6_BEFORE && vcpu.events.queued==other);
@@ -398,6 +434,16 @@ static int resume_flag(void)
     vcpu.apic.svr=0x1ff; vcpu.apic.irr[0x42>>5]=1u<<(0x42&31);
     CHECK(stock_handle_hlt(&ctx,vmcb,frame).outcome==StockOutcomeResume);
     CHECK(FIELD(UINT64,Flags)==2 && FIELD(UINT64,Rip)==CODE+1);
+    site_name="HLT without nRIP"; CHECK(cold());
+    exited(0x78,0,0,0);
+    vcpu.apic.svr=0x1ff; vcpu.apic.irr[0x42>>5]=1u<<(0x42&31);
+    CHECK(stock_handle_hlt(&ctx,vmcb,frame).outcome==StockOutcomeResume);
+    CHECK(FIELD(UINT64,Rip)==CODE+1);
+    site_name="RF at the intercept retire under TF"; tf=1; CHECK(cold());
+    exited(0x72,0,0,CODE+2); FIELD(UINT64,Flags)=0x10102;
+    CHECK(!stock_exit_retire(vmcb,board.features,&vcpu.events));
+    CHECK(FIELD(UINT64,Flags)==0x102 && vcpu.events.queued==DB_EVENT);
+    tf=0;
     return 0;
 }
 
