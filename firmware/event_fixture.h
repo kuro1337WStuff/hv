@@ -65,6 +65,11 @@
  *    give one #GP(0) at the instruction and leave the register alone, and
  *    ones in SFMASK bits 63:32 must read back as zero (event_guest.asm
  *    part 9).
+ *  - MOV to DR6 and DR7 from ring 0 code in compatibility mode, with ones in
+ *    the upper halves of the source registers: both must read back as the
+ *    low 32 bits (stock_exit_dr). The guest builds the GDT with the 32-bit
+ *    code segment itself; event_guest.asm part 10 says when a pass of this
+ *    case proves nothing.
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched

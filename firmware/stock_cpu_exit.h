@@ -329,7 +329,13 @@ static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT3
  * registers live only in the VMCB: DR6/DR7 read and write the save area;
  * DR0-DR3 read as zero and writes are dropped (no hardware breakpoint is
  * ever armed for the guest); a DR7 write that enables a breakpoint, a
- * write to DR4/DR5 and any access to DR8-DR15 stop. Advance on success. */
+ * write to DR4/DR5 and any access to DR8-DR15 stop.
+ * Outside 64-bit code (EFER.LMA and CS.L) the operand is 32 bits (APM vol. 3
+ * MOV DRn, p. 1754) and the register's upper half is undefined (vol. 1
+ * §3.4.5, p. 114), so a write takes bits 31:0: VMRUN refuses ones in bits
+ * 63:32 of DR6 or DR7 (vol. 2 §15.5.1, p. 989). In 64-bit code such ones
+ * are #GP ahead of the intercept (vol. 3 p. 1755; vol. 2 Table 15-7,
+ * p. 998). Advance on success. */
 static inline StockExitResult stock_exit_dr(UINT8 *vmcb, UINT64 frame[14])
 {
     UINT64 code=FIELD(UINT64,ExitCode);
@@ -340,7 +346,8 @@ static inline StockExitResult stock_exit_dr(UINT8 *vmcb, UINT64 frame[14])
         return stock_exit_advance();
     }
     if (code>=0x30 && code<0x38) {
-        UINT64 v=*reg;
+        const int wide=(FIELD(UINT64,GuestEfer)&0x400) && (FIELD(UINT16,Cs+2)&0x200);
+        UINT64 v=wide?*reg:(UINT32)*reg;
         if (n==6) FIELD(UINT64,Dr6)=v;
         else if (n==7) {
             if (v&0xffu) return stock_exit_terminal("DEBUG BREAKPOINT","UNH");

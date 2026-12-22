@@ -39,7 +39,8 @@
  *  - the board accepts the fixture's xAPIC stores and loads, COM1 bytes
  *    and its APIC_BASE writes (same value retires, cleared enable bit
  *    stops), refuses its bad FS.base and PAT values with #GP(0) and keeps
- *    bits 31:0 of its SFMASK value.
+ *    bits 31:0 of its SFMASK value and of its DR6 and DR7 writes from
+ *    compatibility mode.
  * No guest instruction runs: what a processor or an outer hypervisor
  * reports for these deliveries is exactly what the fixture image is for.
  *
@@ -156,7 +157,7 @@ extern const UINT32 EfBlobMax, EfCodeBytes, EfTssBack;
 extern const UINT8 EfPfSite[], EfPfNpfSite[], EfBpPfSite[];
 extern const UINT8 EfRsmSite[], EfRdpruSite[], EfMonitorxSite[], EfMwaitxSite[], EfCpuidSite[];
 extern const UINT8 EfStepCpuidSite[], EfStepRdtscSite[], EfSsCpuidSite[], EfStepInSite[];
-extern const UINT8 EfMsrAddrSite[], EfMsrPatSite[];
+extern const UINT8 EfMsrAddrSite[], EfMsrPatSite[], EfDrCompatSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -956,6 +957,16 @@ static int run(void)
           CHECK(!writes[i].gp || (r.vector==13 && r.has_error && !r.error));
       } }
 
+    /* ---- Part 10: MOV DR6,EAX and MOV DR7,ECX under the blob's own 32-bit
+     * code segment (attributes of 00CF9B000000FFFFh), ones in bits 63:32 ---- */
+    { const UINT16 cs=FIELD(UINT16,Cs+2);
+      FIELD(UINT16,Cs+2)=0xc9b;
+      exited(0x36,0,0,CODE+0x30,CODE+0x33,0); FIELD(UINT64,Rax)=UINT64_C(0xffffffffffff4ff0);
+      CHECK(stock_exit_dr(vmcb,frame).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff4ff0u);
+      exited(0x37,1,0,CODE+0x33,CODE+0x36,0); *stock_cpu_gpr(vmcb,frame,1)=UINT64_C(0xffffffff000f0400);
+      CHECK(stock_exit_dr(vmcb,frame).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==0xf0400);
+      FIELD(UINT16,Cs+2)=cs; FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400; }
+
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
     /* Size. The blob assembled against the bound event_fixture.h computes.
@@ -1061,6 +1072,10 @@ static int run(void)
     CHECK(EfStepInSite<EfMsrAddrSite && EfMsrAddrSite<EfMsrPatSite);
     CHECK(EfMsrAddrSite[0]==0x0f && EfMsrAddrSite[1]==0x30 && EfMsrPatSite[0]==0x0f && EfMsrPatSite[1]==0x30);
     CHECK(!memcmp(EfMsrAddrSite-16,EfIcebpSite-16,16) && !memcmp(EfMsrPatSite-16,EfIcebpSite-16,16));
+    /* Part 10. A 64-bit RETF, then the 32-bit code: MOV DR6,EAX; MOV
+     * DR7,ECX; RETF, and nothing that writes a register. */
+    { static const UINT8 compat[9]={0x48,0xcb,0x0f,0x23,0xf0,0x0f,0x23,0xf9,0xcb};
+      CHECK(EfMsrPatSite<EfDrCompatSite && !memcmp(EfDrCompatSite-2,compat,sizeof compat)); }
 #endif
     CHECK(poison_kept());
     return 0;

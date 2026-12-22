@@ -10,7 +10,8 @@ runs here. A small model stands in for the stock board:
   writable and executable once it is written (stock_lazy_exec_page,
   stock_lazy_write_page);
 - COM1 output, the xAPIC registers the guest uses, APIC_BASE, CR8 and reads
-  and writes of DR6. CR8 and the xAPIC TPR are one register (APM Vol. 2
+  and writes of DR6 and DR7, of which a write in compatibility mode takes
+  bits 31:0. CR8 and the xAPIC TPR are one register (APM Vol. 2
   section 16.6.4): a store to the xAPIC TPR sets all eight bits, a MOV to
   CR8 sets the class and clears the sub-class. The one-shot timer has no
   clock here: it expires when the guest halts, or at the third read of IRR
@@ -69,10 +70,14 @@ its single-step trap (so that the trap comes one instruction late, or
 never), delivers that trap twice or without DR6.BS, or answers CPUID leaf 0
 wrongly, and when it stores a refused MSR value, with or without the #GP,
 loses that #GP, delivers it twice, with the address after the WRMSR or with
-another error code, or keeps SFMASK bits 63:32. It also shows where the guest
-gets to on a board without those value checks: by the manual to the PAT write,
-after which VMRUN refuses the VMCB; on a platform that does not refuse it, as
-VMware nested SVM in trial 285, to its end with both #GP cases failed.
+another error code, or keeps SFMASK bits 63:32, and when it takes 64 bits of
+a DR6 or DR7 write in compatibility mode or drops the write. It also shows
+where the guest gets to on a board without those value checks: by the manual
+to the PAT write, after which VMRUN refuses the VMCB; on a platform that does
+not refuse it, as VMware nested SVM in trial 285, to its end with both #GP
+cases failed. On a board that takes 64 bits of a DR write it gets to the DR6
+write, or, when the change of mode cleared the upper halves, past it with a
+pass that proves nothing.
 It cannot show what a processor or an outer hypervisor reports in
 EXITINTINFO, which RIP it saves, what DR6 holds, whether a MOV CR8 exits or
 when a virtual interrupt is taken; that is what the fixture image is booted
@@ -104,8 +109,14 @@ CHECKED = {FS_BASE: 'addr', PAT: 'pat'}  # the MSRs of part 9 whose bad value is
 FS_LEGAL, FS_BAD = 0x0000123456789000, 0x0000800000000000  # event_guest.asm EF_FS_LEGAL, EF_FS_BAD
 PAT_BAD = MSR_RESET[PAT] & (1 << 56) - 1 | 2 << 56
 SFMASK_WRITE = 0xFFFFFFFF00047700                          # event_guest.asm EF_SFMASK_WRITE
+DR7_RESET = 0x400             # fixed_vmcb.h
+DR_KEPT = {6: 0xFFFF4FF0, 7: 0xF0400}  # event_guest.asm EF_DR6_KEPT, EF_DR7_KEPT
+DR_UPPER = 0xFFFFFFFF00000000  # event_guest.asm EF_DR_UPPER
 MOV_RAX_DR6 = b'\x0f\x21\xf0'
 MOV_DR6_RAX = b'\x0f\x23\xf0'
+MOV_RAX_DR7 = b'\x0f\x21\xf8'
+MOV_DR7_RAX = b'\x0f\x23\xf8'
+MOV_DR7_RCX = b'\x0f\x23\xf9'
 MOV_CR8_RAX = b'\x44\x0f\x22\xc0'
 MOV_RAX_CR8 = b'\x44\x0f\x20\xc0'
 TIMER_READS = 3               # IRR reads after which a started one-shot has expired
@@ -164,7 +175,15 @@ class Board:
     'gp-lose:<name>' (neither), 'gp-twice:<name>', 'gp-past:<name>' (the frame
     holds the address after the WRMSR), 'gp-err:<name>' (error code 8),
     'sfmask-wide' (SFMASK keeps bits 63:32), 'pat-invalid' (a refused PAT is
-    stored and the next VMRUN refuses the VMCB)."""
+    stored and the next VMRUN refuses the VMCB). MOV to DR<n> in
+    compatibility mode, <n> 6 or 7: 'dr-wide:<n>' (all 64 bits are stored and
+    read back), 'dr-lost:<n>' (nothing is stored), 'dr-invalid' (all 64 bits
+    are stored and the next VMRUN refuses ones in bits 63:32).
+
+    Two entries are no defects but what a processor may do to bits 63:32 of
+    the registers at the change to compatibility mode (APM Vol. 1 section
+    3.1.2.4): 'upper-clear' (zero in all of them) and 'upper-junk' (junk in
+    all but RAX and RCX)."""
 
     # The board before the value checks, with the VMRUN the manual describes.
     NO_MSR_CHECKS = ('msr-open:addr', 'sfmask-wide', 'pat-invalid')
@@ -189,6 +208,8 @@ class Board:
         self.apic_base = APIC_BASE_VALUE
         self.msrs = dict(MSR_RESET)
         self.dr6 = DR6_RESET
+        self.dr7 = DR7_RESET
+        self.dr_writes = []       # (n, 64-bit source) of each MOV to DR<n> in compatibility mode
         self.int1_done = set()    # 'icebp-at-site': INT1 addresses already delivered
         self.same_writes = 0
         self.tpr = 0
@@ -321,7 +342,8 @@ class Board:
             return
         code = bytes(m.mem_read(address, min(size, 4)))
         if code[:2] in (b'\x0f\x32', b'\x0f\x30', b'\x0f\xa2', b'\x0f\x31') or code in (MOV_CR8_RAX, MOV_RAX_CR8) or \
-                code[:3] in (MOV_RAX_DR6, MOV_DR6_RAX) or code[:1] in (b'\xf1', b'\xec') or \
+                code[:3] in (MOV_RAX_DR6, MOV_DR6_RAX, MOV_RAX_DR7, MOV_DR7_RAX, MOV_DR7_RCX) or \
+                code[:1] in (b'\xf1', b'\xec') or \
                 any(code.startswith(v) for v in ABSENT.values()) or \
                 (code[:1] == b'\xf4' and 'timer-at-hlt' in self.faults and self.timer_vector() is not None):
             self.pending = ('insn', code)
@@ -528,10 +550,13 @@ class Board:
             self.reg(x.UC_X86_REG_RAX, self.dr6)
             self.reg(x.UC_X86_REG_RIP, rip + 3)
             return True
-        if code[:3] == MOV_DR6_RAX:
-            self.dr6 = self.reg(x.UC_X86_REG_RAX)
+        if code[:3] == MOV_RAX_DR7:
+            self.reg(x.UC_X86_REG_RAX, self.dr7)
             self.reg(x.UC_X86_REG_RIP, rip + 3)
             return True
+        if code[:3] in (MOV_DR6_RAX, MOV_DR7_RAX, MOV_DR7_RCX):
+            return self.write_dr(rip, 6 if code[:3] == MOV_DR6_RAX else 7,
+                                 x.UC_X86_REG_RCX if code[:3] == MOV_DR7_RCX else x.UC_X86_REG_RAX)
         if code == MOV_RAX_CR8:
             self.reg(x.UC_X86_REG_RAX, 0 if 'cr8-stale' in self.faults else self.tpr >> 4)
             self.reg(x.UC_X86_REG_RIP, rip + 4)
@@ -566,6 +591,36 @@ class Board:
             if 'msr-changes' in self.faults:
                 self.apic_base ^= 0x100
         self.reg(x.UC_X86_REG_RIP, rip + 2)
+        return True
+
+    def write_dr(self, rip, n, source):
+        """MOV to DR6 or DR7. The L bit of the descriptor CS selects tells
+        compatibility mode from 64-bit code. False ends the run."""
+        cs, gdt = self.reg(x.UC_X86_REG_CS), self.reg(x.UC_X86_REG_GDTR)[1]
+        narrow = not struct.unpack('<Q', self.m.mem_read(gdt + (cs & ~7), 8))[0] >> 53 & 1
+        if narrow and not self.dr_writes:
+            for name in ('RAX', 'RCX', 'RDX', 'RBX', 'RSP', 'RBP', 'RSI', 'RDI', *('R%d' % r for r in range(8, 16))):
+                register = getattr(x, 'UC_X86_REG_' + name)
+                if 'upper-clear' in self.faults:
+                    self.reg(register, self.reg(register) & 0xFFFFFFFF)
+                elif 'upper-junk' in self.faults and name not in ('RAX', 'RCX'):
+                    self.reg(register, self.reg(register) & 0xFFFFFFFF | 0xA5A5A5A5 << 32)
+        value = self.reg(source)
+        if narrow:
+            self.dr_writes.append((n, value))
+            if 'dr-wide:%d' % n not in self.faults and 'dr-invalid' not in self.faults:
+                value &= 0xFFFFFFFF
+        elif value >> 32:
+            raise Stop('#GP: MOV DR%d in 64-bit code' % n)
+        if narrow and value >> 32 and 'dr-invalid' in self.faults:
+            self.stop = 'INVALID VMCB'
+            return False
+        if not (narrow and 'dr-lost:%d' % n in self.faults):
+            if n == 6:
+                self.dr6 = value
+            else:
+                self.dr7 = value
+        self.reg(x.UC_X86_REG_RIP, rip + 3)
         return True
 
     def checked_msr(self, rip, msr, write):
@@ -718,7 +773,15 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:MSR:OK:CASE=MSR-SFMASK:WROTE=%016X:READ=%016X' % (SFMASK_WRITE, SFMASK_WRITE & 0xFFFFFFFF),
             'EVENT:FIXTURE:MSR:OK:CASE=MSR-PAT:ERR=%016X:OLD=%016X:READ=%016X' % (0, MSR_RESET[PAT], MSR_RESET[PAT]),
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MSR-PAT',
+            lines[46],
+            'EVENT:FIXTURE:DR:OK:CASE=DR-COMPAT:DR6=%016X:DR7=%016X:RAX=%016X:RCX=%016X' % (
+                DR_KEPT[6], DR_KEPT[7], DR_UPPER | DR_KEPT[6], DR_UPPER | DR_KEPT[7]),
             'EVENT:FIXTURE:PASS', ''])
+        self.assertTrue(lines[46].startswith('EVENT:FIXTURE:SITES:DR-COMPAT='))
+        self.assertEqual(bytes(b.m.mem_read(hexes(lines[46])['DR-COMPAT'], 7)), MOV_DR6_RAX + MOV_DR7_RCX + b'\xcb')
+        self.assertEqual(b.dr_writes, [(n, DR_UPPER | DR_KEPT[n]) for n in (6, 7)])
+        self.assertEqual(b.dr7, DR7_RESET)   # DR6 is checked with the single step below
+        self.assertEqual((b.reg(x.UC_X86_REG_CS), b.reg(x.UC_X86_REG_GDTR)[1:3]), (8, (b.cpu['gdt_base'], b.cpu['gdt_limit'])))
         self.assertTrue(lines[40].startswith('EVENT:FIXTURE:SITES:MSR-ADDR='))
         for site in hexes(lines[40]).values():
             self.assertEqual(bytes(b.m.mem_read(site, 2)), b'\x0f\x30')
@@ -1284,6 +1347,50 @@ class EventFixtureReplay(unittest.TestCase):
         lines = b.run().lines()
         self.assertEqual(len(raised), 1)
         self.assertTrue(any('EVENT:FIXTURE:FAIL:TRAP:S0=0000000000000000:S1=' in l for l in lines), lines)
+        self.assertEqual(b.stop, 'GUEST HLT')
+
+    # ---- part 10: DR6 and DR7 written in compatibility mode ----
+    @staticmethod
+    def dr_line(verdict, dr6, dr7, upper=DR_UPPER):
+        return 'EVENT:FIXTURE:DR:%s:CASE=DR-COMPAT:DR6=%016X:DR7=%016X:RAX=%016X:RCX=%016X' % (
+            verdict, dr6, dr7, upper | DR_KEPT[6], upper | DR_KEPT[7])
+
+    def dr_run(self, *faults):
+        """One run; a guest that reached its end has restored DR6 and DR7.
+        Returns the board, its lines and the index of the SITES line."""
+        b = self.run_board(faults=faults)
+        lines = b.lines()
+        if b.stop == 'GUEST HLT':
+            self.assertEqual((b.dr6, b.dr7), (DR6_RESET, DR7_RESET))
+        return b, lines, [n for n, l in enumerate(lines) if l.startswith('EVENT:FIXTURE:SITES:DR-COMPAT=')][0]
+
+    def test_wide_or_lost_dr_write_fails_its_case(self):
+        for n, reset in ((6, DR6_RESET), (7, DR7_RESET)):
+            for fault, read in (('dr-wide:%d' % n, DR_UPPER | DR_KEPT[n]), ('dr-lost:%d' % n, reset)):
+                b, lines, start = self.dr_run(fault)
+                self.assertEqual([l for l in lines[:start] if ':FAIL' in l], [], lines)
+                self.assertEqual(lines[start + 1:], [self.dr_line('FAIL', **{**{'dr%d' % k: v for k, v in DR_KEPT.items()},
+                                                                             'dr%d' % n: read}),
+                                                     'EVENT:FIXTURE:FAIL:DR-COMPAT', ''])
+                self.assertEqual(b.stop, 'GUEST HLT')
+
+    def test_board_without_the_dr_fix_ends_at_the_dr6_write(self):
+        b, lines, start = self.dr_run('dr-invalid')
+        self.assertEqual(b.stop, 'INVALID VMCB')
+        self.assertEqual([l for l in lines if ':FAIL' in l], [], lines)
+        self.assertEqual(lines[start + 1:], [''])
+        self.assertEqual(b.reg(x.UC_X86_REG_RIP), hexes(lines[start])['DR-COMPAT'])
+
+    def test_cleared_upper_halves_show_in_the_line_and_hide_the_defect(self):
+        # The limit of the case: with the upper halves gone before the MOV a
+        # board without the fix passes too, and the line says so.
+        for faults in (('upper-clear',), ('upper-clear', 'dr-invalid')):
+            b, lines, start = self.dr_run(*faults)
+            self.assertEqual(lines[start + 1:], [self.dr_line('OK', DR_KEPT[6], DR_KEPT[7], 0), 'EVENT:FIXTURE:PASS', ''])
+
+    def test_junk_in_the_other_upper_halves_changes_nothing(self):
+        b, lines, start = self.dr_run('upper-junk')
+        self.assertEqual(lines[start + 1:], [self.dr_line('OK', DR_KEPT[6], DR_KEPT[7]), 'EVENT:FIXTURE:PASS', ''])
         self.assertEqual(b.stop, 'GUEST HLT')
 
     def test_changed_apic_base_fails_part_one(self):

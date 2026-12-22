@@ -171,7 +171,24 @@ option casemap:none
 ;                   fails with READ = the bad value. No page of the guest is
 ;                   mapped through PA7
 ;     The guest writes the first value of each register back afterwards.
-; 10. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
+; 10. DR-COMPAT: MOV to DR6 and DR7 from ring 0 code in compatibility mode,
+;     where the operand is 32 bits (Vol. 3, MOV DRn). The guest loads a GDT
+;     of its own with one more descriptor (L = 0, D = 1, DPL 0), puts ones in
+;     bits 63:32 of RAX and RCX, goes there with a far RET, writes DR6 from
+;     EAX and DR7 from ECX and comes back with a far RET. Both registers must
+;     read back as the low 32 bits (stock_exit_dr, stock_cpu_exit.h). A board
+;     that takes all 64 bits loses the vCPU at its next VMRUN, which refuses
+;     ones in DR6 or DR7 bits 63:32 (15.5.1). The DR7 value sets no enable
+;     bit and not GD. IF stays 0.
+;     What a pass shows depends on the platform. The processor does not
+;     preserve bits 63:32 of a GPR across the change of mode, and in
+;     compatibility mode they are undefined and may change from cycle to
+;     cycle (Vol. 1, 3.1.2.4), so no guest code can tell whether they still
+;     held ones when the MOV ran. The guest prints RAX and RCX as they are
+;     back in 64-bit code, and does not judge them: with bits 63:32 clear
+;     there, a pass proves nothing about the board; with ones there, the ones
+;     most likely were there at the MOV too.
+; 11. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
 ;     the board must refuse with its terminal stop.
 ;
 ; Entry (set by event_fixture_build; not a callable procedure):
@@ -180,7 +197,7 @@ option casemap:none
 ;   GDTR: flat code 08h / data 10h. IDTR: the gates of EfGates below.
 ;   RSP = top of a private writable stack page.
 ;   RBX = virtual address of the xAPIC page (FEE00000h).
-;   RCX = mode: 1 run parts 1 to 9; 2 run part 10.
+;   RCX = mode: 1 run parts 1 to 10; 2 run part 11.
 ;   RSI = virtual address of the first of RDI consecutive 4 KiB trap pages.
 ;         Each starts with a RET (C3h) and has never been executed or
 ;         written to through the guest.
@@ -289,11 +306,17 @@ option casemap:none
 ;       part 3: once, RIP = the WRMSR
 ;   EVENT:FIXTURE:MSR:<OK|FAIL>:CASE=MSR-SFMASK:WROTE=<..>:READ=<..>
 ;       OK: READ = bits 31:0 of WROTE
+;   EVENT:FIXTURE:SITES:DR-COMPAT=<a>        address of the MOV to DR6; the
+;                                            MOV to DR7 follows it
+;   EVENT:FIXTURE:DR:<OK|FAIL>:CASE=DR-COMPAT:DR6=<..>:DR7=<..>:RAX=<..>
+;       :RCX=<..>
+;       DR6 and DR7 as read back; OK: FFFF4FF0h and F0400h. RAX and RCX, the
+;       sources, as they are after the return to 64-bit code, see part 10
 ;   EVENT:FIXTURE:PASS                       every part passed
 ;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP|TPR
 ;       |TPR-NPF|PF|PF-NPF|BP-PF|RSM|RDPRU|MONITORX|MWAITX|CPUID|EDX
-;       |STEP-CPUID|STEP-RDTSC|SS-CPUID|STEP-IN|MSR-ADDR|MSR-SFMASK|MSR-PAT>
-;                                            one line per failed part
+;       |STEP-CPUID|STEP-RDTSC|SS-CPUID|STEP-IN|MSR-ADDR|MSR-SFMASK|MSR-PAT
+;       |DR-COMPAT>                          one line per failed part
 ;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
 ;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
 ;       a vector without a case; S0 is the error code or the RIP
@@ -310,7 +333,8 @@ EF_VEC_SOFT   EQU 41h
 EF_VEC_TIMER  EQU 42h
 EF_TRAP_PAGES EQU 12           ; one per case of parts 2 to 6
 ;; The TSS page: the page before EfStart. The blob keeps the record of its
-;; #PF handler and two words of part 9 in the unused part of that page.
+;; #PF handler, two words of part 9 and the GDT of part 10 in the unused part
+;; of that page.
 EF_TSS_OFFSET EQU -1000h
 EF_TSS_IST1   EQU 24h          ; IST 1 pointer in the 64-bit TSS (12.2.5)
 EF_PF_AREA    EQU 80h          ; record: quadwords at the offsets below
@@ -329,6 +353,15 @@ EF_FS_LEGAL   EQU 0000123456789000h
 EF_FS_BAD     EQU 0000800000000000h    ; bit 47 set, bits 63:48 clear
 EF_SFMASK_WRITE EQU 0FFFFFFFF00047700h
 EF_PAT_UNDEFINED EQU 0200000000000000h ; type 02h in PA7
+EF_GDT        EQU 0C0h         ; null, 08h and 10h as entered with, 18h
+EF_GDTR_FIRST EQU 0E0h         ; GDTR as entered with: limit, then base
+EF_GDTR_OWN   EQU 0F0h         ; GDTR for EF_GDT
+EF_SEL_CODE64 EQU 08h
+EF_SEL_CODE32 EQU 18h
+EF_CODE32     EQU 00CF9B000000FFFFh    ; flat, D, P, DPL 0, execute/read, accessed
+EF_DR6_KEPT   EQU 0FFFF4FF0h   ; the reset value with BS set (13.1.1.3)
+EF_DR7_KEPT   EQU 0F0400h      ; R/W0 and LEN0 set, no enable bit (13.1.1.4)
+EF_DR_UPPER   EQU 0FFFFFFFF00000000h
 EF_TIMER_NS   EQU 2000000      ; one-shot count; the board's virtual APIC bus
                                ; ticks once per nanosecond at divide-by-1
 ;; What is left of the 2 MiB block for the blob: the block less the pages
@@ -370,6 +403,7 @@ EF_FAIL_EDX      EQU 400000h
 EF_FAIL_MSR_ADDR EQU 800000h
 EF_FAIL_MSR_SFMASK EQU 1000000h
 EF_FAIL_MSR_PAT  EQU 2000000h
+EF_FAIL_DR_COMPAT EQU 4000000h
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -582,7 +616,7 @@ PUBLIC EfApicLoad, EfTprSite, EfTprNpfSite
 PUBLIC EfPfSite, EfPfNpfSite, EfBpPfSite
 PUBLIC EfRsmSite, EfRdpruSite, EfMonitorxSite, EfMwaitxSite, EfCpuidSite
 PUBLIC EfStepCpuidSite, EfStepRdtscSite, EfSsCpuidSite, EfStepInSite
-PUBLIC EfMsrAddrSite, EfMsrPatSite
+PUBLIC EfMsrAddrSite, EfMsrPatSite, EfDrCompatSite
 
 EfStart LABEL BYTE
     cld
@@ -1164,6 +1198,87 @@ ef_msr_pat_after:
     ef_verdict ef_n_msr_pat, EfMsrPatSite, EF_FAIL_MSR_PAT, ef_report_plain, 0
     ef_touch
 
+    ; ---- Part 10, DR-COMPAT: DR6 and DR7 written in compatibility mode ----
+    ef_say ef_t_sites_dr_compat
+    lea rax, EfDrCompatSite
+    call ef_hex
+    call ef_crlf
+    ; Everything that has to survive goes on the boot stack: the change of
+    ; mode does not preserve the upper half of any GPR.
+    push rbx
+    push rbp
+    push r10
+    push r15
+    mov rax, dr6
+    push rax
+    mov rax, dr7
+    push rax
+    lea rbx, [EfStart + EF_TSS_OFFSET]
+    sgdt fword ptr [rbx+EF_GDTR_FIRST]
+    mov rdx, qword ptr [rbx+EF_GDTR_FIRST+2]
+    xor eax, eax
+    mov [rbx+EF_GDT], rax
+    mov rax, [rdx+8]
+    mov [rbx+EF_GDT+8], rax
+    mov rax, [rdx+10h]
+    mov [rbx+EF_GDT+10h], rax
+    mov rax, EF_CODE32
+    mov [rbx+EF_GDT+EF_SEL_CODE32], rax
+    mov word ptr [rbx+EF_GDTR_OWN], EF_SEL_CODE32 + 7
+    lea rax, [rbx+EF_GDT]
+    mov qword ptr [rbx+EF_GDTR_OWN+2], rax
+    lgdt fword ptr [rbx+EF_GDTR_OWN]
+    mov edx, EF_SEL_CODE64      ; frame of the 32-bit far RET: EIP, then CS
+    shl rdx, 32
+    lea rax, ef_dr_compat_back
+    or rax, rdx
+    push rax
+    push EF_SEL_CODE32          ; frame of the 64-bit far RET: RIP, then CS
+    lea rax, EfDrCompatSite
+    push rax
+    mov rax, EF_DR_UPPER OR EF_DR6_KEPT
+    mov rcx, EF_DR_UPPER OR EF_DR7_KEPT
+    db 48h, 0CBh                ; RETF, 64-bit operand size
+    ; 32-bit code up to the RETF. It must write no register.
+EfDrCompatSite LABEL BYTE
+    db 0Fh, 23h, 0F0h           ; MOV DR6,EAX
+    db 0Fh, 23h, 0F9h           ; MOV DR7,ECX
+    db 0CBh                     ; RETF, 32-bit operand size
+ef_dr_compat_back:
+    mov esp, esp                ; clears bits 63:32; the stack is below 4 GiB
+    mov r8, rax
+    mov r9, rcx
+    mov rax, dr6
+    mov r11, rax
+    mov rax, dr7
+    mov rdi, rax
+    lgdt fword ptr [EfStart + EF_TSS_OFFSET + EF_GDTR_FIRST]
+    pop rax
+    mov dr7, rax
+    pop rax
+    mov dr6, rax
+    pop r15
+    pop r10
+    pop rbp
+    pop rbx
+    mov eax, EF_DR6_KEPT        ; zero-extended
+    cmp r11, rax
+    jne short ef_dr_compat_bad
+    cmp rdi, EF_DR7_KEPT
+    jne short ef_dr_compat_bad
+    ef_say ef_t_dr_ok
+    jmp short ef_dr_compat_values
+ef_dr_compat_bad:
+    or ebp, EF_FAIL_DR_COMPAT
+    ef_say ef_t_dr_fail
+ef_dr_compat_values:
+    ef_field ef_t_dr6, r11
+    ef_field ef_t_dr7, rdi
+    ef_field ef_t_rax, r8
+    ef_field ef_t_rcx, r9
+    call ef_crlf
+    ef_touch
+
     ; ---- Verdict ----
     test ebp, ebp
     jnz short ef_failed
@@ -1196,9 +1311,10 @@ ef_failed:
     ef_fail_line EF_FAIL_MSR_ADDR, ef_t_fail_msr_addr
     ef_fail_line EF_FAIL_MSR_SFMASK, ef_t_fail_msr_sfmask
     ef_fail_line EF_FAIL_MSR_PAT, ef_t_fail_msr_pat
+    ef_fail_line EF_FAIL_DR_COMPAT, ef_t_fail_dr_compat
     jmp ef_halt
 
-    ; ---- Part 10 (mode 2): a value the board must refuse ----
+    ; ---- Part 11 (mode 2): a value the board must refuse ----
 ef_negative:
     ef_say ef_t_negative
     mov ecx, 1Bh
@@ -1735,6 +1851,13 @@ ef_text ef_t_wrote,         <':WROTE='>
 ef_text ef_t_fail_msr_addr, <'EVENT:FIXTURE:FAIL:MSR-ADDR', 13, 10>
 ef_text ef_t_fail_msr_sfmask, <'EVENT:FIXTURE:FAIL:MSR-SFMASK', 13, 10>
 ef_text ef_t_fail_msr_pat,  <'EVENT:FIXTURE:FAIL:MSR-PAT', 13, 10>
+ef_text ef_t_sites_dr_compat, <'EVENT:FIXTURE:SITES:DR-COMPAT='>
+ef_text ef_t_dr_ok,         <'EVENT:FIXTURE:DR:OK:CASE=DR-COMPAT'>
+ef_text ef_t_dr_fail,       <'EVENT:FIXTURE:DR:FAIL:CASE=DR-COMPAT'>
+ef_text ef_t_dr7,           <':DR7='>
+ef_text ef_t_rax,           <':RAX='>
+ef_text ef_t_rcx,           <':RCX='>
+ef_text ef_t_fail_dr_compat, <'EVENT:FIXTURE:FAIL:DR-COMPAT', 13, 10>
 ef_text ef_t_fail_entry,    <'EVENT:FIXTURE:FAIL:ENTRY', 13, 10>
 ef_text ef_t_fail_trap,     <'EVENT:FIXTURE:FAIL:TRAP:S0='>
 ef_text ef_t_s1,            <':S1='>
