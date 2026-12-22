@@ -53,18 +53,29 @@ UINT8 StockApEarlyIdtr[10];
 /* ---- the second processor ---- */
 __declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long ms);
 __declspec(dllimport) int __stdcall CloseHandle(void *handle);
+__declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
 static uintptr_t ap_thread;
 static int ap_arrives;
 
 static unsigned __stdcall ap(void *unused) { (void)unused; StockSmpApMain(1); return 0; }
 
 /** The BSP's first STARTUP message starts the AP; the BSP goes on when the AP
- * has published its record, as it would find it after its delays. */
+ * has published its record, as it would find it after its delays. A thread
+ * that ends, or runs for 10 s, without publishing fails the test here. */
 static void icr_write(unsigned msr, unsigned long long value)
 {
     if (msr!=STOCK_SMP_X2APIC_ICR_MSR || !ap_arrives || ap_thread || ((value>>8)&7)!=6) return;
     ap_thread=_beginthreadex(0,0,ap,0,0,0);
-    while (ap_thread && stock_smp.cpu[1].state!=StockSmpDone) _mm_pause();
+    const unsigned long long until=GetTickCount64()+10000;
+    while (ap_thread && stock_smp.cpu[1].state!=StockSmpDone) {
+        const int over=WaitForSingleObject((void *)ap_thread,0)!=258 /* WAIT_TIMEOUT */ || GetTickCount64()>until;
+        /* read again: the thread may have published before it ended */
+        if (over && stock_smp.cpu[1].state!=StockSmpDone) {
+            fprintf(stderr,"line %d: the AP did not publish its record\n%s",__LINE__,harness_serial);
+            exit(1);
+        }
+        _mm_pause();
+    }
 }
 
 static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
@@ -110,6 +121,7 @@ int main(void)
     CHECK(peer_lines()==1);
     CHECK(strstr(harness_serial,"HV:TSCP:SMP:NOANSWER:CPU=0000000000000001:APIC=0000000000000005:LO="));
     CHECK(strstr(harness_serial,":ROUNDS=0000000000000000:"));
+    CHECK(!stock_tsc_box[1].turn); /* a processor that published no record is not measured at all */
     CHECK(!stock_tsc_probe.peers && stock_tsc_probe.failed==1);
 
     puts("stock tsc probe smp: PASS");
