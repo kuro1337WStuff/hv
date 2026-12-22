@@ -47,7 +47,11 @@ runs here. A small model stands in for the stock board:
   single-step trap through vector 1 with DR6.BS set when RFLAGS.TF is set;
 - RDMSR and WRMSR of FS.base, SFMASK and PAT with the board's value checks
   (stock_exit_msr.h): a refused value is a #GP(0) through vector 13 at the
-  WRMSR and changes nothing; SFMASK keeps bits 31:0.
+  WRMSR and changes nothing; SFMASK keeps bits 31:0;
+- RFLAGS.RF (sections 3.1.6 and 8.2.2): set in the image a fault pushes,
+  loaded by IRETQ, and clear again once the instruction after that IRETQ has
+  completed, whoever completed it. Unicorn does none of this;
+- the xAPIC version register, and fw_cfg item 0 through ports 510h and 511h.
 
 It checks the guest's logic: its serial lines, that every case of part 2 and
 the second INT1 really start their delivery on a page they may not write and
@@ -71,13 +75,17 @@ never), delivers that trap twice or without DR6.BS, or answers CPUID leaf 0
 wrongly, and when it stores a refused MSR value, with or without the #GP,
 loses that #GP, delivers it twice, with the address after the WRMSR or with
 another error code, or keeps SFMASK bits 63:32, and when it takes 64 bits of
-a DR6 or DR7 write in compatibility mode or drops the write. It also shows
+a DR6 or DR7 write in compatibility mode or drops the write, and when it
+leaves RF set after an instruction that started with it, loses that
+instruction or performs its port read twice. It also shows
 where the guest gets to on a board without those value checks: by the manual
 to the PAT write, after which VMRUN refuses the VMCB; on a platform that does
 not refuse it, as VMware nested SVM in trial 285, to its end with both #GP
 cases failed. On a board that takes 64 bits of a DR write it gets to the DR6
 write, or, when the change of mode cleared the upper halves, past it with a
-pass that proves nothing.
+pass that proves nothing. On a board that refuses RF it gets to the first
+instruction that starts with it; where no pushed image shows RF, the CONTROL
+line says that the passes of part 11 prove nothing.
 It cannot show what a processor or an outer hypervisor reports in
 EXITINTINFO, which RIP it saves, what DR6 holds, whether a MOV CR8 exits or
 when a virtual interrupt is taken; that is what the fixture image is booted
@@ -119,6 +127,13 @@ MOV_DR7_RAX = b'\x0f\x23\xf8'
 MOV_DR7_RCX = b'\x0f\x23\xf9'
 MOV_CR8_RAX = b'\x44\x0f\x22\xc0'
 MOV_RAX_CR8 = b'\x44\x0f\x20\xc0'
+IRETQ = b'\x48\xcf'
+LOAD = b'\x8b\x04\x13'        # MOV EAX,[RBX+RDX]
+RF = 0x10000
+RF_INSN = {b'\x0f\x30': 'gp', b'\x0f\x32': 'msr', b'\xec': 'in', LOAD: 'pf'}  # the instructions of part 11
+RF_FS = 0x56789000            # event_guest.asm EF_RF_FS_EAX
+APIC_VERSION = 0x00050014     # stock_xapic.h
+FW_CFG = b'QEMU'              # item 0, stock_pei_ports.h
 TIMER_READS = 3               # IRR reads after which a started one-shot has expired
 ABSENT = {'rsm': b'\x0f\xaa', 'rdpru': b'\x0f\x01\xfd', 'monitorx': b'\x0f\x01\xfa', 'mwaitx': b'\x0f\x01\xfb'}
 LEAF_OUTSIDE = 0x20000000     # event_guest.asm EF_LEAF_OUTSIDE
@@ -178,12 +193,19 @@ class Board:
     stored and the next VMRUN refuses the VMCB). MOV to DR<n> in
     compatibility mode, <n> 6 or 7: 'dr-wide:<n>' (all 64 bits are stored and
     read back), 'dr-lost:<n>' (nothing is stored), 'dr-invalid' (all 64 bits
-    are stored and the next VMRUN refuses ones in bits 63:32).
+    are stored and the next VMRUN refuses ones in bits 63:32). In the MSR
+    entries the name 'rf' is the refused WRMSR of case RF-GP.
+    Instructions that start with RFLAGS.RF set, <name> a value of RF_INSN:
+    'refuse-rf:<name>' (the board stops there), 'rf-kept:<name>' (RF is still
+    set after it), 'rf-lost:<name>' (it is skipped), 'rf-twice:in' (two bytes
+    are read, the second is returned).
 
     Two entries are no defects but what a processor may do to bits 63:32 of
     the registers at the change to compatibility mode (APM Vol. 1 section
     3.1.2.4): 'upper-clear' (zero in all of them) and 'upper-junk' (junk in
-    all but RAX and RCX)."""
+    all but RAX and RCX). Two more are what a platform may show: 'rf-hidden'
+    (no pushed image has RF set, and IRETQ loads it all the same) and
+    'rf-no-fault' (only the image of a fault lacks it)."""
 
     # The board before the value checks, with the VMRUN the manual describes.
     NO_MSR_CHECKS = ('msr-open:addr', 'sfmask-wide', 'pat-invalid')
@@ -210,6 +232,10 @@ class Board:
         self.dr6 = DR6_RESET
         self.dr7 = DR7_RESET
         self.dr_writes = []       # (n, 64-bit source) of each MOV to DR<n> in compatibility mode
+        self.returned = False     # the instruction before this one was an IRETQ
+        self.rf_at = None         # address of the instruction that starts with RFLAGS.RF set
+        self.rf_run = []          # names (RF_INSN) of the instructions of part 11 that did
+        self.fw_cfg = None        # next byte of fw_cfg item 0, once it is selected
         self.int1_done = set()    # 'icebp-at-site': INT1 addresses already delivered
         self.same_writes = 0
         self.tpr = 0
@@ -257,6 +283,9 @@ class Board:
 
     # ---- devices ----
     def on_out(self, m, port, size, value, user):
+        if port == 0x510 and size == 2 and value & 0xFFFF == 0:
+            self.fw_cfg = 0
+            return
         if port != 0x3F8 or size != 1:
             raise Stop('IOIO REFUSED %x' % port)
         self.text.append(value & 0xFF)
@@ -271,6 +300,8 @@ class Board:
         if size != 4:
             raise Stop('xAPIC load width %d' % size)
         tpr = 0 if 'tpr-split' in self.faults else self.tpr
+        if offset == 0x30:
+            return APIC_VERSION
         if offset == 0x80:
             return tpr
         if offset == 0xA0:                          # PPR, section 16.6.4
@@ -332,6 +363,13 @@ class Board:
         if self.rights[page] == RW:                 # first fetch from the page
             self.rights[page] = RX
             self.first_fetch[page] = (len(self.text), m.reg_read(x.UC_X86_REG_EFLAGS) & 0x300)
+        # An IRETQ may load RF; it holds for one completed instruction, and an
+        # instruction that has not completed is met here again.
+        if self.returned:
+            self.rf_at = address if m.reg_read(x.UC_X86_REG_EFLAGS) & RF else None
+        elif address != self.rf_at:
+            self.rf_at = None
+        self.returned = bytes(m.mem_read(address, 2)) == IRETQ
         if self.again and address == self.again[0]:
             self.pending = ('again',)
             m.emu_stop()
@@ -345,6 +383,7 @@ class Board:
                 code[:3] in (MOV_RAX_DR6, MOV_DR6_RAX, MOV_RAX_DR7, MOV_DR7_RAX, MOV_DR7_RCX) or \
                 code[:1] in (b'\xf1', b'\xec') or \
                 any(code.startswith(v) for v in ABSENT.values()) or \
+                (code == LOAD and (address == self.rf_at or not self.mapped(self.load_address()))) or \
                 (code[:1] == b'\xf4' and 'timer-at-hlt' in self.faults and self.timer_vector() is not None):
             self.pending = ('insn', code)
             m.emu_stop()
@@ -358,6 +397,10 @@ class Board:
             return self.m.reg_read(name)
         self.m.reg_write(name, value)
         return value
+
+    def load_address(self):
+        """The address LOAD reads."""
+        return (self.reg(x.UC_X86_REG_RBX) + self.reg(x.UC_X86_REG_RDX)) & 0xFFFFFFFFFFFFFFFF
 
     def mapped(self, va):
         """Whether the guest's own four-level tables map `va` (present at
@@ -393,8 +436,14 @@ class Board:
         handler = (low & 0xFFFF) | ((low >> 48) << 16) | ((high & 0xFFFFFFFF) << 32)
         old = self.reg(x.UC_X86_REG_RSP)
         top = (struct.unpack('<Q', m.mem_read(c['tr_base'] + 0x24, 8))[0] if ist else old) & ~0xF
-        flags = self.reg(x.UC_X86_REG_EFLAGS)
-        frame = [rip, 0x08, flags, old - 8 if 'wrong-rsp:%x' % vector in self.faults else old, 0x10]
+        flags = self.reg(x.UC_X86_REG_EFLAGS) & ~RF
+        # RF in the image: a fault sets it, INT n pushes it as it started.
+        if kind == 'exception' and vector in (6, 13, 14):
+            image = 0 if 'rf-no-fault' in self.faults else RF
+        else:
+            image = RF if kind == 'soft' and rip - 2 == self.rf_at else 0
+        image = flags | (0 if 'rf-hidden' in self.faults else image)
+        frame = [rip, 0x08, image, old - 8 if 'wrong-rsp:%x' % vector in self.faults else old, 0x10]
         if error is not None:
             frame.insert(0, error)
         low_end = top - 8 * len(frame)
@@ -419,7 +468,7 @@ class Board:
             raise Stop('interrupt frame outside guest memory')
         m.mem_write(low_end, struct.pack('<%dQ' % len(frame), *frame))
         self.reg(x.UC_X86_REG_RSP, low_end)
-        self.reg(x.UC_X86_REG_EFLAGS, flags & ~0x10300)  # IF, TF, RF
+        self.reg(x.UC_X86_REG_EFLAGS, flags & ~0x300)  # IF, TF; RF is out already
         self.reg(x.UC_X86_REG_RIP, handler)
         self.delivered.append(vector)
         if kind == 'intr':
@@ -487,6 +536,32 @@ class Board:
                 raise Stop('exception %x at %x' % (number, rip))
             return True
         code = pending[1]
+        name = RF_INSN.get(code) if rip == self.rf_at else None
+        if name:
+            self.rf_run.append(name)
+            if 'refuse-rf:' + name in self.faults:
+                self.stop = {'in': 'IOIO REFUSED', 'pf': 'NESTED PAGE FAULT'}.get(name, 'INSTRUCTION EXIT WITH DEBUG STATE')
+                return False
+            if 'rf-lost:' + name in self.faults:
+                self.reg(x.UC_X86_REG_RIP, rip + len(code))
+                return True
+            if 'rf-twice:' + name in self.faults:
+                self.fw_cfg += 1
+            if 'rf-kept:' + name in self.faults:
+                self.rf_at = rip + len(code)
+        if code == LOAD:                            # RF-PF
+            address = self.load_address()
+            if self.mapped(address):                # restarted: a device read
+                self.reg(x.UC_X86_REG_RAX, self.apic_read(m, address - APIC, 4, None))
+                return self.completed('load', rip + 3)
+            # Raised here: Unicorn would call its third #PF a triple fault
+            # (see the store above) and end without a word.
+            if 'lose:e' in self.faults:
+                self.reg(x.UC_X86_REG_RIP, rip + 3)
+                return True
+            self.reg(x.UC_X86_REG_CR2, address)
+            self.deliver(14, 'exception', rip, error=0)  # a read, not present
+            return True
         for name, insn in ABSENT.items():           # not offered: #UD at the instruction
             if not code.startswith(insn):
                 continue
@@ -525,9 +600,15 @@ class Board:
             self.reg(x.UC_X86_REG_RDX, 0)
             return self.completed('rdtsc', rip + 2)
         if code[:1] == b'\xec':                     # IN AL,DX
-            if self.reg(x.UC_X86_REG_RDX) & 0xFFFF != 0x3FD:
-                raise Stop('IOIO REFUSED %x' % (self.reg(x.UC_X86_REG_RDX) & 0xFFFF))
-            self.reg(x.UC_X86_REG_RAX, self.reg(x.UC_X86_REG_RAX) & ~0xFF | LSR_EMPTY)
+            port = self.reg(x.UC_X86_REG_RDX) & 0xFFFF
+            if port == 0x511 and self.fw_cfg is not None:
+                value = FW_CFG[self.fw_cfg] if self.fw_cfg < len(FW_CFG) else 0
+                self.fw_cfg += 1
+            elif port == 0x3FD:
+                value = LSR_EMPTY
+            else:
+                raise Stop('IOIO REFUSED %x' % port)
+            self.reg(x.UC_X86_REG_RAX, self.reg(x.UC_X86_REG_RAX) & ~0xFF | value)
             return self.completed('in', rip + 1)
         if code[:1] == b'\xf4':                     # defect: vector taken at the HLT, inside the STI shadow
             self.deliver(self.timer_vector(), 'intr', rip)
@@ -624,7 +705,8 @@ class Board:
         return True
 
     def checked_msr(self, rip, msr, write):
-        """RDMSR or WRMSR of a register of part 9. False ends the run."""
+        """RDMSR or WRMSR of a register of part 9; RF-GP of part 11 writes
+        one of them too. False ends the run."""
         name = CHECKED.get(msr)
         if not write:
             self.reg(x.UC_X86_REG_RAX, self.msrs[msr] & 0xFFFFFFFF)
@@ -632,6 +714,8 @@ class Board:
             self.reg(x.UC_X86_REG_RIP, rip + 2)
             return True
         value = (self.reg(x.UC_X86_REG_RDX) & 0xFFFFFFFF) << 32 | self.reg(x.UC_X86_REG_RAX) & 0xFFFFFFFF
+        if msr == FS_BASE and value == 0x8000 << 32 | RF_FS:
+            name = 'rf'
         if msr == SFMASK and 'sfmask-wide' not in self.faults:
             value &= 0xFFFFFFFF
         if msr == FS_BASE:
@@ -751,7 +835,9 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=BP-PF'])
         self.assertTrue(lines[25].startswith('EVENT:FIXTURE:SITES:RSM='))
         absent = hexes(lines[25])
-        self.assertEqual(lines[26:], [
+        self.assertEqual(lines[48:], self.rf_lines(b, lines) + ['EVENT:FIXTURE:PASS', ''])
+        self.assertEqual(b.rf_run, list(self.RF_CASES))
+        self.assertEqual(lines[26:48], [
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RSM',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RDPRU',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MONITORX',
@@ -775,8 +861,7 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MSR-PAT',
             lines[46],
             'EVENT:FIXTURE:DR:OK:CASE=DR-COMPAT:DR6=%016X:DR7=%016X:RAX=%016X:RCX=%016X' % (
-                DR_KEPT[6], DR_KEPT[7], DR_UPPER | DR_KEPT[6], DR_UPPER | DR_KEPT[7]),
-            'EVENT:FIXTURE:PASS', ''])
+                DR_KEPT[6], DR_KEPT[7], DR_UPPER | DR_KEPT[6], DR_UPPER | DR_KEPT[7])])
         self.assertTrue(lines[46].startswith('EVENT:FIXTURE:SITES:DR-COMPAT='))
         self.assertEqual(bytes(b.m.mem_read(hexes(lines[46])['DR-COMPAT'], 7)), MOV_DR6_RAX + MOV_DR7_RCX + b'\xcb')
         self.assertEqual(b.dr_writes, [(n, DR_UPPER | DR_KEPT[n]) for n in (6, 7)])
@@ -815,7 +900,8 @@ class EventFixtureReplay(unittest.TestCase):
             ('exception', 1, icebp['ICEBP-NPF'] + 1, trap + 5 * PAGE),
             ('intr', 0x42, lower['TPR-NPF'] + len(MOV_CR8_RAX), trap + 8 * PAGE),
             ('exception', 14, pf['PF-NPF'], trap + 10 * PAGE)])
-        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 0x42, 0x42, 14, 14, 14, 3, 6, 6, 6, 6, 1, 1, 1, 13, 13])
+        self.assertEqual(b.delivered, [0x41, 3, 6, 0x42, 1, 1, 1, 0x42, 0x42, 14, 14, 14, 3, 6, 6, 6, 6, 1, 1, 1, 13, 13,
+                                       *self.RF_DELIVERED])
         self.assertEqual(bytes(b.m.mem_read(icebp['ICEBP'], 1)) + bytes(b.m.mem_read(icebp['ICEBP-NPF'], 1)), b'\xf1\xf1')
         # Never fetched from: the trap pages of ICEBP, STEP, TPR, PF and
         # BP-PF, and the TSS page after the last trap page.
@@ -873,7 +959,8 @@ class EventFixtureReplay(unittest.TestCase):
     def test_lost_event_fails_its_case(self):
         # A lost #BP also fails BP-PF: its INT3 never reaches a handler, so
         # neither the #PF inside its delivery nor the #BP is seen.
-        for vector, cases in ((0x41, ['SOFT']), (3, ['BP', 'BP-PF']), (0x42, ['TIMER', 'TPR', 'TPR-NPF'])):
+        # Part 11 reads RF through the INT 41h, so all its cases need vector 41h.
+        for vector, cases in ((0x41, ['SOFT', *self.RF_CASES.values()]), (3, ['BP', 'BP-PF']), (0x42, ['TIMER', 'TPR', 'TPR-NPF'])):
             b = self.run_board(faults=['lose:%x' % vector])
             lines = b.lines()
             bad = [l for l in lines if ':REINJECT:FAIL:' in l]
@@ -940,7 +1027,7 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:ICEBP', 'EVENT:FIXTURE:FAIL:ICEBP-NPF', ''])
 
     def test_wrong_pushed_rsp_fails_its_case(self):
-        for vector, cases in ((0x41, ['SOFT']), (1, ['ICEBP', 'ICEBP-NPF', 'STEP', 'STEP-CPUID', 'STEP-RDTSC', 'STEP-IN'])):
+        for vector, cases in ((0x41, ['SOFT', *self.RF_CASES.values()]), (1, ['ICEBP', 'ICEBP-NPF', 'STEP', 'STEP-CPUID', 'STEP-RDTSC', 'STEP-IN'])):
             b = self.run_board(faults=['wrong-rsp:%x' % vector])
             lines = b.lines()
             bad = [l for l in lines if ':FAIL:COUNT=' in l]
@@ -985,7 +1072,7 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(bad, [
             'EVENT:FIXTURE:PF:FAIL:CASE=PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (0, 0, 0, 0, 0),
             'EVENT:FIXTURE:PF:FAIL:CASE=PF-NPF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (0, 0, 0, 0, 0)])
-        self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:PF', 'EVENT:FIXTURE:FAIL:PF-NPF', ''])
+        self.assertEqual(lines[-4:], ['EVENT:FIXTURE:FAIL:PF', 'EVENT:FIXTURE:FAIL:PF-NPF', 'EVENT:FIXTURE:FAIL:RF-PF', ''])
 
     def test_page_fault_with_wrong_error_code_fails(self):
         b, lines, pf, bad = self.pf_lines(faults=['pf-err'])
@@ -1031,7 +1118,7 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:PF:FAIL:CASE=BP-PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
                 1, pf['BP-PF'] + 1, pf['BAD'] + PAGE, 2, pf['BAD'] + PAGE - 8)])
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=BP-PF:')]), 1, lines)
-        self.assertEqual(b.delivered[-11:], [14, 14, 6, 6, 6, 6, 1, 1, 1, 13, 13])  # parts 7 to 9 follow
+        self.assertEqual(b.delivered[-18:], [14, 14, 6, 6, 6, 6, 1, 1, 1, 13, 13, *self.RF_DELIVERED])  # parts 7 to 11 follow
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:BP-PF', ''])
 
     def test_timer_taken_at_the_hlt_fails_with_its_rip(self):
@@ -1318,9 +1405,9 @@ class EventFixtureReplay(unittest.TestCase):
                                              (SFMASK_WRITE, SFMASK_WRITE), ''])
 
     def test_platform_that_enters_with_the_undefined_pat_type_fails_both_cases(self):
-        b = self.run_board(faults=['msr-open:addr', 'msr-open:pat'])
+        b = self.run_board(faults=['msr-open:addr', 'msr-open:pat', 'msr-open:rf'])
         self.assertEqual([l for l in b.lines() if l.startswith('EVENT:FIXTURE:FAIL:')],
-                         ['EVENT:FIXTURE:FAIL:MSR-ADDR', 'EVENT:FIXTURE:FAIL:MSR-PAT'])
+                         ['EVENT:FIXTURE:FAIL:MSR-ADDR', 'EVENT:FIXTURE:FAIL:MSR-PAT', 'EVENT:FIXTURE:FAIL:RF-GP'])
         self.assertEqual((b.stop, b.msrs), ('GUEST HLT', MSR_RESET))
 
     def test_gp_no_case_asked_for_stops_the_run(self):
@@ -1357,10 +1444,14 @@ class EventFixtureReplay(unittest.TestCase):
 
     def dr_run(self, *faults):
         """One run; a guest that reached its end has restored DR6 and DR7.
-        Returns the board, its lines and the index of the SITES line."""
+        Returns the board, its lines without those of part 11, which must
+        pass, and the index of the SITES line."""
         b = self.run_board(faults=faults)
         lines = b.lines()
         if b.stop == 'GUEST HLT':
+            start = [n for n, l in enumerate(lines) if l.startswith('EVENT:FIXTURE:SITES:RF-GP=')][0]
+            self.assertEqual(lines[start:start + 10], self.rf_lines(b, lines))
+            del lines[start:start + 10]
             self.assertEqual((b.dr6, b.dr7), (DR6_RESET, DR7_RESET))
         return b, lines, [n for n, l in enumerate(lines) if l.startswith('EVENT:FIXTURE:SITES:DR-COMPAT=')][0]
 
@@ -1392,6 +1483,102 @@ class EventFixtureReplay(unittest.TestCase):
         b, lines, start = self.dr_run('upper-junk')
         self.assertEqual(lines[start + 1:], [self.dr_line('OK', DR_KEPT[6], DR_KEPT[7]), 'EVENT:FIXTURE:PASS', ''])
         self.assertEqual(b.stop, 'GUEST HLT')
+
+    # ---- part 11: completed instructions that start with RFLAGS.RF set ----
+    RF_CASES = {'gp': 'RF-GP', 'msr': 'RF-MSR', 'in': 'RF-IN', 'pf': 'RF-PF'}
+    RF_VALUE = {'gp': RF_FS, 'msr': APIC_BASE_VALUE, 'in': 0x4551, 'pf': APIC_VERSION}
+    RF_DELIVERED = [0x41, 13, 0x41, 0x41, 0x41, 14, 0x41]  # CONTROL, RF-GP, RF-MSR, RF-IN, RF-PF
+
+    def rf_lines(self, b, lines):
+        """The ten lines of part 11 when every case passes and the images
+        show RF. The other flag bits are the run's own: no instruction of the
+        four changes one, so AFTER is START without RF."""
+        start = [n for n, l in enumerate(lines) if l.startswith('EVENT:FIXTURE:SITES:RF-GP=')][0]
+        sites = hexes(lines[start])
+        self.assertEqual(list(sites), list(self.RF_CASES.values()))
+        for insn, name in RF_INSN.items():
+            at = sites[self.RF_CASES[name]]
+            self.assertEqual(bytes(b.m.mem_read(at, len(insn) + 2)), insn + b'\xcd\x41')
+        self.assertTrue(lines[start + 1].startswith('EVENT:FIXTURE:RF:CONTROL:IMAGE='), lines)
+        self.assertTrue(hexes(lines[start + 1])['IMAGE'] & RF)
+        want = lines[start:start + 2]
+        for n, (name, case) in enumerate(self.RF_CASES.items()):
+            flags = hexes(lines[start + 2 + 2 * n])['START']
+            self.assertTrue(flags & RF, case)
+            want += [self.rf_line('OK', name, flags, flags & ~RF, self.RF_VALUE[name]),
+                     'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=' + case]
+        return want
+
+    def rf_line(self, verdict, name, start, after, value, faults=None):
+        return 'EVENT:FIXTURE:RF:%s:CASE=%s:START=%016X:AFTER=%016X:FAULTS=%016X:VALUE=%016X:WANT=%016X' % (
+            verdict, self.RF_CASES[name], start, after, name in ('gp', 'pf') if faults is None else faults,
+            value, self.RF_VALUE[name])
+
+    def rf_run(self, fault, name):
+        """One run under one defect of part 11: only the case of `name`
+        fails, through its RF line. Returns the values of that line."""
+        b = self.run_board(faults=[fault])
+        lines = b.lines()
+        case = self.RF_CASES[name]
+        self.assertEqual([l for l in lines if l.startswith('EVENT:FIXTURE:FAIL:')], ['EVENT:FIXTURE:FAIL:' + case], lines)
+        self.assertEqual((b.stop, b.msrs), ('GUEST HLT', MSR_RESET))
+        bad = [l for l in lines if ':FAIL:' in l and not l.startswith('EVENT:FIXTURE:FAIL:')]
+        self.assertEqual(len(bad), 1, lines)
+        self.assertTrue(bad[0].startswith('EVENT:FIXTURE:RF:FAIL:CASE=%s:' % case), bad)
+        return hexes(bad[0])
+
+    def test_rf_left_set_after_the_instruction_fails_its_case(self):
+        for name in self.RF_CASES:
+            line = self.rf_run('rf-kept:' + name, name)
+            self.assertEqual((line['AFTER'], line['VALUE']), (line['START'], line['WANT']), name)
+            self.assertTrue(line['AFTER'] & RF)
+
+    def test_instruction_lost_under_rf_fails_its_case(self):
+        for name in self.RF_CASES:
+            line = self.rf_run('rf-lost:' + name, name)
+            self.assertNotEqual(line['VALUE'], line['WANT'], name)
+            self.assertFalse(line['AFTER'] & RF)
+
+    def test_port_read_twice_under_rf_fails_its_case(self):
+        self.assertEqual(self.rf_run('rf-twice:in', 'in')['VALUE'], 0x4D45)  # "EM" for "QE"
+
+    def test_gp_of_the_restarted_write_missing_or_past_it_fails_its_case(self):
+        for fault, faults, value in (('msr-open:rf', 0, 0x8000 << 32 | RF_FS), ('gp-lose:rf', 0, 0), ('gp-past:rf', 1, 0)):
+            line = self.rf_run(fault, 'gp')
+            self.assertEqual((line['FAULTS'], line['VALUE']), (faults, value), fault)
+
+    def test_board_that_refuses_rf_stops_at_the_first_instruction_with_it(self):
+        # Each gate on its own, then the board without the fix: all of them.
+        ends = {'gp': 'INSTRUCTION EXIT WITH DEBUG STATE', 'msr': 'INSTRUCTION EXIT WITH DEBUG STATE',
+                'in': 'IOIO REFUSED', 'pf': 'NESTED PAGE FAULT'}
+        passed = self.run_board()
+        whole = self.rf_lines(passed, passed.lines())
+        for names in (*((n,) for n in ends), ('in', 'pf'), tuple(ends)):
+            b = self.run_board(faults=['refuse-rf:' + n for n in names])
+            lines = b.lines()
+            start = [n for n, l in enumerate(lines) if l.startswith('EVENT:FIXTURE:SITES:RF-GP=')][0]
+            self.assertEqual((b.stop, b.reg(x.UC_X86_REG_RIP)),
+                             (ends[names[0]], hexes(lines[start])[self.RF_CASES[names[0]]]))
+            self.assertEqual(lines[start:], whole[:2 + 2 * list(ends).index(names[0])] + [''])
+            self.assertEqual([l for l in lines if ':FAIL' in l], [])
+
+    def test_platform_that_hides_rf_shows_it_and_hides_the_defect(self):
+        # The limit of part 11: without RF in the images the cases pass on a
+        # board that leaves RF set too, and CONTROL has bit 16 clear.
+        for faults in (('rf-hidden',), ('rf-hidden', *('rf-kept:' + n for n in self.RF_CASES))):
+            lines = self.run_board(faults=faults).lines()
+            control = next(l for l in lines if l.startswith('EVENT:FIXTURE:RF:CONTROL:IMAGE='))
+            self.assertFalse(hexes(control)['IMAGE'] & RF)
+            self.assertEqual(lines[-2:], ['EVENT:FIXTURE:PASS', ''])
+
+    def test_fault_image_without_rf_shows_in_start(self):
+        # Then the two restarted instructions do not start with RF set, and a
+        # board that refuses it gets past them.
+        b = self.run_board(faults=['rf-no-fault', 'refuse-rf:gp', 'refuse-rf:pf'])
+        lines = b.lines()
+        starts = {k: hexes(next(l for l in lines if ':RF:OK:CASE=%s:' % c in l))['START'] & RF for k, c in self.RF_CASES.items()}
+        self.assertEqual(starts, {'gp': 0, 'msr': RF, 'in': RF, 'pf': 0})
+        self.assertEqual((b.rf_run, lines[-2:]), (['msr', 'in'], ['EVENT:FIXTURE:PASS', '']))
 
     def test_changed_apic_base_fails_part_one(self):
         b = self.run_board(faults=['msr-changes'])

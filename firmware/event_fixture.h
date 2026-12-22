@@ -70,6 +70,11 @@
  *    low 32 bits (stock_exit_dr). The guest builds the GDT with the 32-bit
  *    code segment itself; event_guest.asm part 10 says when a pass of this
  *    case proves nothing.
+ *  - Completed instructions that start with RFLAGS.RF set: a WRMSR and an
+ *    xAPIC load restarted after a repaired #GP and #PF, and an RDMSR and a
+ *    port IN started by an IRETQ that sets RF. Each must complete once and
+ *    leave RF clear (stock_event_insn_done). event_guest.asm part 11 says
+ *    when a pass proves nothing.
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched

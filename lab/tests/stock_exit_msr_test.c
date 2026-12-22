@@ -118,8 +118,16 @@ static int value_checks(void)
     stopped(0x277,1,UINT64_C(0x0202020202020202)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
     stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT32,Cs+4)=0xffffffffu;
     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);   /* compatibility mode */
-    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT64,Flags)=0x10002; /* RF: the gate precedes the value check */
+    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT64,Flags)=0x20002; /* VM: the gate precedes the value check */
     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
+    /* A handler that returns to the refused WRMSR starts it again with RF
+     * set: still #GP while the value is bad, stored once it is repaired, and
+     * the completion clears RF. */
+    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT64,Flags)=0x10002;
+    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13);
+    stopped(0xc0000100u,1,0x7000); FIELD(UINT64,Flags)=0x10002; r=stock_exit_msr(vmcb,regs,&bank,0,0);
+    CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x7000);
+    CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0x1002 && FIELD(UINT64,Flags)==2);
     stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT32,0x68)=1; /* the gate lets a shadow pass, the value check does not */
     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
     static const UINT32 unchecked[]={0x175u,0x176u,0x200u,0xc0010015u};
@@ -333,7 +341,8 @@ int main(void)
     stopped(0xc0000081u,0,0); FIELD(UINT32,0x68)=1; CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
     stopped(0xc0000081u,0,0); FIELD(UINT32,0x88)=1u<<31; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
     stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x102; CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
-    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x10002; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* RF */
+    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance); /* RF */
+    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x20002; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* VM */
     stopped(0xc0000081u,0,0); FIELD(UINT64,NextRip)=0x1001; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"NRIP OUT OF RANGE"));
     stopped(0x1a0,0,0); FIELD(UINT8,0x4cb)=3; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* gate precedes #GP */
     /* An exception cannot be queued on top of another one. */
