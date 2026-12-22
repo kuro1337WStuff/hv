@@ -1066,6 +1066,11 @@ static void stock_board_print_run(const StockBoard *board)
  * its exit, with its disk commands, and may still print meanwhile, so a line
  * can come late or be cut. It enters no guest afterwards. MARK=0: it recorded
  * no fail-stop (stock_smp_mark).
+ *
+ * The line of the stopping processor when the first one does not take the stop:
+ *   HV:SMP:STOP:CPU=0:NO ANSWER:MARK=<mark>
+ * stock_smp_first_gates() says when a fail-stop of the first processor leaves
+ * no line at all.
  * @param stopper  this processor's claim recorded the stop. */
 static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v, int stopper)
 {
@@ -1083,7 +1088,7 @@ static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v,
             stock_smp_wait_until(stock_board_lock_clock,board,STOCK_BOARD_PARK_TICKS,stock_board_line_taken,board)!=StockSmpWaitMet &&
             stock_board_stop_take_line(&board->stop)) {
             stock_board_print_holder(board);
-            stock_uart("HV:SMP:STOP:CPU=0:NO ANSWER\r\n");
+            stock_uart("HV:SMP:STOP:CPU=0:NO ANSWER:MARK="); stock_uart_hex(stock_smp_mark(0)); stock_uart("\r\n");
             stock_uart("HV:STOCK:STOP:"); stock_uart(board->stop.reason); stock_uart("\r\n");
         }
         stock_vcpu_set_state(&v->words,StockVcpuParked);
@@ -1111,7 +1116,9 @@ static StockVcpu *stock_board_stopped_vcpu(const StockBoard *board, StockVcpu *v
 }
 
 /** The line before the stop of a processor that did not answer: what was asked
- * of vCPU k and how far the kicks to its processor got. */
+ * of vCPU k and how far the kicks to its processor got. The caller has decided
+ * on k; the fields are read here, so STATE can show an answer that came after
+ * the bound. */
 static void stock_board_print_no_answer(const StockBoard *board, uint32_t k)
 {
     const StockBoardSmp *smp=board->smp;
@@ -1147,12 +1154,12 @@ static const char *stock_board_world_stop(StockBoard *board, uint32_t self)
         return r.stop;
     }
 #endif
-    const char *live=stock_npt_world_edit_check(&smp->world,self);
-    if (live) {
+    const StockNptWorldResult live=stock_npt_world_edit_check(&smp->world,self);
+    if (live.stop) {
         stock_uart("HV:SMP:STOP:NPT EDIT:BY="); stock_uart_hex(self);
-        stock_uart(":VCPU="); stock_uart_hex(stock_npt_world_guest(&smp->world,self)); stock_uart("\r\n");
+        stock_uart(":VCPU="); stock_uart_hex(live.vcpu); stock_uart("\r\n");
     }
-    return live;
+    return live.stop;
 }
 
 /** End the change of vCPU `v` after a stock_board_world_stop() that returned

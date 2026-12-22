@@ -333,6 +333,32 @@ int main(void)
     static const UINT64 high_dr[]={0x28,0x2f,0x38,0x3f};
     for (unsigned i=0;i<4;++i) { stopped(high_dr[i],3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DR8-DR15 ACCESS")); }
 
+    /* Outside 64-bit code MOV DRn moves 32 bits (APM vol. 3 p. 1754) and the
+     * register's upper half is undefined (vol. 1 §3.4.5): compatibility
+     * mode, legacy protected mode, and legacy mode with the L bit, which is
+     * reserved there, also with EFER.LME set and LMA clear. */
+    static const struct { UINT64 efer; UINT16 cs; } narrow[]={{SVME|0xd01,0xc9b},{SVME,0xc9b},{SVME,0x29b},{SVME|0x100,0x29b}};
+    for (unsigned i=0;i<sizeof narrow/sizeof narrow[0];++i) {
+        FIELD(UINT64,GuestEfer)=narrow[i].efer; FIELD(UINT16,Cs+2)=narrow[i].cs;
+        FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400;
+        regs[0]=UINT64_C(0xdeadbeefffff4ff1); stopped(0x36,3,3);
+        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff4ff1u);
+        regs[0]=UINT64_C(0xdeadbeef00002400); stopped(0x37,3,3);
+        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==0x2400);
+        regs[1]=~UINT64_C(0); stopped(0x26,1,3);
+        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0xffff4ff1u);
+        regs[1]=~UINT64_C(0); stopped(0x27,1,3);
+        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0x2400);
+    }
+    /* 64-bit code takes the whole register. A processor raises #GP for ones
+     * above bit 31 before the intercept, so the handler does not mask them. */
+    FIELD(UINT64,GuestEfer)=SVME|0xd01; FIELD(UINT16,Cs+2)=0x29b;
+    regs[0]=UINT64_C(0x1ffff4ff1); stopped(0x36,3,3);
+    CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==UINT64_C(0x1ffff4ff1));
+    regs[0]=UINT64_C(0x100002400); stopped(0x37,3,3);
+    CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==UINT64_C(0x100002400));
+    FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400;
+
     /* RDTSC writes EDX:EAX whole. */
     FIELD(UINT64,Rax)=upper; regs[2]=upper; stopped(0x6e,0,2);
     static const StockMsrBank reset_bank={0};

@@ -207,7 +207,7 @@ static void edit(unsigned p)
         for (unsigned i=0;i<procs;++i)
             if (i!=p) (void)_InterlockedAnd64(&page->vp[i].words.request,~(int64_t)STOCK_REQ_PAUSE);
     if (variant==Unlocked) model_release(NULL);
-    if (variant!=NoWait && variant!=Unlocked) model_stop(stock_npt_world_edit_check(&world,p));
+    if (variant!=NoWait && variant!=Unlocked) model_stop(stock_npt_world_edit_check(&world,p).stop);
     (void)stock_npt_store(vmcb,&caps,&page->table,page->table+1u);
     if (variant==NoEpoch) page->editor=0;
     else stock_npt_world_release(&world,vmcb);
@@ -608,7 +608,7 @@ static void single_calls(void)
     stock_vcpu_set_state(&b.words[0],StockVcpuHost);
     r=stock_npt_world_stop(&b.world,0,&ops);
     CHECK(!r.stop && b.editor==1 && !sends && !readies && !c.calls && !b.words[0].request);
-    CHECK(!stock_npt_world_edit_check(&b.world,0));
+    CHECK(!stock_npt_world_edit_check(&b.world,0).stop);
     vmcb[StockVmcbTlbControl]=StockTlbAsid; /* what a handler requests with its change */
     stock_npt_world_release(&b.world,vmcb);
     CHECK(!b.editor && b.shoot.epoch==1);
@@ -695,16 +695,20 @@ static void single_calls(void)
     /* The self-check before the first store. */
     board(3);
     stock_vcpu_set_state(&b.words[1],StockVcpuInGuest);
-    CHECK(!stock_npt_world_edit_check(&b.world,1));
-    CHECK(is(stock_npt_world_edit_check(&b.world,0),"NPT EDIT WITH PROCESSOR IN GUEST"));
+    CHECK(!stock_npt_world_edit_check(&b.world,1).stop);
+    r=stock_npt_world_edit_check(&b.world,0);
+    CHECK(is(r.stop,"NPT EDIT WITH PROCESSOR IN GUEST") && r.vcpu==1);
 
-    /* The self-check looks at every other vCPU: a lower one and the last one. */
+    /* The self-check looks at every other vCPU, a lower one and the last one,
+     * and names the one it found. */
     board(3);
     stock_vcpu_set_state(&b.words[0],StockVcpuInGuest);
-    CHECK(is(stock_npt_world_edit_check(&b.world,1),"NPT EDIT WITH PROCESSOR IN GUEST"));
+    r=stock_npt_world_edit_check(&b.world,1);
+    CHECK(is(r.stop,"NPT EDIT WITH PROCESSOR IN GUEST") && r.vcpu==0);
     board(3);
     stock_vcpu_set_state(&b.words[2],StockVcpuInGuest);
-    CHECK(is(stock_npt_world_edit_check(&b.world,0),"NPT EDIT WITH PROCESSOR IN GUEST"));
+    r=stock_npt_world_edit_check(&b.world,0);
+    CHECK(is(r.stop,"NPT EDIT WITH PROCESSOR IN GUEST") && r.vcpu==2);
 
     /* Two vCPUs, the smallest board the protocol acts on, on a processor
      * without FlushByAsid, where step C has to ask for command 01h. */
