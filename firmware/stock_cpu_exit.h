@@ -4,7 +4,9 @@
  * RunGprGuest's private integer bank. Each handler owns one exit kind
  * (stock_exit_table.h) and returns a verdict that the loop applies
  * (stock_exit_dispatch.h). Input outside a contract table is never answered
- * with dummy data: it stops or injects, with a named marker.
+ * with dummy data: it stops or injects, with a named marker. The one
+ * exception is a CPUID leaf outside the policy, which has no fault to
+ * inject and is answered with zero (stock_exit_cpuid).
  */
 #ifndef HV_STOCK_CPU_EXIT_H
 #define HV_STOCK_CPU_EXIT_H
@@ -145,8 +147,12 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
 /** CPUID (EXITCODE 72h), CPL 0 or 3. A diagnostic-wire v5 request (EAX=1,
  * R10 sentinel, nonzero R11 tag; stock_hypercall.h) is consumed first.
  * Otherwise the leaf in EAX is answered from stock_cpuid_rows; ECX is not
- * an input. A leaf outside the policy stops with marker
- * `HV:UNH:CPUID:UNLISTED` and changes no guest register. Advance on success.
+ * an input. A leaf outside every row is answered with zero in EAX, EBX,
+ * ECX and EDX (the board's choice, stock_exit_cpuid.h) with marker
+ * `HV:CPUID:ZERO`; that line is written after the answer, so its RAX and
+ * RCX are zero and only its RIP tells which instruction asked. Advance on
+ * success; a refused precondition (stock_cpu_insn_gate) is a Terminal
+ * verdict that changes no guest register.
  * @param xprof profile timeline of the vCPU that exited, for wire slot 33. */
 static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], StockXprofTimeline *xprof)
 {
@@ -162,10 +168,11 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], St
     if (stock_wire_dispatch(rax,rcx,rdx,r8,r10,r11,FIELD(UINT8,0x4cb),&stock_wire_session,&stock_wire_stats,xprof))
         return stock_exit_advance();
     const StockCpuidRow *row=stock_cpuid_find((UINT32)FIELD(UINT64,Rax));
-    if (!row) return stock_exit_terminal("CPUID LEAF OUTSIDE POLICY","UNH:CPUID:UNLISTED");
-    stock_cpu_put32(&FIELD(UINT64,Rax),row->eax,wide); stock_cpu_put32(&frame[0],row->ebx,wide);
-    stock_cpu_put32(&frame[1],row->ecx,wide); stock_cpu_put32(&frame[2],row->edx,wide);
-    return stock_exit_advance();
+    stock_cpu_put32(&FIELD(UINT64,Rax),row?row->eax:0,wide); stock_cpu_put32(&frame[0],row?row->ebx:0,wide);
+    stock_cpu_put32(&frame[1],row?row->ecx:0,wide); stock_cpu_put32(&frame[2],row?row->edx:0,wide);
+    StockExitResult r=stock_exit_advance();
+    if (!row) r.marker=HV_CPU_MARK("CPUID:ZERO");
+    return r;
 }
 
 /** Stock board clock: 25 guest TSC ticks per 100 ns of elapsed partition
@@ -362,6 +369,29 @@ static inline StockExitResult stock_exit_xsetbv(UINT8 *vmcb)
 static inline StockExitResult stock_exit_svm_insn(void) { return stock_exit_inject_ud(HV_CPU_MARK("SVM:UD")); }
 static inline StockExitResult stock_exit_vmmcall(void) { return stock_exit_inject_ud(HV_CPU_MARK("VMMCALL:UD")); }
 static inline StockExitResult stock_exit_rdtscp(void) { return stock_exit_inject_ud(HV_CPU_MARK("RDTSCP:UD")); }
+
+/** More instructions of features the virtual CPU does not offer, each an
+ * undefined opcode for the guest, so that a user-mode program cannot end
+ * the run with one. Inject #UD at the unchanged RIP; no guest state
+ * changes and no precondition is checked, as above.
+ * - RSM 73h -> `HV:RSM:UD`. The board has no guest SMM, and RSM outside SMM
+ *   is #UD (vol. 3 RSM, physical p. 1791). The intercept takes priority
+ *   over any exception (vol. 2 Table 15-7, p. 999).
+ * - RDPRU 8Eh -> `HV:RDPRU:UD`. Fn8000_0008_EBX[4] is 0 (vol. 3 RDPRU,
+ *   p. 1635).
+ * - MONITOR, MONITORX 8Ah -> `HV:MONITOR:UD`; MWAIT, MWAITX 8Bh and 8Ch ->
+ *   `HV:MWAIT:UD`. Fn0000_0001_ECX[3] and Fn8000_0001_ECX[29] are 0 (vol. 3
+ *   MONITOR p. 1751, MONITORX pp. 1565-1566, MWAITX pp. 1595-1596).
+ * A processor that lacks the instruction raises #UD by itself; that one is
+ * an exception exit (46h, stock_exit_exception re-injects it) with no
+ * `HV:<name>:UD` line. Limit: for the MONITOR/MWAIT family the processor "checks all
+ * exceptions before the intercept" (Table 15-7, p. 1000), so where it has
+ * the instruction a bad operand (ECX, or the address of MONITOR/MONITORX:
+ * #GP, #SS, #PF) reaches the guest as that exception, not as #UD. */
+static inline StockExitResult stock_exit_rsm(void) { return stock_exit_inject_ud(HV_CPU_MARK("RSM:UD")); }
+static inline StockExitResult stock_exit_rdpru(void) { return stock_exit_inject_ud(HV_CPU_MARK("RDPRU:UD")); }
+static inline StockExitResult stock_exit_monitor(void) { return stock_exit_inject_ud(HV_CPU_MARK("MONITOR:UD")); }
+static inline StockExitResult stock_exit_mwait(void) { return stock_exit_inject_ud(HV_CPU_MARK("MWAIT:UD")); }
 
 #if defined(HV_STOCK_UEFI) && HV_DBG_CPU
 static void stock_uart(const char *s);

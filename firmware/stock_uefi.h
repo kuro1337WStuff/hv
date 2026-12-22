@@ -556,6 +556,26 @@ static StockExitResult stock_handle_rdtscp(void *context, UINT8 *vmcb, UINT64 fr
     (void)context; (void)vmcb; (void)frame;
     return stock_exit_rdtscp();
 }
+static StockExitResult stock_handle_rsm(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    (void)context; (void)vmcb; (void)frame;
+    return stock_exit_rsm();
+}
+static StockExitResult stock_handle_rdpru(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    (void)context; (void)vmcb; (void)frame;
+    return stock_exit_rdpru();
+}
+static StockExitResult stock_handle_monitor(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    (void)context; (void)vmcb; (void)frame;
+    return stock_exit_monitor();
+}
+static StockExitResult stock_handle_mwait(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    (void)context; (void)vmcb; (void)frame;
+    return stock_exit_mwait();
+}
 
 /** SHUTDOWN (7Fh): the guest triple-faulted. Terminal, with the IDT/code/
  * stack dump of stock_exit_mark. The guest is not reset. */
@@ -579,10 +599,10 @@ static StockExitResult stock_handle_ferr(void *context, UINT8 *vmcb, UINT64 fram
     return stock_exit_terminal("FERR FREEZE",0);
 }
 /** Named refusal for an intercept that has no emulation: physical
- * INTR/NMI/SMI/INIT (L1 has no host IDT window for them yet), RDPMC, RSM,
- * INVD, task switch, MONITOR/MWAIT, RDPRU, INVLPGB/INVPCID/TLBSYNC, and the
- * kinds the policy never requests (ICEBP among them: an exit for one of
- * those is contained by the dispatcher before it gets here). The stop
+ * INTR/NMI/SMI/INIT (L1 has no host IDT window for them yet), RDPMC, INVD,
+ * task switch, INVLPGB/INVPCID/TLBSYNC, and the kinds the policy never
+ * requests (ICEBP among them: an exit for one of those is contained by the
+ * dispatcher before it gets here). The stop
  * reason is the Table C-1 mnemonic of the EXITCODE. */
 static StockExitResult stock_handle_refuse(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
@@ -618,9 +638,11 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitVmmcall]=stock_handle_vmmcall,
     [StockExitRdtscp]=stock_handle_rdtscp,
     [StockExitWbinvd]=stock_handle_wbinvd,
-    [StockExitMonitor]=stock_handle_refuse,
-    [StockExitMwait]=stock_handle_refuse,
+    [StockExitMonitor]=stock_handle_monitor,
+    [StockExitMwait]=stock_handle_mwait,
     [StockExitXsetbv]=stock_handle_xsetbv,
+    [StockExitRsm]=stock_handle_rsm,
+    [StockExitRdpru]=stock_handle_rdpru,
     [StockExitNpf]=stock_handle_npf,
     [StockExitInvalid]=stock_handle_invalid,
     [StockExitOther]=stock_handle_refuse
@@ -755,7 +777,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         v->policy[3]=STOCK_POLICY_VECTOR3|(FIELD(UINT32,Intercepts)&STOCK_EVENT_DYNAMIC_INTERCEPTS);
         StockExitResult result=stock_exit_dispatch(stock_exit_handlers,v->policy,&ctx,vmcb,frame);
         /* A terminal always logs its marker, in every build; resumable
-         * observations (an injected #GP or #UD) are component output
+         * observations (an injected #GP or #UD, a zero CPUID answer) are component output
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
             stock_exit_mark(result.marker,vmcb,frame);

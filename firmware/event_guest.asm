@@ -114,7 +114,27 @@ option casemap:none
 ;               handlers run once. No exit belongs to any of it.
 ;     The #PF handler must run once per case with that rIP, RSP, error code
 ;     and CR2.
-;  7. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
+;  7. What the virtual CPU does not offer. RSM (0F AA), RDPRU (0F 01 FD),
+;     MONITORX (0F 01 FA) and MWAITX (0F 01 FB) must each raise exactly one
+;     #UD with the instruction itself as the saved rIP (Vol. 3, RSM, RDPRU,
+;     MONITORX, MWAITX). The board intercepts all four and injects the #UD
+;     (stock_exit_rsm and its neighbours, stock_cpu_exit.h). A processor
+;     without RDPRU or MONITORX raises it by itself, and the board injects
+;     that one as any intercepted #UD (EXITCODE 46h): the guest's lines are
+;     the same, and the board's lines tell the two apart, HV:RDPRU:UD,
+;     HV:MONITOR:UD and HV:MWAIT:UD for the instruction's own intercept,
+;     HV:EXC=0000000000000006 (event component) otherwise. The operands
+;     are ones a processor that has the instruction accepts (ECX = 0, RAX a
+;     mapped address for MONITORX), since it checks them before the
+;     intercept (15.9 Table 15-7). Then CPUID with EAX = 20000000h, a leaf
+;     outside the policy ranges, must write zero to all of RAX, RBX, RCX and
+;     RDX, which hold all ones before it, and the guest goes on.
+;     All of it at CPL 0. A user-mode program reaches the same five exits:
+;     the board's handlers for the four do not look at the CPL, a #UD has no
+;     error code, and the CPUID handler accepts CPL 0 and 3 alike (the host
+;     test runs both). Only the delivery differs, a stack switch that is the
+;     processor's own.
+;  8. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
 ;     the board must refuse with its terminal stop.
 ;
 ; Entry (set by event_fixture_build; not a callable procedure):
@@ -123,7 +143,7 @@ option casemap:none
 ;   GDTR: flat code 08h / data 10h. IDTR: the gates of EfGates below.
 ;   RSP = top of a private writable stack page.
 ;   RBX = virtual address of the xAPIC page (FEE00000h).
-;   RCX = mode: 1 run parts 1 to 6; 2 run part 7.
+;   RCX = mode: 1 run parts 1 to 7; 2 run part 8.
 ;   RSI = virtual address of the first of RDI consecutive 4 KiB trap pages.
 ;         Each starts with a RET (C3h) and has never been executed or
 ;         written to through the guest.
@@ -206,9 +226,16 @@ option casemap:none
 ;   EVENT:FIXTURE:PF:FAIL:CASE=<..>:...      the same fields, not as above
 ;   EVENT:FIXTURE:DELIVER:<OK|FAIL>:...:CASE=BP-PF    the #BP handler, as for
 ;       part 3: once, RIP = the INT3 + 1, on the repaired stack
+;   EVENT:FIXTURE:SITES:RSM=<a>:RDPRU=<a>:MONITORX=<a>:MWAITX=<a>
+;                                            addresses of the four
+;   EVENT:FIXTURE:DELIVER:<OK|FAIL>:...:CASE=<RSM|RDPRU|MONITORX|MWAITX>
+;       the #UD handler, as for part 3: once, RIP = the instruction
+;   EVENT:FIXTURE:CPUID:<OK|FAIL>:EAX=<..>:EBX=<..>:ECX=<..>:EDX=<..>
+;       the four registers after CPUID 20000000h; OK: all zero
 ;   EVENT:FIXTURE:PASS                       every part passed
 ;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP|TPR
-;       |TPR-NPF|PF|PF-NPF|BP-PF>            one line per failed part
+;       |TPR-NPF|PF|PF-NPF|BP-PF|RSM|RDPRU|MONITORX|MWAITX|CPUID>
+;                                            one line per failed part
 ;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
 ;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
 ;       a vector without a case; S0 is the error code or the RIP
@@ -243,6 +270,7 @@ EF_TIMER_NS   EQU 2000000      ; one-shot count; the board's virtual APIC bus
 EF_BLOB_MAX   EQU 200000h - (7 + EF_TRAP_PAGES + 1) * 1000h
 EF_TPR_CLASS  EQU EF_VEC_TIMER SHR 4   ; CR8 value that masks the timer vector
 EF_TPR_SUB    EQU 5            ; a nonzero TPR[3:0] for the xAPIC store
+EF_LEAF_OUTSIDE EQU 20000000h  ; a CPUID leaf outside the board's policy ranges
 EF_TPR_POLLS  EQU 100000h      ; IRR reads before part 5 gives up waiting for
                                ; the timer; each read is one exit, at which
                                ; the board samples its clock
@@ -260,6 +288,11 @@ EF_FAIL_TPR_NPF  EQU 512
 EF_FAIL_PF       EQU 1024
 EF_FAIL_PF_NPF   EQU 2048
 EF_FAIL_BP_PF    EQU 4096
+EF_FAIL_RSM      EQU 2000h
+EF_FAIL_RDPRU    EQU 4000h
+EF_FAIL_MONITORX EQU 8000h
+EF_FAIL_MWAITX   EQU 10000h
+EF_FAIL_CPUID    EQU 20000h
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -296,18 +329,19 @@ ef_arm MACRO
     ef_stack
 ENDM
 
-;; Back on the boot stack: print the verdict of one case and move to the
-;; next trap page. want_rip is the RIP the CPU must have pushed. routine is
-;; ef_report for a delivery that was interrupted and ef_report_plain for one
-;; that was not; they differ in the wording of the line only.
-ef_verdict MACRO name, want_rip, fail_bit, routine:=<ef_report>
+;; Back on the boot stack: print the verdict of one case and move `step`
+;; bytes on, by default to the next trap page. want_rip is the RIP the CPU
+;; must have pushed. routine is ef_report for a delivery that was interrupted
+;; and ef_report_plain for one that was not; they differ in the wording of
+;; the line only.
+ef_verdict MACRO name, want_rip, fail_bit, routine:=<ef_report>, step:=<1000h>
     mov rsp, r15
     lea r9, want_rip
     lea r11, name
     mov r8d, name&_len
     mov edi, fail_bit
     call routine
-    add r10, 1000h
+    add r10, step
 ENDM
 
 ;; Before a #DB: RDI = DR6 now, R9 = 0 (no handler has read it yet). The
@@ -436,6 +470,7 @@ PUBLIC EfApicStore, EfSoftSite, EfBpSite, EfUdSite, EfHltSite
 PUBLIC EfIcebpSite, EfIcebpNpfSite, EfStepSite
 PUBLIC EfApicLoad, EfTprSite, EfTprNpfSite
 PUBLIC EfPfSite, EfPfNpfSite, EfBpPfSite
+PUBLIC EfRsmSite, EfRdpruSite, EfMonitorxSite, EfMwaitxSite, EfCpuidSite
 
 EfStart LABEL BYTE
     cld
@@ -509,9 +544,11 @@ ef_bp_after:
     ef_verdict ef_n_bp, ef_bp_after, EF_FAIL_BP
 
     ; ---- UD: UD2, intercepted #UD injected at the same rIP ----
+    lea rsi, ef_ud_after        ; where EfUd returns to
     ef_arm
 EfUdSite LABEL BYTE
-    ud2                         ; EfUd skips these two bytes
+    ud2
+ef_ud_after:
     ef_verdict ef_n_ud, EfUdSite, EF_FAIL_UD
 
     ; ---- TIMER: external interrupt from the board's xAPIC, type 0 ----
@@ -747,6 +784,89 @@ ef_bp_pf_after:
     ef_verdict ef_n_bp_pf, ef_bp_pf_after, EF_FAIL_BP_PF, ef_report_plain
     ef_touch
 
+    ; ---- Part 7: instructions and a CPUID leaf the CPU does not offer ----
+    ef_say ef_t_sites_rsm
+    lea rax, EfRsmSite
+    call ef_hex
+    ef_say ef_t_site_rdpru
+    lea rax, EfRdpruSite
+    call ef_hex
+    ef_say ef_t_site_monitorx
+    lea rax, EfMonitorxSite
+    call ef_hex
+    ef_say ef_t_site_mwaitx
+    lea rax, EfMwaitxSite
+    call ef_hex
+    call ef_crlf
+    ; All four use the last trap page as their stack: BP-PF left it writable
+    ; and never executed, and no exit belongs to these deliveries.
+    sub r10, 1000h
+
+    lea rsi, ef_rsm_after
+    ef_stack
+EfRsmSite LABEL BYTE
+    db 0Fh, 0AAh                ; RSM
+ef_rsm_after:
+    ef_verdict ef_n_rsm, EfRsmSite, EF_FAIL_RSM, ef_report_plain, 0
+
+    xor ecx, ecx                ; MPERF
+    lea rsi, ef_rdpru_after
+    ef_stack
+EfRdpruSite LABEL BYTE
+    db 0Fh, 01h, 0FDh           ; RDPRU
+ef_rdpru_after:
+    ef_verdict ef_n_rdpru, EfRdpruSite, EF_FAIL_RDPRU, ef_report_plain, 0
+
+    mov rax, r10                ; a mapped address
+    xor ecx, ecx                ; no extensions
+    xor edx, edx                ; no hints
+    lea rsi, ef_monitorx_after
+    ef_stack
+EfMonitorxSite LABEL BYTE
+    db 0Fh, 01h, 0FAh           ; MONITORX
+ef_monitorx_after:
+    ef_verdict ef_n_monitorx, EfMonitorxSite, EF_FAIL_MONITORX, ef_report_plain, 0
+
+    xor eax, eax                ; no hints
+    xor ecx, ecx                ; no extensions, no timer
+    lea rsi, ef_mwaitx_after
+    ef_stack
+EfMwaitxSite LABEL BYTE
+    db 0Fh, 01h, 0FBh           ; MWAITX
+ef_mwaitx_after:
+    ef_verdict ef_n_mwaitx, EfMwaitxSite, EF_FAIL_MWAITX, ef_report_plain, 0
+
+    ; CPUID: all ones first, so a register the board does not write shows
+    mov r12, rbx                ; xAPIC base
+    mov eax, EF_LEAF_OUTSIDE
+    mov rbx, -1
+    mov rcx, rbx
+    mov rdx, rbx
+EfCpuidSite LABEL BYTE
+    cpuid
+    mov r8, rax
+    mov r9, rbx
+    mov r11, rcx
+    mov r13, rdx
+    mov rbx, r12
+    or rax, r9
+    or rax, r11
+    or rax, r13
+    jnz short ef_cpuid_bad
+    ef_say ef_t_cpuid_ok
+    jmp short ef_cpuid_values
+ef_cpuid_bad:
+    or ebp, EF_FAIL_CPUID
+    ef_say ef_t_cpuid_fail
+ef_cpuid_values:
+    mov rax, r8
+    call ef_hex
+    ef_field ef_t_ebx, r9
+    ef_field ef_t_ecx, r11
+    ef_field ef_t_edx, r13
+    call ef_crlf
+    ef_touch
+
     ; ---- Verdict ----
     test ebp, ebp
     jnz short ef_failed
@@ -766,9 +886,14 @@ ef_failed:
     ef_fail_line EF_FAIL_PF, ef_t_fail_pf
     ef_fail_line EF_FAIL_PF_NPF, ef_t_fail_pf_npf
     ef_fail_line EF_FAIL_BP_PF, ef_t_fail_bp_pf
+    ef_fail_line EF_FAIL_RSM, ef_t_fail_rsm
+    ef_fail_line EF_FAIL_RDPRU, ef_t_fail_rdpru
+    ef_fail_line EF_FAIL_MONITORX, ef_t_fail_monitorx
+    ef_fail_line EF_FAIL_MWAITX, ef_t_fail_mwaitx
+    ef_fail_line EF_FAIL_CPUID, ef_t_fail_cpuid
     jmp ef_halt
 
-    ; ---- Part 7 (mode 2): a value the board must refuse ----
+    ; ---- Part 8 (mode 2): a value the board must refuse ----
 ef_negative:
     ef_say ef_t_negative
     mov ecx, 1Bh
@@ -1076,12 +1201,14 @@ EfDb LABEL BYTE
     pop rax
     iretq
 
-; Vector 6 (#UD): the pushed RIP is the UD2; return past its two bytes.
+; Vector 6 (#UD): the pushed RIP is the faulting instruction. Continues at
+; RSI, which every case that raises #UD sets to the byte after its
+; instruction, so that a wrong pushed RIP is reported and not followed.
 EfUd LABEL BYTE
     inc r14d
     mov r13, [rsp]
     mov r12, [rsp+18h]
-    add qword ptr [rsp], 2
+    mov [rsp], rsi
     iretq
 
 ; Vector 42h (xAPIC timer): end of interrupt. If the vector was taken at
@@ -1202,6 +1329,24 @@ ef_text ef_t_fail_tpr_npf,  <'EVENT:FIXTURE:FAIL:TPR-NPF', 13, 10>
 ef_text ef_t_fail_pf,       <'EVENT:FIXTURE:FAIL:PF', 13, 10>
 ef_text ef_t_fail_pf_npf,   <'EVENT:FIXTURE:FAIL:PF-NPF', 13, 10>
 ef_text ef_t_fail_bp_pf,    <'EVENT:FIXTURE:FAIL:BP-PF', 13, 10>
+ef_text ef_t_sites_rsm,     <'EVENT:FIXTURE:SITES:RSM='>
+ef_text ef_t_site_rdpru,    <':RDPRU='>
+ef_text ef_t_site_monitorx, <':MONITORX='>
+ef_text ef_t_site_mwaitx,   <':MWAITX='>
+ef_text ef_n_rsm,           <'RSM'>
+ef_text ef_n_rdpru,         <'RDPRU'>
+ef_text ef_n_monitorx,      <'MONITORX'>
+ef_text ef_n_mwaitx,        <'MWAITX'>
+ef_text ef_t_cpuid_ok,      <'EVENT:FIXTURE:CPUID:OK:EAX='>
+ef_text ef_t_cpuid_fail,    <'EVENT:FIXTURE:CPUID:FAIL:EAX='>
+ef_text ef_t_ebx,           <':EBX='>
+ef_text ef_t_ecx,           <':ECX='>
+ef_text ef_t_edx,           <':EDX='>
+ef_text ef_t_fail_rsm,      <'EVENT:FIXTURE:FAIL:RSM', 13, 10>
+ef_text ef_t_fail_rdpru,    <'EVENT:FIXTURE:FAIL:RDPRU', 13, 10>
+ef_text ef_t_fail_monitorx, <'EVENT:FIXTURE:FAIL:MONITORX', 13, 10>
+ef_text ef_t_fail_mwaitx,   <'EVENT:FIXTURE:FAIL:MWAITX', 13, 10>
+ef_text ef_t_fail_cpuid,    <'EVENT:FIXTURE:FAIL:CPUID', 13, 10>
 ef_text ef_t_fail_entry,    <'EVENT:FIXTURE:FAIL:ENTRY', 13, 10>
 ef_text ef_t_fail_trap,     <'EVENT:FIXTURE:FAIL:TRAP:S0='>
 ef_text ef_t_s1,            <':S1='>

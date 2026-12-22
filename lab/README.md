@@ -242,6 +242,8 @@ The same control also covers the processor priority register (TPR sub-class only
 
 `stock_disk_stop_test.c` (`cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_disk_stop_test.c /Fobuild\stock_disk_stop_test.obj /Febuild\stock_disk_stop_test.exe`) includes `firmware/stock_uefi.h` itself and covers the board side over the real backend header: what `stock_disk_rw` returns for a completed, a failed and a lost command, the `HV:NVME:SLOW` and `HV:NVME:LOST` lines and the stop of `stock_disk_report`, that `stock_board_cold` binds the disk callback and starts the board, and, with the `disk` component on, that it returns `DISK TIMEOUT` for a command lost before it was called. With `/DHV_FAULT_DISK=1` it also covers the arming of the `disk-lost` fault. No guest is entered; the return of `stock_board_cold` to `run_standalone_l2`, the call of the report after a guest's MMIO exit and the binding of the clock are not exercised.
 
+`stock_exit_handlers_test.c` (`cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_exit_handlers_test.c /Fobuild\stock_exit_handlers_test.obj /Febuild\stock_exit_handlers_test.exe`) includes `firmware/stock_uefi.h` and reads the run loop's own handler table: exactly the codes without an emulation have the refusal handler and end the run with their Table C-1 name; `RSM`, `RDPRU`, `MONITOR` and both `MWAIT` codes inject `#UD` and change nothing; `CPUID` of a leaf outside the policy advances. Exits are authored; no guest is entered.
+
 `stock_event_test.c` exercises `firmware/stock_event.h` on an authored VMCB page: legal and refused `EVENTINJ` images, re-injection of an interrupted delivery from `EXITINTINFO`, the double-fault combine, delivery above PPR only, the interrupt shadow, the `VINTR` window request, NMI blocking until the intercepted `IRET` retires and the CPUID-gated vNMI path. Every "exit" is written by the test; no VMRUN is executed, so it proves the software decisions, not what a processor or an outer hypervisor reports.
 
 For the ordinary stock BSP, a stopped-vCPU MMIO access needs AMD decode assists, a guest operand that translates to the reported final fault GPA, an absent device mapping in the owned NPT, and an accepted board transaction. The virtual Q35 board owns RCRB and ECAM; neither window maps host chipset registers. ECAM and CF8 share PCI configuration state. The board refuses unsupported registers and remaps rather than treating the windows as RAM. `stock_dram_npt_test.c` exercises this path with authored exits, not live CPU retirement or a timer interrupt.
@@ -301,7 +303,7 @@ Words may come in any order. An unknown word, a second fixture, a second fault w
 |---|---|---|
 | `npt` | `HV_DBG_NPT` | `HV:SHADOW:*` (one line per execute fault the board resolves lazily: 4,271 of the 4,374 serial lines of one Windows boot of the debug image), `HV:PS:*`, `HV:PEIBA`, `HV:DCORE*`, `HV:MW:LV`, `HV:NPT:RETRY`, `HV:NPT:INTSHADOW` |
 | `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`, event counters and the exception log's opcode and stack walks. The code-byte reads that decide interrupted `INT1` delivery always run when due. |
-| `cpu` | `HV_DBG_CPU` | `HV:MSR:SAME`; the lines of injected faults `HV:MSR:UNLISTED`, `HV:MSR:DENIED`, `HV:XSETBV:UD`, `HV:SVM:UD`, `HV:VMMCALL:UD`, `HV:RDTSCP:UD` |
+| `cpu` | `HV_DBG_CPU` | `HV:MSR:SAME`; the lines of injected faults `HV:MSR:UNLISTED`, `HV:MSR:DENIED`, `HV:XSETBV:UD`, `HV:SVM:UD`, `HV:VMMCALL:UD`, `HV:RDTSCP:UD`, `HV:RSM:UD`, `HV:RDPRU:UD`, `HV:MONITOR:UD`, `HV:MWAIT:UD`; `HV:CPUID:ZERO` (below) |
 | `fwcfg` | `HV_DBG_FWCFG` | `HV:FWCFG:ITEM`, `HV:RAMFBDIR`, `HV:RAMFB:*` |
 | `disk` | `HV_DBG_DISK` | `HV:DISK:*`, `HV:PCI:NOHANDLES`, `HV:NVME:*` except `LOST` and `SLOW`, with the block-device listing and the three probe reads those lines report |
 | `boot` | `HV_DBG_BOOT` | once-per-boot receipts: `HV:NPT:PLAN`, and `HV:SMP:*` in an image with `smp` |
@@ -309,6 +311,8 @@ Words may come in any order. An unknown word, a second fixture, a second fault w
 | `profile` | `HV_WITH_EXIT_PROFILE` | the exit-cost profile and `HV:XPROF:*` (`lab/measurement/README.md`) |
 
 Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF:*`, `HV:UNH*`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED`, the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW` (below) and the wire receipt `HV:WIRE`. A component that is off leaves no code and no string in the image (`firmware/hv_config.h`).
+
+**What the virtual CPU does not offer.** A guest program can execute these and the run goes on, except where `stock_cpu_insn_gate` refuses the state of a `CPUID`, for any leaf: `TF` set, an interrupt shadow, virtual-8086 mode, CPL 1 or 2, or CPL 0 with a breakpoint enabled in `DR7`. That still ends the run. `RSM`, `RDPRU`, `MONITOR`/`MONITORX` and `MWAIT`/`MWAITX` raise `#UD` at the instruction (`stock_exit_rsm` and its neighbours, [`stock_cpu_exit.h`](../firmware/stock_cpu_exit.h)). Where the processor lacks one of them it raises the `#UD` itself, which reaches the board as an exception exit and is injected without one of these lines; where it has `MONITORX` or `MWAITX`, a bad operand reaches the guest as that fault, which the processor checks before the intercept. `CPUID` of a leaf outside `0000_xxxxh`, `4000_xxxxh` and `8000_xxxxh` returns zero in `EAX`, `EBX`, `ECX` and `EDX` and retires, with the marker `HV:CPUID:ZERO`; the manual gives no value for such a leaf. That line is written after the answer, so its `RAX` and `RCX` are zero. A diagnostic-wire request is still consumed first.
 
 **Disk commands.** The board serves a guest disk command inside one exit, with one command outstanding on the outer NVMe controller: while the reference counter advances, either its completion is seen or the run ends. The wait is bounded by 60 s of that counter (100 ns ticks), far above the 22.5 s one write was observed to take on the VMware bench (journal trial 272). No poll count stands behind the counter: if it stands still and no completion arrives, the wait does not end and nothing is printed. When the bound passes, or the counter goes backwards, the board prints `HV:NVME:LOST:W=..:LBA=..:N=..:MS=..` and stops with `HV:STOCK:STOP:DISK TIMEOUT`. The guest does not execute again, so it is not told that the command failed; nothing further is submitted, and the buffer of the lost command is not written again. In an image with the `disk` component, one of its probe reads lost before the board runs stops the run the same way, before the guest is entered. A command that completes 1 s or longer after the first clock sample of its wait (taken after 4096 polls) prints `HV:NVME:SLOW:` with the same fields, the first four of a run. `W` is 1 for a write; `LBA`, `N` (512-byte sectors) and `MS` (milliseconds) are 16 hexadecimal digits. A command that completes with an error status is reported to the guest as an error and does not stop the run.
 
@@ -338,7 +342,7 @@ Then it executes `INT1` (ICEBP, opcode `F1h`) twice. The board does not request 
 
 The next case, STEP, is one single-step trap: `POPF` sets `RFLAGS.TF` and the trap follows the next instruction, a `NOP` (§13.1.4). This `#DB` has a cause, so unlike the one of an `INT1` it triggers the `#DB` intercept: the board sees EXITCODE 41h, logs `HV:EXC=0000000000000001`, and injects it. The handler must run once with the byte after the `NOP` as return `RIP` and read `DR6` with BS (bit 14) set. The stack of this case is writable. The same trap on an armed page is not a case, because the nested page fault would be taken with `TF` set in the saved `RFLAGS`, a state the board's lazy write owner refuses, which is its `NESTED PAGE FAULT` stop; the fixture relaxes no stop.
 
-The last part is three guest page faults. The board intercepts neither `#PF` nor `#BP` nor `#OF` ([`stock_exit_policy.h`](../firmware/stock_exit_policy.h)), and with nested paging the processor delivers a guest page fault without the hypervisor (§15.25.7). The `#PF` gate uses IST 1 of a 64-bit TSS that the image builder places after the trap pages (§8.9.4, §12.2.5), so its handler has a stack whatever `RSP` was.
+Then come three guest page faults. The board intercepts neither `#PF` nor `#BP` nor `#OF` ([`stock_exit_policy.h`](../firmware/stock_exit_policy.h)), and with nested paging the processor delivers a guest page fault without the hypervisor (§15.25.7). The `#PF` gate uses IST 1 of a 64-bit TSS that the image builder places after the trap pages (§8.9.4, §12.2.5), so its handler has a stack whatever `RSP` was.
 
 | Case | What the guest does | What must happen |
 |---|---|---|
@@ -356,6 +360,8 @@ The guest starts the one-shot timer with `IF` = 1 and reads `IRR` until the vect
 
 A second case, TPR-NPF, repeats the raise, the wait and the lowering on an armed page, so that the delivery the processor started is interrupted by a nested page fault: the event layer must then accept the vector and inject it again, once. The manual names no feature flag for the virtual TPR, so whether a processor or an outer hypervisor implements it this way is what these cases are booted for; run this image before any other image of the same revision on a platform.
 
+The last part of the run is what the virtual CPU does not offer. The guest executes `RSM`, `RDPRU`, `MONITORX` and `MWAITX` on a writable stack; each must enter the `#UD` handler exactly once with the instruction itself as return `RIP`. It then executes `CPUID` with `EAX` = `20000000h` and all ones in `RBX`, `RCX` and `RDX`; all four registers must be zero. The cases run at CPL 0: the board's handlers for the four instructions do not look at the CPL and `#UD` has no error code, and the `CPUID` handler treats CPL 0 and 3 alike. In the board's lines, `HV:RSM:UD` and `HV:CPUID:ZERO` are expected wherever the run is: the `RSM` intercept takes priority over any exception (§15.9 Table 15-7) and `CPUID` is always intercepted; both lines were observed on VMware nested SVM. `HV:RDPRU:UD`, `HV:MONITOR:UD` and `HV:MWAIT:UD` appear only where the processor, or the outer hypervisor, offers the instruction to this guest. Without it the `#UD` was the processor's own: the board intercepts that as EXITCODE 46h and injects it, a `debug` image prints `HV:EXC=0000000000000006` there instead, and the guest's verdict is the same.
+
 **Interrupted `INT1`.** The manual has no sentence for the `RIP` saved when the delivery of an `INT1` is interrupted. §15.12.2 puts it after the instruction for a trap-type `#DB`; a nested SVM implementation reported the `INT1` itself, and re-injecting the `#DB` at that `RIP` ran the handler twice ([trial 229](../journal/trials/229.md), run 4). The event layer therefore decides at each such exit (`stock_event_int1`, [`stock_event.h`](../firmware/stock_event.h)). An interrupted exception with vector 1 that the board did not inject, from an entry that intercepted `#DB`, can only be the `#DB` of an `INT1`, because every other `#DB` would have caused EXITCODE 41h instead (§15.12.2). The hypervisor then reads the two code bytes around the saved `RIP` and prints `HV:EVT:INT1:<word>:RIP=<saved RIP>:PREV=<byte before>:AT=<byte at>`:
 
 | Word | Bytes | Meaning | Action |
@@ -368,7 +374,7 @@ A second case, TPR-NPF, repeats the raise, the wait and the lowering on an armed
 
 Only `REEXEC` changes what the board did before. The other four can still deliver one `#DB` too many where the instruction had not retired. None loses one when a nested page fault interrupted the delivery, which is the only kind the fixture produces. A delivery interrupted by an intercepted exception instead is an open limit that has not been observed: the event layer then delivers the new exception and drops the queued `#DB` as regenerated by re-execution, which is wrong for an `INT1` that had retired and for a single-step trap, so that `#DB` is lost.
 
-A passing `debug` run contains these lines in this order, with other `HV:` lines between them:
+A passing `debug` run contains these lines in this order, with other `HV:` lines between them (the `RDPRU`, `MONITOR` and `MWAIT` lines only where the platform has the instruction, as above):
 
 ```text
 HV:EVT:FIXTURE:MODE=0000000000000001:RIP=...:BYTES=...:TRAP=...
@@ -409,6 +415,17 @@ HV:EVT:ID:EX=0000000000000400:EI=0000000280000B0E:Q=0000000280000B0E:RIP=<pf-npf
 EVENT:FIXTURE:PF:OK:CASE=PF-NPF:COUNT=0000000000000001:RIP=<pf-npf>:RSP=...:ERR=0000000000000002:CR2=<bad>
 EVENT:FIXTURE:PF:OK:CASE=BP-PF:COUNT=0000000000000001:RIP=<bp-pf>:RSP=<bad + 1000h>:ERR=0000000000000002:CR2=<within the 40 bytes below bad + 1000h>
 EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=BP-PF
+EVENT:FIXTURE:SITES:RSM=<rsm>:RDPRU=<rdpru>:MONITORX=<monitorx>:MWAITX=<mwaitx>
+HV:RSM:UD:EX=0000000000000073:RIP=<rsm>:...:K=VMEXIT_RSM
+EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RSM
+HV:RDPRU:UD:EX=000000000000008E:RIP=<rdpru>:...:K=VMEXIT_RDPRU
+EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RDPRU
+HV:MONITOR:UD:EX=000000000000008A:RIP=<monitorx>:...:K=VMEXIT_MONITOR
+EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MONITORX
+HV:MWAIT:UD:EX=...:RIP=<mwaitx>:...:K=VMEXIT_MWAIT or VMEXIT_MWAIT_CONDITIONAL
+EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MWAITX
+HV:CPUID:ZERO:EX=0000000000000072:RIP=...:INFO1=...:RCX=0000000000000000:RAX=0000000000000000:K=VMEXIT_CPUID
+EVENT:FIXTURE:CPUID:OK:EAX=0000000000000000:EBX=0000000000000000:ECX=0000000000000000:EDX=0000000000000000
 EVENT:FIXTURE:PASS
 HV:STOCK:STOP:GUEST HLT
 ```
@@ -432,7 +449,7 @@ cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\event_fixture_test.c
 cl /nologo /std:c11 /O2 /W4 /WX /TC /DEVENT_FIXTURE_BLOB lab\tests\event_fixture_test.c /link build\stock-uefi-debug-event-fixture\event_guest.obj
 ```
 
-`lab/tests/event_fixture_replay.py` executes the assembled guest under Unicorn 2.1.4 on the image that second build writes, with a model of the board's page rights, devices and event delivery. It checks the serial lines above and that the guest's verdict fails when the model loses an event, delivers one twice, takes the timer vector at the `HLT`, completes the interrupted `INT1` with the address of the `INT1`, changes `DR6` at the `INT1`, takes the single-step trap before the stepped instruction or with another `DR6` bit, never delivers a page fault, delivers it with a wrong error code, `CR2` or `RSP`, delivers one no case asked for, returns past the `INT3` after the page fault inside its delivery, changes `APIC_BASE` or accepts the cleared enable bit, lets `CR8` and the xAPIC TPR disagree, keeps the sub-class across a `MOV` to `CR8`, shows a masked vector in service, or takes it while masked, late, twice or never:
+`lab/tests/event_fixture_replay.py` executes the assembled guest under Unicorn 2.1.4 on the image that second build writes, with a model of the board's page rights, devices and event delivery. It checks the serial lines above and that the guest's verdict fails when the model loses an event, delivers one twice, takes the timer vector at the `HLT`, completes the interrupted `INT1` with the address of the `INT1`, changes `DR6` at the `INT1`, takes the single-step trap before the stepped instruction or with another `DR6` bit, never delivers a page fault, delivers it with a wrong error code, `CR2` or `RSP`, delivers one no case asked for, returns past the `INT3` after the page fault inside its delivery, changes `APIC_BASE` or accepts the cleared enable bit, drops the `#UD` of an instruction the CPU does not offer, delivers it twice or with a wrong `RIP`, leaves a `CPUID` register or an upper half unwritten, lets `CR8` and the xAPIC TPR disagree, keeps the sub-class across a `MOV` to `CR8`, shows a masked vector in service, or takes it while masked, late, twice or never:
 
 ```powershell
 .\event_fixture_test.exe --image build\event_fixture.img
