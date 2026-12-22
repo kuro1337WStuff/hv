@@ -1,0 +1,137 @@
+/* Host contract test for the board side of the disk timeout
+ * (firmware/stock_uefi.h: stock_disk_rw, stock_disk_report and the report
+ * stock_run_board makes before the first guest entry), over the real backend
+ * (firmware/outer_nvme.h) with plain memory for its registers and queues and a
+ * clock the test owns. The firmware headers are included unchanged; what they
+ * need from the EFI build is a stand-in here. No VM, MSR, device or guest
+ * instruction: stock_run_board is called only where it returns before its
+ * first privileged instruction.
+ *
+ * MSVC only (#pragma include_alias stands in for the generated pin header).
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_disk_stop_test.c /Fobuild\stock_disk_stop_test.obj /Febuild\stock_disk_stop_test.exe
+ * With /DHV_BUILD_DEBUG=0 the disk component is off: the board then reads no
+ * disk before it runs, and that case is not compiled. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <intrin.h>
+
+#define HV_STANDALONE_L2 1
+#define HV_STOCK_UEFI 1
+#define HV_STOCK_DRAM 1
+#define HV_OUTER_NVME 1
+#define HV_W01_FLASH_H /* staged flash loading: EFI protocols and build/w01_pin.h */
+#define EFI_PAGE_SIZE 4096
+#define FALSE 0
+#define TRUE 1
+typedef uint8_t UINT8;
+typedef uint16_t UINT16;
+typedef uint32_t UINT32;
+typedef uint64_t UINT64;
+typedef uintptr_t UINTN;
+typedef unsigned char BOOLEAN;
+typedef int8_t INT8;
+typedef int32_t INT32;
+typedef int64_t INT64;
+typedef struct EFI_BOOT_SERVICES EFI_BOOT_SERVICES;
+typedef struct EFI_SYSTEM_TABLE EFI_SYSTEM_TABLE;
+
+#include "../../firmware/outer_nvme.h"
+#include "../../firmware/fixed_vmcb.h"
+#include "../../firmware/q35_low_ram.h"
+#include "../../firmware/hv_sha256.h"
+static Q35LowRam stock_ram;
+#include "../../firmware/w01_memory.h"
+/* build.cmd generates stock_pei_pins.h from the pinned flash. No guest page is
+ * admitted here: an empty stand-in table, and the include lands on a header
+ * that is already in. */
+#pragma include_alias("stock_pei_pins.h", "hv_config.h")
+static const W01ExecPagePin stock_pei_exec_pins[1]={{0,{0}}};
+
+static char serial[4096];
+static void stock_uart(const char *s)
+{
+    const size_t used=strlen(serial), more=strlen(s);
+    if (used+more<sizeof(serial)) memcpy(serial+used,s,more+1);
+}
+static void stock_uart_hex(UINT64 v) /* 16 upper-case digits, as the firmware prints */
+{
+    char b[17];
+    b[16]=0;
+    for (unsigned i=16;i;v>>=4) b[--i]="0123456789ABCDEF"[v&15];
+    stock_uart(b);
+}
+/* The screen and the assembly routines: referenced by the board, never reached. */
+static void stock_observe(const char *label, UINT64 value) { (void)label; (void)value; }
+static void pkg_observe(const char *label, UINT64 value) { (void)label; (void)value; }
+#pragma warning(push)
+#pragma warning(disable: 4505 4702)
+#include "../../firmware/stock_uefi.h"
+static void stock_ramfb_bind(StockPeiPorts *board) { (void)board; }
+static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
+void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks)
+{ (void)vmcb_pa; (void)frame; (void)ext_host_pa; (void)banks; }
+#pragma warning(pop)
+
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
+
+__declspec(align(4096)) static UINT8 buffer[4096];
+static UINT32 regs[0x1010/4];
+static UINT64 now;
+
+static UINT64 fake_clock(void) { return now+=10000000ull; } /* 1 s of 100 ns ticks per sample */
+/* Post the completion of the next command; with none posted the command is lost. */
+static void complete(UINT32 status)
+{
+    volatile UINT32 *cq=(volatile UINT32 *)(onvme_iocq+onvme_iocq_head*16);
+    cq[3]=((UINT32)onvme_iocq_phase<<16)|(status<<17);
+}
+static int is(const char *a, const char *b) { return a && !strcmp(a,b); }
+
+int main(void)
+{
+    outer_nvme_bar=(UINT64)(UINTN)regs;
+    onvme_iocq_phase=1; onvme_ready=TRUE; onvme_clock=fake_clock;
+
+    /* A completed and a failed command: nothing to print, no stop. */
+    complete(0);
+    CHECK(stock_disk_rw(FALSE,5,1,buffer)==StockDiskOk);
+    complete(2);
+    CHECK(stock_disk_rw(TRUE,6,1,buffer)==StockDiskError && !onvme_lost);
+    CHECK(!stock_disk_report() && !serial[0]);
+
+    /* Slow commands: each is printed once, and they are no stop. */
+    onvme_record(&onvme_slow_io[0],TRUE,0x1234,8,10000000ull);
+    onvme_slow_count=1;
+    CHECK(!stock_disk_report());
+    CHECK(is(serial,"HV:NVME:SLOW:W=1:LBA=0000000000001234:N=0000000000000008:MS=00000000000003E8\r\n"));
+    serial[0]=0;
+    CHECK(!stock_disk_report() && !serial[0]);
+    onvme_record(&onvme_slow_io[1],FALSE,7,1,225000000ull);
+    onvme_slow_count=2;
+    CHECK(!stock_disk_report());
+    CHECK(is(serial,"HV:NVME:SLOW:W=0:LBA=0000000000000007:N=0000000000000001:MS=00000000000057E4\r\n"));
+    serial[0]=0;
+
+    /* No completion: lost, not an error, and the run stops after the LOST line. */
+    CHECK(stock_disk_rw(TRUE,0xba4f38,8,buffer)==StockDiskLost && onvme_lost);
+    CHECK(stock_disk_rw(FALSE,9,1,buffer)==StockDiskLost); /* refused after a loss: still lost */
+    CHECK(is(stock_disk_report(),"DISK TIMEOUT"));
+    CHECK(is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
+
+#if HV_DBG_DISK
+    /* The same loss by a probe read before the board runs: stock_run_board
+     * returns the stop without entering a guest. A vector5 of all ones is one
+     * its next step refuses (stock_policy_vectors), so a missing report ends
+     * in that refusal here and no privileged instruction is reached. */
+    {
+        __declspec(align(4096)) static UINT8 vmcb[4096];
+        static StockRun run;
+        serial[0]=0;
+        CHECK(is(stock_run_board(vmcb,0,~0u,0,0,&run),"DISK TIMEOUT"));
+        CHECK(!run.entries && is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
+    }
+#endif
+    puts("PASS stock_disk_stop: loss, slow lines and the DISK TIMEOUT stop");
+    return 0;
+}

@@ -134,6 +134,15 @@ static int slow_records(void)
     cold();
     script(10*MILLISECOND,980*MILLISECOND);
     CHECK(io(FALSE,99,1,&st) && !onvme_slow_count); /* 990 ms */
+    /* Exactly 1 s is slow. */
+    script(10*MILLISECOND,990*MILLISECOND);
+    CHECK(io(FALSE,98,1,&st) && fake.now-START==SECOND);
+    CHECK(onvme_slow_count==1 && onvme_slow_io[0].lba==98 && onvme_slow_io[0].ms==1000);
+    /* The clock steps back at the completion, the 12th sample: the time is that of the sample before. */
+    cold(); script(100*MILLISECOND,SECOND); fake.back_at=12;
+    CHECK(io(FALSE,97,1,&st) && fake.samples==12 && !onvme_lost);
+    CHECK(onvme_slow_count==1 && onvme_slow_io[0].ms==1000);
+    cold();
     for (UINT32 i=0;i<5;++i) {
         script(10*MILLISECOND,1000*MILLISECOND);
         CHECK(io(FALSE,100+i,8+i,&st));
