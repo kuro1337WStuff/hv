@@ -1,11 +1,13 @@
 /** @file One board clock for all vCPUs: a value handed out on any processor is
  * never below one handed out earlier on any processor.
  *
- * Source. stock_clock_read() is the one place that reads it and
- * stock_clock_available() the one place that asks whether it is there. Every
- * other function sees only a 64-bit count in units of 100 ns, so another
- * source changes those two and no caller. Nothing relied on here says that two
- * processors get counts that agree, and the rules below do not need it.
+ * Source. In this header only stock_clock_read() reads it and only
+ * stock_clock_available() asks whether it is there. Every other function sees
+ * a 64-bit count in units of 100 ns, so another source changes those two and
+ * no user of this header. The run loop, the processor start and the disk wait
+ * do not use this header yet and read the source themselves. Nothing relied on
+ * here says that two processors get counts that agree, and the rules below do
+ * not need it.
  *
  * Rules of one sample (stock_clock_sample):
  *  - the epoch is one board value, taken once by stock_clock_start();
