@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[275 · One `debug` boot after the review fixes](trials/275.md) — draft #469 at `a222775`.** `release`, `bench` and `disk-lost` came out byte-identical to the images already booted; the changed `debug` image reached the receipt with no stop line. The stop for a lost probe read is shown by the host test only.
+
+**[274 · One pair with the disk-completion change](trials/274.md) — draft #469 at `b2dc98e`.** Counts only, host not quiet: 18 of 24 rows inside the spread of six pairs on `main`; `mem_first_touch_4k` is about 7 % above it, cause not established. The two file rows take slightly fewer exits.
+
+**[273 · A lost disk completion ends in a named stop](trials/273.md) — draft #469 at `b2dc98e`.** The negative image stopped with `DISK TIMEOUT` after its 60 s bound; six Windows boots reached the receipt and the guest's disk check passed. Not shown: that a late completion ever happened in a real run.
+
 **[272 · The cohort for the per-vCPU state split](trials/272.md) — draft #465 against `main`.** Ten pairs started, three completed: after a silent hypervisor boot in pair 4 the guest's disk held a damaged user profile. The declared question is not answered and no row is classified; #465 stays unmerged.
 
 **[271 · One pair at the per-vCPU state split](trials/271.md) — draft #465 at `2bc46f6`.** Counts only, host not quiet: 15 of 24 rows inside the spread of the pairs on `main`; three intercepted rows are just above it. One exit per operation is unchanged; whether an exit takes longer is left to a cohort.
