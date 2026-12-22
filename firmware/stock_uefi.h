@@ -61,6 +61,107 @@ extern const EventFixtureGate TscGates[], TscGatesEnd[];
 #endif
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 
+#if HV_FORCED_EXIT
+/* The run loop's STI and CLI: without this the debug image's /O1 calls them as
+ * library functions that do not exist here. */
+#pragma intrinsic(_disable,_enable)
+/* stock_forced_exit.asm: the gate targets, and the window in which L1 takes
+ * what its local APIC holds pending. */
+extern const UINT64 StockDlGateTargets[];
+extern void StockDlWindow(StockFexitCounts *counts);
+
+/** INTR exits of a run that get an HV:FEXIT line of their own. */
+#define STOCK_FEXIT_LINES 4u
+
+static void stock_fexit_kv(const char *key, UINT64 value) { stock_uart(key); stock_uart_hex(value); }
+
+/** stock_fexit_setup, then either the one line
+ *   HV:FEXIT:ON:X2=<x2APIC mode>:VECTOR=<timer vector>:RLO=<rate>:RHI=<rate>
+ * (rates in counts per 100 ns, 32.32 fixed point) or, on a refusal, the
+ * teardown and the stop name.
+ * @param s   cold state of the calling processor. The other parameters are
+ *            those of stock_fexit_setup; `x2` is only printed. */
+static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UINT8 *idt, const UINT64 *targets, int x2)
+{
+    const char *stop=stock_fexit_setup(s,ops,idt,targets);
+    if (stop) { stock_fexit_teardown(s); return stop; }
+    stock_fexit_kv("HV:FEXIT:ON:X2=",(UINT64)x2); stock_fexit_kv(":VECTOR=",StockFexitTimerVector);
+    stock_fexit_kv(":RLO=",s->rate.lo); stock_fexit_kv(":RHI=",s->rate.hi); stock_uart("\r\n");
+    return NULL;
+}
+
+/** The end of a run that stock_fexit_start() accepted: one line
+ *   HV:FEXIT:TOTAL:EXITS=<INTR exits>:ARMS=<initial counts written>
+ *   :EARLY=<interrupts before their deadline>:STALE=<with nothing armed>
+ *   :MAXLATE=<largest lateness, ns>
+ * and the teardown. Nothing for a run that was not started. GIF = 0,
+ * RFLAGS.IF = 0. */
+static void stock_fexit_end(StockFexit *s)
+{
+    if (!s->installed) return;
+    stock_fexit_kv("HV:FEXIT:TOTAL:EXITS=",s->exits); stock_fexit_kv(":ARMS=",s->arms);
+    stock_fexit_kv(":EARLY=",s->early); stock_fexit_kv(":STALE=",s->stale);
+    stock_fexit_kv(":MAXLATE=",s->maxlate); stock_uart("\r\n");
+    stock_fexit_teardown(s);
+}
+
+/** The processor's own local APIC: the xAPIC register page, or null in
+ * x2APIC mode, where the registers are MSRs 800h + offset/16 (APM vol. 2
+ * §16.11.1, physical p. 1151). Registers are accessed as naturally aligned
+ * doublewords (p. 1125). */
+typedef struct { volatile UINT32 *mmio; } StockFexitApic;
+static StockFexitApic stock_fexit_apic;
+static uint32_t stock_fexit_read(void *context, unsigned offset)
+{
+    const StockFexitApic *a=context;
+    return a->mmio ? a->mmio[offset/4] : (UINT32)__readmsr(0x800u+(offset>>4));
+}
+static void stock_fexit_write(void *context, unsigned offset, uint32_t value)
+{
+    const StockFexitApic *a=context;
+    if (a->mmio) a->mmio[offset/4]=value;
+    else __writemsr(0x800u+(offset>>4),value);
+}
+static uint64_t stock_fexit_clock(void *context) { (void)context; return __readmsr(0x40000020); }
+static uint8_t stock_fexit_in8(void *context, uint16_t port) { (void)context; return __inbyte(port); }
+static void stock_fexit_out8(void *context, uint16_t port, uint8_t value) { (void)context; __outbyte(port,value); }
+static uint64_t stock_fexit_vm_cr_read(void *context) { (void)context; return __readmsr(MSR_VM_CR); }
+static void stock_fexit_vm_cr_write(void *context, uint64_t value) { (void)context; __writemsr(MSR_VM_CR,value); }
+static void stock_fexit_window(void *context, StockFexitCounts *counts) { (void)context; StockDlWindow(counts); }
+static const StockFexitOps stock_fexit_host_ops={
+    &stock_fexit_apic, stock_fexit_read, stock_fexit_write, stock_fexit_clock, stock_fexit_in8, stock_fexit_out8,
+    stock_fexit_vm_cr_read, stock_fexit_vm_cr_write, stock_fexit_window
+};
+
+/** Table reader of stock_fexit_apic_mode: L1 reads a paging-structure page
+ * through its own identity mapping, as stock_smp.h does. */
+static uint64_t stock_fexit_table_read(void *context, uint64_t table_pa, unsigned index)
+{
+    (void)context;
+    return ((const volatile UINT64 *)(UINTN)table_pa)[index];
+}
+
+/** Start the forced exit on the calling processor: find its APIC mode and
+ * L1's IDT (SIDT), then stock_fexit_start. Preconditions: L1 on its private
+ * IDT and page tables, GIF = 0, RFLAGS.IF = 0, the reference counter
+ * present. Takes tens of milliseconds (the rate measurement).
+ * @return NULL, or the stop name. */
+static const char *stock_fexit_host_start(StockFexit *s)
+{
+    int r[4]; __cpuid(r,(int)0x80000008u); /* EAX 7:0: physical address bits */
+    int x2=0; uint64_t base=0;
+    const char *stop=stock_fexit_apic_mode(__readmsr(STOCK_SMP_APIC_BASE_MSR),stock_fexit_table_read,NULL,
+        __readcr3(),__readcr4(),__readmsr(MSR_EFER),
+        stock_smp_host_table_limit((UINT32)r[0]&0xffu,STOCK_IDENTITY_LIMIT),&x2,&base);
+    if (stop) return stop;
+    stock_fexit_apic.mmio=x2 ? NULL : (volatile UINT32 *)(UINTN)base;
+    UINT8 idtr[10]; UINT64 idt=0;
+    __sidt(idtr);
+    __movsb((UINT8 *)&idt,idtr+2,sizeof(idt)); /* the base behind the 16-bit limit */
+    return stock_fexit_start(s,&stock_fexit_host_ops,(UINT8 *)(UINTN)idt,StockDlGateTargets,x2);
+}
+#endif
+
 #ifdef HV_OUTER_NVME
 /** The board's block callback (stock_ahci.h: StockDiskRw) over onvme_buf_rw:
  * a failure with the lost state set is StockDiskLost, any other one
@@ -216,6 +317,9 @@ static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_
 typedef struct {
     StockBoard *board;      /* the board: devices, admitted constants, RTC edge */
     StockVcpu *vcpu;        /* the vCPU whose exit is dispatched */
+#if HV_FORCED_EXIT
+    StockCpu *cpu;          /* the processor running it: its forced-exit state */
+#endif
 } StockExitCtx;
 
 /** Log one named observation for the exit in the VMCB:
@@ -342,6 +446,11 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
         uint8_t hra=(board->ram->cmos_written[0x0a]?board->ram->cmos[0x0a]:0x26u);
         BOOLEAN rtc_on=((hrb&0x40u) && (hra&0x0fu)>=1u && (hra&0x0fu)<=15u);
         if (!deadline && !rtc_on) return stock_exit_terminal("GUEST HLT",0);
+#if HV_FORCED_EXIT
+        /* The poll below reads the clock itself. A count left running would
+         * expire unheard here and end the next entry once for nothing. */
+        stock_fexit_disarm(&c->cpu->fexit);
+#endif
         for (;;) {
             UINT64 nowt=__readmsr(0x40000020);
             if (nowt<c->board->start_clock) return stock_exit_terminal("REFERENCE CLOCK",0);
@@ -611,8 +720,41 @@ static StockExitResult stock_handle_ferr(void *context, UINT8 *vmcb, UINT64 fram
     (void)context; (void)vmcb; (void)frame;
     return stock_exit_terminal("FERR FREEZE",0);
 }
+#if HV_FORCED_EXIT
+/** INTR (60h), forced-exit image only: a physical interrupt ended the guest's
+ * run and is held pending for L1 (APM vol. 2 §15.13, physical p. 1006). L1
+ * takes it in the window (stock_fexit_take), which sends the EOI for its own
+ * timer. No guest event is raised and RIP, the interrupt shadow and V_IRQ
+ * stay as the exit left them: the guest's timer edge comes from the clock
+ * sample the loop has already taken for this exit, and the next
+ * stock_event_enter() delivers it. An interrupted delivery was queued again
+ * before dispatch. The first STOCK_FEXIT_LINES exits of a run print
+ *   HV:FEXIT:N=<exit>:RIP=<guest RIP>:D=<armed deadline, board ns>
+ *   :LATE=<ns past it>:EARLY=<ns before it>
+ * (D, LATE and EARLY are 0 when the timer's vector was not the one taken).
+ * Stops by name when nothing, another vector, an NMI or an INIT was taken. */
+static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    const StockExitCtx *c=context;
+    StockFexit *s=&c->cpu->fexit;
+    (void)frame;
+    const StockFexitTook took=stock_fexit_take(s);
+    const char *stop=stock_fexit_took_stop(took);
+    if (stop) return stock_exit_terminal(stop,"UNH");
+    ++s->exits;
+    StockFexitHit hit={0,0,0};
+    if (took==StockFexitTookTimer) hit=stock_fexit_fired(s,stock_elapsed_ns(c->board));
+    if (s->exits<=STOCK_FEXIT_LINES) {
+        stock_fexit_kv("HV:FEXIT:N=",s->exits); stock_fexit_kv(":RIP=",FIELD(UINT64,Rip));
+        stock_fexit_kv(":D=",hit.deadline); stock_fexit_kv(":LATE=",hit.late);
+        stock_fexit_kv(":EARLY=",hit.early); stock_uart("\r\n");
+    }
+    return stock_exit_resume();
+}
+#endif
 /** Named refusal for an intercept that has no emulation: physical
- * INTR/NMI/SMI/INIT (L1 has no host IDT window for them yet), RDPMC, INVD,
+ * INTR/NMI/SMI/INIT (L1 has no host IDT window for them; a forced-exit image
+ * opens one for INTR alone, stock_handle_intr), RDPMC, INVD,
  * task switch, INVLPGB/INVPCID/TLBSYNC, and the kinds the policy never
  * requests (ICEBP among them: an exit for one of those is contained by the
  * dispatcher before it gets here). The stop
@@ -631,7 +773,11 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitCrAccess]=stock_handle_cr,
     [StockExitDrAccess]=stock_handle_dr,
     [StockExitException]=stock_handle_exception,
+#if HV_FORCED_EXIT
+    [StockExitIntr]=stock_handle_intr,
+#else
     [StockExitIntr]=stock_handle_refuse,
+#endif
     [StockExitNmi]=stock_handle_refuse,
     [StockExitSmi]=stock_handle_refuse,
     [StockExitInit]=stock_handle_refuse,
@@ -669,7 +815,9 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  *     the processor takes when the guest lowers CR8; V_TPR; the CR8-write
  *     intercept for a nonzero TPR sub-class
  *   2 check the control area against the intercept policy and the event
- *     gate, enter (StockSwitch)
+ *     gate, enter (StockSwitch). With HV_FORCED_EXIT the processor's timer
+ *     is first armed for the earliest emulated timer edge, and RFLAGS.IF is
+ *     1 across the entry (stock_forced_exit.h)
  *   3 snapshot EXITCODE/EXITINFO/RIP; restore the exception policy after an
  *     injection; stop on FERR freeze
  *   4 account for the entry's events (stock_event_exited): the xAPIC TPR
@@ -689,7 +837,9 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  *     delivery is combined with it there (#DF, triple-fault stop)
  * Ordinary CR8 accesses do not force step 5. Only a write with a nonzero
  * TPR sub-class exits (stock_event.h). While the guest runs without an
- * exit the board samples no clock and cannot raise a new timer edge.
+ * exit the board samples no clock and cannot raise a new timer edge; with
+ * HV_FORCED_EXIT the processor's own timer makes that exit when the edge is
+ * due, and only then.
  * The entry count bounds L1 dispatches, NOT time spent between VMEXITs. A
  * guest that never exits needs the independent attended capture/stop
  * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
@@ -722,6 +872,9 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
     if (!stock_policy_vectors(board->vector5,v->policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
     stock_event_init(&v->events,board->features);
     StockExitCtx ctx={board,v};
+#if HV_FORCED_EXIT
+    ctx.cpu=cpu;
+#endif
 #if HV_DBG_CPU
 #define STOCK_MARK_DUE(marker) stock_exit_mark_due(&board->marks,marker)
 #else /* the markers of resumable outcomes are null then (HV_CPU_MARK) */
@@ -736,11 +889,30 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
+#if HV_FORCED_EXIT
+        /* The count follows the earliest emulated timer edge as this exit's
+         * handler left it; unchanged, no register is touched. Before the
+         * profile's mark, so that its cost counts as the exit's. */
+        stock_fexit_arm(&cpu->fexit,stock_fexit_deadline(&v->apic,board->ports.ram,&board->ports.ioapic,
+            board->rtc_next_ns,stock_elapsed_ns(board)),board->start_clock);
+#endif
         STOCK_XPROF_ENTER(&v->xprof,board); /* stock_exit_profile.h: closes the previous exit's interval */
 #if HV_TSC_PROBE
         stock_tsc_probe_enter(vmcb); /* after the gate: a probe case may change 00Ch and 050h */
 #endif
+#if HV_FORCED_EXIT
+        /* IF = 1 for VMRUN to save (APM vol. 2 p. 986): with V_INTR_MASKING
+         * the saved host IF governs physical interrupts while the guest runs
+         * (p. 1018). GIF is 0 in the whole loop, so nothing is delivered in
+         * L1 (Table 15-10, p. 1015), and #VMEXIT reloads the saved state
+         * (p. 991) for CLI to clear. STI's delay of one instruction (vol. 3
+         * p. 1807) is over long before VMRUN. */
+        _enable();
+#endif
         StockEntryResult entered=stock_switch_enter(vmcb,board->arena,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
+#if HV_FORCED_EXIT
+        _disable();
+#endif
 #if HV_TSC_PROBE
         stock_tsc_probe_exit(vmcb);
 #endif
@@ -948,8 +1120,16 @@ static const char *run_standalone_l2(void *reservation)
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(v->vmcb,arena); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
+#if HV_FORCED_EXIT
+    /* Before the board clock starts: the rate measurement is no guest time.
+     * A refusal is a stop before the first entry. */
+    if (!reason) reason=stock_fexit_host_start(&cpu->fexit);
+#endif
     if (!reason) reason=stock_board_cold(board,arena,features,vector5);
     if (!reason) reason=stock_run_vcpu(board,cpu,v);
+#if HV_FORCED_EXIT
+    stock_fexit_end(&cpu->fexit); /* GIF still 0: the host's interrupt sources as before the run */
+#endif
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);

@@ -18,6 +18,8 @@ as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
 - the `HV:FAULT:` family belongs to the build word `clock-fault` alone: it
   must be in an image with `-clock-fault` in its name, whatever its
   components, and in no other image. `disk-lost` has no string of its own;
+- the `HV:FEXIT:` lines and the stop names of the forced exit belong to the
+  build word `+forced-exit` (FAMILIES, FORCED);
 - the `HV:TSCP:` families belong to the build words `tsc-probe` and
   `tsc-probe-negative`, `HV:TSCP:SMP:` to those words with bring-up;
 - every `HV:` string must be registered in FAMILIES. A new serial line is added
@@ -73,8 +75,8 @@ ALWAYS = 'always'    # never switched
 # (text, owner, condition). A text ending in '*' is a family: every string that
 # starts with the part before it. Otherwise the whole string, which belongs to
 # that entry even when a family also covers it. Trailing CR LF of a literal is
-# not part of the text. condition: None, 'smp', 'fixture', 'probe', 'probe-smp' or 'clock-fault'
-# (that build word).
+# not part of the text. condition: None, 'smp', 'fixture', 'probe', 'probe-smp', 'forced-exit'
+# or 'clock-fault' (that build word).
 FAMILIES = (
     ('HV:', ALWAYS, None),                    # prefix of every marker line, stock_exit_mark
     ('HV:CFG:V=', ALWAYS, None),
@@ -101,6 +103,7 @@ FAMILIES = (
     ('HV:TSCP:DONE:*', ALWAYS, 'probe'),
     ('HV:TSCP:TRAP:*', ALWAYS, 'probe'),
     ('HV:TSCP:SMP:*', ALWAYS, 'probe-smp'),
+    ('HV:FEXIT:*', ALWAYS, 'forced-exit'),    # the forced exit's lines (stock_uefi.h)
     ('HV:SHADOW:*', 'npt', None),
     ('HV:PEIBA=', 'npt', None),
     ('HV:DCORE*', 'npt', None),
@@ -147,6 +150,10 @@ MARKERS = {
     'counters': ('IO EXITS ', 'NPF EXITS ', 'CPU RETIRED '),
     'event': ('REEXEC', 'RETIRED', 'AMBIGUOUS', 'NEITHER', 'UNREAD'),
 }
+# Stop names of the forced exit (stock_forced_exit.h): C strings of a
+# `+forced-exit` image and of no other.
+FORCED = ('HOST APIC DISABLED', 'HOST APIC UNMAPPED', 'HOST TIMER LVT', 'HOST INIT REDIRECT', 'HOST TIMER RATE',
+          'HOST TIMER', 'INTR NOT TAKEN', 'HOST VECTOR', 'PHYSICAL NMI', 'PHYSICAL INIT')
 # Guest assembly strings in the fixture object are not NUL-terminated.
 GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE',
          'EVENT:FIXTURE:TPR:RAISE:OK:', 'EVENT:FIXTURE:TPR:MASKED:OK:', 'EVENT:FIXTURE:TPR:AFTER:OK:',
@@ -279,6 +286,7 @@ def allowed(config, owner, condition):
     if (condition == 'smp' and not config.smp or condition == 'fixture' and not config.fixture or
             condition == 'probe' and not config.probe or
             condition == 'probe-smp' and not (config.probe and config.smp) or
+            condition == 'forced-exit' and not config.forced or
             condition in FAULTS and config.fault != condition):
         return False
     return owner == ALWAYS or bool(config.switches[owner])
@@ -305,6 +313,10 @@ def check(image, config):
             present = b'\0' + marker.encode() + b'\0' in image
             if present != allowed(config, owner, None):
                 errors.append(f'{marker!r} ({owner}) is {"unexpected" if present else "missing"}')
+    for marker in FORCED:
+        present = b'\0' + marker.encode() + b'\0' in image
+        if present != bool(config.forced):
+            errors.append(f'{marker!r} (forced exit) is {"unexpected" if present else "missing"}')
     for marker in GUEST:
         present = marker.encode() in image
         if present != bool(config.fixture):
@@ -505,6 +517,8 @@ def image_of(config, extra=(), without=()):
               for marker in markers if marker not in without]
     if config.fixture:
         texts += [marker for marker in GUEST if marker not in without]
+    if config.forced:
+        texts += [marker for marker in FORCED if marker not in without]
     return b'\0' + b'\0'.join(text.encode() for text in (*texts, *extra)) + b'\0'
 
 
@@ -603,6 +617,16 @@ class Rules(unittest.TestCase):
             self.assertTrue(check(image_of(one, extra=[peer]), one))
             self.assertTrue(check(image_of(many, without=['HV:TSCP:SMP:*']), many))
             self.assertTrue(check(image_of(one, without=['HV:TSCP:TIMER:*']), one))
+
+    def test_forced_exit_strings_follow_the_word_only(self):
+        for words in (['release'], ['debug'], ['bench', 'clock-fault'], ['release', 'tsc-probe']):
+            config = config_of_words(words)
+            for text in ('HV:FEXIT:ON:X2=', 'HV:FEXIT:N=', 'HV:FEXIT:TOTAL:EXITS=', *FORCED):
+                self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
+        for base in PRESETS:
+            forced = config_of_words([base, '+forced-exit'])
+            for text in ('HV:FEXIT:*', *FORCED):
+                self.assertTrue(check(image_of(forced, without=[text]), forced), (base, text))
 
     def test_sources_agree_on_the_probe_words(self):
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')

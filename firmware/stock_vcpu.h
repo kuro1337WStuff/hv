@@ -26,6 +26,9 @@
 #include "stock_exit_dispatch.h"
 #include "stock_exit_profile.h"
 #include "stock_last_call.h"
+#if HV_FORCED_EXIT
+#include "stock_forced_exit.h"
+#endif
 #include "hv_config.h"
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
@@ -233,12 +236,20 @@ typedef struct {
      * live XCR0 with `xcr0` before every entry. */
     unsigned xstate_bytes;
     UINT64 xcr0;
+#if HV_FORCED_EXIT
+    /** The forced exit of this processor: its timer's rate, what is armed
+     * and what to put back (stock_forced_exit.h). Cold: all zero, from the
+     * static storage of the record; filled by stock_fexit_start()
+     * (stock_uefi.h). */
+    StockFexit fexit;
+#endif
 } StockCpu;
 
 /** Bind the record of the first processor (the one that runs the board
  * today) to the pages it has always used: HostSave, W01HostGdt, W01ExtHost
  * and the StockHostX/StockGuestX pair of the control arena.
- * @param cpu          record to fill; every member is written.
+ * @param cpu          record to fill; every member is written (`fexit` of a
+ *                     forced-exit image is not: stock_fexit_start fills it).
  * @param arena        base of the control arena (the L1 reservation).
  * @param xstate_bytes successful result of stock_xstate_cpu_bytes() on this
  *                     processor.
