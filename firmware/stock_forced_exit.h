@@ -138,7 +138,8 @@ enum {
     StockFexitTries = 3,             /**< rate measurements; the narrowest is used */
     StockFexitRecords = 4            /**< INTR exits of a run that are kept one by one */
 };
-/** Time one rate measurement waits, in reference counter units: 10 ms. */
+/** Time one rate measurement waits, and the limit of the self-test, in
+ * reference counter units: 10 ms. */
 #define STOCK_FEXIT_WAIT_UNITS UINT64_C(100000)
 /** The self-test's one-shot, ns. */
 #define STOCK_FEXIT_TEST_NS UINT64_C(100000)
@@ -200,6 +201,10 @@ typedef struct {
      * them. Kept and not printed at the exit: the guest would wait for the
      * serial port, and that wait would count as lateness. */
     StockFexitRecord first[StockFexitRecords];
+    /** Window passes since the state was cold, and the reference counter
+     * units the self-test took from arming its one-shot until it ended. When
+     * the setup returns, `passes` is the self-test's number. */
+    uint64_t passes, test_units;
     StockFexitCounts counts;
     /* What stock_fexit_setup found, for stock_fexit_teardown to put back;
      * nothing to put back while `installed` is 0. */
@@ -346,6 +351,7 @@ static inline StockFexitTook stock_fexit_take(StockFexit *s)
     StockFexitCounts *n = &s->counts;
     const int64_t taken = n->taken, spurious = n->spurious;
     for (unsigned i = 0; i < StockFexitWindows; ++i) {
+        ++s->passes;
         s->ops->window(s->ops->context, n);
         if (n->taken != taken || n->spurious != spurious || n->stray || n->nmi || n->sx) break;
     }
@@ -387,6 +393,11 @@ static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *
  * fixed or external LVT entry; the timer masked, dividing by 16 (Table 16-3,
  * p. 1132); the gates; VM_CR.R_INIT, so that an INIT the window releases is
  * #SX (p. 1070); the rate; a self-test one-shot taken through the window.
+ * The self-test opens the window once the count reads 0, and again until the
+ * timer's vector is taken: an outer hypervisor may show the count at 0 before
+ * it posts the interrupt. It gives up 10 ms after arming, or, should the
+ * reference counter stand still, after STOCK_FEXIT_POLLS count reads and
+ * window passes.
  * Two lines go out through ops->mark: HV:FEXIT:SETUP:APIC before the first
  * local APIC register is touched and HV:FEXIT:SETUP:VMCR before VM_CR is
  * written. If the machine halts with one of them as its last line, it halted
@@ -457,10 +468,19 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     if (!measured) return "HOST TIMER RATE";
 
     ops->write(c, StockFexitTimerLvt, StockFexitTimerVector);
+    const uint64_t from = ops->clock(c);
     ops->write(c, StockFexitInitialCount, stock_fexit_count(STOCK_FEXIT_TEST_NS, s->rate.hi));
-    uint64_t polls = 0;
-    while (ops->read(c, StockFexitCurrentCount) && polls < STOCK_FEXIT_POLLS) ++polls;
-    const StockFexitTook took = polls < STOCK_FEXIT_POLLS ? stock_fexit_take(s) : StockFexitTookNothing;
+    StockFexitTook took = StockFexitTookNothing;
+    for (uint64_t polls = 0, now = from; now - from < STOCK_FEXIT_WAIT_UNITS && polls < STOCK_FEXIT_POLLS; ++polls) {
+        /* Read before the passes: the last round begins at or after the
+         * limit, so a processor descheduled past it still gets one. */
+        now = ops->clock(c);
+        if (ops->read(c, StockFexitCurrentCount)) continue;
+        took = stock_fexit_take(s);
+        if (took != StockFexitTookNothing && took != StockFexitTookSpurious) break;
+        polls += StockFexitWindows;
+    }
+    s->test_units = ops->clock(c) - from;
     ops->write(c, StockFexitInitialCount, 0);
     if (took == StockFexitTookTimer) return 0;
     return took == StockFexitTookNothing || took == StockFexitTookSpurious ? "HOST TIMER" : stock_fexit_took_stop(took);

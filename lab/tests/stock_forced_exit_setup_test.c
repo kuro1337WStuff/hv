@@ -37,6 +37,8 @@ typedef struct Machine {
     } mark[4];
     unsigned marks;
     int vm_cr_ignored, clock_stopped, count_frozen, no_delivery;
+    uint64_t post_late; /* the expired timer is posted this many clock units after it was armed */
+    int clock_dies;     /* the clock stands still once the timer is unmasked, and the count reads 0 */
     int inject_spurious, inject_stray, inject_nmi, inject_sx;
 } Machine;
 
@@ -69,6 +71,7 @@ static uint32_t mmio_read(void *context, unsigned offset)
     Machine *m = context;
     ++m->reads;
     if (offset != 0x390u) return m->reg[offset / 16u];
+    if (m->clock_dies && m->clock_stopped) return 0u;
     if (!m->clock_stopped) m->clock += 10u;
     if (m->count_frozen && !(m->reg[0x320 / 16] & 0x10000u)) return 1u;
     const uint64_t elapsed = (m->clock - m->loaded_at) * m->rate;
@@ -95,6 +98,7 @@ static void mmio_write(void *context, unsigned offset, uint32_t value)
         (m->reg[0xF0 / 16] & 0x100u) == 0u)
         value |= 0x10000u;
     m->reg[offset / 16u] = value;
+    if (offset == 0x320u && m->clock_dies && !(value & 0x10000u)) m->clock_stopped = 1;
     if (offset == 0x380u) {
         m->initial = value;
         m->loaded_at = m->clock;
@@ -150,7 +154,8 @@ static void window(void *context, StockFexitCounts *counts)
     if (m->inject_nmi) ++counts->nmi;
     if (m->inject_sx) ++counts->sx;
     if (m->inject_spurious) ++counts->spurious;
-    if (m->pending && !m->no_delivery && !m->in_service && (m->reg[0x80 / 16] >> 4) < 0xFu) {
+    if (m->pending && !m->no_delivery && !m->in_service && (m->reg[0x80 / 16] >> 4) < 0xFu &&
+        m->clock - m->loaded_at >= m->post_late) {
         ++counts->taken;
         m->pending = 0;
         m->in_service = 1;
@@ -236,6 +241,8 @@ static int check_success(void)
     CHECK(machine.reg[0x380 / 16] == 0u);
     CHECK(machine.eois == 1u);
     CHECK(s.counts.taken == 1);
+    CHECK(s.passes == 1u && machine.windows == 1u);
+    CHECK(s.test_units >= 1000u && s.test_units < 2000u); /* the one-shot is 100 us */
     CHECK(s.rate.lo <= ((uint64_t)5 << 32));
     CHECK(s.rate.hi >= ((uint64_t)5 << 32));
 
@@ -408,8 +415,20 @@ static int check_refusals(void)
         const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
         CHECK(r != NULL);
         CHECK(strcmp(r, "HOST TIMER") == 0);
-        CHECK(machine.windows == 16u);
+        CHECK(machine.windows > 16u);
+        CHECK(s.test_units >= STOCK_FEXIT_WAIT_UNITS && s.test_units < STOCK_FEXIT_WAIT_UNITS + 1000u);
         CHECK(machine.eois == 0u);
+        CHECK(finish_refusal(&s) == 0);
+    }
+    {   /* the reference counter stands still during the self-test: bounded all the same */
+        cold(&machine);
+        machine.clock_dies = 1;
+        StockFexitOps ops = machine_ops(&machine);
+        StockFexit s = {0};
+        const char *r = stock_fexit_setup(&s, &ops, machine.idt, targets);
+        CHECK(r != NULL);
+        CHECK(strcmp(r, "HOST TIMER") == 0);
+        CHECK(machine.windows > 16u && machine.windows <= STOCK_FEXIT_POLLS);
         CHECK(finish_refusal(&s) == 0);
     }
     {
@@ -454,6 +473,30 @@ static int check_refusals(void)
         CHECK(strcmp(r, "PHYSICAL INIT") == 0);
         CHECK(finish_refusal(&s) == 0);
     }
+    return 0;
+}
+
+/* An outer hypervisor that shows the count at 0 before it posts the interrupt:
+ * accepted when that takes 5 ms, HOST TIMER when it takes 20 ms. */
+static int check_late_post(void)
+{
+    set_targets();
+    cold(&machine);
+    machine.post_late = 50000;
+    StockFexitOps ops = machine_ops(&machine);
+    StockFexit s = {0};
+    CHECK(stock_fexit_setup(&s, &ops, machine.idt, targets) == NULL);
+    CHECK(s.passes > 16u && s.passes == machine.windows);
+    CHECK(s.test_units >= 50000u && s.test_units < 51000u);
+    CHECK(machine.eois == 1u);
+    stock_fexit_teardown(&s);
+
+    cold(&machine);
+    machine.post_late = 200000;
+    StockFexit t = {0};
+    const char *r = stock_fexit_setup(&t, &ops, machine.idt, targets);
+    CHECK(r != NULL && strcmp(r, "HOST TIMER") == 0);
+    CHECK(finish_refusal(&t) == 0);
     return 0;
 }
 
@@ -566,6 +609,7 @@ int main(void)
     if (check_extended()) return 1;
     if (check_software_disabled()) return 1;
     if (check_refusals()) return 1;
+    if (check_late_post()) return 1;
     if (check_take()) return 1;
     if (check_apic_mode()) return 1;
     printf("stock forced exit setup: PASS\n");

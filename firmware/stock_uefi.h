@@ -86,6 +86,8 @@ void StockFexitGateReport(UINT64 vector, UINT64 rip)
 /** stock_fexit_setup, which prints HV:FEXIT:SETUP:APIC and
  * HV:FEXIT:SETUP:VMCR before two of its steps, then either the one line
  *   HV:FEXIT:ON:X2=<x2APIC mode>:VECTOR=<timer vector>:RLO=<rate>:RHI=<rate>
+ *   :PASSES=<window passes of the self-test>:TIME=<ns from arming its
+ *   one-shot of STOCK_FEXIT_TEST_NS until it was taken>
  * (rates in counts per 100 ns, 32.32 fixed point) or, on a refusal, the
  * teardown and the stop name.
  * @param s   cold state of the calling processor. The other parameters are
@@ -95,7 +97,8 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
     const char *stop=stock_fexit_setup(s,ops,idt,targets);
     if (stop) { stock_fexit_teardown(s); return stop; }
     stock_fexit_kv("HV:FEXIT:ON:X2=",(UINT64)x2); stock_fexit_kv(":VECTOR=",StockFexitTimerVector);
-    stock_fexit_kv(":RLO=",s->rate.lo); stock_fexit_kv(":RHI=",s->rate.hi); stock_uart("\r\n");
+    stock_fexit_kv(":RLO=",s->rate.lo); stock_fexit_kv(":RHI=",s->rate.hi);
+    stock_fexit_kv(":PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u); stock_uart("\r\n");
     return NULL;
 }
 
