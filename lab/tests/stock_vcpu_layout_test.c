@@ -5,7 +5,8 @@
  * it was used. Now stock_vcpu_cold_first() and stock_cpu_bind_first() bind
  * those pages once, into StockVcpu and StockCpu. This test builds both for
  * arbitrary arena bases and requires, for every expression the split
- * replaced, the value that expression had:
+ * replaced, the value that expression had (`vmcb` in the left column is that
+ * one pointer):
  *
  *   before the split                                now
  *   stock_run_board:    vmcb                        v->vmcb
@@ -20,9 +21,9 @@
  *                       w01_page(vmcb,HostSave)     cpu->hsave
  *
  * The page numbers are also written out below as numbers, so a changed
- * enumeration fails too. The per-entry gate still derives the permission maps from the VMCB
- * address (stock_cpu_controls_ready, stock_switch_fp_ready); the test
- * states what that address is for the first vCPU.
+ * enumeration fails too. The per-entry gate compares the permission maps with
+ * pages of the arena base, not of the VMCB (stock_cpu_controls_ready,
+ * stock_switch_fp_ready); the test states what those addresses are.
  *
  * Addresses only: no page is read or written, so the bases need not be
  * memory. No SVM, MSR or VM.
@@ -108,10 +109,9 @@ static int check(UINT8 *arena)
     CHECK((UINTN)cpu.banks==(UINTN)w01_page(vmcb,StockHostX));
     CHECK((UINTN)&cpu.banks->guest==(UINTN)w01_page(vmcb,StockGuestX) && StockGuestX==StockHostX+1);
 
-    /* the permission maps the per-entry gate compares, from the VMCB address */
-    CHECK((UINTN)v.vmcb+Iopm*EFI_PAGE_SIZE==(UINTN)arena+BaseIopm*page);
-    CHECK((UINTN)v.vmcb+Msrpm*EFI_PAGE_SIZE==(UINTN)arena+BaseMsrpm*page);
-    CHECK((UINTN)w01_page(v.vmcb,Msrpm)==(UINTN)arena+BaseMsrpm*page);
+    /* the permission maps the per-entry gate compares, from the arena base */
+    CHECK((UINTN)arena+Iopm*EFI_PAGE_SIZE==(UINTN)arena+BaseIopm*page);
+    CHECK((UINTN)w01_page(arena,Msrpm)==(UINTN)arena+BaseMsrpm*page);
 
     /* six different pages, none of them a permission map */
     { const UINTN p[6]={(UINTN)v.vmcb,(UINTN)v.frame,(UINTN)cpu.hsave,(UINTN)cpu.host_gdt,(UINTN)cpu.ext_host,(UINTN)cpu.banks};

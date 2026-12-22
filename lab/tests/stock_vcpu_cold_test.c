@@ -36,7 +36,9 @@
  * the constructors forget does not pass by having been zero already. The
  * event state and the intercept vectors get their cold values inside the
  * run loop; they are read at the first entry, through the scripted
- * processor of stock_vcpu_harness.h.
+ * processor of stock_vcpu_harness.h. For that run the vCPU is given a VMCB
+ * that is not a page of the control arena; the arena's first page, poisoned,
+ * must stay as it was.
  *
  * Needs the staged build inputs (see the harness). From the checkout root:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
@@ -49,6 +51,7 @@
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 
 static _Alignas(4096) UINT8 arena[(size_t)W01Flash*W01Page];
+static _Alignas(4096) UINT8 vmcb[EFI_PAGE_SIZE]; /* VMCB of the run: no arena page */
 static StockBoard board;
 static StockCpu cpu;
 static StockVcpu vcpu;
@@ -68,7 +71,7 @@ static int zero(const void *p, size_t bytes)
 
 int main(void)
 {
-    CHECK(!harness_arena_cold(arena));
+    CHECK(!harness_arena_cold(vmcb,arena));
 
     /* The constructors, on storage that is not zero. */
     memset(&vcpu,0xa5,sizeof vcpu); memset(&cpu,0xa5,sizeof cpu); memset(&board,0xa5,sizeof board);
@@ -76,7 +79,7 @@ int main(void)
     stock_cpu_bind_first(&cpu,arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu,arena);
     const UINT64 clock_before=harness_clock;
-    stock_board_cold(&board,HARNESS_FEATURES,HarnessVector5);
+    stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5);
 
     /* vCPU record: every byte, against a record built from the numbers above. */
     { StockVcpu want; memset(&want,0,sizeof want);
@@ -105,7 +108,7 @@ int main(void)
       CHECK(pci.pciexbar_low==0xb0000000u && hpet.general_caps==0x8086a201u && hpet.timer_cfg[2]==0x80000000u);
       memcpy(&want.ports.pci,&pci,sizeof pci); memcpy(&want.ports.hpet,&hpet,sizeof hpet);
       want.ports.elapsed_ns=stock_elapsed_ns; want.ports.clock_context=&board; want.ports.serial_tx=stock_uart_tx;
-      want.features=HARNESS_FEATURES; want.vector5=HarnessVector5;
+      want.arena=arena; want.features=HARNESS_FEATURES; want.vector5=HarnessVector5;
       want.start_clock=want.last_clock=clock_before+7; /* one read of the counter */
       CHECK(!memcmp(&board,&want,sizeof want)); }
     CHECK(board.rtc_next_ns==0 && board.sec_ip==0 && board.pei_fault==0 && board.start_clock==board.last_clock);
@@ -117,7 +120,8 @@ int main(void)
     CHECK(stock_fw_cfg_alt_write==stock_dxe_ram_write_at);
 
     /* Event state and intercept vectors: at the first entry of the loop. */
-    UINT8 vmcb_cold[4096]; memcpy(vmcb_cold,arena,sizeof vmcb_cold);
+    vcpu.vmcb=vmcb; /* from here on the VMCB and the arena base differ */
+    UINT8 vmcb_cold[4096]; memcpy(vmcb_cold,vmcb,sizeof vmcb_cold);
     harness_on_entry=first_entry;
     const char *stop=harness_run(&board,&cpu,&vcpu,0,0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && entries_seen==1);
@@ -134,7 +138,7 @@ int main(void)
           at_entry.policy[2]==STOCK_POLICY_VECTOR2 && at_entry.policy[3]==STOCK_POLICY_VECTOR3 &&
           at_entry.policy[4]==STOCK_POLICY_VECTOR4 && at_entry.policy[5]==HarnessVector5);
     /* nothing else of the vCPU moved between the constructor and the first entry */
-    CHECK(at_entry.vmcb==arena && at_entry.inject_vec==0xffffffffu && zero(&at_entry.msr,sizeof at_entry.msr) &&
+    CHECK(at_entry.vmcb==vmcb && at_entry.inject_vec==0xffffffffu && zero(&at_entry.msr,sizeof at_entry.msr) &&
           zero(&at_entry.npf_retry,sizeof at_entry.npf_retry) && zero(&at_entry.run,sizeof at_entry.run));
     CHECK(!at_entry.last_ep && !at_entry.rep && zero(&at_entry.mmio,sizeof at_entry.mmio) &&
           zero(&at_entry.port,sizeof at_entry.port) && zero(&at_entry.lazy,sizeof at_entry.lazy));
@@ -147,8 +151,9 @@ int main(void)
     CHECK(!memcmp(&board_at_entry.ports,&board.ports,sizeof board.ports) && board_at_entry.rtc_next_ns==0 &&
           board_at_entry.start_clock==clock_before+7 && board_at_entry.last_clock==clock_before+7);
     /* the four pointers the entry stub received */
-    CHECK(harness_seen.vmcb_pa==(UINTN)arena && harness_seen.frame==(UINT64 *)(arena+6*4096) &&
+    CHECK(harness_seen.vmcb_pa==(UINTN)vmcb && harness_seen.frame==(UINT64 *)(arena+6*4096) &&
           harness_seen.ext_host_pa==(UINTN)arena+4*4096 && (UINT8 *)harness_seen.banks==w01_page(arena,StockHostX));
+    CHECK(harness_poison_kept(arena));
     puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, dropped intercept, retry record, local APIC, event state, intercept vectors, run record, repeat detector, MMIO, port, fw_cfg and lazy-owner records, profile timeline, devices, RTC edge, marker log, clock epoch: the cold values the objects had before the move, on storage that held A5h)");
     return 0;
 }

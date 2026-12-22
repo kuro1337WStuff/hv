@@ -52,25 +52,25 @@ static BOOLEAN stock_shadow_content(const StockShadowView *v)
  * never authority for an unverified image. On success preserve RIP and request
  * a full flush at next VMRUN; do not resume here. A later store must remain a
  * write fault, even on the mixed last page. On refusal change no state. */
-static BOOLEAN stock_seal_shadow(UINT8 *vmcb)
+static BOOLEAN stock_seal_shadow(UINT8 *vmcb, UINT8 *arena)
 {
     StockShadowView v;
-    if (!stock_shadow_view(vmcb,&v) || FIELD(UINT64,Rip)!=v.base+0x5457 ||
+    if (!stock_shadow_view(vmcb,arena,&v) || FIELD(UINT64,Rip)!=v.base+0x5457 ||
         !stock_shadow_content(&v)) return FALSE;
     UINT64 window=v.base&~0x1fffffull, end=v.base+0x8000;
     unsigned count=end-window>0x200000?2:1;
     for (unsigned n=0;n<count;++n,window+=0x200000) {
-        UINT64 *pt=w01_table(vmcb,StockShadowPt+n);
+        UINT64 *pt=w01_table(arena,StockShadowPt+n);
         for (unsigned i=0;i<512;++i) {
             UINT64 gpa=window+(UINT64)i*W01Page;
             pt[i]=(stock_ram.backing_pa+gpa)|(v.base<=gpa && gpa<end ? 5ull : W01_NX|7ull);
         }
-        w01_link(vmcb,W01PdRam+(UINTN)(window>>30),(UINTN)((window>>21)&511),StockShadowPt+n);
+        w01_link(arena,W01PdRam+(UINTN)(window>>30),(UINTN)((window>>21)&511),StockShadowPt+n);
     }
-    w01_table(vmcb,StockShadowInfo)[0]=v.base;
+    w01_table(arena,StockShadowInfo)[0]=v.base;
     /* Snapshot guest-produced evidence while the stopped PHIT view is valid.
      * Only slot zero is a permission input. Never follow these as L1 VAs. */
-    UINT64 *receipt=w01_table(vmcb,StockShadowInfo);
+    UINT64 *receipt=w01_table(arena,StockShadowInfo);
     const UINT64 *phit=(const UINT64 *)v.hobs;
     receipt[1]=v.hob; receipt[2]=v.hob_bytes; receipt[3]=phit[2]; receipt[4]=phit[4];
     FIELD(UINT8,TlbControl)=1;
@@ -81,11 +81,11 @@ static BOOLEAN stock_seal_shadow(UINT8 *vmcb)
 /** Classify, but never service, a final nested write-protection fault on a
  * sealed shadow frame (AMD APM vol. 2 §15.25). Caller has the stopped BSP.
  * No permission change, RIP advance, emulated store or TLB flush. */
-static BOOLEAN stock_shadow_write_stop(UINT8 *vmcb)
+static BOOLEAN stock_shadow_write_stop(UINT8 *vmcb, UINT8 *arena)
 {
-    if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
-        (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|3) || !stock_npt_owned(vmcb,FALSE)) return FALSE;
-    UINT64 base=w01_table(vmcb,StockShadowInfo)[0], fault=FIELD(UINT64,Info2);
+    if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
+        (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|3) || !stock_npt_owned(vmcb,arena,FALSE)) return FALSE;
+    UINT64 base=w01_table(arena,StockShadowInfo)[0], fault=FIELD(UINT64,Info2);
     return base && fault>=base && fault-base<0x8000;
 }
 #endif

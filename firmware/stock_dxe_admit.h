@@ -3,7 +3,11 @@
  * in guest RAM, parsed under the private low-DRAM span. Per-window NPT tables
  * preserve execute-only `.text` and NX data/reloc pages; copy and store
  * write faults on a pinned image page are briefly deferred and restored to
- * section rights on the next execute fault. Refusal leaves NPT unchanged. */
+ * section rights on the next execute fault. Refusal leaves NPT unchanged.
+ *
+ * Where a function takes `vmcb` and `arena`, the first is the VMCB of the
+ * stopped vCPU (exit fields, processor state, flush request) and the second
+ * the control arena that holds the nested tables. */
 #ifndef HV_STOCK_DXE_ADMIT_H
 #define HV_STOCK_DXE_ADMIT_H
 #include "stock_shadow_capture.h"
@@ -20,9 +24,9 @@ static UINT64 stock_lazy_shadow_restarts;
 static UINT64 stock_dxe_deferred[256];
 static unsigned stock_dxe_deferred_count;
 
-static BOOLEAN stock_dxe_window_table(UINT8 *vmcb, UINT64 window, UINT64 **pt_out)
+static BOOLEAN stock_dxe_window_table(UINT8 *arena, UINT64 window, UINT64 **pt_out)
 {
-    UINT64 ti=stock_dxe_window_get(vmcb,window,FALSE,pt_out);
+    UINT64 ti=stock_dxe_window_get(arena,window,FALSE,pt_out);
     return ti!=0;
 }
 static BOOLEAN stock_dxe_defer_page(UINT64 page)
@@ -32,17 +36,17 @@ static BOOLEAN stock_dxe_defer_page(UINT64 page)
     stock_dxe_deferred[stock_dxe_deferred_count++]=page;
     return TRUE;
 }
-static BOOLEAN stock_dxe_restore_deferred(UINT8 *vmcb, UINT64 fault_page, BOOLEAN *restored_fault)
+static BOOLEAN stock_dxe_restore_deferred(UINT8 *vmcb, UINT8 *arena, UINT64 fault_page, BOOLEAN *restored_fault)
 {
     if (restored_fault) *restored_fault=FALSE;
     if (!stock_dxe_deferred_count) return TRUE;
     for (unsigned n=0;n<stock_dxe_deferred_count;++n) {
         UINT64 page=stock_dxe_deferred[n], window=page&~0x1fffffull;
         if (restored_fault && (fault_page&~0xfffull)==page) *restored_fault=TRUE;
-        UINT64 *pt=NULL, *pd=w01_table(vmcb,W01PdRam+(window>>30));
-        if (!stock_dxe_window_table(vmcb,window,&pt) || !pt || !pd) return FALSE;
+        UINT64 *pt=NULL, *pd=w01_table(arena,W01PdRam+(window>>30));
+        if (!stock_dxe_window_table(arena,window,&pt) || !pt || !pd) return FALSE;
         UINTN pde=(UINTN)((window>>21)&511), fi=(UINTN)((page-window)/W01Page);
-        if ((pd[pde]&~0x20ull)!=((UINTN)w01_page(vmcb,stock_dxe_window_find(window))|7ull)) return FALSE;
+        if ((pd[pde]&~0x20ull)!=((UINTN)w01_page(arena,stock_dxe_window_find(window))|7ull)) return FALSE;
         UINT64 *leaf=&pt[fi];
         if ((*leaf&~0x60ull)!=((stock_ram.backing_pa+page)|(W01_NX|7ull)) &&
             (*leaf&~0x60ull)!=((stock_ram.backing_pa+page)|5ull)) return FALSE;
@@ -52,13 +56,13 @@ static BOOLEAN stock_dxe_restore_deferred(UINT8 *vmcb, UINT64 fault_page, BOOLEA
     stock_npt_flush(vmcb);
     return TRUE;
 }
-static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT64 page, StockLazyLast *last)
+static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT8 *arena, UINT64 page, StockLazyLast *last)
 {
     UINT64 window=page&~0x1fffffull;
-    UINT64 *pt=NULL, *pd=w01_table(vmcb,W01PdRam+(window>>30));
-    if (!stock_dxe_window_table(vmcb,window,&pt) || !pt || !pd) return FALSE;
+    UINT64 *pt=NULL, *pd=w01_table(arena,W01PdRam+(window>>30));
+    if (!stock_dxe_window_table(arena,window,&pt) || !pt || !pd) return FALSE;
     UINTN pde=(UINTN)((window>>21)&511), fi=(UINTN)((page-window)/W01Page);
-    UINT64 want=(UINTN)w01_page(vmcb,stock_dxe_window_find(window));
+    UINT64 want=(UINTN)w01_page(arena,stock_dxe_window_find(window));
     if ((pd[pde]&~0x20ull)!=(want|7ull)) return FALSE;
     UINT64 *leaf=&pt[fi], rx=(stock_ram.backing_pa+page)|5ull, rw=(stock_ram.backing_pa+page)|(W01_NX|7ull);
     UINT64 cur=*leaf&~0x60ull;
@@ -71,33 +75,33 @@ static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT64 page, StockLazyLast *las
     stock_npt_flush(vmcb);
     return TRUE;
 }
-static BOOLEAN stock_dxe_rebuild_window(UINT8 *vmcb, UINT64 window, UINT64 base)
+static BOOLEAN stock_dxe_rebuild_window(UINT8 *vmcb, UINT8 *arena, UINT64 window, UINT64 base)
 {
     (void)base;
     UINT64 window_pa;
     if (!q35_low_ram_span(&stock_ram,window,0x200000,&window_pa)) return FALSE;
     UINTN gig=(UINTN)(window>>30), pde=(UINTN)((window>>21)&511);
-    UINT64 *root=w01_table(vmcb,Pml4), *pdpt=w01_table(vmcb,W01Pdpt), *pd=w01_table(vmcb,W01PdRam+gig);
+    UINT64 *root=w01_table(arena,Pml4), *pdpt=w01_table(arena,W01Pdpt), *pd=w01_table(arena,W01PdRam+gig);
     if (!root || !pdpt || !pd) return FALSE;
-    if ((root[0]&~0x20ull)!=((UINTN)w01_page(vmcb,W01Pdpt)|7ull) ||
-        (pdpt[gig]&~0x20ull)!=((UINTN)w01_page(vmcb,W01PdRam+gig)|7ull)) return FALSE;
+    if ((root[0]&~0x20ull)!=((UINTN)w01_page(arena,W01Pdpt)|7ull) ||
+        (pdpt[gig]&~0x20ull)!=((UINTN)w01_page(arena,W01PdRam+gig)|7ull)) return FALSE;
     UINT64 cur=pd[pde]&~0x60ull;
     UINT64 fresh=((stock_ram.backing_pa+window)|W01_NX|0x87);
     UINT64 existing=stock_dxe_window_find(window);
     UINT64 *pt=NULL, ti=0;
     if (existing) {
         ti=existing;
-        UINT64 want=(UINT64)(UINTN)w01_page(vmcb,ti);
+        UINT64 want=(UINT64)(UINTN)w01_page(arena,ti);
         if (cur!=(want|7ull)) {
             if (cur!=fresh) return FALSE;
-            w01_link(vmcb,W01PdRam+gig,pde,ti);
+            w01_link(arena,W01PdRam+gig,pde,ti);
         }
-        pt=w01_table(vmcb,ti);
+        pt=w01_table(arena,ti);
     } else {
         if (cur!=fresh) return FALSE;
-        ti=stock_dxe_window_get(vmcb,window,TRUE,&pt);
+        ti=stock_dxe_window_get(arena,window,TRUE,&pt);
         if (!ti || !pt) return FALSE;
-        w01_link(vmcb,W01PdRam+gig,pde,ti);
+        w01_link(arena,W01PdRam+gig,pde,ti);
     }
     if (!pt) return FALSE;
     for (UINTN i=0;i<512;++i) {
@@ -107,9 +111,9 @@ static BOOLEAN stock_dxe_rebuild_window(UINT8 *vmcb, UINT64 window, UINT64 base)
     stock_npt_flush(vmcb);
     return TRUE;
 }
-static BOOLEAN stock_activate_dxe(UINT8 *vmcb)
+static BOOLEAN stock_activate_dxe(UINT8 *vmcb, UINT8 *arena)
 {
-    if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 || !stock_restart_long_mode(vmcb)) return FALSE;
+    if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 || !stock_restart_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info2), rip=FIELD(UINT64,Rip), page=fault&~0xfffull;
     UINT64 window=page&~0x1fffffull;
     if (!stock_dxe_window_ok(window)) return FALSE;
@@ -125,12 +129,12 @@ static BOOLEAN stock_activate_dxe(UINT8 *vmcb)
     }
     HV_LOG_NPT( if (page==0x7edfc000ull) { stock_uart("HV:DA:B="); stock_uart_hex(im.base); stock_uart(":S="); stock_uart_hex(im.size); stock_uart(":R="); stock_uart_hex(rip); stock_uart("\r\n"); } );
     UINT64 w=page&~0x1fffffull;
-    if (!stock_dxe_rebuild_window(vmcb,w,im.base)) { HV_LOG_NPT( if (page==0x7edfc000ull) stock_uart("HV:DA:RBF\r\n"); ); return FALSE; }
+    if (!stock_dxe_rebuild_window(vmcb,arena,w,im.base)) { HV_LOG_NPT( if (page==0x7edfc000ull) stock_uart("HV:DA:RBF\r\n"); ); return FALSE; }
     return TRUE;
 }
-static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb, StockLazyLast *last)
+static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb, UINT8 *arena, StockLazyLast *last)
 {
-    if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 || !stock_restart_long_mode(vmcb)) return FALSE;
+    if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 || !stock_restart_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info2), rip=FIELD(UINT64,Rip);
     if ((FIELD(UINT64,Info1)&~6ull)!=((1ull<<32)|1)) return FALSE;
     UINT64 page=fault&~0xfffull;
@@ -138,19 +142,19 @@ static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb, StockLazyLast *last)
     StockDxeImageInfo im;
     if (!stock_dxe_find_covering(page,rip,FALSE,&im)) return FALSE;
     /* Ensure the window table exists before the first entry admission. */
-    if (!stock_dxe_write_page(vmcb,page,last)) {
-        if (!stock_dxe_rebuild_window(vmcb,page&~0x1fffffull,im.base)) return FALSE;
-        if (!stock_dxe_write_page(vmcb,page,last)) return FALSE;
+    if (!stock_dxe_write_page(vmcb,arena,page,last)) {
+        if (!stock_dxe_rebuild_window(vmcb,arena,page&~0x1fffffull,im.base)) return FALSE;
+        if (!stock_dxe_write_page(vmcb,arena,page,last)) return FALSE;
     }
     return TRUE;
 }
 /** Validate a software write to a writable, non-executable leaf inside a
  * dynamic DXE 2 MiB window. Mirrors stock_ram_write_at's ownership checks
  * for the per-window page tables used by loaded DXE images. */
-static UINT8 *stock_dxe_ram_write_at(UINT8 *vmcb, UINT64 gpa)
+static UINT8 *stock_dxe_ram_write_at(UINT8 *vmcb, UINT8 *arena, UINT64 gpa)
 {
-    if (!vmcb || FIELD(UINT64,NpEnable)!=1 ||
-        FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4)) return NULL;
+    if (!vmcb || !arena || FIELD(UINT64,NpEnable)!=1 ||
+        FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(arena,Pml4)) return NULL;
     UINT64 pa;
     if (!q35_low_ram_span(&stock_ram,gpa,1,&pa)) return NULL;
     UINT64 window=gpa&~0x1fffffull;
@@ -158,11 +162,11 @@ static UINT8 *stock_dxe_ram_write_at(UINT8 *vmcb, UINT64 gpa)
     if (!ti) return NULL;
     UINTN gig=(UINTN)(gpa>>30), directory=(UINTN)((gpa>>21)&511), index=(UINTN)((gpa>>12)&511);
     if (gig>=2) return NULL;
-    if ((w01_table(vmcb,Pml4)[0]&~0x20ull)!=((UINTN)w01_page(vmcb,W01Pdpt)|7ull) ||
-        (w01_table(vmcb,W01Pdpt)[gig]&~0x20ull)!=((UINTN)w01_page(vmcb,W01PdRam+gig)|7ull)) return NULL;
-    UINT64 *pd=w01_table(vmcb,W01PdRam+gig);
-    if ((pd[directory]&~0x20ull)!=((UINTN)w01_page(vmcb,ti)|7ull)) return NULL;
-    UINT64 leaf=w01_table(vmcb,ti)[index];
+    if ((w01_table(arena,Pml4)[0]&~0x20ull)!=((UINTN)w01_page(arena,W01Pdpt)|7ull) ||
+        (w01_table(arena,W01Pdpt)[gig]&~0x20ull)!=((UINTN)w01_page(arena,W01PdRam+gig)|7ull)) return NULL;
+    UINT64 *pd=w01_table(arena,W01PdRam+gig);
+    if ((pd[directory]&~0x20ull)!=((UINTN)w01_page(arena,ti)|7ull)) return NULL;
+    UINT64 leaf=w01_table(arena,ti)[index];
     if ((leaf&~0x60ull)!=((pa&~0xfffull)|W01_NX|7ull)) return NULL;
     return (UINT8 *)(UINTN)pa;
 }
@@ -192,10 +196,10 @@ static void stock_lazy_shadow_note(UINT8 *vmcb)
  * Processor state: stock_lazy_long_profile. Nothing is retired; the
  * instruction restarts.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockLazyLast *last)
+static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, UINT8 *arena, StockLazyLast *last)
 {
     last->stage=0;
-    if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 ||
+    if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) ||
         !stock_lazy_long_profile(vmcb)) { last->stage=1; return FALSE; }
     UINT64 fault=FIELD(UINT64,Info2), page=fault&~0xfffull, pa;
@@ -203,28 +207,28 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockLazyLast *last)
     UINT64 window=page&~0x1fffffull;
     if (window!=0 && !stock_dxe_window_ok(window)) { last->stage=3; return FALSE; }
     UINT64 *pt=NULL;
-    UINT64 *pd0=w01_table(vmcb,W01PdRam+(window>>30));
+    UINT64 *pd0=w01_table(arena,W01PdRam+(window>>30));
     UINT64 pde0=pd0?pd0[(window>>21)&511]:0;
-    if (!stock_dxe_window_table(vmcb,window,&pt) || !pt ||
+    if (!stock_dxe_window_table(arena,window,&pt) || !pt ||
         ((UINTN)pt|7ull)!=(pde0&~0x60ull)) {
         pt=NULL;
-        if (!stock_dxe_rebuild_window(vmcb,window,0)) {
+        if (!stock_dxe_rebuild_window(vmcb,arena,window,0)) {
             /* A StockPePt/PEI-owned window (0x7FC00000) is reused by Windows
              * as ordinary RAM. Admit an execute fetch by flipping the linked
              * leaf from RW+NX to RX, without relinking the window table. */
             if (!pd0 || (pde0&0x80)) { last->stage=4; return FALSE; }
             UINTN fixed_pts[]={W01PtRam,W01ExecPt,StockPePt,StockShadowPt,StockShadowPt+1,StockDxePt,StockDxe2Pt,StockDxe3Pt};
             for (unsigned i=0;i<sizeof(fixed_pts)/sizeof(fixed_pts[0]) && !pt;++i) {
-                if ((pde0&~0x60ull)==((UINTN)w01_page(vmcb,fixed_pts[i])|7ull))
-                    pt=w01_table(vmcb,fixed_pts[i]);
+                if ((pde0&~0x60ull)==((UINTN)w01_page(arena,fixed_pts[i])|7ull))
+                    pt=w01_table(arena,fixed_pts[i]);
             }
             for (UINTN ti=StockDxePool; ti<StockDxePool+StockDxePoolPages && !pt; ++ti)
-                if ((pde0&~0x60ull)==((UINTN)w01_page(vmcb,ti)|7ull)) pt=w01_table(vmcb,ti);
+                if ((pde0&~0x60ull)==((UINTN)w01_page(arena,ti)|7ull)) pt=w01_table(arena,ti);
             if (!pt) { last->stage=4; return FALSE; }
         } else {
-            pd0=w01_table(vmcb,W01PdRam+(window>>30));
+            pd0=w01_table(arena,W01PdRam+(window>>30));
             pde0=pd0?pd0[(window>>21)&511]:0;
-            if (!stock_dxe_window_table(vmcb,window,&pt) || !pt ||
+            if (!stock_dxe_window_table(arena,window,&pt) || !pt ||
                 ((UINTN)pt|7ull)!=(pde0&~0x60ull)) { last->stage=5; return FALSE; }
         }
     }
@@ -232,7 +236,7 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockLazyLast *last)
     UINT64 cur=*leaf&~0x60ull;
     UINT64 rw=(stock_ram.backing_pa+page)|(W01_NX|7ull);
     UINT64 rx=(stock_ram.backing_pa+page)|5ull;
-    UINT64 *pd=w01_table(vmcb,W01PdRam+(window>>30));
+    UINT64 *pd=w01_table(arena,W01PdRam+(window>>30));
     last->dbg_cur=cur; last->dbg_new=rx; last->dbg_ti=stock_dxe_window_find(window);
     last->dbg_pde=pd?pd[(window>>21)&511]:0;
     if (cur!=rw && cur!=rx && cur!=0) { last->stage=6; return FALSE; }
@@ -245,29 +249,29 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockLazyLast *last)
  * next execute fault re-admits it. This keeps lazy W^X behavior for kernel
  * self-relocation/data writes.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockLazyLast *last)
+static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, UINT8 *arena, StockLazyLast *last)
 {
-    if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 ||
+    if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT64,Info1)&~6ull)!=((1ull<<32)|1) ||
         !stock_lazy_long_profile(vmcb)) return FALSE;
     UINT64 page=FIELD(UINT64,Info2)&~0xfffull, pa;
     if (!q35_low_ram_span(&stock_ram,page,W01Page,&pa)) return FALSE;
     UINT64 window=page&~0x1fffffull, *pt=NULL;
-    UINT64 *pd0=w01_table(vmcb,W01PdRam+(window>>30));
+    UINT64 *pd0=w01_table(arena,W01PdRam+(window>>30));
     UINT64 pde0=pd0?pd0[(window>>21)&511]:0;
-    if (!stock_dxe_window_table(vmcb,window,&pt) || !pt ||
+    if (!stock_dxe_window_table(arena,window,&pt) || !pt ||
         ((UINTN)pt|7ull)!=(pde0&~0x60ull)) {
         pt=NULL;
         /* The OVMF PEI FV window (0x800000) has its own dedicated table
          * W01ExecPt and is not in the DXE window registry.  Once Windows
          * owns Low RAM, its kernel can write into that former firmware
          * range; admit the write as a normal RAM permission change. */
-        UINT64 *pd=w01_table(vmcb,W01PdRam+(window>>30));
+        UINT64 *pd=w01_table(arena,W01PdRam+(window>>30));
         if (!pd) return FALSE;
         UINT64 pde=pd[(window>>21)&511];
         if (window == (W01PeiFvGpa & ~0x1fffffull)) {
-            if ((pde&~0x60ull) != ((UINTN)w01_page(vmcb,W01ExecPt)|7ull)) return FALSE;
-            pt=w01_table(vmcb,W01ExecPt);
+            if ((pde&~0x60ull) != ((UINTN)w01_page(arena,W01ExecPt)|7ull)) return FALSE;
+            pt=w01_table(arena,W01ExecPt);
         } else {
             /* Other firmware-admitted image/shadow windows own a split
              * page table (e.g. the OVMF PEI image window at 0x7FC00000 on
@@ -278,12 +282,12 @@ static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockLazyLast *last)
                 StockDxePt, StockDxe2Pt, StockDxe3Pt
             };
             for (unsigned i=0; i<sizeof fixed_pts/sizeof fixed_pts[0] && !pt; ++i) {
-                if ((pde&~0x60ull)==((UINTN)w01_page(vmcb,fixed_pts[i])|7ull))
-                    pt=w01_table(vmcb,fixed_pts[i]);
+                if ((pde&~0x60ull)==((UINTN)w01_page(arena,fixed_pts[i])|7ull))
+                    pt=w01_table(arena,fixed_pts[i]);
             }
             for (UINTN ti=StockDxePool; ti<StockDxePool+StockDxePoolPages && !pt; ++ti) {
-                if ((pde&~0x60ull)==((UINTN)w01_page(vmcb,ti)|7ull))
-                    pt=w01_table(vmcb,ti);
+                if ((pde&~0x60ull)==((UINTN)w01_page(arena,ti)|7ull))
+                    pt=w01_table(arena,ti);
             }
         }
         if (!pt) return FALSE;

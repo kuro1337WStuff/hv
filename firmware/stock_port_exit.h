@@ -17,11 +17,13 @@
  * than plain 64-bit CPL0, an implausible EXITINFO2 or a port the board
  * refuses. A refusal neither retires nor changes RAX and records its name
  * in `last->refusal`; the caller stops.
+ * @param vmcb VMCB of the stopped vCPU.
+ * @param arena base of the control arena; only the string forms reach it.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last)
+static BOOLEAN stock_port_exit(UINT8 *vmcb, UINT8 *arena, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last)
 {
     last->refusal="IOIO PRECONDITION";
-    if (!vmcb || !frame || !board || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||
+    if (!vmcb || !arena || !frame || !board || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||
         (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb)) return FALSE;
     StockIoio io;
     last->refusal=stock_ioio_decode(FIELD(UINT64,Info1),&io);
@@ -37,7 +39,8 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[1
             return FALSE;
         }
         last->refusal="IOIO FW_CFG STREAM";
-        if ((io.in ? stock_fw_cfg_rep_insb(vmcb,board,frame,&last->fw_cfg) : stock_fw_cfg_rep_outsb(vmcb,board,frame,&last->fw_cfg))==StockInsRefused)
+        if ((io.in ? stock_fw_cfg_rep_insb(vmcb,arena,board,frame,&last->fw_cfg)
+                   : stock_fw_cfg_rep_outsb(vmcb,arena,board,frame,&last->fw_cfg))==StockInsRefused)
             return FALSE;
         last->refusal=0;
         return TRUE;

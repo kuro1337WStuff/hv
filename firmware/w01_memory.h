@@ -187,9 +187,9 @@ static void stock_npt_flush(UINT8 *vmcb)
  * blocks keep their historical fixed pages). Returns the control-arena page
  * index, 0 on refusal: not a DRAM block above the first, pool or registry
  * full. Does not link the table into the directory. */
-static UINT64 stock_dxe_window_get(UINT8 *vmcb, UINT64 window, BOOLEAN create, UINT64 **pt_out)
+static UINT64 stock_dxe_window_get(UINT8 *arena, UINT64 window, BOOLEAN create, UINT64 **pt_out)
 {
-    if (!vmcb || !stock_dxe_window_ok(window)) return 0;
+    if (!arena || !stock_dxe_window_ok(window)) return 0;
     UINT64 ti=stock_dxe_window_find(window);
     if (!ti && create) {
         if (window==0x7f400000ull) ti=StockDxePt;
@@ -198,12 +198,12 @@ static UINT64 stock_dxe_window_get(UINT8 *vmcb, UINT64 window, BOOLEAN create, U
         else {
             if (stock_dxe_next_pool>=StockDxePoolPages) return 0;
             ti=StockDxePool+stock_dxe_next_pool++;
-            volatile UINT64 *page=(volatile UINT64 *)w01_page(vmcb,ti);
+            volatile UINT64 *page=(volatile UINT64 *)w01_page(arena,ti);
             for (UINTN i=0;i<512;++i) page[i]=0;
         }
         if (!stock_dxe_window_add(window,ti)) return 0;
     }
-    if (pt_out) *pt_out=ti?w01_table(vmcb,ti):NULL;
+    if (pt_out) *pt_out=ti?w01_table(arena,ti):NULL;
     return ti;
 }
 /* The one serial line of w01_memory(). A refused plan is followed by the
@@ -324,17 +324,19 @@ typedef struct {
  *  no other CPU or device may write the page during validation or after seal.
  *  Hash the bytes of the resolved backing, never the GPA or a digest supplied
  *  by the caller. Only the VMCB's enabled, owned NPT root may be sealed.
+ *  `vmcb` is the VMCB of the stopped vCPU, `arena` the control arena that
+ *  holds the owned tables.
  *  On refusal leave the map unchanged. Success requests a flush of this
  *  guest's translations on the next VMRUN (stock_npt_flush; AMD APM Vol. 2
  *  §§15.16, 15.25 and Appendix B).
  */
-static BOOLEAN w01_seal_exec_page(UINT8 *vmcb, const W01ExecPagePin *pin)
+static BOOLEAN w01_seal_exec_page(UINT8 *vmcb, UINT8 *arena, const W01ExecPagePin *pin)
 {
-    if (!vmcb || !pin || (pin->gpa & (W01Page-1)) ||
+    if (!vmcb || !arena || !pin || (pin->gpa & (W01Page-1)) ||
         pin->gpa < W01PeiFvGpa || pin->gpa >= W01PeiFvGpa+W01PeiFvBytes)
         return FALSE;
     if (FIELD(UINT64,NpEnable)!=1 ||
-        FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4))
+        FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(arena,Pml4))
         return FALSE;
     UINT64 backing, window_pa;
     const UINT64 window = pin->gpa & ~((UINT64)0x200000-1);
@@ -343,14 +345,14 @@ static BOOLEAN w01_seal_exec_page(UINT8 *vmcb, const W01ExecPagePin *pin)
         (window_pa&0x1fffff))
         return FALSE;
 
-    UINT64 *pml4=w01_table(vmcb,Pml4), *pdpt=w01_table(vmcb,W01Pdpt);
+    UINT64 *pml4=w01_table(arena,Pml4), *pdpt=w01_table(arena,W01Pdpt);
     UINTN gig=(UINTN)(window>>30), pde_index=(UINTN)((window>>21)&511);
-    if (gig>=2 || (pml4[0]&~0x20ull)!=((UINTN)w01_page(vmcb,W01Pdpt)|7ull) ||
-        (pdpt[gig]&~0x20ull)!=((UINTN)w01_page(vmcb,W01PdRam+gig)|7ull))
+    if (gig>=2 || (pml4[0]&~0x20ull)!=((UINTN)w01_page(arena,W01Pdpt)|7ull) ||
+        (pdpt[gig]&~0x20ull)!=((UINTN)w01_page(arena,W01PdRam+gig)|7ull))
         return FALSE;
-    UINT64 *pd=w01_table(vmcb,W01PdRam+gig), entry=pd[pde_index];
-    UINT64 *pt=w01_table(vmcb,W01ExecPt);
-    UINT8 *bitmap=w01_page(vmcb,W01ExecBits);
+    UINT64 *pd=w01_table(arena,W01PdRam+gig), entry=pd[pde_index];
+    UINT64 *pt=w01_table(arena,W01ExecPt);
+    UINT8 *bitmap=w01_page(arena,W01ExecBits);
     UINTN target=(UINTN)((pin->gpa-window)/W01Page);
     UINT8 mask=(UINT8)(1u<<(target&7));
     UINT8 *target_bits=&bitmap[target>>3];
@@ -361,7 +363,7 @@ static BOOLEAN w01_seal_exec_page(UINT8 *vmcb, const W01ExecPagePin *pin)
         for (UINTN i=0;i<512;++i) if (pt[i]) return FALSE;
         for (UINTN i=0;i<W01Page;++i) if (bitmap[i]) return FALSE;
     } else {
-        if ((entry&~0x20ull)!=((UINTN)w01_page(vmcb,W01ExecPt)|7ull)) return FALSE;
+        if ((entry&~0x20ull)!=((UINTN)w01_page(arena,W01ExecPt)|7ull)) return FALSE;
         for (UINTN i=64;i<W01Page;++i) if (bitmap[i]) return FALSE;
         BOOLEAN any=FALSE;
         for (UINTN i=0;i<512;++i) {
@@ -383,7 +385,7 @@ static BOOLEAN w01_seal_exec_page(UINT8 *vmcb, const W01ExecPagePin *pin)
         pt[target]=backing|5ull;
         *target_bits|=mask;
     }
-    if (first) pd[pde_index]=(UINTN)w01_page(vmcb,W01ExecPt)|7ull;
+    if (first) pd[pde_index]=(UINTN)w01_page(arena,W01ExecPt)|7ull;
     stock_npt_flush(vmcb);
     return TRUE;
 }
@@ -406,21 +408,22 @@ static BOOLEAN stock_valid_shadow_base(UINT64 base)
  * and guest-writable P|W|U. Lazy W^X transitions may clear NPT.NX on a
  * recycled paging frame; NX is irrelevant to a software store, but an
  * execute-only (|5) frame remains refused. Return its identity-mapped L1
- * address or NULL; never dereference a table-supplied PA. */
-static UINT8 *stock_ram_write_at(UINT8 *vmcb, UINT64 gpa)
+ * address or NULL; never dereference a table-supplied PA. `vmcb` is the
+ * VMCB of the stopped vCPU, `arena` the control arena of the active root. */
+static UINT8 *stock_ram_write_at(UINT8 *vmcb, UINT8 *arena, UINT64 gpa)
 {
     UINT64 pa;
-    if (!vmcb || !q35_low_ram_span(&stock_ram,gpa,1,&pa) || FIELD(UINT64,NpEnable)!=1 ||
-        FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4)) return NULL;
+    if (!vmcb || !arena || !q35_low_ram_span(&stock_ram,gpa,1,&pa) || FIELD(UINT64,NpEnable)!=1 ||
+        FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(arena,Pml4)) return NULL;
     UINTN gig=(UINTN)(gpa>>30), directory=(UINTN)((gpa>>21)&511);
     UINTN index=(UINTN)((gpa>>12)&511), pdpage=W01PdRam+gig;
-    if ((w01_table(vmcb,Pml4)[0]&~0x20ull)!=((UINTN)w01_page(vmcb,W01Pdpt)|7ull) ||
-        (w01_table(vmcb,W01Pdpt)[gig]&~0x20ull)!=((UINTN)w01_page(vmcb,pdpage)|7ull))
+    if ((w01_table(arena,Pml4)[0]&~0x20ull)!=((UINTN)w01_page(arena,W01Pdpt)|7ull) ||
+        (w01_table(arena,W01Pdpt)[gig]&~0x20ull)!=((UINTN)w01_page(arena,pdpage)|7ull))
         return NULL;
-    UINT64 entry=w01_table(vmcb,pdpage)[directory];
+    UINT64 entry=w01_table(arena,pdpage)[directory];
     BOOLEAN pei_window=(gpa>>21)==(W01PeiFvGpa>>21);
-    if (pei_window && (w01_page(vmcb,W01ExecBits)[index>>3]&(1u<<(index&7)))) return NULL;
-    UINT64 base=w01_table(vmcb,StockShadowInfo)[0];
+    if (pei_window && (w01_page(arena,W01ExecBits)[index>>3]&(1u<<(index&7)))) return NULL;
+    UINT64 base=w01_table(arena,StockShadowInfo)[0];
     if (base && (!stock_valid_shadow_base(base) || (gpa>=base && gpa-base<0x8000))) return NULL;
     BOOLEAN near_shadow=base && (gpa>>21)>=(base>>21) && (gpa>>21)<=((base+0x7fff)>>21);
     if (entry&0x80) {
@@ -430,20 +433,20 @@ static UINT8 *stock_ram_write_at(UINT8 *vmcb, UINT64 gpa)
         UINTN pt=pei_window?W01ExecPt:W01PtRam;
         if (near_shadow) pt=StockShadowPt+(UINTN)((gpa>>21)-(base>>21));
         else if (gpa>=0x200000 && !pei_window) {
-            UINT64 want=(UINT64)(UINTN)w01_page(vmcb,StockPePt);
+            UINT64 want=(UINT64)(UINTN)w01_page(arena,StockPePt);
             pt=StockPePt;
             if ((entry&~0x20ull)!=(want|7ull)) {
                 BOOLEAN found=FALSE;
                 /* Lazy DXE windows may host guest page-table pages. Accept
                  * any dedicated DXE table that this board itself allocated. */
                 for (UINTN ti=StockDxePt; ti<StockDxePool+StockDxePoolPages; ++ti) {
-                    if ((entry&~0x20ull)==((UINT64)(UINTN)w01_page(vmcb,ti)|7ull)) { pt=ti; found=TRUE; break; }
+                    if ((entry&~0x20ull)==((UINT64)(UINTN)w01_page(arena,ti)|7ull)) { pt=ti; found=TRUE; break; }
                 }
                 if (!found) return NULL;
             }
         }
-        if ((entry&~0x20ull)!=((UINT64)(UINTN)w01_page(vmcb,pt)|7ull) ||
-            (w01_table(vmcb,pt)[index]&~(W01_NX|0x60ull))!=((pa&~0xfffull)|7ull))
+        if ((entry&~0x20ull)!=((UINT64)(UINTN)w01_page(arena,pt)|7ull) ||
+            (w01_table(arena,pt)[index]&~(W01_NX|0x60ull))!=((pa&~0xfffull)|7ull))
             return NULL;
     }
     return (UINT8 *)(UINTN)pa;
@@ -451,10 +454,10 @@ static UINT8 *stock_ram_write_at(UINT8 *vmcb, UINT64 gpa)
 
 /** Write one FIFO byte at an already write-translated L2 GPA. No device or
  * memory effect on refusal; the caller owns instruction retirement. */
-static BOOLEAN stock_fw_cfg_input_gpa(UINT8 *vmcb, StockPeiPorts *board, UINT64 gpa)
+static BOOLEAN stock_fw_cfg_input_gpa(UINT8 *vmcb, UINT8 *arena, StockPeiPorts *board, UINT64 gpa)
 {
     if (!board || board->ram!=&stock_ram) return FALSE;
-    UINT8 *destination=stock_ram_write_at(vmcb,gpa);
+    UINT8 *destination=stock_ram_write_at(vmcb,arena,gpa);
     return destination && stock_fw_cfg_input(board,stock_store_byte,destination);
 }
 #endif
@@ -466,7 +469,7 @@ static volatile UINT64 *w01_code_leaf(UINT8 *base, UINT32 pc)
 /* Independent of EXITINFO2. Admit only the pin's non-CoCo four-level
  * identity mapping with 2 MiB leaves, not an arbitrary page-table walker.
  * Do not dereference a guest-provided frame as a host address. */
-static BOOLEAN w01_identity(UINT8 *vmcb, UINT64 va)
+static BOOLEAN w01_identity(UINT8 *vmcb, UINT8 *arena, UINT64 va)
 {
     if (va>0xffffffffull) return FALSE;
     if (!(FIELD(UINT64,Cr0)&(1ull<<31))) return TRUE;
@@ -474,7 +477,7 @@ static BOOLEAN w01_identity(UINT8 *vmcb, UINT64 va)
         (FIELD(UINT64,Cr4)&((1u<<12)|(1u<<5)))!=(1u<<5) || FIELD(UINT64,Cr3)!=W01RamGpa)
         return FALSE;
     UINTN gig=(UINTN)(va>>30);
-    UINT8 *scratch=w01_scratch(vmcb);
+    UINT8 *scratch=w01_scratch(arena);
     UINT64 root=w01_table(scratch,0)[0];
     UINT64 pdpt=w01_table(scratch,1)[gig];
     UINT64 pd=w01_table(scratch,2+gig)[(va>>21)&511];
@@ -482,21 +485,21 @@ static BOOLEAN w01_identity(UINT8 *vmcb, UINT64 va)
            (pdpt&~0x60ull)==((W01RamGpa+(2+gig)*W01Page)|3u) &&
            (pd&~0x60ull)==((va&0xffe00000ull)|0x83u);
 }
-static BOOLEAN w01_pc(UINT8 *vmcb, UINT32 *pc)
+static BOOLEAN w01_pc(UINT8 *vmcb, UINT8 *arena, UINT32 *pc)
 {
     UINT64 ip=FIELD(UINT64,Rip), cs=FIELD(UINT64,Cs+8);
-    if (ip>0xffffffffull || cs>0xffffffffull || !w01_identity(vmcb,cs+ip) ||
+    if (ip>0xffffffffull || cs>0xffffffffull || !w01_identity(vmcb,arena,cs+ip) ||
         cs+ip<W01_CODE_GPA) return FALSE;
     *pc=(UINT32)(cs+ip);
     return TRUE;
 }
-static BOOLEAN w01_fetch(UINT8 *vmcb, UINT32 expected)
+static BOOLEAN w01_fetch(UINT8 *vmcb, UINT8 *arena, UINT32 expected)
 {
     UINT32 actual;
     UINT64 raw=FIELD(UINT64,Info2);
     return FIELD(UINT64,ExitCode)==0x400 &&
-           (FIELD(UINT64,Info1)&~4ull)==((1ull<<32)|0x11) && w01_pc(vmcb,&actual) &&
+           (FIELD(UINT64,Info1)&~4ull)==((1ull<<32)|0x11) && w01_pc(vmcb,arena,&actual) &&
            actual==expected && (raw==expected || raw==(expected&~0xfffu)) &&
-           (*w01_code_leaf(vmcb,expected)&(W01_NX|7))==(W01_NX|5);
+           (*w01_code_leaf(arena,expected)&(W01_NX|7))==(W01_NX|5);
 }
 #endif

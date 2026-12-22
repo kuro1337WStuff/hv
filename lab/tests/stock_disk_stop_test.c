@@ -94,6 +94,7 @@ static void complete(UINT32 status)
 }
 static int is(const char *a, const char *b) { return a && !strcmp(a,b); }
 static StockBoard board;
+__declspec(align(4096)) static UINT8 arena[4096]; /* the board records its address; no guest is entered */
 
 int main(void)
 {
@@ -122,7 +123,7 @@ int main(void)
 
     /* Nothing lost: the board starts, prints nothing, starts its clock and
      * hands the guest's disk commands to the callback above. */
-    CHECK(!stock_board_cold(&board,0,0) && !serial[0]);
+    CHECK(!stock_board_cold(&board,arena,0,0) && !serial[0]);
     CHECK(board.start_clock==REF_COUNTER && board.last_clock==REF_COUNTER);
     CHECK(board.ports.disk_rw==stock_disk_rw);
 #if HV_FAULT_DISK
@@ -140,7 +141,7 @@ int main(void)
     /* The same loss by a probe read before the board starts: stock_board_cold
      * returns the stop, with the clock not started and no fault armed. */
     serial[0]=0;
-    CHECK(is(stock_board_cold(&board,0,0),"DISK TIMEOUT") && !board.start_clock);
+    CHECK(is(stock_board_cold(&board,arena,0,0),"DISK TIMEOUT") && !board.start_clock);
     CHECK(is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
 #if HV_FAULT_DISK
     CHECK(!onvme_fault_armed);

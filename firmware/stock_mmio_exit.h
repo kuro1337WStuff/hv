@@ -10,6 +10,7 @@
 
 /** Retire one supported register-indirect MOV or MOVZX on the stopped BSP.
  * @param vmcb VMCB containing the fresh hardware #NPF and decode bytes.
+ * @param arena Base of the control arena that holds the active NPT.
  * @param b Guest-private device provider bound to the active RAM owner.
  * @param apic Local APIC of the vCPU that stopped.
  * @param frame Software GPR bank belonging to the same exit.
@@ -27,29 +28,29 @@
  * carried to a later exit. `last` describes this call only and is reset at
  * its start.
  */
-static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, StockXapic *apic, UINT64 frame[14], UINT32 svm_features,
-                                   StockMmioLast *last)
+static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, UINT8 *arena, StockPeiPorts *b, StockXapic *apic, UINT64 frame[14],
+                                   UINT32 svm_features, StockMmioLast *last)
 {
     last->stage=0; last->va=0; last->wgpa=0;
-    if (!vmcb || !frame || !b || b->ram!=&stock_ram || !stock_ram.backing_pa ||
+    if (!vmcb || !arena || !frame || !b || b->ram!=&stock_ram || !stock_ram.backing_pa ||
         !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb) ||
-        FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4)) return FALSE;
+        FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(arena,Pml4)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info1), gpa=FIELD(UINT64,Info2);
     last->stage=1; last->va=0; last->wgpa=0;
     /* Only the top 1 GiB directory below private flash can supply a device
      * hole. Reject RAM/flash even if a corrupt PDE was changed to zero.
      * Which registers actually decode in the hole is the board's decision. */
-    UINT64 *root=w01_table(vmcb,Pml4);
-    UINT64 *pdpt=w01_table(vmcb,W01Pdpt);
+    UINT64 *root=w01_table(arena,Pml4);
+    UINT64 *pdpt=w01_table(arena,W01Pdpt);
     if ((fault&~6ull)!=(1ull<<32) ||
-        (root[0]&~0x20ull)!=((UINTN)w01_page(vmcb,W01Pdpt)|7ull)) return FALSE;
+        (root[0]&~0x20ull)!=((UINTN)w01_page(arena,W01Pdpt)|7ull)) return FALSE;
     BOOLEAN hole=FALSE;
     if (gpa>=0x80000000ull && gpa<0xC0000000ull) {
         hole=(pdpt[2]&~0x20ull)==0;
     } else if (gpa>=0xC0000000ull && gpa<W01_FLASH_GPA) {
-        hole=(pdpt[3]&~0x20ull)==((UINTN)w01_page(vmcb,W01PdFlash)|7ull) &&
-             w01_table(vmcb,W01PdFlash)[(gpa>>21)&511]==0;
+        hole=(pdpt[3]&~0x20ull)==((UINTN)w01_page(arena,W01PdFlash)|7ull) &&
+             w01_table(arena,W01PdFlash)[(gpa>>21)&511]==0;
     }
     if (!hole) return FALSE;
     last->stage=2;
@@ -134,13 +135,13 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, StockXapic *ap
      * the translated 4 KiB page, including at the top of address space. */
     StockDataWalk walk;
     last->va=va; last->wgpa=0; last->stage=3;
-    if ((va&(bytes-1)) || !stock_data_walk(vmcb,va,store,&walk)) {
+    if ((va&(bytes-1)) || !stock_data_walk(vmcb,arena,va,store,&walk)) {
 #ifdef HV_STOCK_UEFI
         HV_LOG_NPT(
         UINT64 cr3pa=FIELD(UINT64,Cr3)&0x000ffffffffff000ull;
         for (unsigned s=39;;s-=9) {
             UINT64 slot=cr3pa+((va>>s)&511)*8;
-            const UINT64 *p=(const UINT64 *)stock_ram_write_at(vmcb,slot);
+            const UINT64 *p=(const UINT64 *)stock_ram_write_at(vmcb,arena,slot);
             stock_uart("HV:MW:LV="); stock_uart_hex(s);
             stock_uart(":GPA="); stock_uart_hex(slot);
             stock_uart(":RAW="); stock_uart_hex(p?*p:~0ull);

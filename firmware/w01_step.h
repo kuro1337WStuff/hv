@@ -69,7 +69,7 @@ static enum W01Kind w01_kind(UINT8 *vmcb, UINT32 pc, const UINT64 gpr[14])
     case 0xe79: if ((UINT16)gpr[0]!=0xfea8) return W01Reject; break; /* lgdt cs:[bx] */
     case 0xe87: case 0x6f1: /* far JMP through the real, RO VTF GDT; no task gates */
         if (FIELD(UINT64,0x468)!=0xfffffeb0u || FIELD(UINT32,0x464)!=0x3f ||
-            !w01_identity(vmcb,0xfffffeb0u) || !(cr0&1)) return W01Reject;
+            !w01_identity(vmcb,vmcb,0xfffffeb0u) || !(cr0&1)) return W01Reject;
         break;
     case 0xe84: if (ax!=0x23) return W01Reject; break;
     case 0xe94: if (ax!=0x640) return W01Reject; break;

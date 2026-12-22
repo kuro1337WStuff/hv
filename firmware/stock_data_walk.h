@@ -119,8 +119,9 @@ static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
  * address. The caller must bind it to its own RAM, flash or device. Stage,
  * but do not mutate, A/D bits. A large leaf with PAT (bit 12) set is
  * refused. Caller owns all state, with no other running CPU, DMA or
- * mapping changes. */
-static BOOLEAN stock_data_walk(UINT8 *vmcb, UINT64 va, BOOLEAN store, StockDataWalk *w)
+ * mapping changes. `vmcb` is the stopped vCPU's VMCB, `arena` the control
+ * arena that holds the nested table. */
+static BOOLEAN stock_data_walk(UINT8 *vmcb, UINT8 *arena, UINT64 va, BOOLEAN store, StockDataWalk *w)
 {
     const UINT64 frames=0x000ffffffffff000ull;
     UINT64 table=FIELD(UINT64,Cr3);
@@ -128,7 +129,7 @@ static BOOLEAN stock_data_walk(UINT8 *vmcb, UINT64 va, BOOLEAN store, StockDataW
     UINT64 nx=FIELD(UINT64,GuestEfer)&(1u<<11)?W01_NX:0;
     w->depth=0;
     for (unsigned shift=39;;shift-=9) {
-        UINT64 *address=(UINT64 *)stock_ram_write_at(vmcb,table+((va>>shift)&511)*8);
+        UINT64 *address=(UINT64 *)stock_ram_write_at(vmcb,arena,table+((va>>shift)&511)*8);
         if (!address) return FALSE;
         UINT64 raw=*address;
         if (!(raw&1) || (store && !(raw&2)) || (raw&~(frames|nx|0x7ff0000000000fffull))) return FALSE;
@@ -169,6 +170,7 @@ static void stock_data_commit(StockDataWalk *w, BOOLEAN store)
  * 15.25.5; the all-or-nothing policy is local to this helper).
  *
  * @param vmcb   stopped guest's VMCB.
+ * @param arena  base of the control arena that holds the nested table.
  * @param va     guest-virtual address of the first byte.
  * @param buffer private hypervisor memory disjoint from guest RAM, `bytes`
  *               long; destination of a read, source of a store.
@@ -177,9 +179,9 @@ static void stock_data_commit(StockDataWalk *w, BOOLEAN store)
  *               untouched).
  * @return TRUE when all bytes were copied. No exception is injected on
  *         refusal; that is the caller's decision. */
-static inline BOOLEAN stock_guest_copy(UINT8 *vmcb, UINT64 va, UINT8 *buffer, UINTN bytes, BOOLEAN store)
+static inline BOOLEAN stock_guest_copy(UINT8 *vmcb, UINT8 *arena, UINT64 va, UINT8 *buffer, UINTN bytes, BOOLEAN store)
 {
-    if (!vmcb || !buffer || !bytes || bytes>STOCK_GUEST_COPY_MAX || va>~0ull-(bytes-1)) return FALSE;
+    if (!vmcb || !arena || !buffer || !bytes || bytes>STOCK_GUEST_COPY_MAX || va>~0ull-(bytes-1)) return FALSE;
     /* A maximum-length unaligned span touches at most 17 pages. */
     struct Chunk { StockDataWalk walk; UINT64 pa; UINTN bytes; };
     struct Chunk chunks[1+(STOCK_GUEST_COPY_MAX+W01Page-2)/W01Page];
@@ -189,9 +191,9 @@ static inline BOOLEAN stock_guest_copy(UINT8 *vmcb, UINT64 va, UINT8 *buffer, UI
         struct Chunk *chunk=&chunks[count++];
         chunk->bytes=W01Page-(at&(W01Page-1));
         if (chunk->bytes>bytes-done) chunk->bytes=bytes-done;
-        if (!stock_data_walk(vmcb,at,store,&chunk->walk) ||
+        if (!stock_data_walk(vmcb,arena,at,store,&chunk->walk) ||
             !q35_low_ram_span(&stock_ram,chunk->walk.gpa,chunk->bytes,&chunk->pa) ||
-            (store && !stock_ram_write_at(vmcb,chunk->walk.gpa))) return FALSE;
+            (store && !stock_ram_write_at(vmcb,arena,chunk->walk.gpa))) return FALSE;
         done+=chunk->bytes;
     }
     if (store)

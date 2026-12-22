@@ -158,8 +158,15 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
  * that runs it is the only reader and writer. Given its cold state once by
  * stock_board_cold() (stock_uefi.h) before the first entry.
  *
- * Invariants: `features` and `vector5` do not change after the cold call. */
+ * Invariants: `arena`, `features` and `vector5` do not change after the cold
+ * call. */
 typedef struct {
+    /** Base of the control arena (the L1 reservation): the nested tables, the
+     * permission maps and the other pages numbered in fixed_vmcb.h and
+     * w01_memory.h. It is not the VMCB of a vCPU: that is StockVcpu.vmcb, and
+     * only the first vCPU's lies in this arena (page Vmcb). Whatever reaches
+     * an arena page is handed this pointer, never a VMCB. */
+    UINT8 *arena;
     /** The devices: PCI configuration, fw_cfg cursor, ramfb latch, PIC,
      * I/O APIC, HPET, UART, PM1, AHCI (stock_pei_ports.h). The local APIC
      * is not a board device: it is StockVcpu.apic. */

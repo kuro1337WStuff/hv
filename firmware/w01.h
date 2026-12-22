@@ -64,7 +64,7 @@ static const char *w01_trace(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
     e->reset_exit=FIELD(UINT64,ExitCode); e->reset_raw=FIELD(UINT64,Info2); e->reset_info=FIELD(UINT64,Info1);
     e->reset_pc=FIELD(UINT64,Cs+8)+FIELD(UINT64,Rip);
     if (FIELD(UINT16,Cs)!=0xf000 || FIELD(UINT64,Cs+8)!=0xffff0000u || FIELD(UINT64,Rip)!=0xfff0 ||
-        (FIELD(UINT64,Cr0)&((1ull<<31)|1)) || !w01_fetch(vmcb,W01_RESET_GPA)) return "RESET FETCH";
+        (FIELD(UINT64,Cr0)&((1ull<<31)|1)) || !w01_fetch(vmcb,vmcb,W01_RESET_GPA)) return "RESET FETCH";
     *w01_code_leaf(vmcb,W01_RESET_GPA)&=~W01_NX; /* only VTF. SEC stays RO/NX. */
     BOOLEAN jumped=FALSE;
     /* Bound every VMRUN as well as the overall count. At most one scalar
@@ -72,11 +72,11 @@ static const char *w01_trace(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
      * The 2,048-entry fill and 6,144-dword clear are genuine guest loops. */
     while (e->entries<131072) {
         UINT32 pc;
-        if (!w01_pc(vmcb,&pc)) return "CODE TRANSLATION";
+        if (!w01_pc(vmcb,vmcb,&pc)) return "CODE TRANSLATION";
         e->before=pc;
         if (pc/W01Page==W01_SEC_GPA/W01Page) {
             w01_enter(vmcb,gpr,e); /* always NX, regardless of byte offset */
-            return jumped && e->reached64 && pc==W01_SEC_GPA && w01_fetch(vmcb,W01_SEC_GPA)
+            return jumped && e->reached64 && pc==W01_SEC_GPA && w01_fetch(vmcb,vmcb,W01_SEC_GPA)
                 ? NULL : "SEC FETCH";
         }
         const UINT8 *code=w01_page(vmcb,W01Flash)+(pc-W01_FLASH_GPA);
@@ -92,7 +92,7 @@ static const char *w01_trace(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
         if (k==W01JumpSec) jumped=TRUE;
         UINT64 x=FIELD(UINT64,ExitCode);
         if (x==0x400) {
-            if (k==W01JumpSec && e->reached64 && w01_fetch(vmcb,W01_SEC_GPA)) return NULL;
+            if (k==W01JumpSec && e->reached64 && w01_fetch(vmcb,vmcb,W01_SEC_GPA)) return NULL;
             return "UNEXPECTED NPF";
         }
         if (k==W01Scalar || k==W01JumpSec) {
