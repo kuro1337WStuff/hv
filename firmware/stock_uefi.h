@@ -64,8 +64,8 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (stock_mmio_mov_exit(vmcb,&board->ports,&v->apic,frame,board->features,&v->mmio)) return NULL;
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
-    if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb)) return NULL;
+    if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,&v->lazy)) return NULL;
+    if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,&v->lazy)) return NULL;
     if (info==((1ull<<32)|0x3) && stock_flash_noop_write(vmcb,frame,board->features)) return NULL;
     if (info==((1ull<<32)|0x3) && stock_pe_store_exit(vmcb,frame)) return NULL;
     if (fault>=Q35_PC_HOLE_START && fault<Q35_PC_HOLE_END) {
@@ -104,10 +104,10 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
         if (stock_activate_pei(vmcb)) handler=1;
         else if (stock_dxe_window_ok(ep&~0x1fffffull) && stock_activate_dxe(vmcb)) handler=2;
         else {
-            BOOLEAN ex=stock_lazy_exec_page(vmcb);
+            BOOLEAN ex=stock_lazy_exec_page(vmcb,&v->lazy);
             if (ex) handler=3;
             else HV_LOG_NPT( if ((fault & ~0x1fffffull)==0x3a00000ull) {
-                stock_uart("HV:LAZYFAIL:GPA="); stock_uart_hex(fault); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":CUR="); stock_uart_hex(stock_lazy_dbg_cur); stock_uart(":NEW="); stock_uart_hex(stock_lazy_dbg_new); stock_uart(":TI="); stock_uart_hex(stock_lazy_dbg_ti); stock_uart(":PDE="); stock_uart_hex(stock_lazy_dbg_pde); stock_uart(":ST="); stock_uart_hex(stock_lazy_stage); stock_uart("\r\n");
+                stock_uart("HV:LAZYFAIL:GPA="); stock_uart_hex(fault); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new); stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde); stock_uart(":ST="); stock_uart_hex(v->lazy.stage); stock_uart("\r\n");
             } );
         }
         if (handler) {
@@ -116,9 +116,9 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
                 if (v->rep<=5 || v->rep==100 || v->rep==1000) {
                     stock_uart("HV:REPEXE:P="); stock_uart_hex(ep); stock_uart(":H="); stock_uart_hex(handler);
                     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
-                    stock_uart(":CUR="); stock_uart_hex(stock_lazy_dbg_cur); stock_uart(":NEW="); stock_uart_hex(stock_lazy_dbg_new);
-                    stock_uart(":TI="); stock_uart_hex(stock_lazy_dbg_ti); stock_uart(":PDE="); stock_uart_hex(stock_lazy_dbg_pde);
-                    stock_uart(":LW="); stock_uart_hex(stock_lazy_write_last_page); stock_uart("\r\n");
+                    stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new);
+                    stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde);
+                    stock_uart(":LW="); stock_uart_hex(v->lazy.write_last_page); stock_uart("\r\n");
                 }
             } else { v->last_ep=ep; v->rep=0; }
             return NULL;
@@ -128,7 +128,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":INFO="); stock_uart_hex(info);
     if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart(":MST="); stock_uart_hex(v->mmio.stage); stock_uart(":MVA="); stock_uart_hex(v->mmio.va); stock_uart(":MWG="); stock_uart_hex(v->mmio.wgpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":CS="); stock_uart_hex(FIELD(UINT16,Cs+2)); stock_uart(":EFER="); stock_uart_hex(FIELD(UINT64,GuestEfer)); stock_uart(":CR0="); stock_uart_hex(FIELD(UINT64,Cr0)); stock_uart(":CR4="); stock_uart_hex(FIELD(UINT64,Cr4)); stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); }
-    stock_uart(":LZ="); stock_uart_hex(stock_lazy_stage); /* why the lazy execute owner refused; 0: it was not the one */
+    stock_uart(":LZ="); stock_uart_hex(v->lazy.stage); /* why the lazy execute owner refused; 0: it was not the one */
     stock_uart(":EI="); stock_uart_hex(FIELD(UINT64,0x88)); /* EXITINTINFO; bit 31: the fault interrupted a delivery */
     stock_uart("\r\n");
     return "NESTED PAGE FAULT";
@@ -630,8 +630,7 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * objects as before the split, and outliving a pass: the wire statistics
  * and session (stock_wire_stats, stock_wire_session), the exit profile
  * (stock_exit_profile), the exit trace (stock_probe_trace,
- * stock_trace_exit), the last-call and stage words of the page
- * owners (stock_lazy_*) and
+ * stock_trace_exit) and
  * the log throttles (stock_npf_resumes, hlt_log,
  * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)

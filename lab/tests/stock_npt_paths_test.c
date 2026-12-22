@@ -74,6 +74,7 @@ static Q35LowRam stock_ram;
 static StockNpfRetry stock_npf_retry; /* the one vCPU's retry record (StockVcpu.npf_retry) */
 #include "../../firmware/stock_data_walk.h"
 #include "../../firmware/stock_dxe_admit.h"
+static StockLazyLast vlazy; /* the one vCPU's lazy-owner record (StockVcpu.lazy) */
 
 static char serial[4096];
 static void stock_uart(const char *s)
@@ -288,20 +289,20 @@ static int run(BOOLEAN flush_by_asid)
     /* 1. First execute fault in a 2 MiB block: the leaf is split, one page
      *    becomes read+execute, the others stay writable and NX. */
     snapshot(W,before); fault(EXEC_FAULT,W+0x3000,0xfffff80000003000ull);
-    CHECK(stock_lazy_exec_page(vmcb) && narrowed(W) && tlb()==want);
+    CHECK(stock_lazy_exec_page(vmcb,&vlazy) && narrowed(W) && tlb()==want);
     CHECK(look(W+0x3000).shift==12 && !look(W+0x3000).rights.write && look(W+0x3000).rights.exec);
     CHECK(look(W+0x4000).rights.write && !look(W+0x4000).rights.exec && !no_private_leaf());
     /* 2. Execute fault on a 4 KiB leaf of an existing table. */
     snapshot(W,before); fault(EXEC_FAULT,W+0x5000,0xfffff80000005000ull);
-    CHECK(stock_lazy_exec_page(vmcb) && narrowed(W) && tlb()==want && !look(W+0x5000).rights.write);
+    CHECK(stock_lazy_exec_page(vmcb,&vlazy) && narrowed(W) && tlb()==want && !look(W+0x5000).rights.write);
     /* 3. Image data write: execute is taken away again (RW + NX). */
     snapshot(W,before); fault(WRITE_FAULT,W+0x5000,0xfffff80000003010ull);
-    CHECK(stock_dxe_write_page(vmcb,W+0x5000) && narrowed(W) && tlb()==want);
+    CHECK(stock_dxe_write_page(vmcb,W+0x5000,&vlazy) && narrowed(W) && tlb()==want);
     CHECK(look(W+0x5000).rights.write && !look(W+0x5000).rights.exec);
     /* 4. Lazy write on an executable page (base behaviour: it ends writable
      *    and executable). Nothing is taken away; the flush is requested anyway. */
     snapshot(W,before); fault(WRITE_FAULT,W+0x3000,0xfffff80000003010ull);
-    CHECK(stock_lazy_write_page(vmcb) && !narrowed(W) && tlb()==want);
+    CHECK(stock_lazy_write_page(vmcb,&vlazy) && !narrowed(W) && tlb()==want);
     CHECK(look(W+0x3000).rights.write && look(W+0x3000).rights.exec && !no_private_leaf());
     /* 5. A block rebuilt from a registered image: its text loses write. */
     { StockDxeImageInfo image={W2,0x4000,W2+0x1000,1,{{W2+0x1000,W2+0x2000}}};

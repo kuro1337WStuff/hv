@@ -12,7 +12,8 @@
   "firmware/stock_vcpu.h",
   "firmware/stock_last_call.h",
   "firmware/stock_port_exit.h",
-  "firmware/stock_fw_cfg_ins.h"
+  "firmware/stock_fw_cfg_ins.h",
+  "firmware/stock_dxe_admit.h"
  ],
  "new_files": [
   "firmware/stock_vcpu.h",
@@ -139,7 +140,16 @@
     [
      "run->pei_fault",
      "board->pei_fault"
-    ]
+    ],
+    ["stock_dxe_data_copy_write(vmcb)", "stock_dxe_data_copy_write(vmcb,&v->lazy)"],
+    ["stock_lazy_write_page(vmcb)", "stock_lazy_write_page(vmcb,&v->lazy)"],
+    ["stock_lazy_exec_page(vmcb)", "stock_lazy_exec_page(vmcb,&v->lazy)"],
+    ["stock_lazy_dbg_cur", "v->lazy.dbg_cur"],
+    ["stock_lazy_dbg_new", "v->lazy.dbg_new"],
+    ["stock_lazy_dbg_ti", "v->lazy.dbg_ti"],
+    ["stock_lazy_dbg_pde", "v->lazy.dbg_pde"],
+    ["stock_lazy_write_last_page", "v->lazy.write_last_page"],
+    ["stock_lazy_stage", "v->lazy.stage"]
    ]
   },
   "stock_handle_npf": {
@@ -399,6 +409,34 @@
     ["stock_fw_cfg_expected", "last->expected"]
    ]
   },
+  "stock_dxe_write_page": {
+   "rules": [
+    ["UINT64 page)", "UINT64 page, StockLazyLast *last)"],
+    ["stock_lazy_write_last_page", "last->write_last_page"]
+   ]
+  },
+  "stock_dxe_data_copy_write": {
+   "rules": [
+    ["(UINT8 *vmcb)", "(UINT8 *vmcb, StockLazyLast *last)"],
+    ["stock_dxe_write_page(vmcb,page)", "stock_dxe_write_page(vmcb,page,last)"]
+   ]
+  },
+  "stock_lazy_exec_page": {
+   "rules": [
+    ["(UINT8 *vmcb)", "(UINT8 *vmcb, StockLazyLast *last)"],
+    ["stock_lazy_stage", "last->stage"],
+    ["stock_lazy_dbg_cur", "last->dbg_cur"],
+    ["stock_lazy_dbg_new", "last->dbg_new"],
+    ["stock_lazy_dbg_ti", "last->dbg_ti"],
+    ["stock_lazy_dbg_pde", "last->dbg_pde"]
+   ]
+  },
+  "stock_lazy_write_page": {
+   "rules": [
+    ["(UINT8 *vmcb)", "(UINT8 *vmcb, StockLazyLast *last)"],
+    ["stock_lazy_write_last_page", "last->write_last_page"]
+   ]
+  },
   "stock_elapsed_ns": {
    "rules": [
     [
@@ -627,6 +665,13 @@
     "static unsigned stock_fw_cfg_refuse_stage;",
     "static UINT64 stock_fw_cfg_last_gpa;",
     "static UINT64 stock_fw_cfg_expected;"
+   ],
+   "added": ["#include \"stock_last_call.h\"\n"]
+  },
+  "firmware/stock_dxe_admit.h": {
+   "removed": [
+    "static UINT64 stock_lazy_dbg_cur, stock_lazy_dbg_new, stock_lazy_dbg_pde, stock_lazy_dbg_ti, stock_lazy_write_last_page;",
+    "static UINT64 stock_lazy_stage;"
    ],
    "added": ["#include \"stock_last_call.h\"\n"]
   },

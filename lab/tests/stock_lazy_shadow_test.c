@@ -104,6 +104,7 @@ static Q35LowRam stock_ram;
 static StockNpfRetry stock_npf_retry; /* the one vCPU's retry record (StockVcpu.npf_retry) */
 #include "../../firmware/stock_data_walk.h"
 #include "../../firmware/stock_dxe_admit.h"
+static StockLazyLast vlazy; /* the one vCPU's lazy-owner record (StockVcpu.lazy) */
 #include "../../firmware/stock_port_exit.h"
 #include "../../firmware/stock_mmio_exit.h"
 #include "../../firmware/stock_shadow_seal.h"
@@ -265,8 +266,8 @@ static const char *page_exit(void)
     if (stock_mmio_mov_exit(vmcb,&board,&vapic,frame,DecodeAssists,&vmmio)) return "mmio";
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
-    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb)) return "image data write";
-    if (info==(FINAL|3) && stock_lazy_write_page(vmcb)) return "lazy write";
+    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb,&vlazy)) return "image data write";
+    if (info==(FINAL|3) && stock_lazy_write_page(vmcb,&vlazy)) return "lazy write";
     if (info==(FINAL|0x11) && stock_seal_shadow(vmcb)) return "shadow seal";
     if (info==(FINAL|0x11)) {
         BOOLEAN restored=FALSE;
@@ -274,7 +275,7 @@ static const char *page_exit(void)
         if (restored) return "deferred restore";
         if (stock_activate_pei(vmcb)) return "pei image";
         if (stock_dxe_window_ok(fault&~0x1fffffull) && stock_activate_dxe(vmcb)) return "dxe image";
-        if (stock_lazy_exec_page(vmcb)) return "lazy exec";
+        if (stock_lazy_exec_page(vmcb,&vlazy)) return "lazy exec";
     }
     return "NESTED PAGE FAULT";
 }
@@ -386,7 +387,7 @@ static int run(void)
     CHECK(line_is(INTSHADOW,TRAP(2),TRAP(1)+CrossAt,FINAL|0x11,1)); /* the only line of this exit */
     /* The diagnostics describe this exit, in which the MMIO owner did not
      * get past its entry check, not the store retired before it. */
-    CHECK(!vmmio.stage && !vmmio.va && !vmmio.wgpa && !stock_lazy_stage);
+    CHECK(!vmmio.stage && !vmmio.va && !vmmio.wgpa && !vlazy.stage);
 
     /* ---- STI-READ: the same behind MOV ECX,[xAPIC version]. ---- */
     CHECK(!strcmp(apic_access(MMIO_READ,0x30,TRAP(2)+StubAt,stub[StiRead],14,FALSE),"mmio"));
@@ -471,7 +472,7 @@ static int run(void)
 #define REFUSED(setup,restore) do { npf(EXEC_FAULT,page,rip,TRUE,0); setup; \
         CHECK(took("NESTED PAGE FAULT") && hash==table_hash() && FIELD(UINT64,Rip)==rip && \
               !FIELD(UINT8,TlbControl) && stock_lazy_shadow_restarts==count && !strstr(serial,INTSHADOW)); \
-        CHECK(stock_lazy_stage==1); restore; } while (0)
+        CHECK(vlazy.stage==1); restore; } while (0)
       /* An interrupted delivery in a shadow. #PF with an error code (type
        * 3, vector 14) is an event the event layer injects again: the next
        * entry would not be a plain restart. INT 41h (type 4) would only
@@ -537,7 +538,7 @@ static int run(void)
           npf(FINAL|0x14,EF_APIC_VA,EF_APIC_VA,(BOOLEAN)shadow,0);   /* as the processor reports it: not present */
           CHECK(took("NESTED PAGE FAULT") && !look(EF_APIC_VA).rights.present);
           npf(EXEC_FAULT,EF_APIC_VA,EF_APIC_VA,(BOOLEAN)shadow,0);   /* reaches the execute owner: not DRAM */
-          CHECK(took("NESTED PAGE FAULT") && stock_lazy_stage==2 && !look(EF_APIC_VA).rights.present);
+          CHECK(took("NESTED PAGE FAULT") && vlazy.stage==2 && !look(EF_APIC_VA).rights.present);
           npf(EXEC_FAULT,0xffc00000ull,0xffc00000ull,(BOOLEAN)shadow,0);
           CHECK(took("NPF HOST DENIED") && !executable(0xffc00000ull));
           npf(FINAL|0x14,0x100000000ull,0x100000000ull,(BOOLEAN)shadow,0);

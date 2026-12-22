@@ -49,4 +49,22 @@ typedef struct {
     StockFwCfgLast fw_cfg;
 } StockPortLast;
 
+/** What the lazy page owners record (stock_dxe_admit.h). The stop and the
+ * `HV:REPEXE` and `HV:LAZYFAIL` lines of the same vCPU print it
+ * (stock_uefi.h). */
+typedef struct {
+    /** Leaf found, leaf wanted, page-directory entry and table index of the
+     * last stock_lazy_exec_page() call that got as far as the leaf. */
+    UINT64 dbg_cur, dbg_new, dbg_pde, dbg_ti;
+    /** Page the last write owner of this vCPU made writable. */
+    UINT64 write_last_page;
+    /** Why the last stock_lazy_exec_page() call refused; 0 when it did not.
+     * 1: not a final, present fetch fault, or processor state outside
+     * stock_lazy_long_profile. 2: the page is not low DRAM. 3: no 2 MiB
+     * block the owner handles. 4, 5: the block's page table is not one the
+     * board owns. 6: the leaf is none of writable+NX, read+execute, absent.
+     * The NESTED PAGE FAULT stop prints it as LZ (stock_uefi.h). */
+    UINT64 stage;
+} StockLazyLast;
+
 #endif

@@ -118,6 +118,9 @@ typedef struct {
     /** What the port owner did with this vCPU's last IOIO exit
      * (stock_last_call.h). Cold: all zero. */
     StockPortLast port;
+    /** What the lazy page owners did last for this vCPU (stock_last_call.h).
+     * Cold: all zero. */
+    StockLazyLast lazy;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run

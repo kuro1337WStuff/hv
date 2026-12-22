@@ -8,14 +8,7 @@
 #define HV_STOCK_DXE_ADMIT_H
 #include "stock_shadow_capture.h"
 #include "stock_dxe_registry.h"
-static UINT64 stock_lazy_dbg_cur, stock_lazy_dbg_new, stock_lazy_dbg_pde, stock_lazy_dbg_ti, stock_lazy_write_last_page;
-/** Why the last stock_lazy_exec_page() call refused; 0 when it did not.
- * 1: not a final, present fetch fault, or processor state outside
- * stock_lazy_long_profile. 2: the page is not low DRAM. 3: no 2 MiB block
- * the owner handles. 4, 5: the block's page table is not one the board
- * owns. 6: the leaf is none of writable+NX, read+execute, absent. The
- * NESTED PAGE FAULT stop prints it as LZ (stock_uefi.h). */
-static UINT64 stock_lazy_stage;
+#include "stock_last_call.h"
 #if HV_DBG_NPT
 /** Lazy permission changes made while the guest was in an interrupt shadow
  * (stock_lazy_long_profile), and how many of them get a serial line. The
@@ -59,7 +52,7 @@ static BOOLEAN stock_dxe_restore_deferred(UINT8 *vmcb, UINT64 fault_page, BOOLEA
     stock_npt_flush(vmcb);
     return TRUE;
 }
-static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT64 page)
+static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT64 page, StockLazyLast *last)
 {
     UINT64 window=page&~0x1fffffull;
     UINT64 *pt=NULL, *pd=w01_table(vmcb,W01PdRam+(window>>30));
@@ -74,7 +67,7 @@ static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT64 page)
      * writable/NX for data use. A later execute fault rebuilds the window
      * from the image section manifest and restores RO+execute text. */
     *leaf=rw;
-    stock_lazy_write_last_page=page;
+    last->write_last_page=page;
     stock_npt_flush(vmcb);
     return TRUE;
 }
@@ -135,7 +128,7 @@ static BOOLEAN stock_activate_dxe(UINT8 *vmcb)
     if (!stock_dxe_rebuild_window(vmcb,w,im.base)) { HV_LOG_NPT( if (page==0x7edfc000ull) stock_uart("HV:DA:RBF\r\n"); ); return FALSE; }
     return TRUE;
 }
-static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb)
+static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb, StockLazyLast *last)
 {
     if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 || !stock_restart_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info2), rip=FIELD(UINT64,Rip);
@@ -145,9 +138,9 @@ static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb)
     StockDxeImageInfo im;
     if (!stock_dxe_find_covering(page,rip,FALSE,&im)) return FALSE;
     /* Ensure the window table exists before the first entry admission. */
-    if (!stock_dxe_write_page(vmcb,page)) {
+    if (!stock_dxe_write_page(vmcb,page,last)) {
         if (!stock_dxe_rebuild_window(vmcb,page&~0x1fffffull,im.base)) return FALSE;
-        if (!stock_dxe_write_page(vmcb,page)) return FALSE;
+        if (!stock_dxe_write_page(vmcb,page,last)) return FALSE;
     }
     return TRUE;
 }
@@ -198,16 +191,16 @@ static void stock_lazy_shadow_note(UINT8 *vmcb)
  * instruction that crosses a page boundary is admitted like any other.
  * Processor state: stock_lazy_long_profile. Nothing is retired; the
  * instruction restarts. */
-static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb)
+static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockLazyLast *last)
 {
-    stock_lazy_stage=0;
+    last->stage=0;
     if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) ||
-        !stock_lazy_long_profile(vmcb)) { stock_lazy_stage=1; return FALSE; }
+        !stock_lazy_long_profile(vmcb)) { last->stage=1; return FALSE; }
     UINT64 fault=FIELD(UINT64,Info2), page=fault&~0xfffull, pa;
-    if (!q35_low_ram_span(&stock_ram,page,W01Page,&pa)) { stock_lazy_stage=2; return FALSE; }
+    if (!q35_low_ram_span(&stock_ram,page,W01Page,&pa)) { last->stage=2; return FALSE; }
     UINT64 window=page&~0x1fffffull;
-    if (window!=0 && !stock_dxe_window_ok(window)) { stock_lazy_stage=3; return FALSE; }
+    if (window!=0 && !stock_dxe_window_ok(window)) { last->stage=3; return FALSE; }
     UINT64 *pt=NULL;
     UINT64 *pd0=w01_table(vmcb,W01PdRam+(window>>30));
     UINT64 pde0=pd0?pd0[(window>>21)&511]:0;
@@ -218,7 +211,7 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb)
             /* A StockPePt/PEI-owned window (0x7FC00000) is reused by Windows
              * as ordinary RAM. Admit an execute fetch by flipping the linked
              * leaf from RW+NX to RX, without relinking the window table. */
-            if (!pd0 || (pde0&0x80)) { stock_lazy_stage=4; return FALSE; }
+            if (!pd0 || (pde0&0x80)) { last->stage=4; return FALSE; }
             UINTN fixed_pts[]={W01PtRam,W01ExecPt,StockPePt,StockShadowPt,StockShadowPt+1,StockDxePt,StockDxe2Pt,StockDxe3Pt};
             for (unsigned i=0;i<sizeof(fixed_pts)/sizeof(fixed_pts[0]) && !pt;++i) {
                 if ((pde0&~0x60ull)==((UINTN)w01_page(vmcb,fixed_pts[i])|7ull))
@@ -226,12 +219,12 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb)
             }
             for (UINTN ti=StockDxePool; ti<StockDxePool+StockDxePoolPages && !pt; ++ti)
                 if ((pde0&~0x60ull)==((UINTN)w01_page(vmcb,ti)|7ull)) pt=w01_table(vmcb,ti);
-            if (!pt) { stock_lazy_stage=4; return FALSE; }
+            if (!pt) { last->stage=4; return FALSE; }
         } else {
             pd0=w01_table(vmcb,W01PdRam+(window>>30));
             pde0=pd0?pd0[(window>>21)&511]:0;
             if (!stock_dxe_window_table(vmcb,window,&pt) || !pt ||
-                ((UINTN)pt|7ull)!=(pde0&~0x60ull)) { stock_lazy_stage=5; return FALSE; }
+                ((UINTN)pt|7ull)!=(pde0&~0x60ull)) { last->stage=5; return FALSE; }
         }
     }
     UINT64 *leaf=&pt[(page-window)/W01Page];
@@ -239,9 +232,9 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb)
     UINT64 rw=(stock_ram.backing_pa+page)|(W01_NX|7ull);
     UINT64 rx=(stock_ram.backing_pa+page)|5ull;
     UINT64 *pd=w01_table(vmcb,W01PdRam+(window>>30));
-    stock_lazy_dbg_cur=cur; stock_lazy_dbg_new=rx; stock_lazy_dbg_ti=stock_dxe_window_find(window);
-    stock_lazy_dbg_pde=pd?pd[(window>>21)&511]:0;
-    if (cur!=rw && cur!=rx && cur!=0) { stock_lazy_stage=6; return FALSE; }
+    last->dbg_cur=cur; last->dbg_new=rx; last->dbg_ti=stock_dxe_window_find(window);
+    last->dbg_pde=pd?pd[(window>>21)&511]:0;
+    if (cur!=rw && cur!=rx && cur!=0) { last->stage=6; return FALSE; }
     *leaf=rx;
     stock_npt_flush(vmcb);
     HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );
@@ -250,7 +243,7 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb)
 /** A write to a lazily admitted RX page flips only that page to RW+NX; the
  * next execute fault re-admits it. This keeps lazy W^X behavior for kernel
  * self-relocation/data writes. */
-static BOOLEAN stock_lazy_write_page(UINT8 *vmcb)
+static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockLazyLast *last)
 {
     if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT64,Info1)&~6ull)!=((1ull<<32)|1) ||
@@ -300,7 +293,7 @@ static BOOLEAN stock_lazy_write_page(UINT8 *vmcb)
     if (cur==0) { *leaf=back|(W01_NX|7ull); stock_npt_flush(vmcb); HV_LOG_NPT( stock_lazy_shadow_note(vmcb); ); return TRUE; }
     if (cur!=rx && cur!=(back|(W01_NX|7ull)) && cur!=(back|3ull) && cur!=(back|7ull)) return FALSE;
     *leaf=back|7ull;
-    stock_lazy_write_last_page=page;
+    last->write_last_page=page;
     stock_npt_flush(vmcb);
     HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );
     return TRUE;

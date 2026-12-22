@@ -114,6 +114,7 @@ static Q35LowRam stock_ram;
 static StockNpfRetry stock_npf_retry; /* the one vCPU's retry record (StockVcpu.npf_retry) */
 #include "../../firmware/stock_data_walk.h"
 #include "../../firmware/stock_dxe_admit.h"
+static StockLazyLast vlazy; /* the one vCPU's lazy-owner record (StockVcpu.lazy) */
 #include "../../firmware/stock_port_exit.h"
 #include "../../firmware/stock_mmio_exit.h"
 #include "../../firmware/stock_shadow_seal.h"
@@ -272,8 +273,8 @@ static const char *page_exit(void)
     if (stock_mmio_mov_exit(vmcb,&board,&vapic,frame,DecodeAssists,&vmmio)) return "mmio";
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
-    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb)) return "image data write";
-    if (info==(FINAL|3) && stock_lazy_write_page(vmcb)) return "lazy write";
+    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb,&vlazy)) return "image data write";
+    if (info==(FINAL|3) && stock_lazy_write_page(vmcb,&vlazy)) return "lazy write";
     if (info==(FINAL|0x11) && stock_seal_shadow(vmcb)) return "shadow seal";
     if (info==(FINAL|0x11)) {
         BOOLEAN restored=FALSE;
@@ -281,7 +282,7 @@ static const char *page_exit(void)
         if (restored) return "deferred restore";
         if (stock_activate_pei(vmcb)) return "pei image";
         if (stock_dxe_window_ok(fault&~0x1fffffull) && stock_activate_dxe(vmcb)) return "dxe image";
-        if (stock_lazy_exec_page(vmcb)) return "lazy exec";
+        if (stock_lazy_exec_page(vmcb,&vlazy)) return "lazy exec";
     }
     return "NESTED PAGE FAULT";
 }
