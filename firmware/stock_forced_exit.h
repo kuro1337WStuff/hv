@@ -203,8 +203,12 @@ typedef struct {
     StockFexitRecord first[StockFexitRecords];
     /** Window passes since the state was cold, and the reference counter
      * units the self-test took from arming its one-shot until it ended. When
-     * the setup returns, `passes` is the self-test's number. */
+     * the setup returns, `passes` is the self-test's number. `test_count` is
+     * the last current count the self-test read; `tested` is 1 once it has
+     * begun. */
     uint64_t passes, test_units;
+    uint32_t test_count;
+    uint8_t tested;
     StockFexitCounts counts;
     /* What stock_fexit_setup found, for stock_fexit_teardown to put back;
      * nothing to put back while `installed` is 0. */
@@ -471,6 +475,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     if (!measured) return "HOST TIMER RATE";
 
     ops->mark(c, "HV:FEXIT:SETUP:TEST\r\n");
+    s->tested = 1;
     ops->write(c, StockFexitTimerLvt, StockFexitTimerVector);
     const uint64_t from = ops->clock(c);
     ops->write(c, StockFexitInitialCount, stock_fexit_count(STOCK_FEXIT_TEST_NS, s->rate.hi));
@@ -479,7 +484,8 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
         /* Read before the passes: the last round begins at or after the
          * limit, so a processor descheduled past it still gets one. */
         now = ops->clock(c);
-        if (ops->read(c, StockFexitCurrentCount)) continue;
+        s->test_count = ops->read(c, StockFexitCurrentCount);
+        if (s->test_count) continue;
         took = stock_fexit_take(s);
         if (took != StockFexitTookNothing && took != StockFexitTookSpurious) break;
         polls += StockFexitWindows;

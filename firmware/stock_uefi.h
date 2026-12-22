@@ -103,13 +103,24 @@ static void stock_fexit_stray(const StockFexit *s)
  *   :PASSES=<window passes of the self-test>:TIME=<ns from arming its
  *   one-shot of STOCK_FEXIT_TEST_NS until it was taken>
  * (rates in counts per 100 ns, 32.32 fixed point) or, on a refusal, the
- * teardown and the stop name.
+ * teardown and the stop name. If the self-test had begun, one line tells how
+ * far it came:
+ *   HV:FEXIT:TEST:PASSES=<window passes>:TIME=<ns from arming to giving up>
+ *   :COUNT=<last current count read>
+ * HOST TIMER with COUNT not 0 and PASSES 0: the count did not run down. With
+ * COUNT 0 and PASSES above 0: it did, and the interrupt did not come.
  * @param s   cold state of the calling processor. The other parameters are
  *            those of stock_fexit_setup; `x2` is only printed. */
 static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UINT8 *idt, const UINT64 *targets, int x2)
 {
     const char *stop=stock_fexit_setup(s,ops,idt,targets);
-    if (stop) { stock_fexit_stray(s); stock_fexit_teardown(s); return stop; }
+    if (stop) {
+        if (s->tested) {
+            stock_fexit_kv("HV:FEXIT:TEST:PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u);
+            stock_fexit_kv(":COUNT=",s->test_count); stock_uart("\r\n");
+        }
+        stock_fexit_stray(s); stock_fexit_teardown(s); return stop;
+    }
     stock_fexit_kv("HV:FEXIT:ON:X2=",(UINT64)x2); stock_fexit_kv(":VECTOR=",StockFexitTimerVector);
     stock_fexit_kv(":RLO=",s->rate.lo); stock_fexit_kv(":RHI=",s->rate.hi);
     stock_fexit_kv(":PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u); stock_uart("\r\n");

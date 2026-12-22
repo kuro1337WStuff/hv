@@ -133,6 +133,12 @@ static int check_start_and_end(void)
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);
     CHECK(!strstr(harness_serial,"HV:FEXIT:ON"));
     CHECK(!strstr(harness_serial,"HV:FEXIT:STRAY"));
+    /* why: the count ran down and the window found nothing */
+    char why[128];
+    snprintf(why,sizeof why,"HV:FEXIT:TEST:PASSES=%016llX:TIME=%016llX:COUNT=0000000000000000\r\n",
+        (unsigned long long)cpu.fexit.passes,(unsigned long long)cpu.fexit.test_units*100);
+    CHECK(cpu.fexit.passes>=16 && cpu.fexit.test_units>=STOCK_FEXIT_WAIT_UNITS);
+    CHECK(strstr(harness_serial,why));
     /* a foreign vector in the self-test: the stop, and which vector it was */
     harness_serial[0]=0;
     harness_apic.take_nothing=0; harness_apic.stray=1;

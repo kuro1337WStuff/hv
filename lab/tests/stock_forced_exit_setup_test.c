@@ -427,6 +427,7 @@ static int check_refusals(void)
         CHECK(r != NULL);
         CHECK(strcmp(r, "HOST TIMER") == 0);
         CHECK(machine.windows == 0u);
+        CHECK(s.tested && s.passes == 0u && s.test_count == 1u); /* the count did not run down */
         CHECK(finish_refusal(&s) == 0);
     }
     {
