@@ -267,7 +267,7 @@ int main(void)
     FIELD(UINT32,0xa8)=1u<<31; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0),"INSTRUCTION EXIT WITH EVENT")); FIELD(UINT32,0xa8)=0;
     FIELD(UINT64,Flags)=0x102; CHECK(stock_exit_cpuid(vmcb,regs,0).outcome==StockOutcomeAdvance); FIELD(UINT64,Flags)=2; FIELD(UINT64,Rax)=0;
     FIELD(UINT64,Flags)=0x20002; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0),"INSTRUCTION EXIT WITH DEBUG STATE")); FIELD(UINT64,Flags)=2;
-    FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_cpuid(vmcb,regs,0).outcome==StockOutcomeAdvance); FIELD(UINT64,Flags)=2; /* RF alone is fine for CPUID */
+    FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_cpuid(vmcb,regs,0).outcome==StockOutcomeAdvance); FIELD(UINT64,Flags)=2; /* RF is no refusal */
     FIELD(UINT64,Rax)=0; stopped(0x72,0,1); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0),"NRIP OUT OF RANGE"));
     stopped(0x72,0,16); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0),"NRIP OUT OF RANGE"));
     FIELD(UINT64,NextRip)=0x0000900000000000ull; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0),"NRIP OUT OF RANGE")); /* non-canonical */
@@ -288,6 +288,11 @@ int main(void)
     stopped(0x14,UINT64_C(1)<<63,2); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"NRIP OUT OF RANGE")); /* MOV CR is 3+ bytes */
     long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
+    regs[13]=0x6f8; stopped(0x14,(UINT64_C(1)<<63)|15,4); FIELD(UINT64,Flags)=0x10002; /* restarted after a fault: RF */
+    CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6f8);
+    regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); FIELD(UINT64,Flags)=0x20002; snapshot();
+    CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"INSTRUCTION EXIT WITH DEBUG STATE"));
+    FIELD(UINT64,Flags)=2; CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
     regs[13]=0x698; stopped(0x14,(UINT64_C(1)<<63)|15,4); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 VALUE OUTSIDE VIRTUAL CPU")); /* PAE off under LMA */
     /* CR8 write, the one CR8 exit left (requested only while the xAPIC TPR
      * has a sub-class): the class from the register, the sub-class cleared,
