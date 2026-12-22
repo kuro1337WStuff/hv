@@ -330,9 +330,9 @@ int main(void)
     /* Outside 64-bit code MOV DRn moves 32 bits (APM vol. 3 p. 1754) and the
      * register's upper half is undefined (vol. 1 §3.4.5): compatibility
      * mode, legacy protected mode, and legacy mode with the L bit, which is
-     * reserved there. */
-    static const struct { UINT64 efer; UINT16 cs; } narrow[]={{SVME|0xd01,0xc9b},{SVME,0xc9b},{SVME,0x29b}};
-    for (unsigned i=0;i<3;++i) {
+     * reserved there, also with EFER.LME set and LMA clear. */
+    static const struct { UINT64 efer; UINT16 cs; } narrow[]={{SVME|0xd01,0xc9b},{SVME,0xc9b},{SVME,0x29b},{SVME|0x100,0x29b}};
+    for (unsigned i=0;i<sizeof narrow/sizeof narrow[0];++i) {
         FIELD(UINT64,GuestEfer)=narrow[i].efer; FIELD(UINT16,Cs+2)=narrow[i].cs;
         FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400;
         regs[0]=UINT64_C(0xdeadbeefffff4ff1); stopped(0x36,3,3);
