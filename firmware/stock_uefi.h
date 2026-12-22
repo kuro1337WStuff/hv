@@ -206,6 +206,9 @@ static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_
     uint64_t period=1000000000ull/hz;
     if (!*next_ns) *next_ns=now_ns+period;
     if (now_ns>=*next_ns) {
+#if HV_STOCK_SMP >= 2
+        if (board->interrupt) { board->interrupt(board->clock_context,apic,8); *next_ns=now_ns+period; return; }
+#endif
         uint32_t lo=board->ioapic.redir[16];
         if (!(lo&0x10000u)) {
             unsigned vec=lo&0xffu;
@@ -278,7 +281,8 @@ static StockExitResult stock_handle_npf(void *context, UINT8 *vmcb, UINT64 frame
 #endif
     const char *stop=stock_page_exit(vmcb,c->vcpu,c->board,frame);
 #if HV_STOCK_SMP >= 2
-    /* A guest message of this exit that could not be sent (stock_board_message). */
+    /* The kick for a guest message or an AHCI interrupt of this exit could not
+     * be sent (stock_board_message, stock_board_interrupt). */
     if (!stop && c->board->smp && c->cpu->kick_blocked) stop="IPI PENDING";
 #endif
     return stop ? stock_exit_terminal(stop,0) : stock_exit_resume();
@@ -785,9 +789,18 @@ static const char *stock_board_kick(StockBoard *board, StockCpu *from, uint32_t 
 }
 
 #if HV_DBG_BOOT
-/** Lines a run prints for each name of a dropped message. */
+/** Lines a run prints for each name of a dropped message, and for each of a
+ * dropped device interrupt. */
 #define STOCK_BOARD_DROP_LINES 4u
 #endif
+
+/* Ring every vCPU of the set `changed` but `self`, whose processor calls. */
+static void stock_board_ring(StockBoard *board, uint32_t self, const uint32_t *changed, uint64_t bell)
+{
+    StockBoardSmp *smp=board->smp;
+    for (uint32_t k=0;k<smp->count;++k)
+        if (k!=self && ((changed[k>>5]>>(k&31u))&1u)) (void)stock_board_kick(board,smp->cpu[self],k,bell);
+}
 
 /** StockPeiPorts.message of a board with several vCPUs: send what the guest
  * has just written to the ICR of `from` through the router (stock_smp_ipi.h).
@@ -806,22 +819,48 @@ static const char *stock_board_kick(StockBoard *board, StockCpu *from, uint32_t 
 static void stock_board_message(void *context, StockXapic *from)
 {
     StockBoard *board=context;
-    StockBoardSmp *smp=board->smp;
     const uint32_t self=from->id, low=from->icr_low, high=from->icr_high, type=(low>>8)&7u;
     uint32_t changed[STOCK_SMP_IPI_WORDS(STOCK_BOARD_VCPU_MAX)];
     const StockIpiVerdict verdict=stock_smp_ipi_send(&board->router,self,low,high,changed);
     HV_LOG_BOOT(
-    if (verdict!=StockIpiDelivered && verdict!=StockIpiDeassert && smp->drop_lines[verdict]<STOCK_BOARD_DROP_LINES) {
-        ++smp->drop_lines[verdict];
+    if (verdict!=StockIpiDelivered && verdict!=StockIpiDeassert && board->smp->drop_lines[verdict]<STOCK_BOARD_DROP_LINES) {
+        ++board->smp->drop_lines[verdict];
         stock_uart("HV:SMP:IPI:DROP:"); stock_uart(stock_smp_ipi_name(verdict));
         stock_uart(":FROM="); stock_uart_hex(self);
         stock_uart(":ICR="); stock_uart_hex(((UINT64)high<<32)|low); stock_uart("\r\n");
     }
     );
     (void)verdict;
-    const uint64_t bell=type==5u ? STOCK_REQ_INIT : type==6u ? STOCK_REQ_STARTUP : STOCK_REQ_EVENT;
-    for (uint32_t k=0;k<smp->count;++k)
-        if (k!=self && ((changed[k>>5]>>(k&31u))&1u)) (void)stock_board_kick(board,smp->cpu[self],k,bell);
+    stock_board_ring(board,self,changed,type==5u ? STOCK_REQ_INIT : type==6u ? STOCK_REQ_STARTUP : STOCK_REQ_EVENT);
+}
+
+/** StockPeiPorts.interrupt of a board with several vCPUs: route the pin's
+ * redirection entry (stock_ioapic_route.h). The calling vCPU's inbox is merged
+ * here: the exit being handled may read its local APIC. Every other vCPU that
+ * took the vector gets EVENT and, in guest mode or asleep, a kick. A send that
+ * finds this processor's ICR busy sets StockCpu.kick_blocked; the caller of
+ * the device path ends the run with "IPI PENDING".
+ *
+ * With HV_DBG_BOOT the first few interrupts of each verdict other than ROUTED
+ * and MASKED print
+ *   HV:SMP:IOAPIC:DROP:<verdict>:PIN=<pin>:ENTRY=<high half, low half> */
+static void stock_board_interrupt(void *context, StockXapic *apic, unsigned pin)
+{
+    StockBoard *board=context;
+    const uint32_t self=apic->id, low=board->ports.ioapic.redir[2*pin], high=board->ports.ioapic.redir[2*pin+1];
+    uint32_t changed[STOCK_SMP_IPI_WORDS(STOCK_BOARD_VCPU_MAX)];
+    const StockIoapicVerdict verdict=stock_ioapic_route(&board->router,low,high,changed);
+    HV_LOG_BOOT(
+    if (verdict!=StockIoapicRouted && verdict!=StockIoapicMasked && board->smp->route_lines[verdict]<STOCK_BOARD_DROP_LINES) {
+        ++board->smp->route_lines[verdict];
+        stock_uart("HV:SMP:IOAPIC:DROP:"); stock_uart(stock_ioapic_route_name(verdict));
+        stock_uart(":PIN="); stock_uart_hex(pin);
+        stock_uart(":ENTRY="); stock_uart_hex(((UINT64)high<<32)|low); stock_uart("\r\n");
+    }
+    );
+    (void)verdict;
+    stock_smp_ipi_merge(&board->router.vcpu[self]);
+    stock_board_ring(board,self,changed,STOCK_REQ_EVENT);
 }
 
 /** Give a cold board of several vCPUs its tables and the paths that lead from
@@ -831,6 +870,7 @@ static void stock_board_share(StockBoard *board, StockBoardSmp *smp)
 {
     board->smp=smp;
     board->ports.message=stock_board_message;
+    board->ports.interrupt=stock_board_interrupt;
 }
 
 /** Bound of each wait of the stop, 100 ns ticks: 1 s. */
@@ -954,8 +994,7 @@ static const char *stock_board_wait_sleep(void *ctx)
     StockSleepWindow(&c->cpu->kick.taken);
     return stock_kick_stop_name(stock_kick_check(&c->cpu->kick));
 }
-/* The board work of a pass, for a processor with no exit: what step 5 does.
- * The RTC interrupt goes to the calling vCPU. */
+/* The board work of a pass, for a processor with no exit: what step 5 does. */
 static const char *stock_board_wait_sample(void *ctx, uint64_t *now_ns)
 {
     const StockExitCtx *c=ctx;
@@ -966,7 +1005,7 @@ static const char *stock_board_wait_sample(void *ctx, uint64_t *now_ns)
     if (!stock_apic_advance(&c->vcpu->apic,*now_ns)) return "REFERENCE CLOCK";
     stock_rtc_tick(&board->ports,&c->vcpu->apic,*now_ns,&board->rtc_next_ns);
     stock_ramfb_bind(&board->ports); stock_scanout(*now_ns);
-    return NULL;
+    return c->cpu->kick_blocked ? "IPI PENDING" : NULL; /* the RTC interrupt's kick */
 }
 static const char *stock_board_wait_kick(void *ctx, unsigned k, uint64_t bits)
 {
@@ -1217,7 +1256,11 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns);
             stock_ramfb_bind(&board->ports); stock_scanout(now_ns);
 #if HV_STOCK_SMP >= 2
-            if (board->smp) { const char *wake_stop=stock_vcpu_wait_wake_due(&board->smp->wait,now_ns,&waiting); if (wake_stop) return wake_stop; }
+            if (board->smp) {
+                if (cpu->kick_blocked) return "IPI PENDING"; /* the RTC interrupt's kick */
+                const char *wake_stop=stock_vcpu_wait_wake_due(&board->smp->wait,now_ns,&waiting);
+                if (wake_stop) return wake_stop;
+            }
 #endif
         }
         HV_LOG_CPU(

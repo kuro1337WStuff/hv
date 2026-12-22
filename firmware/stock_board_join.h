@@ -21,6 +21,7 @@
 #include "stock_vcpu_start.h"
 #include "stock_vcpu_wait.h"
 #include "stock_npt_world.h"
+#include "stock_ioapic_route.h"
 #include "stock_acpi.h" /* STOCK_ACPI_VCPU_MAX */
 
 /** Most vCPUs of one board: the guest's ACPI tables need one 8-bit APIC ID for
@@ -49,6 +50,8 @@ typedef struct StockBoardSmp {
 #if HV_DBG_BOOT
     uint8_t drop_lines[StockIpiVerdictCount];     /**< lines printed for dropped messages, by verdict
                                                    * (stock_board_message). Cold: zero, the storage's */
+    uint8_t route_lines[StockIoapicVerdictCount]; /**< the same for device interrupts
+                                                   * (stock_board_interrupt) */
 #endif
 #if HV_WITH_EXIT_PROFILE
     StockXprofTimeline *timeline[STOCK_BOARD_VCPU_MAX]; /**< for STOCK_XPROF_BOARD */

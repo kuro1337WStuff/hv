@@ -62,6 +62,14 @@ typedef struct {
      * of that vCPU, with `clock_context`. NULL on a board with one vCPU: its
      * local APIC then delivers to itself (stock_apic_mmio). */
     void (*message)(void *context, StockXapic *from);
+    /** Delivers the interrupt of one I/O APIC pin to the vCPUs its redirection
+     * entry names (ioapic.redir[2*pin] and the word behind it). Called inside
+     * the board lock with `clock_context`, on the processor of the vCPU that
+     * `apic` belongs to and after its last exit was booked; an interrupt for
+     * that vCPU is in `apic` on return. NULL on a board with one vCPU: the
+     * device path then sets the request in `apic` itself, from the vector and
+     * the mask alone. */
+    void (*interrupt)(void *context, StockXapic *apic, unsigned pin);
 #endif
     StockDiskRw disk_rw;
     AhciState ahci;
@@ -77,7 +85,8 @@ typedef struct {
  * do not sample time.
  * @param apic local APIC of the vCPU whose access this is (StockVcpu.apic):
  *        the target of an xAPIC access, and where the AHCI interrupt of
- *        that access is latched. The board holds no local APIC.
+ *        that access is latched, unless StockPeiPorts.interrupt routes it.
+ *        The board holds no local APIC.
  * @return One on completion, zero without changing the operand or device.
  */
 static inline int stock_pei_mmio(StockPeiPorts *board, StockXapic *apic, uint64_t gpa, unsigned bytes,
@@ -109,6 +118,9 @@ static inline int stock_pei_mmio(StockPeiPorts *board, StockXapic *apic, uint64_
             uint32_t off=(uint32_t)(gpa-base);
             int r=stock_ahci_mmio(&board->ahci,&board->pci,board->disk_rw,board->ram,off,bytes,input,value);
             if (r && (board->ahci.ghc & 2u) && (board->ahci.is & 1u) && (board->ahci.pxie & board->ahci.pxis & 1u)) {
+#if HV_STOCK_SMP >= 2
+                if (board->interrupt) { board->interrupt(board->clock_context,apic,16); return r; }
+#endif
                 uint32_t lo=board->ioapic.redir[16*2];
                 if (!(lo&0x10000u)) {
                     unsigned vec=lo&0xffu;

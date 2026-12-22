@@ -8,10 +8,12 @@
  * polarity; 14 remote IRR; 15 trigger mode (1 = level); 16 mask; 63:56
  * destination. In physical mode the APIC ID is bits 59:56.
  *
- * The two callers. Neither is wired yet: no firmware code calls this function,
- * and both still set the IRR bit themselves. The wiring has each of them make
- * this one call instead, inside the board lock, with the two halves of its
- * entry (`redir[]` of StockIoapic holds two words per pin):
+ * The two callers. On a board with several vCPUs (HV_STOCK_SMP 2) both device
+ * paths make this one call, inside the board lock, through the hook
+ * StockPeiPorts.interrupt (stock_board_interrupt(), stock_uefi.h). A board with
+ * one vCPU does not call it: there each path still sets the IRR bit itself. The
+ * call takes the two halves of the pin's entry (`redir[]` of StockIoapic holds
+ * two words per pin):
  *
  *   RTC periodic edge (stock_rtc_tick(), stock_uefi.h), pin 8:
  *     stock_ioapic_route(ipi, ioapic.redir[16], ioapic.redir[17], changed);

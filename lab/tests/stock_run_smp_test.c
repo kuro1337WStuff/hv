@@ -74,7 +74,8 @@ static StockKickSendResult ring(void)
 static void (*on_taken)(void);
 static void seam_taken(void) { if (on_taken) on_taken(); }
 
-/* The guest's own page tables: the xAPIC page, one to one. */
+/* The guest's own page tables: the xAPIC page and the AHCI registers, one to one. */
+#define AhciBar UINT32_C(0xc0000000)
 static void guest_tables(void)
 {
     UINT8 *vmcb=page0;
@@ -82,6 +83,7 @@ static void guest_tables(void)
     memset(table,0,0x3000);
     table[0]=0x2003; table[512+3]=0x3003;
     table[1024+((STOCK_APIC_BASE>>21)&511)]=(STOCK_APIC_BASE&~UINT64_C(0x1fffff))|0x83;
+    table[1024]=(UINT64)AhciBar|0x83;
     FIELD(UINT64,Cr3)=0x1000;
 }
 
@@ -620,6 +622,171 @@ static int message_blocked(void)
     return 0;
 }
 
+/* The RTC (pin 8) and the AHCI device (pin 16), each with an interrupt due. */
+static void rtc_due(void) { board.rtc_next_ns=1; }
+static void rtc_entry(UINT32 low, UINT32 to)
+{
+    rtc_on(); rtc_due();
+    board.ports.ioapic.redir[16]=low; board.ports.ioapic.redir[17]=to<<24;
+}
+static void ahci_entry(UINT32 low, UINT32 to)
+{
+    board.ports.pci.ahci_bar=AhciBar; board.ports.pci.ahci_cmd=2;
+    board.ports.ahci.ghc=2; board.ports.ahci.is=1; board.ports.ahci.pxis=1; board.ports.ahci.pxie=1;
+    board.ports.ioapic.redir[32]=low; board.ports.ioapic.redir[33]=to<<24;
+}
+/* The guest of vCPU 0 loads EAX through RBX: mov eax, [rbx]. */
+static UINT64 load_from;
+static void load(UINT8 *vmcb, UINT64 *frame)
+{
+    *stock_cpu_gpr(vmcb,frame,3)=load_from;
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=0x8b; FIELD(UINT8,0xd2)=0x03;
+}
+#define IRR_WORD (STOCK_APIC_BASE+0x200+0x10*(Vector>>5))
+static const HarnessExit read_irr[1]={{0x400,(UINT64_C(1)<<32)|4,IRR_WORD,0,load}};
+static const HarnessExit read_ghc[1]={{0x400,(UINT64_C(1)<<32)|4,(UINT64)AhciBar+4,0,load}};
+static UINT64 loaded;
+static void look_at_loaded(unsigned n) { UINT8 *vmcb=page0; if (n==1) loaded=FIELD(UINT64,Rax); }
+
+/* vCPU 1 waits for its STARTUP and is the timekeeper; its loop runs here, while
+ * vCPU 0 is asleep, until it has handled one edge. */
+static jmp_buf keeper_left;
+static void leave_the_timekeeper(void) { if (board.rtc_next_ns!=1) longjmp(keeper_left,1); }
+static void timekeeper_finds_the_edge(void)
+{
+    if (++sleeps>1) { fprintf(stderr,"line %d: the sleeper is not woken\n",__LINE__); exit(1); }
+    state_seen=(StockVcpuState)vcpu[0].words.state;
+    rtc_due(); on_unlock=leave_the_timekeeper;
+    if (!setjmp(keeper_left)) (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+    on_unlock=0;
+    if (!harness_nmi_pending) { fprintf(stderr,"line %d: the vCPU the entry names is not kicked\n",__LINE__); exit(1); }
+}
+/* The RTC interrupt wakes the halted vCPU its entry names, whoever samples the
+ * clock. */
+static int rtc_from_the_timekeeper(void)
+{
+    CHECK(setup(2));
+    vcpu[0].apic.svr=0x1ff; rtc_entry(Vector,0); board.rtc_next_ns=UINT64_C(1)<<60;
+    smp.wait.timekeeper=1; vcpu[1].words.state=StockVcpuPolling;
+    sleeps=0; harness_on_sleep=timekeeper_finds_the_edge; harness_on_entry=look_at_wake;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    CHECK(sleeps==1 && state_seen==StockVcpuAsleep);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+    CHECK((control_at_wake&StockEvtVIrq) && ((control_at_wake&StockEvtVPrio)>>16)==(Vector>>4));
+    CHECK(!BIT_OF(vcpu[1].apic.irr) && !BIT_OF(smp.record[1].inbox));
+    return 0;
+}
+
+/* A device interrupt whose entry names vCPU 1 reaches vCPU 1 and rings it,
+ * and does not touch the vCPU whose exit found it. */
+static int device_to_other(void)
+{
+    for (unsigned ahci=0;ahci<2;++ahci) {
+        CHECK(setup(2));
+        second_runs(); vcpu[0].apic.svr=vcpu[1].apic.svr=0x1ff; load_from=(UINT64)AhciBar+4;
+        if (ahci) ahci_entry(Vector,1); else rtc_entry(Vector,1);
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],ahci ? read_ghc : two_cpuid,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK(BIT_OF(smp.record[1].inbox) && !BIT_OF(vcpu[1].apic.irr) && (vcpu[1].words.request&STOCK_REQ_EVENT) && sends==1);
+        CHECK(!BIT_OF(vcpu[0].apic.irr) && !BIT_OF(vcpu[0].apic.isr) && !BIT_OF(smp.record[0].inbox));
+        CHECK(ahci || board.rtc_next_ns>1000000000/1024); /* the next edge is one period of 1024 Hz away */
+    }
+    return 0;
+}
+
+/* One for the calling vCPU itself: the exit that found it already reads it in
+ * the local APIC, and nobody is rung. With one vCPU the device path sets it. */
+static int device_to_self(void)
+{
+    for (unsigned n=1;n<=2;++n) {
+        CHECK(setup(n));
+        vcpu[0].apic.svr=0x1ff; rtc_entry(Vector,0); load_from=IRR_WORD; loaded=0; harness_on_entry=look_at_loaded;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],read_irr,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK(loaded==(UINT32_C(1)<<(Vector&31)) && !sends && !vcpu[0].words.request);
+        CHECK(!board.ports.interrupt==(n==1));
+        CHECK(setup(n));
+        vcpu[0].apic.svr=0x1ff; ahci_entry(Vector,0); load_from=(UINT64)AhciBar+4; harness_on_entry=look_at_control;
+        stop=harness_run(&board,&cpu[0],&vcpu[0],read_ghc,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK((control_at[1]&StockEvtVIrq) && ((control_at[1]&StockEvtVPrio)>>16)==(Vector>>4) && !sends);
+    }
+    return 0;
+}
+
+/* A dropped device interrupt is named for the first few times; a masked pin is
+ * not one. */
+static int device_dropped(void)
+{
+    static const HarnessExit six[6]={{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0},
+                                     {0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0}};
+    for (unsigned masked=0;masked<2;++masked) {
+        CHECK(setup(2));
+        second_runs(); vcpu[1].apic.svr=0x1ff;
+        rtc_entry(Vector|(masked ? STOCK_IOAPIC_MASKED : 0),0x10); harness_on_ramfb=rtc_due;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],six,6);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==7);
+        CHECK(!BIT_OF(smp.record[1].inbox) && !(vcpu[1].words.request&STOCK_REQ_EVENT));
+        CHECK(count_of("HV:SMP:IOAPIC:DROP:PHYSICAL ID ABOVE 15:PIN=0000000000000008:ENTRY=1000000000000051\r\n")
+              ==(HV_DBG_BOOT && !masked ? 4u : 0u));
+        CHECK(count_of("HV:SMP:IOAPIC:")==(HV_DBG_BOOT && !masked ? 4u : 0u));
+    }
+    return 0;
+}
+
+/* A message that came while the guest ran is in the local APIC the exit reads. */
+static void message_in_guest(unsigned n)
+{
+    if (!n) { stock_smp_ipi_request(&smp.record[0],Vector); (void)stock_vcpu_post(&vcpu[0].words,STOCK_REQ_EVENT); }
+    look_at_loaded(n);
+}
+static int message_before_the_exit(void)
+{
+    CHECK(setup(2));
+    vcpu[0].apic.svr=0x1ff; load_from=IRR_WORD; loaded=0; harness_on_entry=message_in_guest;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],read_irr,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && loaded==(UINT32_C(1)<<(Vector&31)));
+    return 0;
+}
+
+/* A halted timekeeper finds the edge in its poll and rings the vCPU the entry
+ * names. */
+enum { PollEdgeNs=2000000 };
+static int halted_when_rung;
+static void stop_when_rung(void)
+{
+    if (!(vcpu[1].words.request&STOCK_REQ_EVENT) || stock_board_stop_raised(&board.stop)) return;
+    halted_when_rung=vcpu[0].halted;
+    (void)stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",1);
+}
+static int device_from_the_poll(void)
+{
+    CHECK(setup(2));
+    second_sleeps(0); vcpu[1].apic.svr=0x1ff; rtc_entry(Vector,1); board.rtc_next_ns=PollEdgeNs;
+    clock_calls=0; harness_on_clock=time_passes; harness_on_ramfb=stop_when_rung; halted_when_rung=0;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    harness_on_clock=0;
+    CHECK(stop && !strcmp(stop,"OTHER PROCESSOR") && harness_entries==1);
+    CHECK(halted_when_rung && BIT_OF(smp.record[1].inbox) && !BIT_OF(vcpu[0].apic.irr) && sends>=1);
+    return 0;
+}
+
+/* The kick for a device interrupt finds the ICR busy: at an exit, in the AHCI
+ * access and in the poll. */
+static int device_blocked(void)
+{
+    for (unsigned i=0;i<3;++i) {
+        CHECK(setup(2));
+        second_runs(); vcpu[1].apic.svr=0x1ff; icr_busy=1; load_from=(UINT64)AhciBar+4;
+        if (i==1) ahci_entry(Vector,1); else rtc_entry(Vector,1);
+        if (i==2) { board.rtc_next_ns=PollEdgeNs; clock_calls=0; harness_on_clock=time_passes; }
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],i==0 ? two_cpuid : i==1 ? read_ghc : hlt_on,i ? 1 : 2);
+        harness_on_clock=0;
+        CHECK(stop && !strcmp(stop,"IPI PENDING") && harness_entries==1 && !sends && (vcpu[1].words.request&STOCK_REQ_EVENT));
+    }
+    return 0;
+}
+
 static void stop_while_asleep(void)
 {
     if (++sleeps>4) { fprintf(stderr,"the sleeper never wakes\n"); exit(1); }
@@ -712,6 +879,13 @@ int main(void)
     CHECK(!message_dropped());
     CHECK(!message_blocked());
     CHECK(!init_and_startup());
+    CHECK(!rtc_from_the_timekeeper());
+    CHECK(!device_to_other());
+    CHECK(!device_to_self());
+    CHECK(!message_before_the_exit());
+    CHECK(!device_dropped());
+    CHECK(!device_from_the_poll());
+    CHECK(!device_blocked());
     CHECK(!waits_for_startup());
     CHECK(!one_vcpu());
     CHECK(!kick_in_guest());
@@ -723,6 +897,6 @@ int main(void)
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
-    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait)");
+    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say)");
     return 0;
 }
