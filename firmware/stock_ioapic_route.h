@@ -8,22 +8,23 @@
  * polarity; 14 remote IRR; 15 trigger mode (1 = level); 16 mask; 63:56
  * destination. In physical mode the APIC ID is bits 59:56.
  *
- * The two callers. Each device path that raises an interrupt makes this one
- * call instead of setting an IRR bit, inside the board lock, with the two
- * halves of its entry (`redir[]` of StockIoapic holds two words per pin):
+ * The two callers. Neither is wired yet: no firmware code calls this function,
+ * and both still set the IRR bit themselves. The wiring has each of them make
+ * this one call instead, inside the board lock, with the two halves of its
+ * entry (`redir[]` of StockIoapic holds two words per pin):
  *
  *   RTC periodic edge (stock_rtc_tick(), stock_uefi.h), pin 8:
  *     stock_ioapic_route(ipi, ioapic.redir[16], ioapic.redir[17], changed);
  *   AHCI interrupt (stock_pei_mmio(), stock_pei_ports.h), pin 16:
  *     stock_ioapic_route(ipi, ioapic.redir[32], ioapic.redir[33], changed);
  *
- * It then tells every other vCPU named in `changed` to look (a doorbell and,
- * if it is in guest mode or asleep, a kick). For its own vCPU, if named, it
- * merges the inbox (stock_smp_ipi_merge()) before it next reads that local
- * APIC: both call sites run after the exit was booked, where a merge is
- * allowed, and a merge right after the call gives the local APIC that the
- * direct IRR write gave. A verdict other than Routed and Masked is a device
- * interrupt that was dropped: the caller reports it by name.
+ * The caller then has to tell every other vCPU named in `changed` to look (a
+ * doorbell and, if it is in guest mode or asleep, a kick). For its own vCPU,
+ * if named, it has to merge the inbox (stock_smp_ipi_merge()) before it next
+ * reads that local APIC: both call sites run after the exit was booked, where
+ * a merge is allowed, and a merge right after the call gives the local APIC
+ * that the direct IRR write gave. A verdict other than Routed and Masked is a
+ * device interrupt that was dropped: the caller has to report it by name.
  *
  * What is supported. Fixed and lowest priority. The vector goes to the inbox
  * of every addressed vCPU that accepts it (fixed), or of the one the router's
@@ -31,6 +32,10 @@
  * pp. 1140-1141). Every other delivery mode is refused by name and nothing is
  * delivered. Lowest priority exists for a logical destination in the flat
  * model only (§16.6.1 pp. 1139-1140).
+ *
+ * A vector below 16 is refused here, before any local APIC is looked at, so no
+ * local APIC latches Receive Illegal Vector for it (error status register bit
+ * 6, §16.4.6 p. 1134).
  *
  * Destinations. Logical: the eight bits 63:56 are matched by each local APIC
  * as for an interprocessor message, FFh reaching all (§16.6.1 pp. 1139-1140).
@@ -49,8 +54,11 @@
  * neither. Consequence, as before: while its condition holds the AHCI path
  * calls again at every access, so the vector can be requested again while it
  * is still in service, where remote IRR would hold a level source back until
- * the EOI; and nothing requests it again by itself after the EOI. Delivery
- * status (bit 12) is never set: a call delivers at once.
+ * the EOI; and nothing requests it again by itself after the EOI. Unmasking an
+ * entry whose level source is still asserted delivers nothing either, until
+ * the device path next calls, although the part delivers for a level on a pin
+ * that is not masked (datasheet p. 12). Delivery status (bit 12) is never set:
+ * a call delivers at once.
  *
  * Pure: it writes the inboxes and nothing else; the entry is passed by value.
  */
