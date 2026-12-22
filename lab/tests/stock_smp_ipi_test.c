@@ -398,8 +398,12 @@ static int inbox_cases(void)
 
     /* What is in the inbox is older than an INIT; the cold state is empty. */
     CHECK(machine(3));
-    CHECK(send(0,Fixed|0x40,DEST(1))==StockIpiDelivered && send(0,Init|Assert,DEST(1))==StockIpiDelivered);
-    CHECK(!asked(&m.apic[1],0x40) && !stock_smp_ipi_pending(&m.vcpu[1]));
+    /* One vector in each of the eight inbox words. */
+    for (unsigned word=0;word<8;++word)
+        CHECK(send(0,Fixed|(word*32+31),DEST(1))==StockIpiDelivered && asked(&m.apic[1],word*32+31));
+    CHECK(send(0,Init|Assert,DEST(1))==StockIpiDelivered);
+    for (unsigned word=0;word<8;++word) CHECK(!asked(&m.apic[1],word*32+31));
+    CHECK(!stock_smp_ipi_pending(&m.vcpu[1]));
     /* A repeated INIT is accepted and counted again. */
     CHECK(send(0,Init|Assert,DEST(1))==StockIpiDelivered && m.s.init_accepted==2);
     CHECK(machine(2) && send(0,Fixed|0x40,DEST(1))==StockIpiDelivered);
