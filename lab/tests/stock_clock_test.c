@@ -274,9 +274,11 @@ static const char *before_poll(Before *board, StockXapic *apic, uint64_t now)
     if (!stock_apic_advance(apic,(now-board->start_clock)*100)) return "GUEST HLT";
     return 0;
 }
-/** The poll stopped at the same readings. A reading behind the latest one but
- * not behind the epoch was named "GUEST HLT" there and is "REFERENCE CLOCK"
- * from a sample. */
+/** For readings inside the bound of a sample the poll stopped at the same ones.
+ * A reading behind the latest one but not behind the epoch was named
+ * "GUEST HLT" there and is "REFERENCE CLOCK" from a sample. Past the bound the
+ * poll's product wrapped and it could go on, where the sample stops; no case
+ * here runs the poll that far. */
 static int check_halted_poll(void)
 {
     enum { epoch=5000 };
