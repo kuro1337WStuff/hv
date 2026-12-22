@@ -155,6 +155,7 @@ static LONG (NTAPI *real_delay)(BOOLEAN, PLARGE_INTEGER);
 static UINT (WINAPI *real_period_begin)(UINT), (WINAPI *real_period_end)(UINT);
 static unsigned delay_calls, delay_other; /* waits; of these, not "500 us from now, not alertable" */
 static LONGLONG delay_ticks;
+static unsigned delay_fail; /* with qpc_manual: this many of the next waits return an error */
 static unsigned period_begins, period_ends, period_other; /* requests, releases; of these, not 1 ms */
 static int period_refused;
 static LONG NTAPI sim_delay(BOOLEAN alertable, PLARGE_INTEGER due)
@@ -164,6 +165,7 @@ static LONG NTAPI sim_delay(BOOLEAN alertable, PLARGE_INTEGER due)
     if (!qpc_manual) return real_delay(alertable, due);
     qpc_manual_at += delay_ticks;
     delay_ticks = 0;
+    if (delay_fail) { --delay_fail; return (LONG)0xC0000001L; } /* STATUS_UNSUCCESSFUL */
     return 0;
 }
 static UINT WINAPI sim_period_begin(UINT ms)
@@ -697,6 +699,7 @@ int main(int argc, char **argv)
     {   /* mem_random_chase: one node per 4 KiB page, at line (page mod 64), all in ONE cycle: a walk returns
          * to its start after exactly RANDOM_NODES loads and not before */
         static UINT8 seen[RANDOM_NODES];
+        static UINT32 first_order[RANDOM_NODES];
         const UINT8 *start, *at;
         UINT8 *node;
         UINT64 steps = 0;
@@ -708,6 +711,7 @@ int main(int argc, char **argv)
         for (i = 1; i < RANDOM_NODES; ++i)
             near_pages += g_random_order[i] - g_random_order[i - 1] + 16u <= 32u;
         CHECK(near_pages < 256);
+        memcpy(first_order, g_random_order, sizeof first_order);
         at = start = random_node(g_random_order[0]);
         do {
             UINT64 offset = (UINT64)(at - g_buf), page = offset >> 12;
@@ -726,6 +730,9 @@ int main(int argc, char **argv)
         /* the same over exactly one cycle: a walk that left out whole cycles would end where it should */
         CHECK(work_random_chase(RANDOM_NODES) == RANDOM_NODES);
         teardown_random_chase();
+        /* every run visits the pages in the same order */
+        CHECK(setup_random_chase() == SETUP_OK && !memcmp(first_order, g_random_order, sizeof first_order));
+        teardown_random_chase();
         CHECK(!g_random_order && !g_buf);
     }
     {   /* the two new rows as the table has them, through measure(), with one batch of fixed size: a clean
@@ -735,10 +742,12 @@ int main(int argc, char **argv)
         static const struct { int manual; LONGLONG ticks; int fails; } waits[] = {
             { 0, 0, 0 }, { 1, 70000, 0 }, { 1, 69999, 1 } };
         LARGE_INTEGER hz;
+        Batch one;
         UINT8 *node;
         unsigned broken, i;
         CHECK(!strcmp(chase.name, "mem_random_chase") && chase.setup == setup_random_chase);
-        CHECK(!strcmp(timed.name, "timer_wait_500us") && timed.min_units >= 8);
+        /* the batch bounds the README states */
+        CHECK(!strcmp(timed.name, "timer_wait_500us") && timed.min_units == 8 && timed.max_units == 256);
         chase.setup = 0; /* below, so that a node can be broken before the row runs */
         chase.min_units = chase.max_units = 4096;
         timed.min_units = timed.max_units = 16;
@@ -778,6 +787,16 @@ int main(int argc, char **argv)
         period_refused = 1;
         CHECK(setup_timer_wait() == SETUP_FAILED && period_begins == 1 && period_ends == 1);
         period_refused = 0;
+        /* single batches of the table's own entry: the floor follows the waits of the batch, not the row's
+         * minimum, and a failed wait stays counted in a batch that lasted long enough */
+        CHECK(setup_timer_wait() == SETUP_OK);
+        qpc_manual = 1;
+        delay_ticks = 69999;
+        CHECK(run_batch(&workloads[30], 16, &one) && one.check == 16);
+        delay_ticks = 1000000; delay_fail = 1;
+        CHECK(run_batch(&workloads[30], 16, &one) && one.check == 1);
+        qpc_manual = 0;
+        teardown_timer_wait();
         /* a call that does not return STATUS_SUCCESS is a failed wait (GetCurrentThreadId is never 0) */
         g_nt_delay = (NtDelayExecutionFn)(void *)GetCurrentThreadId;
         CHECK(work_timer_wait_500us(3) == 3);
