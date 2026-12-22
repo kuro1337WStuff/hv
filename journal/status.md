@@ -48,7 +48,7 @@
 
 **[Trial 288 · the stock firmware on two processors](trials/288.md).** Draft [#493](https://github.com/kuro1337WStuff/hv/pull/493) at `3a29b4b`. With one processor an image with `+smp2` reaches the boot manager. With two the run stops at the first instruction of the second vCPU, in real mode on a page nobody has executed. The admission of such a start is being built.
 
-**[Trial 287 · Windows on the board with both CPU fixes](trials/287.md).** [#491](https://github.com/kuro1337WStuff/hv/pull/491) and [#492](https://github.com/kuro1337WStuff/hv/pull/492) are on `main` since `18e665a`; the trial booted `5810877`, whose firmware is the same. Windows boots with one vCPU on `release`, `debug` and `release +boot +smp`, held 60 s each. No refused write was printed, so these boots do not show that Windows runs one of the changed paths.
+**[Trial 287 · Windows on the board with both CPU fixes](trials/287.md).** [#491](https://github.com/kuro1337WStuff/hv/pull/491) and [#492](https://github.com/kuro1337WStuff/hv/pull/492) are on `main` since `18e665a`; the trial booted `5810877`, and the merged tree builds these three images byte for byte. Windows boots with one vCPU on `release`, `debug` and `release +boot +smp`, held 60 s each. No refused write was printed, so these boots do not show that Windows runs one of the changed paths.
 
 **[Trial 286 · the forced exit with `main` merged in](trials/286.md).** Draft [#489](https://github.com/kuro1337WStuff/hv/pull/489) at `8789519`. All six declared boots end as declared, but no forced exit happened in the event fixture. A guest that brings forced exits and events together comes before the first Windows boot with the word.
 
