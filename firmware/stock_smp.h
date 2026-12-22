@@ -64,7 +64,7 @@
 static void stock_smp_reserve(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st) { (void)bs; (void)st; }
 static void stock_smp_map_check(const UINT8 *map, UINTN bytes, UINTN stride, UINT32 version)
 { (void)map; (void)bytes; (void)stride; (void)version; }
-static const char *stock_smp_start(UINT8 *guest_vmcb) { (void)guest_vmcb; return NULL; }
+static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena) { (void)guest_vmcb; (void)arena; return NULL; }
 #else
 #include "stock_smp_admit.h"
 #include "stock_smp_madt.h"
@@ -412,7 +412,8 @@ static void stock_smp_prepare_ap(UINTN slot)
 
 /** Hook in run_standalone_l2 on the BSP: boot services are gone, the BSP
  * has EFER.SVME|NXE, CR4.OSXSAVE, GIF = 0, VM_HSAVE_PA = its guest host-save
- * page, and the Hv reference counter exists; the guest VMCB at `guest_vmcb`
+ * page (page HostSave of the control arena `arena`), and the Hv reference
+ * counter exists; the guest VMCB at `guest_vmcb`
  * has not been entered yet. Launches slot 0 first, then starts each AP in
  * MADT order. Per AP on a working clock: 10 ms + 200 us of delays, up to
  * 100 ms for each of three delivery-status waits (xAPIC mode), then at
@@ -446,7 +447,7 @@ static void stock_smp_prepare_ap(UINTN slot)
  *    with the slot-0 host-save page and VMRUN of the slot-0 VMCB. The
  *    base image makes both kinds of access with its own pages: its
  *    VM_HSAVE_PA write before this hook, its VMRUN after it. */
-static const char *stock_smp_start(UINT8 *guest_vmcb)
+static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
     stock_smp.cr0 = __readcr0(); stock_smp.cr3 = __readcr3(); stock_smp.cr4 = __readcr4();
@@ -519,7 +520,7 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
       if (!FIELD(UINT8,TlbControl)) {
           HV_LOG_BOOT( stock_smp_kv("HV:SMP:CPU=", 0); stock_smp_kv(":APIC=", bsp->apic_id); stock_uart(":SKIP:GUEST TLB CONTROL\r\n"); );
       } else {
-          const UINT64 guest_hsave = (UINTN)w01_page(guest_vmcb, HostSave);
+          const UINT64 guest_hsave = (UINTN)w01_page(arena, HostSave);
           HV_LOG_BOOT( stock_uart("HV:SMP:BSP:PROBE\r\n"); );
           __writemsr(MSR_HSAVE, bsp->hsave);
           stock_smp_launch(0);

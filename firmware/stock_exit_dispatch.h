@@ -30,20 +30,22 @@ static const StockExceptionRow stock_exception_rows[32]={
     {"reserved 24",0},{"reserved 25",0},{"reserved 26",0},{"reserved 27",0},{"#HV",0},{"#VC",1},{"#SX",1},{"reserved 31",0}
 };
 
-/** Retire the intercepted instruction: RIP <- nRIP (VMCB 0C8h).
+/** Retire the intercepted instruction: complete it with nRIP (VMCB 0C8h) as
+ * the next RIP (stock_event_insn_done, which ends the interrupt shadow and
+ * queues the single-step trap in `events`).
  * `svm_features` is CPUID Fn8000_000A_EDX of the BSP. Without NRIPS (bit 3)
  * nothing is decoded or guessed: the run stops ("NRIPS ABSENT"); admission
  * already refuses such a CPU. nRIP must be 1..15 bytes past RIP, the range
- * of one x86 instruction; anything else stops ("NRIP OUT OF RANGE") with RIP
- * unchanged. Returns NULL on success. Call once, after the instruction's
- * effects succeeded. IOIO does not use this: its next rIP is EXITINFO2. */
-static inline const char *stock_exit_retire(UINT8 *vmcb, UINT32 svm_features)
+ * of one x86 instruction; anything else stops ("NRIP OUT OF RANGE") with
+ * nothing changed. Returns NULL on success. Call once, after the
+ * instruction's effects succeeded. IOIO does not use this: its next rIP is
+ * EXITINFO2. */
+static inline const char *stock_exit_retire(UINT8 *vmcb, UINT32 svm_features, StockEvents *events)
 {
     if (!(svm_features&(1u<<3))) return "NRIPS ABSENT";
     UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,NextRip);
     if (next<=ip || next-ip>15) return "NRIP OUT OF RANGE";
-    FIELD(UINT64,Rip)=next;
-    return 0;
+    return stock_event_insn_done(events,vmcb,next);
 }
 
 /** Queue one hardware exception (EVENTINJ type 3) for the next VMRUN at the
@@ -95,7 +97,7 @@ static inline const char *stock_exit_complete(UINT8 *vmcb, UINT32 svm_features, 
 {
     switch (result.outcome) {
     case StockOutcomeResume: return 0;
-    case StockOutcomeAdvance: return stock_exit_retire(vmcb,svm_features);
+    case StockOutcomeAdvance: return stock_exit_retire(vmcb,svm_features,events);
     case StockOutcomeInject: return stock_exit_inject(vmcb,result.vector,result.has_error,result.error,events,apic,inject_vec);
     case StockOutcomeTerminal: return result.reason ? result.reason : "TERMINAL WITHOUT REASON";
     default: return "UNKNOWN OUTCOME";
