@@ -30,12 +30,6 @@ static const StockExceptionRow stock_exception_rows[32]={
     {"reserved 24",0},{"reserved 25",0},{"reserved 26",0},{"reserved 27",0},{"#HV",0},{"#VC",1},{"#SX",1},{"reserved 31",0}
 };
 
-/** Vector whose exception intercept is dropped for exactly one entry
- * because L1 queued that exception itself; >= 32 means none. The loop
- * restores the full vector-2 policy after that entry returns, and
- * stock_cpu_controls_ready accounts for it. */
-static unsigned stock_inject_vec=0xffffffffu;
-
 /** Retire the intercepted instruction: RIP <- nRIP (VMCB 0C8h).
  * `svm_features` is CPUID Fn8000_000A_EDX of the BSP. Without NRIPS (bit 3)
  * nothing is decoded or guessed: the run stops ("NRIPS ABSENT"); admission
@@ -55,10 +49,13 @@ static inline const char *stock_exit_retire(UINT8 *vmcb, UINT32 svm_features)
 /** Queue one hardware exception (EVENTINJ type 3) for the next VMRUN at the
  * current guest RIP (#BP and #OF: at the exit's nRIP, the return address
  * the trap pushes), and drop that vector's intercept for that one entry
- * (stock_inject_vec) exactly as the proven re-injection path does. The
+ * (`*inject_vec`) exactly as the proven re-injection path does. The
  * exception is handed to the guest event layer, the only writer of
  * EVENTINJ: stock_event_enter() puts it into VMCB 0A8h before the VMRUN.
  * `events` and `apic` are the vCPU's event state and board xAPIC.
+ * `inject_vec` is the same vCPU's record of the dropped intercept
+ * (StockVcpu.inject_vec): it receives the vector on success and is not
+ * written on a refusal.
  * Refuses, changing nothing, when: the vector is not 0-31 or is 2 (NMI is
  * not an exception: VMRUN would fail with VMEXIT_INVALID, §15.20);
  * `has_error` disagrees with the vector's definition; EVENTINJ.V is still
@@ -73,7 +70,7 @@ static inline const char *stock_exit_retire(UINT8 *vmcb, UINT32 svm_features)
  * never entered again. Returns NULL on success, else the static stop
  * reason. */
 static inline const char *stock_exit_inject(UINT8 *vmcb, unsigned vector, int has_error, UINT32 error,
-                                            StockEvents *events, StockXapic *apic)
+                                            StockEvents *events, StockXapic *apic, unsigned *inject_vec)
 {
     if (vector>=32 || vector==2) return "INJECT VECTOR";
     if ((has_error!=0)!=(stock_exception_rows[vector].has_error!=0)) return "INJECT ERROR CODE";
@@ -82,22 +79,24 @@ static inline const char *stock_exit_inject(UINT8 *vmcb, unsigned vector, int ha
     const char *stop=stock_event_exception(events,vmcb,apic,vector,error);
     if (stop) return stop;
     FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2 & ~(1u<<vector);
-    stock_inject_vec=vector;
+    *inject_vec=vector;
     return 0;
 }
 
 /** Apply a handler verdict to the VMCB. Returns NULL when the guest may be
  * entered again, else the static stop reason. Resume changes nothing here;
  * Advance retires through nRIP; Inject queues the exception in `events`
- * (stock_exit_inject); Terminal (or any value outside the enum) stops. A
- * Terminal verdict without a reason is itself a named stop. */
+ * (stock_exit_inject) and records the dropped intercept in `*inject_vec`;
+ * Terminal (or any value outside the enum) stops. A Terminal verdict
+ * without a reason is itself a named stop. `vmcb`, `events`, `apic` and
+ * `inject_vec` belong to one vCPU. */
 static inline const char *stock_exit_complete(UINT8 *vmcb, UINT32 svm_features, StockExitResult result,
-                                              StockEvents *events, StockXapic *apic)
+                                              StockEvents *events, StockXapic *apic, unsigned *inject_vec)
 {
     switch (result.outcome) {
     case StockOutcomeResume: return 0;
     case StockOutcomeAdvance: return stock_exit_retire(vmcb,svm_features);
-    case StockOutcomeInject: return stock_exit_inject(vmcb,result.vector,result.has_error,result.error,events,apic);
+    case StockOutcomeInject: return stock_exit_inject(vmcb,result.vector,result.has_error,result.error,events,apic,inject_vec);
     case StockOutcomeTerminal: return result.reason ? result.reason : "TERMINAL WITHOUT REASON";
     default: return "UNKNOWN OUTCOME";
     }

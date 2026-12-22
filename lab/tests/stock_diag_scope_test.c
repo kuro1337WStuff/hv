@@ -13,7 +13,7 @@ static int request(StockHvSession *session, StockHvStats *stats, UINT64 packed,
 {
     UINT64 rax = 1, rcx = packed, r10 = HV_WIRE_SENTINEL, r11 = 123;
     UINT64 before = stats->wire_requests;
-    CHECK(stock_wire_dispatch(&rax, &rcx, &cls, &version, &r10, &r11, 0, session, stats));
+    CHECK(stock_wire_dispatch(&rax, &rcx, &cls, &version, &r10, &r11, 0, session, stats, 0));
     CHECK(r10 == status && rax == result);
     CHECK(session->next_seq == next_seq);
     /* Both accepted and denied requests produce an audit receipt. */
@@ -63,7 +63,7 @@ int main(void)
     /* With no context storage at all, the request is not consumed. */
     UINT64 rax = 1, rcx = read1, rdx = HV_WIRE_CLASS_DIAG, r8 = 5;
     UINT64 r10 = HV_WIRE_SENTINEL, r11 = 123, before = stats.wire_requests;
-    CHECK(!stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, 0, NULL, &stats));
+    CHECK(!stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, 0, NULL, &stats, 0));
     CHECK(rax == 1 && r10 == HV_WIRE_SENTINEL && stats.wire_requests == before);
 
     puts("diagnostic wire v5: count, scope, denial and recovery PASS");

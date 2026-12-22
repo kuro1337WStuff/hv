@@ -71,11 +71,13 @@ static inline UINT64 stock_wire_pack(unsigned slot, UINT32 seq, UINT64 data)
  * the packed request, @rdx the class for session control, @r10 the
  * sentinel (also receives ACCEPTED/REJECTED), @r11 the caller tag, @r8
  * the wire version for session control. @session is L0-private.
- * Returns nonzero when the exit was a wire request and was consumed. */
+ * Returns nonzero when the exit was a wire request and was consumed.
+ * @xprof is the timeline of the vCPU that asks, for slot 33. */
 static inline int stock_wire_dispatch(volatile UINT64 *rax, volatile UINT64 *rcx, volatile UINT64 *rdx,
         volatile UINT64 *r8, volatile UINT64 *r10, volatile UINT64 *r11, UINT8 cpl,
-        StockHvSession *session, StockHvStats *stats)
+        StockHvSession *session, StockHvStats *stats, StockXprofTimeline *xprof)
 {
+    (void)xprof; /* unused when the profile is compiled out */
     if (!rax || !rcx || !rdx || !r8 || !r10 || !r11 || !session) return 0;
     if (*rax != 1ull || *r10 != HV_WIRE_SENTINEL || *r11 == 0) return 0;
     unsigned slot; UINT32 seq; UINT64 data;
@@ -120,7 +122,7 @@ static inline int stock_wire_dispatch(volatile UINT64 *rax, volatile UINT64 *rcx
     if (slot == HV_WIRE_SLOT_EXIT_PROFILE) { /* stock_exit_profile_wire.h; RAX only */
         UINT64 reply = 0;
         if (session->cls != HV_WIRE_CLASS_DIAG ||
-            !stock_xprof_wire(data, *rdx, *r8, stats ? stats->exits : 0, &reply)) return 1;
+            !stock_xprof_wire(data, *rdx, *r8, stats ? stats->exits : 0, &reply,xprof)) return 1;
         *r10 = HV_WIRE_ACCEPTED; *rax = reply;
         session->next_seq = seq + 1;
         return 1;

@@ -77,7 +77,9 @@ static inline int stock_cpu_controls(UINT8 *vmcb, UINT32 vector5)
 
 /** Cheap per-entry check that the control area still equals the policy.
  * vector5 is the immutable result of BSP admission. The exception vector
- * may lack the one bit stock_exit_inject dropped for this entry. VMCB 060h,
+ * may lack the one bit stock_exit_inject dropped for this entry:
+ * `inject_vec` is that vector as the vCPU of this VMCB records it
+ * (StockVcpu.inject_vec; 32 or more means none). VMCB 060h,
  * the VINTR / IRET bits of vector 3 and the CR8-write bit of vector 0
  * belong to the guest event layer: they must have a legal shape and equal
  * what `events` requested for this entry (stock_event_entry_legal,
@@ -87,11 +89,11 @@ static inline int stock_cpu_controls(UINT8 *vmcb, UINT32 vector5)
  * XSAVE and backing. */
 _Static_assert(!(STOCK_POLICY_VECTOR3&STOCK_EVENT_DYNAMIC_INTERCEPTS),"VINTR and IRET intercepts are per-entry, not policy rows");
 _Static_assert(!(STOCK_POLICY_VECTOR0&(StockEvtCr8ReadIntercept|StockEvtCr8WriteIntercept)),"CR8 is the processor's V_TPR, not a policy row");
-static inline int stock_cpu_controls_ready(UINT8 *vmcb, UINT32 vector5, const StockEvents *events)
+static inline int stock_cpu_controls_ready(UINT8 *vmcb, UINT32 vector5, const StockEvents *events, unsigned inject_vec)
 {
     return vmcb && events && !(vector5&~STOCK_POLICY_VECTOR5_GATED) && (!(vector5&1) || (vector5&16)) &&
            stock_event_cr_legal(events,FIELD(UINT32,0),STOCK_POLICY_VECTOR0) && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 &&
-           FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2 & ~(stock_inject_vec<32u ? (1u<<stock_inject_vec) : 0u)) &&
+           FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2 & ~(inject_vec<32u ? (1u<<inject_vec) : 0u)) &&
            stock_event_entry_legal(events,FIELD(UINT64,IntControl),FIELD(UINT32,Intercepts),STOCK_POLICY_VECTOR3) &&
            FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==vector5 &&
            FIELD(UINT64,IopmPa)==(UINTN)vmcb+Iopm*EFI_PAGE_SIZE &&
@@ -109,8 +111,8 @@ static inline void stock_cpu_put32(volatile UINT64 *reg, UINT32 value, int wide)
     *reg=wide ? value : (*reg&0xffffffff00000000ull)|value;
 }
 
-/** Software MSR storage of the BSP and the diagnostic-wire session. */
-static StockMsrBank stock_msr_bank;
+/** The diagnostic-wire session and its counters: one of each per board.
+ * (The software MSR storage is per vCPU: StockVcpu.msr, stock_vcpu.h.) */
 static StockHvSession stock_wire_session;
 static StockHvStats stock_wire_stats;
 
@@ -144,8 +146,9 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
  * R10 sentinel, nonzero R11 tag; stock_hypercall.h) is consumed first.
  * Otherwise the leaf in EAX is answered from stock_cpuid_rows; ECX is not
  * an input. A leaf outside the policy stops with marker
- * `HV:UNH:CPUID:UNLISTED` and changes no guest register. Advance on success. */
-static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14])
+ * `HV:UNH:CPUID:UNLISTED` and changes no guest register. Advance on success.
+ * @param xprof profile timeline of the vCPU that exited, for wire slot 33. */
+static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], StockXprofTimeline *xprof)
 {
     const char *gate=stock_cpu_insn_gate(vmcb,0x72);
     if (gate) return stock_exit_terminal(gate,"UNH");
@@ -156,7 +159,7 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14])
     volatile UINT64 *r8=stock_cpu_gpr(vmcb,frame,8);
     volatile UINT64 *r10=stock_cpu_gpr(vmcb,frame,10);
     volatile UINT64 *r11=stock_cpu_gpr(vmcb,frame,11);
-    if (stock_wire_dispatch(rax,rcx,rdx,r8,r10,r11,FIELD(UINT8,0x4cb),&stock_wire_session,&stock_wire_stats))
+    if (stock_wire_dispatch(rax,rcx,rdx,r8,r10,r11,FIELD(UINT8,0x4cb),&stock_wire_session,&stock_wire_stats,xprof))
         return stock_exit_advance();
     const StockCpuidRow *row=stock_cpuid_find((UINT32)FIELD(UINT64,Rax));
     if (!row) return stock_exit_terminal("CPUID LEAF OUTSIDE POLICY","UNH:CPUID:UNLISTED");
