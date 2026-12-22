@@ -32,7 +32,9 @@ _Static_assert((STOCK_APIC_BASE|0x900u)==UINT64_C(0xfee00900),"APIC_BASE contrac
  * check it. The guest's TSC and TSC_AUX MSRs are software values (MSR
  * contract); RDTSCP is not in the virtual CPU and injects #UD.
  * Every flag of STOCK_CPU_BASIC_EDX and STOCK_CPU_EXT_EDX is required of
- * the host, so the guest is told of nothing the processor under it lacks. */
+ * the host, so those two words tell the guest of nothing the processor
+ * under it lacks. The flags of STOCK_CPU_BASIC_ECX and STOCK_CPU_EXT_ECX
+ * are not required here. */
 #ifdef _MSC_VER
 static inline int stock_cpu_host_ready(UINT32 *vector5)
 {
