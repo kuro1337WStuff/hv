@@ -52,10 +52,13 @@ static UINT64 harness_clock=1000000; /* reference counter 40000020h, 100 ns tick
 static UINT64 harness_cr0=0x80050033ull, harness_cr4=(1u<<5)|(1u<<9)|(1u<<18), harness_xcr0=7;
 /** Called before every reading of the reference counter. */
 static void (*harness_on_clock)(void);
+/** Answers every MSR the harness has no value for; without it they read 0. */
+static UINT64 (*harness_on_msr)(unsigned index);
 static UINT64 harness_msr(unsigned index)
 {
     if (index==0x40000020u) { if (harness_on_clock) harness_on_clock(); return harness_clock+=7; }
-    return index==0xc0000080u ? 0x1d01 : 0; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
+    if (index==0xc0000080u) return 0x1d01; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
+    return harness_on_msr ? harness_on_msr(index) : 0;
 }
 #define __readmsr(index) harness_msr((unsigned)(index))
 #define __readcr0() harness_cr0
@@ -108,10 +111,11 @@ void StockSleepWindow(volatile int64_t *taken)
     if (harness_on_sleep) harness_on_sleep();
     StockAbsorbWindow(taken);
 }
-/** Where a processor that halts for good ends up: the test's setjmp. */
+/** Where a processor that halts for good ends up: the test's setjmp, unless
+ * the hook keeps it (a test that runs the processor on a fiber of its own). */
 static jmp_buf harness_parked;
-__declspec(noreturn) void StockApPark(void) { longjmp(harness_parked,1); }
-__declspec(noreturn) void StockSmpRunAp(UINTN slot) { (void)slot; exit(3); }
+static void (*harness_on_park)(void);
+__declspec(noreturn) void StockApPark(void) { if (harness_on_park) harness_on_park(); longjmp(harness_parked,1); }
 void RunGprGuest(UINTN vmcb_pa, UINT64 frame[14]) { (void)vmcb_pa; (void)frame; }
 void StockApLoadTables(const UINT8 *gdtr, const UINT8 *idtr, UINT16 tss) { (void)gdtr; (void)idtr; (void)tss; }
 void StockApEntry(void) {}
@@ -152,7 +156,8 @@ static void stock_ramfb_bind(StockPeiPorts *board)
 }
 static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
 /* Host-table helpers of w01_switch.asm; only run_standalone_l2 names them. */
-int W01PrepareHostGdt(UINT8 *page, UINT8 *gdtrs) { (void)page; (void)gdtrs; return 0; }
+static int harness_host_gdt; /* the answer: 0 refuses the launch */
+int W01PrepareHostGdt(UINT8 *page, UINT8 *gdtrs) { (void)page; (void)gdtrs; return harness_host_gdt; }
 void W01LoadGdtr(const UINT8 *gdtr) { (void)gdtr; }
 
 /* ---- the scripted processor ---- */

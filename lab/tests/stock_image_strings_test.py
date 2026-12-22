@@ -75,8 +75,8 @@ ALWAYS = 'always'    # never switched
 # (text, owner, condition). A text ending in '*' is a family: every string that
 # starts with the part before it. Otherwise the whole string, which belongs to
 # that entry even when a family also covers it. Trailing CR LF of a literal is
-# not part of the text. condition: None, 'smp', 'fixture' (an event fixture) or
-# 'clock-fault' (that build word).
+# not part of the text. condition: None, 'smp', 'smp2' (HV_STOCK_SMP = 2 only),
+# 'fixture' (an event fixture) or 'clock-fault' (that build word).
 FAMILIES = (
     ('HV:', ALWAYS, None),                    # prefix of every marker line, stock_exit_mark
     ('HV:CFG:V=', ALWAYS, None),
@@ -125,6 +125,10 @@ FAMILIES = (
     ('HV:NVME:*', 'disk', None),
     ('HV:NPT:PLAN:L2M=', 'boot', None),
     ('HV:SMP:*', 'boot', 'smp'),
+    ('HV:SMP:STOP:LOCK HOLDER:CPU=', ALWAYS, 'smp2'),   # the stop lines of a board with several vCPUs
+    ('HV:SMP:STOP:CPU=0:NO ANSWER', ALWAYS, 'smp2'),
+    ('HV:SMP:STOP:SILENT=', ALWAYS, 'smp2'),
+    ('HV:SMP:STOP:NO ANSWER:CPU=', ALWAYS, 'smp2'),
     ('HV:XPROF:BEGIN:V=', 'profile', None),
     ('HV:XPROF:K=', 'profile', None),
     ('HV:XPROF:FAST:N=', 'profile', None),
@@ -286,7 +290,8 @@ def owners(text):
 
 def allowed(config, owner, condition):
     """Whether a family may, and therefore must, be in an image of `config`."""
-    if (condition == 'smp' and not config.smp or condition == 'fixture' and config.fixture not in FIXTURES.values() or
+    if (condition == 'smp' and not config.smp or condition == 'smp2' and config.smp != 2 or
+            condition == 'fixture' and config.fixture not in FIXTURES.values() or
             condition in FAULTS and config.fault != condition):
         return False
     return owner == ALWAYS or bool(config.switches[owner])
@@ -638,6 +643,18 @@ class Rules(unittest.TestCase):
         self.assertEqual(check(image_of(smp), smp), [])
         quiet = config_of_words(['release', '+smp'])
         self.assertTrue(check(image_of(quiet, extra=['HV:SMP:CPU=']), quiet))
+
+    def test_stop_lines_of_several_vcpus_follow_the_run_loop_only(self):
+        lines = [text for text, owner, condition in FAMILIES if condition == 'smp2']
+        self.assertTrue(lines)
+        for words in (['release', '+smp2'], ['bench', '+smp2'], ['debug', '+smp2'], ['release', 'smp-fixture']):
+            config = config_of_words(words)
+            for text in lines:      # a stop line is never gated, so each is there with every component off
+                self.assertEqual(check(image_of(config, without=[text]), config), [f'{text!r} (always) is missing'], words)
+        for words in (['release'], ['debug'], ['release', '+smp'], ['debug', '+smp']):
+            config = config_of_words(words)
+            for text in lines:
+                self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
 
     def test_names_and_lines(self):
         line = lambda *words: config_of_words(words).cfg_line()

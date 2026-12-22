@@ -39,6 +39,9 @@ typedef struct StockBoardSmp {
                                                    * One entry per target: every processor's local
                                                    * APIC has the first one's mode and base */
     StockKickOps ops;                             /**< ready and send of that message */
+    uint64_t apic_base;                           /**< MSR 1Bh of the first processor, for
+                                                   * stock_board_join_apic(). Written before any
+                                                   * other processor is released */
     StockVcpuWaitBoard wait;                      /**< written inside the board lock */
     StockNptWorld world;
     volatile uint32_t editor;                     /**< world.editor */
@@ -98,6 +101,27 @@ static inline void stock_board_join_vmcb(UINT8 *vmcb, const UINT8 *first)
 {
     for (unsigned i=0;i<Es;++i) ((volatile UINT8 *)vmcb)[i]=first[i];
     FIELD(UINT8,TlbControl)=StockTlbAll; /* the processor may hold translations of its probe under this ASID */
+}
+
+/** The bits of MSR 1Bh that say how a processor's local APIC is reached: AE
+ * (bit 11), EXTD (bit 10, x2APIC mode) and the base address (bits 51:12). Not
+ * BSC (bit 8), which only the boot core has set. AMD APM vol. 2 (24593 Rev.
+ * 3.46) §16.3.1 Figure 16-2, physical p. 1124. */
+#define STOCK_BOARD_APIC_ROW UINT64_C(0x000ffffffffffc00)
+
+/** Whether the calling processor's local APIC is reached as the first one's.
+ * The tables hold one NMI message per target (StockBoardSmp.ipi), written for
+ * the first processor's mode and register page, and every processor sends with
+ * it. In x2APIC mode the register page is disabled, and outside it the MSR form
+ * is #GP (APM vol. 2 §16.11, physical p. 1151). A processor can differ: it
+ * arrives as the firmware left it, since INIT changes neither the base address
+ * (physical p. 1124) nor AE and EXTD (§16.10, physical p. 1151).
+ * @param first MSR 1Bh of the first processor.
+ * @param own   MSR 1Bh of the calling processor.
+ * @return NULL, or the board stop "APIC MODE ROW". Pure. */
+static inline const char *stock_board_join_apic(uint64_t first, uint64_t own)
+{
+    return (first^own)&STOCK_BOARD_APIC_ROW ? "APIC MODE ROW" : NULL;
 }
 
 /** Enter vCPU k into the tables.

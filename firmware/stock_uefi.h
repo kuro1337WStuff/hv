@@ -807,7 +807,11 @@ static void stock_board_print_holder(const StockBoard *board)
 
 /** The end of the run of one processor of a board with several vCPUs, after
  * the stop is claimed and the lock given up. The stopping processor posts STOP
- * to every other vCPU and kicks it. Returns on the first processor only, whose
+ * to every other vCPU and kicks it; the first one does so too, because the
+ * stopping one may be unable to send. A processor that stops before its first
+ * wait reports its arrival here, so that a first processor still waiting for
+ * it (stock_smp_join_wait) goes on and finds the stop.
+ * Returns on the first processor only, whose
  * caller prints the one stop line: it waits for the others to park and names
  * the silent ones with their fail-stop marks. Every other processor parks here
  * for good, with GIF = 0. If the first processor does not take the stop within
@@ -821,7 +825,8 @@ static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v,
      * NMI outside the windows is a late kick and is dropped (stock_kick.h). */
     (void)_InterlockedExchange(&StockNmiBoardStop,1);
     if (!v->index && !stock_board_stop_take_line(&board->stop)) StockApPark(); /* the line is out already */
-    if (stopper)
+    if (v->index) stock_smp_arrived(cpu->slot);
+    if (stopper || !v->index)
         for (uint32_t k=0;k<smp->count;++k)
             if (k!=v->index) (void)stock_board_kick(board,cpu,k,STOCK_REQ_STOP);
     if (v->index) {
@@ -881,7 +886,15 @@ static const char *stock_board_wait_lock(void *ctx)
     STOCK_BOARD_UNLOCK(c->board);
     return c->board->stop.reason;
 }
-static void stock_board_wait_unlock(void *ctx) { const StockExitCtx *c=ctx; STOCK_BOARD_UNLOCK(c->board); }
+/* The first release of a processor other than the first one is its arrival
+ * (stock_smp_arrived): it is inside its first wait, its run state is published
+ * and it needs nothing more from the processor that waits for it. */
+static void stock_board_wait_unlock(void *ctx)
+{
+    const StockExitCtx *c=ctx;
+    if (c->vcpu->index && !stock_smp.cpu[c->cpu->slot].arrived) stock_smp_arrived(c->cpu->slot);
+    STOCK_BOARD_UNLOCK(c->board);
+}
 static const char *stock_board_wait_sleep(void *ctx)
 {
     const StockExitCtx *c=ctx;
@@ -1261,8 +1274,114 @@ static StockCpu stock_bsp;
  * hands on. */
 static StockVcpu stock_vcpu0;
 
+#if HV_STOCK_SMP < 2
 /** The router record of that vCPU: the board has one. */
 static StockSmpIpiVcpu stock_message0;
+#else
+/** What the processors of the board share, and the router records of its
+ * vCPUs. Static storage: no EFI call can allocate any more. */
+static StockBoardSmp stock_board_smp;
+
+static int stock_board_bindable(void *ctx, uint32_t slot) { (void)ctx; return stock_smp_bindable(slot); }
+
+/** Build the board with one vCPU for every processor that can run one: the
+ * first processor's `v`, and one waiting for STARTUP for each bindable slot
+ * (stock_smp_bindable). Nothing is released here. With one vCPU the board has
+ * no tables (StockBoard.smp stays NULL) and runs as without this step.
+ * A processor's APIC ID is the roster's, never its slot or vCPU number: local
+ * APIC IDs "must be unique, and need not be consecutive" (Intel MultiProcessor
+ * Specification 1.4 §3.6.6, physical p. 33).
+ * @param v  vCPU 0, cold, its VMCB complete: the others copy its control area.
+ * The other parameters are those of stock_board_cold().
+ * @return NULL, or the refusal of stock_board_join_number(),
+ *         stock_board_cold() or stock_vcpu_ready(). */
+static const char *stock_board_build(StockBoard *board, StockCpu *cpu, StockVcpu *v, StockArena *arena,
+                                     UINT32 features, UINT32 vector5)
+{
+    StockBoardSmp *smp=&stock_board_smp;
+    const char *stop=stock_board_join_number(smp,stock_smp.cpus,stock_board_bindable,NULL);
+    if (stop) return stop;
+    const uint32_t n=smp->count;
+    if (n>1) {
+        smp->apic_base=__readmsr(STOCK_SMP_APIC_BASE_MSR);
+        volatile UINT32 *mmio=smp->apic_base&0x400u ? NULL : (volatile UINT32 *)(UINTN)(smp->apic_base&0x000ffffffffff000ull);
+        stock_board_join_vcpu(smp,0,v,cpu,stock_smp.cpu[0].apic_id,mmio,stock_board_lock_clock);
+        for (uint32_t k=1;k<n;++k) {
+            const UINTN slot=smp->slot_of[k];
+            UINT8 *vmcb=stock_smp_page(slot,StockSmpVmcb);
+            StockCpu *runs=stock_smp_bind_cpu(slot);
+            StockVcpu *other=stock_smp_vcpu(slot);
+            stock_board_join_vmcb(vmcb,v->vmcb);
+            stock_vcpu_cold_waiting(other,vmcb,(UINT64 *)stock_smp_page(slot,StockSmpFrame),runs->banks,k);
+            stock_board_join_vcpu(smp,k,other,runs,stock_smp.cpu[slot].apic_id,mmio,stock_board_lock_clock);
+        }
+    }
+    stop=stock_board_cold(board,arena,features,vector5,n,smp->record,&cpu->clock);
+    for (uint32_t k=0;!stop && k<n;++k) stop=stock_vcpu_ready(board,k ? smp->vcpu[k] : v);
+    if (!stop && n>1) board->smp=smp;
+    return stop;
+}
+
+/** Build the board, hand every bindable processor to its loop and wait until
+ * each is in its first wait. Call on the first processor, GIF = 0, after
+ * stock_smp_start() returned NULL.
+ *
+ * Every bindable processor is released on every path, because one that is not
+ * polls for the rest of the boot (stock_smp.h). When the board could not be
+ * built the stop is recorded first, and a released processor parks on it
+ * without reading anything else. The wait holds no board lock: a released
+ * processor takes that lock on its way into the wait where it reports. A
+ * processor that did not arrive is named by the line of
+ * stock_board_print_no_answer(); with the stop "REFERENCE CLOCK" that is the
+ * one the wait had come to when the clock stood still.
+ * @return NULL: run vCPU 0. Else the reason of the stop, which is complete
+ *         here: the others are parked or named, and no guest was entered. */
+static const char *stock_board_join(StockBoard *board, StockCpu *cpu, StockVcpu *v, StockArena *arena,
+                                    UINT32 features, UINT32 vector5)
+{
+    const char *stop=stock_board_build(board,cpu,v,arena,features,vector5);
+    if (stop) {
+        (void)stock_board_stop_claim(&board->stop,stop,0);
+        (void)_InterlockedExchange(&StockNmiBoardStop,1);
+    }
+    for (UINTN slot=1;slot<stock_smp.cpus;++slot) (void)stock_smp_join(slot);
+    if (stop || !board->smp) return stop;
+    UINTN silent=0;
+    stop=stock_smp_join_wait(&silent);
+    if (!stop) return NULL;
+    const int stopper=stock_board_stop_claim(&board->stop,stop,0);
+    if (stopper) {
+        uint32_t k=1;
+        while (board->smp->slot_of[k]!=silent) ++k; /* only a numbered slot was released */
+        stock_board_print_no_answer(board,k);
+    } else stop=board->stop.reason;
+    stock_board_stop_end(board,cpu,v,stopper);
+    return stop;
+}
+
+/** The run loop of a released processor (contract: stock_smp.h). A board that
+ * was not built has no tables and parks it; one that is stopped already parks
+ * it through stock_board_stop_end(), with its arrival and its parked mark. A
+ * processor whose local APIC is not reached as
+ * the first one's is the stop "APIC MODE ROW": the kick messages of the tables
+ * have the wrong form for it, so it sends none, its own stop's included. */
+__declspec(noreturn) void StockSmpRunAp(UINTN slot)
+{
+    StockBoard *board=&stock_board;
+    const StockBoardSmp *smp=board->smp;
+    if (!smp) StockApPark();
+    uint32_t k=1;
+    while (smp->slot_of[k]!=slot) ++k; /* every slot released on a running board has a number */
+    StockCpu *cpu=smp->cpu[k];
+    StockVcpu *v=smp->vcpu[k];
+    const char *stop=stock_board_join_apic(smp->apic_base,__readmsr(STOCK_SMP_APIC_BASE_MSR));
+    if (stop) {
+        cpu->kick_blocked=1;
+        stock_board_stop_end(board,cpu,v,stock_board_stop_claim(&board->stop,stop,k));
+    } else (void)stock_run_vcpu(board,cpu,v);
+    StockApPark();
+}
+#endif
 
 /** Post-ExitBootServices L1 entry. Both reservations were admitted against
  * the outer final memory map. Consume fresh private split flash, cleared
@@ -1334,11 +1453,23 @@ static const char *run_standalone_l2(void *reservation)
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(v->vmcb,arena); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
+#if HV_STOCK_SMP >= 2
+    if (!reason) reason=stock_board_join(board,cpu,v,arena,features,vector5);
+#else
     if (!reason) reason=stock_board_cold(board,arena,features,vector5,1,&stock_message0,&cpu->clock);
     if (!reason) reason=stock_vcpu_ready(board,v);
+#endif
     if (!reason) reason=stock_run_vcpu(board,cpu,v);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
+    /* HOOK: VM_CR as it was; empty unless HV_STOCK_SMP = 2. Before STGI, which
+     * releases a held INIT: what that INIT does is R_INIT's to decide (AMD APM
+     * vol. 2, 24593 Rev. 3.46, Table 15-12, physical p. 1021; §15.30.1,
+     * physical p. 1070). EFER comes last: with EFER.SVME clear, STGI is #UD on
+     * a processor that has neither SKINIT nor SVM-Lock (vol. 2 §15.4, physical
+     * p. 984; §15.31, physical p. 1073; vol. 3, 24594 Rev. 3.39, STGI, physical
+     * p. 1809). */
+    stock_smp_leave();
     __svm_stgi(); __writemsr(MSR_EFER,efer);
     STOCK_XPROF_STOP(&v->xprof); /* serial HV:XPROF table of the whole run */
 #if HV_STOCK_SMP >= 2

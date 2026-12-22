@@ -136,6 +136,23 @@ static int ap_vmcb(void)
     return 0;
 }
 
+/* A processor joins only when its local APIC has the first one's mode and
+ * base; that it is not the boot core is no difference. */
+static int apic_row(void)
+{
+    static const uint64_t first[2]={0xfee00900u,0xfee00d00u}; /* xAPIC and x2APIC mode, BSC set */
+    static const uint64_t differs[4]={0x400,0x800,0x1000,UINT64_C(1)<<51}; /* mode, enable, both ends of the base */
+    for (unsigned i=0;i<2;++i) {
+        const uint64_t own=first[i]&~UINT64_C(0x100);
+        CHECK(!stock_board_join_apic(first[i],first[i]) && !stock_board_join_apic(first[i],own));
+        for (unsigned d=0;d<4;++d) {
+            const char *stop=stock_board_join_apic(first[i],own^differs[d]);
+            CHECK(stop && !strcmp(stop,"APIC MODE ROW"));
+        }
+    }
+    return 0;
+}
+
 static unsigned clock_reads;
 static uint64_t hold_ticks;
 /* The other processor's hold: `hold_ticks` pass after the waiter's first
@@ -179,10 +196,11 @@ static int lock_bound(void)
 int main(void)
 {
     CHECK(!numbering());
+    CHECK(!apic_row());
     CHECK(!tables());
     CHECK(!ap_vmcb());
     CHECK(!lock_bound());
-    printf("stock board join: PASS (numbering without gaps, 254 and no more, tables of two vCPUs, a number beyond the count refused, the second vCPU's VMCB through the gates, another nested root refused; %u KiB of tables)\n",
+    printf("stock board join: PASS (numbering without gaps, 254 and no more, another APIC mode or base refused, tables of two vCPUs, a number beyond the count refused, the second vCPU's VMCB through the gates, another nested root refused; %u KiB of tables)\n",
            (unsigned)(sizeof smp/1024));
     return 0;
 }

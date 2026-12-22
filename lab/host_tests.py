@@ -77,6 +77,8 @@ NOT_RUN = {
     'stock_board_join_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'stock_board_stop_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'stock_run_loop_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
+    'stock_run_join_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
+    'stock_run_launch_test.c': 'needs the EDK II headers under build/tools, build/w01, build/w01_pin.h and a built stock_pei_pins.h',
     'stock_run_smp_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'stock_smp_join_test.c': 'needs the EDK II headers under build/tools',
     'stock_vcpu_cold_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
