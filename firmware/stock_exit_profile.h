@@ -24,10 +24,12 @@
  *
  * Several vCPUs. Each has a timeline of its own, on its processor's TSC; no
  * sample of one processor is ever subtracted from another's. The board lock
- * is held while a timeline is updated or read. Time from a #VMEXIT to the
- * lock take is lock_cycles, neither guest nor host, so per vCPU
- * host + guest + lock + serial equal its elapsed TSC. A window is the sum
- * over the vCPUs, and the wire and serial layout is 4 instead of 2.
+ * is held while a timeline is updated, and while the wire or a dump the guest
+ * asked for reads them; the stop dump reads them without it
+ * (stock_xprof_dump). Time from a #VMEXIT to the lock take is lock_cycles,
+ * neither guest nor host, so per vCPU host + guest + lock + serial equal its
+ * elapsed TSC. A window is the sum over the vCPUs, and the wire and serial
+ * layout is 4 instead of 2.
  *
  * Compile with HV_WITH_EXIT_PROFILE=0 to remove the table, the hooks and the
  * wire handler (slot 33 then stays REJECTED). Layout 2 is unchanged.
@@ -60,8 +62,6 @@
 #define STOCK_XPROF_CELLS      (STOCK_XPROF_KINDS + 2u)
 #define STOCK_XPROF_REQ_NOTE   1u
 #define STOCK_XPROF_REQ_DUMP   2u
-/** MARK value of the dump printed when the run loop stops. */
-#define STOCK_XPROF_MARK_STOP  0x53544f50ull /* "STOP" */
 
 typedef struct { UINT64 count, cycles; } StockXprofCell;
 
@@ -108,6 +108,10 @@ typedef struct {
     StockXprofRow row[STOCK_XPROF_KINDS + 1u];
     UINT64 meta[STOCK_XPROF_META_SMP_COUNT];
     UINT64 dump_mark, note_mark, note_value;
+    /** While fewer than two timelines are registered: the first one that
+     * entered a guest, and whether another one has been reported. */
+    const StockXprofTimeline *lone;
+    UINT8 unregistered;
 } StockXprofLatch;
 
 /** Map an EXITCODE to its table index. Total function: any 64-bit input
@@ -481,6 +485,8 @@ static inline int stock_xprof_wire_op(StockXprofLatch *p, UINT64 data, UINT64 rd
         return 1;
     }
     if (data == STOCK_XPROF_OP_DUMP) {
+        /* the stop dump's mark selects its form (stock_xprof_dump) */
+        if (layout == STOCK_XPROF_LAYOUT_SMP && rdx == STOCK_XPROF_MARK_STOP) return 0;
         p->dump_mark = rdx;
         p->serial_request |= STOCK_XPROF_REQ_DUMP;
         *reply = stock_xprof_tagged_as(layout, STOCK_XPROF_ST_OK, 0);
@@ -507,12 +513,23 @@ static inline int stock_xprof_wire_op(StockXprofLatch *p, UINT64 data, UINT64 rd
  *   HV:XPROF:K=:N=:C=                               keys ascending, F0000000h = aborted entries
  *   HV:XPROF:OVF:N=:C=:LAST=
  *   HV:XPROF:FAST:N=:C=
- *   HV:XPROF:VCPU:ID=:EXITS=:HOST=:GUEST=:LOCK=:TSC=:BACK=   VCPUS lines, ID 0 upwards
+ *   HV:XPROF:VCPU:ID=:EXITS=:HOST=:GUEST=:LOCK=:TSC=:BACK=   stop dump only: VCPUS lines, ID 0 upwards
  *   HV:XPROF:END:ROWS=                              the K lines
- * TSC and REF are those of the vCPU that prints (@p self). SUM counts the K
- * rows but the aborted one, plus OVF. HOST + GUEST + LOCK + SERIAL + the
- * FAST cycles equal ELAPSED unless BACK is nonzero. The caller holds the
- * board lock, or the board has stopped and no other vCPU's timeline changes.
+ * The BEGIN line's MARK says which form follows. STOCK_XPROF_MARK_STOP
+ * (0000000053544F50) is the stop dump, with the VCPU lines; any other MARK
+ * is a dump the guest asked for, with none (a guest cannot name the stop's
+ * MARK on such a board). That dump is printed inside one hold of the board
+ * lock, so its length is bounded by the rows and not by the vCPU count; the
+ * guest reads the vCPU rows through READ with STOCK_XPROF_ROW_VCPU.
+ * TSC and REF are those of the vCPU that prints (@p self), for a dump the
+ * guest asked for the next to enter a guest: the requester, unless its next
+ * pass waits. SUM counts the K rows but the aborted one, plus OVF. HOST +
+ * GUEST + LOCK + SERIAL + the FAST cycles equal ELAPSED unless BACK is
+ * nonzero.
+ *
+ * A dump the guest asked for is printed with the board lock held. The stop
+ * dump is printed without it: a processor that did not stop may still change
+ * its timeline, and the numbers of such a dump then need not agree.
  *
  * TSC / REF is a tick rate where @p self's part ends at the latest clock
  * sample, as in a dump the guest asked for. It is not one in the stop dump
@@ -554,7 +571,7 @@ static inline void stock_xprof_dump(const StockXprofSet *s, StockXprofTimeline *
     text("HV:XPROF:FAST:N="); hex(meta[STOCK_XPROF_META_FAST_COUNT]);
     text(":C="); hex(meta[STOCK_XPROF_META_FAST_CYCLES]);
     text("\r\n");
-    for (unsigned v = 0; s->count > 1u && v < s->count; ++v) {
+    for (unsigned v = 0; mark == STOCK_XPROF_MARK_STOP && s->count > 1u && v < s->count; ++v) {
         UINT64 field[STOCK_XPROF_VCPU_FIELDS];
         stock_xprof_vcpu_row(s->timeline[v], 0, 0, field);
         text("HV:XPROF:VCPU:ID="); hex(v);
@@ -596,6 +613,19 @@ static inline void stock_xprof_board(StockXprofTimeline *const *timeline, unsign
     stock_xprof_latch.board.count = count;
 }
 
+/** Call for a timeline that has not entered a guest yet. Without a table the
+ * board is taken to have one vCPU, and every window would silently hold the
+ * asker's alone. @return nonzero, once per run: @p t is a second timeline and
+ * fewer than two are registered. */
+static inline int stock_xprof_unregistered(StockXprofLatch *p, const StockXprofTimeline *t)
+{
+    if (p->board.count > 1u) return 0;
+    if (!p->lone) p->lone = t;
+    if (p->lone == t || p->unregistered) return 0;
+    p->unregistered = 1;
+    return 1;
+}
+
 /** Hook target of stock_wire_dispatch for slot 33; see stock_xprof_wire_op. */
 static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 total_exits, UINT64 *reply,
                                    StockXprofTimeline *t)
@@ -611,8 +641,14 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
  * running vCPU's (evaluated more than once). ENTER goes directly before
  * stock_switch_enter(), with the board lock held where there is one (its
  * serial output reads every timeline); EXIT beside ++stock_wire_stats.exits,
- * STOP after the loop returned and host state is restored. */
+ * STOP after the loop returned and host state is restored.
+ *
+ * A loop that runs a second vCPU without STOCK_XPROF_BOARD gets the line
+ * HV:XPROF:NOBOARD at that vCPU's first entry. It is no record of a table, so
+ * the result tools refuse the log. */
 #define STOCK_XPROF_ENTER(timeline,run) do { \
+        if (!(timeline)->started && stock_xprof_unregistered(&stock_xprof_latch, (timeline))) \
+            stock_uart("HV:XPROF:NOBOARD\r\n"); \
         stock_xprof_enter((timeline), __rdtsc(), &(run)->last_clock); \
         if (stock_xprof_latch.serial_request) { \
             stock_xprof_serial(&stock_xprof_latch, stock_wire_stats.exits, stock_uart, stock_uart_hex, (timeline)); \

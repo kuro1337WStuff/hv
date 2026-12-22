@@ -124,6 +124,7 @@ FAMILIES = (
     ('HV:XPROF:OVF:N=', 'profile', None),
     ('HV:XPROF:NOTE:M=', 'profile', None),
     ('HV:XPROF:VCPU:ID=', 'profile', None),
+    ('HV:XPROF:NOBOARD', 'profile', None),
     ('HV:XPROF:END:ROWS=', 'profile', None),
 )
 # C strings printed after a separate prefix, stop reasons and screen rows.
