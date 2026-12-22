@@ -997,6 +997,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
          * L1 (Table 15-10, p. 1015), and #VMEXIT reloads the saved state
          * (p. 991) for CLI to clear. STI's delay of one instruction (vol. 3
          * p. 1807) is over long before VMRUN. */
+        const StockFexitPlace entry_place={FIELD(UINT64,Rip),*stock_cpu_gpr(vmcb,frame,4)};
         _enable();
 #endif
         StockEntryResult entered=stock_switch_enter(vmcb,board->arena,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
@@ -1016,7 +1017,8 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
 #if HV_FORCED_EXIT
         /* before stock_event_exited() forgets what this entry injected */
         if (v->run.exitcode==0x60)
-            stock_fexit_same_rip(&cpu->fexit,v->events.submitted,v->events.submitted_rip,FIELD(UINT64,0x88),v->run.rip);
+            stock_fexit_same_rip(&cpu->fexit,v->events.submitted,entry_place,FIELD(UINT64,0x88),
+                (StockFexitPlace){v->run.rip,*stock_cpu_gpr(vmcb,frame,4)});
 #endif
         /* The xAPIC model takes over from the processor: TPR from V_TPR,
          * and an offered vector the guest took. An interrupted IDT delivery

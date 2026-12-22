@@ -192,6 +192,9 @@ typedef struct {
     uint64_t rip;   /**< guest RIP of the entry and of the exit */
 } StockFexitSameRip;
 
+/** Where a guest stands: at an entry, or at the exit that ended it. */
+typedef struct { uint64_t rip, rsp; } StockFexitPlace;
+
 /** State of the forced exit on one processor. Cold: all zero, then `ops`. */
 typedef struct {
     const StockFexitOps *ops;
@@ -315,8 +318,10 @@ static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexi
 }
 
 /** An INTR exit of an entry that injected `event` (EVENTINJ, 0 = none): count
- * it if the guest is still at the RIP the event was injected at and
- * EXITINTINFO names no interrupted delivery. This is an observation and not a
+ * it if the guest is still at the RIP and RSP the event was injected at and
+ * EXITINTINFO names no interrupted delivery. The delivery pushes a frame, so
+ * a guest inside the handler has another RSP, also when the event came at the
+ * handler's own first instruction. This is an observation and not a
  * loss. The processor takes an injected event before the first guest
  * instruction and records it in EXITINTINFO while it is being delivered (APM
  * vol. 2 §15.20, physical p. 1016); V = 0 stands for a delivery that succeeded
@@ -324,15 +329,16 @@ static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexi
  * the same. An outer hypervisor that dropped the event would look the same
  * too, and no field tells the two apart, so nothing is stopped or injected
  * again here.
- * @param entry_rip   guest RIP the event was injected at.
+ * @param entry       where the event was injected.
  * @param exitintinfo EXITINTINFO of this exit; bit 31 is V.
- * @param rip         guest RIP of this exit. */
-static inline void stock_fexit_same_rip(StockFexit *s, uint64_t event, uint64_t entry_rip, uint64_t exitintinfo, uint64_t rip)
+ * @param now         where the guest is at this exit. */
+static inline void stock_fexit_same_rip(StockFexit *s, uint64_t event, StockFexitPlace entry, uint64_t exitintinfo,
+                                        StockFexitPlace now)
 {
-    if (!event || rip != entry_rip || (exitintinfo & UINT64_C(0x80000000))) return;
+    if (!event || now.rip != entry.rip || now.rsp != entry.rsp || (exitintinfo & UINT64_C(0x80000000))) return;
     if (s->samerip < StockFexitRecords) {
         s->same[s->samerip].event = event;
-        s->same[s->samerip].rip = rip;
+        s->same[s->samerip].rip = now.rip;
     }
     ++s->samerip;
 }

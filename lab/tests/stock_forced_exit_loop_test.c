@@ -332,12 +332,15 @@ static void dropped(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harne
 /* The handler changed RCX and returned to the RIP it came from. */
 static void handler_returned(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; frame[1]=0x5000; harness_apic.spurious=1; }
 static void in_handler(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=0x5000; harness_apic.spurious=1; }
+/* The event came at its handler's first instruction: that RIP again, with the
+ * new frame of five quadwords on the stack. */
+static void at_handler_start(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,4)-=0x28; harness_apic.spurious=1; }
 static int check_same_rip(void)
 {
     static const struct { UINT64 exitcode; void (*prepare)(UINT8 *, UINT64 *); unsigned counted; } rows[]={
         {0x60,dropped,1}, {0x60,handler_returned,1}, /* counted alike: L1 cannot tell them apart */
-        {0x60,in_handler,0}, {0x60,cut,0}, {0x81,0,0} };
-    for (unsigned i=0;i<5;++i) {
+        {0x60,in_handler,0}, {0x60,at_handler_start,0}, {0x60,cut,0}, {0x81,0,0} };
+    for (unsigned i=0;i<6;++i) {
         /* VMMCALL raises an event into the guest at its RIP */
         const HarnessExit script[]={ {0x81,0,0,3,0}, {rows[i].exitcode,0,0,3,rows[i].prepare}, {0x60,0,0,0,spurious} };
         CHECK(!cold());
@@ -351,7 +354,7 @@ static int check_same_rip(void)
         CHECK(cpu.fexit.same[0].event==entry[1].eventinj && cpu.fexit.same[0].rip==rip);
         CHECK((vcpu.run.rcx==0x5000)==(rows[i].prepare==handler_returned));
     }
-    for (unsigned i=2;i<5;++i) {
+    for (unsigned i=2;i<6;++i) {
         const HarnessExit script[]={ {0x81,0,0,3,0}, {rows[i].exitcode,0,0,3,rows[i].prepare} };
         CHECK(!cold());
         run(script,2);
