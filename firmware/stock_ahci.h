@@ -8,7 +8,16 @@
 #define HV_STOCK_AHCI_H
 #include "q35_low_ram.h"
 #include "q35_pci_windows.h"
-typedef BOOLEAN (*StockDiskRw)(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf);
+/** Result of one transfer of the backing block callback. StockDiskError: the
+ * transfer ended and failed, and the buffer is the caller's again.
+ * StockDiskOk: it completed. StockDiskLost: its end was not seen, the backend
+ * still owns the buffer and may read or write it at any later time, and the
+ * run is about to end. Lost is nonzero: compare with StockDiskOk, never test
+ * the result by truth value. */
+typedef enum { StockDiskError=0, StockDiskOk=1, StockDiskLost=2 } StockDiskResult;
+/** The board's block device: @p sectors 512-byte sectors at @p lba, to or
+ * from @p buf. */
+typedef StockDiskResult (*StockDiskRw)(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf);
 typedef struct {
     uint32_t ghc, is;
     uint32_t pxclb, pxclbu, pxfb, pxfbu;
@@ -17,6 +26,12 @@ typedef struct {
 } AhciState;
 #define AHCI_BOUNCE_BYTES 65536u
 __declspec(align(4096)) static uint8_t ahci_bounce[AHCI_BOUNCE_BYTES];
+/** Set when the callback returned StockDiskLost: the backend still owns
+ * ahci_bounce. While it is set nothing writes the buffer: ahci_data_xfer and
+ * ahci_identify, its only two writers, refuse at entry, so later command
+ * slots of the same PxCI write fail without touching it. Never cleared. Not
+ * in AhciState, which an HBA reset zeroes. */
+static BOOLEAN ahci_bounce_owned;
 static inline void ahci_zero8(void *p, UINTN n) { volatile uint8_t *v=(volatile uint8_t *)p; for (UINTN i=0;i<n;++i) v[i]=0; }
 static inline void ahci_copy8(void *d, const void *s, UINTN n) { uint8_t *dd=(uint8_t *)d; const uint8_t *ss=(const uint8_t *)s; for (UINTN i=0;i<n;++i) dd[i]=ss[i]; }
 static void ahci_ata_str(uint16_t *dst, unsigned words, const char *s)
@@ -68,12 +83,14 @@ static BOOLEAN ahci_guest_io(Q35LowRam *ram, const AhciSeg *segs, uint32_t nsegs
 }
 static BOOLEAN ahci_data_xfer(StockDiskRw rw, Q35LowRam *ram, BOOLEAN write, const AhciSeg *segs, uint32_t nsegs, uint64_t lba, uint32_t sectors)
 {
-    if (!rw || !sectors) return FALSE;
+    if (!rw || !sectors || ahci_bounce_owned) return FALSE;
     uint64_t total=(uint64_t)sectors*512ull, done=0;
     while (done<total) {
         uint32_t chunk=(uint32_t)((total-done)>AHCI_BOUNCE_BYTES?AHCI_BOUNCE_BYTES:(total-done));
         if (write) { if (!ahci_guest_io(ram,segs,nsegs,done,ahci_bounce,chunk,0)) return FALSE; }
-        if (!rw(write,lba+done/512,chunk/512,ahci_bounce)) return FALSE;
+        const StockDiskResult result=rw(write,lba+done/512,chunk/512,ahci_bounce);
+        if (result==StockDiskLost) ahci_bounce_owned=TRUE;
+        if (result!=StockDiskOk) return FALSE;
         if (!write) { if (!ahci_guest_io(ram,segs,nsegs,done,ahci_bounce,chunk,1)) return FALSE; }
         done+=chunk;
     }
@@ -81,6 +98,7 @@ static BOOLEAN ahci_data_xfer(StockDiskRw rw, Q35LowRam *ram, BOOLEAN write, con
 }
 static BOOLEAN ahci_identify(Q35LowRam *ram, const AhciSeg *segs, uint32_t nsegs, uint64_t sectors)
 {
+    if (ahci_bounce_owned) return FALSE;
     ahci_zero8(ahci_bounce,512);
     uint16_t *id=(uint16_t *)ahci_bounce;
     id[0]=0x0040; id[1]=16383; id[3]=16; id[6]=63;
