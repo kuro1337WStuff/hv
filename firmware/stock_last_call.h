@@ -26,12 +26,27 @@ typedef struct {
     UINT64 va, wgpa;
 } StockMmioLast;
 
+/** The last fw_cfg string transfer of one vCPU (stock_fw_cfg_ins.h). The
+ * `HV:IOFAIL` stop line prints the three members (stock_uefi.h). */
+typedef struct {
+    /** Where the last call refused: 1 preconditions or form, 2 next RIP,
+     * 3 guest walk, 4 the guest page is not one it may access, 5 the board
+     * refused the byte; 0 after a byte was moved. */
+    unsigned stage;
+    /** Guest-physical address the last element resolved to. */
+    UINT64 gpa;
+    /** EXITINFO1 the last REP OUTSB call compared with. */
+    UINT64 expected;
+} StockFwCfgLast;
+
 /** The last stock_port_exit() call of one vCPU (stock_port_exit.h). The
  * `HV:IOFAIL` stop line of the same exit prints it (stock_uefi.h). */
 typedef struct {
     /** Name of the most recent refusal (static string), NULL after a
      * serviced access. */
     const char *refusal;
+    /** The fw_cfg string transfers this port owner hands on. */
+    StockFwCfgLast fw_cfg;
 } StockPortLast;
 
 #endif

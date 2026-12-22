@@ -27,17 +27,17 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[1
     last->refusal=stock_ioio_decode(FIELD(UINT64,Info1),&io);
     /* A string form refused before the fw_cfg handlers run reports their
      * stage 1 (EXITINFO1 mismatch), not a stale stage from an earlier exit. */
-    if (last->refusal) { if (FIELD(UINT64,Info1)&0xc) stock_fw_cfg_refuse_stage=1; return FALSE; }
+    if (last->refusal) { if (FIELD(UINT64,Info1)&0xc) last->fw_cfg.stage=1; return FALSE; }
     if (io.string) {
         /* The fw_cfg handlers compare the whole EXITINFO1 again; this names
          * the form they would refuse. */
         last->refusal="IOIO STRING FORM";
         if (!io.rep || io.bytes!=1 || io.address_bytes!=8 || io.port!=0x511 || io.segment!=(io.in?0:3)) {
-            stock_fw_cfg_refuse_stage=1;
+            last->fw_cfg.stage=1;
             return FALSE;
         }
         last->refusal="IOIO FW_CFG STREAM";
-        if ((io.in ? stock_fw_cfg_rep_insb(vmcb,board,frame) : stock_fw_cfg_rep_outsb(vmcb,board,frame))==StockInsRefused)
+        if ((io.in ? stock_fw_cfg_rep_insb(vmcb,board,frame,&last->fw_cfg) : stock_fw_cfg_rep_outsb(vmcb,board,frame,&last->fw_cfg))==StockInsRefused)
             return FALSE;
         last->refusal=0;
         return TRUE;

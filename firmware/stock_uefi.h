@@ -236,15 +236,15 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
     stock_uart("HV:IOFAIL="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rax)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2));
     stock_uart(":RCX="); stock_uart_hex(frame[1]); stock_uart(":RDX="); stock_uart_hex(frame[2]);
-    stock_uart(":RDI="); stock_uart_hex(frame[5]); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":ST="); stock_uart_hex(stock_fw_cfg_refuse_stage);
+    stock_uart(":RDI="); stock_uart_hex(frame[5]); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":ST="); stock_uart_hex(c->vcpu->port.fw_cfg.stage);
     stock_uart(":I1="); stock_uart_hex(FIELD(UINT64,Info1));
-    stock_uart(":E="); stock_uart_hex(stock_fw_cfg_expected);
+    stock_uart(":E="); stock_uart_hex(c->vcpu->port.fw_cfg.expected);
     stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode));
     stock_uart(":NCR="); stock_uart_hex(FIELD(UINT64,NestedCr3));
     stock_uart(":IT="); stock_uart_hex(board->item);
     stock_uart(":PLM="); stock_uart_hex(stock_plain_long_mode(vmcb)?1u:0u);
-    if (stock_fw_cfg_refuse_stage==4) {
-        UINT64 g=stock_fw_cfg_last_gpa, w=g&~0x1fffffull;
+    if (c->vcpu->port.fw_cfg.stage==4) {
+        UINT64 g=c->vcpu->port.fw_cfg.gpa, w=g&~0x1fffffull;
         UINT64 ti=stock_dxe_window_find(w);
         stock_uart(":G="); stock_uart_hex(g); stock_uart(":T="); stock_uart_hex(ti);
         stock_uart(":EX="); stock_uart_hex(stock_dxe_is_exec_any(g)?1u:0u);
@@ -630,8 +630,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * objects as before the split, and outliving a pass: the wire statistics
  * and session (stock_wire_stats, stock_wire_session), the exit profile
  * (stock_exit_profile), the exit trace (stock_probe_trace,
- * stock_trace_exit), the last-call and stage words of the fw_cfg
- * and page owners (stock_fw_cfg_*, stock_lazy_*) and
+ * stock_trace_exit), the last-call and stage words of the page
+ * owners (stock_lazy_*) and
  * the log throttles (stock_npf_resumes, hlt_log,
  * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)

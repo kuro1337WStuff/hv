@@ -649,16 +649,16 @@ int main(int argc, char **argv)
     FIELD(UINT64,Rip)=ip; FIELD(UINT64,Info2)=ip+2; FIELD(UINT64,Flags)=2;
     frame[1]=2; frame[2]=0x511; frame[5]=high+4095;
     CHECK(stock_pei_port(&board,0x510,2,0,&selector));
-    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsMore);
+    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame,&vport.fw_cfg)==StockInsMore);
     CHECK(*(UINT8 *)(UINTN)(model_pa+0x600fff)=='Q' && frame[1]==1 && frame[5]==high+4096 &&
           FIELD(UINT64,Rip)==ip && guest[1536]==0x600063 && guest[256]==0x401023 &&
           guest[512]==0x402023 && guest[1024]==0x403023);
-    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRefused && peifv_text[0x7000]==0x91 &&
+    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame,&vport.fw_cfg)==StockInsRefused && peifv_text[0x7000]==0x91 &&
           frame[1]==1 && frame[5]==high+4096 && FIELD(UINT64,Rip)==ip && guest[1537]==(first.gpa|3));
     guest[1537]=0x680003; guest[512]&=~2ull; /* parent denies guest writes */
-    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRefused && guest[1537]==0x680003);
+    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame,&vport.fw_cfg)==StockInsRefused && guest[1537]==0x680003);
     guest[512]|=2;
-    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRetired);
+    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame,&vport.fw_cfg)==StockInsRetired);
      CHECK(*(UINT8 *)(UINTN)(model_pa+0x680000)=='E' && frame[1]==0 && frame[5]==high+4097 &&
            FIELD(UINT64,Rip)==ip+2 && guest[1537]==0x680063);
      /* The pinned QemuRamfbDxe writes its 28-byte SetMode via REP OUTSB on
@@ -683,16 +683,16 @@ int main(int argc, char **argv)
      FIELD(UINT64,Info1)=ins_info;
      /* Zero count does not touch a noncanonical destination or consume 'M'. */
     FIELD(UINT64,Rip)=ip; frame[5]=1ull<<47;
-    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRetired && frame[5]==(1ull<<47));
+    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame,&vport.fw_cfg)==StockInsRetired && frame[5]==(1ull<<47));
     FIELD(UINT64,Rip)=ip; frame[1]=1;
-    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRefused && frame[1]==1);
+    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame,&vport.fw_cfg)==StockInsRefused && frame[1]==1);
     FIELD(UINT64,Flags)|=1u<<10; frame[5]=high+0x200000; guest[1025]=0x600083;
     FIELD(UINT64,Info1)^=4; /* scalar IN must not consume a REP element */
-    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRefused);
+    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame,&vport.fw_cfg)==StockInsRefused);
     FIELD(UINT64,Info1)^=4; FIELD(UINT64,Info2)=ip+16;
-    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRefused);
+    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame,&vport.fw_cfg)==StockInsRefused);
     FIELD(UINT64,Info2)=ip+2;
-    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame)==StockInsRetired &&
+    CHECK(stock_fw_cfg_rep_insb(vmcb,&board,frame,&vport.fw_cfg)==StockInsRetired &&
           frame[5]==high+0x1fffff && guest[1025]==0x6000e3 &&
           *(UINT8 *)(UINTN)(model_pa+0x600000)=='M');
     CHECK(!check_apic_exit(vmcb,&board,guest,high));
