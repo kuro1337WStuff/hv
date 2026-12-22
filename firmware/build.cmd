@@ -434,6 +434,14 @@ rem                   for its timer in three kinds of loop (HV_TSC_PROBE=1|2,
 rem                   stock_tsc_probe.h). With smp it also measures every
 rem                   processor's TSC against the first's. The negative must
 rem                   fail by name. Not with a fixture guest or a fault word.
+rem   fexit-events, fexit-events-negative
+rem                   a fixture image: the one vCPU starts in fexit_guest.asm,
+rem                   whose timer ticks meet injected events, single steps,
+rem                   interrupt shadows and a raised TPR (HV_FEXIT_EVENTS=1|2,
+rem                   fexit_fixture.h). Meant for +forced-exit; without it
+rem                   every part must fail with LOST. The negative must fail
+rem                   each part by its own name. A probe word: not with
+rem                   another one, a fixture guest, a fault word or smp.
 rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
 rem component: no preset turns it on. It combines with every other word.
 rem smp is per-processor bring-up (stock_smp.h, HV_STOCK_SMP=1), not an output
@@ -453,6 +461,7 @@ rem                                    name's defaults, in the order above
 rem   -event-fixture[-negative|-sti]   the fixture
 rem   -clock-fault | -disk-lost        the clock or the disk fault
 rem   -tsc-probe[-negative]            the TSC probe
+rem   -fexit-events[-negative]         the forced-exit guest, in its place
 rem   -smp1                            per-processor bring-up
 rem   -forced-exit                     the forced exit, last in the name
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
@@ -486,6 +495,8 @@ if defined FIXTURE_MODE goto :stock_fixture
 set "PROBE_MODE="
 if /i "%WORD%"=="tsc-probe" set "PROBE_MODE=1"
 if /i "%WORD%"=="tsc-probe-negative" set "PROBE_MODE=2"
+if /i "%WORD%"=="fexit-events" set "PROBE_MODE=1"
+if /i "%WORD%"=="fexit-events-negative" set "PROBE_MODE=2"
 if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
@@ -523,8 +534,17 @@ set "FAULT_NAME=clock"
 if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
 if defined STOCK_FAULT if defined STOCK_FIXTURE (echo The %FAULT_NAME% fault is not built with a fixture guest. & exit /b 1)
 if defined STOCK_FAULT if "%SW_smp%"=="1" (echo The %FAULT_NAME% fault is not built with per-processor bring-up. & exit /b 1)
-if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The TSC probe is not built with a fixture guest. & exit /b 1)
-if defined STOCK_PROBE if defined STOCK_FAULT (echo The TSC probe is not built with a fault word. & exit /b 1)
+set "PROBE_NAME=TSC probe"
+set "PROBE_DEFINE=HV_TSC_PROBE"
+set "PROBE_ASM=tsc_probe_guest"
+if defined STOCK_PROBE if /i "%STOCK_PROBE:~0,12%"=="fexit-events" (
+  set "PROBE_NAME=forced-exit guest"
+  set "PROBE_DEFINE=HV_FEXIT_EVENTS"
+  set "PROBE_ASM=fexit_guest"
+)
+if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The %PROBE_NAME% is not built with a fixture guest. & exit /b 1)
+if defined STOCK_PROBE if defined STOCK_FAULT (echo The %PROBE_NAME% is not built with a fault word. & exit /b 1)
+if "%PROBE_DEFINE%%SW_smp%"=="HV_FEXIT_EVENTS1" (echo The %PROBE_NAME% is not built with per-processor bring-up. & exit /b 1)
 set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"
 if "%STOCK_DEBUG%"=="0" set "OPT=/O2"
@@ -554,8 +574,8 @@ if "%STOCK_FAULT%"=="disk-lost" (
 )
 if defined STOCK_PROBE (
   set "STOCK_TAG=%STOCK_TAG%-%STOCK_PROBE%"
-  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_TSC_PROBE=%STOCK_PROBE_MODE%"
-  set "STOCK_EXTRA_ASM= tsc_probe_guest"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /D%PROBE_DEFINE%=%STOCK_PROBE_MODE%"
+  set "STOCK_EXTRA_ASM= %PROBE_ASM%"
 )
 if "%SW_smp%"=="1" (
   set "STOCK_TAG=%STOCK_TAG%-smp1"

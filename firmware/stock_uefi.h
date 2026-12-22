@@ -20,7 +20,7 @@
 #include "stock_pei_admit.h"
 #include "stock_pe_store.h"
 #include "stock_flash_noop.h"
-#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE
+#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
 #if HV_FAULT_CLOCK
@@ -58,6 +58,12 @@ static uint64_t stock_elapsed_ns(void *context)
 /* tsc_probe_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
 extern const UINT8 TscStart[], TscEnd[];
 extern const EventFixtureGate TscGates[], TscGatesEnd[];
+#endif
+#if HV_FEXIT_EVENTS
+#include "fexit_fixture.h" /* fexit-events images only */
+/* fexit_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
+extern const UINT8 FxStart[], FxEnd[];
+extern const EventFixtureGate FxGates[], FxGatesEnd[];
 #endif
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 
@@ -776,6 +782,9 @@ static StockExitResult stock_handle_vmmcall(void *context, UINT8 *vmcb, UINT64 f
 #if HV_TSC_PROBE
     const StockExitCtx *c=context;
     return stock_tsc_probe_call(vmcb,frame,c->board->last_clock);
+#elif HV_FEXIT_EVENTS
+    (void)context;
+    return stock_fevt_call(&stock_fevt,vmcb,frame);
 #else
     (void)context; (void)vmcb; (void)frame;
     return stock_exit_vmmcall();
@@ -1005,6 +1014,13 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
 #if HV_TSC_PROBE
         stock_tsc_probe_enter(vmcb); /* after the gate: a probe case may change 00Ch and 050h */
 #endif
+#if HV_FEXIT_EVENTS
+        if (stock_fevt_enter(&stock_fevt,vmcb)) { /* the guest asked to hold this entry back */
+#if HV_FORCED_EXIT
+            stock_fevt.held+=(UINT64)stock_fevt_hold(&cpu->fexit,board->start_clock);
+#endif
+        }
+#endif
 #if HV_FORCED_EXIT
         /* IF = 1 for VMRUN to save (APM vol. 2 p. 986): with V_INTR_MASKING
          * the saved host IF governs physical interrupts while the guest runs
@@ -1021,6 +1037,9 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
 #endif
 #if HV_TSC_PROBE
         stock_tsc_probe_exit(vmcb);
+#endif
+#if HV_FEXIT_EVENTS
+        stock_fevt_exit(&stock_fevt,vmcb);
 #endif
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
@@ -1064,6 +1083,9 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
             if (!stock_apic_advance(&v->apic,now_ns)) return "REFERENCE CLOCK";
             stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns);
             stock_ramfb_bind(&board->ports); stock_scanout(now_ns);
+#if HV_FEXIT_EVENTS == 2
+            stock_fevt_sampled(&stock_fevt,vmcb,&v->apic);
+#endif
         }
         HV_LOG_CPU(
         if (stock_probe_trace && stock_trace_exit<600 && reason!=0x6e &&
@@ -1229,6 +1251,12 @@ static const char *run_standalone_l2(void *reservation)
     /* build.cmd ... tsc-probe[-negative]: the audited cold board starts in
      * the probe guest (stock_tsc_probe.h). */
     reason=event_fixture_cold(v->vmcb,arena,TscStart,(UINTN)(TscEnd-TscStart),TscGates,(UINTN)(TscGatesEnd-TscGates),EF_MODE_RUN);
+    if (reason) return reason;
+#endif
+#if HV_FEXIT_EVENTS
+    /* build.cmd ... fexit-events[-negative]: the audited cold board starts in
+     * the forced-exit guest (fexit_fixture.h). */
+    reason=event_fixture_cold(v->vmcb,arena,FxStart,(UINTN)(FxEnd-FxStart),FxGates,(UINTN)(FxGatesEnd-FxGates),EF_MODE_RUN);
     if (reason) return reason;
 #endif
     UINT8 gdtrs[20];

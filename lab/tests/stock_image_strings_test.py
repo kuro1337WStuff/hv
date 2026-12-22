@@ -6,7 +6,8 @@
 
 The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
-`-NAME-off`, fixture, `-clock-fault` or `-disk-lost`, `-tsc-probe[-negative]`,
+`-NAME-off`, fixture, `-clock-fault` or `-disk-lost`, `-tsc-probe[-negative]`
+or `-fexit-events[-negative]`,
 `-smp1`, `-forced-exit`), so the check also holds the name to the contents. For each image:
 
 - a string of a component that is off must not be in the image (FAMILIES,
@@ -23,12 +24,15 @@ as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
   in an image with bring-up, whose own code uses them (FORCED_OR_SMP);
 - the `HV:TSCP:` families belong to the build words `tsc-probe` and
   `tsc-probe-negative`, `HV:TSCP:SMP:` to those words with bring-up;
+- the `HV:FEVT:` lines belong to the build words `fexit-events` and
+  `fexit-events-negative`;
 - every `HV:` string must be registered in FAMILIES. A new serial line is added
   there with its component, or it fails here.
 
 It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode, 10h for a clock-fault image, 20h for a disk-lost
-image, 31h or 32h for a TSC probe or its negative, 0 otherwise. The MASK field of a forced-exit image has bit 8 set; DEF does not. Strings do not
+image, 31h or 32h for a TSC probe or its negative, 51h or 52h for the forced-exit
+guest or its negative, 0 otherwise. The MASK field of a forced-exit image has bit 8 set; DEF does not. Strings do not
 prove the absence of code; that rests on the
 HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
@@ -70,13 +74,16 @@ FAULTS = {
     'disk-lost': (0x20, 'HV_FAULT_DISK', 'disk'),
 }
 # Probe word -> (FIX field of its image, the value of HV_TSC_PROBE).
-PROBES = {'tsc-probe': (0x31, 1), 'tsc-probe-negative': (0x32, 2)}
+TSC_PROBES = {'tsc-probe': (0x31, 1), 'tsc-probe-negative': (0x32, 2)}
+# The forced-exit guest's words take the same place; HV_FEXIT_EVENTS has the value.
+FEXIT_GUESTS = {'fexit-events': (0x51, 1), 'fexit-events-negative': (0x52, 2)}
+PROBES = {**TSC_PROBES, **FEXIT_GUESTS}
 ALWAYS = 'always'    # never switched
 
 # (text, owner, condition). A text ending in '*' is a family: every string that
 # starts with the part before it. Otherwise the whole string, which belongs to
 # that entry even when a family also covers it. Trailing CR LF of a literal is
-# not part of the text. condition: None, 'smp', 'fixture', 'probe', 'probe-smp', 'forced-exit'
+# not part of the text. condition: None, 'smp', 'fixture', 'probe', 'probe-smp', 'fexit-guest', 'forced-exit'
 # or 'clock-fault' (that build word).
 FAMILIES = (
     ('HV:', ALWAYS, None),                    # prefix of every marker line, stock_exit_mark
@@ -105,6 +112,7 @@ FAMILIES = (
     ('HV:TSCP:TRAP:*', ALWAYS, 'probe'),
     ('HV:TSCP:SMP:*', ALWAYS, 'probe-smp'),
     ('HV:FEXIT:*', ALWAYS, 'forced-exit'),    # the forced exit's lines (stock_uefi.h)
+    ('HV:FEVT:*', ALWAYS, 'fexit-guest'),     # the forced-exit guest's lines (fexit_fixture.h)
     ('HV:SHADOW:*', 'npt', None),
     ('HV:PEIBA=', 'npt', None),
     ('HV:DCORE*', 'npt', None),
@@ -235,7 +243,9 @@ def config_of_words(words):
     if fault and (fixture or smp):
         raise ValueError(f'the {FAULTS[fault][2]} fault with a fixture or smp')
     if probe and (fixture or fault):
-        raise ValueError('the TSC probe with a fixture or a fault')
+        raise ValueError('a probe word with a fixture or a fault')
+    if probe in FEXIT_GUESTS and smp:
+        raise ValueError('the forced-exit guest with smp')
     switches = {**PRESETS[preset], **{name: int(on) for name, on in asked.items()}}
     return Config(base_of(preset, switches), switches, fixture, smp, fault, probe, forced)
 
@@ -267,7 +277,9 @@ def config_of_name(file_name):
     if config.fault and (config.fixture or config.smp):
         raise ValueError(f'the {FAULTS[config.fault][2]} fault with a fixture or smp')
     if config.probe and (config.fixture or config.fault):
-        raise ValueError('the TSC probe with a fixture or a fault')
+        raise ValueError('a probe word with a fixture or a fault')
+    if config.probe in FEXIT_GUESTS and config.smp:
+        raise ValueError('the forced-exit guest with smp')
     if config.name().lower() != file_name.lower():
         raise ValueError(f'{file_name} is not the name of its configuration ({config.name()})')
     return config
@@ -287,8 +299,9 @@ def owners(text):
 def allowed(config, owner, condition):
     """Whether a family may, and therefore must, be in an image of `config`."""
     if (condition == 'smp' and not config.smp or condition == 'fixture' and not config.fixture or
-            condition == 'probe' and not config.probe or
-            condition == 'probe-smp' and not (config.probe and config.smp) or
+            condition == 'probe' and config.probe not in TSC_PROBES or
+            condition == 'probe-smp' and not (config.probe in TSC_PROBES and config.smp) or
+            condition == 'fexit-guest' and config.probe not in FEXIT_GUESTS or
             condition == 'forced-exit' and not config.forced or
             condition in FAULTS and config.fault != condition):
         return False
@@ -350,7 +363,7 @@ MATRIX = (*([base] for base in PRESETS),
           ['debug', 'profile-off', 'event-fixture'], ['release', '+event', '+cpu', '+npt', 'event-fixture'],
           ['debug', '+smp'], ['release', '+smp'], ['release', '+boot', '+smp'],
           *([base, probe] for base in PRESETS for probe in PROBES),
-          *(['debug', probe, '+smp'] for probe in PROBES), ['release', '+smp', 'tsc-probe'],
+          *(['debug', probe, '+smp'] for probe in TSC_PROBES), ['release', '+smp', 'tsc-probe'],
           *([base, '+forced-exit'] for base in PRESETS),
           *(['release', probe, '+forced-exit'] for probe in PROBES), ['release', '+smp', '+forced-exit'])
 # Command suffix, environment HV_STOCK_SMP, expected reason.
@@ -382,6 +395,11 @@ REFUSED = (
     ('debug event-fixture-sti tsc-probe-negative', '', 'The TSC probe is not built with a fixture guest'),
     ('bench tsc-probe clock-fault', '', 'The TSC probe is not built with a fault word'),
     ('release disk-lost tsc-probe-negative', '', 'The TSC probe is not built with a fault word'),
+    ('release fexit-events tsc-probe', '', 'a second probe word, tsc-probe'),
+    ('release fexit-events event-fixture', '', 'The forced-exit guest is not built with a fixture guest'),
+    ('bench fexit-events-negative clock-fault', '', 'The forced-exit guest is not built with a fault word'),
+    ('debug fexit-events +smp', '', 'The forced-exit guest is not built with per-processor bring-up'),
+    ('release +forced-exit fexit-events-negative', '1', 'The forced-exit guest is not built with per-processor bring-up'),
     ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
     ('release +forced-exit -forced-exit', '', 'Contradictory stock firmware build arguments for forced-exit'),
 )
@@ -407,6 +425,8 @@ HOST_CASES = (
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
     ('stock_clock_fault', ''),
     ('stock_tsc_probe', '/DHV_TSC_PROBE=1'), ('stock_tsc_probe', '/DHV_TSC_PROBE=2'),
+    ('fexit_fixture', '/DHV_FEXIT_EVENTS=1'), ('fexit_fixture', '/DHV_FEXIT_EVENTS=1 /DHV_FORCED_EXIT=1'),
+    ('fexit_fixture', '/DHV_FEXIT_EVENTS=2'), ('fexit_fixture', '/DHV_FEXIT_EVENTS=2 /DHV_FORCED_EXIT=1'),
     ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'),
     ('stock_ahci_lost', ''),
     ('stock_disk_stop', ''), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0'),
@@ -428,6 +448,11 @@ INVALID_CASES = (
     ('/DHV_TSC_PROBE=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
     ('/DHV_TSC_PROBE=2 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
     ('/DHV_TSC_PROBE=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
+    ('/DHV_FEXIT_EVENTS=3', 'hv_config.h: HV_FEXIT_EVENTS is 0, 1 or 2'),
+    ('/DHV_FEXIT_EVENTS=1 /DHV_TSC_PROBE=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
+    ('/DHV_FEXIT_EVENTS=2 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
+    ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
+    ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
 )
 
 
@@ -616,7 +641,7 @@ class Rules(unittest.TestCase):
             config = config_of_words(words)
             for text in (*lines, peer):
                 self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
-        for word, (fix, _) in PROBES.items():
+        for word, (fix, _) in TSC_PROBES.items():
             one, many = config_of_words(['release', word]), config_of_words(['release', word, '+smp'])
             self.assertEqual(one.name(), f'L1STOCKUEFI-release-{word}.EFI')
             self.assertEqual(many.name(), f'L1STOCKUEFI-release-{word}-smp1.EFI')
@@ -624,6 +649,21 @@ class Rules(unittest.TestCase):
             self.assertTrue(check(image_of(one, extra=[peer]), one))
             self.assertTrue(check(image_of(many, without=['HV:TSCP:SMP:*']), many))
             self.assertTrue(check(image_of(one, without=['HV:TSCP:TIMER:*']), one))
+
+    def test_fexit_guest_lines_follow_its_words_only(self):
+        for words in (['release'], ['debug', '+forced-exit'], ['debug', 'event-fixture'], ['release', 'tsc-probe']):
+            config = config_of_words(words)
+            self.assertTrue(check(image_of(config, extra=['HV:FEVT:DONE:FAIL=']), config), words)
+        for word, (fix, mode) in FEXIT_GUESTS.items():
+            for extra in ([], ['+forced-exit']):
+                config = config_of_words(['release', word, *extra])
+                self.assertEqual(config.name(), f'L1STOCKUEFI-release-{word}{"-forced-exit" if extra else ""}.EFI')
+                self.assertIn(f':FIX={fix:016X}:', config_of_name(config.name()).cfg_line())
+                self.assertTrue(check(image_of(config, without=['HV:FEVT:*']), config), word)
+                self.assertTrue(check(image_of(config, extra=['HV:TSCP:DONE:FAIL=']), config), word)
+            self.assertRaises(ValueError, config_of_words, ['release', word, '+smp'])
+            self.assertRaises(ValueError, config_of_name, f'L1STOCKUEFI-release-{word}-smp1.EFI')
+            self.assertEqual(fix, 0x50 + mode)
 
     def test_forced_exit_strings_follow_the_word_only(self):
         for words in (['release'], ['debug'], ['bench', 'clock-fault'], ['release', 'tsc-probe']):
@@ -648,10 +688,14 @@ class Rules(unittest.TestCase):
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
         self.assertIn('#elif HV_TSC_PROBE\n#define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)\n', header)
-        for word, (fix, mode) in PROBES.items():
+        for word, (fix, mode) in TSC_PROBES.items():
             self.assertEqual(fix, 0x30 + mode)
+        self.assertIn('#elif HV_FEXIT_EVENTS\n#define HV_CFG_FIXTURE (0x50 + HV_FEXIT_EVENTS)\n', header)
+        for word, (_, mode) in PROBES.items():
             self.assertIn(f'if /i "%WORD%"=="{word}" set "PROBE_MODE={mode}"', script)
-        self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_TSC_PROBE=%STOCK_PROBE_MODE%"\n', script)
+        for define in ('HV_TSC_PROBE', 'HV_FEXIT_EVENTS'):
+            self.assertIn(f'set "PROBE_DEFINE={define}"\n', script)
+        self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /D%PROBE_DEFINE%=%STOCK_PROBE_MODE%"\n', script)
 
     def test_on_component_family_is_required(self):
         debug = config_of_words(['debug'])

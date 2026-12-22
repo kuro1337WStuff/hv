@@ -48,7 +48,7 @@ sys.path.insert(0, str(TESTS))
 from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  # noqa: E402  (--matrix runs these too)
 
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
-C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fp_cold
+C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fexit_fixture fp_cold
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 optical_select pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables shared_sci_pic stock_clock_fault stock_cpu_exit
@@ -77,6 +77,7 @@ NOT_RUN = {
     'stock_tsc_probe_loop_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'stock_tsc_probe_smp_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'stock_forced_exit_loop_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
+    'fexit_fixture_loop_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'entry_guard_test.c': 'needs the staged Linux inputs',
     'linux_entry_test.c': 'needs the staged Linux inputs',
     'linux_final_inputs_test.c': 'needs the staged Linux inputs',
@@ -368,6 +369,7 @@ SPECIAL = [
     ('stock_smp_tramp_disasm_test.py', test_py_script),
     ('stock_smp_tramp_emu_test.py', test_py_script),
     ('stock_tsc_probe_guest_test.py', test_py_script),
+    ('fexit_guest_test.py', test_py_script),
     ('hvbench_wire_test.c', test_hvbench_wire),
     ('test_journal_gate.py', test_journal_gate),
     ('stock_image_strings_test.py', test_image_strings),
