@@ -94,9 +94,13 @@ static BOOL WINAPI sim_qpc_sample(LARGE_INTEGER *out)
     qpc_last_sample = out->QuadPart;
     return TRUE;
 }
+/* qpc_manual: the guest QPC stands at qpc_manual_at and moves only when sim_delay() moves it */
+static int qpc_manual;
+static LONGLONG qpc_manual_at;
 static BOOL WINAPI sim_qpc(LARGE_INTEGER *out)
 {
     LONGLONG now = real_qpc();
+    if (qpc_manual) { out->QuadPart = qpc_manual_at; return TRUE; }
     out->QuadPart = now - qpc_slow_base - (qpc_slow ? (now - qpc_slow_from) * 3 / 100 : 0);
     if (cross_skew == 3 && GetCurrentThreadId() != main_thread) out->QuadPart -= 10000000;
     return TRUE;
@@ -143,6 +147,45 @@ static BOOL sim_process_affinity(HANDLE process, PDWORD_PTR process_mask, PDWORD
     if (ok && one_processor) *process_mask &= (DWORD_PTR)0 - *process_mask;
     return ok;
 }
+/* ---- the calls of timer_wait_500us ----
+ * The program looks them up by name (sim_proc). They are counted and passed on to Windows. With
+ * qpc_manual the wait returns at once and moves the guest QPC by delay_ticks, once, so that a case
+ * sets the exact length of a batch. */
+static LONG (NTAPI *real_delay)(BOOLEAN, PLARGE_INTEGER);
+static UINT (WINAPI *real_period_begin)(UINT), (WINAPI *real_period_end)(UINT);
+static unsigned delay_calls, delay_other; /* waits; of these, not "500 us from now, not alertable" */
+static LONGLONG delay_ticks;
+static unsigned period_begins, period_ends, period_other; /* requests, releases; of these, not 1 ms */
+static int period_refused;
+static LONG NTAPI sim_delay(BOOLEAN alertable, PLARGE_INTEGER due)
+{
+    ++delay_calls;
+    if (alertable || due->QuadPart != -5000) ++delay_other;
+    if (!qpc_manual) return real_delay(alertable, due);
+    qpc_manual_at += delay_ticks;
+    delay_ticks = 0;
+    return 0;
+}
+static UINT WINAPI sim_period_begin(UINT ms)
+{
+    if (period_refused) return 97; /* TIMERR_NOCANDO */
+    ++period_begins; period_other += ms != 1;
+    return real_period_begin(ms);
+}
+static UINT WINAPI sim_period_end(UINT ms)
+{
+    ++period_ends; period_other += ms != 1;
+    return real_period_end(ms);
+}
+static FARPROC sim_proc(HMODULE module, const char *name)
+{
+    FARPROC found = GetProcAddress(module, name);
+    if (!strcmp(name, "NtDelayExecution")) { real_delay = (LONG (NTAPI *)(BOOLEAN, PLARGE_INTEGER))(void *)found; return (FARPROC)sim_delay; }
+    if (!strcmp(name, "timeBeginPeriod")) { real_period_begin = (UINT (WINAPI *)(UINT))(void *)found; return (FARPROC)sim_period_begin; }
+    if (!strcmp(name, "timeEndPeriod")) { real_period_end = (UINT (WINAPI *)(UINT))(void *)found; return (FARPROC)sim_period_end; }
+    return found;
+}
+#define GetProcAddress sim_proc
 #define GetProcessAffinityMask sim_process_affinity
 #define HVB_RDTSC() sim_rdtsc()
 #define HVB_QPC_SAMPLE(now) sim_qpc_sample(now)
@@ -158,6 +201,7 @@ static BOOL sim_process_affinity(HANDLE process, PDWORD_PTR process_mask, PDWORD
 #undef VirtualProtect
 #undef QueryPerformanceCounter
 #undef GetProcessAffinityMask
+#undef GetProcAddress
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
 static StockHvStats stock_wire_stats; /* names used by the STOCK_XPROF_* hook macros */
@@ -656,7 +700,14 @@ int main(int argc, char **argv)
         const UINT8 *start, *at;
         UINT8 *node;
         UINT64 steps = 0;
+        unsigned i, near_pages = 0;
         CHECK(setup_random_chase() == SETUP_OK);
+        /* every page of the 256 MiB buffer but the last, and in random order: with a random order about 32
+         * successors lie within 16 pages of their predecessor, in address order all of them do */
+        CHECK(g_buf_bytes == 256ull * MIB && ((UINT64)RANDOM_NODES + 1) << 12 == g_buf_bytes);
+        for (i = 1; i < RANDOM_NODES; ++i)
+            near_pages += g_random_order[i] - g_random_order[i - 1] + 16u <= 32u;
+        CHECK(near_pages < 256);
         at = start = random_node(g_random_order[0]);
         do {
             UINT64 offset = (UINT64)(at - g_buf), page = offset >> 12;
@@ -672,19 +723,25 @@ int main(int argc, char **argv)
         node = random_node(g_random_order[g_random_step]);
         *(UINT8 **)node = **(UINT8 ***)node;
         CHECK(work_random_chase(4096) == 4096);
+        /* the same over exactly one cycle: a walk that left out whole cycles would end where it should */
+        CHECK(work_random_chase(RANDOM_NODES) == RANDOM_NODES);
         teardown_random_chase();
         CHECK(!g_random_order && !g_buf);
     }
-    {   /* the two new checks through measure(): a clean row, then the fault, counted in check and errors,
-         * and the run fails */
-        Workload chase = { "mem_random_chase", "access", 1, work_random_chase, 0, 0, 4096, 4096,
-                           0, teardown_random_chase, CHECK_FAILED_UNITS, 0 };
-        Workload timed = { "timer_wait_500us", "wait", 1, work_timer_wait_500us, 0, 0, 16, 16,
-                           setup_timer_wait, teardown_timer_wait, CHECK_FAILED_UNITS, 0 };
-        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    {   /* the two new rows as the table has them, through measure(), with one batch of fixed size: a clean
+         * row, then the fault, counted in check and errors, and the run fails */
+        Workload chase = workloads[29], timed = workloads[30];
+        /* 16 waits ask for 8 ms; the rule allows 1 ms less: 70,000 ticks of 100 ns pass, one less fails */
+        static const struct { int manual; LONGLONG ticks; int fails; } waits[] = {
+            { 0, 0, 0 }, { 1, 70000, 0 }, { 1, 69999, 1 } };
         LARGE_INTEGER hz;
         UINT8 *node;
-        unsigned broken;
+        unsigned broken, i;
+        CHECK(!strcmp(chase.name, "mem_random_chase") && chase.setup == setup_random_chase);
+        CHECK(!strcmp(timed.name, "timer_wait_500us") && timed.min_units >= 8);
+        chase.setup = 0; /* below, so that a node can be broken before the row runs */
+        chase.min_units = chase.max_units = 4096;
+        timed.min_units = timed.max_units = 16;
         QueryPerformanceFrequency(&hz);
         g_qpc_hz = (UINT64)hz.QuadPart;
         for (broken = 0; broken <= 1; ++broken) {
@@ -701,18 +758,26 @@ int main(int argc, char **argv)
             fclose(g_log);
             CHECK(!g_random_order && !g_buf);
         }
-        /* NtTestAlert takes no argument and returns STATUS_SUCCESS at once: every call succeeds and no
-         * time passes, which only the elapsed-time rule sees */
-        for (broken = 0; broken <= 1; ++broken) {
+        /* first with Windows' own wait and clock, then with waits that all succeed and a batch of a set
+         * length. Each run of the row asks for 1 ms resolution once, releases it once and makes 16 waits */
+        for (i = 0; i < 3; ++i) {
             g_log = tmpfile(); g_fail = 0;
-            CHECK(g_log && ntdll);
-            g_nt_delay = broken ? (NtDelayExecutionFn)(void *)GetProcAddress(ntdll, "NtTestAlert") : NULL;
-            CHECK(measure(&timed, 30, 1, 1) && g_fail == (int)broken);
+            CHECK(g_log);
+            delay_calls = delay_other = period_begins = period_ends = period_other = 0;
+            qpc_manual = waits[i].manual; qpc_manual_at = 1; delay_ticks = waits[i].ticks;
+            if (qpc_manual) g_qpc_hz = 10000000;
+            CHECK(measure(&timed, 30, 1, 1) && g_fail == waits[i].fails);
+            qpc_manual = 0;
+            CHECK(delay_calls == 16 && !delay_other && period_begins == 1 && period_ends == 1 && !period_other);
             rewind(g_log);
             CHECK(fgets(log_text, sizeof log_text, g_log) &&
-                  strstr(log_text, broken ? " check=0x10 errors=16 " : " check=0x0 errors=0 "));
+                  strstr(log_text, waits[i].fails ? " check=0x10 errors=16 " : " check=0x0 errors=0 "));
             fclose(g_log);
         }
+        /* a refused resolution request is a failed setup, with nothing to release */
+        period_refused = 1;
+        CHECK(setup_timer_wait() == SETUP_FAILED && period_begins == 1 && period_ends == 1);
+        period_refused = 0;
         /* a call that does not return STATUS_SUCCESS is a failed wait (GetCurrentThreadId is never 0) */
         g_nt_delay = (NtDelayExecutionFn)(void *)GetCurrentThreadId;
         CHECK(work_timer_wait_500us(3) == 3);

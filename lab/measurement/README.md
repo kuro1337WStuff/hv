@@ -145,9 +145,13 @@ measurement.
 | `timer_wait_500us` | wait | `NtDelayExecution` with a relative timeout of 500 µs, no timer object, with a timer resolution of 1 ms requested (`timeBeginPeriod(1)`, `winmm.dll` loaded by the row, not linked) for the length of the row. A batch holds at least 8 waits. All waits of a batch count as failed when the batch took less than its waits × 500 µs, less 1 ms | HLT 78h while idle, timer device access |
 
 `mem_random_chase` and `timer_wait_500us` run after all the rows of earlier revisions, whose names,
-indices and order are unchanged, so their results stay comparable, with one qualification: `process_spawn` starts `hvbench.exe` itself, and the program grew with the two rows. Built with `cl` 19.50.35729 it is 1,024 bytes larger on disk than at revision 87511b0 (virtual sizes: `.text` +1,056 bytes, `.rdata` +128, `.data` +160, `.pdata` +48, `.reloc` +24), with the same image size in memory and the same imports, so a `process_spawn` difference across this revision is between two slightly different child programs. The whole-run totals of a profile
+indices and order are unchanged, so their results stay comparable, with two qualifications. `process_spawn` starts `hvbench.exe` itself, and the program grew with the two rows. Built with `cl` 19.50.35729 it is 1,024 bytes larger on disk than at revision 87511b0 (virtual sizes: `.text` +1,056 bytes, `.rdata` +128, `.data` +160, `.pdata` +48, `.reloc` +24), with the same image size in memory and the same imports, so a `process_spawn` difference across this revision is between two slightly different child programs. The assembly loops of `cpuid_leaf0`, `cpuid_leaf1`, `rdtsc_lfence` and `rdtscp` moved by the same 1,056 bytes and now start at another offset within a 64-byte line; whether that changes their times was not measured. The whole-run totals of a profile
 pass (the serial end table) include the two new rows and are not comparable with the totals of earlier
 revisions.
+
+`timer_wait_500us` requests the 1 ms resolution and does not check what it gets: waits that each end on
+a slower tick, about 15 ms, are a clean result. Read its time per wait without the hypervisor before
+using its ratio.
 
 Bounds of the two rows: `mem_random_chase` holds one 256 MiB buffer and a
 256 KiB table of its visiting order, both allocated for the row and released after it; no two large
