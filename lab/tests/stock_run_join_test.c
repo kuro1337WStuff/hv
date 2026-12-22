@@ -94,6 +94,9 @@ static int setup(void)
     memset(block,0,bytes);
     memset(&stock_smp,0,sizeof stock_smp); memset(records,0,sizeof records);
     memset(&stock_board,0,sizeof stock_board); memset(&stock_board_smp,0,sizeof stock_board_smp);
+#if HV_WITH_EXIT_PROFILE
+    memset(&stock_xprof_latch,0,sizeof stock_xprof_latch);
+#endif
     stock_smp.cpu=records; stock_smp.cpus=Slots; stock_smp.block=(UINTN)block;
     stock_smp.xsave_bytes=HarnessXstateBytes; stock_smp.xcr0=harness_xcr0;
     for (unsigned s=0;s<Slots;++s) {
@@ -118,6 +121,12 @@ static const char *run_first(void) { return stock_run_vcpu(&stock_board,&stock_b
 static int lock_is_free(void) { return stock_board.lock.next==stock_board.lock.serving; }
 /* A debug image also prints the event gates of vCPU 0. */
 static int said(const char *text) { return strstr(harness_serial,text)!=0; }
+static unsigned times(const char *text)
+{
+    unsigned n=0;
+    for (const char *p=harness_serial;(p=strstr(p,text))!=0;++p) ++n;
+    return n;
+}
 
 /* Every processor that can run a vCPU ends in its first wait, and a stop of
  * the first one parks them all. */
@@ -134,10 +143,17 @@ static int all_join(void)
         CHECK(stock_board_smp.ipi[k].apic_id==apic_ids[s] && stock_board_smp.ipi[k].mmio==apic_page);
         CHECK(stock_board_smp.vcpu[k]->vmcb==stock_smp_page(s,StockSmpVmcb));
     }
-    CHECK(stock_board_smp.ipi[0].apic_id==apic_ids[0] && lock_is_free() && !harness_entries && !said("HV:SMP"));
+    CHECK(stock_board_smp.ipi[0].apic_id==apic_ids[0] && lock_is_free() && !harness_entries);
+    CHECK(said("HV:SMP:VCPUS=0000000000000003:ROSTER=0000000000000004:REFUSED=0000000000000001:SILENT=0000000000000000\r\n"
+               "HV:SMP:VCPU=0000000000000000:CPU=0000000000000000:APIC=0000000000000004\r\n"
+               "HV:SMP:VCPU=0000000000000001:CPU=0000000000000002:APIC=0000000000000014\r\n"
+               "HV:SMP:VCPU=0000000000000002:CPU=0000000000000003:APIC=0000000000000007\r\n")==HV_DBG_BOOT);
+    CHECK(times("HV:EVT:GATE:F=")==(unsigned)HV_DBG_EVENT); /* the board's, once */
     const char *stop=run_first();
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1);
-    CHECK(where[2]==Parked && where[3]==Parked && sends[0]==2 && !said("HV:SMP") && !said("HV:STOCK:STOP"));
+    CHECK(where[2]==Parked && where[3]==Parked && sends[0]==2 && !said("HV:SMP:STOP") && !said("HV:STOCK:STOP"));
+    CHECK(said("HV:SMP:RUN:VCPU=0000000000000002:ENTRIES=0000000000000000:SENT=0000000000000001:TAKEN=0000000000000001:"
+               "PENDING=0000000000000000\r\n")==HV_DBG_BOOT);
     return 0;
 }
 
@@ -203,6 +219,7 @@ static int two_loops(void)
     CHECK(stock_board_smp.cpu[1]->kick.sent==stock_board_smp.cpu[1]->kick.taken && !stock_board_smp.cpu[1]->kick.pending);
     /* The stop ends vCPU 1's second run: that exit is not handled, nor counted. */
     CHECK(!stock_board_smp.vcpu[2]->run.entries && stock_board_smp.vcpu[1]->run.entries==1);
+    CHECK(!said("HV:XPROF:NOBOARD")); /* the profile has every vCPU's timeline before the first entry */
     return 0;
 }
 
@@ -232,11 +249,12 @@ static int arrival_is_the_wait(void)
 static int silent_processor(void)
 {
     CHECK(setup());
-    absent[3]=1;
+    absent[3]=1; records[1].state=StockSmpAbandoned;
     const char *stop=join(HarnessVector5);
     CHECK(stop && !strcmp(stop,"PROCESSOR NO ANSWER") && !harness_entries && where[2]==Parked);
     CHECK(said("HV:SMP:STOP:NO ANSWER:CPU=0000000000000003:VCPU=0000000000000002:REQ="));
     CHECK(said("HV:SMP:STOP:SILENT=0000000000000003:MARK=0000000000000000\r\n"));
+    CHECK(said("HV:SMP:VCPUS=0000000000000003:ROSTER=0000000000000004:REFUSED=0000000000000000:SILENT=0000000000000001\r\n")==HV_DBG_BOOT);
     return 0;
 }
 
@@ -252,7 +270,7 @@ static int other_apic(unsigned slot, UINT64 differs)
     const char *stop=run_first();
     CHECK(stop && !strcmp(stop,"APIC MODE ROW") && !harness_entries && stock_board.stop.vcpu==slot-1);
     CHECK(where[2]==Parked && where[3]==Parked && !sends[slot] && sends[0]==(slot==3 ? 1u : 0u));
-    CHECK(!said("HV:SMP") && !said("HV:STOCK:STOP"));
+    CHECK(!said("HV:SMP:STOP") && !said("HV:STOCK:STOP"));
     return 0;
 }
 
@@ -277,6 +295,7 @@ static int alone(void)
     CHECK(!join(HarnessVector5) && !stock_board.smp && stock_board.ports.vcpus==1);
     const char *stop=run_first();
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !StockNmiBoardStop && where[2]==Held);
+    CHECK(!said("HV:SMP") && times("HV:EVT:GATE:F=")==(unsigned)HV_DBG_EVENT);
     return 0;
 }
 

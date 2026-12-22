@@ -1009,6 +1009,84 @@ static int guest_entry_kept(void)
     return 0;
 }
 
+/* The exits behind the lines that describe one vCPU's exit. */
+#define LazyFailGpa UINT64_C(0x3a00000)
+static void dr7_armed(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Dr7)=0x401; }
+static void out_string(UINT8 *vmcb, UINT64 *frame)
+{
+    *stock_cpu_gpr(vmcb,frame,1)=1; *stock_cpu_gpr(vmcb,frame,2)=0x511; *stock_cpu_gpr(vmcb,frame,6)=0x5000;
+}
+static void wire_request(UINT8 *vmcb, UINT64 *frame)
+{
+    *stock_cpu_gpr(vmcb,frame,0)=1; *stock_cpu_gpr(vmcb,frame,10)=HV_WIRE_SENTINEL; *stock_cpu_gpr(vmcb,frame,11)=1;
+}
+static void not_executable_again(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)vmcb; (void)frame;
+    w01_table(arena,stock_dxe_window_find(PageGpa))[(PageGpa>>12)&511]=(stock_ram.backing_pa+PageGpa)|W01_NX|7;
+}
+static const HarnessExit smi_exit[1]={{0x62,0,0,0,0}};
+static const HarnessExit refused_exec[1]={{0x400,(UINT64_C(1)<<32)|0x15,LazyFailGpa,0,dr7_armed}};
+static const HarnessExit refused_out[1]={{0x7b,0x05110e1c,UINT64_C(0xfffff80000001002),2,out_string}};
+static const HarnessExit wire_exit[1]={{0x72,0,0,2,wire_request}};
+static const HarnessExit undefined_opcode[1]={{0x46,0,0,0,0}};
+static const HarnessExit exec_twice[2]={{0x400,(UINT64_C(1)<<32)|0x15,PageGpa,0,0},
+                                        {0x400,(UINT64_C(1)<<32)|0x15,PageGpa,0,not_executable_again}};
+static void change_controls(void) { UINT8 *vmcb=page0; FIELD(UINT32,0x14)^=1; }
+static void break_controls(void) { harness_on_ramfb=change_controls; }
+static void trace_exits(void) { stock_probe_trace=1; stock_trace_exit=0; }
+static void near_the_limit(void) { vcpu[0].run.entries=67108863; }
+/* 1: the first line with this beginning ends in the field of vCPU k; 0: it does
+ * not; -1: there is no such line. */
+static int names_vcpu(const char *head, unsigned k)
+{
+    char field[24];
+    const char *p=strstr(harness_serial,head), *end=p ? strstr(p,"\r\n") : 0;
+    if (!end) return -1;
+    const int length=snprintf(field,sizeof field,":V=%016X",k);
+    return end-p>length && !memcmp(end-length,field,(size_t)length);
+}
+/* On a board with several vCPUs a line about one vCPU's exit ends in its
+ * number; with one vCPU it is the line it was. */
+static int lines_name_the_vcpu(void)
+{
+    static const struct { const char *head; int built; const HarnessExit *script; unsigned exits; void (*begin)(void); } lines[]={
+        {"HV:UNH",1,smi_exit,1,0}, {"HV:NPF:GPA=",1,refused_exec,1,0}, {"HV:LAZYFAIL:GPA=",HV_DBG_NPT,refused_exec,1,0},
+        {"HV:IOFAIL=",1,refused_out,1,0}, {"HV:WIRE:RCX=",1,wire_exit,1,0}, {"HV:CC:IC=",1,two_cpuid,1,break_controls},
+        {"HV:REPEXE:P=",1,exec_twice,2,0}, {"HV:LIMIT:EX=",1,two_cpuid,1,near_the_limit},
+        {"HV:EX:",HV_DBG_CPU,two_cpuid,1,trace_exits}, {"HV:EXC=",HV_DBG_EVENT,undefined_opcode,1,0}};
+    for (unsigned i=0;i<sizeof lines/sizeof lines[0];++i) for (unsigned n=1;n<=2;++n) {
+        CHECK(setup(n) && harness_ram(PageGpa,EFI_PAGE_SIZE) && harness_ram(LazyFailGpa,EFI_PAGE_SIZE));
+        if (lines[i].begin) lines[i].begin();
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],lines[i].script,lines[i].exits);
+        stock_probe_trace=0;
+        const int found=names_vcpu(lines[i].head,0), wanted=lines[i].built ? n==2 : -1;
+        if (found!=wanted) {
+            fprintf(stderr,"line %d: %s with %u vCPUs: %d, not %d (stop %s)\n",__LINE__,lines[i].head,n,found,wanted,stop);
+            return 1;
+        }
+    }
+    /* The clock fields of the limit's line. */
+    CHECK(setup(2));
+    near_the_limit();
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,1);
+    char clocks[64];
+    (void)snprintf(clocks,sizeof clocks,":ST=%016llX:LT=%016llX:NOW=",(unsigned long long)board.clock.epoch,(unsigned long long)board.clock.floor);
+    const char *at=strstr(harness_serial,clocks);
+    CHECK(stop && !strcmp(stop,"EXIT COUNT LIMIT") && harness_entries==1 && board.clock.floor>board.clock.epoch);
+    CHECK(at && strtoull(at+strlen(clocks),0,16)>board.clock.floor);
+    /* Another vCPU's own number. */
+    CHECK(setup(2));
+    smp.record[1].life=StockVcpuStarted; smp.record[1].startup_req=1; smp.record[1].startup_vector=9;
+    harness_script=smi_exit; harness_exits=1; harness_entries=0;
+    if (!setjmp(harness_parked)) {
+        (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+        CHECK(!"the other processor returns");
+    }
+    CHECK(harness_entries==1 && names_vcpu("HV:UNH",1)==1);
+    return 0;
+}
+
 static int fault_image=HV_FAULT_SMP;
 /* Each fault image stops by its own name, with the line that says what
  * happened, and before a table is changed or a guest entered on it. */
@@ -1059,6 +1137,7 @@ int main(void)
     CHECK(!change_refused());
     CHECK(!flush_after_a_change());
     CHECK(!guest_entry_kept());
+    CHECK(!lines_name_the_vcpu());
     CHECK(!wake_by_message());
     CHECK(!wake_at_release());
     CHECK(!stop_as_a_sleeper_wakes());
@@ -1093,6 +1172,6 @@ int main(void)
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
-    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say; a change of the nested table waits for the other vCPU, moves the epoch and is flushed at the next entry)");
+    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say; a change of the nested table waits for the other vCPU, moves the epoch and is flushed at the next entry; a line about an exit names its vCPU)");
     return 0;
 }

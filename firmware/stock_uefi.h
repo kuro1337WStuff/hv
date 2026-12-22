@@ -105,6 +105,19 @@ static const char *stock_disk_report(void)
 }
 #endif
 
+/** The last field of a line that describes one vCPU's exit: `:V=<vCPU>` on a
+ * board with several vCPUs, nothing with one. For the lines of this file; goes
+ * before the line's CR LF. */
+#if HV_STOCK_SMP >= 2
+static void stock_uart_vcpu(const StockBoard *board, const StockVcpu *v)
+{
+    if (board->smp) { stock_uart(":V="); stock_uart_hex(v->index); }
+}
+#define STOCK_LINE_VCPU(board,v) stock_uart_vcpu((board),(v))
+#else
+#define STOCK_LINE_VCPU(board,v) ((void)0)
+#endif
+
 #if HV_STOCK_SMP >= 2
 static const char *stock_board_world_stop(StockBoard *board, uint32_t self);
 static void stock_board_world_release(StockBoard *board, const StockVcpu *v);
@@ -175,7 +188,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
             BOOLEAN ex=stock_lazy_exec_page(vmcb,arena,&v->lazy);
             if (ex) handler=3;
             else HV_LOG_NPT( if ((fault & ~0x1fffffull)==0x3a00000ull) {
-                stock_uart("HV:LAZYFAIL:GPA="); stock_uart_hex(fault); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new); stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde); stock_uart(":ST="); stock_uart_hex(v->lazy.stage); stock_uart("\r\n");
+                stock_uart("HV:LAZYFAIL:GPA="); stock_uart_hex(fault); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new); stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde); stock_uart(":ST="); stock_uart_hex(v->lazy.stage); STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
             } );
         }
         if (handler) {
@@ -186,7 +199,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
                     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
                     stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new);
                     stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde);
-                    stock_uart(":LW="); stock_uart_hex(v->lazy.write_last_page); stock_uart("\r\n");
+                    stock_uart(":LW="); stock_uart_hex(v->lazy.write_last_page); STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
                 }
             } else { v->last_ep=ep; v->rep=0; }
             return NULL;
@@ -198,6 +211,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart(":MST="); stock_uart_hex(v->mmio.stage); stock_uart(":MVA="); stock_uart_hex(v->mmio.va); stock_uart(":MWG="); stock_uart_hex(v->mmio.wgpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":CS="); stock_uart_hex(FIELD(UINT16,Cs+2)); stock_uart(":EFER="); stock_uart_hex(FIELD(UINT64,GuestEfer)); stock_uart(":CR0="); stock_uart_hex(FIELD(UINT64,Cr0)); stock_uart(":CR4="); stock_uart_hex(FIELD(UINT64,Cr4)); stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); }
     stock_uart(":LZ="); stock_uart_hex(v->lazy.stage); /* why the lazy execute owner refused; 0: it was not the one */
     stock_uart(":EI="); stock_uart_hex(FIELD(UINT64,0x88)); /* EXITINTINFO; bit 31: the fault interrupted a delivery */
+    STOCK_LINE_VCPU(board,v);
     stock_uart("\r\n");
     return "NESTED PAGE FAULT";
 }
@@ -243,11 +257,16 @@ typedef struct {
 } StockExitCtx;
 
 /** Log one named observation for the exit in the VMCB:
- * `HV:<marker>:EX=..:RIP=..:INFO1=..:RCX=..:RAX=..[shutdown dump]:K=<Table C-1 name>`.
+ * `HV:<marker>:EX=..:RIP=..:INFO1=..:RCX=..:RAX=..[shutdown dump]:K=<Table C-1 name>`,
+ * with several vCPUs then `:V=<vCPU>`.
  * Reads guest registers and, for SHUTDOWN only, guest IDT/code/stack bytes
  * through the bounded data walk over the nested table of the control arena
  * `arena`. No guest state changes. */
-static void stock_exit_mark(const char *marker, UINT8 *vmcb, StockArena *arena, UINT64 *frame)
+static void stock_exit_mark(const char *marker, UINT8 *vmcb, StockArena *arena, UINT64 *frame
+#if HV_STOCK_SMP >= 2
+                            , const StockBoard *board, const StockVcpu *v
+#endif
+                            )
 {
     UINT64 reason=FIELD(UINT64,ExitCode);
     const StockExitRow *row=stock_exit_find(reason);
@@ -280,6 +299,7 @@ static void stock_exit_mark(const char *marker, UINT8 *vmcb, StockArena *arena, 
             stock_uart(":STK="), stock_uart_hex(*(volatile UINT64 *)(UINTN)pa0);
     }
     stock_uart(":K="); stock_uart(row ? row->name : "UNLISTED");
+    STOCK_LINE_VCPU(board,v);
     stock_uart("\r\n");
 }
 
@@ -339,6 +359,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
         stock_uart(":DXW="); stock_uart_hex(stock_dxe_ram_write_at(vmcb,c->board->arena,g)?1u:0u);
     }
     stock_uart(":WHY="); stock_uart(c->vcpu->port.refusal ? c->vcpu->port.refusal : "?");
+    STOCK_LINE_VCPU(c->board,c->vcpu);
     stock_uart("\r\n");
     return stock_exit_terminal("IOIO REFUSED",0);
 }
@@ -435,7 +456,7 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
         stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":GPA="); stock_uart_hex(w.gpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":DR6="); stock_uart_hex(FIELD(UINT64,Dr6)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); stock_uart(":TPR="); stock_uart_hex(c->vcpu->apic.tpr);
         UINT64 pab=0;
         if (q35_low_ram_span(&stock_ram,w.gpa,16,&pab)) { stock_uart(":B="); stock_uart_hex(*(volatile UINT64 *)(UINTN)pab); stock_uart("_"); stock_uart_hex(*(volatile UINT64 *)(UINTN)(pab+8)); }
-        stock_uart("\r\n"); ++gexc_log;
+        STOCK_LINE_VCPU(c->board,c->vcpu); stock_uart("\r\n"); ++gexc_log;
     }
 #else
     (void)context; (void)frame;
@@ -457,6 +478,7 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
         stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0));
         stock_uart(":CPL="); stock_uart_hex(FIELD(UINT8,0x4cb));
         stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3));
+        STOCK_LINE_VCPU(c->board,c->vcpu);
         stock_uart("\r\n");
     }
     return r;
@@ -884,13 +906,17 @@ static void stock_board_interrupt(void *context, StockXapic *apic, unsigned pin)
 }
 
 /** Give a cold board of several vCPUs its tables and the paths that lead from
- * one vCPU to another. Call after stock_board_cold(), before the first entry.
- * A board with one vCPU does not get them. */
+ * one vCPU to another, and the exit profile the timelines of all of them. Call
+ * after stock_board_cold(), before the first entry. A board with one vCPU does
+ * not get them. */
 static void stock_board_share(StockBoard *board, StockBoardSmp *smp)
 {
     board->smp=smp;
     board->ports.message=stock_board_message;
     board->ports.interrupt=stock_board_interrupt;
+#if HV_WITH_EXIT_PROFILE
+    STOCK_XPROF_BOARD(smp->timeline,smp->count);
+#endif
 #if HV_FAULT_SMP == 1
     /* The fault `nokick`: a world stop finds a kick outstanding everywhere, so
      * it posts PAUSE and sends nothing. The processors' own accounting, which
@@ -926,6 +952,32 @@ static void stock_board_print_holder(const StockBoard *board)
     stock_uart("\r\n");
 }
 
+#if HV_DBG_BOOT
+/* What the run counted, for the first processor once the others are parked or
+ * named as silent. A line for each vCPU, then the board's two:
+ *   HV:SMP:RUN:VCPU=<k>:ENTRIES=<VMRUNs>:SENT=<kicks sent to its processor>
+ *     :TAKEN=<NMIs that one took>:PENDING=<1: a kick is outstanding>
+ *   HV:SMP:CLOCK:CLAMPED=<samples below the board time>:MAXLAG=<the largest
+ *     lag, 100 ns units>
+ *   HV:SMP:IPI:SENT=<guest messages>:DROPPED=<of those>:STARTUP=<accepted>
+ *     :IGNORED=<STARTUPs to a vCPU that did not wait for one>:INIT=<accepted>
+ * After a run in which every kick arrived SENT equals TAKEN and PENDING is 0. */
+static void stock_board_print_run(const StockBoard *board)
+{
+    const StockBoardSmp *smp=board->smp;
+    for (uint32_t k=0;k<smp->count;++k) {
+        const StockKick *kick=&smp->cpu[k]->kick;
+        stock_smp_kv("HV:SMP:RUN:VCPU=",k); stock_smp_kv(":ENTRIES=",smp->vcpu[k]->run.entries);
+        stock_smp_kv(":SENT=",(UINT64)kick->sent); stock_smp_kv(":TAKEN=",(UINT64)kick->taken);
+        stock_smp_kv(":PENDING=",(UINT64)kick->pending); stock_uart("\r\n");
+    }
+    stock_smp_kv("HV:SMP:CLOCK:CLAMPED=",board->clock.clamped); stock_smp_kv(":MAXLAG=",board->clock.max_lag); stock_uart("\r\n");
+    stock_smp_kv("HV:SMP:IPI:SENT=",board->router.sent); stock_smp_kv(":DROPPED=",board->router.dropped);
+    stock_smp_kv(":STARTUP=",board->router.sipi_accepted); stock_smp_kv(":IGNORED=",board->router.sipi_ignored);
+    stock_smp_kv(":INIT=",board->router.init_accepted); stock_uart("\r\n");
+}
+#endif
+
 /** The end of the run of one processor of a board with several vCPUs, after
  * the stop is claimed and the lock given up. The stopping processor posts STOP
  * to every other vCPU and kicks it; the first one does so too, because the
@@ -933,8 +985,9 @@ static void stock_board_print_holder(const StockBoard *board)
  * wait reports its arrival here, so that a first processor still waiting for
  * it (stock_smp_join_wait) goes on and finds the stop.
  * Returns on the first processor only, whose
- * caller prints the one stop line: it waits for the others to park and names
- * the silent ones with their fail-stop marks. Every other processor parks here
+ * caller prints the one stop line: it waits for the others to park, names
+ * the silent ones with their fail-stop marks and, with HV_DBG_BOOT, prints the
+ * run's counters (stock_board_print_run). Every other processor parks here
  * for good, with GIF = 0. If the first processor does not take the stop within
  * the bound, the stopping one prints the stop line itself, and the first one
  * parks when it gets here.
@@ -972,6 +1025,7 @@ static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v,
         stock_uart(":MARK="); stock_uart_hex(stock_smp_mark(smp->slot_of[k]));
     }
     if (silent) stock_uart("\r\n");
+    HV_LOG_BOOT( stock_board_print_run(board); );
 }
 
 /** The vCPU whose run record the rows after the loop describe: the one whose
@@ -1220,6 +1274,11 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #else /* the markers of resumable outcomes are null then (HV_CPU_MARK) */
 #define STOCK_MARK_DUE(marker) 0
 #endif
+#if HV_STOCK_SMP >= 2
+#define STOCK_MARK(marker) stock_exit_mark(marker,vmcb,board->arena,frame,board,v)
+#else
+#define STOCK_MARK(marker) stock_exit_mark(marker,vmcb,board->arena,frame)
+#endif
     while (v->run.entries<67108864ull) {
 #if HV_STOCK_SMP >= 2
         if (board->smp) {
@@ -1265,7 +1324,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&v->events,vmcb,&v->apic); if (event_stop) return event_stop; }
-        if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
 #if HV_STOCK_SMP >= 2
         /* The gate above lets any N_CR3 pass, and a control area that was never
          * written names a nested table at physical 0. */
@@ -1362,7 +1421,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             !(reason==0x7b && (((FIELD(UINT64,Info1)>>16)&0xffffu)>=0x3f8u) && (((FIELD(UINT64,Info1)>>16)&0xffffu)<=0x3ffu))) {
             stock_trace_exit++;
             stock_uart("HV:EX:"); stock_uart_hex(reason); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
-            stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart("\r\n");
+            stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
         }
         );
         UINT32 pc;
@@ -1381,10 +1440,10 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
          * observations (an injected #GP or #UD, a zero CPUID answer) are component output
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
-            stock_exit_mark(result.marker,vmcb,board->arena,frame);
+            STOCK_MARK(result.marker);
         const char *stop=stock_exit_complete(vmcb,board->features,result,&v->events,&v->apic,&v->inject_vec);
         if (stop) {
-            if (result.outcome!=StockOutcomeTerminal) stock_exit_mark("UNH:COMPLETE",vmcb,board->arena,frame);
+            if (result.outcome!=StockOutcomeTerminal) STOCK_MARK("UNH:COMPLETE");
             return stop;
         }
 #if HV_DBG_COUNTERS
@@ -1394,7 +1453,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
     if (v->run.entries) { stock_uart("HV:LIMIT:EX="); stock_uart_hex(v->run.exitcode); stock_uart(":RIP="); stock_uart_hex(v->run.rip);
         stock_uart(":I1="); stock_uart_hex(v->run.info1); stock_uart(":I2="); stock_uart_hex(v->run.info2);
         stock_uart(":ST="); stock_uart_hex(board->clock.epoch); stock_uart(":LT="); stock_uart_hex(board->clock.floor);
-        stock_uart(":NOW="); stock_uart_hex(stock_clock_read()); stock_uart("\r\n"); }
+        stock_uart(":NOW="); stock_uart_hex(stock_clock_read()); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); }
     return "EXIT COUNT LIMIT";
 }
 
@@ -1524,6 +1583,28 @@ static const char *stock_board_build(StockBoard *board, StockCpu *cpu, StockVcpu
     return stop;
 }
 
+#if HV_DBG_BOOT
+/* Which processor runs which vCPU, for a board with several:
+ *   HV:SMP:VCPUS=<n>:ROSTER=<processors>:REFUSED=<r>:SILENT=<s>
+ *   HV:SMP:VCPU=<k>:CPU=<slot>:APIC=<APIC ID of that processor>   one per vCPU
+ * ROSTER is the sum of the other three. REFUSED did not pass admission or its
+ * probe; SILENT never published a result. */
+static void stock_board_print_vcpus(const StockBoardSmp *smp)
+{
+    UINTN refused=0, silent=0;
+    for (UINTN slot=1;slot<stock_smp.cpus;++slot) {
+        if (stock_smp_bindable(slot)) continue;
+        if (stock_smp.cpu[slot].state==StockSmpDone) ++refused; else ++silent;
+    }
+    stock_smp_kv("HV:SMP:VCPUS=",smp->count); stock_smp_kv(":ROSTER=",stock_smp.cpus);
+    stock_smp_kv(":REFUSED=",refused); stock_smp_kv(":SILENT=",silent); stock_uart("\r\n");
+    for (uint32_t k=0;k<smp->count;++k) {
+        stock_smp_kv("HV:SMP:VCPU=",k); stock_smp_kv(":CPU=",smp->slot_of[k]);
+        stock_smp_kv(":APIC=",stock_smp.cpu[smp->slot_of[k]].apic_id); stock_uart("\r\n");
+    }
+}
+#endif
+
 /** Build the board, hand every bindable processor to its loop and wait until
  * each is in its first wait. Call on the first processor, GIF = 0, after
  * stock_smp_start() returned NULL.
@@ -1546,6 +1627,7 @@ static const char *stock_board_join(StockBoard *board, StockCpu *cpu, StockVcpu 
         (void)stock_board_stop_claim(&board->stop,stop,0);
         (void)_InterlockedExchange(&StockNmiBoardStop,1);
     }
+    HV_LOG_BOOT( if (!stop && board->smp) stock_board_print_vcpus(board->smp); ); /* nobody else prints yet */
     for (UINTN slot=1;slot<stock_smp.cpus;++slot) (void)stock_smp_join(slot);
     if (stop || !board->smp) return stop;
     UINTN silent=0;

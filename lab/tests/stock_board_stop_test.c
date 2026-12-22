@@ -78,9 +78,6 @@ static int setup(void)
     if (stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,smp.count,smp.record,&cpu[0].clock)) return 0;
     stock_board_share(&board,&smp);
     smp.ops=test_ops;
-#if HV_WITH_EXIT_PROFILE
-    STOCK_XPROF_BOARD(smp.timeline,smp.count);
-#endif
     for (unsigned k=0;k<Vcpus;++k) if (stock_vcpu_ready(&board,&vcpu[k])) return 0;
     for (unsigned k=1;k<Vcpus;++k) smp.record[k].life=StockVcpuStarted; /* each has had its STARTUP */
     harness_serial[0]=0;
@@ -220,6 +217,7 @@ static int waiter_never_enters(void)
 /* The stop of a lock that is never freed says who held it. */
 static int names_the_holder(void)
 {
+    static const char line[]="HV:SMP:STOP:LOCK HOLDER:CPU=0000000000000003\r\n";
     static StockBoardLockWaiter holder;
     CHECK(setup());
     stock_board_lock_draw(&board.lock,&holder,2,1);
@@ -227,7 +225,27 @@ static int names_the_holder(void)
     parks_on_kick=6; vcpu[1].words.state=StockVcpuInGuest; vcpu[2].words.state=StockVcpuInGuest;
     const char *stop=run(0);
     CHECK(stop && !strcmp(stop,"BOARD LOCK TIMEOUT"));
-    CHECK(!strcmp(harness_serial,"HV:SMP:STOP:LOCK HOLDER:CPU=0000000000000003\r\n"));
+    CHECK(!strncmp(harness_serial,line,sizeof line-1) && count("HV:SMP:STOP")==1);
+    return 0;
+}
+
+/* What the run counted, after the others have parked: a boot receipt. */
+static int counters_of_the_run(void)
+{
+    CHECK(setup());
+    vcpu[1].words.state=StockVcpuInGuest; vcpu[2].words.state=StockVcpuInGuest; parks_on_kick=6;
+    cpu[0].kick.sent=5; cpu[0].kick.taken=4;
+    board.clock.clamped=3; board.clock.max_lag=0x21;
+    board.router.sent=9; board.router.dropped=4; board.router.sipi_accepted=2; board.router.sipi_ignored=1; board.router.init_accepted=6;
+    const char *stop=run(0);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB"));
+    CHECK(!strcmp(harness_serial,HV_DBG_BOOT ?
+        "HV:SMP:RUN:VCPU=0000000000000000:ENTRIES=0000000000000001:SENT=0000000000000005:TAKEN=0000000000000004:PENDING=0000000000000000\r\n"
+        "HV:SMP:RUN:VCPU=0000000000000001:ENTRIES=0000000000000000:SENT=0000000000000001:TAKEN=0000000000000000:PENDING=0000000000000001\r\n"
+        "HV:SMP:RUN:VCPU=0000000000000002:ENTRIES=0000000000000000:SENT=0000000000000001:TAKEN=0000000000000000:PENDING=0000000000000001\r\n"
+        "HV:SMP:CLOCK:CLAMPED=0000000000000003:MAXLAG=0000000000000021\r\n"
+        "HV:SMP:IPI:SENT=0000000000000009:DROPPED=0000000000000004:STARTUP=0000000000000002:IGNORED=0000000000000001:INIT=0000000000000006\r\n"
+        : ""));
     return 0;
 }
 
@@ -242,6 +260,7 @@ int main(void)
     CHECK(!follower_parks());
     CHECK(!waiter_never_enters());
     CHECK(!names_the_holder());
-    puts("stock board stop: PASS (STOP and kicks to every other vCPU; silent ones named with their marks; no send after a blocked one; one stop line, by the stopping processor only when the first one is silent; followers park; a queued vCPU never enters; the lock holder named)");
+    CHECK(!counters_of_the_run());
+    puts("stock board stop: PASS (STOP and kicks to every other vCPU; silent ones named with their marks; no send after a blocked one; one stop line, by the stopping processor only when the first one is silent; followers park; a queued vCPU never enters; the lock holder named; the run's counters once)");
     return 0;
 }
