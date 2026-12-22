@@ -72,10 +72,12 @@ wrongly, and when it stores a refused MSR value, with or without the #GP,
 loses that #GP, delivers it twice, with the address after the WRMSR or with
 another error code, or keeps SFMASK bits 63:32, and when it takes 64 bits of
 a DR6 or DR7 write in compatibility mode or drops the write. It also shows
-where the guest gets to on a board without those value checks: to the PAT
-write, after which VMRUN refuses the VMCB; and on a board that takes 64 bits
-of a DR write: to the DR6 write, or, when the change of mode cleared the upper
-halves, past it with a pass that proves nothing.
+where the guest gets to on a board without those value checks: by the manual
+to the PAT write, after which VMRUN refuses the VMCB; on a platform that does
+not refuse it, as VMware nested SVM in trial 285, to its end with both #GP
+cases failed. On a board that takes 64 bits of a DR write it gets to the DR6
+write, or, when the change of mode cleared the upper halves, past it with a
+pass that proves nothing.
 It cannot show what a processor or an outer hypervisor reports in
 EXITINTINFO, which RIP it saves, what DR6 holds, whether a MOV CR8 exits or
 when a virtual interrupt is taken; that is what the fixture image is booted
@@ -184,7 +186,8 @@ class Board:
     3.1.2.4): 'upper-clear' (zero in all of them) and 'upper-junk' (junk in
     all but RAX and RCX)."""
 
-    NO_MSR_CHECKS = ('msr-open:addr', 'sfmask-wide', 'pat-invalid')  # the board before the value checks
+    # The board before the value checks, with the VMRUN the manual describes.
+    NO_MSR_CHECKS = ('msr-open:addr', 'sfmask-wide', 'pat-invalid')
 
     def __init__(self, image, mode=1, faults=()):
         data = Path(image).read_bytes()
@@ -1312,6 +1315,12 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertTrue(lines[start + 2].startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=MSR-ADDR:'), lines)
         self.assertEqual(lines[start + 3:], ['EVENT:FIXTURE:MSR:FAIL:CASE=MSR-SFMASK:WROTE=%016X:READ=%016X' %
                                              (SFMASK_WRITE, SFMASK_WRITE), ''])
+
+    def test_platform_that_enters_with_the_undefined_pat_type_fails_both_cases(self):
+        b = self.run_board(faults=['msr-open:addr', 'msr-open:pat'])
+        self.assertEqual([l for l in b.lines() if l.startswith('EVENT:FIXTURE:FAIL:')],
+                         ['EVENT:FIXTURE:FAIL:MSR-ADDR', 'EVENT:FIXTURE:FAIL:MSR-PAT'])
+        self.assertEqual((b.stop, b.msrs), ('GUEST HLT', MSR_RESET))
 
     def test_gp_no_case_asked_for_stops_the_run(self):
         # One more #GP, raised while the guest prints the line of MSR-SFMASK

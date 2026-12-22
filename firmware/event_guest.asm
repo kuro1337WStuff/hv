@@ -164,10 +164,12 @@ option casemap:none
 ;                   by itself: a pass does not show that the board did
 ;       MSR-PAT     the PAT value read before, with the undefined memory type
 ;                   02h in PA7 (7.8.1): one #GP as for MSR-ADDR, and the old
-;                   value reads back. A board that stores the value loses the
-;                   vCPU at its next VMRUN, which refuses it as G_PAT
-;                   (15.25.4), so this case is the last of the three. No
-;                   page of the guest is mapped through PA7
+;                   value reads back. By the manual a board that stores the
+;                   value loses the vCPU at its next VMRUN (G_PAT, 15.25.4),
+;                   so this case is the last of the three. VMware nested SVM
+;                   entered the guest instead (trial 285); the case then
+;                   fails with READ = the bad value. No page of the guest is
+;                   mapped through PA7
 ;     The guest writes the first value of each register back afterwards.
 ; 10. DR-COMPAT: MOV to DR6 and DR7 from ring 0 code in compatibility mode,
 ;     where the operand is 32 bits (Vol. 3, MOV DRn). The guest loads a GDT
