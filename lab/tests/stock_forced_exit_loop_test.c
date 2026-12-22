@@ -29,8 +29,8 @@ static StockVcpu vcpu;
 
 static struct {
     unsigned host_if, writes;
-    UINT64 rip, shadow, intctl, eventinj, armed, rtc_next;
-    UINT32 isr;
+    UINT64 rip, shadow, intctl, eventinj, armed, rtc_next, flags, dr6;
+    UINT32 isr, irr, intercepts;
 } entry[8];
 static void seen(unsigned n)
 {
@@ -39,7 +39,8 @@ static void seen(unsigned n)
     entry[n].host_if=harness_if; entry[n].writes=harness_apic.writes;
     entry[n].rip=FIELD(UINT64,Rip); entry[n].shadow=FIELD(UINT32,Shadow);
     entry[n].intctl=FIELD(UINT64,IntControl); entry[n].eventinj=FIELD(UINT64,EventInj);
-    entry[n].isr=vcpu.apic.isr[TimerVector>>5];
+    entry[n].isr=vcpu.apic.isr[TimerVector>>5]; entry[n].irr=vcpu.apic.irr[TimerVector>>5];
+    entry[n].flags=FIELD(UINT64,Flags); entry[n].dr6=FIELD(UINT64,Dr6); entry[n].intercepts=FIELD(UINT32,Intercepts);
     entry[n].armed=cpu.fexit.armed; entry[n].rtc_next=board.rtc_next_ns;
 }
 
@@ -326,6 +327,49 @@ static int check_stops(void)
     return 0;
 }
 
+/* Exit 60h while the guest single-steps (RFLAGS.TF). */
+enum { Tf=0x100, Db=0x301 };
+#define Dr6Cold UINT64_C(0xffff0ff0)
+#define Dr6Step UINT64_C(0xffff4ff0)
+static void step(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)|=Tf; FIELD(UINT64,Dr6)=Dr6Cold; FIELD(UINT64,Rax)=0; }
+static void in_db_handler(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=0x7000; FIELD(UINT64,Flags)&=~(UINT64)Tf; harness_apic.spurious=1; }
+static void stepping(UINT8 *vmcb, UINT64 *frame) { step(vmcb,frame); harness_apic.spurious=1; }
+static void stepping_in_shadow(UINT8 *vmcb, UINT64 *frame) { step(vmcb,frame); expired_in_shadow(vmcb,frame); }
+static int check_step(void)
+{
+    /* the board completes a stepped CPUID and injects its #DB; 60h cuts that
+     * delivery: the same #DB again, once, with DR6 as it was */
+    static const HarnessExit cut_db[]={ {0x72,0,0,2,step}, {0x60,0,0,0,cut}, {0x60,0,0,0,in_db_handler} };
+    CHECK(!cold());
+    const UINT64 rip=guest_rip();
+    run(cut_db,3);
+    CHECK(harness_entries==4);
+    for (unsigned i=1;i<3;++i) {
+        CHECK(entry[i].eventinj==((1ull<<31)|Db));
+        CHECK(entry[i].rip==rip+2 && entry[i].dr6==Dr6Step);
+    }
+    CHECK(!entry[3].eventinj && entry[3].dr6==Dr6Step);
+    CHECK(cpu.fexit.samerip==0);
+
+    /* the guest steps by itself: 60h completes no instruction, so no #DB is made */
+    static const HarnessExit alone[]={ {0x60,0,0,0,stepping} };
+    CHECK(!cold());
+    run(alone,1);
+    CHECK(harness_entries==2);
+    CHECK(!entry[1].eventinj && entry[1].rip==rip && (entry[1].flags&Tf) && entry[1].dr6==Dr6Cold);
+
+    /* in an interrupt shadow, with the timer's edge due: the shadow stays, and
+     * the edge waits in IRR for the VINTR window (V_IRQ without a vector) */
+    static const HarnessExit shadowed[]={ {0x60,0,0,0,stepping_in_shadow} };
+    CHECK(!cold());
+    run(shadowed,1);
+    CHECK(harness_entries==2);
+    CHECK(entry[1].shadow==1 && !entry[1].eventinj && (entry[1].flags&Tf) && entry[1].dr6==Dr6Cold);
+    CHECK((entry[1].irr&(1u<<(TimerVector&31))) && !entry[1].isr);
+    CHECK((entry[1].intercepts&(1u<<4)) && (entry[1].intctl&(1u<<8)) && !((entry[1].intctl>>32)&0xff));
+    return 0;
+}
+
 /* An entry that injects an event ends with 60h at the same RIP, with nothing
  * in EXITINTINFO: the event was dropped, or its handler ran and came back. */
 static void dropped(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.spurious=1; }
@@ -526,8 +570,8 @@ static int check_halt(void)
 int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
-        check_eoi_and_lines() || check_cut_delivery() || check_same_rip() || check_unreturned() || check_stops() || check_snapshot() ||
-        check_halt()) return 1;
+        check_eoi_and_lines() || check_cut_delivery() || check_step() || check_same_rip() || check_unreturned() ||
+        check_stops() || check_snapshot() || check_halt()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;
