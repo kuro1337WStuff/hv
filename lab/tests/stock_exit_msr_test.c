@@ -103,6 +103,23 @@ static int value_checks(void)
                   !ev.queued && FIELD(UINT64,Rip)==0x1000 && FIELD(UINT64,Pat)==pat_reset);
         }
     }
+    /* The value check is made for WRMSR alone, of EDX:EAX alone, after the
+     * instruction gate, in every mode, and on the rows that name it only. */
+    static const UINT32 gated[]={0xc0000100u,0xc0000101u,0xc0000102u,0xc0000082u,0xc0000083u,0x277u};
+    for (unsigned i=0;i<6;++i) { /* RDMSR ignores what EDX:EAX hold */
+        stopped(gated[i],0,UINT64_C(0x0000800000000002));
+        CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance); }
+    stopped(0xc0000100u,1,0x1000); regs[2]|=UINT64_C(0xdead0000)<<32; FIELD(UINT64,Rax)|=UINT64_C(0xbeef)<<32;
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x1000);
+    stopped(0xc0000100u,1,UINT64_C(0x8000000000000000)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
+    stopped(0x277,1,UINT64_C(0x0202020202020202)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
+    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT32,Cs+4)=0xffffffffu;
+    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);   /* compatibility mode */
+    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT32,0x68)=1; /* gate precedes the value check */
+    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
+    static const UINT32 unchecked[]={0x175u,0x176u,0x200u,0xc0010015u};
+    for (unsigned i=0;i<4;++i) { stopped(unchecked[i],1,UINT64_C(0x0000800000000000));
+        CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance); }
     return 0;
 }
 
