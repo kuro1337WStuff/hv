@@ -106,6 +106,15 @@ int main(void)
       /* A software-disabled APIC has no candidate. */
       p->svr=0xff; CHECK(!stock_apic_candidate(p)); p->svr=0x1ff;
       CHECK(stock_apic_take(p,0x61) && get(&c,0x130,2) && get(&c,0xa0,0x60)); }
+    /* APIC ID, offset 20h: k << 24 on vCPU k and read-only. A physical
+     * destination is the sender itself only when it is that ID. */
+    { static const uint32_t id[]={0,1,2,8,254};
+      for (unsigned i=0;i<sizeof(id)/sizeof(id[0]);++i) {
+          Board c={STOCK_XAPIC_COLD}; c.apic.id=id[i]; ns=0;
+          CHECK(get(&c,0x20,id[i]<<24) && !put(&c,0x20,0) && !put(&c,0x20,id[i]<<24) && get(&c,0x20,id[i]<<24));
+          CHECK(put(&c,0xf0,0x1ff) && put(&c,0x310,id[i]<<24) && put(&c,0x300,0x51) && get(&c,0x220,0x20000));
+          CHECK(put(&c,0x310,((id[i]+2)&0xff)<<24) && put(&c,0x300,0x52) && get(&c,0x220,0x20000));
+      } }
     puts("stock xAPIC: SEC mask sequence, elapsed count, vector refusal, priority, PPR, self-IPI, NMI latch, requeue, TPR-masked candidate and take, IRR/ISR and EOI; no vCPU entry: PASS");
     return 0;
 }

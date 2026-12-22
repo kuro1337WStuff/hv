@@ -888,7 +888,7 @@ static int run(void)
     /* ---- APIC_BASE: read, same value retires, cleared enable bit stops ---- */
     static StockMsrBank bank;
     exited(0x7c,0,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0x1b;
-    r=stock_exit_msr(vmcb,frame,&bank,0);
+    r=stock_exit_msr(vmcb,frame,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==0xfee00900u && !(UINT32)*stock_cpu_gpr(vmcb,frame,2));
     /* The accepted write gets its serial line, as stock_handle_msr emits it;
      * only the first StockMsrSameLogLimit do. The write with the enable bit
@@ -898,7 +898,7 @@ static int run(void)
         UINT64 same_before=bank.same_writes;
 #endif
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u;
-        CHECK(stock_exit_msr(vmcb,frame,&bank,0).outcome==StockOutcomeAdvance);
+        CHECK(stock_exit_msr(vmcb,frame,&bank,0,0).outcome==StockOutcomeAdvance);
 #if HV_DBG_CPU
         stock_msr_trace_same(&bank,vmcb,same_before);
         if (n==1) {
@@ -912,7 +912,7 @@ static int run(void)
         CHECK(!serial[0]);
 #endif
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u&~0x800u;
-        r=stock_exit_msr(vmcb,frame,&bank,0);
+        r=stock_exit_msr(vmcb,frame,&bank,0,0);
         HV_LOG_CPU( stock_msr_trace_same(&bank,vmcb,same_before); );
         CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH") && !serial[0]);
     }

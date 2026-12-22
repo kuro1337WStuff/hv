@@ -76,7 +76,9 @@ int main(void)
     stock_cpu_bind_first(&cpu,arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu,arena);
     const UINT64 clock_before=harness_clock;
-    stock_board_cold(&board,HARNESS_FEATURES,HarnessVector5);
+    CHECK(!stock_acpi_blob_len && !stock_acpi_dir_len);
+    CHECK(!stock_board_cold(&board,HARNESS_FEATURES,HarnessVector5));
+    CHECK(stock_acpi_blob_len==716u && stock_acpi_dir_len==196u); /* built before the first entry */
 
     /* vCPU record: every byte, against a record built from the numbers above. */
     { StockVcpu want; memset(&want,0,sizeof want);
@@ -102,6 +104,7 @@ int main(void)
     { static const Q35PciConfig pci=Q35_PCI_COLD; static const StockHpet hpet=STOCK_HPET_COLD;
       StockBoard want; memset(&want,0,sizeof want);
       want.ports.ram=&stock_ram; want.ports.pci=pci; want.ports.hpet=hpet;
+      want.ports.vcpus=1;
       CHECK(pci.pciexbar_low==0xb0000000u && hpet.general_caps==0x8086a201u && hpet.timer_cfg[2]==0x80000000u);
       memcpy(&want.ports.pci,&pci,sizeof pci); memcpy(&want.ports.hpet,&hpet,sizeof hpet);
       want.ports.elapsed_ns=stock_elapsed_ns; want.ports.clock_context=&board; want.ports.serial_tx=stock_uart_tx;

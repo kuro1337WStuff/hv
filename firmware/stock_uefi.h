@@ -402,7 +402,7 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
 {
     StockExitCtx *c=context;
     UINT64 wire_before=stock_wire_stats.wire_requests;
-    StockExitResult r=stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu));
+    StockExitResult r=stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu),c->vcpu->index,c->board->ports.vcpus);
     if (stock_wire_stats.wire_requests!=wire_before) {
         stock_uart("HV:WIRE:RCX="); stock_uart_hex(stock_wire_stats.wire_last_rcx);
         stock_uart(":R10="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,10));
@@ -424,7 +424,8 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
 #if HV_DBG_CPU
     const UINT64 same_before=c->vcpu->msr.same_writes;
 #endif
-    StockExitResult r=stock_exit_msr(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->start_clock,c->board->last_clock));
+    StockExitResult r=stock_exit_msr(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->start_clock,c->board->last_clock),
+                                     c->vcpu->index);
     HV_LOG_CPU( stock_msr_trace_same(&c->vcpu->msr,vmcb,same_before); );
     return r;
 }
@@ -785,12 +786,15 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
  * The devices get the cold values of STOCK_PEI_COLD over the board's DRAM
  * descriptor, the clock and serial hooks and, with HV_OUTER_NVME, the disk
  * backend. Also binds the fw_cfg alternate write check
- * (stock_fw_cfg_alt_write), of which the image has one. Last, it starts
- * the board clock: epoch and latest sample are one read of the reference
- * counter, so the board's time is zero when this returns. Call it directly
- * before the run loop: time that passes between the two is guest time.
+ * (stock_fw_cfg_alt_write), of which the image has one, and builds the
+ * guest's ACPI tables for the devices' vCPU count, which is 1 here (the
+ * cold value). Last, it starts the board clock: epoch and latest sample are
+ * one read of the reference counter, so the board's time is zero when this
+ * returns. Call it directly before the run loop: time that passes between
+ * the two is guest time.
  * @return NULL when the board may run. "DISK TIMEOUT" when a disk read made
- *         before the board existed was lost (stock_disk_report): enter no
+ *         before the board existed was lost (stock_disk_report), or
+ *         stock_acpi_build()'s refusal ("ACPI BLOB CAPACITY"): enter no
  *         guest; the clock is not started then. */
 static const char *stock_board_cold(StockBoard *board, UINT32 features, UINT32 vector5)
 {
@@ -816,6 +820,7 @@ static const char *stock_board_cold(StockBoard *board, UINT32 features, UINT32 v
     onvme_fault_armed=TRUE; /* disk-lost image: from here on, not for the probe reads */
 #endif
 #endif
+    { const char *acpi_stop=stock_acpi_build(board->ports.vcpus); if (acpi_stop) return acpi_stop; }
     board->start_clock=board->last_clock=__readmsr(0x40000020);
     return NULL;
 }
