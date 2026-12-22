@@ -52,6 +52,82 @@ static int unchanged_by(StockExitResult *out)
     return !memcmp(save,vmcb,sizeof(save)) && !memcmp(frame,regs,sizeof(frame)) && !memcmp(&b,&bank,sizeof(b));
 }
 
+/* AMD APM vol. 2 §4.5.3 (canonical addresses), §6.1.1 (SFMASK) and §7.8.1 (PAT). */
+static int value_checks(void)
+{
+    StockExitResult r;
+    static const struct { UINT32 msr; UINT16 off; } canon[]={
+        {0xc0000100u,0x448},{0xc0000101u,0x458},{0xc0000102u,0x620},{0xc0000082u,0x608},{0xc0000083u,0x610}};
+    static const UINT64 accepted[]={0,0x00007fffffffffffull,0xffff800000000000ull,UINT64_MAX};
+    static const UINT64 refused[]={0x0000800000000000ull,0xffff7fffffffffffull};
+    for (unsigned i=0;i<sizeof(canon)/sizeof(canon[0]);++i) {
+        for (unsigned j=0;j<sizeof(accepted)/sizeof(accepted[0]);++j) {
+            stopped(canon[i].msr,1,accepted[j]);
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,canon[i].off)==accepted[j]);
+            stopped(canon[i].msr,0,0);
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==accepted[j]);
+        }
+        for (unsigned j=0;j<sizeof(refused)/sizeof(refused[0]);++j) {
+            stopped(canon[i].msr,1,UINT64_C(0x12345000));
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+            stopped(canon[i].msr,1,refused[j]);
+            CHECK(unchanged_by(&r));
+            CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
+            CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
+            CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
+                  !ev.queued && FIELD(UINT64,Rip)==0x1000 && FIELD(UINT64,canon[i].off)==UINT64_C(0x12345000));
+            /* The #VMEXIT after that entry: until then the event stays submitted. */
+            CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
+        }
+    }
+    stopped(0xc0000084u,1,UINT64_C(0xffffffff00047700));
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x618)==0x47700);
+    stopped(0xc0000084u,0,0);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0x47700);
+    stopped(0xc0000084u,1,UINT64_MAX);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x618)==0xffffffff);
+    stopped(0xc0000084u,0,0);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0xffffffff);
+    const UINT64 pat_reset=UINT64_C(0x0007040600070406);
+    for (unsigned at=0;at<8;++at) for (unsigned type=0;type<256;++type) {
+        stopped(0x277,1,pat_reset);
+        CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+        const UINT64 value=(pat_reset&~(UINT64_C(0xff)<<(at*8)))|((UINT64)type<<(at*8));
+        const int legal=(type==0 || type==1 || type==4 || type==5 || type==6 || type==7);
+        stopped(0x277,1,value);
+        if (legal)
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,Pat)==value);
+        else {
+            CHECK(unchanged_by(&r));
+            CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
+            CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
+            CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
+                  !ev.queued && FIELD(UINT64,Rip)==0x1000 && FIELD(UINT64,Pat)==pat_reset);
+            CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
+        }
+    }
+    /* The value check is made for WRMSR alone, of EDX:EAX alone, after the
+     * instruction gate, in every mode, and on the rows that name it only. */
+    static const UINT32 gated[]={0xc0000100u,0xc0000101u,0xc0000102u,0xc0000082u,0xc0000083u,0x277u};
+    for (unsigned i=0;i<6;++i) { /* RDMSR ignores what EDX:EAX hold */
+        stopped(gated[i],0,UINT64_C(0x0000800000000002));
+        CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance); }
+    stopped(0xc0000100u,1,0x1000); regs[2]|=UINT64_C(0xdead0000)<<32; FIELD(UINT64,Rax)|=UINT64_C(0xbeef)<<32;
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x1000);
+    stopped(0xc0000100u,1,UINT64_C(0x8000000000000000)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
+    stopped(0x277,1,UINT64_C(0x0202020202020202)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
+    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT32,Cs+4)=0xffffffffu;
+    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);   /* compatibility mode */
+    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT64,Flags)=0x10002; /* RF: the gate precedes the value check */
+    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
+    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT32,0x68)=1; /* the gate lets a shadow pass, the value check does not */
+    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
+    static const UINT32 unchecked[]={0x175u,0x176u,0x200u,0xc0010015u};
+    for (unsigned i=0;i<4;++i) { stopped(unchecked[i],1,UINT64_C(0x0000800000000000));
+        CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance); }
+    return 0;
+}
+
 int main(void)
 {
     /* Table shape: ascending, disjoint, named; one disposition per MSR. */
@@ -62,8 +138,8 @@ int main(void)
         if (i) CHECK(stock_msr_rows[i-1].last<r->first);
         if (r->backing==StockMsrVmcb) CHECK(r->first==r->last && r->where>=0x400 && r->where<0x1000-7 && !(r->where&7));
         if (r->backing==StockMsrSlot) CHECK((unsigned)r->where+(r->last-r->first)<StockMsrSlotCount);
-        if (r->backing==StockMsrVmcb || r->backing==StockMsrSlot) CHECK(r->write!=StockMsrWriteStore || r->value);
-        if (r->backing==StockMsrConst) CHECK(r->write!=StockMsrWriteStore);
+        if (r->backing==StockMsrVmcb || r->backing==StockMsrSlot) CHECK(r->write>StockMsrWritePat || r->value);
+        if (r->backing==StockMsrConst) CHECK(r->write>StockMsrWritePat);
         CHECK(r->backing!=StockMsrPass); /* no pass-through today: no hardware MSR is exposed */
         for (UINT32 m=r->first;;++m) { CHECK(stock_msr_find(m)==r); if (m==r->last) break; }
     }
@@ -140,6 +216,7 @@ int main(void)
     /* Never a default success: an unlisted read does not zero EDX:EAX. */
     stopped(0x1a0,0,UINT64_C(0xa5a5a5a5a5a5a5a5)); CHECK(unchanged_by(&r) && result64()==UINT64_C(0xa5a5a5a5a5a5a5a5));
 
+    CHECK(!value_checks());
     /* Listed MSRs: one case per backing. Vmcb: STAR round trip. */
     stopped(0xc0000081u,1,UINT64_C(0x0023001000000000)); r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,0x600)==UINT64_C(0x0023001000000000));
