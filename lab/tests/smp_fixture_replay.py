@@ -44,7 +44,7 @@ from unicorn import x86_const as x
 PAGE = 4096
 APIC = 0xFEE00000
 BLOCK = 0x1000000
-START_PAGE, LATE_PAGE = 0x8000, 0x9000
+START_PAGE, LATE_PAGE = 0x9000, 0x8000
 TICKS = 2500                    # guest TSC ticks per emulated instruction
 CLOCK0 = 10 ** 13               # the TSC at the start of a run
 # Offsets in the image block (smp_fixture.h SF_P_) and in the mailbox.
@@ -254,7 +254,7 @@ class Board:
         self.current = None
         self.low = (ctypes.c_uint8 * 0x200000)()
         self.block = (ctypes.c_uint8 * 0x200000)()
-        ctypes.memmove(ctypes.addressof(self.low) + START_PAGE, low, len(low))
+        ctypes.memmove(ctypes.addressof(self.low) + LATE_PAGE, low, len(low))
         ctypes.memmove(self.block, block, len(block))
         self.code = BLOCK + P_CODE * PAGE
         self.vcpus = [Vcpu(k) for k in range(min(n, 256))]
@@ -436,6 +436,8 @@ class Board:
             value = v.m.reg_read(x.UC_X86_REG_XMM5)
             if value >> 56 & 0xFF == 0x5A or value >> 120 & 0xFF == 0xA5:
                 v.m.reg_write(x.UC_X86_REG_XMM5, value ^ (1 << 100))
+        if 'flags:%s:%d' % (kind, v.k) in self.faults and v.m.reg_read(x.UC_X86_REG_R9) >> 56 == 0x5A:
+            v.m.reg_write(x.UC_X86_REG_EFLAGS, v.m.reg_read(x.UC_X86_REG_EFLAGS) ^ 1)      # CF
         if self.stale:
             # 'stale-gpr:<kind>:<vCPU>', 'stale-xmm:...': while the stack pointer
             # is a pattern's (800h into its page, 7F8h once the fetch case has
@@ -725,7 +727,7 @@ class Board:
             for v in targets:
                 if (v is not source and (v.life == 'wait' or 'second-sipi' in self.faults)
                         and (v.inited or 'needs-init' not in self.faults)):
-                    v.life, v.vector = 'running', vector
+                    v.life, v.vector = 'running', 8 if 'always-8000' in self.faults else vector
                     self.sipi_accepted += 1
         else:
             raise Stop('MESSAGE TYPE %d' % kind)
@@ -896,7 +898,7 @@ class Replay(unittest.TestCase):
             self.assertEqual(b.lines()[2:], ['SMP:FIXTURE:ABSENT:SENT:ID=0000000000000004', ''])
             self.assertEqual(b.stop, 'GUEST HLT')
             self.assertEqual((b.sipi_accepted, b.vcpus[1].arrived, b.vcpus[1].life), (0, [], 'wait'))
-            self.assertEqual(b.drops, [(0x4500, 4 << 24), (0x4608, 4 << 24)])
+            self.assertEqual(b.drops, [(0x4500, 4 << 24), (0x4609, 4 << 24)])
             self.assertTrue(b.vcpus[0].halted)
             self.assertFalse(b.vcpus[0].m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200)
         lines = board('absent', n=255).lines()
@@ -932,6 +934,15 @@ class Replay(unittest.TestCase):
             lines = b.lines()
             self.assertTrue(lines[-2].startswith('SMP:FIXTURE:START:FAIL:CASE=SECOND-STARTUP-IGNORED:'), lines)
             self.assertNotIn('SMP:FIXTURE:PASS', lines)
+
+    def test_startup_vector_ignored(self):
+        # a board that starts every vCPU at page 8000h takes the late entry
+        self.fails('always-8000', 'START', 'SECOND-STARTUP-IGNORED', [(50, 50)])
+
+    def test_flags_lost_across_an_exit(self):
+        for kind, case in (('cpuid', 'CPUID'), ('rdtsc', 'RDTSC'), ('apic-write', 'APIC-WRITE'), ('de', 'DE')):
+            for k in (0, 1):
+                self.fails('flags:%s:%d' % (kind, k), 'REGS', case, [(50, 50)])
 
     def test_fixed_message_wakes_with_if_clear(self):
         self.fails('wake-if0', 'HALT', 'IF0-WOKEN-BY-FIXED')

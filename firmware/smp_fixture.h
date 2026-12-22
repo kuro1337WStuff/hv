@@ -18,7 +18,8 @@
  * SF_START_PAGE, whose vector the guest sends first, and SF_LATE_PAGE, whose
  * vector it sends in a second STARTUP that has to be ignored. They differ only
  * in the 64-bit address the code jumps to, so that a vCPU that took the second
- * message says so.
+ * message says so. The late page is the lower one, 8000h, so that a board
+ * that ignores the vector and always starts there says so as well.
  *
  * The nested table maps cold DRAM writable and not executable, and the
  * owners that admit execution require long mode. A real-mode fetch by vCPU 1
@@ -51,6 +52,28 @@
  * STALE EPOCH for an entry without the flush. Each fault image reaches its
  * stop there at the latest (the first fetch of part 7 may reach it earlier).
  *
+ * Named limits, what a passing run does not show:
+ *  - INIT. On a cold board vCPU 1 already waits for STARTUP, so a board that
+ *    ignores INIT passes; only a failing guest sends INIT to a running vCPU.
+ *  - STARTUP vector. A board that starts every vCPU at SF_START_PAGE,
+ *    whatever the vector, passes; one that starts at the lower page fails.
+ *  - Clock. Part 6 shows that neither vCPU reads a TSC below the one the
+ *    other read before it. A hand-over takes several exits: two clocks that
+ *    differ by less than that pass.
+ *  - Arbitration. The lowest-priority cases of part 3 run with nothing
+ *    requested or in service, so only the task priorities decide: the ISR and
+ *    IRR terms of the arbitration priority and the focus processor are not
+ *    exercised (AMD APM vol. 2 section 16.6.2).
+ *  - Flags. The status flags are not compared across the loop of part 8,
+ *    whose own compare sets them.
+ *  - xAPIC access forms. The host replay takes any instruction that reads or
+ *    writes the xAPIC page; the board decodes only MOV and MOVZX forms
+ *    (stock_mmio_exit.h, stock_mmio_mov_exit).
+ *  - A failure while vCPU 1 is in the loop of part 8. The guest stops vCPU 1
+ *    with INIT, which the board can apply only once vCPU 1 has left guest
+ *    mode: a board whose kick does not arrive leaves it there, and the run
+ *    does not end in GUEST HLT.
+ *
  * Two parts. The first is pure: it lays out the image and describes the
  * start state of vCPU 0. The second, compiled only with HV_SMP_FIXTURE in a
  * stock board build, loads that state into vCPU 0's cold VMCB.
@@ -72,8 +95,8 @@
 enum {
     SF_PAGE=4096,
     SF_G_BASE=0x1000000,
-    SF_START_PAGE=0x8000,  /**< vCPU 1 starts here: STARTUP vector 08h */
-    SF_LATE_PAGE=0x9000,   /**< only an ignored second STARTUP names it: vector 09h */
+    SF_START_PAGE=0x9000,  /**< vCPU 1 starts here: STARTUP vector 09h */
+    SF_LATE_PAGE=0x8000,   /**< only an ignored second STARTUP names it: vector 08h */
     SF_P_PML4=0,      /**< guest PML4: slot 0 only */
     SF_P_PDPT,        /**< slot 0 -> SF_P_PD_RAM, slot 3 -> SF_P_PD_APIC */
     SF_P_PD_RAM,      /**< two 2 MiB leaves: the first 2 MiB and the fixture's block */
@@ -115,9 +138,9 @@ enum {
 #define SF_TR_DESC_CODE64 UINT64_C(0x00af9b000000ffff)
 
 _Static_assert(!(SF_G_BASE&0x1fffff) && SF_P_CODE<SF_BLOCK_PAGES, "the fixture's pages lie in one 2 MiB block");
-_Static_assert(!(SF_START_PAGE&(SF_PAGE-1)) && !(SF_LATE_PAGE&(SF_PAGE-1)) && SF_START_PAGE &&
-               SF_LATE_PAGE==SF_START_PAGE+SF_PAGE, "two consecutive start pages, neither page 0");
-_Static_assert(SF_LATE_PAGE+SF_PAGE<=0xa0000, "the start pages lie below the legacy hole");
+_Static_assert(!(SF_START_PAGE&(SF_PAGE-1)) && !(SF_LATE_PAGE&(SF_PAGE-1)) && SF_LATE_PAGE &&
+               SF_START_PAGE==SF_LATE_PAGE+SF_PAGE, "two consecutive start pages, the late one lower, not page 0");
+_Static_assert(SF_START_PAGE+SF_PAGE<=0xa0000, "the start pages lie below the legacy hole");
 _Static_assert(SF_TR_GDT+4*8<=SF_TR_GDTR && SF_TR_GDTR+6<=SF_TR_BYTES &&
                SF_TR_BYTES<=SF_TR_RET && SF_TR_RET<SF_PAGE, "tables and routine lie in the start page");
 _Static_assert((SF_TR_DESC_CODE32>>40&1) && (SF_TR_DESC_DATA>>40&1) && (SF_TR_DESC_CODE64>>40&1),
@@ -232,7 +255,8 @@ static inline uint64_t sf_data_descriptor(uint32_t base)
  *                   that back guest-physical SF_G_BASE; page aligned. All of
  *                   them are overwritten.
  * @param low        host pointer to the two pages that back guest-physical
- *                   SF_START_PAGE and SF_LATE_PAGE; page aligned.
+ *                   SF_LATE_PAGE and SF_START_PAGE, in this order; page
+ *                   aligned.
  * @param blob       guest code, copied to page SF_P_CODE and the pages after
  *                   it; vCPU 0 enters it at its first byte.
  * @param blob_bytes its size, 1..SF_BLOB_MAX.
@@ -298,8 +322,8 @@ static inline int smp_fixture_build(uint8_t *block, uint8_t *low, const uint8_t 
     for (size_t i=0;i<blob_bytes;++i) clear[SF_P_CODE*SF_PAGE+i]=blob[i];
     block[SF_P_TOUCH*SF_PAGE]=block[SF_P_SPIN*SF_PAGE]=0xc3;
     const uint32_t cr3=SF_G_BASE+SF_P_PML4*SF_PAGE;
-    smp_fixture_start_page(low,SF_START_PAGE,cr3,code+ap_entry);
-    smp_fixture_start_page(low+SF_PAGE,SF_LATE_PAGE,cr3,code+late_entry);
+    smp_fixture_start_page(low,SF_LATE_PAGE,cr3,code+late_entry);
+    smp_fixture_start_page(low+SF_PAGE,SF_START_PAGE,cr3,code+ap_entry);
 
     cpu->cr0=SF_CR0;
     cpu->cr3=cr3;
@@ -349,7 +373,7 @@ static const char *smp_fixture_cold(UINT8 *vmcb, UINT64 frame[14])
     const UINTN bytes=(UINTN)(SfEnd-SfStart);
     const UINT64 pages=smp_fixture_pages(bytes);
     if (!pages || !q35_low_ram_span(&stock_ram,SF_G_BASE,pages*SF_PAGE,&pa) ||
-        !q35_low_ram_span(&stock_ram,SF_START_PAGE,2*SF_PAGE,&low) ||
+        !q35_low_ram_span(&stock_ram,SF_LATE_PAGE,2*SF_PAGE,&low) ||
         !smp_fixture_build((UINT8 *)(UINTN)pa,(UINT8 *)(UINTN)low,SfStart,bytes,SfGates,
                            (UINTN)(SfGatesEnd-SfGates),(UINTN)(SfApStart-SfStart),(UINTN)(SfApLate-SfStart),&cpu))
         return "SMP FIXTURE LAYOUT";

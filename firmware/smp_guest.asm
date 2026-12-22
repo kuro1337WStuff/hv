@@ -31,12 +31,12 @@ option casemap:none
 ;               its NO SUCH VCPU drop).
 ;   6 CLOCK     a token handed between the vCPUs, each TSC read compared with
 ;               the other's last one.
-;   7 REGS      both vCPUs hold different patterns in the 16 general registers
-;               and XMM0 to XMM15 across exits. Only vCPU 0 makes a first
-;               fetch from a page here, and then stores into it: after its
-;               start vCPU 1 never changes the nested table, so that the
-;               board's table stops and their lines name vCPU 0 as the one
-;               that changes it.
+;   7 REGS      both vCPUs hold different patterns in the 16 general registers,
+;               XMM0 to XMM15 and the status flags across exits. Only vCPU 0
+;               makes a first fetch from a page here, and then stores into it:
+;               after its start vCPU 1 never changes the nested table, so
+;               that the board's table stops and their lines name vCPU 0 as
+;               the one that changes it.
 ;   8 SPIN      "spin and touch": vCPU 1 runs a loop that cannot exit while
 ;               vCPU 0 makes the first fetch from a page. vCPU 1 holds the
 ;               patterns of part 7 in its registers across that loop, so the
@@ -147,8 +147,8 @@ SF_SEL_AREA0  EQU 20h
 SF_SEL_AREA1  EQU 28h
 SF_GDT_LIMIT  EQU 2Fh
 SF_CR4        EQU 620h
-SF_START_RET  EQU 80F0h        ; SF_START_PAGE + SF_TR_RET
-SF_LATE_RET   EQU 90F0h        ; SF_LATE_PAGE + SF_TR_RET
+SF_START_RET  EQU 90F0h        ; SF_START_PAGE + SF_TR_RET
+SF_LATE_RET   EQU 80F0h        ; SF_LATE_PAGE + SF_TR_RET
 
 ;; xAPIC registers (APM vol. 2 Table 16-2).
 SF_R_ID       EQU 20h
@@ -175,8 +175,8 @@ SF_ICR_SELF   EQU 40000h
 SF_ICR_OTHERS EQU 0C0000h
 SF_DEST_1     EQU 1000000h     ; APIC ID 1 in ICR high
 SF_DEST_BOTH  EQU 3000000h     ; logical IDs 01h and 02h
-SF_VEC_START  EQU 8            ; the STARTUP vector of SF_START_PAGE
-SF_VEC_LATE   EQU 9            ; of SF_LATE_PAGE
+SF_VEC_START  EQU 9            ; the STARTUP vector of SF_START_PAGE
+SF_VEC_LATE   EQU 8            ; of SF_LATE_PAGE
 
 ;; Waits, in guest TSC ticks (the board gives 25 per 100 ns).
 SF_BOUND0     EQU 2500000000   ; 10 s
@@ -222,6 +222,12 @@ A_LEFT        EQU 48h          ; TSC at the end of the held handler
 A_HITS        EQU 80h          ; + 8 k: handler entries of vector 50h + k
 
 A_CALLS       EQU 0D0h         ; part 7: calls of sf_pattern so far
+A_FLAGS       EQU 0D8h         ; part 7: the pattern of the status flags
+A_GOTF        EQU 0E0h         ; and RFLAGS as the instruction left them
+SF_FLAGS_ODD  EQU 893h         ; CF, AF, SF, OF; bit 1 is always set
+SF_FLAGS_EVEN EQU 46h          ; PF, ZF
+SF_FLAGS_MASK EQU 0ED5h        ; what is compared: those, and IF and DF (both 0)
+SF_SKIP_FLAGS EQU 10000h       ; in the skip bits: the flags are not compared
 A_UDSKIP      EQU 70h          ; part 7: length of the instruction whose #UD
                                ; is expected, 0 = none is
 A_SKIP        EQU 78h          ; registers the case may change, bit = number
@@ -980,7 +986,7 @@ sf_ap_spin:                     ; part 8
     cli
     sf_apic SF_R_LVTT, SF_LVT_MASKED
     call sf_pattern
-    sf_case SF_CASE_SPIN, sf_stub_spin, 0
+    sf_case SF_CASE_SPIN, sf_stub_spin, SF_SKIP_FLAGS
     lock bts qword ptr [SFM+M_COM], 0
     jc sf_ap_done               ; vCPU 0 is printing a failure
     sf_say sf_t_spin_out        ; the one line vCPU 1 prints
@@ -1106,6 +1112,12 @@ sf_pattern:
     mov rax, gs:[A_CALLS]
     shl rax, 32
     or rdx, rax
+    mov eax, SF_FLAGS_ODD       ; the status flags take two patterns by turns
+    test byte ptr gs:[A_CALLS], 1
+    jnz short sf_pattern_flags
+    mov eax, SF_FLAGS_EVEN
+sf_pattern_flags:
+    mov gs:[A_FLAGS], rax
     xor ecx, ecx
 sf_pattern_next:
     mov eax, ecx
@@ -1129,9 +1141,10 @@ sf_pattern_next:
     mov gs:[A_PAT + 8*4], rax
     ret
 
-; In: RAX = the instruction's stub, R15D = the registers it may change.
-; Loads every register from the patterns, runs the stub, which ends at
-; sf_regs_back, and compares. Returns when every other value was kept.
+; In: RAX = the instruction's stub, R15D = the registers it may change
+; (bit 16: the status flags). Loads every register and the status flags from
+; the patterns, runs the stub, which ends at sf_regs_back, and compares.
+; Returns when every other value was kept.
 sf_regs_run:
     mov gs:[A_STUB], rax
     mov dword ptr gs:[A_SKIP], r15d
@@ -1157,6 +1170,8 @@ ENDM
     mov r13, gs:[A_PAT + 104]
     mov r14, gs:[A_PAT + 112]
     mov r15, gs:[A_PAT + 120]
+    push qword ptr gs:[A_FLAGS] ; on the pattern's stack, inside its page
+    popfq
     jmp qword ptr gs:[A_STUB]
 sf_regs_back:
     mov gs:[A_GOT], rax
@@ -1181,6 +1196,8 @@ REPEAT 16
     sf_n = sf_n + 1
 ENDM
     mov rsp, gs:[A_RSP]
+    pushfq                      ; nothing above has changed a flag
+    pop qword ptr gs:[A_GOTF]
     mov edx, dword ptr gs:[A_SKIP]
     xor ebx, ebx                ; register number
 sf_regs_gpr:
@@ -1203,6 +1220,15 @@ sf_regs_xmm:
     inc ebx
     cmp ebx, 32
     jb short sf_regs_xmm
+    bt edx, 16
+    jc short sf_regs_noflags
+    mov rax, gs:[A_GOTF]
+    and eax, SF_FLAGS_MASK
+    mov rcx, gs:[A_FLAGS]
+    and ecx, SF_FLAGS_MASK
+    cmp rax, rcx
+    jne sf_regs_lost
+sf_regs_noflags:
     cmp qword ptr gs:[A_UDSKIP], 0
     jne short sf_regs_noud
     ret
