@@ -741,6 +741,12 @@ _Static_assert(STOCK_BOARD_TAKE_TICKS>ONVME_IO_TIMEOUT_TICKS,"a hold may contain
 static void stock_board_unlock(void *ctx) { StockBoard *board=ctx; STOCK_BOARD_UNLOCK(board); }
 #endif
 
+/** A seam for the host tests: called with the board when the run loop has just
+ * taken its lock. The image defines nothing here. */
+#ifndef STOCK_BOARD_TAKEN
+#define STOCK_BOARD_TAKEN(board) ((void)0)
+#endif
+
 /** Take the board lock for the processor of vCPU `v`.
  * @return NULL: held. Else it is not held: the reason of the stop the board
  *         has already taken, or "BOARD LOCK TIMEOUT". */
@@ -749,7 +755,7 @@ static const char *stock_board_take(StockBoard *board, StockVcpu *v)
     uint32_t holder;
     const StockBoardLockResult r=stock_board_lock_acquire(&board->lock,v->index,STOCK_BOARD_TAKE_TICKS,
                                                           stock_board_lock_clock,stock_board_stopped,board,&holder);
-    if (r==StockBoardLockHeld) return NULL;
+    if (r==StockBoardLockHeld) { STOCK_BOARD_TAKEN(board); return NULL; }
 #if HV_STOCK_SMP >= 2
     if (r!=StockBoardLockStopped) v->lock_holder=(uint64_t)holder+1u;
 #endif
@@ -1079,6 +1085,10 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         { const char *lock_stop=stock_board_take(board,v); if (lock_stop) { *held=0; return lock_stop; } }
 #if HV_STOCK_SMP >= 2
         const UINT64 lock_tsc=STOCK_XPROF_TSC();
+        /* A waiter can find its turn and miss a flag that a processor without
+         * the lock raised just then (stock_board_lock.h): no exit is handled
+         * on a stopped board. */
+        if (board->smp && stock_board_stop_raised(&board->stop)) return board->stop.reason;
 #endif
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;

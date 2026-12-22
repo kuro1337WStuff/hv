@@ -17,6 +17,8 @@
 #define HV_STOCK_SMP 2
 static void seam_unlock(void);
 #define STOCK_BOARD_UNLOCKED(board) ((void)(board), seam_unlock())
+static void seam_taken(void);
+#define STOCK_BOARD_TAKEN(board) ((void)(board), seam_taken())
 #include "stock_vcpu_harness.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
@@ -57,10 +59,13 @@ static StockKickSendResult ring(void)
     return stock_kick(&vcpu[0].words,&cpu[0].kick,STOCK_REQ_EVENT,&test_ops,&smp.ipi[0]);
 }
 
+static void (*on_taken)(void);
+static void seam_taken(void) { if (on_taken) on_taken(); }
+
 /* A board of one or two vCPUs, ready to run vCPU 0. */
 static int setup(unsigned vcpus)
 {
-    on_unlock=0; unlocks=0; sends=0; harness_on_sleep=0;
+    on_unlock=0; on_taken=0; unlocks=0; sends=0; harness_on_sleep=0;
     harness_on_entry=0; harness_on_ramfb=0; harness_on_clock=0; harness_nmi_pending=0; harness_serial[0]=0;
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp);
@@ -196,6 +201,19 @@ static int stop_at_the_top(void)
     harness_on_ramfb=stop_in_host;
     const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,2);
     CHECK(stop && !strcmp(stop,"OTHER PROCESSOR") && harness_entries==1);
+    return 0;
+}
+
+/* The same stop, raised just as this vCPU gets the lock back after its first
+ * VMRUN: the exit is not handled. */
+static unsigned takes;
+static void stop_at_the_retake(void) { if (++takes==2) (void)stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",1); }
+static int stop_as_the_lock_comes_back(void)
+{
+    CHECK(setup(2));
+    takes=0; on_taken=stop_at_the_retake;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,2);
+    CHECK(stop && !strcmp(stop,"OTHER PROCESSOR") && harness_entries==1 && !vcpu[0].run.entries);
     return 0;
 }
 
@@ -481,6 +499,7 @@ int main(void)
     CHECK(!exit_while_held());
     CHECK(!given_up_entry());
     CHECK(!stop_at_the_top());
+    CHECK(!stop_as_the_lock_comes_back());
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
