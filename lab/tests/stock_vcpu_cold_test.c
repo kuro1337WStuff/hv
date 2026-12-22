@@ -81,7 +81,7 @@ int main(void)
     stock_vcpu_cold_first(&vcpu,arena);
     const UINT64 clock_before=harness_clock;
     CHECK(!stock_acpi_blob_len && !stock_acpi_dir_len);
-    CHECK(!stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,1,&cpu.clock));
+    CHECK(!stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,1,harness_records,&cpu.clock));
     CHECK(stock_acpi_blob_len==716u && stock_acpi_dir_len==196u); /* built before the first entry */
 
     /* vCPU record: every byte, against a record built from the numbers above. */
@@ -114,6 +114,7 @@ int main(void)
       want.ports.elapsed_ns=stock_elapsed_ns; want.ports.clock_context=&board; want.ports.serial_tx=stock_uart_tx;
       want.arena=arena; want.features=HARNESS_FEATURES; want.vector5=HarnessVector5;
       want.clock.epoch=want.clock.floor=clock_before+7; /* one read of the counter */
+      want.router.count=1; want.router.vcpu=harness_records;
       CHECK(!memcmp(&board,&want,sizeof want)); }
     CHECK(board.rtc_next_ns==0 && board.sec_ip==0 && board.pei_fault==0 && board.clock.epoch==board.clock.floor);
     CHECK(cpu.clock.last_raw==board.clock.epoch);
@@ -166,8 +167,12 @@ int main(void)
       CHECK(!stock_acpi_build(2));
       const UINT32 two=stock_acpi_blob_len;
       CHECK(two!=716u);
-      CHECK(!stock_board_cold(&second,arena,HARNESS_FEATURES,HarnessVector5,2,&cpu.clock));
-      CHECK(second.ports.vcpus==2 && stock_acpi_blob_len==two); }
+      memset(harness_records,0xa5,sizeof harness_records);
+      CHECK(!stock_board_cold(&second,arena,HARNESS_FEATURES,HarnessVector5,2,harness_records,&cpu.clock));
+      CHECK(second.ports.vcpus==2 && stock_acpi_blob_len==two);
+      /* The router records of both vCPUs are cleared, and no other. */
+      CHECK(second.router.count==2 && zero(harness_records,2*sizeof *harness_records) &&
+            *(const UINT8 *)&harness_records[2]==0xa5); }
     puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, dropped intercept, retry record, local APIC, event state, intercept vectors, run record, repeat detector, MMIO, port, fw_cfg and lazy-owner records, profile timeline, devices, RTC edge, marker log, clock epoch: the cold values the objects had before the move, on storage that held A5h)");
     return 0;
 }

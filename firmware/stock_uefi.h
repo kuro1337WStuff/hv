@@ -654,16 +654,20 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
 };
 
 /** What vCPU `v` of `board` needs before its first pass through the run loop:
- * the six intercept vectors of the policy and a cold event state. Call once
- * per vCPU, after stock_board_cold() and the vCPU's cold call and before
- * stock_run_vcpu(). With HV_DBG_EVENT the call for vCPU 0 prints the board's
- * event gates (stock_event_trace_gates).
+ * the six intercept vectors of the policy, a cold event state and its router
+ * record (local APIC bound; vCPU 0 started, every other one waiting for
+ * STARTUP). Call once per vCPU, after stock_board_cold() and the vCPU's cold
+ * call and before stock_run_vcpu(). With HV_DBG_EVENT the call for vCPU 0
+ * prints the board's event gates (stock_event_trace_gates).
  * @return NULL, or "EXIT TABLE INCOMPLETE" (a kind without a handler, or a
  *         vector 5 the policy cannot express): enter no guest then. */
 static const char *stock_vcpu_ready(const StockBoard *board, StockVcpu *v)
 {
     if (!stock_policy_vectors(board->vector5,v->policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
     stock_event_init(&v->events,board->features);
+    StockSmpIpiVcpu *message=&board->router.vcpu[v->index];
+    message->apic=&v->apic;
+    message->life=(uint8_t)(v->index ? StockVcpuWaitSipi : StockVcpuStarted);
     HV_LOG_EVENT( if (!v->index) stock_event_trace_gates(&v->events); );
     return NULL;
 }
@@ -710,10 +714,14 @@ static const char *stock_board_take(StockBoard *board, const StockVcpu *v)
  *     hands the exception to the event layer (stock_exit_inject), the one
  *     owner of EVENTINJ: an intercepted exception that interrupted a
  *     delivery is combined with it there (#DF, triple-fault stop)
+ * The vCPU's inbox (StockBoard.router) is moved into its IRR before step 1
+ * and again after step 4, never between a VMRUN and the booking of its exit
+ * (stock_smp_ipi.h has the reason).
  * The processor holds the board lock from the return of VMRUN to the next
  * VMRUN, so steps 3 to 7 and 1 and 2 of the next pass run inside it, and it is
  * free while the guest runs. The first reason any processor stops with is the
- * board's (stock_board_stop.h); no VMRUN follows on a stopped board.
+ * board's (stock_board_stop.h); a processor that asks for the lock of a
+ * stopped board gets that reason instead and enters no guest.
  * Ordinary CR8 accesses do not force step 5. Only a write with a nonzero
  * TPR sub-class exits (stock_event.h). While the guest runs without an
  * exit the board samples no clock and cannot raise a new timer edge.
@@ -722,7 +730,8 @@ static const char *stock_board_take(StockBoard *board, const StockVcpu *v)
  * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
  * interrupts disabled, may call. Returns a non-null terminal reason (static
  * string); never restart an exhausted trial. No allocation and no blocking
- * wait other than the halted-vCPU poll and the disk commands of a guest PxCI
+ * wait other than the board lock (bounded per hold, stock_board_lock.h), the
+ * halted-vCPU poll and the disk commands of a guest PxCI
  * write (outer_nvme.h: onvme_io_rw, bounded by the reference counter; a
  * counter that stands still is not detected).
  * @param board the board the vCPU belongs to: control arena, devices,
@@ -760,6 +769,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 {
     UINT8 *vmcb=v->vmcb;
     UINT64 *frame=v->frame;
+    StockSmpIpiVcpu *const message=&board->router.vcpu[v->index];
     StockExitCtx ctx={board,v,cpu};
 #if HV_DBG_CPU
 #define STOCK_MARK_DUE(marker) stock_exit_mark_due(&board->marks,marker)
@@ -767,6 +777,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #define STOCK_MARK_DUE(marker) 0
 #endif
     while (v->run.entries<67108864ull) {
+        stock_smp_ipi_merge(message);
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&v->events,vmcb,&v->apic); if (event_stop) return event_stop; }
@@ -796,6 +807,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
           stock_event_int1_exit(&v->events,vmcb,board->arena);
           HV_LOG_EVENT( stock_event_trace_exit(&v->events,vmcb,FIELD(UINT64,ExitCode)); );
           if (event_stop) return event_stop; }
+        stock_smp_ipi_merge(message); /* a taken offer is booked now */
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
@@ -862,6 +874,8 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  * @param vcpus    the board's vCPU count, final here: it replaces the cold
  *                 value of the devices' count (StockPeiPorts.vcpus) before
  *                 the guest's ACPI tables are built from it.
+ * @param records  storage for `vcpus` router records, cleared here and owned
+ *                 by the board afterwards (StockBoard.router).
  * The devices get the cold values of STOCK_PEI_COLD over the board's DRAM
  * descriptor, the clock and serial hooks and, with HV_OUTER_NVME, the disk
  * backend. Also binds the fw_cfg alternate write check
@@ -875,7 +889,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  *         stock_acpi_build()'s refusal ("ACPI BLOB CAPACITY"): enter no
  *         guest; the clock is not started then. */
 static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32 features, UINT32 vector5,
-                                    unsigned vcpus, StockCpuClock *first)
+                                    unsigned vcpus, StockSmpIpiVcpu *records, StockCpuClock *first)
 {
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     __stosb((UINT8 *)board,0,sizeof(*board));
@@ -884,6 +898,9 @@ static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32
     board->vector5=vector5;
     __movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));
     board->ports.vcpus=(uint16_t)vcpus;
+    __stosb((UINT8 *)records,0,(size_t)vcpus*sizeof(*records));
+    board->router.count=vcpus;
+    board->router.vcpu=records;
     board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=board; board->ports.serial_tx=stock_uart_tx;
     stock_fw_cfg_alt_write=stock_dxe_ram_write_at;
 #ifdef HV_OUTER_NVME
@@ -922,6 +939,9 @@ static StockCpu stock_bsp;
  * the control arena, and reached only through the pointer that function
  * hands on. */
 static StockVcpu stock_vcpu0;
+
+/** The router record of that vCPU: the board has one. */
+static StockSmpIpiVcpu stock_message0;
 
 /** Post-ExitBootServices L1 entry. Both reservations were admitted against
  * the outer final memory map. Consume fresh private split flash, cleared
@@ -983,7 +1003,7 @@ static const char *run_standalone_l2(void *reservation)
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(v->vmcb,arena); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
-    if (!reason) reason=stock_board_cold(board,arena,features,vector5,1,&cpu->clock);
+    if (!reason) reason=stock_board_cold(board,arena,features,vector5,1,&stock_message0,&cpu->clock);
     if (!reason) reason=stock_vcpu_ready(board,v);
     if (!reason) reason=stock_run_vcpu(board,cpu,v);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);

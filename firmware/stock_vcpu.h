@@ -30,6 +30,7 @@
 #include "stock_clock.h"
 #include "stock_board_lock.h"
 #include "stock_board_stop.h"
+#include "stock_smp_ipi.h"
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
 #endif
@@ -201,6 +202,12 @@ typedef struct {
      * (stock_board_stop.h). Cold: free, running. */
     StockBoardLock lock;
     StockBoardStop stop;
+    /** The message router (stock_smp_ipi.h): one record per vCPU, in storage
+     * the caller of stock_board_cold() supplies. A record holds the inbox
+     * through which anything but the vCPU's own processor requests a vector;
+     * stock_vcpu_ready() (stock_uefi.h) binds it to the vCPU's local APIC.
+     * With one vCPU nothing posts to it. */
+    StockSmpIpi router;
     /** The devices: PCI configuration, fw_cfg cursor, ramfb latch, PIC,
      * I/O APIC, HPET, UART, PM1, AHCI (stock_pei_ports.h). The local APIC
      * is not a board device: it is StockVcpu.apic. */

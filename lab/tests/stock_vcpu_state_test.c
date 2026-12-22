@@ -184,7 +184,7 @@ int main(void)
     stock_cpu_bind_first(&cpu,arena_a,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&a,arena_a);
     a.vmcb=vmcb_a; /* not arena page Vmcb, where the first vCPU of the image has it */
-    stock_board_cold(&board,arena_a,HARNESS_FEATURES,HarnessVector5,1,&cpu.clock);
+    stock_board_cold(&board,arena_a,HARNESS_FEATURES,HarnessVector5,1,harness_records,&cpu.clock);
     CHECK(a.vmcb!=b.vmcb && a.frame!=b.frame);
     CHECK(stock_cpu_controls_ready(b.vmcb,arena_a,HarnessVector5,&b.events,b.inject_vec));
 

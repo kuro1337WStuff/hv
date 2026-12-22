@@ -1,6 +1,6 @@
 /* Host check of the rules of the stock board's run loop that involve what is
- * shared between processors: the board clock, the board lock and the board's
- * one stop.
+ * shared between processors: the board clock, the board lock, the board's one
+ * stop and the vCPU's inbox.
  *
  * The firmware's own stock_board_cold() and stock_run_vcpu() run through the
  * scripted processor of stock_vcpu_harness.h. No guest instruction runs: what
@@ -31,7 +31,7 @@ static int fresh(void)
     stock_vcpu_cold_first(&vcpu,arena);
     vcpu.vmcb=page;
     harness_serial[0]=0;
-    return !stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,1,&cpu.clock);
+    return !stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,1,harness_records,&cpu.clock);
 }
 
 static void cpuid0(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0; }
@@ -119,10 +119,70 @@ static int lock_and_stop(void)
     return 0;
 }
 
+enum { Vector=0x51 };
+static UINT8 armed_at_first_entry;
+static void first_entry_vector(unsigned n)
+{
+    const UINT8 *vmcb=page;
+    if (!n) armed_at_first_entry=(FIELD(UINT32,IntControl)&StockEvtVIrq) ? FIELD(UINT8,0x64) : 0;
+}
+/* While the guest runs: its processor takes the offered vector, and another
+ * processor requests the same vector again. */
+static void take_and_send(UINT8 *vmcb, UINT64 *frame)
+{
+    cpuid0(vmcb,frame);
+    FIELD(UINT32,IntControl)&=~(UINT32)StockEvtVIrq;
+    stock_smp_ipi_request(&board.router.vcpu[0],Vector);
+}
+static int bit(const uint32_t bank[8]) { return (bank[Vector>>5]>>(Vector&31))&1; }
+/* Requested by another processor while the guest ran to its HLT. */
+static void send_to_the_halting(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)vmcb; (void)frame;
+    stock_smp_ipi_request(&board.router.vcpu[0],Vector);
+}
+
+/* The inbox reaches the IRR before the entry is decided, and after the exit
+ * has been booked: a request made while the guest took the same vector stays
+ * pending behind the one in service. */
+static int inbox(void)
+{
+    static const HarnessExit plain[1]={{0x72,0,0,2,cpuid0}};
+    CHECK(fresh());
+    vcpu.apic.svr=0x1ff;
+    CHECK(board.router.vcpu==harness_records && board.router.count==1);
+    harness_on_entry=first_entry_vector;
+    /* Posted before the first pass: armed for the first entry. */
+    static StockSmpIpiVcpu *message;
+    CHECK(!stock_vcpu_ready(&board,&vcpu));
+    message=&board.router.vcpu[0];
+    CHECK(message->apic==&vcpu.apic && message->life==StockVcpuStarted);
+    stock_smp_ipi_request(message,Vector);
+    const char *stop=harness_run(&board,&cpu,&vcpu,plain,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && armed_at_first_entry==Vector);
+
+    static const HarnessExit taken[1]={{0x72,0,0,2,take_and_send}};
+    CHECK(fresh());
+    vcpu.apic.svr=0x1ff; vcpu.apic.tpr=0x50; vcpu.apic.irr[Vector>>5]=1u<<(Vector&31);
+    stop=harness_run(&board,&cpu,&vcpu,taken,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB"));
+    CHECK(bit(vcpu.apic.isr) && bit(vcpu.apic.irr) && !bit(board.router.vcpu[0].inbox));
+
+    /* The handlers of the same exit see it: a HLT with no timer and no RTC
+     * resumes for it instead of ending the board. */
+    static const HarnessExit halt[1]={{0x78,0,0,1,send_to_the_halting}};
+    CHECK(fresh());
+    vcpu.apic.svr=0x1ff;
+    stop=harness_run(&board,&cpu,&vcpu,halt,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!board_clock());
     CHECK(!lock_and_stop());
-    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it)");
+    CHECK(!inbox());
+    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking)");
     return 0;
 }

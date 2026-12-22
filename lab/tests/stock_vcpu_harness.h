@@ -208,6 +208,8 @@ static int harness_arena_cold(UINT8 *vmcb, StockArena *arena)
     return stock_cpu_controls(vmcb,arena,HarnessVector5) ? 0 : 3;
 }
 
+/** Router records for stock_board_cold(): enough for the vCPUs a test numbers. */
+static StockSmpIpiVcpu harness_records[4];
 /** The board's lock and stop record as the last run left them. */
 static StockBoardLock harness_lock_after;
 static StockBoardStop harness_stop_after;
