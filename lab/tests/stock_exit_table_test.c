@@ -36,7 +36,7 @@ static const Manual manual[]={
     {0x70,0x70,"VMEXIT_PUSHF",StockExitOther},
     {0x71,0x71,"VMEXIT_POPF",StockExitOther},
     {0x72,0x72,"VMEXIT_CPUID",StockExitCpuid},
-    {0x73,0x73,"VMEXIT_RSM",StockExitOther},
+    {0x73,0x73,"VMEXIT_RSM",StockExitRsm},
     {0x74,0x74,"VMEXIT_IRET",StockExitNmiWindow},
     {0x75,0x75,"VMEXIT_SWINT",StockExitOther},
     {0x76,0x76,"VMEXIT_INVD",StockExitOther},
@@ -62,7 +62,7 @@ static const Manual manual[]={
     {0x8a,0x8a,"VMEXIT_MONITOR",StockExitMonitor},
     {0x8b,0x8b,"VMEXIT_MWAIT",StockExitMwait},
     {0x8c,0x8c,"VMEXIT_MWAIT_CONDITIONAL",StockExitMwait},
-    {0x8e,0x8e,"VMEXIT_RDPRU",StockExitOther},      /* printed before 8Dh in the manual */
+    {0x8e,0x8e,"VMEXIT_RDPRU",StockExitRdpru},      /* printed before 8Dh in the manual */
     {0x8d,0x8d,"VMEXIT_XSETBV",StockExitXsetbv},
     {0x8f,0x8f,"VMEXIT_EFER_WRITE_TRAP",StockExitOther},
     {0x90,0x90,"VMEXIT_CR0_WRITE_TRAP",StockExitCrAccess},

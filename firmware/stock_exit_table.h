@@ -40,6 +40,8 @@ typedef enum {
     StockExitMonitor,     /* 8Ah */
     StockExitMwait,       /* 8Bh, 8Ch */
     StockExitXsetbv,      /* 8Dh */
+    StockExitRsm,         /* 73h */
+    StockExitRdpru,       /* 8Eh */
     StockExitNpf,         /* 400h */
     StockExitInvalid,     /* -1 VMEXIT_INVALID: L1's own VMCB was refused */
     StockExitOther,       /* every other Table C-1 row: a named refusal */
@@ -126,7 +128,7 @@ static const StockExitRow stock_exit_rows[]={
     {0x70,0x70,StockExitOther,"VMEXIT_PUSHF"},
     {0x71,0x71,StockExitOther,"VMEXIT_POPF"},
     {0x72,0x72,StockExitCpuid,"VMEXIT_CPUID"},
-    {0x73,0x73,StockExitOther,"VMEXIT_RSM"},
+    {0x73,0x73,StockExitRsm,"VMEXIT_RSM"},
     {0x74,0x74,StockExitNmiWindow,"VMEXIT_IRET"},
     {0x75,0x75,StockExitOther,"VMEXIT_SWINT"},
     {0x76,0x76,StockExitOther,"VMEXIT_INVD"},
@@ -153,7 +155,7 @@ static const StockExitRow stock_exit_rows[]={
     {0x8b,0x8b,StockExitMwait,"VMEXIT_MWAIT"},
     {0x8c,0x8c,StockExitMwait,"VMEXIT_MWAIT_CONDITIONAL"},
     {0x8d,0x8d,StockExitXsetbv,"VMEXIT_XSETBV"},
-    {0x8e,0x8e,StockExitOther,"VMEXIT_RDPRU"},
+    {0x8e,0x8e,StockExitRdpru,"VMEXIT_RDPRU"},
     {0x8f,0x8f,StockExitOther,"VMEXIT_EFER_WRITE_TRAP"},
     {0x90,0x90,StockExitCrAccess,"VMEXIT_CR0_WRITE_TRAP"},
     {0x93,0x93,StockExitCrAccess,"VMEXIT_CR3_WRITE_TRAP"},

@@ -112,10 +112,11 @@ static inline const char *stock_exit_complete(UINT8 *vmcb, UINT32 svm_features, 
  * never entered again. */
 typedef StockExitResult (*StockExitHandler)(void *context, UINT8 *vmcb, UINT64 frame[14]);
 
-/** Log throttle for markers of resumable outcomes (an injected #GP or #UD).
+/** Log throttle for markers of resumable outcomes (an injected #GP or #UD,
+ * a CPUID leaf answered with zero).
  * One slot per distinct marker name (compared by address: each name is one
  * string literal). Zero-initialise once per run. */
-enum { StockMarkSlots=8 };
+enum { StockMarkSlots=16 }; /* not fewer than the resumable marker names: one without a slot is not throttled */
 typedef struct { const char *marker[StockMarkSlots]; UINT32 count[StockMarkSlots]; } StockMarkLog;
 
 /** Count one occurrence of `marker` and say whether to log it: the first

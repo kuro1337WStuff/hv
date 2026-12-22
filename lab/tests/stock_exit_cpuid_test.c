@@ -45,7 +45,7 @@ int main(void)
     static const uint32_t zero[]={2,3,4,5,8,0xb,0xd,0x10,0xffff,0x40000002u,0x40000010u,0x4000ffffu,
         0x80000002u,0x80000004u,0x80000005u,0x80000006u,0x80000007u,0x8000000au,0x8000001fu,0x8000ffffu};
     for (unsigned i=0;i<sizeof(zero)/sizeof(zero[0]);++i) CHECK(answers(zero[i],0,0,0,0));
-    /* Negative: a leaf outside every range has no row (the handler stops). */
+    /* A leaf outside every range has no row (the handler answers zero). */
     static const uint32_t outside[]={0x00010000u,0x20000000u,0x3fffffffu,0x40010000u,0x7fffffffu,0x80010000u,
         0x80860000u,0x8fffffffu,0xc0000000u,0xc0000001u,0xffffffffu};
     for (unsigned i=0;i<sizeof(outside)/sizeof(outside[0]);++i) CHECK(!stock_cpuid_find(outside[i]));

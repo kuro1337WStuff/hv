@@ -164,13 +164,43 @@ int main(void)
     FIELD(UINT8,0x4cb)=3; FIELD(UINT64,Rax)=0; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance && FIELD(UINT64,Rax)==6);
     FIELD(UINT8,0x4cb)=1; FIELD(UINT64,Rax)=0; stopped(0x72,0,2); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT ABOVE CPL0"));
     FIELD(UINT8,0x4cb)=0;
-    /* Negative: a leaf outside the policy stops by name and writes nothing. */
+    /* A leaf outside every row reads zero in all four registers and the
+     * instruction retires; the neighbouring listed leaf does not. In 64-bit
+     * code the upper halves clear, at CPL 0 and 3. */
     static const UINT32 outside[]={0x00010000u,0x20000000u,0x40010000u,0x80860000u,0x8fffffffu,0xc0000000u,0xffffffffu};
     for (unsigned i=0;i<sizeof(outside)/sizeof(outside[0]);++i) {
-        FIELD(UINT64,Rax)=upper|outside[i]; regs[0]=regs[1]=regs[2]=upper|0xfeedu; stopped(0x72,0,2); snapshot();
+        FIELD(UINT8,0x4cb)=i&1?3:0; FIELD(UINT64,Rip)=0xfffff80000002310ull;
+        FIELD(UINT64,Rax)=upper|outside[i]; regs[0]=regs[1]=regs[2]=upper|0xfeedu; regs[9]=upper; stopped(0x72,0,2);
         r=stock_exit_cpuid(vmcb,regs,0,0,1);
-        CHECK(terminal(r,"CPUID LEAF OUTSIDE POLICY") && !strcmp(r.marker,"UNH:CPUID:UNLISTED"));
+        CHECK(r.outcome==StockOutcomeAdvance && cpu_marker(r,"CPUID:ZERO"));
+        CHECK(!FIELD(UINT64,Rax) && !regs[0] && !regs[1] && !regs[2] && regs[9]==upper);
+        CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0xfffff80000002312ull);
     }
+    FIELD(UINT8,0x4cb)=0;
+    FIELD(UINT64,Rax)=0x80000000u; stopped(0x72,0,2); r=stock_exit_cpuid(vmcb,regs,0,0,1);
+    CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,Rax)==0x80000008u);
+    /* Legacy operands keep the invisible upper halves. */
+    FIELD(UINT16,Cs+2)=0x9b; FIELD(UINT64,Rip)=0x2310;
+    FIELD(UINT64,Rax)=upper|0x20000000u; regs[0]=regs[1]=regs[2]=upper|0xfeedu; stopped(0x72,0,2);
+    CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance &&
+          FIELD(UINT64,Rax)==upper && regs[0]==upper && regs[1]==upper && regs[2]==upper);
+    FIELD(UINT16,Cs+2)=0x29b;
+    /* The preconditions hold for such a leaf as for any other. */
+    FIELD(UINT64,Rax)=0x20000000u; stopped(0x72,0,2);
+    FIELD(UINT32,0x68)=1; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT WITH EVENT OR SHADOW")); FIELD(UINT32,0x68)=0;
+    FIELD(UINT32,0x88)=1u<<31; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT WITH EVENT OR SHADOW")); FIELD(UINT32,0x88)=0;
+    FIELD(UINT64,Flags)=0x102; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT WITH DEBUG STATE")); FIELD(UINT64,Flags)=2;
+    /* A diagnostic-wire request comes first: it is answered in RAX and R10,
+     * and EBX, ECX and EDX are not written. The same R10 and R11 with another
+     * leaf are no request. */
+    FIELD(UINT64,Rax)=1; regs[0]=upper; regs[1]=stock_wire_pack(HV_WIRE_SLOT_SESSION,0,0); regs[2]=HV_WIRE_CLASS_DIAG;
+    regs[6]=HV_WIRE_VERSION; regs[8]=HV_WIRE_SENTINEL; regs[9]=0x77; stopped(0x72,0,2);
+    r=stock_exit_cpuid(vmcb,regs,0,0,1);
+    CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,Rax)==HV_WIRE_ACK && regs[8]==HV_WIRE_ACCEPTED &&
+          regs[0]==upper && regs[1]==stock_wire_pack(HV_WIRE_SLOT_SESSION,0,0) && regs[2]==HV_WIRE_CLASS_DIAG);
+    FIELD(UINT64,Rax)=0x20000000u; regs[8]=HV_WIRE_SENTINEL; stopped(0x72,0,2);
+    r=stock_exit_cpuid(vmcb,regs,0,0,1);
+    CHECK(r.outcome==StockOutcomeAdvance && !FIELD(UINT64,Rax) && !regs[1] && regs[8]==HV_WIRE_SENTINEL);
     /* Preconditions: shadow, interrupted delivery, queued event, TF, bad nRIP. */
     FIELD(UINT64,Rax)=0; stopped(0x72,0,2);
     FIELD(UINT32,0x68)=1; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT WITH EVENT OR SHADOW")); FIELD(UINT32,0x68)=0;
@@ -283,6 +313,24 @@ int main(void)
     FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
     CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
     FIELD(UINT64,Cr4)|=1u<<18; snapshot(); CHECK(terminal(stock_exit_xsetbv(vmcb),"XSETBV WITH OSXSAVE"));
+    FIELD(UINT64,Cr4)&=~(UINT64)(1u<<18);
+    /* RSM, RDPRU, MONITOR/MONITORX and MWAIT/MWAITX: the same #UD. Taken
+     * behind an STI, neither the handler nor the completion touches RIP or
+     * the interrupt shadow; the next entry carries vector 6 without an error
+     * code. */
+    { static StockExitResult (*const absent[])(void)={stock_exit_rsm,stock_exit_rdpru,stock_exit_monitor,stock_exit_mwait};
+      static const char *const marks[]={"RSM:UD","RDPRU:UD","MONITOR:UD","MWAIT:UD"};
+      FIELD(UINT32,0x68)=1;
+      for (unsigned i=0;i<4;++i) {
+          snapshot(); r=absent[i]();
+          CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && cpu_marker(r,marks[i]) && unchanged());
+          CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic) &&
+                FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT64,Rip)==0xfffff80000003000ull &&
+                FIELD(UINT32,0x68)==1);
+          FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+          CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
+      }
+      FIELD(UINT32,0x68)=0; }
 
     /* Carry a reserved-bit MOV CR8 all the way to the next entry. The
      * diagnostic name is optional, the precise fault and priority are not. */
@@ -298,6 +346,6 @@ int main(void)
     CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
     CHECK(FIELD(UINT64,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)));
     CHECK(FIELD(UINT64,Rip)==0xfffff80000002310ull && FIELD(UINT64,Rax)==0x10 && apic.tpr==0xd7);
-    puts("stock cpu exit: PASS (policy controls; CPUID table; CR4/CR8; DR; exceptions re-injected; absent features #UD)");
+    puts("stock cpu exit: PASS (policy controls; CPUID table, zero outside it, wire first; CR4/CR8; DR; exceptions re-injected; absent features #UD)");
     return 0;
 }

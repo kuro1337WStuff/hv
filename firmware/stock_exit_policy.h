@@ -61,8 +61,8 @@
     X(0x00c,1u<<3,        "INIT",                "physical INIT belongs to L1") \
     X(0x00c,1u<<14,       "RDTSC",               "guest TSC is derived from the reference clock") \
     X(0x00c,1u<<15,       "RDPMC",               "no performance counters in the virtual CPU") \
-    X(0x00c,1u<<18,       "CPUID",               "CPUID answers come from the leaf policy") \
-    X(0x00c,1u<<19,       "RSM",                 "no guest SMM") \
+    X(0x00c,1u<<18,       "CPUID",               "CPUID answers come from the leaf policy; outside it they are zero") \
+    X(0x00c,1u<<19,       "RSM",                 "no guest SMM, so RSM is #UD") \
     X(0x00c,1u<<22,       "INVD",                "global cache operation") \
     X(0x00c,1u<<24,       "HLT",                 "a halted vCPU is L1 software state") \
     X(0x00c,1u<<26,       "INVLPGA",             "SVM instruction; SVM is not offered to the guest") \
@@ -80,11 +80,11 @@
     X(0x010,1u<<6,        "SKINIT",              "SVM is not offered to the guest") \
     X(0x010,1u<<7,        "RDTSCP",              "RDTSCP is not in the virtual CPU; TSC_AUX is not switched") \
     X(0x010,1u<<9,        "WBINVD",              "global cache operation") \
-    X(0x010,1u<<10,       "MONITOR",             "MONITOR/MWAIT are not in the virtual CPU") \
-    X(0x010,1u<<11,       "MWAIT",               "MONITOR/MWAIT are not in the virtual CPU") \
-    X(0x010,1u<<12,       "MWAIT conditional",   "MONITOR/MWAIT are not in the virtual CPU") \
+    X(0x010,1u<<10,       "MONITOR",             "MONITOR/MONITORX are not in the virtual CPU: #UD") \
+    X(0x010,1u<<11,       "MWAIT",               "MWAIT/MWAITX are not in the virtual CPU: #UD") \
+    X(0x010,1u<<12,       "MWAIT conditional",   "MWAIT/MWAITX are not in the virtual CPU: #UD") \
     X(0x010,1u<<13,       "XSETBV",              "XCR0 is fixed for the BSP lifetime") \
-    X(0x010,1u<<14,       "RDPRU",               "no MPERF/APERF for the guest")
+    X(0x010,1u<<14,       "RDPRU",               "RDPRU (MPERF/APERF) is not in the virtual CPU: #UD")
 
 #define STOCK_POLICY_AT000(o,m,n,w) |((o)==0x000?(m):0u)
 #define STOCK_POLICY_AT004(o,m,n,w) |((o)==0x004?(m):0u)

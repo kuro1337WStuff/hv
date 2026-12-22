@@ -149,6 +149,7 @@ extern const UINT32 EfBlobMax, EfCodeBytes, EfTssBack;
 #define APIC_STORE_AT ((size_t)(EfApicStore-EfStart))
 #define TPR_NPF_AT ((size_t)(EfTprNpfSite-EfStart))
 extern const UINT8 EfPfSite[], EfPfNpfSite[], EfBpPfSite[];
+extern const UINT8 EfRsmSite[], EfRdpruSite[], EfMonitorxSite[], EfMwaitxSite[], EfCpuidSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -994,6 +995,18 @@ static int run(void)
       for (const UINT8 *p=EfPfSite;p+3<=EfPfNpfSite;++p) between+=!memcmp(p,call_r10,3);
       for (const UINT8 *p=EfPfNpfSite;p+3<=EfBpPfSite;++p) after+=!memcmp(p,call_r10,3);
       CHECK(!ahead && between==1 && !after); }
+    /* Part 7. The four instructions the CPU does not offer, each with the
+     * bytes of ef_stack before it and none armed, then CPUID 20000000h with
+     * all ones in RBX, RCX and RDX: MOV EAX,imm32; MOV RBX,-1; MOV RCX,RBX;
+     * MOV RDX,RBX; CPUID. */
+    { static const UINT8 rsm[2]={0x0f,0xaa}, rdpru[3]={0x0f,0x01,0xfd}, monitorx[3]={0x0f,0x01,0xfa}, mwaitx[3]={0x0f,0x01,0xfb};
+      static const UINT8 ones[20]={0xb8,0x00,0x00,0x00,0x20,0x48,0xc7,0xc3,0xff,0xff,0xff,0xff,0x48,0x8b,0xcb,0x48,0x8b,0xd3,0x0f,0xa2};
+      CHECK(EfBpPfSite<EfRsmSite && EfRsmSite<EfRdpruSite && EfRdpruSite<EfMonitorxSite &&
+            EfMonitorxSite<EfMwaitxSite && EfMwaitxSite<EfCpuidSite);
+      CHECK(!memcmp(EfRsmSite,rsm,2) && !memcmp(EfRdpruSite,rdpru,3) && !memcmp(EfMonitorxSite,monitorx,3) &&
+            !memcmp(EfMwaitxSite,mwaitx,3) && !memcmp(EfCpuidSite-18,ones,sizeof ones));
+      const UINT8 *const sites[4]={EfRsmSite,EfRdpruSite,EfMonitorxSite,EfMwaitxSite};
+      for (unsigned i=0;i<4;++i) CHECK(!memcmp(sites[i]-16,EfIcebpSite-16,16)); }
 #endif
     return 0;
 }

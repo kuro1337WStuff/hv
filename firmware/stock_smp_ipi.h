@@ -21,8 +21,8 @@
  * leaves the target's local APIC model untouched here: the target may be in
  * guest mode, and its next exit still books what happened there against that
  * model. Applying INIT, the target resets the model to STOCK_XAPIC_COLD and
- * keeps the NMI latch (APM vol. 2 §16.5: an NMI in the INIT state is held
- * pending; Table 16-2 p. 1125 gives the reset values).
+ * keeps its APIC ID and the NMI latch (APM vol. 2 §16.5: an NMI in the INIT
+ * state is held pending; Table 16-2 p. 1125 gives the reset values).
  *
  * The IRR. A vCPU's IRR is written by its own processor only. Every message
  * and every device route of another origin sets a bit in the target's inbox

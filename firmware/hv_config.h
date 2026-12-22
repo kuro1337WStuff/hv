@@ -13,7 +13,8 @@
  * |                       |           | admission, operand walks, classifier retries              |
  * | HV_DBG_EVENT          | event     | event delivery, xAPIC, HLT and exception observations     |
  * | HV_DBG_CPU            | cpu       | accepted same-value MSR writes; markers of injected #UD   |
- * |                       |           | and #GP; the run loop's exit trace                        |
+ * |                       |           | and #GP and of CPUID leaves answered with zero; the run   |
+ * |                       |           | loop's exit trace                                         |
  * | HV_DBG_FWCFG          | fwcfg     | fw_cfg selection, ramfb and scanout, the port trace       |
  * | HV_DBG_DISK           | disk      | outer disk and NVMe discovery, with its probe reads       |
  * | HV_DBG_BOOT           | boot      | once-per-boot receipts: nested page table plan, SMP roster |
@@ -186,8 +187,9 @@ enum {
 #endif
 #if HV_DBG_CPU
 #define HV_LOG_CPU(...) { __VA_ARGS__ }
-/** Marker name of a resumable outcome (an injected #UD or #GP), logged as
- * `HV:<name>`; null, and so never logged, when the component is off. */
+/** Marker name of a resumable outcome (an injected #UD or #GP, a CPUID leaf
+ * answered with zero), logged as `HV:<name>`; null, and so never logged, when
+ * the component is off. */
 #define HV_CPU_MARK(name) (name)
 #else
 #define HV_LOG_CPU(...) ((void)0)
