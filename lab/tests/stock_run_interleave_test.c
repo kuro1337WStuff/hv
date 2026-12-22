@@ -1,0 +1,391 @@
+/* Host check of the run loops of two or three processors against each other
+ * (firmware/stock_uefi.h with HV_STOCK_SMP = 2): the firmware's own join, loop,
+ * wait and stop, one fiber per processor. A scheduler with a fixed seed may
+ * switch at every locked operation, fence, pause, compiler barrier (so before
+ * and after each run-state store), lock release and take, clock read, NMI
+ * message and guest step. All processors see one order of memory operations:
+ * store buffering is not shown, and no real NMI, GIF, HLT or TLB takes part.
+ * The guests are models. Modes:
+ *   1 requests and acknowledgements with HLT, own timers, first fetches, RTC
+ *   2 INIT and STARTUP to a vCPU in any state
+ *   3 mode 1, ended by one vCPU's terminal exit
+ *   4 mode 1, ended by a stop raised without the lock
+ * A failure names its mode and seed. Arguments: the number of seeds, the first
+ * seed.
+ *
+ * Needs the staged build inputs (see the harness). From the checkout root:
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
+ *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
+ *    lab\tests\stock_run_interleave_test.c
+ */
+#define HV_STOCK_SMP 2
+#ifndef SEEDS
+#define SEEDS 3000
+#endif
+#include <Uefi.h>
+#include <intrin.h>
+static void seam(void);
+#define STOCK_BOARD_UNLOCKED(board) ((void)(board), seam())
+#define STOCK_BOARD_TAKEN(board) ((void)(board), seam())
+#define _mm_mfence() seam()
+#define _mm_pause() seam()
+#define _ReadWriteBarrier() seam()
+#define _InterlockedOr64(a,b) (seam(),_InterlockedOr64(a,b))
+#define _InterlockedExchange64(a,b) (seam(),_InterlockedExchange64(a,b))
+#define _InterlockedExchange(a,b) (seam(),_InterlockedExchange(a,b))
+#define _InterlockedExchangeAdd(a,b) (seam(),_InterlockedExchangeAdd(a,b))
+#define _InterlockedIncrement64(a) (seam(),_InterlockedIncrement64(a))
+#define _InterlockedCompareExchange(a,b,c) (seam(),_InterlockedCompareExchange(a,b,c))
+#include "stock_vcpu_harness.h"
+__declspec(dllimport) void *__stdcall ConvertThreadToFiber(void *parameter);
+__declspec(dllimport) void *__stdcall CreateFiber(size_t stack, void (__stdcall *entry)(void *), void *parameter);
+__declspec(dllimport) void __stdcall DeleteFiber(void *fiber);
+__declspec(dllimport) void __stdcall SwitchToFiber(void *fiber);
+
+enum { Max=3, MaxExits=1<<16, FetchPages=64 };
+#define PageBase UINT64_C(0x600000)
+static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
+static StockArena *const arena=(StockArena *)arena_bytes;
+static _Alignas(4096) UINT8 page0[EFI_PAGE_SIZE], long_state[EFI_PAGE_SIZE];
+static StockSmpCpu records[Max];
+static UINT8 *block;
+static void *fiber[Max+1];
+static unsigned current, fibers, cpus, mode, rate, rounds;
+static int live, nmi[Max+1], parked[Max+1], asleep[Max+1];
+static UINT64 seed, state, steps, limit, trigger;
+
+static UINT64 rnd(void) { state^=state<<13; state^=state>>7; state^=state<<17; return state; }
+static void die(const char *why)
+{
+    fprintf(stderr,"mode %u seed %llu cpus %u step %llu cpu %u: %s\n",mode,(unsigned long long)seed,cpus,(unsigned long long)steps,current,why);
+    for (unsigned k=0;k<cpus && stock_board.smp;++k)
+        fprintf(stderr,"  vcpu %u state %ld req %llx life %u halted %u asleep %d parked %d nmi %d pending %ld sent %lld taken %lld\n",k,
+                stock_board_smp.vcpu[k]->words.state,(unsigned long long)stock_board_smp.vcpu[k]->words.request,stock_board_smp.record[k].life,
+                stock_board_smp.vcpu[k]->halted,asleep[k],parked[k],nmi[k],stock_board_smp.cpu[k]->kick.pending,
+                (long long)stock_board_smp.cpu[k]->kick.sent,(long long)stock_board_smp.cpu[k]->kick.taken);
+    fprintf(stderr,"  stop raised %ld reason %s\n",stock_board.stop.raised,stock_board.stop.reason ? stock_board.stop.reason : "none");
+    exit(1);
+}
+static int runnable(unsigned t) { return !parked[t] && !(asleep[t] && !nmi[t]); }
+static void yield(void)
+{
+    unsigned c[Max+1], n=0;
+    nmi[current]=harness_nmi_pending;
+    for (unsigned t=0;t<fibers;++t) if (t!=current && runnable(t)) c[n++]=t;
+    if (!n) { if (!runnable(current)) die("nobody can run: a wake was lost"); return; }
+    const unsigned t=c[rnd()%n];
+    current=t; harness_nmi_pending=nmi[t];
+    SwitchToFiber(fiber[t]);
+}
+static void seam(void)
+{
+    if (!live) return;
+    if (++steps>limit) die("the run does not end");
+    if (rnd()%rate==0) yield();
+}
+static int message_ready(void *ctx) { (void)ctx; seam(); return 1; }
+static void message_send(void *ctx)
+{
+    const unsigned t=stock_board_smp.slot_of[(StockKickIpi *)ctx-stock_board_smp.ipi];
+    if (t==current) die("a kick to itself");
+    if (nmi[t]) die("two kicks outstanding at one processor");
+    nmi[t]=1; seam();
+}
+static const StockKickOps test_ops={message_ready,message_send};
+static void at_sleep(void) { asleep[current]=1; while (!harness_nmi_pending) yield(); asleep[current]=0; }
+static void at_park(void)
+{
+    if (!current) die("the first processor parks");
+    parked[current]=1;
+    for (;;) yield();
+}
+static UINT64 at_msr(unsigned index) { return index==STOCK_SMP_APIC_BASE_MSR ? (current ? 0xfee00800u : 0xfee00900u) : 0; }
+static void __stdcall processor(void *p)
+{
+    while (!records[(UINTN)p].join) yield();
+    StockSmpRunAp((UINTN)p);
+}
+static void __stdcall outsider(void *p) /* as a waiter whose bound ran out: claims and posts, holds no lock */
+{
+    (void)p;
+    while (steps<trigger || !stock_board.smp) yield();
+    if (stock_board_stop_claim(&stock_board.stop,"OUTSIDER",1)) {
+        (void)_InterlockedExchange(&StockNmiBoardStop,1);
+        for (uint32_t k=0;k<stock_board_smp.count;++k)
+            (void)stock_kick(&stock_board_smp.vcpu[k]->words,&stock_board_smp.cpu[k]->kick,STOCK_REQ_STOP,&test_ops,&stock_board_smp.ipi[k]);
+    }
+    parked[current]=1;
+    for (;;) yield();
+}
+
+/* ---- the guests ---- */
+typedef struct { unsigned lives, phase, vec, replied, cli, waiting, rounds, tstep, tset, tgot, rwait, rgot, r0, done, halted, bring, page, fetch; } Guest;
+static Guest G[Max];
+static unsigned sent_req[Max][Max], got_req[Max][Max], sent_ack[Max][Max], got_ack[Max][Max], arrivals[Max], expect[Max];
+static unsigned done, all, up, rtc_target, rtc_used, spin_all, stopper, bad_stop;
+static UINT64 tlb_sum[Max], wakes, fetches, edits_seen, starts, irqs;
+#define REQ(i) (0x51u+0x10u*(i))
+#define ACK(j) (0x91u+0x10u*(j))
+enum { TimerVec=0xd2, RtcVec=0xc2, FinVec=0xe2 };
+
+static UINT64 leaf_of(UINT64 gpa)
+{
+    const UINT64 t=stock_dxe_window_find(gpa&~UINT64_C(0x1fffff));
+    return t ? w01_table(arena,t)[(gpa>>12)&511]&~UINT64_C(0x60) : 0;
+}
+static UINT64 table_sum(void)
+{
+    const UINT64 t=stock_dxe_window_find(PageBase);
+    UINT64 s=w01_table(arena,W01PdRam)[PageBase>>21]&~UINT64_C(0x60);
+    if (t) for (unsigned i=0;i<512;++i) s=s*31+(w01_table(arena,t)[i]&~UINT64_C(0x60));
+    return s;
+}
+static int mmio(UINT8 *vmcb, UINT64 *frame, unsigned reg, UINT32 value, HarnessExit *e)
+{
+    *stock_cpu_gpr(vmcb,frame,3)=STOCK_APIC_BASE+reg; FIELD(UINT64,Rax)=value;
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=0x89; FIELD(UINT8,0xd2)=0x03;
+    e->exitcode=0x400; e->info1=(UINT64_C(1)<<32)|6; e->info2=STOCK_APIC_BASE+reg;
+    return 1;
+}
+static int send(unsigned me, UINT8 *vmcb, UINT64 *frame, unsigned to, UINT32 low, HarnessExit *e)
+{
+    const int logical=((low>>8)&7u)==0 && !(low&0xc0000u) && rnd()%2;
+    stock_board_smp.vcpu[me]->apic.icr_high=(logical ? 1u<<to : to)<<24;
+    return mmio(vmcb,frame,0x300,low|0x4000u|(logical ? 0x800u : 0),e);
+}
+static int halt(Guest *g, UINT8 *vmcb, int on, HarnessExit *e)
+{
+    FIELD(UINT64,Flags)=on ? 0x202 : 0x2; FIELD(UINT32,0x68)=on ? 1 : 0; g->cli=0;
+    e->exitcode=0x78; e->length=1; ++wakes;
+    return 1;
+}
+static int cpuid(UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
+{
+    *stock_cpu_gpr(vmcb,frame,0)=0; e->exitcode=0x72; e->length=2;
+    return 1;
+}
+static int fetch(Guest *g, HarnessExit *e) /* a first fetch, if the page is not executable now */
+{
+    const UINT64 gpa=PageBase+(UINT64)g->page*EFI_PAGE_SIZE, leaf=leaf_of(gpa);
+    if (leaf && !(leaf>>63)) { g->fetch=0; return 0; }
+    e->exitcode=0x400; e->info1=(UINT64_C(1)<<32)|0x15; e->info2=gpa; ++fetches;
+    return 1;
+}
+static unsigned next_page;
+static void begin_fetch(Guest *g)
+{
+    if (next_page<FetchPages-1 && rnd()%3) ++next_page; /* else the page another one may be fetching */
+    g->page=next_page; g->fetch=1;
+}
+static void take(unsigned me, UINT8 *vmcb)
+{
+    Guest *g=&G[me];
+    const unsigned v=FIELD(UINT8,0x64);
+    FIELD(UINT32,0x60)&=~0x100u; FIELD(UINT64,Flags)=2;
+    g->phase=1; g->vec=v; g->replied=0; ++irqs;
+    for (unsigned i=0;i<cpus;++i) {
+        if (v==REQ(i)) { if (++got_req[i][me]>sent_req[i][me]) die("a request delivered twice or to nobody's order"); return; }
+        if (v==ACK(i)) { if (++got_ack[i][me]>sent_ack[i][me]) die("an acknowledgement delivered twice"); g->waiting=0; g->replied=1; return; }
+    }
+    g->replied=1;
+    if (v==TimerVec) { if (++g->tgot>g->tset) die("a timer interrupt of an earlier life, or twice"); return; }
+    if (v==RtcVec) { if (me!=rtc_target) die("the RTC interrupt at another vCPU"); ++g->rgot; return; }
+    if (v==FinVec && all) return;
+    die("a vector nobody sent");
+}
+static void set_rtc(int on) { stock_board.ports.ram->cmos[0x0b]=(UINT8)(on ? 0x42 : 2); stock_board.ports.ram->cmos_written[0x0b]=1; }
+/* One step of the guest. @return 1: it exits with *e. */
+static int act(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
+{
+    Guest *g=&G[me];
+    if (spin_all) return 0;
+    if (g->phase==2) { g->phase=0; FIELD(UINT64,Flags)=0x202; return 0; }
+    if (g->phase==1) {
+        for (unsigned i=0;!g->replied && i<cpus;++i) if (g->vec==REQ(i)) { g->replied=1; ++sent_ack[me][i]; return send(me,vmcb,frame,i,ACK(me),e); }
+        g->phase=2;
+        return mmio(vmcb,frame,0xb0,0,e);
+    }
+    if (g->cli==2) { g->cli=0; FIELD(UINT64,Flags)=0x202; return 0; }
+    if (g->cli==1) g->cli=2;
+    if (g->fetch) return fetch(g,e);
+    if (g->tstep==1) { g->tstep=2; return mmio(vmcb,frame,0x320,TimerVec,e); }
+    if (g->tstep==2) { g->tstep=3; ++g->tset; return mmio(vmcb,frame,0x380,3000u+(UINT32)(rnd()%60000),e); }
+    if (g->tstep==3) { if (g->tgot==g->tset) { g->tstep=0; return 0; } return rnd()%4 ? halt(g,vmcb,1,e) : cpuid(vmcb,frame,e); }
+    if (mode==2) {
+        if (!me) {
+            const unsigned k=1+g->rounds%(cpus-1);
+            switch (g->bring) {
+            case 0:
+                if (g->rounds>=rounds) { /* leave the others in the INIT state and halt */
+                    if (g->done<cpus-1) { ++g->done; return send(0,vmcb,frame,g->done,0x500,e); }
+                    return halt(g,vmcb,0,e);
+                }
+                expect[k]=0; g->bring=1; g->r0=arrivals[k]; return send(0,vmcb,frame,k,0x500,e);
+            case 1: if (rnd()%3==0) return cpuid(vmcb,frame,e); if (rnd()%4==0) { begin_fetch(g); return 0; } g->bring=2; return 0;
+            case 2: expect[k]=0x10+(unsigned)(rnd()%16); g->bring=3; return send(0,vmcb,frame,k,0x600|expect[k],e);
+            case 3: g->bring=4; return rnd()%2 ? send(0,vmcb,frame,k,0x600|0x77,e) : 0;
+            default: if (arrivals[k]==g->r0) return rnd()%3 ? 0 : cpuid(vmcb,frame,e); g->bring=0; ++g->rounds; return 0;
+            }
+        }
+        switch (rnd()%8) {
+        case 0: return halt(g,vmcb,0,e);
+        case 1: return halt(g,vmcb,1,e);
+        case 2: g->tstep=1; return mmio(vmcb,frame,0x3e0,0xb,e);
+        case 3: begin_fetch(g); return 0;
+        case 4: return cpuid(vmcb,frame,e);
+        default: return 0;
+        }
+    }
+    if (!me && g->bring<2*(cpus-1)) { /* start the others; INIT is optional on a cold board */
+        const unsigned k=1+g->bring/2;
+        if (!(g->bring++&1)) return rnd()%2 ? send(0,vmcb,frame,k,0x500,e) : 0;
+        expect[k]=0x10+k; return send(0,vmcb,frame,k,0x610+k,e);
+    }
+    if (up<cpus) return rnd()%4 ? 0 : cpuid(vmcb,frame,e);
+    if (g->waiting) return rnd()%8 ? halt(g,vmcb,1,e) : 0;
+    if (g->rwait) { if (g->rgot!=g->r0 || all) { g->rwait=0; return 0; } return halt(g,vmcb,1,e); }
+    if (mode==3 && me==stopper && steps>=trigger) { spin_all=(unsigned)(rnd()%2); bad_stop=1; e->exitcode=0x62; return 1; }
+    if (g->rounds>=rounds) {
+        if (!g->done) {
+            g->done=1;
+            if (++done==cpus) { all=1; set_rtc(0); if (cpus>1) return send(me,vmcb,frame,0,0xc0000u|FinVec,e); }
+        }
+        if (mode>=3) { if (mode==4) spin_all=rnd()%2==0; return rnd()%2 ? cpuid(vmcb,frame,e) : 0; } /* the stop ends the run */
+        return halt(g,vmcb,!all,e);
+    }
+    switch (rnd()%9) {
+    case 0: return cpuid(vmcb,frame,e);
+    case 1: begin_fetch(g); return 0;
+    case 2: g->tstep=1; return mmio(vmcb,frame,0x3e0,0xb,e);
+    case 3: case 4: case 5: {
+        unsigned to=(unsigned)(rnd()%cpus);
+        if (to==me) to=(to+1)%cpus;
+        g->waiting=1; ++g->rounds; ++sent_req[me][to];
+        return send(me,vmcb,frame,to,REQ(me),e); }
+    case 6: if (rtc_used && me==rtc_target) { g->rwait=1; g->r0=g->rgot; } return 0;
+    default: return 0;
+    }
+}
+static void begin_life(unsigned me, UINT8 *vmcb)
+{
+    Guest *g=&G[me];
+    if (me) {
+        const unsigned vec=(unsigned)(FIELD(UINT64,Cs+8)>>12);
+        if (vec!=expect[me]) die("started at another vector than the first STARTUP's");
+        if (FIELD(UINT64,Flags)!=2 || (FIELD(UINT64,Cr0)&1) || FIELD(UINT16,Cs)!=vec<<8 || (FIELD(UINT32,0x60)&0x100) ||
+            stock_board_smp.vcpu[me]->halted) die("a start state with something of the old life");
+        for (unsigned w=0;w<8;++w) if (stock_board_smp.vcpu[me]->apic.isr[w] || stock_board_smp.vcpu[me]->apic.irr[w]) die("a local APIC of the old life");
+        for (unsigned i=Es;i<EFI_PAGE_SIZE;++i) vmcb[i]=long_state[i];
+        FIELD(UINT64,Rip)=UINT64_C(0xfffff80000001000)+0x100000u*me;
+    }
+    memset(g,0,sizeof *g); g->lives=1;
+    FIELD(UINT64,Flags)=0x202;
+    stock_board_smp.vcpu[me]->apic.svr=0x1ff; stock_board_smp.vcpu[me]->apic.ldr=1u<<(24+me);
+    ++arrivals[me]; ++up; ++starts;
+}
+static HarnessExit exits[MaxExits];
+static void guest(unsigned n)
+{
+    const unsigned me=current;
+    if (me>=cpus || n>=MaxExits) die("too many entries");
+    UINT8 *vmcb=stock_board_smp.vcpu[me]->vmcb;
+    UINT64 *frame=stock_board_smp.vcpu[me]->frame;
+    const StockSmpIpiVcpu *rec=&stock_board_smp.record[me];
+    HarnessExit e={0,0,0,0,0};
+    if (rec->life==StockVcpuWaitSipi && !rec->init_req) die("an entry without a start state");
+    if ((FIELD(UINT64,0xa8)>>31)&1) die("an injected event nobody raised");
+    const UINT64 sum=table_sum();
+    if (vmcb[0x5c]) tlb_sum[me]=sum;
+    else if (tlb_sum[me]!=sum) die("an entry on translations older than the last change");
+    for (;;) {
+        if (table_sum()!=sum) die("the nested table changed while this vCPU is in guest mode");
+        if (harness_nmi_pending) { e.exitcode=0x61; break; }
+        if ((me && !(FIELD(UINT64,Cr0)&1)) || !G[me].lives) begin_life(me,vmcb);
+        const UINT32 ctl=FIELD(UINT32,0x60);
+        if ((FIELD(UINT64,Flags)&0x200) && (ctl&0x100) && !spin_all) {
+            if (ctl&(1u<<20)) { e.exitcode=0x64; break; }
+            if (((ctl>>16)&15u)>(ctl&15u)) {
+                if (rnd()%2) take(me,vmcb); else { FIELD(UINT64,Flags)=2; G[me].cli=1; }
+                seam(); continue;
+            }
+        }
+        if (act(me,vmcb,frame,&e)) break;
+        if (++steps>limit) die("the run does not end");
+        if (rnd()%2) yield();
+    }
+    exits[n]=e; harness_script=exits; harness_exits=n+1;
+}
+
+static int setup(void)
+{
+    live=0; current=0; harness_serial[0]=0; harness_nmi_pending=0; StockNmiBoardStop=0;
+    harness_on_entry=guest; harness_on_ramfb=0; harness_board=0; harness_entries=0; harness_exits=0;
+    harness_on_clock=0; harness_on_sleep=at_sleep; harness_on_park=at_park; harness_on_msr=at_msr;
+    if (harness_arena_cold(page0,arena)) return 0;
+    const size_t bytes=(size_t)Max*StockSmpCpuPages*EFI_PAGE_SIZE;
+    if (!block) block=VirtualAlloc(0,bytes,HARNESS_MEM_RESERVE|HARNESS_MEM_COMMIT,HARNESS_PAGE_READWRITE);
+    if (!block || !harness_ram(0x400000,0x400000)) return 0;
+    memset(block,0,bytes);
+    memset(&stock_smp,0,sizeof stock_smp); memset(records,0,sizeof records);
+    memset(&stock_board,0,sizeof stock_board); memset(&stock_board_smp,0,sizeof stock_board_smp);
+#if HV_WITH_EXIT_PROFILE
+    memset(&stock_xprof_latch,0,sizeof stock_xprof_latch);
+#endif
+    stock_smp.cpu=records; stock_smp.cpus=cpus; stock_smp.block=(UINTN)block;
+    stock_smp.xsave_bytes=HarnessXstateBytes; stock_smp.xcr0=harness_xcr0;
+    fibers=cpus+(mode==4);
+    for (unsigned s=0;s<=Max;++s) {
+        if (s && fiber[s]) { DeleteFiber(fiber[s]); fiber[s]=0; }
+        nmi[s]=parked[s]=asleep[s]=0;
+        if (s && s<fibers) fiber[s]=CreateFiber(0,s<cpus ? processor : outsider,(void *)(UINTN)s);
+        if (s>=cpus) continue;
+        records[s].apic_id=s; records[s].state=StockSmpDone; records[s].verdict=StockSmpAdmitted; records[s].pass=1;
+        tlb_sum[s]=UINT64_MAX-1;
+    }
+    stock_cpu_bind_first(&stock_bsp,arena,HarnessXstateBytes,harness_xcr0);
+    stock_vcpu_cold_first(&stock_vcpu0,arena);
+    stock_vcpu0.vmcb=page0;
+    { UINT8 *vmcb=page0;
+      UINT64 *table=(UINT64 *)harness_ram(0x1000,0x3000);
+      memset(table,0,0x3000);
+      table[0]=0x2003; table[512+3]=0x3003;
+      table[1024+((STOCK_APIC_BASE>>21)&511)]=(STOCK_APIC_BASE&~UINT64_C(0x1fffff))|0x83;
+      FIELD(UINT64,Cr3)=0x1000; }
+    memcpy(long_state,page0,sizeof long_state);
+    memset(G,0,sizeof G); memset(sent_req,0,sizeof sent_req); memset(got_req,0,sizeof got_req);
+    memset(sent_ack,0,sizeof sent_ack); memset(got_ack,0,sizeof got_ack); memset(arrivals,0,sizeof arrivals); memset(expect,0,sizeof expect);
+    done=all=up=spin_all=bad_stop=0; next_page=0;
+    harness_on_clock=seam;
+    return 1;
+}
+static void run(unsigned m, UINT64 s)
+{
+    mode=m; seed=s; state=s*UINT64_C(0x9e3779b97f4a7c15)+m*1000003u+1; for (unsigned i=0;i<8;++i) (void)rnd();
+    cpus=2+(unsigned)(rnd()%2); rate=1+(unsigned)(rnd()%6); rounds=2+(unsigned)(rnd()%4); steps=0; limit=8000000;
+    trigger=300+rnd()%4000; stopper=(unsigned)(rnd()%cpus); rtc_used=m==1 && rnd()%8==0; rtc_target=(unsigned)(rnd()%cpus);
+    if (!setup()) { fprintf(stderr,"no memory\n"); exit(1); }
+    live=1;
+    const char *stop=stock_board_join(&stock_board,&stock_bsp,&stock_vcpu0,arena,HARNESS_FEATURES,HarnessVector5);
+    if (stop && m!=4) die(stop);
+    stock_board_smp.ops=test_ops;
+    if (rtc_used) { stock_board.ports.ioapic.redir[16]=RtcVec; stock_board.ports.ioapic.redir[17]=rtc_target<<24; set_rtc(1); }
+    if (!stop) stop=stock_run_vcpu(&stock_board,&stock_bsp,&stock_vcpu0);
+    live=0;
+    const char *want=m==4 ? "OUTSIDER" : m==3 ? "VMEXIT_SMI" : "GUEST HLT";
+    if (strcmp(stop,want)) die(stop);
+    for (unsigned k=1;k<cpus;++k) if (stock_board_smp.vcpu[k]->words.state!=StockVcpuParked) die("a processor that has not parked after the stop");
+    if (strstr(harness_serial,"HV:SMP:STOP:SILENT")) die("a silent processor");
+    if (m==1) for (unsigned i=0;i<cpus;++i) for (unsigned j=0;j<cpus;++j)
+        if (got_req[i][j]!=sent_req[i][j] || got_ack[i][j]!=sent_ack[i][j]) die("a message was lost");
+    edits_seen+=stock_board_smp.shoot.epoch;
+}
+int main(int argc, char **argv)
+{
+    const UINT64 seeds=argc>1 ? strtoull(argv[1],0,10) : SEEDS, from=argc>2 ? strtoull(argv[2],0,10) : 1;
+    fiber[0]=ConvertThreadToFiber(0);
+    for (UINT64 s=from;s<from+seeds;++s) for (unsigned m=1;m<=4;++m) run(m,s);
+    printf("stock run interleave: PASS %llu seeds x 4 modes; %llu halts, %llu first fetches, %llu table changes, %llu starts, %llu interrupts taken\n",
+           (unsigned long long)seeds,(unsigned long long)wakes,(unsigned long long)fetches,(unsigned long long)edits_seen,
+           (unsigned long long)starts,(unsigned long long)irqs);
+    return 0;
+}
