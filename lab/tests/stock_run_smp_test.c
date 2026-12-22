@@ -19,6 +19,17 @@ static void seam_unlock(void);
 #define STOCK_BOARD_UNLOCKED(board) ((void)(board), seam_unlock())
 static void seam_taken(void);
 #define STOCK_BOARD_TAKEN(board) ((void)(board), seam_taken())
+/* The exchange that clears a request word (stock_vcpu_take): another processor
+ * can act just before it. */
+#include <Uefi.h> /* before the compiler's headers, as in the harness */
+#include <intrin.h>
+static void (*on_exchange)(void);
+static __int64 seam_exchange(volatile __int64 *word, __int64 value)
+{
+    if (on_exchange) on_exchange();
+    return _InterlockedExchange64(word,value);
+}
+#define _InterlockedExchange64 seam_exchange
 #include "stock_vcpu_harness.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
@@ -77,7 +88,7 @@ static void guest_tables(void)
 /* A board of one or two vCPUs, ready to run vCPU 0. */
 static int setup(unsigned vcpus)
 {
-    on_unlock=0; on_taken=0; unlocks=0; sends=0; harness_on_sleep=0; icr_busy=0;
+    on_unlock=0; on_taken=0; on_exchange=0; unlocks=0; sends=0; harness_on_sleep=0; icr_busy=0;
     harness_on_entry=0; harness_on_ramfb=0; harness_on_clock=0; harness_nmi_pending=0; harness_serial[0]=0;
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp);
@@ -227,6 +238,24 @@ static int stop_as_the_lock_comes_back(void)
     takes=0; on_taken=stop_at_the_retake;
     const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,2);
     CHECK(stop && !strcmp(stop,"OTHER PROCESSOR") && harness_entries==1 && !vcpu[0].run.entries);
+    return 0;
+}
+
+/* The same stop, raised while this vCPU is between two steps of its pass. Who
+ * raises it does not hold the lock, reads "host" and sends nothing; the exchange
+ * then clears the STOP. Only the flag is left to say it. */
+static void stop_at_the_exchange(void)
+{
+    on_exchange=0;
+    (void)stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",1);
+    rang=stock_kick(&vcpu[0].words,&cpu[0].kick,STOCK_REQ_STOP,&test_ops,&smp.ipi[0]);
+}
+static int stop_before_the_exchange(void)
+{
+    CHECK(setup(2));
+    on_exchange=stop_at_the_exchange; rang=StockKickSent;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,2);
+    CHECK(rang==StockKickNotNeeded && stop && !strcmp(stop,"OTHER PROCESSOR") && !harness_entries);
     return 0;
 }
 
@@ -690,6 +719,7 @@ int main(void)
     CHECK(!given_up_entry());
     CHECK(!stop_at_the_top());
     CHECK(!stop_as_the_lock_comes_back());
+    CHECK(!stop_before_the_exchange());
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());

@@ -1105,11 +1105,13 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
     while (v->run.entries<67108864ull) {
 #if HV_STOCK_SMP >= 2
         if (board->smp) {
-            /* A: a stop may be raised by a processor that does not hold the lock. */
-            if (stock_board_stop_raised(&board->stop)) return board->stop.reason;
             /* B: the one place this vCPU's request bits are cleared; what they
-             * refer to is read afterwards, inside the lock (stock_vcpu_words.h). */
+             * refer to is read afterwards (stock_vcpu_words.h). */
             (void)stock_vcpu_take(&v->words);
+            /* A: so is the stop flag. A processor that does not hold the lock may
+             * raise it and post STOP at any moment: read before the exchange, the
+             * flag could still be down and the exchange then drop the STOP. */
+            if (stock_board_stop_raised(&board->stop)) return board->stop.reason;
         }
 #endif
         stock_smp_ipi_merge(message);
