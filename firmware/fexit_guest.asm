@@ -45,6 +45,8 @@ option casemap:none
 ; board then maps the page read+execute, and the first push of a frame on it is
 ; a nested page fault (event_fixture.h). A page serves once.
 ;
+; "p. N" is a physical page of the AMD64 APM volumes 1-5 PDF, 24593 Rev. 3.46.
+;
 ; Entry (event_fixture_build): 64-bit mode, CPL 0, IF = 0, RBX = xAPIC base,
 ; RSP = top of the stack page, the TSS in the page before FxStart. RCX, RSI and
 ; RDI are not used.
@@ -261,7 +263,7 @@ inject_pf_after:
     mov rdx, r12
     call fx_event
     mov rcx, [r15+FX_ERROR]
-    mov edx, 2                  ; not present, write, supervisor (APM vol. 2 8.4.2)
+    mov edx, 2                  ; not present, write, supervisor (APM vol. 2 p. 727)
     mov eax, WHY_ERROR
     call fx_same
     call fx_unmapped
@@ -723,7 +725,7 @@ db_last:
     and qword ptr [rsp+30h], NOT 100h
 db_dr6:
     mov rcx, dr6                ; intercepted; answered from the VMCB
-    bt ecx, 14                  ; BS (APM vol. 2 13.1.1.3)
+    bt ecx, 14                  ; BS (APM vol. 2 p. 857)
     jc db_bs
     mov edx, 4000h
     mov eax, WHY_DR6
