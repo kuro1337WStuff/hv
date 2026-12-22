@@ -82,6 +82,24 @@ static inline const char *stock_board_join_number(StockBoardSmp *smp, uint32_t s
     return NULL;
 }
 
+/** The control area of the VMCB of a vCPU other than vCPU 0: a copy of vCPU
+ * 0's finished one (intercepts, permission map addresses, ASID, nested root,
+ * V_INTR_MASKING), with the TLB flush of the first entry requested here. The
+ * state-save area is stock_vcpu_cold_waiting()'s, which is called afterwards.
+ * Who guarantees what: this call guarantees the first entry's flush, also
+ * when vCPU 0's own request has been cleared; the permission maps the copied
+ * addresses name are the board's one pair, filled for vCPU 0 by
+ * stock_cpu_controls() and not written again.
+ * @param vmcb  the VMCB page of the other vCPU; nothing of its control area
+ *              survives.
+ * @param first vCPU 0's VMCB page, after every change made to it before its
+ *              first entry. */
+static inline void stock_board_join_vmcb(UINT8 *vmcb, const UINT8 *first)
+{
+    for (unsigned i=0;i<Es;++i) ((volatile UINT8 *)vmcb)[i]=first[i];
+    FIELD(UINT8,TlbControl)=StockTlbAll; /* the processor may hold translations of its probe under this ASID */
+}
+
 /** Enter vCPU k into the tables.
  * @param v       cold from stock_vcpu_cold_first() (k = 0) or
  *                stock_vcpu_cold_waiting(); its flush record becomes "never",

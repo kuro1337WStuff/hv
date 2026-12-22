@@ -65,7 +65,8 @@ static int join_two(void)
     stock_cpu_bind_first(&cpu[1],arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu[0],arena);
     vcpu[0].vmcb=first_vmcb;
-    memset(second_vmcb,0,sizeof second_vmcb);
+    memset(second_vmcb,0xa5,sizeof second_vmcb);
+    stock_board_join_vmcb(second_vmcb,first_vmcb);
     stock_vcpu_cold_waiting(&vcpu[1],second_vmcb,second_frame,&second_banks,1);
     stock_board_join_vcpu(&smp,0,&vcpu[0],&cpu[0],10,0,clock_of);
     stock_board_join_vcpu(&smp,1,&vcpu[1],&cpu[1],20,0,clock_of);
@@ -105,11 +106,40 @@ static int tables(void)
     return 0;
 }
 
+/* The second vCPU's VMCB passes the entry gates where it lies, outside the
+ * arena, and an entry that names another nested root is refused. */
+static int ap_vmcb(void)
+{
+    static UINT8 want[Es];
+    static StockEvents events;
+    CHECK(join_two());
+    /* The whole control area is vCPU 0's; only the first entry's flush is new. */
+    memcpy(want,first_vmcb,Es);
+    want[TlbControl]=StockTlbAll;
+    CHECK(!first_vmcb[TlbControl] && !memcmp(second_vmcb,want,Es));
+    stock_event_init(&events,HARNESS_FEATURES);
+    CHECK(stock_cpu_controls_ready(second_vmcb,arena,HarnessVector5,&events,0xffffffffu));
+    CHECK(stock_switch_fp_ready(second_vmcb,arena,HarnessXstateBytes,harness_cr0,harness_cr4,0x1d01));
+    CHECK(!stock_vcpu_ready(&board,&vcpu[1]));
+    const char *stop=harness_run(&board,&cpu[1],&vcpu[1],0,0);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1);
+
+    for (unsigned i=0;i<2;++i) {
+        UINT8 *vmcb=first_vmcb;
+        CHECK(join_two());
+        FIELD(UINT64,NestedCr3)=i ? (UINTN)w01_page(arena,Pml4)+4096 : 0;
+        stop=harness_run(&board,&cpu[0],&vcpu[0],0,0);
+        CHECK(stop && !strcmp(stop,"NESTED ROOT CHANGED") && !harness_entries);
+    }
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!numbering());
     CHECK(!tables());
-    printf("stock board join: PASS (numbering without gaps, 254 and no more, tables of two vCPUs, a number beyond the count refused; %u KiB of tables)\n",
+    CHECK(!ap_vmcb());
+    printf("stock board join: PASS (numbering without gaps, 254 and no more, tables of two vCPUs, a number beyond the count refused, the second vCPU's VMCB through the gates, another nested root refused; %u KiB of tables)\n",
            (unsigned)(sizeof smp/1024));
     return 0;
 }
