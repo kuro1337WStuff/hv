@@ -7,7 +7,9 @@
  * treats the command, its data pages and onvme_prplist as the device's.
  * Either the completion is seen, or the command is declared lost (onvme_lost)
  * and the run ends: after that nothing is submitted, no queue index or
- * doorbell changes, and no memory of the lost command is reused. Without this
+ * doorbell changes, and no memory of the lost command is reused. This holds
+ * while onvme_clock advances: a clock that stands still is not detected, and
+ * then a wait without a completion does not end. Without the lost state
  * a late completion would be taken as the completion of the next command, and
  * every later command would be paired one behind. The command identifier is
  * not compared, and there is no controller reset or retry.
@@ -42,9 +44,9 @@ static UINT64 onvme_nsze = 0;
 static BOOLEAN onvme_ready = FALSE;
 
 /** Bound of the wait for one I/O completion: 60 s in 100 ns ticks of
- * onvme_clock. A write that took 22.5 s was observed on the VMware bench; the
- * bound only has to be far above that and below the time the bench runner
- * gives a boot. */
+ * onvme_clock. A write that took 22.5 s was observed on the VMware bench
+ * (journal trial 272); the bound only has to be far above that and below the
+ * time the bench runner gives a boot. */
 #define ONVME_IO_TIMEOUT_TICKS 600000000ull
 /** A completed command that took at least this long (1 s, 100 ns ticks) is
  * recorded in onvme_slow_io. */

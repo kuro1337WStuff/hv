@@ -676,7 +676,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * interrupts disabled, may call. Returns a non-null terminal reason (static
  * string); never restart an exhausted trial. No allocation and no blocking
  * wait other than the halted-vCPU poll and the disk commands of a guest PxCI
- * write (outer_nvme.h: onvme_io_rw, bounded by time). */
+ * write (outer_nvme.h: onvme_io_rw, bounded by the reference counter; a
+ * counter that stands still is not detected). */
 static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5, unsigned xs,
                                    UINT64 xcr0, StockRun *run)
 {
@@ -687,6 +688,12 @@ static const char *stock_run_board(UINT8 *vmcb, UINT32 features, UINT32 vector5,
     stock_fw_cfg_alt_write=stock_dxe_ram_write_at;
 #ifdef HV_OUTER_NVME
     board.disk_rw=stock_disk_rw;
+#if HV_DBG_DISK
+    /* Only these images read the disk before the board runs (l1_handoff.c:
+     * the HV:NVME:INIT probe reads). A lost one ends the run here, before the
+     * first guest entry. */
+    { const char *disk_stop=stock_disk_report(); if (disk_stop) return disk_stop; }
+#endif
 #if HV_FAULT_DISK
 #if HV_STOCK_SMP
 #error stock_uefi.h: HV_FAULT_DISK is not built with HV_STOCK_SMP
