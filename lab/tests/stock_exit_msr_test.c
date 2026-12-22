@@ -52,6 +52,43 @@ static int unchanged_by(StockExitResult *out)
     return !memcmp(save,vmcb,sizeof(save)) && !memcmp(frame,regs,sizeof(frame)) && !memcmp(&b,&bank,sizeof(b));
 }
 
+/* AMD APM vol. 2 §4.5.3 (canonical addresses) and §6.1.1 (SFMASK). */
+static int value_checks(void)
+{
+    StockExitResult r;
+    static const struct { UINT32 msr; UINT16 off; } canon[]={
+        {0xc0000100u,0x448},{0xc0000101u,0x458},{0xc0000102u,0x620},{0xc0000082u,0x608},{0xc0000083u,0x610}};
+    static const UINT64 accepted[]={0,0x00007fffffffffffull,0xffff800000000000ull,UINT64_MAX};
+    static const UINT64 refused[]={0x0000800000000000ull,0xffff7fffffffffffull};
+    for (unsigned i=0;i<sizeof(canon)/sizeof(canon[0]);++i) {
+        for (unsigned j=0;j<sizeof(accepted)/sizeof(accepted[0]);++j) {
+            stopped(canon[i].msr,1,accepted[j]);
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,canon[i].off)==accepted[j]);
+            stopped(canon[i].msr,0,0);
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==accepted[j]);
+        }
+        for (unsigned j=0;j<sizeof(refused)/sizeof(refused[0]);++j) {
+            stopped(canon[i].msr,1,UINT64_C(0x12345000));
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
+            stopped(canon[i].msr,1,refused[j]);
+            CHECK(unchanged_by(&r));
+            CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
+            CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
+            CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
+                  !ev.queued && FIELD(UINT64,Rip)==0x1000 && FIELD(UINT64,canon[i].off)==UINT64_C(0x12345000));
+        }
+    }
+    stopped(0xc0000084u,1,UINT64_C(0xffffffff00047700));
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x618)==0x47700);
+    stopped(0xc0000084u,0,0);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0x47700);
+    stopped(0xc0000084u,1,UINT64_MAX);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x618)==0xffffffff);
+    stopped(0xc0000084u,0,0);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0xffffffff);
+    return 0;
+}
+
 int main(void)
 {
     /* Table shape: ascending, disjoint, named; one disposition per MSR. */
@@ -62,8 +99,8 @@ int main(void)
         if (i) CHECK(stock_msr_rows[i-1].last<r->first);
         if (r->backing==StockMsrVmcb) CHECK(r->first==r->last && r->where>=0x400 && r->where<0x1000-7 && !(r->where&7));
         if (r->backing==StockMsrSlot) CHECK((unsigned)r->where+(r->last-r->first)<StockMsrSlotCount);
-        if (r->backing==StockMsrVmcb || r->backing==StockMsrSlot) CHECK(r->write!=StockMsrWriteStore || r->value);
-        if (r->backing==StockMsrConst) CHECK(r->write!=StockMsrWriteStore);
+        if (r->backing==StockMsrVmcb || r->backing==StockMsrSlot) CHECK(r->write>StockMsrWriteCanonical || r->value);
+        if (r->backing==StockMsrConst) CHECK(r->write>StockMsrWriteCanonical);
         CHECK(r->backing!=StockMsrPass); /* no pass-through today: no hardware MSR is exposed */
         for (UINT32 m=r->first;;++m) { CHECK(stock_msr_find(m)==r); if (m==r->last) break; }
     }
@@ -139,6 +176,7 @@ int main(void)
     /* Never a default success: an unlisted read does not zero EDX:EAX. */
     stopped(0x1a0,0,UINT64_C(0xa5a5a5a5a5a5a5a5)); CHECK(unchanged_by(&r) && result64()==UINT64_C(0xa5a5a5a5a5a5a5a5));
 
+    CHECK(!value_checks());
     /* Listed MSRs: one case per backing. Vmcb: STAR round trip. */
     stopped(0xc0000081u,1,UINT64_C(0x0023001000000000)); r=stock_exit_msr(vmcb,regs,&bank,0);
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,0x600)==UINT64_C(0x0023001000000000));

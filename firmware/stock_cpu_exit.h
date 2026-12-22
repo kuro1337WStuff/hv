@@ -214,6 +214,8 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], co
  *   match and LME may not change under paging; a change flushes the TLB.
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
  *   `HV:MSR:DENIED` / `HV:MSR:UNLISTED`; no guest register changes.
+ * - A value the row refuses (Canonical) is the same #GP(0) with
+ *   `HV:MSR:DENIED`: the register and RIP stay.
  * A refused precondition, EXITINFO1 above 1, a Stop write or an exit for a
  * Pass row is a Terminal verdict that changes nothing. Advance on success. */
 static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], StockMsrBank *bank, UINT64 tsc_base)
@@ -261,8 +263,11 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         HV_LOG_CPU( ++bank->same_writes; bank->same_msr=msr; );
         return stock_exit_advance();
     }
-    if (row->write!=StockMsrWriteStore || row->backing==StockMsrConst)
+    if (row->write>StockMsrWriteCanonical || row->backing==StockMsrConst)
         return stock_exit_terminal("MSR WRITE REFUSED","UNH");
+    /* The processor's own check of the value, before anything is stored. */
+    if (row->write==StockMsrWriteCanonical && !stock_canonical48(requested))
+        return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     if (row->backing==StockMsrVmcb) FIELD(UINT64,row->where)=requested&row->value;
     else bank->slot[row->where+(msr-row->first)]=requested&row->value;
     return stock_exit_advance();
