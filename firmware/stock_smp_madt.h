@@ -68,7 +68,11 @@ static inline int stock_smp_sum_ok(const uint8_t *p, uint32_t len)
  * Only one Local APIC Address Override Structure may be defined" (ACPI 6.6
  * §5.2.12.8). A second one, or one of another length, is StockMadtEntry.
  * @return StockMadtOk with *out filled; any other verdict leaves *out
- *         zeroed. Unknown entry types are skipped by their length. */
+ *         zeroed. Unknown entry types are skipped by their length.
+ * Used by the +smp bring-up (stock_smp.h) only; it is removed, with the walk
+ * below and STOCK_SMP_MAX_CPUS, when that caller moves to the two-pass form
+ * that replaces them (stock_smp_roster.h). It looks for a duplicate among the
+ * ids it has stored only. */
 static inline StockMadtVerdict stock_smp_madt_parse(const uint8_t *madt, uint32_t len, StockSmpRoster *out)
 {
     static const StockSmpRoster zero = {0};
