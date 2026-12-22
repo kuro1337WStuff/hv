@@ -115,8 +115,10 @@ static int value_checks(void)
     stopped(0x277,1,UINT64_C(0x0202020202020202)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
     stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT32,Cs+4)=0xffffffffu;
     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);   /* compatibility mode */
-    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT32,0x68)=1; /* gate precedes the value check */
+    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT64,Flags)=0x10002; /* RF: the gate precedes the value check */
     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
+    stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT32,0x68)=1; /* the gate lets a shadow pass, the value check does not */
+    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
     static const UINT32 unchecked[]={0x175u,0x176u,0x200u,0xc0010015u};
     for (unsigned i=0;i<4;++i) { stopped(unchecked[i],1,UINT64_C(0x0000800000000000));
         CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance); }
