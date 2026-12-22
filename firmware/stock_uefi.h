@@ -684,13 +684,30 @@ static const char *stock_vcpu_ready(const StockBoard *board, StockVcpu *v)
 static uint64_t stock_board_lock_clock(void *ctx) { (void)ctx; return stock_clock_read(); }
 static int stock_board_stopped(void *ctx) { return stock_board_stop_raised(&((const StockBoard *)ctx)->stop); }
 
+/** Bound of one hold of the board lock as stock_board_take() passes it, in
+ * 100 ns ticks of the reference counter.
+ *
+ * With several processors (HV_STOCK_SMP = 2) and the disk backend, one hold
+ * can contain a disk command, which outer_nvme.h waits for up to
+ * ONVME_IO_TIMEOUT_TICKS. The bound is then that plus
+ * STOCK_BOARD_LOCK_HOLD_TICKS for the rest of the hold. Its limit: every other
+ * vCPU that exits during a slow disk command waits for it, with GIF = 0. The
+ * waiter's poll budget from this bound, which ends the wait when the clock
+ * stands still, is 1,300,004,096 polls (stock_smp_wait_spins). */
+#if HV_STOCK_SMP >= 2 && defined(HV_OUTER_NVME)
+#define STOCK_BOARD_TAKE_TICKS (ONVME_IO_TIMEOUT_TICKS+STOCK_BOARD_LOCK_HOLD_TICKS)
+_Static_assert(STOCK_BOARD_TAKE_TICKS>ONVME_IO_TIMEOUT_TICKS,"a hold may contain a disk command that takes the whole disk bound");
+#else
+#define STOCK_BOARD_TAKE_TICKS STOCK_BOARD_LOCK_HOLD_TICKS
+#endif
+
 /** Take the board lock for the processor of vCPU `v`.
  * @return NULL: held. Else it is not held: the reason of the stop the board
  *         has already taken, or "BOARD LOCK TIMEOUT". */
 static const char *stock_board_take(StockBoard *board, const StockVcpu *v)
 {
     uint32_t holder;
-    const StockBoardLockResult r=stock_board_lock_acquire(&board->lock,v->index,STOCK_BOARD_LOCK_HOLD_TICKS,
+    const StockBoardLockResult r=stock_board_lock_acquire(&board->lock,v->index,STOCK_BOARD_TAKE_TICKS,
                                                           stock_board_lock_clock,stock_board_stopped,board,&holder);
     if (r==StockBoardLockHeld) return NULL;
     return r==StockBoardLockStopped ? board->stop.reason : "BOARD LOCK TIMEOUT";

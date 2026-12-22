@@ -8,6 +8,8 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_board_join_test.c
+ * Run it a second time with /DHV_OUTER_NVME: the lock's bound of one hold
+ * differs with the disk backend.
  */
 #define HV_STOCK_SMP 2
 #include "stock_vcpu_harness.h"
@@ -134,11 +136,52 @@ static int ap_vmcb(void)
     return 0;
 }
 
+static unsigned clock_reads;
+static uint64_t hold_ticks;
+/* The other processor's hold: `hold_ticks` pass after the waiter's first
+ * reading, and it releases at the third. */
+static void holder_lets_go(void)
+{
+    ++clock_reads;
+    if (clock_reads==2) harness_clock+=hold_ticks;
+    if (clock_reads==3) stock_board_lock_release(&board.lock);
+}
+/* What the loop's take of the lock says behind a hold of `ticks`. */
+static const char *take_behind(uint64_t ticks)
+{
+    static StockBoardLockWaiter holder;
+    if (!join_two()) return "SETUP";
+    stock_board_lock_draw(&board.lock,&holder,1,0);
+    clock_reads=0; hold_ticks=ticks; harness_on_clock=holder_lets_go;
+    const char *said=stock_board_take(&board,&vcpu[0]);
+    harness_on_clock=0;
+    return said;
+}
+/* The bound of one hold: 5 s, and with the disk backend the disk bound more. */
+static int lock_bound(void)
+{
+    const char *said;
+    CHECK(!take_behind(40000000)); /* 4 s */
+    said=take_behind(60000000);    /* 6 s: longer than a hold without a disk command */
+#ifdef HV_OUTER_NVME
+    CHECK(!said);
+    CHECK(!take_behind(640000000)); /* 64 s */
+    CHECK(STOCK_BOARD_TAKE_TICKS==650000000u && stock_smp_wait_spins(STOCK_BOARD_TAKE_TICKS)==1300004096u);
+#else
+    CHECK(said && !strcmp(said,"BOARD LOCK TIMEOUT"));
+    CHECK(STOCK_BOARD_TAKE_TICKS==STOCK_BOARD_LOCK_HOLD_TICKS);
+#endif
+    said=take_behind(660000000);   /* 66 s */
+    CHECK(said && !strcmp(said,"BOARD LOCK TIMEOUT"));
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!numbering());
     CHECK(!tables());
     CHECK(!ap_vmcb());
+    CHECK(!lock_bound());
     printf("stock board join: PASS (numbering without gaps, 254 and no more, tables of two vCPUs, a number beyond the count refused, the second vCPU's VMCB through the gates, another nested root refused; %u KiB of tables)\n",
            (unsigned)(sizeof smp/1024));
     return 0;
