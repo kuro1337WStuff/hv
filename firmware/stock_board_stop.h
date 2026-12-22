@@ -20,7 +20,16 @@ typedef struct {
                                   * string of the stop line */
     volatile long raised;        /* the board is stopped; set after the two others */
     uint32_t vcpu;               /* vCPU whose processor took it: its run record holds the last exit */
+#if HV_STOCK_SMP >= 2
+    volatile long line;          /* a processor has taken the printing of the stop line */
+#endif
 } StockBoardStop;
+
+/** A seam for the host tests: between the record and the flag of a claim.
+ * The image defines nothing here. */
+#ifndef STOCK_BOARD_STOP_RECORDED
+#define STOCK_BOARD_STOP_RECORDED(s) ((void)0)
+#endif
 
 /** Record the board's stop, once.
  * @param reason static string, not NULL.
@@ -31,6 +40,7 @@ static inline int stock_board_stop_claim(StockBoardStop *s, const char *reason, 
 {
     if (_InterlockedCompareExchangePointer((void *volatile *)&s->reason, (void *)reason, 0)) return 0;
     s->vcpu = vcpu;
+    STOCK_BOARD_STOP_RECORDED(s);
     (void)_InterlockedExchange(&s->raised, 1);
     return 1;
 }
@@ -43,4 +53,13 @@ static inline int stock_board_stop_raised(const StockBoardStop *s)
     _ReadWriteBarrier();
     return raised != 0;
 }
+
+#if HV_STOCK_SMP >= 2
+/** Take the printing of the board's stop line.
+ * @return 1 for one caller of the board's life, 0 for every other one. */
+static inline int stock_board_stop_take_line(StockBoardStop *s)
+{
+    return _InterlockedCompareExchange(&s->line, 1, 0) == 0;
+}
+#endif
 #endif

@@ -737,14 +737,107 @@ static void stock_board_unlock(void *ctx) { StockBoard *board=ctx; STOCK_BOARD_U
 /** Take the board lock for the processor of vCPU `v`.
  * @return NULL: held. Else it is not held: the reason of the stop the board
  *         has already taken, or "BOARD LOCK TIMEOUT". */
-static const char *stock_board_take(StockBoard *board, const StockVcpu *v)
+static const char *stock_board_take(StockBoard *board, StockVcpu *v)
 {
     uint32_t holder;
     const StockBoardLockResult r=stock_board_lock_acquire(&board->lock,v->index,STOCK_BOARD_TAKE_TICKS,
                                                           stock_board_lock_clock,stock_board_stopped,board,&holder);
     if (r==StockBoardLockHeld) return NULL;
+#if HV_STOCK_SMP >= 2
+    if (r!=StockBoardLockStopped) v->lock_holder=(uint64_t)holder+1u;
+#endif
     return r==StockBoardLockStopped ? board->stop.reason : "BOARD LOCK TIMEOUT";
 }
+
+#if HV_STOCK_SMP >= 2
+/** Post `bits` to vCPU k and kick its processor (stock_kick.h). After its
+ * first blocked send a processor sends no further kick, since each would wait
+ * out the bound again; the bits are posted all the same.
+ * @param from  record of the calling processor.
+ * @return NULL, or "IPI PENDING": this processor cannot send. */
+static const char *stock_board_kick(StockBoard *board, StockCpu *from, uint32_t k, uint64_t bits)
+{
+    StockBoardSmp *smp=board->smp;
+    if (from->kick_blocked) { (void)stock_vcpu_post(&smp->vcpu[k]->words,bits); return "IPI PENDING"; }
+    if (stock_kick(&smp->vcpu[k]->words,&smp->cpu[k]->kick,bits,&smp->ops,&smp->ipi[k])!=StockKickBlocked) return NULL;
+    from->kick_blocked=1;
+    return "IPI PENDING";
+}
+
+/** Bound of each wait of the stop, 100 ns ticks: 1 s. */
+#define STOCK_BOARD_PARK_TICKS UINT64_C(10000000)
+
+typedef struct { const StockBoardSmp *smp; uint32_t self; } StockBoardOthers;
+static int stock_board_others_parked(void *arg)
+{
+    const StockBoardOthers *o=arg;
+    for (uint32_t k=0;k<o->smp->count;++k)
+        if (k!=o->self && o->smp->vcpu[k]->words.state!=StockVcpuParked) return 0;
+    return 1;
+}
+static int stock_board_line_taken(void *arg) { return ((const StockBoard *)arg)->stop.line!=0; }
+
+/* Which processor the stopping one waited for without getting the lock. */
+static void stock_board_print_holder(const StockBoard *board)
+{
+    const StockBoardSmp *smp=board->smp;
+    const uint64_t holder=smp->vcpu[board->stop.vcpu]->lock_holder;
+    if (!holder) return;
+    stock_uart("HV:SMP:STOP:LOCK HOLDER:CPU=");
+    stock_uart_hex(holder-1u<smp->count ? smp->slot_of[holder-1u] : STOCK_BOARD_LOCK_NOBODY);
+    stock_uart("\r\n");
+}
+
+/** The end of the run of one processor of a board with several vCPUs, after
+ * the stop is claimed and the lock given up. The stopping processor posts STOP
+ * to every other vCPU and kicks it. Returns on the first processor only, whose
+ * caller prints the one stop line: it waits for the others to park and names
+ * the silent ones with their fail-stop marks. Every other processor parks here
+ * for good, with GIF = 0. If the first processor does not take the stop within
+ * the bound, the stopping one prints the stop line itself, and the first one
+ * parks when it gets here.
+ * @param stopper  this processor's claim recorded the stop. */
+static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v, int stopper)
+{
+    StockBoardSmp *smp=board->smp;
+    /* Before any kick and before the first processor's STGI: from here on an
+     * NMI outside the windows is a late kick and is dropped (stock_kick.h). */
+    (void)_InterlockedExchange(&StockNmiBoardStop,1);
+    if (!v->index && !stock_board_stop_take_line(&board->stop)) StockApPark(); /* the line is out already */
+    if (stopper)
+        for (uint32_t k=0;k<smp->count;++k)
+            if (k!=v->index) (void)stock_board_kick(board,cpu,k,STOCK_REQ_STOP);
+    if (v->index) {
+        if (stopper &&
+            stock_smp_wait_until(stock_board_lock_clock,board,STOCK_BOARD_PARK_TICKS,stock_board_line_taken,board)!=StockSmpWaitMet &&
+            stock_board_stop_take_line(&board->stop)) {
+            stock_board_print_holder(board);
+            stock_uart("HV:SMP:STOP:CPU=0:NO ANSWER\r\n");
+            stock_uart("HV:STOCK:STOP:"); stock_uart(board->stop.reason); stock_uart("\r\n");
+        }
+        stock_vcpu_set_state(&v->words,StockVcpuParked);
+        StockApPark();
+    }
+    StockBoardOthers others={smp,v->index};
+    (void)stock_smp_wait_until(stock_board_lock_clock,board,STOCK_BOARD_PARK_TICKS,stock_board_others_parked,&others);
+    stock_board_print_holder(board);
+    int silent=0;
+    for (uint32_t k=1;k<smp->count;++k) {
+        if (smp->vcpu[k]->words.state==StockVcpuParked) continue;
+        stock_uart(silent++ ? "," : "HV:SMP:STOP:SILENT=");
+        stock_uart_hex(smp->slot_of[k]);
+        stock_uart(":MARK="); stock_uart_hex(stock_smp_mark(smp->slot_of[k]));
+    }
+    if (silent) stock_uart("\r\n");
+}
+
+/** The vCPU whose run record the rows after the loop describe: the one whose
+ * processor took the stop. */
+static StockVcpu *stock_board_stopped_vcpu(const StockBoard *board, StockVcpu *v)
+{
+    return board->smp ? board->smp->vcpu[board->stop.vcpu] : v;
+}
+#endif
 
 /* The passes themselves; defined below stock_run_vcpu(). */
 static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu *v, int *held);
@@ -829,8 +922,12 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         board->router.vcpu[v->index].apic!=&v->apic ? "VCPU NOT READY" : stock_board_take(board,v);
     if (!reason) { held=1; reason=stock_vcpu_passes(board,cpu,v,&held); }
     /* An earlier stop keeps its name: a loser never reports its own. */
-    if (!stock_board_stop_claim(&board->stop,reason,v->index)) reason=board->stop.reason;
+    const int stopper=stock_board_stop_claim(&board->stop,reason,v->index);
+    if (!stopper) reason=board->stop.reason;
     if (held) STOCK_BOARD_UNLOCK(board);
+#if HV_STOCK_SMP >= 2
+    if (board->smp) stock_board_stop_end(board,cpu,v,stopper);
+#endif
     return reason;
 }
 
@@ -1124,6 +1221,9 @@ static const char *run_standalone_l2(void *reservation)
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
     STOCK_XPROF_STOP(&v->xprof); /* serial HV:XPROF table of the whole run */
+#if HV_STOCK_SMP >= 2
+    v=stock_board_stopped_vcpu(board,v);
+#endif
     HV_LOG_NPT( if (stock_lazy_shadow_restarts) { /* all of them; HV:NPT:INTSHADOW lines exist for the first few only */
         stock_uart("HV:NPT:INTSHADOW:TOTAL="); stock_uart_hex(stock_lazy_shadow_restarts); stock_uart("\r\n");
     } );

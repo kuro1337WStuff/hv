@@ -155,6 +155,8 @@ typedef struct {
     /** Timer deadline in board ns this vCPU published while it waits; 0 = none
      * (stock_vcpu_wait.h). Cold: 0. */
     UINT64 deadline_ns;
+    uint64_t lock_holder;   /**< 0, or 1 + the vCPU that held the board lock when this
+                             * one gave up waiting for it (STOCK_BOARD_LOCK_NOBODY when unknown). */
 #endif
 #if HV_WITH_EXIT_PROFILE
     /** Exit-cost timeline of this vCPU (stock_exit_profile.h). Cold: all

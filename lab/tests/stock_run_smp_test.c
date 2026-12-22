@@ -32,6 +32,7 @@ static StockBoard board;
 static StockBoardSmp smp;
 static StockCpu cpu[2];
 static StockVcpu vcpu[2];
+static StockSmpCpu records[2]; /* the stop reads a silent processor's mark here */
 
 static int bindable(void *ctx, uint32_t slot) { (void)ctx; (void)slot; return 1; }
 static uint64_t clock_of(void *ctx) { (void)ctx; return stock_clock_read(); }
@@ -62,6 +63,7 @@ static int setup(unsigned vcpus)
     harness_on_entry=0; harness_on_ramfb=0; harness_on_clock=0; harness_nmi_pending=0; harness_serial[0]=0;
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp);
+    stock_smp.cpu=records; stock_smp.cpus=2; StockNmiBoardStop=0;
     if (stock_board_join_number(&smp,vcpus,bindable,0)) return 0;
     stock_cpu_bind_first(&cpu[0],arena,HarnessXstateBytes,harness_xcr0);
     stock_cpu_bind_first(&cpu[1],arena,HarnessXstateBytes,harness_xcr0);
