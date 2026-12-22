@@ -24,6 +24,13 @@
  * pages and the processor's two, every time; and of the board record only
  * the latest clock sample changes.
  *
+ * A second run of A ends in a refused REP OUTSB and leaves the rest:
+ *
+ *   execute fault, twice         lazy: the leaf words; last_ep, rep (HV:REPEXE)
+ *   write fault between them     lazy: the page made writable
+ *   MMIO read of the xAPIC       mmio: stage, guest-virtual and guest-physical address
+ *   REP OUTSB on port 511h       port: refusal name; port.fw_cfg: stage, address, EXITINFO1
+ *
  * A state object that is taken out of the record and made a file-scope
  * object again fails here: the value is then missing in A (MSR bank, retry
  * record), or the gate refuses A's own entry (dropped intercept).
@@ -112,6 +119,36 @@ static int cold_b(void)
     return !stock_policy_vectors(HarnessVector5,b.policy);
 }
 
+/* ---- the second run ---- */
+#define EXEC_GPA 0x600000ull         /* a DRAM page the lazy execute owner takes */
+#define APIC_VERSION_VA 0xfee00030ull
+#define OUTSB_SOURCE 0x5000ull
+#define OUTSB_INFO1 0x05110e1cull    /* REP OUTSB DS:RSI, port 511h, 64-bit addressing */
+/* The lazy owner's leaf back to writable and not executable, so that the same
+ * page is admitted a second time. */
+static void exec_fault_again(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    const UINT64 ti=stock_dxe_window_find(EXEC_GPA&~0x1fffffull);
+    if (ti) w01_table(vmcb,ti)[(EXEC_GPA>>12)&511]=(stock_ram.backing_pa+EXEC_GPA)|W01_NX|7ull;
+}
+static void mmio_read(UINT8 *vmcb, UINT64 *frame)
+{
+    FIELD(UINT64,Cr3)=0x1000;
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=0x8b; FIELD(UINT8,0xd2)=0x03; /* MOV EAX,[RBX] */
+    set(vmcb,frame,3,APIC_VERSION_VA);
+}
+static void outsb(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,1,1); set(vmcb,frame,2,0x511); set(vmcb,frame,6,OUTSB_SOURCE); }
+
+enum { ExitExec, ExitWrite, ExitExecAgain, ExitMmio, ExitOutsb, SecondExits };
+static const HarnessExit second[SecondExits]={
+    [ExitExec]={0x400,(1ull<<32)|0x15,EXEC_GPA,0,0},
+    [ExitWrite]={0x400,(1ull<<32)|0x7,EXEC_GPA,0,0},
+    [ExitExecAgain]={0x400,(1ull<<32)|0x15,EXEC_GPA,0,exec_fault_again},
+    [ExitMmio]={0x400,(1ull<<32)|0x4,APIC_VERSION_VA,0,mmio_read},
+    [ExitOutsb]={0x7b,OUTSB_INFO1,RIP0+20,2,outsb}, /* EXITINFO2: the RIP behind it */
+};
+
 int main(void)
 {
     for (unsigned n=0;n<32 && !exception_vector;++n)
@@ -184,7 +221,32 @@ int main(void)
     CHECK(!memcmp(&board,&board_before,sizeof board));
     CHECK(stock_wire_stats.exits==exits_before+Exits+1); /* the board's exit total, outside the record */
     CHECK(harness_ramfb_ports==&board.ports);
-    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; vCPU B, its VMCB and frame unchanged; board: clock sample only)\n",
+    /* ---- the second run: guest tables at 1000h..3FFFh map 0..2 MiB and the
+     * 1 GiB that holds the xAPIC, both identity. ---- */
+    { UINT8 *low=harness_ram(0x1000,0x5000);
+      CHECK(low && harness_ram(EXEC_GPA,0x200000));
+      UINT64 *pml4=(UINT64 *)low, *pdpt=(UINT64 *)(low+0x1000), *pd=(UINT64 *)(low+0x2000);
+      pml4[0]=0x2000|3; pdpt[0]=0x3000|3; pdpt[3]=0xc0000000ull|0x83; pd[0]=0x83; }
+    harness_on_entry=0;
+    board_before=board;
+    stop=harness_run(&board,&cpu,&a,second,SecondExits);
+    CHECK(stop && !strcmp(stop,"IOIO REFUSED") && harness_entries==SecondExits);
+    CHECK(a.last_ep==EXEC_GPA && a.rep==1);
+    CHECK(strstr(harness_serial,"HV:REPEXE:P=0000000000600000:H=0000000000000003:"));
+    CHECK(strstr(harness_serial,":LW=0000000000600000\r\n"));
+    CHECK(a.lazy.write_last_page==EXEC_GPA && !a.lazy.stage && a.lazy.dbg_ti && a.lazy.dbg_pde);
+    CHECK(a.lazy.dbg_cur==((stock_ram.backing_pa+EXEC_GPA)|W01_NX|7ull) && a.lazy.dbg_new==((stock_ram.backing_pa+EXEC_GPA)|5ull));
+    CHECK(a.mmio.stage==3 && a.mmio.va==APIC_VERSION_VA && a.mmio.wgpa==APIC_VERSION_VA);
+    CHECK(a.port.refusal && !strcmp(a.port.refusal,"IOIO FW_CFG STREAM"));
+    CHECK(a.port.fw_cfg.stage==5 && a.port.fw_cfg.gpa==OUTSB_SOURCE && a.port.fw_cfg.expected==OUTSB_INFO1);
+    CHECK(strstr(harness_serial,":ST=0000000000000005:") && strstr(harness_serial,":E=0000000005110E1C:") &&
+          strstr(harness_serial,":WHY=IOIO FW_CFG STREAM\r\n"));
+    CHECK(!memcmp(&b,&b_before,sizeof b));
+    CHECK(!memcmp(arena_b,arena_b_before,sizeof arena_b));
+    board_before.last_clock=board.last_clock;
+    CHECK(!memcmp(&board,&board_before,sizeof board));
+
+    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only)\n",
            (unsigned)Exits,exception_vector);
     return 0;
 }

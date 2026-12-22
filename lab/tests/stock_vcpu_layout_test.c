@@ -121,6 +121,14 @@ static int check(UINT8 *arena)
           CHECK(p[i]<(UINTN)arena+BaseIopm*page || p[i]>=(UINTN)arena+(BaseMsrpm+2)*page);
           for (unsigned j=i+1;j<6;++j) CHECK(p[i]!=p[j]);
       } }
+
+    /* what the exit owners and the profile record is storage of this record */
+#define INSIDE(m) CHECK((UINTN)&v.m>=(UINTN)&v && (UINTN)&v.m+sizeof v.m<=(UINTN)&v+sizeof v)
+    INSIDE(last_ep); INSIDE(rep); INSIDE(mmio); INSIDE(port); INSIDE(lazy);
+#if HV_WITH_EXIT_PROFILE
+    INSIDE(xprof);
+#endif
+#undef INSIDE
     return 0;
 }
 

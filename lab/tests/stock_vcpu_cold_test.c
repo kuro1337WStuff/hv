@@ -18,6 +18,13 @@
  *   stock_msr_bank (static)                all zero, the TSC bias slot included
  *   stock_inject_vec (static)              FFFFFFFFh
  *   stock_npf_retry (static)               all zero
+ *   last_ep, rep (stock_page_exit)         0
+ *   stock_mmio_stage, _va, _wgpa           0
+ *   stock_port_refusal                     null
+ *   stock_fw_cfg_refuse_stage, _last_gpa,
+ *   _expected                              0
+ *   stock_lazy_* (six words)               0
+ *   stock_exit_profile, per-vCPU part      all zero
  *   board.apic (STOCK_XAPIC_COLD)          svr FFh, lvt 10000h, dfr FFFFFFFFh, rest zero
  *   events (stock_event_init)              features, rest zero
  *   policy (stock_policy_vectors)          the five policy rows and vector 5
@@ -84,6 +91,13 @@ int main(void)
     CHECK(zero(&vcpu.npf_retry,sizeof vcpu.npf_retry) && !vcpu.npf_retry.pending);
     CHECK(zero(&vcpu.run,sizeof vcpu.run));
     CHECK(vcpu.inject_vec==0xffffffffu);
+    CHECK(vcpu.last_ep==0 && vcpu.rep==0);
+    CHECK(zero(&vcpu.mmio,sizeof vcpu.mmio));
+    CHECK(zero(&vcpu.port,sizeof vcpu.port) && !vcpu.port.refusal);
+    CHECK(zero(&vcpu.lazy,sizeof vcpu.lazy));
+#if HV_WITH_EXIT_PROFILE
+    CHECK(zero(&vcpu.xprof,sizeof vcpu.xprof));
+#endif
     { static const StockXapic base_cold=STOCK_XAPIC_COLD; /* the initialiser the base revision used, unchanged file */
       CHECK(!memcmp(&vcpu.apic,&base_cold,sizeof base_cold)); }
 
@@ -125,12 +139,19 @@ int main(void)
     /* nothing else of the vCPU moved between the constructor and the first entry */
     CHECK(at_entry.vmcb==arena && at_entry.inject_vec==0xffffffffu && zero(&at_entry.msr,sizeof at_entry.msr) &&
           zero(&at_entry.npf_retry,sizeof at_entry.npf_retry) && zero(&at_entry.run,sizeof at_entry.run));
+    CHECK(!at_entry.last_ep && !at_entry.rep && zero(&at_entry.mmio,sizeof at_entry.mmio) &&
+          zero(&at_entry.port,sizeof at_entry.port) && zero(&at_entry.lazy,sizeof at_entry.lazy));
+#if HV_WITH_EXIT_PROFILE
+    /* the hook before the first entry has started the timeline; no exit is counted yet */
+    CHECK(zero(&at_entry.xprof.live,sizeof at_entry.xprof.live) && zero(&at_entry.xprof.base,sizeof at_entry.xprof.base) &&
+          at_entry.xprof.started && at_entry.xprof.ref_now==&board.last_clock);
+#endif
     /* nor of the board: the loop constructs nothing of it */
     CHECK(!memcmp(&board_at_entry.ports,&board.ports,sizeof board.ports) && board_at_entry.rtc_next_ns==0 &&
           board_at_entry.start_clock==clock_before+7 && board_at_entry.last_clock==clock_before+7);
     /* the four pointers the entry stub received */
     CHECK(harness_seen.vmcb_pa==(UINTN)arena && harness_seen.frame==(UINT64 *)(arena+6*4096) &&
           harness_seen.ext_host_pa==(UINTN)arena+4*4096 && (UINT8 *)harness_seen.banks==w01_page(arena,StockHostX));
-    puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, dropped intercept, retry record, local APIC, event state, intercept vectors, run record, devices, RTC edge, marker log, clock epoch: the cold bytes of the base revision, on storage that held A5h)");
+    puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, dropped intercept, retry record, local APIC, event state, intercept vectors, run record, repeat detector, MMIO, port, fw_cfg and lazy-owner records, profile timeline, devices, RTC edge, marker log, clock epoch: the cold bytes of the base revision, on storage that held A5h)");
     return 0;
 }
