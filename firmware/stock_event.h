@@ -7,7 +7,9 @@
  * This file is the only writer of EVENTINJ (VMCB 0A8h), of the virtual
  * interrupt bits of VMCB 060h, of the VINTR (bit 4) and IRET (bit 20)
  * intercept bits of VMCB 00Ch and of the CR8-write intercept (bit 24) of
- * VMCB 000h. All state belongs to one stopped vCPU; call only between
+ * VMCB 000h. An INIT of the vCPU (stock_vcpu_start.h) is the one other
+ * writer of EVENTINJ and VMCB 060h, and resets this state with them.
+ * All state belongs to one stopped vCPU; call only between
  * #VMEXIT and the next VMRUN. `vmcb` is the host-virtual address of the
  * L1-owned VMCB page, never a guest address. No function here retires an
  * instruction, touches the host APIC or sleeps.
@@ -601,7 +603,11 @@ static inline int stock_event_soft_interrupt(StockEvents *e, uint8_t *vmcb, unsi
  * that injects. An event or an NMI that waits now waits behind it as behind
  * any injected event; windows, the offer and V_TPR are decided again from
  * the current state. Without anything new in between, the call changes
- * nothing.
+ * nothing. Not every new arrival is signalled: with vNMI an NMI behind the
+ * kept event reaches V_NMI only at the entry after the next exit, and a
+ * vector requested while another is armed in V_IRQ gets no window of its own
+ * and waits for the next exit. Both are delays, not losses; a sender that
+ * needs a bound has to make this processor exit.
  * Also records whether this entry intercepts #DB (VMCB 008h bit 1), which
  * the caller must have settled by now; stock_event_exited() needs it to
  * recognise the #DB of an INT1.
