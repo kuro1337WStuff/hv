@@ -38,7 +38,9 @@ runs here. A small model stands in for the stock board:
 - RSM, RDPRU, MONITORX and MWAITX as a #UD through vector 6 at the
   instruction, which is what the board injects, and CPUID as the board
   answers a leaf outside its policy: zero in all four registers. No other
-  CPUID leaf is modelled.
+  CPUID leaf is modelled here; see the next item;
+- CPUID leaves 1 and 80000001h: EDX from the board's leaf table, the other
+  registers zero.
 
 It checks the guest's logic: its serial lines, that every case of part 2 and
 the second INT1 really start their delivery on a page they may not write and
@@ -55,7 +57,8 @@ sub-class across a MOV to CR8, shows a masked vector in service, takes it
 while it is masked, or takes it late, twice or never once CR8 is lowered,
 and when the model drops the #UD of an instruction the CPU does not offer,
 delivers it twice or with the address after the instruction, or leaves a
-CPUID register or an upper half unwritten.
+CPUID register or an upper half unwritten, or omits a shared flag from the
+extended EDX.
 It cannot show what a processor or an outer hypervisor reports in
 EXITINTINFO, which RIP it saves, what DR6 holds, whether a MOV CR8 exits or
 when a virtual interrupt is taken; that is what the fixture image is booted
@@ -88,6 +91,8 @@ MOV_RAX_CR8 = b'\x44\x0f\x20\xc0'
 TIMER_READS = 3               # IRR reads after which a started one-shot has expired
 ABSENT = {'rsm': b'\x0f\xaa', 'rdpru': b'\x0f\x01\xfd', 'monitorx': b'\x0f\x01\xfa', 'mwaitx': b'\x0f\x01\xfb'}
 LEAF_OUTSIDE = 0x20000000     # event_guest.asm EF_LEAF_OUTSIDE
+LEAF_EDX = {1: 0x0789F3FD, 0x80000001: 0x2191FBFD}  # stock_exit_cpuid.h
+SHARED_EDX_ADDED = (2, 3, 4, 7, 12, 13, 14, 16, 23)  # flags of leaf 1 the extended word repeats
 CPUID_REGS = {'eax': x.UC_X86_REG_RAX, 'ebx': x.UC_X86_REG_RBX, 'ecx': x.UC_X86_REG_RCX, 'edx': x.UC_X86_REG_RDX}
 STATE = ('cr0', 'cr3', 'cr4', 'efer', 'rip', 'rsp', 'rflags', 'gdt_base', 'idt_base',
          'gdt_limit', 'idt_limit', 'rbx', 'rcx', 'rsi', 'rdi', 'tr_base', 'tr_limit')
@@ -125,7 +130,8 @@ class Board:
     (retired without the #UD), 'ud-twice:<name>' (delivered again when the
     handler returns), 'ud-past:<name>' (the frame holds the address after
     the instruction). CPUID: 'cpuid-keeps:<register>' (the register is not
-    written), 'cpuid-low' (only the low halves are cleared)."""
+    written), 'cpuid-low' (only the low halves are cleared), 'ext-edx-lacks:<bit>'
+    (leaf 80000001h answers EDX without that bit)."""
 
     def __init__(self, image, mode=1, faults=()):
         data = Path(image).read_bytes()
@@ -432,6 +438,16 @@ class Board:
             return True
         if code[:2] == b'\x0f\xa2':                 # CPUID
             leaf = self.reg(x.UC_X86_REG_RAX) & 0xFFFFFFFF
+            if leaf in LEAF_EDX:
+                edx = LEAF_EDX[leaf]
+                for bit in SHARED_EDX_ADDED:
+                    if leaf == 0x80000001 and 'ext-edx-lacks:%d' % bit in self.faults:
+                        edx &= ~(1 << bit)
+                for register in CPUID_REGS.values():
+                    self.reg(register, 0)
+                self.reg(x.UC_X86_REG_RDX, edx)
+                self.reg(x.UC_X86_REG_RIP, rip + 2)
+                return True
             if leaf != LEAF_OUTSIDE:
                 raise Stop('CPUID leaf %x' % leaf)
             for name, register in CPUID_REGS.items():
@@ -575,6 +591,7 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MONITORX',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MWAITX',
             'EVENT:FIXTURE:CPUID:OK:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (0, 0, 0, 0),
+            'EVENT:FIXTURE:EDX:OK:EDX1=000000000789F3FD:EDX81=000000002191FBFD',
             'EVENT:FIXTURE:PASS', ''])
         for name, insn in ABSENT.items():
             self.assertEqual(bytes(b.m.mem_read(absent[name.upper()], len(insn))), insn)
@@ -974,6 +991,11 @@ class EventFixtureReplay(unittest.TestCase):
         _, line = self.absent_run('cpuid-low', 'CPUID')
         self.assertEqual(line, 'EVENT:FIXTURE:CPUID:FAIL:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
             0, *[0xFFFFFFFF00000000] * 3))
+
+    def test_shared_flag_missing_from_the_extended_word_fails(self):
+        for bit in SHARED_EDX_ADDED:
+            _, line = self.absent_run('ext-edx-lacks:%d' % bit, 'EDX')
+            self.assertEqual(line, 'EVENT:FIXTURE:EDX:FAIL:EDX1=000000000789F3FD:EDX81=%016X' % (0x2191FBFD & ~(1 << bit)))
 
     def test_changed_apic_base_fails_part_one(self):
         b = self.run_board(faults=['msr-changes'])

@@ -29,7 +29,9 @@ _Static_assert((STOCK_APIC_BASE|0x900u)==UINT64_C(0xfee00900),"APIC_BASE contrac
  * TSC_AUX and there is no RDPID intercept: require the actual dedicated
  * BSP's auxiliary value to equal the board's ID. Refuse when we cannot
  * check it. The guest's TSC and TSC_AUX MSRs are software values (MSR
- * contract); RDTSCP is not in the virtual CPU and injects #UD. */
+ * contract); RDTSCP is not in the virtual CPU and injects #UD.
+ * Every flag of STOCK_CPU_BASIC_EDX and STOCK_CPU_EXT_EDX is required of
+ * the host, so the guest is told of nothing the processor under it lacks. */
 #ifdef _MSC_VER
 static inline int stock_cpu_host_ready(UINT32 *vector5)
 {
