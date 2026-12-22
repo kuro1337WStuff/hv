@@ -8,10 +8,12 @@
  *  - StockBoard: what the one emulated board owns, shared by its vCPUs;
  *  - StockCpu: what one physical processor of the machine owns while it
  *    runs a guest.
- * One processor runs one vCPU of one board, exactly as before: nothing here
- * adds a processor, a lock or a second vCPU, and every address a record
- * holds is the address the run loop derived from the arena base before.
- * lab/tests/stock_vcpu_layout_test.c compares the two for arbitrary bases.
+ * One processor runs one vCPU for the life of the board. The board has one
+ * vCPU, or with HV_STOCK_SMP = 2 one for each processor that can run one
+ * (stock_board_join.h). Every address in the records of vCPU 0 and of the
+ * first processor is the address the run loop derived from the arena base
+ * before there were records; lab/tests/stock_vcpu_layout_test.c compares the
+ * two for arbitrary bases.
  *
  * Include after the fixed VMCB and the stock memory layout (fixed_vmcb.h,
  * w01_memory.h), like stock_switch.h. */
@@ -59,8 +61,11 @@ typedef struct {
 /** What one processor of the guest (vCPU) owns.
  *
  * Ownership: the physical processor that runs this vCPU. That processor is
- * the only writer of every member and of the pages the pointers name; the
- * guest reaches none of it except through VMRUN and the entry stub.
+ * the only writer of the pages the pointers name and of every member, with two
+ * exceptions on a board with several vCPUs: any processor sets bits of
+ * `words.request` (stock_vcpu_words.h), and the holder of the board lock
+ * latches an NMI message in `apic` (stock_smp_ipi.h). The guest reaches none
+ * of it except through VMRUN and the entry stub.
  * Filled before the first entry by stock_vcpu_cold_first() (vCPU 0) or
  * stock_vcpu_cold_waiting() (the others, stock_vcpu_start.h). An INIT the
  * guest sends resets the members stock_vcpu_apply_init() names.
@@ -202,11 +207,11 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, StockArena *arena)
 /** What the one emulated Q35 board owns: state every vCPU of the board
  * shares.
  *
- * Ownership: the board. Today the board has one vCPU and the processor
- * that runs it is the only reader and writer. Given its cold state once by
- * stock_board_cold() (stock_uefi.h) before the first entry. Everything but
- * `lock` and `stop` is read and written by the holder of `lock` once the run
- * loop has started.
+ * Ownership: the board. Given its cold state once by stock_board_cold()
+ * (stock_uefi.h) on the first processor, before the first entry. From the
+ * start of the run loop to the board's stop, every member that still changes
+ * is read and written by the holder of `lock` only, except `lock` and `stop`
+ * themselves.
  *
  * The vCPU count is `ports.vcpus` (stock_pei_ports.h), cold 1; the board
  * keeps no second copy.
@@ -268,10 +273,13 @@ _Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),"the boar
 /** What one physical processor owns while it runs a guest: the pages its
  * own host state is saved in, and the extended-state facts admitted for it.
  *
- * Ownership: the processor the record describes. It is filled once, by
- * stock_cpu_bind_first() on that processor before its first VMRUN, and is
- * read-only afterwards except for `clock`; no other processor reads or writes
- * it. The pages are in the L1 reservation and never reachable from the guest.
+ * Ownership: the processor the record describes. The first processor fills
+ * every record once, its own with stock_cpu_bind_first() and the others' with
+ * stock_smp_bind_cpu() (stock_smp.h), before the described processor's first
+ * VMRUN. Afterwards that processor writes `clock` and, with several vCPUs,
+ * `kick_blocked`; `kick` is written by it and by every processor that sends it
+ * a kick (stock_kick.h); nothing else changes. The pages are never reachable
+ * from the guest.
  *
  * Invariants: the four pages are distinct, 4 KiB aligned and private to
  * this processor; `banks` is two consecutive pages (StockXstatePair). */
@@ -316,9 +324,9 @@ typedef struct {
 #endif
 } StockCpu;
 
-/** Bind the record of the first processor (the one that runs the board
- * today) to the pages it has always used: HostSave, W01HostGdt, W01ExtHost
- * and the StockHostX/StockGuestX pair of the control arena.
+/** Bind the record of the first processor (the one that runs vCPU 0) to the
+ * pages it has always used: HostSave, W01HostGdt, W01ExtHost and the
+ * StockHostX/StockGuestX pair of the control arena.
  * @param cpu          record to fill; every member is written.
  * @param arena        base of the control arena (the L1 reservation).
  * @param xstate_bytes successful result of stock_xstate_cpu_bytes() on this

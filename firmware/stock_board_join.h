@@ -11,8 +11,9 @@
  * Order of use, on the first processor before any other leaves bring-up:
  * stock_board_join_number(), then for every k the vCPU's cold call and
  * stock_board_join_vcpu(), then stock_board_cold() with `record` and the
- * count, then stock_vcpu_ready() for every k. Afterwards the pointers here do
- * not change.
+ * count, then stock_vcpu_ready() for every k, then stock_board_share(), which
+ * puts this record into StockBoard.smp. It comes after stock_board_cold(),
+ * which clears the board. Afterwards the pointers here do not change.
  *
  * Include after stock_vcpu.h's requirements, like stock_vcpu.h. */
 #ifndef HV_STOCK_BOARD_JOIN_H

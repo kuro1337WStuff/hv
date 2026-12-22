@@ -216,12 +216,13 @@ static inline StockBoardLockResult stock_board_lock_poll(StockBoardLock *l, Stoc
  * drawn is taken without a clock reading: there is no hold to measure. The
  * stop flag is read after the served ticket there too, so a flag a holder
  * raised before its release is seen.
- * @param slot     caller's processor slot.
+ * @param slot     number that names the caller in another waiter's `holder`.
+ *                 The run loop passes the vCPU number, not the processor slot.
  * @param ticks    bound of one hold, in the units of `clock`.
  * @param clock    reference counter; read once per poll of a waiter.
  * @param stopped  the board's stop flag; read once per poll. Must not block.
- * @param holder   written on Timeout and Spun only: the slot that holds the
- *                 lock, or STOCK_BOARD_LOCK_NOBODY.
+ * @param holder   written on Timeout and Spun only: the `slot` of the caller
+ *                 that holds the lock, or STOCK_BOARD_LOCK_NOBODY.
  * @return Held, Stopped, Timeout or Spun; never Waiting. Only after Held may
  *   the caller touch the board and must it call stock_board_lock_release(). */
 static inline StockBoardLockResult stock_board_lock_acquire(StockBoardLock *l, uint32_t slot, uint64_t ticks,

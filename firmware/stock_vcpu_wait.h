@@ -87,7 +87,7 @@ typedef struct {
 
 /** What the waits of one board share. */
 typedef struct {
-    const StockVcpuWaitView *vcpu; /**< `count` views; vCPU k is run by processor k */
+    const StockVcpuWaitView *vcpu; /**< `count` views, indexed by the vCPU number */
     uint32_t count;                /**< 1 .. STOCK_SMP_IPI_MAX_VCPUS */
     uint32_t timekeeper;           /**< vCPU whose processor has the role, or STOCK_VCPU_WAIT_NOBODY */
 } StockVcpuWaitBoard;

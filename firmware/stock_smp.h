@@ -306,7 +306,7 @@ static void stock_smp_map_check(const UINT8 *map, UINTN bytes, UINTN stride, UIN
         loader_reservation_covered(map, bytes, stride, version, stock_smp.block, stock_smp.block_pages);
 }
 
-#if HV_DBG_BOOT /* the HV:SMP lines are boot receipts (hv_config.h) */
+#if HV_DBG_BOOT /* the HV:SMP lines of this file are boot receipts (hv_config.h) */
 static void stock_smp_kv(const char *key, UINT64 value) { stock_uart(key); stock_uart_hex(value); }
 #endif
 

@@ -70,13 +70,14 @@ typedef struct {
     void *ipi;             /**< argument of the kick operations from the calling processor to that one */
 } StockNptWorldVcpu;
 
-/** The board as one processor sees it. vCPU k is run by the processor in slot
- * k. The two words are the board's and are written only by the holder of the
- * board lock; all zero is their cold value. */
+/** The board as one processor sees it. The index is the vCPU number, not the
+ * slot of the processor that runs the vCPU. The two words are the board's and
+ * are written only by the holder of the board lock; all zero is their cold
+ * value. */
 typedef struct {
     const StockNptWorldVcpu *vcpu; /**< `count` entries */
     uint32_t count;                /**< vCPUs of the board, at least 1 */
-    volatile uint32_t *editor;     /**< slot + 1 of the processor that is changing the tables, 0: none */
+    volatile uint32_t *editor;     /**< number + 1 of the vCPU that is changing the tables, 0: none */
     StockSmpShoot *shoot;          /**< epoch of the tables */
 } StockNptWorld;
 
@@ -129,7 +130,7 @@ static inline int stock_npt_world_quiet(void *arg)
  * The wait ends after STOCK_NPT_WORLD_ANSWER_TICKS, or after the poll bound
  * of stock_smp_wait.h when the clock stands still. A blocked message is the
  * sender's own ICR: nothing more is sent and nothing is waited for.
- * @param self  slot of the calling processor, below `count`.
+ * @param self  number of the calling processor's vCPU, below `count`.
  * @return stop NULL, or "IPI PENDING" or "PROCESSOR NO ANSWER". After a stop
  *   the editor stays recorded and the tables must not be changed. */
 static inline StockNptWorldResult stock_npt_world_stop(const StockNptWorld *w, uint32_t self,

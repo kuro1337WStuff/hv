@@ -1001,13 +1001,22 @@ static void stock_board_print_run(const StockBoard *board)
  * stopping one may be unable to send. A processor that stops before its first
  * wait reports its arrival here, so that a first processor still waiting for
  * it (stock_smp_join_wait) goes on and finds the stop.
- * Returns on the first processor only, whose
- * caller prints the one stop line: it waits for the others to park, names
- * the silent ones with their fail-stop marks and, with HV_DBG_BOOT, prints the
- * run's counters (stock_board_print_run). Every other processor parks here
- * for good, with GIF = 0. If the first processor does not take the stop within
- * the bound, the stopping one prints the stop line itself, and the first one
- * parks when it gets here.
+ *
+ * Returns on the first processor only, whose caller prints the one stop line:
+ * it waits for the others to park, names the silent ones with their fail-stop
+ * marks and, with HV_DBG_BOOT, prints the run's counters
+ * (stock_board_print_run). Every other processor parks here for good, with
+ * GIF = 0. If the first processor does not take the stop within the bound, the
+ * stopping one prints the stop line itself, and the first one parks when it
+ * gets here; nobody waits for that, and its run state stays "host".
+ *
+ * What the line of the silent ones means:
+ *   HV:SMP:STOP:SILENT=<slot>:MARK=<mark>[,<slot>:MARK=<mark>]
+ * SILENT: that processor had not parked within the bound. It need not be dead:
+ * when the stop came from a processor without the lock, the holder first ends
+ * its exit, with its disk commands, and may still print meanwhile, so a line
+ * can come late or be cut. It enters no guest afterwards. MARK=0: it recorded
+ * no fail-stop (stock_smp_mark).
  * @param stopper  this processor's claim recorded the stop. */
 static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v, int stopper)
 {
@@ -1229,11 +1238,21 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  * guest that never exits needs the independent attended capture/stop
  * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
  * interrupts disabled, may call. Returns a non-null terminal reason (static
- * string); never restart an exhausted trial. No allocation and no blocking
- * wait other than the board lock (bounded per hold, stock_board_lock.h), the
- * halted-vCPU poll and the disk commands of a guest PxCI
- * write (outer_nvme.h: onvme_io_rw, bounded by the reference counter; a
- * counter that stands still is not detected).
+ * string); never restart an exhausted trial. On a board with several vCPUs
+ * only the first processor returns, and it parks instead when the stopping
+ * processor has printed the stop line already; every other processor parks for
+ * good (stock_board_stop_end). No allocation. The waits:
+ *   - the board lock, bounded per step of a hold (stock_board_lock.h);
+ *   - the disk commands of a guest PxCI write (outer_nvme.h: onvme_io_rw),
+ *     each bounded by the reference counter; a counter that stands still is
+ *     not detected;
+ *   - a halted vCPU, and one that waits for STARTUP: until it can run or the
+ *     board stops, with the lock given up and no bound of its own;
+ *   - with several vCPUs also, each with a bound of its own: the own ICR
+ *     before a kick (STOCK_KICK_IPI_TICKS), the other vCPUs leaving guest mode
+ *     (STOCK_NPT_WORLD_ANSWER_TICKS), the new timekeeper leaving its sleep
+ *     (STOCK_VCPU_WAIT_ANSWER_TICKS), and the two waits of the stop
+ *     (STOCK_BOARD_PARK_TICKS).
  * @param board the board the vCPU belongs to: control arena, devices,
  *              admitted constants, clock. stock_board_cold() has given it
  *              its cold state and started its clock; nothing of the board
@@ -1272,9 +1291,11 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
     return reason;
 }
 
-/** The passes of stock_run_vcpu(). Called and returns with the board lock
- * held, except that a lock that could not be taken again after a VMRUN clears
- * `*held` and returns that reason. Every other return is a terminal. */
+/** The passes of stock_run_vcpu(). Called with the board lock held, and
+ * `*held` is 1 then. Every return is a terminal. It returns with the lock held,
+ * except where the lock was given up and could not be taken again: after a
+ * VMRUN, after an entry given up before VMRUN, and in the wait of a vCPU that
+ * cannot run. `*held` is 0 then. */
 static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu *v, int *held)
 {
     UINT8 *vmcb=v->vmcb;
@@ -1667,9 +1688,9 @@ static const char *stock_board_join(StockBoard *board, StockCpu *cpu, StockVcpu 
 /** The run loop of a released processor (contract: stock_smp.h). A board that
  * was not built has no tables and parks it; one that is stopped already parks
  * it through stock_board_stop_end(), with its arrival and its parked mark. A
- * processor whose local APIC is not reached as
- * the first one's is the stop "APIC MODE ROW": the kick messages of the tables
- * have the wrong form for it, so it sends none, its own stop's included. */
+ * processor whose local APIC is not reached as the first one's is the stop
+ * "APIC MODE ROW": the kick messages of the tables have the wrong form for it,
+ * so it sends none, its own stop's included. */
 __declspec(noreturn) void StockSmpRunAp(UINTN slot)
 {
     StockBoard *board=&stock_board;
