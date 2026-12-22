@@ -165,6 +165,45 @@ static int given_up(void)
     return 0;
 }
 
+/* The delays that the contract of stock_event_enter() names while a vector is
+ * armed in V_IRQ: what waits gets no window, and is delivered at a later
+ * entry. */
+static int delays(void)
+{
+    const uint64_t gp=UINT64_C(0x0000001880000b0d), nmi=UINT64_C(0x80000202);
+
+    /* A second vector behind the armed one. The guest has IF = 0, so an exit
+     * finds the armed one not taken: still no window for the second. */
+    cold(StockEvtCpuNrips); request(0x51);
+    CHECK(!run() && ev.armed && in_service(0x51));
+    STOCK_EVT(uint64_t,StockEvtRflags)=2; request(0x91);
+    for (unsigned n=0;n<2;++n) {
+        exit_with(0,0x1000,0); CHECK(!left());
+        CHECK(!run() && ev.armed && !ev.window && (ctl()>>32)==0x51 && icpt()==FIXED3);
+        CHECK(requested(0x91) && !in_service(0x91));
+    }
+    /* The armed one is taken; the entry after the next exit arms the second. */
+    STOCK_EVT(uint64_t,StockEvtRflags)=0x202; CHECK(cpu_takes()==0x51);
+    exit_with(0,0x1100,0); CHECK(!left() && !run() && ev.armed && (ctl()>>32)==0x91 && in_service(0x91));
+
+    /* Without vNMI: an NMI that a shadow holds back while a vector is armed. */
+    cold(StockEvtCpuNrips); request(0x51); CHECK(!run() && ev.armed);
+    STOCK_EVT(uint32_t,StockEvtShadow)=1; exit_with(0,0x1000,0); CHECK(!left());
+    stock_event_raise_nmi(&ev);
+    CHECK(!run() && ev.armed && !ev.window && ev.nmi_pending && !inj() && icpt()==FIXED3 && (ctl()>>32)==0x51);
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; exit_with(0,0x1002,0); CHECK(!left());
+    CHECK(!run() && inj()==nmi && !ev.nmi_pending && ev.armed);
+
+    /* The same behind a queued event. */
+    cold(StockEvtCpuNrips); request(0x51); CHECK(!run() && ev.armed);
+    exit_with(0,0x1000,0); CHECK(!left());
+    ev.queued=gp; stock_event_raise_nmi(&ev);
+    CHECK(!run() && inj()==gp && ev.armed && !ev.window && ev.nmi_pending && icpt()==FIXED3 && (ctl()>>32)==0x51);
+    exit_with(0,0x1002,0); CHECK(!left());
+    CHECK(!run() && inj()==nmi && !ev.nmi_pending && ev.armed);
+    return 0;
+}
+
 int main(void)
 {
     uint64_t i=0x5a5a; const char *stop;
@@ -687,6 +726,7 @@ int main(void)
         CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && ev.queued==other[n]);
     }
     CHECK(!given_up());
+    CHECK(!delays());
     puts("stock event: EVENTINJ kinds and refusals, EXITINTINFO re-injection, entry given up, interrupted INT1, #DF combine, PPR, shadow, VINTR window, NMI blocking, vNMI gate; authored VMCB, no VMRUN: PASS");
     return 0;
 }

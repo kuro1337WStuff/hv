@@ -604,12 +604,16 @@ static inline int stock_event_soft_interrupt(StockEvents *e, uint8_t *vmcb, unsi
  * any injected event; windows, the offer and V_TPR are decided again from
  * the current state. Without anything new in between, the call changes
  * nothing. Not every new arrival is signalled. With vNMI an NMI behind the
- * kept event reaches V_NMI only at the entry after the next exit. A vector
- * requested while another is armed in V_IRQ gets no window of its own and
- * waits for the next exit. Without vNMI, an NMI that a kept or injected
- * event or a shadow holds back gets no window of rule 3 while a vector is
- * armed in V_IRQ, and waits for the next exit too. All three are delays, not
- * losses; a sender that needs a bound has to make this processor exit.
+ * kept event reaches V_NMI at the earliest at the entry after the next exit:
+ * if that exit cuts the event's delivery, the event is queued again and the
+ * NMI waits behind it once more. A vector requested while another is armed in
+ * V_IRQ gets no window of its own and waits for an exit after the armed one
+ * has been taken, not just for the next exit. Without vNMI, an NMI that a kept
+ * or injected event or a shadow holds back gets no window of rule 3 while a
+ * vector is armed in V_IRQ; rule 2 injects it at the first later entry at
+ * which nothing holds it back, at the earliest the one after the next exit.
+ * All three are delays, not losses, and one forced exit need not end any of
+ * them: a sender that needs a bound cannot get it from one kick.
  * Also records whether this entry intercepts #DB (VMCB 008h bit 1), which
  * the caller must have settled by now; stock_event_exited() needs it to
  * recognise the #DB of an INT1.
