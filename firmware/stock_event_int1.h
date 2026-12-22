@@ -26,13 +26,13 @@ enum { StockInt1LogLimit=8 };
  * an access made for the guest. No accessed bit is set.
  * @return TRUE with *byte set; FALSE, *byte unchanged, when the mode, the
  *         walk or the DRAM check refuses. */
-static BOOLEAN stock_code_byte(UINT8 *vmcb, UINT64 rip, UINT8 *byte)
+static BOOLEAN stock_code_byte(UINT8 *vmcb, StockArena *arena, UINT64 rip, UINT8 *byte)
 {
     StockDataWalk walk;
     UINT64 pa;
     if ((FIELD(UINT64,Cr0)&0x80000001ull)!=0x80000001ull || !(FIELD(UINT64,GuestEfer)&(1u<<10))) return FALSE;
     UINT64 va=(FIELD(UINT16,Cs+2)&0x200) ? rip : (UINT32)(FIELD(UINT64,Cs+8)+rip);
-    if (!stock_data_walk(vmcb,va,FALSE,&walk) || !q35_low_ram_span(&stock_ram,walk.gpa,1,&pa)) return FALSE;
+    if (!stock_data_walk(vmcb,arena,va,FALSE,&walk) || !q35_low_ram_span(&stock_ram,walk.gpa,1,&pa)) return FALSE;
     *byte=*(volatile UINT8 *)(UINTN)pa;
     return TRUE;
 }
@@ -52,7 +52,7 @@ static BOOLEAN stock_code_byte(UINT8 *vmcb, UINT64 rip, UINT8 *byte)
  * (both bytes print as zero for UNREAD). Only REEXEC drops the queued #DB.
  * @return the StockInt1 verdict; StockInt1None when nothing was due, with
  *         nothing read or logged. */
-static int stock_event_int1_exit(StockEvents *e, UINT8 *vmcb)
+static int stock_event_int1_exit(StockEvents *e, UINT8 *vmcb, StockArena *arena)
 {
 #if HV_DBG_EVENT
     static const char *const word[]={"","REEXEC","RETIRED","AMBIGUOUS","NEITHER","UNREAD"};
@@ -60,7 +60,7 @@ static int stock_event_int1_exit(StockEvents *e, UINT8 *vmcb)
     if (!stock_event_int1_due(e)) return StockInt1None;
     const UINT64 rip=FIELD(UINT64,Rip);
     UINT8 before=0, at=0;
-    const BOOLEAN readable=stock_code_byte(vmcb,rip-1,&before) && stock_code_byte(vmcb,rip,&at);
+    const BOOLEAN readable=stock_code_byte(vmcb,arena,rip-1,&before) && stock_code_byte(vmcb,arena,rip,&at);
     HV_LOG_EVENT( if (!readable) before=at=0; );
     const int verdict=stock_event_int1(e,readable,before,at);
     HV_LOG_EVENT( if (e->int1_exits<=StockInt1LogLimit) {

@@ -11,6 +11,10 @@ enum W01Kind { W01Reject, W01Scalar, W01Cpuid, W01ReadEfer, W01WriteEfer, W01Jum
  * debug register access, SIMD, hidden VM transitions, or interrupt handlers.
  * MOV SS at ea3 has exactly one following direct JMP (ea5) in its shadow.
  * Failure/hang, AP, SEV/TDX, and padding/data paths are not admitted. */
+/** The arena of a W01 image. Those images run one vCPU whose VMCB is the first
+ * page of the control arena, so one address is both; this is their only
+ * conversion. The stock image does not include this header. */
+static inline StockArena *w01_arena_of(UINT8 *vmcb) { return (StockArena *)vmcb; }
 static BOOLEAN w01_review(UINT8 *vmcb)
 {
     static const UINT8 page_pin[32]={
@@ -48,8 +52,8 @@ static BOOLEAN w01_review(UINT8 *vmcb)
         0xf12,0xf17,0xf1c,0xf21
     };
     static const UINT16 r64[]={0x6f8,0x6fa,0x70e,0x718,0x71e,0xf26,0xf2b,0xf2e,0xf31,0xf34,0xf37};
-    if (!w01_digest(w01_page(vmcb,StandaloneGuestPages-1),W01Page,page_pin)) return FALSE;
-    UINT8 *map=w01_page(vmcb,Code); /* private, zeroed; not in any NPT leaf */
+    if (!w01_digest(w01_page(w01_arena_of(vmcb),StandaloneGuestPages-1),W01Page,page_pin)) return FALSE;
+    UINT8 *map=w01_page(w01_arena_of(vmcb),Code); /* private, zeroed; not in any NPT leaf */
     for (UINTN i=0;i<sizeof(r16)/sizeof(*r16);++i) map[r16[i]]=16;
     for (UINTN i=0;i<sizeof(r32)/sizeof(*r32);++i) map[r32[i]]=32;
     for (UINTN i=0;i<sizeof(r64)/sizeof(*r64);++i) map[r64[i]]=64;
@@ -64,12 +68,12 @@ static enum W01Kind w01_kind(UINT8 *vmcb, UINT32 pc, const UINT64 gpr[14])
     if (cs==0xf000 && base==0xffff0000u && !(attr&0x600) && !(cr0&(1ull<<31))) mode=16;
     if (cs==0x10 && !base && (attr&0x600)==0x400 && (cr0&1)) mode=32;
     if (cs==0x38 && !base && (attr&0x600)==0x200 && (FIELD(UINT64,GuestEfer)&0x400)) mode=64;
-    if (!mode || w01_page(vmcb,Code)[pc&0xfff]!=mode) return W01Reject;
+    if (!mode || w01_page(w01_arena_of(vmcb),Code)[pc&0xfff]!=mode) return W01Reject;
     switch (pc&0xfff) {
     case 0xe79: if ((UINT16)gpr[0]!=0xfea8) return W01Reject; break; /* lgdt cs:[bx] */
     case 0xe87: case 0x6f1: /* far JMP through the real, RO VTF GDT; no task gates */
         if (FIELD(UINT64,0x468)!=0xfffffeb0u || FIELD(UINT32,0x464)!=0x3f ||
-            !w01_identity(vmcb,0xfffffeb0u) || !(cr0&1)) return W01Reject;
+            !w01_identity(vmcb,w01_arena_of(vmcb),0xfffffeb0u) || !(cr0&1)) return W01Reject;
         break;
     case 0xe84: if (ax!=0x23) return W01Reject; break;
     case 0xe94: if (ax!=0x640) return W01Reject; break;

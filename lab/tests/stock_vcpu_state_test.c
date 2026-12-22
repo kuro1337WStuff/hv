@@ -1,7 +1,11 @@
 /* Host check that the state of one vCPU is in its own record.
  *
  * One board, one processor record and two vCPU records, A and B, each with
- * a VMCB page and a register frame of its own. The firmware's run loop
+ * a VMCB page and a register frame of its own. Neither VMCB is a page of the
+ * board's control arena; both name the board's permission maps and nested
+ * table, and the arena's first page, poisoned, must stay as it was. A fourth
+ * run, of A, touches the legacy hole for the first time, which stock_page_exit
+ * backs with a leaf in the arena's table. The firmware's run loop
  * (stock_run_vcpu, through the scripted processor of stock_vcpu_harness.h)
  * runs A through one exit of each kind that keeps state outside the VMCB:
  *
@@ -50,8 +54,10 @@
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n%s",__LINE__,#e,harness_serial); return 1; } } while (0)
 
-static _Alignas(4096) UINT8 arena_a[(size_t)W01Flash*W01Page]; /* the board's control arena; A's VMCB is its first page */
-static _Alignas(4096) UINT8 arena_b[Pages*EFI_PAGE_SIZE];      /* B's VMCB, register frame and permission maps */
+static _Alignas(4096) UINT8 arena_a_bytes[(size_t)W01Flash*W01Page];
+static StockArena *const arena_a=(StockArena *)arena_a_bytes; /* the board's control arena; A's register frame is its page Code */
+static _Alignas(4096) UINT8 vmcb_a[EFI_PAGE_SIZE];             /* A's VMCB */
+static _Alignas(4096) UINT8 arena_b[Pages*EFI_PAGE_SIZE];      /* B's VMCB (first page) and register frame */
 static StockBoard board;
 static StockCpu cpu;
 static StockVcpu a, b;
@@ -99,7 +105,7 @@ static void entry(unsigned n)
     UINT8 *vmcb=a.vmcb;
     if (harness_seen.vmcb_pa!=(UINTN)a.vmcb || harness_seen.frame!=a.frame ||
         harness_seen.ext_host_pa!=(UINTN)cpu.ext_host || harness_seen.banks!=cpu.banks) ++seen.wrong_pointers;
-    if (!stock_cpu_controls_ready(b.vmcb,HarnessVector5,&b.events,b.inject_vec)) ++seen.b_refused;
+    if (!stock_cpu_controls_ready(b.vmcb,arena_a,HarnessVector5,&b.events,b.inject_vec)) ++seen.b_refused;
     if (n==0) seen.virq_first=(FIELD(UINT32,IntControl)>>8)&1;
     if (n==ExitRdAux+1) seen.rax_after_rdmsr=FIELD(UINT64,Rax);
     if (n==ExitException+1) {
@@ -116,10 +122,10 @@ static int cold_b(void)
     memset(arena_b,0,sizeof arena_b);
     FIELD(UINT32,Cs+4)=0xffffffffu; FIELD(UINT64,GuestEfer)=SVME; FIELD(UINT64,Cr0)=0x60000010u;
     FIELD(UINT64,Dr7)=0x400; FIELD(UINT64,Flags)=2;
-    FIELD(UINT64,IopmPa)=(UINTN)vmcb+Iopm*EFI_PAGE_SIZE; FIELD(UINT64,MsrpmPa)=(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE;
+    FIELD(UINT64,IopmPa)=(UINTN)arena_a+Iopm*EFI_PAGE_SIZE; FIELD(UINT64,MsrpmPa)=(UINTN)arena_a+Msrpm*EFI_PAGE_SIZE;
     FIELD(UINT64,NpEnable)=1; FIELD(UINT32,Asid)=1; FIELD(UINT32,IntControl)=1u<<24;
-    if (!stock_cpu_controls(vmcb,HarnessVector5)) return 1;
-    stock_vcpu_cold_first(&b,arena_b);
+    if (!stock_cpu_controls(vmcb,arena_a,HarnessVector5)) return 1;
+    stock_vcpu_cold_first(&b,(StockArena *)arena_b); /* B's two pages are numbered as an arena's */
     stock_event_init(&b.events,HARNESS_FEATURES);
     return !stock_policy_vectors(HarnessVector5,b.policy);
 }
@@ -133,9 +139,9 @@ static int cold_b(void)
  * page is admitted a second time. */
 static void exec_fault_again(UINT8 *vmcb, UINT64 *frame)
 {
-    (void)frame;
+    (void)vmcb; (void)frame;
     const UINT64 ti=stock_dxe_window_find(EXEC_GPA&~0x1fffffull);
-    if (ti) w01_table(vmcb,ti)[(EXEC_GPA>>12)&511]=(stock_ram.backing_pa+EXEC_GPA)|W01_NX|7ull;
+    if (ti) w01_table(arena_a,ti)[(EXEC_GPA>>12)&511]=(stock_ram.backing_pa+EXEC_GPA)|W01_NX|7ull;
 }
 static void mmio_read(UINT8 *vmcb, UINT64 *frame)
 {
@@ -159,10 +165,13 @@ static const HarnessExit second[SecondExits]={
 static void dr7_enabled(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Dr7)=0x401; }
 static const HarnessExit third[1]={{0x400,(1ull<<32)|0x15,EXEC_GPA+0x1000,0,dr7_enabled}};
 
+/* A read of the legacy hole, absent from the cold map. */
+static const HarnessExit fourth[1]={{0x400,(1ull<<32)|0x4,Q35_PC_HOLE_START,0,0}};
+
 /* What vCPU 1 of 2 reads about itself. */
 static void cpuid1(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,0,1); }
 static void rdmsr_apic_base(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,1,0x1b); set(vmcb,frame,0,0); set(vmcb,frame,2,~0ull); }
-static const HarnessExit fourth[2]={{0x72,0,0,2,cpuid1},{0x7c,0,0,2,rdmsr_apic_base}};
+static const HarnessExit fifth[2]={{0x72,0,0,2,cpuid1},{0x7c,0,0,2,rdmsr_apic_base}};
 
 int main(void)
 {
@@ -171,12 +180,13 @@ int main(void)
     CHECK(exception_vector);
     script[ExitException].exitcode=0x40u+exception_vector;
 
-    CHECK(!harness_arena_cold(arena_a) && !cold_b());
+    CHECK(!harness_arena_cold(vmcb_a,arena_a) && !cold_b());
     stock_cpu_bind_first(&cpu,arena_a,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&a,arena_a);
-    stock_board_cold(&board,HARNESS_FEATURES,HarnessVector5);
+    a.vmcb=vmcb_a; /* not arena page Vmcb, where the first vCPU of the image has it */
+    stock_board_cold(&board,arena_a,HARNESS_FEATURES,HarnessVector5);
     CHECK(a.vmcb!=b.vmcb && a.frame!=b.frame);
-    CHECK(stock_cpu_controls_ready(b.vmcb,HarnessVector5,&b.events,b.inject_vec));
+    CHECK(stock_cpu_controls_ready(b.vmcb,arena_a,HarnessVector5,&b.events,b.inject_vec));
 
     static StockVcpu b_before; static UINT8 arena_b_before[sizeof arena_b];
     b_before=b; memcpy(arena_b_before,arena_b,sizeof arena_b);
@@ -227,7 +237,7 @@ int main(void)
     /* B: not one byte. */
     CHECK(!memcmp(&b,&b_before,sizeof b));
     CHECK(!memcmp(arena_b,arena_b_before,sizeof arena_b));
-    CHECK(!seen.b_refused && stock_cpu_controls_ready(b.vmcb,HarnessVector5,&b.events,b.inject_vec));
+    CHECK(!seen.b_refused && stock_cpu_controls_ready(b.vmcb,arena_a,HarnessVector5,&b.events,b.inject_vec));
     CHECK(b.inject_vec==0xffffffffu && !b.npf_retry.pending && !b.msr.slot[StockMsrSlotTscBias] && !b.run.entries);
 
     /* The board: the latest clock sample (one read per exit) and nothing else. */
@@ -269,15 +279,23 @@ int main(void)
     CHECK(strstr(harness_serial,":MST=0000000000000000:") && strstr(harness_serial,":LZ=0000000000000001:"));
     CHECK(!memcmp(&b,&b_before,sizeof b));
 
-    /* ---- the fourth run: B is vCPU 1 of 2. ---- */
+    /* ---- the fourth run ---- */
+    stop=harness_run(&board,&cpu,&a,fourth,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2); /* the exit was served */
+    CHECK(w01_table(arena_a,W01PtRam)[Q35_PC_HOLE_START/W01Page]==
+          ((stock_ram.backing_pa+Q35_PC_HOLE_START)|W01_NX|7ull));
+    CHECK(harness_poison_kept(arena_a));
+
+    /* ---- the fifth run: B is vCPU 1 of 2. ---- */
     b.index=1; b.apic.id=1; board.ports.vcpus=2;
-    stop=harness_run(&board,&cpu,&b,fourth,2);
+    stop=harness_run(&board,&cpu,&b,fifth,2);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3); /* both exits retired */
     vmcb=b.vmcb;
     CHECK(*stock_cpu_gpr(vmcb,b.frame,3)==0x01020800u); /* CPUID leaf 1 EBX; RDMSR leaves RBX */
     /* APIC_BASE in EDX:EAX. B is not in 64-bit code: only the low halves are
      * written, and EDX held ones before the exit. */
     CHECK(*stock_cpu_gpr(vmcb,b.frame,0)==0xfee00800u && !(UINT32)*stock_cpu_gpr(vmcb,b.frame,2));
+    CHECK(harness_poison_kept(arena_a));
 
     printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only; then B as vCPU 1 of 2: CPUID and APIC_BASE)\n",
            (unsigned)Exits,exception_vector);

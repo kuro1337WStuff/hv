@@ -24,7 +24,9 @@ enum { IcrNmi=0x4400, IcrInit=0x4500, IcrStartup=0x4600 }; /* message type with 
 #define GP UINT64_C(0x80000b0d)
 #define NMI UINT64_C(0x80000202)
 
-static _Alignas(4096) UINT8 arena[(size_t)W01Flash*W01Page];
+static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
+static StockArena *const arena=(StockArena *)arena_bytes; /* the control arena */
+static _Alignas(4096) UINT8 target[EFI_PAGE_SIZE];        /* the target's VMCB: no arena page */
 static UINT8 running[EFI_PAGE_SIZE];  /* the VMCB of a 64-bit guest, as the harness built it */
 static StockVcpu v;                   /* the target */
 static unsigned self;                 /* its number */
@@ -40,9 +42,10 @@ static int machine(unsigned index, UINT32 features)
     static const StockXapic cold=STOCK_XAPIC_COLD;
     StockXapic *model[Vcpus];
     self=index;
-    memcpy(arena,running,sizeof running);
-    memset(arena+Code*4096,0xa5,14*8);
+    memcpy(target,running,sizeof running);
+    memset(w01_page(arena,Code),0xa5,14*8);
     stock_vcpu_cold_first(&v,arena);
+    v.vmcb=target;
     stock_vcpu_apic_cold(&v.apic,index);
     v.apic.svr=0x1ff;
     stock_event_init(&v.events,features);
@@ -59,7 +62,7 @@ static const char *enter(void)
 {
     const char *stop=stock_event_enter(&v.events,v.vmcb,&v.apic);
     if (stop) return stop;
-    return stock_cpu_controls_ready(v.vmcb,HarnessVector5,&v.events,v.inject_vec) ? 0 : "CPU CONTROLS CHANGED";
+    return stock_cpu_controls_ready(v.vmcb,arena,HarnessVector5,&v.events,v.inject_vec) ? 0 : "CPU CONTROLS CHANGED";
 }
 /* The #VMEXIT and its booking; `cut` is EXITINTINFO. */
 static const char *booked(UINT64 cut)
@@ -318,7 +321,7 @@ static int startup(void)
 /* vCPU k >= 1 before its first entry, from storage that holds A5h. */
 static int cold_waiting(void)
 {
-    static _Alignas(4096) UINT8 own[Pages*EFI_PAGE_SIZE];
+    static _Alignas(4096) UINT8 own[EFI_PAGE_SIZE];
     static UINT64 bank[14];
     static _Alignas(4096) StockXstatePair pair;
     static UINT8 control[Es];
@@ -327,9 +330,9 @@ static int cold_waiting(void)
     memset(own,0xa5,sizeof own); memset(bank,0xa5,sizeof bank); memset(&pair,0xa5,sizeof pair);
     memset(&v,0xa5,sizeof v);
     memset(vmcb,0,Es); /* the caller's control area */
-    FIELD(UINT64,IopmPa)=(UINTN)vmcb+Iopm*EFI_PAGE_SIZE; FIELD(UINT64,MsrpmPa)=(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE;
+    FIELD(UINT64,IopmPa)=(UINTN)w01_page(arena,Iopm); FIELD(UINT64,MsrpmPa)=(UINTN)w01_page(arena,Msrpm);
     FIELD(UINT64,NpEnable)=1; FIELD(UINT32,Asid)=1; FIELD(UINT32,IntControl)=1u<<24; FIELD(UINT8,TlbControl)=1;
-    CHECK(stock_cpu_controls(vmcb,HarnessVector5));
+    CHECK(stock_cpu_controls(vmcb,arena,HarnessVector5));
     memcpy(control,vmcb,sizeof control);
     stock_vcpu_cold_waiting(&v,vmcb,bank,&pair,3);
 
@@ -365,8 +368,7 @@ static int apic_id(void)
 
 int main(void)
 {
-    CHECK(!harness_arena_cold(arena));
-    memcpy(running,arena,sizeof running);
+    CHECK(!harness_arena_cold(running,arena));
     CHECK(!taken_offer());
     CHECK(!events_dropped());
     CHECK(!nmi_held());
@@ -374,6 +376,7 @@ int main(void)
     CHECK(!startup());
     CHECK(!cold_waiting());
     CHECK(!apic_id());
+    CHECK(harness_poison_kept(arena));
     puts("stock vcpu init: INIT after the booked exit, every held event dropped, NMI latch kept, record settled and MSRs kept, flush requested, STARTUP state, STARTUP alone ignored, cold waiting vCPU: PASS");
     return 0;
 }

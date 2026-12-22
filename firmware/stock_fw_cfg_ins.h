@@ -11,11 +11,11 @@
  * owned writable NPT leaves. Commit before the byte itself: RDI may alias a
  * paging entry. No DMA or running peer is allowed to race this walk. */
 typedef struct { StockDataWalk walk; UINT8 *byte; } StockInsWrite;
-static UINT8 *(*stock_fw_cfg_alt_write)(UINT8 *, UINT64);
-static inline UINT8 *stock_fw_cfg_write_at(UINT8 *vmcb, UINT64 gpa)
+static UINT8 *(*stock_fw_cfg_alt_write)(UINT8 *vmcb, StockArena *arena, UINT64 gpa);
+static inline UINT8 *stock_fw_cfg_write_at(UINT8 *vmcb, StockArena *arena, UINT64 gpa)
 {
-    UINT8 *p=stock_ram_write_at(vmcb,gpa);
-    if (!p && stock_fw_cfg_alt_write) p=stock_fw_cfg_alt_write(vmcb,gpa);
+    UINT8 *p=stock_ram_write_at(vmcb,arena,gpa);
+    if (!p && stock_fw_cfg_alt_write) p=stock_fw_cfg_alt_write(vmcb,arena,gpa);
     return p;
 }
 static int stock_ins_store(void *context, uint8_t byte)
@@ -37,21 +37,22 @@ typedef enum { StockInsRefused, StockInsMore, StockInsRetired } StockInsResult;
  * instruction. Retired uses IOIO EXITINFO2, never the operand GPA or nRIP
  * from a different exit. No guest count controls a host loop.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static StockInsResult stock_fw_cfg_rep_insb(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[14], StockFwCfgLast *last)
+static StockInsResult stock_fw_cfg_rep_insb(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board, UINT64 frame[14],
+                                            StockFwCfgLast *last)
 {
     enum { Ioio=0x7b };
     const UINT64 fw_input=(0x511ull<<16)|(1u<<9)|0x1du; /* A64 SZ8 REP STR IN, ES */
-    if (!vmcb || !frame || !board || board->ram!=&stock_ram || !stock_ram.backing_pa ||
-        FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4) ||
+    if (!vmcb || !arena || !frame || !board || board->ram!=&stock_ram || !stock_ram.backing_pa ||
+        FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(arena,Pml4) ||
         FIELD(UINT64,ExitCode)!=Ioio || FIELD(UINT64,Info1)!=fw_input || (UINT16)frame[2]!=0x511 ||
         !stock_plain_long_mode(vmcb)) { last->stage=1; return StockInsRefused; }
     UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,Info2);
     if (!stock_canonical48(ip) || !stock_canonical48(next) || next<=ip || next-ip>15) { last->stage=2; return StockInsRefused; }
     if (frame[1]) {
         StockInsWrite write;
-        if (!stock_data_walk(vmcb,frame[5],TRUE,&write.walk)) { last->stage=3; return StockInsRefused; }
+        if (!stock_data_walk(vmcb,arena,frame[5],TRUE,&write.walk)) { last->stage=3; return StockInsRefused; }
         last->gpa=write.walk.gpa;
-        write.byte=stock_fw_cfg_write_at(vmcb,write.walk.gpa);
+        write.byte=stock_fw_cfg_write_at(vmcb,arena,write.walk.gpa);
         if (!write.byte) { last->stage=4; return StockInsRefused; }
         if (!stock_fw_cfg_input(board,stock_ins_store,&write)) { last->stage=5; return StockInsRefused; }
         last->stage=0;
@@ -68,7 +69,7 @@ static StockInsResult stock_fw_cfg_rep_insb(UINT8 *vmcb, StockPeiPorts *board, U
  * the guest's DS:RSI stream per exit, validate the destination mapping, then
  * pass it to the board-private 28-byte latch.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static StockInsResult stock_fw_cfg_rep_outsb(UINT8 *vmcb, StockPeiPorts *board,
+static StockInsResult stock_fw_cfg_rep_outsb(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board,
                                              UINT64 frame[14], StockFwCfgLast *last)
 {
     enum { Ioio=0x7b };
@@ -76,8 +77,8 @@ static StockInsResult stock_fw_cfg_rep_outsb(UINT8 *vmcb, StockPeiPorts *board,
      * REP=bit3, STR=bit2, OUT means TYPE bit0=0. */
     const UINT64 fw_output=UINT64_C(0x05110e1c);
     last->expected=fw_output;
-    if (!vmcb || !frame || !board || board->ram!=&stock_ram || !stock_ram.backing_pa ||
-         FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4) ||
+    if (!vmcb || !arena || !frame || !board || board->ram!=&stock_ram || !stock_ram.backing_pa ||
+         FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(arena,Pml4) ||
          FIELD(UINT64,ExitCode)!=Ioio || FIELD(UINT64,Info1)!=fw_output ||
          (UINT16)frame[2]!=0x511 || !stock_plain_long_mode(vmcb)) {
          last->stage=1;
@@ -91,7 +92,7 @@ static StockInsResult stock_fw_cfg_rep_outsb(UINT8 *vmcb, StockPeiPorts *board,
     volatile UINT64 *rsi=stock_cpu_gpr(vmcb,frame,6);
     if (frame[1]) {
         StockDataWalk read;
-        if (!stock_data_walk(vmcb,*rsi,FALSE,&read)) {
+        if (!stock_data_walk(vmcb,arena,*rsi,FALSE,&read)) {
             last->stage=3; return StockInsRefused;
         }
         last->gpa=read.gpa;

@@ -327,6 +327,10 @@ static void machine(unsigned count, UINT32 bsp)
     stock_smp_reserve(&services, &system);
 }
 
+static _Alignas(4096) UINT8 arena_bytes[2 * 4096];
+/* The control arena: only the address of its page HostSave is used. */
+static StockArena *const arena = (StockArena *)arena_bytes;
+
 /** The firmware's bring-up on the first processor, with the guest VMCB's
  * full TLB flush requested as at the cold state. */
 static const char *bring_up(void)
@@ -336,7 +340,7 @@ static const char *bring_up(void)
     processor[0].hsave = 0;
     stock_smp.covered = TRUE; /* the final memory map is loader_reservation.h's subject */
     for (unsigned v = 0; v < 256; ++v) stock_smp_gate(first_idt, v, 0x38, StockApEntry, 0); /* stands for L1Halt */
-    return stock_smp_start(guest_vmcb);
+    return stock_smp_start(guest_vmcb, arena);
 }
 
 typedef struct { UINT64 target; UINT16 selector; UINT8 ist, type; } Gate;
@@ -397,6 +401,9 @@ static int bring_up_case(unsigned count)
 {
     machine(count, count > 1 ? 1 : 0);
     CHECK(!bring_up() && !stock_smp.refusal && StockApCount == count - 1 && !unknown_msrs);
+    /* The probe hands the first processor its host save area back: the page of
+     * the control arena, whatever the guest VMCB's address is. */
+    CHECK(processor[0].hsave == (UINTN)w01_page(arena, HostSave));
     for (unsigned v = 0; v < 256; ++v) {
         const Gate g = gate_of(stock_smp_shared(StockSmpEarlyIdt), v);
         CHECK(GATE_TO(g, StockApFault) && !g.ist && g.selector == 0x18);

@@ -12,7 +12,7 @@ typedef struct {
 
 static void w01_reset(UINT8 *vmcb)
 {
-    w01_reset_state(vmcb);
+    w01_reset_state(w01_arena_of(vmcb));
     FIELD(UINT32,0x004)=0xffffffffu; /* all DR reads/writes */
     FIELD(UINT32,Intercepts)|=(1u<<18)|(1u<<22)|(1u<<26)|(1u<<29)|(1u<<30);
     FIELD(UINT32,SvmIntercepts)=0x3fffu; /* also WBINVD, MONITOR/MWAIT, XSETBV */
@@ -25,7 +25,7 @@ static void w01_enter(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
     FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
     ++e->entries;
     FIELD(UINT64,Dr6)=0xffff0ff0u; /* fresh BS evidence for each #DB */
-    W01Switch((UINTN)vmcb,gpr,(UINTN)w01_page(vmcb,W01ExtHost));
+    W01Switch((UINTN)vmcb,gpr,(UINTN)w01_page(w01_arena_of(vmcb),W01ExtHost));
 }
 static const char *w01_intercept(UINT8 *vmcb, UINT64 *gpr, const UINT8 *code, enum W01Kind k,
                                 W01Evidence *e)
@@ -64,22 +64,22 @@ static const char *w01_trace(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
     e->reset_exit=FIELD(UINT64,ExitCode); e->reset_raw=FIELD(UINT64,Info2); e->reset_info=FIELD(UINT64,Info1);
     e->reset_pc=FIELD(UINT64,Cs+8)+FIELD(UINT64,Rip);
     if (FIELD(UINT16,Cs)!=0xf000 || FIELD(UINT64,Cs+8)!=0xffff0000u || FIELD(UINT64,Rip)!=0xfff0 ||
-        (FIELD(UINT64,Cr0)&((1ull<<31)|1)) || !w01_fetch(vmcb,W01_RESET_GPA)) return "RESET FETCH";
-    *w01_code_leaf(vmcb,W01_RESET_GPA)&=~W01_NX; /* only VTF. SEC stays RO/NX. */
+        (FIELD(UINT64,Cr0)&((1ull<<31)|1)) || !w01_fetch(vmcb,w01_arena_of(vmcb),W01_RESET_GPA)) return "RESET FETCH";
+    *w01_code_leaf(w01_arena_of(vmcb),W01_RESET_GPA)&=~W01_NX; /* only VTF. SEC stays RO/NX. */
     BOOLEAN jumped=FALSE;
     /* Bound every VMRUN as well as the overall count. At most one scalar
      * instruction (two for MOV SS/direct JMP), or an intercepted fetch/op.
      * The 2,048-entry fill and 6,144-dword clear are genuine guest loops. */
     while (e->entries<131072) {
         UINT32 pc;
-        if (!w01_pc(vmcb,&pc)) return "CODE TRANSLATION";
+        if (!w01_pc(vmcb,w01_arena_of(vmcb),&pc)) return "CODE TRANSLATION";
         e->before=pc;
         if (pc/W01Page==W01_SEC_GPA/W01Page) {
             w01_enter(vmcb,gpr,e); /* always NX, regardless of byte offset */
-            return jumped && e->reached64 && pc==W01_SEC_GPA && w01_fetch(vmcb,W01_SEC_GPA)
+            return jumped && e->reached64 && pc==W01_SEC_GPA && w01_fetch(vmcb,w01_arena_of(vmcb),W01_SEC_GPA)
                 ? NULL : "SEC FETCH";
         }
-        const UINT8 *code=w01_page(vmcb,W01Flash)+(pc-W01_FLASH_GPA);
+        const UINT8 *code=w01_page(w01_arena_of(vmcb),W01Flash)+(pc-W01_FLASH_GPA);
         if ((FIELD(UINT64,0x068)&1) || (FIELD(UINT64,Flags)&(1u<<17))) return "DEBUG SHADOW";
         enum W01Kind k=w01_kind(vmcb,pc,gpr);
         if (k==W01Reject) return "UNREVIEWED INSN";
@@ -92,7 +92,7 @@ static const char *w01_trace(UINT8 *vmcb, UINT64 *gpr, W01Evidence *e)
         if (k==W01JumpSec) jumped=TRUE;
         UINT64 x=FIELD(UINT64,ExitCode);
         if (x==0x400) {
-            if (k==W01JumpSec && e->reached64 && w01_fetch(vmcb,W01_SEC_GPA)) return NULL;
+            if (k==W01JumpSec && e->reached64 && w01_fetch(vmcb,w01_arena_of(vmcb),W01_SEC_GPA)) return NULL;
             return "UNEXPECTED NPF";
         }
         if (k==W01Scalar || k==W01JumpSec) {
@@ -111,7 +111,7 @@ static const char *run_standalone_l2(void *reservation)
 {
     static const UINT8 code_pin[]=W01_CODE_SHA256, vars_pin[]=W01_VARS_SHA256;
     _Static_assert(sizeof(code_pin)==32 && sizeof(vars_pin)==32,"digest length");
-    UINT8 *vmcb=(UINT8 *)reservation, *flash=w01_page(vmcb,W01Flash);
+    UINT8 *vmcb=(UINT8 *)reservation, *flash=w01_page(w01_arena_of(vmcb),W01Flash);
     if (!w01_digest(flash+W01VarsBytes,W01CodeBytes,code_pin)) return "CODE HASH";
     if (!w01_digest(flash,W01VarsBytes,vars_pin)) return "VARS HASH";
     pkg_observe("SEC PIN ",W01_SEC_GPA);
@@ -124,13 +124,13 @@ static const char *run_standalone_l2(void *reservation)
     gpr[2]=0x00020f32; /* existing fixed AMD CPU floor reset signature */
     W01Evidence ev; __stosb((UINT8 *)&ev,0,sizeof(ev));
     UINT8 gdtrs[20];
-    if (!W01PrepareHostGdt(w01_page(vmcb,W01HostGdt),gdtrs)) return "HOST GDT";
+    if (!W01PrepareHostGdt(w01_page(w01_arena_of(vmcb),W01HostGdt),gdtrs)) return "HOST GDT";
     UINT64 cr2=__readcr2(), dr6=__readdr(6), dr7=__readdr(7);
     __writemsr(MSR_EFER,efer|SVME);
     UINT64 old_hsave=__readmsr(MSR_HSAVE);
     __svm_clgi();
     W01LoadGdtr(gdtrs+10);
-    __writemsr(MSR_HSAVE,(UINTN)w01_page(vmcb,HostSave));
+    __writemsr(MSR_HSAVE,(UINTN)w01_page(w01_arena_of(vmcb),HostSave));
     const char *reason=w01_trace(vmcb,gpr,&ev);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,old_hsave); W01LoadGdtr(gdtrs);
