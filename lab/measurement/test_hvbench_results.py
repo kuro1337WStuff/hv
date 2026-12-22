@@ -612,7 +612,7 @@ class TestRowStates(unittest.TestCase):
             results.validate(self.edited(hv, skipped), serial, 'synthetic')
         failed_units = lambda t: re.sub(r'(workload=syscall_nt_query_process .*?) errors=0', r'\1 errors=4', t)
         with self.assertRaisesRegex(ValueError, r'hv run: row syscall_nt_query_process \(index 4\) failed: errors=4 '
-                                                r'\(units whose call failed, calibration included\)$'):
+                                                r'\(failed units, calibration included\)$'):
             results.validate(self.edited(hv, failed_units), serial, 'synthetic')
         # a failed_units row whose check counts failed units, even while it claims errors=0
         failed_check = lambda t: re.sub(r'(workload=syscall_nt_query_process .*?) check=0x0', r'\1 check=0x2', t)

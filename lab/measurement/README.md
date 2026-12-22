@@ -83,7 +83,7 @@ are descriptive samples, not evidence of a timing difference.
 
 ## Rows
 
-`hvbench.exe` goes through 29 rows in a fixed order. Their names and units are those of the three figure
+`hvbench.exe` goes through 31 rows in a fixed order. Their names and units are those of the three figure
 templates (38 ratio rows and 3 rows without a ratio); a template row that is not in the program is
 listed below with the reason. `--only NAME` runs one row; such a log cannot be validated (its other rows
 are `not_measured`). The one exception is a log without `rows=` in its `HVBENCH_RUN` header (the first
@@ -105,7 +105,7 @@ reader's own `wire_xprof_read` line has neither field):
 | `check_kind` | Rows | `check` is | Must be 0 |
 |---|---|---|---|
 | `value` | the compute, CPUID, memory, processor-number and yield rows, `idle_sleep` | a checksum, a sum or a count of successes | no: any value is legitimate |
-| `failed_units` | the syscall, context-switch, timer, protect, spawn, file and `hypercall_ping` rows | units whose call failed | yes |
+| `failed_units` | the syscall, context-switch, timer, protect, spawn, file, `hypercall_ping` and `mem_random_chase` rows | units that failed: the call failed, or the row's check of the work did | yes |
 | `clock` | `qpc_read`, `rdtsc_lfence`, `rdtscp`, `tsc_cross_lp_monotonic` | clock faults ([Clock checks](#clock-checks)); for the three sampling rows, samples lower than their predecessor within one call of the sampling loop (the predecessor restarts in every call, so a step between two batches is not counted by this row; equal samples count as forward) plus the edge and stall faults | yes |
 
 For `failed_units` and `clock` rows `errors=` is the sum of the check values of every batch, calibration
@@ -143,6 +143,26 @@ measurement.
 | `process_spawn` | process | `CreateProcess` of `hvbench.exe --spawn-child` (returns at once), wait for its exit, read the exit code, close the handles | whatever process creation costs: page faults, disk reads of the image |
 | `file_write_unbuffered`, `file_read_unbuffered` | MiB | one 1 MiB `WriteFile` / `ReadFile` at the next offset of an 8 MiB file opened with `FILE_FLAG_NO_BUFFERING` | NPF 400h on the AHCI registers, the disk interrupt |
 | `tsc_cross_lp_monotonic` | roundtrip | this thread, bound to the first processor of the process affinity mask, and a helper that moves to each other processor of the mask in turn hand a token through one shared word (busy wait); each reads RDTSC and QPC after `LFENCE` on receiving it and compares them with the values the other published before handing over: A → B → A, the helper's processor change included. `status=unsupported reason=one_processor` with one processor | RDTSC 6Eh and the QPC read's exit per handover, above a hypervisor that intercepts them |
+| `mem_random_chase` | access | one load of the next node's address; one node in each of 65,535 pages of a 256 MiB buffer (64-byte line `page mod 64` of the page), linked into one cycle in random order (fixed seed). All loads of a batch count as failed when the batch does not end on the node its load count leads to | none from the loads |
+| `timer_wait_500us` | wait | `NtDelayExecution` with a relative timeout of 500 µs, no timer object, with a timer resolution of 1 ms requested (`timeBeginPeriod(1)`, `winmm.dll` loaded by the row, not linked) for the length of the row. A batch holds at least 8 waits. All waits of a batch count as failed when the batch took less than its waits × 500 µs, less 1 ms | HLT 78h while idle, timer device access |
+
+`mem_random_chase` and `timer_wait_500us` run after all the rows of earlier revisions, whose names,
+indices and order are unchanged, so their results stay comparable, with two qualifications. `process_spawn` starts `hvbench.exe` itself, and the program grew with the two rows. Built with `cl` 19.50.35729 it is 1,024 bytes larger on disk than at revision 87511b0 (virtual sizes: `.text` +1,056 bytes, `.rdata` +128, `.data` +160, `.pdata` +48, `.reloc` +24), with the same image size in memory and the same imports, so a `process_spawn` difference across this revision is between two slightly different child programs. The assembly loops of `cpuid_leaf0`, `cpuid_leaf1`, `rdtsc_lfence` and `rdtscp` moved by the same 1,056 bytes and now start at another offset within a 64-byte line; whether that changes their times was not measured. The whole-run totals of a profile
+pass (the serial end table) include the two new rows and are not comparable with the totals of earlier
+revisions.
+
+`timer_wait_500us` requests the 1 ms resolution and does not check what it gets: waits that each end on
+a slower tick, about 15 ms, are a clean result. Read its time per wait without the hypervisor before
+using its ratio.
+
+Bounds of the two rows: `mem_random_chase` holds one 256 MiB buffer and a
+256 KiB table of its visiting order, both allocated for the row and released after it; no two large
+buffers of the program exist at once, so the largest amount one row holds is 256 MiB and 256 KiB.
+Calibration doubles the unit count until a batch takes `--target-ms`, up to 2^28 loads or 256 waits
+per batch, and `--batches` such batches follow. With the default options a calibrated batch is
+therefore 40 to about 80 ms and the seven batches of a row take under a second, unless single loads or
+waits are far slower than that calibration assumes. The buffer's setup (one write to each of 65,535
+pages) comes on top, outside the profile window.
 
 The file rows exclusively create `hvbench-file.tmp` beside `hvbench.exe`. An existing file makes
 setup fail; it is never replaced. Setup writes and flushes all eight blocks. The two rows share
@@ -154,7 +174,7 @@ Rows without a ratio:
 
 | Template row | Program row | What it is |
 |---|---|---|
-| `mem_first_touch_large_page` | same name, unit page | like `mem_first_touch_4k` with `MEM_LARGE_PAGES`; needs `SeLockMemoryPrivilege`. Without it the row is `status=unsupported reason=large_pages_error_1300`. Windows zeroes large pages when it allocates them, so the timed write takes no demand-zero fault |
+| `mem_first_touch_large_page` | same name, unit page | like `mem_first_touch_4k` with `MEM_LARGE_PAGES`; needs `SeLockMemoryPrivilege`. Without it the row is `status=unsupported reason=large_pages_error_1300`. 1300 is `ERROR_NOT_ALL_ASSIGNED` from `AdjustTokenPrivileges`: the token of the account that runs the benchmark does not hold the privilege. An account gets it from the guest's "Lock pages in memory" user right; enabling a privilege cannot add one the token lacks, and granting that right would change the guest's security policy, which the benchmark does not do, so the row stays unsupported. Windows zeroes large pages when it allocates them, so the timed write takes no demand-zero fault |
 | `hypercall_ping` | same name, unit request | one diagnostic-wire exit-count request (slot 32): a CPUID exit plus one serial receipt line. `status=unsupported reason=no_hypervisor` in the control |
 | `idle_exit_profile` | `idle_sleep`, unit ms | one `Sleep(1000)` (`Sleep(100)` with `--quick`); Figure 7 shows exits/s when a profile window is available |
 
@@ -167,10 +187,23 @@ Template rows the program does not have:
 | Rows | Why |
 |---|---|
 | `ipi_broadcast_flush`, `ipi_wake_pingpong`, `tlb_remote_decommit`, `tlb_remote_protect` | they need a second processor; this guest has one |
-| `file_write_unbuffered_v2`, `file_read_unbuffered_v2`, `mem_random_chase_v2`, `mem_dense_chase_64mib_v2`, `mem_dense_chase_256mib_v2` | the source figures do not say what the second version changes |
-| `mem_random_chase` | working-set size and node layout are not given, so it cannot be told apart from the dense rows |
-| `mem_seq_read` | not given: one load per page or the whole page, and the buffer size |
-| `timer_wait_500us` | not given: how a "wait" differs from the "wake" row of the same period |
+| `mem_seq_read` | it would repeat `mem_bandwidth_read_64mib` (next table) |
+| `file_read_unbuffered_v2`, `file_write_unbuffered_v2`, `mem_random_chase_v2`, `mem_dense_chase_64mib_v2`, `mem_dense_chase_256mib_v2` | nothing says what the second version changes (next table) |
+
+The templates give each row of the next table a name and a unit and nothing else, and the journal only
+lists these rows as not implemented ([trial 240](../../journal/trials/240.md)). The definitions below
+are therefore ours.
+
+| Row | Unit | Looks like | What it would measure, and the difference | In the program |
+|---|---|---|---|---|
+| `mem_seq_read` | page | `mem_bandwidth_read_64mib` | every 64-bit word of the next page read in address order: the same loop as `mem_bandwidth_read_64mib` with another divisor | no: duplicate |
+| `mem_random_chase` | access | `mem_dense_chase_*` | a dependent load from another page each time, while only one 64-byte line of each page is used (about 4 MiB of lines in 256 MiB). The dense rows use every line | yes |
+| `mem_random_chase_v2` | access | `mem_random_chase` | nothing says what the second version changes | no |
+| `mem_dense_chase_64mib_v2` | access | `mem_dense_chase_64mib` | nothing says what the second version changes | no |
+| `mem_dense_chase_256mib_v2` | access | `mem_dense_chase_256mib` | nothing says what the second version changes | no |
+| `file_read_unbuffered_v2` | MiB | `file_read_unbuffered` | nothing says what the second version changes | no |
+| `file_write_unbuffered_v2` | MiB | `file_write_unbuffered` | nothing says what the second version changes | no |
+| `timer_wait_500us` | wait | `timer_wake_500us` | `timer_wake_500us` arms a waitable timer (high-resolution where Windows offers one) and waits on the object. This row blocks the thread with a timeout and no timer object, at a 1 ms timer resolution | yes |
 
 ## Clock checks
 
@@ -359,8 +392,9 @@ RDTSCP is not offered under the hypervisor. No test or image feeds a backward sa
 loop. The QPC faults of the simulator go through `work_qpc`, whose compare is the program's own C code.
 
 Choices the templates leave open, made here and recorded in the log where they can differ: buffer sizes
-of 64 MiB where the row name gives none, the 8 MiB file, the 10 s due time of `timer_arm_cancel`, and
-the timer kind. The timer rows use a high-resolution waitable timer where Windows offers one, otherwise
+of 64 MiB where the row name gives none, the 8 MiB file, the 10 s due time of `timer_arm_cancel`, the
+256 MiB and one node per page of `mem_random_chase`, the 1 ms resolution of `timer_wait_500us`, and
+the timer kind. `timer_arm_cancel` and the `timer_wake_*` rows use a high-resolution waitable timer where Windows offers one, otherwise
 one that expires on the clock tick; `HVBENCH_RUN` says which (`timer=high_resolution` or
 `timer=clock_tick`).
 
