@@ -48,7 +48,9 @@
  * in the shared launch-test NPT ("Dirty/Accessed bits are set as needed
  * in the nested page table", APM vol. 2 §15.25.7; the probe guest writes
  * nothing). The BSP uses none of these once it has printed that
- * processor's TIMEOUT line, and the shared NPT not after its own probe.
+ * processor's TIMEOUT line (in the tsc-probe image it still reads the facts
+ * word of the closed record, for the HV:TSCP:SMP line that follows), and the
+ * shared NPT not after its own probe.
  * The STAGE in a TIMEOUT line is a snapshot, not a final state.
  * Failure to restore the BSP's own VM_HSAVE_PA stops the boot before AP
  * startup or entry to the stock guest.
@@ -166,7 +168,8 @@ enum { StockSmpMarkNone = 0, StockSmpMarkHostFault = 1, StockSmpMarkForeignNmi =
 /** One processor's record. `state` is the only word both the BSP and the
  * AP write (interlocked). `join` is written by the BSP only; `arrived` by
  * the owner only; `mark` by the owner's fail-stops only (StockSmpMark*), at
- * any time and once. Every other field is written by its owner processor
+ * any time and once; `tsc` by both, also after StockSmpDone, by the turns of
+ * stock_tsc_probe.h. Every other field is written by its owner processor
  * before it publishes StockSmpDone and read by the BSP after. */
 typedef struct {
     volatile long state;
@@ -176,6 +179,9 @@ typedef struct {
     BOOLEAN launched, pass;
     volatile long join, arrived; /* HV_STOCK_SMP = 2 */
     volatile UINT32 mark;
+#if HV_TSC_PROBE
+    StockTscBox tsc;             /* tsc-probe image */
+#endif
     UINT64 efer, hsave, exitcode, rip, next_rip, rax;
     UINT8 gdtr[10], idtr[10];
     StockSmpRow row;
@@ -507,6 +513,9 @@ void StockSmpApMain(UINTN slot)
     }
 #else
     (void)_InterlockedCompareExchange(&c->state, StockSmpDone, StockSmpStarted);
+#if HV_TSC_PROBE
+    stock_tsc_probe_respond(&c->tsc);
+#endif
 #endif
     StockApPark();
 }
@@ -635,6 +644,12 @@ static void stock_smp_prepare_ap(UINTN slot)
  * reads for the one-second wait) and AP start ends there; that is bounded,
  * but how long it takes depends on the cost of one read, which is not
  * known here.
+ * In the tsc-probe image each AP that published its record is then measured
+ * (stock_tsc_probe.h), which the times above do not include: each wait for an
+ * answer is bounded by STOCK_TSC_POLLS = 2^32 polls, not by time, and the
+ * first one that expires ends that processor's measurement. The AP's first
+ * wait for a request also spans what the BSP does in between, in a boot image
+ * the printing of its HV:SMP:CPU line.
  * @return NULL to continue with the stock guest (including SMP off), or
  * a fatal reason if the BSP's VM_HSAVE_PA could not be restored. In that
  * case report only the BSP failure and return directly to host cleanup.
@@ -797,6 +812,14 @@ static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena)
             HV_LOG_BOOT( stock_smp_report(slot, cut ? cut : seen == StockSmpWaiting ? "TIMEOUT:NO START" : "TIMEOUT:STARTED"); );
             ++silent;
         }
+#if HV_TSC_PROBE
+        {
+            StockTscSkew skew;
+            stock_tsc_skew_cold(&skew); /* a processor that published no record answers nothing */
+            if (seen == StockSmpDone) stock_tsc_probe_measure(&c->tsc, &skew);
+            stock_tsc_probe_peer(slot, c->apic_id, c->tsc.facts, &skew);
+        }
+#endif
         ++slot;
         if (cut == stock_smp_clock_stop) { HV_LOG_BOOT( stock_uart("HV:SMP:STOP:REFERENCE CLOCK\r\n"); ); break; }
     }

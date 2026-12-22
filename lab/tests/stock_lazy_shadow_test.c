@@ -277,7 +277,7 @@ static const char *page_exit(void)
     BOOLEAN done;
     const char *stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
     if (done) return stop ? stop : "gate";
-    if (stock_mmio_mov_exit(vmcb,ctl,&board,&vapic,frame,DecodeAssists,&vmmio)) return "mmio";
+    if (stock_mmio_mov_exit(vmcb,ctl,&board,&vapic,frame,DecodeAssists,&vmmio,&ev)) return "mmio";
     if (stock_shadow_write_stop(vmcb,ctl)) return "SEALED SHADOW WRITE";
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb,ctl,&vlazy)) return "image data write";
@@ -399,9 +399,10 @@ static int run(void)
     CHECK(admitted(TRAP(2)) && fresh(TRAP(3)) && hash!=table_hash());
     CHECK(restarts(TRAP(1)+CrossAt,TRUE) && stock_lazy_shadow_restarts==1);
     CHECK(line_is(INTSHADOW,TRAP(2),TRAP(1)+CrossAt,FINAL|0x11,1)); /* the only line of this exit */
-    /* The diagnostics describe this exit, in which the MMIO owner did not
-     * get past its entry check, not the store retired before it. */
-    CHECK(!vmmio.stage && !vmmio.va && !vmmio.wgpa && !vlazy.stage);
+    /* The diagnostics describe this exit, in which the MMIO owner got no
+     * further than the fault shape (a fetch), not the store retired before
+     * it. */
+    CHECK(vmmio.stage==1 && !vmmio.va && !vmmio.wgpa && !vlazy.stage);
 
     /* ---- STI-READ: the same behind MOV ECX,[xAPIC version]. ---- */
     CHECK(!strcmp(apic_access(MMIO_READ,0x30,TRAP(2)+StubAt,stub[StiRead],14,FALSE),"mmio"));
@@ -409,7 +410,7 @@ static int run(void)
     CHECK(vmmio.stage==3 && vmmio.wgpa==EF_APIC_VA+0x30);
     CHECK(!strcmp(cross(StiRead,TRUE,0),"lazy exec") && admitted(TRAP(3)) && fresh(TRAP(4)));
     CHECK(restarts(TRAP(2)+CrossAt,TRUE) && line_is(INTSHADOW,TRAP(3),TRAP(2)+CrossAt,FINAL|0x11,2));
-    CHECK(*stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION && !vmmio.stage);
+    CHECK(*stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION && vmmio.stage==1);
 
     /* ---- STI-STORE: trap page 0 is read+execute since PLAIN; the store
      * behind the STI is the lazy write owner's fault, in the shadow. ---- */
@@ -528,21 +529,22 @@ static int run(void)
         npf(WRITE_FAULT,page+2*EF_PAGE-8,CODE,FALSE,0x80000b0eu);
         CHECK(took("lazy write") && writable(page+EF_PAGE) && stock_lazy_shadow_restarts==count); }
 
-      /* An emulated access inside a shadow is not retired: retiring would
-       * end the shadow, which the MMIO owner does not model. Nothing of it
-       * is done: RIP, the register and the xAPIC are untouched. */
+      /* An emulated access inside a shadow is retired like any other and
+       * ends the shadow (stock_event_insn_done). One that interrupted a
+       * delivery is not: RIP, the register and the xAPIC are untouched. */
       hash=table_hash();
       { const UINT8 tpr_store[6]={0x89,0x83,0x80,0x00,0x00,0x00}; /* MOV [RBX+80h],EAX */
         const UINT32 tpr=vapic.tpr;
-        npf(MMIO_WRITE,EF_APIC_VA+0x80,rip,TRUE,0);
+        npf(MMIO_WRITE,EF_APIC_VA+0x80,rip,TRUE,0x80000b0eu);
         FIELD(UINT8,0xd0)=sizeof tpr_store; memcpy(vmcb+0xd1,tpr_store,sizeof tpr_store);
         *stock_cpu_gpr(vmcb,frame,3)=EF_APIC_VA; FIELD(UINT64,Rax)=0x20;
         CHECK(took("NESTED PAGE FAULT") && FIELD(UINT64,Rip)==rip && vapic.tpr==tpr && !vmmio.stage);
-        npf(MMIO_WRITE,EF_APIC_VA+0x80,rip,FALSE,0);
-        CHECK(took("mmio") && FIELD(UINT64,Rip)==rip+6 && vapic.tpr==0x20 && vmmio.stage==3);
+        npf(MMIO_WRITE,EF_APIC_VA+0x80,rip,TRUE,0);
+        CHECK(took("mmio") && FIELD(UINT64,Rip)==rip+6 && vapic.tpr==0x20 && vmmio.stage==3 && !(FIELD(UINT64,Shadow)&1));
         npf(MMIO_READ,EF_APIC_VA+0x30,rip,TRUE,0);
         memcpy(vmcb+0xd1,stub[StiRead],6); *stock_cpu_gpr(vmcb,frame,1)=0;
-        CHECK(took("NESTED PAGE FAULT") && FIELD(UINT64,Rip)==rip && !*stock_cpu_gpr(vmcb,frame,1) && !vmmio.stage); }
+        CHECK(took("mmio") && FIELD(UINT64,Rip)==rip+6 && *stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION &&
+              !(FIELD(UINT64,Shadow)&1)); }
 
       /* A fetch that is not from DRAM is never admitted, shadow or not:
        * the xAPIC page (a device, absent by design), the variable store

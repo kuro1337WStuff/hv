@@ -23,13 +23,14 @@ int main(void)
         CHECK(stock_cpuid_find(r->first)==r && stock_cpuid_find(r->last)==r);
     }
     /* Every leaf base c26ac33 answered explicitly, with its exact words
-     * (stock_cpu_exit switch at the base), literal here on purpose. */
+     * (stock_cpu_exit switch at the base), literal here on purpose; the
+     * extended EDX is the base's plus the shared flags it left out. */
     CHECK(answers(0,6,0x68747541,0x444d4163,0x69746e65));
     CHECK(answers(1,0x00020f32,0x00010800,0x00982201,0x0789f3fd));
     CHECK(answers(6,4,0,0,0) && answers(7,0,0,0,0));
     CHECK(answers(0x40000000u,0x40000000u,0x614c7648,0x444d4162,0x74736554) && answers(0x40000001u,0,0,0,0));
     CHECK(answers(0x80000000u,0x80000008u,0x68747541,0x444d4163,0x69746e65));
-    CHECK(answers(0x80000001u,0x00020f32,0,1,0x21108b61) && answers(0x80000008u,0x3020,0,0,0));
+    CHECK(answers(0x80000001u,0x00020f32,0,1,0x2191fbfd) && answers(0x80000008u,0x3020,0,0,0));
     /* The policy must not advertise what the virtual CPU lacks. */
     const StockCpuidRow *one=stock_cpuid_find(1), *ext=stock_cpuid_find(0x80000001u);
     CHECK(!(one->ecx&(1u<<31)));  /* hypervisor present */
@@ -40,6 +41,8 @@ int main(void)
     CHECK(!(ext->ecx&(1u<<2)) && !(ext->ecx&(1u<<12)));                          /* SVM, SKINIT */
     CHECK(!(ext->edx&(1u<<27)) && !(ext->edx&(1u<<26)));                         /* RDTSCP, 1-GiB pages */
     CHECK((ext->edx&((1u<<29)|(1u<<20)|(1u<<11)))==((1u<<29)|(1u<<20)|(1u<<11))); /* LM, NX, SYSCALL */
+    /* The flags the two words share (bits 0-9, 12-17, 23, 24) agree. */
+    CHECK(!((one->edx^ext->edx)&0x0183f3ffu));
     /* Leaves the base answered with zero by default and Windows may read
      * inside the three declared ranges stay zero. */
     static const uint32_t zero[]={2,3,4,5,8,0xb,0xd,0x10,0xffff,0x40000002u,0x40000010u,0x4000ffffu,
@@ -65,7 +68,7 @@ int main(void)
         {0x40000000u,0x40000000u,{0x40000000,0x614c7648,0x444d4162,0x74736554}},
         {0x40000001u,0x4000ffffu,{0,0,0,0}},
         {0x80000000u,0x80000000u,{0x80000008,0x68747541,0x444d4163,0x69746e65}},
-        {0x80000001u,0x80000001u,{0x00020f32,0,0x00000001,0x21108b61}},
+        {0x80000001u,0x80000001u,{0x00020f32,0,0x00000001,0x2191fbfd}},
         {0x80000002u,0x80000007u,{0,0,0,0}},
         {0x80000008u,0x80000008u,{0x00003020,0,0,0}},
         {0x80000009u,0x8000ffffu,{0,0,0,0}}};

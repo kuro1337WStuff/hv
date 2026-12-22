@@ -134,7 +134,23 @@ option casemap:none
 ;     error code, and the CPUID handler accepts CPL 0 and 3 alike (the host
 ;     test runs both). Only the delivery differs, a stack switch that is the
 ;     processor's own.
-;  8. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
+;     Last, CPUID leaf 1 and leaf 80000001h: the flags the two EDX words
+;     share (bits 0-9, 12-17, 23, 24; Vol. 3 E.4.2) must be equal.
+;  8. Instructions the board completes for the guest, which must end like
+;     ones the processor completed (stock_event_insn_done, stock_event.h).
+;       STEP-CPUID  POPF sets TF, then CPUID (leaf 0): one #DB with the byte
+;                   after the CPUID as return rIP and DR6.BS set
+;       STEP-RDTSC  the same with an RDTSC, which the board intercepts; a NOP
+;                   follows, and the trap must report the NOP, not the byte
+;                   after it
+;       SS-CPUID    MOV SS, then CPUID (leaf 0) in its interrupt shadow: the
+;                   table values (6, "AuthenticAMD"), and no stop
+;       STEP-IN     the same trap with IN AL,DX from COM1's line status
+;                   register, a port the board emulates
+;     The three #DB come from the board, not from the processor: it injects
+;     them (15.20), so no HV:EXC line appears for them. The handler is the
+;     one of part 4.
+;  9. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
 ;     the board must refuse with its terminal stop.
 ;
 ; Entry (set by event_fixture_build; not a callable procedure):
@@ -143,7 +159,7 @@ option casemap:none
 ;   GDTR: flat code 08h / data 10h. IDTR: the gates of EfGates below.
 ;   RSP = top of a private writable stack page.
 ;   RBX = virtual address of the xAPIC page (FEE00000h).
-;   RCX = mode: 1 run parts 1 to 7; 2 run part 8.
+;   RCX = mode: 1 run parts 1 to 8; 2 run part 9.
 ;   RSI = virtual address of the first of RDI consecutive 4 KiB trap pages.
 ;         Each starts with a RET (C3h) and has never been executed or
 ;         written to through the guest.
@@ -232,9 +248,19 @@ option casemap:none
 ;       the #UD handler, as for part 3: once, RIP = the instruction
 ;   EVENT:FIXTURE:CPUID:<OK|FAIL>:EAX=<..>:EBX=<..>:ECX=<..>:EDX=<..>
 ;       the four registers after CPUID 20000000h; OK: all zero
+;   EVENT:FIXTURE:EDX:<OK|FAIL>:EDX1=<..>:EDX81=<..>   EDX of the leaves 1
+;       and 80000001h; OK: equal under 0183F3FFh
+;   EVENT:FIXTURE:SITES:STEP-CPUID=<a>:STEP-RDTSC=<a>:SS-CPUID=<a>:STEP-IN=<a>
+;                                            addresses of the four of part 8
+;   EVENT:FIXTURE:DR6:...:CASE=<STEP-CPUID|STEP-RDTSC|STEP-IN>  as for STEP
+;   EVENT:FIXTURE:DELIVER:...:CASE=<STEP-CPUID|STEP-RDTSC|STEP-IN>  as for
+;       STEP: once, RIP = the byte after the instruction
+;   EVENT:FIXTURE:SSCPUID:<OK|FAIL>:EAX=<..>:EBX=<..>:ECX=<..>:EDX=<..>
+;       OK: 6, 68747541h, 444D4163h and 69746E65h
 ;   EVENT:FIXTURE:PASS                       every part passed
 ;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP|TPR
-;       |TPR-NPF|PF|PF-NPF|BP-PF|RSM|RDPRU|MONITORX|MWAITX|CPUID>
+;       |TPR-NPF|PF|PF-NPF|BP-PF|RSM|RDPRU|MONITORX|MWAITX|CPUID|EDX
+;       |STEP-CPUID|STEP-RDTSC|SS-CPUID|STEP-IN>
 ;                                            one line per failed part
 ;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
 ;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
@@ -271,6 +297,7 @@ EF_BLOB_MAX   EQU 200000h - (7 + EF_TRAP_PAGES + 1) * 1000h
 EF_TPR_CLASS  EQU EF_VEC_TIMER SHR 4   ; CR8 value that masks the timer vector
 EF_TPR_SUB    EQU 5            ; a nonzero TPR[3:0] for the xAPIC store
 EF_LEAF_OUTSIDE EQU 20000000h  ; a CPUID leaf outside the board's policy ranges
+EF_EDX_SHARED EQU 0183F3FFh    ; flags Fn0000_0001_EDX and Fn8000_0001_EDX share
 EF_TPR_POLLS  EQU 100000h      ; IRR reads before part 5 gives up waiting for
                                ; the timer; each read is one exit, at which
                                ; the board samples its clock
@@ -293,6 +320,11 @@ EF_FAIL_RDPRU    EQU 4000h
 EF_FAIL_MONITORX EQU 8000h
 EF_FAIL_MWAITX   EQU 10000h
 EF_FAIL_CPUID    EQU 20000h
+EF_FAIL_STEP_CPUID EQU 40000h
+EF_FAIL_STEP_RDTSC EQU 80000h
+EF_FAIL_SS_CPUID EQU 100000h
+EF_FAIL_STEP_IN  EQU 200000h
+EF_FAIL_EDX      EQU 400000h
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -327,6 +359,14 @@ ENDM
 ef_arm MACRO
     call r10
     ef_stack
+ENDM
+
+;; Set RFLAGS.TF with POPF on the current trap page: the #DB follows the
+;; instruction after this macro. ef_stack has set RSP and cleared the record.
+ef_set_tf MACRO
+    pushfq
+    or qword ptr [rsp], 100h
+    popfq
 ENDM
 
 ;; Back on the boot stack: print the verdict of one case and move `step`
@@ -471,6 +511,7 @@ PUBLIC EfIcebpSite, EfIcebpNpfSite, EfStepSite
 PUBLIC EfApicLoad, EfTprSite, EfTprNpfSite
 PUBLIC EfPfSite, EfPfNpfSite, EfBpPfSite
 PUBLIC EfRsmSite, EfRdpruSite, EfMonitorxSite, EfMwaitxSite, EfCpuidSite
+PUBLIC EfStepCpuidSite, EfStepRdtscSite, EfSsCpuidSite, EfStepInSite
 
 EfStart LABEL BYTE
     cld
@@ -865,6 +906,119 @@ ef_cpuid_values:
     ef_field ef_t_ecx, r11
     ef_field ef_t_edx, r13
     call ef_crlf
+
+    ; EDX: the shared flags of the basic and the extended word agree
+    mov r12, rbx                ; xAPIC base
+    mov eax, 1
+    cpuid
+    mov r8d, edx
+    mov eax, 80000001h
+    cpuid
+    mov r9d, edx
+    mov rbx, r12
+    mov eax, r8d
+    xor eax, r9d
+    test eax, EF_EDX_SHARED
+    jnz short ef_edx_bad
+    ef_say ef_t_edx_ok
+    jmp short ef_edx_values
+ef_edx_bad:
+    or ebp, EF_FAIL_EDX
+    ef_say ef_t_edx_fail
+ef_edx_values:
+    mov rax, r8
+    call ef_hex
+    ef_field ef_t_edx81, r9
+    call ef_crlf
+    ef_touch
+
+    ; ---- Part 8: completed instructions under TF and in a shadow ----
+    ef_say ef_t_sites_step_cpuid
+    lea rax, EfStepCpuidSite
+    call ef_hex
+    ef_say ef_t_site_step_rdtsc
+    lea rax, EfStepRdtscSite
+    call ef_hex
+    ef_say ef_t_site_ss_cpuid
+    lea rax, EfSsCpuidSite
+    call ef_hex
+    ef_say ef_t_site_step_in
+    lea rax, EfStepInSite
+    call ef_hex
+    call ef_crlf
+
+    ; STEP-CPUID. R8 keeps the xAPIC base across CPUID; the handler leaves it.
+    mov r8, rbx
+    ef_dr6_before
+    bts rdi, 14
+    ef_stack
+    xor eax, eax                ; leaf 0
+    ef_set_tf
+EfStepCpuidSite LABEL BYTE
+    cpuid
+ef_step_cpuid_after:
+    nop
+    mov rbx, r8
+    ef_dr6_after ef_n_step_cpuid, EF_FAIL_STEP_CPUID
+    ef_verdict ef_n_step_cpuid, ef_step_cpuid_after, EF_FAIL_STEP_CPUID, ef_report_plain, 0
+
+    ; STEP-RDTSC
+    ef_dr6_before
+    bts rdi, 14
+    ef_stack
+    ef_set_tf
+EfStepRdtscSite LABEL BYTE
+    rdtsc
+ef_step_rdtsc_after:
+    nop
+    ef_dr6_after ef_n_step_rdtsc, EF_FAIL_STEP_RDTSC
+    ef_verdict ef_n_step_rdtsc, ef_step_rdtsc_after, EF_FAIL_STEP_RDTSC, ef_report_plain, 0
+
+    ; SS-CPUID: no #DB, so R12 keeps the xAPIC base
+    mov r12, rbx
+    mov cx, ss
+    xor eax, eax                ; leaf 0
+    mov ss, cx                  ; shadow: covers exactly the CPUID
+EfSsCpuidSite LABEL BYTE
+    cpuid
+    mov r8, rax
+    mov r9, rbx
+    mov r11, rcx
+    mov r13, rdx
+    mov rbx, r12
+    cmp r8, 6
+    jne short ef_ss_cpuid_bad
+    cmp r9, 68747541h           ; "Auth"
+    jne short ef_ss_cpuid_bad
+    cmp r11, 444D4163h          ; "cAMD"
+    jne short ef_ss_cpuid_bad
+    cmp r13, 69746E65h          ; "enti"
+    jne short ef_ss_cpuid_bad
+    ef_say ef_t_ss_cpuid_ok
+    jmp short ef_ss_cpuid_values
+ef_ss_cpuid_bad:
+    or ebp, EF_FAIL_SS_CPUID
+    ef_say ef_t_ss_cpuid_fail
+ef_ss_cpuid_values:
+    mov rax, r8
+    call ef_hex
+    ef_field ef_t_ebx, r9
+    ef_field ef_t_ecx, r11
+    ef_field ef_t_edx, r13
+    call ef_crlf
+
+    ; STEP-IN
+    ef_dr6_before
+    bts rdi, 14
+    ef_stack
+    mov edx, 3FDh               ; COM1 line status register
+    ef_set_tf
+EfStepInSite LABEL BYTE
+    in al, dx
+ef_step_in_after:
+    nop
+    ef_dr6_after ef_n_step_in, EF_FAIL_STEP_IN
+    ef_verdict ef_n_step_in, ef_step_in_after, EF_FAIL_STEP_IN, ef_report_plain, 0
     ef_touch
 
     ; ---- Verdict ----
@@ -891,9 +1045,14 @@ ef_failed:
     ef_fail_line EF_FAIL_MONITORX, ef_t_fail_monitorx
     ef_fail_line EF_FAIL_MWAITX, ef_t_fail_mwaitx
     ef_fail_line EF_FAIL_CPUID, ef_t_fail_cpuid
+    ef_fail_line EF_FAIL_EDX, ef_t_fail_edx
+    ef_fail_line EF_FAIL_STEP_CPUID, ef_t_fail_step_cpuid
+    ef_fail_line EF_FAIL_STEP_RDTSC, ef_t_fail_step_rdtsc
+    ef_fail_line EF_FAIL_SS_CPUID, ef_t_fail_ss_cpuid
+    ef_fail_line EF_FAIL_STEP_IN, ef_t_fail_step_in
     jmp ef_halt
 
-    ; ---- Part 8 (mode 2): a value the board must refuse ----
+    ; ---- Part 9 (mode 2): a value the board must refuse ----
 ef_negative:
     ef_say ef_t_negative
     mov ecx, 1Bh
@@ -1347,6 +1506,23 @@ ef_text ef_t_fail_rdpru,    <'EVENT:FIXTURE:FAIL:RDPRU', 13, 10>
 ef_text ef_t_fail_monitorx, <'EVENT:FIXTURE:FAIL:MONITORX', 13, 10>
 ef_text ef_t_fail_mwaitx,   <'EVENT:FIXTURE:FAIL:MWAITX', 13, 10>
 ef_text ef_t_fail_cpuid,    <'EVENT:FIXTURE:FAIL:CPUID', 13, 10>
+ef_text ef_t_edx_ok,        <'EVENT:FIXTURE:EDX:OK:EDX1='>
+ef_text ef_t_edx_fail,      <'EVENT:FIXTURE:EDX:FAIL:EDX1='>
+ef_text ef_t_edx81,         <':EDX81='>
+ef_text ef_t_fail_edx,      <'EVENT:FIXTURE:FAIL:EDX', 13, 10>
+ef_text ef_t_sites_step_cpuid, <'EVENT:FIXTURE:SITES:STEP-CPUID='>
+ef_text ef_t_site_step_rdtsc, <':STEP-RDTSC='>
+ef_text ef_t_site_ss_cpuid, <':SS-CPUID='>
+ef_text ef_t_site_step_in,  <':STEP-IN='>
+ef_text ef_n_step_cpuid,    <'STEP-CPUID'>
+ef_text ef_n_step_rdtsc,    <'STEP-RDTSC'>
+ef_text ef_n_step_in,       <'STEP-IN'>
+ef_text ef_t_ss_cpuid_ok,   <'EVENT:FIXTURE:SSCPUID:OK:EAX='>
+ef_text ef_t_ss_cpuid_fail, <'EVENT:FIXTURE:SSCPUID:FAIL:EAX='>
+ef_text ef_t_fail_step_cpuid, <'EVENT:FIXTURE:FAIL:STEP-CPUID', 13, 10>
+ef_text ef_t_fail_step_rdtsc, <'EVENT:FIXTURE:FAIL:STEP-RDTSC', 13, 10>
+ef_text ef_t_fail_ss_cpuid, <'EVENT:FIXTURE:FAIL:SS-CPUID', 13, 10>
+ef_text ef_t_fail_step_in,  <'EVENT:FIXTURE:FAIL:STEP-IN', 13, 10>
 ef_text ef_t_fail_entry,    <'EVENT:FIXTURE:FAIL:ENTRY', 13, 10>
 ef_text ef_t_fail_trap,     <'EVENT:FIXTURE:FAIL:TRAP:S0='>
 ef_text ef_t_s1,            <':S1='>

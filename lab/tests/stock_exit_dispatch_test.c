@@ -175,7 +175,7 @@ int main(void)
     FIELD(UINT64,Rip)=0xfffff80000001000ull; FIELD(UINT64,NextRip)=0xfffff80000001002ull;
     CHECK(!stock_exit_complete(vmcb,Nrips,stock_exit_advance(),&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0xfffff80000001002ull);
     FIELD(UINT64,NextRip)=FIELD(UINT64,Rip)+15;
-    CHECK(!stock_exit_retire(vmcb,Nrips|0x81) && FIELD(UINT64,Rip)==0xfffff80000001011ull);
+    CHECK(!stock_exit_retire(vmcb,Nrips|0x81,&ev) && FIELD(UINT64,Rip)==0xfffff80000001011ull);
     FIELD(UINT64,Rip)=0x1000; FIELD(UINT64,NextRip)=0x1002;
     CHECK(unchanged_complete(0,stock_exit_advance(),"NRIPS ABSENT"));
     CHECK(unchanged_complete(~(UINT32)Nrips,stock_exit_advance(),"NRIPS ABSENT")); /* NP + decode assists do not imply NRIPS */

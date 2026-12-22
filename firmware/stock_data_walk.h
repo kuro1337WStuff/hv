@@ -13,23 +13,35 @@ static BOOLEAN stock_canonical48(UINT64 va)
     return va>>47==0 || va>>47==0x1ffffu;
 }
 
-/** Restrictive data-access profile: flat 64-bit CPL0, no debug, shadow,
- * LA57, SMAP, protection keys or CET. No exception injection on refusal. */
+/** Restrictive data-access profile: flat 64-bit CPL0, no armed DR7, LA57,
+ * SMAP, protection keys or CET, and no RFLAGS bit of `refused_flags`. The
+ * interrupt shadow is the caller's to judge. No exception injection on
+ * refusal. */
 static BOOLEAN stock_long_mode_profile_cpl(UINT8 *vmcb, UINT32 refused_flags, BOOLEAN allow_user)
 {
     UINT8 cpl=FIELD(UINT8,0x4cb);
     return (cpl==0 || (allow_user && cpl==3)) && (FIELD(UINT16,Cs+2)&0x698)==0x298 &&
         (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull && (FIELD(UINT64,GuestEfer)&(1u<<10)) &&
         !(FIELD(UINT64,Cr4)&~0x6f8ull) && (FIELD(UINT64,Cr4)&0x20) &&
-        !(FIELD(UINT64,Flags)&refused_flags) && !(FIELD(UINT64,Dr7)&0xff) && !(FIELD(UINT64,0x68)&1);
+        !(FIELD(UINT64,Flags)&refused_flags) && !(FIELD(UINT64,Dr7)&0xff);
 }
 static BOOLEAN stock_long_mode_profile(UINT8 *vmcb, UINT32 refused_flags)
 {
-    return stock_long_mode_profile_cpl(vmcb,refused_flags,FALSE);
+    return stock_long_mode_profile_cpl(vmcb,refused_flags,FALSE) && !(FIELD(UINT64,0x68)&1);
 }
+/** For the owners that neither complete the faulting instruction nor restart
+ * it for one: no TF, VM, RF or interrupt shadow. */
 static BOOLEAN stock_plain_long_mode(UINT8 *vmcb)
 {
     return stock_long_mode_profile(vmcb,0x30100u);
+}
+/** For the owners that complete the instruction themselves, through
+ * stock_event_insn_done() (MMIO, port, string port and the two firmware
+ * store owners): TF and an interrupt shadow are accepted, because the
+ * completion delivers the trap and ends the shadow; VM and RF are not. */
+static BOOLEAN stock_completing_long_mode(UINT8 *vmcb)
+{
+    return stock_long_mode_profile_cpl(vmcb,0x30000u,FALSE);
 }
 /** Restart-only NPT handlers do not retire the instruction; RF alone is
  * consumed by its re-execution and DR7 breakpoints remain refused. */
@@ -88,14 +100,15 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  *    event type;
  *  - TF, VM, an armed DR7 breakpoint at CPL 0, and every mode outside the
  *    list above, unchanged.
- * Three other gates test the shadow and keep refusing it. Behind two of
- * them the handlers retire the instruction, which ends the shadow, and do
- * not model that: stock_plain_long_mode (MMIO, port and firmware-phase
- * owners) and stock_cpu_insn_gate (stock_cpu_exit.h). The third,
- * stock_restart_long_mode above, serves the two image owners of
- * stock_dxe_admit.h, which restart like the lazy owners; it was left as it
- * was, and a fault it refuses for the shadow goes on to the lazy owners.
- * Nothing is said here about handlers behind none of these gates. */
+ * Two other gates test the shadow and keep refusing it:
+ * stock_plain_long_mode (the PEI image and shadow admissions) and
+ * stock_restart_long_mode above (the two image owners of
+ * stock_dxe_admit.h, which restart like the lazy owners; a fault it refuses
+ * for the shadow goes on to the lazy owners). The owners that complete an
+ * instruction accept it (stock_completing_long_mode above,
+ * stock_cpu_insn_gate in stock_cpu_exit.h) and end it with the instruction
+ * (stock_event_insn_done). Nothing is said here about handlers behind none
+ * of these gates. */
 static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
 {
     UINT8 cpl=FIELD(UINT8,0x4cb);

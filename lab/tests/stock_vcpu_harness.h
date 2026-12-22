@@ -52,12 +52,14 @@ static UINT64 harness_clock=1000000; /* reference counter 40000020h, 100 ns tick
 static UINT64 harness_cr0=0x80050033ull, harness_cr4=(1u<<5)|(1u<<9)|(1u<<18), harness_xcr0=7;
 /** Called before every reading of the reference counter. */
 static void (*harness_on_clock)(void);
+static UINT64 harness_apic_base; /* MSR 1Bh when nonzero; else harness_on_msr answers it */
 /** Answers every MSR the harness has no value for; without it they read 0. */
 static UINT64 (*harness_on_msr)(unsigned index);
 static UINT64 harness_msr(unsigned index)
 {
     if (index==0x40000020u) { if (harness_on_clock) harness_on_clock(); return harness_clock+=7; }
     if (index==0xc0000080u) return 0x1d01; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
+    if (index==0x1bu && harness_apic_base) return harness_apic_base;
     return harness_on_msr ? harness_on_msr(index) : 0;
 }
 #define __readmsr(index) harness_msr((unsigned)(index))

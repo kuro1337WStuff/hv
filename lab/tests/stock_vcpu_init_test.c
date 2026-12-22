@@ -23,6 +23,7 @@ enum { Vcpus=4, Vector=0x51, Sipi=0x9f };
 enum { IcrNmi=0x4400, IcrInit=0x4500, IcrStartup=0x4600 }; /* message type with level assert, edge */
 #define GP UINT64_C(0x80000b0d)
 #define NMI UINT64_C(0x80000202)
+#define DB UINT64_C(0x80000301)
 
 static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
 static StockArena *const arena=(StockArena *)arena_bytes; /* the control arena */
@@ -225,6 +226,38 @@ static int events_dropped(void)
     return 0;
 }
 
+/* The single-step #DB that a completed instruction left due, queued or
+ * submitted by an entry that was given up, with TF still set and a shadow
+ * open: none of the three reaches the started vCPU, also when one pass applies
+ * the INIT and the STARTUP. */
+static int step_dropped(void)
+{
+    for (unsigned shape=0;shape<4;++shape) {
+        const int given_up=shape&1, one_pass=shape>>1;
+        CHECK(machine(1,HARNESS_FEATURES));
+        UINT8 *vmcb=v.vmcb;
+        RUNS(enter()); RUNS(booked(0));
+        FIELD(UINT64,Flags)|=0x100;
+        CHECK(!stock_event_insn_done(&v.events,vmcb,FIELD(UINT64,Rip)+2));
+        CHECK(v.events.queued==DB && (FIELD(UINT64,Dr6)&0x4000));
+        if (given_up) { RUNS(enter()); CHECK(v.events.submitted==DB && FIELD(UINT64,0xa8)==DB); }
+        FIELD(UINT32,0x68)=1;
+        send(IcrInit);
+        if (one_pass) {
+            send(IcrStartup|(unsigned)Sipi);
+            step_b();
+            CHECK(!processor_state(Sipi<<8,(UINT64)Sipi<<12,0,FIELD(UINT64,Cr0)));
+            RUNS(enter());
+        } else {
+            step_b();
+            CHECK(!init_applied(0));
+            CHECK(!started(Sipi));
+        }
+        CHECK(!v.events.queued && !v.events.submitted && !FIELD(UINT64,0xa8) && !FIELD(UINT32,0x68));
+    }
+    return 0;
+}
+
 /* An NMI no handler has seen is held over the INIT and delivered after the
  * STARTUP, wherever it was. */
 static int nmi_held(void)
@@ -415,6 +448,7 @@ int main(void)
     CHECK(!harness_arena_cold(running,arena));
     CHECK(!taken_offer());
     CHECK(!events_dropped());
+    CHECK(!step_dropped());
     CHECK(!nmi_held());
     CHECK(!kept_and_cleared());
     CHECK(!startup());

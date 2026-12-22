@@ -21,12 +21,14 @@
 #define STOCK_CPU_SIGNATURE 0x00020f32u /* virtual FMS, also cold EDX */
 /* Fn0000_0001_EDX: FPU DE PSE TSC MSR PAE MCE CX8 APIC MTRR PGE MCA CMOV PAT
  * CLFSH MMX FXSR SSE SSE2. AMD's extended EDX repeats the shared features,
- * not SSE/SSE2; its bits 11/20/29 are SYSCALL/NX/LM.
+ * FPU DE PSE TSC MSR PAE MCE CX8 APIC MTRR PGE MCA CMOV PAT MMX FXSR, each
+ * "same as" its Fn0000_0001_EDX bit (vol. 3 §E.4.2, physical pp. 1976-1977);
+ * its bits 11/20/29 are SYSCALL/NX/LM. SSE, SSE2 and CLFSH have no bit there.
  * Fn0000_0001_ECX: SSE3 SSSE3 CX16 SSE4.1 SSE4.2 POPCNT. */
 #define STOCK_CPU_BASIC_EDX 0x0789F3FDu
 #define STOCK_CPU_BASIC_ECX (0x1u|0x200u|0x2000u|0x80000u|0x100000u|0x800000u)
 #define STOCK_CPU_EXT_ECX 0x00000001u /* LAHF/SAHF */
-#define STOCK_CPU_EXT_EDX   0x21108b61u
+#define STOCK_CPU_EXT_EDX   0x2191fbfdu
 
 /** One policy row for the inclusive leaf range [first,last]; ECX (subleaf)
  * is ignored by every row. Exact rows have first == last. */
@@ -37,7 +39,8 @@ typedef struct {
 } StockCpuidRow;
 
 /* Ascending and disjoint. Values are those base c26ac33 answered during the
- * proven Windows boot. The Reserved rows make its former `default: zero`
+ * proven Windows boot, except the extended EDX, which now repeats every
+ * shared flag of leaf 1. The Reserved rows make its former `default: zero`
  * explicit and bounded to the three architectural function-number ranges:
  * standard 0000_xxxxh, hypervisor 4000_xxxxh, extended 8000_xxxxh.
  * "AuthenticAMD" = EBX 68747541h, EDX 69746E65h, ECX 444D4163h.

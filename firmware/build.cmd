@@ -442,6 +442,15 @@ rem                   a table change, edits while the other processor is in
 rem                   the guest, or enters without the flush. Each must stop by
 rem                   name. The run loop has all three (stock_uefi.h,
 rem                   STOCK_SMP_FAULT_SWITCHES); refused without smp-fixture.
+rem   tsc-probe, tsc-probe-negative
+rem                   a fixture image, not a board to run an operating system
+rem                   on: the one vCPU starts in tsc_probe_guest.asm, which
+rem                   reads the TSC with the RDTSC intercept clear and waits
+rem                   for its timer in three kinds of loop (HV_TSC_PROBE=1|2,
+rem                   stock_tsc_probe.h). With +smp it also measures every
+rem                   processor's TSC against the first's. The negative must
+rem                   fail by name. Not with a fixture guest, a fault word or
+rem                   +smp2.
 rem smp is per-processor bring-up (stock_smp.h), not an output component:
 rem HV_STOCK_SMP=1 (+smp) admits and probes every processor and parks the
 rem others, HV_STOCK_SMP=2 (+smp2) runs a vCPU on each; the environment
@@ -462,12 +471,13 @@ rem   -event-fixture[-negative|-sti]   the event fixture
 rem   -smp-fixture[-absent]            the multiprocessor fixture
 rem   -clock-fault | -disk-lost        the clock or the disk fault
 rem   -nokick | -editlive | -noflush   a fault of the table protocol
+rem   -tsc-probe[-negative]            the TSC probe
 rem   -smp1 | -smp2                    HV_STOCK_SMP
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
 rem objects in build\stock-uefi-<tag>\. The image prints the same switches at
 rem boot as its HV:CFG line.
 rem Sets STOCK_MODE, STOCK_TAG, STOCK_FLAGS, STOCK_FIXTURE, STOCK_FAULT,
-rem STOCK_EXTRA_ASM, SW_profile and OPT. Exit code 1 with a message on a
+rem STOCK_PROBE, STOCK_EXTRA_ASM, SW_profile and OPT. Exit code 1 with a message on a
 rem refused command.
 :stock_config
 if /i "%~2"=="debug" set "STOCK_MODE=debug"
@@ -480,6 +490,8 @@ set "STOCK_FIXTURE_MODE="
 set "STOCK_FAULT="
 set "STOCK_SMP_FAULT="
 set "STOCK_SMP_FAULT_MODE="
+set "STOCK_PROBE="
+set "STOCK_PROBE_MODE="
 :stock_word
 if "%3"=="" goto :stock_resolve
 if "%~3"=="" (echo Unexpected empty stock firmware build argument. & exit /b 1)
@@ -498,6 +510,10 @@ if /i "%WORD%"=="nokick" set "SMP_FAULT=nokick" & set "SMP_FAULT_MODE=1"
 if /i "%WORD%"=="editlive" set "SMP_FAULT=editlive" & set "SMP_FAULT_MODE=2"
 if /i "%WORD%"=="noflush" set "SMP_FAULT=noflush" & set "SMP_FAULT_MODE=3"
 if defined SMP_FAULT goto :stock_smp_fault
+set "PROBE_MODE="
+if /i "%WORD%"=="tsc-probe" set "PROBE_MODE=1"
+if /i "%WORD%"=="tsc-probe-negative" set "PROBE_MODE=2"
+if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
 if /i "%WORD%"=="disk-lost" set "FAULT=disk-lost"
@@ -528,6 +544,11 @@ if defined STOCK_SMP_FAULT (echo Unexpected stock firmware build argument: a sec
 set "STOCK_SMP_FAULT=%SMP_FAULT%"
 set "STOCK_SMP_FAULT_MODE=%SMP_FAULT_MODE%"
 goto :stock_word
+:stock_probe
+if defined STOCK_PROBE (echo Unexpected stock firmware build argument: a second probe word, %WORD% & exit /b 1)
+set "STOCK_PROBE=%WORD%"
+set "STOCK_PROBE_MODE=%PROBE_MODE%"
+goto :stock_word
 :stock_resolve
 if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" if not "%HV_STOCK_SMP%"=="2" (echo HV_STOCK_SMP must be unset, 0, 1 or 2. & exit /b 1)
 if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
@@ -546,6 +567,9 @@ if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
 if defined STOCK_FAULT if defined STOCK_FIXTURE (echo The %FAULT_NAME% fault is not built with a fixture guest. & exit /b 1)
 if defined STOCK_FAULT if not "%SW_smp%"=="0" (echo The %FAULT_NAME% fault is not built with per-processor bring-up. & exit /b 1)
 if defined STOCK_SMP_FAULT if not "%STOCK_FIXTURE_MODE%"=="4" (echo The %STOCK_SMP_FAULT% fault is built with the smp-fixture guest only. & exit /b 1)
+if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The TSC probe is not built with a fixture guest. & exit /b 1)
+if defined STOCK_PROBE if defined STOCK_FAULT (echo The TSC probe is not built with a fault word. & exit /b 1)
+if defined STOCK_PROBE if "%SW_smp%"=="2" (echo The TSC probe is not built with HV_STOCK_SMP = 2. & exit /b 1)
 set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"
 if "%STOCK_DEBUG%"=="0" set "OPT=/O2"
@@ -582,6 +606,11 @@ if "%STOCK_FAULT%"=="clock-fault" (
 if "%STOCK_FAULT%"=="disk-lost" (
   set "STOCK_TAG=%STOCK_TAG%-disk-lost"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_DISK=1"
+)
+if defined STOCK_PROBE (
+  set "STOCK_TAG=%STOCK_TAG%-%STOCK_PROBE%"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_TSC_PROBE=%STOCK_PROBE_MODE%"
+  set "STOCK_EXTRA_ASM= tsc_probe_guest"
 )
 if "%SW_smp%"=="1" (
   set "STOCK_TAG=%STOCK_TAG%-smp1"
