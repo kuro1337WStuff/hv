@@ -121,6 +121,7 @@ static StockNpfRetry stock_npf_retry; /* the one vCPU's retry record (StockVcpu.
 #include "../../firmware/stock_cpu_exit.h"
 #include "../../firmware/event_fixture.h"
 #include "../../firmware/stock_event_int1.h"
+static StockPortLast vport; /* the one vCPU's port last-call record (StockVcpu.port) */
 static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 
 static char serial[4096];
@@ -879,7 +880,7 @@ static int run(void)
     for (unsigned i=0;i<3;++i) {
         exited(0x7b,(0x3f8u<<16)|0x10,CODE+0x21,CODE+0x20,0,0);
         FIELD(UINT64,Rax)='E'+i; *stock_cpu_gpr(vmcb,frame,2)=0x3f8;
-        CHECK(stock_port_exit(vmcb,&board,frame) && FIELD(UINT64,Rip)==CODE+0x21);
+        CHECK(stock_port_exit(vmcb,&board,frame,&vport) && FIELD(UINT64,Rip)==CODE+0x21);
     }
     CHECK(sent_count==3 && sent[0]=='E' && sent[1]=='F' && sent[2]=='G');
 

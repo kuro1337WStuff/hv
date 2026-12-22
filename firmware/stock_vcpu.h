@@ -115,6 +115,9 @@ typedef struct {
     /** What the MMIO owner did with this vCPU's last nested page fault
      * (stock_last_call.h). Cold: all zero. */
     StockMmioLast mmio;
+    /** What the port owner did with this vCPU's last IOIO exit
+     * (stock_last_call.h). Cold: all zero. */
+    StockPortLast port;
 } StockVcpu;
 
 /** Give the first vCPU its cold state and bind it to the pages the run

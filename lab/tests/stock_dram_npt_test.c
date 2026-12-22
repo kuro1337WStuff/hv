@@ -64,6 +64,7 @@ static Q35LowRam stock_ram;
 #include "../../firmware/stock_mmio_exit.h"
 #include "../../firmware/stock_shadow_seal.h"
 #include "../../firmware/stock_pei_fetch.h"
+static StockPortLast vport; /* the one vCPU's port last-call record (StockVcpu.port) */
 /* Host control has no UART; the firmware's serial diagnostics are discarded. */
 static void stock_uart(const char *s) { (void)s; }
 static void stock_uart_hex(UINT64 v) { (void)v; }
@@ -380,15 +381,15 @@ static int check_shadow_view(UINT8 *vmcb, char **captures)
     FIELD(UINT64,ExitCode)=0x7b; FIELD(UINT64,Rip)=0x800000;
     FIELD(UINT64,Info1)=(0x21ull<<16)|0x210; FIELD(UINT64,Info2)=0x800002;
     FIELD(UINT64,Rax)=0x12345678800000b2ull;
-    CHECK(stock_port_exit(vmcb,&board,frame) && FIELD(UINT64,Rip)==0x800002);
+    CHECK(stock_port_exit(vmcb,&board,frame,&vport) && FIELD(UINT64,Rip)==0x800002);
     FIELD(UINT64,Info1)|=1; FIELD(UINT64,Info2)+=2; FIELD(UINT64,Rax)=0xabcdeeffffffff00ull;
-    CHECK(stock_port_exit(vmcb,&board,frame) && FIELD(UINT64,Rax)==0xabcdeeffffffffb2ull);
+    CHECK(stock_port_exit(vmcb,&board,frame,&vport) && FIELD(UINT64,Rax)==0xabcdeeffffffffb2ull);
     FIELD(UINT64,Info1)=(0xcd8ull<<16)|0x241; FIELD(UINT64,Info2)+=1;
-    CHECK(stock_port_exit(vmcb,&board,frame) && FIELD(UINT64,Rax)==0xffffffffu);
+    CHECK(stock_port_exit(vmcb,&board,frame,&vport) && FIELD(UINT64,Rax)==0xffffffffu);
     FIELD(UINT64,Info1)=(0x21ull<<16)|0x210; FIELD(UINT64,Info2)=FIELD(UINT64,Rip);
-    CHECK(!stock_port_exit(vmcb,&board,frame));
+    CHECK(!stock_port_exit(vmcb,&board,frame,&vport));
     FIELD(UINT64,Info1)|=1; ++FIELD(UINT64,Info2);
-    CHECK(stock_port_exit(vmcb,&board,frame) && FIELD(UINT64,Rax)==0xffffffb2u);
+    CHECK(stock_port_exit(vmcb,&board,frame,&vport) && FIELD(UINT64,Rax)==0xffffffb2u);
     FIELD(UINT64,ExitCode)=0x400; FIELD(UINT64,Info1)=(1ull<<32)|0x15;
     FIELD(UINT64,Rip)=FIELD(UINT64,Info2)=base+0x5457;
     CHECK(stock_shadow_view(vmcb,&v) && v.image==sample && v.hobs==list && v.base==base &&
@@ -665,16 +666,16 @@ int main(int argc, char **argv)
      const UINT64 ins_info=FIELD(UINT64,Info1);
      FIELD(UINT64,ExitCode)=0x7b; FIELD(UINT64,Info1)=0x05110C19;
      FIELD(UINT64,Rip)=ip; FIELD(UINT64,Info2)=ip+2; frame[1]=1;
-     CHECK(stock_port_exit(vmcb,&board,frame)==FALSE);
+     CHECK(stock_port_exit(vmcb,&board,frame,&vport)==FALSE);
      FIELD(UINT64,Info1)=0x05110E1C;
      /* OUTSB consumes DS:RSI (slot 4) and must leave RDI (slot 5) alone. */
      frame[4]=high+4096;
      /* The latch accepts bytes only while etc/ramfb is selected. */
-     CHECK(stock_port_exit(vmcb,&board,frame)==FALSE && frame[4]==high+4096 && frame[1]==1);
+     CHECK(stock_port_exit(vmcb,&board,frame,&vport)==FALSE && frame[4]==high+4096 && frame[1]==1);
      {
          uint16_t item=board.item; uint32_t offset=board.offset;
          board.item=STOCK_RAMFB_ITEM; board.offset=0;
-         CHECK(stock_port_exit(vmcb,&board,frame)==TRUE);
+         CHECK(stock_port_exit(vmcb,&board,frame,&vport)==TRUE);
          CHECK(frame[4]==high+4097 && frame[5]==high+4097 && frame[1]==0 &&
                board.offset==1 && stock_ramfb_config[0]=='E');
          board.item=item; board.offset=offset;

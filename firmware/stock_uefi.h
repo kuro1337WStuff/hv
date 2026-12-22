@@ -232,7 +232,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
 #if HV_DBG_COUNTERS
     ++c->vcpu->run.io;
 #endif
-    if (stock_port_exit(vmcb,board,frame)) return stock_exit_resume();
+    if (stock_port_exit(vmcb,board,frame,&c->vcpu->port)) return stock_exit_resume();
     stock_uart("HV:IOFAIL="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rax)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2));
     stock_uart(":RCX="); stock_uart_hex(frame[1]); stock_uart(":RDX="); stock_uart_hex(frame[2]);
@@ -252,7 +252,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
         stock_uart(":RWA="); stock_uart_hex(stock_ram_write_at(vmcb,g)?1u:0u);
         stock_uart(":DXW="); stock_uart_hex(stock_dxe_ram_write_at(vmcb,g)?1u:0u);
     }
-    stock_uart(":WHY="); stock_uart(stock_port_refusal ? stock_port_refusal : "?");
+    stock_uart(":WHY="); stock_uart(c->vcpu->port.refusal ? c->vcpu->port.refusal : "?");
     stock_uart("\r\n");
     return stock_exit_terminal("IOIO REFUSED",0);
 }
@@ -630,8 +630,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * objects as before the split, and outliving a pass: the wire statistics
  * and session (stock_wire_stats, stock_wire_session), the exit profile
  * (stock_exit_profile), the exit trace (stock_probe_trace,
- * stock_trace_exit), the last-call and stage words of the port, fw_cfg
- * and page owners (stock_port_refusal, stock_fw_cfg_*, stock_lazy_*) and
+ * stock_trace_exit), the last-call and stage words of the fw_cfg
+ * and page owners (stock_fw_cfg_*, stock_lazy_*) and
  * the log throttles (stock_npf_resumes, hlt_log,
  * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)

@@ -26,4 +26,12 @@ typedef struct {
     UINT64 va, wgpa;
 } StockMmioLast;
 
+/** The last stock_port_exit() call of one vCPU (stock_port_exit.h). The
+ * `HV:IOFAIL` stop line of the same exit prints it (stock_uefi.h). */
+typedef struct {
+    /** Name of the most recent refusal (static string), NULL after a
+     * serviced access. */
+    const char *refusal;
+} StockPortLast;
+
 #endif

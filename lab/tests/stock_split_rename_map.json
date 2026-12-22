@@ -10,7 +10,8 @@
   "firmware/stock_switch.h",
   "firmware/stock_uefi.h",
   "firmware/stock_vcpu.h",
-  "firmware/stock_last_call.h"
+  "firmware/stock_last_call.h",
+  "firmware/stock_port_exit.h"
  ],
  "new_files": [
   "firmware/stock_vcpu.h",
@@ -359,7 +360,21 @@
     [
      "c->run->io",
      "c->vcpu->run.io"
+    ],
+    [
+     "stock_port_exit(vmcb,board,frame)",
+     "stock_port_exit(vmcb,board,frame,&c->vcpu->port)"
+    ],
+    [
+     "stock_port_refusal",
+     "c->vcpu->port.refusal"
     ]
+   ]
+  },
+  "stock_port_exit": {
+   "rules": [
+    ["UINT64 frame[14])", "UINT64 frame[14], StockPortLast *last)"],
+    ["stock_port_refusal", "last->refusal"]
    ]
   },
   "stock_elapsed_ns": {
@@ -584,6 +599,10 @@
    "added": [
     "#include \"stock_last_call.h\"\n"
    ]
+  },
+  "firmware/stock_port_exit.h": {
+   "removed": ["static const char *stock_port_refusal;"],
+   "added": ["#include \"stock_last_call.h\"\n"]
   },
   "firmware/stock_uefi.h": {
    "added": [
