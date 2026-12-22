@@ -23,6 +23,9 @@
 #ifdef HV_EVENT_FIXTURE
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
+#ifdef HV_SMP_FIXTURE
+#include "smp_fixture.h" /* opt-in guest for two or more vCPUs; see run_standalone_l2 */
+#endif
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
 #endif
@@ -1311,6 +1314,16 @@ static const char *run_standalone_l2(void *reservation)
 #else
     reason=event_fixture_cold(v->vmcb,arena,EfStart,(UINTN)(EfEnd-EfStart),EfGates,(UINTN)(EfGatesEnd-EfGates),HV_EVENT_FIXTURE);
 #endif
+    if (reason) return reason;
+#endif
+#if HV_FAULT_SMP && !defined(STOCK_SMP_FAULT_SWITCHES)
+#error stock_uefi.h: HV_FAULT_SMP needs the fault switches of the run loop (STOCK_SMP_FAULT_SWITCHES)
+#endif
+#ifdef HV_SMP_FIXTURE
+    /* build.cmd ... smp-fixture[-absent]: vCPU 0 starts in the fixture guest
+     * instead of at the reset vector; the other vCPUs keep the INIT state
+     * until the guest starts them (smp_fixture.h). */
+    reason=smp_fixture_cold(v->vmcb,v->frame);
     if (reason) return reason;
 #endif
     UINT8 gdtrs[20];
