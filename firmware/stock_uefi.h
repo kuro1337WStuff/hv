@@ -320,7 +320,10 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
  * next stock_event_enter() arms it as V_IRQ, or requests the VINTR window
  * when the guest halted with IF = 0. A halt with no possible wake source
  * (no pending vector, no timer deadline, RTC periodic interrupt off) stops
- * with "GUEST HLT". Resume otherwise. */
+ * with "GUEST HLT". Resume otherwise.
+ * With more than one vCPU the handler only retires the HLT and marks the vCPU
+ * halted: the loop waits, and there an IF of 0 keeps a vector from waking it
+ * (stock_vcpu_wait.h). */
 static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -329,6 +332,10 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
     UINT64 nr=FIELD(UINT64,NextRip), ip=FIELD(UINT64,Rip);
     FIELD(UINT64,Rip)=(nr>ip && nr<=ip+15)?nr:ip+1;
     FIELD(UINT32,0x68)&=~1u; /* HLT retires the STI interrupt-shadow instruction */
+#if HV_STOCK_SMP >= 2
+    /* Step B of the next pass finds the vCPU halted and waits. */
+    if (c->board->smp) { c->vcpu->halted=1; return stock_exit_resume(); }
+#endif
     uint64_t ns=stock_elapsed_ns(c->board);
     if (!stock_apic_advance(&c->vcpu->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
     HV_LOG_EVENT(
@@ -837,6 +844,57 @@ static StockVcpu *stock_board_stopped_vcpu(const StockBoard *board, StockVcpu *v
 {
     return board->smp ? board->smp->vcpu[board->stop.vcpu] : v;
 }
+
+/** The line before the stop of a processor that did not answer: what was asked
+ * of vCPU k and how far the kicks to its processor got. */
+static void stock_board_print_no_answer(const StockBoard *board, uint32_t k)
+{
+    const StockBoardSmp *smp=board->smp;
+    stock_uart("HV:SMP:STOP:NO ANSWER:CPU="); stock_uart_hex(smp->slot_of[k]);
+    stock_uart(":VCPU="); stock_uart_hex(k);
+    stock_uart(":REQ="); stock_uart_hex((UINT64)smp->vcpu[k]->words.request);
+    stock_uart(":STATE="); stock_uart_hex((UINT64)smp->vcpu[k]->words.state);
+    stock_uart(":SENT="); stock_uart_hex((UINT64)smp->cpu[k]->kick.sent);
+    stock_uart(":TAKEN="); stock_uart_hex((UINT64)smp->cpu[k]->kick.taken);
+    stock_uart("\r\n");
+}
+
+/* What the wait of a vCPU cannot decide (StockVcpuWaitOps); `ctx` is the
+ * StockExitCtx of the waiting processor. */
+static const char *stock_board_wait_lock(void *ctx) { const StockExitCtx *c=ctx; return stock_board_take(c->board,c->vcpu); }
+static void stock_board_wait_unlock(void *ctx) { const StockExitCtx *c=ctx; STOCK_BOARD_UNLOCK(c->board); }
+static const char *stock_board_wait_sleep(void *ctx)
+{
+    const StockExitCtx *c=ctx;
+    StockSleepWindow(&c->cpu->kick.taken);
+    return stock_kick_stop_name(stock_kick_check(&c->cpu->kick));
+}
+/* The board work of a pass, for a processor with no exit: what step 5 does.
+ * The RTC interrupt goes to the calling vCPU. */
+static const char *stock_board_wait_sample(void *ctx, uint64_t *now_ns)
+{
+    const StockExitCtx *c=ctx;
+    StockBoard *board=c->board;
+    const char *stop=stock_clock_sample(&board->clock,&c->cpu->clock);
+    if (stop) return stop;
+    *now_ns=stock_clock_elapsed_ns(&board->clock);
+    if (!stock_apic_advance(&c->vcpu->apic,*now_ns)) return "REFERENCE CLOCK";
+    stock_rtc_tick(&board->ports,&c->vcpu->apic,*now_ns,&board->rtc_next_ns);
+    stock_ramfb_bind(&board->ports); stock_scanout(*now_ns);
+    return NULL;
+}
+static const char *stock_board_wait_kick(void *ctx, unsigned k, uint64_t bits)
+{
+    const StockExitCtx *c=ctx;
+    return stock_board_kick(c->board,c->cpu,k,bits);
+}
+static int stock_board_wait_stopped(void *ctx) { const StockExitCtx *c=ctx; return stock_board_stopped(c->board); }
+static int stock_board_wait_rtc_on(void *ctx)
+{
+    const StockExitCtx *c=ctx;
+    const Q35LowRam *ram=c->board->ports.ram;
+    return stock_vcpu_wait_rtc_on(ram->cmos,ram->cmos_written);
+}
 #endif
 
 /* The passes themselves; defined below stock_run_vcpu(). */
@@ -873,6 +931,13 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  * guest" before it gives the lock up and reads the request word once more
  * before VMRUN, giving the entry up when a bit is set; and after VMRUN
  * publishes "host" and takes a kick's NMI before the lock (stock_kick.h).
+ * A halted vCPU, and one that waits for STARTUP, waits at the top of the pass
+ * with the lock given up (stock_vcpu_wait.h); before VMRUN a free timekeeper
+ * role is given to a sleeper that needs one, and after the clock sample the
+ * sleepers whose deadline has passed are rung.
+ * Named limit: stock_observe() reaches fail() when the screen's rows are full;
+ * on a processor other than the first that halts that processor and not the
+ * board.
  * The vCPU's inbox (StockBoard.router) is moved into its IRR before step 1
  * and again after step 4, never between a VMRUN and the booking of its exit
  * (stock_smp_ipi.h has the reason).
@@ -940,6 +1005,11 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
     UINT64 *frame=v->frame;
     StockSmpIpiVcpu *const message=&board->router.vcpu[v->index];
     StockExitCtx ctx={board,v,cpu};
+#if HV_STOCK_SMP >= 2
+    StockVcpuWaitOps waiting={0,stock_board_wait_lock,stock_board_wait_unlock,stock_board_wait_sleep,stock_board_wait_sample,
+                              stock_board_wait_kick,stock_board_wait_stopped,stock_board_wait_rtc_on,stock_board_lock_clock};
+    waiting.ctx=&ctx;
+#endif
 #if HV_DBG_CPU
 #define STOCK_MARK_DUE(marker) stock_exit_mark_due(&board->marks,marker)
 #else /* the markers of resumable outcomes are null then (HV_CPU_MARK) */
@@ -956,6 +1026,17 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         }
 #endif
         stock_smp_ipi_merge(message);
+#if HV_STOCK_SMP >= 2
+        /* B, its end: a vCPU that cannot run waits (stock_vcpu_wait.h), and the
+         * pass starts again. */
+        if (board->smp && stock_vcpu_wait_due(&board->smp->view[v->index])) {
+            const StockVcpuWaitResult waited=stock_vcpu_wait(&board->smp->wait,v->index,&waiting);
+            if (!waited.locked) *held=0;
+            if (!waited.stop) continue;
+            if (waited.silent!=STOCK_VCPU_WAIT_NOBODY) stock_board_print_no_answer(board,waited.silent);
+            return waited.stop;
+        }
+#endif
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&v->events,vmcb,&v->apic); if (event_stop) return event_stop; }
@@ -964,6 +1045,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         /* The gate above lets any N_CR3 pass, and a control area that was never
          * written names a nested table at physical 0. */
         if (FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(board->arena,Pml4)) return "NESTED ROOT CHANGED";
+        /* The RTC may have been switched on while every other vCPU was asleep:
+         * one of them has to watch the clock while this one runs. */
+        if (board->smp) { const char *cover_stop=stock_vcpu_wait_cover(&board->smp->wait,&waiting); if (cover_stop) return cover_stop; }
 #endif
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
@@ -1031,6 +1115,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             if (!stock_apic_advance(&v->apic,now_ns)) return "REFERENCE CLOCK";
             stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns);
             stock_ramfb_bind(&board->ports); stock_scanout(now_ns);
+#if HV_STOCK_SMP >= 2
+            if (board->smp) { const char *wake_stop=stock_vcpu_wait_wake_due(&board->smp->wait,now_ns,&waiting); if (wake_stop) return wake_stop; }
+#endif
         }
         HV_LOG_CPU(
         if (stock_probe_trace && stock_trace_exit<600 && reason!=0x6e &&

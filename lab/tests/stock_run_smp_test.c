@@ -47,19 +47,20 @@ static void seam_unlock(void)
 
 static unsigned sends;
 static int message_ready(void *ctx) { (void)ctx; return 1; }
-static void message_send(void *ctx) { (void)ctx; ++sends; harness_nmi_pending=1; }
+/* Only a message to vCPU 0 reaches the processor under test. */
+static void message_send(void *ctx) { ++sends; if (ctx==&smp.ipi[0]) harness_nmi_pending=1; }
 static const StockKickOps test_ops={message_ready,message_send};
 /* The other processor rings vCPU 0, as a sender does after it wrote what the
  * bit refers to. */
 static StockKickSendResult ring(void)
 {
-    return stock_kick(&vcpu[0].words,&cpu[0].kick,STOCK_REQ_EVENT,&test_ops,0);
+    return stock_kick(&vcpu[0].words,&cpu[0].kick,STOCK_REQ_EVENT,&test_ops,&smp.ipi[0]);
 }
 
 /* A board of one or two vCPUs, ready to run vCPU 0. */
 static int setup(unsigned vcpus)
 {
-    on_unlock=0; unlocks=0; sends=0;
+    on_unlock=0; unlocks=0; sends=0; harness_on_sleep=0;
     harness_on_entry=0; harness_on_ramfb=0; harness_on_clock=0; harness_nmi_pending=0; harness_serial[0]=0;
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp);
@@ -76,7 +77,7 @@ static int setup(unsigned vcpus)
         stock_board_join_vcpu(&smp,1,&vcpu[1],&cpu[1],20,0,clock_of);
     }
     if (stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,smp.count,smp.record,&cpu[0].clock)) return 0;
-    if (vcpus>1) board.smp=&smp;
+    if (vcpus>1) { board.smp=&smp; smp.ops=test_ops; }
     for (unsigned k=0;k<smp.count;++k) if (stock_vcpu_ready(&board,&vcpu[k])) return 0;
     return 1;
 }
@@ -249,8 +250,232 @@ static int lock_never_freed(void)
     return 0;
 }
 
+/* The guest executes HLT with the given IF. */
+static void halt_on(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)=0x202; }
+static void halt_off(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)=0x2; }
+static const HarnessExit hlt_on[1]={{0x78,0,0,1,halt_on}};
+static const HarnessExit hlt_off[1]={{0x78,0,0,1,halt_off}};
+
+/* vCPU 1 runs a guest elsewhere: the board is alive while vCPU 0 waits. */
+static void second_runs(void)
+{
+    smp.record[1].life=StockVcpuStarted;
+    vcpu[1].words.state=StockVcpuInGuest;
+}
+/* vCPU 1 is halted and asleep, with the given timer deadline. */
+static void second_sleeps(UINT64 deadline_ns)
+{
+    smp.record[1].life=StockVcpuStarted;
+    vcpu[1].halted=1; vcpu[1].deadline_ns=deadline_ns;
+    vcpu[1].words.state=StockVcpuAsleep;
+}
+static void rtc_on(void)
+{
+    board.ports.ram->cmos[0x0b]=0x42; board.ports.ram->cmos_written[0x0b]=1;
+}
+
+static unsigned sleeps;
+static UINT64 injected_at_wake;
+static UINT32 control_at_wake;
+static void look_at_wake(unsigned n)
+{
+    UINT8 *vmcb=page0;
+    if (n==1) { injected_at_wake=FIELD(UINT64,0xa8); control_at_wake=FIELD(UINT32,IntControl); }
+}
+static void message_while_asleep(void)
+{
+    if (++sleeps>4) { fprintf(stderr,"the sleeper never wakes\n"); exit(1); }
+    state_seen=(StockVcpuState)vcpu[0].words.state;
+    if (board.lock.next!=board.lock.serving) ++lock_held_in_guest;
+    stock_smp_ipi_request(&smp.record[0],Vector);
+    rang=ring();
+}
+/* A message wakes a halted vCPU out of its sleep; the next entry has it. */
+static int wake_by_message(void)
+{
+    CHECK(setup(2));
+    second_runs(); vcpu[0].apic.svr=0x1ff;
+    sleeps=0; lock_held_in_guest=0; harness_on_sleep=message_while_asleep; harness_on_entry=look_at_wake;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    CHECK(sleeps==1 && state_seen==StockVcpuAsleep && rang==StockKickSent && !lock_held_in_guest);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+    CHECK((control_at_wake&StockEvtVIrq) && ((control_at_wake&StockEvtVPrio)>>16)==(Vector>>4));
+    CHECK(!vcpu[0].halted && !harness_nmi_pending && smp.wait.timekeeper==STOCK_VCPU_WAIT_NOBODY);
+    CHECK(cpu[0].kick.taken==1 && !cpu[0].kick.pending);
+    return 0;
+}
+
+/* The same message, sent the moment the sleeper gives the lock up: the sender
+ * must see that it has to kick. */
+static void message_at_release(void)
+{
+    if (vcpu[0].halted && !sends) { stock_smp_ipi_request(&smp.record[0],Vector); rang=ring(); }
+}
+static int wake_at_release(void)
+{
+    CHECK(setup(2));
+    second_runs(); vcpu[0].apic.svr=0x1ff;
+    rang=StockKickNotNeeded; sleeps=0; harness_on_sleep=message_while_asleep; on_unlock=message_at_release;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    CHECK(rang==StockKickSent && !sleeps);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+    return 0;
+}
+
+static void nmi_while_asleep(void)
+{
+    if (++sleeps>4) { fprintf(stderr,"the sleeper never wakes\n"); exit(1); }
+    vcpu[0].apic.nmi=1;
+    rang=ring();
+}
+/* With IF = 0 a vector does not wake it; an NMI does, and is injected. */
+static void vector_then_nmi(void)
+{
+    if (!sleeps) { ++sleeps; stock_smp_ipi_request(&smp.record[0],Vector); rang=ring(); return; }
+    nmi_while_asleep();
+}
+static int wake_by_nmi(void)
+{
+    CHECK(setup(2));
+    second_runs(); vcpu[0].apic.svr=0x1ff;
+    sleeps=0; harness_on_sleep=vector_then_nmi; harness_on_entry=look_at_wake;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_off,1);
+    CHECK(sleeps==2);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && injected_at_wake==0x80000202u);
+    return 0;
+}
+
+static unsigned clock_calls;
+static void time_passes(void) { harness_clock+=1000; if (++clock_calls>100000) { fprintf(stderr,"the timer never wakes\n"); exit(1); } }
+static void arm_timer(void)
+{
+    StockXapic *a=&vcpu[0].apic;
+    a->svr=0x1ff; a->lvt=Vector; a->divide=0xb; /* divide by 1 */
+    a->initial=1000000; a->load_ns=a->last_ns=0;
+}
+/* A halted vCPU with a timer polls as the timekeeper and wakes by itself. */
+static int wake_by_timer(void)
+{
+    CHECK(setup(2));
+    arm_timer();
+    clock_calls=0; harness_on_clock=time_passes; sleeps=0; harness_on_sleep=message_while_asleep; harness_on_entry=look_at_wake;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    harness_on_clock=0;
+    CHECK(!sleeps && clock_calls>100);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+    CHECK((control_at_wake&StockEvtVIrq) && ((control_at_wake&StockEvtVPrio)>>16)==(Vector>>4));
+    CHECK(smp.wait.timekeeper==STOCK_VCPU_WAIT_NOBODY);
+    return 0;
+}
+
+/* The timekeeper wakes and nobody takes the role over. */
+static int silent_successor(void)
+{
+    CHECK(setup(2));
+    arm_timer(); second_sleeps(UINT64_C(1)<<60);
+    clock_calls=0; harness_on_clock=time_passes;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    harness_on_clock=0;
+    CHECK(stop && !strcmp(stop,"PROCESSOR NO ANSWER") && harness_entries==1);
+    CHECK((vcpu[1].words.request&STOCK_REQ_TIMEKEEP) && sends>=1);
+    CHECK(strstr(harness_serial,"HV:SMP:STOP:NO ANSWER:CPU=0000000000000001:VCPU=0000000000000001:REQ="));
+    return 0;
+}
+
+/* Nobody can ever run: one stop, taken by the last vCPU to halt. */
+static int guest_halts(void)
+{
+    CHECK(setup(2));
+    vcpu[1].words.state=StockVcpuParked; sleeps=0; harness_on_sleep=message_while_asleep;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    CHECK(stop && !strcmp(stop,"GUEST HLT") && harness_entries==1 && !sleeps);
+    /* One vCPU: the handler of today, which stops by itself. */
+    CHECK(setup(1));
+    stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    CHECK(stop && !strcmp(stop,"GUEST HLT") && harness_entries==1 && !vcpu[0].words.state);
+    return 0;
+}
+
+static void foreign_nmi_while_asleep(void)
+{
+    if (++sleeps>4) { fprintf(stderr,"the sleeper never wakes\n"); exit(1); }
+    harness_nmi_pending=1;
+}
+/* An NMI nobody sent ends the sleep and the board. */
+static int foreign_nmi_in_sleep(void)
+{
+    CHECK(setup(2));
+    second_runs(); sleeps=0; harness_on_sleep=foreign_nmi_while_asleep;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    CHECK(stop && !strcmp(stop,"PHYSICAL NMI") && sleeps==1 && harness_entries==1);
+    return 0;
+}
+
+/* The timekeeper role goes to a sleeper before an entry when the RTC is on. */
+static UINT32 keeper_at_entry;
+static uint64_t asked_at_entry;
+static unsigned sends_at_entry;
+static void look_at_first_entry(unsigned n)
+{
+    if (!n) { keeper_at_entry=smp.wait.timekeeper; asked_at_entry=(uint64_t)vcpu[1].words.request; sends_at_entry=sends; }
+}
+static int cover_before_entry(void)
+{
+    CHECK(setup(2));
+    second_sleeps(0); rtc_on(); harness_on_entry=look_at_first_entry;
+    (void)harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,1);
+    CHECK(keeper_at_entry==1 && asked_at_entry==STOCK_REQ_TIMEKEEP && sends_at_entry==1);
+    return 0;
+}
+
+/* Step 5 of a running vCPU rings the sleeper whose deadline has passed. */
+static uint64_t asked_later;
+static void look_at_second_entry(unsigned n) { if (n==1) asked_later=(uint64_t)vcpu[1].words.request; }
+static int deadline_at_exit(void)
+{
+    CHECK(setup(2));
+    second_sleeps(1); harness_on_entry=look_at_second_entry;
+    (void)harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,1);
+    CHECK(asked_later==STOCK_REQ_TIMER);
+    return 0;
+}
+
+static void stop_while_asleep(void)
+{
+    if (++sleeps>4) { fprintf(stderr,"the sleeper never wakes\n"); exit(1); }
+    if (vcpu[1].words.state==StockVcpuAsleep) (void)stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",0);
+    (void)stock_kick(&vcpu[1].words,&cpu[1].kick,STOCK_REQ_STOP,&test_ops,&smp.ipi[1]);
+    harness_nmi_pending=1;
+}
+/* A vCPU that waits for STARTUP enters no guest; the board stop ends its wait
+ * and its processor parks. */
+static int waits_for_startup(void)
+{
+    CHECK(setup(2));
+    vcpu[0].words.state=StockVcpuInGuest;
+    sleeps=0; harness_on_sleep=stop_while_asleep; harness_entries=0; harness_exits=0;
+    if (!setjmp(harness_parked)) {
+        (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+        CHECK(!"the other processor returns");
+    }
+    CHECK(sleeps==1 && !harness_entries && vcpu[1].words.state==StockVcpuParked);
+    /* The take that the stop refused left its ticket, and nothing was released. */
+    CHECK((uint32_t)board.lock.next-(uint32_t)board.lock.serving==1);
+    return 0;
+}
+
 int main(void)
 {
+    CHECK(!wake_by_message());
+    CHECK(!wake_at_release());
+    CHECK(!wake_by_nmi());
+    CHECK(!wake_by_timer());
+    CHECK(!silent_successor());
+    CHECK(!guest_halts());
+    CHECK(!foreign_nmi_in_sleep());
+    CHECK(!cover_before_entry());
+    CHECK(!deadline_at_exit());
+    CHECK(!waits_for_startup());
     CHECK(!one_vcpu());
     CHECK(!kick_in_guest());
     CHECK(!exit_while_held());
@@ -259,6 +484,6 @@ int main(void)
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
-    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops)");
+    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once)");
     return 0;
 }

@@ -81,8 +81,8 @@ static int setup(void)
 #if HV_WITH_EXIT_PROFILE
     STOCK_XPROF_BOARD(smp.timeline,smp.count);
 #endif
-    for (unsigned k=1;k<Vcpus;++k) smp.record[k].life=StockSmpStarted;
     for (unsigned k=0;k<Vcpus;++k) if (stock_vcpu_ready(&board,&vcpu[k])) return 0;
+    for (unsigned k=1;k<Vcpus;++k) smp.record[k].life=StockVcpuStarted; /* each has had its STARTUP */
     harness_serial[0]=0;
     return 1;
 }
