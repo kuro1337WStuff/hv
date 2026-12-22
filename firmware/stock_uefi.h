@@ -55,13 +55,57 @@ static uint64_t stock_elapsed_ns(void *context)
 }
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 
+#ifdef HV_OUTER_NVME
+/** The board's block callback (stock_ahci.h: StockDiskRw) over onvme_buf_rw:
+ * a failure with the lost state set is StockDiskLost, any other one
+ * StockDiskError. */
+static StockDiskResult stock_disk_rw(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf)
+{
+    if (onvme_buf_rw(write,lba,sectors,buf)) return StockDiskOk;
+    return onvme_lost ? StockDiskLost : StockDiskError;
+}
+/** One serial line for a record of outer_nvme.h; @p head ends in "W=". */
+static void stock_disk_line(const char *head, const OnvmeIoRecord *r)
+{
+    stock_uart(head); stock_uart(r->write?"1":"0");
+    stock_uart(":LBA="); stock_uart_hex(r->lba);
+    stock_uart(":N="); stock_uart_hex(r->sectors);
+    stock_uart(":MS="); stock_uart_hex(r->ms);
+    stock_uart("\r\n");
+}
+/** Print what the disk backend recorded; neither line is ever switched off.
+ *   HV:NVME:SLOW:W=<0|1>:LBA=<hex>:N=<hex>:MS=<hex>  a command that
+ *   completed after 1 s or longer, the first four of a run;
+ *   HV:NVME:LOST:W=<0|1>:LBA=<hex>:N=<hex>:MS=<hex>  a command whose
+ *   completion was not seen.
+ * W=1 is a write; LBA, N (sectors) and MS (milliseconds) are 16 hexadecimal
+ * digits each.
+ * @return "DISK TIMEOUT" when a command was lost: the run ends and the guest
+ *         does not execute again, so it never sees that command finish or
+ *         fail. NULL otherwise. */
+static const char *stock_disk_report(void)
+{
+    static UINT32 printed;
+    while (printed<onvme_slow_count) stock_disk_line("HV:NVME:SLOW:W=",&onvme_slow_io[printed++]);
+    if (!onvme_lost) return NULL;
+    stock_disk_line("HV:NVME:LOST:W=",&onvme_lost_io);
+    return "DISK TIMEOUT";
+}
+#endif
+
 /* Never interpret a guest-supplied address as a host pointer, or a generic
  * NPF as a code fault. A final fetch can report a page-granular GPA. Resolve
  * the current guest RIP separately before consulting the pinned page set. */
 static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board, UINT64 *frame)
 {
     { BOOLEAN done; const char *stop=stock_npf_gate(vmcb,&v->npf_retry,&done); if (done) return stop; } /* stock_npt_ownership.h */
-    if (stock_mmio_mov_exit(vmcb,&board->ports,&v->apic,frame,board->features,&v->mmio)) return NULL;
+    if (stock_mmio_mov_exit(vmcb,&board->ports,&v->apic,frame,board->features,&v->mmio)) {
+#ifdef HV_OUTER_NVME
+        return stock_disk_report(); /* guest disk commands run inside this exit */
+#else
+        return NULL;
+#endif
+    }
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,&v->lazy)) return NULL;
@@ -616,7 +660,9 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
  * interrupts disabled, may call. Returns a non-null terminal reason (static
  * string); never restart an exhausted trial. No allocation and no blocking
- * wait other than the halted-vCPU poll.
+ * wait other than the halted-vCPU poll and the disk commands of a guest PxCI
+ * write (outer_nvme.h: onvme_io_rw, bounded by the reference counter; a
+ * counter that stands still is not detected).
  * @param board the board the vCPU belongs to: devices, admitted constants,
  *              clock. stock_board_cold() has given it its cold state and
  *              started its clock; nothing of the board is constructed here.
@@ -741,8 +787,11 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
  * (stock_fw_cfg_alt_write), of which the image has one. Last, it starts
  * the board clock: epoch and latest sample are one read of the reference
  * counter, so the board's time is zero when this returns. Call it directly
- * before the run loop: time that passes between the two is guest time. */
-static void stock_board_cold(StockBoard *board, UINT32 features, UINT32 vector5)
+ * before the run loop: time that passes between the two is guest time.
+ * @return NULL when the board may run. "DISK TIMEOUT" when a disk read made
+ *         before the board existed was lost (stock_disk_report): enter no
+ *         guest; the clock is not started then. */
+static const char *stock_board_cold(StockBoard *board, UINT32 features, UINT32 vector5)
 {
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     __stosb((UINT8 *)board,0,sizeof(*board));
@@ -752,9 +801,22 @@ static void stock_board_cold(StockBoard *board, UINT32 features, UINT32 vector5)
     board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=board; board->ports.serial_tx=stock_uart_tx;
     stock_fw_cfg_alt_write=stock_dxe_ram_write_at;
 #ifdef HV_OUTER_NVME
-    board->ports.disk_rw=onvme_buf_rw;
+    board->ports.disk_rw=stock_disk_rw;
+#if HV_DBG_DISK
+    /* Only these images read the disk before the board runs (l1_handoff.c:
+     * the HV:NVME:INIT probe reads). A lost one ends the run here, before the
+     * first guest entry. */
+    { const char *disk_stop=stock_disk_report(); if (disk_stop) return disk_stop; }
+#endif
+#if HV_FAULT_DISK
+#if HV_STOCK_SMP
+#error stock_uefi.h: HV_FAULT_DISK is not built with HV_STOCK_SMP
+#endif
+    onvme_fault_armed=TRUE; /* disk-lost image: from here on, not for the probe reads */
+#endif
 #endif
     board->start_clock=board->last_clock=__readmsr(0x40000020);
+    return NULL;
 }
 
 /** Record of the one board. Static storage, like the two records below. */
@@ -834,7 +896,8 @@ static const char *run_standalone_l2(void *reservation)
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(vmcb); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
-    if (!reason) { stock_board_cold(board,features,vector5); reason=stock_run_vcpu(board,cpu,v); }
+    if (!reason) reason=stock_board_cold(board,features,vector5);
+    if (!reason) reason=stock_run_vcpu(board,cpu,v);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     __svm_stgi(); __writemsr(MSR_EFER,efer);
