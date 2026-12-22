@@ -482,6 +482,17 @@ static int join_case(void)
     CHECK(cpu->host_gdt == stock_smp_page(3, StockSmpGdt) && cpu->ext_host == stock_smp_page(3, StockSmpExtHost));
     CHECK((UINT8 *)cpu->banks == stock_smp_page(3, StockSmpBanks) && cpu->xstate_bytes == 832 && cpu->xcr0 == 7);
     CHECK((UINT8 *)stock_smp_vcpu(3) == stock_smp_page(3, StockSmpVcpu) && !stock_smp_mark(3));
+    /* Binding writes the StockCpu record only: the VMSAVE page, the XSAVE pair
+     * and the vCPU pages stay as the bring-up zeroed them. */
+    UINTN written = 0;
+    for (UINTN n = 0; n < (UINTN)(StockSmpCpuRecord - StockSmpExtHost) * EFI_PAGE_SIZE; ++n)
+        written += stock_smp_page(3, StockSmpExtHost)[n] != 0;
+    CHECK(!written);
+    /* The mark is read from the slot asked about. */
+    stock_smp.cpu[0].mark = StockSmpMarkHostFault;
+    stock_smp.cpu[3].mark = StockSmpMarkForeignNmi;
+    CHECK(stock_smp_mark(3) == StockSmpMarkForeignNmi && stock_smp_mark(0) == StockSmpMarkHostFault);
+    stock_smp.cpu[0].mark = stock_smp.cpu[3].mark = StockSmpMarkNone;
     UINTN silent = 0;
     CHECK(!stock_smp_join_wait(&silent)); /* nothing released: nothing to wait for */
     CHECK(stock_smp_join(2) && stock_smp_join(5));

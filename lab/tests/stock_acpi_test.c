@@ -280,6 +280,18 @@ static int ioapic_id_write(StockPeiPorts *b, uint32_t v)
     uint32_t select=0;
     return stock_pei_mmio(b,&vapic,0xfec00000u,4,0,&select) && stock_pei_mmio(b,&vapic,0xfec00010u,4,0,&v);
 }
+/* Select, write and read the other registers: version, arbitration and one
+ * redirection word. None of this is an access to the ID register. */
+static int other_registers_used(StockPeiPorts *b)
+{
+    static const uint32_t reg[3]={1,2,0x10};
+    for (unsigned i=0;i<3;++i) {
+        uint32_t select=reg[i], v=0x5a5a5a5au;
+        if (!stock_pei_mmio(b,&vapic,0xfec00000u,4,0,&select) || !stock_pei_mmio(b,&vapic,0xfec00010u,4,0,&v) ||
+            !stock_pei_mmio(b,&vapic,0xfec00010u,4,1,&v)) return 0;
+    }
+    return 1;
+}
 /* The three file items have no bytes. */
 static int no_files(StockPeiPorts *b)
 {
@@ -356,10 +368,15 @@ int main(void)
         StockPeiPorts fresh=STOCK_PEI_COLD(&ram);
         fresh.vcpus=(uint16_t)cold_id[i].n;
         CHECK(ioapic_id_reads(&fresh,cold_id[i].id));
+        CHECK(other_registers_used(&fresh) && ioapic_id_reads(&fresh,cold_id[i].id));
         CHECK(ioapic_id_write(&fresh,0) && ioapic_id_reads(&fresh,0));
         CHECK(ioapic_id_write(&fresh,0x0a000000u) && ioapic_id_reads(&fresh,0x0a000000u));
         CHECK(ioapic_id_write(&fresh,cold_id[i].id) && ioapic_id_reads(&fresh,cold_id[i].id));
         CHECK(ioapic_id_write(&fresh,0) && ioapic_id_reads(&fresh,0));
+        /* Reserved bits are kept too (stock_ioapic.h), and the other registers
+         * leave a written ID alone. */
+        CHECK(ioapic_id_write(&fresh,0xffffffffu) && other_registers_used(&fresh) &&
+              ioapic_id_reads(&fresh,0xffffffffu));
     }
 
     /* A count outside 1..254 is refused, writes nothing and leaves no file of

@@ -30,6 +30,7 @@ static _Alignas(4096) UINT8 target[EFI_PAGE_SIZE];        /* the target's VMCB: 
 static UINT8 running[EFI_PAGE_SIZE];  /* the VMCB of a 64-bit guest, as the harness built it */
 static StockVcpu v;                   /* the target */
 static unsigned self;                 /* its number */
+static UINT32 given;                  /* the SVM features machine() gave it */
 static StockXapic other[Vcpus];       /* the models of the other vCPUs */
 static StockSmpIpiVcpu record[Vcpus];
 static StockSmpIpi router;
@@ -41,7 +42,7 @@ static int machine(unsigned index, UINT32 features)
 {
     static const StockXapic cold=STOCK_XAPIC_COLD;
     StockXapic *model[Vcpus];
-    self=index;
+    self=index; given=features;
     memcpy(target,running,sizeof running);
     memset(w01_page(arena,Code),0xa5,14*8);
     stock_vcpu_cold_first(&v,arena);
@@ -126,7 +127,7 @@ static int init_applied(int nmi)
     UINT8 *vmcb=v.vmcb;
     StockEvents fresh;
     CHECK(!model_cold(nmi));
-    stock_event_init(&fresh,v.events.features);
+    stock_event_init(&fresh,given);
     CHECK(!memcmp(&v.events,&fresh,sizeof fresh));
     CHECK(v.inject_vec==0xffffffffu && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
     CHECK(FIELD(UINT64,IntControl)==StockEvtVIntrMasking && !FIELD(UINT64,0xa8) && !FIELD(UINT64,0x68));
@@ -271,6 +272,28 @@ static int nmi_held(void)
         CHECK(!started(Sipi));
         CHECK(!FIELD(UINT64,0xa8) && !(FIELD(UINT32,IntControl)&StockEvtVNmi));
     }
+    /* A second NMI behind a running vNMI handler: V_NMI and V_NMI_MASK are both
+     * set at the INIT, and the second one is held. */
+    CHECK(machine(1,HARNESS_FEATURES|(UINT32)StockEvtCpuVNmi)); vmcb=v.vmcb;
+    stock_event_raise_nmi(&v.events);
+    RUNS(enter());
+    FIELD(UINT32,IntControl)=(FIELD(UINT32,IntControl)&~(UINT32)StockEvtVNmi)|StockEvtVNmiMask;
+    RUNS(booked(0));
+    stock_event_raise_nmi(&v.events);
+    RUNS(enter()); RUNS(booked(0));
+    CHECK((FIELD(UINT32,IntControl)&(StockEvtVNmi|StockEvtVNmiMask))==(StockEvtVNmi|StockEvtVNmiMask));
+    send(IcrInit); step_b();
+    CHECK(!init_applied(1));
+    CHECK(!started(Sipi));
+    CHECK((FIELD(UINT32,IntControl)&(StockEvtVNmi|StockEvtVNmiMask))==StockEvtVNmi);
+    /* An NMI held over an INIT and a STARTUP that one pass applies. */
+    CHECK(machine(1,HARNESS_FEATURES)); vmcb=v.vmcb;
+    send(IcrNmi); send(IcrInit); send(IcrStartup|(unsigned)Sipi);
+    CHECK(record[1].init_req && record[1].startup_req);
+    step_b();
+    CHECK(record[1].life==StockVcpuStarted);
+    RUNS(enter());
+    CHECK(FIELD(UINT64,0xa8)==NMI);
     return 0;
 }
 
@@ -286,11 +309,17 @@ static int kept_and_cleared(void)
     v.halted=1; v.npf_retry.pending=1; v.last_ep=0x5000; v.rep=3; v.run.entries=77;
     FIELD(UINT64,Cr0)=0xe0000011u; FIELD(UINT64,Pat)=0x0101010101010101ull; FIELD(UINT64,0x600)=0x1234;
     FIELD(UINT32,0x68)=1; FIELD(UINT64,0x640)=0x2000;
+    /* LSTAR, CSTAR, SFMASK, KernelGsBase and the SYSENTER MSRs; the nested
+     * table root and the TSC offset. */
+    for (unsigned at=0x608;at<=0x638;at+=8) FIELD(UINT64,at)=0x7000+at;
+    FIELD(UINT64,NestedCr3)=0x3000; FIELD(UINT64,0x50)=0x4000;
     send(IcrInit); step_b();
     CHECK(!v.halted && !v.npf_retry.pending && !v.last_ep && !v.rep);
     CHECK(!memcmp(&v.msr,&msr,sizeof msr) && v.run.entries==77);
     CHECK(FIELD(UINT64,Cr0)==0x60000010u && FIELD(UINT64,Pat)==0x0101010101010101ull && FIELD(UINT64,0x600)==0x1234);
     CHECK(!FIELD(UINT32,0x68) && !FIELD(UINT64,0x640));
+    for (unsigned at=0x608;at<=0x638;at+=8) CHECK(FIELD(UINT64,at)==0x7000+at);
+    CHECK(FIELD(UINT64,NestedCr3)==0x3000 && FIELD(UINT64,0x50)==0x4000);
     CHECK(FIELD(UINT8,TlbControl)==StockTlbAsid);
     /* Without FlushByAsid the command is "flush everything", and one that is
      * pending is not narrowed. */

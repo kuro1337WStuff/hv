@@ -146,6 +146,14 @@ static int destinations(void)
     CHECK(changed[7]==0x7fffffffu);
     /* Logical destinations above 15 are eight bits, as written. */
     CHECK(machine(8) && only(0x33|Logical,DEST(0x80),0x33,7));
+    /* Large boards: a logical destination names a vCPU at any index, under
+     * fixed and under lowest priority, where the tie goes to the higher ID. */
+    CHECK(machine(48)); m.apic[0].ldr=0; m.apic[40].ldr=DEST(1);
+    CHECK(only(0x32|Logical,DEST(1),0x32,40));
+    CHECK(machine(48)); m.apic[40].ldr=DEST(1);
+    CHECK(only(0x40|Lowest|Logical,DEST(1),0x40,40));
+    CHECK(machine(9) && route(0x32|Logical,DEST(3))==StockIoapicRouted && reached(0x32,want_first_two));
+    CHECK(machine(254) && route(0x32|Logical,DEST(3))==StockIoapicRouted && reached(0x32,want_first_two));
     /* Cluster model. */
     CHECK(machine(3));
     for (unsigned i=0;i<3;++i) m.apic[i].dfr=0x0fffffffu;
@@ -228,6 +236,14 @@ static int level_entries(void)
     stock_smp_ipi_merge(&m.vcpu[1]);
     CHECK((m.apic[1].irr[2]>>(0x51-64))&1);
     CHECK(only(entry,DEST(1),0x51,1)); /* asserted again after the merge */
+    /* The trigger mode changes no rule: the targets and the refusals are those
+     * of an edge entry. */
+    const uint32_t level=Level|LowActive|RemoteIrr|DeliveryStatus;
+    CHECK(machine(3) && only(0x40|Lowest|Logical|level,DEST(7),0x40,2));
+    CHECK(machine(4) && route(0x32|Logical|level,DEST(3))==StockIoapicRouted && reached(0x32,want_first_two));
+    CHECK(refused(0x0f|level,DEST(1),StockIoapicVector) && refused(0xff|level,DEST(1),StockIoapicVector));
+    CHECK(refused(0x31|level,DEST(0x10),StockIoapicPhysicalLimit));
+    CHECK(refused(0x40|Lowest|level,DEST(1),StockIoapicNoArbitration));
     return 0;
 }
 

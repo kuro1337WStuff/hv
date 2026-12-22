@@ -14,11 +14,20 @@
  *
  * The processor that changes the tables, holding the board lock from the first
  * call to the last:
- *   1 classify the fault without changing anything (stock_npf_gate); only a
- *     fault the handlers have to decide goes on, whether it ends in a table
- *     change or not;
- *   2 stock_npt_world_stop(): afterwards no other vCPU is in guest mode, and
- *     none can get there while the lock is held;
+ *   1 end, without a world stop, the faults that need none and change no
+ *     table: those stock_npf_gate() settles itself (done = TRUE, among them a
+ *     spurious, an unexplained and a terminal fault), a device access that
+ *     stock_mmio_mov_exit() retires, and a write that
+ *     stock_shadow_write_stop() refuses. The gate alone does not sort them: it
+ *     returns done = FALSE for a device fault as for a missing page;
+ *   2 stock_npt_world_stop(), after those checks and before the first handler
+ *     that may store to a table: afterwards no other vCPU is in guest mode,
+ *     and none can get there while the lock is held. Every fault still open
+ *     takes it, whether it ends in a table change or not. One of them is a
+ *     device access: a write to read-only CODE flash, which
+ *     stock_flash_noop_write() retires among the later handlers without a
+ *     table change. It stops the others without need, which costs time and is
+ *     safe;
  *   3 stock_npt_world_edit_check(), then the handlers, which request a flush
  *     in the editor's VMCB with every change they make;
  *   4 stock_npt_world_release(): the epoch of the tables moves when they
@@ -37,7 +46,7 @@
  *
  * Pure: time and the NMI message come in through callbacks.
  * lab/tests/stock_smp_npt_test.c explores the interleavings of these
- * functions on three processors.
+ * functions on two and on three processors.
  */
 #ifndef HV_STOCK_NPT_WORLD_H
 #define HV_STOCK_NPT_WORLD_H

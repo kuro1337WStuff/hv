@@ -1,7 +1,7 @@
 /** @file Host control for the world stop around a nested-table change
  * (firmware/stock_npt_world.h over stock_kick.h, stock_vcpu_words.h,
- * stock_smp_npt.h and stock_npt_invalidate.h): every interleaving of three
- * processors, each of which can take a fault that edits the table, run the
+ * stock_smp_npt.h and stock_npt_invalidate.h): every interleaving of two and
+ * of three processors, each of which can take a fault that edits the table, run the
  * guest, wait for the board lock, sleep, and ring another one's doorbell.
  *
  * How the programs are cut. As in stock_kick_test.c: the model runs the
@@ -66,7 +66,8 @@ static StockSmpWaitState model_wait_until(uint64_t (*clock)(void *ctx), void *ct
 _Static_assert(STOCK_NPT_WORLD_ANSWER_TICKS<STOCK_BOARD_LOCK_HOLD_TICKS, "the wait is part of one hold");
 
 /* ---- Part 1: recording the programs ---- */
-enum { Procs=3 };
+enum { Procs=3 }; /* the largest run; the arrays and the kick arguments are sized by it */
+static unsigned procs=Procs; /* processors of the run being explored */
 /* Words of one vCPU, then of the board. VLock is the model's own. */
 enum { VReq, VState, VPending, VSent, VTaken, VTakenSeen, VFlushSeen, VTlbCtl, PerProc,
        VEditor=Procs*PerProc, VEpoch, VTable, VLock, Vars };
@@ -158,8 +159,14 @@ static int trap(EXCEPTION_POINTERS *e)
  * model gives it. */
 static uint8_t hook(int kind, int var)
 {
+    /* The exception filter changes run.count at a memory access of the
+     * program, which the compiler does not take for a call. The barriers keep
+     * it from carrying run.count across such an access. */
+    _ReadWriteBarrier();
     if (run.count==run.len) { run.kind=kind; run.var=var; RaiseException(MODEL_LEAVE,0,0,NULL); }
-    return run.in[run.count++];
+    const uint8_t value=run.in[run.count++];
+    _ReadWriteBarrier();
+    return value;
 }
 static int msr_writes;
 static void model_mfence(void) { if (run.tracing) (void)hook(EvFence,0); }
@@ -191,13 +198,13 @@ static void edit(unsigned p)
     const StockNptWorldOps ops={&model_kick,NULL,NULL};
     if (variant==NoWait) {
         page->editor=p+1;
-        for (unsigned i=0;i<Procs;++i) {
+        for (unsigned i=0;i<procs;++i) {
             if (i==p) continue;
             (void)stock_kick_running(&page->vp[i].words,&page->vp[i].kick,STOCK_REQ_PAUSE,&model_kick,&tag[i]);
         }
     } else model_stop(stock_npt_world_stop(&world,p,&ops).stop);
     if (variant==PauseCleared)
-        for (unsigned i=0;i<Procs;++i)
+        for (unsigned i=0;i<procs;++i)
             if (i!=p) (void)_InterlockedAnd64(&page->vp[i].words.request,~(int64_t)STOCK_REQ_PAUSE);
     if (variant==Unlocked) model_release(NULL);
     if (variant!=NoWait && variant!=Unlocked) model_stop(stock_npt_world_edit_check(&world,p));
@@ -222,7 +229,7 @@ static void halt(unsigned p)
 }
 static void segment(void)
 {
-    const unsigned p=run.self, next=(p+1)%Procs;
+    const unsigned p=run.self, next=(p+1)%procs;
     StockVcpuWords *w=&page->vp[p].words;
     UINT8 *vmcb=page->vp[p].vmcb;
     (void)stock_vcpu_take(w); /* step B */
@@ -501,13 +508,13 @@ static unsigned steps(const State *s, unsigned p)
 
 static void judge(const State *s, unsigned forced)
 {
-    for (unsigned q=0;q<Procs;++q) {
+    for (unsigned q=0;q<procs;++q) {
         if (s->running[q] && s->tlb[q]!=s->mem[VTable]) ++got.p2;
         if ((uint8_t)(s->mem[V(q,VSent)]-s->mem[V(q,VTaken)])>1u) ++got.overdue;
     }
     if (forced) return;
     /* Nothing more happens by itself. */
-    for (unsigned q=0;q<Procs;++q) {
+    for (unsigned q=0;q<procs;++q) {
         const unsigned kind=node[s->at[q]].kind, asked=s->mem[V(q,VReq)];
         if (s->running[q]) { if (asked) ++got.stuck; }
         else if (kind!=EvSleep) ++got.stuck;
@@ -519,17 +526,18 @@ static void judge(const State *s, unsigned forced)
 static void explore(int which, uint8_t faults, uint8_t halts, uint8_t rings)
 {
     variant=which; cfg.faults=faults; cfg.halts=halts; cfg.rings=rings;
+    world.count=procs; shadow_world.count=procs;
     memset(&got,0,sizeof got);
     memset(slot_of,0,sizeof *slot_of*Slots);
     tail=0; nodes=0;
     State s;
     memset(&s,0,sizeof s);
-    for (unsigned p=0;p<Procs;++p) {
+    for (unsigned p=0;p<procs;++p) {
         const uint8_t none=0;
         roots[0][p]=new_node(boot,p,&none,0,NULL);
         roots[1][p]=new_node(segment,p,&none,0,NULL);
     }
-    for (unsigned p=0;p<Procs;++p) {
+    for (unsigned p=0;p<procs;++p) {
         s.at[p]=roots[0][p];
         s.tlb[p]=Stale;
         s.mem[V(p,VFlushSeen)]=(uint8_t)(which==SeenIsEpoch?0:0xff);
@@ -539,17 +547,17 @@ static void explore(int which, uint8_t faults, uint8_t halts, uint8_t rings)
     for (unsigned long head=0;head<tail;++head) {
         const State now=queue[head];
         unsigned forced=0, stopped=0;
-        for (unsigned p=0;p<Procs;++p) stopped|=node[now.at[p]].kind==EvStop;
+        for (unsigned p=0;p<procs;++p) stopped|=node[now.at[p]].kind==EvStop;
         if (stopped) { ++got.stops; continue; } /* a stop ends the board: nothing after it is explored */
-        for (unsigned p=0;p<Procs;++p) forced+=steps(&now,p);
+        for (unsigned p=0;p<procs;++p) forced+=steps(&now,p);
         judge(&now,forced);
     }
 }
 static int holds(void) { return !got.p1 && !got.p2 && !got.p4 && !got.stuck && !got.overdue && !got.stops; }
 static void report(int line)
 {
-    fprintf(stderr,"line %d: %lu states, p1 %lu p2 %lu p4 %lu stuck %lu overdue %lu stops %lu\n",line,got.states,
-            got.p1,got.p2,got.p4,got.stuck,got.overdue,got.stops);
+    fprintf(stderr,"line %d: %u processors, %lu states, p1 %lu p2 %lu p4 %lu stuck %lu overdue %lu stops %lu\n",
+            line,procs,got.states,got.p1,got.p2,got.p4,got.stuck,got.overdue,got.stops);
 }
 
 /* ---- Part 3: single calls ---- */
@@ -689,6 +697,48 @@ static void single_calls(void)
     stock_vcpu_set_state(&b.words[1],StockVcpuInGuest);
     CHECK(!stock_npt_world_edit_check(&b.world,1));
     CHECK(is(stock_npt_world_edit_check(&b.world,0),"NPT EDIT WITH PROCESSOR IN GUEST"));
+
+    /* The self-check looks at every other vCPU: a lower one and the last one. */
+    board(3);
+    stock_vcpu_set_state(&b.words[0],StockVcpuInGuest);
+    CHECK(is(stock_npt_world_edit_check(&b.world,1),"NPT EDIT WITH PROCESSOR IN GUEST"));
+    board(3);
+    stock_vcpu_set_state(&b.words[2],StockVcpuInGuest);
+    CHECK(is(stock_npt_world_edit_check(&b.world,0),"NPT EDIT WITH PROCESSOR IN GUEST"));
+
+    /* Two vCPUs, the smallest board the protocol acts on, on a processor
+     * without FlushByAsid, where step C has to ask for command 01h. */
+    static const StockTlbCaps no_asid={8,0};
+    board(2);
+    seen=STOCK_SMP_SHOOT_NEVER;
+    vmcb[StockVmcbTlbControl]=StockTlbNone;
+    CHECK(is(stock_npt_world_entry_check(&b.world,seen,vmcb),"ENTRY WITH STALE EPOCH"));
+    stock_npt_world_flush(&b.world,&seen,vmcb,&no_asid);
+    CHECK(seen==0 && vmcb[StockVmcbTlbControl]==StockTlbAll);
+
+    /* Of two silent vCPUs the lowest is named. */
+    board(3);
+    stock_vcpu_set_state(&b.words[1],StockVcpuInGuest);
+    stock_vcpu_set_state(&b.words[2],StockVcpuInGuest);
+    c=(Clock){0,STOCK_NPT_WORLD_ANSWER_TICKS,0,0,NULL};
+    r=stock_npt_world_stop(&b.world,0,&ops);
+    CHECK(is(r.stop,"PROCESSOR NO ANSWER") && r.vcpu==1);
+
+    /* A target that leaves at the clock reading which ends the wait has
+     * answered. */
+    board(3);
+    stock_vcpu_set_state(&b.words[1],StockVcpuInGuest);
+    c=(Clock){0,STOCK_NPT_WORLD_ANSWER_TICKS,0,2,&b.words[1]};
+    r=stock_npt_world_stop(&b.world,0,&ops);
+    CHECK(!r.stop && c.calls==2);
+
+    /* The wait for a silent vCPU lasts the 1 s the header states: on a clock
+     * that steps 1 ms a reading, a thousand readings. */
+    board(3);
+    stock_vcpu_set_state(&b.words[1],StockVcpuInGuest);
+    c=(Clock){0,10000,0,0,NULL};
+    r=stock_npt_world_stop(&b.world,0,&ops);
+    CHECK(is(r.stop,"PROCESSOR NO ANSWER") && c.calls>1000 && c.calls<=1002);
 }
 
 static void setup(void)
@@ -738,6 +788,17 @@ int main(void)
     }
     CHECK(abort_d && before_vmrun && asleep_seen && sleeper_left && two_editors && editor_kicked && woke && rang);
 
+    /* The same rows on two processors, the smallest board the protocol acts
+     * on. */
+    unsigned long two=0;
+    procs=2;
+    for (unsigned i=0;i<sizeof rows/sizeof rows[0];++i) {
+        explore(Firmware,rows[i].faults,rows[i].halts,rows[i].rings);
+        if (!holds()) { report(__LINE__); return 1; }
+        two+=got.states;
+    }
+    procs=Procs;
+
     /* Broken variants: each must be caught by the same checker. */
     unsigned broken=0;
 #define BROKEN(which, faults, halts, rings, caught) do { \
@@ -768,7 +829,8 @@ int main(void)
 
     printf("stock NPT world stop: %lu states of all interleavings of %d processors hold "
            "(two faults %lu, fault and halt %lu, halt and ring %lu, fault and ring %lu, all three %lu), "
-           "%u broken variants caught; one vCPU, silent target, blocked kick, step C: PASS\n",
-           total,(int)Procs,states[0],states[1],states[2],states[3],states[4],broken);
+           "%u broken variants caught, %lu states of 2 processors hold; one vCPU, silent target, blocked kick, "
+           "step C: PASS\n",
+           total,(int)Procs,states[0],states[1],states[2],states[3],states[4],broken,two);
     return 0;
 }
