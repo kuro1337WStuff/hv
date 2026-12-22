@@ -344,6 +344,12 @@ static int limits(void)
     CHECK(!strcmp(serial,"HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000020000:PAGES=0000000000000010:"
                          "HIGH=0000000000000000:FLIPS=0000000000000000\r\n"));
 #endif
+    /* At the limit an address that is no DRAM keeps today's stop: it is not a
+     * page too many. */
+    flat_at(1,0xa0000); exits(1,FETCH,0xa0000);
+    CHECK(!asked(1) && !stop);
+    flat_at(1,Q35_LOW_DRAM_BYTES); exits(1,FETCH,Q35_LOW_DRAM_BYTES);
+    CHECK(!asked(1) && !stop);
     /* Another vCPU has its own count, also for the same page. */
     startup(2,3);
     *leaf_of(0x3000)=(stock_ram.backing_pa+0x3000)|COLD;

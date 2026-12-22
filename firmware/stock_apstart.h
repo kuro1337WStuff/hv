@@ -25,6 +25,15 @@
  * page is an ordinary lazily admitted page from then on and nothing is undone
  * when the vCPU reaches 64-bit mode.
  *
+ * The DXE core's hash. A start page from 1 MiB up splits its 2 MiB block, and
+ * stock_activate_pei() (stock_pei_admit.h) declines a block that is split
+ * already. When the DXE core is loaded into such a block, a later owner admits
+ * it without stock_dxe_core_admit() having compared its hash. Decided: the
+ * observation image may split the block and prints
+ * HV:APSTART:DXECORE:UNCHECKED when the core was entered that way. No image
+ * that is used as a board may lose the check: until it depends neither on the
+ * core's address nor on a split, an HV_STOCK_SMP = 2 image is a test image.
+ *
  * All of it runs on the vCPU's own processor inside the board lock, after the
  * world stop (stock_npt_world.h). HV_STOCK_SMP >= 2 only; include after
  * stock_vcpu.h and stock_dxe_admit.h. */
