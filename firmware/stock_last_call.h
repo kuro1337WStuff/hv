@@ -1,8 +1,9 @@
 /** @file What the exit owners record about their last call, one set per vCPU.
  *
- * Diagnostics only: no owner decides anything from these words. A stop line
- * of the same vCPU prints them, so they belong to StockVcpu (stock_vcpu.h):
- * shared between vCPUs, one vCPU's stop could print what another one did.
+ * Diagnostics only: no owner decides anything from what an earlier call left
+ * here. A stop line of the same vCPU prints it, so it belongs to StockVcpu
+ * (stock_vcpu.h): shared between vCPUs, one vCPU's stop could print what
+ * another one did.
  * Each owner is handed the record it writes. All zero at the cold state.
  *
  * The includer supplies UINT64. */
@@ -56,7 +57,8 @@ typedef struct {
     /** Leaf found, leaf wanted, page-directory entry and table index of the
      * last stock_lazy_exec_page() call that got as far as the leaf. */
     UINT64 dbg_cur, dbg_new, dbg_pde, dbg_ti;
-    /** Page the last write owner of this vCPU made writable. */
+    /** Page a write owner of this vCPU last made writable. A leaf that
+     * stock_lazy_write_page() found absent and filled is not recorded. */
     UINT64 write_last_page;
     /** Why the last stock_lazy_exec_page() call refused; 0 when it did not.
      * 1: not a final, present fetch fault, or processor state outside
