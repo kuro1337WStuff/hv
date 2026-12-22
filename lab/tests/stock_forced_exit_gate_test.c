@@ -35,14 +35,15 @@ static uint64_t rip_now;
 static CONTEXT entered, left, home;
 static int running, halted;
 static unsigned reports;
-static uint64_t report_vector, report_rip, report_stack, report_flags;
+static uint64_t report_vector, report_rip, report_window, report_stack, report_flags;
 
-void StockFexitGateReport(uint64_t vector, uint64_t rip)
+void StockFexitGateReport(uint64_t vector, uint64_t rip, uint64_t window)
 {
     uint64_t *const back = _AddressOfReturnAddress();
     ++reports;
     report_vector = vector;
     report_rip = rip;
+    report_window = window;
     report_stack = (uint64_t)back;
     report_flags = __readeflags();
     /* the shadow space belongs to the callee */
@@ -146,6 +147,7 @@ static int check_outside(unsigned i, uint64_t rip, unsigned skew)
     CHECK(halted && reports == 1);
     CHECK(report_vector == stock_fexit_gate_vector(i));
     CHECK(report_rip == rip);
+    CHECK(report_window == (uint64_t)StockDlW0);
     CHECK((report_stack & 15u) == 8u); /* RSP was a multiple of 16 at the CALL */
     CHECK(!(report_flags & DirectionFlag));
     /* the callee's shadow space did not reach the frame */

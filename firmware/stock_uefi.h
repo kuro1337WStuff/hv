@@ -73,14 +73,19 @@ extern void StockDlWindow(StockFexitCounts *counts);
 static void stock_fexit_kv(const char *key, UINT64 value) { stock_uart(key); stock_uart_hex(value); }
 
 /** Called by a gate of stock_forced_exit.asm whose interrupted RIP is not in
- * the window, at most once in the life of the image. One line:
- *   HV:FEXIT:GATE:VECTOR=<vector>:RIP=<interrupted RIP in L1>
+ * the window, at most once in the life of the image. One line, behind a line
+ * break of its own because the event may have cut another line:
+ *   HV:FEXIT:GATE:VECTOR=<vector>:RIP=<interrupted RIP in L1>:W0=<address of
+ *   StockDlW0 in the running image>
+ * W0 turns RIP into a place: RIP - W0 + the link map's address of StockDlW0
+ * is the address of the interrupted code in that map.
  * The gate halts the processor when this returns. Runs on the interrupted
  * stack with IF = 0, possibly with the guest's FS and GS loaded: nothing here
  * uses them. */
-void StockFexitGateReport(UINT64 vector, UINT64 rip)
+void StockFexitGateReport(UINT64 vector, UINT64 rip, UINT64 window)
 {
-    stock_fexit_kv("HV:FEXIT:GATE:VECTOR=",vector); stock_fexit_kv(":RIP=",rip); stock_uart("\r\n");
+    stock_uart("\r\n");
+    stock_fexit_kv("HV:FEXIT:GATE:VECTOR=",vector); stock_fexit_kv(":RIP=",rip); stock_fexit_kv(":W0=",window); stock_uart("\r\n");
 }
 
 /** The line that goes with the stop HOST VECTOR, if a gate counted a vector

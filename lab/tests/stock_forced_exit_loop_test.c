@@ -141,8 +141,8 @@ static int check_start_and_end(void)
     CHECK(stop && !strcmp(stop,"HOST VECTOR"));
     CHECK(strstr(harness_serial,"HV:FEXIT:STRAY:VECTOR=00000000000000F5\r\n"));
     harness_serial[0]=0;
-    StockFexitGateReport(2,0x1234);
-    CHECK(!strcmp(harness_serial,"HV:FEXIT:GATE:VECTOR=0000000000000002:RIP=0000000000001234\r\n"));
+    StockFexitGateReport(2,0x1234,0x5678); /* on a line of its own, whatever the event cut */
+    CHECK(!strcmp(harness_serial,"\r\nHV:FEXIT:GATE:VECTOR=0000000000000002:RIP=0000000000001234:W0=0000000000005678\r\n"));
     return 0;
 }
 

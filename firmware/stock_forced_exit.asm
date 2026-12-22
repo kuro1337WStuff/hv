@@ -16,8 +16,8 @@ option casemap:none
 ; (vol. 2 p. 1006).
 
 EXTERN L1Halt:PROC
-; void StockFexitGateReport(UINT64 vector, UINT64 rip), stock_uefi.h: prints
-; one serial line and returns.
+; void StockFexitGateReport(UINT64 vector, UINT64 rip, UINT64 window),
+; stock_uefi.h: prints one serial line and returns.
 EXTERN StockFexitGateReport:PROC
 
 PUBLIC StockDlWindow, StockDlGateTargets
@@ -119,6 +119,7 @@ outside:
     cld
     mov rcx, [rsp+16]               ; the vector
     mov rdx, [rsp+24]               ; interrupted RIP
+    lea r8, StockDlW0               ; where this image was loaded
     sub rsp, 20h
     call StockFexitGateReport
 halt:
