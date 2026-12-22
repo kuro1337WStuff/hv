@@ -61,8 +61,12 @@ typedef struct { uint64_t lo, hi; } StockFexitRate;
 /** One measurement of the rate. The reference counter (100 ns units) is read
  * before (a) and after (b) each of two reads (c) of the down-counting current
  * count register: a0 c0 b0, a wait, a1 c1 b1. The counter's step is one
- * unit, so the time between c0 and c1 is between a1-b0-1 and b1-a0+1 units:
- * lo is rounded down, hi is rounded up.
+ * unit, so the time between c0 and c1 is between a1-b0-1 and b1-a0+1 units.
+ * The count register has a step too: up to one count more than c0-c1 can
+ * have passed between the two reads. hi allows for it and is rounded up, so
+ * that it is not below a constant rate even when both clock reads of a pair
+ * return the same value. lo is rounded down but does not allow for it; it is
+ * printed and judges the width, and no count is computed from it.
  * @return 1 and the bracket; 0 when the count did not fall, reached 0 (the
  * timer stopped), the two readings are too close, or hi exceeds lo by more
  * than 1 %. */
@@ -70,9 +74,9 @@ static inline int stock_fexit_rate(uint64_t a0, uint32_t c0, uint64_t b0, uint64
                                    StockFexitRate *out)
 {
     if (c1 >= c0 || !c1 || a1 <= b0 + 1) return 0;
-    const uint64_t counts = (uint64_t)(c0 - c1) << 32;
+    const uint64_t counts = (uint64_t)(c0 - c1) << 32, most = counts + (UINT64_C(1) << 32);
     const uint64_t shortest = a1 - b0 - 1, longest = b1 - a0 + 1;
-    const uint64_t lo = counts / longest, hi = counts / shortest + (counts % shortest != 0);
+    const uint64_t lo = counts / longest, hi = most / shortest + (most % shortest != 0);
     if (hi - lo > lo / 100u) return 0;
     out->lo = lo;
     out->hi = hi;
@@ -91,9 +95,10 @@ static inline uint64_t stock_fexit_delay(uint64_t deadline, uint64_t now)
 }
 
 /** The initial count for a delay of at most 2^32 units of 100 ns at the
- * upper rate bound, rounded up and held to 32 bits. With the upper bound a
- * constant rate does not fire early. Not 0 (which stops the timer, p. 1130)
- * for a nonzero delay and rate. */
+ * upper rate bound, rounded up and held to 32 bits. At a constant rate the
+ * timer then fires early by less than one count at most: p. 1130 does not say
+ * how soon after the write its first step comes. Not 0 (which stops the
+ * timer, p. 1130) for a nonzero delay and rate. */
 static inline uint32_t stock_fexit_count(uint64_t delay_ns, uint64_t rate_hi)
 {
     const uint64_t units = (delay_ns + 99u) / 100u;

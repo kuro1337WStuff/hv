@@ -188,17 +188,17 @@ static int check_rate(void)
     const uint64_t F32 = (uint64_t)1 << 32;
     StockFexitRate r;
 
-    /* 1: exact upper bound, lower bound rounded down */
+    /* 1: upper bound one count above the exact rate, lower bound rounded down */
     r = (StockFexitRate){0, 0};
     CHECK(stock_fexit_rate(1000, 0xFFFFFFFFu, 1002, 101003, 0xFFFFFFFFu - 500000u, 101007, &r) == 1);
-    CHECK(r.hi == 5 * F32);
+    CHECK(r.hi == (500001 * F32) / 100000 + 1);
     CHECK(r.lo == (500000 * F32) / 100008);
     CHECK(r.lo < 5 * F32);
 
     /* 2: upper bound rounded up */
     r = (StockFexitRate){0, 0};
     CHECK(stock_fexit_rate(0, 1000000, 0, 300001, 900000, 300001, &r) == 1);
-    CHECK(r.hi == (100000 * F32) / 300000 + 1);
+    CHECK(r.hi == (100001 * F32) / 300000 + 1);
     CHECK(r.lo == (100000 * F32) / 300002);
 
     /* 3: count did not fall */
@@ -220,6 +220,33 @@ static int check_rate(void)
     /* 7: just inside 1 % */
     r = (StockFexitRate){0, 0};
     CHECK(stock_fexit_rate(0, 2000000, 200, 100201, 1000000, 100900, &r) == 1);
+    return 0;
+}
+
+/* Counts gone at time t (thousandths of a 100 ns unit) for a timer of num/den
+ * counts per unit whose steps have the phase `ahead` (thousandths of a count). */
+static uint64_t gone(uint64_t t, uint64_t num, uint64_t den, uint64_t ahead)
+{
+    return (t * num + ahead * den) / (den * 1000);
+}
+
+/* Both clock reads of a pair return the same value, so the count's own step is
+ * all that hi has beside the clock's: over 1000 phases of the clock and
+ * several of the count, hi is never below the true rate. */
+static int check_rate_phases(void)
+{
+    static const struct { uint64_t num, den; } rates[] = { {625, 100}, {5, 1}, {1, 16} };
+    static const uint64_t ahead[] = { 0, 250, 500, 990 };
+    for (unsigned i = 0; i < 3; ++i) for (unsigned k = 0; k < 4; ++k) for (uint64_t phase = 0; phase < 1000; ++phase) {
+        const uint64_t first = phase, second = 100000 * 1000 + (999 - phase) % 7;
+        StockFexitRate r = {0, 0};
+        CHECK(stock_fexit_rate(first / 1000,
+                               0xFFFFFFFFu - (uint32_t)gone(first, rates[i].num, rates[i].den, ahead[k]), first / 1000,
+                               second / 1000,
+                               0xFFFFFFFFu - (uint32_t)gone(second, rates[i].num, rates[i].den, ahead[k]), second / 1000,
+                               &r) == 1);
+        CHECK(r.hi >= (rates[i].num << 32) / rates[i].den);
+    }
     return 0;
 }
 
@@ -347,6 +374,7 @@ int main(void)
 {
     if (check_deadline()) return 1;
     if (check_rate()) return 1;
+    if (check_rate_phases()) return 1;
     if (check_count()) return 1;
     if (check_arm()) return 1;
     puts("stock forced exit: PASS");
