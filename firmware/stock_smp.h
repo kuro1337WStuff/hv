@@ -159,15 +159,15 @@ enum { StockSmpTestMarker = 0x5350 }; /* guest: mov ax, 5350h; hlt */
 #define STOCK_SMP_X2APIC_SVR_MSR UINT32_C(0x80f)
 #define STOCK_SMP_SVR_ENABLE UINT32_C(0x100) /* APIC Software Enable */
 
-/** What a fail-stop left in its processor's record (stock_ap_entry.asm,
- * which writes these numbers). */
+/** What the first fail-stop of a processor left in its record; a later one
+ * does not replace it (stock_ap_entry.asm, which writes these numbers). */
 enum { StockSmpMarkNone = 0, StockSmpMarkHostFault = 1, StockSmpMarkForeignNmi = 2 };
 
 /** One processor's record. `state` is the only word both the BSP and the
  * AP write (interlocked). `join` is written by the BSP only; `arrived` by
- * the owner only; `mark` by the owner's fail-stop only (StockSmpMark*), at
- * any time. Every other field is written by its owner processor before it
- * publishes StockSmpDone and read by the BSP after. */
+ * the owner only; `mark` by the owner's fail-stops only (StockSmpMark*), at
+ * any time and once. Every other field is written by its owner processor
+ * before it publishes StockSmpDone and read by the BSP after. */
 typedef struct {
     volatile long state;
     volatile UINT32 stage;       /* 1 claimed, 2 own tables, 3 admitted, 4 SVM on, 5 guest entered, 6 done */
@@ -446,7 +446,12 @@ static void stock_smp_apic_enable(const StockSmpCpuOps *ops)
  * stock_smp_bindable(). Every other AP parks and never reads anything the
  * first processor builds afterwards: a refused one and one whose probe
  * failed publish Done too, and one whose exchange failed was closed as
- * Abandoned and must not act on a `join` written later.
+ * Abandoned and must not act on a `join` written later. The hold has no
+ * other end: an admitted AP that is never released keeps its processor
+ * polling for the rest of the boot. With GIF = 0, INIT, NMI, external SMI
+ * and INTR stay held pending (APM vol. 2 §15.17 Table 15-10), so none of
+ * them stops it. The first processor releases every slot that
+ * stock_smp_bindable() accepts, or accepts that cost.
  *
  * No refused processor executes CLGI or VMRUN. Every arriving processor
  * has written EFER once in the start page (LME, NXE, SCE). Beyond that:
@@ -809,7 +814,12 @@ static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena)
  * stock_smp_start() returned NULL. With SMP off no slot is bindable, the
  * IDT of this processor still halts on every vector and its VM_CR is not
  * redirected: the caller then opens no window (stock_kick.h). stock_smp.refusal
- * is NULL exactly when SMP is on. */
+ * is NULL exactly when SMP is on.
+ *
+ * stock_smp_bind_cpu(), stock_smp_vcpu(), stock_smp_arrived() and
+ * stock_smp_mark() take only a slot that stock_smp_bindable() accepted. They
+ * check no range, and with SMP off there may be no record or page behind any
+ * slot. */
 
 /** Whether an AP may be given a vCPU: it published its record (a closed one
  * never becomes Done), was admitted and passed its probe. These are the
@@ -869,6 +879,11 @@ static inline int stock_smp_all_arrived(void *next)
 
 /** Wait until every released AP has called stock_smp_arrived(), for at most
  * one second of the reference clock in all.
+ *
+ * Call it without the board lock. A released AP takes that lock on its way
+ * into the first wait of its loop, where it reports: a caller that holds the
+ * lock waits for a processor that is waiting for the caller, and the wait
+ * ends in PROCESSOR NO ANSWER.
  * @param silent  out, only on failure: the first slot that did not arrive.
  * @return NULL when all arrived; "PROCESSOR NO ANSWER" after the second;
  *   "REFERENCE CLOCK" if the wait ended on its poll count, which shows that

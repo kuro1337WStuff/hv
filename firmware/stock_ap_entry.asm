@@ -15,7 +15,7 @@ EXTERN StockSmpApMain:PROC
 ;   +4 DWORD  claim bit 0, set once by the arriving processor (lock bts)
 ;   +8 QWORD  top of that processor's private stack (16-byte aligned)
 ; StockApMarks[id] is the address of the DWORD in which the processor with
-; that 8-bit APIC id leaves the reason of its fail-stop (1 = host fault,
+; that 8-bit APIC id leaves the reason of its first fail-stop (1 = host fault,
 ; 2 = foreign NMI), or 0 for no record. The fail-stops find their processor
 ; by CPUID because they have no register and no stack to rely on.
 ; StockNmiBoardStop: see stock_kick.h; written by the stopping processor.
@@ -152,48 +152,47 @@ StockApLoadTables ENDP
 ; stop for that processor only. During bring-up the BSP sees the processor's
 ; last stage and reports a timeout; later a waiter finds it silent.
 ; Not a C function: entered through a gate, never returns, never executes
-; IRET. Uses no stack beyond the gate's frame. Clobbers RAX, RBX, RCX, RDX.
-; Stores 1 (host fault) once in the DWORD StockApMarks names for this
-; processor's APIC id, if any.
+; IRET. Uses no stack beyond the gate's frame. Clobbers RAX, RBX, RCX, RDX,
+; RSI. Leaves mark 1 (host fault) through StockMarkAndHalt.
 PUBLIC StockApFault
 StockApFault PROC
     cli
-    mov eax, 1
-    cpuid
-    shr ebx, 24                     ; 0..255: zero-extends into RBX
-    lea rax, StockApMarks
-    mov rax, qword ptr [rax+rbx*8]
-    test rax, rax
-    jz fault_stop
-    mov dword ptr [rax], 1
-fault_stop:
-    hlt
-    jmp fault_stop
+    mov esi, 1
+    jmp StockMarkAndHalt
 StockApFault ENDP
 
 ; The fail-stop of a processor that took an NMI outside the windows while the
 ; board was not stopped (stock_kick.h). Entered by a jump from StockNmiGate
 ; with the interrupt frame at RSP and NMIs masked; never returns, never
-; executes IRET. Uses no stack. Clobbers RAX, RBX, RCX, RDX.
-; Stores 2 (foreign NMI) in this processor's mark only while it is 0: a
-; processor that already stopped on a host fault keeps that mark when an NMI
-; reaches it in its halt.
+; executes IRET. Uses no stack. Clobbers RAX, RBX, RCX, RDX, RSI.
+; Leaves mark 2 (foreign NMI) through StockMarkAndHalt.
 PUBLIC StockNmiStop
 StockNmiStop PROC
+    mov esi, 2
+    jmp StockMarkAndHalt
+StockNmiStop ENDP
+
+; The common end of the two fail-stops; jumped to, never called, never
+; returns. ESI = the mark. Stores it in the DWORD StockApMarks names for this
+; processor's APIC id, if any, and only while that DWORD is 0: the first
+; reason stays when a processor already stopped on one is reached by the
+; other (an NMI after a host fault, the #SX of a redirected INIT after a
+; foreign NMI). Then halts, again after every wake. Uses no stack. Clobbers
+; RAX, RBX, RCX, RDX.
+StockMarkAndHalt PROC PRIVATE
     mov eax, 1
     cpuid
-    shr ebx, 24
+    shr ebx, 24                     ; 0..255: zero-extends into RBX
     lea rax, StockApMarks
     mov rcx, qword ptr [rax+rbx*8]
     test rcx, rcx
-    jz nmi_stop
+    jz mark_stop
     xor eax, eax
-    mov edx, 2
-    lock cmpxchg dword ptr [rcx], edx
-nmi_stop:
+    lock cmpxchg dword ptr [rcx], esi
+mark_stop:
     hlt
-    jmp nmi_stop
-StockNmiStop ENDP
+    jmp mark_stop
+StockMarkAndHalt ENDP
 
 ; __declspec(noreturn) void StockApPark(void)
 ; Final state of an AP in this profile: interrupts off, halted. If the

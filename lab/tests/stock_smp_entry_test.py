@@ -20,13 +20,14 @@ Three observations; the first two have controls that must fail:
     IDTs built here to the routine's documented contract: at every
     instruction boundary the IST-using IDT is in IDTR only while TR holds
     the TSS selector.
- 3. Emulation of StockApEntry, StockApFault and StockNmiStop with the
-    object's relocations applied and CPUID answered by the test: a start
-    table of 20 rows reached through StockApTable, a claimed row, an APIC id
-    without a row; each fail-stop writes its number into the record that
-    StockApMarks names for the executing processor's id and nothing else,
-    with RSP pointing at unmapped memory, and the foreign-NMI mark does not
-    replace a host-fault mark.
+ 3. Emulation of StockApEntry, StockApFault, StockNmiStop and StockApPark
+    with the object's relocations applied and CPUID answered by the test: a
+    start table of 20 rows reached through StockApTable, a claimed row, an
+    APIC id without a row; each fail-stop writes its number into the record
+    that StockApMarks names for the executing processor's id and nothing
+    else, with RSP pointing at unmapped memory, and whichever of the two
+    marks came first stays. Every halt is woken (execution resumed behind
+    the HLT) and must come back to the same HLT without a write.
 
 Limits. Neither is a processor. The tables are this test's, not the ones
 stock_smp.h builds (stock_smp_prepare_ap is not compiled on the host), so
@@ -295,13 +296,26 @@ class Machine:
             uc.emu_stop()
 
     def run(self, name, apic, rsp=NOWHERE):
-        self.apic, self.writes, self.end = apic, [], None
+        self.apic, self.writes = apic, []
         self.uc.reg_write(UC_X86_REG_RSP, rsp)
+        return self._go(self.at[name])
+
+    def _go(self, address):
+        self.end = None
         try:
-            self.uc.emu_start(self.at[name], 0, count=2000)
+            self.uc.emu_start(address, 0, count=2000)
         except UcError as exc:
             self.end = f"error: {exc}"
         return self.end
+
+    def stays_halted(self):
+        """After a run that ended at a HLT: what an event that resumes it (APM vol. 3 HLT: an
+        interrupt, NMI or SMI) finds. True if execution comes back to that HLT every time
+        and writes nothing on the way."""
+        halt = self.uc.reg_read(UC_X86_REG_RIP)
+        before = list(self.writes)
+        return all(self._go(halt + 1) == "halt" and self.uc.reg_read(UC_X86_REG_RIP) == halt
+                   and self.writes == before for _ in range(3))
 
     def q(self, address):
         return struct.unpack("<Q", self.uc.mem_read(address, 8))[0]
@@ -340,8 +354,12 @@ def entry_cases(blob):
         end = m.run("StockApEntry", apic)
         if end != "halt" or stack_writes() or m.uc.reg_read(UC_X86_REG_RSP) != NOWHERE:
             bad.append(f"{what}: {end}, stack writes {stack_writes()}")
+        elif not m.stays_halted():
+            bad.append(f"{what}: left its halt when woken")
     if m.d(TABLE + 16 * 19 + 4):
         bad.append("a row beyond the count was claimed")
+    if m.run("StockApPark", ids[0]) != "halt" or m.writes or not m.stays_halted():
+        bad.append("StockApPark does not stay halted")
     return bad
 
 
@@ -365,15 +383,20 @@ def mark_cases(blob):
             end = m.run(name, apic)
             if end != "halt" or m.writes != [(record, 4)] or marks() != {a: number * (a == apic) for a in slots}:
                 bad.append(f"{name} on APIC id {apic}: {end}, writes {m.writes}, marks {marks()}")
+            elif not m.stays_halted():
+                bad.append(f"{name} on APIC id {apic}: left its halt when woken")
         clear()
         end = m.run(name, 9)  # no record
         if end != "halt" or m.writes:
             bad.append(f"{name} without a record: {end}, writes {m.writes}")
-    # A processor that stopped on a host fault and then took a foreign NMI keeps the first mark.
-    clear()
-    first, then = m.run("StockApFault", 5), m.run("StockNmiStop", 5)
-    if (first, then) != ("halt", "halt") or marks()[5] != 1:
-        bad.append(f"foreign NMI after a host fault: {first}, {then}, mark {marks()[5]}")
+        elif not m.stays_halted():
+            bad.append(f"{name} without a record: left its halt when woken")
+    # A processor that one fail-stop has marked keeps that mark when the other one reaches it.
+    for order, number in ((("StockApFault", "StockNmiStop"), 1), (("StockNmiStop", "StockApFault"), 2)):
+        clear()
+        ends = [m.run(name, 5) for name in order]
+        if ends != ["halt", "halt"] or marks()[5] != number:
+            bad.append(f"{order[1]} after {order[0]}: {ends}, mark {marks()[5]}")
     return bad
 
 
@@ -457,7 +480,7 @@ def main():
     print(f"stock SMP AP entry order: StockApEntry claims, loads its stack, then the IST-0 IDT, then calls; "
           f"StockApLoadTables loads GDT, TR, then the IST IDT ({len(tins)} instructions emulated, invariant held "
           f"at each); 4 wrong-order controls reported; 20-row start table by pointer, claimed row, unknown id; "
-          f"host-fault and foreign-NMI marks: PASS")
+          f"host-fault and foreign-NMI marks, first one stays; every halt stays: PASS")
     return 0
 
 
