@@ -46,6 +46,13 @@
 #define STOCK_XPROF_NPF_KINDS  ((unsigned)(STOCK_XPROF_NPF_LAST - STOCK_XPROF_NPF_FIRST) + 1u)
 /** In-table kinds; index STOCK_XPROF_KINDS is the overflow bucket. */
 #define STOCK_XPROF_KINDS      (STOCK_XPROF_LOW_KINDS + STOCK_XPROF_NPF_KINDS + 1u)
+/** The cell of entries given up before VMRUN. It is behind the overflow
+ * bucket, stock_xprof_kind() never returns it, and an aborted entry is not a
+ * #VMEXIT: it is in no exit count. */
+#define STOCK_XPROF_ABORTED    (STOCK_XPROF_KINDS + 1u)
+#define STOCK_XPROF_CELLS      (STOCK_XPROF_KINDS + 2u)
+/** One vCPU per 8-bit xAPIC ID, FFh being the broadcast ID. */
+#define STOCK_XPROF_VCPUS_MAX  255u
 #define STOCK_XPROF_REQ_NOTE   1u
 #define STOCK_XPROF_REQ_DUMP   2u
 /** MARK value of the dump printed when the run loop stops. */
@@ -55,8 +62,9 @@ typedef struct { UINT64 count, cycles; } StockXprofCell;
 
 /** Monotonic accumulators; every field is a UINT64 (copied word-wise). */
 typedef struct {
-    StockXprofCell kind[STOCK_XPROF_KINDS + 1u];
+    StockXprofCell kind[STOCK_XPROF_CELLS];
     UINT64 host_cycles, guest_cycles, serial_cycles, tsc_backward;
+    UINT64 lock_cycles; /**< #VMEXIT or abort -> board lock held */
 } StockXprofTable;
 
 /** The exit profile is two records with two owners. */
@@ -73,15 +81,27 @@ typedef struct {
     const UINT64 *ref_now;
     unsigned pending_kind; /**< kind of the exit being dispatched */
     UINT8 started, running, pending, marked, mark_pending;
+    UINT8 lock_due; /**< the pending exit has not been through the lock */
 } StockXprofTimeline;
 
-/** What the wire client latched and asked to have printed. The client is one
- * per board. All zero is the cold state. */
+/** The timelines of a board's vCPUs, as the caller keeps them: timeline[i]
+ * is vCPU i's. A count below 2 means one vCPU, the one that asks; the table
+ * is not read then. All zero is that case. */
 typedef struct {
+    StockXprofTimeline *const *timeline;
+    unsigned count; /**< at most STOCK_XPROF_VCPUS_MAX */
+} StockXprofSet;
+
+/** What the wire client latched and asked to have printed, and the board's
+ * timelines. The client is one per board. All zero is the cold state. */
+typedef struct {
+    StockXprofSet board;
     UINT8 latched, serial_request;
     UINT32 rows;           /**< valid entries of row[] */
-    StockXprofRow row[STOCK_XPROF_KINDS];
-    UINT64 meta[STOCK_XPROF_META_COUNT];
+    UINT32 vcpu_rows;      /**< valid entries of vcpu_row[]; 0 in layout 2 */
+    StockXprofRow row[STOCK_XPROF_KINDS + 1u];
+    UINT64 meta[STOCK_XPROF_META_SMP_COUNT];
+    StockXprofVcpuRow vcpu_row[STOCK_XPROF_VCPUS_MAX];
     UINT64 dump_mark, note_mark, note_value;
 } StockXprofLatch;
 
@@ -97,13 +117,24 @@ static inline unsigned stock_xprof_kind(UINT64 exitcode)
     return STOCK_XPROF_KINDS;
 }
 
-/** Inverse of stock_xprof_kind for kind < STOCK_XPROF_KINDS. */
+/** The key of a row: the inverse of stock_xprof_kind for kind <
+ * STOCK_XPROF_KINDS, and STOCK_XPROF_KEY_ABORTED for STOCK_XPROF_ABORTED. */
 static inline UINT64 stock_xprof_key(unsigned kind)
 {
+    if (kind == STOCK_XPROF_ABORTED) return STOCK_XPROF_KEY_ABORTED;
     if (kind < STOCK_XPROF_LOW_KINDS) return kind;
     if (kind < STOCK_XPROF_LOW_KINDS + STOCK_XPROF_NPF_KINDS)
         return STOCK_XPROF_NPF_FIRST + (kind - STOCK_XPROF_LOW_KINDS);
     return STOCK_XPROF_INVALID;
+}
+
+/** The cell listed at position @p at (0 .. STOCK_XPROF_KINDS) of a table, so
+ * that keys ascend: the aborted-entry key lies between the nested-paging
+ * codes and VMEXIT_INVALID. The overflow bucket has no position. */
+static inline unsigned stock_xprof_listed(unsigned at)
+{
+    if (at < STOCK_XPROF_KINDS - 1u) return at;
+    return at == STOCK_XPROF_KINDS - 1u ? STOCK_XPROF_ABORTED : STOCK_XPROF_KINDS - 1u;
 }
 
 /** a + b, clamped to 2^64-1 instead of wrapping. */
@@ -154,6 +185,7 @@ static inline void stock_xprof_enter(StockXprofTimeline *p, UINT64 tsc, const UI
     if (p->mark_pending) { p->base_tsc = tsc; p->mark_pending = 0; }
     p->enter_tsc = tsc;
     p->running = 1;
+    p->lock_due = 0;
 }
 
 /** Call once per dispatched #VMEXIT, beside the run loop's own exit counter.
@@ -175,6 +207,44 @@ static inline void stock_xprof_exit(StockXprofTimeline *p, UINT64 exitcode, UINT
     p->pending_kind = k;
     p->exit_tsc = tsc;
     p->pending = 1;
+    p->lock_due = 1;
+}
+
+/** Call once per aborted entry: the entry announced by the last
+ * stock_xprof_enter() is given up before VMRUN because another processor
+ * posted a request. @param tsc host TSC at the abort.
+ * No guest interval passed. The entry is counted in the aborted-entry cell,
+ * whose cycles are host time from that entry sample to the next one, without
+ * the lock wait that stock_xprof_locked() books; it is pending like an exit,
+ * so a wait before the next entry is in its cell too. */
+static inline void stock_xprof_abort(StockXprofTimeline *p, UINT64 tsc)
+{
+    StockXprofCell *cell = &p->live.kind[STOCK_XPROF_ABORTED];
+    UINT64 d = stock_xprof_span(p, p->enter_tsc, tsc);
+    cell->count = stock_xprof_add(cell->count, 1);
+    cell->cycles = stock_xprof_add(cell->cycles, d);
+    p->live.host_cycles = stock_xprof_add(p->live.host_cycles, d);
+    p->running = 0;
+    p->pending_kind = STOCK_XPROF_ABORTED;
+    p->exit_tsc = tsc;
+    p->pending = 1;
+    p->lock_due = 1;
+}
+
+/** Call once the processor holds the board lock, after stock_xprof_exit() or
+ * stock_xprof_abort(), on a board with more than one vCPU.
+ * @param tsc host TSC taken with the lock held.
+ * The time from the #VMEXIT (or the abort) to here is neither guest time nor
+ * the exit's work: it goes to lock_cycles, and the exit's host interval
+ * starts at @p tsc. Only the first call after an exit books: a wait that
+ * releases the lock and takes it again inside one exit stays whole in that
+ * exit's cell (row 78h). */
+static inline void stock_xprof_locked(StockXprofTimeline *p, UINT64 tsc)
+{
+    if (!p->lock_due) return;
+    p->live.lock_cycles = stock_xprof_add(p->live.lock_cycles, stock_xprof_span(p, p->exit_tsc, tsc));
+    p->exit_tsc = tsc;
+    p->lock_due = 0;
 }
 
 /** After serial output requested through the wire: restart the guest
@@ -264,13 +334,14 @@ static inline int stock_xprof_wire_op(StockXprofLatch *p, UINT64 data, UINT64 rd
         UINT32 rows = 0;
         UINT64 n, c;
         if (delta && !t->marked) { *reply = stock_xprof_tagged(STOCK_XPROF_ST_NO_MARK, 0); return 1; }
-        for (unsigned k = 0; k < STOCK_XPROF_KINDS; ++k) {
-            stock_xprof_cell(t, delta, k, &n, &c);
+        for (unsigned at = 0; at <= STOCK_XPROF_KINDS; ++at) {
+            stock_xprof_cell(t, delta, stock_xprof_listed(at), &n, &c);
             if (n) ++rows;
         }
         if (r8 < rows) { *reply = stock_xprof_tagged(STOCK_XPROF_ST_SHORT_BUFFER, rows); return 1; }
         rows = 0;
-        for (unsigned k = 0; k < STOCK_XPROF_KINDS; ++k) {
+        for (unsigned at = 0; at <= STOCK_XPROF_KINDS; ++at) {
+            unsigned k = stock_xprof_listed(at);
             stock_xprof_cell(t, delta, k, &n, &c);
             if (!n) continue;
             p->row[rows].key = stock_xprof_key(k);
@@ -337,7 +408,8 @@ static inline void stock_xprof_dump(const StockXprofTimeline *p, UINT64 total_ex
     text(":REF="); hex(meta[STOCK_XPROF_META_REF_ELAPSED]);
     text(":BACK="); hex(meta[STOCK_XPROF_META_TSC_BACKWARD]);
     text("\r\n");
-    for (unsigned k = 0; k < STOCK_XPROF_KINDS; ++k) {
+    for (unsigned at = 0; at <= STOCK_XPROF_KINDS; ++at) {
+        unsigned k = stock_xprof_listed(at);
         stock_xprof_cell(p, 0, k, &n, &c);
         if (!n) continue;
         text("HV:XPROF:K="); hex(stock_xprof_key(k));

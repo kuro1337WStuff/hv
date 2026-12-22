@@ -507,6 +507,55 @@ static int test_fast_row_empty(void)
     return 0;
 }
 
+/* Lock time and aborted entries on one timeline, against a script whose every
+ * number is written out. */
+static int test_lock_and_abort(void)
+{
+    StockXprofTimeline p;
+    UINT64 r = 0;
+    const StockXprofTable *live = &p.live;
+    memset(&p, 0, sizeof p);
+    stock_xprof_locked(&p, 50); /* no exit yet: nothing to book */
+    CHECK(p.live.lock_cycles == 0 && p.live.tsc_backward == 0);
+    stock_xprof_enter(&p, 100, &r);
+    stock_xprof_exit(&p, 0x78, 1100);      /* 1000 guest */
+    stock_xprof_locked(&p, 1130);          /* 30 lock */
+    stock_xprof_locked(&p, 9000);          /* a wait took the lock again: still row 78h */
+    CHECK(live->lock_cycles == 30);
+    stock_xprof_enter(&p, 9100, &r);       /* 9100 - 1130 = 7970 host */
+    CHECK(live->kind[0x78].cycles == 7970 && live->host_cycles == 7970 && live->guest_cycles == 1000);
+    /* the entry at 9100 is given up: 4 before the abort, 500 of lock wait,
+     * then 60 up to the entry that follows */
+    stock_xprof_abort(&p, 9104);
+    CHECK(!p.running && p.pending);
+    stock_xprof_locked(&p, 9604);
+    stock_xprof_enter(&p, 9664, &r);
+    CHECK(live->kind[STOCK_XPROF_ABORTED].count == 1 && live->kind[STOCK_XPROF_ABORTED].cycles == 64);
+    CHECK(live->lock_cycles == 530 && live->guest_cycles == 1000 && live->host_cycles == 8034);
+    CHECK(live->kind[0x78].cycles == 7970 && live->kind[0x78].count == 1);
+    CHECK(live->host_cycles + live->guest_cycles + live->lock_cycles == 9664 - 100);
+    for (unsigned k = 0; k <= STOCK_XPROF_KINDS; ++k) CHECK(live->kind[k].count == (k == 0x78));
+    /* the call that follows a #VMEXIT is needed: an entry without it has
+     * already booked the whole interval as the exit's work */
+    stock_xprof_exit(&p, 0x72, 9700);
+    stock_xprof_enter(&p, 9800, &r);
+    stock_xprof_locked(&p, 9900);
+    CHECK(live->lock_cycles == 530 && live->kind[0x72].cycles == 100);
+    /* a TSC step backwards between the exit and the lock adds nothing */
+    stock_xprof_exit(&p, 0x72, 9900);
+    stock_xprof_locked(&p, 9890);
+    CHECK(live->lock_cycles == 530 && live->tsc_backward == 1);
+    CHECK(stock_xprof_key(STOCK_XPROF_ABORTED) == 0xf0000000ull &&
+          stock_xprof_kind(0xf0000000ull) == STOCK_XPROF_KINDS);
+    /* list positions cover every cell but the overflow bucket, keys ascending */
+    for (unsigned at = 1; at <= STOCK_XPROF_KINDS; ++at) {
+        unsigned k = stock_xprof_listed(at);
+        CHECK(k < STOCK_XPROF_CELLS && k != STOCK_XPROF_KINDS);
+        CHECK(stock_xprof_key(stock_xprof_listed(at - 1)) < stock_xprof_key(k));
+    }
+    return 0;
+}
+
 /* One vCPU, one scripted run: every reply word, meta field and serial byte
  * is written here as a number worked out by hand from the script (guest
  * ticks, host ticks), not computed by the header under test. */
@@ -621,6 +670,7 @@ int main(void)
     if (test_client_defence()) return 1;
     if (test_serial()) return 1;
     if (test_fast_row_empty()) return 1;
+    if (test_lock_and_abort()) return 1;
     if (test_one_vcpu_reference()) return 1;
     if (test_hooks()) return 1;
     puts("stock exit profile: PASS");

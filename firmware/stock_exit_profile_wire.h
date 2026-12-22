@@ -46,9 +46,12 @@
 #define HV_STOCK_EXIT_PROFILE_WIRE_H
 
 #define HV_WIRE_SLOT_EXIT_PROFILE 33u
-#define STOCK_XPROF_LAYOUT        2u
-/** Owner tag of a tagged reply: RAX = tag:24 | status:8 | value:32. */
+#define STOCK_XPROF_LAYOUT        2u /* one vCPU */
+#define STOCK_XPROF_LAYOUT_SMP    4u /* more than one vCPU */
+/** Owner tag of a tagged reply: RAX = tag:24 | status:8 | value:32. The
+ * tag is "XP" and the layout in force. */
 #define STOCK_XPROF_TAG           0x585002ull /* "XP", layout 2 */
+#define STOCK_XPROF_TAG_OF(layout) (0x585000ull | (layout))
 
 #define STOCK_XPROF_OP_MARK        0u
 #define STOCK_XPROF_OP_LATCH_TOTAL 1u
@@ -67,6 +70,20 @@
 #define STOCK_XPROF_FIELD_COUNT  1u /* exits of this kind in the window */
 #define STOCK_XPROF_FIELD_CYCLES 2u /* summed #VMEXIT -> next VMRUN TSC ticks, saturating */
 #define STOCK_XPROF_FIELDS       3u
+/** Key of the aborted-entry row (layout 4). APM 24593 r3.46 Appendix C
+ * Table C-1 reserves F000_0000h for the host: no #VMEXIT stores it. */
+#define STOCK_XPROF_KEY_ABORTED  0xf0000000ull
+
+/** Layout 4: READ with RDX = ROW_VCPU + k returns one field, selected by
+ * R8, of vCPU k's share of the latched window. */
+#define STOCK_XPROF_ROW_VCPU       0x100000000ull
+#define STOCK_XPROF_VCPU_EXITS     0u /* #VMEXITs; aborted entries are not among them */
+#define STOCK_XPROF_VCPU_HOST      1u
+#define STOCK_XPROF_VCPU_GUEST     2u
+#define STOCK_XPROF_VCPU_LOCK      3u
+#define STOCK_XPROF_VCPU_ELAPSED   4u /* TSC span of this vCPU's share */
+#define STOCK_XPROF_VCPU_BACKWARD  5u
+#define STOCK_XPROF_VCPU_FIELDS    6u
 
 /** READ with RDX = ROW_META returns one window total selected by R8. */
 #define STOCK_XPROF_ROW_META          0xffffffffull
@@ -87,13 +104,27 @@
 #define STOCK_XPROF_META_WINDOW       11u /* 0 total, 1 delta */
 #define STOCK_XPROF_META_FAST_COUNT   12u /* exits retired below the run loop: always 0 */
 #define STOCK_XPROF_META_FAST_CYCLES  13u /* their cycles: always 0 */
-#define STOCK_XPROF_META_COUNT        14u
+#define STOCK_XPROF_META_COUNT        14u /* totals of layout 2 */
+/* layout 4 only, after the totals above */
+#define STOCK_XPROF_META_VCPUS        14u /* vCPUs of the board */
+#define STOCK_XPROF_META_LOCK_CYCLES  15u /* #VMEXIT or abort -> board lock held */
+#define STOCK_XPROF_META_ELAPSED_SUM  16u /* summed TSC spans of the vCPUs */
+#define STOCK_XPROF_META_SMP_COUNT    17u
 
 typedef struct { UINT64 key, count, cycles; } StockXprofRow;
+/** One vCPU's share of a window, indexed by STOCK_XPROF_VCPU_*. */
+typedef struct { UINT64 field[STOCK_XPROF_VCPU_FIELDS]; } StockXprofVcpuRow;
 
+/** A tagged reply of a board that speaks @p layout. */
+static inline UINT64 stock_xprof_tagged_as(unsigned layout, unsigned status, UINT32 value)
+{
+    return (STOCK_XPROF_TAG_OF(layout) << 40) | ((UINT64)(status & 0xffu) << 32) | value;
+}
+
+/** A tagged layout 2 reply. */
 static inline UINT64 stock_xprof_tagged(unsigned status, UINT32 value)
 {
-    return (STOCK_XPROF_TAG << 40) | ((UINT64)(status & 0xffu) << 32) | value;
+    return stock_xprof_tagged_as(STOCK_XPROF_LAYOUT, status, value);
 }
 
 /** Client results; SHORT/BAD_VERSION/NO_MARK mirror the tagged statuses. */
