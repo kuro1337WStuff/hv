@@ -235,11 +235,13 @@ int main(void)
     /* Refused preconditions and encodings stop, unchanged, with a reason. */
     stopped(0xc0000081u,2,0); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR EXITINFO1"));
     stopped(0xc0000081u,0,0); FIELD(UINT8,0x4cb)=3; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
-    stopped(0xc0000081u,0,0); FIELD(UINT32,0x68)=1; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
+    /* A shadow and TF are no refusal: the completion handles both. */
+    stopped(0xc0000081u,0,0); FIELD(UINT32,0x68)=1; CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
     stopped(0xc0000081u,0,0); FIELD(UINT32,0x88)=1u<<31; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
-    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x102; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
+    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x102; CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
+    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x10002; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* RF */
     stopped(0xc0000081u,0,0); FIELD(UINT64,NextRip)=0x1001; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"NRIP OUT OF RANGE"));
-    stopped(0x1a0,0,0); FIELD(UINT32,0x68)=1; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* gate precedes #GP */
+    stopped(0x1a0,0,0); FIELD(UINT8,0x4cb)=3; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* gate precedes #GP */
     /* An exception cannot be queued on top of another one. */
     stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0); FIELD(UINT32,0xa8)=14u|(3u<<8)|(1u<<11)|(1u<<31);
     CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec),"EVENT ALREADY QUEUED") && (FIELD(UINT32,0xa8)&0xff)==14 && !ev.queued);

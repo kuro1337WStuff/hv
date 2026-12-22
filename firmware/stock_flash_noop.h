@@ -2,16 +2,21 @@
  * QEMU code pflash ignores ordinary memory writes; OVMF probes that fact.
  * The instruction is decoded from the fresh SVM decode assist, its guest
  * linear address is validated against the NPF GPA, and only the guest A/D
- * bits are committed. Flash contents are never modified. */
+ * bits are committed. Flash contents are never modified. A retired store is
+ * completed by stock_event_insn_done() on `events`, the stopped vCPU's event
+ * state; a refusal touches neither that state nor the VMCB. */
 #ifndef HV_STOCK_FLASH_NOOP_H
 #define HV_STOCK_FLASH_NOOP_H
 #include "stock_data_walk.h"
+#include "stock_event.h"
 #include "stock_gpr.h"
 
-static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, StockArena *arena, UINT64 frame[14], UINT32 svm_features)
+static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, StockArena *arena, UINT64 frame[14], UINT32 svm_features,
+                                      StockEvents *events)
 {
-    if (!vmcb || !arena || !frame || !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
-        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb)) return FALSE;
+    if (!vmcb || !arena || !frame || !events || !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
+        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_completing_long_mode(vmcb) ||
+        stock_event_step_refused(events,vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info1), gpa=FIELD(UINT64,Info2);
     if ((fault&~6ull)!=((1ull<<32)|1) || !(fault&2)) return FALSE; /* write data NPF only */
     if (gpa<W01_CODE_GPA || gpa>=0x100000000ull) return FALSE; /* CODE flash only */
@@ -61,7 +66,6 @@ static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, StockArena *arena, UINT64 fra
     StockDataWalk walk;
     if (!stock_data_walk(vmcb,arena,va,TRUE,&walk) || walk.gpa!=gpa) return FALSE;
     stock_data_commit(&walk,TRUE);
-    FIELD(UINT64,Rip)=next;
-    return TRUE;
+    return !stock_event_insn_done(events,vmcb,next);
 }
 #endif

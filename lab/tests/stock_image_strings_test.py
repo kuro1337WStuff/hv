@@ -400,6 +400,7 @@ HOST_CASES = (
     ('stock_cpu_exit', ''), ('stock_cpu_exit', '/DHV_DBG_CPU=0'),
     ('stock_exit_handlers', ''), ('stock_exit_handlers', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_handlers', '/DHV_FORCED_EXIT=1'), ('stock_exit_handlers', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1'),
+    ('stock_step_trap', ''), ('stock_step_trap', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),

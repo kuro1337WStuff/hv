@@ -154,6 +154,7 @@ extern const UINT32 EfBlobMax, EfCodeBytes, EfTssBack;
 #define TPR_NPF_AT ((size_t)(EfTprNpfSite-EfStart))
 extern const UINT8 EfPfSite[], EfPfNpfSite[], EfBpPfSite[];
 extern const UINT8 EfRsmSite[], EfRdpruSite[], EfMonitorxSite[], EfMwaitxSite[], EfCpuidSite[];
+extern const UINT8 EfStepCpuidSite[], EfStepRdtscSite[], EfSsCpuidSite[], EfStepInSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -285,7 +286,7 @@ static const char *page_exit(void)
     BOOLEAN done;
     const char *stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
     if (done) return stop ? stop : "gate";
-    if (stock_mmio_mov_exit(vmcb,ctl,&board,&vapic,frame,DecodeAssists,&vmmio)) return "mmio";
+    if (stock_mmio_mov_exit(vmcb,ctl,&board,&vapic,frame,DecodeAssists,&vmmio,&ev)) return "mmio";
     if (stock_shadow_write_stop(vmcb,ctl)) return "SEALED SHADOW WRITE";
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb,ctl,&vlazy)) return "image data write";
@@ -896,9 +897,16 @@ static int run(void)
     for (unsigned i=0;i<3;++i) {
         exited(0x7b,(0x3f8u<<16)|0x10,CODE+0x21,CODE+0x20,0,0);
         FIELD(UINT64,Rax)='E'+i; *stock_cpu_gpr(vmcb,frame,2)=0x3f8;
-        CHECK(stock_port_exit(vmcb,ctl,&board,frame,&vport) && FIELD(UINT64,Rip)==CODE+0x21);
+        CHECK(stock_port_exit(vmcb,ctl,&board,frame,&vport,&ev) && FIELD(UINT64,Rip)==CODE+0x21);
     }
     CHECK(sent_count==3 && sent[0]=='E' && sent[1]=='F' && sent[2]=='G');
+    /* The IN AL,DX of STEP-IN: COM1's line status register, served by the
+     * board; with RFLAGS.TF set the access completes and its #DB is queued. */
+    exited(0x7b,(0x3fdu<<16)|0x11,CODE+0x21,CODE+0x20,0,0);
+    FIELD(UINT64,Rax)=0; *stock_cpu_gpr(vmcb,frame,2)=0x3fd; FIELD(UINT64,Flags)=0x102;
+    CHECK(stock_port_exit(vmcb,ctl,&board,frame,&vport,&ev) && FIELD(UINT64,Rip)==CODE+0x21);
+    CHECK((FIELD(UINT64,Rax)&0x60)==0x60 && ev.queued==0x80000301u);
+    ev.queued=0; FIELD(UINT64,Flags)=2;
 
     /* ---- APIC_BASE: read, same value retires, cleared enable bit stops ---- */
     static StockMsrBank bank;
@@ -1021,6 +1029,16 @@ static int run(void)
             !memcmp(EfMwaitxSite,mwaitx,3) && !memcmp(EfCpuidSite-18,ones,sizeof ones));
       const UINT8 *const sites[4]={EfRsmSite,EfRdpruSite,EfMonitorxSite,EfMwaitxSite};
       for (unsigned i=0;i<4;++i) CHECK(!memcmp(sites[i]-16,EfIcebpSite-16,16)); }
+    /* Part 8. The three stepped instructions follow PUSHFQ, OR QWORD PTR
+     * [RSP],100h, POPFQ with nothing between; the RDTSC and the IN are
+     * followed by a NOP. SS-CPUID follows MOV SS,CX directly. */
+    { static const UINT8 set_tf[10]={0x9c,0x48,0x81,0x0c,0x24,0x00,0x01,0x00,0x00,0x9d};
+      CHECK(EfCpuidSite<EfStepCpuidSite && EfStepCpuidSite<EfStepRdtscSite && EfStepRdtscSite<EfSsCpuidSite &&
+            EfSsCpuidSite<EfStepInSite);
+      CHECK(!memcmp(EfStepCpuidSite-10,set_tf,10) && EfStepCpuidSite[0]==0x0f && EfStepCpuidSite[1]==0xa2);
+      CHECK(!memcmp(EfStepRdtscSite-10,set_tf,10) && EfStepRdtscSite[0]==0x0f && EfStepRdtscSite[1]==0x31 && EfStepRdtscSite[2]==0x90);
+      CHECK(EfSsCpuidSite[-2]==0x8e && EfSsCpuidSite[-1]==0xd1 && EfSsCpuidSite[0]==0x0f && EfSsCpuidSite[1]==0xa2);
+      CHECK(!memcmp(EfStepInSite-10,set_tf,10) && EfStepInSite[0]==0xec && EfStepInSite[1]==0x90); }
 #endif
     CHECK(poison_kept());
     return 0;
