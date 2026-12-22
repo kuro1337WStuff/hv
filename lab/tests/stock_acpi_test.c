@@ -4,11 +4,12 @@
  *
  * One vCPU: every byte of the tables blob, the loader script and the file
  * directory is compared with bytes written down here, those a one-vCPU board
- * has always published. For 1..255 vCPUs a small parser walks the blob: table
+ * has always published. For 1..254 vCPUs a small parser walks the blob: table
  * bounds and checksums, the MADT records, the DSDT's packages, and one
  * processor device with _UID k for every record (ACPI 6.6 §5.2.12.2 p. 207,
  * §20.2 pp. 1131-1136). Everything that does not describe a processor is
- * compared with the one-vCPU bytes at every count (same_board).
+ * compared with the one-vCPU bytes at every count (same_board), but for the
+ * I/O APIC ID: it is the count, in the MADT and in the model's ID register.
  * cl /nologo /std:c11 /W4 /WX /TC lab\tests\stock_acpi_test.c */
 #include <stdint.h>
 #include <stdio.h>
@@ -203,9 +204,12 @@ static int same_board(const uint8_t *b, const uint8_t *const table[5], unsigned 
     CHECK(same_header(table[2],one+Dsdt) && !memcmp(table[2]+36,one+Dsdt+36,sizeof board_aml));
     /* MADT: header but Length and Checksum, the local APIC address and flags,
      * and behind the n processor records the I/O APIC (12 bytes) and the
-     * interrupt source override (10). */
+     * interrupt source override (10). One byte of the I/O APIC record must
+     * differ: the I/O APIC ID at its offset 2, which is n, the lowest number
+     * the local APIC IDs leave free. */
     CHECK(same_header(table[3],one+Madt) && !memcmp(table[3]+36,one+Madt+36,8));
-    CHECK(!memcmp(table[3]+44+8*n,one+Madt+44+8,12+10));
+    const uint8_t *io=table[3]+44+8*n, *io_one=one+Madt+44+8;
+    CHECK(!memcmp(io,io_one,2) && io[2]==(uint8_t)n && !memcmp(io+3,io_one+3,12+10-3));
     return 0;
 }
 /* The whole blob of `n` vCPUs, `len` bytes; `one` is the one-vCPU blob. */
@@ -261,6 +265,21 @@ static int item_is(StockPeiPorts *b, uint16_t item, const uint8_t *want, uint32_
     for (uint32_t i=0;i<len;++i) if (!next_is(b,want[i])) return 0;
     return next_is(b,0) && next_is(b,0) && b->offset==len; /* past the end: zeros, the cursor stays */
 }
+/* The I/O APIC's ID register through the board's MMIO dispatch: register 0
+ * selected at FEC0_0000h (IOREGSEL), accessed at FEC0_0010h (IOWIN), 82093AA
+ * §3.1 p. 9. */
+static StockXapic vapic=STOCK_XAPIC_COLD;
+static int ioapic_id_reads(StockPeiPorts *b, uint32_t expected)
+{
+    uint32_t select=0, v=~expected;
+    return stock_pei_mmio(b,&vapic,0xfec00000u,4,0,&select) &&
+           stock_pei_mmio(b,&vapic,0xfec00010u,4,1,&v) && v==expected;
+}
+static int ioapic_id_write(StockPeiPorts *b, uint32_t v)
+{
+    uint32_t select=0;
+    return stock_pei_mmio(b,&vapic,0xfec00000u,4,0,&select) && stock_pei_mmio(b,&vapic,0xfec00010u,4,0,&v);
+}
 /* The three file items have no bytes. */
 static int no_files(StockPeiPorts *b)
 {
@@ -280,13 +299,14 @@ int main(void)
     /* Nothing is published before the build, and no read builds anything.
      * Item 5 is the board's count, 1 on a cold board. */
     CHECK(board.vcpus==1);
+    CHECK(ioapic_id_reads(&board,0x01000000u));
     CHECK(no_files(&board) && no_files(&board));
     { static const uint8_t one[2]={1,0}; CHECK(item_is(&board,5,one,2)); }
     CHECK(!stock_acpi_blob_len && !stock_acpi_loader_len && !stock_acpi_dir_len);
 
     /* One vCPU, also after the largest build: nothing of that stays. */
     expected_blob(want_blob); expected_loader(want_loader); expected_dir(want_dir,OneBlob);
-    CHECK(!stock_acpi_build(255) && !stock_acpi_build(1));
+    CHECK(!stock_acpi_build(254) && !stock_acpi_build(1));
     CHECK(item_is(&board,0x20,want_blob,OneBlob));
     CHECK(item_is(&board,0x21,want_loader,768));
     CHECK(item_is(&board,0x19,want_dir,196));
@@ -295,7 +315,7 @@ int main(void)
     /* Sizes: MADT 8 bytes and, from two vCPUs on, a 29-byte device per vCPU
      * behind a 5-byte scope name and its opcode and length. */
     static const struct { unsigned n; uint32_t len; } sized[]={
-        {1,716},{2,788},{3,828},{4,868},{8,1012},{9,1052},{255,10156}};
+        {1,716},{2,788},{3,828},{4,868},{8,1012},{9,1052},{254,10116}};
     for (unsigned i=0;i<sizeof(sized)/sizeof(sized[0]);++i) {
         const unsigned n=sized[i].n;
         const uint32_t len=sized[i].len;
@@ -310,9 +330,9 @@ int main(void)
         CHECK(stop && !strcmp(stop,"ACPI BLOB CAPACITY") && got==77 && filled(buf,(uint32_t)sizeof buf,0xa5));
     }
 
-    /* Every count an 8-bit xAPIC ID can address, through the published
-     * files; the array is as large as the largest of them and no larger. */
-    for (unsigned n=1;n<=255;++n) {
+    /* Every count of a board, through the published files; the array is as
+     * large as the largest of them and no larger. */
+    for (unsigned n=1;n<=254;++n) {
         CHECK(!stock_acpi_build(n));
         CHECK(stock_acpi_blob_len<=sizeof stock_acpi_blob && !walk(stock_acpi_blob,stock_acpi_blob_len,n,want_blob));
         expected_dir(want_dir,stock_acpi_blob_len);
@@ -321,17 +341,40 @@ int main(void)
         uint8_t count[2]={0,0};
         count[0]=(uint8_t)n;
         CHECK(item_is(&board,5,count,2));
+        /* The register and the MADT name the same ID, the count. */
+        const uint8_t madt_id=stock_acpi_blob[rd32(stock_acpi_blob+60)+44+8*n+2];
+        CHECK(madt_id==(uint8_t)n && ioapic_id_reads(&board,(uint32_t)madt_id<<24));
     }
-    CHECK(stock_acpi_blob_len==10156 && sizeof stock_acpi_blob==10156);
+    CHECK(stock_acpi_blob_len==10116 && sizeof stock_acpi_blob==10116);
 
-    /* A count outside 1..255 is refused and leaves no file of an earlier build. */
-    static const unsigned bad[]={0,256,0xffffffffu};
+    /* The ID register before any write, and what a write leaves in it, on a
+     * board that was never written: 0 as the first write, another ID, the
+     * default itself and 0 again each read back as written. */
+    static const struct { unsigned n; uint32_t id; } cold_id[]={
+        {1,0x01000000u},{2,0x02000000u},{15,0x0f000000u},{16,0x10000000u},{254,0xfe000000u}};
+    for (unsigned i=0;i<sizeof(cold_id)/sizeof(cold_id[0]);++i) {
+        StockPeiPorts fresh=STOCK_PEI_COLD(&ram);
+        fresh.vcpus=(uint16_t)cold_id[i].n;
+        CHECK(ioapic_id_reads(&fresh,cold_id[i].id));
+        CHECK(ioapic_id_write(&fresh,0) && ioapic_id_reads(&fresh,0));
+        CHECK(ioapic_id_write(&fresh,0x0a000000u) && ioapic_id_reads(&fresh,0x0a000000u));
+        CHECK(ioapic_id_write(&fresh,cold_id[i].id) && ioapic_id_reads(&fresh,cold_id[i].id));
+        CHECK(ioapic_id_write(&fresh,0) && ioapic_id_reads(&fresh,0));
+    }
+
+    /* A count outside 1..254 is refused, writes nothing and leaves no file of
+     * an earlier build. 255 is the first too many: its I/O APIC would be FFh. */
+    static const unsigned bad[]={0,255,256,0xffffffffu};
     for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i) {
+        uint32_t got=77;
+        memset(buf,0xa5,sizeof buf);
+        const char *refused=stock_acpi_tables(buf,(uint32_t)sizeof buf,bad[i],&got);
+        CHECK(refused && !strcmp(refused,"ACPI VCPU COUNT") && got==77 && filled(buf,(uint32_t)sizeof buf,0xa5));
         CHECK(!stock_acpi_build(2));
         const char *stop=stock_acpi_build(bad[i]);
         CHECK(stop && !strcmp(stop,"ACPI VCPU COUNT"));
         CHECK(!stock_acpi_blob_len && !stock_acpi_loader_len && !stock_acpi_dir_len && no_files(&board));
     }
-    puts("stock ACPI: PASS (one vCPU byte for byte; 1..255 vCPUs: checksums, MADT records, a DSDT device per vCPU; capacity and count refused)");
+    puts("stock ACPI: PASS (one vCPU byte for byte; 1..254 vCPUs: checksums, MADT records, a DSDT device per vCPU, I/O APIC ID in MADT and register; capacity and count refused)");
     return 0;
 }

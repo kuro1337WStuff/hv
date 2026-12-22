@@ -34,7 +34,7 @@ typedef struct {
     uint32_t pci_address;
     Q35PciConfig pci;
     uint16_t item;
-    /** The board's vCPU count n, 1..255, and its only copy: fw_cfg item 5
+    /** The board's vCPU count n, 1..254, and its only copy: fw_cfg item 5
      * reads it here, and the ACPI tables, CPUID and the run loop take it from
      * this member. It is not a device register; it lives with the devices
      * because the fw_cfg read is handed nothing else. Set before the ACPI
@@ -78,7 +78,7 @@ static inline int stock_pei_mmio(StockPeiPorts *board, StockXapic *apic, uint64_
 {
     if (!board->ram || !board->ram->backing_pa || !value) return 0;
     if (gpa >= 0xFEC00000ull && gpa < 0xFEC01000ull)
-        return stock_ioapic_mmio(&board->ioapic,gpa,bytes,input,value);
+        return stock_ioapic_mmio(&board->ioapic,board->vcpus,gpa,bytes,input,value);
     if (gpa >= 0xFED00000ull && gpa < 0xFED00400ull) {
         if (board->elapsed_ns) (void)stock_hpet_advance(&board->hpet,board->elapsed_ns(board->clock_context));
         return stock_hpet_mmio(&board->hpet,gpa,bytes,input,value);

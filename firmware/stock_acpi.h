@@ -17,6 +17,7 @@
 #define HV_STOCK_ACPI_H
 #include <stdint.h>
 #include "stock_smp_madt.h" /* stock_smp_madt_emit_lapics: the guest MADT's processor records */
+#include "stock_ioapic.h"   /* stock_ioapic_id: the same ID as the model's register */
 
 #define STOCK_ACPI_DIR_ITEM 0x19u
 #define STOCK_ACPI_TABLES_ITEM 0x20u
@@ -58,8 +59,9 @@ static const uint8_t stock_acpi_cpu_aml[] = {
 enum { StockAcpiCpuName=5, StockAcpiCpuUid=28 };
 
 /* Named sizes of the tables blob, in bytes. The array is dimensioned for the
- * most vCPUs an 8-bit xAPIC ID can address. */
-#define STOCK_ACPI_VCPU_MAX 255u
+ * most vCPUs of a board: with the I/O APIC's ID behind theirs and FFh the
+ * broadcast, an 8-bit ID leaves room for 254 (stock_ioapic_id). */
+#define STOCK_ACPI_VCPU_MAX 254u
 #define STOCK_ACPI_ALIGN8(v) (((v) + 7u) & ~7u)
 #define STOCK_ACPI_HEADER_LEN 36u
 #define STOCK_ACPI_XSDT_LEN (STOCK_ACPI_HEADER_LEN + 5u * 8u)
@@ -177,8 +179,8 @@ static inline uint32_t stock_acpi_pkg(uint8_t *p, uint32_t body)
  * processor device per vCPU with _UID k.
  * @param len receives the bytes of the tables.
  * @return NULL, or the refusal, with nothing written: "ACPI VCPU COUNT" when
- *         n is 0 or above 255, "ACPI BLOB CAPACITY" when the tables do not
- *         fit in `room` bytes. */
+ *         n is 0 or above 254 (STOCK_ACPI_VCPU_MAX), "ACPI BLOB CAPACITY"
+ *         when the tables do not fit in `room` bytes. */
 static inline const char *stock_acpi_tables(uint8_t *blob, uint32_t room, unsigned n, uint32_t *len)
 {
     if (!n || n > STOCK_ACPI_VCPU_MAX) return "ACPI VCPU COUNT";
@@ -263,7 +265,8 @@ static inline const char *stock_acpi_tables(uint8_t *blob, uint32_t room, unsign
     }
     stock_acpi_sum(blob, dsdt_off, dsdt_len);
 
-    /* MADT: the vCPUs' local APICs, the Q35 I/O APIC at 0xFEC00000 and the
+    /* MADT: the vCPUs' local APICs, the Q35 I/O APIC at 0xFEC00000 with the ID
+     * stock_ioapic_id(n) (one byte, ACPI 6.6 §5.2.12.3, p. 208) and the
      * override of ISA IRQ0 to GSI 2. */
     stock_acpi_header(blob, madt_off, "APIC", madt_len, 3u);
     stock_acpi_put32(blob, madt_off + 36u, 0xfee00000u);
@@ -271,7 +274,7 @@ static inline const char *stock_acpi_tables(uint8_t *blob, uint32_t room, unsign
     uint32_t p = madt_off + 44u;
     p += stock_smp_madt_emit_lapics(blob + p, room - p, n);
     blob[p] = 1u; blob[p + 1u] = 12u;
-    blob[p + 2u] = 1u; blob[p + 3u] = 0u;
+    blob[p + 2u] = stock_ioapic_id(n); blob[p + 3u] = 0u;
     stock_acpi_put32(blob, p + 4u, 0xfec00000u);
     stock_acpi_put32(blob, p + 8u, 0u);
     p += 12u;
