@@ -29,8 +29,9 @@ It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode (1 to 3 event fixtures, 4 and 5 the multiprocessor
 fixture), 10h for a clock-fault image, 20h for a disk-lost image, 31h or 32h
 for a TSC probe or its negative, 41h to 43h for a nokick, editlive or noflush
-image, 70h for the observation of the processor start, 0 otherwise. Strings do
-not prove the absence of code; that rests on the
+image, 70h for the observation of the processor start, 71h to 73h for an
+apstart-high, apstart-pages or apstart-io image, 0 otherwise. Strings do not
+prove the absence of code; that rests on the
 HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
 and `#if HV_FAULT_DISK` around their code.
@@ -66,7 +67,9 @@ PRESETS = {
 }
 FIXTURES = {'event-fixture': 1, 'event-fixture-negative': 2, 'event-fixture-sti': 3}
 # The multiprocessor fixture: built with HV_STOCK_SMP = 2 only.
-SMP_FIXTURES = {'smp-fixture': 4, 'smp-fixture-absent': 5}
+SMP_FIXTURES = {'smp-fixture': 4, 'smp-fixture-absent': 5, 'apstart-high': 7, 'apstart-pages': 8, 'apstart-io': 9}
+# Those whose start pages the board must refuse: the guest of smp-fixture, so only FIX and the name tell them apart.
+APSTART_FIX = {7: 0x71, 8: 0x72, 9: 0x73}
 # Faults of the nested-table protocol: HV_FAULT_SMP, with 'smp-fixture' only.
 SMP_FAULTS = {'nokick': 1, 'editlive': 2, 'noflush': 3}
 # Fault word -> (FIX field of its image (hv_config.h: HV_CFG_FIXTURE), its define, the word in refusals).
@@ -173,7 +176,7 @@ GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATI
          'EVENT:FIXTURE:TPR:RAISE:OK:', 'EVENT:FIXTURE:TPR:MASKED:OK:', 'EVENT:FIXTURE:TPR:AFTER:OK:',
          'EVENT:FIXTURE:STI:PASS', 'EVENT:FIXTURE:STI:FAIL:TRAP:')
 # The same for smp_guest.asm: in both variants, and in the absent one alone.
-SMP_GUEST = ('SMP:FIXTURE:PASS', 'SMP:FIXTURE:SPIN:PASS', 'SMP:FIXTURE:FAIL:TRAP:')
+SMP_GUEST = ('SMP:FIXTURE:PASS', 'SMP:FIXTURE:SPIN:PASS', 'SMP:FIXTURE:APSTART:PASS', 'SMP:FIXTURE:FAIL:TRAP:')
 SMP_GUEST_ABSENT = ('SMP:FIXTURE:ABSENT:SENT:ID=',)
 
 
@@ -220,7 +223,8 @@ class Config:
         default = PRESETS['debug' if self.debug else 'release']
         fix = (FAULTS[self.fault][0] if self.fault else
                0x40 + SMP_FAULTS[self.smp_fault] if self.smp_fault else
-               PROBES[self.probe][0] if self.probe else OBSERVE_FIX if self.observe else self.fixture)
+               PROBES[self.probe][0] if self.probe else OBSERVE_FIX if self.observe else
+               APSTART_FIX.get(self.fixture, self.fixture))
         fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask()), ('DEF', self.mask(default)),
                   ('OPT', 1 if self.debug else 2), ('FIX', fix), ('SMP', self.smp))
         return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in fields)
@@ -427,6 +431,12 @@ REFUSED = (
     ('debug +smp2 editlive', '', 'The editlive fault is built with the smp-fixture guest only'),
     ('debug smp-fixture-absent noflush', '', 'The noflush fault is built with the smp-fixture guest only'),
     ('debug smp-fixture nokick editlive', '', 'a second fault word, editlive'),
+    ('debug smp-fixture apstart-io', '', 'a second fixture, apstart-io'),
+    ('release apstart-high +smp', '', 'The apstart-high guest is built with HV_STOCK_SMP = 2 only'),
+    ('debug apstart-pages', '1', 'The apstart-pages guest is built with HV_STOCK_SMP = 2 only'),
+    ('debug apstart-pages nokick', '', 'The nokick fault is built with the smp-fixture guest only'),
+    ('debug apstart-io apstart-observe', '', 'The apstart-observe image is not built with a fixture guest'),
+    ('release apstart-io disk-lost', '', 'The disk fault is not built with a fixture guest'),
     ('release smp-fixture clock-fault', '', 'The clock fault is not built with a fixture guest'),
     ('release +smp2 disk-lost', '', 'The disk fault is not built with per-processor bring-up'),
     ('release tsc-probe tsc-probe-negative', '', 'a second probe word, tsc-probe-negative'),
@@ -451,6 +461,7 @@ ACCEPTED = (
     ('bench', ''), ('debug +smp2', ''), ('release', '2'), ('debug smp-fixture', ''), ('release smp-fixture +smp2', ''),
     ('debug smp-fixture-absent', '2'), ('debug smp-fixture nokick', ''), ('release editlive smp-fixture', ''),
     ('debug smp-fixture noflush', ''), ('debug apstart-observe', ''), ('debug +smp2 apstart-observe', '2'),
+    ('debug apstart-high', ''), ('release apstart-pages +smp2', ''), ('debug apstart-io', '2'),
 )
 # lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
@@ -478,6 +489,8 @@ HOST_CASES = (
     ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_FAULT_DISK=1'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DEXPECT_FIX=4'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DEXPECT_FIX=5'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=3 /DEXPECT_FIX=0x71'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=5 /DEXPECT_FIX=0x73'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=1 /DEXPECT_FIX=0x41'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=3 /DEXPECT_FIX=0x43'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DEXPECT_FIX=0x70'),
@@ -491,7 +504,8 @@ INVALID_CASES = (
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
     ('/DHV_FAULT_DISK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_EVENT_FIXTURE'),
     ('/DHV_FAULT_DISK=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_FAULT_CLOCK'),
-    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=3', 'hv_config.h: HV_SMP_FIXTURE is 1 or 2'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=6', 'hv_config.h: HV_SMP_FIXTURE is 1 to 5'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=0', 'hv_config.h: HV_SMP_FIXTURE is 1 to 5'),
     ('/DHV_STOCK_SMP=1 /DHV_SMP_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only'),
     ('/DHV_SMP_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is not built together'),
@@ -499,6 +513,7 @@ INVALID_CASES = (
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=4', 'hv_config.h: HV_FAULT_SMP is 0 to 3'),
     ('/DHV_STOCK_SMP=2 /DHV_FAULT_SMP=1', 'hv_config.h: HV_FAULT_SMP is built with the guest'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DHV_FAULT_SMP=2', 'hv_config.h: HV_FAULT_SMP is built with the guest'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=4 /DHV_FAULT_SMP=1', 'hv_config.h: HV_FAULT_SMP is built with the guest'),
     ('/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=2', 'hv_config.h: HV_APSTART_OBSERVE is 0 or 1'),
     ('/DHV_APSTART_OBSERVE=1', 'hv_config.h: HV_APSTART_OBSERVE is built with HV_STOCK_SMP = 2 only'),
     ('/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DHV_BUILD_DEBUG=0',
@@ -805,6 +820,10 @@ class Rules(unittest.TestCase):
         self.assertEqual(config_of_name('L1STOCKUEFI-debug-smp-fixture-nokick-smp2.EFI').smp_fault, 'nokick')
         self.assertTrue(line('debug', 'smp-fixture').endswith(':FIX=%016X:SMP=%016X' % (4, 2)))
         self.assertTrue(line('release', 'smp-fixture', 'editlive').endswith(':FIX=%016X:SMP=%016X' % (0x42, 2)))
+        for word, fix in (('apstart-high', 0x71), ('apstart-pages', 0x72), ('apstart-io', 0x73)):
+            self.assertEqual(name('debug', word), f'L1STOCKUEFI-debug-{word}-smp2.EFI')
+            self.assertTrue(line('debug', word).endswith(':FIX=%016X:SMP=%016X' % (fix, 2)))
+            self.assertEqual(config_of_name(f'L1STOCKUEFI-release-{word}-smp2.EFI').cfg_line(), line('release', word))
         self.assertEqual(name('release', 'disk-lost'), 'L1STOCKUEFI-release-disk-lost.EFI')
         self.assertEqual(name('release', 'disk-lost', '+profile'), 'L1STOCKUEFI-bench-disk-lost.EFI')
         self.assertEqual(config_of_name('L1STOCKUEFI-debug-cpu-off-disk-lost.EFI').fault, 'disk-lost')
@@ -830,6 +849,8 @@ class Rules(unittest.TestCase):
                       ['debug', 'smp-fixture', '+smp'], ['debug', 'smp-fixture', '-smp'], ['debug', '+smp', '+smp2'],
                       ['debug', 'event-fixture', '+smp2'], ['debug', 'nokick'], ['debug', 'smp-fixture-absent', 'nokick'],
                       ['debug', 'smp-fixture', 'nokick', 'noflush'], ['debug', 'smp-fixture', 'disk-lost'],
+                      ['debug', 'smp-fixture', 'apstart-high'], ['debug', 'apstart-pages', '+smp'],
+                      ['debug', 'apstart-io', 'noflush'], ['debug', 'apstart-high', OBSERVE],
                       ['release', 'disk-lost', '+smp2'],
                       ['release', 'tsc-probe', 'tsc-probe'], ['release', 'tsc-probe', 'event-fixture'],
                       ['release', 'tsc-probe-negative', 'clock-fault'], ['release', 'tsc-probe', 'disk-lost'],
@@ -874,6 +895,10 @@ class Rules(unittest.TestCase):
             self.assertIn(f'if /i "%WORD%"=="{word}" set "SMP_FAULT={word}" & set "SMP_FAULT_MODE={mode}"', script)
         self.assertIn('#elif HV_FAULT_SMP\n#define HV_CFG_FIXTURE (0x40 + HV_FAULT_SMP)\n', header)
         self.assertIn('#elif defined(HV_SMP_FIXTURE)\n#define HV_CFG_FIXTURE (3 + HV_SMP_FIXTURE)\n', header)
+        self.assertIn('#elif defined(HV_SMP_FIXTURE) && HV_SMP_FIXTURE > 2\n#define HV_CFG_FIXTURE (0x6e + HV_SMP_FIXTURE)\n',
+                      header)
+        modes = dict(re.findall(r'if "%STOCK_FIXTURE_MODE%"=="(\d)" set "SMP_GUEST=(\d)"', script))
+        self.assertEqual({int(mode): 0x6e + int(guest) for mode, guest in modes.items() if int(guest) > 2}, APSTART_FIX)
 
     def test_sources_agree_on_the_fault_words(self):
         """build.cmd's words, their cl flags and the FIX values in hv_config.h are the ones modelled here."""

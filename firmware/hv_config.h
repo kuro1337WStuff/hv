@@ -45,6 +45,11 @@
  * one step of its nested-table protocol, so that it must stop by name. Both
  * are 0 or absent unless the build sets them, and neither has a MASK bit.
  *
+ * HV_SMP_FIXTURE = 3, 4 and 5 (`apstart-high`, `apstart-pages`, `apstart-io`)
+ * are negative images of the owner that admits a started vCPU's first pages
+ * (stock_apstart.h): the guest of 1, whose last part starts vCPU 1 on pages
+ * the unchanged board must refuse by name.
+ *
  * HV_APSTART_OBSERVE (build.cmd word `apstart-observe`) is the observation
  * image of the start of the other processors (stock_apstart.h): the board that
  * starts at the reset vector, with HV_STOCK_SMP = 2, prints every step a
@@ -171,10 +176,11 @@
 #endif
 
 /** Defined only in the multiprocessor fixture images: 1 the guest, 2 its
- * absent-processor variant (the guest differs, the board does not). */
+ * absent-processor variant, 3 to 5 the three whose start pages must be refused
+ * (the guest differs, the board does not; SF_MODE_ in smp_fixture.h). */
 #ifdef HV_SMP_FIXTURE
-#if HV_SMP_FIXTURE != 1 && HV_SMP_FIXTURE != 2
-#error hv_config.h: HV_SMP_FIXTURE is 1 or 2
+#if HV_SMP_FIXTURE < 1 || HV_SMP_FIXTURE > 5
+#error hv_config.h: HV_SMP_FIXTURE is 1 to 5
 #endif
 #if !defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2
 #error hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only
@@ -251,7 +257,8 @@ enum {
  * board that starts at the reset vector; 31h the TSC probe and 32h its
  * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
  * HV_FAULT_SMP 1 to 3; 70h the observation image of the processor start
- * (HV_APSTART_OBSERVE). */
+ * (HV_APSTART_OBSERVE); 71h to 73h the multiprocessor fixture with start pages
+ * the board must refuse (HV_SMP_FIXTURE 3 to 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -259,6 +266,8 @@ enum {
 #define HV_CFG_FIXTURE HV_EVENT_FIXTURE
 #elif HV_FAULT_SMP
 #define HV_CFG_FIXTURE (0x40 + HV_FAULT_SMP)
+#elif defined(HV_SMP_FIXTURE) && HV_SMP_FIXTURE > 2
+#define HV_CFG_FIXTURE (0x6e + HV_SMP_FIXTURE)
 #elif defined(HV_SMP_FIXTURE)
 #define HV_CFG_FIXTURE (3 + HV_SMP_FIXTURE)
 #elif HV_FAULT_CLOCK

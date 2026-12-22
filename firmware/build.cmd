@@ -442,6 +442,13 @@ rem                   a table change, edits while the other processor is in
 rem                   the guest, or enters without the flush. Each must stop by
 rem                   name. The run loop has all three (stock_uefi.h,
 rem                   STOCK_SMP_FAULT_SWITCHES); refused without smp-fixture.
+rem   apstart-high, apstart-pages, apstart-io
+rem                   negative images of the owner that admits a started
+rem                   processor's first pages (stock_apstart.h): the board and
+rem                   the guest of smp-fixture with other start pages in the
+rem                   guest's last part (HV_SMP_FIXTURE=3, 4, 5). Each must
+rem                   stop by name: a page outside the DRAM, one page more than
+rem                   the limit, a port write in real mode.
 rem   tsc-probe, tsc-probe-negative
 rem                   a fixture image, not a board to run an operating system
 rem                   on: the one vCPU starts in tsc_probe_guest.asm, which
@@ -477,6 +484,8 @@ rem   -NAME-on / -NAME-off             each component that differs from that
 rem                                    name's defaults, in the order above
 rem   -event-fixture[-negative|-sti]   the event fixture
 rem   -smp-fixture[-absent]            the multiprocessor fixture
+rem   -apstart-high | -apstart-pages | -apstart-io
+rem                                    the same with start pages to refuse
 rem   -clock-fault | -disk-lost        the clock or the disk fault
 rem   -nokick | -editlive | -noflush   a fault of the table protocol
 rem   -tsc-probe[-negative]            the TSC probe
@@ -514,6 +523,9 @@ if /i "%WORD%"=="event-fixture-negative" set "FIXTURE_MODE=2"
 if /i "%WORD%"=="event-fixture-sti" set "FIXTURE_MODE=3"
 if /i "%WORD%"=="smp-fixture" set "FIXTURE_MODE=4"
 if /i "%WORD%"=="smp-fixture-absent" set "FIXTURE_MODE=5"
+if /i "%WORD%"=="apstart-high" set "FIXTURE_MODE=7"
+if /i "%WORD%"=="apstart-pages" set "FIXTURE_MODE=8"
+if /i "%WORD%"=="apstart-io" set "FIXTURE_MODE=9"
 if defined FIXTURE_MODE goto :stock_fixture
 set "SMP_FAULT="
 if /i "%WORD%"=="nokick" set "SMP_FAULT=nokick" & set "SMP_FAULT_MODE=1"
@@ -568,11 +580,14 @@ goto :stock_word
 if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" if not "%HV_STOCK_SMP%"=="2" (echo HV_STOCK_SMP must be unset, 0, 1 or 2. & exit /b 1)
 if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
 if "%HV_STOCK_SMP%"=="2" (call :stock_switch smp 2 || exit /b 1)
-rem Modes 1 to 3 are event fixtures, 4 and 5 the multiprocessor fixture, which
-rem is HV_SMP_FIXTURE 1 and 2 and needs the multiprocessor board.
+rem Modes 1 to 3 are event fixtures, 4, 5 and 7 to 9 the multiprocessor
+rem fixture, which is HV_SMP_FIXTURE 1 to 5 and needs the multiprocessor board.
 set "SMP_GUEST="
 if "%STOCK_FIXTURE_MODE%"=="4" set "SMP_GUEST=1"
 if "%STOCK_FIXTURE_MODE%"=="5" set "SMP_GUEST=2"
+if "%STOCK_FIXTURE_MODE%"=="7" set "SMP_GUEST=3"
+if "%STOCK_FIXTURE_MODE%"=="8" set "SMP_GUEST=4"
+if "%STOCK_FIXTURE_MODE%"=="9" set "SMP_GUEST=5"
 if defined SMP_GUEST if not defined SW_smp set "SW_smp=2"
 if defined STOCK_OBSERVE if not defined SW_smp set "SW_smp=2"
 if not defined SW_smp set "SW_smp=0"

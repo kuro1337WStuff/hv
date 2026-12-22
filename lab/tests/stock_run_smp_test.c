@@ -1227,6 +1227,50 @@ static int devices_before_long_mode(void)
     CHECK(count_of("HV:NPF:GPA=")==1 && count_of(":MMIO:MODE=real:")==(HV_APSTART_OBSERVE ? 1u : 0u));
     return 0;
 }
+
+/* The three stops of the fixture's negative images (smp_fixture.h, SF_MODE_),
+ * from the exits those guests cause, with the lines a boot must show. */
+static void at_beyond(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT64,Cr0)=0x60000011u; FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT64,Cs+8)=0; FIELD(UINT64,Rip)=Q35_LOW_DRAM_BYTES;
+}
+#define LeadGpa(n) (0x20000+(n)*UINT64_C(0x1000))
+static void next_lead_page(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT64,Cs+8)=LeadGpa(harness_entries-1); FIELD(UINT64,Rip)=0; /* the exit's own address is stored later */
+}
+static int stops_of_the_negative_guests(void)
+{
+    static const HarnessExit high[2]={{0x400,(UINT64_C(1)<<32)|0x15,StartGpa,0,0},
+                                      {0x400,(UINT64_C(1)<<32)|0x14,Q35_LOW_DRAM_BYTES,0,at_beyond}};
+    static const HarnessExit out[1]={{0x7b,0x03f80090,6,1,0}};
+    HarnessExit pages[STOCK_APSTART_PAGES+1];
+    CHECK(!started_runs(high,2));
+    CHECK(harness_entries==2 && board.stop.reason && !strcmp(board.stop.reason,"NESTED PAGE FAULT") && stock_apstart_grant_count==1);
+    CHECK(strstr(harness_serial,"HV:NPF:GPA=0000000080000000:RIP=0000000080000000:INFO=0000000100000010:"));
+    CHECK(!started_runs(out,1));
+#if HV_APSTART_OBSERVE
+    CHECK(board.stop.reason && strcmp(board.stop.reason,"IOIO REFUSED"));
+#else
+    CHECK(harness_entries==1 && board.stop.reason && !strcmp(board.stop.reason,"IOIO REFUSED"));
+    CHECK(strstr(harness_serial,":WHY=IOIO PRECONDITION"));
+#endif
+    for (unsigned n=0;n<=STOCK_APSTART_PAGES;++n)
+        pages[n]=(HarnessExit){0x400,(UINT64_C(1)<<32)|0x15,LeadGpa(n),0,next_lead_page};
+    CHECK(!started_runs(pages,STOCK_APSTART_PAGES+1));
+#if HV_APSTART_OBSERVE
+    CHECK(stock_apstart_grant_count==STOCK_APSTART_PAGES+1);
+#else
+    CHECK(harness_entries==STOCK_APSTART_PAGES+1 && board.stop.reason && !strcmp(board.stop.reason,"AP START PAGE LIMIT"));
+    CHECK(stock_apstart_grant_count==STOCK_APSTART_PAGES && low_leaf(0x2f000)==((stock_ram.backing_pa+0x2f000)|5) &&
+          low_leaf(0x30000)==((stock_ram.backing_pa+0x30000)|W01_NX|7));
+    CHECK(strstr(harness_serial,"HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000030000:PAGES=0000000000000010:"
+                                "HIGH=0000000000000000:FLIPS=0000000000000000\r\n") && !count_of("HV:NPF:GPA="));
+#endif
+    return 0;
+}
 #if HV_APSTART_OBSERVE
 /* INIT ends a start with its totals; a write to a start page by a vCPU past its
  * start is told; so is a DXE core that no hash covered. */
@@ -1319,6 +1363,7 @@ int main(void)
     CHECK(!lines_name_the_vcpu());
     CHECK(!start_on_a_fresh_page());
     CHECK(!devices_before_long_mode());
+    CHECK(!stops_of_the_negative_guests());
 #if HV_APSTART_OBSERVE
     CHECK(!observed_around_the_start());
 #endif

@@ -143,6 +143,10 @@ static void stock_uart_vcpu(const StockBoard *board, const StockVcpu *v)
 static const char *stock_board_world_stop(StockBoard *board, uint32_t self);
 static void stock_board_world_release(StockBoard *board, const StockVcpu *v);
 #include "stock_apstart.h"
+#ifdef HV_SMP_FIXTURE
+_Static_assert(SF_LEAD_PAGES==STOCK_APSTART_PAGES && SF_BEYOND==Q35_LOW_DRAM_BYTES,
+               "apstart-pages asks for one page more than the limit, apstart-high for the first address after the DRAM");
+#endif
 #endif
 
 /* Never interpret a guest-supplied address as a host pointer, or a generic

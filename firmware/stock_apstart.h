@@ -28,8 +28,9 @@
  * The DXE core's hash. A start page from 1 MiB up splits its 2 MiB block, and
  * stock_activate_pei() (stock_pei_admit.h) declines a block that is split
  * already. When the DXE core is loaded into such a block, a later owner admits
- * it without stock_dxe_core_admit() having compared its hash. Decided: the
- * observation image may split the block and prints
+ * it without stock_dxe_core_admit() having compared its hash. With two vCPUs
+ * the pinned firmware does load it there, and at another base than the hashed
+ * one (trial 293). Decided: the observation image may split the block and prints
  * HV:APSTART:DXECORE:UNCHECKED when the core was entered that way. No image
  * that is used as a board may lose the check: until it depends neither on the
  * core's address nor on a split, an HV_STOCK_SMP = 2 image is a test image.
@@ -46,9 +47,10 @@
 #include "stock_vcpu.h"
 
 /** Different pages one vCPU may be granted in the whole boot, how many of them
- * from 1 MiB up, and the writes admitted for one start. Assumed values, not
- * measured: by its source the pinned firmware needs two low and two high
- * pages. */
+ * from 1 MiB up, and the writes admitted for one start. The pinned firmware
+ * used two low and two high pages and no write in its eight starts of vCPU 1,
+ * up to its boot manager (trial 293, two vCPUs, observed on VMware nested SVM).
+ * What an operating system needs is not known, so the values are assumed. */
 #define STOCK_APSTART_PAGES 16u
 #define STOCK_APSTART_HIGH_PAGES 4u
 #define STOCK_APSTART_FLIPS 64u

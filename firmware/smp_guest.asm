@@ -34,15 +34,26 @@ option casemap:none
 ;   7 REGS      both vCPUs hold different patterns in the 16 general registers,
 ;               XMM0 to XMM15 and the status flags across exits. Only vCPU 0
 ;               makes a first fetch from a page here, and then stores into it:
-;               after its start vCPU 1 never changes the nested table, so
-;               that the board's table stops and their lines name vCPU 0 as
-;               the one that changes it.
+;               between its start and part 12 vCPU 1 never changes the nested
+;               table, so that the board's table stops and their lines name
+;               vCPU 0 as the one that changes it.
 ;   8 SPIN      "spin and touch": vCPU 1 runs a loop that cannot exit while
 ;               vCPU 0 makes the first fetch from a page. vCPU 1 holds the
 ;               patterns of part 7 in its registers across that loop, so the
 ;               exit of the board's kick is checked as well, and that the
 ;               kick reached vCPU 1 as no NMI.
-; The guest stops at the first part that fails.
+;  12 APSTART   vCPU 1 is started twice more, on two pages that nobody has
+;               executed: real-mode code on a page below 1 MiB, then 32-bit and
+;               64-bit code on a page above (smp_fixture.h, "Fresh pages"). The
+;               first INIT meets it at its last HLT, the second in the loop
+;               that waits for a command. The second start also stores into
+;               its own page before 64-bit mode.
+;               What the board admitted for this is in its line
+;               HV:SMP:APSTART:VCPU=, which a guest cannot read. The images
+;               apstart-high, apstart-pages and apstart-io have this guest and
+;               other pages, and the board must stop in the first of these
+;               starts.
+; Parts 9 to 11 do not exist. The guest stops at the first part that fails.
 ;
 ; SMP_FIXTURE_ABSENT (ml64 /DSMP_FIXTURE_ABSENT, the image
 ; smp-fixture-absent): after part 1 vCPU 0 sends INIT and STARTUP to APIC ID
@@ -89,8 +100,8 @@ option casemap:none
 ;   fixture's 2 MiB block and the xAPIC page, all identity. GDTR: smp_fixture.h
 ;   SF_SEL_. IDTR: the gates of SfGates. CR4 has OSFXSR. RSP = top of vCPU 0's
 ;   stack. RBX = FEE00000h.
-; Entry of vCPU 1 (SfApStart, SfApLate): from the start page, 64-bit mode,
-;   CS = 18h of the start page's table, IF = 0, no stack.
+; Entry of vCPU 1 (SfApStart, SfApLate, SfApFresh): from the start page, 64-bit
+;   mode, CS = 18h of the start page's table, IF = 0, no stack.
 ; Register use: GS = the vCPU's own record; RBX = xAPIC base except where a
 ; register case of part 7 or 8 has loaded the patterns.
 ; Never returns.
@@ -110,6 +121,7 @@ option casemap:none
 ;   SMP:FIXTURE:REGS:PASS
 ;   SMP:FIXTURE:SPIN:VCPU=1:OUT
 ;   SMP:FIXTURE:SPIN:PASS
+;   SMP:FIXTURE:APSTART:PASS
 ;   SMP:FIXTURE:PASS                          the last line of a pass
 ;   SMP:FIXTURE:<part>:FAIL:CASE=<case>:GOT=<value>:WANT=<value>:AP=<vCPU 1's
 ;       failure code, 0 = none>
@@ -149,6 +161,10 @@ SF_GDT_LIMIT  EQU 2Fh
 SF_CR4        EQU 620h
 SF_START_RET  EQU 90F0h        ; SF_START_PAGE + SF_TR_RET
 SF_LATE_RET   EQU 80F0h        ; SF_LATE_PAGE + SF_TR_RET
+SF_FRESH_ASK  EQU 20200h       ; SF_FRESH_PAGE + SF_FRESH_ASK
+SF_FRESH_SAID EQU 20208h       ; SF_FRESH_PAGE + SF_FRESH_SAID
+SF_HIGH_SAID  EQU 1233200h     ; SF_HIGH_PAGE + SF_HIGH_SAID
+SF_ASKED      EQU 5AA5h        ; part 12: what the second start stores
 
 ;; xAPIC registers (APM vol. 2 Table 16-2).
 SF_R_ID       EQU 20h
@@ -177,6 +193,7 @@ SF_DEST_1     EQU 1000000h     ; APIC ID 1 in ICR high
 SF_DEST_BOTH  EQU 3000000h     ; logical IDs 01h and 02h
 SF_VEC_START  EQU 9            ; the STARTUP vector of SF_START_PAGE
 SF_VEC_LATE   EQU 8            ; of SF_LATE_PAGE
+SF_VEC_FRESH  EQU 20h          ; of SF_FRESH_PAGE
 
 ;; Waits, in guest TSC ticks (the board gives 25 per 100 ns).
 SF_BOUND0     EQU 2500000000   ; 10 s
@@ -251,6 +268,7 @@ M_OUT         EQU 0C8h         ; it has printed its line
 M_HALTING     EQU 0D0h         ; vCPU 1 halts for good
 M_REGS0       EQU 0D8h         ; vCPU 0 has ended its cases of part 7
 M_COM         EQU 0E0h         ; bit 0: COM1 is taken (sf_own_com)
+M_FRESH       EQU 0E8h         ; entries of vCPU 1 from the pages of part 12
 
 SF_VEC_BASE   EQU 50h          ; k: 0 to vCPU 1, 1 to vCPU 0, 2 self, 3 all
 SF_HOLD_EXITS EQU 1000000h     ; excluding self, 4 lowest priority
@@ -427,7 +445,7 @@ sf_kind_entry MACRO n
 ENDM
 
 .code
-PUBLIC SfStart, SfEnd, SfApStart, SfApLate, SfGates, SfGatesEnd, SfCodeEnd
+PUBLIC SfStart, SfEnd, SfApStart, SfApLate, SfApFresh, SfGates, SfGatesEnd, SfCodeEnd
 PUBLIC SfBlobMax
 
 SfStart LABEL QWORD             ; typed so that a data word SfStart+SF_OFF_ is
@@ -766,12 +784,52 @@ sf_spin_kept:
     sf_want <qword ptr [SFA1+A_NMI]>, 3, sf_p_spin, sf_c_nmicount
     sf_say sf_t_spin
 
-    ; ---- Verdict: vCPU 1 halts, then the last line, then vCPU 0 halts ----
     sf_do CMD_HALT, 0
     sf_expect [SFM+M_HALTING], 1, sf_p_spin, sf_c_halt
+    sf_touch
+
+    ; ---- Part 12: two starts on pages nobody has executed. The first one goes
+    ; the firmware's way. vCPU 1 then waits for a command in 64-bit code, where
+    ; the INIT of the second one meets it. ----
+    call sf_fresh_start
+    sf_expect [SFM+M_AP_HERE], 1, sf_p_apstart, sf_c_first
+    call sf_delay               ; time for a second arrival to show
+    sf_want <qword ptr [SFM+M_FRESH]>, 1, sf_p_apstart, sf_c_entry
+    sf_want <qword ptr [SFM+M_ARRIVALS]>, 2, sf_p_apstart, sf_c_entry
+    mov edi, SF_FRESH_SAID
+    sf_want <qword ptr [rdi]>, 1, sf_p_apstart, sf_c_count64
+    mov edi, SF_HIGH_SAID
+    sf_want <qword ptr [rdi]>, 0, sf_p_apstart, sf_c_store
+    mov edi, SF_FRESH_ASK
+    mov qword ptr [rdi], SF_ASKED
+    call sf_fresh_start
+    sf_expect [SFM+M_AP_HERE], 1, sf_p_apstart, sf_c_second
+    call sf_delay
+    sf_want <qword ptr [SFM+M_FRESH]>, 2, sf_p_apstart, sf_c_entry
+    sf_want <qword ptr [SFM+M_ARRIVALS]>, 3, sf_p_apstart, sf_c_entry
+    mov edi, SF_FRESH_SAID
+    sf_want <qword ptr [rdi]>, 2, sf_p_apstart, sf_c_count64
+    mov edi, SF_HIGH_SAID
+    sf_want <qword ptr [rdi]>, SF_ASKED, sf_p_apstart, sf_c_store
+    ; it takes commands again, and this one is the last
+    mov qword ptr [SFM+M_HALTING], 0
+    sf_do CMD_HALT, 0
+    sf_expect [SFM+M_HALTING], 1, sf_p_apstart, sf_c_halt
+    sf_want <qword ptr [SFM+M_AP_FAIL]>, 0, sf_p_apstart, sf_c_vcpu1
+    sf_say sf_t_apstart
+
+    ; ---- Verdict: vCPU 1 has halted; the last line, then vCPU 0 halts ----
     sf_say sf_t_pass
     jmp sf_halt
     sf_touch_here
+
+; Part 12: INIT and STARTUP for vCPU 1, which then reports in M_AP_HERE. In:
+; RBX = xAPIC base. Clobbers RAX, RDX.
+sf_fresh_start:
+    mov qword ptr [SFM+M_AP_HERE], 0
+    sf_ipi SF_DEST_1, SF_ICR_INIT
+    sf_apic SF_R_ICRL, SF_ICR_SIPI + SF_VEC_FRESH
+    ret
 
 ; In: EAX = command, RDX = argument. Hands the command to vCPU 1. Out: RSI =
 ; its sequence number. Clobbers RAX.
@@ -818,11 +876,19 @@ sf_ap_trap:
     sf_touch_here
 
 ; ---- vCPU 1 ----
+; Entry from the pages of part 12: counted, also with a locked store into the
+; start page, as the firmware's start code does it; then the same way.
+SfApFresh LABEL BYTE
+    lock inc qword ptr [SFM+M_FRESH]
+    mov eax, SF_FRESH_SAID
+    lock inc qword ptr [rax]
+    jmp sf_ap_start
 ; Entry from the late start page: counted, then the same way.
 SfApLate LABEL BYTE
     lock inc qword ptr [SFM+M_LATE]
 ; Entry from the start page: 64-bit mode, CS = 18h, IF = 0, no stack.
 SfApStart LABEL BYTE
+sf_ap_start:
     cld
     lock inc qword ptr [SFM+M_ARRIVALS]
     lea rsp, [SfStart+SF_OFF_STACK1+1000h]
@@ -843,6 +909,8 @@ SfApStart LABEL BYTE
     mov eax, SF_SEL_AREA1
     mov gs, eax
     mov qword ptr gs:[A_ME], 1
+    mov rax, [SFM+M_SEQ]        ; the commands given to an earlier start are
+    mov gs:[A_SEQ], rax         ; not for this one
     mov ebx, SF_APIC
     mov edx, SF_R_ID
     call sf_apic_read
@@ -1695,6 +1763,13 @@ sf_text sf_c_kick,      <'REGS-ACROSS-KICK'>
 sf_text sf_c_halt,      <'VCPU1-HALTS'>
 sf_text sf_t_spin_out,  <'SMP:FIXTURE:SPIN:VCPU=1:OUT', 13, 10>
 sf_text sf_t_spin,      <'SMP:FIXTURE:SPIN:PASS', 13, 10>
+sf_text sf_p_apstart,   <'APSTART'>
+sf_text sf_c_first,     <'FRESH-PAGES-ARRIVE'>
+sf_text sf_c_second,    <'RESTART-ARRIVES'>
+sf_text sf_c_entry,     <'ONE-ENTRY-PER-START'>
+sf_text sf_c_count64,   <'START-PAGE-COUNT'>
+sf_text sf_c_store,     <'STORE-BEFORE-LONG-MODE'>
+sf_text sf_t_apstart,   <'SMP:FIXTURE:APSTART:PASS', 13, 10>
 IFDEF SMP_FIXTURE_ABSENT
 sf_text sf_t_absent,    <'SMP:FIXTURE:ABSENT:SENT:ID='>
 sf_text sf_t_absent_skip, <'SMP:FIXTURE:ABSENT:SKIP:VCPUS='>
