@@ -19,7 +19,8 @@ as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
   must be in an image with `-clock-fault` in its name, whatever its
   components, and in no other image. `disk-lost` has no string of its own;
 - the `HV:FEXIT:` lines and the stop names of the forced exit belong to the
-  build word `+forced-exit` (FAMILIES, FORCED);
+  build word `+forced-exit` (FAMILIES, FORCED). Two of the names may also be
+  in an image with bring-up, whose own code uses them (FORCED_OR_SMP);
 - the `HV:TSCP:` families belong to the build words `tsc-probe` and
   `tsc-probe-negative`, `HV:TSCP:SMP:` to those words with bring-up;
 - every `HV:` string must be registered in FAMILIES. A new serial line is added
@@ -151,9 +152,11 @@ MARKERS = {
     'event': ('REEXEC', 'RETIRED', 'AMBIGUOUS', 'NEITHER', 'UNREAD'),
 }
 # Stop names of the forced exit (stock_forced_exit.h): C strings of a
-# `+forced-exit` image and of no other.
+# `+forced-exit` image and, except for FORCED_OR_SMP, of no other.
 FORCED = ('HOST APIC DISABLED', 'HOST APIC UNMAPPED', 'HOST TIMER LVT', 'HOST INIT REDIRECT', 'HOST TIMER RATE',
           'HOST TIMER', 'INTR NOT TAKEN', 'HOST VECTOR', 'PHYSICAL NMI', 'PHYSICAL INIT')
+# Per-processor bring-up refuses under the same two names (stock_smp.h: stock_smp_start).
+FORCED_OR_SMP = ('HOST APIC DISABLED', 'HOST APIC UNMAPPED')
 # Guest assembly strings in the fixture object are not NUL-terminated.
 GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE',
          'EVENT:FIXTURE:TPR:RAISE:OK:', 'EVENT:FIXTURE:TPR:MASKED:OK:', 'EVENT:FIXTURE:TPR:AFTER:OK:',
@@ -315,7 +318,7 @@ def check(image, config):
                 errors.append(f'{marker!r} ({owner}) is {"unexpected" if present else "missing"}')
     for marker in FORCED:
         present = b'\0' + marker.encode() + b'\0' in image
-        if present != bool(config.forced):
+        if present != bool(config.forced) and not (present and config.smp and marker in FORCED_OR_SMP):
             errors.append(f'{marker!r} (forced exit) is {"unexpected" if present else "missing"}')
     for marker in GUEST:
         present = marker.encode() in image
@@ -627,6 +630,15 @@ class Rules(unittest.TestCase):
             forced = config_of_words([base, '+forced-exit'])
             for text in ('HV:FEXIT:*', *FORCED):
                 self.assertTrue(check(image_of(forced, without=[text]), forced), (base, text))
+        # Bring-up has two of the names itself: allowed there, and only those two.
+        for words in (['release', '+smp'], ['debug', '+smp'], ['release', '+smp', 'tsc-probe']):
+            smp = config_of_words(words)
+            self.assertEqual(check(image_of(smp, extra=['HOST APIC DISABLED', 'HOST APIC UNMAPPED']), smp), [], words)
+            for text in ('HV:FEXIT:ON:X2=', *FORCED[2:]):
+                self.assertTrue(check(image_of(smp, extra=[text]), smp), (words, text))
+        both = config_of_words(['release', '+smp', '+forced-exit'])
+        for text in FORCED:
+            self.assertTrue(check(image_of(both, without=[text]), both), text)
 
     def test_sources_agree_on_the_probe_words(self):
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
