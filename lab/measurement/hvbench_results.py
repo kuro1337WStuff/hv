@@ -104,9 +104,9 @@ RATIO_UNITS = {
     'op': ('cpuid_leaf0', 'cpuid_leaf1', 'qpc_read', 'rdtsc_lfence', 'rdtscp', 'syscall_nt_query_process',
            'syscall_process_id', 'current_processor_number', 'yield_sleep0', 'yield_switch_thread', 'timer_arm_cancel'),
     'iteration': ('compute_splitmix',), 'page': ('mem_first_touch_4k', 'mem_page_touch'),
-    'access': ('mem_dense_chase_64mib', 'mem_dense_chase_256mib'),
+    'access': ('mem_dense_chase_64mib', 'mem_dense_chase_256mib', 'mem_random_chase'),
     'MiB': ('file_write_unbuffered', 'file_read_unbuffered', 'mem_bandwidth_read_64mib', 'mem_bandwidth_read_256mib'),
-    'wait': ('timer_wake_500us', 'timer_wake_5ms'), 'protect': ('tlb_shootdown_protect',),
+    'wait': ('timer_wake_500us', 'timer_wake_5ms', 'timer_wait_500us'), 'protect': ('tlb_shootdown_protect',),
     'process': ('process_spawn',), 'roundtrip': ('context_switch_same_vp', 'tsc_cross_lp_monotonic'),
 }
 ROW_CONTRACT = {name: (unit, 1) for unit, names in RATIO_UNITS.items() for name in names}
@@ -532,7 +532,7 @@ def row_states(run, other=None):
             if kind == 'failed_units' and w['check']:
                 faults.append(f'{w["check"]} failed unit(s) in its timed batches (check=0x{w["check"]:x})')
             if w.get('errors'):
-                what = {'clock': 'clock faults', 'failed_units': 'units whose call failed'}.get(kind)
+                what = {'clock': 'clock faults', 'failed_units': 'failed units'}.get(kind)
                 faults.append(f'errors={w["errors"]}' + (f' ({what}, calibration included)' if what else ''))
             state, detail = ('failed', '; '.join(faults)) if faults else ('measured', '')
         states.append(dict(index=w['index'], workload=w['workload'], state=state, detail=detail))

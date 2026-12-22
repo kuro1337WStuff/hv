@@ -1,0 +1,2 @@
+# A serial capture is stored as the runner received it.
+*-serial.txt -text
