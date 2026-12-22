@@ -49,7 +49,7 @@ TICKS = 2500                    # guest TSC ticks per emulated instruction
 CLOCK0 = 10 ** 13               # the TSC at the start of a run
 # Offsets in the image block (smp_fixture.h SF_P_) and in the mailbox.
 P_MAIL, P_TOUCH, P_SPIN, P_CODE = 10, 11, 12, 13
-M_READY, M_GO = 0xC0, 0xC1
+M_AP_HERE, M_READY, M_GO = 0x20, 0xC0, 0xC1
 CMD_SPIN = 8                    # smp_guest.asm: the command of part 8
 SCHEDULES = [(1, 1), (7, 7), (50, 3), (3, 50), (257, 64), (1000, 1000)]
 
@@ -161,6 +161,10 @@ BANK = [x.UC_X86_REG_RBX, x.UC_X86_REG_RCX, x.UC_X86_REG_RDX, x.UC_X86_REG_RBP, 
         x.UC_X86_REG_R12, x.UC_X86_REG_R13, x.UC_X86_REG_R14, x.UC_X86_REG_R15]
 XMM = [getattr(x, 'UC_X86_REG_XMM%d' % n) for n in range(16)]
 
+# All 16 in register number order, for the 'flip' defects.
+GPRS = [x.UC_X86_REG_RAX, x.UC_X86_REG_RCX, x.UC_X86_REG_RDX, x.UC_X86_REG_RBX, x.UC_X86_REG_RSP,
+        x.UC_X86_REG_RBP, x.UC_X86_REG_RSI, x.UC_X86_REG_RDI] + BANK[6:]
+
 
 class Stop(Exception):
     """The board's stop; str() is its reason."""
@@ -213,6 +217,9 @@ class Vcpu:
         self.resume = 0           # its processor does not run before this TSC
         self.arrived = []         # start pages this vCPU ran
         self.bank = None          # BANK and XMM at its last exit, for 'stale'
+        self.inited = False       # it has had an INIT, for 'needs-init'
+        self.queued = 0           # NMIs sent and not taken, for 'nmi-counted'
+        self.again = None         # a vector to request once more, for 'twice'
 
 
 class Board:
@@ -227,6 +234,8 @@ class Board:
         self.n = n
         self.faults = set(faults)
         self.stale = any(f.startswith('stale-') for f in faults)
+        self.late = None          # vCPU 1's expired timer, for 'late-timer'
+        self.seen = 0             # exits counted by 'from-second'
         self.schedule = schedule
         self.ticks = CLOCK0
         self.text = bytearray()
@@ -346,6 +355,7 @@ class Board:
         v.life, v.vector, v.halted, v.blocked, v.shadow, v.iret = 'wait', None, False, False, False, False
         v.apic = Apic()
         v.m = None
+        v.inited = True
         if self.current is v:
             self.quantum = 0
 
@@ -358,6 +368,9 @@ class Board:
             self.rights[page] = 'rwx'
             self.exit(v, 'write-fault')
         mail = BLOCK + P_MAIL * PAGE
+        if address == mail + M_AP_HERE and v.k == 1 and 'restart' in self.faults:
+            self.faults.remove('restart')       # the board starts it once more
+            v.vector = START_PAGE >> 12
         if address == mail + M_READY and v.k == 1:
             self.spin = [[len(e) for e in self.exits], None]
             self.spin_if = bool(v.m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200)
@@ -395,7 +408,7 @@ class Board:
             return
         v.shadow = False
         code = bytes(m.mem_read(address, size))
-        if (self.stalled and v.k == 0 and code == b'\xf3\x90' and
+        if ((self.stalled or 'late-timer' in self.faults) and v.k == 0 and code == b'\xf3\x90' and
                 m.reg_read(x.UC_X86_REG_ECX) > 1000):       # PAUSE
             m.reg_write(x.UC_X86_REG_ECX, 1000)     # shorten vCPU 0's count
         if code in INTERCEPTED:
@@ -435,6 +448,24 @@ class Board:
                     if 'stale-%s:%s:%d' % (group, kind, v.k) in self.faults:
                         for reg, value in zip(regs, values):
                             v.m.reg_write(reg, value)
+        if v.k == 0 and self.late is not None:
+            self.vcpus[1].apic.irr.add(self.late)
+            self.late = None
+        # while a pattern of part 7 is loaded: 'flip-gpr:<n>' and 'flip-xmm:<n>'
+        # change register n at vCPU 0's WRMSR; 'from-second:<kind>:<vCPU>'
+        # changes R9 from the second such exit on
+        if v.m.reg_read(x.UC_X86_REG_R9) >> 56 == 0x5A:
+            if kind == 'wrmsr' and v.k == 0:
+                for n, reg in enumerate(GPRS):
+                    if 'flip-gpr:%d' % n in self.faults:
+                        v.m.reg_write(reg, v.m.reg_read(reg) ^ 0x80)
+                for n, reg in enumerate(XMM):
+                    if 'flip-xmm:%d' % n in self.faults:
+                        v.m.reg_write(reg, v.m.reg_read(reg) ^ (1 << (64 * (n & 1) + 40)))
+            if 'from-second:%s:%d' % (kind, v.k) in self.faults:
+                self.seen += 1
+                if self.seen > 1:
+                    v.m.reg_write(x.UC_X86_REG_R9, v.m.reg_read(x.UC_X86_REG_R9) ^ 0x80)
 
     # ---- instructions the board intercepts ----
     def instruction(self, v, code):
@@ -452,12 +483,15 @@ class Board:
             elif vector == 6 and 'ud-as-de' in self.faults:
                 vector = 0
             self.exit(v, kind)
+            if 'no-exception:%s:%d' % (kind, v.k) in self.faults:
+                m.reg_write(x.UC_X86_REG_RIP, rip + len(code))
+                return
             self.deliver(v, vector, rip)
             return
         m.reg_write(x.UC_X86_REG_RIP, rip + len(code))
         rax = m.reg_read(x.UC_X86_REG_RAX)
         ecx = m.reg_read(x.UC_X86_REG_RCX) & 0xFFFFFFFF
-        ident = 0 if 'same-id' in self.faults else v.k
+        ident = 0 if 'same-id' in self.faults or 'cpuid-id' in self.faults else v.k
         if code == b'\x0f\xa2':
             if rax & 0xFFFFFFFF == 1:
                 values = (0x20F32, ident << 24 | self.n << 16 | 0x800, 0, 1 << 28 | 1 << 9)
@@ -467,7 +501,7 @@ class Board:
                 m.reg_write(reg, value)
             self.exit(v, 'cpuid')
         elif code in (b'\x0f\x32', b'\x0f\x30'):
-            value = 0xFEE00900 if v.k == 0 else 0xFEE00800
+            value = 0xFEE00900 if v.k == 0 or 'ap-is-bsp' in self.faults else 0xFEE00800
             if ecx != 0x1B:
                 raise Stop('MSR %x' % ecx)
             if code == b'\x0f\x32':
@@ -479,7 +513,7 @@ class Board:
                     raise Stop('MSR WRITE REFUSED')
                 self.exit(v, 'wrmsr')
         elif code == b'\x0f\x31':
-            tsc = self.ticks - (10 ** 12 if 'clock-low' in self.faults and v.k == 1 else 0)
+            tsc = self.ticks - (10 ** 12 if 'clock-low:%d' % v.k in self.faults else 0)
             m.reg_write(x.UC_X86_REG_RAX, tsc & 0xFFFFFFFF)
             m.reg_write(x.UC_X86_REG_RDX, tsc >> 32)
             self.exit(v, 'rdtsc')
@@ -521,6 +555,9 @@ class Board:
             self.exit(v, 'hlt')
             v.halted = True
             v.shadow = False
+            if ('spurious-wake' in self.faults and v.k == 1 and v.apic.deadline is None
+                    and m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200):
+                v.halted = False
 
     # ---- interrupts ----
     def deliverable(self, v):
@@ -549,7 +586,8 @@ class Board:
         """Deliver the NMI, or the highest vector, that is deliverable now."""
         rip = v.m.reg_read(x.UC_X86_REG_RIP)
         if v.nmi and (not v.blocked or 'nmi-nested' in self.faults):
-            v.nmi, v.blocked = False, True
+            v.queued = max(v.queued - 1, 0)
+            v.nmi, v.blocked = v.queued > 0, True
             self.deliver(v, 2, rip)
             return
         vector = v.apic.top()
@@ -560,6 +598,8 @@ class Board:
     def wakes(self, v):
         """Whether the halted vCPU leaves HLT (APM vol. 3 HLT)."""
         if v.nmi and not v.blocked and 'no-nmi-wake' not in self.faults:
+            if 'nmi-lost-at-wake' in self.faults:
+                v.nmi = False
             return True
         if v.m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200:
             return v.apic.top() is not None
@@ -573,7 +613,9 @@ class Board:
                 a.deadline = None
                 if 'lose-timer:%d' % v.k in self.faults:   # one expiry only
                     self.faults.remove('lose-timer:%d' % v.k)
-                elif not a.lvtt & 0x10000:
+                elif 'late-timer' in self.faults and v.k == 1:
+                    self.late = a.lvtt & 0xFF       # until vCPU 0 exits
+                elif not a.lvtt & 0x10000 and 'lose-timers:%d' % v.k not in self.faults:
                     a.irr.add(a.lvtt & 0xFF)
 
     # ---- local APIC ----
@@ -584,6 +626,8 @@ class Board:
             raise Stop('xAPIC load width %d' % size)
         self.exit(v, 'apic-read')
         if offset == 0x20:
+            if 'id-register:%d' % v.k in self.faults:
+                return 5 << 24
             return (0 if 'same-id' in self.faults else v.k) << 24
         if offset == 0x80:
             return a.tpr
@@ -599,6 +643,9 @@ class Board:
         elif offset == 0xB0:
             if a.isr:
                 a.isr.remove(max(a.isr))
+            if v.again is not None:
+                a.irr.add(v.again)
+                v.again = None
         elif offset == 0xD0:
             a.ldr = value
         elif offset == 0xF0:
@@ -639,7 +686,9 @@ class Board:
         targets = [v for v in self.vcpus if self.addressed(v, source, low, high)]
         if not targets:
             self.drops.append((low, high))
-            return
+            targets = [v for v in self.vcpus[:2] if 'stray:%d' % v.k in self.faults]
+            if not targets:
+                return
         accepting = [v for v in targets if v.apic.svr & 0x100]
         if kind == 1:
             if not accepting:
@@ -661,16 +710,21 @@ class Board:
                 accepting = accepting + [source]    # the sender takes it too
             for v in accepting:
                 v.apic.irr.add(vector)
+                if 'twice:%x' % vector in self.faults:
+                    v.again = vector
         elif kind == 4:
             for v in targets:
                 v.nmi = True
+                if 'nmi-counted' in self.faults:
+                    v.queued += 1
         elif kind == 5:
             for v in targets:
                 if v.k and v is not source:
                     self.init(v)
         elif kind == 6:
             for v in targets:
-                if v is not source and (v.life == 'wait' or 'second-sipi' in self.faults):
+                if (v is not source and (v.life == 'wait' or 'second-sipi' in self.faults)
+                        and (v.inited or 'needs-init' not in self.faults)):
                     v.life, v.vector = 'running', vector
                     self.sipi_accepted += 1
         else:
@@ -899,15 +953,63 @@ class Replay(unittest.TestCase):
         self.fails('de-as-ud', 'REGS', 'DE')
 
     def test_invalid_opcode_injected_as_divide_error(self):
-        lines = board(faults=['ud-as-de']).lines()
+        b = board(faults=['ud-as-de'])
+        lines = b.lines()
         self.assertTrue(lines[-2].startswith('SMP:FIXTURE:FAIL:TRAP:S0='), lines)
+        self.assertEqual(b.vcpus[1].life, 'wait')       # the INIT of the trap
 
     def test_wrong_lowest_priority_winner(self):
         self.fails('lowest-highest', 'MESSAGES', 'LOWEST-WINNER-VCPU1')
         self.fails('lowest-tie', 'MESSAGES', 'LOWEST-TIE-HIGHEST-ID')
 
     def test_clock_below_the_other_vcpu(self):
-        self.fails('clock-low', 'CLOCK', 'BELOW-THE-OTHER-VCPU')
+        for k in (0, 1):
+            self.fails('clock-low:%d' % k, 'CLOCK', 'BELOW-THE-OTHER-VCPU')
+
+    def test_identity_of_each_vcpu(self):
+        self.fails('id-register:0', 'IDENTITY', 'VCPU0-APICID', [(50, 50)])
+        self.fails('cpuid-id', 'IDENTITY', 'VCPU1-EBX', [(50, 50)])
+        self.fails('ap-is-bsp', 'IDENTITY', 'VCPU1-BASE', [(50, 50)])
+
+    def test_start_of_vcpu1(self):
+        # a board that takes STARTUP only after INIT passes; one that starts
+        # vCPU 1 once more does not
+        b = board(faults=['needs-init'])
+        self.assertEqual(parts(b.lines()[2:]), passing(), b.lines())
+        self.fails('restart', 'START', 'ONE-ARRIVAL', [(50, 50)])
+
+    def test_message_delivered_twice_or_to_the_wrong_vcpu(self):
+        self.fails('twice:50', 'MESSAGES', 'FIXED-TO-VCPU1', [(50, 50)])
+        self.fails('echo:53', 'MESSAGES', 'ALL-EXCLUDING-SELF', [(50, 50)])
+        for k in (0, 1):
+            self.fails('stray:%d' % k, 'NOVCPU', 'DELIVERED', [(50, 50)])
+
+    def test_nmis_counted_instead_of_latched(self):
+        self.fails('nmi-counted', 'MESSAGES', 'NMI-COUNT', [(50, 50)])
+
+    def test_halt_that_ends_wrongly(self):
+        self.fails('spurious-wake', 'HALT', 'IF1-AWAKE-WITHOUT-MESSAGE', [(50, 50)])
+        self.fails('nmi-lost-at-wake', 'HALT', 'IF0-WOKEN-BY-NMI', [(50, 50)])
+        self.fails('late-timer', 'HALT', 'OWN-TIMER-PEER-NEVER-EXITS', [(50, 50)])
+
+    def test_every_register_is_compared(self):
+        for n in range(16):
+            self.fails('flip-gpr:%d' % n, 'REGS', 'WRMSR', [(50, 50)])
+            self.fails('flip-xmm:%d' % n, 'REGS', 'WRMSR', [(50, 50)])
+
+    def test_instruction_that_raises_no_exception(self):
+        for kind, case in (('ud', 'UD'), ('de', 'DE'), ('vmmcall', 'VMMCALL'), ('rdtscp', 'RDTSCP'),
+                           ('stgi', 'STGI'), ('xsetbv', 'XSETBV')):
+            for k in (0, 1):
+                self.fails('no-exception:%s:%d' % (kind, k), 'REGS', case, [(50, 50)])
+
+    def test_register_lost_only_on_a_later_pass(self):
+        for k in (0, 1):
+            self.fails('from-second:cpuid:%d' % k, 'REGS', 'CPUID', [(50, 50)])
+
+    def test_timer_lost_on_every_pass(self):
+        # vCPU 1 has to wake vCPU 0 once for each pass
+        self.fails('lose-timers:0', 'REGS', 'HLT-NOT-WOKEN', [(50, 50)])
 
     def test_register_lost_across_an_exit(self):
         # each exit of part 7, on either vCPU, is named by its own case
