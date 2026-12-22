@@ -48,7 +48,8 @@ static void seam_unlock(void)
 }
 
 static unsigned sends;
-static int message_ready(void *ctx) { (void)ctx; return 1; }
+static int icr_busy;
+static int message_ready(void *ctx) { (void)ctx; return !icr_busy; }
 /* Only a message to vCPU 0 reaches the processor under test. */
 static void message_send(void *ctx) { ++sends; if (ctx==&smp.ipi[0]) harness_nmi_pending=1; }
 static const StockKickOps test_ops={message_ready,message_send};
@@ -65,7 +66,7 @@ static void seam_taken(void) { if (on_taken) on_taken(); }
 /* A board of one or two vCPUs, ready to run vCPU 0. */
 static int setup(unsigned vcpus)
 {
-    on_unlock=0; on_taken=0; unlocks=0; sends=0; harness_on_sleep=0;
+    on_unlock=0; on_taken=0; unlocks=0; sends=0; harness_on_sleep=0; icr_busy=0;
     harness_on_entry=0; harness_on_ramfb=0; harness_on_clock=0; harness_nmi_pending=0; harness_serial[0]=0;
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp);
@@ -458,6 +459,22 @@ static int deadline_at_exit(void)
     return 0;
 }
 
+/* A send of the loop's own that finds its ICR busy ends the run: before the
+ * entry that needed the role covered, and at the exit whose sample found the
+ * sleeper due. */
+static int blocked_send(void)
+{
+    CHECK(setup(2));
+    second_sleeps(0); rtc_on(); icr_busy=1;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,2);
+    CHECK(stop && !strcmp(stop,"IPI PENDING") && !harness_entries && !sends && cpu[0].kick_blocked);
+    CHECK(setup(2));
+    second_sleeps(1); icr_busy=1;
+    stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,2);
+    CHECK(stop && !strcmp(stop,"IPI PENDING") && harness_entries==1 && !sends);
+    return 0;
+}
+
 static void stop_while_asleep(void)
 {
     if (++sleeps>4) { fprintf(stderr,"the sleeper never wakes\n"); exit(1); }
@@ -493,6 +510,7 @@ int main(void)
     CHECK(!foreign_nmi_in_sleep());
     CHECK(!cover_before_entry());
     CHECK(!deadline_at_exit());
+    CHECK(!blocked_send());
     CHECK(!waits_for_startup());
     CHECK(!one_vcpu());
     CHECK(!kick_in_guest());
@@ -503,6 +521,6 @@ int main(void)
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
-    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once)");
+    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run)");
     return 0;
 }
