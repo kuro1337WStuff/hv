@@ -6,15 +6,18 @@
  *
  * Naming: "processor" = logical processor of the machine this hypervisor
  * (L1 in the code's naming) runs on; slot 0 is the BSP, slot n >= 1 the
- * n-th other enabled processor of the firmware MADT. Guest vCPUs are not
- * touched here: the Windows guest still runs as one vCPU on the BSP.
+ * n-th other enabled processor of the firmware MADT. No guest vCPU is run
+ * here: with HV_STOCK_SMP = 2 this file only holds the APs until the first
+ * processor hands them over.
  *
  * Selection: HV_STOCK_SMP = 0 (default) compiles three empty hooks and the
- * image behaves as before. HV_STOCK_SMP = 1 enables everything in this
- * file. Larger values are refused at compile time: the multi-vCPU guest is
- * designed (working note) but not implemented.
+ * image behaves as before. HV_STOCK_SMP = 1 admits and probes every
+ * processor, then parks each AP. HV_STOCK_SMP = 2 does the same, but an
+ * admitted and probed AP does not park: it holds until the first processor
+ * hands it to the run loop (the join, below). Larger values are refused at
+ * compile time.
  *
- * Control flow with HV_STOCK_SMP = 1:
+ * Control flow with HV_STOCK_SMP non-zero:
  *  - stock_smp_reserve()   BSP, boot services live: parse MADT, allocate.
  *  - stock_smp_map_check() BSP, on each final-memory-map attempt.
  *  - stock_smp_start()     BSP, after ExitBootServices, SVM already enabled
@@ -22,13 +25,25 @@
  *    and a bounded wait for its record. Prints one line per processor.
  *  - StockSmpApMain()      each AP, on its own stack, called from
  *    stock_ap_entry.asm. An AP never prints: the BSP reports its record.
+ *
+ * The join (HV_STOCK_SMP = 2). The first processor builds whatever a second
+ * one will read, asks stock_smp_bindable() for each slot, releases the ones
+ * it binds with stock_smp_join() and waits in stock_smp_join_wait(). A
+ * released AP software-enables its local APIC and calls StockSmpRunAp(),
+ * which reports with stock_smp_arrived() and never returns. On its way out
+ * the first processor calls stock_smp_leave(). No processor count is a
+ * constant: the roster's count sizes every record, table and page. It cannot
+ * exceed 255, the number of addressable 8-bit APIC ids (0..254), which is
+ * also what a guest's xAPIC can address.
+ *
  * A refused, failed or silent AP changes nothing for the BSP except the
  * line that names it. A silent AP is not a stopped AP: the BSP closes its
  * record and goes on, but cannot halt it. Such a processor may still be
  * running, and may after its TIMEOUT line adopt CR4/XCR0, set EFER.SVME,
  * run its one-instruction guest and park, also while the stock guest runs
- * on the BSP. What it can still write: its own pages; its closed record;
- * its claim bit in StockApTable if it arrives only then; and, set by the
+ * on the BSP. It never joins: its publishing exchange fails on a closed
+ * record. What it can still write: its own pages; its closed record;
+ * its claim bit in the start table if it arrives only then; and, set by the
  * processor on its behalf, Accessed bits in the descriptors it loads and
  * in the shared launch-test NPT ("Dirty/Accessed bits are set as needed
  * in the nested page table", APM vol. 2 §15.25.7; the probe guest writes
@@ -55,8 +70,8 @@
 #ifndef HV_STOCK_SMP
 #define HV_STOCK_SMP 0
 #endif
-#if HV_STOCK_SMP > 1
-#error HV_STOCK_SMP: only 0 (off) and 1 (per-processor admission and launch) are implemented
+#if HV_STOCK_SMP > 2
+#error HV_STOCK_SMP: only 0 (off), 1 (per-processor admission and launch) and 2 (hold for the run loop) exist
 #endif
 
 #if !HV_STOCK_SMP
@@ -65,65 +80,151 @@ static void stock_smp_reserve(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st) { (vo
 static void stock_smp_map_check(const UINT8 *map, UINTN bytes, UINTN stride, UINT32 version)
 { (void)map; (void)bytes; (void)stride; (void)version; }
 static const char *stock_smp_start(UINT8 *guest_vmcb) { (void)guest_vmcb; return NULL; }
+static inline void stock_smp_leave(void) { }
 #else
 #include "stock_smp_admit.h"
-#include "stock_smp_madt.h"
+#include "stock_smp_roster.h"
 #include "stock_smp_host.h"
 #include "stock_smp_tramp.h"
 #include "stock_smp_wait.h"
+#if HV_STOCK_SMP >= 2
+#include "stock_kick.h" /* StockNmiGate, StockNmiBoardStop */
+#include "stock_vcpu.h" /* StockCpu, StockVcpu: their pages are in the block */
+#endif
 
 extern void RunGprGuest(UINTN vmcb_pa, UINT64 frame[14]);
 extern void StockApEntry(void);
 extern void StockApFault(void);
 extern void StockApLoadTables(const UINT8 *gdtr, const UINT8 *idtr, UINT16 tss);
 __declspec(noreturn) extern void StockApPark(void);
+/** One row of the start table: row n describes slot n + 1. */
+typedef struct { UINT32 apic_id, claimed; UINT64 stack_top; } StockSmpApRow;
+_Static_assert(sizeof(StockSmpApRow) == 16, "stock_ap_entry.asm steps 16 bytes per row");
 /* stock_ap_entry.asm data: see the layout comment there. */
-extern struct { UINT32 apic_id, claimed; UINT64 stack_top; } StockApTable[];
-extern UINT32 StockApRows, StockApCount;
+extern StockSmpApRow *StockApTable;
+extern UINT32 StockApCount;
+extern volatile UINT32 *StockApMarks[256];
 extern UINT8 StockApEarlyIdtr[10];
+#if HV_STOCK_SMP >= 2
+/** The run loop of an application processor, defined by the caller of the
+ * join, not in this file. Called once per released AP, on that AP, from
+ * StockSmpApMain(). Never returns.
+ * @param slot  the processor's slot, >= 1.
+ * State at the call: GIF = 0 and RFLAGS.IF = 0; long mode on the first
+ * processor's CR3 and CR0, with its CR4; XCR0 its XCR0; EFER with LME, NXE,
+ * SCE from the start page and SVME; VM_HSAVE_PA = the slot's host save
+ * page; VM_CR.R_INIT = 1; GDTR, IDTR, TR = the slot's own GDT, IDT
+ * (vector 2 = StockNmiGate on IST1, every other vector the marking
+ * fail-stop on IST1) and TSS; CS = 18h, DS = ES = SS = 10h, FS = GS = 0;
+ * RSP on the slot's own stack; local APIC software enabled with no local
+ * source able to deliver (stock_smp_apic_enable). The slot's VMCB and frame
+ * pages hold the finished
+ * probe and are free; its VMSAVE page, XSAVE pair and StockVcpu pages are
+ * zero.
+ * Obligation: the first guest entry on this processor requests a TLB flush
+ * (TLB_CONTROL), as the first processor's does: its TLB may still hold what
+ * the probe cached under ASID 1.
+ * Obligation: call stock_smp_arrived(slot) once the processor is in the
+ * first wait of the loop, or the first processor stops with PROCESSOR NO
+ * ANSWER. */
+__declspec(noreturn) extern void StockSmpRunAp(UINTN slot);
+#endif
 
-/** Page indices inside one processor's private block (host-physical,
- * identity mapped, EfiLoaderData). */
-enum { StockSmpStack = 0, StockSmpStackPages = 4, StockSmpIst = 4, StockSmpGdt, StockSmpIdt,
-       StockSmpVmcb, StockSmpHsave, StockSmpFrame, StockSmpCpuPages };
+/** 4 KiB pages that hold `bytes`. */
+#define STOCK_SMP_PAGES_OF(bytes) (((bytes) + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE)
+
+/** Page indices inside one processor's private pages (host-physical,
+ * identity mapped, EfiLoaderData). The pages behind StockSmpFrame exist only
+ * with HV_STOCK_SMP = 2: the page the entry stub keeps the host's VMSAVE
+ * state in, the StockXstatePair of the processor and its vCPU, and the
+ * StockVcpu and StockCpu records. */
+enum {
+    StockSmpStack = 0, StockSmpStackPages = 4, StockSmpIst = 4, StockSmpGdt, StockSmpIdt,
+    StockSmpVmcb, StockSmpHsave, StockSmpFrame,
+#if HV_STOCK_SMP >= 2
+    StockSmpExtHost, StockSmpBanks,
+    StockSmpVcpu = StockSmpBanks + 2,
+    StockSmpCpuRecord = StockSmpVcpu + (int)STOCK_SMP_PAGES_OF(sizeof(StockVcpu)),
+    StockSmpCpuPages = StockSmpCpuRecord + (int)STOCK_SMP_PAGES_OF(sizeof(StockCpu))
+#else
+    StockSmpCpuPages
+#endif
+};
 /** Page indices of the block shared by all processors: launch-test NPT
  * (fixed_npt.h), its code page, all-ones IOPM (3) + MSRPM (2), early IDT. */
 enum { StockSmpNpt = 0, StockSmpCode = NptTableCount, StockSmpMaps, StockSmpEarlyIdt = StockSmpMaps + 5,
        StockSmpSharedPages };
 enum { StockSmpWaiting = 0, StockSmpStarted, StockSmpDone, StockSmpAbandoned };
 enum { StockSmpTestMarker = 0x5350 }; /* guest: mov ax, 5350h; hlt */
+#define STOCK_SMP_X2APIC_SVR_MSR UINT32_C(0x80f)
+#define STOCK_SMP_SVR_ENABLE UINT32_C(0x100) /* APIC Software Enable */
+
+/** What a fail-stop left in its processor's record (stock_ap_entry.asm,
+ * which writes these numbers). */
+enum { StockSmpMarkNone = 0, StockSmpMarkHostFault = 1, StockSmpMarkForeignNmi = 2 };
 
 /** One processor's record. `state` is the only word both the BSP and the
- * AP write (interlocked); every other field is written by its owner
- * processor before it publishes StockSmpDone and read by the BSP after. */
+ * AP write (interlocked). `join` is written by the BSP only; `arrived` by
+ * the owner only; `mark` by the owner's fail-stop only (StockSmpMark*), at
+ * any time. Every other field is written by its owner processor before it
+ * publishes StockSmpDone and read by the BSP after. */
 typedef struct {
     volatile long state;
     volatile UINT32 stage;       /* 1 claimed, 2 own tables, 3 admitted, 4 SVM on, 5 guest entered, 6 done */
     UINT32 apic_id;
     StockSmpAdmit verdict;
     BOOLEAN launched, pass;
+    volatile long join, arrived; /* HV_STOCK_SMP = 2 */
+    volatile UINT32 mark;
     UINT64 efer, hsave, exitcode, rip, next_rip, rax;
     UINT8 gdtr[10], idtr[10];
     StockSmpRow row;
 } StockSmpCpu;
 
+/** Page offsets of the parts of the one block, behind the shared pages. */
+typedef struct {
+    UINTN records; /* StockSmpCpu[cpus] */
+    UINTN ids;     /* UINT32[cpus]: the roster's APIC ids in MADT order */
+    UINTN rows;    /* StockSmpApRow[cpus]; the first cpus - 1 are used */
+    UINTN slots;   /* StockSmpCpuPages pages for each processor */
+    UINTN pages;   /* size of the whole block */
+} StockSmpLayout;
+
+/** The block's layout for `cpus` processors (1..255, the count of the
+ * roster). Pure. */
+static StockSmpLayout stock_smp_layout(UINT32 cpus)
+{
+    StockSmpLayout l;
+    l.records = StockSmpSharedPages;
+    l.ids = l.records + STOCK_SMP_PAGES_OF((UINTN)cpus * sizeof(StockSmpCpu));
+    l.rows = l.ids + STOCK_SMP_PAGES_OF((UINTN)cpus * sizeof(UINT32));
+    l.slots = l.rows + STOCK_SMP_PAGES_OF((UINTN)cpus * sizeof(StockSmpApRow));
+    l.pages = l.slots + (UINTN)cpus * StockSmpCpuPages;
+    return l;
+}
+
 static struct {
     const char *refusal;             /* non-NULL: SMP is off for this boot, with this reason */
-    StockSmpRoster roster;
+    StockSmpCensus census;
     UINT32 bsp_apic, cpus;           /* cpus = slots in use, BSP included */
     EFI_PHYSICAL_ADDRESS low, block; /* start page (< 1 MiB) and the page block */
-    UINTN block_pages;
+    UINTN block_pages, slot_pages;   /* size of the block; page offset of slot 0 */
     BOOLEAN covered;                 /* both allocations found in the final memory map */
     UINT64 cr0, cr3, cr4, efer;      /* BSP values every AP adopts */
     UINT64 xcr0;                     /* BSP XCR0 every AP adopts; 0 = BSP has CR4.OSXSAVE clear, no XSETBV */
     UINT64 table_limit;              /* paging-structure pages at or above this are never read (stock_smp_host.h) */
-    StockSmpCpu cpu[STOCK_SMP_MAX_CPUS];
+    StockSmpCpu *cpu;                /* cpus records, in the block */
+#if HV_STOCK_SMP >= 2
+    UINT32 xsave_bytes;              /* BSP's XSAVE area size under xcr0; 0 with xcr0 = 0 */
+    UINT64 vm_cr;                    /* BSP VM_CR before INIT redirection, valid while vm_cr_changed */
+    BOOLEAN vm_cr_changed;
+#endif
 } stock_smp;
 
 static UINT8 *stock_smp_shared(UINTN page) { return (UINT8 *)(UINTN)stock_smp.block + page * EFI_PAGE_SIZE; }
 static UINT8 *stock_smp_page(UINTN slot, UINTN page)
 {
-    return stock_smp_shared(StockSmpSharedPages + slot * StockSmpCpuPages + page);
+    return stock_smp_shared(stock_smp.slot_pages + slot * StockSmpCpuPages + page);
 }
 
 static void stock_smp_real_cpuid(void *ctx, uint32_t leaf, uint32_t subleaf, uint32_t out[4])
@@ -144,9 +245,10 @@ static const uint8_t *stock_smp_acpi_map(void *ctx, uint64_t pa, uint32_t len)
     return !pa || pa >= STOCK_IDENTITY_LIMIT || len > STOCK_IDENTITY_LIMIT - pa ? NULL : (const uint8_t *)(UINTN)pa;
 }
 
-/** Hook in EfiMain, boot services live, BSP only. Builds the processor
- * roster from the firmware's MADT and allocates the start page below 1 MiB
- * plus one block for the shared and per-processor pages (EfiLoaderData).
+/** Hook in EfiMain, boot services live, BSP only. Counts the processors of
+ * the firmware's MADT, allocates the start page below 1 MiB plus one block
+ * sized by that count (stock_smp_layout: shared pages, records, ids, start
+ * table, per-processor pages; EfiLoaderData), then fills the roster into it.
  * Any failure records a named refusal; the boot continues without SMP.
  * No processor is touched and nothing is printed here. */
 static void stock_smp_reserve(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st)
@@ -161,27 +263,35 @@ static void stock_smp_reserve(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st)
         if (same == 16) rsdp = (UINT64)(UINTN)st->ConfigurationTable[i].VendorTable;
     }
     if (!rsdp) { stock_smp.refusal = "NO ACPI 2.0 RSDP"; return; }
-    StockMadtVerdict v = stock_smp_roster(rsdp, stock_smp_acpi_map, NULL, &stock_smp.roster);
+    StockMadtVerdict v = stock_smp_roster_count(rsdp, stock_smp_acpi_map, NULL, &stock_smp.census);
     if (v != StockMadtOk) { stock_smp.refusal = stock_smp_madt_name(v); return; }
+    const UINT32 n = stock_smp.census.count;
+    EFI_PHYSICAL_ADDRESS low = 0xfffff, block = 0;
+    if (bs->AllocatePages(AllocateMaxAddress, EfiLoaderData, 1, &low) != EFI_SUCCESS ||
+        !stock_smp_tramp_vector(low)) { stock_smp.refusal = "NO PAGE BELOW 1 MIB"; return; }
+    const StockSmpLayout l = stock_smp_layout(n);
+    if (bs->AllocatePages(AllocateAnyPages, EfiLoaderData, l.pages, &block) != EFI_SUCCESS ||
+        !stock_span_valid(block, l.pages)) { stock_smp.refusal = "NO PROCESSOR PAGES"; return; }
+    stock_smp.low = low; stock_smp.block = block; stock_smp.block_pages = l.pages;
+    stock_smp.slot_pages = l.slots;
+    /* Records, ids and start table: all zero before anything is filled in. */
+    __stosb(stock_smp_shared(l.records), 0, (l.slots - l.records) * EFI_PAGE_SIZE);
+    stock_smp.cpu = (StockSmpCpu *)stock_smp_shared(l.records);
+    StockApTable = (StockSmpApRow *)stock_smp_shared(l.rows);
+    UINT32 *ids = (UINT32 *)stock_smp_shared(l.ids);
+    const char *refusal = stock_smp_roster_fill(rsdp, stock_smp_acpi_map, NULL, &stock_smp.census, ids, n);
+    if (refusal) { stock_smp.refusal = refusal; return; }
     int r[4]; __cpuid(r, 1);
     stock_smp.bsp_apic = (UINT32)r[1] >> 24;
-    /* Slot 0 = BSP; the others keep MADT order. */
-    BOOLEAN bsp_listed = FALSE; UINT32 n = 1;
-    for (UINT32 i = 0; i < stock_smp.roster.count; ++i) {
-        if (stock_smp.roster.ids[i] == stock_smp.bsp_apic) { bsp_listed = TRUE; continue; }
-        if (n < STOCK_SMP_MAX_CPUS) stock_smp.cpu[n++].apic_id = stock_smp.roster.ids[i];
+    /* Slot 0 = BSP; the others keep MADT order. The ids are distinct. */
+    BOOLEAN bsp_listed = FALSE; UINT32 slot = 1;
+    for (UINT32 i = 0; i < n; ++i) {
+        if (ids[i] == stock_smp.bsp_apic) { bsp_listed = TRUE; continue; }
+        if (slot < n) stock_smp.cpu[slot++].apic_id = ids[i];
     }
     if (!bsp_listed) { stock_smp.refusal = "BSP NOT IN MADT"; return; }
     stock_smp.cpu[0].apic_id = stock_smp.bsp_apic;
     stock_smp.cpus = n;
-    if (n - 1 > StockApRows) { stock_smp.refusal = "AP TABLE CAPACITY"; return; }
-    EFI_PHYSICAL_ADDRESS low = 0xfffff, block = 0;
-    if (bs->AllocatePages(AllocateMaxAddress, EfiLoaderData, 1, &low) != EFI_SUCCESS ||
-        !stock_smp_tramp_vector(low)) { stock_smp.refusal = "NO PAGE BELOW 1 MIB"; return; }
-    UINTN pages = StockSmpSharedPages + (UINTN)n * StockSmpCpuPages;
-    if (bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &block) != EFI_SUCCESS ||
-        !stock_span_valid(block, pages)) { stock_smp.refusal = "NO PROCESSOR PAGES"; return; }
-    stock_smp.low = low; stock_smp.block = block; stock_smp.block_pages = pages;
 }
 
 /** Hook in map_covers_reservation, once per GetMemoryMap attempt (the last
@@ -288,6 +398,34 @@ static void stock_smp_launch(UINTN slot)
               c->rax == ((seed & ~0xffffull) | StockSmpTestMarker);
 }
 
+#if HV_STOCK_SMP >= 2
+/** Software-enable the executing processor's local APIC, so that it can send
+ * interprocessor messages. Sets ASE, bit 8 of the Spurious Interrupt Vector
+ * Register (APM vol. 2 §16.4.7: offset F0h; x2APIC mode: MSR 80Fh, Table
+ * 16-6), and keeps every other bit. An AP arrives here as INIT left it:
+ * the register reads 000000FFh, software disabled, and while it is so "All
+ * LVT entry mask bits are set and cannot be cleared" (§16.3.1), so enabling
+ * lets no local source deliver. Table 16-2 gives 00010000h (masked) for
+ * offsets 320h-370h but 00000000h for the extended entries at 500h-570h;
+ * unmasked, such an entry would be a fixed message with the illegal vector 0
+ * (§16.4, Figure 16-7), and this host takes no maskable interrupt. INIT
+ * changes neither the APIC mode (§16.10) nor the base address (§16.3.1),
+ * so both are read from this processor's own MSR 1Bh. A register page that
+ * the inherited tables do not map ends in the fail-stop, and the join's wait
+ * names the processor. */
+static void stock_smp_apic_enable(const StockSmpCpuOps *ops)
+{
+    const UINT64 base = ops->rdmsr(ops->ctx, STOCK_SMP_APIC_BASE_MSR);
+    if (base & 0x400u) {
+        ops->wrmsr(ops->ctx, STOCK_SMP_X2APIC_SVR_MSR,
+                   ops->rdmsr(ops->ctx, STOCK_SMP_X2APIC_SVR_MSR) | STOCK_SMP_SVR_ENABLE);
+    } else {
+        volatile UINT32 *apic = (volatile UINT32 *)(UINTN)(base & 0x000ffffffffff000ull);
+        apic[0xf0 / 4] |= STOCK_SMP_SVR_ENABLE;
+    }
+}
+#endif
+
 /** C entry of an application processor (called by StockApEntry with
  * RCX = slot >= 1 on the slot's private stack; never returns).
  * Entry state: long mode on the BSP's CR3/CR0/EFER(LME,NXE,SCE), start-page
@@ -297,18 +435,29 @@ static void stock_smp_launch(UINTN slot)
  * page's CR4 (CR4.OSXSAVE still 0, so CPUID Fn0000_0001_ECX[27] reads 0
  * here whatever the BSP row says; stock_smp_admit masks it) -> BSP's CR4,
  * then XCR0 (XSETBV needs CR4.OSXSAVE; admission has checked that this
- * processor has XSAVE and every XCR0 component) -> EFER.SVME and own
- * VM_HSAVE_PA -> CLGI -> one-instruction guest -> publish StockSmpDone
- * -> park.
+ * processor has XSAVE and every XCR0 component) -> with HV_STOCK_SMP = 2,
+ * the XSAVE area size under that XCR0 -> EFER.SVME and own VM_HSAVE_PA ->
+ * with HV_STOCK_SMP = 2, VM_CR.R_INIT -> CLGI -> one-instruction guest ->
+ * publish StockSmpDone -> park, or with HV_STOCK_SMP = 2 hold for the join.
+ *
+ * With HV_STOCK_SMP = 2 an AP holds, GIF = 0, polling `join` of its record
+ * only if all three hold: its own exchange to Done succeeded, it was
+ * admitted, and its probe passed. These are the conditions of
+ * stock_smp_bindable(). Every other AP parks and never reads anything the
+ * first processor builds afterwards: a refused one and one whose probe
+ * failed publish Done too, and one whose exchange failed was closed as
+ * Abandoned and must not act on a `join` written later.
+ *
  * No refused processor executes CLGI or VMRUN. Every arriving processor
  * has written EFER once in the start page (LME, NXE, SCE). Beyond that:
  * stock_smp_admit writes no MSR and a processor it refuses never set
- * EFER.SVME and keeps the start page's CR4. A processor refused by
- * stock_smp_enable has already adopted the BSP's CR4 and XCR0, and:
- * HSAVE RANGE wrote no MSR; EFER SVME STUCK wrote EFER and read SVME back
- * as 0; HSAVE STUCK set EFER.SVME, wrote VM_HSAVE_PA, then cleared SVME
- * again. For the two STUCK cases the record's `efer` is the last EFER
- * read-back and the BSP prints it. No serial output from here. */
+ * EFER.SVME and keeps the start page's CR4. A processor refused later has
+ * already adopted the BSP's CR4 and XCR0, and: XSTATE ROW and HSAVE RANGE
+ * wrote no MSR; EFER SVME STUCK wrote EFER and read SVME back as 0; HSAVE
+ * STUCK set EFER.SVME, wrote VM_HSAVE_PA, then cleared SVME again; VM CR
+ * R_INIT STUCK has EFER.SVME and VM_HSAVE_PA set and has written VM_CR. For
+ * the two EFER cases the record's `efer` is the last EFER read-back and the
+ * BSP prints it. No serial output from here. */
 void StockSmpApMain(UINTN slot)
 {
     StockSmpCpu *c = &stock_smp.cpu[slot];
@@ -322,16 +471,36 @@ void StockSmpApMain(UINTN slot)
         c->stage = 3;
         __writecr4(stock_smp.cr4);
         if (stock_smp.xcr0) _xsetbv(0, stock_smp.xcr0);
+#if HV_STOCK_SMP >= 2
+        if (stock_smp.xcr0) c->verdict = stock_smp_xstate_row(&stock_smp_ops, stock_smp.xsave_bytes);
+#endif
+    }
+    if (c->verdict == StockSmpAdmitted) {
         c->hsave = (UINTN)stock_smp_page(slot, StockSmpHsave);
         c->verdict = stock_smp_enable(&stock_smp_ops, c->hsave, &c->row, &c->efer);
     }
+#if HV_STOCK_SMP >= 2
+    if (c->verdict == StockSmpAdmitted) {
+        UINT64 vm_cr; /* an AP never returns the processor, so nothing restores it */
+        c->verdict = stock_smp_redirect_init(&stock_smp_ops, &vm_cr);
+    }
+#endif
     if (c->verdict == StockSmpAdmitted) {
         c->stage = 4;
         __svm_clgi();
         stock_smp_launch(slot);
     }
     c->stage = 6;
+#if HV_STOCK_SMP >= 2
+    if (_InterlockedCompareExchange(&c->state, StockSmpDone, StockSmpStarted) == StockSmpStarted &&
+        c->verdict == StockSmpAdmitted && c->pass) {
+        while (!c->join) _mm_pause();
+        stock_smp_apic_enable(&stock_smp_ops);
+        StockSmpRunAp(slot);
+    }
+#else
     (void)_InterlockedCompareExchange(&c->state, StockSmpDone, StockSmpStarted);
+#endif
     StockApPark();
 }
 
@@ -381,27 +550,63 @@ static void stock_smp_report(UINTN slot, const char *timeout)
 }
 #endif
 
+/** Write one present 64-bit interrupt gate, DPL 0 (APM vol. 2 §8.9).
+ * @param idt      base of a 4 KiB IDT.
+ * @param selector 64-bit code segment of the handler.
+ * @param ist      IST index of the processor's TSS, or 0 for the current
+ *                 stack.
+ * The 16 bytes are not written atomically: no event may use the gate
+ * meanwhile. */
+static void stock_smp_gate(UINT8 *idt, unsigned vector, UINT16 selector, void (*handler)(void), UINT8 ist)
+{
+    UINT8 *g = idt + vector * 16;
+    const UINT64 target = (UINT64)(UINTN)handler;
+    *(UINT16 *)g = (UINT16)target; *(UINT16 *)(g + 2) = selector;
+    g[4] = ist; g[5] = 0x8e;
+    *(UINT16 *)(g + 6) = (UINT16)(target >> 16); *(UINT32 *)(g + 8) = (UINT32)(target >> 32);
+    *(UINT32 *)(g + 12) = 0;
+}
+
+#if HV_STOCK_SMP >= 2
+/** Give the first processor's IDT (L1Idt, l1_handoff.asm) the two gates a
+ * processor with a window needs: vector 2 -> StockNmiGate (stock_kick.h) and
+ * vector 30, #SX from a redirected INIT, -> the fail-stop that marks the
+ * record. Until now every vector of that IDT halts, which is right for the
+ * whole start-up: no NMI is expected before kicks exist. IST 0: this
+ * processor has no TSS of ours. The selector of each gate is kept.
+ * Call with GIF = 0, so that no NMI and no INIT meets a half-written gate
+ * (APM vol. 2 Tables 15-10 and 15-12). */
+static void stock_smp_first_gates(void)
+{
+    UINT8 idtr[10];
+    __sidt(idtr);
+    UINT8 *idt = (UINT8 *)(UINTN)*(const UINT64 *)(idtr + 2);
+    stock_smp_gate(idt, 2, *(const UINT16 *)(idt + 2 * 16 + 2), StockNmiGate, 0);
+    stock_smp_gate(idt, 30, *(const UINT16 *)(idt + 30 * 16 + 2), StockApFault, 0);
+}
+#endif
+
 /** Fill one AP's private GDT (null, 32-bit code, flat data 10h, 64-bit code
- * 18h, 64-bit TSS 20h), its TSS (IST1 = top of its IST page) and its IDT
- * (every vector -> StockApFault through IST1), and its start-table row. */
+ * 18h, 64-bit TSS 20h), its TSS (IST1 = top of its IST page), its IDT
+ * (every vector through IST1 to StockApFault, except that with HV_STOCK_SMP
+ * = 2 vector 2 goes to StockNmiGate), and its start-table row. Zeroes the
+ * processor's pages first. */
 static void stock_smp_prepare_ap(UINTN slot)
 {
     StockSmpCpu *c = &stock_smp.cpu[slot];
     UINT64 *gdt = (UINT64 *)stock_smp_page(slot, StockSmpGdt);
     UINT8 *tss = (UINT8 *)gdt + 0x100, *idt = stock_smp_page(slot, StockSmpIdt);
-    const UINT64 tss_pa = (UINTN)tss, target = (UINT64)(UINTN)StockApFault;
+    const UINT64 tss_pa = (UINTN)tss;
     __stosb(stock_smp_page(slot, 0), 0, StockSmpCpuPages * EFI_PAGE_SIZE);
     gdt[1] = 0x00cf9a000000ffffull; gdt[2] = 0x00cf92000000ffffull; gdt[3] = 0x00af9a000000ffffull;
     gdt[4] = 0x67ull | ((tss_pa & 0xffffffull) << 16) | (0x89ull << 40) | (((tss_pa >> 24) & 0xffull) << 56);
     gdt[5] = tss_pa >> 32;
     *(UINT64 *)(tss + 0x24) = (UINTN)stock_smp_page(slot, StockSmpIst) + EFI_PAGE_SIZE; /* IST1 */
     *(UINT16 *)(tss + 0x66) = 0x68;                                                     /* no I/O bitmap */
-    for (unsigned v = 0; v < 256; ++v) {
-        UINT8 *g = idt + v * 16;
-        *(UINT16 *)g = (UINT16)target; *(UINT16 *)(g + 2) = 0x18;
-        g[4] = 1; g[5] = 0x8e;
-        *(UINT16 *)(g + 6) = (UINT16)(target >> 16); *(UINT32 *)(g + 8) = (UINT32)(target >> 32);
-    }
+    for (unsigned v = 0; v < 256; ++v) stock_smp_gate(idt, v, 0x18, StockApFault, 1);
+#if HV_STOCK_SMP >= 2
+    stock_smp_gate(idt, 2, 0x18, StockNmiGate, 1);
+#endif
     *(UINT16 *)c->gdtr = 6 * 8 - 1; *(UINT64 *)(c->gdtr + 2) = (UINTN)gdt;
     *(UINT16 *)c->idtr = 4095; *(UINT64 *)(c->idtr + 2) = (UINTN)idt;
     c->state = StockSmpWaiting; c->stage = 0;
@@ -440,12 +645,17 @@ static void stock_smp_prepare_ap(UINTN slot)
  *    which the base image never reads.
  *  - `HV:SMP:BSP:MAP` (only if that row was admitted): MSR 802h in x2APIC
  *    mode or the local APIC page, the walks of the firmware's paging
- *    structures, and the first write to the page below 1 MiB.
+ *    structures, the first write to the page below 1 MiB, and with
+ *    HV_STOCK_SMP = 2 the WRMSR to VM_CR.
  *  - `HV:SMP:BSP:PROBE` (after `HV:SMP:ROSTER` and the fill of the shared
  *    pages; not on the SKIP:GUEST TLB CONTROL path): WRMSR VM_HSAVE_PA
  *    with the slot-0 host-save page and VMRUN of the slot-0 VMCB. The
  *    base image makes both kinds of access with its own pages: its
- *    VM_HSAVE_PA write before this hook, its VMRUN after it. */
+ *    VM_HSAVE_PA write before this hook, its VMRUN after it.
+ * With HV_STOCK_SMP = 2 and SMP on, the BSP has VM_CR.R_INIT set on return
+ * (until stock_smp_leave()), its IDT has the two gates of
+ * stock_smp_first_gates(), and the admitted APs hold for the join. A BSP on
+ * which the bit does not stay set turns SMP off before any AP is started. */
 static const char *stock_smp_start(UINT8 *guest_vmcb)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
@@ -454,7 +664,7 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
     stock_smp.xcr0 = stock_smp.cr4 & (1u << 18) ? _xgetbv(0) : 0; /* XGETBV is #UD without CR4.OSXSAVE */
     /* The BSP row first: read-only, and its MAXPHYADDR bounds the table
      * walks below. */
-    StockSmpCpu *bsp = &stock_smp.cpu[0];
+    StockSmpCpu *bsp = stock_smp.cpu; /* no records when reserve refused: only used while SMP is on */
     if (!stock_smp.refusal) {
         HV_LOG_BOOT( stock_uart("HV:SMP:BSP:ROW\r\n"); );
         bsp->verdict = stock_smp_admit(&stock_smp_ops, stock_smp.bsp_apic, NULL, stock_smp.xcr0, &bsp->row);
@@ -470,7 +680,7 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
         else if (apic_base & 0x400u) id = (UINT32)__readmsr(STOCK_SMP_X2APIC_ID_MSR);
         else {
             const UINT64 base = apic_base & 0x000ffffffffff000ull;
-            if (base != stock_smp.roster.lapic_address) stock_smp.refusal = "APIC BASE NOT MADT ADDRESS";
+            if (base != stock_smp.census.lapic_address) stock_smp.refusal = "APIC BASE NOT MADT ADDRESS";
             else if (!stock_smp_mapped(base, EFI_PAGE_SIZE, StockHostWrite)) stock_smp.refusal = "HOST APIC UNMAPPED";
             else { mmio = (volatile UINT32 *)(UINTN)base; id = mmio[0x20 / 4] >> 24; }
         }
@@ -486,13 +696,23 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
                                (UINT64)(UINTN)StockApEntry };
     if (!stock_smp.refusal && !stock_smp_tramp_build((UINT8 *)(UINTN)stock_smp.low, &args))
         stock_smp.refusal = "START CODE ARGUMENTS";
+#if HV_STOCK_SMP >= 2
+    if (!stock_smp.refusal) {
+        const StockSmpAdmit redirected = stock_smp_redirect_init(&stock_smp_ops, &stock_smp.vm_cr);
+        stock_smp.vm_cr_changed = TRUE;
+        if (redirected != StockSmpAdmitted) stock_smp.refusal = stock_smp_admit_name(redirected);
+    }
+#endif
     if (stock_smp.refusal) {
         HV_LOG_BOOT( stock_uart("HV:SMP:OFF:"); stock_uart(stock_smp.refusal); stock_uart("\r\n"); );
+        /* No slot exists from here on: the join functions read no record,
+         * also none of a block the final memory map does not cover. */
+        stock_smp.cpus = 0;
         return NULL;
     }
     HV_LOG_BOOT(
-    stock_smp_kv("HV:SMP:ROSTER:CPUS=", stock_smp.cpus); stock_smp_kv(":OVERFLOW=", stock_smp.roster.overflow);
-    stock_smp_kv(":X2ONLY=", stock_smp.roster.unaddressable); stock_smp_kv(":DISABLED=", stock_smp.roster.disabled);
+    stock_smp_kv("HV:SMP:ROSTER:CPUS=", stock_smp.cpus);
+    stock_smp_kv(":X2ONLY=", stock_smp.census.unaddressable); stock_smp_kv(":DISABLED=", stock_smp.census.disabled);
     stock_smp_kv(":X2APIC=", mmio ? 0 : 1); stock_smp_kv(":VECTOR=", stock_smp_tramp_vector(stock_smp.low));
     stock_uart("\r\n");
     );
@@ -503,13 +723,20 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
     { UINT8 *code = stock_smp_shared(StockSmpCode);
       code[0] = 0xb8; code[1] = StockSmpTestMarker & 0xff; code[2] = StockSmpTestMarker >> 8; code[3] = 0xf4; }
     __stosb(stock_smp_shared(StockSmpMaps), 0xff, 5 * EFI_PAGE_SIZE);
-    { UINT8 *idt = stock_smp_shared(StockSmpEarlyIdt); const UINT64 target = (UINT64)(UINTN)StockApFault;
-      for (unsigned v = 0; v < 256; ++v) {
-          UINT8 *g = idt + v * 16;
-          *(UINT16 *)g = (UINT16)target; *(UINT16 *)(g + 2) = 0x18; g[5] = 0x8e;
-          *(UINT16 *)(g + 6) = (UINT16)(target >> 16); *(UINT32 *)(g + 8) = (UINT32)(target >> 32);
-      }
+    { UINT8 *idt = stock_smp_shared(StockSmpEarlyIdt);
+      for (unsigned v = 0; v < 256; ++v) stock_smp_gate(idt, v, 0x18, StockApFault, 0);
       *(UINT16 *)StockApEarlyIdtr = 4095; *(UINT64 *)(StockApEarlyIdtr + 2) = (UINTN)idt; }
+#if HV_STOCK_SMP >= 2
+    /* Before the first STARTUP: each processor's record for its fail-stop,
+     * and the XSAVE area size every AP must have. */
+    for (UINTN slot = 0; slot < stock_smp.cpus; ++slot)
+        StockApMarks[stock_smp.cpu[slot].apic_id] = &stock_smp.cpu[slot].mark;
+    if (stock_smp.xcr0) {
+        uint32_t leaf[4];
+        stock_smp_ops.cpuid(stock_smp_ops.ctx, 0xd, 0, leaf);
+        stock_smp.xsave_bytes = leaf[1];
+    }
+#endif
     /* BSP first, on its slot-0 VMCB and host save area. Its guest VMCB must
      * still request a full TLB flush for its own first entry. */
     bsp->efer = stock_smp.efer; bsp->hsave = (UINTN)stock_smp_page(0, StockSmpHsave);
@@ -570,7 +797,101 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
     stock_smp_kv(":REFUSED=", refused); stock_smp_kv(":SILENT=", silent);
     stock_smp_kv(":SKIPPED=", stock_smp.cpus - slot); stock_uart("\r\n");
     );
+#if HV_STOCK_SMP >= 2
+    stock_smp_first_gates();
+#endif
     return NULL;
+}
+
+#if HV_STOCK_SMP >= 2
+/* The first processor's side of the join. The caller runs on it, after
+ * stock_smp_start() returned NULL. With SMP off no slot is bindable, the
+ * IDT of this processor still halts on every vector and its VM_CR is not
+ * redirected: the caller then opens no window (stock_kick.h). stock_smp.refusal
+ * is NULL exactly when SMP is on. */
+
+/** Whether an AP may be given a vCPU: it published its record (a closed one
+ * never becomes Done), was admitted and passed its probe. These are the
+ * conditions under which it holds for stock_smp_join(). */
+static inline int stock_smp_bindable(UINTN slot)
+{
+    if (slot < 1 || slot >= stock_smp.cpus) return 0;
+    const StockSmpCpu *c = &stock_smp.cpu[slot];
+    return c->state == StockSmpDone && c->verdict == StockSmpAdmitted && c->pass;
+}
+
+/** The host pages of one bindable AP, filled as stock_cpu_bind_first() fills
+ * the first processor's: host save area and GDT it already uses, its VMSAVE
+ * page and its XSAVE pair. Writes the StockCpu record only; the caller cold
+ * starts the pair (stock_xstate_cold). Call before stock_smp_join(slot).
+ * `host_gdt` is the page the AP's GDTR and TR point into already (GDT and
+ * TSS): it must not be passed to W01PrepareHostGdt(). */
+static inline StockCpu *stock_smp_bind_cpu(UINTN slot)
+{
+    StockCpu *cpu = (StockCpu *)stock_smp_page(slot, StockSmpCpuRecord);
+    cpu->hsave = stock_smp_page(slot, StockSmpHsave);
+    cpu->host_gdt = stock_smp_page(slot, StockSmpGdt);
+    cpu->ext_host = stock_smp_page(slot, StockSmpExtHost);
+    cpu->banks = (StockXstatePair *)stock_smp_page(slot, StockSmpBanks);
+    cpu->xstate_bytes = stock_smp.xsave_bytes;
+    cpu->xcr0 = stock_smp.xcr0;
+    return cpu;
+}
+
+/** Zeroed pages of one AP for the record of the vCPU bound to it. */
+static inline StockVcpu *stock_smp_vcpu(UINTN slot) { return (StockVcpu *)stock_smp_page(slot, StockSmpVcpu); }
+
+/** Release one AP to StockSmpRunAp(). Everything it will read is written
+ * before this call: the exchange orders those stores ahead of `join`.
+ * @return 1 if released; 0, with nothing written, if it is not bindable. */
+static inline int stock_smp_join(UINTN slot)
+{
+    if (!stock_smp_bindable(slot)) return 0;
+    (void)_InterlockedExchange(&stock_smp.cpu[slot].join, 1);
+    return 1;
+}
+
+/** The released AP reports that it is in the first wait of its loop. */
+static inline void stock_smp_arrived(UINTN slot) { (void)_InterlockedExchange(&stock_smp.cpu[slot].arrived, 1); }
+
+/** What the fail-stop of a slot's processor left: StockSmpMark*. */
+static inline UINT32 stock_smp_mark(UINTN slot) { return stock_smp.cpu[slot].mark; }
+
+/** Wait condition: move `*(UINTN *)next` past every slot that was not
+ * released or has arrived; true when none is left. */
+static inline int stock_smp_all_arrived(void *next)
+{
+    UINTN *slot = next;
+    while (*slot < stock_smp.cpus && (!stock_smp.cpu[*slot].join || stock_smp.cpu[*slot].arrived)) ++*slot;
+    return *slot >= stock_smp.cpus;
+}
+
+/** Wait until every released AP has called stock_smp_arrived(), for at most
+ * one second of the reference clock in all.
+ * @param silent  out, only on failure: the first slot that did not arrive.
+ * @return NULL when all arrived; "PROCESSOR NO ANSWER" after the second;
+ *   "REFERENCE CLOCK" if the wait ended on its poll count, which shows that
+ *   the clock stood still and not that the processor is silent. Either name
+ *   is a stop before the first guest entry. The caller prints the lines. */
+static inline const char *stock_smp_join_wait(UINTN *silent)
+{
+    UINTN next = 1;
+    const StockSmpWaitState state =
+        stock_smp_wait_until(stock_smp_clock, NULL, 10000000u, stock_smp_all_arrived, &next);
+    if (state == StockSmpWaitMet) return NULL;
+    *silent = next;
+    return state == StockSmpWaitSpun ? "REFERENCE CLOCK" : "PROCESSOR NO ANSWER";
+}
+#endif
+
+/** The first processor's way out, after the run loop and with GIF = 0: put
+ * back the VM_CR it had before INIT redirection. Does nothing otherwise. */
+static inline void stock_smp_leave(void)
+{
+#if HV_STOCK_SMP >= 2
+    if (stock_smp.vm_cr_changed) __writemsr(STOCK_SMP_MSR_VM_CR, stock_smp.vm_cr);
+    stock_smp.vm_cr_changed = FALSE;
+#endif
 }
 #endif
 #endif

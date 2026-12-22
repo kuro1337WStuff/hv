@@ -1,6 +1,7 @@
-"""Check the order in which an application processor's 64-bit entry code
-(firmware/stock_ap_entry.asm) installs its stack, interrupt tables and
-task register, on the bytes ml64 produced.
+"""Check an application processor's 64-bit entry code and fail-stops
+(firmware/stock_ap_entry.asm) on the bytes ml64 produced: the order in which
+the entry installs its stack, interrupt tables and task register, its lookup
+in the start table, and the mark each fail-stop leaves.
 
 Property (AMD APM vol. 2 section 8.9.4): a gate with a non-zero IST index
 takes its stack from the TSS that TR selects, so an IDT whose gates use an
@@ -12,20 +13,28 @@ ml64 is on PATH (run from the worktree root inside a vcvars64 prompt);
 otherwise it accepts an object that is not older than the source, made by
   ml64 /nologo /c /Fobuild\\stock_ap_entry_test.obj firmware\\stock_ap_entry.asm
 
-Two observations, each with controls that must fail:
+Three observations; the first two have controls that must fail:
  1. Disassembly (capstone): instruction order in StockApEntry and
     StockApLoadTables.
  2. Emulation (unicorn, QEMU TCG) of StockApLoadTables over a GDT, TSS and
     IDTs built here to the routine's documented contract: at every
     instruction boundary the IST-using IDT is in IDTR only while TR holds
     the TSS selector.
+ 3. Emulation of StockApEntry, StockApFault and StockNmiStop with the
+    object's relocations applied and CPUID answered by the test: a start
+    table of 20 rows reached through StockApTable, a claimed row, an APIC id
+    without a row; each fail-stop writes its number into the record that
+    StockApMarks names for the executing processor's id and nothing else,
+    with RSP pointing at unmapped memory, and the foreign-NMI mark does not
+    replace a host-fault mark.
 
 Limits. Neither is a processor. The tables are this test's, not the ones
 stock_smp.h builds (stock_smp_prepare_ap is not compiled on the host), so
 descriptor encodings of the firmware are not covered. No exception or NMI
 is delivered: unicorn does not vector through an IDT, so what a fault in
-either window does is argued from the manual, not observed. StockApEntry
-is disassembled only; its CPUID lookup and claim are not executed.
+either window does is argued from the manual, not observed. The third
+observation runs one processor at a time: two arrivals on one row come one
+after the other, so the LOCK of the claim is not exercised.
 """
 import pathlib
 import shutil
@@ -34,14 +43,15 @@ import subprocess
 import sys
 
 from capstone import CS_ARCH_X86, CS_MODE_64, Cs
-from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_64, Uc, UcError
-from unicorn.x86_const import (UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_FS, UC_X86_REG_GDTR,
+from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_INSN, UC_HOOK_MEM_WRITE, UC_MODE_64, Uc, UcError
+from unicorn.x86_const import (UC_X86_INS_CPUID, UC_X86_REG_EBX,
+                               UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_FS, UC_X86_REG_GDTR,
                                UC_X86_REG_GS, UC_X86_REG_IDTR, UC_X86_REG_R8, UC_X86_REG_RCX,
                                UC_X86_REG_RDX, UC_X86_REG_RIP, UC_X86_REG_RSP, UC_X86_REG_SS, UC_X86_REG_TR)
 
 SRC = pathlib.Path("firmware/stock_ap_entry.asm")
 OBJ = pathlib.Path("build/stock_ap_entry_test.obj")
-FUNCS = ("StockApEntry", "StockApLoadTables", "StockApFault", "StockApPark")
+FUNCS = ("StockApEntry", "StockApLoadTables", "StockApFault", "StockNmiStop", "StockApPark")
 
 
 def assemble():
@@ -206,6 +216,167 @@ def emulate(text, start):
     return violations, state, error
 
 
+def link(blob, externals, code_at, data_at):
+    """Place .text at `code_at` and .data at `data_at` and apply the relocations.
+    Return (text, data, {symbol name: address})."""
+    _, nsec, _, symtab, nsym, _, _ = struct.unpack_from("<HHIIIHH", blob, 0)
+    strings = symtab + 18 * nsym
+
+    def name_of(raw):
+        if raw[:4] == b"\0\0\0\0":
+            start = strings + struct.unpack_from("<I", raw, 4)[0]
+            return blob[start:blob.index(b"\0", start)].decode()
+        return raw.rstrip(b"\0").decode()
+
+    sections = [struct.unpack_from("<8sIIIIIIHHI", blob, 20 + 40 * i) for i in range(nsec)]
+    bases = {}
+    for index, section in enumerate(sections):
+        name = section[0].rstrip(b"\0")
+        if name.startswith(b".text"):
+            bases[index + 1] = code_at
+        elif name == b".data":
+            bases[index + 1] = data_at
+    addresses, by_index, i = dict(externals), {}, 0
+    while i < nsym:
+        raw, value, section, _, _, aux = struct.unpack_from("<8sIhHBB", blob, symtab + 18 * i)
+        name = name_of(raw)
+        if section in bases:
+            by_index[i] = bases[section] + value
+            addresses[name] = by_index[i]
+        elif section == 0:
+            by_index[i] = externals[name]
+        i += 1 + aux
+    images = {}
+    for number, base in bases.items():
+        _, _, _, size, data, relocs, _, nreloc, _, _ = sections[number - 1]
+        image = bytearray(blob[data:data + size]) if data else bytearray(size)
+        for r in range(nreloc):
+            offset, symbol, kind = struct.unpack_from("<IIH", blob, relocs + 10 * r)
+            if not 4 <= kind <= 9:  # IMAGE_REL_AMD64_REL32 and REL32_1..5
+                raise ValueError(f"relocation type {kind}")
+            addend = struct.unpack_from("<i", image, offset)[0]
+            end = base + offset + 4 + (kind - 4)
+            struct.pack_into("<i", image, offset, by_index[symbol] + addend - end)
+        images[base] = bytes(image)
+    return images[code_at], images[data_at], addresses
+
+
+# Execution layout: the linked object, the start table away from it, records, stacks.
+XCODE, XDATA, TABLE, RECORDS, XSTACK, APMAIN, NOWHERE = (
+    0x100000, 0x110000, 0x120000, 0x130000, 0x140000, 0x150000, 0x900000)
+
+
+class Machine:
+    """The linked object in emulated memory, one processor at a time."""
+
+    def __init__(self, blob):
+        text, data, self.at = link(blob, {"StockSmpApMain": APMAIN}, XCODE, XDATA)
+        self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
+        self.uc.mem_map(XCODE, 0x60000)
+        self.uc.mem_write(XCODE, text)
+        self.uc.mem_write(XDATA, data)
+        self.apic = 0
+        self.writes = []
+        self.end = None
+        self.uc.hook_add(UC_HOOK_INSN, self._cpuid, None, 1, 0, UC_X86_INS_CPUID)
+        self.uc.hook_add(UC_HOOK_CODE, self._code)
+        self.uc.hook_add(UC_HOOK_MEM_WRITE, lambda u, t, address, size, value, d: self.writes.append((address, size)))
+
+    def _cpuid(self, uc, user):
+        uc.reg_write(UC_X86_REG_EBX, self.apic << 24 | 0x00123456)
+        return 1
+
+    def _code(self, uc, address, size, user):
+        if address == APMAIN:
+            self.end = "call"
+            uc.emu_stop()
+        elif uc.mem_read(address, 1) == b"\xf4":
+            self.end = "halt"
+            uc.emu_stop()
+
+    def run(self, name, apic, rsp=NOWHERE):
+        self.apic, self.writes, self.end = apic, [], None
+        self.uc.reg_write(UC_X86_REG_RSP, rsp)
+        try:
+            self.uc.emu_start(self.at[name], 0, count=2000)
+        except UcError as exc:
+            self.end = f"error: {exc}"
+        return self.end
+
+    def q(self, address):
+        return struct.unpack("<Q", self.uc.mem_read(address, 8))[0]
+
+    def d(self, address):
+        return struct.unpack("<I", self.uc.mem_read(address, 4))[0]
+
+
+def entry_cases(blob):
+    """Reasons why StockApEntry does not find, claim and use its row; [] if none."""
+    bad, rows = [], 20
+    ids = [3 * n + 1 for n in range(rows)]
+    tops = [XSTACK + 0x800 * (n + 1) for n in range(rows)]
+    m = Machine(blob)
+    m.uc.mem_write(m.at["StockApTable"], struct.pack("<Q", TABLE))
+    m.uc.mem_write(m.at["StockApCount"], struct.pack("<I", rows))
+    for n in range(rows):
+        m.uc.mem_write(TABLE + 16 * n, struct.pack("<IIQ", ids[n], 0, tops[n]))
+
+    def stack_writes():
+        return [w for w in m.writes if XSTACK <= w[0] < XSTACK + 0x10000]
+
+    for n in (13, 19, 0):
+        end = m.run("StockApEntry", ids[n])
+        got = (end, m.uc.reg_read(UC_X86_REG_RCX), m.uc.reg_read(UC_X86_REG_RSP), m.d(TABLE + 16 * n + 4))
+        want = ("call", n + 1, tops[n] - 0x28, 1)  # 20h shadow space and the return address
+        if got != want:
+            bad.append(f"row {n}: got {got} want {want}")
+    claimed = [m.d(TABLE + 16 * n + 4) for n in range(rows)]
+    if claimed != [int(n in (13, 19, 0)) for n in range(rows)]:
+        bad.append(f"claim bits {claimed}")
+    for what, apic in (("claimed row", ids[13]), ("APIC id without a row", 200), ("id of a row beyond the count", ids[19])):
+        if what == "id of a row beyond the count":
+            m.uc.mem_write(TABLE + 16 * 19 + 4, struct.pack("<I", 0))
+            m.uc.mem_write(m.at["StockApCount"], struct.pack("<I", 19))
+        end = m.run("StockApEntry", apic)
+        if end != "halt" or stack_writes() or m.uc.reg_read(UC_X86_REG_RSP) != NOWHERE:
+            bad.append(f"{what}: {end}, stack writes {stack_writes()}")
+    if m.d(TABLE + 16 * 19 + 4):
+        bad.append("a row beyond the count was claimed")
+    return bad
+
+
+def mark_cases(blob):
+    """Reasons why a fail-stop does not mark its own processor's record; [] if none."""
+    bad = []
+    m = Machine(blob)
+    slots = {5: RECORDS + 0x40, 0xc8: RECORDS + 0x80, 0: RECORDS + 0xc0}
+    for apic, record in slots.items():
+        m.uc.mem_write(m.at["StockApMarks"] + 8 * apic, struct.pack("<Q", record))
+
+    def marks():
+        return {apic: m.d(record) for apic, record in slots.items()}
+
+    def clear():
+        m.uc.mem_write(RECORDS, b"\0" * 0x1000)
+
+    for name, number in (("StockApFault", 1), ("StockNmiStop", 2)):
+        for apic, record in slots.items():
+            clear()
+            end = m.run(name, apic)
+            if end != "halt" or m.writes != [(record, 4)] or marks() != {a: number * (a == apic) for a in slots}:
+                bad.append(f"{name} on APIC id {apic}: {end}, writes {m.writes}, marks {marks()}")
+        clear()
+        end = m.run(name, 9)  # no record
+        if end != "halt" or m.writes:
+            bad.append(f"{name} without a record: {end}, writes {m.writes}")
+    # A processor that stopped on a host fault and then took a foreign NMI keeps the first mark.
+    clear()
+    first, then = m.run("StockApFault", 5), m.run("StockNmiStop", 5)
+    if (first, then) != ("halt", "halt") or marks()[5] != 1:
+        bad.append(f"foreign NMI after a host fault: {first}, {then}, mark {marks()[5]}")
+    return bad
+
+
 def main():
     problem = assemble()
     if problem:
@@ -275,11 +446,18 @@ def main():
             print("control: old order did not run to completion:", e2, s2); bad += 1
         if not any(what == "IST gates installed, TR not loaded" for _, what in v2):
             print("control: emulation did not see IST gates before LTR in the old order"); bad += 1
+    # 3. Execution of the lookup and the fail-stops.
+    blob = OBJ.read_bytes()
+    for reason in entry_cases(blob):
+        print("StockApEntry:", reason); bad += 1
+    for reason in mark_cases(blob):
+        print("fail-stop:", reason); bad += 1
     if bad:
         return 1
     print(f"stock SMP AP entry order: StockApEntry claims, loads its stack, then the IST-0 IDT, then calls; "
           f"StockApLoadTables loads GDT, TR, then the IST IDT ({len(tins)} instructions emulated, invariant held "
-          f"at each); 4 wrong-order controls reported: PASS")
+          f"at each); 4 wrong-order controls reported; 20-row start table by pointer, claimed row, unknown id; "
+          f"host-fault and foreign-NMI marks: PASS")
     return 0
 
 

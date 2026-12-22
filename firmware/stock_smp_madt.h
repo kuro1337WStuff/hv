@@ -86,19 +86,19 @@ static inline StockMadtVerdict stock_smp_madt_parse(const uint8_t *madt, uint32_
     for (uint32_t off = 44; off < len;) {
         uint32_t type = madt[off], n = off + 1 < len ? madt[off + 1] : 0;
         if (n < 2 || n > len - off) return StockMadtEntry;
-        uint32_t id = 0, flags = 0; int processor = 0;
+        uint32_t id = 0, flags = 0; int is_processor = 0;
         if (type == 0) {
             if (n != 8) return StockMadtEntry;
-            id = madt[off + 3]; flags = stock_smp_le32(madt + off + 4); processor = 1;
+            id = madt[off + 3]; flags = stock_smp_le32(madt + off + 4); is_processor = 1;
         } else if (type == 5) {
             if (n != 12 || overridden) return StockMadtEntry;
             r.lapic_address = stock_smp_le64(madt + off + 4); overridden = 1;
         } else if (type == 9) {
             if (n != 16) return StockMadtEntry;
-            id = stock_smp_le32(madt + off + 4); flags = stock_smp_le32(madt + off + 8); processor = 1;
+            id = stock_smp_le32(madt + off + 4); flags = stock_smp_le32(madt + off + 8); is_processor = 1;
         }
         off += n;
-        if (!processor) continue;
+        if (!is_processor) continue;
         if (!(flags & 1u)) { ++r.disabled; continue; }
         if (id > 254) { ++r.unaddressable; continue; }
         for (uint32_t i = 0; i < r.count; ++i) if (r.ids[i] == id) return StockMadtDuplicate;
