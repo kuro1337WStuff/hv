@@ -121,7 +121,7 @@ static inline void stock_vcpu_start(StockVcpu *v, StockSmpIpiVcpu *record, unsig
  * V_INTR_MASKING, the first-entry flush) is the caller's, who writes it
  * before this call; of it, only the interrupt shadow and EVENTINJ are written
  * here, to zero. The event state and the intercept vectors of the record get
- * their cold values in the run loop, as for vCPU 0.
+ * their cold values from stock_vcpu_ready() (stock_uefi.h), as for vCPU 0.
  * @param v     record to fill; every byte is written.
  * @param vmcb  VMCB page of this vCPU; its state-save area is written whole.
  * @param frame its 14-register bank.

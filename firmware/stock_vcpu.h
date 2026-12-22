@@ -94,16 +94,17 @@ typedef struct {
     StockNpfRetry npf_retry;
     /** Event state between two VMRUNs (stock_event.h): the EVENTINJ queue,
      * NMI pending and blocked, the VINTR and IRET windows and the V_IRQ
-     * offer of this vCPU. The run loop gives it its cold state with
-     * stock_event_init() before the first entry; afterwards only the event
-     * layer writes it, on this vCPU's own entries and exits. */
+     * offer of this vCPU. stock_vcpu_ready() (stock_uefi.h) gives it its cold
+     * state with stock_event_init() before the first entry; afterwards only
+     * the event layer writes it, on this vCPU's own entries and exits. */
     StockEvents events;
     /** The six intercept vectors (VMCB 000h-014h) as the entry just left
      * ran with them: the policy rows (stock_policy_vectors) plus, in words
      * 0 and 3, the CR8-write and VINTR / IRET bits the event layer
-     * requested for that entry. The run loop fills it before the first
-     * entry and rewrites words 0 and 3 after every exit; the dispatcher
-     * reads it to decide whether an exit was requested. */
+     * requested for that entry. stock_vcpu_ready() (stock_uefi.h) fills it
+     * before the first entry and the run loop rewrites words 0 and 3 after
+     * every exit; the dispatcher reads it to decide whether an exit was
+     * requested. */
     UINT32 policy[6];
     /** Local APIC of this vCPU (stock_xapic.h): timer, IRR/ISR, TPR, LDR/DFR,
      * ICR and the NMI latch. Written by this vCPU's own exits (xAPIC MMIO,

@@ -2,7 +2,8 @@
  * compiled as it is, with the processor replaced by a script.
  *
  * The firmware's own stock_board_cold(), stock_vcpu_cold_first(),
- * stock_cpu_bind_first() and stock_run_vcpu() run here unchanged. What a
+ * stock_cpu_bind_first(), stock_vcpu_ready() and stock_run_vcpu() run here
+ * unchanged. What a
  * host process cannot do is replaced at four seams:
  *  - StockSwitch (the entry stub, stock_switch.asm) is harness_switch
  *    below: it records its four arguments, calls the test's entry hook and
@@ -166,7 +167,9 @@ static UINT8 *harness_ram(UINT64 gpa, UINT64 bytes)
 enum { HarnessPoison=0xe7 };
 static int harness_poison_kept(StockArena *arena)
 {
-    for (unsigned i=0;i<W01Page;++i) if (w01_page(arena,Vmcb)[i]!=HarnessPoison) return 0;
+    /* size_t: cl 19.50 at /O2 can take a register of which only the low half
+     * was just tested for zero as a 32-bit index, high half and all. */
+    for (size_t i=0;i<W01Page;++i) if (w01_page(arena,Vmcb)[i]!=HarnessPoison) return 0;
     return 1;
 }
 
@@ -202,6 +205,7 @@ static int harness_arena_cold(UINT8 *vmcb, StockArena *arena)
 static const char *harness_run(StockBoard *board, StockCpu *cpu, StockVcpu *v, const HarnessExit *script, unsigned count)
 {
     harness_script=script; harness_exits=count; harness_entries=0;
-    return stock_run_vcpu(board,cpu,v);
+    const char *stop=stock_vcpu_ready(board,v);
+    return stop ? stop : stock_run_vcpu(board,cpu,v);
 }
 #endif

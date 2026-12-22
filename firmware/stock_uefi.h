@@ -651,6 +651,21 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitOther]=stock_handle_refuse
 };
 
+/** What vCPU `v` of `board` needs before its first pass through the run loop:
+ * the six intercept vectors of the policy and a cold event state. Call once
+ * per vCPU, after stock_board_cold() and the vCPU's cold call and before
+ * stock_run_vcpu(). With HV_DBG_EVENT the call for vCPU 0 prints the board's
+ * event gates (stock_event_trace_gates).
+ * @return NULL, or "EXIT TABLE INCOMPLETE" (a kind without a handler, or a
+ *         vector 5 the policy cannot express): enter no guest then. */
+static const char *stock_vcpu_ready(const StockBoard *board, StockVcpu *v)
+{
+    if (!stock_policy_vectors(board->vector5,v->policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
+    stock_event_init(&v->events,board->features);
+    HV_LOG_EVENT( if (!v->index) stock_event_trace_gates(&v->events); );
+    return NULL;
+}
+
 /** Run one vCPU of the admitted board on the calling processor: one ordered
  * pass per #VMEXIT until a terminal.
  *   1 decide this entry's events (stock_event_enter): EVENTINJ from the
@@ -693,9 +708,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  *              its cold state and started its clock; nothing of the board
  *              is constructed here.
  * @param cpu   the calling processor's host pages and XSAVE facts.
- * @param v     the vCPU to run, cold from stock_vcpu_cold_first(); its
- *              intercept vectors and event state get their cold values
- *              here, before the first entry.
+ * @param v     the vCPU to run: cold from stock_vcpu_cold_first() and made
+ *              ready by stock_vcpu_ready().
  * The function keeps nothing of its own beyond the exit context. In the
  * three records: the state of the vCPU, the board's devices, clock and
  * marker log, and the processor's pages. Still outside them, in file-scope
@@ -709,15 +723,12 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
 {
     UINT8 *vmcb=v->vmcb;
     UINT64 *frame=v->frame;
-    if (!stock_policy_vectors(board->vector5,v->policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
-    stock_event_init(&v->events,board->features);
     StockExitCtx ctx={board,v};
 #if HV_DBG_CPU
 #define STOCK_MARK_DUE(marker) stock_exit_mark_due(&board->marks,marker)
 #else /* the markers of resumable outcomes are null then (HV_CPU_MARK) */
 #define STOCK_MARK_DUE(marker) 0
 #endif
-    HV_LOG_EVENT( stock_event_trace_gates(&v->events); );
     while (v->run.entries<67108864ull) {
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
@@ -810,12 +821,14 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
  *                 read or written here.
  * @param features CPUID Fn8000_000A_EDX of the first processor.
  * @param vector5  intercept vector 5 as admitted (stock_cpu_host_ready).
+ * @param vcpus    the board's vCPU count, final here: it replaces the cold
+ *                 value of the devices' count (StockPeiPorts.vcpus) before
+ *                 the guest's ACPI tables are built from it.
  * The devices get the cold values of STOCK_PEI_COLD over the board's DRAM
  * descriptor, the clock and serial hooks and, with HV_OUTER_NVME, the disk
  * backend. Also binds the fw_cfg alternate write check
  * (stock_fw_cfg_alt_write), of which the image has one, and builds the
- * guest's ACPI tables for the devices' vCPU count, which is 1 here (the
- * cold value). Last, it starts the board clock: epoch and latest sample are
+ * guest's ACPI tables. Last, it starts the board clock: epoch and latest sample are
  * one read of the reference counter, so the board's time is zero when this
  * returns. Call it directly before the run loop: time that passes between
  * the two is guest time.
@@ -823,7 +836,8 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
  *         before the board existed was lost (stock_disk_report), or
  *         stock_acpi_build()'s refusal ("ACPI BLOB CAPACITY"): enter no
  *         guest; the clock is not started then. */
-static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32 features, UINT32 vector5)
+static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32 features, UINT32 vector5,
+                                    unsigned vcpus)
 {
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     __stosb((UINT8 *)board,0,sizeof(*board));
@@ -831,6 +845,7 @@ static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32
     board->features=features;
     board->vector5=vector5;
     __movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));
+    board->ports.vcpus=(uint16_t)vcpus;
     board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=board; board->ports.serial_tx=stock_uart_tx;
     stock_fw_cfg_alt_write=stock_dxe_ram_write_at;
 #ifdef HV_OUTER_NVME
@@ -930,7 +945,8 @@ static const char *run_standalone_l2(void *reservation)
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
     reason=stock_smp_start(v->vmcb,arena); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
-    if (!reason) reason=stock_board_cold(board,arena,features,vector5);
+    if (!reason) reason=stock_board_cold(board,arena,features,vector5,1);
+    if (!reason) reason=stock_vcpu_ready(board,v);
     if (!reason) reason=stock_run_vcpu(board,cpu,v);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
