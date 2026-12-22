@@ -177,10 +177,13 @@ static inline StockBoardLockResult stock_board_lock_poll(StockBoardLock *l, Stoc
          : s == StockSmpWaitElapsed ? StockBoardLockTimeout : StockBoardLockSpun;
 }
 
-/** Take the lock in order of arrival.
+/** Take the lock in order of arrival. A lock that is free when the ticket is
+ * drawn is taken without a clock reading: there is no hold to measure. The
+ * stop flag is read after the served ticket there too, so a flag a holder
+ * raised before its release is seen.
  * @param slot     caller's processor slot.
  * @param ticks    bound of one hold, in the units of `clock`.
- * @param clock    reference counter; read once per poll.
+ * @param clock    reference counter; read once per poll of a waiter.
  * @param stopped  the board's stop flag; read once per poll. Must not block.
  * @param holder   written on Timeout and Spun only: the slot that holds the
  *                 lock, or STOCK_BOARD_LOCK_NOBODY.
@@ -193,6 +196,9 @@ static inline StockBoardLockResult stock_board_lock_acquire(StockBoardLock *l, u
 {
     StockBoardLockWaiter w;
     stock_board_lock_draw(l, &w, slot, ticks);
+    /* The draw has read the served ticket; poll() reads no `now` when it is
+     * our turn or the board is stopped. */
+    if (w.seen == w.ticket) return stock_board_lock_poll(l, &w, 0, w.seen, stopped(ctx));
     for (;;) {
         const uint64_t now = clock(ctx); /* the order of these three: see stock_board_lock_poll() */
         const uint32_t serving = stock_board_lock_serving(l);

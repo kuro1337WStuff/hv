@@ -215,10 +215,16 @@ int main(void)
 
     /* Free lock: held at once, holder published, release serves the next. */
     sim_begin(&m,0); holder=12345;
-    CHECK(sim_acquire(&m,3,&holder)==StockBoardLockHeld && m.reads==1 && holder==12345);
+    CHECK(sim_acquire(&m,3,&holder)==StockBoardLockHeld && !m.reads && m.stop_calls==1 && holder==12345);
     CHECK(stock_board_lock_holder(&m.l,0)==3 && stock_board_lock_holder(&m.l,1)==STOCK_BOARD_LOCK_NOBODY);
     stock_board_lock_release(&m.l);
-    CHECK(sim_acquire(&m,4,&holder)==StockBoardLockHeld && stock_board_lock_holder(&m.l,1)==4);
+    CHECK(sim_acquire(&m,4,&holder)==StockBoardLockHeld && stock_board_lock_holder(&m.l,1)==4 && !m.reads);
+    /* A holder raised the stop flag before it released: the next taker finds
+     * the lock free, is refused all the same and publishes nothing. */
+    stock_board_lock_release(&m.l);
+    m.flag=1; holder=12345;
+    CHECK(sim_acquire(&m,6,&holder)==StockBoardLockStopped && !m.reads && holder==12345);
+    CHECK(stock_board_lock_holder(&m.l,2)==STOCK_BOARD_LOCK_NOBODY);
 
     /* First come, first served: the caller gets in only after all ahead of
      * it, however long the queue, when each hold stays inside the bound. The

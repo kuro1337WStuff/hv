@@ -668,6 +668,22 @@ static const char *stock_vcpu_ready(const StockBoard *board, StockVcpu *v)
     return NULL;
 }
 
+/* The board lock's clock and stop flag (stock_board_lock_acquire). */
+static uint64_t stock_board_lock_clock(void *ctx) { (void)ctx; return stock_clock_read(); }
+static int stock_board_stopped(void *ctx) { return stock_board_stop_raised(&((const StockBoard *)ctx)->stop); }
+
+/** Take the board lock for the processor of vCPU `v`.
+ * @return NULL: held. Else it is not held: the reason of the stop the board
+ *         has already taken, or "BOARD LOCK TIMEOUT". */
+static const char *stock_board_take(StockBoard *board, const StockVcpu *v)
+{
+    uint32_t holder;
+    const StockBoardLockResult r=stock_board_lock_acquire(&board->lock,v->index,STOCK_BOARD_LOCK_HOLD_TICKS,
+                                                          stock_board_lock_clock,stock_board_stopped,board,&holder);
+    if (r==StockBoardLockHeld) return NULL;
+    return r==StockBoardLockStopped ? board->stop.reason : "BOARD LOCK TIMEOUT";
+}
+
 /** Run one vCPU of the admitted board on the calling processor: one ordered
  * pass per #VMEXIT until a terminal.
  *   1 decide this entry's events (stock_event_enter): EVENTINJ from the
@@ -694,6 +710,10 @@ static const char *stock_vcpu_ready(const StockBoard *board, StockVcpu *v)
  *     hands the exception to the event layer (stock_exit_inject), the one
  *     owner of EVENTINJ: an intercepted exception that interrupted a
  *     delivery is combined with it there (#DF, triple-fault stop)
+ * The processor holds the board lock from the return of VMRUN to the next
+ * VMRUN, so steps 3 to 7 and 1 and 2 of the next pass run inside it, and it is
+ * free while the guest runs. The first reason any processor stops with is the
+ * board's (stock_board_stop.h); no VMRUN follows on a stopped board.
  * Ordinary CR8 accesses do not force step 5. Only a write with a nonzero
  * TPR sub-class exits (stock_event.h). While the guest runs without an
  * exit the board samples no clock and cannot raise a new timer edge.
@@ -721,7 +741,22 @@ static const char *stock_vcpu_ready(const StockBoard *board, StockVcpu *v)
  * (stock_xprof_latch), the exit trace (stock_probe_trace,
  * stock_trace_exit) and the log throttles (stock_npf_resumes, hlt_log,
  * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
+static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu *v, int *held);
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)
+{
+    int held=0;
+    const char *reason=stock_board_take(board,v);
+    if (!reason) { held=1; reason=stock_vcpu_passes(board,cpu,v,&held); }
+    /* An earlier stop keeps its name. */
+    if (!stock_board_stop_claim(&board->stop,reason,v->index) && stock_board_stop_raised(&board->stop)) reason=board->stop.reason;
+    if (held) stock_board_lock_release(&board->lock);
+    return reason;
+}
+
+/** The passes of stock_run_vcpu(). Called and returns with the board lock
+ * held, except that a lock that could not be taken again after a VMRUN clears
+ * `*held` and returns that reason. Every other return is a terminal. */
+static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu *v, int *held)
 {
     UINT8 *vmcb=v->vmcb;
     UINT64 *frame=v->frame;
@@ -740,7 +775,9 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
         STOCK_XPROF_ENTER(&v->xprof,&board->clock.floor); /* stock_exit_profile.h: closes the previous exit's interval */
+        stock_board_lock_release(&board->lock);
         StockEntryResult entered=stock_switch_enter(vmcb,board->arena,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
+        { const char *lock_stop=stock_board_take(board,v); if (lock_stop) { *held=0; return lock_stop; } }
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */

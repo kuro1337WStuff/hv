@@ -208,11 +208,20 @@ static int harness_arena_cold(UINT8 *vmcb, StockArena *arena)
     return stock_cpu_controls(vmcb,arena,HarnessVector5) ? 0 : 3;
 }
 
-/** Run `count` scripted exits on vCPU `v`; returns the loop's stop reason. */
+/** The board's lock and stop record as the last run left them. */
+static StockBoardLock harness_lock_after;
+static StockBoardStop harness_stop_after;
+
+/** Run `count` scripted exits on vCPU `v`; returns the loop's stop reason.
+ * The firmware runs a board once; a test runs one several times, so the
+ * board's lock and stop record are cold again afterwards. */
 static const char *harness_run(StockBoard *board, StockCpu *cpu, StockVcpu *v, const HarnessExit *script, unsigned count)
 {
     harness_script=script; harness_exits=count; harness_entries=0;
     const char *stop=stock_vcpu_ready(board,v);
-    return stop ? stop : stock_run_vcpu(board,cpu,v);
+    if (!stop) stop=stock_run_vcpu(board,cpu,v);
+    harness_lock_after=board->lock; harness_stop_after=board->stop;
+    memset(&board->lock,0,sizeof board->lock); memset(&board->stop,0,sizeof board->stop);
+    return stop;
 }
 #endif

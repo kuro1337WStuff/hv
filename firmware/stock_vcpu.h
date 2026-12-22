@@ -28,6 +28,8 @@
 #include "stock_last_call.h"
 #include "hv_config.h"
 #include "stock_clock.h"
+#include "stock_board_lock.h"
+#include "stock_board_stop.h"
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
 #endif
@@ -183,7 +185,9 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, StockArena *arena)
  *
  * Ownership: the board. Today the board has one vCPU and the processor
  * that runs it is the only reader and writer. Given its cold state once by
- * stock_board_cold() (stock_uefi.h) before the first entry.
+ * stock_board_cold() (stock_uefi.h) before the first entry. Everything but
+ * `lock` and `stop` is read and written by the holder of `lock` once the run
+ * loop has started.
  *
  * The vCPU count is `ports.vcpus` (stock_pei_ports.h), cold 1; the board
  * keeps no second copy.
@@ -193,6 +197,10 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, StockArena *arena)
 typedef struct {
     /** The board's control arena (StockArena, w01_memory.h). */
     StockArena *arena;
+    /** The board lock (stock_board_lock.h) and the board's one stop
+     * (stock_board_stop.h). Cold: free, running. */
+    StockBoardLock lock;
+    StockBoardStop stop;
     /** The devices: PCI configuration, fw_cfg cursor, ramfb latch, PIC,
      * I/O APIC, HPET, UART, PM1, AHCI (stock_pei_ports.h). The local APIC
      * is not a board device: it is StockVcpu.apic. */

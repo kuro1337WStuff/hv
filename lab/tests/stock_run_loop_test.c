@@ -1,5 +1,6 @@
 /* Host check of the rules of the stock board's run loop that involve what is
- * shared between processors: the board clock.
+ * shared between processors: the board clock, the board lock and the board's
+ * one stop.
  *
  * The firmware's own stock_board_cold() and stock_run_vcpu() run through the
  * scripted processor of stock_vcpu_harness.h. No guest instruction runs: what
@@ -75,9 +76,53 @@ static int board_clock(void)
     return 0;
 }
 
+static unsigned lock_faults, lock_entries, lock_exits;
+/* The lock is free while the guest runs ... */
+static void free_at_entry(unsigned n) { (void)n; ++lock_entries; if (board.lock.next!=board.lock.serving) ++lock_faults; }
+/* ... and held, under the vCPU's own number, in the host side of an exit. */
+static void held_after_exit(void)
+{
+    ++lock_exits;
+    if (board.lock.next!=board.lock.serving+1 ||
+        stock_board_lock_holder(&board.lock,(uint32_t)board.lock.serving)!=vcpu.index) ++lock_faults;
+}
+
+/* The board lock around the guest, and the one stop of the board. */
+static int lock_and_stop(void)
+{
+    static const HarnessExit script[3]={{0x72,0,0,2,cpuid0},{0x6e,0,0,2,0},{0x72,0,0,2,cpuid0}};
+    CHECK(fresh());
+    vcpu.index=3; board.ports.vcpus=4; /* vCPU 3 of 4: CPUID refuses a number outside the count */
+    harness_on_entry=free_at_entry; harness_on_ramfb=held_after_exit;
+    lock_faults=lock_entries=lock_exits=0;
+    const UINT64 reads=harness_clock;
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,3);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB"));
+    CHECK(lock_entries==4 && lock_exits==4 && !lock_faults);
+    /* A free lock costs no reading of the reference counter: one per exit. */
+    CHECK(harness_clock==reads+4*7);
+    /* The loop left the lock free and recorded its stop. */
+    CHECK(harness_lock_after.next==harness_lock_after.serving);
+    CHECK(harness_stop_after.raised && harness_stop_after.reason==stop && harness_stop_after.vcpu==3);
+
+    /* A stop is taken once. */
+    static StockBoardStop record;
+    CHECK(!stock_board_stop_raised(&record));
+    CHECK(stock_board_stop_claim(&record,"FIRST",1) && stock_board_stop_raised(&record));
+    CHECK(!stock_board_stop_claim(&record,"SECOND",2) && !strcmp(record.reason,"FIRST") && record.vcpu==1);
+
+    /* On a stopped board no guest is entered and the recorded reason stands. */
+    CHECK(fresh());
+    CHECK(stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",5));
+    stop=harness_run(&board,&cpu,&vcpu,script,3);
+    CHECK(stop && !strcmp(stop,"OTHER PROCESSOR") && !harness_entries && harness_stop_after.vcpu==5);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!board_clock());
-    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll)");
+    CHECK(!lock_and_stop());
+    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it)");
     return 0;
 }
