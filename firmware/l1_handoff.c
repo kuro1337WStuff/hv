@@ -325,7 +325,7 @@ static void stock_uart_hex(UINT64 v)
  *   HV:CFG:V=<line layout, 1>:DEBUG=<HV_BUILD_DEBUG>:MASK=<components
  *   compiled in, HvCfg* bits>:DEF=<the mask DEBUG alone selects>:OPT=<1 /O1,
  *   2 /O2, 0 not stated>:FIX=<0 board at the reset vector; 1-3 fixture guest
- *   mode; 10h clock fault (HV_CFG_FIXTURE)>:SMP=<HV_STOCK_SMP>
+ *   mode; 10h clock fault; 20h disk fault (HV_CFG_FIXTURE)>:SMP=<HV_STOCK_SMP>
  * Bench has MASK=80h, DEF=0: it adds profiling to release. The image
  * name states the same switches (firmware\build.cmd). Nothing reads this
  * line back; it is never gated. */
@@ -340,6 +340,10 @@ static void stock_config_line(void)
     stock_uart(":SMP="); stock_uart_hex(HV_STOCK_SMP);
     stock_uart("\r\n");
 }
+/** Clock of the disk backend (outer_nvme.h: onvme_clock): the Hv#1 partition
+ * reference counter, 100 ns ticks. Bound only after
+ * stock_ref_clock_available(), which admits the MSR. */
+static UINT64 stock_disk_clock(void) { return __readmsr(0x40000020); }
 #endif
 
 __declspec(noreturn) static void fail(const char *reason)
@@ -467,6 +471,10 @@ __declspec(noreturn) void L1OwnedMain(void)
         stock_uart("HV:NVME:CAP="); stock_uart_hex(onvme_r64(0));
         stock_uart(":VS="); stock_uart_hex(onvme_r32(8)); stock_uart(":CSTS="); stock_uart_hex(onvme_r32(0x1c)); stock_uart("\r\n");
         );
+        /* Before the first I/O command, the probe reads below included. With
+         * no reference clock the backend submits nothing, and
+         * run_standalone_l2 refuses the machine (NO REFERENCE CLOCK). */
+        if (stock_ref_clock_available()) onvme_clock=stock_disk_clock;
         BOOLEAN ok=onvme_init();
         (void)ok;
         /* With HV_DBG_DISK: the first sector and two probe reads, for the line only. */
