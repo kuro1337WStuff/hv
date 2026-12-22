@@ -16,7 +16,12 @@
  * SYSENTER_ESP and SYSENTER_EIP are stored as written: no statement about
  * canonical values for them was found in the APM. MTRR, VM_CR and
  * C001_0000h-C001_003Fh are stored unchecked too; they are Slot rows,
- * software storage that no hardware register is loaded from. */
+ * software storage that no hardware register is loaded from.
+ *
+ * Two limits. The HV:MSR:DENIED line of a refused value shows RCX and RAX,
+ * not RDX, the half that makes an address non-canonical; its marker, and so
+ * its log throttle, is the one of the Gp rows. Nothing forces a new address
+ * row to name a check: it can still be given plain Store. */
 #ifndef HV_STOCK_EXIT_MSR_H
 #define HV_STOCK_EXIT_MSR_H
 #include <stdint.h>
