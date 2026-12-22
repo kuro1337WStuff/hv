@@ -286,9 +286,10 @@ extern const EventFixtureGate EfStiGates[], EfStiGatesEnd[];
  *
  * Call once, after w01_reset_state, stock_cpu_controls and the cold flash
  * and NPT audit, before the first VMRUN; BSP stopped. `vmcb` is the
- * host-virtual base of the control arena. The image goes into the board's
- * private DRAM at guest-physical EF_G_BASE through the DRAM descriptor
- * (q35_low_ram_span), never through a guest pointer.
+ * host-virtual VMCB of the vCPU that enters first; `arena` is the control
+ * arena, whose page Code receives that vCPU's entry registers. The image goes
+ * into the board's private DRAM at guest-physical EF_G_BASE through the DRAM
+ * descriptor (q35_low_ram_span), never through a guest pointer.
  *
  * Changes only guest state: CR0/CR3/CR4/EFER (SVME kept, as VMRUN
  * requires), flat 64-bit CS and data segments, GDTR, IDTR, TR as a busy
@@ -301,7 +302,7 @@ extern const EventFixtureGate EfStiGates[], EfStiGatesEnd[];
  * like all cold DRAM. Logs one `HV:EVT:FIXTURE` line with HV_DBG_EVENT.
  * @return NULL, or the stop reason "EVENT FIXTURE LAYOUT" with the VMCB
  *         unchanged when the DRAM span or the blob is refused. */
-static const char *event_fixture_cold(UINT8 *vmcb, const UINT8 *blob, UINTN blob_bytes,
+static const char *event_fixture_cold(UINT8 *vmcb, StockArena *arena, const UINT8 *blob, UINTN blob_bytes,
                                       const EventFixtureGate *gates, UINTN gate_count, unsigned mode)
 {
     UINT64 pa;
@@ -324,7 +325,7 @@ static const char *event_fixture_cold(UINT8 *vmcb, const UINT8 *blob, UINTN blob
     FIELD(UINT16,0x492)=0x8b; /* TR (Table B-2, 490h): present, type Bh = busy 64-bit TSS */
     FIELD(UINT32,0x494)=cpu.tr_limit; FIELD(UINT64,0x498)=cpu.tr_base;
     FIELD(UINT64,Rip)=cpu.rip; FIELD(UINT64,Rsp)=cpu.rsp; FIELD(UINT64,Flags)=cpu.rflags;
-    UINT64 *frame=w01_table(vmcb,Code);
+    UINT64 *frame=w01_table(arena,Code);
     *stock_cpu_gpr(vmcb,frame,3)=cpu.rbx; *stock_cpu_gpr(vmcb,frame,1)=cpu.rcx;
     *stock_cpu_gpr(vmcb,frame,6)=cpu.rsi; *stock_cpu_gpr(vmcb,frame,7)=cpu.rdi;
     HV_LOG_EVENT(

@@ -26,7 +26,7 @@ static const char *w01_read_fd(EFI_FILE_PROTOCOL *root, CHAR16 *name, UINT8 *des
     if (fd->Close(fd)!=EFI_SUCCESS && !e) e="FLASH CLOSE";
     return e;
 }
-static const char *w01_read_media(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, UINT8 *vmcb)
+static const char *w01_read_media(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, StockArena *arena)
 {
     EFI_GUID image_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID, fs_guid=EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
     EFI_LOADED_IMAGE_PROTOCOL *loaded;
@@ -37,7 +37,7 @@ static const char *w01_read_media(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, UINT8 
         !loaded->DeviceHandle) return "MEDIA IMAGE";
     if (bs->HandleProtocol(loaded->DeviceHandle,&fs_guid,(void **)&fs)!=EFI_SUCCESS || !fs ||
         fs->OpenVolume(fs,&root)!=EFI_SUCCESS) return "MEDIA VOLUME";
-    UINT8 *flash=w01_page(vmcb,W01Flash);
+    UINT8 *flash=w01_page(arena,W01Flash);
     const char *e=w01_read_fd(root,L"\\W01CODE.FD",flash+W01VarsBytes,W01CodeBytes);
     if (!e) e=w01_read_fd(root,L"\\W01VARS.FD",flash,W01VarsBytes);
     if (root->Close(root)!=EFI_SUCCESS && !e) e="VOLUME CLOSE";

@@ -8,9 +8,9 @@
 #include "stock_data_walk.h"
 #include "stock_gpr.h"
 
-static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, UINT64 frame[14], UINT32 svm_features)
+static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, StockArena *arena, UINT64 frame[14], UINT32 svm_features)
 {
-    if (!vmcb || !frame || !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
+    if (!vmcb || !arena || !frame || !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info1), gpa=FIELD(UINT64,Info2);
     if ((fault&~6ull)!=((1ull<<32)|1) || !(fault&2)) return FALSE; /* write data NPF only */
@@ -59,7 +59,7 @@ static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, UINT64 frame[14], UINT32 svm_
     else va=*stock_cpu_gpr(vmcb,frame,rm+((rex&1u)<<3));
     if (va&(bytes-1)) return FALSE;
     StockDataWalk walk;
-    if (!stock_data_walk(vmcb,va,TRUE,&walk) || walk.gpa!=gpa) return FALSE;
+    if (!stock_data_walk(vmcb,arena,va,TRUE,&walk) || walk.gpa!=gpa) return FALSE;
     stock_data_commit(&walk,TRUE);
     FIELD(UINT64,Rip)=next;
     return TRUE;

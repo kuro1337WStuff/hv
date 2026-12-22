@@ -98,25 +98,26 @@ static const char *stock_disk_report(void)
  * the current guest RIP separately before consulting the pinned page set. */
 static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board, UINT64 *frame)
 {
-    { BOOLEAN done; const char *stop=stock_npf_gate(vmcb,&v->npf_retry,&done); if (done) return stop; } /* stock_npt_ownership.h */
-    if (stock_mmio_mov_exit(vmcb,&board->ports,&v->apic,frame,board->features,&v->mmio)) {
+    StockArena *const arena=board->arena;
+    { BOOLEAN done; const char *stop=stock_npf_gate(vmcb,arena,&v->npf_retry,&done); if (done) return stop; } /* stock_npt_ownership.h */
+    if (stock_mmio_mov_exit(vmcb,arena,&board->ports,&v->apic,frame,board->features,&v->mmio)) {
 #ifdef HV_OUTER_NVME
         return stock_disk_report(); /* guest disk commands run inside this exit */
 #else
         return NULL;
 #endif
     }
-    if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
+    if (stock_shadow_write_stop(vmcb,arena)) return "SEALED SHADOW WRITE";
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
-    if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,&v->lazy)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,&v->lazy)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_flash_noop_write(vmcb,frame,board->features)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_pe_store_exit(vmcb,frame)) return NULL;
+    if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
+    if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
+    if (info==((1ull<<32)|0x3) && stock_flash_noop_write(vmcb,arena,frame,board->features)) return NULL;
+    if (info==((1ull<<32)|0x3) && stock_pe_store_exit(vmcb,arena,frame)) return NULL;
     if (fault>=Q35_PC_HOLE_START && fault<Q35_PC_HOLE_END) {
         /* Late OS runtime may probe the legacy VGA/ROM hole. Back the page
          * with its private RAM frame (zero-filled by the board owner). */
         UINT64 page=fault&~0xfffull;
-        UINT64 *hpt=w01_table(vmcb,W01PtRam);
+        UINT64 *hpt=w01_table(arena,W01PtRam);
         if (hpt && !(hpt[(page>>12)&511]&1)) {
             hpt[(page>>12)&511]=(stock_ram.backing_pa+page)|W01_NX|7ull;
             FIELD(UINT8,TlbControl)=1;
@@ -124,31 +125,31 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
         }
     }
     if (fault>=W01PeiFvGpa && fault<W01PeiFvGpa+W01PeiFvBytes && FIELD(UINT64,Rip)<0x100000000ull) {
-        const char *stop=stock_peifv_fault(vmcb,stock_pei_exec_pins,sizeof(stock_pei_exec_pins)/sizeof(stock_pei_exec_pins[0]));
+        const char *stop=stock_peifv_fault(vmcb,arena,stock_pei_exec_pins,sizeof(stock_pei_exec_pins)/sizeof(stock_pei_exec_pins[0]));
         if (!stop && !board->pei_fault) {
             board->pei_fault=fault;
             stock_observe("FV FAULT GPA",fault); stock_observe("FV FETCH RIP",FIELD(UINT64,Rip));
         }
         return stop;
     }
-    if (info==((1ull<<32)|0x11) && stock_seal_shadow(vmcb)) {
-        const UINT64 *seal=w01_table(vmcb,StockShadowInfo);
+    if (info==((1ull<<32)|0x11) && stock_seal_shadow(vmcb,arena)) {
+        const UINT64 *seal=w01_table(arena,StockShadowInfo);
         stock_observe("SHADOW BASE ",seal[0]); stock_observe("HOB GPA ",seal[1]); stock_observe("HOB BYTES ",seal[2]);
         stock_observe("MEM TOP ",seal[3]); stock_observe("FREE TOP ",seal[4]);
         return NULL;
     }
     if (info==((1ull<<32)|0x11)) {
         BOOLEAN restored_fault=FALSE;
-        if (!stock_dxe_restore_deferred(vmcb,fault,&restored_fault)) return "DEFERRED RESTORE FAIL";
+        if (!stock_dxe_restore_deferred(vmcb,arena,fault,&restored_fault)) return "DEFERRED RESTORE FAIL";
         if (restored_fault) return NULL;
     }
     if (info==((1ull<<32)|0x11)) {
         UINT64 ep=fault&~0xfffull;
         int handler=0;
-        if (stock_activate_pei(vmcb)) handler=1;
-        else if (stock_dxe_window_ok(ep&~0x1fffffull) && stock_activate_dxe(vmcb)) handler=2;
+        if (stock_activate_pei(vmcb,arena)) handler=1;
+        else if (stock_dxe_window_ok(ep&~0x1fffffull) && stock_activate_dxe(vmcb,arena)) handler=2;
         else {
-            BOOLEAN ex=stock_lazy_exec_page(vmcb,&v->lazy);
+            BOOLEAN ex=stock_lazy_exec_page(vmcb,arena,&v->lazy);
             if (ex) handler=3;
             else HV_LOG_NPT( if ((fault & ~0x1fffffull)==0x3a00000ull) {
                 stock_uart("HV:LAZYFAIL:GPA="); stock_uart_hex(fault); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new); stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde); stock_uart(":ST="); stock_uart_hex(v->lazy.stage); stock_uart("\r\n");
@@ -214,8 +215,9 @@ typedef struct {
 /** Log one named observation for the exit in the VMCB:
  * `HV:<marker>:EX=..:RIP=..:INFO1=..:RCX=..:RAX=..[shutdown dump]:K=<Table C-1 name>`.
  * Reads guest registers and, for SHUTDOWN only, guest IDT/code/stack bytes
- * through the bounded data walk. No guest state changes. */
-static void stock_exit_mark(const char *marker, UINT8 *vmcb, UINT64 *frame)
+ * through the bounded data walk over the nested table of the control arena
+ * `arena`. No guest state changes. */
+static void stock_exit_mark(const char *marker, UINT8 *vmcb, StockArena *arena, UINT64 *frame)
 {
     UINT64 reason=FIELD(UINT64,ExitCode);
     const StockExitRow *row=stock_exit_find(reason);
@@ -227,14 +229,14 @@ static void stock_exit_mark(const char *marker, UINT8 *vmcb, UINT64 *frame)
         stock_uart(":CR0="); stock_uart_hex(FIELD(UINT64,Cr0)); stock_uart(":CR4="); stock_uart_hex(FIELD(UINT64,Cr4));
         StockDataWalk w; UINT64 pa0=0;
         stock_uart(":CR2="); stock_uart_hex(FIELD(UINT64,0x640));
-        if (stock_data_walk(vmcb,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,16,&pa0))
+        if (stock_data_walk(vmcb,arena,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,16,&pa0))
             stock_uart(":CODE="), stock_uart_hex(*(volatile UINT64 *)(UINTN)pa0), stock_uart("_"), stock_uart_hex(*(volatile UINT64 *)(UINTN)(pa0+8));
         {
             UINT64 idtb=FIELD(UINT64,0x488);
             static const UINT64 dbgvecs[3]={3,13,14};
             for (unsigned di=0; di<3; ++di) {
                 UINT64 g=idtb+dbgvecs[di]*16;
-                if (!stock_data_walk(vmcb,g,FALSE,&w) || !q35_low_ram_span(&stock_ram,w.gpa,16,&pa0)) continue;
+                if (!stock_data_walk(vmcb,arena,g,FALSE,&w) || !q35_low_ram_span(&stock_ram,w.gpa,16,&pa0)) continue;
                 const UINT8 *d=(const UINT8 *)(UINTN)pa0;
                 UINT64 lo=*(const UINT64 *)d, hi=*(const UINT64 *)(d+8);
                 UINT32 o=(UINT32)(lo&0xffffu)|((UINT32)((lo>>48)&0xffffu)<<16);
@@ -244,7 +246,7 @@ static void stock_exit_mark(const char *marker, UINT8 *vmcb, UINT64 *frame)
             }
         }
         UINT64 rsp=*stock_cpu_gpr(vmcb,frame,4);
-        if (stock_data_walk(vmcb,rsp,FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,8,&pa0))
+        if (stock_data_walk(vmcb,arena,rsp,FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,8,&pa0))
             stock_uart(":STK="), stock_uart_hex(*(volatile UINT64 *)(UINTN)pa0);
     }
     stock_uart(":K="); stock_uart(row ? row->name : "UNLISTED");
@@ -276,7 +278,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
 #if HV_DBG_COUNTERS
     ++c->vcpu->run.io;
 #endif
-    if (stock_port_exit(vmcb,board,frame,&c->vcpu->port)) return stock_exit_resume();
+    if (stock_port_exit(vmcb,c->board->arena,board,frame,&c->vcpu->port)) return stock_exit_resume();
     stock_uart("HV:IOFAIL="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rax)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2));
     stock_uart(":RCX="); stock_uart_hex(frame[1]); stock_uart(":RDX="); stock_uart_hex(frame[2]);
@@ -292,9 +294,9 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
         UINT64 ti=stock_dxe_window_find(w);
         stock_uart(":G="); stock_uart_hex(g); stock_uart(":T="); stock_uart_hex(ti);
         stock_uart(":EX="); stock_uart_hex(stock_dxe_is_exec_any(g)?1u:0u);
-        if (ti) stock_uart(":LEAF="), stock_uart_hex(w01_table(vmcb,ti)[(g>>12)&511]);
-        stock_uart(":RWA="); stock_uart_hex(stock_ram_write_at(vmcb,g)?1u:0u);
-        stock_uart(":DXW="); stock_uart_hex(stock_dxe_ram_write_at(vmcb,g)?1u:0u);
+        if (ti) stock_uart(":LEAF="), stock_uart_hex(w01_table(c->board->arena,ti)[(g>>12)&511]);
+        stock_uart(":RWA="); stock_uart_hex(stock_ram_write_at(vmcb,c->board->arena,g)?1u:0u);
+        stock_uart(":DXW="); stock_uart_hex(stock_dxe_ram_write_at(vmcb,c->board->arena,g)?1u:0u);
     }
     stock_uart(":WHY="); stock_uart(c->vcpu->port.refusal ? c->vcpu->port.refusal : "?");
     stock_uart("\r\n");
@@ -379,9 +381,9 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
     unsigned vec=(unsigned)(FIELD(UINT64,ExitCode)-0x40);
     if (gexc_log<8) {
         unsigned op=0; UINT64 pa=0; StockDataWalk w;
-        if (stock_data_walk(vmcb,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,1,&pa)) op=*(volatile UINT8 *)(UINTN)pa;
+        if (stock_data_walk(vmcb,c->board->arena,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,1,&pa)) op=*(volatile UINT8 *)(UINTN)pa;
         UINT64 rsp=FIELD(UINT64,Rsp), ret=0, pa2=0; StockDataWalk wr;
-        if (stock_data_walk(vmcb,rsp,FALSE,&wr) && q35_low_ram_span(&stock_ram,wr.gpa,8,&pa2)) ret=*(volatile UINT64 *)(UINTN)pa2;
+        if (stock_data_walk(vmcb,c->board->arena,rsp,FALSE,&wr) && q35_low_ram_span(&stock_ram,wr.gpa,8,&pa2)) ret=*(volatile UINT64 *)(UINTN)pa2;
         stock_uart("HV:EXC="); stock_uart_hex(vec); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":I1="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2)); stock_uart(":OP="); stock_uart_hex(op); if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); }
         stock_uart(":RSP="); stock_uart_hex(rsp); stock_uart(":RET="); stock_uart_hex(ret);
         stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":GPA="); stock_uart_hex(w.gpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":DR6="); stock_uart_hex(FIELD(UINT64,Dr6)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); stock_uart(":TPR="); stock_uart_hex(c->vcpu->apic.tpr);
@@ -685,9 +687,10 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * wait other than the halted-vCPU poll and the disk commands of a guest PxCI
  * write (outer_nvme.h: onvme_io_rw, bounded by the reference counter; a
  * counter that stands still is not detected).
- * @param board the board the vCPU belongs to: devices, admitted constants,
- *              clock. stock_board_cold() has given it its cold state and
- *              started its clock; nothing of the board is constructed here.
+ * @param board the board the vCPU belongs to: control arena, devices,
+ *              admitted constants, clock. stock_board_cold() has given it
+ *              its cold state and started its clock; nothing of the board
+ *              is constructed here.
  * @param cpu   the calling processor's host pages and XSAVE facts.
  * @param v     the vCPU to run, cold from stock_vcpu_cold_first(); its
  *              intercept vectors and event state get their cold values
@@ -718,12 +721,12 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&v->events,vmcb,&v->apic); if (event_stop) return event_stop; }
-        if (!stock_cpu_controls_ready(vmcb,board->vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
         STOCK_XPROF_ENTER(&v->xprof,board); /* stock_exit_profile.h: closes the previous exit's interval */
-        StockEntryResult entered=stock_switch_enter(vmcb,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
+        StockEntryResult entered=stock_switch_enter(vmcb,board->arena,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
@@ -739,7 +742,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
          * exception. An interrupted INT1 is settled here too, while RIP is
          * still the saved one (stock_event_int1.h). */
         { const char *event_stop=stock_event_exited(&v->events,vmcb,&v->apic);
-          stock_event_int1_exit(&v->events,vmcb);
+          stock_event_int1_exit(&v->events,vmcb,board->arena);
           HV_LOG_EVENT( stock_event_trace_exit(&v->events,vmcb,FIELD(UINT64,ExitCode)); );
           if (event_stop) return event_stop; }
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
@@ -765,7 +768,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         }
         );
         UINT32 pc;
-        if (!board->sec_ip && reason==0x7b && w01_pc(vmcb,&pc) && pc>=STOCK_SEC_XIP_START && pc<STOCK_SEC_XIP_END) {
+        if (!board->sec_ip && reason==0x7b && w01_pc(vmcb,board->arena,&pc) && pc>=STOCK_SEC_XIP_START && pc<STOCK_SEC_XIP_END) {
             board->sec_ip=pc;
             stock_observe("SEC IO PC ",pc); stock_observe("SEC IO INFO ",FIELD(UINT64,Info1));
         }
@@ -780,10 +783,10 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
          * observations (an injected #GP or #UD, a zero CPUID answer) are component output
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
-            stock_exit_mark(result.marker,vmcb,frame);
+            stock_exit_mark(result.marker,vmcb,board->arena,frame);
         const char *stop=stock_exit_complete(vmcb,board->features,result,&v->events,&v->apic,&v->inject_vec);
         if (stop) {
-            if (result.outcome!=StockOutcomeTerminal) stock_exit_mark("UNH:COMPLETE",vmcb,frame);
+            if (result.outcome!=StockOutcomeTerminal) stock_exit_mark("UNH:COMPLETE",vmcb,board->arena,frame);
             return stop;
         }
 #if HV_DBG_COUNTERS
@@ -802,6 +805,8 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
  * entry.
  * @param board    record to fill; every byte is written, zero first, so
  *                 the cold state does not depend on what the storage held.
+ * @param arena    base of the control arena (StockBoard.arena); stored, not
+ *                 read or written here.
  * @param features CPUID Fn8000_000A_EDX of the first processor.
  * @param vector5  intercept vector 5 as admitted (stock_cpu_host_ready).
  * The devices get the cold values of STOCK_PEI_COLD over the board's DRAM
@@ -814,10 +819,11 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
  * @return NULL when the board may run. "DISK TIMEOUT" when a disk read made
  *         before the board existed was lost (stock_disk_report): enter no
  *         guest; the clock is not started then. */
-static const char *stock_board_cold(StockBoard *board, UINT32 features, UINT32 vector5)
+static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32 features, UINT32 vector5)
 {
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     __stosb((UINT8 *)board,0,sizeof(*board));
+    board->arena=arena;
     board->features=features;
     board->vector5=vector5;
     __movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));
@@ -865,7 +871,7 @@ static StockVcpu stock_vcpu0;
  * software-owned registers, GDTR, HSAVE and EFER before reporting a stop. */
 static const char *run_standalone_l2(void *reservation)
 {
-    UINT8 *vmcb=reservation;
+    StockArena *arena=reservation; /* base of the control arena */
     UINT64 efer;
     const char *reason=w01_host_ready(&efer);
     if (reason) return reason;
@@ -891,13 +897,13 @@ static const char *run_standalone_l2(void *reservation)
     }
     UINT64 xcr0=_xgetbv(0);
     StockCpu *cpu=&stock_bsp;
-    stock_cpu_bind_first(cpu,vmcb,xs,xcr0);
+    stock_cpu_bind_first(cpu,arena,xs,xcr0);
     StockVcpu *v=&stock_vcpu0;
-    stock_vcpu_cold_first(v,vmcb);
+    stock_vcpu_cold_first(v,arena);
     StockBoard *board=&stock_board;
-    w01_reset_state(vmcb);
-    if (!stock_cpu_controls(vmcb,vector5)) return "MSR CONTRACT";
-    if (!stock_flash_xip_cold(vmcb)) return "COLD FLASH OR NPT";
+    w01_reset_state(arena);
+    if (!stock_cpu_controls(v->vmcb,arena,vector5)) return "MSR CONTRACT";
+    if (!stock_flash_xip_cold(v->vmcb,arena)) return "COLD FLASH OR NPT";
     stock_xstate_cold(cpu->banks);
     v->frame[2]=STOCK_CPU_SIGNATURE;
 #ifdef HV_EVENT_FIXTURE
@@ -905,9 +911,9 @@ static const char *run_standalone_l2(void *reservation)
      * starts in a fixture guest instead of at the reset vector. Mode 3
      * (EF_MODE_STI) has a blob of its own in event_guest.asm. */
 #if HV_EVENT_FIXTURE==3
-    reason=event_fixture_cold(vmcb,EfStiStart,(UINTN)(EfStiEnd-EfStiStart),EfStiGates,(UINTN)(EfStiGatesEnd-EfStiGates),EF_MODE_STI);
+    reason=event_fixture_cold(v->vmcb,arena,EfStiStart,(UINTN)(EfStiEnd-EfStiStart),EfStiGates,(UINTN)(EfStiGatesEnd-EfStiGates),EF_MODE_STI);
 #else
-    reason=event_fixture_cold(vmcb,EfStart,(UINTN)(EfEnd-EfStart),EfGates,(UINTN)(EfGatesEnd-EfGates),HV_EVENT_FIXTURE);
+    reason=event_fixture_cold(v->vmcb,arena,EfStart,(UINTN)(EfEnd-EfStart),EfGates,(UINTN)(EfGatesEnd-EfGates),HV_EVENT_FIXTURE);
 #endif
     if (reason) return reason;
 #endif
@@ -918,8 +924,8 @@ static const char *run_standalone_l2(void *reservation)
     UINT64 hsave=__readmsr(MSR_HSAVE);
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
     __writemsr(MSR_HSAVE,(UINTN)cpu->hsave);
-    reason=stock_smp_start(vmcb); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
-    if (!reason) reason=stock_board_cold(board,features,vector5);
+    reason=stock_smp_start(v->vmcb,arena); /* HOOK: failed BSP HSAVE restoration permits cleanup only. */
+    if (!reason) reason=stock_board_cold(board,arena,features,vector5);
     if (!reason) reason=stock_run_vcpu(board,cpu,v);
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);

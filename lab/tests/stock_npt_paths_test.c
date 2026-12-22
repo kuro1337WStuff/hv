@@ -9,6 +9,9 @@
  * returns; no leaf ever names a control-arena frame, also after lazy
  * edits; the fault gate (spurious, unexplained, foreign frame, denied,
  * dispatch); whole-span guest copies and the 1 GiB guest leaf.
+ * The VMCB is not a page of the control arena: every owner must reach the
+ * tables through the arena base alone, and the arena's first page, poisoned,
+ * must stay as it was.
  * Not driven here: stock_activate_pei (needs the VMware CPUID signature and
  * a PEI HOB list) and the paths of files other owners hold.
  *
@@ -93,8 +96,16 @@ static void stock_uart_hex(UINT64 v) /* upper-case hex, no leading zeros (the te
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 
 static _Alignas(4096) UINT64 arena[StandaloneGuestPages][512];
-static UINT8 *const vmcb=(UINT8 *)arena;
+static StockArena *const ctl=(StockArena *)arena; /* the control arena */
+static _Alignas(4096) UINT8 vcpu_vmcb[4096];
+static UINT8 *const vmcb=vcpu_vmcb;     /* the VMCB of the vCPU: no arena page */
 static UINT8 *dram; /* host address of guest-physical 0 */
+enum { Poison=0xe7 };                   /* fills arena page Vmcb, which no call here owns */
+static int poison_kept(void)
+{
+    for (unsigned i=0;i<4096;++i) if (w01_page(ctl,Vmcb)[i]!=Poison) return 0;
+    return 1;
+}
 
 /* Commit and return the host bytes behind a guest-physical range. */
 static UINT8 *ram(UINT64 gpa, UINT64 bytes)
@@ -104,8 +115,8 @@ static UINT8 *ram(UINT64 gpa, UINT64 bytes)
 }
 static StockNptLookup look(UINT64 gpa)
 {
-    const StockNptPool pool={(UINT64 *)vmcb,(UINTN)vmcb,W01Flash,W01Flash};
-    return stock_npt_lookup(&pool,(UINTN)w01_page(vmcb,Pml4),gpa,48);
+    const StockNptPool pool={w01_table(ctl,0),(UINTN)ctl,W01Flash,W01Flash};
+    return stock_npt_lookup(&pool,(UINTN)w01_page(ctl,Pml4),gpa,48);
 }
 static UINT8 tlb(void) { return FIELD(UINT8,TlbControl); }
 static UINT64 table_hash(void)
@@ -120,12 +131,12 @@ static UINT64 table_hash(void)
  * is visible to the guest. */
 static int reachable(const UINT64 *table, unsigned shift)
 {
-    const UINT64 ctl=(UINTN)vmcb, flash=(UINTN)w01_page(vmcb,W01Flash);
+    const UINT64 base=(UINTN)ctl, flash=(UINTN)w01_page(ctl,W01Flash);
     for (unsigned i=0;i<512;++i) {
         const UINT64 entry=table[i], frame=entry&0x000ffffffffff000ull;
         if (!(entry&1)) continue;
         if (shift>12 && !(entry&0x80)) {
-            if (frame<ctl+Pml4*4096ull || frame>=flash ||
+            if (frame<base+Pml4*4096ull || frame>=flash ||
                 reachable((const UINT64 *)(UINTN)frame,shift-9)) return 1;
             continue;
         }
@@ -135,7 +146,7 @@ static int reachable(const UINT64 *table, unsigned shift)
     }
     return 0;
 }
-static int no_private_leaf(void) { return reachable(w01_table(vmcb,Pml4),39); }
+static int no_private_leaf(void) { return reachable(w01_table(ctl,Pml4),39); }
 
 /* Rights of the 512 pages of one 2 MiB block, to detect a narrowing edit
  * independently of the code under test. */
@@ -162,12 +173,14 @@ static BOOLEAN narrowed(UINT64 block)
 static int cold(void)
 {
     memset(arena,0,sizeof arena); serial[0]=0;
+    memset(w01_page(ctl,Vmcb),Poison,W01Page);
+    memset(vcpu_vmcb,0,sizeof vcpu_vmcb);
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;
     CHECK(q35_low_ram_bind(&stock_ram,(UINTN)dram,Q35_LOW_DRAM_BYTES));
-    w01_memory(vmcb);
+    w01_memory(ctl);
     FIELD(UINT64,NpEnable)=1;
-    FIELD(UINT64,NestedCr3)=(UINTN)w01_page(vmcb,Pml4);
+    FIELD(UINT64,NestedCr3)=(UINTN)w01_page(ctl,Pml4);
     return 0;
 }
 /* A fresh #VMEXIT(NPF) of a 64-bit CPL 0 guest; the run loop has cleared
@@ -215,12 +228,12 @@ static int copy_span_controls(void)
     for (unsigned i=0;i<sizeof denied/sizeof denied[0];++i) {
         pt[511]=denied[i];
         memcpy(saved,tables,sizeof saved);
-        CHECK(!stock_guest_copy(vmcb,va,src,32,TRUE));
+        CHECK(!stock_guest_copy(vmcb,ctl,va,src,32,TRUE));
         CHECK(!memcmp(saved,tables,sizeof saved) && !memcmp(original,rx,sizeof original));
         for (unsigned j=0;j<16;++j) CHECK(dst[j]==0x5a);
     }
     pt[511]=data|7;
-    CHECK(stock_guest_copy(vmcb,va,src,32,TRUE));
+    CHECK(stock_guest_copy(vmcb,ctl,va,src,32,TRUE));
     CHECK(!memcmp(&pt[510],src,16) && !memcmp(dst,src+16,16) && dst[16]==0x5a);
     CHECK(tables[0]==((t+0x1000)|0x27) && pdpt[0]==((t+0x2000)|0x27) &&
           pd[2]==((t+0x3000)|0x27));
@@ -232,19 +245,19 @@ static int copy_span_controls(void)
     memset(dst,0x5a,17*W01Page);
     memset(out,0x33,sizeof out);
     memcpy(saved,tables,sizeof saved);
-    CHECK(!stock_guest_copy(vmcb,0x400001,src,sizeof src,TRUE));
-    CHECK(!stock_guest_copy(vmcb,0x400001,out,sizeof out,FALSE));
+    CHECK(!stock_guest_copy(vmcb,ctl,0x400001,src,sizeof src,TRUE));
+    CHECK(!stock_guest_copy(vmcb,ctl,0x400001,out,sizeof out,FALSE));
     CHECK(!memcmp(saved,tables,sizeof saved));
     for (unsigned i=0;i<sizeof out;++i) CHECK(out[i]==0x33 && dst[i+1]==0x5a);
 
     pt[16]=(data+16*W01Page)|7;
-    CHECK(stock_guest_copy(vmcb,0x400001,src,sizeof src,TRUE));
+    CHECK(stock_guest_copy(vmcb,ctl,0x400001,src,sizeof src,TRUE));
     CHECK(dst[0]==0x5a && !memcmp(dst+1,src,sizeof src) && dst[1+sizeof src]==0x5a);
     for (unsigned i=0;i<17;++i) CHECK(pt[i]==((data+i*W01Page)|0x67));
     memcpy(tables,saved,sizeof saved);
     pt[16]=(data+16*W01Page)|7;
     memcpy(saved,tables,sizeof saved);
-    CHECK(stock_guest_copy(vmcb,0x400001,out,sizeof out,FALSE));
+    CHECK(stock_guest_copy(vmcb,ctl,0x400001,out,sizeof out,FALSE));
     CHECK(!memcmp(src,out,sizeof src) && !memcmp(saved,tables,sizeof saved));
     return 0;
 }
@@ -258,19 +271,19 @@ static int run(BOOLEAN flush_by_asid)
 
     /* Cold map, one memory type: 1023 leaves of 2 MiB, the low 2 MiB in
      * 4 KiB leaves without the legacy hole, flash in 4 KiB leaves. */
-    CHECK(!cold() && stock_npt_view_ready && stock_npt_owned(vmcb,TRUE) && !no_private_leaf());
+    CHECK(!cold() && stock_npt_view_ready && stock_npt_owned(vmcb,ctl,TRUE) && !no_private_leaf());
     CHECK(strstr(serial,"HV:NPT:PLAN:L2M=3FF:L4K=1A0:") && stock_npt_tlb.flush_by_asid==flush_by_asid);
     CHECK(look(0x200000).shift==21 && look(0x200000).frame==back+0x200000);
     CHECK(look(0x7fe00000).shift==21 && look(0x1000).shift==12 && !look(0xa0000).rights.present);
     CHECK(!look(0x80000000ull).rights.present && !look(0xfee00000ull).rights.present);
-    CHECK(look(0xffc00000ull).shift==12 && look(0xffc00000ull).frame==(UINTN)w01_page(vmcb,W01Flash));
+    CHECK(look(0xffc00000ull).shift==12 && look(0xffc00000ull).frame==(UINTN)w01_page(ctl,W01Flash));
     CHECK(look(0xffc00000ull).rights.write && !look(0xffc00000ull).rights.exec);
     CHECK(!look(0xfffcc000ull).rights.write && !look(0xfffcc000ull).rights.exec); /* cold: all NX */
 
     /* One UC megabyte under the block at guest 1 GiB: that block, and only
      * that block, is built from 4 KiB leaves in a pool table. */
     cpu.uc_megabyte=back+0x40100000ull;
-    CHECK(!cold() && stock_npt_owned(vmcb,TRUE) && !no_private_leaf());
+    CHECK(!cold() && stock_npt_owned(vmcb,ctl,TRUE) && !no_private_leaf());
     CHECK(strstr(serial,"HV:NPT:PLAN:L2M=3FE:L4K=3A0:"));
     CHECK(look(0x40000000).shift==12 && look(0x401ff000).shift==12 && look(0x40200000).shift==21);
     CHECK(look(0x3fe00000).shift==21 && look(0x40100000).frame==back+0x40100000ull);
@@ -278,10 +291,10 @@ static int run(BOOLEAN flush_by_asid)
     /* MTRRs not reported: memory types unknown, so no DRAM is mapped and
      * both the cold audit and the fault gate refuse. */
     cpu.mtrr=FALSE; cpu.uc_megabyte=0;
-    CHECK(!cold() && !stock_npt_view_ready && !stock_npt_owned(vmcb,TRUE));
+    CHECK(!cold() && !stock_npt_view_ready && !stock_npt_owned(vmcb,ctl,TRUE));
     CHECK(strstr(serial,"HV:NPT:REFUSED:") && !look(0x200000).rights.present);
     fault(EXEC_FAULT,0x200000,0x200000);
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPT VIEW"));
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPT VIEW"));
     cpu.mtrr=TRUE;
     CHECK(!cold());
 
@@ -289,103 +302,107 @@ static int run(BOOLEAN flush_by_asid)
     /* 1. First execute fault in a 2 MiB block: the leaf is split, one page
      *    becomes read+execute, the others stay writable and NX. */
     snapshot(W,before); fault(EXEC_FAULT,W+0x3000,0xfffff80000003000ull);
-    CHECK(stock_lazy_exec_page(vmcb,&vlazy) && narrowed(W) && tlb()==want);
+    CHECK(stock_lazy_exec_page(vmcb,ctl,&vlazy) && narrowed(W) && tlb()==want);
     CHECK(look(W+0x3000).shift==12 && !look(W+0x3000).rights.write && look(W+0x3000).rights.exec);
     CHECK(look(W+0x4000).rights.write && !look(W+0x4000).rights.exec && !no_private_leaf());
+    /* The image-window store resolver over the same block: the data page is a
+     * target, the executable one is not. */
+    CHECK(stock_dxe_ram_write_at(vmcb,ctl,W+0x4000)==(UINT8 *)(UINTN)(back+W+0x4000));
+    CHECK(!stock_dxe_ram_write_at(vmcb,ctl,W+0x3000));
     /* 2. Execute fault on a 4 KiB leaf of an existing table. */
     snapshot(W,before); fault(EXEC_FAULT,W+0x5000,0xfffff80000005000ull);
-    CHECK(stock_lazy_exec_page(vmcb,&vlazy) && narrowed(W) && tlb()==want && !look(W+0x5000).rights.write);
+    CHECK(stock_lazy_exec_page(vmcb,ctl,&vlazy) && narrowed(W) && tlb()==want && !look(W+0x5000).rights.write);
     /* 3. Image data write: execute is taken away again (RW + NX). */
     snapshot(W,before); fault(WRITE_FAULT,W+0x5000,0xfffff80000003010ull);
-    CHECK(stock_dxe_write_page(vmcb,W+0x5000,&vlazy) && narrowed(W) && tlb()==want);
+    CHECK(stock_dxe_write_page(vmcb,ctl,W+0x5000,&vlazy) && narrowed(W) && tlb()==want);
     CHECK(look(W+0x5000).rights.write && !look(W+0x5000).rights.exec);
     /* 4. Lazy write on an executable page (base behaviour: it ends writable
      *    and executable). Nothing is taken away; the flush is requested anyway. */
     snapshot(W,before); fault(WRITE_FAULT,W+0x3000,0xfffff80000003010ull);
-    CHECK(stock_lazy_write_page(vmcb,&vlazy) && !narrowed(W) && tlb()==want);
+    CHECK(stock_lazy_write_page(vmcb,ctl,&vlazy) && !narrowed(W) && tlb()==want);
     CHECK(look(W+0x3000).rights.write && look(W+0x3000).rights.exec && !no_private_leaf());
     /* 5. A block rebuilt from a registered image: its text loses write. */
     { StockDxeImageInfo image={W2,0x4000,W2+0x1000,1,{{W2+0x1000,W2+0x2000}}};
       CHECK(stock_dxe_reg_add(&image)); }
     snapshot(W2,before); fault(EXEC_FAULT,W2+0x1000,W2+0x1000);
-    CHECK(stock_dxe_rebuild_window(vmcb,W2,W2) && narrowed(W2) && tlb()==want);
+    CHECK(stock_dxe_rebuild_window(vmcb,ctl,W2,W2) && narrowed(W2) && tlb()==want);
     CHECK(!look(W2+0x1000).rights.write && look(W2+0x1000).rights.exec && look(W2+0x2000).rights.write);
     /* 6. Pinned PEIFV page: authenticated, then sealed read+execute. */
     { W01ExecPagePin pin; UINT8 *page=ram(W01PeiFvGpa+0x2000,4096);
       CHECK(page); memset(page,0xc3,4096);
       pin.gpa=W01PeiFvGpa+0x2000; hv_sha256(page,4096,pin.sha256);
       snapshot(0x800000,before); fault(EXEC_FAULT,pin.gpa,pin.gpa);
-      CHECK(w01_seal_exec_page(vmcb,&pin) && narrowed(0x800000) && tlb()==want);
+      CHECK(w01_seal_exec_page(vmcb,ctl,&pin) && narrowed(0x800000) && tlb()==want);
       CHECK(!look(pin.gpa).rights.write && look(pin.gpa).rights.exec && !no_private_leaf());
       /* wrong content: refused, map and flush control unchanged */
       pin.gpa+=4096; hash=table_hash(); fault(EXEC_FAULT,pin.gpa,pin.gpa);
-      CHECK(ram(pin.gpa,4096) && !w01_seal_exec_page(vmcb,&pin) && hash==table_hash() && tlb()==0); }
+      CHECK(ram(pin.gpa,4096) && !w01_seal_exec_page(vmcb,ctl,&pin) && hash==table_hash() && tlb()==0); }
 
     /* Fault gate. */
     hash=table_hash();
     fault(EXEC_FAULT,W+0x6000,0xfffff80000006000ull);         /* NX leaf, policy allows: owners decide */
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done && !stop);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(!done && !stop);
     fault(FINAL|0x6,0xfee000b0ull,0x1000);                    /* absent device page: emulate */
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done && !stop);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(!done && !stop);
     fault(FINAL|0x4,0xa0000,0x1000);                          /* legacy hole: mapped on first touch */
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done && !stop);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(!done && !stop);
     fault(WRITE_FAULT,0xfffcc010ull,0x1000);                  /* ROM write: a device operation */
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done && !stop);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(!done && !stop);
     fault(FINAL|0x15,0xffc00000ull,0xffc00000ull);            /* fetch from the variable store */
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
     CHECK(done && stop && !strcmp(stop,"NPF HOST DENIED") && strstr(serial,"HV:NPF:CLASS=host_denied:"));
     fault(FINAL|0x4,0x100000000ull,0x1000);                   /* nothing decodes above 4 GiB */
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST DENIED"));
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST DENIED"));
     fault(FINAL|0xd,0x300000,0x1000);                         /* RSV = 1 */
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
     CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL") && strstr(serial,"CLASS=host_terminal:"));
     fault(0x4,0x300000,0x1000);                               /* no translation stage: undecodable */
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL"));
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL"));
     fault(FINAL|0x4,0x300000,0x1000); FIELD(UINT64,NestedCr3)+=4096; /* not our root */
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL"));
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL"));
     FIELD(UINT64,NestedCr3)-=4096;
     CHECK(hash==table_hash() && tlb()==0);                    /* none of these mapped or flushed */
 
     /* Spurious P = 0 on a valid leaf: resumed unchanged once, no flush;
      * the repeat at the same GPA and RIP is terminal. */
     fault(FINAL|0x4,0x300010,0xfffff80000001234ull);
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
     CHECK(done && !stop && tlb()==0 && hash==table_hash() && strstr(serial,"HV:NPT:RETRY:CLASS=spurious:"));
     fault(FINAL|0x4,0x300010,0xfffff80000001234ull);
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
     CHECK(done && stop && !strcmp(stop,"NPF SPURIOUS REPEAT") && strstr(serial,"HV:NPF:CLASS=spurious:"));
     CHECK(tlb()==0 && hash==table_hash());
     /* Another fault in between, or another RIP: one retry each. */
     fault(FINAL|0x4,0x300010,0xfffff80000001234ull);
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && !stop);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(done && !stop);
     fault(EXEC_FAULT,W+0x6000,0xfffff80000006000ull);
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(!done);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(!done);
     fault(FINAL|0x4,0x300010,0xfffff80000001234ull);
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && !stop);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(done && !stop);
     fault(FINAL|0x4,0x300010,0xfffff80000001238ull);
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done); CHECK(done && !stop);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done); CHECK(done && !stop);
     /* P = 1 on an access the leaf grants: flush and resume once, then stop. */
     fault(WRITE_FAULT,0x300020,0xfffff80000002000ull);
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
     CHECK(done && !stop && tlb()==want && strstr(serial,"HV:NPT:RETRY:CLASS=unexplained:"));
     fault(WRITE_FAULT,0x300020,0xfffff80000002000ull);
-    stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
+    stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
     CHECK(done && stop && !strcmp(stop,"NPF UNEXPLAINED REPEAT") && tlb()==0 && hash==table_hash());
 
     /* A leaf that names a control-arena frame (planted here; no path of the
      * code produces one) is never accepted as a mapping: any fault on that
      * page is terminal, and the gate does not repair, map or flush. */
-    { UINT64 *pt=NULL; CHECK(stock_dxe_window_table(vmcb,W,&pt) && pt);
-      const UINT64 good=pt[7]; pt[7]=(UINTN)w01_page(vmcb,Vmcb)|7;
+    { UINT64 *pt=NULL; CHECK(stock_dxe_window_table(ctl,W,&pt) && pt);
+      const UINT64 good=pt[7]; pt[7]=(UINTN)w01_page(ctl,Vmcb)|7;
       CHECK(no_private_leaf());                               /* the test's own audit sees it */
       hash=table_hash();
       fault(FINAL|0x4,W+0x7000,0x1000);
-      stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
+      stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
       CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL") && strstr(serial,":FOREIGN=1"));
       fault(WRITE_FAULT,W+0x7000,0x1000);
-      stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
+      stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
       CHECK(done && stop && !strcmp(stop,"NPF HOST TERMINAL") && hash==table_hash() && tlb()==0);
-      CHECK(!stock_ram_write_at(vmcb,W+0x7000));              /* nor a software store target */
+      CHECK(!stock_ram_write_at(vmcb,ctl,W+0x7000));              /* nor a software store target */
       pt[7]=good; CHECK(!no_private_leaf()); }
 
     /* Guest copies. Guest tables at guest-physical 256 MiB:
@@ -410,49 +427,50 @@ static int run(BOOLEAN flush_by_asid)
       for (unsigned i=0;i<64;++i) buffer[i]=(UINT8)(0xa0+i);
       /* Two linear pages, two unrelated guest frames: all bytes arrive,
        * accessed and dirty are set as the CPU would. */
-      CHECK(stock_guest_copy(vmcb,0x400ff0,buffer,32,TRUE));
+      CHECK(stock_guest_copy(vmcb,ctl,0x400ff0,buffer,32,TRUE));
       CHECK(!memcmp(a+0xff0,buffer,16) && !memcmp(b,buffer+16,16) && a[0xfef]==0x11 && b[16]==0x22);
       CHECK((pt[0]&0x60)==0x60 && (pt[1]&0x60)==0x60 && (pd[2]&0x20) && (pml4[0]&0x20));
-      CHECK(stock_guest_copy(vmcb,0x400ff0,out,32,FALSE) && !memcmp(out,buffer,32));
+      CHECK(stock_guest_copy(vmcb,ctl,0x400ff0,out,32,FALSE) && !memcmp(out,buffer,32));
       /* The span runs into a not-present page: nothing is written, no A/D. */
       memset(b,0x22,4096); pt[1]=B|7;
-      CHECK(!stock_guest_copy(vmcb,0x401ff8,buffer,16,TRUE) && b[0xff8]==0x22 && b[0xfff]==0x22 && pt[1]==(B|7));
-      CHECK(!stock_guest_copy(vmcb,0x401ff8,out,16,FALSE));
+      CHECK(!stock_guest_copy(vmcb,ctl,0x401ff8,buffer,16,TRUE) && b[0xff8]==0x22 && b[0xfff]==0x22 && pt[1]==(B|7));
+      CHECK(!stock_guest_copy(vmcb,ctl,0x401ff8,out,16,FALSE));
       /* ... into the legacy hole, which is not guest DRAM. */
-      CHECK(!stock_guest_copy(vmcb,0x403ff8,buffer,16,TRUE) && low[0xff8]==0x33 && pt[3]==(0x9f000|7));
-      CHECK(stock_guest_copy(vmcb,0x403ff8,buffer,8,TRUE) && low[0xff8]==0xa0 && low[0xff7]==0x33);
+      CHECK(!stock_guest_copy(vmcb,ctl,0x403ff8,buffer,16,TRUE) && low[0xff8]==0x33 && pt[3]==(0x9f000|7));
+      CHECK(stock_guest_copy(vmcb,ctl,0x403ff8,buffer,8,TRUE) && low[0xff8]==0xa0 && low[0xff7]==0x33);
       /* A sealed read+execute page can be read, never stored to. */
-      CHECK(stock_guest_copy(vmcb,0x405000,out,16,FALSE) && out[0]==0xc3);
-      CHECK(!stock_guest_copy(vmcb,0x405000,buffer,16,TRUE) && *ram(sealed,1)==0xc3);
-      CHECK(!stock_guest_copy(vmcb,0x404ff8,buffer,16,TRUE));
+      CHECK(stock_guest_copy(vmcb,ctl,0x405000,out,16,FALSE) && out[0]==0xc3);
+      CHECK(!stock_guest_copy(vmcb,ctl,0x405000,buffer,16,TRUE) && *ram(sealed,1)==0xc3);
+      CHECK(!stock_guest_copy(vmcb,ctl,0x404ff8,buffer,16,TRUE));
       /* Off the end of DRAM into device space. */
       memset(last,0x44,4096);
-      CHECK(!stock_guest_copy(vmcb,0x406ff8,out,16,FALSE) && !stock_guest_copy(vmcb,0x406ff8,buffer,16,TRUE));
-      CHECK(last[0xff8]==0x44 && stock_guest_copy(vmcb,0x406ff8,out,8,FALSE) && out[7]==0x44);
+      CHECK(!stock_guest_copy(vmcb,ctl,0x406ff8,out,16,FALSE) && !stock_guest_copy(vmcb,ctl,0x406ff8,buffer,16,TRUE));
+      CHECK(last[0xff8]==0x44 && stock_guest_copy(vmcb,ctl,0x406ff8,out,8,FALSE) && out[7]==0x44);
       /* A page whose nested leaf names a hypervisor frame: a store through
        * it is refused; a read comes from the guest's own DRAM frame, never
        * from the frame the leaf names. */
-      { UINT64 *wpt=NULL; CHECK(stock_dxe_window_table(vmcb,W,&wpt) && wpt);
+      { UINT64 *wpt=NULL; CHECK(stock_dxe_window_table(ctl,W,&wpt) && wpt);
         const UINT64 good=wpt[7]; UINT8 *own=ram(W+0x7000,4096);
-        CHECK(own); memset(own,0x55,4096); vmcb[0x7f0]=0x99;
-        wpt[7]=(UINTN)w01_page(vmcb,Vmcb)|7;
-        CHECK(!stock_guest_copy(vmcb,0x407ff8,buffer,16,TRUE));       /* device page, then this one */
-        CHECK(!stock_guest_copy(vmcb,0x4087f0,buffer,8,TRUE) && vmcb[0x7f0]==0x99 && own[0x7f0]==0x55);
-        CHECK(stock_guest_copy(vmcb,0x4087f0,out,8,FALSE) && out[0]==0x55);
-        wpt[7]=good; vmcb[0x7f0]=0; }
+        CHECK(own); memset(own,0x55,4096); w01_page(ctl,Vmcb)[0x7f0]=0x99;
+        wpt[7]=(UINTN)w01_page(ctl,Vmcb)|7;
+        CHECK(!stock_guest_copy(vmcb,ctl,0x407ff8,buffer,16,TRUE));       /* device page, then this one */
+        CHECK(!stock_guest_copy(vmcb,ctl,0x4087f0,buffer,8,TRUE) && w01_page(ctl,Vmcb)[0x7f0]==0x99 && own[0x7f0]==0x55);
+        CHECK(stock_guest_copy(vmcb,ctl,0x4087f0,out,8,FALSE) && out[0]==0x55);
+        wpt[7]=good; w01_page(ctl,Vmcb)[0x7f0]=Poison; }
       /* Guest large leaves: 2 MiB and 1 GiB resolve; PAT set is refused. */
       big[0x123]=0x77; gig[0x456]=0x88;
-      CHECK(stock_guest_copy(vmcb,0x600123,out,1,FALSE) && out[0]==0x77);
-      CHECK(stock_guest_copy(vmcb,0x50000456,out,1,FALSE) && out[0]==0x88);
-      { StockDataWalk w; CHECK(stock_data_walk(vmcb,0x50000456,FALSE,&w) && w.gpa==0x50000456 && w.depth==2);
-        CHECK(!stock_data_walk(vmcb,0x80000456ull,FALSE,&w)); }
+      CHECK(stock_guest_copy(vmcb,ctl,0x600123,out,1,FALSE) && out[0]==0x77);
+      CHECK(stock_guest_copy(vmcb,ctl,0x50000456,out,1,FALSE) && out[0]==0x88);
+      { StockDataWalk w; CHECK(stock_data_walk(vmcb,ctl,0x50000456,FALSE,&w) && w.gpa==0x50000456 && w.depth==2);
+        CHECK(!stock_data_walk(vmcb,ctl,0x80000456ull,FALSE,&w)); }
       /* Degenerate spans. */
-      CHECK(!stock_guest_copy(vmcb,0x400000,out,0,FALSE) && !stock_guest_copy(vmcb,0x400000,NULL,8,FALSE));
-      CHECK(!stock_guest_copy(vmcb,~0ull-3,out,8,FALSE));
+      CHECK(!stock_guest_copy(vmcb,ctl,0x400000,out,0,FALSE) && !stock_guest_copy(vmcb,ctl,0x400000,NULL,8,FALSE));
+      CHECK(!stock_guest_copy(vmcb,ctl,~0ull-3,out,8,FALSE));
       { static UINT8 huge[STOCK_GUEST_COPY_MAX+1];
-        CHECK(!stock_guest_copy(vmcb,0x40000000,huge,sizeof huge,FALSE)); } }
+        CHECK(!stock_guest_copy(vmcb,ctl,0x40000000,huge,sizeof huge,FALSE)); } }
     CHECK(!copy_span_controls());
     CHECK(!no_private_leaf());
+    CHECK(poison_kept());
     return 0;
 }
 
