@@ -243,7 +243,8 @@ static inline void stock_xprof_abort(StockXprofTimeline *p, UINT64 tsc)
  * the exit's work: it goes to lock_cycles, and the exit's host interval
  * starts at @p tsc. Only the first call after an exit books: a wait that
  * releases the lock and takes it again inside one exit stays whole in that
- * exit's cell (row 78h). */
+ * exit's cell. That is row 78h after HLT; a wait that an INIT starts is in
+ * the row of the exit or the abort it follows. */
 static inline void stock_xprof_locked(StockXprofTimeline *p, UINT64 tsc)
 {
     if (!p->lock_due) return;

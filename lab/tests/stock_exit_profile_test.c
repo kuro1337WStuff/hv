@@ -406,9 +406,20 @@ static int liar_call(void *context, UINT64 subop, UINT64 rdx, UINT64 r8, UINT64 
     *rax = liar_reply;
     return 1;
 }
+/* A board whose every READ answers the same value. */
+static int liar_reads(void *context, UINT64 subop, UINT64 rdx, UINT64 r8, UINT64 *rax)
+{
+    (void)rdx; (void)r8;
+    ++liar_calls;
+    *rax = subop == STOCK_XPROF_OP_READ ? *(const UINT64 *)context : liar_reply;
+    return 1;
+}
 static int test_client_defence(void)
 {
     StockXprofRow rows[4], before[4];
+    UINT64 meta_smp[STOCK_XPROF_META_SMP_COUNT], vcpu_total;
+    StockXprofVcpuRow vcpus[2], vcpus_before[2];
+    UINT32 vcpu_count = 99;
     UINT64 meta[STOCK_XPROF_META_COUNT];
     UINT32 n = 99;
     memset(rows, 0x33, sizeof rows); memcpy(before, rows, sizeof rows);
@@ -420,6 +431,21 @@ static int test_client_defence(void)
     CHECK(liar_calls == 1 && n == 0 && !memcmp(rows, before, sizeof rows));
     liar_reply = stock_xprof_tagged(9, 0); liar_calls = 0; /* status this layout does not define */
     CHECK(stock_xprof_client_read(liar_call, 0, 0, rows, 3, &n, meta) == StockXprofClientProtocol && liar_calls == 1);
+    /* a success under the other layout's tag is no success */
+    liar_reply = stock_xprof_tagged_as(4, STOCK_XPROF_ST_OK, 0); liar_calls = 0;
+    CHECK(stock_xprof_client_read(liar_call, 0, 0, rows, 3, &n, meta) == StockXprofClientProtocol && liar_calls == 1);
+    memset(vcpus, 0x33, sizeof vcpus); memcpy(vcpus_before, vcpus, sizeof vcpus);
+    liar_reply = stock_xprof_tagged(STOCK_XPROF_ST_OK, 0); liar_calls = 0;
+    CHECK(stock_xprof_client_read_smp(liar_call, 0, 0, rows, 3, &n, meta_smp, vcpus, 2, &vcpu_count) ==
+          StockXprofClientProtocol && liar_calls == 1 && vcpu_count == 0);
+    /* a vCPU total no layout 4 board has: no vCPU row is read */
+    liar_reply = stock_xprof_tagged_as(4, STOCK_XPROF_ST_OK, 0);
+    for (unsigned i = 0; i < 2; ++i) {
+        vcpu_total = i ? 256 : 1; liar_calls = 0;
+        CHECK(stock_xprof_client_read_smp(liar_reads, &vcpu_total, 0, rows, 3, &n, meta_smp, vcpus, 2,
+                                          &vcpu_count) == StockXprofClientProtocol);
+        CHECK(liar_calls == 1 + 17 && vcpu_count == 0 && !memcmp(vcpus, vcpus_before, sizeof vcpus));
+    }
     return 0;
 }
 
@@ -866,6 +892,16 @@ static int test_vcpu_anomalies(void)
     vt[0].live.lock_cycles = ~0ull - 3;        /* one vCPU's own accumulator */
     v_enter(0, 0); v_exit(0, 0x72, 1, 100);
     CHECK(vt[0].live.lock_cycles == ~0ull);
+
+    /* OVF_LAST is the lowest-numbered vCPU's, whatever ran last */
+    reset_vcpus(3);
+    v_enter(0, 0); v_enter(1, 0); v_enter(2, 0);
+    v_exit(1, 0x9999, 1, 0); v_exit(2, 0x8888, 1, 0);
+    stock_xprof_window_meta(&stock_xprof_latch.board, &vt[0], 0, stock_wire_stats.exits, meta);
+    CHECK(meta[2] == 2 && meta[4] == 0x9999);
+    v_exit(0, 0x7777, 1, 0);
+    stock_xprof_window_meta(&stock_xprof_latch.board, &vt[0], 0, stock_wire_stats.exits, meta);
+    CHECK(meta[2] == 3 && meta[4] == 0x7777);
 
     return 0;
 }
