@@ -6,7 +6,22 @@
  *
  * An MSR with no row is outside the contract: the guest gets #GP(0), as it
  * would for an unimplemented MSR on hardware. HV_DBG_CPU adds a named marker.
- * Nothing in this file reads or writes a host MSR. */
+ * Nothing in this file reads or writes a host MSR.
+ *
+ * Value checks of WRMSR, for values the processor would refuse. FS.base,
+ * GS.base, KernelGsBase, LSTAR and CSTAR take canonical 48-bit addresses
+ * only (vol. 2 §4.5.3; vol. 3 SWAPGS, SYSCALL, WRMSR); the board has no
+ * five-level paging. PAT takes defined memory types only (vol. 2 §7.8.1).
+ * SFMASK bits 63:32 read as zero (vol. 2 §6.1.1).
+ * SYSENTER_ESP and SYSENTER_EIP are stored as written: no statement about
+ * canonical values for them was found in the APM. MTRR, VM_CR and
+ * C001_0000h-C001_003Fh are stored unchecked too; they are Slot rows,
+ * software storage that no hardware register is loaded from.
+ *
+ * Two limits. The HV:MSR:DENIED line of a refused value shows RCX and RAX,
+ * not RDX, the half that makes an address non-canonical; its marker, and so
+ * its log throttle, is the one of the Gp rows. Nothing forces a new address
+ * row to name a check: it can still be given plain Store. */
 #ifndef HV_STOCK_EXIT_MSR_H
 #define HV_STOCK_EXIT_MSR_H
 #include <stdint.h>
@@ -29,14 +44,30 @@ typedef enum {
 } StockMsrBacking;
 
 /** What WRMSR does for Vmcb/Slot/Const rows.
+ * The modes that store come first: the handler compares against the last.
  * Store:  (EDX:EAX & value-mask) replaces the backing value.
+ * Canonical: Store, of a canonical 48-bit address only; any other value is
+ *         #GP(0) and changes nothing.
+ * Pat:    Store, of a value stock_msr_pat_legal() accepts only; any other
+ *         value is #GP(0) and changes nothing.
  * Ignore: accepted and dropped (the base's behaviour for capability and
  *         machine-check registers the firmware and Windows write).
  * Stop:   containment stop; the write would change a fixed board fact.
  * Same:   Const rows only. A write of exactly the row's `value` changes
  *         nothing and is accepted; any other value is the same containment
  *         stop as Stop. */
-typedef enum { StockMsrWriteStore, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame } StockMsrWrite;
+typedef enum { StockMsrWriteStore, StockMsrWriteCanonical, StockMsrWritePat, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame } StockMsrWrite;
+
+/** Is every PA field of `pat` one of UC 0, WC 1, WT 4, WP 5, WB 6, UC- 7,
+ * with the reserved bits 7:3 of its byte zero? APM vol. 2 §7.8.1 Table 7-9:
+ * WRMSR of anything else is #GP(0), and VMRUN refuses it as G_PAT
+ * (§15.25.4). Pure. */
+static inline int stock_msr_pat_legal(uint64_t pat)
+{
+    for (unsigned i=0;i<8;++i,pat>>=8)
+        if ((pat&0xff)>7 || (pat&0xfe)==2) return 0;
+    return 1;
+}
 
 /** Software MSR storage, one bank per vCPU. Zero at cold start.
  * With HV_DBG_CPU, `same_writes` counts accepted writes on Same rows since
@@ -99,19 +130,19 @@ static const StockMsrRow stock_msr_rows[]={
     {0x0000017au,0x0000017au,StockMsrConst,StockMsrWriteIgnore,0,0,"MCG_STATUS"},
     {0x0000017bu,0x0000017bu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMcgCtl,STOCK_MSR_ALL,"MCG_CTL"},
     {0x00000200u,0x00000276u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMtrr,STOCK_MSR_ALL,"MTRR"},
-    {0x00000277u,0x00000277u,StockMsrVmcb, StockMsrWriteStore, 0x668,STOCK_MSR_ALL,"PAT"},          /* G_PAT */
+    {0x00000277u,0x00000277u,StockMsrVmcb, StockMsrWritePat, 0x668,STOCK_MSR_ALL,"PAT"},          /* G_PAT */
     {0x00000278u,0x000002ffu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMtrr+0x78,STOCK_MSR_ALL,"MTRR"},
     {0x00000400u,0x000004ffu,StockMsrConst,StockMsrWriteIgnore,0,0,"MC bank"},
     {0x00000800u,0x000008ffu,StockMsrGp,   StockMsrWriteStop,  0,0,"x2APIC"},
     {0x40000000u,0x400000ffu,StockMsrGp,   StockMsrWriteStop,  0,0,"hypervisor synthetic"},
     {0xc0000080u,0xc0000080u,StockMsrEfer, StockMsrWriteStore, 0x4d0,0,"EFER"},
     {0xc0000081u,0xc0000081u,StockMsrVmcb, StockMsrWriteStore, 0x600,STOCK_MSR_ALL,"STAR"},
-    {0xc0000082u,0xc0000082u,StockMsrVmcb, StockMsrWriteStore, 0x608,STOCK_MSR_ALL,"LSTAR"},
-    {0xc0000083u,0xc0000083u,StockMsrVmcb, StockMsrWriteStore, 0x610,STOCK_MSR_ALL,"CSTAR"},
-    {0xc0000084u,0xc0000084u,StockMsrVmcb, StockMsrWriteStore, 0x618,STOCK_MSR_ALL,"SFMASK"},
-    {0xc0000100u,0xc0000100u,StockMsrVmcb, StockMsrWriteStore, 0x448,STOCK_MSR_ALL,"FS.base"},
-    {0xc0000101u,0xc0000101u,StockMsrVmcb, StockMsrWriteStore, 0x458,STOCK_MSR_ALL,"GS.base"},
-    {0xc0000102u,0xc0000102u,StockMsrVmcb, StockMsrWriteStore, 0x620,STOCK_MSR_ALL,"KernelGsBase"},
+    {0xc0000082u,0xc0000082u,StockMsrVmcb, StockMsrWriteCanonical, 0x608,STOCK_MSR_ALL,"LSTAR"},
+    {0xc0000083u,0xc0000083u,StockMsrVmcb, StockMsrWriteCanonical, 0x610,STOCK_MSR_ALL,"CSTAR"},
+    {0xc0000084u,0xc0000084u,StockMsrVmcb, StockMsrWriteStore, 0x618,UINT64_C(0xffffffff),"SFMASK"},
+    {0xc0000100u,0xc0000100u,StockMsrVmcb, StockMsrWriteCanonical, 0x448,STOCK_MSR_ALL,"FS.base"},
+    {0xc0000101u,0xc0000101u,StockMsrVmcb, StockMsrWriteCanonical, 0x458,STOCK_MSR_ALL,"GS.base"},
+    {0xc0000102u,0xc0000102u,StockMsrVmcb, StockMsrWriteCanonical, 0x620,STOCK_MSR_ALL,"KernelGsBase"},
     {0xc0000103u,0xc0000103u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotTscAux,UINT64_C(0xffffffff),"TSC_AUX"},
     {0xc0000104u,0xc0000104u,StockMsrGp,   StockMsrWriteStop,  0,0,"TSC ratio"},
     {0xc0010000u,0xc001003fu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotAmd,STOCK_MSR_ALL,"AMD C001_00xx"},
