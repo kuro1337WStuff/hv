@@ -13,7 +13,9 @@
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n%s",__LINE__,#e,harness_serial); return 1; } } while (0)
 
-static _Alignas(4096) UINT8 arena[(size_t)W01Flash*W01Page];
+static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
+static StockArena *const arena=(StockArena *)arena_bytes;
+static _Alignas(4096) UINT8 vmcb_page[EFI_PAGE_SIZE]; /* the vCPU's VMCB, not a page of the arena */
 static StockBoard board;
 static StockCpu cpu;
 static StockVcpu vcpu;
@@ -46,10 +48,11 @@ static const HarnessExit stranger[]={ {0x81,0,0,3,no_command} };
 
 int main(void)
 {
-    CHECK(!harness_arena_cold(arena));
+    CHECK(!harness_arena_cold(vmcb_page,arena));
     stock_cpu_bind_first(&cpu,arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu,arena);
-    CHECK(!stock_board_cold(&board,HARNESS_FEATURES,HarnessVector5));
+    vcpu.vmcb=vmcb_page; /* not arena page Vmcb, where the first vCPU of the image has it */
+    CHECK(!stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5));
     harness_on_entry=seen;
     const char *stop=harness_run(&board,&cpu,&vcpu,script,5);
     CHECK(stop && !strcmp(stop,"TSC PROBE COMPLETE") && harness_entries==5);
@@ -77,11 +80,10 @@ int main(void)
 
     /* the probe guest is one the fixture loader accepts */
     CHECK(harness_ram(EF_G_BASE,event_fixture_pages((UINTN)(TscEnd-TscStart))*EF_PAGE));
-    for (unsigned mode=1;mode<=2;++mode) {
-        CHECK(!event_fixture_cold(vmcb,TscStart,(UINTN)(TscEnd-TscStart),TscGates,(UINTN)(TscGatesEnd-TscGates),EF_MODE_RUN));
-        CHECK(FIELD(UINT64,Rip)==EF_G_BASE+(UINT64)EF_P_CODE*EF_PAGE);
-        CHECK(*stock_cpu_gpr(vmcb,vcpu.frame,3)==EF_APIC_VA);
-    }
+    CHECK(!event_fixture_cold(vmcb,arena,TscStart,(UINTN)(TscEnd-TscStart),TscGates,(UINTN)(TscGatesEnd-TscGates),EF_MODE_RUN));
+    CHECK(FIELD(UINT64,Rip)==EF_G_BASE+(UINT64)EF_P_CODE*EF_PAGE);
+    CHECK(*stock_cpu_gpr(vmcb,vcpu.frame,3)==EF_APIC_VA);
+    CHECK(harness_poison_kept(arena)); /* neither the loop nor the loader used arena page Vmcb */
     puts("stock tsc probe loop: PASS");
     return 0;
 }

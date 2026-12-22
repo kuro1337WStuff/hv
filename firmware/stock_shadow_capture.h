@@ -16,10 +16,10 @@ typedef struct { const UINT8 *image, *hobs; UINT64 base, hob, hob_bytes; } Stock
 /* All accesses below follow stock_npt_owned. AMD APM vol. 2 Appendix B:
  * saved IDTR base at 488h. edk2's IDTR[-8] and Ps are linear pointers, not
  * necessarily numeric GPAs. Read one aligned qword without setting guest A/D. */
-static BOOLEAN stock_pei_qword(UINT8 *vmcb, UINT64 va, UINT64 *out)
+static BOOLEAN stock_pei_qword(UINT8 *vmcb, StockArena *arena, UINT64 va, UINT64 *out)
 {
     StockDataWalk walk; UINT64 pa;
-    if ((va&7) || !stock_data_walk(vmcb,va,FALSE,&walk) ||
+    if ((va&7) || !stock_data_walk(vmcb,arena,va,FALSE,&walk) ||
         !q35_low_ram_span(&stock_ram,walk.gpa,8,&pa)) return FALSE;
     *out=*(const UINT64 *)(UINTN)pa;
     return TRUE;
@@ -27,11 +27,11 @@ static BOOLEAN stock_pei_qword(UINT8 *vmcb, UINT64 va, UINT64 *out)
 
 /* PHIT addresses and loaded code in this pre-virtual-map UEFI profile are
  * physical. Validate every linear page actually consumed under that contract. */
-static BOOLEAN stock_pei_identity_span(UINT8 *vmcb, UINT64 start, UINT64 end)
+static BOOLEAN stock_pei_identity_span(UINT8 *vmcb, StockArena *arena, UINT64 start, UINT64 end)
 {
     for (UINT64 va=start;va<end;va=(va&~0xfffull)+W01Page) {
         StockDataWalk walk;
-        if (!stock_data_walk(vmcb,va,FALSE,&walk) || walk.gpa!=va) return FALSE;
+        if (!stock_data_walk(vmcb,arena,va,FALSE,&walk) || walk.gpa!=va) return FALSE;
     }
     return TRUE;
 }
@@ -74,10 +74,11 @@ static UINT64 stock_shadow_claim(const UINT8 *list, UINT64 bytes, UINT64 fault)
  * pointer; require one exact normal boot-code allocation, correct PHIT bounds
  * and the active guest translations. Output is valid only for this stop, with
  * no DMA or peer. Does not authenticate the image bytes, clear NX, set A/D,
- * or resume the guest. Refusal leaves output and CPU/memory state unchanged. */
-static BOOLEAN stock_shadow_view(UINT8 *vmcb, StockShadowView *out)
+ * or resume the guest. Refusal leaves output and CPU/memory state unchanged.
+ * `vmcb` is the stopped vCPU's VMCB, `arena` the control arena. */
+static BOOLEAN stock_shadow_view(UINT8 *vmcb, StockArena *arena, StockShadowView *out)
 {
-    if (!vmcb || !out || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
+    if (!vmcb || !arena || !out || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) || !stock_plain_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info2), idt=FIELD(UINT64,0x488), ps, sig, table, hob, end, pa;
     HV_LOG_NPT(
@@ -90,20 +91,20 @@ static BOOLEAN stock_shadow_view(UINT8 *vmcb, StockShadowView *out)
      * restart is wholly on one identity-translated page of the allocation. */
     UINT64 ip=FIELD(UINT64,Rip);
     if (fault<0x1780000 || fault>=Q35_LOW_DRAM_BYTES || (fault!=ip && fault!=(ip&~0xfffull)) || idt<8 ||
-        !stock_npt_owned(vmcb,FALSE) || w01_table(vmcb,StockShadowInfo)[0] ||
-        !stock_pei_qword(vmcb,idt-8,&ps) || ps<8 || ps>~0ull-0xc0 ||
-        !stock_pei_qword(vmcb,ps-8,&sig) || sig!=0x43696550 || !stock_pei_qword(vmcb,ps,&table) ||
-        !stock_pei_qword(vmcb,table,&sig) || sig!=0x5652455320494550ull ||
-        !stock_pei_qword(vmcb,ps+0xc0,&hob) || (hob&7) || hob<0x1780000 || hob>Q35_LOW_DRAM_BYTES-64 ||
-        !stock_pei_qword(vmcb,hob+48,&end) || (end&7) || end<hob+56 || end>Q35_LOW_DRAM_BYTES-8 ||
-        end+8-hob>0x200000 || !stock_pei_identity_span(vmcb,hob,end+8) ||
+        !stock_npt_owned(vmcb,arena,FALSE) || w01_table(arena,StockShadowInfo)[0] ||
+        !stock_pei_qword(vmcb,arena,idt-8,&ps) || ps<8 || ps>~0ull-0xc0 ||
+        !stock_pei_qword(vmcb,arena,ps-8,&sig) || sig!=0x43696550 || !stock_pei_qword(vmcb,arena,ps,&table) ||
+        !stock_pei_qword(vmcb,arena,table,&sig) || sig!=0x5652455320494550ull ||
+        !stock_pei_qword(vmcb,arena,ps+0xc0,&hob) || (hob&7) || hob<0x1780000 || hob>Q35_LOW_DRAM_BYTES-64 ||
+        !stock_pei_qword(vmcb,arena,hob+48,&end) || (end&7) || end<hob+56 || end>Q35_LOW_DRAM_BYTES-8 ||
+        end+8-hob>0x200000 || !stock_pei_identity_span(vmcb,arena,hob,end+8) ||
         !q35_low_ram_span(&stock_ram,hob,end+8-hob,&pa)) return FALSE;
     const UINT64 *h=(const UINT64 *)(UINTN)pa;
     if (h[0]!=0x00380001 || h[1]!=9 || h[3]<0x1780000 || h[3]>hob || h[2]>Q35_LOW_DRAM_BYTES ||
         h[5]<end+8 || h[5]>h[4] || h[4]>h[2]) return FALSE;
     UINT64 bytes=end+8-hob, base=stock_shadow_claim((const UINT8 *)h,bytes,ip), image_pa;
     if (!base || base<h[4] || base+0x8000>h[2] ||
-        !stock_pei_identity_span(vmcb,base,base+0x8000) ||
+        !stock_pei_identity_span(vmcb,arena,base,base+0x8000) ||
         !q35_low_ram_span(&stock_ram,base,0x8000,&image_pa)) return FALSE;
     *out=(StockShadowView){(const UINT8 *)(UINTN)image_pa,(const UINT8 *)h,base,hob,bytes};
     return TRUE;

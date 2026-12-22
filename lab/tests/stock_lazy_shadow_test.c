@@ -30,6 +30,10 @@
  *    TF, VM, an armed DR7 breakpoint, a mode outside
  *    the profile, an emulated xAPIC access inside a shadow, and a fetch
  *    from a page that is not DRAM or that policy never makes executable.
+ * The VMCB is not a page of the control arena: the owners and the per-entry
+ * gate must reach the arena through its own base, and the arena's first page,
+ * poisoned, must stay as it was.
+ *
  * The owner order of a nested page fault is copied from stock_page_exit
  * (firmware/stock_uefi.h), which needs the EFI build; see page_exit().
  *
@@ -181,7 +185,15 @@ enum { Nrips=1u<<3, DecodeAssists=1u<<7, Vector5=0x15, Shadow=0x68, ExitIntInfo=
 #define APIC_VERSION 0x00050014u  /* stock_xapic.h, register 30h */
 
 static _Alignas(4096) UINT64 arena[StandaloneGuestPages][512];
-static UINT8 *const vmcb=(UINT8 *)arena;
+static StockArena *const ctl=(StockArena *)arena; /* the control arena */
+static _Alignas(4096) UINT8 vcpu_vmcb[4096];
+static UINT8 *const vmcb=vcpu_vmcb;     /* the VMCB of the vCPU: no arena page */
+enum { Poison=0xe7 };                   /* fills arena page Vmcb, which no call here owns */
+static int poison_kept(void)
+{
+    for (unsigned i=0;i<4096;++i) if (w01_page(ctl,Vmcb)[i]!=Poison) return 0;
+    return 1;
+}
 static UINT64 *const frame=arena[Code]; /* RunGprGuest bank, as stock_switch_enter passes it */
 static UINT8 *dram; /* host address of guest-physical 0 */
 static StockPeiPorts board;
@@ -199,8 +211,8 @@ static UINT8 *ram(UINT64 gpa, UINT64 bytes)
 }
 static StockNptLookup look(UINT64 gpa)
 {
-    const StockNptPool pool={(UINT64 *)vmcb,(UINTN)vmcb,W01Flash,W01Flash};
-    return stock_npt_lookup(&pool,(UINTN)w01_page(vmcb,Pml4),gpa,48);
+    const StockNptPool pool={w01_table(ctl,0),(UINTN)ctl,W01Flash,W01Flash};
+    return stock_npt_lookup(&pool,(UINTN)w01_page(ctl,Pml4),gpa,48);
 }
 static BOOLEAN writable(UINT64 gpa) { const StockNptLookup l=look(gpa); return l.rights.present && l.rights.write; }
 static BOOLEAN executable(UINT64 gpa) { const StockNptLookup l=look(gpa); return l.rights.present && l.rights.exec; }
@@ -221,21 +233,23 @@ static int cold(void)
     static const StockPeiPorts fresh=STOCK_PEI_COLD(&stock_ram);
     static const StockXapic fresh_apic=STOCK_XAPIC_COLD; vapic=fresh_apic;
     memset(arena,0,sizeof arena); serial[0]=0;
+    memset(w01_page(ctl,Vmcb),Poison,W01Page);
+    memset(vcpu_vmcb,0,sizeof vcpu_vmcb);
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;
     stock_lazy_shadow_restarts=0;
     stock_inject_vec=0xffffffffu;
     CHECK(q35_low_ram_bind(&stock_ram,(UINTN)dram,Q35_LOW_DRAM_BYTES));
-    w01_memory(vmcb);
-    FIELD(UINT64,IopmPa)=(UINTN)vmcb+Iopm*EFI_PAGE_SIZE;
-    FIELD(UINT64,MsrpmPa)=(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE;
+    w01_memory(ctl);
+    FIELD(UINT64,IopmPa)=(UINTN)ctl+Iopm*EFI_PAGE_SIZE;
+    FIELD(UINT64,MsrpmPa)=(UINTN)ctl+Msrpm*EFI_PAGE_SIZE;
     FIELD(UINT32,Asid)=1; FIELD(UINT32,IntControl)=1u<<24;
-    FIELD(UINT64,NpEnable)=1; FIELD(UINT64,NestedCr3)=(UINTN)w01_page(vmcb,Pml4);
+    FIELD(UINT64,NpEnable)=1; FIELD(UINT64,NestedCr3)=(UINTN)w01_page(ctl,Pml4);
     FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400; FIELD(UINT64,Flags)=2;
     FIELD(UINT64,Cr0)=0x60000010u; FIELD(UINT64,GuestEfer)=SVME;
     FIELD(UINT16,Cs)=0xf000; FIELD(UINT16,Cs+2)=0x9b; FIELD(UINT64,Cs+8)=0xffff0000ull;
     FIELD(UINT64,Rip)=0xfff0;
-    CHECK(stock_cpu_controls(vmcb,Vector5) && stock_npt_owned(vmcb,TRUE));
+    CHECK(stock_cpu_controls(vmcb,ctl,Vector5) && stock_npt_owned(vmcb,ctl,TRUE));
     board=fresh; board.elapsed_ns=board_clock; board.serial_tx=board_tx;
     now_ns=0;
     stock_event_init(&ev,Nrips|DecodeAssists);
@@ -261,21 +275,21 @@ static void npf(UINT64 info1, UINT64 gpa, UINT64 rip, BOOLEAN shadow, UINT64 exi
 static const char *page_exit(void)
 {
     BOOLEAN done;
-    const char *stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
+    const char *stop=stock_npf_gate(vmcb,ctl,&stock_npf_retry,&done);
     if (done) return stop ? stop : "gate";
-    if (stock_mmio_mov_exit(vmcb,&board,&vapic,frame,DecodeAssists,&vmmio)) return "mmio";
-    if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
+    if (stock_mmio_mov_exit(vmcb,ctl,&board,&vapic,frame,DecodeAssists,&vmmio)) return "mmio";
+    if (stock_shadow_write_stop(vmcb,ctl)) return "SEALED SHADOW WRITE";
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
-    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb,&vlazy)) return "image data write";
-    if (info==(FINAL|3) && stock_lazy_write_page(vmcb,&vlazy)) return "lazy write";
-    if (info==(FINAL|0x11) && stock_seal_shadow(vmcb)) return "shadow seal";
+    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb,ctl,&vlazy)) return "image data write";
+    if (info==(FINAL|3) && stock_lazy_write_page(vmcb,ctl,&vlazy)) return "lazy write";
+    if (info==(FINAL|0x11) && stock_seal_shadow(vmcb,ctl)) return "shadow seal";
     if (info==(FINAL|0x11)) {
         BOOLEAN restored=FALSE;
-        if (!stock_dxe_restore_deferred(vmcb,fault,&restored)) return "DEFERRED RESTORE FAIL";
+        if (!stock_dxe_restore_deferred(vmcb,ctl,fault,&restored)) return "DEFERRED RESTORE FAIL";
         if (restored) return "deferred restore";
-        if (stock_activate_pei(vmcb)) return "pei image";
-        if (stock_dxe_window_ok(fault&~0x1fffffull) && stock_activate_dxe(vmcb)) return "dxe image";
-        if (stock_lazy_exec_page(vmcb,&vlazy)) return "lazy exec";
+        if (stock_activate_pei(vmcb,ctl)) return "pei image";
+        if (stock_dxe_window_ok(fault&~0x1fffffull) && stock_activate_dxe(vmcb,ctl)) return "dxe image";
+        if (stock_lazy_exec_page(vmcb,ctl,&vlazy)) return "lazy exec";
     }
     return "NESTED PAGE FAULT";
 }
@@ -287,7 +301,7 @@ static const char *exit_and_enter(void)
     if (stock_event_exited(&ev,vmcb,&vapic)) return "EVENT STOP";
     const char *owner=page_exit();
     if (strcmp(owner,"lazy exec") && strcmp(owner,"lazy write") && strcmp(owner,"mmio")) return owner;
-    if (stock_event_enter(&ev,vmcb,&vapic) || !stock_cpu_controls_ready(vmcb,Vector5,&ev,stock_inject_vec)) return "ENTRY";
+    if (stock_event_enter(&ev,vmcb,&vapic) || !stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev,stock_inject_vec)) return "ENTRY";
     return owner;
 }
 static int line_is(const char *prefix, UINT64 gpa, UINT64 rip, UINT64 info, UINT64 n)
@@ -342,7 +356,7 @@ static int run(void)
     UINT8 *image=ram(EF_G_BASE,0x200000);
     UINT64 hash;
     CHECK(image && !cold());
-    CHECK(!event_fixture_cold(vmcb,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_STI));
+    CHECK(!event_fixture_cold(vmcb,ctl,BLOB,BLOB_BYTES,GATES,GATE_COUNT,EF_MODE_STI));
     { char want[96];
       snprintf(want,sizeof want,"HV:EVT:FIXTURE:MODE=0000000000000003:RIP=%016llX:",(unsigned long long)CODE);
       CHECK((strstr(serial,want)!=NULL)==HV_DBG_EVENT); }
@@ -429,7 +443,7 @@ static int run(void)
       FIELD(UINT64,ExitCode)=0x64; FIELD(UINT64,Info1)=0; FIELD(UINT64,Info2)=0; FIELD(UINT64,ExitIntInfo)=0;
       FIELD(UINT64,Rip)=TRAP(StiIrq+1)+AfterAt; FIELD(UINT64,Shadow)=0; FIELD(UINT64,Flags)=0x246; serial[0]=0;
       CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop && !ev.window);
-      CHECK(!stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,Vector5,&ev,stock_inject_vec));
+      CHECK(!stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev,stock_inject_vec));
       CHECK(ev.armed && (FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==TimerVector && (vapic.isr[2]&4));
       CHECK(!FIELD(UINT64,EventInj) && FIELD(UINT64,Rip)==TRAP(StiIrq+1)+AfterAt && !serial[0]); }
     /* Taken (V_IRQ cleared by the processor); the handler writes EOI. */
@@ -634,6 +648,7 @@ static int run(void)
 #else
     CHECK(!memcmp(BLOB+STORE_SITE-1,store_insn,sizeof store_insn));
 #endif
+    CHECK(poison_kept());
     return 0;
 }
 

@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[280 · Boots of the separate control-arena and VMCB pointers](trials/280.md) — draft #480 at `adf5ab5`.** Sixteen declared boots end as declared: the four fixture images agree with `main` and four Windows boots reach the receipt. No booted image has a VMCB outside the arena.
+
 **[279 · Instructions the virtual CPU does not offer](trials/279.md) — draft #478 at `20038a7`.** Twelve declared boots end as declared; a program at CPL 3 gets `#UD` and zero answers. The restore stage failed once and passed in its declared repeat. The boots show the new handlers for `RSM` and `CPUID` only; in the nested guest `RDPRU`, `MONITORX` and `MWAITX` raise `#UD` without an exit for the instruction.
 
 **[277 · The cohort for the per-vCPU state split](trials/277.md) — draft #465 at `59d316d`.** All ten pairs completed. No row is classified, which is unresolved and not equivalence. Host tests and an image build on the same computer overlapped the start of the timing pass of pair 1, before the benchmark ran; no row is classified with or without that boot.

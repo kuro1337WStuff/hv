@@ -754,7 +754,8 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         fail("RESERVATION");
 #endif
 #if defined(HV_W01) || defined(HV_STOCK_UEFI)
-    const char *media_error=w01_read_media(image,st,(UINT8 *)(UINTN)owned_base);
+    /* The one conversion of the reservation's address into the control arena. */
+    const char *media_error=w01_read_media(image,st,(StockArena *)(UINTN)owned_base);
     if (media_error) fail(media_error);
 #if defined(HV_STANDALONE_L2) && defined(HV_STOCK_UEFI)
     HV_LOG_DISK( stock_find_outer_disk(bs,st); );
