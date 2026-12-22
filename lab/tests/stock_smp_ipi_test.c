@@ -88,6 +88,15 @@ static int start_and_fixed(void)
     CHECK(send(0,Nmi,DEST(2))==StockIpiNoTarget);
     CHECK(m.s.dropped==4 && m.s.sent==4 && untouched());
     CHECK(!strcmp(stock_smp_ipi_name(StockIpiNoTarget),"NO SUCH VCPU"));
+    { static const char *const want[StockIpiVerdictCount]={"DELIVERED","INIT DEASSERT","NO SUCH VCPU",
+          "MESSAGE TYPE","VECTOR","INIT TO SELF","INIT TO BSP","SIPI IGNORED","APIC DISABLED"};
+      for (unsigned v=0;v<StockIpiVerdictCount;++v) CHECK(!strcmp(stock_smp_ipi_name((StockIpiVerdict)v),want[v]));
+      CHECK(!strcmp(stock_smp_ipi_name(StockIpiVerdictCount),"UNKNOWN")); }
+    /* The cold call clears every counter of storage that held something else. */
+    { StockSmpIpi dirty; StockSmpIpiVcpu record; StockXapic model=cold; StockXapic *models[1]={&model};
+      memset(&dirty,0xa5,sizeof dirty);
+      CHECK(stock_smp_ipi_cold(&dirty,1,&record,models) && dirty.count==1 && dirty.vcpu==&record);
+      CHECK(!dirty.sent && !dirty.dropped && !dirty.sipi_ignored && !dirty.sipi_accepted && !dirty.init_accepted); }
 
     /* OVMF/Windows sequence: INIT (all excluding self), SIPI, SIPI. The
      * INIT is only requested: the model is the owner's to reset. */

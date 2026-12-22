@@ -76,13 +76,22 @@ typedef enum {
     StockIpiVerdictCount
 } StockIpiVerdict;
 
+/** The verdict's name for a serial line. A switch and not a table: a static
+ * table is emitted into every image that includes this header, used or not. */
 static inline const char *stock_smp_ipi_name(StockIpiVerdict v)
 {
-    static const char *const names[StockIpiVerdictCount] = {
-        "DELIVERED", "INIT DEASSERT", "NO SUCH VCPU", "MESSAGE TYPE", "VECTOR",
-        "INIT TO SELF", "INIT TO BSP", "SIPI IGNORED", "APIC DISABLED"
-    };
-    return (unsigned)v < StockIpiVerdictCount ? names[v] : "UNKNOWN";
+    switch (v) {
+    case StockIpiDelivered: return "DELIVERED";
+    case StockIpiDeassert: return "INIT DEASSERT";
+    case StockIpiNoTarget: return "NO SUCH VCPU";
+    case StockIpiBadType: return "MESSAGE TYPE";
+    case StockIpiBadVector: return "VECTOR";
+    case StockIpiInitSelf: return "INIT TO SELF";
+    case StockIpiInitBsp: return "INIT TO BSP";
+    case StockIpiSipiIgnored: return "SIPI IGNORED";
+    case StockIpiNotAccepted: return "APIC DISABLED";
+    default: return "UNKNOWN";
+    }
 }
 
 /** One vCPU as the router sees it. Every field is read and written inside the
@@ -115,10 +124,10 @@ static inline int stock_smp_ipi_cold(StockSmpIpi *s, unsigned count, StockSmpIpi
 {
     if (!s || !vcpu || !apics || !count || count > STOCK_SMP_IPI_MAX_VCPUS) return 0;
     for (unsigned i = 0; i < count; ++i) if (!apics[i]) return 0;
-    static const StockSmpIpi zero = {0};
-    *s = zero;
+    /* Field by field: a zeroed template would be a static object in every image. */
     s->count = count;
     s->vcpu = vcpu;
+    s->sent = s->dropped = s->sipi_ignored = s->sipi_accepted = s->init_accepted = 0;
     for (unsigned i = 0; i < count; ++i) {
         vcpu[i].apic = apics[i];
         vcpu[i].life = i ? StockVcpuWaitSipi : StockVcpuStarted;
