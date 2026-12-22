@@ -27,7 +27,7 @@ __declspec(dllimport) void __stdcall SwitchToFiber(void *fiber);
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 enum { Slots=4 };
-enum { NotRun=0, Held, Polls, Asleep, Parked };
+enum { NotRun=0, Held, Polls, Asleep, Parked, InGuest };
 
 static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
 static StockArena *const arena=(StockArena *)arena_bytes;
@@ -141,6 +141,71 @@ static int all_join(void)
     return 0;
 }
 
+/* Two guests at once, each in its own processor's loop: vCPU 0 starts vCPU 1
+ * with INIT and STARTUP and then executes a page for the first time, while the
+ * guest of vCPU 1 runs and nothing but a kick ends it. */
+#define FirstExec UINT64_C(0x600000)
+static struct { UINT64 cs_base, seen, epoch; UINT8 flush; } second_entry[2];
+static unsigned first_entries, second_entries;
+static UINT32 message;
+static void send_message(UINT8 *vmcb, UINT64 *frame) /* mov [rbx], eax */
+{
+    stock_vcpu0.apic.icr_high=1u<<24;
+    *stock_cpu_gpr(vmcb,frame,3)=STOCK_APIC_BASE+0x300; FIELD(UINT64,Rax)=message;
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=0x89; FIELD(UINT8,0xd2)=0x03;
+}
+static void two_guests(unsigned n)
+{
+    static HarnessExit exits[64];
+    HarnessExit next={~0ull,0,0,0,0};
+    if (n>=64) { fprintf(stderr,"the guests never end\n"); exit(1); }
+    if (current) {
+        UINT8 *vmcb=stock_board_smp.vcpu[current-1]->vmcb;
+        if (second_entries<2) {
+            second_entry[second_entries].cs_base=FIELD(UINT64,Cs+8);
+            second_entry[second_entries].flush=FIELD(UINT8,TlbControl);
+            second_entry[second_entries].seen=stock_board_smp.vcpu[current-1]->flush_seen;
+            second_entry[second_entries].epoch=stock_board_smp.shoot.epoch;
+        }
+        ++second_entries;
+        while (!nmi[current]) give_back(InGuest);
+        nmi[current]=0; harness_nmi_pending=1; next.exitcode=0x61;
+    } else {
+        const unsigned step=first_entries++;
+        if (step<2) {
+            message=step ? 0x4609 : 0x4500;
+            next.exitcode=0x400; next.info1=(UINT64_C(1)<<32)|6; next.info2=STOCK_APIC_BASE+0x300; next.prepare=send_message;
+        } else {
+            for (unsigned i=0;i<100 && second_entries<step-1;++i) turn();
+            if (step==2) { next.exitcode=0x400; next.info1=(UINT64_C(1)<<32)|0x15; next.info2=FirstExec; }
+        }
+    }
+    exits[n]=next; harness_script=exits; harness_exits=n+1;
+}
+static int two_loops(void)
+{
+    CHECK(setup());
+    { UINT8 *vmcb=page0;
+      UINT64 *table=(UINT64 *)harness_ram(0x1000,0x3000);
+      CHECK(table && harness_ram(FirstExec,EFI_PAGE_SIZE));
+      memset(table,0,0x3000);
+      table[0]=0x2003; table[512+3]=0x3003;
+      table[1024+((STOCK_APIC_BASE>>21)&511)]=(STOCK_APIC_BASE&~UINT64_C(0x1fffff))|0x83;
+      FIELD(UINT64,Cr3)=0x1000; }
+    first_entries=second_entries=0; memset(second_entry,0,sizeof second_entry);
+    harness_on_entry=two_guests;
+    CHECK(!join(HarnessVector5));
+    const char *stop=run_first();
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && first_entries==4 && second_entries==2);
+    CHECK(second_entry[0].cs_base==0x9000 && second_entry[0].flush && !second_entry[0].epoch);
+    CHECK(second_entry[1].flush && second_entry[1].seen==1 && second_entry[1].epoch==1);
+    CHECK(stock_board_smp.changed_by==0 && !stock_board_smp.editor && where[2]==Parked && where[3]==Parked);
+    CHECK(stock_board_smp.cpu[1]->kick.sent==stock_board_smp.cpu[1]->kick.taken && !stock_board_smp.cpu[1]->kick.pending);
+    /* The stop ends vCPU 1's second run: that exit is not handled, nor counted. */
+    CHECK(!stock_board_smp.vcpu[2]->run.entries && stock_board_smp.vcpu[1]->run.entries==1);
+    return 0;
+}
+
 /* Somebody holds the board lock while the released processors want it for
  * their first wait: none has arrived until it is in that wait. */
 static StockBoardLockWaiter holder;
@@ -219,6 +284,7 @@ int main(void)
 {
     first=ConvertThreadToFiber(0);
     CHECK(!all_join());
+    CHECK(!two_loops());
     CHECK(!arrival_is_the_wait());
     CHECK(!silent_processor());
     CHECK(!other_apic(3,0x400));

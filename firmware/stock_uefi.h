@@ -61,6 +61,10 @@ static uint64_t stock_elapsed_ns(void *context)
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 #if HV_STOCK_SMP >= 2
 #include "stock_board_join.h"
+/** The loop has the three fault switches of the nested-table protocol
+ * (HV_FAULT_SMP, hv_config.h): 1 in stock_board_share(), 2 in
+ * stock_board_world_stop(), 3 at step C of stock_vcpu_passes(). */
+#define STOCK_SMP_FAULT_SWITCHES 1
 #endif
 
 #ifdef HV_OUTER_NVME
@@ -101,6 +105,11 @@ static const char *stock_disk_report(void)
 }
 #endif
 
+#if HV_STOCK_SMP >= 2
+static const char *stock_board_world_stop(StockBoard *board, uint32_t self);
+static void stock_board_world_release(StockBoard *board, const StockVcpu *v);
+#endif
+
 /* Never interpret a guest-supplied address as a host pointer, or a generic
  * NPF as a code fault. A final fetch can report a page-granular GPA. Resolve
  * the current guest RIP separately before consulting the pinned page set. */
@@ -116,6 +125,12 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
 #endif
     }
     if (stock_shadow_write_stop(vmcb,arena)) return "SEALED SHADOW WRITE";
+#if HV_STOCK_SMP >= 2
+    /* Each owner below may store to the one nested table: none of the other
+     * vCPUs is in guest mode from here until stock_handle_npf() ends the change
+     * (stock_npt_world.h). The faults that need no stop have returned above. */
+    if (board->smp) { const char *world_stop=stock_board_world_stop(board,v->index); if (world_stop) return world_stop; }
+#endif
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
     if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
@@ -281,9 +296,14 @@ static StockExitResult stock_handle_npf(void *context, UINT8 *vmcb, UINT64 frame
 #endif
     const char *stop=stock_page_exit(vmcb,c->vcpu,c->board,frame);
 #if HV_STOCK_SMP >= 2
-    /* The kick for a guest message or an AHCI interrupt of this exit could not
-     * be sent (stock_board_message, stock_board_interrupt). */
-    if (!stop && c->board->smp && c->cpu->kick_blocked) stop="IPI PENDING";
+    if (!stop && c->board->smp) {
+        /* After a stop the editor stays recorded and nothing is released: the
+         * board stop is raised before the lock is given up. */
+        if (c->board->smp->editor) stock_board_world_release(c->board,c->vcpu);
+        /* The kick for a guest message or an AHCI interrupt of this exit could
+         * not be sent (stock_board_message, stock_board_interrupt). */
+        if (c->cpu->kick_blocked) stop="IPI PENDING";
+    }
 #endif
     return stop ? stock_exit_terminal(stop,0) : stock_exit_resume();
 }
@@ -871,6 +891,14 @@ static void stock_board_share(StockBoard *board, StockBoardSmp *smp)
     board->smp=smp;
     board->ports.message=stock_board_message;
     board->ports.interrupt=stock_board_interrupt;
+#if HV_FAULT_SMP == 1
+    /* The fault `nokick`: a world stop finds a kick outstanding everywhere, so
+     * it posts PAUSE and sends nothing. The processors' own accounting, which
+     * every other kick uses, is not touched. */
+    static StockKick outstanding;
+    outstanding.pending=1;
+    for (uint32_t k=0;k<smp->count;++k) smp->world_vcpu[k].kick=&outstanding;
+#endif
 }
 
 /** Bound of each wait of the stop, 100 ns ticks: 1 s. */
@@ -965,6 +993,57 @@ static void stock_board_print_no_answer(const StockBoard *board, uint32_t k)
     stock_uart(":SENT="); stock_uart_hex((UINT64)smp->cpu[k]->kick.sent);
     stock_uart(":TAKEN="); stock_uart_hex((UINT64)smp->cpu[k]->kick.taken);
     stock_uart("\r\n");
+}
+
+/** Stop the other vCPUs for a change of the nested table by vCPU `self`
+ * (stock_npt_world_stop) and check that none is in guest mode. Lock held, on
+ * the processor of `self`, which keeps it until stock_board_world_release() or
+ * the board stop.
+ * @return NULL: the table may be changed. Else the board stop, with nothing
+ *         changed: "PROCESSOR NO ANSWER" after the line of the vCPU that stayed
+ *         in guest mode, "IPI PENDING" (this processor sends nothing more), or
+ *         "NPT EDIT WITH PROCESSOR IN GUEST" after
+ *         HV:SMP:STOP:NPT EDIT:BY=<self>:VCPU=<lowest vCPU in guest mode>. */
+static const char *stock_board_world_stop(StockBoard *board, uint32_t self)
+{
+    StockBoardSmp *smp=board->smp;
+#if HV_FAULT_SMP == 2
+    smp->editor=self+1u; /* the fault `editlive`: nobody is asked, nobody is waited for */
+#else
+    const StockNptWorldOps ops={&smp->ops,stock_board_lock_clock,board};
+    const StockNptWorldResult r=stock_npt_world_stop(&smp->world,self,&ops);
+    if (r.stop) {
+        if (r.stop[0]=='I') smp->cpu[self]->kick_blocked=1; /* "IPI PENDING" */
+        else stock_board_print_no_answer(board,r.vcpu);
+        return r.stop;
+    }
+#endif
+    const char *live=stock_npt_world_edit_check(&smp->world,self);
+    if (live) {
+        stock_uart("HV:SMP:STOP:NPT EDIT:BY="); stock_uart_hex(self);
+        stock_uart(":VCPU="); stock_uart_hex(stock_npt_world_guest(&smp->world,self)); stock_uart("\r\n");
+    }
+    return live;
+}
+
+/** End the change of vCPU `v` after a stock_board_world_stop() that returned
+ * NULL, the lock still held: the epoch moves when an owner changed the table. */
+static void stock_board_world_release(StockBoard *board, const StockVcpu *v)
+{
+    StockBoardSmp *smp=board->smp;
+    const uint64_t before=stock_smp_shoot_load(&smp->shoot);
+    stock_npt_world_release(&smp->world,v->vmcb);
+    if (stock_smp_shoot_load(&smp->shoot)!=before) smp->changed_by=v->index;
+}
+
+/* The line before the stop of an entry that would have run on translations
+ * older than the last change of the nested table. */
+static void stock_board_print_stale(const StockBoardSmp *smp, const StockVcpu *v)
+{
+    stock_uart("HV:SMP:STOP:STALE EPOCH:VCPU="); stock_uart_hex(v->index);
+    stock_uart(":SEEN="); stock_uart_hex(v->flush_seen);
+    stock_uart(":EPOCH="); stock_uart_hex(stock_smp_shoot_load(&smp->shoot));
+    stock_uart(":BY="); stock_uart_hex(smp->changed_by); stock_uart("\r\n");
 }
 
 /* What the wait of a vCPU cannot decide (StockVcpuWaitOps); `ctx` is the
@@ -1172,6 +1251,16 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             if (waited.silent!=STOCK_VCPU_WAIT_NOBODY) stock_board_print_no_answer(board,waited.silent);
             return waited.stop;
         }
+        /* C: another vCPU's change of the nested table asks for a flush, which
+         * stays requested until a VMRUN has done it. */
+        if (board->smp) {
+#if HV_FAULT_SMP == 3
+            /* The fault `noflush`: left out for a vCPU that has entered before
+             * when another one made the last change. */
+            if (v->flush_seen==STOCK_SMP_SHOOT_NEVER || board->smp->changed_by==v->index)
+#endif
+            stock_npt_world_flush(&board->smp->world,&v->flush_seen,vmcb,&stock_npt_tlb);
+        }
 #endif
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
@@ -1181,9 +1270,14 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         /* The gate above lets any N_CR3 pass, and a control area that was never
          * written names a nested table at physical 0. */
         if (FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(board->arena,Pml4)) return "NESTED ROOT CHANGED";
-        /* The RTC may have been switched on while every other vCPU was asleep:
-         * one of them has to watch the clock while this one runs. */
-        if (board->smp) { const char *cover_stop=stock_vcpu_wait_cover(&board->smp->wait,&waiting); if (cover_stop) return cover_stop; }
+        if (board->smp) {
+            const char *stale=stock_npt_world_entry_check(&board->smp->world,v->flush_seen,vmcb);
+            if (stale) { stock_board_print_stale(board->smp,v); return stale; }
+            /* The RTC may have been switched on while every other vCPU was
+             * asleep: one of them has to watch the clock while this one runs. */
+            const char *cover_stop=stock_vcpu_wait_cover(&board->smp->wait,&waiting);
+            if (cover_stop) return cover_stop;
+        }
 #endif
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;

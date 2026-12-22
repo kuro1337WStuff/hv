@@ -47,6 +47,8 @@ typedef struct StockBoardSmp {
     StockNptWorld world;
     volatile uint32_t editor;                     /**< world.editor */
     StockSmpShoot shoot;                          /**< world.shoot */
+    uint32_t changed_by;                          /**< the vCPU that last moved world.shoot; written with
+                                                   * it. No meaning while the epoch is 0 */
 #if HV_DBG_BOOT
     uint8_t drop_lines[StockIpiVerdictCount];     /**< lines printed for dropped messages, by verdict
                                                    * (stock_board_message). Cold: zero, the storage's */

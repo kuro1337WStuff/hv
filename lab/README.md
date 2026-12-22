@@ -296,9 +296,9 @@ The W01 pack command performs this structural readback automatically. For indepe
 | `clock-fault` | a negative benchmark image, not a board to measure: a guest that reads the TSC in a tight loop at CPL 3 gets one value 1000 ticks below the one before it, once for every 64 RDTSC exits in a row from one RIP (`firmware/stock_clock_fault.h`, `HV_FAULT_CLOCK=1`). The first four of a run are logged as `HV:FAULT:TSC:N=..:X=..:RIP=..:V=..:P=..`. No other image holds this code or line. |
 | `disk-lost` | a negative image of the disk backend, not a board to measure: the first disk command issued after the board starts is never handed to the device (`HV_FAULT_DISK=1`), so after 60 s the image must print `HV:NVME:LOST` and stop with `DISK TIMEOUT`. No disk write is submitted before that command. No other image holds this code. |
 | `+smp` | per-processor bring-up (`HV_STOCK_SMP=1`): every processor is admitted and probed, the others then park; the environment variable `HV_STOCK_SMP=1` means the same |
-| `+smp2` | one vCPU per admitted processor (`HV_STOCK_SMP=2`); the environment variable `HV_STOCK_SMP=2` means the same. Links only with the run loop's `StockSmpRunAp` |
+| `+smp2` | one vCPU per admitted processor (`HV_STOCK_SMP=2`); the environment variable `HV_STOCK_SMP=2` means the same. |
 | `smp-fixture`, `smp-fixture-absent` | start the `HV_STOCK_SMP=2` board, which these words imply, in the multiprocessor fixture guest (below) |
-| `nokick`, `editlive`, `noflush` | with `smp-fixture` only: a negative image of the nested-table protocol (`HV_FAULT_SMP=1`, `2`, `3`), which must stop by name. Refused at compile time until the run loop has the switches |
+| `nokick`, `editlive`, `noflush` | with `smp-fixture` only: a negative image of the nested-table protocol (`HV_FAULT_SMP=1`, `2`, `3`), which must stop by name: `PROCESSOR NO ANSWER`, `NPT EDIT WITH PROCESSOR IN GUEST` and `ENTRY WITH STALE EPOCH` |
 
 Words may come in any order. An unknown word, a second fixture, a second fault word, `+NAME` with `-NAME`, `+smp` with `+smp2`, an event fixture with `smp`, a multiprocessor fixture with `+smp` or `-smp`, `clock-fault` or `disk-lost` with a fixture or with `smp`, and `nokick`, `editlive` or `noflush` without `smp-fixture` are refused.
 

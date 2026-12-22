@@ -13,8 +13,13 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_run_smp_test.c
+ * With /DHV_FAULT_SMP=1, 2 or 3 the loop is the one of that fault image, and
+ * the one test that runs is that it stops by its name.
  */
 #define HV_STOCK_SMP 2
+#if defined(HV_FAULT_SMP) && HV_FAULT_SMP
+#define HV_SMP_FIXTURE 1 /* the fault images exist with this guest only */
+#endif
 static void seam_unlock(void);
 #define STOCK_BOARD_UNLOCKED(board) ((void)(board), seam_unlock())
 static void seam_taken(void);
@@ -30,7 +35,20 @@ static __int64 seam_exchange(volatile __int64 *word, __int64 value)
     return _InterlockedExchange64(word,value);
 }
 #define _InterlockedExchange64 seam_exchange
+/* A locked OR: another processor can store to the same word just before it. */
+static void (*on_or)(volatile __int64 *word);
+static __int64 seam_or(volatile __int64 *word, __int64 bits)
+{
+    if (on_or) on_or(word);
+    return _InterlockedOr64(word,bits);
+}
+#define _InterlockedOr64 seam_or
 #include "stock_vcpu_harness.h"
+#ifdef HV_SMP_FIXTURE
+/* smp_guest.asm's; only run_standalone_l2 names them. */
+const UINT8 SfStart[1]={0}, SfEnd[1]={0}, SfApStart[1]={0}, SfApLate[1]={0};
+const SmpFixtureGate SfGates[1]={{0}}, SfGatesEnd[1]={{0}};
+#endif
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 #define GP UINT64_C(0x80000b0d)
@@ -58,11 +76,17 @@ static void seam_unlock(void)
     if (on_unlock) on_unlock();
 }
 
-static unsigned sends;
+static unsigned sends, icr_waits;
 static int icr_busy;
-static int message_ready(void *ctx) { (void)ctx; return !icr_busy; }
+static void (*on_send)(void); /* the processor of vCPU 1 gets its message */
+static int message_ready(void *ctx) { (void)ctx; ++icr_waits; return !icr_busy; }
 /* Only a message to vCPU 0 reaches the processor under test. */
-static void message_send(void *ctx) { ++sends; if (ctx==&smp.ipi[0]) harness_nmi_pending=1; }
+static void message_send(void *ctx)
+{
+    ++sends;
+    if (ctx==&smp.ipi[0]) harness_nmi_pending=1;
+    else if (on_send) on_send();
+}
 static const StockKickOps test_ops={message_ready,message_send};
 /* The other processor rings vCPU 0, as a sender does after it wrote what the
  * bit refers to. */
@@ -90,7 +114,8 @@ static void guest_tables(void)
 /* A board of one or two vCPUs, ready to run vCPU 0. */
 static int setup(unsigned vcpus)
 {
-    on_unlock=0; on_taken=0; on_exchange=0; unlocks=0; sends=0; harness_on_sleep=0; icr_busy=0;
+    on_unlock=0; on_taken=0; on_exchange=0; on_or=0; on_send=0;
+    unlocks=0; sends=0; icr_waits=0; harness_on_sleep=0; icr_busy=0;
     harness_on_entry=0; harness_on_ramfb=0; harness_on_clock=0; harness_nmi_pending=0; harness_serial[0]=0;
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp);
@@ -819,18 +844,20 @@ static void tell_second(UINT32 low, uint64_t bell)
     (void)stock_kick(&vcpu[1].words,&cpu[1].kick,bell,&test_ops,&smp.ipi[1]);
     harness_nmi_pending=1;
 }
+static UINT64 seen_after_init; /* its flush record between the INIT and the next STARTUP */
 static void startup_while_asleep(void)
 {
     if (++sleeps>2) { fprintf(stderr,"the started vCPU sleeps again\n"); exit(1); }
+    seen_after_init=vcpu[1].flush_seen;
     tell_second(sleeps==1 ? 0x4609 : 0x460a,STOCK_REQ_STARTUP);
 }
-static struct { UINT64 cs_base, rip, cr0; UINT8 flush; UINT64 seen; unsigned slept; } started[2];
+static struct { UINT64 cs_base, rip, cr0; UINT8 flush; unsigned slept; } started[2];
 static void look_at_start(unsigned n)
 {
     UINT8 *vmcb=page1;
     if (n>1) return;
     started[n].cs_base=FIELD(UINT64,Cs+8); started[n].rip=FIELD(UINT64,Rip); started[n].cr0=FIELD(UINT64,Cr0);
-    started[n].flush=FIELD(UINT8,TlbControl); started[n].seen=vcpu[1].flush_seen; started[n].slept=sleeps;
+    started[n].flush=FIELD(UINT8,TlbControl); started[n].slept=sleeps;
     if (n) return;
     vcpu[1].flush_seen=7;
     tell_second(0x4500,STOCK_REQ_INIT);
@@ -855,14 +882,183 @@ static int init_and_startup(void)
     CHECK(harness_entries==2 && sleeps==2 && started[0].slept==1 && started[1].slept==2);
     CHECK(started[0].cs_base==0x9000 && !started[0].rip && !(started[0].cr0&1) && started[0].flush);
     CHECK(started[1].cs_base==0xa000 && !started[1].rip && !(started[1].cr0&1) && started[1].flush);
-    CHECK(started[1].seen==STOCK_SMP_SHOOT_NEVER);
+    CHECK(seen_after_init==STOCK_SMP_SHOOT_NEVER);
     CHECK(!smp.record[1].init_req && !smp.record[1].startup_req && smp.record[1].life==StockVcpuStarted);
     CHECK(board.router.sipi_accepted==2 && board.router.init_accepted==1);
     return 0;
 }
 
+/* A page that is written and executed: each first use changes the one nested
+ * table. The write is served by the first of the owners, the DXE image's. */
+#define PageGpa UINT64_C(0x600000)
+#define EXEC_FAULT {0x400,(UINT64_C(1)<<32)|0x15,PageGpa,0,second_is_in_guest}
+static UINT64 leaf(void)
+{
+    const UINT64 table=stock_dxe_window_find(PageGpa);
+    return table ? w01_table(arena,table)[(PageGpa>>12)&511]&~UINT64_C(0x60) : 0;
+}
+static void second_is_in_guest(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)vmcb; (void)frame;
+    second_runs();
+}
+static void image_writes(UINT8 *vmcb, UINT64 *frame)
+{
+    second_is_in_guest(vmcb,frame);
+    FIELD(UINT64,Rip)=PageGpa+0x1000;
+}
+static const HarnessExit exec_fault[1]={EXEC_FAULT};
+static UINT64 leaf_at_kick[2];
+static uint32_t editor_at_kick[2];
+static void second_leaves(void)
+{
+    if (sends<=2) { leaf_at_kick[sends-1]=leaf(); editor_at_kick[sends-1]=smp.editor; }
+    cpu[1].kick.pending=0; ++cpu[1].kick.taken;
+    vcpu[1].words.state=StockVcpuHost;
+}
+static UINT8 flush_at[4];
+static unsigned sends_at[4];
+static uint64_t asked_at[4];
+static void look_at_entry(unsigned n)
+{
+    UINT8 *vmcb=page0;
+    if (n>=4) return;
+    flush_at[n]=FIELD(UINT8,TlbControl); sends_at[n]=sends; asked_at[n]=(uint64_t)vcpu[1].words.request;
+}
+/* A change of the nested table waits until the other vCPU has left guest mode,
+ * before the first owner stores anything, and moves the epoch. */
+static int change_with_other_in_guest(void)
+{
+    static const HarnessExit script[2]={EXEC_FAULT,{0x400,(UINT64_C(1)<<32)|0x7,PageGpa,0,image_writes}};
+    static const StockDxeImageInfo image={PageGpa,0x4000,PageGpa+0x1000,1,{{PageGpa+0x1000,PageGpa+0x2000}}};
+    CHECK(setup(2) && harness_ram(PageGpa,EFI_PAGE_SIZE) && stock_dxe_reg_add(&image));
+    const UINT64 cold=leaf(), ram=stock_ram.backing_pa+PageGpa;
+    on_send=second_leaves; harness_on_entry=look_at_entry; smp.changed_by=7;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,2);
+    stock_dxe_registry_count=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3 && sends==2);
+    CHECK(leaf_at_kick[0]==cold && leaf_at_kick[1]==(ram|5) && leaf()==(ram|W01_NX|7));
+    CHECK(editor_at_kick[0]==1 && editor_at_kick[1]==1 && !smp.editor);
+    CHECK(smp.shoot.epoch==2 && smp.changed_by==0 && vcpu[0].flush_seen==2 && flush_at[1] && flush_at[2]);
+    CHECK(asked_at[1]&STOCK_REQ_PAUSE);
+    return 0;
+}
+
+/* A device access and a fault the gate settles by itself stop nobody. */
+static int faults_that_stop_nobody(void)
+{
+    static const HarnessExit script[2]={{0x400,(UINT64_C(1)<<32)|4,IRR_WORD,0,load},
+                                        {0x400,(UINT64_C(1)<<32)|4,0x300010,0,0}}; /* spurious: the page is mapped */
+    CHECK(setup(2));
+    second_runs(); load_from=IRR_WORD; harness_on_entry=look_at_entry;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,2);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3 && vcpu[0].npf_retry.pending);
+    CHECK(!sends_at[2] && !asked_at[2] && !smp.shoot.epoch && !smp.editor);
+    return 0;
+}
+
+/* Nothing is changed when the other vCPU stays in guest mode, or cannot be
+ * told: the board stops by name with the editor still recorded. */
+static int change_refused(void)
+{
+    CHECK(setup(2) && harness_ram(PageGpa,EFI_PAGE_SIZE));
+    UINT64 cold=leaf();
+    clock_calls=0; harness_on_clock=time_passes;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],exec_fault,1);
+    harness_on_clock=0;
+    CHECK(stop && !strcmp(stop,"PROCESSOR NO ANSWER") && harness_entries==1 && leaf()==cold);
+    CHECK(smp.editor==1 && !smp.shoot.epoch);
+    CHECK(strstr(harness_serial,"HV:SMP:STOP:NO ANSWER:CPU=0000000000000001:VCPU=0000000000000001:REQ=0000000000000008:"
+                                "STATE=0000000000000001:SENT=0000000000000001:TAKEN=0000000000000000\r\n"));
+    CHECK(setup(2) && harness_ram(PageGpa,EFI_PAGE_SIZE));
+    cold=leaf(); icr_busy=1;
+    stop=harness_run(&board,&cpu[0],&vcpu[0],exec_fault,1);
+    CHECK(stop && !strcmp(stop,"IPI PENDING") && harness_entries==1 && leaf()==cold);
+    CHECK(smp.editor==1 && !smp.shoot.epoch && !sends && icr_waits==1); /* the stop does not wait for the ICR again */
+    return 0;
+}
+
+static void other_changes_the_table(unsigned n)
+{
+    look_at_entry(n);
+    if (n==1) { (void)stock_smp_shoot_begin(&smp.shoot); smp.changed_by=1; }
+}
+static const HarnessExit three_cpuid[3]={{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0}};
+/* The first entry flushes, and the first one after another vCPU's change. */
+static int flush_after_a_change(void)
+{
+    CHECK(setup(2));
+    harness_on_entry=other_changes_the_table;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],three_cpuid,3);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==4);
+    CHECK(flush_at[0] && !flush_at[1] && flush_at[2] && !flush_at[3] && vcpu[0].flush_seen==1);
+    return 0;
+}
+
+/* Another vCPU stores to the guest's page table entry while an access through it
+ * is emulated here: the store stays. */
+static volatile __int64 *guest_leaf;
+static void other_stores(volatile __int64 *word) { if (word==guest_leaf) *word|=1<<9; }
+static int guest_entry_kept(void)
+{
+    CHECK(setup(2));
+    guest_leaf=(volatile __int64 *)harness_ram(0x1000,0x3000)+1024+((STOCK_APIC_BASE>>21)&511);
+    load_from=IRR_WORD; on_or=other_stores;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],read_irr,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && (*guest_leaf&0x220)==0x220);
+    return 0;
+}
+
+static int fault_image=HV_FAULT_SMP;
+/* Each fault image stops by its own name, with the line that says what
+ * happened, and before a table is changed or a guest entered on it. */
+static int fault_stops(void)
+{
+    CHECK(setup(2) && harness_ram(PageGpa,EFI_PAGE_SIZE));
+    const UINT64 cold=leaf();
+    on_send=second_leaves;
+    if (fault_image==3) {
+        harness_on_entry=other_changes_the_table;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],three_cpuid,3);
+        CHECK(stop && !strcmp(stop,"ENTRY WITH STALE EPOCH") && harness_entries==2);
+        CHECK(strstr(harness_serial,"HV:SMP:STOP:STALE EPOCH:VCPU=0000000000000000:SEEN=0000000000000000:"
+                                    "EPOCH=0000000000000001:BY=0000000000000001\r\n"));
+        /* Its own change is flushed and recorded: the entry after it goes on. */
+        static const HarnessExit own_change[2]={EXEC_FAULT,{0x72,0,0,2,cpuid0}};
+        CHECK(setup(2));
+        on_send=second_leaves; harness_on_entry=look_at_entry;
+        stop=harness_run(&board,&cpu[0],&vcpu[0],own_change,2);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3 && flush_at[1] && smp.shoot.epoch==1);
+        return 0;
+    }
+    clock_calls=0; harness_on_clock=time_passes;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],exec_fault,1);
+    harness_on_clock=0;
+    CHECK(stop && harness_entries==1 && leaf()==cold && !smp.shoot.epoch);
+    CHECK(sends==1); /* the stop's own kick is sent, and the only one */
+    if (fault_image==1) {
+        CHECK(!strcmp(stop,"PROCESSOR NO ANSWER"));
+        CHECK(strstr(harness_serial,"HV:SMP:STOP:NO ANSWER:CPU=0000000000000001:VCPU=0000000000000001:REQ=0000000000000008:"
+                                    "STATE=0000000000000001:SENT=0000000000000000:TAKEN=0000000000000000\r\n"));
+    } else {
+        CHECK(!strcmp(stop,"NPT EDIT WITH PROCESSOR IN GUEST"));
+        CHECK(strstr(harness_serial,"HV:SMP:STOP:NPT EDIT:BY=0000000000000000:VCPU=0000000000000001\r\n"));
+    }
+    return 0;
+}
+
 int main(void)
 {
+    if (fault_image) {
+        CHECK(!fault_stops());
+        printf("stock run smp: PASS (fault image %d stops by its name)\n",fault_image);
+        return 0;
+    }
+    CHECK(!change_with_other_in_guest());
+    CHECK(!faults_that_stop_nobody());
+    CHECK(!change_refused());
+    CHECK(!flush_after_a_change());
+    CHECK(!guest_entry_kept());
     CHECK(!wake_by_message());
     CHECK(!wake_at_release());
     CHECK(!stop_as_a_sleeper_wakes());
@@ -897,6 +1093,6 @@ int main(void)
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
-    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say)");
+    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say; a change of the nested table waits for the other vCPU, moves the epoch and is flushed at the next entry)");
     return 0;
 }

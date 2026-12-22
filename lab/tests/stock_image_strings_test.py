@@ -34,8 +34,7 @@ and `#if HV_FAULT_DISK` around their code.
 `w01`, `w01_pin.h` under --inputs, default this checkout's `build`). In one
 scratch copy of `firmware/` it builds every preset, every preset with one
 component flipped, the fixtures, the clock fault and per-processor bring-up, under the
-compiler's /W4 /WX, and checks each image. The HV_STOCK_SMP = 2 images link
-only with the run loop's StockSmpRunAp. It exercises refused commands,
+compiler's /W4 /WX, and checks each image. It exercises refused commands,
 a failed rebuild, the configuration header and the event fixture callers
 with diagnostics on and off. Nothing is written into the checkout.
 
@@ -129,6 +128,8 @@ FAMILIES = (
     ('HV:SMP:STOP:CPU=0:NO ANSWER', ALWAYS, 'smp2'),
     ('HV:SMP:STOP:SILENT=', ALWAYS, 'smp2'),
     ('HV:SMP:STOP:NO ANSWER:CPU=', ALWAYS, 'smp2'),
+    ('HV:SMP:STOP:NPT EDIT:BY=', ALWAYS, 'smp2'),
+    ('HV:SMP:STOP:STALE EPOCH:VCPU=', ALWAYS, 'smp2'),
     ('HV:XPROF:BEGIN:V=', 'profile', None),
     ('HV:XPROF:K=', 'profile', None),
     ('HV:XPROF:FAST:N=', 'profile', None),

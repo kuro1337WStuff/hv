@@ -145,9 +145,16 @@ static BOOLEAN stock_data_walk(UINT8 *vmcb, StockArena *arena, UINT64 va, BOOLEA
     }
 }
 
+/** Set Accessed in every guest entry of a finished walk and, for a store,
+ * Dirty in the last one. With several vCPUs (HV_STOCK_SMP = 2) another one can
+ * store to an entry meanwhile: a locked OR, which cannot undo that store. */
 static void stock_data_commit(StockDataWalk *w, BOOLEAN store)
 {
+#if HV_STOCK_SMP >= 2
+    for (unsigned n=0;n<w->depth;++n) (void)_InterlockedOr64((volatile __int64 *)w->entries[n],(store && n+1==w->depth)?0x60:0x20);
+#else
     for (unsigned n=0;n<w->depth;++n) *w->entries[n]|=(store && n+1==w->depth)?0x60u:0x20u;
+#endif
 }
 
 /** Longest guest copy one call may make, in bytes. */
