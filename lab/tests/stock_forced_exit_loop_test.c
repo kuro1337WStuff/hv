@@ -131,6 +131,14 @@ static int check_start_and_end(void)
     CHECK(!cpu.fexit.installed);
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);
     CHECK(!strstr(harness_serial,"HV:FEXIT:ON"));
+    CHECK(!strstr(harness_serial,"HV:FEXIT:STRAY"));
+    /* a foreign vector in the self-test: the stop, and which vector it was */
+    harness_serial[0]=0;
+    harness_apic.take_nothing=0; harness_apic.stray=1;
+    memset(&cpu.fexit,0,sizeof cpu.fexit);
+    stop=stock_fexit_start(&cpu.fexit,&harness_fexit_ops,idt,StockDlGateTargets,0);
+    CHECK(stop && !strcmp(stop,"HOST VECTOR"));
+    CHECK(strstr(harness_serial,"HV:FEXIT:STRAY:VECTOR=00000000000000F5\r\n"));
     harness_serial[0]=0;
     StockFexitGateReport(2,0x1234);
     CHECK(!strcmp(harness_serial,"HV:FEXIT:GATE:VECTOR=0000000000000002:RIP=0000000000001234\r\n"));
@@ -268,6 +276,8 @@ static int check_stops(void)
         CHECK(stop && !strcmp(stop,rows[i].stop));
         CHECK(harness_entries==1);
         CHECK(strstr(harness_serial,"HV:UNH:EX=0000000000000060:"));
+        /* the vector's number goes with HOST VECTOR and with no other stop */
+        CHECK((strstr(harness_serial,"HV:FEXIT:STRAY:VECTOR=00000000000000F5\r\n")!=NULL)==(rows[i].prepare==stray));
     }
     CHECK(harness_apic.windows==1); /* the NMI row: named after one pass */
 

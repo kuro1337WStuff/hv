@@ -83,6 +83,15 @@ void StockFexitGateReport(UINT64 vector, UINT64 rip)
     stock_fexit_kv("HV:FEXIT:GATE:VECTOR=",vector); stock_fexit_kv(":RIP=",rip); stock_uart("\r\n");
 }
 
+/** The line that goes with the stop HOST VECTOR, if a gate counted a vector
+ * of class F that is neither the timer's nor the spurious one:
+ *   HV:FEXIT:STRAY:VECTOR=<the last such vector> */
+static void stock_fexit_stray(const StockFexit *s)
+{
+    if (!s->counts.stray) return;
+    stock_fexit_kv("HV:FEXIT:STRAY:VECTOR=",(UINT64)s->counts.vector); stock_uart("\r\n");
+}
+
 /** stock_fexit_setup, which prints HV:FEXIT:SETUP:APIC and
  * HV:FEXIT:SETUP:VMCR before two of its steps, then either the one line
  *   HV:FEXIT:ON:X2=<x2APIC mode>:VECTOR=<timer vector>:RLO=<rate>:RHI=<rate>
@@ -95,7 +104,7 @@ void StockFexitGateReport(UINT64 vector, UINT64 rip)
 static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UINT8 *idt, const UINT64 *targets, int x2)
 {
     const char *stop=stock_fexit_setup(s,ops,idt,targets);
-    if (stop) { stock_fexit_teardown(s); return stop; }
+    if (stop) { stock_fexit_stray(s); stock_fexit_teardown(s); return stop; }
     stock_fexit_kv("HV:FEXIT:ON:X2=",(UINT64)x2); stock_fexit_kv(":VECTOR=",StockFexitTimerVector);
     stock_fexit_kv(":RLO=",s->rate.lo); stock_fexit_kv(":RHI=",s->rate.hi);
     stock_fexit_kv(":PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u); stock_uart("\r\n");
@@ -757,7 +766,8 @@ static StockExitResult stock_handle_ferr(void *context, UINT8 *vmcb, UINT64 fram
  * stock_event_enter() delivers it. An interrupted delivery was queued again
  * before dispatch. An exit the run goes on from prints nothing; the first
  * ones are kept for stock_fexit_end().
- * Stops by name when nothing, another vector, an NMI or an INIT was taken. */
+ * Stops by name when nothing, another vector (its number is printed), an NMI
+ * or an INIT was taken. */
 static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     const StockExitCtx *c=context;
@@ -765,7 +775,7 @@ static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 fram
     (void)frame;
     const StockFexitTook took=stock_fexit_take(s);
     const char *stop=stock_fexit_took_stop(took);
-    if (stop) return stock_exit_terminal(stop,"UNH");
+    if (stop) { stock_fexit_stray(s); return stock_exit_terminal(stop,"UNH"); }
     StockFexitHit hit={0,0,0};
     if (took==StockFexitTookTimer) hit=stock_fexit_fired(s,stock_elapsed_ns(c->board));
     stock_fexit_count_exit(s,FIELD(UINT64,Rip),hit);

@@ -146,7 +146,7 @@ static void harness_window(void *context, StockFexitCounts *counts)
     (void)context;
     ++harness_apic.windows;
     if (harness_apic.spurious) ++counts->spurious;
-    if (harness_apic.stray) ++counts->stray;
+    if (harness_apic.stray) { ++counts->stray; counts->vector=0xf5; }
     if (harness_apic.nmi) ++counts->nmi;
     if (harness_apic.pending && !harness_apic.take_nothing) { ++counts->taken; harness_apic.pending=0; }
 }
