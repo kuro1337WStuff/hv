@@ -30,7 +30,13 @@
  * a while: a waiter behind any number of holds that each stay inside the
  * bound is never reported; a hold that does not is reported with the
  * holder's slot. A clock that steps forward reads as time passed and can end
- * a healthy wait.
+ * a healthy wait; so can one reading that is far too low when it is the one a
+ * measurement starts with.
+ *
+ * Assumed, not checked in the manual: the clock read completes before the
+ * ticket load that follows it. RDTSC is not serializing (AMD APM vol. 2
+ * §13.2.4 p. 887); the ordering of an MSR read was not checked. An early load
+ * could count at most that overlap, nanoseconds, towards a hold.
  *
  * A second bound per hold counts polls (stock_smp_wait.h) and ends the wait
  * when the clock stands still. A reading below the start of the measurement
@@ -43,12 +49,15 @@
  *
  * Stop. A waiter reads the board's stop flag at every poll and leaves the
  * queue when it is set; its ticket is then never served, so nobody behind it
- * can get the lock and each must see the flag too. After a stop the lock is
- * not used again: the stop path prints without it. The same holds after a
+ * can get the lock and each must see the flag too. Callers do not use the
+ * lock again after a stop (the stop path prints without it), nor after a
  * timeout, which the caller turns into the board stop. A processor that
  * holds the lock and raises the flag before it releases is certain that no
  * waiter gets the lock afterwards. A flag raised by a processor that does
- * not hold the lock is seen at the waiter's next poll.
+ * not hold the lock is seen at a waiter's next poll, if there is one: a
+ * waiter that read the flag just before and finds its turn in the same poll
+ * takes the lock. A caller that must not run after a stop reads the flag
+ * again once it holds the lock.
  *
  * Memory ordering (AMD APM vol. 2, 24593 Rev. 3.46). The ticket is drawn
  * with a locked XADD (§7.3.3 p. 659: locked read-modify-write operations are
@@ -61,10 +70,13 @@
  * the store that releases is visible, and the next holder reads the board
  * only after it has seen that store. The same rules make the flag raised
  * before a release visible to the waiter that reads the flag after the
- * ticket. No fence instruction is needed for this; the compiler barriers
- * keep the compiler from moving board accesses across the two points. A hold
- * that writes other memory types or uses non-temporal stores, and needs them
- * seen before the release, has to fence itself (§7.1.3 p. 653).
+ * ticket. With more than two processors, holder C sees the writes of holder A
+ * through B's release: "Dependent stores between different processors appear
+ * to occur in program order" (§7.2 p. 655). No fence instruction is needed
+ * for this; the compiler barriers keep the compiler from moving board
+ * accesses across the two points. A hold that writes other memory types or
+ * uses non-temporal stores, and needs them seen before the release, has to
+ * fence itself (§7.1.3 p. 653).
  *
  * Pure: the caller supplies the clock and the stop flag as callbacks. No
  * MSR or port access; the only instructions of its own are XADD and PAUSE.
@@ -80,8 +92,10 @@
  * own bounded wait for other processors. */
 #define STOCK_BOARD_LOCK_HOLD_TICKS UINT64_C(50000000)
 
-/** Holder slot reported when the served ticket has no published holder: the
- * processor that drew it has not taken the lock. */
+/** Holder slot reported when the ticket that outlasted the bound has no
+ * published holder: the processor that drew it has not taken the lock, or it
+ * released and the next one published between the last poll and the report.
+ * The report is diagnostic only. */
 #define STOCK_BOARD_LOCK_NOBODY UINT32_MAX
 
 /** All zero is the free lock. */
@@ -196,6 +210,8 @@ static inline StockBoardLockResult stock_board_lock_acquire(StockBoardLock *l, u
 /** Release. Caller holds the lock. */
 static inline void stock_board_lock_release(StockBoardLock *l)
 {
+    /* Keeps the compiler from moving a board access past the release. No host
+     * test can show that it is needed: without it the test still passes. */
     _ReadWriteBarrier();
     l->serving = (long)((uint32_t)l->serving + 1u);
 }

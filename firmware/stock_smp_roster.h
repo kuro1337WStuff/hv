@@ -4,7 +4,9 @@
  * Pass 1 (stock_smp_roster_count) counts, the caller allocates storage for
  * that many ids, pass 2 (stock_smp_roster_fill) fills it. Both passes walk
  * RSDP -> XSDT -> MADT with stock_smp_roster_find(), so the table, which is
- * firmware memory, is checked again when it is read again.
+ * firmware memory, is checked again when it is read again. Pass 2 refuses a
+ * count or a local APIC address other than pass 1 saw. The ids and their
+ * order are those of pass 2.
  *
  * The one limit is the width of the xAPIC destination: ids 0..254 are
  * addressable and FFh is the broadcast (AMD APM vol. 2, 24593 Rev. 3.46,
@@ -151,8 +153,8 @@ static inline StockMadtVerdict stock_smp_roster_count(uint64_t rsdp_pa, StockSmp
  * @return NULL on success, `counted->count` ids written in table order.
  *         Otherwise the name of the refusal and all `room` words of `ids` are
  *         zero: the verdict name of tables that no longer parse,
- *         "MADT CHANGED" for another count, "MADT ROOM" for storage smaller
- *         than the count. */
+ *         "MADT CHANGED" for another count or local APIC address, "MADT ROOM"
+ *         for storage smaller than the count. */
 static inline const char *stock_smp_roster_fill(uint64_t rsdp_pa, StockSmpAcpiMap map, void *ctx,
                                                 const StockSmpCensus *counted, uint32_t *ids, uint32_t room)
 {
@@ -162,7 +164,7 @@ static inline const char *stock_smp_roster_fill(uint64_t rsdp_pa, StockSmpAcpiMa
     StockMadtVerdict v = stock_smp_roster_find(rsdp_pa, map, ctx, &madt, &len);
     if (v == StockMadtOk) v = stock_smp_roster_scan(madt, len, ids, room, &c);
     const char *refusal = v != StockMadtOk ? stock_smp_madt_name(v) :
-                          c.count != counted->count ? "MADT CHANGED" :
+                          c.count != counted->count || c.lapic_address != counted->lapic_address ? "MADT CHANGED" :
                           c.count > room ? "MADT ROOM" : 0;
     if (refusal) for (uint32_t i = 0; i < room; ++i) ids[i] = 0;
     return refusal;

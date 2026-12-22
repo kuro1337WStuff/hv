@@ -177,6 +177,14 @@ static int walk_checks(void)
     for (unsigned i=0;i<4;++i) { rebuild(); memcpy(mem+Fadt,"APIC",4); mem[Fadt+i]^=0x20; fix(mem+Fadt,36,9); CHECK(accepts()); }
     rebuild(); memcpy(mem+Madt,"HPET",4); CHECK(refuses(StockMadtAbsent));
 
+    /* Two tables with signature "APIC": the first listed one is taken. */
+    rebuild();
+    { const uint32_t len=44+lapic(big+44,9,1); big_madt(len); }
+    le32(mem+Xsdt+36,Base+Madt); le32(mem+Xsdt+44,(uint32_t)BIG); fix(mem+Xsdt,52,9);
+    CHECK(accepts());
+    le32(mem+Xsdt+36,(uint32_t)BIG); le32(mem+Xsdt+44,Base+Madt); fix(mem+Xsdt,52,9);
+    CHECK(both_roster(Base+Rsdp,&r)==StockMadtOk && r.count==1 && r.ids[0]==9);
+
     /* MADT: the two length limits and mapping of the whole table. Checksum,
      * signature of the image and entries are the parse's. */
     rebuild(); le32(mem+Madt+4,43); CHECK(refuses(StockMadtHeader));
@@ -222,6 +230,24 @@ static int two_passes(void)
     refusal=stock_smp_roster_fill(Base+Rsdp,map,0,&c,ids,300);
     CHECK(refusal && !strcmp(refusal,"MADT CHANGED"));
     for (uint32_t i=0;i<300;++i) CHECK(ids[i]==0);
+    /* The count as before, the local APIC address moved. */
+    big[44+45*16+4]=1;
+    le32(big+36,0xfee01000u); fix(big,len,9);
+    for (uint32_t i=0;i<300;++i) ids[i]=0xAAAAAAAAu;
+    refusal=stock_smp_roster_fill(Base+Rsdp,map,0,&c,ids,300);
+    CHECK(refusal && !strcmp(refusal,"MADT CHANGED"));
+    for (uint32_t i=0;i<300;++i) CHECK(ids[i]==0);
+    le32(big+36,0xfee00000u); fix(big,len,9);
+    CHECK(!stock_smp_roster_fill(Base+Rsdp,map,0,&c,ids,300));
+    /* One processor more than pass 1 counted. */
+    { StockSmpCensus fewer;
+      big[44+45*16+4]=0; fix(big,len,9);
+      CHECK(stock_smp_roster_count(Base+Rsdp,map,0,&fewer)==StockMadtOk && fewer.count==254);
+      big[44+45*16+4]=1; fix(big,len,9);
+      for (uint32_t i=0;i<300;++i) ids[i]=0xAAAAAAAAu;
+      refusal=stock_smp_roster_fill(Base+Rsdp,map,0,&fewer,ids,300);
+      CHECK(refusal && !strcmp(refusal,"MADT CHANGED"));
+      for (uint32_t i=0;i<300;++i) CHECK(ids[i]==0); }
     big[10]^=1;
     for (uint32_t i=0;i<300;++i) ids[i]=0xAAAAAAAAu;
     refusal=stock_smp_roster_fill(Base+Rsdp,map,0,&c,ids,300);
