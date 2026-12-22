@@ -112,7 +112,6 @@ SFMASK_WRITE = 0xFFFFFFFF00047700                          # event_guest.asm EF_
 DR7_RESET = 0x400             # fixed_vmcb.h
 DR_KEPT = {6: 0xFFFF4FF0, 7: 0xF0400}  # event_guest.asm EF_DR6_KEPT, EF_DR7_KEPT
 DR_UPPER = 0xFFFFFFFF00000000  # event_guest.asm EF_DR_UPPER
-SEL_CODE32 = 0x18             # event_guest.asm EF_SEL_CODE32
 MOV_RAX_DR6 = b'\x0f\x21\xf0'
 MOV_DR6_RAX = b'\x0f\x23\xf0'
 MOV_RAX_DR7 = b'\x0f\x21\xf8'
@@ -595,8 +594,10 @@ class Board:
         return True
 
     def write_dr(self, rip, n, source):
-        """MOV to DR6 or DR7. False ends the run."""
-        narrow = self.reg(x.UC_X86_REG_CS) == SEL_CODE32
+        """MOV to DR6 or DR7. The L bit of the descriptor CS selects tells
+        compatibility mode from 64-bit code. False ends the run."""
+        cs, gdt = self.reg(x.UC_X86_REG_CS), self.reg(x.UC_X86_REG_GDTR)[1]
+        narrow = not struct.unpack('<Q', self.m.mem_read(gdt + (cs & ~7), 8))[0] >> 53 & 1
         if narrow and not self.dr_writes:
             for name in ('RAX', 'RCX', 'RDX', 'RBX', 'RSP', 'RBP', 'RSI', 'RDI', *('R%d' % r for r in range(8, 16))):
                 register = getattr(x, 'UC_X86_REG_' + name)

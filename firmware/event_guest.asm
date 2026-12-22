@@ -183,11 +183,11 @@ option casemap:none
 ;     What a pass shows depends on the platform. The processor does not
 ;     preserve bits 63:32 of a GPR across the change of mode, and in
 ;     compatibility mode they are undefined and may change from cycle to
-;     cycle (Vol. 1, 3.1.2.4), so no code can tell whether they still held
-;     ones when the MOV ran. The guest prints RAX and RCX as they are back in
-;     64-bit code, and does not judge them: with bits 63:32 clear there, a
-;     pass proves nothing about the board; with ones there, the ones most
-;     likely were there at the MOV too.
+;     cycle (Vol. 1, 3.1.2.4), so no guest code can tell whether they still
+;     held ones when the MOV ran. The guest prints RAX and RCX as they are
+;     back in 64-bit code, and does not judge them: with bits 63:32 clear
+;     there, a pass proves nothing about the board; with ones there, the ones
+;     most likely were there at the MOV too.
 ; 11. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
 ;     the board must refuse with its terminal stop.
 ;
