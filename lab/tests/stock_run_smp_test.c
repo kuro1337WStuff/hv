@@ -337,6 +337,32 @@ static int lock_never_freed(void)
     return 0;
 }
 
+/* The entry is given up and the lock does not come back: another processor has
+ * stopped the board, or holds the lock for good. The run ends without the lock,
+ * without a VMRUN, and releases nothing. */
+static int never_freed;
+static void act_at_the_first_release(void)
+{
+    static StockBoardLockWaiter holder;
+    if (unlocks!=1) return;
+    (void)ring();
+    if (!never_freed) { (void)stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",1); return; }
+    stock_board_lock_draw(&board.lock,&holder,1,0);
+    clock_reads=0; harness_on_clock=jump_after_first_read;
+}
+static int refused_after_a_given_up_entry(void)
+{
+    for (never_freed=0;never_freed<2;++never_freed) {
+        CHECK(setup(2));
+        on_unlock=act_at_the_first_release; harness_entries=0; harness_exits=0;
+        const char *stop=stock_run_vcpu(&board,&cpu[0],&vcpu[0]);
+        harness_on_clock=0;
+        CHECK(stop && !strcmp(stop,never_freed ? "BOARD LOCK TIMEOUT" : "OTHER PROCESSOR") && !harness_entries);
+        CHECK(unlocks==1 && (uint32_t)board.lock.next-(uint32_t)board.lock.serving==(never_freed ? 2u : 1u));
+    }
+    return 0;
+}
+
 /* The guest executes HLT with the given IF. */
 static void halt_on(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)=0x202; }
 static void halt_off(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)=0x2; }
@@ -557,6 +583,51 @@ static int blocked_send(void)
     second_sleeps(1); icr_busy=1;
     stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,2);
     CHECK(stop && !strcmp(stop,"IPI PENDING") && harness_entries==1 && !sends);
+    return 0;
+}
+
+/* The clock goes back while a halted vCPU polls it: the wait ends the board.
+ * One reading per pass, 0.1 ms each: the sixth is before the timer's 1 ms. */
+static void clock_steps_back(void) { time_passes(); if (clock_calls==6) harness_clock-=3000; }
+static int clock_stop_in_the_wait(void)
+{
+    CHECK(setup(2));
+    arm_timer();
+    clock_calls=0; harness_on_clock=clock_steps_back;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    harness_on_clock=0;
+    CHECK(stop && !strcmp(stop,"REFERENCE CLOCK") && harness_entries==1);
+    return 0;
+}
+
+/* A kick the wait itself sends finds the ICR busy: it is the waiting processor
+ * that sends nothing more, not the one it wanted to ring. */
+static int blocked_send_in_the_wait(void)
+{
+    CHECK(setup(2));
+    arm_timer(); second_sleeps(500000); icr_busy=1; /* due before the own timer, after the exit's sample */
+    clock_calls=0; harness_on_clock=time_passes;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    harness_on_clock=0;
+    CHECK(stop && !strcmp(stop,"IPI PENDING") && harness_entries==1 && !sends);
+    CHECK(icr_waits==1 && cpu[0].kick_blocked && !cpu[1].kick_blocked);
+    return 0;
+}
+
+/* The stop of a processor without the lock, raised just before the wait clears
+ * its request word: the STOP bit is gone, and only the flag keeps the vCPU from
+ * going to sleep on a stopped board. */
+static unsigned halted_exchanges;
+static void stop_at_the_waits_exchange(void) { if (vcpu[0].halted && ++halted_exchanges==2) stop_at_the_exchange(); }
+static void asleep_on_a_stopped_board(void) { fprintf(stderr,"line %d: the wait sleeps on a stopped board\n",__LINE__); exit(1); }
+static int stop_before_the_waits_exchange(void)
+{
+    CHECK(setup(2));
+    second_runs(); halted_exchanges=0; rang=StockKickSent;
+    on_exchange=stop_at_the_waits_exchange; harness_on_sleep=asleep_on_a_stopped_board;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    CHECK(halted_exchanges==2 && rang==StockKickNotNeeded);
+    CHECK(stop && !strcmp(stop,"OTHER PROCESSOR") && harness_entries==1);
     return 0;
 }
 
@@ -1138,6 +1209,10 @@ int main(void)
     CHECK(!flush_after_a_change());
     CHECK(!guest_entry_kept());
     CHECK(!lines_name_the_vcpu());
+    CHECK(!refused_after_a_given_up_entry());
+    CHECK(!clock_stop_in_the_wait());
+    CHECK(!blocked_send_in_the_wait());
+    CHECK(!stop_before_the_waits_exchange());
     CHECK(!wake_by_message());
     CHECK(!wake_at_release());
     CHECK(!stop_as_a_sleeper_wakes());

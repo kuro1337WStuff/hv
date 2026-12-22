@@ -214,18 +214,23 @@ static int waiter_never_enters(void)
     return 0;
 }
 
-/* The stop of a lock that is never freed says who held it. */
+/* The stop of a lock that is never freed says who held it, whichever vCPU ran
+ * into it. */
 static int names_the_holder(void)
 {
     static const char line[]="HV:SMP:STOP:LOCK HOLDER:CPU=0000000000000003\r\n";
     static StockBoardLockWaiter holder;
-    CHECK(setup());
-    stock_board_lock_draw(&board.lock,&holder,2,1);
-    CHECK(stock_board_lock_poll(&board.lock,&holder,0,0,0)==StockBoardLockHeld);
-    parks_on_kick=6; vcpu[1].words.state=StockVcpuInGuest; vcpu[2].words.state=StockVcpuInGuest;
-    const char *stop=run(0);
-    CHECK(stop && !strcmp(stop,"BOARD LOCK TIMEOUT"));
-    CHECK(!strncmp(harness_serial,line,sizeof line-1) && count("HV:SMP:STOP")==1);
+    for (unsigned k=0;k<2;++k) {
+        CHECK(setup());
+        stock_board_lock_draw(&board.lock,&holder,2,1);
+        CHECK(stock_board_lock_poll(&board.lock,&holder,0,0,0)==StockBoardLockHeld);
+        parks_on_kick=6; vcpu[1].words.state=StockVcpuInGuest; vcpu[2].words.state=StockVcpuInGuest;
+        const char *stop=run(k);
+        CHECK(k ? !stop : (stop && !strcmp(stop,"BOARD LOCK TIMEOUT")));
+        CHECK(board.stop.vcpu==k && !strcmp(board.stop.reason,"BOARD LOCK TIMEOUT") && count(line)==1);
+        /* vCPU 1 prints the stop itself: the first processor has not taken it. */
+        CHECK(count("HV:SMP:STOP")==k+1 && count("HV:SMP:STOP:CPU=0:NO ANSWER\r\n")==k);
+    }
     return 0;
 }
 
