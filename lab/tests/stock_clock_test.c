@@ -45,6 +45,7 @@ static void source_cpuid(int r[4], int leaf)
 #define __readmsr(index) source_msr((unsigned long)(index))
 #define __cpuid(regs,leaf) source_cpuid((regs),(int)(leaf))
 #include "../../firmware/stock_clock.h"
+#include "../../firmware/stock_xapic.h" /* stock_apic_advance: the halted poll's second check */
 
 #define BOUND (UINT64_MAX/100) /* most ticks past the epoch that do not stop */
 
@@ -262,6 +263,43 @@ static int check_one_processor(void)
     return 0;
 }
 
+/* The halted vCPU's poll, stock_handle_hlt(), before this module: it stops as
+ * "REFERENCE CLOCK" below the epoch only, takes any other reading as last, and
+ * relies on stock_apic_advance() to refuse a time behind the xAPIC's, which is
+ * that of the latest sample. */
+static const char *before_poll(Before *board, StockXapic *apic, uint64_t now)
+{
+    if (now<board->start_clock) return "REFERENCE CLOCK";
+    board->last_clock=now;
+    if (!stock_apic_advance(apic,(now-board->start_clock)*100)) return "GUEST HLT";
+    return 0;
+}
+/** The poll stopped at the same readings. A reading behind the latest one but
+ * not behind the epoch was named "GUEST HLT" there and is "REFERENCE CLOCK"
+ * from a sample. */
+static int check_halted_poll(void)
+{
+    enum { epoch=5000 };
+    static const struct { uint64_t reading; const char *before; } last[]={
+        {epoch+99,"GUEST HLT"}, {epoch,"GUEST HLT"}, {epoch-1,"REFERENCE CLOCK"} };
+    for (unsigned i=0;i<sizeof last/sizeof last[0];++i) {
+        StockBoardClock board;
+        StockCpuClock cpu={0};
+        Before old={epoch,epoch};
+        StockXapic apic=STOCK_XAPIC_COLD;
+        source_reading=epoch;
+        stock_clock_start(&board,&cpu);
+        for (uint64_t now=epoch;now<=epoch+100;now+=50) {
+            CHECK(!before_poll(&old,&apic,now) && !sample(&board,&cpu,now));
+            CHECK(stock_clock_elapsed_ns(&board)==(old.last_clock-old.start_clock)*100);
+        }
+        const char *was=before_poll(&old,&apic,last[i].reading);
+        CHECK(was && !strcmp(was,last[i].before));
+        CHECK(stopped(sample(&board,&cpu,last[i].reading)));
+    }
+    return 0;
+}
+
 /* ---- the header's text ---- */
 static unsigned occurrences(const char *text, const char *what)
 {
@@ -298,7 +336,7 @@ int main(void)
     static const unsigned processors[]={1,2,3,8,64,255};
     for (unsigned i=0;i<sizeof processors/sizeof processors[0];++i)
         if (check_processors(processors[i],100000)) { fprintf(stderr,"with %u processors\n",processors[i]); return 1; }
-    if (check_one_processor() || check_source()) return 1;
+    if (check_one_processor() || check_halted_poll() || check_source()) return 1;
     CHECK(!source_wrong_msr);
     puts("stock clock: PASS (CPUID conditions, clamp, count and largest lag across processors, both stops at their boundary, one processor equal to the earlier arithmetic, one MSR read in the header)");
     return 0;
