@@ -1,0 +1,887 @@
+"""Run the fixture guest for two processors (firmware/smp_guest.asm, image
+built by firmware/smp_fixture.h) with Unicorn, as two virtual processors over
+one memory, against a small model of the stock board.
+
+Run from the worktree root inside a vcvars64 prompt:
+    python -B lab/tests/smp_fixture_replay.py
+The test assembles both variants of the guest with ml64 and builds a small
+program with cl that links the guest, calls smp_fixture_build and writes the
+image; without the tools it accepts images that are not older than the
+sources. Everything it writes is under build/.
+
+The model: COM1; CPUID leaf 1 and MSR 1Bh per vCPU; one local APIC per vCPU
+with INIT, STARTUP, fixed, lowest-priority and NMI messages by AMD APM vol. 2
+chapter 16; NMI blocking until IRET; HLT with wake; a one-shot timer; the
+guest TSC; nested page rights (writable and not executable until the first
+fetch, which needs long mode, then read+execute until a write). The vCPUs
+are switched at instruction boundaries by fixed schedules of (instructions of
+vCPU 0, instructions of vCPU 1). A vCPU's INIT, STARTUP and interrupts take
+effect at its next instruction boundary.
+
+It cannot show: anything of the hypervisor's own code (its exit handlers,
+router, wait, clock and table protocol are replaced by this model, and so is
+its MMIO decoder: any access width 4 to the local APIC page is taken); two
+processors running at the same time, weak ordering or a lock; the kick and
+the world stop (a first fetch only books one exit on every other running
+vCPU), the TLB and the epoch, so part 8 only shows that neither loop does
+anything that would exit, that the page is fetched while vCPU 1 is in its
+loop and that the guest checks vCPU 1's registers across that exit; how late
+a real NMI or wake arrives; the nested walk; real time
+(one instruction is 2,500 TSC ticks here); that a real processor starts at
+vector x 1000h (assumed, the MultiProcessor Specification is not on disk).
+"""
+import ctypes
+import shutil
+import struct
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+import unicorn as uc
+from unicorn import x86_const as x
+
+PAGE = 4096
+APIC = 0xFEE00000
+BLOCK = 0x1000000
+START_PAGE, LATE_PAGE = 0x8000, 0x9000
+TICKS = 2500                    # guest TSC ticks per emulated instruction
+CLOCK0 = 10 ** 13               # the TSC at the start of a run
+# Offsets in the image block (smp_fixture.h SF_P_) and in the mailbox.
+P_MAIL, P_TOUCH, P_SPIN, P_CODE = 10, 11, 12, 13
+M_READY, M_GO = 0xC0, 0xC1
+CMD_SPIN = 8                    # smp_guest.asm: the command of part 8
+SCHEDULES = [(1, 1), (7, 7), (50, 3), (3, 50), (257, 64), (1000, 1000)]
+
+BUILD = Path('build')
+ASM = Path('firmware/smp_guest.asm')
+HEADER = Path('firmware/smp_fixture.h')
+
+# Writes the image: rip, rsp, cr3, cr4, cr0, efer, rflags, rbx, gdt base,
+# gdt limit, idt base, idt limit, pages, then the offsets of SfApStart,
+# SfApLate and SfCodeEnd, then the block and the two start pages. With the
+# argument "refuse" it checks that bad arguments write nothing.
+DUMPER = r'''
+#include <stdio.h>
+#include <string.h>
+#include <malloc.h>
+#include "smp_fixture.h"
+extern const uint8_t SfStart[], SfEnd[], SfApStart[], SfApLate[], SfCodeEnd[];
+extern const SmpFixtureGate SfGates[], SfGatesEnd[];
+extern const uint32_t SfBlobMax;
+int main(int argc, char **argv)
+{
+    const size_t bytes=(size_t)(SfEnd-SfStart), count=(size_t)(SfGatesEnd-SfGates);
+    const size_t ap=(size_t)(SfApStart-SfStart), late=(size_t)(SfApLate-SfStart);
+    const size_t pages=smp_fixture_pages(bytes);
+    uint8_t *block=_aligned_malloc(pages*SF_PAGE,SF_PAGE), *low=_aligned_malloc(2*SF_PAGE,SF_PAGE);
+    SmpFixtureCpu cpu;
+    if (argc!=2 || !pages || !block || !low) return 2;
+    if (!strcmp(argv[1],"refuse")) {
+        SmpFixtureGate bad[2]={{SF_GATE_DEFAULT,0},{SF_GATE_DEFAULT,0}};
+        memset(block,0xab,pages*SF_PAGE); memset(low,0xab,2*SF_PAGE);
+        if (smp_fixture_build(block,low,SfStart,bytes,SfGates,count,ap,ap,&cpu) ||
+            smp_fixture_build(block,low,SfStart,bytes,SfGates,count,bytes,late,&cpu) ||
+            smp_fixture_build(block,low,SfStart,bytes,SfGates,count,ap,bytes,&cpu) ||
+            smp_fixture_build(block,low,SfStart,bytes,SfGates,count-1,ap,late,&cpu) ||
+            smp_fixture_build(block,low,SfStart,bytes,bad,2,ap,late,&cpu) ||
+            smp_fixture_build(block,low+1,SfStart,bytes,SfGates,count,ap,late,&cpu) ||
+            smp_fixture_build(block+1,low,SfStart,bytes,SfGates,count,ap,late,&cpu) ||
+            smp_fixture_build(block,low,SfStart,SF_BLOB_MAX+1,SfGates,count,ap,late,&cpu)) return 3;
+        for (size_t i=0;i<pages*SF_PAGE;++i) if (block[i]!=0xab) return 4;
+        for (size_t i=0;i<2*SF_PAGE;++i) if (low[i]!=0xab) return 5;
+        if (SfBlobMax!=SF_BLOB_MAX) return 9;
+        return smp_fixture_pages(SF_BLOB_MAX)==SF_BLOCK_PAGES && !smp_fixture_pages(SF_BLOB_MAX+1) &&
+               !smp_fixture_pages(0) ? 0 : 6;
+    }
+    if (!smp_fixture_build(block,low,SfStart,bytes,SfGates,count,ap,late,&cpu)) return 7;
+    const uint64_t head[16]={cpu.rip,cpu.rsp,cpu.cr3,cpu.cr4,cpu.cr0,cpu.efer,cpu.rflags,cpu.rbx,
+        cpu.gdt_base,cpu.gdt_limit,cpu.idt_base,cpu.idt_limit,pages,ap,late,(uint64_t)(SfCodeEnd-SfStart)};
+    FILE *out=fopen(argv[1],"wb");
+    if (!out || fwrite(head,8,16,out)!=16 || fwrite(block,SF_PAGE,pages,out)!=pages ||
+        fwrite(low,SF_PAGE,2,out)!=2 || fclose(out)) return 8;
+    return 0;
+}
+'''
+HEAD = ('rip', 'rsp', 'cr3', 'cr4', 'cr0', 'efer', 'rflags', 'rbx', 'gdt_base', 'gdt_limit', 'idt_base',
+        'idt_limit', 'pages', 'ap', 'late', 'code_end')
+
+
+def run(command):
+    """Run a build tool; raise with its output when it fails."""
+    done = subprocess.run(command, capture_output=True, text=True, errors='replace')
+    if done.returncode:
+        raise RuntimeError('%s: exit %d\n%s%s' % (command[0], done.returncode, done.stdout, done.stderr))
+
+
+def build(variant):
+    """The image of `variant` ('' or 'absent') as (header dict, block, low),
+    rebuilt when the tools are on PATH; see the module docstring."""
+    name = 'smp_fixture' + ('_' + variant if variant else '')
+    image = BUILD / (name + '.img')
+    if shutil.which('ml64') and shutil.which('cl'):
+        BUILD.mkdir(exist_ok=True)
+        obj, source, exe = BUILD / (name + '.obj'), BUILD / (name + '_dump.c'), BUILD / (name + '_dump.exe')
+        defines = ['/DSMP_FIXTURE_ABSENT'] if variant == 'absent' else []
+        run(['ml64', '/nologo', '/c', '/W3', '/WX', *defines, '/Fo%s' % obj, str(ASM)])
+        source.write_text(DUMPER)
+        run(['cl', '/nologo', '/std:c11', '/W4', '/WX', '/D_CRT_SECURE_NO_WARNINGS', '/Ifirmware',
+             '/Fo%s\\' % BUILD, '/Fe%s' % exe, '/Tc%s' % source, str(obj)])
+        run([str(exe), str(image)])
+        run([str(exe), 'refuse'])
+    elif not image.is_file() or image.stat().st_mtime < max(ASM.stat().st_mtime, HEADER.stat().st_mtime):
+        raise RuntimeError('%s missing or older than its sources and ml64/cl are not on PATH' % image)
+    data = image.read_bytes()
+    head = dict(zip(HEAD, struct.unpack_from('<16Q', data)))
+    at = 16 * 8
+    block = data[at:at + head['pages'] * PAGE]
+    return head, block, data[at + head['pages'] * PAGE:]
+
+
+# Instruction bytes the board (or this model in its place) acts on: CPUID,
+# RDMSR, WRMSR, RDTSC, OUT DX,AL, IN AL,DX, OUT DX,EAX, HLT, UD2, VMMCALL,
+# MOV CR4, MOV CR8, MOV from DR7, MOV to DR0, RDTSCP, STGI, XSETBV, DIV ECX.
+INTERCEPTED = {b'\x0f\xa2', b'\x0f\x32', b'\x0f\x30', b'\x0f\x31', b'\xee', b'\xec', b'\xef', b'\xf4',
+               b'\x0f\x0b', b'\x0f\x01\xd9', b'\x0f\x22\xe0', b'\x44\x0f\x22\xc0', b'\x0f\x21\xf8',
+               b'\x0f\x23\xc0', b'\x0f\x01\xf9', b'\x0f\x01\xdc', b'\x0f\x01\xd1', b'\xf7\xf1'}
+# The instructions that do not retire: exit kind and the vector injected.
+FAULTING = {b'\x0f\x0b': ('ud', 6), b'\x0f\x01\xd9': ('vmmcall', 6), b'\x0f\x01\xf9': ('rdtscp', 6),
+            b'\x0f\x01\xdc': ('stgi', 6), b'\x0f\x01\xd1': ('xsetbv', 6), b'\xf7\xf1': ('de', 0)}
+
+
+class Stop(Exception):
+    """The board's stop; str() is its reason."""
+
+
+class Apic:
+    """One local APIC in the state after reset (APM vol. 2 Table 16-2)."""
+
+    def __init__(self):
+        self.tpr = 0
+        self.ldr = 0
+        self.svr = 0xFF
+        self.icr_high = 0
+        self.lvtt = 0x10000
+        self.tdcr = 0
+        self.ticr = 0
+        self.deadline = None      # TSC at which the one-shot timer expires
+        self.irr = set()
+        self.isr = set()
+
+    def ppr_class(self):
+        """Processor priority class (APM vol. 2 section 16.6.4)."""
+        return max(self.tpr >> 4, max(self.isr, default=0) >> 4)
+
+    def apr(self):
+        """Arbitration priority class (APM vol. 2 section 16.6.2)."""
+        return max(self.tpr >> 4, max(self.isr, default=0) >> 4, max(self.irr, default=0) >> 4)
+
+    def top(self):
+        """The requested vector the processor priority lets through, or None."""
+        vector = max(self.irr, default=None)
+        return vector if vector is not None and vector >> 4 > self.ppr_class() else None
+
+
+class Vcpu:
+    """One vCPU: its local APIC, its start state and, once started, its
+    emulator in 64-bit mode."""
+
+    def __init__(self, number):
+        self.k = number
+        self.apic = Apic()
+        self.m = None
+        self.life = 'running' if number == 0 else 'wait'   # 'wait': for STARTUP
+        self.vector = None        # accepted STARTUP not yet applied
+        self.halted = False
+        self.nmi = False          # latched NMI
+        self.blocked = False      # NMI handler entered, IRET not yet executed
+        self.iret = False         # the instruction before this one was IRETQ
+        self.shadow = False       # the instruction before this one was STI
+        self.resume = 0           # its processor does not run before this TSC
+        self.arrived = []         # start pages this vCPU ran
+
+
+class Board:
+    """The model. `n` is the vCPU count the guest is told; only vCPU 0 and 1
+    can run, the others stay in the state after reset. `faults` are defects
+    of the model; `schedule` the two instruction quanta."""
+
+    def __init__(self, image, n=4, faults=(), schedule=(50, 50), tick=TICKS):
+        head, block, low = image
+        self.tick = tick
+        self.head = head
+        self.n = n
+        self.faults = set(faults)
+        self.schedule = schedule
+        self.ticks = CLOCK0
+        self.text = bytearray()
+        self.writers = []             # the vCPU of each serial byte
+        self.stop = None
+        self.drops = []               # (ICR low, ICR high) of messages with no target
+        self.sipi_accepted = 0
+        self.rights = {}              # guest page -> 'rw', 'rx' or 'rwx'
+        self.first_fetch = []         # (vCPU, page)
+        self.exits = [[], []]         # per vCPU: kind of each exit
+        self.spin = None              # part 8: (exit counts at READY, at GO)
+        self.spin_if = None
+        self.pending = None
+        self.stalled = False          # 'stall-spin' has stopped vCPU 1
+        self.quantum = 0
+        self.current = None
+        self.low = (ctypes.c_uint8 * 0x200000)()
+        self.block = (ctypes.c_uint8 * 0x200000)()
+        ctypes.memmove(ctypes.addressof(self.low) + START_PAGE, low, len(low))
+        ctypes.memmove(self.block, block, len(block))
+        self.code = BLOCK + P_CODE * PAGE
+        self.vcpus = [Vcpu(k) for k in range(min(n, 256))]
+        self.zero = self.vcpus[0]
+        self.zero.m = self.long_mode_engine(self.zero, head['gdt_base'], head['gdt_limit'], 8)
+        m = self.zero.m
+        m.reg_write(x.UC_X86_REG_IDTR, (0, head['idt_base'], head['idt_limit'], 0))
+        m.reg_write(x.UC_X86_REG_RIP, head['rip'])
+        m.reg_write(x.UC_X86_REG_RSP, head['rsp'])
+        m.reg_write(x.UC_X86_REG_EFLAGS, head['rflags'])
+        m.reg_write(x.UC_X86_REG_RBX, head['rbx'])
+
+    # ---- memory and engines ----
+    def map_memory(self, m):
+        """Give the emulator `m` the first 2 MiB and the fixture's block, the
+        memory both vCPUs share."""
+        m.mem_map_ptr(0, len(self.low), uc.UC_PROT_ALL, ctypes.addressof(self.low))
+        m.mem_map_ptr(BLOCK, len(self.block), uc.UC_PROT_ALL, ctypes.addressof(self.block))
+
+    def long_mode_engine(self, v, gdt, gdt_limit, cs):
+        """A 64-bit emulator for `v` on the fixture's tables, with its own
+        local APIC and hooks."""
+        head = self.head
+        m = uc.Uc(uc.UC_ARCH_X86, uc.UC_MODE_64)
+        self.map_memory(m)
+        m.mmio_map(APIC, PAGE, lambda m, o, s, u: self.apic_read(v, o, s), None,
+                   lambda m, o, s, value, u: self.apic_write(v, o, s, value), None)
+        m.reg_write(x.UC_X86_REG_GDTR, (0, gdt, gdt_limit, 0))
+        m.reg_write(x.UC_X86_REG_CR4, head['cr4'])
+        m.reg_write(x.UC_X86_REG_CR3, head['cr3'])
+        m.msr_write(0xC0000080, head['efer'])
+        m.reg_write(x.UC_X86_REG_CR0, head['cr0'])
+        for reg in (x.UC_X86_REG_SS, x.UC_X86_REG_DS, x.UC_X86_REG_ES):
+            m.reg_write(reg, 0x10)
+        m.reg_write(x.UC_X86_REG_CS, cs)
+        m.hook_add(uc.UC_HOOK_CODE, lambda m, address, size, u: self.on_code(v, address, size))
+        m.hook_add(uc.UC_HOOK_MEM_WRITE, lambda m, a, address, size, value, u: self.on_write(v, address, value))
+        m.hook_add(uc.UC_HOOK_INTR, lambda m, number, u: self.on_exception(v, number))
+        return m
+
+    def start(self, v):
+        """Apply an accepted STARTUP: run the start page from real mode to the
+        jump into the blob, then continue in a 64-bit emulator."""
+        base = v.vector << 12
+        v.vector, v.life, v.halted = None, 'running', False
+        v.arrived.append(base)
+        m = uc.Uc(uc.UC_ARCH_X86, uc.UC_MODE_16)
+        self.map_memory(m)
+        m.reg_write(x.UC_X86_REG_CS, base >> 4)
+        state = {'count': 0}
+
+        def step(m, address, size, user):
+            page = address & ~(PAGE - 1)
+            if address >= self.code:
+                m.emu_stop()
+                return
+            if page != base or (address + size - 1) & ~(PAGE - 1) != base:
+                raise Stop('START CODE LEAVES ITS PAGE %x' % address)
+            if self.rights.get(page) not in ('rx', 'rwx'):
+                raise Stop('NESTED PAGE FAULT fetch %x' % page)
+            code = bytes(m.mem_read(address, size))
+            state['count'] += 1
+            if state['count'] > 64:
+                raise Stop('START CODE DOES NOT ARRIVE')
+
+        def write(m, access, address, size, value, user):
+            raise Stop('NESTED PAGE FAULT write %x before long mode' % address)
+
+        def port(*args):
+            raise Stop('PORT IO BEFORE LONG MODE')
+
+        m.hook_add(uc.UC_HOOK_INSN, port, None, 1, 0, x.UC_X86_INS_IN)
+        m.hook_add(uc.UC_HOOK_INSN, port, None, 1, 0, x.UC_X86_INS_OUT)
+        m.hook_add(uc.UC_HOOK_CODE, step)
+        m.hook_add(uc.UC_HOOK_MEM_WRITE, write)
+        m.emu_start(base, 2 ** 64 - 1)
+        self.ticks += self.tick * state['count']
+        rip = m.reg_read(x.UC_X86_REG_EIP)
+        if not m.reg_read(x.UC_X86_REG_CR0) & 0x80000000 or rip < self.code:
+            raise Stop('START CODE DID NOT REACH LONG MODE')
+        # The 64-bit emulator below is set up from the header's values, which
+        # are those of vCPU 0: the start code must have set the same.
+        control = [m.reg_read(r) for r in (x.UC_X86_REG_CR0, x.UC_X86_REG_CR3, x.UC_X86_REG_CR4)]
+        control.append(m.msr_read(0xC0000080))
+        if control != [self.head[name] for name in ('cr0', 'cr3', 'cr4', 'efer')]:
+            raise Stop('START CODE CONTROL REGISTERS %x %x %x %x' % tuple(control))
+        expected = self.code + self.head['late' if base == LATE_PAGE else 'ap']
+        if rip != expected:
+            raise Stop('START CODE ENTRY %x' % rip)
+        _, gdt, limit, _ = m.reg_read(x.UC_X86_REG_GDTR)
+        v.m = self.long_mode_engine(v, gdt, limit, 0x18)
+        v.m.reg_write(x.UC_X86_REG_RIP, rip)
+        v.m.reg_write(x.UC_X86_REG_EFLAGS, 2)
+
+    def init(self, v):
+        """INIT: the vCPU waits for STARTUP; its local APIC is reset; a latched
+        NMI stays."""
+        v.life, v.vector, v.halted, v.blocked, v.shadow, v.iret = 'wait', None, False, False, False, False
+        v.apic = Apic()
+        v.m = None
+        if self.current is v:
+            self.quantum = 0
+
+    # ---- hooks ----
+    def on_write(self, v, address, value):
+        """A store: makes a read+execute page writable, and records the two
+        words of part 8."""
+        page = address & ~(PAGE - 1)
+        if self.rights.get(page) == 'rx':
+            self.rights[page] = 'rwx'
+            self.exit(v, 'write-fault')
+        mail = BLOCK + P_MAIL * PAGE
+        if address == mail + M_READY and v.k == 1:
+            self.spin = [[len(e) for e in self.exits], None]
+            self.spin_if = bool(v.m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200)
+        if address == mail + M_GO and v.k == 0 and self.spin:
+            self.spin[1] = [len(e) for e in self.exits]
+
+    def on_exception(self, v, number):
+        """An exception the model does not expect stops the run."""
+        raise Stop('EXCEPTION %d on vCPU %d at %x' % (number, v.k, v.m.reg_read(x.UC_X86_REG_RIP)))
+
+    def on_code(self, v, address, size):
+        """One instruction boundary of vCPU `v`."""
+        m = v.m
+        if size > 15:       # Unicorn gives a dummy size for UD2 and 0F 01 xx
+            size = 3 if bytes(m.mem_read(address, 2)) == b'\x0f\x01' else 2
+        for page in (address & ~(PAGE - 1), (address + size - 1) & ~(PAGE - 1)):
+            if self.rights.get(page, 'rw') == 'rw':
+                self.rights[page] = 'rx'
+                self.first_fetch.append((v.k, page))
+                self.exit(v, 'fetch')
+                spinning = self.spin and not self.spin[1]
+                for other in self.vcpus[:2]:        # the table change kicks
+                    if other is not v and other.life == 'running' and other.m and not other.halted:
+                        self.exit(other, 'kick-spin' if spinning else 'kick')
+        if v.iret:
+            v.iret, v.blocked = False, False
+        if self.quantum <= 0 or v.life != 'running' or v.vector is not None:
+            m.emu_stop()
+            return
+        if not v.shadow and self.deliverable(v):
+            self.pending = ('interrupt',)
+            m.emu_stop()
+            return
+        v.shadow = False
+        code = bytes(m.mem_read(address, size))
+        if (self.stalled and v.k == 0 and code == b'\xf3\x90' and
+                m.reg_read(x.UC_X86_REG_ECX) > 1000):       # PAUSE
+            m.reg_write(x.UC_X86_REG_ECX, 1000)     # shorten vCPU 0's count
+        if code in INTERCEPTED:
+            self.pending = ('instruction', code)
+            m.emu_stop()
+            return
+        if code == b'\x48\xcf':
+            v.iret = True
+        elif code == b'\xfb' and not m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200:
+            v.shadow = True
+        self.quantum -= 1
+        self.ticks += self.tick
+        self.timers()
+
+    def exit(self, v, kind):
+        """Book one #VMEXIT of `v`; a defect 'clobber:<kind>:<vCPU>' changes R9
+        there when it holds a pattern of part 7, 'xmm:...' XMM5."""
+        if v.k < 2:
+            self.exits[v.k].append(kind)
+        if 'clobber:%s:%d' % (kind, v.k) in self.faults:
+            value = v.m.reg_read(x.UC_X86_REG_R9)
+            if value >> 56 == 0x5A:
+                v.m.reg_write(x.UC_X86_REG_R9, value ^ 0x80)
+        if 'xmm:%s:%d' % (kind, v.k) in self.faults:
+            value = v.m.reg_read(x.UC_X86_REG_XMM5)
+            if value >> 56 & 0xFF == 0x5A or value >> 120 & 0xFF == 0xA5:
+                v.m.reg_write(x.UC_X86_REG_XMM5, value ^ (1 << 100))
+
+    # ---- instructions the board intercepts ----
+    def instruction(self, v, code):
+        """Execute one instruction of INTERCEPTED as the board would."""
+        m = v.m
+        rip = m.reg_read(x.UC_X86_REG_RIP)
+        self.quantum -= 1
+        self.ticks += self.tick
+        if code in FAULTING:
+            kind, vector = FAULTING[code]
+            if vector == 0 and m.reg_read(x.UC_X86_REG_ECX):
+                raise Stop('DIV by a nonzero ECX')
+            self.exit(v, kind)
+            self.deliver(v, vector, rip)
+            return
+        m.reg_write(x.UC_X86_REG_RIP, rip + len(code))
+        rax = m.reg_read(x.UC_X86_REG_RAX)
+        ecx = m.reg_read(x.UC_X86_REG_RCX) & 0xFFFFFFFF
+        ident = 0 if 'same-id' in self.faults else v.k
+        if code == b'\x0f\xa2':
+            if rax & 0xFFFFFFFF == 1:
+                values = (0x20F32, ident << 24 | self.n << 16 | 0x800, 0, 1 << 28 | 1 << 9)
+            else:
+                values = (0, 0, 0, 0)
+            for reg, value in zip((x.UC_X86_REG_RAX, x.UC_X86_REG_RBX, x.UC_X86_REG_RCX, x.UC_X86_REG_RDX), values):
+                m.reg_write(reg, value)
+            self.exit(v, 'cpuid')
+        elif code in (b'\x0f\x32', b'\x0f\x30'):
+            value = 0xFEE00900 if v.k == 0 else 0xFEE00800
+            if ecx != 0x1B:
+                raise Stop('MSR %x' % ecx)
+            if code == b'\x0f\x32':
+                m.reg_write(x.UC_X86_REG_RAX, value)
+                m.reg_write(x.UC_X86_REG_RDX, 0)
+                self.exit(v, 'rdmsr')
+            else:
+                if m.reg_read(x.UC_X86_REG_RDX) << 32 | rax & 0xFFFFFFFF != value:
+                    raise Stop('MSR WRITE REFUSED')
+                self.exit(v, 'wrmsr')
+        elif code == b'\x0f\x31':
+            tsc = self.ticks - (10 ** 12 if 'clock-low' in self.faults and v.k == 1 else 0)
+            m.reg_write(x.UC_X86_REG_RAX, tsc & 0xFFFFFFFF)
+            m.reg_write(x.UC_X86_REG_RDX, tsc >> 32)
+            self.exit(v, 'rdtsc')
+        elif code in (b'\xee', b'\xec', b'\xef'):
+            port = m.reg_read(x.UC_X86_REG_RDX) & 0xFFFF
+            if code == b'\xee' and port == 0x3F8:
+                if 'stall-line' in self.faults and v.k == 1:
+                    # Its processor stops after this byte for longer than
+                    # vCPU 0's bound, then goes on.
+                    self.faults.remove('stall-line')
+                    self.ticks += 3 * 10 ** 9
+                    v.resume = self.ticks + 20000 * self.tick
+                    self.quantum = 0
+                self.text.append(rax & 0xFF)
+                self.writers.append(v.k)
+                self.exit(v, 'serial')
+            elif code == b'\xef' and port == 0xCF8:
+                self.exit(v, 'out')
+            elif code == b'\xec' and port == 0x3FD:
+                m.reg_write(x.UC_X86_REG_RAX, rax & ~0xFF | 0x60)
+                self.exit(v, 'in')
+            else:
+                raise Stop('IOIO REFUSED %x' % port)
+        elif code == b'\x0f\x22\xe0':
+            if rax != self.head['cr4']:
+                raise Stop('CR4 VALUE %x' % rax)
+            self.exit(v, 'cr4')
+        elif code == b'\x44\x0f\x22\xc0':
+            trapped = v.apic.tpr & 15
+            v.apic.tpr = (rax & 15) << 4
+            if trapped:
+                self.exit(v, 'cr8')
+        elif code == b'\x0f\x21\xf8':
+            m.reg_write(x.UC_X86_REG_RAX, 0x400)
+            self.exit(v, 'dr-read')
+        elif code == b'\x0f\x23\xc0':
+            self.exit(v, 'dr-write')
+        else:
+            self.exit(v, 'hlt')
+            v.halted = True
+            v.shadow = False
+
+    # ---- interrupts ----
+    def deliverable(self, v):
+        """Whether an NMI or a vector may be delivered at this boundary."""
+        if v.nmi and (not v.blocked or 'nmi-nested' in self.faults):
+            return True
+        return bool(v.apic.top() is not None and v.m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200)
+
+    def deliver(self, v, vector, rip):
+        """Push the long-mode frame and enter the handler of `vector` (APM
+        vol. 2 section 8.9.3; interrupt gate, IST 0)."""
+        m = v.m
+        _, base, _, _ = m.reg_read(x.UC_X86_REG_IDTR)
+        low, high = struct.unpack('<QQ', m.mem_read(base + 16 * vector, 16))
+        if (low >> 32) & 0xFF07 != 0x8E00 or (low >> 16) & 0xFFFF != 8:
+            raise Stop('IDT gate %x' % vector)
+        old = m.reg_read(x.UC_X86_REG_RSP)
+        flags = m.reg_read(x.UC_X86_REG_EFLAGS)
+        top = (old & ~0xF) - 40
+        m.mem_write(top, struct.pack('<5Q', rip, m.reg_read(x.UC_X86_REG_CS), flags, old, 0x10))
+        m.reg_write(x.UC_X86_REG_RSP, top)
+        m.reg_write(x.UC_X86_REG_EFLAGS, flags & ~0x10300)
+        m.reg_write(x.UC_X86_REG_RIP, (low & 0xFFFF) | (low >> 48) << 16 | (high & 0xFFFFFFFF) << 32)
+
+    def take(self, v):
+        """Deliver the NMI, or the highest vector, that is deliverable now."""
+        rip = v.m.reg_read(x.UC_X86_REG_RIP)
+        if v.nmi and (not v.blocked or 'nmi-nested' in self.faults):
+            v.nmi, v.blocked = False, True
+            self.deliver(v, 2, rip)
+            return
+        vector = v.apic.top()
+        v.apic.irr.remove(vector)
+        v.apic.isr.add(vector)
+        self.deliver(v, vector, rip)
+
+    def wakes(self, v):
+        """Whether the halted vCPU leaves HLT (APM vol. 3 HLT)."""
+        if v.nmi and not v.blocked and 'no-nmi-wake' not in self.faults:
+            return True
+        if v.m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200:
+            return v.apic.top() is not None
+        return 'wake-if0' in self.faults and bool(v.apic.irr)
+
+    def timers(self):
+        """Request the vector of each one-shot timer whose deadline passed."""
+        for v in self.vcpus[:2]:
+            a = v.apic
+            if a.deadline is not None and self.ticks >= a.deadline:
+                a.deadline = None
+                if 'lose-timer:%d' % v.k in self.faults:   # one expiry only
+                    self.faults.remove('lose-timer:%d' % v.k)
+                elif not a.lvtt & 0x10000:
+                    a.irr.add(a.lvtt & 0xFF)
+
+    # ---- local APIC ----
+    def apic_read(self, v, offset, size):
+        """A load from vCPU `v`'s local APIC page."""
+        a = v.apic
+        if size != 4:
+            raise Stop('xAPIC load width %d' % size)
+        self.exit(v, 'apic-read')
+        if offset == 0x20:
+            return (0 if 'same-id' in self.faults else v.k) << 24
+        if offset == 0x80:
+            return a.tpr
+        raise Stop('xAPIC load of %x' % offset)
+
+    def apic_write(self, v, offset, size, value):
+        """A store to vCPU `v`'s local APIC page."""
+        a = v.apic
+        if size != 4:
+            raise Stop('xAPIC store width %d' % size)
+        if offset == 0x80:
+            a.tpr = value
+        elif offset == 0xB0:
+            if a.isr:
+                a.isr.remove(max(a.isr))
+        elif offset == 0xD0:
+            a.ldr = value
+        elif offset == 0xF0:
+            a.svr = value
+        elif offset == 0x300:
+            self.message(v, value, a.icr_high)
+        elif offset == 0x310:
+            a.icr_high = value
+        elif offset == 0x320:
+            a.lvtt = value
+            command = self.block[P_MAIL * PAGE + 8]
+            if 'stall-spin' in self.faults and v.k == 1 and command == CMD_SPIN:
+                v.resume, self.stalled, self.quantum = self.ticks + 10 ** 15, True, 0
+        elif offset == 0x380:
+            if a.tdcr != 0xB and value:
+                raise Stop('TIMER DIVIDE')
+            a.deadline = self.ticks + value // 4 if value else None     # 1 tick = 4 ns
+        elif offset == 0x3E0:
+            a.tdcr = value
+        else:
+            raise Stop('xAPIC store to %x' % offset)
+        self.exit(v, 'apic-write')
+
+    def addressed(self, to, source, low, high):
+        """Whether an ICR write by `source` addresses `to` (APM vol. 2
+        sections 16.5 and 16.6.1; flat logical model only)."""
+        shorthand = low >> 18 & 3
+        if shorthand:
+            return (to is source) if shorthand == 1 else (shorthand == 2 or to is not source)
+        dest = high >> 24
+        if dest == 0xFF:
+            return True
+        return bool(to.apic.ldr >> 24 & dest) if low & 0x800 else dest == to.k
+
+    def message(self, source, low, high):
+        """One ICR write (APM vol. 2 sections 16.5 and 16.6)."""
+        kind, vector = low >> 8 & 7, low & 0xFF
+        targets = [v for v in self.vcpus if self.addressed(v, source, low, high)]
+        if not targets:
+            self.drops.append((low, high))
+            return
+        accepting = [v for v in targets if v.apic.svr & 0x100]
+        if kind == 1:
+            if not accepting:
+                return
+            # A focus processor, with checking enabled (SVR bit 9 = 0), takes
+            # it; otherwise all candidates arbitrate (section 16.6.2).
+            accepting = [v for v in accepting if not v.apic.svr & 0x200 and
+                         (vector in v.apic.irr or vector in v.apic.isr)] or accepting
+            if 'lowest-highest' in self.faults:
+                accepting = [max(accepting, key=lambda v: (v.apic.apr(), v.k))]
+            elif 'lowest-tie' in self.faults:
+                accepting = [min(accepting, key=lambda v: (v.apic.apr(), v.k))]
+            else:
+                accepting = [min(accepting, key=lambda v: (v.apic.apr(), -v.k))]
+        if kind in (0, 1):
+            if 'lose:%x' % vector in self.faults:
+                return
+            for v in accepting:
+                v.apic.irr.add(vector)
+        elif kind == 4:
+            for v in targets:
+                v.nmi = True
+        elif kind == 5:
+            for v in targets:
+                if v.k and v is not source:
+                    self.init(v)
+        elif kind == 6:
+            for v in targets:
+                if v is not source and (v.life == 'wait' or 'second-sipi' in self.faults):
+                    v.life, v.vector = 'running', vector
+                    self.sipi_accepted += 1
+        else:
+            raise Stop('MESSAGE TYPE %d' % kind)
+
+    # ---- the run ----
+    def step(self, v, quantum):
+        """Run vCPU `v` for up to `quantum` instructions."""
+        if self.ticks < v.resume:
+            return False
+        if v.vector is not None:
+            self.start(v)
+        if v.life != 'running':
+            return False
+        if v.halted:
+            if not self.wakes(v):
+                return False
+            v.halted = False
+        self.current, self.quantum = v, quantum
+        while self.quantum > 0 and v.life == 'running' and v.vector is None and not v.halted:
+            self.pending = None
+            v.m.emu_start(v.m.reg_read(x.UC_X86_REG_RIP), 2 ** 64 - 1)
+            pending, self.pending = self.pending, None
+            if pending is None:
+                if self.quantum > 0 and v.life == 'running' and v.vector is None:
+                    raise Stop('EMULATION STOPPED at %x' % v.m.reg_read(x.UC_X86_REG_RIP))
+            elif pending[0] == 'interrupt':
+                self.take(v)
+            else:
+                self.instruction(v, pending[1])
+        return True
+
+    def run(self, limit=4_000_000):
+        """Run until no vCPU can run (stop 'GUEST HLT') or a stop."""
+        try:
+            end = self.ticks + self.tick * limit
+            while self.ticks < end:
+                ran = [self.step(self.vcpus[k], self.schedule[k]) for k in range(min(self.n, 2))]
+                if any(ran):
+                    continue
+                deadlines = [v.apic.deadline for v in self.vcpus[:2] if v.apic.deadline is not None]
+                deadlines += [v.resume for v in self.vcpus[:2] if v.life == 'running' and v.resume > self.ticks]
+                if not deadlines:
+                    raise Stop('GUEST HLT')
+                self.ticks = max(self.ticks, min(deadlines))
+                self.timers()
+            raise Stop('RUN LIMIT')
+        except Stop as reason:
+            self.stop = str(reason)
+        return self
+
+    def lines(self):
+        """The serial output split into lines; a final '' after a CR LF."""
+        return self.text.decode('ascii').split('\r\n')
+
+
+IMAGES = {}
+
+
+def board(variant='', **kw):
+    """One run of the image of `variant`."""
+    return Board(IMAGES[variant], **kw).run()
+
+
+def parts(lines):
+    """The verdict lines without the values that depend on the schedule."""
+    return [l.split(':NMI2-DELAY=')[0].split(':EBX1=')[0] for l in lines]
+
+
+def passing(novcpu='SMP:FIXTURE:NOVCPU:PASS'):
+    """The verdict lines of a pass, as parts() gives them."""
+    return ['SMP:FIXTURE:IDENTITY:PASS', 'SMP:FIXTURE:START:PASS', 'SMP:FIXTURE:MESSAGES:PASS',
+            'SMP:FIXTURE:HALT:PASS', novcpu, 'SMP:FIXTURE:CLOCK:PASS', 'SMP:FIXTURE:REGS:PASS',
+            'SMP:FIXTURE:SPIN:VCPU=1:OUT', 'SMP:FIXTURE:SPIN:PASS', 'SMP:FIXTURE:PASS', '']
+
+
+class Replay(unittest.TestCase):
+    """The guest on the model: passing runs on every schedule, the absent
+    variant, and one defect of the model per test that the guest has to
+    name."""
+
+    def test_passes_on_every_schedule(self):
+        for schedule in SCHEDULES:
+            with self.subTest(schedule=schedule):
+                b = board(schedule=schedule)
+                lines = b.lines()
+                self.assertEqual(b.stop, 'GUEST HLT', lines)
+                self.assertEqual(lines[:2], [
+                    'SMP:FIXTURE:VCPUS=0000000000000004',
+                    'SMP:FIXTURE:ID0:APIC=0000000000000000:EBX=0000000000040800:BASE=00000000FEE00900'], lines)
+                self.assertEqual(parts(lines[2:]), passing(), lines)
+                self.assertEqual(lines[2], 'SMP:FIXTURE:IDENTITY:PASS:EBX1=0000000001040800')
+                self.check_end(b)
+
+    def check_end(self, b):
+        """The state at the end of a passing run."""
+        zero, one = b.vcpus[0], b.vcpus[1]
+        # both halted for good, one arrival through the first vector, one
+        # STARTUP accepted, the absent ID dropped once
+        self.assertTrue(zero.halted and one.halted)
+        for v in (zero, one):
+            self.assertFalse(v.m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200)
+            self.assertIsNone(v.apic.deadline)
+        self.assertEqual((one.arrived, b.sipi_accepted), ([START_PAGE], 1))
+        self.assertEqual(b.drops, [(0x4057, b.n << 24)])
+        # each serial line comes from one vCPU; only the SPIN line from vCPU 1
+        start, owners = 0, []
+        for line in b.text.split(b'\n')[:-1]:
+            end = start + len(line) + 1
+            owners.append((line.rstrip(b'\r').decode(), set(b.writers[start:end])))
+            start = end
+        self.assertEqual([(l, o) for l, o in owners if o != {0}], [('SMP:FIXTURE:SPIN:VCPU=1:OUT', {1})])
+        # part 8: vCPU 1 loops with IF = 0; between READY and GO it has only
+        # the kick's exit, and vCPU 0 only the first fetch of the page
+        self.assertFalse(b.spin_if)
+        at_ready, at_go = b.spin
+        self.assertEqual(b.exits[1][at_ready[1]:at_go[1]], ['kick-spin'])
+        self.assertEqual(b.exits[0][at_ready[0]:at_go[0]], ['fetch'])
+        self.assertEqual(b.first_fetch[-1], (0, BLOCK + P_SPIN * PAGE))
+        # vCPU 1 never makes a first fetch, so never changes the nested
+        # table; vCPU 0 makes the one of part 7; neither start page was
+        self.assertEqual([p for k, p in b.first_fetch if k == 1], [])
+        self.assertIn((0, BLOCK + P_TOUCH * PAGE), b.first_fetch)
+        # the one page written after it was executed is part 7's
+        self.assertEqual((b.rights[START_PAGE], b.rights[LATE_PAGE]), ('rx', 'rx'))
+        self.assertEqual([p for p, r in b.rights.items() if r == 'rwx'], [BLOCK + P_TOUCH * PAGE])
+        # every kind of exit of part 7 happened on both vCPUs
+        for k in (0, 1):
+            self.assertLessEqual({'cpuid', 'rdmsr', 'wrmsr', 'rdtsc', 'in', 'out', 'apic-read', 'apic-write',
+                                  'cr4', 'cr8', 'dr-read', 'dr-write', 'ud', 'de', 'vmmcall', 'rdtscp', 'stgi',
+                                  'xsetbv', 'hlt'}, set(b.exits[k]))
+
+    def test_two_vcpus_only(self):
+        b = board(n=2)
+        self.assertEqual(parts(b.lines()[2:]), passing(), b.lines())
+        self.check_end(b)
+
+    def test_vcpu0_gives_up_while_vcpu1_prints(self):
+        # vCPU 0's ten seconds pass at the first byte of vCPU 1's line: the
+        # line stays whole and the FAIL line follows it
+        for schedule in ((50, 50), (1, 1)):
+            with self.subTest(schedule=schedule):
+                lines = board(faults=['stall-line'], schedule=schedule).lines()
+                self.assertEqual(lines[-3], 'SMP:FIXTURE:SPIN:VCPU=1:OUT', lines)
+                self.assertTrue(lines[-2].startswith('SMP:FIXTURE:SPIN:FAIL:CASE=VCPU1-LEAVES:'), lines)
+
+    def test_vcpu1_never_reaches_its_loop(self):
+        # vCPU 1's processor stops when it takes the command of part 8
+        self.fails('stall-spin', 'SPIN', 'VCPU1-NEVER-SPINS')
+
+    def test_lost_timer_of_a_halted_vcpu0(self):
+        self.fails('lose-timer:0', 'REGS', 'HLT-NOT-WOKEN', [(50, 50)])
+
+    def test_count_255_skips_the_absent_id(self):
+        b = board(n=255)
+        lines = b.lines()
+        self.assertEqual(parts(lines[2:]), passing('SMP:FIXTURE:NOVCPU:SKIP:VCPUS=00000000000000FF'), lines)
+        self.assertEqual(b.drops, [])
+
+    def test_count_below_two_fails_by_name(self):
+        b = board(n=1)
+        self.assertEqual(b.lines()[-2:], [
+            'SMP:FIXTURE:IDENTITY:FAIL:CASE=COUNT:GOT=0000000000000001:WANT=0000000000000002:AP=0000000000000000', ''])
+        self.assertEqual(b.stop, 'GUEST HLT')
+
+    def test_absent_variant_halts_without_pass(self):
+        for schedule in SCHEDULES:
+            b = board('absent', schedule=schedule)
+            self.assertEqual(b.lines()[2:], ['SMP:FIXTURE:ABSENT:SENT:ID=0000000000000004', ''])
+            self.assertEqual(b.stop, 'GUEST HLT')
+            self.assertEqual((b.sipi_accepted, b.vcpus[1].arrived, b.vcpus[1].life), (0, [], 'wait'))
+            self.assertEqual(b.drops, [(0x4500, 4 << 24), (0x4608, 4 << 24)])
+            self.assertTrue(b.vcpus[0].halted)
+            self.assertFalse(b.vcpus[0].m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200)
+        lines = board('absent', n=255).lines()
+        self.assertEqual(lines[2:], ['SMP:FIXTURE:ABSENT:SKIP:VCPUS=00000000000000FF', ''])
+
+    def fails(self, fault, part, case, schedules=((50, 50), (1, 1))):
+        """Under `fault` the guest ends with the FAIL line of `part` and
+        `case`, without a PASS line."""
+        # A lost event is found when a 10 s bound of the guest passes; time
+        # runs four times faster here to get there sooner. Only for equal
+        # quanta: a skewed schedule would then exceed the bounds by itself.
+        for schedule in schedules:
+            with self.subTest(fault=fault, schedule=schedule):
+                b = board(faults=[fault], schedule=schedule, tick=4 * TICKS)
+                lines = b.lines()
+                head = 'SMP:FIXTURE:%s:FAIL:CASE=%s:' % (part, case)
+                self.assertTrue(len(lines) > 1 and lines[-2].startswith(head), (b.stop, lines))
+                self.assertNotIn('SMP:FIXTURE:PASS', lines)
+                self.assertEqual(b.stop, 'GUEST HLT', lines)
+
+    def test_lost_fixed_message(self):
+        for vector, case in ((0x50, 'FIXED-TO-VCPU1'), (0x51, 'FIXED-TO-VCPU0'), (0x52, 'SELF'),
+                             (0x53, 'ALL-EXCLUDING-SELF')):
+            self.fails('lose:%x' % vector, 'MESSAGES', case, [(50, 50)])
+        self.fails('lose:55', 'HALT', 'IF1-WOKEN-BY-MESSAGE')
+
+    def test_nmi_delivered_nested(self):
+        self.fails('nmi-nested', 'MESSAGES', 'NMI-NESTED')
+
+    def test_second_startup_accepted(self):
+        for schedule in ((50, 50), (1, 1)):
+            b = board(faults=['second-sipi'], schedule=schedule)
+            lines = b.lines()
+            self.assertTrue(lines[-2].startswith('SMP:FIXTURE:START:FAIL:CASE=SECOND-STARTUP-IGNORED:'), lines)
+            self.assertNotIn('SMP:FIXTURE:PASS', lines)
+
+    def test_fixed_message_wakes_with_if_clear(self):
+        self.fails('wake-if0', 'HALT', 'IF0-WOKEN-BY-FIXED')
+
+    def test_nmi_does_not_wake(self):
+        self.fails('no-nmi-wake', 'HALT', 'IF0-WOKEN-BY-NMI')
+
+    def test_same_apic_id(self):
+        self.fails('same-id', 'IDENTITY', 'VCPU1-APICID')
+
+    def test_wrong_lowest_priority_winner(self):
+        self.fails('lowest-highest', 'MESSAGES', 'LOWEST-WINNER-VCPU1')
+        self.fails('lowest-tie', 'MESSAGES', 'LOWEST-TIE-HIGHEST-ID')
+
+    def test_clock_below_the_other_vcpu(self):
+        self.fails('clock-low', 'CLOCK', 'BELOW-THE-OTHER-VCPU')
+
+    def test_register_lost_across_an_exit(self):
+        # each exit of part 7, on either vCPU, is named by its own case
+        kinds = (('cpuid', 'CPUID'), ('rdmsr', 'RDMSR'), ('wrmsr', 'WRMSR'), ('rdtsc', 'RDTSC'),
+                 ('in', 'PORT-READ'), ('out', 'PORT-WRITE'), ('apic-read', 'APIC-READ'),
+                 ('apic-write', 'APIC-WRITE'), ('cr4', 'CR4'), ('cr8', 'CR8'), ('dr-read', 'DR-READ'),
+                 ('dr-write', 'DR-WRITE'), ('ud', 'UD'), ('de', 'DE'), ('vmmcall', 'VMMCALL'),
+                 ('rdtscp', 'RDTSCP'), ('stgi', 'STGI'), ('xsetbv', 'XSETBV'), ('hlt', 'HLT'))
+        for kind, case in kinds:
+            for k in (0, 1):
+                self.fails('clobber:%s:%d' % (kind, k), 'REGS', case, [(50, 50)])
+        self.fails('clobber:fetch:0', 'REGS', 'FIRST-FETCH', [(50, 50)])
+        self.fails('clobber:write-fault:0', 'REGS', 'WRITE-FAULT', [(50, 50)])
+        self.fails('clobber:kick-spin:1', 'SPIN', 'REGS-ACROSS-KICK', [(50, 50), (1, 1)])
+        for k in (0, 1):
+            self.fails('xmm:cpuid:%d' % k, 'REGS', 'CPUID', [(1, 1)])
+
+
+def setUpModule():
+    """Build both variants once."""
+    for variant in ('', 'absent'):
+        IMAGES[variant] = build(variant)
+
+
+if __name__ == '__main__':
+    sys.exit(unittest.main())
