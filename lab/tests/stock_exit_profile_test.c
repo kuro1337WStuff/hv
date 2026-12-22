@@ -507,6 +507,81 @@ static int test_fast_row_empty(void)
     return 0;
 }
 
+/* One vCPU, one scripted run: every reply word, meta field and serial byte
+ * is written here as a number worked out by hand from the script (guest
+ * ticks, host ticks), not computed by the header under test. */
+static int test_one_vcpu_reference(void)
+{
+    static const UINT64 delta_rows[3][3] = {
+        { 0x78, 1, 100000 }, { 0x7b, 1, 400 }, { ~0ull, 1, 10 } };
+    static const UINT64 delta_meta[14] = { 3, 3, 0, 0, 0x9999, 100410, 5390, 0, 105800, 21, 0, 1, 0, 0 };
+    static const UINT64 total_rows[5][3] = {
+        { 0x72, 26, 1750 }, { 0x78, 1, 100000 }, { 0x7b, 2, 600 }, { 0x400, 1, 300 }, { ~0ull, 1, 10 } };
+    static const UINT64 total_meta[14] = { 32, 32, 1, 50, 0x9999, 102710, 9890, 0, 112600, 35, 0, 0, 0, 0 };
+    static const char rows_text[] =
+        "HV:XPROF:K=0000000000000078:N=0000000000000001:C=00000000000186A0\r\n"
+        "HV:XPROF:K=000000000000007B:N=0000000000000002:C=0000000000000258\r\n"
+        "HV:XPROF:K=0000000000000400:N=0000000000000001:C=000000000000012C\r\n"
+        "HV:XPROF:K=FFFFFFFFFFFFFFFF:N=0000000000000001:C=000000000000000A\r\n"
+        "HV:XPROF:OVF:N=0000000000000001:C=0000000000000032:LAST=0000000000009999\r\n"
+        "HV:XPROF:FAST:N=0000000000000000:C=0000000000000000\r\n"
+        "HV:XPROF:END:ROWS=0000000000000005\r\n";
+    char want[2048];
+    UINT64 rax;
+    reset();
+    CHECK(establish(HV_WIRE_CLASS_DIAG));
+    sim_exit(0x7b, 1000, 200);
+    sim_exit(0x400, 2000, 300);
+    sim_exit(0x9999, 500, 50);
+    CHECK(sim_wire(2, 2, 100, &rax) && rax == 0x5850020300000000ull); /* LATCH_DELTA, no MARK */
+    reset();
+    CHECK(establish(HV_WIRE_CLASS_DIAG));
+    sim_exit(0x7b, 1000, 200);
+    sim_exit(0x400, 2000, 300);
+    sim_exit(0x9999, 500, 50);
+    CHECK(sim_wire(0, 2, 0, &rax) && rax == 0x58500200000000B0ull); /* MARK: 176 kinds */
+    sim_exit(0x7b, 5000, 400);
+    sim_exit(0x78, 100, 100000);
+    sim_exit(~0ull, 250, 10);
+    CHECK(sim_wire(2, 2, 100, &rax) && rax == 0x5850020000000003ull);
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned f = 0; f < 3; ++f) CHECK(sim_wire(3, i, f, &rax) && rax == delta_rows[i][f]);
+    for (unsigned i = 0; i < 14; ++i) CHECK(sim_wire(3, 0xffffffffull, i, &rax) && rax == delta_meta[i]);
+    CHECK(sim_wire(1, 2, 100, &rax) && rax == 0x5850020000000005ull);
+    for (unsigned i = 0; i < 5; ++i)
+        for (unsigned f = 0; f < 3; ++f) CHECK(sim_wire(3, i, f, &rax) && rax == total_rows[i][f]);
+    for (unsigned i = 0; i < 14; ++i) CHECK(sim_wire(3, 0xffffffffull, i, &rax) && rax == total_meta[i]);
+    out_len = 0; out[0] = 0;
+    CHECK(sim_wire(5, 0xfeed, 0, &rax) && rax == 0x5850020000000000ull);
+    snprintf(want, sizeof want, "%s%s%s",
+        "HV:XPROF:BEGIN:V=0000000000000002:MARK=000000000000FEED:TOTAL=000000000000003E:SUM=000000000000003E"
+        ":HOST=00000000000199B0:GUEST=0000000000002B52:SERIAL=0000000000000000:TSC=000000000001C502"
+        ":REF=0000000000000023:BACK=0000000000000000\r\n",
+        "HV:XPROF:K=0000000000000072:N=0000000000000038:C=0000000000000F50\r\n", rows_text);
+    CHECK(!strcmp(out, want));
+    /* the dump's own 900 ticks are serial time in the next table */
+    out_len = 0; out[0] = 0;
+    CHECK(sim_wire(5, 0xfeee, 0, &rax) && rax == 0x5850020000000000ull);
+    snprintf(want, sizeof want, "%s%s%s",
+        "HV:XPROF:BEGIN:V=0000000000000002:MARK=000000000000FEEE:TOTAL=000000000000003F:SUM=000000000000003F"
+        ":HOST=00000000000199F6:GUEST=0000000000002B7A:SERIAL=0000000000000384:TSC=000000000001C8F4"
+        ":REF=0000000000000023:BACK=0000000000000000\r\n",
+        "HV:XPROF:K=0000000000000072:N=0000000000000039:C=0000000000000F96\r\n", rows_text);
+    CHECK(!strcmp(out, want));
+    /* replies that change nothing: another layout, a short buffer, READ past
+     * the rows and past the 14 totals, the per-vCPU selector */
+    CHECK(sim_wire(1, 4, 100, &rax) && rax == 0x5850020200000002ull);
+    CHECK(sim_wire(0, 4, 0, &rax) && rax == 0x5850020200000002ull);
+    CHECK(sim_wire(1, 2, 4, &rax) && rax == 0x5850020100000005ull);
+    CHECK(!sim_wire(3, 5, 0, &rax) && rax == HV_WIRE_FAILURE);
+    CHECK(!sim_wire(3, 0xffffffffull, 14, &rax) && rax == HV_WIRE_FAILURE);
+    CHECK(!sim_wire(3, 0x100000000ull, 0, &rax) && rax == HV_WIRE_FAILURE);
+    out_len = 0; out[0] = 0;
+    CHECK(sim_wire(4, 0x0102030405060708ull, 0x99, &rax) && rax == 0x5850020000000000ull);
+    CHECK(!strcmp(out, "HV:XPROF:NOTE:M=0102030405060708:V=0000000000000099\r\n"));
+    return 0;
+}
+
 /* The real hook macros, with the real TSC, in run-loop order. */
 static int test_hooks(void)
 {
@@ -546,6 +621,7 @@ int main(void)
     if (test_client_defence()) return 1;
     if (test_serial()) return 1;
     if (test_fast_row_empty()) return 1;
+    if (test_one_vcpu_reference()) return 1;
     if (test_hooks()) return 1;
     puts("stock exit profile: PASS");
     return 0;
