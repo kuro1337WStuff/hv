@@ -188,6 +188,16 @@ static void stock_lazy_shadow_note(UINT8 *vmcb)
     stock_uart("\r\n");
 }
 #endif
+/* The two lazy owners below have one body and, with several vCPUs, two
+ * callers. The other one is stock_apstart_page() (stock_apstart.h), for a vCPU
+ * that has not reached 64-bit mode: it judges the processor state itself and
+ * passes `judged`. A function of its own for the leaf change would alter the
+ * code of the images with one vCPU, whose text is unchanged here. */
+#if HV_STOCK_SMP >= 2
+#define STOCK_LAZY_STATE(vmcb) (judged || stock_lazy_long_profile(vmcb))
+#else
+#define STOCK_LAZY_STATE(vmcb) stock_lazy_long_profile(vmcb)
+#endif
 /** Lazily admit an execute fetch from a low-RAM window (Windows kernel and
  * its loaded drivers use non-identity virtual addresses). The window is
  * split into 4 KiB leaves with NX, then this one page becomes RX.
@@ -196,12 +206,16 @@ static void stock_lazy_shadow_note(UINT8 *vmcb)
  * Processor state: stock_lazy_long_profile. Nothing is retired; the
  * instruction restarts.
  * @param last the stopped vCPU's record (stock_last_call.h). */
+#if HV_STOCK_SMP >= 2
+static BOOLEAN stock_lazy_exec_as(UINT8 *vmcb, StockArena *arena, StockLazyLast *last, BOOLEAN judged)
+#else
 static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
+#endif
 {
     last->stage=0;
     if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) ||
-        !stock_lazy_long_profile(vmcb)) { last->stage=1; return FALSE; }
+        !STOCK_LAZY_STATE(vmcb)) { last->stage=1; return FALSE; }
     UINT64 fault=FIELD(UINT64,Info2), page=fault&~0xfffull, pa;
     if (!q35_low_ram_span(&stock_ram,page,W01Page,&pa)) { last->stage=2; return FALSE; }
     UINT64 window=page&~0x1fffffull;
@@ -249,11 +263,15 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLas
  * next execute fault re-admits it. This keeps lazy W^X behavior for kernel
  * self-relocation/data writes.
  * @param last the stopped vCPU's record (stock_last_call.h). */
+#if HV_STOCK_SMP >= 2
+static BOOLEAN stock_lazy_write_as(UINT8 *vmcb, StockArena *arena, StockLazyLast *last, BOOLEAN judged)
+#else
 static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
+#endif
 {
     if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT64,Info1)&~6ull)!=((1ull<<32)|1) ||
-        !stock_lazy_long_profile(vmcb)) return FALSE;
+        !STOCK_LAZY_STATE(vmcb)) return FALSE;
     UINT64 page=FIELD(UINT64,Info2)&~0xfffull, pa;
     if (!q35_low_ram_span(&stock_ram,page,W01Page,&pa)) return FALSE;
     UINT64 window=page&~0x1fffffull, *pt=NULL;
@@ -304,4 +322,15 @@ static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLa
     HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );
     return TRUE;
 }
+#undef STOCK_LAZY_STATE
+#if HV_STOCK_SMP >= 2
+static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
+{
+    return stock_lazy_exec_as(vmcb,arena,last,FALSE);
+}
+static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
+{
+    return stock_lazy_write_as(vmcb,arena,last,FALSE);
+}
+#endif
 #endif

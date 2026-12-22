@@ -45,6 +45,15 @@
  * one step of its nested-table protocol, so that it must stop by name. Both
  * are 0 or absent unless the build sets them, and neither has a MASK bit.
  *
+ * HV_APSTART_OBSERVE (build.cmd word `apstart-observe`) is the observation
+ * image of the start of the other processors (stock_apstart.h): the board that
+ * starts at the reset vector, with HV_STOCK_SMP = 2, prints every step a
+ * started vCPU takes before 64-bit mode, serves its port accesses and counts
+ * its pages and writes without a limit. It is no production board: the FIX
+ * field marks it, it needs HV_BUILD_DEBUG = 1, and it has no MASK bit. 0 unless
+ * the build sets it; with 0 the image holds no code, no state and no string of
+ * it.
+ *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
  * `HV:NPT:REFUSED`), the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the
@@ -192,6 +201,25 @@
 #error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 only
 #endif
 
+/** 1 only in the observation image of the processor start (stock_apstart.h).
+ * It watches the start code of the guest at the reset vector, so it is not
+ * built with a guest or a fault of another image. */
+#ifndef HV_APSTART_OBSERVE
+#define HV_APSTART_OBSERVE 0
+#endif
+#if HV_APSTART_OBSERVE != 0 && HV_APSTART_OBSERVE != 1
+#error hv_config.h: HV_APSTART_OBSERVE is 0 or 1
+#endif
+#if HV_APSTART_OBSERVE && (!defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2)
+#error hv_config.h: HV_APSTART_OBSERVE is built with HV_STOCK_SMP = 2 only
+#endif
+#if HV_APSTART_OBSERVE && !HV_BUILD_DEBUG
+#error hv_config.h: HV_APSTART_OBSERVE is built with HV_BUILD_DEBUG = 1 only
+#endif
+#if HV_APSTART_OBSERVE && (defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_TSC_PROBE)
+#error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault or the TSC probe
+#endif
+
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
  * A new component takes the next free bit; a bit is never reused. */
 enum {
@@ -222,7 +250,8 @@ enum {
  * fault (HV_FAULT_CLOCK) and 20h the disk fault (HV_FAULT_DISK), both on the
  * board that starts at the reset vector; 31h the TSC probe and 32h its
  * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
- * HV_FAULT_SMP 1 to 3. */
+ * HV_FAULT_SMP 1 to 3; 70h the observation image of the processor start
+ * (HV_APSTART_OBSERVE). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -238,6 +267,8 @@ enum {
 #define HV_CFG_FIXTURE 0x20
 #elif HV_TSC_PROBE
 #define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)
+#elif HV_APSTART_OBSERVE
+#define HV_CFG_FIXTURE 0x70
 #else
 #define HV_CFG_FIXTURE 0
 #endif

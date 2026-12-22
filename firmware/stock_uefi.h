@@ -142,6 +142,7 @@ static void stock_uart_vcpu(const StockBoard *board, const StockVcpu *v)
 #if HV_STOCK_SMP >= 2
 static const char *stock_board_world_stop(StockBoard *board, uint32_t self);
 static void stock_board_world_release(StockBoard *board, const StockVcpu *v);
+#include "stock_apstart.h"
 #endif
 
 /* Never interpret a guest-supplied address as a host pointer, or a generic
@@ -166,6 +167,10 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (board->smp) { const char *world_stop=stock_board_world_stop(board,v->index); if (world_stop) return world_stop; }
 #endif
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
+#if HV_APSTART_OBSERVE
+    if (info==((1ull<<32)|0x3) && !v->pre_long && stock_apstart_granted(fault))
+        stock_apstart_step(v,"PEER-WRITE",fault,FIELD(UINT64,Info1));
+#endif
     if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
     if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
     if (info==((1ull<<32)|0x3) && stock_flash_noop_write(vmcb,arena,frame,board->features,&v->events)) return NULL;
@@ -213,6 +218,9 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
             } );
         }
         if (handler) {
+#if HV_APSTART_OBSERVE
+            stock_apstart_observe_dxe_core(vmcb,handler==1);
+#endif
             if (ep==v->last_ep) {
                 ++v->rep;
                 if (v->rep<=5 || v->rep==100 || v->rep==1000) {
@@ -226,6 +234,14 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
             return NULL;
         }
     }
+#if HV_STOCK_SMP >= 2
+    /* A started vCPU before its first 64-bit code: none of the owners above
+     * serves its mode. */
+    { const char *start_stop; if (stock_apstart_page(vmcb,arena,v,&start_stop)) return start_stop; }
+#if HV_APSTART_OBSERVE
+    stock_apstart_observe_refused(v);
+#endif
+#endif
     stock_uart("HV:NPF:GPA="); stock_uart_hex(fault);
     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":INFO="); stock_uart_hex(info);
@@ -359,7 +375,13 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
 #if HV_DBG_COUNTERS
     ++c->vcpu->run.io;
 #endif
+#if HV_APSTART_OBSERVE
+    /* A started vCPU before 64-bit mode is served too, at CPL 0. */
+    if (stock_port_exit_as(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events,
+                           c->vcpu->pre_long && !FIELD(UINT8,0x4cb))) return stock_exit_resume();
+#else
     if (stock_port_exit(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events)) return stock_exit_resume();
+#endif
     stock_uart("HV:IOFAIL="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rax)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2));
     stock_uart(":RCX="); stock_uart_hex(frame[1]); stock_uart(":RDX="); stock_uart_hex(frame[2]);
@@ -989,6 +1011,9 @@ static void stock_board_print_holder(const StockBoard *board)
  * named as silent. A line for each vCPU, then the board's two:
  *   HV:SMP:RUN:VCPU=<k>:ENTRIES=<VMRUNs>:SENT=<kicks sent to its processor>
  *     :TAKEN=<NMIs that one took>:PENDING=<1: a kick is outstanding>
+ * after it, for a vCPU that was granted start pages (stock_apstart.h),
+ *   HV:SMP:APSTART:VCPU=<k>:PAGES=<in this boot>:HIGH=<of those from 1 MiB up>
+ *     :FLIPS=<writes admitted since its last STARTUP>
  *   HV:SMP:CLOCK:CLAMPED=<samples below the board time>:MAXLAG=<the largest
  *     lag, 100 ns units>
  *   HV:SMP:IPI:SENT=<guest messages>:DROPPED=<of those>:STARTUP=<accepted>
@@ -1002,6 +1027,11 @@ static void stock_board_print_run(const StockBoard *board)
         stock_smp_kv("HV:SMP:RUN:VCPU=",k); stock_smp_kv(":ENTRIES=",smp->vcpu[k]->run.entries);
         stock_smp_kv(":SENT=",(UINT64)kick->sent); stock_smp_kv(":TAKEN=",(UINT64)kick->taken);
         stock_smp_kv(":PENDING=",(UINT64)kick->pending); stock_uart("\r\n");
+        BOOLEAN known;
+        const StockApstartCount granted=stock_apstart_count(k,0,&known);
+        if (!granted.pages) continue;
+        stock_smp_kv("HV:SMP:APSTART:VCPU=",k); stock_smp_kv(":PAGES=",granted.pages);
+        stock_smp_kv(":HIGH=",granted.high); stock_smp_kv(":FLIPS=",smp->vcpu[k]->start_flips); stock_uart("\r\n");
     }
     stock_smp_kv("HV:SMP:CLOCK:CLAMPED=",board->clock.clamped); stock_smp_kv(":MAXLAG=",board->clock.max_lag); stock_uart("\r\n");
     stock_smp_kv("HV:SMP:IPI:SENT=",board->router.sent); stock_smp_kv(":DROPPED=",board->router.dropped);
@@ -1351,7 +1381,14 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
          * state. In the INIT state only a STARTUP is answered (AMD APM vol. 2,
          * 24593 Rev. 3.46, §16.5, physical p. 1137). */
         if (message->init_req || message->startup_req) {
+#if HV_APSTART_OBSERVE
+            const UINT8 started=message->startup_req;
+            if (message->init_req) stock_apstart_end(v,"INIT");
+#endif
             stock_vcpu_start(v,message,v->index,&stock_npt_tlb);
+#if HV_APSTART_OBSERVE
+            if (started) stock_apstart_step(v,"STARTUP",FIELD(UINT64,Cs+8),message->startup_vector);
+#endif
             v->flush_seen=STOCK_SMP_SHOOT_NEVER;
         }
         /* B, its end: a vCPU that cannot run waits (stock_vcpu_wait.h), and the
@@ -1437,6 +1474,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         /* Snapshot before emulation, including a terminal fault or refusal. */
         v->run.exitcode=FIELD(UINT64,ExitCode); v->run.info1=FIELD(UINT64,Info1); v->run.info2=FIELD(UINT64,Info2);
         v->run.rip=FIELD(UINT64,Rip); v->run.cs_base=FIELD(UINT64,Cs+8); v->run.rcx=frame[1];
+#if HV_STOCK_SMP >= 2
+        stock_apstart_exited(v);
+#endif
         if (v->inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; v->inject_vec=0xffffffffu; }
         if (entered==StockEntryFerrFreeze) return "FERR FREEZE";
         /* The xAPIC model takes over from the processor: TPR from V_TPR,
@@ -1494,6 +1534,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
          * VMRUN. */
         v->policy[0]=STOCK_POLICY_VECTOR0|(FIELD(UINT32,0)&STOCK_EVENT_DYNAMIC_CR_INTERCEPTS);
         v->policy[3]=STOCK_POLICY_VECTOR3|(FIELD(UINT32,Intercepts)&STOCK_EVENT_DYNAMIC_INTERCEPTS);
+#if HV_APSTART_OBSERVE
+        stock_apstart_observe_exit(v);
+#endif
         StockExitResult result=stock_exit_dispatch(stock_exit_handlers,v->policy,&ctx,vmcb,frame);
         /* A terminal always logs its marker, in every build; resumable
          * observations (an injected #GP or #UD, a zero CPUID answer) are component output

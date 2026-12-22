@@ -451,6 +451,14 @@ rem                   stock_tsc_probe.h). With +smp it also measures every
 rem                   processor's TSC against the first's. The negative must
 rem                   fail by name. Not with a fixture guest, a fault word or
 rem                   +smp2.
+rem   apstart-observe the observation image of the processor start, not a
+rem                   production board: the board that starts at the reset
+rem                   vector with HV_STOCK_SMP=2 (implied) prints every step a
+rem                   started processor takes before 64-bit mode as HV:APSTART
+rem                   lines, serves its port accesses and does not enforce the
+rem                   page and write limits (HV_APSTART_OBSERVE=1,
+rem                   stock_apstart.h). With debug only; not with a fixture
+rem                   guest, a fault word or a probe word.
 rem smp is per-processor bring-up (stock_smp.h), not an output component:
 rem HV_STOCK_SMP=1 (+smp) admits and probes every processor and parks the
 rem others, HV_STOCK_SMP=2 (+smp2) runs a vCPU on each; the environment
@@ -472,6 +480,7 @@ rem   -smp-fixture[-absent]            the multiprocessor fixture
 rem   -clock-fault | -disk-lost        the clock or the disk fault
 rem   -nokick | -editlive | -noflush   a fault of the table protocol
 rem   -tsc-probe[-negative]            the TSC probe
+rem   -apstart-observe                 the observation of the processor start
 rem   -smp1 | -smp2                    HV_STOCK_SMP
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
 rem objects in build\stock-uefi-<tag>\. The image prints the same switches at
@@ -492,6 +501,7 @@ set "STOCK_SMP_FAULT="
 set "STOCK_SMP_FAULT_MODE="
 set "STOCK_PROBE="
 set "STOCK_PROBE_MODE="
+set "STOCK_OBSERVE="
 :stock_word
 if "%3"=="" goto :stock_resolve
 if "%~3"=="" (echo Unexpected empty stock firmware build argument. & exit /b 1)
@@ -519,6 +529,7 @@ if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
 if /i "%WORD%"=="disk-lost" set "FAULT=disk-lost"
 if defined FAULT goto :stock_fault
 if /i "%WORD%"=="+smp2" goto :stock_smp2
+if /i "%WORD%"=="apstart-observe" goto :stock_observe
 set "VALUE="
 if "%WORD:~0,1%"=="+" set "VALUE=1"
 if "%WORD:~0,1%"=="-" set "VALUE=0"
@@ -549,6 +560,10 @@ if defined STOCK_PROBE (echo Unexpected stock firmware build argument: a second 
 set "STOCK_PROBE=%WORD%"
 set "STOCK_PROBE_MODE=%PROBE_MODE%"
 goto :stock_word
+:stock_observe
+if defined STOCK_OBSERVE (echo Unexpected stock firmware build argument: a second observation word, %WORD% & exit /b 1)
+set "STOCK_OBSERVE=1"
+goto :stock_word
 :stock_resolve
 if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" if not "%HV_STOCK_SMP%"=="2" (echo HV_STOCK_SMP must be unset, 0, 1 or 2. & exit /b 1)
 if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
@@ -559,6 +574,7 @@ set "SMP_GUEST="
 if "%STOCK_FIXTURE_MODE%"=="4" set "SMP_GUEST=1"
 if "%STOCK_FIXTURE_MODE%"=="5" set "SMP_GUEST=2"
 if defined SMP_GUEST if not defined SW_smp set "SW_smp=2"
+if defined STOCK_OBSERVE if not defined SW_smp set "SW_smp=2"
 if not defined SW_smp set "SW_smp=0"
 if defined SMP_GUEST if not "%SW_smp%"=="2" (echo The %STOCK_FIXTURE% guest is built with HV_STOCK_SMP = 2 only. & exit /b 1)
 if defined STOCK_FIXTURE if not defined SMP_GUEST if not "%SW_smp%"=="0" (echo A fixture guest is not built with per-processor bring-up. & exit /b 1)
@@ -570,6 +586,9 @@ if defined STOCK_SMP_FAULT if not "%STOCK_FIXTURE_MODE%"=="4" (echo The %STOCK_S
 if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The TSC probe is not built with a fixture guest. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FAULT (echo The TSC probe is not built with a fault word. & exit /b 1)
 if defined STOCK_PROBE if "%SW_smp%"=="2" (echo The TSC probe is not built with HV_STOCK_SMP = 2. & exit /b 1)
+if defined STOCK_OBSERVE if not "%STOCK_MODE%"=="debug" (echo The apstart-observe image is built with debug only. & exit /b 1)
+if defined STOCK_OBSERVE if not "%SW_smp%"=="2" (echo The apstart-observe image is built with HV_STOCK_SMP = 2 only. & exit /b 1)
+if defined STOCK_OBSERVE if defined STOCK_FIXTURE (echo The apstart-observe image is not built with a fixture guest. & exit /b 1)
 set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"
 if "%STOCK_DEBUG%"=="0" set "OPT=/O2"
@@ -611,6 +630,10 @@ if defined STOCK_PROBE (
   set "STOCK_TAG=%STOCK_TAG%-%STOCK_PROBE%"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_TSC_PROBE=%STOCK_PROBE_MODE%"
   set "STOCK_EXTRA_ASM= tsc_probe_guest"
+)
+if defined STOCK_OBSERVE (
+  set "STOCK_TAG=%STOCK_TAG%-apstart-observe"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_APSTART_OBSERVE=1"
 )
 if "%SW_smp%"=="1" (
   set "STOCK_TAG=%STOCK_TAG%-smp1"

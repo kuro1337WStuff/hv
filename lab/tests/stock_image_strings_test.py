@@ -6,7 +6,8 @@
 
 The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
-`-NAME-off`, fixture, fault word, `-tsc-probe[-negative]`, `-smp1` or `-smp2`),
+`-NAME-off`, fixture, fault word, `-tsc-probe[-negative]`, `-apstart-observe`,
+`-smp1` or `-smp2`),
 so the check also holds the name to the contents. For each image:
 
 - a string of a component that is off must not be in the image (FAMILIES,
@@ -20,6 +21,7 @@ so the check also holds the name to the contents. For each image:
   components, and in no other image. `disk-lost` has no string of its own;
 - the `HV:TSCP:` families belong to the build words `tsc-probe` and
   `tsc-probe-negative`, `HV:TSCP:SMP:` to those words with bring-up;
+- the `HV:APSTART:` family belongs to the build word `apstart-observe` alone;
 - every `HV:` string must be registered in FAMILIES. A new serial line is added
   there with its component, or it fails here.
 
@@ -27,7 +29,8 @@ It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode (1 to 3 event fixtures, 4 and 5 the multiprocessor
 fixture), 10h for a clock-fault image, 20h for a disk-lost image, 31h or 32h
 for a TSC probe or its negative, 41h to 43h for a nokick, editlive or noflush
-image, 0 otherwise. Strings do not prove the absence of code; that rests on the
+image, 70h for the observation of the processor start, 0 otherwise. Strings do
+not prove the absence of code; that rests on the
 HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
 and `#if HV_FAULT_DISK` around their code.
@@ -73,14 +76,16 @@ FAULTS = {
 }
 # Probe word -> (FIX field of its image, the value of HV_TSC_PROBE).
 PROBES = {'tsc-probe': (0x31, 1), 'tsc-probe-negative': (0x32, 2)}
+# The observation image of the processor start (HV_APSTART_OBSERVE) and its FIX field.
+OBSERVE, OBSERVE_FIX = 'apstart-observe', 0x70
 ALWAYS = 'always'    # never switched
 
 # (text, owner, condition). A text ending in '*' is a family: every string that
 # starts with the part before it. Otherwise the whole string, which belongs to
 # that entry even when a family also covers it. Trailing CR LF of a literal is
 # not part of the text. condition: None, 'smp', 'smp2' (HV_STOCK_SMP = 2 only),
-# 'fixture' (an event fixture), 'probe', 'probe-smp' or 'clock-fault' (that
-# build word).
+# 'fixture' (an event fixture), 'probe', 'probe-smp', 'observe' or 'clock-fault'
+# (that build word).
 FAMILIES = (
     ('HV:', ALWAYS, None),                    # prefix of every marker line, stock_exit_mark
     ('HV:CFG:V=', ALWAYS, None),
@@ -142,6 +147,8 @@ FAMILIES = (
     ('HV:SMP:STOP:NO ANSWER:CPU=', ALWAYS, 'smp2'),
     ('HV:SMP:STOP:NPT EDIT:BY=', ALWAYS, 'smp2'),
     ('HV:SMP:STOP:STALE EPOCH:VCPU=', ALWAYS, 'smp2'),
+    ('HV:SMP:STOP:AP START:VCPU=', ALWAYS, 'smp2'),
+    ('HV:APSTART:*', ALWAYS, 'observe'),      # the steps of a processor start (stock_apstart.h)
     ('HV:XPROF:BEGIN:V=', 'profile', None),
     ('HV:XPROF:K=', 'profile', None),
     ('HV:XPROF:FAST:N=', 'profile', None),
@@ -180,11 +187,11 @@ def guest_markers(fixture):
 
 class Config:
     """One build configuration: preset base, component switches, fixture mode, bring-up (HV_STOCK_SMP), fault word
-    of the one-processor board or of the table protocol, probe word."""
+    of the one-processor board or of the table protocol, probe word, observation word."""
 
-    def __init__(self, base, switches, fixture=0, smp=0, fault='', smp_fault='', probe=''):
+    def __init__(self, base, switches, fixture=0, smp=0, fault='', smp_fault='', probe='', observe=''):
         self.base, self.switches, self.fixture, self.smp, self.fault = base, dict(switches), fixture, smp, fault
-        self.smp_fault, self.probe = smp_fault, probe
+        self.smp_fault, self.probe, self.observe = smp_fault, probe, observe
 
     @property
     def debug(self):
@@ -203,7 +210,7 @@ class Config:
         for word, mode in {**FIXTURES, **SMP_FIXTURES}.items():
             if mode == self.fixture:
                 tag += '-' + word
-        for word in (self.fault, self.smp_fault, self.probe):
+        for word in (self.fault, self.smp_fault, self.probe, self.observe):
             if word:
                 tag += '-' + word
         return f'L1STOCKUEFI-{tag}{f"-smp{self.smp}" if self.smp else ""}.EFI'
@@ -213,7 +220,7 @@ class Config:
         default = PRESETS['debug' if self.debug else 'release']
         fix = (FAULTS[self.fault][0] if self.fault else
                0x40 + SMP_FAULTS[self.smp_fault] if self.smp_fault else
-               PROBES[self.probe][0] if self.probe else self.fixture)
+               PROBES[self.probe][0] if self.probe else OBSERVE_FIX if self.observe else self.fixture)
         fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask()), ('DEF', self.mask(default)),
                   ('OPT', 1 if self.debug else 2), ('FIX', fix), ('SMP', self.smp))
         return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in fields)
@@ -224,7 +231,7 @@ def config_of_words(words):
     preset, *rest = words
     if preset not in PRESETS:
         raise ValueError(f'preset: {preset}')
-    asked, fixture, fault, smp_fault, probe = {}, 0, '', '', ''
+    asked, fixture, fault, smp_fault, probe, observe = {}, 0, '', '', '', ''
     for word in rest:
         if word == 'profile-off':
             word = '-profile'
@@ -244,15 +251,19 @@ def config_of_words(words):
             if probe:
                 raise ValueError(f'a second probe word, {word}')
             probe = word
+        elif word == OBSERVE:
+            if observe:
+                raise ValueError('a second observation word')
+            observe = word
         elif word == '+smp2' or word[:1] in '+-' and word[1:] in COMPONENTS + ('smp',):
             name, value = ('smp', 2) if word == '+smp2' else (word[1:], int(word[0] == '+'))
             if asked.setdefault(name, value) != value:
                 raise ValueError(f'contradictory: {name}')
         else:
             raise ValueError(f'word: {word}')
-    smp = asked.pop('smp', 2 if fixture in SMP_FIXTURES.values() else 0)
+    smp = asked.pop('smp', 2 if fixture in SMP_FIXTURES.values() or observe else 0)
     switches = {**PRESETS[preset], **asked}
-    return validated(Config(base_of(preset, switches), switches, fixture, smp, fault, smp_fault, probe))
+    return validated(Config(base_of(preset, switches), switches, fixture, smp, fault, smp_fault, probe, observe))
 
 
 def validated(config):
@@ -267,6 +278,9 @@ def validated(config):
         raise ValueError(f'the {config.smp_fault} fault without the smp-fixture guest')
     if config.probe and (config.fixture or config.fault or config.smp == 2):
         raise ValueError('the TSC probe with a fixture, a fault or HV_STOCK_SMP = 2')
+    if config.observe and (not config.debug or config.smp != 2 or config.fixture or config.fault or
+                           config.smp_fault or config.probe):
+        raise ValueError('the observation image without debug or HV_STOCK_SMP = 2, or with another guest or fault')
     return config
 
 
@@ -276,7 +290,7 @@ def base_of(preset, switches):
 
 
 NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(?:-(%s))?(?:-(%s))?'
-                  r'(?:-smp([12]))?\.EFI\Z'
+                  r'(?:-(apstart-observe))?(?:-smp([12]))?\.EFI\Z'
                   % ('|'.join(COMPONENTS), '|'.join(sorted((*FIXTURES, *SMP_FIXTURES), key=len, reverse=True)),
                      '|'.join((*FAULTS, *SMP_FAULTS)), '|'.join(sorted(PROBES, key=len, reverse=True))), re.I)
 
@@ -286,7 +300,7 @@ def config_of_name(file_name):
     match = NAME.match(file_name)
     if not match:
         raise ValueError(f'not a stock image name: {file_name}')
-    base, deviations, fixture, fault, probe, smp = match.groups()
+    base, deviations, fixture, fault, probe, observe, smp = match.groups()
     switches = dict(PRESETS[base.lower()])
     for name, state in re.findall(r'-(\w+)-(on|off)', deviations.lower()):
         switches[name] = int(state == 'on')
@@ -294,7 +308,7 @@ def config_of_name(file_name):
     config = validated(Config(base_of(base.lower(), switches), switches,
                               {**FIXTURES, **SMP_FIXTURES}[fixture.lower()] if fixture else 0, int(smp or 0),
                               fault if fault in FAULTS else '', fault if fault in SMP_FAULTS else '',
-                              (probe or '').lower()))
+                              (probe or '').lower(), (observe or '').lower()))
     if config.name().lower() != file_name.lower():
         raise ValueError(f'{file_name} is not the name of its configuration ({config.name()})')
     return config
@@ -317,6 +331,7 @@ def allowed(config, owner, condition):
             condition == 'fixture' and config.fixture not in FIXTURES.values() or
             condition == 'probe' and not config.probe or
             condition == 'probe-smp' and not (config.probe and config.smp) or
+            condition == 'observe' and not config.observe or
             condition in FAULTS and config.fault != condition):
         return False
     return owner == ALWAYS or bool(config.switches[owner])
@@ -375,7 +390,8 @@ MATRIX = (*([base] for base in PRESETS),
           *(['debug', probe, '+smp'] for probe in PROBES), ['release', '+smp', 'tsc-probe'],
           # HV_STOCK_SMP = 2: they link only with the run loop's StockSmpRunAp.
           ['debug', '+smp2'], ['release', '+smp2'],
-          *([base, fixture] for base in PRESETS for fixture in SMP_FIXTURES))
+          *([base, fixture] for base in PRESETS for fixture in SMP_FIXTURES),
+          ['debug', OBSERVE], ['debug', '-npt', '-boot', OBSERVE])
 # Command suffix, environment HV_STOCK_SMP, expected reason.
 REFUSED = (
     ('', '', 'requires debug, release or bench'),
@@ -420,13 +436,21 @@ REFUSED = (
     ('release disk-lost tsc-probe-negative', '', 'The TSC probe is not built with a fault word'),
     ('release tsc-probe +smp2', '', 'The TSC probe is not built with HV_STOCK_SMP = 2'),
     ('debug tsc-probe-negative', '2', 'The TSC probe is not built with HV_STOCK_SMP = 2'),
+    ('release apstart-observe', '', 'The apstart-observe image is built with debug only'),
+    ('bench apstart-observe', '2', 'The apstart-observe image is built with debug only'),
+    ('debug apstart-observe +smp', '', 'The apstart-observe image is built with HV_STOCK_SMP = 2 only'),
+    ('debug apstart-observe', '1', 'The apstart-observe image is built with HV_STOCK_SMP = 2 only'),
+    ('debug smp-fixture apstart-observe', '', 'The apstart-observe image is not built with a fixture guest'),
+    ('debug apstart-observe apstart-observe', '', 'a second observation word, apstart-observe'),
+    ('debug apstart-observe tsc-probe', '', 'The TSC probe is not built with HV_STOCK_SMP = 2'),
+    ('debug apstart-observe disk-lost', '', 'The disk fault is not built with per-processor bring-up'),
     ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
 )
 # Commands the parser accepts: in an empty tree they reach the first missing input.
 ACCEPTED = (
     ('bench', ''), ('debug +smp2', ''), ('release', '2'), ('debug smp-fixture', ''), ('release smp-fixture +smp2', ''),
     ('debug smp-fixture-absent', '2'), ('debug smp-fixture nokick', ''), ('release editlive smp-fixture', ''),
-    ('debug smp-fixture noflush', ''),
+    ('debug smp-fixture noflush', ''), ('debug apstart-observe', ''), ('debug +smp2 apstart-observe', '2'),
 )
 # lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
@@ -456,6 +480,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DEXPECT_FIX=5'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=1 /DEXPECT_FIX=0x41'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=3 /DEXPECT_FIX=0x43'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DEXPECT_FIX=0x70'),
+    ('stock_apstart', ''), ('stock_apstart', '/DHV_BUILD_DEBUG=0'), ('stock_apstart', '/DHV_APSTART_OBSERVE=1'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
@@ -473,6 +499,11 @@ INVALID_CASES = (
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=4', 'hv_config.h: HV_FAULT_SMP is 0 to 3'),
     ('/DHV_STOCK_SMP=2 /DHV_FAULT_SMP=1', 'hv_config.h: HV_FAULT_SMP is built with the guest'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DHV_FAULT_SMP=2', 'hv_config.h: HV_FAULT_SMP is built with the guest'),
+    ('/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=2', 'hv_config.h: HV_APSTART_OBSERVE is 0 or 1'),
+    ('/DHV_APSTART_OBSERVE=1', 'hv_config.h: HV_APSTART_OBSERVE is built with HV_STOCK_SMP = 2 only'),
+    ('/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DHV_BUILD_DEBUG=0',
+     'hv_config.h: HV_APSTART_OBSERVE is built with HV_BUILD_DEBUG = 1 only'),
+    ('/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DHV_SMP_FIXTURE=1', 'hv_config.h: HV_APSTART_OBSERVE is not built together'),
     ('/DHV_TSC_PROBE=3', 'hv_config.h: HV_TSC_PROBE is 0, 1 or 2'),
     ('/DHV_TSC_PROBE=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
     ('/DHV_TSC_PROBE=2 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
@@ -684,6 +715,31 @@ class Rules(unittest.TestCase):
             self.assertTrue(check(image_of(one, extra=[peer]), one))
             self.assertTrue(check(image_of(many, without=['HV:TSCP:SMP:*']), many))
             self.assertTrue(check(image_of(one, without=['HV:TSCP:TIMER:*']), one))
+
+    def test_observation_lines_follow_their_word_only(self):
+        observing = config_of_words(['debug', OBSERVE])
+        self.assertEqual(observing.name(), 'L1STOCKUEFI-debug-apstart-observe-smp2.EFI')
+        self.assertTrue(config_of_name(observing.name()).cfg_line().endswith(':FIX=%016X:SMP=%016X' % (0x70, 2)))
+        self.assertEqual(check(image_of(observing), observing), [])
+        self.assertTrue(check(image_of(observing, without=['HV:APSTART:*']), observing))
+        for words in (['debug', '+smp2'], ['release', '+smp2'], ['debug', 'smp-fixture'], ['debug']):
+            config = config_of_words(words)
+            self.assertTrue(check(image_of(config, extra=['HV:APSTART:V=']), config), words)
+        for words in (['release', OBSERVE], ['bench', OBSERVE], ['debug', OBSERVE, '+smp'], ['debug', OBSERVE, '-smp'],
+                      ['debug', OBSERVE, OBSERVE], ['debug', OBSERVE, 'smp-fixture'], ['debug', OBSERVE, 'event-fixture'],
+                      ['debug', OBSERVE, 'nokick'], ['debug', OBSERVE, 'disk-lost'], ['debug', OBSERVE, 'tsc-probe']):
+            self.assertRaises(ValueError, config_of_words, words)
+        for bad in ('L1STOCKUEFI-debug-apstart-observe.EFI', 'L1STOCKUEFI-release-apstart-observe-smp2.EFI',
+                    'L1STOCKUEFI-debug-smp-fixture-apstart-observe-smp2.EFI'):
+            self.assertRaises(ValueError, config_of_name, bad)
+
+    def test_sources_agree_on_the_observation_word(self):
+        header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
+        script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
+        self.assertIn(f'#elif HV_APSTART_OBSERVE\n#define HV_CFG_FIXTURE 0x{OBSERVE_FIX:x}\n', header)
+        self.assertIn(f'if /i "%WORD%"=="{OBSERVE}" goto :stock_observe\n', script)
+        self.assertIn(f'  set "STOCK_TAG=%STOCK_TAG%-{OBSERVE}"\n'
+                      '  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_APSTART_OBSERVE=1"\n', script)
 
     def test_sources_agree_on_the_probe_words(self):
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')

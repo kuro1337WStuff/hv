@@ -8,6 +8,20 @@
 #include "hv_config.h"
 #include "w01_memory.h"
 #include "stock_dxe_registry.h"
+#if HV_STOCK_SMP >= 2
+#include "stock_apstart_pages.h"
+#endif
+
+/* A DRAM leaf that is not the one its page must have (accessed and dirty may
+ * vary). With several vCPUs a page in the record of the started vCPUs may be
+ * executable (stock_apstart_leaf), unless `pinned`: another owner decides that
+ * page's rights, and the record changes nothing there. */
+#if HV_STOCK_SMP >= 2
+#define STOCK_LEAF_FOREIGN(entry,want,gpa,pinned) \
+    (((entry)&~0x60ull)!=(want) && ((pinned) || !stock_apstart_leaf((entry),(gpa))))
+#else
+#define STOCK_LEAF_FOREIGN(entry,want,gpa,pinned) (((entry)&~0x60ull)!=(want))
+#endif
 
 static BOOLEAN stock_xip_frame(UINT32 gpa)
 {
@@ -26,6 +40,11 @@ static BOOLEAN stock_link_owned(UINT64 entry, UINT64 target)
  * firmware content. Retained EFI receipts and absence of DMA are preconditions.
  * A valid map is one-to-one from ordinary GPA to backing, including through
  * 2 MiB boundaries; flash is disjoint and there are no extra GPA aliases.
+ * With HV_STOCK_SMP >= 2 a page recorded as granted to a started vCPU
+ * (stock_apstart_pages.h) may also be executable, in the first 2 MiB, in the
+ * windows of the DXE and PEI images and in the shadow's windows, but not where
+ * a page belongs to an image or to the sealed shadow, and not in the block of
+ * the PEI volume, whose pages are never granted.
  * `vmcb` is the VMCB that must name the root; `arena` is the control arena,
  * whose pages are the only tables read. */
 static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
@@ -49,7 +68,7 @@ static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
             if (n>=count) { if (pt[i]) { return FALSE; } continue; }
             UINT64 gpa=((UINT64)(first+n)<<21)+(UINT64)i*W01Page;
             UINT64 rights=(gpa>=base && gpa-base<0x8000)?5ull:(W01_NX|7ull);
-            if ((pt[i]&~0x60ull)!=((ram+gpa)|rights)) { return FALSE; }
+            if (STOCK_LEAF_FOREIGN(pt[i],(ram+gpa)|rights,gpa,rights==5ull)) { return FALSE; }
         }
     }
     for (unsigned i=0;i<512;++i) {
@@ -60,7 +79,7 @@ static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
         UINT64 low=(UINT64)i*W01Page, entry=w01_table(arena,W01PtRam)[i];
         if (low>=Q35_PC_HOLE_START && low<Q35_PC_HOLE_END) {
             if (entry) { return FALSE; }
-        } else if ((entry&~0x60ull)!=((ram+low)|W01_NX|7)) { return FALSE; }
+        } else if (STOCK_LEAF_FOREIGN(entry,(ram+low)|W01_NX|7,low,FALSE)) { return FALSE; }
     }
     for (unsigned gig=0;gig<2;++gig) {
         pd=w01_table(arena,W01PdRam+gig);
@@ -85,7 +104,7 @@ static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
                 for (unsigned j=0;j<512;++j) {
                     UINT64 pgpa=gpa+(UINT64)j*W01Page;
                     BOOLEAN ex=stock_dxe_is_exec_any(pgpa);
-                    if ((dpt[j]&~0x60ull)!=((ram+pgpa)|(ex?5ull:(W01_NX|7ull)))) return FALSE;
+                    if (STOCK_LEAF_FOREIGN(dpt[j],(ram+pgpa)|(ex?5ull:(W01_NX|7ull)),pgpa,ex)) return FALSE;
                 }
             }
             if (pre_dxe3) continue;
@@ -98,7 +117,7 @@ static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
                         UINT64 bb=w01_table(arena,StockPeInfo)[1+2*k], ee=w01_table(arena,StockPeInfo)[2+2*k];
                         if (pgpa>=bb && pgpa<ee) ex=TRUE;
                     }
-                    if ((ppt[j]&~0x60ull)!=((ram+pgpa)|(ex?5ull:(W01_NX|7ull)))) return FALSE;
+                    if (STOCK_LEAF_FOREIGN(ppt[j],(ram+pgpa)|(ex?5ull:(W01_NX|7ull)),pgpa,ex)) return FALSE;
                 }
             }
             BOOLEAN dxe_owned = (dp!=0);

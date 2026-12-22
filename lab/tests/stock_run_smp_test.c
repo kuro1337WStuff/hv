@@ -14,7 +14,9 @@
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_run_smp_test.c
  * With /DHV_FAULT_SMP=1, 2 or 3 the loop is the one of that fault image, and
- * the one test that runs is that it stops by its name.
+ * the one test that runs is that it stops by its name. With
+ * /DHV_APSTART_OBSERVE=1 it is the loop of the observation image of the
+ * processor start.
  */
 #define HV_STOCK_SMP 2
 #if defined(HV_FAULT_SMP) && HV_FAULT_SMP
@@ -115,6 +117,7 @@ static void guest_tables(void)
 static int setup(unsigned vcpus)
 {
     on_unlock=0; on_taken=0; on_exchange=0; on_or=0; on_send=0;
+    stock_apstart_grant_count=0;
     unlocks=0; sends=0; icr_waits=0; harness_on_sleep=0; icr_busy=0;
     harness_on_entry=0; harness_on_ramfb=0; harness_on_clock=0; harness_nmi_pending=0; harness_serial[0]=0;
     if (harness_arena_cold(page0,arena)) return 0;
@@ -1049,6 +1052,8 @@ static int change_refused(void)
     return 0;
 }
 
+static UINT8 start_flush[4];
+static void look_at_start_entry(unsigned n) { UINT8 *vmcb=page1; if (n<4) start_flush[n]=FIELD(UINT8,TlbControl); }
 static void other_changes_the_table(unsigned n)
 {
     look_at_entry(n);
@@ -1158,6 +1163,109 @@ static int lines_name_the_vcpu(void)
     return 0;
 }
 
+/* vCPU 1 runs its loop from an accepted STARTUP at vector 9Fh through the
+ * script, until it parks. */
+#define StartGpa UINT64_C(0x9f000)
+static int started_runs(const HarnessExit *script, unsigned count)
+{
+    CHECK(setup(2));
+    smp.record[1].life=StockVcpuStarted; smp.record[1].startup_req=1; smp.record[1].startup_vector=0x9f;
+    harness_script=script; harness_exits=count; harness_entries=0; harness_on_entry=look_at_start_entry;
+    if (!setjmp(harness_parked)) {
+        (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+        CHECK(!"the other processor returns");
+    }
+    return 0;
+}
+static void in_long_mode(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT64,Cr0)=0x80000033u; FIELD(UINT64,GuestEfer)=SVME|0xd01; FIELD(UINT64,Cr4)=0x6f8;
+    FIELD(UINT16,Cs+2)=0x29b; FIELD(UINT64,Cs+8)=0; FIELD(UINT64,Rip)=StartGpa+0x100; FIELD(UINT64,Rax)=0;
+}
+static void in_real_mode_again(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT64,Cr0)=0x60000010u; FIELD(UINT64,GuestEfer)=SVME; FIELD(UINT64,Cr4)=0;
+    FIELD(UINT16,Cs+2)=0x9b; FIELD(UINT64,Cs+8)=0x8000; FIELD(UINT64,Rip)=0;
+}
+static UINT64 low_leaf(UINT64 gpa) { return w01_table(arena,W01PtRam)[gpa>>12]&~UINT64_C(0x60); }
+/* The first fetch of a started vCPU, in real mode from a page nobody has
+ * executed: admitted, flushed at the next entry, published to the others. The
+ * first exit in 64-bit code ends that; back in real mode it is a stop again. */
+static int start_on_a_fresh_page(void)
+{
+    static const HarnessExit script[3]={{0x400,(UINT64_C(1)<<32)|0x15,StartGpa,0,0},{0x72,0,0,2,in_long_mode},
+                                        {0x400,(UINT64_C(1)<<32)|0x15,0x8000,0,in_real_mode_again}};
+    const char stopped[]="HV:NPF:GPA=0000000000008000:RIP=0000000000000000:INFO=0000000100000011:";
+    CHECK(!started_runs(script,3));
+    CHECK(harness_entries==3 && board.stop.vcpu==1 && board.stop.reason && !strcmp(board.stop.reason,"NESTED PAGE FAULT"));
+    CHECK(low_leaf(StartGpa)==((stock_ram.backing_pa+StartGpa)|5) && low_leaf(0x8000)==((stock_ram.backing_pa+0x8000)|W01_NX|7));
+    CHECK(start_flush[1] && !start_flush[2] && smp.shoot.epoch==1 && smp.changed_by==1);
+    CHECK(count_of("HV:NPF:GPA=")==1 && strstr(harness_serial,stopped) && names_vcpu("HV:NPF:GPA=",1)==1);
+    CHECK(!vcpu[1].pre_long && stock_apstart_grant_count==1);
+#if HV_APSTART_OBSERVE
+#define STEP(n,kind) "HV:APSTART:V=0000000000000001:N=000000000000000" n ":" kind ":MODE="
+    CHECK(strstr(harness_serial,STEP("1","STARTUP") "real:CS=000000000009F000:RIP=0000000000000000:GPA=000000000009F000:INFO=000000000000009F\r\n"
+                                STEP("2","EXEC") "real:CS=000000000009F000:RIP=0000000000000000:GPA=000000000009F000:INFO=0000000100000015\r\n"
+                                STEP("3","LONG") "long:CS=0000000000000000:RIP=000000000009F100:"));
+#endif
+    CHECK(count_of("HV:APSTART:")==(HV_APSTART_OBSERVE ? 3u : 0u));
+    return 0;
+}
+/* A port before 64-bit mode is refused; the observation image serves it, but no
+ * string form. A device access stops in both. */
+static int devices_before_long_mode(void)
+{
+    static const HarnessExit ports[2]={{0x7b,0x00210010,2,2,0},{0x7b,0x05110e1c,4,2,0}};
+    static const HarnessExit device[1]={{0x400,(UINT64_C(1)<<32)|4,IRR_WORD,0,0}};
+    CHECK(!started_runs(ports,2));
+    CHECK(harness_entries==(HV_APSTART_OBSERVE ? 2u : 1u) && board.stop.reason && !strcmp(board.stop.reason,"IOIO REFUSED"));
+    CHECK(count_of("HV:IOFAIL=")==1 && count_of(":IO:MODE=real:")==(HV_APSTART_OBSERVE ? 2u : 0u));
+    CHECK(!started_runs(device,1));
+    CHECK(harness_entries==1 && board.stop.reason && !strcmp(board.stop.reason,"NESTED PAGE FAULT"));
+    CHECK(count_of("HV:NPF:GPA=")==1 && count_of(":MMIO:MODE=real:")==(HV_APSTART_OBSERVE ? 1u : 0u));
+    return 0;
+}
+#if HV_APSTART_OBSERVE
+/* INIT ends a start with its totals; a write to a start page by a vCPU past its
+ * start is told; so is a DXE core that no hash covered. */
+static const HarnessExit write_start_page[1]={{0x400,(UINT64_C(1)<<32)|7,StartGpa+0x40,0,0}};
+#define CoreGpa UINT64_C(0x7e600000)
+static void at_core_entry(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=CoreGpa+STOCK_DXE_CORE_ENTRY; }
+static const HarnessExit core_entry[1]={{0x400,(UINT64_C(1)<<32)|0x15,CoreGpa+STOCK_DXE_CORE_ENTRY,0,at_core_entry}};
+static int observed_around_the_start(void)
+{
+    static const HarnessExit two[2]={{0x400,(UINT64_C(1)<<32)|0x15,StartGpa,0,0},{0x61,0,0,0,0}};
+    CHECK(!started_runs(two,1) && stock_apstart_grant_count==1);
+    memset(&board.stop,0,sizeof board.stop); memset(&board.lock,0,sizeof board.lock); harness_serial[0]=0; StockNmiBoardStop=0;
+    w01_table(arena,W01PtRam)[StartGpa>>12]=(stock_ram.backing_pa+StartGpa)|5;
+    vcpu[1].words.state=StockVcpuHost; vcpu[0].words.request=0; harness_on_entry=0;
+    (void)harness_run(&board,&cpu[0],&vcpu[0],write_start_page,1);
+    CHECK(count_of("HV:APSTART:V=0000000000000000:N=0000000000000001:PEER-WRITE:MODE=long:")==1);
+
+    CHECK(setup(2));
+    vcpu[0].words.state=StockVcpuInGuest;
+    sleeps=0; harness_on_sleep=startup_while_asleep; harness_on_entry=look_at_start;
+    static const HarnessExit kicked[1]={{0x61,0,0,0,left_by_kick}};
+    harness_script=kicked; harness_exits=1; harness_entries=0;
+    if (!setjmp(harness_parked)) { (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]); CHECK(!"the other processor returns"); }
+    CHECK(count_of(":STARTUP:MODE=real:")==2 && count_of(":INIT:MODE=")==1);
+
+    CHECK(setup(2));
+    UINT8 *image=harness_ram(CoreGpa,0x200000);
+    CHECK(image); memset(image,0,0x1000);
+    image[0]='M'; image[1]='Z'; *(UINT32 *)(image+0x3c)=0x80; memcpy(image+0x80,"PE\0\0",4);
+    *(UINT16 *)(image+0x84)=0x8664; *(UINT16 *)(image+0x86)=1; *(UINT16 *)(image+0x94)=0xf0; *(UINT16 *)(image+0x98)=0x20b;
+    *(UINT32 *)(image+0x98+16)=STOCK_DXE_CORE_ENTRY; *(UINT32 *)(image+0x98+56)=STOCK_DXE_CORE_SIZE;
+    { UINT32 *section=(UINT32 *)(image+0x98+0xf0); section[2]=0x19000; section[3]=0x1000; section[9]=0x60000020; }
+    (void)harness_run(&board,&cpu[0],&vcpu[0],core_entry,1);
+    stock_dxe_registry_count=0;
+    CHECK(count_of("HV:APSTART:DXECORE:UNCHECKED:BASE=000000007E600000\r\n")==1);
+    return 0;
+}
+#endif
+
 static int fault_image=HV_FAULT_SMP;
 /* Each fault image stops by its own name, with the line that says what
  * happened, and before a table is changed or a guest entered on it. */
@@ -1209,6 +1317,11 @@ int main(void)
     CHECK(!flush_after_a_change());
     CHECK(!guest_entry_kept());
     CHECK(!lines_name_the_vcpu());
+    CHECK(!start_on_a_fresh_page());
+    CHECK(!devices_before_long_mode());
+#if HV_APSTART_OBSERVE
+    CHECK(!observed_around_the_start());
+#endif
     CHECK(!refused_after_a_given_up_entry());
     CHECK(!clock_stop_in_the_wait());
     CHECK(!blocked_send_in_the_wait());
@@ -1247,6 +1360,6 @@ int main(void)
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
-    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say; a change of the nested table waits for the other vCPU, moves the epoch and is flushed at the next entry; a line about an exit names its vCPU)");
+    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say; a change of the nested table waits for the other vCPU, moves the epoch and is flushed at the next entry; a line about an exit names its vCPU; a started vCPU's first page is admitted until its first 64-bit exit)");
     return 0;
 }
