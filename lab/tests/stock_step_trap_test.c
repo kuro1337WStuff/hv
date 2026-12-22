@@ -131,7 +131,10 @@ static _Alignas(4096) UINT8 vmcb[EFI_PAGE_SIZE];          /* the VMCB of the vCP
 static _Alignas(4096) UINT8 arena_bytes[StandaloneGuestPages*EFI_PAGE_SIZE];
 static StockArena *const arena=(StockArena *)arena_bytes; /* control arena, apart from the VMCB */
 static UINT64 frame[14];
-enum { Poison=0xe7 };                                     /* fills arena page Vmcb */
+/* The fill byte has bit 0 clear. RFLAGS.TF is bit 0 of the second byte of the field, so a page of this byte
+ * read as a VMCB has TF clear: an owner that looks for the step in the arena's page instead of the vCPU's
+ * VMCB misses it, and the checks of a stepped access fail. A page of E7h read as a stepped guest too. */
+enum { Poison=0xe6 };                                     /* fills arena page Vmcb */
 static int poison_kept(void)
 {
     for (unsigned i=0;i<EFI_PAGE_SIZE;++i) if (w01_page(arena,Vmcb)[i]!=Poison) return 0;

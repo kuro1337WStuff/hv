@@ -322,8 +322,8 @@ Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:S
 |---|---|
 | `HLT WITH TF` | a single-stepped `HLT`: the manual does not say whether its trap comes before or after the halt |
 | `HV:IOFAIL` with `WHY=IOIO REP WITH TF` | `REP INSB` or `REP OUTSB` with `TF` set and more than one element left: the processor may trap between iterations, which the board does not model |
-| `SINGLE STEP WITH EVENT QUEUED` (`NESTED PAGE FAULT` from a device or firmware store, `HV:IOFAIL` from a port) | the trap is due and another event already waits for the next entry |
-| `NESTED PAGE FAULT` | unchanged: the owners that map or unprotect a page and restart the instruction refuse `TF`, so a step into a page never executed from, or a `#DB` frame pushed onto a protected page, is not served |
+| `SINGLE STEP WITH EVENT QUEUED` (`NESTED PAGE FAULT` from a device access or a firmware store, `HV:IOFAIL` from a port) | the trap is due and another event already waits for the next entry |
+| `NESTED PAGE FAULT` | unchanged: the lazy and image page owners, which map or unprotect a page and restart the instruction, refuse `TF`, so a step into a page never executed from, or a `#DB` frame pushed onto a protected page, is not served |
 
 **Extended feature flags.** `CPUID` leaf `80000001h` `EDX` repeats every flag it shares with leaf 1 (`STOCK_CPU_EXT_EDX`, [`stock_exit_cpuid.h`](../firmware/stock_exit_cpuid.h); APM Vol. 3 §E.4.2). Cold admission requires each of them from the host's own extended word as well and otherwise stops with `CPU FLOOR REFUSED`.
 
