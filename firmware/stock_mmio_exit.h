@@ -6,12 +6,15 @@
 #include "hv_config.h"
 #include "stock_data_walk.h"
 #include "stock_gpr.h"
+#include "stock_last_call.h"
 
 /** Retire one supported register-indirect MOV or MOVZX on the stopped BSP.
  * @param vmcb VMCB containing the fresh hardware #NPF and decode bytes.
  * @param b Guest-private device provider bound to the active RAM owner.
+ * @param apic Local APIC of the vCPU that stopped.
  * @param frame Software GPR bank belonging to the same exit.
  * @param svm_features Trusted host CPUID 8000000Ah:EDX (DecodeAssists).
+ * @param last That vCPU's record of the call (stock_last_call.h).
  * @return TRUE only after a complete device transaction and retirement.
  *
  * Accept only a final, not-present data access in a hole of our active NPT.
@@ -21,30 +24,19 @@
  * refusal leaves the GPRs, RIP and staged guest paging A/D bits untouched.
  *
  * The access is retired inside this one call or not at all: nothing is
- * carried to a later exit. The three variables below describe the last
- * call only and are reset at its start; the NESTED PAGE FAULT stop prints
- * them as MST, MVA and MWG (stock_uefi.h).
+ * carried to a later exit. `last` describes this call only and is reset at
+ * its start.
  */
-/** How far the last stock_mmio_mov_exit() call got. 0: an entry
- * precondition refused it (among them stock_plain_long_mode: an interrupt
- * shadow, TF, RF, CPL above 0; a valid EXITINTINFO; no decode assists).
- * 1: not a final, not-present data fault in a device hole. 2: instruction
- * form refused. 3: operand address formed; a retired access also leaves 3.
- * 4: operand misaligned or not mapped by the guest. 5: the operand
- * translates to another address than EXITINFO2. 6: the device refused. */
-static unsigned stock_mmio_stage;
-/** Guest-virtual operand address (stage 3 and later) and its guest-physical
- * translation (stages 5, 6 and a retired access) of that call; else 0. */
-static UINT64 stock_mmio_va, stock_mmio_wgpa;
-static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[14], UINT32 svm_features)
+static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, StockXapic *apic, UINT64 frame[14], UINT32 svm_features,
+                                   StockMmioLast *last)
 {
-    stock_mmio_stage=0; stock_mmio_va=0; stock_mmio_wgpa=0;
+    last->stage=0; last->va=0; last->wgpa=0;
     if (!vmcb || !frame || !b || b->ram!=&stock_ram || !stock_ram.backing_pa ||
         !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb) ||
         FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(vmcb,Pml4)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info1), gpa=FIELD(UINT64,Info2);
-    stock_mmio_stage=1; stock_mmio_va=0; stock_mmio_wgpa=0;
+    last->stage=1; last->va=0; last->wgpa=0;
     /* Only the top 1 GiB directory below private flash can supply a device
      * hole. Reject RAM/flash even if a corrupt PDE was changed to zero.
      * Which registers actually decode in the hole is the board's decision. */
@@ -60,7 +52,7 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
              w01_table(vmcb,W01PdFlash)[(gpa>>21)&511]==0;
     }
     if (!hole) return FALSE;
-    stock_mmio_stage=2;
+    last->stage=2;
 
     unsigned count=FIELD(UINT8,0xd0), length=0, rex=0;
     if (count<2 || count>15) return FALSE;
@@ -141,7 +133,7 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
     /* Natural alignment of 1/2/4 bytes implies the whole operand fits in
      * the translated 4 KiB page, including at the top of address space. */
     StockDataWalk walk;
-    stock_mmio_va=va; stock_mmio_wgpa=0; stock_mmio_stage=3;
+    last->va=va; last->wgpa=0; last->stage=3;
     if ((va&(bytes-1)) || !stock_data_walk(vmcb,va,store,&walk)) {
 #ifdef HV_STOCK_UEFI
         HV_LOG_NPT(
@@ -158,10 +150,10 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
         }
         );
 #endif
-        stock_mmio_stage=4; return FALSE;
+        last->stage=4; return FALSE;
     }
-    stock_mmio_wgpa=walk.gpa;
-    if (walk.gpa!=gpa) { stock_mmio_stage=5; return FALSE; }
+    last->wgpa=walk.gpa;
+    if (walk.gpa!=gpa) { last->stage=5; return FALSE; }
     volatile UINT64 *reg=0;
     UINT32 mask=bytes==4?0xffffffffu:(bytes==2?0xffffu:0xffu);
     UINT32 value=0;
@@ -177,7 +169,7 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockPeiPorts *b, UINT64 frame[1
             stock_uart(":"); stock_uart_hex(bytes); stock_uart("\r\n");
         }
     } );
-    if (!stock_pei_mmio(b,gpa,bytes,!store,&value)) { stock_mmio_stage=6; return FALSE; }
+    if (!stock_pei_mmio(b,apic,gpa,bytes,!store,&value)) { last->stage=6; return FALSE; }
     stock_data_commit(&walk,store);
     if (!store) {
         if (extend || bytes==4) *reg=value; /* destination r32 clears high half */

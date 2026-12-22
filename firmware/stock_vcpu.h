@@ -1,0 +1,253 @@
+/** @file State of the stock board, sorted by owner.
+ *
+ * The run loop used to find everything through one pointer: the address of
+ * the VMCB, which is also the base of the control arena. The records here
+ * give each owner its own name, so that a function is handed what it may
+ * touch:
+ *  - StockVcpu: what one processor of the guest owns;
+ *  - StockBoard: what the one emulated board owns, shared by its vCPUs;
+ *  - StockCpu: what one physical processor of the machine owns while it
+ *    runs a guest.
+ * One processor runs one vCPU of one board, exactly as before: nothing here
+ * adds a processor, a lock or a second vCPU, and every address a record
+ * holds is the address the run loop derived from the arena base before.
+ * lab/tests/stock_vcpu_layout_test.c compares the two for arbitrary bases.
+ *
+ * Include after the fixed VMCB and the stock memory layout (fixed_vmcb.h,
+ * w01_memory.h), like stock_switch.h. */
+#ifndef HV_STOCK_VCPU_H
+#define HV_STOCK_VCPU_H
+#include "stock_switch.h"
+#include "stock_exit_msr.h"
+#include "stock_npt_fault.h"
+#include "stock_event.h"
+#include "stock_xapic.h"
+#include "stock_pei_ports.h"
+#include "stock_exit_dispatch.h"
+#include "stock_exit_profile.h"
+#include "stock_last_call.h"
+#include "hv_config.h"
+#if HV_FAULT_CLOCK
+#include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
+#endif
+
+/** Counters and the last-exit snapshot of one vCPU's run loop. All zero at
+ * the cold state. Written by the run loop of that vCPU only; read after
+ * the loop returned to report the stop. */
+typedef struct {
+    UINT64 entries; /**< VMRUNs of this vCPU; the loop's bound counts them */
+    /** The last #VMEXIT, taken before any emulation: EXITCODE, EXITINFO1,
+     * EXITINFO2, guest RIP, CS base, and RCX from the register frame. */
+    UINT64 exitcode, info1, info2, rip, cs_base, rcx;
+#if HV_DBG_COUNTERS
+    UINT64 io, cpu, npf;
+#endif
+#if HV_FAULT_CLOCK
+    StockClockFault clock_fault; /* rule state of this run; zero at its start */
+#endif
+} StockRun;
+
+/** What one processor of the guest (vCPU) owns.
+ *
+ * Ownership: the physical processor that runs this vCPU. That processor is
+ * the only writer of every member and of the pages the pointers name; the
+ * guest reaches none of it except through VMRUN and the entry stub.
+ * Filled by stock_vcpu_cold_first() before the first entry.
+ *
+ * Invariants: `vmcb` and `frame` are distinct 4 KiB aligned pages of the L1
+ * reservation and stay bound for the life of the boot. */
+typedef struct {
+    /** VMCB page of this vCPU: control area and state save area (APM
+     * vol. 2 §15.5.1: "a 4-Kbyte-aligned page that describes a virtual
+     * machine to be executed"). FIELD() reads it through a local of this
+     * name. */
+    UINT8 *vmcb;
+    /** The 14 general registers VMRUN does not switch (RBX, RCX, RDX, RBP,
+     * RSI, RDI, R8-R15), in the order of the entry stub (vcpu_gpr.asm);
+     * valid while the vCPU is stopped. */
+    UINT64 *frame;
+    /** Vector whose exception intercept is dropped for exactly one entry
+     * because L1 queued that exception itself; 32 or more means none.
+     * stock_exit_inject() sets it, the run loop restores the full vector-2
+     * policy after that entry returns and sets it back to FFFFFFFFh, and
+     * stock_cpu_controls_ready() accounts for it. Cold: FFFFFFFFh. */
+    unsigned inject_vec;
+    /** Software storage of the MSRs the contract emulates from memory
+     * (stock_msr_rows, backing Slot): MTRR, MCG_CTL, VM_CR, the C001_00xx
+     * rows, TSC_AUX, and the TSC bias (StockMsrSlotTscBias: guest TSC minus
+     * the reference-derived TSC, set by a guest write of MSR 10h). Written
+     * by stock_exit_msr() on this vCPU's own MSR exits only. Cold: all
+     * zero, so the guest TSC starts at the reference-derived value. */
+    StockMsrBank msr;
+    /** Retry record of the nested-page-fault classifier (stock_npt_fault.h):
+     * the address and RIP of the one spurious or unexplained fault of this
+     * vCPU that was resumed and not yet superseded. Read and written by
+     * stock_npf_gate() on this vCPU's own faults only. Cold: all zero (no
+     * retry pending). */
+    StockNpfRetry npf_retry;
+    /** Event state between two VMRUNs (stock_event.h): the EVENTINJ queue,
+     * NMI pending and blocked, the VINTR and IRET windows and the V_IRQ
+     * offer of this vCPU. The run loop gives it its cold state with
+     * stock_event_init() before the first entry; afterwards only the event
+     * layer writes it, on this vCPU's own entries and exits. */
+    StockEvents events;
+    /** The six intercept vectors (VMCB 000h-014h) as the entry just left
+     * ran with them: the policy rows (stock_policy_vectors) plus, in words
+     * 0 and 3, the CR8-write and VINTR / IRET bits the event layer
+     * requested for that entry. The run loop fills it before the first
+     * entry and rewrites words 0 and 3 after every exit; the dispatcher
+     * reads it to decide whether an exit was requested. */
+    UINT32 policy[6];
+    /** Local APIC of this vCPU (stock_xapic.h): timer, IRR/ISR, TPR, LDR/DFR,
+     * ICR and the NMI latch. Written by this vCPU's own exits (xAPIC MMIO,
+     * CR8, the event layer) and by the board devices those exits drive
+     * (RTC edge, AHCI interrupt), which latch a vector in its IRR.
+     * Cold: STOCK_XAPIC_COLD. */
+    StockXapic apic;
+    /** Entry count, last-exit snapshot and counters of this vCPU's loop. */
+    StockRun run;
+    /** Repeat detector of stock_page_exit (stock_uefi.h): `last_ep` is the
+     * page of the last execute fault of this vCPU that an admission took,
+     * `rep` how often in a row that page came back. Some of the repeats
+     * print `HV:REPEXE`, which the result tools treat as a stop marker.
+     * Cold: both zero. */
+    UINT64 last_ep;
+    unsigned rep;
+    /** What the MMIO owner did with this vCPU's last nested page fault
+     * (stock_last_call.h). Cold: all zero. */
+    StockMmioLast mmio;
+    /** What the port owner did with this vCPU's last IOIO exit
+     * (stock_last_call.h). Cold: all zero. */
+    StockPortLast port;
+    /** What the lazy page owners did last for this vCPU (stock_last_call.h).
+     * Cold: all zero. */
+    StockLazyLast lazy;
+#if HV_WITH_EXIT_PROFILE
+    /** Exit-cost timeline of this vCPU (stock_exit_profile.h). Cold: all
+     * zero. */
+    StockXprofTimeline xprof;
+#endif
+} StockVcpu;
+
+/** Give the first vCPU its cold state and bind it to the pages the run
+ * loop has always used for it: page Vmcb (the first page) of the control
+ * arena as VMCB and page Code as register frame.
+ * @param v     record to fill; every byte is written: zero first, so the
+ *              cold state does not depend on what the storage held, then
+ *              the members whose cold value is not zero.
+ * @param arena base of the control arena (the L1 reservation).
+ * Computes addresses and writes the record only: no page of the arena is
+ * read or written, so the call may precede the cold reset of the arena. */
+static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
+{
+    volatile UINT8 *bytes=(volatile UINT8 *)v; /* freestanding image: no memset call */
+    for (unsigned i=0;i<sizeof(*v);++i) bytes[i]=0;
+    v->vmcb=w01_page(arena,Vmcb);
+    v->frame=w01_table(arena,Code);
+    v->inject_vec=0xffffffffu;
+    static const StockXapic cold_apic=STOCK_XAPIC_COLD;
+    const UINT8 *from=(const UINT8 *)&cold_apic;
+    volatile UINT8 *to=(volatile UINT8 *)&v->apic;
+    for (unsigned i=0;i<sizeof(v->apic);++i) to[i]=from[i];
+}
+
+/** What the one emulated Q35 board owns: state every vCPU of the board
+ * shares.
+ *
+ * Ownership: the board. Today the board has one vCPU and the processor
+ * that runs it is the only reader and writer. Given its cold state once by
+ * stock_board_cold() (stock_uefi.h) before the first entry.
+ *
+ * Invariants: `features` and `vector5` do not change after the cold call. */
+typedef struct {
+    /** The devices: PCI configuration, fw_cfg cursor, ramfb latch, PIC,
+     * I/O APIC, HPET, UART, PM1, AHCI (stock_pei_ports.h). The local APIC
+     * is not a board device: it is StockVcpu.apic. */
+    StockPeiPorts ports;
+    /** CPUID Fn8000_000A_EDX of the first processor, as admitted. */
+    UINT32 features;
+    /** Intercept vector 5 (VMCB 014h) as admitted by
+     * stock_cpu_host_ready(); the per-entry gate compares the VMCB with it. */
+    UINT32 vector5;
+    /** Next periodic edge of the board's RTC, in ns since the board's
+     * epoch; 0 = disarmed. Written by stock_rtc_tick() only. Cold: 0. */
+    UINT64 rtc_next_ns;
+    /** The board clock, in 100 ns ticks of the reference counter the run
+     * loop reads (MSR 40000020h): `start_clock` is the epoch, sampled once
+     * before the first entry; `last_clock` is the latest sample the loop
+     * took (one per exit, more while the vCPU is halted). The devices read
+     * "now" as the difference (stock_elapsed_ns) and the guest TSC is
+     * derived from it (stock_tsc_base). With one vCPU the board's latest
+     * sample is that vCPU's sample of the current exit. */
+    UINT64 start_clock, last_clock;
+    /** First observations of the firmware phase, zero until made: the PC
+     * of the first port exit inside the SEC image, and the address of the
+     * first admitted fetch fault in the PEI firmware volume. */
+    UINT64 sec_ip, pei_fault;
+#if HV_DBG_CPU
+    /** Log throttle of the markers of resumable outcomes, one slot per
+     * marker name (stock_exit_mark_due). One per board, so that a marker
+     * is throttled once however many vCPUs raise it. Cold: all zero. */
+    StockMarkLog marks;
+#endif
+} StockBoard;
+/* The cold copy of the devices used to size itself by the run loop's local
+ * StockPeiPorts; it sizes itself by this member now. Same bytes. */
+_Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),"the board's devices are one StockPeiPorts");
+
+/** What one physical processor owns while it runs a guest: the pages its
+ * own host state is saved in, and the extended-state facts admitted for it.
+ *
+ * Ownership: the processor the record describes. It is filled once, by
+ * stock_cpu_bind_first() on that processor before its first VMRUN, and is
+ * read-only afterwards; no other processor reads or writes it. The pages
+ * are in the L1 reservation and never reachable from the guest.
+ *
+ * Invariants: the four pages are distinct, 4 KiB aligned and private to
+ * this processor; `banks` is two consecutive pages (StockXstatePair). */
+typedef struct {
+    /** Host save area: the page whose address this processor's VM_HSAVE_PA
+     * MSR holds while a guest may run. "The 64-bit read/write VM_HSAVE_PA
+     * MSR holds the physical address of a 4KB block of memory where VMRUN
+     * saves host state, and from which #VMEXIT reloads host state" (AMD64
+     * Architecture Programmer's Manual Volume 2, publication 24593
+     * Rev. 3.46, §15.30.4). Written by the processor only. */
+    UINT8 *hsave;
+    /** Page that receives this processor's copy of the host GDT
+     * (W01PrepareHostGdt); GDTR points into it while a guest may run. */
+    UINT8 *host_gdt;
+    /** Page the entry stub stores the host's VMSAVE state in before VMRUN
+     * and reloads it from after #VMEXIT (StockSwitch; the register list is
+     * that of APM vol. 2 §15.5.2). */
+    UINT8 *ext_host;
+    /** Extended-state images the entry stub switches: the host image of
+     * this processor first, then the guest image of the vCPU bound to it.
+     * One pointer, because StockSwitch takes one and finds the guest image
+     * one page behind the host image. */
+    StockXstatePair *banks;
+    /** XSAVE area size of this processor (stock_xstate_cpu_bytes) and its
+     * XCR0, both as read at admission. stock_switch_enter compares the
+     * live XCR0 with `xcr0` before every entry. */
+    unsigned xstate_bytes;
+    UINT64 xcr0;
+} StockCpu;
+
+/** Bind the record of the first processor (the one that runs the board
+ * today) to the pages it has always used: HostSave, W01HostGdt, W01ExtHost
+ * and the StockHostX/StockGuestX pair of the control arena.
+ * @param cpu          record to fill; every member is written.
+ * @param arena        base of the control arena (the L1 reservation).
+ * @param xstate_bytes successful result of stock_xstate_cpu_bytes() on this
+ *                     processor.
+ * @param xcr0         XCR0 of this processor at the same moment.
+ * Computes addresses only: no page is read or written. */
+static inline void stock_cpu_bind_first(StockCpu *cpu, UINT8 *arena, unsigned xstate_bytes, UINT64 xcr0)
+{
+    cpu->hsave=w01_page(arena,HostSave);
+    cpu->host_gdt=w01_page(arena,W01HostGdt);
+    cpu->ext_host=w01_page(arena,W01ExtHost);
+    cpu->banks=stock_cpu_banks(arena);
+    cpu->xstate_bytes=xstate_bytes;
+    cpu->xcr0=xcr0;
+}
+#endif

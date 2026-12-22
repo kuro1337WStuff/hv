@@ -101,13 +101,16 @@ static UINT64 test_rdmsr(UINT32 index)
 static Q35LowRam stock_ram;
 #include "../../firmware/w01_memory.h"
 #include "../../firmware/stock_npt_ownership.h"
+static StockNpfRetry stock_npf_retry; /* the one vCPU's retry record (StockVcpu.npf_retry) */
 #include "../../firmware/stock_data_walk.h"
 #include "../../firmware/stock_dxe_admit.h"
+static StockLazyLast vlazy; /* the one vCPU's lazy-owner record (StockVcpu.lazy) */
 #include "../../firmware/stock_port_exit.h"
 #include "../../firmware/stock_mmio_exit.h"
 #include "../../firmware/stock_shadow_seal.h"
 #include "../../firmware/stock_pei_admit.h"
 #include "../../firmware/stock_cpu_exit.h"
+static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 #include "../../firmware/event_fixture.h"
 
 static char serial[4096];
@@ -182,6 +185,8 @@ static UINT8 *const vmcb=(UINT8 *)arena;
 static UINT64 *const frame=arena[Code]; /* RunGprGuest bank, as stock_switch_enter passes it */
 static UINT8 *dram; /* host address of guest-physical 0 */
 static StockPeiPorts board;
+static StockXapic vapic; /* the one vCPU's local APIC (StockVcpu.apic) */
+static StockMmioLast vmmio; /* the one vCPU's MMIO last-call record (StockVcpu.mmio) */
 static StockEvents ev;
 static uint64_t now_ns;
 
@@ -214,6 +219,7 @@ static UINT64 table_hash(void)
 static int cold(void)
 {
     static const StockPeiPorts fresh=STOCK_PEI_COLD(&stock_ram);
+    static const StockXapic fresh_apic=STOCK_XAPIC_COLD; vapic=fresh_apic;
     memset(arena,0,sizeof arena); serial[0]=0;
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;
@@ -255,13 +261,13 @@ static void npf(UINT64 info1, UINT64 gpa, UINT64 rip, BOOLEAN shadow, UINT64 exi
 static const char *page_exit(void)
 {
     BOOLEAN done;
-    const char *stop=stock_npf_gate(vmcb,&done);
+    const char *stop=stock_npf_gate(vmcb,&stock_npf_retry,&done);
     if (done) return stop ? stop : "gate";
-    if (stock_mmio_mov_exit(vmcb,&board,frame,DecodeAssists)) return "mmio";
+    if (stock_mmio_mov_exit(vmcb,&board,&vapic,frame,DecodeAssists,&vmmio)) return "mmio";
     if (stock_shadow_write_stop(vmcb)) return "SEALED SHADOW WRITE";
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
-    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb)) return "image data write";
-    if (info==(FINAL|3) && stock_lazy_write_page(vmcb)) return "lazy write";
+    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb,&vlazy)) return "image data write";
+    if (info==(FINAL|3) && stock_lazy_write_page(vmcb,&vlazy)) return "lazy write";
     if (info==(FINAL|0x11) && stock_seal_shadow(vmcb)) return "shadow seal";
     if (info==(FINAL|0x11)) {
         BOOLEAN restored=FALSE;
@@ -269,7 +275,7 @@ static const char *page_exit(void)
         if (restored) return "deferred restore";
         if (stock_activate_pei(vmcb)) return "pei image";
         if (stock_dxe_window_ok(fault&~0x1fffffull) && stock_activate_dxe(vmcb)) return "dxe image";
-        if (stock_lazy_exec_page(vmcb)) return "lazy exec";
+        if (stock_lazy_exec_page(vmcb,&vlazy)) return "lazy exec";
     }
     return "NESTED PAGE FAULT";
 }
@@ -278,10 +284,10 @@ static int took(const char *owner) { return !strcmp(page_exit(),owner); }
  * a resumed guest the next entry. Returns the owner or the stop. */
 static const char *exit_and_enter(void)
 {
-    if (stock_event_exited(&ev,vmcb,&board.apic)) return "EVENT STOP";
+    if (stock_event_exited(&ev,vmcb,&vapic)) return "EVENT STOP";
     const char *owner=page_exit();
     if (strcmp(owner,"lazy exec") && strcmp(owner,"lazy write") && strcmp(owner,"mmio")) return owner;
-    if (stock_event_enter(&ev,vmcb,&board.apic) || !stock_cpu_controls_ready(vmcb,Vector5,&ev)) return "ENTRY";
+    if (stock_event_enter(&ev,vmcb,&vapic) || !stock_cpu_controls_ready(vmcb,Vector5,&ev,stock_inject_vec)) return "ENTRY";
     return owner;
 }
 static int line_is(const char *prefix, UINT64 gpa, UINT64 rip, UINT64 info, UINT64 n)
@@ -373,7 +379,7 @@ static int run(void)
     CHECK(FIELD(UINT64,Rip)==TRAP(1)+StubAt+6);
     CHECK((strstr(serial,"HV:APICW=00000000FEE000B0:0000000000000000:0000000000000004\r\n")!=NULL)==HV_DBG_EVENT);
     /* what a retired access leaves in the diagnostics of the MMIO owner */
-    CHECK(stock_mmio_stage==3 && stock_mmio_va==EF_APIC_VA+0xb0 && stock_mmio_wgpa==EF_APIC_VA+0xb0);
+    CHECK(vmmio.stage==3 && vmmio.va==EF_APIC_VA+0xb0 && vmmio.wgpa==EF_APIC_VA+0xb0);
     hash=table_hash();
     CHECK(!strcmp(cross(StiWrite,TRUE,0),"lazy exec"));
     CHECK(admitted(TRAP(2)) && fresh(TRAP(3)) && hash!=table_hash());
@@ -381,15 +387,15 @@ static int run(void)
     CHECK(line_is(INTSHADOW,TRAP(2),TRAP(1)+CrossAt,FINAL|0x11,1)); /* the only line of this exit */
     /* The diagnostics describe this exit, in which the MMIO owner did not
      * get past its entry check, not the store retired before it. */
-    CHECK(!stock_mmio_stage && !stock_mmio_va && !stock_mmio_wgpa && !stock_lazy_stage);
+    CHECK(!vmmio.stage && !vmmio.va && !vmmio.wgpa && !vlazy.stage);
 
     /* ---- STI-READ: the same behind MOV ECX,[xAPIC version]. ---- */
     CHECK(!strcmp(apic_access(MMIO_READ,0x30,TRAP(2)+StubAt,stub[StiRead],14,FALSE),"mmio"));
     CHECK(FIELD(UINT64,Rip)==TRAP(2)+StubAt+6 && *stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION);
-    CHECK(stock_mmio_stage==3 && stock_mmio_wgpa==EF_APIC_VA+0x30);
+    CHECK(vmmio.stage==3 && vmmio.wgpa==EF_APIC_VA+0x30);
     CHECK(!strcmp(cross(StiRead,TRUE,0),"lazy exec") && admitted(TRAP(3)) && fresh(TRAP(4)));
     CHECK(restarts(TRAP(2)+CrossAt,TRUE) && line_is(INTSHADOW,TRAP(3),TRAP(2)+CrossAt,FINAL|0x11,2));
-    CHECK(*stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION && !stock_mmio_stage);
+    CHECK(*stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION && !vmmio.stage);
 
     /* ---- STI-STORE: trap page 0 is read+execute since PLAIN; the store
      * behind the STI is the lazy write owner's fault, in the shadow. ---- */
@@ -402,19 +408,19 @@ static int run(void)
      * until the vector shows. From then on every entry requests the VINTR
      * window. ---- */
     CHECK(apic_store(0xf0,0x1ff) && apic_store(0x3e0,0xb) && apic_store(0x320,TimerVector) && apic_store(0x380,TimerNs));
-    CHECK(stock_apic_deadline(&board.apic)==TimerNs && !stock_apic_pending(&board.apic));
+    CHECK(stock_apic_deadline(&vapic)==TimerNs && !stock_apic_pending(&vapic));
     now_ns=TimerNs-1;
     CHECK(!strcmp(apic_access(MMIO_READ,0x220,CODE+8,irr_read_insn,sizeof irr_read_insn,FALSE),"mmio"));
     CHECK(!(*stock_cpu_gpr(vmcb,frame,1)&4) && !ev.window);
     now_ns=TimerNs;
     CHECK(!strcmp(apic_access(MMIO_READ,0x220,CODE+8,irr_read_insn,sizeof irr_read_insn,FALSE),"mmio"));
-    CHECK((*stock_cpu_gpr(vmcb,frame,1)&4) && stock_apic_pending(&board.apic)==TimerVector && ev.window && !ev.armed);
+    CHECK((*stock_cpu_gpr(vmcb,frame,1)&4) && stock_apic_pending(&vapic)==TimerVector && ev.window && !ev.armed);
     /* STI, then the crossing fetch faults in the shadow with IF = 1. The
      * page is admitted; the entry keeps the window and arms nothing, so
      * the vector cannot be taken before the instruction the shadow covers. */
     CHECK(!strcmp(cross(StiIrq,TRUE,0),"lazy exec") && admitted(TRAP(StiIrq+1)) && fresh(TRAP(StiIrq+2)));
     CHECK(FIELD(UINT64,Rip)==TRAP(StiIrq)+CrossAt && (FIELD(UINT64,Shadow)&1) && !FIELD(UINT64,EventInj));
-    CHECK(ev.window && !ev.armed && !ev.queued && !board.apic.isr[2] && stock_apic_pending(&board.apic)==TimerVector);
+    CHECK(ev.window && !ev.armed && !ev.queued && !vapic.isr[2] && stock_apic_pending(&vapic)==TimerVector);
     CHECK(line_is(INTSHADOW,TRAP(StiIrq+1),TRAP(StiIrq)+CrossAt,FINAL|0x11,4));
     /* The processor runs the MOV and takes the VINTR intercept at the next
      * boundary, the CLI, outside the shadow. Only the entry after that
@@ -422,13 +428,13 @@ static int run(void)
     { const char *stop="";
       FIELD(UINT64,ExitCode)=0x64; FIELD(UINT64,Info1)=0; FIELD(UINT64,Info2)=0; FIELD(UINT64,ExitIntInfo)=0;
       FIELD(UINT64,Rip)=TRAP(StiIrq+1)+AfterAt; FIELD(UINT64,Shadow)=0; FIELD(UINT64,Flags)=0x246; serial[0]=0;
-      CHECK(!stock_event_exited(&ev,vmcb,&board.apic) && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop && !ev.window);
-      CHECK(!stock_event_enter(&ev,vmcb,&board.apic) && stock_cpu_controls_ready(vmcb,Vector5,&ev));
-      CHECK(ev.armed && (FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==TimerVector && (board.apic.isr[2]&4));
+      CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop && !ev.window);
+      CHECK(!stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,Vector5,&ev,stock_inject_vec));
+      CHECK(ev.armed && (FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==TimerVector && (vapic.isr[2]&4));
       CHECK(!FIELD(UINT64,EventInj) && FIELD(UINT64,Rip)==TRAP(StiIrq+1)+AfterAt && !serial[0]); }
     /* Taken (V_IRQ cleared by the processor); the handler writes EOI. */
     FIELD(UINT32,IntControl)&=~(1u<<8);
-    CHECK(apic_store(0xb0,0) && !board.apic.isr[2] && !board.apic.irr[2] && !ev.armed && !ev.window);
+    CHECK(apic_store(0xb0,0) && !vapic.isr[2] && !vapic.irr[2] && !ev.armed && !ev.window);
 
     /* ---- MMIO-WRITE, MMIO-READ: the xAPIC access is the crossing
      * instruction. Its second page is admitted by an ordinary fetch fault;
@@ -436,7 +442,7 @@ static int run(void)
      * onto the second page. No shadow anywhere. ---- */
     CHECK(!strcmp(cross(MmioWrite,FALSE,0),"lazy exec") && admitted(TRAP(MmioWrite+1)) && fresh(TRAP(MmioRead+1)));
     CHECK(!strcmp(apic_access(MMIO_WRITE,0xb0,TRAP(MmioWrite)+CrossAt,stub[MmioWrite]+9,12,FALSE),"mmio"));
-    CHECK(FIELD(UINT64,Rip)==TRAP(MmioWrite+1)+1 && !board.apic.isr[2]);
+    CHECK(FIELD(UINT64,Rip)==TRAP(MmioWrite+1)+1 && !vapic.isr[2]);
     CHECK(!strcmp(cross(MmioRead,FALSE,0),"lazy exec") && admitted(TRAP(MmioRead+1)));
     CHECK(!strcmp(apic_access(MMIO_READ,0x30,TRAP(MmioRead)+CrossAt,stub[MmioRead]+9,12,FALSE),"mmio"));
     CHECK(FIELD(UINT64,Rip)==TRAP(MmioRead+1)+1 && *stock_cpu_gpr(vmcb,frame,1)==APIC_VERSION);
@@ -447,14 +453,14 @@ static int run(void)
      * lost. The entry arms the vector at once, at the RIP of the crossing
      * instruction, which is the RIP the guest's handler would then see. ---- */
     { const UINT64 rip=EF_G_BASE+0x100ffb;
-      board.apic.irr[2]|=4;
+      vapic.irr[2]|=4;
       npf(EXEC_FAULT,EF_G_BASE+0x101000,rip,FALSE,0); FIELD(UINT64,Flags)=0x246;
       CHECK(!strcmp(exit_and_enter(),"lazy exec") && admitted(EF_G_BASE+0x101000));
       CHECK(ev.armed && !ev.window && (FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==TimerVector);
-      CHECK(FIELD(UINT64,Rip)==rip && (board.apic.isr[2]&4) && stock_lazy_shadow_restarts==4);
+      CHECK(FIELD(UINT64,Rip)==rip && (vapic.isr[2]&4) && stock_lazy_shadow_restarts==4);
       FIELD(UINT32,IntControl)&=~(1u<<8);
-      CHECK(apic_store(0xb0,0) && !board.apic.isr[2] && !ev.armed);
-      CHECK(apic_store(0x320,0x10000) && !stock_apic_deadline(&board.apic)); } /* as efs_halt leaves it */
+      CHECK(apic_store(0xb0,0) && !vapic.isr[2] && !ev.armed);
+      CHECK(apic_store(0x320,0x10000) && !stock_apic_deadline(&vapic)); } /* as efs_halt leaves it */
 
     /* ---- What stays a stop. Each is tried on a page never fetched from
      * and must leave the nested table, RIP and the counters alone. ---- */
@@ -466,7 +472,7 @@ static int run(void)
 #define REFUSED(setup,restore) do { npf(EXEC_FAULT,page,rip,TRUE,0); setup; \
         CHECK(took("NESTED PAGE FAULT") && hash==table_hash() && FIELD(UINT64,Rip)==rip && \
               !FIELD(UINT8,TlbControl) && stock_lazy_shadow_restarts==count && !strstr(serial,INTSHADOW)); \
-        CHECK(stock_lazy_stage==1); restore; } while (0)
+        CHECK(vlazy.stage==1); restore; } while (0)
       /* An interrupted delivery in a shadow. #PF with an error code (type
        * 3, vector 14) is an event the event layer injects again: the next
        * entry would not be a plain restart. INT 41h (type 4) would only
@@ -513,16 +519,16 @@ static int run(void)
        * is done: RIP, the register and the xAPIC are untouched. */
       hash=table_hash();
       { const UINT8 tpr_store[6]={0x89,0x83,0x80,0x00,0x00,0x00}; /* MOV [RBX+80h],EAX */
-        const UINT32 tpr=board.apic.tpr;
+        const UINT32 tpr=vapic.tpr;
         npf(MMIO_WRITE,EF_APIC_VA+0x80,rip,TRUE,0);
         FIELD(UINT8,0xd0)=sizeof tpr_store; memcpy(vmcb+0xd1,tpr_store,sizeof tpr_store);
         *stock_cpu_gpr(vmcb,frame,3)=EF_APIC_VA; FIELD(UINT64,Rax)=0x20;
-        CHECK(took("NESTED PAGE FAULT") && FIELD(UINT64,Rip)==rip && board.apic.tpr==tpr && !stock_mmio_stage);
+        CHECK(took("NESTED PAGE FAULT") && FIELD(UINT64,Rip)==rip && vapic.tpr==tpr && !vmmio.stage);
         npf(MMIO_WRITE,EF_APIC_VA+0x80,rip,FALSE,0);
-        CHECK(took("mmio") && FIELD(UINT64,Rip)==rip+6 && board.apic.tpr==0x20 && stock_mmio_stage==3);
+        CHECK(took("mmio") && FIELD(UINT64,Rip)==rip+6 && vapic.tpr==0x20 && vmmio.stage==3);
         npf(MMIO_READ,EF_APIC_VA+0x30,rip,TRUE,0);
         memcpy(vmcb+0xd1,stub[StiRead],6); *stock_cpu_gpr(vmcb,frame,1)=0;
-        CHECK(took("NESTED PAGE FAULT") && FIELD(UINT64,Rip)==rip && !*stock_cpu_gpr(vmcb,frame,1) && !stock_mmio_stage); }
+        CHECK(took("NESTED PAGE FAULT") && FIELD(UINT64,Rip)==rip && !*stock_cpu_gpr(vmcb,frame,1) && !vmmio.stage); }
 
       /* A fetch that is not from DRAM is never admitted, shadow or not:
        * the xAPIC page (a device, absent by design), the variable store
@@ -532,7 +538,7 @@ static int run(void)
           npf(FINAL|0x14,EF_APIC_VA,EF_APIC_VA,(BOOLEAN)shadow,0);   /* as the processor reports it: not present */
           CHECK(took("NESTED PAGE FAULT") && !look(EF_APIC_VA).rights.present);
           npf(EXEC_FAULT,EF_APIC_VA,EF_APIC_VA,(BOOLEAN)shadow,0);   /* reaches the execute owner: not DRAM */
-          CHECK(took("NESTED PAGE FAULT") && stock_lazy_stage==2 && !look(EF_APIC_VA).rights.present);
+          CHECK(took("NESTED PAGE FAULT") && vlazy.stage==2 && !look(EF_APIC_VA).rights.present);
           npf(EXEC_FAULT,0xffc00000ull,0xffc00000ull,(BOOLEAN)shadow,0);
           CHECK(took("NPF HOST DENIED") && !executable(0xffc00000ull));
           npf(FINAL|0x14,0x100000000ull,0x100000000ull,(BOOLEAN)shadow,0);
@@ -574,22 +580,22 @@ static int run(void)
 #if HV_DBG_EVENT
       const UINT64 taken=ev.taken;
 #endif
-      CHECK(fresh(page) && !board.apic.isr[2] && !board.apic.irr[2] && (board.apic.svr&0x100));
+      CHECK(fresh(page) && !vapic.isr[2] && !vapic.irr[2] && (vapic.svr&0x100));
       FIELD(UINT8,IntControl)=4;
-      board.apic.irr[2]|=4;
+      vapic.irr[2]|=4;
       npf(EXEC_FAULT,page,rip,TRUE,0);
       CHECK(!strcmp(exit_and_enter(),"lazy exec") && admitted(page) && stock_lazy_shadow_restarts==count+1);
-      CHECK(FIELD(UINT64,Rip)==rip && (FIELD(UINT64,Shadow)&1) && !FIELD(UINT64,EventInj) && board.apic.tpr==0x40);
+      CHECK(FIELD(UINT64,Rip)==rip && (FIELD(UINT64,Shadow)&1) && !FIELD(UINT64,EventInj) && vapic.tpr==0x40);
       CHECK(ev.deferred && ev.offered==TimerVector && !ev.armed && !ev.window && !ev.queued);
       CHECK((FIELD(UINT32,IntControl)&0x011f01ffu)==0x01040104u && FIELD(UINT8,0x64)==TimerVector);
       CHECK(!(FIELD(UINT32,Intercepts)&(1u<<4)) && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0);
-      CHECK(board.apic.irr[2]==4 && !board.apic.isr[2] && stock_apic_ppr(&board.apic)==0x40);
+      CHECK(vapic.irr[2]==4 && !vapic.isr[2] && stock_apic_ppr(&vapic)==0x40);
       HV_LOG_EVENT( CHECK(ev.taken==taken); );
       /* MOV CR8,0 after the shadow: taken; the handler's EOI store exits. */
       FIELD(UINT32,IntControl)&=~0x1ffu;
       CHECK(apic_store(0xb0,0) && !ev.deferred);
       HV_LOG_EVENT( CHECK(ev.took==TimerVector && ev.taken==taken+1); );
-      CHECK(!board.apic.isr[2] && !board.apic.irr[2] && !board.apic.tpr && !(FIELD(UINT32,IntControl)&(1u<<8))); }
+      CHECK(!vapic.isr[2] && !vapic.irr[2] && !vapic.tpr && !(FIELD(UINT32,IntControl)&(1u<<8))); }
 
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */

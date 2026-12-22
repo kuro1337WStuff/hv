@@ -52,16 +52,27 @@ static inline int stock_switch_fp_ready(UINT8 *vmcb, unsigned cpu_bytes, UINT64 
 typedef enum { StockEntryRefused, StockEntryExited, StockEntryFerrFreeze } StockEntryResult;
 
 #ifdef _MSC_VER
-/** Enter only after general admission, on the BSP that supplied the cold
- * CPUID size and XCR0. Changed controls or XCR0 refuse before entry.
+/** Enter only after general admission, on the processor that supplied the
+ * cold CPUID size and XCR0. Changed controls or XCR0 refuse before entry.
  * Legacy FERR freeze is a distinct terminal after an actual entry, never
  * an invitation to resume (APM vol. 2 §15.14.2). Other exits still require
- * dispatch. Pointers come from the L1 reservation, never from L2. */
-static inline StockEntryResult stock_switch_enter(UINT8 *vmcb, unsigned cpu_bytes, UINT64 cold_xcr0)
+ * dispatch. Pointers come from the L1 reservation, never from L2.
+ * The four pointers are the arguments of StockSwitch and are not derived
+ * here: `vmcb` and `frame` are the VMCB page and the 14-register bank of
+ * the vCPU to enter; `ext_host` (the page the stub stores the host's
+ * VMSAVE state in) and `banks` (host XSAVE image, then the guest image of
+ * the vCPU bound to this processor) belong to the executing processor.
+ * The caller owns all four and keeps them distinct; nothing here writes
+ * through them except the stub. For the first vCPU on the first processor
+ * they are pages Vmcb, Code, W01ExtHost and StockHostX of the control
+ * arena (bound by stock_vcpu_cold_first and stock_cpu_bind_first,
+ * stock_vcpu.h). */
+static inline StockEntryResult stock_switch_enter(UINT8 *vmcb, UINT64 *frame, UINT8 *ext_host, StockXstatePair *banks,
+                                                  unsigned cpu_bytes, UINT64 cold_xcr0)
 {
     if (!stock_switch_fp_ready(vmcb,cpu_bytes,__readcr0(),__readcr4(),__readmsr(MSR_EFER)) ||
         _xgetbv(0)!=cold_xcr0 || !stock_xstate_shape(cold_xcr0,cold_xcr0,cpu_bytes)) return StockEntryRefused;
-    StockSwitch((UINTN)vmcb,(UINT64 *)w01_page(vmcb,Code),(UINTN)w01_page(vmcb,W01ExtHost),stock_cpu_banks(vmcb));
+    StockSwitch((UINTN)vmcb,frame,(UINTN)ext_host,banks);
     return FIELD(UINT64,ExitCode)==0x7e?StockEntryFerrFreeze:StockEntryExited;
 }
 #endif
