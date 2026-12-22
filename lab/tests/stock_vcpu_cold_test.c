@@ -22,7 +22,7 @@
  *   _expected                              0
  *   stock_lazy_* (six words)               0
  *   stock_exit_profile, per-vCPU part      all zero
- *   board.apic (STOCK_XAPIC_COLD)          svr FFh, lvt 10000h, dfr FFFFFFFFh, rest zero
+ *   board.apic (STOCK_XAPIC_COLD)          svr FFh, the six local vectors 10000h, dfr FFFFFFFFh, rest zero
  *   events (stock_event_init)              features, rest zero
  *   policy (stock_policy_vectors)          the five policy rows and vector 5
  *   run (cleared with __stosb)             all zero
@@ -89,6 +89,7 @@ int main(void)
       want.vmcb=arena_bytes; want.frame=(UINT64 *)(arena_bytes+6*4096);
       want.inject_vec=0xffffffffu;
       want.apic.svr=0xff; want.apic.lvt=0x10000; want.apic.dfr=0xffffffffu;
+      want.apic.lvt0=want.apic.lvt1=0x10000; want.apic.lvlt[3]=want.apic.lvlt[4]=want.apic.lvlt[7]=0x10000;
       CHECK(!memcmp(&vcpu,&want,sizeof want)); }
     CHECK(zero(&vcpu.msr,sizeof vcpu.msr) && vcpu.msr.slot[StockMsrSlotTscBias]==0 && vcpu.msr.slot[StockMsrSlotTscAux]==0);
     CHECK(zero(&vcpu.npf_retry,sizeof vcpu.npf_retry) && !vcpu.npf_retry.pending);
@@ -135,6 +136,7 @@ int main(void)
       CHECK(!memcmp(&want,&init,sizeof init));
       /* ... and the first stock_event_enter on the cold VMCB and the cold local APIC after it */
       StockXapic apic; memset(&apic,0,sizeof apic); apic.svr=0xff; apic.lvt=0x10000; apic.dfr=0xffffffffu;
+      apic.lvt0=apic.lvt1=0x10000; apic.lvlt[3]=apic.lvlt[4]=apic.lvlt[7]=0x10000;
       CHECK(!stock_event_enter(&want,vmcb_cold,&apic));
       CHECK(!memcmp(&at_entry.events,&want,sizeof want));
       CHECK(!memcmp(&at_entry.apic,&apic,sizeof apic)); }

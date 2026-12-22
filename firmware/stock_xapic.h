@@ -28,9 +28,15 @@ typedef struct {
     uint32_t id;
 } StockXapic;
 
-/** Match cold Q35 SVR and LVT state. Software enable is initially clear.
- * DFR resets to the flat model, FFFFFFFFh (APM vol. 2 Table 16-2). */
-#define STOCK_XAPIC_COLD { .svr=0xff, .lvt=StockApicMask, .dfr=0xffffffffu }
+/** The model after reset and INIT (APM vol. 2 Table 16-2), which is also the
+ * cold Q35 state: software enable clear, DFR at the flat model, FFFFFFFFh,
+ * and all six local vector table entries masked (timer 320h in lvt, LINT0
+ * 350h in lvt0, LINT1 360h in lvt1; thermal 330h, performance 340h and error
+ * 370h in lvlt[], indexed by bits 7:4 of the offset). Only the timer entry
+ * has a source in this model. */
+#define STOCK_XAPIC_COLD { .svr=0xff, .lvt=StockApicMask, .dfr=0xffffffffu, \
+    .lvt0=StockApicMask, .lvt1=StockApicMask, \
+    .lvlt={ [3]=StockApicMask, [4]=StockApicMask, [7]=StockApicMask } }
 
 /* Virtual bus clock: one tick/ns before DCR, independent of the host CPU.
  * Encoding 0,1,2,3,8,9,A,B gives /2,/4,/8,/16,/32,/64,/128,/1. */

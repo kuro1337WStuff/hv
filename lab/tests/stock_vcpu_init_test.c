@@ -80,6 +80,7 @@ static int model_cold(int nmi)
     StockXapic want;
     memset(&want,0,sizeof want);
     want.svr=0xff; want.lvt=0x10000; want.dfr=0xffffffffu; want.nmi=(uint32_t)nmi;
+    want.lvt0=want.lvt1=0x10000; want.lvlt[3]=want.lvlt[4]=want.lvlt[7]=0x10000; /* 350h, 360h; 330h, 340h, 370h */
     want.id=self;
     CHECK(!memcmp(&v.apic,&want,sizeof want));
     return 0;
@@ -356,13 +357,16 @@ static int cold_waiting(void)
     return 0;
 }
 
-/* An INIT leaves the APIC ID of the vCPU, not that of vCPU 0. */
+/* An INIT leaves the APIC ID of the vCPU, not that of vCPU 0, and the five
+ * local vectors 330h-370h masked, as after reset. */
 static int apic_id(void)
 {
     uint32_t value=0;
     CHECK(machine(3,HARNESS_FEATURES));
     send(IcrInit); step_b();
     CHECK(stock_apic_mmio(&v.apic,0,STOCK_APIC_BASE+0x20,4,1,&value) && value==3u<<24);
+    for (unsigned reg=0x330;reg<=0x370;reg+=0x10)
+        CHECK(stock_apic_mmio(&v.apic,0,STOCK_APIC_BASE+reg,4,1,&value) && value==0x10000);
     return 0;
 }
 
