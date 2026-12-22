@@ -27,7 +27,8 @@ Three observations; the first two have controls that must fail:
     that StockApMarks names for the executing processor's id and nothing
     else, with RSP pointing at unmapped memory, and whichever of the two
     marks came first stays. Every halt is woken (execution resumed behind
-    the HLT) and must come back to the same HLT without a write.
+    the HLT) and must come back to the same HLT without a write, with
+    RFLAGS.IF clear at the HLT every time.
 
 Limits. Neither is a processor. The tables are this test's, not the ones
 stock_smp.h builds (stock_smp_prepare_ap is not compiled on the host), so
@@ -45,7 +46,7 @@ import sys
 
 from capstone import CS_ARCH_X86, CS_MODE_64, Cs
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_INSN, UC_HOOK_MEM_WRITE, UC_MODE_64, Uc, UcError
-from unicorn.x86_const import (UC_X86_INS_CPUID, UC_X86_REG_EBX,
+from unicorn.x86_const import (UC_X86_INS_CPUID, UC_X86_REG_EBX, UC_X86_REG_EFLAGS,
                                UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_FS, UC_X86_REG_GDTR,
                                UC_X86_REG_GS, UC_X86_REG_IDTR, UC_X86_REG_R8, UC_X86_REG_RCX,
                                UC_X86_REG_RDX, UC_X86_REG_RIP, UC_X86_REG_RSP, UC_X86_REG_SS, UC_X86_REG_TR)
@@ -310,12 +311,16 @@ class Machine:
 
     def stays_halted(self):
         """After a run that ended at a HLT: what an event that resumes it (APM vol. 3 HLT: an
-        interrupt, NMI or SMI) finds. True if execution comes back to that HLT every time
-        and writes nothing on the way."""
+        interrupt, NMI or SMI) finds. True if interrupts are off at the HLT, and execution comes
+        back to that HLT every time, writes nothing on the way and has them off again."""
         halt = self.uc.reg_read(UC_X86_REG_RIP)
         before = list(self.writes)
-        return all(self._go(halt + 1) == "halt" and self.uc.reg_read(UC_X86_REG_RIP) == halt
-                   and self.writes == before for _ in range(3))
+
+        def masked():
+            return not self.uc.reg_read(UC_X86_REG_EFLAGS) & 0x200   # RFLAGS.IF
+
+        return masked() and all(self._go(halt + 1) == "halt" and self.uc.reg_read(UC_X86_REG_RIP) == halt
+                                and self.writes == before and masked() for _ in range(3))
 
     def q(self, address):
         return struct.unpack("<Q", self.uc.mem_read(address, 8))[0]

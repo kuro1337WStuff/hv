@@ -446,12 +446,14 @@ static void stock_smp_apic_enable(const StockSmpCpuOps *ops)
  * stock_smp_bindable(). Every other AP parks and never reads anything the
  * first processor builds afterwards: a refused one and one whose probe
  * failed publish Done too, and one whose exchange failed was closed as
- * Abandoned and must not act on a `join` written later. The hold has no
- * other end: an admitted AP that is never released keeps its processor
- * polling for the rest of the boot. With GIF = 0, INIT, NMI, external SMI
- * and INTR stay held pending (APM vol. 2 §15.17 Table 15-10), so none of
- * them stops it. The first processor releases every slot that
- * stock_smp_bindable() accepts, or accepts that cost.
+ * Abandoned and must not act on a `join` written later. The hold ends by
+ * `join`, by a RESET, or by a machine check that shuts the processor down: an
+ * AP that holds and is never released polls until one of the last two. With
+ * GIF = 0, INIT, NMI, external SMI and INTR stay held pending, so none of them
+ * stops it, and a machine check shuts it down only where the implementation
+ * does not hold that pending too (APM vol. 2 §15.17 Table 15-10). The first
+ * processor releases every slot that stock_smp_bindable() accepts, or accepts
+ * that cost.
  *
  * No refused processor executes CLGI or VMRUN. Every arriving processor
  * has written EFER once in the start page (LME, NXE, SCE). Beyond that:
@@ -816,10 +818,12 @@ static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena)
  * redirected: the caller then opens no window (stock_kick.h). stock_smp.refusal
  * is NULL exactly when SMP is on.
  *
- * stock_smp_bind_cpu(), stock_smp_vcpu(), stock_smp_arrived() and
- * stock_smp_mark() take only a slot that stock_smp_bindable() accepted. They
- * check no range, and with SMP off there may be no record or page behind any
- * slot. */
+ * stock_smp_bind_cpu(), stock_smp_vcpu() and stock_smp_arrived() take only a
+ * slot that stock_smp_bindable() accepted. stock_smp_mark() takes any slot
+ * below stock_smp.cpus while SMP is on, bindable or not: slot 0 is never
+ * bindable and has a mark, and so has a processor that faulted during
+ * bring-up. None of the four checks a range, and with SMP off there may be no
+ * record or page behind any slot. */
 
 /** Whether an AP may be given a vCPU: it published its record (a closed one
  * never becomes Done), was admitted and passed its probe. These are the
