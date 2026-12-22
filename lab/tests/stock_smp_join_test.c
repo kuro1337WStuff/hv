@@ -209,9 +209,18 @@ void RunGprGuest(UINTN vmcb_pa, UINT64 frame[14])
     FIELD(UINT64, Rax) = (FIELD(UINT64, Rax) & ~0xffffull) | StockSmpTestMarker;
 }
 #if HV_STOCK_SMP >= 2
+/* Bytes that were not zero, when an AP reached its loop, in the pages the
+ * contract of StockSmpRunAp() hands over as zero. */
+static UINTN dirty_bytes;
 __declspec(noreturn) void StockSmpRunAp(UINTN slot)
 {
     if (slot != current) ++unknown_msrs; /* called with another processor's slot */
+    const struct { UINTN first, pages; } zero[] = {
+        { StockSmpExtHost, 1 }, { StockSmpBanks, 2 }, { StockSmpVcpu, STOCK_SMP_PAGES_OF(sizeof(StockVcpu)) } };
+    for (unsigned i = 0; i < 3; ++i) {
+        const UINT8 *bytes = stock_smp_page(slot, zero[i].first);
+        for (UINTN n = 0; n < zero[i].pages * EFI_PAGE_SIZE; ++n) dirty_bytes += bytes[n] != 0;
+    }
     for (;;) ap_yield(ApRan);
 }
 #endif
@@ -305,6 +314,9 @@ static void machine(unsigned count, UINT32 bsp)
     memset((void *)StockApMarks, 0, sizeof StockApMarks);
     StockApTable = 0; StockApCount = 0; serial[0] = 0; current = 0;
     ipis = vm_cr_writes = unknown_msrs = 0; bsp_vm_cr_stuck = 0; clock_step = 1000; apic_base_msr = 0xfee00c00ull;
+#if HV_STOCK_SMP >= 2
+    dirty_bytes = 0;
+#endif
     clock_hook_reads = publish_after = 0;
     for (unsigned i = 0; i < count; ++i) ids[i] = i;
     apic_of[0] = bsp;
@@ -478,6 +490,7 @@ static int join_case(void)
         CHECK(ap_state[s] == (s == 2 || s == 5 ? ApRan : ApHeld));
         CHECK(processor[s].svr == (s == 2 || s == 5 ? 0x1ffu : 0xffu));
     }
+    CHECK(!dirty_bytes); /* the released APs found their pages zero */
     /* Silent APs: one second for all of them together, and the first is named. */
     const UINT64 before = reference_clock;
     const char *stop = stock_smp_join_wait(&silent);
@@ -558,6 +571,9 @@ static int close_publish_case(void)
     ap_step(2);
     CHECK(ap_state[2] == ApParked && stock_smp.cpu[2].pass && processor[2].svr == 0xff &&
           stock_smp.cpu[2].state == StockSmpAbandoned);
+    /* Its probe has passed now; the closed record alone keeps it out. */
+    stock_smp.cpu[2].join = 0;
+    CHECK(!stock_smp_bindable(2) && !stock_smp_join(2) && !stock_smp.cpu[2].join);
     /* The record is closed before the AP arrives at all. */
     machine(3, 0);
     processor[2].absent = 1;
