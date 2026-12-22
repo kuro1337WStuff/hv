@@ -102,6 +102,7 @@ CL_PLAIN = ['cl', '/nologo', '/std:c11', '/W4', '/WX', '/TC']
 EVENT_GUEST = ROOT / 'firmware' / 'event_guest.asm'
 NESTED_GUEST = ROOT / 'firmware' / 'nested_guest.asm'
 XSTATE_ASM = ROOT / 'lab' / 'tests' / 'stock_xstate_roundtrip.asm'
+FORCED_EXIT_ASM = ROOT / 'firmware' / 'stock_forced_exit.asm'
 OPTICAL_REPLAY_SOURCE = 'optical_read10_replay.c'
 
 passed = refused = failed = 0
@@ -279,6 +280,14 @@ def test_nested_fixture(name, tmp):
     finish(name, msg, out)
 
 
+def test_forced_exit_gate(name, tmp):
+    obj = tmp / 'stock_forced_exit_gate.obj'
+    msg, out = assemble(FORCED_EXIT_ASM, obj)
+    if msg is None:
+        msg, out, _ = build_and_run(name, tmp, objs=[obj])
+    finish(name, msg, out)
+
+
 def test_stock_xstate(name, tmp):
     obj = tmp / 'stock_xstate_roundtrip.obj'
     msg, out = assemble(XSTATE_ASM, obj)
@@ -352,6 +361,7 @@ SPECIAL = [
     ('event_fixture_sti_replay.py', test_event_fixture_sti_replay),
     ('nested_fixture_test.c', test_nested_fixture),
     ('stock_xstate_test.c', test_stock_xstate),
+    ('stock_forced_exit_gate_test.c', test_forced_exit_gate),
     ('optical_capacity_test.c', test_optical_capacity),
     ('check_optical_replay.py', test_check_optical_replay),
     ('stock_smp_tramp_disasm_test.py', test_py_script),

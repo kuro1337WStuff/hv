@@ -16,9 +16,17 @@ option casemap:none
 ; (vol. 2 p. 1006).
 
 EXTERN L1Halt:PROC
+; void StockFexitGateReport(UINT64 vector, UINT64 rip), stock_uefi.h: prints
+; one serial line and returns.
+EXTERN StockFexitGateReport:PROC
 
 PUBLIC StockDlWindow, StockDlGateTargets
 PUBLIC StockDlW0, StockDlW1
+PUBLIC StockDlReported
+
+.data
+; 1 once a gate has begun to report a RIP outside the window.
+StockDlReported DWORD 0
 
 .const
 ; The gate targets in the order stock_fexit_vector gives their vectors:
@@ -40,7 +48,9 @@ CNT_SX       EQU 40
 .code
 ; void StockDlWindow(StockFexitCounts *counts)
 ; Microsoft x64, leaf, no stack use of its own. RCX = the counters of this
-; processor. Precondition: GIF = 0, RFLAGS.IF = 0, the gates below installed.
+; processor. Precondition: GIF = 0, RFLAGS.IF = 0, the gates below installed,
+; and room on this stack: a gate that counts uses 72 bytes below RSP (8 to
+; align, the frame of 40, three pushes of 8).
 ; GIF and IF are both 0 again on return. Clobbers RAX (the gates' counter
 ; address); every other register and the flags the caller may rely on are
 ; preserved (RFLAGS.IF is restored to 0 by CLI).
@@ -64,8 +74,8 @@ StockDlWindow ENDP
 ; Common end of every gate. Entered by JMP, never called.
 ; Stack: [rsp] counter offset, [rsp+8] vector, [rsp+16] the interrupt frame
 ; (RIP, CS, RFLAGS, RSP, SS). RAX = the counters only when the saved RIP is in
-; the window; otherwise RAX is not touched and the processor stops in L1Halt,
-; as every vector of the private IDT does without this component.
+; the window; otherwise it is not used as an address, and the gate reports the
+; vector and that RIP and stops in L1Halt (label `outside`).
 ; Preserves every register; RFLAGS, RSP and RIP come back from the frame.
 ; Resumes at the interrupted instruction (IRETQ, which also ends NMI masking).
 StockDlCount PROC
@@ -86,7 +96,32 @@ count:
     pop rcx
     add rsp, 16
     iretq
+; The saved RIP is not in the window: an event was delivered where L1 has
+; GIF = 0, or an NMI or #SX arrived while a gate ran (GIF is 1 there). There is
+; no way back: report vector and RIP through C, once, then halt.
+; Stack: the processor aligns RSP to 16 before it pushes the frame (vol. 2
+; p. 748). The frame of 5 quadwords (#SX has dropped its error code), the
+; gate's two pushes and RCX are 8 quadwords, so RSP is a multiple of 16 here.
+; SUB 20h reserves the shadow space of the callee and keeps RSP a multiple of
+; 16 at the CALL, as Microsoft x64 asks. The callee runs on the interrupted
+; stack (IST 0), below everything the interrupted code owns.
+; CLD: C expects DF = 0, and delivery does not clear it (vol. 2 p. 747, step 7
+; names TF, NT and RF only). Volatile registers and vector state are lost;
+; nothing returns to the interrupted code. That can be the entry stub with the
+; guest's FS and GS loaded, so the callee may use neither.
+; Once: an NMI or #SX can still arrive here (neither depends on IF), and its
+; gate would come here again in the middle of the line. The second only halts.
 outside:
+    mov ecx, 1
+    xchg ecx, StockDlReported
+    test ecx, ecx
+    jnz halt
+    cld
+    mov rcx, [rsp+16]               ; the vector
+    mov rdx, [rsp+24]               ; interrupted RIP
+    sub rsp, 20h
+    call StockFexitGateReport
+halt:
     jmp L1Halt
 StockDlCount ENDP
 

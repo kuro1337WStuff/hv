@@ -30,7 +30,12 @@ typedef struct Machine {
         unsigned what;
         uint32_t value;
     } log[256];
-    unsigned writes;
+    unsigned writes, reads;
+    struct {
+        const char *line;
+        unsigned writes, reads; /* accesses made before the line went out */
+    } mark[4];
+    unsigned marks;
     int vm_cr_ignored, clock_stopped, count_frozen, no_delivery;
     int inject_spurious, inject_stray, inject_nmi, inject_sx;
 } Machine;
@@ -62,6 +67,7 @@ static void cold(Machine *m)
 static uint32_t mmio_read(void *context, unsigned offset)
 {
     Machine *m = context;
+    ++m->reads;
     if (offset != 0x390u) return m->reg[offset / 16u];
     if (!m->clock_stopped) m->clock += 10u;
     if (m->count_frozen && !(m->reg[0x320 / 16] & 0x10000u)) return 1u;
@@ -151,6 +157,15 @@ static void window(void *context, StockFexitCounts *counts)
     }
 }
 
+static void mark(void *context, const char *line)
+{
+    Machine *m = context;
+    m->mark[m->marks].line = line;
+    m->mark[m->marks].writes = m->writes;
+    m->mark[m->marks].reads = m->reads;
+    ++m->marks;
+}
+
 static StockFexitOps machine_ops(Machine *m)
 {
     StockFexitOps o = {0};
@@ -163,6 +178,7 @@ static StockFexitOps machine_ops(Machine *m)
     o.vm_cr_read = vm_cr_read;
     o.vm_cr_write = vm_cr_write;
     o.window = window;
+    o.mark = mark;
     return o;
 }
 
@@ -204,6 +220,12 @@ static int check_success(void)
     CHECK(machine.reg[0x3E0 / 16] == 3u);
     CHECK(machine.vm_cr == 0xAu);
     CHECK(machine.log[0].what == 0x80u);
+    /* one line before anything is touched, one directly before VM_CR is written */
+    CHECK(machine.marks == 2u);
+    CHECK(strcmp(machine.mark[0].line, "HV:FEXIT:SETUP:APIC\r\n") == 0);
+    CHECK(machine.mark[0].reads == 0u && machine.mark[0].writes == 0u);
+    CHECK(strcmp(machine.mark[1].line, "HV:FEXIT:SETUP:VMCR\r\n") == 0);
+    CHECK(find_write(&machine, 0x2000, 0) == (int)machine.mark[1].writes);
     CHECK(find_write(&machine, 0xF0, 0) < find_write(&machine, 0x330, 0));
     CHECK(find_write(&machine, 0x320, 0) < find_write(&machine, 0x380, 0));
     CHECK(find_write(&machine, 0x3E0, 0) < find_write(&machine, 0x380, 0));

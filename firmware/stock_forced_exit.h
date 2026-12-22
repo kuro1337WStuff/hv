@@ -166,6 +166,9 @@ typedef struct {
     /** StockDlWindow (stock_forced_exit.asm): open GIF and IF for one
      * instruction boundary; the gates count into `counts`. */
     void (*window)(void *context, StockFexitCounts *counts);
+    /** Print one whole serial line. The setup says with it which step comes
+     * next: L1's IDT is fail-stop, so a fault in that step prints nothing. */
+    void (*mark)(void *context, const char *line);
 } StockFexitOps;
 
 /** One taken timer interrupt against what was armed, in ns. */
@@ -384,6 +387,10 @@ static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *
  * fixed or external LVT entry; the timer masked, dividing by 16 (Table 16-3,
  * p. 1132); the gates; VM_CR.R_INIT, so that an INIT the window releases is
  * #SX (p. 1070); the rate; a self-test one-shot taken through the window.
+ * Two lines go out through ops->mark: HV:FEXIT:SETUP:APIC before the first
+ * local APIC register is touched and HV:FEXIT:SETUP:VMCR before VM_CR is
+ * written. If the machine halts with one of them as its last line, it halted
+ * in that step or behind it, before the next line.
  * What is done to the host's interrupt sources (the 8259 masks, the LVT
  * masks, TPR) carries the marker "observed on VMware nested SVM" as its only
  * claim; no boot had happened when this was written. Nothing is claimed for a
@@ -397,6 +404,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
 {
     void *c = ops->context;
     s->ops = ops;
+    ops->mark(c, "HV:FEXIT:SETUP:APIC\r\n");
     const uint32_t version = ops->read(c, StockFexitVersion);
     /* Extended APIC space: version bit 31; XLC = bits 23:16 of 400h (p. 1127). */
     const unsigned ext = version & 0x80000000u ? (ops->read(c, StockFexitExtFeature) >> 16) & 0xffu : 0;
@@ -433,6 +441,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     ops->write(c, StockFexitDivideConfig, 3); /* DV = 011b: by 16 */
     for (unsigned g = 0; g < StockFexitGates; ++g)
         stock_fexit_gate_target(idt + 16u * stock_fexit_gate_vector(g), targets[g]);
+    ops->mark(c, "HV:FEXIT:SETUP:VMCR\r\n");
     ops->vm_cr_write(c, s->vm_cr | 2u);
     if (!(ops->vm_cr_read(c) & 2u)) return "HOST INIT REDIRECT";
 

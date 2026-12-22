@@ -3,8 +3,9 @@
  * armed for the guest's next timer edge before the entry, host RFLAGS.IF is 1
  * across the entry and 0 after it, exit 60h is taken and resumes the guest as
  * it was, the halted wait stops the timer first, and the serial lines and
- * stop names. The window and the gates of stock_forced_exit.asm are assembly
- * that no host test runs.
+ * stop names. The gates of stock_forced_exit.asm have a test of their own
+ * (stock_forced_exit_gate_test.c); its window is privileged code that no host
+ * test runs.
  *
  * Needs the staged build inputs of the harness. From the checkout root:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_FORCED_EXIT=1 /Ibuild\tools\edk2\MdePkg\Include
@@ -95,7 +96,8 @@ static void halt(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; reads_at
 static int check_start_and_end(void)
 {
     CHECK(!cold());
-    CHECK(strstr(harness_serial,"HV:FEXIT:ON:X2=0000000000000000:VECTOR=00000000000000F0:RLO="));
+    CHECK(strstr(harness_serial,"HV:FEXIT:SETUP:APIC\r\nHV:FEXIT:SETUP:VMCR\r\n"
+        "HV:FEXIT:ON:X2=0000000000000000:VECTOR=00000000000000F0:RLO="));
     CHECK(cpu.fexit.installed==1);
     CHECK(harness_apic.reg[StockFexitTpr/16]==StockFexitPriority);
     harness_serial[0]=0;
@@ -117,7 +119,7 @@ static int check_start_and_end(void)
     const char *stop=stock_fexit_start(&cpu.fexit,&harness_fexit_ops,idt,StockDlGateTargets,0);
     CHECK(stop && !strcmp(stop,"HOST TIMER LVT"));
     CHECK(!cpu.fexit.installed);
-    CHECK(!strstr(harness_serial,"HV:FEXIT:"));
+    CHECK(!strcmp(harness_serial,"HV:FEXIT:SETUP:APIC\r\n"));
     /* the self-test fails after TPR and the masks have been written */
     harness_apic.reg[StockFexitVersion/16]=0x00050010u;
     harness_apic.take_nothing=1;
@@ -126,7 +128,10 @@ static int check_start_and_end(void)
     CHECK(stop && !strcmp(stop,"HOST TIMER"));
     CHECK(!cpu.fexit.installed);
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);
-    CHECK(!strstr(harness_serial,"HV:FEXIT:"));
+    CHECK(!strstr(harness_serial,"HV:FEXIT:ON"));
+    harness_serial[0]=0;
+    StockFexitGateReport(2,0x1234);
+    CHECK(!strcmp(harness_serial,"HV:FEXIT:GATE:VECTOR=0000000000000002:RIP=0000000000001234\r\n"));
     return 0;
 }
 

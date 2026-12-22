@@ -150,9 +150,10 @@ static void harness_window(void *context, StockFexitCounts *counts)
     if (harness_apic.nmi) ++counts->nmi;
     if (harness_apic.pending && !harness_apic.take_nothing) { ++counts->taken; harness_apic.pending=0; }
 }
+static void harness_mark(void *context, const char *line) { (void)context; stock_uart(line); }
 static const StockFexitOps harness_fexit_ops={
     NULL, harness_apic_read, harness_apic_write, harness_apic_clock, harness_in8, harness_out8,
-    harness_vm_cr_read, harness_vm_cr_write, harness_window
+    harness_vm_cr_read, harness_vm_cr_write, harness_window, harness_mark
 };
 /** A cold APIC and a cold forced-exit state on `cpu`, set up as
  * run_standalone_l2 does it; the log starts empty afterwards. Returns the

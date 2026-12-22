@@ -72,7 +72,19 @@ extern void StockDlWindow(StockFexitCounts *counts);
 
 static void stock_fexit_kv(const char *key, UINT64 value) { stock_uart(key); stock_uart_hex(value); }
 
-/** stock_fexit_setup, then either the one line
+/** Called by a gate of stock_forced_exit.asm whose interrupted RIP is not in
+ * the window, at most once in the life of the image. One line:
+ *   HV:FEXIT:GATE:VECTOR=<vector>:RIP=<interrupted RIP in L1>
+ * The gate halts the processor when this returns. Runs on the interrupted
+ * stack with IF = 0, possibly with the guest's FS and GS loaded: nothing here
+ * uses them. */
+void StockFexitGateReport(UINT64 vector, UINT64 rip)
+{
+    stock_fexit_kv("HV:FEXIT:GATE:VECTOR=",vector); stock_fexit_kv(":RIP=",rip); stock_uart("\r\n");
+}
+
+/** stock_fexit_setup, which prints HV:FEXIT:SETUP:APIC and
+ * HV:FEXIT:SETUP:VMCR before two of its steps, then either the one line
  *   HV:FEXIT:ON:X2=<x2APIC mode>:VECTOR=<timer vector>:RLO=<rate>:RHI=<rate>
  * (rates in counts per 100 ns, 32.32 fixed point) or, on a refusal, the
  * teardown and the stop name.
@@ -139,9 +151,10 @@ static void stock_fexit_out8(void *context, uint16_t port, uint8_t value) { (voi
 static uint64_t stock_fexit_vm_cr_read(void *context) { (void)context; return __readmsr(MSR_VM_CR); }
 static void stock_fexit_vm_cr_write(void *context, uint64_t value) { (void)context; __writemsr(MSR_VM_CR,value); }
 static void stock_fexit_window(void *context, StockFexitCounts *counts) { (void)context; StockDlWindow(counts); }
+static void stock_fexit_mark(void *context, const char *line) { (void)context; stock_uart(line); }
 static const StockFexitOps stock_fexit_host_ops={
     &stock_fexit_apic, stock_fexit_read, stock_fexit_write, stock_fexit_clock, stock_fexit_in8, stock_fexit_out8,
-    stock_fexit_vm_cr_read, stock_fexit_vm_cr_write, stock_fexit_window
+    stock_fexit_vm_cr_read, stock_fexit_vm_cr_write, stock_fexit_window, stock_fexit_mark
 };
 
 /** Table reader of stock_fexit_apic_mode: L1 reads a paging-structure page
