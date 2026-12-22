@@ -672,12 +672,13 @@ int main(int argc, char **argv)
         node = random_node(g_random_order[g_random_step]);
         *(UINT8 **)node = **(UINT8 ***)node;
         CHECK(work_random_chase(4096) == 4096);
-        buffer_teardown();
+        teardown_random_chase();
+        CHECK(!g_random_order && !g_buf);
     }
     {   /* the two new checks through measure(): a clean row, then the fault, counted in check and errors,
          * and the run fails */
         Workload chase = { "mem_random_chase", "access", 1, work_random_chase, 0, 0, 4096, 4096,
-                           0, buffer_teardown, CHECK_FAILED_UNITS, 0 };
+                           0, teardown_random_chase, CHECK_FAILED_UNITS, 0 };
         Workload timed = { "timer_wait_500us", "wait", 1, work_timer_wait_500us, 0, 0, 16, 16,
                            setup_timer_wait, teardown_timer_wait, CHECK_FAILED_UNITS, 0 };
         HMODULE ntdll = GetModuleHandleA("ntdll.dll");
@@ -698,6 +699,7 @@ int main(int argc, char **argv)
             CHECK(fgets(log_text, sizeof log_text, g_log) &&
                   strstr(log_text, broken ? " check=0x1000 errors=4096 " : " check=0x0 errors=0 "));
             fclose(g_log);
+            CHECK(!g_random_order && !g_buf);
         }
         /* NtTestAlert takes no argument and returns STATUS_SUCCESS at once: every call succeeds and no
          * time passes, which only the elapsed-time rule sees */

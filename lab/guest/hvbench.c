@@ -1007,14 +1007,21 @@ static __declspec(noinline) UINT64 work_cross(UINT64 roundtrips)
  * check = all loads of a batch whose walk does not end on the node the recorded order gives
  * for its load count. */
 #define RANDOM_NODES 65535u
-static UINT32 g_random_order[RANDOM_NODES];
+static UINT32 *g_random_order; /* RANDOM_NODES entries, allocated by the row's setup: the program's image does not hold them */
 static UINT64 g_random_step; /* position in g_random_order of the node the next batch starts on */
 static UINT8 *random_node(UINT32 page) { return g_buf + ((UINT64)page << 12) + ((page & 63u) << 6); }
+static void teardown_random_chase(void)
+{
+    if (g_random_order) VirtualFree(g_random_order, 0, MEM_RELEASE);
+    g_random_order = NULL;
+    buffer_teardown();
+}
 static int setup_random_chase(void)
 {
     UINT64 i, state = 0x6876626e72616e64ull; /* fixed: the same cycle in every run */
+    g_random_order = VirtualAlloc(NULL, RANDOM_NODES * sizeof *g_random_order, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     g_buf = VirtualAlloc(NULL, (SIZE_T)(256ull * MIB), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (!g_buf) return SETUP_FAILED;
+    if (!g_random_order || !g_buf) { teardown_random_chase(); return SETUP_FAILED; }
     g_buf_bytes = 256ull * MIB;
     for (i = 0; i < RANDOM_NODES; ++i) g_random_order[i] = (UINT32)i;
     for (i = RANDOM_NODES - 1; i > 0; --i) {
@@ -1132,7 +1139,7 @@ static Workload workloads[] = {
     { "hypercall_ping",             "request",   0, work_ping, 0, 0, 1, 64, 0, 0, CHECK_FAILED_UNITS, 1 },
     { "idle_sleep",                 "ms",        0, work_sleep, 0, 0, 1000, 1000, 0, 0, CHECK_VALUE, 0 },
     { "tsc_cross_lp_monotonic",     "roundtrip", 1, work_cross, 0, 0, 16, 1u << 24, setup_cross, teardown_cross, CHECK_CLOCK, 0 },
-    { "mem_random_chase",           "access",    1, work_random_chase, 0, 0, 4096, 1u << 28, setup_random_chase, buffer_teardown, CHECK_FAILED_UNITS, 0 },
+    { "mem_random_chase",           "access",    1, work_random_chase, 0, 0, 4096, 1u << 28, setup_random_chase, teardown_random_chase, CHECK_FAILED_UNITS, 0 },
     { "timer_wait_500us",           "wait",      1, work_timer_wait_500us, 0, 0, 8, 256, setup_timer_wait, teardown_timer_wait, CHECK_FAILED_UNITS, 0 },
 };
 

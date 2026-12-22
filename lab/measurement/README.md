@@ -145,12 +145,13 @@ measurement.
 | `timer_wait_500us` | wait | `NtDelayExecution` with a relative timeout of 500 µs, no timer object, with a timer resolution of 1 ms requested (`timeBeginPeriod(1)`, `winmm.dll` loaded by the row, not linked) for the length of the row. A batch holds at least 8 waits. All waits of a batch count as failed when the batch took less than its waits × 500 µs, less 1 ms | HLT 78h while idle, timer device access |
 
 `mem_random_chase` and `timer_wait_500us` run after all the rows of earlier revisions, whose names,
-indices and order are unchanged, so their results stay comparable. The whole-run totals of a profile
+indices and order are unchanged, so their results stay comparable, with one qualification: `process_spawn` starts `hvbench.exe` itself, and the program grew with the two rows. Built with `cl` 19.50.35729 it is 1,024 bytes larger on disk than at revision 87511b0 (virtual sizes: `.text` +1,056 bytes, `.rdata` +128, `.data` +160, `.pdata` +48, `.reloc` +24), with the same image size in memory and the same imports, so a `process_spawn` difference across this revision is between two slightly different child programs. The whole-run totals of a profile
 pass (the serial end table) include the two new rows and are not comparable with the totals of earlier
 revisions.
 
-Bounds of the two rows: `mem_random_chase` holds one 256 MiB buffer, released after the row, and no
-two large buffers of the program exist at once, so the largest amount one row holds stays 256 MiB.
+Bounds of the two rows: `mem_random_chase` holds one 256 MiB buffer and a
+256 KiB table of its visiting order, both allocated for the row and released after it; no two large
+buffers of the program exist at once, so the largest amount one row holds is 256 MiB and 256 KiB.
 Calibration doubles the unit count until a batch takes `--target-ms`, up to 2^28 loads or 256 waits
 per batch, and `--batches` such batches follow. With the default options a calibrated batch is
 therefore 40 to about 80 ms and the seven batches of a row take under a second, unless single loads or
@@ -185,20 +186,17 @@ Template rows the program does not have:
 
 The templates give each row of the next table a name and a unit and nothing else, and the journal only
 lists these rows as not implemented ([trial 240](../../journal/trials/240.md)). The definitions below
-are therefore ours. "Source figures" are the two figures the templates were derived from, another
-project's values on other hardware; their percentages only show how far a `_v2` row's medians lie from
-its first version's, over both figures and both arms. Without a known change, a second version could
-only be the first one run again, so none is defined.
+are therefore ours.
 
 | Row | Unit | Looks like | What it would measure, and the difference | In the program |
 |---|---|---|---|---|
-| `mem_seq_read` | page | `mem_bandwidth_read_64mib` | every 64-bit word of the next page read in address order. That is the loop of the bandwidth row with another divisor; in both source figures the value per page agrees with that row's value per MiB ÷ 256 within 7 % | no: duplicate |
+| `mem_seq_read` | page | `mem_bandwidth_read_64mib` | every 64-bit word of the next page read in address order: the same loop as `mem_bandwidth_read_64mib` with another divisor | no: duplicate |
 | `mem_random_chase` | access | `mem_dense_chase_*` | a dependent load from another page each time, while only one 64-byte line of each page is used (about 4 MiB of lines in 256 MiB). The dense rows use every line | yes |
-| `mem_random_chase_v2` | access | `mem_random_chase` | none; 2 to 28 % apart | no |
-| `mem_dense_chase_64mib_v2` | access | `mem_dense_chase_64mib` | none; 5 % apart or less | no |
-| `mem_dense_chase_256mib_v2` | access | `mem_dense_chase_256mib` | none; 5 % apart or less | no |
-| `file_read_unbuffered_v2` | MiB | `file_read_unbuffered` | none; 3 % apart or less | no |
-| `file_write_unbuffered_v2` | MiB | `file_write_unbuffered` | none; 4 to 27 % apart. The figures differ here and do not say what changed | no |
+| `mem_random_chase_v2` | access | `mem_random_chase` | nothing says what the second version changes | no |
+| `mem_dense_chase_64mib_v2` | access | `mem_dense_chase_64mib` | nothing says what the second version changes | no |
+| `mem_dense_chase_256mib_v2` | access | `mem_dense_chase_256mib` | nothing says what the second version changes | no |
+| `file_read_unbuffered_v2` | MiB | `file_read_unbuffered` | nothing says what the second version changes | no |
+| `file_write_unbuffered_v2` | MiB | `file_write_unbuffered` | nothing says what the second version changes | no |
 | `timer_wait_500us` | wait | `timer_wake_500us` | `timer_wake_500us` arms a waitable timer (high-resolution where Windows offers one) and waits on the object. This row blocks the thread with a timeout and no timer object, at a 1 ms timer resolution | yes |
 
 ## Clock checks
