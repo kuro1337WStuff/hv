@@ -92,8 +92,8 @@ static void stock_fexit_stray(const StockFexit *s)
     stock_fexit_kv("HV:FEXIT:STRAY:VECTOR=",(UINT64)s->counts.vector); stock_uart("\r\n");
 }
 
-/** stock_fexit_setup, which prints HV:FEXIT:SETUP:APIC and
- * HV:FEXIT:SETUP:VMCR before two of its steps, then either the one line
+/** stock_fexit_setup, which prints HV:FEXIT:SETUP:APIC, :VMCR and :TEST
+ * before three of its steps, then either the one line
  *   HV:FEXIT:ON:X2=<x2APIC mode>:VECTOR=<timer vector>:RLO=<rate>:RHI=<rate>
  *   :PASSES=<window passes of the self-test>:TIME=<ns from arming its
  *   one-shot of STOCK_FEXIT_TEST_NS until it was taken>

@@ -399,10 +399,12 @@ static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *
  * it posts the interrupt. It gives up 10 ms after arming, or, should the
  * reference counter stand still, after STOCK_FEXIT_POLLS count reads and
  * window passes.
- * Two lines go out through ops->mark: HV:FEXIT:SETUP:APIC before the first
- * local APIC register is touched and HV:FEXIT:SETUP:VMCR before VM_CR is
- * written. If the machine halts with one of them as its last line, it halted
- * in that step or behind it, before the next line.
+ * Three lines go out through ops->mark: HV:FEXIT:SETUP:APIC before the first
+ * local APIC register is touched, HV:FEXIT:SETUP:VMCR before VM_CR is written
+ * and HV:FEXIT:SETUP:TEST before the self-test, the first time L1 takes an
+ * interrupt. If the machine halts with one of them as its last line, it
+ * halted in that step or behind it, before the next line; behind VMCR comes
+ * the rate measurement.
  * What is done to the host's interrupt sources (the 8259 masks, the LVT
  * masks, TPR) is meant for VMware nested SVM and has not been observed there:
  * no image with it had been booted when this was written. Nothing is claimed
@@ -468,6 +470,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     }
     if (!measured) return "HOST TIMER RATE";
 
+    ops->mark(c, "HV:FEXIT:SETUP:TEST\r\n");
     ops->write(c, StockFexitTimerLvt, StockFexitTimerVector);
     const uint64_t from = ops->clock(c);
     ops->write(c, StockFexitInitialCount, stock_fexit_count(STOCK_FEXIT_TEST_NS, s->rate.hi));

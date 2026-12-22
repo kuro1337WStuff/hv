@@ -97,7 +97,7 @@ static void halt(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; reads_at
 static int check_start_and_end(void)
 {
     CHECK(!cold());
-    CHECK(strstr(harness_serial,"HV:FEXIT:SETUP:APIC\r\nHV:FEXIT:SETUP:VMCR\r\n"
+    CHECK(strstr(harness_serial,"HV:FEXIT:SETUP:APIC\r\nHV:FEXIT:SETUP:VMCR\r\nHV:FEXIT:SETUP:TEST\r\n"
         "HV:FEXIT:ON:X2=0000000000000000:VECTOR=00000000000000F0:RLO="));
     CHECK(strstr(harness_serial,":PASSES=0000000000000001:TIME="));
     CHECK(cpu.fexit.test_units>=1000 && cpu.fexit.test_units<2000); /* the one-shot is 100 us */

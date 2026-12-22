@@ -236,12 +236,15 @@ static int check_success(void)
     CHECK(machine.reg[0x3E0 / 16] == 3u);
     CHECK(machine.vm_cr == 0xAu);
     CHECK(machine.log[0].what == 0x80u);
-    /* one line before anything is touched, one directly before VM_CR is written */
-    CHECK(machine.marks == 2u);
+    /* one line before anything is touched, one directly before VM_CR is
+     * written, one directly before the timer is unmasked for the self-test */
+    CHECK(machine.marks == 3u);
     CHECK(strcmp(machine.mark[0].line, "HV:FEXIT:SETUP:APIC\r\n") == 0);
     CHECK(machine.mark[0].reads == 0u && machine.mark[0].writes == 0u);
     CHECK(strcmp(machine.mark[1].line, "HV:FEXIT:SETUP:VMCR\r\n") == 0);
     CHECK(find_write(&machine, 0x2000, 0) == (int)machine.mark[1].writes);
+    CHECK(strcmp(machine.mark[2].line, "HV:FEXIT:SETUP:TEST\r\n") == 0);
+    CHECK(machine.log[machine.mark[2].writes].what == 0x320u && machine.log[machine.mark[2].writes].value == 0xF0u);
     CHECK(find_write(&machine, 0xF0, 0) < find_write(&machine, 0x330, 0));
     CHECK(find_write(&machine, 0x320, 0) < find_write(&machine, 0x380, 0));
     CHECK(find_write(&machine, 0x3E0, 0) < find_write(&machine, 0x380, 0));
