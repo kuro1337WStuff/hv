@@ -5,9 +5,9 @@
  * it was used. Now stock_vcpu_cold_first() and stock_cpu_bind_first() bind
  * those pages once, into StockVcpu and StockCpu. This test builds both for
  * arbitrary arena bases and requires, for every expression the split
- * rewrote, the value the expression of the base revision had:
+ * replaced, the value that expression had:
  *
- *   base revision (42549e3b)                        now
+ *   before the split                                now
  *   stock_run_board:    vmcb                        v->vmcb
  *                       w01_table(vmcb,Code)        v->frame
  *   stock_switch_enter: (UINTN)vmcb                 (UINTN)vmcb, vmcb = v->vmcb
@@ -19,9 +19,8 @@
  *                       w01_page(vmcb,W01HostGdt)   cpu->host_gdt
  *                       w01_page(vmcb,HostSave)     cpu->hsave
  *
- * The page numbers are also compared with the numbers the base revision's
- * enumerations give (written out below), so a changed enumeration fails
- * too. The per-entry gate still derives the permission maps from the VMCB
+ * The page numbers are also written out below as numbers, so a changed
+ * enumeration fails too. The per-entry gate still derives the permission maps from the VMCB
  * address (stock_cpu_controls_ready, stock_switch_fp_ready); the test
  * states what that address is for the first vCPU.
  *
@@ -71,15 +70,15 @@ static void stock_uart_hex(UINT64 v) { (void)v; }
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d (arena %p): %s\n",__LINE__,(void *)arena,#e); return 1; } } while (0)
 
-/* Page numbers of the control arena as the enumerations of the base
- * revision give them (fixed_vmcb.h, w01_memory.h at 42549e3b). */
+/* Page numbers of the control arena, written out: a change of the
+ * enumerations of fixed_vmcb.h or w01_memory.h fails here. */
 enum { BaseVmcb=0, BaseHostSave=1, BaseHostGdt=3, BaseExtHost=4, BaseCode=6, BaseIopm=7, BaseMsrpm=10 };
 
 static int check(UINT8 *arena)
 {
     StockVcpu v;
     StockCpu cpu;
-    UINT8 *vmcb=arena; /* the one name the base revision had for both */
+    UINT8 *vmcb=arena; /* the one name the run loop had for both */
     const UINTN page=4096;
     memset(&v,0xa5,sizeof v); memset(&cpu,0x5a,sizeof cpu);
     stock_vcpu_cold_first(&v,arena);
@@ -99,7 +98,7 @@ static int check(UINT8 *arena)
     CHECK(cpu.hsave==w01_page(vmcb,HostSave));
     CHECK(cpu.xstate_bytes==2432 && cpu.xcr0==7);
 
-    /* the same pages by the numbers of the base revision */
+    /* the same pages by the numbers written out above */
     CHECK((UINTN)v.vmcb==(UINTN)arena+BaseVmcb*page);
     CHECK((UINTN)v.frame==(UINTN)arena+BaseCode*page);
     CHECK((UINTN)cpu.hsave==(UINTN)arena+BaseHostSave*page);
@@ -142,6 +141,6 @@ int main(void)
         x^=x<<13; x^=x>>7; x^=x<<17;
         if (check((UINT8 *)(UINTN)((x&0x7fffffffffffull&~0xfffull)+0x1000))) return 1;
     }
-    printf("stock vcpu layout: PASS (%u arena bases; VMCB, register frame, host save area, host GDT, host VMSAVE page and the XSAVE pair are the pages the base revision derived)\n",n);
+    printf("stock vcpu layout: PASS (%u arena bases; VMCB, register frame, host save area, host GDT, host VMSAVE page and the XSAVE pair are the pages derived from the arena base)\n",n);
     return 0;
 }

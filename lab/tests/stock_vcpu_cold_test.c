@@ -1,20 +1,17 @@
 /* Host check of the cold values of everything the vCPU split moved.
  *
- * The rename check shows that the moved code is the old code under new
- * names; it cannot show what the new records hold before the first entry,
- * because the code that constructs them is new. This test compares every
- * cold byte with what the initialisers of the base revision (42549e3b)
- * gave. Plain numbers are written out here (FFFFFFFFh, the three xAPIC
- * words, zero, and the PCIEXBAR and HPET words). The other expected values
- * come from headers this change does not touch, so they are the base
- * revision's own: STOCK_XAPIC_COLD (stock_xapic.h), Q35_PCI_COLD
+ * The code that constructs the records is new, so nothing but a test shows
+ * what they hold before the first entry. This test compares every cold byte
+ * with what the objects held before they became members of a record. Plain
+ * numbers are written out here (FFFFFFFFh, the three xAPIC words, zero, and
+ * the PCIEXBAR and HPET words). The other expected values come from the
+ * headers that own them: STOCK_XAPIC_COLD (stock_xapic.h), Q35_PCI_COLD
  * (q35_pci_windows.h), STOCK_HPET_COLD (stock_hpet.h), stock_event_init
  * and stock_event_enter (stock_event.h) and STOCK_POLICY_VECTOR0-4
- * (stock_exit_policy.h). The rename check requires every firmware file
- * that differs from the base to be listed in its map; none of these is.
- * The objects and their cold values in the base revision:
+ * (stock_exit_policy.h). The objects, by the name each had before it became
+ * a member, and their cold values:
  *
- *   object (base revision)                 cold value there
+ *   object                                 cold value
  *   stock_msr_bank (static)                all zero, the TSC bias slot included
  *   stock_inject_vec (static)              FFFFFFFFh
  *   stock_npf_retry (static)               all zero
@@ -98,7 +95,7 @@ int main(void)
 #if HV_WITH_EXIT_PROFILE
     CHECK(zero(&vcpu.xprof,sizeof vcpu.xprof));
 #endif
-    { static const StockXapic base_cold=STOCK_XAPIC_COLD; /* the initialiser the base revision used, unchanged file */
+    { static const StockXapic base_cold=STOCK_XAPIC_COLD; /* the initialiser of stock_xapic.h */
       CHECK(!memcmp(&vcpu.apic,&base_cold,sizeof base_cold)); }
 
     /* Board record: every byte. */
@@ -124,7 +121,7 @@ int main(void)
     harness_on_entry=first_entry;
     const char *stop=harness_run(&board,&cpu,&vcpu,0,0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && entries_seen==1);
-    { /* what stock_event_init gave in the base revision ... */
+    { /* what stock_event_init gives ... */
       StockEvents want; memset(&want,0xa5,sizeof want); stock_event_init(&want,HARNESS_FEATURES);
       StockEvents init; memset(&init,0,sizeof init); init.features=HARNESS_FEATURES;
       CHECK(!memcmp(&want,&init,sizeof init));
@@ -152,6 +149,6 @@ int main(void)
     /* the four pointers the entry stub received */
     CHECK(harness_seen.vmcb_pa==(UINTN)arena && harness_seen.frame==(UINT64 *)(arena+6*4096) &&
           harness_seen.ext_host_pa==(UINTN)arena+4*4096 && (UINT8 *)harness_seen.banks==w01_page(arena,StockHostX));
-    puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, dropped intercept, retry record, local APIC, event state, intercept vectors, run record, repeat detector, MMIO, port, fw_cfg and lazy-owner records, profile timeline, devices, RTC edge, marker log, clock epoch: the cold bytes of the base revision, on storage that held A5h)");
+    puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, dropped intercept, retry record, local APIC, event state, intercept vectors, run record, repeat detector, MMIO, port, fw_cfg and lazy-owner records, profile timeline, devices, RTC edge, marker log, clock epoch: the cold values the objects had before the move, on storage that held A5h)");
     return 0;
 }
