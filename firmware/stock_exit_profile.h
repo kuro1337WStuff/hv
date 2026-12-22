@@ -61,9 +61,8 @@ typedef struct {
 
 /** The exit profile is two records with two owners. */
 
-/** One vCPU's timeline of #VMEXIT / VMRUN intervals (StockVcpu.xprof): the
- * TSC is that of the processor that runs the vCPU. All zero is the cold
- * state. */
+/** One vCPU's timeline of #VMEXIT / VMRUN intervals (StockVcpu.xprof),
+ * sampled by the loop that runs that vCPU. All zero is the cold state. */
 typedef struct {
     StockXprofTable live; /**< since first guest entry */
     StockXprofTable base; /**< copy of live taken by MARK */
