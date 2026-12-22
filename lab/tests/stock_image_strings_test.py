@@ -6,8 +6,8 @@
 
 The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
-`-NAME-off`, fixture, `-clock-fault` or `-disk-lost`, `-smp1`), so the check
-also holds the name to the contents. For each image:
+`-NAME-off`, fixture, `-clock-fault` or `-disk-lost`, `-tsc-probe[-negative]`,
+`-smp1`), so the check also holds the name to the contents. For each image:
 
 - a string of a component that is off must not be in the image (FAMILIES,
   MARKERS): a switched-off component leaves no string behind;
@@ -18,12 +18,15 @@ also holds the name to the contents. For each image:
 - the `HV:FAULT:` family belongs to the build word `clock-fault` alone: it
   must be in an image with `-clock-fault` in its name, whatever its
   components, and in no other image. `disk-lost` has no string of its own;
+- the `HV:TSCP:` families belong to the build words `tsc-probe` and
+  `tsc-probe-negative`, `HV:TSCP:SMP:` to those words with bring-up;
 - every `HV:` string must be registered in FAMILIES. A new serial line is added
   there with its component, or it fails here.
 
 It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode, 10h for a clock-fault image, 20h for a disk-lost
-image, 0 otherwise. Strings do not prove the absence of code; that rests on the
+image, 31h or 32h for a TSC probe or its negative, 0 otherwise. Strings do not
+prove the absence of code; that rests on the
 HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
 and `#if HV_FAULT_DISK` around their code.
@@ -31,7 +34,7 @@ and `#if HV_FAULT_DISK` around their code.
 `--matrix` needs the x64 MSVC build tools and the staged stock inputs (`tools`,
 `w01`, `w01_pin.h` under --inputs, default this checkout's `build`). In one
 scratch copy of `firmware/` it builds every preset, every preset with one
-component flipped, the fixtures, the clock fault and per-processor bring-up, under the
+component flipped, the fixtures, the clock fault, the TSC probe and per-processor bring-up, under the
 compiler's /W4 /WX, and checks each image. It exercises refused commands,
 a failed rebuild, the configuration header and the event fixture callers
 with diagnostics on and off. Nothing is written into the checkout.
@@ -63,12 +66,14 @@ FAULTS = {
     'clock-fault': (0x10, 'HV_FAULT_CLOCK', 'clock'),
     'disk-lost': (0x20, 'HV_FAULT_DISK', 'disk'),
 }
+# Probe word -> (FIX field of its image, the value of HV_TSC_PROBE).
+PROBES = {'tsc-probe': (0x31, 1), 'tsc-probe-negative': (0x32, 2)}
 ALWAYS = 'always'    # never switched
 
 # (text, owner, condition). A text ending in '*' is a family: every string that
 # starts with the part before it. Otherwise the whole string, which belongs to
 # that entry even when a family also covers it. Trailing CR LF of a literal is
-# not part of the text. condition: None, 'smp', 'fixture' or 'clock-fault'
+# not part of the text. condition: None, 'smp', 'fixture', 'probe', 'probe-smp' or 'clock-fault'
 # (that build word).
 FAMILIES = (
     ('HV:', ALWAYS, None),                    # prefix of every marker line, stock_exit_mark
@@ -89,6 +94,13 @@ FAMILIES = (
     ('HV:FAULT:*', ALWAYS, 'clock-fault'),    # the injected backward TSC values, first four of a run
     ('HV:NVME:LOST:W=', ALWAYS, None),        # a disk command whose completion was not seen
     ('HV:NVME:SLOW:W=', ALWAYS, None),        # a disk command that took 1 s or longer
+    ('HV:TSCP:CPU0:*', ALWAYS, 'probe'),      # the TSC probe's lines (stock_tsc_probe.h)
+    ('HV:TSCP:NOEXIT:*', ALWAYS, 'probe'),
+    ('HV:TSCP:OFFSET:*', ALWAYS, 'probe'),
+    ('HV:TSCP:TIMER:*', ALWAYS, 'probe'),
+    ('HV:TSCP:DONE:*', ALWAYS, 'probe'),
+    ('HV:TSCP:TRAP:*', ALWAYS, 'probe'),
+    ('HV:TSCP:SMP:*', ALWAYS, 'probe-smp'),
     ('HV:SHADOW:*', 'npt', None),
     ('HV:PEIBA=', 'npt', None),
     ('HV:DCORE*', 'npt', None),
@@ -142,10 +154,11 @@ GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATI
 
 
 class Config:
-    """One build configuration: preset base, component switches, fixture mode, bring-up, fault word."""
+    """One build configuration: preset base, component switches, fixture mode, bring-up, fault and probe word."""
 
-    def __init__(self, base, switches, fixture=0, smp=0, fault=''):
+    def __init__(self, base, switches, fixture=0, smp=0, fault='', probe=''):
         self.base, self.switches, self.fixture, self.smp, self.fault = base, dict(switches), fixture, smp, fault
+        self.probe = probe
 
     @property
     def debug(self):
@@ -166,14 +179,16 @@ class Config:
                 tag += '-' + word
         if self.fault:
             tag += '-' + self.fault
+        if self.probe:
+            tag += '-' + self.probe
         return f'L1STOCKUEFI-{tag}{"-smp1" if self.smp else ""}.EFI'
 
     def cfg_line(self):
         """The `HV:CFG` line the image prints (l1_handoff.c: stock_config_line)."""
         default = PRESETS['debug' if self.debug else 'release']
+        fix = FAULTS[self.fault][0] if self.fault else PROBES[self.probe][0] if self.probe else self.fixture
         fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask()), ('DEF', self.mask(default)),
-                  ('OPT', 1 if self.debug else 2), ('FIX', FAULTS[self.fault][0] if self.fault else self.fixture),
-                  ('SMP', self.smp))
+                  ('OPT', 1 if self.debug else 2), ('FIX', fix), ('SMP', self.smp))
         return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in fields)
 
 
@@ -182,7 +197,7 @@ def config_of_words(words):
     preset, *rest = words
     if preset not in PRESETS:
         raise ValueError(f'preset: {preset}')
-    asked, fixture, fault = {}, 0, ''
+    asked, fixture, fault, probe = {}, 0, '', ''
     for word in rest:
         if word == 'profile-off':
             word = '-profile'
@@ -194,6 +209,10 @@ def config_of_words(words):
             if fault:
                 raise ValueError(f'a second fault word, {word}')
             fault = word
+        elif word in PROBES:
+            if probe:
+                raise ValueError(f'a second probe word, {word}')
+            probe = word
         elif word[:1] in '+-' and word[1:] in COMPONENTS + ('smp',):
             if asked.setdefault(word[1:], word[0] == '+') != (word[0] == '+'):
                 raise ValueError(f'contradictory: {word[1:]}')
@@ -204,8 +223,10 @@ def config_of_words(words):
         raise ValueError('a fixture with smp')
     if fault and (fixture or smp):
         raise ValueError(f'the {FAULTS[fault][2]} fault with a fixture or smp')
+    if probe and (fixture or fault):
+        raise ValueError('the TSC probe with a fixture or a fault')
     switches = {**PRESETS[preset], **{name: int(on) for name, on in asked.items()}}
-    return Config(base_of(preset, switches), switches, fixture, smp, fault)
+    return Config(base_of(preset, switches), switches, fixture, smp, fault, probe)
 
 
 def base_of(preset, switches):
@@ -213,8 +234,10 @@ def base_of(preset, switches):
     return 'debug' if preset == 'debug' else 'bench' if switches['profile'] else 'release'
 
 
-NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(?:-(%s))?(-smp1)?\.EFI\Z'
-                  % ('|'.join(COMPONENTS), '|'.join(sorted(FIXTURES, key=len, reverse=True)), '|'.join(FAULTS)), re.I)
+NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(?:-(%s))?(?:-(%s))?'
+                  r'(-smp1)?\.EFI\Z'
+                  % ('|'.join(COMPONENTS), '|'.join(sorted(FIXTURES, key=len, reverse=True)), '|'.join(FAULTS),
+                     '|'.join(sorted(PROBES, key=len, reverse=True))), re.I)
 
 
 def config_of_name(file_name):
@@ -222,16 +245,18 @@ def config_of_name(file_name):
     match = NAME.match(file_name)
     if not match:
         raise ValueError(f'not a stock image name: {file_name}')
-    base, deviations, fixture, fault, smp = match.groups()
+    base, deviations, fixture, fault, probe, smp = match.groups()
     switches = dict(PRESETS[base.lower()])
     for name, state in re.findall(r'-(\w+)-(on|off)', deviations.lower()):
         switches[name] = int(state == 'on')
     config = Config(base_of(base.lower(), switches), switches, FIXTURES[fixture.lower()] if fixture else 0,
-                    int(bool(smp)), (fault or '').lower())
+                    int(bool(smp)), (fault or '').lower(), (probe or '').lower())
     if config.fixture and config.smp:
         raise ValueError('a fixture with smp')
     if config.fault and (config.fixture or config.smp):
         raise ValueError(f'the {FAULTS[config.fault][2]} fault with a fixture or smp')
+    if config.probe and (config.fixture or config.fault):
+        raise ValueError('the TSC probe with a fixture or a fault')
     if config.name().lower() != file_name.lower():
         raise ValueError(f'{file_name} is not the name of its configuration ({config.name()})')
     return config
@@ -251,6 +276,8 @@ def owners(text):
 def allowed(config, owner, condition):
     """Whether a family may, and therefore must, be in an image of `config`."""
     if (condition == 'smp' and not config.smp or condition == 'fixture' and not config.fixture or
+            condition == 'probe' and not config.probe or
+            condition == 'probe-smp' and not (config.probe and config.smp) or
             condition in FAULTS and config.fault != condition):
         return False
     return owner == ALWAYS or bool(config.switches[owner])
@@ -305,7 +332,9 @@ MATRIX = (*([base] for base in PRESETS),
           *([base, fault] for base in PRESETS for fault in FAULTS), ['release', '+cpu', 'clock-fault'],
           ['release', '+disk', 'disk-lost'],
           ['debug', 'profile-off', 'event-fixture'], ['release', '+event', '+cpu', '+npt', 'event-fixture'],
-          ['debug', '+smp'], ['release', '+smp'], ['release', '+boot', '+smp'])
+          ['debug', '+smp'], ['release', '+smp'], ['release', '+boot', '+smp'],
+          *([base, probe] for base in PRESETS for probe in PROBES),
+          *(['debug', probe, '+smp'] for probe in PROBES), ['release', '+smp', 'tsc-probe'])
 # Command suffix, environment HV_STOCK_SMP, expected reason.
 REFUSED = (
     ('', '', 'requires debug, release or bench'),
@@ -330,6 +359,11 @@ REFUSED = (
     ('release clock-fault', '1', 'The clock fault is not built with per-processor bring-up'),
     ('release -smp', '1', 'Contradictory stock firmware build arguments for smp'),
     ('debug', '2', 'HV_STOCK_SMP must be unset, 0 or 1'),
+    ('release tsc-probe tsc-probe-negative', '', 'a second probe word, tsc-probe-negative'),
+    ('release tsc-probe event-fixture', '', 'The TSC probe is not built with a fixture guest'),
+    ('debug event-fixture-sti tsc-probe-negative', '', 'The TSC probe is not built with a fixture guest'),
+    ('bench tsc-probe clock-fault', '', 'The TSC probe is not built with a fault word'),
+    ('release disk-lost tsc-probe-negative', '', 'The TSC probe is not built with a fault word'),
     ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
 )
 # lab/host_tests.py builds every entry too: add a documented variant here, not there.
@@ -348,6 +382,7 @@ HOST_CASES = (
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
     ('stock_clock_fault', ''),
+    ('stock_tsc_probe', '/DHV_TSC_PROBE=1'), ('stock_tsc_probe', '/DHV_TSC_PROBE=2'),
     ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'),
     ('stock_ahci_lost', ''),
     ('stock_disk_stop', ''), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0'),
@@ -363,6 +398,10 @@ INVALID_CASES = (
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
     ('/DHV_FAULT_DISK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_EVENT_FIXTURE'),
     ('/DHV_FAULT_DISK=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_FAULT_CLOCK'),
+    ('/DHV_TSC_PROBE=3', 'hv_config.h: HV_TSC_PROBE is 0, 1 or 2'),
+    ('/DHV_TSC_PROBE=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
+    ('/DHV_TSC_PROBE=2 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
+    ('/DHV_TSC_PROBE=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
 )
 
 
@@ -503,7 +542,8 @@ class Rules(unittest.TestCase):
         self.assertTrue(check(image_of(bench, extra=['HV:NPT:PLAN:L2M=']), bench))
 
     def test_never_switched_lines_are_required(self):
-        for words in (['debug'], ['release'], ['bench'], ['bench', 'clock-fault'], ['release', 'disk-lost']):
+        for words in (['debug'], ['release'], ['bench'], ['bench', 'clock-fault'], ['release', 'disk-lost'],
+                      ['release', 'tsc-probe'], ['release', 'tsc-probe-negative', '+smp']):
             config = config_of_words(words)
             for text, owner, condition in FAMILIES:
                 if owner == ALWAYS and allowed(config, owner, condition):
@@ -539,6 +579,32 @@ class Rules(unittest.TestCase):
         for words in (['debug', 'event-fixture'], ['debug', '+smp'], ['debug', 'disk-lost']):
             other = config_of_words(words)
             self.assertTrue(check(image_of(other, extra=['HV:FAULT:TSC:N=']), other), words)
+
+    def test_probe_lines_follow_the_probe_words_only(self):
+        lines = ('HV:TSCP:CPU0:INV=', 'HV:TSCP:NOEXIT:PASS:CASE=', 'HV:TSCP:OFFSET:FAIL:CASE=',
+                 'HV:TSCP:TIMER:FREE:RESULT', 'HV:TSCP:DONE:FAIL=', 'HV:TSCP:TRAP:FRAME=')
+        peer = 'HV:TSCP:SMP:AGREE:CPU='
+        for words in (['debug'], ['release', '+smp'], ['debug', 'event-fixture'], ['bench', 'clock-fault']):
+            config = config_of_words(words)
+            for text in (*lines, peer):
+                self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
+        for word, (fix, _) in PROBES.items():
+            one, many = config_of_words(['release', word]), config_of_words(['release', word, '+smp'])
+            self.assertEqual(one.name(), f'L1STOCKUEFI-release-{word}.EFI')
+            self.assertEqual(many.name(), f'L1STOCKUEFI-release-{word}-smp1.EFI')
+            self.assertIn(f':FIX={fix:016X}:SMP={1:016X}', config_of_name(many.name()).cfg_line())
+            self.assertTrue(check(image_of(one, extra=[peer]), one))
+            self.assertTrue(check(image_of(many, without=['HV:TSCP:SMP:*']), many))
+            self.assertTrue(check(image_of(one, without=['HV:TSCP:TIMER:*']), one))
+
+    def test_sources_agree_on_the_probe_words(self):
+        header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
+        script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
+        self.assertIn('#elif HV_TSC_PROBE\n#define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)\n', header)
+        for word, (fix, mode) in PROBES.items():
+            self.assertEqual(fix, 0x30 + mode)
+            self.assertIn(f'if /i "%WORD%"=="{word}" set "PROBE_MODE={mode}"', script)
+        self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_TSC_PROBE=%STOCK_PROBE_MODE%"\n', script)
 
     def test_on_component_family_is_required(self):
         debug = config_of_words(['debug'])
@@ -596,7 +662,9 @@ class Rules(unittest.TestCase):
                       ['release', 'event-fixture-negative', 'clock-fault'], ['bench', 'clock-fault', '+smp'],
                       ['bench', 'clock-faults'], ['bench', '+clock-fault'],
                       ['release', 'disk-lost', 'disk-lost'], ['release', 'disk-lost', 'clock-fault'],
-                      ['release', 'disk-lost', 'event-fixture'], ['release', 'disk-lost', '+smp'], ['release', '+disk-lost']):
+                      ['release', 'disk-lost', 'event-fixture'], ['release', 'disk-lost', '+smp'], ['release', '+disk-lost'],
+                      ['release', 'tsc-probe', 'tsc-probe'], ['release', 'tsc-probe', 'event-fixture'],
+                      ['release', 'tsc-probe-negative', 'clock-fault'], ['release', 'tsc-probe', 'disk-lost']):
             self.assertRaises(ValueError, config_of_words, words)
         for bad in ('L1STOCKUEFI-debug-npt-on.EFI', 'L1STOCKUEFI-release-profile-on.EFI',
                     'L1STOCKUEFI-release-boot-off.EFI', 'L1STOCKUEFI-debug-event-fixture-smp1.EFI',
@@ -604,7 +672,9 @@ class Rules(unittest.TestCase):
                     'L1STOCKUEFI-bench-clock-fault-smp1.EFI', 'L1STOCKUEFI-bench-event-fixture-clock-fault.EFI',
                     'L1STOCKUEFI-bench-clock-fault-event-fixture.EFI', 'L1STOCKUEFI-bench-clock-fault-cpu-on.EFI',
                     'L1STOCKUEFI-release-disk-lost-smp1.EFI', 'L1STOCKUEFI-release-clock-fault-disk-lost.EFI',
-                    'L1STOCKUEFI-release-event-fixture-disk-lost.EFI'):
+                    'L1STOCKUEFI-release-event-fixture-disk-lost.EFI',
+                    'L1STOCKUEFI-release-event-fixture-tsc-probe.EFI', 'L1STOCKUEFI-release-clock-fault-tsc-probe.EFI',
+                    'L1STOCKUEFI-release-tsc-probe-smp1-negative.EFI'):
             self.assertRaises(ValueError, config_of_name, bad)
 
     def test_sources_agree_on_the_components(self):

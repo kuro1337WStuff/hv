@@ -295,9 +295,10 @@ The W01 pack command performs this structural readback automatically. For indepe
 | `event-fixture`, `event-fixture-negative`, `event-fixture-sti` | start the board in a fixture guest (below) |
 | `clock-fault` | a negative benchmark image, not a board to measure: a guest that reads the TSC in a tight loop at CPL 3 gets one value 1000 ticks below the one before it, once for every 64 RDTSC exits in a row from one RIP (`firmware/stock_clock_fault.h`, `HV_FAULT_CLOCK=1`). The first four of a run are logged as `HV:FAULT:TSC:N=..:X=..:RIP=..:V=..:P=..`. No other image holds this code or line. |
 | `disk-lost` | a negative image of the disk backend, not a board to measure: the first disk command issued after the board starts is never handed to the device (`HV_FAULT_DISK=1`), so after 60 s the image must print `HV:NVME:LOST` and stop with `DISK TIMEOUT`. No disk write is submitted before that command. No other image holds this code. |
+| `tsc-probe`, `tsc-probe-negative` | a fixture image, not a board to run an operating system on: the vCPU starts in `firmware/tsc_probe_guest.asm` (`HV_TSC_PROBE=1`, `2`). It reports what a guest reads with the RDTSC intercept clear and `TSC_OFFSET` 0, positive and negative, and whether its local APIC timer's handler runs during a loop without exits, a loop of intercepted RDTSC and a loop of unintercepted RDTSC; with `+smp` also each processor's TSC against the first's. The lines and their meaning are in `firmware/stock_tsc_probe.h`; the negative must print the `FAIL` and `DISAGREE` lines |
 | `+smp` | per-processor bring-up (`HV_STOCK_SMP=1`); the environment variable `HV_STOCK_SMP=1` means the same |
 
-Words may come in any order. An unknown word, a second fixture, a second fault word (`clock-fault` or `disk-lost`), `+NAME` with `-NAME`, a fixture with `smp`, and a fault word with a fixture or with `smp` are refused.
+Words may come in any order. An unknown word, a second fixture, a second fault word (`clock-fault` or `disk-lost`), `+NAME` with `-NAME`, a fixture with `smp`, a fault word with a fixture or with `smp`, a second probe word, and a probe word with a fixture or a fault word are refused.
 
 | Component | Define | Serial lines and work it switches |
 |---|---|---|
