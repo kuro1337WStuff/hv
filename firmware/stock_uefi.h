@@ -127,8 +127,8 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
     return NULL;
 }
 
-/** The end of a run that stock_fexit_start() accepted. First the INTR exits
- * it kept, at most StockFexitRecords, one line each:
+/** The lines of a run so far. First the INTR exits it kept, at most
+ * StockFexitRecords, one line each:
  *   HV:FEXIT:N=<exit>:RIP=<guest RIP>:D=<armed deadline, board ns>
  *   :LATE=<ns past it>:EARLY=<ns before it>
  * (D, LATE and EARLY are 0 when nothing was armed or the vector taken was
@@ -136,15 +136,10 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
  *   HV:FEXIT:TOTAL:EXITS=<INTR exits>:ARMS=<initial counts written>
  *   :EARLY=<interrupts before their deadline>:STALE=<with nothing armed>
  *   :MAXLATE=<largest lateness at the clock sample of any exit, ns>
- * and the teardown. Nothing for a run that was not started. GIF = 0,
- * RFLAGS.IF = 0.
- * Every stop that stock_run_vcpu() returns gets here. These ends do not, and
- * print none of the lines: fail() inside a run (OBSERVATION LIMIT), a fault
- * or a gate that halts L1, a guest that never exits again, and a machine that
- * is reset or powered off from outside. */
-static void stock_fexit_end(StockFexit *s)
+ * They can come more than once in a run (stock_fexit_snapshot): the last
+ * HV:FEXIT:TOTAL is the one that counts. */
+static void stock_fexit_lines(const StockFexit *s)
 {
-    if (!s->installed) return;
     for (UINT64 i=0;i<s->exits && i<StockFexitRecords;++i) {
         const StockFexitRecord *r=&s->first[i];
         stock_fexit_kv("HV:FEXIT:N=",i+1); stock_fexit_kv(":RIP=",r->rip); stock_fexit_kv(":D=",r->hit.deadline);
@@ -153,6 +148,32 @@ static void stock_fexit_end(StockFexit *s)
     stock_fexit_kv("HV:FEXIT:TOTAL:EXITS=",s->exits); stock_fexit_kv(":ARMS=",s->arms);
     stock_fexit_kv(":EARLY=",s->early); stock_fexit_kv(":STALE=",s->stale);
     stock_fexit_kv(":MAXLATE=",s->maxlate); stock_uart("\r\n");
+}
+
+/** The lines of a run that goes on, because its end may never print them: a
+ * machine that is reset or powered off from outside returns from nothing.
+ * At most StockFexitSnapshots times in a run. The guest waits for the serial
+ * port meanwhile; that time is kept out of its lateness.
+ * @param epoch the reference counter's value at board time 0. */
+static void stock_fexit_snapshot(StockFexit *s, UINT64 epoch)
+{
+    if (!s->installed || s->snapshots>=StockFexitSnapshots) return;
+    ++s->snapshots;
+    const UINT64 from=s->ops->clock(s->ops->context);
+    stock_fexit_lines(s);
+    stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
+}
+
+/** The end of a run that stock_fexit_start() accepted: its lines and the
+ * teardown. Nothing for a run that was not started. GIF = 0, RFLAGS.IF = 0.
+ * Every stop that stock_run_vcpu() returns gets here. These ends do not, and
+ * leave only the snapshots printed before them: fail() inside a run
+ * (OBSERVATION LIMIT), a fault or a gate that halts L1, a guest that never
+ * exits again, and a machine that is reset or powered off from outside. */
+static void stock_fexit_end(StockFexit *s)
+{
+    if (!s->installed) return;
+    stock_fexit_lines(s);
     stock_fexit_teardown(s);
 }
 
@@ -570,13 +591,21 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
 
 /** CPUID (72h): leaf policy or diagnostic wire. Emits one `HV:WIRE` receipt
  * per consumed wire request, with the guest's CPL and CR3 so a CPL3 line
- * identifies an L2 user process (stock_hypercall.h). */
+ * identifies an L2 user process (stock_hypercall.h).
+ * Forced-exit image: an accepted session retire first prints the lines of the
+ * run so far. Before the receipt, because a watcher of the serial port may
+ * end the machine on it. */
 static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
     UINT64 wire_before=stock_wire_stats.wire_requests;
     StockExitResult r=stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu));
     if (stock_wire_stats.wire_requests!=wire_before) {
+#if HV_FORCED_EXIT
+        if (stock_wire_stats.wire_last_rcx==stock_wire_pack(HV_WIRE_SLOT_SESSION,0,1) &&
+            *stock_cpu_gpr(vmcb,frame,10)==HV_WIRE_ACCEPTED)
+            stock_fexit_snapshot(&c->cpu->fexit,c->board->start_clock);
+#endif
         stock_uart("HV:WIRE:RCX="); stock_uart_hex(stock_wire_stats.wire_last_rcx);
         stock_uart(":R10="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,10));
         stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0));

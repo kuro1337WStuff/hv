@@ -364,6 +364,24 @@ static int check_arm(void)
     hit = stock_fexit_fired(&s, 9000100);
     CHECK(s.maxlate == 300);
 
+    /* 11a: printing took 20000 ns, up to 9020000. A deadline that fell due
+     * meanwhile is late from the end of the print, one that was late before
+     * also by that part, and one behind the print as if there had been none. */
+    {
+        static const struct { uint64_t armed, now, late; } rows[] = {
+            { 9010000, 9020700, 700 }, { 8999000, 9020700, 1700 }, { 9020500, 9020700, 200 },
+            { 9020000, 9020700, 700 }, { 9000000, 9020700, 700 } };
+        for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
+            StockFexit p = {0};
+            p.armed = rows[i].armed;
+            stock_fexit_printed(&p, 9000000, 9020000);
+            stock_fexit_sampled(&p, rows[i].now);
+            CHECK(p.maxlate == rows[i].late);
+            hit = stock_fexit_fired(&p, rows[i].now);
+            CHECK(hit.late == rows[i].late);
+        }
+    }
+
     /* 12: disarm stops the timer; a second disarm writes nothing */
     stock_fexit_arm(&s, 9000000, epoch);
     stock_fexit_disarm(&s);

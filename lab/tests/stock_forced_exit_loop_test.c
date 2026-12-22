@@ -326,6 +326,70 @@ static int check_stops(void)
     return 0;
 }
 
+/* A user program's wire session: establish and retire (stock_hypercall.h). */
+static void wire(UINT8 *vmcb, UINT64 *frame, UINT64 data, UINT64 tag)
+{
+    *stock_cpu_gpr(vmcb,frame,0)=1; *stock_cpu_gpr(vmcb,frame,1)=stock_wire_pack(HV_WIRE_SLOT_SESSION,0,data);
+    *stock_cpu_gpr(vmcb,frame,2)=HV_WIRE_CLASS_DIAG; *stock_cpu_gpr(vmcb,frame,8)=HV_WIRE_VERSION;
+    *stock_cpu_gpr(vmcb,frame,10)=HV_WIRE_SENTINEL; *stock_cpu_gpr(vmcb,frame,11)=tag;
+}
+static void establish(UINT8 *vmcb, UINT64 *frame) { wire(vmcb,frame,0,0x77); }
+static void retire(UINT8 *vmcb, UINT64 *frame) { wire(vmcb,frame,1,0x77); }
+static void retire_other(UINT8 *vmcb, UINT64 *frame) { wire(vmcb,frame,1,0x78); }
+/* The totals take 2 ms on the serial port, past the guest's edge at 1 ms. */
+static void slow_totals(const char *s) { if (!strcmp(s,"HV:FEXIT:TOTAL:EXITS=")) harness_clock+=20000; }
+static unsigned count_of(const char *what)
+{
+    unsigned n=0;
+    for (const char *p=harness_serial;(p=strstr(p,what))!=NULL;++p) ++n;
+    return n;
+}
+static int check_snapshot(void)
+{
+    /* an INTR exit, then a session: the lines go out before the receipt of
+     * the retire, and with no other request */
+    static const HarnessExit script[]={ {0x60,0,0,0,expired}, {0x72,0,0,2,establish}, {0x72,0,0,2,retire_other},
+        {0x72,0,0,2,retire} };
+    CHECK(!cold());
+    harness_serial[0]=0;
+    run(script,4);
+    CHECK(harness_entries==5);
+    CHECK(count_of("HV:WIRE:RCX=")==3);
+    CHECK(count_of("HV:FEXIT:N=")==1 && count_of("HV:FEXIT:TOTAL:")==1);
+    const char *refused=strstr(harness_serial,"HV:WIRE:RCX=3000000000000001");
+    const char *lines=strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:");
+    CHECK(refused && lines && refused<lines);
+    const char *total=strstr(lines,"HV:FEXIT:TOTAL:EXITS=0000000000000001:");
+    CHECK(total && strstr(total,"HV:WIRE:RCX=3000000000000001"));
+    /* the run goes on, and its end still has lines of its own */
+    CHECK(cpu.fexit.installed==1);
+    stock_fexit_end(&cpu.fexit);
+    CHECK(count_of("HV:FEXIT:TOTAL:")==2);
+    CHECK(cpu.fexit.installed==0);
+
+    /* the guest's edge falls due during the print: that is no lateness */
+    static const HarnessExit slow[]={ {0x72,0,0,2,establish}, {0x72,0,0,2,retire}, {0x60,0,0,0,left_over} };
+    CHECK(!cold());
+    harness_on_uart=slow_totals;
+    run(slow,3);
+    harness_on_uart=NULL;
+    CHECK(harness_entries==4);
+    CHECK(harness_clock-board.start_clock>20000);
+    CHECK(cpu.fexit.exits==1 && cpu.fexit.stale==0 && cpu.fexit.early==0);
+    CHECK(cpu.fexit.maxlate<100000);
+    CHECK(cpu.fexit.first[0].hit.late==cpu.fexit.maxlate);
+
+    /* at most four in a run */
+    HarnessExit many[10];
+    for (unsigned i=0;i<10;++i) many[i]=(HarnessExit){0x72,0,0,2,i&1 ? retire : establish};
+    CHECK(!cold());
+    harness_serial[0]=0;
+    run(many,10);
+    CHECK(count_of("HV:WIRE:RCX=3000000000000001")==5);
+    CHECK(count_of("HV:FEXIT:TOTAL:")==4);
+    return 0;
+}
+
 static int check_halt(void)
 {
     static const HarnessExit script[]={ {0x78,0,0,1,halt} };
@@ -344,7 +408,7 @@ static int check_halt(void)
 int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
-        check_eoi_and_lines() || check_cut_delivery() || check_stops() || check_halt()) return 1;
+        check_eoi_and_lines() || check_cut_delivery() || check_stops() || check_snapshot() || check_halt()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;

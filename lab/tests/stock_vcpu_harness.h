@@ -175,8 +175,11 @@ static const char *harness_fexit_start(StockCpu *cpu)
 
 /* ---- seams: output ---- */
 static char harness_serial[1<<16];
+/** Called with every string before it is stored: a test may let time pass. */
+static void (*harness_on_uart)(const char *s);
 static void stock_uart(const char *s)
 {
+    if (harness_on_uart) harness_on_uart(s);
     const size_t used=strlen(harness_serial), more=strlen(s);
     if (used+more<sizeof harness_serial) memcpy(harness_serial+used,s,more+1);
 }

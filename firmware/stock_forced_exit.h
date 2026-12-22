@@ -136,7 +136,8 @@ enum {
     StockFexitGates = 18,            /**< F0h-FFh, NMI, #SX */
     StockFexitWindows = 16,          /**< passes of the window before "nothing taken" */
     StockFexitTries = 3,             /**< rate measurements; the narrowest is used */
-    StockFexitRecords = 4            /**< INTR exits of a run that are kept one by one */
+    StockFexitRecords = 4,           /**< INTR exits of a run that are kept one by one */
+    StockFexitSnapshots = 4          /**< times the lines of a run are printed while it goes on */
 };
 /** Time one rate measurement waits, and each of the self-test's two waits, in
  * reference counter units: 10 ms. */
@@ -179,7 +180,7 @@ typedef struct {
     uint64_t early;    /**< deadline past the exit sample */
 } StockFexitHit;
 
-/** One INTR exit as it is printed at the end of the run. */
+/** One INTR exit as the lines of the run print it. */
 typedef struct {
     uint64_t rip; /**< guest RIP at the exit */
     StockFexitHit hit;
@@ -197,6 +198,10 @@ typedef struct {
      * one left pending by an earlier count), interrupts taken with nothing
      * armed, and the largest lateness in ns (stock_fexit_sampled). */
     uint64_t exits, arms, early, stale, maxlate;
+    /** When the lines of the run were last printed while it goes on, board ns
+     * (stock_fexit_printed), and how often they were. */
+    uint64_t print_from, print_to;
+    unsigned snapshots;
     /** The first INTR exits of the run, min(exits, StockFexitRecords) of
      * them. Kept and not printed at the exit: the guest would wait for the
      * serial port, and that wait would count as lateness. */
@@ -244,15 +249,36 @@ static inline void stock_fexit_disarm(StockFexit *s)
     stock_fexit_arm(s, 0, 0);
 }
 
+/** The lines of the run were printed between two exits' clock samples, from
+ * `from` to `to` (board ns): that time is no lateness of the forced exit. */
+static inline void stock_fexit_printed(StockFexit *s, uint64_t from, uint64_t to)
+{
+    s->print_from = from;
+    s->print_to = to;
+}
+
+/** How long the armed deadline has passed at `now`, ns, without the part of
+ * that time in which the lines of the run were last printed. A deadline that
+ * fell due during the print is late from the end of the print; one that was
+ * late before it keeps that lateness.
+ * Precondition: s->armed <= now, and `now` is not before the last print. */
+static inline uint64_t stock_fexit_late(const StockFexit *s, uint64_t now)
+{
+    const uint64_t from = s->armed > s->print_from ? s->armed : s->print_from;
+    return now - s->armed - (s->print_to > from ? s->print_to - from : 0u);
+}
+
 /** The clock sample of an exit, any exit: if the timer is armed and its
- * deadline has passed, the guest's edge is late by now - armed, whatever
+ * deadline has passed, the guest's edge is late (stock_fexit_late), whatever
  * ended the guest's run. Call it once per exit, before anything arms, disarms
  * or takes the timer. Time L1 itself spent past the deadline (a disk command,
- * serial output) counts too.
+ * other serial output) counts too.
  * @param now the board's time sampled at this exit, ns. */
 static inline void stock_fexit_sampled(StockFexit *s, uint64_t now)
 {
-    if (s->armed && now > s->armed && now - s->armed > s->maxlate) s->maxlate = now - s->armed;
+    if (!s->armed || now <= s->armed) return;
+    const uint64_t late = stock_fexit_late(s, now);
+    if (late > s->maxlate) s->maxlate = late;
 }
 
 /** The timer's interrupt has been taken: the one-shot is spent, so the next
@@ -263,7 +289,7 @@ static inline StockFexitHit stock_fexit_fired(StockFexit *s, uint64_t now)
     StockFexitHit hit = { s->armed, 0, 0 };
     if (!s->armed) ++s->stale;
     else if (now < s->armed) { hit.early = s->armed - now; ++s->early; }
-    else hit.late = now - s->armed;
+    else hit.late = stock_fexit_late(s, now);
     s->armed = 0;
     return hit;
 }
