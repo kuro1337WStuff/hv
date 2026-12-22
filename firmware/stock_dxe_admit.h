@@ -190,7 +190,8 @@ static void stock_lazy_shadow_note(UINT8 *vmcb)
  * The faulting page is EXITINFO2's, whatever RIP is: the second page of an
  * instruction that crosses a page boundary is admitted like any other.
  * Processor state: stock_lazy_long_profile. Nothing is retired; the
- * instruction restarts. */
+ * instruction restarts.
+ * @param last the stopped vCPU's record (stock_last_call.h). */
 static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockLazyLast *last)
 {
     last->stage=0;
@@ -242,7 +243,8 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockLazyLast *last)
 }
 /** A write to a lazily admitted RX page flips only that page to RW+NX; the
  * next execute fault re-admits it. This keeps lazy W^X behavior for kernel
- * self-relocation/data writes. */
+ * self-relocation/data writes.
+ * @param last the stopped vCPU's record (stock_last_call.h). */
 static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockLazyLast *last)
 {
     if (!vmcb || FIELD(UINT64,ExitCode)!=0x400 ||

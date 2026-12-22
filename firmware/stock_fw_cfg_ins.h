@@ -35,7 +35,8 @@ typedef enum { StockInsRefused, StockInsMore, StockInsRetired } StockInsResult;
  * is a terminal, not injected #PF or permission to skip the instruction.
  * More leaves RIP on REP; either honor pending events or resume the same
  * instruction. Retired uses IOIO EXITINFO2, never the operand GPA or nRIP
- * from a different exit. No guest count controls a host loop. */
+ * from a different exit. No guest count controls a host loop.
+ * @param last the stopped vCPU's record (stock_last_call.h). */
 static StockInsResult stock_fw_cfg_rep_insb(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[14], StockFwCfgLast *last)
 {
     enum { Ioio=0x7b };
@@ -65,7 +66,8 @@ static StockInsResult stock_fw_cfg_rep_insb(UINT8 *vmcb, StockPeiPorts *board, U
  * port 0x511. The pinned OVMF ramfb driver calls this PIO path because the
  * board advertises fw_cfg revision 1 (no DMA). Read exactly one byte from
  * the guest's DS:RSI stream per exit, validate the destination mapping, then
- * pass it to the board-private 28-byte latch. */
+ * pass it to the board-private 28-byte latch.
+ * @param last the stopped vCPU's record (stock_last_call.h). */
 static StockInsResult stock_fw_cfg_rep_outsb(UINT8 *vmcb, StockPeiPorts *board,
                                              UINT64 frame[14], StockFwCfgLast *last)
 {

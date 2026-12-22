@@ -146,7 +146,8 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
  * R10 sentinel, nonzero R11 tag; stock_hypercall.h) is consumed first.
  * Otherwise the leaf in EAX is answered from stock_cpuid_rows; ECX is not
  * an input. A leaf outside the policy stops with marker
- * `HV:UNH:CPUID:UNLISTED` and changes no guest register. Advance on success. */
+ * `HV:UNH:CPUID:UNLISTED` and changes no guest register. Advance on success.
+ * @param xprof profile timeline of the vCPU that exited, for wire slot 33. */
 static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], StockXprofTimeline *xprof)
 {
     const char *gate=stock_cpu_insn_gate(vmcb,0x72);
