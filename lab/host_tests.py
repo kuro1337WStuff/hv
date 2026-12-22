@@ -74,6 +74,7 @@ NOT_RUN = {
     'stock_vcpu_cold_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'stock_vcpu_state_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'stock_tsc_probe_loop_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
+    'stock_tsc_probe_smp_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'entry_guard_test.c': 'needs the staged Linux inputs',
     'linux_entry_test.c': 'needs the staged Linux inputs',
     'linux_final_inputs_test.c': 'needs the staged Linux inputs',
