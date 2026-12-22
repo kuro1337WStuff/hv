@@ -117,6 +117,8 @@ enum { StockTscFactsRead = 4 };
 #define STOCK_TSC_VECTOR        0x42u
 #define STOCK_TSC_TIMER_COUNT   1000000u            /* one-shot: 1 ms of the board's 1 ns per count */
 #define STOCK_TSC_TIMER_PERIOD  10000u              /* the same in 100 ns units */
+_Static_assert(STOCK_TSC_TIMER_COUNT == STOCK_TSC_TIMER_PERIOD * 100u,
+               "the timer count (1 ns each) must last STOCK_TSC_TIMER_PERIOD units of 100 ns");
 #ifndef STOCK_TSC_POLLS
 #define STOCK_TSC_POLLS         (UINT64_C(1) << 32) /* a processor that does not answer is given up */
 #endif
