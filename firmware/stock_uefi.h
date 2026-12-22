@@ -93,7 +93,7 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
 /** The end of a run that stock_fexit_start() accepted: one line
  *   HV:FEXIT:TOTAL:EXITS=<INTR exits>:ARMS=<initial counts written>
  *   :EARLY=<interrupts before their deadline>:STALE=<with nothing armed>
- *   :MAXLATE=<largest lateness, ns>
+ *   :MAXLATE=<largest lateness at the clock sample of any exit, ns>
  * and the teardown. Nothing for a run that was not started. GIF = 0,
  * RFLAGS.IF = 0. */
 static void stock_fexit_end(StockFexit *s)
@@ -944,6 +944,9 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
             board->last_clock=now;
             /* Deliver LAPIC timer edges even while the guest is not halted. */
             UINT64 now_ns=(now-board->start_clock)*100;
+#if HV_FORCED_EXIT
+            stock_fexit_sampled(&cpu->fexit,now_ns); /* before a handler arms, disarms or takes the timer */
+#endif
             if (!stock_apic_advance(&v->apic,now_ns)) return "REFERENCE CLOCK";
             stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns);
             stock_ramfb_bind(&board->ports); stock_scanout(now_ns);

@@ -323,8 +323,11 @@ static int check_arm(void)
     stock_fexit_arm(&s, 0, epoch);
     CHECK(f.writes == 3);
 
-    /* 7: fired late */
+    /* 7: fired late; the clock sample of the exit records the lateness */
     stock_fexit_arm(&s, 9000000, epoch);
+    stock_fexit_sampled(&s, 9000000);
+    CHECK(s.maxlate == 0);
+    stock_fexit_sampled(&s, 9000300);
     hit = stock_fexit_fired(&s, 9000300);
     CHECK(hit.deadline == 9000000);
     CHECK(hit.late == 300);
@@ -340,13 +343,15 @@ static int check_arm(void)
     CHECK(f.writes == w + 1);
 
     /* 9: fired early */
+    stock_fexit_sampled(&s, 8999000);
     hit = stock_fexit_fired(&s, 8999000);
     CHECK(hit.early == 1000);
     CHECK(hit.late == 0);
     CHECK(s.early == 1);
     CHECK(s.maxlate == 300);
 
-    /* 10: fired with nothing armed */
+    /* 10: fired with nothing armed: no deadline, so no lateness */
+    stock_fexit_sampled(&s, 9999999);
     hit = stock_fexit_fired(&s, 9999999);
     CHECK(hit.deadline == 0);
     CHECK(hit.late == 0);
@@ -355,6 +360,7 @@ static int check_arm(void)
 
     /* 11: smaller lateness does not lower maxlate */
     stock_fexit_arm(&s, 9000000, epoch);
+    stock_fexit_sampled(&s, 9000100);
     hit = stock_fexit_fired(&s, 9000100);
     CHECK(s.maxlate == 300);
 

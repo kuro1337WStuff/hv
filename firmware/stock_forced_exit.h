@@ -177,7 +177,7 @@ typedef struct {
     /* Totals of the run: INTR exits, initial counts written, interrupts
      * taken before their deadline (the end of a slice of a far deadline, or
      * one left pending by an earlier count), interrupts taken with nothing
-     * armed, and the largest lateness in ns. */
+     * armed, and the largest lateness in ns (stock_fexit_sampled). */
     uint64_t exits, arms, early, stale, maxlate;
     StockFexitCounts counts;
     /* What stock_fexit_setup found, for stock_fexit_teardown to put back;
@@ -214,6 +214,17 @@ static inline void stock_fexit_disarm(StockFexit *s)
     stock_fexit_arm(s, 0, 0);
 }
 
+/** The clock sample of an exit, any exit: if the timer is armed and its
+ * deadline has passed, the guest's edge is late by now - armed, whatever
+ * ended the guest's run. Call it once per exit, before anything arms, disarms
+ * or takes the timer. Time L1 itself spent past the deadline (a disk command,
+ * serial output) counts too.
+ * @param now the board's time sampled at this exit, ns. */
+static inline void stock_fexit_sampled(StockFexit *s, uint64_t now)
+{
+    if (s->armed && now > s->armed && now - s->armed > s->maxlate) s->maxlate = now - s->armed;
+}
+
 /** One taken timer interrupt against what was armed, in ns. */
 typedef struct {
     uint64_t deadline; /**< the armed deadline; 0: nothing was armed */
@@ -229,10 +240,7 @@ static inline StockFexitHit stock_fexit_fired(StockFexit *s, uint64_t now)
     StockFexitHit hit = { s->armed, 0, 0 };
     if (!s->armed) ++s->stale;
     else if (now < s->armed) { hit.early = s->armed - now; ++s->early; }
-    else {
-        hit.late = now - s->armed;
-        if (hit.late > s->maxlate) s->maxlate = hit.late;
-    }
+    else hit.late = now - s->armed;
     s->armed = 0;
     return hit;
 }

@@ -162,6 +162,25 @@ static int check_interrupt(void)
     return 0;
 }
 
+/* The guest runs for 190 ms without an exit and leaves by another one: the
+ * timer's interrupt stayed pending and is taken only at the next entry. */
+static void ran_past(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)vmcb; (void)frame;
+    harness_clock=board.start_clock+1900000;
+    harness_apic.pending=1;
+}
+static int check_missed_exit(void)
+{
+    static const HarnessExit script[]={ {0x81,0,0,3,ran_past}, {0x60,0,0,0,0} };
+    CHECK(!cold());
+    run(script,2);
+    CHECK(harness_entries==3);
+    CHECK(cpu.fexit.exits==1 && cpu.fexit.stale==1);
+    CHECK(cpu.fexit.maxlate>=189000000 && cpu.fexit.maxlate<189100000);
+    return 0;
+}
+
 static int check_unchanged_state(void)
 {
     /* the interrupt shadow and RIP come back as the exit left them */
@@ -267,7 +286,7 @@ static int check_halt(void)
 
 int main(void)
 {
-    if (check_start_and_end() || check_interrupt() || check_unchanged_state() || check_eoi_and_lines() ||
+    if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_unchanged_state() || check_eoi_and_lines() ||
         check_cut_delivery() || check_stops() || check_halt()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
