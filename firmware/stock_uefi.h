@@ -216,6 +216,9 @@ typedef struct {
     StockBoard *board;      /* the board: devices, admitted constants, RTC edge */
     StockVcpu *vcpu;        /* the vCPU whose exit is dispatched */
     StockCpu *cpu;          /* the processor running it: its side of the clock */
+#if HV_STOCK_SMP >= 2
+    StockKickResult kick;   /* what step F made of the last exit (stock_kick_exited) */
+#endif
 } StockExitCtx;
 
 /** Log one named observation for the exit in the VMCB:
@@ -619,6 +622,20 @@ static StockExitResult stock_handle_refuse(void *context, UINT8 *vmcb, UINT64 fr
     return stock_exit_terminal(row ? row->name : "UNLISTED EXITCODE","UNH");
 }
 
+#if HV_STOCK_SMP >= 2
+/** NMI (61h) with several vCPUs: a kick ends the guest with it, and step F of
+ * the loop has taken the pending NMI in a window. Resume when that was this
+ * processor's outstanding kick; an NMI nobody here sent and one the window
+ * never took are the stops "PHYSICAL NMI" and "NMI NOT TAKEN". With one vCPU
+ * nobody sends a kick, no window is opened and the exit is refused. */
+static StockExitResult stock_handle_nmi(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    const StockExitCtx *c=context;
+    if (!c->board->smp) return stock_handle_refuse(context,vmcb,frame);
+    return c->kick==StockKickTaken ? stock_exit_resume() : stock_exit_terminal(stock_kick_stop_name(c->kick),"UNH");
+}
+#endif
+
 /** Exit kind -> owning handler. Every kind has an entry (checked before the
  * first entry by stock_exit_handlers_complete); StockExitUnlisted has none
  * on purpose: the dispatcher contains it before any handler runs. */
@@ -627,7 +644,11 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitDrAccess]=stock_handle_dr,
     [StockExitException]=stock_handle_exception,
     [StockExitIntr]=stock_handle_refuse,
+#if HV_STOCK_SMP >= 2
+    [StockExitNmi]=stock_handle_nmi,
+#else
     [StockExitNmi]=stock_handle_refuse,
+#endif
     [StockExitSmi]=stock_handle_refuse,
     [StockExitInit]=stock_handle_refuse,
     [StockExitVintr]=stock_handle_event,
@@ -701,6 +722,18 @@ _Static_assert(STOCK_BOARD_TAKE_TICKS>ONVME_IO_TIMEOUT_TICKS,"a hold may contain
 #define STOCK_BOARD_TAKE_TICKS STOCK_BOARD_LOCK_HOLD_TICKS
 #endif
 
+/** A seam for the host tests: called with the board after every release of
+ * the board lock in the run loop. The image defines nothing here. */
+#ifndef STOCK_BOARD_UNLOCKED
+#define STOCK_BOARD_UNLOCKED(board) ((void)0)
+#endif
+/** Give the board lock up. */
+#define STOCK_BOARD_UNLOCK(board) do { stock_board_lock_release(&(board)->lock); STOCK_BOARD_UNLOCKED(board); } while (0)
+#if HV_STOCK_SMP >= 2
+/* The same as the release of stock_kick_enter_guest(). */
+static void stock_board_unlock(void *ctx) { StockBoard *board=ctx; STOCK_BOARD_UNLOCK(board); }
+#endif
+
 /** Take the board lock for the processor of vCPU `v`.
  * @return NULL: held. Else it is not held: the reason of the stop the board
  *         has already taken, or "BOARD LOCK TIMEOUT". */
@@ -742,6 +775,11 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  *     hands the exception to the event layer (stock_exit_inject), the one
  *     owner of EVENTINJ: an intercepted exception that interrupted a
  *     delivery is combined with it there (#DF, triple-fault stop)
+ * With HV_STOCK_SMP = 2 and more than one vCPU (StockBoard.smp) the pass also
+ * reads the stop flag and clears its request word at its top; publishes "in
+ * guest" before it gives the lock up and reads the request word once more
+ * before VMRUN, giving the entry up when a bit is set; and after VMRUN
+ * publishes "host" and takes a kick's NMI before the lock (stock_kick.h).
  * The vCPU's inbox (StockBoard.router) is moved into its IRR before step 1
  * and again after step 4, never between a VMRUN and the booking of its exit
  * (stock_smp_ipi.h has the reason).
@@ -792,7 +830,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
     if (!reason) { held=1; reason=stock_vcpu_passes(board,cpu,v,&held); }
     /* An earlier stop keeps its name: a loser never reports its own. */
     if (!stock_board_stop_claim(&board->stop,reason,v->index)) reason=board->stop.reason;
-    if (held) stock_board_lock_release(&board->lock);
+    if (held) STOCK_BOARD_UNLOCK(board);
     return reason;
 }
 
@@ -811,6 +849,15 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #define STOCK_MARK_DUE(marker) 0
 #endif
     while (v->run.entries<67108864ull) {
+#if HV_STOCK_SMP >= 2
+        if (board->smp) {
+            /* A: a stop may be raised by a processor that does not hold the lock. */
+            if (stock_board_stop_raised(&board->stop)) return board->stop.reason;
+            /* B: the one place this vCPU's request bits are cleared; what they
+             * refer to is read afterwards, inside the lock (stock_vcpu_words.h). */
+            (void)stock_vcpu_take(&v->words);
+        }
+#endif
         stock_smp_ipi_merge(message);
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
@@ -825,9 +872,33 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
         STOCK_XPROF_ENTER(&v->xprof,&board->clock.floor); /* stock_exit_profile.h: closes the previous exit's interval */
-        stock_board_lock_release(&board->lock);
+#if HV_STOCK_SMP >= 2
+        if (board->smp) {
+            /* D: say "in guest", give the lock up, look at the request word once
+             * more. A request that came in ends this entry before VMRUN: what
+             * stock_event_enter() put into the VMCB stays submitted and a flush
+             * request stays set, and the pass is run again. */
+            if (!stock_kick_enter_guest(&v->words,stock_board_unlock,board)) {
+                const UINT64 abort_tsc=STOCK_XPROF_TSC();
+                { const char *lock_stop=stock_board_take(board,v); if (lock_stop) { *held=0; return lock_stop; } }
+                STOCK_XPROF_ABORT(&v->xprof,abort_tsc,STOCK_XPROF_TSC());
+                continue;
+            }
+        } else STOCK_BOARD_UNLOCK(board);
+#else
+        STOCK_BOARD_UNLOCK(board);
+#endif
         StockEntryResult entered=stock_switch_enter(vmcb,board->arena,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
+#if HV_STOCK_SMP >= 2
+        /* F: publish "host" and, only after a 61h exit, take the NMI that ended
+         * the guest, before the lock. */
+        const UINT64 exit_tsc=STOCK_XPROF_TSC();
+        if (board->smp) ctx.kick=stock_kick_exited(&v->words,&cpu->kick,FIELD(UINT64,ExitCode),STOCK_KICK_ABSORB_PASSES,StockAbsorbWindow);
+#endif
         { const char *lock_stop=stock_board_take(board,v); if (lock_stop) { *held=0; return lock_stop; } }
+#if HV_STOCK_SMP >= 2
+        const UINT64 lock_tsc=STOCK_XPROF_TSC();
+#endif
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
@@ -850,7 +921,11 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
+#if HV_STOCK_SMP >= 2
+        STOCK_XPROF_EXIT_LOCKED(&v->xprof,reason,exit_tsc,lock_tsc); /* per-EXITCODE count; same total as the line above */
+#else
         STOCK_XPROF_EXIT(&v->xprof,reason); /* per-EXITCODE count; same total as the line above */
+#endif
         {
             const char *clock_stop=stock_clock_sample(&board->clock,&cpu->clock);
             if (clock_stop) return clock_stop;
