@@ -138,6 +138,7 @@ typedef struct {
     uint64_t per;                      /* clock reads per tick; 0 = stalled */
     uint64_t hold, since;              /* simulated holders release after `hold` ticks; 0 = never */
     uint64_t pause_at, pause;          /* at read pause_at: the holder releases and `pause` ticks pass */
+    uint64_t late_at;                  /* the same after reading number late_at was taken */
     uint64_t glitch_at; int64_t glitch;/* reading number glitch_at alone is off by `glitch` */
     uint64_t stop_at;                  /* at this stop-flag read: flag raised, then holder releases */
     int backwards, flag;
@@ -161,6 +162,7 @@ static uint64_t sim_clock(void *ctx)
     if (m->backwards) m->now-=1;
     else if (m->per && !(m->reads%m->per)) ++m->now;
     if (m->pause_at==m->reads) { m->now+=m->pause; sim_release(m); }
+    if (m->late_at==m->reads) { const uint64_t early=m->now; m->now+=m->pause; sim_release(m); return early; }
     if (m->hold && m->now-m->since>=m->hold) sim_release(m);
     return m->glitch_at==m->reads ? m->now+(uint64_t)m->glitch : m->now;
 }
@@ -238,6 +240,19 @@ int main(void)
     /* The same behind a healthy holder: the report names the stuck one. */
     sim_begin(&m,4); m.pause_at=500;
     CHECK(sim_acquire(&m,5,&holder)==StockBoardLockTimeout && holder==101 && m.current==1);
+    /* The report is for the ticket that outlasted the bound, although another
+     * may be served by the time it is made: here the holder releases between
+     * the last read of the served ticket and the report, at the stop-flag
+     * read of the poll that times out. The next holder is not named. */
+    sim_begin(&m,2);
+    CHECK(sim_acquire(&m,5,&holder)==StockBoardLockTimeout && holder==100);
+    { const uint64_t last=m.stop_calls;
+      sim_begin(&m,2); m.stop_at=last; holder=0;
+      CHECK(sim_acquire(&m,5,&holder)==StockBoardLockTimeout && m.current==1 && holder==STOCK_BOARD_LOCK_NOBODY); }
+    /* A waiter that is not running between its clock read and its ticket read
+     * does not count that time against the holder it then finds. */
+    sim_begin(&m,2); m.hold=Ticks-1; m.late_at=20; m.pause=10*Ticks;
+    CHECK(sim_acquire(&m,5,&holder)==StockBoardLockHeld && m.current==2);
     /* The served processor never took the lock: nobody to name. */
     sim_begin(&m,0); stock_board_lock_draw(&m.l,&m.other[0],9,Ticks); holder=0;
     CHECK(sim_acquire(&m,5,&holder)==StockBoardLockTimeout && holder==STOCK_BOARD_LOCK_NOBODY);
@@ -252,11 +267,14 @@ int main(void)
     sim_begin(&m,1); m.per=0; m.cap=11*budget;
     CHECK(!clock_only_wait(&m,10*budget));
     sim_begin(&m,1); m.per=0; holder=0;
-    CHECK(sim_acquire(&m,5,&holder)==StockBoardLockSpun && holder==100 && m.reads<=budget+3);
+    CHECK(sim_acquire(&m,5,&holder)==StockBoardLockSpun && holder==100);
+    CHECK(m.reads>budget && m.reads<=budget+3); /* the whole budget, no less */
     /* Backward clock: still ends, on the poll count. */
     sim_begin(&m,1); m.backwards=1; holder=0;
     CHECK(sim_acquire(&m,5,&holder)==StockBoardLockSpun && holder==100 && m.reads<=budget+3);
-    /* A single step back does not turn a healthy hold into a timeout. */
+    /* A single low reading inside a measurement does not turn a healthy hold
+     * into a timeout. (As the first reading of one it would: the clock then
+     * seems to have stepped forward.) */
     sim_begin(&m,1); m.hold=Ticks-1; m.glitch_at=50; m.glitch=-10*Ticks;
     CHECK(sim_acquire(&m,5,&holder)==StockBoardLockHeld);
     /* A clock that jumps far ahead reads as time passed: the wait ends. */
@@ -265,8 +283,9 @@ int main(void)
 
     /* Stop: a waiter leaves the queue while the lock stays held, and so does
      * the next one, behind the ticket that will never be served. */
-    sim_begin(&m,1); m.flag=1;
+    sim_begin(&m,1); m.flag=1; holder=12345;
     CHECK(sim_acquire(&m,5,&holder)==StockBoardLockStopped && m.reads==1 && !m.current);
+    CHECK(holder==12345); /* written on a timeout only */
     CHECK(sim_acquire(&m,6,&holder)==StockBoardLockStopped);
     /* The flag raised during the wait is seen at the next poll. */
     sim_begin(&m,2); m.hold=Ticks-1; m.flag=0; m.stop_at=200;
