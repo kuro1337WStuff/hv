@@ -133,6 +133,7 @@ static void reset(void)
     memset(&timeline, 0, sizeof timeline); memset(&stock_xprof_latch, 0, sizeof stock_xprof_latch);
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     memset(&session, 0, sizeof session);
+    asker = &timeline;
     memset(want_count, 0, sizeof want_count); memset(want_cycles, 0, sizeof want_cycles);
     tsc = 1000000; ref = 5000; out_len = 0; out[0] = 0;
     sim_enter(); /* first guest entry */
@@ -414,12 +415,19 @@ static int liar_reads(void *context, UINT64 subop, UINT64 rdx, UINT64 r8, UINT64
     *rax = subop == STOCK_XPROF_OP_READ ? *(const UINT64 *)context : liar_reply;
     return 1;
 }
+/* As liar_reads, but the transport refuses every READ of a vCPU row. */
+static int refuse_vcpu_reads(void *context, UINT64 subop, UINT64 rdx, UINT64 r8, UINT64 *rax)
+{
+    if (subop == STOCK_XPROF_OP_READ && rdx >= STOCK_XPROF_ROW_VCPU && rdx != STOCK_XPROF_ROW_META) return 0;
+    return liar_reads(context, subop, rdx, r8, rax);
+}
 static int test_client_defence(void)
 {
     StockXprofRow rows[4], before[4];
     UINT64 meta_smp[STOCK_XPROF_META_SMP_COUNT], vcpu_total;
     StockXprofVcpuRow vcpus[2], vcpus_before[2];
     UINT32 vcpu_count = 99;
+    UINT64 answer;
     UINT64 meta[STOCK_XPROF_META_COUNT];
     UINT32 n = 99;
     memset(rows, 0x33, sizeof rows); memcpy(before, rows, sizeof rows);
@@ -446,6 +454,14 @@ static int test_client_defence(void)
                                           &vcpu_count) == StockXprofClientProtocol);
         CHECK(liar_calls == 1 + 17 && vcpu_count == 0 && !memcmp(vcpus, vcpus_before, sizeof vcpus));
     }
+    /* a failure after the rows were read leaves no row count behind */
+    liar_reply = stock_xprof_tagged_as(4, STOCK_XPROF_ST_OK, 2);
+    answer = 256; n = 99;
+    CHECK(stock_xprof_client_read_smp(liar_reads, &answer, 0, rows, 3, &n, meta_smp, vcpus, 2, &vcpu_count) ==
+          StockXprofClientProtocol && n == 0);
+    answer = 2; n = 99;
+    CHECK(stock_xprof_client_read_smp(refuse_vcpu_reads, &answer, 0, rows, 3, &n, meta_smp, vcpus, 2,
+                                      &vcpu_count) == StockXprofClientRejected && n == 0 && vcpu_count == 0);
     return 0;
 }
 
@@ -810,28 +826,32 @@ static int test_mark_states(void)
 /* Serial table of two vCPUs, byte for byte; both clients on the wrong board. */
 static int test_two_vcpu_output(void)
 {
-    static const char want[] =
-        "HV:XPROF:BEGIN:V=0000000000000004:MARK=000000000000FEED:TOTAL=0000000000000004:SUM=0000000000000004"
+    /* the header line after MARK, the same for both forms of the table */
+    static const char totals[] =
+        ":TOTAL=0000000000000004:SUM=0000000000000004"
         ":HOST=00000000000000B8:GUEST=00000000000001DC:SERIAL=0000000000000000:TSC=00000000000000D9"
         ":REF=000000000000001E:BACK=0000000000000000:VCPUS=0000000000000002:LOCK=000000000000003E"
-        ":ELAPSED=00000000000002D2\r\n"
+        ":ELAPSED=00000000000002D2\r\n";
+    static const char table[] =
         "HV:XPROF:K=0000000000000072:N=0000000000000001:C=000000000000000A\r\n"
         "HV:XPROF:K=0000000000000078:N=0000000000000001:C=0000000000000000\r\n"
         "HV:XPROF:K=000000000000007B:N=0000000000000001:C=0000000000000032\r\n"
         "HV:XPROF:K=0000000000000400:N=0000000000000001:C=0000000000000064\r\n"
         "HV:XPROF:K=00000000F0000000:N=0000000000000001:C=0000000000000018\r\n"
         "HV:XPROF:OVF:N=0000000000000000:C=0000000000000000:LAST=0000000000000000\r\n"
-        "HV:XPROF:FAST:N=0000000000000000:C=0000000000000000\r\n"
+        "HV:XPROF:FAST:N=0000000000000000:C=0000000000000000\r\n";
+    static const char vcpu_lines[] = /* the stop dump's only */
         "HV:XPROF:VCPU:ID=0000000000000000:EXITS=0000000000000002:HOST=000000000000003C"
         ":GUEST=000000000000008C:LOCK=0000000000000011:TSC=00000000000000D9:BACK=0000000000000000\r\n"
         "HV:XPROF:VCPU:ID=0000000000000001:EXITS=0000000000000002:HOST=000000000000007C"
-        ":GUEST=0000000000000150:LOCK=000000000000002D:TSC=00000000000001F9:BACK=0000000000000000\r\n"
-        "HV:XPROF:END:ROWS=0000000000000005\r\n";
+        ":GUEST=0000000000000150:LOCK=000000000000002D:TSC=00000000000001F9:BACK=0000000000000000\r\n";
+    static const char end[] = "HV:XPROF:END:ROWS=0000000000000005\r\n";
+    char want[2048];
     static StockXprofTimeline saved[2];
     static StockXprofLatch latch;
     StockXprofRow rows[4];
     StockXprofVcpuRow vcpus[2];
-    UINT64 meta[17], rax, r10;
+    UINT64 meta[17], rax, r10, seq;
     UINT32 count = 9, vcpu_count = 9;
 
     reset_vcpus(2);
@@ -843,14 +863,21 @@ static int test_two_vcpu_output(void)
     v_exit(1, 0x78, 36, 5);
     v_exit(0, 0x72, 40, 7);
     ref = 130;
+    /* the guest cannot name the stop dump's mark: refused, nothing asked for,
+     * no sequence number used */
+    seq = session.next_seq;
+    CHECK(!v_wire(0, 5, 0x53544f50ull, 0, &rax) && rax == HV_WIRE_FAILURE);
+    CHECK(!stock_xprof_latch.serial_request && session.next_seq == seq);
     CHECK(v_wire(0, 5, 0xfeed, 0, &rax) && rax == 0x5850040000000000ull);
     v_enter(0, 10);
     stock_xprof_serial(&stock_xprof_latch, stock_wire_stats.exits, stock_uart, stock_uart_hex, &vt[0]);
+    snprintf(want, sizeof want, "HV:XPROF:BEGIN:V=0000000000000004:MARK=000000000000FEED%s%s%s", totals, table, end);
     CHECK(!strcmp(out, want));
     out_len = 0; out[0] = 0;
     STOCK_XPROF_STOP(&vt[0]);
-    CHECK(strstr(out, "HV:XPROF:BEGIN:V=0000000000000004:MARK=0000000053544F50:TOTAL=0000000000000004:"));
-    CHECK(strstr(out, strstr(want, "HV:XPROF:K=")));
+    snprintf(want, sizeof want, "HV:XPROF:BEGIN:V=0000000000000004:MARK=0000000053544F50%s%s%s%s", totals, table,
+             vcpu_lines, end);
+    CHECK(!strcmp(out, want));
 
     /* a layout 2 request on two vCPUs: refused by version, nothing changes */
     CHECK(v_wire(0, 1, 4, 100, &rax) && rax == 0x5850040000000005ull);
@@ -874,6 +901,100 @@ static int test_two_vcpu_output(void)
     CHECK(stock_xprof_client_read_smp(client_call, 0, 0, rows, 4, &count, meta, vcpus, 2, &vcpu_count) ==
           StockXprofClientBadVersion);
     CHECK(count == 0 && vcpu_count == 0 && !stock_xprof_latch.latched && !timeline.marked);
+    /* with one vCPU the guest may name any mark, the stop's included */
+    CHECK(wire33(5, 0x53544f50ull, 0, &rax, &r10) && r10 == HV_WIRE_ACCEPTED && rax == 0x5850020000000000ull);
+    CHECK(stock_xprof_latch.serial_request && stock_xprof_latch.dump_mark == 0x53544f50ull);
+    return 0;
+}
+
+/* Every cell nonzero and one entry aborted: the most rows a latch holds, and
+ * the last of them read back. */
+static int test_full_table(void)
+{
+    UINT64 rax;
+    reset_vcpus(2);
+    v_enter(0, 0); v_enter(1, 0);
+    CHECK(establish(HV_WIRE_CLASS_DIAG));
+    for (UINT64 code = 0; code <= 0x408; ++code) {
+        if (code > 0xa6 && code < 0x400) continue;
+        v_exit(0, code == 0x408 ? ~0ull : code, 1, 0); v_enter(0, 3);
+    }
+    v_abort(1, 4, 2); v_enter(1, 5);
+    v_exit(0, 0x72, 1, 0);
+    CHECK(v_wire(0, 1, 4, 176, &rax) && rax == 0x58500401000000B1ull); /* short: 177 rows needed */
+    CHECK(v_wire(0, 1, 4, 177, &rax) && rax == 0x58500400000000B1ull);
+    CHECK(v_wire(0, 3, 0, 0, &rax) && rax == 0);
+    CHECK(v_wire(0, 3, 175, 0, &rax) && rax == 0xf0000000ull);
+    CHECK(v_wire(0, 3, 175, 1, &rax) && rax == 1);
+    CHECK(v_wire(0, 3, 175, 2, &rax) && rax == 9);
+    CHECK(v_wire(0, 3, 176, 0, &rax) && rax == ~0ull);
+    CHECK(v_wire(0, 3, 176, 1, &rax) && rax == 1);
+    CHECK(v_wire(0, 3, 176, 2, &rax) && rax == 3);
+    CHECK(!v_wire(0, 3, 177, 0, &rax));
+    return 0;
+}
+
+/* One-vCPU numbers of a delta window that the reference run cannot show: it
+ * has no backward TSC step, and no cell or sum near its limit. */
+static int test_one_vcpu_limits(void)
+{
+    UINT64 rax;
+    reset();
+    CHECK(establish(HV_WIRE_CLASS_DIAG));
+    sim_exit_begin(0x7b, 100); tsc -= 40; sim_enter(); /* one step back before MARK */
+    CHECK(sim_wire(0, 2, 0, &rax));
+    for (unsigned i = 0; i < 2; ++i) { sim_exit_begin(0x7b, 100); tsc -= 40; sim_enter(); }
+    CHECK(sim_wire(2, 2, 100, &rax) && rax == 0x5850020000000001ull);
+    CHECK(sim_wire(3, 0xffffffffull, 10, &rax) && rax == 2);
+    CHECK(sim_wire(1, 2, 100, &rax));
+    CHECK(sim_wire(3, 0xffffffffull, 10, &rax) && rax == 3);
+
+    /* a base above its live cell gives 0, never a wrapped difference */
+    reset();
+    CHECK(establish(HV_WIRE_CLASS_DIAG));
+    sim_exit(0x7b, 10, 5); sim_exit(0x400, 10, 5);
+    CHECK(sim_wire(0, 2, 0, &rax));
+    sim_exit(0x7b, 10, 5); sim_exit(0x400, 10, 5);
+    timeline.base.kind[0x7b].count = timeline.live.kind[0x7b].count + 5;
+    timeline.base.kind[stock_xprof_kind(0x400)].cycles = timeline.live.kind[stock_xprof_kind(0x400)].cycles + 5;
+    CHECK(sim_wire(2, 2, 100, &rax) && rax == 0x5850020000000001ull);
+    CHECK(sim_wire(3, 0, 0, &rax) && rax == 0x400);
+    CHECK(sim_wire(3, 0, 1, &rax) && rax == 1);
+    CHECK(sim_wire(3, 0, 2, &rax) && rax == 0);
+
+    /* the sum of the counts stays at 2^64-1 */
+    timeline.live.kind[0x7b].count = (1ull << 63) + 5;
+    timeline.live.kind[stock_xprof_kind(0x400)].count = (1ull << 63) + 5;
+    CHECK(sim_wire(1, 2, 100, &rax));
+    CHECK(sim_wire(3, 0xffffffffull, 1, &rax) && rax == ~0ull);
+    return 0;
+}
+
+/* Run @t's next entry through the hook and say what it printed. */
+static int entry_says(StockXprofTimeline *t, const char *line)
+{
+    struct { UINT64 last_clock; } storage = { 1 }, *run = &storage;
+    out_len = 0; out[0] = 0;
+    STOCK_XPROF_ENTER(t, run);
+    return !strcmp(out, line);
+}
+
+/* A loop that runs several vCPUs and never registered them says so, once. */
+static int test_unregistered_board(void)
+{
+    reset_vcpus(0);
+    CHECK(entry_says(&vt[0], ""));
+    memset(&vt[0], 0, sizeof vt[0]); /* the same record, cold again: still one vCPU */
+    CHECK(entry_says(&vt[0], ""));
+    CHECK(entry_says(&vt[1], "HV:XPROF:NOBOARD\r\n"));
+    CHECK(entry_says(&vt[1], ""));
+    CHECK(entry_says(&vt[2], ""));
+    reset_vcpus(1); /* a table of one is no table for a second vCPU */
+    CHECK(entry_says(&vt[0], ""));
+    CHECK(entry_says(&vt[1], "HV:XPROF:NOBOARD\r\n"));
+    reset_vcpus(2);
+    CHECK(entry_says(&vt[0], ""));
+    CHECK(entry_says(&vt[1], ""));
     return 0;
 }
 
@@ -1198,6 +1319,9 @@ int main(void)
     if (test_mark_states()) return 1;
     if (test_two_vcpu_output()) return 1;
     if (test_vcpu_anomalies()) return 1;
+    if (test_full_table()) return 1;
+    if (test_one_vcpu_limits()) return 1;
+    if (test_unregistered_board()) return 1;
     if (test_random_vcpus(2, 20000)) return 1;
     if (test_random_vcpus(4, 30000)) return 1;
     if (test_random_vcpus(255, 30000)) return 1;

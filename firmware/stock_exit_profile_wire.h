@@ -27,6 +27,10 @@
  * 4 NOTE   caller value M    caller value V  tagged(OK, 0); one serial line
  * 5 DUMP   caller mark       -               tagged(OK, 0); serial table
  *
+ * Layout 4 only: the serial table of a DUMP has no per-vCPU lines, which are
+ * the stop dump's (stock_exit_profile.h), and a DUMP naming the stop dump's
+ * mark STOCK_XPROF_MARK_STOP is REJECTED.
+ *
  * The transport answers REJECTED (RAX = HV_WIRE_FAILURE, sequence not
  * consumed) for an unknown sub-op, a READ before any successful latch, and
  * a READ whose row or field is out of range. A tagged status other than OK
@@ -110,6 +114,8 @@
 #define STOCK_XPROF_OP_READ        3u
 #define STOCK_XPROF_OP_NOTE        4u
 #define STOCK_XPROF_OP_DUMP        5u
+/** MARK value of the dump printed when the run loop stops. */
+#define STOCK_XPROF_MARK_STOP      0x53544f50ull /* "STOP" */
 
 #define STOCK_XPROF_ST_OK           0u
 #define STOCK_XPROF_ST_SHORT_BUFFER 1u /* value = rows the caller must hold */
@@ -148,8 +154,9 @@
 #define STOCK_XPROF_META_SERIAL_CYCLES 7u /* NOTE/DUMP serial output, in neither of the above */
 #define STOCK_XPROF_META_TSC_ELAPSED  8u  /* window length in TSC ticks */
 /* REF is sampled at a request's #VMEXIT: a delta window's REF span starts at
- * the MARK request's exit, its TSC span at the VMRUN after it, so REF also
- * covers the MARK's own dispatch. Derive a tick rate from a total window. */
+ * the MARK request's exit. In layout 2 its TSC span starts at the VMRUN after
+ * it, so REF also covers the MARK's own dispatch; in layout 4 see above.
+ * Derive a tick rate from a total window. */
 #define STOCK_XPROF_META_REF_ELAPSED  9u  /* window length, 100 ns reference-clock ticks */
 #define STOCK_XPROF_META_TSC_BACKWARD 10u /* intervals dropped or cut: TSC ran backwards */
 #define STOCK_XPROF_META_WINDOW       11u /* 0 total, 1 delta */
@@ -249,7 +256,9 @@ static inline int stock_xprof_client_read(StockXprofCall call, void *context, in
  * it. STOCK_XPROF_VCPUS_MAX entries hold every board.
  * @param vcpu_count out: vCPU rows stored on Ok. When the board has more
  * vCPUs than @p vcpu_capacity the result is Short, this is the number
- * required, and rows and @p meta are complete. Else 0.
+ * required, and rows, *row_count and @p meta are complete. Else 0.
+ * *row_count is otherwise as in stock_xprof_client_read: 0 on Rejected and
+ * Protocol, also when the rows had already been read.
  * @return as stock_xprof_client_read; a vCPU total outside
  * 2..STOCK_XPROF_VCPUS_MAX is Protocol. Performs 1 + 3*rows +
  * META_SMP_COUNT + 6*vCPUs requests on Ok. */
@@ -264,14 +273,18 @@ static inline int stock_xprof_client_read_smp(StockXprofCall call, void *context
     status = stock_xprof_client_window(call, context, delta, STOCK_XPROF_LAYOUT_SMP,
                                        STOCK_XPROF_META_SMP_COUNT, rows, capacity, row_count, meta);
     if (status != StockXprofClientOk) return status;
-    if (meta[STOCK_XPROF_META_VCPUS] < 2u || meta[STOCK_XPROF_META_VCPUS] > STOCK_XPROF_VCPUS_MAX)
+    if (meta[STOCK_XPROF_META_VCPUS] < 2u || meta[STOCK_XPROF_META_VCPUS] > STOCK_XPROF_VCPUS_MAX) {
+        *row_count = 0;
         return StockXprofClientProtocol;
+    }
     n = (UINT32)meta[STOCK_XPROF_META_VCPUS];
     if (n > vcpu_capacity) { *vcpu_count = n; return StockXprofClientShort; }
     for (i = 0; i < n; ++i)
         for (field = 0; field < STOCK_XPROF_VCPU_FIELDS; ++field)
-            if (!call(context, STOCK_XPROF_OP_READ, STOCK_XPROF_ROW_VCPU + i, field, &vcpus[i].field[field]))
+            if (!call(context, STOCK_XPROF_OP_READ, STOCK_XPROF_ROW_VCPU + i, field, &vcpus[i].field[field])) {
+                *row_count = 0;
                 return StockXprofClientRejected;
+            }
     *vcpu_count = n;
     return StockXprofClientOk;
 }
