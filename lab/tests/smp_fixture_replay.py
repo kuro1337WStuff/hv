@@ -148,6 +148,19 @@ INTERCEPTED = {b'\x0f\xa2', b'\x0f\x32', b'\x0f\x30', b'\x0f\x31', b'\xee', b'\x
 FAULTING = {b'\x0f\x0b': ('ud', 6), b'\x0f\x01\xd9': ('vmmcall', 6), b'\x0f\x01\xf9': ('rdtscp', 6),
             b'\x0f\x01\xdc': ('stgi', 6), b'\x0f\x01\xd1': ('xsetbv', 6), b'\xf7\xf1': ('de', 0)}
 
+# The kinds of exit part 7 takes on both vCPUs, and the guest's case name.
+EXIT_CASES = (('cpuid', 'CPUID'), ('rdmsr', 'RDMSR'), ('wrmsr', 'WRMSR'), ('rdtsc', 'RDTSC'),
+              ('in', 'PORT-READ'), ('out', 'PORT-WRITE'), ('apic-read', 'APIC-READ'),
+              ('apic-write', 'APIC-WRITE'), ('cr4', 'CR4'), ('cr8', 'CR8'), ('dr-read', 'DR-READ'),
+              ('dr-write', 'DR-WRITE'), ('ud', 'UD'), ('de', 'DE'), ('vmmcall', 'VMMCALL'),
+              ('rdtscp', 'RDTSCP'), ('stgi', 'STGI'), ('xsetbv', 'XSETBV'), ('hlt', 'HLT'))
+# The registers of the board's software bank (stock_gpr.h: all but RAX and
+# RSP, which are VMCB fields) and the XMM registers, for the 'stale' defects.
+BANK = [x.UC_X86_REG_RBX, x.UC_X86_REG_RCX, x.UC_X86_REG_RDX, x.UC_X86_REG_RBP, x.UC_X86_REG_RSI,
+        x.UC_X86_REG_RDI, x.UC_X86_REG_R8, x.UC_X86_REG_R9, x.UC_X86_REG_R10, x.UC_X86_REG_R11,
+        x.UC_X86_REG_R12, x.UC_X86_REG_R13, x.UC_X86_REG_R14, x.UC_X86_REG_R15]
+XMM = [getattr(x, 'UC_X86_REG_XMM%d' % n) for n in range(16)]
+
 
 class Stop(Exception):
     """The board's stop; str() is its reason."""
@@ -199,6 +212,7 @@ class Vcpu:
         self.shadow = False       # the instruction before this one was STI
         self.resume = 0           # its processor does not run before this TSC
         self.arrived = []         # start pages this vCPU ran
+        self.bank = None          # BANK and XMM at its last exit, for 'stale'
 
 
 class Board:
@@ -212,6 +226,7 @@ class Board:
         self.head = head
         self.n = n
         self.faults = set(faults)
+        self.stale = any(f.startswith('stale-') for f in faults)
         self.schedule = schedule
         self.ticks = CLOCK0
         self.text = bytearray()
@@ -406,6 +421,18 @@ class Board:
             value = v.m.reg_read(x.UC_X86_REG_XMM5)
             if value >> 56 & 0xFF == 0x5A or value >> 120 & 0xFF == 0xA5:
                 v.m.reg_write(x.UC_X86_REG_XMM5, value ^ (1 << 100))
+        if self.stale:
+            # 'stale-gpr:<kind>:<vCPU>', 'stale-xmm:...': while the stack pointer
+            # is a pattern's (800h into its page, 7F8h once the fetch case has
+            # pushed its return address) the board enters with what it saved one
+            # exit earlier.
+            now = [v.m.reg_read(r) for r in BANK + XMM]
+            old, v.bank = v.bank, now
+            if old and v.m.reg_read(x.UC_X86_REG_RSP) & 0xFFF in (0x800, 0x7F8):
+                for group, regs, values in (('gpr', BANK, old[:14]), ('xmm', XMM, old[14:])):
+                    if 'stale-%s:%s:%d' % (group, kind, v.k) in self.faults:
+                        for reg, value in zip(regs, values):
+                            v.m.reg_write(reg, value)
 
     # ---- instructions the board intercepts ----
     def instruction(self, v, code):
@@ -862,12 +889,7 @@ class Replay(unittest.TestCase):
 
     def test_register_lost_across_an_exit(self):
         # each exit of part 7, on either vCPU, is named by its own case
-        kinds = (('cpuid', 'CPUID'), ('rdmsr', 'RDMSR'), ('wrmsr', 'WRMSR'), ('rdtsc', 'RDTSC'),
-                 ('in', 'PORT-READ'), ('out', 'PORT-WRITE'), ('apic-read', 'APIC-READ'),
-                 ('apic-write', 'APIC-WRITE'), ('cr4', 'CR4'), ('cr8', 'CR8'), ('dr-read', 'DR-READ'),
-                 ('dr-write', 'DR-WRITE'), ('ud', 'UD'), ('de', 'DE'), ('vmmcall', 'VMMCALL'),
-                 ('rdtscp', 'RDTSCP'), ('stgi', 'STGI'), ('xsetbv', 'XSETBV'), ('hlt', 'HLT'))
-        for kind, case in kinds:
+        for kind, case in EXIT_CASES:
             for k in (0, 1):
                 self.fails('clobber:%s:%d' % (kind, k), 'REGS', case, [(50, 50)])
         self.fails('clobber:fetch:0', 'REGS', 'FIRST-FETCH', [(50, 50)])
@@ -875,6 +897,16 @@ class Replay(unittest.TestCase):
         self.fails('clobber:kick-spin:1', 'SPIN', 'REGS-ACROSS-KICK', [(50, 50), (1, 1)])
         for k in (0, 1):
             self.fails('xmm:cpuid:%d' % k, 'REGS', 'CPUID', [(1, 1)])
+
+    def test_bank_of_an_earlier_exit_is_seen(self):
+        # every exit of parts 7 and 8, general registers and XMM registers
+        points = [(kind, case, k) for kind, case in EXIT_CASES for k in (0, 1)]
+        points += [('fetch', 'FIRST-FETCH', 0), ('write-fault', 'WRITE-FAULT', 0),
+                   ('kick-spin', 'REGS-ACROSS-KICK', 1)]
+        for kind, case, k in points:
+            part = 'SPIN' if kind == 'kick-spin' else 'REGS'
+            for group in ('gpr', 'xmm'):
+                self.fails('stale-%s:%s:%d' % (group, kind, k), part, case, [(50, 50)])
 
 
 def setUpModule():

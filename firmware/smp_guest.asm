@@ -220,6 +220,7 @@ A_ENTER2      EQU 40h          ; TSC at the second entry
 A_LEFT        EQU 48h          ; TSC at the end of the held handler
 A_HITS        EQU 80h          ; + 8 k: handler entries of vector 50h + k
 
+A_CALLS       EQU 0D0h         ; part 7: calls of sf_pattern so far
 A_UDSKIP      EQU 70h          ; part 7: length of the instruction whose #UD
                                ; is expected, 0 = none is
 A_SKIP        EQU 78h          ; registers the case may change, bit = number
@@ -1086,13 +1087,18 @@ sf_regs_counted:
     ret
     sf_touch_here
 
-; Fill the patterns: a value says which vCPU and which register it belongs
-; to. The stack pointer's pattern is an address inside the vCPU's own stack
+; Fill the patterns: a value says which vCPU, which call of this routine and
+; which register it belongs to, so that the values of an earlier call do not
+; match. The stack pointer's pattern is an address inside the vCPU's own stack
 ; page. Clobbers RAX, RCX, RDX, RDI, R8.
 sf_pattern:
     mov rdx, 5A00000000000000h
     mov rax, gs:[A_ME]
     shl rax, 40
+    or rdx, rax
+    inc qword ptr gs:[A_CALLS]  ; bits 39:32; far fewer than 256 calls
+    mov rax, gs:[A_CALLS]
+    shl rax, 32
     or rdx, rax
     xor ecx, ecx
 sf_pattern_next:
