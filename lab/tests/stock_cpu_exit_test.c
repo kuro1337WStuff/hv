@@ -23,7 +23,31 @@ typedef uint32_t UINT32;
 typedef uint64_t UINT64;
 typedef uintptr_t UINTN;
 typedef int BOOLEAN;
+#ifdef _MSC_VER
+/* The processor stock_cpu_host_ready() asks: the CPUID words it reads and
+ * TSC_AUX. Every other word is zero. */
+static UINT32 host_ext_edx;
+static void test_cpuid(int r[4], int leaf)
+{
+    r[0]=r[1]=r[2]=r[3]=0;
+    switch ((unsigned)leaf) {
+    case 0: r[0]=7; r[1]=0x68747541; r[3]=0x69746e65; r[2]=0x444d4163; break;
+    case 1: r[3]=(int)(0x0789f3fdu|0x80u); break;
+    case 0x80000000u: r[0]=(int)0x8000000au; break;
+    case 0x80000001u: r[2]=4; r[3]=(int)host_ext_edx; break;
+    case 0x8000000au: r[1]=0x8000; r[3]=0x89; break;
+    }
+}
+#define __cpuid(r,leaf) test_cpuid(r,leaf)
+#define __cpuidex(r,leaf,sub) ((void)(sub),test_cpuid(r,leaf))
+#define __readmsr(index) ((void)(index),0ull)
+#endif
 #include "../../firmware/stock_cpu_exit.h"
+#ifdef _MSC_VER
+#undef __cpuid
+#undef __cpuidex
+#undef __readmsr
+#endif
 static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
@@ -93,6 +117,19 @@ static int terminal(StockExitResult r, const char *reason)
 int main(void)
 {
     StockExitResult r;
+#ifdef _MSC_VER
+    /* Admission requires every extended flag the guest is told: a processor
+     * with all of them (and RDTSCP) is admitted, one that lacks any one of
+     * them is refused. */
+    { UINT32 vector5=0;
+      host_ext_edx=0x2191fbfdu|(1u<<27);
+      CHECK(stock_cpu_host_ready(&vector5)==1);
+      for (unsigned bit=0;bit<32;++bit) {
+          if (!(0x2191fbfdu&(1u<<bit))) continue;
+          host_ext_edx=(0x2191fbfdu|(1u<<27))&~(1u<<bit);
+          CHECK(!stock_cpu_host_ready(&vector5));
+      } }
+#endif
     /* Control area = policy table; maps built by stock_cpu_controls. */
     stock_event_init(&ev,Nrips);
     CHECK(cold() && stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
@@ -176,7 +213,7 @@ int main(void)
     CHECK((UINT32)FIELD(UINT64,Rax)==STOCK_CPU_SIGNATURE && (UINT32)regs[0]==0x10800 &&
           (UINT32)regs[1]==0x00982201u && (UINT32)regs[2]==0x0789f3fdu);
     FIELD(UINT64,Rax)=0x80000001u; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs,0).outcome==StockOutcomeAdvance);
-    CHECK((UINT32)regs[1]==1 && (UINT32)regs[2]==0x21108b61u);
+    CHECK((UINT32)regs[1]==1 && (UINT32)regs[2]==0x2191fbfdu);
     /* A declared-empty leaf reads zero; in 64-bit code the upper halves clear. */
     long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     FIELD(UINT64,Rax)=upper|0x8000000au; regs[0]=regs[1]=regs[2]=upper|0xfeedu; stopped(0x72,0,2);

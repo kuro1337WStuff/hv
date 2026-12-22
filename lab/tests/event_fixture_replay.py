@@ -39,6 +39,8 @@ runs here. A small model stands in for the stock board:
   instruction, which is what the board injects, and CPUID as the board
   answers a leaf outside its policy: zero in all four registers. No other
   CPUID leaf is modelled here; see the next item;
+- CPUID leaves 1 and 80000001h: EDX from the board's leaf table, the other
+  registers zero;
 - the instructions the board completes: CPUID leaf 0 from the leaf table,
   RDTSC and IN AL,DX from COM1's line status register, each followed by the
   single-step trap through vector 1 with DR6.BS set when RFLAGS.TF is set.
@@ -58,9 +60,11 @@ sub-class across a MOV to CR8, shows a masked vector in service, takes it
 while it is masked, or takes it late, twice or never once CR8 is lowered,
 and when the model drops the #UD of an instruction the CPU does not offer,
 delivers it twice or with the address after the instruction, leaves a CPUID
-register or an upper half unwritten, completes an instruction without its
-single-step trap (so that the trap comes one instruction late, or never),
-delivers that trap twice or without DR6.BS, or answers CPUID leaf 0 wrongly.
+register or an upper half unwritten, omits a shared flag from the extended
+EDX or adds one to it that leaf 1 lacks, completes an instruction without
+its single-step trap (so that the trap comes one instruction late, or
+never), delivers that trap twice or without DR6.BS, or answers CPUID leaf 0
+wrongly.
 It cannot show what a processor or an outer hypervisor reports in
 EXITINTINFO, which RIP it saves, what DR6 holds, whether a MOV CR8 exits or
 when a virtual interrupt is taken; that is what the fixture image is booted
@@ -93,6 +97,8 @@ MOV_RAX_CR8 = b'\x44\x0f\x20\xc0'
 TIMER_READS = 3               # IRR reads after which a started one-shot has expired
 ABSENT = {'rsm': b'\x0f\xaa', 'rdpru': b'\x0f\x01\xfd', 'monitorx': b'\x0f\x01\xfa', 'mwaitx': b'\x0f\x01\xfb'}
 LEAF_OUTSIDE = 0x20000000     # event_guest.asm EF_LEAF_OUTSIDE
+LEAF_EDX = {1: 0x0789F3FD, 0x80000001: 0x2191FBFD}  # stock_exit_cpuid.h
+SHARED_EDX = 0x0183F3FF       # event_guest.asm EF_EDX_SHARED
 LEAF0 = {'eax': 6, 'ebx': 0x68747541, 'ecx': 0x444D4163, 'edx': 0x69746E65}  # stock_exit_cpuid.h
 LSR_EMPTY = 0x60              # COM1 line status: transmitter empty
 CPUID_REGS = {'eax': x.UC_X86_REG_RAX, 'ebx': x.UC_X86_REG_RBX, 'ecx': x.UC_X86_REG_RCX, 'edx': x.UC_X86_REG_RDX}
@@ -132,12 +138,13 @@ class Board:
     (retired without the #UD), 'ud-twice:<name>' (delivered again when the
     handler returns), 'ud-past:<name>' (the frame holds the address after
     the instruction). CPUID: 'cpuid-keeps:<register>' (the register is not
-    written), 'cpuid-low' (only the low halves are cleared), 'leaf0-wrong'
-    (leaf 0 answers 7). Completed instructions, <name> one of 'cpuid',
-    'rdtsc', 'in': 'trap-late:<name>' (no trap from the board, so the
-    processor's own comes after the next instruction), 'trap-never:<name>'
-    (TF is dropped), 'trap-twice:<name>', 'trap-nobs:<name>' (DR6.BS
-    clear)."""
+    written), 'cpuid-low' (only the low halves are cleared), 'ext-edx-lacks:<bit>'
+    and 'ext-edx-adds:<bit>' (leaf 80000001h answers EDX without or with that
+    bit), 'leaf0-wrong' (leaf 0
+    answers 7). Completed instructions, <name> one of 'cpuid', 'rdtsc', 'in':
+    'trap-late:<name>' (no trap from the board, so the processor's own comes
+    after the next instruction), 'trap-never:<name>' (TF is dropped),
+    'trap-twice:<name>', 'trap-nobs:<name>' (DR6.BS clear)."""
 
     def __init__(self, image, mode=1, faults=()):
         data = Path(image).read_bytes()
@@ -446,6 +453,17 @@ class Board:
             return True
         if code[:2] == b'\x0f\xa2':                 # CPUID
             leaf = self.reg(x.UC_X86_REG_RAX) & 0xFFFFFFFF
+            if leaf in LEAF_EDX:
+                edx = LEAF_EDX[leaf]
+                for bit in range(32):
+                    if leaf == 0x80000001 and 'ext-edx-lacks:%d' % bit in self.faults:
+                        edx &= ~(1 << bit)
+                    if leaf == 0x80000001 and 'ext-edx-adds:%d' % bit in self.faults:
+                        edx |= 1 << bit
+                for register in CPUID_REGS.values():
+                    self.reg(register, 0)
+                self.reg(x.UC_X86_REG_RDX, edx)
+                return self.completed('cpuid', rip + 2)
             if leaf == 0:
                 for name, register in CPUID_REGS.items():
                     self.reg(register, 7 if name == 'eax' and 'leaf0-wrong' in self.faults else LEAF0[name])
@@ -629,7 +647,8 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MONITORX',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MWAITX',
             'EVENT:FIXTURE:CPUID:OK:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (0, 0, 0, 0),
-            lines[31],
+            'EVENT:FIXTURE:EDX:OK:EDX1=000000000789F3FD:EDX81=000000002191FBFD',
+            lines[32],
             'EVENT:FIXTURE:DR6:OK:CASE=STEP-CPUID:DR6=00000000FFFF4FF0',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP-CPUID',
             'EVENT:FIXTURE:DR6:OK:CASE=STEP-RDTSC:DR6=00000000FFFF4FF0',
@@ -639,8 +658,8 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:DR6:OK:CASE=STEP-IN:DR6=00000000FFFF4FF0',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP-IN',
             'EVENT:FIXTURE:PASS', ''])
-        self.assertTrue(lines[31].startswith('EVENT:FIXTURE:SITES:STEP-CPUID='))
-        done = hexes(lines[31])
+        self.assertTrue(lines[32].startswith('EVENT:FIXTURE:SITES:STEP-CPUID='))
+        done = hexes(lines[32])
         for name, insn in (('STEP-CPUID', b'\x0f\xa2'), ('STEP-RDTSC', b'\x0f\x31\x90'),
                            ('SS-CPUID', b'\x0f\xa2'), ('STEP-IN', b'\xec\x90')):
             self.assertEqual(bytes(b.m.mem_read(done[name], len(insn))), insn, name)
@@ -1045,6 +1064,19 @@ class EventFixtureReplay(unittest.TestCase):
         _, line = self.absent_run('cpuid-low', 'CPUID')
         self.assertEqual(line, 'EVENT:FIXTURE:CPUID:FAIL:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
             0, *[0xFFFFFFFF00000000] * 3))
+
+    def test_shared_flag_missing_from_the_extended_word_fails(self):
+        for bit in range(32):
+            if (LEAF_EDX[1] & SHARED_EDX) >> bit & 1:
+                _, line = self.absent_run('ext-edx-lacks:%d' % bit, 'EDX')
+                self.assertEqual(line, 'EVENT:FIXTURE:EDX:FAIL:EDX1=000000000789F3FD:EDX81=%016X' %
+                                 (LEAF_EDX[0x80000001] & ~(1 << bit)))
+
+    def test_shared_flag_only_the_extended_word_has_fails(self):
+        for bit in (1, 17):  # VME and PSE36: shared flags that neither word has
+            _, line = self.absent_run('ext-edx-adds:%d' % bit, 'EDX')
+            self.assertEqual(line, 'EVENT:FIXTURE:EDX:FAIL:EDX1=000000000789F3FD:EDX81=%016X' %
+                             (LEAF_EDX[0x80000001] | 1 << bit))
 
     # ---- part 8: completed instructions under TF and in a shadow ----
     CASES = {'cpuid': 'STEP-CPUID', 'rdtsc': 'STEP-RDTSC', 'in': 'STEP-IN'}
