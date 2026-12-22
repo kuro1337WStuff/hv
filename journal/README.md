@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[288 · The stock firmware on two processors](trials/288.md) — draft #493 at `3a29b4b`.** Four declared boots end as declared: with one processor an image with `+smp2` reaches the boot manager like the control; with two the run stops at the first instruction of the second vCPU, in real mode at `9F000h`. Not shown: anything the firmware does after it.
+
 **[287 · Windows on the board with both CPU fixes](trials/287.md) — draft #492 at `5810877`, which contains #491.** Three declared boots with one vCPU, `release`, `debug` and `release +boot +smp`, end as declared. Not shown: that Windows runs one of the changed paths.
 
 **[286 · Forced exit with `main` merged in](trials/286.md) — draft #489 at `8789519`.** Six declared boots end as declared. The event fixture passes with the word `+forced-exit`, but no forced exit happened in it. Not shown: a forced exit during the delivery of an event, and Windows with the word.
