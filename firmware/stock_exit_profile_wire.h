@@ -89,8 +89,8 @@
  *
  * The exit of a waiting vCPU is in the counts before its cycles are in any
  * row: they are booked at the entry that ends the wait. OVF_LAST is that of
- * the lowest-numbered vCPU that had an overflow exit, because the exits of
- * different processors have no common order. */
+ * the lowest-numbered vCPU that had an overflow exit, because no timeline
+ * records which of two vCPUs exited last. */
 #ifndef HV_STOCK_EXIT_PROFILE_WIRE_H
 #define HV_STOCK_EXIT_PROFILE_WIRE_H
 
@@ -142,7 +142,7 @@
 #define STOCK_XPROF_META_SUM_COUNTS   1u  /* all row counts + overflow count */
 #define STOCK_XPROF_META_OVF_COUNT    2u  /* exits whose EXITCODE is outside the table */
 #define STOCK_XPROF_META_OVF_CYCLES   3u
-#define STOCK_XPROF_META_OVF_LAST     4u  /* most recent such EXITCODE since boot */
+#define STOCK_XPROF_META_OVF_LAST     4u  /* most recent such EXITCODE since boot; layout 4: see above */
 #define STOCK_XPROF_META_HOST_CYCLES  5u  /* all #VMEXIT -> VMRUN intervals */
 #define STOCK_XPROF_META_GUEST_CYCLES 6u  /* VMRUN call -> #VMEXIT: guest + world switch */
 #define STOCK_XPROF_META_SERIAL_CYCLES 7u /* NOTE/DUMP serial output, in neither of the above */

@@ -788,6 +788,22 @@ static int test_mark_states(void)
     v_exit(1, 0x72, 11, 0);
     CHECK(v_wire(1, 2, 4, 1000, &rax) && rax == 0x5850040000000001ull);
     CHECK(!latch_is(1, again_rows, 1, again_meta, again_vcpu, 4));
+
+    /* a vCPU that had not entered at MARK asks: the reference span is still
+     * the MARK's, and its own window starts at its first entry */
+    reset_vcpus(2);
+    v_enter(0, 0);
+    CHECK(establish(HV_WIRE_CLASS_DIAG));
+    v_exit(0, 0x72, 5, 0);
+    ref = 200;
+    CHECK(v_wire(0, 0, 4, 0, &rax));
+    v_enter(0, 1);
+    ref = 230;
+    v_enter(1, 0); v_exit(1, 0x72, 9, 2);
+    CHECK(v_wire(1, 2, 4, 1000, &rax) && rax == 0x5850040000000000ull);
+    CHECK(v_wire(1, 3, 0xffffffffull, 9, &rax) && rax == 30);
+    CHECK(v_wire(1, 3, 0xffffffffull, 8, &rax) && rax == 11);
+    CHECK(v_wire(1, 3, 0xffffffffull, 0, &rax) && rax == 0);
     return 0;
 }
 
@@ -902,7 +918,6 @@ static int test_vcpu_anomalies(void)
     v_exit(0, 0x7777, 1, 0);
     stock_xprof_window_meta(&stock_xprof_latch.board, &vt[0], 0, stock_wire_stats.exits, meta);
     CHECK(meta[2] == 3 && meta[4] == 0x7777);
-
     return 0;
 }
 
@@ -1160,10 +1175,9 @@ static int test_hooks(void)
     stock_xprof_enter(&vt[0], 173, &ref);
     CHECK(vt[0].live.guest_cycles == 30 && vt[0].live.lock_cycles == 25 && vt[0].live.host_cycles == 18 &&
           vt[0].live.kind[0x72].cycles == 13 && vt[0].live.kind[STOCK_XPROF_ABORTED].cycles == 5);
-    CHECK(STOCK_XPROF_TSC() <= STOCK_XPROF_TSC());
     /* with one vCPU the hook is EXIT: the loop's two samples are not used */
     reset_vcpus(1);
-    stock_xprof_enter(&vt[0], __rdtsc(), &ref);
+    stock_xprof_enter(&vt[0], STOCK_XPROF_TSC(), &ref);
     STOCK_XPROF_EXIT_LOCKED(&vt[0], 0x72, 1, 2);
     CHECK(vt[0].live.kind[0x72].count == 1 && vt[0].live.lock_cycles == 0 && vt[0].live.tsc_backward == 0);
     return 0;

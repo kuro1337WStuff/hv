@@ -335,8 +335,8 @@ static inline void stock_xprof_vcpu_row(const StockXprofTimeline *t, int delta, 
  * a board with more than one vCPU META_SMP_COUNT. @p total_exits is the run
  * loop's own exit counter (StockHvStats.exits) at this moment, @p self the
  * timeline of the vCPU that asks: TSC_ELAPSED and REF_ELAPSED are its own.
- * OVF_LAST is that of the lowest-numbered vCPU that had an overflow exit:
- * the vCPUs' exits have no common order. */
+ * OVF_LAST is that of the lowest-numbered vCPU that had an overflow exit: no
+ * timeline records which of two vCPUs exited last. */
 static inline void stock_xprof_window_meta(const StockXprofSet *s, StockXprofTimeline *self, int delta,
                                            UINT64 total_exits, UINT64 *meta)
 {
