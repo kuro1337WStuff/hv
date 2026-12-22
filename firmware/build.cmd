@@ -440,8 +440,8 @@ rem                   negative images of the table protocol, with smp-fixture
 rem                   only (HV_FAULT_SMP=1, 2, 3): the board does not kick for
 rem                   a table change, edits while the other processor is in
 rem                   the guest, or enters without the flush. Each must stop by
-rem                   name. Refused until the run loop has the switches
-rem                   (stock_uefi.h, STOCK_SMP_FAULT_SWITCHES).
+rem                   name. The run loop has all three (stock_uefi.h,
+rem                   STOCK_SMP_FAULT_SWITCHES); refused without smp-fixture.
 rem smp is per-processor bring-up (stock_smp.h), not an output component:
 rem HV_STOCK_SMP=1 (+smp) admits and probes every processor and parks the
 rem others, HV_STOCK_SMP=2 (+smp2) runs a vCPU on each; the environment

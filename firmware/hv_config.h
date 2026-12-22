@@ -158,8 +158,8 @@
 
 /** Non-zero only in a negative image of the nested-table protocol: 1 a table
  * change kicks nobody, 2 it edits while a processor is in the guest, 3 an
- * entry misses the flush another vCPU's change asked for. The run loop
- * implements the switches (stock_uefi.h refuses the value until it does). */
+ * entry misses the flush another vCPU's change asked for. The run loop has all
+ * three (stock_uefi.h); another value or another guest is refused below. */
 #ifndef HV_FAULT_SMP
 #define HV_FAULT_SMP 0
 #endif
