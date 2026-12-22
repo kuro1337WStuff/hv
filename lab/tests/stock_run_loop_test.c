@@ -230,6 +230,17 @@ static int booking_first(void)
     return 0;
 }
 
+/* A vCPU that stock_vcpu_ready() has not prepared is refused by name. */
+static int not_ready(void)
+{
+    CHECK(fresh());
+    harness_entries=0;
+    const char *stop=stock_run_vcpu(&board,&cpu,&vcpu);
+    CHECK(stop && !strcmp(stop,"VCPU NOT READY") && !harness_entries);
+    CHECK(board.lock.next==board.lock.serving);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!board_clock());
@@ -237,6 +248,7 @@ int main(void)
     CHECK(!inbox());
     CHECK(!stop_in_guest());
     CHECK(!booking_first());
+    CHECK(!not_ready());
     puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer)");
     return 0;
 }

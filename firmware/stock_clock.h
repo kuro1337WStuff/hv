@@ -61,9 +61,9 @@ typedef struct {
  * here touches the source. AMD APM vol. 3 (24594 Rev. 3.39) §E.3.14 only
  * reserves the functions 4000_0000h-4000_00FFh for the virtual machine
  * monitor; what these leaves hold is in the TLFS: physical pp. 15-16 (the leaf
- * range and the interface signature), p. 17 (leaf 4000_0003h EAX holds the
- * partition privilege bits) and p. 42 (AccessPartitionReferenceCounter is bit
- * 1 of them). */
+ * range and leaf 4000_0001h), p. 17 (its value 31237648h is "Hv#1"; leaf
+ * 4000_0003h EAX holds the partition privilege bits) and p. 42
+ * (AccessPartitionReferenceCounter is bit 1 of them). */
 static inline int stock_clock_available(void)
 {
     int r[4]; __cpuid(r, 0x40000000);

@@ -688,6 +688,9 @@ static const char *stock_board_take(StockBoard *board, const StockVcpu *v)
     return r==StockBoardLockStopped ? board->stop.reason : "BOARD LOCK TIMEOUT";
 }
 
+/* The passes themselves; defined below stock_run_vcpu(). */
+static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu *v, int *held);
+
 /** Run one vCPU of the admitted board on the calling processor: one ordered
  * pass per #VMEXIT until a terminal.
  *   1 decide this entry's events (stock_event_enter): EVENTINJ from the
@@ -740,7 +743,8 @@ static const char *stock_board_take(StockBoard *board, const StockVcpu *v)
  *              is constructed here.
  * @param cpu   the calling processor's host pages and XSAVE facts.
  * @param v     the vCPU to run: cold from stock_vcpu_cold_first() and made
- *              ready by stock_vcpu_ready().
+ *              ready by stock_vcpu_ready(); without that the stop is
+ *              "VCPU NOT READY" and no guest is entered.
  * The function keeps nothing of its own beyond the exit context. In the
  * three records: the state of the vCPU, the board's devices, clock and
  * marker log, and the processor's pages. Still outside them, in file-scope
@@ -750,11 +754,12 @@ static const char *stock_board_take(StockBoard *board, const StockVcpu *v)
  * (stock_xprof_latch), the exit trace (stock_probe_trace,
  * stock_trace_exit) and the log throttles (stock_npf_resumes, hlt_log,
  * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
-static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu *v, int *held);
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)
 {
     int held=0;
-    const char *reason=stock_board_take(board,v);
+    /* A router record that stock_vcpu_ready() has not bound holds no local APIC
+     * to merge into. */
+    const char *reason=board->router.vcpu[v->index].apic!=&v->apic ? "VCPU NOT READY" : stock_board_take(board,v);
     if (!reason) { held=1; reason=stock_vcpu_passes(board,cpu,v,&held); }
     /* An earlier stop keeps its name: a loser never reports its own. */
     if (!stock_board_stop_claim(&board->stop,reason,v->index)) reason=board->stop.reason;
