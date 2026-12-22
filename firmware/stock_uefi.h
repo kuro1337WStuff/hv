@@ -630,8 +630,7 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * objects as before the split, and outliving a pass: the wire statistics
  * and session (stock_wire_stats, stock_wire_session), the profile latch
  * (stock_xprof_latch), the exit trace (stock_probe_trace,
- * stock_trace_exit) and
- * the log throttles (stock_npf_resumes, hlt_log,
+ * stock_trace_exit) and the log throttles (stock_npf_resumes, hlt_log,
  * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)
 {
