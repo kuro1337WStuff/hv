@@ -38,6 +38,12 @@
  * state with 0. It has no string of its own. The two fixtures are not built
  * together.
  *
+ * HV_FORCED_EXIT (build.cmd word `+forced-exit`) is not a component either:
+ * it changes what the board does, not what it prints (stock_forced_exit.h).
+ * HV_BUILD_DEBUG does not select it: it is 0 unless the build sets it, also
+ * with nothing defined. With 0 the image holds no code, no object and no
+ * string of it.
+ *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
  * `HV:NPT:REFUSED`), the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the
@@ -150,6 +156,19 @@
 #error hv_config.h: HV_TSC_PROBE is not built together with HV_EVENT_FIXTURE or a fault
 #endif
 
+/** 1 only in an image built with the word `+forced-exit`: the board ends a
+ * guest's run when its next emulated timer is due, by arming the processor's
+ * own local APIC timer and taking it as #VMEXIT(INTR)
+ * (stock_forced_exit.h). Its MASK bit is HvCfgForcedExit; DEF never has it,
+ * so MASK ^ DEF shows it. It combines with every preset, component, fixture
+ * guest, probe and fault word. */
+#ifndef HV_FORCED_EXIT
+#define HV_FORCED_EXIT 0
+#endif
+#if HV_FORCED_EXIT != 0 && HV_FORCED_EXIT != 1
+#error hv_config.h: HV_FORCED_EXIT is 0 or 1
+#endif
+
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
  * A new component takes the next free bit; a bit is never reused. */
 enum {
@@ -161,12 +180,14 @@ enum {
     HvCfgBoot     = 1 << 5,
     HvCfgCounters = 1 << 6,
     HvCfgProfile  = 1 << 7,
-    HvCfgAll      = (1 << 8) - 1
+    HvCfgAll      = (1 << 8) - 1,
+    HvCfgForcedExit = 1 << 8   /* not a component: not in HvCfgAll, so never in DEF */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
-                     HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile)
+                     HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
+                     HV_FORCED_EXIT * HvCfgForcedExit)
 /** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
  * in bench, whether selected by name or by `release +profile`. */
 #define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)

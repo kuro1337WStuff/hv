@@ -434,6 +434,8 @@ rem                   for its timer in three kinds of loop (HV_TSC_PROBE=1|2,
 rem                   stock_tsc_probe.h). With smp it also measures every
 rem                   processor's TSC against the first's. The negative must
 rem                   fail by name. Not with a fixture guest or a fault word.
+rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
+rem component: no preset turns it on. It combines with every other word.
 rem smp is per-processor bring-up (stock_smp.h, HV_STOCK_SMP=1), not an output
 rem component; environment HV_STOCK_SMP=1 is +smp. A fixture guest is written
 rem for one processor: the combination is refused. The clock fault counts the
@@ -452,6 +454,7 @@ rem   -event-fixture[-negative|-sti]   the fixture
 rem   -clock-fault | -disk-lost        the clock or the disk fault
 rem   -tsc-probe[-negative]            the TSC probe
 rem   -smp1                            per-processor bring-up
+rem   -forced-exit                     the forced exit, last in the name
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
 rem objects in build\stock-uefi-<tag>\. The image prints the same switches at
 rem boot as its HV:CFG line.
@@ -464,7 +467,7 @@ if /i "%~2"=="release" set "STOCK_MODE=release"
 if /i "%~2"=="bench" set "STOCK_MODE=bench"
 if not defined STOCK_MODE (echo l1-stock-uefi requires debug, release or bench. & exit /b 1)
 set "STOCK_COMPONENTS=npt event cpu fwcfg disk boot counters profile"
-for %%c in (%STOCK_COMPONENTS% smp) do set "SW_%%c="
+for %%c in (%STOCK_COMPONENTS% smp forced-exit) do set "SW_%%c="
 set "STOCK_FIXTURE_MODE="
 set "STOCK_FAULT="
 set "STOCK_PROBE="
@@ -492,7 +495,7 @@ set "VALUE="
 if "%WORD:~0,1%"=="+" set "VALUE=1"
 if "%WORD:~0,1%"=="-" set "VALUE=0"
 set "KNOWN="
-if defined VALUE for %%c in (%STOCK_COMPONENTS% smp) do if /i "%WORD:~1%"=="%%c" set "KNOWN=%%c"
+if defined VALUE for %%c in (%STOCK_COMPONENTS% smp forced-exit) do if /i "%WORD:~1%"=="%%c" set "KNOWN=%%c"
 if not defined KNOWN (echo Unexpected stock firmware build argument: %WORD% & exit /b 1)
 call :stock_switch %KNOWN% %VALUE% || exit /b 1
 goto :stock_word
@@ -514,6 +517,7 @@ goto :stock_word
 if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" (echo HV_STOCK_SMP must be unset, 0 or 1. & exit /b 1)
 if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
 if not defined SW_smp set "SW_smp=0"
+if not defined SW_forced-exit set "SW_forced-exit=0"
 if defined STOCK_FIXTURE if "%SW_smp%"=="1" (echo A fixture guest is not built with per-processor bring-up. & exit /b 1)
 set "FAULT_NAME=clock"
 if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
@@ -558,8 +562,12 @@ if "%SW_smp%"=="1" (
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_STOCK_SMP=1"
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_ap_entry"
 )
+if "%SW_forced-exit%"=="1" (
+  set "STOCK_TAG=%STOCK_TAG%-forced-exit"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FORCED_EXIT=1"
+)
 exit /b 0
-rem %1 = component or smp, %2 = 0 or 1 as the command line asks for it.
+rem %1 = component, smp or forced-exit, %2 = 0 or 1 as the command line asks for it.
 :stock_switch
 call set "ASKED=%%SW_%1%%"
 if defined ASKED if not "%ASKED%"=="%2" (echo Contradictory stock firmware build arguments for %1. & exit /b 1)

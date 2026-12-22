@@ -7,7 +7,7 @@
 The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
 `-NAME-off`, fixture, `-clock-fault` or `-disk-lost`, `-tsc-probe[-negative]`,
-`-smp1`), so the check also holds the name to the contents. For each image:
+`-smp1`, `-forced-exit`), so the check also holds the name to the contents. For each image:
 
 - a string of a component that is off must not be in the image (FAMILIES,
   MARKERS): a switched-off component leaves no string behind;
@@ -25,7 +25,7 @@ as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
 
 It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode, 10h for a clock-fault image, 20h for a disk-lost
-image, 31h or 32h for a TSC probe or its negative, 0 otherwise. Strings do not
+image, 31h or 32h for a TSC probe or its negative, 0 otherwise. The MASK field of a forced-exit image has bit 8 set; DEF does not. Strings do not
 prove the absence of code; that rests on the
 HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
@@ -154,11 +154,11 @@ GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATI
 
 
 class Config:
-    """One build configuration: preset base, component switches, fixture mode, bring-up, fault and probe word."""
+    """One build configuration: preset base, component switches, fixture mode, bring-up, fault and probe word, forced exit."""
 
-    def __init__(self, base, switches, fixture=0, smp=0, fault='', probe=''):
+    def __init__(self, base, switches, fixture=0, smp=0, fault='', probe='', forced=0):
         self.base, self.switches, self.fixture, self.smp, self.fault = base, dict(switches), fixture, smp, fault
-        self.probe = probe
+        self.probe, self.forced = probe, forced
 
     @property
     def debug(self):
@@ -181,13 +181,13 @@ class Config:
             tag += '-' + self.fault
         if self.probe:
             tag += '-' + self.probe
-        return f'L1STOCKUEFI-{tag}{"-smp1" if self.smp else ""}.EFI'
+        return f'L1STOCKUEFI-{tag}{"-smp1" if self.smp else ""}{"-forced-exit" if self.forced else ""}.EFI'
 
     def cfg_line(self):
         """The `HV:CFG` line the image prints (l1_handoff.c: stock_config_line)."""
         default = PRESETS['debug' if self.debug else 'release']
         fix = FAULTS[self.fault][0] if self.fault else PROBES[self.probe][0] if self.probe else self.fixture
-        fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask()), ('DEF', self.mask(default)),
+        fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask() | self.forced << 8), ('DEF', self.mask(default)),
                   ('OPT', 1 if self.debug else 2), ('FIX', fix), ('SMP', self.smp))
         return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in fields)
 
@@ -213,12 +213,13 @@ def config_of_words(words):
             if probe:
                 raise ValueError(f'a second probe word, {word}')
             probe = word
-        elif word[:1] in '+-' and word[1:] in COMPONENTS + ('smp',):
+        elif word[:1] in '+-' and word[1:] in COMPONENTS + ('smp', 'forced-exit'):
             if asked.setdefault(word[1:], word[0] == '+') != (word[0] == '+'):
                 raise ValueError(f'contradictory: {word[1:]}')
         else:
             raise ValueError(f'word: {word}')
     smp = int(asked.pop('smp', False))
+    forced = int(asked.pop('forced-exit', False))
     if smp and fixture:
         raise ValueError('a fixture with smp')
     if fault and (fixture or smp):
@@ -226,7 +227,7 @@ def config_of_words(words):
     if probe and (fixture or fault):
         raise ValueError('the TSC probe with a fixture or a fault')
     switches = {**PRESETS[preset], **{name: int(on) for name, on in asked.items()}}
-    return Config(base_of(preset, switches), switches, fixture, smp, fault, probe)
+    return Config(base_of(preset, switches), switches, fixture, smp, fault, probe, forced)
 
 
 def base_of(preset, switches):
@@ -235,7 +236,7 @@ def base_of(preset, switches):
 
 
 NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(?:-(%s))?(?:-(%s))?'
-                  r'(-smp1)?\.EFI\Z'
+                  r'(-smp1)?(-forced-exit)?\.EFI\Z'
                   % ('|'.join(COMPONENTS), '|'.join(sorted(FIXTURES, key=len, reverse=True)), '|'.join(FAULTS),
                      '|'.join(sorted(PROBES, key=len, reverse=True))), re.I)
 
@@ -245,12 +246,12 @@ def config_of_name(file_name):
     match = NAME.match(file_name)
     if not match:
         raise ValueError(f'not a stock image name: {file_name}')
-    base, deviations, fixture, fault, probe, smp = match.groups()
+    base, deviations, fixture, fault, probe, smp, forced = match.groups()
     switches = dict(PRESETS[base.lower()])
     for name, state in re.findall(r'-(\w+)-(on|off)', deviations.lower()):
         switches[name] = int(state == 'on')
     config = Config(base_of(base.lower(), switches), switches, FIXTURES[fixture.lower()] if fixture else 0,
-                    int(bool(smp)), (fault or '').lower(), (probe or '').lower())
+                    int(bool(smp)), (fault or '').lower(), (probe or '').lower(), int(bool(forced)))
     if config.fixture and config.smp:
         raise ValueError('a fixture with smp')
     if config.fault and (config.fixture or config.smp):
@@ -334,7 +335,9 @@ MATRIX = (*([base] for base in PRESETS),
           ['debug', 'profile-off', 'event-fixture'], ['release', '+event', '+cpu', '+npt', 'event-fixture'],
           ['debug', '+smp'], ['release', '+smp'], ['release', '+boot', '+smp'],
           *([base, probe] for base in PRESETS for probe in PROBES),
-          *(['debug', probe, '+smp'] for probe in PROBES), ['release', '+smp', 'tsc-probe'])
+          *(['debug', probe, '+smp'] for probe in PROBES), ['release', '+smp', 'tsc-probe'],
+          *([base, '+forced-exit'] for base in PRESETS),
+          *(['release', probe, '+forced-exit'] for probe in PROBES), ['release', '+smp', '+forced-exit'])
 # Command suffix, environment HV_STOCK_SMP, expected reason.
 REFUSED = (
     ('', '', 'requires debug, release or bench'),
@@ -365,6 +368,7 @@ REFUSED = (
     ('bench tsc-probe clock-fault', '', 'The TSC probe is not built with a fault word'),
     ('release disk-lost tsc-probe-negative', '', 'The TSC probe is not built with a fault word'),
     ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
+    ('release +forced-exit -forced-exit', '', 'Contradictory stock firmware build arguments for forced-exit'),
 )
 # lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
@@ -373,6 +377,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1 /DEXPECT_MASK=0x80 /DEXPECT_DEF=0'),
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_DBG_NPT=1 /DHV_DBG_BOOT=1 /DEXPECT_MASK=0x21 /DEXPECT_DEF=0'),
     ('hv_config', '/DHV_DBG_CPU=0 /DHV_DBG_BOOT=0 /DEXPECT_MASK=0xdb /DEXPECT_DEF=0xff'),
+    ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x100 /DEXPECT_DEF=0'),
+    ('hv_config', '/DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0xff'),
     ('event_fixture', ''), ('event_fixture', '/DHV_BUILD_DEBUG=0'),
     ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
@@ -393,6 +399,7 @@ HOST_CASES = (
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
     ('/DHV_DBG_NPT=2', 'hv_config.h: HV_BUILD_DEBUG'),
+    ('/DHV_FORCED_EXIT=2', 'hv_config.h: HV_FORCED_EXIT is 0 or 1'),
     ('/DHV_FAULT_CLOCK=2', 'hv_config.h: HV_FAULT_CLOCK is 0 or 1'),
     ('/DHV_FAULT_CLOCK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_CLOCK is not built together'),
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
@@ -677,10 +684,29 @@ class Rules(unittest.TestCase):
                     'L1STOCKUEFI-release-tsc-probe-smp1-negative.EFI'):
             self.assertRaises(ValueError, config_of_name, bad)
 
+    def test_forced_exit_word(self):
+        zero = '0' * 14
+        for words, mask, default in ((['release', '+forced-exit'], 0x100, 0), (['bench', '+forced-exit'], 0x180, 0),
+                                     (['debug', '+forced-exit'], 0x1ff, 0xff)):
+            line = config_of_words(words).cfg_line()
+            self.assertIn(f':MASK={mask:016X}:DEF={default:016X}:', line, words)
+        both = config_of_words(['release', '+forced-exit', 'tsc-probe-negative'])
+        self.assertEqual(both.name(), 'L1STOCKUEFI-release-tsc-probe-negative-forced-exit.EFI')
+        self.assertIn(f':FIX={zero}32:', both.cfg_line())
+        self.assertEqual(config_of_words(['release', '+smp', '+forced-exit']).name(),
+                         'L1STOCKUEFI-release-smp1-forced-exit.EFI')
+        self.assertEqual(config_of_name(both.name()).cfg_line(), both.cfg_line())
+        self.assertEqual(config_of_words(['release', '-forced-exit']).name(), 'L1STOCKUEFI-release.EFI')
+        self.assertRaises(ValueError, config_of_words, ['release', '+forced-exit', '-forced-exit'])
+        self.assertRaises(ValueError, config_of_name, 'L1STOCKUEFI-release-forced-exit-smp1.EFI')
+        script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
+        self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FORCED_EXIT=1"\n', script)
+
     def test_sources_agree_on_the_components(self):
         """hv_config.h bit order, build.cmd's component list and its cl flags name the same components."""
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
         bits = dict(re.findall(r'HvCfg(\w+)\s*=\s*1 << (\d+)', header))
+        self.assertEqual(bits.pop('ForcedExit'), '8')  # not a component: a word of its own
         self.assertEqual([name.lower() for name, bit in sorted(bits.items(), key=lambda item: int(item[1]))],
                          list(COMPONENTS))
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
