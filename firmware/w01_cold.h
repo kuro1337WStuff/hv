@@ -15,10 +15,10 @@ extern void W01LoadGdtr(const UINT8 *gdtr);
  * first VMRUN. No guest code, TF, host clock, or firmware services here.
  * @param arena base of the control arena. Its first page (Vmcb) is the VMCB
  *              that receives the reset state: cold setup knows no other. */
-static void w01_reset_state(UINT8 *arena)
+static void w01_reset_state(StockArena *arena)
 {
-    UINT8 *const vmcb=arena; /* page Vmcb, the VMCB of the first vCPU */
-    __stosb(arena,0,W01Flash*W01Page);
+    UINT8 *const vmcb=w01_page(arena,Vmcb); /* the VMCB of the first vCPU */
+    __stosb(w01_page(arena,0),0,W01Flash*W01Page);
     __stosb(w01_page(arena,Iopm),0xff,5*W01Page);
     w01_memory(arena);
     fixed_vmcb_defaults(vmcb,(UINTN)arena);

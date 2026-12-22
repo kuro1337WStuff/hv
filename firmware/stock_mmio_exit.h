@@ -28,7 +28,7 @@
  * carried to a later exit. `last` describes this call only and is reset at
  * its start.
  */
-static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, UINT8 *arena, StockPeiPorts *b, StockXapic *apic, UINT64 frame[14],
+static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *b, StockXapic *apic, UINT64 frame[14],
                                    UINT32 svm_features, StockMmioLast *last)
 {
     last->stage=0; last->va=0; last->wgpa=0;

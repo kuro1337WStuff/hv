@@ -81,12 +81,12 @@ static struct {
     UINT8 ram_prefix[Q35_LOW_DRAM_ALIGNMENT-1+0x2004000];
 } arena;
 #define control arena.tables
-static UINT8 *const ctl=(UINT8 *)arena.tables; /* base of the control arena */
+static StockArena *const ctl=(StockArena *)arena.tables; /* the control arena */
 _Alignas(4096) static UINT8 vcpu_vmcb[4096];    /* the VMCB of the vCPU: no arena page */
 enum { Poison=0xe7 };                           /* fills arena page Vmcb, which no call here owns */
 static int poison_kept(void)
 {
-    for (unsigned i=0;i<4096;++i) if (ctl[Vmcb*W01Page+i]!=Poison) return 0;
+    for (unsigned i=0;i<4096;++i) if (w01_page(ctl,Vmcb)[i]!=Poison) return 0;
     return 1;
 }
 _Static_assert(sizeof(UINTN)==8,"64-bit host only");
@@ -486,8 +486,8 @@ static int check_shadow_view(UINT8 *vmcb, char **captures)
 static int check_xip(const char *code, const char *vars, char **captures)
 {
     UINT8 *vmcb=vcpu_vmcb, *flash=w01_page(ctl,W01Flash);
-    memset(ctl,0,W01Flash*W01Page);
-    memset(ctl+Vmcb*W01Page,Poison,W01Page);
+    memset(w01_page(ctl,0),0,W01Flash*W01Page);
+    memset(w01_page(ctl,Vmcb),Poison,W01Page);
     memset(vmcb,0,sizeof vcpu_vmcb);
     CHECK(q35_low_ram_bind(&stock_ram,model_pa,Q35_LOW_DRAM_BYTES));
     w01_memory(ctl);
@@ -530,7 +530,7 @@ static int check_xip(const char *code, const char *vars, char **captures)
 int main(int argc, char **argv)
 {
     UINT8 *vmcb=vcpu_vmcb;
-    memset(ctl+Vmcb*W01Page,Poison,W01Page);
+    memset(w01_page(ctl,Vmcb),Poison,W01Page);
     model_pa=((UINTN)arena.ram_prefix+Q35_LOW_DRAM_ALIGNMENT-1)&~(Q35_LOW_DRAM_ALIGNMENT-1);
     UINT8 *peifv_text=(UINT8 *)(UINTN)(model_pa+W01PeiFvGpa);
     memset(peifv_text,0x90,W01PeiFvBytes);

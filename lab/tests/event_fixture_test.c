@@ -200,13 +200,13 @@ enum { Nrips=1u<<3, DecodeAssists=1u<<7, Vector5=0x15 };
 #define TRAP(n) (EF_G_BASE+(UINT64)(EF_P_TRAP+(n))*EF_PAGE)
 
 static _Alignas(4096) UINT64 arena[StandaloneGuestPages][512];
-static UINT8 *const ctl=(UINT8 *)arena; /* base of the control arena */
+static StockArena *const ctl=(StockArena *)arena; /* the control arena */
 static _Alignas(4096) UINT8 vcpu_vmcb[4096];
 static UINT8 *const vmcb=vcpu_vmcb;     /* the VMCB of the vCPU: no arena page */
 enum { Poison=0xe7 };                   /* fills arena page Vmcb, which no call here owns */
 static int poison_kept(void)
 {
-    for (unsigned i=0;i<4096;++i) if (ctl[Vmcb*W01Page+i]!=Poison) return 0;
+    for (unsigned i=0;i<4096;++i) if (w01_page(ctl,Vmcb)[i]!=Poison) return 0;
     return 1;
 }
 static UINT64 *const frame=arena[Code]; /* RunGprGuest bank, as stock_switch_enter passes it */
@@ -228,7 +228,7 @@ static UINT8 *ram(UINT64 gpa, UINT64 bytes)
 }
 static StockNptLookup look(UINT64 gpa)
 {
-    const StockNptPool pool={(UINT64 *)ctl,(UINTN)ctl,W01Flash,W01Flash};
+    const StockNptPool pool={w01_table(ctl,0),(UINTN)ctl,W01Flash,W01Flash};
     return stock_npt_lookup(&pool,(UINTN)w01_page(ctl,Pml4),gpa,48);
 }
 static BOOLEAN writable(UINT64 gpa) { const StockNptLookup l=look(gpa); return l.rights.present && l.rights.write; }
@@ -242,7 +242,7 @@ static int cold(void)
     static const StockPeiPorts fresh=STOCK_PEI_COLD(&stock_ram);
     static const StockXapic fresh_apic=STOCK_XAPIC_COLD; vapic=fresh_apic;
     memset(arena,0,sizeof arena); serial[0]=0;
-    memset(ctl+Vmcb*W01Page,Poison,W01Page);
+    memset(w01_page(ctl,Vmcb),Poison,W01Page);
     memset(vcpu_vmcb,0,sizeof vcpu_vmcb);
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;

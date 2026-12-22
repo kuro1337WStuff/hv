@@ -24,7 +24,7 @@ static UINT64 stock_lazy_shadow_restarts;
 static UINT64 stock_dxe_deferred[256];
 static unsigned stock_dxe_deferred_count;
 
-static BOOLEAN stock_dxe_window_table(UINT8 *arena, UINT64 window, UINT64 **pt_out)
+static BOOLEAN stock_dxe_window_table(StockArena *arena, UINT64 window, UINT64 **pt_out)
 {
     UINT64 ti=stock_dxe_window_get(arena,window,FALSE,pt_out);
     return ti!=0;
@@ -36,7 +36,7 @@ static BOOLEAN stock_dxe_defer_page(UINT64 page)
     stock_dxe_deferred[stock_dxe_deferred_count++]=page;
     return TRUE;
 }
-static BOOLEAN stock_dxe_restore_deferred(UINT8 *vmcb, UINT8 *arena, UINT64 fault_page, BOOLEAN *restored_fault)
+static BOOLEAN stock_dxe_restore_deferred(UINT8 *vmcb, StockArena *arena, UINT64 fault_page, BOOLEAN *restored_fault)
 {
     if (restored_fault) *restored_fault=FALSE;
     if (!stock_dxe_deferred_count) return TRUE;
@@ -56,7 +56,7 @@ static BOOLEAN stock_dxe_restore_deferred(UINT8 *vmcb, UINT8 *arena, UINT64 faul
     stock_npt_flush(vmcb);
     return TRUE;
 }
-static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT8 *arena, UINT64 page, StockLazyLast *last)
+static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, StockArena *arena, UINT64 page, StockLazyLast *last)
 {
     UINT64 window=page&~0x1fffffull;
     UINT64 *pt=NULL, *pd=w01_table(arena,W01PdRam+(window>>30));
@@ -75,7 +75,7 @@ static BOOLEAN stock_dxe_write_page(UINT8 *vmcb, UINT8 *arena, UINT64 page, Stoc
     stock_npt_flush(vmcb);
     return TRUE;
 }
-static BOOLEAN stock_dxe_rebuild_window(UINT8 *vmcb, UINT8 *arena, UINT64 window, UINT64 base)
+static BOOLEAN stock_dxe_rebuild_window(UINT8 *vmcb, StockArena *arena, UINT64 window, UINT64 base)
 {
     (void)base;
     UINT64 window_pa;
@@ -111,7 +111,7 @@ static BOOLEAN stock_dxe_rebuild_window(UINT8 *vmcb, UINT8 *arena, UINT64 window
     stock_npt_flush(vmcb);
     return TRUE;
 }
-static BOOLEAN stock_activate_dxe(UINT8 *vmcb, UINT8 *arena)
+static BOOLEAN stock_activate_dxe(UINT8 *vmcb, StockArena *arena)
 {
     if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 || !stock_restart_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info2), rip=FIELD(UINT64,Rip), page=fault&~0xfffull;
@@ -132,7 +132,7 @@ static BOOLEAN stock_activate_dxe(UINT8 *vmcb, UINT8 *arena)
     if (!stock_dxe_rebuild_window(vmcb,arena,w,im.base)) { HV_LOG_NPT( if (page==0x7edfc000ull) stock_uart("HV:DA:RBF\r\n"); ); return FALSE; }
     return TRUE;
 }
-static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb, UINT8 *arena, StockLazyLast *last)
+static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
 {
     if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 || !stock_restart_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info2), rip=FIELD(UINT64,Rip);
@@ -151,7 +151,7 @@ static BOOLEAN stock_dxe_data_copy_write(UINT8 *vmcb, UINT8 *arena, StockLazyLas
 /** Validate a software write to a writable, non-executable leaf inside a
  * dynamic DXE 2 MiB window. Mirrors stock_ram_write_at's ownership checks
  * for the per-window page tables used by loaded DXE images. */
-static UINT8 *stock_dxe_ram_write_at(UINT8 *vmcb, UINT8 *arena, UINT64 gpa)
+static UINT8 *stock_dxe_ram_write_at(UINT8 *vmcb, StockArena *arena, UINT64 gpa)
 {
     if (!vmcb || !arena || FIELD(UINT64,NpEnable)!=1 ||
         FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(arena,Pml4)) return NULL;
@@ -196,7 +196,7 @@ static void stock_lazy_shadow_note(UINT8 *vmcb)
  * Processor state: stock_lazy_long_profile. Nothing is retired; the
  * instruction restarts.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, UINT8 *arena, StockLazyLast *last)
+static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
 {
     last->stage=0;
     if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 ||
@@ -249,7 +249,7 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, UINT8 *arena, StockLazyLast *la
  * next execute fault re-admits it. This keeps lazy W^X behavior for kernel
  * self-relocation/data writes.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, UINT8 *arena, StockLazyLast *last)
+static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
 {
     if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT64,Info1)&~6ull)!=((1ull<<32)|1) ||

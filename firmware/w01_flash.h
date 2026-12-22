@@ -26,7 +26,7 @@ static const char *w01_read_fd(EFI_FILE_PROTOCOL *root, CHAR16 *name, UINT8 *des
     if (fd->Close(fd)!=EFI_SUCCESS && !e) e="FLASH CLOSE";
     return e;
 }
-static const char *w01_read_media(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, UINT8 *arena)
+static const char *w01_read_media(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, StockArena *arena)
 {
     EFI_GUID image_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID, fs_guid=EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
     EFI_LOADED_IMAGE_PROTOCOL *loaded;

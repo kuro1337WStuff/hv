@@ -50,7 +50,8 @@
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 
-static _Alignas(4096) UINT8 arena[(size_t)W01Flash*W01Page];
+static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
+static StockArena *const arena=(StockArena *)arena_bytes; /* the control arena */
 static _Alignas(4096) UINT8 vmcb[EFI_PAGE_SIZE]; /* VMCB of the run: no arena page */
 static StockBoard board;
 static StockCpu cpu;
@@ -83,7 +84,7 @@ int main(void)
 
     /* vCPU record: every byte, against a record built from the numbers above. */
     { StockVcpu want; memset(&want,0,sizeof want);
-      want.vmcb=arena; want.frame=(UINT64 *)(arena+6*4096);
+      want.vmcb=arena_bytes; want.frame=(UINT64 *)(arena_bytes+6*4096);
       want.inject_vec=0xffffffffu;
       want.apic.svr=0xff; want.apic.lvt=0x10000; want.apic.dfr=0xffffffffu;
       CHECK(!memcmp(&vcpu,&want,sizeof want)); }
@@ -151,7 +152,7 @@ int main(void)
     CHECK(!memcmp(&board_at_entry.ports,&board.ports,sizeof board.ports) && board_at_entry.rtc_next_ns==0 &&
           board_at_entry.start_clock==clock_before+7 && board_at_entry.last_clock==clock_before+7);
     /* the four pointers the entry stub received */
-    CHECK(harness_seen.vmcb_pa==(UINTN)vmcb && harness_seen.frame==(UINT64 *)(arena+6*4096) &&
+    CHECK(harness_seen.vmcb_pa==(UINTN)vmcb && harness_seen.frame==(UINT64 *)(arena_bytes+6*4096) &&
           harness_seen.ext_host_pa==(UINTN)arena+4*4096 && (UINT8 *)harness_seen.banks==w01_page(arena,StockHostX));
     CHECK(harness_poison_kept(arena));
     puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, dropped intercept, retry record, local APIC, event state, intercept vectors, run record, repeat detector, MMIO, port, fw_cfg and lazy-owner records, profile timeline, devices, RTC edge, marker log, clock epoch: the cold values the objects had before the move, on storage that held A5h)");

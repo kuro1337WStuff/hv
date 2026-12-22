@@ -121,7 +121,7 @@ static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
  * refused. Caller owns all state, with no other running CPU, DMA or
  * mapping changes. `vmcb` is the stopped vCPU's VMCB, `arena` the control
  * arena that holds the nested table. */
-static BOOLEAN stock_data_walk(UINT8 *vmcb, UINT8 *arena, UINT64 va, BOOLEAN store, StockDataWalk *w)
+static BOOLEAN stock_data_walk(UINT8 *vmcb, StockArena *arena, UINT64 va, BOOLEAN store, StockDataWalk *w)
 {
     const UINT64 frames=0x000ffffffffff000ull;
     UINT64 table=FIELD(UINT64,Cr3);
@@ -179,7 +179,7 @@ static void stock_data_commit(StockDataWalk *w, BOOLEAN store)
  *               untouched).
  * @return TRUE when all bytes were copied. No exception is injected on
  *         refusal; that is the caller's decision. */
-static inline BOOLEAN stock_guest_copy(UINT8 *vmcb, UINT8 *arena, UINT64 va, UINT8 *buffer, UINTN bytes, BOOLEAN store)
+static inline BOOLEAN stock_guest_copy(UINT8 *vmcb, StockArena *arena, UINT64 va, UINT8 *buffer, UINTN bytes, BOOLEAN store)
 {
     if (!vmcb || !arena || !buffer || !bytes || bytes>STOCK_GUEST_COPY_MAX || va>~0ull-(bytes-1)) return FALSE;
     /* A maximum-length unaligned span touches at most 17 pages. */

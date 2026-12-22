@@ -26,7 +26,7 @@ enum { StockInt1LogLimit=8 };
  * an access made for the guest. No accessed bit is set.
  * @return TRUE with *byte set; FALSE, *byte unchanged, when the mode, the
  *         walk or the DRAM check refuses. */
-static BOOLEAN stock_code_byte(UINT8 *vmcb, UINT8 *arena, UINT64 rip, UINT8 *byte)
+static BOOLEAN stock_code_byte(UINT8 *vmcb, StockArena *arena, UINT64 rip, UINT8 *byte)
 {
     StockDataWalk walk;
     UINT64 pa;
@@ -52,7 +52,7 @@ static BOOLEAN stock_code_byte(UINT8 *vmcb, UINT8 *arena, UINT64 rip, UINT8 *byt
  * (both bytes print as zero for UNREAD). Only REEXEC drops the queued #DB.
  * @return the StockInt1 verdict; StockInt1None when nothing was due, with
  *         nothing read or logged. */
-static int stock_event_int1_exit(StockEvents *e, UINT8 *vmcb, UINT8 *arena)
+static int stock_event_int1_exit(StockEvents *e, UINT8 *vmcb, StockArena *arena)
 {
 #if HV_DBG_EVENT
     static const char *const word[]={"","REEXEC","RETIRED","AMBIGUOUS","NEITHER","UNREAD"};

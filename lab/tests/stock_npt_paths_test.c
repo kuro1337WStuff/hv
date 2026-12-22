@@ -96,14 +96,14 @@ static void stock_uart_hex(UINT64 v) /* upper-case hex, no leading zeros (the te
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 
 static _Alignas(4096) UINT64 arena[StandaloneGuestPages][512];
-static UINT8 *const ctl=(UINT8 *)arena; /* base of the control arena */
+static StockArena *const ctl=(StockArena *)arena; /* the control arena */
 static _Alignas(4096) UINT8 vcpu_vmcb[4096];
 static UINT8 *const vmcb=vcpu_vmcb;     /* the VMCB of the vCPU: no arena page */
 static UINT8 *dram; /* host address of guest-physical 0 */
 enum { Poison=0xe7 };                   /* fills arena page Vmcb, which no call here owns */
 static int poison_kept(void)
 {
-    for (unsigned i=0;i<4096;++i) if (ctl[Vmcb*W01Page+i]!=Poison) return 0;
+    for (unsigned i=0;i<4096;++i) if (w01_page(ctl,Vmcb)[i]!=Poison) return 0;
     return 1;
 }
 
@@ -115,7 +115,7 @@ static UINT8 *ram(UINT64 gpa, UINT64 bytes)
 }
 static StockNptLookup look(UINT64 gpa)
 {
-    const StockNptPool pool={(UINT64 *)ctl,(UINTN)ctl,W01Flash,W01Flash};
+    const StockNptPool pool={w01_table(ctl,0),(UINTN)ctl,W01Flash,W01Flash};
     return stock_npt_lookup(&pool,(UINTN)w01_page(ctl,Pml4),gpa,48);
 }
 static UINT8 tlb(void) { return FIELD(UINT8,TlbControl); }
@@ -173,7 +173,7 @@ static BOOLEAN narrowed(UINT64 block)
 static int cold(void)
 {
     memset(arena,0,sizeof arena); serial[0]=0;
-    memset(ctl+Vmcb*W01Page,Poison,W01Page);
+    memset(w01_page(ctl,Vmcb),Poison,W01Page);
     memset(vcpu_vmcb,0,sizeof vcpu_vmcb);
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;
@@ -451,12 +451,12 @@ static int run(BOOLEAN flush_by_asid)
        * from the frame the leaf names. */
       { UINT64 *wpt=NULL; CHECK(stock_dxe_window_table(ctl,W,&wpt) && wpt);
         const UINT64 good=wpt[7]; UINT8 *own=ram(W+0x7000,4096);
-        CHECK(own); memset(own,0x55,4096); ctl[0x7f0]=0x99;
+        CHECK(own); memset(own,0x55,4096); w01_page(ctl,Vmcb)[0x7f0]=0x99;
         wpt[7]=(UINTN)w01_page(ctl,Vmcb)|7;
         CHECK(!stock_guest_copy(vmcb,ctl,0x407ff8,buffer,16,TRUE));       /* device page, then this one */
-        CHECK(!stock_guest_copy(vmcb,ctl,0x4087f0,buffer,8,TRUE) && ctl[0x7f0]==0x99 && own[0x7f0]==0x55);
+        CHECK(!stock_guest_copy(vmcb,ctl,0x4087f0,buffer,8,TRUE) && w01_page(ctl,Vmcb)[0x7f0]==0x99 && own[0x7f0]==0x55);
         CHECK(stock_guest_copy(vmcb,ctl,0x4087f0,out,8,FALSE) && out[0]==0x55);
-        wpt[7]=good; ctl[0x7f0]=Poison; }
+        wpt[7]=good; w01_page(ctl,Vmcb)[0x7f0]=Poison; }
       /* Guest large leaves: 2 MiB and 1 GiB resolve; PAT set is refused. */
       big[0x123]=0x77; gig[0x456]=0x88;
       CHECK(stock_guest_copy(vmcb,ctl,0x600123,out,1,FALSE) && out[0]==0x77);

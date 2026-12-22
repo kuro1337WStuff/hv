@@ -20,7 +20,7 @@
  * @param vmcb VMCB of the stopped vCPU.
  * @param arena base of the control arena; only the string forms reach it.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static BOOLEAN stock_port_exit(UINT8 *vmcb, UINT8 *arena, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last)
+static BOOLEAN stock_port_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last)
 {
     last->refusal="IOIO PRECONDITION";
     if (!vmcb || !arena || !frame || !board || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||

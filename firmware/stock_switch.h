@@ -22,7 +22,7 @@ extern void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, Stoc
 
 /* Called only on the cold, cleared, independently admitted control arena.
  * Code is an unused private page in the stock layout, not guest firmware. */
-static inline StockXstatePair *stock_cpu_banks(UINT8 *arena)
+static inline StockXstatePair *stock_cpu_banks(StockArena *arena)
 {
     _Static_assert(Code==W01Pdpt+1 && Iopm==Code+1 && StockGuestX==StockHostX+1 &&
                    sizeof(StockXstatePair)==2*W01Page,"private stock BSP layout");
@@ -37,7 +37,7 @@ static inline StockXstatePair *stock_cpu_banks(UINT8 *arena)
  * is the one MSR permission map that VMCB must name, wherever it lies itself.
  * cpu_bytes is the successful result of stock_xstate_cpu_bytes() on this
  * BSP, at cold creation. L1 must not change XCR0 during this BSP's lifetime. */
-static inline int stock_switch_fp_ready(UINT8 *vmcb, UINT8 *arena, unsigned cpu_bytes, UINT64 host_cr0,
+static inline int stock_switch_fp_ready(UINT8 *vmcb, StockArena *arena, unsigned cpu_bytes, UINT64 host_cr0,
                                         UINT64 host_cr4, UINT64 host_efer)
 {
     const UINT64 host_enable=(1u<<9)|(1u<<18); /* OSFXSR + OSXSAVE */
@@ -71,7 +71,7 @@ typedef enum { StockEntryRefused, StockEntryExited, StockEntryFerrFreeze } Stock
  * they are pages Vmcb, Code, W01ExtHost and StockHostX of the control
  * arena (bound by stock_vcpu_cold_first and stock_cpu_bind_first,
  * stock_vcpu.h). */
-static inline StockEntryResult stock_switch_enter(UINT8 *vmcb, UINT8 *arena, UINT64 *frame, UINT8 *ext_host,
+static inline StockEntryResult stock_switch_enter(UINT8 *vmcb, StockArena *arena, UINT64 *frame, UINT8 *ext_host,
                                                   StockXstatePair *banks, unsigned cpu_bytes, UINT64 cold_xcr0)
 {
     if (!stock_switch_fp_ready(vmcb,arena,cpu_bytes,__readcr0(),__readcr4(),__readmsr(MSR_EFER)) ||

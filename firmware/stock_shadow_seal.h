@@ -52,7 +52,7 @@ static BOOLEAN stock_shadow_content(const StockShadowView *v)
  * never authority for an unverified image. On success preserve RIP and request
  * a full flush at next VMRUN; do not resume here. A later store must remain a
  * write fault, even on the mixed last page. On refusal change no state. */
-static BOOLEAN stock_seal_shadow(UINT8 *vmcb, UINT8 *arena)
+static BOOLEAN stock_seal_shadow(UINT8 *vmcb, StockArena *arena)
 {
     StockShadowView v;
     if (!stock_shadow_view(vmcb,arena,&v) || FIELD(UINT64,Rip)!=v.base+0x5457 ||
@@ -81,7 +81,7 @@ static BOOLEAN stock_seal_shadow(UINT8 *vmcb, UINT8 *arena)
 /** Classify, but never service, a final nested write-protection fault on a
  * sealed shadow frame (AMD APM vol. 2 §15.25). Caller has the stopped BSP.
  * No permission change, RIP advance, emulated store or TLB flush. */
-static BOOLEAN stock_shadow_write_stop(UINT8 *vmcb, UINT8 *arena)
+static BOOLEAN stock_shadow_write_stop(UINT8 *vmcb, StockArena *arena)
 {
     if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|3) || !stock_npt_owned(vmcb,arena,FALSE)) return FALSE;

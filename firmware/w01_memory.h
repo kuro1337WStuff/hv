@@ -46,20 +46,34 @@ enum { W01Page=4096, W01RamGpa=0x800000, W01RamPages=0x20,
        StandaloneGuestPages=W01Flash+(W01VarsBytes+W01CodeBytes)/W01Page };
 _Static_assert(W01CodeBytes+W01VarsBytes==0x400000 && EFI_PAGE_SIZE==W01Page,
                "split flash geometry");
-static UINT8 *w01_page(UINT8 *base, UINTN n) { return base+n*W01Page; }
+/** The control arena: the StandaloneGuestPages 4 KiB pages of the L1
+ * reservation that hold the tables, maps and images numbered by fixed_vmcb.h
+ * and the enumeration above. A pointer to it is its page-aligned base and
+ * comes from the reservation's allocation. The type is never defined, so the
+ * arena cannot be indexed, and passing it where a UINT8 * is expected (a
+ * VMCB), or a UINT8 * where it is expected, is refused by cl /W4 /WX (C4133).
+ * Its pages are reached through w01_page() and w01_table(). That the first
+ * vCPU's VMCB is the first page (Vmcb) is a fact of the cold path, which puts
+ * it there (w01_reset_state, stock_vcpu_cold_first); no other function handed
+ * an arena may use it to reach a VMCB. */
+typedef struct StockArena StockArena;
+static UINT8 *w01_page(StockArena *base, UINTN n) { return (UINT8 *)base+n*W01Page; }
 
-static UINT8 *w01_scratch(UINT8 *base)
+static UINT64 *w01_table(StockArena *base, UINTN n) { return (UINT64 *)w01_page(base,n); }
+
+/** The guest RAM of the W01 diagnostic, whose first pages hold the guest's
+ * own page tables: guest memory, not the arena, so it is handed out as table
+ * entries (512 per page). */
+static UINT64 *w01_scratch(StockArena *base)
 {
 #ifdef HV_STOCK_DRAM
     (void)base;
-    return (UINT8 *)(UINTN)(stock_ram.backing_pa + W01RamGpa);
+    return (UINT64 *)(UINTN)(stock_ram.backing_pa + W01RamGpa);
 #else
-    return w01_page(base,W01Ram);
+    return w01_table(base,W01Ram);
 #endif
 }
-
-static UINT64 *w01_table(UINT8 *base, UINTN n) { return (UINT64 *)w01_page(base,n); }
-static void w01_link(UINT8 *base, UINTN parent, UINTN i, UINTN child)
+static void w01_link(StockArena *base, UINTN parent, UINTN i, UINTN child)
 {
     w01_table(base,parent)[i]=(UINTN)w01_page(base,child)|7;
 }
@@ -134,7 +148,7 @@ static BOOLEAN stock_npt_read_mtrr(StockMtrr *m)
  *         be read or the view is inconsistent. Side effect: forgets the
  *         window tables of an earlier cold map, whose pages the caller
  *         has zeroed. */
-static BOOLEAN stock_npt_bind(UINT8 *base)
+static BOOLEAN stock_npt_bind(StockArena *base)
 {
     int r[4];
     const UINT64 ram=stock_ram.backing_pa, flash=(UINTN)w01_page(base,W01Flash);
@@ -187,7 +201,7 @@ static void stock_npt_flush(UINT8 *vmcb)
  * blocks keep their historical fixed pages). Returns the control-arena page
  * index, 0 on refusal: not a DRAM block above the first, pool or registry
  * full. Does not link the table into the directory. */
-static UINT64 stock_dxe_window_get(UINT8 *arena, UINT64 window, BOOLEAN create, UINT64 **pt_out)
+static UINT64 stock_dxe_window_get(StockArena *arena, UINT64 window, BOOLEAN create, UINT64 **pt_out)
 {
     if (!arena || !stock_dxe_window_ok(window)) return 0;
     UINT64 ti=stock_dxe_window_find(window);
@@ -227,7 +241,7 @@ static UINT64 stock_dxe_window_get(UINT8 *arena, UINT64 window, BOOLEAN create, 
  * (stock_npt_owned) refuses before any entry. One serial line reports the
  * plan: `HV:NPT:PLAN` (HV_DBG_BOOT), or `HV:NPT:REFUSED` in every build.
  * No guest runs; the caller requests the first-entry flush. */
-static void w01_memory(UINT8 *base)
+static void w01_memory(StockArena *base)
 {
     /* This root covers only L2-private RAM and flash. No L1 control frames,
      * low ROM aliases, or peripheral passthrough. All data leaves are NX. */
@@ -295,9 +309,9 @@ static void w01_memory(UINT8 *base)
 #else
     w01_link(base,W01Pdpt,0,W01PdRam);
     w01_link(base,W01PdRam,W01RamGpa>>21,W01PtRam);
-    UINT8 *scratch=w01_scratch(base);
+    UINT64 *scratch=w01_scratch(base);
     for (UINTN i=0;i<W01RamPages;++i)
-        w01_table(base,W01PtRam)[i]=(UINTN)w01_page(scratch,i)|7|W01_NX;
+        w01_table(base,W01PtRam)[i]=(UINTN)(scratch+i*512)|7|W01_NX;
 #endif
     w01_link(base,W01Pdpt,3,W01PdFlash);
     for (UINTN j=0;j<2;++j) {
@@ -330,7 +344,7 @@ typedef struct {
  *  guest's translations on the next VMRUN (stock_npt_flush; AMD APM Vol. 2
  *  §§15.16, 15.25 and Appendix B).
  */
-static BOOLEAN w01_seal_exec_page(UINT8 *vmcb, UINT8 *arena, const W01ExecPagePin *pin)
+static BOOLEAN w01_seal_exec_page(UINT8 *vmcb, StockArena *arena, const W01ExecPagePin *pin)
 {
     if (!vmcb || !arena || !pin || (pin->gpa & (W01Page-1)) ||
         pin->gpa < W01PeiFvGpa || pin->gpa >= W01PeiFvGpa+W01PeiFvBytes)
@@ -410,7 +424,7 @@ static BOOLEAN stock_valid_shadow_base(UINT64 base)
  * execute-only (|5) frame remains refused. Return its identity-mapped L1
  * address or NULL; never dereference a table-supplied PA. `vmcb` is the
  * VMCB of the stopped vCPU, `arena` the control arena of the active root. */
-static UINT8 *stock_ram_write_at(UINT8 *vmcb, UINT8 *arena, UINT64 gpa)
+static UINT8 *stock_ram_write_at(UINT8 *vmcb, StockArena *arena, UINT64 gpa)
 {
     UINT64 pa;
     if (!vmcb || !arena || !q35_low_ram_span(&stock_ram,gpa,1,&pa) || FIELD(UINT64,NpEnable)!=1 ||
@@ -454,14 +468,14 @@ static UINT8 *stock_ram_write_at(UINT8 *vmcb, UINT8 *arena, UINT64 gpa)
 
 /** Write one FIFO byte at an already write-translated L2 GPA. No device or
  * memory effect on refusal; the caller owns instruction retirement. */
-static BOOLEAN stock_fw_cfg_input_gpa(UINT8 *vmcb, UINT8 *arena, StockPeiPorts *board, UINT64 gpa)
+static BOOLEAN stock_fw_cfg_input_gpa(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board, UINT64 gpa)
 {
     if (!board || board->ram!=&stock_ram) return FALSE;
     UINT8 *destination=stock_ram_write_at(vmcb,arena,gpa);
     return destination && stock_fw_cfg_input(board,stock_store_byte,destination);
 }
 #endif
-static volatile UINT64 *w01_code_leaf(UINT8 *base, UINT32 pc)
+static volatile UINT64 *w01_code_leaf(StockArena *base, UINT32 pc)
 {
     UINT32 index=(pc-W01_FLASH_GPA)/W01Page;
     return &w01_table(base,W01PtFlash+index/512)[index%512];
@@ -469,7 +483,7 @@ static volatile UINT64 *w01_code_leaf(UINT8 *base, UINT32 pc)
 /* Independent of EXITINFO2. Admit only the pin's non-CoCo four-level
  * identity mapping with 2 MiB leaves, not an arbitrary page-table walker.
  * Do not dereference a guest-provided frame as a host address. */
-static BOOLEAN w01_identity(UINT8 *vmcb, UINT8 *arena, UINT64 va)
+static BOOLEAN w01_identity(UINT8 *vmcb, StockArena *arena, UINT64 va)
 {
     if (va>0xffffffffull) return FALSE;
     if (!(FIELD(UINT64,Cr0)&(1ull<<31))) return TRUE;
@@ -477,15 +491,15 @@ static BOOLEAN w01_identity(UINT8 *vmcb, UINT8 *arena, UINT64 va)
         (FIELD(UINT64,Cr4)&((1u<<12)|(1u<<5)))!=(1u<<5) || FIELD(UINT64,Cr3)!=W01RamGpa)
         return FALSE;
     UINTN gig=(UINTN)(va>>30);
-    UINT8 *scratch=w01_scratch(arena);
-    UINT64 root=w01_table(scratch,0)[0];
-    UINT64 pdpt=w01_table(scratch,1)[gig];
-    UINT64 pd=w01_table(scratch,2+gig)[(va>>21)&511];
+    const UINT64 *scratch=w01_scratch(arena);
+    UINT64 root=scratch[0];
+    UINT64 pdpt=scratch[512+gig];
+    UINT64 pd=scratch[(2+gig)*512+((va>>21)&511)];
     return (root&~0x60ull)==((W01RamGpa+0x1000u)|3u) &&
            (pdpt&~0x60ull)==((W01RamGpa+(2+gig)*W01Page)|3u) &&
            (pd&~0x60ull)==((va&0xffe00000ull)|0x83u);
 }
-static BOOLEAN w01_pc(UINT8 *vmcb, UINT8 *arena, UINT32 *pc)
+static BOOLEAN w01_pc(UINT8 *vmcb, StockArena *arena, UINT32 *pc)
 {
     UINT64 ip=FIELD(UINT64,Rip), cs=FIELD(UINT64,Cs+8);
     if (ip>0xffffffffull || cs>0xffffffffull || !w01_identity(vmcb,arena,cs+ip) ||
@@ -493,7 +507,7 @@ static BOOLEAN w01_pc(UINT8 *vmcb, UINT8 *arena, UINT32 *pc)
     *pc=(UINT32)(cs+ip);
     return TRUE;
 }
-static BOOLEAN w01_fetch(UINT8 *vmcb, UINT8 *arena, UINT32 expected)
+static BOOLEAN w01_fetch(UINT8 *vmcb, StockArena *arena, UINT32 expected)
 {
     UINT32 actual;
     UINT64 raw=FIELD(UINT64,Info2);

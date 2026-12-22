@@ -164,9 +164,9 @@ static UINT8 *harness_ram(UINT64 gpa, UINT64 bytes)
 /** Byte that fills arena page Vmcb of a harness arena: the vCPU under test
  * has its VMCB elsewhere, so nothing may use or change that page. */
 enum { HarnessPoison=0xe7 };
-static int harness_poison_kept(const UINT8 *arena)
+static int harness_poison_kept(StockArena *arena)
 {
-    for (unsigned i=0;i<W01Page;++i) if (arena[Vmcb*W01Page+i]!=HarnessPoison) return 0;
+    for (unsigned i=0;i<W01Page;++i) if (w01_page(arena,Vmcb)[i]!=HarnessPoison) return 0;
     return 1;
 }
 
@@ -176,11 +176,11 @@ static int harness_poison_kept(const UINT8 *arena)
  * and gets the intercept policy, the addresses of those maps and of the
  * table, and a 64-bit CPL 0 guest at RIP 0xfffff80000001000 with interrupts
  * enabled and CR3 = 0. Returns 0 on success. */
-static int harness_arena_cold(UINT8 *vmcb, UINT8 *arena)
+static int harness_arena_cold(UINT8 *vmcb, StockArena *arena)
 {
     if (!harness_dram()) return 1;
-    __stosb(arena,0,(size_t)W01Flash*W01Page);
-    __stosb(arena+Vmcb*W01Page,HarnessPoison,W01Page);
+    __stosb(w01_page(arena,0),0,(size_t)W01Flash*W01Page);
+    __stosb(w01_page(arena,Vmcb),HarnessPoison,W01Page);
     __stosb(vmcb,0,W01Page);
     if (!q35_low_ram_bind(&stock_ram,(UINTN)harness_dram(),Q35_LOW_DRAM_BYTES)) return 2;
     w01_memory(arena);
@@ -190,8 +190,8 @@ static int harness_arena_cold(UINT8 *vmcb, UINT8 *arena)
     FIELD(UINT32,Cs+4)=0xffffffffu; FIELD(UINT16,Cs+2)=0x29b;
     FIELD(UINT64,GuestEfer)=SVME|0xd01; FIELD(UINT64,Cr0)=0x80000033u; FIELD(UINT64,Cr4)=0x6f8;
     FIELD(UINT64,Dr7)=0x400; FIELD(UINT64,Flags)=0x202; FIELD(UINT64,Rip)=0xfffff80000001000ull;
-    FIELD(UINT64,IopmPa)=(UINTN)arena+Iopm*EFI_PAGE_SIZE;
-    FIELD(UINT64,MsrpmPa)=(UINTN)arena+Msrpm*EFI_PAGE_SIZE;
+    FIELD(UINT64,IopmPa)=(UINTN)w01_page(arena,Iopm);
+    FIELD(UINT64,MsrpmPa)=(UINTN)w01_page(arena,Msrpm);
     FIELD(UINT64,NpEnable)=1; FIELD(UINT32,Asid)=1;
     FIELD(UINT64,NestedCr3)=(UINTN)w01_page(arena,Pml4);
     FIELD(UINT32,IntControl)=1u<<24;

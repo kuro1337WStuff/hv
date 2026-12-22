@@ -138,7 +138,7 @@ typedef struct {
  * @param arena base of the control arena (the L1 reservation).
  * Computes addresses and writes the record only: no page of the arena is
  * read or written, so the call may precede the cold reset of the arena. */
-static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
+static inline void stock_vcpu_cold_first(StockVcpu *v, StockArena *arena)
 {
     volatile UINT8 *bytes=(volatile UINT8 *)v; /* freestanding image: no memset call */
     for (unsigned i=0;i<sizeof(*v);++i) bytes[i]=0;
@@ -161,12 +161,8 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, UINT8 *arena)
  * Invariants: `arena`, `features` and `vector5` do not change after the cold
  * call. */
 typedef struct {
-    /** Base of the control arena (the L1 reservation): the nested tables, the
-     * permission maps and the other pages numbered in fixed_vmcb.h and
-     * w01_memory.h. It is not the VMCB of a vCPU: that is StockVcpu.vmcb, and
-     * only the first vCPU's lies in this arena (page Vmcb). Whatever reaches
-     * an arena page is handed this pointer, never a VMCB. */
-    UINT8 *arena;
+    /** The board's control arena (StockArena, w01_memory.h). */
+    StockArena *arena;
     /** The devices: PCI configuration, fw_cfg cursor, ramfb latch, PIC,
      * I/O APIC, HPET, UART, PM1, AHCI (stock_pei_ports.h). The local APIC
      * is not a board device: it is StockVcpu.apic. */
@@ -248,7 +244,7 @@ typedef struct {
  *                     processor.
  * @param xcr0         XCR0 of this processor at the same moment.
  * Computes addresses only: no page is read or written. */
-static inline void stock_cpu_bind_first(StockCpu *cpu, UINT8 *arena, unsigned xstate_bytes, UINT64 xcr0)
+static inline void stock_cpu_bind_first(StockCpu *cpu, StockArena *arena, unsigned xstate_bytes, UINT64 xcr0)
 {
     cpu->hsave=w01_page(arena,HostSave);
     cpu->host_gdt=w01_page(arena,W01HostGdt);

@@ -8,7 +8,7 @@
 #include "stock_data_walk.h"
 #include "stock_gpr.h"
 
-static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, UINT8 *arena, UINT64 frame[14], UINT32 svm_features)
+static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, StockArena *arena, UINT64 frame[14], UINT32 svm_features)
 {
     if (!vmcb || !arena || !frame || !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT32,0x88)&(1u<<31)) || !stock_plain_long_mode(vmcb)) return FALSE;

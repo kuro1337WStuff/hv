@@ -22,7 +22,7 @@
  * other CODE stays RO+NX; copied PEI execution has its own policy.
  * `vmcb` is the VMCB of the vCPU that enters first, `arena` the control
  * arena with the tables and the staged flash. */
-static BOOLEAN stock_flash_xip_cold(UINT8 *vmcb, UINT8 *arena)
+static BOOLEAN stock_flash_xip_cold(UINT8 *vmcb, StockArena *arena)
 {
     static const UINT8 code[32]={
         0x0d,0x87,0x02,0xe7,0x44,0xae,0x75,0x2b,0xa7,0x24,0x54,0xa4,0x26,0x13,0xdf,0x0b,

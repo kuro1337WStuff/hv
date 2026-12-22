@@ -6,7 +6,7 @@
 #include "stock_shadow_capture.h"
 #include "hv_sha256.h"
 #include "stock_dxe_consts.h"
-static BOOLEAN stock_pei_admit_view(UINT8 *vmcb, UINT8 *arena, UINT64 *base, UINT64 *end)
+static BOOLEAN stock_pei_admit_view(UINT8 *vmcb, StockArena *arena, UINT64 *base, UINT64 *end)
 {
  if (!vmcb || !arena || !stock_plain_long_mode(vmcb) || FIELD(UINT64,ExitCode)!=0x400 ||
      (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11)) return FALSE;
@@ -58,7 +58,7 @@ static BOOLEAN stock_dxe_core_admit(UINT8 *vmcb, UINT64 base, UINT64 end, UINT64
  }
  return TRUE;
 }
-static BOOLEAN stock_activate_pei(UINT8 *vmcb, UINT8 *arena)
+static BOOLEAN stock_activate_pei(UINT8 *vmcb, StockArena *arena)
 {
  UINT64 base, end;
  if (!stock_pei_admit_view(vmcb,arena,&base,&end)) return FALSE;

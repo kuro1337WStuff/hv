@@ -64,7 +64,7 @@
 static void stock_smp_reserve(EFI_BOOT_SERVICES *bs, EFI_SYSTEM_TABLE *st) { (void)bs; (void)st; }
 static void stock_smp_map_check(const UINT8 *map, UINTN bytes, UINTN stride, UINT32 version)
 { (void)map; (void)bytes; (void)stride; (void)version; }
-static const char *stock_smp_start(UINT8 *guest_vmcb, UINT8 *arena) { (void)guest_vmcb; (void)arena; return NULL; }
+static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena) { (void)guest_vmcb; (void)arena; return NULL; }
 #else
 #include "stock_smp_admit.h"
 #include "stock_smp_madt.h"
@@ -447,7 +447,7 @@ static void stock_smp_prepare_ap(UINTN slot)
  *    with the slot-0 host-save page and VMRUN of the slot-0 VMCB. The
  *    base image makes both kinds of access with its own pages: its
  *    VM_HSAVE_PA write before this hook, its VMRUN after it. */
-static const char *stock_smp_start(UINT8 *guest_vmcb, UINT8 *arena)
+static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
     stock_smp.cr0 = __readcr0(); stock_smp.cr3 = __readcr3(); stock_smp.cr4 = __readcr4();

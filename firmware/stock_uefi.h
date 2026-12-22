@@ -98,7 +98,7 @@ static const char *stock_disk_report(void)
  * the current guest RIP separately before consulting the pinned page set. */
 static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board, UINT64 *frame)
 {
-    UINT8 *const arena=board->arena;
+    StockArena *const arena=board->arena;
     { BOOLEAN done; const char *stop=stock_npf_gate(vmcb,arena,&v->npf_retry,&done); if (done) return stop; } /* stock_npt_ownership.h */
     if (stock_mmio_mov_exit(vmcb,arena,&board->ports,&v->apic,frame,board->features,&v->mmio)) {
 #ifdef HV_OUTER_NVME
@@ -217,7 +217,7 @@ typedef struct {
  * Reads guest registers and, for SHUTDOWN only, guest IDT/code/stack bytes
  * through the bounded data walk over the nested table of the control arena
  * `arena`. No guest state changes. */
-static void stock_exit_mark(const char *marker, UINT8 *vmcb, UINT8 *arena, UINT64 *frame)
+static void stock_exit_mark(const char *marker, UINT8 *vmcb, StockArena *arena, UINT64 *frame)
 {
     UINT64 reason=FIELD(UINT64,ExitCode);
     const StockExitRow *row=stock_exit_find(reason);
@@ -797,7 +797,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
  * @return NULL when the board may run. "DISK TIMEOUT" when a disk read made
  *         before the board existed was lost (stock_disk_report): enter no
  *         guest; the clock is not started then. */
-static const char *stock_board_cold(StockBoard *board, UINT8 *arena, UINT32 features, UINT32 vector5)
+static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32 features, UINT32 vector5)
 {
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     __stosb((UINT8 *)board,0,sizeof(*board));
@@ -849,7 +849,7 @@ static StockVcpu stock_vcpu0;
  * software-owned registers, GDTR, HSAVE and EFER before reporting a stop. */
 static const char *run_standalone_l2(void *reservation)
 {
-    UINT8 *arena=reservation; /* base of the control arena */
+    StockArena *arena=reservation; /* base of the control arena */
     UINT64 efer;
     const char *reason=w01_host_ready(&efer);
     if (reason) return reason;

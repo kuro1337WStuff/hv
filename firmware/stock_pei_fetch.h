@@ -6,7 +6,7 @@
 #include "stock_data_walk.h"
 #include "stock_npt_ownership.h"
 
-static BOOLEAN stock_peifv_sealed(UINT8 *arena, UINT64 gpa)
+static BOOLEAN stock_peifv_sealed(StockArena *arena, UINT64 gpa)
 {
     if (gpa<W01PeiFvGpa || gpa>=W01PeiFvGpa+W01PeiFvBytes) return FALSE;
     unsigned slot=(unsigned)((gpa>>12)&511);
@@ -15,7 +15,7 @@ static BOOLEAN stock_peifv_sealed(UINT8 *arena, UINT64 gpa)
 
 /* Validate execute permission at every level of the guest translation. Do
  * not update A/D bits: any permitted access is retried by the real CPU. */
-static BOOLEAN stock_fetch_translation(UINT8 *vmcb, UINT8 *arena, UINT64 va, UINT64 *gpa)
+static BOOLEAN stock_fetch_translation(UINT8 *vmcb, StockArena *arena, UINT64 va, UINT64 *gpa)
 {
     StockDataWalk walk;
     if (!stock_data_walk(vmcb,arena,va,FALSE,&walk)) return FALSE;
@@ -30,7 +30,7 @@ static BOOLEAN stock_fetch_translation(UINT8 *vmcb, UINT8 *arena, UINT64 va, UIN
  * translate the next *linear* page independently; do not assume adjacent
  * GPAs. A data fault, ambiguous GPA, unsealed head, or wrong digest cannot
  * authorize a page. Never move RIP or resume here. */
-static const char *stock_peifv_fault(UINT8 *vmcb, UINT8 *arena, const W01ExecPagePin *pins, UINTN count)
+static const char *stock_peifv_fault(UINT8 *vmcb, StockArena *arena, const W01ExecPagePin *pins, UINTN count)
 {
     UINT64 fault=FIELD(UINT64,Info2), page=fault&~0xfffull;
     if (FIELD(UINT64,ExitCode)!=0x400 || FIELD(UINT32,0x88)&(1u<<31) ||

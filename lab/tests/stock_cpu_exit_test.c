@@ -30,12 +30,12 @@ static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exceptio
 typedef struct { UINT8 vmcb[EFI_PAGE_SIZE]; UINT8 control[Pages*EFI_PAGE_SIZE]; UINT64 frame[14]; } Bsp;
 static _Alignas(4096) Bsp one;
 static UINT8 *const vmcb=one.vmcb;       /* the VMCB of the vCPU under test */
-static UINT8 *const arena=one.control;   /* the control arena: it holds the maps */
+static StockArena *const arena=(StockArena *)one.control; /* the control arena: it holds the maps */
 static UINT64 *const regs=one.frame;
 enum { Poison=0xe7 };                    /* fills arena page Vmcb, which no call here owns */
 static int poison_kept(void)
 {
-    for (unsigned i=0;i<EFI_PAGE_SIZE;++i) if (arena[Vmcb*EFI_PAGE_SIZE+i]!=Poison) return 0;
+    for (unsigned i=0;i<EFI_PAGE_SIZE;++i) if (w01_page(arena,Vmcb)[i]!=Poison) return 0;
     return 1;
 }
 static UINT32 tpr;
@@ -46,8 +46,8 @@ enum { Nrips=1u<<3 };
 static int cold(void)
 {
     memset(one.vmcb,0,sizeof(one.vmcb)); memset(one.frame,0,sizeof(one.frame));
-    memset(arena,0,sizeof(one.control));
-    memset(arena+Vmcb*EFI_PAGE_SIZE,Poison,EFI_PAGE_SIZE);
+    memset(one.control,0,sizeof(one.control));
+    memset(w01_page(arena,Vmcb),Poison,EFI_PAGE_SIZE);
     FIELD(UINT32,Cs+4)=0xffffffffu;
     FIELD(UINT64,GuestEfer)=SVME;
     FIELD(UINT64,Cr0)=0x60000010u;
@@ -98,7 +98,7 @@ int main(void)
     CHECK(cold() && stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
     CHECK(FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2 &&
           FIELD(UINT32,Intercepts)==STOCK_POLICY_VECTOR3 && FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==0x15);
-    for (unsigned i=0;i<(StockIopmBytes+StockMsrpmBytes);++i) CHECK(arena[Iopm*EFI_PAGE_SIZE+i]==0xff);
+    for (unsigned i=0;i<(StockIopmBytes+StockMsrpmBytes);++i) CHECK(w01_page(arena,Iopm)[i]==0xff);
     CHECK(poison_kept());
     CHECK(Msrpm==Iopm+3 && Pages==Msrpm+2); /* the builders fill exactly the five map pages */
     /* Any single flipped intercept bit, in any of the six vectors, is seen. */

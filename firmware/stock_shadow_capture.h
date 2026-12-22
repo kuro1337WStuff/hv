@@ -16,7 +16,7 @@ typedef struct { const UINT8 *image, *hobs; UINT64 base, hob, hob_bytes; } Stock
 /* All accesses below follow stock_npt_owned. AMD APM vol. 2 Appendix B:
  * saved IDTR base at 488h. edk2's IDTR[-8] and Ps are linear pointers, not
  * necessarily numeric GPAs. Read one aligned qword without setting guest A/D. */
-static BOOLEAN stock_pei_qword(UINT8 *vmcb, UINT8 *arena, UINT64 va, UINT64 *out)
+static BOOLEAN stock_pei_qword(UINT8 *vmcb, StockArena *arena, UINT64 va, UINT64 *out)
 {
     StockDataWalk walk; UINT64 pa;
     if ((va&7) || !stock_data_walk(vmcb,arena,va,FALSE,&walk) ||
@@ -27,7 +27,7 @@ static BOOLEAN stock_pei_qword(UINT8 *vmcb, UINT8 *arena, UINT64 va, UINT64 *out
 
 /* PHIT addresses and loaded code in this pre-virtual-map UEFI profile are
  * physical. Validate every linear page actually consumed under that contract. */
-static BOOLEAN stock_pei_identity_span(UINT8 *vmcb, UINT8 *arena, UINT64 start, UINT64 end)
+static BOOLEAN stock_pei_identity_span(UINT8 *vmcb, StockArena *arena, UINT64 start, UINT64 end)
 {
     for (UINT64 va=start;va<end;va=(va&~0xfffull)+W01Page) {
         StockDataWalk walk;
@@ -76,7 +76,7 @@ static UINT64 stock_shadow_claim(const UINT8 *list, UINT64 bytes, UINT64 fault)
  * no DMA or peer. Does not authenticate the image bytes, clear NX, set A/D,
  * or resume the guest. Refusal leaves output and CPU/memory state unchanged.
  * `vmcb` is the stopped vCPU's VMCB, `arena` the control arena. */
-static BOOLEAN stock_shadow_view(UINT8 *vmcb, UINT8 *arena, StockShadowView *out)
+static BOOLEAN stock_shadow_view(UINT8 *vmcb, StockArena *arena, StockShadowView *out)
 {
     if (!vmcb || !arena || !out || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) || !stock_plain_long_mode(vmcb)) return FALSE;

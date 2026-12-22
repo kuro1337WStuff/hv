@@ -297,7 +297,7 @@ extern const EventFixtureGate EfStiGates[], EfStiGatesEnd[];
  * like all cold DRAM. Logs one `HV:EVT:FIXTURE` line with HV_DBG_EVENT.
  * @return NULL, or the stop reason "EVENT FIXTURE LAYOUT" with the VMCB
  *         unchanged when the DRAM span or the blob is refused. */
-static const char *event_fixture_cold(UINT8 *vmcb, UINT8 *arena, const UINT8 *blob, UINTN blob_bytes,
+static const char *event_fixture_cold(UINT8 *vmcb, StockArena *arena, const UINT8 *blob, UINTN blob_bytes,
                                       const EventFixtureGate *gates, UINTN gate_count, unsigned mode)
 {
     UINT64 pa;

@@ -94,7 +94,8 @@ static void complete(UINT32 status)
 }
 static int is(const char *a, const char *b) { return a && !strcmp(a,b); }
 static StockBoard board;
-__declspec(align(4096)) static UINT8 arena[4096]; /* the board records its address; no guest is entered */
+__declspec(align(4096)) static UINT8 arena_bytes[4096];
+static StockArena *const arena=(StockArena *)arena_bytes; /* the board records its address; no guest is entered */
 
 int main(void)
 {

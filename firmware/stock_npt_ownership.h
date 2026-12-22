@@ -28,7 +28,7 @@ static BOOLEAN stock_link_owned(UINT64 entry, UINT64 target)
  * 2 MiB boundaries; flash is disjoint and there are no extra GPA aliases.
  * `vmcb` is the VMCB that must name the root; `arena` is the control arena,
  * whose pages are the only tables read. */
-static BOOLEAN stock_npt_owned(UINT8 *vmcb, UINT8 *arena, BOOLEAN cold)
+static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
 {
     const UINT64 ram=stock_ram.backing_pa, ctl=(UINTN)arena, limit=1ull<<47;
     const UINT64 ctlbytes=(UINT64)StandaloneGuestPages*W01Page;
@@ -166,7 +166,7 @@ static UINT64 stock_npf_resumes;
 #define STOCK_NPF_LINE_DUE(resume) (!(resume))
 #define STOCK_NPF_LINE_PREFIX(resume) "HV:NPF:CLASS="
 #endif
-static const char *stock_npf_gate(UINT8 *vmcb, UINT8 *arena, StockNpfRetry *retry, BOOLEAN *done)
+static const char *stock_npf_gate(UINT8 *vmcb, StockArena *arena, StockNpfRetry *retry, BOOLEAN *done)
 {
     static const char *const stop[StockNpfClassCount]={
         "NPF GUEST DENIED","NPF GUEST MISCONFIGURATION","NPF CACHE MISS","NPF HOST DENIED",
@@ -179,7 +179,7 @@ static const char *stock_npf_gate(UINT8 *vmcb, UINT8 *arena, StockNpfRetry *retr
     in.exitcode=FIELD(UINT64,ExitCode); in.info1=FIELD(UINT64,Info1);
     in.info2=FIELD(UINT64,Info2); in.rip=FIELD(UINT64,Rip);
     const UINT64 page=in.info2&~0xfffull;
-    const StockNptPool tables={(UINT64 *)arena,(UINTN)arena,W01Flash,W01Flash};
+    const StockNptPool tables={w01_table(arena,0),(UINTN)arena,W01Flash,W01Flash};
     StockNptLookup leaf={{0,0,0,0,0,0},0,0};
     if (FIELD(UINT64,NpEnable)==1 && FIELD(UINT64,NestedCr3)==(UINTN)w01_page(arena,Pml4))
         leaf=stock_npt_lookup(&tables,FIELD(UINT64,NestedCr3),in.info2,stock_npt_mtrr.phys_bits);

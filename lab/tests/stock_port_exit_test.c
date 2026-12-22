@@ -38,11 +38,12 @@ static void stock_uart_hex(UINT64 v) { (void)v; }
 #define CHECK(e) do { if (!(e)) { fprintf(stderr, "line %d: %s\n", __LINE__, #e); return 1; } } while (0)
 static _Alignas(4096) UINT8 page[EFI_PAGE_SIZE];
 static UINT8 *const vmcb=page;                        /* the VMCB of the vCPU */
-static _Alignas(4096) UINT8 arena[Pages*EFI_PAGE_SIZE]; /* control arena of the string forms */
+static _Alignas(4096) UINT8 arena_bytes[Pages*EFI_PAGE_SIZE];
+static StockArena *const arena=(StockArena *)arena_bytes; /* control arena of the string forms */
 enum { Poison=0xe7 };                                 /* fills arena page Vmcb */
 static int poison_kept(void)
 {
-    for (unsigned i=0;i<EFI_PAGE_SIZE;++i) if (arena[Vmcb*EFI_PAGE_SIZE+i]!=Poison) return 0;
+    for (unsigned i=0;i<EFI_PAGE_SIZE;++i) if (w01_page(arena,Vmcb)[i]!=Poison) return 0;
     return 1;
 }
 static UINT64 frame[14];
@@ -89,7 +90,7 @@ int main(void)
      * access in this test dereferences the backing. */
     static UINT8 backing[16];
     stock_ram.backing_pa=(UINTN)backing;
-    memset(arena+Vmcb*EFI_PAGE_SIZE,Poison,EFI_PAGE_SIZE);
+    memset(w01_page(arena,Vmcb),Poison,EFI_PAGE_SIZE);
     /* Scalar OUT then IN on the PIC mask port: retire through EXITINFO2
      * (nRIP is 0 here and must not be used); byte IN keeps RAX bits 63:8. */
     stopped(PORT(0x21)|Sz8|A64);

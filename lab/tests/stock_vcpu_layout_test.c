@@ -75,11 +75,12 @@ static void stock_uart_hex(UINT64 v) { (void)v; }
  * enumerations of fixed_vmcb.h or w01_memory.h fails here. */
 enum { BaseVmcb=0, BaseHostSave=1, BaseHostGdt=3, BaseExtHost=4, BaseCode=6, BaseIopm=7, BaseMsrpm=10 };
 
-static int check(UINT8 *arena)
+static int check(UINT8 *base)
 {
     StockVcpu v;
     StockCpu cpu;
-    UINT8 *vmcb=arena; /* the one name the run loop had for both */
+    UINT8 *vmcb=base; /* one address, as the run loop had it for both */
+    StockArena *arena=(StockArena *)base;
     const UINTN page=4096;
     memset(&v,0xa5,sizeof v); memset(&cpu,0x5a,sizeof cpu);
     stock_vcpu_cold_first(&v,arena);
@@ -87,16 +88,16 @@ static int check(UINT8 *arena)
 
     /* stock_run_board */
     CHECK(v.vmcb==vmcb);
-    CHECK(v.frame==w01_table(vmcb,Code));
+    CHECK(v.frame==w01_table(arena,Code));
     /* stock_switch_enter: the four arguments of StockSwitch */
     CHECK((UINTN)v.vmcb==(UINTN)vmcb);
-    CHECK(v.frame==(UINT64 *)w01_page(vmcb,Code));
-    CHECK((UINTN)cpu.ext_host==(UINTN)w01_page(vmcb,W01ExtHost));
-    CHECK(cpu.banks==stock_cpu_banks(vmcb));
+    CHECK(v.frame==(UINT64 *)w01_page(arena,Code));
+    CHECK((UINTN)cpu.ext_host==(UINTN)w01_page(arena,W01ExtHost));
+    CHECK(cpu.banks==stock_cpu_banks(arena));
     /* run_standalone_l2 */
-    CHECK(&v.frame[2]==&w01_table(vmcb,Code)[2]);
-    CHECK(cpu.host_gdt==w01_page(vmcb,W01HostGdt));
-    CHECK(cpu.hsave==w01_page(vmcb,HostSave));
+    CHECK(&v.frame[2]==&w01_table(arena,Code)[2]);
+    CHECK(cpu.host_gdt==w01_page(arena,W01HostGdt));
+    CHECK(cpu.hsave==w01_page(arena,HostSave));
     CHECK(cpu.xstate_bytes==2432 && cpu.xcr0==7);
 
     /* the same pages by the numbers written out above */
@@ -106,8 +107,8 @@ static int check(UINT8 *arena)
     CHECK((UINTN)cpu.host_gdt==(UINTN)arena+BaseHostGdt*page);
     CHECK((UINTN)cpu.ext_host==(UINTN)arena+BaseExtHost*page);
     /* the extended-state pair: host image, then the guest image one page on */
-    CHECK((UINTN)cpu.banks==(UINTN)w01_page(vmcb,StockHostX));
-    CHECK((UINTN)&cpu.banks->guest==(UINTN)w01_page(vmcb,StockGuestX) && StockGuestX==StockHostX+1);
+    CHECK((UINTN)cpu.banks==(UINTN)w01_page(arena,StockHostX));
+    CHECK((UINTN)&cpu.banks->guest==(UINTN)w01_page(arena,StockGuestX) && StockGuestX==StockHostX+1);
 
     /* the permission maps the per-entry gate compares, from the arena base */
     CHECK((UINTN)arena+Iopm*EFI_PAGE_SIZE==(UINTN)arena+BaseIopm*page);

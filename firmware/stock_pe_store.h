@@ -21,7 +21,7 @@ static BOOLEAN stock_pe_store_hash(const UINT8 *p, unsigned len, const UINT8 pin
  for (unsigned i=0;i<32;++i) if (h[i]!=pin[i]) return FALSE;
  return TRUE;
 }
-static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, UINT8 *arena, UINT64 frame[14])
+static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, StockArena *arena, UINT64 frame[14])
 {
  HV_LOG_NPT( stock_uart("HV:PS:RAW="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Info2)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart("\r\n"); );
  if (!vmcb || !arena || !frame) return FALSE;

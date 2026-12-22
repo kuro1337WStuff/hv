@@ -49,7 +49,8 @@
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n%s",__LINE__,#e,harness_serial); return 1; } } while (0)
 
-static _Alignas(4096) UINT8 arena_a[(size_t)W01Flash*W01Page]; /* the board's control arena; A's register frame is its page Code */
+static _Alignas(4096) UINT8 arena_a_bytes[(size_t)W01Flash*W01Page];
+static StockArena *const arena_a=(StockArena *)arena_a_bytes; /* the board's control arena; A's register frame is its page Code */
 static _Alignas(4096) UINT8 vmcb_a[EFI_PAGE_SIZE];             /* A's VMCB */
 static _Alignas(4096) UINT8 arena_b[Pages*EFI_PAGE_SIZE];      /* B's VMCB (first page) and register frame */
 static StockBoard board;
@@ -119,7 +120,7 @@ static int cold_b(void)
     FIELD(UINT64,IopmPa)=(UINTN)arena_a+Iopm*EFI_PAGE_SIZE; FIELD(UINT64,MsrpmPa)=(UINTN)arena_a+Msrpm*EFI_PAGE_SIZE;
     FIELD(UINT64,NpEnable)=1; FIELD(UINT32,Asid)=1; FIELD(UINT32,IntControl)=1u<<24;
     if (!stock_cpu_controls(vmcb,arena_a,HarnessVector5)) return 1;
-    stock_vcpu_cold_first(&b,arena_b);
+    stock_vcpu_cold_first(&b,(StockArena *)arena_b); /* B's two pages are numbered as an arena's */
     stock_event_init(&b.events,HARNESS_FEATURES);
     return !stock_policy_vectors(HarnessVector5,b.policy);
 }

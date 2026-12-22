@@ -11,8 +11,8 @@
  * owned writable NPT leaves. Commit before the byte itself: RDI may alias a
  * paging entry. No DMA or running peer is allowed to race this walk. */
 typedef struct { StockDataWalk walk; UINT8 *byte; } StockInsWrite;
-static UINT8 *(*stock_fw_cfg_alt_write)(UINT8 *vmcb, UINT8 *arena, UINT64 gpa);
-static inline UINT8 *stock_fw_cfg_write_at(UINT8 *vmcb, UINT8 *arena, UINT64 gpa)
+static UINT8 *(*stock_fw_cfg_alt_write)(UINT8 *vmcb, StockArena *arena, UINT64 gpa);
+static inline UINT8 *stock_fw_cfg_write_at(UINT8 *vmcb, StockArena *arena, UINT64 gpa)
 {
     UINT8 *p=stock_ram_write_at(vmcb,arena,gpa);
     if (!p && stock_fw_cfg_alt_write) p=stock_fw_cfg_alt_write(vmcb,arena,gpa);
@@ -37,7 +37,7 @@ typedef enum { StockInsRefused, StockInsMore, StockInsRetired } StockInsResult;
  * instruction. Retired uses IOIO EXITINFO2, never the operand GPA or nRIP
  * from a different exit. No guest count controls a host loop.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static StockInsResult stock_fw_cfg_rep_insb(UINT8 *vmcb, UINT8 *arena, StockPeiPorts *board, UINT64 frame[14],
+static StockInsResult stock_fw_cfg_rep_insb(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board, UINT64 frame[14],
                                             StockFwCfgLast *last)
 {
     enum { Ioio=0x7b };
@@ -69,7 +69,7 @@ static StockInsResult stock_fw_cfg_rep_insb(UINT8 *vmcb, UINT8 *arena, StockPeiP
  * the guest's DS:RSI stream per exit, validate the destination mapping, then
  * pass it to the board-private 28-byte latch.
  * @param last the stopped vCPU's record (stock_last_call.h). */
-static StockInsResult stock_fw_cfg_rep_outsb(UINT8 *vmcb, UINT8 *arena, StockPeiPorts *board,
+static StockInsResult stock_fw_cfg_rep_outsb(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board,
                                              UINT64 frame[14], StockFwCfgLast *last)
 {
     enum { Ioio=0x7b };
