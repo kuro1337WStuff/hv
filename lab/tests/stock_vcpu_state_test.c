@@ -35,6 +35,11 @@
  * object again fails here: the value is then missing in A (MSR bank, retry
  * record), or the gate refuses A's own entry (dropped intercept).
  *
+ * A last run is B's, as vCPU 1 of a board of two: CPUID leaf 1 must give it
+ * APIC ID 1 and a count of 2 (EBX 01020800h), and RDMSR 1Bh FEE00800h,
+ * without the BSC bit (APM vol. 2 §16.3.1). The loop's handlers must hand
+ * the exit's own vCPU index and the board's count to both.
+ *
  * Needs the staged build inputs (see the harness). From the checkout root:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
@@ -154,6 +159,11 @@ static const HarnessExit second[SecondExits]={
 static void dr7_enabled(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Dr7)=0x401; }
 static const HarnessExit third[1]={{0x400,(1ull<<32)|0x15,EXEC_GPA+0x1000,0,dr7_enabled}};
 
+/* What vCPU 1 of 2 reads about itself. */
+static void cpuid1(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,0,1); }
+static void rdmsr_apic_base(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,1,0x1b); set(vmcb,frame,0,0); set(vmcb,frame,2,~0ull); }
+static const HarnessExit fourth[2]={{0x72,0,0,2,cpuid1},{0x7c,0,0,2,rdmsr_apic_base}};
+
 int main(void)
 {
     for (unsigned n=0;n<32 && !exception_vector;++n)
@@ -259,7 +269,17 @@ int main(void)
     CHECK(strstr(harness_serial,":MST=0000000000000000:") && strstr(harness_serial,":LZ=0000000000000001:"));
     CHECK(!memcmp(&b,&b_before,sizeof b));
 
-    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only)\n",
+    /* ---- the fourth run: B is vCPU 1 of 2. ---- */
+    b.index=1; b.apic.id=1; board.ports.vcpus=2;
+    stop=harness_run(&board,&cpu,&b,fourth,2);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3); /* both exits retired */
+    vmcb=b.vmcb;
+    CHECK(*stock_cpu_gpr(vmcb,b.frame,3)==0x01020800u); /* CPUID leaf 1 EBX; RDMSR leaves RBX */
+    /* APIC_BASE in EDX:EAX. B is not in 64-bit code: only the low halves are
+     * written, and EDX held ones before the exit. */
+    CHECK(*stock_cpu_gpr(vmcb,b.frame,0)==0xfee00800u && !(UINT32)*stock_cpu_gpr(vmcb,b.frame,2));
+
+    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only; then B as vCPU 1 of 2: CPUID and APIC_BASE)\n",
            (unsigned)Exits,exception_vector);
     return 0;
 }

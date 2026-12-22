@@ -7,7 +7,8 @@
  * has always published. For 1..255 vCPUs a small parser walks the blob: table
  * bounds and checksums, the MADT records, the DSDT's packages, and one
  * processor device with _UID k for every record (ACPI 6.6 §5.2.12.2 p. 207,
- * §20.2 pp. 1131-1136).
+ * §20.2 pp. 1131-1136). Everything that does not describe a processor is
+ * compared with the one-vCPU bytes at every count (same_board).
  * cl /nologo /std:c11 /W4 /WX /TC lab\tests\stock_acpi_test.c */
 #include <stdint.h>
 #include <stdio.h>
@@ -178,8 +179,37 @@ static int devices(const uint8_t *p, const uint8_t *end, unsigned seen[256], uns
     }
     return 0;
 }
-/* The whole blob of `n` vCPUs, `len` bytes. */
-static int walk(const uint8_t *b, uint32_t len, unsigned n)
+/* A table header against the one-vCPU one. Two fields may differ with the
+ * vCPU count, Length (offset 4, four bytes) and Checksum (offset 9); the walk
+ * checks both against the table itself. */
+static int same_header(const uint8_t *t, const uint8_t *one)
+{
+    return !memcmp(t,one,4) && t[8]==one[8] && !memcmp(t+10,one+10,36-10);
+}
+/* What the vCPU count must not change, in the blob `b` of `n` vCPUs with its
+ * five tables at `table`, against the one-vCPU blob `one`. */
+static int same_board(const uint8_t *b, const uint8_t *const table[5], unsigned n, const uint8_t *one)
+{
+    /* XSDT: Length is 76 at every count; Checksum differs, and so do two of
+     * the five table addresses, the MADT's (offset 60) and the MCFG's (68),
+     * which lie behind tables that grow. The addresses of FACP, FACS and DSDT
+     * (36, 44, 52) do not move. */
+    CHECK(same_header(b,one) && rd32(b+4)==rd32(one+4) && !memcmp(b+36,one+36,3*8));
+    CHECK(!memcmp(table[0],one+Fadt,244)); /* FACP: nothing differs */
+    CHECK(!memcmp(table[1],one+Facs,64));  /* FACS: nothing differs */
+    CHECK(!memcmp(table[4],one+Mcfg,60));  /* MCFG: nothing differs, only its address */
+    /* DSDT: header but Length and Checksum, then the board's own 145 AML
+     * bytes; the processor devices follow them. */
+    CHECK(same_header(table[2],one+Dsdt) && !memcmp(table[2]+36,one+Dsdt+36,sizeof board_aml));
+    /* MADT: header but Length and Checksum, the local APIC address and flags,
+     * and behind the n processor records the I/O APIC (12 bytes) and the
+     * interrupt source override (10). */
+    CHECK(same_header(table[3],one+Madt) && !memcmp(table[3]+36,one+Madt+36,8));
+    CHECK(!memcmp(table[3]+44+8*n,one+Madt+44+8,12+10));
+    return 0;
+}
+/* The whole blob of `n` vCPUs, `len` bytes; `one` is the one-vCPU blob. */
+static int walk(const uint8_t *b, uint32_t len, unsigned n, const uint8_t *one)
 {
     static const char *const signature[5]={"FACP","FACS","DSDT","APIC","MCFG"};
     const uint8_t *table[5];
@@ -211,7 +241,7 @@ static int walk(const uint8_t *b, uint32_t len, unsigned n)
     CHECK(!devices(table[2]+36,table[2]+size[2],seen,&count));
     CHECK(count==(n>1 ? n : 0u));
     for (unsigned u=0;u<256;++u) CHECK(seen[u]==(n>1 && u<n ? 1u : 0u));
-    return 0;
+    return same_board(b,table,n,one);
 }
 
 /* ---- the fw_cfg bytes ---- */
@@ -260,7 +290,7 @@ int main(void)
     CHECK(item_is(&board,0x20,want_blob,OneBlob));
     CHECK(item_is(&board,0x21,want_loader,768));
     CHECK(item_is(&board,0x19,want_dir,196));
-    CHECK(!walk(want_blob,OneBlob,1));
+    CHECK(!walk(want_blob,OneBlob,1,want_blob));
 
     /* Sizes: MADT 8 bytes and, from two vCPUs on, a 29-byte device per vCPU
      * behind a 5-byte scope name and its opcode and length. */
@@ -273,7 +303,7 @@ int main(void)
         memset(buf,0xa5,sizeof buf);
         CHECK(!stock_acpi_tables(buf,len,n,&got) && got==len);
         CHECK(filled(buf+len,(uint32_t)sizeof buf-len,0xa5));
-        CHECK(!walk(buf,len,n));
+        CHECK(!walk(buf,len,n,want_blob));
         /* One byte less room: the named refusal, and nothing is written. */
         got=77; memset(buf,0xa5,sizeof buf);
         const char *stop=stock_acpi_tables(buf,len-1,n,&got);
@@ -284,7 +314,7 @@ int main(void)
      * files; the array is as large as the largest of them and no larger. */
     for (unsigned n=1;n<=255;++n) {
         CHECK(!stock_acpi_build(n));
-        CHECK(stock_acpi_blob_len<=sizeof stock_acpi_blob && !walk(stock_acpi_blob,stock_acpi_blob_len,n));
+        CHECK(stock_acpi_blob_len<=sizeof stock_acpi_blob && !walk(stock_acpi_blob,stock_acpi_blob_len,n,want_blob));
         expected_dir(want_dir,stock_acpi_blob_len);
         CHECK(item_is(&board,0x19,want_dir,196) && item_is(&board,0x21,want_loader,768));
         board.vcpus=(uint16_t)n;
