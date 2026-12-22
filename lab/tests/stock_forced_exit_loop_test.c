@@ -99,9 +99,12 @@ static int check_start_and_end(void)
     CHECK(cpu.fexit.installed==1);
     CHECK(harness_apic.reg[StockFexitTpr/16]==StockFexitPriority);
     harness_serial[0]=0;
-    cpu.fexit.exits=1; cpu.fexit.arms=2; cpu.fexit.early=3; cpu.fexit.stale=4; cpu.fexit.maxlate=5;
+    stock_fexit_count_exit(&cpu.fexit,0x1234,(StockFexitHit){0x50,6,0});
+    cpu.fexit.arms=2; cpu.fexit.early=3; cpu.fexit.stale=4; cpu.fexit.maxlate=5;
     stock_fexit_end(&cpu.fexit);
-    CHECK(!strcmp(harness_serial,"HV:FEXIT:TOTAL:EXITS=0000000000000001:ARMS=0000000000000002:"
+    CHECK(!strcmp(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=0000000000001234:D=0000000000000050:"
+        "LATE=0000000000000006:EARLY=0000000000000000\r\n"
+        "HV:FEXIT:TOTAL:EXITS=0000000000000001:ARMS=0000000000000002:"
         "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005\r\n"));
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);
     harness_serial[0]=0;
@@ -156,6 +159,10 @@ static int check_interrupt(void)
     CHECK(cpu.fexit.exits==1);
     CHECK(cpu.fexit.early==0);
     CHECK(cpu.fexit.maxlate>=5000);
+    /* nothing went out at the exit, where the guest would wait for the serial
+     * port; the end of the run prints it */
+    CHECK(!strstr(harness_serial,"HV:FEXIT:"));
+    stock_fexit_end(&cpu.fexit);
     CHECK(strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:D=00000000000F4240:LATE="));
     /* the spent one-shot is no deadline any more: nothing is left armed */
     CHECK(cpu.fexit.armed==0);
@@ -225,6 +232,7 @@ static int check_eoi_and_lines(void)
     harness_serial[0]=0;
     run(many,5);
     CHECK(cpu.fexit.exits==5);
+    stock_fexit_end(&cpu.fexit);
     CHECK(strstr(harness_serial,"HV:FEXIT:N=0000000000000004:"));
     CHECK(!strstr(harness_serial,"HV:FEXIT:N=0000000000000005:"));
     return 0;

@@ -70,9 +70,6 @@ extern const EventFixtureGate TscGates[], TscGatesEnd[];
 extern const UINT64 StockDlGateTargets[];
 extern void StockDlWindow(StockFexitCounts *counts);
 
-/** INTR exits of a run that get an HV:FEXIT line of their own. */
-#define STOCK_FEXIT_LINES 4u
-
 static void stock_fexit_kv(const char *key, UINT64 value) { stock_uart(key); stock_uart_hex(value); }
 
 /** stock_fexit_setup, then either the one line
@@ -90,15 +87,29 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
     return NULL;
 }
 
-/** The end of a run that stock_fexit_start() accepted: one line
+/** The end of a run that stock_fexit_start() accepted. First the INTR exits
+ * it kept, at most StockFexitRecords, one line each:
+ *   HV:FEXIT:N=<exit>:RIP=<guest RIP>:D=<armed deadline, board ns>
+ *   :LATE=<ns past it>:EARLY=<ns before it>
+ * (D, LATE and EARLY are 0 when nothing was armed or the vector taken was
+ * not the timer's). Then
  *   HV:FEXIT:TOTAL:EXITS=<INTR exits>:ARMS=<initial counts written>
  *   :EARLY=<interrupts before their deadline>:STALE=<with nothing armed>
  *   :MAXLATE=<largest lateness at the clock sample of any exit, ns>
  * and the teardown. Nothing for a run that was not started. GIF = 0,
- * RFLAGS.IF = 0. */
+ * RFLAGS.IF = 0.
+ * Every stop that stock_run_vcpu() returns gets here. These ends do not, and
+ * print none of the lines: fail() inside a run (OBSERVATION LIMIT), a fault
+ * or a gate that halts L1, a guest that never exits again, and a machine that
+ * is reset or powered off from outside. */
 static void stock_fexit_end(StockFexit *s)
 {
     if (!s->installed) return;
+    for (UINT64 i=0;i<s->exits && i<StockFexitRecords;++i) {
+        const StockFexitRecord *r=&s->first[i];
+        stock_fexit_kv("HV:FEXIT:N=",i+1); stock_fexit_kv(":RIP=",r->rip); stock_fexit_kv(":D=",r->hit.deadline);
+        stock_fexit_kv(":LATE=",r->hit.late); stock_fexit_kv(":EARLY=",r->hit.early); stock_uart("\r\n");
+    }
     stock_fexit_kv("HV:FEXIT:TOTAL:EXITS=",s->exits); stock_fexit_kv(":ARMS=",s->arms);
     stock_fexit_kv(":EARLY=",s->early); stock_fexit_kv(":STALE=",s->stale);
     stock_fexit_kv(":MAXLATE=",s->maxlate); stock_uart("\r\n");
@@ -728,10 +739,8 @@ static StockExitResult stock_handle_ferr(void *context, UINT8 *vmcb, UINT64 fram
  * stay as the exit left them: the guest's timer edge comes from the clock
  * sample the loop has already taken for this exit, and the next
  * stock_event_enter() delivers it. An interrupted delivery was queued again
- * before dispatch. The first STOCK_FEXIT_LINES exits of a run print
- *   HV:FEXIT:N=<exit>:RIP=<guest RIP>:D=<armed deadline, board ns>
- *   :LATE=<ns past it>:EARLY=<ns before it>
- * (D, LATE and EARLY are 0 when the timer's vector was not the one taken).
+ * before dispatch. An exit the run goes on from prints nothing; the first
+ * ones are kept for stock_fexit_end().
  * Stops by name when nothing, another vector, an NMI or an INIT was taken. */
 static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
@@ -741,14 +750,9 @@ static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 fram
     const StockFexitTook took=stock_fexit_take(s);
     const char *stop=stock_fexit_took_stop(took);
     if (stop) return stock_exit_terminal(stop,"UNH");
-    ++s->exits;
     StockFexitHit hit={0,0,0};
     if (took==StockFexitTookTimer) hit=stock_fexit_fired(s,stock_elapsed_ns(c->board));
-    if (s->exits<=STOCK_FEXIT_LINES) {
-        stock_fexit_kv("HV:FEXIT:N=",s->exits); stock_fexit_kv(":RIP=",FIELD(UINT64,Rip));
-        stock_fexit_kv(":D=",hit.deadline); stock_fexit_kv(":LATE=",hit.late);
-        stock_fexit_kv(":EARLY=",hit.early); stock_uart("\r\n");
-    }
+    stock_fexit_count_exit(s,FIELD(UINT64,Rip),hit);
     return stock_exit_resume();
 }
 #endif

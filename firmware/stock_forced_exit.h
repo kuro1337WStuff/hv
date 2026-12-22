@@ -135,7 +135,8 @@ enum {
     StockFexitLvts = StockFexitLegacyLvts + StockFexitExtendedLvts,
     StockFexitGates = 18,            /**< F0h-FFh, NMI, #SX */
     StockFexitWindows = 16,          /**< passes of the window before "nothing taken" */
-    StockFexitTries = 3              /**< rate measurements; the narrowest is used */
+    StockFexitTries = 3,             /**< rate measurements; the narrowest is used */
+    StockFexitRecords = 4            /**< INTR exits of a run that are kept one by one */
 };
 /** Time one rate measurement waits, in reference counter units: 10 ms. */
 #define STOCK_FEXIT_WAIT_UNITS UINT64_C(100000)
@@ -167,6 +168,19 @@ typedef struct {
     void (*window)(void *context, StockFexitCounts *counts);
 } StockFexitOps;
 
+/** One taken timer interrupt against what was armed, in ns. */
+typedef struct {
+    uint64_t deadline; /**< the armed deadline; 0: nothing was armed */
+    uint64_t late;     /**< exit sample past the deadline */
+    uint64_t early;    /**< deadline past the exit sample */
+} StockFexitHit;
+
+/** One INTR exit as it is printed at the end of the run. */
+typedef struct {
+    uint64_t rip; /**< guest RIP at the exit */
+    StockFexitHit hit;
+} StockFexitRecord;
+
 /** State of the forced exit on one processor. Cold: all zero, then `ops`. */
 typedef struct {
     const StockFexitOps *ops;
@@ -179,6 +193,10 @@ typedef struct {
      * one left pending by an earlier count), interrupts taken with nothing
      * armed, and the largest lateness in ns (stock_fexit_sampled). */
     uint64_t exits, arms, early, stale, maxlate;
+    /** The first INTR exits of the run, min(exits, StockFexitRecords) of
+     * them. Kept and not printed at the exit: the guest would wait for the
+     * serial port, and that wait would count as lateness. */
+    StockFexitRecord first[StockFexitRecords];
     StockFexitCounts counts;
     /* What stock_fexit_setup found, for stock_fexit_teardown to put back;
      * nothing to put back while `installed` is 0. */
@@ -225,13 +243,6 @@ static inline void stock_fexit_sampled(StockFexit *s, uint64_t now)
     if (s->armed && now > s->armed && now - s->armed > s->maxlate) s->maxlate = now - s->armed;
 }
 
-/** One taken timer interrupt against what was armed, in ns. */
-typedef struct {
-    uint64_t deadline; /**< the armed deadline; 0: nothing was armed */
-    uint64_t late;     /**< exit sample past the deadline */
-    uint64_t early;    /**< deadline past the exit sample */
-} StockFexitHit;
-
 /** The timer's interrupt has been taken: the one-shot is spent, so the next
  * entry arms again, also for an unchanged deadline.
  * @param now the board's time sampled at this exit, ns. */
@@ -243,6 +254,16 @@ static inline StockFexitHit stock_fexit_fired(StockFexit *s, uint64_t now)
     else hit.late = now - s->armed;
     s->armed = 0;
     return hit;
+}
+
+/** Count one INTR exit and keep it if it is among the first. */
+static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexitHit hit)
+{
+    if (s->exits < StockFexitRecords) {
+        s->first[s->exits].rip = rip;
+        s->first[s->exits].hit = hit;
+    }
+    ++s->exits;
 }
 
 /** Which local APIC L1 runs with, from its APIC_BASE (MSR 1Bh: ABA bits
