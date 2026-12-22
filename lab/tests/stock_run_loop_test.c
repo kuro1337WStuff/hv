@@ -103,6 +103,8 @@ static int lock_and_stop(void)
     CHECK(harness_clock==reads+4*7);
     /* The loop left the lock free and recorded its stop. */
     CHECK(harness_lock_after.next==harness_lock_after.serving);
+    /* One take to start and one after each VMRUN: nothing gives the lock up in between. */
+    CHECK(harness_lock_after.next==1+(long)harness_entries);
     CHECK(harness_stop_after.raised && harness_stop_after.reason==stop && harness_stop_after.vcpu==3);
 
     /* A stop is taken once. */
@@ -178,11 +180,56 @@ static int inbox(void)
     return 0;
 }
 
+/* Another processor stops the board while the guest runs. */
+static void stop_while_guest_runs(unsigned n) { (void)n; (void)stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",5); }
+static int stop_in_guest(void)
+{
+    static const HarnessExit script[1]={{0x72,0,0,2,cpuid0}};
+    CHECK(fresh());
+    harness_on_entry=stop_while_guest_runs;
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,1);
+    /* The lock is not taken again: the exit is neither counted nor handled. */
+    CHECK(stop && !strcmp(stop,"OTHER PROCESSOR") && harness_entries==1 && !vcpu.run.entries);
+    CHECK(harness_lock_after.next==harness_lock_after.serving+1);
+    return 0;
+}
+
+/* The guest takes the offered vector while it runs. */
+static void take_offer(UINT8 *vmcb, UINT64 *frame) { cpuid0(vmcb,frame); FIELD(UINT32,IntControl)&=~(UINT32)StockEvtVIrq; }
+/* An EXITINTINFO of a reserved type, and a reference counter that steps back. */
+static void reserved_delivery_and_clock_back(UINT8 *vmcb, UINT64 *frame)
+{
+    clock_back(vmcb,frame);
+    FIELD(UINT64,0x88)=UINT64_C(0x80000541);
+}
+
+/* An exit is booked before the clock is sampled and before the timer and the
+ * devices raise anything. */
+static int booking_first(void)
+{
+    static const HarnessExit taken[1]={{0x72,0,0,2,take_offer}};
+    CHECK(fresh());
+    vcpu.apic.svr=0x1ff; vcpu.apic.tpr=0x50; vcpu.apic.irr[Vector>>5]=1u<<(Vector&31);
+    vcpu.apic.lvt=Vector; vcpu.apic.divide=0xb; vcpu.apic.initial=500; /* ns; the first sample is at 700 */
+    const char *stop=harness_run(&board,&cpu,&vcpu,taken,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB"));
+    /* The take is booked before the timer raises the vector again: both stand. */
+    CHECK(bit(vcpu.apic.isr) && bit(vcpu.apic.irr));
+
+    static const HarnessExit both[1]={{0x72,0,0,2,reserved_delivery_and_clock_back}};
+    CHECK(fresh());
+    stop=harness_run(&board,&cpu,&vcpu,both,1);
+    CHECK(stop && !strcmp(stop,"EXITINTINFO RESERVED") && board.clock.floor==board.clock.epoch);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!board_clock());
     CHECK(!lock_and_stop());
     CHECK(!inbox());
-    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking)");
+    CHECK(!stop_in_guest());
+    CHECK(!booking_first());
+    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer)");
     return 0;
 }
