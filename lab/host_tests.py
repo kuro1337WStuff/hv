@@ -1,18 +1,25 @@
 """Run every host test under lab/tests that needs no staged input.
 
 The hosted checks and local use share this runner. From an x64 MSVC developer
-prompt, run `python lab\\host_tests.py`. It needs `cl`, `ml64`, `dumpbin`,
-`powershell.exe`, and the packages in firmware/pack-requirements.txt plus
-capstone==5.0.7 and unicorn==2.1.4.
+prompt, run `python lab\\host_tests.py`. Besides `cl`, `ml64`, `dumpbin`,
+`powershell.exe` and the packages in firmware/pack-requirements.txt
+(capstone==5.0.7 and unicorn==2.1.4), it needs git on PATH, Python 3.12 or
+later and about 3.7 GB of free temporary space (check_optical_replay.py writes
+an ISO-sized file there).
 
 It builds each test into a temporary directory, runs it from the repository
 root and prints one line per test. Some tests write their own files under
 build/.
 
-Every .c, .py, .ps1, .sh, .cmd and .bat file under lab/tests must be in one of
-its lists; a file in none, or a listed file that is gone, fails the run. Add a
-new test to a list; put it in NOT_RUN with its reason only if it needs input
-that a clean checkout lacks.
+Every file under lab/tests must be in one of its lists unless it is a header,
+assembly or data file (`.h`, `.asm`, `.json`); a file in none, or a listed file
+that is gone, fails the run. Add a new test to a list; put it in NOT_RUN with
+its reason only if it needs input that a clean checkout lacks. Build variants
+come from HOST_CASES and INVALID_CASES in lab/tests/stock_image_strings_test.py,
+the table its `--matrix` runs.
+
+Cases a unittest skips are counted on the test's line and in the last line;
+they do not fail the run.
 
 Exit 77 from stock_xstate_test means this processor was refused admission: it
 is reported as refused, not as a pass, and it does not fail the run.
@@ -21,6 +28,7 @@ Exit status: 0 if all ran tests passed; 1 if a test failed or did not build,
 or the lists and lab/tests disagree; 2 if the MSVC tools are not on PATH.
 """
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -30,19 +38,23 @@ ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / 'lab' / 'tests'
 BUILD = ROOT / 'build'
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(TESTS))
+from stock_image_strings_test import HOST_CASES, INVALID_CASES  # noqa: E402  (--matrix builds these too)
+
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
 C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fp_cold
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 optical_select pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables shared_sci_pic stock_clock_fault stock_cpu_exit
-stock_diag_scope stock_dram_npt stock_dxe_state stock_event stock_exit_cpuid stock_exit_dispatch
-stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_table stock_hypercall stock_npt_fault
-stock_npt_invalidate stock_npt_paths stock_npt_plan stock_pe_store stock_pei_ports stock_port_exit
-stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt stock_smp_npt stock_smp_tramp
-stock_smp_wait stock_xapic uart16450""".split()
+stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stock_exit_cpuid
+stock_exit_dispatch stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
+stock_hypercall stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan stock_pe_store
+stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
+stock_smp_npt stock_smp_tramp stock_smp_wait stock_xapic uart16450""".split()
 # The documented command of these has no /O2.
-C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com legacy_elcr ovmf_flash
-pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256""".split()
+C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com legacy_elcr outer_nvme
+ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_ahci_lost""".split()
 # Names above are without the `_test.c` suffix.
 PY_SCRIPTS = ['stock_image_strings_test', 'stock_smp_entry_test', 'stock_status_records_test', 'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test inspect_exec_layout_test install_content_witness_test
@@ -59,12 +71,17 @@ NOT_RUN = {
     'linux_final_inputs_test.c': 'needs the staged Linux inputs',
     'linux_layout_test.c': 'needs the staged Linux inputs',
     'stock_pei_layout_test.py': 'needs the staged W01 firmware under build/w01',
-    'stock_pei_shadow_replay.py': 'needs the staged W01 firmware under build/w01',
-    'stock_pei_sizing_replay.py': 'needs the staged W01 firmware under build/w01',
+    'stock_pei_shadow_replay.py': 'needs the staged W01 firmware under build/w01 and pefile',
+    'stock_pei_sizing_replay.py': 'needs the staged W01 firmware under build/w01 and cffi',
     'stock_sec_entry_replay.py': 'needs the staged W01 firmware under build/w01',
     'reproducible_image_test.py': 'builds images: needs build/tools and the staged inputs',
     'journal_gate.py': 'not a test: the Journal gate workflow runs it on a pull request event',
 }
+
+# Parts of a test that runs here and passes without them.
+PART_NOT_RUN = {'stock_dram_npt_test.c':
+                'check_split_fetch, check_shadow_view and check_xip need the staged W01 firmware under build/w01'}
+SUPPORT_SUFFIXES = {'.h', '.asm', '.json'}
 
 CL = ['cl', '/nologo', '/std:c11', '/O2', '/W4', '/WX', '/TC']
 CL_PLAIN = ['cl', '/nologo', '/std:c11', '/W4', '/WX', '/TC']
@@ -74,6 +91,7 @@ XSTATE_ASM = ROOT / 'lab' / 'tests' / 'stock_xstate_roundtrip.asm'
 OPTICAL_REPLAY_SOURCE = 'optical_read10_replay.c'
 
 passed = refused = failed = 0
+skipped = 0
 
 
 def sh(cmd):
@@ -111,6 +129,26 @@ def assemble(asm, obj):
     return ok_run(['ml64', '/nologo', '/c', '/Ifirmware', '/Fo' + str(obj), str(asm)], 'assemble')
 
 
+built = set()
+
+
+def build_and_run(name, tmp, cl=CL, objs=(), args=()):
+    """Build and run lab/tests/<name> plain and in each variant; return (failure, output, plain exe)."""
+    stem = name[:-len('_test.c')]
+    built.add(stem)
+    plain = tmp / (stem + '-0.exe')
+    cases = [''] + [flags for case, flags in HOST_CASES if case == stem and flags]
+    out = ''
+    for i, flags in enumerate(cases):
+        exe = tmp / ('%s-%d.exe' % (stem, i))
+        msg, out = compile_cl(TESTS / name, exe, extra=flags.split(), objs=objs, cl=cl)
+        if msg is None:
+            msg, out = ok_run([str(exe), *args], 'run')
+        if msg is not None:
+            return (msg + ' with ' + flags if flags else msg), out, plain
+    return None, out, plain
+
+
 def last_line(text):
     lines = text.splitlines()
     return lines[-1] if lines else ''
@@ -120,7 +158,7 @@ def report(name, status, detail='', output=''):
     global passed, refused, failed
     if status == 'ok':
         passed += 1
-        print('%-8s%s' % ('ok', name), flush=True)
+        print('%-8s%s' % ('ok', name) + (' (%s)' % detail if detail else ''), flush=True)
     elif status == 'refused':
         refused += 1
         print('%-8s%s: %s' % ('refused', name, detail), flush=True)
@@ -132,63 +170,32 @@ def report(name, status, detail='', output=''):
 
 
 def finish(name, msg, out):
+    global skipped
     if msg is None:
-        report(name, 'ok')
+        count = sum(int(n) for n in re.findall(r'^OK \([^)\n]*skipped=(\d+)', out, re.M))
+        skipped += count
+        report(name, 'ok', '%d cases skipped' % count if count else '')
     else:
         report(name, 'FAIL', msg, out)
 
 
 def test_c(name, tmp, cl):
-    exe = tmp / (Path(name).stem + '.exe')
-    msg, out = compile_cl(TESTS / name, exe, cl=cl)
-    if msg is None:
-        msg, out = ok_run([str(exe)], 'run')
+    msg, out, _ = build_and_run(name, tmp, cl)
     finish(name, msg, out)
 
 
-def test_stock_exit_profile(name, tmp):
-    src = TESTS / name
-    for tag, extra in (('plain', []), ('noprofile', ['/DHV_WITH_EXIT_PROFILE=0'])):
-        exe = tmp / ('stock_exit_profile-' + tag + '.exe')
-        msg, out = compile_cl(src, exe, extra)
-        if msg is None:
-            msg, out = ok_run([str(exe)], 'run')
-        if msg is not None:
-            report(name, 'FAIL', msg, out)
+def test_hv_config(name, tmp):
+    msg, out, _ = build_and_run(name, tmp)
+    if msg is not None:
+        finish(name, msg, out)
+        return
+    for i, (flags, text) in enumerate(INVALID_CASES):
+        rc, out, err = sh(['cl', '/nologo', '/std:c11', '/c', *flags.split(), str(TESTS / name),
+                           '/Fo' + str(tmp / ('hv_config-reject-%d.obj' % i))])
+        if err or rc == 0 or text not in out:
+            report(name, 'FAIL', 'hv_config.h did not refuse ' + flags, out)
             return
     report(name, 'ok')
-
-
-HV_CONFIG_VARIANTS = (
-    (),
-    ('/DHV_BUILD_DEBUG=0', '/DEXPECT_MASK=0', '/DEXPECT_DEF=0'),
-    ('/DHV_BUILD_DEBUG=0', '/DHV_WITH_EXIT_PROFILE=1', '/DEXPECT_MASK=0x80', '/DEXPECT_DEF=0'),
-    ('/DHV_BUILD_DEBUG=0', '/DHV_DBG_NPT=1', '/DHV_DBG_BOOT=1', '/DEXPECT_MASK=0x21', '/DEXPECT_DEF=0'),
-    ('/DHV_DBG_CPU=0', '/DHV_DBG_BOOT=0', '/DEXPECT_MASK=0xdb', '/DEXPECT_DEF=0xff'),
-)
-
-
-def test_hv_config(name, tmp):
-    src = TESTS / name
-    for i, extra in enumerate(HV_CONFIG_VARIANTS):
-        exe = tmp / ('hv_config-%d.exe' % i)
-        msg, out = compile_cl(src, exe, extra)
-        if msg is None:
-            msg, out = ok_run([str(exe)], 'run')
-        if msg is not None:
-            report(name, 'FAIL', msg, out)
-            return
-    exe = tmp / 'hv_config-reject.exe'
-    obj = exe.with_suffix('.obj')
-    rc, out, err = sh(CL + ['/DHV_DBG_NPT=2', str(src), '/Fo' + str(obj), '/Fe' + str(exe)])
-    if err:
-        report(name, 'FAIL', 'build: ' + err, out)
-    elif rc == 0:
-        report(name, 'FAIL', 'build with /DHV_DBG_NPT=2 succeeded', out)
-    elif 'C1189' not in out or 'hv_config.h' not in out:
-        report(name, 'FAIL', 'build with /DHV_DBG_NPT=2 lacked C1189 and hv_config.h', out)
-    else:
-        report(name, 'ok')
 
 
 def test_amd_vi_firmware_flags(name, tmp):
@@ -210,17 +217,14 @@ def test_amd_vi_firmware_flags(name, tmp):
     report(name, 'ok')
 
 
-def run_event_steps(name, tmp, image, stem):
+def run_event_steps(name, tmp, image):
     src = TESTS / name
     guest_obj = tmp / 'event_guest.obj'
     msg, out = assemble(EVENT_GUEST, guest_obj)
     if msg is None:
-        exe = tmp / (stem + '-plain.exe')
-        msg, out = compile_cl(src, exe)
+        msg, out, _ = build_and_run(name, tmp)
     if msg is None:
-        msg, out = ok_run([str(exe)], 'run')
-    if msg is None:
-        exe = tmp / (stem + '-blob.exe')
+        exe = tmp / (Path(name).stem + '-blob.exe')
         msg, out = compile_cl(src, exe, extra=['/DEVENT_FIXTURE_BLOB'], objs=[guest_obj])
     if msg is None:
         msg, out = ok_run([str(exe)], 'run')
@@ -230,11 +234,11 @@ def run_event_steps(name, tmp, image, stem):
 
 
 def test_event_fixture(name, tmp):
-    run_event_steps(name, tmp, tmp / 'event_fixture.img', 'event_fixture_test')
+    run_event_steps(name, tmp, tmp / 'event_fixture.img')
 
 
 def test_stock_lazy_shadow(name, tmp):
-    run_event_steps(name, tmp, tmp / 'event_fixture_sti.img', 'stock_lazy_shadow_test')
+    run_event_steps(name, tmp, tmp / 'event_fixture_sti.img')
 
 
 def test_replay(name, tmp, image):
@@ -257,10 +261,7 @@ def test_nested_fixture(name, tmp):
     obj = tmp / 'nested_guest.obj'
     msg, out = assemble(NESTED_GUEST, obj)
     if msg is None:
-        exe = tmp / 'nested_fixture_test.exe'
-        msg, out = compile_cl(TESTS / name, exe, objs=[obj])
-    if msg is None:
-        msg, out = ok_run([str(exe)], 'run')
+        msg, out, _ = build_and_run(name, tmp, objs=[obj])
     finish(name, msg, out)
 
 
@@ -283,10 +284,7 @@ def test_stock_xstate(name, tmp):
 
 
 def test_optical_capacity(name, tmp):
-    exe = tmp / 'optical_capacity_test.exe'
-    msg, out = compile_cl(TESTS / name, exe)
-    if msg is None:
-        msg, out = ok_run([str(exe)], 'run')
+    msg, out, exe = build_and_run(name, tmp)
     if msg is None:
         msg, out = ok_run([str(exe), '--media-bytes', '3839819776'], 'run --media-bytes')
     if msg is None and out.strip() != '001c9bdf00000800':
@@ -308,11 +306,8 @@ def test_py_script(name, tmp):
 
 
 def test_hvbench_wire(name, tmp):
-    exe = tmp / 'hvbench_wire_test.exe'
-    msg, out = compile_cl(TESTS / name, exe)
-    if msg is None:
-        (BUILD / 'sim').mkdir(parents=True, exist_ok=True)
-        msg, out = ok_run([str(exe), str(Path('build') / 'sim')], 'run')
+    (BUILD / 'sim').mkdir(parents=True, exist_ok=True)
+    msg, out, _ = build_and_run(name, tmp, args=[str(Path('build') / 'sim')])
     finish(name, msg, out)
 
 
@@ -323,7 +318,6 @@ def test_journal_gate(name, tmp):
 
 
 SPECIAL = [
-    ('stock_exit_profile_test.c', test_stock_exit_profile),
     ('hv_config_test.c', test_hv_config),
     ('amd_vi_firmware_flags.c', test_amd_vi_firmware_flags),
     ('event_fixture_test.c', test_event_fixture),
@@ -359,11 +353,14 @@ def main():
               | {OPTICAL_REPLAY_SOURCE})
     present = set()
     for path in TESTS.rglob('*'):
-        if not path.is_file() or path.suffix not in {'.c', '.py', '.ps1', '.sh', '.cmd', '.bat'}:
+        if not path.is_file():
             continue
         rel = path.relative_to(TESTS)
-        if '__pycache__' not in rel.parts:
-            present.add(rel.as_posix())
+        if '__pycache__' in rel.parts:
+            continue
+        if path.suffix.lower() in SUPPORT_SUFFIXES:
+            continue
+        present.add(rel.as_posix())
     for rel in sorted(present - listed):
         failed += 1
         print('FAIL unlisted: lab/tests/' + rel, flush=True)
@@ -396,13 +393,20 @@ def main():
         for t in POWERSHELL:
             name = t + '.ps1'
             if name in present:
-                cmd = ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(TESTS / name)]
+                cmd = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(TESTS / name)]
                 msg, out = ok_run(cmd, 'run')
                 finish(name, msg, out)
 
+        for stem in sorted({case for case, _ in HOST_CASES} - built):
+            failed += 1
+            print('FAIL variants not built: lab/tests/%s_test.c' % stem, flush=True)
+
     for name, reason in NOT_RUN.items():
         print('not run %s: %s' % (name, reason), flush=True)
-    print('host tests: %d passed, %d refused, %d failed, %d not run' % (passed, refused, failed, len(NOT_RUN)))
+    for name, reason in PART_NOT_RUN.items():
+        print('not run part of %s: %s' % (name, reason), flush=True)
+    print('host tests: %d passed, %d refused, %d failed, %d not run, %d cases skipped'
+          % (passed, refused, failed, len(NOT_RUN), skipped))
     return 1 if failed else 0
 
 
