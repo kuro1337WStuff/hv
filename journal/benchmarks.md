@@ -68,7 +68,8 @@ All rows so far: VMware Workstation nested bench, one vCPU, one boot per arm.
 - **271:** a draft change, not `main`; the host was not quiet during the pair, so its times are not to be compared. Trials 269 and 270 are boot series without a benchmark and have no row here.
 - **272:** one row for each of the three complete pairs of a cohort that did not finish; pairs 4 to 10 have no row. Their times are description, not a comparison between the builds.
 - **274:** a draft change, not `main`; the host was not quiet during the pair, so its times are not to be compared. Trial 273 is a boot series without a benchmark and has no row here.
-- **278:** the guest program is new and has 31 rows, two more than before, so the whole-run total is not comparable with earlier rows. The host was not quiet, so its times are not to be compared. The control's `timer_wait_500us` ratio is not usable.
+- **278:** the guest program is new and has 31 rows, two more than before, so the whole-run total is not comparable with earlier rows. The host was not quiet, so its times are not to be compared. The `timer_wait_500us` ratio is not usable: its control waited about 15 ms.
+- **`timer_wake_500us` and `timer_wake_5ms`, pairs from 262 on:** in 265, 266, 268, 272 (base 2 and split 1), 274 and 278 the control waited 15.3 to 15.7 ms in both rows. In 262, 271 and 272 base 1 it waited 0.6 to 1.2 ms and 5.1 to 5.6 ms. Do not read the ratios of these two rows in the first group as a cost or a gain of the hypervisor. The cause is not established.
 
 - **239:** the timing run logged 11 lines, the profile run 433. The latter counted 57,344 CPUID exits in 57,344 leaf 0 operations and 2,009 exits of other kinds in 3,670,016 system calls. Same guest program source as 238, different builds. No timing comparison.
 
