@@ -868,7 +868,16 @@ static void stock_board_print_no_answer(const StockBoard *board, uint32_t k)
 
 /* What the wait of a vCPU cannot decide (StockVcpuWaitOps); `ctx` is the
  * StockExitCtx of the waiting processor. */
-static const char *stock_board_wait_lock(void *ctx) { const StockExitCtx *c=ctx; return stock_board_take(c->board,c->vcpu); }
+static const char *stock_board_wait_lock(void *ctx)
+{
+    const StockExitCtx *c=ctx;
+    const char *stop=stock_board_take(c->board,c->vcpu);
+    if (stop || !stock_board_stop_raised(&c->board->stop)) return stop;
+    /* The same missed flag as at the take after VMRUN: the wait would sample
+     * the clock and tick the devices of a stopped board. */
+    STOCK_BOARD_UNLOCK(c->board);
+    return c->board->stop.reason;
+}
 static void stock_board_wait_unlock(void *ctx) { const StockExitCtx *c=ctx; STOCK_BOARD_UNLOCK(c->board); }
 static const char *stock_board_wait_sleep(void *ctx)
 {

@@ -324,6 +324,23 @@ static int wake_by_message(void)
     return 0;
 }
 
+/* A stop raised just as the woken sleeper gets the lock back: no sample, no
+ * entry. */
+static unsigned binds_at_claim;
+static void stop_at_the_wake(void)
+{
+    if (++takes==3) { (void)stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",1); binds_at_claim=harness_ramfb_binds; }
+}
+static int stop_as_a_sleeper_wakes(void)
+{
+    CHECK(setup(2));
+    second_runs(); vcpu[0].apic.svr=0x1ff;
+    sleeps=0; takes=0; on_taken=stop_at_the_wake; harness_on_sleep=message_while_asleep;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],hlt_on,1);
+    CHECK(sleeps==1 && stop && !strcmp(stop,"OTHER PROCESSOR") && harness_entries==1 && harness_ramfb_binds==binds_at_claim);
+    return 0;
+}
+
 /* The same message, sent the moment the sleeper gives the lock up: the sender
  * must see that it has to kick. */
 static void message_at_release(void)
@@ -503,6 +520,7 @@ int main(void)
 {
     CHECK(!wake_by_message());
     CHECK(!wake_at_release());
+    CHECK(!stop_as_a_sleeper_wakes());
     CHECK(!wake_by_nmi());
     CHECK(!wake_by_timer());
     CHECK(!silent_successor());
