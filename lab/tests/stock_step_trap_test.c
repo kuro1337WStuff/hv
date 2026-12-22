@@ -111,9 +111,9 @@ void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstate
 { (void)vmcb_pa; (void)frame; (void)ext_host_pa; (void)banks; }
 #pragma warning(pop)
 
-#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s [%s tf=%u shadow=%u]\n",__LINE__,#c,site_name,tf,shadow); return 1; } } while (0)
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s [%s tf=%u shadow=%u rf=%u]\n",__LINE__,#c,site_name,tf,shadow,rf); return 1; } } while (0)
 static const char *site_name="-";
-static unsigned tf, shadow;
+static unsigned tf, shadow, rf;
 
 enum { Nrips=1u<<3, DecodeAssists=1u<<7, Vector5=0x15 };
 #define FINAL (1ull<<32)
@@ -190,33 +190,34 @@ static int cold(void)
 }
 
 static UINT64 pending; /* an event already queued when the exit is handled */
-/* A fresh exit at RIP = CODE; TF and the shadow as the case asks. */
+/* A fresh exit at RIP = CODE; TF, RF and the shadow as the case asks. */
 static void exited(UINT64 code, UINT64 info1, UINT64 info2, UINT64 next)
 {
     FIELD(UINT64,ExitCode)=code; FIELD(UINT64,Info1)=info1; FIELD(UINT64,Info2)=info2;
     FIELD(UINT64,Rip)=CODE; FIELD(UINT64,NextRip)=next; FIELD(UINT64,0x88)=0; FIELD(UINT32,0xa8)=0;
-    FIELD(UINT32,0x68)=shadow; FIELD(UINT64,Flags)=2|(tf?0x100u:0u); FIELD(UINT64,Dr6)=DR6_BEFORE;
+    FIELD(UINT32,0x68)=shadow; FIELD(UINT64,Flags)=2|(tf?0x100u:0u)|(rf?0x10000u:0u); FIELD(UINT64,Dr6)=DR6_BEFORE;
     vcpu.events.queued=pending; vcpu.events.queued_soft=0;
 }
 
-/* The instruction completed: RIP past it, shadow over, and the trap exactly
- * when TF was set. */
+/* The instruction completed: RIP past it, shadow over, RF clear, and the
+ * trap exactly when TF was set. */
 static int completed(UINT64 next)
 {
     CHECK(FIELD(UINT64,Rip)==next);
     CHECK(!FIELD(UINT32,0x68));
     CHECK(vcpu.events.queued==(tf?DB_EVENT:0));
     CHECK(FIELD(UINT64,Dr6)==(tf?DR6_AFTER:DR6_BEFORE));
-    CHECK((FIELD(UINT64,Flags)&0x100u)==(tf?0x100u:0u)); /* TF itself stays for the frame the #DB pushes */
+    CHECK((FIELD(UINT64,Flags)&0x10100u)==(tf?0x100u:0u)); /* TF itself stays for the frame the #DB pushes */
     CHECK(poison_kept());
     return 0;
 }
-/* Nothing of the completion happened: RIP, shadow, DR6 and queue are as the
- * exit left them. */
+/* Nothing of the completion happened: RIP, shadow, RF, DR6 and queue are as
+ * the exit left them. */
 static int untouched(UINT64 queued)
 {
     CHECK(FIELD(UINT64,Rip)==CODE);
     CHECK(FIELD(UINT32,0x68)==shadow);
+    CHECK((FIELD(UINT64,Flags)&0x10000u)==(rf?0x10000u:0u));
     CHECK(FIELD(UINT64,Dr6)==DR6_BEFORE);
     CHECK(vcpu.events.queued==queued);
     CHECK(poison_kept());
@@ -243,6 +244,17 @@ static const char *cr4_write(void)
     return intercept();
 }
 static const char *wbinvd(void) { exited(0x89,0,0,CODE+2); return intercept(); }
+static const char *msr_access(UINT64 write)
+{
+    exited(0x7c,write,0,CODE+2); frame[1]=0xc0000102u; frame[2]=0; FIELD(UINT64,Rax)=0x5000; /* KernelGsBase */
+    return intercept();
+}
+static const char *msr_read(void) { return msr_access(0); }
+static const char *msr_write(void)
+{
+    const char *stop=msr_access(1);
+    return stop || FIELD(UINT64,0x620)==0x5000 ? stop : "WRITTEN VALUE";
+}
 static const char *port_in(void)
 {
     exited(0x7b,(0x21ull<<16)|(1u<<9)|(1u<<4)|1u,CODE+1,0); FIELD(UINT64,Rax)=0;
@@ -334,6 +346,8 @@ static const struct { const char *name; const char *(*run)(void); UINT64 next; i
     {"intercept retire: CPUID at CPL 3",retire_cpl3,CODE+2,0},
     {"intercept retire: CR4 write",cr4_write,CODE+3,0},
     {"intercept retire: WBINVD",wbinvd,CODE+2,0},
+    {"intercept retire: RDMSR",msr_read,CODE+2,0},
+    {"intercept retire: WRMSR",msr_write,CODE+2,0},
     {"IN",port_in,CODE+1,0},
     {"OUT",port_out,CODE+1,0},
     {"REP INSB last element",insb_one,CODE+2,0},
@@ -349,7 +363,7 @@ enum { Sites=sizeof sites/sizeof sites[0] };
 
 static int every_site(void)
 {
-    for (unsigned n=0;n<Sites;++n) for (tf=0;tf<2;++tf) for (shadow=0;shadow<2;++shadow) {
+    for (unsigned n=0;n<Sites;++n) for (tf=0;tf<2;++tf) for (shadow=0;shadow<2;++shadow) for (rf=0;rf<2;++rf) {
         site_name=sites[n].name;
         CHECK(cold());
         if (sites[n].pe) CHECK(pe_setup());
@@ -378,6 +392,7 @@ static int every_site(void)
             CHECK(!stock_event_enter(&vcpu.events,vmcb,&vcpu.apic) && !FIELD(UINT32,0xa8));
         }
     }
+    rf=0;
     return 0;
 }
 
@@ -423,8 +438,9 @@ static int queued_event(void)
     return 0;
 }
 
-/* RF is cleared by every instruction that completes. CPUID (whose gate
- * accepts it) and HLT (which has no gate) can arrive with it set. */
+/* RF is cleared by every instruction that completes: every_site() runs each
+ * owner with it set. Here the retire step by itself, and HLT with and
+ * without an nRIP. */
 static int resume_flag(void)
 {
     tf=0; shadow=0; site_name="RF at the intercept retire";
@@ -450,22 +466,19 @@ static int resume_flag(void)
     return 0;
 }
 
-/* Only the owners that complete an instruction accept TF and a shadow; the
- * predicate of the others refuses both, and neither takes RF or VM. */
+/* Only the owners that complete an instruction accept TF, RF and a shadow;
+ * the predicate of the others refuses all three, and neither takes VM. */
 static int predicates(void)
 {
     site_name="mode predicates"; CHECK(cold());
-    for (tf=0;tf<2;++tf) for (shadow=0;shadow<2;++shadow) {
+    for (tf=0;tf<2;++tf) for (shadow=0;shadow<2;++shadow) for (rf=0;rf<2;++rf) {
         exited(0x400,0,0,0);
         CHECK(stock_completing_long_mode(vmcb));
-        CHECK(stock_plain_long_mode(vmcb)==(!tf && !shadow));
-    }
-    tf=0; shadow=0;
-    static const UINT64 refused[]={0x10002,0x20002};
-    for (unsigned i=0;i<2;++i) {
-        exited(0x400,0,0,0); FIELD(UINT64,Flags)=refused[i];
+        CHECK(stock_plain_long_mode(vmcb)==(!tf && !shadow && !rf));
+        FIELD(UINT64,Flags)|=0x20000;
         CHECK(!stock_completing_long_mode(vmcb) && !stock_plain_long_mode(vmcb));
     }
+    tf=0; shadow=0; rf=0;
     return 0;
 }
 
@@ -517,17 +530,20 @@ static int late_refusals(void)
     return 0;
 }
 
-/* REP with elements left is not complete: no trap and the shadow stays.
- * Single-stepping it is refused before a byte moves. */
+/* REP with elements left is not complete: no trap, and the shadow and RF
+ * stay. Single-stepping it is refused before a byte moves. */
 static int rep(void)
 {
     for (int in=1;in>=0;--in) {
         site_name=in?"REP INSB with more":"REP OUTSB with more";
         tf=0; shadow=1;
-        CHECK(cold());
-        CHECK(!string_port(in,3));
-        CHECK(frame[1]==2);
-        if (untouched(0)) return 1;
+        for (rf=0;rf<2;++rf) {
+            CHECK(cold());
+            CHECK(!string_port(in,3));
+            CHECK(frame[1]==2);
+            if (untouched(0)) return 1;
+        }
+        rf=0;
         site_name=in?"REP INSB under TF":"REP OUTSB under TF";
         tf=1; shadow=1;
         CHECK(cold());
@@ -638,6 +654,6 @@ int main(void)
     }
     if (every_site() || queued_event() || resume_flag() || predicates() || late_refusals() || rep() || restart() ||
         not_completed() || waiting()) return 1;
-    puts("stock step trap: PASS (every completion ends the shadow and queues one #DB under TF; refusals, restarts and injected faults do not)");
+    puts("stock step trap: PASS (every completion ends the shadow, clears RF and queues one #DB under TF; refusals, restarts and injected faults do not)");
     return 0;
 }

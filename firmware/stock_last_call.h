@@ -15,7 +15,7 @@
  * prints them as MST, MVA and MWG (stock_uefi.h). */
 typedef struct {
     /** How far the call got. 0: an entry precondition refused it (among them
-     * stock_completing_long_mode: RF, CPL above 0; a valid EXITINTINFO; no
+     * stock_completing_long_mode: VM, CPL above 0; a valid EXITINTINFO; no
      * decode assists). 1: not a final, not-present
      * data fault in a device hole. 2: instruction form refused. 3: operand
      * address formed; a retired access also leaves 3. 4: operand misaligned
