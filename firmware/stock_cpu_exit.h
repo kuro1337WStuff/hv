@@ -18,6 +18,7 @@
 #include "stock_exit_dispatch.h"
 #include "stock_exit_cpuid.h"
 #include "stock_exit_msr.h"
+#include "w01_memory.h" /* StockArena, w01_page; after the VMCB layout */
 
 #define STOCK_CPU_CR4       0x6f8u /* DE, PAE, MCE, PGE, OSFXSR, OSXMMEXCPT */
 #define STOCK_CPU_EFER      (SVME|0xd01ull) /* LME, LMA, NXE, SCE; SVME internal only */
@@ -60,12 +61,13 @@ static inline int stock_cpu_host_ready(UINT32 *vector5)
 /** Write the VMCB01 intercept policy and permission maps on a private cold
  * VMCB (APM vol. 2 Appendix B, §15.10.1, §15.11). Intercept vectors 0-4 are
  * the OR of the rows of STOCK_INTERCEPT_POLICY; vector 5 is `vector5` from
- * stock_cpu_host_ready. The IOPM (3 pages at VMCB page index Iopm) is built
- * from stock_port_rows and the MSRPM (2 pages at Msrpm) from the MSR
- * contract stock_msr_rows; both pages are L1-private, so the guest cannot
- * write either map. Returns 0 when a contract row cannot be expressed in
+ * stock_cpu_host_ready. The IOPM (3 pages at page index Iopm of the control
+ * arena `arena`) is built from stock_port_rows and the MSRPM (2 pages at
+ * Msrpm) from the MSR contract stock_msr_rows; both maps are L1-private, so
+ * the guest cannot write either. The VMCB's IopmPa and MsrpmPa are not
+ * written here. Returns 0 when a contract row cannot be expressed in
  * the MSRPM; the map is then intercept-all and the caller must not enter. */
-static inline int stock_cpu_controls(UINT8 *vmcb, UINT32 vector5)
+static inline int stock_cpu_controls(UINT8 *vmcb, StockArena *arena, UINT32 vector5)
 {
     FIELD(UINT32,0)=STOCK_POLICY_VECTOR0;
     FIELD(UINT32,4)=STOCK_POLICY_VECTOR1;
@@ -73,8 +75,8 @@ static inline int stock_cpu_controls(UINT8 *vmcb, UINT32 vector5)
     FIELD(UINT32,Intercepts)=STOCK_POLICY_VECTOR3;
     FIELD(UINT32,SvmIntercepts)=STOCK_POLICY_VECTOR4;
     FIELD(UINT32,0x14)=vector5;
-    stock_policy_build_iopm(vmcb+Iopm*EFI_PAGE_SIZE,stock_port_rows,StockPortRowCount);
-    return stock_msrpm_build(vmcb+Msrpm*EFI_PAGE_SIZE,stock_msr_rows,StockMsrRowCount);
+    stock_policy_build_iopm(w01_page(arena,Iopm),stock_port_rows,StockPortRowCount);
+    return stock_msrpm_build(w01_page(arena,Msrpm),stock_msr_rows,StockMsrRowCount);
 }
 
 /** Cheap per-entry check that the control area still equals the policy.
@@ -87,19 +89,22 @@ static inline int stock_cpu_controls(UINT8 *vmcb, UINT32 vector5)
  * what `events` requested for this entry (stock_event_entry_legal,
  * stock_event_cr_legal); every other bit of vectors 0 and 3 is the policy
  * table's, and the CR8-read bit is never set. Call after
- * stock_event_enter(). Caller separately owns the NPT, full-flush policy,
- * XSAVE and backing. */
+ * stock_event_enter(). The permission maps are the board's one pair, at
+ * pages Iopm and Msrpm of the control arena `arena`: the VMCB must name
+ * those, wherever it lies itself. Caller separately owns the NPT, full-flush
+ * policy, XSAVE and backing. */
 _Static_assert(!(STOCK_POLICY_VECTOR3&STOCK_EVENT_DYNAMIC_INTERCEPTS),"VINTR and IRET intercepts are per-entry, not policy rows");
 _Static_assert(!(STOCK_POLICY_VECTOR0&(StockEvtCr8ReadIntercept|StockEvtCr8WriteIntercept)),"CR8 is the processor's V_TPR, not a policy row");
-static inline int stock_cpu_controls_ready(UINT8 *vmcb, UINT32 vector5, const StockEvents *events, unsigned inject_vec)
+static inline int stock_cpu_controls_ready(UINT8 *vmcb, StockArena *arena, UINT32 vector5, const StockEvents *events,
+                                           unsigned inject_vec)
 {
-    return vmcb && events && !(vector5&~STOCK_POLICY_VECTOR5_GATED) && (!(vector5&1) || (vector5&16)) &&
+    return vmcb && arena && events && !(vector5&~STOCK_POLICY_VECTOR5_GATED) && (!(vector5&1) || (vector5&16)) &&
            stock_event_cr_legal(events,FIELD(UINT32,0),STOCK_POLICY_VECTOR0) && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 &&
            FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2 & ~(inject_vec<32u ? (1u<<inject_vec) : 0u)) &&
            stock_event_entry_legal(events,FIELD(UINT64,IntControl),FIELD(UINT32,Intercepts),STOCK_POLICY_VECTOR3) &&
            FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==vector5 &&
-           FIELD(UINT64,IopmPa)==(UINTN)vmcb+Iopm*EFI_PAGE_SIZE &&
-           FIELD(UINT64,MsrpmPa)==(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE &&
+           FIELD(UINT64,IopmPa)==(UINTN)w01_page(arena,Iopm) &&
+           FIELD(UINT64,MsrpmPa)==(UINTN)w01_page(arena,Msrpm) &&
            FIELD(UINT64,NpEnable)==1 && FIELD(UINT32,Asid)==1 &&
            FIELD(UINT64,0xb8)==0 && FIELD(UINT32,0xc0)==0 &&
            !(FIELD(UINT64,GuestEfer)&~STOCK_CPU_EFER) && (FIELD(UINT64,GuestEfer)&SVME) &&

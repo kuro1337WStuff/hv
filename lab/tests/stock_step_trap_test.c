@@ -124,9 +124,16 @@ enum { Nrips=1u<<3, DecodeAssists=1u<<7, Vector5=0x15 };
 #define DR6_BEFORE UINT64_C(0xffffafff)             /* reset value with B3-B0, BD and BT set */
 #define DR6_AFTER  UINT64_C(0xffffeff0)             /* BS set, B3-B0 clear, BD and BT kept */
 
-static _Alignas(4096) UINT64 arena[StandaloneGuestPages][512];
-static UINT8 *const vmcb=(UINT8 *)arena;
-static UINT64 *const frame=arena[Code];
+static _Alignas(4096) UINT8 vmcb[EFI_PAGE_SIZE];          /* the VMCB of the vCPU */
+static _Alignas(4096) UINT8 arena_bytes[StandaloneGuestPages*EFI_PAGE_SIZE];
+static StockArena *const arena=(StockArena *)arena_bytes; /* control arena, apart from the VMCB */
+static UINT64 frame[14];
+enum { Poison=0xe7 };                                     /* fills arena page Vmcb */
+static int poison_kept(void)
+{
+    for (unsigned i=0;i<EFI_PAGE_SIZE;++i) if (w01_page(arena,Vmcb)[i]!=Poison) return 0;
+    return 1;
+}
 static UINT8 *dram;
 static StockBoard board;
 static StockVcpu vcpu;
@@ -145,18 +152,21 @@ static int cold(void)
 {
     static const StockPeiPorts fresh=STOCK_PEI_COLD(&stock_ram);
     static const StockXapic fresh_apic=STOCK_XAPIC_COLD;
-    memset(arena,0,sizeof arena); memset(&vcpu,0,sizeof vcpu); memset(&board,0,sizeof board);
+    memset(vmcb,0,sizeof vmcb); memset(arena_bytes,0,sizeof arena_bytes); memset(frame,0,sizeof frame);
+    memset(&vcpu,0,sizeof vcpu); memset(&board,0,sizeof board);
+    memset(w01_page(arena,Vmcb),Poison,EFI_PAGE_SIZE);
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0; inject_vec=0xffffffffu;
     if (!q35_low_ram_bind(&stock_ram,(UINTN)dram,Q35_LOW_DRAM_BYTES)) return 0;
-    w01_memory(vmcb);
-    FIELD(UINT64,IopmPa)=(UINTN)vmcb+Iopm*EFI_PAGE_SIZE;
-    FIELD(UINT64,MsrpmPa)=(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE;
+    w01_memory(arena);
+    FIELD(UINT64,IopmPa)=(UINTN)w01_page(arena,Iopm);
+    FIELD(UINT64,MsrpmPa)=(UINTN)w01_page(arena,Msrpm);
     FIELD(UINT32,Asid)=1; FIELD(UINT32,IntControl)=1u<<24;
-    FIELD(UINT64,NpEnable)=1; FIELD(UINT64,NestedCr3)=(UINTN)w01_page(vmcb,Pml4);
+    FIELD(UINT64,NpEnable)=1; FIELD(UINT64,NestedCr3)=(UINTN)w01_page(arena,Pml4);
     FIELD(UINT64,Dr6)=DR6_BEFORE; FIELD(UINT64,Dr7)=0x400; FIELD(UINT64,Flags)=2;
     FIELD(UINT64,Cr0)=0x80000033u; FIELD(UINT64,Cr3)=TABLES; FIELD(UINT64,Cr4)=0x6f8;
     FIELD(UINT64,GuestEfer)=SVME|0xd01; FIELD(UINT16,Cs+2)=0x29b; FIELD(UINT32,Cs+4)=0xffffffffu;
-    if (!stock_cpu_controls(vmcb,Vector5) || !stock_npt_owned(vmcb,TRUE)) return 0;
+    if (!stock_cpu_controls(vmcb,arena,Vector5) || !stock_npt_owned(vmcb,arena,TRUE)) return 0;
+    board.arena=arena;
     /* Guest tables: PML4[0] -> PDPT; its entries 0, 1 and 3 -> page
      * directories of 2 MiB identity leaves. */
     static const unsigned slot[3]={0,1,3};
@@ -192,6 +202,7 @@ static int completed(UINT64 next)
     CHECK(vcpu.events.queued==(tf?DB_EVENT:0));
     CHECK(FIELD(UINT64,Dr6)==(tf?DR6_AFTER:DR6_BEFORE));
     CHECK((FIELD(UINT64,Flags)&0x100u)==(tf?0x100u:0u)); /* TF itself stays for the frame the #DB pushes */
+    CHECK(poison_kept());
     return 0;
 }
 /* Nothing of the completion happened: RIP, shadow, DR6 and queue are as the
@@ -202,6 +213,7 @@ static int untouched(UINT64 queued)
     CHECK(FIELD(UINT32,0x68)==shadow);
     CHECK(FIELD(UINT64,Dr6)==DR6_BEFORE);
     CHECK(vcpu.events.queued==queued);
+    CHECK(poison_kept());
     return 0;
 }
 
@@ -257,33 +269,33 @@ static const char *hlt(void)
 static int pe_setup(void)
 {
     const StockPeStoreSite *s=&stock_pe_store_sites[0];
-    UINT64 *pt=w01_table(vmcb,StockShadowPt), *info=w01_table(vmcb,StockPeInfo), *ppt=w01_table(vmcb,StockPePt);
-    w01_table(vmcb,StockShadowInfo)[0]=SHADOW_BASE;
+    UINT64 *pt=w01_table(arena,StockShadowPt), *info=w01_table(arena,StockPeInfo), *ppt=w01_table(arena,StockPePt);
+    w01_table(arena,StockShadowInfo)[0]=SHADOW_BASE;
     for (unsigned i=0;i<512;++i) {
         const UINT64 gpa=SHADOW_BASE+(UINT64)i*4096;
         pt[i]=(stock_ram.backing_pa+gpa)|(gpa<SHADOW_BASE+0x8000?5ull:(W01_NX|7ull));
     }
-    w01_table(vmcb,W01PdRam)[SHADOW_BASE>>21]=(UINTN)w01_page(vmcb,StockShadowPt)|7ull;
+    w01_table(arena,W01PdRam)[SHADOW_BASE>>21]=(UINTN)w01_page(arena,StockShadowPt)|7ull;
     info[0]=1; info[1]=PE_BASE; info[2]=PE_BASE+0x2000;
     for (unsigned i=0;i<512;++i) {
         const UINT64 gpa=(PE_BASE&~0x1fffffull)+(UINT64)i*4096;
         ppt[i]=(stock_ram.backing_pa+gpa)|(gpa>=PE_BASE && gpa<PE_BASE+0x2000?5ull:(W01_NX|7ull));
     }
-    w01_table(vmcb,W01PdRam+1)[(PE_BASE>>21)&511]=(UINTN)w01_page(vmcb,StockPePt)|7ull;
+    w01_table(arena,W01PdRam+1)[(PE_BASE>>21)&511]=(UINTN)w01_page(arena,StockPePt)|7ull;
     memcpy(dram+PE_BASE+s->rip_rva,s->bytes,s->len);
     test_pin=stock_pe_store_s3_hash;
     /* A table that is no longer cold has the flash XIP frames executable. */
     for (unsigned n=0;n<1024;++n)
-        if (stock_xip_frame(W01_FLASH_GPA+n*4096)) w01_table(vmcb,W01PtFlash+n/512)[n%512]&=~W01_NX;
-    return stock_npt_owned(vmcb,FALSE);
+        if (stock_xip_frame(W01_FLASH_GPA+n*4096)) w01_table(arena,W01PtFlash+n/512)[n%512]&=~W01_NX;
+    return stock_npt_owned(vmcb,arena,FALSE);
 }
 static const char *pe_store(void)
 {
     const StockPeStoreSite *s=&stock_pe_store_sites[0];
     exited(0x400,FINAL|3,(PE_BASE+s->dest_rva)&~0xfffull,0);
     FIELD(UINT64,Rip)=PE_BASE+s->rip_rva;
-    w01_table(vmcb,StockPeInfo)[40]=0; /* the site's hit budget */
-    return stock_pe_store_exit(vmcb,frame,&vcpu.events) ? 0 : "PE STORE REFUSED";
+    w01_table(arena,StockPeInfo)[40]=0; /* the site's hit budget */
+    return stock_pe_store_exit(vmcb,arena,frame,&vcpu.events) ? 0 : "PE STORE REFUSED";
 }
 
 static const struct { const char *name; const char *(*run)(void); UINT64 next; int pe; } sites[]={
@@ -436,7 +448,7 @@ static int late_refusals(void)
         static const UINT8 store[2]={0x89,0x03}; /* MOV [RBX],EAX to a register the APIC refuses */
         exited(0x400,FINAL|6,STOCK_APIC_BASE+0x30,0);
         FIELD(UINT8,0xd0)=2; memcpy(vmcb+0xd1,store,2); *stock_cpu_gpr(vmcb,frame,3)=STOCK_APIC_BASE+0x30;
-        CHECK(!stock_mmio_mov_exit(vmcb,&board.ports,&vcpu.apic,frame,board.features,&vcpu.mmio,&vcpu.events));
+        CHECK(!stock_mmio_mov_exit(vmcb,arena,&board.ports,&vcpu.apic,frame,board.features,&vcpu.mmio,&vcpu.events));
         CHECK(vcpu.mmio.stage==6);
         if (untouched(0)) return 1;
     }
@@ -445,14 +457,14 @@ static int late_refusals(void)
         static const UINT8 store[2]={0x89,0x08};
         exited(0x400,FINAL|3,W01_CODE_GPA,0);
         FIELD(UINT8,0xd0)=2; memcpy(vmcb+0xd1,store,2); FIELD(UINT64,Rax)=W01_CODE_GPA+0x1000;
-        CHECK(!stock_flash_noop_write(vmcb,frame,board.features,&vcpu.events));
+        CHECK(!stock_flash_noop_write(vmcb,arena,frame,board.features,&vcpu.events));
         if (untouched(0)) return 1;
     }
     site_name="PE store: image bytes changed"; CHECK(cold() && pe_setup());
     test_pin=stock_pe_store_dxe_hash;
     CHECK(pe_store()!=0);
     CHECK(FIELD(UINT32,0x68)==1 && FIELD(UINT64,Dr6)==DR6_BEFORE && !vcpu.events.queued &&
-          FIELD(UINT64,Rip)==PE_BASE+stock_pe_store_sites[0].rip_rva && !w01_table(vmcb,StockPeInfo)[40]);
+          FIELD(UINT64,Rip)==PE_BASE+stock_pe_store_sites[0].rip_rva && !w01_table(arena,StockPeInfo)[40]);
     return 0;
 }
 
@@ -491,7 +503,7 @@ static int restart(void)
         UINT8 *page=ram(0x600000,0x200000);
         CHECK(page!=NULL);
         exited(0x400,FINAL|0x15,0x600000,0); FIELD(UINT64,Rip)=0x600000;
-        const BOOLEAN exec=stock_lazy_exec_page(vmcb,&vcpu.lazy);
+        const BOOLEAN exec=stock_lazy_exec_page(vmcb,arena,&vcpu.lazy);
         CHECK(exec==!tf);
         CHECK(FIELD(UINT64,Rip)==0x600000 && FIELD(UINT32,0x68)==1 && !vcpu.events.queued && FIELD(UINT64,Dr6)==DR6_BEFORE);
         if (tf) continue;

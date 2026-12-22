@@ -20,13 +20,15 @@
  * records its name in `last->refusal`; the caller stops. A served access is
  * completed by stock_event_insn_done(); a REP string with elements left is
  * not, and leaves RIP, the interrupt shadow and the event queue alone.
+ * @param vmcb VMCB of the stopped vCPU.
+ * @param arena base of the control arena; only the string forms reach it.
  * @param last   the stopped vCPU's record (stock_last_call.h).
  * @param events the same vCPU's event state. */
-static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last,
+static BOOLEAN stock_port_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last,
                                StockEvents *events)
 {
     last->refusal="IOIO PRECONDITION";
-    if (!vmcb || !frame || !board || !events || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||
+    if (!vmcb || !arena || !frame || !board || !events || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||
         (FIELD(UINT32,0x88)&(1u<<31)) || !stock_completing_long_mode(vmcb)) return FALSE;
     last->refusal=stock_event_step_refused(events,vmcb);
     if (last->refusal) return FALSE;
@@ -43,8 +45,8 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockPeiPorts *board, UINT64 frame[1
             last->fw_cfg.stage=1;
             return FALSE;
         }
-        if ((io.in ? stock_fw_cfg_rep_insb(vmcb,board,frame,&last->fw_cfg,events)
-                   : stock_fw_cfg_rep_outsb(vmcb,board,frame,&last->fw_cfg,events))==StockInsRefused) {
+        if ((io.in ? stock_fw_cfg_rep_insb(vmcb,arena,board,frame,&last->fw_cfg,events)
+                   : stock_fw_cfg_rep_outsb(vmcb,arena,board,frame,&last->fw_cfg,events))==StockInsRefused) {
             last->refusal=last->fw_cfg.stage==StockInsStageStep ? "IOIO REP WITH TF" : "IOIO FW_CFG STREAM";
             return FALSE;
         }
