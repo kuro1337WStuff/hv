@@ -52,7 +52,7 @@ static int unchanged_by(StockExitResult *out)
     return !memcmp(save,vmcb,sizeof(save)) && !memcmp(frame,regs,sizeof(frame)) && !memcmp(&b,&bank,sizeof(b));
 }
 
-/* AMD APM vol. 2 §4.5.3 (canonical addresses) and §6.1.1 (SFMASK). */
+/* AMD APM vol. 2 §4.5.3 (canonical addresses), §6.1.1 (SFMASK) and §7.8.1 (PAT). */
 static int value_checks(void)
 {
     StockExitResult r;
@@ -86,6 +86,23 @@ static int value_checks(void)
     CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x618)==0xffffffff);
     stopped(0xc0000084u,0,0);
     CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0xffffffff);
+    const UINT64 pat_reset=UINT64_C(0x0007040600070406);
+    for (unsigned at=0;at<8;++at) for (unsigned type=0;type<256;++type) {
+        stopped(0x277,1,pat_reset);
+        CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
+        const UINT64 value=(pat_reset&~(UINT64_C(0xff)<<(at*8)))|((UINT64)type<<(at*8));
+        const int legal=(type==0 || type==1 || type==4 || type==5 || type==6 || type==7);
+        stopped(0x277,1,value);
+        if (legal)
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,Pat)==value);
+        else {
+            CHECK(unchanged_by(&r));
+            CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
+            CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
+            CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
+                  !ev.queued && FIELD(UINT64,Rip)==0x1000 && FIELD(UINT64,Pat)==pat_reset);
+        }
+    }
     return 0;
 }
 
@@ -99,8 +116,8 @@ int main(void)
         if (i) CHECK(stock_msr_rows[i-1].last<r->first);
         if (r->backing==StockMsrVmcb) CHECK(r->first==r->last && r->where>=0x400 && r->where<0x1000-7 && !(r->where&7));
         if (r->backing==StockMsrSlot) CHECK((unsigned)r->where+(r->last-r->first)<StockMsrSlotCount);
-        if (r->backing==StockMsrVmcb || r->backing==StockMsrSlot) CHECK(r->write>StockMsrWriteCanonical || r->value);
-        if (r->backing==StockMsrConst) CHECK(r->write>StockMsrWriteCanonical);
+        if (r->backing==StockMsrVmcb || r->backing==StockMsrSlot) CHECK(r->write>StockMsrWritePat || r->value);
+        if (r->backing==StockMsrConst) CHECK(r->write>StockMsrWritePat);
         CHECK(r->backing!=StockMsrPass); /* no pass-through today: no hardware MSR is exposed */
         for (UINT32 m=r->first;;++m) { CHECK(stock_msr_find(m)==r); if (m==r->last) break; }
     }

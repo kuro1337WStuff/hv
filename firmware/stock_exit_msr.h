@@ -11,7 +11,8 @@
  * Value checks of WRMSR, for values the processor would refuse. FS.base,
  * GS.base, KernelGsBase, LSTAR and CSTAR take canonical 48-bit addresses
  * only (vol. 2 §4.5.3; vol. 3 SWAPGS, SYSCALL, WRMSR); the board has no
- * five-level paging. SFMASK bits 63:32 read as zero (vol. 2 §6.1.1).
+ * five-level paging. PAT takes defined memory types only (vol. 2 §7.8.1).
+ * SFMASK bits 63:32 read as zero (vol. 2 §6.1.1).
  * SYSENTER_ESP and SYSENTER_EIP are stored as written: no statement about
  * canonical values for them was found in the APM. MTRR, VM_CR and
  * C001_0000h-C001_003Fh are stored unchecked too; they are Slot rows,
@@ -38,16 +39,30 @@ typedef enum {
 } StockMsrBacking;
 
 /** What WRMSR does for Vmcb/Slot/Const rows.
+ * The modes that store come first: the handler compares against the last.
  * Store:  (EDX:EAX & value-mask) replaces the backing value.
  * Canonical: Store, of a canonical 48-bit address only; any other value is
  *         #GP(0) and changes nothing.
+ * Pat:    Store, of a value stock_msr_pat_legal() accepts only; any other
+ *         value is #GP(0) and changes nothing.
  * Ignore: accepted and dropped (the base's behaviour for capability and
  *         machine-check registers the firmware and Windows write).
  * Stop:   containment stop; the write would change a fixed board fact.
  * Same:   Const rows only. A write of exactly the row's `value` changes
  *         nothing and is accepted; any other value is the same containment
  *         stop as Stop. */
-typedef enum { StockMsrWriteStore, StockMsrWriteCanonical, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame } StockMsrWrite;
+typedef enum { StockMsrWriteStore, StockMsrWriteCanonical, StockMsrWritePat, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame } StockMsrWrite;
+
+/** Is every PA field of `pat` one of UC 0, WC 1, WT 4, WP 5, WB 6, UC- 7,
+ * with the reserved bits 7:3 of its byte zero? APM vol. 2 §7.8.1 Table 7-9:
+ * WRMSR of anything else is #GP(0), and VMRUN refuses it as G_PAT
+ * (§15.25.4). Pure. */
+static inline int stock_msr_pat_legal(uint64_t pat)
+{
+    for (unsigned i=0;i<8;++i,pat>>=8)
+        if ((pat&0xff)>7 || (pat&0xfe)==2) return 0;
+    return 1;
+}
 
 /** Software MSR storage, one bank per vCPU. Zero at cold start.
  * With HV_DBG_CPU, `same_writes` counts accepted writes on Same rows since
@@ -110,7 +125,7 @@ static const StockMsrRow stock_msr_rows[]={
     {0x0000017au,0x0000017au,StockMsrConst,StockMsrWriteIgnore,0,0,"MCG_STATUS"},
     {0x0000017bu,0x0000017bu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMcgCtl,STOCK_MSR_ALL,"MCG_CTL"},
     {0x00000200u,0x00000276u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMtrr,STOCK_MSR_ALL,"MTRR"},
-    {0x00000277u,0x00000277u,StockMsrVmcb, StockMsrWriteStore, 0x668,STOCK_MSR_ALL,"PAT"},          /* G_PAT */
+    {0x00000277u,0x00000277u,StockMsrVmcb, StockMsrWritePat, 0x668,STOCK_MSR_ALL,"PAT"},          /* G_PAT */
     {0x00000278u,0x000002ffu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMtrr+0x78,STOCK_MSR_ALL,"MTRR"},
     {0x00000400u,0x000004ffu,StockMsrConst,StockMsrWriteIgnore,0,0,"MC bank"},
     {0x00000800u,0x000008ffu,StockMsrGp,   StockMsrWriteStop,  0,0,"x2APIC"},
