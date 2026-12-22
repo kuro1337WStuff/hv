@@ -8,6 +8,24 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[291 · Forced exits among events](trials/291.md) — draft #489 at `c51c9ed`.** Six of eight declared boots end as declared. The new guest `fexit-events` passes four of its five parts with the word `+forced-exit`; in the single-step part no forced exit met a step, and the guest says so. Not shown: a forced exit that cuts a delivery, and Windows with the word.
+
+**[290 · Windows on the board that accepts the resume flag](trials/290.md) — draft #496 at `5b30451`.** Three declared boots with one vCPU, `release`, `debug` and `release +boot +smp`, end as declared. Not shown: that Windows runs the changed path.
+
+**[289 · The resume flag at instruction exits](trials/289.md) — draft #496 at `5b30451`.** The four new cases of the event fixture pass, and two images without the whole fix stop where declared. One line of the fixture was declared wrongly, and one boot gave no result because the host's drive stalled; a declared boot of the same image replaces it.
+
+**[288 · The stock firmware on two processors](trials/288.md) — draft #493 at `3a29b4b`.** Four declared boots end as declared: with one processor an image with `+smp2` reaches the boot manager like the control; with two the run stops at the first instruction of the second vCPU, in real mode at `9F000h`. Not shown: anything the firmware does after it.
+
+**[287 · Windows on the board with both CPU fixes](trials/287.md) — draft #492 at `5810877`, which contains #491.** Three declared boots with one vCPU, `release`, `debug` and `release +boot +smp`, end as declared. Not shown: that Windows runs one of the changed paths.
+
+**[286 · Forced exit with `main` merged in](trials/286.md) — draft #489 at `8789519`.** Six declared boots end as declared. The event fixture passes with the word `+forced-exit`, but no forced exit happened in it. Not shown: a forced exit during the delivery of an event, and Windows with the word.
+
+**[285 · CPU checks for MSR and debug register writes](trials/285.md) — drafts #491 at `9aafe73` and #492 at `5810877`.** Nine of ten declared boots end as declared. The board without the MSR checks was declared to stop with `INVALID VMCB` after an undefined PAT type; VMware nested SVM entered the guest instead, and the guest's two cases failed by name.
+
+**[284 · First boots with one vCPU per processor](trials/284.md) — `feature/smp-loop` at `3a29b4b`.** Eight declared boots on two processors end as declared: the fixture guest passes four times on two vCPUs, a missing vCPU has no effect, and three planted faults stop by their names. Not shown: firmware or Windows on more than one vCPU.
+
+**[283 · First boots of the forced exit](trials/283.md) — draft #489 at `ab4b202`.** Four declared boots end as declared: with the build word `+forced-exit` the guest's timer handler runs in a loop without exits, on both boots, and without the word it does not. With the guest's timer masked no exit is forced. Not shown: Windows with the word, and a forced exit during the delivery of an event.
+
 **[282 · Boots of two fixes for what a guest program can do with `CPUID`](trials/282.md) — drafts #485 at `c1a5e0e` and #486 at `36045bc`.** Sixteen declared boots, six of them Windows, end as declared; the host was not kept as quiet as declared during several of the Windows boots. A single-stepped `CPUID`, `RDTSC` and `IN` each give one `#DB`, a `CPUID` after `MOV SS` completes, and leaf `80000001h` `EDX` repeats the nine flags it lacked. The two boards without the fixes fail by name. Not shown: that Windows ran one of the changed paths.
 
 **[281 · Boots of the TSC offset probe](trials/281.md) — draft #483 at `b4825ec`.** Twelve declared boots, two rounds of six, end as declared: on the bench a cleared RDTSC intercept is honoured, the TSC offset is applied and the four processors' readings agree. The guest's timer handler did not run in a loop without exits. Not shown: a TSC ratio of exactly 1, `RDTSCP` and MSR 10h.
