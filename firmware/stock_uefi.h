@@ -754,7 +754,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         v->policy[3]=STOCK_POLICY_VECTOR3|(FIELD(UINT32,Intercepts)&STOCK_EVENT_DYNAMIC_INTERCEPTS);
         StockExitResult result=stock_exit_dispatch(stock_exit_handlers,v->policy,&ctx,vmcb,frame);
         /* A terminal always logs its marker, in every build; resumable
-         * observations (an injected #GP or #UD) are component output
+         * observations (an injected #GP or #UD, a zero CPUID answer) are component output
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
             stock_exit_mark(result.marker,vmcb,frame);

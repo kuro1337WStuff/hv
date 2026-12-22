@@ -4,7 +4,9 @@
  * RunGprGuest's private integer bank. Each handler owns one exit kind
  * (stock_exit_table.h) and returns a verdict that the loop applies
  * (stock_exit_dispatch.h). Input outside a contract table is never answered
- * with dummy data: it stops or injects, with a named marker.
+ * with dummy data: it stops or injects, with a named marker. The one
+ * exception is a CPUID leaf outside the policy, which has no fault to
+ * inject and is answered with zero (stock_exit_cpuid).
  */
 #ifndef HV_STOCK_CPU_EXIT_H
 #define HV_STOCK_CPU_EXIT_H
@@ -145,8 +147,12 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
 /** CPUID (EXITCODE 72h), CPL 0 or 3. A diagnostic-wire v5 request (EAX=1,
  * R10 sentinel, nonzero R11 tag; stock_hypercall.h) is consumed first.
  * Otherwise the leaf in EAX is answered from stock_cpuid_rows; ECX is not
- * an input. A leaf outside the policy stops with marker
- * `HV:UNH:CPUID:UNLISTED` and changes no guest register. Advance on success.
+ * an input. A leaf outside every row is answered with zero in EAX, EBX,
+ * ECX and EDX (the board's choice, stock_exit_cpuid.h) with marker
+ * `HV:CPUID:ZERO`; that line is written after the answer, so its RAX and
+ * RCX are zero and only its RIP tells which instruction asked. Advance on
+ * success; a refused precondition (stock_cpu_insn_gate) is a Terminal
+ * verdict that changes no guest register.
  * @param xprof profile timeline of the vCPU that exited, for wire slot 33. */
 static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], StockXprofTimeline *xprof)
 {
@@ -162,10 +168,11 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], St
     if (stock_wire_dispatch(rax,rcx,rdx,r8,r10,r11,FIELD(UINT8,0x4cb),&stock_wire_session,&stock_wire_stats,xprof))
         return stock_exit_advance();
     const StockCpuidRow *row=stock_cpuid_find((UINT32)FIELD(UINT64,Rax));
-    if (!row) return stock_exit_terminal("CPUID LEAF OUTSIDE POLICY","UNH:CPUID:UNLISTED");
-    stock_cpu_put32(&FIELD(UINT64,Rax),row->eax,wide); stock_cpu_put32(&frame[0],row->ebx,wide);
-    stock_cpu_put32(&frame[1],row->ecx,wide); stock_cpu_put32(&frame[2],row->edx,wide);
-    return stock_exit_advance();
+    stock_cpu_put32(&FIELD(UINT64,Rax),row?row->eax:0,wide); stock_cpu_put32(&frame[0],row?row->ebx:0,wide);
+    stock_cpu_put32(&frame[1],row?row->ecx:0,wide); stock_cpu_put32(&frame[2],row?row->edx:0,wide);
+    StockExitResult r=stock_exit_advance();
+    if (!row) r.marker=HV_CPU_MARK("CPUID:ZERO");
+    return r;
 }
 
 /** Stock board clock: 25 guest TSC ticks per 100 ns of elapsed partition

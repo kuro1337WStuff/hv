@@ -61,7 +61,7 @@
     X(0x00c,1u<<3,        "INIT",                "physical INIT belongs to L1") \
     X(0x00c,1u<<14,       "RDTSC",               "guest TSC is derived from the reference clock") \
     X(0x00c,1u<<15,       "RDPMC",               "no performance counters in the virtual CPU") \
-    X(0x00c,1u<<18,       "CPUID",               "CPUID answers come from the leaf policy") \
+    X(0x00c,1u<<18,       "CPUID",               "CPUID answers come from the leaf policy; outside it they are zero") \
     X(0x00c,1u<<19,       "RSM",                 "no guest SMM") \
     X(0x00c,1u<<22,       "INVD",                "global cache operation") \
     X(0x00c,1u<<24,       "HLT",                 "a halted vCPU is L1 software state") \
