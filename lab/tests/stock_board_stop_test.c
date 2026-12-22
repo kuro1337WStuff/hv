@@ -76,7 +76,7 @@ static int setup(void)
     }
     memset(&board,0,sizeof board);
     if (stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,smp.count,smp.record,&cpu[0].clock)) return 0;
-    board.smp=&smp;
+    stock_board_share(&board,&smp);
     smp.ops=test_ops;
 #if HV_WITH_EXIT_PROFILE
     STOCK_XPROF_BOARD(smp.timeline,smp.count);

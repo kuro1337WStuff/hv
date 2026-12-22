@@ -46,6 +46,10 @@ typedef struct StockBoardSmp {
     StockNptWorld world;
     volatile uint32_t editor;                     /**< world.editor */
     StockSmpShoot shoot;                          /**< world.shoot */
+#if HV_DBG_BOOT
+    uint8_t drop_lines[StockIpiVerdictCount];     /**< lines printed for dropped messages, by verdict
+                                                   * (stock_board_message). Cold: zero, the storage's */
+#endif
 #if HV_WITH_EXIT_PROFILE
     StockXprofTimeline *timeline[STOCK_BOARD_VCPU_MAX]; /**< for STOCK_XPROF_BOARD */
 #endif

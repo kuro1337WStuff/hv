@@ -63,6 +63,17 @@ static StockKickSendResult ring(void)
 static void (*on_taken)(void);
 static void seam_taken(void) { if (on_taken) on_taken(); }
 
+/* The guest's own page tables: the xAPIC page, one to one. */
+static void guest_tables(void)
+{
+    UINT8 *vmcb=page0;
+    UINT64 *table=(UINT64 *)harness_ram(0x1000,0x3000);
+    memset(table,0,0x3000);
+    table[0]=0x2003; table[512+3]=0x3003;
+    table[1024+((STOCK_APIC_BASE>>21)&511)]=(STOCK_APIC_BASE&~UINT64_C(0x1fffff))|0x83;
+    FIELD(UINT64,Cr3)=0x1000;
+}
+
 /* A board of one or two vCPUs, ready to run vCPU 0. */
 static int setup(unsigned vcpus)
 {
@@ -83,7 +94,8 @@ static int setup(unsigned vcpus)
         stock_board_join_vcpu(&smp,1,&vcpu[1],&cpu[1],20,0,clock_of);
     }
     if (stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,smp.count,smp.record,&cpu[0].clock)) return 0;
-    if (vcpus>1) { board.smp=&smp; smp.ops=test_ops; }
+    if (vcpus>1) { stock_board_share(&board,&smp); smp.ops=test_ops; }
+    guest_tables();
     for (unsigned k=0;k<smp.count;++k) if (stock_vcpu_ready(&board,&vcpu[k])) return 0;
     return 1;
 }
@@ -492,6 +504,93 @@ static int blocked_send(void)
     return 0;
 }
 
+/* The guest of vCPU 0 stores EAX to ICR-low through RBX: mov [rbx], eax. */
+static UINT32 icr_low, icr_high;
+static void store_icr(UINT8 *vmcb, UINT64 *frame)
+{
+    vcpu[0].apic.icr_high=icr_high;
+    *stock_cpu_gpr(vmcb,frame,3)=STOCK_APIC_BASE+0x300; FIELD(UINT64,Rax)=icr_low;
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=0x89; FIELD(UINT8,0xd2)=0x03;
+}
+#define ICR_STORE {0x400,(UINT64_C(1)<<32)|6,STOCK_APIC_BASE+0x300,0,store_icr}
+static const HarnessExit six_stores[6]={ICR_STORE,ICR_STORE,ICR_STORE,ICR_STORE,ICR_STORE,ICR_STORE};
+static const char *send_icr(UINT32 low, UINT32 to, unsigned times)
+{
+    icr_low=low; icr_high=to<<24;
+    return harness_run(&board,&cpu[0],&vcpu[0],six_stores,times);
+}
+static unsigned count_of(const char *text)
+{
+    unsigned n=0;
+    for (const char *p=harness_serial;(p=strstr(p,text))!=0;++p) ++n;
+    return n;
+}
+#define BIT_OF(bank) (((bank)[Vector>>5]>>(Vector&31))&1u)
+/* What a guest's ICR write does to the other vCPU: the state, the doorbell
+ * that names it, and a kick when its processor cannot look by itself. */
+static int message_to_other(void)
+{
+    static const struct { UINT32 low; uint64_t bell; } sent[4]={
+        {0x4000|Vector,STOCK_REQ_EVENT},{0x4400,STOCK_REQ_EVENT},{0x4500,STOCK_REQ_INIT},{0x4609,STOCK_REQ_STARTUP}};
+    for (unsigned i=0;i<4;++i) {
+        CHECK(setup(2));
+        if (i<3) { second_runs(); vcpu[1].apic.svr=0x1ff; } else vcpu[1].words.state=StockVcpuAsleep;
+        const char *stop=send_icr(sent[i].low,1,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK((uint64_t)vcpu[1].words.request==(sent[i].bell|STOCK_REQ_STOP) && sends==1);
+        CHECK(!BIT_OF(smp.record[1].inbox)==(i!=0) && !BIT_OF(vcpu[1].apic.irr) && !vcpu[1].apic.nmi==(i!=1));
+        CHECK(smp.record[1].init_req==(i==2) && smp.record[1].startup_req==(i==3) && (i!=3 || smp.record[1].startup_vector==9));
+        CHECK(!vcpu[0].apic.nmi && !BIT_OF(vcpu[0].apic.irr) && !vcpu[0].words.request);
+    }
+    return 0;
+}
+
+static UINT32 control_at[4];
+static void look_at_control(unsigned n) { UINT8 *vmcb=page0; if (n<4) control_at[n]=FIELD(UINT32,IntControl); }
+/* A message to the sender itself is requested once, and rings nobody. With one
+ * vCPU the local APIC delivers it as before. */
+static int message_to_self(void)
+{
+    for (unsigned n=1;n<=2;++n) {
+        CHECK(setup(n));
+        vcpu[0].apic.svr=0x1ff; harness_on_entry=look_at_control;
+        const char *stop=send_icr(0x44000|Vector,0,1); /* shorthand: self */
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK((control_at[1]&StockEvtVIrq) && ((control_at[1]&StockEvtVPrio)>>16)==(Vector>>4));
+        CHECK(BIT_OF(vcpu[0].apic.isr) && !BIT_OF(vcpu[0].apic.irr) && !BIT_OF(smp.record[0].inbox));
+        CHECK(!sends && !vcpu[0].words.request && !board.ports.message==(n==1));
+    }
+    /* A software-disabled local APIC takes no fixed message, its own included:
+     * nothing but the router delivers. */
+    CHECK(setup(2));
+    (void)send_icr(0x44000|Vector,0,1);
+    CHECK(board.router.dropped==1 && !BIT_OF(vcpu[0].apic.irr) && !BIT_OF(vcpu[0].apic.isr));
+    return 0;
+}
+
+/* A message nobody takes is counted, named for the first few times, and rings
+ * nobody. */
+static int message_dropped(void)
+{
+    CHECK(setup(2));
+    second_runs(); vcpu[1].words.state=StockVcpuParked;
+    const char *stop=send_icr(0x4000|Vector,2,6);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==7 && board.router.sent==6 && board.router.dropped==6);
+    CHECK(count_of("HV:SMP:IPI:DROP:NO SUCH VCPU:FROM=0000000000000000:ICR=0200000000004051\r\n")==(HV_DBG_BOOT ? 4u : 0u));
+    CHECK(!sends && !(vcpu[1].words.request&STOCK_REQ_EVENT));
+    return 0;
+}
+
+/* A guest message whose kick finds the ICR busy ends the run. */
+static int message_blocked(void)
+{
+    CHECK(setup(2));
+    second_runs(); vcpu[1].apic.svr=0x1ff; icr_busy=1;
+    const char *stop=send_icr(0x4000|Vector,1,2);
+    CHECK(stop && !strcmp(stop,"IPI PENDING") && harness_entries==1 && !sends && (vcpu[1].words.request&STOCK_REQ_EVENT));
+    return 0;
+}
+
 static void stop_while_asleep(void)
 {
     if (++sleeps>4) { fprintf(stderr,"the sleeper never wakes\n"); exit(1); }
@@ -516,6 +615,56 @@ static int waits_for_startup(void)
     return 0;
 }
 
+/* vCPU 0's messages to vCPU 1, whose loop runs here: the first STARTUP reaches
+ * it asleep, an INIT in guest mode, the next STARTUP asleep again. */
+static void tell_second(UINT32 low, uint64_t bell)
+{
+    (void)stock_smp_ipi_send(&board.router,0,low,1u<<24,0);
+    (void)stock_kick(&vcpu[1].words,&cpu[1].kick,bell,&test_ops,&smp.ipi[1]);
+    harness_nmi_pending=1;
+}
+static void startup_while_asleep(void)
+{
+    if (++sleeps>2) { fprintf(stderr,"the started vCPU sleeps again\n"); exit(1); }
+    tell_second(sleeps==1 ? 0x4609 : 0x460a,STOCK_REQ_STARTUP);
+}
+static struct { UINT64 cs_base, rip, cr0; UINT8 flush; UINT64 seen; unsigned slept; } started[2];
+static void look_at_start(unsigned n)
+{
+    UINT8 *vmcb=page1;
+    if (n>1) return;
+    started[n].cs_base=FIELD(UINT64,Cs+8); started[n].rip=FIELD(UINT64,Rip); started[n].cr0=FIELD(UINT64,Cr0);
+    started[n].flush=FIELD(UINT8,TlbControl); started[n].seen=vcpu[1].flush_seen; started[n].slept=sleeps;
+    if (n) return;
+    vcpu[1].flush_seen=7;
+    tell_second(0x4500,STOCK_REQ_INIT);
+}
+/* It has run on in 64-bit mode when the INIT ends its guest. */
+static void left_by_kick(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT64,Cr0)=0x80000033u; FIELD(UINT64,Rip)=0x1234; FIELD(UINT64,Cs+8)=0;
+}
+static int init_and_startup(void)
+{
+    static const HarnessExit script[1]={{0x61,0,0,0,left_by_kick}};
+    CHECK(setup(2));
+    vcpu[0].words.state=StockVcpuInGuest;
+    sleeps=0; memset(started,0,sizeof started); harness_on_sleep=startup_while_asleep; harness_on_entry=look_at_start;
+    harness_script=script; harness_exits=1; harness_entries=0;
+    if (!setjmp(harness_parked)) {
+        (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+        CHECK(!"the other processor returns");
+    }
+    CHECK(harness_entries==2 && sleeps==2 && started[0].slept==1 && started[1].slept==2);
+    CHECK(started[0].cs_base==0x9000 && !started[0].rip && !(started[0].cr0&1) && started[0].flush);
+    CHECK(started[1].cs_base==0xa000 && !started[1].rip && !(started[1].cr0&1) && started[1].flush);
+    CHECK(started[1].seen==STOCK_SMP_SHOOT_NEVER);
+    CHECK(!smp.record[1].init_req && !smp.record[1].startup_req && smp.record[1].life==StockVcpuStarted);
+    CHECK(board.router.sipi_accepted==2 && board.router.init_accepted==1);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(!wake_by_message());
@@ -529,6 +678,11 @@ int main(void)
     CHECK(!cover_before_entry());
     CHECK(!deadline_at_exit());
     CHECK(!blocked_send());
+    CHECK(!message_to_other());
+    CHECK(!message_to_self());
+    CHECK(!message_dropped());
+    CHECK(!message_blocked());
+    CHECK(!init_and_startup());
     CHECK(!waits_for_startup());
     CHECK(!one_vcpu());
     CHECK(!kick_in_guest());
@@ -539,6 +693,6 @@ int main(void)
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
-    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run)");
+    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait)");
     return 0;
 }

@@ -56,6 +56,13 @@ typedef struct {
     Uart16450 uart;
     uint16_t pm1_en, pm1_cnt;
     void (*serial_tx)(uint8_t);
+#if HV_STOCK_SMP >= 2
+    /** Sends the message a guest has just written to ICR-low of `from`, whose
+     * two ICR halves hold it. Called inside the board lock, on the processor
+     * of that vCPU, with `clock_context`. NULL on a board with one vCPU: its
+     * local APIC then delivers to itself (stock_apic_mmio). */
+    void (*message)(void *context, StockXapic *from);
+#endif
     StockDiskRw disk_rw;
     AhciState ahci;
 } StockPeiPorts;
@@ -83,6 +90,16 @@ static inline int stock_pei_mmio(StockPeiPorts *board, StockXapic *apic, uint64_
         if (board->elapsed_ns) (void)stock_hpet_advance(&board->hpet,board->elapsed_ns(board->clock_context));
         return stock_hpet_mmio(&board->hpet,gpa,bytes,input,value);
     }
+#if HV_STOCK_SMP >= 2
+    /* ICR-low of a board with several vCPUs: the write as stock_apic_mmio()
+     * takes it, with the router in place of the delivery to the sender alone. */
+    if (board->message && !input && bytes == 4 && gpa == STOCK_APIC_BASE+0x300) {
+        if (!board->elapsed_ns || !stock_apic_advance(apic,board->elapsed_ns(board->clock_context))) return 0;
+        apic->icr_low=*value;
+        board->message(board->clock_context,apic);
+        return 1;
+    }
+#endif
     if (gpa >= STOCK_APIC_BASE && gpa < STOCK_APIC_BASE+4096)
         return board->elapsed_ns && stock_apic_mmio(apic,board->elapsed_ns(board->clock_context),
                                                      gpa,bytes,input,value);

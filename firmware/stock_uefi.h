@@ -277,6 +277,10 @@ static StockExitResult stock_handle_npf(void *context, UINT8 *vmcb, UINT64 frame
     ++c->vcpu->run.npf;
 #endif
     const char *stop=stock_page_exit(vmcb,c->vcpu,c->board,frame);
+#if HV_STOCK_SMP >= 2
+    /* A guest message of this exit that could not be sent (stock_board_message). */
+    if (!stop && c->board->smp && c->cpu->kick_blocked) stop="IPI PENDING";
+#endif
     return stop ? stock_exit_terminal(stop,0) : stock_exit_resume();
 }
 
@@ -780,6 +784,55 @@ static const char *stock_board_kick(StockBoard *board, StockCpu *from, uint32_t 
     return "IPI PENDING";
 }
 
+#if HV_DBG_BOOT
+/** Lines a run prints for each name of a dropped message. */
+#define STOCK_BOARD_DROP_LINES 4u
+#endif
+
+/** StockPeiPorts.message of a board with several vCPUs: send what the guest
+ * has just written to the ICR of `from` through the router (stock_smp_ipi.h).
+ * A message to the sender itself waits in its inbox, which the top of its next
+ * pass merges before anything reads its local APIC again; every other vCPU the
+ * message was applied to gets the doorbell of what changed and, in guest mode
+ * or asleep, a kick. A send that finds this processor's ICR busy sets
+ * StockCpu.kick_blocked, which ends the run with "IPI PENDING" at the end of
+ * the exit.
+ *
+ * With HV_DBG_BOOT the first few messages of each verdict other than
+ * DELIVERED and INIT DEASSERT print
+ *   HV:SMP:IPI:DROP:<verdict>:FROM=<vCPU>:ICR=<high half, low half>
+ * The second STARTUP of the usual start sequence is one of them (SIPI
+ * IGNORED). */
+static void stock_board_message(void *context, StockXapic *from)
+{
+    StockBoard *board=context;
+    StockBoardSmp *smp=board->smp;
+    const uint32_t self=from->id, low=from->icr_low, high=from->icr_high, type=(low>>8)&7u;
+    uint32_t changed[STOCK_SMP_IPI_WORDS(STOCK_BOARD_VCPU_MAX)];
+    const StockIpiVerdict verdict=stock_smp_ipi_send(&board->router,self,low,high,changed);
+    HV_LOG_BOOT(
+    if (verdict!=StockIpiDelivered && verdict!=StockIpiDeassert && smp->drop_lines[verdict]<STOCK_BOARD_DROP_LINES) {
+        ++smp->drop_lines[verdict];
+        stock_uart("HV:SMP:IPI:DROP:"); stock_uart(stock_smp_ipi_name(verdict));
+        stock_uart(":FROM="); stock_uart_hex(self);
+        stock_uart(":ICR="); stock_uart_hex(((UINT64)high<<32)|low); stock_uart("\r\n");
+    }
+    );
+    (void)verdict;
+    const uint64_t bell=type==5u ? STOCK_REQ_INIT : type==6u ? STOCK_REQ_STARTUP : STOCK_REQ_EVENT;
+    for (uint32_t k=0;k<smp->count;++k)
+        if (k!=self && ((changed[k>>5]>>(k&31u))&1u)) (void)stock_board_kick(board,smp->cpu[self],k,bell);
+}
+
+/** Give a cold board of several vCPUs its tables and the paths that lead from
+ * one vCPU to another. Call after stock_board_cold(), before the first entry.
+ * A board with one vCPU does not get them. */
+static void stock_board_share(StockBoard *board, StockBoardSmp *smp)
+{
+    board->smp=smp;
+    board->ports.message=stock_board_message;
+}
+
 /** Bound of each wait of the stop, 100 ns ticks: 1 s. */
 #define STOCK_BOARD_PARK_TICKS UINT64_C(10000000)
 
@@ -963,6 +1016,8 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  * guest" before it gives the lock up and reads the request word once more
  * before VMRUN, giving the entry up when a bit is set; and after VMRUN
  * publishes "host" and takes a kick's NMI before the lock (stock_kick.h).
+ * An INIT or STARTUP another vCPU sent is applied at the top of the pass,
+ * after the last exit was booked (stock_vcpu_start.h).
  * A halted vCPU, and one that waits for STARTUP, waits at the top of the pass
  * with the lock given up (stock_vcpu_wait.h); before VMRUN a free timekeeper
  * role is given to a sleeper that needs one, and after the clock sample the
@@ -1059,6 +1114,14 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #endif
         stock_smp_ipi_merge(message);
 #if HV_STOCK_SMP >= 2
+        /* B: an accepted INIT, then an accepted STARTUP. Before the wait check,
+         * which lets a vCPU with a request run: it would enter without a start
+         * state. In the INIT state only a STARTUP is answered (AMD APM vol. 2,
+         * 24593 Rev. 3.46, §16.5, physical p. 1137). */
+        if (message->init_req || message->startup_req) {
+            stock_vcpu_start(v,message,v->index,&stock_npt_tlb);
+            v->flush_seen=STOCK_SMP_SHOOT_NEVER;
+        }
         /* B, its end: a vCPU that cannot run waits (stock_vcpu_wait.h), and the
          * pass starts again. */
         if (board->smp && stock_vcpu_wait_due(&board->smp->view[v->index])) {
@@ -1318,7 +1381,7 @@ static const char *stock_board_build(StockBoard *board, StockCpu *cpu, StockVcpu
     }
     stop=stock_board_cold(board,arena,features,vector5,n,smp->record,&cpu->clock);
     for (uint32_t k=0;!stop && k<n;++k) stop=stock_vcpu_ready(board,k ? smp->vcpu[k] : v);
-    if (!stop && n>1) board->smp=smp;
+    if (!stop && n>1) stock_board_share(board,smp);
     return stop;
 }
 
