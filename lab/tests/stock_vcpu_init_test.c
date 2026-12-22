@@ -55,7 +55,18 @@ static int machine(unsigned index, UINT32 features)
     return 1;
 }
 static void send(unsigned low) { stock_smp_ipi_send(&router,0,low,(UINT32)self<<24,0); }
-static void step_b(void) { stock_vcpu_start(&v,&record[self],self,&caps); }
+/* The target's step. Before an INIT is applied, every byte of its APIC model
+ * but the NMI latch, which INIT keeps, is made unlike the reset value, so
+ * that a register the INIT leaves standing is seen. */
+static void step_b(void)
+{
+    if (record[self].init_req) {
+        const uint32_t nmi=v.apic.nmi;
+        memset(&v.apic,0xa5,sizeof v.apic);
+        v.apic.nmi=nmi;
+    }
+    stock_vcpu_start(&v,&record[self],self,&caps);
+}
 static void request(unsigned vector) { v.apic.irr[vector>>5]|=UINT32_C(1)<<(vector&31); }
 static int in_service(unsigned vector) { return (v.apic.isr[vector>>5]>>(vector&31))&1; }
 static const char *enter(void)
@@ -80,6 +91,7 @@ static int model_cold(int nmi)
     StockXapic want;
     memset(&want,0,sizeof want);
     want.svr=0xff; want.lvt=0x10000; want.dfr=0xffffffffu; want.nmi=(uint32_t)nmi;
+    want.lvt0=want.lvt1=0x10000; want.lvlt[3]=want.lvlt[4]=want.lvlt[7]=0x10000; /* 350h, 360h; 330h, 340h, 370h */
     want.id=self;
     CHECK(!memcmp(&v.apic,&want,sizeof want));
     return 0;
@@ -100,7 +112,7 @@ static int processor_state(UINT16 cs, UINT64 cs_base, UINT64 rip, UINT64 cr0)
     CHECK(segment(Es,0,0x93,0xffff,0) && segment(Ss,0,0x93,0xffff,0) && segment(Ds,0,0x93,0xffff,0));
     CHECK(segment(0x440,0,0x93,0xffff,0) && segment(0x450,0,0x93,0xffff,0));
     CHECK(segment(0x460,0,0,0xffff,0) && segment(0x470,0,0x82,0xffff,0));
-    CHECK(segment(0x480,0,0,0xffff,0) && segment(0x490,0,0x8b,0xffff,0));
+    CHECK(segment(0x480,0,0,0xffff,0) && segment(0x490,0,0x83,0xffff,0));
     CHECK(FIELD(UINT64,Cr0)==cr0 && !FIELD(UINT64,Cr3) && !FIELD(UINT64,Cr4) && !FIELD(UINT64,0x640));
     CHECK(FIELD(UINT64,GuestEfer)==SVME && FIELD(UINT64,Flags)==2 && !FIELD(UINT8,0x4cb));
     CHECK(FIELD(UINT64,Dr6)==0xffff0ff0u && FIELD(UINT64,Dr7)==0x400);
@@ -356,13 +368,16 @@ static int cold_waiting(void)
     return 0;
 }
 
-/* An INIT leaves the APIC ID of the vCPU, not that of vCPU 0. */
+/* An INIT leaves the APIC ID of the vCPU, not that of vCPU 0, and the five
+ * local vectors 330h-370h masked, as after reset. */
 static int apic_id(void)
 {
     uint32_t value=0;
     CHECK(machine(3,HARNESS_FEATURES));
     send(IcrInit); step_b();
     CHECK(stock_apic_mmio(&v.apic,0,STOCK_APIC_BASE+0x20,4,1,&value) && value==3u<<24);
+    for (unsigned reg=0x330;reg<=0x370;reg+=0x10)
+        CHECK(stock_apic_mmio(&v.apic,0,STOCK_APIC_BASE+reg,4,1,&value) && value==0x10000);
     return 0;
 }
 
