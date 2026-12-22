@@ -136,7 +136,7 @@ static void stock_uart_vcpu(const StockBoard *board, const StockVcpu *v)
 }
 #define STOCK_LINE_VCPU(board,v) stock_uart_vcpu((board),(v))
 #else
-#define STOCK_LINE_VCPU(board,v) ((void)0)
+#define STOCK_LINE_VCPU(board,v) /* no expression: ((void)0) reorders the constants of some images */
 #endif
 
 #if HV_STOCK_SMP >= 2
