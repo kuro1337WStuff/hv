@@ -45,7 +45,7 @@
 typedef enum {
     StockVcpuHost = 0, /* host mode: takes or holds the board lock before it acts */
     StockVcpuInGuest,  /* set before VMRUN, left after #VMEXIT */
-    StockVcpuAsleep,   /* waits in HLT; only a kick ends it */
+    StockVcpuAsleep,   /* waits in HLT; a kick ends it, an SMI may too: the wait goes round */
     StockVcpuPolling,  /* waits as the timekeeper; reads its request word by itself */
     StockVcpuParked    /* after the board stop; never runs again */
 } StockVcpuState;

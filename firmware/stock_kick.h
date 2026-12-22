@@ -26,8 +26,11 @@
  * Limit of the check. A foreign NMI is not seen in two cases: it is pending
  * at the target together with a kick (one latch, the two are taken as one),
  * or it is taken after the sender counted its kick and before the sender
- * wrote the ICR (it is then accepted as that kick; the sender's own NMI is
- * reported at the next check, unless a further kick merges with it first).
+ * wrote the ICR. It is then accepted as that kick, and the sender's own NMI
+ * is still to come. That one is not necessarily reported: it may merge with
+ * a further kick, or be accepted, unmerged, as a further kick that is
+ * counted but not yet written, and the surplus moves on to that kick's NMI.
+ * It is reported when an NMI arrives with no kick counted for it.
  */
 #ifndef HV_STOCK_KICK_H
 #define HV_STOCK_KICK_H
@@ -35,6 +38,7 @@
 #include <intrin.h>
 #include "stock_vcpu_words.h"
 #include "stock_smp_host.h" /* stock_smp_x2apic_icr, STOCK_SMP_X2APIC_ICR_MSR */
+#include "stock_smp_wait.h" /* stock_smp_wait_until */
 
 /** The kick accounting of one physical processor. All zero is the cold
  * value. `taken` is written by the NMI gate through the address the target
@@ -60,19 +64,66 @@ typedef struct {
     volatile uint32_t *mmio; /**< the sender's local APIC register page (identity mapped, uncached), or NULL
                               *   when the sender's APIC is in x2APIC mode */
     uint32_t apic_id;        /**< the target's APIC ID; in xAPIC mode below 255 */
+    uint64_t (*clock)(void *ctx); /**< reference counter in 100 ns units, as stock_smp_wait_until() takes
+                                   *   it; must not block. Called in xAPIC mode only */
+    void *clock_ctx;         /**< argument of `clock` */
 } StockKickIpi;
 
-/** Write the sender's ICR once. `ctx` is a StockKickIpi. The delivery
- * status is not polled: APM vol. 2 §16.5 p. 1137 "Code may repeatedly write
- * ICRL without polling the DS bit; all requested IPIs will be delivered."
- * The sentence names ICR low; that a new destination in ICR high does not
- * disturb a message still pending is assumed.
+/** How a sender writes the NMI message to one processor. `ctx` is the
+ * argument that stock_kick() and its siblings were given. */
+typedef struct {
+    int (*ready)(void *ctx); /**< 1: a message can be written now, after a bounded wait; 0: it cannot.
+                              *   Writes nothing */
+    void (*send)(void *ctx); /**< writes the message; cannot fail after ready() returned 1 */
+} StockKickOps;
+
+/** Longest wait for an idle xAPIC ICR, in the units of StockKickIpi.clock:
+ * 100 ms, what stock_smp_ipi() (stock_smp.h) allows a message to stay
+ * pending. */
+#define STOCK_KICK_IPI_TICKS UINT64_C(1000000)
+
+/** Wait condition: xAPIC ICR-low Delivery Status (bit 12) reads idle. */
+static inline int stock_kick_icr_idle(void *mmio)
+{
+    return !(((volatile uint32_t *)mmio)[0x300 / 4] & (1u << 12));
+}
+
+/** StockKickOps.ready for a StockKickIpi.
+ *
+ * xAPIC mode: 1 once Delivery Status reads idle. It is tested once before the
+ * wait starts, so an idle ICR costs one read and no clock reading; a busy one
+ * is polled for at most STOCK_KICK_IPI_TICKS, on the clock, or on the poll
+ * count if the clock stands still. APM vol. 2 §16.5 p. 1137: "The DS bit is
+ * set to 1 when the local APIC has sent the IPI and is waiting for it to be
+ * accepted by another local APIC (the ICR is not idle)", and "Code may
+ * repeatedly write ICRL without polling the DS bit; all requested IPIs will
+ * be delivered." The second sentence is about ICR low. Waiting for an idle
+ * ICR is what makes a new destination in ICR high safe without relying on
+ * more than that sentence and the definition of DS.
+ *
+ * x2APIC mode: always 1. The mode has no Delivery Status (§16.13 p. 1155).
+ *
+ * An ICR found idle stays idle until this processor writes it: nothing else
+ * writes it, and GIF = 0 holds INTR, NMI, SMI and INIT pending (Table 15-10
+ * p. 1015), so no handler runs in between.
  *
  * Preconditions: the sender's local APIC can send (software enabled on an
- * AP), and GIF = 0, so that nothing on this processor writes the ICR between
- * the two xAPIC stores. In x2APIC mode (MSR 830h, Table 16-6 p. 1152) the
- * WRMSR is not serializing (§16.11.2 p. 1153): the caller fences after its
- * last store, as stock_kick_send() does. */
+ * AP), and GIF = 0. */
+static inline int stock_kick_ipi_ready(void *ctx)
+{
+    const StockKickIpi *ipi = (const StockKickIpi *)ctx;
+    if (!ipi->mmio || stock_kick_icr_idle((void *)ipi->mmio)) return 1;
+    return stock_smp_wait_until(ipi->clock, ipi->clock_ctx, STOCK_KICK_IPI_TICKS, stock_kick_icr_idle,
+                                (void *)ipi->mmio) == StockSmpWaitMet;
+}
+
+/** StockKickOps.send for a StockKickIpi: write the sender's ICR once. xAPIC
+ * mode: ICR high, then ICR low. x2APIC mode: one WRMSR 830h (Table 16-6 p.
+ * 1152), which is not serializing (§16.11.2 p. 1153): the caller fences after
+ * its last store, as stock_kick_send() does.
+ *
+ * Precondition: stock_kick_ipi_ready() returned 1 and this processor has not
+ * written its ICR since; GIF = 0. */
 static inline void stock_kick_send_nmi(void *ctx)
 {
     const StockKickIpi *ipi = (const StockKickIpi *)ctx;
@@ -84,19 +135,46 @@ static inline void stock_kick_send_nmi(void *ctx)
     ipi->mmio[0x300 / 4] = STOCK_KICK_ICR_NMI; /* this store sends */
 }
 
-/** Send one kick unless one is outstanding.
- * @return 1 if `send` was called. */
-static inline int stock_kick_send(StockKick *target, void (*send)(void *ctx), void *ctx)
+/** What a request for a kick came to.
+ *
+ * StockKickBlocked: the sender's ICR did not become ready. The caller turns it
+ * into the named board stop "IPI PENDING". Nothing was counted or marked:
+ * `pending` and `sent` of the target are as they were. The blocked ICR belongs
+ * to the sender, not to the target: after the first Blocked that processor
+ * sends no further kick, the stop's own included (each would wait out the
+ * bound again); the stop's bounded waits cover whoever it did not reach. It is
+ * a result, and not just a message left unwritten, because a wake kick has
+ * nobody waiting for an answer: a lost one would be a silent hang. */
+typedef enum {
+    StockKickNotNeeded = 0, /* no message: the processor looks by itself, or a kick is outstanding */
+    StockKickSent,          /* the NMI message was written */
+    StockKickBlocked        /* the message could not be written: stop the board */
+} StockKickSendResult;
+
+/** Send one kick unless one is outstanding, after the request was posted
+ * (stock_vcpu_post). `ops` and `ctx` as for stock_kick().
+ *
+ * Order: read `pending`; ask ops->ready; test-and-set `pending`, which
+ * decides; count; fence; ops->send. Only the fence lies between the count and
+ * the write, so the gap in which a foreign NMI passes for this kick does not
+ * contain the wait. The first read only spares the wait. Reading `pending`
+ * set is as good as a failed test-and-set: the read follows the request's
+ * locked OR and MFENCE, so the target's clear comes later, and the target
+ * loads the request word after that clear. Reading it clear decides
+ * nothing. */
+static inline StockKickSendResult stock_kick_send(StockKick *target, const StockKickOps *ops, void *ctx)
 {
-    if (_InterlockedCompareExchange(&target->pending, 1, 0) != 0) return 0;
+    if (target->pending) return StockKickNotNeeded;
+    if (!ops->ready(ctx)) return StockKickBlocked;
+    if (_InterlockedCompareExchange(&target->pending, 1, 0) != 0) return StockKickNotNeeded;
     _InterlockedIncrement64(&target->sent);
-    /* Immediately before the ICR write, after the last store: a WRMSR to the
-     * x2APIC ICR may otherwise complete before the increment is visible, and
-     * the target would count an NMI that `sent` does not include. The xAPIC
-     * store needs no fence; both modes use one sequence. */
+    /* Before the ICR write, after the last store: a WRMSR to the x2APIC ICR
+     * may otherwise complete before the increment is visible, and the target
+     * would count an NMI that `sent` does not include. The xAPIC store needs
+     * no fence; both modes use one sequence. */
     _mm_mfence();
-    send(ctx);
-    return 1;
+    ops->send(ctx);
+    return StockKickSent;
 }
 
 /** Post doorbells to a vCPU and make its processor look, if it cannot by
@@ -107,25 +185,28 @@ static inline int stock_kick_send(StockKick *target, void (*send)(void *ctx), vo
  * @param target_words  request word and run state of the target vCPU.
  * @param target        kick accounting of the processor that runs it.
  * @param bits          one or more STOCK_REQ_*.
- * @param send          writes the NMI message to that processor
- *                      (stock_kick_send_nmi); called at most once.
- * @return 1 if a kick was sent, 0 if none was needed or one is outstanding. */
-static inline int stock_kick(StockVcpuWords *target_words, StockKick *target, uint64_t bits,
-                             void (*send)(void *ctx), void *ctx)
+ * @param ops           writes the NMI message to that processor
+ *                      (stock_kick_ipi_ready, stock_kick_send_nmi); each is
+ *                      called at most once.
+ * @param ctx           argument of both (a StockKickIpi).
+ * @return StockKickSent, StockKickNotNeeded (none was needed or one is
+ *   outstanding) or StockKickBlocked (stop the board). */
+static inline StockKickSendResult stock_kick(StockVcpuWords *target_words, StockKick *target, uint64_t bits,
+                                             const StockKickOps *ops, void *ctx)
 {
     const StockVcpuState state = stock_vcpu_post(target_words, bits);
-    if (state != StockVcpuInGuest && state != StockVcpuAsleep) return 0;
-    return stock_kick_send(target, send, ctx);
+    if (state != StockVcpuInGuest && state != StockVcpuAsleep) return StockKickNotNeeded;
+    return stock_kick_send(target, ops, ctx);
 }
 
 /** stock_kick() that leaves a sleeper asleep: kicks only a vCPU in guest
  * mode. For a request a sleeper may find at its next wake, such as the world
  * stop before a nested-table edit, which waits only for guest mode. */
-static inline int stock_kick_running(StockVcpuWords *target_words, StockKick *target, uint64_t bits,
-                                     void (*send)(void *ctx), void *ctx)
+static inline StockKickSendResult stock_kick_running(StockVcpuWords *target_words, StockKick *target, uint64_t bits,
+                                                     const StockKickOps *ops, void *ctx)
 {
-    if (stock_vcpu_post(target_words, bits) != StockVcpuInGuest) return 0;
-    return stock_kick_send(target, send, ctx);
+    if (stock_vcpu_post(target_words, bits) != StockVcpuInGuest) return StockKickNotNeeded;
+    return stock_kick_send(target, ops, ctx);
 }
 
 typedef enum {

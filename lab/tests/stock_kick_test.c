@@ -9,7 +9,9 @@
  * model, which supplies the value a load sees and takes the value a store
  * writes (the instruction itself is executed with the trap flag). MFENCE,
  * the ICR write, the lock release, VMRUN and the two windows are calls, each
- * one step. A program's behaviour depends only on what its steps returned, so
+ * one step; a sender's early read of `pending` is a load like any other.
+ * Whether its ICR is ready is no step: it reads nothing another processor
+ * writes. A program's behaviour depends only on what its steps returned, so
  * it is recorded as a tree (one node per step, one child per value) and the
  * exploration walks the trees.
  *
@@ -31,9 +33,12 @@
  * Properties: no request is lost (a target never stays in guest mode or
  * asleep with a request set, although the guest never exits by itself and
  * HLT never ends without an NMI); at most one kick is outstanding
- * (sent - taken is 0 or 1); no stop without a foreign NMI; a kick goes only
- * to a vCPU seen in guest mode or asleep, the world stop's only to one in
- * guest mode. Broken variants must each be caught.
+ * (sent - taken is 0 or 1); no stop without a foreign NMI; `pending` is clear
+ * when the board has come to rest; a kick goes only to a vCPU seen in guest
+ * mode or asleep, the world stop's only to one in guest mode. Broken variants
+ * must each be caught. The xAPIC wait for an idle ICR is checked by single
+ * calls, with a register page whose accesses are recorded (on a stalled clock,
+ * its stores only).
  *
  * Not covered: the board lock (leaving it out only adds interleavings), what a
  * sender waits for after its kick, the timekeeper's polling wait, the
@@ -53,6 +58,8 @@ static void model_writemsr(unsigned long msr, unsigned __int64 value);
 #define __writemsr model_writemsr
 #include "../../firmware/stock_kick.h"
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); exit(1); } } while (0)
+/* The recorded accesses of the xAPIC register page: the offset, and IcrStore for a store. */
+enum { IcrStore=0x1000, IcrLog=32 };
 
 /* ---- Part 1: recording the programs ---- */
 enum { VReq, VState, VPending, VSent, VTaken, VSeen, Vars };
@@ -77,12 +84,19 @@ static struct {
     int kind, var, written;
     int tracing, stepping, step_var, step_write;
 } run;
-static unsigned icr_order[8], icr_writes;
+static unsigned icr_log[IcrLog], icr_count;
+static unsigned icr_busy;   /* reads of 300h that still show Delivery Status set */
+static int icr_open_reads;  /* reads are neither trapped nor recorded; stores are */
 
 static void protect(void *p, int open)
 {
     DWORD old;
     CHECK(VirtualProtect(p,4096,open?PAGE_READWRITE:PAGE_NOACCESS,&old));
+}
+static void icr_close(void)
+{
+    DWORD old;
+    CHECK(VirtualProtect(icr_page,4096,icr_open_reads?PAGE_READONLY:PAGE_NOACCESS,&old));
 }
 static void put_field(int var, uint8_t value)
 {
@@ -114,9 +128,15 @@ static int trap(EXCEPTION_POINTERS *e)
         const uint8_t *at=(const uint8_t *)r->ExceptionInformation[1];
         const int write=r->ExceptionInformation[0]==1;
         if (at>=icr_page && at<icr_page+4096) {
-            if (!write || icr_writes>=8) return EXCEPTION_CONTINUE_SEARCH;
-            icr_order[icr_writes++]=(unsigned)(at-icr_page);
-            protect(icr_page,1); run.step_var=-1; run.stepping=1; c->EFlags|=0x100;
+            if (icr_count>=IcrLog) return EXCEPTION_CONTINUE_SEARCH;
+            const unsigned offset=(unsigned)(at-icr_page);
+            icr_log[icr_count++]=offset|(write?IcrStore:0);
+            protect(icr_page,1);
+            if (!write && offset==0x300) {
+                *(volatile uint32_t *)(icr_page+0x300)=icr_busy?0x1000u:0u;
+                if (icr_busy) --icr_busy;
+            }
+            run.step_var=-1; run.stepping=1; c->EFlags|=0x100;
             return EXCEPTION_CONTINUE_EXECUTION;
         }
         if (!run.tracing || at<(uint8_t *)page || at>=(uint8_t *)page+4096) return EXCEPTION_CONTINUE_SEARCH;
@@ -134,7 +154,7 @@ static int trap(EXCEPTION_POINTERS *e)
     }
     if (r->ExceptionCode==EXCEPTION_SINGLE_STEP && run.stepping) {
         run.stepping=0;
-        if (run.step_var<0) protect(icr_page,0);
+        if (run.step_var<0) icr_close();
         else {
             if (run.step_write) run.written=get_field(run.step_var);
             protect(page,0); ++run.count;
@@ -155,7 +175,9 @@ static uint32_t msr_index;
 static uint64_t msr_value;
 static void model_mfence(void) { if (run.tracing) (void)hook(EvFence); }
 static void model_writemsr(unsigned long msr, unsigned __int64 value) { ++msr_writes; msr_index=msr; msr_value=value; }
+static int model_ready(void *ctx) { (void)ctx; return 1; }
 static void model_send(void *ctx) { (void)ctx; (void)hook(EvSend); }
+static const StockKickOps model_ops={model_ready,model_send};
 static void model_release(void *ctx) { (void)ctx; (void)hook(EvRelease); }
 static void model_absorb(volatile int64_t *taken) { CHECK(taken==&page->kick.taken); (void)hook(EvAbsorb); }
 static void model_sleep(volatile int64_t *taken) { CHECK(taken==&page->kick.taken); (void)hook(EvSleep); }
@@ -169,7 +191,7 @@ static void model_stop(StockKickResult result)
 /* ---- The programs: one pass of the target, one request of a sender ---- */
 enum { Passes=2, OtherExit=0x78 };
 /* Variants of the target's pass; TOk is the firmware's order. */
-enum { TOk, TLoadFirstD, TLoadFirstSleep, TClearAtOtherExit, TAbsorbOnPending, TClearUntaken };
+enum { TOk, TLoadFirstD, TLoadFirstSleep, TClearAtOtherExit, TAbsorbOnPending, TClearUntaken, TKeepPending };
 static int target_variant;
 
 static void target_pass(void)
@@ -208,15 +230,17 @@ static void target_pass(void)
         result=stock_kick_sleep(w,k,model_release,NULL,model_sleep);
         if (target_variant==TClearUntaken && result==StockKickNone) _InterlockedExchange(&k->pending,0);
     }
+    /* As a check that does not clear `pending` when the request word is empty. */
+    if (target_variant==TKeepPending && result==StockKickTaken && !w->request) _InterlockedExchange(&k->pending,1);
     model_stop(result);
 }
 static void sender_event(void)
 {
-    (void)stock_kick(&page->words,&page->kick,STOCK_REQ_EVENT,model_send,NULL);
+    (void)stock_kick(&page->words,&page->kick,STOCK_REQ_EVENT,&model_ops,NULL);
 }
 static void sender_world(void)
 {
-    (void)stock_kick_running(&page->words,&page->kick,STOCK_REQ_PAUSE,model_send,NULL);
+    (void)stock_kick_running(&page->words,&page->kick,STOCK_REQ_PAUSE,&model_ops,NULL);
 }
 
 typedef struct {
@@ -289,6 +313,7 @@ _Static_assert(sizeof(State)==MaxProcs*2+Vars+2*MaxProcs*BufDepth+4*MaxProcs+4, 
 
 static struct {
     int senders, world;      /* number of senders; the second one is the world stop */
+    int rounds;              /* requests each sender makes */
     int target;              /* target_variant */
     int x2apic;
     int drop_d_fence, drop_sleep_fence, drop_post_fence, drop_icr_fence;
@@ -298,9 +323,9 @@ static struct {
     int foreign;             /* one NMI nobody here sends */
 } cfg;
 static struct {
-    unsigned long states, stuck, overdue, wrong_kick, foreign_stop, not_taken_stop;
+    unsigned long states, stuck, overdue, wrong_kick, foreign_stop, not_taken_stop, left_pending;
     unsigned long exit_nmi, exit_other_pending, abort_d, sleep_refused, took_before_hlt, woke, twice_in_window,
-        sleeper_left, accepted, early_sends, spurious;
+        sleeper_left, accepted, early_sends, spurious, read_pending, lost_test_and_set;
 } got;
 
 enum { Slots=1u<<23, Cap=1u<<22 };
@@ -367,6 +392,7 @@ static unsigned steps(const State *s, unsigned p)
     case EvLoad: {
         const uint8_t v=load(s,p,var);
         if (p && var==VState) t.seen_state[p]=v;
+        if (p && var==VPending && v) ++got.read_pending;
         if (!p && var==VReq && v) {
             const uint8_t state=load(s,0,VState);
             if (state==StockVcpuInGuest) ++got.abort_d;
@@ -397,6 +423,7 @@ static unsigned steps(const State *s, unsigned p)
             }
         }
         if (s->depth[p]) return forced;
+        if (p && var==VPending && s->mem[var]) ++got.lost_test_and_set;
         const uint8_t old=cfg.second_kick && p && var==VPending ? 0 : s->mem[var];
         int written;
         t.at[p]=next_node(s->at[p],old,&written);
@@ -481,6 +508,8 @@ static void judge(const State *s, unsigned forced)
     if (forced || s->foreign) return;
     /* Nothing more happens by itself. */
     const unsigned asked=s->mem[VReq];
+    if (!cfg.foreign && !s->nmi && s->mem[VPending] && (kind==EvVmrun || (kind==EvSleep && s->window==WinHalted)))
+        ++got.left_pending; /* no NMI is on its way: nothing will ever clear it */
     if (kind==EvVmrun && asked) ++got.stuck;
     if (kind==EvSleep && s->window==WinHalted) {
         if (asked & ~(unsigned)STOCK_REQ_PAUSE) ++got.stuck;
@@ -500,7 +529,7 @@ static void explore(void)
     s.at[0]=root_of(target_pass);
     for (int p=1;p<=cfg.senders;++p) {
         s.at[p]=root_of(p==2 && cfg.world ? sender_world : sender_event);
-        s.rounds[p]=Rounds;
+        s.rounds[p]=(uint8_t)cfg.rounds;
     }
     s.foreign=(uint8_t)cfg.foreign;
     visit(&s);
@@ -514,14 +543,15 @@ static void explore(void)
         judge(&now,forced);
     }
 }
-static int holds(void)
+static int holds_but_pending(void)
 {
     return !got.stuck && !got.overdue && !got.wrong_kick && !got.foreign_stop && !got.not_taken_stop;
 }
+static int holds(void) { return holds_but_pending() && !got.left_pending; }
 static void start(int senders)
 {
     memset(&cfg,0,sizeof cfg);
-    cfg.senders=senders; cfg.x2apic=1;
+    cfg.senders=senders; cfg.x2apic=1; cfg.rounds=Rounds;
 }
 
 /* ---- Part 3: single calls ---- */
@@ -532,8 +562,71 @@ static void counting_window(volatile int64_t *taken)
     CHECK(taken==&window_kick->taken);
     if (++window_calls==window_takes_at) ++*taken;
 }
-static int sends;
+static int readies, sends, ready_answer=1;
+static StockKick *other_sender_marks; /* set by another sender while this one asks whether it is ready */
+static int counting_ready(void *ctx)
+{
+    (void)ctx; ++readies;
+    if (other_sender_marks) other_sender_marks->pending=1;
+    return ready_answer;
+}
 static void counting_send(void *ctx) { (void)ctx; ++sends; }
+static const StockKickOps counting={counting_ready,counting_send};
+static const StockKickOps ipi_ops={stock_kick_ipi_ready,stock_kick_send_nmi};
+
+static uint64_t ipi_now, ipi_step, ipi_clock_reads;
+static uint64_t ipi_clock(void *ctx)
+{
+    CHECK(ctx==&ipi_now);
+    ++ipi_clock_reads;
+    return ipi_now+=ipi_step;
+}
+/* One kick through the real operations. The first `busy` reads of 300h show Delivery Status set; the clock
+ * advances `step` per reading. */
+static StockKickSendResult icr_send(StockKickIpi *ipi, StockKick *kick, unsigned busy, uint64_t step)
+{
+    icr_busy=busy; ipi_step=step; icr_count=0; ipi_clock_reads=0;
+    memset(icr_log,0,sizeof icr_log);
+    memset(kick,0,sizeof *kick);
+    return stock_kick_send(kick,&ipi_ops,ipi);
+}
+static void icr_write(void)
+{
+    StockKick k;
+    /* x2APIC mode: one WRMSR, no clock. There is no register page: a read of 300h would fault. */
+    StockKickIpi ipi={NULL,0x12345678u,ipi_clock,&ipi_now};
+    msr_writes=0;
+    CHECK(icr_send(&ipi,&k,0,100000)==StockKickSent && k.sent==1 && k.pending==1);
+    CHECK(msr_writes==1 && msr_index==0x830 && msr_value==UINT64_C(0x1234567800004400) && !ipi_clock_reads);
+
+    /* xAPIC mode. The clock advances 10 ms per reading of it: after the read before the wait, the tenth read of
+     * the wait is the last inside the 100 ms bound. Idle at once: one read and no clock reading. Busy first:
+     * the reads, then ICR high, then ICR low. */
+    ipi.mmio=(volatile uint32_t *)icr_page; ipi.apic_id=0xfe;
+    msr_writes=0;
+    static const unsigned busy_reads[]={0,1,3,9,10};
+    for (unsigned n=0;n<sizeof busy_reads/sizeof busy_reads[0];++n) {
+        const unsigned busy=busy_reads[n];
+        CHECK(icr_send(&ipi,&k,busy,100000)==StockKickSent && k.sent==1 && k.pending==1 && !msr_writes);
+        CHECK(ipi_clock_reads==busy && icr_count==busy+3);
+        for (unsigned i=0;i<=busy;++i) CHECK(icr_log[i]==0x300);
+        CHECK(icr_log[busy+1]==(IcrStore|0x310) && icr_log[busy+2]==(IcrStore|0x300));
+        protect(icr_page,1);
+        CHECK(*(uint32_t *)(icr_page+0x310)==0xfe000000u && *(uint32_t *)(icr_page+0x300)==0x4400u);
+        icr_close();
+    }
+    /* Busy past the clock bound: nothing is written, counted or marked. */
+    CHECK(icr_send(&ipi,&k,11,100000)==StockKickBlocked && icr_count==11 && !k.sent && !k.pending);
+    for (unsigned i=0;i<11;++i) CHECK(icr_log[i]==0x300);
+    /* Busy on a stalled clock: the poll count ends the wait, with the same result. Millions of polls: the
+     * reads are left untrapped here, so `icr_count` counts stores alone. */
+    protect(icr_page,1);
+    *(uint32_t *)(icr_page+0x300)=0x1000u;
+    icr_open_reads=1; icr_close();
+    CHECK(icr_send(&ipi,&k,0,0)==StockKickBlocked && !icr_count && !k.sent && !k.pending);
+    CHECK(ipi_clock_reads>1 && ipi_clock_reads<=stock_smp_wait_spins(1000000u)+2);
+    icr_open_reads=0; icr_close();
+}
 
 static void single_calls(void)
 {
@@ -545,13 +638,40 @@ static void single_calls(void)
         StockVcpuWords w={0,0}; StockKick k={0,0,0,0};
         stock_vcpu_set_state(&w,rows[i].state);
         const int want=running?rows[i].running:rows[i].kick;
-        sends=0;
-        CHECK((running?stock_kick_running:stock_kick)(&w,&k,STOCK_REQ_EVENT,counting_send,NULL)==want);
-        CHECK(sends==want && k.sent==want && k.pending==want && (uint64_t)w.request==STOCK_REQ_EVENT);
-        /* Outstanding: the bits are posted, nothing more is sent. */
-        CHECK(stock_kick(&w,&k,STOCK_REQ_TIMER,counting_send,NULL)==(rows[i].kick && !want));
-        CHECK(sends<=1 && k.sent<=1 && (uint64_t)w.request==(STOCK_REQ_EVENT|STOCK_REQ_TIMER));
+        readies=sends=0;
+        CHECK((running?stock_kick_running:stock_kick)(&w,&k,STOCK_REQ_EVENT,&counting,NULL)==
+              (want?StockKickSent:StockKickNotNeeded));
+        CHECK(readies==want && sends==want && k.sent==want && k.pending==want &&
+              (uint64_t)w.request==STOCK_REQ_EVENT);
+        /* Outstanding: the bits are posted, nothing more is asked or sent. */
+        CHECK(stock_kick(&w,&k,STOCK_REQ_TIMER,&counting,NULL)==
+              (rows[i].kick && !want?StockKickSent:StockKickNotNeeded));
+        CHECK(readies==rows[i].kick && sends==rows[i].kick && k.sent==rows[i].kick &&
+              (uint64_t)w.request==(STOCK_REQ_EVENT|STOCK_REQ_TIMER));
     }
+
+    for (int running=0;running<2;++running) {
+        StockVcpuWords w={0,StockVcpuInGuest}; StockKick k={0,0,0,0};
+        /* A sender that is not ready: the caller is told, nothing is marked or counted, and a sender that is
+         * ready can still kick this target. */
+        readies=sends=0; ready_answer=0;
+        CHECK((running?stock_kick_running:stock_kick)(&w,&k,STOCK_REQ_EVENT,&counting,NULL)==StockKickBlocked);
+        CHECK(readies==1 && !sends && !k.sent && !k.pending && (uint64_t)w.request==STOCK_REQ_EVENT);
+        ready_answer=1;
+        CHECK(stock_kick(&w,&k,STOCK_REQ_TIMER,&counting,NULL)==StockKickSent);
+        CHECK(sends==1 && k.sent==1 && k.pending==1);
+        /* Outstanding, and this sender's ICR stuck: neither callback is called. */
+        readies=sends=0; ready_answer=0;
+        CHECK((running?stock_kick_running:stock_kick)(&w,&k,STOCK_REQ_EVENT,&counting,NULL)==StockKickNotNeeded);
+        CHECK(!readies && !sends && k.sent==1);
+        ready_answer=1;
+    }
+    /* Another sender marks the target while this one asks whether it is ready: the test-and-set decides. */
+    { StockVcpuWords w={0,StockVcpuInGuest}; StockKick k={0,0,0,0};
+      readies=sends=0; other_sender_marks=&k;
+      CHECK(stock_kick(&w,&k,STOCK_REQ_EVENT,&counting,NULL)==StockKickNotNeeded);
+      CHECK(readies==1 && !sends && !k.sent);
+      other_sender_marks=NULL; }
 
     /* The check: none, taken, and every way to be foreign, which changes nothing. */
     static const struct { long pending; int64_t sent, taken; uint64_t seen; StockKickResult want; } checks[]={
@@ -591,16 +711,7 @@ static void single_calls(void)
     CHECK(!strcmp(stock_kick_stop_name(StockKickNotTaken),"NMI NOT TAKEN"));
     CHECK(!stock_kick_stop_name(StockKickNone) && !stock_kick_stop_name(StockKickTaken));
 
-    /* The ICR write: MSR 830h in x2APIC mode; destination, then ICR low, in xAPIC mode. */
-    StockKickIpi ipi={NULL,0x12345678u};
-    msr_writes=0; stock_kick_send_nmi(&ipi);
-    CHECK(msr_writes==1 && msr_index==0x830 && msr_value==UINT64_C(0x1234567800004400));
-    ipi.mmio=(volatile uint32_t *)icr_page; ipi.apic_id=0xfe;
-    msr_writes=0; icr_writes=0; stock_kick_send_nmi(&ipi);
-    CHECK(!msr_writes && icr_writes==2 && icr_order[0]==0x310 && icr_order[1]==0x300);
-    protect(icr_page,1);
-    CHECK(*(uint32_t *)(icr_page+0x310)==0xfe000000u && *(uint32_t *)(icr_page+0x300)==0x4400u);
-    protect(icr_page,0);
+    icr_write();
 }
 static void trapped_single_calls(void)
 {
@@ -626,6 +737,7 @@ int main(void)
               got.took_before_hlt && got.woke && got.accepted && got.spurious && !got.twice_in_window &&
               !got.early_sends);
         start(2); cfg.x2apic=x2; explore(); CHECK(holds() && !got.twice_in_window); two=got.states; total+=got.states;
+        CHECK(got.read_pending && got.lost_test_and_set); /* both ways a second sender stands back */
         start(2); cfg.x2apic=x2; cfg.world=1; explore(); CHECK(holds()); world=got.states; total+=got.states;
         CHECK(got.sleeper_left); /* the world stop leaves a sleeper asleep with its doorbell */
     }
@@ -662,6 +774,9 @@ int main(void)
     BROKEN(2, cfg.target=TClearUntaken, got.foreign_stop);
     /* The sender's locked OR replaced by a plain store, with its fence gone. */
     BROKEN(1, (cfg.plain_or=1, cfg.drop_post_fence=1), got.stuck);
+    /* `pending` left set when the request word is empty. With one request there is no later one to strand, and
+     * nothing but the rest property sees it. */
+    BROKEN(1, (cfg.rounds=1, cfg.target=TKeepPending), got.left_pending && holds_but_pending());
 
     /* Controls that must hold. The sender's fence after the locked OR is not
      * observable: a locked instruction already orders the store before the
