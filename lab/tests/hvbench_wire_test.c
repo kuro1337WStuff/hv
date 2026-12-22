@@ -452,7 +452,8 @@ static const char *const row_kinds[][2] = {
     { "mem_dense_chase_64mib", "value" }, { "mem_dense_chase_256mib", "value" },
     { "process_spawn", "failed_units" }, { "file_write_unbuffered", "failed_units" },
     { "file_read_unbuffered", "failed_units" }, { "mem_first_touch_large_page", "value" },
-    { "hypercall_ping", "failed_units" }, { "idle_sleep", "value" }, { "tsc_cross_lp_monotonic", "clock" } };
+    { "hypercall_ping", "failed_units" }, { "idle_sleep", "value" }, { "tsc_cross_lp_monotonic", "clock" },
+    { "mem_random_chase", "failed_units" }, { "timer_wait_500us", "failed_units" } };
 /* Checks the current log (log_text, a clean run with clock_proof=1): every one of the table rows is present
  * in row_kinds' order, every row that is not status=unsupported prints the kind row_kinds gives it, and
  * check_kind= appears on those rows only. Run over both arms, so that a row unsupported in one is checked
@@ -647,6 +648,73 @@ int main(int argc, char **argv)
         chase_build(nodes, 1024);
         do { at = *(UINT64 *)(nodes + (at << 6)); ++steps; } while (at && steps <= 1024);
         CHECK(steps == 1024);
+    }
+
+    {   /* mem_random_chase: one node per 4 KiB page, at line (page mod 64), all in ONE cycle: a walk returns
+         * to its start after exactly RANDOM_NODES loads and not before */
+        static UINT8 seen[RANDOM_NODES];
+        const UINT8 *start, *at;
+        UINT8 *node;
+        UINT64 steps = 0;
+        CHECK(setup_random_chase() == SETUP_OK);
+        at = start = random_node(g_random_order[0]);
+        do {
+            UINT64 offset = (UINT64)(at - g_buf), page = offset >> 12;
+            CHECK(offset < g_buf_bytes && page < RANDOM_NODES && (offset & 4095u) == (page & 63u) << 6 && !seen[page]);
+            seen[page] = 1;
+            at = *(const UINT8 *const *)at;
+            ++steps;
+        } while (at != start && steps <= RANDOM_NODES);
+        CHECK(steps == RANDOM_NODES);
+        /* consecutive batches, one of them longer than the cycle, end where their load counts lead */
+        CHECK(work_random_chase(4096) == 0 && work_random_chase(70000) == 0 && work_random_chase(4096) == 0);
+        /* one node on the path skips its successor: the batch ends one node further, all its loads fail */
+        node = random_node(g_random_order[g_random_step]);
+        *(UINT8 **)node = **(UINT8 ***)node;
+        CHECK(work_random_chase(4096) == 4096);
+        buffer_teardown();
+    }
+    {   /* the two new checks through measure(): a clean row, then the fault, counted in check and errors,
+         * and the run fails */
+        Workload chase = { "mem_random_chase", "access", 1, work_random_chase, 0, 0, 4096, 4096,
+                           0, buffer_teardown, CHECK_FAILED_UNITS, 0 };
+        Workload timed = { "timer_wait_500us", "wait", 1, work_timer_wait_500us, 0, 0, 16, 16,
+                           setup_timer_wait, teardown_timer_wait, CHECK_FAILED_UNITS, 0 };
+        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        LARGE_INTEGER hz;
+        UINT8 *node;
+        unsigned broken;
+        QueryPerformanceFrequency(&hz);
+        g_qpc_hz = (UINT64)hz.QuadPart;
+        for (broken = 0; broken <= 1; ++broken) {
+            g_log = tmpfile(); g_fail = 0;
+            CHECK(g_log && setup_random_chase() == SETUP_OK);
+            if (broken) {
+                node = random_node(g_random_order[g_random_step]);
+                *(UINT8 **)node = **(UINT8 ***)node;
+            }
+            CHECK(measure(&chase, 29, 1, 1) && g_fail == (int)broken);
+            rewind(g_log);
+            CHECK(fgets(log_text, sizeof log_text, g_log) &&
+                  strstr(log_text, broken ? " check=0x1000 errors=4096 " : " check=0x0 errors=0 "));
+            fclose(g_log);
+        }
+        /* NtTestAlert takes no argument and returns STATUS_SUCCESS at once: every call succeeds and no
+         * time passes, which only the elapsed-time rule sees */
+        for (broken = 0; broken <= 1; ++broken) {
+            g_log = tmpfile(); g_fail = 0;
+            CHECK(g_log && ntdll);
+            g_nt_delay = broken ? (NtDelayExecutionFn)(void *)GetProcAddress(ntdll, "NtTestAlert") : NULL;
+            CHECK(measure(&timed, 30, 1, 1) && g_fail == (int)broken);
+            rewind(g_log);
+            CHECK(fgets(log_text, sizeof log_text, g_log) &&
+                  strstr(log_text, broken ? " check=0x10 errors=16 " : " check=0x0 errors=0 "));
+            fclose(g_log);
+        }
+        /* a call that does not return STATUS_SUCCESS is a failed wait (GetCurrentThreadId is never 0) */
+        g_nt_delay = (NtDelayExecutionFn)(void *)GetCurrentThreadId;
+        CHECK(work_timer_wait_500us(3) == 3);
+        g_nt_delay = NULL; g_log = NULL; g_fail = 0;
     }
 
     /* ---- hypervisor arm ---- */
