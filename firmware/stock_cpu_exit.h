@@ -1,0 +1,379 @@
+/** @file Stopped, ordinary single-BSP CPU for the cold stock OVMF board.
+ * AMD APM vol. 2 §§15.5–15.12, 15.20, Appendix B; vol. 3 CPUID, MOV CR,
+ * MOV DR, RDMSR, WRMSR, RDTSC, XSETBV. State is the guest VMCB plus
+ * RunGprGuest's private integer bank. Each handler owns one exit kind
+ * (stock_exit_table.h) and returns a verdict that the loop applies
+ * (stock_exit_dispatch.h). Input outside a contract table is never answered
+ * with dummy data: it stops or injects, with a named marker.
+ */
+#ifndef HV_STOCK_CPU_EXIT_H
+#define HV_STOCK_CPU_EXIT_H
+#include "hv_config.h"
+#include "stock_gpr.h"
+#include "stock_xapic.h"
+#include "stock_event.h"
+#include "stock_hypercall.h"
+#include "stock_exit_dispatch.h"
+#include "stock_exit_cpuid.h"
+#include "stock_exit_msr.h"
+
+#define STOCK_CPU_CR4       0x6f8u /* DE, PAE, MCE, PGE, OSFXSR, OSXMMEXCPT */
+#define STOCK_CPU_EFER      (SVME|0xd01ull) /* LME, LMA, NXE, SCE; SVME internal only */
+_Static_assert((STOCK_APIC_BASE|0x900u)==UINT64_C(0xfee00900),"APIC_BASE contract row");
+
+/* Cold BSP admission only. The caller also owns CPU identity, actual host
+ * SVM/XSAVE/debug/interrupt/GDT admission and lifetime of the BSP. No host
+ * CPUID word is returned as a guest leaf. A non-SEV VMLOAD does not switch
+ * TSC_AUX and there is no RDPID intercept: require the actual dedicated
+ * BSP's auxiliary value to equal the board's ID. Refuse when we cannot
+ * check it. The guest's TSC and TSC_AUX MSRs are software values (MSR
+ * contract); RDTSCP is not in the virtual CPU and injects #UD. */
+#ifdef _MSC_VER
+static inline int stock_cpu_host_ready(UINT32 *vector5)
+{
+    int h[4];
+    __cpuid(h,0);
+    if (!vector5 || (UINT32)h[0]<7 || h[1]!=0x68747541 || h[3]!=0x69746e65 || h[2]!=0x444d4163) return 0;
+    __cpuid(h,1);
+    if (((UINT32)h[3]&(STOCK_CPU_BASIC_EDX|0x80u))!=(STOCK_CPU_BASIC_EDX|0x80u)) return 0;
+    __cpuidex(h,7,0);
+    UINT32 mask=(h[1]&(1u<<10))?(1u<<2):0; /* INVPCID */
+    int rdpid=(h[2]&(1u<<22))!=0;
+    __cpuid(h,(int)0x80000000u);
+    if ((UINT32)h[0]<0x8000000au) return 0;
+    __cpuid(h,(int)0x80000001u);
+    if (((UINT32)h[3]&STOCK_CPU_EXT_EDX)!=STOCK_CPU_EXT_EDX || !(h[2]&4) ||
+        (!rdpid && !(h[3]&(1u<<27)))) return 0;
+    __cpuid(h,(int)0x80000008u);
+    if (h[1]&(1u<<3)) mask|=1u; /* INVLPGB */
+    __cpuid(h,(int)0x8000000au);
+    if ((h[3]&0x89)!=0x89 || (UINT32)h[1]<2 || ((mask&1) && !(h[3]&(1u<<24)))) return 0;
+    if (h[3]&(1u<<24)) mask|=1u<<4; /* TLBSYNC intercept present */
+    if (__readmsr(0xc0000103u)!=0) return 0;
+    *vector5=mask;
+    return 1;
+}
+#endif
+
+/** Write the VMCB01 intercept policy and permission maps on a private cold
+ * VMCB (APM vol. 2 Appendix B, §15.10.1, §15.11). Intercept vectors 0-4 are
+ * the OR of the rows of STOCK_INTERCEPT_POLICY; vector 5 is `vector5` from
+ * stock_cpu_host_ready. The IOPM (3 pages at VMCB page index Iopm) is built
+ * from stock_port_rows and the MSRPM (2 pages at Msrpm) from the MSR
+ * contract stock_msr_rows; both pages are L1-private, so the guest cannot
+ * write either map. Returns 0 when a contract row cannot be expressed in
+ * the MSRPM; the map is then intercept-all and the caller must not enter. */
+static inline int stock_cpu_controls(UINT8 *vmcb, UINT32 vector5)
+{
+    FIELD(UINT32,0)=STOCK_POLICY_VECTOR0;
+    FIELD(UINT32,4)=STOCK_POLICY_VECTOR1;
+    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
+    FIELD(UINT32,Intercepts)=STOCK_POLICY_VECTOR3;
+    FIELD(UINT32,SvmIntercepts)=STOCK_POLICY_VECTOR4;
+    FIELD(UINT32,0x14)=vector5;
+    stock_policy_build_iopm(vmcb+Iopm*EFI_PAGE_SIZE,stock_port_rows,StockPortRowCount);
+    return stock_msrpm_build(vmcb+Msrpm*EFI_PAGE_SIZE,stock_msr_rows,StockMsrRowCount);
+}
+
+/** Cheap per-entry check that the control area still equals the policy.
+ * vector5 is the immutable result of BSP admission. The exception vector
+ * may lack the one bit stock_exit_inject dropped for this entry. VMCB 060h,
+ * the VINTR / IRET bits of vector 3 and the CR8-write bit of vector 0
+ * belong to the guest event layer: they must have a legal shape and equal
+ * what `events` requested for this entry (stock_event_entry_legal,
+ * stock_event_cr_legal); every other bit of vectors 0 and 3 is the policy
+ * table's, and the CR8-read bit is never set. Call after
+ * stock_event_enter(). Caller separately owns the NPT, full-flush policy,
+ * XSAVE and backing. */
+_Static_assert(!(STOCK_POLICY_VECTOR3&STOCK_EVENT_DYNAMIC_INTERCEPTS),"VINTR and IRET intercepts are per-entry, not policy rows");
+_Static_assert(!(STOCK_POLICY_VECTOR0&(StockEvtCr8ReadIntercept|StockEvtCr8WriteIntercept)),"CR8 is the processor's V_TPR, not a policy row");
+static inline int stock_cpu_controls_ready(UINT8 *vmcb, UINT32 vector5, const StockEvents *events)
+{
+    return vmcb && events && !(vector5&~STOCK_POLICY_VECTOR5_GATED) && (!(vector5&1) || (vector5&16)) &&
+           stock_event_cr_legal(events,FIELD(UINT32,0),STOCK_POLICY_VECTOR0) && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 &&
+           FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2 & ~(stock_inject_vec<32u ? (1u<<stock_inject_vec) : 0u)) &&
+           stock_event_entry_legal(events,FIELD(UINT64,IntControl),FIELD(UINT32,Intercepts),STOCK_POLICY_VECTOR3) &&
+           FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==vector5 &&
+           FIELD(UINT64,IopmPa)==(UINTN)vmcb+Iopm*EFI_PAGE_SIZE &&
+           FIELD(UINT64,MsrpmPa)==(UINTN)vmcb+Msrpm*EFI_PAGE_SIZE &&
+           FIELD(UINT64,NpEnable)==1 && FIELD(UINT32,Asid)==1 &&
+           FIELD(UINT64,0xb8)==0 && FIELD(UINT32,0xc0)==0 &&
+           !(FIELD(UINT64,GuestEfer)&~STOCK_CPU_EFER) && (FIELD(UINT64,GuestEfer)&SVME) &&
+           !(FIELD(UINT64,Cr4)&~(UINT64)STOCK_CPU_CR4);
+}
+
+/* A 32-bit result clears the high half in 64-bit code. Preserve the
+ * invisible high half when the architectural operand is a legacy E-register. */
+static inline void stock_cpu_put32(volatile UINT64 *reg, UINT32 value, int wide)
+{
+    *reg=wide ? value : (*reg&0xffffffff00000000ull)|value;
+}
+
+/** Software MSR storage of the BSP and the diagnostic-wire session. */
+static StockMsrBank stock_msr_bank;
+static StockHvSession stock_wire_session;
+static StockHvStats stock_wire_stats;
+
+/** Preconditions of the instruction exits that have retirement semantics
+ * here (CPUID 72h, MSR 7Ch, MOV-to-CR4 14h, WBINVD 89h). Returns NULL when
+ * the exit may be emulated, else the static stop reason; reads only.
+ * Refused: CPL above 0 (CPUID alone is also taken at CPL 3); an interrupted
+ * delivery (EXITINTINFO.V), a queued event (EVENTINJ.V) or an interrupt
+ * shadow; TF, VM or (except CPUID) RF; an armed DR7 breakpoint at CPL 0;
+ * and an nRIP that is not a plausible end of this instruction (2..15 bytes,
+ * 3 for MOV CR; canonical in 64-bit code, inside the CS limit otherwise).
+ * Hardware NRIPS supplies the length, never a firmware site table. */
+static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
+{
+    UINT8 cpl=FIELD(UINT8,0x4cb);
+    if (cpl!=0 && !(code==0x72 && cpl==3)) return "INSTRUCTION EXIT ABOVE CPL0";
+    if ((FIELD(UINT32,0x88)&(1u<<31)) || (FIELD(UINT32,0xa8)&(1u<<31)) || (FIELD(UINT32,0x68)&1))
+        return "INSTRUCTION EXIT WITH EVENT OR SHADOW";
+    if ((FIELD(UINT64,Flags)&(code==0x72?0x20100u:0x30100u)) || (cpl==0 && (FIELD(UINT64,Dr7)&0xff)))
+        return "INSTRUCTION EXIT WITH DEBUG STATE";
+    UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,NextRip);
+    UINT64 efer=FIELD(UINT64,GuestEfer);
+    int wide=(FIELD(UINT16,Cs+2)&0x200)!=0;
+    if ((wide && (!(efer&0x400) || (next>>47!=0 && next>>47!=0x1ffffu))) ||
+        (!wide && next>FIELD(UINT32,Cs+4)) || next<=ip || next-ip>15 || next-ip<(code==0x14?3u:2u))
+        return "NRIP OUT OF RANGE";
+    return 0;
+}
+
+/** CPUID (EXITCODE 72h), CPL 0 or 3. A diagnostic-wire v5 request (EAX=1,
+ * R10 sentinel, nonzero R11 tag; stock_hypercall.h) is consumed first.
+ * Otherwise the leaf in EAX is answered from stock_cpuid_rows; ECX is not
+ * an input. A leaf outside the policy stops with marker
+ * `HV:UNH:CPUID:UNLISTED` and changes no guest register. Advance on success. */
+static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14])
+{
+    const char *gate=stock_cpu_insn_gate(vmcb,0x72);
+    if (gate) return stock_exit_terminal(gate,"UNH");
+    int wide=(FIELD(UINT16,Cs+2)&0x200)!=0;
+    volatile UINT64 *rax=stock_cpu_gpr(vmcb,frame,0);
+    volatile UINT64 *rcx=stock_cpu_gpr(vmcb,frame,1);
+    volatile UINT64 *rdx=stock_cpu_gpr(vmcb,frame,2);
+    volatile UINT64 *r8=stock_cpu_gpr(vmcb,frame,8);
+    volatile UINT64 *r10=stock_cpu_gpr(vmcb,frame,10);
+    volatile UINT64 *r11=stock_cpu_gpr(vmcb,frame,11);
+    if (stock_wire_dispatch(rax,rcx,rdx,r8,r10,r11,FIELD(UINT8,0x4cb),&stock_wire_session,&stock_wire_stats))
+        return stock_exit_advance();
+    const StockCpuidRow *row=stock_cpuid_find((UINT32)FIELD(UINT64,Rax));
+    if (!row) return stock_exit_terminal("CPUID LEAF OUTSIDE POLICY","UNH:CPUID:UNLISTED");
+    stock_cpu_put32(&FIELD(UINT64,Rax),row->eax,wide); stock_cpu_put32(&frame[0],row->ebx,wide);
+    stock_cpu_put32(&frame[1],row->ecx,wide); stock_cpu_put32(&frame[2],row->edx,wide);
+    return stock_exit_advance();
+}
+
+/** Stock board clock: 25 guest TSC ticks per 100 ns of elapsed partition
+ * reference time (Microsoft TLFS, Timers, Reference Counter). Both inputs
+ * are from the same run. The exit loop has already checked monotonicity
+ * and bounded the delta for its larger conversion to nanoseconds. */
+static inline UINT64 stock_tsc_base(UINT64 start_clock, UINT64 last_clock)
+{
+    return (last_clock-start_clock)*25ull;
+}
+
+/** Read the guest TSC for RDTSC (6Eh) or RDMSR(10h). Use this exit's
+ * checked base plus the guest's write bias, modulo 2^64. Write EDX:EAX,
+ * clearing both upper halves, and request advance. RDTSC exceptions
+ * precede the intercept; RDTSCP has a separate handler.
+ * AMD APM vol. 2 §§13.2.4, 15.9 Table 15-7; vol. 3 RDTSC. */
+static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], const StockMsrBank *bank, UINT64 tsc_base)
+{
+    UINT64 tsc=tsc_base+bank->slot[StockMsrSlotTscBias];
+    *stock_cpu_gpr(vmcb,frame,0)=(UINT32)tsc;
+    *stock_cpu_gpr(vmcb,frame,2)=(UINT32)(tsc>>32);
+    return stock_exit_advance();
+}
+
+/** RDMSR/WRMSR (EXITCODE 7Ch; EXITINFO1 0 = read, 1 = write; ECX = MSR,
+ * EDX:EAX = value) against the contract stock_msr_rows.
+ * - TSC (10h): guest TSC = `tsc_base` (reference-derived, 25 ticks per
+ *   100 ns) + the bias slot; a write sets the bias. As in the base this
+ *   row alone skips stock_cpu_insn_gate.
+ * - Vmcb / Slot / Const rows: read the backing value; write per the row.
+ *   An accepted write of a Same row's own value changes no guest state and
+ *   with HV_DBG_CPU is counted in same_writes, with the MSR in same_msr.
+ * - EFER: SVME is hidden; only LME, NXE and SCE may be requested, LMA must
+ *   match and LME may not change under paging; a change flushes the TLB.
+ * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
+ *   `HV:MSR:DENIED` / `HV:MSR:UNLISTED`; no guest register changes.
+ * A refused precondition, EXITINFO1 above 1, a Stop write or an exit for a
+ * Pass row is a Terminal verdict that changes nothing. Advance on success. */
+static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], StockMsrBank *bank, UINT64 tsc_base)
+{
+    UINT64 dir=FIELD(UINT64,Info1);
+    UINT32 msr=(UINT32)frame[1];
+    if (dir>1) return stock_exit_terminal("MSR EXITINFO1","UNH");
+    const StockMsrRow *row=stock_msr_find(msr);
+    UINT64 requested=((UINT64)(UINT32)frame[2]<<32)|(UINT32)FIELD(UINT64,Rax);
+    if (row && row->backing==StockMsrTsc) {
+        if (!dir) return stock_exit_rdtsc(vmcb,frame,bank,tsc_base);
+        bank->slot[row->where]=requested-tsc_base;
+        return stock_exit_advance();
+    }
+    const char *gate=stock_cpu_insn_gate(vmcb,0x7c);
+    if (gate) return stock_exit_terminal(gate,"UNH");
+    if (!row) return stock_exit_inject_gp0(HV_CPU_MARK("MSR:UNLISTED"));
+    UINT64 efer=FIELD(UINT64,GuestEfer), value;
+    int wide=(FIELD(UINT16,Cs+2)&0x200)!=0;
+    switch (row->backing) {
+    case StockMsrGp: return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
+    case StockMsrEfer:
+        if (!(efer&SVME) || (efer&~STOCK_CPU_EFER)) return stock_exit_terminal("GUEST EFER STATE","UNH");
+        value=efer&~SVME; break;
+    case StockMsrVmcb: value=FIELD(UINT64,row->where); break;
+    case StockMsrSlot: value=bank->slot[row->where+(msr-row->first)]; break;
+    case StockMsrConst: value=row->value; break;
+    default: return stock_exit_terminal("MSR EXIT OUTSIDE MSRPM POLICY","UNH"); /* Pass row */
+    }
+    if (!dir) {
+        stock_cpu_put32(&FIELD(UINT64,Rax),(UINT32)value,wide);
+        stock_cpu_put32(&frame[2],(UINT32)(value>>32),wide);
+        return stock_exit_advance();
+    }
+    if (row->backing==StockMsrEfer) {
+        if ((requested&~0xd01ull) || ((requested^value)&0x400) ||
+            (((requested^value)&0x100) && (FIELD(UINT64,Cr0)&(1ull<<31))))
+            return stock_exit_terminal("EFER WRITE REFUSED","UNH");
+        FIELD(UINT64,GuestEfer)=requested|SVME;
+        if (requested!=value) FIELD(UINT8,TlbControl)=1;
+        return stock_exit_advance();
+    }
+    if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
+    if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==row->value) {
+        HV_LOG_CPU( ++bank->same_writes; bank->same_msr=msr; );
+        return stock_exit_advance();
+    }
+    if (row->write!=StockMsrWriteStore || row->backing==StockMsrConst)
+        return stock_exit_terminal("MSR WRITE REFUSED","UNH");
+    if (row->backing==StockMsrVmcb) FIELD(UINT64,row->where)=requested&row->value;
+    else bank->slot[row->where+(msr-row->first)]=requested&row->value;
+    return stock_exit_advance();
+}
+
+/** MOV CR exits the board requests (APM vol. 2 §15.8.1: EXITINFO1 bits
+ * 3:0 = GPR number, bit 63 = MOV CR).
+ * - CR8 write 18h, 64-bit code only. Requested per entry by the guest
+ *   event layer while the board xAPIC TPR `*tpr` has a nonzero sub-class
+ *   (stock_event.h): the write sets TPR[7:4] and clears TPR[3:0] (§16.6.4);
+ *   the next entry loads V_TPR from it. A CR8 write in any other state, and
+ *   every CR8 read, is the processor's own access to V_TPR (§15.21.2) and
+ *   never exits; a CR8 read that arrives here was not requested and is
+ *   refused like any other CR code.
+ * - CR4 write 14h: pre-effect; the value must stay inside STOCK_CPU_CR4 and
+ *   keep PAE under long mode, else the exit is refused. A change flushes
+ *   the TLB. The host CR4 is not loaded.
+ * Any other CR code reaching here was not requested by the policy and is
+ * refused. Advance on success; a refusal changes nothing. */
+static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT32 *tpr)
+{
+    UINT64 code=FIELD(UINT64,ExitCode);
+    if (code==0x18) {
+        if (!(FIELD(UINT16,Cs+2)&0x200)) return stock_exit_terminal("CR8 OUTSIDE LONG MODE","UNH");
+        UINT64 value=*stock_cpu_gpr(vmcb,frame,(unsigned)(FIELD(UINT64,Info1)&15));
+        /* Bits 63:4 are MBZ (§8.5.2). A processor checks that before the
+         * intercept (Table 15-7: all normal exception checks take
+         * precedence for MOV CRn), so this is for a host that does not. */
+        if (value>>4) return stock_exit_inject_gp0(HV_CPU_MARK("CR8:GP"));
+        *tpr=(UINT32)value<<4;
+        return stock_exit_advance();
+    }
+    if (code!=0x14) return stock_exit_terminal("CR ACCESS WITHOUT HANDLER","UNH");
+    const char *gate=stock_cpu_insn_gate(vmcb,0x14);
+    if (gate) return stock_exit_terminal(gate,"UNH");
+    /* APM Table 15-2: bit 63 plus four-bit register, unlike LMSW/CLTS.
+     * The CR4 intercept is pre-effect; all normal CPU exceptions precede
+     * it. Match legacy vs 64-bit MOV width. */
+    int wide=(FIELD(UINT16,Cs+2)&0x200)!=0;
+    UINT64 info=FIELD(UINT64,Info1), efer=FIELD(UINT64,GuestEfer);
+    if ((info&~15ull)!=(1ull<<63) || (!wide && (info&8))) return stock_exit_terminal("CR4 EXITINFO1","UNH");
+    UINT64 value=*stock_cpu_gpr(vmcb,frame,(unsigned)(info&15));
+    if (!wide) value=(UINT32)value;
+    if ((value&~(UINT64)STOCK_CPU_CR4) || ((efer&0x400) && !(value&0x20)))
+        return stock_exit_terminal("CR4 VALUE OUTSIDE VIRTUAL CPU","UNH");
+    if (value!=FIELD(UINT64,Cr4)) FIELD(UINT8,TlbControl)=1;
+    FIELD(UINT64,Cr4)=value;
+    return stock_exit_advance();
+}
+
+/** MOV DR exits 20h-3Fh (EXITINFO1 bits 3:0 = GPR number). Guest debug
+ * registers live only in the VMCB: DR6/DR7 read and write the save area;
+ * DR0-DR3 read as zero and writes are dropped (no hardware breakpoint is
+ * ever armed for the guest); a DR7 write that enables a breakpoint, a
+ * write to DR4/DR5 and any access to DR8-DR15 stop. Advance on success. */
+static inline StockExitResult stock_exit_dr(UINT8 *vmcb, UINT64 frame[14])
+{
+    UINT64 code=FIELD(UINT64,ExitCode);
+    unsigned n=(unsigned)(code&7);
+    volatile UINT64 *reg=stock_cpu_gpr(vmcb,frame,(unsigned)(FIELD(UINT64,Info1)&15));
+    if (code>=0x20 && code<0x28) {
+        *reg=(n==6)?FIELD(UINT64,Dr6):((n==7)?FIELD(UINT64,Dr7):0);
+        return stock_exit_advance();
+    }
+    if (code>=0x30 && code<0x38) {
+        UINT64 v=*reg;
+        if (n==6) FIELD(UINT64,Dr6)=v;
+        else if (n==7) {
+            if (v&0xffu) return stock_exit_terminal("DEBUG BREAKPOINT","UNH");
+            FIELD(UINT64,Dr7)=v;
+        } else if (n>=4) return stock_exit_terminal("DR4/DR5","UNH");
+        return stock_exit_advance();
+    }
+    return stock_exit_terminal("DR8-DR15 ACCESS","UNH");
+}
+
+/** Intercepted exception (EXITCODE 40h + vector; APM vol. 2 §15.12):
+ * re-inject it at the saved RIP. EXITINFO1 is the error code for vectors
+ * that define one. Changes no guest state. #BP, #OF and #PF are not
+ * intercepted (stock_exit_policy.h) and never get here, so nothing steps
+ * over an INT3 and nothing loads CR2 from EXITINFO2. Returns Inject; the
+ * loop queues it. */
+static inline StockExitResult stock_exit_exception(UINT8 *vmcb)
+{
+    unsigned vec=(unsigned)(FIELD(UINT64,ExitCode)-0x40);
+    if (vec>=32) return stock_exit_terminal("EXCEPTION VECTOR","UNH");
+    StockExitResult r={StockOutcomeInject,0,0,(uint8_t)vec,stock_exception_rows[vec].has_error,(UINT32)FIELD(UINT64,Info1)};
+    return r;
+}
+
+/** XSETBV (EXITCODE 8Dh; the intercept is checked before #GP, APM vol. 2
+ * Table 15-7). The virtual CPU has no XSAVE and STOCK_CPU_CR4 refuses
+ * CR4.OSXSAVE, so XSETBV is an undefined opcode for the guest: inject #UD
+ * with marker `HV:XSETBV:UD`. Guest CR4.OSXSAVE = 1 contradicts the CR4
+ * policy and stops. XCR0 is never written. */
+static inline StockExitResult stock_exit_xsetbv(UINT8 *vmcb)
+{
+    if (FIELD(UINT64,Cr4)&(1ull<<18)) return stock_exit_terminal("XSETBV WITH OSXSAVE","UNH");
+    return stock_exit_inject_ud(HV_CPU_MARK("XSETBV:UD"));
+}
+
+/** Instructions of features the virtual CPU does not offer: the guest
+ * sees EFER.SVME = 0 and no RDTSCP, so each is an undefined opcode for it.
+ * INVLPGA 7Ah, VMRUN 80h, VMLOAD 82h, VMSAVE 83h, STGI 84h, CLGI 85h,
+ * SKINIT 86h -> `HV:SVM:UD`; VMMCALL 81h (#UD when not intercepted, APM
+ * vol. 2 §15.18) -> `HV:VMMCALL:UD`; RDTSCP 87h -> `HV:RDTSCP:UD`.
+ * Inject #UD at the unchanged RIP; no guest state changes. Replace these
+ * when nested SVM, a VMMCALL interface or RDTSCP is offered. */
+static inline StockExitResult stock_exit_svm_insn(void) { return stock_exit_inject_ud(HV_CPU_MARK("SVM:UD")); }
+static inline StockExitResult stock_exit_vmmcall(void) { return stock_exit_inject_ud(HV_CPU_MARK("VMMCALL:UD")); }
+static inline StockExitResult stock_exit_rdtscp(void) { return stock_exit_inject_ud(HV_CPU_MARK("RDTSCP:UD")); }
+
+#if defined(HV_STOCK_UEFI) && HV_DBG_CPU
+static void stock_uart(const char *s);
+static void stock_uart_hex(UINT64 v);
+/** COM1 record of the first StockMsrSameLogLimit accepted same-value
+ * writes: `HV:MSR:SAME:MSR=<msr>:N=<count so far>:RIP=<guest RIP of the
+ * WRMSR>`. Call right after stock_exit_msr() with bank->same_writes as
+ * sampled before it; RIP is not yet advanced then. Host serial output
+ * only; no guest-visible effect. */
+static inline void stock_msr_trace_same(const StockMsrBank *bank, UINT8 *vmcb, UINT64 before)
+{
+    if (!stock_msr_same_log_due(before,bank->same_writes)) return;
+    stock_uart("HV:MSR:SAME:MSR="); stock_uart_hex(bank->same_msr);
+    stock_uart(":N="); stock_uart_hex(bank->same_writes);
+    stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart("\r\n");
+}
+#endif
+#endif

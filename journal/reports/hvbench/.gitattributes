@@ -1,0 +1,5 @@
+# hvbench_results.py writes CSV files with CRLF line ends on every platform.
+# Keep the bytes it wrote, so a regenerated file compares equal to the stored one.
+*.csv -text
+# A serial capture is stored as the runner received it.
+*-serial.txt -text

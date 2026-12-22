@@ -2,7 +2,115 @@
 
 Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; host-only checks are labeled separately. Neither qualifies the 9950X3D deployment target on bare metal.
 
-**Start here:** [Current status, feature trials and integration order](status.md). The entries below describe the integrated baseline through 041. Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
+**Start here:** [Current status, feature trials and integration order](status.md). The numbered sections further down describe the first integrated baseline, through 041. `main` now also carries the stock-board line recorded in [223](trials/223.md). Later feature evidence is published on `main` independently of its implementation; see [how trials are published](project-workflow.md).
+
+**Benchmark and improvement records.** Every `hvbench` run pair gets its own record, and so does every change made to reduce exits. A change record states the previous record as its baseline, shows the exit counts before and after, and carries the three benchmark figures. The [benchmark ledger](benchmarks.md) has one row per record; artifacts are in `reports/hvbench/NNN/`.
+
+**Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
+
+**[272 · The cohort for the per-vCPU state split](trials/272.md) — draft #465 against `main`.** Ten pairs started, three completed: after a silent hypervisor boot in pair 4 the guest's disk held a damaged user profile. The declared question is not answered and no row is classified; #465 stays unmerged.
+
+**[271 · One pair at the per-vCPU state split](trials/271.md) — draft #465 at `2bc46f6`.** Counts only, host not quiet: 15 of 24 rows inside the spread of the pairs on `main`; three intercepted rows are just above it. One exit per operation is unchanged; whether an exit takes longer is left to a cohort.
+
+**[270 · Boots for the per-vCPU state split](trials/270.md) — draft #465 against `main`.** Fixture images agree with the base and every Windows boot reached the receipt, but one declared rule fails: one of five split boots has an exit count at the receipt 0.7 % above the base range. The change is not cleared by this trial.
+
+**[269 · Forty boots, default and per-processor probe image](trials/269.md) — `main` at `42549e3`.** Twenty boots of each, alternating, rule declared first: all forty reached the receipt and held 60 s with no stop line; four of four processors launched in every probe boot. The timeout of 226 did not recur; one in 30 boots of the probe image overall.
+
+**[268 · Clock checks on a normal pair](trials/268.md) — #457 at `4766994`.** On the images of 262, provenance required. No clock read went back, no clock row saw a fault, all 26 profile windows kept pace with the hypervisor's reference within about 3 ms, the whole run within 0.022 %. The reference is the source of the guest's clocks, so this checks the hypervisor's arithmetic, not an independent clock.
+
+**[267 · Clock-fault image with the program of #457](trials/267.md) — image of `main`, program and tools of #457 at `4766994`.** The faulty clock of 263 and 264 again. The program counted 1,245 backward samples and none of the other kinds, its chain of harness reads stayed clean, the run ended `result=FAIL` and the tool refused the log naming row and kind.
+
+**[266 · Run provenance stated by the driver and checked by the tools](trials/266.md) — #453 at `7d4c1f5`.** One pair on the images of 262. The driver wrote one file naming the three runs, their images, receipts and the restore; both validations and the figure command required it and accepted it. Counts as in 262.
+
+**[265 · Benchmark with clock rows that fail the run, one pair](trials/265.md) — #455 at `aa8b030`.** The corrected program on the normal images of 262: all clock rows clean, both runs `result=PASS`, both passes validated, exits per operation as in 262. The host was not quiet, so the times are not claimed.
+
+**[264 · Clock-fault image with the corrected benchmark program](trials/264.md) — image of #458 at `af3a98b`, program and tools of #455 at `eb48d00`.** The same faulty clock as in 263. The program counted 1,250 backward samples, ended `result=FAIL`, and the tool refused the log naming `rdtsc_lfence`. The control run on the same program passed.
+
+**[263 · Clock-fault image with the benchmark program of `main`](trials/263.md) — image of #458 at `d145049`.** The image hands the guest a backward time-stamp counter value inside a tight loop. The program of `main` counted 1,253 backward samples in `rdtsc_lfence`, ended `result=PASS`, and the tool of `main` printed `VALID`. The parser of #455 refuses the same log by name.
+
+**[262 · Display copy at 60 Hz, repeated with the usual collection procedure](trials/262.md) — `main` after #441, at `1caaf9c`.** Same images as 261. The row times repeated (`rdtsc_lfence` 2,710 against 2,718 ns per op) and the profile boot was normal: 3.92 million exits before the benchmark, 5.27 million at its end. The abnormal boot of 261 did not return; the firmware change is not shown to cause it.
+
+**[261 · Guest frame copied to the outer display at 60 Hz](trials/261.md) — #441 at `b2bedb9`.** One pair against the five boots of the parent in 249: rows made of exits took about 40 % less time, rows without exits did not move, the row's own exits per operation unchanged. The profile boot started the benchmark late with three times the usual exits; its whole-run totals are not comparable and the cause is not established.
+
+**[259 · LFENCE; RDTSC comparison, ten pairs per build](trials/259.md) — #424 and #430.** `rdtsc_lfence` under the hypervisor took 5,028 ns per op on the original build and 4,611 on the patched, lower in all ten adjacent pairs. By the rule fixed before the second half the patched build is faster; the rows that should not move are unresolved. Every pair is kept.
+
+**[258 · LFENCE; RDTSC, original build 10/10](trials/258.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[257 · LFENCE; RDTSC, patched build 9/10](trials/257.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[256 · LFENCE; RDTSC, original build 9/10](trials/256.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[255 · LFENCE; RDTSC, patched build 8/10](trials/255.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[254 · LFENCE; RDTSC, original build 8/10](trials/254.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[253 · LFENCE; RDTSC, patched build 7/10](trials/253.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[252 · LFENCE; RDTSC, original build 7/10](trials/252.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[251 · LFENCE; RDTSC, patched build 6/10](trials/251.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[250 · LFENCE; RDTSC, original build 6/10](trials/250.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[249 · LFENCE; RDTSC comparison, five pairs per build](trials/249.md) — #424 and #430.** The patched timing was lower in all five blocks. The ten repetitions per build were completed in [259](trials/259.md). Both sets of on/off figures and the individual results are linked in the trial.
+
+**[248 · LFENCE; RDTSC, original build 5/10](trials/248.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[247 · LFENCE; RDTSC, patched build 4/10](trials/247.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[246 · LFENCE; RDTSC, original build 4/10](trials/246.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[245 · LFENCE; RDTSC, patched build 3/10](trials/245.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[244 · LFENCE; RDTSC, original build 3/10](trials/244.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[243 · LFENCE; RDTSC, patched build 2/10](trials/243.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[242 · LFENCE; RDTSC, original build 2/10](trials/242.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[241 · LFENCE; RDTSC, patched build 1/10](trials/241.md) — #430 at `07d7dcf`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[240 · LFENCE; RDTSC, original build 1/10](trials/240.md) — #424 at `d283849`.** Both measured passes validated, 24 of 38 ratios were available and the original logon script was restored.
+
+**[239 · Quiet timing and profiling builds](trials/239.md) — VMware bench, #425 at `5154ffc`.** The timing run produced 11 serial lines instead of 4,367 in 238. Both passes validated. The event fixture gave the same 20 guest checks with tracing on and off, and the negative still stopped by name. The system-call window contained more exits, not fewer.
+
+**[238 · Virtual TPR and guest page faults together](trials/238.md) — VMware bench, draft #419 at `f2d695b` with #415, #416 and #420.** The Windows profile had 4,551,832 exits to C against 7,552,417 in 231, no CR8 or guest `#PF` row and zero stub exits. The system-call window still contained 544 other exits across 3,670,016 calls. The event and interrupt-shadow fixtures passed; the negative image stopped at `MSR WRITE REFUSED`. One boot per arm on a busy host supports counts only.
+
+**[237 · Reproducible images: an image hash now names source and toolchain, and the booted images are the ones built at the tip](trials/237.md) — VMware bench, seven runs of draft #420 in two sets.** Two builds of one source now give the same bytes, within one toolchain version: `cl` 19.50.35729 and 19.51.36246 give two stable, different sets of hashes, and the bench adopts 19.50.35729. The four images booted hash to the same values as the images built at the tip `3b75ed5`. Both fixtures passed, the negative image stopped as designed, and Windows reached the receipt with images of both toolchain versions. No firmware source changes, no ledger row.
+
+**[236 · The interrupt shadow survives a lazy restart: second bench round of the fix for the stop of 232](trials/236.md) — VMware bench, seven runs of draft #416 in two rounds.** A new fixture case makes an interrupt pending before `STI` and restarts the next instruction after a nested page fault: the interrupt waited for that instruction, and the handler ran once. The image without the fix stopped again, now with `EI=0`: no event delivery was in progress. The existing event fixture ran unchanged, and a Windows boot of the tree that will merge (`a88853b`) reached the receipt with 5,850,927 exits, without taking the new path. A correctness record: no intercept changes, no ledger row.
+
+**[235 · CR8 left to the processor's virtual TPR: measured against 231](trials/235.md) — VMware bench, a fixture pair, one Windows boot and one `hvbench` pair of draft #419.** No CR8 exit is left: 231 had 60,340,017 in the entry stub and 538,280 reaching C. Exits that reached C fell from 7,552,417 to 5,345,082, and a system call takes no exit where it took four. On this nested bench the system call went from 5,166 ns to 82 ns and the run reached the end of the benchmark at 56.5 s of the reference clock instead of 164.7 s. The fixture held a masked interrupt and delivered it once when CR8 dropped. Open: the board's clock is sampled only at exits, which are now sparser. The host was not quiet.
+
+**[234 · The stop of 232 reproduced in a fixture and fixed: lazy admission inside an interrupt shadow](trials/234.md) — VMware bench, four runs of draft #416.** A test guest built without the fix stopped on the fault of 232: an instruction fetch from a page not yet admitted, with the interrupt shadow set, same EXITINFO1, `LZ=1`. With the fix (`74cd15e`) the same fetch and two more faults inside a shadow were restarted, each with an `HV:NPT:INTSHADOW` line. The existing event fixture ran unchanged. A Windows boot reached the receipt without taking the new path. The fix is in review; an emulated device access inside a shadow is still a stop.
+
+**[233 · Guest #PF, #BP and #OF no longer intercepted: measured against 231](trials/233.md) — VMware bench, a fixture pair, one Windows boot and one `hvbench` pair of draft #415.** The intercepted-`#PF` row, 790,680 exits in 231, is absent, and exits that reached C fell from 7,552,417 to 6,581,230 (−12.9 %). Three Windows boots read 5.87 to 6.14 million exits at the logon receipt, where six earlier boots read 6.90 to 8.21 million. (Note added 2026-12-18, record [237](trials/237.md): a later boot without the intercept read 7,350,694 in a 331 s boot; the receipt count moves with boot length, and the comparison that stands is the end-of-run table.) The fixture delivered a guest `#PF`, a `#PF` whose delivery was interrupted, and a `#PF` inside an `INT3` delivery once each. The hypervisor's time did not fall: the MSR row cost eight times as much at the same count, on a host that was not quiet.
+
+**[232 · Repeat of the baseline pair: timing repeated, profile pass stopped on a refused nested page fault](trials/232.md) — VMware bench, same binaries as 231.** The control repeated within 4 %. Of the hypervisor rows, the system call, `cpuid_leaf1` and `qpc_read` repeated within 4 %; `mem_first_touch_4k` and `rdtsc_lfence` came out at 0.55 and 0.69 of 231. The profile-on image stopped before logon on an instruction fetch the board refused, taken with the interrupt shadow set; 32 earlier Windows boots with run records had not shown it. No exit counts and no figures for this pair. The cause is not established.
+
+**[231 · First hvbench pair: where the exits come from (baseline)](trials/231.md) — VMware bench, one control boot and two passes.** At `ce352ad`, 7,552,417 exits reached C from first guest entry to the end of the benchmark and another 60,340,017 CR8 exits were retired in the entry stub, 88.9 % of all exits. Per operation: one CPUID exit per CPUID, one RDTSC exit per RDTSC, one port-I/O exit per `QueryPerformanceCounter` call, four CR8 exits per system call. Intercepted guest page faults are the largest host-time row. The times are nested-bench times, not bare metal, and the two hypervisor boots differ by up to 2.98 times.
+
+**[230 · The interrupted INT1 is delivered once: the event fixture with the re-execute rule and a single-step case](trials/230.md) — VMware bench, three runs.** With a rule that lets an interrupted `INT1` execute again when it had not retired (`cd6062c`), the fixture's interrupted `INT1` ran its handler once, where 229 counted two. A single-step trap exited as an intercepted `#DB` and was delivered once with DR6.BS set. A Windows boot of the branch reached the receipt with a matching guest record and none of the three markers. The path for a RIP saved after the `INT1` is host-tested only.
+
+**[229 · Event fixture: interrupted deliveries re-injected on real exits, an ICEBP stop and its fix, and an interrupted INT1 that is delivered twice](trials/229.md) — VMware bench, seven runs.** An opt-in test guest made the board complete four interrupted event deliveries (EXITINTINFO types 4, 3 and 0) and accept a same-value APIC_BASE write. A Windows boot stopped on an ICEBP intercept that `main` requests with no handler; with the intercept dropped (`75445ed`), a plain `INT1` was delivered once without an exit and two Windows boots passed with guest records. Not fixed: an `INT1` whose delivery is interrupted runs its handler twice.
+
+**[228 · A paired series of the default and the multi-processor image, each run held past the receipt, with a guest record for every run](trials/228.md) — VMware bench, nine runs.** One boot of the image of `main` and four alternating pairs of the default and `HV_STOCK_SMP=1` images of `aebd101` each reached the wire receipt, stayed up 60 s more with no stop line, and left a guest-written record with the same exit count as the serial line. The opt-in image has now run ten times: nine reached the receipt, the first timed out, cause not established. The series does not show a difference between the two images and cannot rule out a rare event on either.
+
+**[227 · The multi-processor branch on main's tree: default image, opt-in self-test, and a guest-side receipt](trials/227.md) — VMware bench, three runs.** `feature/vmw-smp` merged with `main`'s tree (`aebd101`): the default image and the `HV_STOCK_SMP=1` image each reached the wire receipt with no stop line, and four processors launched in the opt-in image. A third run was left idle about 210 s past the receipt, and the guest's own log for it matches the serial line. Across 226 and 227 the opt-in image ran six times: five reached the receipt, the first timed out, cause not established.
+
+**[226 · An APIC_BASE rewrite stop and its fix, interrupt events and the exit profile on main's tree, the first multi-processor self-test, and a guest-side receipt](trials/226.md) — VMware bench, ten runs.** A default image stopped on a guest WRMSR to APIC_BASE; images with the fix (`155955b`), with interrupt events and with the exit profile each reached the wire receipt with no stop line. With `HV_STOCK_SMP=1` all four processors launched a one-instruction guest; the Windows boot behind it timed out on the first run and passed on three repeats of the same image, cause not established. One run was left idle about 240 s past the receipt, and the guest's own log for it matches the serial line. No earlier runner boot left a guest-side record, and no profile was read.
+
+**[225 · Host controls for the loader reservation, boot recovery policy, runtime handoff and diagnostic-wire scope](trials/225.md) — host only.** Four host tests on two draft branches (`12e7467`, `fad1413`) exited 0 on synthetic inputs. No firmware profile includes the recovery or handoff header. No loader was started, nothing booted and no guest ran.
+
+**[224 · Four topic images booted on the VMware bench, one run each](trials/224.md) — VMware bench, topic branches not in `main`.** Images for exit dispatch (`97008bb`), interrupt events (`8eb27b2`) and NPT policy (`be7e566`) each reached the three-request CPL 3 wire receipt with no stop line. The nested SVM fixture (`64757ba`) ran to `NESTED:FIXTURE:PASS` in 15 serial lines. No repeat, no guest-log readback, and no evidence of which new paths the guest exercised.
+
+**[223 · Windows 10 reached a logged-on desktop under VMware nested SVM, one vCPU](trials/223.md) — VMware bench, not the Hyper-V campaign.** Six development boots and one boot of committed source (`e164214`) ended with three accepted CPL 3 diagnostic-wire requests and no stop line. The committed-source boot before it stopped on an unhandled POPF intercept. One passing boot of committed source, no guest-log readback for it; W04 and W05 are not declared passed.
+
+**[222 · A host model of AMD-Vi tables, page tables and start order](trials/222.md) — host only.** At `a961ff2` the four host tests exited 0 against synthetic IVRS tables and a fake register file. Four review findings were open at that revision. No IOMMU was programmed, no real IVRS table was read and no isolation is claimed.
+
+**[176 · Bench A was Saved, not Running](trials/176.md).** The runner stopped before creating a checkpoint. The saved display matched 175, but the diagnostic did not boot.
+
+**[221 · Two cold VARS stores and stock CMOS memory discovery](trials/221.md) — host only.** A write to one VARS copy left the template and the next cold copy unchanged. The pinned OVMF sizing code computed 2 GiB from CMOS but only 640 KiB from the split E820 input. No guest boot.
 
 **[175 · GetMemoryMap returned 14 descriptors to Boot Manager](trials/175.md).** Windows used the first descriptor’s Type (`4`, `EfiBootServicesData`) and copied 12 descriptor prefixes. The monitor stopped before a Windows call; a complete map walk was not observed.
 

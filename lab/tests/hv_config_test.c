@@ -1,0 +1,80 @@
+/* Host test of firmware/hv_config.h: the defaults HV_BUILD_DEBUG selects,
+ * the mask the image prints, and that the body of a switched-off
+ * HV_LOG_<NAME>() never reaches the compiler.
+ *
+ * The expected masks are given on the command line, not derived from the
+ * header. From the repository root in an x64 MSVC developer prompt, each of
+ * these builds and prints PASS:
+ *
+ *   cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DEXPECT_MASK=0 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1 /DEXPECT_MASK=0x80 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DHV_DBG_NPT=1 /DHV_DBG_BOOT=1 /DEXPECT_MASK=0x21 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
+ *   cl ... /DHV_DBG_CPU=0 /DHV_DBG_BOOT=0 /DEXPECT_MASK=0xdb /DEXPECT_DEF=0xff lab\tests\hv_config_test.c
+ *
+ * and this one must fail to compile, on the header's own #error:
+ *
+ *   cl ... /DHV_DBG_NPT=2 lab\tests\hv_config_test.c
+ *
+ * lab\tests\stock_image_strings_test.py --matrix runs all six. */
+#include <stdio.h>
+#include "../../firmware/hv_config.h"
+
+#ifndef EXPECT_MASK
+#define EXPECT_MASK 0xff /* nothing defined: every component on */
+#define EXPECT_DEF 0xff
+#endif
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+
+/* Bit assignment of the HV:CFG line: fixed, one bit per component. */
+_Static_assert(HvCfgNpt == 0x01 && HvCfgEvent == 0x02 && HvCfgCpu == 0x04 && HvCfgFwcfg == 0x08 &&
+               HvCfgDisk == 0x10 && HvCfgBoot == 0x20 && HvCfgCounters == 0x40 && HvCfgProfile == 0x80 &&
+               HvCfgAll == 0xff, "component bits");
+_Static_assert(HV_CFG_MASK == EXPECT_MASK, "components compiled in");
+_Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG alone selects");
+_Static_assert(HV_CFG_LINE_VERSION == 1 && HV_CFG_OPT == 0 && HV_CFG_FIXTURE == 0, "fields the build did not state");
+
+int main(void)
+{
+    /* A body runs exactly when its component is on. */
+    unsigned ran = 0;
+    HV_LOG_NPT( ran |= HvCfgNpt; );
+    HV_LOG_EVENT( ran |= HvCfgEvent; );
+    HV_LOG_CPU( ran |= HvCfgCpu; );
+    HV_LOG_FWCFG( ran |= HvCfgFwcfg; );
+    HV_LOG_DISK( ran |= HvCfgDisk; );
+    HV_LOG_BOOT( ran |= HvCfgBoot; );
+    CHECK(ran == (EXPECT_MASK & 0x3f));
+
+    /* A body may declare locals, contain commas and return from the function. */
+    HV_LOG_BOOT( static unsigned calls; int a = 1, b = 2; if (++calls > 1 || a + b != 3) return 1; );
+
+    /* Off: the preprocessor removes the body. These are not C. */
+#if !HV_DBG_NPT
+    HV_LOG_NPT( a body that is off never reaches the compiler );
+#endif
+#if !HV_DBG_EVENT
+    HV_LOG_EVENT( a body that is off never reaches the compiler );
+#endif
+#if !HV_DBG_CPU
+    HV_LOG_CPU( a body that is off never reaches the compiler );
+#endif
+#if !HV_DBG_FWCFG
+    HV_LOG_FWCFG( a body that is off never reaches the compiler );
+#endif
+#if !HV_DBG_DISK
+    HV_LOG_DISK( a body that is off never reaches the compiler );
+#endif
+#if !HV_DBG_BOOT
+    HV_LOG_BOOT( a body that is off never reaches the compiler );
+#endif
+
+    /* The marker name of a resumable outcome exists only with HV_DBG_CPU. */
+    const char *volatile mark = HV_CPU_MARK("SVM:UD");
+    const unsigned volatile mask = EXPECT_MASK;
+    CHECK((mark != 0) == ((mask & 0x04) != 0));
+
+    puts("hv_config: PASS");
+    return 0;
+}

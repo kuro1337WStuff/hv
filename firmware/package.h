@@ -7,7 +7,9 @@ enum { GuestTables=Pages, GuestStack=GuestTables+NptTableCount,
 _Static_assert(FpScratch<StandaloneGuestPages,"private FX workspace must fit");
 typedef struct { unsigned completed; } StandaloneSample;
 static void pkg_observe(const char *label, UINT64 value);
+#ifndef HV_STANDALONE_CONTRACT
 static void pkg_text(const char *text);
+#endif
 
 static void pkg_reset(UINT8 *vmcb)
 {
@@ -22,6 +24,41 @@ static void pkg_reset(UINT8 *vmcb)
     fixed_real_mode_state(vmcb);
 }
 
+#ifdef HV_CPU_CONTRACT
+#include "long_guest.h"
+#include "vcpu_fpstate.h"
+#ifdef HV_FLOOR_CONTRACT
+#include "floor_contract.h"
+#else
+#include "cpu_contract.h"
+#endif
+#elif defined(HV_PAGE_PAIR)
+#include "long_guest.h"
+#include "page_pair.h"
+#elif defined(HV_PAGE_TRANSITION)
+#include "long_guest.h"
+#include "page_transition.h"
+#elif defined(HV_CR4_GUARD)
+#include "long_guest.h"
+#include "cr4_guard.h"
+#elif defined(HV_CR4_GP)
+#define HV_GUEST_IDT
+#include "long_guest.h"
+#include "cr4_gp.h"
+#elif defined(HV_SERIAL_CONTRACT)
+#include "long_guest.h"
+#include "serial_contract.h"
+#elif defined(HV_TICK_CONTRACT)
+#define HV_GUEST_IDT
+#include "long_guest.h"
+#include "tick_contract.h"
+#elif defined(HV_TX_CONTRACT)
+#include "long_guest.h"
+#include "tx_contract.h"
+#elif defined(HV_POWER_CONTRACT)
+#include "long_guest.h"
+#include "power_fixture.h"
+#else
 #define HV_GUEST_IDT
 #include "long_guest.h"
 #include "pkg_context.h"
@@ -44,4 +81,5 @@ static const char *pkg_run(UINT8 *vmcb, StandaloneSample *s)
     if (!reason) ++s->completed;
     return reason;
 }
+#endif
 #endif
