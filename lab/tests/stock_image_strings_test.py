@@ -343,6 +343,7 @@ HOST_CASES = (
     ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
     ('stock_cpu_exit', ''), ('stock_cpu_exit', '/DHV_DBG_CPU=0'),
+    ('stock_exit_handlers', ''), ('stock_exit_handlers', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
