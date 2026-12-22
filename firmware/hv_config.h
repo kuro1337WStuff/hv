@@ -221,7 +221,7 @@ enum {
  * fixture and its absent-processor variant (HV_SMP_FIXTURE); 10h the clock
  * fault (HV_FAULT_CLOCK) and 20h the disk fault (HV_FAULT_DISK), both on the
  * board that starts at the reset vector; 31h the TSC probe and 32h its
- * negative (HV_TSC_PROBE); 31h to 33h the multiprocessor fixture with
+ * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
  * HV_FAULT_SMP 1 to 3. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
@@ -229,7 +229,7 @@ enum {
 #ifdef HV_EVENT_FIXTURE
 #define HV_CFG_FIXTURE HV_EVENT_FIXTURE
 #elif HV_FAULT_SMP
-#define HV_CFG_FIXTURE (0x30 + HV_FAULT_SMP)
+#define HV_CFG_FIXTURE (0x40 + HV_FAULT_SMP)
 #elif defined(HV_SMP_FIXTURE)
 #define HV_CFG_FIXTURE (3 + HV_SMP_FIXTURE)
 #elif HV_FAULT_CLOCK
