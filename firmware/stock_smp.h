@@ -27,7 +27,8 @@
  * record and goes on, but cannot halt it. Such a processor may still be
  * running, and may after its TIMEOUT line adopt CR4/XCR0, set EFER.SVME,
  * run its one-instruction guest and park, also while the stock guest runs
- * on the BSP. What it can still write: its own pages; its closed record;
+ * on the BSP. What it can still write: in the tsc-probe image its
+ * StockTscBox; its own pages; its closed record;
  * its claim bit in StockApTable if it arrives only then; and, set by the
  * processor on its behalf, Accessed bits in the descriptors it loads and
  * in the shared launch-test NPT ("Dirty/Accessed bits are set as needed
@@ -119,6 +120,11 @@ static struct {
     UINT64 table_limit;              /* paging-structure pages at or above this are never read (stock_smp_host.h) */
     StockSmpCpu cpu[STOCK_SMP_MAX_CPUS];
 } stock_smp;
+
+#if HV_TSC_PROBE
+/** tsc-probe image: the words each AP and the BSP exchange (stock_tsc_probe.h). */
+static StockTscBox stock_tsc_box[STOCK_SMP_MAX_CPUS];
+#endif
 
 static UINT8 *stock_smp_shared(UINTN page) { return (UINT8 *)(UINTN)stock_smp.block + page * EFI_PAGE_SIZE; }
 static UINT8 *stock_smp_page(UINTN slot, UINTN page)
@@ -332,6 +338,9 @@ void StockSmpApMain(UINTN slot)
     }
     c->stage = 6;
     (void)_InterlockedCompareExchange(&c->state, StockSmpDone, StockSmpStarted);
+#if HV_TSC_PROBE
+    stock_tsc_probe_respond(&stock_tsc_box[slot]);
+#endif
     StockApPark();
 }
 
@@ -562,6 +571,14 @@ static const char *stock_smp_start(UINT8 *guest_vmcb)
             HV_LOG_BOOT( stock_smp_report(slot, cut ? cut : seen == StockSmpWaiting ? "TIMEOUT:NO START" : "TIMEOUT:STARTED"); );
             ++silent;
         }
+#if HV_TSC_PROBE
+        {
+            StockTscSkew skew;
+            stock_tsc_skew_cold(&skew); /* a processor that published no record answers nothing */
+            if (seen == StockSmpDone) stock_tsc_probe_measure(&stock_tsc_box[slot], &skew);
+            stock_tsc_probe_peer(slot, c->apic_id, stock_tsc_box[slot].facts, &skew);
+        }
+#endif
         ++slot;
         if (cut == stock_smp_clock_stop) { HV_LOG_BOOT( stock_uart("HV:SMP:STOP:REFERENCE CLOCK\r\n"); ); break; }
     }

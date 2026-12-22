@@ -20,7 +20,7 @@
 #include "stock_pei_admit.h"
 #include "stock_pe_store.h"
 #include "stock_flash_noop.h"
-#ifdef HV_EVENT_FIXTURE
+#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
 #if HV_FAULT_CLOCK
@@ -53,6 +53,12 @@ static uint64_t stock_elapsed_ns(void *context)
     const StockBoard *board=context;
     return (board->last_clock-board->start_clock)*100;
 }
+#if HV_TSC_PROBE
+#include "stock_tsc_probe.h" /* tsc-probe image only */
+/* tsc_probe_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
+extern const UINT8 TscStart[], TscEnd[];
+extern const EventFixtureGate TscGates[], TscGatesEnd[];
+#endif
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 
 #ifdef HV_OUTER_NVME
@@ -548,8 +554,13 @@ static StockExitResult stock_handle_svm_insn(void *context, UINT8 *vmcb, UINT64 
 }
 static StockExitResult stock_handle_vmmcall(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
+#if HV_TSC_PROBE
+    const StockExitCtx *c=context;
+    return stock_tsc_probe_call(vmcb,frame,c->board->last_clock);
+#else
     (void)context; (void)vmcb; (void)frame;
     return stock_exit_vmmcall();
+#endif
 }
 static StockExitResult stock_handle_rdtscp(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
@@ -723,7 +734,13 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
         STOCK_XPROF_ENTER(&v->xprof,board); /* stock_exit_profile.h: closes the previous exit's interval */
+#if HV_TSC_PROBE
+        stock_tsc_probe_enter(vmcb); /* after the gate: a probe case may change 00Ch and 050h */
+#endif
         StockEntryResult entered=stock_switch_enter(vmcb,frame,cpu->ext_host,cpu->banks,cpu->xstate_bytes,cpu->xcr0);
+#if HV_TSC_PROBE
+        stock_tsc_probe_exit(vmcb);
+#endif
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
@@ -909,6 +926,12 @@ static const char *run_standalone_l2(void *reservation)
 #else
     reason=event_fixture_cold(vmcb,EfStart,(UINTN)(EfEnd-EfStart),EfGates,(UINTN)(EfGatesEnd-EfGates),HV_EVENT_FIXTURE);
 #endif
+    if (reason) return reason;
+#endif
+#if HV_TSC_PROBE
+    /* build.cmd ... tsc-probe[-negative]: the audited cold board starts in
+     * the probe guest (stock_tsc_probe.h). */
+    reason=event_fixture_cold(vmcb,TscStart,(UINTN)(TscEnd-TscStart),TscGates,(UINTN)(TscGatesEnd-TscGates),EF_MODE_RUN);
     if (reason) return reason;
 #endif
     UINT8 gdtrs[20];
