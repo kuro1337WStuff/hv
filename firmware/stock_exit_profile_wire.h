@@ -7,18 +7,23 @@
  *
  * Request: CPUID with EAX=1, R10=sentinel, R11=tag (stock_hypercall.h),
  * RCX = pack(slot 33, next sequence, op data = sub-op), operands in RDX/R8.
- * Layout version 2 is defined here. Version 1 had no fast-path fields;
- * version 2 added them for exits an entry stub retired without reaching
- * the run loop. No exit is retired there now, so both fields read zero;
- * the layout is kept for the programs that read it. The figure names a
- * "layout v3" of another project without specifying it, so that number is
- * not claimed.
+ * Layout versions 2 and 4 are defined here. A board with one vCPU speaks
+ * layout 2, a board with more speaks layout 4: the board's vCPU count
+ * decides, never the client. Version 1 had no fast-path fields; version 2
+ * added them for exits an entry stub retired without reaching the run loop.
+ * No exit is retired there now, so both fields read zero; the layout is
+ * kept for the programs that read it. The figure names a "layout v3" of
+ * another project without specifying it, so that number is not claimed.
+ * Every tagged reply carries the layout in force in its tag. MARK and both
+ * LATCH operations that name the other layout are answered BAD_VERSION with
+ * the layout in force and change nothing.
  *
  * Sub-op   RDX               R8              RAX on ACCEPTED
- * 0 MARK   layout version    -               tagged(status, kinds in table)
+ * 0 MARK   layout version    -               tagged(status, most rows a window holds)
  * 1 LATCH_TOTAL  version     row capacity    tagged(status, rows)
  * 2 LATCH_DELTA  version     row capacity    tagged(status, rows)
- * 3 READ   row | ROW_META    field | meta    raw 64-bit cell of the latch
+ * 3 READ   row | ROW_META |  field | meta    raw 64-bit cell of the latch
+ *          ROW_VCPU + k      vCPU field      (ROW_VCPU: layout 4 only)
  * 4 NOTE   caller value M    caller value V  tagged(OK, 0); one serial line
  * 5 DUMP   caller mark       -               tagged(OK, 0); serial table
  *
@@ -37,11 +42,55 @@
  * reaching the run loop, which are in no row and in neither TOTAL_EXITS nor
  * SUM_COUNTS. Both read zero now that the stub retires no exits. An
  * intercepted CR8 write (nonzero TPR sub-class) counts in row 18h, not
- * FAST_COUNT. Layout 2 retains both fields. A window satisfies
+ * FAST_COUNT. Layout 2 retains both fields. A layout 2 window satisfies
  *   HOST_CYCLES + GUEST_CYCLES + SERIAL_CYCLES + FAST_CYCLES == TSC_ELAPSED
  * unless TSC_BACKWARD is nonzero or a counter saturated.
  * Cycles are host TSC ticks (RDTSC in the hypervisor); under VMware that is
- * VMware's virtual TSC, not a bare-metal counter. */
+ * VMware's virtual TSC, not a bare-metal counter.
+ *
+ * Layout 4. Each vCPU has a timeline of its own, on the TSC of its
+ * processor. Rows and the totals of layout 2 are sums over the vCPUs, except
+ * TSC_ELAPSED and REF_ELAPSED: those are of the vCPU that asked for the
+ * latch, so that a tick rate is one processor's. Three totals follow the
+ * layout 2 ones: VCPUS, LOCK_CYCLES and ELAPSED_SUM. LOCK_CYCLES is the time
+ * from a #VMEXIT (or an aborted entry) until its processor held the board
+ * lock, which is in neither host nor guest cycles; the time of a halted
+ * vCPU's wait, its later lock takes included, stays in row 78h.
+ *
+ * The row with key STOCK_XPROF_KEY_ABORTED counts the entries given up
+ * before VMRUN because another processor had posted a request. They are not
+ * #VMEXITs: they are in no SUM_COUNTS, TOTAL_EXITS or vCPU exit count. A
+ * layout 4 window satisfies, unless TSC_BACKWARD is nonzero or a counter
+ * saturated,
+ *   HOST_CYCLES + GUEST_CYCLES + LOCK_CYCLES + SERIAL_CYCLES + FAST_CYCLES
+ *     == ELAPSED_SUM
+ *   cycles of all rows + OVF_CYCLES == HOST_CYCLES
+ *   counts of all rows but the aborted one + OVF_COUNT == SUM_COUNTS
+ *   SUM_COUNTS == TOTAL_EXITS
+ * and ELAPSED_SUM, LOCK_CYCLES, HOST_CYCLES, GUEST_CYCLES, TSC_BACKWARD and
+ * SUM_COUNTS are the sums of the vCPU rows' fields. A vCPU row carries no
+ * serial time: what its elapsed TSC exceeds host + guest + lock by is the
+ * serial output its processor made, and those excesses add up to
+ * SERIAL_CYCLES.
+ *
+ * Each vCPU's part of a window ends at the last TSC sample it booked: its
+ * entry while it is in guest mode (or out of it and not yet through the
+ * lock), the lock take while its exit is pending (the vCPU that asks, one
+ * that waits); a vCPU that never entered has none. LATCH_TOTAL starts each
+ * at its first entry. LATCH_DELTA starts it according to how MARK found it:
+ *   in guest mode        at its last entry before MARK, so the guest
+ *                        interval MARK fell into is wholly inside
+ *   exit pending         at its next entry; that exit stays outside
+ *   never entered        at its first entry
+ * The request being dispatched is left out of the counts of the vCPU that
+ * asks and of no other. A later MARK replaces the earlier one on every vCPU.
+ * A delta window's REF span starts at the MARK request whoever asks, so
+ * derive a tick rate from a total window.
+ *
+ * The exit of a waiting vCPU is in the counts before its cycles are in any
+ * row: they are booked at the entry that ends the wait. OVF_LAST is that of
+ * the lowest-numbered vCPU that had an overflow exit, because the exits of
+ * different processors have no common order. */
 #ifndef HV_STOCK_EXIT_PROFILE_WIRE_H
 #define HV_STOCK_EXIT_PROFILE_WIRE_H
 
@@ -52,6 +101,8 @@
  * tag is "XP" and the layout in force. */
 #define STOCK_XPROF_TAG           0x585002ull /* "XP", layout 2 */
 #define STOCK_XPROF_TAG_OF(layout) (0x585000ull | (layout))
+/** One vCPU per 8-bit xAPIC ID, FFh being the broadcast ID. */
+#define STOCK_XPROF_VCPUS_MAX     255u
 
 #define STOCK_XPROF_OP_MARK        0u
 #define STOCK_XPROF_OP_LATCH_TOTAL 1u
@@ -138,18 +189,11 @@ enum {
  * establishment and sequence numbers. */
 typedef int (*StockXprofCall)(void *context, UINT64 subop, UINT64 rdx, UINT64 r8, UINT64 *rax);
 
-/** Latch one window and read it into caller memory.
- * @param delta nonzero: LATCH_DELTA (since MARK); zero: LATCH_TOTAL.
- * @param rows caller buffer of @p capacity entries; never written past it.
- * @param row_count out: rows stored on Ok; rows REQUIRED on Short; else 0.
- * @param meta out: STOCK_XPROF_META_COUNT values, complete only on Ok.
- * @return StockXprofClient*. Rejected means the transport refused (no
- * hypervisor, no established diagnostic session, stale sequence); nothing
- * is latched and the caller's buffers hold no valid table. A reply whose
- * tag, status or row count is not one this layout defines is Protocol and
- * stops the read. Performs 1 + 3*rows + META_COUNT requests on Ok. */
-static inline int stock_xprof_client_read(StockXprofCall call, void *context, int delta,
-        StockXprofRow *rows, UINT32 capacity, UINT32 *row_count, UINT64 *meta)
+/** Latch one window of @p layout and read its rows and its first
+ * @p meta_count totals: the part the two client functions below share. */
+static inline int stock_xprof_client_window(StockXprofCall call, void *context, int delta,
+        unsigned layout, UINT32 meta_count, StockXprofRow *rows, UINT32 capacity, UINT32 *row_count,
+        UINT64 *meta)
 {
     UINT64 rax = 0;
     UINT32 n, i;
@@ -157,12 +201,14 @@ static inline int stock_xprof_client_read(StockXprofCall call, void *context, in
     if (!call || !rows || !row_count || !meta) return StockXprofClientProtocol;
     *row_count = 0;
     if (!call(context, delta ? STOCK_XPROF_OP_LATCH_DELTA : STOCK_XPROF_OP_LATCH_TOTAL,
-              STOCK_XPROF_LAYOUT, capacity, &rax)) return StockXprofClientRejected;
-    if ((rax >> 40) != STOCK_XPROF_TAG) return StockXprofClientProtocol;
+              layout, capacity, &rax)) return StockXprofClientRejected;
     status = (unsigned)((rax >> 32) & 0xffu);
     n = (UINT32)rax;
+    /* a board that speaks the other layout says so under that layout's tag */
+    if ((rax >> 48) == (STOCK_XPROF_TAG >> 8) && status == STOCK_XPROF_ST_BAD_VERSION)
+        return StockXprofClientBadVersion;
+    if ((rax >> 40) != STOCK_XPROF_TAG_OF(layout)) return StockXprofClientProtocol;
     if (status == STOCK_XPROF_ST_SHORT_BUFFER) { *row_count = n; return StockXprofClientShort; }
-    if (status == STOCK_XPROF_ST_BAD_VERSION) return StockXprofClientBadVersion;
     if (status == STOCK_XPROF_ST_NO_MARK) return StockXprofClientNoMark;
     if (status != STOCK_XPROF_ST_OK || n > capacity) return StockXprofClientProtocol;
     for (i = 0; i < n; ++i) {
@@ -171,10 +217,62 @@ static inline int stock_xprof_client_read(StockXprofCall call, void *context, in
             !call(context, STOCK_XPROF_OP_READ, i, STOCK_XPROF_FIELD_CYCLES, &rows[i].cycles))
             return StockXprofClientRejected;
     }
-    for (i = 0; i < STOCK_XPROF_META_COUNT; ++i)
+    for (i = 0; i < meta_count; ++i)
         if (!call(context, STOCK_XPROF_OP_READ, STOCK_XPROF_ROW_META, i, &meta[i]))
             return StockXprofClientRejected;
     *row_count = n;
+    return StockXprofClientOk;
+}
+
+/** Latch one layout 2 window and read it into caller memory.
+ * @param delta nonzero: LATCH_DELTA (since MARK); zero: LATCH_TOTAL.
+ * @param rows caller buffer of @p capacity entries; never written past it.
+ * @param row_count out: rows stored on Ok; rows REQUIRED on Short; else 0.
+ * @param meta out: STOCK_XPROF_META_COUNT values, complete only on Ok.
+ * @return StockXprofClient*. Rejected means the transport refused (no
+ * hypervisor, no established diagnostic session, stale sequence); nothing
+ * is latched and the caller's buffers hold no valid table. BadVersion means
+ * the board speaks another layout; nothing is latched. A reply whose tag,
+ * status or row count is not one this layout defines is Protocol and stops
+ * the read. Performs 1 + 3*rows + META_COUNT requests on Ok. */
+static inline int stock_xprof_client_read(StockXprofCall call, void *context, int delta,
+        StockXprofRow *rows, UINT32 capacity, UINT32 *row_count, UINT64 *meta)
+{
+    return stock_xprof_client_window(call, context, delta, STOCK_XPROF_LAYOUT, STOCK_XPROF_META_COUNT,
+                                     rows, capacity, row_count, meta);
+}
+
+/** Latch one layout 4 window and read it into caller memory, as
+ * stock_xprof_client_read does for layout 2.
+ * @param meta out: STOCK_XPROF_META_SMP_COUNT values, complete only on Ok.
+ * @param vcpus caller buffer of @p vcpu_capacity entries; never written past
+ * it. STOCK_XPROF_VCPUS_MAX entries hold every board.
+ * @param vcpu_count out: vCPU rows stored on Ok. When the board has more
+ * vCPUs than @p vcpu_capacity the result is Short, this is the number
+ * required, and rows and @p meta are complete. Else 0.
+ * @return as stock_xprof_client_read; a vCPU total outside
+ * 2..STOCK_XPROF_VCPUS_MAX is Protocol. Performs 1 + 3*rows +
+ * META_SMP_COUNT + 6*vCPUs requests on Ok. */
+static inline int stock_xprof_client_read_smp(StockXprofCall call, void *context, int delta,
+        StockXprofRow *rows, UINT32 capacity, UINT32 *row_count, UINT64 *meta,
+        StockXprofVcpuRow *vcpus, UINT32 vcpu_capacity, UINT32 *vcpu_count)
+{
+    UINT32 i, field, n;
+    int status;
+    if (!vcpus || !vcpu_count) return StockXprofClientProtocol;
+    *vcpu_count = 0;
+    status = stock_xprof_client_window(call, context, delta, STOCK_XPROF_LAYOUT_SMP,
+                                       STOCK_XPROF_META_SMP_COUNT, rows, capacity, row_count, meta);
+    if (status != StockXprofClientOk) return status;
+    if (meta[STOCK_XPROF_META_VCPUS] < 2u || meta[STOCK_XPROF_META_VCPUS] > STOCK_XPROF_VCPUS_MAX)
+        return StockXprofClientProtocol;
+    n = (UINT32)meta[STOCK_XPROF_META_VCPUS];
+    if (n > vcpu_capacity) { *vcpu_count = n; return StockXprofClientShort; }
+    for (i = 0; i < n; ++i)
+        for (field = 0; field < STOCK_XPROF_VCPU_FIELDS; ++field)
+            if (!call(context, STOCK_XPROF_OP_READ, STOCK_XPROF_ROW_VCPU + i, field, &vcpus[i].field[field]))
+                return StockXprofClientRejected;
+    *vcpu_count = n;
     return StockXprofClientOk;
 }
 #endif
