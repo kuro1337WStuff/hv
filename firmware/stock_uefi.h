@@ -695,7 +695,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * The function keeps nothing of its own beyond the exit context. In the
  * three records: the state of the vCPU, the board's devices, clock and
  * marker log, and the processor's pages. Still outside them, in file-scope
- * objects as before the split, and outliving a pass: the wire statistics
+ * objects as before the split, and outliving a pass, are among others the
+ * state of the page owners and of some devices, the wire statistics
  * and session (stock_wire_stats, stock_wire_session), the profile latch
  * (stock_xprof_latch), the exit trace (stock_probe_trace,
  * stock_trace_exit) and the log throttles (stock_npf_resumes, hlt_log,

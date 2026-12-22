@@ -11,7 +11,8 @@
  * With /DHV_BUILD_DEBUG=0 the disk component is off: nothing reads the disk
  * before the board starts, and the case of such a read being lost is not
  * compiled. With /DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1 it is on without the debug
- * preset. With /DHV_FAULT_DISK=1 the start must also arm the injected loss. */
+ * preset. With /DHV_FAULT_DISK=1 the start must also arm the injected loss;
+ * run it with /DHV_BUILD_DEBUG=0 as well, the shape of the image that is booted. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
