@@ -75,6 +75,7 @@ class SizingReplay(unittest.TestCase):
             #include "stock_pei_ports.h"
             static StockPeiPorts board;
             static Q35LowRam owner;
+            static StockXapic apic = STOCK_XAPIC_COLD;
             int cold(int bound) {
                 owner = (Q35LowRam){0};
                 board = (StockPeiPorts)STOCK_PEI_COLD(&owner);
@@ -84,7 +85,7 @@ class SizingReplay(unittest.TestCase):
                 return stock_pei_port(&board,port,width,input,value);
             }
             int mmio_read(unsigned int gpa, unsigned int *value) {
-                return stock_pei_mmio(&board,gpa,4,1,value);
+                return stock_pei_mmio(&board,&apic,gpa,4,1,value);
             }
             unsigned int cursor(void) { return board.offset; }
         ''', include_dirs=[str(ROOT / 'firmware')], tmpdir=str(cache),
