@@ -1158,6 +1158,11 @@ static int lines_name_the_vcpu(void)
     return 0;
 }
 
+static void second_leaves_at_the_line(const char *s)
+{
+    if (strstr(s,"NPT EDIT:BY=")) stock_vcpu_set_state(&vcpu[1].words,StockVcpuHost);
+}
+
 static int fault_image=HV_FAULT_SMP;
 /* Each fault image stops by its own name, with the line that says what
  * happened, and before a table is changed or a guest entered on it. */
@@ -1191,6 +1196,14 @@ static int fault_stops(void)
                                     "STATE=0000000000000001:SENT=0000000000000000:TAKEN=0000000000000000\r\n"));
     } else {
         CHECK(!strcmp(stop,"NPT EDIT WITH PROCESSOR IN GUEST"));
+        CHECK(strstr(harness_serial,"HV:SMP:STOP:NPT EDIT:BY=0000000000000000:VCPU=0000000000000001\r\n"));
+        /* It leaves guest mode between the check and the line, which names it
+         * all the same. */
+        CHECK(setup(2));
+        clock_calls=0; harness_on_clock=time_passes; harness_on_uart=second_leaves_at_the_line;
+        stop=harness_run(&board,&cpu[0],&vcpu[0],exec_fault,1);
+        harness_on_clock=0; harness_on_uart=0;
+        CHECK(stop && !strcmp(stop,"NPT EDIT WITH PROCESSOR IN GUEST") && vcpu[1].words.state!=StockVcpuInGuest);
         CHECK(strstr(harness_serial,"HV:SMP:STOP:NPT EDIT:BY=0000000000000000:VCPU=0000000000000001\r\n"));
     }
     return 0;

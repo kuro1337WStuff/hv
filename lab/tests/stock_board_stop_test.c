@@ -140,16 +140,24 @@ static int blocked_sender(void)
 }
 
 /* Another processor stops and the first one does not take it: the stopping one
- * prints the line, once; the first one, late, prints nothing and parks. */
+ * prints the line, once, with what a fail-stop of the first one left in its
+ * record; the first one, late, prints nothing and parks. */
 static int other_stops_unanswered(void)
 {
-    CHECK(setup());
-    CHECK(!run(1));
-    CHECK(vcpu[1].words.state==StockVcpuParked && board.stop.vcpu==1);
-    CHECK(!strcmp(harness_serial,"HV:SMP:STOP:CPU=0:NO ANSWER\r\nHV:STOCK:STOP:INVALID VMCB\r\n"));
-    CHECK(!run(0));
-    CHECK(count("HV:STOCK:STOP")==1 && !count("SILENT"));
-    CHECK(stock_board_stopped_vcpu(&board,&vcpu[0])==&vcpu[1]);
+    static const struct { UINT32 mark; const char *line; } first[]={
+        {StockSmpMarkNone,"HV:SMP:STOP:CPU=0:NO ANSWER:MARK=0000000000000000\r\nHV:STOCK:STOP:INVALID VMCB\r\n"},
+        {StockSmpMarkHostFault,"HV:SMP:STOP:CPU=0:NO ANSWER:MARK=0000000000000001\r\nHV:STOCK:STOP:INVALID VMCB\r\n"},
+        {StockSmpMarkForeignNmi,"HV:SMP:STOP:CPU=0:NO ANSWER:MARK=0000000000000002\r\nHV:STOCK:STOP:INVALID VMCB\r\n"}};
+    for (unsigned i=0;i<sizeof(first)/sizeof(first[0]);++i) {
+        CHECK(setup());
+        records[0].mark=first[i].mark;
+        CHECK(!run(1));
+        CHECK(vcpu[1].words.state==StockVcpuParked && board.stop.vcpu==1);
+        CHECK(!strcmp(harness_serial,first[i].line));
+        CHECK(!run(0));
+        CHECK(count("HV:STOCK:STOP")==1 && !count("SILENT"));
+        CHECK(stock_board_stopped_vcpu(&board,&vcpu[0])==&vcpu[1]);
+    }
     return 0;
 }
 
@@ -229,7 +237,7 @@ static int names_the_holder(void)
         CHECK(k ? !stop : (stop && !strcmp(stop,"BOARD LOCK TIMEOUT")));
         CHECK(board.stop.vcpu==k && !strcmp(board.stop.reason,"BOARD LOCK TIMEOUT") && count(line)==1);
         /* vCPU 1 prints the stop itself: the first processor has not taken it. */
-        CHECK(count("HV:SMP:STOP")==k+1 && count("HV:SMP:STOP:CPU=0:NO ANSWER\r\n")==k);
+        CHECK(count("HV:SMP:STOP")==k+1 && count("HV:SMP:STOP:CPU=0:NO ANSWER:MARK=0000000000000000\r\n")==k);
     }
     return 0;
 }

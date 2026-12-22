@@ -132,8 +132,12 @@ UINT8 StockApEarlyIdtr[10];
 
 /* ---- seams: output ---- */
 static char harness_serial[1<<16];
+/** Called with each piece of serial output before it is stored: another
+ * processor may act between two pieces of one line. */
+static void (*harness_on_uart)(const char *s);
 static void stock_uart(const char *s)
 {
+    if (harness_on_uart) harness_on_uart(s);
     const size_t used=strlen(harness_serial), more=strlen(s);
     if (used+more<sizeof harness_serial) memcpy(harness_serial+used,s,more+1);
 }

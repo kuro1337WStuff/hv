@@ -439,12 +439,13 @@ static int bring_up_case(unsigned count)
         CHECK(stock_smp.cpu[s].state == StockSmpDone && stock_smp.cpu[s].pass && processor[s].hsave ==
               (UINTN)stock_smp_page(s, StockSmpHsave));
     }
-    /* The first processor's own IDT: two gates change with the join, none without. */
+    /* The first processor's own IDT: with the join every exception vector marks
+     * its record or takes a kick; without it no gate changes. */
     for (unsigned v = 0; v < 256; ++v) {
         const Gate g = gate_of(first_idt, v);
         CHECK(g.selector == 0x38 && !g.ist);
         if (HV_STOCK_SMP >= 2 && v == 2) CHECK(GATE_TO(g, StockNmiGate));
-        else if (HV_STOCK_SMP >= 2 && v == 30) CHECK(GATE_TO(g, StockApFault));
+        else if (HV_STOCK_SMP >= 2 && v < 32) CHECK(GATE_TO(g, StockApFault));
         else CHECK(GATE_TO(g, StockApEntry));
     }
     unsigned marks = 0;

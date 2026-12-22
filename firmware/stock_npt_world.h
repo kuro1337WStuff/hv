@@ -88,11 +88,12 @@ typedef struct {
     void *clock_ctx;                /**< argument of `clock` */
 } StockNptWorldOps;
 
-/** Result of stock_npt_world_stop(). */
+/** Result of stock_npt_world_stop() and stock_npt_world_edit_check(). */
 typedef struct {
     const char *stop; /**< NULL: no other vCPU is in guest mode; else the board stop */
     uint32_t vcpu;    /**< "PROCESSOR NO ANSWER": the lowest vCPU still in guest mode, whose processor did
-                       *   not answer. "IPI PENDING": the vCPU the message was for. Else unused */
+                       *   not answer. "IPI PENDING": the vCPU the message was for. "NPT EDIT WITH
+                       *   PROCESSOR IN GUEST": the lowest vCPU found there. Else unused */
 } StockNptWorldResult;
 
 /** The lowest vCPU other than `self` whose state is in guest mode, or
@@ -157,11 +158,15 @@ static inline StockNptWorldResult stock_npt_world_stop(const StockNptWorld *w, u
 }
 
 /** The editor's self-check, immediately before the handlers may store to a
- * table: one pass over the vCPUs.
- * @return NULL, or the board stop "NPT EDIT WITH PROCESSOR IN GUEST". */
-static inline const char *stock_npt_world_edit_check(const StockNptWorld *w, uint32_t self)
+ * table: one pass over the vCPUs, which reads each state once. The caller
+ * prints `vcpu` and does not look again: the vCPU that caused the stop may
+ * have left guest mode by then.
+ * @return stop NULL, or "NPT EDIT WITH PROCESSOR IN GUEST". */
+static inline StockNptWorldResult stock_npt_world_edit_check(const StockNptWorld *w, uint32_t self)
 {
-    return stock_npt_world_guest(w, self) != w->count ? "NPT EDIT WITH PROCESSOR IN GUEST" : 0;
+    StockNptWorldResult r = { 0, stock_npt_world_guest(w, self) };
+    if (r.vcpu != w->count) r.stop = "NPT EDIT WITH PROCESSOR IN GUEST";
+    return r;
 }
 
 /** End the change: move the epoch when the handlers changed a table, and
