@@ -55,7 +55,18 @@ static int machine(unsigned index, UINT32 features)
     return 1;
 }
 static void send(unsigned low) { stock_smp_ipi_send(&router,0,low,(UINT32)self<<24,0); }
-static void step_b(void) { stock_vcpu_start(&v,&record[self],self,&caps); }
+/* The target's step. Before an INIT is applied, every byte of its APIC model
+ * but the NMI latch, which INIT keeps, is made unlike the reset value, so
+ * that a register the INIT leaves standing is seen. */
+static void step_b(void)
+{
+    if (record[self].init_req) {
+        const uint32_t nmi=v.apic.nmi;
+        memset(&v.apic,0xa5,sizeof v.apic);
+        v.apic.nmi=nmi;
+    }
+    stock_vcpu_start(&v,&record[self],self,&caps);
+}
 static void request(unsigned vector) { v.apic.irr[vector>>5]|=UINT32_C(1)<<(vector&31); }
 static int in_service(unsigned vector) { return (v.apic.isr[vector>>5]>>(vector&31))&1; }
 static const char *enter(void)
