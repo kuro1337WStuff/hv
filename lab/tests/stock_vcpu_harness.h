@@ -30,6 +30,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 /* windows.h is not included: its BOOLEAN is not the firmware's. */
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *address, size_t bytes,
                                                    unsigned long type, unsigned long protect);
@@ -133,6 +134,11 @@ static struct { UINTN vmcb_pa, ext_host_pa; UINT64 *frame; StockXstatePair *bank
 /** Called at every entry with its ordinal (0 = first VMRUN), before the
  * scripted exit is written: what it reads is the state the entry runs with. */
 static void (*harness_on_entry)(unsigned entry);
+/** The board of the run in progress, and whether the run is due to have a take
+ * of its lock refused: somebody else raised the stop before the loop ran, or in
+ * the entry hook while the guest did. */
+static const StockBoard *harness_board;
+static int harness_refused;
 
 void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks)
 {
@@ -140,6 +146,7 @@ void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstate
     harness_seen.vmcb_pa=vmcb_pa; harness_seen.frame=frame; harness_seen.ext_host_pa=ext_host_pa; harness_seen.banks=banks;
     const unsigned entry=harness_entries++;
     if (harness_on_entry) harness_on_entry(entry);
+    if (harness_board && stock_board_stop_raised(&harness_board->stop)) harness_refused=1;
     if (entry>=harness_exits) { FIELD(UINT64,ExitCode)=~0ull; return; } /* script over: VMEXIT_INVALID ends the loop */
     const HarnessExit *e=&harness_script[entry];
     FIELD(UINT64,0x88)=0; /* EXITINTINFO: no delivery was interrupted */
@@ -220,8 +227,18 @@ static StockBoardStop harness_stop_after;
 static const char *harness_run(StockBoard *board, StockCpu *cpu, StockVcpu *v, const HarnessExit *script, unsigned count)
 {
     harness_script=script; harness_exits=count; harness_entries=0;
+    harness_board=board; harness_refused=stock_board_stop_raised(&board->stop);
     const char *stop=stock_vcpu_ready(board,v);
     if (!stop) stop=stock_run_vcpu(board,cpu,v);
+    harness_board=0;
+    /* A run takes and releases the lock in pairs. A take that a stopped board
+     * refuses leaves its ticket drawn and never served: one, and no more. */
+    const long drawn=(long)((uint32_t)board->lock.next-(uint32_t)board->lock.serving);
+    if (drawn!=harness_refused) {
+        fprintf(stderr,"harness: the run left %ld tickets of the board lock outstanding, not %d (stop %s)\n",
+                drawn,harness_refused,stop);
+        exit(1);
+    }
     harness_lock_after=board->lock; harness_stop_after=board->stop;
     memset(&board->lock,0,sizeof board->lock); memset(&board->stop,0,sizeof board->stop);
     return stop;
