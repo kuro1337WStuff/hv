@@ -149,6 +149,11 @@ static const HarnessExit second[SecondExits]={
     [ExitOutsb]={0x7b,OUTSB_INFO1,RIP0+20,2,outsb}, /* EXITINFO2: the RIP behind it */
 };
 
+/* A breakpoint enabled in DR7: the lazy execute owner refuses such a guest at
+ * its first check. */
+static void dr7_enabled(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Dr7)=0x401; }
+static const HarnessExit third[1]={{0x400,(1ull<<32)|0x15,EXEC_GPA+0x1000,0,dr7_enabled}};
+
 int main(void)
 {
     for (unsigned n=0;n<32 && !exception_vector;++n)
@@ -245,6 +250,14 @@ int main(void)
     CHECK(!memcmp(arena_b,arena_b_before,sizeof arena_b));
     board_before.last_clock=board.last_clock;
     CHECK(!memcmp(&board,&board_before,sizeof board));
+
+    /* ---- the third run: a fetch fault the lazy execute owner refuses, so the
+     * board stops and prints the reason the vCPU's record holds. ---- */
+    stop=harness_run(&board,&cpu,&a,third,1);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==1);
+    CHECK(a.lazy.stage==1 && !a.mmio.stage && !a.mmio.va && !a.mmio.wgpa);
+    CHECK(strstr(harness_serial,":MST=0000000000000000:") && strstr(harness_serial,":LZ=0000000000000001:"));
+    CHECK(!memcmp(&b,&b_before,sizeof b));
 
     printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only)\n",
            (unsigned)Exits,exception_vector);
