@@ -15,7 +15,8 @@ option casemap:none
 ;   3  RCX = case. Returns RDX = turns, R8 = timer count, R9 = LVT timer.
 ;   4  RCX = 1 if the timer handler ran in the loop, RDX = turns left.
 ;   5  done.
-;   6  RCX = top of the frame of an unexpected event.
+;   6  RCX = quadword at the handler's RSP on an unexpected event: the
+;      interrupted RIP, or the error code for a vector that pushes one.
 ;
 ; The handler's flag is a stack slot: a write into the code page would cause a
 ; nested page fault (the board's write-xor-execute owner), an exit in a loop

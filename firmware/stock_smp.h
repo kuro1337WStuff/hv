@@ -432,6 +432,12 @@ static void stock_smp_prepare_ap(UINTN slot)
  * reads for the one-second wait) and AP start ends there; that is bounded,
  * but how long it takes depends on the cost of one read, which is not
  * known here.
+ * In the tsc-probe image each AP that published its record is then measured
+ * (stock_tsc_probe.h), which the times above do not include: each wait for an
+ * answer is bounded by STOCK_TSC_POLLS = 2^32 polls, not by time, and the
+ * first one that expires ends that processor's measurement. The AP's first
+ * wait for a request also spans what the BSP does in between, in a boot image
+ * the printing of its HV:SMP:CPU line.
  * @return NULL to continue with the stock guest (including SMP off), or
  * a fatal reason if the BSP's VM_HSAVE_PA could not be restored. In that
  * case report only the BSP failure and return directly to host cleanup.

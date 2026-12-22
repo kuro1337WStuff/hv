@@ -7,9 +7,10 @@
  * at the OVMF reset vector, and that for the length of one probe case the
  * VMCB may differ from the policy: the RDTSC intercept (00Ch bit 14) cleared
  * and TSC_OFFSET (050h) set. Both are changed after the per-entry gate and put
- * back right after #VMEXIT, so nothing else of the board sees them. The guest
- * only executes instructions and hands values back with VMMCALL; every
- * judgement and every serial line is here.
+ * back right after #VMEXIT. In between, stock_switch_fp_ready() (inside
+ * stock_switch_enter) reads word 00Ch for other bits and does not test bit 14.
+ * The guest only executes instructions and hands values back with VMMCALL;
+ * every judgement and every serial line is here.
  *
  * AMD APM vol. 2 (24593 Rev. 3.46) §15.5.1 p. 987: TSC_OFFSET is "an offset
  * to add when the guest reads the TSC" and "is cleared when the guest exits
@@ -19,10 +20,14 @@
  * clears every clean bit before each entry. The guest value is scaled by the
  * TSC ratio MSR before the offset is added; the board does not write it and
  * its reset value is 1.0 (§15.30.5 p. 1072), so OFFSET expects host + offset.
- * An SNP guest with Secure TSC does not use the offset (§15.36.18 p. 1107);
- * the board runs none. RDTSC is not serializing (vol. 3,
+ * The guest value there is P0 frequency * TSCRatio * t + VMCB.TSC_OFFSET +
+ * (last value written) * TSCRatio; OFFSET:PASS does not show a ratio of
+ * exactly 1, since with one close enough to 1 the value can still lie between
+ * the two host readings. An SNP guest with Secure TSC does not use the offset (§15.36.18
+ * p. 1107); the board runs none. RDTSC is not serializing (vol. 3,
  * 24594 Rev. 3.39, p. 1769); each reading here is fenced by LFENCE, which is
- * dispatch serializing where Fn8000_0021_EAX[2] = 1 (printed as LFS).
+ * dispatch serializing where CPUID Fn8000_0021_EAX[LFenceAlwaysSerializing]
+ * (bit 2) = 1 (vol. 3 pp. 1548 and 2002; printed as LFS).
  *
  * The cases, three of each kind, and what HV_TSC_PROBE = 2 (the negative
  * image) does to each so that it fails by name:
@@ -30,8 +35,8 @@
  *  - TSC, offset 0, +2^48 and minus the host TSC (the guest then reads near
  *    zero): one VMRUN with the intercept clear, in which the guest reads the
  *    TSC. NOEXIT passes when no RDTSC exit was taken; OFFSET passes when the
- *    value lies between the host readings before VMRUN and after #VMEXIT,
- *    plus the offset. Negative: offset 0 keeps the intercept (NOEXIT and
+ *    host reading after #VMEXIT is not below the one before VMRUN and the
+ *    value lies between the two, plus the offset. Negative: offset 0 keeps the intercept (NOEXIT and
  *    OFFSET fail); the other two write an offset 2^40 above the one judged
  *    (OFFSET fails).
  *  - TIMER: the guest arms a one-shot of its local APIC and runs a loop of a
@@ -50,6 +55,9 @@
  *   HV:TSCP:NOEXIT:PASS|FAIL:CASE=<0..2>:RDTSCEXITS=<n>
  *   HV:TSCP:OFFSET:PASS|FAIL:CASE=<0..2>:O=<offset>:H0=..:G=<guest>:H1=..
  *     :PAIR=<least difference of 16 back-to-back guest RDTSC pairs>:EXITS=<n>
+ *     PAIR is an unsigned minimum: a pair whose second reading is the lower
+ *     one gives a huge difference and drops out unless all 16 do. It does not
+ *     show that the guest's counter never goes back, and nothing judges it.
  *   HV:TSCP:TIMER:NOEXIT:RESULT | TRAPPED:PASS|FAIL | FREE:RESULT
  *     :RAN=<0|1>:TURNS=<done>:BOUND=<turns>:PERIOD=<100 ns>:LOOP=<100 ns>
  *     :TSC=<host ticks>:EXITS=<n>:RDTSCEXITS=<n>[:SHORT]
@@ -58,19 +66,31 @@
  *   HV:TSCP:SMP:AGREE|DISAGREE|NOANSWER:CPU=<slot>:APIC=<id>[:INV=..:LFS=..]
  *     :LO=..:HI=..:WIDTH=..:ROUNDS=..:BACK=<n>
  *     INV and LFS are absent for a processor that never ran its side: its
- *     bits were not read.
+ *     bits were not read. The bounds of stock_tsc_skew_add() need the readings
+ *     of a round to be taken in program order: with LFS=0 on either processor
+ *     (the first one's is on the CPU0 line, printed later) that is not shown,
+ *     and AGREE and DISAGREE are not statements about ordered readings.
  *   HV:TSCP:DONE:FAIL=<failed judgements>:PEERS=<processors measured against
  *     the first>, then HV:STOCK:STOP:TSC PROBE COMPLETE
  * All values are hexadecimal; LO and HI are two's complement. A run of an
- * +smp image on n processors is complete only with PEERS = n - 1.
+ * +smp image on n processors is complete only with PEERS = n - 1. No probe
+ * line states n: take it from the machine's configuration, or build +boot,
+ * whose HV:SMP:ROSTER line gives the processors bring-up will try (CPUS=, at
+ * most STOCK_SMP_MAX_CPUS; OVERFLOW= counts those beyond that, X2ONLY= those
+ * that need x2APIC). A processor that is not tried (bring-up refused, AP start
+ * ended on the clock, not in the roster) gets no HV:TSCP:SMP line, and FAIL
+ * can still be 0.
  *
  * A VMMCALL that is no probe command is answered as on the board (#UD), which
- * ends in HV:TSCP:TRAP:FRAME=.. and the stop "TSC PROBE TRAP".
+ * ends in HV:TSCP:TRAP:FRAME=.. and the stop "TSC PROBE TRAP". FRAME is the
+ * quadword at the guest handler's RSP on entry: the interrupted RIP, or the
+ * error code for a vector that pushes one. No vector number is printed.
  *
  * Needs from the includer: fixed_vmcb.h, stock_cpu_exit.h, stock_uart(),
  * stock_uart_hex() and hv_config.h. Host tests: lab/tests/stock_tsc_probe_test.c
- * (this file), stock_tsc_probe_guest_test.py (the guest), and
- * stock_tsc_probe_loop_test.c (the run loop's two hooks). */
+ * (this file), stock_tsc_probe_guest_test.py (the guest),
+ * stock_tsc_probe_loop_test.c (the run loop's two hooks) and
+ * stock_tsc_probe_smp_test.c (the two bring-up hooks). */
 #ifndef HV_STOCK_TSC_PROBE_H
 #define HV_STOCK_TSC_PROBE_H
 #include <stdint.h>
@@ -83,7 +103,7 @@ enum {
     StockTscCallTimer,      /**< RCX = case; returns RDX = turns, R8 = initial count, R9 = LVT timer */
     StockTscCallTimerDone,  /**< RCX = the handler ran, RDX = turns left */
     StockTscCallDone,
-    StockTscCallTrap        /**< RCX = top of the frame of an unexpected event */
+    StockTscCallTrap        /**< RCX = quadword at the handler's RSP: interrupted RIP or error code */
 };
 enum { StockTscCases = 3, StockTscRounds = 1000 };
 enum { StockTscTimerNoExit = 0, StockTscTimerTrapped, StockTscTimerFree };
@@ -97,6 +117,8 @@ enum { StockTscFactsRead = 4 };
 #define STOCK_TSC_VECTOR        0x42u
 #define STOCK_TSC_TIMER_COUNT   1000000u            /* one-shot: 1 ms of the board's 1 ns per count */
 #define STOCK_TSC_TIMER_PERIOD  10000u              /* the same in 100 ns units */
+_Static_assert(STOCK_TSC_TIMER_COUNT == STOCK_TSC_TIMER_PERIOD * 100u,
+               "the timer count (1 ns each) must last STOCK_TSC_TIMER_PERIOD units of 100 ns");
 #ifndef STOCK_TSC_POLLS
 #define STOCK_TSC_POLLS         (UINT64_C(1) << 32) /* a processor that does not answer is given up */
 #endif
@@ -180,8 +202,10 @@ static inline void stock_tsc_probe_begin(StockTscProbe *p, UINT32 which, UINT64 
 static inline void stock_tsc_report_read(StockTscProbe *p, UINT64 value, UINT64 pair)
 {
     const int noexit = !p->rdtsc_exits;
-    /* Modulo 2^64: true also when the offset wraps the value. */
-    const int inside = value - p->offset - p->h0 <= p->h1 - p->h0;
+    /* The offset is taken out modulo 2^64, so a value it wrapped is judged
+     * right. h0 and h1 are two readings of one host counter: h1 below h0 is a
+     * counter that went back, and h1 - h0 would then admit nearly any value. */
+    const int inside = p->h1 >= p->h0 && value - p->offset - p->h0 <= p->h1 - p->h0;
     stock_tsc_kv(noexit ? "HV:TSCP:NOEXIT:PASS:CASE=" : "HV:TSCP:NOEXIT:FAIL:CASE=", p->which);
     stock_tsc_kv(":RDTSCEXITS=", p->rdtsc_exits); stock_uart("\r\n");
     stock_tsc_kv(inside ? "HV:TSCP:OFFSET:PASS:CASE=" : "HV:TSCP:OFFSET:FAIL:CASE=", p->which);
@@ -290,7 +314,8 @@ static inline void stock_tsc_skew_cold(StockTscSkew *s)
  * that, the first read `c` after it saw `b`. In real time the three are in
  * this order, so with d = TSC_other - TSC_first: b - c <= d <= b - a. A value
  * handed over that the receiver's next reading is below (b < a or c < b) is
- * what the guest would see as time going backwards. */
+ * what the guest would see as time going backwards. The order of the readings
+ * rests on LFENCE being dispatch serializing on both processors (LFS=1). */
 static inline void stock_tsc_skew_add(StockTscSkew *s, UINT64 a, UINT64 b, UINT64 c)
 {
     const INT64 lo = (INT64)(b - c), hi = (INT64)(b - a);

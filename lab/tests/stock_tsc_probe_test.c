@@ -166,7 +166,8 @@ static int check_value_bounds(void)
         {1000,500,900,1500,1}, {1000,500,900,1900,1}, {1000,500,900,1499,0}, {1000,500,900,1901,0},
         {0-UINT64_C(700),500,900,UINT64_MAX-199,1},  /* 500 - 700 wraps */
         {0-UINT64_C(700),500,900,200,1}, {0-UINT64_C(700),500,900,201,0},
-        {0-UINT64_C(700),500,900,UINT64_MAX-200,0} };
+        {0-UINT64_C(700),500,900,UINT64_MAX-200,0},
+        {UINT64_C(1)<<48,1000,999,12345,0} };       /* the host's counter went back: no value passes */
     for (unsigned i=0;i<sizeof rows/sizeof rows[0];++i) {
         reset();
         stock_tsc_probe.offset=rows[i].offset; stock_tsc_probe.h0=rows[i].h0; stock_tsc_probe.h1=rows[i].h1;
@@ -207,6 +208,14 @@ static int check_read_cases(void)
     CHECK(strstr(strstr(serial,"HV:TSCP:CPU0:")+1,"HV:TSCP:CPU0:")==0); /* once */
     CHECK(stock_tsc_probe.failed==(HV_TSC_PROBE==1 ? 0u : 4u));
     CHECK(said("HV:TSCP:OFFSET:PASS:")==(HV_TSC_PROBE==1));
+    /* the two bits of the line, told apart */
+    reset(); leaves.extended=0;
+    CHECK(call(StockTscCallRead,0,0,0,0).outcome==StockOutcomeAdvance);
+    CHECK(said("HV:TSCP:CPU0:INV=0000000000000001:LFS=0000000000000000"));
+    reset(); leaves.extended=1u<<2; leaves.power=0;
+    CHECK(call(StockTscCallRead,0,0,0,0).outcome==StockOutcomeAdvance);
+    CHECK(said("HV:TSCP:CPU0:INV=0000000000000000:LFS=0000000000000001"));
+    leaves.power=1u<<8;
     return 0;
 }
 
@@ -359,11 +368,13 @@ static int check_processors(void)
         stock_tsc_probe_peer(2,3,facts,&s);
         CHECK(s.back==StockTscRounds && s.lo<=apart[i] && s.hi>=apart[i]);
         CHECK(said("HV:TSCP:SMP:DISAGREE:CPU=0000000000000002:") && stock_tsc_probe.failed==1+i);
+        CHECK(stock_tsc_probe.peers==2+i); /* a processor that disagrees was measured: PEERS counts it */
     }
 #else
     /* the other processor adds 2^40 in the negative image */
     CHECK(s.back==StockTscRounds && s.lo<=wrong && s.hi>=wrong);
     CHECK(said("HV:TSCP:SMP:DISAGREE:CPU=0000000000000001:") && stock_tsc_probe.failed==1);
+    CHECK(stock_tsc_probe.peers==1); /* a processor that disagrees was measured: PEERS counts it */
 #endif
     (void)wrong;
 

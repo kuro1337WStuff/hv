@@ -12,6 +12,7 @@ Input: build/tsc_probe_guest_test.obj, assembled here when ml64 is on PATH:
 Needs unicorn. No firmware image, no VM.
 """
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -22,6 +23,7 @@ from unicorn.x86_const import (UC_X86_REG_EFLAGS, UC_X86_REG_R8, UC_X86_REG_R9, 
                                UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_RIP, UC_X86_REG_RSP)
 
 SRC = pathlib.Path('firmware/tsc_probe_guest.asm')
+HEADER = pathlib.Path('firmware/stock_tsc_probe.h')
 OBJ = pathlib.Path('build/tsc_probe_guest_test.obj')
 NAMES = ('TscStart', 'TscEnd', 'TscTimer', 'TscTrap', 'TscGates', 'TscGatesEnd')
 CODE, STACK, APIC = 0x1000000, 0x1100000, 0xfee00000
@@ -194,10 +196,19 @@ class Guest:
         return self
 
 
+def armed_vector():
+    """STOCK_TSC_VECTOR: what the board puts into the guest's LVT timer register."""
+    found = re.search(r'^#define STOCK_TSC_VECTOR\s+0x([0-9A-Fa-f]+)u', HEADER.read_text(encoding='utf-8'), re.M)
+    assert found, 'STOCK_TSC_VECTOR not found in the header'
+    return int(found.group(1), 16)
+
+
 def check(text, names):
     gates = struct.unpack_from('<4I', text, names['TscGates'])
     assert names['TscGatesEnd'] - names['TscGates'] == 16
-    assert gates == (0x42, names['TscTimer'] - names['TscStart'], 0xffffffff, names['TscTrap'] - names['TscStart']), gates
+    # the guest's one timer gate is the vector the board arms: any other would end in TSC PROBE TRAP
+    assert gates == (armed_vector(), names['TscTimer'] - names['TscStart'],
+                     0xffffffff, names['TscTrap'] - names['TscStart']), gates
     assert names['TscEnd'] - names['TscStart'] <= 4096, 'one code page'
 
     turns = 40
