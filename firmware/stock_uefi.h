@@ -76,6 +76,21 @@ static StockDiskResult stock_disk_rw(BOOLEAN write, uint64_t lba, uint32_t secto
     if (onvme_buf_rw(write,lba,sectors,buf)) return StockDiskOk;
     return onvme_lost ? StockDiskLost : StockDiskError;
 }
+#if HV_STOCK_SMP >= 2
+/** The lock of the board whose guest uses the disk: what stock_board_cold()
+ * set together with the callback below. */
+static StockBoardLock *stock_disk_lock;
+/** The block callback of a board with several processors, called with the board
+ * lock held. The AHCI model calls it once per 64 KiB of a request, which is one
+ * disk command. A command that ended, well or not, is a step of the hold
+ * (stock_board_lock_step()); a lost one is not. */
+static StockDiskResult stock_disk_rw_step(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf)
+{
+    const StockDiskResult result=stock_disk_rw(write,lba,sectors,buf);
+    if (result!=StockDiskLost) stock_board_lock_step(stock_disk_lock);
+    return result;
+}
+#endif
 /** One serial line for a record of outer_nvme.h; @p head ends in "W=". */
 static void stock_disk_line(const char *head, const OnvmeIoRecord *r)
 {
@@ -769,15 +784,17 @@ static int stock_board_stopped(void *ctx) { return stock_board_stop_raised(&((co
  * 100 ns ticks of the reference counter.
  *
  * With several processors (HV_STOCK_SMP = 2) and the disk backend, one hold
- * can contain a disk command, which outer_nvme.h waits for up to
- * ONVME_IO_TIMEOUT_TICKS. The bound is then that plus
+ * can contain many disk commands: a guest's write to PxCI runs every slot it
+ * names, in commands of 64 KiB. outer_nvme.h waits for each up to
+ * ONVME_IO_TIMEOUT_TICKS. A waiter starts its measurement again at the end of
+ * each command (stock_disk_rw_step()), so the bound is that of one command plus
  * STOCK_BOARD_LOCK_HOLD_TICKS for the rest of the hold. Its limit: every other
- * vCPU that exits during a slow disk command waits for it, with GIF = 0. The
- * waiter's poll budget from this bound, which ends the wait when the clock
- * stands still, is 1,300,004,096 polls (stock_smp_wait_spins). */
+ * vCPU that exits during such a write waits for all of its commands, with
+ * GIF = 0. The waiter's poll budget from this bound, which ends the wait when
+ * the clock stands still, is 1,300,004,096 polls (stock_smp_wait_spins). */
 #if HV_STOCK_SMP >= 2 && defined(HV_OUTER_NVME)
 #define STOCK_BOARD_TAKE_TICKS (ONVME_IO_TIMEOUT_TICKS+STOCK_BOARD_LOCK_HOLD_TICKS)
-_Static_assert(STOCK_BOARD_TAKE_TICKS>ONVME_IO_TIMEOUT_TICKS,"a hold may contain a disk command that takes the whole disk bound");
+_Static_assert(STOCK_BOARD_TAKE_TICKS>ONVME_IO_TIMEOUT_TICKS,"a step of a hold may be a disk command that takes the whole disk bound");
 #else
 #define STOCK_BOARD_TAKE_TICKS STOCK_BOARD_LOCK_HOLD_TICKS
 #endif
@@ -1499,7 +1516,11 @@ static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32
     board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=board; board->ports.serial_tx=stock_uart_tx;
     stock_fw_cfg_alt_write=stock_dxe_ram_write_at;
 #ifdef HV_OUTER_NVME
+#if HV_STOCK_SMP >= 2
+    board->ports.disk_rw=stock_disk_rw_step; stock_disk_lock=&board->lock;
+#else
     board->ports.disk_rw=stock_disk_rw;
+#endif
 #if HV_DBG_DISK
     /* Only these images read the disk before the board runs (l1_handoff.c:
      * the HV:NVME:INIT probe reads). A lost one ends the run here, before the

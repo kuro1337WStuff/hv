@@ -33,6 +33,14 @@
  * a healthy wait; so can one reading that is far too low when it is the one a
  * measurement starts with.
  *
+ * Steps (HV_STOCK_SMP = 2). A hold may consist of several parts that each have
+ * a bound of their own, as a guest disk request that is served with many disk
+ * commands. The holder reports the end of each part
+ * (stock_board_lock_step()), and a waiter starts its measurement again when it
+ * sees that: the bound is then per part, and has to exceed the longest one. The
+ * number of parts is the holder's to bound; a waiter is not told how many are
+ * left.
+ *
  * Assumed, not checked in the manual: the clock read completes before the
  * ticket load that follows it. RDTSC is not serializing (AMD APM vol. 2
  * §13.2.4 p. 887); the ordering of an MSR read was not checked. An early load
@@ -103,6 +111,9 @@ typedef struct {
     volatile long next;      /* next ticket to draw */
     volatile long serving;   /* ticket that may hold the lock; written by the holder only */
     volatile uint64_t held;  /* ticket << 32 | holder slot + 1; written by the holder only */
+#if HV_STOCK_SMP >= 2
+    volatile long steps;     /* parts of holds that have ended; written by the holder only */
+#endif
 } StockBoardLock;
 
 typedef enum {
@@ -117,6 +128,9 @@ typedef enum {
 typedef struct {
     uint32_t ticket, seen, slot; /* own ticket; served ticket being measured; own slot */
     int measuring;               /* `hold` has started for `seen` */
+#if HV_STOCK_SMP >= 2
+    long steps;                  /* StockBoardLock.steps as `hold` measures from it */
+#endif
     uint64_t ticks;              /* bound of one hold */
     StockSmpWait hold;           /* measurement of the hold of `seen` */
 } StockBoardLockWaiter;
@@ -140,7 +154,20 @@ static inline void stock_board_lock_draw(StockBoardLock *l, StockBoardLockWaiter
     w->slot = slot;
     w->measuring = 0;
     w->ticks = ticks;
+#if HV_STOCK_SMP >= 2
+    w->steps = l->steps;
+#endif
 }
+
+#if HV_STOCK_SMP >= 2
+/** Holder: one part of this hold has ended and what follows has the whole
+ * bound again. A plain store: only the holder writes the word, and a waiter
+ * needs nothing but that it changes. */
+static inline void stock_board_lock_step(StockBoardLock *l)
+{
+    l->steps = (long)((uint32_t)l->steps + 1u);
+}
+#endif
 
 /** Slot that published itself as holder of ticket `serving`. */
 static inline uint32_t stock_board_lock_holder(const StockBoardLock *l, uint32_t serving)
@@ -168,6 +195,14 @@ static inline StockBoardLockResult stock_board_lock_poll(StockBoardLock *l, Stoc
         w->measuring = 0;
         return StockBoardLockWaiting;
     }
+#if HV_STOCK_SMP >= 2
+    const long steps = l->steps; /* read after `now`, like `serving` */
+    if (steps != w->steps) {
+        w->steps = steps;
+        w->measuring = 0;
+        return StockBoardLockWaiting;
+    }
+#endif
     if (!w->measuring) {
         w->measuring = 1;
         w->hold = stock_smp_wait_begin(now, w->ticks, stock_smp_wait_spins(w->ticks));

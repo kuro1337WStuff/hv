@@ -9,7 +9,8 @@
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_board_join_test.c
  * Run it a second time with /DHV_OUTER_NVME: the lock's bound of one hold
- * differs with the disk backend.
+ * differs with the disk backend, and a hold full of disk commands is tried
+ * only there.
  */
 #define HV_STOCK_SMP 2
 #include "stock_vcpu_harness.h"
@@ -193,6 +194,54 @@ static int lock_bound(void)
     return 0;
 }
 
+#ifdef HV_OUTER_NVME
+enum { Commands=16 }; /* one guest request of 1 MiB */
+static UINT32 disk_regs[0x1010/4];
+static _Alignas(4096) UINT8 disk_page[4096];
+static UINT64 disk_now;
+static UINT64 disk_clock(void) { return disk_now+=100000000; } /* 10 s per sample */
+/* One command through the board's callback, over the real backend. */
+static StockDiskResult disk_command(int completes, UINT32 status)
+{
+    volatile UINT32 *cq=(volatile UINT32 *)(onvme_iocq+onvme_iocq_head*16);
+    if (completes) cq[3]=((UINT32)onvme_iocq_phase<<16)|(status<<17);
+    return board.ports.disk_rw(FALSE,5,1,disk_page);
+}
+static unsigned commands_ended, half_commands, commands_failed, last_is_stuck;
+/* The other processor serves the request in one hold. A command takes 22.5 s,
+ * two readings of the waiter. */
+static void holder_serves_the_disk(void)
+{
+    if (commands_ended==Commands && !last_is_stuck) { stock_board_lock_release(&board.lock); return; }
+    harness_clock+=112500000;
+    if (commands_ended==Commands || ++half_commands%2) return;
+    if (disk_command(1,0)!=StockDiskOk) ++commands_failed;
+    ++commands_ended;
+}
+/* The bound is per disk command: a hold of 360 s whose commands all end is
+ * waited for, and a holder that stops ending them is still reported. */
+static int disk_request(void)
+{
+    static StockBoardLockWaiter holder;
+    outer_nvme_bar=(UINT64)(UINTN)disk_regs;
+    onvme_iocq_phase=1; onvme_ready=TRUE; onvme_clock=disk_clock;
+    for (last_is_stuck=0;last_is_stuck<2;++last_is_stuck) {
+        CHECK(join_two());
+        stock_board_lock_draw(&board.lock,&holder,1,0);
+        commands_ended=half_commands=0; harness_on_clock=holder_serves_the_disk;
+        const char *said=stock_board_take(&board,&vcpu[0]);
+        harness_on_clock=0;
+        CHECK(commands_ended==Commands && !commands_failed);
+        CHECK(last_is_stuck ? (said && !strcmp(said,"BOARD LOCK TIMEOUT")) : !said);
+    }
+    /* A command the device refused has ended; a lost one has not. */
+    CHECK(join_two());
+    CHECK(disk_command(1,2)==StockDiskError && board.lock.steps==1);
+    CHECK(disk_command(0,0)==StockDiskLost && board.lock.steps==1);
+    return 0;
+}
+#endif
+
 int main(void)
 {
     CHECK(!numbering());
@@ -200,6 +249,9 @@ int main(void)
     CHECK(!tables());
     CHECK(!ap_vmcb());
     CHECK(!lock_bound());
+#ifdef HV_OUTER_NVME
+    CHECK(!disk_request()); /* last: a lost command stays lost */
+#endif
     printf("stock board join: PASS (numbering without gaps, 254 and no more, another APIC mode or base refused, tables of two vCPUs, a number beyond the count refused, the second vCPU's VMCB through the gates, another nested root refused; %u KiB of tables)\n",
            (unsigned)(sizeof smp/1024));
     return 0;
