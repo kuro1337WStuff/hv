@@ -228,8 +228,8 @@ static inline const char *stock_acpi_tables(uint8_t *blob, uint32_t room, unsign
     f[0x59] = 2u;                       /* PM1_CNT_LEN */
     f[0x5b] = 4u;                       /* PM_TMR_LEN */
     f[0x5c] = 4u;                       /* GPE0_BLK_LEN */
-    f[0x6a] = 0x0du;                    /* DAY_ALRM */
-    f[0x6b] = 0x0cu;                    /* MON_ALRM */
+    /* DAY_ALRM (+6ah) and MON_ALRM (+6bh) stay 0: the clock has neither alarm
+     * (ACPI 6.6 table of FADT fields, physical p. 187). */
     f[0x6c] = 0x32u;                    /* CENTURY */
     stock_acpi_put16(f, 0x6d, 0u);      /* IA_PC_BOOT_ARCH */
     stock_acpi_put32(f, 0x70, 0u);      /* Flags */
