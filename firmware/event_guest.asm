@@ -250,6 +250,10 @@ option casemap:none
 ;                   (p. 1767)
 ;       CR4-PCE     PCE set: taken
 ;       PCE-ON      RDPMC of counter 0 at CPL 3 with PCE set: the value
+;       SVM-CPL3    CLGI at CPL 3. EFER.SVME reads 0, so it is #UD (3.1.7,
+;                   p. 520; Vol. 3, CLGI, p. 1708). The processor under the
+;                   board runs the guest with SVME = 1 and raises #GP(0) for the
+;                   privilege level, before any intercept (Table 15-7, p. 999)
 ;       INVLPGB, INVPCID, TLBSYNC   at CPL 0, not shown: #UD (Vol. 3, pp. 1725,
 ;                   1728, 1825). The operands are legal ones. One of them that
 ;                   runs through without a fault and changes nothing is RAN,
@@ -416,12 +420,13 @@ option casemap:none
 ;       OK for a #GP: 1, 0Dh, 0, SITE, 8 or 23h (CPL 3), EF_REG_START with or
 ;       without RF, the end of the last trap page, 10h or 1Bh. For a #UD the
 ;       same with VEC = 6 and ERR all ones: it has no error code. TSC-CPL3 and
-;       PCE-ON end in the #UD of their stub's UD2. Without a fault COUNT, VEC,
-;       RIP, SITE, CS, FLAGS, RSP and SS are 0 and ERR is all ones. VALUE must
-;       be WANT: the register read back; what RDPMC returned; what EDX:EAX held
-;       before a refused RDTSC or RDPMC; RAX for the three TLB instructions. For
-;       a TSC reading WANT is VALUE itself, or one more than the reading before
-;       it when VALUE is not above that.
+;       PCE-ON end in the #UD of their stub's UD2, SVM-CPL3 in the one of its
+;       instruction. Without a fault COUNT, VEC, RIP, SITE, CS, FLAGS, RSP and
+;       SS are 0 and ERR is all ones. VALUE must be WANT: the register read
+;       back; what RDPMC returned; what EDX:EAX held before a refused RDTSC or
+;       RDPMC; RAX for CLGI and the three TLB instructions. For a TSC reading
+;       WANT is VALUE itself, or one more than the reading before it when VALUE
+;       is not above that.
 ;       RAN: INVLPGB, INVPCID or TLBSYNC with COUNT = 0 and VALUE = WANT; SITE
 ;       is the instruction
 ;   EVENT:FIXTURE:PASS                       every part passed
@@ -598,6 +603,7 @@ EF_FAIL2_PCE_ON    EQU 4000h
 EF_FAIL2_INVLPGB   EQU 8000h
 EF_FAIL2_INVPCID   EQU 10000h
 EF_FAIL2_TLBSYNC   EQU 20000h
+EF_FAIL2_SVM_CPL3  EQU 40000h
 EF_FAIL2_TLB       EQU EF_FAIL2_INVLPGB OR EF_FAIL2_INVPCID OR EF_FAIL2_TLBSYNC ; may be RAN
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
@@ -890,7 +896,7 @@ PUBLIC EfStepCpuidSite, EfStepRdtscSite, EfSsCpuidSite, EfStepInSite
 PUBLIC EfMsrAddrSite, EfMsrPatSite, EfDrCompatSite
 PUBLIC EfRfGpSite, EfRfMsrSite, EfRfInSite, EfRfPfSite
 PUBLIC EfEferSvmeSite, EfCr4SmepSite, EfCr4PaeSite, EfApicExtdSite, EfRdpmcBadSite
-PUBLIC EfUserTscSite, EfUserPmcSite, EfInvlpgbSite, EfInvpcidSite, EfTlbsyncSite
+PUBLIC EfUserTscSite, EfUserPmcSite, EfUserSvmSite, EfInvlpgbSite, EfInvpcidSite, EfTlbsyncSite
 
 EfStart LABEL BYTE
     cld
@@ -1920,6 +1926,14 @@ ef_pce_on_after:
     or rax, rdx
     mov rdi, EF_PMC_VALUE
     ef_reg_end ef_n_pce_on, ef_user_pmc_back, EF_FAIL2_PCE_ON, EF_VEC_UD, EF_SEL_USER_CODE
+
+    ; SVM-CPL3
+    mov eax, EF_KEPT_EAX
+    ef_user_case EfUserSvmSite, ef_svm_cpl3_after
+ef_svm_cpl3_after:
+    mov rsp, r15
+    mov edi, EF_KEPT_EAX
+    ef_reg_end ef_n_svm_cpl3, EfUserSvmSite, EF_FAIL2_SVM_CPL3, EF_VEC_UD, EF_SEL_USER_CODE
     call ef_user_off
     mov rax, qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_CR4]
     mov cr4, rax
@@ -2033,6 +2047,7 @@ ef_failed:
     ef_fail_line EF_FAIL2_PCE_OFF, ef_t_fail_pce_off
     ef_fail_line EF_FAIL2_CR4_PCE, ef_t_fail_cr4_pce
     ef_fail_line EF_FAIL2_PCE_ON, ef_t_fail_pce_on
+    ef_fail_line EF_FAIL2_SVM_CPL3, ef_t_fail_svm_cpl3
     ef_fail_line EF_FAIL2_INVLPGB, ef_t_fail_invlpgb
     ef_fail_line EF_FAIL2_INVPCID, ef_t_fail_invpcid
     ef_fail_line EF_FAIL2_TLBSYNC, ef_t_fail_tlbsync
@@ -2465,6 +2480,9 @@ ef_user_tsc_back LABEL BYTE
 EfUserPmcSite LABEL BYTE
     rdpmc
 ef_user_pmc_back LABEL BYTE
+    ud2
+EfUserSvmSite LABEL BYTE
+    db 0Fh, 01h, 0DDh           ; CLGI
     ud2
 
 ef_name:                        ; In: R11 = text, R8D = length
@@ -2932,6 +2950,7 @@ ef_text ef_n_rdpmc_4,       <'RDPMC-4'>
 ef_text ef_n_pce_off,       <'PCE-OFF'>
 ef_text ef_n_cr4_pce,       <'CR4-PCE'>
 ef_text ef_n_pce_on,        <'PCE-ON'>
+ef_text ef_n_svm_cpl3,      <'SVM-CPL3'>
 ef_text ef_n_invlpgb,       <'INVLPGB'>
 ef_text ef_n_invpcid,       <'INVPCID'>
 ef_text ef_n_tlbsync,       <'TLBSYNC'>
@@ -2950,6 +2969,7 @@ ef_text ef_t_fail_rdpmc_4,  <'EVENT:FIXTURE:FAIL:RDPMC-4', 13, 10>
 ef_text ef_t_fail_pce_off,  <'EVENT:FIXTURE:FAIL:PCE-OFF', 13, 10>
 ef_text ef_t_fail_cr4_pce,  <'EVENT:FIXTURE:FAIL:CR4-PCE', 13, 10>
 ef_text ef_t_fail_pce_on,   <'EVENT:FIXTURE:FAIL:PCE-ON', 13, 10>
+ef_text ef_t_fail_svm_cpl3, <'EVENT:FIXTURE:FAIL:SVM-CPL3', 13, 10>
 ef_text ef_t_fail_invlpgb,  <'EVENT:FIXTURE:FAIL:INVLPGB', 13, 10>
 ef_text ef_t_fail_invpcid,  <'EVENT:FIXTURE:FAIL:INVPCID', 13, 10>
 ef_text ef_t_fail_tlbsync,  <'EVENT:FIXTURE:FAIL:TLBSYNC', 13, 10>

@@ -161,7 +161,7 @@ extern const UINT8 EfStepCpuidSite[], EfStepRdtscSite[], EfSsCpuidSite[], EfStep
 extern const UINT8 EfMsrAddrSite[], EfMsrPatSite[], EfDrCompatSite[];
 extern const UINT8 EfRfGpSite[], EfRfMsrSite[], EfRfInSite[], EfRfPfSite[];
 extern const UINT8 EfEferSvmeSite[], EfCr4SmepSite[], EfCr4PaeSite[], EfApicExtdSite[], EfRdpmcBadSite[];
-extern const UINT8 EfUserTscSite[], EfUserPmcSite[], EfInvlpgbSite[], EfInvpcidSite[], EfTlbsyncSite[];
+extern const UINT8 EfUserTscSite[], EfUserPmcSite[], EfUserSvmSite[], EfInvlpgbSite[], EfInvpcidSite[], EfTlbsyncSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -1135,18 +1135,18 @@ static int run(void)
       CHECK(!memcmp(EfRfInSite,in,sizeof in) && !memcmp(EfRfInSite-2,iretq,2));
       CHECK(!memcmp(EfRfPfSite,apic_load_insn,sizeof apic_load_insn) && !memcmp(EfRfPfSite+sizeof apic_load_insn,soft,2)); }
     /* Part 12. LEA RSP,[R10+1000h] directly before each instruction that must
-     * fault at CPL 0; the two at CPL 3 are followed by UD2, the way back. */
+     * fault at CPL 0; the three at CPL 3 are followed by UD2, the way back. */
     { static const UINT8 lea_rsp[7]={0x49,0x8d,0xa2,0x00,0x10,0x00,0x00};
       const struct { const UINT8 *at; UINT8 code[5]; size_t bytes; } insn[8]={
           {EfEferSvmeSite,{0x0f,0x30},2},{EfCr4SmepSite,{0x0f,0x22,0xe0},3},{EfCr4PaeSite,{0x0f,0x22,0xe0},3},
           {EfApicExtdSite,{0x0f,0x30},2},{EfRdpmcBadSite,{0x0f,0x33},2},{EfInvlpgbSite,{0x0f,0x01,0xfe},3},
           {EfInvpcidSite,{0x66,0x0f,0x38,0x82,0x08},5},{EfTlbsyncSite,{0x0f,0x01,0xff},3}};
-      static const UINT8 user_tsc[4]={0x0f,0x31,0x0f,0x0b}, user_pmc[4]={0x0f,0x33,0x0f,0x0b};
+      static const UINT8 user_tsc[4]={0x0f,0x31,0x0f,0x0b}, user_pmc[4]={0x0f,0x33,0x0f,0x0b}, user_svm[5]={0x0f,0x01,0xdd,0x0f,0x0b};
       for (unsigned i=0;i<8;++i) {
           CHECK(!memcmp(insn[i].at,insn[i].code,insn[i].bytes) && !memcmp(insn[i].at-7,lea_rsp,7));
           CHECK(insn[i].at>(i ? insn[i-1].at : EfRfPfSite));
       }
-      CHECK(!memcmp(EfUserTscSite,user_tsc,4) && !memcmp(EfUserPmcSite,user_pmc,4)); }
+      CHECK(!memcmp(EfUserTscSite,user_tsc,4) && !memcmp(EfUserPmcSite,user_pmc,4) && !memcmp(EfUserSvmSite,user_svm,5)); }
 #endif
     CHECK(poison_kept());
     return 0;

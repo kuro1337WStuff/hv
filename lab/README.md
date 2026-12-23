@@ -488,6 +488,7 @@ The last part makes register accesses that a processor with the board's `CPUID` 
 | `APIC-EXTD` | `WRMSR` of `APIC_BASE` with `EXTD` (x2APIC) | `#GP(0)` and `APIC_BASE` unchanged |
 | `RDPMC-0`, `RDPMC-4` | writes counter 0 and reads it with `RDPMC`; reads counter 4, which is not shown | the value written; `#GP(0)` |
 | `PCE-OFF`, `CR4-PCE`, `PCE-ON` | `RDPMC` of counter 0 at CPL 3 without `CR4.PCE`; sets it; the same again | `#GP(0)`; taken; the value |
+| `SVM-CPL3` | `CLGI` at CPL 3 | `#UD`, because the guest reads `EFER.SVME` as 0 ([`stock_svm_ud.h`](../firmware/stock_svm_ud.h)) |
 | `INVLPGB`, `INVPCID`, `TLBSYNC` | the instruction at CPL 0 | `#UD`, or `RAN` (below) |
 
 The guest goes to CPL 3 for one instruction at a time and undoes what it needs for that. The way back is the `#UD` of a `UD2`, which is why `TSC-CPL3` and `PCE-ON` pass with `VEC=6`. The `#GP` of `TSD-CPL3` and `PCE-OFF` is the processor's: it checks the privilege level before the intercept (Vol. 2, 24593 Rev. 3.46, Table 15-7, physical p. 998), and the board answers both exits without looking at it. A platform that reports the exit first fails these two cases; VMware does not, both pass there ([trial 331](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7988376127)).
@@ -502,8 +503,9 @@ The guest goes to CPL 3 for one instruction at a time and undoes what it needs f
 | `CR4-SMEP` | `HV:CR4:GP:..` |
 | `APIC-EXTD` | `HV:MSR:DENIED:..:RCX=000000000000001B:..` |
 | `RDPMC-4` | `HV:RDPMC:GP:..` |
+| `SVM-CPL3` | `HV:SVM:UD:EX=000000000000004D:..` |
 
-A debug boot without one of them has not shown that refusal, whatever the guest says. A release image prints none of them: its pass counts beside a debug boot of the same commit that has them all. In trial 331 all four came from the board. The faults of `CR4-PAE`, `TSD-CPL3`, `PCE-OFF`, `INVLPGB` and `TLBSYNC` came from the platform, so on VMware the board's own answer to those five is shown by the host tests only. The four `EVENT:FIXTURE:RF:OK` lines count only with bit 16 set in `START`, for the reason given above.
+A debug boot without one of them has not shown that refusal, whatever the guest says. A release image prints none of them: its pass counts beside a debug boot of the same commit that has them all. In trial 331 the first four came from the board; `SVM-CPL3` is newer and has not been booted. The faults of `CR4-PAE`, `TSD-CPL3`, `PCE-OFF`, `INVLPGB` and `TLBSYNC` came from the platform, so on VMware the board's own answer to those five is shown by the host tests only. The four `EVENT:FIXTURE:RF:OK` lines count only with bit 16 set in `START`, for the reason given above.
 
 **Observed on VMware nested SVM (trial 331).** `INVPCID` ran through with `COUNT=0` in all four boots; that guest had no `RAN` yet and named the case as failed. The CPUID that VMware shows the board has `INVPCID` (Fn0000_0007 EBX bit 10) and neither `INVLPGB` (Fn8000_0008 EBX bit 3) nor the `TLBSYNC` intercept (Fn8000_000A EDX bit 24; Vol. 3, 24594 Rev. 3.39, physical pp. 1961, 1985, 1987). By its code the board therefore asked for `INVPCID` alone, `HV:CPU:VECTOR5=0000000000000004`, and VMware ran the instruction all the same. That line was not yet in those images. `INVLPGB` and `TLBSYNC` gave their `#UD`. A plan for VMware declares `REG:RAN:CASE=INVPCID` and, with the `GP` of `DR-COMPAT-HIGH` (above), the last line `EVENT:FIXTURE:PASS:GP=0000000000000001:RAN=0000000000000001`. A count of 0 is left out of that line.
 
@@ -620,6 +622,8 @@ EVENT:FIXTURE:REG:OK:CASE=RDPMC-4:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:FLAG
 EVENT:FIXTURE:REG:OK:CASE=PCE-OFF:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=23:FLAGS=10093:RSP=<r>:SS=1B:VALUE=A5A55A5A5A5AA5A5:WANT=A5A55A5A5A5AA5A5
 EVENT:FIXTURE:REG:OK:CASE=CR4-PCE:COUNT=0:...:VALUE=120:WANT=120
 EVENT:FIXTURE:REG:OK:CASE=PCE-ON:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=23:FLAGS=10093:RSP=<r>:SS=1B:VALUE=123456789ABC:WANT=123456789ABC
+HV:SVM:UD:EX=000000000000004D:RIP=<s>:...:K=VMEXIT_EXCP
+EVENT:FIXTURE:REG:OK:CASE=SVM-CPL3:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=23:FLAGS=10093:RSP=<r>:SS=1B:VALUE=5A5AA5A5:WANT=5A5AA5A5
 EVENT:FIXTURE:REG:OK:CASE=INVLPGB:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=0:WANT=0
 EVENT:FIXTURE:REG:OK:CASE=INVPCID:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=<d>:WANT=<d>
 EVENT:FIXTURE:REG:OK:CASE=TLBSYNC:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=0:WANT=0
