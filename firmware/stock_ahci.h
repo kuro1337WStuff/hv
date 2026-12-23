@@ -118,6 +118,9 @@ static BOOLEAN ahci_guest_io(AhciData *d, uint8_t *buf, uint32_t len, int to_gue
     }
     return TRUE;
 }
+/** Move @p sectors sectors between the backing device and the guest, in parts of
+ * at most AHCI_BOUNCE_BYTES. @p data NULL, for a read only: the sectors are read
+ * and dropped (READ VERIFY). */
 static BOOLEAN ahci_data_xfer(const AhciState *a, StockDiskRw rw, BOOLEAN write, AhciData *data, uint64_t lba, uint32_t sectors)
 {
     if (!rw || !sectors || ahci_bounce_owned) return FALSE;
@@ -128,7 +131,7 @@ static BOOLEAN ahci_data_xfer(const AhciState *a, StockDiskRw rw, BOOLEAN write,
         const StockDiskResult result=rw(write?StockDiskWrite:StockDiskRead,lba+done/512,chunk/512,ahci_bounce);
         if (result==StockDiskLost) ahci_bounce_owned=TRUE;
         if (result!=StockDiskOk) return FALSE;
-        if (!write) { if (!ahci_guest_io(data,ahci_bounce,chunk,1)) return FALSE; }
+        if (!write && data) { if (!ahci_guest_io(data,ahci_bounce,chunk,1)) return FALSE; }
         done+=chunk;
     }
     return !write || !a->cache_off || rw(StockDiskFlush,0,0,0)==StockDiskOk;
@@ -144,16 +147,21 @@ static BOOLEAN ahci_identify(const AhciState *a, StockDiskRw rw, AhciData *data,
     ahci_ata_str(id+27,20,"HV Q35 AHCI VIRTUAL DISK      ");
     id[47]=0x8001;
     id[49]=0x0300; /* LBA + DMA */
-    id[53]=0x0001;
+    id[53]=0x0003; /* bit 1: words 64 to 70 are valid, as on every SATA disk (T13/2161-D revision 5, physical p. 149) */
     uint64_t lba28=sectors>0x0fffffffull?0x0fffffffull:sectors;
     id[60]=(uint16_t)lba28; id[61]=(uint16_t)(lba28>>16);
-    id[63]=0x0007; id[64]=0x0003; id[65]=0x0001; id[66]=0x0002;
-    id[67]=0x0001; id[68]=0x0001;
+    id[63]=0x0007; id[64]=0x0003;
+    id[65]=id[66]=id[67]=id[68]=0x0078; /* the value of a SATA disk (physical p. 150) */
+    /* Bit 6: not every optional 28-bit command is served (T13/2161-D revision
+     * 5, physical pp. 150 and 460). READ MULTIPLE, WRITE MULTIPLE and SET
+     * MULTIPLE MODE are not; without a successful SET MULTIPLE MODE the MULTIPLE
+     * commands of the 48-bit set must abort as well (pp. 209, 318 and 320). */
+    id[69]=1u<<6;
     id[80]=0x0078;
     /* T13/2161-D revision 5, physical pp. 133 to 138 and 154 to 157: bit 14 of
      * words 83 and 87 makes words 82, 83 and 85 to 87 valid; bit 5 is the
      * volatile write cache, supported in word 82 and enabled in word 85. Word
-     * 84 stays invalid: this disk has no World Wide Name and no FUA write. */
+     * 84 stays invalid: this disk has no World Wide Name. */
     const BOOLEAN cache=rw && rw(StockDiskHasCache,0,0,0)==StockDiskOk;
     id[82]=(uint16_t)(0x4008u|(cache?0x20u:0u));
     id[83]=(1u<<14)|(1u<<13)|(1u<<12)|(1u<<10);
@@ -219,8 +227,8 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
                   |((uint64_t)cfis[8]<<24)|((uint64_t)cfis[9]<<32)|((uint64_t)cfis[10]<<40);
     uint64_t lba28=(uint64_t)cfis[4]|((uint64_t)cfis[5]<<8)|((uint64_t)cfis[6]<<16)|((uint64_t)(cfis[7]&0xf)<<24);
     /* The address of the 48-bit commands and of the 28-bit ones served below. */
-    const BOOLEAN wide=(cmd>=0x24 && cmd<0x30) || (cmd>=0x34 && cmd<0x40) || cmd==0x60 || cmd==0x61;
-    answer->narrow=cmd==0x20 || cmd==0x30 || cmd==0xc8 || cmd==0xca || !cmd;
+    const BOOLEAN wide=(cmd>=0x24 && cmd<0x30) || (cmd>=0x34 && cmd<0x40) || cmd==0x42 || cmd==0x60 || cmd==0x61;
+    answer->narrow=cmd==0x20 || cmd==0x30 || cmd==0x40 || cmd==0xc8 || cmd==0xca || !cmd;
     if (wide || answer->narrow) answer->lba=wide?lba48:lba28;
     switch (cmd) {
     case 0xec: { /* IDENTIFY DEVICE */
@@ -234,12 +242,20 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
         if (!ahci_data_xfer(a,rw,FALSE,&data,lba48,count)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
-    case 0x35: case 0x61: { /* WRITE DMA EXT / WRITE FPDMA QUEUED */
+    case 0x35: case 0x3d: case 0x61: { /* WRITE DMA EXT / WRITE DMA FUA EXT / WRITE FPDMA QUEUED */
         uint32_t count=(cmd==0x61)?ahci_count48(cfis[3],cfis[11]):ahci_count48(cfis[12],cfis[13]);
         a->last_lba_lo=(uint32_t)lba48; a->last_lba_hi=(uint32_t)(lba48>>32); a->last_count=count;
         if (total<(uint64_t)count*512ull) return FALSE;
         if (!ahci_data_xfer(a,rw,TRUE,&data,lba48,count)) return FALSE;
+        /* FUA: on the medium before the command ends, whatever the cache setting
+         * (physical p. 311). With the cache off the transfer has flushed. */
+        if (cmd==0x3d && !a->cache_off && rw(StockDiskFlush,0,0,0)!=StockDiskOk) return FALSE;
         *prdbc=count*512u; return TRUE;
+    }
+    case 0x40: case 0x42: { /* READ VERIFY SECTOR(S) / EXT: no data for the guest (physical pp. 216 and 217) */
+        uint32_t count=cmd==0x42?ahci_count48(cfis[12],cfis[13]):cfis[12]?cfis[12]:256;
+        a->last_lba_lo=(uint32_t)answer->lba; a->last_lba_hi=(uint32_t)(answer->lba>>32); a->last_count=count;
+        return ahci_data_xfer(a,rw,FALSE,NULL,answer->lba,count);
     }
     case 0xc8: case 0xca: { /* legacy DMA */
         uint32_t count=cfis[12]?cfis[12]:256;
@@ -272,10 +288,21 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
         a->cache_off=1;
         /* fall through */
     /* STANDBY IMMEDIATE, FLUSH CACHE, FLUSH CACHE EXT: complete only when the
-     * data is on the medium, or with an error (physical pp. 293, 124, 125). */
-    case 0xe0: case 0xe7: case 0xea:
+     * data is on the medium, or with an error (physical pp. 293, 124, 125).
+     * STANDBY and SLEEP, which with IDLE belong to the Power Management set
+     * every disk has (pp. 56 and 133), are served like STANDBY IMMEDIATE. The
+     * model has no power states: no timer runs, and after SLEEP it still
+     * answers. */
+    case 0xe0: case 0xe2: case 0xe6: case 0xe7: case 0xea:
         return rw && rw(StockDiskFlush,0,0,0)==StockDiskOk;
-    case 0xe1: case 0xe5: case 0x06: case 0x91: case 0xf5:
+    case 0xe5: /* CHECK POWER MODE: FFh is Active or Idle, 00h would be Standby (physical p. 367) */
+        answer->count=0xff;
+        return TRUE;
+    case 0x90: /* EXECUTE DEVICE DIAGNOSTIC: never an error; code 01h is "passed", with the ATA signature (physical pp. 123 and 370) */
+        answer->code=1; answer->count=1; answer->lba=1;
+        return TRUE;
+    /* IDLE IMMEDIATE, IDLE, and three more without effect. */
+    case 0xe1: case 0xe3: case 0x06: case 0x91: case 0xf5:
         return TRUE;
     case 0x00: /* NOP always ends with an error and gives COUNT and LBA back (physical pp. 195 and 399) */
         answer->count=cfis[12];

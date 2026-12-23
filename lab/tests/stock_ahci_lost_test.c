@@ -19,7 +19,7 @@ typedef unsigned char BOOLEAN;
 
 enum { List=0x1000, Table0=0x2000, Table1=0x3000, Data0=0x10000, Data1=0x40000, RamBytes=0x50000 };
 enum { ReadDmaExt=0x25, WriteDmaExt=0x35, Identify=0xec, StandbyImmediate=0xe0, FlushCache=0xe7, FlushCacheExt=0xea,
-       SetFeatures=0xef };
+       SetFeatures=0xef, Standby=0xe2, Sleep=0xe6 };
 
 static uint8_t guest[RamBytes];
 static unsigned calls, odd_call;
@@ -233,6 +233,8 @@ static int write_cache(AhciState *a)
     drive_cache=1;
     CHECK(issue(StockDiskOk,ReadDmaExt,Identify,a) && word(82)==0x4028 && word(85)==0x4028);
     CHECK(word(83)==0x7400 && !word(84) && word(86)==0x3400 && word(87)==0x4000);
+    CHECK(word(53)==3 && word(69)==0x40 && !word(59)); /* no MULTIPLE commands, and word 69 is valid */
+    for (unsigned i=65;i<69;++i) CHECK(word(i)==0x78);
     CHECK(next(WriteDmaExt,0,~0u,a) && calls==1 && last_op==StockDiskWrite);
     /* Disabled by the guest: still supported, not enabled, and a write is
      * flushed before it completes. A read is not. */
@@ -284,6 +286,40 @@ static int answers(AhciState *a)
     return 0;
 }
 
+/* The commands that every disk with these IDENTIFY words has to serve. */
+static int claimed(AhciState *a)
+{
+    /* CHECK POWER MODE, EXECUTE DEVICE DIAGNOSTIC, IDLE, IDLE IMMEDIATE: no
+     * command for the drive, and the first two have a result. */
+    static const struct { uint8_t cmd, error, count, lba; } plain[4]={{0xe5,0,0xff,0},{0x90,1,1,1},{0xe3,0,0,0},{0xe1,0,0,0}};
+    ahci_bounce_owned=FALSE; odd_call=0; odd_result=StockDiskError;
+    for (unsigned i=0;i<4;++i) {
+        CHECK(sized(plain[i].cmd,0,0,1,512,512,a) && store(a,0x108,Fis)); put32(List,0);
+        CHECK(store(a,0x138,1) && a->last_ok && !calls && !load(a,0x138));
+        CHECK(fis_is(0x50,plain[i].error,plain[i].lba,0x40,plain[i].count) && load(a,0x120)==(0x50u|(uint32_t)plain[i].error<<8));
+    }
+    /* READ VERIFY without a table: every sector is read, none reaches the guest.
+     * The range lies at the start and then at the end of the drive. */
+    memset(guest+Data0,0xee,Data1-Data0);
+    for (unsigned w=0;w<2;++w) for (unsigned end=0;end<2;++end) {
+        const uint64_t lba=w?0x9abc5a345678ull:0xa345678; const uint32_t sectors=w?300:256;
+        drive_on=1; drive_base=end?lba+sectors-Sectors:lba;
+        CHECK(sized(w?0x42:0x40,(int)w,lba,sectors,0x20000,0x20000,a)); put32(List,0); sectors_moved=0;
+        CHECK(store(a,0x138,1) && a->last_ok && calls==(w?3u:2u) && last_op==StockDiskRead && sectors_moved==sectors);
+        for (uint32_t at=0;at<Data1-Data0;++at) CHECK(guest[Data0+at]==0xee);
+        drive_on=0; odd_call=1;
+        CHECK(sized(w?0x42:0x40,(int)w,lba,sectors,0x20000,0x20000,a)); put32(List,0);
+        CHECK(store(a,0x138,1) && a->cmd_fail==1 && calls==2);
+    }
+    /* WRITE DMA FUA EXT: the write, then one flush, whose error is the guest's.
+     * With the cache off it is still one flush. */
+    for (unsigned off=0;off<2;++off) for (unsigned at=0;at<3;++at) {
+        CHECK(sized(0x3d,1,0,1,512,512,a)); a->cache_off=off; odd_call=at;
+        CHECK(store(a,0x138,1) && calls==(at?2u:1u) && last_op==(at?StockDiskFlush:StockDiskWrite) && a->cmd_fail==(at<2?1u:0u));
+    }
+    return 0;
+}
+
 /* A second command fails while the driver's handler is at work on the first:
  * it clears PxIS, restarts the port, issues the second, and only then clears
  * IS. The interrupt of the second must be left. */
@@ -325,8 +361,8 @@ int main(void)
     /* The commands that must empty the drive's write cache reach the backend
      * as a flush, and how it ends is what the guest is told. Slot 1 is an
      * IDENTIFY, which needs no backend. */
-    static const uint8_t flushes[4]={FlushCache,FlushCacheExt,StandbyImmediate,SetFeatures};
-    for (unsigned i=0;i<4;++i) {
+    static const uint8_t flushes[6]={FlushCache,FlushCacheExt,StandbyImmediate,SetFeatures,Standby,Sleep};
+    for (unsigned i=0;i<6;++i) {
         feature=flushes[i]==SetFeatures?0x82:0;
         CHECK(issue(StockDiskOk,flushes[i],Identify,&a));
         CHECK(calls==1 && last_op==StockDiskFlush && !a.cmd_fail && !(a.pxis&(1u<<30)));
@@ -338,7 +374,8 @@ int main(void)
     feature=0x02; /* enable the write cache: nothing to flush */
     CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
     feature=0;
-    if (long_commands(&a) || transfers(&a) || write_cache(&a) || second_failure(&a) || answers(&a)) return 1;
+    if (long_commands(&a) || transfers(&a) || write_cache(&a) || second_failure(&a) || answers(&a) ||
+        claimed(&a)) return 1;
     puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }
