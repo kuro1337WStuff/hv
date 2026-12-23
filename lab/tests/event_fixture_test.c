@@ -585,12 +585,14 @@ static int run(void)
     HV_LOG_EVENT( CHECK(ev.reinjected==1); );
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000306u && FIELD(UINT64,Rip)==CODE+UD_AT);
 
-    /* TIMER: the blob's four xAPIC stores, then the one-shot expires while
-     * the guest is halted with IF = 1. */
+    /* TIMER: the blob's six xAPIC stores, two of them a masked periodic count
+     * that runs when the mode changes; then the one-shot expires while the
+     * guest is halted with IF = 1. */
     exited(0x400,0,0,CODE,0,0);
     CHECK(!stock_event_exited(&ev,vmcb,&vapic));
     CHECK(apic_store(0xf0,0x1ff) && vapic.svr==0x1ff);
     CHECK(apic_store(0x3e0,0xb) && stock_apic_shift(&vapic)==0);
+    CHECK(apic_store(0x320,0x30042) && apic_store(0x380,0xffffffffu) && !stock_apic_deadline(&vapic));
     CHECK(apic_store(0x320,0x42) && apic_store(0x380,2000000));
     CHECK(stock_apic_deadline(&vapic)==2000000 && !stock_apic_pending(&vapic));
     CHECK(!arm(3));

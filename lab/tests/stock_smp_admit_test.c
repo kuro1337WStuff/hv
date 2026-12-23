@@ -11,7 +11,7 @@ typedef struct {
     uint32_t max_basic, basic_ecx; /* CPUID.1.ECX: bit 26 XSAVE, bit 27 mirrors CR4.OSXSAVE */
     uint64_t xcr0_supported;       /* CPUID.0Dh.0 EDX:EAX when XSAVE exists */
     uint64_t vm_cr, efer, hsave, pat, tsc_aux, debugctl, lbr_select, mtrr_cap, mtrr_def, mtrr[0x100];
-    uint32_t leaf7_ebx, leaf7_ecx, ext8_ebx, leaf22_eax;
+    uint32_t leaf7_ebx, leaf7_ecx, leaf7_edx, ext8_ebx, leaf1a_eax, leaf21_eax, leaf22_eax;
     int efer_sticky, hsave_sticky, vm_cr_sticky; /* 0 = writes are lost */
     uint32_t xsave_bytes;          /* CPUID.0Dh.0 EBX */
     unsigned vm_cr_reads, writes, efer_writes, hsave_writes, illegal;
@@ -30,8 +30,12 @@ static void fake_cpuid(void *ctx, uint32_t leaf, uint32_t sub, uint32_t out[4])
     case 0x80000000u: out[0]=c->max_ext; break;
     case 0x80000001u: out[2]=c->ext_ecx; out[3]=0x21108b61u; break;
     case 7: if (c->max_basic<7) ++c->illegal;
-        out[1]=c->leaf7_ebx; out[2]=c->leaf7_ecx; break;
+        out[1]=c->leaf7_ebx; out[2]=c->leaf7_ecx; out[3]=c->leaf7_edx; break;
     case 0x80000008u: out[0]=0x3000u|c->phys_bits; out[1]=c->ext8_ebx; break;
+    case 0x8000001au: if (c->max_ext<leaf) ++c->illegal;
+        out[0]=c->leaf1a_eax; break;
+    case 0x80000021u: if (c->max_ext<leaf) ++c->illegal;
+        out[0]=c->leaf21_eax; break;
     case 0x80000022u: out[0]=c->leaf22_eax; break;
     case 0x8000000au: out[0]=1; out[1]=c->nasid; out[3]=c->svm_edx; break;
     default: break;
@@ -87,8 +91,40 @@ static StockSmpCpuOps ops_for(FakeCpu *c)
     return o;
 }
 
+/* One flag at a time missing on a processor whose BSP has every one. Literal
+ * here: which bits count, and that INVPCID (EBX[10]) has a reason of its own.
+ * OSPKE (ECX[4]) never counts. Of the last three words only the bits that a
+ * guest reads do. A flag the BSP lacks is no reason to refuse. */
+static int each_flag(void)
+{
+    FakeCpu b=good(0), c=good(5);
+    const struct { uint32_t *bsp, *cpu, counts; } t[]={
+        {&b.leaf7_ebx,&c.leaf7_ebx,0xffffffffu},{&b.leaf7_ecx,&c.leaf7_ecx,0xffffffefu},{&b.leaf7_edx,&c.leaf7_edx,0x00000010u},
+        {&b.leaf1a_eax,&c.leaf1a_eax,0x0000000fu},{&b.leaf21_eax,&c.leaf21_eax,0x6019ce66u}};
+    StockSmpCpuOps bo=ops_for(&b), o=ops_for(&c);
+    StockSmpRow br, r;
+    for (unsigned i=0;i<sizeof t/sizeof t[0];++i) for (unsigned bit=0;bit<32;++bit) {
+        const uint32_t flag=1u<<bit;
+        b=good(0); c=good(5);
+        *t[i].bsp=0xffffffffu; *t[i].cpu=~flag;
+        const StockSmpAdmit want=!(t[i].counts&flag) ? StockSmpAdmitted : !i && bit==10 ? StockSmpInterceptRow : StockSmpCpuRow;
+        CHECK(stock_smp_admit(&bo,0,0,0,&br)==StockSmpAdmitted && stock_smp_admit(&o,5,&br,0,&r)==want && !c.writes && !c.illegal);
+        if (!i && bit==10) continue; /* the intercept word has to be equal, not only sufficient */
+        CHECK(stock_smp_admit(&o,5,0,0,&br)==StockSmpAdmitted && stock_smp_admit(&bo,0,&br,0,&r)==StockSmpAdmitted);
+    }
+    /* A processor whose largest extended leaf lies below the two is not asked for them. */
+    b=good(0); c=good(5); b.leaf1a_eax=b.leaf21_eax=c.leaf1a_eax=c.leaf21_eax=0xffffffffu; b.max_ext=c.max_ext=0x80000019u;
+    CHECK(stock_smp_admit(&bo,0,0,0,&br)==StockSmpAdmitted && !br.ext1a_eax && !br.ext21_eax);
+    CHECK(stock_smp_admit(&o,5,&br,0,&r)==StockSmpAdmitted && !b.illegal && !c.illegal);
+    b.max_ext=0x80000021u;
+    CHECK(stock_smp_admit(&bo,0,0,0,&br)==StockSmpAdmitted && br.ext1a_eax && br.ext21_eax);
+    CHECK(stock_smp_admit(&o,5,&br,0,&r)==StockSmpCpuRow && !c.illegal);
+    return 0;
+}
+
 int main(void)
 {
+    if (each_flag()) return 1;
     /* Machine: 0 = BSP, 1 = no SVM, 2 = SVMDIS, 3 = good AP. The BSP has
      * already set CR4.OSXSAVE and runs with XCR0 = x87|SSE|YMM, so its
      * CPUID.1.ECX[27] reads 1; the APs are admitted on the start page's
