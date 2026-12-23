@@ -145,6 +145,8 @@ class StockPeiLayoutTest(unittest.TestCase):
             'headers longer than a page': [(opt + 60, word(0x1040))],
             'section that moves when loaded': [(opt + 240 + 20, word(0x2000))],
             'section that grows when loaded': [(opt + 240 + 8, word(raw + 1))],
+            'code in a writable section': [(opt + 240 + 36, word(0xe0000020))],
+            'two writable sections': [(opt + 240 + 2*40 + 36, word(0xc0000040))],
             'table in the headers': [(0x40, word(0) + word(8)), (opt + 152, word(0x40) + word(8))],
             'table that leaves the file': [(opt + 156, word(len(image) - table + 8))],
             'empty block': [(table + 4, word(0))],

@@ -95,6 +95,7 @@ FAMILIES = (
     ('HV:NPF:CLASS=', ALWAYS, None),
     ('HV:NPT:REFUSED:L2M=', ALWAYS, None),
     ('HV:FWIMAGE:REFUSED:GPA=', ALWAYS, None),  # firmware code refused before the DXE core runs
+    ('HV:FWIMAGE:VOID:GPA=', ALWAYS, None),     # a firmware image that something else wrote to
     ('HV:LIMIT:EX=', ALWAYS, None),
     ('HV:IOFAIL=', ALWAYS, None),
     ('HV:REPEXE:P=', ALWAYS, None),

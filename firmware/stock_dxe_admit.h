@@ -6,8 +6,8 @@
  * execute fault rebuilds the block (stock_dxe_write_page). Every other store
  * to a read+execute page makes it writable and leaves it executable
  * (stock_lazy_write_page). No owner here compares content; before the DXE
- * core runs none of them is asked for a fetch (stock_pei_admit.h). Refusal
- * leaves NPT unchanged.
+ * core runs none of them is asked for a fetch or for a store to an admitted
+ * image (stock_pei_admit.h). Refusal leaves NPT unchanged.
  *
  * Where a function takes `vmcb` and `arena`, the first is the VMCB of the
  * stopped vCPU (exit fields, processor state, flush request) and the second

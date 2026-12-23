@@ -143,7 +143,8 @@ def _loadable(b, key, ui, core):
 
     PEI runs an image without them in place (edk2 556dcfb4 MdeModulePkg/Core/Pei/Image/Image.c, RelocationsStripped).
     What is required here is what firmware/stock_image_pin.h needs to undo a load: sections that lie in the file as in
-    memory, a relocation table behind everything it changes, and only ascending 64-bit fixups.
+    memory, at most one writable section and no code in it, a relocation table behind everything it changes, and only
+    ascending 64-bit fixups.
     """
     h = le(b, 60, 4)
     opt = h + 24
@@ -151,9 +152,13 @@ def _loadable(b, key, ui, core):
             and le(b, opt + 108, 4) >= 6, 'unsupported loadable image')
     headers, size = le(b, opt + 60, 4), le(b, opt + 56, 4)
     require(size == len(b) and size % 64 == 0 and headers <= 4096, 'loadable image is not laid out as in memory')
+    writable = 0
     for i in range(le(b, h + 6, 2)):
         s = span(b, opt + 240 + 40*i, 40)
         require(le(s, 8, 4) == le(s, 16, 4) and le(s, 12, 4) == le(s, 20, 4), 'section moves when loaded')
+        flags = le(s, 36, 4)
+        writable += flags >> 31
+        require(writable <= 1 and flags & 0xa0000000 != 0xa0000000, 'two writable sections, or code in one')
     table, length = le(b, opt + 152, 4), le(b, opt + 156, 4)
     if not length:
         return None

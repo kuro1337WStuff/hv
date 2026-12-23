@@ -22,12 +22,15 @@ static BOOLEAN stock_link_owned(UINT64 entry, UINT64 target)
 
 /** Firmware images admitted by content (stock_pei_admit.h), in the control
  * arena's page StockPeInfo. All zero is the cold value. Guest-physical byte
- * addresses; `exec` to `exec_end` are the pages that hold code. */
+ * addresses; `exec` to `exec_end` are the pages that hold code, `data` to
+ * `data_end` the bytes of the writable section. Both come from the header whose
+ * content was checked. No two images of the record overlap. */
 #define STOCK_PE_IMAGES 16
-typedef struct { UINT64 base, end, exec, exec_end; } StockPeImage;
+typedef struct { UINT64 base, end, exec, exec_end, data, data_end; } StockPeImage;
 typedef struct {
     UINT64 count;
-    UINT64 core; /**< base of the DXE core once it is admitted, else 0 */
+    UINT64 core;  /**< base of the DXE core once it is admitted, else 0 */
+    UINT64 voids; /**< how many images were taken out again (stock_image_void) */
     StockPeImage image[STOCK_PE_IMAGES];
 } StockPeRecord;
 static StockPeRecord *stock_pe_record(StockArena *arena)
@@ -36,15 +39,17 @@ static StockPeRecord *stock_pe_record(StockArena *arena)
 }
 
 /* A leaf of a split block: the page's own frame, and the rights an owner gave
- * it. A code page of an admitted image is read+execute, or what a store made
- * of it: writable and still executable (stock_lazy_write_page), or writable
- * only (stock_dxe_write_page). `exec`: another owner has the page executable. */
+ * it. A code page of an admitted image is read+execute. If it holds a part of
+ * the image's writable section too, it may be writable besides
+ * (stock_firmware_store). That is the state until the DXE core is admitted;
+ * the owners behind it change these pages by other rules, and no decision
+ * depends on this audit then. `exec`: another owner has the page executable. */
 static BOOLEAN stock_leaf_owned(const StockPeRecord *record, UINT64 entry, UINT64 frame, UINT64 gpa, BOOLEAN exec)
 {
     const UINT64 rights=(entry&~0x60ull)^frame;
     for (UINT64 k=0;k<record->count && k<STOCK_PE_IMAGES;++k)
         if (gpa>=record->image[k].exec && gpa<record->image[k].exec_end)
-            return rights==5 || rights==7 || rights==(W01_NX|7);
+            return rights==5 || (rights==7 && gpa+W01Page>record->image[k].data && gpa<record->image[k].data_end);
     return rights==(exec?5ull:(W01_NX|7ull));
 }
 
@@ -97,7 +102,9 @@ static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
         for (unsigned i=0;i<512;++i) {
             UINT64 gpa=(UINT64)(gig*512+i)<<21;
             unsigned n=gig*512+i;
-            BOOLEAN pe_owned=FALSE;
+            /* The table of the first block with an image stays linked when that
+             * image is void. An image's block has to be split. */
+            BOOLEAN pe_owned=!cold && (pd[i]&~0x20ull)==((UINTN)w01_page(arena,StockPePt)|7ull);
             for (UINT64 k=0;k<record->count && k<STOCK_PE_IMAGES;++k)
                 if (n>=record->image[k].base>>21 && n<=(record->image[k].end-1)>>21) pe_owned=TRUE;
             UINT64 dp=0;

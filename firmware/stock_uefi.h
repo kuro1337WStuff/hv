@@ -166,8 +166,14 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (board->smp) { const char *world_stop=stock_board_world_stop(board,v->index); if (world_stop) return world_stop; }
 #endif
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
-    if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
+    if (info==((1ull<<32)|0x3)) {
+        /* Until the DXE core is admitted, stock_dxe_data_copy_write() is not
+         * asked: it enters an image it finds in memory in the registry, and
+         * nobody has compared that one. */
+        if (stock_firmware_phase(arena) ? stock_lazy_long_profile(vmcb) && stock_firmware_store(vmcb,arena,&v->lazy)
+                                        : stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
+        if (stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
+    }
     if (info==((1ull<<32)|0x3) && stock_flash_noop_write(vmcb,arena,frame,board->features,&v->events)) return NULL;
     if (fault>=Q35_PC_HOLE_START && fault<Q35_PC_HOLE_END) {
         /* Late OS runtime may probe the legacy VGA/ROM hole. Back the page
