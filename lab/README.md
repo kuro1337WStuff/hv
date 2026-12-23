@@ -646,7 +646,7 @@ The last part, `APSTART` (part 12), starts vCPU 1 twice more on pages nobody has
 |---|---|---|
 | `apstart-high` | jumps in protected mode to `900100h`, ordinary DRAM behind the PEI volume, in the 2 MiB block a started processor gets no page of | `HV:NPF:GPA=` in page `900000h` with `:RIP=0000000000900100`, `NESTED PAGE FAULT` |
 | `apstart-real` | jumps in real mode to `FFFF:0010h`, which is `100000h`; a page from 1 MiB up is served in protected mode only | `HV:NPF:GPA=` in page `100000h` with `:RIP=0000000000000010`, `NESTED PAGE FAULT` |
-| `apstart-pages` | runs through 16 pages with one far jump each, as many as one vCPU may be granted; its start page would be the 17th | `HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000030000:PAGES=0000000000000010`, `AP START PAGE LIMIT` |
+| `apstart-pages` | runs through 8 pages with one far jump each, as many as one vCPU may be granted; its start page would be the 9th | `HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000028000:PAGES=0000000000000008`, `AP START PAGE LIMIT` |
 | `apstart-io` | writes a byte to COM1 in real mode, a port the board serves in 64-bit mode | `HV:IOFAIL=` with `:WHY=IOIO PRECONDITION`, `IOIO REFUSED` |
 
 Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_fixture_replay.py` runs the assembled guest under Unicorn 2.1.4 as two processors over one memory against a model of the board, on several fixed schedules, and checks that a defect of the model ends in the guest line that names it. It also checks that the four negative `apstart-` images stop in the model, and that each prints `PASS` when the model lacks the rule it tests. It runs no hypervisor code and no SVM; its file comment lists what it cannot show.

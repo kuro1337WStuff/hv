@@ -1316,9 +1316,9 @@ static int stops_of_the_negative_guests(void)
     CHECK(stock_apstart_grant_count==STOCK_APSTART_PAGES+1);
 #else
     CHECK(harness_entries==STOCK_APSTART_PAGES+1 && board.stop.reason && !strcmp(board.stop.reason,"AP START PAGE LIMIT"));
-    CHECK(stock_apstart_grant_count==STOCK_APSTART_PAGES && low_leaf(0x2f000)==((stock_ram.backing_pa+0x2f000)|5) &&
-          low_leaf(0x30000)==((stock_ram.backing_pa+0x30000)|W01_NX|7));
-    CHECK(strstr(harness_serial,"HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000030000:PAGES=0000000000000010:"
+    CHECK(stock_apstart_grant_count==STOCK_APSTART_PAGES && low_leaf(0x27000)==((stock_ram.backing_pa+0x27000)|5) &&
+          low_leaf(0x28000)==((stock_ram.backing_pa+0x28000)|W01_NX|7));
+    CHECK(strstr(harness_serial,"HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000028000:PAGES=0000000000000008:"
                                 "HIGH=0000000000000000:FLIPS=0000000000000000\r\n") && !count_of("HV:NPF:GPA="));
 #endif
     return 0;

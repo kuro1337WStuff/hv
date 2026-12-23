@@ -50,9 +50,9 @@ BLOCK = 0x1000000
 START_PAGE, LATE_PAGE = 0x9000, 0x8000
 # Part 12 (smp_fixture.h): its start page, the page above 1 MiB with its word SF_HIGH_SAID, the 2 MiB block of the PEI
 # volume, no page of which a started vCPU gets.
-FRESH_PAGE, FRESH_PAGES, HIGH_PAGE, HIGH_SAID, PEI_BLOCK = 0x20000, 17, 0x1233000, 0x1233200, 0x800000
+FRESH_PAGE, FRESH_PAGES, HIGH_PAGE, HIGH_SAID, PEI_BLOCK = 0x20000, 9, 0x1233000, 0x1233200, 0x800000
 FRESH_SAID = 0x20208            # SF_FRESH_SAID in the start page
-APSTART_PAGES, APSTART_HIGH = 16, 4     # stock_apstart.h: the limits of one vCPU
+APSTART_PAGES, APSTART_HIGH = 8, 4      # stock_apstart.h: the limits of one vCPU
 MODES = {'': 1, 'absent': 2, 'high': 3, 'pages': 4, 'io': 5, 'real': 6}     # smp_fixture.h SF_MODE_
 TICKS = 2500                    # guest TSC ticks per emulated instruction
 CLOCK0 = 10 ** 13               # the TSC at the start of a run
@@ -962,7 +962,7 @@ class Replay(unittest.TestCase):
         for variant, stop, granted in (
                 ('high', 'NESTED PAGE FAULT fetch 900000', [FRESH_PAGE]),
                 ('real', 'NESTED PAGE FAULT fetch 100000', [FRESH_PAGE]),
-                ('pages', 'AP START PAGE LIMIT 30000', [FRESH_PAGE + n * PAGE for n in range(APSTART_PAGES)]),
+                ('pages', 'AP START PAGE LIMIT 28000', [FRESH_PAGE + n * PAGE for n in range(APSTART_PAGES)]),
                 ('io', 'IOIO REFUSED before long mode', [FRESH_PAGE])):
             for schedule in SCHEDULES:
                 with self.subTest(variant=variant, schedule=schedule):

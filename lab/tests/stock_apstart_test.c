@@ -355,7 +355,7 @@ static int limits(void)
 {
     CHECK(!cold()); startup(1,1);
     for (unsigned n=1;n<=STOCK_APSTART_PAGES;++n) {
-        if (n==8) { init(1); startup(1,n); } /* a new start does not reset the pages */
+        if (n==5) { init(1); startup(1,n); } /* a new start does not reset the pages */
         real_at(1,(UINT64)n<<12);
         CHECK(fetch(1,(UINT64)n<<12) && rights((UINT64)n<<12)==5 && stock_apstart_grant_count==n);
     }
@@ -370,7 +370,7 @@ static int limits(void)
 #else
     CHECK(asked(1) && stop && !strcmp(stop,"AP START PAGE LIMIT") && rights(0x20000)==COLD);
     CHECK(stock_apstart_grant_count==STOCK_APSTART_PAGES && !flush(1));
-    CHECK(!strcmp(serial,"HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000020000:PAGES=0000000000000010:"
+    CHECK(!strcmp(serial,"HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000020000:PAGES=0000000000000008:"
                          "HIGH=0000000000000000:FLIPS=0000000000000000\r\n"));
 #endif
     /* At the limit an address that is no DRAM keeps today's stop: it is not a
@@ -388,11 +388,12 @@ static int limits(void)
     /* From 1 MiB up fewer: the fifth is refused while low ones still go. */
     CHECK(!cold()); startup(1,1);
     for (unsigned n=0;n<STOCK_APSTART_HIGH_PAGES;++n) { flat_at(1,High+n*0x1000ull); CHECK(fetch(1,High+n*0x1000ull)); }
-    flat_at(1,High+0x10000); exits(1,FETCH,High+0x10000);
+    flat_at(1,High+0x10000); exits(1,FETCH,High+0x10000); serial[0]=0;
 #if HV_APSTART_OBSERVE
     CHECK(asked(1) && !stop && rights(High+0x10000)==5);
 #else
     CHECK(asked(1) && stop && !strcmp(stop,"AP START PAGE LIMIT") && rights(High+0x10000)==COLD);
+    CHECK(strstr(serial,":PAGES=0000000000000004:HIGH=0000000000000004:FLIPS=0000000000000000\r\n"));
 #endif
     real_at(1,0x1000); CHECK(fetch(1,0x1000));
 
@@ -406,7 +407,7 @@ static int limits(void)
 #else
     CHECK(asked(1) && stop && !strcmp(stop,"AP START FLIP LIMIT") && rights(First)==5 && !flush(1));
     CHECK(!strcmp(serial,"HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=000000000009F000:PAGES=0000000000000001:"
-                         "HIGH=0000000000000000:FLIPS=0000000000000040\r\n"));
+                         "HIGH=0000000000000000:FLIPS=0000000000000008\r\n"));
 #endif
     init(1); startup(1,0x9f);
     CHECK(!vcpu[1].start_flips && writes(1,First) && vcpu[1].start_flips==1);

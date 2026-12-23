@@ -67,13 +67,15 @@
 #include "stock_vcpu.h"
 
 /** Different pages one vCPU may be granted in the whole boot, how many of them
- * from 1 MiB up, and the writes admitted for one start. The pinned firmware
- * used two low and two high pages and no write in its eight starts of vCPU 1,
- * up to its boot manager (trial 293, two vCPUs, observed on VMware nested SVM).
- * What an operating system needs is not known, so the values are assumed. */
-#define STOCK_APSTART_PAGES 16u
+ * from 1 MiB up, and the writes admitted for one start. No manual bounds them:
+ * they are policy, set above what was observed on VMware nested SVM. In trials
+ * 293 and 300 (two vCPUs) and 302 (four) the pinned firmware ran its starts of
+ * one vCPU on two low and two high pages, Windows its one start on a further
+ * low page: five pages in a boot, two of them high, and no write by a vCPU
+ * before its 64-bit code. Another system that needs more stops by name. */
+#define STOCK_APSTART_PAGES 8u
 #define STOCK_APSTART_HIGH_PAGES 4u
-#define STOCK_APSTART_FLIPS 64u
+#define STOCK_APSTART_FLIPS 8u
 _Static_assert(STOCK_APSTART_PAGES*STOCK_ACPI_VCPU_MAX<=STOCK_APSTART_GRANTS,"a record for every vCPU's pages");
 
 /** Pages granted to one vCPU so far. */

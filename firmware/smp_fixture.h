@@ -150,7 +150,7 @@ enum {
     SF_START_PAGE=0x9000,  /**< vCPU 1 starts here: STARTUP vector 09h */
     SF_LATE_PAGE=0x8000,   /**< only an ignored second STARTUP names it: vector 08h */
     SF_FRESH_PAGE=0x20000, /**< part 12 starts vCPU 1 here: vector 20h */
-    SF_LEAD_PAGES=16,      /**< pages before the start page in SF_MODE_PAGES: STOCK_APSTART_PAGES */
+    SF_LEAD_PAGES=8,       /**< pages before the start page in SF_MODE_PAGES: STOCK_APSTART_PAGES */
     SF_FRESH_PAGES=SF_LEAD_PAGES+1, /**< pages reserved from SF_FRESH_PAGE */
     SF_HIGH_PAGE=0x1233000, /**< the 32-bit and 64-bit code of part 12 */
     SF_AFTER_PEI=0x900000,  /**< SF_MODE_HIGH: the first page after the PEI volume */
