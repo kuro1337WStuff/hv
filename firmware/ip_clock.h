@@ -32,6 +32,14 @@
  * so the deviation of its crystal comes on top and is not known here.
  *
  * What the bound rests on:
+ *  - one rate during the whole measurement. A rate that changes in it can be
+ *    accepted, with the later rate far outside error_ppb: by tens of ppm with
+ *    readings of 1 us, by hundreds with readings of 12 us. That is harmless for
+ *    bounds of waits, and ip_msr.h names a guest's write of the P0 definition
+ *    afterwards;
+ *  - firmware does not take the time of an SMI out of the TSC. Where it does, so
+ *    little as 1 us can be accepted with the rate some ppm outside error_ppb;
+ *    with longer ones the clock is refused;
  *  - the readings of a sample are taken in program order. RDTSC is not
  *    serializing (vol. 2 p. 887); LFENCE before and after it orders it where
  *    LFENCE is dispatch serializing, which it is for certain where CPUID
@@ -49,7 +57,7 @@
  * The owner has to keep the guest from writing the TSC (MSR 10h, and the
  * adjustment MSR 3Bh where the processor has it, as Family 1Ah Model 44h does: PPR
  * 57896 Rev. 3.00, p. 121), for the write would move this clock. What the guest
- * writes to MSR 10h goes into its offset instead: ip_tsc_offset_for(). The TSC ratio
+ * writes to MSR 10h goes into its offset instead (ip_msr.h). The TSC ratio
  * does not touch readings of the host (vol. 2 p. 1072), and #VMEXIT clears the
  * offset (p. 991).
  *
@@ -355,13 +363,6 @@ static inline uint64_t ip_clock_deadline(const IpClock *clock, uint64_t units)
  * after the deadline. */
 static inline int ip_clock_due(uint64_t deadline) { return (int64_t)(IP_CLOCK_TSC() - deadline) >= 0; }
 
-/** The VMCB TSC_OFFSET (050h) with which a guest on the calling processor reads
- * `value` now and counts on from there: for a guest's write of MSR 10h, which "can
- * be emulated by changing the TSC_OFFSET" (vol. 2 p. 987). Modulo 2^64, for a TSC
- * ratio of 1.0, its reset value (p. 1072). The processor's own TSC, and with it
- * this clock, stays as it is. */
-static inline uint64_t ip_tsc_offset_for(uint64_t value) { return value - IP_CLOCK_TSC(); }
-
 /* ---- another processor joins ---- */
 /** Shared by the first processor and one that joins; zero before both begin.
  * `turn` is 2i + 1 while the first waits for the answer of round i, and 2i + 2
@@ -383,8 +384,10 @@ enum {
 };
 
 /** The joining processor's side of ip_skew_check(). Returns when all rounds are
- * answered or its time is over; the verdict is the first processor's. Both have to
- * begin within IP_SKEW_WAIT_UNITS of each other. */
+ * answered or its time is over. It gets no verdict: the first processor has it,
+ * and the caller passes it on by a word of its own. Both have to begin within
+ * IP_SKEW_WAIT_UNITS of each other, and both with GIF = 1: they can spin for that
+ * long, and with GIF = 0 an external SMI is held all the time (vol. 2 p. 1015). */
 static inline void ip_skew_answer(const IpClock *clock, IpSkewBox *box)
 {
     const uint64_t end = ip_clock_deadline(clock, IP_SKEW_WAIT_UNITS);
@@ -413,6 +416,7 @@ static inline void ip_skew_answer(const IpClock *clock, IpSkewBox *box)
  * manual promises nothing about two processors. The one of a model may: that of
  * Family 1Ah Model 44h does (PPR 57896 Rev. 3.00, p. 121: "a common reference for
  * all sockets, cores and threads"), which says nothing about another model.
+ * Call it with GIF = 1, as ip_skew_answer() says; not from an exit before STGI.
  * @param skew written on success and on the two TSC SKEW refusals.
  * @return NULL; "PROCESSOR NO ANSWER"; "TSC NOT INVARIANT" for the one that
  *         joins; "TSC SKEW"; "TSC SKEW OPEN" when the bounds contain 0 but reach

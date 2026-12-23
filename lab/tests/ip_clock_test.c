@@ -12,9 +12,10 @@
  *  - every refusal, each at a machine that differs in one thing;
  *  - ticks and units over the whole range, against 128-bit products;
  *  - deadlines, across a wrap too; the wait loop of stock_smp_wait.h, whose budget
- *    a plain reading would use up early; the offset of a guest that sets its TSC;
- *  - two processors on two fibers: bounds around the true difference, and each
- *    refusal of the join.
+ *    a plain reading would use up early;
+ *  - two processors on two fibers: bounds around the true difference, each
+ *    refusal of the join, and joins in which the processors change places inside
+ *    the readings, so that the order of what one writes and the other reads shows.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_clock_test.c */
 #include <intrin.h>
@@ -63,6 +64,15 @@ static uint64_t counted(uint64_t t, uint64_t rate)
     const uint64_t low = _umul128(t, rate, &high);
     return _udiv128(high, low, SECOND, &rest);
 }
+static void *side[2];           /* the fibers of the two processors; none: one processor alone */
+static int interleave;          /* the processors change places inside a reading */
+/* Now and then, the other processor goes on first. */
+static void overtaken(void)
+{
+    if (!interleave || !side[1] || next_random() % 4) return;
+    m.cpu ^= 1;
+    SwitchToFiber(side[m.cpu]);
+}
 static void advance(uint64_t time)
 {
     m.now += time;
@@ -70,6 +80,7 @@ static void advance(uint64_t time)
 }
 static uint64_t machine_tsc(void)
 {
+    overtaken();
     advance(m.tsc_cost);
     const uint64_t t = m.tsc_stops && m.now > m.tsc_stops ? m.tsc_stops : m.now;
     const uint64_t ticks = counted(t, m.hz);
@@ -88,12 +99,12 @@ static uint32_t machine_pm(void)
 }
 static void machine_cpuid(int r[4], unsigned leaf)
 {
+    overtaken();
     r[0] = r[1] = r[2] = r[3] = -1; /* a bit that is read by mistake is set */
     if (leaf == 0x80000000u) r[0] = m.top;
     else if (leaf == 0x80000007u) r[3] = m.invariant[m.cpu] ? -1 : ~(1 << 8);
     else if (leaf == 0x80000021u) r[0] = m.ordered ? -1 : ~(1 << 2);
 }
-static void *side[2];           /* the fibers of the two processors; none: one processor alone */
 static uint64_t message = 100 * NS;
 /* A processor that waits lets the other one run. */
 static void machine_pause(void)
@@ -337,6 +348,13 @@ static int check_samples(void)
         CHECK(kept.after - kept.before <= counted(one, m.hz));
     }
     /* The count goes on through the wrap of 24 bits, whatever the other 8 say. */
+    /* A sample goes on from the count before it, not from the register alone. */
+    machine(); m.steady = 1;
+    {
+        IpPmReader last = { m.tsc0, UINT64_C(0x5000000) + m.pm0 };
+        IpPmSample kept;
+        CHECK(!ip_pm_sample(&port, &last, 0, &kept) && kept.count >= UINT64_C(0x5000000) + m.pm0);
+    }
     CHECK(ip_pm_extend(0xfffff0, 0x10) == 0x1000010 && ip_pm_extend(0x1000010, 0xab000010u) == 0x1000010 &&
           ip_pm_extend(UINT64_C(0x5000001), 0) == UINT64_C(0x6000000));
     return 0;
@@ -431,23 +449,6 @@ static int check_wait(void)
     return 0;
 }
 
-/* A guest sets its TSC: it reads that value, counts on, and the clock does not move. */
-static int check_offset(void)
-{
-    static const uint64_t value[] = { 0, 5, UINT64_C(1) << 40, UINT64_MAX - 10 };
-    IpClock clock;
-    machine(); CHECK(accepted(&clock));
-    m.tsc_cost = 0;
-    for (unsigned i = 0; i < 4; ++i) {
-        const uint64_t before = ip_clock_now(&clock), offset = ip_tsc_offset_for(value[i]);
-        CHECK(machine_tsc() + offset == value[i] && ip_clock_now(&clock) == before);
-        const uint64_t host = machine_tsc();
-        advance(MS);
-        CHECK(machine_tsc() + offset - value[i] == machine_tsc() - host && machine_tsc() - host >= 3699999);
-    }
-    return 0;
-}
-
 /* ---- two processors ---- */
 static IpClock shared;
 static IpSkewBox box;
@@ -512,6 +513,17 @@ static int check_join(void)
     memset(&box, 0, sizeof box); ip_skew_answer(&shared, &box);
     CHECK(m.now - from >= SECOND - MS && m.now - from <= SECOND + MS && !box.turn);
     message = 100 * NS;
+    /* The processors change places inside their readings: every join still holds
+     * the difference. It stays below the 37 ticks of one reading, so that no
+     * order of two readings shows it. */
+    for (unsigned n = 0; n < 200; ++n) {
+        const int64_t d = (int64_t)(n % 5) * 15 - 30;
+        interleave = 1;
+        const char *stop = join(d, 100 * NS, &skew);
+        interleave = 0;
+        CHECK(!stop && skew.lo <= d && d <= skew.hi);
+        leave();
+    }
     /* The joining side ends by itself after the last round. */
     CHECK(!join(0, 100 * NS, &skew) && box.turn == 2 * IP_SKEW_ROUNDS);
     machine_pause(); CHECK(answered); leave();
@@ -521,9 +533,9 @@ static int check_join(void)
 int main(void)
 {
     if (check_fadt() || check_samples() || check_rates() || check_simple() || check_refusals() ||
-        check_conversions() || check_deadlines() || check_wait() || check_offset() || check_join()) return 1;
+        check_conversions() || check_deadlines() || check_wait() || check_join()) return 1;
     puts("ip clock: PASS (FADT fields; true rate within the claimed error on 420 machines with holds and wraps, where two simpler "
          "measurements fail; each refusal; ticks and units over 64 bits; deadlines across a wrap; a wait whose polls cost nearly "
-         "nothing; a guest's TSC offset; the join of a second processor)");
+         "nothing; the join of a second processor, also with the two interleaved inside their readings)");
     return 0;
 }
