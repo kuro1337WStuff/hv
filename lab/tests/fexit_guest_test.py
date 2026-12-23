@@ -50,6 +50,7 @@ IF, TF = 0x200, 0x100
 OUTSIDE, HANDLER = 5000, 500
 BOUND, SPIN = 3000, 40
 DR6_PASS, WAIT, QUIET = range(3)   # kinds of a STEP pass
+INJECTED = (2, 3)                  # kinds of an INJECT pass whose event the board injects: #PF, #UD
 CUT = 'cut'                        # the interrupt ends the delivery of the event itself
 
 
@@ -140,8 +141,9 @@ class Guest:
 
     def shown(self, part):
         """stock_fevt_shown() of fexit_fixture.h: False is a NOTSHOWN."""
-        names = {INJECT: ('AT', 'CUT'), STEP: ('AT', 'CUT', 'TF')}.get(part, ('MET',))
-        return any(self.total(part, name) for name in names)
+        if part == INJECT:
+            return any(self.n[INJECT, kind, name] for kind in INJECTED for name in ('AT', 'CUT'))
+        return any(self.total(part, name) for name in (('AT', 'CUT', 'TF') if part == STEP else ('MET',)))
 
     def force(self, shadowed=False, cut=False):
         """The board's own timer ends the guest. `cut`: during the delivery of an event."""
@@ -451,9 +453,11 @@ NEGATIVE = ('lost tick', 'skipped INT', 'lost step', 'ignored IF', 'ignored shad
 PASSED = {LOOP: (64, 64, 0), INJECT: (128, 128, 128), STEP: (48, 48, 48 * 14), CLI: (32, 32, 0), SHADOW: (64, 64, 0),
           TPR: (32, 32, 0)}
 # (behind, plain) of Guest: is INJECT, is STEP shown? At once; one instruction late; as late as the boots of trial 291
-# allow, whether every entry is late or only one with an event; and an interrupt that ends the delivery.
+# allow, whether every entry is late or only one with an event; the same with every other entry one instruction late: a
+# hit behind each repeated INT 41h and INT3, which is none of an injected event, and in STEP the guest's own tick is
+# taken first, so that the forced exit falls into its handler; and an interrupt that ends the delivery.
 LATE = {(0, 0): (True, True), (1, 0): (False, False), (24, 24): (False, False), (5000, 0): (False, True),
-        (CUT, 0): (True, True)}
+        (5000, 1): (False, False), (CUT, 0): (True, True)}
 
 
 def honest_run(text, names, behind=0, plain=0):
@@ -484,7 +488,7 @@ def check_late(text, names):
         guest, step = runs[late] = honest_run(text, names, *late)
         assert (guest.shown(INJECT), guest.shown(STEP)) == shown, late
         at = (guest.total(INJECT, 'AT'), guest.total(STEP, 'AT'))
-        assert at == ((32, 48) if late == (0, 0) else (0, 0)), (late, at, 'AT: the first instruction only')
+        assert at == {(0, 0): (32, 48), (5000, 1): (32, 0)}.get(late, (0, 0)), (late, at, 'AT: the first instruction only')
         assert step[DR6_PASS] == ({'other': 16} if late[0] in (24, 5000) else {'60h': 16}), (late, step)
     assert all(runs[late][0].stale[STEP] >= 16 for late in ((24, 24), (5000, 0))), 'as in trial 291'
     late = runs[5000, 0][0]

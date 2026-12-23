@@ -54,7 +54,8 @@
  *     :TF=     exits 60h that found RFLAGS.TF set
  *   NOTSHOWN: the guest found nothing wrong, but no forced exit fell on what
  *   the part is about, so it shows nothing about forced exits: INJECT with
- *   AT and CUT 0, STEP with AT, CUT and TF 0, the others with MET 0. MET is not
+ *   AT and CUT 0 in the kinds PF and UD, the only ones that inject an event,
+ *   STEP with AT, CUT and TF 0, the others with MET 0. MET is not
  *   enough for INJECT and STEP. A held entry only says that the interrupt was
  *   requested when the event was delivered; the guest may have run on for long.
  *   HV:FEVT:KIND:<name><counts>, behind the line of INJECT, STEP and SHADOW, one
@@ -120,9 +121,11 @@ enum { StockFevtKinds = 4, StockFevtAll = StockFevtKinds };
 enum { StockFevtCntForced, StockFevtCntMet, StockFevtCntHeld, StockFevtCntCut, StockFevtCntSh, StockFevtCntAt,
        StockFevtCntTf, StockFevtCounts };
 static const char *const stock_fevt_keys[StockFevtCounts] = { ":FORCED=", ":MET=", ":HELD=", ":CUT=", ":SH=", ":AT=", ":TF=" };
+/** The kinds of INJECT whose event the board injects. */
+enum { StockFevtKindPf = 2, StockFevtKindUd = 3 };
 /** Kinds of the passes of a part; none for a part whose passes are alike. */
 static const char *const stock_fevt_kinds[StockFevtParts + 1][StockFevtKinds] = {
-    [StockFevtInject] = { "INT:REPEATED", "BP:REPEATED", "PF:INJECTED", "UD:INJECTED" },
+    [StockFevtInject] = { "INT:REPEATED", "BP:REPEATED", [StockFevtKindPf] = "PF:INJECTED", [StockFevtKindUd] = "UD:INJECTED" },
     [StockFevtStep] = { "DR6", "WAIT", "QUIET" },
     [StockFevtShadow] = { "STI", "SS" } };
 
@@ -259,9 +262,10 @@ static inline void stock_fevt_exit(StockFevt *p, UINT8 *vmcb)
 /** Whether a forced exit fell on what the part is about (NOTSHOWN above). */
 static inline int stock_fevt_shown(const StockFevt *p)
 {
-    const UINT64 *n = p->n[StockFevtAll];
-    if (p->part == StockFevtInject || p->part == StockFevtStep)
-        return n[StockFevtCntAt] || n[StockFevtCntCut] || (p->part == StockFevtStep && n[StockFevtCntTf]);
+    const UINT64 *n = p->n[StockFevtAll], *pf = p->n[StockFevtKindPf], *ud = p->n[StockFevtKindUd];
+    if (p->part == StockFevtInject)
+        return pf[StockFevtCntAt] || pf[StockFevtCntCut] || ud[StockFevtCntAt] || ud[StockFevtCntCut];
+    if (p->part == StockFevtStep) return n[StockFevtCntAt] || n[StockFevtCntCut] || n[StockFevtCntTf];
     return n[StockFevtCntMet] != 0;
 }
 

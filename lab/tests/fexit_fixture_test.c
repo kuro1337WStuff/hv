@@ -289,7 +289,8 @@ static int check_shown(void)
     for (UINT32 part=1;part<=StockFevtParts;++part) for (unsigned i=0;i<Cases;++i) {
         reset();
         CHECK(advanced(call(StockFevtCallBegin,part,0)));
-        held(0,SoftInt,0x5000,0x60,i==InDelivery ? SoftInt : 0,i==AtHandler ? Handler : Handler+1,i==WithTf ? 0x302 : 2);
+        held(part==StockFevtInject ? StockFevtKindPf : 0,SoftInt,0x5000,0x60,i==InDelivery ? SoftInt : 0,
+            i==AtHandler ? Handler : Handler+1,i==WithTf ? 0x302 : 2);
         if (i==InShadow) {
             reset();
             CHECK(advanced(call(StockFevtCallBegin,part,0)));
@@ -300,6 +301,15 @@ static int check_shown(void)
             fprintf(stderr,"part %u case %u\n",part,i);
             CHECK(!"shown");
         }
+    }
+    /* INJECT: a hit in a kind that repeats its instruction (INT, BP) says nothing about an injected event */
+    for (UINT32 kind=0;kind<StockFevtKinds;++kind) for (unsigned cut=0;cut<2;++cut) {
+        reset();
+        CHECK(advanced(call(StockFevtCallBegin,StockFevtInject,0)));
+        held(kind,SoftInt,0x5000,0x60,cut ? SoftInt : 0,Handler,2);
+        CHECK(ALL(At)==(cut ? 0u : 1u) && ALL(Cut)==cut);
+        CHECK(advanced(call(StockFevtCallEnd,StockFevtInject,0)));
+        CHECK(strstr(serial,kind>=2 ? "HV:FEVT:INJECT:PASS:" : "HV:FEVT:INJECT:NOTSHOWN:"));
     }
     return 0;
 }

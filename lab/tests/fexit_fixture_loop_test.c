@@ -95,9 +95,9 @@ static int check_hold(void)
     const char *stop=run(script,5);
     CHECK(stop && !strcmp(stop,"FEXIT EVENTS COMPLETE") && harness_entries==5);
     CHECK(!entry[2].held && entry[3].held==1 && entry[4].held==1);
-    CHECK(strstr(harness_serial,"HV:FEVT:INJECT:PASS:"));
+    CHECK(strstr(harness_serial,"HV:FEVT:INJECT:NOTSHOWN:")); /* an INT is repeated, not injected */
     CHECK(strstr(harness_serial,":FORCED=0000000000000001:MET=0000000000000001:HELD=0000000000000001:CUT=0000000000000001:"));
-    CHECK(strstr(harness_serial,"HV:FEVT:DONE:FAIL=0000000000000000:NOTSHOWN=0000000000000000\r\n"));
+    CHECK(strstr(harness_serial,"HV:FEVT:DONE:FAIL=0000000000000000:NOTSHOWN=0000000000000001\r\n"));
 
     /* never requested: the wait ends behind the armed deadline and is not counted */
     CHECK(!cold());
