@@ -729,6 +729,12 @@ static int outside_phase(void)
     name="store into the core"; CHECK(!phase()); place_core(base); CHECK(!fetch(entry));
     CHECK(!store(entry&~0xfffull,entry+0x10) && rights(entry)==7);
     CHECK(stock_pe_record(arena)->core==base && stock_pe_record(arena)->count==1 && !strstr(serial,"HV:FWIMAGE"));
+    /* From then on the owner of later images is asked again: a store from
+     * another page takes the right to execute, in a block with a table of the
+     * pool. */
+    name="store into the core from another page"; CHECK(!phase()); place(n,MODULE_AT(n)); CHECK(!fetch(entry_of(n,MODULE_AT(n))));
+    place_core(base); CHECK(!fetch(entry) && stock_dxe_window_find(base&~0x1fffffull) && rights(base+0x1000)==5);
+    CHECK(!store(base+0x1000,0x7fae0010ull) && rights(base+0x1000)==3 && stock_pe_record(arena)->count==2);
     return 0;
 }
 
@@ -862,6 +868,28 @@ static int stores(void)
     }
     name="store by another vCPU"; CHECK(!phase()); place(n,at[0]); CHECK(!fetch(entry_of(n,at[0]))); snapshot();
     CHECK(!exits(&second,FINAL|7,at[0]+code,0x7fae0010ull) && *(UINT8 *)(second_vmcb+0x5c)==3 && rights(at[0])==3 && !stock_pe_record(arena)->count);
+    /* The owner of started vCPUs may ask for a processor that is not in 64-bit
+     * code: such a store is never the image's own. */
+    for (unsigned k=0;k<2;++k) {
+        const UINT64 entry=entry_of(n,at[0]);
+        name=k?"own data from compatibility mode":"own data before long mode"; CHECK(!phase()); place(n,at[0]); CHECK(!fetch(entry)); snapshot();
+        FIELD(UINT16,Cs+2)=0x49b;
+        if (!k) { FIELD(UINT64,GuestEfer)=SVME; FIELD(UINT64,Cr0)=0x11; }
+        FIELD(UINT64,Info1)=FINAL|7; FIELD(UINT64,Info2)=at[0]+data; FIELD(UINT64,Rip)=entry; FIELD(UINT8,TlbControl)=0; serial[0]=0;
+        CHECK(stock_firmware_store(vmcb,arena,&vcpu.lazy) && is_void(n,at[0],at[0]+data,entry,0));
+        FIELD(UINT8,TlbControl)=0;
+        CHECK(!stock_firmware_store(vmcb,arena,&vcpu.lazy) && !FIELD(UINT8,TlbControl)); /* no image there any more */
+    }
+    /* Images side by side, admitted in either order: neither voids the other,
+     * and a store to the first byte of the second is no store into the first. */
+    for (unsigned k=0;k<3;++k) for (unsigned order=0;order<2;++order) {
+        const UINT64 low=at[k], high=low+pages(n), early=order?high:low, late=order?low:high;
+        name="images side by side"; CHECK(!phase());
+        place(n,early); CHECK(!fetch(entry_of(n,early)));
+        place(n,late); snapshot(); CHECK(!fetch(entry_of(n,late)) && admitted(n,late)); snapshot();
+        CHECK(stock_pe_record(arena)->count==2 && stock_dxe_registry_count==2);
+        CHECK(!store(high,0x7fae0010ull) && is_void(n,high,high,0x7fae0010ull,1));
+    }
     name="lines of a boot"; CHECK(!phase()); place(n,at[0]);
     for (unsigned i=0;i<10;++i) {
         CHECK(!fetch(entry_of(n,at[0])) && !store(at[0]+code,0x7fae0010ull) && rights(at[0])==3);
@@ -978,6 +1006,9 @@ static int image_pages(void)
     name="image pages, admitted module"; CHECK(!phase()); place(n,module_at);
     CHECK(!fetch(entry_of(n,module_at))); put64(dram+DATA+0x2000+48,0);
     CHECK(OF_IMAGE(module_at) && OF_IMAGE(last));
+    name="image pages, admitted module without a code record"; CHECK(!phase()); place(n,module_at);
+    CHECK(!fetch(entry_of(n,module_at))); put32(dram+DATA+0x2000+56+40,4); /* its record names data now */
+    CHECK(OF_IMAGE(module_at) && OF_IMAGE(last) && !OF_IMAGE(module_at-0x1000) && !OF_IMAGE(last+0x1000));
     /* A record without room for a file name; the next one begins with the
      * bytes the name has. */
     name="image pages, record too short for a file name"; CHECK(!phase());
@@ -1062,13 +1093,24 @@ static int audited(void)
         UINT64 *const link=&w01_table(arena,W01PdRam+1)[(window>>21)&511];
         name="link with another memory type"; *link^=8; CHECK(!stock_npt_owned(vmcb,arena,FALSE));
         *link^=8; CHECK(stock_npt_owned(vmcb,arena,FALSE));
+        const UINT64 split=*link;
+        name="block of an image as one large page"; *link=(stock_ram.backing_pa+window)|nx|0x87; CHECK(!stock_npt_owned(vmcb,arena,FALSE));
+        *link=split; CHECK(stock_npt_owned(vmcb,arena,FALSE));
     }
+    name="written code of an image without data";
+    { StockPeImage *const image=&stock_pe_record(arena)->image[0];
+      UINT64 *const page=leaf_of(shared_page(n,MODULE_AT(n)));
+      CHECK(image->base==MODULE_AT(n)); *page|=2; CHECK(stock_npt_owned(vmcb,arena,FALSE));
+      image->data=image->data_end=image->base; CHECK(!stock_npt_owned(vmcb,arena,FALSE)); }
     /* The first block of the core has a table of the pool, so its second block
      * gets the first table and no image begins there. */
     name="block in which an image only ends"; CHECK(!phase());
     CHECK(stock_dxe_rebuild_window(vmcb,arena,base&~0x1fffffull,0));
     place_core(base); CHECK(!fetch(entry_of(core,base)));
     CHECK(!stock_dxe_window_find(next) && stock_npt_owned(vmcb,arena,FALSE));
+    { UINT64 *const link=&w01_table(arena,W01PdRam+1)[(next>>21)&511], split=*link;
+      *link=(stock_ram.backing_pa+next)|nx|0x87; CHECK(!stock_npt_owned(vmcb,arena,FALSE)); /* it has to be split */
+      *link=split; CHECK(stock_npt_owned(vmcb,arena,FALSE)); }
     name="image that ends where a block ends"; CHECK(!phase()); /* the next block stays one large page */
     place_core(next-pages(core)); CHECK(!fetch(entry_of(core,next-pages(core))) && admitted(core,next-pages(core)));
 
@@ -1095,6 +1137,11 @@ static int audited(void)
         w01_link(arena,W01PdRam,(UINTN)(at>>21),StockShadowPt); w01_table(arena,StockShadowInfo)[0]=at;
         CHECK(!stock_npt_owned(vmcb,arena,FALSE)==!valid);
     }
+    name="cold tables with a split block";
+    { const UINT64 window=base&~0x1fffffull;
+      memset(arena_bytes,0,sizeof arena_bytes); w01_memory(arena); CHECK(stock_npt_owned(vmcb,arena,TRUE));
+      for (unsigned i=0;i<512;++i) w01_table(arena,StockPePt)[i]=(stock_ram.backing_pa+window+i*4096ull)|nx|7;
+      w01_link(arena,W01PdRam+1,(UINTN)((window>>21)&511),StockPePt); CHECK(!stock_npt_owned(vmcb,arena,TRUE)); }
     return 0;
 }
 
@@ -1324,7 +1371,7 @@ static int shapes(void)
         {"section table outside the headers",opt+60,sec},{"length that cuts the last section",opt+56,bytes-64},{"length beyond the record",opt+56,bytes+64},
         {"table before the headers",opt+152,0x40},{"table outside the image",opt+156,bytes},{"table longer than the image",opt+156,bytes+64},
         {"section in the headers",sec+12,0x40},{"section outside the image",sec+8,bytes},{"section longer than the image",sec+8,bytes+64},
-        {"code that is not executable",sec+36,0x40000040},{"code that is writable",sec+36,0xe0000020},
+        {"code that is not executable",sec+36,0x40000040},{"code that is writable",sec+36,0xe0000020},{"the one writable section holds code",sec+40+36,0xe0000040},
         {"second writable section",sec+80+36,0xc0000040},
         {"second code section apart",sec+80+36,0x60000020},{"entry outside the code",opt+16,table}};
     memcpy(m,files[core],bytes); memset(m+bytes,0xff,64); name="shape of the file"; CHECK(stock_image_shape(m,bytes,&s));
