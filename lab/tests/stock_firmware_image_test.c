@@ -773,8 +773,8 @@ static int regranted(void)
     return 0;
 }
 
-/* What an owner of start pages is told: the pages of images, loaded or
- * admitted, and no other page. */
+/* What an owner of start pages is told while the phase lasts: the pages of
+ * images, loaded or admitted, and no other page. After it, nothing. */
 static int image_pages(void)
 {
 #define OF_IMAGE(gpa) stock_firmware_image_page(arena,stock_image_pins,Pins,gpa)
@@ -805,7 +805,17 @@ static int image_pages(void)
       }
       w01_table(arena,StockShadowInfo)[1]=list; CHECK(!OF_IMAGE(start)); }
     name="image pages after the phase"; CHECK(!fetch(entry_of(core,base)) && !stock_firmware_phase(arena));
-    CHECK(OF_IMAGE(base) && OF_IMAGE(end) && !OF_IMAGE(end+0x1000) && OF_IMAGE(SHADOW) && !OF_IMAGE(module_at));
+    CHECK(!OF_IMAGE(base) && !OF_IMAGE(entry_of(core,base)&~0xfffull) && !OF_IMAGE(end) && !OF_IMAGE(SHADOW) && !OF_IMAGE(module_at));
+    put64(dram+DATA+0x2000+48,0); CHECK(!OF_IMAGE(base) && !OF_IMAGE(start)); /* nor when the records are gone */
+    /* A larger code record around an image, in front of its own and behind it. */
+    for (unsigned after=0;after<2;++after) for (unsigned which=0;which<2;++which) {
+        const UINT64 at=which?base:module_at, tail=which?end:last;
+        name="image pages inside another record"; CHECK(!phase());
+        if (!after) record(at-0x10000,0x40000,3);
+        if (which) { place_core(base); dram[base]=0; } else place(n,module_at);
+        if (after) record(at-0x10000,0x40000,3);
+        CHECK(OF_IMAGE(at) && OF_IMAGE(tail) && !OF_IMAGE(at-0x1000) && !OF_IMAGE(tail+0x1000));
+    }
     name="image pages, admitted module"; CHECK(!phase()); place(n,module_at);
     CHECK(!fetch(entry_of(n,module_at))); put64(dram+DATA+0x2000+48,0);
     CHECK(OF_IMAGE(module_at) && OF_IMAGE(last));

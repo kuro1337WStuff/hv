@@ -53,6 +53,7 @@ typedef struct {
     UINT64 core, core_bytes, core_entry; /* the module record that names the DXE core */
     UINT32 cores;                        /* how many such records there are */
     BOOLEAN is_core;                     /* the image at `base` has the content of the core */
+    BOOLEAN loaded;                      /* a record that holds the fault names the core or begins with "MZ" */
 } StockFirmwareRecords;
 
 static const StockImagePin *stock_image_core(const StockImagePin *pins, UINTN count)
@@ -73,9 +74,19 @@ static const UINT8 *stock_firmware_list(UINT64 hob, UINT64 *bytes)
     return (const UINT8 *)(UINTN)pa;
 }
 
-/* What the list says of guest-physical `fault`. The last record wins: the core
- * has two, its pages and then its module record. Type 3 is boot services code
- * (UEFI 2.11 §7.2.1, EFI_MEMORY_TYPE, physical p. 239).
+/* Whether an image file lies at guest-physical `base`, by its first two bytes. */
+static BOOLEAN stock_firmware_mz(UINT64 base)
+{
+    UINT64 pa;
+    if (!q35_low_ram_span(&stock_ram,base,2,&pa)) return FALSE;
+    const UINT8 *m=(const UINT8 *)(UINTN)pa;
+    return m[0]=='M' && m[1]=='Z';
+}
+
+/* What the list says of guest-physical `fault`. For `base` the last record
+ * wins: the core has two, its pages and then its module record. `loaded` asks
+ * every record that holds the fault, so none can hide another. Type 3 is boot
+ * services code (UEFI 2.11 §7.2.1, EFI_MEMORY_TYPE, physical p. 239).
  * FALSE: the list is not well-formed. */
 static BOOLEAN stock_firmware_collect(const UINT8 *list, UINT64 bytes, UINT64 fault, const StockImagePin *core, StockFirmwareRecords *r)
 {
@@ -86,11 +97,13 @@ static BOOLEAN stock_firmware_collect(const UINT8 *list, UINT64 bytes, UINT64 fa
         if (kind==0xffff) return TRUE;
         if (size<8 || (size&7) || size>bytes-pos) return FALSE;
         if (kind!=2 || size<48 || (UINT32)q[5]!=3) continue; /* memory allocation, EfiBootServicesCode */
-        if (fault>=q[3] && fault-q[3]<q[4]) { r->base=q[3]; r->bytes=q[4]; }
+        const BOOLEAN holds=fault>=q[3] && fault-q[3]<q[4];
+        if (holds) { r->base=q[3]; r->bytes=q[4]; if (stock_firmware_mz(q[3])) r->loaded=TRUE; }
         /* gEfiHobMemoryAllocModuleGuid F8E21975-0899-4F58-A4BE-5525A9C6D77A, then the file name */
         if (size>=72 && q[1]==0x4f580899f8e21975ull && q[2]==0x7ad7c6a92555bea4ull && core &&
             q[6]==*(const UINT64 *)core->name && q[7]==*(const UINT64 *)(core->name+8)) {
             r->core=q[3]; r->core_bytes=q[4]; r->core_entry=q[8]; ++r->cores;
+            if (holds) r->loaded=TRUE;
         }
     }
     return FALSE;
@@ -114,11 +127,12 @@ static BOOLEAN stock_firmware_records(UINT8 *vmcb, StockArena *arena, UINT64 fau
  * another reason, as the start page of a vCPU, must not be one of these: the
  * image would be entered without a fault and nobody would compare it.
  *
- * Loaded is what the firmware's records say while the phase lasts: the module
- * record that names the DXE core, or a boot services code allocation that
- * begins with "MZ". A start page is such an allocation as well, without an
- * image in it (edk2 556dcfb4, UefiCpuPkg/Library/MpInitLib/PeiMpLib.c,
- * AllocateCodePage). The list is the one the PEI core had when it was sealed.
+ * Loaded is what the firmware's records say: a module record that names the
+ * DXE core, or a boot services code allocation that begins with "MZ". Every
+ * record that holds the page is asked. A start page is such an allocation as
+ * well, without an image in it (edk2 556dcfb4,
+ * UefiCpuPkg/Library/MpInitLib/PeiMpLib.c, AllocateCodePage). The list is the
+ * one the PEI core had when it was sealed.
  * The core restarted in memory keeps its address (MdeModulePkg/Core/Pei,
  * PeiMain/PeiMain.c and Memory/MemoryServices.c). So no vCPU's registers are
  * needed, and a vCPU in real mode can ask.
@@ -126,26 +140,22 @@ static BOOLEAN stock_firmware_records(UINT8 *vmcb, StockArena *arena, UINT64 fau
  * Not covered: memory an image is loaded into later. The rule at
  * stock_firmware_phase() covers it, because loading writes.
  *
- * @return FALSE for every page that is not of an admitted image before the PEI
- *         core is sealed: there is no list to ask yet. TRUE for every page
- *         while the phase lasts and the list cannot be read. After the phase
- *         only admitted images and the PEI core count. */
+ * @return FALSE for every page outside the phase: no image is judged there,
+ *         and the memory of these images may be used for anything. FALSE also
+ *         before the PEI core is sealed: there is no list to ask yet, and no
+ *         image is admitted. TRUE for every page of the phase while the list
+ *         cannot be read. */
 static BOOLEAN stock_firmware_image_page(StockArena *arena, const StockImagePin *pins, UINTN count, UINT64 page)
 {
     const StockPeRecord *record=stock_pe_record(arena);
     const UINT64 *seal=w01_table(arena,StockShadowInfo);
+    if (!seal[0] || !stock_firmware_phase(arena)) return FALSE;
     for (UINT64 k=0;k<record->count;++k) if (page>=record->image[k].base && page<record->image[k].end) return TRUE;
-    if (!seal[0]) return FALSE;
     if (page>=seal[0] && page-seal[0]<0x8000) return TRUE;
-    if (!stock_firmware_phase(arena)) return FALSE;
-    StockFirmwareRecords r={0,0,0,0,0,0,FALSE};
-    UINT64 bytes, pa;
+    StockFirmwareRecords r={0,0,0,0,0,0,FALSE,FALSE};
+    UINT64 bytes;
     const UINT8 *list=stock_firmware_list(seal[1],&bytes);
-    if (!list || !stock_firmware_collect(list,bytes,page,stock_image_core(pins,count),&r)) return TRUE;
-    if (r.cores && page>=r.core && page-r.core<r.core_bytes) return TRUE;
-    if (!r.base || !q35_low_ram_span(&stock_ram,r.base,2,&pa)) return FALSE;
-    const UINT8 *m=(const UINT8 *)(UINTN)pa;
-    return m[0]=='M' && m[1]=='Z';
+    return !list || !stock_firmware_collect(list,bytes,page,stock_image_core(pins,count),&r) || r.loaded;
 }
 
 /* The table with the 4 KiB leaves of the block at `window`, if one of the
@@ -311,7 +321,7 @@ static BOOLEAN stock_firmware_fetch(UINT8 *vmcb, StockArena *arena, const StockI
     *stop=NULL;
     if (FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) ||
         !(FIELD(UINT64,GuestEfer)&(1u<<10)) || !stock_firmware_phase(arena)) return FALSE;
-    StockFirmwareRecords r={0,0,0,0,0,0,FALSE};
+    StockFirmwareRecords r={0,0,0,0,0,0,FALSE,FALSE};
     const char *why=stock_firmware_judge(vmcb,arena,pins,count,&r);
     if (!why) return TRUE;
     stock_uart("HV:FWIMAGE:REFUSED:GPA="); stock_uart_hex(FIELD(UINT64,Info2));
