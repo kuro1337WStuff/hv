@@ -1955,6 +1955,26 @@ static void second_leaves_at_the_line(const char *s)
     if (strstr(s,"NPT EDIT:BY=")) stock_vcpu_set_state(&vcpu[1].words,StockVcpuHost);
 }
 
+/* RDPMC on vCPU 1 reads the counters of vCPU 1. */
+static unsigned counter;
+static void ask_counter(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; frame[1]=counter; }
+static int counters_of_the_second(void)
+{
+    static const HarnessExit rdpmc[1]={{0x6f,0,0,2,ask_counter}};
+    const UINT8 *vmcb=page1;
+    for (counter=0;counter<4;++counter) {
+        CHECK(setup(2));
+        for (unsigned i=0;i<4;++i) {
+            vcpu[0].msr.slot[StockMsrSlotAmd+4+i]=UINT64_C(0xaaaa00000000)+i;
+            vcpu[1].msr.slot[StockMsrSlotAmd+4+i]=UINT64_C(0xbbbb00000010)+i;
+        }
+        const char *stop=run_second(rdpmc,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK(FIELD(UINT64,Rax)==0x10+counter && frame1[2]==0xbbbb);
+    }
+    return 0;
+}
+
 static int fault_image=HV_FAULT_SMP;
 /* Each fault image stops by its own name, with the line that says what
  * happened, and before a table is changed or a guest entered on it. */
@@ -2065,6 +2085,7 @@ int main(void)
     CHECK(!message_dropped());
     CHECK(!message_blocked());
     CHECK(!init_and_startup());
+    CHECK(!counters_of_the_second());
     CHECK(!rtc_from_the_timekeeper());
     CHECK(!device_to_other());
     CHECK(!device_to_self());
