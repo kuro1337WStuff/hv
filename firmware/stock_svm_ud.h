@@ -27,7 +27,7 @@ static inline int stock_vcpu_svme_is_0(const StockVcpu *v) { (void)v; return !st
 
 /* Every bit the guest can read in Fn8000_0001_ECX, but CmpLegacy: the board's
  * own and the machine's (stock_cpuid_take). */
-#define STOCK_SVM_UD_ECX (STOCK_CPU_EXT_ECX|STOCK_CPU_TOPOLOGY_EXTENSIONS)
+#define STOCK_SVM_UD_ECX (STOCK_CPU_EXT_ECX|STOCK_CPU_EXT_ECX_TAKEN|STOCK_CPU_TOPOLOGY_EXTENSIONS)
 _Static_assert(!(STOCK_SVM_UD_ECX&(1u<<2)),"with SVM shown, SVME is the guest's own and has to be read");
 
 /* SKINIT and STGI are #UD only without CPUID SKINIT as well (p. 984). Vol. 3
