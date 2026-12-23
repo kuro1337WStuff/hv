@@ -390,7 +390,7 @@ static const char *ip_exit_one(IpHv *hv)
         return ip_done(hv, next);
     case 0x7b: {
         uint64_t rax = ip_vmcb64(v, 0x5f8);
-        why = ip_port_exit(info1, ip_log.base, ip_log.ports, &rax);
+        why = ip_port_exit(info1, &ip_log.guest, ip_log.base, ip_log.ports, &rax);
         if (why) return why;
         ip_vmcb_put64(v, 0x5f8, rax);
         return ip_done(hv, ip_vmcb64(v, 0x080));
