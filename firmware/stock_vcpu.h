@@ -36,6 +36,7 @@
 #include "stock_board_lock.h"
 #include "stock_board_stop.h"
 #include "stock_smp_ipi.h"
+#include "stock_event_kicks.h"
 #if HV_STOCK_SMP >= 2
 #include "stock_vcpu_words.h"
 #include "stock_kick.h"
@@ -55,6 +56,9 @@ typedef struct {
     UINT64 exitcode, info1, info2, rip, cs_base, rcx;
 #if HV_DBG_COUNTERS
     UINT64 io, cpu, npf;
+#endif
+#if STOCK_EVENT_KICKS
+    StockEventKicks event_kicks; /**< entries with an injected event, and those a kick ended */
 #endif
 #if HV_FAULT_CLOCK
     StockClockFault clock_fault; /* rule state of this run; zero at its start */

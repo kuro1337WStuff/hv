@@ -26,6 +26,9 @@
 #ifdef HV_SMP_FIXTURE
 #include "smp_fixture.h" /* opt-in guest for two or more vCPUs; see run_standalone_l2 */
 #endif
+#if HV_SMP_STRESS
+#include "smp_stress.h" /* opt-in guest for two to eight vCPUs; see run_standalone_l2 */
+#endif
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
 #endif
@@ -73,9 +76,9 @@ extern const EventFixtureGate FxGates[], FxGatesEnd[];
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 #if HV_STOCK_SMP >= 2
 #include "stock_board_join.h"
-/** The loop has the three fault switches of the nested-table protocol
- * (HV_FAULT_SMP, hv_config.h): 1 in stock_board_share(), 2 in
- * stock_board_world_stop(), 3 at step C of stock_vcpu_passes(). */
+/** The loop has the fault switches of HV_FAULT_SMP (hv_config.h): 1 in
+ * stock_board_share(), 2 in stock_board_world_stop(), 3 and 6 at step C of
+ * stock_vcpu_passes(), 4 after its step D and 5 in stock_vcpu_apply_init(). */
 #define STOCK_SMP_FAULT_SWITCHES 1
 #endif
 
@@ -1400,12 +1403,15 @@ static void stock_board_print_holder(const StockBoard *board)
 
 #if HV_DBG_BOOT
 /* What the run counted, for the first processor once the others are parked or
- * named as silent. A line for each vCPU, then the board's two:
+ * named as silent. Two lines for each vCPU, then the board's two:
  *   HV:SMP:RUN:VCPU=<k>:ENTRIES=<VMRUNs>:SENT=<kicks sent to its processor>
  *     :TAKEN=<NMIs that one took>:PENDING=<1: a kick is outstanding>
  *     :REFAULTS=<how often in a row, at most, one nested fault came again
  *     because another vCPU had taken the right away (StockNpfRetry.longest)>
- * after it, for a vCPU that was granted start pages (stock_apstart.h),
+ *   HV:SMP:EVENTS:VCPU=<k>:INJECTED=<of ENTRIES, those with an event in
+ *     EVENTINJ>:KICKED=<of those, the ones a kick ended>:CUT=<of those, the
+ *     ones whose delivery was reported as interrupted> (stock_event_kicks.h)
+ * after them, for a vCPU that was granted start pages (stock_apstart.h),
  *   HV:SMP:APSTART:VCPU=<k>:PAGES=<in this boot>:HIGH=<of those from 1 MiB up>
  *     :FLIPS=<writes admitted since its last STARTUP>
  *   HV:SMP:CLOCK:CLAMPED=<samples below the board time>:MAXLAG=<the largest
@@ -1422,6 +1428,9 @@ static void stock_board_print_run(const StockBoard *board)
         stock_smp_kv(":SENT=",(UINT64)kick->sent); stock_smp_kv(":TAKEN=",(UINT64)kick->taken);
         stock_smp_kv(":PENDING=",(UINT64)kick->pending); stock_smp_kv(":REFAULTS=",smp->vcpu[k]->npf_retry.longest);
         stock_uart("\r\n");
+        const StockEventKicks *met=&smp->vcpu[k]->run.event_kicks;
+        stock_smp_kv("HV:SMP:EVENTS:VCPU=",k); stock_smp_kv(":INJECTED=",met->injected);
+        stock_smp_kv(":KICKED=",met->kicked); stock_smp_kv(":CUT=",met->cut); stock_uart("\r\n");
         BOOLEAN known;
         const StockApstartCount granted=stock_apstart_count(k,0,&known);
         if (!granted.pages) continue;
@@ -1818,6 +1827,15 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
              * when another one made the last change. */
             if (v->flush_seen==STOCK_SMP_SHOOT_NEVER || board->smp->changed_by==v->index)
 #endif
+#if HV_FAULT_SMP == 6
+            /* The fault `nearflush`: of the other vCPUs only the one behind the
+             * vCPU that made the last change flushes. The rest record the change
+             * without a flush, so that the check of the epoch below finds
+             * nothing and the guest has to. */
+            if (v->flush_seen!=STOCK_SMP_SHOOT_NEVER && board->smp->changed_by!=v->index &&
+                (board->smp->changed_by+1u)%board->smp->count!=v->index)
+                v->flush_seen=stock_smp_shoot_load(&board->smp->shoot);
+#endif
             stock_npt_world_flush(&board->smp->world,&v->flush_seen,vmcb,&stock_npt_tlb);
             /* The lock has been held since the last exit was answered: only the
              * wait above gives it up, and no vCPU waits at a fault it was
@@ -1876,6 +1894,14 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
                 continue;
             }
         } else STOCK_BOARD_UNLOCK(board);
+#if HV_FAULT_SMP == 4
+        /* The fault `dropevent`: this entry carries an exception or an NMI and
+         * a kick to this processor is outstanding. The event is lost without a
+         * trace: it stays booked as submitted, and no EXITINTINFO reports it.
+         * An interrupt is left alone, so that the guest's parts before EVENTS,
+         * which inject nothing else, run as on the correct board. */
+        if (cpu->kick.pending && ((v->events.submitted>>8)&7u)!=StockEvtIntr) FIELD(UINT64,0xa8)=0;
+#endif
 #else
         STOCK_BOARD_UNLOCK(board);
 #endif
@@ -1918,6 +1944,11 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #endif
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
+#if STOCK_EVENT_KICKS
+        /* Before stock_event_exited(), which clears `submitted`. */
+        stock_event_kicks_book(&v->run.event_kicks,v->events.submitted,FIELD(UINT64,ExitCode),FIELD(UINT64,0x88));
+        stock_event_kicks_book(&stock_wire_stats.event_kicks,v->events.submitted,FIELD(UINT64,ExitCode),FIELD(UINT64,0x88));
+#endif
         /* Snapshot before emulation, including a terminal fault or refusal. */
         v->run.exitcode=FIELD(UINT64,ExitCode); v->run.info1=FIELD(UINT64,Info1); v->run.info2=FIELD(UINT64,Info2);
         v->run.rip=FIELD(UINT64,Rip); v->run.cs_base=FIELD(UINT64,Cs+8); v->run.rcx=frame[1];
@@ -2299,6 +2330,12 @@ static const char *run_standalone_l2(void *reservation)
      * instead of at the reset vector; the other vCPUs keep the INIT state
      * until the guest starts them (smp_fixture.h). */
     reason=smp_fixture_cold(v->vmcb,v->frame);
+    if (reason) return reason;
+#endif
+#if HV_SMP_STRESS
+    /* build.cmd ... smp-stress: the same, with the stress guest, which
+     * starts every other vCPU (smp_stress.h). */
+    reason=smp_stress_cold(v->vmcb,v->frame);
     if (reason) return reason;
 #endif
 #if HV_TSC_PROBE

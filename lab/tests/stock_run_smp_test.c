@@ -13,14 +13,17 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_run_smp_test.c
- * With /DHV_FAULT_SMP=1, 2 or 3 the loop is the one of that fault image, and
- * the one test that runs is that it stops by its name. With
- * /DHV_APSTART_OBSERVE=1 it is the loop of the observation image of the
+ * With /DHV_FAULT_SMP=1 to 6 the loop is the one of that fault image, and the
+ * one test that runs is of the fault: 1 to 3 stop by their name, 4 loses an
+ * event, 5 keeps an interrupt request across an INIT, 6 leaves out a flush.
+ * With /DHV_APSTART_OBSERVE=1 it is the loop of the observation image of the
  * processor start.
  */
 #define HV_STOCK_SMP 2
-#if defined(HV_FAULT_SMP) && HV_FAULT_SMP
-#define HV_SMP_FIXTURE 1 /* the fault images exist with this guest only */
+#if defined(HV_FAULT_SMP) && HV_FAULT_SMP >= 4
+#define HV_SMP_STRESS 1 /* these fault images exist with this guest only */
+#elif defined(HV_FAULT_SMP) && HV_FAULT_SMP
+#define HV_SMP_FIXTURE 1
 #endif
 static void seam_unlock(void);
 #define STOCK_BOARD_UNLOCKED(board) ((void)(board), seam_unlock())
@@ -50,6 +53,11 @@ static __int64 seam_or(volatile __int64 *word, __int64 bits)
 /* smp_guest.asm's; only run_standalone_l2 names them. */
 const UINT8 SfStart[1]={0}, SfEnd[1]={0}, SfApStart[1]={0}, SfApLate[1]={0};
 const SmpFixtureGate SfGates[1]={{0}}, SfGatesEnd[1]={{0}};
+#endif
+#if HV_SMP_STRESS
+/* The same of smp_stress_guest.asm. */
+const UINT8 SsStart[1]={0}, SsEnd[1]={0}, SsApStart[1]={0}, SsApLate[1]={0};
+const SmpFixtureGate SsGates[1]={{0}}, SsGatesEnd[1]={{0}};
 #endif
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
@@ -243,11 +251,37 @@ static int given_up_entry(void)
     CHECK(injected==GP && submitted==GP && flush_at_entry==StockTlbAsid);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==4 && vcpu[0].run.entries==4);
     CHECK(cpu[0].kick.sent==2 && cpu[0].kick.taken==2 && !cpu[0].kick.pending);
+#if STOCK_EVENT_KICKS
+    /* The event is booked once, for the entry that ran. */
+    CHECK(vcpu[0].run.event_kicks.injected==1 && vcpu[0].run.event_kicks.kicked==1 && !vcpu[0].run.event_kicks.cut);
+#endif
 #if HV_WITH_EXIT_PROFILE
     CHECK(vcpu[0].xprof.live.kind[STOCK_XPROF_ABORTED].count==1);
 #endif
     return 0;
 }
+
+#if STOCK_EVENT_KICKS
+/* The counter of the entries with an injected event: the event a kick cut
+ * short is injected again and the kick of that entry finds it delivered, then
+ * one ends in an exit of its own. The first exit reports an interrupted
+ * delivery of an entry that injected nothing, which is not counted. */
+static void ring_three_times(unsigned n) { if (n<3) (void)ring(); }
+static int events_met_by_kicks(void)
+{
+    static const HarnessExit script[6]={{0x61,0,0,0,nmi_in_delivery},{0x61,0,0,0,nmi_in_delivery},{0x61,0,0,0,0},
+                                        {0x4d,0,0,0,0},{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0}};
+    CHECK(setup(2));
+    stock_wire_stats.event_kicks=(StockEventKicks){100,100,100};
+    harness_on_entry=ring_three_times;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,6);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==7);
+    const StockEventKicks *own=&vcpu[0].run.event_kicks, *all=&stock_wire_stats.event_kicks;
+    CHECK(own->injected==3 && own->kicked==2 && own->cut==1);
+    CHECK(all->injected==103 && all->kicked==102 && all->cut==101 && !vcpu[1].run.event_kicks.injected);
+    return 0;
+}
+#endif
 
 /* The stop of a processor that does not hold the lock, raised while this one
  * handles an exit: no further VMRUN. */
@@ -1631,6 +1665,67 @@ static int lines_name_the_vcpu(void)
     return 0;
 }
 
+#define INTR UINT64_C(0x80000050)
+static void nmi_in_interrupt(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,0x88)=INTR; }
+/* The image `dropevent`. As in given_up_entry(), the kick of the entry given up
+ * is outstanding at the next one: its exception is lost without a trace, an
+ * interrupt is not. Without a kick outstanding, where that entry ends in the
+ * CPUID, the exception goes in. */
+static int fault_drops_event(void)
+{
+    static const HarnessExit exception[3]={{0x61,0,0,0,nmi_in_delivery},{0x61,0,0,0,0},{0x72,0,0,2,cpuid0}};
+    static const HarnessExit interrupt[3]={{0x61,0,0,0,nmi_in_interrupt},{0x61,0,0,0,0},{0x72,0,0,2,cpuid0}};
+    static const HarnessExit quiet[2]={{0x61,0,0,0,nmi_in_delivery},{0x72,0,0,2,cpuid0}};
+    static const struct { const HarnessExit *script; unsigned exits; void (*unlocked)(void); UINT64 submitted, injected; } cases[3]={
+        {exception,3,ring_at_second_release,GP,0}, {interrupt,3,ring_at_second_release,INTR,INTR}, {quiet,2,0,GP,GP}};
+    for (unsigned i=0;i<3;++i) {
+        CHECK(setup(2));
+        harness_on_entry=around_the_given_up_entry; on_unlock=cases[i].unlocked;
+        injected=submitted=~0ull;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],cases[i].script,cases[i].exits);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==cases[i].exits+1);
+        CHECK(submitted==cases[i].submitted && injected==cases[i].injected);
+        CHECK(!vcpu[0].events.submitted && !vcpu[0].events.queued);
+    }
+    return 0;
+}
+
+/* The image `keepvector`: of the local APIC model an INIT leaves the requests,
+ * and nothing else. */
+static int fault_keeps_vector(void)
+{
+    CHECK(setup(2));
+    StockXapic want=vcpu[1].apic, *apic=&vcpu[1].apic;
+    stock_vcpu_apic_cold(&want,1);
+    want.irr[Vector>>5]=1u<<(Vector&31);
+    apic->svr=0x1ff; apic->tpr=0x20; apic->isr[1]=1; apic->irr[Vector>>5]=1u<<(Vector&31);
+    smp.record[1].init_req=1;
+    stock_vcpu_start(&vcpu[1],&smp.record[1],1,&stock_npt_tlb);
+    CHECK(!smp.record[1].init_req && !memcmp(apic,&want,sizeof want));
+    return 0;
+}
+
+/* The image `nearflush`: vCPU 0 flushes after a change by vCPU 1, whose
+ * neighbour it is. After one by vCPU 2 it records the change without a flush and
+ * enters all the same. Only the number of that vCPU counts: this board has two. */
+static uint32_t changer;
+static void changer_changes_the_table(unsigned n)
+{
+    look_at_entry(n);
+    if (n==1) { (void)stock_smp_shoot_begin(&smp.shoot); smp.changed_by=changer; }
+}
+static int fault_flushes_near(void)
+{
+    for (changer=1;changer<3;++changer) {
+        CHECK(setup(2));
+        harness_on_entry=changer_changes_the_table;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],three_cpuid,3);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==4);
+        CHECK(flush_at[0] && !flush_at[1] && (flush_at[2]!=0)==(changer==1) && !flush_at[3] && vcpu[0].flush_seen==1);
+    }
+    return 0;
+}
+
 /* vCPU 1 runs its loop from an accepted STARTUP at vector 9Fh through the
  * script, until it parks. */
 #define StartGpa UINT64_C(0x9f000)
@@ -1869,6 +1964,21 @@ static int fault_stops(void)
 
 int main(void)
 {
+    if (fault_image==4) {
+        CHECK(!fault_drops_event());
+        puts("stock run smp: PASS (fault image 4 loses an exception when a kick is outstanding at the entry, and only then)");
+        return 0;
+    }
+    if (fault_image==5) {
+        CHECK(!fault_keeps_vector());
+        puts("stock run smp: PASS (fault image 5 keeps the interrupt requests across an INIT, and nothing else of the local APIC)");
+        return 0;
+    }
+    if (fault_image==6) {
+        CHECK(!fault_flushes_near());
+        puts("stock run smp: PASS (fault image 6 flushes only behind the vCPU that changed the table, and enters elsewhere)");
+        return 0;
+    }
     if (fault_image) {
         CHECK(!fault_stops());
         printf("stock run smp: PASS (fault image %d stops by its name)\n",fault_image);
@@ -1928,6 +2038,9 @@ int main(void)
     CHECK(!kick_in_guest());
     CHECK(!exit_while_held());
     CHECK(!given_up_entry());
+#if STOCK_EVENT_KICKS
+    CHECK(!events_met_by_kicks());
+#endif
     CHECK(!stop_at_the_top());
     CHECK(!stop_as_the_lock_comes_back());
     CHECK(!stop_before_the_exchange());
