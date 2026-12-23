@@ -120,7 +120,10 @@ static inline int stock_pei_mmio(StockPeiPorts *board, StockXapic *apic, uint64_
         if (gpa>=base && gpa<base+0x1000ull) {
             uint32_t off=(uint32_t)(gpa-base);
             int r=stock_ahci_mmio(&board->ahci,&board->pci,board->disk_rw,board->ram,off,bytes,input,value);
-            if (r && (board->ahci.ghc & 2u) && (board->ahci.is & 1u) && (board->ahci.pxie & board->ahci.pxis & 1u)) {
+            /* Any enabled status bit interrupts, the task file error of a
+             * failed command (bit 30) as well (AHCI 1.3.1, physical pp. 32,
+             * 91 and 118). */
+            if (r && (board->ahci.ghc & 2u) && (board->ahci.is & 1u) && (board->ahci.pxie & board->ahci.pxis)) {
 #if HV_STOCK_SMP >= 2
                 if (board->interrupt) { board->interrupt(board->clock_context,apic,16); return r; }
 #endif

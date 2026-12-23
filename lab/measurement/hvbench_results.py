@@ -420,6 +420,8 @@ SERIAL_END = re.compile('HV:XPROF:END:ROWS=([0-9A-F]{16})')
 SERIAL_NOTE = re.compile('HV:XPROF:NOTE:M=([0-9A-F]{16}):V=([0-9A-F]{16})')
 SERIAL_WIRE = re.compile('HV:WIRE:RCX=([0-9A-F]{16}):R10=([0-9A-F]{16}):RAX=([0-9A-F]{16}):')
 STOP_MARKERS = re.compile('HV:(STOCK:STOP|SMP:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
+# A disk command the drive failed. No stop, but the guest may have reported a failed flush as done.
+DISK_ERRORS = re.compile('HV:NVME:(ERROR|FLUSHERROR):')
 SERIAL_BOOT = re.compile(r'HV:STOCK:RUN(?![\w:])')  # printed once per boot, when the run loop is entered
 SERIAL_CONFIG = 'HV:CFG:'                           # an image's configuration, its first serial line
 CONFIG_LINE = re.compile('HV:CFG(:[A-Z][A-Z0-9_]*=[0-9A-F]{16})+')  # as printed: every value 16 hexadecimal digits
@@ -448,9 +450,12 @@ def parse_serial(text):
     end of the line: one entry, or none for an older image, or for a capture that began after
     that line."""
     dumps, notes, note_positions, dump, stops, wire, config, boots = [], [], [], None, [], [], [], 0
+    disk_errors = []
     for number, line in enumerate(text.splitlines(), start=1):
         if STOP_MARKERS.search(line):
             stops.append(line.strip())
+        if DISK_ERRORS.search(line):
+            disk_errors.append(line.strip())
         if SERIAL_BOOT.search(line):
             boots += 1
         if (at := line.find(SERIAL_CONFIG)) >= 0:
@@ -523,7 +528,7 @@ def parse_serial(text):
     require(len(config) <= 1, f'serial log holds {len(config)} HV:CFG: lines: more than one boot in one file')
     require(boots, 'serial log holds no HV:STOCK:RUN line: the start of the boot is missing')
     require(boots == 1, f'serial log holds {boots} HV:STOCK:RUN lines: more than one boot in one file')
-    return dict(dumps=dumps, notes=notes, note_positions=note_positions, stop_markers=stops, wire=wire,
+    return dict(dumps=dumps, notes=notes, note_positions=note_positions, stop_markers=stops, disk_errors=disk_errors, wire=wire,
                 config_lines=config, boots=boots)
 
 
@@ -986,6 +991,7 @@ def check_hv(hv, serial):
     ticks and the end-of-benchmark dump is this run's. Returns the facts used downstream."""
     check_run(hv, 'hv')
     require(not serial['stop_markers'], f'serial log has stop markers: {serial["stop_markers"][:3]}')
+    require(not serial['disk_errors'], f'serial log has disk commands that the drive failed: {serial["disk_errors"][:3]}')
     check_batch_length(hv, serial)
     built = (image_config(serial) or {}).get('SMP')
     require(built is None or built == 2 or hv['run']['cpus'] == 1,

@@ -1708,6 +1708,13 @@ class TestHvbenchResults(unittest.TestCase):
                      serial=lambda t: t.replace('HV:XPROF:NOTE:M=00', 'HV:XPROF:NOTE:M=7F', 1))
         self.refused('0 end-of-benchmark dumps', serial=lambda t: t.replace(':MARK=0048564245454E44:', ':MARK=0000000053544F50:'))
         self.refused('stop markers', serial=lambda t: t + 'HV:UNH:EX=000000000000007F\r\n')
+        for line in ('HV:NVME:FLUSHERROR:ST=0000000000000080', 'HV:NVME:FLUSHERROR:ST=0000000000000080:V=0000000000000001',
+                     'HV:NVME:ERROR:W=1:LBA=0000000000001234:N=0000000000000008:ST=0000000000000281'):
+            self.refused('disk commands that the drive failed', serial=lambda t: t + line + '\r\n')
+        # A slow command and the flush counter say nothing is wrong.
+        for line in ('HV:NVME:SLOW:W=1:LBA=0000000000001234:N=0000000000000008:MS=00000000000003E8',
+                     'HV:NVME:FLUSH:N=0000000000000001:US=0000000000000010'):
+            load_edited(self.tmp.name, serial=lambda t: t + line + '\r\n')
 
         def older_dump(text):  # a self-consistent dump with fewer CPUID exits than the guest's end window saw
             m = re.search('HV:XPROF:K=0000000000000072:N=([0-9A-F]{16})', text)
