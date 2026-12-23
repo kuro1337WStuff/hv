@@ -206,7 +206,8 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
  *   waited to find out, stock_fexit_lost()>
  *   :EARLYMAX=<the most an interrupt came before its deadline since the last
  *   snapshot, ns>:OVER=<counts written after the armed deadline had passed and
- *   before its interrupt was taken>:KICKS=<exits 61h>:HLT=<exits 78h>
+ *   before its interrupt was taken>:TAKEN=<interrupts of a count taken before
+ *   it was replaced or stopped, no exits>:KICKS=<exits 61h>:HLT=<exits 78h>
  *   :TIME=<board time, ns>
  * They can come more than once in a run (stock_fexit_snapshot): the last
  * HV:FEXIT:TOTAL is the one that counts, and two of them give a rate. On a
@@ -227,7 +228,7 @@ static void stock_fexit_lines(const StockFexit *s, UINT64 now_ns)
     stock_fexit_kv(":EARLY=",s->early); stock_fexit_kv(":STALE=",s->stale);
     stock_fexit_kv(":MAXLATE=",s->maxlate); stock_fexit_kv(":LOCKWAIT=",s->lockwait); stock_fexit_kv(":SAMERIP=",s->samerip);
     stock_fexit_kv(":LOST=",s->lost); stock_fexit_kv(":WAITS=",s->waits);
-    stock_fexit_kv(":EARLYMAX=",s->earlymax); stock_fexit_kv(":OVER=",s->over);
+    stock_fexit_kv(":EARLYMAX=",s->earlymax); stock_fexit_kv(":OVER=",s->over); stock_fexit_kv(":TAKEN=",s->taken);
     stock_fexit_kv(":KICKS=",s->kicks); stock_fexit_kv(":HLT=",s->hlts);
     stock_fexit_kv(":TIME=",now_ns); stock_fexit_eol(s);
 }
@@ -344,6 +345,9 @@ static const char *stock_fexit_replace(StockBoard *board, StockCpu *cpu, UINT64 
             const char *stop=stock_fexit_took_stop(took);
             if (stop) { stock_fexit_stray(s); return stop; }
             s->armed=0;
+#if HV_DBG_COUNTERS
+            s->taken+=took==StockFexitTookTimer;
+#endif
         }
     }
     stock_fexit_arm(s,due_ns,board->clock.epoch);

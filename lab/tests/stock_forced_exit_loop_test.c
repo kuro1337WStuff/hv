@@ -137,7 +137,7 @@ static int check_start_and_end(void)
     cpu.fexit.arms=2; cpu.fexit.early=3; cpu.fexit.stale=4; cpu.fexit.maxlate=5; cpu.fexit.lost=6; cpu.fexit.waits=7;
     cpu.fexit.lockwait=8;
 #if HV_DBG_COUNTERS
-    cpu.fexit.earlymax=9; cpu.fexit.over=10; cpu.fexit.kicks=11; cpu.fexit.hlts=12;
+    cpu.fexit.earlymax=9; cpu.fexit.over=10; cpu.fexit.kicks=11; cpu.fexit.hlts=12; cpu.fexit.taken=13;
 #endif
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
     char lines[600];
@@ -147,7 +147,7 @@ static int check_start_and_end(void)
         "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005:LOCKWAIT=0000000000000008:"
         "SAMERIP=0000000000000000:"
         "LOST=0000000000000006:WAITS=0000000000000007:EARLYMAX=0000000000000009:OVER=000000000000000A:"
-        "KICKS=000000000000000B:HLT=000000000000000C:TIME=%016llX\r\n",
+        "TAKEN=000000000000000D:KICKS=000000000000000B:HLT=000000000000000C:TIME=%016llX\r\n",
         (unsigned long long)(harness_clock-board.clock.epoch)*100);
     CHECK(!strcmp(harness_serial,run_lines ? lines : ""));
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);
@@ -255,6 +255,13 @@ static void ran_past(UINT8 *vmcb, UINT64 *frame)
 /* The same with a periodic timer whose vector the guest's TPR holds back, and
  * the guest halts: the wait stops the count. At an exit the TPR is V_TPR. */
 static void ran_past_to_a_halt(UINT8 *vmcb, UINT64 *frame) { ran_past(vmcb,frame); FIELD(UINT32,IntControl)|=0xfu; }
+/* The same, and the window that takes the interrupt finds something else too,
+ * or does not find the interrupt. */
+static void init_arrives(void) { ++cpu.fexit.counts.sx; }
+static void ran_past_nmi(UINT8 *vmcb, UINT64 *frame) { ran_past(vmcb,frame); harness_apic.nmi=1; }
+static void ran_past_init(UINT8 *vmcb, UINT64 *frame) { ran_past(vmcb,frame); harness_on_window=init_arrives; }
+static void ran_past_stray(UINT8 *vmcb, UINT64 *frame) { ran_past(vmcb,frame); harness_apic.stray=1; }
+static void ran_past_untaken(UINT8 *vmcb, UINT64 *frame) { ran_past(vmcb,frame); harness_apic.take_nothing=1; }
 static int check_missed_exit(void)
 {
     static const HarnessExit script[]={ {0x72,0,0,2,ran_past} }, halted[]={ {0x78,0,0,1,ran_past_to_a_halt} };
@@ -272,12 +279,33 @@ static int check_missed_exit(void)
     CHECK(harness_entries==2 && !harness_apic.pending && harness_apic.windows==1);
     CHECK(!cpu.fexit.exits && !cpu.fexit.stale && !cpu.fexit.early);
 
-    /* only a request found behind a passed deadline that is replaced; in every
-     * other case no register is read */
+    /* what nobody here sent is a stop, as at an exit 60h */
+    static const struct { HarnessExit exit; const char *stop; } others[3]={ { {0x72,0,0,2,ran_past_nmi}, "PHYSICAL NMI" },
+        { {0x72,0,0,2,ran_past_init}, "PHYSICAL INIT" }, { {0x72,0,0,2,ran_past_stray}, "HOST VECTOR" } };
+    for (unsigned i=0;i<3;++i) {
+        CHECK(!cold());
+        const char *stop=run(&others[i].exit,1);
+        harness_on_window=NULL;
+        CHECK(stop && !strcmp(stop,others[i].stop) && harness_entries==1);
+    }
+
+    /* requested and not taken: the new count is written over it, and OVER says so */
+    static const HarnessExit untaken[]={ {0x72,0,0,2,ran_past_untaken} };
+    CHECK(!cold());
+    vcpu.apic.lvt=(uint32_t)TimerVector|(uint32_t)StockApicPeriodic;
+    run(untaken,1);
+    CHECK(harness_entries==2 && harness_apic.windows==StockFexitWindows && !harness_apic.eois && entry[1].armed);
+#if HV_DBG_COUNTERS
+    CHECK(cpu.fexit.over==1 && !cpu.fexit.taken);
+#endif
+
+    /* only a request found behind a passed deadline that is replaced by none or
+     * a later one; in every other case no register is read */
     CHECK(!cold());
     cpu.fexit.armed=5000; harness_apic.pending=1;
     unsigned reads=harness_apic.reads;
     CHECK(!stock_fexit_left_over(&cpu.fexit,9000,4999) && !stock_fexit_left_over(&cpu.fexit,5000,6000));
+    CHECK(!stock_fexit_left_over(&cpu.fexit,5500,6000) && !stock_fexit_left_over(&cpu.fexit,6000,6000));
     CHECK(harness_apic.reads==reads);
     CHECK(stock_fexit_left_over(&cpu.fexit,9000,5000) && stock_fexit_left_over(&cpu.fexit,0,6000));
     harness_apic.pending=0;

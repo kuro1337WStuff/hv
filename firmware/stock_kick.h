@@ -224,8 +224,9 @@ static inline const char *stock_kick_stop_name(StockKickResult result)
 }
 
 /** The check that follows every window. Called by the processor that owns
- * `kick`, after the window's CLGI and before it takes the board lock. The
- * only place that clears `pending`.
+ * `kick`, after the window's CLGI: before it takes the board lock, or with the
+ * lock held behind the one window that opens there (stock_fexit_replace,
+ * stock_uefi.h). It needs no lock. The only place that clears `pending`.
  *
  * Accepts exactly one new NMI that `sent` includes while `pending` is set.
  * Anything else that advanced `taken` is StockKickForeign and leaves the

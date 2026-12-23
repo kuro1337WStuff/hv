@@ -273,8 +273,10 @@ typedef struct {
      * run goes on. `over`: counts written for another deadline after the armed
      * one had passed and before its interrupt was taken; if that count had
      * ended, its interrupt ends a later run early. `kicks`, `hlts`: runs of
-     * the guest that ended with exit 61h and 78h (stock_fexit_ended). */
-    uint64_t earlymax, over, kicks, hlts;
+     * the guest that ended with exit 61h and 78h (stock_fexit_ended). `taken`:
+     * interrupts of a count that were taken before it was replaced or stopped
+     * and so ended no run (stock_fexit_left_over). */
+    uint64_t earlymax, over, kicks, hlts, taken;
 #endif
     /** The longest an INTR exit waited for the board lock, ns
      * (stock_fexit_waited). */
@@ -431,13 +433,16 @@ static inline int stock_fexit_requested(const StockFexit *s)
  * does not say that a new initial count withdraws a request (p. 1130; only its
  * delivery is said to reset the IRR bit, p. 1145), so it would end the guest's
  * next run at once, long before the new deadline.
+ * No if the new deadline has passed too: that edge is still to be raised by an
+ * exit's clock sample, and the request brings the exit at once. A new count
+ * would bring it only after STOCK_FEXIT_FLOOR_NS.
  * Not seen, and the cost is one such run each: a request that comes only after
  * this look, and that of a slice, which ends before its deadline.
  * @param now the board's latest time, ns. No register is read unless the armed
- *            deadline has passed and is replaced. */
+ *            deadline has passed and is replaced by none or a later one. */
 static inline int stock_fexit_left_over(const StockFexit *s, uint64_t deadline, uint64_t now)
 {
-    return s->armed && deadline != s->armed && now >= s->armed && stock_fexit_requested(s);
+    return s->armed && now >= s->armed && (!deadline || deadline > now) && stock_fexit_requested(s);
 }
 
 /** At an exit other than 60h, behind stock_fexit_sampled(): did the platform
