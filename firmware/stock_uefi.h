@@ -188,6 +188,7 @@ static void stock_fexit_lines(const StockFexit *s, UINT64 now_ns)
     stock_fexit_kv(":LOST=",s->lost); stock_fexit_kv(":WAITS=",s->waits); stock_fexit_kv(":TIME=",now_ns); stock_uart("\r\n");
 }
 
+#if HV_WIRE /* asked for by the retire of a wire session */
 /** The lines of a run that goes on, because its end may never print them: a
  * machine that is reset or powered off from outside returns from nothing.
  * At most StockFexitSnapshots times in a run. The guest waits for the serial
@@ -201,6 +202,7 @@ static void stock_fexit_snapshot(StockFexit *s, UINT64 epoch)
     stock_fexit_lines(s,(from-epoch)*100u);
     stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
 }
+#endif
 
 /** An exit that stock_fexit_unreturned() names, printed at once, because a
  * guest that lost the event may hang and never bring the lines of the run:
@@ -863,8 +865,8 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
     return stock_exit_exception(vmcb);
 }
 
-/** CPUID (72h): leaf policy or diagnostic wire. Emits one `HV:WIRE` receipt
- * per consumed wire request, with the guest's CPL and CR3 so a CPL3 line
+/** CPUID (72h): leaf policy or, with HV_WIRE, diagnostic wire. Emits one
+ * `HV:WIRE` receipt per consumed wire request, with the guest's CPL and CR3 so a CPL3 line
  * identifies an L2 user process (stock_hypercall.h). The number of receipts of
  * a run is limited (stock_wire_receipt); behind the last one of a kind stands
  *   HV:WIRE:LIMIT:ACCEPTED=<1 accepted, 0 refused requests>
@@ -875,8 +877,11 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
 static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
+#if HV_WIRE
     UINT64 wire_before=stock_wire_stats.wire_requests;
+#endif
     StockExitResult r=stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu),c->vcpu->index,c->board->ports.vcpus);
+#if HV_WIRE
     if (stock_wire_stats.wire_requests!=wire_before) {
         const int accepted=*stock_cpu_gpr(vmcb,frame,10)==HV_WIRE_ACCEPTED;
 #if HV_FORCED_EXIT
@@ -898,6 +903,7 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
             stock_uart("\r\n");
         }
     }
+#endif
     return r;
 }
 
@@ -1957,7 +1963,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #if STOCK_EVENT_KICKS
         /* Before stock_event_exited(), which clears `submitted`. */
         stock_event_kicks_book(&v->run.event_kicks,v->events.submitted,FIELD(UINT64,ExitCode),FIELD(UINT64,0x88));
+#if HV_WIRE /* the board's sum is read over the wire only */
         stock_event_kicks_book(&stock_wire_stats.event_kicks,v->events.submitted,FIELD(UINT64,ExitCode),FIELD(UINT64,0x88));
+#endif
 #endif
         /* Snapshot before emulation, including a terminal fault or refusal. */
         v->run.exitcode=FIELD(UINT64,ExitCode); v->run.info1=FIELD(UINT64,Info1); v->run.info2=FIELD(UINT64,Info2);

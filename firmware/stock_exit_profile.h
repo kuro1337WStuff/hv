@@ -658,14 +658,21 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
  * A loop that runs a second vCPU without STOCK_XPROF_BOARD gets the line
  * HV:XPROF:NOBOARD at that vCPU's first entry. It is no record of a table, so
  * the result tools refuse the log. */
-#define STOCK_XPROF_ENTER(timeline,reference) do { \
-        if (!(timeline)->started && stock_xprof_unregistered(&stock_xprof_latch, (timeline))) \
-            stock_uart("HV:XPROF:NOBOARD\r\n"); \
-        stock_xprof_enter((timeline), __rdtsc(), (reference)); \
+#if HV_WIRE /* only a wire request sets serial_request */
+#define STOCK_XPROF_REQUESTED(timeline) do { \
         if (stock_xprof_latch.serial_request) { \
             stock_xprof_serial(&stock_xprof_latch, stock_wire_stats.exits, stock_uart, stock_uart_hex, (timeline)); \
             stock_xprof_resume((timeline), __rdtsc()); \
         } \
+    } while (0)
+#else
+#define STOCK_XPROF_REQUESTED(timeline) ((void)0)
+#endif
+#define STOCK_XPROF_ENTER(timeline,reference) do { \
+        if (!(timeline)->started && stock_xprof_unregistered(&stock_xprof_latch, (timeline))) \
+            stock_uart("HV:XPROF:NOBOARD\r\n"); \
+        stock_xprof_enter((timeline), __rdtsc(), (reference)); \
+        STOCK_XPROF_REQUESTED(timeline); \
     } while (0)
 #define STOCK_XPROF_EXIT(timeline,exitcode) \
     stock_xprof_exit((timeline), (exitcode), __rdtsc())

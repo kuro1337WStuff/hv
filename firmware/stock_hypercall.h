@@ -60,6 +60,7 @@ typedef struct {
     UINT32 gen;
 } StockHvSession;
 
+#if HV_WIRE /* hv_config.h: 0 in an image built with -wire, which counts exits and has nothing else of this file */
 /** Most receipts of a run, for refused and for accepted requests. Any program
  * of the guest can ask, so the serial log must not grow with its requests. The
  * two are counted apart: refusals cannot use up a benchmark's receipts. One run
@@ -170,4 +171,5 @@ static inline int stock_wire_dispatch(volatile UINT64 *rax, volatile UINT64 *rcx
     if (slot == HV_WIRE_SLOT_CR3VIEW) return 1; /* L2 unsupported */
     return 1; /* other admitted slots not implemented in this profile */
 }
+#endif
 #endif

@@ -34,6 +34,7 @@ _Static_assert(HvCfgNpt == 0x01 && HvCfgEvent == 0x02 && HvCfgCpu == 0x04 && HvC
                HvCfgDisk == 0x10 && HvCfgBoot == 0x20 && HvCfgCounters == 0x40 && HvCfgProfile == 0x80 &&
                HvCfgAll == 0xff, "component bits");
 _Static_assert(HvCfgForcedExit == 0x100, "the forced exit's bit is above every component's and not in HvCfgAll");
+_Static_assert(HvCfgNoWire == 0x200, "the bit of an image without the wire is no component's either");
 _Static_assert(HV_CFG_MASK == EXPECT_MASK, "components compiled in");
 _Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG alone selects");
 #ifndef EXPECT_FIX

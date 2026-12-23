@@ -80,9 +80,9 @@
  * `HV:FWIMAGE:REFUSED`, and `HV:REPEXE`, which a board with several virtual
  * processors never prints), `HV:FWIMAGE:VOID`, `HV:NPT:LOOP`, which only such a
  * board prints and which is no stop, the disk lines `HV:NVME:LOST` and
- * `HV:NVME:SLOW`, the wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the
- * configuration line `HV:CFG`. Evidence and the bench's completion and stop
- * rules depend on them.
+ * `HV:NVME:SLOW`, `HV:STOCK:RUN` and the configuration line `HV:CFG`; and the
+ * wire receipt `HV:WIRE`, except with HV_WIRE = 0. Evidence and the bench's
+ * completion and stop rules depend on them.
  *
  * A component that is off leaves no code and no string in the image: its
  * HV_LOG_<NAME>() body is removed by the preprocessor, at any optimisation
@@ -215,6 +215,21 @@
 #error hv_config.h: HV_FEXIT_EVENTS is not built together with another guest or a fault
 #endif
 
+/** 0 only in an image built with the word `-wire`: the board has no diagnostic
+ * wire (stock_hypercall.h). A request is then the CPUID it is written as, and
+ * the image holds no code and no string of the wire. A product image is built
+ * so: the wire answers every program of the guest and gives the board away.
+ * Its MASK bit is HvCfgNoWire, set when the wire is absent; DEF never has it. */
+#ifndef HV_WIRE
+#define HV_WIRE 1
+#endif
+#if HV_WIRE != 0 && HV_WIRE != 1
+#error hv_config.h: HV_WIRE is 0 or 1
+#endif
+#if !HV_WIRE && defined(HV_SMP_STRESS) && HV_SMP_STRESS
+#error hv_config.h: HV_SMP_STRESS needs HV_WIRE = 1, its guest reads the exit count
+#endif
+
 /** 1 only in an image built with the word `+forced-exit`: the board ends a
  * guest's run when its next emulated timer is due, by arming the processor's
  * own local APIC timer and taking it as #VMEXIT(INTR)
@@ -340,13 +355,14 @@ enum {
     HvCfgCounters = 1 << 6,
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
-    HvCfgForcedExit = 1 << 8   /* not a component: not in HvCfgAll, so never in DEF */
+    HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll, so never in DEF */
+    HvCfgNoWire   = 1 << 9     /* the same; set when HV_WIRE is 0 */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
-                     HV_FORCED_EXIT * HvCfgForcedExit)
+                     HV_FORCED_EXIT * HvCfgForcedExit | !HV_WIRE * HvCfgNoWire)
 /** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
  * in bench, whether selected by name or by `release +profile`. */
 #define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)
