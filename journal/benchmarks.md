@@ -71,6 +71,7 @@ This ledger is separate from the [matched benchmark ledger](reports/benchmark-le
 | [319](trials/319.md) | 2026-12-23 | `b96610b` | against the row above: `+forced-exit`, draft #515; one row above its limit | 5,659,333 | 0 | 1.055 + 0 | 0.000877 + 0 | 0.111 + 0 | 1.064 + 0 | 1.054 + 0 | [7](reports/hvbench/319/change/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/319/change/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/319/change/guest-exit-cost.vmware-nested.svg) |
 | [320](trials/320.md) | 2026-12-23 | `3b68f54` | `main` at `da32fd8` with `+smp2`: **two vCPUs**, 36 rows | 7,489,052 | 0 | 1.087 + 0 | 0.002425 + 0 | 0.132 + 0 | 1.093 + 0 | 1.083 + 0 | [7](reports/hvbench/320/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/320/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/320/guest-exit-cost.vmware-nested.svg) |
 | [321](trials/321.md) | 2026-12-23 | `3b68f54` | the images of the row above: **four vCPUs** | 8,954,032 | 0 | 1.147 + 0 | 0.002866 + 0 | 0.133 + 0 | 1.099 + 0 | 1.097 + 0 | [7](reports/hvbench/321/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/321/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/321/guest-exit-cost.vmware-nested.svg) |
+| [329](trials/329.md) | 2026-12-23 | `92f339b` | the images of the row two above, repaired `tlb_remote_protect`: two vCPUs | 7,835,376 | 0 | 1.086 + 0 | 0.002393 + 0 | 0.134 + 0 | 1.102 + 0 | 1.088 + 0 | [7](reports/hvbench/329/guest-benchmark.vmware-nested.svg) · [8](reports/hvbench/329/guest-benchmark-20261026.vmware-nested.svg) · [9](reports/hvbench/329/guest-exit-cost.vmware-nested.svg) |
 
 All rows so far: VMware Workstation nested bench, one boot per arm, one vCPU unless the row says otherwise. Rows with several vCPUs count the exits of all of them.
 
@@ -90,6 +91,7 @@ All rows so far: VMware Workstation nested bench, one boot per arm, one vCPU unl
 - **299:** one pair on `main` and one on draft #493, on a held host. The guest program is that of 277 and 278. Counts only: one boot per arm, and the times are not to be compared.
 - **319:** the base and the change of the forced exit. Not passed: `mem_random_chase` has 0.0046 exits per operation in the change, at most 0.0020 were declared. The host was not quiet during that boot.
 - **320 and 321:** the first rows with several vCPUs, two and four, from the same two images. The guest program is new and has 36 rows, so whole-run totals are not comparable with earlier rows. The control has as many cores as the guest. The row `tlb_remote_protect` does not do what its name says and is not to be used.
+- **329:** the same two images as 320 with the repaired row `tlb_remote_protect`, which reaches the other processor now. Its value can be used from this row on.
 
 - **239:** the timing run logged 11 lines, the profile run 433. The latter counted 57,344 CPUID exits in 57,344 leaf 0 operations and 2,009 exits of other kinds in 3,670,016 system calls. Same guest program source as 238, different builds. No timing comparison.
 
