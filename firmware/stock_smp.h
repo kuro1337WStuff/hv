@@ -594,9 +594,13 @@ static void stock_smp_gate(UINT8 *idt, unsigned vector, UINT16 selector, void (*
  *
  * The mark reaches the log only through another processor: one that stops the
  * board, for any reason, and finds that the first one does not take the stop
- * (stock_board_stop_end). Nothing is printed, and the log just ends, while
- * every other processor sleeps or runs a guest that needs nothing from the
- * first one. No mark is left by a fault whose handler cannot be entered (the
+ * (stock_board_stop_end). Two cases leave a mark and no line:
+ *  - every other processor sleeps or runs a guest that needs nothing from the
+ *    first one: nobody stops the board, and the log just ends;
+ *  - the first processor has taken the stop line and faults before it has
+ *    printed it. The others find the line taken and print nothing, so the
+ *    HV:STOCK:STOP line is missing as well.
+ * No mark is left by a fault whose handler cannot be entered (the
  * gates use the stack in use at the fault), nor by a machine check with
  * CR4.MCE clear, or with GIF = 0 where the implementation does not hold it
  * pending: each shuts the processor down (APM vol. 2, 24593 Rev. 3.46,
