@@ -69,6 +69,8 @@ static DWORD_PTR set_affinity(HANDLE thread, DWORD_PTR mask)
 /* The handover of context_switch_same_vp and ipi_wake_pingpong. stuck_peer: the next helper that comes here
  * is not heard of again until release_peer is set, and then finds its events gone. */
 static int stuck_peer;
+static int stuck_at_end; /* the helper answers every round, but does not end when it is told to */
+static volatile LONG g_switch_stop; /* hvbench.c's */
 static HANDLE release_peer;
 static unsigned late_round; /* the late_round-th handover of the test's thread from now waits 15 ms first */
 static DWORD WINAPI handover(HANDLE signal, HANDLE wait, DWORD ms, BOOL alertable)
@@ -79,7 +81,14 @@ static DWORD WINAPI handover(HANDLE signal, HANDLE wait, DWORD ms, BOOL alertabl
         return WAIT_FAILED;
     }
     if (late_round && GetCurrentThreadId() == helper_test_thread && !--late_round) Sleep(15);
-    return SignalObjectAndWait(signal, wait, ms, alertable);
+    {
+        DWORD result = SignalObjectAndWait(signal, wait, ms, alertable);
+        if (stuck_at_end && g_switch_stop && GetCurrentThreadId() != helper_test_thread) {
+            stuck_at_end = 0;
+            WaitForSingleObject(release_peer, INFINITE);
+        }
+        return result;
+    }
 }
 static void *allocate(void *address, SIZE_T bytes, DWORD flags, DWORD protection)
 {
@@ -924,6 +933,19 @@ int main(int argc, char **argv)
                       field(log_text, "round_max_ns", &longest) && longest > 14000000 && strstr(log_text, " errors=0 ") &&
                       strstr(log_text, " round_bound_ns=1000000 ") && strstr(log_text, " round_result=late\n"));
                 fclose(g_log); g_log = NULL;
+                /* a helper that answered every round and then does not end: its times are no result */
+                g_log = tmpfile();
+                CHECK(g_log);
+                stuck_at_end = 1; g_timeout_ms = 200;
+                CHECK(!measure(&wake, 31, 1, 1) && g_stuck && g_fail && !stuck_at_end && g_switch_thread);
+                rewind(g_log);
+                CHECK(fgets(log_text, sizeof log_text, g_log) && !strcmp(log_text,
+                      "HVBENCH v=1 workload=ipi_wake_pingpong index=31 unit=roundtrip status=skipped reason=helper_stuck\n"));
+                fclose(g_log); g_log = NULL;
+                SetEvent(release_peer);
+                g_stuck = g_fail = 0; g_timeout_ms = 5000;
+                teardown_switch();
+                CHECK(!g_switch_thread && !g_stuck && !g_fail && ResetEvent(release_peer));
             }
             /* so is the thread that reads the page; one that stops running fails the batch */
             helper_masks = 0;
