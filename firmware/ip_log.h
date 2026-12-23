@@ -11,15 +11,13 @@
 #define HV_IP_LOG_H
 #include <stdint.h>
 #include <intrin.h>
+#include "ip_uart.h" /* IpUart, and the register offsets */
 
 #ifndef IP_LOG_IN
 #define IP_LOG_IN(port) __inbyte(port)
 #define IP_LOG_OUT(port, value) __outbyte(port, value)
 #endif
 
-/** Registers, as offsets from the base (Table 2, p. 18). */
-enum { IpUartData = 0, IpUartIer = 1, IpUartFcr = 2, IpUartLcr = 3, IpUartMcr = 4, IpUartLsr = 5, IpUartScratch = 7,
-       IpUartPorts = 8 };
 /** Where the port was found. */
 typedef enum { IpLogNowhere, IpLogLegacy /**< 3F8h, and a UART answered */ } IpLogFound;
 enum {
@@ -36,6 +34,7 @@ typedef struct {
     uint8_t stuck;     /**< the transmitter did not take the last character */
     uint32_t lost;     /**< characters that did not reach the port */
     uint32_t written;  /**< characters ever put into the ring; its next place, modulo its size */
+    IpUart guest;      /**< what the guest finds at these ports */
     char ring[IpLogRing];
 } IpLog;
 
@@ -60,23 +59,50 @@ static inline int ip_log_uart(uint16_t base)
     return answers;
 }
 
-/** Find the port and set it up: 115200 baud, divisor 1 of 16 x the rate at 1.8432 MHz
- * (p. 17), eight bits, no parity, one stop bit (p. 20), no interrupts, FIFOs on and empty
- * (p. 22), DTR and RTS on (p. 23).
+/** Set the port up: 115200 baud, divisor 1 of 16 x the rate at 1.8432 MHz (p. 17),
+ * eight bits, no parity, one stop bit (p. 20), no interrupts (p. 23), FIFOs on and empty
+ * (p. 22), DTR and RTS on (p. 23). */
+static inline void ip_log_setup(uint16_t base)
+{
+    IP_LOG_OUT((uint16_t)(base + IpUartLcr), 0x03);
+    IP_LOG_OUT((uint16_t)(base + IpUartIer), 0x00);
+    IP_LOG_OUT((uint16_t)(base + IpUartLcr), 0x83);
+    IP_LOG_OUT((uint16_t)(base + IpUartData), 0x01);
+    IP_LOG_OUT((uint16_t)(base + IpUartIer), 0x00);
+    IP_LOG_OUT((uint16_t)(base + IpUartLcr), 0x03);
+    IP_LOG_OUT((uint16_t)(base + IpUartFcr), 0x07);
+    IP_LOG_OUT((uint16_t)(base + IpUartMcr), 0x03);
+}
+
+/** Read the registers into the guest's model, before anything is changed: LCR, IER, MCR,
+ * the scratch register, the divisor behind DLAB (p. 18), and whether the FIFOs are on,
+ * which IIR bits 7:6 say (p. 23). LCR is put back. A received byte is not taken over. */
+static inline void ip_log_take(IpUart *u, uint16_t base)
+{
+    u->lcr = IP_LOG_IN((uint16_t)(base + IpUartLcr));
+    u->fifo = (IP_LOG_IN((uint16_t)(base + IpUartFcr)) & 0xc0) == 0xc0;
+    uint8_t modem = IP_LOG_IN((uint16_t)(base + IpUartMcr));
+    ip_uart_access(u, IpUartMcr, 0, &modem); /* and MSR, if the firmware left loopback on */
+    u->msr &= 0xf0;
+    u->scr = IP_LOG_IN((uint16_t)(base + IpUartScratch));
+    IP_LOG_OUT((uint16_t)(base + IpUartLcr), (uint8_t)(u->lcr & 0x7f));
+    u->ier = IP_LOG_IN((uint16_t)(base + IpUartIer)) & 0x0f;
+    IP_LOG_OUT((uint16_t)(base + IpUartLcr), (uint8_t)(u->lcr | 0x80));
+    u->dll = IP_LOG_IN((uint16_t)(base + IpUartData));
+    u->dlm = IP_LOG_IN((uint16_t)(base + IpUartIer));
+    IP_LOG_OUT((uint16_t)(base + IpUartLcr), u->lcr);
+    u->thre = 1;
+}
+
+/** Find the port, take its registers over for the guest and set it up (ip_log_setup()).
  * @param log zeroed.
  * @return NULL, or "NO LOG PORT": the text goes to the ring only. */
 static inline const char *ip_log_open(IpLog *log)
 {
     const uint16_t base = 0x3f8;
     if (!ip_log_uart(base)) return "NO LOG PORT";
-    IP_LOG_OUT(base + IpUartLcr, 0x03);
-    IP_LOG_OUT(base + IpUartIer, 0x00);
-    IP_LOG_OUT(base + IpUartLcr, 0x83);
-    IP_LOG_OUT(base + IpUartData, 0x01);
-    IP_LOG_OUT(base + IpUartIer, 0x00);
-    IP_LOG_OUT(base + IpUartLcr, 0x03);
-    IP_LOG_OUT(base + IpUartFcr, 0x07);
-    IP_LOG_OUT(base + IpUartMcr, 0x03);
+    ip_log_take(&log->guest, base);
+    ip_log_setup(base);
     log->base = base;
     log->ports = IpUartPorts;
     log->found = IpLogLegacy;

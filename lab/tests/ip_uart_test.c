@@ -1,11 +1,41 @@
 /* Host test of firmware/ip_uart.h, the guest's serial port: what the PC16550D data sheet
- * (SNLS378C, pp. 16-24) says a driver finds at a UART with nothing attached, and every
- * write of every value.
+ * (SNLS378C, pp. 16-24) says a driver finds at a UART with nothing attached, every write of
+ * every value, and the start state that firmware/ip_log.h takes from the real port.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_uart_test.c */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include "../../firmware/ip_uart.h"
+
+/* The port the firmware left behind, for the start state. */
+static struct { uint8_t dll, dlm, ier, lcr, mcr, scr, fifo; } fw;
+static uint8_t fw_in(uint16_t port)
+{
+    switch (port - 0x3f8) {
+    case 0: return fw.lcr & 0x80 ? fw.dll : 0;
+    case 1: return fw.lcr & 0x80 ? fw.dlm : fw.ier;
+    case 2: return fw.fifo ? 0xc1 : 0x01;
+    case 3: return fw.lcr;
+    case 4: return fw.mcr;
+    case 5: return 0x60;
+    case 7: return fw.scr;
+    default: return 0;
+    }
+}
+static void fw_out(uint16_t port, uint8_t value)
+{
+    switch (port - 0x3f8) {
+    case 0: if (fw.lcr & 0x80) fw.dll = value; break;
+    case 1: if (fw.lcr & 0x80) fw.dlm = value; else fw.ier = value & 0x0f; break;
+    case 2: fw.fifo = value & 1; break;
+    case 3: fw.lcr = value; break;
+    case 4: fw.mcr = value; break;
+    case 7: fw.scr = value; break;
+    default: break;
+    }
+}
+#define IP_LOG_IN(port) fw_in(port)
+#define IP_LOG_OUT(port,value) fw_out(port,value)
+#include "../../firmware/ip_log.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 enum { Rbr=0, Thr=0, Dll=0, Ier=1, Dlm=1, Iir=2, Fcr=2, Lcr=3, Mcr=4, Lsr=5, Msr=6, Scr=7 };
@@ -174,10 +204,33 @@ static int check_all_writes(void)
     return 0;
 }
 
+/* ip_log_open() gives the guest what the firmware left, though it sets the port up anew. */
+static int check_start(void)
+{
+    static IpLog log;
+    static const struct { uint8_t dll, dlm, ier, lcr, mcr, scr, fifo, msr; } row[]={
+        {12,0,0x05,0x1b,0x0b,0x3c,1,0x00},
+        {0x34,0x12,0x0f,0x9b,0x08,0xc3,0,0x00},          /* left with DLAB set */
+        {2,0,0x00,0x03,0x1a,0x00,1,0x90}};               /* left in loopback */
+    for (unsigned r=0;r<sizeof row/sizeof row[0];++r) {
+        fw.dll=row[r].dll; fw.dlm=row[r].dlm; fw.ier=row[r].ier; fw.lcr=row[r].lcr;
+        fw.mcr=row[r].mcr; fw.scr=row[r].scr; fw.fifo=row[r].fifo;
+        memset(&log,0,sizeof log);
+        CHECK(!ip_log_open(&log));
+        CHECK(fw.dll==1 && fw.dlm==0 && fw.ier==0 && fw.lcr==3 && fw.mcr==3 && fw.fifo==1 && fw.scr==row[r].scr);
+        box.u=log.guest; memset(box.guard,0xa5,sizeof box.guard);
+        CHECK(in(Lcr)==row[r].lcr && in(Mcr)==row[r].mcr && in(Scr)==row[r].scr && in(Msr)==row[r].msr);
+        CHECK(in(Lsr)==0x60 && in(Iir)==((row[r].ier&2 ? 0x02 : 0x01) | (row[r].fifo ? 0xc0 : 0)));
+        out(Lcr,0); CHECK(in(Ier)==row[r].ier);
+        out(Lcr,0x80); CHECK(in(Dll)==row[r].dll && in(Dlm)==row[r].dlm);
+    }
+    return 0;
+}
+
 int main(void)
 {
     if (check_reset() || check_probe() || check_loopback() || check_fifo_control() || check_iir() ||
-        check_modem() || check_all_writes()) return 1;
-    puts("ip_uart: probe, loopback, FIFO, IIR, MODEM and every write passed");
+        check_modem() || check_all_writes() || check_start()) return 1;
+    puts("ip_uart: probe, loopback, FIFO, IIR, MODEM, every write and the start state passed");
     return 0;
 }
