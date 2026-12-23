@@ -8,13 +8,23 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[299 · Exits per operation on the run loop branch](trials/299.md) — draft #493 at `9745e0e`.** One benchmark pair on `main` and one on the change: all 25 judged rows are within the limits set before the run, and a board with a faulty TSC is refused. Not shown: the cost of an exit, and several vCPUs.
+
+**[298 · The small guests with the resume flag change](trials/298.md) — draft #493 at `9745e0e`.** Fifteen declared boots end as declared, four of them on the event fixture and six on boards with four vCPUs. Not shown: an event injected at the same moment as a kick.
+
+**[297 · Forced exits among events, counted anew](trials/297.md) — draft #489 at `0774920`.** Eight declared boots end as declared. A forced exit meets a single-stepped instruction 16 times in each of two boots, and no step is lost. Not shown: one directly behind an injected event, inside a delivery or in an interrupt shadow; the guest says so.
+
+**[296 · The first code of a started vCPU](trials/296.md) — draft #499 at `4347465`.** Five declared boots end as declared: the fixture starts a vCPU on fresh pages, three forbidden starts are refused, and OVMF reaches its boot manager with two processors again. Not shown: the firmware or Windows on an image that enforces the limits.
+
+**[295 · Windows with one vCPU on the run loop branch](trials/295.md) — draft #493 at `9745e0e`.** Three declared boots, `release`, `debug` and `release +boot +smp`, end as declared. Not shown: Windows on several vCPUs, and exit counts against `main`.
+
 **[294 · The small guests on the run loop branch](trials/294.md) — draft #493 at `6d8f05d`.** Eleven of thirteen declared boots end as declared. The two others had images built without a word that their rule needs; two boots with the right images follow and meet it. Not shown: Windows on this revision.
 
 **[293 · The stock firmware starts its second processor](trials/293.md) — draft #499 at `66a0a78`.** Three declared boots end as declared: on the observation image OVMF reaches its boot manager with two processors, twice. The boots also show that its DXE core is then admitted without the hash check, because it lies at another address. Not shown: an image that enforces the limits, and Windows.
 
 **[292 · Four vCPUs at once](trials/292.md) — draft #498 at `abb3ee9`.** Seven declared boots end as declared: the stress guest passes four times, with 7,296 messages and 128 rounds of a race each, and three planted faults stop by their names. Not shown: an event injected at the same moment as a kick.
 
-**[291 · Forced exits among events](trials/291.md) — draft #489 at `c51c9ed`.** Six of eight declared boots end as declared. The new guest `fexit-events` passes four of its five parts with the word `+forced-exit`; in the single-step part no forced exit met a step, and the guest says so. Not shown: a forced exit that cuts a delivery, and Windows with the word.
+**[291 · Forced exits among events](trials/291.md) — draft #489 at `c51c9ed`.** Six of eight declared boots end as declared. The new guest `fexit-events` passes four of its five parts with the word `+forced-exit`; in the single-step part no forced exit met a step, and the guest says so. Not shown: a forced exit taken at an injected event or in an interrupt shadow, one that cuts a delivery, and Windows with the word. Corrected after publication.
 
 **[290 · Windows on the board that accepts the resume flag](trials/290.md) — draft #496 at `5b30451`.** Three declared boots with one vCPU, `release`, `debug` and `release +boot +smp`, end as declared. Not shown: that Windows runs the changed path.
 
