@@ -19,7 +19,6 @@
 #include "stock_pei_fetch.h"
 #include "stock_dxe_admit.h"
 #include "stock_pei_admit.h"
-#include "stock_pe_store.h"
 #include "stock_flash_noop.h"
 #if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
@@ -170,7 +169,6 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
     if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
     if (info==((1ull<<32)|0x3) && stock_flash_noop_write(vmcb,arena,frame,board->features,&v->events)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_pe_store_exit(vmcb,arena,frame,&v->events)) return NULL;
     if (fault>=Q35_PC_HOLE_START && fault<Q35_PC_HOLE_END) {
         /* Late OS runtime may probe the legacy VGA/ROM hole. Back the page
          * with its private RAM frame (zero-filled by the board owner). */

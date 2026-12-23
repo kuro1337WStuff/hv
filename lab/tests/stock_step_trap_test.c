@@ -1,16 +1,14 @@
 /* Host contract test for the completion of an instruction the board performs
  * for the guest (firmware/stock_event.h: stock_event_insn_done) at every
  * place that does it: the intercept retire, IN/OUT, REP INSB and OUTSB,
- * device MMIO, the two firmware store owners and HLT. The firmware headers
+ * device MMIO, the store to CODE flash and HLT. The firmware headers
  * are included unchanged, with the stand-ins of stock_disk_stop_test.c for
  * what they need from the EFI build. Guest DRAM and its page tables are
  * host memory, the nested table is the cold one w01_memory builds, and every
  * exit is authored. No VM, MSR, device or guest instruction.
  *
- * The PE store owner admits only pinned image bytes under the VMware outer
- * hypervisor, and WBINVD retires only there: the vendor leaf is a stand-in
- * for both, SHA-256 for the PE store, so what is tested there is completion,
- * not admission.
+ * WBINVD retires only under the VMware outer hypervisor: the vendor leaf is a
+ * stand-in, so what is tested there is completion, not admission.
  *
  * Windows and MSVC only (VirtualAlloc; #pragma include_alias stands in for
  * the generated pin header).
@@ -90,17 +88,7 @@ static void stock_uart_hex(UINT64 v) { (void)v; }
 static void stock_observe(const char *label, UINT64 value) { (void)label; (void)value; }
 static void pkg_observe(const char *label, UINT64 value) { (void)label; (void)value; }
 
-/* The PE store header with its two outside facts replaced: it sees the VMware
- * vendor leaf, and the image text hashes to the pin the test selects. */
-#include "../../firmware/stock_shadow_capture.h"
-static const UINT8 *test_pin;
-static void test_sha256(UINT8 out[32]) { memcpy(out,test_pin,32); }
 static void test_vmware(int r[4]) { r[0]=0x40000010; r[1]=0x61774d56; r[2]=0x4d566572; r[3]=0x65726177; }
-#define hv_sha256(data,bytes,out) ((void)(data),(void)(bytes),test_sha256(out))
-#define __cpuid(r,leaf) test_vmware(r)
-#include "../../firmware/stock_pe_store.h"
-#undef __cpuid
-#undef hv_sha256
 
 #pragma warning(push)
 #pragma warning(disable: 4505 4702)
@@ -123,8 +111,6 @@ enum { Nrips=1u<<3, DecodeAssists=1u<<7, Vector5=0x15 };
 #define TABLES 0x300000ull    /* guest PML4, PDPT, three page directories */
 #define CODE   0x400000ull    /* instruction addresses */
 #define BUFFER 0x500000ull    /* REP INSB destination and OUTSB source */
-#define SHADOW_BASE 0x1800000ull
-#define PE_BASE 0x7fc5c000ull
 #define DB_EVENT (UINT64_C(0x80000000)|(3u<<8)|1u)   /* valid, exception, vector 1, no error code */
 #define DR6_BEFORE UINT64_C(0xffffafff)             /* reset value with B3-B0, BD and BT set */
 #define DR6_AFTER  UINT64_C(0xffffeff0)             /* BS set, B3-B0 clear, BD and BT kept */
@@ -312,58 +298,22 @@ static const char *hlt(void)
     return r.outcome==StockOutcomeResume ? 0 : r.reason;
 }
 
-/* The PE store needs a shadow split, its image window and the pinned bytes. */
-static int pe_setup(void)
-{
-    const StockPeStoreSite *s=&stock_pe_store_sites[0];
-    UINT64 *pt=w01_table(arena,StockShadowPt), *ppt=w01_table(arena,StockPePt);
-    StockPeRecord *record=stock_pe_record(arena);
-    w01_table(arena,StockShadowInfo)[0]=SHADOW_BASE;
-    for (unsigned i=0;i<512;++i) {
-        const UINT64 gpa=SHADOW_BASE+(UINT64)i*4096;
-        pt[i]=(stock_ram.backing_pa+gpa)|(gpa<SHADOW_BASE+0x8000?5ull:(W01_NX|7ull));
-    }
-    w01_table(arena,W01PdRam)[SHADOW_BASE>>21]=(UINTN)w01_page(arena,StockShadowPt)|7ull;
-    record->count=1;
-    record->image[0].base=record->image[0].exec=PE_BASE; record->image[0].end=record->image[0].exec_end=PE_BASE+0x2000;
-    for (unsigned i=0;i<512;++i) {
-        const UINT64 gpa=(PE_BASE&~0x1fffffull)+(UINT64)i*4096;
-        ppt[i]=(stock_ram.backing_pa+gpa)|(gpa>=PE_BASE && gpa<PE_BASE+0x2000?5ull:(W01_NX|7ull));
-    }
-    w01_table(arena,W01PdRam+1)[(PE_BASE>>21)&511]=(UINTN)w01_page(arena,StockPePt)|7ull;
-    memcpy(dram+PE_BASE+s->rip_rva,s->bytes,s->len);
-    test_pin=stock_pe_store_s3_hash;
-    /* A table that is no longer cold has the flash XIP frames executable. */
-    for (unsigned n=0;n<1024;++n)
-        if (stock_xip_frame(W01_FLASH_GPA+n*4096)) w01_table(arena,W01PtFlash+n/512)[n%512]&=~W01_NX;
-    return stock_npt_owned(vmcb,arena,FALSE);
-}
-static const char *pe_store(void)
-{
-    const StockPeStoreSite *s=&stock_pe_store_sites[0];
-    exited(0x400,FINAL|3,(PE_BASE+s->dest_rva)&~0xfffull,0);
-    FIELD(UINT64,Rip)=PE_BASE+s->rip_rva;
-    w01_table(arena,StockPeInfo)[StockPeStoreHits]=0; /* the site's hit budget */
-    return stock_pe_store_exit(vmcb,arena,frame,&vcpu.events) ? 0 : "PE STORE REFUSED";
-}
-
-static const struct { const char *name; const char *(*run)(void); UINT64 next; int pe; } sites[]={
-    {"intercept retire",retire_advance,CODE+2,0},
-    {"intercept retire: CPUID at CPL 3",retire_cpl3,CODE+2,0},
-    {"intercept retire: CR4 write",cr4_write,CODE+3,0},
-    {"intercept retire: WBINVD",wbinvd,CODE+2,0},
-    {"intercept retire: RDMSR",msr_read,CODE+2,0},
-    {"intercept retire: WRMSR",msr_write,CODE+2,0},
-    {"IN",port_in,CODE+1,0},
-    {"OUT",port_out,CODE+1,0},
-    {"REP INSB last element",insb_one,CODE+2,0},
-    {"REP INSB count zero",insb_zero,CODE+2,0},
-    {"REP OUTSB last element",outsb_one,CODE+2,0},
-    {"device MMIO store",mmio_store,CODE+6,0},
-    {"device MMIO load",mmio_load,CODE+6,0},
-    {"CODE flash store",flash_store,CODE+2,0},
-    {"pinned PE store",pe_store,0,1},
-    {"HLT",hlt,CODE+2,0},
+static const struct { const char *name; const char *(*run)(void); UINT64 next; } sites[]={
+    {"intercept retire",retire_advance,CODE+2},
+    {"intercept retire: CPUID at CPL 3",retire_cpl3,CODE+2},
+    {"intercept retire: CR4 write",cr4_write,CODE+3},
+    {"intercept retire: WBINVD",wbinvd,CODE+2},
+    {"intercept retire: RDMSR",msr_read,CODE+2},
+    {"intercept retire: WRMSR",msr_write,CODE+2},
+    {"IN",port_in,CODE+1},
+    {"OUT",port_out,CODE+1},
+    {"REP INSB last element",insb_one,CODE+2},
+    {"REP INSB count zero",insb_zero,CODE+2},
+    {"REP OUTSB last element",outsb_one,CODE+2},
+    {"device MMIO store",mmio_store,CODE+6},
+    {"device MMIO load",mmio_load,CODE+6},
+    {"CODE flash store",flash_store,CODE+2},
+    {"HLT",hlt,CODE+2},
 };
 enum { Sites=sizeof sites/sizeof sites[0] };
 
@@ -372,8 +322,7 @@ static int every_site(void)
     for (unsigned n=0;n<Sites;++n) for (tf=0;tf<2;++tf) for (shadow=0;shadow<2;++shadow) for (rf=0;rf<2;++rf) {
         site_name=sites[n].name;
         CHECK(cold());
-        if (sites[n].pe) CHECK(pe_setup());
-        const UINT64 next=sites[n].pe ? PE_BASE+stock_pe_store_sites[0].rip_rva+stock_pe_store_sites[0].len : sites[n].next;
+        const UINT64 next=sites[n].next;
         const char *stop=sites[n].run();
         if (tf && sites[n].run==hlt) {
             /* The manual does not place the trap of a HLT: a named stop. */
@@ -404,22 +353,21 @@ static int every_site(void)
 
 /* An event already queued when a trap is due: a named stop, the queued event
  * is not overwritten, and the owner has done nothing: no register, no guest
- * memory (buffer, image, paging A/D bits), no device and no APIC state. */
+ * memory (buffer, paging A/D bits), no device and no APIC state. */
 static int queued_event(void)
 {
     /* A queued exception (#UD), external interrupt and NMI: none is overwritten. */
     static const UINT64 others[3]={UINT64_C(0x80000306),UINT64_C(0x80000042),UINT64_C(0x80000202)};
-    static UINT8 buffer[16], image[0x2000], tables[0x5000];
+    static UINT8 buffer[16], tables[0x5000];
     tf=1; shadow=1;
     for (unsigned k=0;k<3;++k) for (unsigned n=0;n<Sites;++n) {
         const UINT64 other=others[k];
         if (sites[n].run==hlt) continue;
         site_name=sites[n].name;
         CHECK(cold());
-        if (sites[n].pe) CHECK(pe_setup());
         memset(dram+BUFFER,0x5a,sizeof buffer);
         vcpu.apic.svr=0x1ff; vcpu.apic.isr[2]=1u<<2; /* something an EOI store would clear */
-        memcpy(buffer,dram+BUFFER,sizeof buffer); memcpy(image,dram+PE_BASE,sizeof image);
+        memcpy(buffer,dram+BUFFER,sizeof buffer);
         memcpy(tables,dram+TABLES,sizeof tables);
         const StockXapic held=vcpu.apic;
         pending=other;
@@ -428,9 +376,8 @@ static int queued_event(void)
         CHECK(stop!=NULL);
         CHECK(sites[n].run!=mmio_load || !FIELD(UINT64,Rax));
         if (FIELD(UINT64,ExitCode)!=0x400) CHECK(!strcmp(stop,"SINGLE STEP WITH EVENT QUEUED"));
-        const UINT64 rip=sites[n].pe ? PE_BASE+stock_pe_store_sites[0].rip_rva : CODE;
-        CHECK(FIELD(UINT64,Rip)==rip && FIELD(UINT32,0x68)==1 && FIELD(UINT64,Dr6)==DR6_BEFORE && vcpu.events.queued==other);
-        CHECK(!memcmp(buffer,dram+BUFFER,sizeof buffer) && !memcmp(image,dram+PE_BASE,sizeof image));
+        CHECK(FIELD(UINT64,Rip)==CODE && FIELD(UINT32,0x68)==1 && FIELD(UINT64,Dr6)==DR6_BEFORE && vcpu.events.queued==other);
+        CHECK(!memcmp(buffer,dram+BUFFER,sizeof buffer));
         CHECK(!memcmp(tables,dram+TABLES,sizeof tables) && !memcmp(&held,&vcpu.apic,sizeof held));
         if (FIELD(UINT64,ExitCode)==0x7b) {
             CHECK(!board.ports.offset && *stock_cpu_gpr(vmcb,frame,0)==0);
@@ -439,7 +386,7 @@ static int queued_event(void)
         /* Without TF nothing is queued, so the event already there stays and
          * the instruction completes. */
         FIELD(UINT64,Flags)=2;
-        CHECK(!stock_event_insn_done(&vcpu.events,vmcb,rip+2) && vcpu.events.queued==other && !FIELD(UINT32,0x68));
+        CHECK(!stock_event_insn_done(&vcpu.events,vmcb,CODE+2) && vcpu.events.queued==other && !FIELD(UINT32,0x68));
     }
     return 0;
 }
@@ -528,11 +475,6 @@ static int late_refusals(void)
         CHECK(!stock_flash_noop_write(vmcb,arena,frame,board.features,&vcpu.events));
         if (untouched(0)) return 1;
     }
-    site_name="PE store: image bytes changed"; CHECK(cold() && pe_setup());
-    test_pin=stock_pe_store_dxe_hash;
-    CHECK(pe_store()!=0);
-    CHECK(FIELD(UINT32,0x68)==1 && FIELD(UINT64,Dr6)==DR6_BEFORE && !vcpu.events.queued &&
-          FIELD(UINT64,Rip)==PE_BASE+stock_pe_store_sites[0].rip_rva && !w01_table(arena,StockPeInfo)[StockPeStoreHits]);
     return 0;
 }
 
@@ -654,7 +596,7 @@ int main(void)
     UINT8 *reserve=VirtualAlloc(NULL,(size_t)(Q35_LOW_DRAM_BYTES+Q35_LOW_DRAM_ALIGNMENT),MEM_RESERVE,PAGE_NOACCESS);
     if (!reserve) { fprintf(stderr,"cannot reserve the DRAM model\n"); return 2; }
     dram=(UINT8 *)(((UINTN)reserve+Q35_LOW_DRAM_ALIGNMENT-1)&~(UINTN)(Q35_LOW_DRAM_ALIGNMENT-1));
-    if (!ram(0,0x200000) || !ram(TABLES,0x300000) || !ram(SHADOW_BASE,0x200000) || !ram(PE_BASE&~0x1fffffull,0x200000)) {
+    if (!ram(0,0x200000) || !ram(TABLES,0x300000)) {
         fprintf(stderr,"cannot commit the DRAM model\n");
         return 2;
     }
