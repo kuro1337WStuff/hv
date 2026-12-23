@@ -854,6 +854,34 @@ def arm_mismatch(hv, nohv):
             if not (close(*arms) if fact == 'mem_mb' else arms[0] == arms[1])}
 
 
+# Without a forced exit a guest that only computes gets no clock interrupt until it exits by itself, and
+# Windows' performance counter went backward after such batches of 2.6 s (journal trial 306).
+MAX_BATCH_MS = 1000
+MAX_TARGET_MS = MAX_BATCH_MS // 2  # calibration doubles the work: a batch can last twice the target
+FORCED_EXIT = 1 << 8  # HvCfgForcedExit in firmware/hv_config.h, a bit of the HV:CFG: line's MASK
+EXITING_ROWS = ('idle_sleep',)  # one long batch by design, in which the processors do exit
+
+
+def check_batch_length(hv, serial):
+    """Refuse a run of the hypervisor arm with batches longer than MAX_BATCH_MS, unless its image was
+    built with +forced-exit. A log without an HV:CFG: line does not show that word. A batch is as long
+    as the longer of its two clocks says: the counter this rule is about can have lost time."""
+    mask = [int(m[1], 16) for line in serial['config_lines'] if (m := re.search(':MASK=([0-9A-F]{16})', line))]
+    if mask and mask[0] & FORCED_EXIT:
+        return
+    target, rate = hv['run']['target_ms'], hv['end']['tsc_hz_est']
+    require(target <= MAX_TARGET_MS,
+            f'hv run: --target-ms {target} is above {MAX_TARGET_MS} on an image without +forced-exit: a batch can '
+            f'then last longer than {MAX_BATCH_MS} ms without a clock interrupt')
+    for w in table_rows(hv):
+        if 'status' in w or w['workload'] in EXITING_ROWS:
+            continue
+        longest = max(w['ns_per_unit_max'] / 1e6, w['tsc_per_unit_max'] * 1e3 / rate) * w['batch_units']
+        require(longest <= MAX_BATCH_MS,
+                f'hv run: row {w["workload"]} (index {w["index"]}): a batch lasted {longest:.0f} ms, above '
+                f'{MAX_BATCH_MS} ms on an image without +forced-exit')
+
+
 def check_hv(hv, serial):
     """Cross-checks that make one hv guest log and one serial log the same completed run:
     the guest's exit counts are receipts on the serial log, the run ended there with its
@@ -861,6 +889,7 @@ def check_hv(hv, serial):
     ticks and the end-of-benchmark dump is this run's. Returns the facts used downstream."""
     check_run(hv, 'hv')
     require(not serial['stop_markers'], f'serial log has stop markers: {serial["stop_markers"][:3]}')
+    check_batch_length(hv, serial)
     timed = {w['workload']: w for w in hv['workloads']}
     first_count, last_count, ping_indices = check_counts(hv, serial)
     if hv['run']['profile'] != 'on':

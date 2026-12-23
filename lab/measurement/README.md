@@ -391,6 +391,21 @@ build word `clock-fault`), and only in the `rdtsc_lfence` loop: that image alter
 RDTSCP is not offered under the hypervisor. No test or image feeds a backward sample to the `rdtscp`
 loop. The QPC faults of the simulator go through `work_qpc`, whose compare is the program's own C code.
 
+**Batch length.** Keep a batch at or below **1 s**, which means `--target-ms` at or below 500: calibration
+doubles the work, so a batch can last up to about twice the target. The default of 40 ms is far below
+that. The board gives a guest its clock interrupt when the guest exits. A program that only computes does
+not exit, so without the build word `+forced-exit` Windows gets no clock interrupt for the whole batch. In
+[trial 306](../../journal/trials/306.md) batches of 2.6 s made its performance counter go backward twice in
+one run; with the word it did not. The longest batch of the pairs of [trial 299](../../journal/trials/299.md),
+0.37 s, did no harm. Lengths between the two have not been tried. The limit has a reason but no
+measurement behind it: Windows reads a 24-bit timer there that wraps after 4.69 s, and 1 s is less than a
+quarter of that.
+
+`hvbench_results.py` refuses a longer target, or a row with a longer batch by either clock, from an image
+whose `HV:CFG:` line does not show the word (bit 8 of `MASK`). A log without that line is treated as an
+image without the word. The control is not limited, and neither is `idle_sleep`, which sleeps. The word cannot be
+built together with `+smp2`, so on several vCPUs the limit always holds.
+
 Choices the templates leave open, made here and recorded in the log where they can differ: buffer sizes
 of 64 MiB where the row name gives none, the 8 MiB file, the 10 s due time of `timer_arm_cancel`, the
 256 MiB and one node per page of `mem_random_chase`, the 1 ms resolution of `timer_wait_500us`, and
@@ -848,6 +863,7 @@ does not identify the hypervisor image.
 | `<arm> run of a cohort does not name a clean hvbench revision` | `hvbench.exe` was built outside a checkout or from modified sources (`rev=unknown`, `rev=...-dirty`) |
 | `<arm> runs do not hold the same measured rows` | the runs of one arm did not go through the same rows |
 | `the hv run has N processors, its control M: ...` | a guest with several vCPUs and a control of another size |
+| `hv run: --target-ms N is above 500 ...`, `hv run: row <name> (index N): a batch lasted N ms, above 1000 ms ...` | batches too long for an image without `+forced-exit` ([Batch length](#clock-checks)) |
 | `window <name> is of N vCPU(s), the run header counts M processor(s)`, `the serial end dump is of ...` | the profile and Windows disagree on the number of processors |
 | `window <name>: the vCPU lines add up to <field> N, the window has <total> M`, `window <name>: vCPU K books N cycles in M` | the vCPU lines are not the shares of their window |
 | `... announces N vCPU lines, has M`, `vCPU lines are not 0, 1, ...`, `VCPU line outside its place` | a vCPU line is missing or misplaced |

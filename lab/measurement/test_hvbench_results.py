@@ -888,6 +888,64 @@ class TestClockProof(unittest.TestCase):
                 'tsc_per_unit_max=312.500 check=0x2 errors=3 calib_units=15 check_kind=clock')), serial, 'synthetic')
 
 
+class TestBatchLength(unittest.TestCase):
+    """A long batch without a clock interrupt (journal trial 306) needs an image built with +forced-exit."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def validate(self, hv=lambda t: t, serial=lambda t: t):
+        paths = []
+        for path, edit in zip(COHORT_TIMING[0], (hv, serial)):
+            paths.append(Path(self.tmp.name) / path.name)
+            paths[-1].write_text(edit(path.read_text(encoding='utf-8')), encoding='utf-8', newline='')
+        return results.validate(*paths, 'synthetic')['summary']['result']
+
+    @staticmethod
+    def forced(text):
+        return text.replace(f':MASK={0:016X}', f':MASK={0x100:016X}')
+
+    @staticmethod
+    def target(ms):
+        return lambda text: text.replace(' target_ms=40 ', f' target_ms={ms} ')
+
+    @staticmethod
+    def longer(field, ms):
+        """The longest batch of yield_sleep0 by one clock, set to @ms (20,000 units a batch)."""
+        per_unit = ms * 1e6 / 20_000 * (1 if field == 'ns' else synthetic_hvbench.GUEST_TSC_PER_TICK['hv'] / 100)
+        return lambda text: re.sub(rf'(workload=yield_sleep0 .*{field}_per_unit_max=)[0-9.]+',
+                                   lambda m: f'{m[1]}{per_unit:.3f}', text)
+
+    def test_the_target_is_limited_without_the_word(self):
+        self.assertEqual(self.validate(self.target(500)), 'VALID')
+        with self.assertRaisesRegex(ValueError, r'^hv run: --target-ms 501 is above 500 on an image without \+forced-exit'):
+            self.validate(self.target(501))
+        self.assertEqual(self.validate(self.target(2000), self.forced), 'VALID')
+        # an image that prints no configuration line does not show the word
+        with self.assertRaisesRegex(ValueError, '--target-ms 2000 is above 500'):
+            self.validate(self.target(2000), lambda t: re.sub('HV:CFG:.*\n', '', t))
+        # the profile bit of a bench image is not that word
+        with self.assertRaisesRegex(ValueError, '--target-ms 2000 is above 500'):
+            self.validate(self.target(2000), lambda t: t.replace(f':MASK={0:016X}', f':MASK={0x80:016X}'))
+
+    def test_a_long_batch_is_refused_by_either_clock(self):
+        long = self.longer('tsc', 1001)
+        with self.assertRaisesRegex(ValueError, r'^hv run: row yield_sleep0 \(index 8\): a batch lasted 1001 ms, above '
+                                                r'1000 ms on an image without \+forced-exit$'):
+            self.validate(long)
+        self.assertEqual(self.validate(self.longer('tsc', 999)), 'VALID')
+        self.assertEqual(self.validate(long, self.forced), 'VALID')
+        run = results.select_run(results.parse_log(COHORT_TIMING[0][0].read_text(encoding='utf-8')), 'hv')
+        next(w for w in run['workloads'] if w['workload'] == 'yield_sleep0')['ns_per_unit_max'] = 1001e6 / 20_000
+        with self.assertRaisesRegex(ValueError, 'a batch lasted 1001 ms'):
+            results.check_batch_length(run, dict(config_lines=[]))
+
+    def test_the_control_may_run_long_batches(self):
+        run = results.select_run(results.parse_log(self.target(2000)(COHORT_NOHV[0].read_text(encoding='utf-8'))), 'nohv')
+        results.check_run(run, 'nohv')
+
+
 class TestSeveralVcpus(unittest.TestCase):
     """A board with two vCPUs: profile layout 4 (synthetic_hvbench.smp_texts)."""
 
