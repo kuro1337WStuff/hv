@@ -110,6 +110,7 @@ STAGED = {
     'stock_board_join_test.c': (HARNESS, ('', '/DHV_OUTER_NVME', '/DHV_OUTER_NVME /DHV_FORCED_EXIT=1')),
     'stock_board_stop_test.c': (HARNESS, ('', RELEASE, *FORCED)),
     'stock_run_loop_test.c': (HARNESS, ('', RELEASE)),
+    'stock_svm_ud_test.c': (HARNESS, ('', RELEASE)),
     'stock_run_join_test.c': (HARNESS, ('', RELEASE, *FORCED)),
     'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('', RELEASE, FORCED[0])),
     'stock_run_interleave_test.c': (HARNESS, ('', FORCED[0])),

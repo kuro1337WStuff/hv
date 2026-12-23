@@ -54,11 +54,12 @@ runs here. A small model stands in for the stock board:
 - the xAPIC version register, and fw_cfg item 0 through ports 510h and 511h;
 - the register accesses of part 12 as the board answers them: EFER, CR4,
   APIC_BASE and PerfCtr0, RDPMC, INVLPGB, INVPCID and TLBSYNC, and RDTSC and
-  RDPMC at CPL 3 by CR4.TSD and CR4.PCE. A fault at CPL 3 is delivered on the
-  stack RSP0 of the TSS names, with the user CS and SS in its frame (AMD APM
-  vol. 2, 24593 Rev. 3.46, section 8.9.3, physical pp. 746-748). The processor
-  loads a null SS then; here SS stays what it was at CPL 0, which the guest does
-  not read. Unicorn runs the code at CPL 3 on the guest's own GDT and tables.
+  RDPMC at CPL 3 by CR4.TSD and CR4.PCE, and CLGI there as #UD
+  (stock_svm_ud.h). A fault at CPL 3 is delivered on the stack RSP0 of the TSS
+  names, with the user CS and SS in its frame (AMD APM vol. 2, 24593 Rev. 3.46,
+  section 8.9.3, physical pp. 746-748). The processor loads a null SS then; here
+  SS stays what it was at CPL 0, which the guest does not read. Unicorn runs the
+  code at CPL 3 on the guest's own GDT and tables.
 
 It checks the guest's logic: its serial lines, that every case of part 2 and
 the second INT1 really start their delivery on a page they may not write and
@@ -145,6 +146,7 @@ MOV_RAX_CR4 = b'\x0f\x20\xe0'
 MOV_CR4_RAX = b'\x0f\x22\xe0'
 RDPMC = b'\x0f\x33'
 UD2 = b'\x0f\x0b'
+CLGI = b'\x0f\x01\xdd'
 # Told apart by their first three bytes: the emulator does not know INVPCID and reports no more of it.
 TLB_INSNS = {'INVLPGB': b'\x0f\x01\xfe', 'INVPCID': b'\x66\x0f\x38\x82\x08', 'TLBSYNC': b'\x0f\x01\xff'}
 SCE, SVME, TSD, PAE, PCE, SMEP, EXTD = 1, 0x1000, 4, 0x20, 0x100, 0x100000, 0x400
@@ -431,7 +433,7 @@ class Board:
                 code[:3] in (MOV_RAX_DR6, MOV_DR6_RAX, MOV_RAX_DR7, MOV_DR7_RAX, MOV_DR7_RCX, MOV_RAX_CR4, MOV_CR4_RAX) or \
                 code[:1] in (b'\xf1', b'\xec') or \
                 any(code.startswith(v[:3]) for v in (*ABSENT.values(), *TLB_INSNS.values())) or \
-                (code[:2] == UD2 and self.cpl()) or \
+                ((code[:2] == UD2 or code[:3] == CLGI) and self.cpl()) or \
                 (code == LOAD and (address == self.rf_at or not self.mapped(self.load_address()))) or \
                 (code[:1] == b'\xf4' and 'timer-at-hlt' in self.faults and self.timer_vector() is not None):
             self.pending = ('insn', code)
@@ -654,6 +656,8 @@ class Board:
             name = 'RDPMC-4' if index == 4 else 'RDPMC-0' if not user else 'PCE-ON' if self.cr4 & PCE else 'PCE-OFF'
             return self.access(name, rip, 2, index > 3 or user and not self.cr4 & PCE,
                                lambda: self.read_pair(name, self.msrs[PERFCTR0] if index == 0 else 0))
+        if code[:3] == CLGI:
+            return self.access('SVM-CPL3', rip, 3, True, lambda: None, vector=6)
         for name, insn in TLB_INSNS.items():
             if code.startswith(insn[:3]):
                 return self.access(name, rip, len(insn), True, lambda: None, vector=6)
@@ -1296,8 +1300,8 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:PF:FAIL:CASE=BP-PF:COUNT=%016X:RIP=%016X:RSP=%016X:ERR=%016X:CR2=%016X' % (
                 1, pf['BP-PF'] + 1, pf['BAD'] + PAGE, 2, pf['BAD'] + PAGE - 8)])
         self.assertEqual(len([l for l in lines if l.startswith('EVENT:FIXTURE:DELIVER:FAIL:COUNT=0000000000000000:CASE=BP-PF:')]), 1, lines)
-        self.assertEqual(b.delivered[-30:], [14, 14, 6, 6, 6, 6, 1, 1, 1, 13, 13, *self.RF_DELIVERED,
-                                             *self.REG_DELIVERED])  # parts 7 to 12 follow
+        follow = [14, 14, 6, 6, 6, 6, 1, 1, 1, 13, 13, *self.RF_DELIVERED, *self.REG_DELIVERED]     # parts 7 to 12
+        self.assertEqual(b.delivered[-len(follow):], follow)
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:FAIL:BP-PF', ''])
 
     def test_timer_taken_at_the_hlt_fails_with_its_rip(self):
@@ -1804,11 +1808,12 @@ class EventFixtureReplay(unittest.TestCase):
         'TSC-CPL3': (6, b'\x0f\x0b', 3, None), 'APIC-EXTD': (13, b'\x0f\x30', 0, APIC_BASE_VALUE),
         'RDPMC-0': (0, b'', 0, PMC_VALUE), 'RDPMC-4': (13, RDPMC, 0, KEPT),
         'PCE-OFF': (13, RDPMC + b'\x0f\x0b', 3, KEPT), 'CR4-PCE': (0, b'', 0, 0x120),
-        'PCE-ON': (6, b'\x0f\x0b', 3, PMC_VALUE), 'INVLPGB': (6, TLB_INSNS['INVLPGB'], 0, 0),
+        'PCE-ON': (6, b'\x0f\x0b', 3, PMC_VALUE), 'SVM-CPL3': (6, CLGI + b'\x0f\x0b', 3, KEPT & 0xFFFFFFFF),
+        'INVLPGB': (6, TLB_INSNS['INVLPGB'], 0, 0),
         'INVPCID': (6, TLB_INSNS['INVPCID'], 0, 'zero'), 'TLBSYNC': (6, TLB_INSNS['TLBSYNC'], 0, 0)}
     REG_DELIVERED = [vector for vector, *_ in REG_CASES.values() if vector]
     REG_WRITES = {'EFER-SVME': EFER_LEGAL, 'CR4-SMEP': CR4_LEGAL, 'CR4-PAE': CR4_LEGAL}   # the legal bits of refused values
-    REG_REFUSED = ('EFER-SVME', 'CR4-SMEP', 'CR4-PAE', 'TSD-CPL3', 'APIC-EXTD', 'RDPMC-4', 'PCE-OFF',
+    REG_REFUSED = ('EFER-SVME', 'CR4-SMEP', 'CR4-PAE', 'TSD-CPL3', 'APIC-EXTD', 'RDPMC-4', 'PCE-OFF', 'SVM-CPL3',
                    'INVLPGB', 'INVPCID', 'TLBSYNC')
     REG_LEGAL = ('EFER-SCE', 'CR4-TSD', 'TSD-CPL0', 'CR4-TSD-OFF', 'TSC-CPL3', 'RDPMC-0', 'CR4-PCE', 'PCE-ON')
 
@@ -1820,7 +1825,7 @@ class EventFixtureReplay(unittest.TestCase):
                     verdict, case, count, vector, error, rip, site, cs, flags, rsp, ss, value, want))
 
     def reg_lines(self, b, lines):
-        """The 18 lines of part 12 when every case passes. The addresses are the
+        """The 19 lines of part 12 when every case passes. The addresses are the
         run's own; the bytes there are checked."""
         found = [l for l in lines if l.startswith('EVENT:FIXTURE:REG:')]
         self.assertEqual(len(found), len(self.REG_CASES), lines)
@@ -1855,8 +1860,8 @@ class EventFixtureReplay(unittest.TestCase):
 
     def test_refused_access_taken_without_the_fault_fails_its_case(self):
         for case in self.REG_REFUSED:
-            if case == 'APIC-EXTD' or case in TLB_INSNS:
-                continue        # the guest does not write APIC_BASE back; a TLB instruction is RAN: both below
+            if case in ('APIC-EXTD', 'SVM-CPL3') or case in TLB_INSNS:
+                continue        # the guest does not write APIC_BASE back; a TLB instruction is RAN; CLGI has no value: all below
             line = self.reg_run('open', case)
             user = self.REG_CASES[case][2]      # the stub's UD2 is the way back
             self.assertEqual((line['COUNT'], line['VEC']), (1, 6) if user else (0, 0), case)
@@ -1933,7 +1938,7 @@ class EventFixtureReplay(unittest.TestCase):
             vector, code, _, _ = self.REG_CASES[case]
             self.assertEqual(self.reg_run('twice', case)['COUNT'], 2, case)
             line = self.reg_run('past', case)
-            size = 2 if case in ('TSD-CPL3', 'PCE-OFF') else len(code)
+            size = len(code) - 2 if self.REG_CASES[case][2] else len(code)      # without the stub's UD2
             self.assertEqual((line['COUNT'], line['RIP'] - line['SITE']), (1, size), case)
             line = self.reg_run('vector', case)
             self.assertEqual((line['COUNT'], line['VEC']), (1, 19 - vector), case)

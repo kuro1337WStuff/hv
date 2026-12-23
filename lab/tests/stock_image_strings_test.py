@@ -1372,6 +1372,15 @@ class Rules(unittest.TestCase):
         modes = dict(re.findall(r'if "%STOCK_FIXTURE_MODE%"=="(\d+)" set "SMP_GUEST=(\d)"', script))
         self.assertEqual({int(mode): 0x6e + int(guest) for mode, guest in modes.items() if int(guest) > 2}, APSTART_FIX)
 
+    def test_a_fixture_guest_keeps_its_own_define_with_the_forced_exit(self):
+        """build.cmd has one variable for ml64's define, and +forced-exit writes it last: not for a guest that has its own."""
+        script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
+        own = dict(re.findall(r'^if "%SMP_GUEST%"=="(\w+)" set "EXTRA_ASM_FLAGS=/D(\w+)"$', script, re.M))
+        self.assertEqual(own, {'2': 'SMP_FIXTURE_ABSENT', '7': 'SMP_FIXTURE_STORM'})
+        rule, = re.findall(r'^if "%SW_forced-exit%"=="1" if defined SMP_GUEST (.*)set "EXTRA_ASM_FLAGS=/DSMP_FIXTURE_FEXIT"$',
+                           script, re.M)
+        self.assertEqual(set(re.findall(r'if not "%SMP_GUEST%"=="(\w+)" ', rule)), {*own, 'stress'})
+
     def test_sources_agree_on_the_fault_words(self):
         """build.cmd's words, their cl flags and the FIX values in hv_config.h are the ones modelled here."""
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
