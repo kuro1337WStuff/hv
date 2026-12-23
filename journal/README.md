@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[330 · Windows on four cores with the forced exit](trials/330.md) — draft #523 at `ac2bdbe`. Not passed.** Windows runs and no timer interrupt is lost, but processors 1 to 3 have about 100 forced exits where the declaration asks for 200. The logs cannot say whether they computed too little or got their clock interrupts in another way.
+
+**[329 · The repaired row between two cores](trials/329.md) — draft #513 at `92f339b`.** `tlb_remote_protect` now reaches the other processor: 0.53 of the exit 61h for each operation, about 0.5 declared.
+
+**[328 · Windows on two cores, each with its own forced exit](trials/328.md) — draft #523 at `ac2bdbe`.** Both boots as declared. Most forced exits of processor 0 come before their deadline, twice as many as with one virtual processor; the cause is open.
+
 **[327 · The forced exit on several virtual processors](trials/327.md) — draft #523 at `ac2bdbe`.** Each virtual processor has a timer of its own. Two processors compute at the same time in the fixture and each still gets its clock interrupts; the planted faults show as before. Ten boots as declared. No Windows yet.
 
 **[326 · Single steps into a new page](trials/326.md) — draft #522 at `da5b070`.** A program in single steps could end the guest. The fixture shows the stop without the fix and none with it. Four boots as declared.
