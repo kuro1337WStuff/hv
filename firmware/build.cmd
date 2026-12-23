@@ -502,6 +502,13 @@ rem                   timer is dead behind its self-test: every part must
 rem                   fail with LOST, and HV:FEXIT:TOTAL (+counters) must
 rem                   count the lost interrupts. A probe word: not with
 rem                   another one, a fixture guest, a fault word or smp.
+rem   breakpoints, breakpoints-negative
+rem                   a fixture image: the one vCPU starts in
+rem                   breakpoint_guest.asm, which sets hardware breakpoints and
+rem                   checks each #DB (HV_BREAKPOINTS=1|2). In the negative the
+rem                   board finds no breakpoint of an access it emulates; the
+rem                   guest must name these cases, PORT first. A probe word,
+rem                   with the rules of fexit-events.
 rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
 rem component: no preset turns it on. It combines with every other word except
 rem +smp2, and so not with a multiprocessor fixture: its rules are written for
@@ -535,6 +542,7 @@ rem   -keepvector                      the fault of INIT
 rem   -nearflush                       the fault of the flush
 rem   -tsc-probe[-negative]            the TSC probe
 rem   -fexit-events[-negative|-lost]   the forced-exit guest, in its place
+rem   -breakpoints[-negative]          the breakpoint guest, in its place
 rem   -apstart-observe                 the observation of the processor start
 rem   -smp1 | -smp2                    HV_STOCK_SMP
 rem   -forced-exit                     the forced exit, last in the name
@@ -590,6 +598,8 @@ if /i "%WORD%"=="tsc-probe-negative" set "PROBE_MODE=2"
 if /i "%WORD%"=="fexit-events" set "PROBE_MODE=1"
 if /i "%WORD%"=="fexit-events-negative" set "PROBE_MODE=2"
 if /i "%WORD%"=="fexit-events-lost" set "PROBE_MODE=3"
+if /i "%WORD%"=="breakpoints" set "PROBE_MODE=1"
+if /i "%WORD%"=="breakpoints-negative" set "PROBE_MODE=2"
 if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
@@ -674,9 +684,14 @@ if defined STOCK_PROBE if /i "%STOCK_PROBE:~0,12%"=="fexit-events" (
   set "PROBE_DEFINE=HV_FEXIT_EVENTS"
   set "PROBE_ASM=fexit_guest"
 )
+if defined STOCK_PROBE if /i "%STOCK_PROBE:~0,11%"=="breakpoints" (
+  set "PROBE_NAME=breakpoint guest"
+  set "PROBE_DEFINE=HV_BREAKPOINTS"
+  set "PROBE_ASM=breakpoint_guest"
+)
 if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The %PROBE_NAME% is not built with a fixture guest. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FAULT (echo The %PROBE_NAME% is not built with a fault word. & exit /b 1)
-if "%PROBE_DEFINE%"=="HV_FEXIT_EVENTS" if not "%SW_smp%"=="0" (echo The %PROBE_NAME% is not built with per-processor bring-up. & exit /b 1)
+if not "%PROBE_DEFINE%"=="HV_TSC_PROBE" if not "%SW_smp%"=="0" (echo The %PROBE_NAME% is not built with per-processor bring-up. & exit /b 1)
 if defined STOCK_PROBE if "%SW_smp%"=="2" (echo The %PROBE_NAME% is not built with HV_STOCK_SMP = 2. & exit /b 1)
 set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"

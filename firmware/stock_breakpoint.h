@@ -52,13 +52,19 @@ static inline unsigned stock_breakpoint_match(uint64_t dr7, const uint64_t dr[4]
 }
 
 /** The same for the stopped guest. DR0-DR3 are read from this processor, which
- * is the vCPU's own (stock_exit_policy.h), and only when DR7 enables one. */
+ * is the vCPU's own (stock_exit_policy.h), and only when DR7 enables one. In the
+ * image breakpoints-negative (HV_BREAKPOINTS = 2) it finds nothing. */
 static inline unsigned stock_breakpoint_hits(UINT8 *vmcb, StockAccessKind kind, UINT64 at, unsigned bytes)
 {
+#if defined(HV_BREAKPOINTS) && HV_BREAKPOINTS == 2
+    (void)vmcb; (void)kind; (void)at; (void)bytes;
+    return 0;
+#else
     const UINT64 control=FIELD(UINT64,Dr7);
     if (!(control&0xffu)) return 0;
     uint64_t dr[4];
     dr[0]=__readdr(0); dr[1]=__readdr(1); dr[2]=__readdr(2); dr[3]=__readdr(3);
     return stock_breakpoint_match(control,dr,(FIELD(UINT64,Cr4)>>3)&1,kind,at,bytes);
+#endif
 }
 #endif

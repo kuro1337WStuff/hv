@@ -6,8 +6,9 @@
 
 The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
-`-NAME-off`, fixture, fault word, `-tsc-probe[-negative]` or
-`-fexit-events[-negative|-lost]`, `-apstart-observe`, `-smp1` or `-smp2`,
+`-NAME-off`, fixture, fault word, `-tsc-probe[-negative]`,
+`-fexit-events[-negative|-lost]` or `-breakpoints[-negative]`,
+`-apstart-observe`, `-smp1` or `-smp2`,
 `-forced-exit`),
 so the check also holds the name to the contents. For each image:
 
@@ -42,7 +43,8 @@ image of that fixture, 51h to 53h for the forced-exit guest (fexit-events,
 -negative, -lost), 61h for the stress guest and 62h to 67h for its six fault
 images, 70h for the observation of the processor start, 71h to 74h for an
 apstart-high, apstart-pages, apstart-io or apstart-real image, 80h for a
-dxe-core-changed image, 0 otherwise. The MASK field of a forced-exit image has
+dxe-core-changed image, A1h or A2h for the breakpoint guest or its negative,
+0 otherwise. The MASK field of a forced-exit image has
 bit 8 set; DEF does not. Strings do not prove the absence of code; that rests on
 the HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
@@ -98,7 +100,9 @@ FAULTS = {
 TSC_PROBES = {'tsc-probe': (0x31, 1), 'tsc-probe-negative': (0x32, 2)}
 # The forced-exit guest's words take the same place; HV_FEXIT_EVENTS has the value.
 FEXIT_GUESTS = {'fexit-events': (0x51, 1), 'fexit-events-negative': (0x52, 2), 'fexit-events-lost': (0x53, 3)}
-PROBES = {**TSC_PROBES, **FEXIT_GUESTS}
+# And the breakpoint guest's; HV_BREAKPOINTS has the value.
+BREAKPOINT_GUESTS = {'breakpoints': (0xa1, 1), 'breakpoints-negative': (0xa2, 2)}
+PROBES = {**TSC_PROBES, **FEXIT_GUESTS, **BREAKPOINT_GUESTS}
 # The observation image of the processor start (HV_APSTART_OBSERVE) and its FIX field.
 OBSERVE, OBSERVE_FIX = 'apstart-observe', 0x70
 ALWAYS = 'always'    # never switched
@@ -339,8 +343,8 @@ def validated(config):
     if config.observe and (not config.debug or config.smp != 2 or config.fixture or config.fault or
                            config.smp_fault or config.probe):
         raise ValueError('the observation image without debug or HV_STOCK_SMP = 2, or with another guest or fault')
-    if config.probe in FEXIT_GUESTS and config.smp:
-        raise ValueError('the forced-exit guest with smp')
+    if (config.probe in FEXIT_GUESTS or config.probe in BREAKPOINT_GUESTS) and config.smp:
+        raise ValueError('the forced-exit or breakpoint guest with smp')
     if config.forced and config.smp == 2:
         raise ValueError('the forced exit with HV_STOCK_SMP = 2')
     return config
@@ -540,6 +544,10 @@ REFUSED = (
     ('debug fexit-events +smp', '', 'The forced-exit guest is not built with per-processor bring-up'),
     ('release +forced-exit fexit-events-negative', '1', 'The forced-exit guest is not built with per-processor bring-up'),
     ('debug fexit-events +smp2', '', 'The forced-exit guest is not built with per-processor bring-up'),
+    ('release breakpoints breakpoints-negative', '', 'a second probe word, breakpoints-negative'),
+    ('debug breakpoints event-fixture', '', 'The breakpoint guest is not built with a fixture guest'),
+    ('release breakpoints-negative disk-lost', '', 'The breakpoint guest is not built with a fault word'),
+    ('debug breakpoints +smp2', '', 'The breakpoint guest is not built with per-processor bring-up'),
     ('release +forced-exit +smp2', '', 'The forced exit is not built with HV_STOCK_SMP = 2'),
     ('debug +forced-exit', '2', 'The forced exit is not built with HV_STOCK_SMP = 2'),
     ('bench smp-fixture +forced-exit', '', 'The forced exit is not built with HV_STOCK_SMP = 2'),
@@ -618,6 +626,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_SMP=5 /DEXPECT_FIX=0x66'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_SMP=6 /DEXPECT_FIX=0x67'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DEXPECT_FIX=0x70'),
+    ('hv_config', '/DHV_BREAKPOINTS=1 /DEXPECT_FIX=0xa1'), ('hv_config', '/DHV_BREAKPOINTS=2 /DEXPECT_FIX=0xa2'),
     ('stock_apstart', ''), ('stock_apstart', '/DHV_BUILD_DEBUG=0'), ('stock_apstart', '/DHV_APSTART_OBSERVE=1'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
@@ -672,6 +681,11 @@ INVALID_CASES = (
     ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
     ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_DXE_CORE=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
     ('/DHV_FEXIT_EVENTS=1 /DHV_STOCK_SMP=1', 'hv_config.h: HV_FEXIT_EVENTS is not built with HV_STOCK_SMP = 1 or 2'),
+    ('/DHV_BREAKPOINTS=3', 'hv_config.h: HV_BREAKPOINTS is 0, 1 or 2'),
+    ('/DHV_BREAKPOINTS=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_BREAKPOINTS is not built together'),
+    ('/DHV_BREAKPOINTS=1 /DHV_FEXIT_EVENTS=1', 'hv_config.h: HV_BREAKPOINTS is not built together'),
+    ('/DHV_BREAKPOINTS=2 /DHV_FAULT_DISK=1', 'hv_config.h: HV_BREAKPOINTS is not built together'),
+    ('/DHV_BREAKPOINTS=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_BREAKPOINTS is not built with HV_STOCK_SMP = 1 or 2'),
     ('/DHV_FORCED_EXIT=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_FORCED_EXIT is not built with HV_STOCK_SMP = 2'),
     ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_TSC_PROBE is not built with HV_STOCK_SMP = 2'),
 )
@@ -965,9 +979,10 @@ class Rules(unittest.TestCase):
         for word, (fix, mode) in TSC_PROBES.items():
             self.assertEqual(fix, 0x30 + mode)
         self.assertIn('#elif HV_FEXIT_EVENTS\n#define HV_CFG_FIXTURE (0x50 + HV_FEXIT_EVENTS)\n', header)
+        self.assertIn('#elif HV_BREAKPOINTS\n#define HV_CFG_FIXTURE (0xa0 + HV_BREAKPOINTS)\n', header)
         for word, (_, mode) in PROBES.items():
             self.assertIn(f'if /i "%WORD%"=="{word}" set "PROBE_MODE={mode}"', script)
-        for define in ('HV_TSC_PROBE', 'HV_FEXIT_EVENTS'):
+        for define in ('HV_TSC_PROBE', 'HV_FEXIT_EVENTS', 'HV_BREAKPOINTS'):
             self.assertIn(f'set "PROBE_DEFINE={define}"\n', script)
         self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /D%PROBE_DEFINE%=%STOCK_PROBE_MODE%"\n', script)
 
