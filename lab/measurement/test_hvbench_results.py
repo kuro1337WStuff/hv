@@ -401,6 +401,31 @@ class TestCohort(unittest.TestCase):
         self.refused('same measured rows', nohv=control(quick_sleep))
         self.refused('same ratio workloads', nohv=[self.edited(p, quick_sleep) for p in COHORT_NOHV])
 
+    def test_the_carrier_of_the_wire_is_the_same_in_both_arms_and_names_the_ping_exit(self):
+        """wire_by= may be missing (CPUID). With it, both arms name one carrier, and a profile pass
+        must hold the ping requests under that carrier's EXITCODE."""
+        def said(carrier):
+            return lambda text: re.sub(r'(HVBENCH_RUN .*? wire=\w+)', rf'\1 wire_by={carrier}', text)
+
+        def as_vmmcall(text):  # the ping window's requests leave as VMMCALL exits
+            return said('vmmcall')(text).replace('workload=hypercall_ping window=delta exitcode=0x72',
+                                                 'workload=hypercall_ping window=delta exitcode=0x81')
+
+        def cohort(hv_edit, nohv_edit):
+            return results.load_cohort([(self.edited(hv, hv_edit), serial) for hv, serial in COHORT_HV],
+                                       [self.edited(path, nohv_edit) for path in COHORT_NOHV], 'synthetic')
+
+        cohort(said('cpuid'), said('cpuid'))
+        cohort(as_vmmcall, said('vmmcall'))
+        with self.assertRaisesRegex(ValueError, "arms differ in wire_by: hv 'vmmcall', nohv 'cpuid'"):
+            cohort(as_vmmcall, said('cpuid'))
+        with self.assertRaisesRegex(ValueError, 'arms differ in wire_by'):
+            cohort(as_vmmcall, lambda text: text)
+        with self.assertRaisesRegex(ValueError, 'fewer VMMCALL exits than requests'):
+            cohort(said('vmmcall'), said('vmmcall'))
+        with self.assertRaisesRegex(ValueError, "unknown wire_by 'rdtsc'"):
+            cohort(said('rdtsc'), said('rdtsc'))
+
     def test_runs_of_different_revisions_are_not_pooled(self):
         other = lambda text: text.replace(f' rev={synthetic_hvbench.REV} ', ' rev=fedcba987654 ')
         hv = [COHORT_HV[0], (self.edited(COHORT_HV[1][0], other), COHORT_HV[1][1]), COHORT_HV[2]]

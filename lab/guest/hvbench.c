@@ -16,8 +16,14 @@
  * (profile=off). If slot 33 is refused although it was wanted, the run
  * continues as a timing pass (profile=unavailable).
  *
- * Usage: hvbench.exe [--quick] [--no-profile] [--target-ms N] [--batches N] [--only NAME] [log-path]
+ * Usage: hvbench.exe [--vmmcall] [--quick] [--no-profile] [--target-ms N] [--batches N] [--only NAME] [log-path]
  *        hvbench.exe --spawn-child   (returns 0 at once: the child that process_spawn starts)
+ *   --vmmcall     carry the wire requests by VMMCALL instead of CPUID, for a
+ *                 hypervisor that CPUID does not reach. Without a hypervisor
+ *                 VMMCALL raises #UD (hvbench.asm), which is arm=nohv; so is a
+ *                 VMM that consumes the instruction and leaves R10 as sent.
+ *                 The cpuid_* rows are the same with and without it. Both arms
+ *                 of a comparison must be given the same (wire_by=)
  *   --quick       5 ms batches, 3 batches, 100 ms idle window, 300 ms of
  *                 vcpu_state_isolation (smoke test)
  *   --no-profile  timing pass: never use the exit-profile operation
@@ -54,6 +60,8 @@
  *                 rev = source revision of this build, rows = size of the
  *                 workload table, windows = RtlGetVersion major.minor.build,
  *                 mem_mb = physical memory, timer = kind of the waitable timer rows,
+ *                 wire_by = instruction that carries the wire requests (cpuid or
+ *                 vmmcall), in both arms,
  *                 clock_proof=1: this program records the clock checks
  *                 below (the result tools then require every field of them),
  *                 lfence_serializing / tsc_invariant = CPUID Fn8000_0021_EAX[2]
@@ -190,7 +198,8 @@
 #define MAX_BATCHES 31
 #define MAX_ROWS    256u /* fixed; a larger table is reported as status=short */
 
-UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10);
+UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10,
+                UINT64 by_vmmcall);
 UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count);
 UINT64 hvb_rdtsc_lfence_loop(UINT64 count, UINT64 first_last[2]);
 UINT64 hvb_rdtscp_loop(UINT64 count, UINT64 first_last[2]);
@@ -243,6 +252,7 @@ static FILE *g_log;
 static UINT32 g_seq;
 static UINT64 g_requests, g_qpc_hz;
 static int g_wire = WIRE_NOHV, g_fail;
+static int g_by_vmmcall; /* --vmmcall: the carrier of every wire request of this run */
 static int g_profile; /* nonzero: slot 33 is in use for this run */
 static UINT64 g_reestablished; /* sessions re-established after a REJECTED */
 
@@ -260,8 +270,13 @@ static void emit(const char *format, ...)
 
 static int wire_raw(UINT64 packed, UINT64 rdx, UINT64 r8, UINT64 *rax)
 {
-    UINT64 r10 = 0;
-    *rax = hvb_wire(packed, rdx, r8, HVBENCH_TAG, &r10);
+    UINT64 r10 = HV_WIRE_SENTINEL;
+    __try {
+        *rax = hvb_wire(packed, rdx, r8, HVBENCH_TAG, &r10, (UINT64)g_by_vmmcall);
+    } __except (GetExceptionCode() == EXCEPTION_ILLEGAL_INSTRUCTION ? EXCEPTION_EXECUTE_HANDLER
+                                                                    : EXCEPTION_CONTINUE_SEARCH) {
+        *rax = 1; /* VMMCALL raised #UD: nobody answered, RAX and R10 are as sent */
+    }
     ++g_requests;
     return r10 == HV_WIRE_ACCEPTED ? WIRE_OK : r10 == HV_WIRE_SENTINEL ? WIRE_NOHV : WIRE_REJECTED;
 }
@@ -386,7 +401,7 @@ static const char *const ref_check_names[] = { "ok", "slow", "fast" };
  *   span >= ref - (one QPC tick + one reference unit)                       (reading quantization)
  *   span <= ref + open + close + 3 QPC ticks + 1 reference unit             (*slack_ns = this excess)
  * hold for clocks that run at the same rate, whatever lies in the brackets: a QPC bracket holds
- * one QPC read's tail, two RDTSC reads and the request (a CPUID exit with its HV:WIRE receipt
+ * one QPC read's tail, two RDTSC reads and the request (a CPUID or VMMCALL exit with its HV:WIRE receipt
  * line), and any interrupt or descheduling of the thread there widens the bracket and the bound.
  * REF_SLOW: the first is violated (the guest's QPC ran slower than the reference); REF_FAST: the
  * second. Exact in 64-bit integers for intervals of minutes. */
@@ -1870,8 +1885,10 @@ int main(int argc, char **argv)
     char windows[40] = "unknown";
 
     if (argc == 2 && !strcmp(argv[1], "--spawn-child")) return 0; /* the child of process_spawn */
+    g_by_vmmcall = 0;
     for (a = 1; a < argc; ++a) {
         if (!strcmp(argv[a], "--quick")) { target_ms = 5; batches = 3; idle_ms = 100; }
+        else if (!strcmp(argv[a], "--vmmcall")) g_by_vmmcall = 1;
         else if (!strcmp(argv[a], "--no-profile")) want_profile = 0;
         else if (!strcmp(argv[a], "--target-ms") && a + 1 < argc) target_ms = strtoull(argv[++a], NULL, 10);
         else if (!strcmp(argv[a], "--batches") && a + 1 < argc) batches = (unsigned)strtoul(argv[++a], NULL, 10);
@@ -1925,11 +1942,12 @@ int main(int argc, char **argv)
     }
     emit("HVBENCH_RUN v=1 arm=%s wire=%s profile=%s qpc_hz=%llu target_ms=%llu batches=%u cpus=%lu uptime_ms=%llu "
          "cpu_vendor=%s cpuid1_eax=0x%08x hv_vendor=%s hv_exits_start=%llu rev=%s rows=%u windows=%s mem_mb=%llu "
-         "timer=%s clock_proof=1 lfence_serializing=%s tsc_invariant=%s\n",
+         "wire_by=%s timer=%s clock_proof=1 lfence_serializing=%s tsc_invariant=%s\n",
          g_wire == WIRE_OK ? "hv" : "nohv", wire_names[g_wire], profile, g_qpc_hz, target_ms, batches,
          system.dwNumberOfProcessors, (UINT64)GetTickCount64(), vendor, (unsigned)r[0],
          hv_vendor[0] ? hv_vendor : "none", exits_start, HVBENCH_REV,
          (unsigned)(sizeof workloads / sizeof workloads[0]), windows, (UINT64)(memory.ullTotalPhys >> 20),
+         g_by_vmmcall ? "vmmcall" : "cpuid",
          g_timer_high ? "high_resolution" : "clock_tick", cpuid_flag(0x80000021u, 0, 2), cpuid_flag(0x80000007u, 3, 8));
     if (g_wire == WIRE_REJECTED || (g_wire == WIRE_OK && !counted)) g_fail = 1; /* answered, then refused */
     if (g_profile) print_window("__at_start__", 0, read_total(&g_total_start));
