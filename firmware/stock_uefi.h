@@ -743,8 +743,17 @@ static StockExitResult stock_handle_npf(void *context, UINT8 *vmcb, UINT64 frame
     return stop ? stock_exit_terminal(stop,0) : stock_exit_resume();
 }
 
+/** The outcome of a served port access: resume, or the stop of the reset, the
+ * power-off or the sleep state that the write asked for. */
+static StockExitResult stock_port_served(const StockPeiPorts *board)
+{
+    const char *stop=stock_power_stop(board->power);
+    return stop ? stock_exit_terminal(stop,0) : stock_exit_resume();
+}
+
 /** IOIO (7Bh): stock_port_exit decodes EXITINFO1 and retires through
- * EXITINFO2 itself, so success is Resume. A refusal logs `HV:IOFAIL` with
+ * EXITINFO2 itself, so success is Resume, unless the write asked for a reset
+ * or a power-off (stock_port_served). A refusal logs `HV:IOFAIL` with
  * the decoder's reason (`:WHY=`) and stops; it is never skipped. */
 static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
@@ -756,9 +765,9 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
 #if HV_APSTART_OBSERVE
     /* A started vCPU before 64-bit mode is served too, at CPL 0. */
     if (stock_port_exit_as(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events,
-                           c->vcpu->pre_long && !FIELD(UINT8,0x4cb))) return stock_exit_resume();
+                           c->vcpu->pre_long && !FIELD(UINT8,0x4cb))) return stock_port_served(board);
 #else
-    if (stock_port_exit(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events)) return stock_exit_resume();
+    if (stock_port_exit(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events)) return stock_port_served(board);
 #endif
     stock_uart("HV:IOFAIL="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rax)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2));
