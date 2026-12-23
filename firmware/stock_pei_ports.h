@@ -390,13 +390,15 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
                 /* PM1_CNT, 32 bits. SLP_EN (bit 13) is write-only and enters the
                  * state of SLP_TYP (bits 12:10): 111b is soft off, 000b the
                  * working state (ICH9, physical p. 507). The pinned firmware
-                 * (edk2 556dcfb4) turns the machine off with 000b. */
+                 * (edk2 556dcfb4) turns the machine off with 000b. Read as 0:
+                 * SLP_EN, GBL_RLS (bit 2, the same page) and the reserved bits
+                 * 15:14 (ACPI 6.6, physical p. 153). */
                 const unsigned shift=(off-4u)*8u;
                 const uint32_t mask=(bytes==4?UINT32_MAX:(UINT32_C(1)<<(bytes*8u))-1u);
                 if (input) { *value=((uint32_t)board->pm1_cnt>>shift)&mask; return 1; }
                 const uint32_t written=(*value&mask)<<shift;
                 const uint32_t now=((uint32_t)board->pm1_cnt&~(mask<<shift))|written;
-                board->pm1_cnt=(uint16_t)(now&~0x2000u);
+                board->pm1_cnt=(uint16_t)(now&~0xe004u);
                 if (written&0x2000u) {
                     const uint32_t type=(now>>10)&7u;
                     board->power=type==0u || type==7u ? StockPowerOff : StockPowerSleep;

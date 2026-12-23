@@ -198,12 +198,18 @@ static int power_requests(Q35LowRam *ram)
         CHECK(out(&b,cases[i].port,cases[i].bytes,cases[i].second) && b.power==cases[i].power);
         CHECK(!stock_power_stop(b.power)==(cases[i].power==StockPowerNone));
     }
-    /* What is read back: CF9h bits 3:1, and PM1_CNT without SLP_EN. */
+    /* What is read back: CF9h bits 3:1, and PM1_CNT without SLP_EN, GBL_RLS and
+     * bits 15:14. A byte write leaves the other byte alone. */
     StockPeiPorts b=STOCK_PEI_COLD(ram);
     b.pci.acpi_enable=0x80; b.pci.pm_base=0x600;
     CHECK(read_eq(&b,0xcf9,1,0) && out(&b,0xcf9,1,0xfb) && read_eq(&b,0xcf9,1,0x0a) && !b.power);
     CHECK(out(&b,0x604,2,0x3c01) && read_eq(&b,0x604,2,0x1c01) && read_eq(&b,0x605,1,0x1c) && read_eq(&b,0x604,4,0x1c01));
     CHECK(!out(&b,0xcf9,2,6));
+    StockPeiPorts c=STOCK_PEI_COLD(ram);
+    c.pci.acpi_enable=0x80; c.pci.pm_base=0x600;
+    CHECK(out(&c,0x604,2,0xdc07) && read_eq(&c,0x604,2,0x1c03) && !c.power);
+    CHECK(out(&c,0x604,1,0x01) && read_eq(&c,0x604,2,0x1c01));
+    CHECK(out(&c,0x605,1,0x14) && read_eq(&c,0x604,2,0x1401) && !c.power);
     return 0;
 }
 
