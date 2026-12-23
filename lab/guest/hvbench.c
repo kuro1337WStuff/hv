@@ -80,6 +80,11 @@
  *                 check adds up: state_gpr, state_sse, state_x87 and
  *                 state_control (registers that came back wrong) and state_idle
  *                 (processors whose thread compared nothing)
+ *                 status=skipped reason=helper_stuck: a helper thread or child
+ *                 did not end within 5 s of being told to; the run ends there
+ *                 (HVBENCH_END result=FAIL)
+ *   HVBENCH_ROW   workload and index, before that row's setup. On disk before
+ *                 the row starts, so that a log cut short names its last row
  *   HVBENCH_XPROF one per profile window (arm=hv only): window totals.
  *                 fast_count / fast_cycles are the exits the hypervisor's
  *                 entry stub retired without reaching its run loop (zero
@@ -692,6 +697,19 @@ static UINT64 timer_wake(UINT64 units, LONGLONG due_100ns)
 static __declspec(noinline) UINT64 work_timer_wake_500us(UINT64 units) { return timer_wake(units, 5000); }
 static __declspec(noinline) UINT64 work_timer_wake_5ms(UINT64 units) { return timer_wake(units, 50000); }
 
+/* The longest wait for another thread or a child process, 5 s; the host test shortens it. A wake-up
+ * that got lost must not keep the program: a helper that does not end in this time is stuck. */
+static DWORD g_timeout_ms = 5000;
+static int g_stuck;
+/* Waits for a helper that was told to end. When it does not, the run ends with this row (main): the
+ * helper may still use what it was given, so the caller leaves that allocated and starts no other. */
+static int join(HANDLE helper)
+{
+    if (WaitForSingleObject(helper, g_stuck ? 0 : g_timeout_ms) == WAIT_OBJECT_0) return 1;
+    g_stuck = g_fail = 1;
+    return 0;
+}
+
 /* context_switch_same_vp: this thread and one helper thread, both bound to
  * the processor this thread is on, hand control to each other through two
  * auto-reset events with SignalObjectAndWait. One roundtrip = here ->
@@ -700,6 +718,7 @@ static __declspec(noinline) UINT64 work_timer_wake_5ms(UINT64 units) { return ti
 static HANDLE g_switch_here, g_switch_peer, g_switch_thread;
 static volatile LONG g_switch_stop;
 static DWORD_PTR g_switch_old_mask;
+/* Its own waits have no limit: teardown_switch() signals it, and join() bounds what follows. */
 static DWORD WINAPI switch_peer(LPVOID unused)
 {
     (void)unused;
@@ -715,7 +734,7 @@ static void teardown_switch(void)
         InterlockedExchange(&g_switch_stop, 1);
         SetEvent(g_switch_peer);
         /* Even a peer whose affinity could not be set must exit before its events close. */
-        WaitForSingleObject(g_switch_thread, INFINITE);
+        if (!join(g_switch_thread)) return;
         if (!GetExitCodeThread(g_switch_thread, &code) || code) g_fail = 1;
         CloseHandle(g_switch_thread);
     }
@@ -756,7 +775,7 @@ static int setup_wake(void)
 static __declspec(noinline) UINT64 work_switch(UINT64 roundtrips)
 {
     while (roundtrips--)
-        if (SignalObjectAndWait(g_switch_peer, g_switch_here, 5000, FALSE) != WAIT_OBJECT_0) return 1;
+        if (SignalObjectAndWait(g_switch_peer, g_switch_here, g_timeout_ms, FALSE) != WAIT_OBJECT_0) return 1;
     return 0;
 }
 
@@ -783,7 +802,7 @@ static UINT64 spawn_children(UINT64 processes, const WCHAR *mode, DWORD timeout)
         if (WaitForSingleObject(child.hProcess, timeout) != WAIT_OBJECT_0) {
             /* Only our own short-lived child. Reap it before leaving this failed batch. */
             TerminateProcess(child.hProcess, 1);
-            WaitForSingleObject(child.hProcess, INFINITE);
+            join(child.hProcess);
         } else if (!GetExitCodeProcess(child.hProcess, &code)) code = 1;
         CloseHandle(child.hThread); CloseHandle(child.hProcess);
         if (code) return 1;
@@ -947,8 +966,8 @@ static __declspec(noinline) UINT64 work_ping(UINT64 requests)
  * thread read and published just before it handed the token over: a lower value is a
  * cross-processor monotonicity violation. One roundtrip = A -> B -> A, two handovers.
  * check (kind clock) = violations of both threads, both clocks. A handover that B does not
- * return within g_cross_timeout_ms (5 s, as context_switch_same_vp's wait) adds one fault and
- * stops the row like a failed thread handoff (status=skipped, the run fails). With fewer than
+ * return within g_timeout_ms adds one fault and stops the row like a failed thread handoff
+ * (status=skipped, the run fails). With fewer than
  * two processors in the mask the row is unsupported (reason=one_processor). Only the first
  * processor group is used (a DWORD_PTR affinity mask). */
 static struct {
@@ -961,7 +980,6 @@ static struct {
 } g_cross;
 static HANDLE g_cross_thread;
 static DWORD_PTR g_cross_old_mask;
-static DWORD g_cross_timeout_ms = 5000; /* the host test shortens it */
 
 /* One reception: read both clocks, count those below the other thread's published values, publish. */
 static void cross_receive(volatile UINT64 *violations)
@@ -992,15 +1010,13 @@ static DWORD WINAPI cross_peer(LPVOID unused)
         }
     }
 }
-/* Stops the helper and waits for it without a limit, as teardown_switch does: a helper that never
- * exits keeps the program here. */
 static void teardown_cross(void)
 {
     if (g_cross_thread) {
         DWORD code;
         InterlockedExchange(&g_cross.stop, 1);
         ResumeThread(g_cross_thread); /* a peer still suspended by a failed setup */
-        WaitForSingleObject(g_cross_thread, INFINITE);
+        if (!join(g_cross_thread)) return;
         if (!GetExitCodeThread(g_cross_thread, &code) || code) g_fail = 1;
         CloseHandle(g_cross_thread);
     }
@@ -1040,7 +1056,7 @@ static __declspec(noinline) UINT64 work_cross(UINT64 roundtrips)
         while (g_cross.turn != 0) {
             if (++spins & 4095u) { YieldProcessor(); continue; }
             SwitchToThread();
-            if (GetTickCount64() - start > g_cross_timeout_ms) { /* B did not hand the token back */
+            if (GetTickCount64() - start > g_timeout_ms) { /* B did not hand the token back */
                 g_cross.timed_out = 1;
                 return violations + g_cross.peer_violations + 1;
             }
@@ -1057,7 +1073,7 @@ static __declspec(noinline) UINT64 work_cross(UINT64 roundtrips)
  *   tlb_remote_protect   work_protect: VirtualProtect of that page, read-only and read/write in turn
  *   tlb_remote_decommit  commit one page of a reserved region, write it, decommit it
  * check = failed calls, plus the helpers that read nothing during the batch: after its last unit a
- * batch waits for each of them, up to g_cross_timeout_ms. A helper that runs costs no wait. */
+ * batch waits for each of them, up to g_timeout_ms. A helper that runs costs no wait. */
 static struct {
     HANDLE thread[MAX_PROCESSORS];
     unsigned count;
@@ -1080,7 +1096,7 @@ static UINT64 remote_idle(const UINT64 *before)
     unsigned i;
     for (i = 0; i < g_remote.count; ++i)
         while (g_remote.reads[i].count == before[i]) {
-            if (GetTickCount64() - start > g_cross_timeout_ms) { ++idle; break; }
+            if (GetTickCount64() - start > g_timeout_ms) { ++idle; break; }
             YieldProcessor();
         }
     return idle;
@@ -1091,9 +1107,9 @@ static void teardown_remote(void)
     InterlockedExchange(&g_remote.stop, 1);
     for (i = 0; i < g_remote.count; ++i) {
         ResumeThread(g_remote.thread[i]); /* a helper still suspended by a failed setup */
-        WaitForSingleObject(g_remote.thread[i], INFINITE);
-        CloseHandle(g_remote.thread[i]);
+        if (join(g_remote.thread[i])) CloseHandle(g_remote.thread[i]);
     }
+    if (g_stuck) return; /* a helper may still read the page */
     g_remote.count = 0;
     if (g_remote_old_mask) SetThreadAffinityMask(GetCurrentThread(), g_remote_old_mask);
     g_remote_old_mask = 0;
@@ -1237,7 +1253,7 @@ static __declspec(noinline) UINT64 work_state(UINT64 ms)
     }
     InterlockedExchange(&g_state_stop, 1);
     for (i = 0; i < count; ++i) {
-        if (thread[i]) { WaitForSingleObject(thread[i], INFINITE); CloseHandle(thread[i]); }
+        if (thread[i] && join(thread[i])) CloseHandle(thread[i]);
         g_state_checks += g_state[i].checks;
         g_state[i].wrong[STATE_IDLE] = !g_state[i].checks;
         for (k = 0; k < STATE_KINDS; ++k) { g_state_wrong[k] += g_state[i].wrong[k]; check += g_state[i].wrong[k]; }
@@ -1438,7 +1454,8 @@ static int run_batch(const Workload *w, UINT64 units, Batch *batch)
     }
     /* timer_wait_500us: the batch must have lasted the time its waits asked for */
     if (w->run == work_timer_wait_500us && qpc_ns(batch->qpc) + 1e6 < (double)units * 500e3) batch->check = units;
-    /* No further calibration or timing after a failed child or peer handoff. */
+    /* No further calibration or timing after a failed child or peer handoff, or beside a stuck helper. */
+    if (g_stuck) return 0;
     return !batch->check || (w->run != work_spawn && w->run != work_switch && !(w->run == work_cross && g_cross.timed_out));
 }
 
@@ -1632,6 +1649,7 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     /* close the window before anything is printed: console and file output are not the workload */
     if (marked) window = read_window(1, since, &g_window_clocks);
     if (w->teardown) w->teardown();
+    if (g_stuck) goto stuck; /* its batches ran beside a helper that no longer answers */
     /* failed units or clock faults: every batch counts, calibration included */
     errors = w->check_kind != CHECK_VALUE ? errors + check : 0;
     if (errors) g_fail = 1;
@@ -1672,7 +1690,9 @@ skipped:
         goto unavailable;
     }
     if (ready == SETUP_OK && w->teardown) w->teardown();
-    emit("HVBENCH v=1 workload=%s index=%u unit=%s status=skipped\n", w->name, index, w->unit);
+stuck:
+    emit("HVBENCH v=1 workload=%s index=%u unit=%s status=skipped%s\n", w->name, index, w->unit,
+         g_stuck ? " reason=helper_stuck" : "");
     g_fail = 1;
     return 0;
 }
@@ -1790,8 +1810,14 @@ int main(int argc, char **argv)
     outer0 = harness_tsc();
     q0 = harness_qpc();
     tsc0 = harness_tsc();
-    for (i = 0; i < sizeof workloads / sizeof workloads[0]; ++i)
-        if (!only || !strcmp(only, workloads[i].name)) done += (unsigned)measure(&workloads[i], i, target_ms, batches);
+    for (i = 0; i < sizeof workloads / sizeof workloads[0] && !g_stuck; ++i)
+        if (!only || !strcmp(only, workloads[i].name)) {
+            /* on disk before the row starts: if the machine is stopped in the middle, the log names the row */
+            emit("HVBENCH_ROW v=1 workload=%s index=%u\n", workloads[i].name, i);
+            fflush(stdout);
+            if (g_log && (fflush(g_log) != 0 || _commit(_fileno(g_log)) != 0)) g_fail = 1;
+            done += (unsigned)measure(&workloads[i], i, target_ms, batches);
+        }
     tsc1 = harness_tsc();
     q1 = harness_qpc();
     outer1 = harness_tsc();

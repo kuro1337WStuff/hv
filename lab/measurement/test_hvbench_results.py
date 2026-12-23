@@ -948,6 +948,34 @@ class TestProcessorRows(unittest.TestCase):
             self.validate(lambda t: t.replace(' state_idle=0', ''))
 
 
+class TestStartedRows(unittest.TestCase):
+    """HVBENCH_ROW: the program names each row before it starts."""
+
+    def setUp(self):
+        text = COHORT_TIMING[0][0].read_text(encoding='utf-8')
+        self.old, self.text = text, re.sub(r'(?m)^(?=HVBENCH v=1 workload=(\S+) index=(\d+) )',
+                                           r'HVBENCH_ROW v=1 workload=\1 index=\2\n', text)
+
+    def test_a_log_cut_short_names_the_row_it_stops_in(self):
+        self.assertEqual(len(results.parse_log(self.text)[0]['started']), len(synthetic_hvbench.COHORT_WORKLOADS))
+        cut = self.text[:self.text.index('HVBENCH v=1 workload=yield_sleep0 ')]
+        with self.assertRaisesRegex(ValueError, r'no HVBENCH_END \(truncated log\); the last row started is yield_sleep0 '
+                                                r'\(index 8\)$'):
+            results.parse_log(cut)
+        with self.assertRaisesRegex(ValueError, r'inside an unfinished run; the last row started is yield_sleep0 \(index 8\)$'):
+            results.parse_log(cut + self.text)
+        with self.assertRaisesRegex(ValueError, r'run ends inside a row; the last row started is yield_sleep0 \(index 8\)$'):
+            results.parse_log(cut + self.text[self.text.index('HVBENCH_END'):])
+        with self.assertRaisesRegex(ValueError, r'\(truncated log\)$'):
+            results.parse_log(self.old[:self.old.index('HVBENCH_END')])
+
+    def test_a_row_belongs_to_the_line_that_named_it(self):
+        named = 'HVBENCH_ROW v=1 workload=yield_sleep0 index=8\n'
+        for text in (self.text.replace(named, ''), self.text.replace(named, named.replace('=8', '=9'))):
+            with self.assertRaisesRegex(ValueError, 'row yield_sleep0 without its own HVBENCH_ROW line$'):
+                results.parse_log(text)
+
+
 class TestBatchLength(unittest.TestCase):
     """A long batch without a clock interrupt (journal trial 306) needs an image built with +forced-exit."""
 
@@ -1552,6 +1580,10 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertEqual(timing['hv']['run']['clock_proof'], 1)
         # the same program on a board with two vCPUs; hvbench_wire_test.exe on one processor writes no such logs
         if (sim / 'hvbench-sim-hv-smp.txt').exists():
+            # a helper thread that never came back: the run ended, and the refusal names the row and the reason
+            with self.assertRaisesRegex(ValueError, r'^hv run: row context_switch_same_vp \(index 12\) failed: status=skipped '
+                                                    r'.*, reason=helper_stuck$'):
+                results.validate(sim / 'hvbench-sim-hv-stuck.txt', sim / 'hvbench-sim-serial-stuck.txt', 'synthetic')
             smp = results.load(sim / 'hvbench-sim-hv-smp.txt', sim / 'hvbench-sim-nohv.txt',
                                sim / 'hvbench-sim-serial-smp.txt', 'synthetic')
             self.assertEqual((smp['final_dump']['vcpus'], smp['hv']['run']['cpus']), (2, 2))

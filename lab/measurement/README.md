@@ -223,6 +223,13 @@ the handle, flushing before reads; each read checks the block index. Closing the
 read row or at program exit deletes the scratch file. `FILE_FLAG_WRITE_THROUGH` is not set.
 A failed child launch, wait, exit status or thread handoff stops that row and fails the run.
 
+**Waits between threads.** Every wait for a helper thread or a killed child ends after 5 s. A helper that has
+not ended 5 s after it was told to is stuck, for example because its wake-up got lost. Its row is then
+`status=skipped reason=helper_stuck`, no further row starts, and the run ends with `result=FAIL`, its end markers
+included. The program writes `HVBENCH_ROW v=1 workload=<name> index=<N>` and flushes it to disk before each row's
+setup. If the machine is stopped in the middle of a row, the last such line names it, and the refusal of the
+truncated log quotes it. Logs from before this line have none and are read as before.
+
 Rows without a ratio:
 
 | Template row | Program row | What it is |
@@ -889,6 +896,8 @@ does not identify the hypervisor image.
 | Reason printed | Meaning |
 |---|---|
 | `<arm> run: row <name> (index N) failed: ...` | the row was skipped, counted failed units (`errors=`; `K failed unit(s) in its timed batches` for a nonzero `check`), or, for a clock row, counted clock faults (`K clock fault(s) in its timed batches`) |
+| `... run has no HVBENCH_END (truncated log); the last row started is <name> (index N)` | the program or the machine stopped in that row |
+| `line N: row <name> without its own HVBENCH_ROW line`, `line N: run ends inside a row; ...` | a line of the log is lost or edited |
 | `<arm> run: row <name or index N> missing: ...` | a row the run header counts, the END line counts or the other arm holds has no line in this log |
 | `<arm> run: row <name or index N> not_measured: ...` | a run made with `--only`: it did not attempt the other rows |
 | `line N: clock row <name> claims check_kind=<kind>` | `qpc_read`, `rdtsc_lfence`, `rdtscp` and `tsc_cross_lp_monotonic` are always `clock` rows |

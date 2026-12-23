@@ -225,6 +225,11 @@ def check_measurement(row, header, number):
             f'line {number}: {name} QPC statistics disagree with elapsed ticks')
 
 
+def last_started(run):
+    """For a refusal: the row a log stops in, when the program names each row before it starts."""
+    return '; the last row started is {} (index {})'.format(*run['started'][-1]) if run and run['started'] else ''
+
+
 def parse_log(text):
     """All complete runs in an hvbench log. Lines that do not start with HVBENCH are ignored
     (a wrapper script may add its own); an unknown HVBENCH record, a record outside a run, a
@@ -248,7 +253,7 @@ def parse_log(text):
         stray = [k for k in PROOF_ONLY.get(kind, ()) if k in record] if not marked else []
         require(not stray, f'line {number}: clock proof field(s) {", ".join(stray)} without clock_proof=1 in the run header')
         if kind == 'HVBENCH_RUN':
-            require(run is None, f'line {number}: run starts inside an unfinished run')
+            require(run is None, f'line {number}: run starts inside an unfinished run{last_started(run)}')
             need(record, ('arm', 'wire', 'profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'hv_exits_start',
                           'uptime_ms', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor'), number)
             require(0 < record['batches'] <= 31 and 0 < record['target_ms'] <= 10000 and record['cpus'] > 0,
@@ -264,13 +269,22 @@ def parse_log(text):
                 need(record, ORDER_FIELDS, number)
                 require(all(record[k] in ORDER_VALUES for k in ORDER_FIELDS),
                         f'line {number}: lfence_serializing and tsc_invariant must be 0, 1 or unknown')
-            run = dict(run=record, workloads=[], unsupported=[], windows=[], first_line=number)
+            run = dict(run=record, workloads=[], unsupported=[], windows=[], started=[], first_line=number)
             window = None
             continue
         require(run is not None, f'line {number}: {kind} outside a run')
-        if kind == 'HVBENCH':
+        if kind == 'HVBENCH_ROW':
+            close_window(number); window = None
+            need(record, ('workload', 'index'), number)
+            run['started'].append((record['workload'], record['index']))
+        elif kind == 'HVBENCH':
             close_window(number); window = None
             need(record, ('workload', 'index', 'unit'), number)
+            # each row's line follows the line that named it, from the program that prints one
+            require(not run['started'] or record['workload'] == 'wire_xprof_read' or
+                    run['started'][-1] == (record['workload'], record['index']) and
+                    len(run['started']) == len(table_rows(run)) + 1,
+                    f'line {number}: row {record["workload"]} without its own HVBENCH_ROW line')
             if record.get('status') != 'skipped':
                 need(record, ('ratio',), number)
                 require(ROW_CONTRACT.get(record['workload']) == (record['unit'], record['ratio']),
@@ -344,12 +358,14 @@ def parse_log(text):
                 need(record, CHAIN_FIELDS, number)
             require(record['arm'] == run['run']['arm'] and record['profile'] == run['run']['profile'],
                     f'line {number}: END arm or profile differs from RUN')
+            require(len(run['started']) in (0, len(table_rows(run))),
+                    f'line {number}: run ends inside a row{last_started(run)}')
             run['end'] = record
             run['last_line'] = number
             runs.append(run); run = None
         else:
             require(False, f'line {number}: unknown record {kind}')
-    require(run is None, f'line {run and run["first_line"]}: run has no HVBENCH_END (truncated log)')
+    require(run is None, f'line {run and run["first_line"]}: run has no HVBENCH_END (truncated log){last_started(run)}')
     return runs
 
 
@@ -598,7 +614,8 @@ def row_states(run, other=None):
         if w.get('status') == 'unsupported':
             state, detail = 'unsupported', w['reason']
         elif w.get('status') == 'skipped':
-            state, detail = 'failed', 'status=skipped (setup, a prepare or a batch failed; no numbers)'
+            state, detail = 'failed', ('status=skipped (setup, a prepare or a batch failed; no numbers)' +
+                                       (f', reason={w["reason"]}' if 'reason' in w else ''))
         else:
             faults, kind = [], check_kind(w)
             if kind == 'clock' and w['check']:
