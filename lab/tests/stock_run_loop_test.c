@@ -230,6 +230,43 @@ static int booking_first(void)
     return 0;
 }
 
+static unsigned clock_reads, clock_unlocked;
+static uint64_t elapsed_under_lock(void *context)
+{
+    ++clock_reads;
+    if (board.lock.next!=board.lock.serving+1) ++clock_unlocked;
+    return stock_elapsed_ns(context);
+}
+static void al_a(UINT8 *vmcb, UINT64 *frame)       { *stock_cpu_gpr(vmcb,frame,0)=0x0a; }
+static void al_seconds(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x00; }
+static void al_day(UINT8 *vmcb, UINT64 *frame)     { *stock_cpu_gpr(vmcb,frame,0)=0x07; }
+static UINT64 al_seen[8];
+static void keep_al(unsigned n) { UINT8 *vmcb=page; if (n<8) al_seen[n]=*stock_cpu_gpr(vmcb,vcpu.frame,0)&0xff; }
+/* The reference counter moves on while the guest runs: 1 s, then two days. */
+static void a_second_later(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_clock+=10000000; }
+static void two_days_later(UINT8 *vmcb, UINT64 *frame) { al_day(vmcb,frame); harness_clock+=UINT64_C(2)*86400*10000000; }
+
+/* The guest's real-time clock runs on the board clock, at the sample of the
+ * exit that reads it, and is reached inside the board lock only. */
+static int real_time_clock(void)
+{
+    enum { Out70=(0x70<<16)|0x210, In71=(0x71<<16)|0x211 }; /* one byte, 64-bit addressing */
+    static HarnessExit script[]={ {0x7b,Out70,0,2,al_seconds}, {0x7b,In71,0,2,0}, {0x7b,In71,0,2,a_second_later},
+                                  {0x7b,Out70,0,2,two_days_later}, {0x7b,In71,0,2,0}, {0x7b,Out70,0,2,al_a}, {0x7b,In71,0,2,0} };
+    static const Q35RtcDate start={2027,2,27,23,59,7};
+    CHECK(fresh());
+    q35_rtc_start(&stock_ram,&start);
+    const UINT8 *vmcb=page;
+    for (unsigned i=0;i<sizeof script/sizeof script[0];++i) script[i].info2=FIELD(UINT64,Rip)+2*(i+1);
+    board.ports.elapsed_ns=elapsed_under_lock; clock_reads=clock_unlocked=0; harness_on_entry=keep_al;
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,sizeof script/sizeof script[0]);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==8);
+    /* AL at the entry after each read: 7 s, 8 s, the day two days on, register A. */
+    CHECK(al_seen[2]==0x07 && al_seen[3]==0x08 && al_seen[5]==0x01 && al_seen[7]==0x26);
+    CHECK(clock_reads==4 && !clock_unlocked);
+    return 0;
+}
+
 /* A vCPU that stock_vcpu_ready() has not prepared is refused by name. */
 static int not_ready(void)
 {
@@ -248,7 +285,8 @@ int main(void)
     CHECK(!inbox());
     CHECK(!stop_in_guest());
     CHECK(!booking_first());
+    CHECK(!real_time_clock());
     CHECK(!not_ready());
-    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer)");
+    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer; the guest's real-time clock on the board clock and under the lock)");
     return 0;
 }

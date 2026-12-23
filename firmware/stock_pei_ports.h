@@ -8,6 +8,7 @@
 
 #include "hv_config.h"
 #include "q35_low_ram.h"
+#include "q35_rtc.h"
 #include "q35_pci_windows.h"
 #include "stock_ahci.h"
 #include "pic8259.h"
@@ -55,6 +56,7 @@ typedef struct {
     StockHpet hpet;
     Uart16450 uart;
     uint16_t pm1_en, pm1_cnt;
+    uint64_t rtc_edge_ns; /* board time of the real-time clock's next update (q35_rtc.h) */
     void (*serial_tx)(uint8_t);
 #if HV_STOCK_SMP >= 2
     /** Sends the message a guest has just written to ICR-low of `from`, whose
@@ -77,7 +79,8 @@ typedef struct {
 
 /** Cold initializer of a one-vCPU board; no board clock or host interrupt
  * controller is inherited. */
-#define STOCK_PEI_COLD(owner) { .ram=(owner), .vcpus=1, .pci=Q35_PCI_COLD, .hpet=STOCK_HPET_COLD }
+#define STOCK_PEI_COLD(owner) { .ram=(owner), .vcpus=1, .pci=Q35_PCI_COLD, .hpet=STOCK_HPET_COLD, \
+                                .rtc_edge_ns=Q35_RTC_FIRST_EDGE_NS }
 
 /** Dispatch a decoded data transaction to the stopped board. xAPIC, ECAM
  * and RCRB must remain absent from NPT; no path maps the faulting GPA.
@@ -357,7 +360,15 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
     }
     if (port == 0x70 || port == 0x71) {
         uint8_t data;
+        const uint8_t index = board->ram->cmos_address & 0x7f;
         if (bytes != 1) return 0;
+        if (port == 0x71 && q35_rtc_owns(index)) {
+            if (!board->elapsed_ns) return 0;
+            const uint64_t now = board->elapsed_ns(board->clock_context);
+            if (input) *value = q35_rtc_read(board->ram, &board->rtc_edge_ns, index, now);
+            else q35_rtc_write(board->ram, &board->rtc_edge_ns, index, (uint8_t)*value, now);
+            return 1;
+        }
         if (!input) return q35_cmos_out8(board->ram, port, (uint8_t)*value);
         if (!q35_cmos_in8(board->ram, port, &data)) return 0;
         *value = data;

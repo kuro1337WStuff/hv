@@ -165,6 +165,8 @@ FAMILIES = (
     ('HV:DISK:*', 'disk', None),
     ('HV:PCI:NOHANDLES', 'disk', None),
     ('HV:NVME:*', 'disk', None),
+    ('HV:RTC:NODATE:WHY=', ALWAYS, None),     # the machine's clock chip gave no date
+    ('HV:RTC:DATE=', 'boot', None),
     ('HV:NPT:PLAN:L2M=', 'boot', None),
     ('HV:MEMTYPE:WB:PAT=', 'boot', None),
     ('HV:DXECORE:BASE=', 'boot', None),
