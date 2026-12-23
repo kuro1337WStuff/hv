@@ -75,10 +75,18 @@ option casemap:none
 ;             The board counts the entries with an event that a kick ended
 ;             (stock_event_kicks.h). Without such an entry of both kinds the part
 ;             has shown nothing, and says so instead of PASS.
-;   INIT      vCPU 0 resets each other vCPU twice and starts it again through a
-;             second start page: once while it runs a loop that never exits and
-;             counts its turns, once while it is halted, both with IF = 0. The
-;             count has to stand still before the STARTUP is sent. The vCPU has
+;   INIT      vCPU 0 resets each other vCPU three times and starts it again
+;             through a second start page: while it runs a loop that never exits
+;             and counts its turns, while it is halted, both with IF = 0, and
+;             while it is halted with IF = 1. The count has to stand still before
+;             the STARTUP is sent. The third time a message wakes the vCPU, which
+;             halts again; behind the INIT the same message must not reach its
+;             handler, because in the INIT state a local APIC answers only a
+;             STARTUP (section 16.5, physical p. 1137). A board that ignores the
+;             INIT of a halted vCPU, or makes up for it at the STARTUP, fails
+;             there. Whether that message arrives behind the start is not judged:
+;             INIT also clears the APIC's software enable bit (Table 16-2, p.
+;             1125), without which it accepts no fixed message (p. 1135). The vCPU has
 ;             to arrive once, through the new page, with its registers, CR2 and
 ;             DR6 reset (AMD APM vol. 2, 24593 Rev. 3.46, Table 14-1, physical
 ;             pp. 965-966). A vector it was sent before the INIT must be gone,
@@ -211,6 +219,7 @@ SS_VEC_BASE   EQU 50h           ; + sender; the second lane 10h above
 SS_VEC_NUDGE  EQU 70h           ; the vector of EVENTS
 SS_VEC_EQUAL  EQU 80h           ; the one that is sent again while it is in service
 SS_VEC_WAKE   EQU 90h           ; wakes the sleeper of TOUCH
+SS_VEC_AWAY   EQU 0A0h          ; INIT: wakes the vCPU before its INIT, not behind it
 
 SS_LONE_ROUNDS EQU 32
 SS_RUN_ROUNDS  EQU 256
@@ -253,6 +262,7 @@ A_AGAIN       EQU 110h          ; the round whose second one was sent
 A_DUE         EQU 118h          ; the most A_EQUAL may be now
 A_PAGE        EQU 120h          ; TOUCH: the page of the sleeper's turn
 A_WOKEN       EQU 128h          ; the round whose message has woken it
+A_AWAY        EQU 130h          ; entries of the handler of SS_VEC_AWAY
 
 ;; The mailbox. Words that several vCPUs write have a cache line of their own.
 M_ARRIVED     EQU 0             ; arrivals at all barriers so far
@@ -1218,8 +1228,8 @@ ss_events_exact:
 ss_events_done:
     call ss_barrier
 
-    ; ---- INIT: R12 is the phase (0: the vCPU runs, 1: it is halted), R11 the
-    ; vCPU that is reset ----
+    ; ---- INIT: R12 is the phase (0: the vCPU runs, 1: it is halted, 2: it is
+    ; halted with IF = 1), R11 the vCPU that is reset ----
     cmp qword ptr [r10+A_ME], 0
     jne short ss_init
     mov qword ptr [SSM+M_PART], 5
@@ -1249,14 +1259,27 @@ ss_init_turn:
 ss_init_not_ready:
     ss_fail SS_C_READY, <qword ptr [rdi]>, rsi, 0, r11
 ss_init_ready:
-    call ss_delay               ; phase 1: time to reach the HLT
+    call ss_delay               ; phases 1 and 2: time to reach the HLT
     mov eax, r11d
     shl eax, 24
     mov edx, SS_R_ICRH
     call ss_apic_write
+    cmp r12d, 2
+    je short ss_init_wake
     ss_apic SS_R_ICRL, SS_ICR_FIXED + SS_VEC_NUDGE
-    call ss_delay               ; the request reaches its request register
-    ss_apic SS_R_ICRL, SS_ICR_RESET
+    jmp short ss_init_sent
+ss_init_wake:                   ; the control: this message does wake it
+    ss_apic SS_R_ICRL, SS_ICR_FIXED + SS_VEC_AWAY
+    mov rax, r11
+    call ss_area
+    lea rdi, [rax+A_AWAY]
+    mov esi, 1
+    ss_wait
+    jnc short ss_init_sent
+    ss_fail SS_C_HALTED, <qword ptr [rdi]>, rsi, SS_VEC_AWAY, r11
+ss_init_sent:
+    call ss_delay               ; the request reaches its request register, or
+    ss_apic SS_R_ICRL, SS_ICR_RESET ; the vCPU its HLT again
     mov r9d, SS_STILL           ; a late INIT is no failure, a missing one is
 ss_init_still:
     mov r14, [SSM+M_TURNS]
@@ -1267,6 +1290,16 @@ ss_init_still:
     jnz ss_init_still
     ss_fail SS_C_IGNORED, <qword ptr [SSM+M_TURNS]>, r14, 0, r11
 ss_init_stands:
+    cmp r12d, 2
+    jne short ss_init_start
+    ss_apic SS_R_ICRL, SS_ICR_FIXED + SS_VEC_AWAY   ; ICR high still names it
+    call ss_delay
+    mov rax, r11
+    call ss_area
+    cmp qword ptr [rax+A_AWAY], 1
+    je short ss_init_start
+    ss_fail SS_C_IGNORED, <qword ptr [rax+A_AWAY]>, 1, SS_VEC_AWAY, r11
+ss_init_start:
     lea rax, [r12+1]
     mov [SSM+M_STARTS], rax
     ss_apic SS_R_ICRL, SS_ICR_LATE
@@ -1286,12 +1319,14 @@ ss_init_victim:
     mov dr6, rax
     mov rax, [r10+A_ROUND]
     mov [SSM+M_READY], rax
-    test r12d, r12d
+    cmp r12d, 1
     mov rax, SS_OLD             ; no MOV changes the flags
     mov cr2, rax
     mov rbx, rax
     mov rbp, rax
+    ja short ss_init_stack      ; phase 2 needs its stack; that RSP is not 0 either
     mov rsp, rax
+ss_init_stack:
     mov rsi, rax
     mov rdi, rax
     mov r8, rax
@@ -1302,13 +1337,19 @@ ss_init_victim:
     mov r13, rax
     mov r14, rax
     mov r15, rax
-    jnz ss_dead
+    je ss_dead
+    ja short ss_init_enabled
 ss_init_loop:
     inc qword ptr [SSM+M_TURNS]
     pause
     cmp qword ptr [SSM+M_FAILED], 0
     je ss_init_loop
     jmp ss_dead                 ; its INIT was ignored: halt like the others
+ss_init_enabled:
+    sti
+ss_init_sleep:
+    hlt
+    jmp ss_init_sleep
     ; it is back: GS, R10, RSP, RBX and RBP are set, its record is as it was
 ss_init_arrived:
     inc qword ptr [r10+A_STARTS]
@@ -1352,7 +1393,7 @@ ss_init_met:
     cmp r11d, ebp
     jb ss_init_turn
     inc r12d
-    cmp r12d, 2
+    cmp r12d, 3
     jb ss_init_phase
     cmp qword ptr [r10+A_ME], 0
     jne short ss_init_done
@@ -1859,6 +1900,14 @@ ss_nudge:
     inc qword ptr gs:[A_NUDGES]
     jmp ss_irq_end
 
+; The vector of INIT's third phase.
+ss_away:
+    push rax
+    push rbx
+    push rdx
+    inc qword ptr gs:[A_AWAY]
+    jmp ss_irq_end
+
 ; The vector that wakes the sleeper of TOUCH. The store comes first; this vCPU
 ; makes no exit of its own before the count has been read.
 ss_wake:
@@ -2165,6 +2214,7 @@ SsGates LABEL DWORD
     dd SS_VEC_NUDGE,    ss_nudge - SsStart
     dd SS_VEC_EQUAL,    ss_equal - SsStart
     dd SS_VEC_WAKE,     ss_wake - SsStart
+    dd SS_VEC_AWAY,     ss_away - SsStart
 ss_n = 0
 REPEAT 2 * SS_VCPUS_MAX
     ss_gate_entry %ss_n

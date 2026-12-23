@@ -56,7 +56,7 @@ M_PART, M_FAILED, M_GO = 0x58, 0x88, 0x100          # and the mailbox
 P_SHARED = 0x100
 LONE_ROUNDS, RUN_ROUNDS, SLEEP_TURNS, RACE_ROUNDS = 32, 256, 16, 128
 EVENT_PAGES, EVENT_RUNS, RUN_STEPS, RUN_NMIS, NUDGE = 0x180, 64, 16, 8, 0x70
-EQUAL_ROUNDS, EQUAL, WAKE = 16, 0x80, 0x90
+EQUAL_ROUNDS, EQUAL, WAKE, AWAY = 16, 0x80, 0x90, 0xA0
 DB, NMI = 1, 2                          # the vectors of the two events
 DR6_INIT = 0xFFFF0FF0
 OLD_STATE = {0: x.UC_X86_REG_R9, 0xC2: x.UC_X86_REG_CR2, 0xD6: x.UC_X86_REG_DR6}    # AT of the OLD-STATE case
@@ -176,7 +176,8 @@ class Board:
         self.changes = []               # (vCPU, page, new rights, part, exits of each other running vCPU)
         self.retried = 0
         self.merged = 0
-        self.sent = 0                   # fixed messages without NUDGE, EQUAL and WAKE
+        self.sent = 0                   # fixed messages without NUDGE, EQUAL, WAKE and AWAY
+        self.refused = 0                # those to a vCPU in the INIT state, whose APIC is disabled
         self.injected = 0               # entries with a trap or an NMI
         self.met = {DB: 0, NMI: 0}      # of them, ended by a kick
         self.cut = 0                    # of those, with an interrupted delivery
@@ -190,12 +191,12 @@ class Board:
         self.code = BLOCK + P_CODE * PAGE
         struct.pack_into('<I', self.memory, P_CODE * PAGE + self.head['turns'], turns)
         blob = block[P_CODE * PAGE:]
-        # The guest's two STI; HLT, its CLI; HLT and its RDTSC: the model stops there.
+        # The guest's three STI; HLT, its CLI; HLT and its RDTSC: the model stops there.
         self.hlt = [self.code + m.start() + 1 for m in re.finditer(rb'[\xfa\xfb]\xf4', blob)]
         self.rdtsc = [self.code + m.start() for m in re.finditer(rb'\x0f\x31', blob)]
         # IRETQ ends the blocking of NMIs. A match inside another instruction is never reached.
         self.iret = [self.code + m.start() for m in re.finditer(rb'\x48\xcf', blob)]
-        assert len(self.hlt) == 3 and len(self.rdtsc) == 1, (self.hlt, self.rdtsc)
+        assert len(self.hlt) == 4 and len(self.rdtsc) == 1, (self.hlt, self.rdtsc)
         self.shadowed = {address for address in self.hlt if blob[address - self.code - 1] == 0xFB}
         # ss_spin, the loop of every wait: CMP [RDI], RSI; JAE up to its RET.
         spin = [self.code + m.start() for m in re.finditer(rb'\x48\x39\x37\x73', blob)]
@@ -437,7 +438,10 @@ class Board:
         else:
             raise Stop('SHORTHAND %d' % shorthand)
         if kind == 0:
-            self.sent += vector not in (NUDGE, EQUAL, WAKE)
+            self.sent += vector not in (NUDGE, EQUAL, WAKE, AWAY)
+            if vector == AWAY and targets[0].life == 'wait':
+                self.refused += 1
+                return
             if len(targets) != 1 or not targets[0].svr & 0x100:
                 raise Stop('MESSAGE TO NOBODY')
             self.fixed(source, targets[0], vector)
@@ -447,23 +451,30 @@ class Board:
         elif kind == 5:
             for v in targets:
                 again = self.mail(M_PART) == 5
-                if again and self.faults.get('ignore-init') == ('halted' if v.halted else 'running'):
+                if again and self.faults.get('ignore-init') == ('halted' if v.halted else 'running') or \
+                        again and 'init-at-start' in self.faults and v.halted:
                     continue
-                if v.m and not v.halted:
-                    self.exit(v, 'kick')
-                v.life, v.vector, v.m, v.halted = 'wait', None, None, False
-                v.trap = v.completed = v.kicked = v.blocked = False     # an NMI stays pending
-                v.retry = v.fault = None
-                v.svr, v.isr = 0xFF, set()
-                if 'keep-request' not in self.faults:
-                    v.irr = set()
+                self.reset(v)
         elif kind == 6:
             for v in targets:
+                if 'init-at-start' in self.faults and self.mail(M_PART) == 5 and v.life == 'running':
+                    self.reset(v)
                 if v.life == 'wait' and v.vector is None and self.faults.get('no-start') != v.k:
                     old = 'old-page' in self.faults and self.mail(M_PART) == 5
                     v.vector = START_PAGE >> 12 if old else vector
         else:
             raise Stop('MESSAGE TYPE %d' % kind)
+
+    def reset(self, v):
+        """Put `v` into the INIT state."""
+        if v.m and not v.halted:
+            self.exit(v, 'kick')
+        v.life, v.vector, v.m, v.halted = 'wait', None, None, False
+        v.trap = v.completed = v.kicked = v.blocked = False     # an NMI stays pending
+        v.retry = v.fault = None
+        v.svr, v.isr = 0xFF, set()
+        if 'keep-request' not in self.faults:
+            v.irr = set()
 
     def fixed(self, source, target, vector):
         """Deliver a fixed message, or do what a defect does with it."""
@@ -735,7 +746,7 @@ class Replay(unittest.TestCase):
         said = values(lines[2])
         messages = 2 * n * (n - 1) * (LONE_ROUNDS + RUN_ROUNDS + SLEEP_TURNS)
         again = values(lines[10])['STARTS']         # each with one message more
-        self.assertEqual(again, 2 * (n - 1))
+        self.assertEqual((again, b.refused), (3 * (n - 1), n - 1))
         self.assertEqual((said['SENT'], said['TAKEN'], b.sent), (messages, messages, messages + again))
         self.assertEqual(b.merged, 0)               # no merge was ever possible
         self.assertEqual(said['EQUAL'], 2 * n * EQUAL_ROUNDS)
@@ -755,7 +766,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(sum(phase['CUT'] for phase in phases), b.cut)
         for v in b.vcpus:
             self.assertTrue(v.halted and not b.flags(v) & 0x300 and not v.irr | v.isr and not v.nmi and not v.trap)
-            self.assertEqual(v.starts, 3 if v.k else 0)
+            self.assertEqual(v.starts, 4 if v.k else 0)
         # the table changes twice for each fresh page and for nothing else
         # once the other vCPUs run
         late = [change for change in b.changes if change[3] >= 2]
@@ -1013,6 +1024,10 @@ class Replay(unittest.TestCase):
         self.assertGreater(fields['GOT'], fields['WANT'])
         fields = self.init_fails('START-LOST', ignore_init='halted')
         self.assertEqual((fields['GOT'], fields['WANT']), (1, 2))
+        # ignored while the vCPU is halted, and made up for at the STARTUP
+        for n in (2, 3):
+            fields = self.init_fails('INIT-IGNORED', n=n, init_at_start=True)
+            self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['ROUND']), (AWAY, 2, 1, 2 * n - 1))
 
     def test_started_wrongly_after_an_init(self):
         self.init_fails('START-PAGE', old_page=True)
