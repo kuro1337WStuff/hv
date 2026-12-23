@@ -6,9 +6,9 @@
  * back, and a missed piece would carry one guest life into the next.
  *
  * Included by l1_handoff.c only, with HV_GUEST_RESET = 1 (hv_config.h). The
- * includer provides the UEFI types, stock_uart(), fail(), COM1, the disk
- * backend, stock_board, stock_vcpu0 and stock_disk_report(). Host test:
- * lab/tests/stock_machine_end_test.c.
+ * includer provides the UEFI types, stock_uart(), stock_uart_hex(), fail(),
+ * COM1, the disk backend, stock_board, stock_vcpu0, stock_disk_report() and
+ * run_standalone_l2(). Host test: lab/tests/stock_machine_end_test.c.
  *
  * "p. N" is a physical page of the UEFI specification, release 2.11. */
 #ifndef HV_STOCK_MACHINE_END_H
@@ -37,6 +37,9 @@ static const char *stock_reset_how(const char *stop)
     return NULL;
 }
 
+/* EFI_GLOBAL_VARIABLE, the vendor of the boot manager's variables. */
+#define STOCK_EFI_GLOBAL_VARIABLE {0x8BE4DF61,0x93CA,0x11d2,{0xAA,0x0D,0x00,0xE0,0x98,0x03,0x2B,0x8C}}
+
 /** Read a boot manager variable that is one UINT16 (pp. 163, 165).
  * @return FALSE when it is missing or has another size. */
 static BOOLEAN stock_boot_variable(EFI_RUNTIME_SERVICES *rs, CHAR16 *name, EFI_GUID *global, UINT16 *value)
@@ -53,7 +56,7 @@ static BOOLEAN stock_boot_variable(EFI_RUNTIME_SERVICES *rs, CHAR16 *name, EFI_G
  * @return NULL, or the stop that takes the place of the reset. */
 static const char *stock_boot_again(EFI_RUNTIME_SERVICES *rs)
 {
-    EFI_GUID global={0x8BE4DF61,0x93CA,0x11d2,{0xAA,0x0D,0x00,0xE0,0x98,0x03,0x2B,0x8C}};
+    EFI_GUID global=STOCK_EFI_GLOBAL_VARIABLE;
     UINT16 current=0, next=0;
     if (!stock_boot_variable(rs,L"BootCurrent",&global,&current)) return "RESET BOOTCURRENT";
     if (stock_boot_variable(rs,L"BootNext",&global,&next) && next==current) return NULL;
@@ -80,6 +83,8 @@ static void stock_runtime_ready(void)
 
 /** Carry out the reset or the power-off the guest asked for: the drive first,
  * then the next start's boot option, then the line, then the machine.
+ *   HV:STOCK:FIRMWARE:<the board's stop>    before the first runtime service: a
+ *                                           fault inside one prints nothing
  *   HV:STOCK:RESET:HOW=<CF9|KBC|PORT92|SHUTDOWN>
  *   HV:STOCK:POWEROFF
  * Call once, on the first processor, after run_standalone_l2() returned.
@@ -103,6 +108,7 @@ static const char *stock_machine_end(EFI_RUNTIME_SERVICES *rs, const char *stop,
     if (lost) return lost;
     if (disk) return disk;
     stock_runtime_ready();
+    stock_uart("HV:STOCK:FIRMWARE:"); stock_uart(stop); stock_uart("\r\n");
     if (how) {
         const char *boot=stock_boot_again(rs);
         if (boot) return boot;
@@ -113,5 +119,36 @@ static const char *stock_machine_end(EFI_RUNTIME_SERVICES *rs, const char *stop,
     /* Cold: the board's memory and devices keep nothing (p. 324). */
     rs->ResetSystem(off?EfiResetShutdown:EfiResetCold,EFI_SUCCESS,0,NULL);
     fail("MACHINE RESET");
+}
+
+/** The machine's runtime services, from stock_machine_keep(). */
+static EFI_RUNTIME_SERVICES *stock_machine_runtime;
+/** Keep the runtime services for the end of the run, and print the boot option
+ * of this start. Call once, before ExitBootServices, while the system table may
+ * still be read.
+ *   HV:STOCK:BOOTCURRENT=<16 hexadecimal digits, or NONE>
+ * NONE: the firmware did not set it, as for its recovery options (p. 165). The
+ * run goes on, and a reset by the guest will end as RESET BOOTCURRENT. */
+static void stock_machine_keep(EFI_RUNTIME_SERVICES *rs)
+{
+    EFI_GUID global=STOCK_EFI_GLOBAL_VARIABLE;
+    UINT16 current=0;
+    stock_machine_runtime=rs;
+    stock_uart("HV:STOCK:BOOTCURRENT=");
+    if (stock_boot_variable(rs,L"BootCurrent",&global,&current)) stock_uart_hex(current);
+    else stock_uart("NONE");
+    stock_uart("\r\n");
+}
+
+/** Run the board, then carry out what its stop asks of the machine.
+ * @return the stop to print; does not return when the machine is reset. */
+static const char *stock_run_to_the_end(void *reservation)
+{
+    const char *stop=run_standalone_l2(reservation);
+#if HV_STOCK_SMP >= 2
+    return stock_machine_end(stock_machine_runtime,stop,stock_board.stop.silent);
+#else
+    return stock_machine_end(stock_machine_runtime,stop,0);
+#endif
 }
 #endif

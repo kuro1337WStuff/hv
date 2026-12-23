@@ -455,7 +455,6 @@ __declspec(noinline) static void *take_pages(UINTN count)
 }
 
 #if defined(HV_STOCK_UEFI) && HV_GUEST_RESET
-static EFI_RUNTIME_SERVICES *machine_runtime;
 #include "stock_machine_end.h"
 #endif
 
@@ -509,13 +508,10 @@ __declspec(noreturn) void L1OwnedMain(void)
         );
     }
     stock_uart("HV:STOCK:RUN\r\n");
-    const char *stock_end=run_standalone_l2(reservation);
 #if HV_GUEST_RESET
-#if HV_STOCK_SMP >= 2
-    stock_end=stock_machine_end(machine_runtime,stock_end,stock_board.stop.silent);
+    const char *stock_end=stock_run_to_the_end(reservation);
 #else
-    stock_end=stock_machine_end(machine_runtime,stock_end,0);
-#endif
+    const char *stock_end=run_standalone_l2(reservation);
 #endif
     screen("L1 STOCK UEFI STOP",stock_end,0xff00ff);
     stock_uart("HV:STOCK:STOP:");
@@ -787,7 +783,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     if (media_error) fail(media_error);
 #endif
 #if defined(HV_STOCK_UEFI) && HV_GUEST_RESET
-    machine_runtime=st->RuntimeServices;
+    stock_machine_keep(st->RuntimeServices);
 #endif
     L1PrepareIdt();
     /* Nothing below this point calls EFI except GetMemoryMap/ExitBootServices,

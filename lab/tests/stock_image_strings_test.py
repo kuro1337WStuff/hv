@@ -124,6 +124,8 @@ FAMILIES = (
     ('HV:STOCK:FAIL:', ALWAYS, None),
     ('HV:STOCK:RESET:HOW=', ALWAYS, 'guest-reset'),   # the guest's reset or power-off, done on the machine
     ('HV:STOCK:POWEROFF', ALWAYS, 'guest-reset'),
+    ('HV:STOCK:FIRMWARE:', ALWAYS, 'guest-reset'),    # before the first runtime service of a reset or power-off
+    ('HV:STOCK:BOOTCURRENT=', ALWAYS, 'guest-reset'), # gone when the hand-off does not keep the services
     ('HV:HANDOFF', ALWAYS, None),             # a screen row, not a serial line
     ('HV:NPF:GPA=', ALWAYS, None),
     ('HV:NPF:CLASS=', ALWAYS, None),
@@ -625,7 +627,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0xff'),
     ('hv_config', '/DHV_GUEST_RESET=0 /DEXPECT_RESET=0'), ('hv_config', '/DHV_RESET_FIXTURE=5 /DEXPECT_FIX=0x95'),
     ('hv_config', '/DHV_RESET_FIXTURE=4 /DEXPECT_FIX=0x94'), ('hv_config', '/DHV_TRIPLE_FAULT_RESET=1 /DEXPECT_FAULT_RESET=1'),
-    ('stock_machine_end', ''), ('stock_machine_end', '/DHV_TRIPLE_FAULT_RESET=1'),
+    ('stock_machine_end', ''), ('stock_machine_end', '/DHV_TRIPLE_FAULT_RESET=1'), ('stock_machine_end', '/DHV_STOCK_SMP=2'),
     ('hv_config', '/DHV_EVENT_FIXTURE=1 /DEXPECT_FIX=1'), ('hv_config', '/DHV_TSC_PROBE=1 /DEXPECT_FIX=0x31'),
     ('hv_config', '/DHV_FEXIT_EVENTS=1 /DEXPECT_FIX=0x51'), ('hv_config', '/DHV_FAULT_DISK=1 /DEXPECT_FIX=0x20'),
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_DISK_CACHE=1 /DEXPECT_MASK=0x400 /DEXPECT_DEF=0'),
@@ -991,7 +993,7 @@ class Rules(unittest.TestCase):
             self.assertEqual(fix, 0x50 + mode)
 
     def test_reset_lines_and_the_reset_fixture(self):
-        lines = ('HV:STOCK:RESET:HOW=', 'HV:STOCK:POWEROFF')
+        lines = ('HV:STOCK:RESET:HOW=', 'HV:STOCK:POWEROFF', 'HV:STOCK:FIRMWARE:', 'HV:STOCK:BOOTCURRENT=')
         for words in (['release'], ['debug', '+smp2'], ['release', 'disk-lost'], ['release', 'reset-fixture']):
             config = config_of_words(words)
             for text in lines:

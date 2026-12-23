@@ -88,7 +88,9 @@
  * completion and stop rules depend on them.
  *
  * Nor is `HV:RTC:NODATE`, printed when the machine's clock chip gives no date
- * (stock_uefi.h: stock_rtc_take_date).
+ * (stock_uefi.h: stock_rtc_take_date), nor, with HV_GUEST_RESET, the lines
+ * `HV:STOCK:BOOTCURRENT`, `HV:STOCK:FIRMWARE`, `HV:STOCK:RESET` and
+ * `HV:STOCK:POWEROFF` (stock_machine_end.h).
  *
  * A component that is off leaves no code and no string in the image: its
  * HV_LOG_<NAME>() body is removed by the preprocessor, at any optimisation

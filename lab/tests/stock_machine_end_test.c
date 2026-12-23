@@ -3,7 +3,8 @@
  * failed step ends in its own stop without a reset. The firmware's services,
  * the disk and the serial port are fakes that write one letter each into a log.
  * With /DHV_TRIPLE_FAULT_RESET=1 a triple fault resets too; without it both of
- * its names stay stops.
+ * its names stay stops. With /DHV_STOCK_SMP=2 the board also says how many
+ * processors did not park.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_machine_end_test.c /Fobuild\stock_machine_end_test.obj /Febuild\stock_machine_end_test.exe */
 #include <setjmp.h>
@@ -45,6 +46,7 @@ static struct {
     UINTN size;             /* size BootCurrent is reported with */
     int busy;               /* polls until the transmitter is empty */
     UINT32 attributes;
+    int early;              /* boot services are still there: the processor state is the firmware's */
     unsigned writes, foreign;
     UINT64 cr0, cr0_written;
     unsigned fcw, mxcsr;
@@ -54,9 +56,10 @@ static const char *failed;
 
 static void step(char c) { const size_t n=strlen(steps); if (n+1<sizeof(steps)) steps[n]=c; }
 static void stock_uart(const char *s) { strcat_s(serial,sizeof(serial),s); }
+static void stock_uart_hex(UINT64 v) { char b[17]; sprintf_s(b,sizeof(b),"%016llX",(unsigned long long)v); stock_uart(b); }
 static __declspec(noreturn) void fail(const char *reason) { failed=reason; longjmp(out,1); }
 static const char *onvme_shutdown(void) { step('D'); return m.disk; }
-typedef struct { int unused; } StockBoard;
+typedef struct { struct { UINT32 silent; } stop; } StockBoard;
 typedef struct { int unused; } StockVcpu;
 static StockBoard stock_board;
 static StockVcpu stock_vcpu0;
@@ -64,6 +67,9 @@ static const char *stock_disk_report(const StockBoard *board, const StockVcpu *v
 {
     return board==&stock_board && v==&stock_vcpu0 ? m.lost : "REPORT OF ANOTHER VCPU";
 }
+static const char *run_ends;      /* the stop of the board's run */
+static void *run_reservation;
+static const char *run_standalone_l2(void *reservation) { step('R'); run_reservation=reservation; return run_ends; }
 static UINT8 in_byte(UINT16 port)
 {
     if (port!=COM1+5 || m.busy-->0) return 0x20;
@@ -85,9 +91,18 @@ static int global_guid(const EFI_GUID *g)
     static const UINT8 want[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
     return !memcmp(g,want,16);
 }
+/* Every service finds the state of stock_runtime_ready() in place, and the line
+ * that names the step printed. */
+static void called(void)
+{
+    if (m.early) return;
+    if (strncmp(serial,"HV:STOCK:FIRMWARE:",18)) ++m.foreign;
+    if (m.fcw!=0x37f || m.mxcsr!=0x1f80 || m.cr0_written!=0x80010033) ++m.foreign;
+}
 static EFI_STATUS get_variable(CHAR16 *name, EFI_GUID *guid, UINT32 *attributes, UINTN *bytes, void *data)
 {
     (void)attributes;
+    called();
     const int current=!wcscmp(name,L"BootCurrent"), value=current?m.current:m.next;
     if ((!current && wcscmp(name,L"BootNext")) || !global_guid(guid)) { ++m.foreign; return EFI_NOT_FOUND; }
     if (value<0 || *bytes<2) return EFI_NOT_FOUND;
@@ -98,6 +113,7 @@ static EFI_STATUS get_variable(CHAR16 *name, EFI_GUID *guid, UINT32 *attributes,
 static EFI_STATUS set_variable(CHAR16 *name, EFI_GUID *guid, UINT32 attributes, UINTN bytes, void *data)
 {
     step('W'); ++m.writes; m.attributes=attributes;
+    called();
     if (wcscmp(name,L"BootNext") || !global_guid(guid) || bytes!=2) ++m.foreign;
     if (m.refuse) return EFI_NOT_FOUND;
     if (!m.keep) m.next=*(UINT16 *)data;
@@ -105,6 +121,7 @@ static EFI_STATUS set_variable(CHAR16 *name, EFI_GUID *guid, UINT32 attributes, 
 }
 static void reset_system(EFI_RESET_TYPE type, EFI_STATUS status, UINTN bytes, void *data)
 {
+    called();
     if (status || bytes || data) ++m.foreign;
     step(type==EfiResetCold?'C':type==EfiResetShutdown?'O':'?');
 }
@@ -121,6 +138,22 @@ static const char *end(const char *stop, UINT32 silent)
     if (setjmp(out)) return NULL;
     return stock_machine_end(&services,stop,silent);
 }
+/* The same through the hand-off: the run of the board first. */
+static const char *whole(const char *stop, UINT32 silent)
+{
+    static int reservation;
+    run_ends=stop; run_reservation=NULL; stock_board.stop.silent=silent;
+    if (setjmp(out)) return run_reservation==&reservation ? NULL : "RESERVATION";
+    return stock_run_to_the_end(&reservation);
+}
+
+/* The serial log is the line before the first service, then `rest`. */
+static int said(const char *stop, const char *rest)
+{
+    char want[256];
+    sprintf_s(want,sizeof(want),"HV:STOCK:FIRMWARE:%s\r\n%s",stop,rest);
+    return !strcmp(serial,want);
+}
 
 int main(void)
 {
@@ -133,7 +166,7 @@ int main(void)
     };
     for (unsigned i=0;i<sizeof(resets)/sizeof(resets[0]);++i) {
         fresh(); m.busy=3;
-        CHECK(!end(resets[i].stop,0) && !strcmp(steps,"DWTC") && !strcmp(serial,resets[i].line));
+        CHECK(!end(resets[i].stop,0) && !strcmp(steps,"DWTC") && said(resets[i].stop,resets[i].line));
         CHECK(m.next==3 && m.writes==1 && m.attributes==7 && !m.foreign && !strcmp(failed,"MACHINE RESET"));
         CHECK(m.fcw==0x37f && m.mxcsr==0x1f80 && m.cr0_written==0x80010033);
     }
@@ -144,7 +177,7 @@ int main(void)
     CHECK(!end("GUEST RESET CF9",0) && !strcmp(steps,"DWTC") && m.next==3);
     /* A power-off leaves the variables alone. */
     fresh(); m.current=-1;
-    CHECK(!end("GUEST POWEROFF",0) && !strcmp(steps,"DTO") && !strcmp(serial,"HV:STOCK:POWEROFF\r\n") && !m.writes);
+    CHECK(!end("GUEST POWEROFF",0) && !strcmp(steps,"DTO") && said("GUEST POWEROFF","HV:STOCK:POWEROFF\r\n") && !m.writes && !m.foreign);
     /* Every other stop, and a processor that did not park: nothing is touched. */
     static const char *const stops[]={"GUEST SLEEP STATE","DISK TIMEOUT","NESTED PAGE FAULT","GUEST RESET","GUEST RESET CF9 ",
 #if !HV_TRIPLE_FAULT_RESET
@@ -164,13 +197,28 @@ int main(void)
     CHECK(!strcmp(end("GUEST POWEROFF",0),"RESET DISK SHUTDOWN") && !strcmp(steps,"D") && !serial[0]);
     /* BootCurrent missing or no UINT16; BootNext refused or not kept. */
     fresh(); m.current=-1;
-    CHECK(!strcmp(end("GUEST RESET CF9",0),"RESET BOOTCURRENT") && !strcmp(steps,"D") && !serial[0]);
+    CHECK(!strcmp(end("GUEST RESET CF9",0),"RESET BOOTCURRENT") && !strcmp(steps,"D") && said("GUEST RESET CF9",""));
     fresh(); m.size=1;
-    CHECK(!strcmp(end("GUEST RESET CF9",0),"RESET BOOTCURRENT") && !strcmp(steps,"D") && !serial[0]);
+    CHECK(!strcmp(end("GUEST RESET CF9",0),"RESET BOOTCURRENT") && !strcmp(steps,"D") && said("GUEST RESET CF9",""));
     fresh(); m.refuse=1;
-    CHECK(!strcmp(end("GUEST RESET KBC",0),"RESET BOOTNEXT") && !strcmp(steps,"DW") && !serial[0]);
+    CHECK(!strcmp(end("GUEST RESET KBC",0),"RESET BOOTNEXT") && !strcmp(steps,"DW") && said("GUEST RESET KBC",""));
     fresh(); m.keep=1; m.next=9;
-    CHECK(!strcmp(end("GUEST RESET KBC",0),"RESET BOOTNEXT") && !strcmp(steps,"DW") && !serial[0] && m.writes==1);
+    CHECK(!strcmp(end("GUEST RESET KBC",0),"RESET BOOTNEXT") && !strcmp(steps,"DW") && said("GUEST RESET KBC","") && m.writes==1);
+    /* The hand-off: the kept services are the ones called, a stop comes back as
+     * it is, and one processor that did not park is enough to reset nothing.
+     * Keeping them prints the boot option of this start and changes nothing. */
+    fresh(); m.early=1; m.current=0x1a;
+    stock_machine_keep(&services);
+    CHECK(!strcmp(serial,"HV:STOCK:BOOTCURRENT=000000000000001A\r\n") && !steps[0] && !m.writes && !m.foreign);
+    fresh(); m.early=1; m.current=-1;
+    stock_machine_keep(&services);
+    CHECK(!strcmp(serial,"HV:STOCK:BOOTCURRENT=NONE\r\n") && !steps[0] && !m.writes && !m.foreign);
+    fresh();
+    CHECK(!whole("GUEST RESET CF9",0) && !strcmp(steps,"RDWTC") && said("GUEST RESET CF9","HV:STOCK:RESET:HOW=CF9\r\n"));
+    fresh(); { const char *stop="NESTED PAGE FAULT"; CHECK(whole(stop,0)==stop && !strcmp(steps,"R") && !serial[0]); }
+#if HV_STOCK_SMP >= 2
+    fresh(); { const char *stop="GUEST RESET CF9"; CHECK(whole(stop,1)==stop && !strcmp(steps,"R") && !serial[0]); }
+#endif
     printf("PASS stock_machine_end: resets, power-off, order of the steps, and every refusal\n");
     return 0;
 }
