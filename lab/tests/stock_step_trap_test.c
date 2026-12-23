@@ -82,6 +82,8 @@ static Q35LowRam stock_ram;
  * that is already in. */
 #pragma include_alias("stock_pei_pins.h", "hv_config.h")
 static const W01ExecPagePin stock_pei_exec_pins[1]={{0,{0}}};
+#include "../../firmware/stock_image_pin.h"
+static const StockImagePin stock_image_pins[1]={{0}};
 
 static void stock_uart(const char *s) { (void)s; }
 static void stock_uart_hex(UINT64 v) { (void)v; }
@@ -314,14 +316,16 @@ static const char *hlt(void)
 static int pe_setup(void)
 {
     const StockPeStoreSite *s=&stock_pe_store_sites[0];
-    UINT64 *pt=w01_table(arena,StockShadowPt), *info=w01_table(arena,StockPeInfo), *ppt=w01_table(arena,StockPePt);
+    UINT64 *pt=w01_table(arena,StockShadowPt), *ppt=w01_table(arena,StockPePt);
+    StockPeRecord *record=stock_pe_record(arena);
     w01_table(arena,StockShadowInfo)[0]=SHADOW_BASE;
     for (unsigned i=0;i<512;++i) {
         const UINT64 gpa=SHADOW_BASE+(UINT64)i*4096;
         pt[i]=(stock_ram.backing_pa+gpa)|(gpa<SHADOW_BASE+0x8000?5ull:(W01_NX|7ull));
     }
     w01_table(arena,W01PdRam)[SHADOW_BASE>>21]=(UINTN)w01_page(arena,StockShadowPt)|7ull;
-    info[0]=1; info[1]=PE_BASE; info[2]=PE_BASE+0x2000;
+    record->count=1;
+    record->image[0].base=record->image[0].exec=PE_BASE; record->image[0].end=record->image[0].exec_end=PE_BASE+0x2000;
     for (unsigned i=0;i<512;++i) {
         const UINT64 gpa=(PE_BASE&~0x1fffffull)+(UINT64)i*4096;
         ppt[i]=(stock_ram.backing_pa+gpa)|(gpa>=PE_BASE && gpa<PE_BASE+0x2000?5ull:(W01_NX|7ull));
@@ -339,7 +343,7 @@ static const char *pe_store(void)
     const StockPeStoreSite *s=&stock_pe_store_sites[0];
     exited(0x400,FINAL|3,(PE_BASE+s->dest_rva)&~0xfffull,0);
     FIELD(UINT64,Rip)=PE_BASE+s->rip_rva;
-    w01_table(arena,StockPeInfo)[40]=0; /* the site's hit budget */
+    w01_table(arena,StockPeInfo)[StockPeStoreHits]=0; /* the site's hit budget */
     return stock_pe_store_exit(vmcb,arena,frame,&vcpu.events) ? 0 : "PE STORE REFUSED";
 }
 
@@ -528,7 +532,7 @@ static int late_refusals(void)
     test_pin=stock_pe_store_dxe_hash;
     CHECK(pe_store()!=0);
     CHECK(FIELD(UINT32,0x68)==1 && FIELD(UINT64,Dr6)==DR6_BEFORE && !vcpu.events.queued &&
-          FIELD(UINT64,Rip)==PE_BASE+stock_pe_store_sites[0].rip_rva && !w01_table(arena,StockPeInfo)[40]);
+          FIELD(UINT64,Rip)==PE_BASE+stock_pe_store_sites[0].rip_rva && !w01_table(arena,StockPeInfo)[StockPeStoreHits]);
     return 0;
 }
 

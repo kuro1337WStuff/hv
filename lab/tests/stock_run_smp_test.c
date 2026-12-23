@@ -1325,11 +1325,8 @@ static int stops_of_the_negative_guests(void)
 }
 #if HV_APSTART_OBSERVE
 /* INIT ends a start with its totals; a write to a start page by a vCPU past its
- * start is told; so is a DXE core that no hash covered. */
+ * start is told. */
 static const HarnessExit write_start_page[1]={{0x400,(UINT64_C(1)<<32)|7,StartGpa+0x40,0,0}};
-#define CoreGpa UINT64_C(0x7e600000)
-static void at_core_entry(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=CoreGpa+STOCK_DXE_CORE_ENTRY; }
-static const HarnessExit core_entry[1]={{0x400,(UINT64_C(1)<<32)|0x15,CoreGpa+STOCK_DXE_CORE_ENTRY,0,at_core_entry}};
 static int observed_around_the_start(void)
 {
     static const HarnessExit two[2]={{0x400,(UINT64_C(1)<<32)|0x15,StartGpa,0,0},{0x61,0,0,0,0}};
@@ -1347,17 +1344,6 @@ static int observed_around_the_start(void)
     harness_script=kicked; harness_exits=1; harness_entries=0;
     if (!setjmp(harness_parked)) { (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]); CHECK(!"the other processor returns"); }
     CHECK(count_of(":STARTUP:MODE=real:")==2 && count_of(":INIT:MODE=")==1);
-
-    CHECK(setup(2));
-    UINT8 *image=harness_ram(CoreGpa,0x200000);
-    CHECK(image); memset(image,0,0x1000);
-    image[0]='M'; image[1]='Z'; *(UINT32 *)(image+0x3c)=0x80; memcpy(image+0x80,"PE\0\0",4);
-    *(UINT16 *)(image+0x84)=0x8664; *(UINT16 *)(image+0x86)=1; *(UINT16 *)(image+0x94)=0xf0; *(UINT16 *)(image+0x98)=0x20b;
-    *(UINT32 *)(image+0x98+16)=STOCK_DXE_CORE_ENTRY; *(UINT32 *)(image+0x98+56)=STOCK_DXE_CORE_SIZE;
-    { UINT32 *section=(UINT32 *)(image+0x98+0xf0); section[2]=0x19000; section[3]=0x1000; section[9]=0x60000020; }
-    (void)harness_run(&board,&cpu[0],&vcpu[0],core_entry,1);
-    stock_dxe_registry_count=0;
-    CHECK(count_of("HV:APSTART:DXECORE:UNCHECKED:BASE=000000007E600000\r\n")==1);
     return 0;
 }
 #endif

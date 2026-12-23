@@ -300,7 +300,8 @@ static const char *page_exit(void)
         BOOLEAN restored=FALSE;
         if (!stock_dxe_restore_deferred(vmcb,ctl,fault,&restored)) return "DEFERRED RESTORE FAIL";
         if (restored) return "deferred restore";
-        if (stock_activate_pei(vmcb,ctl)) return "pei image";
+        const char *early;
+        if (stock_firmware_fetch(vmcb,ctl,NULL,0,&early)) return early ? early : "firmware image";
         if (stock_dxe_window_ok(fault&~0x1fffffull) && stock_activate_dxe(vmcb,ctl)) return "dxe image";
         if (stock_lazy_exec_page(vmcb,ctl,&vlazy)) return "lazy exec";
     }

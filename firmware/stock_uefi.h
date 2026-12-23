@@ -14,6 +14,7 @@
  #include "stock_cpu_exit.h"
 #include "stock_event_int1.h"
  #include "stock_hypercall.h"
+#include "stock_image_pin.h"
  #include "stock_pei_pins.h"
 #include "stock_pei_fetch.h"
 #include "stock_dxe_admit.h"
@@ -191,7 +192,12 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
             return NULL;
         }
     }
-    if (fault>=W01PeiFvGpa && fault<W01PeiFvGpa+W01PeiFvBytes && FIELD(UINT64,Rip)<0x100000000ull) {
+    /* Until the DXE core is admitted. The firmware records the volume as boot
+     * services data (edk2 556dcfb4, OvmfPkg/PlatformPei/Fv.c, without S3
+     * support), which the operating system may use as free memory later (UEFI
+     * 2.11 §7.4.6, physical p. 288): the lazy owners below serve it then. */
+    if (!stock_pe_record(arena)->core &&
+        fault>=W01PeiFvGpa && fault<W01PeiFvGpa+W01PeiFvBytes && FIELD(UINT64,Rip)<0x100000000ull) {
         const char *stop=stock_peifv_fault(vmcb,arena,stock_pei_exec_pins,sizeof(stock_pei_exec_pins)/sizeof(stock_pei_exec_pins[0]));
         if (!stop && !board->pei_fault) {
             board->pei_fault=fault;
@@ -213,7 +219,11 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (info==((1ull<<32)|0x11)) {
         UINT64 ep=fault&~0xfffull;
         int handler=0;
-        if (stock_activate_pei(vmcb,arena)) handler=1;
+        const char *early;
+        if (stock_firmware_fetch(vmcb,arena,stock_image_pins,sizeof(stock_image_pins)/sizeof(stock_image_pins[0]),&early)) {
+            if (early) return early;
+            handler=1;
+        }
         else if (stock_dxe_window_ok(ep&~0x1fffffull) && stock_activate_dxe(vmcb,arena)) handler=2;
         else {
             BOOLEAN ex=stock_lazy_exec_page(vmcb,arena,&v->lazy);
@@ -224,7 +234,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
         }
         if (handler) {
 #if HV_APSTART_OBSERVE
-            stock_apstart_observe_dxe_core(vmcb,stock_dxe_core_compared);
+            stock_apstart_observe_dxe_core(stock_pe_record(arena)->core);
 #endif
             if (ep==v->last_ep) {
                 ++v->rep;

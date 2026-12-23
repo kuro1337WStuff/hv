@@ -17,8 +17,8 @@
  *    leaves real mode with a far jump to a page of its general allocator;
  *  - a fetch with guest paging on, from a page this vCPU was granted already.
  *    Another vCPU that enters an image has every leaf of the image's 2 MiB block
- *    written anew (stock_dxe_rebuild_window, stock_activate_pei), and a start
- *    page in it is cold again. CS base + RIP is a linear address then, so
+ *    written anew (stock_dxe_rebuild_window), and a start page in it is cold
+ *    again. CS base + RIP is a linear address then, so
  *    EXITINFO2 alone names the page: it holds the "faulting guest physical
  *    address", and EXITINFO1 bit 32 says that this is the final one, reached
  *    after the guest's own tables (APM vol. 2, 24593 Rev. 3.46, §15.25.7,
@@ -33,15 +33,10 @@
  * page is an ordinary lazily admitted page from then on and nothing is undone
  * when the vCPU reaches 64-bit mode.
  *
- * The DXE core's hash. stock_activate_pei() (stock_pei_admit.h) compares it only
- * when the core lies at STOCK_DXE_CORE_BASE. With two vCPUs the pinned firmware
- * loads the core at another base (trial 293), and that owner then admits it
- * without a comparison. A start page in the core's 2 MiB block is not the cause.
- * At the hashed base a hash that differs does not stop the board either: that
- * owner declines, and a later one, which compares nothing, admits the core.
- * Decided: the observation image may run the core unchecked and prints
- * HV:APSTART:DXECORE:UNCHECKED then. Until the check covers every address and a
- * hash that differs stops the board, an HV_STOCK_SMP = 2 image is a test image.
+ * Until the DXE core is admitted, stock_firmware_fetch() (stock_pei_admit.h)
+ * judges firmware images by content, at every address. The rule it shares with
+ * this owner stands at stock_firmware_phase(). This owner does not keep it yet:
+ * a page that was granted and then written stays executable.
  *
  * All of it runs on the vCPU's own processor inside the board lock, after the
  * world stop (stock_npt_world.h). HV_STOCK_SMP >= 2 only; include after
@@ -51,7 +46,6 @@
 #include "stock_acpi.h" /* STOCK_ACPI_VCPU_MAX */
 #include "stock_apstart_pages.h"
 #include "stock_dxe_admit.h"
-#include "stock_dxe_consts.h"
 #include "stock_vcpu.h"
 
 /** Different pages one vCPU may be granted in the whole boot, how many of them
@@ -194,28 +188,19 @@ static void stock_apstart_observe_refused(StockVcpu *v)
     if (!device) { stock_uart("\r\n"); return; }
     stock_uart(":INSN="); stock_uart_hex(FIELD(UINT64,0xd0)); stock_uart("_"); stock_uart_hex(FIELD(UINT64,0xd8)); stock_uart("\r\n");
 }
-/** After an execute owner admitted the fetch at RIP: say once that the DXE core
- * runs and its hash was not compared (stock_dxe_core_admit, stock_pei_admit.h).
- * Recognised at any of its pages, by the size and entry offset of the nearest
- * image header below RIP in the 2 MiB block: the core's entry page may be
- * executable already, as a start page, and then does not fault.
- *   HV:APSTART:DXECORE:UNCHECKED:BASE=<base>
- * A hash that was compared and differs has HV:DCOREH and HV:DCOREFAIL instead.
- * @param compared the hash was compared in this boot. */
-static void stock_apstart_observe_dxe_core(UINT8 *vmcb, BOOLEAN compared)
+/** After an execute owner served a fetch: say once in a boot that this image
+ * checks the DXE core too, when the core's content was compared and admitted
+ * (stock_firmware_fetch, stock_pei_admit.h):
+ *   HV:APSTART:DXECORE:CHECKED:BASE=<base>
+ * A core that differs stops the board, after HV:FWIMAGE:REFUSED and without
+ * this line.
+ * @param core base of the admitted core (StockPeRecord.core); 0: none yet. */
+static BOOLEAN stock_apstart_core_told;
+static void stock_apstart_observe_dxe_core(UINT64 core)
 {
-    static BOOLEAN said;
-    const UINT64 rip=FIELD(UINT64,Rip);
-    UINT64 base=rip&~0xfffull;
-    StockDxeImageInfo image;
-    if (said || compared || rip<0x200000 || rip>=Q35_LOW_DRAM_BYTES) return;
-    while (!stock_dxe_parse_pe(base,&image)) {
-        if (!(base&0x1fffff)) return;
-        base-=0x1000;
-    }
-    if (image.size!=STOCK_DXE_CORE_SIZE || image.entry!=base+STOCK_DXE_CORE_ENTRY || rip-base>=image.size) return;
-    said=TRUE;
-    stock_uart("HV:APSTART:DXECORE:UNCHECKED:BASE="); stock_uart_hex(base); stock_uart("\r\n");
+    if (!core || stock_apstart_core_told) return;
+    stock_apstart_core_told=TRUE;
+    stock_uart("HV:APSTART:DXECORE:CHECKED:BASE="); stock_uart_hex(core); stock_uart("\r\n");
 }
 #endif
 

@@ -250,11 +250,14 @@ static int pe_image(void)
 {
     const StockPeStoreSite *s=&stock_pe_store_sites[0];
     const UINT64 window=PE_BASE&~UINT64_C(0x1fffff);
-    UINT64 *shadow=w01_table(arena,StockShadowPt), *info=w01_table(arena,StockPeInfo), *pe=w01_table(arena,StockPePt);
+    UINT64 *shadow=w01_table(arena,StockShadowPt), *pe=w01_table(arena,StockPePt);
+    StockPeRecord *record=stock_pe_record(arena);
     UINT8 *ram=harness_ram(window,0x200000);
     if (!ram) return 0;
     w01_table(arena,StockShadowInfo)[0]=SHADOW_BASE;
-    info[0]=1; info[1]=PE_BASE; info[2]=PE_BASE+0x2000;
+    record->count=1;
+    record->image[0].base=record->image[0].exec=PE_BASE;
+    record->image[0].end=record->image[0].exec_end=PE_BASE+0x2000;
     for (unsigned i=0;i<512;++i) {
         const UINT64 a=SHADOW_BASE+(UINT64)i*W01Page, b=window+(UINT64)i*W01Page;
         shadow[i]=(stock_ram.backing_pa+a)|(a<SHADOW_BASE+0x8000 ? 5ull : (W01_NX|7ull));

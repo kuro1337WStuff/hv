@@ -74,9 +74,6 @@ static Q35LowRam stock_ram;
 #include "../../firmware/stock_vcpu.h"
 #include "../../firmware/stock_vcpu_start.h"
 #include "../../firmware/stock_apstart.h"
-#if HV_APSTART_OBSERVE
-#include "../../firmware/stock_pei_admit.h"
-#endif
 
 static char serial[1<<16];
 static void stock_uart(const char *s)
@@ -443,9 +440,11 @@ static int audit(void)
 }
 
 /* The two authored blocks of the PEI phase: the sealed PEI Core shadow across
- * a 2 MiB boundary, and one PE image in the StockPePt block. */
+ * a 2 MiB boundary, and one admitted image in the StockPePt block, with code
+ * from its second page on and data around it. */
 #define Shadow UINT64_C(0x1ffc000)
 #define Image UINT64_C(0x7fc15000)
+#define ImageCode (Image+0x1000)
 static void split(UINT64 block, UINTN table, UINT64 from, UINT64 to)
 {
     for (unsigned i=0;i<512;++i) {
@@ -459,8 +458,10 @@ static void pei_blocks(void)
     split(0x1e00000,StockShadowPt,Shadow,Shadow+0x8000);
     split(0x2000000,StockShadowPt+1,Shadow,Shadow+0x8000);
     arena[StockShadowInfo][0]=Shadow;
-    split(0x7fc00000,StockPePt,Image,Image+0x25000);
-    arena[StockPeInfo][0]=1; arena[StockPeInfo][1]=Image; arena[StockPeInfo][2]=Image+0x25000;
+    split(0x7fc00000,StockPePt,ImageCode,Image+0x1a000);
+    StockPeRecord *images=stock_pe_record(ctl);
+    images->count=1;
+    images->image[0]=(StockPeImage){Image,Image+0x25000,ImageCode,Image+0x1a000};
 }
 static int sealed_shadow(void)
 {
@@ -479,9 +480,15 @@ static int sealed_shadow(void)
     /* A store to the shadow still stops by its name. */
     exits(0,WRITE,Shadow+0x7090); CHECK(stock_shadow_write_stop(vmcb,ctl));
     exits(0,WRITE,First); CHECK(!stock_shadow_write_stop(vmcb,ctl));
-    /* Writable is not what the shadow or an image may be. */
+    /* The shadow may not be writable. */
     *leaf_of(Shadow)|=2; CHECK(!owned()); *leaf_of(Shadow)&=~2ull; CHECK(owned());
-    *leaf_of(Image)|=2; CHECK(!owned()); *leaf_of(Image)&=~2ull;
+    /* An admitted image: a store may have changed its code; its data may not be
+     * executable, also when the record names the page. */
+    *leaf_of(ImageCode)|=2; CHECK(owned()); *leaf_of(ImageCode)&=~2ull;
+    stock_apstart_grants[stock_apstart_grant_count++]=(StockApstartGrant){(UINT32)(Image>>12),1};
+    CHECK(owned());
+    *leaf_of(Image)=(stock_ram.backing_pa+Image)|5; CHECK(!owned());
+    *leaf_of(Image)=(stock_ram.backing_pa+Image)|COLD; CHECK(owned());
     *leaf_of(0x7fc02000)=(stock_ram.backing_pa+0x7fc02000)|5; CHECK(!owned());
     return 0;
 }
@@ -563,30 +570,12 @@ static int observation(void)
     for (unsigned n=0;n<3;++n) stock_apstart_end(&vcpu[1],"INIT");
     CHECK(lines(V1)==1 && lines("HV:APSTART:CUT:LINES=0000000000000800\r\n")==1);
 
-    /* The DXE core run without a comparison of its hash, told once, also when
-     * its entry page did not fault; nothing when the hash was compared. */
-    { const UINT64 base=STOCK_DXE_CORE_BASE;
-      UINT8 *image=ram(base,STOCK_DXE_CORE_SIZE+0x1000); /* every page below RIP is read as a header */
-      CHECK(image); memset(image,0,0x2000);
-      image[0]='M'; image[1]='Z'; *(UINT32 *)(image+0x3c)=0x80; memcpy(image+0x80,"PE\0\0",4);
-      *(UINT16 *)(image+0x84)=0x8664; *(UINT16 *)(image+0x86)=1; *(UINT16 *)(image+0x94)=0xf0; *(UINT16 *)(image+0x98)=0x20b;
-      *(UINT32 *)(image+0x98+16)=STOCK_DXE_CORE_ENTRY; *(UINT32 *)(image+0x98+56)=STOCK_DXE_CORE_SIZE+0x1000;
-      { UINT32 *section=(UINT32 *)(image+0x98+0xf0); section[2]=0x19000; section[3]=0x1000; section[9]=0x60000020; }
-      vmcb=pages[0]; serial[0]=0;
-      FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_ENTRY; stock_apstart_observe_dxe_core(vmcb,FALSE); /* another image's size */
-      *(UINT32 *)(image+0x98+56)=STOCK_DXE_CORE_SIZE;
-      FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_SIZE; stock_apstart_observe_dxe_core(vmcb,FALSE); /* behind it */
-      FIELD(UINT64,Rip)=0x1000; stock_apstart_observe_dxe_core(vmcb,FALSE);
-      /* Another base has no comparison; the hashed one has, and these bytes differ. */
-      FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_ENTRY;
-      CHECK(stock_dxe_core_admit(vmcb,base-0x1000,base-0x1000+STOCK_DXE_CORE_SIZE,0,0) && !stock_dxe_core_compared);
-      CHECK(!stock_dxe_core_admit(vmcb,base,base+STOCK_DXE_CORE_SIZE,0,0) && stock_dxe_core_compared);
-      serial[0]=0;
-      stock_apstart_observe_dxe_core(vmcb,stock_dxe_core_compared);
-      CHECK(!serial[0]);
-      FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_ENTRY+0x1000; /* a later page of it */
-      stock_apstart_observe_dxe_core(vmcb,FALSE); stock_apstart_observe_dxe_core(vmcb,FALSE);
-      CHECK(!strcmp(serial,"HV:APSTART:DXECORE:UNCHECKED:BASE=000000007FC15000\r\n")); }
+    /* The admitted DXE core is told once, and not before there is one; which
+     * core is admitted is stock_firmware_image_test.c's subject. */
+    serial[0]=0; stock_apstart_core_told=FALSE;
+    stock_apstart_observe_dxe_core(0); CHECK(!serial[0]);
+    stock_apstart_observe_dxe_core(Image); stock_apstart_observe_dxe_core(Image);
+    CHECK(!strcmp(serial,"HV:APSTART:DXECORE:CHECKED:BASE=000000007FC15000\r\n"));
     return 0;
 }
 #endif
