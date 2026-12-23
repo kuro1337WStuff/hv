@@ -37,6 +37,7 @@
 #include <stdint.h>
 #include <intrin.h>
 #include "stock_exit_msr.h" /* stock_msrpm_bit, StockMsrpmBytes */
+#include "stock_npt_plan.h" /* STOCK_MTRR_MAX_VARIABLE */
 
 /* ip_msr_access.asm; the contract is beside the labels. */
 int ip_msr_read(uint32_t msr, uint64_t *value);
@@ -91,8 +92,12 @@ static const IpMsrRow ip_msr_rows[]={
      * the same, so that both say how far the counter was moved; the pages do
      * not say whether a processor does that. */
     {0x0000003bu,0x0000003bu,IpMsrRW,IpMsrTscAdjust},
-    /* MTRRs: the caller splits the nested map, then writes (p. 690). */
-    {0x00000200u,0x0000020fu,IpMsrW,IpMsrMtrrWrite},
+    /* MTRRs: the caller splits the nested map, then writes (p. 690). MTRRcap
+     * VCNT says how many variable pairs the processor has (p. 689; PPR 57896
+     * Rev. 3.00 p. 123). Listed are STOCK_MTRR_MAX_VARIABLE pairs, all the
+     * nested map records; a processor that reports more is refused by the
+     * map as "MAP MTRR COUNT". */
+    {0x00000200u,0x00000200u+2*STOCK_MTRR_MAX_VARIABLE-1,IpMsrW,IpMsrMtrrWrite},
     {0x00000250u,0x00000250u,IpMsrW,IpMsrMtrrWrite},
     {0x00000258u,0x00000259u,IpMsrW,IpMsrMtrrWrite},
     {0x00000268u,0x0000026fu,IpMsrW,IpMsrMtrrWrite},
@@ -111,6 +116,11 @@ static const IpMsrRow ip_msr_rows[]={
     {0xc0010010u,0xc0010010u,IpMsrW,IpMsrMtrrWrite},
     {0xc0010016u,0xc001001au,IpMsrW,IpMsrMtrrWrite},
     {0xc001001du,0xc001001du,IpMsrW,IpMsrMtrrWrite},
+    /* SMM_ADDR, SMM_MASK: the TSeg and ASeg ranges, which the map keeps apart
+     * too (p. 796; PPR 57896 Rev. 3.00 pp. 213-214). With HWCR[0] SmmLock they
+     * are read-only, and "writes are ignored" (PPR p. 27): the register has to
+     * be read back to know what a write did. */
+    {0xc0010112u,0xc0010113u,IpMsrW,IpMsrMtrrWrite},
     /* P0 definition: the TSC counts at the P0 frequency, and a new one moves it
      * unless HWCR[21] LockTscToCurrentP0 is set (PPR 57896 Rev. 3.00, p. 203).
      * Carried out and named. */
@@ -229,8 +239,9 @@ static inline void ip_msr_guest_init(const IpMsrCpu *cpu, IpMsrGuest *guest)
 }
 
 /** NULL, or "SMM REGISTERS OPEN": without HWCR[0] SmmLock the guest can move the
- * SMM areas (C001_0111h-0113h, 0116h), and p. 1024 wants such writes
- * intercepted. With it the processor refuses them. */
+ * SMM areas, and p. 1024 wants such writes intercepted. SMM_ADDR and SMM_MASK
+ * exit for the map; SMM_BASE (C001_0111h) and SMM_CTL (C001_0116h) pass. With
+ * SmmLock the processor protects all of them. */
 static inline const char *ip_msr_smm_open(const IpMsrGuest *guest)
 {
     return guest->hwcr&1 ? 0 : "SMM REGISTERS OPEN";
@@ -259,10 +270,12 @@ static inline int ip_msr_type_ok(uint64_t type) { return type<8 && (0x73u>>type&
 
 /** Would the processor refuse `v` for a reserved bit or encoding of a register
  * whose write the caller carries out? So that a #GP needs no stop. IORRs,
- * TOP_MEM and TOP_MEM2 ignore their reserved bits (pp. 699-701). */
+ * TOP_MEM and TOP_MEM2 ignore their reserved bits (pp. 699-701), and nothing
+ * is judged in SMM_ADDR and SMM_MASK, whose reserved bits read as zero
+ * (p. 797). */
 static inline int ip_msr_reserved(uint32_t msr, uint64_t v)
 {
-    if (msr>=0x200 && msr<=0x20f) /* variable MTRRs: mask, then base (p. 686) */
+    if (msr>=0x200 && msr<0x200+2*STOCK_MTRR_MAX_VARIABLE) /* variable MTRRs: mask, then base (p. 686) */
         return msr&1 ? (v&UINT64_C(0xfff00000000007ff))!=0
                      : (v&UINT64_C(0xfff0000000000f00))!=0 || !ip_msr_type_ok(v&0xff);
     if (msr>=0x250 && msr<=0x26f) { /* fixed MTRRs: eight types; bits 4:3 of each
