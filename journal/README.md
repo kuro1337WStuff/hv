@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[313 · The repaired stress guest](trials/313.md) — #498 at `38d0a31`.** Fifteen declared boots end as declared, on four and on two processors. A lost single step is named in four boots; a lost last step, for which the guest was repaired, did not come up. Not shown: that every processor is flushed after a table change, which this platform does not tell apart.
+
 **[312 · Windows on two processors from its normal disk](trials/312.md) — draft #499 at `850a6b2`.** Eleven declared boots end as declared. Windows reaches its logon script on three images that enforce every rule, holds for up to 300 s, and its own event log lists two processors for each start. Found on the way: the guest starts with the date of its last shutdown. Not shown: more than two processors.
 
 **[311 · Firmware code admitted by content, the version for main](trials/311.md) — #506 at `76fda82`.** Eight declared boots end as declared, Windows with one vCPU on its normal disk among them. A store from outside into an admitted firmware image voids it; the firmware never made one. Not shown: an image that is loaded over an admitted one.
