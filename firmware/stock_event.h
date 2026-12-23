@@ -176,7 +176,7 @@
 enum {
     StockEvtCrIntercepts=0x000, StockEvtExceptions=0x008, StockEvtIntercepts3=0x00c, StockEvtIntCtl=0x060, StockEvtIntVector=0x064,
     StockEvtShadow=0x068, StockEvtExitIntInfo=0x088, StockEvtInject=0x0a8, StockEvtNextRip=0x0c8,
-    StockEvtDr6=0x568, StockEvtRflags=0x570, StockEvtRip=0x578
+    StockEvtCr0=0x558, StockEvtDr6=0x568, StockEvtRflags=0x570, StockEvtRip=0x578
 };
 /** EVENTINJ / EXITINTINFO TYPE values (APM Tables 15-1 and 15-11). 1 and 5..7 are reserved. */
 enum { StockEvtIntr=0, StockEvtNmi=2, StockEvtException=3, StockEvtSoft=4 };
@@ -509,7 +509,12 @@ static inline int stock_event_int1(StockEvents *e, int readable, unsigned before
  * caller may already have advanced RIP by the same amount. The stock policy
  * intercepts neither of them nor #PF, so on that board `vector` is never 3,
  * 4 or 14; a #PF can still be the interrupted first event (EXITINTINFO).
- * @param error Used only when the vector pushes an error code; #DF always pushes zero.
+ * In real mode (CR0.PE = 0) no vector pushes an error code: the processor
+ * pushes FLAGS, CS and IP (§8.6, pp. 733-734), and EV is set only for an
+ * exception that pushes one (§15.20, p. 1017). An event impossible for the
+ * guest's mode ends VMRUN with VMEXIT_INVALID (p. 1016); the manual does not
+ * say whether EV in real mode is one.
+ * @param error Used only when the exception pushes an error code; #DF always pushes zero.
  * @return Null with the event queued for stock_event_enter(), or a terminal
  * stop name (vector 2 or above 31, triple fault, an interrupted external
  * interrupt that is not in service in this APIC, #BP/#OF without a usable
@@ -551,6 +556,7 @@ static inline const char *stock_event_exception(StockEvents *e, uint8_t *vmcb, S
         STOCK_EVT(uint64_t,StockEvtRip)=next;
     }
     if (!stock_event_encode(StockEvtException,vector,stock_event_has_error(vector),error,&image)) return "EVENT ENCODE";
+    if (!(STOCK_EVT(uint64_t,StockEvtCr0)&1)) image&=UINT64_C(0xfffff7ff); /* real mode: no EV, no error code */
     e->queued=image; e->queued_soft=(uint8_t)soft; e->queued_next_rip=next; e->queued_rewind=rewind;
     return 0;
 }
@@ -601,12 +607,14 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  * the interrupt, which is taken at the first boundary of the handler that
  * has RFLAGS.IF set.
  *
- * Not modelled here: DebugCtl.BTF, which the guest cannot set (MSR 1D9h has
- * no contract row, so WRMSR is #GP, and admission requires the host value
- * 0). Two cases stay stops in their owners: HLT with TF (the manual does not
- * say when its trap is taken) and REP INSB/OUTSB with TF and more than one
- * element (a trap between iterations is permitted, p. 869, and this board
- * does not model it). */
+ * Not modelled here: DebugCtl.BTF. The guest can set it, but it is storage
+ * only (stock_exit_msr.h): the trap is queued after every completed
+ * instruction, not after control transfers alone, as the processor does for
+ * the instructions it runs itself with the host's DebugCtl of 0, which
+ * admission requires. Two cases stay stops in their owners: HLT with TF
+ * (the manual does not say when its trap is taken) and REP INSB/OUTSB with
+ * TF and more than one element (a trap between iterations is permitted,
+ * p. 869, and this board does not model it). */
 static inline const char *stock_event_insn_done(StockEvents *e, uint8_t *vmcb, uint64_t next)
 {
     const char *stop=stock_event_step_refused(e,vmcb);

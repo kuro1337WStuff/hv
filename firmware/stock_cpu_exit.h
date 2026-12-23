@@ -12,6 +12,7 @@
 #define HV_STOCK_CPU_EXIT_H
 #include "hv_config.h"
 #include "stock_gpr.h"
+#include "stock_cr4.h"
 #include "stock_xapic.h"
 #include "stock_event.h"
 #include "stock_hypercall.h"
@@ -20,8 +21,8 @@
 #include "stock_exit_msr.h"
 #include "w01_memory.h" /* StockArena, w01_page; after the VMCB layout */
 
-#define STOCK_CPU_CR4       0x6f8u /* DE, PAE, MCE, PGE, OSFXSR, OSXMMEXCPT */
 #define STOCK_CPU_EFER      (SVME|0xd01ull) /* LME, LMA, NXE, SCE; SVME internal only */
+#define STOCK_EFER_RAZ      0xfeull         /* bits 7:1 */
 _Static_assert((STOCK_APIC_BASE|0x900u)==UINT64_C(0xfee00900),"APIC_BASE contract row");
 
 /* Cold BSP admission only. The caller also owns CPU identity, actual host
@@ -132,13 +133,14 @@ static StockHvStats stock_wire_stats;
  * the exit may be emulated, else the static stop reason; reads only.
  * Refused: CPL above 0 (CPUID alone is also taken at CPL 3); an interrupted
  * delivery (EXITINTINFO.V) or a queued event (EVENTINJ.V); VM; an armed DR7
- * breakpoint at CPL 0; and an nRIP that is not a
- * plausible end of this instruction (2..15 bytes, 3 for MOV CR; canonical in
- * 64-bit code, inside the CS limit otherwise). Hardware NRIPS supplies the
- * length, never a firmware site table. An interrupt shadow and RFLAGS.TF are
- * not refused: the completion ends the one and delivers the trap of the
- * other (stock_event_insn_done). Nor is RFLAGS.RF: an instruction restarted
- * after a fault starts with it, because the processor sets it in the RFLAGS
+ * breakpoint at CPL 0; CS.L without EFER.LMA; and an nRIP that is not a
+ * plausible end of this instruction (2..15 bytes, 3 for MOV CR). Whether the
+ * next instruction can be fetched there is not asked (stock_exit_retire).
+ * Hardware NRIPS supplies the length, never a firmware site table. An
+ * interrupt shadow and RFLAGS.TF are not refused: the completion ends the one
+ * and delivers the trap of the other (stock_event_insn_done). Nor is RFLAGS.RF:
+ * an instruction restarted after a fault starts with it, because the processor
+ * sets it in the RFLAGS
  * image a fault pushes (APM vol. 2 §3.1.6, p. 517; §8.2.2, p. 713). It only
  * holds back instruction breakpoints, of which the guest can enable none,
  * and the completion clears it. */
@@ -150,11 +152,8 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
         return "INSTRUCTION EXIT WITH EVENT";
     if ((FIELD(UINT64,Flags)&0x20000u) || (cpl==0 && (FIELD(UINT64,Dr7)&0xff)))
         return "INSTRUCTION EXIT WITH DEBUG STATE";
-    UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,NextRip);
-    UINT64 efer=FIELD(UINT64,GuestEfer);
-    int wide=(FIELD(UINT16,Cs+2)&0x200)!=0;
-    if ((wide && (!(efer&0x400) || (next>>47!=0 && next>>47!=0x1ffffu))) ||
-        (!wide && next>FIELD(UINT32,Cs+4)) || next<=ip || next-ip>15 || next-ip<(code==0x14?3u:2u))
+    const UINT64 bytes=stock_exit_insn_bytes(vmcb);
+    if (((FIELD(UINT16,Cs+2)&0x200) && !(FIELD(UINT64,GuestEfer)&0x400)) || bytes>15 || bytes<(code==0x14?3u:2u))
         return "NRIP OUT OF RANGE";
     return 0;
 }
@@ -217,6 +216,25 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], co
     return stock_exit_advance();
 }
 
+/** RDPMC (EXITCODE 6Fh) at any CPL. The CPUID shown promises the core
+ * counters 0-3, which every processor has, and no other (vol. 3 RDPMC,
+ * p. 1766). Nothing counts here: a counter reads what the guest last wrote
+ * to its MSR, C001_0004h + ECX (vol. 2 p. 1223), and zero before. EDX:EAX
+ * as for RDTSC. Another index is #GP(0) (vol. 3 p. 1767) with marker
+ * `HV:RDPMC:GP`. RDPMC above CPL 0 without CR4.PCE, like RDTSC and RDTSCP
+ * with CR4.TSD, is the processor's own #GP(0), raised before the intercept
+ * (vol. 2 Table 15-7, pp. 998, 1000). No precondition is checked: user mode
+ * gets here. */
+static inline StockExitResult stock_exit_rdpmc(UINT8 *vmcb, UINT64 frame[14], const StockMsrBank *bank)
+{
+    const UINT32 index=(UINT32)frame[1];
+    if (index>3) return stock_exit_inject_gp0(HV_CPU_MARK("RDPMC:GP"));
+    const UINT64 count=bank->slot[StockMsrSlotAmd+4+index];
+    *stock_cpu_gpr(vmcb,frame,0)=(UINT32)count;
+    *stock_cpu_gpr(vmcb,frame,2)=(UINT32)(count>>32);
+    return stock_exit_advance();
+}
+
 /** RDMSR/WRMSR (EXITCODE 7Ch; EXITINFO1 0 = read, 1 = write; ECX = MSR,
  * EDX:EAX = value) against the contract stock_msr_rows.
  * - TSC (10h): guest TSC = `tsc_base` (reference-derived, 25 ticks per
@@ -227,11 +245,16 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], co
  *   read as zero for k >= 1. An accepted write of the value a Same row
  *   reads changes no guest state and with HV_DBG_CPU is counted in
  *   same_writes, with the MSR in same_msr.
- * - EFER: SVME is hidden; only LME, NXE and SCE may be requested, LMA must
- *   match and LME may not change under paging; a change flushes the TLB.
+ * - EFER: SVME is hidden; LME, NXE and SCE may be requested; a change
+ *   flushes the TLB. Bits 7:1 read as zero whatever is written (vol. 2
+ *   p. 519) and are dropped. #GP(0) with `HV:MSR:DENIED`, as on a processor
+ *   with the CPUID shown: a reserved bit or the enable bit of a feature it
+ *   lacks (p. 518; LMSLE by Fn8000_0008_EBX[20], p. 520), an LMA that
+ *   differs (p. 520), an LME change under paging (Table 14-5, p. 975).
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
  *   `HV:MSR:DENIED` / `HV:MSR:UNLISTED`; no guest register changes.
- * - A value the row refuses (Canonical, Pat) is the same #GP(0) with
+ * - A value the row refuses (Canonical, DebugCtl, Pat, the MBZ bits of
+ *   APIC_BASE) and any write of a ReadOnly row is the same #GP(0) with
  *   `HV:MSR:DENIED`: the register and RIP stay.
  * A refused precondition, EXITINFO1 above 1, a Stop write or an exit for a
  * Pass row is a Terminal verdict that changes nothing. Advance on success. */
@@ -269,22 +292,26 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_advance();
     }
     if (row->backing==StockMsrEfer) {
+        requested&=~STOCK_EFER_RAZ;
         if ((requested&~0xd01ull) || ((requested^value)&0x400) ||
             (((requested^value)&0x100) && (FIELD(UINT64,Cr0)&(1ull<<31))))
-            return stock_exit_terminal("EFER WRITE REFUSED","UNH");
+            return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
         FIELD(UINT64,GuestEfer)=requested|SVME;
         if (requested!=value) FIELD(UINT8,TlbControl)=1;
         return stock_exit_advance();
     }
     if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
+    if (row->write==StockMsrWriteReadOnly) return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==value) {
         HV_LOG_CPU( ++bank->same_writes; bank->same_msr=msr; );
         return stock_exit_advance();
     }
+    if (msr==0x1bu && (requested&STOCK_APIC_BASE_MBZ)) return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     if (row->write>StockMsrWritePat || row->backing==StockMsrConst)
         return stock_exit_terminal("MSR WRITE REFUSED","UNH");
     /* The processor's own check of the value, before anything is stored. */
     if ((row->write==StockMsrWriteCanonical && !stock_canonical48(requested)) ||
+        (row->write==StockMsrWriteDebugCtl && (requested&STOCK_MSR_DEBUGCTL_MBZ)) ||
         (row->write==StockMsrWritePat && !stock_msr_pat_legal(requested)))
         return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     if (row->backing==StockMsrVmcb) FIELD(UINT64,row->where)=requested&row->value;
@@ -301,9 +328,14 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
  *   every CR8 read, is the processor's own access to V_TPR (§15.21.2) and
  *   never exits; a CR8 read that arrives here was not requested and is
  *   refused like any other CR code.
- * - CR4 write 14h: pre-effect; the value must stay inside STOCK_CPU_CR4 and
- *   keep PAE under long mode, else the exit is refused. A change flushes
- *   the TLB. The host CR4 is not loaded.
+ * - CR4 write 14h: pre-effect. A change inside STOCK_CPU_CR4 is stored and
+ *   flushes the TLB. The host CR4 is not loaded. #GP(0) with `HV:CR4:GP`,
+ *   as on a processor with the CPUID shown: a reserved bit (vol. 2 p. 510;
+ *   vol. 3 p. 1753), the bit of a feature it lacks (stated for UMIP alone,
+ *   vol. 2 p. 637, and taken for the others), and PAE cleared under long
+ *   mode (Table 14-5, p. 975). A processor checks before the
+ *   intercept (Table 15-7), but against its own features, not the ones
+ *   shown. TSD and PCE are the processor's to enforce (stock_exit_rdpmc).
  * Any other CR code reaching here was not requested by the policy and is
  * refused. Advance on success; a refusal changes nothing. */
 static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT32 *tpr)
@@ -331,7 +363,7 @@ static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT3
     UINT64 value=*stock_cpu_gpr(vmcb,frame,(unsigned)(info&15));
     if (!wide) value=(UINT32)value;
     if ((value&~(UINT64)STOCK_CPU_CR4) || ((efer&0x400) && !(value&0x20)))
-        return stock_exit_terminal("CR4 VALUE OUTSIDE VIRTUAL CPU","UNH");
+        return stock_exit_inject_gp0(HV_CPU_MARK("CR4:GP"));
     if (value!=FIELD(UINT64,Cr4)) FIELD(UINT8,TlbControl)=1;
     FIELD(UINT64,Cr4)=value;
     return stock_exit_advance();
@@ -418,6 +450,11 @@ static inline StockExitResult stock_exit_rdtscp(void) { return stock_exit_inject
  * - MONITOR, MONITORX 8Ah -> `HV:MONITOR:UD`; MWAIT, MWAITX 8Bh and 8Ch ->
  *   `HV:MWAIT:UD`. Fn0000_0001_ECX[3] and Fn8000_0001_ECX[29] are 0 (vol. 3
  *   MONITOR p. 1751, MONITORX pp. 1565-1566, MWAITX pp. 1595-1596).
+ * - INVLPGB A0h, INVPCID A2h, TLBSYNC A4h -> `HV:TLB:UD`.
+ *   Fn8000_0008_EBX[3] and Fn0000_0007_EBX[10] are 0 (vol. 3 pp. 1725,
+ *   1728, 1825). Above CPL 0 a processor that has the instruction raises
+ *   #GP before the intercept (Table 15-7, p. 1000), not the #UD of one that
+ *   lacks it.
  * A processor that lacks the instruction raises #UD by itself; that one is
  * an exception exit (46h, stock_exit_exception re-injects it) with no
  * `HV:<name>:UD` line. Limit: for the MONITOR/MWAIT family the processor "checks all
@@ -428,6 +465,7 @@ static inline StockExitResult stock_exit_rsm(void) { return stock_exit_inject_ud
 static inline StockExitResult stock_exit_rdpru(void) { return stock_exit_inject_ud(HV_CPU_MARK("RDPRU:UD")); }
 static inline StockExitResult stock_exit_monitor(void) { return stock_exit_inject_ud(HV_CPU_MARK("MONITOR:UD")); }
 static inline StockExitResult stock_exit_mwait(void) { return stock_exit_inject_ud(HV_CPU_MARK("MWAIT:UD")); }
+static inline StockExitResult stock_exit_tlb_insn(void) { return stock_exit_inject_ud(HV_CPU_MARK("TLB:UD")); }
 
 #if defined(HV_STOCK_UEFI) && HV_DBG_CPU
 static void stock_uart(const char *s);

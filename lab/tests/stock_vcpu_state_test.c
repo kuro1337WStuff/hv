@@ -252,6 +252,10 @@ int main(void)
     CHECK(a.events.features==HARNESS_FEATURES && !a.events.queued);
 #if HV_DBG_EVENT
     CHECK(a.events.injected==1);
+    /* RIP has no translation here: the line gives no address and no bytes. */
+    { const char *line=strstr(harness_serial,"HV:EXC="), *gpa=line ? strstr(line,":GPA=FFFFFFFFFFFFFFFF:RFL=") : 0;
+      const char *end=line ? strstr(line,"\r\n") : 0, *bytes=line ? strstr(line,":B=") : 0;
+      CHECK(gpa && end && gpa<end && (!bytes || bytes>end)); }
 #endif
 #if HV_DBG_COUNTERS
     CHECK(a.run.npf==1 && a.run.io==0);
@@ -333,7 +337,7 @@ int main(void)
       stop=harness_run(&board,&cpu,&b,sixth,4);
       harness_on_entry=0;
       CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5); /* no exit was refused */
-      CHECK(refused.eventinj==UINT64_C(0x80000b0d) && refused.rip_after==refused.rip_before); /* #GP, error code 0 */
+      CHECK(refused.eventinj==UINT64_C(0x8000030d) && refused.rip_after==refused.rip_before); /* #GP; B is in real mode: no error code */
       CHECK(refused.fs==FS_KEPT && FIELD(UINT64,0x448)==FS_KEPT);
       CHECK(refused.inject_vec==((STOCK_POLICY_VECTOR2>>13&1) ? 13u : 0xffffffffu));
       CHECK(FIELD(UINT64,Dr6)==0xffff4ff0u && FIELD(UINT64,Dr7)==0x2400);

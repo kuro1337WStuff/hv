@@ -462,6 +462,8 @@ static void step(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)|
 static void in_db_handler(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=0x7000; FIELD(UINT64,Flags)&=~(UINT64)Tf; harness_apic.spurious=1; }
 static void stepping(UINT8 *vmcb, UINT64 *frame) { step(vmcb,frame); harness_apic.spurious=1; }
 static void stepping_in_shadow(UINT8 *vmcb, UINT64 *frame) { step(vmcb,frame); expired_in_shadow(vmcb,frame); }
+#define NewPage UINT64_C(0x600000)
+static void user_step(UINT8 *vmcb, UINT64 *frame) { step(vmcb,frame); FIELD(UINT8,0x4cb)=3; FIELD(UINT16,Cs+2)=0x2fb; }
 static int check_step(void)
 {
     /* the board completes a stepped CPUID and injects its #DB; 60h cuts that
@@ -484,6 +486,17 @@ static int check_step(void)
     run(alone,1);
     CHECK(harness_entries==2);
     CHECK(!entry[1].eventinj && entry[1].rip==rip && (entry[1].flags&Tf) && entry[1].dr6==Dr6Cold);
+
+    /* a user program steps onto a page nobody has executed while the board's
+     * timer is armed, and the timer ends the restarted entry: TF stays through
+     * both, no #DB is made, and the guest's own timer vector is delivered */
+    static const HarnessExit new_page[]={ {0x400,(1ull<<32)|0x15,NewPage,0,user_step}, {0x60,0,0,0,expired} };
+    CHECK(!cold() && harness_ram(NewPage,EFI_PAGE_SIZE));
+    { const char *stop=run(new_page,2); CHECK(stop && !strcmp(stop,"INVALID VMCB")); }
+    CHECK(harness_entries==3 && entry[1].armed);
+    for (unsigned i=1;i<3;++i)
+        CHECK(!entry[i].eventinj && entry[i].rip==rip && (entry[i].flags&Tf) && entry[i].dr6==Dr6Cold);
+    CHECK((entry[2].intctl&(1u<<8)) && ((entry[2].intctl>>32)&0xff)==TimerVector);
 
     /* in an interrupt shadow, with the timer's edge due: the shadow stays, and
      * the edge waits in IRR for the VINTR window (V_IRQ without a vector) */

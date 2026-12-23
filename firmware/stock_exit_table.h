@@ -42,6 +42,8 @@ typedef enum {
     StockExitXsetbv,      /* 8Dh */
     StockExitRsm,         /* 73h */
     StockExitRdpru,       /* 8Eh */
+    StockExitRdpmc,       /* 6Fh */
+    StockExitTlbInsn,     /* A0h INVLPGB, A2h INVPCID, A4h TLBSYNC */
     StockExitNpf,         /* 400h */
     StockExitInvalid,     /* -1 VMEXIT_INVALID: L1's own VMCB was refused */
     StockExitOther,       /* every other Table C-1 row: a named refusal */
@@ -124,7 +126,7 @@ static const StockExitRow stock_exit_rows[]={
     {0x6c,0x6c,StockExitDescriptor,"VMEXIT_LDTR_WRITE"},
     {0x6d,0x6d,StockExitDescriptor,"VMEXIT_TR_WRITE"},
     {0x6e,0x6e,StockExitRdtsc,"VMEXIT_RDTSC"},
-    {0x6f,0x6f,StockExitOther,"VMEXIT_RDPMC"},
+    {0x6f,0x6f,StockExitRdpmc,"VMEXIT_RDPMC"},
     {0x70,0x70,StockExitOther,"VMEXIT_PUSHF"},
     {0x71,0x71,StockExitOther,"VMEXIT_POPF"},
     {0x72,0x72,StockExitCpuid,"VMEXIT_CPUID"},
@@ -160,11 +162,11 @@ static const StockExitRow stock_exit_rows[]={
     {0x90,0x90,StockExitCrAccess,"VMEXIT_CR0_WRITE_TRAP"},
     {0x93,0x93,StockExitCrAccess,"VMEXIT_CR3_WRITE_TRAP"},
     {0x94,0x94,StockExitCrAccess,"VMEXIT_CR4_WRITE_TRAP"},
-    {0xa0,0xa0,StockExitOther,"VMEXIT_INVLPGB"},
+    {0xa0,0xa0,StockExitTlbInsn,"VMEXIT_INVLPGB"},
     {0xa1,0xa1,StockExitOther,"VMEXIT_INVLPGB_ILLEGAL"},
-    {0xa2,0xa2,StockExitOther,"VMEXIT_INVPCID"},
+    {0xa2,0xa2,StockExitTlbInsn,"VMEXIT_INVPCID"},
     {0xa3,0xa3,StockExitOther,"VMEXIT_MCOMMIT"},
-    {0xa4,0xa4,StockExitOther,"VMEXIT_TLBSYNC"},
+    {0xa4,0xa4,StockExitTlbInsn,"VMEXIT_TLBSYNC"},
     {0xa5,0xa5,StockExitOther,"VMEXIT_BUSLOCK"},
     {0xa6,0xa6,StockExitOther,"VMEXIT_IDLE_HLT"},
     {0x400,0x400,StockExitNpf,"VMEXIT_NPF"},

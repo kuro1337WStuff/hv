@@ -239,6 +239,11 @@ static const char *cr4_write(void)
     return intercept();
 }
 static const char *wbinvd(void) { exited(0x89,0,0,CODE+2); return intercept(); }
+static const char *rdpmc_cpl3(void)
+{
+    exited(0x6f,0,0,CODE+2); frame[1]=3; FIELD(UINT8,0x4cb)=3;
+    return intercept();
+}
 static const char *msr_access(UINT64 write)
 {
     exited(0x7c,write,0,CODE+2); frame[1]=0xc0000102u; frame[2]=0; FIELD(UINT64,Rax)=0x5000; /* KernelGsBase */
@@ -308,6 +313,7 @@ static const struct { const char *name; const char *(*run)(void); UINT64 next; }
     {"intercept retire: CPUID at CPL 3",retire_cpl3,CODE+2},
     {"intercept retire: CR4 write",cr4_write,CODE+3},
     {"intercept retire: WBINVD",wbinvd,CODE+2},
+    {"intercept retire: RDPMC at CPL 3",rdpmc_cpl3,CODE+2},
     {"intercept retire: RDMSR",msr_read,CODE+2},
     {"intercept retire: WRMSR",msr_write,CODE+2},
     {"IN",port_in,CODE+1},
@@ -511,7 +517,7 @@ static int rep(void)
 }
 
 /* The owners that restart the instruction complete nothing: no trap, the
- * shadow stays. With TF they refuse, as before. */
+ * shadow stays. With TF the same: the restarted instruction owes its #DB. */
 static int restart(void)
 {
     site_name="lazy exec and write owners";
@@ -521,10 +527,9 @@ static int restart(void)
         UINT8 *page=ram(0x600000,0x200000);
         CHECK(page!=NULL);
         exited(0x400,FINAL|0x15,0x600000,0); FIELD(UINT64,Rip)=0x600000;
-        const BOOLEAN exec=stock_lazy_exec_page(vmcb,arena,&vcpu.lazy);
-        CHECK(exec==!tf);
+        CHECK(stock_lazy_exec_page(vmcb,arena,&vcpu.lazy));
         CHECK(FIELD(UINT64,Rip)==0x600000 && FIELD(UINT32,0x68)==1 && !vcpu.events.queued && FIELD(UINT64,Dr6)==DR6_BEFORE);
-        if (tf) continue;
+        CHECK(((FIELD(UINT64,Flags)&0x100)!=0)==(tf!=0));
         exited(0x400,FINAL|7,0x600000,0);
         CHECK(!stock_page_exit(vmcb,&vcpu,&board,frame));
         if (untouched(0)) return 1;
@@ -539,7 +544,7 @@ static int not_completed(void)
     CHECK(stock_policy_vectors(Vector5,policy));
     tf=1; shadow=1;
     static const struct { const char *name; UINT64 code; UINT32 msr; unsigned vector; } cases[]={
-        {"RSM: #UD",0x73,0,6},{"RDMSR of an unlisted MSR: #GP",0x7c,0x1d9,13}};
+        {"RSM: #UD",0x73,0,6},{"RDMSR of an unlisted MSR: #GP",0x7c,0x1a0,13}};
     for (unsigned n=0;n<2;++n) {
         site_name=cases[n].name; CHECK(cold());
         exited(cases[n].code,0,0,CODE+2); frame[1]=cases[n].msr;

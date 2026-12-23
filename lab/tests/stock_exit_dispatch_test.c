@@ -35,11 +35,11 @@ typedef struct { unsigned calls; int kind; } Seen;
     { Seen *s=context; (void)v; (void)f; ++s->calls; s->kind=k; return stock_exit_advance(); }
 STUB(1) STUB(2) STUB(3) STUB(4) STUB(5) STUB(6) STUB(7) STUB(8) STUB(9) STUB(10) STUB(11) STUB(12) STUB(13) STUB(14)
 STUB(15) STUB(16) STUB(17) STUB(18) STUB(19) STUB(20) STUB(21) STUB(22) STUB(23) STUB(24) STUB(25) STUB(26) STUB(27)
-STUB(28) STUB(29) STUB(30) STUB(31)
+STUB(28) STUB(29) STUB(30) STUB(31) STUB(32) STUB(33)
 static const StockExitHandler stubs[StockExitKindCount]={0,stub_1,stub_2,stub_3,stub_4,stub_5,stub_6,stub_7,stub_8,
     stub_9,stub_10,stub_11,stub_12,stub_13,stub_14,stub_15,stub_16,stub_17,stub_18,stub_19,stub_20,stub_21,stub_22,
-    stub_23,stub_24,stub_25,stub_26,stub_27,stub_28,stub_29,stub_30,stub_31};
-_Static_assert(StockExitKindCount==32,"add a stub for the new kind");
+    stub_23,stub_24,stub_25,stub_26,stub_27,stub_28,stub_29,stub_30,stub_31,stub_32,stub_33};
+_Static_assert(StockExitKindCount==34,"add a stub for the new kind");
 
 static int unchanged_complete(UINT32 features, StockExitResult r, const char *want)
 {
@@ -56,6 +56,7 @@ int main(void)
     CHECK(stock_policy_vectors(0x15,policy));
     Seen seen={0,-1};
     StockExitResult r;
+    FIELD(UINT64,Cr0)=0x80000033u; /* protected mode: exceptions have their error codes */
     stock_event_init(&ev,Nrips);
 
     /* 1. An EXITCODE with no Table C-1 row is contained before any handler,
@@ -68,7 +69,7 @@ int main(void)
         CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec),"UNLISTED EXITCODE"));
     }
     /* 2. A listed code whose intercept the policy never set is contained too. */
-    static const UINT64 unrequested[]={0x08,0x18,0x71,0x70,0x88,0x4e,0x43,0x44,0x00,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,0x8f,0x90,0x94,
+    static const UINT64 unrequested[]={0x08,0x18,0x71,0x70,0x88,0x4e,0x42,0x43,0x44,0x49,0x00,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,0x8f,0x90,0x94,
         0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,~UINT64_C(1)};
     for (unsigned i=0;i<sizeof(unrequested)/sizeof(unrequested[0]);++i) {
         FIELD(UINT64,ExitCode)=unrequested[i];
@@ -87,7 +88,7 @@ int main(void)
         }
         if (code==stock_exit_rows[i].last) break;
     }
-    CHECK(routed==95+2); /* 95 requested vector bits + NPF + VMEXIT_INVALID */
+    CHECK(routed==93+2); /* 93 requested vector bits + NPF + VMEXIT_INVALID */
     /* #PF (4Eh), #BP (43h) and #OF (44h) are not intercepted. An exit with
      * one of those codes is the named stop above: no handler runs, CR2 is
      * not loaded from EXITINFO2, and completing the verdict changes
@@ -172,6 +173,7 @@ int main(void)
     }
 
     /* 5. Retirement: RIP <- nRIP only with NRIPS and a 1..15 byte step. */
+    FIELD(UINT64,GuestEfer)=0x500; FIELD(UINT16,Cs+2)=0x29b;
     FIELD(UINT64,Rip)=0xfffff80000001000ull; FIELD(UINT64,NextRip)=0xfffff80000001002ull;
     CHECK(!stock_exit_complete(vmcb,Nrips,stock_exit_advance(),&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0xfffff80000001002ull);
     FIELD(UINT64,NextRip)=FIELD(UINT64,Rip)+15;
@@ -183,6 +185,9 @@ int main(void)
     for (unsigned i=0;i<sizeof(bad_next)/sizeof(bad_next[0]);++i) {
         FIELD(UINT64,NextRip)=bad_next[i];
         CHECK(unchanged_complete(Nrips,stock_exit_advance(),"NRIP OUT OF RANGE"));
+        FIELD(UINT16,Cs+2)=0x49b; /* 32-bit code: the step is counted in 32 bits, and none of these is 1..15 there either */
+        CHECK(unchanged_complete(Nrips,stock_exit_advance(),"NRIP OUT OF RANGE"));
+        FIELD(UINT16,Cs+2)=0x29b;
     }
     /* Resume leaves RIP alone even with a usable nRIP. */
     FIELD(UINT64,NextRip)=0x1002;
@@ -251,8 +256,8 @@ int main(void)
 
     /* 8. Marker throttle: every marker logs from its first use, however many
      *    other markers came before; a repeated one thins out but never stops. */
-    static const char *const names[]={"MSR:UNLISTED","MSR:DENIED","CR8:GP","SVM:UD","VMMCALL:UD","RDTSCP:UD",
-        "XSETBV:UD","RSM:UD","RDPRU:UD","MONITOR:UD","MWAIT:UD","CPUID:ZERO"}; /* every resumable marker */
+    static const char *const names[]={"MSR:UNLISTED","MSR:DENIED","CR8:GP","CR4:GP","RDPMC:GP","SVM:UD","VMMCALL:UD","RDTSCP:UD",
+        "XSETBV:UD","RSM:UD","RDPRU:UD","MONITOR:UD","MWAIT:UD","TLB:UD","CPUID:ZERO"}; /* every resumable marker */
     enum { Names=sizeof(names)/sizeof(names[0]) };
     StockMarkLog log; memset(&log,0,sizeof(log));
     unsigned logged=0;
@@ -262,6 +267,10 @@ int main(void)
         logged+=due;
     }
     CHECK(logged==16+12); /* 1..16, then 32, 64, ... 65536 */
+    /* A run has no last exit: the rule holds past 32 bits. */
+    log.count[0]=UINT64_C(0xfffffff0);
+    for (UINT64 n=UINT64_C(0xfffffff1);n<=UINT64_C(0x100000020);++n)
+        CHECK(stock_exit_mark_due(&log,names[0])==(n==UINT64_C(0x100000000)));
     for (unsigned i=1;i<Names;++i) {
         CHECK(stock_exit_mark_due(&log,names[i]));          /* first use after 100000 others: logged */
         for (unsigned n=2;n<=16;++n) CHECK(stock_exit_mark_due(&log,names[i]));

@@ -38,7 +38,8 @@ static void note(int kind, unsigned index, UINT64 value)
     if (logged_writes<64) { host_log[logged_writes].kind=kind; host_log[logged_writes].index=index; host_log[logged_writes].value=value; }
     ++logged_writes;
 }
-static UINT64 machine_vm_cr;
+static int machine_nasid=8, machine_svm_edx=0x89;
+static UINT64 machine_vm_cr, vm_cr_at_launch=OldVmCr;
 static UINT8 machine_idt[4096], machine_pic[2]; /* pic: the masks of the two 8259s */
 /* The host when GIF is set again: what was held is taken from then on, an INIT
  * as VM_CR.R_INIT says, an interrupt through this IDT. */
@@ -57,12 +58,6 @@ static void machine_sidt(void *idtr)
     memcpy(idtr,&limit,2); memcpy((UINT8 *)idtr+2,&base,8);
 }
 static void machine_wrmsr(unsigned index, UINT64 value); /* behind the harness, which has the local APIC */
-#if HV_FORCED_EXIT
-static UINT8 machine_in(UINT16 port) { return port==0x21 ? machine_pic[0] : port==0xa1 ? machine_pic[1] : 0xff; }
-static void machine_out(UINT16 port, UINT8 value) { if (port==0x21) machine_pic[0]=value; else if (port==0xa1) machine_pic[1]=value; }
-#define __inbyte(port) machine_in(port)
-#define __outbyte(port,value) machine_out((port),(value))
-#endif
 static void machine_cpuid(int r[4], unsigned leaf)
 {
     r[0]=r[1]=r[2]=r[3]=0;
@@ -77,10 +72,33 @@ static void machine_cpuid(int r[4], unsigned leaf)
     case 0x80000000u: r[0]=(int)0x8000000au; break;
     case 0x80000001u: r[2]=4; r[3]=(int)0xffffffff; break;
     case 0x80000008u: r[0]=48; r[1]=4; break;
-    case 0x8000000au: r[0]=1; r[1]=8; r[3]=0x89; break;
+    case 0x8000000au: r[0]=1; r[1]=machine_nasid; r[3]=machine_svm_edx; break;
     default: break;
     }
 }
+/* The machine's clock chip: a stopped date in BCD and 24 hours, 2026-12-31
+ * 23:59:07, or no chip at all. */
+static struct { UINT8 index; int absent; unsigned accesses; UINT64 at_clock; } rtc;
+static UINT64 machine_time(void); /* the reference counter, without reading it */
+static UINT8 machine_in(unsigned port)
+{
+    if (port==0x21 || port==0xa1) return machine_pic[port==0xa1];
+    ++rtc.accesses; rtc.at_clock=machine_time();
+    if (rtc.absent) return 0xff;
+    if (port==0x70) return rtc.index;
+    switch (rtc.index&0x7f) {
+    case 0: return 0x07; case 2: return 0x59; case 4: return 0x23; case 6: return 5; case 7: return 0x31;
+    case 8: return 0x12; case 9: return 0x26; case 0xa: return 0x26; case 0xb: return 2; case 0xd: return 0x80;
+    default: return 0x5a;
+    }
+}
+static void machine_out(unsigned port, UINT8 value)
+{
+    if (port==0x21 || port==0xa1) { machine_pic[port==0xa1]=value; return; }
+    ++rtc.accesses; if (port==0x70) rtc.index=value;
+}
+#define __inbyte(port) machine_in((unsigned)(port))
+#define __outbyte(port,value) machine_out((unsigned)(port),(UINT8)(value))
 #define __cpuid(r,leaf) machine_cpuid((r),(unsigned)(leaf))
 #define __cpuidex(r,leaf,subleaf) machine_cpuid((r),(unsigned)(leaf))
 #define __writemsr(index,value) machine_wrmsr((unsigned)(index),(UINT64)(value))
@@ -96,6 +114,7 @@ static void machine_cpuid(int r[4], unsigned leaf)
 #define __writedr(index,value) ((void)(value))
 #define _xsetbv(index,value) ((void)(value))
 #include "stock_vcpu_harness.h"
+static UINT64 machine_time(void) { return harness_clock; }
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 
@@ -161,7 +180,7 @@ static unsigned last(int kind, unsigned index)
  * by the bring-up or not. */
 static const char *launch(BOOLEAN vm_cr_changed, const HarnessExit *script, unsigned count)
 {
-    machine_vm_cr=OldVmCr; memset(&machine_at_stgi,0,sizeof machine_at_stgi);
+    machine_vm_cr=vm_cr_at_launch; memset(&machine_at_stgi,0,sizeof machine_at_stgi);
     memset(&stock_bsp,0,sizeof stock_bsp); /* the image launches once, with a cold record */
     memset(&stock_smp,0,sizeof stock_smp);
     stock_smp.refusal="REFUSED BY THE TEST"; stock_smp.vm_cr=OldVmCr; stock_smp.vm_cr_changed=vm_cr_changed;
@@ -236,9 +255,59 @@ static int host_is_restored(void)
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && logged_writes<64);
     const unsigned vm_cr=last(WriteMsr,MSR_VM_CR), hsave=last(WriteMsr,MSR_HSAVE), efer=last(WriteMsr,MSR_EFER), stgi=last(Stgi,0);
     CHECK(vm_cr<64 && hsave<64 && efer<64 && stgi<64);
-    CHECK(host_log[vm_cr].value==OldVmCr && host_log[hsave].value==OldHsave && host_log[efer].value==0x1d01);
+    CHECK(host_log[vm_cr].value==OldVmCr && host_log[hsave].value==OldHsave && host_log[efer].value==0xd01);
     CHECK(last(Clgi,0)<vm_cr && vm_cr<stgi && hsave<stgi && stgi<efer && !stock_smp.vm_cr_changed);
     CHECK(stock_board.ports.vcpus==1 && !stock_board.smp);
+    return 0;
+}
+/* Before the first entry EFER.SVME is set, then VM_HSAVE_PA names the arena's
+ * save page: VMRUN is #UD without the first (APM vol. 2 physical p. 985). */
+static int svm_is_enabled(void)
+{
+    (void)launch(FALSE,NULL,0);
+    unsigned efer=64, hsave=64;
+    for (unsigned i=0;i<logged_writes && i<64;++i) {
+        if (host_log[i].kind!=WriteMsr) continue;
+        if (host_log[i].index==MSR_EFER && efer==64) efer=i;
+        if (host_log[i].index==MSR_HSAVE && hsave==64) hsave=i;
+    }
+    CHECK(harness_entries==1 && efer<hsave && hsave<64);
+    CHECK((host_log[efer].value&(SVME|0x800))==(SVME|0x800));
+    CHECK(host_log[hsave].value==(UINTN)w01_page((StockArena *)reservation,HostSave));
+    return 0;
+}
+/* A processor on which VMRUN cannot work is refused by name, with no write to
+ * its state and no entry. */
+static int refused(const char *name)
+{
+    const char *stop=launch(FALSE,NULL,0);
+    return stop && !strcmp(stop,name) && !harness_entries && !logged_writes;
+}
+static int host_refusals(void)
+{
+    const UINT64 cr4=harness_cr4;
+    vm_cr_at_launch=OldVmCr|1u<<4; CHECK(refused("HOST SVM MODE")); vm_cr_at_launch=OldVmCr; /* SVMDIS */
+    harness_cr4=cr4|(1u<<12); CHECK(refused("HOST SVM MODE"));             /* LA57 */
+    harness_cr4=cr4|(1u<<23); CHECK(refused("HOST SVM MODE"));             /* CET */
+    harness_cr4=cr4;
+    machine_nasid=1; CHECK(refused("NPT NRIP ASID")); machine_nasid=8;     /* no ASID but the host's */
+    machine_svm_edx=0x88; CHECK(refused("NPT NRIP ASID"));                 /* no nested paging */
+    machine_svm_edx=0x81; CHECK(refused("NPT NRIP ASID")); machine_svm_edx=0x89;
+    harness_host_gdt=0; CHECK(refused("HOST GDT")); harness_host_gdt=1;
+    CHECK(!refused("HOST GDT") && harness_entries==1);
+    return 0;
+}
+/* Memory that is not writeback by the PAT ends the launch before any entry and
+ * before the host's state is touched. */
+static int memory_type_refused(void)
+{
+    const UINT64 good=harness_pat;
+    harness_pat=(good&~0xffull)|4; /* PA0 = WT */
+    const char *stop=launch(FALSE,NULL,0);
+    harness_pat=good;
+    CHECK(stop && !strcmp(stop,"CONTROL MEMORY TYPE") && !harness_entries && !logged_writes);
+    CHECK(strstr(harness_serial,"HV:MEMTYPE:REFUSED:CPU=0000000000000000:VMCB:PA=") &&
+          strstr(harness_serial,":MTRR=0000000000000006:PAT=0000000000000004\r\n"));
     return 0;
 }
 /* A bring-up that changed nothing has nothing put back. */
@@ -246,6 +315,33 @@ static int nothing_to_restore(void)
 {
     const char *stop=launch(FALSE,NULL,0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && last(WriteMsr,MSR_VM_CR)==64);
+    return 0;
+}
+
+static UINT8 date_at_entry[8];
+static void date_seen(unsigned entry)
+{
+    static const UINT8 at[8]={0,2,4,6,7,8,9,0x32};
+    if (!entry) for (unsigned i=0;i<8;++i) date_at_entry[i]=stock_ram.cmos[at[i]];
+}
+/* The guest's clock has the machine's date before the first entry, taken when
+ * no board time has passed; without a chip it has the fallback, and one line
+ * says why. The run goes on in both cases. */
+static int date_is_taken(void)
+{
+    static const UINT8 of_machine[8]={0x07,0x59,0x23,5,0x31,0x12,0x26,0x20}, fallback[8]={0,0,0,7,1,1,0,0x20};
+    harness_on_entry=date_seen;
+    rtc.accesses=0; rtc.absent=0;
+    const char *stop=launch(FALSE,NULL,0);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !memcmp(date_at_entry,of_machine,8));
+    CHECK(rtc.accesses && stock_board.clock.epoch==rtc.at_clock+7); /* the next reading of the counter is the epoch */
+    CHECK(strstr(harness_serial,"HV:RTC:DATE=0020261231235907\r\n") && !strstr(harness_serial,"HV:RTC:NODATE"));
+    rtc.accesses=0; rtc.absent=1;
+    stop=launch(FALSE,NULL,0);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !memcmp(date_at_entry,fallback,8) && rtc.accesses<200000);
+    CHECK(strstr(harness_serial,"HV:RTC:NODATE:WHY=UPDATE:A=00000000000000FF:B=00000000000000FF:D=00000000000000FF:RAW=0000000000000000\r\n") &&
+          !strstr(harness_serial,"HV:RTC:DATE="));
+    harness_on_entry=0; rtc.absent=0;
     return 0;
 }
 #endif
@@ -257,6 +353,7 @@ int main(void)
     CHECK(read_flash("build\\w01\\W01CODE.FD",flash+W01VarsBytes,W01CodeBytes));
     CHECK(harness_dram() && q35_low_ram_bind(&stock_ram,(UINTN)harness_dram(),Q35_LOW_DRAM_BYTES) && harness_ram(0,W01Page));
     harness_on_msr=at_msr; harness_host_gdt=1;
+    harness_efer=0xd01; /* without SVME: the launch has to set it */
 #if HV_FORCED_EXIT
     CHECK(!others_are_released());
     CHECK(!launched_with_a_timer());
@@ -264,7 +361,11 @@ int main(void)
 #else
     CHECK(!host_is_restored());
     CHECK(!nothing_to_restore());
-    puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it)");
+    CHECK(!memory_type_refused());
+    CHECK(!svm_is_enabled());
+    CHECK(!host_refusals());
+    CHECK(!date_is_taken());
+    puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it; the machine's date taken before board time zero, or the fallback and its line)");
 #endif
     return 0;
 }
