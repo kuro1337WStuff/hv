@@ -48,6 +48,8 @@
 
 **[Trial 316 · Windows on four cores from its normal disk](trials/316.md).** [#504](https://github.com/kuro1337WStuff/hv/pull/504) at `7623ae1`. The build word `+smp2` gives the guest as many cores as the machine has processors; four is the largest number that ran. Windows ran on four from its normal disk, held for five minutes, and its event log lists processors 0 to 3. The default is one.
 
+**Trials [320](trials/320.md) and [321 · the benchmark on two and on four cores](trials/321.md).** Draft [#513](https://github.com/kuro1337WStuff/hv/pull/513) at `3b68f54`. The first valid pairs on several virtual processors, as exit counts.
+
 **[Trial 312 · Windows on two processors from its normal disk](trials/312.md).** [#499](https://github.com/kuro1337WStuff/hv/pull/499) at `850a6b2`, merged. The limits of a processor start are on, the firmware's DXE core is compared where it lies, and a disk command before that stops the run. Four processors follow with [#504](https://github.com/kuro1337WStuff/hv/pull/504). The board's real-time clock has no date, so Windows starts with the time it last stored; that gets a change of its own.
 
 **[Trial 311 · firmware code admitted by content](trials/311.md).** [#506](https://github.com/kuro1337WStuff/hv/pull/506) at `76fda82`, merged. The firmware's own code runs only after its content was compared, wherever it lies, and a store from outside voids an admitted image. Windows with one vCPU runs on it from its normal disk. A small gap stays and is described: a changed image loaded over one that has a single page of code.
@@ -56,7 +58,7 @@
 
 **[Trial 309 · Windows on two processors with every rule enforced](trials/309.md).** [#499](https://github.com/kuro1337WStuff/hv/pull/499) at `84aaa6f`, with [#506](https://github.com/kuro1337WStuff/hv/pull/506). The limits of a processor start are on, and the firmware's DXE core is compared where it lies. Still to do before the merge: the delta review, and the same boots on the version with the final #506 and on the normal disk. Four processors follow with [#504](https://github.com/kuro1337WStuff/hv/pull/504).
 
-**Trials [314](trials/314.md) and [315 · the forced exit, prepared as the default](trials/315.md).** Draft [#515](https://github.com/kuro1337WStuff/hv/pull/515) at `686097b`. The fixtures end as declared. The Windows boot is not judged, because a disk command stalled on the loaded host; it has to be repeated.
+**Trials [314](trials/314.md), [318](trials/318.md) and [319 · the forced exit, prepared as the default](trials/319.md).** Draft [#515](https://github.com/kuro1337WStuff/hv/pull/515). The fixtures and Windows with one virtual processor end as declared, and Windows' clock keeps time. The benchmark pair is not passed: one row of 25 takes more exits than its limit allows. It is repeated, and the forced exit stays off by default until then.
 
 **[Trial 317 · the control pages' memory type](trials/317.md).** Draft [#516](https://github.com/kuro1337WStuff/hv/pull/516) at `8699d6b`. A check that the pages which VMRUN reads lie in writeback memory; this platform passes it.
 
