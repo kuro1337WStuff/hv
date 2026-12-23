@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[302 · Windows on four vCPUs, an observation](trials/302.md) — draft #499 at `d13ad4f`.** Two declared boots end as declared: Windows starts all three further vCPUs, reaches its logon script and holds for 60 s and 300 s. Not shown: an image that enforces its limits and checks the firmware's DXE core, and work on all four vCPUs.
+
+**[301 · Injected events under a stream of kicks](trials/301.md) — draft #498 at `38909f4`.** Eight declared boots end as declared. 45,392 injected steps and NMIs arrive once each, and a kick had ended 314 of those entries. Not shown: external interrupts, faults with an error code, and a processor without an outer hypervisor.
+
+**[300 · Windows on two vCPUs, an observation](trials/300.md) — draft #499 at `d13ad4f`.** Five declared boots end as declared. Windows starts its second processor with one page and no device access, reaches its logon script and holds for 300 s. Not shown: the same as in 302.
+
 **[299 · Exits per operation on the run loop branch](trials/299.md) — draft #493 at `9745e0e`.** One benchmark pair on `main` and one on the change: all 25 judged rows are within the limits set before the run, and a board with a faulty TSC is refused. Not shown: the cost of an exit, and several vCPUs.
 
 **[298 · The small guests with the resume flag change](trials/298.md) — draft #493 at `9745e0e`.** Fifteen declared boots end as declared, four of them on the event fixture and six on boards with four vCPUs. Not shown: an event injected at the same moment as a kick.
