@@ -479,7 +479,10 @@ def test_image_strings(name, tmp):
 
 def test_hvbench_wire(name, tmp):
     (BUILD / 'sim').mkdir(parents=True, exist_ok=True)
-    msg, out, _ = build_and_run(name, tmp, args=[str(Path('build') / 'sim')])
+    obj = tmp / 'hvbench_state.obj'
+    msg, out = assemble(ROOT / 'lab' / 'guest' / 'hvbench_state.asm', obj)
+    if msg is None:
+        msg, out, _ = build_and_run(name, tmp, objs=[obj], args=[str(Path('build') / 'sim')])
     finish(name, msg, out)
 
 

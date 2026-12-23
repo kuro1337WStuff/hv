@@ -7,6 +7,7 @@ import csv
 from fractions import Fraction
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
@@ -551,11 +552,12 @@ class TestRowStates(unittest.TestCase):
     CLOCK_INDEX = dict(qpc_read=5, rdtsc_lfence=6, rdtscp=7)  # rows of the cohort table
 
     def check_row(self, name, edit):
-        """Validate today's cohort records with @edit applied to the run that measures clock row @name:
+        """Validate one of today's cohort records with @edit applied, the run that measures clock row @name:
         the timing-pass hv run, or the first no-hv run for rdtscp (the hv arm has no RDTSCP).
         Returns the arm whose run was edited."""
         if name == 'rdtscp':
-            results.load_cohort(COHORT_TIMING, [self.edited(COHORT_NOHV[0], edit), COHORT_NOHV[1]], 'synthetic')
+            text = self.edited(COHORT_NOHV[0], edit).read_text(encoding='utf-8')
+            results.check_run(results.select_run(results.parse_log(text), 'nohv'), 'nohv')
             return 'nohv'
         hv, serial = COHORT_TIMING[0]
         results.validate(self.edited(hv, edit), serial, 'synthetic')
@@ -813,6 +815,8 @@ class TestClockProof(unittest.TestCase):
             arguments += ['--nohv-log', str(nohv)]
         with mock.patch.object(sys, 'argv', arguments), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             results.main()
+        self.assertEqual(json.loads(out.getvalue())['rev'],
+                         results.parse_log(Path(COHORT_NOHV[0]).read_text(encoding='utf-8'))[0]['run']['rev'])
         printed = json.loads(out.getvalue())['clock_proof']
         self.assertEqual((len(printed['hv']), len(printed['nohv']), printed['hv'][0]['whole_run']['slack_ns']),
                          (3, 2, 400_400))
@@ -885,6 +889,537 @@ class TestClockProof(unittest.TestCase):
                 'units=24 capped=0 qpc_ticks=30 qpc_hz=10000000 qpc_ns=3000 tsc_cycles=7500 ns_per_unit_p50=125.000 '
                 'ns_per_unit_min=125.000 ns_per_unit_max=125.000 tsc_per_unit_p50=312.500 tsc_per_unit_min=312.500 '
                 'tsc_per_unit_max=312.500 check=0x2 errors=3 calib_units=15 check_kind=clock')), serial, 'synthetic')
+
+
+PROCESSOR_TABLE = (('ipi_wake_pingpong', 'roundtrip', 1), ('ipi_broadcast_flush', 'op', 1),
+                   ('tlb_remote_protect', 'protect', 1), ('tlb_remote_decommit', 'decommit', 1),
+                   ('vcpu_state_isolation', 'ms', 0))
+CLEAN_STATE = ' state_checks=600 state_gpr=0 state_sse=0 state_x87=0 state_control=0 state_idle=0'
+
+
+def rounds_text(max_ticks=25, late=0, result=None):
+    """The late wake-up fields of ipi_wake_pingpong, whose 3000 invented rounds take 3 ms together."""
+    return (f' round_max_ticks={max_ticks} round_max_ns={max_ticks * 100} round_bound_ns=1000000 rounds_late={late} '
+            f'round_result={result or ("late" if late else "ok")}')
+
+
+def with_processor_rows(text, tsc_per_tick, unsupported=(), rounds=rounds_text()):
+    """@text, an invented cohort log, with the five rows behind its table; those named are unsupported."""
+    table, lines = len(synthetic_hvbench.COHORT_WORKLOADS), ''
+    helpers = int(re.search(r' cpus=(\d+) ', text)[1]) - 1
+    protect = (f' protect_takes=1500 protect_helpers={helpers} protect_faults={1500 * helpers} protect_failed=0 '
+               'protect_unseen=0 protect_late_writes=0 protect_same_processor=0')
+    for n, (name, unit, ratio) in enumerate(PROCESSOR_TABLE):
+        head = f'HVBENCH v=1 workload={name} index={table + n} unit={unit} ratio={ratio} '
+        if name in unsupported:
+            lines += head + 'status=unsupported reason=one_processor\n'
+            continue
+        batches, units = (1, 3000) if ratio == 0 else (3, 1000)
+        ticks = units * batches * (10_000 if ratio == 0 else 10)
+        ns, tsc = ticks * 100 / units / batches, ticks * tsc_per_tick / units / batches
+        lines += (head + f'batches={batches} batch_units={units} units={units * batches} capped=0 qpc_ticks={ticks} '
+                  f'qpc_hz=10000000 qpc_ns={ticks * 100} tsc_cycles={ticks * tsc_per_tick} '
+                  + ''.join(f'{k}_per_unit_{s}={v:.3f} ' for k, v in (('ns', ns), ('tsc', tsc)) for s in ('p50', 'min', 'max'))
+                  + 'check=0x0 errors=0 calib_units=0 check_kind=failed_units'
+                  + {'vcpu_state_isolation': CLEAN_STATE, 'ipi_wake_pingpong': rounds,
+                     'tlb_remote_protect': protect}.get(name, '') + '\n')
+    text = text.replace(f' rows={table} ', f' rows={table + 5} ').replace(f' workloads={table} ', f' workloads={table + 5} ')
+    return text.replace('HVBENCH_END', lines + 'HVBENCH_END')
+
+
+def processor_pair(directory, hv=rounds_text(), nohv=rounds_text()):
+    """[hv log, control, serial log] of an invented timing pass on two processors, with each arm's rounds."""
+    texts, ticks = synthetic_hvbench.smp_texts(), synthetic_hvbench.GUEST_TSC_PER_TICK
+    paths = []
+    for name, text in (('hv', with_processor_rows(texts['timing_hv'], ticks['hv'], rounds=hv)),
+                       ('nohv', with_processor_rows(texts['nohv'], ticks['nohv'], rounds=nohv)),
+                       ('serial', texts['timing_serial'])):
+        paths.append(Path(directory) / f'processors-{name}.txt')
+        paths[-1].write_text(text, encoding='utf-8', newline='')
+    return paths
+
+
+class TestProcessorRows(unittest.TestCase):
+    """The rows that need a second processor, added to today's invented records of a board with two."""
+    ROWS, CLEAN, ROUNDS = PROCESSOR_TABLE, CLEAN_STATE, rounds_text()
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def validate(self, edit=lambda t: t, unsupported=(), cpus=2):
+        """The timing pass with the five rows behind the table; those named are unsupported for one_processor."""
+        texts = synthetic_hvbench.smp_texts()
+        hv = with_processor_rows(texts['timing_hv'].replace(' cpus=2 ', f' cpus={cpus} '),
+                                 synthetic_hvbench.GUEST_TSC_PER_TICK['hv'], unsupported)
+        paths = [Path(self.tmp.name) / 'hv.txt', Path(self.tmp.name) / 'serial.txt']
+        for path, text in zip(paths, (edit(hv), texts['timing_serial'])):
+            path.write_text(text, encoding='utf-8', newline='')
+        return results.validate(*paths, 'synthetic')['summary']
+
+    def test_the_rows_are_measured_on_two_processors_and_unsupported_on_one(self):
+        self.assertEqual(self.validate()['result'], 'VALID')
+        names = [name for name, _, _ in self.ROWS]
+        one = self.validate(unsupported=names, cpus=1)
+        self.assertEqual({name: one['unsupported'][name] for name in names}, dict.fromkeys(names, 'one_processor'))
+        for name in names:  # none of them can be skipped on two
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    ValueError, rf'^hv run: {name} unsupported \(reason=one_processor\) on a run with 2 processors$'):
+                self.validate(unsupported=[name])
+
+    def command(self, *arguments):
+        """hvbench_results.py: (its JSON, its stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['hvbench_results.py', '--origin', 'synthetic', *map(str, arguments)]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            results.main()
+        return json.loads(out.getvalue()), err.getvalue()
+
+    def test_late_wake_ups_reach_the_csv_and_one_line_per_arm(self):
+        hv, nohv, serial = processor_pair(self.tmp.name, hv=rounds_text(12_000, 2))
+        out = Path(self.tmp.name) / 'out'
+        _, err = self.command('--hv-log', hv, '--serial', serial, '--nohv-log', nohv, '--out-dir', out)
+        line = 'LATE ROUNDS timing-pass {}: {} of 3000 rounds of ipi_wake_pingpong above 1000000 ns, longest {} ns\n'
+        self.assertEqual(err, line.format('hv', 2, 1_200_000) + line.format('nohv', 0, 2500))
+        self.assertEqual(self.command('--hv-log', hv, '--serial', serial)[1], line.format('hv', 2, 1_200_000))
+        columns = ('rounds', 'rounds_late', 'round_bound_ns', 'round_max_ns')
+        with open(out / 'hvbench-workloads.timing-pass.csv', newline='', encoding='utf-8') as f:
+            lines = list(csv.DictReader(f))
+        cells = {(r['arm'], r['workload']): tuple(r[c] for c in columns) for r in lines}
+        self.assertEqual(cells.pop(('hv', 'ipi_wake_pingpong')), ('3000', '2', '1000000', '1200000'))
+        self.assertEqual(cells.pop(('nohv', 'ipi_wake_pingpong')), ('3000', '0', '1000000', '2500'))
+        self.assertEqual(set(cells.values()), {('',) * 4})
+        # one arm without the fields: empty cells there; no arm with them: the file and the output of before
+        data = results.load(hv, nohv, serial, 'synthetic')
+        row = next(w for w in data['nohv']['workloads'] if w['workload'] == 'ipi_wake_pingpong')
+        for field in results.WAKE_FIELDS:
+            del row[field]
+        with mock.patch.object(results, 'wake_rounds', lambda run: None if run is data['nohv'] else {'units': 1}):
+            cells = {r['arm']: tuple(r[c] for c in columns) for r in results.workload_rows(data)
+                     if r['workload'] == 'ipi_wake_pingpong'}
+        self.assertEqual(cells, {'hv': (3000, 2, 1_000_000, 1_200_000), 'nohv': ('',) * 4})
+        # one vCPU against a larger control: only the control has the row
+        ticks, names = synthetic_hvbench.GUEST_TSC_PER_TICK, [name for name, _, _ in self.ROWS]
+        for path, source, arm, unsupported in ((hv, COHORT_TIMING[0][0], 'hv', names), (nohv, COHORT_NOHV[0], 'nohv', ())):
+            path.write_text(with_processor_rows(Path(source).read_text(encoding='utf-8'), ticks[arm], unsupported),
+                            encoding='utf-8', newline='')
+        one = results.workload_rows(results.load(hv, nohv, COHORT_TIMING[0][1], 'synthetic'))
+        self.assertEqual({r['arm']: tuple(r[c] for c in columns) for r in one if r['workload'] == 'ipi_wake_pingpong'},
+                         {'hv': ('',) * 4, 'nohv': (3000, 0, 1_000_000, 2500)})
+        older = results.load_cohort(COHORT_TIMING, COHORT_NOHV, 'synthetic')
+        self.assertFalse(set(columns) & set(results.workload_rows(older)[0]))
+        self.assertEqual(self.command('--hv-log', COHORT_TIMING[0][0], '--serial', COHORT_TIMING[0][1])[1], '')
+
+    def test_the_runs_of_an_arm_are_added_up(self):
+        run = lambda units, late, longest: dict(units=units, rounds_late=late, round_bound_ns=1_000_000, round_max_ns=longest)
+        self.assertEqual(results.wake_totals([run(3000, 2, 1_200_000), None, run(500, 1, 9_000_000), run(1, 0, 5)]),
+                         run(3501, 3, 9_000_000))
+        self.assertIsNone(results.wake_totals([None, None]))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            results.print_wake_rounds('timing-pass', {'hv': [run(3000, 0, 5)], 'nohv': [None]})
+        self.assertIn('LATE ROUNDS timing-pass nohv: not recorded\n', err.getvalue())
+
+    def test_late_wake_ups_are_reported_and_must_agree_with_the_longest_round(self):
+        late = lambda max_ticks, count, result='late': lambda t: t.replace(self.ROUNDS, rounds_text(max_ticks, count, result))
+        self.assertEqual(self.validate()['wake_rounds']['round_result'], 'ok')
+        summary = self.validate(late(10_001, 2))
+        self.assertEqual((summary['result'], summary['wake_rounds']['rounds_late'], summary['wake_rounds']['round_max_ns'],
+                          summary['wake_rounds']['units']), ('VALID', 2, 1_000_100, 3000))
+        self.assertEqual(self.validate(late(10_000, 0, 'ok'))['wake_rounds']['rounds_late'], 0)  # at the bound
+        for wrong in (late(10_001, 0), late(10_000, 1), late(10_001, 3001), late(10_001, 2, 'ok'), late(30_001, 2),
+                      late(3, 0, 'ok')):  # shorter than the mean round
+            with self.assertRaisesRegex(ValueError, 'longest round, late rounds and result do not agree$'):
+                self.validate(wrong)
+        with self.assertRaisesRegex(ValueError, 'missing rounds_late$'):
+            self.validate(lambda t: t.replace(' rounds_late=0', ''))
+
+    def test_a_taking_that_the_helper_did_not_feel_is_no_result(self):
+        for old, new, shown in ((' protect_faults=1500 ', ' protect_faults=0 ', '0 fault(s) of 1 helper(s) for 1500 taking(s)'),
+                                (' protect_faults=1500 ', ' protect_faults=1499 ', '1499 fault(s) of 1 helper(s) for 1500'),
+                                (' protect_takes=1500 ', ' protect_takes=0 ', '1500 fault(s) of 1 helper(s) for 0 taking(s)'),
+                                (' protect_helpers=1 protect_faults=1500 ', ' protect_helpers=0 protect_faults=0 ',
+                                 '0 fault(s) of 0 helper(s) for 1500 taking(s)'),
+                                (' protect_takes=1500 protect_helpers=1 protect_faults=1500 ',
+                                 ' protect_takes=1 protect_helpers=1 protect_faults=1 ', '1 fault(s) of 1 helper(s) for 1 taking(s)')):
+            with self.subTest(new=new), self.assertRaisesRegex(
+                    ValueError, rf'tlb_remote_protect shows {re.escape(shown)}.* in 3000 units on 2 processors$'):
+                self.validate(lambda t: t.replace(old, new))
+        with self.assertRaisesRegex(ValueError, 'tlb_remote_protect faults add up to 3, check is 0$'):
+            self.validate(lambda t: t.replace(' protect_same_processor=0', ' protect_same_processor=3'))
+        bad = lambda t: re.sub(r'(workload=tlb_remote_protect .*) check=0x0 errors=0 (.*) protect_same_processor=0',
+                               r'\1 check=0x3 errors=3 \2 protect_same_processor=3', t)
+        with self.assertRaisesRegex(ValueError, r'hv run: row tlb_remote_protect \(index 15\) failed: 3 failed unit\(s\) in its '
+                                                r'timed batches \(check=0x3\) \[failed 0, unseen 0, late writes 0, same processor 3\]'):
+            self.validate(bad)
+        with self.assertRaisesRegex(ValueError, 'missing protect_unseen$'):
+            self.validate(lambda t: t.replace(' protect_unseen=0', ''))
+        # the logs of trials 320 and 321 have none of the fields and stay readable
+        self.assertEqual(self.validate(lambda t: re.sub(r' protect_\w+=\d+', '', t))['result'], 'VALID')
+
+    def test_the_proof_of_the_takings_reaches_the_csv(self):
+        columns = ('protect_takes', 'protect_helpers', 'protect_faults')
+        paths = processor_pair(self.tmp.name)
+        cells = {(r['arm'], r['workload']): tuple(r[c] for c in columns)
+                 for r in results.workload_rows(results.load(*paths, 'synthetic'))}
+        for arm in ('hv', 'nohv'):
+            self.assertEqual(cells.pop((arm, 'tlb_remote_protect')), (1500, 1, 1500))
+        self.assertEqual(set(cells.values()), {('',) * 3})
+        for path in paths[:2]:  # an earlier program: the columns of before
+            path.write_text(re.sub(r' protect_\w+=\d+', '', path.read_text(encoding='utf-8')), encoding='utf-8', newline='')
+        self.assertFalse(set(columns) & set(results.workload_rows(results.load(*paths, 'synthetic'))[0]))
+
+    def test_a_register_that_came_back_wrong_fails_the_run_by_its_kind(self):
+        bad = lambda t: re.sub(r'(workload=vcpu_state_isolation .*) check=0x0 errors=0 (.*) state_sse=0 ',
+                               r'\1 check=0x2 errors=2 \2 state_sse=2 ', t)
+        with self.assertRaisesRegex(ValueError, r'hv run: row vcpu_state_isolation \(index 17\) failed: 2 failed unit\(s\) in '
+                                                r'its timed batches \(check=0x2\) \[gpr 0, sse 2, x87 0, control 0, idle 0\]'):
+            self.validate(bad)
+        with self.assertRaisesRegex(ValueError, 'vcpu_state_isolation faults add up to 1, check is 0$'):
+            self.validate(lambda t: t.replace(' state_x87=0 ', ' state_x87=1 '))
+        with self.assertRaisesRegex(ValueError, r'vcpu_state_isolation made 1 comparison\(s\) on 2 processors$'):
+            self.validate(lambda t: t.replace(' state_checks=600 ', ' state_checks=1 '))
+        with self.assertRaisesRegex(ValueError, 'missing state_idle$'):
+            self.validate(lambda t: t.replace(' state_idle=0', ''))
+
+
+class TestImagesAndProof(unittest.TestCase):
+    """What the two passes, the runs of a cohort and the two arms must have in common."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.count = 0
+        one = dict(hv=COHORT_HV[0][0], serial=COHORT_HV[0][1], timing_hv=COHORT_TIMING[0][0],
+                   timing_serial=COHORT_TIMING[0][1], nohv=COHORT_NOHV[0])
+        self.one = {name: Path(path).read_text(encoding='utf-8') for name, path in one.items()}
+
+    def path(self, text):
+        self.count += 1
+        path = Path(self.tmp.name) / f'{self.count}.txt'
+        path.write_text(text, encoding='utf-8', newline='')
+        return path
+
+    def pair(self, texts, **edits):
+        """Both passes with their control through the tools; @edits: name -> function of its text."""
+        path = {}
+        for name, text in texts.items():
+            edited = edits.get(name, lambda t: t)(text)
+            self.assertTrue(name not in edits or edited != text, f'the edit of {name} changed nothing')
+            path[name] = self.path(edited)
+        profile = results.load(path['hv'], path['nohv'], path['serial'], 'synthetic')
+        timing = results.load(path['timing_hv'], path['nohv'], path['timing_serial'], 'synthetic')
+        results.check_passes(profile, timing)
+
+    @staticmethod
+    def field(name, value):
+        return lambda t: re.sub(rf'(HV:CFG:.*:{name}=)[0-9A-F]+', rf'\g<1>{value:016X}', t)
+
+    @staticmethod
+    def without_proof(text):
+        text = re.sub(r' (clock_proof|lfence_serializing|tsc_invariant)=\S+', '', text)
+        text = re.sub(r' clock_(backward|early|late|stalled)=\d+', '', text)
+        return re.sub(r' (clock_reads|qpc_backward|tsc_backward|run_tsc_outer)=\d+', '', text)
+
+    def test_the_passes_differ_in_the_exit_profile_alone(self):
+        for texts in (self.one, synthetic_hvbench.smp_texts()):
+            self.pair(texts)
+            for name, value, other in (('serial', 0x180, '0x180 and 0x0'), ('timing_serial', 0x100, '0x80 and 0x100'),
+                                       ('timing_serial', 0x7f, '0x80 and 0x7f')):
+                with self.assertRaisesRegex(ValueError, f'^images differ in MASK of the HV:CFG: line: {other}$'):
+                    self.pair(texts, **{name: self.field('MASK', value)})
+        # the images of the earlier records: every component on in both, the profile in one
+        debug = lambda mask: lambda t: self.field('MASK', mask)(self.field('DEF', 0xff)(self.field('DEBUG', 1)(t)))
+        self.pair(self.one, serial=debug(0xff), timing_serial=debug(0x7f))
+        with self.assertRaisesRegex(ValueError, '^images differ in OPT of the HV:CFG: line: 0x2 and 0x1$'):
+            self.pair(self.one, timing_serial=self.field('OPT', 1))
+        drop = lambda t: re.sub('HV:CFG:.*\n', '', t)
+        with self.assertRaisesRegex(ValueError, '^one serial log has an HV:CFG: line, the other has none$'):
+            self.pair(self.one, timing_serial=drop)
+        self.pair(self.one, serial=drop, timing_serial=drop)  # images older than the line
+        gone = lambda t: re.sub(r'(HV:CFG:.*):FIX=[0-9A-F]+', r'\1', t)
+        with self.assertRaisesRegex(ValueError, '^images differ in FIX of the HV:CFG: line: 0x0 and absent$'):
+            self.pair(self.one, timing_serial=gone)
+
+    def test_the_runs_of_a_cohort_have_one_configuration(self):
+        serials = [Path(serial).read_text(encoding='utf-8') for _, serial in COHORT_HV]
+        for mask in (0x180, 0):  # within an arm the profile bit has to agree as well
+            pairs = [(hv, self.path(self.field('MASK', mask)(text) if n == 1 else text))
+                     for n, ((hv, _), text) in enumerate(zip(COHORT_HV, serials))]
+            with self.assertRaisesRegex(ValueError, f'^images differ in MASK of the HV:CFG: line: 0x80 and {mask:#x}$'):
+                results.load_cohort(pairs, COHORT_NOHV, 'synthetic')
+
+    def test_the_image_fits_the_processors(self):
+        smp = synthetic_hvbench.smp_texts()
+        with self.assertRaisesRegex(ValueError, r'^the run header counts 2 processors, the image was built for one vCPU '
+                                                r'\(SMP=0\)$'):
+            self.pair(smp, serial=self.field('SMP', 0))
+        # Windows that found one processor on a board for several is not the documented one-vCPU case
+        two = dict(serial=self.field('SMP', 2), timing_serial=self.field('SMP', 2))
+        with self.assertRaisesRegex(ValueError, '^the hv run has 1 processors, its control 4: an image built for several '
+                                                'vCPUs needs a control with as many$'):
+            self.pair(self.one, **two)
+        self.pair(self.one, nohv=lambda t: t.replace(' cpus=4 ', ' cpus=1 '), **two)
+        self.pair(self.one)  # one vCPU against the larger control of the kept pairs
+
+    def test_both_arms_have_a_clock_proof_or_neither(self):
+        with self.assertRaisesRegex(ValueError, '^one arm has a clock proof, the other has none'):
+            self.pair(self.one, nohv=self.without_proof)
+        hv, nohv, serial = (self.path(edit(self.one[name])) for name, edit in (
+            ('timing_hv', self.without_proof), ('nohv', self.without_proof), ('timing_serial', lambda t: t)))
+        results.load(hv, nohv, serial, 'synthetic')  # logs from before the proof
+        with self.assertRaisesRegex(ValueError, '^nohv runs differ in clock_proof: 1 and None$'):  # the second control
+            results.load_cohort(COHORT_TIMING, [COHORT_NOHV[0], self.path(self.without_proof(
+                Path(COHORT_NOHV[1]).read_text(encoding='utf-8')))], 'synthetic')
+
+    def test_the_cycles_of_the_serial_table_add_up(self):
+        more = lambda t: re.sub(r'(HV:XPROF:K=0000000000000072:N=[0-9A-F]+:C=)([0-9A-F]+)',
+                                lambda m: f'{m[1]}{int(m[2], 16) * 10:016X}', t)
+        for texts in (self.one, synthetic_hvbench.smp_texts()):
+            with self.assertRaisesRegex(ValueError, r'the cycles of the K rows and OVF add up to \d+, HOST is \d+ and BACK is zero$'):
+                self.pair(texts, serial=more)
+        with self.assertRaisesRegex(ValueError, r'window cpuid_leaf0: row cycles differ from host_cycles$'):
+            self.pair(self.one, hv=lambda t: re.sub(r'(HVBENCH_XEXIT v=1 workload=cpuid_leaf0 .* cycles=)(\d+)',
+                                                    lambda m: f'{m[1]}{int(m[2]) + 1}', t))
+
+    def test_an_end_line_without_the_tsc_rate_is_refused_by_name(self):
+        with self.assertRaisesRegex(ValueError, 'missing tsc_hz_est$'):
+            self.pair(self.one, hv=lambda t: re.sub(r' tsc_hz_est=\S+', '', t))
+
+
+class TestStartedRows(unittest.TestCase):
+    """HVBENCH_ROW: the program names each row before it starts."""
+
+    def setUp(self):
+        text = COHORT_TIMING[0][0].read_text(encoding='utf-8')
+        self.old, self.text = text, re.sub(r'(?m)^(?=HVBENCH v=1 workload=(\S+) index=(\d+) )',
+                                           r'HVBENCH_ROW v=1 workload=\1 index=\2\n', text)
+
+    def test_a_log_cut_short_names_the_row_it_stops_in(self):
+        self.assertEqual(len(results.parse_log(self.text)[0]['started']), len(synthetic_hvbench.COHORT_WORKLOADS))
+        cut = self.text[:self.text.index('HVBENCH v=1 workload=yield_sleep0 ')]
+        with self.assertRaisesRegex(ValueError, r'no HVBENCH_END \(truncated log\); the last row started is yield_sleep0 '
+                                                r'\(index 8\)$'):
+            results.parse_log(cut)
+        with self.assertRaisesRegex(ValueError, r'inside an unfinished run; the last row started is yield_sleep0 \(index 8\)$'):
+            results.parse_log(cut + self.text)
+        with self.assertRaisesRegex(ValueError, r'run ends inside a row; the last row started is yield_sleep0 \(index 8\)$'):
+            results.parse_log(cut + self.text[self.text.index('HVBENCH_END'):])
+        with self.assertRaisesRegex(ValueError, r'\(truncated log\)$'):
+            results.parse_log(self.old[:self.old.index('HVBENCH_END')])
+
+    def test_a_row_belongs_to_the_line_that_named_it(self):
+        named = 'HVBENCH_ROW v=1 workload=yield_sleep0 index=8\n'
+        for text in (self.text.replace(named, ''), self.text.replace(named, named.replace('=8', '=9'))):
+            with self.assertRaisesRegex(ValueError, 'row yield_sleep0 without its own HVBENCH_ROW line$'):
+                results.parse_log(text)
+
+
+class TestBatchLength(unittest.TestCase):
+    """A long batch without a clock interrupt (journal trial 306) needs an image built with +forced-exit."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def validate(self, hv=lambda t: t, serial=lambda t: t):
+        paths = []
+        for path, edit in zip(COHORT_TIMING[0], (hv, serial)):
+            paths.append(Path(self.tmp.name) / path.name)
+            paths[-1].write_text(edit(path.read_text(encoding='utf-8')), encoding='utf-8', newline='')
+        return results.validate(*paths, 'synthetic')['summary']['result']
+
+    @staticmethod
+    def forced(text):
+        return text.replace(f':MASK={0:016X}', f':MASK={0x100:016X}')
+
+    @staticmethod
+    def target(ms):
+        return lambda text: text.replace(' target_ms=40 ', f' target_ms={ms} ')
+
+    @staticmethod
+    def longer(field, ms):
+        """The longest batch of yield_sleep0 by one clock, set to @ms (20,000 units a batch)."""
+        per_unit = ms * 1e6 / 20_000 * (1 if field == 'ns' else synthetic_hvbench.GUEST_TSC_PER_TICK['hv'] / 100)
+        return lambda text: re.sub(rf'(workload=yield_sleep0 .*{field}_per_unit_max=)[0-9.]+',
+                                   lambda m: f'{m[1]}{per_unit:.3f}', text)
+
+    def test_the_target_is_limited_without_the_word(self):
+        self.assertEqual(self.validate(self.target(500)), 'VALID')
+        with self.assertRaisesRegex(ValueError, r'^hv run: --target-ms 501 is above 500 on an image without \+forced-exit'):
+            self.validate(self.target(501))
+        self.assertEqual(self.validate(self.target(2000), self.forced), 'VALID')
+        # an image that prints no configuration line does not show the word
+        with self.assertRaisesRegex(ValueError, '--target-ms 2000 is above 500'):
+            self.validate(self.target(2000), lambda t: re.sub('HV:CFG:.*\n', '', t))
+        # the profile bit of a bench image is not that word
+        with self.assertRaisesRegex(ValueError, '--target-ms 2000 is above 500'):
+            self.validate(self.target(2000), lambda t: t.replace(f':MASK={0:016X}', f':MASK={0x80:016X}'))
+
+    def test_a_long_batch_is_refused_by_either_clock(self):
+        long = self.longer('tsc', 1001)
+        with self.assertRaisesRegex(ValueError, r'^hv run: row yield_sleep0 \(index 8\): a batch lasted 1001 ms, above '
+                                                r'1000 ms on an image without \+forced-exit$'):
+            self.validate(long)
+        self.assertEqual(self.validate(self.longer('tsc', 999)), 'VALID')
+        self.assertEqual(self.validate(long, self.forced), 'VALID')
+        run = results.select_run(results.parse_log(COHORT_TIMING[0][0].read_text(encoding='utf-8')), 'hv')
+        next(w for w in run['workloads'] if w['workload'] == 'yield_sleep0')['ns_per_unit_max'] = 1001e6 / 20_000
+        with self.assertRaisesRegex(ValueError, 'a batch lasted 1001 ms'):
+            results.check_batch_length(run, dict(config_lines=[]))
+
+    def test_the_control_may_run_long_batches(self):
+        run = results.select_run(results.parse_log(self.target(2000)(COHORT_NOHV[0].read_text(encoding='utf-8'))), 'nohv')
+        results.check_run(run, 'nohv')
+
+
+class TestSeveralVcpus(unittest.TestCase):
+    """A board with two vCPUs: profile layout 4 (synthetic_hvbench.smp_texts)."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.texts = synthetic_hvbench.smp_texts()
+
+    def files(self, *names, **edits):
+        paths = []
+        for name in names:
+            path = Path(self.tmp.name) / f'{name}.txt'
+            path.write_text(edits.get(name, lambda t: t)(self.texts[name]), encoding='utf-8', newline='')
+            paths.append(path)
+        return paths
+
+    def refused(self, message, **edits):
+        with self.assertRaisesRegex(ValueError, message):
+            results.validate(*self.files('hv', 'serial', **edits), 'synthetic')
+
+    def test_the_profile_is_accepted_and_added_up_over_the_vcpus(self):
+        summary = results.validate(*self.files('hv', 'serial'), 'synthetic')['summary']
+        self.assertEqual((summary['result'], summary['pass_kind']), ('VALID', 'profile-pass'))
+        end = summary['end_dump']
+        self.assertEqual((end['vcpus'], end['lock_cycles'], end['aborted_entries']), (2, 1600, 3))
+        self.assertEqual(end['host_cycles'] + end['guest_cycles'] + end['lock_cycles'] + end['serial_cycles'],
+                         end['elapsed_sum'])
+        hv, serial, nohv = self.files('hv', 'serial', 'nohv')
+        data = results.load(hv, nohv, serial, 'synthetic')
+        results.write_outputs(data, self.tmp.name)
+        # an aborted entry is no exit: one exit per CPUID, as on a board with one vCPU
+        rows = {r['workload']: r for r in results.ratio_rows(data)}
+        self.assertEqual(rows['cpuid_leaf0']['exits_per_unit'], 1.0)
+        with open(Path(self.tmp.name) / 'hvbench-exit-profile.csv', newline='', encoding='utf-8') as f:
+            window = {r['exitcode']: r for r in csv.DictReader(f)
+                      if (r['workload'], r['window']) == ('cpuid_leaf0', 'delta')}
+        self.assertEqual({k: (r['exit_name'], r['count'], r['cycles']) for k, r in window.items()},
+                         {'0x72': ('CPUID', '6000', '54000000'), '0xf0000000': ('ENTRY_ABORTED', '3', '2100'),
+                          'lock': ('#VMEXIT to board lock', '6003', '1600')})
+        with open(Path(self.tmp.name) / 'hvbench-vcpus.csv', newline='', encoding='utf-8') as f:
+            shares = [r for r in csv.DictReader(f) if (r['workload'], r['window']) == ('cpuid_leaf0', 'delta')]
+        self.assertEqual([(r['vcpu'], r['exits'], r['lock_cycles']) for r in shares],
+                         [('0', '4500', '900'), ('1', '1500', '700')])
+
+    def test_one_vcpu_writes_no_vcpu_file(self):
+        hv, serial = COHORT_HV[0]
+        results.write_outputs(results.load(hv, COHORT_NOHV[0], serial, 'synthetic'), self.tmp.name)
+        self.assertFalse((Path(self.tmp.name) / 'hvbench-vcpus.csv').exists())
+
+    def test_the_vcpu_lines_must_add_up_to_their_window(self):
+        def more(field):
+            return lambda t: re.sub(rf'(HVBENCH_XVCPU v=1 workload=cpuid_leaf0 .* vcpu=1 .*{field}=)(\d+)',
+                                    lambda m: f'{m[1]}{int(m[2]) + 1}', t)
+        for field, total in (('exits', 'sum_counts'), ('host_cycles', 'host_cycles'), ('guest_cycles', 'guest_cycles'),
+                             ('lock_cycles', 'lock_cycles'), ('tsc_elapsed', 'elapsed_sum'),
+                             ('tsc_backward', 'tsc_backward')):
+            with self.subTest(field=field):
+                self.refused(rf'^window cpuid_leaf0: the vCPU lines add up to {field} \d+, the window has {total} \d+$',
+                             hv=more(field))
+        # cycles moved from one vCPU to the other: every sum holds, one vCPU books more than its own span
+        def moved(text):
+            for vcpu, by in ((0, -50_000), (1, 50_000)):
+                text = re.sub(rf'(HVBENCH_XVCPU v=1 workload=cpuid_leaf0 .* vcpu={vcpu} .*guest_cycles=)(\d+)',
+                              lambda m, by=by: f'{m[1]}{int(m[2]) + by}', text)
+            return text
+        self.refused(r'^window cpuid_leaf0: vCPU 1 books \d+ cycles in \d+$', hv=moved)
+
+    def test_a_window_of_several_vcpus_must_be_whole(self):
+        drop = lambda pattern: lambda t: re.sub(pattern, '', t, count=1)
+        self.refused('window __at_start__ announces 2 vCPU lines, has 1$',
+                     hv=drop(r'HVBENCH_XVCPU v=1 workload=__at_start__ window=total vcpu=1 .*\n'))
+        self.refused('vCPU lines are not 0, 1, ...$',
+                     hv=drop(r'HVBENCH_XVCPU v=1 workload=__at_start__ window=total vcpu=0 .*\n'))
+        self.refused('missing lock_cycles$', hv=drop(r' lock_cycles=\d+(?= elapsed_sum)'))
+        # the lock cycles are part of the sum
+        lock = lambda t: re.sub(r'(workload=cpuid_leaf0 .*) lock_cycles=1600 ', r'\1 lock_cycles=1601 ', t)
+        self.refused('window cpuid_leaf0: the vCPU lines add up to lock_cycles 1600', hv=lock)
+        # one more elapsed cycle in the window and in a vCPU line: they agree, the parts leave a gap
+        longer = lambda t: re.sub(r'(workload=cpuid_leaf0 .*(?: elapsed_sum=| vcpu=1 .* tsc_elapsed=))(\d+)',
+                                  lambda m: f'{m[1]}{int(m[2]) + 1}', t)
+        self.refused('window cpuid_leaf0: tiling flag contradicts its numbers$', hv=longer)
+
+    def test_the_dump_of_several_vcpus_must_account_for_its_exits_and_ticks(self):
+        begin = 'HV:XPROF:BEGIN:V=0000000000000004'
+        self.refused('HOST \\+ GUEST \\+ LOCK \\+ SERIAL \\+ FAST cycles differ from ELAPSED',
+                     serial=lambda t: t.replace(f':LOCK={1600:016X}', f':LOCK={1601:016X}'))
+        self.refused('unsupported layout', serial=lambda t: t.replace(begin, 'HV:XPROF:BEGIN:V=0000000000000002'))
+        self.refused('unsupported layout', serial=lambda t: re.sub(':VCPUS=[^\r\n]*', '', t))
+        self.refused('unsupported layout', serial=lambda t: t.replace(begin, 'HV:XPROF:BEGIN:V=0000000000000003'))
+        self.refused('VCPU line outside its place', serial=lambda t: t.replace(
+            'HV:XPROF:END', 'HV:XPROF:VCPU:' + ':'.join(f'{k}={0:016X}' for k in (
+                'ID', 'EXITS', 'HOST', 'GUEST', 'LOCK', 'TSC', 'BACK')) + '\r\nHV:XPROF:END'))
+        self.refused('the serial end dump is of 3 vCPU', serial=lambda t: t.replace(
+            f':VCPUS={2:016X}', f':VCPUS={3:016X}'))
+
+    def test_a_stop_dump_is_read_and_its_numbers_are_not_compared(self):
+        # printed while another processor may still run: here its SUM and ELAPSED disagree with its rows
+        zero = ':'.join(f'{k}={0:016X}' for k in ('EXITS', 'HOST', 'GUEST', 'LOCK', 'TSC', 'BACK'))
+        vcpu = lambda k: f'HV:XPROF:VCPU:ID={k:016X}:{zero}\r\n'
+        text = self.texts['serial']
+        stop = text[text.index('HV:XPROF:BEGIN'):text.index('\n', text.index('HV:XPROF:END')) + 1]
+        stop = stop.replace(':MARK=0048564245454E44:', ':MARK=0000000053544F50:').replace(
+            f':LOCK={1600:016X}', f':LOCK={1:016X}')
+        whole = stop.replace('HV:XPROF:END', vcpu(0) + vcpu(1) + 'HV:XPROF:END')
+        self.assertEqual([d['mark'] for d in results.parse_serial(text + whole)['dumps']],
+                         [results.END_MARK, results.STOP_MARK])
+        with self.assertRaisesRegex(ValueError, r'1 VCPU lines in a dump of 2 vCPU\(s\)$'):
+            results.parse_serial(text + stop.replace('HV:XPROF:END', vcpu(0) + 'HV:XPROF:END'))
+        with self.assertRaisesRegex(ValueError, 'VCPU line outside its place'):
+            results.parse_serial(text + stop.replace('HV:XPROF:END', vcpu(1) + 'HV:XPROF:END'))
+
+    def test_the_guest_uses_every_vcpu_of_its_board(self):
+        self.refused(r'^window __at_start__ is of 2 vCPU\(s\), the run header counts 1 processor\(s\)$',
+                     hv=lambda t: t.replace(' cpus=2 ', ' cpus=1 '))
+        hv, serial = COHORT_HV[0]
+        two = Path(self.tmp.name) / 'two.txt'
+        two.write_text(Path(hv).read_text(encoding='utf-8').replace(' cpus=1 ', ' cpus=2 '), encoding='utf-8', newline='')
+        board = Path(self.tmp.name) / 'board.txt'
+        board.write_text(re.sub(':SMP=0{16}', f':SMP={2:016X}', Path(serial).read_text(encoding='utf-8')),
+                         encoding='utf-8', newline='')
+        with self.assertRaisesRegex(ValueError, r'^window __at_start__ is of 1 vCPU\(s\), the run header counts 2 '):
+            results.validate(two, board, 'synthetic')
+
+    def test_aborted_entries_belong_to_a_board_with_several_vcpus(self):
+        hv, serial = (Path(p).read_text(encoding='utf-8') for p in COHORT_HV[0])
+        extra = re.sub(r'(HV:XPROF:OVF:)', f'HV:XPROF:K={0xF0000000:016X}:N={1:016X}:C={0:016X}\r\n' + r'\1', serial)
+        extra = re.sub('END:ROWS=([0-9A-F]+)', lambda m: f'END:ROWS={int(m[1], 16) + 1:016X}', extra)
+        with self.assertRaisesRegex(ValueError, 'aborted entries on a board with one vCPU'):
+            results.parse_serial(extra)
+        self.assertNotIn('vcpus', hv)
+        window = results.select_run(results.parse_log(hv), 'hv')['windows'][0]
+        results.check_window(window)
+        with self.assertRaisesRegex(ValueError, '^window __at_start__: aborted entries on a board with one vCPU$'):
+            results.check_window(dict(window, exits=window['exits'] + [dict(exitcode=results.ABORTED, count=1, cycles=0)]))
+
+    def test_a_guest_with_several_vcpus_needs_a_control_with_as_many(self):
+        hv, serial, nohv = self.files('timing_hv', 'timing_serial', 'nohv')
+        two = results.load(hv, nohv, serial, 'synthetic')
+        self.assertEqual(results.write_outputs(two, self.tmp.name)['arm_mismatch'], {'mem_mb': [2047, 4095]})
+        nohv, = self.files('nohv', nohv=lambda t: t.replace(' cpus=2 ', ' cpus=4 '))
+        with self.assertRaisesRegex(ValueError, '^the hv run has 2 processors, its control 4: a guest with several vCPUs '
+                                                'needs a control with as many$'):
+            results.load(hv, nohv, serial, 'synthetic')
+        one = results.load(COHORT_TIMING[0][0], COHORT_NOHV[0], COHORT_TIMING[0][1], 'synthetic')
+        self.assertEqual(results.arm_mismatch(one['hv'], one['nohv']), {'cpus': [1, 4], 'mem_mb': [2047, 4095]})
+        near = dict(run=dict(cpus=2, mem_mb=2041)), dict(run=dict(cpus=2, mem_mb=2047))
+        self.assertEqual(results.arm_mismatch(*near), {})
 
 
 class TestHvbenchResults(unittest.TestCase):
@@ -1120,6 +1655,25 @@ class TestHvbenchResults(unittest.TestCase):
                 refused()
         self.assertEqual(results.serial_identity(serial)['config_lines'], [ran])  # the capture of the one boot
 
+    def test_receipts_of_a_program_that_moves_between_vcpus_are_the_same_receipts(self):
+        hv, serial = COHORT_TIMING[0]
+        plain = Path(serial).read_text(encoding='utf-8')
+        vcpu = itertools.cycle((0, 1, 1, 0, 1))
+        moving = re.sub(r'(HV:WIRE:.*:CR3=[0-9A-F]{16})', lambda m: f'{m[1]}:V={next(vcpu):016X}', plain)
+        self.assertGreater(moving.count(':V=0000000000000001\n'), 10)
+        self.assertEqual(results.parse_serial(moving)['wire'], results.parse_serial(plain)['wire'])
+        path = Path(self.tmp.name) / 'moving.txt'
+        path.write_text(moving, encoding='utf-8', newline='')
+        self.assertEqual(results.validate(hv, path, 'synthetic')['summary']['result'], 'VALID')
+
+    def test_a_stop_of_a_board_with_several_vcpus_is_a_stop(self):
+        hv, serial = COHORT_TIMING[0]
+        path = Path(self.tmp.name) / 'stopped.txt'
+        path.write_text(Path(serial).read_text(encoding='utf-8') +
+                        'HV:SMP:STOP:SILENT=0000000000000001:MARK=0000000000000000\r\n', encoding='utf-8', newline='')
+        with self.assertRaisesRegex(ValueError, r"serial log has stop markers: \['HV:SMP:STOP:SILENT="):
+            results.validate(hv, path, 'synthetic')
+
     def test_two_tables_of_one_mark_in_a_serial_log_are_refused(self):
         def table(text, mark):
             start = text.index('HV:XPROF:BEGIN')
@@ -1266,6 +1820,22 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertEqual(proof['clock_proof']['windows_compared'], proof['measured_rows'])
         self.assertEqual(proof['clock_proof']['rows_qpc_against_tsc']['rows'], proof['measured_rows'])
         self.assertEqual(timing['hv']['run']['clock_proof'], 1)
+        # the same program on a board with two vCPUs; hvbench_wire_test.exe on one processor writes no such logs
+        if (sim / 'hvbench-sim-hv-smp.txt').exists():
+            # a helper thread that never came back: the run ended, and the refusal names the row and the reason
+            with self.assertRaisesRegex(ValueError, r'^hv run: row context_switch_same_vp \(index 12\) failed: status=skipped '
+                                                    r'.*, reason=helper_stuck$'):
+                results.validate(sim / 'hvbench-sim-hv-stuck.txt', sim / 'hvbench-sim-serial-stuck.txt', 'synthetic')
+            smp = results.load(sim / 'hvbench-sim-hv-smp.txt', sim / 'hvbench-sim-nohv.txt',
+                               sim / 'hvbench-sim-serial-smp.txt', 'synthetic')
+            self.assertEqual((smp['final_dump']['vcpus'], smp['hv']['run']['cpus']), (2, 2))
+            self.assertLessEqual({'tsc_cross_lp_monotonic', 'ipi_wake_pingpong', 'ipi_broadcast_flush', 'tlb_remote_protect',
+                                  'tlb_remote_decommit'}, {r['workload'] for r in results.ratio_rows(smp)})
+            self.assertEqual({o['state'] for o in results.other_rows(smp) if o['workload'] == 'vcpu_state_isolation'},
+                             {'measured'})
+            timed = results.load(sim / 'hvbench-sim-hv-smp-timing.txt', sim / 'hvbench-sim-nohv.txt',
+                                 sim / 'hvbench-sim-serial-smp-timing.txt', 'synthetic')
+            results.check_passes(smp, timed)
         # The guest QPC lost 5 % of one timed cpuid_leaf0 batch while the TSC ran: the program's own checks
         # pass (no clock row, no window in a timing pass); the row's spans do not.
         lag = sim / 'hvbench-sim-hv-qpc-lag.txt'
