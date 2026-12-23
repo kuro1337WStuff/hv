@@ -122,7 +122,7 @@ _Static_assert(sizeof(StockFexitCounts) == 48, "the gates of stock_forced_exit.a
 /** Local APIC registers by their MMIO offset (Table 16-2, p. 1125). */
 enum {
     StockFexitVersion = 0x30, StockFexitTpr = 0x80, StockFexitEoi = 0xb0, StockFexitSvr = 0xf0,
-    StockFexitTimerLvt = 0x320, StockFexitInitialCount = 0x380, StockFexitCurrentCount = 0x390,
+    StockFexitIrr = 0x200, StockFexitTimerLvt = 0x320, StockFexitInitialCount = 0x380, StockFexitCurrentCount = 0x390,
     StockFexitDivideConfig = 0x3e0, StockFexitExtFeature = 0x400, StockFexitExtLvt = 0x500
 };
 
@@ -138,9 +138,10 @@ enum {
     StockFexitTries = 3,             /**< rate measurements; the narrowest is used */
     StockFexitRecords = 4,           /**< INTR exits of a run that are kept one by one */
     StockFexitSnapshots = 4,         /**< times the lines of a run are printed while it goes on */
-    StockFexitNows = 2               /**< exits of a run that are printed at once (stock_fexit_unreturned) */
+    StockFexitNows = 2               /**< exits of a run printed at once, of each kind (stock_fexit_unreturned, _lost) */
 };
-/** Time one rate measurement waits, and each of the self-test's two waits, in
+/** Time one rate measurement waits, each of the self-test's two waits, and the
+ * longest wait for the request a spent count owes (stock_fexit_lost), in
  * reference counter units: 10 ms. */
 #define STOCK_FEXIT_WAIT_UNITS UINT64_C(100000)
 /** The self-test's one-shot, ns. */
@@ -208,6 +209,9 @@ typedef struct {
      * one left pending by an earlier count), interrupts taken with nothing
      * armed, and the largest lateness in ns (stock_fexit_sampled). */
     uint64_t exits, arms, early, stale, maxlate;
+    /** Interrupts of the timer that never came, and how often the board had to
+     * wait to find out (stock_fexit_lost). */
+    uint64_t lost, waits;
     /** When the lines of the run were last printed while it goes on, board ns
      * (stock_fexit_printed), and how often they were. */
     uint64_t print_from, print_to;
@@ -293,6 +297,62 @@ static inline void stock_fexit_sampled(StockFexit *s, uint64_t now)
     if (!s->armed || now <= s->armed) return;
     const uint64_t late = stock_fexit_late(s, now);
     if (late > s->maxlate) s->maxlate = late;
+}
+
+/** Whether the timer's vector is on its way to L1: the timer entry's Delivery
+ * Status (bit 12, p. 1129) or the vector's bit in IRR (p. 1142; vectors E0h to
+ * FFh are register 270h, p. 1143) is set. The status is read first: it is
+ * cleared once the IRR bit is set (p. 1129), and with GIF = 0 nothing takes
+ * the request from IRR between the two reads (Table 15-10, p. 1015). */
+static inline int stock_fexit_requested(const StockFexit *s)
+{
+    void *c = s->ops->context;
+    if (s->ops->read(c, StockFexitTimerLvt) & 0x1000u) return 1;
+    return (int)((s->ops->read(c, StockFexitIrr + (StockFexitTimerVector >> 5) * 0x10u) >>
+                  (StockFexitTimerVector & 31)) & 1u);
+}
+
+/** At an exit other than 60h, behind stock_fexit_sampled(): did the platform
+ * lose the timer's interrupt? The armed deadline has passed, the one-shot
+ * stands at 0, where it stops and raises its interrupt (p. 1130), and no
+ * request is found. The guest itself only sees a delay: this exit's clock
+ * sample raises its edge. No register is read unless the deadline has passed.
+ * A masked timer entry (p. 1130) or a software-disabled APIC (p. 1135) would
+ * raise none either; the setup leaves the entry unmasked and the APIC enabled,
+ * and nothing changes them before the teardown.
+ *
+ * What looks alike and is not counted:
+ *  - a count that ends between the reads: the count is read first, so its
+ *    request is looked for after it has ended;
+ *  - a request that comes later than the count shows 0. The manual does not
+ *    say how soon it follows, and an outer hypervisor may post it later. It is
+ *    waited for, at most STOCK_FEXIT_WAIT_UNITS, with the guest standing
+ *    still; `waits` counts these;
+ *  - a timer the HLT handler has stopped, an interrupt already taken, or the
+ *    spurious vector taken in its place (stock_handle_intr): `armed` is 0.
+ * What is missed: the end of a slice before its deadline (it is noticed when
+ * the deadline has passed), and a loss while an earlier request of the same
+ * vector still waits, because IRR has one bit for both.
+ * A lost count is spent, so the next entry arms again. Should its interrupt
+ * come after all, it is counted as stale or early as well.
+ * @param now the board's time sampled at this exit, ns.
+ * @return 1 if it was counted. */
+static inline int stock_fexit_lost(StockFexit *s, uint64_t now)
+{
+    if (!s->armed || now <= s->armed) return 0;
+    void *c = s->ops->context;
+    if (s->ops->read(c, StockFexitCurrentCount) || stock_fexit_requested(s)) return 0;
+    ++s->waits;
+    const uint64_t from = s->ops->clock(c);
+    for (uint64_t polls = 0; polls < STOCK_FEXIT_POLLS; ++polls) {
+        /* Read before the look and judged behind it, as in the self-test. */
+        const uint64_t at = s->ops->clock(c);
+        if (stock_fexit_requested(s)) return 0;
+        if (at - from >= STOCK_FEXIT_WAIT_UNITS) break;
+    }
+    ++s->lost;
+    s->armed = 0;
+    return 1;
 }
 
 /** The timer's interrupt has been taken: the one-shot is spent, so the next

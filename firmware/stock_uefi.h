@@ -146,9 +146,12 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
  *   :EARLY=<interrupts before their deadline>:STALE=<with nothing armed>
  *   :MAXLATE=<largest lateness at the clock sample of any exit, ns>
  *   :SAMERIP=<how many stock_fexit_same_rip() counted>
+ *   :LOST=<timer interrupts that never came>:WAITS=<how often the board
+ *   waited to find out, stock_fexit_lost()>:TIME=<board time, ns>
  * They can come more than once in a run (stock_fexit_snapshot): the last
- * HV:FEXIT:TOTAL is the one that counts. */
-static void stock_fexit_lines(const StockFexit *s)
+ * HV:FEXIT:TOTAL is the one that counts, and two of them give a rate.
+ * @param now_ns the board's time, 0 if its clock was never started. */
+static void stock_fexit_lines(const StockFexit *s, UINT64 now_ns)
 {
     for (UINT64 i=0;i<s->exits && i<StockFexitRecords;++i) {
         const StockFexitRecord *r=&s->first[i];
@@ -161,7 +164,8 @@ static void stock_fexit_lines(const StockFexit *s)
     }
     stock_fexit_kv("HV:FEXIT:TOTAL:EXITS=",s->exits); stock_fexit_kv(":ARMS=",s->arms);
     stock_fexit_kv(":EARLY=",s->early); stock_fexit_kv(":STALE=",s->stale);
-    stock_fexit_kv(":MAXLATE=",s->maxlate); stock_fexit_kv(":SAMERIP=",s->samerip); stock_uart("\r\n");
+    stock_fexit_kv(":MAXLATE=",s->maxlate); stock_fexit_kv(":SAMERIP=",s->samerip);
+    stock_fexit_kv(":LOST=",s->lost); stock_fexit_kv(":WAITS=",s->waits); stock_fexit_kv(":TIME=",now_ns); stock_uart("\r\n");
 }
 
 /** The lines of a run that goes on, because its end may never print them: a
@@ -174,7 +178,7 @@ static void stock_fexit_snapshot(StockFexit *s, UINT64 epoch)
     if (!s->installed || s->snapshots>=StockFexitSnapshots) return;
     ++s->snapshots;
     const UINT64 from=s->ops->clock(s->ops->context);
-    stock_fexit_lines(s);
+    stock_fexit_lines(s,(from-epoch)*100u);
     stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
 }
 
@@ -193,16 +197,31 @@ static void stock_fexit_now(StockFexit *s, UINT64 event, UINT64 rip, UINT64 epoc
     stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
 }
 
+/** An exit at which stock_fexit_lost() has just counted a timer interrupt that
+ * never came, printed at once, because the run may end without its lines:
+ *   HV:FEXIT:LOST:NOW=<1 or 2>:D=<armed deadline, board ns>:T=<board time of
+ *   the exit, ns>:EXIT=<EXITCODE>:RIP=<guest RIP>
+ * At most StockFexitNows times in a run. It ends nothing. The time of the
+ * print is kept out of the lateness, as in stock_fexit_snapshot(). */
+static void stock_fexit_lost_now(StockFexit *s, UINT64 deadline, UINT64 now_ns, UINT64 exitcode, UINT64 rip, UINT64 epoch)
+{
+    if (s->lost>StockFexitNows) return;
+    const UINT64 from=s->ops->clock(s->ops->context);
+    stock_fexit_kv("HV:FEXIT:LOST:NOW=",s->lost); stock_fexit_kv(":D=",deadline); stock_fexit_kv(":T=",now_ns);
+    stock_fexit_kv(":EXIT=",exitcode); stock_fexit_kv(":RIP=",rip); stock_uart("\r\n");
+    stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
+}
+
 /** The end of a run that stock_fexit_start() accepted: its lines and the
  * teardown. Nothing for a run that was not started. GIF = 0, RFLAGS.IF = 0.
  * Every stop that stock_run_vcpu() returns gets here. These ends do not, and
  * leave only the snapshots printed before them: fail() inside a run
  * (OBSERVATION LIMIT), a fault or a gate that halts L1, a guest that never
  * exits again, and a machine that is reset or powered off from outside. */
-static void stock_fexit_end(StockFexit *s)
+static void stock_fexit_end(StockFexit *s, UINT64 epoch) /* epoch 0: the board refused before its clock started */
 {
     if (!s->installed) return;
-    stock_fexit_lines(s);
+    stock_fexit_lines(s,epoch ? (s->ops->clock(s->ops->context)-epoch)*100u : 0);
     stock_fexit_teardown(s);
 }
 
@@ -1080,6 +1099,9 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
             UINT64 now_ns=(now-board->start_clock)*100;
 #if HV_FORCED_EXIT
             stock_fexit_sampled(&cpu->fexit,now_ns); /* before a handler arms, disarms or takes the timer */
+            const UINT64 owed=cpu->fexit.armed;
+            if (reason!=0x60 && stock_fexit_lost(&cpu->fexit,now_ns))
+                stock_fexit_lost_now(&cpu->fexit,owed,now_ns,reason,v->run.rip,board->start_clock);
 #endif
             if (!stock_apic_advance(&v->apic,now_ns)) return "REFERENCE CLOCK";
             stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns);
@@ -1276,7 +1298,7 @@ static const char *run_standalone_l2(void *reservation)
     if (!reason) reason=stock_board_cold(board,arena,features,vector5);
     if (!reason) reason=stock_run_vcpu(board,cpu,v);
 #if HV_FORCED_EXIT
-    stock_fexit_end(&cpu->fexit); /* GIF still 0: the host's interrupt sources as before the run */
+    stock_fexit_end(&cpu->fexit,board->start_clock); /* GIF still 0: the host's interrupt sources as before the run */
 #endif
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);

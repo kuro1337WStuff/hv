@@ -106,15 +106,19 @@ static int check_start_and_end(void)
     CHECK(harness_apic.reg[StockFexitTpr/16]==StockFexitPriority);
     harness_serial[0]=0;
     stock_fexit_count_exit(&cpu.fexit,0x1234,(StockFexitHit){0x50,6,0});
-    cpu.fexit.arms=2; cpu.fexit.early=3; cpu.fexit.stale=4; cpu.fexit.maxlate=5;
-    stock_fexit_end(&cpu.fexit);
-    CHECK(!strcmp(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=0000000000001234:D=0000000000000050:"
+    cpu.fexit.arms=2; cpu.fexit.early=3; cpu.fexit.stale=4; cpu.fexit.maxlate=5; cpu.fexit.lost=6; cpu.fexit.waits=7;
+    stock_fexit_end(&cpu.fexit,board.start_clock);
+    char lines[400];
+    snprintf(lines,sizeof lines,"HV:FEXIT:N=0000000000000001:RIP=0000000000001234:D=0000000000000050:"
         "LATE=0000000000000006:EARLY=0000000000000000\r\n"
         "HV:FEXIT:TOTAL:EXITS=0000000000000001:ARMS=0000000000000002:"
-        "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005:SAMERIP=0000000000000000\r\n"));
+        "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005:SAMERIP=0000000000000000:"
+        "LOST=0000000000000006:WAITS=0000000000000007:TIME=%016llX\r\n",
+        (unsigned long long)(harness_clock-board.start_clock)*100);
+    CHECK(!strcmp(harness_serial,lines));
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);
     harness_serial[0]=0;
-    stock_fexit_end(&cpu.fexit); /* not started, or ended: no line */
+    stock_fexit_end(&cpu.fexit,board.start_clock); /* not started, or ended: no line */
     CHECK(!harness_serial[0]);
     /* a refused setup puts back what it changed and names the stop */
     harness_apic.reg[StockFexitVersion/16]=0x00030010u;
@@ -187,7 +191,7 @@ static int check_interrupt(void)
     /* nothing went out at the exit, where the guest would wait for the serial
      * port; the end of the run prints it */
     CHECK(!strstr(harness_serial,"HV:FEXIT:"));
-    stock_fexit_end(&cpu.fexit);
+    stock_fexit_end(&cpu.fexit,board.start_clock);
     CHECK(strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:D=00000000000F4240:LATE="));
     /* the spent one-shot is no deadline any more: nothing is left armed */
     CHECK(cpu.fexit.armed==0);
@@ -280,7 +284,7 @@ static int check_eoi_and_lines(void)
     harness_serial[0]=0;
     run(many,5);
     CHECK(cpu.fexit.exits==5);
-    stock_fexit_end(&cpu.fexit);
+    stock_fexit_end(&cpu.fexit,board.start_clock);
     CHECK(strstr(harness_serial,"HV:FEXIT:N=0000000000000004:"));
     CHECK(!strstr(harness_serial,"HV:FEXIT:N=0000000000000005:"));
     return 0;
@@ -417,11 +421,11 @@ static int check_same_rip(void)
     CHECK(!cold());
     harness_serial[0]=0;
     run(many,10);
-    stock_fexit_end(&cpu.fexit);
+    stock_fexit_end(&cpu.fexit,board.start_clock);
     CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000001:EVENT=0000000080000306:RIP=FFFFF80000001000\r\n"));
     CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000004:EVENT=0000000080000306:RIP=FFFFF80000001000\r\n"));
     CHECK(!strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000005:"));
-    CHECK(strstr(harness_serial,":SAMERIP=0000000000000005\r\n"));
+    CHECK(strstr(harness_serial,":SAMERIP=0000000000000005:LOST=0000000000000000:"));
     return 0;
 }
 
@@ -525,7 +529,7 @@ static int check_snapshot(void)
     CHECK(total && strstr(total,"HV:WIRE:RCX=3000000000000001"));
     /* the run goes on, and its end still has lines of its own */
     CHECK(cpu.fexit.installed==1);
-    stock_fexit_end(&cpu.fexit);
+    stock_fexit_end(&cpu.fexit,board.start_clock);
     CHECK(count_of("HV:FEXIT:TOTAL:")==2);
     CHECK(cpu.fexit.installed==0);
 
@@ -567,11 +571,64 @@ static int check_halt(void)
     return 0;
 }
 
+/* The guest's periodic timer of 1 ms. Its count ends with exit 60h, or the
+ * guest runs past the edge and leaves by another exit: the platform dropped
+ * the interrupt, posts it later, or still shows it as on its way. */
+static void on_time(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)vmcb; (void)frame;
+    harness_clock+=10000; harness_apic.lost=0; harness_apic.pending=1;
+}
+static void dropped_by_platform(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_clock+=20000; harness_apic.lost=1; }
+static void posted_later(UINT8 *vmcb, UINT64 *frame) { dropped_by_platform(vmcb,frame); harness_apic.post_in=5; }
+static void on_its_way(UINT8 *vmcb, UINT64 *frame) { dropped_by_platform(vmcb,frame); harness_apic.reg[StockFexitTimerLvt/16]|=0x1000u; }
+static void spurious_instead(UINT8 *vmcb, UINT64 *frame) { dropped_by_platform(vmcb,frame); harness_apic.spurious=1; }
+static int check_lost(void)
+{
+#define TOOK {0x60,0,0,0,on_time}
+#define PAST(how) {0x81,0,0,3,how}
+    static const struct { unsigned lost, waits, exits, lines; HarnessExit script[6]; } rows[]={
+        { 0,0,6,0, { TOOK, TOOK, TOOK, TOOK, TOOK, TOOK } },
+        { 1,1,5,1, { TOOK, TOOK, PAST(dropped_by_platform), TOOK, TOOK, TOOK } },
+        { 3,3,3,2, { TOOK, TOOK, TOOK, PAST(dropped_by_platform), PAST(dropped_by_platform), PAST(dropped_by_platform) } },
+        { 0,1,5,0, { TOOK, TOOK, PAST(posted_later), TOOK, TOOK, TOOK } },
+        { 0,0,5,0, { TOOK, TOOK, PAST(on_its_way), TOOK, TOOK, TOOK } },
+        /* taken as the spurious vector: the count is spent and armed again, not lost */
+        { 0,0,6,0, { TOOK, TOOK, {0x60,0,0,0,spurious_instead}, TOOK, TOOK, TOOK } } };
+#undef PAST
+#undef TOOK
+    for (unsigned i=0;i<sizeof rows/sizeof rows[0];++i) {
+        CHECK(!cold());
+        vcpu.apic.lvt=(uint32_t)TimerVector|(uint32_t)StockApicPeriodic;
+        harness_serial[0]=0;
+        run(rows[i].script,6);
+        CHECK(harness_entries==7); /* it ends nothing */
+        CHECK(cpu.fexit.lost==rows[i].lost && cpu.fexit.waits==rows[i].waits && cpu.fexit.exits==rows[i].exits);
+        CHECK(count_of("HV:FEXIT:")==rows[i].lines && count_of("HV:FEXIT:LOST:NOW=")==rows[i].lines);
+        for (unsigned n=1;n<7;++n) CHECK(entry[n].armed); /* the next entry has a count again */
+        if (rows[i].lines) CHECK(strstr(harness_serial,":EXIT=0000000000000081:RIP="));
+    }
+
+    /* no register is read before the deadline has passed or with nothing
+     * armed, and a count that still runs has lost nothing */
+    CHECK(!cold());
+    cpu.fexit.armed=5000;
+    const unsigned reads=harness_apic.reads;
+    CHECK(!stock_fexit_lost(&cpu.fexit,5000) && harness_apic.reads==reads);
+    harness_apic.lost=1;
+    harness_apic_write(NULL,StockFexitInitialCount,1000000);
+    CHECK(!stock_fexit_lost(&cpu.fexit,5001) && harness_apic.reads==reads+1);
+    CHECK(!cpu.fexit.lost && !cpu.fexit.waits && cpu.fexit.armed==5000);
+    cpu.fexit.armed=0;
+    CHECK(!stock_fexit_lost(&cpu.fexit,5001) && harness_apic.reads==reads+1);
+    return 0;
+}
+
 int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
         check_eoi_and_lines() || check_cut_delivery() || check_step() || check_same_rip() || check_unreturned() ||
-        check_stops() || check_snapshot() || check_halt()) return 1;
+        check_stops() || check_snapshot() || check_halt() || check_lost()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;

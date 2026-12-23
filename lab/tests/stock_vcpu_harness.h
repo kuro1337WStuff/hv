@@ -110,19 +110,26 @@ static struct {
     UINT32 reg[0x60];
     UINT64 loaded_at, vm_cr;
     int pending, take_nothing, spurious, stray, nmi;
-    unsigned windows, eois, writes;
+    int lost;         /* a count that ends requests nothing */
+    unsigned post_in; /* unless this many reads of IRR later */
+    unsigned windows, eois, writes, reads;
     unsigned open_if; /* windows opened with host IF still 1; the window's contract is IF = 0 */
     struct { unsigned offset; UINT32 value; UINT64 clock_reads; } log[64];
 } harness_apic;
 static uint32_t harness_apic_read(void *context, unsigned offset)
 {
     (void)context;
+    ++harness_apic.reads;
+    if (offset==StockFexitIrr+0x70) {
+        if (harness_apic.post_in && !--harness_apic.post_in) harness_apic.pending=1;
+        return harness_apic.reg[offset/16]|(UINT32)(harness_apic.pending!=0)<<(StockFexitTimerVector&31);
+    }
     if (offset!=StockFexitCurrentCount) return harness_apic.reg[offset/16];
     harness_clock+=10; /* time passes while a count is polled */
     const UINT64 gone=(harness_clock-harness_apic.loaded_at)*5;
     const UINT32 initial=harness_apic.reg[StockFexitInitialCount/16];
     if (gone<initial) return initial-(UINT32)gone;
-    if (initial && !(harness_apic.reg[StockFexitTimerLvt/16]&0x10000u)) harness_apic.pending=1;
+    if (initial && !(harness_apic.reg[StockFexitTimerLvt/16]&0x10000u) && !harness_apic.lost) harness_apic.pending=1;
     return 0;
 }
 static void harness_apic_write(void *context, unsigned offset, uint32_t value)
