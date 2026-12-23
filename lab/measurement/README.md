@@ -480,7 +480,10 @@ Staging is done while the guest Windows image is booted without the hypervisor.
 | Logs | the path given on the command line; one file per pass, in `%USERPROFILE%\hvbench\` |
 
 Use the bench runner for the whole pair. Give the control the same vCPU count and memory as the
-guest above the hypervisor, or record the mismatch.
+guest above the hypervisor, or record the mismatch. For a guest with several vCPUs the tools refuse a
+control with another number of processors. A guest with one vCPU is accepted with a larger control, as
+in the kept pairs. The manifest and the printed JSON name every difference of processors or memory under
+`arm_mismatch`, as `[hv, nohv]`; up to 1/64 of the memory, which the hypervisor and the firmware keep, is none.
 
 1. On the installation boot, check the original logon script byte for byte, stage the executable and
    run `--quick` as a smoke test only. Arm the control command at the end of the logon script.
@@ -844,6 +847,7 @@ does not identify the hypervisor image.
 | `<arm> runs differ in <fact>`, `arms differ in <fact>` | runs of different `hvbench` builds or options, or guests of different shape, are not pooled |
 | `<arm> run of a cohort does not name a clean hvbench revision` | `hvbench.exe` was built outside a checkout or from modified sources (`rev=unknown`, `rev=...-dirty`) |
 | `<arm> runs do not hold the same measured rows` | the runs of one arm did not go through the same rows |
+| `the hv run has N processors, its control M: ...` | a guest with several vCPUs and a control of another size |
 | `window <name> is of N vCPU(s), the run header counts M processor(s)`, `the serial end dump is of ...` | the profile and Windows disagree on the number of processors |
 | `window <name>: the vCPU lines add up to <field> N, the window has <total> M`, `window <name>: vCPU K books N cycles in M` | the vCPU lines are not the shares of their window |
 | `... announces N vCPU lines, has M`, `vCPU lines are not 0, 1, ...`, `VCPU line outside its place` | a vCPU line is missing or misplaced |

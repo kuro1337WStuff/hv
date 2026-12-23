@@ -838,6 +838,20 @@ def check_same_rows(hv, nohv):
     for fact in BOTH_ARMS:
         require(hv['run'].get(fact) == nohv['run'].get(fact),
                 f'arms differ in {fact}: hv {hv["run"].get(fact)!r}, nohv {nohv["run"].get(fact)!r}')
+    # What a row costs that makes one processor wait for the others depends on their number. A guest of
+    # one vCPU is compared with a larger control as before; arm_mismatch() reports it.
+    require(hv['run']['cpus'] in (1, nohv['run']['cpus']),
+            f'the hv run has {hv["run"]["cpus"]} processors, its control {nohv["run"]["cpus"]}: a guest with several '
+            f'vCPUs needs a control with as many')
+
+
+def arm_mismatch(hv, nohv):
+    """The processors and the memory of the two arms where they differ, as {fact: [hv, nohv]}. The
+    hypervisor and the firmware keep a few MiB of the guest's memory: up to 1/64 is no difference."""
+    shape = {fact: [hv['run'].get(fact), nohv['run'].get(fact)] for fact in ('cpus', 'mem_mb')}
+    close = lambda a, b: a is not None and b is not None and abs(a - b) * 64 <= max(a, b)
+    return {fact: arms for fact, arms in shape.items()
+            if not (close(*arms) if fact == 'mem_mb' else arms[0] == arms[1])}
 
 
 def check_hv(hv, serial):
@@ -1548,6 +1562,7 @@ def write_outputs(data, out_dir):
         hv_exits_start=data['hv']['run']['hv_exits_start'], hv_exits_end=data['hv']['end']['hv_exits_end'],
         serial_wire_lines=len(data['serial']['wire']),
         arms={arm: run_facts(data[arm]) for arm in ('hv', 'nohv')},
+        arm_mismatch=arm_mismatch(data['hv'], data['nohv']),
         run_counts=dict(hv=len(data['hv_runs']), nohv=len(data['nohv_runs'])),
         provenance=data['provenance'],
         runs=dict(hv=[dict(sources=run['sources'], identity=run['identity'],
@@ -1618,6 +1633,7 @@ def main():
     recorded = manifest['provenance']
     print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], tsc_hz=manifest['tsc_hz'],
                           hv_exits_start=manifest['hv_exits_start'], run_counts=manifest['run_counts'],
+                          arm_mismatch=manifest['arm_mismatch'],
                           clock_proof={arm: [run['clock_proof'] for run in manifest['runs'][arm]]
                                        for arm in ('hv', 'nohv')},
                           provenance=f'{len(recorded)} file(s) checked against the loaded runs' if recorded

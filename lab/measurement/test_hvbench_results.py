@@ -1016,6 +1016,19 @@ class TestSeveralVcpus(unittest.TestCase):
             results.parse_serial(extra)
         self.assertNotIn('vcpus', hv)
 
+    def test_a_guest_with_several_vcpus_needs_a_control_with_as_many(self):
+        hv, serial, nohv = self.files('timing_hv', 'timing_serial', 'nohv')
+        two = results.load(hv, nohv, serial, 'synthetic')
+        self.assertEqual(results.write_outputs(two, self.tmp.name)['arm_mismatch'], {'mem_mb': [2047, 4095]})
+        nohv, = self.files('nohv', nohv=lambda t: t.replace(' cpus=2 ', ' cpus=4 '))
+        with self.assertRaisesRegex(ValueError, '^the hv run has 2 processors, its control 4: a guest with several vCPUs '
+                                                'needs a control with as many$'):
+            results.load(hv, nohv, serial, 'synthetic')
+        one = results.load(COHORT_TIMING[0][0], COHORT_NOHV[0], COHORT_TIMING[0][1], 'synthetic')
+        self.assertEqual(results.arm_mismatch(one['hv'], one['nohv']), {'cpus': [1, 4], 'mem_mb': [2047, 4095]})
+        near = dict(run=dict(cpus=2, mem_mb=2041)), dict(run=dict(cpus=2, mem_mb=2047))
+        self.assertEqual(results.arm_mismatch(*near), {})
+
 
 class TestHvbenchResults(unittest.TestCase):
     def setUp(self):
