@@ -106,7 +106,7 @@ HARNESS = (EDK2, 'build/w01_pin.h', 'build/stock-uefi-debug/stock_pei_pins.h')
 RELEASE = '/DHV_BUILD_DEBUG=0'
 FORCED = ('/DHV_FORCED_EXIT=1', f'{RELEASE} /DHV_FORCED_EXIT=1')
 STAGED = {
-    'stock_board_join_test.c': (HARNESS, ('', '/DHV_OUTER_NVME')),
+    'stock_board_join_test.c': (HARNESS, ('', '/DHV_OUTER_NVME', '/DHV_OUTER_NVME /DHV_FORCED_EXIT=1')),
     'stock_board_stop_test.c': (HARNESS, ('', RELEASE, *FORCED)),
     'stock_run_loop_test.c': (HARNESS, ('', RELEASE)),
     'stock_run_join_test.c': (HARNESS, ('', RELEASE, *FORCED)),

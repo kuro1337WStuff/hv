@@ -178,6 +178,9 @@ static void stock_scanout(uint64_t now_ns)
         !stock_scanout_due(guest_scan_ns, now_ns))
         return;
     guest_scan_ns = now_ns;
+#if STOCK_HOLD_LINES
+    const UINT64 from = __rdtsc();
+#endif
     uint32_t gw = guest_ramfb_width, gh = guest_ramfb_height;
     UINTN rows = gh < height ? gh : height;
     UINTN cols = gw < width ? gw : width;
@@ -196,6 +199,9 @@ static void stock_scanout(uint64_t now_ns)
         for (UINTN x = 0; x < width; ++x) dst[x] = 0;
     }
     _mm_sfence();
+#if STOCK_HOLD_LINES
+    stock_hold_picture += __rdtsc() - from;
+#endif
     HV_LOG_FWCFG( if (guest_scan_log < 2) {
         ++guest_scan_log;
         stock_uart("HV:RAMFB:SCAN="); stock_uart_hex(guest_ramfb_addr);

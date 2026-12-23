@@ -236,7 +236,13 @@ static int disk_request(void)
     }
     /* A command the device refused has ended; a lost one has not. */
     CHECK(join_two());
+#if STOCK_HOLD_LINES
+    stock_hold_disk=0; /* a command is booked as the disk part of the hold */
+#endif
     CHECK(disk_command(1,2)==StockDiskError && board.lock.steps==1);
+#if STOCK_HOLD_LINES
+    CHECK(stock_hold_disk);
+#endif
     CHECK(disk_command(0,0)==StockDiskLost && board.lock.steps==1);
     return 0;
 }

@@ -144,6 +144,7 @@ FAMILIES = (
     ('HV:FEXIT:N=', 'counters', 'forced-exit'),
     ('HV:FEXIT:SAMERIP=', 'counters', 'forced-exit'),
     ('HV:FEXIT:TOTAL:EXITS=', 'counters', 'forced-exit'),
+    ('HV:FEXIT:HOLD:TSC=', 'counters', 'forced-exit'),
     ('HV:FEXIT:SAMERIP:NOW=', ALWAYS, 'forced-exit'),   # these five say that something is wrong
     ('HV:FEXIT:LOST:NOW=', ALWAYS, 'forced-exit'),
     ('HV:FEXIT:TEST:PASSES=', ALWAYS, 'forced-exit'),
@@ -963,7 +964,7 @@ class Rules(unittest.TestCase):
                 self.assertTrue(check(image_of(forced, without=[text]), forced), (base, text))
         # The lines of a sound run belong to a component each: there with it, absent without it.
         for text, owner in (('HV:FEXIT:SETUP:*', 'boot'), ('HV:FEXIT:ON:X2=', 'boot'), ('HV:FEXIT:N=', 'counters'),
-                            ('HV:FEXIT:SAMERIP=', 'counters'), ('HV:FEXIT:TOTAL:EXITS=', 'counters')):
+                            ('HV:FEXIT:SAMERIP=', 'counters'), ('HV:FEXIT:TOTAL:EXITS=', 'counters'), ('HV:FEXIT:HOLD:TSC=', 'counters')):
             on, off = config_of_words(['release', f'+{owner}']), config_of_words(['release'])
             self.assertTrue(check(image_of(on, without=[text]), on), text)
             self.assertTrue(check(image_of(off, extra=[text.replace('*', 'APIC')]), off), text)

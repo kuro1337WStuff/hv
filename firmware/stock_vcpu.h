@@ -65,6 +65,21 @@ typedef struct {
 #endif
 } StockRun;
 
+/** With the forced exit and HV_DBG_COUNTERS: who holds the board lock for how
+ * long (stock_hold_begin() to stock_hold_line(), stock_uefi.h). */
+#define STOCK_HOLD_LINES (HV_FORCED_EXIT && HV_DBG_COUNTERS)
+#if STOCK_HOLD_LINES
+/** The longest hold of the board lock by one vCPU's processor since the record
+ * was last printed, in ticks of the host's TSC: all of it, the part spent in
+ * disk commands and the part spent copying the guest's picture. Then the exit
+ * that processor had last taken, or ~0 before the first, and the guest RIP at
+ * it. Written inside the lock: by that processor, and `tsc` is cleared by the
+ * one that prints it. Cold: zero. */
+typedef struct {
+    UINT64 tsc, disk, picture, exitcode, rip;
+} StockHold;
+#endif
+
 #if HV_STOCK_SMP >= 2
 /** The last device access of one vCPU that was resumed because the guest's own
  * page tables no longer led to the reported address (stock_mmio_rewalk(),
@@ -208,6 +223,9 @@ typedef struct {
     UINT32 start_steps, start_lines;
 #endif
 #endif
+#if STOCK_HOLD_LINES
+    StockHold hold;
+#endif
 #if HV_WITH_EXIT_PROFILE
     /** Exit-cost timeline of this vCPU (stock_exit_profile.h). Cold: all
      * zero. */
@@ -270,6 +288,12 @@ typedef struct {
      * (stock_board_stop.h). Cold: free, running. */
     StockBoardLock lock;
     StockBoardStop stop;
+#if STOCK_HOLD_LINES
+    /** The vCPU that took the lock last, the TSC then, and the TSC at the first
+     * take of all. Written by the holder. Cold: zero. */
+    StockVcpu *holder;
+    UINT64 hold_from, hold_epoch;
+#endif
     /** The message router (stock_smp_ipi.h): one record per vCPU, in storage
      * the caller of stock_board_cold() supplies. A record holds the inbox
      * through which anything but the vCPU's own processor requests a vector;
