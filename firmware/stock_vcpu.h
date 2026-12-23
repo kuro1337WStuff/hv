@@ -314,6 +314,9 @@ typedef struct {
      * marker name (stock_exit_mark_due). One per board, so that a marker
      * is throttled once however many vCPUs raise it. Cold: all zero. */
     StockMarkLog marks;
+    /** The refused MSR accesses that have had their line. One per board, for
+     * the same reason. Cold: all zero. */
+    StockMsrRefusedLog msr_refused;
 #endif
 } StockBoard;
 /* The cold copy of the devices used to size itself by the run loop's local

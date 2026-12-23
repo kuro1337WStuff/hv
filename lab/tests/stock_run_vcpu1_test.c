@@ -302,6 +302,30 @@ static int refused(void)
     return 0;
 }
 
+/* The line of a refused MSR access: one for each MSR and direction of the
+ * board, with the value of a write and none for a read, RIP and vCPU. An
+ * accepted access, here of an MSR that is never refused, gets none. */
+static void unknown_read(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0011029u,UINT64_C(0x1111111122222222)); }
+static void unknown_write(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0011029u,UINT64_C(0x3333333344444444)); }
+static unsigned lines_with(const char *text)
+{
+    unsigned n=0;
+    for (const char *s=harness_serial;(s=strstr(s,text))!=0;++s) ++n;
+    return n;
+}
+static int refused_lines(void)
+{
+    static const HarnessExit script[6]={{0x7c,0,0,2,unknown_read},{0x7c,0,0,2,unknown_read},{0x7c,1,0,2,unknown_write},
+                                        {0x7c,1,0,2,unknown_write},{0x7c,1,0,2,fs_refused},{0x7c,1,0,2,aux_write}};
+    row=0; kicked=0;
+    CHECK(setup() && run(script,6,-1) && served(6));
+    CHECK(lines_with("HV:MSR:NEW:")==(HV_DBG_CPU ? 3u : 0u));
+    CHECK(lines_with("HV:MSR:NEW:MSR=00000000C0011029:OP=R:RIP=FFFFF80000101000:V=0000000000000001\r\n")==HV_DBG_CPU);
+    CHECK(lines_with("HV:MSR:NEW:MSR=00000000C0011029:OP=W:VALUE=3333333344444444:RIP=FFFFF80000101000:V=0000000000000001\r\n")==HV_DBG_CPU);
+    CHECK(lines_with("HV:MSR:NEW:MSR=00000000C0000100:OP=W:VALUE=0000800000000000:RIP=FFFFF80000101000:V=0000000000000001\r\n")==HV_DBG_CPU);
+    return 0;
+}
+
 /* An intercepted #GP cuts the delivery of an interrupt: the #GP goes first, and
  * the vector goes back from ISR to IRR, in vCPU 1's local APIC. */
 static void vector_arrives(UINT8 *vmcb, UINT64 *frame)
@@ -349,7 +373,7 @@ static int own_registers(void)
 
 int main(void)
 {
-    if (halts() || stepped() || steps_onto_a_new_page() || refused() || interrupted_delivery() || own_registers()) return 1;
+    if (halts() || stepped() || steps_onto_a_new_page() || refused() || refused_lines() || interrupted_delivery() || own_registers()) return 1;
     puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, a user step onto a new page, refused MSR values, DR, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
     return 0;
 }

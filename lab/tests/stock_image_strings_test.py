@@ -167,6 +167,7 @@ FAMILIES = (
     ('HV:HLT:RIP=', 'event', None),
     ('HV:EXC=', 'event', None),
     ('HV:MSR:SAME:MSR=', 'cpu', None),
+    ('HV:MSR:NEW:*', 'cpu', None),            # each MSR and direction refused for the first time
     ('HV:EX:', 'cpu', None),
     ('HV:FWCFG:ITEM=', 'fwcfg', None),
     ('HV:RAMFBDIR:O=', 'fwcfg', None),
