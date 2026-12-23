@@ -243,22 +243,47 @@ static int check_interrupt(void)
     return 0;
 }
 
-/* The guest runs for 190 ms without an exit and leaves by another one: the
- * timer's interrupt stayed pending and is taken only at the next entry. */
+/* The guest runs for 190 ms without an exit and leaves by another one, whose
+ * clock sample raises its edge: the timer's interrupt is still pending and is
+ * taken before the next entry, which it would end for nothing. */
 static void ran_past(UINT8 *vmcb, UINT64 *frame)
 {
-    (void)vmcb; (void)frame;
-    harness_clock=board.clock.epoch+1900000;
+    (void)frame;
+    harness_clock=board.clock.epoch+1900000; FIELD(UINT64,Rax)=0;
     harness_apic.pending=1;
 }
+/* The same with a periodic timer whose vector the guest's TPR holds back, and
+ * the guest halts: the wait stops the count. At an exit the TPR is V_TPR. */
+static void ran_past_to_a_halt(UINT8 *vmcb, UINT64 *frame) { ran_past(vmcb,frame); FIELD(UINT32,IntControl)|=0xfu; }
 static int check_missed_exit(void)
 {
-    static const HarnessExit script[]={ {0x81,0,0,3,ran_past}, {0x60,0,0,0,0} };
+    static const HarnessExit script[]={ {0x72,0,0,2,ran_past} }, halted[]={ {0x78,0,0,1,ran_past_to_a_halt} };
     CHECK(!cold());
-    run(script,2);
-    CHECK(harness_entries==3); /* a stale interrupt does not end the run */
-    CHECK(cpu.fexit.exits==1 && cpu.fexit.stale==1);
+    run(script,1);
+    CHECK(harness_entries==2 && !harness_apic.pending);
+    CHECK(harness_apic.windows==1 && harness_apic.eois==1 && !harness_apic.open_if);
+    CHECK(!cpu.fexit.exits && !cpu.fexit.stale && !cpu.fexit.early && !cpu.fexit.lost);
+    CHECK((entry[1].intctl&(1u<<8)) && ((entry[1].intctl>>32)&0xff)==TimerVector && !entry[1].irr); /* one edge */
     CHECK(cpu.fexit.maxlate>=189000000 && cpu.fexit.maxlate<189100000);
+
+    CHECK(!cold());
+    vcpu.apic.lvt=(uint32_t)TimerVector|(uint32_t)StockApicPeriodic;
+    run(halted,1);
+    CHECK(harness_entries==2 && !harness_apic.pending && harness_apic.windows==1);
+    CHECK(!cpu.fexit.exits && !cpu.fexit.stale && !cpu.fexit.early);
+
+    /* only a request found behind a passed deadline that is replaced; in every
+     * other case no register is read */
+    CHECK(!cold());
+    cpu.fexit.armed=5000; harness_apic.pending=1;
+    unsigned reads=harness_apic.reads;
+    CHECK(!stock_fexit_left_over(&cpu.fexit,9000,4999) && !stock_fexit_left_over(&cpu.fexit,5000,6000));
+    CHECK(harness_apic.reads==reads);
+    CHECK(stock_fexit_left_over(&cpu.fexit,9000,5000) && stock_fexit_left_over(&cpu.fexit,0,6000));
+    harness_apic.pending=0;
+    CHECK(!stock_fexit_left_over(&cpu.fexit,9000,6000));
+    cpu.fexit.armed=0; harness_apic.pending=1; reads=harness_apic.reads;
+    CHECK(!stock_fexit_left_over(&cpu.fexit,9000,6000) && harness_apic.reads==reads);
     return 0;
 }
 

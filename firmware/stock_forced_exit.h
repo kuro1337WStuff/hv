@@ -423,6 +423,23 @@ static inline int stock_fexit_requested(const StockFexit *s)
                   (StockFexitTimerVector & 31)) & 1u);
 }
 
+/** Before stock_fexit_arm() with the same `deadline`: does the count that it
+ * replaces or stops leave an interrupt behind? The armed deadline has passed,
+ * another one or none is wanted, and the timer's request still waits. The clock
+ * sample of any vCPU's exit can have raised the guest's edge first, and an
+ * entry given up before VMRUN gets here without an exit of its own. The manual
+ * does not say that a new initial count withdraws a request (p. 1130; only its
+ * delivery is said to reset the IRR bit, p. 1145), so it would end the guest's
+ * next run at once, long before the new deadline.
+ * Not seen, and the cost is one such run each: a request that comes only after
+ * this look, and that of a slice, which ends before its deadline.
+ * @param now the board's latest time, ns. No register is read unless the armed
+ *            deadline has passed and is replaced. */
+static inline int stock_fexit_left_over(const StockFexit *s, uint64_t deadline, uint64_t now)
+{
+    return s->armed && deadline != s->armed && now >= s->armed && stock_fexit_requested(s);
+}
+
 /** At an exit other than 60h, behind stock_fexit_sampled(): did the platform
  * lose the timer's interrupt? The armed deadline has passed, the one-shot
  * stands at 0, where it stops and raises its interrupt (p. 1130), and no

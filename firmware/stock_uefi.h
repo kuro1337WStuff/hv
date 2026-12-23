@@ -315,6 +315,41 @@ static void stock_fexit_lost_now(StockBoard *board, StockFexit *s, UINT64 deadli
     stock_fexit_print_done(board,s,from);
 }
 
+/** Make the running count match `due_ns` (stock_fexit_arm), and first take the
+ * interrupt that the count it replaces has left behind (stock_fexit_left_over).
+ * The guest's edge is not raised here: a clock sample has done that. It ended
+ * no run of the guest, so it is no INTR exit and not counted as one, and it was
+ * found requested, so it is no lost one. When the window finds nothing, the
+ * request ends a later run as before.
+ * GIF = 0, RFLAGS.IF = 0. The window opens with the board lock held, unlike
+ * that of an exit 60h: only here is it known that the deadline has moved.
+ * @return NULL, or the stop name of what else the window took, as at an exit
+ * 60h. */
+static const char *stock_fexit_replace(StockBoard *board, StockCpu *cpu, UINT64 due_ns)
+{
+    StockFexit *s=&cpu->fexit;
+    if (stock_fexit_left_over(s,due_ns,stock_elapsed_ns(board))) {
+#if HV_STOCK_SMP >= 2
+        int64_t nmis=0;
+        const StockFexitTook took=stock_fexit_take(s,board->smp ? &nmis : 0);
+        if (board->smp) { /* a kick that came meanwhile; its request bits are still posted */
+            cpu->kick.taken+=nmis;
+            const char *kick_stop=stock_kick_stop_name(stock_kick_check(&cpu->kick));
+            if (kick_stop) return kick_stop;
+        }
+#else
+        const StockFexitTook took=stock_fexit_take(s,0);
+#endif
+        if (took!=StockFexitTookNothing) {
+            const char *stop=stock_fexit_took_stop(took);
+            if (stop) { stock_fexit_stray(s); return stop; }
+            s->armed=0;
+        }
+    }
+    stock_fexit_arm(s,due_ns,board->clock.epoch);
+    return 0;
+}
+
 /** The end of a run that stock_fexit_start() accepted: with HV_DBG_COUNTERS its
  * lines, and the teardown. Nothing for a run that was not started. GIF = 0,
  * RFLAGS.IF = 0.
@@ -951,7 +986,7 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
 #if HV_FORCED_EXIT
         /* The poll below reads the clock itself. A count left running would
          * expire unheard here and end the next entry once for nothing. */
-        stock_fexit_disarm(&c->cpu->fexit);
+        { const char *stop=stock_fexit_replace(c->board,c->cpu,0); if (stop) return stock_exit_terminal(stop,"UNH"); }
 #endif
         for (;;) {
             const char *clock_stop=stock_clock_sample(&c->board->clock,&c->cpu->clock);
@@ -1995,7 +2030,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             /* A sleeper has IF = 0 and wakes by a kick, a polling one reads the
              * clock itself: a count left running would end unheard and then end
              * the next entry once for nothing. */
-            stock_fexit_disarm(&cpu->fexit);
+            { const char *fexit_stop=stock_fexit_replace(board,cpu,0); if (fexit_stop) return fexit_stop; }
             stock_fexit_uncover(&board->rtc_cover,v->index);
 #endif
             const StockVcpuWaitResult waited=stock_vcpu_wait(&board->smp->wait,v->index,&waiting);
@@ -2069,7 +2104,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             /* An NMI that this entry leaves waiting has no edge of its own. */
             if (stock_event_nmi_waits(&v->events,vmcb) && (!due_ns || due_ns>sampled_ns+STOCK_FEXIT_LOOK_NS))
                 due_ns=sampled_ns+STOCK_FEXIT_LOOK_NS;
-            stock_fexit_arm(&cpu->fexit,due_ns,board->clock.epoch);
+            { const char *fexit_stop=stock_fexit_replace(board,cpu,due_ns); if (fexit_stop) return fexit_stop; }
         }
 #endif
         STOCK_XPROF_ENTER(&v->xprof,&board->clock.floor); /* stock_exit_profile.h: closes the previous exit's interval */

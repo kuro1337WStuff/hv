@@ -2128,6 +2128,109 @@ static int lock_wait_of_a_timer_exit(void)
 }
 #endif
 
+/* ---- a count whose edge somebody has raised before its interrupt was taken ---- */
+enum { ByKick, ByExit, BeforeEntry, ByHalt, Edges=4 }; /* what comes between the edge and the interrupt */
+static unsigned between, edges;
+static HarnessExit edge_exits[Edges+2];
+static void (*route_pin)(void *context, StockXapic *apic, unsigned pin);
+static void count_the_edge(void *context, StockXapic *apic, unsigned pin) { ++edges; route_pin(context,apic,pin); }
+/* The clock sample of an exit of vCPU 1, under the board lock. */
+static void second_samples(void)
+{
+    StockBoardLockWaiter w;
+    stock_board_lock_draw(&board.lock,&w,1,0);
+    if (stock_clock_sample(&board.clock,&cpu[1].clock)) { fprintf(stderr,"the clock of vCPU 1\n"); exit(1); }
+    stock_rtc_tick(&board.ports,&vcpu[1].apic,stock_clock_elapsed_ns(&board.clock),&board.rtc_next_ns);
+    stock_board_lock_release(&board.lock);
+}
+static int past_the_edge(void) { return (harness_clock-board.clock.epoch)*100u>=board.rtc_next_ns; }
+/* vCPU 0 computes until its count ends or a kick comes. */
+static void computes(unsigned n)
+{
+    static const HarnessExit script_over={~0ull,0,0,0,0}, timer={0x60,0,0,0,0}, kick={0x61,0,0,0,0},
+                             own[2]={{0x72,0,0,2,cpuid0},{0x78,0,0,1,halt_on}};
+    harness_script=edge_exits; harness_exits=n+1;
+    if (n>=Edges || (between==ByHalt && n)) { edge_exits[n]=script_over; return; }
+    if (harness_timer_due()) { edge_exits[n]=timer; return; } /* requested before the entry: the run ends at once */
+    while (!harness_timer_due() && !harness_nmi_pending) {
+        harness_clock+=10;
+        if (between==ByKick && past_the_edge()) { second_samples(); harness_clock+=50; }
+    }
+    (void)harness_timer_due();
+    edge_exits[n]=harness_nmi_pending ? kick : between==ByExit ? own[0] : between==ByHalt ? own[1] : timer;
+}
+static void edge_behind_the_first_release(void)
+{
+    if (unlocks!=1) return;
+    while (!past_the_edge()) harness_clock+=10;
+    harness_clock+=50;
+    (void)harness_timer_due();
+    second_samples();
+}
+/* vCPU 0 is armed for the RTC, whose edges go to vCPU `to`. */
+static int edge_setup(unsigned how, unsigned to)
+{
+    if (!forced_setup()) return 0;
+    between=how; edges=0; clock_calls=0;
+    second_runs(); vcpu[0].apic.svr=vcpu[1].apic.svr=0x1ff; rtc_entry(Vector,to); board.rtc_next_ns=1000000;
+    route_pin=board.ports.interrupt; board.ports.interrupt=count_the_edge;
+    harness_on_entry=computes;
+    return 1;
+}
+static const char *edge_run(void) { return harness_run(&board,&cpu[0],&vcpu[0],edge_exits,1); }
+/* Another processor's exit raises the edge and kicks, vCPU 0 leaves by an exit
+ * of its own, or the entry is given up: the interrupt of the count is still
+ * requested when the next count is written. It is taken there and ends no run
+ * of the guest, whose edge comes once. The same when the vCPU halts and its
+ * count is stopped. */
+static int interrupt_behind_its_edge(void)
+{
+    for (unsigned how=ByKick;how<=ByHalt;++how) {
+        CHECK(edge_setup(how,how==ByHalt));
+        if (how==BeforeEntry) on_unlock=edge_behind_the_first_release;
+        if (how==ByHalt) { arm_timer(); vcpu[0].apic.initial=1500000; harness_on_clock=time_passes; }
+        const char *stop=edge_run();
+        harness_on_clock=0;
+        const StockFexit *s=&cpu[0].fexit;
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==(how==ByHalt ? 2u : Edges+1u));
+        CHECK(!s->early && !s->stale && !s->lost && s->exits==(how==BeforeEntry ? Edges : 0u));
+        CHECK(how==ByHalt ? edges>=1 : edges==(how==BeforeEntry ? Edges+1u : (unsigned)Edges));
+        CHECK(harness_apic.eois==(how==ByHalt ? 1u : edges) && !harness_apic.pending && !harness_apic.open_if);
+        CHECK(cpu[0].kick.taken==cpu[0].kick.sent && !cpu[0].kick.pending);
+#if HV_DBG_COUNTERS
+        CHECK(!s->over);
+#endif
+    }
+    /* the platform drops the interrupts: each is a loss, and no window opens.
+     * The board has waited for its two already: during a wait of 10 ms the
+     * next edges would pass, and their counts would not have ended. */
+    CHECK(edge_setup(ByKick,0));
+    harness_apic.lost=1; cpu[0].fexit.lost_others=StockFexitNows;
+    const char *stop=edge_run();
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==Edges+1);
+    CHECK(cpu[0].fexit.lost==Edges && !cpu[0].fexit.exits && !harness_apic.windows && !harness_apic.eois);
+    return 0;
+}
+static void a_second_kick(void) { if (harness_entries==1) rang=ring(); }
+static void an_nmi(void) { if (harness_entries==1) harness_nmi_pending=1; }
+static void a_stray_vector(void) { if (harness_entries==1) harness_apic.stray=1; }
+/* What else that window takes is judged as at an exit 60h: a kick is accepted
+ * and answered, anything nobody sent is a stop. */
+static int others_behind_the_edge(void)
+{
+    static const struct { void (*comes)(void); const char *stop; } rows[3]={
+        {a_second_kick,"INVALID VMCB"}, {an_nmi,"PHYSICAL NMI"}, {a_stray_vector,"HOST VECTOR"}};
+    for (unsigned i=0;i<3;++i) {
+        CHECK(edge_setup(ByKick,0));
+        harness_on_ramfb=rows[i].comes; rang=StockKickNotNeeded;
+        const char *stop=edge_run();
+        CHECK(stop && !strcmp(stop,rows[i].stop) && harness_entries==(i ? 1u : Edges+1u));
+        if (!i) CHECK(cpu[0].kick.taken==cpu[0].kick.sent && !cpu[0].kick.pending && !cpu[0].fexit.early);
+        CHECK(count_of("HV:FEXIT:STRAY:VECTOR=")==(i==2 ? 1u : 0u));
+    }
+    return 0;
+}
+
 /** Both processors with a timer of their own and numbered, as the join leaves
  * them. */
 static int both_set_up(void)
@@ -2322,6 +2425,8 @@ int main(void)
     CHECK(!count_from_the_own_reading());
     CHECK(!timer_written_before_the_release());
     CHECK(!rtc_while_somebody_polls());
+    CHECK(!interrupt_behind_its_edge());
+    CHECK(!others_behind_the_edge());
     CHECK(!losses_of_the_board());
 #if HV_DBG_COUNTERS
     CHECK(!lock_wait_of_a_timer_exit());
