@@ -35,12 +35,67 @@ static DWORD_PTR main_mask; /* the latest mask the test's thread gave itself */
 static HANDLE failed_peer;
 static int refuse_affinity, limit_large;
 static int hold_helper; /* the next thread bound by another one stays suspended; failed_peer is its handle */
+static DWORD helper_test_thread;   /* the thread that runs the unit tests (and the benchmark) */
+/* No case depends on how fast another thread gets a processor. What a thread has to do is waited for up to
+ * ALIVE_MS, which only a dead one reaches. Where the program's own bound has to expire, either the other thread
+ * is held (hold_here) or suspended, or the program's tick count jumps past every bound as soon as time_jump(),
+ * asked at each read by the test's thread, returns 1. */
+#define ALIVE_MS 30000u
+static int (*time_jump)(void);
+static unsigned tick_reads; /* reads by the test's thread since jump_when() */
+static ULONGLONG time_jumped;
+static void jump_when(int (*when)(void)) { tick_reads = 0; time_jump = when; }
+/* While time_hold() returns 1 the tick count stands still for the test's thread, for ALIVE_MS at most. */
+static int (*time_hold)(void);
+static ULONGLONG held_from;
+static ULONGLONG WINAPI sim_ticks(void)
+{
+    if (time_hold && GetCurrentThreadId() == helper_test_thread) {
+        const ULONGLONG now = GetTickCount64();
+        if (!time_hold()) held_from = 0;
+        else {
+            if (!held_from) held_from = now;
+            if (now - held_from < ALIVE_MS) return held_from + time_jumped;
+        }
+    }
+    if (time_jump && GetCurrentThreadId() == helper_test_thread) {
+        ++tick_reads;
+        if (time_jump()) { time_jump = NULL; time_jumped += 2ull * ALIVE_MS; }
+    }
+    return GetTickCount64() + time_jumped;
+}
+static int second_read(void) { return tick_reads > 1; } /* the first one is the start of the program's wait */
+static HANDLE peer_held, release_peer;
+/* Held until release_peer is set; after ALIVE_MS it goes on, so that a program that waits for it without a
+ * bound of its own fails a check instead of never ending. */
+static void hold_here(void) { SetEvent(peer_held); WaitForSingleObject(release_peer, ALIVE_MS); }
+static int is_held(void) { return WaitForSingleObject(peer_held, 0) == WAIT_OBJECT_0; }
+static int hold_over(void) { return ResetEvent(release_peer) && ResetEvent(peer_held); }
+/* Suspends a running thread; it stands still when this returns, because its context can be read only then. */
+static int freeze(HANDLE thread)
+{
+    CONTEXT c;
+    c.ContextFlags = CONTEXT_CONTROL;
+    return SuspendThread(thread) == 0 && GetThreadContext(thread, &c);
+}
+static volatile UINT8 *g_protect_page; /* hvbench.c's */
+/* The first helper of tlb_remote_protect has written its line since the first read after the call that took nothing */
+static int helper_wrote(void)
+{
+    static UINT64 seen;
+    const UINT64 now = *(volatile UINT64 *)g_protect_page;
+    if (tick_reads == 1) seen = now;
+    return now != seen;
+}
 static int silent_protect; /* VirtualProtect succeeds and changes nothing */
 static BOOL counted_protect(void *page, SIZE_T size, DWORD flags, DWORD *old)
 {
     ++protects;
     protects_readonly += flags == PAGE_READONLY;
-    if (silent_protect) return TRUE;
+    if (silent_protect) {
+        if (flags == PAGE_READONLY) jump_when(helper_wrote);
+        return TRUE;
+    }
     return VirtualProtect(page, size, flags, old);
 }
 static void counted_flush(void) { ++flushes; FlushProcessWriteBuffers(); }
@@ -51,7 +106,6 @@ static BOOL counted_free(void *page, SIZE_T size, DWORD type)
 #pragma warning(suppress: 28160 6250) /* the program's own arguments */
     return VirtualFree(page, size, type);
 }
-static DWORD helper_test_thread;   /* the thread that runs the unit tests (and the benchmark) */
 static DWORD_PTR helper_masks;     /* affinity masks set on any other thread, OR-ed */
 static DWORD_PTR set_affinity(HANDLE thread, DWORD_PTR mask)
 {
@@ -69,28 +123,32 @@ static DWORD_PTR set_affinity(HANDLE thread, DWORD_PTR mask)
     return SetThreadAffinityMask(thread, mask);
 }
 /* The handover of context_switch_same_vp and ipi_wake_pingpong. stuck_peer: the next helper that comes here
- * is not heard of again until release_peer is set, and then finds its events gone. */
-static int stuck_peer;
-static int stuck_at_end; /* the helper answers every round, but does not end when it is told to */
+ * is not heard of again until release_peer is set, and then finds its events gone. The round it leaves
+ * unanswered does not return before it is held: a helper that starts only after the stop would end cleanly. */
+static volatile int stuck_peer;
+static volatile int stuck_at_end; /* the helper answers every round, but does not end when it is told to */
 static volatile LONG g_switch_stop; /* hvbench.c's */
-static HANDLE release_peer;
 static unsigned late_round; /* the late_round-th handover of the test's thread from now waits 15 ms first */
+static unsigned endless_rounds; /* handovers the test's thread asked for without a bound; they get ALIVE_MS */
 static DWORD WINAPI handover(HANDLE signal, HANDLE wait, DWORD ms, BOOL alertable)
 {
-    if (stuck_peer && GetCurrentThreadId() != helper_test_thread) {
+    const int main_side = GetCurrentThreadId() == helper_test_thread;
+    DWORD result;
+    if (stuck_peer && !main_side) {
         stuck_peer = 0;
-        WaitForSingleObject(release_peer, INFINITE);
+        hold_here();
         return WAIT_FAILED;
     }
-    if (late_round && GetCurrentThreadId() == helper_test_thread && !--late_round) Sleep(15);
-    {
-        DWORD result = SignalObjectAndWait(signal, wait, ms, alertable);
-        if (stuck_at_end && g_switch_stop && GetCurrentThreadId() != helper_test_thread) {
-            stuck_at_end = 0;
-            WaitForSingleObject(release_peer, INFINITE);
-        }
-        return result;
+    if (main_side && ms == INFINITE) { ++endless_rounds; ms = ALIVE_MS; }
+    if (late_round && main_side && !--late_round) Sleep(15);
+    if (stuck_at_end && main_side) ms = ALIVE_MS; /* these rounds are answered; only the end is not */
+    result = SignalObjectAndWait(signal, wait, ms, alertable);
+    if (stuck_peer && main_side && result == WAIT_TIMEOUT) WaitForSingleObject(peer_held, ALIVE_MS);
+    if (stuck_at_end && !main_side && g_switch_stop) {
+        stuck_at_end = 0;
+        hold_here();
     }
+    return result;
 }
 static void *allocate(void *address, SIZE_T bytes, DWORD flags, DWORD protection)
 {
@@ -108,7 +166,7 @@ static UINT64 tsc_frozen_at;
 static int cross_skew;             /* 1: the guest TSC of every thread but main_thread lags by 10^9 ticks;
                                     * 2: that of main_thread lags instead; 3: the guest QPC of every thread
                                     * but main_thread lags by 10^7 ticks */
-static DWORD cross_stall_ms;       /* the next RDTSC of a thread other than main_thread first sleeps this long */
+static volatile int cross_stall;   /* the next RDTSC of a thread other than main_thread is held first */
 static int qpc_slow;               /* the guest QPC runs 3 % slower than the workstation's since qpc_slow_from */
 static LONGLONG qpc_slow_from, qpc_slow_base; /* ... and has lost qpc_slow_base ticks in earlier steps and spans */
 static LONGLONG real_qpc(void)
@@ -180,7 +238,7 @@ static void qpc_slow_stop(void)
 static UINT64 sim_rdtsc(void)
 {
     UINT64 now;
-    if (cross_stall_ms && GetCurrentThreadId() != main_thread) { DWORD ms = cross_stall_ms; cross_stall_ms = 0; Sleep(ms); }
+    if (cross_stall && GetCurrentThreadId() != main_thread) { cross_stall = 0; hold_here(); }
     now = __rdtsc() - tsc_back_total;
     if (tsc_frozen) return tsc_frozen_at;
     if ((cross_skew == 1 || cross_skew == 2) && (GetCurrentThreadId() == main_thread) == (cross_skew == 2))
@@ -249,6 +307,7 @@ static FARPROC sim_proc(HMODULE module, const char *name)
 #define VirtualProtect counted_protect
 #define SetThreadAffinityMask set_affinity
 #define SignalObjectAndWait handover
+#define GetTickCount64 sim_ticks
 #define FlushProcessWriteBuffers counted_flush
 #define VirtualFree counted_free
 #define VirtualAlloc allocate
@@ -257,6 +316,7 @@ static FARPROC sim_proc(HMODULE module, const char *name)
 #undef main
 #undef VirtualAlloc
 #undef SignalObjectAndWait
+#undef GetTickCount64
 #undef FlushProcessWriteBuffers
 #undef VirtualFree
 #undef SetThreadAffinityMask
@@ -675,11 +735,20 @@ static LONG CALLBACK planted(EXCEPTION_POINTERS *e)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* work_state's window ends when the threads named have compared and the main thread went round at least twice */
+static int second_compared(void) { return tick_reads > 3 && g_state[1].checks; }
+static int both_compared(void) { return second_compared() && g_state[0].checks; }
+/* work_state runs on two processors and one of its threads has compared nothing yet */
+static int state_waits(void)
+{
+    return !g_state_stop && g_state[1].processor == 1 && !(g_state[0].checks && g_state[1].checks);
+}
+
 static int leak_kind;
+static volatile LONG leak_stop;
 static DWORD WINAPI leak_state(LPVOID victim)
 {
-    unsigned tries;
-    for (tries = 0; tries < 5000; ++tries) {
+    while (!leak_stop) {
         static CONTEXT c;
         int done = 0;
         if (SuspendThread(victim) == (DWORD)-1) return 1;
@@ -748,7 +817,14 @@ int main(int argc, char **argv)
     CHECK(SetProcessAffinityMask(GetCurrentProcess(), process_mask));
     two_processors = second != 0;
     release_peer = CreateEventW(NULL, TRUE, FALSE, NULL);
-    CHECK(release_peer);
+    peer_held = CreateEventW(NULL, TRUE, FALSE, NULL);
+    CHECK(release_peer && peer_held);
+    g_timeout_ms = ALIVE_MS;
+    /* beside a busy process each yield gives a whole time slice away, and the 64 units these rows start with
+     * take a second; the table's calibration finds the count from one unit as well */
+    for (v = 0, count = 0; v < table; ++v)
+        if (workloads[v].run == work_sleep0 || workloads[v].run == work_switch_thread) { workloads[v].min_units = 1; ++count; }
+    CHECK(count == 2);
     CHECK(setup_spawn() == SETUP_OK);
     CHECK(spawn_children(1, L"--fail-child", 30000) == 1);
     CHECK(spawn_children(1, L"--slow-child", 50) == 1);
@@ -785,7 +861,7 @@ int main(int argc, char **argv)
         CHECK(DeleteFileA(temp_file));
     }
     CHECK(setup_protect() == SETUP_OK);
-    CHECK(!work_protect(64) && protects == 64);
+    CHECK(!work_protect(64) && protects == 64 && protects_readonly == 32);
     teardown_protect();
     refuse_affinity = 1;
     CHECK(setup_switch() == SETUP_FAILED && failed_peer && WaitForSingleObject(failed_peer, 0) == WAIT_OBJECT_0);
@@ -822,22 +898,28 @@ int main(int argc, char **argv)
             CloseHandle(failed_peer); failed_peer = NULL;
             refuse_affinity = 0;
             /* the helper does not hand the token back within the timeout: one fault, and the row stops */
-            g_timeout_ms = 50; cross_stall_ms = 500; g_fail = 0;
+            cross_stall = 1; g_fail = 0;
             CHECK(setup_cross() == SETUP_OK);
-            CHECK(work_cross(4) == 1 && g_cross.timed_out);
-            g_timeout_ms = 5000;
+            jump_when(is_held);
+            CHECK(work_cross(4) == 1 && g_cross.timed_out && !time_jump);
+            SetEvent(release_peer);
             teardown_cross();
-            CHECK(!g_cross_thread && !g_fail && !cross_stall_ms);
+            CHECK(!g_cross_thread && !g_fail && !cross_stall && hold_over());
             {   /* one that does not end either: the program does not wait for it any longer */
                 HANDLE peer;
-                g_timeout_ms = 50; cross_stall_ms = 500;
-                CHECK(setup_cross() == SETUP_OK && work_cross(4) == 1);
+                cross_stall = 1;
+                CHECK(setup_cross() == SETUP_OK);
+                jump_when(is_held);
+                CHECK(work_cross(4) == 1 && !time_jump);
                 peer = g_cross_thread;
+                g_timeout_ms = 50; /* the peer is held: it cannot end in time */
                 teardown_cross();
-                CHECK(g_stuck && g_fail && WaitForSingleObject(peer, 5000) == WAIT_OBJECT_0);
+                g_timeout_ms = ALIVE_MS;
+                SetEvent(release_peer);
+                CHECK(g_stuck && g_fail && WaitForSingleObject(peer, ALIVE_MS) == WAIT_OBJECT_0 && hold_over());
                 CloseHandle(peer);
                 SetThreadAffinityMask(GetCurrentThread(), g_cross_old_mask);
-                g_cross_thread = NULL; g_cross_old_mask = 0; g_stuck = g_fail = 0; g_timeout_ms = 5000;
+                g_cross_thread = NULL; g_cross_old_mask = 0; g_stuck = g_fail = 0;
             }
         }
         sim_cpus = 1;
@@ -886,17 +968,22 @@ int main(int argc, char **argv)
         for (kind = STATE_GPR; kind <= STATE_CONTROL; ++kind) {
             HANDLE self, leak;
             DWORD code = 1;
+            ULONGLONG start = GetTickCount64();
             CHECK(DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, 0, FALSE,
                                   DUPLICATE_SAME_ACCESS));
-            state_fill(&in, 0, 1000u + (unsigned)kind); in.blocks = 4096;
+            state_fill(&in, 0, 1000u + (unsigned)kind); in.blocks = 256;
             memset(wrong, 0, sizeof wrong);
             leak_kind = kind;
             leak = CreateThread(NULL, 0, leak_state, self, 0, NULL);
             CHECK(leak);
-            hvb_state_loop(&in, &out);
-            CHECK(WaitForSingleObject(leak, INFINITE) == WAIT_OBJECT_0 && GetExitCodeThread(leak, &code) && !code);
+            do { /* the loop runs until the other thread has met it; it changes one register once */
+                hvb_state_loop(&in, &out);
+                state_compare(&in, &out, wrong);
+            } while (WaitForSingleObject(leak, 0) == WAIT_TIMEOUT && GetTickCount64() - start < ALIVE_MS);
+            InterlockedExchange(&leak_stop, 1);
+            CHECK(WaitForSingleObject(leak, ALIVE_MS) == WAIT_OBJECT_0 && GetExitCodeThread(leak, &code) && !code);
+            leak_stop = 0;
             CloseHandle(leak); CloseHandle(self);
-            state_compare(&in, &out, wrong);
             for (i = 0; i < STATE_KINDS; ++i) CHECK(wrong[i] == ((int)i == kind));
         }
     }
@@ -915,11 +1002,11 @@ int main(int argc, char **argv)
             CHECK(!g_switch_thread && !g_fail);
             /* a round whose helper does not answer in time is a failed unit, in either loop */
             stuck_peer = 1; g_timeout_ms = 50;
-            CHECK(setup_wake() == SETUP_OK && work_switch(1) == 1 && work_wake(1) == 1);
+            CHECK(setup_wake() == SETUP_OK && work_switch(1) == 1 && is_held() && work_wake(1) == 1 && !endless_rounds);
             SetEvent(release_peer);
-            g_timeout_ms = 5000;
+            g_timeout_ms = ALIVE_MS;
             teardown_switch();
-            CHECK(!g_switch_thread && !g_stuck && g_fail && ResetEvent(release_peer)); /* the helper's own exit code */
+            CHECK(!g_switch_thread && !g_stuck && g_fail && hold_over()); /* the helper's own exit code */
             g_fail = 0;
             {   /* one late wake-up among many is counted, whatever it does to the batch; calibration's are not */
                 Workload wake = { "ipi_wake_pingpong", "roundtrip", 1, work_wake, 0, 0, 256, 256, setup_wake, teardown_switch,
@@ -933,23 +1020,25 @@ int main(int argc, char **argv)
                 late_round = 100; g_rounds.late = 1000;
                 CHECK(measure(&wake, 31, 1, 1) && !g_fail && !late_round);
                 rewind(g_log);
-                CHECK(fgets(log_text, sizeof log_text, g_log) && field(log_text, "rounds_late", &late) && late >= 1 && late < 100 &&
+                /* on a loaded machine others are late too, but no more than the batch has rounds */
+                CHECK(fgets(log_text, sizeof log_text, g_log) && field(log_text, "rounds_late", &late) && late >= 1 && late <= 256 &&
                       field(log_text, "round_max_ns", &longest) && longest > 14000000 && strstr(log_text, " errors=0 ") &&
                       strstr(log_text, " round_bound_ns=1000000 ") && strstr(log_text, " round_result=late\n"));
                 fclose(g_log); g_log = NULL;
                 /* a helper that answered every round and then does not end: its times are no result */
                 g_log = tmpfile();
                 CHECK(g_log);
-                stuck_at_end = 1; g_timeout_ms = 200;
-                CHECK(!measure(&wake, 31, 1, 1) && g_stuck && g_fail && !stuck_at_end && g_switch_thread);
+                stuck_at_end = 1; g_timeout_ms = 50;
+                CHECK(!measure(&wake, 31, 1, 1) && g_stuck && g_fail && g_switch_thread);
+                CHECK(WaitForSingleObject(peer_held, ALIVE_MS) == WAIT_OBJECT_0 && !stuck_at_end);
                 rewind(g_log);
                 CHECK(fgets(log_text, sizeof log_text, g_log) && !strcmp(log_text,
                       "HVBENCH v=1 workload=ipi_wake_pingpong index=31 unit=roundtrip status=skipped reason=helper_stuck\n"));
                 fclose(g_log); g_log = NULL;
                 SetEvent(release_peer);
-                g_stuck = g_fail = 0; g_timeout_ms = 5000;
+                g_stuck = g_fail = 0; g_timeout_ms = ALIVE_MS;
                 teardown_switch();
-                CHECK(!g_switch_thread && !g_stuck && !g_fail && ResetEvent(release_peer));
+                CHECK(!g_switch_thread && !g_stuck && !g_fail && hold_over());
             }
             /* so is the thread that reads the page; one that stops running fails the batch */
             helper_masks = 0;
@@ -964,21 +1053,23 @@ int main(int argc, char **argv)
                 UINT64 start = GetTickCount64();
                 DWORD old;
                 CHECK(handler && VirtualProtect((void *)g_protect_page, 4096, PAGE_READWRITE | PAGE_GUARD, &old));
-                while (!guard_hits && GetTickCount64() - start < 5000) Sleep(1);
+                while (!guard_hits && GetTickCount64() - start < ALIVE_MS) Sleep(1);
                 RemoveVectoredExceptionHandler(handler);
                 CHECK(guard_hits == 1);
             }
-            g_timeout_ms = 50;
-            CHECK(SuspendThread(g_remote.thread[0]) == 0);
-            Sleep(1); /* the suspension takes effect */
-            CHECK(work_broadcast(8) == 1 && work_remote_decommit(8) == 1);
+            CHECK(freeze(g_remote.thread[0]));
+            jump_when(second_read);
+            CHECK(work_broadcast(8) == 1 && !time_jump);
+            jump_when(second_read);
+            CHECK(work_remote_decommit(8) == 1 && !time_jump);
             {   /* a helper that does not end keeps its page and does not keep the program */
                 HANDLE reader = g_remote.thread[0];
                 CHECK(SuspendThread(reader) == 1);
+                g_timeout_ms = 50;
                 teardown_remote();
                 CHECK(g_stuck && g_fail && g_protect_page && *g_protect_page == 1);
                 CHECK(ResumeThread(reader) == 1);
-                g_stuck = g_fail = 0; g_timeout_ms = 5000;
+                g_stuck = g_fail = 0; g_timeout_ms = ALIVE_MS;
                 teardown_remote();
             }
             CHECK(setup_remote() == SETUP_OK && work_broadcast(8) == 0);
@@ -996,18 +1087,16 @@ int main(int argc, char **argv)
             CHECK(work_remote_protect(4) == 2 && g_protect.same_processor == 2 && !g_protect.unseen && !g_protect.timed_out);
             CHECK(SetThreadAffinityMask(g_remote.thread[0], second) && work_remote_protect(4) == 0);
             /* a right that is not taken: the helper writes on and never faults. The row stops at the first */
-            silent_protect = 1; g_timeout_ms = 50;
+            silent_protect = 1;
             CHECK(work_remote_protect(8) == 2 && g_protect.unseen == 1 && g_protect.late_writes == 1 && g_protect.timed_out);
-            silent_protect = 0; g_timeout_ms = 5000;
+            silent_protect = 0;
             teardown_remote();
             /* a helper that stands still is not proof either, and the next setup starts afresh */
             CHECK(setup_remote_protect() == SETUP_OK && !g_protect.timed_out && work_remote_protect(4) == 0);
-            g_timeout_ms = 50;
-            CHECK(SuspendThread(g_remote.thread[0]) == 0);
-            Sleep(1);
+            CHECK(freeze(g_remote.thread[0]));
+            jump_when(second_read);
             CHECK(work_remote_protect(8) == 1 && g_protect.unseen == 1 && !g_protect.late_writes && g_protect.timed_out);
             CHECK(ResumeThread(g_remote.thread[0]) == 1);
-            g_timeout_ms = 5000;
             teardown_remote();
             CHECK(!g_remote.count && !g_protect_page && !g_stuck && !g_fail);
             {   /* the row line of a right that is not taken names the reason and is no result */
@@ -1015,9 +1104,9 @@ int main(int argc, char **argv)
                                  teardown_remote, CHECK_FAILED_UNITS, 0 };
                 g_log = tmpfile();
                 CHECK(g_log);
-                silent_protect = 1; g_timeout_ms = 50;
+                silent_protect = 1;
                 CHECK(!measure(&row, 33, 1, 1) && g_fail && !g_stuck);
-                silent_protect = 0; g_timeout_ms = 5000; g_fail = 0;
+                silent_protect = 0; g_fail = 0;
                 rewind(g_log);
                 CHECK(fgets(log_text, sizeof log_text, g_log) && !strcmp(log_text,
                       "HVBENCH v=1 workload=tlb_remote_protect index=33 unit=protect status=skipped reason=helper_not_reached\n"));
@@ -1031,18 +1120,20 @@ int main(int argc, char **argv)
             refuse_affinity = 0;
             /* both processors compare, each with a thread of its own; with no time to compare anything the row fails */
             helper_masks = 0; cpuid_loops = rdtsc_loops = protects_readonly = 0;
-            CHECK(work_state(50) == 0 && g_state[0].checks && g_state[1].checks && !g_state[0].processor &&
+            jump_when(both_compared);
+            CHECK(work_state(ALIVE_MS) == 0 && g_state[0].checks && g_state[1].checks && !g_state[0].processor &&
                   g_state[1].processor == 1);
             CHECK(cpuid_loops && rdtsc_loops && protects_readonly); /* the main thread's exits and page changes */
             {
                 DWORD_PTR both[MAX_PROCESSORS];
                 CHECK(processor_list(both) == 2 && helper_masks == (both[0] | both[1]));
             }
-            hold_helper = 1; g_timeout_ms = 200; /* one thread never runs: it is not waited for without end */
-            CHECK(work_state(50) == 1 && g_state_wrong[STATE_IDLE] == 1 && g_stuck && g_fail);
-            CHECK(ResumeThread(failed_peer) == 1 && WaitForSingleObject(failed_peer, 5000) == WAIT_OBJECT_0);
+            hold_helper = 1; g_timeout_ms = 50; /* the first thread never runs: it is not waited for without end */
+            jump_when(second_compared);
+            CHECK(work_state(ALIVE_MS) == 1 && g_state_wrong[STATE_IDLE] == 1 && g_stuck && g_fail);
+            CHECK(ResumeThread(failed_peer) == 1 && WaitForSingleObject(failed_peer, ALIVE_MS) == WAIT_OBJECT_0);
             CloseHandle(failed_peer); failed_peer = NULL;
-            g_stuck = g_fail = 0; g_timeout_ms = 5000;
+            g_stuck = g_fail = 0; g_timeout_ms = ALIVE_MS;
             refuse_affinity = 1;
             CHECK(work_state(50) >= 1 && g_state_wrong[STATE_IDLE] >= 1);
             CloseHandle(failed_peer); failed_peer = NULL;
@@ -1413,6 +1504,7 @@ int main(int argc, char **argv)
                                                      "status=unsupported reason=") != NULL); /* all but rdtscp */
         DWORD_PTR here;
         sim_cpus = 2;
+        time_hold = state_waits; /* the 300 ms of the state row do not end before both threads have compared */
         /* ---- a board with two vCPUs, no fault: the profile is layout 4, every window adds up over the vCPUs,
          *      and the program, which starts on the second processor, asks for both whole-run windows on the
          *      first: their reference spans begin at the first entry of the vCPU that asks ---- */
@@ -1467,16 +1559,17 @@ int main(int argc, char **argv)
             CHECK(count_of(log_text, " errors=0 ") == rows2 - 1 && line_of("HVBENCH_END v=1 result=FAIL "));
         }
         cross_skew = 0;
+        time_hold = NULL;
         sim_cpus = 1;
     } else puts("hvbench wire arm: one processor, no case of a board with two vCPUs");
     snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=PASS arm=hv profile=on workloads=%u ", table);
 
     /* ---- the helper of context_switch_same_vp is never heard of again: the row fails by name, no further row
      *      starts, and the run still ends with its END line and the retire a watcher waits for ---- */
-    stuck_peer = 1; g_timeout_ms = 200;
+    stuck_peer = 1; g_timeout_ms = 50; /* no row before that one waits for a thread */
     CHECK(run_bench(log_path, 1, 0, "--no-profile") == 1);
     SetEvent(release_peer);
-    g_timeout_ms = 5000;
+    g_timeout_ms = ALIVE_MS;
     CHECK(save(fixtures, "hvbench-sim-hv-stuck.txt", log_text) && save(fixtures, "hvbench-sim-serial-stuck.txt", serial));
     CHECK(!stuck_peer && line_of("HVBENCH_ROW v=1 workload=context_switch_same_vp index=12\r\n"
         "HVBENCH v=1 workload=context_switch_same_vp index=12 unit=roundtrip status=skipped reason=helper_stuck\r\n"
