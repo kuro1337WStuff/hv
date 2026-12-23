@@ -25,7 +25,7 @@
  * VMCB or register frame changes; the per-entry gate still accepts B while
  * A injects an exception; the entry stub is handed A's two pages and the
  * processor's two, every time; and of the board record only the latest
- * clock sample changes.
+ * clock sample changes, and the RTC's beat starts.
  *
  * A second run of A ends in a refused REP OUTSB and leaves the rest:
  *
@@ -281,9 +281,12 @@ int main(void)
     CHECK(!seen.b_refused && stock_cpu_controls_ready(b.vmcb,arena_a,HarnessVector5,&b.events));
     CHECK(!b.npf_retry.pending && !b.msr.slot[StockMsrSlotTscBias] && !b.run.entries);
 
-    /* The board: the latest clock sample (one read per exit), the hold record and nothing else. */
+    /* The board: the latest clock sample (one read per exit), the RTC's first
+     * edge one period of 1024 Hz after the first sample, the hold record and
+     * nothing else. */
     CHECK(board.clock.floor==board_before.clock.floor+(UINT64)(Exits+1)*7 && board.clock.epoch==board_before.clock.epoch);
     CHECK(cpu.clock.last_raw==board.clock.floor);
+    board_before.rtc_next_ns=(board_before.clock.floor+7-board_before.clock.epoch)*100+976562;
     CHECK(board_moved_on(&board_before,&board,&a));
     CHECK(!memcmp(&board,&board_before,sizeof board));
     CHECK(stock_wire_stats.exits==exits_before+Exits+1); /* the board's exit total, outside the record */
@@ -352,7 +355,7 @@ int main(void)
       CHECK(!memcmp(&a,&a_before,sizeof a) && !memcmp(vmcb_a,vmcb_a_before,sizeof vmcb_a));
       CHECK(!memcmp(a.frame,frame_a_before,sizeof frame_a_before) && harness_poison_kept(arena_a)); }
 
-    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only; then B as vCPU 1 of 2: CPUID, APIC_BASE, a refused FS.base)\n",
+    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample and RTC beat only; then B as vCPU 1 of 2: CPUID, APIC_BASE, a refused FS.base)\n",
            (unsigned)Exits,exception_vector);
     return 0;
 }

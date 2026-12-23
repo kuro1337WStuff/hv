@@ -999,6 +999,27 @@ static int device_blocked(void)
     return 0;
 }
 
+/* PIE set by vCPU 0 while PF stands, the pin's entry naming vCPU 1: vCPU 1 gets
+ * the interrupt with that write, and a busy ICR ends the run there. */
+static void out_pie(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x42; }
+static int periodic_enabled_late(void)
+{
+    static HarnessExit pie[1]={{0x7b,(0x71<<16)|0x210,0,2,out_pie}};
+    for (unsigned busy=0;busy<2;++busy) {
+        CHECK(setup(2));
+        const UINT8 *vmcb=page0;
+        second_runs(); vcpu[1].apic.svr=0x1ff; icr_busy=(int)busy;
+        board.ports.ioapic.redir[16]=Vector; board.ports.ioapic.redir[17]=1u<<24;
+        board.ports.ram->cmos_address=0x0b; board.ports.ram->cmos[0x0c]=0x40;
+        pie[0].info2=FIELD(UINT64,Rip)+2;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],pie,1);
+        CHECK(stop && !strcmp(stop,busy ? "IPI PENDING" : "INVALID VMCB") && harness_entries==(busy ? 1u : 2u));
+        CHECK(BIT_OF(smp.record[1].inbox) && !BIT_OF(vcpu[0].apic.irr) && (vcpu[1].words.request&STOCK_REQ_EVENT));
+        CHECK(sends==(busy ? 0u : 1u));
+    }
+    return 0;
+}
+
 static void stop_while_asleep(void)
 {
     if (++sleeps>4) { fprintf(stderr,"the sleeper never wakes\n"); exit(1); }
@@ -2610,6 +2631,7 @@ int main(void)
     CHECK(!device_dropped());
     CHECK(!device_from_the_poll());
     CHECK(!device_blocked());
+    CHECK(!periodic_enabled_late());
     CHECK(!waits_for_startup());
 #if HV_FORCED_EXIT
     CHECK(!kick_in_the_timer_window());

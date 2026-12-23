@@ -292,7 +292,7 @@ int main(void)
     CHECK(!out(&a,0x511,1,0));
     CHECK(out(&a,0x510,2,0xffff) && read_eq(&a,0x511,1,0));
     CHECK(out(&a,0x70,1,0x35) && read_eq(&a,0x71,1,0x7f));
-    CHECK(!out(&a,0x71,1,0x00) && read_eq(&a,0x71,1,0x7f));
+    CHECK(out(&a,0x71,1,0x00) && read_eq(&a,0x71,1,0x00));
     CHECK(!q35_low_ram_bind(&ram_a,0,Q35_LOW_DRAM_BYTES));
     CHECK(!stock_pei_port(&a,0x71,1,1,&untouched) && untouched==0xcafef00d);
     CHECK(!stock_fw_cfg_input(&a,receive,&sink));
