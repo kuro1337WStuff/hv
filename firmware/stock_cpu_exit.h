@@ -22,6 +22,8 @@
 
 #define STOCK_CPU_CR4       0x6f8u /* DE, PAE, MCE, PGE, OSFXSR, OSXMMEXCPT */
 #define STOCK_CPU_EFER      (SVME|0xd01ull) /* LME, LMA, NXE, SCE; SVME internal only */
+#define STOCK_EFER_LMSLE    0x2000ull       /* legal for the CPUID shown (Fn8000_0008_EBX bit 20 = 0), not emulated */
+#define STOCK_EFER_RAZ      0xfeull         /* bits 7:1 */
 _Static_assert((STOCK_APIC_BASE|0x900u)==UINT64_C(0xfee00900),"APIC_BASE contract row");
 
 /* Cold BSP admission only. The caller also owns CPU identity, actual host
@@ -227,8 +229,12 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], co
  *   read as zero for k >= 1. An accepted write of the value a Same row
  *   reads changes no guest state and with HV_DBG_CPU is counted in
  *   same_writes, with the MSR in same_msr.
- * - EFER: SVME is hidden; only LME, NXE and SCE may be requested, LMA must
- *   match and LME may not change under paging; a change flushes the TLB.
+ * - EFER: SVME is hidden; LME, NXE and SCE may be requested; a change
+ *   flushes the TLB. Bits 7:1 read as zero whatever is written (vol. 2
+ *   p. 519) and are dropped. #GP(0) with `HV:MSR:DENIED`, as on a processor
+ *   with the CPUID shown: a reserved bit or the enable bit of a feature it
+ *   lacks (p. 518), an LMA that differs (p. 520), an LME change under paging
+ *   (Table 14-5, p. 975). LMSLE alone is legal there and stops.
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
  *   `HV:MSR:DENIED` / `HV:MSR:UNLISTED`; no guest register changes.
  * - A value the row refuses (Canonical, Pat) is the same #GP(0) with
@@ -269,9 +275,11 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_advance();
     }
     if (row->backing==StockMsrEfer) {
-        if ((requested&~0xd01ull) || ((requested^value)&0x400) ||
+        requested&=~STOCK_EFER_RAZ;
+        if ((requested&~(0xd01ull|STOCK_EFER_LMSLE)) || ((requested^value)&0x400) ||
             (((requested^value)&0x100) && (FIELD(UINT64,Cr0)&(1ull<<31))))
-            return stock_exit_terminal("EFER WRITE REFUSED","UNH");
+            return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
+        if (requested&STOCK_EFER_LMSLE) return stock_exit_terminal("EFER WRITE REFUSED","UNH");
         FIELD(UINT64,GuestEfer)=requested|SVME;
         if (requested!=value) FIELD(UINT8,TlbControl)=1;
         return stock_exit_advance();
