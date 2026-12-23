@@ -1,6 +1,7 @@
-/* Host contract test for the rule of the clock-fault image
+/* Host contract test for the rules of the two clock-fault images
  * (firmware/stock_clock_fault.h). The header is pure: no VM, device or UEFI.
- * It covers the rule only, not its call site in stock_uefi.h and not an image.
+ * It covers the rules only, not their call sites in stock_uefi.h (that of
+ * clock-fault-cross is in stock_run_smp_test.c) and not an image.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_clock_fault_test.c /Fobuild\stock_clock_fault_test.obj /Febuild\stock_clock_fault_test.exe */
 #include <stdint.h>
 #include <stdio.h>
@@ -157,6 +158,17 @@ int main(void)
         f=(StockClockFault){0};
         for (uint64_t seq=1; seq<Streak; ++seq) (void)stock_clock_fault_tsc(&f,seq,3,Rip,Back+1);
         CHECK(stock_clock_fault_tsc(&f,Streak,3,Rip,Back+2)==1 && f.injected==1);
+    }
+
+    /* clock-fault-cross: programs on vCPU 1 are 1 ms late, always by the same
+     * amount; its kernel and the other vCPUs are not. Never below 0. */
+    CHECK(STOCK_CLOCK_LAG_VCPU==1 && STOCK_CLOCK_LAG_TICKS==250000);
+    for (unsigned cpl=0; cpl<=3; ++cpl) for (uint32_t vcpu=0; vcpu<4; ++vcpu) {
+        const uint64_t late=cpl==3 && vcpu==1 ? 250000 : 0;
+        CHECK(stock_clock_lag_tsc(vcpu,cpl,High)==High-late);
+        CHECK(stock_clock_lag_tsc(vcpu,cpl,High+1)==High+1-late);
+        CHECK(stock_clock_lag_tsc(vcpu,cpl,250001)==250001-late);
+        CHECK(stock_clock_lag_tsc(vcpu,cpl,249999)==(late ? 0 : 249999));
     }
 
     puts("stock clock fault: PASS (none in 63 exits; 64th is 1000 below its predecessor; true value after; a gap, another RIP or an exit below CPL 3 restarts; no fault below CPL 3; CPL 3 counts at any address; repeats; small previous value gives 0)");

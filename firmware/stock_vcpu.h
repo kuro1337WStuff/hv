@@ -43,7 +43,7 @@
 #include "stock_smp_npt.h" /* STOCK_SMP_SHOOT_NEVER */
 #endif
 #if HV_FAULT_CLOCK
-#include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
+#include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault images */
 #endif
 
 /** Counters and the last-exit snapshot of one vCPU's run loop. All zero at

@@ -547,9 +547,11 @@ they rely on LFENCE being dispatch serializing, which the run header records.
    44 ticks (12 µs) — the end gaps the inner span leaves out.
 
 **Gate.** No timing claim for more than one processor until `tsc_cross_lp_monotonic` passes under the
-hypervisor on a guest with several processors. The row is unsupported above an image with one vCPU and is
-measured above one built with `+smp2`. No such run is recorded yet; the control's result says nothing
-about the hypervisor.
+hypervisor on a guest with several processors. The row is unsupported on a guest with one processor. It
+counted no fault above the hypervisor in [trial 320](../../journal/trials/320.md) on two and in
+[trial 321](../../journal/trials/321.md) on four; a run needs its own. The control's result says nothing
+about the hypervisor. The image that must make the row fail is `clock-fault-cross`: programs on its second
+virtual processor read a TSC that is 1 ms late.
 
 The host simulator (`lab/tests/hvbench_wire_test.c`) replaces the assembly loops and counts backward
 samples itself (for `rdtscp` only without the simulated hypervisor, where the row is measured; no case
@@ -572,8 +574,8 @@ quarter of that.
 `hvbench_results.py` refuses a longer target, or a row with a longer batch by either clock, from an image
 whose `HV:CFG:` line does not show the forced exit (bit 8 of `MASK`). A log without that line is treated as an
 image without it. The control is not limited, and neither are `idle_sleep`, which sleeps, and
-`vcpu_state_isolation`, whose threads exit after every 16,384 rounds. With `+smp2` the forced exit
-is off by default, so on several vCPUs the limit holds unless the image has `+forced-exit`.
+`vcpu_state_isolation`, whose threads exit after every 16,384 rounds. `release` and `bench` have the
+forced exit on one vCPU and on several, unless they were built with `-forced-exit`.
 
 Choices the templates leave open, made here and recorded in the log where they can differ: buffer sizes
 of 64 MiB where the row name gives none, the 8 MiB file, the 10 s due time of `timer_arm_cancel`, the
@@ -599,10 +601,11 @@ lab\guest\build_hvbench.cmd
 | `... bench` | `build\hv-l1-stock-uefi-bench.iso` | profile | `release` with the C exit profile (`HV_WITH_EXIT_PROFILE=1` for `cl`; the assembly stub is unchanged) |
 | `build_hvbench.cmd` | `build\hvbench.exe` | | guest program, static CRT, no driver, no installer |
 
-For a pair on two processors add the build word `+smp2` to both images
-(`firmware\build.cmd l1-stock-uefi release +smp2`, `... bench +smp2`). The images are then
-`build\hv-l1-stock-uefi-release-smp2.iso` and `build\hv-l1-stock-uefi-bench-smp2.iso`, their `HV:CFG:` line says
-`SMP=2`, and the control needs two processors as well. `hvbench.exe` is the same program.
+Both images run one vCPU for each processor of the virtual machine, and their `HV:CFG:` line says `SMP=2`:
+the control needs as many processors. For a pair on one vCPU of a larger machine add the build word `-smp` to
+both (`firmware\build.cmd l1-stock-uefi release -smp`, `... bench -smp`). The images are then
+`build\hv-l1-stock-uefi-release-smp0.iso` and `build\hv-l1-stock-uefi-bench-smp0.iso` and say `SMP=0`.
+`hvbench.exe` is the same program.
 
 The presets, the per-component switches and the image names are described in
 [`lab/README.md`](../README.md#stock-board-build-configuration). Every image prints its configuration
@@ -675,7 +678,8 @@ Staging is done while the guest Windows image is booted without the hypervisor.
 Use the bench runner for the whole pair. Give the control the same vCPU count and memory as the
 guest above the hypervisor, or record the mismatch. For a guest with several vCPUs the tools refuse a
 control with another number of processors. A guest with one vCPU is accepted with a larger control, as
-in the kept pairs, unless its image was built with `+smp2`: then Windows did not find the second processor. The manifest and the printed JSON name every difference of processors or memory under
+in the kept pairs, if its image was built with `-smp` or `+smp`. With `SMP=2` it is refused: Windows did not find the
+other processors, or the virtual machine has one and the control needs one too. The manifest and the printed JSON name every difference of processors or memory under
 `arm_mismatch`, as `[hv, nohv]`; up to 1/64 of the memory, which the hypervisor and the firmware keep, is none.
 
 1. On the installation boot, check the original logon script byte for byte, stage the executable and

@@ -8,7 +8,7 @@ The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
 `-NAME-off`, fixture, fault word, `-tsc-probe[-negative]`,
 `-fexit-events[-negative|-lost]` or `-breakpoints[-negative]`,
-`-apstart-observe`, `-smp1` or `-smp2`,
+`-apstart-observe`, `-smp0`, `-smp1` or `-smp2`,
 `-forced-exit[-off]`),
 so the check also holds the name to the contents. For each image:
 
@@ -18,10 +18,10 @@ so the check also holds the name to the contents. For each image:
   switched (stop lines, `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:WIRE`,
   `HV:STOCK:RUN`, `HV:CFG`), must be there. The two disk lines are exact
   entries; every other `HV:NVME:` string belongs to component `disk`;
-- the `HV:FAULT:` family belongs to the build word `clock-fault` alone: it
-  must be in an image with `-clock-fault` in its name, whatever its
-  components, and in no other image. `disk-lost` and `dxe-core-changed` have
-  no string of their own;
+- the `HV:FAULT:TSC:` line belongs to the build word `clock-fault` alone and
+  the `HV:FAULT:LAG:` line to `clock-fault-cross`: each must be in an image
+  with that word in its name, whatever its components, and in no other image.
+  `disk-lost` and `dxe-core-changed` have no string of their own;
 - the `HV:FEXIT:` lines and the stop names of the forced exit belong to the
   images that have it, by default or by word (FAMILIES, FORCED); of the lines, those of a sound
   run also need `boot` or `counters`. Two of the names may also be
@@ -37,7 +37,8 @@ so the check also holds the name to the contents. For each image:
 
 It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode (1 to 3 event fixtures, 4 and 5 the multiprocessor
-fixture), 10h for a clock-fault image, 20h for a disk-lost image, 31h or 32h
+fixture), 10h for a clock-fault image and 11h for a clock-fault-cross image,
+20h for a disk-lost image, 31h or 32h
 for a TSC probe or its negative, 41h to 43h for a nokick, editlive or noflush
 image of that fixture, 51h to 53h for the forced-exit guest (fexit-events,
 -negative, -lost), 61h for the stress guest and 62h to 67h for its six fault
@@ -100,9 +101,11 @@ STRESS_FIX = 0x61    # FIX of the stress guest; its fault images follow it
 # Fault word -> (FIX field of its image (hv_config.h: HV_CFG_FIXTURE), its define, the word in refusals).
 FAULTS = {
     'clock-fault': (0x10, 'HV_FAULT_CLOCK', 'clock'),
+    'clock-fault-cross': (0x11, 'HV_FAULT_CLOCK', 'clock'),
     'disk-lost': (0x20, 'HV_FAULT_DISK', 'disk'),
     'dxe-core-changed': (0x80, 'HV_FAULT_DXE_CORE', 'DXE core'),
 }
+CROSS = 'clock-fault-cross'  # the one fault of a board with several vCPUs, HV_FAULT_CLOCK = 2
 # Probe word -> (FIX field of its image, the value of HV_TSC_PROBE).
 TSC_PROBES = {'tsc-probe': (0x31, 1), 'tsc-probe-negative': (0x32, 2)}
 # The forced-exit guest's words take the same place; HV_FEXIT_EVENTS has the value.
@@ -119,7 +122,7 @@ ALWAYS = 'always'    # never switched
 # that entry even when a family also covers it. Trailing CR LF of a literal is
 # not part of the text. condition: None, 'smp', 'smp2' (HV_STOCK_SMP = 2 only),
 # 'fixture' (an event fixture), 'probe', 'probe-smp', 'fexit-guest',
-# 'forced-exit' (on, by default or by word), 'observe' or 'clock-fault' (that
+# 'forced-exit' (on, by default or by word), 'observe' or a word of FAULTS (that
 # build word).
 FAMILIES = (
     ('HV:', ALWAYS, None),                    # prefix of every marker line, stock_exit_mark
@@ -139,7 +142,8 @@ FAMILIES = (
     ('HV:XSTATE:P1ECX=', ALWAYS, None),
     ('HV:MEMTYPE:REFUSED:CPU=', ALWAYS, None),  # a page VMRUN uses is not writeback (stock_memory_type.h)
     ('HV:WIRE:RCX=', ALWAYS, None),
-    ('HV:FAULT:*', ALWAYS, 'clock-fault'),    # the injected backward TSC values, first four of a run
+    ('HV:FAULT:TSC:*', ALWAYS, 'clock-fault'),  # the injected backward TSC values, first four of a run
+    ('HV:FAULT:LAG:*', ALWAYS, CROSS),        # the late TSC values of vCPU 1, first four of a run
     ('HV:NVME:LOST:W=', ALWAYS, None),        # a disk command whose completion was not seen
     ('HV:NVME:SLOW:W=', ALWAYS, None),        # a disk command that took 1 s or longer
     ('HV:TSCP:CPU0:*', ALWAYS, 'probe'),      # the TSC probe's lines (stock_tsc_probe.h)
@@ -195,6 +199,7 @@ FAMILIES = (
     ('HV:MEMTYPE:WB:PAT=', 'boot', None),
     ('HV:DXECORE:BASE=', 'boot', None),
     ('HV:SMP:*', 'boot', 'smp'),
+    ('HV:SMP:LEFTOUT:VCPUS=', ALWAYS, 'smp2'),          # a processor of the machine runs no vCPU; no stop
     ('HV:SMP:STOP:LOCK HOLDER:CPU=', ALWAYS, 'smp2'),   # the stop lines of a board with several vCPUs
     ('HV:SMP:STOP:CPU=0:NO ANSWER:MARK=', ALWAYS, 'smp2'),
     ('HV:SMP:STOP:SILENT=', ALWAYS, 'smp2'),
@@ -265,9 +270,22 @@ def guest_markers(config):
     return wanted, tuple(m for m in every if m not in wanted)
 
 
+def smp_default(fixture, fault, probe, observe):
+    """HV_STOCK_SMP where no word names it: one vCPU per processor for the board at the reset vector and for what needs
+    several, one vCPU for an event fixture, a probe and a fault of the one-processor board."""
+    if fixture in SMP_FIXTURES.values() or observe or fault == CROSS:
+        return 2
+    return 0 if fixture or fault or probe else 2
+
+
+def smp_unnamed(fixture, fault, probe, observe):
+    """The value of HV_STOCK_SMP that an image name leaves out."""
+    return 0 if fixture or fault or probe or observe else 2
+
+
 class Config:
     """One build configuration: preset base, component switches, fixture mode, bring-up (HV_STOCK_SMP), fault word
-    of the one-processor board or of the table protocol, probe word, forced exit, observation word."""
+    of the board at the reset vector or of the table protocol, probe word, forced exit, observation word."""
 
     def __init__(self, base, switches, fixture=0, smp=0, fault='', smp_fault='', probe='', forced=None, observe=''):
         self.base, self.switches, self.fixture, self.smp, self.fault = base, dict(switches), fixture, smp, fault
@@ -276,8 +294,8 @@ class Config:
 
     @property
     def forced_default(self):
-        """The forced exit is on for the board at the reset vector with one vCPU (hv_config.h: HV_FORCED_EXIT_DEFAULT)."""
-        return int(not (self.fixture or self.probe or self.smp == 2))
+        """The forced exit is on for the board at the reset vector (hv_config.h: HV_FORCED_EXIT_DEFAULT)."""
+        return int(not (self.fixture or self.probe or self.observe))
 
     @property
     def debug(self):
@@ -300,7 +318,8 @@ class Config:
             if word:
                 tag += '-' + word
         forced = '' if self.forced == self.forced_default else '-forced-exit' if self.forced else '-forced-exit-off'
-        return f'L1STOCKUEFI-{tag}{f"-smp{self.smp}" if self.smp else ""}{forced}.EFI'
+        smp = '' if self.smp == smp_unnamed(self.fixture, self.fault, self.probe, self.observe) else f'-smp{self.smp}'
+        return f'L1STOCKUEFI-{tag}{smp}{forced}.EFI'
 
     def cfg_line(self):
         """The `HV:CFG` line the image prints (l1_handoff.c: stock_config_line)."""
@@ -352,7 +371,7 @@ def config_of_words(words):
                 raise ValueError(f'contradictory: {name}')
         else:
             raise ValueError(f'word: {word}')
-    smp = asked.pop('smp', 2 if fixture in SMP_FIXTURES.values() or observe else 0)
+    smp = asked.pop('smp', smp_default(fixture, fault, probe, observe))
     forced = asked.pop('forced-exit', None)
     switches = {**PRESETS[preset], **asked}
     return validated(Config(base_of(preset, switches), switches, fixture, smp, fault, smp_fault, probe, forced, observe))
@@ -364,8 +383,8 @@ def validated(config):
         raise ValueError('a multiprocessor fixture without HV_STOCK_SMP = 2')
     if config.fixture in FIXTURES.values() and config.smp:
         raise ValueError('a fixture with smp')
-    if config.fault and (config.fixture or config.smp):
-        raise ValueError(f'the {FAULTS[config.fault][2]} fault with a fixture or smp')
+    if config.fault and (config.fixture or config.smp != (2 if config.fault == CROSS else 0)):
+        raise ValueError(f'the {FAULTS[config.fault][2]} fault with a fixture or another HV_STOCK_SMP')
     guests = SMP_FAULT_GUESTS.get(config.smp_fault, ())
     if config.smp_fault and config.fixture not in [{**FIXTURES, **SMP_FIXTURES}[guest] for guest in guests]:
         raise ValueError(f'the {config.smp_fault} fault without the {" or ".join(guests)} guest')
@@ -387,7 +406,7 @@ def base_of(preset, switches):
 
 
 NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(?:-(%s))?(?:-(%s))?'
-                  r'(?:-(apstart-observe))?(?:-smp([12]))?(-forced-exit(?:-off)?)?\.EFI\Z'
+                  r'(?:-(apstart-observe))?(?:-smp([012]))?(-forced-exit(?:-off)?)?\.EFI\Z'
                   % ('|'.join(COMPONENTS), '|'.join(sorted((*FIXTURES, *SMP_FIXTURES), key=len, reverse=True)),
                      '|'.join((*FAULTS, *SMP_FAULT_GUESTS)), '|'.join(sorted(PROBES, key=len, reverse=True))), re.I)
 
@@ -403,7 +422,8 @@ def config_of_name(file_name):
         switches[name] = int(state == 'on')
     fault = (fault or '').lower()
     config = validated(Config(base_of(base.lower(), switches), switches,
-                              {**FIXTURES, **SMP_FIXTURES}[fixture.lower()] if fixture else 0, int(smp or 0),
+                              {**FIXTURES, **SMP_FIXTURES}[fixture.lower()] if fixture else 0,
+                              int(smp) if smp else smp_unnamed(fixture, fault, probe, observe),
                               fault if fault in FAULTS else '', fault if fault in SMP_FAULT_GUESTS else '',
                               (probe or '').lower(), int(not forced.lower().endswith('-off')) if forced else None,
                               (observe or '').lower()))
@@ -491,18 +511,17 @@ MATRIX = (*([base] for base in PRESETS),
           ['release', '+disk', 'disk-lost'],
           ['debug', 'profile-off', 'event-fixture'], ['release', '+event', '+cpu', '+npt', 'event-fixture'],
           ['debug', '+smp'], ['release', '+smp'], ['release', '+boot', '+smp'],
+          *([base, '-smp'] for base in PRESETS), ['release', '+boot', '-smp'], ['release', '+counters', '-smp'],
+          *([base, '-smp', '-forced-exit'] for base in PRESETS),
           *([base, probe] for base in PRESETS for probe in PROBES),
           *(['debug', probe, '+smp'] for probe in TSC_PROBES), ['release', '+smp', 'tsc-probe'],
           *([base, '-forced-exit'] for base in PRESETS), ['release', '+counters', '-forced-exit'],
           ['release', '+boot', '-forced-exit'], ['release', 'event-fixture', '+forced-exit'],
           *(['release', probe, '+forced-exit'] for probe in PROBES), ['release', '+smp', '-forced-exit'],
-          # HV_STOCK_SMP = 2: they link only with the run loop's StockSmpRunAp.
-          ['debug', '+smp2'], ['release', '+smp2'],
           *([base, fixture] for base in PRESETS for fixture in SMP_FIXTURES),
           *(['release', 'smp-stress', fault] for fault in SMP_FAULTS),
           *([base, guest, REG_FAULT] for base in ('debug', 'release') for guest in SMP_FAULT_GUESTS[REG_FAULT]),
           ['debug', OBSERVE], ['debug', '-npt', '-boot', OBSERVE],
-          *([base, '+smp2', '+forced-exit'] for base in PRESETS), ['release', '+counters', '+smp2', '+forced-exit'],
           *(['debug', fixture, '+forced-exit'] for fixture in SMP_FIXTURES),
           *(['release', 'smp-stress', fault, '+forced-exit'] for fault in SMP_FAULTS))
 # Command suffix, environment HV_STOCK_SMP, expected reason.
@@ -532,6 +551,14 @@ REFUSED = (
     ('release event-fixture-sti clock-fault', '', 'The clock fault is not built with a fixture guest'),
     ('bench +smp clock-fault', '', 'The clock fault is not built with per-processor bring-up'),
     ('release clock-fault', '1', 'The clock fault is not built with per-processor bring-up'),
+    ('release +smp2 clock-fault', '', 'The clock fault is not built with per-processor bring-up'),
+    ('release clock-fault-cross -smp', '', 'The clock-fault-cross image is built with HV_STOCK_SMP = 2 only'),
+    ('bench +smp clock-fault-cross', '', 'The clock-fault-cross image is built with HV_STOCK_SMP = 2 only'),
+    ('release clock-fault-cross', '0', 'The clock-fault-cross image is built with HV_STOCK_SMP = 2 only'),
+    ('release clock-fault-cross clock-fault', '', 'a second fault word, clock-fault'),
+    ('debug clock-fault-cross smp-fixture', '', 'The clock fault is not built with a fixture guest'),
+    ('release +smp2', '0', 'Contradictory stock firmware build arguments for smp'),
+    ('debug smp-fixture', '0', 'The smp-fixture guest is built with HV_STOCK_SMP = 2 only'),
     ('release -smp', '1', 'Contradictory stock firmware build arguments for smp'),
     ('debug', '3', 'HV_STOCK_SMP must be unset, 0, 1 or 2'),
     ('debug +smp +smp2', '', 'Contradictory stock firmware build arguments for smp'),
@@ -617,7 +644,10 @@ ACCEPTED = (
     ('debug apstart-real', ''), ('release smp-fixture-storm', ''),
     ('release event-fixture wrongfault', ''), ('debug wrongfault smp-fixture', ''),
     ('release +smp2 -forced-exit', ''), ('debug event-fixture +forced-exit', ''), ('release breakpoints +forced-exit', ''),
-    ('bench -forced-exit', ''),  # a name of its own: it must leave the outputs of `bench` alone
+    ('release -smp', ''), ('debug', '0'), ('release clock-fault', '0'),
+    ('release clock-fault-cross', ''), ('bench clock-fault-cross +smp2', '2'),
+    ('bench -forced-exit', ''), ('bench -smp', ''), ('release +smp', ''), ('release', '1'), ('debug', ''),
+    ('release tsc-probe', ''), ('release tsc-probe +smp', ''), ('debug event-fixture', ''), ('release disk-lost', ''),
 )
 # lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
@@ -629,7 +659,9 @@ HOST_CASES = (
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x100 /DEXPECT_DEF=0x100'),
     ('hv_config', '/DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0x1ff'),
     ('hv_config', '/DHV_STOCK_SMP=1 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0x1ff'),
-    ('hv_config', '/DHV_STOCK_SMP=2 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DEXPECT_MASK=0xff /DEXPECT_DEF=0x1ff'),
+    ('hv_config', '/DHV_FAULT_CLOCK=1 /DEXPECT_MASK=0xff /DEXPECT_DEF=0x1ff /DEXPECT_FIX=0x10'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_FAULT_CLOCK=2 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0x1ff /DEXPECT_FIX=0x11'),
     ('hv_config', '/DHV_EVENT_FIXTURE=1 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff /DEXPECT_FIX=1'),
     ('hv_config', '/DHV_TSC_PROBE=1 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff /DEXPECT_FIX=0x31'),
     ('hv_config', '/DHV_FEXIT_EVENTS=1 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0xff /DEXPECT_FIX=0x51'),
@@ -665,7 +697,7 @@ HOST_CASES = (
     ('stock_disk_stop', '/DHV_FAULT_DISK=1'),
     ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_FAULT_DISK=1'),
     ('stock_disk_stop', '/DHV_FORCED_EXIT=1'), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1'),
-    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0xff'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0x1ff'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff /DEXPECT_FIX=4'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff /DEXPECT_FIX=5'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=3 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff /DEXPECT_FIX=0x71'),
@@ -691,7 +723,9 @@ HOST_CASES = (
 INVALID_CASES = (
     ('/DHV_DBG_NPT=2', 'hv_config.h: HV_BUILD_DEBUG'),
     ('/DHV_FORCED_EXIT=2', 'hv_config.h: HV_FORCED_EXIT is 0 or 1'),
-    ('/DHV_FAULT_CLOCK=2', 'hv_config.h: HV_FAULT_CLOCK is 0 or 1'),
+    ('/DHV_FAULT_CLOCK=3', 'hv_config.h: HV_FAULT_CLOCK is 0, 1 or 2'),
+    ('/DHV_FAULT_CLOCK=2', 'hv_config.h: HV_FAULT_CLOCK = 2 is built with HV_STOCK_SMP = 2 only'),
+    ('/DHV_STOCK_SMP=1 /DHV_FAULT_CLOCK=2', 'hv_config.h: HV_FAULT_CLOCK = 2 is built with HV_STOCK_SMP = 2 only'),
     ('/DHV_FAULT_CLOCK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_CLOCK is not built together'),
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
     ('/DHV_FAULT_DISK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_EVENT_FIXTURE'),
@@ -780,25 +814,36 @@ def host_cases(scratch):
     return subprocess.run(['cmd', '/c', script.name], cwd=scratch).returncode == 0
 
 
+def outputs_of(name):
+    """The files that build.cmd makes for the image called `name`, and removes before it builds them."""
+    tag = name[len('L1STOCKUEFI-'):-len('.EFI')]
+    return (f'L1STOCKUEFI-{tag}.EFI', f'L1STOCKUEFI-{tag}.map', f'hv-l1-stock-uefi-{tag}.iso', f'hv-l1-stock-uefi-{tag}.iso.build.txt')
+
+
 def refused_cases(scratch):
-    """Check the actual parser and stale-output handling without any staged inputs."""
+    """Check the actual parser and stale-output handling without any staged inputs. An accepted command removes the outputs
+    of its own name and no others, which shows the name that build.cmd gives it."""
     import shutil
     (scratch / 'firmware').mkdir()
     shutil.copy2(ROOT / 'firmware' / 'build.cmd', scratch / 'firmware')
     build = scratch / 'build'
     build.mkdir()
-    stale = [build / name for name in ('L1STOCKUEFI-bench.EFI', 'L1STOCKUEFI-bench.map',
-                                       'hv-l1-stock-uefi-bench.iso', 'hv-l1-stock-uefi-bench.iso.build.txt')]
+    by_environment = {'': [], '0': ['-smp'], '1': ['+smp'], '2': ['+smp2']}
+    own = {(words, smp): {build / name for name in outputs_of(config_of_words(words.split() + by_environment[smp]).name())}
+           for words, smp in ACCEPTED}
+    stale = set().union(*own.values())
     for path in stale:
         path.write_bytes(b'stale')
-    # `bench` comes last: it alone removes the stale outputs of its own tag.
-    accepted = [(words, smp, 'Missing prepared W01 flash pin') for words, smp in ACCEPTED[1:] + ACCEPTED[:1]]
+    accepted = [(words, smp, 'Missing prepared W01 flash pin') for words, smp in ACCEPTED]
     for words, smp, reason in (*REFUSED, *accepted):
         done = subprocess.run(f'cmd /d /c firmware\\build.cmd l1-stock-uefi {words}', cwd=scratch,
                               env={**os.environ, 'HV_STOCK_SMP': smp}, capture_output=True, text=True, errors='replace')
-        if done.returncode != 1 or reason not in done.stdout or any(p.exists() != (words != 'bench') for p in stale):
-            print(f'FAIL refusal: {words} HV_STOCK_SMP={smp}: {done.stdout}{done.stderr}')
+        gone = {path for path in stale if not path.exists()}
+        if done.returncode != 1 or reason not in done.stdout or gone != own.get((words, smp), set()):
+            print(f'FAIL refusal: {words} HV_STOCK_SMP={smp}: removed {sorted(p.name for p in gone)}: {done.stdout}{done.stderr}')
             return False
+        for path in gone:
+            path.write_bytes(b'stale')
     print('ok refused arguments and stale stock outputs')
     return True
 
@@ -925,11 +970,14 @@ class Rules(unittest.TestCase):
     def test_clock_fault_line_follows_its_build_word_only(self):
         for base in PRESETS:
             for extra in ([], ['+cpu'], ['-profile']):
-                plain, fault = config_of_words([base, *extra]), config_of_words([base, *extra, 'clock-fault'])
-                self.assertTrue(check(image_of(plain, extra=['HV:FAULT:TSC:N=']), plain), base)
-                self.assertTrue(check(image_of(fault, without=['HV:FAULT:*']), fault), base)
-                # Nothing else differs: the plain image fails as a clock-fault image on that line alone.
-                self.assertEqual(check(image_of(plain), fault), ["'HV:FAULT:*' (always) is missing"], base)
+                for word, board, line in (('clock-fault', '-smp', 'HV:FAULT:TSC:'), (CROSS, '+smp2', 'HV:FAULT:LAG:')):
+                    plain, fault = config_of_words([base, *extra, board]), config_of_words([base, *extra, word])
+                    self.assertTrue(check(image_of(plain, extra=[line + 'N=']), plain), (base, word))
+                    self.assertTrue(check(image_of(fault, without=[line + '*']), fault), (base, word))
+                    # Nothing else differs: the plain image fails as a clock-fault image on that line alone.
+                    self.assertEqual(check(image_of(plain), fault), [f"'{line}*' (always) is missing"], (base, word))
+                    other = 'HV:FAULT:LAG:N=' if word != CROSS else 'HV:FAULT:TSC:N='
+                    self.assertTrue(check(image_of(fault, extra=[other]), fault), (base, word))
         for words in (['debug', 'event-fixture'], ['debug', '+smp'], ['debug', 'disk-lost']):
             other = config_of_words(words)
             self.assertTrue(check(image_of(other, extra=['HV:FAULT:TSC:N=']), other), words)
@@ -1005,8 +1053,8 @@ class Rules(unittest.TestCase):
             self.assertEqual(fix, 0x50 + mode)
 
     def test_forced_exit_strings_follow_the_switch_only(self):
-        for words in (['release', '-forced-exit'], ['debug', '-forced-exit'], ['bench', 'clock-fault', '-forced-exit'],
-                      ['release', 'tsc-probe'], ['debug', 'event-fixture']):
+        for words in (['release', '-smp', '-forced-exit'], ['debug', '-smp', '-forced-exit'],
+                      ['bench', 'clock-fault', '-forced-exit'], ['release', 'tsc-probe'], ['debug', 'event-fixture']):
             config = config_of_words(words)
             for text in ('HV:FEXIT:ON:X2=', 'HV:FEXIT:N=', 'HV:FEXIT:TOTAL:EXITS=', *FORCED):
                 self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
@@ -1030,15 +1078,15 @@ class Rules(unittest.TestCase):
         for text in FORCED:
             self.assertTrue(check(image_of(both, without=[text]), both), text)
         # Several vCPUs have a third name themselves; with the forced exit they have all of them.
-        several = config_of_words(['release', '+smp2'])
+        several = config_of_words(['release', '-forced-exit'])
         for text in FORCED:
             self.assertEqual(not check(image_of(several, extra=[text]), several),
                              text in ('HOST APIC DISABLED', 'HOST APIC UNMAPPED', 'PHYSICAL NMI'), text)
-        for words in (['release', '+smp2', '+forced-exit'], ['debug', 'smp-fixture', '+forced-exit']):
+        for words in (['release'], ['debug', 'smp-fixture', '+forced-exit']):
             several = config_of_words(words)
             for text in FORCED:
                 self.assertTrue(check(image_of(several, without=[text]), several), (words, text))
-        self.assertEqual(config_of_words(['release', '+smp2', '+forced-exit']).name(), 'L1STOCKUEFI-release-smp2-forced-exit.EFI')
+        self.assertEqual(config_of_words(['release', '+smp2', '+forced-exit']).name(), 'L1STOCKUEFI-release.EFI')
         # The two parts of the fixture guest that need it: there with the word, absent without it and in the absent variant.
         for words, there in ((['debug', 'smp-fixture', '+forced-exit'], True), (['debug', 'smp-fixture'], False),
                              (['debug', 'smp-fixture-absent', '+forced-exit'], False)):
@@ -1073,7 +1121,7 @@ class Rules(unittest.TestCase):
         self.assertTrue(check(image_of(debug, extra=['HV:WIRE:']), debug))  # a prefix of a registered text
 
     def test_build_option_lines(self):
-        debug, smp = config_of_words(['debug']), config_of_words(['debug', '+smp'])
+        debug, smp = config_of_words(['debug', '-smp']), config_of_words(['debug', '+smp'])
         self.assertTrue(check(image_of(debug, extra=['HV:SMP:CPU=']), debug))
         self.assertTrue(check(image_of(debug, extra=['HV:EVT:FIXTURE:MODE=']), debug))
         self.assertEqual(check(image_of(smp), smp), [])
@@ -1091,7 +1139,7 @@ class Rules(unittest.TestCase):
             for text, owner in lines:      # a line of a component is there with that component only
                 missing = [f'{text!r} ({owner}) is missing'] if owner == ALWAYS or config.switches[owner] else []
                 self.assertEqual(check(image_of(config, without=[text]), config), missing, words)
-        for words in (['release'], ['debug'], ['release', '+smp'], ['debug', '+smp']):
+        for words in (['release', '-smp'], ['debug', '-smp'], ['release', '+smp'], ['debug', '+smp']):
             config = config_of_words(words)
             for text, _ in lines:
                 self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
@@ -1113,7 +1161,12 @@ class Rules(unittest.TestCase):
         self.assertEqual(name('release', 'clock-fault'), 'L1STOCKUEFI-release-clock-fault.EFI')
         self.assertEqual(name('release', 'clock-fault', '+profile'), 'L1STOCKUEFI-bench-clock-fault.EFI')
         self.assertEqual(name('debug', 'clock-fault', '-cpu'), 'L1STOCKUEFI-debug-cpu-off-clock-fault.EFI')
-        self.assertEqual(name('release', '+smp2'), 'L1STOCKUEFI-release-smp2.EFI')
+        self.assertEqual(name('release', '+smp2'), 'L1STOCKUEFI-release.EFI')
+        self.assertEqual(name('release', '-smp'), 'L1STOCKUEFI-release-smp0.EFI')
+        self.assertEqual(name('bench', '+counters', '-smp', '-forced-exit'), 'L1STOCKUEFI-bench-counters-on-smp0-forced-exit-off.EFI')
+        self.assertEqual(name('release', 'clock-fault', '-smp'), 'L1STOCKUEFI-release-clock-fault.EFI')
+        self.assertEqual(name('release', CROSS), 'L1STOCKUEFI-release-clock-fault-cross-smp2.EFI')
+        self.assertEqual(name('debug', 'event-fixture', '-smp'), 'L1STOCKUEFI-debug-event-fixture.EFI')
         self.assertEqual(name('debug', 'smp-fixture'), 'L1STOCKUEFI-debug-smp-fixture-smp2.EFI')
         self.assertEqual(name('release', 'smp-fixture-absent', '+smp2'),
                          'L1STOCKUEFI-release-smp-fixture-absent-smp2.EFI')
@@ -1147,9 +1200,12 @@ class Rules(unittest.TestCase):
         self.assertEqual(config_of_name('L1STOCKUEFI-debug-dxe-core-changed.EFI').fault, 'dxe-core-changed')
         self.assertIn(f':MASK={on}00:DEF={on}00:OPT={zero}02:FIX={zero}80:', line('release', 'dxe-core-changed'))
         self.assertEqual(line('debug'), f'HV:CFG:V={zero}01:DEBUG={zero}01:MASK={on}FF:DEF={on}FF'
-                                        f':OPT={zero}01:FIX={zero}00:SMP={zero}00')
+                                        f':OPT={zero}01:FIX={zero}00:SMP={zero}02')
         self.assertEqual(line('release'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={on}00:DEF={on}00'
-                                          f':OPT={zero}02:FIX={zero}00:SMP={zero}00')
+                                          f':OPT={zero}02:FIX={zero}00:SMP={zero}02')
+        self.assertEqual(line('release', '-smp'), line('release')[:-1] + '0')
+        self.assertEqual(line('release', '+smp'), line('release')[:-1] + '1')
+        self.assertTrue(line('bench', CROSS).endswith(f':MASK={on}80:DEF={on}00:OPT={zero}02:FIX={zero}11:SMP={zero}02'))
         self.assertIn(f':MASK={on}80:DEF={on}00:', line('bench'))
         self.assertIn(f':MASK={on}21:DEF={on}00:', line('release', '+npt', '+boot'))
         self.assertIn(f':MASK={zero}7F:DEF={zero}FF:OPT={zero}01:FIX={zero}02:', line('debug', 'profile-off', 'event-fixture-negative'))
@@ -1160,7 +1216,9 @@ class Rules(unittest.TestCase):
                       ['debug', 'event-fixture', 'event-fixture-sti'], ['debug', '+smp', 'event-fixture'],
                       ['bench', 'clock-fault', 'clock-fault'], ['bench', 'clock-fault', 'event-fixture'],
                       ['release', 'event-fixture-negative', 'clock-fault'], ['bench', 'clock-fault', '+smp'],
-                      ['bench', 'clock-faults'], ['bench', '+clock-fault'],
+                      ['bench', 'clock-faults'], ['bench', '+clock-fault'], ['bench', 'clock-fault', '+smp2'],
+                      ['release', CROSS, '-smp'], ['release', CROSS, '+smp'], ['release', CROSS, 'clock-fault'],
+                      ['debug', CROSS, 'smp-fixture'], ['debug', CROSS, OBSERVE], ['release', CROSS, 'tsc-probe'],
                       ['release', 'disk-lost', 'disk-lost'], ['release', 'disk-lost', 'clock-fault'],
                       ['release', 'disk-lost', 'event-fixture'], ['release', 'disk-lost', '+smp'], ['release', '+disk-lost'],
                       ['release', 'dxe-core-changed', 'disk-lost'], ['release', 'dxe-core-changed', '+smp'],
@@ -1183,6 +1241,9 @@ class Rules(unittest.TestCase):
                       ['debug', 'event-fixture', 'nokick'], ['debug', 'smp-fixture', 'wrongfault', 'nokick']):
             self.assertRaises(ValueError, config_of_words, words)
         for bad in ('L1STOCKUEFI-debug-npt-on.EFI', 'L1STOCKUEFI-release-profile-on.EFI',
+                    'L1STOCKUEFI-release-smp2.EFI', 'L1STOCKUEFI-release-clock-fault-smp0.EFI',
+                    'L1STOCKUEFI-release-clock-fault-smp2.EFI', 'L1STOCKUEFI-release-clock-fault-cross.EFI',
+                    'L1STOCKUEFI-debug-event-fixture-smp0.EFI', 'L1STOCKUEFI-debug-smp-fixture-smp0.EFI',
                     'L1STOCKUEFI-release-boot-off.EFI', 'L1STOCKUEFI-debug-event-fixture-smp1.EFI',
                     'L1STOCKUEFI-release-event-on-npt-on.EFI', 'L1STOCKRAM.EFI',
                     'L1STOCKUEFI-bench-clock-fault-smp1.EFI', 'L1STOCKUEFI-bench-event-fixture-clock-fault.EFI',
@@ -1210,7 +1271,14 @@ class Rules(unittest.TestCase):
                 (['release', 'clock-fault'], 0x100, 0x100, 'release-clock-fault'),
                 (['release', '+smp'], 0x100, 0x100, 'release-smp1'),
                 (['release', '+smp', '-forced-exit'], 0, 0x100, 'release-smp1-forced-exit-off'),
-                # off by default: a fixture guest, a probe, several vCPUs
+                (['release', '-smp'], 0x100, 0x100, 'release-smp0'),
+                (['release', '-smp', '-forced-exit'], 0, 0x100, 'release-smp0-forced-exit-off'),
+                (['release', '+smp2'], 0x100, 0x100, 'release'),
+                (['release', '+smp2', '-forced-exit'], 0, 0x100, 'release-forced-exit-off'),
+                (['release', '+counters', '+smp2', '+forced-exit'], 0x140, 0x100, 'release-counters-on'),
+                (['release', CROSS], 0x100, 0x100, 'release-clock-fault-cross-smp2'),
+                # off by default: a fixture guest, a probe, the observation of the processor start
+                (['debug', OBSERVE], 0xff, 0xff, 'debug-apstart-observe-smp2'),
                 (['release', 'event-fixture'], 0, 0, 'release-event-fixture'),
                 (['release', 'event-fixture', '+forced-exit'], 0x100, 0, 'release-event-fixture-forced-exit'),
                 (['release', 'fexit-events'], 0, 0, 'release-fexit-events'),
@@ -1219,8 +1287,6 @@ class Rules(unittest.TestCase):
                 (['release', 'event-fixture', 'wrongfault'], 0, 0, 'release-event-fixture-wrongfault'),
                 (['release', 'smp-fixture-storm'], 0, 0, 'release-smp-fixture-storm-smp2'),
                 (['release', 'tsc-probe', '+smp'], 0, 0, 'release-tsc-probe-smp1'),
-                (['release', '+smp2'], 0, 0, 'release-smp2'), (['release', '+smp2', '-forced-exit'], 0, 0, 'release-smp2'),
-                (['release', '+smp2', '+forced-exit'], 0x100, 0, 'release-smp2-forced-exit'),
                 (['debug', 'smp-fixture'], 0xff, 0xff, 'debug-smp-fixture-smp2')):
             config = config_of_words(words)
             self.assertIn(f':MASK={mask:016X}:DEF={default:016X}:', config.cfg_line(), words)
@@ -1237,9 +1303,9 @@ class Rules(unittest.TestCase):
         self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FORCED_EXIT=1"\n', script)
         # build.cmd's default and the one hv_config.h prints as DEF name the same cases.
         self.assertIn('set "DEF_forced-exit=1"\nif defined STOCK_FIXTURE set "DEF_forced-exit=0"\n'
-                      'if defined STOCK_PROBE set "DEF_forced-exit=0"\nif "%SW_smp%"=="2" set "DEF_forced-exit=0"\n', script)
-        self.assertIn('#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS || \\\n'
-                      '    (defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2)\n#define HV_FORCED_EXIT_DEFAULT 0\n',
+                      'if defined STOCK_PROBE set "DEF_forced-exit=0"\nif defined STOCK_OBSERVE set "DEF_forced-exit=0"\n', script)
+        self.assertIn('#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_TSC_PROBE || HV_FEXIT_EVENTS || \\\n'
+                      '    HV_BREAKPOINTS || HV_APSTART_OBSERVE\n#define HV_FORCED_EXIT_DEFAULT 0\n',
                       (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8'))
 
     def test_sources_agree_on_the_components(self):
@@ -1271,6 +1337,8 @@ class Rules(unittest.TestCase):
         self.assertIn(f'#if HV_FAULT_REG && defined(HV_EVENT_FIXTURE)\n#define HV_CFG_FIXTURE (0x{REG_FIX:x} + HV_EVENT_FIXTURE)\n'
                       f'#elif HV_FAULT_REG\n#define HV_CFG_FIXTURE (0x{REG_FIX + 3:x} + HV_SMP_FIXTURE)\n', header)
         self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_SMP_STRESS=1"\n', script)
+        for value in (1, 2):  # what the name says is what cl is told; refused_cases() checks the name
+            self.assertIn(f'if "%SW_smp%"=="{value}" (\n  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_STOCK_SMP={value}"\n', script)
         self.assertIn(f'#elif HV_SMP_STRESS\n#define HV_CFG_FIXTURE (0x{STRESS_FIX:x} + HV_FAULT_SMP)\n', header)
         self.assertIn('#elif HV_FAULT_SMP\n#define HV_CFG_FIXTURE (0x40 + HV_FAULT_SMP)\n', header)
         self.assertIn('#elif defined(HV_SMP_FIXTURE)\n#define HV_CFG_FIXTURE (3 + HV_SMP_FIXTURE)\n', header)
@@ -1284,10 +1352,11 @@ class Rules(unittest.TestCase):
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
         for word, (fix, define, _) in FAULTS.items():
-            self.assertIn(f'#elif {define}\n#define HV_CFG_FIXTURE 0x{fix:x}\n', header)
+            value = 2 if word == CROSS else 1
+            self.assertIn(f'#elif {define}{" == 2" if value == 2 else ""}\n#define HV_CFG_FIXTURE 0x{fix:x}\n', header)
             self.assertIn(f'#ifndef {define}\n#define {define} 0\n', header)
             self.assertIn(f'if /i "%WORD%"=="{word}" set "FAULT={word}"', script)
-            self.assertIn(f'  set "STOCK_TAG=%STOCK_TAG%-{word}"\n  set "STOCK_FLAGS=%STOCK_FLAGS% /D{define}=1"\n',
+            self.assertIn(f'  set "STOCK_TAG=%STOCK_TAG%-{word}"\n  set "STOCK_FLAGS=%STOCK_FLAGS% /D{define}={value}"\n',
                           script)
 
 

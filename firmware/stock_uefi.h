@@ -31,7 +31,7 @@
 #include "smp_stress.h" /* opt-in guest for two to eight vCPUs; see run_standalone_l2 */
 #endif
 #if HV_FAULT_CLOCK
-#include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
+#include "stock_clock_fault.h" /* the clock-fault images only; see stock_handle_rdtsc */
 #endif
 #include "stock_vcpu.h"
 #include "stock_machine_date.h"
@@ -1172,14 +1172,16 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
 }
 
 #if HV_FAULT_CLOCK
-#if HV_STOCK_SMP
-#error stock_uefi.h: HV_FAULT_CLOCK counts the exits of one processor and is not built with HV_STOCK_SMP
+#if HV_FAULT_CLOCK == 1 && HV_STOCK_SMP
+#error stock_uefi.h: HV_FAULT_CLOCK = 1 counts the exits of one processor and is not built with HV_STOCK_SMP
 #endif
 /** Serial lines of the clock fault: one for each of the first this many
  * injections of a run, none after. */
 #define STOCK_CLOCK_FAULT_LINES 4u
+#endif
 
-/** Clock-fault image only (HV_FAULT_CLOCK, hv_config.h): pass the value
+#if HV_FAULT_CLOCK == 1
+/** Clock-fault image only (HV_FAULT_CLOCK = 1, hv_config.h): pass the value
  * stock_exit_rdtsc has just written through the rule of stock_clock_fault.h
  * and, on an injection, replace it. RDMSR(10h) does not come here.
  * @param run   this run. `run->clock_fault` is the rule's state; the run
@@ -1237,17 +1239,54 @@ static void stock_clock_fault_rdtsc(StockRun *run, UINT8 *vmcb, UINT64 frame[14]
 }
 #endif
 
+#if HV_FAULT_CLOCK == 2
+/** clock-fault-cross image only (HV_FAULT_CLOCK = 2): pass the value
+ * stock_exit_rdtsc has just written through stock_clock_lag_tsc(). RDMSR(10h)
+ * does not come here. Called with the board lock held.
+ * @param v     the vCPU that executed the RDTSC; its run counts the late values
+ *              in clock_fault.injected, the only member used.
+ * @param vmcb  its VMCB, as for stock_clock_fault_rdtsc: RAX holds the low half
+ *              of the true value, the CPL byte is 4CBh.
+ * @param frame its other registers; RDX holds the high half.
+ * One serial line for each of the first STOCK_CLOCK_FAULT_LINES late values,
+ * every number as 16 hexadecimal digits:
+ *   HV:FAULT:LAG:N=<late values so far>:X=<exit number of the board>:RIP=<guest
+ *   RIP>:V=<value handed out>:T=<true value>:VCPU=<vCPU> */
+static void stock_clock_lag_rdtsc(StockVcpu *v, UINT8 *vmcb, UINT64 frame[14])
+{
+    volatile UINT64 *rax=stock_cpu_gpr(vmcb,frame,0), *rdx=stock_cpu_gpr(vmcb,frame,2);
+    UINT64 tsc=*rdx<<32;
+    tsc|=*rax;
+    const UINT64 value=stock_clock_lag_tsc(v->index,FIELD(UINT8,0x4cb),tsc);
+    if (value==tsc) return;
+    *rax=(UINT32)value;
+    *rdx=(UINT32)(value>>32);
+    if (++v->run.clock_fault.injected>STOCK_CLOCK_FAULT_LINES) return;
+    stock_uart("HV:FAULT:LAG:N="); stock_uart_hex(v->run.clock_fault.injected);
+    stock_uart(":X="); stock_uart_hex(stock_wire_stats.exits);
+    stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
+    stock_uart(":V="); stock_uart_hex(value);
+    stock_uart(":T="); stock_uart_hex(tsc);
+    stock_uart(":VCPU="); stock_uart_hex(v->index);
+    stock_uart("\r\n");
+}
+#endif
+
 /** Sample at the same point as RDMSR(10h), before device work on this
  * exit. The loop stops on "REFERENCE CLOCK" before dispatch on a bad
  * sample. Do not read the outer MSR again or move the board clock here.
- * In the clock-fault image only (HV_FAULT_CLOCK), the value then passes
- * through stock_clock_fault_rdtsc. */
+ * In the two clock-fault images only (HV_FAULT_CLOCK), the value then passes
+ * through stock_clock_fault_rdtsc or stock_clock_lag_rdtsc. */
 static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     const StockExitCtx *c=context;
 #if HV_FAULT_CLOCK
     const StockExitResult r=stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->clock.epoch,c->board->clock.floor));
+#if HV_FAULT_CLOCK == 2
+    stock_clock_lag_rdtsc(c->vcpu,vmcb,frame);
+#else
     stock_clock_fault_rdtsc(&c->vcpu->run,vmcb,frame);
+#endif
     return r;
 #else
     return stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->clock.epoch,c->board->clock.floor));
@@ -2592,6 +2631,22 @@ static void stock_board_print_vcpus(const StockBoardSmp *smp)
 }
 #endif
 
+/* A processor that runs no vCPU is never left out silently: one line in every
+ * image, which no component gates, when the board has fewer vCPUs than the
+ * firmware's tables name enabled processors, or when bring-up is off:
+ *   HV:SMP:LEFTOUT:VCPUS=<n>:CPUS=<enabled processors found>[:OFF=<why bring-up is off>]
+ * With bring-up off before the tables were read CPUS is 0. The reason for a
+ * single processor is in its HV:SMP:CPU line (HV_DBG_BOOT). */
+static void stock_board_print_left_out(uint32_t vcpus)
+{
+    const UINT64 found=(UINT64)(stock_smp.refusal ? stock_smp.census.count : (UINT32)stock_smp.cpus)+stock_smp.census.unaddressable;
+    if (!stock_smp.refusal && found<=vcpus) return;
+    stock_uart("HV:SMP:LEFTOUT:VCPUS="); stock_uart_hex(vcpus);
+    stock_uart(":CPUS="); stock_uart_hex(found);
+    if (stock_smp.refusal) { stock_uart(":OFF="); stock_uart(stock_smp.refusal); }
+    stock_uart("\r\n");
+}
+
 /** Build the board, hand every bindable processor to its loop and wait until
  * each is in its first wait. Call on the first processor, GIF = 0, after
  * stock_smp_start() returned NULL.
@@ -2615,6 +2670,7 @@ static const char *stock_board_join(StockBoard *board, StockCpu *cpu, StockVcpu 
         (void)_InterlockedExchange(&StockNmiBoardStop,1);
     }
     HV_LOG_BOOT( if (!stop && board->smp) stock_board_print_vcpus(board->smp); ); /* nobody else prints yet */
+    if (!stop) stock_board_print_left_out(stock_board_smp.count);
 #if HV_FORCED_EXIT
     if (!stop && board->smp) for (uint32_t k=0;k<board->smp->count;++k) {
         board->smp->cpu[k]->fexit.vcpu=(uint8_t)k;
