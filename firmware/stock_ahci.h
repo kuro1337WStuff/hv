@@ -35,6 +35,18 @@ typedef struct {
      * flushed before it completes. 0, enabled, is the state after a reset. */
     uint32_t cache_off;
 } AhciState;
+/** ERROR field of a failed command: the device aborted it (T13/2161-D revision
+ * 5, physical p. 90). */
+#define ATA_ERROR_ABORT 0x04u
+/** What the device's Register FIS says at the end of a command beside the
+ * status. A command starts with `error` = ATA_ERROR_ABORT and the rest zero. */
+typedef struct {
+    uint64_t lba;  /**< LBA field: of a failed transfer its first sector, so no sector before it is said to be done */
+    uint8_t error; /**< ERROR field if the command fails */
+    uint8_t code;  /**< ERROR field if it does not */
+    uint8_t count; /**< COUNT field */
+    BOOLEAN narrow; /**< a 28-bit address: its bits 27:24 are in the DEVICE field */
+} AhciAnswer;
 /** Offset of PxCI of port 0, the command register: a store there runs the
  * commands of its set bits, and nothing else in this model touches guest memory
  * or the backing device. */
@@ -160,7 +172,29 @@ static uint32_t ahci_count48(uint8_t low, uint8_t high)
     const uint32_t count=(uint32_t)low|((uint32_t)high<<8);
     return count?count:65536u;
 }
-static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsigned slot)
+/** End a command as the device's Register FIS does: PxTFD takes its status and
+ * error, and while PxCMD.FRE is set the FIS is written to PxFB+40h (AHCI 1.3.1,
+ * physical pp. 36, 46 and 67). Nothing is written when that is not guest
+ * memory. The model sends this FIS after a PIO read as well, where a device
+ * sends a PIO Setup FIS. Bytes of the FIS as edk2 556dcfb4 reads them
+ * (AhciMode.c, AhciDumpPortStatus) and QEMU v9.2.0 writes them
+ * (hw/ide/ahci.c, ahci_write_fis_d2h). */
+static void ahci_answer(AhciState *a, const Q35LowRam *ram, BOOLEAN ok, const AhciAnswer *answer)
+{
+    const uint8_t status=ok?0x50u:0x51u, error=ok?answer->code:answer->error;
+    a->pxtfd=status|((uint32_t)error<<8);
+    uint64_t pa=0;
+    if (!(a->pxcmd&0x10u) ||
+        !q35_low_ram_span(ram,((a->pxfb&~0xffu)|((uint64_t)a->pxfbu<<32))+0x40u,20,&pa)) return;
+    const uint64_t lba=answer->lba, high=answer->narrow?0:lba>>24;
+    const uint8_t fis[20]={0x34,0x40,status,error,
+        (uint8_t)lba,(uint8_t)(lba>>8),(uint8_t)(lba>>16),(uint8_t)(0x40u|(answer->narrow?(lba>>24)&15u:0u)),
+        (uint8_t)high,(uint8_t)(high>>8),(uint8_t)(high>>16),0,answer->count};
+    ahci_copy8((void *)(UINTN)pa,fis,sizeof(fis));
+}
+/** Run the command of @p slot.
+ * @return FALSE when it failed; @p answer then holds the ERROR field. */
+static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsigned slot, AhciAnswer *answer)
 {
     uint64_t clb=(uint64_t)a->pxclb|((uint64_t)a->pxclbu<<32);
     uint64_t hpa=0;
@@ -184,6 +218,10 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
     uint64_t lba48=(uint64_t)cfis[4]|((uint64_t)cfis[5]<<8)|((uint64_t)cfis[6]<<16)
                   |((uint64_t)cfis[8]<<24)|((uint64_t)cfis[9]<<32)|((uint64_t)cfis[10]<<40);
     uint64_t lba28=(uint64_t)cfis[4]|((uint64_t)cfis[5]<<8)|((uint64_t)cfis[6]<<16)|((uint64_t)(cfis[7]&0xf)<<24);
+    /* The address of the 48-bit commands and of the 28-bit ones served below. */
+    const BOOLEAN wide=(cmd>=0x24 && cmd<0x30) || (cmd>=0x34 && cmd<0x40) || cmd==0x60 || cmd==0x61;
+    answer->narrow=cmd==0x20 || cmd==0x30 || cmd==0xc8 || cmd==0xca || !cmd;
+    if (wide || answer->narrow) answer->lba=wide?lba48:lba28;
     switch (cmd) {
     case 0xec: { /* IDENTIFY DEVICE */
         if (!ahci_identify(a,rw,&data,0x7800000ull)) return FALSE;
@@ -239,7 +277,9 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
         return rw && rw(StockDiskFlush,0,0,0)==StockDiskOk;
     case 0xe1: case 0xe5: case 0x06: case 0x91: case 0xf5:
         return TRUE;
-    case 0x00: /* NOP always ends with an error (physical p. 195) */
+    case 0x00: /* NOP always ends with an error and gives COUNT and LBA back (physical pp. 195 and 399) */
+        answer->count=cfis[12];
+        return FALSE;
     default:
         return FALSE;
     }
@@ -298,10 +338,12 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
         for (unsigned slot=0; slot<32 && a->pxci && !a->halted; ++slot) {
             uint32_t bit=1u<<slot;
             if (!(a->pxci&bit)) continue;
-            BOOLEAN ok=ahci_exec_slot(a,rw,ram,slot);
+            AhciAnswer answer={0,ATA_ERROR_ABORT,0,0,FALSE};
+            BOOLEAN ok=ahci_exec_slot(a,rw,ram,slot,&answer);
+            ahci_answer(a,ram,ok,&answer);
             a->last_ok=ok?1u:0u; a->cmd_count++; if (!ok) a->cmd_fail++;
-            if (ok) { a->pxci &= ~bit; a->pxis |= 0x1u; a->pxtfd=0x00000050u; }
-            else { a->pxis |= (1u<<30); a->pxtfd=0x00000051u; a->halted=1; a->failed_slot=slot; }
+            if (ok) { a->pxci &= ~bit; a->pxis |= 0x1u; }
+            else { a->pxis |= (1u<<30); a->halted=1; a->failed_slot=slot; }
         }
         if (a->pxie & a->pxis) a->is |= 1u;
     }

@@ -100,7 +100,7 @@ static int issue_at(unsigned at, StockDiskResult result, uint8_t cmd0, uint32_t 
     if (!store(a,0x118,0x11) || load(a,0x118)!=0xc011 || !store(a,0x138,3)) return 0;
     if (a->cmd_fail) {
         /* CR 0, CCS 0, the error in PxTFD and PxIS; a further PxCI write runs nothing. */
-        if (a->cmd_count!=1 || load(a,0x138)!=3 || load(a,0x118)!=0x4011 || load(a,0x120)!=0x51 ||
+        if (a->cmd_count!=1 || load(a,0x138)!=3 || load(a,0x118)!=0x4011 || load(a,0x120)!=0x451 ||
             load(a,0x110)!=1u<<30) return 0;
         if (!store(a,0x138,4) || a->cmd_count!=1 || load(a,0x138)!=7) return 0;
         if (!store(a,0x118,0x10) || load(a,0x138) || !store(a,0x118,0x11) || load(a,0x118)!=0xc011 ||
@@ -251,6 +251,39 @@ static int write_cache(AhciState *a)
     return 0;
 }
 
+/* The device's Register FIS at the end of a command, at PxFB + 40h: status and
+ * error as in PxTFD, and the address. Only while PxCMD.FRE is set, and only
+ * into guest memory. */
+enum { Fis=0x800 };
+static int fis_is(uint8_t status, uint8_t error, uint64_t lba, uint8_t device, uint8_t count)
+{
+    const uint8_t want[20]={0x34,0x40,status,error,(uint8_t)lba,(uint8_t)(lba>>8),(uint8_t)(lba>>16),device,
+                            (uint8_t)(lba>>24),(uint8_t)(lba>>32),(uint8_t)(lba>>40),0,count};
+    return !memcmp(guest+Fis+0x40,want,sizeof want);
+}
+static int answers(AhciState *a)
+{
+    ahci_bounce_owned=FALSE; odd_call=0; odd_result=StockDiskError;
+    CHECK(sized(WriteDmaExt,1,0x9abc5a345678ull,1,512,512,a) && store(a,0x108,Fis|0x7f)); /* bits 7:0 are no address */
+    memset(guest+Fis,0xee,0x100);
+    CHECK(store(a,0x138,1) && load(a,0x120)==0x451 && fis_is(0x51,4,0x9abc5a345678ull,0x40,0));
+    for (unsigned i=0;i<0x100;++i) CHECK((i>=0x40 && i<0x54) || guest[Fis+i]==0xee);
+    CHECK(sized(0xca,0,0xa345678,1,512,512,a) && store(a,0x108,Fis) && store(a,0x138,1) && a->cmd_fail==1);
+    CHECK(fis_is(0x51,4,0x345678,0x4a,0));
+    CHECK(sized(0x00,0,0x5000102,7,4096,4096,a) && store(a,0x108,Fis) && store(a,0x138,1)); /* NOP */
+    CHECK(a->cmd_fail==1 && calls==0 && fis_is(0x51,4,0x102,0x45,7));
+    odd_call=~0u;
+    CHECK(sized(ReadDmaExt,1,0x1000,1,512,512,a) && store(a,0x108,Fis) && store(a,0x138,1));
+    CHECK(load(a,0x120)==0x50 && guest[Fis+0x42]==0x50 && !guest[Fis+0x43]);
+    /* Not received: FRE clear, or an area that is no guest memory. */
+    memset(guest+Fis,0xee,0x100);
+    CHECK(sized(0x00,0,0,1,512,512,a) && store(a,0x108,Fis) && store(a,0x118,1) && store(a,0x138,1));
+    CHECK(a->cmd_fail==1 && load(a,0x120)==0x451 && guest[Fis+0x40]==0xee);
+    CHECK(sized(0x00,0,0,1,512,512,a) && store(a,0x108,Fis) && store(a,0x10c,1) && store(a,0x138,1));
+    CHECK(a->cmd_fail==1 && load(a,0x120)==0x451 && guest[Fis+0x40]==0xee);
+    return 0;
+}
+
 /* A second command fails while the driver's handler is at work on the first:
  * it clears PxIS, restarts the port, issues the second, and only then clears
  * IS. The interrupt of the second must be left. */
@@ -305,7 +338,7 @@ int main(void)
     feature=0x02; /* enable the write cache: nothing to flush */
     CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
     feature=0;
-    if (long_commands(&a) || transfers(&a) || write_cache(&a) || second_failure(&a)) return 1;
+    if (long_commands(&a) || transfers(&a) || write_cache(&a) || second_failure(&a) || answers(&a)) return 1;
     puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }
