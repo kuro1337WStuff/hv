@@ -502,10 +502,11 @@ rem                   timer is dead behind its self-test: every part must
 rem                   fail with LOST, and HV:FEXIT:TOTAL (+counters) must
 rem                   count the lost interrupts. A probe word: not with
 rem                   another one, a fixture guest, a fault word or smp.
-rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
-rem component: no preset turns it on. It combines with every other word except
-rem +smp2, and so not with a multiprocessor fixture: its rules are written for
-rem one processor that runs a guest.
+rem The forced exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
+rem component. Every preset has it on for the board that starts at the reset
+rem vector with one vCPU, also with a fault word or +smp; -forced-exit leaves it
+rem out. A fixture guest, a probe and +smp2 have it off; +forced-exit adds it
+rem there, except to apstart-observe.
 rem smp is per-processor bring-up (stock_smp.h), not an output component:
 rem HV_STOCK_SMP=1 (+smp) admits and probes every processor and parks the
 rem others, HV_STOCK_SMP=2 (+smp2) runs a vCPU on each; the environment
@@ -537,7 +538,9 @@ rem   -tsc-probe[-negative]            the TSC probe
 rem   -fexit-events[-negative|-lost]   the forced-exit guest, in its place
 rem   -apstart-observe                 the observation of the processor start
 rem   -smp1 | -smp2                    HV_STOCK_SMP
-rem   -forced-exit                     the forced exit, last in the name
+rem   -forced-exit | -forced-exit-off  the forced exit where the default is off,
+rem                                    or its absence where the default is on;
+rem                                    last in the name
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
 rem objects in build\stock-uefi-<tag>\. The image prints the same switches at
 rem boot as its HV:CFG line.
@@ -650,7 +653,12 @@ if "%STOCK_FIXTURE_MODE%"=="10" set "SMP_GUEST=6"
 if defined SMP_GUEST if not defined SW_smp set "SW_smp=2"
 if defined STOCK_OBSERVE if not defined SW_smp set "SW_smp=2"
 if not defined SW_smp set "SW_smp=0"
-if not defined SW_forced-exit set "SW_forced-exit=0"
+rem The same rule is HV_FORCED_EXIT_DEFAULT in hv_config.h, for the DEF field.
+set "DEF_forced-exit=1"
+if defined STOCK_FIXTURE set "DEF_forced-exit=0"
+if defined STOCK_PROBE set "DEF_forced-exit=0"
+if "%SW_smp%"=="2" set "DEF_forced-exit=0"
+if not defined SW_forced-exit set "SW_forced-exit=%DEF_forced-exit%"
 if defined SMP_GUEST if not "%SW_smp%"=="2" (echo The %STOCK_FIXTURE% guest is built with HV_STOCK_SMP = 2 only. & exit /b 1)
 if defined STOCK_FIXTURE if not defined SMP_GUEST if not "%SW_smp%"=="0" (echo A fixture guest is not built with per-processor bring-up. & exit /b 1)
 set "FAULT_NAME=clock"
@@ -743,9 +751,10 @@ if "%SW_smp%"=="2" (
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_STOCK_SMP=2"
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_ap_entry stock_kick"
 )
+if "%SW_forced-exit%%DEF_forced-exit%"=="10" set "STOCK_TAG=%STOCK_TAG%-forced-exit"
+if "%SW_forced-exit%%DEF_forced-exit%"=="01" set "STOCK_TAG=%STOCK_TAG%-forced-exit-off"
 rem Appended: the fixture, probe and smp lines above assign STOCK_EXTRA_ASM.
 if "%SW_forced-exit%"=="1" (
-  set "STOCK_TAG=%STOCK_TAG%-forced-exit"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FORCED_EXIT=1"
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_forced_exit"
 )

@@ -421,8 +421,9 @@ as its first serial line, `HV:CFG:...`; quote that line in the record of a run. 
 records used `debug profile-off` (timing) and `debug` (profile). Both `/O1` images still build
 under the same names, with every diagnostic component other than the profile enabled in both.
 `release` and `bench` both keep `HV:CFG`, wire receipts and terminal errors. Expect
-`MASK=0000000000000000` for timing, `MASK=0000000000000080` for profiling and
-`DEF=0000000000000000` for both. Neither prints the optional NPT plan or SMP roster.
+`MASK=0000000000000100` for timing, `MASK=0000000000000180` for profiling and
+`DEF=0000000000000100` for both: 100h is the forced exit, which both have by default. Neither
+prints the optional NPT plan or SMP roster.
 
 Both outputs are reproducible: given the same sources, staged inputs and toolchain,
 `build\L1STOCKUEFI-<tag>.EFI` and `build\hv-l1-stock-uefi-<tag>.iso` have the same bytes from any

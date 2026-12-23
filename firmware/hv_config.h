@@ -42,14 +42,14 @@
  * so the image must stop with DXE CORE CONTENT (stock_pei_admit.h). The rules
  * of HV_FAULT_DISK hold. No two of the three are built together.
  *
- * HV_FORCED_EXIT (build.cmd word `+forced-exit`) is not a component either:
- * it changes what the board does (stock_forced_exit.h). Of its HV:FEXIT lines
- * SETUP and ON belong to `boot`, and N, SAMERIP=<number> and TOTAL to
- * `counters`. The others report that something is wrong, and no component
- * gates them.
- * HV_BUILD_DEBUG does not select it: it is 0 unless the build sets it, also
- * with nothing defined. With 0 the image holds no code, no object and no
- * string of it.
+ * HV_FORCED_EXIT (build.cmd words `+forced-exit`, `-forced-exit`) is not a
+ * component either: it changes what the board does (stock_forced_exit.h). Of
+ * its HV:FEXIT lines SETUP and ON belong to `boot`, and N, SAMERIP=<number>
+ * and TOTAL to `counters`. The others report that something is wrong, and no
+ * component gates them.
+ * HV_BUILD_DEBUG does not select it: build.cmd sets it for the images named at
+ * HV_FORCED_EXIT_DEFAULT below, and it is 0 with nothing defined. With 0 the
+ * image holds no code, no object and no string of it.
  * HV_SMP_FIXTURE (build.cmd words `smp-fixture` = 1, `smp-fixture-absent` =
  * 2) puts vCPU 0 of the multiprocessor board (HV_STOCK_SMP = 2) into a
  * fixture guest (smp_fixture.h), HV_SMP_STRESS (`smp-stress`) into the stress
@@ -220,11 +220,11 @@
 #error hv_config.h: HV_FEXIT_EVENTS is not built together with another guest or a fault
 #endif
 
-/** 1 only in an image built with the word `+forced-exit`: the board ends a
- * guest's run when its next emulated timer is due, by arming the processor's
- * own local APIC timer and taking it as #VMEXIT(INTR)
- * (stock_forced_exit.h). Its MASK bit is HvCfgForcedExit; DEF never has it,
- * so MASK ^ DEF shows it. It combines with every preset, component, event
+/** 1: the board ends a guest's run when its next emulated timer is due, by
+ * arming the processor's own local APIC timer and taking it as #VMEXIT(INTR)
+ * (stock_forced_exit.h). Its bit in MASK and DEF is HvCfgForcedExit. The
+ * default is in build.cmd (HV_FORCED_EXIT_DEFAULT); a compilation without it,
+ * a host test, has to ask. It combines with every preset, component, event
  * fixture guest, probe and fault word and with HV_STOCK_SMP = 1 and 2, but not
  * with HV_APSTART_OBSERVE. With 2 every processor that runs a vCPU has a timer
  * of its own. */
@@ -233,6 +233,15 @@
 #endif
 #if HV_FORCED_EXIT != 0 && HV_FORCED_EXIT != 1
 #error hv_config.h: HV_FORCED_EXIT is 0 or 1
+#endif
+/** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
+ * board that starts at the reset vector with one vCPU, 0 with a fixture guest,
+ * a probe or HV_STOCK_SMP = 2. Only the DEF field uses it here. */
+#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || \
+    (defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2)
+#define HV_FORCED_EXIT_DEFAULT 0
+#else
+#define HV_FORCED_EXIT_DEFAULT 1
 #endif
 
 /** 1 only in the dxe-core-changed image: stock_firmware_judge
@@ -342,16 +351,17 @@ enum {
     HvCfgCounters = 1 << 6,
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
-    HvCfgForcedExit = 1 << 8   /* not a component: not in HvCfgAll, so never in DEF */
+    HvCfgForcedExit = 1 << 8   /* not a component: not in HvCfgAll */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
                      HV_FORCED_EXIT * HvCfgForcedExit)
-/** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
- * in bench, whether selected by name or by `release +profile`. */
-#define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)
+/** What HV_BUILD_DEBUG alone selects, and the forced exit where it is on by
+ * default. MASK ^ DEF includes the profile bit in bench, whether selected by
+ * name or by `release +profile`. */
+#define HV_CFG_DEFAULT_MASK ((HV_BUILD_DEBUG ? HvCfgAll : 0) | HV_FORCED_EXIT_DEFAULT * HvCfgForcedExit)
 
 /** Fields of the `HV:CFG` line that the build supplies. HV_CFG_OPT is the
  * compiler's optimisation level as build.cmd chose it (1 = /O1, 2 = /O2;
