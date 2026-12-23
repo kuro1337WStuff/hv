@@ -72,9 +72,9 @@ static const unsigned char code_bytes[] = { CODE_BYTES };
 static const unsigned char code_steps[] = { 0, 1, 6, 11 };
 #define STEPS (sizeof code_steps + 1u)
 
-/* The same code in a page of this image that nothing else reads or executes.
- * Windows maps neighbours of a page that is touched, so 32 unused pages lie on
- * each side of it. */
+/* The same code in a page of this image that nothing else reads or executes,
+ * with 32 unused pages on each side. Windows may still have mapped it before it
+ * is used (seen in some runs, cause not known): case_step_new_page unmaps it. */
 #define COLD_MARGIN (32u * PAGE)
 #pragma section("cold", read, execute)
 __declspec(allocate("cold")) __declspec(align(4096))
@@ -317,6 +317,7 @@ static int case_step_new_page(Text *t, unsigned unused)
     PSAPI_WORKING_SET_EX_INFORMATION ws = { (void *)(ULONG_PTR)cold, { 0 } };
     unsigned char *page = new_code();
     int good = step_into(t, "NEW", page);
+    (void)VirtualUnlock((void *)(ULONG_PTR)cold, 1); /* of a page that is not locked: takes it out of the working set */
     if (!K32QueryWorkingSetEx(GetCurrentProcess(), &ws, sizeof ws)) give_up("WS=%llX:ERROR=%llX", 0, GetLastError());
     good &= step_into(t, "IMAGE", cold);
     put(t, "TOUCHED=%u", (unsigned)ws.VirtualAttributes.Valid);
