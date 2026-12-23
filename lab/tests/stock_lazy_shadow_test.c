@@ -367,7 +367,7 @@ static int run(void)
       snprintf(want,sizeof want,"HV:EVT:FIXTURE:MODE=0000000000000003:RIP=%016llX:",(unsigned long long)CODE);
       CHECK((strstr(serial,want)!=NULL)==HV_DBG_EVENT); }
     CHECK(*stock_cpu_gpr(vmcb,frame,1)==EF_MODE_STI && *stock_cpu_gpr(vmcb,frame,6)==TRAP(0));
-    CHECK(*stock_cpu_gpr(vmcb,frame,7)>=Stubs+1); /* six boundaries: seven trap pages */
+    CHECK(*stock_cpu_gpr(vmcb,frame,7)>=Stubs+3); /* six boundaries: seven trap pages, and two for the STEP cases */
     CHECK(stock_lazy_long_profile(vmcb) && stock_plain_long_mode(vmcb));
 
     /* The guest's first fetch, then its copy of the stubs: every trap page
@@ -638,7 +638,7 @@ static int run(void)
 
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
-    CHECK(BLOB_BYTES<=EF_BLOB_MAX && BLOB[0]==0xfc && GATE_COUNT==2);
+    CHECK(BLOB_BYTES<=EF_BLOB_MAX && BLOB[0]==0xfc && GATE_COUNT==3);
     /* After CLD the blob calls its touch pass (event_guest.asm, "Size"):
      * the last routine of its code, right before the stubs. This blob has
      * no touch point today, so the pass is the RET alone, and that is
@@ -650,6 +650,7 @@ static int run(void)
       const size_t pass=(size_t)(6+rel);
       CHECK(pass>6 && pass<EF_PAGE && BLOB[pass]==0xc3 && BLOB+pass+1==EfStiStubs); }
     CHECK(GATES[0].vector==TimerVector && GATES[1].vector==EF_GATE_DEFAULT && GATES[0].offset!=GATES[1].offset);
+    CHECK(GATES[2].vector==1 && GATES[2].offset!=GATES[1].offset);
     CHECK(!memcmp(EfStiStubs,stub,sizeof stub) && EfStiStubs+sizeof stub<=EfStiEnd);
     CHECK(!memcmp(EfStiStoreSite-1,store_insn,sizeof store_insn));
     /* The timer handler ends with the EOI store and IRETQ (48 CF); the

@@ -571,7 +571,7 @@ Neither control runs SVM. What a processor or an outer hypervisor reports in `EX
 
 The board admits a guest page for execution at the first fetch from it and makes a read+execute page writable at the first store to it. Both are nested page faults that restart the instruction: nothing is retired and nothing is injected. The guest takes such faults in the one-instruction interrupt shadow that follows `STI` (AMD64 APM Vol. 2 §15.21.5: the shadow is saved in VMCB 068h bit 0 at `#VMEXIT` and loaded again by `VMRUN`). A Windows boot stopped on such a fetch fault when the board still refused every shadow ([trial 232](../journal/trials/232.md)). The lazy page owners accept that state when the exit interrupted no event delivery, and leave `RIP` and the shadow as the exit saved them (`stock_lazy_long_profile`, [`stock_data_walk.h`](../firmware/stock_data_walk.h)). A fault taken in a shadow together with a valid `EXITINTINFO` stays the board's `NESTED PAGE FAULT` stop, as do `TF` and an armed `DR7` breakpoint. An emulated device access inside a shadow is not one of these: the board completes it, which ends the shadow.
 
-The guest copies six 21-byte stubs into the trap pages, each across one page boundary, so that the instruction at page offset `FFBh` crosses into a page that has never been fetched from. It then runs seven cases:
+The guest copies six 21-byte stubs into the trap pages, each across one page boundary, so that the instruction at page offset `FFBh` crosses into a page that has never been fetched from. It then runs ten cases:
 
 | Case | What executes | Nested page fault under test |
 |---|---|---|
@@ -582,6 +582,11 @@ The guest copies six 21-byte stubs into the trap pages, each across one page bou
 | `STI-IRQ` | with the xAPIC timer vector pending and IF = 0: `STI`; crossing `MOV RAX,imm64`; `CLI` | fetch on the second page, in the shadow, and the shadow after the restart: the vector's handler must see the `CLI` as return `RIP` |
 | `MMIO-WRITE` | a `MOV [xAPIC EOI],EAX` that itself crosses the boundary | fetch on the second page, then the emulated store (control) |
 | `MMIO-READ` | a crossing `MOV ECX,[xAPIC version]` | the same for a load (control) |
+| `STEP-FETCH` | with `RFLAGS.TF` set by an `IRETQ`: the `RET` of a page never fetched from | fetch, with `TF` set |
+| `STEP-STORE` | the same: `MOV [page],EAX` to that page | write to a read+execute page, with `TF` set |
+| `STEP-PUSH` | the same: `NOP`, with the stack at the end of a read+execute page | the push of the `#DB` frame, during its delivery |
+
+Each `STEP` case must enter the `#DB` handler once, with the address after the instruction and `DR6` = `FFFF4FF0h`; the debug image prints `HV:EXC=0000000000000001` for each. They run at CPL 0. A board whose lazy owners refuse `TF` passes `MMIO-READ` and then stops at `STEP-FETCH` with `HV:STOCK:STOP:NESTED PAGE FAULT`.
 
 The xAPIC access before each `STI` is emulated to its end inside its own exit; nothing of it is pending when the fetch faults.
 
@@ -610,6 +615,9 @@ HV:SHADOW:F=<page 5>:IP=<page 4 + FFBh>:IDT=...
 EVENT:FIXTURE:STI:OK:CASE=MMIO-WRITE
 HV:SHADOW:F=<page 6>:IP=<page 5 + FFBh>:IDT=...
 EVENT:FIXTURE:STI:OK:CASE=MMIO-READ
+EVENT:FIXTURE:STI:OK:CASE=STEP-FETCH
+EVENT:FIXTURE:STI:OK:CASE=STEP-STORE
+EVENT:FIXTURE:STI:OK:CASE=STEP-PUSH
 EVENT:FIXTURE:STI:PASS
 HV:NPT:INTSHADOW:TOTAL=0000000000000004
 HV:STOCK:STOP:GUEST HLT
@@ -621,7 +629,7 @@ A board whose lazy owners refuse a fault taken in a shadow passes `PLAIN` and th
 
 In every `HV:NPF:` stop line, `MST`, `MVA` and `MWG` describe what the MMIO owner did with the stopping exit and nothing earlier (`MST=0`: refused at its entry check, for example because the fault interrupted a delivery; `MST=1`: not a not-present data access to a device hole, as for a fetch; a device access is retired inside one exit or not at all), and `LZ` is the stage at which the lazy execute owner refused (`LZ=1`: fault shape or processor state; `0`: it was not asked or did not refuse). `EI` is EXITINTINFO (VMCB 088h); with bit 31 set the fault interrupted an event delivery, which together with `SH=1` is a state both lazy owners refuse. The stages are listed beside `StockMmioLast.stage` and `StockLazyLast.stage` ([`stock_last_call.h`](../firmware/stock_last_call.h)).
 
-Two host controls run without a VM. `lab/tests/stock_lazy_shadow_test.c` drives the firmware's own page owners, MMIO emulation and event layer over the exits of the seven cases, then over the refused ones. `lab/tests/event_fixture_sti_replay.py` executes the assembled guest under Unicorn 2.1.4 with the board model of `event_fixture_replay.py`, on a board that admits the faults and on one that refuses them:
+Two host controls run without a VM. `lab/tests/stock_lazy_shadow_test.c` drives the firmware's own page owners, MMIO emulation and event layer over the exits of the first seven cases and over single-stepped faults, then over the refused ones. `lab/tests/event_fixture_sti_replay.py` executes the assembled guest under Unicorn 2.1.4 with the board model of `event_fixture_replay.py`, on a board that admits the faults and on one that refuses them:
 
 ```powershell
 cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_lazy_shadow_test.c
