@@ -32,32 +32,35 @@ VECTOR_LVT = 0x42
 IF = 0x200
 
 
-def assemble():
+def assemble(src=SRC, obj=OBJ):
+    """Assemble `src`, or accept a current `obj` without ml64; None, or why neither works."""
     if shutil.which('ml64'):
-        OBJ.parent.mkdir(exist_ok=True)
-        done = subprocess.run(['ml64', '/nologo', '/c', f'/Fo{OBJ}', str(SRC)], capture_output=True, text=True)
+        obj.parent.mkdir(exist_ok=True)
+        done = subprocess.run(['ml64', '/nologo', '/c', f'/Fo{obj}', str(src)], capture_output=True, text=True)
         if done.returncode:
             return 'ml64 failed: ' + done.stdout + done.stderr
-    elif not OBJ.is_file() or OBJ.stat().st_mtime < SRC.stat().st_mtime:
-        return f'{OBJ} missing or older than {SRC} and ml64 is not on PATH (see the file comment)'
+    elif not obj.is_file() or obj.stat().st_mtime < src.stat().st_mtime:
+        return f'{obj} missing or older than {src} and ml64 is not on PATH (see the file comment)'
     return None
 
 
-def load_coff(blob):
-    """(.text bytes, {public name: offset in .text}) of an x64 COFF object without relocations in .text."""
+def load_coff(blob, first, last):
+    """(.text bytes, {name: offset in .text}) of an x64 COFF object. A relocation in .text must be a
+    REL32 with both ends between the labels `first` and `last`: that distance is the same in the
+    linked image and in the guest's copy. It is resolved here as the linker does it."""
     machine, sections, _, symtab, symbols, optional, _ = struct.unpack_from('<HHIIIHH', blob, 0)
     assert machine == 0x8664 and not optional, 'not an x64 COFF object'
     strings = symtab + 18 * symbols
-    text, number = None, 0
+    text, number, relocations = None, 0, ()
     for index in range(sections):
         header = 20 + 40 * index
         name = blob[header:header + 8].rstrip(b'\0')
         size, raw = struct.unpack_from('<II', blob, header + 16)
-        relocations = struct.unpack_from('<H', blob, header + 32)[0]
         if name.startswith(b'.text'):
-            assert not relocations, 'the blob is copied as it is: a relocation would be wrong in the guest'
-            text, number = blob[raw:raw + size], index + 1
-    names, i = {}, 0
+            text, number = bytearray(blob[raw:raw + size]), index + 1
+            table, count = struct.unpack_from('<I', blob, header + 24)[0], struct.unpack_from('<H', blob, header + 32)[0]
+            relocations = [struct.unpack_from('<IIH', blob, table + 10 * n) for n in range(count)]
+    names, targets, i = {}, {}, 0
     while i < symbols:
         short, value, section, _, _, aux = struct.unpack_from('<8sIhHBB', blob, symtab + 18 * i)
         if short[:4] == b'\0\0\0\0':
@@ -66,9 +69,15 @@ def load_coff(blob):
         else:
             name = short.rstrip(b'\0').decode()
         if section == number:
-            names[name] = value
+            names[name] = targets[i] = value
         i += 1 + aux
-    return text, names
+    low, high = names[first], names[last]
+    for at, symbol, kind in relocations:
+        assert kind == 4 and low <= at < high and low <= targets.get(symbol, -1) < high, \
+            'the blob is copied as it is: this relocation would be wrong in the guest'
+        addend = struct.unpack_from('<i', text, at)[0]
+        struct.pack_into('<i', text, at, targets[symbol] + addend - (at + 4))
+    return bytes(text), names
 
 
 class Guest:
@@ -250,7 +259,7 @@ def main():
     if failure:
         print('FAIL: ' + failure)
         return 1
-    text, names = load_coff(OBJ.read_bytes())
+    text, names = load_coff(OBJ.read_bytes(), 'TscStart', 'TscEnd')
     missing = [name for name in NAMES if name not in names]
     if missing:
         print(f'FAIL: symbols missing: {missing}')
