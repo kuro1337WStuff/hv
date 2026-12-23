@@ -168,19 +168,27 @@ option casemap:none
 ;                   fails with READ = the bad value. No page of the guest is
 ;                   mapped through PA7
 ;     The guest writes the first value of each register back afterwards.
-; 10. DR-COMPAT: MOV to DR6 and DR7 from ring 0 code in compatibility mode,
-;     where the operand is 32 bits (Vol. 3, MOV DRn). The guest loads a GDT
-;     of its own with one more descriptor (L = 0, D = 1, DPL 0), puts ones in
-;     bits 63:32 of RAX and RCX, goes there with a far RET, writes DR6 from
-;     EAX and DR7 from ECX and comes back with a far RET. Both registers must
-;     read back as the low 32 bits. The processor executes both. A board that
+; 10. MOV to DR6 and DR7 from ring 0 code in compatibility mode, where the
+;     operand is 32 bits (Vol. 3, MOV DRn, physical p. 1754). The guest loads
+;     a GDT of its own with one more descriptor (L = 0, D = 1, DPL 0), goes
+;     there with a far RET, writes DR6 from EAX and DR7 from ECX and comes back
+;     with a far RET. Both registers must read back as the low 32 bits.
+;       DR-COMPAT       bits 63:32 of RAX and RCX are zero
+;       DR-COMPAT-HIGH  they are ones. The manual lists the #GP for ones there
+;                       for 64-bit mode only (p. 1755). VMware raises it here
+;                       too (trial 341). One #GP(0) at the MOV to DR6 with both
+;                       registers unchanged is the verdict GP, neither OK nor
+;                       FAIL. The guest cannot tell who raised it: a debug
+;                       image prints HV:EXC=000000000000000D at that RIP when
+;                       it came from below the board.
+;     The processor executes both. A board that
 ;     intercepts them and takes 64 bits loses the vCPU at its next VMRUN,
-;     which refuses ones in DR6 or DR7 bits 63:32 (15.5.1). The DR7 value sets no enable
+;     which refuses ones in DR6 or DR7 bits 63:32 (15.5.1, p. 989). The DR7 value sets no enable
 ;     bit and not GD. IF stays 0.
 ;     What a pass shows depends on the platform. The processor does not
 ;     preserve bits 63:32 of a GPR across the change of mode, and in
 ;     compatibility mode they are undefined and may change from cycle to
-;     cycle (Vol. 1, 3.1.2.4), so no guest code can tell whether they still
+;     cycle (Vol. 1, 3.1.2.4, p. 70), so no guest code can tell whether they still
 ;     held ones when the MOV ran. The guest prints RAX and RCX as they are
 ;     back in 64-bit code, and does not judge them: with bits 63:32 clear
 ;     there, a pass proves nothing about the board; with ones there, the ones
@@ -325,10 +333,11 @@ option casemap:none
 ;       OK: READ = bits 31:0 of WROTE
 ;   EVENT:FIXTURE:SITES:DR-COMPAT=<a>        address of the MOV to DR6; the
 ;                                            MOV to DR7 follows it
-;   EVENT:FIXTURE:DR:<OK|FAIL>:CASE=DR-COMPAT:DR6=<..>:DR7=<..>:RAX=<..>
-;       :RCX=<..>
+;   EVENT:FIXTURE:DR:<OK|GP|FAIL>:CASE=<DR-COMPAT|DR-COMPAT-HIGH>:DR6=<..>
+;       :DR7=<..>:RAX=<..>:RCX=<..>:GPS=<entries of the #GP handler>
 ;       DR6 and DR7 as read back; OK: FFFF4FF0h and F0400h. RAX and RCX, the
-;       sources, as they are after the return to 64-bit code, see part 10
+;       sources, as they are after the return to 64-bit code, see part 10.
+;       GP: DR-COMPAT-HIGH only, see there
 ;   EVENT:FIXTURE:SITES:RF-GP=<a>:RF-MSR=<a>:RF-IN=<a>:RF-PF=<a>
 ;                                            addresses of the four of part 11
 ;   EVENT:FIXTURE:RF:CONTROL:IMAGE=<RFLAGS pushed by an INT 41h that starts
@@ -344,10 +353,13 @@ option casemap:none
 ;   EVENT:FIXTURE:DELIVER:...:CASE=<RF-GP|RF-MSR|RF-IN|RF-PF>   the handler of
 ;       that INT 41h, as for part 3: once, RIP = the byte after the INT
 ;   EVENT:FIXTURE:PASS                       every part passed
+;   EVENT:FIXTURE:PASS:GP=<cases that are GP>     in place of it when no part
+;       failed and a case has the verdict GP
 ;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP|TPR
 ;       |TPR-NPF|PF|PF-NPF|BP-PF|RSM|RDPRU|MONITORX|MWAITX|CPUID|EDX
 ;       |STEP-CPUID|STEP-RDTSC|SS-CPUID|STEP-IN|MSR-ADDR|MSR-SFMASK|MSR-PAT
-;       |DR-COMPAT|RF-GP|RF-MSR|RF-IN|RF-PF> one line per failed part
+;       |DR-COMPAT|DR-COMPAT-HIGH|RF-GP|RF-MSR|RF-IN|RF-PF> one line per
+;       failed part
 ;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
 ;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
 ;       a vector without a case; S0 is the error code or the RIP
@@ -375,7 +387,7 @@ EF_PF_RIP     EQU 10h          ; pushed RIP
 EF_PF_RSP     EQU 18h          ; pushed RSP
 EF_PF_ERR     EQU 20h          ; pushed error code
 EF_PF_CR2     EQU 28h          ; CR2 as the handler read it
-EF_GP_ARMED   EQU 0B0h         ; 1 while a case of part 9 expects a #GP, 2 for RF-GP
+EF_GP_ARMED   EQU 0B0h         ; 1 while a case of part 9 expects a #GP, 2 for RF-GP, 3 in part 10
 EF_MSR_FIRST  EQU 0B8h         ; FS.base as part 9 found it
 EF_MSR_PAT    EQU 277h
 EF_MSR_SFMASK EQU 0C0000084h
@@ -396,6 +408,7 @@ EF_DR_UPPER   EQU 0FFFFFFFF00000000h
 EF_RF_START   EQU 100h         ; RFLAGS image the instruction is started with
 EF_RF_AFTER   EQU 108h         ; RFLAGS image of the last INT 41h or INT3
 EF_RF_FAULTS  EQU 110h         ; entries of the #GP or #PF handler
+EF_DR_GP      EQU 118h         ; cases of part 10 with the verdict GP; 0 at entry
 EF_RF         EQU 10000h
 EF_SEL_DATA   EQU 10h
 EF_RF_FS_EDX  EQU 8000h        ; not canonical; the handler clears EDX
@@ -450,6 +463,7 @@ EF_FAIL_RF_GP    EQU 8000000h
 EF_FAIL_RF_MSR   EQU 10000000h
 EF_FAIL_RF_IN    EQU 20000000h
 EF_FAIL_RF_PF    EQU 40000000h
+EF_FAIL_DR_HIGH  EQU 80000000h
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -1280,13 +1294,24 @@ ef_msr_pat_after:
     ef_verdict ef_n_msr_pat, EfMsrPatSite, EF_FAIL_MSR_PAT, ef_report_plain, 0
     ef_touch
 
-    ; ---- Part 10, DR-COMPAT: DR6 and DR7 written in compatibility mode ----
+    ; ---- Part 10: DR6 and DR7 written in compatibility mode ----
     ef_say ef_t_sites_dr_compat
     lea rax, EfDrCompatSite
     call ef_hex
     call ef_crlf
+    xor edx, edx
+    call ef_dr_compat
+    mov rdx, EF_DR_UPPER
+    call ef_dr_compat
+    jmp ef_dr_compat_done
+
+; One case of part 10. In: RDX = bits 63:32 of both sources, 0 for DR-COMPAT
+; and ones for DR-COMPAT-HIGH. Prints its line; EBP |= its fail bit. Keeps RBX,
+; R10 and R15.
+ef_dr_compat:
     ; Everything that has to survive goes on the boot stack: the change of
     ; mode does not preserve the upper half of any GPR.
+    push rdx
     push rbx
     push rbp
     push r10
@@ -1310,6 +1335,9 @@ ef_msr_pat_after:
     lea rax, [rbx+EF_GDT]
     mov qword ptr [rbx+EF_GDTR_OWN+2], rax
     lgdt fword ptr [rbx+EF_GDTR_OWN]
+    mov qword ptr [rbx+EF_GP_ARMED], 3
+    xor r14d, r14d
+    mov r8, [rsp+30h]           ; RDX as pushed first
     mov edx, EF_SEL_CODE64      ; frame of the 32-bit far RET: EIP, then CS
     shl rdx, 32
     lea rax, ef_dr_compat_back
@@ -1318,8 +1346,10 @@ ef_msr_pat_after:
     push EF_SEL_CODE32          ; frame of the 64-bit far RET: RIP, then CS
     lea rax, EfDrCompatSite
     push rax
-    mov rax, EF_DR_UPPER OR EF_DR6_KEPT
-    mov rcx, EF_DR_UPPER OR EF_DR7_KEPT
+    mov eax, EF_DR6_KEPT        ; zero-extended
+    or rax, r8
+    mov ecx, EF_DR7_KEPT
+    or rcx, r8
     db 48h, 0CBh                ; RETF, 64-bit operand size
     ; 32-bit code up to the RETF. It must write no register.
 EfDrCompatSite LABEL BYTE
@@ -1328,6 +1358,8 @@ EfDrCompatSite LABEL BYTE
     db 0CBh                     ; RETF, 32-bit operand size
 ef_dr_compat_back:
     mov esp, esp                ; clears bits 63:32; the stack is below 4 GiB
+    mov r14d, r14d
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
     mov r8, rax
     mov r9, rcx
     mov rax, dr6
@@ -1337,28 +1369,64 @@ ef_dr_compat_back:
     lgdt fword ptr [EfStart + EF_TSS_OFFSET + EF_GDTR_FIRST]
     pop rax
     mov dr7, rax
+    mov rsi, rax
     pop rax
     mov dr6, rax
     pop r15
     pop r10
     pop rbp
     pop rbx
+    pop rdx
+    test r14d, r14d
+    jnz short ef_dr_compat_gp
     mov eax, EF_DR6_KEPT        ; zero-extended
     cmp r11, rax
     jne short ef_dr_compat_bad
     cmp rdi, EF_DR7_KEPT
     jne short ef_dr_compat_bad
-    ef_say ef_t_dr_ok
-    jmp short ef_dr_compat_values
+    lea rsi, ef_t_dr_ok
+    mov ecx, ef_t_dr_ok_len
+    jmp short ef_dr_compat_say
+ef_dr_compat_gp:                ; RAX, RSI = DR6, DR7 before; R12, R13: ef_gp_compat
+    test rdx, rdx
+    jz short ef_dr_compat_bad
+    cmp r14d, 1
+    jne short ef_dr_compat_bad
+    test r12, r12
+    jnz short ef_dr_compat_bad
+    cmp r11, rax
+    jne short ef_dr_compat_bad
+    cmp rdi, rsi
+    jne short ef_dr_compat_bad
+    lea rax, EfDrCompatSite
+    cmp r13, rax
+    jne short ef_dr_compat_bad
+    inc qword ptr [EfStart + EF_TSS_OFFSET + EF_DR_GP]
+    lea rsi, ef_t_dr_gp
+    mov ecx, ef_t_dr_gp_len
+    jmp short ef_dr_compat_say
 ef_dr_compat_bad:
-    or ebp, EF_FAIL_DR_COMPAT
-    ef_say ef_t_dr_fail
+    mov eax, EF_FAIL_DR_COMPAT
+    mov ecx, EF_FAIL_DR_HIGH
+    test rdx, rdx
+    cmovnz eax, ecx
+    or ebp, eax
+    lea rsi, ef_t_dr_fail
+    mov ecx, ef_t_dr_fail_len
+ef_dr_compat_say:
+    mov r12, rdx
+    call ef_print
+    test r12, r12
+    jz short ef_dr_compat_values
+    ef_say ef_t_dr_high
 ef_dr_compat_values:
     ef_field ef_t_dr6, r11
     ef_field ef_t_dr7, rdi
     ef_field ef_t_rax, r8
     ef_field ef_t_rcx, r9
-    call ef_crlf
+    ef_field ef_t_gps, r14
+    jmp ef_crlf
+ef_dr_compat_done:
     ef_touch
 
     ; ---- Part 11: completed instructions that start with RFLAGS.RF set ----
@@ -1469,8 +1537,14 @@ ef_rf_pf_after:
 
     ; ---- Verdict ----
     test ebp, ebp
-    jnz short ef_failed
+    jnz ef_failed
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_DR_GP], 0
+    jne short ef_passed_gp
     ef_say ef_t_pass
+    jmp ef_halt
+ef_passed_gp:
+    ef_field ef_t_pass_gp, <qword ptr [EfStart + EF_TSS_OFFSET + EF_DR_GP]>
+    call ef_crlf
     jmp ef_halt
 ef_failed:
     ef_fail_line EF_FAIL_APICBASE, ef_t_fail_apicbase
@@ -1500,6 +1574,7 @@ ef_failed:
     ef_fail_line EF_FAIL_MSR_SFMASK, ef_t_fail_msr_sfmask
     ef_fail_line EF_FAIL_MSR_PAT, ef_t_fail_msr_pat
     ef_fail_line EF_FAIL_DR_COMPAT, ef_t_fail_dr_compat
+    ef_fail_line EF_FAIL_DR_HIGH, ef_t_fail_dr_high
     ef_fail_line EF_FAIL_RF_GP, ef_t_fail_rf_gp
     ef_fail_line EF_FAIL_RF_MSR, ef_t_fail_rf_msr
     ef_fail_line EF_FAIL_RF_IN, ef_t_fail_rf_in
@@ -1908,12 +1983,17 @@ EfUd LABEL BYTE
 ; [RSP+8] RIP, [RSP+20h] RSP. As for #UD, and R9 = the error code. A #GP no
 ; case armed goes to EfTrap, which reports the frame and stops. For RF-GP it
 ; does none of that: it keeps the pushed RFLAGS, clears EDX, which makes the
-; value canonical, disarms itself and returns to the WRMSR.
+; value canonical, disarms itself and returns to the WRMSR. For part 10 it
+; counts in R14D; the first time R12 = the error code, R13 = the RIP, and it
+; returns to ef_dr_compat_back in 64-bit code, with the frame of the far RET
+; that did not run taken off the stack. It clobbers RDX there.
 EfGp LABEL BYTE
     cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
     je ef_trap
     cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 2
     je short ef_gp_restart
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 3
+    je short ef_gp_compat
     inc r14d
     mov r9, [rsp]
     mov r13, [rsp+8]
@@ -1927,6 +2007,21 @@ ef_gp_restart:
     inc qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_FAULTS]
     mov qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
     xor edx, edx
+    add rsp, 8
+    iretq
+ef_gp_compat:
+    inc r14d
+    cmp r14d, 1
+    jne short ef_gp_compat_return
+    mov r12, [rsp]
+    mov r13, [rsp+8]
+    lea rdx, ef_dr_compat_back
+    mov [rsp+8], rdx
+    mov qword ptr [rsp+10h], EF_SEL_CODE64
+    mov edx, dword ptr [rsp+20h]
+    add edx, 8
+    mov [rsp+20h], rdx
+ef_gp_compat_return:
     add rsp, 8
     iretq
 
@@ -2035,6 +2130,7 @@ ef_text ef_t_dr6_ok,        <'EVENT:FIXTURE:DR6:OK:CASE='>
 ef_text ef_t_dr6_fail,      <'EVENT:FIXTURE:DR6:FAIL:CASE='>
 ef_text ef_t_dr6,           <':DR6='>
 ef_text ef_t_pass,          <'EVENT:FIXTURE:PASS', 13, 10>
+ef_text ef_t_pass_gp,       <'EVENT:FIXTURE:PASS:GP='>
 ef_text ef_t_fail_apicbase, <'EVENT:FIXTURE:FAIL:APICBASE', 13, 10>
 ef_text ef_t_fail_soft,     <'EVENT:FIXTURE:FAIL:SOFT', 13, 10>
 ef_text ef_t_fail_bp,       <'EVENT:FIXTURE:FAIL:BP', 13, 10>
@@ -2099,10 +2195,14 @@ ef_text ef_t_fail_msr_pat,  <'EVENT:FIXTURE:FAIL:MSR-PAT', 13, 10>
 ef_text ef_t_sites_dr_compat, <'EVENT:FIXTURE:SITES:DR-COMPAT='>
 ef_text ef_t_dr_ok,         <'EVENT:FIXTURE:DR:OK:CASE=DR-COMPAT'>
 ef_text ef_t_dr_fail,       <'EVENT:FIXTURE:DR:FAIL:CASE=DR-COMPAT'>
+ef_text ef_t_dr_gp,         <'EVENT:FIXTURE:DR:GP:CASE=DR-COMPAT'>
+ef_text ef_t_dr_high,       <'-HIGH'>
+ef_text ef_t_gps,           <':GPS='>
 ef_text ef_t_dr7,           <':DR7='>
 ef_text ef_t_rax,           <':RAX='>
 ef_text ef_t_rcx,           <':RCX='>
 ef_text ef_t_fail_dr_compat, <'EVENT:FIXTURE:FAIL:DR-COMPAT', 13, 10>
+ef_text ef_t_fail_dr_high,  <'EVENT:FIXTURE:FAIL:DR-COMPAT-HIGH', 13, 10>
 ef_text ef_t_sites_rf_gp,   <'EVENT:FIXTURE:SITES:RF-GP='>
 ef_text ef_t_site_rf_msr,   <':RF-MSR='>
 ef_text ef_t_site_rf_in,    <':RF-IN='>

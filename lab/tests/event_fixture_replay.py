@@ -193,7 +193,11 @@ class Board:
     stored and the next VMRUN refuses the VMCB). MOV to DR<n> in
     compatibility mode, <n> 6 or 7: 'dr-wide:<n>' (all 64 bits are stored and
     read back), 'dr-lost:<n>' (nothing is stored), 'dr-invalid' (all 64 bits
-    are stored and the next VMRUN refuses ones in bits 63:32). In the MSR
+    are stored and the next VMRUN refuses ones in bits 63:32). 'dr-gp' is what
+    VMware does (trial 341): one #GP(0) at the MOV to DR6 when bits 63:32 are
+    ones. Its wrong forms: 'dr-gp-all' (also when they are zero), 'dr-gp-late'
+    (at the MOV to DR7), 'dr-gp-stored' (DR6 is written all the same),
+    'dr-gp-err' (error code 8), 'dr-gp-twice'. In the MSR
     entries the name 'rf' is the refused WRMSR of case RF-GP.
     Instructions that start with RFLAGS.RF set, <name> a value of RF_INSN:
     'refuse-rf:<name>' (the board stops there), 'rf-kept:<name>' (RF is still
@@ -443,7 +447,8 @@ class Board:
         else:
             image = RF if kind == 'soft' and rip - 2 == self.rf_at else 0
         image = flags | (0 if 'rf-hidden' in self.faults else image)
-        frame = [rip, 0x08, image, old - 8 if 'wrong-rsp:%x' % vector in self.faults else old, 0x10]
+        cs = self.reg(x.UC_X86_REG_CS)
+        frame = [rip, cs, image, old - 8 if 'wrong-rsp:%x' % vector in self.faults else old, 0x10]
         if error is not None:
             frame.insert(0, error)
         low_end = top - 8 * len(frame)
@@ -467,6 +472,17 @@ class Board:
         if self.rights.get(low_end & ~(PAGE - 1)) not in (RW, RWX) or self.rights.get(page) not in (RW, RWX):
             raise Stop('interrupt frame outside guest memory')
         m.mem_write(low_end, struct.pack('<%dQ' % len(frame), *frame))
+        if cs != 0x08:
+            # From the compatibility code of part 10. Writing CS leaves Unicorn
+            # decoding 32-bit code, so its own 32-bit far RET, the one behind
+            # the two MOVs, changes the mode. It needs 8 bytes of stack.
+            below = bytes(m.mem_read(low_end - 8, 8))
+            m.mem_write(low_end - 8, struct.pack('<II', handler, 0x08))
+            self.reg(x.UC_X86_REG_RSP, low_end - 8)
+            m.emu_start(rip + bytes(m.mem_read(rip, 7)).index(b'\xcb'), 0, 0, 1)
+            m.mem_write(low_end - 8, below)
+            if (self.reg(x.UC_X86_REG_RIP), self.reg(x.UC_X86_REG_CS)) != (handler, 0x08):
+                raise Stop('no way out of compatibility mode')
         self.reg(x.UC_X86_REG_RSP, low_end)
         self.reg(x.UC_X86_REG_EFLAGS, flags & ~0x300)  # IF, TF; RF is out already
         self.reg(x.UC_X86_REG_RIP, handler)
@@ -679,7 +695,7 @@ class Board:
         compatibility mode from 64-bit code. False ends the run."""
         cs, gdt = self.reg(x.UC_X86_REG_CS), self.reg(x.UC_X86_REG_GDTR)[1]
         narrow = not struct.unpack('<Q', self.m.mem_read(gdt + (cs & ~7), 8))[0] >> 53 & 1
-        if narrow and not self.dr_writes:
+        if narrow and n == 6:                       # the first instruction there
             for name in ('RAX', 'RCX', 'RDX', 'RBX', 'RSP', 'RBP', 'RSI', 'RDI', *('R%d' % r for r in range(8, 16))):
                 register = getattr(x, 'UC_X86_REG_' + name)
                 if 'upper-clear' in self.faults:
@@ -687,6 +703,14 @@ class Board:
                 elif 'upper-junk' in self.faults and name not in ('RAX', 'RCX'):
                     self.reg(register, self.reg(register) & 0xFFFFFFFF | 0xA5A5A5A5 << 32)
         value = self.reg(source)
+        fault = next((f for f in self.faults if f.startswith('dr-gp')), None)
+        if narrow and fault and n == (7 if fault == 'dr-gp-late' else 6) and (value >> 32 or fault == 'dr-gp-all'):
+            if fault == 'dr-gp-stored':
+                self.dr6 = value & 0xFFFFFFFF
+            self.deliver(13, 'exception', rip, error=8 if fault == 'dr-gp-err' else 0)
+            if fault == 'dr-gp-twice':
+                self.again = (rip + 7, 13, 'exception')  # behind the two MOVs and the RETF
+            return True
         if narrow:
             self.dr_writes.append((n, value))
             if 'dr-wide:%d' % n not in self.faults and 'dr-invalid' not in self.faults:
@@ -835,9 +859,9 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=BP-PF'])
         self.assertTrue(lines[25].startswith('EVENT:FIXTURE:SITES:RSM='))
         absent = hexes(lines[25])
-        self.assertEqual(lines[48:], self.rf_lines(b, lines) + ['EVENT:FIXTURE:PASS', ''])
+        self.assertEqual(lines[49:], self.rf_lines(b, lines) + ['EVENT:FIXTURE:PASS', ''])
         self.assertEqual(b.rf_run, list(self.RF_CASES))
-        self.assertEqual(lines[26:48], [
+        self.assertEqual(lines[26:49], [
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RSM',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RDPRU',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MONITORX',
@@ -860,11 +884,10 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:MSR:OK:CASE=MSR-PAT:ERR=%016X:OLD=%016X:READ=%016X' % (0, MSR_RESET[PAT], MSR_RESET[PAT]),
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=MSR-PAT',
             lines[46],
-            'EVENT:FIXTURE:DR:OK:CASE=DR-COMPAT:DR6=%016X:DR7=%016X:RAX=%016X:RCX=%016X' % (
-                DR_KEPT[6], DR_KEPT[7], DR_UPPER | DR_KEPT[6], DR_UPPER | DR_KEPT[7])])
+            self.dr_line('OK', high=False), self.dr_line('OK')])
         self.assertTrue(lines[46].startswith('EVENT:FIXTURE:SITES:DR-COMPAT='))
         self.assertEqual(bytes(b.m.mem_read(hexes(lines[46])['DR-COMPAT'], 7)), MOV_DR6_RAX + MOV_DR7_RCX + b'\xcb')
-        self.assertEqual(b.dr_writes, [(n, DR_UPPER | DR_KEPT[n]) for n in (6, 7)])
+        self.assertEqual(b.dr_writes, [(n, upper | DR_KEPT[n]) for upper in (0, DR_UPPER) for n in (6, 7)])
         self.assertEqual(b.dr7, DR7_RESET)   # DR6 is checked with the single step below
         self.assertEqual((b.reg(x.UC_X86_REG_CS), b.reg(x.UC_X86_REG_GDTR)[1:3]), (8, (b.cpu['gdt_base'], b.cpu['gdt_limit'])))
         self.assertTrue(lines[40].startswith('EVENT:FIXTURE:SITES:MSR-ADDR='))
@@ -1438,9 +1461,11 @@ class EventFixtureReplay(unittest.TestCase):
 
     # ---- part 10: DR6 and DR7 written in compatibility mode ----
     @staticmethod
-    def dr_line(verdict, dr6, dr7, upper=DR_UPPER):
-        return 'EVENT:FIXTURE:DR:%s:CASE=DR-COMPAT:DR6=%016X:DR7=%016X:RAX=%016X:RCX=%016X' % (
-            verdict, dr6, dr7, upper | DR_KEPT[6], upper | DR_KEPT[7])
+    def dr_line(verdict, dr6=DR_KEPT[6], dr7=DR_KEPT[7], high=True, upper=DR_UPPER, gps=0):
+        """The line of DR-COMPAT-HIGH, or with high=False that of DR-COMPAT."""
+        upper = upper if high else 0
+        return 'EVENT:FIXTURE:DR:%s:CASE=DR-COMPAT%s:DR6=%016X:DR7=%016X:RAX=%016X:RCX=%016X:GPS=%016X' % (
+            verdict, '-HIGH' if high else '', dr6, dr7, upper | DR_KEPT[6], upper | DR_KEPT[7], gps)
 
     def dr_run(self, *faults):
         """One run; a guest that reached its end has restored DR6 and DR7.
@@ -1457,19 +1482,45 @@ class EventFixtureReplay(unittest.TestCase):
 
     def test_wide_or_lost_dr_write_fails_its_case(self):
         for n, reset in ((6, DR6_RESET), (7, DR7_RESET)):
-            for fault, read in (('dr-wide:%d' % n, DR_UPPER | DR_KEPT[n]), ('dr-lost:%d' % n, reset)):
+            # 64 bits taken: only the case with ones there can see it.
+            b, lines, start = self.dr_run('dr-wide:%d' % n)
+            self.assertEqual([l for l in lines[:start] if ':FAIL' in l], [], lines)
+            self.assertEqual(lines[start + 1:], [
+                self.dr_line('OK', high=False), self.dr_line('FAIL', **{'dr%d' % n: DR_UPPER | DR_KEPT[n]}),
+                'EVENT:FIXTURE:FAIL:DR-COMPAT-HIGH', ''])
+            self.assertEqual(b.stop, 'GUEST HLT')
+            b, lines, start = self.dr_run('dr-lost:%d' % n)
+            self.assertEqual(lines[start + 1:], [
+                self.dr_line('FAIL', **{'dr%d' % n: reset}, high=False), self.dr_line('FAIL', **{'dr%d' % n: reset}),
+                'EVENT:FIXTURE:FAIL:DR-COMPAT', 'EVENT:FIXTURE:FAIL:DR-COMPAT-HIGH', ''])
+
+    def test_platform_gp_for_the_upper_halves_has_its_own_verdict(self):
+        b, lines, start = self.dr_run('dr-gp')      # dr_run has seen part 11 pass behind it
+        self.assertEqual(lines[start + 1:], [
+            self.dr_line('OK', high=False), self.dr_line('GP', DR6_RESET, DR7_RESET, gps=1),
+            'EVENT:FIXTURE:PASS:GP=0000000000000001', ''])
+        self.assertEqual([l for l in lines if ':FAIL' in l], [])
+        self.assertEqual((b.stop, b.reg(x.UC_X86_REG_CS)), ('GUEST HLT', 8))
+        self.assertEqual(b.delivered.count(13), 4)  # MSR-ADDR, MSR-PAT, this one, RF-GP
+
+    def test_any_other_gp_of_part_ten_fails(self):
+        high = 'EVENT:FIXTURE:FAIL:DR-COMPAT-HIGH'
+        for fault, dr6, gps in (('dr-gp-late', DR_KEPT[6], 1), ('dr-gp-stored', DR_KEPT[6], 1),
+                                ('dr-gp-err', DR6_RESET, 1), ('dr-gp-twice', DR6_RESET, 2)):
+            with self.subTest(fault=fault):
                 b, lines, start = self.dr_run(fault)
-                self.assertEqual([l for l in lines[:start] if ':FAIL' in l], [], lines)
-                self.assertEqual(lines[start + 1:], [self.dr_line('FAIL', **{**{'dr%d' % k: v for k, v in DR_KEPT.items()},
-                                                                             'dr%d' % n: read}),
-                                                     'EVENT:FIXTURE:FAIL:DR-COMPAT', ''])
-                self.assertEqual(b.stop, 'GUEST HLT')
+                self.assertEqual(lines[start + 1:], [
+                    self.dr_line('OK', high=False), self.dr_line('FAIL', dr6, DR7_RESET, gps=gps), high, ''])
+        b, lines, start = self.dr_run('dr-gp-all')
+        self.assertEqual(lines[start + 1:], [
+            self.dr_line('FAIL', DR6_RESET, DR7_RESET, high=False, gps=1), self.dr_line('GP', DR6_RESET, DR7_RESET, gps=1),
+            'EVENT:FIXTURE:FAIL:DR-COMPAT', ''])
 
     def test_board_without_the_dr_fix_ends_at_the_dr6_write(self):
         b, lines, start = self.dr_run('dr-invalid')
         self.assertEqual(b.stop, 'INVALID VMCB')
         self.assertEqual([l for l in lines if ':FAIL' in l], [], lines)
-        self.assertEqual(lines[start + 1:], [''])
+        self.assertEqual(lines[start + 1:], [self.dr_line('OK', high=False), ''])
         self.assertEqual(b.reg(x.UC_X86_REG_RIP), hexes(lines[start])['DR-COMPAT'])
 
     def test_cleared_upper_halves_show_in_the_line_and_hide_the_defect(self):
@@ -1477,11 +1528,12 @@ class EventFixtureReplay(unittest.TestCase):
         # board without the fix passes too, and the line says so.
         for faults in (('upper-clear',), ('upper-clear', 'dr-invalid')):
             b, lines, start = self.dr_run(*faults)
-            self.assertEqual(lines[start + 1:], [self.dr_line('OK', DR_KEPT[6], DR_KEPT[7], 0), 'EVENT:FIXTURE:PASS', ''])
+            self.assertEqual(lines[start + 1:], [self.dr_line('OK', high=False), self.dr_line('OK', upper=0),
+                                                 'EVENT:FIXTURE:PASS', ''])
 
     def test_junk_in_the_other_upper_halves_changes_nothing(self):
         b, lines, start = self.dr_run('upper-junk')
-        self.assertEqual(lines[start + 1:], [self.dr_line('OK', DR_KEPT[6], DR_KEPT[7]), 'EVENT:FIXTURE:PASS', ''])
+        self.assertEqual(lines[start + 1:], [self.dr_line('OK', high=False), self.dr_line('OK'), 'EVENT:FIXTURE:PASS', ''])
         self.assertEqual(b.stop, 'GUEST HLT')
 
     # ---- part 11: completed instructions that start with RFLAGS.RF set ----
