@@ -331,6 +331,23 @@
 #error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault or the TSC probe
 #endif
 
+/** 1 to 5 in the images reset-fixture, -kbc, -port92, -shutdown and -poweroff, 0
+ * in every other one: the board's one vCPU starts in reset_guest.asm, which asks
+ * for a reset or a power-off that way at every start. The one fixture guest with
+ * HV_GUEST_RESET = 1. */
+#ifndef HV_RESET_FIXTURE
+#define HV_RESET_FIXTURE 0
+#endif
+#if HV_RESET_FIXTURE < 0 || HV_RESET_FIXTURE > 5
+#error hv_config.h: HV_RESET_FIXTURE is 0 to 5
+#endif
+#if HV_RESET_FIXTURE && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 1
+#error hv_config.h: HV_RESET_FIXTURE is not built with HV_STOCK_SMP = 1 or 2
+#endif
+#if HV_RESET_FIXTURE && (defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE)
+#error hv_config.h: HV_RESET_FIXTURE is not built together with another guest or a fault
+#endif
+
 /** 1: a reset or a power-off by the guest, a triple fault included, is carried
  * out on the machine (stock_machine_end.h). 0: each of them ends the run with a
  * stop of its own. A fixture guest never resets on purpose, and a machine that
@@ -385,7 +402,8 @@ enum {
  * dead (HV_FEXIT_EVENTS); 61h the stress guest (HV_SMP_STRESS), 62h to 67h the
  * same with HV_FAULT_SMP 1 to 6; 70h the observation image of the processor
  * start (HV_APSTART_OBSERVE); 71h to 74h the multiprocessor fixture with start
- * pages the board must refuse (HV_SMP_FIXTURE 3 to 6). */
+ * pages the board must refuse (HV_SMP_FIXTURE 3 to 6); 91h to 95h the reset
+ * fixture (HV_RESET_FIXTURE 1 to 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -409,6 +427,8 @@ enum {
 #define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)
 #elif HV_FEXIT_EVENTS
 #define HV_CFG_FIXTURE (0x50 + HV_FEXIT_EVENTS)
+#elif HV_RESET_FIXTURE
+#define HV_CFG_FIXTURE (0x90 + HV_RESET_FIXTURE)
 #elif HV_APSTART_OBSERVE
 #define HV_CFG_FIXTURE 0x70
 #else

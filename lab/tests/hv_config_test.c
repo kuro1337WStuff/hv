@@ -38,9 +38,11 @@ _Static_assert(HvCfgForcedExit == 0x100, "the forced exit's bit is above every c
 #define EXPECT_FIX 0 /* no fixture guest and no fault */
 #endif
 /* The board that starts at the reset vector, with or without a fault, resets
- * the machine for its guest; an image with a fixture guest does not. */
+ * the machine for its guest; an image with a fixture guest does not, except the
+ * reset fixture (91h to 95h). */
 #ifndef EXPECT_RESET
-#define EXPECT_RESET (EXPECT_FIX == 0 || EXPECT_FIX == 0x10 || EXPECT_FIX == 0x20 || EXPECT_FIX == 0x70 || EXPECT_FIX == 0x80)
+#define EXPECT_RESET (EXPECT_FIX == 0 || EXPECT_FIX == 0x10 || EXPECT_FIX == 0x20 || EXPECT_FIX == 0x70 || EXPECT_FIX == 0x80 || \
+                      EXPECT_FIX > 0x90)
 #endif
 _Static_assert(HV_GUEST_RESET == EXPECT_RESET, "whether the guest's reset is the machine's");
 _Static_assert(HV_CFG_MASK == (EXPECT_MASK | EXPECT_RESET << 9), "components compiled in, and the reset's bit");

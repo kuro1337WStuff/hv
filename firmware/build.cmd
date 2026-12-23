@@ -502,6 +502,15 @@ rem                   timer is dead behind its self-test: every part must
 rem                   fail with LOST, and HV:FEXIT:TOTAL must count the lost
 rem                   interrupts. A probe word: not with another one, a
 rem                   fixture guest, a fault word or smp.
+rem   reset-fixture, reset-fixture-kbc, reset-fixture-port92,
+rem   reset-fixture-shutdown, reset-fixture-poweroff
+rem                   a fixture image: the one vCPU starts in reset_guest.asm,
+rem                   which asks for a reset by port CF9h, port 64h, port 92h
+rem                   or a triple fault, or for a power-off
+rem                   (HV_RESET_FIXTURE=1 to 5). The machine must start again,
+rem                   or turn off. It does so at every start: end the run at
+rem                   the second HV:STOCK:RUN. A probe word like the ones
+rem                   above.
 rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
 rem component: no preset turns it on. It combines with every other word except
 rem +smp2, and so not with a multiprocessor fixture: its rules are written for
@@ -535,6 +544,8 @@ rem   -keepvector                      the fault of INIT
 rem   -nearflush                       the fault of the flush
 rem   -tsc-probe[-negative]            the TSC probe
 rem   -fexit-events[-negative|-lost]   the forced-exit guest, in its place
+rem   -reset-fixture[-kbc|-port92|-shutdown|-poweroff]
+rem                                    the reset fixture, in its place too
 rem   -apstart-observe                 the observation of the processor start
 rem   -smp1 | -smp2                    HV_STOCK_SMP
 rem   -forced-exit                     the forced exit, last in the name
@@ -590,6 +601,11 @@ if /i "%WORD%"=="tsc-probe-negative" set "PROBE_MODE=2"
 if /i "%WORD%"=="fexit-events" set "PROBE_MODE=1"
 if /i "%WORD%"=="fexit-events-negative" set "PROBE_MODE=2"
 if /i "%WORD%"=="fexit-events-lost" set "PROBE_MODE=3"
+if /i "%WORD%"=="reset-fixture" set "PROBE_MODE=1"
+if /i "%WORD%"=="reset-fixture-kbc" set "PROBE_MODE=2"
+if /i "%WORD%"=="reset-fixture-port92" set "PROBE_MODE=3"
+if /i "%WORD%"=="reset-fixture-shutdown" set "PROBE_MODE=4"
+if /i "%WORD%"=="reset-fixture-poweroff" set "PROBE_MODE=5"
 if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
@@ -674,9 +690,14 @@ if defined STOCK_PROBE if /i "%STOCK_PROBE:~0,12%"=="fexit-events" (
   set "PROBE_DEFINE=HV_FEXIT_EVENTS"
   set "PROBE_ASM=fexit_guest"
 )
+if defined STOCK_PROBE if /i "%STOCK_PROBE:~0,13%"=="reset-fixture" (
+  set "PROBE_NAME=reset fixture"
+  set "PROBE_DEFINE=HV_RESET_FIXTURE"
+  set "PROBE_ASM=reset_guest"
+)
 if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The %PROBE_NAME% is not built with a fixture guest. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FAULT (echo The %PROBE_NAME% is not built with a fault word. & exit /b 1)
-if "%PROBE_DEFINE%"=="HV_FEXIT_EVENTS" if not "%SW_smp%"=="0" (echo The %PROBE_NAME% is not built with per-processor bring-up. & exit /b 1)
+if not "%PROBE_DEFINE%"=="HV_TSC_PROBE" if not "%SW_smp%"=="0" (echo The %PROBE_NAME% is not built with per-processor bring-up. & exit /b 1)
 if defined STOCK_PROBE if "%SW_smp%"=="2" (echo The %PROBE_NAME% is not built with HV_STOCK_SMP = 2. & exit /b 1)
 set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"

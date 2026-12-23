@@ -21,7 +21,7 @@
 #include "stock_dxe_admit.h"
 #include "stock_pei_admit.h"
 #include "stock_flash_noop.h"
-#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS
+#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_RESET_FIXTURE
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
 #ifdef HV_SMP_FIXTURE
@@ -74,6 +74,11 @@ extern const EventFixtureGate TscGates[], TscGatesEnd[];
 /* fexit_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
 extern const UINT8 FxStart[], FxEnd[];
 extern const EventFixtureGate FxGates[], FxGatesEnd[];
+#endif
+#if HV_RESET_FIXTURE
+/* reset_guest.asm: the same. */
+extern const UINT8 RfStart[], RfEnd[];
+extern const EventFixtureGate RfGates[], RfGatesEnd[];
 #endif
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 #if HV_STOCK_SMP >= 2
@@ -2442,6 +2447,13 @@ static const char *run_standalone_l2(void *reservation)
      * the forced-exit guest (fexit_fixture.h). */
     reason=event_fixture_cold(v->vmcb,arena,FxStart,(UINTN)(FxEnd-FxStart),FxGates,(UINTN)(FxGatesEnd-FxGates),EF_MODE_RUN);
     if (reason) return reason;
+#endif
+#if HV_RESET_FIXTURE
+    /* build.cmd ... reset-fixture[-...]: the audited cold board starts in the
+     * guest that asks for a reset; RCX is the way it takes. */
+    reason=event_fixture_cold(v->vmcb,arena,RfStart,(UINTN)(RfEnd-RfStart),RfGates,(UINTN)(RfGatesEnd-RfGates),EF_MODE_RUN);
+    if (reason) return reason;
+    *stock_cpu_gpr(v->vmcb,v->frame,1)=HV_RESET_FIXTURE;
 #endif
     UINT8 gdtrs[20];
     if (!W01PrepareHostGdt(cpu->host_gdt,gdtrs)) return "HOST GDT";
