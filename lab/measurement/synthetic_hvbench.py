@@ -8,6 +8,9 @@ newer than the guest's last window, wire receipts carry the guest's exit counts)
 lab/guest/hvbench.c and firmware/stock_exit_profile.h; lab/tests/hvbench_wire_test.c checks
 the real program against those formats.
 """
+import itertools
+import re
+
 QPC_HZ = 10_000_000                       # invented: 100 ns per QPC tick in both arms
 HOST_TSC_PER_TICK = 300                   # invented hypervisor TSC: 3.0 GHz
 GUEST_TSC_PER_TICK = {'hv': 250, 'nohv': 300}
@@ -218,6 +221,75 @@ def logon_receipts(count):
     """Another client's establish / exit count / retire at logon (what hvwire sends)."""
     return ('HV:STOCK:RUN\r\n' + receipt(wire_pack(12, 0, 0), ACK) + receipt(wire_pack(32, 1), count) +
             receipt(wire_pack(12, 0, 1), ACK))
+
+
+ABORTED = 0xF0000000                      # layout 4's row of entries given up before VMRUN
+ABORTS = (3, 2_100)                       # invented: (count, host cycles) of that row in every window and the dump
+LOCK_CYCLES = (900, 700)                  # invented: #VMEXIT to board lock, per vCPU
+
+
+def two_shares(total, host, serial, elapsed):
+    """The two vCPUs' shares of a window whose asker, vCPU 0, saw @elapsed: (exits, host, guest, lock, elapsed)
+    each. vCPU 1 has a quarter of the exits and of the host cycles and the same span."""
+    parts = []
+    for vcpu, lock in enumerate(LOCK_CYCLES):
+        share = lambda n: n - n // 4 if vcpu == 0 else n // 4
+        used = share(host) + lock + (serial if vcpu == 0 else 0)
+        parts.append((share(total), share(host), elapsed - used, lock, elapsed))
+    return parts
+
+
+def two_vcpus(guest_log, serial_log):
+    """A profile or timing pass of today's format as a board with two vCPUs would have written it: every
+    window and the serial dump in layout 4, the program moving between the vCPUs from one wire request to
+    the next. The entry stub retires nothing on such a board: its cycles become guest time."""
+    def window(match):
+        text = match[0]
+        value = lambda key: int(re.search(rf' {key}=(\d+)', text)[1])
+        host, serial, total = value('host_cycles') + ABORTS[1], value('serial_cycles'), value('total_exits')
+        shares = two_shares(total, host, serial, value('tsc_elapsed'))
+        edits = dict(rows=value('rows') + 1, host_cycles=host, guest_cycles=sum(s[2] for s in shares), fast_count=0,
+                     fast_cycles=0)
+        head, *rows = text.splitlines()
+        for key, new in edits.items():
+            head = re.sub(rf' {key}=\d+', f' {key}={new}', head, count=1)
+        head = re.sub(r'( tsc_backward=\d+)', rf'\1 vcpus=2 lock_cycles={sum(LOCK_CYCLES)} '
+                                              rf'elapsed_sum={sum(s[4] for s in shares)}', head, count=1)
+        named = re.search(r' workload=\S+ window=\S+', head)[0]
+        rows.append(f'HVBENCH_XEXIT v=1{named} exitcode=0x{ABORTED:x} count={ABORTS[0]} cycles={ABORTS[1]}')
+        rows += [f'HVBENCH_XVCPU v=1{named} vcpu={n} exits={s[0]} host_cycles={s[1]} guest_cycles={s[2]} '
+                 f'lock_cycles={s[3]} tsc_elapsed={s[4]} tsc_backward=0' for n, s in enumerate(shares)]
+        return '\n'.join([head] + rows) + '\n'
+
+    def dump(match):
+        text = match[0]
+        value = lambda key: int(re.search(rf':{key}=([0-9A-F]+)', text)[1], 16)
+        host, serial = value('HOST') + ABORTS[1], value('SERIAL')
+        shares = two_shares(value('TOTAL'), host, serial, value('TSC'))
+        text = text.replace(':V=0000000000000002:', ':V=0000000000000004:')
+        for key, new in (('HOST', host), ('GUEST', sum(s[2] for s in shares))):
+            text = re.sub(rf':{key}=[0-9A-F]+', f':{key}={new:016X}', text, count=1)
+        text = re.sub(r'(:BACK=[0-9A-F]+)', rf'\1:VCPUS={2:016X}:LOCK={sum(LOCK_CYCLES):016X}:'
+                                            rf'ELAPSED={sum(s[4] for s in shares):016X}', text, count=1)
+        text = text.replace('HV:XPROF:OVF:', f'HV:XPROF:K={ABORTED:016X}:N={ABORTS[0]:016X}:C={ABORTS[1]:016X}\r\n'
+                                             'HV:XPROF:OVF:')
+        text = re.sub('FAST:N=[0-9A-F]+:C=[0-9A-F]+', f'FAST:N={0:016X}:C={0:016X}', text)
+        return re.sub('END:ROWS=([0-9A-F]+)', lambda m: f'END:ROWS={int(m[1], 16) + 1:016X}', text)
+
+    serial_log = re.sub(r'(HV:CFG:.*):SMP=[0-9A-F]+', rf'\1:SMP={2:016X}', serial_log)
+    vcpu = itertools.cycle((0, 1, 1))
+    guest = re.sub(r'HVBENCH_XPROF .*\n(?:HVBENCH_XEXIT .*\n)*', window, guest_log.replace(' cpus=1 ', ' cpus=2 '))
+    serial = re.sub(r'HV:XPROF:BEGIN(?s:.*?)END:ROWS=[0-9A-F]+', dump, serial_log)
+    return guest, re.sub(r'(HV:WIRE:\S+)', lambda m: f'{m[1]}:V={next(vcpu):016X}', serial)
+
+
+def smp_texts():
+    """The pair of today's format on two processors: nohv, hv, serial, timing_hv and timing_serial."""
+    out = records(COHORT_WORKLOADS, boot=0)
+    out['nohv'] = out['nohv'].replace(' cpus=4 ', ' cpus=2 ')
+    for hv, serial in (('hv', 'serial'), ('timing_hv', 'timing_serial')):
+        out[hv], out[serial] = two_vcpus(out[hv], out[serial])
+    return out
 
 
 def texts():

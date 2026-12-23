@@ -17,8 +17,10 @@ from xml.dom import minidom
 
 import hvbench_figures as figures
 import hvbench_results as results
+import synthetic_hvbench
 from test_hvbench_results import (COHORT_HV, COHORT_NOHV, COHORT_TIMING, HV, NOHV, SERIAL, TIMING_HV, TIMING_SERIAL,
-                                  cohort_with_provenance, invented, load_edited, provenance_file)
+                                  cohort_with_provenance, invented, load_edited, processor_pair, provenance_file,
+                                  rounds_text)
 
 TEMPLATE_DIR = Path(os.environ.get('HV_AMD_FIGURES') or Path.home() / 'Downloads' / 'images-amd')
 HAVE_TEMPLATES = all((TEMPLATE_DIR / name).is_file() for name in figures.TEMPLATES)
@@ -123,6 +125,53 @@ class TestFill(unittest.TestCase):
         self.assertIn('Timed WITH the exit profile running (slot 33)', mixed[0].read_text(encoding='utf-8'))
         self.assertIn('profile pass, nested', mixed[2].read_text(encoding='utf-8'))
 
+    def test_a_board_with_several_vcpus_ranks_no_aborted_entry_and_times_idle_by_the_reference(self):
+        paths = []
+        for name, text in synthetic_hvbench.smp_texts().items():
+            paths.append(Path(self.tmp.name) / f'smp-{name}.txt')
+            paths[-1].write_text(text, encoding='utf-8', newline='')
+        nohv, hv, serial = paths[:3]
+        data = results.load(hv, nohv, serial, 'synthetic')
+        for run in data['hv_runs']:  # aborted entries that would lead the ranking, and an asker that slept at the MARK
+            run['windows'][('__at_end__', 'total')]['exits'][-1]['cycles'] = 10**15
+            run['windows'][('idle_sleep', 'delta')]['tsc_elapsed'] //= 100
+        seven, _, nine = (p.read_text(encoding='utf-8') for p in
+                          figures.fill_all(data, TEMPLATE_DIR, self.tmp.name, 'run-hv-smp', 'run-nohv-smp'))
+        self.assertNotIn('ABORTED', nine)
+        self.assertIn('>128 exits/s</text>', seven)  # 64 INTR + 64 HLT in 1.0004 s
+
+    def test_late_wake_ups_are_marked_in_the_cell_and_counted_in_the_note(self):
+        def texts(**rounds):
+            data = results.load(*processor_pair(self.tmp.name, **rounds), 'synthetic')
+            return [p.read_text(encoding='utf-8') for p in figures.fill_all(data, TEMPLATE_DIR, self.tmp.name, 'run-t', 'run-c')]
+
+        def cells(text):  # the row's four or more cells, left to right
+            y = re.search(r'<text class="m b" x="26" y="([0-9.]+)">ipi_wake_pingpong</text>', text)[1]
+            return re.findall(rf'<text class="m" x="[0-9]+" y="{re.escape(y)}" text-anchor="\w+">([^<]*)</text>', text)
+        time, whole = '1.00 [1.00–1.00] µs', '1.00 µs'
+        late, longest = rounds_text(12_000, 2), rounds_text(29_000, 3)
+        for rounds, hv, nohv, note in (({}, '', '', None), (dict(hv=late), '*', '', 'hv 2 of 3000'),
+                                       (dict(nohv=late), '', '*', 'no-hv 2 of 3000'),
+                                       (dict(hv=longest, nohv=late), '*', '*', 'hv 3 of 3000, no-hv 2 of 3000')):
+            seven, eight = texts(**rounds)
+            with self.subTest(note=note):
+                self.assertEqual(cells(seven)[:2], [time + hv, time + nohv])
+                self.assertEqual(cells(eight)[:2], [whole + nohv, whole + hv])
+                for text in (seven, eight):
+                    self.assertEqual(text.count('*</text>'), len(hv + nohv))
+                    if note is None:
+                        self.assertNotIn('rounds above', text)
+                    else:
+                        self.assertRegex(text, rf' \* = rounds above 1 ms: ({note}|{note.replace(" of ", "/")})\.</text>')
+
+    def test_a_note_without_room_for_the_counts_names_the_csv(self):
+        data = results.load(*processor_pair(self.tmp.name, hv=rounds_text(29_000, 3), nohv=rounds_text(12_000, 2)), 'synthetic')
+        rows = results.ratio_rows(data)
+        for length, tail in ((110, 'rounds above 1 ms: hv 3 of 3000, no-hv 2 of 3000.'),
+                             (120, 'rounds above 1 ms: hv 3/3000, no-hv 2/3000.'), (128, 'some rounds above 1 ms: workload CSV.')):
+            self.assertEqual(figures.late_note(data, rows, 'x' * length, 170), 'x' * length + ' * = ' + tail)
+        self.assertEqual(figures.late_note(data, [], 'x' * 170, 170), 'x' * 170)
+
     def test_no_ratio_is_invented_when_the_comparison_arm_has_no_time(self):
         zero = lambda text: re.sub(r'(workload=rdtsc_lfence .*?ns_per_unit_p50=)[0-9.]+', r'\g<1>0.000', text)
         with self.assertRaisesRegex(ValueError, 'rdtsc_lfence needs positive'):
@@ -171,6 +220,16 @@ class TestFill(unittest.TestCase):
         with mock.patch.object(sys, 'argv', [str(a) for a in argv]), contextlib.redirect_stdout(printed):
             figures.main()
         return printed.getvalue()
+
+    def test_the_command_prints_the_late_rounds_of_both_arms(self):
+        hv, nohv, serial = processor_pair(self.tmp.name, nohv=rounds_text(12_000, 2))
+        argv = ['hvbench_figures.py', '--origin', 'synthetic', '--template-dir', TEMPLATE_DIR, '--out-dir', self.tmp.name,
+                '--hv-log', hv, '--serial', serial, '--hv-label', 'run-t', '--nohv-log', nohv, '--nohv-label', 'run-c']
+        err = io.StringIO()
+        with mock.patch.object(sys, 'argv', [str(a) for a in argv]), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            figures.main()
+        self.assertRegex(err.getvalue(), r'^LATE ROUNDS timing-pass hv: 0 of 3000 .*\nLATE ROUNDS timing-pass nohv: 2 of 3000 .*\n$')
 
     def test_figure_8_says_whether_a_provenance_file_was_recorded(self):
         out = Path(self.tmp.name) / 'out'
