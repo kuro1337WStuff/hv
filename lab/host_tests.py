@@ -71,7 +71,7 @@ stock_firmware_image stock_forced_exit stock_forced_exit_setup
 stock_hypercall stock_ioapic_route stock_kick stock_machine_end stock_memory_type stock_npf_repeat stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
 stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_vcpu_wait
-stock_xapic uart16450""".split()
+stock_xapic uart16450 ip_map""".split()
 # The documented command of these has no /O2.
 C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com legacy_elcr outer_nvme
 ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_acpi
