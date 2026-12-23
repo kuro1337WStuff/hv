@@ -315,6 +315,11 @@ static int disk_size(AhciState *a)
         else CHECK(!calls && load(a,0x120)==0x1051 && fis_is(0x51,0x10,ranges[r].lba,0x40,0));
         guest[LongTable+3]=0;
     }
+    /* Addresses above 32 bits, whose low half would lie on a small disk. */
+    for (unsigned large=0;large<2;++large) {
+        drive_sectors=large?0x100000001ull:1000;
+        CHECK(sized(0x35,1,0x100000000ull,1,512,512,a) && store(a,0x138,1) && a->cmd_fail==(large?0u:1u) && calls==large);
+    }
     /* The highest address with the count 0, 65536 sectors. */
     drive_sectors=~0ull;
     CHECK(sized(0x42,1,0xffffffffffffull,0x10000,0x2000000,0,a) && store(a,0x138,1) && a->cmd_fail==1 && !calls);
