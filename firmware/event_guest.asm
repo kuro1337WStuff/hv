@@ -230,8 +230,7 @@ option casemap:none
 ; one page: event_fixture.h gives it the pages EfEnd - EfStart needs, up to
 ; the end of the 2 MiB block (EF_BLOB_MAX; a larger blob does not assemble).
 ; The board admits each of those pages for execution at its first fetch, by
-; a nested page fault that its owner refuses in an interrupt shadow when it
-; interrupts an event delivery (stock_lazy_long_profile). So that no case
+; a nested page fault (stock_lazy_long_profile). So that no case
 ; depends on where a page boundary falls, EfStart first calls ef_touch_all,
 ; which executes one RET in every page that holds code: the touch points,
 ; set with ef_touch and ef_touch_here. Two of them, or EfStart and the first,
