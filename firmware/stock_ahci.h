@@ -387,7 +387,7 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
     } else if (off==0x120) a->pxtfd=v;
     else if (off==0x12c) a->pxsctl=v;
     else if (off==0x130) a->pxserr &= ~v;
-    else if (off==AHCI_PXCI) {
+    else if (off==AHCI_PXCI && (a->pxcmd&1u)) { /* only while PxCMD.ST is set (AHCI 1.3.1, physical pp. 36 and 40) */
         a->pxci|=v;
         for (unsigned slot=0; slot<32 && a->pxci && !a->halted; ++slot) {
             uint32_t bit=1u<<slot;

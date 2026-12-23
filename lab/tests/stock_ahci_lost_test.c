@@ -322,6 +322,17 @@ static int disk_size(AhciState *a)
     return 0;
 }
 
+/* A command issued while the port is stopped does not run, then or later. */
+static int stopped_port(AhciState *a)
+{
+    ahci_bounce_owned=FALSE; odd_call=~0u;
+    CHECK(sized(WriteDmaExt,1,0x1000,1,512,512,a) && store(a,0x118,0x10));
+    CHECK(store(a,0x138,1) && !calls && !a->cmd_count && !load(a,0x138) && !load(a,0x110));
+    CHECK(store(a,0x118,0x11) && !calls && !a->cmd_count && !load(a,0x138));
+    CHECK(store(a,0x138,1) && calls==1 && a->last_ok);
+    return 0;
+}
+
 /* A software reset: two FISes with the C bit clear, SRST set and then clear. It
  * is no command, whatever the command byte holds, and the port goes on. */
 static int software_reset(AhciState *a)
@@ -429,7 +440,7 @@ int main(void)
     CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
     feature=0;
     if (long_commands(&a) || transfers(&a) || write_cache(&a) || second_failure(&a) || answers(&a) ||
-        claimed(&a) || software_reset(&a) || disk_size(&a)) return 1;
+        claimed(&a) || software_reset(&a) || disk_size(&a) || stopped_port(&a)) return 1;
     puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }

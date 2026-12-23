@@ -1454,6 +1454,7 @@ static int disk_before_core(void)
     put64(table+0x80,to); put32(table+0x8c,sizeof sector-1);
     board.ports.pci.ahci_bar=(uint32_t)ABAR; board.ports.pci.ahci_cmd=6; board.ports.disk_rw=disk_rw;
     CHECK(!disk_access(0x89,0x100,(UINT32)(DATA+0x9000)) && board.ports.ahci.pxclb==DATA+0x9000);
+    CHECK(!disk_access(0x89,0x118,1) && board.ports.ahci.pxcmd==1);
     CHECK(!disk_access(0x8b,0x138,~0u) && !frame[1]);
     name="disk command while the phase lasts";
     CHECK(stops_as(disk_access(0x89,0x138,1),STOP) && !disk_calls && !board.ports.ahci.cmd_count && !dram[to]);
