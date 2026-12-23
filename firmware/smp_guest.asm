@@ -67,8 +67,10 @@ option casemap:none
 ;          instruction, so each #DB leads to the next. The handler counts.
 ;   STACK  the #DB is delivered to a stack (IST 1) whose RIP slot has a write
 ;          breakpoint: the push of each #DB is the next one's cause, and the
-;          handler never gets to an instruction. Where the processor does not
-;          report such a hit the handler runs once and vCPU 1 halts; RAN says so.
+;          handler never gets to an instruction, nor vCPU 1 behind the first
+;          store. Where the processor does not report the hit of the push the
+;          handler runs once and vCPU 1 halts; RAN says so. Where it reports no
+;          hit at all vCPU 1 goes on with RAN = 0: that fails as BEGINS.
 ; Meanwhile vCPU 0 makes a first fetch, which needs vCPU 1 out of guest mode,
 ; and takes a message and its timer. Then it ends the storm with INIT, sees
 ; that the count stands still, starts vCPU 1 again and has it read DR0 and DR7,
@@ -608,7 +610,7 @@ sf_storm_on:
     sf_apic SF_R_TICR, SF_TIMER_NS
     sf_expect [SFA0+A_HITS+64], r13, sf_p_storm, sf_c_mytimer
     test r14d, r14d
-    jnz sf_storm_init
+    jnz sf_storm_stack
     mov r13, [SFM+M_DBS]
     call sf_delay
     mov rax, [SFM+M_DBS]
@@ -617,6 +619,11 @@ sf_storm_on:
     sf_fail sf_p_storm, sf_c_rises, rax, r13
 sf_storm_rises:
     sf_want <qword ptr [SFM+M_LEFT]>, 0, sf_p_storm, sf_c_rises
+    jmp sf_storm_init
+sf_storm_stack:
+    cmp qword ptr [SFM+M_DBS], 0
+    jne sf_storm_init
+    sf_want <qword ptr [SFM+M_LEFT]>, 0, sf_p_storm, sf_c_begins
 sf_storm_init:
     mov qword ptr [SFM+M_AP_HERE], 0
     sf_ipi SF_DEST_1, SF_ICR_INIT

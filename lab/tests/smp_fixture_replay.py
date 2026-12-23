@@ -491,6 +491,8 @@ class Board:
 
     def watch(self, v, address, size):
         """A write of `v`: a hit of its breakpoint makes a #DB due at the next boundary."""
+        if 'hits-lost' in self.faults or 'store-hit-lost' in self.faults and size == 8:
+            return
         if self.armed(v, 1) and address < v.dr[0] + 8 and v.dr[0] < address + size:
             v.trap = True
 
@@ -1046,7 +1048,9 @@ class Replay(unittest.TestCase):
         self.assertEqual(lines[5:], ['SMP:FIXTURE:STORM:STACK:PASS:RAN=0000000000000001', 'SMP:FIXTURE:PASS', ''])
 
     def test_defects_of_the_storm(self):
-        for fault, case in (('storm-once', 'BEGINS'), ('dr-kept', 'DR0-AFTER-INIT'), ('lose:52', 'SELF'),
+        # 'hits-lost', 'store-hit-lost': vCPU 1 runs past its store with no #DB, and RAN = 0 would look like a storm
+        for fault, case in (('storm-once', 'BEGINS'), ('hits-lost', 'BEGINS'), ('store-hit-lost', 'BEGINS'),
+                            ('dr-kept', 'DR0-AFTER-INIT'), ('lose:52', 'SELF'),
                             ('lose-timers:0', 'VCPU0-TIMER')):
             self.fails(fault, 'STORM', case, [(50, 50)], 'storm')
         # without INIT the storm outlives the verdict: vCPU 0 halts, vCPU 1 never does
