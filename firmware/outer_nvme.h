@@ -46,6 +46,10 @@ static UINT64 onvme_nsze = 0;
  * or "DISK SECTOR SIZE" when a sector is not 512 bytes without metadata. NULL
  * otherwise, also without a drive. Set by onvme_init(). */
 static const char *onvme_refused;
+/** What namespace 1 said of its format, for the line of a refused drive:
+ * NLBAF, FLBAS and the dword of the format in use. */
+static UINT8 onvme_nlbaf, onvme_flbas;
+static UINT32 onvme_lbaf;
 static BOOLEAN onvme_ready = FALSE;
 /** The controller has a volatile write cache: Identify Controller byte 525
  * (VWC), bit 0 (NVM Express Base Specification 2.0e, physical p. 283). Set by
@@ -243,10 +247,11 @@ static const char *onvme_namespace(const volatile UINT8 *id)
 {
     onvme_nsze=0;
     for (unsigned i=8;i;--i) onvme_nsze=onvme_nsze<<8|id[i-1];
+    onvme_nlbaf=id[25]; onvme_flbas=id[26];
+    const unsigned format=(onvme_flbas&15u)|(onvme_nlbaf>16?(onvme_flbas&0x60u)>>1:0u);
+    onvme_lbaf=*(const volatile UINT32 *)(id+128+4*format);
     if (!onvme_nsze) return "DISK SIZE ZERO";
-    const unsigned format=(id[26]&15u)|(id[25]>16?(id[26]&0x60u)>>1:0u);
-    const volatile UINT8 *lbaf=id+128+4*format;
-    return lbaf[0] || lbaf[1] || lbaf[2]!=9 ? "DISK SECTOR SIZE" : NULL;
+    return (onvme_lbaf&0xffffffu)!=9u<<16 ? "DISK SECTOR SIZE" : NULL;
 }
 /** Bring the controller up with one I/O queue pair.
  * @return TRUE when I/O commands may be issued. FALSE without a drive, when it

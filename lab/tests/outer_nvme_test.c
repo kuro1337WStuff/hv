@@ -273,6 +273,7 @@ static int namespace_checked(void)
         bring_up=1; const BOOLEAN up=onvme_init(); bring_up=0;
         CHECK(up==!cases[i].refused && onvme_ready==up && onvme_nsze==cases[i].nsze && onvme_asq_tail==(up?4u:1u));
         CHECK(up ? !onvme_refused : onvme_refused && !strcmp(onvme_refused,cases[i].refused));
+        CHECK(onvme_nlbaf==cases[i].nlbaf && onvme_flbas==cases[i].flbas && (onvme_lbaf==cases[i].format || cases[i].flbas!=cases[i].index));
     }
     return 0;
 }

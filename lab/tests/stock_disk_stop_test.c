@@ -180,9 +180,10 @@ int main(void)
     static StockCpuClock first;
     static StockSmpIpiVcpu record;
     /* A refused drive stops the run by its name before the clock starts. */
-    onvme_refused="DISK SECTOR SIZE";
-    CHECK(is(stock_board_cold(&board,arena,0,0,1,&record,&first),"DISK SECTOR SIZE") && !board.clock.epoch && !serial[0]);
-    onvme_refused=NULL;
+    onvme_refused="DISK SECTOR SIZE"; onvme_nlbaf=3; onvme_flbas=0x12; onvme_lbaf=0x020c0008u;
+    CHECK(is(stock_board_cold(&board,arena,0,0,1,&record,&first),"DISK SECTOR SIZE") && !board.clock.epoch);
+    CHECK(is(serial,"HV:NVME:FORMAT:NSZE=0000000002800000:NLBAF=0000000000000003:FLBAS=0000000000000012:LBAF=00000000020C0008\r\n"));
+    onvme_refused=NULL; serial[0]=0;
     CHECK(!stock_board_cold(&board,arena,0,0,1,&record,&first) && !serial[0]);
     CHECK(board.clock.epoch==REF_COUNTER && board.clock.floor==REF_COUNTER && first.last_raw==REF_COUNTER);
     CHECK(board.ports.disk_rw==stock_disk_rw);

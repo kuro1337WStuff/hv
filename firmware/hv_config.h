@@ -82,8 +82,8 @@
  * `HV:FWIMAGE:REFUSED`, `HV:MEMTYPE:REFUSED`, and `HV:REPEXE`, which a board
  * with several virtual processors never prints), `HV:FWIMAGE:VOID`,
  * `HV:NPT:LOOP`, which only such a board prints and which is no stop, the disk
- * lines `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:NVME:ERROR` and
- * `HV:NVME:FLUSHERROR`, the wire receipt `HV:WIRE`,
+ * lines `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:NVME:ERROR`,
+ * `HV:NVME:FLUSHERROR` and `HV:NVME:FORMAT`, the wire receipt `HV:WIRE`,
  * `HV:STOCK:RUN` and the configuration line `HV:CFG`. Evidence and the bench's
  * completion and stop rules depend on them.
  *

@@ -560,6 +560,16 @@ static void stock_disk_line(const char *head, const OnvmeIoRecord *r)
     stock_uart(":LBA="); stock_uart_hex(r->lba);
     stock_uart(":N="); stock_uart_hex(r->sectors);
 }
+/** What a refused drive said of itself, before the stop DISK SIZE ZERO or DISK
+ * SECTOR SIZE; never switched off, 16 hexadecimal digits each:
+ *   HV:NVME:FORMAT:NSZE=<sectors>:NLBAF=<formats less 1>:FLBAS=<format in use>:LBAF=<its dword> */
+static void stock_disk_refused_line(void)
+{
+    stock_uart("HV:NVME:FORMAT:NSZE="); stock_uart_hex(onvme_nsze);
+    stock_uart(":NLBAF="); stock_uart_hex(onvme_nlbaf);
+    stock_uart(":FLBAS="); stock_uart_hex(onvme_flbas);
+    stock_uart(":LBAF="); stock_uart_hex(onvme_lbaf); stock_uart("\r\n");
+}
 /** Print what the disk backend recorded; none of the lines is ever switched off.
  *   HV:NVME:SLOW:W=<0|1>:LBA=<hex>:N=<hex>:MS=<hex>  a command that
  *   completed after 1 s or longer, the first four of a run;
@@ -2458,7 +2468,7 @@ static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32
 #else
     board->ports.disk_rw=stock_disk_rw;
 #endif
-    if (onvme_refused) return onvme_refused;
+    if (onvme_refused) { stock_disk_refused_line(); return onvme_refused; }
 #if HV_DBG_DISK
     /* Only these images read the disk before the board runs (l1_handoff.c:
      * the HV:NVME:INIT probe reads). A lost one ends the run here, before the
