@@ -1,6 +1,7 @@
 /** @file CPUID leaf policy of the stock virtual CPU (EXITCODE 72h).
  * AMD APM vol. 3 (24594 Rev. 3.39) CPUID instruction and Appendix E; vol. 2
- * §15.9 (CPUID intercept). Pure data and lookup: <stdint.h> only.
+ * (24593 Rev. 3.46) §15.9, Table 15-7, p. 998 (CPUID intercept). Pure data and
+ * lookup: <stdint.h> only.
  *
  * Three sources, one per word:
  *  - the table: feature words and maxima the board decides;
