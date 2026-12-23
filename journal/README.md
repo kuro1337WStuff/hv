@@ -8,6 +8,14 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[342 · Restart and power-off by the guest](trials/342.md) — draft #531 at `1035e97`. One of five boots not as declared, for a line in its log.** On `main` a restart or shutdown ends in a stop or a hang. In the fixture four ways to restart and the power-off work.
+
+**[341 · Hardware breakpoints of the guest](trials/341.md) — draft #526 at `ccaf7b2`. Two of fourteen boots not as declared, for one case of an older fixture.** All 19 breakpoint cases pass, and the board goes on through a storm of debug exceptions.
+
+**[340 · A program's debug bits](trials/340.md) — #522 and #528 in the joint tree `bf623fd`. One of two boots not as declared: the crashed guest of `main` did not start again.** With the joint tree the same program runs up to the hardware breakpoint. The hang of trial 337 came from the missing forced exit.
+
+**[338 · The early forced exits](trials/338.md) — draft #523 at `b9f7b54`. One of four boots not as declared.** After the repair no forced exit of the long run comes early, against 16,566 before.
+
 **[337 · A normal program against the board](trials/337.md) — #522 and #528 in the joint tree `bf623fd`. Two of four boots not as declared.** On `main` a program without administrator rights ends the guest by a single step into a new page, and by a CPUID at the 4 GiB edge. With #522 the steps are right. In the case of the debug bits the guest stood still on both trees, most likely because these images have no forced exit.
 
 **[335 · The forced exit with one core in the joint tree](trials/335.md) — #515 in `bf623fd`.** Nine fixtures and Windows, eleven boots as declared, after `main` changed its run loop and its register checks.
