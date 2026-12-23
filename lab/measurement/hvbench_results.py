@@ -1754,7 +1754,8 @@ def main():
         print(f'REFUSED: cannot read an input or write an output: {unreadable}', file=sys.stderr)
         sys.exit(3)
     recorded = manifest['provenance']
-    print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], tsc_hz=manifest['tsc_hz'],
+    print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], rev=data['hv']['run'].get('rev'),
+                          tsc_hz=manifest['tsc_hz'],
                           hv_exits_start=manifest['hv_exits_start'], run_counts=manifest['run_counts'],
                           arm_mismatch=manifest['arm_mismatch'], wake_rounds=manifest['wake_rounds'],
                           clock_proof={arm: [run['clock_proof'] for run in manifest['runs'][arm]]

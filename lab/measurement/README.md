@@ -160,6 +160,22 @@ processor. They run last, after all the rows of earlier revisions.
 | `tlb_remote_decommit` | decommit | commit one page of a reserved region, write it, decommit it. The unit holds all three, so it is not the cost of the decommit alone | the same helpers; they do not touch this page, only the same address space |
 | `vcpu_state_isolation` | ms, no ratio | see below; one batch of 3,000 ms (300 ms with `--quick`) | |
 
+**How long a run takes.** In 208 kept passes and controls with up to 29 measured rows, the whole program took 3.5 to 16.4 s
+(median 12 to 15 s). The rows for several processors add about 7 s by the rule above: seven batches of 40 to 80 ms plus
+the calibration per row, and 3 s for `vcpu_state_isolation`. A slower board lengthens a row only where the row's
+smallest batch then takes longer than 40 ms. Estimates from the kept rows, not measurements:
+
+| Every unit costs | Rows of the kept passes | Rows for several processors | Together |
+|---|---|---|---|
+| as now | 22 s at most | 7 s | 29 s |
+| 10 times as much | 34 s | 36 s, if every wake-up and every request waits 15.6 ms for a clock interrupt | 70 s |
+| 100 times as much | 190 s | 36 s | 226 s |
+
+Windows needed 27 to 32 s to the program's start in most kept boots and 213 s in the slowest. The slowest boot, the
+last line and 15 s of holding make 454 s, so a runner limit of 600 s fits a board with two vCPUs. In that last case
+batches are longer than 1 s and the tools refuse the run anyway ([Batch length](#clock-checks)). A helper that never
+answers ends the run after `g_timeout_ms` (5 s) and does not use up the limit.
+
 **Late wake-ups.** A few late wake-ups do not show in a batch time, so `ipi_wake_pingpong` times every round with
 one `QueryPerformanceCounter` read, which is part of the unit. Its line ends with `round_max_ticks=`,
 `round_max_ns=` (the longest round of the timed batches), `round_bound_ns=1000000`, `rounds_late=` (rounds above
@@ -195,7 +211,11 @@ pass do. An interrupt between two vCPUs leaves these exits, read from the firmwa
 A helper that only reads makes no exit of its own, so in the window `tlb_remote_protect` look at `exits_per_unit` of `0x61`
 in `hvbench-exit-profile.csv`, and at the exits of vCPU 1 in `hvbench-vcpus.csv`. With two processors:
 
-- about 0.5 per unit: the other processor was interrupted when the right was taken away and not when it was given back;
+- about 0.5 per unit: the other processor was interrupted when the right was taken away and not when it was given back.
+  The architecture allows this. An entry from which a restriction is removed needs no invalidation: the processor walks
+  the tables again before it reports a page fault. After any other change it is unpredictable whether the old or the new
+  entry is used until an invalidation is performed (APM vol. 2, 24593 rev. 3.46, §5.5.3, physical pages 624 and 625).
+  That Windows makes use of this is an inference;
 - about 1: in both directions;
 - near 0, with few exits on vCPU 1: it was not reached, and the row measured a local call.
 
@@ -574,7 +594,10 @@ linker computes them from what it links, so they are equal in two builds of the 
 as soon as any other byte does. The comparison "every byte outside the time stamps and the checksum"
 applies only to images built before that.
 
-Build both images and `hvbench.exe` and run the result tools from one clean revision. Before a boot,
+Build both images and `hvbench.exe` and run the result tools from one clean revision. The program names its own in
+the field `rev=` of every `HVBENCH_RUN` line: the first 12 or more hex digits of the commit, `-dirty` behind them when
+the program's sources differed from it, or `unknown` when it was built outside a checkout. The tools print it as `rev`
+and refuse arms that differ, but they cannot know which commit was meant: compare it with the checkout. Before a boot,
 check the image hashes against the build records and compare the tool and staged input versions.
 Keep the revision and all three SHA-256 hashes. Match each runner receipt and serial configuration
 to the intended pass. Stop on a swapped image or an unexpected mask, even if the guest log validates.

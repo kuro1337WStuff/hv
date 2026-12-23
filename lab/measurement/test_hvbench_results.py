@@ -815,6 +815,8 @@ class TestClockProof(unittest.TestCase):
             arguments += ['--nohv-log', str(nohv)]
         with mock.patch.object(sys, 'argv', arguments), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             results.main()
+        self.assertEqual(json.loads(out.getvalue())['rev'],
+                         results.parse_log(Path(COHORT_NOHV[0]).read_text(encoding='utf-8'))[0]['run']['rev'])
         printed = json.loads(out.getvalue())['clock_proof']
         self.assertEqual((len(printed['hv']), len(printed['nohv']), printed['hv'][0]['whole_run']['slack_ns']),
                          (3, 2, 400_400))
