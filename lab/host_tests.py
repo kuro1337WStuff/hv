@@ -154,6 +154,7 @@ STAGED_GUEST = {'stock_tsc_probe_loop_test.c': ROOT / 'firmware' / 'tsc_probe_gu
                 'fexit_fixture_loop_test.c': ROOT / 'firmware' / 'fexit_guest.asm'}
 XSTATE_ASM = ROOT / 'lab' / 'tests' / 'stock_xstate_roundtrip.asm'
 FORCED_EXIT_ASM = ROOT / 'firmware' / 'stock_forced_exit.asm'
+IP_MSR_ACCESS_ASM = ROOT / 'firmware' / 'ip_msr_access.asm'
 OPTICAL_REPLAY_SOURCE = 'optical_read10_replay.c'
 
 # Tests that wait for threads of their own with bounds in milliseconds: other tests beside them make them fail.
@@ -405,6 +406,14 @@ def test_forced_exit_gate(name, tmp):
     finish(name, msg, out)
 
 
+def test_ip_msr(name, tmp):
+    obj = tmp / 'ip_msr_access.obj'
+    msg, out = assemble(IP_MSR_ACCESS_ASM, obj)
+    if msg is None:
+        msg, out, _ = build_and_run(name, tmp, objs=[obj])
+    finish(name, msg, out)
+
+
 def test_stock_xstate(name, tmp):
     obj = tmp / 'stock_xstate_roundtrip.obj'
     msg, out = assemble(XSTATE_ASM, obj)
@@ -514,6 +523,7 @@ SPECIAL = [
     ('event_fixture_sti_replay.py', test_event_fixture_sti_replay),
     ('nested_fixture_test.c', test_nested_fixture),
     ('stock_xstate_test.c', test_stock_xstate),
+    ('ip_msr_test.c', test_ip_msr),
     ('stock_forced_exit_gate_test.c', test_forced_exit_gate),
     ('optical_capacity_test.c', test_optical_capacity),
     ('check_optical_replay.py', test_check_optical_replay),
