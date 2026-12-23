@@ -278,6 +278,11 @@ class Config:
         """HV_GUEST_RESET: 0 in an image with a fixture guest other than the reset fixture."""
         return int(not self.fixture and (not self.probe or self.probe in RESET_GUESTS))
 
+    @property
+    def fault_reset(self):
+        """HV_TRIPLE_FAULT_RESET: 1 in the image whose guest asks by a triple fault, and in no other."""
+        return int(self.probe == 'reset-fixture-shutdown')
+
     def mask(self, switches=None):
         switches = self.switches if switches is None else switches
         return sum(1 << bit for bit, name in enumerate(COMPONENTS) if switches[name])
@@ -306,7 +311,7 @@ class Config:
                PROBES[self.probe][0] if self.probe else OBSERVE_FIX if self.observe else
                APSTART_FIX.get(self.fixture, self.fixture))
         fields = (('V', 1), ('DEBUG', self.debug),
-                  ('MASK', self.mask() | self.forced << 8 | self.reset << 9 | self.cache << 10),
+                  ('MASK', self.mask() | self.forced << 8 | self.reset << 9 | self.cache << 10 | self.fault_reset << 11),
                   ('DEF', self.mask(default)),
                   ('OPT', 1 if self.debug else 2), ('FIX', fix), ('SMP', self.smp))
         return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in fields)
@@ -619,6 +624,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x100 /DEXPECT_DEF=0'),
     ('hv_config', '/DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0xff'),
     ('hv_config', '/DHV_GUEST_RESET=0 /DEXPECT_RESET=0'), ('hv_config', '/DHV_RESET_FIXTURE=5 /DEXPECT_FIX=0x95'),
+    ('hv_config', '/DHV_RESET_FIXTURE=4 /DEXPECT_FIX=0x94'), ('hv_config', '/DHV_TRIPLE_FAULT_RESET=1 /DEXPECT_FAULT_RESET=1'),
+    ('stock_machine_end', ''), ('stock_machine_end', '/DHV_TRIPLE_FAULT_RESET=1'),
     ('hv_config', '/DHV_EVENT_FIXTURE=1 /DEXPECT_FIX=1'), ('hv_config', '/DHV_TSC_PROBE=1 /DEXPECT_FIX=0x31'),
     ('hv_config', '/DHV_FEXIT_EVENTS=1 /DEXPECT_FIX=0x51'), ('hv_config', '/DHV_FAULT_DISK=1 /DEXPECT_FIX=0x20'),
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_DISK_CACHE=1 /DEXPECT_MASK=0x400 /DEXPECT_DEF=0'),
@@ -674,6 +681,8 @@ INVALID_CASES = (
     ('/DHV_DBG_NPT=2', 'hv_config.h: HV_BUILD_DEBUG'),
     ('/DHV_FORCED_EXIT=2', 'hv_config.h: HV_FORCED_EXIT is 0 or 1'),
     ('/DHV_GUEST_RESET=2', 'hv_config.h: HV_GUEST_RESET is 0 or 1'),
+    ('/DHV_TRIPLE_FAULT_RESET=2', 'hv_config.h: HV_TRIPLE_FAULT_RESET is 0 or 1'),
+    ('/DHV_TRIPLE_FAULT_RESET=1 /DHV_GUEST_RESET=0', 'hv_config.h: HV_TRIPLE_FAULT_RESET is built with HV_GUEST_RESET'),
     ('/DHV_RESET_FIXTURE=6', 'hv_config.h: HV_RESET_FIXTURE is 0 to 5'),
     ('/DHV_RESET_FIXTURE=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_RESET_FIXTURE is not built with HV_STOCK_SMP'),
     ('/DHV_RESET_FIXTURE=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_RESET_FIXTURE is not built together'),
@@ -996,7 +1005,7 @@ class Rules(unittest.TestCase):
         for word, (fix, mode) in RESET_GUESTS.items():
             config = config_of_words(['release', word])
             self.assertEqual((config.name(), fix), (f'L1STOCKUEFI-release-{word}.EFI', 0x90 + mode))
-            self.assertIn(f':MASK={0x200:016X}:DEF={0:016X}:OPT={2:016X}:FIX={fix:016X}:',
+            self.assertIn(f':MASK={0xa00 if mode == 4 else 0x200:016X}:DEF={0:016X}:OPT={2:016X}:FIX={fix:016X}:',
                           config_of_name(config.name()).cfg_line())
             self.assertEqual(check(image_of(config), config), [])
             self.assertTrue(check(image_of(config, without=[RESET_GUEST[0]]), config))
@@ -1229,6 +1238,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(bits.pop('ForcedExit'), '8')  # not a component: a word of its own
         self.assertEqual(bits.pop('GuestReset'), '9')  # nor is this one: it follows from the guest
         self.assertEqual(bits.pop('DiskCache'), '10')  # nor this one
+        self.assertEqual(bits.pop('TripleFaultReset'), '11')  # nor this one
         self.assertEqual([name.lower() for name, bit in sorted(bits.items(), key=lambda item: int(item[1]))],
                          list(COMPONENTS))
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')

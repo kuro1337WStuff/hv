@@ -13,6 +13,7 @@
  * "p. N" is a physical page of the UEFI specification, release 2.11. */
 #ifndef HV_STOCK_MACHINE_END_H
 #define HV_STOCK_MACHINE_END_H
+#include "hv_config.h"
 
 static BOOLEAN stock_same_text(const char *a, const char *b)
 {
@@ -21,12 +22,15 @@ static BOOLEAN stock_same_text(const char *a, const char *b)
 }
 
 /** The HOW field of the reset line for a stop of the board; NULL when the stop
- * is no request for a reset. */
+ * is no request for a reset. A triple fault is one with HV_TRIPLE_FAULT_RESET
+ * only (hv_config.h). */
 static const char *stock_reset_how(const char *stop)
 {
     static const char *const ways[][2]={
         {"GUEST RESET CF9","CF9"}, {"GUEST RESET KBC","KBC"}, {"GUEST RESET PORT92","PORT92"},
+#if HV_TRIPLE_FAULT_RESET
         {"GUEST SHUTDOWN","SHUTDOWN"}, {"GUEST TRIPLE FAULT","SHUTDOWN"},
+#endif
     };
     for (UINTN i=0;i<sizeof(ways)/sizeof(ways[0]);++i)
         if (stock_same_text(stop,ways[i][0])) return ways[i][1];

@@ -35,6 +35,7 @@ _Static_assert(HvCfgNpt == 0x01 && HvCfgEvent == 0x02 && HvCfgCpu == 0x04 && HvC
                HvCfgAll == 0xff, "component bits");
 _Static_assert(HvCfgForcedExit == 0x100, "the forced exit's bit is above every component's and not in HvCfgAll");
 _Static_assert(HvCfgDiskCache == 0x400, "so is the disk cache's; 0x200 is the guest reset's");
+_Static_assert(HvCfgTripleFaultReset == 0x800, "and the triple fault's");
 #ifndef EXPECT_FIX
 #define EXPECT_FIX 0 /* no fixture guest and no fault */
 #endif
@@ -46,7 +47,11 @@ _Static_assert(HvCfgDiskCache == 0x400, "so is the disk cache's; 0x200 is the gu
                       EXPECT_FIX > 0x90)
 #endif
 _Static_assert(HV_GUEST_RESET == EXPECT_RESET, "whether the guest's reset is the machine's");
-_Static_assert(HV_CFG_MASK == (EXPECT_MASK | EXPECT_RESET << 9), "components compiled in, and the reset's bit");
+#ifndef EXPECT_FAULT_RESET
+#define EXPECT_FAULT_RESET (EXPECT_FIX == 0x94) /* reset-fixture-shutdown alone */
+#endif
+_Static_assert(HV_CFG_MASK == (EXPECT_MASK | EXPECT_RESET << 9 | EXPECT_FAULT_RESET << 11),
+               "components compiled in, and the bits of the two resets");
 _Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG alone selects");
 _Static_assert(HV_CFG_LINE_VERSION == 1 && HV_CFG_OPT == 0 && HV_CFG_FIXTURE == EXPECT_FIX,
                "fields the build did not state");

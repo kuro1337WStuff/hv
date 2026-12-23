@@ -362,11 +362,11 @@
 #error hv_config.h: HV_RESET_FIXTURE is not built together with another guest or a fault
 #endif
 
-/** 1: a reset or a power-off by the guest, a triple fault included, is carried
- * out on the machine (stock_machine_end.h). 0: each of them ends the run with a
- * stop of its own. A fixture guest never resets on purpose, and a machine that
- * started again would hide its failure, so 0 is the default there. Its MASK bit
- * is HvCfgGuestReset. */
+/** 1: a reset or a power-off by the guest is carried out on the machine
+ * (stock_machine_end.h); a triple fault only with HV_TRIPLE_FAULT_RESET as well.
+ * 0: each of them ends the run with a stop of its own. A fixture guest never
+ * resets on purpose, and a machine that started again would hide its failure, so
+ * 0 is the default there. Its MASK bit is HvCfgGuestReset. */
 #ifndef HV_GUEST_RESET
 #if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_TSC_PROBE || HV_FEXIT_EVENTS
 #define HV_GUEST_RESET 0
@@ -376,6 +376,21 @@
 #endif
 #if HV_GUEST_RESET != 0 && HV_GUEST_RESET != 1
 #error hv_config.h: HV_GUEST_RESET is 0 or 1
+#endif
+
+/** 1: a triple fault of the guest resets the machine too. 0: it ends the run as
+ * GUEST SHUTDOWN or GUEST TRIPLE FAULT. The board can cause one itself, by a
+ * wrong exception for example, and a machine that started again would repeat it
+ * without an end, with BootNext renewed each time. So 0 is the default; only the
+ * image reset-fixture-shutdown has 1. Its MASK bit is HvCfgTripleFaultReset. */
+#ifndef HV_TRIPLE_FAULT_RESET
+#define HV_TRIPLE_FAULT_RESET (HV_RESET_FIXTURE == 4)
+#endif
+#if HV_TRIPLE_FAULT_RESET != 0 && HV_TRIPLE_FAULT_RESET != 1
+#error hv_config.h: HV_TRIPLE_FAULT_RESET is 0 or 1
+#endif
+#if HV_TRIPLE_FAULT_RESET && !HV_GUEST_RESET
+#error hv_config.h: HV_TRIPLE_FAULT_RESET is built with HV_GUEST_RESET = 1 only
 #endif
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
@@ -392,14 +407,15 @@ enum {
     HvCfgAll      = (1 << 8) - 1,
     HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll, so never in DEF */
     HvCfgGuestReset = 1 << 9,  /* nor is this one */
-    HvCfgDiskCache  = 1 << 10  /* nor this one */
+    HvCfgDiskCache  = 1 << 10, /* nor this one */
+    HvCfgTripleFaultReset = 1 << 11 /* nor this one */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
                      HV_FORCED_EXIT * HvCfgForcedExit | HV_GUEST_RESET * HvCfgGuestReset | \
-                     HV_DISK_CACHE * HvCfgDiskCache)
+                     HV_DISK_CACHE * HvCfgDiskCache | HV_TRIPLE_FAULT_RESET * HvCfgTripleFaultReset)
 /** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
  * in bench, whether selected by name or by `release +profile`. */
 #define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)

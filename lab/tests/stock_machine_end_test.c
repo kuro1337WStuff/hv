@@ -2,6 +2,8 @@
  * which stops reset or power off, in which order the steps come, and that a
  * failed step ends in its own stop without a reset. The firmware's services,
  * the disk and the serial port are fakes that write one letter each into a log.
+ * With /DHV_TRIPLE_FAULT_RESET=1 a triple fault resets too; without it both of
+ * its names stay stops.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_machine_end_test.c /Fobuild\stock_machine_end_test.obj /Febuild\stock_machine_end_test.exe */
 #include <setjmp.h>
@@ -124,8 +126,10 @@ int main(void)
 {
     static const struct { const char *stop, *line; } resets[]={
         {"GUEST RESET CF9","HV:STOCK:RESET:HOW=CF9\r\n"}, {"GUEST RESET KBC","HV:STOCK:RESET:HOW=KBC\r\n"},
-        {"GUEST RESET PORT92","HV:STOCK:RESET:HOW=PORT92\r\n"}, {"GUEST SHUTDOWN","HV:STOCK:RESET:HOW=SHUTDOWN\r\n"},
-        {"GUEST TRIPLE FAULT","HV:STOCK:RESET:HOW=SHUTDOWN\r\n"},
+        {"GUEST RESET PORT92","HV:STOCK:RESET:HOW=PORT92\r\n"},
+#if HV_TRIPLE_FAULT_RESET
+        {"GUEST SHUTDOWN","HV:STOCK:RESET:HOW=SHUTDOWN\r\n"}, {"GUEST TRIPLE FAULT","HV:STOCK:RESET:HOW=SHUTDOWN\r\n"},
+#endif
     };
     for (unsigned i=0;i<sizeof(resets)/sizeof(resets[0]);++i) {
         fresh(); m.busy=3;
@@ -142,7 +146,11 @@ int main(void)
     fresh(); m.current=-1;
     CHECK(!end("GUEST POWEROFF",0) && !strcmp(steps,"DTO") && !strcmp(serial,"HV:STOCK:POWEROFF\r\n") && !m.writes);
     /* Every other stop, and a processor that did not park: nothing is touched. */
-    static const char *const stops[]={"GUEST SLEEP STATE","DISK TIMEOUT","NESTED PAGE FAULT","GUEST RESET","GUEST RESET CF9 "};
+    static const char *const stops[]={"GUEST SLEEP STATE","DISK TIMEOUT","NESTED PAGE FAULT","GUEST RESET","GUEST RESET CF9 ",
+#if !HV_TRIPLE_FAULT_RESET
+        "GUEST SHUTDOWN","GUEST TRIPLE FAULT",
+#endif
+    };
     for (unsigned i=0;i<sizeof(stops)/sizeof(stops[0]);++i) {
         fresh();
         CHECK(end(stops[i],0)==stops[i] && !steps[0] && !serial[0]);
@@ -156,9 +164,9 @@ int main(void)
     CHECK(!strcmp(end("GUEST POWEROFF",0),"RESET DISK SHUTDOWN") && !strcmp(steps,"D") && !serial[0]);
     /* BootCurrent missing or no UINT16; BootNext refused or not kept. */
     fresh(); m.current=-1;
-    CHECK(!strcmp(end("GUEST SHUTDOWN",0),"RESET BOOTCURRENT") && !strcmp(steps,"D") && !serial[0]);
+    CHECK(!strcmp(end("GUEST RESET CF9",0),"RESET BOOTCURRENT") && !strcmp(steps,"D") && !serial[0]);
     fresh(); m.size=1;
-    CHECK(!strcmp(end("GUEST SHUTDOWN",0),"RESET BOOTCURRENT") && !strcmp(steps,"D") && !serial[0]);
+    CHECK(!strcmp(end("GUEST RESET CF9",0),"RESET BOOTCURRENT") && !strcmp(steps,"D") && !serial[0]);
     fresh(); m.refuse=1;
     CHECK(!strcmp(end("GUEST RESET KBC",0),"RESET BOOTNEXT") && !strcmp(steps,"DW") && !serial[0]);
     fresh(); m.keep=1; m.next=9;
