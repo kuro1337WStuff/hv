@@ -240,14 +240,11 @@
  * own local APIC timer and taking it as #VMEXIT(INTR)
  * (stock_forced_exit.h). Its MASK bit is HvCfgForcedExit; DEF never has it,
  * so MASK ^ DEF shows it. It combines with every preset, component, event
- * fixture guest, probe and fault word and with HV_STOCK_SMP = 1. It is not
- * built with HV_STOCK_SMP = 2: its rules are written for one processor that
- * runs a guest, and the kicks of several vCPUs use the NMI gate it replaces. */
+ * fixture guest, probe and fault word and with HV_STOCK_SMP = 1 and 2, but not
+ * with HV_APSTART_OBSERVE. With 2 every processor that runs a vCPU has a timer
+ * of its own. */
 #ifndef HV_FORCED_EXIT
 #define HV_FORCED_EXIT 0
-#endif
-#if HV_FORCED_EXIT && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2
-#error hv_config.h: HV_FORCED_EXIT is not built with HV_STOCK_SMP = 2
 #endif
 #if HV_FORCED_EXIT != 0 && HV_FORCED_EXIT != 1
 #error hv_config.h: HV_FORCED_EXIT is 0 or 1
@@ -359,8 +356,8 @@
 #if HV_APSTART_OBSERVE && !HV_BUILD_DEBUG
 #error hv_config.h: HV_APSTART_OBSERVE is built with HV_BUILD_DEBUG = 1 only
 #endif
-#if HV_APSTART_OBSERVE && (defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE || HV_TSC_PROBE)
-#error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault or the TSC probe
+#if HV_APSTART_OBSERVE && (defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE || HV_TSC_PROBE || HV_FORCED_EXIT)
+#error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault, the TSC probe or the forced exit
 #endif
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.

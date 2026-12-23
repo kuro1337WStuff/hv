@@ -63,13 +63,19 @@ EFER, SVME, SCE = 0xC0000080, 0x1000, 1
 FRESH_PAGE, FRESH_PAGES, HIGH_PAGE, HIGH_SAID, PEI_BLOCK = 0x20000, 9, 0x1233000, 0x1233200, 0x800000
 FRESH_SAID = 0x20208            # SF_FRESH_SAID in the start page
 APSTART_PAGES, APSTART_HIGH = 8, 4      # stock_apstart.h: the limits of one vCPU
-MODES = {'': 1, 'absent': 2, 'high': 3, 'pages': 4, 'io': 5, 'real': 6}     # smp_fixture.h SF_MODE_
+MODES = {'': 1, 'absent': 2, 'high': 3, 'pages': 4, 'io': 5, 'real': 6, 'fexit': 1}     # smp_fixture.h SF_MODE_
+DEFINES = {'absent': 'SMP_FIXTURE_ABSENT', 'fexit': 'SMP_FIXTURE_FEXIT'}    # what build.cmd gives ml64 for the variant
 TICKS = 2500                    # guest TSC ticks per emulated instruction
 CLOCK0 = 10 ** 13               # the TSC at the start of a run
 # Offsets in the image block (smp_fixture.h SF_P_) and in the mailbox.
 P_MAIL, P_TOUCH, P_SPIN, P_CODE = 10, 11, 12, 13
 M_AP_HERE, M_READY, M_GO = 0x20, 0xC0, 0xC1
 CMD_SPIN = 8                    # smp_guest.asm: the command of part 8
+CMD_COMPUTE, CMD_RTC = 10, 11   # of parts 9 and 10
+IOAPIC = 0xFEC00000
+# 16 periods of the RTC at 1024 Hz; 1 tick = 4 ns. One period is 98 instructions here, of which the schedule (50, 3) gives
+# vCPU 1 six: fewer than its handler has, so it would never get back to its loop.
+RTC_TICKS = 16 * 976562 // 4
 SCHEDULES = [(1, 1), (7, 7), (50, 3), (3, 50), (257, 64), (1000, 1000)]
 
 BUILD = Path('build')
@@ -156,7 +162,7 @@ def build(variant):
     if shutil.which('ml64') and shutil.which('cl'):
         BUILD.mkdir(exist_ok=True)
         obj, source, exe = BUILD / (name + '.obj'), BUILD / (name + '_dump.c'), BUILD / (name + '_dump.exe')
-        defines = ['/DSMP_FIXTURE_ABSENT'] if variant == 'absent' else []
+        defines = ['/D' + DEFINES[variant]] if variant in DEFINES else []
         run(['ml64', '/nologo', '/c', '/W3', '/WX', *defines, '/Fo%s' % obj, str(ASM)])
         source.write_text(DUMPER)
         run(['cl', '/nologo', '/std:c11', '/W4', '/WX', '/D_CRT_SECURE_NO_WARNINGS', '/Ifirmware',
@@ -266,6 +272,7 @@ class Vcpu:
         self.inited = False       # it has had an INIT, for 'needs-init'
         self.queued = 0           # NMIs sent and not taken, for 'nmi-counted'
         self.again = None         # a vector to request once more, for 'twice'
+        self.armed = 0            # its exits up to the last start of its timer
 
 
 class Board:
@@ -296,6 +303,10 @@ class Board:
         self.spin_if = None
         self.pending = None
         self.stalled = False          # 'stall-spin' has stopped vCPU 1
+        self.ioregsel, self.irq8 = 0, [0, 0]    # I/O APIC: IOREGSEL, the low and high half of IRQ8's entry
+        self.cmos, self.rtc = 0, None           # the index of port 70h; TSC of the RTC's next periodic edge
+        self.quiet = []               # part 9: exits of a vCPU between the start of its timer and the expiry
+        self.rtc_span = None          # part 10: (exit counts when the RTC goes on, at vCPU 0's next exit)
         self.quantum = 0
         self.current = None
         self.low = (ctypes.c_uint8 * 0x200000)()
@@ -338,6 +349,7 @@ class Board:
         self.map_memory(m)
         m.mmio_map(APIC, PAGE, lambda m, o, s, u: self.apic_read(v, o, s), None,
                    lambda m, o, s, value, u: self.apic_write(v, o, s, value), None)
+        m.mmio_map(IOAPIC, PAGE, None, None, lambda m, o, s, value, u: self.ioapic_write(v, o, s, value), None)
         m.reg_write(x.UC_X86_REG_GDTR, (0, gdt, gdt_limit, 0))
         m.reg_write(x.UC_X86_REG_CR4, head['cr4'])
         m.reg_write(x.UC_X86_REG_CR3, head['cr3'])
@@ -549,6 +561,9 @@ class Board:
         if ((self.stalled or 'late-timer' in self.faults) and v.k == 0 and code == b'\xf3\x90' and
                 m.reg_read(x.UC_X86_REG_ECX) > 1000):       # PAUSE
             m.reg_write(x.UC_X86_REG_ECX, 1000)     # shorten vCPU 0's count
+        if (any(f.startswith(('lose-edges', 'lose-rtc')) for f in self.faults) and code == b'\xf3\x90' and
+                self.command() in (CMD_COMPUTE, CMD_RTC) and m.reg_read(x.UC_X86_REG_ECX) > 1000):
+            m.reg_write(x.UC_X86_REG_ECX, 1000)     # and both counts of parts 9 and 10
         if code in INTERCEPTED:
             self.pending = ('instruction', code)
             m.emu_stop()
@@ -670,6 +685,8 @@ class Board:
                 self.text.append(rax & 0xFF)
                 self.writers.append(v.k)
                 self.exit(v, 'serial')
+            elif code == b'\xee' and port in (0x70, 0x71):
+                self.cmos_out(v, port, rax & 0xFF)
             elif code == b'\xef' and port == 0xCF8:
                 self.exit(v, 'out')
             elif code == b'\xec' and port == 0x3FD:
@@ -745,18 +762,57 @@ class Board:
             return v.apic.top() is not None
         return 'wake-if0' in self.faults and bool(v.apic.irr)
 
+    def command(self):
+        """The last command vCPU 0 gave."""
+        return self.block[P_MAIL * PAGE + 8]
+
     def timers(self):
-        """Request the vector of each one-shot timer whose deadline passed."""
+        """Request the vector of each one-shot timer whose deadline passed, and that of the RTC. A board without the
+        forced exit would do it at an exit only: 'lose-edges:<vCPU>' and 'lose-rtc' lose them while both compute."""
+        if self.rtc is not None and self.ticks >= self.rtc:
+            self.rtc = self.ticks + RTC_TICKS       # from the sample on, as stock_rtc_tick()
+            low, high = self.irq8
+            if not low & 0x10000 and 'lose-rtc' not in self.faults:
+                self.vcpus[high >> 24].apic.irr.add(low & 0xFF)
         for v in self.vcpus[:2]:
             a = v.apic
             if a.deadline is not None and self.ticks >= a.deadline:
                 a.deadline = None
+                if self.command() == CMD_COMPUTE:
+                    self.quiet.append(len(self.exits[v.k]) - v.armed)
+                    if 'lose-edges:%d' % v.k in self.faults:
+                        continue
                 if 'lose-timer:%d' % v.k in self.faults:   # one expiry only
                     self.faults.remove('lose-timer:%d' % v.k)
                 elif 'late-timer' in self.faults and v.k == 1:
                     self.late = a.lvtt & 0xFF       # until vCPU 0 exits
                 elif not a.lvtt & 0x10000 and 'lose-timers:%d' % v.k not in self.faults:
                     a.irr.add(a.lvtt & 0xFF)
+
+    # ---- RTC and I/O APIC, as far as part 10 uses them ----
+    def cmos_out(self, v, port, value):
+        """OUT to port 70h or 71h: register B of the RTC, its periodic interrupt at the rate register A has at reset."""
+        if port == 0x70:
+            if self.rtc is not None:
+                self.rtc_span[1] = [len(e) for e in self.exits]
+            self.cmos = value
+        elif self.cmos != 0x0B:
+            raise Stop('CMOS REGISTER %x' % self.cmos)
+        else:
+            self.rtc = self.ticks + RTC_TICKS if value & 0x40 else None
+        self.exit(v, 'cmos')
+        if port == 0x71 and self.rtc is not None:
+            self.rtc_span = [[len(e) for e in self.exits], None]
+
+    def ioapic_write(self, v, offset, size, value):
+        """A store to IOREGSEL or IOWIN: the entry of IRQ8 only."""
+        if size != 4 or offset not in (0, 0x10) or offset and self.ioregsel not in (0x20, 0x21):
+            raise Stop('I/O APIC store of %d bytes to %x, register %x' % (size, offset, self.ioregsel))
+        if offset:
+            self.irq8[self.ioregsel - 0x20] = value
+        else:
+            self.ioregsel = value
+        self.exit(v, 'ioapic')
 
     # ---- local APIC ----
     def apic_read(self, v, offset, size):
@@ -803,6 +859,7 @@ class Board:
             if a.tdcr != 0xB and value:
                 raise Stop('TIMER DIVIDE')
             a.deadline = self.ticks + value // 4 if value else None     # 1 tick = 4 ns
+            v.armed = len(self.exits[v.k]) + 1      # this store's exit is booked below
         elif offset == 0x3E0:
             a.tdcr = value
         else:
@@ -1010,6 +1067,26 @@ class Replay(unittest.TestCase):
                                   'cr4', 'cr8', 'dr-read', 'dr-write', 'ud', 'de', 'vmmcall', 'rdtscp', 'stgi',
                                   'xsetbv', 'hlt'}, set(b.exits[k]))
 
+    def test_both_compute(self):
+        """The guest of the images with the forced exit: two more parts, in whose loops no vCPU exits."""
+        want = passing()
+        want[-3:-3] = ['SMP:FIXTURE:COMPUTE:PASS', 'SMP:FIXTURE:RTC:PASS']
+        for schedule in SCHEDULES:
+            with self.subTest(schedule=schedule):
+                b = board('fexit', schedule=schedule)
+                self.assertEqual((parts(b.lines()[2:]), b.stop), (want, 'GUEST HLT'), b.lines())
+                self.check_end(b)
+                self.assertEqual(b.quiet, [0] * 8)
+                on, off = b.rtc_span
+                self.assertEqual(b.exits[0][on[0]:off[0]], [])
+                self.assertEqual(b.exits[1][on[1]:off[1]][:16], ['apic-write'] * 16)    # its EOIs
+                self.assertEqual((b.rtc, b.irq8), (None, [0x10000, 1 << 24]))
+
+    def test_no_exit_while_both_compute(self):
+        self.fails('lose-edges:0', 'COMPUTE', 'OWN-TIMER-BOTH-COMPUTE', [(50, 50)], 'fexit')
+        self.fails('lose-edges:1', 'COMPUTE', 'VCPU1-CODE', [(50, 50)], 'fexit')
+        self.fails('lose-rtc', 'RTC', 'EDGES-BOTH-COMPUTE', [(50, 50)], 'fexit')
+
     def test_start_pages_the_board_must_refuse(self):
         before = passing()[:-3]     # every verdict line up to SPIN
         for variant, stop, granted in (
@@ -1095,15 +1172,15 @@ class Replay(unittest.TestCase):
         lines = board('absent', n=255).lines()
         self.assertEqual(lines[2:], ['SMP:FIXTURE:ABSENT:SKIP:VCPUS=00000000000000FF', ''])
 
-    def fails(self, fault, part, case, schedules=((50, 50), (1, 1))):
-        """Under `fault` the guest ends with the FAIL line of `part` and
-        `case`, without a PASS line."""
+    def fails(self, fault, part, case, schedules=((50, 50), (1, 1)), variant=''):
+        """Under `fault` the guest of `variant` ends with the FAIL line of
+        `part` and `case`, without a PASS line."""
         # A lost event is found when a 10 s bound of the guest passes; time
         # runs four times faster here to get there sooner. Only for equal
         # quanta: a skewed schedule would then exceed the bounds by itself.
         for schedule in schedules:
             with self.subTest(fault=fault, schedule=schedule):
-                b = board(faults=[fault], schedule=schedule, tick=4 * TICKS)
+                b = board(variant, faults=[fault], schedule=schedule, tick=4 * TICKS)
                 lines = b.lines()
                 head = 'SMP:FIXTURE:%s:FAIL:CASE=%s:' % (part, case)
                 self.assertTrue(len(lines) > 1 and lines[-2].startswith(head), (b.stop, lines))

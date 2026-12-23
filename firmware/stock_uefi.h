@@ -92,6 +92,11 @@ extern const EventFixtureGate FxGates[], FxGatesEnd[];
  * what its local APIC holds pending. */
 extern const UINT64 StockDlGateTargets[];
 extern void StockDlWindow(StockFexitCounts *counts);
+#if HV_STOCK_SMP >= 2
+/* Where its gates send an NMI that is not the window's, and a processor that
+ * took another event outside the window. */
+extern UINT64 StockDlNmiNext, StockDlFaultNext;
+#endif
 
 static void stock_fexit_kv(const char *key, UINT64 value) { stock_uart(key); stock_uart_hex(value); }
 
@@ -111,14 +116,46 @@ void StockFexitGateReport(UINT64 vector, UINT64 rip, UINT64 window)
     stock_fexit_kv("HV:FEXIT:GATE:VECTOR=",vector); stock_fexit_kv(":RIP=",rip); stock_fexit_kv(":W0=",window); stock_uart("\r\n");
 }
 
+/** The end of a line about one processor's timer: on a board with several
+ * vCPUs :VCPU=<k> first. */
+static void stock_fexit_eol(const StockFexit *s)
+{
+#if HV_STOCK_SMP >= 2
+    if (s->numbered) stock_fexit_kv(":VCPU=",s->vcpu);
+#else
+    (void)s;
+#endif
+    stock_uart("\r\n");
+}
+
 /** The line that goes with the stop HOST VECTOR, if a gate counted a vector
  * of class F that is neither the timer's nor the spurious one:
  *   HV:FEXIT:STRAY:VECTOR=<the last such vector> */
 static void stock_fexit_stray(const StockFexit *s)
 {
     if (!s->counts.stray) return;
-    stock_fexit_kv("HV:FEXIT:STRAY:VECTOR=",(UINT64)s->counts.vector); stock_uart("\r\n");
+    stock_fexit_kv("HV:FEXIT:STRAY:VECTOR=",(UINT64)s->counts.vector); stock_fexit_eol(s);
 }
+
+/** The lines of a refused setup, before its record is given up. */
+static void stock_fexit_refusal(const StockFexit *s)
+{
+    if (s->tested) {
+        stock_fexit_kv("HV:FEXIT:TEST:PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u);
+        stock_fexit_kv(":COUNT=",s->test_count); stock_fexit_eol(s);
+    }
+    stock_fexit_stray(s);
+}
+
+#if HV_DBG_BOOT
+/** The line of a setup that was accepted (stock_fexit_start). */
+static void stock_fexit_on(const StockFexit *s, int x2)
+{
+    stock_fexit_kv("HV:FEXIT:ON:X2=",(UINT64)x2); stock_fexit_kv(":VECTOR=",StockFexitTimerVector);
+    stock_fexit_kv(":RLO=",s->rate.lo); stock_fexit_kv(":RHI=",s->rate.hi);
+    stock_fexit_kv(":PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u); stock_fexit_eol(s);
+}
+#endif
 
 /** stock_fexit_setup, which prints HV:FEXIT:SETUP:APIC, :VMCR and :TEST
  * before three of its steps, then either the one line (all four with
@@ -133,23 +170,16 @@ static void stock_fexit_stray(const StockFexit *s)
  *   :COUNT=<last current count read>
  * HOST TIMER with COUNT not 0 and PASSES 0: the count did not run down. With
  * COUNT 0 and PASSES above 0: it did, and the interrupt did not come.
+ * The lines of a processor that is not the first are the same with :VCPU=<k>
+ * at the end; the first one prints them (stock_board_join,
+ * stock_board_stop_end).
  * @param s   cold state of the calling processor. The other parameters are
  *            those of stock_fexit_setup; `x2` is only printed. */
 static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UINT8 *idt, const UINT64 *targets, int x2)
 {
     const char *stop=stock_fexit_setup(s,ops,idt,targets);
-    if (stop) {
-        if (s->tested) {
-            stock_fexit_kv("HV:FEXIT:TEST:PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u);
-            stock_fexit_kv(":COUNT=",s->test_count); stock_uart("\r\n");
-        }
-        stock_fexit_stray(s); stock_fexit_teardown(s); return stop;
-    }
-    HV_LOG_BOOT(
-    stock_fexit_kv("HV:FEXIT:ON:X2=",(UINT64)x2); stock_fexit_kv(":VECTOR=",StockFexitTimerVector);
-    stock_fexit_kv(":RLO=",s->rate.lo); stock_fexit_kv(":RHI=",s->rate.hi);
-    stock_fexit_kv(":PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u); stock_uart("\r\n");
-    );
+    if (stop) { stock_fexit_refusal(s); stock_fexit_teardown(s); return stop; }
+    HV_LOG_BOOT( stock_fexit_on(s,x2); );
     (void)x2;
 #if HV_FEXIT_EVENTS == 3
     /* fexit-events-lost: the timer is dead from here on. Its count still runs
@@ -175,39 +205,80 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
  *   :LOCKWAIT=<longest wait of an INTR exit for the board lock, ns>
  *   :SAMERIP=<how many stock_fexit_same_rip() counted>
  *   :LOST=<timer interrupts that never came>:WAITS=<how often the board
- *   waited to find out, stock_fexit_lost()>:TIME=<board time, ns>
+ *   waited to find out, stock_fexit_lost()>
+ *   :EARLYMAX=<the most an interrupt came before its deadline since the last
+ *   snapshot, ns>:OVER=<counts written after the armed deadline had passed and
+ *   before its interrupt was taken>:TAKEN=<interrupts of a count taken before
+ *   it was replaced or stopped, no exits>:KICKS=<exits 61h>:HLT=<exits 78h>
+ *   :TIME=<board time, ns>
  * They can come more than once in a run (stock_fexit_snapshot): the last
- * HV:FEXIT:TOTAL is the one that counts, and two of them give a rate.
+ * HV:FEXIT:TOTAL is the one that counts, and two of them give a rate. On a
+ * board with several vCPUs each has its own lines, with :VCPU=<k> at the end.
  * @param now_ns the board's time, 0 if its clock was never started. */
 static void stock_fexit_lines(const StockFexit *s, UINT64 now_ns)
 {
     for (UINT64 i=0;i<s->exits && i<StockFexitRecords;++i) {
         const StockFexitRecord *r=&s->first[i];
         stock_fexit_kv("HV:FEXIT:N=",i+1); stock_fexit_kv(":RIP=",r->rip); stock_fexit_kv(":D=",r->hit.deadline);
-        stock_fexit_kv(":LATE=",r->hit.late); stock_fexit_kv(":EARLY=",r->hit.early); stock_uart("\r\n");
+        stock_fexit_kv(":LATE=",r->hit.late); stock_fexit_kv(":EARLY=",r->hit.early); stock_fexit_eol(s);
     }
     for (UINT64 i=0;i<s->samerip && i<StockFexitRecords;++i) {
         stock_fexit_kv("HV:FEXIT:SAMERIP=",i+1); stock_fexit_kv(":EVENT=",s->same[i].event);
-        stock_fexit_kv(":RIP=",s->same[i].rip); stock_uart("\r\n");
+        stock_fexit_kv(":RIP=",s->same[i].rip); stock_fexit_eol(s);
     }
     stock_fexit_kv("HV:FEXIT:TOTAL:EXITS=",s->exits); stock_fexit_kv(":ARMS=",s->arms);
     stock_fexit_kv(":EARLY=",s->early); stock_fexit_kv(":STALE=",s->stale);
     stock_fexit_kv(":MAXLATE=",s->maxlate); stock_fexit_kv(":LOCKWAIT=",s->lockwait); stock_fexit_kv(":SAMERIP=",s->samerip);
-    stock_fexit_kv(":LOST=",s->lost); stock_fexit_kv(":WAITS=",s->waits); stock_fexit_kv(":TIME=",now_ns); stock_uart("\r\n");
+    stock_fexit_kv(":LOST=",s->lost); stock_fexit_kv(":WAITS=",s->waits);
+    stock_fexit_kv(":EARLYMAX=",s->earlymax); stock_fexit_kv(":OVER=",s->over); stock_fexit_kv(":TAKEN=",s->taken);
+    stock_fexit_kv(":KICKS=",s->kicks); stock_fexit_kv(":HLT=",s->hlts);
+    stock_fexit_kv(":TIME=",now_ns); stock_fexit_eol(s);
+}
+#endif
+
+/** Lines were printed under the board lock since the reference counter read
+ * `from`. Every other vCPU that wants the lock waits for the serial port too,
+ * so the time is kept out of the lateness of each. */
+static void stock_fexit_print_done(StockBoard *board, StockFexit *s, UINT64 from)
+{
+    const UINT64 epoch=board->clock.epoch, to=(s->ops->clock(s->ops->context)-epoch)*100u;
+#if HV_STOCK_SMP >= 2
+    if (board->smp) {
+        for (uint32_t k=0;k<board->smp->count;++k) stock_fexit_printed(&board->smp->cpu[k]->fexit,(from-epoch)*100u,to);
+        return;
+    }
+#endif
+    stock_fexit_printed(s,(from-epoch)*100u,to);
 }
 
+#if HV_DBG_COUNTERS
 /** The lines of a run that goes on, because its end may never print them: a
  * machine that is reset or powered off from outside returns from nothing.
- * At most StockFexitSnapshots times in a run. The guest waits for the serial
- * port meanwhile; that time is kept out of its lateness.
- * @param epoch the reference counter's value at board time 0. */
-static void stock_fexit_snapshot(StockFexit *s, UINT64 epoch)
+ * At most StockFexitSnapshots times in a run, whichever vCPU asks. The guest
+ * waits for the serial port meanwhile; that time is kept out of its lateness.
+ * Board lock held: what the lines show of another processor's record is
+ * written under it. Each vCPU's lines get the whole bound of the lock's
+ * waiters. EARLYMAX starts again behind them: the firmware's timer of 10 ms
+ * would otherwise hide what an operating system's faster one does. */
+static void stock_fexit_snapshot(StockBoard *board, StockFexit *s)
 {
-    if (!s->installed || s->snapshots>=StockFexitSnapshots) return;
-    ++s->snapshots;
-    const UINT64 from=s->ops->clock(s->ops->context);
-    stock_fexit_lines(s,(from-epoch)*100u);
-    stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
+    unsigned *taken=&s->snapshots;
+#if HV_STOCK_SMP >= 2
+    if (board->smp) taken=&board->smp->cpu[0]->fexit.snapshots;
+#endif
+    if (!s->installed || *taken>=StockFexitSnapshots) return;
+    ++*taken;
+    const UINT64 from=s->ops->clock(s->ops->context), now_ns=(from-board->clock.epoch)*100u;
+#if HV_STOCK_SMP >= 2
+    if (board->smp) for (uint32_t k=0;k<board->smp->count;++k) {
+        StockFexit *each=&board->smp->cpu[k]->fexit;
+        stock_fexit_lines(each,now_ns);
+        each->earlymax=0;
+        stock_board_lock_step(&board->lock);
+    } else
+#endif
+    { stock_fexit_lines(s,now_ns); s->earlymax=0; }
+    stock_fexit_print_done(board,s,from);
 }
 #endif
 
@@ -217,28 +288,72 @@ static void stock_fexit_snapshot(StockFexit *s, UINT64 epoch)
  * At most StockFexitNows times in a run. It ends nothing and injects nothing.
  * Call it before the exit's clock sample: the time of the print is kept out
  * of the lateness, as in stock_fexit_snapshot(). */
-static void stock_fexit_now(StockFexit *s, UINT64 event, UINT64 rip, UINT64 epoch)
+static void stock_fexit_now(StockBoard *board, StockFexit *s, UINT64 event, UINT64 rip)
 {
     if (s->nows>=StockFexitNows) return;
     const UINT64 from=s->ops->clock(s->ops->context);
     stock_fexit_kv("HV:FEXIT:SAMERIP:NOW=",++s->nows); stock_fexit_kv(":EVENT=",event);
-    stock_fexit_kv(":RIP=",rip); stock_uart("\r\n");
-    stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
+    stock_fexit_kv(":RIP=",rip); stock_fexit_eol(s);
+    stock_fexit_print_done(board,s,from);
 }
 
 /** An exit at which stock_fexit_lost() has just counted a timer interrupt that
  * never came, printed at once, because the run may end without its lines:
  *   HV:FEXIT:LOST:NOW=<1 or 2>:D=<armed deadline, board ns>:T=<board time of
  *   the exit, ns>:EXIT=<EXITCODE>:RIP=<guest RIP>
- * At most StockFexitNows times in a run. It ends nothing. The time of the
- * print is kept out of the lateness, as in stock_fexit_snapshot(). */
-static void stock_fexit_lost_now(StockFexit *s, UINT64 deadline, UINT64 now_ns, UINT64 exitcode, UINT64 rip, UINT64 epoch)
+ * At most StockFexitNows times in a run, all vCPUs together, as the waits that
+ * found them: each stands still with the board lock held. It ends nothing. The
+ * time of the print is kept out of the lateness, as in
+ * stock_fexit_snapshot(). */
+static void stock_fexit_lost_now(StockBoard *board, StockFexit *s, UINT64 deadline, UINT64 now_ns, UINT64 exitcode, UINT64 rip)
 {
-    if (s->lost>StockFexitNows) return;
+#if HV_STOCK_SMP >= 2
+    if (board->smp) for (uint32_t k=0;k<board->smp->count;++k)
+        if (&board->smp->cpu[k]->fexit!=s) ++board->smp->cpu[k]->fexit.lost_others;
+#endif
+    if (s->lost+s->lost_others>StockFexitNows) return;
     const UINT64 from=s->ops->clock(s->ops->context);
-    stock_fexit_kv("HV:FEXIT:LOST:NOW=",s->lost); stock_fexit_kv(":D=",deadline); stock_fexit_kv(":T=",now_ns);
-    stock_fexit_kv(":EXIT=",exitcode); stock_fexit_kv(":RIP=",rip); stock_uart("\r\n");
-    stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
+    stock_fexit_kv("HV:FEXIT:LOST:NOW=",s->lost+s->lost_others); stock_fexit_kv(":D=",deadline); stock_fexit_kv(":T=",now_ns);
+    stock_fexit_kv(":EXIT=",exitcode); stock_fexit_kv(":RIP=",rip); stock_fexit_eol(s);
+    stock_fexit_print_done(board,s,from);
+}
+
+/** Make the running count match `due_ns` (stock_fexit_arm), and first take the
+ * interrupt that the count it replaces has left behind (stock_fexit_left_over).
+ * The guest's edge is not raised here: a clock sample has done that. It ended
+ * no run of the guest, so it is no INTR exit and not counted as one, and it was
+ * found requested, so it is no lost one. When the window finds nothing, the
+ * request ends a later run as before.
+ * GIF = 0, RFLAGS.IF = 0. The window opens with the board lock held, unlike
+ * that of an exit 60h: only here is it known that the deadline has moved.
+ * @return NULL, or the stop name of what else the window took, as at an exit
+ * 60h. */
+static const char *stock_fexit_replace(StockBoard *board, StockCpu *cpu, UINT64 due_ns)
+{
+    StockFexit *s=&cpu->fexit;
+    if (stock_fexit_left_over(s,due_ns,stock_elapsed_ns(board))) {
+#if HV_STOCK_SMP >= 2
+        int64_t nmis=0;
+        const StockFexitTook took=stock_fexit_take(s,board->smp ? &nmis : 0);
+        if (board->smp) { /* a kick that came meanwhile; its request bits are still posted */
+            cpu->kick.taken+=nmis;
+            const char *kick_stop=stock_kick_stop_name(stock_kick_check(&cpu->kick));
+            if (kick_stop) return kick_stop;
+        }
+#else
+        const StockFexitTook took=stock_fexit_take(s,0);
+#endif
+        if (took!=StockFexitTookNothing) {
+            const char *stop=stock_fexit_took_stop(took);
+            if (stop) { stock_fexit_stray(s); return stop; }
+            s->armed=0;
+#if HV_DBG_COUNTERS
+            s->taken+=took==StockFexitTookTimer;
+#endif
+        }
+    }
+    stock_fexit_arm(s,due_ns,board->clock.epoch);
+    return 0;
 }
 
 /** The end of a run that stock_fexit_start() accepted: with HV_DBG_COUNTERS its
@@ -303,8 +418,17 @@ static uint64_t stock_fexit_table_read(void *context, uint64_t table_pa, unsigne
     return ((const volatile UINT64 *)(UINTN)table_pa)[index];
 }
 
-/** Start the forced exit on the calling processor: find its APIC mode and
- * L1's IDT (SIDT), then stock_fexit_start. Preconditions: L1 on its private
+/** The IDT of the calling processor (SIDT). */
+static UINT8 *stock_fexit_idt(void)
+{
+    UINT8 idtr[10]; UINT64 idt=0;
+    __sidt(idtr);
+    __movsb((UINT8 *)&idt,idtr+2,sizeof(idt)); /* the base behind the 16-bit limit */
+    return (UINT8 *)(UINTN)idt;
+}
+
+/** Start the forced exit on the first processor: find its APIC mode and
+ * L1's IDT, then stock_fexit_start. Preconditions: L1 on its private
  * IDT and page tables, GIF = 0, RFLAGS.IF = 0, the reference counter
  * present. Takes tens of milliseconds (the rate measurement).
  * @return NULL, or the stop name. */
@@ -317,11 +441,46 @@ static const char *stock_fexit_host_start(StockFexit *s)
         stock_smp_host_table_limit((UINT32)r[0]&0xffu,STOCK_IDENTITY_LIMIT),&x2,&base);
     if (stop) return stop;
     stock_fexit_apic.mmio=x2 ? NULL : (volatile UINT32 *)(UINTN)base;
-    UINT8 idtr[10]; UINT64 idt=0;
-    __sidt(idtr);
-    __movsb((UINT8 *)&idt,idtr+2,sizeof(idt)); /* the base behind the 16-bit limit */
-    return stock_fexit_start(s,&stock_fexit_host_ops,(UINT8 *)(UINTN)idt,StockDlGateTargets,x2);
+#if HV_STOCK_SMP >= 2
+    if (!stock_smp.refusal) {
+        /* The gates take vectors 2 and 30 over from stock_smp_first_gates(),
+         * and later from every other processor's IDT. */
+        StockDlNmiNext=(UINTN)StockNmiGate;
+        StockDlFaultNext=(UINTN)StockApFault;
+    }
+#endif
+    return stock_fexit_start(s,&stock_fexit_host_ops,stock_fexit_idt(),StockDlGateTargets,x2);
 }
+
+#if HV_STOCK_SMP >= 2
+/** The same for a processor that is not the first: no 8259 and no serial
+ * port. stock_fexit_apic is right for it, because stock_board_join_apic() has
+ * found the first one's mode and base, and that address reaches the local APIC
+ * of the processor that uses it (APM vol. 2 §16.1 and §16.3.2, physical
+ * pp. 1122 and 1124). */
+static const StockFexitOps stock_fexit_other_ops={
+    &stock_fexit_apic, stock_fexit_read, stock_fexit_write, stock_fexit_clock, NULL, NULL,
+    stock_fexit_vm_cr_read, stock_fexit_vm_cr_write, stock_fexit_window,
+#if HV_DBG_BOOT
+    NULL
+#endif
+};
+/** A seam for the host tests: what a processor that is not the first uses. */
+#ifndef STOCK_FEXIT_OTHER_OPS
+#define STOCK_FEXIT_OTHER_OPS (&stock_fexit_other_ops)
+#define STOCK_FEXIT_OTHER_IDT stock_fexit_idt()
+#endif
+/** Start the forced exit on a processor that is not the first, on its own IDT,
+ * GIF = 0, RFLAGS.IF = 0, before its first pass through the run loop. Prints
+ * nothing: the first processor prints from the record.
+ * @return NULL, or the stop name; stock_fexit_retire() ends either. */
+static const char *stock_fexit_other_start(StockFexit *s)
+{
+    const char *stop=stock_fexit_setup(s,STOCK_FEXIT_OTHER_OPS,STOCK_FEXIT_OTHER_IDT,StockDlGateTargets);
+    s->refused=stop!=NULL;
+    return stop;
+}
+#endif
 #endif
 
 #ifdef HV_OUTER_NVME
@@ -835,7 +994,7 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
 #if HV_FORCED_EXIT
         /* The poll below reads the clock itself. A count left running would
          * expire unheard here and end the next entry once for nothing. */
-        stock_fexit_disarm(&c->cpu->fexit);
+        { const char *stop=stock_fexit_replace(c->board,c->cpu,0); if (stop) return stock_exit_terminal(stop,"UNH"); }
 #endif
         for (;;) {
             const char *clock_stop=stock_clock_sample(&c->board->clock,&c->cpu->clock);
@@ -912,7 +1071,7 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
 #if HV_FORCED_EXIT && HV_DBG_COUNTERS
         if (stock_wire_stats.wire_last_rcx==stock_wire_pack(HV_WIRE_SLOT_SESSION,0,1) &&
             *stock_cpu_gpr(vmcb,frame,10)==HV_WIRE_ACCEPTED)
-            stock_fexit_snapshot(&c->cpu->fexit,c->board->clock.epoch);
+            stock_fexit_snapshot(c->board,&c->cpu->fexit);
 #endif
         stock_uart("HV:WIRE:RCX="); stock_uart_hex(stock_wire_stats.wire_last_rcx);
         stock_uart(":R10="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,10));
@@ -1147,7 +1306,12 @@ static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 fram
     StockFexit *s=&c->cpu->fexit;
     (void)frame;
     const StockFexitTook took=c->took;
-    const char *stop=stock_fexit_took_stop(took);
+    const char *stop;
+#if HV_STOCK_SMP >= 2
+    /* an NMI beside the interrupt that was not this processor's kick */
+    if (c->board->smp && (stop=stock_kick_stop_name(c->kick))!=0) return stock_exit_terminal(stop,"UNH");
+#endif
+    stop=stock_fexit_took_stop(took);
     if (stop) { stock_fexit_stray(s); return stock_exit_terminal(stop,"UNH"); }
 #if HV_DBG_COUNTERS
     stock_fexit_waited(s,(c->took_at-c->board->clock.epoch)*100u,(c->cpu->clock.last_raw-c->board->clock.epoch)*100u);
@@ -1525,6 +1689,11 @@ static void stock_board_print_run(const StockBoard *board)
 static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v, int stopper)
 {
     StockBoardSmp *smp=board->smp;
+#if HV_FORCED_EXIT
+    /* Before "parked" is published: then its totals are final and the first
+     * processor may print them. */
+    stock_fexit_retire(&cpu->fexit);
+#endif
     /* Before any kick and before the first processor's STGI: from here on an
      * NMI outside the windows is a late kick and is dropped (stock_kick.h). */
     (void)_InterlockedExchange(&StockNmiBoardStop,1);
@@ -1555,6 +1724,18 @@ static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v,
         stock_uart(":MARK="); stock_uart_hex(stock_smp_mark(smp->slot_of[k]));
     }
     if (silent) stock_uart("\r\n");
+#if HV_FORCED_EXIT
+    /* What the others had to say about their timers. Only of a parked one: its
+     * record is final. The first one's own lines come from stock_fexit_end(). */
+    for (uint32_t k=1;k<smp->count;++k) {
+        const StockFexit *s=&smp->cpu[k]->fexit;
+        if (smp->vcpu[k]->words.state!=StockVcpuParked || !s->installed) continue;
+        if (s->refused) stock_fexit_refusal(s);
+#if HV_DBG_COUNTERS
+        else stock_fexit_lines(s,board->clock.epoch ? (s->ops->clock(s->ops->context)-board->clock.epoch)*100u : 0);
+#endif
+    }
+#endif
     HV_LOG_BOOT( stock_board_print_run(board); );
 }
 
@@ -1866,6 +2047,13 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         /* B, its end: a vCPU that cannot run waits (stock_vcpu_wait.h), and the
          * pass starts again. */
         if (board->smp && stock_vcpu_wait_due(&board->smp->view[v->index])) {
+#if HV_FORCED_EXIT
+            /* A sleeper has IF = 0 and wakes by a kick, a polling one reads the
+             * clock itself: a count left running would end unheard and then end
+             * the next entry once for nothing. */
+            { const char *fexit_stop=stock_fexit_replace(board,cpu,0); if (fexit_stop) return fexit_stop; }
+            stock_fexit_uncover(&board->rtc_cover,v->index);
+#endif
             const StockVcpuWaitResult waited=stock_vcpu_wait(&board->smp->wait,v->index,&waiting);
             if (!waited.locked) *held=0;
             if (!waited.stop) continue;
@@ -1926,11 +2114,19 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
          * the lock is given up: the RTC and the board clock are board state. */
         {
             const UINT64 sampled_ns=stock_elapsed_ns(board);
-            UINT64 due_ns=stock_fexit_deadline(&v->apic,board->ports.ram,&board->ports.ioapic,board->rtc_next_ns,sampled_ns);
+            UINT64 due_ns;
+#if HV_STOCK_SMP >= 2
+            /* The RTC is the board's: one processor in the guest arms for it. */
+            if (board->smp) due_ns=stock_fexit_sooner(stock_apic_deadline(&v->apic),stock_fexit_cover(&board->rtc_cover,v->index,
+                stock_fexit_rtc_deadline(board->ports.ram,&board->ports.ioapic,board->rtc_next_ns,sampled_ns),
+                board->smp->wait.timekeeper!=STOCK_VCPU_WAIT_NOBODY));
+            else
+#endif
+            due_ns=stock_fexit_deadline(&v->apic,board->ports.ram,&board->ports.ioapic,board->rtc_next_ns,sampled_ns);
             /* An NMI that this entry leaves waiting has no edge of its own. */
             if (stock_event_nmi_waits(&v->events,vmcb) && (!due_ns || due_ns>sampled_ns+STOCK_FEXIT_LOOK_NS))
                 due_ns=sampled_ns+STOCK_FEXIT_LOOK_NS;
-            stock_fexit_arm(&cpu->fexit,due_ns,board->clock.epoch);
+            { const char *fexit_stop=stock_fexit_replace(board,cpu,due_ns); if (fexit_stop) return fexit_stop; }
         }
 #endif
         STOCK_XPROF_ENTER(&v->xprof,&board->clock.floor); /* stock_exit_profile.h: closes the previous exit's interval */
@@ -1951,6 +2147,13 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
                 const UINT64 abort_tsc=STOCK_XPROF_TSC();
                 { const char *lock_stop=stock_board_take(board,v); if (lock_stop) { *held=0; return lock_stop; } }
                 STOCK_XPROF_ABORT(&v->xprof,abort_tsc,STOCK_XPROF_TSC());
+#if HV_FORCED_EXIT
+                /* There is no exit at which the armed vector would go back to
+                 * IRR, and the one that ended this entry may be of a higher
+                 * class. Only now: the others read this vCPU's IRR and ISR
+                 * under the lock (stock_smp_ipi.h, lowest priority). */
+                { const char *back_stop=stock_event_hand_back(&v->events,vmcb,&v->apic); if (back_stop) return back_stop; }
+#endif
                 continue;
             }
         } else STOCK_BOARD_UNLOCK(board);
@@ -1988,26 +2191,43 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #if HV_FEXIT_EVENTS
         stock_fevt_exit(&stock_fevt,vmcb);
 #endif
-#if HV_FORCED_EXIT
-        /* F: only after a 60h exit, take the interrupt that ended the guest
-         * (p. 1006), before the lock: the window runs with GIF = 1, and no
-         * other processor has to wait for it. A refused entry leaves the code
-         * written before it, so it is none. */
-        UINT64 window_tsc=0;
-        if (FIELD(UINT64,ExitCode)==0x60) {
-            window_tsc=STOCK_XPROF_TSC();
-            ctx.took=stock_fexit_take(&cpu->fexit);
-            stock_fexit_left(&cpu->fexit,FIELD(UINT64,Rip));
-#if HV_DBG_COUNTERS
-            ctx.took_at=cpu->fexit.ops->clock(cpu->fexit.ops->context);
-#endif
-        }
-#endif
 #if HV_STOCK_SMP >= 2
         /* F: publish "host" and, only after a 61h exit, take the NMI that ended
          * the guest, before the lock. */
         const UINT64 exit_tsc=STOCK_XPROF_TSC();
         if (board->smp) ctx.kick=stock_kick_exited(&v->words,&cpu->kick,FIELD(UINT64,ExitCode),STOCK_KICK_ABSORB_PASSES,StockAbsorbWindow);
+#endif
+#if HV_FORCED_EXIT
+        /* F: only after a 60h exit, take the interrupt that ended the guest
+         * (p. 1006), before the lock: the window runs with GIF = 1, and no
+         * other processor has to wait for it. A refused entry leaves the code
+         * written before it, so it is none. */
+#if HV_STOCK_SMP >= 2
+        UINT64 wait_tsc=0;
+#else
+        UINT64 window_tsc=0;
+#endif
+        if (FIELD(UINT64,ExitCode)==0x60) {
+#if HV_STOCK_SMP >= 2
+            /* A kick that is pending too is taken in the same window, before
+             * the interrupt (Table 8-9, p. 729). It counts as one taken after
+             * an exit 61h, and the same check judges it. One that was sent and
+             * has not arrived stays outstanding and ends a later run. */
+            int64_t nmis=0;
+            ctx.took=stock_fexit_take(&cpu->fexit,board->smp ? &nmis : 0);
+            if (board->smp) { cpu->kick.taken+=nmis; ctx.kick=stock_kick_check(&cpu->kick); }
+#else
+            window_tsc=STOCK_XPROF_TSC();
+            ctx.took=stock_fexit_take(&cpu->fexit,0);
+#endif
+            stock_fexit_left(&cpu->fexit,FIELD(UINT64,Rip));
+#if HV_DBG_COUNTERS
+            ctx.took_at=cpu->fexit.ops->clock(cpu->fexit.ops->context);
+#endif
+#if HV_STOCK_SMP >= 2
+            wait_tsc=STOCK_XPROF_TSC();
+#endif
+        }
 #endif
         { const char *lock_stop=stock_board_take(board,v); if (lock_stop) { *held=0; return lock_stop; } }
 #if HV_STOCK_SMP >= 2
@@ -2038,7 +2258,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             stock_fexit_same_rip(&cpu->fexit,v->events.submitted,entry_place,FIELD(UINT64,0x88),
                 (StockFexitPlace){v->run.rip,*stock_cpu_gpr(vmcb,frame,4)}) &&
             stock_fexit_unreturned(v->events.submitted,v->apic.isr,v->events.vnmi))
-            stock_fexit_now(&cpu->fexit,v->events.submitted,v->run.rip,board->clock.epoch);
+            stock_fexit_now(board,&cpu->fexit,v->events.submitted,v->run.rip);
 #endif
         /* The xAPIC model takes over from the processor: TPR from V_TPR,
          * and an offered vector the guest took. An interrupted IDT delivery
@@ -2060,7 +2280,14 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
+#if HV_FORCED_EXIT && HV_DBG_COUNTERS
+        stock_fexit_ended(&cpu->fexit,reason);
+#endif
 #if HV_STOCK_SMP >= 2
+#if HV_FORCED_EXIT
+        /* the window of step F is work of this exit, not a wait for the lock */
+        if (reason==0x60) STOCK_XPROF_EXIT_WINDOW(&v->xprof,reason,exit_tsc,wait_tsc,lock_tsc); else
+#endif
         STOCK_XPROF_EXIT_LOCKED(&v->xprof,reason,exit_tsc,lock_tsc); /* per-EXITCODE count; same total as the line above */
 #else
 #if HV_FORCED_EXIT
@@ -2078,7 +2305,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             stock_fexit_sampled(&cpu->fexit,now_ns); /* before a handler arms or disarms the timer or accounts for its interrupt */
             const UINT64 owed=cpu->fexit.armed;
             if (reason!=0x60 && stock_fexit_lost(&cpu->fexit,now_ns))
-                stock_fexit_lost_now(&cpu->fexit,owed,now_ns,reason,v->run.rip,board->clock.epoch);
+                stock_fexit_lost_now(board,&cpu->fexit,owed,now_ns,reason,v->run.rip);
 #endif
             if (!stock_apic_advance(&v->apic,now_ns)) return "REFERENCE CLOCK";
             stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns);
@@ -2308,16 +2535,35 @@ static const char *stock_board_join(StockBoard *board, StockCpu *cpu, StockVcpu 
         (void)_InterlockedExchange(&StockNmiBoardStop,1);
     }
     HV_LOG_BOOT( if (!stop && board->smp) stock_board_print_vcpus(board->smp); ); /* nobody else prints yet */
+#if HV_FORCED_EXIT
+    if (!stop && board->smp) for (uint32_t k=0;k<board->smp->count;++k) {
+        board->smp->cpu[k]->fexit.vcpu=(uint8_t)k;
+        board->smp->cpu[k]->fexit.numbered=1;
+    }
+#endif
     for (UINTN slot=1;slot<stock_smp.cpus;++slot) (void)stock_smp_join(slot);
     if (stop || !board->smp) return stop;
     UINTN silent=0;
     stop=stock_smp_join_wait(&silent);
+#if HV_FORCED_EXIT && HV_DBG_BOOT
+    /* The first one's line came with its setup. The others are asleep, or
+     * stopped: a refused one is reported at the end of the stop. */
+    if (!stop) for (uint32_t k=1;k<board->smp->count;++k) {
+        const StockFexit *s=&board->smp->cpu[k]->fexit;
+        if (s->installed && !s->refused) stock_fexit_on(s,!stock_fexit_apic.mmio);
+    }
+#endif
     if (!stop) return NULL;
     const int stopper=stock_board_stop_claim(&board->stop,stop,0);
     if (stopper) {
         uint32_t k=1;
         while (board->smp->slot_of[k]!=silent) ++k; /* only a numbered slot was released */
         stock_board_print_no_answer(board,k);
+#if HV_FORCED_EXIT && HV_DBG_BOOT
+        /* How far its timer's setup got: HV:FEXIT:SETUP:STEP=<0 none, 1 APIC,
+         * 2 VMCR, 3 TEST>:VCPU=<k> */
+        stock_fexit_kv("HV:FEXIT:SETUP:STEP=",board->smp->cpu[k]->fexit.step); stock_fexit_eol(&board->smp->cpu[k]->fexit);
+#endif
     } else stop=board->stop.reason;
     stock_board_stop_end(board,cpu,v,stopper);
     return stop;
@@ -2342,7 +2588,13 @@ __declspec(noreturn) void StockSmpRunAp(UINTN slot)
     if (stop) {
         cpu->kick_blocked=1;
         stock_board_stop_end(board,cpu,v,stock_board_stop_claim(&board->stop,stop,k));
-    } else (void)stock_run_vcpu(board,cpu,v);
+    }
+#if HV_FORCED_EXIT
+    /* It can kick, so a refusal here is a stop like any other. */
+    else if ((stop=stock_fexit_other_start(&cpu->fexit))!=0)
+        stock_board_stop_end(board,cpu,v,stock_board_stop_claim(&board->stop,stop,k));
+#endif
+    else (void)stock_run_vcpu(board,cpu,v);
     StockApPark();
 }
 #endif
@@ -2483,7 +2735,14 @@ static const char *run_standalone_l2(void *reservation)
 #if HV_FORCED_EXIT
     /* Before the board clock starts: the rate measurement is no guest time.
      * A refusal is a stop before the first entry. */
-    if (!reason) reason=stock_fexit_host_start(&cpu->fexit);
+    if (!reason) {
+        reason=stock_fexit_host_start(&cpu->fexit);
+#if HV_STOCK_SMP >= 2
+        /* The others poll for the join, which a refusal skips. Released on a
+         * board that was not built, they park. */
+        if (reason) for (UINTN slot=1;slot<stock_smp.cpus;++slot) (void)stock_smp_join(slot);
+#endif
+    }
 #endif
     if (!reason) stock_rtc_take_date(&stock_ram);
 #if HV_STOCK_SMP >= 2

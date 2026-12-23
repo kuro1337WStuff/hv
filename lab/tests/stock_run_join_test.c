@@ -45,13 +45,20 @@ static UINT64 apic_base[Slots];       /* MSR 1Bh of each */
 static unsigned sends[Slots];         /* NMI messages by sender */
 static void (*on_turn)(void);         /* before the others get a turn */
 
+static void executes(unsigned s)
+{
+    current=s;
+#if HV_FORCED_EXIT
+    harness_processor=s;
+#endif
+}
 static void give_back(int state) { where[current]=state; SwitchToFiber(first); }
 static void turn(void)
 {
     if (on_turn) on_turn();
     for (unsigned s=1;s<Slots;++s) {
         if (absent[s]) continue;
-        current=s; SwitchToFiber(fiber[s]); current=0;
+        executes(s); SwitchToFiber(fiber[s]); executes(0);
     }
 }
 static int message_ready(void *ctx) { (void)ctx; return 1; }
@@ -84,7 +91,7 @@ static void __stdcall processor(void *parameter)
 
 static int setup(void)
 {
-    on_turn=0; current=0; harness_serial[0]=0; harness_nmi_pending=0; StockNmiBoardStop=0;
+    on_turn=0; executes(0); harness_serial[0]=0; harness_nmi_pending=0; StockNmiBoardStop=0;
     harness_on_entry=0; harness_on_ramfb=0; harness_board=0; harness_script=0; harness_exits=0; harness_entries=0;
     harness_on_clock=0; harness_on_sleep=at_sleep; harness_on_park=at_park; harness_on_msr=at_msr;
     if (harness_arena_cold(page0,arena)) return 0;
@@ -108,6 +115,9 @@ static int setup(void)
         fiber[s]=s ? CreateFiber(0,processor,(void *)(UINTN)s) : 0;
     }
     stock_cpu_bind_first(&stock_bsp,arena,HarnessXstateBytes,harness_xcr0);
+#if HV_FORCED_EXIT /* as run_standalone_l2: before the join. The others do it in StockSmpRunAp */
+    if (harness_fexit_start(&stock_bsp)) return 0;
+#endif
     stock_vcpu_cold_first(&stock_vcpu0,arena);
     stock_vcpu0.vmcb=page0;
     harness_on_clock=at_clock;
@@ -127,6 +137,62 @@ static unsigned times(const char *text)
     for (const char *p=harness_serial;(p=strstr(p,text))!=0;++p) ++n;
     return n;
 }
+
+#if HV_FORCED_EXIT
+/** Whether a line with this start has this end. */
+static int line_of(const char *start, const char *end)
+{
+    const size_t n=strlen(end);
+    for (const char *p=harness_serial;(p=strstr(p,start))!=0;++p) {
+        const char *eol=strstr(p,"\r\n");
+        if (eol && (size_t)(eol-p)>=n && !memcmp(eol-n,end,n)) return 1;
+    }
+    return 0;
+}
+#define VCPU1 ":VCPU=0000000000000001"
+#define VCPU2 ":VCPU=0000000000000002"
+/* After the stop of a board whose processors all set their timers up: each is
+ * retired, and the first processor alone has printed for all. */
+static int timers_retired(void)
+{
+    for (unsigned s=2;s<4;++s)
+        CHECK(!harness_apics[s].reg[StockFexitInitialCount/16] && (harness_apics[s].reg[StockFexitTimerLvt/16]&0x10000u));
+    CHECK(times("HV:FEXIT:SETUP:")==(HV_DBG_BOOT ? 3u : 0u) && times("HV:FEXIT:ON:")==(HV_DBG_BOOT ? 3u : 0u));
+    CHECK(line_of("HV:FEXIT:ON:",VCPU1)==HV_DBG_BOOT && line_of("HV:FEXIT:ON:",VCPU2)==HV_DBG_BOOT);
+    CHECK(times("HV:FEXIT:TOTAL:")==(HV_DBG_COUNTERS ? 2u : 0u));
+    CHECK(line_of("HV:FEXIT:TOTAL:",VCPU1)==HV_DBG_COUNTERS && line_of("HV:FEXIT:TOTAL:",VCPU2)==HV_DBG_COUNTERS);
+    return 0;
+}
+/* The timer of one processor never counts down: the board stops by that name
+ * before an entry, says how far the test came and has no totals for it. */
+static int timer_refused(void)
+{
+    CHECK(setup());
+    harness_apics[3].refuse=1;
+    const char *joined=join(HarnessVector5);
+    harness_apics[3].refuse=0;
+    CHECK(!joined);
+    const char *stop=run_first();
+    CHECK(stop && !strcmp(stop,"HOST TIMER") && !harness_entries && stock_board.stop.vcpu==2);
+    CHECK(where[2]==Parked && where[3]==Parked && !stock_board_smp.cpu[2]->kick_blocked);
+    CHECK((harness_apics[3].reg[StockFexitTimerLvt/16]&0x10000u) && !harness_apics[3].reg[StockFexitInitialCount/16]);
+    CHECK(times("HV:FEXIT:TEST:")==1 && line_of("HV:FEXIT:TEST:",VCPU2) && !line_of("HV:FEXIT:TOTAL:",VCPU2));
+    return 0;
+}
+/* A processor that set its timer up and then does not answer the stop: its
+ * record can still change, so it is named and gets no totals. */
+static int silent_with_a_timer(void)
+{
+    CHECK(setup());
+    CHECK(!join(HarnessVector5));
+    absent[3]=1;
+    const char *stop=run_first();
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && where[2]==Parked && where[3]==Asleep);
+    CHECK(stock_board_smp.cpu[2]->fexit.installed && said("HV:SMP:STOP:SILENT=0000000000000003:MARK=0000000000000000\r\n"));
+    CHECK(line_of("HV:FEXIT:TOTAL:",VCPU1)==HV_DBG_COUNTERS && !line_of("HV:FEXIT:TOTAL:",VCPU2));
+    return 0;
+}
+#endif
 
 /* Every processor that can run a vCPU ends in its first wait, and a stop of
  * the first one parks them all. */
@@ -154,6 +220,9 @@ static int all_join(void)
     CHECK(where[2]==Parked && where[3]==Parked && sends[0]==2 && !said("HV:SMP:STOP") && !said("HV:STOCK:STOP"));
     CHECK(said("HV:SMP:RUN:VCPU=0000000000000002:ENTRIES=0000000000000000:SENT=0000000000000001:TAKEN=0000000000000001:"
                "PENDING=0000000000000000:REFAULTS=0000000000000000\r\n")==HV_DBG_BOOT);
+#if HV_FORCED_EXIT
+    CHECK(!timers_retired());
+#endif
     return 0;
 }
 
@@ -255,6 +324,9 @@ static int silent_processor(void)
     CHECK(said("HV:SMP:STOP:NO ANSWER:CPU=0000000000000003:VCPU=0000000000000002:REQ="));
     CHECK(said("HV:SMP:STOP:SILENT=0000000000000003:MARK=0000000000000000\r\n"));
     CHECK(said("HV:SMP:VCPUS=0000000000000003:ROSTER=0000000000000004:REFUSED=0000000000000000:SILENT=0000000000000001\r\n")==HV_DBG_BOOT);
+#if HV_FORCED_EXIT
+    CHECK(said("HV:FEXIT:SETUP:STEP=0000000000000000" VCPU2 "\r\n")==HV_DBG_BOOT && !line_of("HV:FEXIT:TOTAL:",VCPU2));
+#endif
     return 0;
 }
 
@@ -269,7 +341,10 @@ static int other_apic(unsigned slot, UINT64 differs)
     CHECK(!join(HarnessVector5));
     const char *stop=run_first();
     CHECK(stop && !strcmp(stop,"APIC MODE ROW") && !harness_entries && stock_board.stop.vcpu==slot-1);
-    CHECK(where[2]==Parked && where[3]==Parked && !sends[slot] && sends[0]==(slot==3 ? 1u : 0u));
+    /* Slot 2 sleeps in its first wait when slot 3 stops. With the forced exit
+     * it is still in its timer's setup then: nobody kicks a processor that is
+     * not asleep or in the guest, and it finds the stop by itself. */
+    CHECK(where[2]==Parked && where[3]==Parked && !sends[slot] && sends[0]==(slot==3 && !HV_FORCED_EXIT ? 1u : 0u));
     CHECK(!said("HV:SMP:STOP") && !said("HV:STOCK:STOP"));
     return 0;
 }
@@ -306,6 +381,10 @@ int main(void)
     CHECK(!two_loops());
     CHECK(!arrival_is_the_wait());
     CHECK(!silent_processor());
+#if HV_FORCED_EXIT
+    CHECK(!timer_refused());
+    CHECK(!silent_with_a_timer());
+#endif
     CHECK(!other_apic(3,0x400));
     CHECK(!other_apic(3,0x1000));
     CHECK(!other_apic(2,0x400));
