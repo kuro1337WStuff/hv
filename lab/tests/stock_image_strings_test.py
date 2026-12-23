@@ -162,6 +162,7 @@ FAMILIES = (
     ('HV:HLT:RIP=', 'event', None),
     ('HV:EXC=', 'event', None),
     ('HV:MSR:SAME:MSR=', 'cpu', None),
+    ('HV:CPU:VECTOR5=', 'cpu', None),
     ('HV:EX:', 'cpu', None),
     ('HV:FWCFG:ITEM=', 'fwcfg', None),
     ('HV:RAMFBDIR:O=', 'fwcfg', None),

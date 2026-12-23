@@ -14,7 +14,7 @@
  * | HV_DBG_EVENT          | event     | event delivery, xAPIC, HLT and exception observations     |
  * | HV_DBG_CPU            | cpu       | accepted same-value MSR writes; markers of injected #UD   |
  * |                       |           | and #GP and of CPUID leaves answered with zero; the run   |
- * |                       |           | loop's exit trace                                         |
+ * |                       |           | loop's exit trace; the admitted intercept vector 5        |
  * | HV_DBG_FWCFG          | fwcfg     | fw_cfg selection, ramfb and scanout, the port trace       |
  * | HV_DBG_DISK           | disk      | outer disk and NVMe discovery, with its probe reads       |
  * | HV_DBG_BOOT           | boot      | once-per-boot receipts: nested page table plan, SMP roster |
