@@ -93,12 +93,14 @@ static int topology(void)
     m=large(); m.topology_ebx=0xffff0000u; stock_cpuid_take(&m,&image);
     CHECK(reads(&image,0xb,0,1,2,0,0,0,0) && reads(&image,0xb,1,1,2,0,0,0,0) && reads(&image,0xb,2,1,2,0,0,0,0));
     /* TopologyExtensions stands for 1Dh and 1Eh: none of the three without the
-     * bit, or when the machine ends before 1Eh. */
+     * bit, or when the machine ends before 1Eh. Every other flag is there in
+     * both cases, so the rest of the word depends on neither. */
     for (unsigned lacks=0;lacks<2;++lacks) {
         m=large();
+        m.ext_ecx=~0u;
         if (lacks) m.ext_ecx=~(1u<<22); else m.max_ext=0x8000001du;
         stock_cpuid_take(&m,&image);
-        CHECK(reads(&image,0x80000001u,0,1,2,0x00a40f41,0,3,0x2191fbfd));
+        CHECK(reads(&image,0x80000001u,0,1,2,0x00a40f41,0,0x1e3,0x2191fbfd)); /* other flags do not stand for it */
         CHECK(reads(&image,0x8000001du,0,1,2,0,0,0,0) && reads(&image,0x8000001du,3,1,2,0,0,0,0) && reads(&image,0x8000001eu,0,1,2,0,0,0,0));
         CHECK(reads(&image,0x80000026u,0,1,2,0,1,0x100,1)); /* 26h does not depend on it */
     }
@@ -119,22 +121,68 @@ static int topology(void)
     return 0;
 }
 
+/* Reserved bits of the two lists stay with the machine: of 8000_001Dh EAX
+ * [31:26] and [13:10] and EDX [31:2] (vol. 3 pp. 1993-1995), and a level type
+ * of 8000_0026h above 4, which ends its list (p. 2006). */
+static int reserved_bits(void)
+{
+    static StockCpuidMachine m;
+    static StockCpuidImage image;
+    m=large(); m.cache[3][0]|=0xfc003c00u; m.cache[3][3]=0xfffffffdu; m.level_ecx[2]=0x502; stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,0x8000001du,3,1,2,0x163|1u<<14,0x03c0003f,0x7fff,1));
+    CHECK(reads(&image,0x80000026u,1,1,2,1,2,0x201,1) && reads(&image,0x80000026u,2,1,2,0,0,2,1) && reads(&image,0x80000026u,3,1,2,0,0,3,1));
+    m=large(); m.level_ecx[0]=0x500; stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,0x80000026u,0,1,2,0,0,0,0) && reads(&image,0x80000026u,1,1,2,0,0,0,0));
+    return 0;
+}
+
+/* Every flag word, one bit of the machine at a time: the guest reads the bit
+ * when it is one of these, literal here, and beside it only what the table
+ * always shows. MOVBE (leaf 1 ECX[22]), PSE36 (EDX[17] of both words) and
+ * RDSEED (leaf 7 EBX[18]) are bits the machine has and the guest does not
+ * read. */
+static int flags_of_the_machine(void)
+{
+    static StockCpuidMachine m;
+    static StockCpuidImage image;
+    const struct { uint32_t leaf; unsigned reg; uint32_t *word, always, taken; } t[]={
+        {1,2,&m.basic_ecx,0x00982201,0x42000002},{1,3,&m.basic_edx,0x0789f3fd,0x00000800},
+        {7,1,&m.struct7[1],0,0x21880308},{7,2,&m.struct7[2],0,0x00000100},{7,3,&m.struct7[3],0,0x00000010},
+        {0x80000001u,2,&m.ext_ecx,0x00000001,0x004001e0},{0x80000001u,3,&m.ext_edx,0x2191fbfd,0x00400000},
+        {0x80000008u,1,&m.ext8_ebx,0x00100000,0x20000004},{0x8000001au,0,&m.ext1a_eax,0,0x0000000f},
+        {0x80000021u,0,&m.ext21_eax,0,0x6019ce66}};
+    for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) for (unsigned bit=0;bit<=32;++bit) {
+        uint32_t base[4], w[4];
+        memset(&m,0,sizeof m); m.max_std=0x10; m.max_ext=0x80000028u; stock_cpuid_take(&m,&image);
+        CHECK(stock_cpuid_answer(&image,t[i].leaf,0,0,1,base)==StockCpuidAnswered && base[t[i].reg]==t[i].always);
+        *t[i].word=bit<32 ? 1u<<bit : 0xffffffffu; stock_cpuid_take(&m,&image);
+        CHECK(stock_cpuid_answer(&image,t[i].leaf,0,0,1,w)==StockCpuidAnswered);
+        base[t[i].reg]|=*t[i].word&t[i].taken;
+        CHECK(!memcmp(w,base,sizeof w));
+    }
+    /* Leaf 7: EAX is the machine's largest subleaf, and the others are empty. */
+    memset(&m,0,sizeof m); m.struct7[0]=2; m.struct7[1]=m.struct7[2]=m.struct7[3]=0xffffffffu; stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,7,0,0,1,2,0x21880308,0x100,0x10) && reads(&image,7,1,0,1,0,0,0,0) && reads(&image,7,2,0,1,0,0,0,0));
+    return 0;
+}
+
 /* A machine with every bit set, as vCPU 1 of 4: the words of the leaves that
  * have any, literal, and zero in every other leaf up to 40h. */
 static int every_bit(void)
 {
     static const struct { uint32_t leaf, w[4]; } t[]={
         {0x00000000u,{0xffffffff,0x68747541,0x444d4163,0x69746e65}},
-        {0x00000001u,{0xffffffff,0x01040800,0x00982201,0x1789f3fd}},
+        {0x00000001u,{0xffffffff,0x01040800,0x42982203,0x1789fbfd}},
         {0x00000006u,{4,0,0,0}},
+        {0x00000007u,{0xffffffff,0x21880308,0x00000100,0x00000010}},
         {0x0000000bu,{0,1,0x100,1}},
         {0x80000000u,{0xffffffff,0x68747541,0x444d4163,0x69746e65}},
-        {0x80000001u,{0xffffffff,0,0x00400003,0x2191fbfd}},
+        {0x80000001u,{0xffffffff,0,0x004001e3,0x21d1fbfd}},
         {0x80000008u,{0x00003020,0x20100004,0x00002003,0}},
-        {0x8000001du,{0xfc003fff,0xffffffff,0xffffffff,0xffffffff}},
+        {0x8000001au,{0x0000000f,0,0,0}},
+        {0x8000001du,{0x000003ff,0xffffffff,0xffffffff,0x00000003}},
         {0x8000001eu,{1,1,0,0}},
-        {0x80000021u,{0x60014266,0,0,0}},
-        {0x80000026u,{2,4,0xff00,1}}};
+        {0x80000021u,{0x6019ce66,0,0,0}}}; /* 26h is not here: level type FFh is reserved */
     static StockCpuidMachine every;
     static StockCpuidImage full;
     memset(&every,0xff,sizeof every);
@@ -151,7 +199,7 @@ static int every_bit(void)
     CHECK(listed==sizeof(t)/sizeof(t[0]));
     /* One vCPU, so no CmpLegacy: the word is the mask that stock_svm_ud.h
      * asserts on, neither more nor less. */
-    CHECK(reads(&full,0x80000001u,0,0,1,0xffffffff,0,STOCK_CPU_EXT_ECX_SHOWN,0x2191fbfd));
+    CHECK(reads(&full,0x80000001u,0,0,1,0xffffffff,0,STOCK_CPU_EXT_ECX_SHOWN,0x21d1fbfd));
     CHECK(reads(&full,0x40000000u,0,1,4,0,0,0,0) && reads(&full,0x40000001u,0,1,4,0,0,0,0));
     return 0;
 }
@@ -227,6 +275,7 @@ int main(void)
         CHECK(stock_cpuid_answer(&none,0x80000002u+i,0,0,1,w)==StockCpuidAnswered && !w[0] && !w[1] && !w[2] && !w[3]);
     }
     CHECK(!topology() && !every_bit());
+    CHECK(!reserved_bits() && !flags_of_the_machine());
 
     /* L3: the package's sum becomes the size of one cache, nothing else of the
      * word moves. 16 ways, 64 bytes, 32768 sets are 32 MB = 40h units of 512

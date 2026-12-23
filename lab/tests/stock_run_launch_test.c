@@ -67,21 +67,22 @@ static void machine_cpuid(int r[4], unsigned leaf, unsigned sub)
     r[0]=r[1]=r[2]=r[3]=0;
     switch (leaf) {
     case 0: r[0]=0x10; r[1]=0x68747541; r[3]=0x69746e65; r[2]=0x444d4163; break; /* AuthenticAMD */
-    case 1: r[0]=0x00a40f41; r[2]=(int)((1u<<31)|(3u<<26)); r[3]=(int)0xffffffff; break;
-    case 7: r[1]=machine_leaf7_ebx; r[2]=1<<22; break;
+    case 1: r[0]=0x00a40f41; r[2]=(int)((1u<<31)|(3u<<26)|0x42400002u); r[3]=(int)0xffffffff; break;
+    case 7: if (!sub) { r[0]=1; r[1]=machine_leaf7_ebx|~(1<<10); r[2]=(1<<22)|(1<<8); r[3]=-1; } break; /* INVPCID on demand */
     case 0xb: r[0]=1; r[1]=2; r[2]=0x100; break;
     case 0xd: r[0]=7; r[1]=832; break;
     case 0x40000000u: r[0]=0x40000010; r[1]=0x61774d56; r[2]=0x4d566572; r[3]=0x65726177; break; /* VMwareVMware */
     case 0x40000001u: r[0]=0x31237648; break;
     case 0x40000003u: r[0]=2; break;
     case 0x80000000u: r[0]=(int)0x80000026u; break;
-    case 0x80000001u: r[2]=(1<<22)|4; r[3]=(int)0xffffffff; break;
+    case 0x80000001u: r[2]=(1<<22)|0x1e4; r[3]=(int)0xffffffff; break;
     case 0x80000008u: r[0]=48; r[1]=machine_leaf8_ebx; break;
     case 0x8000000au: r[0]=1; r[1]=machine_nasid; r[3]=machine_svm_edx; break;
     case 0x80000002u: case 0x80000003u: case 0x80000004u: case 0x80000005u: case 0x80000006u:
         for (unsigned i=0;i<4;++i) r[i]=(int)(0x4e410000u|(leaf&0xff)<<4|i); /* the name and the caches */
         if (leaf==0x80000006u) r[3]=0x02009140; /* 64 MB of L3 in the package */
         break;
+    case 0x8000001au: r[0]=r[1]=r[2]=r[3]=-1; break;
     case 0x8000001du: for (unsigned i=0;i<4 && sub<4;++i) r[i]=(int)caches[sub][i]; break;
     case 0x80000021u: r[0]=machine_ext21; break;
     case 0x80000026u: if (sub<2) r[2]=(int)((sub+1)<<8|sub); break;
@@ -386,9 +387,11 @@ static int identity_is_taken(void)
         {0x80000003u,0,{0x4e410030,0x4e410031,0x4e410032,0x4e410033}},
         {0x80000006u,0,{0x4e410060,0x4e410061,0x4e410062,0x01009140}},
         {0x40000000u,0,{0,0,0,0}},
+        {0x00000007u,0,{1,0x21880308,0x100,0x10}},
         {0x0000000bu,1,{0,1,0x201,0}},
+        {0x8000001au,0,{0xf,0,0,0}},
         {0x8000001du,3,{0x163,0x03c0003f,0x7fff,1}},
-        {0x80000021u,0,{0x60014266,0,0,0}},
+        {0x80000021u,0,{0x6019ce66,0,0,0}},
         {0x80000026u,1,{0,1,0x201,0}}};
     for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) {
         asked_leaf=t[i].leaf; asked_sub=t[i].sub;
@@ -402,10 +405,12 @@ static int identity_is_taken(void)
         CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
         CHECK(FIELD(UINT64,Rax)==t[i].w[0] && frame[0]==t[i].w[1] && frame[1]==t[i].w[2] && frame[2]==t[i].w[3]);
     }
-    CHECK((strstr(harness_serial,"HV:CPUID:HOST:SIG=0000000000A40F41:STD=0000000000000010:EXT=0000000080000026:C1=000000008C000000:"
-                                 "D1=00000000FFFFFFFF:C81=0000000000400004:D81=00000000FFFFFFFF:GUEST:SIG=0000000000A40F41:"
-                                 "STD=0000000000000010:EXT=0000000080000026:C1=0000000000982201:D1=000000000789F3FD:"
-                                 "C81=0000000000400001:D81=000000002191FBFD\r\n")!=0)==HV_DBG_BOOT);
+    CHECK((strstr(harness_serial,"HV:CPUID:HOST:SIG=0000000000A40F41:STD=0000000000000010:EXT=0000000080000026:C1=00000000CE400002:"
+                                 "D1=00000000FFFFFFFF:C81=00000000004001E4:D81=00000000FFFFFFFF:B7=00000000FFFFFBFF:C7=0000000000400100:"
+                                 "D7=00000000FFFFFFFF:A821=00000000FFFFFFFF:GUEST:SIG=0000000000A40F41:"
+                                 "STD=0000000000000010:EXT=0000000080000026:C1=0000000042982203:D1=000000000789FBFD:"
+                                 "C81=00000000004001E1:D81=0000000021D1FBFD:B7=0000000021880308:C7=0000000000000100:"
+                                 "D7=0000000000000010:A821=000000006019CE66\r\n")!=0)==HV_DBG_BOOT);
     return 0;
 }
 /* The six name MSRs hold the text of CPUID 8000_0002h-8000_0004h, EBX:EAX and

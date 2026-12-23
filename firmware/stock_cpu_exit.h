@@ -82,8 +82,10 @@ static inline void stock_cpuid_capture(StockCpuidMachine *m)
         __cpuid(r,(int)(STOCK_CPUID_TAKEN_FIRST+i));
         for (unsigned k=0;k<4;++k) m->word[i][k]=(UINT32)r[k];
     }
+    if (m->max_std>=7u) { __cpuidex(r,7,0); for (unsigned k=0;k<4;++k) m->struct7[k]=(UINT32)r[k]; }
     if (m->max_std>=0xbu) { __cpuidex(r,0xb,0); m->topology_ebx=(UINT32)r[1]; }
     if (m->max_ext>=0x80000008u) { __cpuid(r,(int)0x80000008u); m->ext8_ebx=(UINT32)r[1]; }
+    if (m->max_ext>=0x8000001au) { __cpuid(r,(int)0x8000001au); m->ext1a_eax=(UINT32)r[0]; }
     if (m->max_ext>=0x80000021u) { __cpuid(r,(int)0x80000021u); m->ext21_eax=(UINT32)r[0]; }
     if (m->max_ext>=0x8000001du && (m->ext_ecx&STOCK_CPU_TOPOLOGY_EXTENSIONS))
         for (int sub=0;sub<StockCpuidListed;++sub) {
@@ -486,25 +488,30 @@ static inline StockExitResult stock_exit_tlb_insn(void) { return stock_exit_inje
 static void stock_uart(const char *s);
 static void stock_uart_hex(UINT64 v);
 /** COM1 record, once per boot, of the processor under the board and of the one
- * the guest is shown: signature, largest standard and extended function, and
- * ECX and EDX of leaves 1 and 8000_0001h.
- *   HV:CPUID:HOST:SIG=..:STD=..:EXT=..:C1=..:D1=..:C81=..:D81=..:GUEST:SIG=.. (the same names)
+ * the guest is shown: signature, largest standard and extended function, ECX
+ * and EDX of leaves 1 and 8000_0001h, EBX, ECX and EDX of leaf 7 subleaf 0, and
+ * EAX of leaf 8000_0021h.
+ *   HV:CPUID:HOST:SIG=..:STD=..:EXT=..:C1=..:D1=..:C81=..:D81=..:B7=..:C7=..:D7=..:A821=..:GUEST:SIG=.. (the same names)
  * The guest's half goes through stock_cpuid_answer() as vCPU 0 of one, so the
  * fields that depend on the vCPU count are those of a board with one. */
 static inline void stock_cpuid_boot_line(const StockCpuidMachine *m)
 {
-    static const char *const names[7]={":SIG=",":STD=",":EXT=",":C1=",":D1=",":C81=",":D81="};
-    UINT32 std[4], one[4], ext[4], ext1[4];
+    enum { Words=11 };
+    static const char *const names[Words]={":SIG=",":STD=",":EXT=",":C1=",":D1=",":C81=",":D81=",":B7=",":C7=",":D7=",":A821="};
+    UINT32 std[4], one[4], seven[4], ext[4], ext1[4], ext21[4];
     (void)stock_cpuid_answer(&stock_cpuid_image,0,0,0,1,std);
     (void)stock_cpuid_answer(&stock_cpuid_image,1,0,0,1,one);
     (void)stock_cpuid_answer(&stock_cpuid_image,0x80000000u,0,0,1,ext);
     (void)stock_cpuid_answer(&stock_cpuid_image,0x80000001u,0,0,1,ext1);
-    const UINT32 host[7]={m->signature,m->max_std,m->max_ext,m->basic_ecx,m->basic_edx,m->ext_ecx,m->ext_edx};
-    const UINT32 guest[7]={one[0],std[0],ext[0],one[2],one[3],ext1[2],ext1[3]};
+    (void)stock_cpuid_answer(&stock_cpuid_image,7,0,0,1,seven);
+    (void)stock_cpuid_answer(&stock_cpuid_image,0x80000021u,0,0,1,ext21);
+    const UINT32 host[Words]={m->signature,m->max_std,m->max_ext,m->basic_ecx,m->basic_edx,m->ext_ecx,m->ext_edx,
+                              m->struct7[1],m->struct7[2],m->struct7[3],m->ext21_eax};
+    const UINT32 guest[Words]={one[0],std[0],ext[0],one[2],one[3],ext1[2],ext1[3],seven[1],seven[2],seven[3],ext21[0]};
     stock_uart("HV:CPUID:HOST");
-    for (unsigned i=0;i<7;++i) { stock_uart(names[i]); stock_uart_hex(host[i]); }
+    for (unsigned i=0;i<Words;++i) { stock_uart(names[i]); stock_uart_hex(host[i]); }
     stock_uart(":GUEST");
-    for (unsigned i=0;i<7;++i) { stock_uart(names[i]); stock_uart_hex(guest[i]); }
+    for (unsigned i=0;i<Words;++i) { stock_uart(names[i]); stock_uart_hex(guest[i]); }
     stock_uart("\r\n");
 }
 #endif

@@ -34,7 +34,7 @@ static struct { int on; UINT32 max_std, max_ext, ext_ecx; int caches, levels; un
 static void other_cpuid(int r[4], UINT32 leaf, int sub)
 {
     for (unsigned i=0;i<4;++i) r[i]=(int)(0xb0000000u|(leaf&0xffu)<<8|(leaf>>31)<<4|i);
-    if (leaf>(leaf>=0x80000000u ? other.max_ext : other.max_std)) ++other.beyond;
+    if (leaf>(leaf>=0x80000000u ? other.max_ext : other.max_std) || (leaf==7 && sub)) ++other.beyond; /* of leaf 7 subleaf 0 only */
     if (!leaf) r[0]=(int)other.max_std;
     if (leaf==0x80000000u) r[0]=(int)other.max_ext;
     if (leaf==0x80000001u) r[2]=(int)other.ext_ecx;
@@ -106,6 +106,8 @@ static int captured(void)
         {0x10,0x80000020u,1u<<22, 4, 3,5,5,0,4,0},
         {0x10,0x8000001du,1u<<22, 4, 3,5,5,0,4,0},
         {0x10,0x8000001cu,1u<<22, 4, 3,5,0,0,0,0},
+        {0x07,0x8000001au,1u<<22, 4, 3,5,0,0,0,0},    /* leaf 7 and 1Ah are the last ones */
+        {0x06,0x80000019u,1u<<22, 4, 3,5,0,0,0,0},    /* and just missing */
         {0x10,0x80000007u,1u<<22, 4, 3,5,0,0,0,0},
         {0x10,0x80000005u,1u<<22, 4, 3,4,0,0,0,0},
         {0x10,0x80000001u,1u<<22, 4, 3,0,0,0,0,0},
@@ -120,6 +122,8 @@ static int captured(void)
         CHECK(m.max_std==t[n].max_std && m.max_ext==t[n].max_ext && m.signature==0xb0000100u && m.basic_ecx==0xb0000102u && m.basic_edx==0xb0000103u);
         CHECK(m.ext_ecx==(t[n].max_ext>0x80000000u ? t[n].ecx : 0) && m.ext_edx==(t[n].max_ext>0x80000000u ? 0xb0000113u : 0));
         CHECK(m.topology_ebx==(t[n].max_std>=0xb ? 0xb0000b01u : 0));
+        for (unsigned k=0;k<4;++k) CHECK(m.struct7[k]==(t[n].max_std>=7 ? 0xb0000700u|k : 0));
+        CHECK(m.ext1a_eax==(t[n].max_ext>=0x8000001au ? 0xb0001a10u : 0));
         CHECK(m.ext8_ebx==(t[n].max_ext>=0x80000008u ? 0xb0000811u : 0) && m.ext21_eax==(t[n].max_ext>=0x80000021u ? 0xb0002110u : 0));
         for (unsigned i=0;i<StockCpuidTakenLeaves;++i)
             for (unsigned k=0;k<4;++k) CHECK(m.word[i][k]==(i<t[n].taken ? 0xb0000010u|(2+i)<<8|k : 0));

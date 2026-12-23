@@ -15,6 +15,7 @@
 #ifndef HV_STOCK_SMP_ADMIT_H
 #define HV_STOCK_SMP_ADMIT_H
 #include <stdint.h>
+#include "stock_exit_cpuid.h"
 
 #define STOCK_SMP_MSR_EFER  UINT32_C(0xc0000080)
 #define STOCK_SMP_MSR_VM_CR UINT32_C(0xc0010114)
@@ -65,7 +66,7 @@ typedef enum {
     StockSmpSvmRow,        /* lacks an SVM feature or ASID the BSP row has */
     StockSmpNoXsave,       /* XCR0 must be loaded but CPUID Fn0000_0001_ECX[XSAVE] = 0 */
     StockSmpXcr0Row,       /* XCR0 to load has a bit outside CPUID Fn0000_000D_x0 EDX:EAX */
-    StockSmpCpuRow,        /* lacks a CPUID.1 / Fn0000_0007_x0 / Fn8000_0001 feature of the BSP */
+    StockSmpCpuRow,        /* lacks a CPUID.1 / Fn0000_0007_x0 / Fn8000_0001 / 001A / 0021 feature of the BSP */
     StockSmpPhysBits,      /* MAXPHYADDR differs from the BSP */
     StockSmpPatRow,        /* PAT MSR differs from the BSP */
     StockSmpInterceptRow,  /* INVPCID / INVLPGB / TLBSYNC presence differs: shared intercept vector 5 */
@@ -105,7 +106,8 @@ typedef struct {
     uint32_t svm_rev, nasid, svm_edx; /* CPUID Fn8000_000A EAX[7:0], EBX, EDX */
     uint32_t phys_bits;            /* CPUID Fn8000_0008_EAX[7:0] */
     uint64_t vm_cr, pat;
-    uint32_t struct7_ebx, struct7_ecx; /* CPUID Fn0000_0007_x0: INVPCID EBX[10], RDPID ECX[22] */
+    uint32_t struct7_ebx, struct7_ecx, struct7_edx; /* CPUID Fn0000_0007_x0: INVPCID EBX[10], RDPID ECX[22] */
+    uint32_t ext1a_eax, ext21_eax; /* CPUID Fn8000_001A_EAX, Fn8000_0021_EAX */
     uint64_t xcr0_supported;       /* CPUID Fn0000_000D_x0 EDX:EAX (XFeatureSupportedMask), 0 without XSAVE */
     uint32_t ext8_ebx;             /* CPUID Fn8000_0008_EBX: INVLPGB EBX[3] */
     uint32_t lbr_stack;            /* 1 when Fn8000_0022_EAX[1] and MSR C000_010F[6] */
@@ -187,7 +189,15 @@ static inline StockSmpAdmit stock_smp_admit(const StockSmpCpuOps *ops, uint32_t 
     row->pat = ops->rdmsr(ops->ctx, STOCK_SMP_MSR_PAT);
     if (max_basic >= 7) {
         ops->cpuid(ops->ctx, 7, 0, r);
-        row->struct7_ebx = r[1]; row->struct7_ecx = r[2];
+        row->struct7_ebx = r[1]; row->struct7_ecx = r[2]; row->struct7_edx = r[3];
+    }
+    if (max_ext >= UINT32_C(0x8000001a)) {
+        ops->cpuid(ops->ctx, UINT32_C(0x8000001a), 0, r);
+        row->ext1a_eax = r[0];
+    }
+    if (max_ext >= UINT32_C(0x80000021)) {
+        ops->cpuid(ops->ctx, UINT32_C(0x80000021), 0, r);
+        row->ext21_eax = r[0];
     }
     if (max_basic >= 0xd && (row->basic_ecx & STOCK_SMP_CPUID1_XSAVE)) {
         ops->cpuid(ops->ctx, 0xd, 0, r);
@@ -233,6 +243,11 @@ static inline StockSmpAdmit stock_smp_admit(const StockSmpCpuOps *ops, uint32_t 
         if (stock_smp_intercept_inputs(row) != stock_smp_intercept_inputs(bsp)) return StockSmpInterceptRow;
         if ((row->struct7_ebx & bsp->struct7_ebx) != bsp->struct7_ebx ||
             (row->struct7_ecx & ecx7) != ecx7) return StockSmpCpuRow;
+        /* Every vCPU reads these three words as the BSP has them. Our own
+         * code uses nothing of them, so only the guest's bits count. */
+        if ((bsp->struct7_edx & ~row->struct7_edx & STOCK_CPU_STRUCT7_EDX_TAKEN) ||
+            (bsp->ext1a_eax & ~row->ext1a_eax & STOCK_CPU_EXT1A_EAX_TAKEN) ||
+            (bsp->ext21_eax & ~row->ext21_eax & STOCK_CPU_EXT21_EAX_TAKEN)) return StockSmpCpuRow;
         if (row->tsc_aux != bsp->tsc_aux) return StockSmpTscAuxRow;
         if (row->debugctl != bsp->debugctl) return StockSmpDebugCtl;
         if (row->lbr_stack) return StockSmpLbrStack;
