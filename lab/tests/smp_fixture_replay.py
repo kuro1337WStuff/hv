@@ -20,9 +20,10 @@ fetch, then read+execute until a write); for a started vCPU before 64-bit mode
 the rules of firmware/stock_apstart.h: which pages its fetches get, at most 8
 and 4 of them from 1 MiB up, writes to those pages only, no port; the #GP of
 the WRMSR that part 9 makes in real mode, delivered through the vector table the
-guest loaded with a frame of FLAGS, CS and IP (AMD APM vol. 2 section 8.6). The
-vCPUs are switched at instruction boundaries by fixed schedules of (instructions of
-vCPU 0, instructions of vCPU 1). A vCPU's INIT, STARTUP and interrupts take
+guest loaded with a frame of FLAGS, CS and IP (AMD APM vol. 2, 24593 Rev. 3.46,
+section 8.6, physical pp. 733-734). The vCPUs are switched at instruction
+boundaries by fixed schedules of (instructions of vCPU 0, instructions of
+vCPU 1). A vCPU's INIT, STARTUP and interrupts take
 effect at its next instruction boundary.
 
 It cannot show: anything of the hypervisor's own code (its exit handlers,
@@ -462,7 +463,7 @@ class Board:
 
     def refused_in_real_mode(self, m):
         """The board's answer to the WRMSR of part 9: #GP in real mode (APM
-        vol. 2 section 8.6, Figure 8-7). Returns the linear address to go on
+        vol. 2 section 8.6, Figure 8-7, p. 734). Returns the linear address to go on
         at. The 'real-...' entries of `faults` are its defects."""
         if m.reg_read(x.UC_X86_REG_CR0) & 1:
             raise Stop('EFER WRITE REFUSED outside real mode')
