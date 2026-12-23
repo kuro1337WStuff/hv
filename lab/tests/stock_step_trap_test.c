@@ -511,7 +511,7 @@ static int rep(void)
 }
 
 /* The owners that restart the instruction complete nothing: no trap, the
- * shadow stays. With TF they refuse, as before. */
+ * shadow stays. With TF the same: the restarted instruction owes its #DB. */
 static int restart(void)
 {
     site_name="lazy exec and write owners";
@@ -521,10 +521,9 @@ static int restart(void)
         UINT8 *page=ram(0x600000,0x200000);
         CHECK(page!=NULL);
         exited(0x400,FINAL|0x15,0x600000,0); FIELD(UINT64,Rip)=0x600000;
-        const BOOLEAN exec=stock_lazy_exec_page(vmcb,arena,&vcpu.lazy);
-        CHECK(exec==!tf);
+        CHECK(stock_lazy_exec_page(vmcb,arena,&vcpu.lazy));
         CHECK(FIELD(UINT64,Rip)==0x600000 && FIELD(UINT32,0x68)==1 && !vcpu.events.queued && FIELD(UINT64,Dr6)==DR6_BEFORE);
-        if (tf) continue;
+        CHECK(((FIELD(UINT64,Flags)&0x100)!=0)==(tf!=0));
         exited(0x400,FINAL|7,0x600000,0);
         CHECK(!stock_page_exit(vmcb,&vcpu,&board,frame));
         if (untouched(0)) return 1;

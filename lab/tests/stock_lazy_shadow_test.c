@@ -25,9 +25,12 @@
  *    describe that later exit, not the retired access;
  *  - an xAPIC access that itself crosses the page boundary is admitted and
  *    then emulated (MMIO-WRITE, MMIO-READ);
+ *  - a single-stepped instruction that takes either fault, at CPL 0 and in
+ *    64-bit and compatibility code at CPL 3, restarts with RFLAGS.TF as it
+ *    was and without a #DB of the board;
  *  - what stays a stop: a shadow together with an interrupted delivery
  *    (EXITINTINFO valid, also for an event that would only re-execute),
- *    TF, VM, an armed DR7 breakpoint, a mode outside
+ *    VM, an armed DR7 breakpoint, a mode outside
  *    the profile, an emulated xAPIC access inside a shadow, and a fetch
  *    from a page that is not DRAM or that policy never makes executable.
  * The VMCB is not a page of the control arena: the owners and the per-entry
@@ -480,6 +483,24 @@ static int run(void)
       CHECK(apic_store(0xb0,0) && !vapic.isr[2] && !ev.armed);
       CHECK(apic_store(0x320,0x10000) && !stock_apic_deadline(&vapic)); } /* as efs_halt leaves it */
 
+    /* ---- Single step: the first fetch from a page, then a store to it. The
+     * instruction has not retired, so its trap is still the processor's to
+     * raise: TF and DR6 stay and nothing is injected. ---- */
+    { static const struct { UINT8 cpl; UINT16 cs; } from[]={{0,0x29b},{3,0x2fb},{3,0x4fb}};
+      const UINT64 dr6=FIELD(UINT64,Dr6);
+      for (unsigned i=0;i<sizeof(from)/sizeof(from[0]);++i) {
+          const UINT64 page=EF_G_BASE+0x140000+(UINT64)i*EF_PAGE, rip=page-5;
+          CHECK(fresh(page));
+          for (unsigned store=0;store<2;++store) {
+              npf(store?WRITE_FAULT:EXEC_FAULT,page,rip,FALSE,0);
+              FIELD(UINT64,Flags)=0x346; FIELD(UINT8,0x4cb)=from[i].cpl; FIELD(UINT16,Cs+2)=from[i].cs;
+              CHECK(!strcmp(exit_and_enter(),store?"lazy write":"lazy exec"));
+              CHECK(store ? writable(page) && executable(page) : admitted(page));
+              CHECK(restarts(rip,FALSE) && FIELD(UINT64,Flags)==0x346 && FIELD(UINT64,Dr6)==dr6);
+          }
+      }
+      FIELD(UINT8,0x4cb)=0; FIELD(UINT16,Cs+2)=0x29b; }
+
     /* ---- What stays a stop. Each is tried on a page never fetched from
      * and must leave the nested table, RIP and the counters alone. ---- */
     { const UINT64 page=EF_G_BASE+0x102000, rip=EF_G_BASE+0x101ffb;
@@ -498,8 +519,7 @@ static int run(void)
        * too, conservatively. */
       REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000b0eu,FIELD(UINT64,ExitIntInfo)=0);
       REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000441u,FIELD(UINT64,ExitIntInfo)=0);
-      /* Single step, virtual-8086 flag, an armed breakpoint: as without a shadow. */
-      REFUSED(FIELD(UINT64,Flags)|=0x100,(void)0);
+      /* Virtual-8086 flag, an armed breakpoint: as without a shadow. */
       REFUSED(FIELD(UINT64,Flags)|=0x20000,(void)0);
       REFUSED(FIELD(UINT64,Dr7)=0x401,FIELD(UINT64,Dr7)=0x400);
       /* Modes outside the profile: CR4 with a bit the board does not run

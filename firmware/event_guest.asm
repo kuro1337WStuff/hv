@@ -63,10 +63,7 @@ option casemap:none
 ;     (13.1.1.3, 13.1.4). It clears TF in the pushed RFLAGS, as single
 ;     stepping would otherwise resume at its IRET (13.1.4), and writes DR6
 ;     back, since the processor never clears BS (13.1.1.3).
-;     The same trap on an armed page is not a case: the nested page fault
-;     would be taken with TF set in the saved RFLAGS, and the board's lazy
-;     write owner refuses that state (stock_lazy_long_profile), which is the
-;     board's NESTED PAGE FAULT stop.
+;     The same trap on an armed page is not a case of this guest.
 ;  5. TPR: the task priority through CR8, which the board does not intercept
 ;     (15.21.2: with V_INTR_MASKING, MOV to and from CR8 reads and writes
 ;     V_TPR), and a vector that it masks (15.21.4):
@@ -233,15 +230,14 @@ option casemap:none
 ; one page: event_fixture.h gives it the pages EfEnd - EfStart needs, up to
 ; the end of the 2 MiB block (EF_BLOB_MAX; a larger blob does not assemble).
 ; The board admits each of those pages for execution at its first fetch, by
-; a nested page fault that its owner refuses with RFLAGS.TF set and, when it
-; interrupts an event delivery, in an interrupt shadow
-; (stock_lazy_long_profile). So that no case depends on where
-; a page boundary falls, EfStart first calls ef_touch_all, which executes
-; one RET in every page that holds code: the touch points, set with ef_touch
-; and ef_touch_here. Two of them, or EfStart and the first, or the last and
-; ef_touch_all, are never 4096 bytes apart (it does not assemble otherwise),
-; so every page with code has been fetched before part 1, with IF = 0, TF =
-; 0 and no shadow. The assembler measures these distances, and the blob's
+; a nested page fault that its owner refuses in an interrupt shadow when it
+; interrupts an event delivery (stock_lazy_long_profile). So that no case
+; depends on where a page boundary falls, EfStart first calls ef_touch_all,
+; which executes one RET in every page that holds code: the touch points,
+; set with ef_touch and ef_touch_here. Two of them, or EfStart and the first,
+; or the last and ef_touch_all, are never 4096 bytes apart (it does not
+; assemble otherwise), so every page with code has been fetched before part 1,
+; with IF = 0, TF = 0 and no shadow. The assembler measures these distances, and the blob's
 ; size, on its first pass, where a forward branch still counts at its long
 ; form: it refuses somewhat before 4096 final bytes and never after. Every
 ; handler of EfGates lies before ef_code_end (the host test checks it).
