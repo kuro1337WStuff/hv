@@ -7,6 +7,15 @@
 #include "stock_exit_ioio.h"
 #include "stock_last_call.h"
 
+/* The observation image of the processor start (HV_APSTART_OBSERVE,
+ * hv_config.h) has a second caller, which judges the processor state itself and
+ * passes `judged`: a started vCPU before 64-bit mode. The string forms stay
+ * refused there, by their own handlers' mode check. */
+#if HV_APSTART_OBSERVE
+#define STOCK_PORT_STATE(vmcb) (judged || stock_completing_long_mode(vmcb))
+#else
+#define STOCK_PORT_STATE(vmcb) stock_completing_long_mode(vmcb)
+#endif
 /** Service one intercepted CPL0 port instruction from the stock x64 board.
  * EXITINFO1 is decoded by stock_ioio_decode (direction, port, operand size,
  * string/REP form, address size, segment); EXITINFO2 is the following RIP
@@ -24,12 +33,17 @@
  * @param arena base of the control arena; only the string forms reach it.
  * @param last   the stopped vCPU's record (stock_last_call.h).
  * @param events the same vCPU's event state. */
+#if HV_APSTART_OBSERVE
+static BOOLEAN stock_port_exit_as(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last,
+                                  StockEvents *events, BOOLEAN judged)
+#else
 static BOOLEAN stock_port_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last,
                                StockEvents *events)
+#endif
 {
     last->refusal="IOIO PRECONDITION";
     if (!vmcb || !arena || !frame || !board || !events || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||
-        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_completing_long_mode(vmcb)) return FALSE;
+        (FIELD(UINT32,0x88)&(1u<<31)) || !STOCK_PORT_STATE(vmcb)) return FALSE;
     last->refusal=stock_event_step_refused(events,vmcb);
     if (last->refusal) return FALSE;
     StockIoio io;
@@ -67,4 +81,12 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *bo
     last->refusal=stock_event_insn_done(events,vmcb,next);
     return !last->refusal;
 }
+#undef STOCK_PORT_STATE
+#if HV_APSTART_OBSERVE
+static BOOLEAN stock_port_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *board, UINT64 frame[14], StockPortLast *last,
+                               StockEvents *events)
+{
+    return stock_port_exit_as(vmcb,arena,board,frame,last,events,FALSE);
+}
+#endif
 #endif

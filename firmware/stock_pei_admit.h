@@ -45,7 +45,9 @@
  * Two more ways past the rule, neither of which prints HV:FWIMAGE:VOID:
  *  - Data of a disk command is written into an admitted page with code whatever
  *    its rights are (ahci_guest_io, stock_ahci.h). The PEI volume lists no disk
- *    driver, so no command is expected before the DXE core is admitted.
+ *    driver, so no command is expected before the DXE core is admitted. This is
+ *    open with one vCPU only: with HV_STOCK_SMP=2 such a command stops the run
+ *    before any data moves (stock_disk_command_early, stock_uefi.h).
  *  - A 64-bit store into a sealed page of the PEI volume is served in the phase
  *    and leaves that page writable and executable. The next audit of the tables
  *    fails, and a store into the sealed PEI core is then served too. */
@@ -63,9 +65,9 @@
  * page faults and is judged by content, unless the page was granted to a
  * started vCPU and nobody has written to it since. This file makes only pages
  * of images executable that it has judged, and takes the right back when
- * anybody but the image writes to them (the limit is stated above). The other
- * owner refuses every page for which stock_firmware_image_page() is TRUE, and
- * takes the right to execute from a granted page when it is written.
+ * anybody but the image writes to them (the limit is stated above), and from a
+ * granted page when anybody writes to it (stock_firmware_store). The other
+ * owner refuses every page for which stock_firmware_image_page() is TRUE.
  *
  * Reads the arena only. The caller has every vCPU of the board out of guest
  * mode, as for every edit of the nested tables. */
@@ -310,6 +312,10 @@ static BOOLEAN stock_image_own_store(UINT8 *vmcb, StockArena *arena, const Stock
  * store into its own writable section: the page becomes writable and stays
  * executable, because the code around that store may lie in it. For any other
  * store the image is void (stock_image_void) and its pages are writable.
+ * With several vCPUs it also decides a store to a page granted to a started vCPU
+ * that belongs to no admitted image: the page becomes writable and loses the
+ * right to execute, whoever stores. What is loaded over it is judged at its
+ * first fetch then, and nothing is entered in the image registry before.
  *
  * Preconditions, not checked here: stock_firmware_phase() is TRUE, the exit is
  * a nested page fault of a final write to a present page (EXITINFO1 bits 0, 1
@@ -325,7 +331,7 @@ static BOOLEAN stock_image_own_store(UINT8 *vmcb, StockArena *arena, const Stock
  * @param arena control arena of the board.
  * @param last  that vCPU's record (stock_last_call.h).
  * @return TRUE: the page is writable, a flush is requested and the instruction
- *         restarts. FALSE: no page of an admitted image; nothing was changed. */
+ *         restarts. FALSE: neither kind of page; nothing was changed. */
 static BOOLEAN stock_firmware_store(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
 {
     const StockPeRecord *record=stock_pe_record(arena);
@@ -339,6 +345,17 @@ static BOOLEAN stock_firmware_store(UINT8 *vmcb, StockArena *arena, StockLazyLas
         last->write_last_page=page;
         return TRUE;
     }
+#if HV_STOCK_SMP >= 2
+    if (stock_apstart_granted(page)) {
+        /* The block of a granted page is split: the first one from the start,
+         * with a table of its own, any other one by the grant at the latest. */
+        UINT64 *const pt=page<0x200000 ? w01_table(arena,W01PtRam) : stock_image_table(arena,page&~0x1fffffull);
+        pt[(page>>12)&511]=(stock_ram.backing_pa+page)|W01_NX|7ull;
+        last->write_last_page=page;
+        stock_npt_flush(vmcb);
+        return TRUE;
+    }
+#endif
     return FALSE;
 }
 
