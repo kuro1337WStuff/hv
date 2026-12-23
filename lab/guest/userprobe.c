@@ -3,7 +3,8 @@
  * A console program for Windows x64: no driver, no administrator rights. Each
  * case does one thing with the processor's debug facilities, or at the edge of
  * 32-bit code, and compares what it sees with what a machine without the
- * hypervisor shows. There every case ends with OK.
+ * hypervisor shows. There every case ends with OK. In a virtual machine of
+ * another hypervisor that need not hold for `svm-cpl3`.
  *
  * Usage: userprobe.exe [--log PATH] [--tag NAME] [--seconds N] all | <case>...
  *   all         every case, in the order of the table `cases`
@@ -15,6 +16,8 @@
  * Lines (the parser and its tests are lab/tests/userprobe_log_test.py):
  *   USERPROBE:RUN:V=1:TAG=..:REV=..:WINDOWS=..:ADMIN=..:WORDS=<case>,<case>
  *   USERPROBE:<case>:BEGIN              on the disk before the case does anything
+ *   USERPROBE:<case>:AT=<address>       `step-*` and `dr7-300-step`: where the instruction is that comes next, so that a
+ *                                       stop of the board can be tied to it
  *   USERPROBE:ticks:CPU=<k>:<values>    `ticks` only, one for each processor
  *   USERPROBE:<case>:OK:<values>        or :WRONG:<values>
  *   USERPROBE:END:ok=<n>:wrong=<n>
@@ -55,7 +58,7 @@ void up_store(volatile UINT64_ *to, UINT64_ value);
 void up_ss_ud2(void);
 void up_vmmcall(UINT64_ regs[16]);
 void up_compat(unsigned eip, void *low_stack, UINT64_ *saved_rsp);
-extern const unsigned char up_step_stored[], up_insn_at[], up_data_read1[], up_data_write1[], up_data_read2[],
+extern const unsigned char up_step_store_at[], up_step_stored[], up_insn_at[], up_data_read1[], up_data_write1[], up_data_read2[],
     up_data_write2[], up_store_after[], up_ud2_at[], up_vmmcall_at[], up_compat_back[];
 #define AT(label) ((UINT64_)(ULONG_PTR)(label))
 
@@ -114,7 +117,8 @@ static struct {
     unsigned kind, most;     /* Catch*; more than `most` of them are an error */
     UINT64_ stop;            /* CatchStep: the address where stepping ends. CatchSkip: the only address expected */
     unsigned skip;           /* CatchSkip: bytes of the instruction to pass */
-    DWORD code;              /* of the last exception */
+    DWORD code;              /* of the last exception, with its first two parameters */
+    ULONG_PTR info[2];
     unsigned n;
     UINT64_ rip[TRAPS], dr6[TRAPS];
     UINT64_ rsp;             /* CatchEdge: the stack to go back to; then the registers of the 32-bit code */
@@ -148,6 +152,8 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *info)
         if (seen.n < TRAPS) { seen.rip[seen.n] = c->Rip; seen.dr6[seen.n] = c->Dr6; }
         ++seen.n;
         seen.code = code;
+        for (unsigned i = 0; i < 2; ++i)
+            seen.info[i] = i < info->ExceptionRecord->NumberParameters ? info->ExceptionRecord->ExceptionInformation[i] : 0;
         switch (seen.kind) {
         case CatchStep:
             if (code != (DWORD)EXCEPTION_SINGLE_STEP) break;
@@ -179,30 +185,45 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *info)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/** The exception that CatchSkip saw last. Windows reports a #GP as a privileged instruction, or as an access violation
+ * whose address is all ones. */
+static const char *kind_seen(void)
+{
+    if (!seen.n) return "NONE";
+    if (seen.code == (DWORD)EXCEPTION_ILLEGAL_INSTRUCTION) return "UD";
+    if (seen.code == (DWORD)EXCEPTION_PRIV_INSTRUCTION || (!seen.info[0] && seen.info[1] == ~(ULONG_PTR)0)) return "GP";
+    return "OTHER";
+}
+
 /* ---- a second thread with debug registers ---- */
+/* The threads wait for events. A thread that spins while the other one sleeps would leave a board without the forced exit
+ * no exit at all, and its clock would stand: that is the case spin-sleep and must not be a part of any other. */
 typedef struct Worker {
     void (*body)(void);
-    volatile LONG ready, go, done, leave;
+    HANDLE ready, go, done, leave;
 } Worker;
 
 static DWORD WINAPI worker_main(void *argument)
 {
     Worker *w = argument;
-    InterlockedExchange(&w->ready, 1);
-    while (!w->go) SwitchToThread();
+    SetEvent(w->ready);
+    WaitForSingleObject(w->go, INFINITE);
     w->body();
-    InterlockedExchange(&w->done, 1);
-    while (!w->leave) SwitchToThread();
+    SetEvent(w->done);
+    WaitForSingleObject(w->leave, INFINITE);
     return 0;
 }
 
-static void wait_for(volatile LONG *flag)
+static HANDLE new_event(void)
 {
-    const UINT64_ start = GetTickCount64();
-    while (!*flag) {
-        if (GetTickCount64() - start > PATIENCE_MS) give_up("THREAD=%llX:ERROR=%llX", 0, 0);
-        Sleep(1);
-    }
+    const HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!event) give_up("EVENT=%llX:ERROR=%llX", 0, GetLastError());
+    return event;
+}
+
+static void wait_for(HANDLE event)
+{
+    if (WaitForSingleObject(event, PATIENCE_MS) != WAIT_OBJECT_0) give_up("THREAD=%llX:ERROR=%llX", 0, GetLastError());
 }
 
 /** SetThreadContext of a suspended thread. @param c in: the debug registers to set, or NULL for all 0.
@@ -224,19 +245,23 @@ static void set_debug(HANDLE thread, const CONTEXT *c, CONTEXT *before)
  * @param end the thread's debug registers when `body` had returned. */
 static void run_with(const CONTEXT *c, void (*body)(void), unsigned kind, unsigned most, CONTEXT *end)
 {
-    Worker w = { body, 0, 0, 0, 0 };
+    Worker w = { body, new_event(), new_event(), new_event(), new_event() };
     DWORD id = 0;
     HANDLE thread = CreateThread(NULL, 0, worker_main, &w, 0, &id);
     if (!thread) give_up("CREATE=%llX:ERROR=%llX", 0, GetLastError());
-    wait_for(&w.ready);
+    wait_for(w.ready);
     expect(id, kind, most);
     set_debug(thread, c, NULL);
-    InterlockedExchange(&w.go, 1);
-    wait_for(&w.done);
+    SetEvent(w.go);
+    wait_for(w.done);
     set_debug(thread, NULL, end);
-    InterlockedExchange(&w.leave, 1);
-    if (WaitForSingleObject(thread, PATIENCE_MS) != WAIT_OBJECT_0) give_up("JOIN=%llX:ERROR=%llX", 0, GetLastError());
+    SetEvent(w.leave);
+    wait_for(thread);
     CloseHandle(thread);
+    CloseHandle(w.ready);
+    CloseHandle(w.go);
+    CloseHandle(w.done);
+    CloseHandle(w.leave);
 }
 
 /** Debug registers with one breakpoint: register `n`, `rw` 0 execute, 1 write, 3 read or write; `len` as in DR7. */
@@ -265,6 +290,29 @@ static DWORD_PTR stay(void)
     const DWORD_PTR before = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << GetCurrentProcessorNumber());
     if (!before) give_up("STAY=%llX:ERROR=%llX", 0, GetLastError());
     return before;
+}
+
+/** Repeat `batch` for 200 ms on one processor. The PM timer behind QPC wraps after 4.7 s, so never longer.
+ * @param per_second batches in a second
+ * @return TSC ticks in a microsecond */
+static double calibrate(void (*batch)(void), double *per_second)
+{
+    LARGE_INTEGER hz, from, now;
+    unsigned batches = 0;
+    const DWORD_PTR anywhere = stay();
+    QueryPerformanceFrequency(&hz);
+    QueryPerformanceCounter(&from);
+    const UINT64_ tsc = __rdtsc();
+    do {
+        batch();
+        ++batches;
+        QueryPerformanceCounter(&now);
+    } while (now.QuadPart - from.QuadPart < hz.QuadPart / 5);
+    const double seconds = (double)(now.QuadPart - from.QuadPart) / (double)hz.QuadPart;
+    const double rate = (double)(__rdtsc() - tsc) / seconds / 1e6;
+    SetThreadAffinityMask(GetCurrentThread(), anywhere);
+    *per_second = batches / seconds;
+    return rate;
 }
 
 /* ---- the cases: each returns 1 for OK and writes its values ---- */
@@ -301,6 +349,25 @@ static unsigned call_code(const void *code)
     return ((unsigned (*)(void))(ULONG_PTR)code)();
 }
 
+/** Write down where the next instruction is, before it is executed. */
+static void announce(const void *at)
+{
+    emit("USERPROBE:%s:AT=%llX", current_case, AT(at));
+}
+
+/** Execute the `n` bytes of `code` once, from `page`, with RCX = `rcx` and RDX = `rdx`. kind_seen() tells what came. */
+static const char *try_code(unsigned char *page, const unsigned char *code, unsigned n, void *rcx, UINT64_ rdx)
+{
+    memcpy(page, code, n);
+    page[n] = 0xc3;
+    FlushInstructionCache(GetCurrentProcess(), page, n + 1u);
+    expect(GetCurrentThreadId(), CatchSkip, 1);
+    seen.stop = AT(page);
+    seen.skip = n;
+    ((void (*)(void *, UINT64_))(ULONG_PTR)page)(rcx, rdx);
+    return kind_seen();
+}
+
 /** The n-th address where a step over code_bytes at `code` traps. */
 static UINT64_ step_at(const unsigned char *code, unsigned n)
 {
@@ -310,6 +377,7 @@ static UINT64_ step_at(const unsigned char *code, unsigned n)
 /** Single-step into `code`: a trap at each expected address and nowhere else. */
 static int step_into(Text *t, const char *name, const unsigned char *code)
 {
+    announce(code);
     expect(GetCurrentThreadId(), CatchStep, TRAPS);
     up_step_jump(code, &seen.stop);
     int good = seen.n == STEPS;
@@ -341,6 +409,7 @@ static int case_step_new_page(Text *t, unsigned unused)
 /* ---- ticks ---- */
 #define TICKS_LEAST_SWITCHES_PER_S 5u
 #define TICKS_LONGEST_RUN_MS 1000u
+#define TICKS_LONGEST_GAP_MS 1000u
 static unsigned ticks_seconds = 40;
 
 /* KUSER_SHARED_DATA.InterruptTime, 100 ns units, which Windows moves on at its clock interrupts. A plain load: RDTSC in
@@ -376,6 +445,9 @@ static UINT64_ compute(UINT64_ x)
     }
     return x;
 }
+
+static volatile UINT64_ ticks_seed = 1;
+static void batch_compute(void) { for (unsigned i = 0; i < 1000; ++i) ticks_seed = compute(ticks_seed); }
 
 static HANDLE ticks_go;
 static volatile LONG ticks_ready;
@@ -448,8 +520,10 @@ static void read_cpus(CpuFacts *f)
 /** On every processor two threads of equal priority that only compute, all at the same time. They take turns only if
  * something interrupts the processor and Windows ends the quantum. KICKED is the growth of the processor's interrupt
  * count, CONTEXTS of its context switches; -1: Windows does not say. Which interrupt it was (the processor's own timer
- * or a message from another one) a program cannot see. LONGEST_GAP_US has the step of Windows' clock, and a clock that
- * jumped looks like a processor that was away. CAPPED=1: the clock stood, and a count of rounds ended the run. */
+ * or a message from another one) a program cannot see. LONGEST_GAP_US is the largest step of Windows' one shared clock
+ * as this processor saw it, so a clock that jumped shows on all of them. CAPPED=1: the clock stood, and a count of
+ * rounds ended the run. GOOD needs all of: enough switches, no run and no gap above its limit, at least as many
+ * interrupts as switches are asked for, no CAPPED, and a run that lasted `--seconds` by the TSC, give or take a tenth. */
 static int case_ticks(Text *t, unsigned unused)
 {
     static TickCpu cpus[64];
@@ -457,26 +531,12 @@ static int case_ticks(Text *t, unsigned unused)
     static CpuFacts before, after;
     static HANDLE handles[64][2];
     DWORD_PTR mask = 0, machine = 0;
-    LARGE_INTEGER hz, from, now;
-    UINT64_ rounds = 0, x = 1;
+    double batches;
     unsigned count = 0, good_cpus = 0;
     (void)unused;
     if (!GetProcessAffinityMask(GetCurrentProcess(), &mask, &machine)) give_up("AFFINITY=%llX:ERROR=%llX", 0, GetLastError());
 
-    /* 200 ms for the rate of the TSC and of the loop; the PM timer behind QPC wraps after 4.7 s, so never longer. */
-    const DWORD_PTR anywhere = stay();
-    QueryPerformanceFrequency(&hz);
-    QueryPerformanceCounter(&from);
-    const UINT64_ tsc = __rdtsc();
-    do {
-        for (unsigned i = 0; i < 1000; ++i) x = compute(x);
-        rounds += 1000;
-        QueryPerformanceCounter(&now);
-    } while (now.QuadPart - from.QuadPart < hz.QuadPart / 5);
-    const double measured = (double)(now.QuadPart - from.QuadPart) / (double)hz.QuadPart;
-    const double tsc_per_us = (double)(__rdtsc() - tsc) / measured / 1e6;
-    SetThreadAffinityMask(GetCurrentThread(), anywhere);
-
+    const double tsc_per_us = calibrate(batch_compute, &batches);
     const unsigned most = ticks_seconds * 512u + 64u;
     ticks_go = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!ticks_go) give_up("EVENT=%llX:ERROR=%llX", 0, GetLastError());
@@ -485,14 +545,14 @@ static int case_ticks(Text *t, unsigned unused)
         if (!(mask >> k & 1)) continue;
         ++count;
         memset(&cpus[k], 0, sizeof cpus[k]);
-        cpus[k].most_rounds = (UINT64_)(2.0 * ticks_seconds * (double)rounds / measured);
+        cpus[k].most_rounds = (UINT64_)(2.0 * ticks_seconds * batches * 1000);
         for (unsigned i = 0; i < 2; ++i) {
             TickThread *w = &threads[k][i];
             memset(w, 0, sizeof *w);
             w->cpu = &cpus[k];
             w->other = &threads[k][1 - i];
             w->me = (LONG)i + 1;
-            w->work = x + i;
+            w->work = ticks_seed + i;
             w->most = most;
             w->starts = VirtualAlloc(NULL, most * sizeof *w->starts, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
             if (!w->starts) give_up("ALLOC=%llX:ERROR=%llX", k, GetLastError());
@@ -528,17 +588,73 @@ static int case_ticks(Text *t, unsigned unused)
             VirtualFree(threads[k][i].starts, 0, MEM_RELEASE);
         }
         const double whole_us = (double)whole / tsc_per_us, longest_us = (double)longest / tsc_per_us;
-        const int good = changes * 1e6 >= TICKS_LEAST_SWITCHES_PER_S * whole_us && longest_us <= TICKS_LONGEST_RUN_MS * 1000.0;
+        const LONG64 kicked = before.have_times && after.have_times ? (LONG64)(after.times[k].interrupts - before.times[k].interrupts) : -1;
+        const double least = TICKS_LEAST_SWITCHES_PER_S * whole_us / 1e6;
+        const int good = changes >= least && kicked >= least && longest_us <= TICKS_LONGEST_RUN_MS * 1000.0 &&
+                         cpus[k].gap <= TICKS_LONGEST_GAP_MS * 10000ll && !cpus[k].capped &&
+                         whole_us >= ticks_seconds * 0.9e6 && whole_us <= ticks_seconds * 1.1e6;
         good_cpus += (unsigned)good;
         emit("USERPROBE:ticks:CPU=%u:SWITCHES=%u:LONGEST_GAP_US=%lld:LONGEST_RUN_US=%.0f:CPUTIME_MS=%llu,%llu:MS=%.0f:KICKED=%lld:"
-             "CONTEXTS=%lld:DPCS=%lld:CAPPED=%ld:GOOD=%d", k, changes, cpus[k].gap / 10, longest_us, cpu_ms[0], cpu_ms[1], whole_us / 1000,
-             before.have_times && after.have_times ? (LONG64)(after.times[k].interrupts - before.times[k].interrupts) : -1,
+             "CONTEXTS=%lld:DPCS=%lld:CAPPED=%ld:GOOD=%d", k, changes, cpus[k].gap / 10, longest_us, cpu_ms[0], cpu_ms[1], whole_us / 1000, kicked,
              before.have_counts && after.have_counts ? (LONG64)(after.counts[k].contexts - before.counts[k].contexts) : -1,
              before.have_counts && after.have_counts ? (LONG64)(after.counts[k].dpcs - before.counts[k].dpcs) : -1, cpus[k].capped, good);
     }
-    put(t, "CPUS=%u:GOOD=%u:SECONDS=%u:LEAST_SWITCHES_PER_S=%u:LONGEST_RUN_MS=%u", count, good_cpus, ticks_seconds,
-        TICKS_LEAST_SWITCHES_PER_S, TICKS_LONGEST_RUN_MS);
+    put(t, "CPUS=%u:GOOD=%u:SECONDS=%u:LEAST_SWITCHES_PER_S=%u:LONGEST_RUN_MS=%u:LONGEST_GAP_MS=%u", count, good_cpus, ticks_seconds,
+        TICKS_LEAST_SWITCHES_PER_S, TICKS_LONGEST_RUN_MS, TICKS_LONGEST_GAP_MS);
     return count && good_cpus == count;
+}
+
+/* ---- spin-sleep ---- */
+#define SPIN_LIMIT_MS 1000u
+#define SPIN_SECONDS 5u
+static HANDLE spin_running;
+static volatile LONG spin_stop;
+static volatile UINT64_ spin_rounds;
+static UINT64_ spin_most;
+
+static void batch_switch(void) { for (unsigned i = 0; i < 1000; ++i) SwitchToThread(); }
+
+static DWORD WINAPI spin_main(void *unused)
+{
+    (void)unused;
+    SetEvent(spin_running);
+    while (!spin_stop && spin_rounds < spin_most) {
+        SwitchToThread();
+        ++spin_rounds;
+    }
+    return 0;
+}
+
+/** One processor: this thread sleeps for 1 ms while another one gives its turn away in a loop. The sleep ends only by a
+ * clock interrupt, and nothing in that loop leaves a guest. A board that raises a due timer at an exit only never ends
+ * the sleep. The loop has a bound of about 5 s in rounds, so the case ends by itself: then the processor idles, which is
+ * an exit. OK: the sleep ended within the limit and before the bound. ROUNDS = OF: only the bound ended it. With several
+ * processors another one can bring the clock interrupt, so WRONG is certain on a board with one processor only. */
+static int case_spin_sleep(Text *t, unsigned unused)
+{
+    double batches;
+    (void)unused;
+    const DWORD_PTR anywhere = stay();
+    const double tsc_per_us = calibrate(batch_switch, &batches);
+    spin_most = (UINT64_)(SPIN_SECONDS * batches * 1000);
+    spin_rounds = 0;
+    spin_stop = 0;
+    spin_running = new_event();
+    HANDLE thread = CreateThread(NULL, 0, spin_main, NULL, CREATE_SUSPENDED, NULL);
+    if (!thread || !SetThreadAffinityMask(thread, (DWORD_PTR)1 << GetCurrentProcessorNumber()) || ResumeThread(thread) == (DWORD)-1)
+        give_up("CREATE=%llX:ERROR=%llX", 0, GetLastError());
+    wait_for(spin_running);
+    const UINT64_ before = __rdtsc();
+    Sleep(1);
+    const double slept_us = (double)(__rdtsc() - before) / tsc_per_us;
+    const UINT64_ rounds_then = spin_rounds;
+    spin_stop = 1;
+    wait_for(thread);
+    CloseHandle(thread);
+    CloseHandle(spin_running);
+    SetThreadAffinityMask(GetCurrentThread(), anywhere);
+    put(t, "SLEPT_US=%.0f:LIMIT_US=%u:ROUNDS=%llu:OF=%llu", slept_us, SPIN_LIMIT_MS * 1000u, rounds_then, spin_most);
+    return slept_us <= SPIN_LIMIT_MS * 1000.0 && rounds_then < spin_most;
 }
 
 /** Trap flag over a store to a page that was executed; the page must then still run. */
@@ -548,6 +664,7 @@ static int case_step_write_code(Text *t, unsigned unused)
     unsigned char *page = new_code();
     volatile unsigned *word = (volatile unsigned *)(page + PAGE / 2);
     const unsigned before = call_code(page);
+    announce(up_step_store_at);
     expect(GetCurrentThreadId(), CatchStep, TRAPS);
     seen.stop = AT(up_step_stored);
     up_step_store((void *)(ULONG_PTR)word, 0xa5a5a5a5u);
@@ -585,7 +702,8 @@ static unsigned char *step_page;
 static void body_step(void) { up_step_jump(step_page, &seen.stop); }
 
 /** Trap flag with DR7 = 300h into a page never executed. With BTF a processor traps at branches only (APM vol. 2
- * p. 874); a board without that filter traps at every instruction, which is a listed limit and not WRONG. N tells. */
+ * p. 874): at the start of the page and at the return, N=2. A board without that filter traps at every instruction, N=5,
+ * which is a listed limit and not WRONG. Any other number is a lost step. */
 static int case_dr7_300_step(Text *t, unsigned unused)
 {
     CONTEXT c, end;
@@ -595,14 +713,15 @@ static int case_dr7_300_step(Text *t, unsigned unused)
     memset(&c, 0, sizeof c);
     c.Dr7 = 0x300;
     step_page = new_code();
+    announce(step_page);
     run_with(&c, body_step, CatchStep, TRAPS, &end);
     for (unsigned i = 0; i < seen.n && i < TRAPS; ++i) {
         while (next < STEPS && step_at(step_page, next) != seen.rip[i]) ++next;
         in_order = in_order && next < STEPS;
         ++next;
     }
-    int good = seen.n >= 2 && seen.n <= STEPS && in_order && seen.rip[0] == AT(step_page) && seen.rip[seen.n - 1] == seen.stop &&
-               (end.Dr7 & 0x3ff) == 0x300;
+    int good = (seen.n == 2 || seen.n == STEPS) && in_order && seen.rip[0] == AT(step_page) && seen.rip[seen.n - 1] == seen.stop &&
+               (seen.dr6[0] & DR6_BS) && (end.Dr7 & 0x3ff) == 0x300;
     put(t, "N=%u:DR6=%llX:DR7=%llX", seen.n, seen.dr6[0], end.Dr7);
     VirtualFree(step_page, 0, MEM_RELEASE);
     return good;
@@ -649,8 +768,8 @@ static int case_ss_ud2(Text *t, unsigned times)
     seen.stop = AT(up_ud2_at);
     seen.skip = 2;
     for (unsigned i = 0; i < times; ++i) up_ss_ud2();
-    put(t, "N=%u:OF=%u", seen.n, times);
-    return seen.n == times;
+    put(t, "N=%u:OF=%u:LAST=%s", seen.n, times, kind_seen());
+    return seen.n == times && seen.code == (DWORD)EXCEPTION_ILLEGAL_INSTRUCTION;
 }
 
 /** Instructions that a program may not execute and whose exit the board refuses or answers for the kernel: each must
@@ -658,7 +777,8 @@ static int case_ss_ud2(Text *t, unsigned times)
  * privilege level comes before the intercept (APM vol. 2 Table 15-7, pp. 998-1000; IN and OUT: IOPL and the TSS bitmap,
  * p. 1001), so it does not depend on a hypervisor below that keeps to the manual. RDPMC faults only while CR4.PCE = 0
  * (vol. 3 p. 1767), which is Windows' choice. IN and OUT use port 80h: a hypervisor may open a port of its own to
- * programs, as VMware does. */
+ * programs, as VMware does. KINDS has U for #UD, G for #GP, N for none; it is reported and not judged, because which of
+ * the two comes also depends on what the processor offers. */
 static int case_privileged(Text *t, unsigned unused)
 {
     static const struct { unsigned char n, code[5]; } insns[] = {
@@ -677,20 +797,61 @@ static int case_privileged(Text *t, unsigned unused)
     static UINT64_ operand[2];
     unsigned char *page = new_pages();
     unsigned caught = 0;
+    char kinds[ARRAYSIZE(insns) + 1] = { 0 };
     (void)unused;
     for (unsigned i = 0; i < ARRAYSIZE(insns); ++i) {
-        memcpy(page, insns[i].code, insns[i].n);
-        page[insns[i].n] = 0xc3;
-        FlushInstructionCache(GetCurrentProcess(), page, 8);
-        expect(GetCurrentThreadId(), CatchSkip, 1);
-        seen.stop = AT(page);
-        seen.skip = insns[i].n;
-        ((void (*)(void *, UINT64_))(ULONG_PTR)page)(operand, 0x80); /* RCX, RDX */
+        kinds[i] = try_code(page, insns[i].code, insns[i].n, operand, 0x80)[0];
         caught |= seen.n << i;
     }
     VirtualFree(page, 0, MEM_RELEASE);
-    put(t, "CAUGHT=%X:OF=%X", caught, (1u << ARRAYSIZE(insns)) - 1);
+    put(t, "CAUGHT=%X:OF=%X:KINDS=%s", caught, (1u << ARRAYSIZE(insns)) - 1, kinds);
     return caught == (1u << ARRAYSIZE(insns)) - 1;
+}
+
+/** The SVM instructions at CPL 3. OK: each gives the exception of a processor whose SVM is off (EFER.SVME = 0) and that
+ * offers what CPUID shows here. That is #UD for VMRUN, VMLOAD, VMSAVE, CLGI and INVLPGA (APM vol. 3 pp. 1836, 1830, 1838,
+ * 1708, 1722). STGI and SKINIT are #UD only if SKINIT (Fn8000_0001_ECX[12]) and SVM-Lock (Fn8000_000A_EDX[2]) are both
+ * absent, else #GP for the privilege level (pp. 1809, 1802; bits: 1975, 1988). With SVME = 1 all seven are #GP. A guest
+ * runs with SVME = 1 in the processor (vol. 2 p. 989), and #GP comes before the intercept (p. 999), so any hypervisor
+ * that uses SVM can give itself away here, the board and the one below a control alike. VMMCALL is the case vmmcall. */
+static int case_svm_cpl3(Text *t, unsigned unused)
+{
+    static const struct { const char *name; unsigned char last; } insns[] = { /* 0Fh 01h `last` */
+        { "VMRUN", 0xd8 }, { "VMLOAD", 0xda }, { "VMSAVE", 0xdb }, { "CLGI", 0xdd }, { "INVLPGA", 0xdf }, { "STGI", 0xdc }, { "SKINIT", 0xde },
+    };
+    int id[4], lock[4] = { 0 }, good = 1;
+    unsigned char *page = new_pages();
+    (void)unused;
+    __cpuid(id, 0x80000001);
+    if (id[2] & 1 << 2) __cpuid(lock, 0x8000000a); /* reserved without the SVM bit */
+    const char *offered = id[2] & 1 << 12 || lock[3] & 1 << 2 ? "GP" : "UD";
+    for (unsigned i = 0; i < ARRAYSIZE(insns); ++i) {
+        const unsigned char code[] = { 0x0f, 0x01, insns[i].last };
+        const char *kind = try_code(page, code, sizeof code, NULL, 0);
+        put(t, "%s=%s:", insns[i].name, kind);
+        good &= !strcmp(kind, i < 5 ? "UD" : offered);
+    }
+    VirtualFree(page, 0, MEM_RELEASE);
+    put(t, "WANTED=UD,UD,UD,UD,UD,%s,%s", offered, offered);
+    return good;
+}
+
+/** What CPUID tells a program about a hypervisor and about SVM. Always OK: a list of what gives the board away, to be
+ * compared between the arms. HV is Fn0000_0001_ECX[31] (APM vol. 3 p. 1956), SVM and SKINIT are Fn8000_0001_ECX[2] and
+ * [12] (p. 1975); Fn4000_00xx is left to hypervisors (p. 1972), Fn8000_000A has the SVM features (p. 1986). */
+static int case_cpuid_hv(Text *t, unsigned unused)
+{
+    static const unsigned leaves[] = { 0x40000000, 0x40000001, 0x40000002, 0x40000003, 0x40000004, 0x40000005, 0x8000000a };
+    int basic[4], extended[4], id[4];
+    (void)unused;
+    __cpuid(basic, 1);
+    __cpuid(extended, 0x80000001);
+    put(t, "HV=%u:SVM=%d:SKINIT=%d", (unsigned)basic[2] >> 31, extended[2] >> 2 & 1, extended[2] >> 12 & 1);
+    for (unsigned i = 0; i < ARRAYSIZE(leaves); ++i) {
+        __cpuidex(id, (int)leaves[i], 0);
+        put(t, ":L%08X=%08X,%08X,%08X,%08X", leaves[i], id[0], id[1], id[2], id[3]);
+    }
+    return 1;
 }
 
 /** VMMCALL with registers that are no call of a known interface. Always OK: it reports what a program sees and has no
@@ -782,6 +943,7 @@ static int case_bp_syscall(Text *t, unsigned unused)
 static const struct { const char *name; int (*run)(Text *, unsigned); unsigned argument; } cases[] = {
     { "step-new-page", case_step_new_page, 0 },
     { "ticks", case_ticks, 0 },
+    { "spin-sleep", case_spin_sleep, 0 },
     { "step-write-code", case_step_write_code, 0 },
     { "dr7-100", case_dr7, 0x100 },
     { "dr7-200", case_dr7, 0x200 },
@@ -792,6 +954,8 @@ static const struct { const char *name; int (*run)(Text *, unsigned); unsigned a
     { "ss-ud2", case_ss_ud2, 256 },
     { "privileged", case_privileged, 0 },
     { "vmmcall", case_vmmcall, 0 },
+    { "svm-cpl3", case_svm_cpl3, 0 },
+    { "cpuid-hv", case_cpuid_hv, 0 },
     { "bp-exec", case_bp_exec, 0 },
     { "bp-write", case_bp_data, 1 },
     { "bp-rw", case_bp_data, 3 },

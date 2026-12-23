@@ -29,6 +29,7 @@ up_step_store proc
         pushfq
         or      dword ptr [rsp], TF
         popfq
+up_step_store_at::
         mov     dword ptr [rcx], edx
 up_step_stored::
         nop
@@ -173,7 +174,7 @@ up_compat_back::
         ret
 up_compat endp
 
-public up_step_stored, up_insn_at, up_data_read1, up_data_write1, up_data_read2, up_data_write2
+public up_step_store_at, up_step_stored, up_insn_at, up_data_read1, up_data_write1, up_data_read2, up_data_write2
 public up_store_after, up_ud2_at, up_vmmcall_at, up_compat_back
 
 _TEXT ends
