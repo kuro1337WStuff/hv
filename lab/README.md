@@ -666,7 +666,7 @@ Who can get there follows from the owners in [`stock_dxe_admit.h`](../firmware/s
 
 A device access has a second case. The board walks the guest's page tables itself, after the processor did, and another virtual processor can change them in between. When they no longer lead to the reported address, nothing has reached the device yet: the access is resumed once, with a flush, so that the processor walks them again, and a debug image prints `HV:NPT:AGAIN:WALK:GPA=..:RIP=..:VA=..:WGPA=<where the tables lead now, 0: nowhere>:V=..` within the same sixteen lines. The same access with the same result at the next exit is the `NESTED PAGE FAULT` stop with `MST` 4 or 5. The `HV:MW:LV` lines of a walk that led nowhere are printed for the first four such walks of a boot on a board with several virtual processors.
 
-`lab/tests/stock_npf_repeat_test.c` checks the rule and its bound without a board; `stock_run_smp_test.c` and `stock_run_interleave_test.c` run it in the run loop, the second in seeded orders of two and three virtual processors, and of up to four where the first one starts the others as the pinned firmware and Windows do. None of them has a TLB.
+`lab/tests/stock_npf_repeat_test.c` checks the rule and its bound without a board; `stock_run_smp_test.c` and `stock_run_interleave_test.c` run it in the run loop, the second in seeded orders of two to four virtual processors, also where the first one starts the others as the pinned firmware and Windows do. None of them has a TLB.
 
 `smp-fixture-absent` builds the same guest with `SMP_FIXTURE_ABSENT`: vCPU 0 sends INIT and STARTUP to the APIC ID that does not exist and halts. It prints `SMP:FIXTURE:ABSENT:SENT:ID=<n>`, never a `PASS` line, and must end in `GUEST HLT`.
 

@@ -25,8 +25,8 @@
  *     it has to be served to a vCPU that never faulted on it. A board that serves
  *     it only to the one that did stops at seeds 149, 169, 279 and others
  *   9 vCPU 0 starts the others one by one as Windows does
- * Modes 1 to 6 have two or three vCPUs, 7 to 9 up to four. In 7 to 9 no order may
- * stop the board or bring the line HV:NPT:LOOP.
+ * Every mode has two to four vCPUs. In 7 to 9 no order may stop the board or
+ * bring the line HV:NPT:LOOP.
  * Modes 1 to 4 run twice. In the second pass the guests also execute instructions
  * that end in an event of their own: a single-stepped CPUID or local APIC store
  * (#DB), a WRMSR of a non-canonical FS.base (#GP, then in half the cases the
@@ -37,8 +37,8 @@
  * for an NMI that is pending at VMRUN before the event, and what it records
  * then, is not known from the manual; a loss there would not show here.
  *
- * With 40,000 seeds: 2412688 halts, 269934 first fetches, 263529 table changes,
- * 479003 starts and 1644257 interrupts taken in the first pass. A change of the
+ * With 40,000 seeds: 2565755 halts, 286462 first fetches, 276945 table changes,
+ * 537255 starts and 1733241 interrupts taken in the first pass. A change of the
  * loop that moves no seam leaves them equal.
  * A failure names its pass, mode and seed. Arguments: the number of seeds, the
  * first seed.
@@ -595,7 +595,7 @@ static int setup(void)
 static void run(unsigned m, UINT64 s)
 {
     mode=m; seed=s; state=s*UINT64_C(0x9e3779b97f4a7c15)+(m+4u*(unsigned)with_events)*1000003u+1; for (unsigned i=0;i<8;++i) (void)rnd();
-    cpus=2+(unsigned)(rnd()%(m>=7 ? 3 : 2)); rate=1+(unsigned)(rnd()%6); rounds=2+(unsigned)(rnd()%4); steps=0; limit=8000000;
+    cpus=2+(unsigned)(rnd()%(Max-1)); rate=1+(unsigned)(rnd()%6); rounds=2+(unsigned)(rnd()%4); steps=0; limit=8000000;
     trigger=300+rnd()%4000; stopper=(unsigned)(rnd()%cpus); rtc_used=m==1 && rnd()%8==0; rtc_target=(unsigned)(rnd()%cpus);
     if (!setup()) { fprintf(stderr,"no memory\n"); exit(1); }
     live=1;
