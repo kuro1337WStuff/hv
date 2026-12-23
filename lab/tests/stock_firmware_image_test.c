@@ -825,17 +825,26 @@ static int image_pages(void)
 #undef OF_IMAGE
 }
 
+/* A PEI module with a page behind its code, Pins if there is none. `*end` is
+ * the offset of that page. */
+static unsigned with_data(UINT32 *end)
+{
+    unsigned n=0;
+    UINT32 size;
+    for (;n<Pins;++n) {
+        if (n==core) continue;
+        *end=section_at(n,0x20000000u,&size); *end=(*end+size+0xfff)&~0xfffu;
+        if (*end<pages(n)) break;
+    }
+    return n;
+}
+
 /* The data of an admitted image is no code for the rest of the phase, and a
  * block built anew from the registry keeps the rights of the core. */
 static int kept_rights(void)
 {
-    unsigned n=0;
-    UINT32 end=0, size;
-    for (;n<Pins;++n) {
-        if (n==core) continue;
-        end=section_at(n,0x20000000u,&size); end=(end+size+0xfff)&~0xfffu;
-        if (end<pages(n)) break;
-    }
+    UINT32 end=0;
+    const unsigned n=with_data(&end);
     CHECK(n<Pins);
     const UINT64 base=MODULE_AT(n);
     name="fetch from the data of a PEI module"; CHECK(!phase()); place(n,base);
@@ -974,6 +983,44 @@ static int start_pages(void)
       CHECK(!fetch(entry) && admitted(core,base));
       name="start page in the admitted core";
       CHECK(stops_as(start_fetch(Flat,base+0x10),"NESTED PAGE FAULT") && rights(base)==3 && !stock_apstart_grant_count); }
+    return 0;
+}
+
+/* Where the owner of start pages stops and that of images begins: pages that
+ * were start pages, or are in the record, and now belong to an image. */
+static int start_pages_of_images(void)
+{
+    const UINT64 base=bases[1], page=entry_of(core,base)&~0xfffull;
+    { const unsigned n=core?0:1; const UINT64 at=MODULE_AT(n), code=entry_of(n,at)&~0xfffull;
+      name="store of a started vCPU into an image on another's start page"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,code+0x10) && !store(code+0x20,0x7fb00010ull)); stock_apstart_grants[0].vcpu=2;
+      place(n,at); CHECK(!fetch(entry_of(n,at)) && rights(code)==5);
+      CHECK(stops_as(started(Flat,FINAL|7,code+0x100,0x7fb00040ull),"NESTED PAGE FAULT") && rights(code)==5 && !second.start_flips); }
+
+    name="page of its record that holds the loaded core"; CHECK(!phase());
+    CHECK(!start_fetch(Flat,page+0x10) && !store(page+0x20,0x7fc60010ull)); place_core(base);
+    CHECK(stops_as(start_fetch(Flat,page+0x10),"NESTED PAGE FAULT") && rights(page)==3);
+
+    name="page of a core that only its module record names"; CHECK(!phase()); place_core(base); dram[base]=0;
+    CHECK(stops_as(start_fetch(Flat,base+0x2010),"NESTED PAGE FAULT") && rights(base+0x2000)==3 && !stock_apstart_grant_count);
+    dram[base]='M';
+
+    /* The audit counts the record for no page of any admitted image. */
+    { UINT32 end=0; const unsigned second_image=with_data(&end); unsigned first=0;
+      while (first==core || first==second_image) ++first;
+      CHECK(second_image<Pins && first<Pins);
+      const UINT64 data=MODULE_AT(second_image)+end;
+      name="record on a data page of the second image"; CHECK(!phase());
+      place(first,MODULE_AT(first)); CHECK(!fetch(entry_of(first,MODULE_AT(first))));
+      place(second_image,MODULE_AT(second_image)); CHECK(!fetch(entry_of(second_image,MODULE_AT(second_image))));
+      stock_apstart_grants[stock_apstart_grant_count++]=(StockApstartGrant){(UINT32)(data>>12),1};
+      CHECK(rights(data)==3 && stock_npt_owned(vmcb,arena,FALSE));
+      *leaf_of(data)=(stock_ram.backing_pa+data)|5; CHECK(!stock_npt_owned(vmcb,arena,FALSE)); }
+
+    /* The fixture guest makes this store; it never enters the phase. */
+    name="store into its own start page outside the phase"; CHECK(cold());
+    CHECK(!start_fetch(Flat,0x7fb00010ull) && !started(Flat,FINAL|7,0x7fb00200ull,0x7fb00040ull));
+    CHECK(rights(0x7fb00000ull)==7 && second.start_flips==1);
     return 0;
 }
 
@@ -1130,7 +1177,7 @@ int main(int argc, char **argv)
     }
     if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || regranted() || kept_rights() || image_pages() || audited()) return 1;
 #if HV_STOCK_SMP >= 2
-    if (start_pages() || disk_before_core()) return 1;
+    if (start_pages() || start_pages_of_images() || disk_before_core()) return 1;
 #endif
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,

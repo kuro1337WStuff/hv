@@ -385,9 +385,18 @@ static int limits(void)
     { BOOLEAN known; const unsigned granted=stock_apstart_grant_count;
       CHECK(fetch(2,0x3000) && stock_apstart_count(2,0x3000,&known).pages==1 && known && stock_apstart_grant_count==granted+1); }
 
-    /* From 1 MiB up fewer: the fifth is refused while low ones still go. */
+    /* Low pages do not use up the limit of the high ones. */
     CHECK(!cold()); startup(1,1);
-    for (unsigned n=0;n<STOCK_APSTART_HIGH_PAGES;++n) { flat_at(1,High+n*0x1000ull); CHECK(fetch(1,High+n*0x1000ull)); }
+    for (unsigned n=1;n<=STOCK_APSTART_HIGH_PAGES;++n) { real_at(1,(UINT64)n<<12); CHECK(fetch(1,(UINT64)n<<12)); }
+    flat_at(1,High); CHECK(fetch(1,High));
+
+    /* From 1 MiB up, that page included, fewer: the fifth is refused while low
+     * ones still go. */
+    CHECK(!cold()); startup(1,1);
+    for (unsigned n=0;n<STOCK_APSTART_HIGH_PAGES;++n) {
+        const UINT64 page=n ? High+n*0x1000ull : Q35_PC_HOLE_END;
+        flat_at(1,page); CHECK(fetch(1,page));
+    }
     flat_at(1,High+0x10000); exits(1,FETCH,High+0x10000); serial[0]=0;
 #if HV_APSTART_OBSERVE
     CHECK(asked(1) && !stop && rights(High+0x10000)==5);
