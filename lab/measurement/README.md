@@ -180,8 +180,30 @@ the time per unit is the mean of both directions.
 The rows do not show **how** Windows reaches the other processors. That it sends an interrupt is an inference:
 the hypervisor offers no hypercall for it, and its CPUID leaf 8000_0008h answers EBX = 0, so the guest is not
 offered the broadcast instruction INVLPGB (bit 3; APM vol. 3, 24594 rev. 3.39, physical pages 1725 and 1985). The
-control's CPUID was not looked at. The exit rows of a profile pass are the place to check it. That a changed
-right is seen on the other processor is not checked either: the page stays readable for the helpers throughout.
+control's CPUID was not looked at. That a changed right is seen on the other processor is not checked either: the
+page stays readable for the helpers throughout.
+
+**Was the other processor reached?** The times of `tlb_remote_protect` do not say so; the exit rows of a profile
+pass do. An interrupt between two vCPUs leaves these exits, read from the firmware:
+
+| Exit | On | Why |
+|---|---|---|
+| `0x400` (NPF) | the sender | its writes to the interrupt command register, which is emulated memory |
+| `0x61` (NMI) | the receiver | the hypervisor makes a vCPU that is running guest code leave it (`firmware/stock_kick.h`) |
+| `0x400` (NPF) | the receiver | its write to the end-of-interrupt register |
+
+A helper that only reads makes no exit of its own, so in the window `tlb_remote_protect` look at `exits_per_unit` of `0x61`
+in `hvbench-exit-profile.csv`, and at the exits of vCPU 1 in `hvbench-vcpus.csv`. With two processors:
+
+- about 0.5 per unit: the other processor was interrupted when the right was taken away and not when it was given back;
+- about 1: in both directions;
+- near 0, with few exits on vCPU 1: it was not reached, and the row measured a local call.
+
+Compare with `tlb_shootdown_protect` in the same log, where no helper runs. A few `0x61` belong to neither row: clock
+interrupts for the other processor cause them too. A receiver that is already in the hypervisor, or halted, is told
+without a `0x61`, so the count is a lower bound. That vCPU 1 is the helper's processor follows from the order in which the
+firmware lists the processors and is an inference. No such window has been recorded yet, so the three figures are
+expectations.
 
 **State isolation.** `vcpu_state_isolation` binds one thread to each processor. Each thread loads the 15
 general registers other than RSP, XMM0-XMM15, ST(0)-ST(7), MXCSR and the x87 control word with values no other

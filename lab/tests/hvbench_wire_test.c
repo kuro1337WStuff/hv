@@ -30,20 +30,31 @@ static void sim_cpuid(int regs[4], unsigned leaf);
 #define HVB_CPUID(regs, leaf) sim_cpuid((regs), (leaf)) /* the simulated guest's CPUID feature bits */
 /* Exercise resource failures without requiring a large-page privilege or a
  * particular CPU layout. Keep the real OS events, page protections and thread. */
-static UINT64 protects;
+static UINT64 protects, protects_readonly, flushes, decommits_written, cpuid_loops, rdtsc_loops;
+static DWORD_PTR main_mask; /* the latest mask the test's thread gave itself */
 static HANDLE failed_peer;
 static int refuse_affinity, limit_large;
 static int hold_helper; /* the next thread bound by another one stays suspended; failed_peer is its handle */
 static BOOL counted_protect(void *page, SIZE_T size, DWORD flags, DWORD *old)
 {
     ++protects;
+    protects_readonly += flags == PAGE_READONLY;
     return VirtualProtect(page, size, flags, old);
+}
+static void counted_flush(void) { ++flushes; FlushProcessWriteBuffers(); }
+/* a page that is decommitted has been written before */
+static BOOL counted_free(void *page, SIZE_T size, DWORD type)
+{
+    if (type == MEM_DECOMMIT && page) decommits_written += *(volatile UINT8 *)page == 1;
+#pragma warning(suppress: 28160 6250) /* the program's own arguments */
+    return VirtualFree(page, size, type);
 }
 static DWORD helper_test_thread;   /* the thread that runs the unit tests (and the benchmark) */
 static DWORD_PTR helper_masks;     /* affinity masks set on any other thread, OR-ed */
 static DWORD_PTR set_affinity(HANDLE thread, DWORD_PTR mask)
 {
     if (thread != GetCurrentThread() || GetCurrentThreadId() != helper_test_thread) helper_masks |= mask;
+    else main_mask = mask;
     if (hold_helper && thread != GetCurrentThread()) {
         hold_helper = 0;
         SuspendThread(thread);
@@ -227,12 +238,16 @@ static FARPROC sim_proc(HMODULE module, const char *name)
 #define VirtualProtect counted_protect
 #define SetThreadAffinityMask set_affinity
 #define SignalObjectAndWait handover
+#define FlushProcessWriteBuffers counted_flush
+#define VirtualFree counted_free
 #define VirtualAlloc allocate
 #define main hvbench_main
 #include "../guest/hvbench.c"
 #undef main
 #undef VirtualAlloc
 #undef SignalObjectAndWait
+#undef FlushProcessWriteBuffers
+#undef VirtualFree
 #undef SetThreadAffinityMask
 #undef VirtualProtect
 #undef QueryPerformanceCounter
@@ -427,6 +442,7 @@ UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count)
     UINT64 i, result = count * (leaf + 6u);
     LONGLONG start = real_qpc();
     int lag = qpc_lag_in_batch && count == cpuid_previous_count;
+    ++cpuid_loops;
     cpuid_previous_count = count;
     if (hv_present) for (i = 0; i < count; ++i) { exit_begin(0x72); exit_end(); }
     else {
@@ -446,6 +462,7 @@ UINT64 hvb_rdtsc_lfence_loop(UINT64 count, UINT64 first_last[2])
     UINT64 i, sample, previous = 0, backward = 0;
     int step = (tsc_back_in_batch && count == rdtsc_previous_count) || (tsc_back_in_calibration && !rdtsc_previous_count);
     int edge = tsc_edge && count == rdtsc_previous_count ? tsc_edge : 0;
+    ++rdtsc_loops;
     rdtsc_previous_count = count;
     if (tsc_freeze && !tsc_frozen) { tsc_frozen_at = sim_rdtsc(); tsc_frozen = 1; }
     if (edge == 1) { tsc_back_total += 100000u; tsc_edge = 0; }
@@ -620,6 +637,31 @@ static void corrupt(CONTEXT *c, int kind)
     else if (kind == STATE_X87) c->FltSave.FloatRegisters[3].Low ^= 1;
     else c->MxCsr = c->FltSave.MxCsr ^= 0x2000; /* rounding */
 }
+/* Exceptions the test plants. A breakpoint in place of the state loop's RDTSC or CPUID counts how often the
+ * instruction is executed and leaves other values in the registers it writes, as an exit does. A guard page
+ * raises one exception at the first access, here that of the helper which has to read it. */
+static UINT8 *exit_site[2]; /* the loop's RDTSC and CPUID */
+static volatile LONG exit_hits[2], guard_hits;
+static LONG CALLBACK planted(EXCEPTION_POINTERS *e)
+{
+    CONTEXT *c = e->ContextRecord;
+    int k;
+    if (e->ExceptionRecord->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION &&
+        e->ExceptionRecord->ExceptionInformation[1] == (UINT_PTR)g_protect_page) {
+        guard_hits += GetCurrentThreadId() != helper_test_thread;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    for (k = 0; k < 2; ++k)
+        if (e->ExceptionRecord->ExceptionCode == EXCEPTION_BREAKPOINT && exit_site[k] && c->Rip == (UINT_PTR)exit_site[k]) {
+            ++exit_hits[k];
+            c->Rax = c->Rdx = 0x5a5a5a5a;
+            if (k) c->Rbx = c->Rcx = 0x5a5a5a5a;
+            c->Rip += 2;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static int leak_kind;
 static DWORD WINAPI leak_state(LPVOID victim)
 {
@@ -692,6 +734,8 @@ int main(int argc, char **argv)
     process_mask = (process_mask & (0 - process_mask)) | second;
     CHECK(SetProcessAffinityMask(GetCurrentProcess(), process_mask));
     two_processors = second != 0;
+    release_peer = CreateEventW(NULL, TRUE, FALSE, NULL);
+    CHECK(release_peer);
     CHECK(setup_spawn() == SETUP_OK);
     CHECK(spawn_children(1, L"--fail-child", 30000) == 1);
     CHECK(spawn_children(1, L"--slow-child", 50) == 1);
@@ -802,6 +846,29 @@ int main(int argc, char **argv)
         state_fill(&in, 0, 7); state_fill(&out, 1, 7);
         state_compare(&in, &out, wrong);
         CHECK(wrong[STATE_GPR] == 15 && wrong[STATE_SSE] == 16 && wrong[STATE_X87] == 8);
+        {   /* the loop makes its own exits: with 5 blocks to go RDTSC, CPUID, RDTSC, CPUID, RDTSC, and what they
+             * write does not reach the values */
+            void *handler = AddVectoredExceptionHandler(1, planted);
+            UINT8 *at;
+            DWORD old, unused;
+            for (at = (UINT8 *)hvb_state_first; at + 1 < hvb_state_last; ++at)
+                if (at[0] == 0x0f && (at[1] == 0x31 || at[1] == 0xa2)) exit_site[at[1] == 0xa2] = at;
+            CHECK(handler && exit_site[0] && exit_site[1]);
+            CHECK(VirtualProtect((void *)hvb_state_first, hvb_state_last - hvb_state_first, PAGE_EXECUTE_READWRITE, &old));
+            *exit_site[0] = *exit_site[1] = 0xcc;
+            FlushInstructionCache(GetCurrentProcess(), hvb_state_first, hvb_state_last - hvb_state_first);
+            state_fill(&in, 0, 8); in.blocks = 5;
+            memset(wrong, 0, sizeof wrong);
+            hvb_state_loop(&in, &out);
+            *exit_site[0] = *exit_site[1] = 0x0f;
+            FlushInstructionCache(GetCurrentProcess(), hvb_state_first, hvb_state_last - hvb_state_first);
+            CHECK(VirtualProtect((void *)hvb_state_first, hvb_state_last - hvb_state_first, old, &unused));
+            exit_site[0] = exit_site[1] = NULL;
+            RemoveVectoredExceptionHandler(handler);
+            state_compare(&in, &out, wrong);
+            CHECK(exit_hits[0] == 3 && exit_hits[1] == 2);
+            for (i = 0; i < STATE_KINDS; ++i) CHECK(!wrong[i]);
+        }
         /* one register changed in mid-loop is one register wrong at the end, of its own kind and no other */
         for (kind = STATE_GPR; kind <= STATE_CONTROL; ++kind) {
             HANDLE self, leak;
@@ -829,9 +896,18 @@ int main(int argc, char **argv)
             sim_cpus = 2; g_fail = 0;
             /* the woken thread is on the other processor */
             helper_masks = 0;
-            CHECK(setup_wake() == SETUP_OK && helper_masks == second && work_switch(8) == 0);
+            CHECK(setup_wake() == SETUP_OK && helper_masks == second && main_mask == (process_mask & ~second) &&
+                  work_switch(8) == 0);
             teardown_switch();
             CHECK(!g_switch_thread && !g_fail);
+            /* a round whose helper does not answer in time is a failed unit, in either loop */
+            stuck_peer = 1; g_timeout_ms = 50;
+            CHECK(setup_wake() == SETUP_OK && work_switch(1) == 1 && work_wake(1) == 1);
+            SetEvent(release_peer);
+            g_timeout_ms = 5000;
+            teardown_switch();
+            CHECK(!g_switch_thread && !g_stuck && g_fail && ResetEvent(release_peer)); /* the helper's own exit code */
+            g_fail = 0;
             {   /* one late wake-up among many is counted, whatever it does to the batch; calibration's are not */
                 Workload wake = { "ipi_wake_pingpong", "roundtrip", 1, work_wake, 0, 0, 256, 256, setup_wake, teardown_switch,
                                   CHECK_FAILED_UNITS, 0 };
@@ -851,8 +927,22 @@ int main(int argc, char **argv)
             }
             /* so is the thread that reads the page; one that stops running fails the batch */
             helper_masks = 0;
-            CHECK(setup_remote() == SETUP_OK && g_remote.count == 1 && helper_masks == second);
-            CHECK(work_broadcast(8) == 0 && work_remote_protect(8) == 0 && work_remote_decommit(8) == 0);
+            CHECK(setup_remote() == SETUP_OK && g_remote.count == 1 && helper_masks == second &&
+                  main_mask == (process_mask & ~second));
+            /* each row does its work: a flush per unit, both rights in turn, a written page per decommit */
+            flushes = protects = protects_readonly = decommits_written = 0;
+            CHECK(work_broadcast(8) == 0 && flushes == 8 && !protects);
+            CHECK(work_remote_protect(8) == 0 && protects == 8 && protects_readonly == 4);
+            CHECK(work_remote_decommit(8) == 0 && decommits_written == 8 && flushes == 8 && protects == 8);
+            {   /* the helper reads the page whose rights change */
+                void *handler = AddVectoredExceptionHandler(1, planted);
+                UINT64 start = GetTickCount64();
+                DWORD old;
+                CHECK(handler && VirtualProtect((void *)g_protect_page, 4096, PAGE_READWRITE | PAGE_GUARD, &old));
+                while (!guard_hits && GetTickCount64() - start < 5000) Sleep(1);
+                RemoveVectoredExceptionHandler(handler);
+                CHECK(guard_hits == 1);
+            }
             g_timeout_ms = 50;
             CHECK(SuspendThread(g_remote.thread[0]) == 0);
             Sleep(1); /* the suspension takes effect */
@@ -876,9 +966,10 @@ int main(int argc, char **argv)
             CloseHandle(failed_peer); failed_peer = NULL;
             refuse_affinity = 0;
             /* both processors compare, each with a thread of its own; with no time to compare anything the row fails */
-            helper_masks = 0;
+            helper_masks = 0; cpuid_loops = rdtsc_loops = protects_readonly = 0;
             CHECK(work_state(50) == 0 && g_state[0].checks && g_state[1].checks && !g_state[0].processor &&
                   g_state[1].processor == 1);
+            CHECK(cpuid_loops && rdtsc_loops && protects_readonly); /* the main thread's exits and page changes */
             {
                 DWORD_PTR both[MAX_PROCESSORS];
                 CHECK(processor_list(both) == 2 && helper_masks == (both[0] | both[1]));
@@ -1314,8 +1405,6 @@ int main(int argc, char **argv)
 
     /* ---- the helper of context_switch_same_vp is never heard of again: the row fails by name, no further row
      *      starts, and the run still ends with its END line and the retire a watcher waits for ---- */
-    release_peer = CreateEventW(NULL, TRUE, FALSE, NULL);
-    CHECK(release_peer);
     stuck_peer = 1; g_timeout_ms = 200;
     CHECK(run_bench(log_path, 1, 0, "--no-profile") == 1);
     SetEvent(release_peer);
