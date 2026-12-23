@@ -1,9 +1,13 @@
 /** @file Dynamic bounded admission for loaded DXE images.
  * Image bases, sections and text ranges come from each loaded PE32+ header
  * in guest RAM, parsed under the private low-DRAM span. Per-window NPT tables
- * preserve execute-only `.text` and NX data/reloc pages; copy and store
- * write faults on a pinned image page are briefly deferred and restored to
- * section rights on the next execute fault. Refusal leaves NPT unchanged.
+ * preserve execute-only `.text` and NX data/reloc pages. A store from
+ * another page makes an image page writable and not executable until the next
+ * execute fault rebuilds the block (stock_dxe_write_page). Every other store
+ * to a read+execute page makes it writable and leaves it executable
+ * (stock_lazy_write_page). No owner here compares content; before the DXE
+ * core runs none of them is asked for a fetch (stock_pei_admit.h). Refusal
+ * leaves NPT unchanged.
  *
  * Where a function takes `vmcb` and `arena`, the first is the VMCB of the
  * stopped vCPU (exit fields, processor state, flush request) and the second
@@ -213,8 +217,8 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLas
         ((UINTN)pt|7ull)!=(pde0&~0x60ull)) {
         pt=NULL;
         if (!stock_dxe_rebuild_window(vmcb,arena,window,0)) {
-            /* A StockPePt/PEI-owned window (0x7FC00000) is reused by Windows
-             * as ordinary RAM. Admit an execute fetch by flipping the linked
+            /* A block that StockPePt holds since PEI is reused by Windows as
+             * ordinary RAM. Admit an execute fetch by flipping the linked
              * leaf from RW+NX to RX, without relinking the window table. */
             if (!pd0 || (pde0&0x80)) { last->stage=4; return FALSE; }
             UINTN fixed_pts[]={W01PtRam,W01ExecPt,StockPePt,StockShadowPt,StockShadowPt+1,StockDxePt,StockDxe2Pt,StockDxe3Pt};
@@ -245,9 +249,10 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLas
     HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );
     return TRUE;
 }
-/** A write to a lazily admitted RX page flips only that page to RW+NX; the
- * next execute fault re-admits it. This keeps lazy W^X behavior for kernel
- * self-relocation/data writes.
+/** A write to a read+execute page makes that page, and no other, writable; it
+ * stays executable (read, write and execute), so what was written runs without
+ * another fault and nothing looks at it. Not W^X. A leaf that is absent is
+ * filled in as RW+NX.
  * @param last the stopped vCPU's record (stock_last_call.h). */
 static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
 {
@@ -274,7 +279,7 @@ static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLa
             pt=w01_table(arena,W01ExecPt);
         } else {
             /* Other firmware-admitted image/shadow windows own a split
-             * page table (e.g. the OVMF PEI image window at 0x7FC00000 on
+             * page table (e.g. the block of the first PEI images on
              * StockPePt).  Once Windows reuses that memory, a write to a
              * previously executable page must become writable for data. */
             static const UINTN fixed_pts[] = {

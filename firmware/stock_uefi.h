@@ -14,6 +14,7 @@
  #include "stock_cpu_exit.h"
 #include "stock_event_int1.h"
  #include "stock_hypercall.h"
+#include "stock_image_pin.h"
  #include "stock_pei_pins.h"
 #include "stock_pei_fetch.h"
 #include "stock_dxe_admit.h"
@@ -152,7 +153,11 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (info==((1ull<<32)|0x11)) {
         UINT64 ep=fault&~0xfffull;
         int handler=0;
-        if (stock_activate_pei(vmcb,arena)) handler=1;
+        const char *early;
+        if (stock_firmware_fetch(vmcb,arena,stock_image_pins,sizeof(stock_image_pins)/sizeof(stock_image_pins[0]),&early)) {
+            if (early) return early;
+            handler=1;
+        }
         else if (stock_dxe_window_ok(ep&~0x1fffffull) && stock_activate_dxe(vmcb,arena)) handler=2;
         else {
             BOOLEAN ex=stock_lazy_exec_page(vmcb,arena,&v->lazy);

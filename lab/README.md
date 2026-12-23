@@ -276,6 +276,17 @@ The separate `firmware\build.cmd l1-stock-uefi debug` and `release` profiles use
 
 For an instruction spanning two PEIFV pages, the fault GPA may name the next page while RIP still names the sealed head. The board checks both guest translations, the architectural 15-byte length limit and the tail page hash before retry; it never advances RIP. For the identity-mapped PEI Core restart, the exact address or its 4 KiB page base can identify the final fetch. A neighboring page or a different unaligned address on the same page is refused. An I/O stop also reports `PCI SELECT` and `IO RAX`, so the selector and attempted data can be distinguished from the exit port.
 
+**Firmware code before the DXE core.** From the first sealed page of the PEI volume until the DXE core is admitted, a 64-bit fetch from a page that is not executable is served only for an image of the pinned firmware: the relocatable PEI modules and the DXE core ([`stock_pei_admit.h`](../firmware/stock_pei_admit.h)). The board takes the image from the firmware's own memory allocation records, undoes the load address and the base relocations while it hashes ([`stock_image_pin.h`](../firmware/stock_image_pin.h)), and compares with the pins `stock_pei_layout.py` generates from `W01CODE.FD`. No load address is pinned. Pages with code become read and execute, the others read and write, also when the image lies in two 2 MiB blocks. The check covers the content at entry: a page of the image that is written later becomes writable, stays executable and is not compared again.
+
+Every other fetch of that phase ends the run, on any vCPU that is in long mode. Before the stop, every image prints `HV:FWIMAGE:REFUSED:GPA=..:RIP=..:BASE=..:BYTES=..:CORE=..:WHY=..`.
+
+| Stop | Meaning |
+|---|---|
+| `DXE CORE CONTENT` | the firmware has named a DXE core, or the image has its content, and it is not the pinned core as the module record describes it |
+| `FIRMWARE FETCH BEFORE DXE CORE` | any other refused fetch of the phase |
+
+`stock_firmware_image_test.c` (`cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_firmware_image_test.c /Fobuild\stock_firmware_image_test.obj /Febuild\stock_firmware_image_test.exe`, also with `/DHV_BUILD_DEBUG=0`) covers this phase on images it writes itself. Built with `/DSTOCK_STAGED_PINS` and the generated `stock_pei_pins.h` on the include path, the same cases run on the images of the pinned firmware: `python lab/tests/stock_pei_layout_test.py --native PATH_TO_EXE`.
+
 `python lab/stock_status_records.py pei-hob CAPTURE` decodes an exact copy of the pinned status GUID HOB (1,056 bytes, including its header). `dxe-table CAPTURE` decodes the separate 1,036-byte runtime configuration table. Both consider only active records in chronological order. PEI Core can emit the same numeric value as DXE IPL's handoff with an **error** type; only the progress tuple matches. The reader does not search guest RAM, identify an instance or confer a boot verdict. Bind the pointer, extent, capture time and producer to the paused guest independently.
 
 The W01 pack command performs this structural readback automatically. For independent offline review, run `python firmware\verify_w01_media.py build\hv-l1-stock-dram.iso --iso-sha256 ISO_DIGEST --efi-sha256 EFI_DIGEST --code-sha256 CODE_DIGEST --vars-sha256 VARS_DIGEST` with all four expected digests pinned outside the artifact. The verifier checks that the default EFI El Torito entry selects `ESP.IMG`, then reads the FAT and requires exactly `EFI/BOOT/BOOTX64.EFI`, `W01CODE.FD` and `W01VARS.FD` with the expected bytes. `python lab\tests\w01_media_test.py` covers package readback and swapped-pin/extra-payload refusals using synthetic inputs. Offline media verification does not qualify firmware execution or VM admission.
@@ -304,16 +315,16 @@ Words may come in any order. An unknown word, a second fixture, a second fault w
 
 | Component | Define | Serial lines and work it switches |
 |---|---|---|
-| `npt` | `HV_DBG_NPT` | `HV:SHADOW:*` (one line per execute fault the board resolves lazily: 4,271 of the 4,374 serial lines of one Windows boot of the debug image), `HV:PS:*`, `HV:PEIBA`, `HV:DCORE*`, `HV:MW:LV`, `HV:NPT:RETRY`, `HV:NPT:INTSHADOW` |
+| `npt` | `HV_DBG_NPT` | `HV:SHADOW:*` (one line per execute fault the board resolves lazily: 4,271 of the 4,374 serial lines of one Windows boot of the debug image), `HV:PS:*`, `HV:PEIBA`, `HV:MW:LV`, `HV:NPT:RETRY`, `HV:NPT:INTSHADOW` |
 | `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`, event counters and the exception log's opcode and stack walks. The code-byte reads that decide interrupted `INT1` delivery always run when due. |
 | `cpu` | `HV_DBG_CPU` | `HV:MSR:SAME`; the lines of injected faults `HV:MSR:UNLISTED`, `HV:MSR:DENIED`, `HV:XSETBV:UD`, `HV:SVM:UD`, `HV:VMMCALL:UD`, `HV:RDTSCP:UD`, `HV:RSM:UD`, `HV:RDPRU:UD`, `HV:MONITOR:UD`, `HV:MWAIT:UD`; `HV:CPUID:ZERO` (below) |
 | `fwcfg` | `HV_DBG_FWCFG` | `HV:FWCFG:ITEM`, `HV:RAMFBDIR`, `HV:RAMFB:*` |
 | `disk` | `HV_DBG_DISK` | `HV:DISK:*`, `HV:PCI:NOHANDLES`, `HV:NVME:*` except `LOST` and `SLOW`, with the block-device listing and the three probe reads those lines report |
-| `boot` | `HV_DBG_BOOT` | once-per-boot receipts: `HV:NPT:PLAN`, and `HV:SMP:*` in an image with `smp` |
+| `boot` | `HV_DBG_BOOT` | once-per-boot receipts: `HV:NPT:PLAN`, `HV:DXECORE` (base, code range and number of 2 MiB blocks of the admitted DXE core), and `HV:SMP:*` in an image with `smp` |
 | `counters` | `HV_DBG_COUNTERS` | the IOIO / NPF / retired-instruction counters and their three screen rows |
 | `profile` | `HV_WITH_EXIT_PROFILE` | the exit-cost profile and `HV:XPROF:*` (`lab/measurement/README.md`) |
 
-Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF:*`, `HV:UNH*`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED`, the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW` (below) and the wire receipt `HV:WIRE`. A component that is off leaves no code and no string in the image (`firmware/hv_config.h`).
+Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF:*`, `HV:UNH*`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED`, `HV:FWIMAGE:REFUSED`, the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW` (below) and the wire receipt `HV:WIRE`. A component that is off leaves no code and no string in the image (`firmware/hv_config.h`).
 
 **What the virtual CPU does not offer.** A guest program can execute these and the run goes on, except where `stock_cpu_insn_gate` refuses the state of a `CPUID`, for any leaf: virtual-8086 mode, CPL 1 or 2, or CPL 0 with a breakpoint enabled in `DR7`. That still ends the run. `RSM`, `RDPRU`, `MONITOR`/`MONITORX` and `MWAIT`/`MWAITX` raise `#UD` at the instruction (`stock_exit_rsm` and its neighbours, [`stock_cpu_exit.h`](../firmware/stock_cpu_exit.h)). Where the processor lacks one of them it raises the `#UD` itself, which reaches the board as an exception exit and is injected without one of these lines; where it has `MONITORX` or `MWAITX`, a bad operand reaches the guest as that fault, which the processor checks before the intercept. `CPUID` of a leaf outside `0000_xxxxh`, `4000_xxxxh` and `8000_xxxxh` returns zero in `EAX`, `EBX`, `ECX` and `EDX` and retires, with the marker `HV:CPUID:ZERO`; the manual gives no value for such a leaf. That line is written after the answer, so its `RAX` and `RCX` are zero. A diagnostic-wire request is still consumed first.
 

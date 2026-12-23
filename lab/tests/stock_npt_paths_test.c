@@ -12,8 +12,8 @@
  * The VMCB is not a page of the control arena: every owner must reach the
  * tables through the arena base alone, and the arena's first page, poisoned,
  * must stay as it was.
- * Not driven here: stock_activate_pei (needs the VMware CPUID signature and
- * a PEI HOB list) and the paths of files other owners hold.
+ * Not driven here: stock_firmware_fetch (stock_firmware_image_test.c) and
+ * the paths of files other owners hold.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_npt_paths_test.c
  */

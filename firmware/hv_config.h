@@ -40,10 +40,10 @@
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
- * `HV:NPT:REFUSED`), the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the
- * wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the configuration line
- * `HV:CFG`. Evidence and the bench's completion and stop rules depend on
- * them.
+ * `HV:NPT:REFUSED`, `HV:FWIMAGE:REFUSED`), the disk lines `HV:NVME:LOST` and
+ * `HV:NVME:SLOW`, the wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the
+ * configuration line `HV:CFG`. Evidence and the bench's completion and stop
+ * rules depend on them.
  *
  * A component that is off leaves no code and no string in the image: its
  * HV_LOG_<NAME>() body is removed by the preprocessor, at any optimisation

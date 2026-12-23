@@ -85,6 +85,7 @@ FAMILIES = (
     ('HV:NPF:GPA=', ALWAYS, None),
     ('HV:NPF:CLASS=', ALWAYS, None),
     ('HV:NPT:REFUSED:L2M=', ALWAYS, None),
+    ('HV:FWIMAGE:REFUSED:GPA=', ALWAYS, None),  # firmware code refused before the DXE core runs
     ('HV:LIMIT:EX=', ALWAYS, None),
     ('HV:IOFAIL=', ALWAYS, None),
     ('HV:REPEXE:P=', ALWAYS, None),
@@ -103,7 +104,6 @@ FAMILIES = (
     ('HV:TSCP:SMP:*', ALWAYS, 'probe-smp'),
     ('HV:SHADOW:*', 'npt', None),
     ('HV:PEIBA=', 'npt', None),
-    ('HV:DCORE*', 'npt', None),
     ('HV:PS:*', 'npt', None),
     ('HV:MW:LV=', 'npt', None),
     ('HV:NPT:RETRY:CLASS=', 'npt', None),
@@ -129,6 +129,7 @@ FAMILIES = (
     ('HV:PCI:NOHANDLES', 'disk', None),
     ('HV:NVME:*', 'disk', None),
     ('HV:NPT:PLAN:L2M=', 'boot', None),
+    ('HV:DXECORE:BASE=', 'boot', None),
     ('HV:SMP:*', 'boot', 'smp'),
     ('HV:XPROF:BEGIN:V=', 'profile', None),
     ('HV:XPROF:K=', 'profile', None),
@@ -141,6 +142,7 @@ FAMILIES = (
 MARKERS = {
     ALWAYS: ('UNH', 'UNH:COMPLETE', 'UNH:UNLISTED', 'UNH:UNOWNED',
              'UNH:UNREQUESTED', 'MSR WRITE REFUSED', 'NESTED PAGE FAULT', 'EXIT COUNT LIMIT',
+             'DXE CORE CONTENT', 'FIRMWARE FETCH BEFORE DXE CORE',
              'VIRTUAL INTERRUPT NOT REQUESTED', 'VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET'),
     'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'CR8:GP', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD',
             'RSM:UD', 'RDPRU:UD', 'MONITOR:UD', 'MWAIT:UD', 'CPUID:ZERO'),

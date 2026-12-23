@@ -18,6 +18,9 @@ static const UINT8 stock_pe_store_dxe_hash[32] = {
  0x4f,0x70,0x4a,0x29,0x81,0x3d,0x85,0xc3,0xc7,0x57,0x4b,0x77,0x9b,0x32,0x13,0x94,
  0xa4,0x2c,0xde,0x38,0x0a,0x25,0x88,0x5c,0x7f,0x40,0xc8,0x29,0xd6,0x87,0xc1,0xcd
 };
+/* First of the per-site hit counts in page StockPeInfo, behind the record. */
+enum { StockPeStoreHits=128 };
+_Static_assert(sizeof(StockPeRecord)<=StockPeStoreHits*8,"record and hit counts share a page");
 static BOOLEAN stock_pe_store_hash(const UINT8 *p, unsigned len, const UINT8 pin[32])
 {
  UINT8 h[32]; hv_sha256(p,len,h);
@@ -40,8 +43,8 @@ static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, StockArena *arena, UINT64 frame[
  UINT64 rip=FIELD(UINT64,Rip), fault=FIELD(UINT64,Info2);
  HV_LOG_NPT( stock_uart("HV:PS:CR="); stock_uart_hex(FIELD(UINT64,NestedCr3)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart("\r\n"); );
  HV_LOG_NPT( stock_uart("HV:PS:ENTRY\r\n"); );
- UINT64 *info=w01_table(arena,StockPeInfo); unsigned n=(unsigned)info[0];
- if (!info || n>16) { HV_LOG_NPT( stock_uart("HV:PS:G3\r\n"); ); return FALSE; }
+ UINT64 *info=w01_table(arena,StockPeInfo); const StockPeRecord *record=stock_pe_record(arena); unsigned n=(unsigned)record->count;
+ if (n>STOCK_PE_IMAGES) { HV_LOG_NPT( stock_uart("HV:PS:G3\r\n"); ); return FALSE; }
  HV_LOG_NPT( stock_uart("HV:PS:LIST="); stock_uart_hex(n); stock_uart("\r\n"); );
  HV_LOG_NPT( if (!(rip==0x7fc5d3d0ull || rip==0x7fc5d3dbull || rip==0x7fc5ead6ull)) {
   if (stock_npt_owned(vmcb,arena,FALSE)) {
@@ -51,12 +54,12 @@ static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, StockArena *arena, UINT64 frame[
  for (unsigned si=0;si<STOCK_PE_STORE_SITE_COUNT;++si) {
   const StockPeStoreSite *s=&stock_pe_store_sites[si];
   unsigned rec=0; BOOLEAN found=FALSE;
-  for (unsigned k=0;k<n;++k) if (info[1+2*k]==s->base && info[2+2*k]==s->base+0x2000) { found=TRUE; rec=k; }
+  for (unsigned k=0;k<n;++k) if (record->image[k].base==s->base && record->image[k].end==s->base+0x2000) { found=TRUE; rec=k; }
   if (!found) { HV_LOG_NPT( if (si==3) stock_uart("HV:PS:NOFIND3\r\n"); ); continue; }
   UINT64 insn_pa, dest_pa;
   if (!q35_low_ram_span(&stock_ram,rip,s->len,&insn_pa)) { HV_LOG_NPT( if (si==2) stock_uart("HV:PS:IPA\r\n"); ); continue; }
   if (!stock_pe_store_match(s,rip,fault,(const UINT8 *)(UINTN)insn_pa,s->len,0)) { HV_LOG_NPT( if (si==3) stock_uart("HV:PS:NOINS3\r\n"); ); continue; }
-  UINT32 hits=(UINT32)info[40+si];
+  UINT32 hits=(UINT32)info[StockPeStoreHits+si];
   if (hits>=s->max_hits) { HV_LOG_NPT( if (si==2) stock_uart("HV:PS:HITS\r\n"); ); return FALSE; }
   StockDataWalk rwalk;
   { BOOLEAN ok=stock_data_walk(vmcb,arena,rip,FALSE,&rwalk);
@@ -93,7 +96,7 @@ static BOOLEAN stock_pe_store_exit(UINT8 *vmcb, StockArena *arena, UINT64 frame[
   if (!q35_low_ram_span(&stock_ram,dst,8,&dst_pa)) return FALSE;
   *(volatile UINT64 *)(UINTN)dst_pa=value;
   stock_data_commit(&walk,TRUE);
-  info[40+si]=hits+1;
+  info[StockPeStoreHits+si]=hits+1;
   return !stock_event_insn_done(events,vmcb,rip+s->len);
  }
  return FALSE;
