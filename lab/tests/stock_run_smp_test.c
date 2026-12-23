@@ -390,6 +390,18 @@ static void rtc_on(void)
     board.ports.ram->cmos[0x0b]=0x42; board.ports.ram->cmos_written[0x0b]=1;
 }
 
+/* vCPU 1's loop on the board as it is, in the processor state vCPU 0 has now.
+ * Its processor parks and does not return; the result is the board's stop. */
+static const char *run_second(const HarnessExit *script, unsigned exits)
+{
+    memcpy(page1+Es,page0+Es,EFI_PAGE_SIZE-Es);
+    smp.record[1].life=StockVcpuStarted;
+    harness_script=script; harness_exits=exits; harness_entries=0;
+    if (setjmp(harness_parked)) return board.stop.reason;
+    (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+    return "THE OTHER PROCESSOR RETURNS";
+}
+
 static unsigned sleeps;
 static UINT64 injected_at_wake;
 static UINT32 control_at_wake;
@@ -1504,13 +1516,8 @@ static int lines_name_the_vcpu(void)
     CHECK(at && strtoull(at+strlen(clocks),0,16)>board.clock.floor);
     /* Another vCPU's own number. */
     CHECK(setup(2));
-    smp.record[1].life=StockVcpuStarted; smp.record[1].startup_req=1; smp.record[1].startup_vector=9;
-    harness_script=smi_exit; harness_exits=1; harness_entries=0;
-    if (!setjmp(harness_parked)) {
-        (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
-        CHECK(!"the other processor returns");
-    }
-    CHECK(harness_entries==1 && names_vcpu("HV:UNH",1)==1);
+    stop=run_second(smi_exit,1);
+    CHECK(stop && !strcmp(stop,stock_exit_find(0x62)->name) && harness_entries==1 && names_vcpu("HV:UNH",1)==1);
     return 0;
 }
 
