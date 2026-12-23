@@ -8,6 +8,18 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[337 · A normal program against the board](trials/337.md) — #522 and #528 in the joint tree `bf623fd`. Two of four boots not as declared.** On `main` a program without administrator rights ends the guest by a single step into a new page, and by a CPUID at the 4 GiB edge. With #522 the steps are right. In the case of the debug bits the guest stood still on both trees, most likely because these images have no forced exit.
+
+**[335 · The forced exit with one core in the joint tree](trials/335.md) — #515 in `bf623fd`.** Nine fixtures and Windows, eleven boots as declared, after `main` changed its run loop and its register checks.
+
+**[334 · Three more changes in one tree](trials/334.md) — #515, #522 and #528 as `bf623fd`.** Fifteen boots as declared: fixtures, the firmware, and Windows with one, two and four virtual processors.
+
+**[333 · Computing programs on four cores](trials/333.md) — draft #523 at `ac2bdbe`.** Two threads on each processor only compute. Without the forced exit Windows stands still for the whole run, with it all four processors take turns. That answers what trial 330 left open.
+
+**[332 · A normal program against the board, first attempt](trials/332.md).** Ended before a boot: one case expected a fault that VMware does not give in a virtual machine without the hypervisor.
+
+**[331 · Illegal register writes in the fixtures](trials/331.md) — draft #527 at `f2b4c3c`. Four of six boots not as declared, for one of 18 cases.** VMware runs INVPCID although the board asks for the exit. The other cases pass, and so does a fault in the real mode of a processor that is being started.
+
 **[330 · Windows on four cores with the forced exit](trials/330.md) — draft #523 at `ac2bdbe`. Not passed.** Windows runs and no timer interrupt is lost, but processors 1 to 3 have about 100 forced exits where the declaration asks for 200. The logs cannot say whether they computed too little or got their clock interrupts in another way.
 
 **[329 · The repaired row between two cores](trials/329.md) — draft #513 at `92f339b`.** `tlb_remote_protect` now reaches the other processor: 0.53 of the exit 61h for each operation, about 0.5 declared.

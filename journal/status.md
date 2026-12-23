@@ -46,6 +46,8 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
+**[Trial 333 · Computing programs on four cores](trials/333.md).** Without the forced exit a program that computes on every processor stops Windows until it ends. `main` has no forced exit for several virtual processors, and for one it is off by default. **[Trial 337 · A normal program against the board](trials/337.md)** shows two more ways in which a program without rights ends the guest of `main`. The repairs are booted ([334](trials/334.md), [335](trials/335.md)) and not merged yet.
+
 **[Trial 328 · Windows on two cores with the forced exit](trials/328.md) and [330 · on four](trials/330.md).** On two the boots end as declared, on four the declared number of forced exits is not reached. The forced exit is not in `main` for several virtual processors, and off by default for one.
 
 **[Trial 323 · Windows with the start and lifetime fixes](trials/323.md).** Fifteen boots of #516, #517, #519 and #521 in one tree, with one, two and four virtual processors, end as declared. Windows starts with the right date. [Trial 324](trials/324.md) ran it past the number of entries at which `main` ends every run. A guest that uses hardware breakpoints or steps into a new page still stops the board of `main`.
