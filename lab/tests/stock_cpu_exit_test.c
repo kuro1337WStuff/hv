@@ -276,7 +276,23 @@ int main(void)
     FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance); FIELD(UINT64,Flags)=2; /* RF is no refusal */
     FIELD(UINT64,Rax)=0; stopped(0x72,0,1); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE"));
     stopped(0x72,0,16); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE"));
-    FIELD(UINT64,NextRip)=0x0000900000000000ull; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE")); /* non-canonical */
+    FIELD(UINT64,NextRip)=0x0000900000000000ull; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE")); /* far away */
+    /* The last instruction of the lower canonical half, of the 32-bit address
+     * space (nRIP with and without the carry) and of a segment, at CPL 3: it
+     * completes, and the next RIP is left to the processor's fetch. */
+    { static const struct { UINT64 ip, next, want; UINT16 cs; UINT32 limit; } edge[]={
+          {0x7ffffffffffeull,0x800000000000ull,0x800000000000ull,0x2fb,0xffffffffu},
+          {0xfffffffeull,0x100000000ull,0,0x4fb,0xffffffffu},
+          {0xfffffffeull,0,0,0x4fb,0xffffffffu},
+          {0x1ffeull,0x2000,0x2000,0x4fb,0x1fff}};
+      for (unsigned i=0;i<sizeof(edge)/sizeof(edge[0]);++i) {
+          FIELD(UINT8,0x4cb)=3; FIELD(UINT16,Cs+2)=edge[i].cs; FIELD(UINT32,Cs+4)=edge[i].limit;
+          FIELD(UINT64,Rip)=edge[i].ip; FIELD(UINT64,Rax)=0; stopped(0x72,0,2); FIELD(UINT64,NextRip)=edge[i].next;
+          r=stock_exit_cpuid(vmcb,regs,0,0,1);
+          CHECK(r.outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==6);
+          CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec));
+          CHECK(FIELD(UINT64,Rip)==edge[i].want && !ev.queued);
+      } }
 
     /* MOV to CR4 before long mode: every legacy GPR number (incl. VMCB RSP). */
     CHECK(cold());

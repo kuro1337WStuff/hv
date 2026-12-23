@@ -189,7 +189,11 @@ static void fs_repaired(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0000100u
 static void pat_refused(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0x277,UINT64_C(0x0207040600070406)); }
 static void aux_write(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0000103u,0x77); }
 static void aux_read(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0000103u,0); }
-static void dr_value(UINT8 *vmcb, UINT64 *frame) { FIELD(UINT16,Cs+2)=0xc9b; set(vmcb,frame,RegB,UINT64_C(0xffffffff00002400)); }
+/* 32-bit code: its instruction pointer has 32 bits too. */
+static void dr_value(UINT8 *vmcb, UINT64 *frame)
+{
+    FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT64,Rip)=(UINT32)FIELD(UINT64,Rip); set(vmcb,frame,RegB,UINT64_C(0xffffffff00002400));
+}
 static void tpr_subclass(UINT8 *vmcb, UINT64 *frame) { store_tpr(vmcb,frame,0x31); } /* MOV CR8 is intercepted from now on */
 static void cr8_value(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,RegB,4); }
 static void load_id(UINT8 *vmcb, UINT64 *frame) { access(vmcb,frame,0x8b,0x03,STOCK_APIC_BASE+0x20); set(vmcb,frame,RegA,0); FIELD(UINT64,Flags)=0x10202; }
@@ -331,7 +335,7 @@ static int own_registers(void)
                                       {0x400,FINAL|4,STOCK_APIC_BASE+0x20,0,load_id}};
     row=0; kicked=0;
     CHECK(setup() && run(dr,2,-1) && served(2));
-    CHECK(at[1].dr7==0x2400 && at[2].dr6==0x2400 && at[2].rip==RIP1+6);
+    CHECK(at[1].dr7==0x2400 && at[2].dr6==0x2400 && at[2].rip==(RIP1&0xffffffffu)+6);
     row=1;
     CHECK(setup() && run(aux,2,-1) && served(2));
     CHECK(vcpu[1].msr.slot[StockMsrSlotTscAux]==0x77 && at[2].rax==0x77);

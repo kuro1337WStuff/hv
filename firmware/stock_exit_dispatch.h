@@ -30,6 +30,23 @@ static const StockExceptionRow stock_exception_rows[32]={
     {"reserved 24",0},{"reserved 25",0},{"reserved 26",0},{"reserved 27",0},{"#HV",0},{"#VC",1},{"#SX",1},{"reserved 31",0}
 };
 
+/** Whether the stopped guest runs 64-bit code (EFER.LMA and CS.L). Elsewhere
+ * its instruction pointer has 32 bits (AMD APM vol. 1, 24592 Rev. 3.25,
+ * physical p. 61). */
+static inline int stock_exit_code64(UINT8 *vmcb)
+{
+    return (FIELD(UINT64,GuestEfer)&0x400) && (FIELD(UINT16,Cs+2)&0x200);
+}
+/** Length of the intercepted instruction by nRIP, counted in the width of the
+ * instruction pointer: 2 for a CPUID at FFFFFFFEh in 32-bit code, whether the
+ * processor saved nRIP as 0 or as 1_0000_0000h. Any other nRIP than the end of
+ * an instruction at RIP gives 0 or more than 15. */
+static inline UINT64 stock_exit_insn_bytes(UINT8 *vmcb)
+{
+    const UINT64 bytes=FIELD(UINT64,NextRip)-FIELD(UINT64,Rip);
+    return stock_exit_code64(vmcb) ? bytes : (UINT32)bytes;
+}
+
 /** Retire the intercepted instruction: complete it with nRIP (VMCB 0C8h) as
  * the next RIP (stock_event_insn_done, which ends the interrupt shadow and
  * queues the single-step trap in `events`).
@@ -39,13 +56,18 @@ static const StockExceptionRow stock_exception_rows[32]={
  * of one x86 instruction; anything else stops ("NRIP OUT OF RANGE") with
  * nothing changed. Returns NULL on success. Call once, after the
  * instruction's effects succeeded. IOIO does not use this: its next rIP is
- * EXITINFO2. */
+ * EXITINFO2.
+ * The next RIP may be non-canonical or past the CS limit, behind the last
+ * instruction of the address space or of the segment. That instruction has
+ * completed; the #GP(0) belongs to the next fetch (AMD APM vol. 2, 24593
+ * Rev. 3.46, Table 8-6, physical p. 720), and VMRUN delivers it in the guest
+ * for such an rIP (§15.5.1, physical p. 987). */
 static inline const char *stock_exit_retire(UINT8 *vmcb, UINT32 svm_features, StockEvents *events)
 {
     if (!(svm_features&(1u<<3))) return "NRIPS ABSENT";
-    UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,NextRip);
-    if (next<=ip || next-ip>15) return "NRIP OUT OF RANGE";
-    return stock_event_insn_done(events,vmcb,next);
+    const UINT64 bytes=stock_exit_insn_bytes(vmcb), next=FIELD(UINT64,NextRip);
+    if (!bytes || bytes>15) return "NRIP OUT OF RANGE";
+    return stock_event_insn_done(events,vmcb,stock_exit_code64(vmcb) ? next : (UINT32)next);
 }
 
 /** Queue one hardware exception (EVENTINJ type 3) for the next VMRUN at the
