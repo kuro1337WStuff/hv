@@ -8,6 +8,14 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[308 · A faster host test runner](trials/308.md) — draft #508 at `bd978a5`.** Independent host tests run at the same time: 46 s to 62 s in place of 273 s, with the same output.
+
+**[306 · Windows with the forced exit keeps its clock](trials/306.md) — draft #489 at `f991a31`.** With the word, a computing Windows gets 50,524 forced exits between two receipts and its clocks agree. The control without it does not end as declared: the guest's performance counter goes backward twice, a defect of `main`. Not shown: several vCPUs.
+
+**[305 · Forced exit on the new run loop](trials/305.md) — draft #489 at `f991a31`.** Nine declared boots end as declared, and a board that masks its own timer entry counts all six lost interrupts. Not shown: a forced exit that meets an injected event or an interrupt shadow.
+
+**[304 · INIT to a running and to a halted vCPU](trials/304.md) — draft #498 at `2385034`.** Eight declared boots on four and on two processors end as declared; a board that keeps an old vector across INIT is caught. Not shown: the state an INIT must preserve.
+
 **[303 · Firmware code admitted by content](trials/303.md) — draft #506 at `ddadf30`.** Nine declared boots end as declared. On `main` a DXE core with one changed byte fails its check and still runs to the boot manager; on the branch the same change stops the run before the core executes. Windows with one vCPU boots on three images of the branch. Not shown: the core at the address it has with several processors.
 
 **[302 · Windows on four vCPUs, an observation](trials/302.md) — draft #499 at `d13ad4f`.** Two declared boots end as declared: Windows starts all three further vCPUs, reaches its logon script and holds for 60 s and 300 s. Not shown: an image that enforces its limits and checks the firmware's DXE core, and work on all four vCPUs.
