@@ -315,6 +315,8 @@ static int no_date(void)
         now+=SECOND; CHECK(get(0)==0x31);
     }
     cold(2027,2,28,0,0,0); put(7,0x29); now=5*SECOND; CHECK(get(0)==0 && get(7)==0x29);  /* 29 February of a common year */
+    cold(2100,2,28,0,0,0); put(7,0x29); now=5*SECOND; CHECK(get(0)==0 && get(7)==0x29);  /* 2100 is one */
+    cold(2000,2,28,0,0,0); put(7,0x29); now=5*SECOND; CHECK(get(0)==5 && get(7)==0x29);  /* 2000 is not */
     cold(2026,4,30,0,0,0); put(7,0x31); now=5*SECOND; CHECK(get(0)==0 && get(7)==0x31);
     cold(2026,12,22,18,5,9); put(B,0); put(4,0x13); now=5*SECOND; CHECK(get(0)==0x09);       /* 13 on a 12-hour face */
     put(4,0x80); now=8*SECOND; CHECK(get(0)==0x09 && get(4)==0x80);                         /* 0 PM */
@@ -334,6 +336,7 @@ static int flags_and_memory(void)
     now=SECOND; CHECK(get(C)==0x10 && get(C)==0);
     now=2*SECOND; put(B,Uie|H24); CHECK(get(C)==0x90 && get(C)==0);
     put(C,0xff); put(D,0); CHECK(get(C)==0 && get(D)==0x80);
+    FACE("03 2026-12-22 18:05:11"); /* and the clock is as it was */
     put(1,0x15); put(3,0xc0); put(5,0x07); now+=100*SECOND; CHECK(get(1)==0x15 && get(3)==0xc0 && get(5)==0x07);
     CHECK((get(C)&0x20)==0);
     /* The other bytes are memory; time does not touch them. */
