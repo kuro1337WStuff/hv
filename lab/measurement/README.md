@@ -562,18 +562,18 @@ loop. The QPC faults of the simulator go through `work_qpc`, whose compare is th
 **Batch length.** Keep a batch at or below **1 s**, which means `--target-ms` at or below 500: calibration
 doubles the work, so a batch can last up to about twice the target. The default of 40 ms is far below
 that. The board gives a guest its clock interrupt when the guest exits. A program that only computes does
-not exit, so without the build word `+forced-exit` Windows gets no clock interrupt for the whole batch. In
+not exit, so on an image without the forced exit Windows gets no clock interrupt for the whole batch. In
 [trial 306](../../journal/trials/306.md) batches of 2.6 s made its performance counter go backward twice in
-one run; with the word it did not. The longest batch of the pairs of [trial 299](../../journal/trials/299.md),
+one run; with the forced exit it did not. The longest batch of the pairs of [trial 299](../../journal/trials/299.md),
 0.37 s, did no harm. Lengths between the two have not been tried. The limit has a reason but no
 measurement behind it: Windows reads a 24-bit timer there that wraps after 4.69 s, and 1 s is less than a
 quarter of that.
 
 `hvbench_results.py` refuses a longer target, or a row with a longer batch by either clock, from an image
-whose `HV:CFG:` line does not show the word (bit 8 of `MASK`). A log without that line is treated as an
-image without the word. The control is not limited, and neither are `idle_sleep`, which sleeps, and
-`vcpu_state_isolation`, whose threads exit after every 16,384 rounds. The word cannot be
-built together with `+smp2`, so on several vCPUs the limit always holds.
+whose `HV:CFG:` line does not show the forced exit (bit 8 of `MASK`). A log without that line is treated as an
+image without it. The control is not limited, and neither are `idle_sleep`, which sleeps, and
+`vcpu_state_isolation`, whose threads exit after every 16,384 rounds. With `+smp2` the forced exit
+is off by default, so on several vCPUs the limit holds unless the image has `+forced-exit`.
 
 Choices the templates leave open, made here and recorded in the log where they can differ: buffer sizes
 of 64 MiB where the row name gives none, the 8 MiB file, the 10 s due time of `timer_arm_cancel`, the
@@ -610,8 +610,9 @@ as its first serial line, `HV:CFG:...`; quote that line in the record of a run. 
 records used `debug profile-off` (timing) and `debug` (profile). Both `/O1` images still build
 under the same names, with every diagnostic component other than the profile enabled in both.
 `release` and `bench` both keep `HV:CFG`, wire receipts and terminal errors. Expect
-`MASK=0000000000000000` for timing, `MASK=0000000000000080` for profiling and
-`DEF=0000000000000000` for both. Neither prints the optional NPT plan or SMP roster.
+`MASK=0000000000000100` for timing, `MASK=0000000000000180` for profiling and
+`DEF=0000000000000100` for both: 100h is the forced exit, which both have by default. Neither
+prints the optional NPT plan or SMP roster.
 
 Both outputs are reproducible: given the same sources, staged inputs and toolchain,
 `build\L1STOCKUEFI-<tag>.EFI` and `build\hv-l1-stock-uefi-<tag>.iso` have the same bytes from any
@@ -1050,10 +1051,10 @@ does not identify the hypervisor image.
 | `<arm> runs do not hold the same measured rows` | the runs of one arm did not go through the same rows |
 | `the hv run has N processors, its control M: ...` | a guest with several vCPUs, or an image built for several, and a control of another size |
 | `the run header counts N processors, the image was built for one vCPU (SMP=...)` | the serial log is not that of the guest log's boot |
-| `images differ in <field> of the HV:CFG: line: ...`, `one serial log has an HV:CFG: line, the other has none` | the runs of an arm come from images of different configuration, or a profile and a timing pass from images that differ in more than the exit profile (bit 7 of `MASK`): one has `+forced-exit` or debug components, the other has not |
+| `images differ in <field> of the HV:CFG: line: ...`, `one serial log has an HV:CFG: line, the other has none` | the runs of an arm come from images of different configuration, or a profile and a timing pass from images that differ in more than the exit profile (bit 7 of `MASK`): one has the forced exit or debug components, the other has not |
 | `one arm has a clock proof, the other has none: ...` | the arms are not runs of one program |
 | `serial line N: the cycles of the K rows and OVF add up to M, HOST is K and BACK is zero` | the serial table's cycles per exit code are not its total |
-| `hv run: --target-ms N is above 500 ...`, `hv run: row <name> (index N): a batch lasted N ms, above 1000 ms ...` | batches too long for an image without `+forced-exit` ([Batch length](#clock-checks)) |
+| `hv run: --target-ms N is above 500 ...`, `hv run: row <name> (index N): a batch lasted N ms, above 1000 ms ...` | batches too long for an image without the forced exit ([Batch length](#clock-checks)) |
 | `window <name> is of N vCPU(s), the run header counts M processor(s)`, `the serial end dump is of ...` | the profile and Windows disagree on the number of processors |
 | `window <name>: the vCPU lines add up to <field> N, the window has <total> M`, `window <name>: vCPU K books N cycles in M` | the vCPU lines are not the shares of their window |
 | `... announces N vCPU lines, has M`, `vCPU lines are not 0, 1, ...`, `VCPU line outside its place` | a vCPU line is missing or misplaced |

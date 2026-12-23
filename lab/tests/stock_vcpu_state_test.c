@@ -116,6 +116,23 @@ static void entry(unsigned n)
     }
 }
 
+/** Copy into `before` what a run of `v` may change in the board: the latest
+ * clock sample and, with the hold record, who took the board lock last and
+ * when. The time of the first take is set once.
+ * @return 0 if the hold record is not that of a run of `v`. */
+static int board_moved_on(StockBoard *before, const StockBoard *now, const StockVcpu *v)
+{
+    before->clock.floor=now->clock.floor;
+#if STOCK_HOLD_LINES
+    if (now->holder!=v || !now->hold_epoch || now->hold_from<now->hold_epoch) return 0;
+    before->holder=now->holder; before->hold_from=now->hold_from;
+    if (!before->hold_epoch) before->hold_epoch=now->hold_epoch;
+#else
+    (void)v;
+#endif
+    return 1;
+}
+
 /* B as the run loop would make it before its first entry, on a VMCB of its own. */
 static int cold_b(void)
 {
@@ -264,10 +281,10 @@ int main(void)
     CHECK(!seen.b_refused && stock_cpu_controls_ready(b.vmcb,arena_a,HarnessVector5,&b.events));
     CHECK(!b.npf_retry.pending && !b.msr.slot[StockMsrSlotTscBias] && !b.run.entries);
 
-    /* The board: the latest clock sample (one read per exit) and nothing else. */
+    /* The board: the latest clock sample (one read per exit), the hold record and nothing else. */
     CHECK(board.clock.floor==board_before.clock.floor+(UINT64)(Exits+1)*7 && board.clock.epoch==board_before.clock.epoch);
     CHECK(cpu.clock.last_raw==board.clock.floor);
-    board_before.clock.floor=board.clock.floor;
+    CHECK(board_moved_on(&board_before,&board,&a));
     CHECK(!memcmp(&board,&board_before,sizeof board));
     CHECK(stock_wire_stats.exits==exits_before+Exits+1); /* the board's exit total, outside the record */
     CHECK(harness_ramfb_ports==&board.ports);
@@ -293,7 +310,7 @@ int main(void)
           strstr(harness_serial,":WHY=IOIO FW_CFG STREAM\r\n"));
     CHECK(!memcmp(&b,&b_before,sizeof b));
     CHECK(!memcmp(arena_b,arena_b_before,sizeof arena_b));
-    board_before.clock.floor=board.clock.floor;
+    CHECK(board_moved_on(&board_before,&board,&a));
     CHECK(!memcmp(&board,&board_before,sizeof board));
 
     /* ---- the third run: a fetch fault the lazy execute owner refuses, so the

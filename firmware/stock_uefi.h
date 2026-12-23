@@ -241,11 +241,66 @@ static void stock_fexit_lines(const StockFexit *s, UINT64 now_ns)
 }
 #endif
 
+#if STOCK_HOLD_LINES
+/** Parts of the hold in progress, TSC ticks: disk commands (stock_disk_rw) and
+ * the copy of the guest's picture (stock_scanout). Neither is handed the board,
+ * so they are here. Written by the holder of the board lock. */
+static UINT64 stock_hold_disk, stock_hold_picture;
+
+/** A hold of the board lock begins, or begins again behind lines that were
+ * printed in it: the serial port is not what is looked for. */
+static void stock_hold_restart(StockBoard *board)
+{
+    stock_hold_disk=stock_hold_picture=0;
+    board->hold_from=__rdtsc();
+}
+/** The processor of vCPU `v` has just taken the lock. */
+static void stock_hold_begin(StockBoard *board, StockVcpu *v)
+{
+    board->holder=v;
+    stock_hold_restart(board);
+    if (!board->hold_epoch) board->hold_epoch=board->hold_from;
+}
+/** The holder is about to give the lock up: keep this hold if it is its
+ * processor's longest. A processor that did not run for a while in between has
+ * held the lock for that time too. */
+static void stock_hold_end(StockBoard *board)
+{
+    StockVcpu *v=board->holder;
+    const UINT64 tsc=__rdtsc()-board->hold_from;
+    if (tsc<=v->hold.tsc) return;
+    v->hold.tsc=tsc; v->hold.disk=stock_hold_disk; v->hold.picture=stock_hold_picture;
+    v->hold.exitcode=v->run.entries ? v->run.exitcode : ~0ull; v->hold.rip=v->run.rip;
+}
+/** One line before the vCPU's lines of a snapshot (stock_fexit_snapshot), none
+ * at the end of a run:
+ *   HV:FEXIT:HOLD:TSC=<longest hold of the board lock since the last such line>
+ *   :DISK=<of it, in disk commands>:PICTURE=<of it, copying the guest's
+ *   picture>:EXIT=<EXITCODE of the exit it followed>:RIP=<guest RIP at it>
+ *   :SINCE=<TSC ticks since the board started>
+ * All times are ticks of the host's TSC. The first three are differences on the
+ * holder's own processor. SINCE subtracts the reading of the processor that
+ * took the lock first from one of the processor that prints, so the rate, SINCE
+ * over TIME of the HV:FEXIT:TOTAL behind it, is right only as far as their TSCs
+ * agree; nothing here checks that. The record starts again: a long hold of the
+ * firmware phase would otherwise hide those of an operating system. */
+static void stock_hold_line(const StockBoard *board, StockVcpu *v, const StockFexit *s)
+{
+    stock_fexit_kv("HV:FEXIT:HOLD:TSC=",v->hold.tsc); stock_fexit_kv(":DISK=",v->hold.disk);
+    stock_fexit_kv(":PICTURE=",v->hold.picture); stock_fexit_kv(":EXIT=",v->hold.exitcode); stock_fexit_kv(":RIP=",v->hold.rip);
+    stock_fexit_kv(":SINCE=",__rdtsc()-board->hold_epoch); stock_fexit_eol(s);
+    v->hold.tsc=0;
+}
+#endif
+
 /** Lines were printed under the board lock since the reference counter read
  * `from`. Every other vCPU that wants the lock waits for the serial port too,
- * so the time is kept out of the lateness of each. */
+ * so the time is kept out of the lateness of each, and out of the hold. */
 static void stock_fexit_print_done(StockBoard *board, StockFexit *s, UINT64 from)
 {
+#if STOCK_HOLD_LINES
+    stock_hold_restart(board);
+#endif
     const UINT64 epoch=board->clock.epoch, to=(s->ops->clock(s->ops->context)-epoch)*100u;
 #if HV_STOCK_SMP >= 2
     if (board->smp) {
@@ -277,12 +332,16 @@ static void stock_fexit_snapshot(StockBoard *board, StockFexit *s)
 #if HV_STOCK_SMP >= 2
     if (board->smp) for (uint32_t k=0;k<board->smp->count;++k) {
         StockFexit *each=&board->smp->cpu[k]->fexit;
+        stock_hold_line(board,board->smp->vcpu[k],each);
         stock_fexit_lines(each,now_ns);
         each->earlymax=0;
         stock_board_lock_step(&board->lock);
     } else
 #endif
-    { stock_fexit_lines(s,now_ns); s->earlymax=0; }
+    {
+        if (board->holder) stock_hold_line(board,board->holder,s);
+        stock_fexit_lines(s,now_ns); s->earlymax=0;
+    }
     stock_fexit_print_done(board,s,from);
 }
 #endif
@@ -494,7 +553,14 @@ static const char *stock_fexit_other_start(StockFexit *s)
  * StockDiskError. */
 static StockDiskResult stock_disk_rw(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
+#if STOCK_HOLD_LINES
+    const UINT64 from=__rdtsc();
+    const BOOLEAN done=onvme_buf_rw(write,lba,sectors,buf);
+    stock_hold_disk+=__rdtsc()-from;
+    if (done) return StockDiskOk;
+#else
     if (onvme_buf_rw(write,lba,sectors,buf)) return StockDiskOk;
+#endif
     return onvme_lost ? StockDiskLost : StockDiskError;
 }
 #if HV_STOCK_SMP >= 2
@@ -1450,8 +1516,17 @@ _Static_assert(STOCK_BOARD_TAKE_TICKS>ONVME_IO_TIMEOUT_TICKS,"a step of a hold m
 #ifndef STOCK_BOARD_UNLOCKED
 #define STOCK_BOARD_UNLOCKED(board) ((void)0)
 #endif
+/* Whole statements, or nothing at all: an empty statement in their place
+ * changes the code of the images without the record. */
+#if STOCK_HOLD_LINES
+#define STOCK_HOLD_BEGIN(board,v) stock_hold_begin((board),(v));
+#define STOCK_HOLD_END(board) stock_hold_end(board);
+#else
+#define STOCK_HOLD_BEGIN(board,v)
+#define STOCK_HOLD_END(board)
+#endif
 /** Give the board lock up. */
-#define STOCK_BOARD_UNLOCK(board) do { stock_board_lock_release(&(board)->lock); STOCK_BOARD_UNLOCKED(board); } while (0)
+#define STOCK_BOARD_UNLOCK(board) do { STOCK_HOLD_END(board) stock_board_lock_release(&(board)->lock); STOCK_BOARD_UNLOCKED(board); } while (0)
 #if HV_STOCK_SMP >= 2
 /* The same as the release of stock_kick_enter_guest(). */
 static void stock_board_unlock(void *ctx) { StockBoard *board=ctx; STOCK_BOARD_UNLOCK(board); }
@@ -1471,7 +1546,7 @@ static const char *stock_board_take(StockBoard *board, StockVcpu *v)
     uint32_t holder;
     const StockBoardLockResult r=stock_board_lock_acquire(&board->lock,v->index,STOCK_BOARD_TAKE_TICKS,
                                                           stock_board_lock_clock,stock_board_stopped,board,&holder);
-    if (r==StockBoardLockHeld) { STOCK_BOARD_TAKEN(board); return NULL; }
+    if (r==StockBoardLockHeld) { STOCK_HOLD_BEGIN(board,v) STOCK_BOARD_TAKEN(board); return NULL; }
 #if HV_STOCK_SMP >= 2
     if (r!=StockBoardLockStopped) v->lock_holder=(uint64_t)holder+1u;
 #endif

@@ -961,14 +961,14 @@ EXITING_ROWS = FIXED_ROWS  # one long batch by design, in which the processors d
 
 
 def check_batch_length(hv, serial):
-    """Refuse a run of the hypervisor arm with batches longer than MAX_BATCH_MS, unless its image was
-    built with +forced-exit. A log without an HV:CFG: line does not show that word. A batch is as long
+    """Refuse a run of the hypervisor arm with batches longer than MAX_BATCH_MS, unless its image has
+    the forced exit. A log without an HV:CFG: line does not show that. A batch is as long
     as the longer of its two clocks says: the counter this rule is about can have lost time."""
     if (image_config(serial) or {}).get('MASK', 0) & FORCED_EXIT:
         return
     target, rate = hv['run']['target_ms'], hv['end']['tsc_hz_est']
     require(target <= MAX_TARGET_MS,
-            f'hv run: --target-ms {target} is above {MAX_TARGET_MS} on an image without +forced-exit: a batch can '
+            f'hv run: --target-ms {target} is above {MAX_TARGET_MS} on an image without the forced exit: a batch can '
             f'then last longer than {MAX_BATCH_MS} ms without a clock interrupt')
     for w in table_rows(hv):
         if 'status' in w or w['workload'] in EXITING_ROWS:
@@ -976,7 +976,7 @@ def check_batch_length(hv, serial):
         longest = max(w['ns_per_unit_max'] / 1e6, w['tsc_per_unit_max'] * 1e3 / rate) * w['batch_units']
         require(longest <= MAX_BATCH_MS,
                 f'hv run: row {w["workload"]} (index {w["index"]}): a batch lasted {longest:.0f} ms, above '
-                f'{MAX_BATCH_MS} ms on an image without +forced-exit')
+                f'{MAX_BATCH_MS} ms on an image without the forced exit')
 
 
 def check_hv(hv, serial):
