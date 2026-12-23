@@ -42,6 +42,7 @@ typedef enum {
     StockExitXsetbv,      /* 8Dh */
     StockExitRsm,         /* 73h */
     StockExitRdpru,       /* 8Eh */
+    StockExitRdpmc,       /* 6Fh */
     StockExitNpf,         /* 400h */
     StockExitInvalid,     /* -1 VMEXIT_INVALID: L1's own VMCB was refused */
     StockExitOther,       /* every other Table C-1 row: a named refusal */
@@ -124,7 +125,7 @@ static const StockExitRow stock_exit_rows[]={
     {0x6c,0x6c,StockExitDescriptor,"VMEXIT_LDTR_WRITE"},
     {0x6d,0x6d,StockExitDescriptor,"VMEXIT_TR_WRITE"},
     {0x6e,0x6e,StockExitRdtsc,"VMEXIT_RDTSC"},
-    {0x6f,0x6f,StockExitOther,"VMEXIT_RDPMC"},
+    {0x6f,0x6f,StockExitRdpmc,"VMEXIT_RDPMC"},
     {0x70,0x70,StockExitOther,"VMEXIT_PUSHF"},
     {0x71,0x71,StockExitOther,"VMEXIT_POPF"},
     {0x72,0x72,StockExitCpuid,"VMEXIT_CPUID"},

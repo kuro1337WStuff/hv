@@ -300,8 +300,8 @@ int main(void)
     FIELD(UINT64,Flags)=2; CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
     /* Every CR4 bit flipped alone, in 64-bit, compatibility and protected
      * mode (APM vol. 2 pp. 509-510, Table 14-5 on p. 975; vol. 3 p. 1753).
-     * The bits of the virtual CPU may change, PAE only outside long mode;
-     * TSD and PCE are legal and stop; every other bit is #GP(0) and changes
+     * The bits of the virtual CPU may change, TSD and PCE among them, PAE
+     * only outside long mode; every other bit is #GP(0) and changes
      * nothing. Outside 64-bit code bits 63:32 of the register do not count. */
     for (unsigned mode=0;mode<3;++mode) for (unsigned at=0;at<64;++at) {
         const UINT64 old=0x6b8, want=old^(UINT64_C(1)<<at);
@@ -312,14 +312,10 @@ int main(void)
         FIELD(UINT64,Cr4)=old; FIELD(UINT64,Rax)=want; stopped(0x14,UINT64_C(1)<<63,3); snapshot();
         r=stock_exit_cr(vmcb,regs,&tpr);
         if (at>=32 && mode) CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==old && !FIELD(UINT8,TlbControl));
-        else if (at<32 && ((0x6d8u>>at)&1 || (at==5 && mode==2)))
+        else if (at<32 && ((0x7dcu>>at)&1 || (at==5 && mode==2)))
             CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==want && FIELD(UINT8,TlbControl)==1);
-        else if (at==2 || at==8) CHECK(terminal(r,"CR4 VALUE OUTSIDE VIRTUAL CPU"));
         else CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && cpu_marker(r,"CR4:GP") && unchanged());
     }
-    /* An illegal bit beside TSD: the fault, not the stop. */
-    FIELD(UINT64,Rax)=0x406bcu; stopped(0x14,UINT64_C(1)<<63,3); snapshot(); r=stock_exit_cr(vmcb,regs,&tpr);
-    CHECK(r.outcome==StockOutcomeInject && r.vector==13 && unchanged());
     long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     /* CR8 write, the one CR8 exit left (requested only while the xAPIC TPR
      * has a sub-class): the class from the register, the sub-class cleared,

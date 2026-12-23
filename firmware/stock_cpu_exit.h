@@ -12,6 +12,7 @@
 #define HV_STOCK_CPU_EXIT_H
 #include "hv_config.h"
 #include "stock_gpr.h"
+#include "stock_cr4.h"
 #include "stock_xapic.h"
 #include "stock_event.h"
 #include "stock_hypercall.h"
@@ -20,8 +21,6 @@
 #include "stock_exit_msr.h"
 #include "w01_memory.h" /* StockArena, w01_page; after the VMCB layout */
 
-#define STOCK_CPU_CR4       0x6f8u /* DE, PAE, MCE, PGE, OSFXSR, OSXMMEXCPT */
-#define STOCK_CR4_LEGAL     0x104u /* TSD, PCE: legal for the CPUID shown, not emulated */
 #define STOCK_CPU_EFER      (SVME|0xd01ull) /* LME, LMA, NXE, SCE; SVME internal only */
 #define STOCK_EFER_RAZ      0xfeull         /* bits 7:1 */
 _Static_assert((STOCK_APIC_BASE|0x900u)==UINT64_C(0xfee00900),"APIC_BASE contract row");
@@ -219,6 +218,25 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], co
     return stock_exit_advance();
 }
 
+/** RDPMC (EXITCODE 6Fh) at any CPL. The CPUID shown promises the core
+ * counters 0-3, which every processor has, and no other (vol. 3 RDPMC,
+ * p. 1766). Nothing counts here: a counter reads what the guest last wrote
+ * to its MSR, C001_0004h + ECX (vol. 2 p. 1223), and zero before. EDX:EAX
+ * as for RDTSC. Another index is #GP(0) (vol. 3 p. 1767) with marker
+ * `HV:RDPMC:GP`. RDPMC above CPL 0 without CR4.PCE, like RDTSC and RDTSCP
+ * with CR4.TSD, is the processor's own #GP(0), raised before the intercept
+ * (vol. 2 Table 15-7, pp. 998, 1000). No precondition is checked: user mode
+ * gets here. */
+static inline StockExitResult stock_exit_rdpmc(UINT8 *vmcb, UINT64 frame[14], const StockMsrBank *bank)
+{
+    const UINT32 index=(UINT32)frame[1];
+    if (index>3) return stock_exit_inject_gp0(HV_CPU_MARK("RDPMC:GP"));
+    const UINT64 count=bank->slot[StockMsrSlotAmd+4+index];
+    *stock_cpu_gpr(vmcb,frame,0)=(UINT32)count;
+    *stock_cpu_gpr(vmcb,frame,2)=(UINT32)(count>>32);
+    return stock_exit_advance();
+}
+
 /** RDMSR/WRMSR (EXITCODE 7Ch; EXITINFO1 0 = read, 1 = write; ECX = MSR,
  * EDX:EAX = value) against the contract stock_msr_rows.
  * - TSC (10h): guest TSC = `tsc_base` (reference-derived, 25 ticks per
@@ -316,7 +334,7 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
  *   vol. 2 p. 637, and taken for the others), and PAE cleared under long
  *   mode (Table 14-5, p. 975). A processor checks before the
  *   intercept (Table 15-7), but against its own features, not the ones
- *   shown. TSD and PCE are legal there and stop.
+ *   shown. TSD and PCE are the processor's to enforce (stock_exit_rdpmc).
  * Any other CR code reaching here was not requested by the policy and is
  * refused. Advance on success; a refusal changes nothing. */
 static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT32 *tpr)
@@ -343,9 +361,8 @@ static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT3
     if ((info&~15ull)!=(1ull<<63) || (!wide && (info&8))) return stock_exit_terminal("CR4 EXITINFO1","UNH");
     UINT64 value=*stock_cpu_gpr(vmcb,frame,(unsigned)(info&15));
     if (!wide) value=(UINT32)value;
-    if ((value&~(UINT64)(STOCK_CPU_CR4|STOCK_CR4_LEGAL)) || ((efer&0x400) && !(value&0x20)))
+    if ((value&~(UINT64)STOCK_CPU_CR4) || ((efer&0x400) && !(value&0x20)))
         return stock_exit_inject_gp0(HV_CPU_MARK("CR4:GP"));
-    if (value&STOCK_CR4_LEGAL) return stock_exit_terminal("CR4 VALUE OUTSIDE VIRTUAL CPU","UNH");
     if (value!=FIELD(UINT64,Cr4)) FIELD(UINT8,TlbControl)=1;
     FIELD(UINT64,Cr4)=value;
     return stock_exit_advance();

@@ -918,6 +918,11 @@ static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 fra
 #endif
 }
 
+static StockExitResult stock_handle_rdpmc(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    const StockExitCtx *c=context;
+    return stock_exit_rdpmc(vmcb,frame,&c->vcpu->msr);
+}
 static StockExitResult stock_handle_cr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -1041,7 +1046,7 @@ static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 fram
 #endif
 /** Named refusal for an intercept that has no emulation: physical
  * INTR/NMI/SMI/INIT (L1 has no host IDT window for them; a forced-exit image
- * opens one for INTR alone, stock_handle_intr), RDPMC, INVD,
+ * opens one for INTR alone, stock_handle_intr), INVD,
  * task switch, INVLPGB/INVPCID/TLBSYNC, and the kinds the policy never
  * requests (ICEBP among them: an exit for one of those is contained by the
  * dispatcher before it gets here). The stop
@@ -1107,6 +1112,7 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitXsetbv]=stock_handle_xsetbv,
     [StockExitRsm]=stock_handle_rsm,
     [StockExitRdpru]=stock_handle_rdpru,
+    [StockExitRdpmc]=stock_handle_rdpmc,
     [StockExitNpf]=stock_handle_npf,
     [StockExitInvalid]=stock_handle_invalid,
     [StockExitOther]=stock_handle_refuse

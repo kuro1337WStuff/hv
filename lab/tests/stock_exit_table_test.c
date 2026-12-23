@@ -32,7 +32,7 @@ static const Manual manual[]={
     {0x6c,0x6c,"VMEXIT_LDTR_WRITE",StockExitDescriptor},
     {0x6d,0x6d,"VMEXIT_TR_WRITE",StockExitDescriptor},
     {0x6e,0x6e,"VMEXIT_RDTSC",StockExitRdtsc},
-    {0x6f,0x6f,"VMEXIT_RDPMC",StockExitOther},
+    {0x6f,0x6f,"VMEXIT_RDPMC",StockExitRdpmc},
     {0x70,0x70,"VMEXIT_PUSHF",StockExitOther},
     {0x71,0x71,"VMEXIT_POPF",StockExitOther},
     {0x72,0x72,"VMEXIT_CPUID",StockExitCpuid},

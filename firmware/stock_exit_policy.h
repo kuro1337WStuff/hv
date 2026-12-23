@@ -60,7 +60,7 @@
     X(0x00c,1u<<2,        "SMI",                 "physical SMI belongs to L1") \
     X(0x00c,1u<<3,        "INIT",                "physical INIT belongs to L1") \
     X(0x00c,1u<<14,       "RDTSC",               "guest TSC is derived from the reference clock") \
-    X(0x00c,1u<<15,       "RDPMC",               "no performance counters in the virtual CPU") \
+    X(0x00c,1u<<15,       "RDPMC",               "no host performance counter reaches the guest") \
     X(0x00c,1u<<18,       "CPUID",               "CPUID answers come from the leaf policy; outside it they are zero") \
     X(0x00c,1u<<19,       "RSM",                 "no guest SMM, so RSM is #UD") \
     X(0x00c,1u<<22,       "INVD",                "global cache operation") \

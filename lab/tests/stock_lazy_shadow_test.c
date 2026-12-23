@@ -505,6 +505,13 @@ static int run(void)
       /* Modes outside the profile: CR4 with a bit the board does not run
        * (SMEP), compatibility code at CPL 0, CPL 1, paging off. */
       REFUSED(FIELD(UINT64,Cr4)|=1u<<20,FIELD(UINT64,Cr4)&=~(UINT64)(1u<<20));
+      /* Both profiles accept every CR4 the guest can set and no other. */
+      { const UINT64 cr4=FIELD(UINT64,Cr4);
+        for (unsigned bit=0;bit<64;++bit) {
+            FIELD(UINT64,Cr4)=0x20|(UINT64_C(1)<<bit);
+            CHECK(!!stock_lazy_long_profile(vmcb)==(bit>=2 && bit<=10) && !!stock_completing_long_mode(vmcb)==(bit>=2 && bit<=10));
+        }
+        FIELD(UINT64,Cr4)=cr4; }
       REFUSED(FIELD(UINT16,Cs+2)=0x49b,FIELD(UINT16,Cs+2)=0x29b);
       REFUSED(FIELD(UINT8,0x4cb)=1,FIELD(UINT8,0x4cb)=0);
       REFUSED(FIELD(UINT64,Cr0)&=~0x80000000ull,FIELD(UINT64,Cr0)|=0x80000000ull);
