@@ -859,6 +859,7 @@ static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 fram
     if (stop) { stock_fexit_stray(s); return stock_exit_terminal(stop,"UNH"); }
     StockFexitHit hit={0,0,0};
     if (took==StockFexitTookTimer) hit=stock_fexit_fired(s,stock_elapsed_ns(c->board));
+    else s->armed=0; /* the spurious vector alone, perhaps in the timer's place (p. 1134): the next entry arms again */
     stock_fexit_count_exit(s,FIELD(UINT64,Rip),hit);
     return stock_exit_resume();
 }

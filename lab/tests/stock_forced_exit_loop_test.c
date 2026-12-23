@@ -271,7 +271,7 @@ static int check_eoi_and_lines(void)
     CHECK(harness_entries==2);
     CHECK(harness_apic.eois==0); /* nothing of the board's was taken */
     CHECK(cpu.fexit.armed==TIMER_NS);
-    CHECK(entry[1].writes==entry[0].writes); /* unchanged deadline: no register is written */
+    CHECK(entry[1].writes==entry[0].writes+1); /* it may have come in the timer's place: armed again */
 
     /* the first four INTR exits of a run have a line, the rest are counted */
     static const HarnessExit many[]={ {0x60,0,0,0,left_over}, {0x60,0,0,0,left_over}, {0x60,0,0,0,left_over},
