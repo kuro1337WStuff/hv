@@ -1,7 +1,9 @@
 """Inspect the #363 X64 RELEASE CODE, without writing, mapping or running firmware.
 
 Usage: python firmware/stock_pei_layout.py build/w01/W01CODE.FD
-Stdout defaults to JSON; --format c emits the build's RO+X seal candidates.
+Stdout defaults to JSON; --format c emits the build's RO+X seal candidates and
+the pins of the images the firmware loads into memory: the relocatable PEI
+modules and the DXE core, by the bytes of their files and without an address.
 All intervals are half-open L2 GPAs in the *initial* PEIFV copy, never L1 addresses.
 PE characteristics describe file-backed bytes, not actual writes or retired
 instructions. A PE section may contain compiler/linker padding not identifiable
@@ -28,6 +30,7 @@ COMPACT = '48db5e17-707c-472d-91cd-1613e7ef51b0'
 PEIFV = '6938079b-b503-4e3d-9d24-b28337a25806'
 DXEFV = '7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1'
 CORE = '52c05b14-0b98-496c-bc3b-04b50211d680'
+DXE_CORE_TYPE = 5  # EFI_FV_FILETYPE_DXE_CORE
 
 
 def digest(b):
@@ -104,7 +107,8 @@ def _inflate(stream):
     return memoryview(expanded)
 
 
-def _extract(compact):
+def _volumes(compact):
+    """The PEI and the DXE volume of the expanded firmware, and where the stream lay."""
     streams = []
     for off, key, kind, body in files(compact, COMPACT):
         if kind == 0xf0:
@@ -123,10 +127,74 @@ def _extract(compact):
     pos, _, pei = nested[1]
     dxe = nested[3][2]
     require(len(pei) == PEI_SIZE and len(dxe) == 0xe80000, 'unexpected nested volume size')
-    volume(dxe, DXEFV)  # Sibling identity only, not a DXE file inventory.
-    return pei, {'lzma_code_offset': origin, 'lzma_bytes': len(stream), 'lzma_sha256': digest(stream),
-                 'expanded_bytes': len(expanded), 'expanded_sha256': digest(expanded),
-                 'pei_expanded_offset': pos + 4}
+    volume(dxe, DXEFV)
+    return pei, dxe, {'lzma_code_offset': origin, 'lzma_bytes': len(stream), 'lzma_sha256': digest(stream),
+                      'expanded_bytes': len(expanded), 'expanded_sha256': digest(expanded),
+                      'pei_expanded_offset': pos + 4}
+
+
+def _extract(compact):
+    pei, _, metadata = _volumes(compact)
+    return pei, metadata
+
+
+def _loadable(b, key, ui, core):
+    """The pin of an image the firmware loads into memory, or None if it has no relocations.
+
+    PEI runs an image without them in place (edk2 556dcfb4 MdeModulePkg/Core/Pei/Image/Image.c, RelocationsStripped).
+    What is required here is what firmware/stock_image_pin.h needs to undo a load: sections that lie in the file as in
+    memory, at most one writable section and no code in it, a relocation table behind everything it changes, and only
+    ascending 64-bit fixups.
+    """
+    h = le(b, 60, 4)
+    opt = h + 24
+    require(span(b, h, 6) == b'PE\0\0\x64\x86' and le(b, h + 20, 2) == 240 and le(b, opt, 2) == 0x20b
+            and le(b, opt + 108, 4) >= 6, 'unsupported loadable image')
+    headers, size = le(b, opt + 60, 4), le(b, opt + 56, 4)
+    require(size == len(b) and size % 64 == 0 and headers <= 4096, 'loadable image is not laid out as in memory')
+    writable = 0
+    for i in range(le(b, h + 6, 2)):
+        s = span(b, opt + 240 + 40*i, 40)
+        require(le(s, 8, 4) == le(s, 16, 4) and le(s, 12, 4) == le(s, 20, 4), 'section moves when loaded')
+        flags = le(s, 36, 4)
+        writable += flags >> 31
+        require(writable <= 1 and flags & 0xa0000000 != 0xa0000000, 'two writable sections, or code in one')
+    table, length = le(b, opt + 152, 4), le(b, opt + 156, 4)
+    if not length:
+        return None
+    pos, end, floor = table, table + length, headers
+    require(headers <= table, 'relocation table in the headers')  # span() refuses one that leaves the file
+    while pos < end:
+        page, block = le(b, pos, 4), le(b, pos + 4, 4)
+        require(8 <= block <= end - pos and block % 4 == 0, 'invalid relocation block')
+        for at in range(pos + 8, pos + block, 2):
+            fix = le(b, at, 2)
+            if fix >> 12:
+                target = page + (fix & 0xfff)
+                require(fix >> 12 == 10 and floor <= target <= table - 8, 'unsupported relocation')
+                floor = target + 8
+        pos += block
+    return dict(ffs_guid=key, ui=ui, core=core, image_size=size, entry_rva=le(b, opt + 16, 4),
+                preferred=le(b, opt + 24, 8), image_sha256=digest(b))
+
+
+def _loadable_images(pei, dxe):
+    """Pins of every relocatable PEI module, the PEI Core apart (stock_shadow_seal.h), and of the one DXE core."""
+    pins = []
+    for fv, name, wanted in ((pei, PEIFV, 6), (dxe, DXEFV, DXE_CORE_TYPE)):
+        for _, key, kind, body in files(fv, name):
+            if kind != wanted:
+                continue
+            parts = [(typ, payload) for _, typ, payload in sections(body)]
+            images = [payload for typ, payload in parts if typ == 0x10]
+            names = [bytes(payload).decode('utf-16-le').rstrip('\0') for typ, payload in parts if typ == 0x15]
+            require(len(images) == 1 and len(names) == 1, 'expected one image and one name')
+            pin = _loadable(images[0], key, names[0], kind == DXE_CORE_TYPE)
+            if pin:
+                pins.append(pin)
+    require(sum(p['core'] for p in pins) == 1, 'expected one DXE core')
+    require(len({(p['image_size'], p['entry_rva']) for p in pins}) == len(pins), 'two images of one size and entry')
+    return pins
 
 
 def _image(b, base, key, add):
@@ -231,8 +299,9 @@ def inspect(code):
     require(len(code) == FILES[0][1] and digest(code) == CODE_SHA256, 'CODE size/SHA-256 mismatch')
     sec = inspect_code(code)
     require(sec == 0xfffd44d4, 'SEC map entry mismatch')
-    pei, metadata = _extract(memoryview(code)[:SEC_OFFSET])
-    return dict(code_sha256=CODE_SHA256, sec_entry_gpa=sec, **metadata, **_inventory(pei))
+    pei, dxe, metadata = _volumes(memoryview(code)[:SEC_OFFSET])
+    return dict(code_sha256=CODE_SHA256, sec_entry_gpa=sec, **metadata, **_inventory(pei),
+                loadable=_loadable_images(pei, dxe))
 
 
 def c_exec_pins(report):
@@ -241,14 +310,34 @@ def c_exec_pins(report):
     Mixed pages are candidates for a read-only seal, not permission to write an
     executable page. A later write or a change before seal must still refuse.
     """
-    lines = ['/* Generated from authenticated #363 PEIFV. Do not edit. */',
-             '#ifndef HV_STOCK_PEI_PINS_H', '#define HV_STOCK_PEI_PINS_H',
-             'static const W01ExecPagePin stock_pei_exec_pins[] = {']
+    lines = ['static const W01ExecPagePin stock_pei_exec_pins[] = {']
     for page in report['pages']:
         if 'exec' in page['kinds']:
             digest = ','.join(f'0x{x:02x}' for x in bytes.fromhex(page['sha256']))
             lines.append(f'    {{0x{page["gpa"]:08x}ULL, {{{digest}}}}},')
-    return '\n'.join([*lines, '};', '#endif'])
+    return '\n'.join([*lines, '};'])
+
+
+def c_image_pins(report):
+    """One StockImagePin (firmware/stock_image_pin.h) per image the firmware loads into memory.
+
+    No address: the rows hold what the file says, and the loader's changes are undone before the hash.
+    """
+    def octets(b):
+        return ','.join(f'0x{x:02x}' for x in b)
+    lines = ['static const StockImagePin stock_image_pins[] = {']
+    for p in report['loadable']:
+        lines.append(f'    /* {p["ui"]} */ {{0x{p["image_size"]:x}, 0x{p["entry_rva"]:x}, 0x{p["preferred"]:x}ULL, '
+                     f'{int(p["core"])}, {{{octets(UUID(p["ffs_guid"]).bytes_le)}}}, '
+                     f'{{{octets(bytes.fromhex(p["image_sha256"]))}}}}},')
+    return '\n'.join([*lines, '};'])
+
+
+def c_pins(report):
+    """The whole generated header."""
+    return '\n'.join(['/* Generated from the authenticated #363 firmware volumes. Do not edit. */',
+                      '#ifndef HV_STOCK_PEI_PINS_H', '#define HV_STOCK_PEI_PINS_H',
+                      c_exec_pins(report), c_image_pins(report), '#endif'])
 
 
 if __name__ == '__main__':
@@ -259,6 +348,6 @@ if __name__ == '__main__':
     try:
         with args.code.open('rb') as source:
             result = inspect(source.read(FILES[0][1] + 1))
-        print(c_exec_pins(result) if args.format == 'c' else json.dumps(result, indent=2))
+        print(c_pins(result) if args.format == 'c' else json.dumps(result, indent=2))
     except (ValueError, OSError) as exc:
         parser.exit(1, f'stock PEI layout refused: {exc}\n')

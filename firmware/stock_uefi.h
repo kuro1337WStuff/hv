@@ -14,11 +14,11 @@
  #include "stock_cpu_exit.h"
 #include "stock_event_int1.h"
  #include "stock_hypercall.h"
+#include "stock_image_pin.h"
  #include "stock_pei_pins.h"
 #include "stock_pei_fetch.h"
 #include "stock_dxe_admit.h"
 #include "stock_pei_admit.h"
-#include "stock_pe_store.h"
 #include "stock_flash_noop.h"
 #if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
@@ -412,10 +412,15 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (board->smp) { const char *world_stop=stock_board_world_stop(board,v->index); if (world_stop) return world_stop; }
 #endif
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
-    if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
+    if (info==((1ull<<32)|0x3)) {
+        /* Until the DXE core is admitted, stock_dxe_data_copy_write() is not
+         * asked: it enters an image it finds in memory in the registry, and
+         * nobody has compared that one. */
+        if (stock_firmware_phase(arena) ? stock_lazy_long_profile(vmcb) && stock_firmware_store(vmcb,arena,&v->lazy)
+                                        : stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
+        if (stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
+    }
     if (info==((1ull<<32)|0x3) && stock_flash_noop_write(vmcb,arena,frame,board->features,&v->events)) return NULL;
-    if (info==((1ull<<32)|0x3) && stock_pe_store_exit(vmcb,arena,frame,&v->events)) return NULL;
     if (fault>=Q35_PC_HOLE_START && fault<Q35_PC_HOLE_END) {
         /* Late OS runtime may probe the legacy VGA/ROM hole. Back the page
          * with its private RAM frame (zero-filled by the board owner). */
@@ -427,7 +432,12 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
             return NULL;
         }
     }
-    if (fault>=W01PeiFvGpa && fault<W01PeiFvGpa+W01PeiFvBytes && FIELD(UINT64,Rip)<0x100000000ull) {
+    /* Until the DXE core is admitted. The firmware records the volume as boot
+     * services data (edk2 556dcfb4, OvmfPkg/PlatformPei/Fv.c, without S3
+     * support), which the operating system may use as free memory later (UEFI
+     * 2.11 §7.4.6, physical p. 288): the lazy owners below serve it then. */
+    if (!stock_pe_record(arena)->core &&
+        fault>=W01PeiFvGpa && fault<W01PeiFvGpa+W01PeiFvBytes && FIELD(UINT64,Rip)<0x100000000ull) {
         const char *stop=stock_peifv_fault(vmcb,arena,stock_pei_exec_pins,sizeof(stock_pei_exec_pins)/sizeof(stock_pei_exec_pins[0]));
         if (!stop && !board->pei_fault) {
             board->pei_fault=fault;
@@ -449,7 +459,11 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (info==((1ull<<32)|0x11)) {
         UINT64 ep=fault&~0xfffull;
         int handler=0;
-        if (stock_activate_pei(vmcb,arena)) handler=1;
+        const char *early;
+        if (stock_firmware_fetch(vmcb,arena,stock_image_pins,sizeof(stock_image_pins)/sizeof(stock_image_pins[0]),&early)) {
+            if (early) return early;
+            handler=1;
+        }
         else if (stock_dxe_window_ok(ep&~0x1fffffull) && stock_activate_dxe(vmcb,arena)) handler=2;
         else {
             BOOLEAN ex=stock_lazy_exec_page(vmcb,arena,&v->lazy);
