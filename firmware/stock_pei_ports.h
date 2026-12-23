@@ -216,7 +216,8 @@ static inline int stock_fw_cfg_register_byte(void *context, uint8_t byte)
  #if defined(HV_STOCK_UEFI) && HV_DBG_FWCFG
  static void stock_ramfb_log(const char *label, uint64_t a, uint64_t b, uint64_t c)
 {
-    if (stock_ramfb_trace++ >= 8) return;
+    if (stock_ramfb_trace >= 8) return;
+    ++stock_ramfb_trace;
     stock_uart("HV:RAMFB:"); stock_uart(label);
     stock_uart("="); stock_uart_hex(a); stock_uart(":"); stock_uart_hex(b);
     stock_uart(":"); stock_uart_hex(c); stock_uart("\r\n");
@@ -260,7 +261,8 @@ static inline int stock_fw_cfg_ramfb_write(StockPeiPorts *board, uint8_t byte)
 #ifdef HV_STOCK_UEFI
     HV_LOG_FWCFG(   /* Own cap: the shared trace budget is spent on directory selects. */
         static unsigned mode_log;
-        if (mode_log++ < 4u) {
+        if (mode_log < 4u) {
+            ++mode_log;
             stock_uart("HV:RAMFB:MODE:A="); stock_uart_hex(addr);
             stock_uart(":F="); stock_uart_hex(board->ramfb_format);
             stock_uart(":W="); stock_uart_hex(board->ramfb_width);
@@ -399,7 +401,8 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
             stock_ramfb_log("SEL", board->item, stock_acpi_dir_len, stock_ramfb_len);
         {   /* Every fw_cfg item selected, once per distinct run of selects. */
             static uint16_t last_item = 0xffffu; static unsigned item_log;
-            if (board->item != last_item && item_log++ < 48u) {
+            if (board->item != last_item && item_log < 48u) {
+                ++item_log;
                 last_item = board->item;
                 stock_uart("HV:FWCFG:ITEM="); stock_uart_hex(board->item); stock_uart("\r\n");
             }

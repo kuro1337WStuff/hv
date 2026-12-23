@@ -76,7 +76,7 @@
  * it.
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
- * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED`,
+ * `HV:UNH`, `HV:IOFAIL`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED`,
  * `HV:FWIMAGE:REFUSED`, `HV:MEMTYPE:REFUSED`, and `HV:REPEXE`, which a board
  * with several virtual processors never prints), `HV:FWIMAGE:VOID`,
  * `HV:NPT:LOOP`, which only such a board prints and which is no stop, the disk
