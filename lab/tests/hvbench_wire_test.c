@@ -128,7 +128,11 @@ static DWORD_PTR set_affinity(HANDLE thread, DWORD_PTR mask)
 static volatile int stuck_peer;
 static volatile int stuck_at_end; /* the helper answers every round, but does not end when it is told to */
 static volatile LONG g_switch_stop; /* hvbench.c's */
-static unsigned late_round; /* the late_round-th handover of the test's thread from now waits 15 ms first */
+/* qpc_manual: the guest QPC stands at qpc_manual_at and moves only when sim_delay() or handover() moves it */
+static int qpc_manual;
+static LONGLONG qpc_manual_at;
+static UINT64 g_qpc_hz; /* hvbench.c's */
+static unsigned late_round; /* handovers of the test's thread up to the last of three slow ones (handover) */
 static unsigned endless_rounds; /* handovers the test's thread asked for without a bound; they get ALIVE_MS */
 static DWORD WINAPI handover(HANDLE signal, HANDLE wait, DWORD ms, BOOL alertable)
 {
@@ -140,7 +144,10 @@ static DWORD WINAPI handover(HANDLE signal, HANDLE wait, DWORD ms, BOOL alertabl
         return WAIT_FAILED;
     }
     if (main_side && ms == INFINITE) { ++endless_rounds; ms = ALIVE_MS; }
-    if (late_round && main_side && !--late_round) Sleep(15);
+    if (late_round && main_side) { /* with qpc_manual: one round just below the bound of 1 ms, one just above it, one far above it */
+        const unsigned us = --late_round == 50 ? 900 : late_round == 20 ? 1100 : late_round == 0 ? 15000 : 0;
+        qpc_manual_at += (LONGLONG)(g_qpc_hz * us / 1000000u);
+    }
     if (stuck_at_end && main_side) ms = ALIVE_MS; /* these rounds are answered; only the end is not */
     result = SignalObjectAndWait(signal, wait, ms, alertable);
     if (stuck_peer && main_side && result == WAIT_TIMEOUT) WaitForSingleObject(peer_held, ALIVE_MS);
@@ -200,9 +207,6 @@ static BOOL WINAPI sim_qpc_sample(LARGE_INTEGER *out)
     qpc_last_sample = out->QuadPart;
     return TRUE;
 }
-/* qpc_manual: the guest QPC stands at qpc_manual_at and moves only when sim_delay() moves it */
-static int qpc_manual;
-static LONGLONG qpc_manual_at;
 static BOOL WINAPI sim_qpc(LARGE_INTEGER *out)
 {
     LONGLONG now = real_qpc();
@@ -819,11 +823,15 @@ int main(int argc, char **argv)
     release_peer = CreateEventW(NULL, TRUE, FALSE, NULL);
     peer_held = CreateEventW(NULL, TRUE, FALSE, NULL);
     CHECK(release_peer && peer_held);
+    CHECK(g_timeout_ms == 5000); /* the program's own bound, before the test takes another */
     g_timeout_ms = ALIVE_MS;
     /* beside a busy process each yield gives a whole time slice away, and the 64 units these rows start with
      * take a second; the table's calibration finds the count from one unit as well */
     for (v = 0, count = 0; v < table; ++v)
-        if (workloads[v].run == work_sleep0 || workloads[v].run == work_switch_thread) { workloads[v].min_units = 1; ++count; }
+        if (workloads[v].run == work_sleep0 || workloads[v].run == work_switch_thread) {
+            CHECK(workloads[v].min_units == 64);
+            workloads[v].min_units = 1; ++count;
+        }
     CHECK(count == 2);
     CHECK(setup_spawn() == SETUP_OK);
     CHECK(spawn_children(1, L"--fail-child", 30000) == 1);
@@ -1008,7 +1016,8 @@ int main(int argc, char **argv)
             teardown_switch();
             CHECK(!g_switch_thread && !g_stuck && g_fail && hold_over()); /* the helper's own exit code */
             g_fail = 0;
-            {   /* one late wake-up among many is counted, whatever it does to the batch; calibration's are not */
+            {   /* late wake-ups among many are counted, whatever they do to the batch; calibration's are not. The
+                 * guest's QPC moves in three rounds only, so a loaded machine makes no other round late. */
                 Workload wake = { "ipi_wake_pingpong", "roundtrip", 1, work_wake, 0, 0, 256, 256, setup_wake, teardown_switch,
                                   CHECK_FAILED_UNITS, 0 };
                 UINT64 late, longest;
@@ -1018,10 +1027,11 @@ int main(int argc, char **argv)
                 g_log = tmpfile();
                 CHECK(g_log);
                 late_round = 100; g_rounds.late = 1000;
+                qpc_manual_at = real_qpc(); qpc_manual = 1;
                 CHECK(measure(&wake, 31, 1, 1) && !g_fail && !late_round);
+                qpc_manual = 0;
                 rewind(g_log);
-                /* on a loaded machine others are late too, but no more than the batch has rounds */
-                CHECK(fgets(log_text, sizeof log_text, g_log) && field(log_text, "rounds_late", &late) && late >= 1 && late <= 256 &&
+                CHECK(fgets(log_text, sizeof log_text, g_log) && field(log_text, "rounds_late", &late) && late == 2 &&
                       field(log_text, "round_max_ns", &longest) && longest > 14000000 && strstr(log_text, " errors=0 ") &&
                       strstr(log_text, " round_bound_ns=1000000 ") && strstr(log_text, " round_result=late\n"));
                 fclose(g_log); g_log = NULL;
