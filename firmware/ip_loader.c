@@ -10,7 +10,7 @@
  *
  * Lines, in this order: HV:CFG, HV:IP:START, HV:IP:CPU, HV:IP:CLOCK, HV:IP:MEM,
  * HV:IP:NPT, HV:IP:ENTER, HV:IP:HOST (the hypervisor's), HV:IP:GUEST, HV:IP:SAME,
- * HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here). */
+ * HV:IP:CONNECT, HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here). */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Protocol/DevicePath.h>
@@ -458,6 +458,22 @@ static VOID EFIAPI boot_services_end(EFI_EVENT event, VOID *context)
     ip_call(IpCallLeft, 0, 0, 0, 0);
 }
 
+/** Let the firmware start its drivers on every controller. It may have connected only what
+ * it needed to load this program (UEFI p. 142), and then the disk with the operating system
+ * has no volume yet, while the rule of ip_volume.h has to see all of them. A handle that is
+ * no controller is refused by the firmware, which does no harm. Called behind the entry, so
+ * that a driver for serial ports does not find the log port and set it up anew. The line
+ * comes first: a driver that hangs is then seen as such. */
+static void connect_all(void)
+{
+    EFI_HANDLE *handles = 0;
+    UINTN count = 0;
+    if (bs->LocateHandleBuffer(AllHandles, 0, 0, &count, &handles) != EFI_SUCCESS) count = 0;
+    ip_field("HV:IP:CONNECT:HANDLES=", count); ip_out("\r\n");
+    for (UINTN i = 0; i < count; ++i) (void)bs->ConnectController(handles[i], 0, 0, TRUE);
+    if (count) bs->FreePool(handles);
+}
+
 /** Start the operating system's boot manager by the rule of ip_volume.h. */
 static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
 {
@@ -467,6 +483,7 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     EFI_EVENT event = 0;
     UINTN count = 0, with = 0;
     unsigned pick = 0;
+    connect_all();
     if (bs->LocateHandleBuffer(ByProtocol, &file_system, 0, &count, &handles) != EFI_SUCCESS) return "NO VOLUMES";
     if (count > sizeof volume / sizeof volume[0]) return "TOO MANY VOLUMES";
     for (UINTN i = 0; i < count; ++i) {

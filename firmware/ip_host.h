@@ -15,6 +15,8 @@
  *                through its own #GP gate and back, with GIF = 0
  *   HV:STOCK:RUN the run loop begins: once in a boot, before any receipt of the wire. The
  *                bench tools count boots by it
+ *   HV:IP:MSRGP  an MSR access of the guest ended in #GP; the first 32 of them
+ *   HV:IP:EXITS  the number of exits is a power of two, from 4096 on: where the guest is
  *   HV:IP:EXIT, HV:IP:KERNEL, HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT
  *   HV:IP:STOP=<name>, HV:IP:AT and HV:IP:REGS, HV:STOCK:STOP:<name>
  * The last one is the line on which the bench tools end a run. No stop line is ever
@@ -68,6 +70,7 @@ typedef struct {
     uint8_t reset_value;
     uint8_t left, kernel;          /**< boot services have ended; EFER was written after */
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
+    uint8_t refused;               /**< HV:IP:MSRGP lines so far */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -286,6 +289,19 @@ static int ip_exit_wire(IpHv *hv, IpBank *b)
 #endif
 }
 
+/** #GP(0) for an MSR access. The first ones get a line: a guest that did not expect the
+ * fault ends without saying where.
+ * @param value of a write; a read has none. */
+static const char *ip_refuse_msr(IpHv *hv, uint32_t msr, int write, uint64_t value)
+{
+    if (hv->refused < 32) {
+        ++hv->refused;
+        ip_field("HV:IP:MSRGP:MSR=", msr); ip_field(":WRITE=", (uint64_t)write);
+        ip_field(":VALUE=", write ? value : 0); ip_field(":RIP=", ip_vmcb64(hv->vmcb, 0x578)); ip_out("\r\n");
+    }
+    return ip_exit_fault(hv->vmcb, IP_EVENT_GP0);
+}
+
 /** The guest writes a register that decides memory types: split the map first, for the
  * old and the new value. The register is read back afterwards, for a write can leave
  * something else there: reserved bits of SMM_ADDR and SMM_MASK read as zero (p. 797), and
@@ -307,7 +323,7 @@ static const char *ip_exit_mtrr(IpHv *hv, uint32_t msr, uint64_t value, uint64_t
         if (why) return why;
     }
     if (flush) ip_flush(hv);
-    return faulted ? ip_exit_fault(hv->vmcb, IP_EVENT_GP0) : ip_done(hv, next);
+    return faulted ? ip_refuse_msr(hv, msr, 1, value) : ip_done(hv, next);
 }
 
 static const char *ip_exit_msr(IpHv *hv, IpBank *b, uint64_t next)
@@ -327,7 +343,7 @@ static const char *ip_exit_msr(IpHv *hv, IpBank *b, uint64_t next)
         }
         return ip_done(hv, next);
     case IpMsrGp:
-        return ip_exit_fault(v, IP_EVENT_GP0);
+        return ip_refuse_msr(hv, msr, write, value);
     case IpMsrEferSet:
         ip_flush(hv);
         if (hv->left && !hv->kernel) {
@@ -340,13 +356,13 @@ static const char *ip_exit_msr(IpHv *hv, IpBank *b, uint64_t next)
     case IpMsrApicBase: {
         const uint64_t page = value & UINT64_C(0x000ffffffffff000);
         if (page - hv->block < hv->bytes || page == hv->low) return "APIC BASE IN BLOCK";
-        if (ip_msr_write(msr, value)) return ip_exit_fault(v, IP_EVENT_GP0);
+        if (ip_msr_write(msr, value)) return ip_refuse_msr(hv, msr, 1, value);
         ip_field("HV:IP:APICBASE=", value); ip_out("\r\n");
         return ip_done(hv, next);
     }
     case IpMsrIcr:
         _mm_mfence(); /* WRMSR of an x2APIC register does not serialize (p. 1153) */
-        if (ip_msr_write(msr, value)) return ip_exit_fault(v, IP_EVENT_GP0);
+        if (ip_msr_write(msr, value)) return ip_refuse_msr(hv, msr, 1, value);
         hv->guest.icr = value;
         return ip_done(hv, next);
     case IpMsrMtrr:
@@ -403,6 +419,12 @@ void IpExit(IpStart *start)
     IpHv *hv = ip_hv;
     ++hv->exits;
     ip_exit_begin(hv->vmcb);
+    /* Not at a VMMCALL: the loader and the fixture send one line of text with several. */
+    if (hv->exits >= 4096 && !(hv->exits & (hv->exits - 1)) && ip_vmcb64(hv->vmcb, 0x070) != 0x81) {
+        ip_field("HV:IP:EXITS=", hv->exits); ip_field(":CODE=", ip_vmcb64(hv->vmcb, 0x070));
+        ip_field(":INFO1=", ip_vmcb64(hv->vmcb, 0x078)); ip_field(":RCX=", hv->bank.rcx);
+        ip_field(":RIP=", ip_vmcb64(hv->vmcb, 0x578)); ip_field(":CR3=", ip_vmcb64(hv->vmcb, 0x550)); ip_out("\r\n");
+    }
     const char *why = ip_exit_one(hv);
     if (!why) why = ip_entry_gate(hv->vmcb, start->efer);
     if (why) ip_stop(why);
