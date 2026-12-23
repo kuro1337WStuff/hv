@@ -11,6 +11,7 @@ static Kind kind;
 static uint8_t dll, dlm, ier, line_control, mcr, fcr, scratch, last;
 static unsigned busy, busy_for, early, foreign, sent, reads, die_at;
 static unsigned gone;                  /* every read gives ones, a write does nothing */
+static unsigned zeros;                 /* every read gives zeros, a write does nothing */
 static char line[40000];
 
 static uint8_t in8(uint16_t port)
@@ -19,6 +20,7 @@ static uint8_t in8(uint16_t port)
     ++reads;
     if (reg>7) { ++foreign; return 0xff; }
     if (gone || kind==Floating) return 0xff;
+    if (zeros) return 0;
     if (kind==Echo) return last;
     switch (reg) {
     case 0: return line_control&0x80 ? dll : 0;
@@ -36,7 +38,7 @@ static void out8(uint16_t port, uint8_t value)
     const unsigned reg=(unsigned)port-0x3f8;
     last=value;
     if (reg>7) { ++foreign; return; }
-    if (gone || kind==Floating || kind==Echo) return;
+    if (gone || zeros || kind==Floating || kind==Echo) return;
     switch (reg) {
     case 0:
         if (line_control&0x80) { dll=value; break; }
@@ -62,7 +64,7 @@ static IpLog text;
 static void fresh(Kind k)
 {
     kind=k; dll=12; dlm=0x11; ier=5;    /* a divisor that is no IER: bits 7:4 set */ line_control=0x9b; mcr=0; fcr=0; scratch=0x3c; last=0;
-    busy=busy_for=early=foreign=sent=reads=die_at=gone=0;
+    busy=busy_for=early=foreign=sent=reads=die_at=gone=zeros=0;
     memset(line,0,sizeof line); memset(&text,0,sizeof text);
 }
 
@@ -177,6 +179,14 @@ static int check_reset(void)
     line_control=0x1b; sent=0; memset(line,0,sizeof line);    /* any other value */
     ip_log_hex(&text,1);
     CHECK(set_up() && !strcmp(line,BACK("0000000000000000") "0000000000000001"));
+    /* Zeros everywhere: set up and waited for once, then one question per character. */
+    zeros=1; ip_log_text(&text,"ab"); CHECK(text.stuck && !text.gone && text.lost==40+2);
+    reads=0; ip_log_text(&text,"cd"); CHECK(reads==2 && text.stuck && text.lost==44);
+    /* It answers again, reset: the transmitter first, the set-up with the next text. */
+    zeros=0; dll=dlm=0; line_control=0; sent=0; memset(line,0,sizeof line);
+    ip_log_text(&text,"e"); CHECK(!text.stuck && sent==1);
+    sent=0; memset(line,0,sizeof line);
+    ip_log_text(&text,"f"); CHECK(set_up() && !strcmp(line,BACK("000000000000002C") "f"));
     return 0;
 }
 

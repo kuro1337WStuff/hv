@@ -20,7 +20,8 @@
  * is therefore read at the start of each text, and another value is treated like FFh: the
  * port is set up again and the same line goes out, with LOST=0 if no character was missed.
  * A reset in the middle of a text is noticed with the next one only; the rest of that text
- * is not counted.
+ * is not counted. LCR is not read while the transmitter is stuck: a port that reads 00h
+ * everywhere would be set up again, and waited for, at every text.
  *
  * The port accesses are macros, so that a host test can be the UART:
  * lab/tests/ip_log_test.c. */
@@ -179,7 +180,8 @@ static inline void ip_log_back(IpLog *log)
 static inline void ip_log_text(IpLog *log, const char *text)
 {
     /* 03h is the LCR of ip_log_setup(). */
-    if (log->ports && !log->gone && IP_LOG_IN((uint16_t)(log->base + IpUartLcr)) != 0x03) log->gone = 1;
+    if (log->ports && !log->gone && !log->stuck && IP_LOG_IN((uint16_t)(log->base + IpUartLcr)) != 0x03)
+        log->gone = 1;
     for (; *text; ++text) {
         if (log->gone && IP_LOG_IN((uint16_t)(log->base + IpUartLsr)) != 0xff) ip_log_back(log);
         ip_log_char(log, *text);
