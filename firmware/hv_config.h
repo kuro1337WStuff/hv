@@ -236,6 +236,20 @@
 #error hv_config.h: HV_FORCED_EXIT is 0 or 1
 #endif
 
+/** 1 only in an image built with the word `+disk-cache`: the board treats the
+ * outer drive as one with a volatile write cache whatever the drive says
+ * (outer_nvme.h: onvme_has_cache), so the guest is told of a cache and its
+ * flushes reach the drive. For a machine whose drive has none: it shows the way
+ * of a flush, not that data is safe. `HV:NVME:INIT` keeps the drive's own VWC.
+ * Its MASK bit is HvCfgDiskCache; DEF never has it. It combines with every other
+ * word. */
+#ifndef HV_DISK_CACHE
+#define HV_DISK_CACHE 0
+#endif
+#if HV_DISK_CACHE != 0 && HV_DISK_CACHE != 1
+#error hv_config.h: HV_DISK_CACHE is 0 or 1
+#endif
+
 /** 1 only in the dxe-core-changed image: stock_firmware_judge
  * (stock_pei_admit.h) changes one code byte of the DXE core before it compares
  * the content. 0 in every other image. */
@@ -343,13 +357,14 @@ enum {
     HvCfgCounters = 1 << 6,
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
-    HvCfgForcedExit = 1 << 8   /* not a component: not in HvCfgAll, so never in DEF */
+    HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll, so never in DEF */
+    HvCfgDiskCache  = 1 << 10  /* nor is this one; bit 9 belongs to the guest's reset */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
-                     HV_FORCED_EXIT * HvCfgForcedExit)
+                     HV_FORCED_EXIT * HvCfgForcedExit | HV_DISK_CACHE * HvCfgDiskCache)
 /** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
  * in bench, whether selected by name or by `release +profile`. */
 #define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)

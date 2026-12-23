@@ -13,7 +13,9 @@
  * compiled. With /DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1 it is on without the debug
  * preset. With /DHV_FAULT_DISK=1 the start must also arm the injected loss;
  * run it with /DHV_BUILD_DEBUG=0 as well, the shape of the image that is booted.
- * With /DHV_FORCED_EXIT=1 the same holds in a forced-exit image. */
+ * With /DHV_FORCED_EXIT=1 the same holds in a forced-exit image. With
+ * /DHV_DISK_CACHE=1 the drive reports no cache, and the guest is told of one and
+ * its flushes are sent, counted and reported as with a cache. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -123,9 +125,11 @@ int main(void)
     /* A flush: no command and no line without a volatile write cache. With one
      * its status is the result, and the counters component prints flush 1, 2
      * and 4, not 3. */
+#if !HV_DISK_CACHE
     CHECK(stock_disk_rw(StockDiskFlush,0,0,0)==StockDiskOk && onvme_iosq_tail==2 && !serial[0]);
     CHECK(stock_disk_rw(StockDiskHasCache,0,0,0)==StockDiskError);
     onvme_vwc=TRUE;
+#endif
     CHECK(stock_disk_rw(StockDiskHasCache,0,0,0)==StockDiskOk && onvme_iosq_tail==2);
     /* The size is the drive's, and 0 when it was not brought up. */
     UINT64 sectors=1;

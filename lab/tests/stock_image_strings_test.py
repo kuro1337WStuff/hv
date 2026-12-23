@@ -8,7 +8,7 @@ The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
 `-NAME-off`, fixture, fault word, `-tsc-probe[-negative]` or
 `-fexit-events[-negative|-lost]`, `-apstart-observe`, `-smp1` or `-smp2`,
-`-forced-exit`),
+`-forced-exit`, `-disk-cache`),
 so the check also holds the name to the contents. For each image:
 
 - a string of a component that is off must not be in the image (FAMILIES,
@@ -45,7 +45,8 @@ image of that fixture, 51h to 53h for the forced-exit guest (fexit-events,
 images, 70h for the observation of the processor start, 71h to 74h for an
 apstart-high, apstart-pages, apstart-io or apstart-real image, 80h for a
 dxe-core-changed image, 0 otherwise. The MASK field of a forced-exit image has
-bit 8 set; DEF does not. Strings do not prove the absence of code; that rests on
+bit 8 set, that of a disk-cache image bit 10; DEF has neither. The word
+`+disk-cache` adds no string. Strings do not prove the absence of code; that rests on
 the HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
 and its neighbours around their code.
@@ -252,11 +253,11 @@ def guest_markers(config):
 
 class Config:
     """One build configuration: preset base, component switches, fixture mode, bring-up (HV_STOCK_SMP), fault word
-    of the one-processor board or of the table protocol, probe word, forced exit, observation word."""
+    of the one-processor board or of the table protocol, probe word, forced exit, observation word, reported cache."""
 
-    def __init__(self, base, switches, fixture=0, smp=0, fault='', smp_fault='', probe='', forced=0, observe=''):
+    def __init__(self, base, switches, fixture=0, smp=0, fault='', smp_fault='', probe='', forced=0, observe='', cache=0):
         self.base, self.switches, self.fixture, self.smp, self.fault = base, dict(switches), fixture, smp, fault
-        self.smp_fault, self.probe, self.forced, self.observe = smp_fault, probe, forced, observe
+        self.smp_fault, self.probe, self.forced, self.observe, self.cache = smp_fault, probe, forced, observe, cache
 
     @property
     def debug(self):
@@ -278,7 +279,8 @@ class Config:
         for word in (self.fault, self.smp_fault, self.probe, self.observe):
             if word:
                 tag += '-' + word
-        return f'L1STOCKUEFI-{tag}{f"-smp{self.smp}" if self.smp else ""}{"-forced-exit" if self.forced else ""}.EFI'
+        return (f'L1STOCKUEFI-{tag}{f"-smp{self.smp}" if self.smp else ""}{"-forced-exit" if self.forced else ""}'
+                f'{"-disk-cache" if self.cache else ""}.EFI')
 
     def cfg_line(self):
         """The `HV:CFG` line the image prints (l1_handoff.c: stock_config_line)."""
@@ -288,7 +290,8 @@ class Config:
                0x40 + SMP_FAULTS[self.smp_fault] if self.smp_fault else
                PROBES[self.probe][0] if self.probe else OBSERVE_FIX if self.observe else
                APSTART_FIX.get(self.fixture, self.fixture))
-        fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask() | self.forced << 8), ('DEF', self.mask(default)),
+        fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask() | self.forced << 8 | self.cache << 10),
+                  ('DEF', self.mask(default)),
                   ('OPT', 1 if self.debug else 2), ('FIX', fix), ('SMP', self.smp))
         return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in fields)
 
@@ -322,7 +325,7 @@ def config_of_words(words):
             if observe:
                 raise ValueError('a second observation word')
             observe = word
-        elif word == '+smp2' or word[:1] in '+-' and word[1:] in COMPONENTS + ('smp', 'forced-exit'):
+        elif word == '+smp2' or word[:1] in '+-' and word[1:] in COMPONENTS + ('smp', 'forced-exit', 'disk-cache'):
             name, value = ('smp', 2) if word == '+smp2' else (word[1:], int(word[0] == '+'))
             if asked.setdefault(name, value) != value:
                 raise ValueError(f'contradictory: {name}')
@@ -330,8 +333,9 @@ def config_of_words(words):
             raise ValueError(f'word: {word}')
     smp = asked.pop('smp', 2 if fixture in SMP_FIXTURES.values() or observe else 0)
     forced = asked.pop('forced-exit', 0)
+    cache = asked.pop('disk-cache', 0)
     switches = {**PRESETS[preset], **asked}
-    return validated(Config(base_of(preset, switches), switches, fixture, smp, fault, smp_fault, probe, forced, observe))
+    return validated(Config(base_of(preset, switches), switches, fixture, smp, fault, smp_fault, probe, forced, observe, cache))
 
 
 def validated(config):
@@ -363,7 +367,7 @@ def base_of(preset, switches):
 
 
 NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(?:-(%s))?(?:-(%s))?'
-                  r'(?:-(apstart-observe))?(?:-smp([12]))?(-forced-exit)?\.EFI\Z'
+                  r'(?:-(apstart-observe))?(?:-smp([12]))?(-forced-exit)?(-disk-cache)?\.EFI\Z'
                   % ('|'.join(COMPONENTS), '|'.join(sorted((*FIXTURES, *SMP_FIXTURES), key=len, reverse=True)),
                      '|'.join((*FAULTS, *SMP_FAULTS)), '|'.join(sorted(PROBES, key=len, reverse=True))), re.I)
 
@@ -373,7 +377,7 @@ def config_of_name(file_name):
     match = NAME.match(file_name)
     if not match:
         raise ValueError(f'not a stock image name: {file_name}')
-    base, deviations, fixture, fault, probe, observe, smp, forced = match.groups()
+    base, deviations, fixture, fault, probe, observe, smp, forced, cache = match.groups()
     switches = dict(PRESETS[base.lower()])
     for name, state in re.findall(r'-(\w+)-(on|off)', deviations.lower()):
         switches[name] = int(state == 'on')
@@ -381,7 +385,7 @@ def config_of_name(file_name):
     config = validated(Config(base_of(base.lower(), switches), switches,
                               {**FIXTURES, **SMP_FIXTURES}[fixture.lower()] if fixture else 0, int(smp or 0),
                               fault if fault in FAULTS else '', fault if fault in SMP_FAULTS else '',
-                              (probe or '').lower(), int(bool(forced)), (observe or '').lower()))
+                              (probe or '').lower(), int(bool(forced)), (observe or '').lower(), int(bool(cache))))
     if config.name().lower() != file_name.lower():
         raise ValueError(f'{file_name} is not the name of its configuration ({config.name()})')
     return config
@@ -478,7 +482,9 @@ MATRIX = (*([base] for base in PRESETS),
           ['debug', OBSERVE], ['debug', '-npt', '-boot', OBSERVE],
           *([base, '+smp2', '+forced-exit'] for base in PRESETS), ['release', '+counters', '+smp2', '+forced-exit'],
           *(['debug', fixture, '+forced-exit'] for fixture in SMP_FIXTURES),
-          *(['release', 'smp-stress', fault, '+forced-exit'] for fault in SMP_FAULTS))
+          *(['release', 'smp-stress', fault, '+forced-exit'] for fault in SMP_FAULTS),
+          *([base, '+disk-cache'] for base in PRESETS), ['release', '+disk', '+counters', '+disk-cache'],
+          ['release', '+disk', '+counters', '+smp2', '+forced-exit', '+disk-cache'])
 # Command suffix, environment HV_STOCK_SMP, expected reason.
 REFUSED = (
     ('', '', 'requires debug, release or bench'),
@@ -567,6 +573,7 @@ REFUSED = (
     ('debug apstart-observe disk-lost', '', 'The disk fault is not built with per-processor bring-up'),
     ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
     ('release +forced-exit -forced-exit', '', 'Contradictory stock firmware build arguments for forced-exit'),
+    ('release +disk-cache -disk-cache', '', 'Contradictory stock firmware build arguments for disk-cache'),
 )
 # Commands the parser accepts: in an empty tree they reach the first missing input.
 ACCEPTED = (
@@ -587,6 +594,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_DBG_CPU=0 /DHV_DBG_BOOT=0 /DEXPECT_MASK=0xdb /DEXPECT_DEF=0xff'),
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x100 /DEXPECT_DEF=0'),
     ('hv_config', '/DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0xff'),
+    ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_DISK_CACHE=1 /DEXPECT_MASK=0x400 /DEXPECT_DEF=0'),
     ('event_fixture', ''), ('event_fixture', '/DHV_BUILD_DEBUG=0'),
     ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
@@ -611,7 +619,8 @@ HOST_CASES = (
     ('stock_tsc_probe', '/DHV_TSC_PROBE=1'), ('stock_tsc_probe', '/DHV_TSC_PROBE=2'),
     ('fexit_fixture', '/DHV_FEXIT_EVENTS=1'), ('fexit_fixture', '/DHV_FEXIT_EVENTS=1 /DHV_FORCED_EXIT=1'),
     ('fexit_fixture', '/DHV_FEXIT_EVENTS=2'), ('fexit_fixture', '/DHV_FEXIT_EVENTS=2 /DHV_FORCED_EXIT=1'),
-    ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'),
+    ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'), ('outer_nvme', '/DHV_DISK_CACHE=1'),
+    ('stock_disk_stop', '/DHV_DISK_CACHE=1'), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_DISK_CACHE=1'),
     ('stock_ahci_lost', ''),
     ('stock_disk_stop', ''), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0'),
     ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1'),
@@ -637,6 +646,7 @@ HOST_CASES = (
 INVALID_CASES = (
     ('/DHV_DBG_NPT=2', 'hv_config.h: HV_BUILD_DEBUG'),
     ('/DHV_FORCED_EXIT=2', 'hv_config.h: HV_FORCED_EXIT is 0 or 1'),
+    ('/DHV_DISK_CACHE=2', 'hv_config.h: HV_DISK_CACHE is 0 or 1'),
     ('/DHV_FAULT_CLOCK=2', 'hv_config.h: HV_FAULT_CLOCK is 0 or 1'),
     ('/DHV_FAULT_CLOCK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_CLOCK is not built together'),
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
@@ -1142,11 +1152,24 @@ class Rules(unittest.TestCase):
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
         self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FORCED_EXIT=1"\n', script)
 
+    def test_disk_cache_word(self):
+        for words, mask, name in ((['release'], 0x400, 'release'), (['debug'], 0x4ff, 'debug'),
+                                  (['release', '+smp2', '+forced-exit'], 0x500, 'release-smp2-forced-exit')):
+            config = config_of_words([*words, '+disk-cache'])
+            self.assertEqual(config.name(), f'L1STOCKUEFI-{name}-disk-cache.EFI')
+            self.assertIn(f':MASK={mask:016X}:DEF={0xff if words == ["debug"] else 0:016X}:', config.cfg_line())
+            self.assertEqual(config_of_name(config.name()).cfg_line(), config.cfg_line())
+            self.assertNotIn(':MASK=00000000000004', config_of_words(words).cfg_line())
+        self.assertRaises(ValueError, config_of_name, 'L1STOCKUEFI-release-disk-cache-forced-exit.EFI')
+        script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
+        self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_DISK_CACHE=1"\n', script)
+
     def test_sources_agree_on_the_components(self):
         """hv_config.h bit order, build.cmd's component list and its cl flags name the same components."""
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
         bits = dict(re.findall(r'HvCfg(\w+)\s*=\s*1 << (\d+)', header))
         self.assertEqual(bits.pop('ForcedExit'), '8')  # not a component: a word of its own
+        self.assertEqual(bits.pop('DiskCache'), '10')  # nor is this one
         self.assertEqual([name.lower() for name, bit in sorted(bits.items(), key=lambda item: int(item[1]))],
                          list(COMPONENTS))
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')

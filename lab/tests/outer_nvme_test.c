@@ -4,7 +4,8 @@
  * device, VM or UEFI is involved: nothing here says how a controller behaves.
  *
  * cl /nologo /std:c11 /W4 /WX /TC lab\tests\outer_nvme_test.c /Fobuild\outer_nvme_test.obj /Febuild\outer_nvme_test.exe
- * With /DHV_FAULT_DISK=1 it also covers the injected loss of the disk-lost image. */
+ * With /DHV_FAULT_DISK=1 it also covers the injected loss of the disk-lost image,
+ * with /DHV_DISK_CACHE=1 the flush to a drive that reports no cache. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -229,9 +230,18 @@ static int clock_goes_backwards(void)
 static int flush(void)
 {
     UINT16 st=0x1234;
-    /* Without a volatile write cache nothing is sent, and it succeeds. */
     cold();
+#if HV_DISK_CACHE
+    /* The drive reports no cache and gets the Flush all the same; its answer counts. */
+    script(SECOND,SECOND);
+    CHECK(onvme_has_cache() && !onvme_vwc && onvme_flush(&st) && st==0 && regs[SQ_DOORBELL]==1 && *(UINT32 *)(onvme_iosq+4)==1);
+    script(SECOND,SECOND); fake.done_status=0x281;
+    CHECK(!onvme_flush(&st) && st==0x281 && regs[SQ_DOORBELL]==2);
+    onvme_ready=FALSE; CHECK(!onvme_has_cache()); /* no drive, no cache */
+#else
+    /* Without a volatile write cache nothing is sent, and it succeeds. */
     CHECK(onvme_flush(&st) && st==0 && slot_empty(0) && !regs[SQ_DOORBELL] && !fake.polls);
+#endif
     /* With one: opcode 00h for namespace 1, and the answer waits for the drive. */
     cold(); onvme_vwc=TRUE; script(SECOND,3*SECOND); st=0x1234;
     CHECK(onvme_flush(&st) && st==0 && fake.now-START==4*SECOND && regs[SQ_DOORBELL]==1); /* one more sample after the end */

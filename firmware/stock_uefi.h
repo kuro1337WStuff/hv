@@ -485,7 +485,7 @@ static const char *stock_fexit_other_start(StockFexit *s)
 
 #ifdef HV_OUTER_NVME
 /** A Flush of the drive. With HV_DBG_COUNTERS it is counted and timed, when
- * the drive has a volatile write cache:
+ * one is sent (onvme_has_cache):
  *   HV:NVME:FLUSH:N=<flushes so far>:US=<longest so far, microseconds>
  * is printed when N is a power of two or the longest has at least doubled
  * since the last line, so a run prints fewer than 100. The caller holds the
@@ -494,7 +494,7 @@ static BOOLEAN stock_disk_flush(void)
 {
 #if HV_DBG_COUNTERS
     static UINT64 count, longest, printed;
-    if (!onvme_vwc || !onvme_clock) return onvme_flush(NULL);
+    if (!onvme_has_cache() || !onvme_clock) return onvme_flush(NULL);
     const UINT64 first=onvme_clock();
     const BOOLEAN done=onvme_flush(NULL);
     const UINT64 now=onvme_clock(), ticks=now>first?now-first:0;
@@ -515,7 +515,7 @@ static BOOLEAN stock_disk_flush(void)
  * other one StockDiskError. */
 static StockDiskResult stock_disk_rw(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
-    if (op==StockDiskHasCache) return onvme_vwc ? StockDiskOk : StockDiskError;
+    if (op==StockDiskHasCache) return onvme_has_cache() ? StockDiskOk : StockDiskError;
     if (op==StockDiskSize) { *(UINT64 *)buf=onvme_ready ? onvme_nsze : 0; return StockDiskOk; }
     if (op==StockDiskFlush ? stock_disk_flush() : onvme_buf_rw(op==StockDiskWrite,lba,sectors,buf)) return StockDiskOk;
     return onvme_lost ? StockDiskLost : StockDiskError;

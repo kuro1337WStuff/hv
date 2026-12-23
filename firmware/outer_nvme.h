@@ -52,9 +52,19 @@ static UINT8 onvme_nlbaf, onvme_flbas;
 static UINT32 onvme_lbaf;
 static BOOLEAN onvme_ready = FALSE;
 /** The controller has a volatile write cache: Identify Controller byte 525
- * (VWC), bit 0 (NVM Express Base Specification 2.0e, physical p. 283). Set by
- * onvme_init(). */
+ * (VWC), bit 0 (NVM Express 1.0e, section 5.11, physical p. 74; Base
+ * Specification 2.0e, physical p. 283). Set by onvme_init(). */
 static BOOLEAN onvme_vwc = FALSE;
+/** Whether the board treats the drive as one with a volatile write cache: the
+ * drive says so, or the image is built with HV_DISK_CACHE. */
+static BOOLEAN onvme_has_cache(void)
+{
+#if HV_DISK_CACHE
+    return onvme_ready;
+#else
+    return onvme_vwc;
+#endif
+}
 
 /** Bound of the wait for one I/O completion: 60 s in 100 ns ticks of
  * onvme_clock. A write that took 22.5 s was observed on the VMware bench
@@ -224,13 +234,15 @@ static BOOLEAN onvme_io_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT64 prp
 }
 /** Have the drive commit every write it has completed to its non-volatile
  * medium (Flush, opcode 00h: NVM Express Base Specification 2.0e, §7.1,
- * physical p. 353). Without a volatile write cache a Flush has no effect
- * (physical p. 354), and none is sent.
+ * physical p. 353). Without a volatile write cache a Flush has to succeed and
+ * has no effect (NVM Express 1.0e, section 5.11, physical p. 74; 2.0e, physical
+ * p. 354, where it may fail during a sanitize operation), and none is sent,
+ * except with HV_DISK_CACHE.
  * @return as onvme_io(); TRUE with status 0 when none is needed. */
 static BOOLEAN onvme_flush(UINT16 *status)
 {
     if (!onvme_ready || onvme_lost) { if (status) *status=0xffff; return FALSE; }
-    if (!onvme_vwc) { if (status) *status=0; return TRUE; }
+    if (!onvme_has_cache()) { if (status) *status=0; return TRUE; }
     UINT32 cmd[16];
     onvme_zero(cmd,16);
     cmd[1]=1; /* NSID */
