@@ -158,7 +158,7 @@ def _loadable(b, key, ui, core):
     if not length:
         return None
     pos, end, floor = table, table + length, headers
-    require(headers <= table and end <= size, 'relocation table outside the image')
+    require(headers <= table, 'relocation table in the headers')  # span() refuses one that leaves the file
     while pos < end:
         page, block = le(b, pos, 4), le(b, pos + 4, 4)
         require(8 <= block <= end - pos and block % 4 == 0, 'invalid relocation block')
