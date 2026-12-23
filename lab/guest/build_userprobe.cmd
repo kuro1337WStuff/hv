@@ -3,7 +3,8 @@ rem Builds build\userprobe.exe (Windows x64 user mode, static CRT) from
 rem lab\guest\userprobe.asm and lab\guest\userprobe.c. Toolchain lookup and
 rem flags match lab\guest\build_hvbench.cmd. The program prints the commit it
 rem was built from (REV=, at least 12 hex digits; "-dirty" when lab\guest
-rem differs from that commit; "unknown" outside a git checkout).
+rem differs from that commit; "unknown" outside a git checkout). link /Brepro
+rem records no build time, so two builds of one commit are the same file.
 setlocal
 pushd "%~dp0..\.." || exit /b 1
 if not exist build mkdir build || exit /b 1
@@ -18,7 +19,7 @@ if not "%REV%"=="unknown" (
 )
 ml64 /nologo /c /Fobuild\userprobe_asm.obj lab\guest\userprobe.asm || exit /b 1
 cl /nologo /c /TC /std:c11 /O1 /MT /W4 /WX /D_CRT_SECURE_NO_WARNINGS /DUSERPROBE_REV=\"%REV%\" /Fobuild\userprobe.obj lab\guest\userprobe.c || exit /b 1
-link /nologo /incremental:no /machine:x64 /subsystem:console /out:build\userprobe.exe build\userprobe.obj build\userprobe_asm.obj advapi32.lib || exit /b 1
+link /nologo /incremental:no /Brepro /machine:x64 /subsystem:console /out:build\userprobe.exe build\userprobe.obj build\userprobe_asm.obj advapi32.lib || exit /b 1
 echo Built build\userprobe.exe rev=%REV%
 popd
 exit /b 0
