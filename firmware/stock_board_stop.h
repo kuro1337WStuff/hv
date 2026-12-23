@@ -22,6 +22,7 @@ typedef struct {
     uint32_t vcpu;               /* vCPU whose processor took it: its run record holds the last exit */
 #if HV_STOCK_SMP >= 2
     volatile long line;          /* a processor has taken the printing of the stop line */
+    uint32_t silent;             /* processors that had not parked within the bound; the first processor's */
 #endif
 } StockBoardStop;
 

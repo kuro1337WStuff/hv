@@ -67,7 +67,7 @@ stock_clock_fault stock_cpu_exit
 stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stock_exit_cpuid
 stock_exit_dispatch stock_exit_handlers stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
 stock_firmware_image stock_forced_exit stock_forced_exit_setup
-stock_hypercall stock_ioapic_route stock_kick stock_memory_type stock_npf_repeat stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan
+stock_hypercall stock_ioapic_route stock_kick stock_machine_end stock_memory_type stock_npf_repeat stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
 stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_vcpu_wait
 stock_xapic uart16450""".split()
@@ -521,6 +521,7 @@ SPECIAL = [
     ('stock_smp_tramp_emu_test.py', test_py_script),
     ('stock_tsc_probe_guest_test.py', test_py_script),
     ('fexit_guest_test.py', test_py_script),
+    ('reset_guest_test.py', test_py_script),
     ('breakpoint_guest_test.py', test_py_script),
     ('hvbench_wire_test.c', test_hvbench_wire),
     ('test_journal_gate.py', test_journal_gate),

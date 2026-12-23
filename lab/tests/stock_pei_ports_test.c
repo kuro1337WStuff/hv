@@ -179,6 +179,40 @@ static int disk_error_interrupt(void)
     return 0;
 }
 
+/* Every port write that asks for a reset, a power-off or a sleep state, and the
+ * neighbouring writes that must not. The ACPI block is at 600h. */
+static int power_requests(Q35LowRam *ram)
+{
+    static const struct { uint16_t port; uint8_t bytes; uint32_t first, second; uint8_t power; } cases[]={
+        {0xcf9,1,0x02,0x06,StockPowerCf9}, {0xcf9,1,0x00,0x0e,StockPowerCf9}, {0xcf9,1,0x02,0x04,StockPowerCf9},
+        {0xcf9,1,0x02,0x0a,StockPowerNone}, {0x64,1,0xfe,0xfe,StockPowerKbc}, {0x64,1,0xad,0xff,StockPowerNone},
+        {0x60,1,0xfe,0xfe,StockPowerNone}, {0x92,1,0x02,0x03,StockPowerPort92}, {0x92,1,0x02,0x01,StockPowerPort92},
+        {0x604,2,0x1c00,0x3c00,StockPowerOff}, {0x604,2,0x0001,0x2001,StockPowerOff}, {0x604,2,0x1c01,0x0001,StockPowerNone},
+        {0x604,2,0x0000,0x3400,StockPowerSleep}, {0x604,4,0x1c00,0x3c00,StockPowerOff}, {0x605,1,0x1c,0x3c,StockPowerOff},
+        {0x605,1,0x18,0x38,StockPowerSleep}, {0x602,2,0x0000,0x2000,StockPowerNone},
+    };
+    for (unsigned i=0;i<sizeof cases/sizeof cases[0];++i) {
+        StockPeiPorts b=STOCK_PEI_COLD(ram);
+        b.pci.acpi_enable=0x80; b.pci.pm_base=0x600;
+        if (cases[i].first!=cases[i].second) CHECK(out(&b,cases[i].port,cases[i].bytes,cases[i].first) && !b.power);
+        CHECK(out(&b,cases[i].port,cases[i].bytes,cases[i].second) && b.power==cases[i].power);
+        CHECK(!stock_power_stop(b.power)==(cases[i].power==StockPowerNone));
+    }
+    /* What is read back: CF9h bits 3:1, and PM1_CNT without SLP_EN, GBL_RLS and
+     * bits 15:14. A byte write leaves the other byte alone. */
+    StockPeiPorts b=STOCK_PEI_COLD(ram);
+    b.pci.acpi_enable=0x80; b.pci.pm_base=0x600;
+    CHECK(read_eq(&b,0xcf9,1,0) && out(&b,0xcf9,1,0xfb) && read_eq(&b,0xcf9,1,0x0a) && !b.power);
+    CHECK(out(&b,0x604,2,0x3c01) && read_eq(&b,0x604,2,0x1c01) && read_eq(&b,0x605,1,0x1c) && read_eq(&b,0x604,4,0x1c01));
+    CHECK(!out(&b,0xcf9,2,6));
+    StockPeiPorts c=STOCK_PEI_COLD(ram);
+    c.pci.acpi_enable=0x80; c.pci.pm_base=0x600;
+    CHECK(out(&c,0x604,2,0xdc07) && read_eq(&c,0x604,2,0x1c03) && !c.power);
+    CHECK(out(&c,0x604,1,0x01) && read_eq(&c,0x604,2,0x1c01));
+    CHECK(out(&c,0x605,1,0x14) && read_eq(&c,0x604,2,0x1401) && !c.power);
+    return 0;
+}
+
 int main(void)
 {
     Q35LowRam ram_a={0}, ram_b={0};
@@ -189,10 +223,11 @@ int main(void)
     CHECK(q35_low_ram_bind(&ram_b,UINT64_C(0x100000000),Q35_LOW_DRAM_BYTES));
     CHECK(windows(&ram_a,&ram_b)==0);
     CHECK(disk_error_interrupt()==0);
+    CHECK(power_requests(&ram_a)==0);
     uint32_t control=0;
     CHECK(stock_pei_port(&a,0x92,1,1,&control) && control==2);
     CHECK(out(&a,0x92,1,control|2) && out(&a,0x92,1,0xffffff02u));
-    CHECK(!out(&a,0x92,1,0) && !out(&a,0x92,1,3) && !out(&a,0x92,1,0x82));
+    CHECK(!out(&a,0x92,1,0) && !out(&a,0x92,1,0x82) && !a.power);
     CHECK(!out(&a,0x92,2,2) && !stock_pei_port(&a,0x92,2,1,&untouched));
     CHECK(untouched==0xcafef00d && read_eq(&a,0x92,1,2));
     /* Run SEC's two OUT8s from fresh state. Each device, and each board,

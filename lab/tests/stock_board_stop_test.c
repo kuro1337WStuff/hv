@@ -110,6 +110,7 @@ static int first_stops(void)
     CHECK(sends==2 && !unguarded && StockNmiBoardStop && !raised_early && board.stop.vcpu==0);
     CHECK((vcpu[1].words.request&STOCK_REQ_STOP) && (vcpu[2].words.request&STOCK_REQ_STOP));
     CHECK(!cpu[0].kick_blocked && board.stop.line && !count("HV:SMP:STOP") && !count("HV:STOCK:STOP"));
+    CHECK(!board.stop.silent);
     return 0;
 }
 
@@ -124,6 +125,13 @@ static int silent_processors(void)
     const char *stop=run(0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_clock-before>=10000000u);
     CHECK(count("HV:SMP:STOP:SILENT=0000000000000002:MARK=0000000000000002,0000000000000003:MARK=0000000000000000\r\n")==1);
+    CHECK(board.stop.silent==2); /* the machine is not reset then (stock_machine_end.h) */
+    /* One of the two parks: the other alone counts, and is named. */
+    CHECK(setup());
+    vcpu[1].words.state=StockVcpuInGuest; vcpu[2].words.state=StockVcpuInGuest; parks_on_kick=2;
+    stop=run(0);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && board.stop.silent==1);
+    CHECK(count("HV:SMP:STOP:SILENT=0000000000000003:MARK=0000000000000000\r\n")==1);
     return 0;
 }
 
@@ -222,6 +230,41 @@ static int waiter_never_enters(void)
     return 0;
 }
 
+/* One byte written to CF9h or 64h, 64-bit addressing (EXITINFO1: AMD APM vol. 2,
+ * 24593 Rev. 3.46, Figure 15-2, physical p. 1001). */
+enum { OutCf9=(0xcf9<<16)|0x210, Out64=(0x64<<16)|0x210 };
+static void al_06(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x06; }
+static void al_fe(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0xfe; }
+static const char *earlier;
+static void other_asks_first(unsigned n) { if (!n) (void)stock_board_stop_claim(&board.stop,earlier,1); }
+static unsigned samples;
+static void other_stops_meanwhile(void) { if (!samples++) (void)stock_board_stop_claim(&board.stop,earlier,1); }
+/* Two requests at once: the first one names the stop, and the other is dropped
+ * whether its processor still waits for the lock or already serves the write.
+ * A stop that is no reset wins in the same way, and nothing is reset then. */
+static int two_requests(void)
+{
+    static const char *const before[2]={"GUEST RESET CF9","DISK TIMEOUT"};
+    HarnessExit kbc[1]={{0x7b,Out64,0,2,al_fe}}, cf9[1]={{0x7b,OutCf9,0,2,al_06}};
+    const UINT8 *vmcb=pages[0];
+    CHECK(setup());
+    cf9[0].info2=FIELD(UINT64,Rip)+2;
+    harness_script=cf9; harness_exits=1; parks_on_kick=6;
+    const char *stop=run(0);
+    CHECK(stop && !strcmp(stop,"GUEST RESET CF9") && board.stop.vcpu==0 && board.ports.power==StockPowerCf9 && harness_entries==1);
+    for (unsigned i=0;i<4;++i) {
+        CHECK(setup());
+        earlier=before[i&1]; samples=0;
+        kbc[0].info2=FIELD(UINT64,Rip)+2;
+        harness_script=kbc; harness_exits=1; parks_on_kick=6;
+        if (i<2) harness_on_entry=other_asks_first; else harness_on_ramfb=other_stops_meanwhile;
+        stop=run(0);
+        CHECK(stop==earlier && board.stop.vcpu==1 && harness_entries==1);
+        CHECK(board.ports.power==(i<2 ? StockPowerNone : StockPowerKbc)); /* the waiting one's write is never served */
+    }
+    return 0;
+}
+
 /* The stop of a lock that is never freed says who held it, whichever vCPU ran
  * into it. */
 static int names_the_holder(void)
@@ -282,8 +325,9 @@ int main(void)
     CHECK(!other_stops_answered());
     CHECK(!follower_parks());
     CHECK(!waiter_never_enters());
+    CHECK(!two_requests());
     CHECK(!names_the_holder());
     CHECK(!counters_of_the_run());
-    puts("stock board stop: PASS (STOP and kicks to every other vCPU; silent ones named with their marks; no send after a blocked one; one stop line, by the stopping processor only when the first one is silent; followers park; a queued vCPU never enters; the lock holder named; the run's counters once)");
+    puts("stock board stop: PASS (STOP and kicks to every other vCPU; silent ones named with their marks; no send after a blocked one; one stop line, by the stopping processor only when the first one is silent; followers park; a queued vCPU never enters; of two requests for a reset the first one counts; the lock holder named; the run's counters once)");
     return 0;
 }

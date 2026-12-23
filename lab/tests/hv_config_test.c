@@ -34,13 +34,26 @@ _Static_assert(HvCfgNpt == 0x01 && HvCfgEvent == 0x02 && HvCfgCpu == 0x04 && HvC
                HvCfgDisk == 0x10 && HvCfgBoot == 0x20 && HvCfgCounters == 0x40 && HvCfgProfile == 0x80 &&
                HvCfgAll == 0xff, "component bits");
 _Static_assert(HvCfgForcedExit == 0x100, "the forced exit's bit is above every component's and not in HvCfgAll");
-_Static_assert(HvCfgDiskCache == 0x400, "so is the disk cache's; 0x200 and 0x800 are the guest reset's");
+_Static_assert(HvCfgGuestReset == 0x200 && HvCfgTripleFaultReset == 0x800, "so are those of the guest's reset");
+_Static_assert(HvCfgDiskCache == 0x400, "and the disk cache's");
 _Static_assert(HvCfgNoWire == 0x1000, "the bit of an image without the wire is no component's either");
-_Static_assert(HV_CFG_MASK == EXPECT_MASK, "components compiled in");
-_Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG selects, and the forced exit's default");
 #ifndef EXPECT_FIX
 #define EXPECT_FIX 0 /* no fixture guest and no fault */
 #endif
+/* The board that starts at the reset vector, with or without a fault, resets
+ * the machine for its guest; an image with a fixture guest does not, except the
+ * reset fixture (B1h to B5h). */
+#ifndef EXPECT_RESET
+#define EXPECT_RESET (EXPECT_FIX == 0 || EXPECT_FIX == 0x10 || EXPECT_FIX == 0x20 || EXPECT_FIX == 0x70 || EXPECT_FIX == 0x80 || \
+                      EXPECT_FIX > 0xb0)
+#endif
+_Static_assert(HV_GUEST_RESET == EXPECT_RESET, "whether the guest's reset is the machine's");
+#ifndef EXPECT_FAULT_RESET
+#define EXPECT_FAULT_RESET (EXPECT_FIX == 0xb4) /* reset-fixture-shutdown alone */
+#endif
+_Static_assert(HV_CFG_MASK == (EXPECT_MASK | EXPECT_RESET << 9 | EXPECT_FAULT_RESET << 11),
+               "components compiled in, and the bits of the two resets");
+_Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG selects, and the forced exit's default");
 _Static_assert(HV_CFG_LINE_VERSION == 1 && HV_CFG_OPT == 0 && HV_CFG_FIXTURE == EXPECT_FIX,
                "fields the build did not state");
 

@@ -248,6 +248,41 @@ static BOOLEAN onvme_flush(UINT16 *status)
     cmd[1]=1; /* NSID */
     return onvme_io(cmd,TRUE,0,0,status);
 }
+/** End the controller's work in order, before the machine is reset or powered
+ * off (NVM Express Base Specification 2.0e, §3.6.1, physical p. 131): flush,
+ * delete the I/O submission queue, then its completion queue, set CC.SHN (bits
+ * 15:14, p. 66) to 01b and wait until CSTS.SHST (bits 3:2, p. 69) is 10b with
+ * CSTS.ST (bit 6, p. 68) clear. The specification recommends the notification
+ * before a warm reset too (p. 66).
+ * The controller is unusable afterwards: every later command is refused here.
+ * The last wait is bounded by ONVME_IO_TIMEOUT_TICKS of onvme_clock, which must
+ * be bound, and by a clock that goes backwards.
+ * @return NULL when the drive may lose power, also when it was never brought
+ *         up; else the board stop, "RESET DISK FLUSH" or "RESET DISK SHUTDOWN".
+ *         onvme_lost tells a lost flush apart. */
+static inline const char *onvme_shutdown(void)
+{
+    if (!onvme_ready) return NULL;
+    if (!onvme_flush(NULL)) return "RESET DISK FLUSH";
+    onvme_ready=FALSE;
+    UINT32 cmd[16];
+    onvme_zero(cmd,16);
+    cmd[10]=1; /* queue 1 */
+    cmd[0]=(UINT32)onvme_cid++<<16; /* 00h: Delete I/O Submission Queue (pp. 163, 179) */
+    if (!onvme_admin(cmd,NULL)) return "RESET DISK SHUTDOWN";
+    cmd[0]=0x04u|(UINT32)onvme_cid++<<16; /* Delete I/O Completion Queue (pp. 163, 178-179) */
+    if (!onvme_admin(cmd,NULL)) return "RESET DISK SHUTDOWN";
+    onvme_w32(0x14,(onvme_r32(0x14)&~(3u<<14))|(1u<<14));
+    const UINT64 first=onvme_clock();
+    UINT64 last=first;
+    while ((onvme_r32(0x1c)&0x4cu)!=0x08u) {
+        _mm_pause();
+        const UINT64 now=onvme_clock();
+        if (now<last || now-first>=ONVME_IO_TIMEOUT_TICKS) return "RESET DISK SHUTDOWN";
+        last=now;
+    }
+    return NULL;
+}
 /** Take the size of namespace 1 from its Identify data and check its format:
  * NSZE is bytes 7:0, NLBAF byte 25, FLBAS byte 26 with the index of the format
  * in use in bits 3:0 (and 6:5 when NLBAF is above 16), and the formats are

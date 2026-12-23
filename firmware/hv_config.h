@@ -106,7 +106,9 @@
  * them.
  *
  * Nor is `HV:RTC:NODATE`, printed when the machine's clock chip gives no date
- * (stock_uefi.h: stock_rtc_take_date).
+ * (stock_uefi.h: stock_rtc_take_date), nor, with HV_GUEST_RESET, the lines
+ * `HV:STOCK:BOOTCURRENT`, `HV:STOCK:FIRMWARE`, `HV:STOCK:RESET` and
+ * `HV:STOCK:POWEROFF` (stock_machine_end.h).
  *
  * A component that is off leaves no code and no string in the image: its
  * HV_LOG_<NAME>() body is removed by the preprocessor, at any optimisation
@@ -389,17 +391,6 @@
 #if HV_FAULT_REG && HV_FAULT_SMP
 #error hv_config.h: HV_FAULT_REG is not built together with HV_FAULT_SMP
 #endif
-/** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
- * board that starts at the reset vector with one vCPU, 0 with a fixture guest,
- * a probe or HV_STOCK_SMP = 2. Only the DEF field uses it here. It stands
- * behind the definition of every guest it names. */
-#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS || \
-    (defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2)
-#define HV_FORCED_EXIT_DEFAULT 0
-#else
-#define HV_FORCED_EXIT_DEFAULT 1
-#endif
-
 /** 1 only in the observation image of the processor start (stock_apstart.h).
  * It watches the start code of the guest at the reset vector, so it is not
  * built with a guest or a fault of another image. */
@@ -419,10 +410,69 @@
 #error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault, the TSC probe or the forced exit
 #endif
 
+/** 1 to 5 in the images reset-fixture, -kbc, -port92, -shutdown and -poweroff, 0
+ * in every other one: the board's one vCPU starts in reset_guest.asm, which asks
+ * for a reset or a power-off that way at every start. The one fixture guest with
+ * HV_GUEST_RESET = 1. */
+#ifndef HV_RESET_FIXTURE
+#define HV_RESET_FIXTURE 0
+#endif
+#if HV_RESET_FIXTURE < 0 || HV_RESET_FIXTURE > 5
+#error hv_config.h: HV_RESET_FIXTURE is 0 to 5
+#endif
+#if HV_RESET_FIXTURE && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 1
+#error hv_config.h: HV_RESET_FIXTURE is not built with HV_STOCK_SMP = 1 or 2
+#endif
+#if HV_RESET_FIXTURE && (defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE)
+#error hv_config.h: HV_RESET_FIXTURE is not built together with another guest or a fault
+#endif
+
+/** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
+ * board that starts at the reset vector with one vCPU, 0 with a fixture guest,
+ * a probe or HV_STOCK_SMP = 2. Only the DEF field uses it here. It stands
+ * behind the definition of every guest it names: before it a name would count
+ * as 0 without a word. */
+#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS || HV_RESET_FIXTURE || \
+    (defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2)
+#define HV_FORCED_EXIT_DEFAULT 0
+#else
+#define HV_FORCED_EXIT_DEFAULT 1
+#endif
+
+/** 1: a reset or a power-off by the guest is carried out on the machine
+ * (stock_machine_end.h); a triple fault only with HV_TRIPLE_FAULT_RESET as well.
+ * 0: each of them ends the run with a stop of its own. A fixture guest never
+ * resets on purpose, and a machine that started again would hide its failure, so
+ * 0 is the default there. Its MASK bit is HvCfgGuestReset. */
+#ifndef HV_GUEST_RESET
+#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS
+#define HV_GUEST_RESET 0
+#else
+#define HV_GUEST_RESET 1
+#endif
+#endif
+#if HV_GUEST_RESET != 0 && HV_GUEST_RESET != 1
+#error hv_config.h: HV_GUEST_RESET is 0 or 1
+#endif
+
+/** 1: a triple fault of the guest resets the machine too. 0: it ends the run as
+ * GUEST SHUTDOWN or GUEST TRIPLE FAULT. The board can cause one itself, by a
+ * wrong exception for example, and a machine that started again would repeat it
+ * without an end, with BootNext renewed each time. So 0 is the default; only the
+ * image reset-fixture-shutdown has 1. Its MASK bit is HvCfgTripleFaultReset. */
+#ifndef HV_TRIPLE_FAULT_RESET
+#define HV_TRIPLE_FAULT_RESET (HV_RESET_FIXTURE == 4)
+#endif
+#if HV_TRIPLE_FAULT_RESET != 0 && HV_TRIPLE_FAULT_RESET != 1
+#error hv_config.h: HV_TRIPLE_FAULT_RESET is 0 or 1
+#endif
+#if HV_TRIPLE_FAULT_RESET && !HV_GUEST_RESET
+#error hv_config.h: HV_TRIPLE_FAULT_RESET is built with HV_GUEST_RESET = 1 only
+#endif
+
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
- * A new component takes the next free bit; a bit is never reused. Bits 9 and
- * 11 (200h, 800h) are taken by the guest's reset, which is not in this file
- * yet. The next free bit is 13 (2000h). */
+ * A new component takes the next free bit; a bit is never reused. The next free
+ * bit is 13 (2000h). */
 enum {
     HvCfgNpt      = 1 << 0,
     HvCfgEvent    = 1 << 1,
@@ -434,14 +484,17 @@ enum {
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
     HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll */
-    HvCfgDiskCache  = 1 << 10, /* nor is this one, and never in DEF */
+    HvCfgGuestReset = 1 << 9,  /* nor is this one, and never in DEF */
+    HvCfgDiskCache  = 1 << 10, /* the same */
+    HvCfgTripleFaultReset = 1 << 11, /* the same */
     HvCfgNoWire     = 1 << 12  /* the same; set when HV_WIRE is 0 */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
-                     HV_FORCED_EXIT * HvCfgForcedExit | HV_DISK_CACHE * HvCfgDiskCache | \
+                     HV_FORCED_EXIT * HvCfgForcedExit | HV_GUEST_RESET * HvCfgGuestReset | \
+                     HV_DISK_CACHE * HvCfgDiskCache | HV_TRIPLE_FAULT_RESET * HvCfgTripleFaultReset | \
                      !HV_WIRE * HvCfgNoWire)
 /** What HV_BUILD_DEBUG alone selects, and the forced exit where it is on by
  * default. MASK ^ DEF includes the profile bit in bench, whether selected by
@@ -465,7 +518,8 @@ enum {
  * pages the board must refuse (HV_SMP_FIXTURE 3 to 6), 75h its #DB storm
  * (HV_SMP_FIXTURE 7); 91h the event fixture and 94h the multiprocessor fixture
  * with HV_FAULT_REG, 90h more than without it; A1h the breakpoint guest and A2h
- * its negative (HV_BREAKPOINTS). */
+ * its negative (HV_BREAKPOINTS); B1h to B5h the reset fixture
+ * (HV_RESET_FIXTURE 1 to 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -495,6 +549,8 @@ enum {
 #define HV_CFG_FIXTURE (0x50 + HV_FEXIT_EVENTS)
 #elif HV_BREAKPOINTS
 #define HV_CFG_FIXTURE (0xa0 + HV_BREAKPOINTS)
+#elif HV_RESET_FIXTURE
+#define HV_CFG_FIXTURE (0xb0 + HV_RESET_FIXTURE)
 #elif HV_APSTART_OBSERVE
 #define HV_CFG_FIXTURE 0x70
 #else

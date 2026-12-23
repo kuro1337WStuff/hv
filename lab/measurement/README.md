@@ -1078,7 +1078,7 @@ does not identify the hypervisor image.
 | `provenance ...` | [Provenance file](#provenance-file) |
 | `serial end dump is not between the benchmark exit counts` | the end-of-benchmark table is not where this run printed it |
 | `serial end dump is older than the guest end window ...` | guest log and serial log are from different runs |
-| `serial log has stop markers: ...` | the hypervisor stopped |
+| `serial log has stop markers: ...` | the hypervisor stopped, or the guest reset the machine or turned it off (`HV:STOCK:FIRMWARE`, `HV:STOCK:RESET`, `HV:STOCK:POWEROFF`, `HV:STOCK:FAIL`) |
 | `hv run did not PASS`, `window <name>: status <status>` | the guest reported a failure (`rejected`, `protocol`, `short`, `bad_version`, `no_mark`, `mark_failed`, `session_replaced`) |
 | `window <name>: rows ..., sum ..., total ... differ` | an exit the run loop counted has no EXITCODE row |
 | `window <name>: tiling flag contradicts its numbers`, `... intervals do not tile and no TSC anomaly` | host + guest + serial + fast-path cycles differ from the elapsed TSC |

@@ -81,7 +81,7 @@ int main(void)
     const UINT64 clock_before=harness_clock;
     CHECK(!stock_acpi_blob_len && !stock_acpi_dir_len);
     CHECK(!stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,1,harness_records,&cpu.clock));
-    CHECK(stock_acpi_blob_len==716u && stock_acpi_dir_len==196u); /* built before the first entry */
+    CHECK(stock_acpi_blob_len==732u && stock_acpi_dir_len==196u); /* built before the first entry */
 
     /* vCPU record: every byte, against a record built from the numbers above. */
     { StockVcpu want; memset(&want,0,sizeof want);
@@ -165,7 +165,7 @@ int main(void)
     { static StockBoard second;
       CHECK(!stock_acpi_build(2));
       const UINT32 two=stock_acpi_blob_len;
-      CHECK(two!=716u);
+      CHECK(two!=732u);
       memset(harness_records,0xa5,sizeof harness_records);
       CHECK(!stock_board_cold(&second,arena,HARNESS_FEATURES,HarnessVector5,2,harness_records,&cpu.clock));
       CHECK(second.ports.vcpus==2 && stock_acpi_blob_len==two);

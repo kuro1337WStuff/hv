@@ -57,7 +57,7 @@ static void header(uint8_t *t, const char *signature, uint32_t len, uint8_t revi
 }
 static void seal(uint8_t *t, uint32_t len) { t[9]=0; t[9]=(uint8_t)(0u-sum(t,len)); }
 
-static const uint8_t board_aml[145] = {
+static const uint8_t board_aml[159] = {
     0x10,0x40,0x09,0x5c,0x5f,0x53,0x42,0x5f,0x5b,0x82,0x47,0x08,
     0x50,0x43,0x49,0x30,0x08,0x5f,0x48,0x49,0x44,0x0c,0x41,0xd0,
     0x0a,0x08,0x08,0x5f,0x43,0x49,0x44,0x0c,0x41,0xd0,0x0a,0x03,
@@ -71,6 +71,8 @@ static const uint8_t board_aml[145] = {
     0x79,0x00,0x14,0x16,0x5f,0x50,0x52,0x54,0x00,0xa4,0x12,0x0e,
     0x01,0x12,0x0b,0x04,0x0c,0xff,0xff,0x1f,0x00,0x00,0x00,0x0a,
     0x10,
+    0x08,0x5c,0x5f,0x53,0x35,0x5f,0x12,0x07,0x04,0x0a,0x07,0x00, /* Name(\_S5, Package(4){7,0,0,0}) */
+    0x00,0x00,
 };
 /* One Processor Local APIC record (UID 0, APIC ID 0, enabled), the I/O APIC
  * (ID 1, FEC00000h, GSI base 0) and the override of ISA IRQ0 to GSI 2. */
@@ -84,7 +86,7 @@ static void gas(uint8_t *p, uint8_t bits, uint16_t port)
 {
     p[0]=1; p[1]=bits; p[4]=(uint8_t)port; p[5]=(uint8_t)(port>>8);
 }
-enum { OneBlob=716, Xsdt=0, Fadt=80, Facs=328, Dsdt=392, Madt=576, Mcfg=656 };
+enum { OneBlob=732, Xsdt=0, Fadt=80, Facs=328, Dsdt=392, Madt=592, Mcfg=672 };
 static void expected_blob(uint8_t b[OneBlob])
 {
     memset(b,0,OneBlob);
@@ -97,12 +99,13 @@ static void expected_blob(uint8_t b[OneBlob])
     le32(f+0x38,0x600); le32(f+0x40,0x604); le32(f+0x4c,0x608); le32(f+0x50,0x620);
     f[0x58]=4; f[0x59]=2; f[0x5b]=4; f[0x5c]=4;
     f[0x6c]=0x32; /* the century's index; no day alarm, no month alarm */
+    le32(f+0x70,0x400); gas(f+0x74,8,0xcf9); f[0x80]=6; /* reset register: supported, port, value */
     gas(f+0x94,32,0x600); gas(f+0xac,16,0x604); gas(f+0xd0,32,0x608); gas(f+0xdc,32,0x620);
     seal(f,244);
     memcpy(b+Facs,"FACS",4); le32(b+Facs+4,64); b[Facs+0x20]=2;
-    header(b+Dsdt,"DSDT",181,2);
+    header(b+Dsdt,"DSDT",195,2);
     memcpy(b+Dsdt+36,board_aml,sizeof board_aml);
-    seal(b+Dsdt,181);
+    seal(b+Dsdt,195);
     header(b+Madt,"APIC",74,3);
     le32(b+Madt+36,0xfee00000u); le32(b+Madt+40,1);
     memcpy(b+Madt+44,madt_one,sizeof madt_one);
@@ -147,15 +150,25 @@ static uint32_t pkg(const uint8_t *p, const uint8_t *end, uint32_t *value)
     *value=v;
     return 1+follow;
 }
-/* The DSDT's term list: Scope(\_SB) packages holding Device objects. A device
+/* The DSDT's term list: Scope(\_SB) packages holding Device objects, and one
+ * Name(\_S5) with a package of four integers, the first of them 7. A device
  * whose first object is _HID with a string is a processor device and must be
  * exactly _HID "ACPI0007" and an integer _UID; any other device is skipped by
  * its length. seen[u] counts the processor devices with _UID u. */
 static int devices(const uint8_t *p, const uint8_t *end, unsigned seen[256], unsigned *count)
 {
     static char names[256][4];
+    unsigned soft_off=0;
     while (p<end) {
         uint32_t len=0, used;
+        if (*p==0x08) {
+            static const uint8_t body[6]={4,0x0a,7,0,0,0};
+            CHECK(end-p>=14 && !memcmp(p+1,"\\_S5_",5) && p[6]==0x12);
+            used=pkg(p+7,end,&len);
+            CHECK(used==1 && len==used+sizeof body && !memcmp(p+7+used,body,sizeof body));
+            ++soft_off; p+=7+len;
+            continue;
+        }
         CHECK(*p==0x10);
         used=pkg(p+1,end,&len);
         CHECK(used && len>=used+5 && !memcmp(p+1+used,"\\_SB_",5));
@@ -178,6 +191,7 @@ static int devices(const uint8_t *p, const uint8_t *end, unsigned seen[256], uns
         }
         p=scope_end;
     }
+    CHECK(soft_off==1);
     return 0;
 }
 /* A table header against the one-vCPU one. Two fields may differ with the
@@ -199,7 +213,7 @@ static int same_board(const uint8_t *b, const uint8_t *const table[5], unsigned 
     CHECK(!memcmp(table[0],one+Fadt,244)); /* FACP: nothing differs */
     CHECK(!memcmp(table[1],one+Facs,64));  /* FACS: nothing differs */
     CHECK(!memcmp(table[4],one+Mcfg,60));  /* MCFG: nothing differs, only its address */
-    /* DSDT: header but Length and Checksum, then the board's own 145 AML
+    /* DSDT: header but Length and Checksum, then the board's own 159 AML
      * bytes; the processor devices follow them. */
     CHECK(same_header(table[2],one+Dsdt) && !memcmp(table[2]+36,one+Dsdt+36,sizeof board_aml));
     /* MADT: header but Length and Checksum, the local APIC address and flags,
@@ -327,7 +341,7 @@ int main(void)
     /* Sizes: MADT 8 bytes and, from two vCPUs on, a 29-byte device per vCPU
      * behind a 5-byte scope name and its opcode and length. */
     static const struct { unsigned n; uint32_t len; } sized[]={
-        {1,716},{2,788},{3,828},{4,868},{8,1012},{9,1052},{254,10116}};
+        {1,732},{2,804},{3,844},{4,876},{8,1028},{9,1060},{254,10132}};
     for (unsigned i=0;i<sizeof(sized)/sizeof(sized[0]);++i) {
         const unsigned n=sized[i].n;
         const uint32_t len=sized[i].len;
@@ -357,7 +371,7 @@ int main(void)
         const uint8_t madt_id=stock_acpi_blob[rd32(stock_acpi_blob+60)+44+8*n+2];
         CHECK(madt_id==(uint8_t)n && ioapic_id_reads(&board,(uint32_t)madt_id<<24));
     }
-    CHECK(stock_acpi_blob_len==10116 && sizeof stock_acpi_blob==10116);
+    CHECK(stock_acpi_blob_len==10132 && sizeof stock_acpi_blob==10132);
 
     /* The ID register before any write, and what a write leaves in it, on a
      * board that was never written: 0 as the first write, another ID, the
