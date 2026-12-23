@@ -179,6 +179,19 @@ static int timer_refused(void)
     CHECK(times("HV:FEXIT:TEST:")==1 && line_of("HV:FEXIT:TEST:",VCPU2) && !line_of("HV:FEXIT:TOTAL:",VCPU2));
     return 0;
 }
+/* A processor that set its timer up and then does not answer the stop: its
+ * record can still change, so it is named and gets no totals. */
+static int silent_with_a_timer(void)
+{
+    CHECK(setup());
+    CHECK(!join(HarnessVector5));
+    absent[3]=1;
+    const char *stop=run_first();
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && where[2]==Parked && where[3]==Asleep);
+    CHECK(stock_board_smp.cpu[2]->fexit.installed && said("HV:SMP:STOP:SILENT=0000000000000003:MARK=0000000000000000\r\n"));
+    CHECK(line_of("HV:FEXIT:TOTAL:",VCPU1)==HV_DBG_COUNTERS && !line_of("HV:FEXIT:TOTAL:",VCPU2));
+    return 0;
+}
 #endif
 
 /* Every processor that can run a vCPU ends in its first wait, and a stop of
@@ -370,6 +383,7 @@ int main(void)
     CHECK(!silent_processor());
 #if HV_FORCED_EXIT
     CHECK(!timer_refused());
+    CHECK(!silent_with_a_timer());
 #endif
     CHECK(!other_apic(3,0x400));
     CHECK(!other_apic(3,0x1000));

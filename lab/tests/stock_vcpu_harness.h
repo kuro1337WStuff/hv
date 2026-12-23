@@ -115,10 +115,11 @@ static UINT8 *harness_other_idt(void);
 #include "../../firmware/stock_uefi.h"
 
 #if HV_FORCED_EXIT
-/* stock_forced_exit.asm: only run_standalone_l2 names these; here the window
- * is a member of harness_fexit_ops. */
+/* stock_forced_exit.asm: only run_standalone_l2 names these. Its window finds
+ * what the one of harness_fexit_ops finds. */
 const UINT64 StockDlGateTargets[StockFexitGates]={1};
-void StockDlWindow(StockFexitCounts *counts) { (void)counts; }
+static void harness_window(void *context, StockFexitCounts *counts);
+void StockDlWindow(StockFexitCounts *counts) { harness_window(NULL,counts); }
 #if HV_STOCK_SMP >= 2
 UINT64 StockDlNmiNext, StockDlFaultNext;
 #endif
@@ -301,8 +302,10 @@ __declspec(noreturn) void StockApPark(void) { if (harness_on_park) harness_on_pa
 void RunGprGuest(UINTN vmcb_pa, UINT64 frame[14]) { (void)vmcb_pa; (void)frame; }
 void StockApLoadTables(const UINT8 *gdtr, const UINT8 *idtr, UINT16 tss) { (void)gdtr; (void)idtr; (void)tss; }
 void StockApEntry(void) {}
-void StockApFault(void) {}
-void StockNmiGate(void) {}
+/* Counted, and so two functions: the linker may fold equal ones into one. */
+static unsigned harness_fault_marks, harness_nmi_gates;
+void StockApFault(void) { ++harness_fault_marks; }
+void StockNmiGate(void) { ++harness_nmi_gates; }
 volatile long StockNmiBoardStop;
 StockSmpApRow *StockApTable;
 UINT32 StockApCount;

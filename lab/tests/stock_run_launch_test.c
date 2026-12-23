@@ -9,9 +9,12 @@
  * was changed before the refusal is set by hand. No guest instruction runs:
  * the first entry ends in INVALID VMCB.
  *
- * With /DHV_FORCED_EXIT=1 one other case runs: the first processor's setup of
+ * With /DHV_FORCED_EXIT=1 two other cases run. The first processor's setup of
  * the forced exit is refused, and the processors that hold for the join are
- * released. An accepted setup needs a local APIC and is not tested here.
+ * released. And it is accepted: the local APIC is the harness's, in x2APIC
+ * mode, where its registers are MSRs, so that the board's own access functions
+ * reach it. The gates of stock_forced_exit.asm do not run here
+ * (stock_forced_exit_gate_test.c has them): the test follows their two pointers.
  *
  * Needs the staged build inputs (see the harness) and the pinned firmware
  * under build\w01. From the checkout root:
@@ -23,9 +26,11 @@
 #define HV_STOCK_SMP 2
 #include <Uefi.h>
 #include <intrin.h>
+#include <string.h>
 
 /* ---- the machine ---- */
 enum { Stgi=1, Clgi, WriteMsr };
+enum { OldHsave=0x1234000, OldVmCr=8 };
 static struct { int kind; unsigned index; UINT64 value; } host_log[64];
 static unsigned logged_writes;
 static void note(int kind, unsigned index, UINT64 value)
@@ -33,6 +38,31 @@ static void note(int kind, unsigned index, UINT64 value)
     if (logged_writes<64) { host_log[logged_writes].kind=kind; host_log[logged_writes].index=index; host_log[logged_writes].value=value; }
     ++logged_writes;
 }
+static UINT64 machine_vm_cr;
+static UINT8 machine_idt[4096], machine_pic[2]; /* pic: the masks of the two 8259s */
+/* The host when GIF is set again: what was held is taken from then on, an INIT
+ * as VM_CR.R_INIT says, an interrupt through this IDT. */
+static struct { UINT64 vm_cr; UINT8 idt[4096], pic[2]; } machine_at_stgi;
+static void machine_stgi(void)
+{
+    note(Stgi,0,0);
+    machine_at_stgi.vm_cr=machine_vm_cr;
+    memcpy(machine_at_stgi.idt,machine_idt,sizeof machine_idt);
+    memcpy(machine_at_stgi.pic,machine_pic,sizeof machine_pic);
+}
+static void machine_sidt(void *idtr)
+{
+    const UINT16 limit=sizeof machine_idt-1;
+    const UINT64 base=(UINTN)machine_idt;
+    memcpy(idtr,&limit,2); memcpy((UINT8 *)idtr+2,&base,8);
+}
+static void machine_wrmsr(unsigned index, UINT64 value); /* behind the harness, which has the local APIC */
+#if HV_FORCED_EXIT
+static UINT8 machine_in(UINT16 port) { return port==0x21 ? machine_pic[0] : port==0xa1 ? machine_pic[1] : 0xff; }
+static void machine_out(UINT16 port, UINT8 value) { if (port==0x21) machine_pic[0]=value; else if (port==0xa1) machine_pic[1]=value; }
+#define __inbyte(port) machine_in(port)
+#define __outbyte(port,value) machine_out((port),(value))
+#endif
 static void machine_cpuid(int r[4], unsigned leaf)
 {
     r[0]=r[1]=r[2]=r[3]=0;
@@ -53,9 +83,10 @@ static void machine_cpuid(int r[4], unsigned leaf)
 }
 #define __cpuid(r,leaf) machine_cpuid((r),(unsigned)(leaf))
 #define __cpuidex(r,leaf,subleaf) machine_cpuid((r),(unsigned)(leaf))
-#define __writemsr(index,value) note(WriteMsr,(unsigned)(index),(UINT64)(value))
+#define __writemsr(index,value) machine_wrmsr((unsigned)(index),(UINT64)(value))
 #define __svm_clgi() note(Clgi,0,0)
-#define __svm_stgi() note(Stgi,0,0)
+#define __svm_stgi() machine_stgi()
+#define __sidt(idtr) machine_sidt(idtr)
 #define __readeflags() ((UINT64)2)
 #define __readcr2() ((UINT64)0)
 #define __readcr3() ((UINT64)0x1000)
@@ -69,29 +100,47 @@ static void machine_cpuid(int r[4], unsigned leaf)
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 
 static _Alignas(4096) UINT8 reservation[(size_t)StandaloneGuestPages*W01Page];
-enum { OldHsave=0x1234000, OldVmCr=8 };
+static UINT64 apic_base=0xfee00900u;
 #if HV_FORCED_EXIT
 static unsigned apic_base_reads;
 static StockSmpCpu others[3];
 /* The APIC base is read by the admission (w01_host_ready), by the bring-up and
  * then by the setup of the forced exit. Before that third reading a bring-up
- * that is not refused has left its processors: here slot 1 was not admitted and
- * slot 2 holds for the join. The local APIC reads as switched off, so the setup
- * is refused before it touches anything. */
-static UINT64 third_reading(void)
+ * that is not refused has left its processors: `brought_up` does it. */
+static void (*brought_up)(void);
+/* Slot 1 was not admitted and slot 2 holds for the join. The local APIC reads
+ * as switched off, so the setup is refused before it touches anything. */
+static void one_holds(void)
 {
     others[1].state=others[2].state=StockSmpDone;
     others[1].verdict=StockSmpSvmDisabled; others[2].verdict=StockSmpAdmitted; others[2].pass=TRUE;
     stock_smp.cpu=others; stock_smp.cpus=3;
-    return 0xfee00100u;
+    apic_base=0xfee00100u;
+}
+/* Slot 1 was not admitted, so the board has one vCPU all the same, and the
+ * bring-up has redirected INITs. */
+static void nobody_holds(void)
+{
+    others[1].state=StockSmpDone; others[1].verdict=StockSmpSvmDisabled;
+    stock_smp.cpu=others; stock_smp.cpus=2; stock_smp.refusal=NULL;
+    machine_vm_cr=OldVmCr|2;
 }
 #endif
 static UINT64 at_msr(unsigned index)
 {
 #if HV_FORCED_EXIT
-    if (index==0x1b && ++apic_base_reads==3) return third_reading();
+    if (index>=0x800 && index<0x900) return harness_apic_read(NULL,(index-0x800)<<4);
+    if (index==0x1b && ++apic_base_reads==3 && brought_up) brought_up();
 #endif
-    return index==0x1b ? 0xfee00900u : index==MSR_HSAVE ? OldHsave : 0;
+    return index==0x1b ? apic_base : index==MSR_HSAVE ? OldHsave : index==MSR_VM_CR ? machine_vm_cr : 0;
+}
+static void machine_wrmsr(unsigned index, UINT64 value)
+{
+#if HV_FORCED_EXIT
+    if (index>=0x800 && index<0x900) { harness_apic_write(NULL,(index-0x800)<<4,(UINT32)value); return; }
+#endif
+    if (index==MSR_VM_CR) machine_vm_cr=value;
+    note(WriteMsr,index,value);
 }
 static int read_flash(const char *path, UINT8 *to, size_t bytes)
 {
@@ -108,12 +157,15 @@ static unsigned last(int kind, unsigned index)
     return 64;
 }
 
-/* One launch. VM_CR was changed by the bring-up or not. */
-static const char *launch(BOOLEAN vm_cr_changed)
+/* One launch with `count` scripted exits, then INVALID VMCB. VM_CR was changed
+ * by the bring-up or not. */
+static const char *launch(BOOLEAN vm_cr_changed, const HarnessExit *script, unsigned count)
 {
+    machine_vm_cr=OldVmCr; memset(&machine_at_stgi,0,sizeof machine_at_stgi);
+    memset(&stock_bsp,0,sizeof stock_bsp); /* the image launches once, with a cold record */
     memset(&stock_smp,0,sizeof stock_smp);
     stock_smp.refusal="REFUSED BY THE TEST"; stock_smp.vm_cr=OldVmCr; stock_smp.vm_cr_changed=vm_cr_changed;
-    logged_writes=0; harness_serial[0]=0; harness_entries=0; harness_exits=0; harness_script=0;
+    logged_writes=0; harness_serial[0]=0; harness_entries=0; harness_exits=count; harness_script=script;
     return run_standalone_l2(reservation);
 }
 
@@ -122,11 +174,57 @@ static const char *launch(BOOLEAN vm_cr_changed)
  * hold for it: they are released all the same, and find no board. */
 static int others_are_released(void)
 {
-    memset(others,0,sizeof others); apic_base_reads=0;
-    const char *stop=launch(TRUE);
+    memset(others,0,sizeof others); apic_base_reads=0; brought_up=one_holds;
+    const char *stop=launch(TRUE,NULL,0);
     CHECK(stop && !strcmp(stop,"HOST APIC DISABLED") && apic_base_reads==3 && !harness_entries);
     CHECK(others[2].join && !others[1].join && !stock_board.smp);
     CHECK(last(WriteMsr,MSR_VM_CR)<last(Stgi,0) && last(Stgi,0)<64);
+    return 0;
+}
+
+static unsigned reports, halts, nmi_went_wrong;
+static void image_reports(void) { ++reports; } /* what StockDlNmiNext and StockDlFaultNext are in the image: StockDlNmiReport */
+static void image_halts(void) { ++halts; }     /* and L1Halt */
+/* In the first guest: the gates send an NMI that is not the timer window's, and
+ * a processor that took a fault, to where the two pointers lead. Then the
+ * board's timer is due. */
+static void at_first_entry(unsigned n)
+{
+    if (n) return;
+    ((void (*)(void))(UINTN)StockDlNmiNext)();
+    nmi_went_wrong=halts+harness_fault_marks;
+    ((void (*)(void))(UINTN)StockDlFaultNext)();
+    harness_apic.pending=1;
+}
+/* A launch whose timer is set up, with the bring-up refused and with it on. The
+ * timer ends a guest's run. An NMI of another window reaches the gate that
+ * knows the kicks, and a fault leaves its mark, if there are other processors;
+ * without them both stay the image's. The host is as before when GIF is set:
+ * the setup found R_INIT set by the bring-up and puts that back, so what the
+ * bring-up changed has to be undone after it. */
+static int launched_with_a_timer(void)
+{
+    static const HarnessExit timer_exit[1]={{0x60,0,0,0,0}};
+    static UINT8 idt[sizeof machine_idt];
+    for (size_t i=0;i<sizeof idt;++i) idt[i]=(UINT8)(i*7+3);
+    for (unsigned on=0;on<2;++on) {
+        memcpy(machine_idt,idt,sizeof idt); machine_pic[0]=0xb8; machine_pic[1]=0x8e;
+        harness_apic_cold();
+        memset(others,0,sizeof others); apic_base_reads=0; apic_base=0xfee00d00u; brought_up=on ? nobody_holds : NULL;
+        StockDlNmiNext=(UINTN)image_reports; StockDlFaultNext=(UINTN)image_halts;
+        reports=halts=harness_nmi_gates=harness_fault_marks=0; nmi_went_wrong=1;
+        harness_on_entry=at_first_entry;
+        const char *stop=launch((BOOLEAN)(on!=0),timer_exit,1);
+        harness_on_entry=0;
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && apic_base_reads==3 && !stock_board.smp);
+        CHECK(harness_apic.eois==2); /* the self-test's interrupt and the exit's */
+        CHECK((strstr(harness_serial,"HV:FEXIT:ON:X2=0000000000000001:")!=0)==HV_DBG_BOOT);
+        CHECK((strstr(harness_serial,"HV:FEXIT:TOTAL:EXITS=0000000000000001:")!=0)==HV_DBG_COUNTERS);
+        CHECK(harness_nmi_gates==on && reports==1u-on && !nmi_went_wrong);
+        CHECK(harness_fault_marks==on && halts==1u-on);
+        CHECK(machine_at_stgi.vm_cr==OldVmCr);
+        CHECK(!memcmp(machine_at_stgi.idt,idt,sizeof idt) && machine_at_stgi.pic[0]==0xb8 && machine_at_stgi.pic[1]==0x8e);
+    }
     return 0;
 }
 #else
@@ -134,7 +232,7 @@ static int others_are_released(void)
  * after it. */
 static int host_is_restored(void)
 {
-    const char *stop=launch(TRUE);
+    const char *stop=launch(TRUE,NULL,0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && logged_writes<64);
     const unsigned vm_cr=last(WriteMsr,MSR_VM_CR), hsave=last(WriteMsr,MSR_HSAVE), efer=last(WriteMsr,MSR_EFER), stgi=last(Stgi,0);
     CHECK(vm_cr<64 && hsave<64 && efer<64 && stgi<64);
@@ -146,7 +244,7 @@ static int host_is_restored(void)
 /* A bring-up that changed nothing has nothing put back. */
 static int nothing_to_restore(void)
 {
-    const char *stop=launch(FALSE);
+    const char *stop=launch(FALSE,NULL,0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && last(WriteMsr,MSR_VM_CR)==64);
     return 0;
 }
@@ -161,7 +259,8 @@ int main(void)
     harness_on_msr=at_msr; harness_host_gdt=1;
 #if HV_FORCED_EXIT
     CHECK(!others_are_released());
-    puts("stock run launch: PASS (the forced exit refused on the first processor: the others are released, no entry)");
+    CHECK(!launched_with_a_timer());
+    puts("stock run launch: PASS (the forced exit refused on the first processor: the others are released, no entry; accepted: the timer ends a run, NMIs and faults go where the bring-up says, the host is as before at STGI)");
 #else
     CHECK(!host_is_restored());
     CHECK(!nothing_to_restore());

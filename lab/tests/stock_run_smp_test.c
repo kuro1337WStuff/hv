@@ -2034,6 +2034,91 @@ static int no_count_in_the_wait(void)
     return 0;
 }
 
+static UINT64 count_ends;
+static void look_at_the_end_of_the_count(unsigned n)
+{
+    if (!n) count_ends=harness_apic.loaded_at+harness_apic.reg[StockFexitInitialCount/16]/5;
+}
+/* Another processor's reading has put the board clock ahead of this one's by
+ * 0.3 ms. The count is for the 1 ms to the deadline on the own clock: one for
+ * the 0.7 ms on the board's would end the guest's run too early. */
+static int count_from_the_own_reading(void)
+{
+    CHECK(forced_setup());
+    arm_timer(); board.clock.floor+=3000;
+    count_ends=0; harness_on_entry=look_at_the_end_of_the_count;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+    CHECK(count_ends>=board.clock.epoch+10000 && count_ends<board.clock.epoch+10100);
+    return 0;
+}
+
+static StockFexit record_at_release;
+static void remember_the_record(void) { memcpy(&record_at_release,&cpu[0].fexit,sizeof record_at_release); }
+static void compare_the_record(unsigned n)
+{
+    (void)n;
+    if (memcmp(&record_at_release,&cpu[0].fexit,sizeof record_at_release)) ++moved;
+}
+/* As nothing_after_the_release(), for the timer's record: another processor
+ * prints it in a snapshot as soon as it has the lock. */
+static int timer_written_before_the_release(void)
+{
+    CHECK(forced_setup());
+    arm_timer(); moved=0;
+    on_unlock=remember_the_record; harness_on_entry=compare_the_record;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,2);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3 && cpu[0].fexit.arms && !moved);
+    return 0;
+}
+
+/* The RTC is on. While a waiting processor polls the clock and raises its
+ * edges, a vCPU that enters the guest arms nothing for them; when nobody polls
+ * it does. */
+static int rtc_while_somebody_polls(void)
+{
+    for (unsigned polls=0;polls<2;++polls) {
+        CHECK(forced_setup());
+        second_runs(); rtc_entry(Vector,0); board.rtc_next_ns=1000000;
+        if (polls) { smp.wait.timekeeper=1; vcpu[1].words.state=StockVcpuPolling; }
+        count_at_entry=0; harness_on_entry=look_at_the_count;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK(polls ? !count_at_entry : count_at_entry!=0);
+    }
+    return 0;
+}
+
+#if HV_DBG_COUNTERS
+static unsigned readings_held;
+static void timer_while_held(unsigned n)
+{
+    if (n) return;
+    harness_apic.pending=1;
+    stock_board_lock_draw(&board.lock,&other,1,0); other_holds=1; readings_held=0;
+}
+/* The exit reads the clock once before it asks for the lock. */
+static void release_after_a_millisecond(void)
+{
+    if (!other_holds || !readings_held++) return;
+    harness_clock+=10000; other_holds=0;
+    stock_board_lock_release(&board.lock);
+}
+/* LOCKWAIT shows that another processor held the lock when the timer ended the
+ * guest's run. */
+static int lock_wait_of_a_timer_exit(void)
+{
+    static const HarnessExit timer_exit[1]={{0x60,0,0,0,0}};
+    CHECK(forced_setup());
+    other_holds=0; harness_on_entry=timer_while_held; harness_on_clock=release_after_a_millisecond;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],timer_exit,1);
+    harness_on_clock=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && cpu[0].fexit.exits==1);
+    CHECK(cpu[0].fexit.lockwait>=1000000 && cpu[0].fexit.lockwait<1100000);
+    return 0;
+}
+#endif
+
 /** Both processors with a timer of their own and numbered, as the join leaves
  * them. */
 static int both_set_up(void)
@@ -2222,8 +2307,12 @@ int main(void)
     CHECK(!forced_exit_between_two_reports());
     CHECK(!higher_vector_at_a_given_up_entry());
     CHECK(!no_count_in_the_wait());
+    CHECK(!count_from_the_own_reading());
+    CHECK(!timer_written_before_the_release());
+    CHECK(!rtc_while_somebody_polls());
     CHECK(!losses_of_the_board());
 #if HV_DBG_COUNTERS
+    CHECK(!lock_wait_of_a_timer_exit());
     CHECK(!snapshot_of_all());
 #endif
 #endif
