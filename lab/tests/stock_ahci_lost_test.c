@@ -17,7 +17,7 @@ typedef unsigned char BOOLEAN;
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
-enum { List=0x1000, Table0=0x2000, Table1=0x3000, Data0=0x10000, Data1=0x40000, RamBytes=0x50000 };
+enum { List=0x1000, Table0=0x2000, Table1=0x3000, Data0=0x10000, Data1=0x40000, RamBytes=0xb0000 };
 enum { ReadDmaExt=0x25, WriteDmaExt=0x35, Identify=0xec, StandbyImmediate=0xe0, FlushCache=0xe7, FlushCacheExt=0xea,
        SetFeatures=0xef, Standby=0xe2, Sleep=0xe6 };
 
@@ -282,7 +282,7 @@ static int answers(AhciState *a)
     /* An HBA reset leaves both addresses of the port: a command works after it
      * without a new PxCLB and PxFB, and nothing is written at address 40h. */
     CHECK(store(a,0x104,3) && store(a,0x10c,5) && store(a,0x04,1) && load(a,0x100)==List && load(a,0x104)==3 &&
-          load(a,0x108)==Fis && load(a,0x10c)==5 && !load(a,0x118));
+          load(a,0x108)==Fis && load(a,0x10c)==5 && !load(a,0x118) && !load(a,0x110));
     memset(guest+Fis,0xee,0x100); memset(guest,0xee,0x100);
     CHECK(store(a,0x104,0) && store(a,0x10c,0) && store(a,0x118,0x11) && store(a,0x138,1) && a->last_ok);
     CHECK(guest[Fis+0x40]==0x34 && guest[0x40]==0xee);
@@ -292,6 +292,17 @@ static int answers(AhciState *a)
     CHECK(a->cmd_fail==1 && load(a,0x120)==0x451 && guest[Fis+0x40]==0xee);
     CHECK(sized(0x00,0,0,1,512,512,a) && store(a,0x108,Fis) && store(a,0x10c,1) && store(a,0x138,1));
     CHECK(a->cmd_fail==1 && load(a,0x120)==0x451 && guest[Fis+0x40]==0xee);
+    /* Nor into the legacy hole, behind guest memory, or into a device. */
+    static const uint32_t outside[3]={0xa0000,0x80000000u,0xfee00000u};
+    for (unsigned i=0;i<3;++i) {
+        memset(guest+0xa0000,0xee,0x100);
+        CHECK(sized(0x00,0,0,1,512,512,a) && store(a,0x108,outside[i]) && store(a,0x138,1));
+        CHECK(a->cmd_fail==1 && load(a,0x120)==0x451 && guest[0xa0040]==0xee);
+    }
+    /* Two commands of one PxCI store: the area holds the answer of the last. */
+    CHECK(sized(0xe5,0,0,1,512,512,a) && store(a,0x108,Fis)); put32(List,0);
+    command(1,Table1,0x90,Data1,1);
+    CHECK(store(a,0x138,3) && a->cmd_count==2 && fis_is(0x50,1,1,0x40,1));
     return 0;
 }
 
