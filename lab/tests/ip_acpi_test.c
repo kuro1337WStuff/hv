@@ -102,9 +102,29 @@ static int check_processors(void)
     return 0;
 }
 
+static int check_reset(void)
+{
+    uint8_t value=0x11;
+    make();
+    uint8_t *f=mem+Fadt;
+    CHECK(!ip_acpi_reset_port(f,276,&value) && value==0x11);         /* a table without one */
+    put32(Fadt+112,1u<<10); f[116]=1; f[117]=8; f[118]=0; put64(Fadt+120,0xcf9); f[128]=6;
+    CHECK(ip_acpi_reset_port(f,276,&value)==0xcf9 && value==6);
+    CHECK(ip_acpi_reset_port(f,129,&value)==0xcf9);
+    value=0x11;
+    CHECK(!ip_acpi_reset_port(f,128,&value));                        /* ends before the value */
+    put32(Fadt+112,~(1u<<10)); CHECK(!ip_acpi_reset_port(f,276,&value)); put32(Fadt+112,1u<<10);
+    f[116]=0; CHECK(!ip_acpi_reset_port(f,276,&value));              /* memory */
+    f[116]=2; CHECK(!ip_acpi_reset_port(f,276,&value)); f[116]=1;    /* PCI */
+    f[117]=16; CHECK(!ip_acpi_reset_port(f,276,&value)); f[117]=8;
+    f[118]=1; CHECK(!ip_acpi_reset_port(f,276,&value)); f[118]=0;
+    put64(Fadt+120,0x10cf9); CHECK(!ip_acpi_reset_port(f,276,&value) && value==0x11);
+    return 0;
+}
+
 int main(void)
 {
-    if (check_find() || check_refusals() || check_processors()) return 1;
-    puts("ip_acpi: finder, refusals and the one-processor rule passed");
+    if (check_find() || check_refusals() || check_processors() || check_reset()) return 1;
+    puts("ip_acpi: finder, refusals, the one-processor rule and the reset port passed");
     return 0;
 }

@@ -1,5 +1,6 @@
 /** @file What the in-place hypervisor reads from the machine's ACPI tables before it
- * enters: a table by its signature, and whether the machine has one processor.
+ * enters: a table by its signature, whether the machine has one processor, and how it
+ * is reset.
  *
  * Page numbers are physical pages of ACPI 6.6: RSDP pp. 175-176, table header p. 176,
  * XSDT p. 181, MADT pp. 204-207, Multiprocessor Wakeup Structure pp. 221-222.
@@ -70,5 +71,21 @@ static inline const char *ip_acpi_one_processor(const uint8_t *madt, uint32_t le
     for (uint32_t off = 44; off < len; off += madt[off + 1])
         if (madt[off] == 0x10) return "PROCESSOR MAILBOX";
     return census->count + census->unaddressable > 1 ? "MORE THAN ONE PROCESSOR" : 0;
+}
+
+/** The port whose write resets the machine: RESET_REG, a Generic Address Structure at
+ * 116, and RESET_VALUE at 128 (p. 187), valid with bit 10 of the flags at 112 (p. 192).
+ * It is one byte wide (p. 157). A register in memory or in PCI configuration space is
+ * not used: the hypervisor maps its own memory only.
+ * @param fadt  from ip_acpi_find(..., "FACP", ...).
+ * @param value the byte to write; written with a port only.
+ * @return the port, or 0 for none. */
+static inline uint16_t ip_acpi_reset_port(const uint8_t *fadt, uint32_t len, uint8_t *value)
+{
+    if (len < 129 || !(stock_smp_le32(fadt + 112) >> 10 & 1) || fadt[116] != 1 || fadt[117] != 8 || fadt[118]) return 0;
+    const uint64_t port = stock_smp_le64(fadt + 120);
+    if (port > 0xffff) return 0;
+    *value = fadt[128];
+    return (uint16_t)port;
 }
 #endif
