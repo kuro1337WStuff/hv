@@ -21,7 +21,8 @@ so the check also holds the name to the contents. For each image:
   components, and in no other image. `disk-lost` has no string of its own;
 - the `HV:FEXIT:` lines and the stop names of the forced exit belong to the
   build word `+forced-exit` (FAMILIES, FORCED). Two of the names may also be
-  in an image with bring-up, whose own code uses them (FORCED_OR_SMP);
+  in an image with bring-up, whose own code uses them (FORCED_OR_SMP,
+  with HV_STOCK_SMP = 2 also FORCED_OR_SMP2);
 - the `HV:TSCP:` families belong to the build words `tsc-probe` and
   `tsc-probe-negative`, `HV:TSCP:SMP:` to those words with bring-up;
 - the `HV:FEVT:` lines belong to the build words `fexit-events` and
@@ -783,7 +784,8 @@ class Rules(unittest.TestCase):
         # Several vCPUs have a third name, and are not built with the forced exit.
         several = config_of_words(['release', '+smp2'])
         for text in FORCED:
-            self.assertEqual(not check(image_of(several, extra=[text]), several), text in FORCED_OR_SMP + FORCED_OR_SMP2, text)
+            self.assertEqual(not check(image_of(several, extra=[text]), several),
+                             text in ('HOST APIC DISABLED', 'HOST APIC UNMAPPED', 'PHYSICAL NMI'), text)
         for words in (['release', '+smp2', '+forced-exit'], ['debug', 'smp-fixture', '+forced-exit']):
             self.assertRaises(ValueError, config_of_words, words)
         self.assertRaises(ValueError, config_of_name, 'L1STOCKUEFI-release-smp2-forced-exit.EFI')
