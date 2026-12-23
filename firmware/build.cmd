@@ -440,8 +440,9 @@ rem                   whose timer ticks meet injected events, single steps,
 rem                   interrupt shadows and a raised TPR (HV_FEXIT_EVENTS=1|2,
 rem                   fexit_fixture.h). Meant for +forced-exit; without it
 rem                   every part must fail with LOST. The negative must fail
-rem                   each part by its own name. A probe word: not with
-rem                   another one, a fixture guest, a fault word or smp.
+rem                   each part by its own name; only SHADOW may print
+rem                   NOTSHOWN instead. A probe word: not with another one, a
+rem                   fixture guest, a fault word or smp.
 rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
 rem component: no preset turns it on. It combines with every other word.
 rem smp is per-processor bring-up (stock_smp.h, HV_STOCK_SMP=1), not an output
