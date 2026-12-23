@@ -994,6 +994,11 @@ static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 fra
 #endif
 }
 
+static StockExitResult stock_handle_rdpmc(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    const StockExitCtx *c=context;
+    return stock_exit_rdpmc(vmcb,frame,&c->vcpu->msr);
+}
 static StockExitResult stock_handle_cr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -1066,6 +1071,11 @@ static StockExitResult stock_handle_mwait(void *context, UINT8 *vmcb, UINT64 fra
     (void)context; (void)vmcb; (void)frame;
     return stock_exit_mwait();
 }
+static StockExitResult stock_handle_tlb_insn(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    (void)context; (void)vmcb; (void)frame;
+    return stock_exit_tlb_insn();
+}
 
 /** SHUTDOWN (7Fh): the guest triple-faulted. Terminal, with the IDT/code/
  * stack dump of stock_exit_mark. The guest is not reset. */
@@ -1117,8 +1127,8 @@ static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 fram
 #endif
 /** Named refusal for an intercept that has no emulation: physical
  * INTR/NMI/SMI/INIT (L1 has no host IDT window for them; a forced-exit image
- * opens one for INTR alone, stock_handle_intr), RDPMC, INVD,
- * task switch, INVLPGB/INVPCID/TLBSYNC, and the kinds the policy never
+ * opens one for INTR alone, stock_handle_intr), INVD,
+ * task switch, and the kinds the policy never
  * requests (ICEBP among them: an exit for one of those is contained by the
  * dispatcher before it gets here). The stop
  * reason is the Table C-1 mnemonic of the EXITCODE. */
@@ -1183,6 +1193,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitXsetbv]=stock_handle_xsetbv,
     [StockExitRsm]=stock_handle_rsm,
     [StockExitRdpru]=stock_handle_rdpru,
+    [StockExitRdpmc]=stock_handle_rdpmc,
+    [StockExitTlbInsn]=stock_handle_tlb_insn,
     [StockExitNpf]=stock_handle_npf,
     [StockExitInvalid]=stock_handle_invalid,
     [StockExitOther]=stock_handle_refuse

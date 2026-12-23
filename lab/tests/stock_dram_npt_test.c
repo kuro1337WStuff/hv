@@ -568,8 +568,10 @@ int main(int argc, char **argv)
     CHECK(!stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,0));
     FIELD(UINT64,GuestEfer)=0;
     CHECK(!stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,1u<<14));
-    FIELD(UINT64,Cr4)=1u<<18;
-    CHECK(!stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,0));
+    for (unsigned bit=0;bit<64;++bit) { /* the bits MOV CR4 accepts, TSD and PCE among them, and no other */
+        FIELD(UINT64,Cr4)=UINT64_C(1)<<bit;
+        CHECK(stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,0)==(bit>=2 && bit<=10));
+    }
     FIELD(UINT64,Cr4)=0;
     FIELD(UINT16,2)=0;
     CHECK(!stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,0));

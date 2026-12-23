@@ -134,7 +134,7 @@ option casemap:none
 ; VMMCALL, STGI, XSETBV, HLT, FIRST-FETCH, WRITE-FAULT. RDTSCP, VMMCALL, STGI
 ; (one of the SVM instructions) and XSETBV end in an injected #UD, DE is an
 ; intercepted exception that is injected again. Not made: WBINVD, which the board retires only under
-; VMware, and the instructions it answers with a stop (RDPMC, INVD, RSM,
+; VMware, RDPMC, and the instructions it answers with a stop (INVD, RSM,
 ; MONITOR, MWAIT).
 
 ; Data pages, relative to SfStart (smp_fixture.h, SF_P_ and SF_G_BASE).

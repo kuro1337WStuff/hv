@@ -256,10 +256,19 @@ int main(void)
     stopped(0xfe,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==8);
     stopped(0x400,0,UINT64_C(0x5555555555555555)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0);
     stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
-    stopped(0x1b,1,UINT64_C(0xfee00d00)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH"));
+    stopped(0x1b,1,UINT64_C(0xfee00100)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH"));
+    /* Every bit flipped alone (APM vol. 2 Figure 16-2, p. 1124; §16.8,
+     * p. 1148): a reserved bit, and x2APIC mode, which the CPUID does not
+     * offer, is #GP(0); the base, the enable bit and BSC are the stop. */
+    for (unsigned at=0;at<64;++at) {
+        stopped(0x1b,1,UINT64_C(0xfee00900)^(UINT64_C(1)<<at)); CHECK(unchanged_by(&r));
+        if (at>=52 || at==10 || at==9 || at<=7)
+            CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
+        else CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED"));
+    }
     /* Rewriting the board value changes nothing and retires. Clearing the
-     * enable bit, moving the base, dropping the BSP flag or setting a high
-     * bit is still the stop above, with nothing changed. */
+     * enable bit, moving the base or dropping the BSP flag is still the stop
+     * above, with nothing changed. */
     stopped(0x1b,1,UINT64_C(0xfee00900)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
     stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
     {
@@ -307,14 +316,33 @@ int main(void)
         CHECK(!stock_msr_same_log_due(0,0) && !stock_msr_same_log_due(1,1) &&
               !stock_msr_same_log_due(StockMsrSameLogLimit,StockMsrSameLogLimit));
     }
-    /* EFER: SVME hidden on read; legal write keeps SVME; reserved bit, LMA
-     * flip and LME flip under paging are refused unchanged. */
+    /* EFER: SVME hidden on read; legal write keeps SVME. */
     stopped(MSR_EFER,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0xd01);
     stopped(MSR_EFER,1,0xd00); r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,GuestEfer)==(SVME|0xd00) && FIELD(UINT8,TlbControl)==1);
-    static const UINT64 bad_efer[]={0x1d01,0x901,0xc01,0x4d01,0x2d01};
-    for (unsigned i=0;i<sizeof(bad_efer)/sizeof(bad_efer[0]);++i) {
-        stopped(MSR_EFER,1,bad_efer[i]); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"EFER WRITE REFUSED"));
+    /* Every bit flipped alone, with paging on and with paging off (APM vol. 2
+     * pp. 518-520 and Table 14-5, p. 975): SCE and NXE may change, LME only
+     * without paging, bits 7:1 are dropped, every other bit and a different
+     * LMA is #GP(0) and changes nothing. */
+    {
+        for (unsigned paging=0;paging<2;++paging) {
+            const UINT64 old=paging?0xd01:0x901;
+            for (unsigned at=0;at<64;++at) {
+                const UINT64 want=old^(UINT64_C(1)<<at);
+                stopped(MSR_EFER,1,want); FIELD(UINT64,GuestEfer)=SVME|old;
+                if (!paging) { FIELD(UINT64,Cr0)=0x33u; FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT32,Cs+4)=0xffffffffu; }
+                if (at==0 || at==11 || (at==8 && !paging)) {
+                    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance &&
+                          FIELD(UINT64,GuestEfer)==(SVME|want) && FIELD(UINT8,TlbControl)==1);
+                } else if (at>=1 && at<=7) {
+                    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance &&
+                          FIELD(UINT64,GuestEfer)==(SVME|old) && !FIELD(UINT8,TlbControl));
+                } else {
+                    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 &&
+                          !strcmp(r.marker,"MSR:DENIED"));
+                }
+            }
+        }
     }
     /* A write at +40 reference ticks must be visible through both read
      * paths. The next exit has a new sample, not the previous exit's. */

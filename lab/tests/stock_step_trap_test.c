@@ -239,6 +239,11 @@ static const char *cr4_write(void)
     return intercept();
 }
 static const char *wbinvd(void) { exited(0x89,0,0,CODE+2); return intercept(); }
+static const char *rdpmc_cpl3(void)
+{
+    exited(0x6f,0,0,CODE+2); frame[1]=3; FIELD(UINT8,0x4cb)=3;
+    return intercept();
+}
 static const char *msr_access(UINT64 write)
 {
     exited(0x7c,write,0,CODE+2); frame[1]=0xc0000102u; frame[2]=0; FIELD(UINT64,Rax)=0x5000; /* KernelGsBase */
@@ -308,6 +313,7 @@ static const struct { const char *name; const char *(*run)(void); UINT64 next; }
     {"intercept retire: CPUID at CPL 3",retire_cpl3,CODE+2},
     {"intercept retire: CR4 write",cr4_write,CODE+3},
     {"intercept retire: WBINVD",wbinvd,CODE+2},
+    {"intercept retire: RDPMC at CPL 3",rdpmc_cpl3,CODE+2},
     {"intercept retire: RDMSR",msr_read,CODE+2},
     {"intercept retire: WRMSR",msr_write,CODE+2},
     {"IN",port_in,CODE+1},
