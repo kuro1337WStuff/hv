@@ -133,6 +133,67 @@ static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
 /** Number of resumed spurious and unexplained faults; it bounds their serial
  * lines. (The retry record itself is per vCPU: StockVcpu.npf_retry.) */
 static UINT64 stock_npf_resumes;
+#if HV_STOCK_SMP >= 2
+#if HV_DBG_NPT
+/** Lines printed about a fault that came again and was answered; they stop at
+ * STOCK_NPF_AGAIN_LINES per boot. */
+static UINT32 stock_npf_again_lines;
+#define STOCK_NPF_AGAIN_LINES 16u
+/** Whether one more of these lines may be printed; counts it. Lock held. */
+static BOOLEAN stock_npf_again_due(void)
+{
+    return stock_npf_again_lines<STOCK_NPF_AGAIN_LINES && ++stock_npf_again_lines;
+}
+#endif
+
+/** One vCPU looks, before an entry, at what its retry record is about. The
+ * repeat rule rests on this call (stock_npf_judge()).
+ *
+ * Call for every entry of a board with several vCPUs, inside the board lock,
+ * after the last exit was answered and with the lock not given up since that
+ * answer; and again for an entry that was given up before VMRUN. The next fault
+ * is then judged against the leaf the vCPU really entered on.
+ *
+ * The record ends when the guest is no longer at its RIP, or when the last exit
+ * was one the guest's instruction caused: a string of port accesses goes on at
+ * one RIP. The exits that say nothing about the guest are a nested page fault,
+ * the interrupts (EXITCODE 60h to 64h: INTR, NMI, SMI, INIT, VINTR; APM vol. 2
+ * Appendix C) and none at all, ~0, after an entry that was given up. Otherwise
+ * the leaf of its address is walked in software in the tables of `arena`, which
+ * are the ones the entry uses (the run loop refuses another root). Nothing is
+ * changed but *retry.
+ * @param vmcb  VMCB of the vCPU, RIP as the entry will use it and EXITCODE of
+ *              the last exit.
+ * @param epoch the board's epoch of the tables (StockSmpShoot.epoch); it moves
+ *              with every change of them and outlives the record.
+ * @param vcpu  number of the vCPU. */
+static void stock_npf_look(const UINT8 *vmcb, StockArena *arena, StockNpfRetry *retry,
+                           const volatile UINT64 *epoch, UINT32 vcpu)
+{
+    retry->tables=epoch; retry->looked=*epoch; retry->vcpu=vcpu;
+    if (!retry->pending) return;
+    const UINT64 last=FIELD(const UINT64,ExitCode);
+    if (FIELD(const UINT64,Rip)!=retry->rip ||
+        (last!=STOCK_NPF_EXITCODE && last!=~0ull && (last<0x60 || last>0x64))) { retry->pending=0; return; }
+    const StockNptPool tables={w01_table(arena,0),(UINTN)arena,W01Flash,W01Flash};
+    const StockNptLookup leaf=stock_npt_lookup(&tables,(UINTN)w01_page(arena,Pml4),retry->gpa,stock_npt_mtrr.phys_bits);
+    retry->entry=stock_npf_leaf(&leaf.rights);
+    retry->granted|=retry->entry;
+}
+
+/** The fields a line about a nested fault gets on a board with several vCPUs:
+ * for a fault that came again `:N=<reports in a row>:SEEN=<the last four of
+ * them, four digits each, the latest last>` (stock_npf_judge()), then
+ * `:V=<vCPU>`. */
+static void stock_npf_line_record(const StockNpfRetry *retry)
+{
+    if (retry->reports>1) {
+        stock_uart(":N="); stock_uart_hex(retry->reports);
+        stock_uart(":SEEN="); stock_uart_hex(retry->seen);
+    }
+    stock_uart(":V="); stock_uart_hex(retry->vcpu);
+}
+#endif
 
 /** Classify the fresh #VMEXIT(NPF) in the VMCB before any page owner sees
  * it (AMD64 APM Vol. 2 §15.25.7; classes in stock_npt_fault.h).
@@ -149,7 +210,8 @@ static UINT64 stock_npf_resumes;
  * @param arena base of the control arena that holds the installed tables.
  * @param retry retry record of that vCPU (StockVcpu.npf_retry): read and
  *        written by the classifier, never NULL. A fault of one vCPU never
- *        reads the record of another.
+ *        reads the record of another. On a board with several vCPUs
+ *        stock_npf_look() keeps it up to date before every entry.
  * @param done set FALSE when the owners of the page must now decide
  *        (cache_miss, device): the caller continues with its handlers,
  *        which may still refuse. Set TRUE otherwise.
@@ -158,7 +220,10 @@ static UINT64 stock_npf_resumes;
  *         flush), or a terminal reason. Nothing is mapped, widened or
  *         retired here. One "HV:NPF:CLASS=" line per terminal verdict, in
  *         every build: it is a stop line. "HV:NPT:RETRY:" for the first
- *         sixteen resumes (HV_DBG_NPT). */
+ *         sixteen resumes (HV_DBG_NPT). With several vCPUs these lines end in
+ *         the fields of stock_npf_line_record(), and "HV:NPT:AGAIN:" tells
+ *         about the first faults that came again and were answered, whoever
+ *         answers them (HV_DBG_NPT). */
 #if HV_DBG_NPT
 #define STOCK_NPF_LINE_DUE(resume) (!(resume) || stock_npf_resumes++<16)
 #define STOCK_NPF_LINE_PREFIX(resume) ((resume)?"HV:NPT:RETRY:CLASS=":"HV:NPF:CLASS=")
@@ -166,10 +231,15 @@ static UINT64 stock_npf_resumes;
 #define STOCK_NPF_LINE_DUE(resume) (!(resume))
 #define STOCK_NPF_LINE_PREFIX(resume) "HV:NPF:CLASS="
 #endif
+#if HV_STOCK_SMP >= 2
+#define STOCK_NPF_STOP_CACHE_MISS "NPF NOT GRANTED REPEAT" /* the page's owner answered and did not grant */
+#else
+#define STOCK_NPF_STOP_CACHE_MISS "NPF CACHE MISS"
+#endif
 static const char *stock_npf_gate(UINT8 *vmcb, StockArena *arena, StockNpfRetry *retry, BOOLEAN *done)
 {
     static const char *const stop[StockNpfClassCount]={
-        "NPF GUEST DENIED","NPF GUEST MISCONFIGURATION","NPF CACHE MISS","NPF HOST DENIED",
+        "NPF GUEST DENIED","NPF GUEST MISCONFIGURATION",STOCK_NPF_STOP_CACHE_MISS,"NPF HOST DENIED",
         "NPF HOST TERMINAL","NPF SPURIOUS REPEAT","NPF DEVICE","NPF UNEXPLAINED REPEAT"};
     *done=TRUE;
     if (!vmcb || !arena || !stock_npt_view_ready) return "NPT VIEW";
@@ -193,6 +263,14 @@ static const char *stock_npf_gate(UINT8 *vmcb, StockArena *arena, StockNpfRetry 
     if (e) { in.host.present=1; in.host.user=1; in.host.write=e->write; in.host.exec=e->exec; }
     if (e && e->rom && (in.info1&STOCK_NPF_RW)) in.kind=StockGpaDevice;
     const StockNpfVerdict v=stock_npf_classify(&in,retry);
+#if HV_STOCK_SMP >= 2 && HV_DBG_NPT
+    if (retry->reports>1 && v.outcome!=StockNpfTerminal && stock_npf_again_due()) {
+        stock_uart("HV:NPT:AGAIN:GPA="); stock_uart_hex(in.info2);
+        stock_uart(":RIP="); stock_uart_hex(in.rip);
+        stock_npf_line_record(retry);
+        stock_uart("\r\n");
+    }
+#endif
     if (v.outcome==StockNpfMaterialize || v.outcome==StockNpfEmulate) { *done=FALSE; return NULL; }
     const BOOLEAN resume=v.outcome==StockNpfResume || v.outcome==StockNpfFlushResume;
     if (v.outcome==StockNpfFlushResume) stock_npt_flush(vmcb);
@@ -204,6 +282,9 @@ static const char *stock_npf_gate(UINT8 *vmcb, StockArena *arena, StockNpfRetry 
         stock_uart(":LEAF="); stock_uart_hex(leaf.shift);
         stock_uart(":FRAME="); stock_uart_hex(leaf.frame);
         stock_uart(":FOREIGN="); stock_uart_hex(foreign);
+#if HV_STOCK_SMP >= 2
+        if (retry->tables) stock_npf_line_record(retry);
+#endif
         stock_uart("\r\n");
     }
     return resume ? NULL : stop[v.cls];

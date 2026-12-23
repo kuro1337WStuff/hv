@@ -307,7 +307,7 @@ Words may come in any order. An unknown word, a second fixture, a second fault w
 
 | Component | Define | Serial lines and work it switches |
 |---|---|---|
-| `npt` | `HV_DBG_NPT` | `HV:SHADOW:*` (one line per execute fault the board resolves lazily: 4,271 of the 4,374 serial lines of one Windows boot of the debug image), `HV:PS:*`, `HV:PEIBA`, `HV:DCORE*`, `HV:MW:LV`, `HV:NPT:RETRY`, `HV:NPT:INTSHADOW` |
+| `npt` | `HV_DBG_NPT` | `HV:SHADOW:*` (one line per execute fault the board resolves lazily: 4,271 of the 4,374 serial lines of one Windows boot of the debug image), `HV:PS:*`, `HV:PEIBA`, `HV:DCORE*`, `HV:MW:LV`, `HV:NPT:RETRY`, `HV:NPT:INTSHADOW`; on a board with several virtual processors `HV:NPT:AGAIN` (below) |
 | `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`, event counters and the exception log's opcode and stack walks. The code-byte reads that decide interrupted `INT1` delivery always run when due. |
 | `cpu` | `HV_DBG_CPU` | `HV:MSR:SAME`; the lines of injected faults `HV:MSR:UNLISTED`, `HV:MSR:DENIED`, `HV:XSETBV:UD`, `HV:SVM:UD`, `HV:VMMCALL:UD`, `HV:RDTSCP:UD`, `HV:RSM:UD`, `HV:RDPRU:UD`, `HV:MONITOR:UD`, `HV:MWAIT:UD`; `HV:CPUID:ZERO` (below) |
 | `fwcfg` | `HV_DBG_FWCFG` | `HV:FWCFG:ITEM`, `HV:RAMFBDIR`, `HV:RAMFB:*` |
@@ -588,6 +588,19 @@ What that run shows and what it does not:
 `firmware\build.cmd l1-stock-uefi debug smp-fixture` builds `build\hv-l1-stock-uefi-debug-smp-fixture-smp2.iso`, the `HV_STOCK_SMP=2` board whose vCPU 0 starts in [`smp_guest.asm`](../firmware/smp_guest.asm) instead of at the OVMF reset vector; [`smp_fixture.h`](../firmware/smp_fixture.h) lays out its memory and the start pages through which the guest starts vCPU 1 with INIT and STARTUP. The other vCPUs are never started. The guest needs a processor count of at least 2.
 
 It runs eight parts and prints one verdict line each on COM1: `IDENTITY`, `START`, `MESSAGES`, `HALT`, `NOVCPU`, `CLOCK`, `REGS` and `SPIN`. A passing run ends with `SMP:FIXTURE:PASS`, every vCPU halted and the board's `GUEST HLT` stop. A failure is `SMP:FIXTURE:<part>:FAIL:CASE=<case>:GOT=..:WANT=..:AP=<vCPU 1's code>` and ends the run at that part. All lines and every wait of the guest are described at the head of `smp_guest.asm`. The guest's lines are on COM1 in every build. A release image prints none of the board's `HV:SMP` receipts, among them `HV:SMP:FIXTURE`, which says that the fixture was loaded: record a boot with a debug or a `+boot` image.
+
+**The same nested page fault again.** On a board with several virtual processors one of them can legally report one fault, the same address, `RIP` and access, more than once: another one took the right away again before the instruction ran. The board looks at the page's nested entry before every entry of the guest and answers such a repeat however often it comes. A repeat that no lost right explains is answered once for each state of that entry and then ends the run (`stock_npf_judge`, [`stock_npt_fault.h`](../firmware/stock_npt_fault.h)). An owner that answers and never grants the access stops the board at the second report, or at the third when the table changed between the first entry and its report.
+
+| Stop | The virtual processor entered on a nested entry that |
+|---|---|
+| `NPF NOT GRANTED REPEAT` | refused the access, although the fault had been answered |
+| `NPF UNEXPLAINED REPEAT`, `NPF SPURIOUS REPEAT` | granted the access, and the processor reported it all the same (`P` = 1, `P` = 0), also after a flush |
+
+The line before the stop is `HV:NPF:CLASS=..:GPA=..:RIP=..:INFO=..:LEAF=..:FRAME=..:FOREIGN=..:N=<reports in a row>:SEEN=<the last four>:V=<virtual processor>`. `SEEN` has four digits for each report, the latest last: what was reported (1 `P`, 2 write, 4 guest page table, 8 fetch), the entry the guest ran on, the entry when the board looked (0 absent, 1 read only, 3 writable, 5 executable, 7 both, 8 unusable, `F` not known), and the answer (0 stop, 1 first report, 2 again, 3 again after a lost right). `93319330` is a fetch from a writable page, answered once and not granted.
+
+A debug image prints `HV:NPT:AGAIN:GPA=..:RIP=..:N=..:SEEN=..:V=..` for repeats that were answered and `HV:NPT:AGAIN:EXEC:P=..` where a board with one virtual processor prints `HV:REPEXE`, sixteen of the two together in a boot, and at the end `:REFAULTS=<n>` in each `HV:SMP:RUN` line: how often in a row, at most, one fault of that virtual processor came again after a lost right. A board with one virtual processor keeps its rule, one resume and then the stop, and its lines.
+
+`lab/tests/stock_npf_repeat_test.c` checks the rule and its bound without a board; `stock_run_smp_test.c` and `stock_run_interleave_test.c` run it in the run loop, the second in seeded orders of two and three virtual processors. None of them has a TLB.
 
 `smp-fixture-absent` builds the same guest with `SMP_FIXTURE_ABSENT`: vCPU 0 sends INIT and STARTUP to the APIC ID that does not exist and halts. It prints `SMP:FIXTURE:ABSENT:SENT:ID=<n>`, never a `PASS` line, and must end in `GUEST HLT`.
 

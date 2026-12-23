@@ -142,6 +142,20 @@ static void stock_uart_vcpu(const StockBoard *board, const StockVcpu *v)
 #if HV_STOCK_SMP >= 2
 static const char *stock_board_world_stop(StockBoard *board, uint32_t self);
 static void stock_board_world_release(StockBoard *board, const StockVcpu *v);
+
+/** The beginning of the line for an execute page that one vCPU was admitted to
+ * twice in a row, or NULL when none is due. With one vCPU it is HV:REPEXE, which
+ * the result tools take for a stop. With several another vCPU may have written
+ * the page in between; the repeat that is none of that ends in a stop of
+ * stock_npf_gate(), and this is a diagnostic line. */
+static const char *stock_repexe_head(const StockBoard *board, const StockVcpu *v)
+{
+    if (!board->smp) return v->rep<=5 || v->rep==100 || v->rep==1000 ? "HV:REPEXE:P=" : NULL;
+#if HV_DBG_NPT
+    if (stock_npf_again_due()) return "HV:NPT:AGAIN:EXEC:P=";
+#endif
+    return NULL;
+}
 #endif
 
 /* Never interpret a guest-supplied address as a host pointer, or a generic
@@ -215,8 +229,15 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
         if (handler) {
             if (ep==v->last_ep) {
                 ++v->rep;
+#if HV_STOCK_SMP >= 2
+                const char *const head=stock_repexe_head(board,v);
+                if (head) {
+                    stock_uart(head);
+#else
                 if (v->rep<=5 || v->rep==100 || v->rep==1000) {
-                    stock_uart("HV:REPEXE:P="); stock_uart_hex(ep); stock_uart(":H="); stock_uart_hex(handler);
+                    stock_uart("HV:REPEXE:P=");
+#endif
+                    stock_uart_hex(ep); stock_uart(":H="); stock_uart_hex(handler);
                     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
                     stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new);
                     stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde);
@@ -989,6 +1010,8 @@ static void stock_board_print_holder(const StockBoard *board)
  * named as silent. A line for each vCPU, then the board's two:
  *   HV:SMP:RUN:VCPU=<k>:ENTRIES=<VMRUNs>:SENT=<kicks sent to its processor>
  *     :TAKEN=<NMIs that one took>:PENDING=<1: a kick is outstanding>
+ *     :REFAULTS=<how often in a row, at most, one nested fault came again
+ *     because another vCPU had taken the right away (StockNpfRetry.longest)>
  *   HV:SMP:CLOCK:CLAMPED=<samples below the board time>:MAXLAG=<the largest
  *     lag, 100 ns units>
  *   HV:SMP:IPI:SENT=<guest messages>:DROPPED=<of those>:STARTUP=<accepted>
@@ -1001,7 +1024,8 @@ static void stock_board_print_run(const StockBoard *board)
         const StockKick *kick=&smp->cpu[k]->kick;
         stock_smp_kv("HV:SMP:RUN:VCPU=",k); stock_smp_kv(":ENTRIES=",smp->vcpu[k]->run.entries);
         stock_smp_kv(":SENT=",(UINT64)kick->sent); stock_smp_kv(":TAKEN=",(UINT64)kick->taken);
-        stock_smp_kv(":PENDING=",(UINT64)kick->pending); stock_uart("\r\n");
+        stock_smp_kv(":PENDING=",(UINT64)kick->pending); stock_smp_kv(":REFAULTS=",smp->vcpu[k]->npf_retry.longest);
+        stock_uart("\r\n");
     }
     stock_smp_kv("HV:SMP:CLOCK:CLAMPED=",board->clock.clamped); stock_smp_kv(":MAXLAG=",board->clock.max_lag); stock_uart("\r\n");
     stock_smp_kv("HV:SMP:IPI:SENT=",board->router.sent); stock_smp_kv(":DROPPED=",board->router.dropped);
@@ -1379,6 +1403,12 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             if (v->flush_seen==STOCK_SMP_SHOOT_NEVER || board->smp->changed_by==v->index)
 #endif
             stock_npt_world_flush(&board->smp->world,&v->flush_seen,vmcb,&stock_npt_tlb);
+            /* The lock has been held since the last exit was answered: only the
+             * wait above gives it up, and no vCPU waits at a fault it was
+             * answered (HLT has retired, and an INIT ends the record). So this
+             * look sees that answer before another vCPU can take it back. An
+             * entry given up at step D comes here again. */
+            stock_npf_look(vmcb,board->arena,&v->npf_retry,&board->smp->shoot.epoch,v->index);
         }
 #endif
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this

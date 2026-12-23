@@ -96,6 +96,22 @@ typedef struct {
     UINT64 gpa;    /**< guest-physical address of the fault that was resumed */
     UINT64 rip;    /**< guest RIP of that fault */
     UINT8 pending; /**< 1: that fault was resumed unchanged and has not been superseded */
+#if HV_STOCK_SMP >= 2
+    /* The rest is used on a board with several vCPUs only (stock_npf_judge()).
+     * There `pending` also covers a fault the owners of the page answered. */
+    UINT8 need;     /**< the right the access needs, one STOCK_NPF_LEAF_ bit */
+    UINT8 entry;    /**< the leaf the vCPU last entered on (stock_npf_leaf()) */
+    UINT8 granted;  /**< rights that leaf had at any entry prepared since the last answer */
+    UINT16 met;     /**< bit n: the fault was answered after an entry on leaf n; empty again when the
+                     *   vCPU had the right and lost it */
+    UINT32 vcpu;    /**< number of the vCPU, for the lines */
+    UINT32 reports; /**< reports of this fault in a row, the present one included; 0: another verdict */
+    UINT32 lost;    /**< the last so many of them each followed the loss of the right */
+    UINT32 longest; /**< largest `lost` of this vCPU since it was cold */
+    UINT64 seen;    /**< the last four reports, 16 bits each, the latest lowest (stock_npf_judge()) */
+    UINT64 looked;  /**< epoch of the tables at the vCPU's last entry */
+    const volatile UINT64 *tables; /**< that epoch now. NULL: no entry has looked, the board has one vCPU */
+#endif
 } StockNpfRetry;
 
 typedef struct {
@@ -123,6 +139,121 @@ static inline BOOLEAN stock_npt_grants(const StockNptRights *r, BOOLEAN write, B
            (!write || r->write) && (!fetch || r->exec);
 }
 
+#if HV_STOCK_SMP >= 2
+/** A leaf in four bits, as StockNpfRetry holds it. */
+#define STOCK_NPF_LEAF_P    1u /**< present */
+#define STOCK_NPF_LEAF_W    2u /**< and writable */
+#define STOCK_NPF_LEAF_X    4u /**< and executable */
+#define STOCK_NPF_LEAF_NONE 8u /**< grants nothing although it may be present: U/S = 0, or no usable walk */
+#define STOCK_NPF_LEAF_UNKNOWN 15u /**< of a first fault only: the tables changed after the entry */
+#define STOCK_NPF_LEAF_LATER 14u   /**< in `met` only: the leaf became present after the report */
+
+/** The last digit of a report in StockNpfRetry.seen: how it was answered. */
+enum { StockNpfSeenStop, StockNpfSeenFirst, StockNpfSeenAgain, StockNpfSeenLost };
+
+/** The rights of one leaf in the record's four bits: 0 not present, 1 read
+ * only, 3 writable, 5 executable, 7 both, 8 unusable. */
+static inline UINT8 stock_npf_leaf(const StockNptRights *r)
+{
+    if (!r->walked || r->reserved || (r->present && !r->user)) return STOCK_NPF_LEAF_NONE;
+    if (!r->present) return 0;
+    return (UINT8)(STOCK_NPF_LEAF_P | (r->write ? STOCK_NPF_LEAF_W : 0) | (r->exec ? STOCK_NPF_LEAF_X : 0));
+}
+
+/** The repeat rule of a board with several vCPUs, for a fault on guest RAM
+ * whose access policy allows. It is hypervisor policy, not an AMD rule.
+ *
+ * What it rests on:
+ *  - while a vCPU is in guest mode nobody changes the tables
+ *    (stock_npt_world.h), so a fault was taken on the leaf the vCPU entered
+ *    on. What the gate finds may be newer: other vCPUs changed the table while
+ *    this one waited for the board lock;
+ *  - the vCPU looks at that leaf before every entry (stock_npf_look()), and
+ *    the lock is held from the answer of a fault to the first look after it. So
+ *    the first look sees what the answer left, before another vCPU can take it
+ *    away.
+ *
+ * A fault is the same as the last one when address, RIP and access (read,
+ * write, fetch) are, no other nested fault of this vCPU was classified in
+ * between, and nothing showed that the guest went on: an exit its own
+ * instruction caused, one the board completed among them, and an entry at
+ * another RIP end the record (stock_npf_look()). The reported P bit does not
+ * count, as with one vCPU.
+ *
+ * The same fault again:
+ *  1 lost: the leaf granted the access at a look since the last answer and
+ *    refused it at the entry of this fault. Another vCPU took the right away.
+ *    That is legal however often it happens. It is answered, and what was met
+ *    before is forgotten;
+ *  2 else nothing explains it, and it is answered once for each leaf the vCPU
+ *    entered on. A second answer can be needed: a fetch from a page that is not
+ *    present is answered with a writable page, the next one with an executable
+ *    one. Every resume flushes, so a second fault on a leaf that grants is not
+ *    a translation of before;
+ *  3 a leaf met before is the stop. An owner that says it answered and does not
+ *    grant, and a processor that goes on reporting a leaf that grants, both end
+ *    here at the second report.
+ * The first report has no look of its own. When the epoch has not moved since
+ * the entry, the leaf now is the leaf of the entry. When it has, the leaf is
+ * unknown, which counts as one more leaf: the stop then comes at the third
+ * report. Every later report has a look behind it, so this happens once.
+ *
+ * A report of a page that is not present, while the leaf now is present and
+ * still refuses the access, describes a table that is gone: two vCPUs make the
+ * first fetch from one page, and the other one has mapped it meanwhile. No
+ * owner takes that report. It is resumed, so that the processor reports the
+ * leaf as it is, and counts as one more leaf too.
+ *
+ * Bound. Rule 2: the leaves are 0, 1, 3, 5, 7, 8 and the two of the last two
+ * paragraphs, so after at most eight answers in a row the ninth report stops.
+ * With the leaves the owners write (0, 3, 5, 7) it is the seventh, and an owner
+ * that does not grant leaves the leaf as it was: the second, or the third after
+ * an unknown first (lab/tests/stock_npf_repeat_test.c). Rule 1 has no number of
+ * its own: each use costs another vCPU a nested fault that took the right away,
+ * and two vCPUs that write and execute one page can go on doing that. It ends
+ * with the entry limit of the run loop. That the vCPU gets an instruction done
+ * in between is not guaranteed; `longest` counts how often in a row it had the
+ * right, lost it and came back to the same fault.
+ *
+ * Each report leaves four hexadecimal digits in `seen`: what was reported (1 P,
+ * 2 write, 4 guest-table stage, 8 fetch), the leaf at the entry, the leaf now
+ * (STOCK_NPF_LEAF_), and the answer (StockNpfSeen).
+ *
+ * @param was   the record before this fault.
+ * @param retry the record; rewritten. After a stop it is no longer pending and
+ *              holds what the stop line prints.
+ * @return StockNpfMaterialize, StockNpfFlushResume or StockNpfTerminal. The
+ *         class of a stop is that of the leaf at the entry: cache_miss when it
+ *         refused the access, spurious or unexplained when it granted it. */
+static inline StockNpfVerdict stock_npf_judge(const StockNpfInput *in, const StockNpfRetry *was, StockNpfRetry *retry)
+{
+    const UINT8 need=(UINT8)((in->info1&STOCK_NPF_RW) ? STOCK_NPF_LEAF_W :
+                             (in->info1&STOCK_NPF_ID) ? STOCK_NPF_LEAF_X : STOCK_NPF_LEAF_P);
+    const UINT8 now=stock_npf_leaf(&in->installed);
+    const BOOLEAN same=was->pending && was->gpa==in->info2 && was->rip==in->rip && was->need==need;
+    const UINT8 entry=(UINT8)(same ? was->entry : was->looked==*was->tables ? now : STOCK_NPF_LEAF_UNKNOWN);
+    const BOOLEAN lost=same && (was->granted&need) && !(entry&need);
+    const BOOLEAN later=!(in->info1&STOCK_NPF_P) && (now&STOCK_NPF_LEAF_P) && !(now&need);
+    const UINT32 met=1u<<(later ? STOCK_NPF_LEAF_LATER : entry);
+    const BOOLEAN stop=same && !lost && (was->met&met);
+    const UINT32 report=((in->info1&STOCK_NPF_P) ? 1u : 0) | (need==STOCK_NPF_LEAF_W ? 2u : 0) |
+                        ((in->info1&STOCK_NPF_TABLE) ? 4u : 0) | (need==STOCK_NPF_LEAF_X ? 8u : 0);
+    const UINT32 answer=stop ? StockNpfSeenStop : lost ? StockNpfSeenLost : same ? StockNpfSeenAgain : StockNpfSeenFirst;
+    StockNpfVerdict v={StockNpfCacheMiss,StockNpfTerminal,0};
+    if ((stop ? entry : now)&need) v.cls=(in->info1&STOCK_NPF_P) ? StockNpfUnexplained : StockNpfSpurious;
+    retry->reports=same ? was->reports+1u : 1u;
+    retry->seen=(same ? was->seen<<16 : 0) | report<<12 | (UINT32)entry<<8 | (UINT32)now<<4 | answer;
+    if (stop) return v;
+    retry->gpa=in->info2; retry->rip=in->rip; retry->need=need; retry->pending=1;
+    retry->granted=0;
+    retry->met=(UINT16)((same && !lost ? was->met : 0) | met);
+    retry->lost=lost ? was->lost+1u : 0;
+    if (retry->lost>retry->longest) retry->longest=retry->lost;
+    v.outcome=(now&need) || later ? StockNpfFlushResume : StockNpfMaterialize;
+    return v;
+}
+#endif
+
 /** Classify one nested page fault.
  *
  * Order (the order of the Figure 5 fault table, which follows §15.25.7):
@@ -149,6 +280,10 @@ static inline BOOLEAN stock_npt_grants(const StockNptRights *r, BOOLEAN write, B
  * resume; a repeat under the same bound is terminal. Also hypervisor
  * policy.
  *
+ * On a board with several vCPUs (HV_STOCK_SMP = 2 and StockNpfRetry.tables set)
+ * stock_npf_judge() decides instead, for these two classes and for cache_miss:
+ * its repeat, too, is terminal there when nothing explains it.
+ *
  * Preconditions: the caller filled every view from tables it owns or has
  * validated; the vCPU is stopped. No side effect other than *retry. */
 static inline StockNpfVerdict stock_npf_classify(const StockNpfInput *in, StockNpfRetry *retry)
@@ -156,6 +291,9 @@ static inline StockNpfVerdict stock_npf_classify(const StockNpfInput *in, StockN
     StockNpfVerdict v={StockNpfHostTerminal,StockNpfTerminal,0};
     StockNpfRetry was={0,0,0};
     if (retry) { was=*retry; retry->pending=0; }
+#if HV_STOCK_SMP >= 2
+    if (retry) retry->reports=0;
+#endif
     if (!in || in->exitcode!=STOCK_NPF_EXITCODE || (in->info1&~STOCK_NPF_KNOWN)) return v;
     const UINT64 stage=in->info1&(STOCK_NPF_FINAL|STOCK_NPF_TABLE);
     const BOOLEAN write=(in->info1&STOCK_NPF_RW)!=0, fetch=(in->info1&STOCK_NPF_ID)!=0;
@@ -191,6 +329,9 @@ static inline StockNpfVerdict stock_npf_classify(const StockNpfInput *in, StockN
         v.cls=StockNpfHostDenied;
         return v;
     }
+#if HV_STOCK_SMP >= 2
+    if (retry && retry->tables) return stock_npf_judge(in,&was,retry);
+#endif
     if (!stock_npt_grants(&in->installed,write,fetch)) {
         v.cls=StockNpfCacheMiss; v.outcome=StockNpfMaterialize;
         return v;

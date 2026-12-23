@@ -10,6 +10,12 @@
  *   2 INIT and STARTUP to a vCPU in any state
  *   3 mode 1, ended by one vCPU's terminal exit
  *   4 mode 1, ended by a stop raised without the lock
+ *   5 every vCPU writes and executes one page of a loaded image: each write
+ *     takes execute away and each fetch takes write away, so one fault of a
+ *     vCPU comes again and again, and none of it may stop the board
+ *   6 mode 5, and one vCPU fetches a data page of that image from its code: the
+ *     image owner answers and does not make it executable, which has to stop the
+ *     board by the third report
  * A failure names its mode and seed. Arguments: the number of seeds, the first
  * seed.
  *
@@ -42,8 +48,14 @@ __declspec(dllimport) void *__stdcall CreateFiber(size_t stack, void (__stdcall 
 __declspec(dllimport) void __stdcall DeleteFiber(void *fiber);
 __declspec(dllimport) void __stdcall SwitchToFiber(void *fiber);
 
-enum { Max=3, MaxExits=1<<16, FetchPages=64 };
+enum { Max=3, MaxExits=1<<16, FetchPages=64, Accesses=24 };
 #define PageBase UINT64_C(0x600000)
+/* The image of modes 5 and 6: two pages of code, then data. The shared page is
+ * the second one; the first holds the code that writes. */
+#define ImageBase UINT64_C(0xa00000)
+#define ImageCode (ImageBase+0x1000)
+#define SharedPage (ImageBase+0x2000)
+#define ImageData (ImageBase+0x3000)
 static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
 static StockArena *const arena=(StockArena *)arena_bytes;
 static _Alignas(4096) UINT8 page0[EFI_PAGE_SIZE], long_state[EFI_PAGE_SIZE];
@@ -119,11 +131,12 @@ static void __stdcall outsider(void *p) /* as a waiter whose bound ran out: clai
 }
 
 /* ---- the guests ---- */
-typedef struct { unsigned lives, phase, vec, replied, cli, waiting, rounds, tstep, tset, tgot, rwait, rgot, r0, done, halted, bring, page, fetch; } Guest;
+typedef struct { unsigned lives, phase, vec, replied, cli, waiting, rounds, tstep, tset, tgot, rwait, rgot, r0, done, halted, bring, page, fetch, op, accesses; } Guest;
 static Guest G[Max];
 static unsigned sent_req[Max][Max], got_req[Max][Max], sent_ack[Max][Max], got_ack[Max][Max], arrivals[Max], expect[Max];
 static unsigned done, all, up, rtc_target, rtc_used, spin_all, stopper, bad_stop;
-static UINT64 tlb_sum[Max], wakes, fetches, edits_seen, starts, irqs;
+static UINT64 tlb_sum[Max], wakes, fetches, edits_seen, starts, irqs, refaults;
+static unsigned bad_fetches;
 #define REQ(i) (0x51u+0x10u*(i))
 #define ACK(j) (0x91u+0x10u*(j))
 enum { TimerVec=0xd2, RtcVec=0xc2, FinVec=0xe2 };
@@ -133,13 +146,14 @@ static UINT64 leaf_of(UINT64 gpa)
     const UINT64 t=stock_dxe_window_find(gpa&~UINT64_C(0x1fffff));
     return t ? w01_table(arena,t)[(gpa>>12)&511]&~UINT64_C(0x60) : 0;
 }
-static UINT64 table_sum(void)
+static UINT64 window_sum(UINT64 base)
 {
-    const UINT64 t=stock_dxe_window_find(PageBase);
-    UINT64 s=w01_table(arena,W01PdRam)[PageBase>>21]&~UINT64_C(0x60);
+    const UINT64 t=stock_dxe_window_find(base);
+    UINT64 s=w01_table(arena,W01PdRam)[base>>21]&~UINT64_C(0x60);
     if (t) for (unsigned i=0;i<512;++i) s=s*31+(w01_table(arena,t)[i]&~UINT64_C(0x60));
     return s;
 }
+static UINT64 table_sum(void) { return window_sum(PageBase)+(mode>=5 ? 7*window_sum(ImageBase) : 0); }
 static int mmio(UINT8 *vmcb, UINT64 *frame, unsigned reg, UINT32 value, HarnessExit *e)
 {
     *stock_cpu_gpr(vmcb,frame,3)=STOCK_APIC_BASE+reg; FIELD(UINT64,Rax)=value;
@@ -169,6 +183,22 @@ static int fetch(Guest *g, HarnessExit *e) /* a first fetch, if the page is not 
     const UINT64 gpa=PageBase+(UINT64)g->page*EFI_PAGE_SIZE, leaf=leaf_of(gpa);
     if (leaf && !(leaf>>63)) { g->fetch=0; return 0; }
     e->exitcode=0x400; e->info1=(UINT64_C(1)<<32)|0x15; e->info2=gpa; ++fetches;
+    return 1;
+}
+/* One access to the shared page; the guest goes on when the leaf grants it. A
+ * block without a table of its own is writable and not executable. */
+static int contend(Guest *g, UINT8 *vmcb, HarnessExit *e)
+{
+    if (!g->op) g->op=1+(unsigned)(rnd()%2);
+    const int write=g->op==1;
+    const UINT64 leaf=leaf_of(SharedPage);
+    if (write ? !leaf || (leaf&2) : leaf && !(leaf>>63)) {
+        g->op=0; FIELD(UINT64,Rip)=ImageCode+0x800;
+        if (++g->accesses==Accesses) g->rounds=rounds;
+        return 0;
+    }
+    FIELD(UINT64,Rip)=write ? ImageCode : SharedPage;
+    e->exitcode=0x400; e->info1=(UINT64_C(1)<<32)|(write ? 7 : 0x15); e->info2=SharedPage;
     return 1;
 }
 static unsigned next_page;
@@ -245,14 +275,22 @@ static int act(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
     if (g->waiting) return rnd()%8 ? halt(g,vmcb,1,e) : 0;
     if (g->rwait) { if (g->rgot!=g->r0 || all) { g->rwait=0; return 0; } return halt(g,vmcb,1,e); }
     if (mode==3 && me==stopper && steps>=trigger) { spin_all=(unsigned)(rnd()%2); bad_stop=1; e->exitcode=0x62; return 1; }
+    if (mode==6 && me==stopper && (bad_fetches || g->accesses>=Accesses/2)) {
+        if (++bad_fetches>3) die("an owner that never grants was answered three times");
+        FIELD(UINT64,Flags)=2; /* no interrupt handler of its own runs in between */
+        FIELD(UINT64,Rip)=ImageCode;
+        e->exitcode=0x400; e->info1=(UINT64_C(1)<<32)|0x15; e->info2=ImageData;
+        return 1;
+    }
     if (g->rounds>=rounds) {
         if (!g->done) {
             g->done=1;
             if (++done==cpus) { all=1; set_rtc(0); if (cpus>1) return send(me,vmcb,frame,0,0xc0000u|FinVec,e); }
         }
-        if (mode>=3) { if (mode==4) spin_all=rnd()%2==0; return rnd()%2 ? cpuid(vmcb,frame,e) : 0; } /* the stop ends the run */
+        if (mode==3 || mode==4 || mode==6) { if (mode==4) spin_all=rnd()%2==0; return rnd()%2 ? cpuid(vmcb,frame,e) : 0; } /* the stop ends the run */
         return halt(g,vmcb,!all,e);
     }
+    if (mode>=5) return contend(g,vmcb,e);
     switch (rnd()%9) {
     case 0: return cpuid(vmcb,frame,e);
     case 1: begin_fetch(g); return 0;
@@ -354,7 +392,12 @@ static int setup(void)
     memcpy(long_state,page0,sizeof long_state);
     memset(G,0,sizeof G); memset(sent_req,0,sizeof sent_req); memset(got_req,0,sizeof got_req);
     memset(sent_ack,0,sizeof sent_ack); memset(got_ack,0,sizeof got_ack); memset(arrivals,0,sizeof arrivals); memset(expect,0,sizeof expect);
-    done=all=up=spin_all=bad_stop=0; next_page=0;
+    done=all=up=spin_all=bad_stop=0; next_page=0; bad_fetches=0;
+    stock_dxe_registry_count=0;
+    if (mode>=5) {
+        static const StockDxeImageInfo image={ImageBase,0x5000,ImageCode,1,{{ImageCode,ImageData}}};
+        if (!harness_ram(ImageBase,0x200000) || !stock_dxe_reg_add(&image)) return 0;
+    }
     harness_on_clock=seam;
     return 1;
 }
@@ -371,21 +414,24 @@ static void run(unsigned m, UINT64 s)
     if (rtc_used) { stock_board.ports.ioapic.redir[16]=RtcVec; stock_board.ports.ioapic.redir[17]=rtc_target<<24; set_rtc(1); }
     if (!stop) stop=stock_run_vcpu(&stock_board,&stock_bsp,&stock_vcpu0);
     live=0;
-    const char *want=m==4 ? "OUTSIDER" : m==3 ? "VMEXIT_SMI" : "GUEST HLT";
+    const char *want=m==4 ? "OUTSIDER" : m==3 ? "VMEXIT_SMI" : m==6 ? "NPF NOT GRANTED REPEAT" : "GUEST HLT";
     if (strcmp(stop,want)) die(stop);
     for (unsigned k=1;k<cpus;++k) if (stock_board_smp.vcpu[k]->words.state!=StockVcpuParked) die("a processor that has not parked after the stop");
     if (strstr(harness_serial,"HV:SMP:STOP:SILENT")) die("a silent processor");
     if (m==1) for (unsigned i=0;i<cpus;++i) for (unsigned j=0;j<cpus;++j)
         if (got_req[i][j]!=sent_req[i][j] || got_ack[i][j]!=sent_ack[i][j]) die("a message was lost");
     edits_seen+=stock_board_smp.shoot.epoch;
+    for (unsigned k=0;k<cpus;++k) if (m==5 && stock_board_smp.vcpu[k]->npf_retry.longest>refaults) refaults=stock_board_smp.vcpu[k]->npf_retry.longest;
 }
 int main(int argc, char **argv)
 {
     const UINT64 seeds=argc>1 ? strtoull(argv[1],0,10) : SEEDS, from=argc>2 ? strtoull(argv[2],0,10) : 1;
     fiber[0]=ConvertThreadToFiber(0);
-    for (UINT64 s=from;s<from+seeds;++s) for (unsigned m=1;m<=4;++m) run(m,s);
-    printf("stock run interleave: PASS %llu seeds x 4 modes; %llu halts, %llu first fetches, %llu table changes, %llu starts, %llu interrupts taken\n",
+    for (UINT64 s=from;s<from+seeds;++s) for (unsigned m=1;m<=6;++m) run(m,s);
+    if (seeds>=100 && !refaults) { fprintf(stderr,"no fault came again after a lost right: mode 5 showed nothing\n"); return 1; }
+    printf("stock run interleave: PASS %llu seeds x 6 modes; %llu halts, %llu first fetches, %llu table changes, %llu starts, %llu interrupts taken, "
+           "one fault at most %llu times in a row after a lost right\n",
            (unsigned long long)seeds,(unsigned long long)wakes,(unsigned long long)fetches,(unsigned long long)edits_seen,
-           (unsigned long long)starts,(unsigned long long)irqs);
+           (unsigned long long)starts,(unsigned long long)irqs,(unsigned long long)refaults);
     return 0;
 }

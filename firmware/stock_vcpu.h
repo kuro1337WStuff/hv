@@ -104,7 +104,9 @@ typedef struct {
      * the address and RIP of the one spurious or unexplained fault of this
      * vCPU that was resumed and not yet superseded. Read and written by
      * stock_npf_gate() on this vCPU's own faults only. Cold: all zero (no
-     * retry pending). */
+     * retry pending). On a board with several vCPUs the vCPU's own processor
+     * also brings it up to date before every entry (stock_npf_look()), inside
+     * the board lock. */
     StockNpfRetry npf_retry;
     /** Event state between two VMRUNs (stock_event.h): the EVENTINJ queue,
      * NMI pending and blocked, the VINTR and IRET windows and the V_IRQ
@@ -131,7 +133,8 @@ typedef struct {
     /** Repeat detector of stock_page_exit (stock_uefi.h): `last_ep` is the
      * page of the last execute fault of this vCPU that an admission took,
      * `rep` how often in a row that page came back. Some of the repeats
-     * print `HV:REPEXE`, which the result tools treat as a stop marker.
+     * print `HV:REPEXE`, which the result tools treat as a stop marker; on a
+     * board with several vCPUs, where a repeat can be legal, they do not.
      * Cold: both zero. */
     UINT64 last_ep;
     unsigned rep;

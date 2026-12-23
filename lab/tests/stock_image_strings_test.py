@@ -113,6 +113,7 @@ FAMILIES = (
     ('HV:PS:*', 'npt', None),
     ('HV:MW:LV=', 'npt', None),
     ('HV:NPT:RETRY:CLASS=', 'npt', None),
+    ('HV:NPT:AGAIN:*', 'npt', 'smp2'),        # a nested fault that came again on a board with several vCPUs
     ('HV:NPT:INTSHADOW:*', 'npt', None),
     ('HV:DBG1=', 'npt', None),
     ('HV:DA:*', 'npt', None),
