@@ -58,7 +58,7 @@ START_PAGE, LATE_PAGE = 0x9000, 0x8000
 FRESH_PAGE, FRESH_PAGES, HIGH_PAGE, HIGH_SAID, PEI_BLOCK = 0x20000, 9, 0x1233000, 0x1233200, 0x800000
 FRESH_SAID = 0x20208            # SF_FRESH_SAID in the start page
 APSTART_PAGES, APSTART_HIGH = 8, 4      # stock_apstart.h: the limits of one vCPU
-MODES = {'': 1, 'absent': 2, 'high': 3, 'pages': 4, 'io': 5, 'real': 6}     # smp_fixture.h SF_MODE_
+MODES = {'': 1, 'absent': 2, 'high': 3, 'pages': 4, 'io': 5, 'real': 6, 'storm': 7}     # smp_fixture.h SF_MODE_
 TICKS = 2500                    # guest TSC ticks per emulated instruction
 CLOCK0 = 10 ** 13               # the TSC at the start of a run
 # Offsets in the image block (smp_fixture.h SF_P_) and in the mailbox.
@@ -106,7 +106,7 @@ int main(int argc, char **argv)
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,bytes,mode,&cpu) ||
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,ap,mode,&cpu) ||
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,0,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,SF_MODE_REAL+1,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,SF_MODE_STORM+1,&cpu) ||
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count-1,ap,late,first,mode,&cpu) ||
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,bad,2,ap,late,first,mode,&cpu) ||
             smp_fixture_build(block,low+1,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
@@ -151,7 +151,7 @@ def build(variant):
     if shutil.which('ml64') and shutil.which('cl'):
         BUILD.mkdir(exist_ok=True)
         obj, source, exe = BUILD / (name + '.obj'), BUILD / (name + '_dump.c'), BUILD / (name + '_dump.exe')
-        defines = ['/DSMP_FIXTURE_ABSENT'] if variant == 'absent' else []
+        defines = ['/DSMP_FIXTURE_' + variant.upper()] if variant in ('absent', 'storm') else []
         run(['ml64', '/nologo', '/c', '/W3', '/WX', *defines, '/Fo%s' % obj, str(ASM)])
         source.write_text(DUMPER)
         run(['cl', '/nologo', '/std:c11', '/W4', '/WX', '/D_CRT_SECURE_NO_WARNINGS', '/Ifirmware',
@@ -169,10 +169,11 @@ def build(variant):
 
 # Instruction bytes the board (or this model in its place) acts on: CPUID,
 # RDMSR, WRMSR, RDTSC, OUT DX,AL, IN AL,DX, OUT DX,EAX, HLT, UD2, VMMCALL,
-# MOV CR4, MOV CR8, MOV from DR7, MOV to DR0, RDTSCP, STGI, XSETBV, DIV ECX.
+# MOV CR4, MOV CR8, MOV from DR7 and DR0, MOV to DR0 and DR7, RDTSCP, STGI, XSETBV, DIV ECX.
 INTERCEPTED = {b'\x0f\xa2', b'\x0f\x32', b'\x0f\x30', b'\x0f\x31', b'\xee', b'\xec', b'\xef', b'\xf4',
                b'\x0f\x0b', b'\x0f\x01\xd9', b'\x0f\x22\xe0', b'\x44\x0f\x22\xc0', b'\x0f\x21\xf8',
-               b'\x0f\x23\xc0', b'\x0f\x01\xf9', b'\x0f\x01\xdc', b'\x0f\x01\xd1', b'\xf7\xf1'}
+               b'\x0f\x23\xc0', b'\x0f\x01\xf9', b'\x0f\x01\xdc', b'\x0f\x01\xd1', b'\xf7\xf1',
+               b'\x0f\x21\xc0', b'\x0f\x23\xf8', b'\x0f\x23\xc7'}
 # The instructions that do not retire: exit kind and the vector injected.
 FAULTING = {b'\x0f\x0b': ('ud', 6), b'\x0f\x01\xd9': ('vmmcall', 6), b'\x0f\x01\xf9': ('rdtscp', 6),
             b'\x0f\x01\xdc': ('stgi', 6), b'\x0f\x01\xd1': ('xsetbv', 6), b'\xf7\xf1': ('de', 0)}
@@ -259,6 +260,9 @@ class Vcpu:
         self.inited = False       # it has had an INIT, for 'needs-init'
         self.queued = 0           # NMIs sent and not taken, for 'nmi-counted'
         self.again = None         # a vector to request once more, for 'twice'
+        self.dr = {0: 0, 7: 0x400}      # DR0 and DR7
+        self.trap = False         # breakpoint 0 was hit by a write
+        self.debugs = 0           # its #DBs
 
 
 class Board:
@@ -452,7 +456,9 @@ class Board:
         v.life, v.vector, v.halted, v.blocked, v.shadow, v.iret = 'wait', None, False, False, False, False
         v.apic = Apic()
         v.m = None
-        v.inited = True
+        v.inited, v.trap = True, False
+        if 'dr-kept' not in self.faults:
+            v.dr = {0: 0, 7: 0x400}
         if self.current is v:
             self.quantum = 0
 
@@ -461,6 +467,7 @@ class Board:
         """A store: makes a read+execute page writable, and records the two
         words of part 8."""
         page = address & ~(PAGE - 1)
+        self.watch(v, address, 8)
         if self.rights.get(page) == 'rx':
             self.rights[page] = 'rwx'
             self.exit(v, 'write-fault')
@@ -477,6 +484,24 @@ class Board:
             self.spin_if = bool(v.m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200)
         if address == mail + M_GO and v.k == 0 and self.spin:
             self.spin[1] = [len(e) for e in self.exits]
+
+    def armed(self, v, kind):
+        """Whether breakpoint 0, the only one the guest sets, is enabled and of this kind (DR7.R/W0)."""
+        return bool(v.dr[7] & 1) and v.dr[7] >> 16 & 3 == kind and not ('storm-once' in self.faults and v.debugs)
+
+    def watch(self, v, address, size):
+        """A write of `v`: a hit of its breakpoint makes a #DB due at the next boundary."""
+        if self.armed(v, 1) and address < v.dr[0] + 8 and v.dr[0] < address + size:
+            v.trap = True
+
+    def debug(self, v):
+        """The #DB of a breakpoint: an exit, then the board's injection."""
+        v.trap, v.debugs = False, v.debugs + 1
+        self.quantum -= 1
+        self.ticks += self.tick
+        self.timers()
+        self.exit(v, 'db')
+        self.deliver(v, 1, v.m.reg_read(x.UC_X86_REG_RIP))
 
     def on_exception(self, v, number):
         """An exception the model does not expect stops the run."""
@@ -496,6 +521,10 @@ class Board:
         if v.iret:
             v.iret, v.blocked = False, False
         if self.quantum <= 0 or v.life != 'running' or v.vector is not None:
+            m.emu_stop()
+            return
+        if v.trap or self.armed(v, 0) and address == v.dr[0]:
+            self.pending = ('debug',)
             m.emu_stop()
             return
         if not v.shadow and self.deliverable(v):
@@ -644,10 +673,10 @@ class Board:
             v.apic.tpr = (rax & 15) << 4
             if trapped:
                 self.exit(v, 'cr8')
-        elif code == b'\x0f\x21\xf8':
-            m.reg_write(x.UC_X86_REG_RAX, 0x400)    # MOV DR does not exit
-        elif code == b'\x0f\x23\xc0':
-            pass
+        elif code[:2] == b'\x0f\x21':               # MOV DR does not exit
+            m.reg_write(x.UC_X86_REG_RAX, v.dr[code[2] >> 3 & 7])
+        elif code[:2] == b'\x0f\x23':
+            v.dr[code[2] >> 3 & 7] = m.reg_read(x.UC_X86_REG_RDI) if code[2] & 7 == 7 else rax
         else:
             self.exit(v, 'hlt')
             v.halted = True
@@ -665,15 +694,20 @@ class Board:
 
     def deliver(self, v, vector, rip):
         """Push the long-mode frame and enter the handler of `vector` (APM
-        vol. 2 section 8.9.3; interrupt gate, IST 0)."""
+        vol. 2 sections 8.9.3 and 8.9.4; interrupt gate, IST 0, or 1 for the storm's #DB)."""
         m = v.m
         _, base, _, _ = m.reg_read(x.UC_X86_REG_IDTR)
         low, high = struct.unpack('<QQ', m.mem_read(base + 16 * vector, 16))
-        if (low >> 32) & 0xFF07 != 0x8E00 or (low >> 16) & 0xFFFF != 8:
+        ist = low >> 32 & 7
+        if (low >> 40) & 0xFF != 0x8E or ist > (vector == 1) or (low >> 16) & 0xFFFF != 8:
             raise Stop('IDT gate %x' % vector)
         old = m.reg_read(x.UC_X86_REG_RSP)
         flags = m.reg_read(x.UC_X86_REG_EFLAGS)
         top = (old & ~0xF) - 40
+        if ist:
+            top = struct.unpack('<Q', m.mem_read(m.reg_read(x.UC_X86_REG_TR)[1] + 0x24, 8))[0] - 40
+        if 'push-hit-lost' not in self.faults:
+            self.watch(v, top, 40)
         m.mem_write(top, struct.pack('<5Q', rip, m.reg_read(x.UC_X86_REG_CS), flags, old, 0x10))
         m.reg_write(x.UC_X86_REG_RSP, top)
         m.reg_write(x.UC_X86_REG_EFLAGS, flags & ~0x10300)
@@ -852,6 +886,8 @@ class Board:
                     raise Stop('EMULATION STOPPED at %x' % v.m.reg_read(x.UC_X86_REG_RIP))
             elif pending[0] == 'interrupt':
                 self.take(v)
+            elif pending[0] == 'debug':
+                self.debug(v)
             else:
                 self.instruction(v, pending[1])
         return True
@@ -883,9 +919,9 @@ class Board:
 IMAGES = {}
 
 
-def board(variant='', **kw):
-    """One run of the image of `variant`."""
-    return Board(IMAGES[variant], **kw).run()
+def board(variant='', limit=4_000_000, **kw):
+    """One run of the image of `variant`, of at most `limit` instructions."""
+    return Board(IMAGES[variant], **kw).run(limit)
 
 
 def parts(lines):
@@ -993,6 +1029,33 @@ class Replay(unittest.TestCase):
         self.fails('restart-fresh', 'APSTART', 'ONE-ENTRY-PER-START', [(50, 50)])
         self.fails('start-write-lost', 'APSTART', 'STORE-BEFORE-LONG-MODE', [(50, 50)])
 
+    def test_storm(self):
+        head = ['SMP:FIXTURE:IDENTITY:PASS', 'SMP:FIXTURE:START:PASS']
+        for schedule in SCHEDULES:
+            with self.subTest(schedule=schedule):
+                b = board('storm', schedule=schedule)
+                lines = b.lines()
+                self.assertEqual((b.stop, parts(lines[2:4])), ('GUEST HLT', head), lines)
+                self.assertGreaterEqual(int(lines[4].removeprefix('SMP:FIXTURE:STORM:CODE:PASS:RAN='), 16), 100)
+                self.assertEqual(lines[5:], ['SMP:FIXTURE:STORM:STACK:PASS:RAN=0000000000000000', 'SMP:FIXTURE:PASS', ''])
+                self.assertEqual(b.vcpus[1].arrived, [START_PAGE] * 3)
+                self.assertTrue(b.vcpus[0].halted and b.vcpus[1].halted)
+                self.assertGreater(b.exits[1].count('db'), 200)
+        # a processor that does not report the hit of the push: the handler runs once
+        lines = board('storm', faults=['push-hit-lost']).lines()
+        self.assertEqual(lines[5:], ['SMP:FIXTURE:STORM:STACK:PASS:RAN=0000000000000001', 'SMP:FIXTURE:PASS', ''])
+
+    def test_defects_of_the_storm(self):
+        for fault, case in (('storm-once', 'BEGINS'), ('dr-kept', 'DR0-AFTER-INIT'), ('lose:52', 'SELF'),
+                            ('lose-timers:0', 'VCPU0-TIMER')):
+            self.fails(fault, 'STORM', case, [(50, 50)], 'storm')
+        # without INIT the storm outlives the verdict: vCPU 0 halts, vCPU 1 never does
+        for fault, case in (('init-lost', 'INIT-ENDS-IT'), ('second-init-lost', 'RESTART-ARRIVES')):
+            b = board('storm', limit=700_000, faults=[fault], tick=4 * TICKS)
+            lines = b.lines()
+            self.assertTrue(lines[-2].startswith('SMP:FIXTURE:STORM:FAIL:CASE=%s:' % case), (b.stop, lines))
+            self.assertEqual((b.stop, b.vcpus[0].halted, b.vcpus[1].halted), ('RUN LIMIT', True, False))
+
     def test_two_vcpus_only(self):
         b = board(n=2)
         self.assertEqual(parts(b.lines()[2:]), passing(), b.lines())
@@ -1038,7 +1101,7 @@ class Replay(unittest.TestCase):
         lines = board('absent', n=255).lines()
         self.assertEqual(lines[2:], ['SMP:FIXTURE:ABSENT:SKIP:VCPUS=00000000000000FF', ''])
 
-    def fails(self, fault, part, case, schedules=((50, 50), (1, 1))):
+    def fails(self, fault, part, case, schedules=((50, 50), (1, 1)), variant=''):
         """Under `fault` the guest ends with the FAIL line of `part` and
         `case`, without a PASS line."""
         # A lost event is found when a 10 s bound of the guest passes; time
@@ -1046,7 +1109,7 @@ class Replay(unittest.TestCase):
         # quanta: a skewed schedule would then exceed the bounds by itself.
         for schedule in schedules:
             with self.subTest(fault=fault, schedule=schedule):
-                b = board(faults=[fault], schedule=schedule, tick=4 * TICKS)
+                b = board(variant, faults=[fault], schedule=schedule, tick=4 * TICKS)
                 lines = b.lines()
                 head = 'SMP:FIXTURE:%s:FAIL:CASE=%s:' % (part, case)
                 self.assertTrue(len(lines) > 1 and lines[-2].startswith(head), (b.stop, lines))

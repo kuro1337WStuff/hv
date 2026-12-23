@@ -338,6 +338,20 @@ static int exception_in_shadow(void)
     return 0;
 }
 
+/* A #DB at every exit: each is injected, and the exception line stays bounded. */
+static int debug_storm(void)
+{
+    static HarnessExit script[1000];
+    unsigned lines=0;
+    for (unsigned i=0;i<1000;++i) script[i].exitcode=0x41;
+    CHECK(fresh());
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,1000);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1001);
+    for (const char *at=harness_serial;(at=strstr(at,"HV:EXC="))!=0;++at) ++lines;
+    CHECK(lines<=8);
+    return 0;
+}
+
 /* A vCPU that stock_vcpu_ready() has not prepared is refused by name. */
 static int not_ready(void)
 {
@@ -360,6 +374,7 @@ int main(void)
     CHECK(!real_time_clock());
     CHECK(!debugctl_and_db());
     CHECK(!exception_in_shadow());
+    CHECK(!debug_storm());
     CHECK(!not_ready());
     puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer; the guest's real-time clock on the board clock and under the lock; a #DB clears DebugCtl; an exception ends the interrupt shadow)");
     return 0;

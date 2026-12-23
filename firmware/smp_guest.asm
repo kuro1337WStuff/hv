@@ -60,6 +60,20 @@ option casemap:none
 ; n, masks its timer and halts with IF = 0. No other vCPU is started, so no
 ; vCPU can run and the board takes its GUEST HLT stop. No PASS line.
 ;
+; SMP_FIXTURE_STORM (ml64 /DSMP_FIXTURE_STORM, the image smp-fixture-storm):
+; after part 2 come two #DB storms on vCPU 1 instead of the other parts, each
+; without an end of its own.
+;   CODE   the #DB handler has an instruction breakpoint behind its second
+;          instruction, so each #DB leads to the next. The handler counts.
+;   STACK  the #DB is delivered to a stack (IST 1) whose RIP slot has a write
+;          breakpoint: the push of each #DB is the next one's cause, and the
+;          handler never gets to an instruction. Where the processor does not
+;          report such a hit the handler runs once and vCPU 1 halts; RAN says so.
+; Meanwhile vCPU 0 makes a first fetch, which needs vCPU 1 out of guest mode,
+; and takes a message and its timer. Then it ends the storm with INIT, sees
+; that the count stands still, starts vCPU 1 again and has it read DR0 and DR7,
+; which INIT has reset (AMD APM vol. 2 Table 14-1, p. 966).
+;
 ; Printing. Only vCPU 0 writes to COM1, except for one line of part 8, which
 ; vCPU 1 writes while vCPU 0 waits for vCPU 1 to finish that command; vCPU 0
 ; writes nothing in between. A failure can make vCPU 0 print at any time, so
@@ -127,6 +141,8 @@ option casemap:none
 ;       failure code, 0 = none>
 ;   SMP:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>   vCPU 0 took a vector
 ;       without a case; S0 is the error code or the RIP
+;   SMP:FIXTURE:STORM:CODE:PASS:RAN=<entries of the #DB handler>   the storm
+;   SMP:FIXTURE:STORM:STACK:PASS:RAN=<the same; 0 = no instruction ran>  variant
 ;   SMP:FIXTURE:ABSENT:SENT:ID=<n>            the absent variant, before HLT
 ;   SMP:FIXTURE:ABSENT:SKIP:VCPUS=<n>         the absent variant with n = 255
 ; The cases of REGS: CPUID, RDMSR, WRMSR, RDTSC, RDTSCP, PORT-READ,
@@ -270,6 +286,12 @@ M_REGS0       EQU 0D8h         ; vCPU 0 has ended its cases of part 7
 M_COM         EQU 0E0h         ; bit 0: COM1 is taken (sf_own_com)
 M_FRESH       EQU 0E8h         ; entries of vCPU 1 from the pages of part 12
 
+M_STORMING    EQU 0F0h         ; storm: vCPU 1 has begun
+M_DBS         EQU 0F8h         ; entries of the #DB handler
+M_LEFT        EQU 100h         ; it got past the breakpoint
+M_DR0         EQU 108h         ; after the restart
+M_DR7         EQU 110h
+
 SF_VEC_BASE   EQU 50h          ; k: 0 to vCPU 1, 1 to vCPU 0, 2 self, 3 all
 SF_HOLD_EXITS EQU 1000000h     ; excluding self, 4 lowest priority
 
@@ -283,6 +305,11 @@ CMD_CLOCK     EQU 6            ; take the odd turns of the token
 CMD_REGS      EQU 7            ; part 7
 CMD_SPIN      EQU 8            ; part 8
 CMD_HALT      EQU 9            ; CLI; HLT for good
+CMD_STORM     EQU 10           ; #DB storm; argument: 0 CODE, 1 STACK
+CMD_DRS       EQU 11           ; store DR0 and DR7 in the mailbox
+SF_STORM_DBS  EQU 100          ; #DBs that make a storm
+SF_AREA_TSS   EQU 800h         ; in vCPU 1's record page: its TSS; IST 1 is the page's end
+SF_SEL_TSS    EQU 30h
 SF_CASE_DE    EQU 18           ; the DE case of part 7
 SF_CASE_SPIN  EQU 21           ; the register case of part 8, after part 7's
 SF_ROUNDS     EQU 256          ; reads of each vCPU in part 6
@@ -551,6 +578,78 @@ ENDIF
     call sf_crlf
     sf_say sf_t_start
     sf_touch
+
+IFDEF SMP_FIXTURE_STORM
+    ; ---- The storm variant. R14 = 0 CODE, 1 STACK ----
+    sti
+    sf_apic SF_R_TDCR, 0Bh      ; divide by 1
+    xor r14d, r14d
+sf_storm_next:
+    mov qword ptr [SFM+M_DBS], 0
+    mov qword ptr [SFM+M_LEFT], 0
+    mov qword ptr [SFM+M_STORMING], 0
+    sf_do CMD_STORM, r14
+    sf_expect [SFM+M_STORMING], 1, sf_p_storm, sf_c_begins
+    test r14d, r14d
+    jnz sf_storm_on
+    sf_expect [SFM+M_DBS], SF_STORM_DBS, sf_p_storm, sf_c_begins
+sf_storm_on:
+    call sf_delay
+    ; vCPU 0 goes on: a first fetch, a message, the timer
+    lea rax, [SfStart+SF_OFF_SPIN]
+    lea rcx, [SfStart+SF_OFF_TOUCH]
+    test r14d, r14d
+    cmovnz rax, rcx
+    call rax
+    lea r13, [r14+1]
+    sf_apic SF_R_ICRL, SF_ICR_SELF + SF_ICR_FIXED + SF_VEC_BASE + 2
+    sf_expect [SFA0+A_HITS+16], r13, sf_p_storm, sf_c_self
+    sf_apic SF_R_LVTT, SF_VEC_BASE + 8
+    sf_apic SF_R_TICR, SF_TIMER_NS
+    sf_expect [SFA0+A_HITS+64], r13, sf_p_storm, sf_c_mytimer
+    test r14d, r14d
+    jnz sf_storm_init
+    mov r13, [SFM+M_DBS]
+    call sf_delay
+    mov rax, [SFM+M_DBS]
+    cmp rax, r13
+    ja sf_storm_rises
+    sf_fail sf_p_storm, sf_c_rises, rax, r13
+sf_storm_rises:
+    sf_want <qword ptr [SFM+M_LEFT]>, 0, sf_p_storm, sf_c_rises
+sf_storm_init:
+    mov qword ptr [SFM+M_AP_HERE], 0
+    sf_ipi SF_DEST_1, SF_ICR_INIT
+    call sf_delay
+    mov r13, [SFM+M_DBS]
+    call sf_delay
+    sf_want <qword ptr [SFM+M_DBS]>, r13, sf_p_storm, sf_c_ends
+    sf_apic SF_R_ICRL, SF_ICR_SIPI + SF_VEC_START
+    sf_expect [SFM+M_AP_HERE], 1, sf_p_storm, sf_c_second
+    sf_do CMD_DRS, 0
+    sf_done sf_p_storm, sf_c_second
+    sf_want <qword ptr [SFM+M_DR0]>, 0, sf_p_storm, sf_c_dr0
+    sf_want <qword ptr [SFM+M_DR7]>, 400h, sf_p_storm, sf_c_dr7
+    sf_want <qword ptr [SFM+M_AP_FAIL]>, 0, sf_p_storm, sf_c_vcpu1
+    test r14d, r14d
+    jnz sf_storm_say_stack
+    sf_say sf_t_storm_code
+    jmp sf_storm_say
+sf_storm_say_stack:
+    sf_say sf_t_storm_stack
+sf_storm_say:
+    mov rax, [SFM+M_DBS]
+    call sf_hex
+    call sf_crlf
+    inc r14d
+    cmp r14d, 2
+    jb sf_storm_next
+    sf_do CMD_HALT, 0
+    sf_expect [SFM+M_HALTING], 1, sf_p_storm, sf_c_halt
+    sf_say sf_t_pass
+    jmp sf_halt
+    sf_touch_here
+ENDIF
 
     ; ---- Part 3: messages ----
     sti
@@ -961,6 +1060,12 @@ sf_ap_next:
     je sf_ap_spin
     cmp eax, CMD_HALT
     je sf_ap_stop
+IFDEF SMP_FIXTURE_STORM
+    cmp eax, CMD_STORM
+    je sf_ap_storm
+    cmp eax, CMD_DRS
+    je sf_ap_drs
+ENDIF
 sf_ap_lost:
     mov qword ptr [SFM+M_AP_FAIL], AP_NOCMD
 sf_ap_halt:
@@ -1066,6 +1171,66 @@ sf_ap_stop:
     mov qword ptr [SFM+M_HALTING], 1
     jmp sf_ap_halt
     sf_touch_here
+
+IFDEF SMP_FIXTURE_STORM
+sf_ap_drs:
+    mov rax, dr0
+    mov [SFM+M_DR0], rax
+    mov rax, dr7
+    mov [SFM+M_DR7], rax
+    jmp sf_ap_done
+sf_ap_storm:                    ; EDX = 0 CODE, 1 STACK
+    cli
+    mov qword ptr [SFM+M_STORMING], 1
+    test edx, edx
+    jnz short sf_ap_storm_stack
+    lea rax, sf_db_again
+    mov dr0, rax
+    mov eax, 401h               ; L0; instruction
+    mov dr7, rax
+    jmp sf_db_again
+sf_ap_storm_stack:
+    ; a TSS with IST 1, its descriptor (available 64-bit TSS) and the gate
+    lea rdi, [SFA1+SF_AREA_TSS]
+    lea rax, [SFA1+1000h]
+    mov [rdi+24h], rax
+    mov eax, edi
+    and eax, 0FFFFFFh
+    shl rax, 16
+    mov rcx, 890000000067h
+    or rax, rcx
+    mov ecx, edi
+    shr ecx, 24
+    shl rcx, 56
+    or rax, rcx
+    lea rdi, [SfStart+SF_OFF_GDT]
+    mov [rdi+SF_SEL_TSS], rax
+    mov qword ptr [rdi+SF_SEL_TSS+8], 0
+    sub rsp, 16
+    mov word ptr [rsp+6], SF_SEL_TSS + 15
+    mov [rsp+8], rdi
+    lgdt fword ptr [rsp+6]
+    add rsp, 16
+    mov eax, SF_SEL_TSS
+    ltr ax
+    lea rdi, [SfStart+SF_OFF_IDT]
+    mov byte ptr [rdi+16+4], 1  ; vector 1: IST 1
+    lea rdi, [SFA1+1000h-28h]   ; where the frame's RIP goes
+    mov dr0, rdi
+    mov eax, 90401h             ; L0; write, 8 bytes
+    mov dr7, rax
+    mov [rdi], rax              ; the first hit
+    jmp sf_db_again
+; #DB of the storms. Does not return.
+sf_db:
+    inc qword ptr [SFM+M_DBS]
+    lea rsp, [SfStart+SF_OFF_STACK1+1000h]
+sf_db_again:                    ; CODE: the breakpoint
+    nop
+    mov qword ptr [SFM+M_LEFT], 1
+    jmp sf_ap_halt
+    sf_touch_here
+ENDIF
 
 ; ---- Part 7 ----
 ; Run the cases SF_REG_PASSES times. In: GS = the vCPU's record, IF = 0.
@@ -1770,6 +1935,17 @@ sf_text sf_c_entry,     <'ONE-ENTRY-PER-START'>
 sf_text sf_c_count64,   <'START-PAGE-COUNT'>
 sf_text sf_c_store,     <'STORE-BEFORE-LONG-MODE'>
 sf_text sf_t_apstart,   <'SMP:FIXTURE:APSTART:PASS', 13, 10>
+IFDEF SMP_FIXTURE_STORM
+sf_text sf_p_storm,     <'STORM'>
+sf_text sf_c_begins,    <'BEGINS'>
+sf_text sf_c_mytimer,   <'VCPU0-TIMER'>
+sf_text sf_c_rises,     <'GOES-ON'>
+sf_text sf_c_ends,      <'INIT-ENDS-IT'>
+sf_text sf_c_dr0,       <'DR0-AFTER-INIT'>
+sf_text sf_c_dr7,       <'DR7-AFTER-INIT'>
+sf_text sf_t_storm_code, <'SMP:FIXTURE:STORM:CODE:PASS:RAN='>
+sf_text sf_t_storm_stack, <'SMP:FIXTURE:STORM:STACK:PASS:RAN='>
+ENDIF
 IFDEF SMP_FIXTURE_ABSENT
 sf_text sf_t_absent,    <'SMP:FIXTURE:ABSENT:SENT:ID='>
 sf_text sf_t_absent_skip, <'SMP:FIXTURE:ABSENT:SKIP:VCPUS='>
@@ -1787,6 +1963,9 @@ ENDIF
     ALIGN 4
 SfGates LABEL DWORD
     dd 0,               sf_de - SfStart
+IFDEF SMP_FIXTURE_STORM
+    dd 1,               sf_db - SfStart
+ENDIF
     dd 2,               sf_nmi - SfStart
     dd 6,               sf_ud - SfStart
     dd SF_VEC_BASE,     sf_irq_0 - SfStart

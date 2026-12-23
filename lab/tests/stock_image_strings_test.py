@@ -42,7 +42,8 @@ for a TSC probe or its negative, 41h to 43h for a nokick, editlive or noflush
 image of that fixture, 51h to 53h for the forced-exit guest (fexit-events,
 -negative, -lost), 61h for the stress guest and 62h to 67h for its six fault
 images, 70h for the observation of the processor start, 71h to 74h for an
-apstart-high, apstart-pages, apstart-io or apstart-real image, 80h for a
+apstart-high, apstart-pages, apstart-io or apstart-real image, 75h for
+smp-fixture-storm, 80h for a
 dxe-core-changed image, A1h or A2h for the breakpoint guest or its negative,
 0 otherwise. The MASK field of a forced-exit image has
 bit 8 set; DEF does not. Strings do not prove the absence of code; that rests on
@@ -82,9 +83,10 @@ PRESETS = {
 FIXTURES = {'event-fixture': 1, 'event-fixture-negative': 2, 'event-fixture-sti': 3}
 # The multiprocessor fixture: built with HV_STOCK_SMP = 2 only.
 SMP_FIXTURES = {'smp-fixture': 4, 'smp-fixture-absent': 5, 'smp-stress': 6, 'apstart-high': 7, 'apstart-pages': 8,
-                'apstart-io': 9, 'apstart-real': 10}
+                'apstart-io': 9, 'apstart-real': 10, 'smp-fixture-storm': 11}
 # Those whose start pages the board must refuse: the guest of smp-fixture, so only FIX and the name tell them apart.
-APSTART_FIX = {7: 0x71, 8: 0x72, 9: 0x73, 10: 0x74}
+# The last one is the #DB storm.
+APSTART_FIX = {7: 0x71, 8: 0x72, 9: 0x73, 10: 0x74, 11: 0x75}
 # Faults of a board with several vCPUs: HV_FAULT_SMP, with these guests only.
 SMP_FAULTS = {'nokick': 1, 'editlive': 2, 'noflush': 3, 'dropevent': 4, 'keepvector': 5, 'nearflush': 6}
 SMP_FAULT_GUESTS = {**dict.fromkeys(SMP_FAULTS, ('smp-fixture', 'smp-stress')),
@@ -228,6 +230,7 @@ GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATI
 # The same for smp_guest.asm: in both variants, and in the absent one alone.
 SMP_GUEST = ('SMP:FIXTURE:PASS', 'SMP:FIXTURE:SPIN:PASS', 'SMP:FIXTURE:APSTART:PASS', 'SMP:FIXTURE:FAIL:TRAP:')
 SMP_GUEST_ABSENT = ('SMP:FIXTURE:ABSENT:SENT:ID=',)
+SMP_GUEST_STORM = ('SMP:FIXTURE:STORM:CODE:PASS:RAN=', 'SMP:FIXTURE:STORM:STACK:PASS:RAN=')
 # And for smp_stress_guest.asm.
 STRESS_GUEST = ('SMP:STRESS:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=', 'SMP:STRESS:TOUCH:PASS:CHECKS=',
                 'SMP:STRESS:RACE:PASS:ROUNDS=', 'SMP:STRESS:EVENTS:PASS', 'SMP:STRESS:EVENTS:SHOWS-NOTHING',
@@ -238,9 +241,11 @@ def guest_markers(fixture):
     """The guest strings of the fixture mode `fixture`, and those it must not hold."""
     wanted = (GUEST if fixture in FIXTURES.values() else
               STRESS_GUEST if fixture == SMP_FIXTURES['smp-stress'] else
-              SMP_GUEST + (SMP_GUEST_ABSENT if fixture == SMP_FIXTURES['smp-fixture-absent'] else ())
+              SMP_GUEST + (SMP_GUEST_ABSENT if fixture == SMP_FIXTURES['smp-fixture-absent'] else
+                           SMP_GUEST_STORM if fixture == SMP_FIXTURES['smp-fixture-storm'] else ())
               if fixture in SMP_FIXTURES.values() else ())
-    return wanted, tuple(m for m in GUEST + SMP_GUEST + SMP_GUEST_ABSENT + STRESS_GUEST if m not in wanted)
+    return wanted, tuple(m for m in GUEST + SMP_GUEST + SMP_GUEST_ABSENT + SMP_GUEST_STORM + STRESS_GUEST
+                         if m not in wanted)
 
 
 class Config:
@@ -526,6 +531,7 @@ REFUSED = (
     ('debug apstart-pages', '1', 'The apstart-pages guest is built with HV_STOCK_SMP = 2 only'),
     ('debug apstart-real', '1', 'The apstart-real guest is built with HV_STOCK_SMP = 2 only'),
     ('debug apstart-pages nokick', '', 'The nokick fault is built with the smp-fixture or smp-stress guest only'),
+    ('debug smp-fixture-storm nokick', '', 'The nokick fault is built with the smp-fixture or smp-stress guest only'),
     ('debug apstart-io apstart-observe', '', 'The apstart-observe image is not built with a fixture guest'),
     ('release apstart-io disk-lost', '', 'The disk fault is not built with a fixture guest'),
     ('release smp-fixture clock-fault', '', 'The clock fault is not built with a fixture guest'),
@@ -572,7 +578,7 @@ ACCEPTED = (
     ('debug dropevent smp-stress', ''), ('release smp-stress keepvector', ''), ('debug smp-stress nearflush', ''),
     ('debug apstart-observe', ''), ('debug +smp2 apstart-observe', '2'),
     ('debug apstart-high', ''), ('release apstart-pages +smp2', ''), ('debug apstart-io', '2'),
-    ('debug apstart-real', ''),
+    ('debug apstart-real', ''), ('release smp-fixture-storm', ''),
 )
 # lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
@@ -617,6 +623,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DEXPECT_FIX=5'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=3 /DEXPECT_FIX=0x71'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=6 /DEXPECT_FIX=0x74'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=7 /DEXPECT_FIX=0x75'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=1 /DEXPECT_FIX=0x41'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=3 /DEXPECT_FIX=0x43'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DEXPECT_FIX=0x61'),
@@ -638,8 +645,8 @@ INVALID_CASES = (
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
     ('/DHV_FAULT_DISK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_EVENT_FIXTURE'),
     ('/DHV_FAULT_DISK=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_FAULT_CLOCK'),
-    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=7', 'hv_config.h: HV_SMP_FIXTURE is 1 to 6'),
-    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=0', 'hv_config.h: HV_SMP_FIXTURE is 1 to 6'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=8', 'hv_config.h: HV_SMP_FIXTURE is 1 to 7'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=0', 'hv_config.h: HV_SMP_FIXTURE is 1 to 7'),
     ('/DHV_FAULT_DXE_CORE=2', 'hv_config.h: HV_FAULT_DXE_CORE is 0 or 1'),
     ('/DHV_FAULT_DXE_CORE=1 /DHV_EVENT_FIXTURE=1',
      'hv_config.h: HV_FAULT_DXE_CORE is not built together with HV_EVENT_FIXTURE'),
@@ -871,7 +878,7 @@ class Rules(unittest.TestCase):
 
     def test_fixture_guests_do_not_stand_in_for_each_other(self):
         guests = (['debug', 'event-fixture'], ['debug', 'smp-fixture'], ['debug', 'smp-fixture-absent'],
-                  ['debug', 'smp-stress'])
+                  ['debug', 'smp-fixture-storm'], ['debug', 'smp-stress'])
         for words in (['debug'], *guests):
             config = config_of_words(words)
             for other in guests:

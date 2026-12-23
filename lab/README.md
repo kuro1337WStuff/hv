@@ -322,6 +322,7 @@ The W01 pack command performs this structural readback automatically. For indepe
 | `+smp` | per-processor bring-up (`HV_STOCK_SMP=1`): every processor is admitted and probed, the others then park; the environment variable `HV_STOCK_SMP=1` means the same |
 | `+smp2` | one vCPU per admitted processor (`HV_STOCK_SMP=2`); the environment variable `HV_STOCK_SMP=2` means the same. |
 | `smp-fixture`, `smp-fixture-absent` | start the `HV_STOCK_SMP=2` board, which these words imply, in the multiprocessor fixture guest (below) |
+| `smp-fixture-storm` | the same board and guest with two endless series of debug exceptions on vCPU 1 instead of the later parts (below) |
 | `smp-stress` | start the same board in the multiprocessor stress guest (below) |
 | `nokick`, `editlive`, `noflush` | with `smp-fixture` or `smp-stress` only: a negative image of the nested-table protocol (`HV_FAULT_SMP=1`, `2`, `3`), which must stop by name: `PROCESSOR NO ANSWER`, `NPT EDIT WITH PROCESSOR IN GUEST` and `ENTRY WITH STALE EPOCH` |
 | `dropevent` | with `smp-stress` only: a negative image of the injected events (`HV_FAULT_SMP=4`). The board loses an exception or NMI that it injects while a kick is outstanding; the guest must name it |
@@ -704,6 +705,8 @@ A device access has a second case. The board walks the guest's page tables itsel
 `lab/tests/stock_npf_repeat_test.c` checks the rule and its bound without a board; `stock_run_smp_test.c` and `stock_run_interleave_test.c` run it in the run loop, the second in seeded orders of two to four virtual processors, also where the first one starts the others as the pinned firmware and Windows do. None of them has a TLB.
 
 `smp-fixture-absent` builds the same guest with `SMP_FIXTURE_ABSENT`: vCPU 0 sends INIT and STARTUP to the APIC ID that does not exist and halts. It prints `SMP:FIXTURE:ABSENT:SENT:ID=<n>`, never a `PASS` line, and must end in `GUEST HLT`.
+
+`smp-fixture-storm` builds the guest with `SMP_FIXTURE_STORM`. After `START`, vCPU 1 takes one `#DB` after the other: first from an instruction breakpoint in the `#DB` handler itself (`CODE`), then from a write breakpoint on the stack the `#DB` is delivered to (`STACK`), where the handler never gets to its first instruction. During each, vCPU 0 makes a first fetch from a page, takes a message and its timer; then it sends INIT, starts vCPU 1 again and checks its `DR0` and `DR7`. A passing run prints `SMP:FIXTURE:STORM:CODE:PASS:RAN=<n>`, `SMP:FIXTURE:STORM:STACK:PASS:RAN=<n>` and `SMP:FIXTURE:PASS`. `RAN` counts the handler's entries; `RAN=1` for `STACK` means that the processor did not report the hit of the push, and that this storm was not shown.
 
 `nokick`, `editlive` and `noflush` break one step of the board's nested-table protocol in the `smp-fixture` image. Part 8 of the guest, where vCPU 1 runs a loop that only the board's kick can end and vCPU 0 makes the first fetch from a page, then reaches the stop at the latest: `PROCESSOR NO ANSWER`, `NPT EDIT WITH PROCESSOR IN GUEST` or `ENTRY WITH STALE EPOCH`.
 

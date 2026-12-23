@@ -131,7 +131,8 @@ enum {
     SF_MODE_HIGH,
     SF_MODE_PAGES,
     SF_MODE_IO,
-    SF_MODE_REAL
+    SF_MODE_REAL,
+    SF_MODE_STORM     /**< the assembled guest differs (SMP_FIXTURE_STORM), the pages do not */
 };
 
 /** Guest-physical layout: consecutive 4 KiB pages from SF_G_BASE,
@@ -443,7 +444,7 @@ static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh
     if (!block || ((uintptr_t)block&(SF_PAGE-1)) || !low || ((uintptr_t)low&(SF_PAGE-1)) || !blob || !pages ||
         !fresh || ((uintptr_t)fresh&(SF_PAGE-1)) || !high || ((uintptr_t)high&(SF_PAGE-1)) ||
         (refused_page && (!refused || ((uintptr_t)refused&(SF_PAGE-1)))) ||
-        !gates || !gate_count || gate_count>257 || !cpu || mode<SF_MODE_RUN || mode>SF_MODE_REAL ||
+        !gates || !gate_count || gate_count>257 || !cpu || mode<SF_MODE_RUN || mode>SF_MODE_STORM ||
         ap_entry>=blob_bytes || late_entry>=blob_bytes || fresh_entry>=blob_bytes ||
         ap_entry==late_entry || ap_entry==fresh_entry || late_entry==fresh_entry) return 0;
     size_t fallback=gate_count;

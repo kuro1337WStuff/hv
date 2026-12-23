@@ -261,11 +261,12 @@
 #endif
 
 /** Defined only in the multiprocessor fixture images: 1 the guest, 2 its
- * absent-processor variant, 3 to 6 the four whose start pages must be refused
- * (the guest differs, the board does not; SF_MODE_ in smp_fixture.h). */
+ * absent-processor variant, 3 to 6 the four whose start pages must be refused,
+ * 7 the #DB storm (the guest differs, the board does not; SF_MODE_ in
+ * smp_fixture.h). */
 #ifdef HV_SMP_FIXTURE
-#if HV_SMP_FIXTURE < 1 || HV_SMP_FIXTURE > 6
-#error hv_config.h: HV_SMP_FIXTURE is 1 to 6
+#if HV_SMP_FIXTURE < 1 || HV_SMP_FIXTURE > 7
+#error hv_config.h: HV_SMP_FIXTURE is 1 to 7
 #endif
 #if !defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2
 #error hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only
@@ -386,7 +387,8 @@ enum {
  * dead (HV_FEXIT_EVENTS); 61h the stress guest (HV_SMP_STRESS), 62h to 67h the
  * same with HV_FAULT_SMP 1 to 6; 70h the observation image of the processor
  * start (HV_APSTART_OBSERVE); 71h to 74h the multiprocessor fixture with start
- * pages the board must refuse (HV_SMP_FIXTURE 3 to 6); A1h the breakpoint guest
+ * pages the board must refuse (HV_SMP_FIXTURE 3 to 6), 75h its #DB storm
+ * (HV_SMP_FIXTURE 7); A1h the breakpoint guest
  * and A2h its negative (HV_BREAKPOINTS). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
