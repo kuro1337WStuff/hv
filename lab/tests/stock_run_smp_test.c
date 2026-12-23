@@ -1975,6 +1975,34 @@ static int counters_of_the_second(void)
     return 0;
 }
 
+/* The WRMSR of the multiprocessor fixture's part 9: EFER with SVME and SCE by a
+ * started vCPU in real mode. The #GP goes in at the WRMSR without an error code
+ * (EVENTINJ bit 11), and EFER stays. */
+static UINT64 real_event, real_rip, real_efer;
+static void look_at_real_event(unsigned n)
+{
+    const UINT8 *vmcb=page1;
+    if (n==1) { real_event=FIELD(UINT64,0xa8); real_rip=FIELD(UINT64,Rip); real_efer=FIELD(UINT64,GuestEfer); }
+}
+static void write_efer_in_real_mode(UINT8 *vmcb, UINT64 *frame)
+{
+    FIELD(UINT64,Rip)=0x128; FIELD(UINT64,Rax)=0x1001; frame[1]=0xc0000080u; frame[2]=0;
+}
+static int fault_in_real_mode(void)
+{
+    static const HarnessExit wrmsr[1]={{0x7c,1,0,2,write_efer_in_real_mode}};
+    CHECK(setup(2));
+    smp.record[1].life=StockVcpuStarted; smp.record[1].startup_req=1; smp.record[1].startup_vector=9;
+    harness_script=wrmsr; harness_exits=1; harness_entries=0; harness_on_entry=look_at_real_event;
+    if (!setjmp(harness_parked)) {
+        (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+        CHECK(!"the other processor returns");
+    }
+    CHECK(harness_entries==2 && real_rip==0x128);
+    CHECK(real_event==0x8000030du && real_efer==SVME);
+    return 0;
+}
+
 static int fault_image=HV_FAULT_SMP;
 /* Each fault image stops by its own name, with the line that says what
  * happened, and before a table is changed or a guest entered on it. */
@@ -2086,6 +2114,7 @@ int main(void)
     CHECK(!message_blocked());
     CHECK(!init_and_startup());
     CHECK(!counters_of_the_second());
+    CHECK(!fault_in_real_mode());
     CHECK(!rtc_from_the_timekeeper());
     CHECK(!device_to_other());
     CHECK(!device_to_self());
