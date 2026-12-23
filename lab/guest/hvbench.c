@@ -80,6 +80,10 @@
  *                 check adds up: state_gpr, state_sse, state_x87 and
  *                 state_control (registers that came back wrong) and state_idle
  *                 (processors whose thread compared nothing)
+ *                 ipi_wake_pingpong prints its longest single round of the
+ *                 timed batches (round_max_ticks of QPC, round_max_ns), the
+ *                 rounds above round_bound_ns (rounds_late) and round_result=
+ *                 ok or late; late rounds do not fail the run
  *                 status=skipped reason=helper_stuck: a helper thread or child
  *                 did not end within 5 s of being told to; the run ends there
  *                 (HVBENCH_END result=FAIL)
@@ -764,7 +768,14 @@ static int setup_switch(void)
 }
 /* ipi_wake_pingpong: the same roundtrip with the helper bound to the second processor of the process
  * affinity mask and this thread to the first. Each thread waits while the other runs, so each
- * handover is one processor waking the other. */
+ * handover is one processor waking the other. Each round is timed on its own with one QPC read,
+ * which is part of the unit, because a few late wake-ups do not show in a batch time.
+ * A round is late above LATE_ROUND_US = 1 ms. The bound lies between two known times: a round on one
+ * processor under the hypervisor took 41 us (median of 48 kept timing passes), and a wake-up that got
+ * lost and waits for the next clock interrupt of Windows takes up to 15.6 ms. Late rounds are
+ * reported and fail nothing: the host may also have taken the processor away. */
+#define LATE_ROUND_US 1000u
+static struct { UINT64 longest, late; } g_rounds; /* QPC ticks and rounds, since measure() cleared them */
 static int setup_wake(void)
 {
     DWORD_PTR processors[MAX_PROCESSORS];
@@ -776,6 +787,22 @@ static __declspec(noinline) UINT64 work_switch(UINT64 roundtrips)
 {
     while (roundtrips--)
         if (SignalObjectAndWait(g_switch_peer, g_switch_here, g_timeout_ms, FALSE) != WAIT_OBJECT_0) return 1;
+    return 0;
+}
+
+static __declspec(noinline) UINT64 work_wake(UINT64 roundtrips)
+{
+    LARGE_INTEGER before, now;
+    QueryPerformanceCounter(&before);
+    while (roundtrips--) {
+        UINT64 ticks;
+        if (work_switch(1)) return 1;
+        QueryPerformanceCounter(&now);
+        ticks = (UINT64)(now.QuadPart - before.QuadPart);
+        if (ticks > g_rounds.longest) g_rounds.longest = ticks;
+        g_rounds.late += ticks * 1000000u > g_qpc_hz * LATE_ROUND_US;
+        before = now;
+    }
     return 0;
 }
 
@@ -1403,7 +1430,7 @@ static Workload workloads[] = {
     { "tsc_cross_lp_monotonic",     "roundtrip", 1, work_cross, 0, 0, 16, 1u << 24, setup_cross, teardown_cross, CHECK_CLOCK, 0 },
     { "mem_random_chase",           "access",    1, work_random_chase, 0, 0, 4096, 1u << 28, setup_random_chase, teardown_random_chase, CHECK_FAILED_UNITS, 0 },
     { "timer_wait_500us",           "wait",      1, work_timer_wait_500us, 0, 0, 8, 256, setup_timer_wait, teardown_timer_wait, CHECK_FAILED_UNITS, 0 },
-    { "ipi_wake_pingpong",          "roundtrip", 1, work_switch, 0, 0, 16, 1u << 22, setup_wake, teardown_switch, CHECK_FAILED_UNITS, 0 },
+    { "ipi_wake_pingpong",          "roundtrip", 1, work_wake, 0, 0, 16, 1u << 22, setup_wake, teardown_switch, CHECK_FAILED_UNITS, 0 },
     { "ipi_broadcast_flush",        "op",        1, work_broadcast, 0, 0, 64, 1u << 24, setup_remote, teardown_remote, CHECK_FAILED_UNITS, 0 },
     { "tlb_remote_protect",         "protect",   1, work_remote_protect, 0, 0, 64, 1u << 24, setup_remote, teardown_remote, CHECK_FAILED_UNITS, 0 },
     { "tlb_remote_decommit",        "decommit",  1, work_remote_decommit, 0, 0, 64, 1u << 24, setup_remote, teardown_remote, CHECK_FAILED_UNITS, 0 },
@@ -1456,7 +1483,8 @@ static int run_batch(const Workload *w, UINT64 units, Batch *batch)
     if (w->run == work_timer_wait_500us && qpc_ns(batch->qpc) + 1e6 < (double)units * 500e3) batch->check = units;
     /* No further calibration or timing after a failed child or peer handoff, or beside a stuck helper. */
     if (g_stuck) return 0;
-    return !batch->check || (w->run != work_spawn && w->run != work_switch && !(w->run == work_cross && g_cross.timed_out));
+    return !batch->check || (w->run != work_spawn && w->run != work_switch && w->run != work_wake &&
+                             !(w->run == work_cross && g_cross.timed_out));
 }
 
 static int compare_double(const void *a, const void *b)
@@ -1639,6 +1667,7 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
         g_window_clocks.t[1] = harness_tsc(); g_window_clocks.q[1] = harness_qpc();
     }
     since = g_reestablished;
+    memset(&g_rounds, 0, sizeof g_rounds);
     for (i = 0; i < batches; ++i) {
         if (!run_batch(w, units, &batch[i])) goto skipped;
         qpc += batch[i].qpc; tsc += batch[i].tsc; check += batch[i].check;
@@ -1658,6 +1687,10 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     if (sampled_clock(w) != SAMPLES_NONE)
         snprintf(fault_text, sizeof fault_text, " clock_backward=%llu clock_early=%llu clock_late=%llu clock_stalled=%llu",
                  faults[FAULT_BACKWARD], faults[FAULT_EARLY], faults[FAULT_LATE], faults[FAULT_STALLED]);
+    if (w->run == work_wake)
+        snprintf(fault_text, sizeof fault_text, " round_max_ticks=%llu round_max_ns=%.0f round_bound_ns=%u rounds_late=%llu "
+                 "round_result=%s", g_rounds.longest, qpc_ns(g_rounds.longest), LATE_ROUND_US * 1000u, g_rounds.late,
+                 g_rounds.late ? "late" : "ok");
     if (w->run == work_state) /* one batch */
         snprintf(fault_text, sizeof fault_text, " state_checks=%llu state_gpr=%llu state_sse=%llu state_x87=%llu "
                  "state_control=%llu state_idle=%llu", g_state_checks, g_state_wrong[STATE_GPR], g_state_wrong[STATE_SSE],

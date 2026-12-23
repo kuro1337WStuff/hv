@@ -160,6 +160,16 @@ processor. They run last, after all the rows of earlier revisions.
 | `tlb_remote_decommit` | decommit | commit one page of a reserved region, write it, decommit it. The unit holds all three, so it is not the cost of the decommit alone | the same helpers; they do not touch this page, only the same address space |
 | `vcpu_state_isolation` | ms, no ratio | see below; one batch of 3,000 ms (300 ms with `--quick`) | |
 
+**Late wake-ups.** A few late wake-ups do not show in a batch time, so `ipi_wake_pingpong` times every round with
+one `QueryPerformanceCounter` read, which is part of the unit. Its line ends with `round_max_ticks=`,
+`round_max_ns=` (the longest round of the timed batches), `round_bound_ns=1000000`, `rounds_late=` (rounds above
+the bound) and `round_result=ok` or `late`. The bound of 1 ms lies between two times: a round of
+`context_switch_same_vp`, on one processor above the hypervisor, took 41 µs (median of 48 kept timing passes), and a
+thread whose wake-up got lost and that waits for the next clock interrupt of Windows waits up to about 15 ms. What a round
+between two processors takes above the hypervisor has not been measured; if most rounds are late, the board is slow and
+the bound says nothing about single ones. A late round does not fail the run, because the host can also have taken
+the processor away: compare the count with the control's. The tools print the fields under `wake_rounds`.
+
 `check` of the three helper rows is the number of failed calls, plus one for each helper that read nothing
 during the batch. A helper reads and counts only, so it makes no exit of its own.
 
@@ -898,6 +908,7 @@ does not identify the hypervisor image.
 | `<arm> run: row <name> (index N) failed: ...` | the row was skipped, counted failed units (`errors=`; `K failed unit(s) in its timed batches` for a nonzero `check`), or, for a clock row, counted clock faults (`K clock fault(s) in its timed batches`) |
 | `... run has no HVBENCH_END (truncated log); the last row started is <name> (index N)` | the program or the machine stopped in that row |
 | `line N: row <name> without its own HVBENCH_ROW line`, `line N: run ends inside a row; ...` | a line of the log is lost or edited |
+| `line N: ipi_wake_pingpong longest round, late rounds and result do not agree` | the five `round` fields of the line contradict each other or its times |
 | `<arm> run: row <name or index N> missing: ...` | a row the run header counts, the END line counts or the other arm holds has no line in this log |
 | `<arm> run: row <name or index N> not_measured: ...` | a run made with `--only`: it did not attempt the other rows |
 | `line N: clock row <name> claims check_kind=<kind>` | `qpc_read`, `rdtsc_lfence`, `rdtscp` and `tsc_cross_lp_monotonic` are always `clock` rows |

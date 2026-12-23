@@ -59,6 +59,7 @@ static DWORD_PTR set_affinity(HANDLE thread, DWORD_PTR mask)
  * is not heard of again until release_peer is set, and then finds its events gone. */
 static int stuck_peer;
 static HANDLE release_peer;
+static unsigned late_round; /* the late_round-th handover of the test's thread from now waits 15 ms first */
 static DWORD WINAPI handover(HANDLE signal, HANDLE wait, DWORD ms, BOOL alertable)
 {
     if (stuck_peer && GetCurrentThreadId() != helper_test_thread) {
@@ -66,6 +67,7 @@ static DWORD WINAPI handover(HANDLE signal, HANDLE wait, DWORD ms, BOOL alertabl
         WaitForSingleObject(release_peer, INFINITE);
         return WAIT_FAILED;
     }
+    if (late_round && GetCurrentThreadId() == helper_test_thread && !--late_round) Sleep(15);
     return SignalObjectAndWait(signal, wait, ms, alertable);
 }
 static void *allocate(void *address, SIZE_T bytes, DWORD flags, DWORD protection)
@@ -548,8 +550,8 @@ static unsigned count_of(const char *text, const char *needle)
 static const char clean_clock_row[] =
     " check_kind=clock clock_backward=0 clock_early=0 clock_late=0 clock_stalled=0\r\n";
 /* The check kind every row must print, written here rather than taken from the program's table; "sampled"
- * marks the three sampling clock rows, which must also end clean (clean_clock_row), "state" the isolation
- * row, a failed_units row that also prints its own counts. */
+ * marks the three sampling clock rows, which must also end clean (clean_clock_row), "rounds" the wake-up
+ * row and "state" the isolation row, failed_units rows that also print their own counts. */
 static const char *const row_kinds[][2] = {
     { "compute_splitmix", "value" }, { "cpuid_leaf0", "value" }, { "cpuid_leaf1", "value" },
     { "mem_first_touch_4k", "value" }, { "syscall_nt_query_process", "failed_units" },
@@ -565,7 +567,7 @@ static const char *const row_kinds[][2] = {
     { "file_read_unbuffered", "failed_units" }, { "mem_first_touch_large_page", "value" },
     { "hypercall_ping", "failed_units" }, { "idle_sleep", "value" }, { "tsc_cross_lp_monotonic", "clock" },
     { "mem_random_chase", "failed_units" }, { "timer_wait_500us", "failed_units" },
-    { "ipi_wake_pingpong", "failed_units" }, { "ipi_broadcast_flush", "failed_units" },
+    { "ipi_wake_pingpong", "rounds" }, { "ipi_broadcast_flush", "failed_units" },
     { "tlb_remote_protect", "failed_units" }, { "tlb_remote_decommit", "failed_units" },
     { "vcpu_state_isolation", "state" } };
 /* Checks the current log (log_text, a clean run with clock_proof=1): every one of the table rows is present
@@ -584,6 +586,7 @@ static int row_kinds_hold(unsigned table)
         CHECK(line);
         if (in_line(line, " status=unsupported ")) continue;
         if (!strcmp(row_kinds[k][1], "sampled")) snprintf(kind, sizeof kind, "%s", clean_clock_row);
+        else if (!strcmp(row_kinds[k][1], "rounds")) snprintf(kind, sizeof kind, " check_kind=failed_units round_max_ticks=");
         else if (!strcmp(row_kinds[k][1], "state")) snprintf(kind, sizeof kind, " check_kind=failed_units state_checks=");
         else snprintf(kind, sizeof kind, " check_kind=%s\r\n", row_kinds[k][1]);
         CHECK(in_line(line, kind));
@@ -829,6 +832,23 @@ int main(int argc, char **argv)
             CHECK(setup_wake() == SETUP_OK && helper_masks == second && work_switch(8) == 0);
             teardown_switch();
             CHECK(!g_switch_thread && !g_fail);
+            {   /* one late wake-up among many is counted, whatever it does to the batch; calibration's are not */
+                Workload wake = { "ipi_wake_pingpong", "roundtrip", 1, work_wake, 0, 0, 256, 256, setup_wake, teardown_switch,
+                                  CHECK_FAILED_UNITS, 0 };
+                UINT64 late, longest;
+                LARGE_INTEGER hz;
+                QueryPerformanceFrequency(&hz);
+                g_qpc_hz = (UINT64)hz.QuadPart;
+                g_log = tmpfile();
+                CHECK(g_log);
+                late_round = 100; g_rounds.late = 1000;
+                CHECK(measure(&wake, 31, 1, 1) && !g_fail && !late_round);
+                rewind(g_log);
+                CHECK(fgets(log_text, sizeof log_text, g_log) && field(log_text, "rounds_late", &late) && late >= 1 && late < 100 &&
+                      field(log_text, "round_max_ns", &longest) && longest > 14000000 && strstr(log_text, " errors=0 ") &&
+                      strstr(log_text, " round_bound_ns=1000000 ") && strstr(log_text, " round_result=late\n"));
+                fclose(g_log); g_log = NULL;
+            }
             /* so is the thread that reads the page; one that stops running fails the batch */
             helper_masks = 0;
             CHECK(setup_remote() == SETUP_OK && g_remote.count == 1 && helper_masks == second);

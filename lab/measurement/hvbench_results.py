@@ -62,7 +62,7 @@ ORIGINS = ('observed', 'synthetic')
 END_MARK = 0x48564245454E44  # HVBENCH_MARK_END in lab/guest/hvbench.c
 TEXT_FIELDS = {'workload', 'unit', 'window', 'status', 'sum', 'tiling', 'arm', 'wire', 'cpu_vendor',
                'hv_vendor', 'result', 'profile', 'reason', 'rev', 'windows', 'timer', 'check_kind', 'ref_check',
-               'run_ref_check', 'lfence_serializing', 'tsc_invariant'}
+               'run_ref_check', 'lfence_serializing', 'tsc_invariant', 'round_result'}
 # check_kind= of a measured workload line (lab/guest/hvbench.c): what its check value is. 'value' is
 # informational (a checksum or a sum: any value is legitimate); 'failed_units' and 'clock' must be 0.
 CHECK_KINDS = ('value', 'failed_units', 'clock')
@@ -133,6 +133,8 @@ FIXED_ROWS = ('idle_sleep', STATE_ROW)  # one batch of a fixed length
 # rows that only a guest of one processor may report unsupported (reason=one_processor)
 PROCESSOR_ROWS = ('tsc_cross_lp_monotonic', 'ipi_wake_pingpong', 'ipi_broadcast_flush', 'tlb_remote_protect',
                   'tlb_remote_decommit', STATE_ROW)
+WAKE_ROW = 'ipi_wake_pingpong'
+WAKE_FIELDS = ('round_max_ticks', 'round_max_ns', 'round_bound_ns', 'rounds_late', 'round_result')
 STATE_FAULTS = ('state_gpr', 'state_sse', 'state_x87', 'state_control', 'state_idle')  # their sum is the row's check
 
 # AMD64 APM vol. 2 Appendix C, Table C-1 (24593 r3.46). Ranges are generated, the rest is the table.
@@ -308,6 +310,16 @@ def parse_log(text):
                 require(faults or record['state_checks'] >= run['run']['cpus'],
                         f'line {number}: {STATE_ROW} made {record["state_checks"]} comparison(s) on '
                         f'{run["run"]["cpus"]} processors')
+            if record['workload'] == WAKE_ROW and 'status' not in record:
+                need(record, WAKE_FIELDS, number)
+                longest = record['round_max_ticks']
+                late = longest * 10**9 > record['round_bound_ns'] * record['qpc_hz']
+                require(longest * record['units'] >= record['qpc_ticks'] - 2 * record['units'] * record['batches']
+                        and longest <= record['qpc_ticks']
+                        and record['round_max_ns'] == round(longest * 1e9 / record['qpc_hz'])
+                        and late == (record['rounds_late'] > 0) and record['rounds_late'] <= record['units']
+                        and record['round_result'] == ('late' if late else 'ok'),
+                        f'line {number}: {WAKE_ROW} longest round, late rounds and result do not agree')
             if 'check_kind' in record:
                 require(record['check_kind'] in CHECK_KINDS,
                         f'line {number}: unknown check_kind {record["check_kind"]!r}')
@@ -983,6 +995,12 @@ def check_hv(hv, serial):
                 tsc_hz=final['tsc'] * 10_000_000 / final['ref'])  # REF counts 100 ns ticks
 
 
+def wake_rounds(run):
+    """The late wake-ups of one run, for its summary: WAKE_FIELDS and units, or None without that row."""
+    row = next((w for w in run['workloads'] if w['workload'] == WAKE_ROW), None)
+    return {k: row[k] for k in WAKE_FIELDS + ('units',)} if row else None
+
+
 def smp_dump(final):
     """What a summary adds for a dump of several vCPUs."""
     return dict(vcpus=final['vcpus'], lock_cycles=final['lock'], elapsed_sum=final['elapsed'],
@@ -1207,6 +1225,7 @@ def validate(hv_log, serial_log, origin, hv_index=None, provenance=(), require_p
         unsupported={w['workload']: w['reason'] for w in hv['unsupported']},
         clock_proof=check_clock_proof(hv, 'hv') or 'not recorded',
         windows=len(facts['windows']),
+        **({'wake_rounds': rounds} if (rounds := wake_rounds(hv)) else {}),
         hv_exits_start=hv['run']['hv_exits_start'], hv_exits_end=hv['end']['hv_exits_end'],
         serial_wire_lines=len(serial['wire']),
         end_dump=dict(total_exits=final['total'], fast_count=final['fast']['count'],
@@ -1643,6 +1662,7 @@ def write_outputs(data, out_dir):
                              uptime_ms=run['nohv']['run'].get('uptime_ms'),
                              clock_proof=check_clock_proof(run['nohv'], 'nohv') or 'not recorded')
                         for run in data['nohv_runs']]),
+        wake_rounds={arm: [wake_rounds(run[arm]) for run in data[f'{arm}_runs']] for arm in ('hv', 'nohv')},
         rows_without_ratio=other_rows(data),
         saturation=dict(compute_splitmix_max_over_min=saturation(data), threshold=None, excluded_by_tool=0),
         statistics=dict(
@@ -1701,7 +1721,7 @@ def main():
     recorded = manifest['provenance']
     print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], tsc_hz=manifest['tsc_hz'],
                           hv_exits_start=manifest['hv_exits_start'], run_counts=manifest['run_counts'],
-                          arm_mismatch=manifest['arm_mismatch'],
+                          arm_mismatch=manifest['arm_mismatch'], wake_rounds=manifest['wake_rounds'],
                           clock_proof={arm: [run['clock_proof'] for run in manifest['runs'][arm]]
                                        for arm in ('hv', 'nohv')},
                           provenance=f'{len(recorded)} file(s) checked against the loaded runs' if recorded

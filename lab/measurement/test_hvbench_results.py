@@ -893,6 +893,7 @@ class TestProcessorRows(unittest.TestCase):
     ROWS = (('ipi_wake_pingpong', 'roundtrip', 1), ('ipi_broadcast_flush', 'op', 1), ('tlb_remote_protect', 'protect', 1),
             ('tlb_remote_decommit', 'decommit', 1), ('vcpu_state_isolation', 'ms', 0))
     CLEAN = ' state_checks=600 state_gpr=0 state_sse=0 state_x87=0 state_control=0 state_idle=0'
+    ROUNDS = ' round_max_ticks=25 round_max_ns=2500 round_bound_ns=1000000 rounds_late=0 round_result=ok'
 
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -916,7 +917,7 @@ class TestProcessorRows(unittest.TestCase):
                       + ''.join(f'{k}_per_unit_{s}={v:.3f} ' for k, v in (('ns', ns), ('tsc', tsc))
                                 for s in ('p50', 'min', 'max'))
                       + 'check=0x0 errors=0 calib_units=0 check_kind=failed_units'
-                      + (self.CLEAN if name == 'vcpu_state_isolation' else '') + '\n')
+                      + {'vcpu_state_isolation': self.CLEAN, 'ipi_wake_pingpong': self.ROUNDS}.get(name, '') + '\n')
         hv = texts['timing_hv'].replace(' cpus=2 ', f' cpus={cpus} ').replace(f' rows={table} ', f' rows={table + 5} ')
         hv = hv.replace(f' workloads={table} ', f' workloads={table + 5} ').replace('HVBENCH_END', lines + 'HVBENCH_END')
         paths = [Path(self.tmp.name) / 'hv.txt', Path(self.tmp.name) / 'serial.txt']
@@ -933,6 +934,22 @@ class TestProcessorRows(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(
                     ValueError, rf'^hv run: {name} unsupported \(reason=one_processor\) on a run with 2 processors$'):
                 self.validate(unsupported=[name])
+
+    def test_late_wake_ups_are_reported_and_must_agree_with_the_longest_round(self):
+        late = lambda max_ticks, count, result='late': lambda t: t.replace(self.ROUNDS, (
+            f' round_max_ticks={max_ticks} round_max_ns={max_ticks * 100} round_bound_ns=1000000 rounds_late={count} '
+            f'round_result={result}'))
+        self.assertEqual(self.validate()['wake_rounds']['round_result'], 'ok')
+        summary = self.validate(late(10_001, 2))
+        self.assertEqual((summary['result'], summary['wake_rounds']['rounds_late'], summary['wake_rounds']['round_max_ns'],
+                          summary['wake_rounds']['units']), ('VALID', 2, 1_000_100, 3000))
+        self.assertEqual(self.validate(late(10_000, 0, 'ok'))['wake_rounds']['rounds_late'], 0)  # at the bound
+        for wrong in (late(10_001, 0), late(10_000, 1), late(10_001, 3001), late(10_001, 2, 'ok'), late(30_001, 2),
+                      late(3, 0, 'ok')):  # shorter than the mean round
+            with self.assertRaisesRegex(ValueError, 'longest round, late rounds and result do not agree$'):
+                self.validate(wrong)
+        with self.assertRaisesRegex(ValueError, 'missing rounds_late$'):
+            self.validate(lambda t: t.replace(' rounds_late=0', ''))
 
     def test_a_register_that_came_back_wrong_fails_the_run_by_its_kind(self):
         bad = lambda t: re.sub(r'(workload=vcpu_state_isolation .*) check=0x0 errors=0 (.*) state_sse=0 ',
