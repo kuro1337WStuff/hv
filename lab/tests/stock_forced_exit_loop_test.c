@@ -260,6 +260,7 @@ static int check_unchanged_state(void)
     CHECK(entry[1].intctl==entry[0].intctl);
     CHECK(entry[2].intctl==entry[0].intctl);
     CHECK(entry[2].isr==1u<<(TimerVector&31));
+    CHECK(!entry[1].irr && !entry[2].irr); /* exit 60h raises no tick of its own: the guest's edge is not due yet */
     CHECK(harness_apic.eois==2);
     /* taken before the deadline: early, and the unchanged deadline is armed again */
     CHECK(cpu.fexit.early==2);
