@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[309 · Windows on two processors with every rule enforced](trials/309.md) — draft #499 at `84aaa6f`.** Eleven declared boots end as declared. Windows reaches its logon script on three images that enforce the limits of a processor start and check the firmware's DXE core at its new address, and holds for up to 300 s. Not shown: more than two processors, and the disk after a normal run.
+
+**[307 · Firmware code admitted by content, second version](trials/307.md) — draft #506 at `377726b`.** Five of eight declared boots ran and end as declared. Windows did not run: the review asks for a change that replaces these images.
+
 **[308 · A faster host test runner](trials/308.md) — draft #508 at `bd978a5`.** Independent host tests run at the same time: 46 s to 62 s in place of 273 s, with the same output.
 
 **[306 · Windows with the forced exit keeps its clock](trials/306.md) — draft #489 at `f991a31`.** With the word, a computing Windows gets 50,524 forced exits between two receipts and its clocks agree. The control without it does not end as declared: the guest's performance counter goes backward twice, a defect of `main`. Not shown: several vCPUs.
