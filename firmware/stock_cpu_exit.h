@@ -133,13 +133,14 @@ static StockHvStats stock_wire_stats;
  * the exit may be emulated, else the static stop reason; reads only.
  * Refused: CPL above 0 (CPUID alone is also taken at CPL 3); an interrupted
  * delivery (EXITINTINFO.V) or a queued event (EVENTINJ.V); VM; an armed DR7
- * breakpoint at CPL 0; and an nRIP that is not a
- * plausible end of this instruction (2..15 bytes, 3 for MOV CR; canonical in
- * 64-bit code, inside the CS limit otherwise). Hardware NRIPS supplies the
- * length, never a firmware site table. An interrupt shadow and RFLAGS.TF are
- * not refused: the completion ends the one and delivers the trap of the
- * other (stock_event_insn_done). Nor is RFLAGS.RF: an instruction restarted
- * after a fault starts with it, because the processor sets it in the RFLAGS
+ * breakpoint at CPL 0; CS.L without EFER.LMA; and an nRIP that is not a
+ * plausible end of this instruction (2..15 bytes, 3 for MOV CR). Whether the
+ * next instruction can be fetched there is not asked (stock_exit_retire).
+ * Hardware NRIPS supplies the length, never a firmware site table. An
+ * interrupt shadow and RFLAGS.TF are not refused: the completion ends the one
+ * and delivers the trap of the other (stock_event_insn_done). Nor is RFLAGS.RF:
+ * an instruction restarted after a fault starts with it, because the processor
+ * sets it in the RFLAGS
  * image a fault pushes (APM vol. 2 §3.1.6, p. 517; §8.2.2, p. 713). It only
  * holds back instruction breakpoints, of which the guest can enable none,
  * and the completion clears it. */
@@ -151,11 +152,8 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
         return "INSTRUCTION EXIT WITH EVENT";
     if ((FIELD(UINT64,Flags)&0x20000u) || (cpl==0 && (FIELD(UINT64,Dr7)&0xff)))
         return "INSTRUCTION EXIT WITH DEBUG STATE";
-    UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,NextRip);
-    UINT64 efer=FIELD(UINT64,GuestEfer);
-    int wide=(FIELD(UINT16,Cs+2)&0x200)!=0;
-    if ((wide && (!(efer&0x400) || (next>>47!=0 && next>>47!=0x1ffffu))) ||
-        (!wide && next>FIELD(UINT32,Cs+4)) || next<=ip || next-ip>15 || next-ip<(code==0x14?3u:2u))
+    const UINT64 bytes=stock_exit_insn_bytes(vmcb);
+    if (((FIELD(UINT16,Cs+2)&0x200) && !(FIELD(UINT64,GuestEfer)&0x400)) || bytes>15 || bytes<(code==0x14?3u:2u))
         return "NRIP OUT OF RANGE";
     return 0;
 }

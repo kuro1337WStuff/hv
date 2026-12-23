@@ -63,10 +63,7 @@ option casemap:none
 ;     (13.1.1.3, 13.1.4). It clears TF in the pushed RFLAGS, as single
 ;     stepping would otherwise resume at its IRET (13.1.4), and writes DR6
 ;     back, since the processor never clears BS (13.1.1.3).
-;     The same trap on an armed page is not a case: the nested page fault
-;     would be taken with TF set in the saved RFLAGS, and the board's lazy
-;     write owner refuses that state (stock_lazy_long_profile), which is the
-;     board's NESTED PAGE FAULT stop.
+;     The same trap on an armed page is not a case of this guest.
 ;  5. TPR: the task priority through CR8, which the board does not intercept
 ;     (15.21.2: with V_INTR_MASKING, MOV to and from CR8 reads and writes
 ;     V_TPR), and a vector that it masks (15.21.4):
@@ -233,15 +230,14 @@ option casemap:none
 ; one page: event_fixture.h gives it the pages EfEnd - EfStart needs, up to
 ; the end of the 2 MiB block (EF_BLOB_MAX; a larger blob does not assemble).
 ; The board admits each of those pages for execution at its first fetch, by
-; a nested page fault that its owner refuses with RFLAGS.TF set and, when it
-; interrupts an event delivery, in an interrupt shadow
-; (stock_lazy_long_profile). So that no case depends on where
-; a page boundary falls, EfStart first calls ef_touch_all, which executes
-; one RET in every page that holds code: the touch points, set with ef_touch
-; and ef_touch_here. Two of them, or EfStart and the first, or the last and
-; ef_touch_all, are never 4096 bytes apart (it does not assemble otherwise),
-; so every page with code has been fetched before part 1, with IF = 0, TF =
-; 0 and no shadow. The assembler measures these distances, and the blob's
+; a nested page fault that its owner refuses in an interrupt shadow when it
+; interrupts an event delivery (stock_lazy_long_profile). So that no case
+; depends on where a page boundary falls, EfStart first calls ef_touch_all,
+; which executes one RET in every page that holds code: the touch points,
+; set with ef_touch and ef_touch_here. Two of them, or EfStart and the first,
+; or the last and ef_touch_all, are never 4096 bytes apart (it does not
+; assemble otherwise), so every page with code has been fetched before part 1,
+; with IF = 0, TF = 0 and no shadow. The assembler measures these distances, and the blob's
 ; size, on its first pass, where a forward branch still counts at its long
 ; form: it refuses somewhat before 4096 final bytes and never after. Every
 ; handler of EfGates lies before ef_code_end (the host test checks it).
@@ -2197,9 +2193,19 @@ EfTssBack dd -EF_TSS_OFFSET
 ;   MMIO-WRITE  a MOV [xAPIC EOI],EAX that itself crosses the boundary, no
 ;               shadow. Control: the emulation of a crossing instruction
 ;   MMIO-READ   the same for MOV ECX,[xAPIC version]
+; Then three faults with RFLAGS.TF set, no shadow. An IRETQ loads TF, so the
+; one #DB is due after the instruction it returns to (13.1.4):
+;   STEP-FETCH  that instruction is the RET of a page never fetched from
+;   STEP-STORE  it stores to that page, which is read+execute by then
+;   STEP-PUSH   it is a NOP, and the stack is the end of a read+execute page:
+;               the push of the #DB frame faults, inside the delivery
+; Each must enter the #DB handler once, with the address after the
+; instruction and DR6.BS. All at CPL 0: the owners take CPL 3 the same way,
+; and a user program that a debugger steps meets the first two.
 ; A board whose lazy owners refuse a fault taken in an interrupt shadow
 ; stops at STI-WRITE with its NESTED PAGE FAULT stop; PLAIN has passed by
-; then.
+; then. One whose owners refuse RFLAGS.TF stops so at STEP-FETCH, after
+; MMIO-READ has passed.
 ;
 ; STI-IRQ on the board (stock_event.h). While the vector is pending and
 ; IF = 0 the event layer requests the VINTR window (15.13.5). The fetch
@@ -2230,11 +2236,12 @@ EfTssBack dd -EF_TSS_OFFSET
 ; only source this guest ever unmasks, as a one-shot that STI-IRQ consumes.
 ;
 ; Entry (set by event_fixture_build; not a callable procedure): as for
-; EfStart above, with RCX = 3 and at least 7 trap pages.
+; EfStart above, with RCX = 3 and at least 9 trap pages.
 ; Register use: RBX xAPIC base, R14 first trap page, R10 trap page of the
 ; current stub, R12/R13 case record and count, EBP nonzero once a case has
-; failed; in STI-IRQ also R11D = entries of the timer handler and RDI = the
-; RIP the processor pushed for it. Clobbers every other general register.
+; failed; in STI-IRQ and the STEP cases also R11D = entries of the handler and
+; RDI = the RIP the processor pushed for it; in the STEP cases R8 = DR6 as the
+; handler read it and R15 = the boot RSP. Clobbers every other general register.
 ; Never returns: every path ends in efs_halt (CLI, timer masked, TPR class
 ; 15, HLT), the board's "GUEST HLT" stop.
 ; Position independent: relative branches and RIP-relative data only.
@@ -2248,7 +2255,7 @@ EfTssBack dd -EF_TSS_OFFSET
 ;       MMIO-WRITE and MMIO-READ follow at 1000h each) and of the store of
 ;       STI-STORE
 ;   EVENT:FIXTURE:STI:OK:CASE=<PLAIN|STI-WRITE|STI-READ|STI-STORE|STI-IRQ
-;       |MMIO-WRITE|MMIO-READ>
+;       |MMIO-WRITE|MMIO-READ|STEP-FETCH|STEP-STORE|STEP-PUSH>
 ;   EVENT:FIXTURE:STI:FAIL:CASE=<..>:RAX=<returned>:WANT=<..>:RCX=<returned>
 ;       :WANT=<..>              STI-STORE: RAX = the doubleword read back
 ;   EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:COUNT=<handler entries>:RIP=<pushed>
@@ -2256,16 +2263,20 @@ EfTssBack dd -EF_TSS_OFFSET
 ;       RIP = WANT - 10 is the crossing MOV itself: taken inside the shadow
 ;   EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:NO-VECTOR    the timer vector never
 ;       showed in IRR; the stub was not run
+;   EVENT:FIXTURE:STI:FAIL:CASE=<STEP-..>:COUNT=<handler entries>:RIP=<pushed>
+;       :WANT=<..>:DR6=<read by the handler>:WANT=<..>
 ;   EVENT:FIXTURE:STI:PASS      every case passed
 ;   EVENT:FIXTURE:STI:FAIL      at least one case failed
 ;   EVENT:FIXTURE:STI:FAIL:ENTRY                 wrong mode or too few trap pages
 ;   EVENT:FIXTURE:STI:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
-;       a vector other than the timer's; S0 is the error code or the RIP
+;       a vector other than the timer's and #DB; S0 is the error code or the RIP
 
 PUBLIC EfStiStart, EfStiEnd, EfStiGates, EfStiGatesEnd, EfStiStubs, EfStiStoreSite
 
 EFS_MODE        EQU 3              ; event_fixture.h EF_MODE_STI
-EFS_TRAP_PAGES  EQU 7              ; six boundaries: pages 0..6
+EFS_TRAP_PAGES  EQU 9              ; six boundaries: pages 0..6; two for the STEP cases
+EFS_DR6_STEP    EQU 0FFFF4FF0h     ; BS and the bits that read as one
+EFS_TF          EQU 100h
 EFS_STUBS       EQU 6
 EFS_STUB_BYTES  EQU 21
 EFS_STUB_AT     EQU 0FF2h          ; page offset of a stub's first byte
@@ -2306,6 +2317,24 @@ efs_case MACRO want_rax, want_rcx, string
     db last - first
 first db string
 last LABEL BYTE
+ENDM
+
+;; Go to `site` with RFLAGS.TF set and RSP = `stack`, by an IRETQ whose frame
+;; lies on the boot stack. No handler has run yet: R11D, RDI and R8 are zero.
+;; Clobbers RDX.
+efs_step MACRO site, stack
+    xor r11d, r11d
+    xor edi, edi
+    xor r8d, r8d
+    mov rdx, stack
+    push EF_SEL_DATA
+    push rdx
+    pushfq
+    or qword ptr [rsp], EFS_TF
+    push EF_SEL_CODE64
+    lea rdx, site
+    push rdx
+    iretq
 ENDM
 
 ef_touch_origin TEXTEQU <EfStiStart>
@@ -2422,6 +2451,36 @@ efs_irq_done:
     mov r13d, 2                 ; MMIO-WRITE, MMIO-READ
     call efs_run
 
+    ; ---- STEP-FETCH: the stepped instruction is the RET of a fresh page ----
+    lea r10, [r14+7000h]
+    mov r15, rsp
+    lea r12, efs_cases_step
+    lea r9, efs_step_fetch_after
+    push r9                     ; the RET takes it
+    efs_step [r10], rsp
+efs_step_fetch_after:
+    call efs_step_verdict
+
+    ; ---- STEP-STORE: it stores to that page, now read+execute ----
+    lea r9, efs_step_store_after
+    efs_step efs_step_store, r15
+efs_step_store:
+    mov dword ptr [r10+EFS_STORE_AT], eax
+efs_step_store_after:
+    call efs_step_verdict
+
+    ; ---- STEP-PUSH: the frame of the #DB goes to a read+execute page ----
+    add r10, 1000h
+    call r10                    ; its RET: the page is read+execute
+    lea r9, efs_step_push_after
+    lea rcx, [r10+1000h]
+    efs_step efs_step_push, rcx
+efs_step_push:
+    nop
+efs_step_push_after:
+    mov rsp, r15
+    call efs_step_verdict
+
     test ebp, ebp
     jnz short efs_failed
     efs_say efs_t_pass
@@ -2492,6 +2551,43 @@ efs_verdict_bad:
     efs_say efs_t_want
     mov rax, [r12+8]
     call efs_hex
+    jmp efs_crlf
+
+; Print the line of one STEP case. In: R12 = its record, R9 = the RIP the #DB
+; must have pushed, R11D, RDI and R8 as EfStiDb left them. Out: R12 = the next
+; record, EBP = 1 if the case failed. Clobbers RAX, RCX, RDX, RSI.
+efs_step_verdict:
+    cmp r11d, 1
+    jne short efs_step_bad
+    cmp rdi, r9
+    jne short efs_step_bad
+    cmp r8, [r12]
+    jne short efs_step_bad
+    efs_say efs_t_ok
+    call efs_name
+    jmp efs_step_next
+efs_step_bad:
+    mov ebp, 1
+    efs_say efs_t_fail
+    call efs_name
+    efs_say efs_t_count
+    mov eax, r11d
+    call efs_hex
+    efs_say efs_t_rip
+    mov rax, rdi
+    call efs_hex
+    efs_say efs_t_want
+    mov rax, r9
+    call efs_hex
+    efs_say efs_t_dr6
+    mov rax, r8
+    call efs_hex
+    efs_say efs_t_want
+    mov rax, [r12]
+    call efs_hex
+efs_step_next:
+    movzx eax, byte ptr [r12+16]
+    lea r12, [r12+rax+17]
     jmp efs_crlf
 
 efs_name:                       ; In: R12 = case record. Clobbers RAX, RCX, RDX, RSI
@@ -2575,6 +2671,22 @@ EfStiTrap LABEL BYTE
     call efs_crlf
     jmp efs_halt
 
+; Vector 1, the #DB of the STEP cases. Entered with IF = TF = 0; [RSP] is the
+; pushed RIP, [RSP+10h] the pushed RFLAGS. Counts its entry in R11D, records
+; that RIP in RDI and DR6 in R8, ends the stepping in the pushed RFLAGS and
+; writes DR6 back without BS, which the processor never clears (13.1.1.3).
+EfStiDb LABEL BYTE
+    inc r11d
+    mov rdi, [rsp]
+    and qword ptr [rsp+10h], NOT EFS_TF
+    push rax
+    mov rax, dr6                ; intercepted; answered from the VMCB
+    mov r8, rax
+    btr eax, 14
+    mov dr6, rax
+    pop rax
+    iretq
+
 ; The touch pass of this blob (ef_touch_all of the first). Called once,
 ; first thing at EfStiStart, on the boot stack with IF = 0, TF = 0 and no
 ; interrupt shadow. Changes no register and no flag.
@@ -2647,6 +2759,10 @@ efs_cases LABEL BYTE
 efs_cases_mmio LABEL BYTE
     efs_case EFS_EAX_MMIO_WRITE, 0, <'MMIO-WRITE'>
     efs_case EFS_EAX_MMIO_READ, EFS_VERSION, <'MMIO-READ'>
+efs_cases_step LABEL BYTE
+    efs_case EFS_DR6_STEP, 0, <'STEP-FETCH'>
+    efs_case EFS_DR6_STEP, 0, <'STEP-STORE'>
+    efs_case EFS_DR6_STEP, 0, <'STEP-PUSH'>
 efs_case_store LABEL BYTE
     efs_case EFS_STORE_VALUE, 0, <'STI-STORE'>
 efs_case_irq LABEL BYTE
@@ -2661,6 +2777,7 @@ ef_text efs_t_rcx,          <':RCX='>
 ef_text efs_t_want,         <':WANT='>
 ef_text efs_t_count,        <':COUNT='>
 ef_text efs_t_rip,          <':RIP='>
+ef_text efs_t_dr6,          <':DR6='>
 ef_text efs_t_no_vector,    <':NO-VECTOR'>
 ef_text efs_t_pass,         <'EVENT:FIXTURE:STI:PASS', 13, 10>
 ef_text efs_t_fail_any,     <'EVENT:FIXTURE:STI:FAIL', 13, 10>
@@ -2674,10 +2791,11 @@ IF (EfStiEnd - EfStiStart) GT EF_BLOB_MAX
 ENDIF
 
 ; Host-side descriptor of this blob, as EfGates is of the first: the timer
-; vector reaches EfStiTimer, every other vector EfStiTrap.
+; vector reaches EfStiTimer, #DB EfStiDb, every other vector EfStiTrap.
     ALIGN 4
 EfStiGates LABEL DWORD
     dd EFS_VEC_TIMER, EfStiTimer - EfStiStart
     dd 0FFFFFFFFh,   EfStiTrap - EfStiStart
+    dd EF_VEC_DB,    EfStiDb - EfStiStart
 EfStiGatesEnd LABEL DWORD
 END
