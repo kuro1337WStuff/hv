@@ -219,19 +219,24 @@ GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATI
 # The same for smp_guest.asm: in both variants, and in the absent one alone.
 SMP_GUEST = ('SMP:FIXTURE:PASS', 'SMP:FIXTURE:SPIN:PASS', 'SMP:FIXTURE:APSTART:PASS', 'SMP:FIXTURE:FAIL:TRAP:')
 SMP_GUEST_ABSENT = ('SMP:FIXTURE:ABSENT:SENT:ID=',)
+# Two parts that need the forced exit: with `+forced-exit` only, and not in the absent variant (SMP_FIXTURE_FEXIT).
+SMP_GUEST_FEXIT = ('SMP:FIXTURE:COMPUTE:PASS', 'SMP:FIXTURE:RTC:PASS')
 # And for smp_stress_guest.asm.
 STRESS_GUEST = ('SMP:STRESS:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=', 'SMP:STRESS:TOUCH:PASS:CHECKS=',
                 'SMP:STRESS:RACE:PASS:ROUNDS=', 'SMP:STRESS:EVENTS:PASS', 'SMP:STRESS:EVENTS:SHOWS-NOTHING',
                 'SMP:STRESS:EVENTS:NOT-COUNTED', 'SMP:STRESS:INIT:PASS:STARTS=', 'SMP:STRESS:NO-VERDICT')
 
 
-def guest_markers(fixture):
-    """The guest strings of the fixture mode `fixture`, and those it must not hold."""
+def guest_markers(config):
+    """The guest strings of the configuration's fixture, and those it must not hold."""
+    fixture = config.fixture
     wanted = (GUEST if fixture in FIXTURES.values() else
               STRESS_GUEST if fixture == SMP_FIXTURES['smp-stress'] else
-              SMP_GUEST + (SMP_GUEST_ABSENT if fixture == SMP_FIXTURES['smp-fixture-absent'] else ())
+              SMP_GUEST + (SMP_GUEST_ABSENT if fixture == SMP_FIXTURES['smp-fixture-absent'] else
+                           SMP_GUEST_FEXIT if config.forced else ())
               if fixture in SMP_FIXTURES.values() else ())
-    return wanted, tuple(m for m in GUEST + SMP_GUEST + SMP_GUEST_ABSENT + STRESS_GUEST if m not in wanted)
+    every = GUEST + SMP_GUEST + SMP_GUEST_ABSENT + SMP_GUEST_FEXIT + STRESS_GUEST
+    return wanted, tuple(m for m in every if m not in wanted)
 
 
 class Config:
@@ -422,7 +427,7 @@ def check(image, config):
         shared = config.smp and marker in FORCED_OR_SMP or config.smp == 2 and marker in FORCED_OR_SMP2
         if present != bool(config.forced) and not (present and shared):
             errors.append(f'{marker!r} (forced exit) is {"unexpected" if present else "missing"}')
-    wanted, unwanted = guest_markers(config.fixture)
+    wanted, unwanted = guest_markers(config)
     errors += [f'{m!r} (fixture guest) is missing' for m in wanted if m.encode() not in image]
     errors += [f'{m!r} (fixture guest) is unexpected' for m in unwanted if m.encode() in image]
     return errors
@@ -765,7 +770,7 @@ def image_of(config, extra=(), without=()):
              if allowed(config, owner, condition) and text not in without]
     texts += [marker for owner, markers in MARKERS.items() if allowed(config, owner, None)
               for marker in markers if marker not in without]
-    texts += [marker for marker in guest_markers(config.fixture)[0] if marker not in without]
+    texts += [marker for marker in guest_markers(config)[0] if marker not in without]
     if config.forced:
         texts += [marker for marker in FORCED if marker not in without]
     return b'\0' + b'\0'.join(text.encode() for text in (*texts, *extra)) + b'\0'

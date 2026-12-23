@@ -749,6 +749,8 @@ if "%SW_forced-exit%"=="1" (
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FORCED_EXIT=1"
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_forced_exit"
 )
+rem Two parts of smp_guest.asm need a board that ends a guest run by itself.
+if "%SW_forced-exit%"=="1" if defined SMP_GUEST if not "%SMP_GUEST%"=="2" if not "%SMP_GUEST%"=="stress" set "EXTRA_ASM_FLAGS=/DSMP_FIXTURE_FEXIT"
 exit /b 0
 rem %1 = component, smp or forced-exit, %2 = 0 or 1 as the command line asks for it.
 :stock_switch
