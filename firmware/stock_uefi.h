@@ -880,7 +880,7 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
     static unsigned gexc_log;
     unsigned vec=(unsigned)(FIELD(UINT64,ExitCode)-0x40);
     if (gexc_log<8) {
-        unsigned op=0; UINT64 pa=0; StockDataWalk w;
+        unsigned op=0; UINT64 pa=0; StockDataWalk w; w.gpa=~0ull; /* a refused walk leaves it: no DRAM address */
         if (stock_data_walk(vmcb,c->board->arena,FIELD(UINT64,Rip),FALSE,&w) && q35_low_ram_span(&stock_ram,w.gpa,1,&pa)) op=*(volatile UINT8 *)(UINTN)pa;
         UINT64 rsp=FIELD(UINT64,Rsp), ret=0, pa2=0; StockDataWalk wr;
         if (stock_data_walk(vmcb,c->board->arena,rsp,FALSE,&wr) && q35_low_ram_span(&stock_ram,wr.gpa,8,&pa2)) ret=*(volatile UINT64 *)(UINTN)pa2;

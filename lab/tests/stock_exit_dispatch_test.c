@@ -173,6 +173,7 @@ int main(void)
     }
 
     /* 5. Retirement: RIP <- nRIP only with NRIPS and a 1..15 byte step. */
+    FIELD(UINT64,GuestEfer)=0x500; FIELD(UINT16,Cs+2)=0x29b;
     FIELD(UINT64,Rip)=0xfffff80000001000ull; FIELD(UINT64,NextRip)=0xfffff80000001002ull;
     CHECK(!stock_exit_complete(vmcb,Nrips,stock_exit_advance(),&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0xfffff80000001002ull);
     FIELD(UINT64,NextRip)=FIELD(UINT64,Rip)+15;
@@ -184,6 +185,9 @@ int main(void)
     for (unsigned i=0;i<sizeof(bad_next)/sizeof(bad_next[0]);++i) {
         FIELD(UINT64,NextRip)=bad_next[i];
         CHECK(unchanged_complete(Nrips,stock_exit_advance(),"NRIP OUT OF RANGE"));
+        FIELD(UINT16,Cs+2)=0x49b; /* 32-bit code: the step is counted in 32 bits, and none of these is 1..15 there either */
+        CHECK(unchanged_complete(Nrips,stock_exit_advance(),"NRIP OUT OF RANGE"));
+        FIELD(UINT16,Cs+2)=0x29b;
     }
     /* Resume leaves RIP alone even with a usable nRIP. */
     FIELD(UINT64,NextRip)=0x1002;
