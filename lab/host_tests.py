@@ -104,25 +104,26 @@ NOT_RUN = {
 EDK2 = 'build/tools/edk2/MdePkg/Include'
 HARNESS = (EDK2, 'build/w01_pin.h', 'build/stock-uefi-debug/stock_pei_pins.h')
 RELEASE = '/DHV_BUILD_DEBUG=0'
+FORCED = ('/DHV_FORCED_EXIT=1', f'{RELEASE} /DHV_FORCED_EXIT=1')
 STAGED = {
     'stock_board_join_test.c': (HARNESS, ('', '/DHV_OUTER_NVME')),
-    'stock_board_stop_test.c': (HARNESS, ('', RELEASE)),
+    'stock_board_stop_test.c': (HARNESS, ('', RELEASE, *FORCED)),
     'stock_run_loop_test.c': (HARNESS, ('', RELEASE)),
-    'stock_run_join_test.c': (HARNESS, ('', RELEASE)),
-    'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('',)),
-    'stock_run_interleave_test.c': (HARNESS, ('',)),
-    'stock_run_vcpu1_test.c': (HARNESS, ('', RELEASE)),
+    'stock_run_join_test.c': (HARNESS, ('', RELEASE, *FORCED)),
+    'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('', FORCED[0])),
+    'stock_run_interleave_test.c': (HARNESS, ('', FORCED[0])),
+    'stock_run_vcpu1_test.c': (HARNESS, ('', RELEASE, *FORCED)),
     # The last six are the fault images: only the third reaches the check for a stale epoch.
     'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_APSTART_OBSERVE=1',
                                        '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3',
-                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6')),
+                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6', *FORCED)),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
     'stock_vcpu_state_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_tsc_probe_loop_test.c': (HARNESS, ('/DHV_TSC_PROBE=1', '/DHV_TSC_PROBE=1 /DHV_FORCED_EXIT=1')),
     'stock_tsc_probe_smp_test.c': (HARNESS, ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=1',)),
-    'stock_forced_exit_loop_test.c': (HARNESS, ('/DHV_FORCED_EXIT=1', f'{RELEASE} /DHV_FORCED_EXIT=1')),
+    'stock_forced_exit_loop_test.c': (HARNESS, FORCED),
     'fexit_fixture_loop_test.c': (HARNESS, ('/DHV_FEXIT_EVENTS=1 /DHV_FORCED_EXIT=1', '/DHV_FEXIT_EVENTS=2 /DHV_FORCED_EXIT=1',
                                               '/DHV_FEXIT_EVENTS=3 /DHV_FORCED_EXIT=1')),
 }

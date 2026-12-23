@@ -653,7 +653,6 @@ if not defined SW_smp set "SW_smp=0"
 if not defined SW_forced-exit set "SW_forced-exit=0"
 if defined SMP_GUEST if not "%SW_smp%"=="2" (echo The %STOCK_FIXTURE% guest is built with HV_STOCK_SMP = 2 only. & exit /b 1)
 if defined STOCK_FIXTURE if not defined SMP_GUEST if not "%SW_smp%"=="0" (echo A fixture guest is not built with per-processor bring-up. & exit /b 1)
-if "%SW_smp%%SW_forced-exit%"=="21" (echo The forced exit is not built with HV_STOCK_SMP = 2. & exit /b 1)
 set "FAULT_NAME=clock"
 if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
 if "%STOCK_FAULT%"=="dxe-core-changed" set "FAULT_NAME=DXE core"
@@ -666,6 +665,7 @@ if defined STOCK_SMP_FAULT if not "%STOCK_FIXTURE_MODE%"=="4" if not "%STOCK_FIX
 if defined STOCK_OBSERVE if not "%STOCK_MODE%"=="debug" (echo The apstart-observe image is built with debug only. & exit /b 1)
 if defined STOCK_OBSERVE if not "%SW_smp%"=="2" (echo The apstart-observe image is built with HV_STOCK_SMP = 2 only. & exit /b 1)
 if defined STOCK_OBSERVE if defined STOCK_FIXTURE (echo The apstart-observe image is not built with a fixture guest. & exit /b 1)
+if defined STOCK_OBSERVE if "%SW_forced-exit%"=="1" (echo The apstart-observe image is not built with the forced exit. & exit /b 1)
 set "PROBE_NAME=TSC probe"
 set "PROBE_DEFINE=HV_TSC_PROBE"
 set "PROBE_ASM=tsc_probe_guest"
