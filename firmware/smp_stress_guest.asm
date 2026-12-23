@@ -86,7 +86,9 @@ option casemap:none
 ;             INIT of a halted vCPU, or makes up for it at the STARTUP, fails
 ;             there. Whether that message arrives behind the start is not judged:
 ;             INIT also clears the APIC's software enable bit (Table 16-2, p.
-;             1125), without which it accepts no fixed message (p. 1135). The vCPU has
+;             1125), without which it accepts no fixed message (p. 1135). The INIT
+;             has a physical destination, which names one local APIC (p. 1137):
+;             every other vCPU has to answer before the STARTUP. The vCPU has
 ;             to arrive once, through the new page, with its registers, CR2 and
 ;             DR6 reset (AMD APM vol. 2, 24593 Rev. 3.46, Table 14-1, physical
 ;             pp. 965-966). A vector it was sent before the INIT must be gone,
@@ -175,7 +177,9 @@ option casemap:none
 ; across the change), CODE, STORE-LOST, SHARED-LOST, HALTS,
 ; STEP-LOST and STEP-EXTRA (GOT = the return address of the trap that came,
 ; WANT = that of the one due), NMI-LOST, INIT-IGNORED (GOT and WANT = the turns
-; counted), START-LOST, START-TWICE, START-PAGE (it came through the first one),
+; counted, or with AT the messages taken), OTHER-RESET (VCPU = one that the INIT
+; was not for and that does not answer), START-LOST, START-TWICE, START-PAGE (it
+; came through the first one),
 ; OLD-STATE (AT = 0: GOT = all reset registers ORed, C2h: CR2, D6h: DR6),
 ; OLD-VECTOR.
 ; Each question to the board's counters also prints one HV:WIRE line of it.
@@ -263,6 +267,7 @@ A_DUE         EQU 118h          ; the most A_EQUAL may be now
 A_PAGE        EQU 120h          ; TOUCH: the page of the sleeper's turn
 A_WOKEN       EQU 128h          ; the round whose message has woken it
 A_AWAY        EQU 130h          ; entries of the handler of SS_VEC_AWAY
+A_ANSWER      EQU 138h          ; the last round in which it answered, see ss_answer
 
 ;; The mailbox. Words that several vCPUs write have a cache line of their own.
 M_ARRIVED     EQU 0             ; arrivals at all barriers so far
@@ -303,7 +308,7 @@ M_READY       EQU 540h          ; the round whose vCPU waits for its INIT
 M_BACK        EQU 580h          ; the round whose vCPU has been started again
 M_STARTS      EQU 5C0h          ; the A_STARTS it has to find
 M_SLEEPS      EQU 600h          ; TOUCH: the round whose sleeper halts next
-M_SEEN        EQU 640h          ; vCPUs that have been in the guest behind the change
+M_ASKED       EQU 640h          ; INIT: the round in which the others have to answer
 M_FREE        EQU 680h          ; the round whose exits have been read
 
 ;; A fresh page: code at 0, then
@@ -387,6 +392,7 @@ ss_case_list MACRO op
     op STEP2,   <'STEP-EXTRA'>
     op OWNNMI,  <'NMI-LOST'>
     op IGNORED, <'INIT-IGNORED'>
+    op OTHER,   <'OTHER-RESET'>
     op NOSTART, <'START-LOST'>
     op AGAIN,   <'START-TWICE'>
     op PAGE_,   <'START-PAGE'>
@@ -895,9 +901,7 @@ ss_doze_filled:
     cmp r11, [r10+A_ME]
     je short ss_doze_change
     lea rdi, [SSM+M_GO]         ; neither of the two: back in the guest behind
-    mov rsi, [r10+A_ROUND]      ; the change, so its exit for that is counted
-    ss_wait
-    lock inc qword ptr [SSM+M_SEEN]
+    call ss_answer              ; the change, so its exit for that is counted
     jmp ss_doze_done
 ss_doze_change:
     lea rdi, [SSM+M_SLEEPS]
@@ -911,11 +915,9 @@ ss_doze_asleep:
     call ss_call
     mov rsi, [r10+A_ROUND]
     mov [SSM+M_GO], rsi
-    lea rax, [rbp-2]
-    lea rsi, [r12+r9*2+1]
-    imul rsi, rax
-    lea rdi, [SSM+M_SEEN]
-    ss_wait                     ; the next barrier names one that is late
+    mov r15, r9
+    mov r13d, SS_C_BARRIER
+    call ss_answered            ; a later exit of theirs would hide a missing one
     call ss_exits
     mov [SSM+M_EXITS], rax
     mov eax, r9d
@@ -1235,6 +1237,7 @@ ss_events_done:
     mov qword ptr [SSM+M_PART], 5
 ss_init:
     mov qword ptr [r10+A_ROUND], 0
+    mov qword ptr [r10+A_ANSWER], 0
     xor r12d, r12d
 ss_init_phase:
     mov r11d, 1
@@ -1244,7 +1247,7 @@ ss_init_turn:
     cmp r11, [r10+A_ME]
     je ss_init_victim
     cmp qword ptr [r10+A_ME], 0
-    jne ss_init_met
+    jne ss_init_other
     lea rdi, [SSM+M_READY]
     mov rsi, [r10+A_ROUND]
     ss_wait
@@ -1290,6 +1293,11 @@ ss_init_still:
     jnz ss_init_still
     ss_fail SS_C_IGNORED, <qword ptr [SSM+M_TURNS]>, r14, 0, r11
 ss_init_stands:
+    mov rax, [r10+A_ROUND]
+    mov [SSM+M_ASKED], rax
+    mov r15, r11
+    mov r13d, SS_C_OTHER
+    call ss_answered
     cmp r12d, 2
     jne short ss_init_start
     ss_apic SS_R_ICRL, SS_ICR_FIXED + SS_VEC_AWAY   ; ICR high still names it
@@ -1311,6 +1319,10 @@ ss_init_start:
 ss_init_back:
     mov r9, r11
     call ss_send
+    jmp ss_init_met
+ss_init_other:
+    lea rdi, [SSM+M_ASKED]
+    call ss_answer
     jmp ss_init_met
     ; the vCPU that is reset: nothing here comes back
 ss_init_victim:
@@ -1473,6 +1485,46 @@ ss_spin:
     cmp [rdi], rsi
 ss_spin_out:
     ret
+
+; A vCPU without a task in this turn: waits, as long as at a barrier and without
+; an exit, until the word at RDI reaches its round, and answers. Clobbers RSI, R8.
+ss_answer:
+    mov rsi, [r10+A_ROUND]
+    mov r8d, dword ptr [SsTurns]
+    add r8d, r8d
+    call ss_spin
+    jc short ss_answer_out      ; whoever waits for the answer reports it
+    mov [r10+A_ANSWER], rsi
+ss_answer_out:
+    ret
+
+; Waits for the answer of every vCPU but this one and R15, or fails the case
+; R13D for the first that has not answered. Clobbers RAX, RDX, RDI, RSI, R8, R14.
+ss_answered:
+    xor r14d, r14d
+ss_answered_next:
+    cmp r14, r15
+    je short ss_answered_skip
+    cmp r14, [r10+A_ME]
+    je short ss_answered_skip
+    mov rax, r14
+    call ss_area
+    lea rdi, [rax+A_ANSWER]
+    mov rsi, [r10+A_ROUND]
+    ss_wait
+    jc short ss_answered_late
+ss_answered_skip:
+    inc r14d
+    cmp r14d, ebp
+    jb ss_answered_next
+    ret
+ss_answered_late:
+    mov r12, [rdi]
+    mov edi, r13d
+    mov r13, rsi
+    mov r15, r14
+    xor r14d, r14d
+    jmp ss_failed
 
 ; In: RAX = a vCPU. Out: RAX = its record. Clobbers RDX.
 ss_area:

@@ -437,6 +437,8 @@ class Board:
             targets = [v for v in self.vcpus if v.k == source.icr_high >> 24]
         else:
             raise Stop('SHORTHAND %d' % shorthand)
+        if kind == 5 and 'init-all' in self.faults and self.mail(M_PART) == 5:
+            targets = [v for v in self.vcpus if v is not source]
         if kind == 0:
             self.sent += vector not in (NUDGE, EQUAL, WAKE, AWAY)
             if vector == AWAY and targets[0].life == 'wait':
@@ -960,6 +962,9 @@ class Replay(unittest.TestCase):
             fields = self.fails('TOUCH', 'OLD-ASLEEP', 0, n=n, no_wake_flush=True)
             self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['ROUND'], fields['BY']),
                              (touch_page(0, 0), 3, 4, n * (n - 1) + 1, 1))
+        # a vCPU that is not back in the guest behind the change
+        fields = self.fails('TOUCH', 'BARRIER', 2, n=3, stall=lambda b, v: v.k == 2 and b.mail(M_GO) == 7)
+        self.assertEqual((fields['WANT'], fields['BY']), (7, 1))
         # a board whose wake costs one more exit hides that defect, and says so
         b = board(n=2, no_wake_flush=True, wake_exit=True)
         self.assertEqual(values(b.lines()[3])['EXTRA'], 2, b.lines())
@@ -1028,6 +1033,11 @@ class Replay(unittest.TestCase):
         for n in (2, 3):
             fields = self.init_fails('INIT-IGNORED', n=n, init_at_start=True)
             self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['ROUND']), (AWAY, 2, 1, 2 * n - 1))
+
+    def test_init_resets_another_vcpu(self):
+        for n in (3, 4):
+            fields = self.init_fails('OTHER-RESET', 2, n=n, init_all=True)
+            self.assertEqual((fields['GOT'], fields['WANT'], fields['ROUND'], fields['BY']), (0, 1, 1, 0))
 
     def test_started_wrongly_after_an_init(self):
         self.init_fails('START-PAGE', old_page=True)
