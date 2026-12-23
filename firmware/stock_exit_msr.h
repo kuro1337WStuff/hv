@@ -55,7 +55,8 @@ typedef enum {
  * Stop:   containment stop; the write would change a fixed board fact.
  * Same:   Const rows only. A write of exactly the value the writing vCPU
  *         reads changes nothing and is accepted; any other value is the same
- *         containment stop as Stop. */
+ *         containment stop as Stop, except that an APIC_BASE value with a bit
+ *         of STOCK_APIC_BASE_MBZ is #GP(0). */
 typedef enum { StockMsrWriteStore, StockMsrWriteCanonical, StockMsrWritePat, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame } StockMsrWrite;
 
 /** Is every PA field of `pat` one of UC 0, WC 1, WT 4, WP 5, WB 6, UC- 7,
@@ -106,6 +107,10 @@ static inline int stock_msr_same_log_due(uint64_t before, uint64_t after)
  * CPU core that is not the boot core of the boot processor is an AP", read
  * only (APM vol. 2 §16.3.1, p. 1124). */
 enum { StockMsrApicBaseBsc=0x100 };
+/** APIC_BASE bits a write may not set: 63:52, 9 and 7:0 are MBZ (Figure
+ * 16-2, p. 1124), and bit 10, x2APIC mode, is reserved without the feature
+ * (§16.8, p. 1148), which the CPUID shown lacks. */
+#define STOCK_APIC_BASE_MBZ UINT64_C(0xfff00000000006ff)
 
 /** Contract row for the inclusive MSR range [first,last].
  * `value`: Const -> the value vCPU 0 reads; Vmcb/Slot with Store -> write
@@ -128,8 +133,8 @@ typedef struct {
 static const StockMsrRow stock_msr_rows[]={
     {0x00000010u,0x00000010u,StockMsrTsc,  StockMsrWriteStore, StockMsrSlotTscBias,0,"TSC"},
     /* xAPIC on at FEE0_0000h; BSP on vCPU 0 only. Windows was observed
-     * rewriting the value it reads late in boot; disabling, relocating or
-     * x2APIC mode stay stops. */
+     * rewriting the value it reads late in boot; disabling or relocating it
+     * and a changed BSC bit stay stops. */
     {0x0000001bu,0x0000001bu,StockMsrConst,StockMsrWriteSame,  StockMsrApicBaseBsc,UINT64_C(0xfee00900),"APIC_BASE"},
     {0x0000008bu,0x0000008bu,StockMsrConst,StockMsrWriteIgnore,0,0,"PATCH_LEVEL"},
     {0x000000feu,0x000000feu,StockMsrConst,StockMsrWriteIgnore,0,8,"MTRRcap"},                      /* 8 variable, no fixed */

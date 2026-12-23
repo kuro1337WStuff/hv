@@ -24,11 +24,14 @@
  * FPU DE PSE TSC MSR PAE MCE CX8 APIC MTRR PGE MCA CMOV PAT MMX FXSR, each
  * "same as" its Fn0000_0001_EDX bit (vol. 3 §E.4.2, physical pp. 1976-1977);
  * its bits 11/20/29 are SYSCALL/NX/LM. SSE, SSE2 and CLFSH have no bit there.
- * Fn0000_0001_ECX: SSE3 SSSE3 CX16 SSE4.1 SSE4.2 POPCNT. */
+ * Fn0000_0001_ECX: SSE3 SSSE3 CX16 SSE4.1 SSE4.2 POPCNT.
+ * Fn8000_0008_EBX: EferLmsleUnsupported alone (vol. 3 p. 1984), so that a
+ * write of EFER.LMSLE is #GP (vol. 2 p. 520). */
 #define STOCK_CPU_BASIC_EDX 0x0789F3FDu
 #define STOCK_CPU_BASIC_ECX (0x1u|0x200u|0x2000u|0x80000u|0x100000u|0x800000u)
 #define STOCK_CPU_EXT_ECX 0x00000001u /* LAHF/SAHF */
 #define STOCK_CPU_EXT_EDX   0x2191fbfdu
+#define STOCK_CPU_EXT8_EBX  (1u<<20)
 
 /** One policy row for the inclusive leaf range [first,last]; ECX (subleaf)
  * is ignored by every row. Exact rows have first == last. */
@@ -40,7 +43,8 @@ typedef struct {
 
 /* Ascending and disjoint. Values are those base c26ac33 answered during the
  * proven Windows boot, except the extended EDX, which now repeats every
- * shared flag of leaf 1. The Reserved rows make its former `default: zero`
+ * shared flag of leaf 1, and Fn8000_0008_EBX, which was zero. The Reserved
+ * rows make its former `default: zero`
  * explicit and bounded to the three architectural function-number ranges:
  * standard 0000_xxxxh, hypervisor 4000_xxxxh, extended 8000_xxxxh.
  * "AuthenticAMD" = EBX 68747541h, EDX 69746E65h, ECX 444D4163h.
@@ -60,7 +64,7 @@ static const StockCpuidRow stock_cpuid_rows[]={
     {0x80000000u,0x80000000u,0x80000008u,0x68747541u,0x444d4163u,0x69746e65u,"max extended leaf + vendor"},
     {0x80000001u,0x80000001u,STOCK_CPU_SIGNATURE,0,STOCK_CPU_EXT_ECX,STOCK_CPU_EXT_EDX,"extended features"},
     {0x80000002u,0x80000007u,0,0,0,0,"no brand string, cache or power leaves"},
-    {0x80000008u,0x80000008u,0x3020u,0,0,0,"48-bit linear, 32-bit physical"},
+    {0x80000008u,0x80000008u,0x3020u,STOCK_CPU_EXT8_EBX,0,0,"48-bit linear, 32-bit physical, no EFER.LMSLE"},
     {0x80000009u,0x8000ffffu,0,0,0,0,"reserved extended leaves"}
 };
 enum { StockCpuidRowCount=sizeof(stock_cpuid_rows)/sizeof(stock_cpuid_rows[0]) };

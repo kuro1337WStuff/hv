@@ -5,6 +5,7 @@
 #ifndef HV_STOCK_SWITCH_H
 #define HV_STOCK_SWITCH_H
 #include "stock_xstate.h"
+#include "stock_cr4.h"
 
 /** Microsoft x64, AMD APM vol. 2 §§15.5–15.6, 15.17 and 11.5. Raw assembly
  * entry for an admitted BSP only. vmcb_pa and ext_host_pa are distinct L1
@@ -45,7 +46,7 @@ static inline int stock_switch_fp_ready(UINT8 *vmcb, StockArena *arena, unsigned
     const UINT32 svm=(1u<<13)|1u|(1u<<2)|(1u<<3); /* XSETBV, VMRUN, VMLOAD, VMSAVE */
     return vmcb && arena && cpu_bytes>=576 && cpu_bytes<=sizeof(StockXstatePage) &&
            !(host_cr0&0xc) && (host_cr4&host_enable)==host_enable && !(host_efer&(1u<<14)) &&
-           !(FIELD(UINT64,Cr4)&~0x6ffull) && !(FIELD(UINT64,GuestEfer)&(1u<<14)) &&
+           !(FIELD(UINT64,Cr4)&~(UINT64)STOCK_CPU_CR4) && !(FIELD(UINT64,GuestEfer)&(1u<<14)) &&
            (FIELD(UINT16,2)&(1u<<4)) && (FIELD(UINT32,Intercepts)&exits)==exits &&
            (FIELD(UINT32,SvmIntercepts)&svm)==svm && FIELD(UINT64,0xb8)==0 &&
            FIELD(UINT64,MsrpmPa)==(UINTN)w01_page(arena,Msrpm);
