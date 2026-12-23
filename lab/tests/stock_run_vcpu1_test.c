@@ -326,6 +326,27 @@ static int refused_lines(void)
     return 0;
 }
 
+/* The end of those lines: 32 pairs of MSR and direction get one, the next one
+ * the word FULL, later ones nothing. An access that ends the run is not a
+ * refused one and gets none. */
+static unsigned next_msr;
+static void other_msr(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0020000u+next_msr++,0); }
+static void apic_moves(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0x1b,0xfee01800u); }
+static int refused_lines_end(void)
+{
+    static const HarnessExit one={0x7c,0,0,2,other_msr}, moved[1]={{0x7c,1,0,2,apic_moves}};
+    static HarnessExit script[40];
+    for (unsigned i=0;i<40;++i) memcpy(&script[i],&one,sizeof one);
+    row=0; kicked=0; next_msr=0;
+    CHECK(setup() && run(script,40,-1) && served(40) && next_msr==40);
+    CHECK(lines_with("HV:MSR:NEW:MSR=")==(HV_DBG_CPU ? 32u : 0u) && lines_with("HV:MSR:NEW:FULL\r\n")==HV_DBG_CPU);
+    CHECK(lines_with("HV:MSR:NEW:MSR=00000000C002001F:OP=R:")==HV_DBG_CPU && !lines_with("HV:MSR:NEW:MSR=00000000C0020020:"));
+    row=1;
+    CHECK(setup() && run(moved,1,-1) && stopped("MSR WRITE REFUSED"));
+    CHECK(!lines_with("HV:MSR:NEW:"));
+    return 0;
+}
+
 /* An intercepted #GP cuts the delivery of an interrupt: the #GP goes first, and
  * the vector goes back from ISR to IRR, in vCPU 1's local APIC. */
 static void vector_arrives(UINT8 *vmcb, UINT64 *frame)
@@ -373,7 +394,7 @@ static int own_registers(void)
 
 int main(void)
 {
-    if (halts() || stepped() || steps_onto_a_new_page() || refused() || refused_lines() || interrupted_delivery() || own_registers()) return 1;
+    if (halts() || stepped() || steps_onto_a_new_page() || refused() || refused_lines() || refused_lines_end() || interrupted_delivery() || own_registers()) return 1;
     puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, a user step onto a new page, refused MSR values, DR, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
     return 0;
 }

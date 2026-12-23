@@ -8,7 +8,7 @@
  *  - the machine: family, model and stepping, the processor name, the cache
  *    and TLB leaves, the largest functions, which topology leaves exist and
  *    the flags of the *_TAKEN masks, read once at boot (stock_cpuid_capture,
- *    stock_cpu_exit.h) and kept in a StockCpuidImage, so that no exit
+ *    stock_cpu_exit.h) and kept in a StockCpuidImage, so that no CPUID exit
  *    executes CPUID;
  *  - the board: every processor count and APIC ID, from the vCPU count and
  *    the asking vCPU's index.
@@ -53,8 +53,14 @@
 #define STOCK_CPU_EXT8_EBX_TAKEN  0x20000004u
 #define STOCK_CPU_EXT21_EAX_TAKEN 0x60014266u
 
-/** Does the guest's CPUID show SVM (Fn8000_0001_ECX[2])? For every rule that
- * depends on what the guest was told, not on what the processor has. Pure. */
+/** Does the guest's CPUID show SVM (Fn8000_0001_ECX[2])? That is, was SVM
+ * offered: for every rule that depends on what the guest was told, not on what
+ * the processor has. It is not the condition for #UD. VMRUN, VMLOAD, VMSAVE,
+ * CLGI, VMMCALL and INVLPGA are #UD while EFER.SVME is 0, offered or not, and
+ * SKINIT and STGI while SVME and Fn8000_0001_ECX[SKINIT] both are (vol. 2
+ * §15.4, p. 984). The two agree as long as the guest cannot set SVME; a board
+ * that offers SVM needs a second predicate that reads the vCPU's own SVME.
+ * Pure. */
 static inline int stock_cpuid_shows_svm(void) { return (STOCK_CPU_EXT_ECX>>2)&1; }
 
 /** The leaves whose words are the machine's: 8000_0002h-8000_0004h, the
