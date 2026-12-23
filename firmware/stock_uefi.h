@@ -223,7 +223,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
         }
         if (handler) {
 #if HV_APSTART_OBSERVE
-            stock_apstart_observe_dxe_core(vmcb,handler==1);
+            stock_apstart_observe_dxe_core(vmcb,stock_dxe_core_compared);
 #endif
             if (ep==v->last_ep) {
                 ++v->rep;

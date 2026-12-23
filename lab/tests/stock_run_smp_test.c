@@ -1213,6 +1213,46 @@ static int start_on_a_fresh_page(void)
     CHECK(count_of("HV:APSTART:")==(HV_APSTART_OBSERVE ? 3u : 0u));
     return 0;
 }
+
+/* The 2 MiB block of a start page is rebuilt while its vCPU is between paging
+ * on and 64-bit code, as when another vCPU enters an image there: the page is
+ * served again. The next page, new to the vCPU, is a stop. */
+#define BlockGpa UINT64_C(0x7e000000)
+static UINT64 block_leaf(unsigned page)
+{
+    return w01_table(arena,stock_dxe_window_find(BlockGpa))[page]&~UINT64_C(0x60);
+}
+static void in_flat_code(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT64,Cr0)=0x60000011u; FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT64,Cs+8)=0; FIELD(UINT64,Rip)=BlockGpa;
+}
+static UINT64 leaf_before_rebuild, leaf_after_rebuild;
+static void paged_and_rebuilt(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT64,Cr0)=0x80000011u; FIELD(UINT64,GuestEfer)=SVME|0x500; FIELD(UINT64,Cr4)=0x20; FIELD(UINT64,Rip)=0x40007a;
+    leaf_before_rebuild=block_leaf(0);
+    (void)stock_dxe_rebuild_window(page0,arena,BlockGpa,BlockGpa);
+    leaf_after_rebuild=block_leaf(0);
+}
+static int start_page_in_a_rebuilt_block(void)
+{
+    static const HarnessExit script[4]={{0x400,(UINT64_C(1)<<32)|0x15,StartGpa,0,0},
+                                        {0x400,(UINT64_C(1)<<32)|0x15,BlockGpa,0,in_flat_code},
+                                        {0x400,(UINT64_C(1)<<32)|0x15,BlockGpa,0,paged_and_rebuilt},
+                                        {0x400,(UINT64_C(1)<<32)|0x15,BlockGpa+0x1000,0,0}};
+    const UINT64 own=stock_ram.backing_pa+BlockGpa;
+    leaf_before_rebuild=leaf_after_rebuild=0;
+    CHECK(!started_runs(script,4));
+    CHECK(leaf_before_rebuild==(own|5) && leaf_after_rebuild==(own|W01_NX|7));
+    CHECK(harness_entries==4 && board.stop.reason && !strcmp(board.stop.reason,"NESTED PAGE FAULT"));
+    CHECK(count_of("HV:NPF:GPA=")==1 && strstr(harness_serial,"HV:NPF:GPA=000000007E001000:"));
+    CHECK(block_leaf(0)==(own|5) && block_leaf(1)==((own+0x1000)|W01_NX|7));
+    CHECK(start_flush[3] && stock_apstart_grant_count==2 && vcpu[1].pre_long);
+    return 0;
+}
+
 /* A port before 64-bit mode is refused; the observation image serves it, but no
  * string form. A device access stops in both. */
 static int devices_before_long_mode(void)
@@ -1375,6 +1415,7 @@ int main(void)
     CHECK(!guest_entry_kept());
     CHECK(!lines_name_the_vcpu());
     CHECK(!start_on_a_fresh_page());
+    CHECK(!start_page_in_a_rebuilt_block());
     CHECK(!devices_before_long_mode());
     CHECK(!stops_of_the_negative_guests());
 #if HV_APSTART_OBSERVE

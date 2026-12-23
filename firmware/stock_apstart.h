@@ -15,25 +15,33 @@
  *    p. 1036). In real mode the page lies below the legacy hole; in protected
  *    mode DRAM from 1 MiB up is admitted too, because the pinned firmware
  *    leaves real mode with a far jump to a page of its general allocator;
+ *  - a fetch with guest paging on, from a page this vCPU was granted already.
+ *    Another vCPU that enters an image has every leaf of the image's 2 MiB block
+ *    written anew (stock_dxe_rebuild_window, stock_activate_pei), and a start
+ *    page in it is cold again. CS base + RIP is a linear address then, so
+ *    EXITINFO2 alone names the page: it holds the "faulting guest physical
+ *    address", and EXITINFO1 bit 32 says that this is the final one, reached
+ *    after the guest's own tables (APM vol. 2, 24593 Rev. 3.46, §15.25.7,
+ *    physical pp. 1037-1038);
  *  - a write to a page of the record below, which keeps it executable.
  * Never admitted: the 2 MiB block of the PEI volume, whose seal compares every
  * leaf of the block (w01_seal_exec_page); the sealed PEI Core shadow; a page
- * whose leaf is not one the lazy owners manage; a fetch with guest paging on
- * before 64-bit code, whose linear address is not the guest-physical one.
+ * whose leaf is not one the lazy owners manage; with guest paging on before
+ * 64-bit code, a page that is new to this vCPU, also when another one has it.
  *
  * The leaf is changed by the lazy owners' code (stock_dxe_admit.h), so the
  * page is an ordinary lazily admitted page from then on and nothing is undone
  * when the vCPU reaches 64-bit mode.
  *
- * The DXE core's hash. A start page from 1 MiB up splits its 2 MiB block, and
- * stock_activate_pei() (stock_pei_admit.h) declines a block that is split
- * already. When the DXE core is loaded into such a block, a later owner admits
- * it without stock_dxe_core_admit() having compared its hash. With two vCPUs
- * the pinned firmware does load it there, and at another base than the hashed
- * one (trial 293). Decided: the observation image may split the block and prints
- * HV:APSTART:DXECORE:UNCHECKED when the core was entered that way. No image
- * that is used as a board may lose the check: until it depends neither on the
- * core's address nor on a split, an HV_STOCK_SMP = 2 image is a test image.
+ * The DXE core's hash. stock_activate_pei() (stock_pei_admit.h) compares it only
+ * when the core lies at STOCK_DXE_CORE_BASE. With two vCPUs the pinned firmware
+ * loads the core at another base (trial 293), and that owner then admits it
+ * without a comparison. A start page in the core's 2 MiB block is not the cause.
+ * At the hashed base a hash that differs does not stop the board either: that
+ * owner declines, and a later one, which compares nothing, admits the core.
+ * Decided: the observation image may run the core unchecked and prints
+ * HV:APSTART:DXECORE:UNCHECKED then. Until the check covers every address and a
+ * hash that differs stops the board, an HV_STOCK_SMP = 2 image is a test image.
  *
  * All of it runs on the vCPU's own processor inside the board lock, after the
  * world stop (stock_npt_world.h). HV_STOCK_SMP >= 2 only; include after
@@ -101,16 +109,21 @@ static inline BOOLEAN stock_apstart_long(UINT8 *vmcb)
  *   MMIO        a data access outside DRAM; then :INSN=<VMCB 0D0h>_<0D8h>, the
  *               count and bytes of the instruction (APM vol. 2 §15.8.4,
  *               physical p. 997). The board stops after it
+ *   REFUSED     any other nested page fault no owner served, a fetch among
+ *               them. The board stops after it
  *   IO          GPA the port
  *   MSR, CPUID  GPA the MSR number, the leaf
  *   CR4, HLT    GPA the EXITCODE
  *   EXIT        any other exit but a kick; GPA the EXITCODE
  *   LONG        the first 64-bit code; then the totals
  * Totals: :PAGES=:HIGH= of this vCPU in the boot, :FLIPS=:STEPS= of the start.
+ * FLIPS counts admitted writes; a written page is writable and executable from
+ * then on and faults no more until its block is rebuilt.
  * Bounded: STOCK_APSTART_START_LINES from one STARTUP of a vCPU to the next
- * (vCPU 0, which gets none: for the boot), INIT and LONG lines not counted, and
- * STOCK_APSTART_BOOT_LINES for the boot, after which one line
- * HV:APSTART:CUT:LINES=<lines> says so. */
+ * (vCPU 0, which gets none: for the boot), INIT, LONG, MMIO and REFUSED lines
+ * not counted; the first step without a line is told once, by
+ * HV:APSTART:CUT:V=<k>:N=<step>. And STOCK_APSTART_BOOT_LINES for the boot,
+ * after which one line HV:APSTART:CUT:LINES=<lines> says so. */
 #define STOCK_APSTART_START_LINES 32u
 #define STOCK_APSTART_BOOT_LINES 2048u
 static unsigned stock_apstart_lines;
@@ -120,7 +133,8 @@ static BOOLEAN stock_apstart_line(StockVcpu *v, const char *kind, UINT64 gpa, UI
 {
     UINT8 *vmcb=v->vmcb;
     ++v->start_steps;
-    if (!always && v->start_lines>=STOCK_APSTART_START_LINES) return FALSE;
+    const BOOLEAN cut=!always && v->start_lines>=STOCK_APSTART_START_LINES;
+    if (cut && v->start_lines>STOCK_APSTART_START_LINES) return FALSE;
     if (stock_apstart_lines>=STOCK_APSTART_BOOT_LINES) {
         if (stock_apstart_lines==STOCK_APSTART_BOOT_LINES) {
             ++stock_apstart_lines;
@@ -130,6 +144,10 @@ static BOOLEAN stock_apstart_line(StockVcpu *v, const char *kind, UINT64 gpa, UI
     }
     ++stock_apstart_lines;
     if (!always) ++v->start_lines;
+    if (cut) {
+        stock_uart("HV:APSTART:CUT:V="); stock_uart_hex(v->index); stock_uart(":N="); stock_uart_hex(v->start_steps); stock_uart("\r\n");
+        return FALSE;
+    }
     stock_uart("HV:APSTART:V="); stock_uart_hex(v->index); stock_uart(":N="); stock_uart_hex(v->start_steps);
     stock_uart(":"); stock_uart(kind);
     stock_uart(":MODE="); stock_uart(!(FIELD(UINT64,Cr0)&1) ? "real" : !(FIELD(UINT64,GuestEfer)&(1u<<10)) ? "protected" :
@@ -170,23 +188,32 @@ static void stock_apstart_observe_refused(StockVcpu *v)
     UINT8 *vmcb=v->vmcb;
     const UINT64 gpa=FIELD(UINT64,Info2), info=FIELD(UINT64,Info1);
     UINT64 pa;
-    if (!v->pre_long || (info&0x10) || q35_low_ram_span(&stock_ram,gpa,1,&pa) || !stock_apstart_line(v,"MMIO",gpa,info,FALSE)) return;
+    if (!v->pre_long) return;
+    const BOOLEAN device=!(info&0x10) && !q35_low_ram_span(&stock_ram,gpa,1,&pa);
+    if (!stock_apstart_line(v,device ? "MMIO" : "REFUSED",gpa,info,TRUE)) return;
+    if (!device) { stock_uart("\r\n"); return; }
     stock_uart(":INSN="); stock_uart_hex(FIELD(UINT64,0xd0)); stock_uart("_"); stock_uart_hex(FIELD(UINT64,0xd8)); stock_uart("\r\n");
 }
 /** After an execute owner admitted the fetch at RIP: say once that the DXE core
- * was entered without its hash. stock_dxe_core_admit() (stock_pei_admit.h)
- * takes the hash at one base only, and only when stock_activate_pei() is the
- * owner that admits it; that one declines a 2 MiB block that is split already,
- * by a start page for instance. Recognised by its size and entry offset:
+ * runs and its hash was not compared (stock_dxe_core_admit, stock_pei_admit.h).
+ * Recognised at any of its pages, by the size and entry offset of the nearest
+ * image header below RIP in the 2 MiB block: the core's entry page may be
+ * executable already, as a start page, and then does not fault.
  *   HV:APSTART:DXECORE:UNCHECKED:BASE=<base>
- * @param by_pei the owner was stock_activate_pei(). */
-static void stock_apstart_observe_dxe_core(UINT8 *vmcb, BOOLEAN by_pei)
+ * A hash that was compared and differs has HV:DCOREH and HV:DCOREFAIL instead.
+ * @param compared the hash was compared in this boot. */
+static void stock_apstart_observe_dxe_core(UINT8 *vmcb, BOOLEAN compared)
 {
     static BOOLEAN said;
-    const UINT64 rip=FIELD(UINT64,Rip), base=rip-STOCK_DXE_CORE_ENTRY;
+    const UINT64 rip=FIELD(UINT64,Rip);
+    UINT64 base=rip&~0xfffull;
     StockDxeImageInfo image;
-    if (said || rip<STOCK_DXE_CORE_ENTRY || rip>=Q35_LOW_DRAM_BYTES || (by_pei && base==STOCK_DXE_CORE_BASE) ||
-        !stock_dxe_parse_pe(base,&image) || image.size!=STOCK_DXE_CORE_SIZE || image.entry!=rip) return;
+    if (said || compared || rip<0x200000 || rip>=Q35_LOW_DRAM_BYTES) return;
+    while (!stock_dxe_parse_pe(base,&image)) {
+        if (!(base&0x1fffff)) return;
+        base-=0x1000;
+    }
+    if (image.size!=STOCK_DXE_CORE_SIZE || image.entry!=base+STOCK_DXE_CORE_ENTRY || rip-base>=image.size) return;
     said=TRUE;
     stock_uart("HV:APSTART:DXECORE:UNCHECKED:BASE="); stock_uart_hex(base); stock_uart("\r\n");
 }
@@ -239,10 +266,11 @@ static void stock_apstart_print_limit(const StockVcpu *v, UINT64 page, StockApst
  *
  * Counted per vCPU: a new page once for the whole boot, a write each time. A
  * page the record holds for this vCPU already is granted again without
- * counting (its window may have been rebuilt). A write is served on a page
- * granted to any vCPU: two of them may start on one page, and only the first
- * takes the fault. The observation image counts and does not enforce; there
- * only the record's room ends in the page limit's stop.
+ * counting (its window may have been rebuilt), and only such a page is granted
+ * with guest paging on. A write is served on a page granted to any vCPU: two of
+ * them may start on one page, and only the first takes the fault. The
+ * observation image counts and does not enforce; there only the record's room
+ * ends in the page limit's stop.
  *
  * @param stop receives NULL (the instruction restarts), or the board stop
  *             "AP START PAGE LIMIT" or "AP START FLIP LIMIT", with no leaf
@@ -275,8 +303,8 @@ static BOOLEAN stock_apstart_page(UINT8 *vmcb, StockArena *arena, StockVcpu *v, 
 #endif
         return TRUE;
     }
-    if (info!=((1ull<<32)|0x11) || (FIELD(UINT64,Cr0)&0x80000000u) || !stock_apstart_fetch_at(vmcb,page) ||
-        !stock_apstart_page_allowed(vmcb,arena,page)) return FALSE;
+    if (info!=((1ull<<32)|0x11) || !stock_apstart_page_allowed(vmcb,arena,page)) return FALSE;
+    if ((FIELD(UINT64,Cr0)&0x80000000u) ? !known : !stock_apstart_fetch_at(vmcb,page)) return FALSE;
 #if HV_APSTART_OBSERVE
     if (!known && stock_apstart_grant_count>=STOCK_APSTART_GRANTS) {
 #else

@@ -43,6 +43,11 @@ static BOOLEAN stock_pei_admit_view(UINT8 *vmcb, StockArena *arena, UINT64 *base
  0xc9,0x97,0xcc,0x05,0x24,0x9e,0xf6,0x41,0x10,0x2b,0xb7,0xed,0xe8,0x0c,0x86,0x5e,
  0x1f,0xd7,0x83,0xea,0x63,0x62,0x74,0x2e,0xdb,0xe5,0xb2,0xba,0x20,0x56,0xa6,0x17
 };
+#if HV_APSTART_OBSERVE
+/** The core's hash was compared in this boot, whatever the result
+ * (stock_apstart_observe_dxe_core). */
+static BOOLEAN stock_dxe_core_compared;
+#endif
 static BOOLEAN stock_dxe_core_admit(UINT8 *vmcb, UINT64 base, UINT64 end, UINT64 start, UINT64 finish)
 {
  UINT64 pa;
@@ -51,6 +56,9 @@ static BOOLEAN stock_dxe_core_admit(UINT8 *vmcb, UINT64 base, UINT64 end, UINT64
   if (end!=base+STOCK_DXE_CORE_SIZE || FIELD(UINT64,Rip)!=base+STOCK_DXE_CORE_ENTRY) return FALSE;
   if (!q35_low_ram_span(&stock_ram,base,STOCK_DXE_CORE_SIZE,&pa)) return FALSE;
   UINT8 h[32]; hv_sha256((const UINT8 *)(UINTN)pa,STOCK_DXE_CORE_SIZE,h);
+#if HV_APSTART_OBSERVE
+  stock_dxe_core_compared=TRUE;
+#endif
   HV_LOG_NPT( stock_uart("HV:DCOREH="); for (unsigned hi=0;hi<32;++hi) stock_uart_hex(h[hi]); stock_uart("\r\n"); );
   for (unsigned i=0;i<32;++i) if (h[i]!=stock_dxe_core_hash[i]) return FALSE;
   (void)start; (void)finish;

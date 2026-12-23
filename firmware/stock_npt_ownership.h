@@ -42,9 +42,10 @@ static BOOLEAN stock_link_owned(UINT64 entry, UINT64 target)
  * 2 MiB boundaries; flash is disjoint and there are no extra GPA aliases.
  * With HV_STOCK_SMP >= 2 a page recorded as granted to a started vCPU
  * (stock_apstart_pages.h) may also be executable, in the first 2 MiB, in the
- * windows of the DXE and PEI images and in the shadow's windows, but not where
- * a page belongs to an image or to the sealed shadow, and not in the block of
- * the PEI volume, whose pages are never granted.
+ * windows of the DXE and PEI images and in the shadow's windows. The record
+ * changes nothing for a page of a PEI image, an executable page of a DXE image
+ * or the sealed shadow; it does count on a data page of a DXE image. Pages in
+ * the block of the PEI volume are never granted.
  * `vmcb` is the VMCB that must name the root; `arena` is the control arena,
  * whose pages are the only tables read. */
 static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)

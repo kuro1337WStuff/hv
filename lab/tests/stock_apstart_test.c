@@ -74,6 +74,9 @@ static Q35LowRam stock_ram;
 #include "../../firmware/stock_vcpu.h"
 #include "../../firmware/stock_vcpu_start.h"
 #include "../../firmware/stock_apstart.h"
+#if HV_APSTART_OBSERVE
+#include "../../firmware/stock_pei_admit.h"
+#endif
 
 static char serial[1<<16];
 static void stock_uart(const char *s)
@@ -252,7 +255,7 @@ static int refusals(void)
     REFUSED(AT(flat_at,0x800000));
     REFUSED(AT(flat_at,Volume));
     REFUSED(AT(flat_at,0x9ff000));
-    /* Paging on, but no 64-bit code yet: the linear address is not the page. */
+    /* Paging on, but no 64-bit code yet: a page this vCPU was not granted. */
     REFUSED((flat_at(1,High),FIELD(UINT64,Cr0)=0x80000011u,FIELD(UINT64,GuestEfer)=SVME|0x500,exits(1,FETCH,High)));
     /* A leaf that is not one of the lazy owners': another frame. */
     REFUSED(arena[W01PtRam][First>>12]+=0x1000);
@@ -272,6 +275,34 @@ static int crossing(void)
     /* Out of real mode's pages the next one is the hole. */
     hole_page(0xa0000); real_at(1,0x9fff8); exits(1,FETCH,0xa0000);
     CHECK(!asked(1) && !stop && arena[W01PtRam][0xa0]==((stock_ram.backing_pa+0xa0000)|COLD));
+    return 0;
+}
+
+/* Paging on, before 64-bit code: another vCPU that enters an image rebuilds the
+ * image's 2 MiB block, and a start page in it is cold again. The vCPU it was
+ * granted to gets it back by the final address, whatever its linear one is; a
+ * page of another vCPU and a new page stay refused. */
+static void paged_at(unsigned k, UINT64 linear)
+{
+    UINT8 *vmcb=pages[k];
+    flat_at(k,linear);
+    FIELD(UINT64,Cr0)=0x80000011u; FIELD(UINT64,GuestEfer)=SVME|0x500;
+}
+static int rebuilt_block(void)
+{
+    CHECK(!cold()); startup(1,0x9f); startup(2,0x9f);
+    flat_at(1,High+0x39); CHECK(fetch(1,High+0x39));
+    flat_at(2,High+0x1000); CHECK(fetch(2,High+0x1000));
+    CHECK(stock_apstart_grant_count==2 && rights(High)==5 && rights(High+0x1000)==5);
+    CHECK(stock_dxe_rebuild_window(pages[0],ctl,High,High));
+    CHECK(rights(High)==COLD && rights(High+0x1000)==COLD && owned());
+    paged_at(1,0x40007a);
+    CHECK(fetch(1,High) && rights(High)==5 && flush(1) && stock_apstart_grant_count==2 && owned());
+    for (unsigned n=1;n<3;++n) { /* vCPU 2's page, then nobody's */
+        const UINT64 before=table_hash();
+        exits(1,FETCH,High+n*0x1000ull);
+        CHECK(!asked(1) && !stop && before==table_hash() && stock_apstart_grant_count==2 && !flush(1));
+    }
     return 0;
 }
 
@@ -510,6 +541,8 @@ static int observation(void)
     { const size_t before=strlen(serial); FIELD(UINT64,ExitCode)=0x61; stock_apstart_observe_exit(&vcpu[1]); CHECK(strlen(serial)==before); }
     exits(1,FINAL|4,0xfee00020); FIELD(UINT64,0xd0)=0x20a103; FIELD(UINT64,0xd8)=7; stock_apstart_observe_refused(&vcpu[1]);
     CHECK(said(":MMIO:MODE=protected:") && said(":GPA=00000000FEE00020:INFO=0000000100000004:INSN=000000000020A103_0000000000000007\r\n"));
+    exits(1,FETCH,High+0x5000); stock_apstart_observe_refused(&vcpu[1]);
+    CHECK(said(":REFUSED:MODE=protected:") && said(":GPA=000000007E005000:INFO=0000000100000015\r\n"));
     /* 64-bit code: the totals, and no step after it. */
     FIELD(UINT64,Cr0)=0x80000011u; FIELD(UINT64,GuestEfer)=SVME|0x500; FIELD(UINT16,Cs+2)=0x29b;
     stock_apstart_exited(&vcpu[1]); stock_apstart_exited(&vcpu[1]);
@@ -521,15 +554,19 @@ static int observation(void)
     FIELD(UINT64,ExitCode)=0x72;
     for (unsigned n=0;n<2*STOCK_APSTART_START_LINES;++n) stock_apstart_observe_exit(&vcpu[1]);
     CHECK(lines(V1)==STOCK_APSTART_START_LINES);
-    stock_apstart_end(&vcpu[1],"INIT"); CHECK(lines(V1)==STOCK_APSTART_START_LINES+1 && said(":INIT:MODE=real:"));
+    CHECK(lines("HV:APSTART:CUT:")==1 && said("HV:APSTART:CUT:V=0000000000000001:N=0000000000000021\r\n"));
+    /* What the board stops on is told after the cut too. */
+    exits(1,FETCH,High+0x5000); stock_apstart_observe_refused(&vcpu[1]);
+    CHECK(lines(V1)==STOCK_APSTART_START_LINES+1 && said(":REFUSED:MODE=real:"));
+    stock_apstart_end(&vcpu[1],"INIT"); CHECK(lines(V1)==STOCK_APSTART_START_LINES+2 && said(":INIT:MODE=real:"));
     stock_apstart_lines=STOCK_APSTART_BOOT_LINES-1; serial[0]=0;
     for (unsigned n=0;n<3;++n) stock_apstart_end(&vcpu[1],"INIT");
     CHECK(lines(V1)==1 && lines("HV:APSTART:CUT:LINES=0000000000000800\r\n")==1);
 
-    /* The DXE core entered without its hash, once: at the hashed base when
-     * another owner than the PEI one admits it, and at any other base. */
+    /* The DXE core run without a comparison of its hash, told once, also when
+     * its entry page did not fault; nothing when the hash was compared. */
     { const UINT64 base=STOCK_DXE_CORE_BASE;
-      UINT8 *image=ram(base,0x2000); /* the second page is read as a header too */
+      UINT8 *image=ram(base,STOCK_DXE_CORE_SIZE+0x1000); /* every page below RIP is read as a header */
       CHECK(image); memset(image,0,0x2000);
       image[0]='M'; image[1]='Z'; *(UINT32 *)(image+0x3c)=0x80; memcpy(image+0x80,"PE\0\0",4);
       *(UINT16 *)(image+0x84)=0x8664; *(UINT16 *)(image+0x86)=1; *(UINT16 *)(image+0x94)=0xf0; *(UINT16 *)(image+0x98)=0x20b;
@@ -538,10 +575,16 @@ static int observation(void)
       vmcb=pages[0]; serial[0]=0;
       FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_ENTRY; stock_apstart_observe_dxe_core(vmcb,FALSE); /* another image's size */
       *(UINT32 *)(image+0x98+56)=STOCK_DXE_CORE_SIZE;
-      FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_ENTRY+0x1000; stock_apstart_observe_dxe_core(vmcb,FALSE); /* not its entry */
+      FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_SIZE; stock_apstart_observe_dxe_core(vmcb,FALSE); /* behind it */
       FIELD(UINT64,Rip)=0x1000; stock_apstart_observe_dxe_core(vmcb,FALSE);
-      FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_ENTRY; stock_apstart_observe_dxe_core(vmcb,TRUE); /* hashed */
+      /* Another base has no comparison; the hashed one has, and these bytes differ. */
+      FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_ENTRY;
+      CHECK(stock_dxe_core_admit(vmcb,base-0x1000,base-0x1000+STOCK_DXE_CORE_SIZE,0,0) && !stock_dxe_core_compared);
+      CHECK(!stock_dxe_core_admit(vmcb,base,base+STOCK_DXE_CORE_SIZE,0,0) && stock_dxe_core_compared);
+      serial[0]=0;
+      stock_apstart_observe_dxe_core(vmcb,stock_dxe_core_compared);
       CHECK(!serial[0]);
+      FIELD(UINT64,Rip)=base+STOCK_DXE_CORE_ENTRY+0x1000; /* a later page of it */
       stock_apstart_observe_dxe_core(vmcb,FALSE); stock_apstart_observe_dxe_core(vmcb,FALSE);
       CHECK(!strcmp(serial,"HV:APSTART:DXECORE:UNCHECKED:BASE=000000007FC15000\r\n")); }
     return 0;
@@ -556,6 +599,7 @@ int main(void)
     CHECK(!first_fetch());
     CHECK(!refusals());
     CHECK(!crossing());
+    CHECK(!rebuilt_block());
     CHECK(!begin_and_end());
     CHECK(!writes_to_start_pages());
     CHECK(!limits());

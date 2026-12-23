@@ -259,9 +259,9 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLas
     HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );
     return TRUE;
 }
-/** A write to a lazily admitted RX page flips only that page to RW+NX; the
- * next execute fault re-admits it. This keeps lazy W^X behavior for kernel
- * self-relocation/data writes.
+/** A write to a lazily admitted RX page makes only that page writable. It stays
+ * executable, so neither a later write nor a later fetch faults on it until its
+ * window is rebuilt. An empty leaf becomes RW+NX.
  * @param last the stopped vCPU's record (stock_last_call.h). */
 #if HV_STOCK_SMP >= 2
 static BOOLEAN stock_lazy_write_as(UINT8 *vmcb, StockArena *arena, StockLazyLast *last, BOOLEAN judged)
