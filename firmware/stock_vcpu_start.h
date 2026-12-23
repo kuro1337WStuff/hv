@@ -62,8 +62,8 @@ static inline int stock_vcpu_nmi_image(UINT64 image) { return ((image>>8)&7u)==S
  * the VMCB holds, and the extended-state image (Table 14-1: not modified);
  * the VINTR, IRET and CR8-write intercepts and `policy`, which every entry
  * and exit writes anew; EXITINTINFO, which every #VMEXIT writes before
- * anything reads it; run, mmio, port, lazy and the profile, which are
- * diagnostics.
+ * anything reads it; run, loop_told, mmio, port, lazy and the profile, which
+ * are diagnostics.
  * v->events has had its stock_event_init(): the feature word is taken from
  * it. */
 static inline void stock_vcpu_apply_init(StockVcpu *v, StockSmpIpiVcpu *record, unsigned index,

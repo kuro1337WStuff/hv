@@ -147,10 +147,23 @@ static void stock_board_world_release(StockBoard *board, const StockVcpu *v);
  * twice in a row, or NULL when none is due. With one vCPU it is HV:REPEXE, which
  * the result tools take for a stop. With several another vCPU may have written
  * the page in between; the repeat that is none of that ends in a stop of
- * stock_npf_gate(), and this is a diagnostic line. */
-static const char *stock_repexe_head(const StockBoard *board, const StockVcpu *v)
+ * stock_npf_gate(), and these are diagnostic lines:
+ *  - HV:NPT:LOOP, in every image, once per vCPU and boot, when the page has
+ *    come back 1000 times. stock_npf_gate() compares a fault with the last one
+ *    only, so it does not see two faults that undo each other's answer: an
+ *    instruction in a loaded image that runs into the page it writes loses
+ *    execute to its write (stock_dxe_write_page()) and write to its fetch
+ *    (stock_dxe_rebuild_window()). The run goes on, because the count does not
+ *    say whether the guest got on in between, and with several vCPUs one that
+ *    writes the page and one that executes it reach it legally. A page outside
+ *    a loaded image keeps both rights after its first write
+ *    (stock_lazy_write_page()), until its block is rebuilt;
+ *  - HV:NPT:AGAIN:EXEC, with HV_DBG_NPT, for the first repeats of the boot.
+ * Lock held; sets v->loop_told with the first of the two. */
+static const char *stock_repexe_head(const StockBoard *board, StockVcpu *v)
 {
     if (!board->smp) return v->rep<=5 || v->rep==100 || v->rep==1000 ? "HV:REPEXE:P=" : NULL;
+    if (v->rep==1000 && !v->loop_told) { v->loop_told=1; return "HV:NPT:LOOP:P="; }
 #if HV_DBG_NPT
     if (stock_npf_again_due()) return "HV:NPT:AGAIN:EXEC:P=";
 #endif

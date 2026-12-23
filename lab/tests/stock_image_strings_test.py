@@ -114,6 +114,7 @@ FAMILIES = (
     ('HV:MW:LV=', 'npt', None),
     ('HV:NPT:RETRY:CLASS=', 'npt', None),
     ('HV:NPT:AGAIN:*', 'npt', 'smp2'),        # a nested fault that came again on a board with several vCPUs
+    ('HV:NPT:LOOP:P=', ALWAYS, 'smp2'),       # an execute page that came back 1000 times to one vCPU; no stop
     ('HV:NPT:INTSHADOW:*', 'npt', None),
     ('HV:DBG1=', 'npt', None),
     ('HV:DA:*', 'npt', None),

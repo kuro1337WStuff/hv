@@ -391,13 +391,18 @@ static void rtc_on(void)
 }
 
 /* vCPU 1's loop on the board as it is, in the processor state vCPU 0 has now.
- * Its processor parks and does not return; the result is the board's stop. */
+ * Its processor parks and does not return; the result is the board's stop. As
+ * after harness_run(), the board's lock and stop record are cold again. */
 static const char *run_second(const HarnessExit *script, unsigned exits)
 {
     memcpy(page1+Es,page0+Es,EFI_PAGE_SIZE-Es);
     smp.record[1].life=StockVcpuStarted;
     harness_script=script; harness_exits=exits; harness_entries=0;
-    if (setjmp(harness_parked)) return board.stop.reason;
+    if (setjmp(harness_parked)) {
+        const char *const stop=board.stop.reason;
+        memset(&board.lock,0,sizeof board.lock); memset(&board.stop,0,sizeof board.stop);
+        return stop;
+    }
     (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
     return "THE OTHER PROCESSOR RETURNS";
 }
@@ -1186,6 +1191,81 @@ static int right_taken_before_the_entry(void)
     return 0;
 }
 
+/* One instruction of a loaded image that lies across a page boundary and writes
+ * the page it runs into. The owner of its write takes execute away, the owner
+ * of its fetch takes write away, and no fault equals the one before it. */
+#define CrossedGpa (PageGpa+0x2000)
+enum { Told=1000 }; /* the repeat that prints the line */
+static const StockDxeImageInfo crossed_image={PageGpa,0x4000,PageGpa+0x1000,1,{{PageGpa+0x1000,PageGpa+0x3000}}};
+static HarnessExit crossing_script[4*Told+8];
+static unsigned crossing_exits;
+/* With RF set the PEI owners refuse at once: a debug image prints no line for
+ * each fault, and harness_serial holds the whole run. */
+static void at_the_crossing(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=CrossedGpa-2; FIELD(UINT64,Flags)|=0x10000; }
+static void crosses(unsigned fetches_wanted)
+{
+    static const HarnessExit write={0x400,(UINT64_C(1)<<32)|7,CrossedGpa+0x10,0,at_the_crossing};
+    static const HarnessExit fetch={0x400,(UINT64_C(1)<<32)|0x15,CrossedGpa,0,at_the_crossing};
+    for (unsigned i=0;i<fetches_wanted;++i) { crossing_script[crossing_exits++]=write; crossing_script[crossing_exits++]=fetch; }
+}
+static void executes_elsewhere(void)
+{
+    static const HarnessExit fetch={0x400,(UINT64_C(1)<<32)|0x15,PageGpa+0x8000,0,at_fault_rip};
+    crossing_script[crossing_exits++]=fetch;
+}
+static int crossing_setup(unsigned vcpus)
+{
+    if (!repeat_setup(vcpus) || !harness_ram(PageGpa,0x9000)) return 0;
+    unlock_limit=16*Told; stock_dxe_registry_count=0;
+    return stock_dxe_reg_add(&crossed_image);
+}
+static int two_faults_undo_each_other(void)
+{
+    char line[256];
+    /* One time too few, and twice too few with another page in between. */
+    for (unsigned apart=0;apart<2;++apart) {
+        CHECK(crossing_setup(2));
+        crossing_exits=0; crosses(apart ? 600 : Told);
+        if (apart) { executes_elsewhere(); crosses(600); }
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],crossing_script,crossing_exits);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==crossing_exits+1 && !strstr(harness_serial,"HV:NPT:LOOP"));
+        CHECK(vcpu[0].rep==(apart ? 599u : Told-1u));
+    }
+    /* Once more: one line, and no second one when it happens again. */
+    CHECK(crossing_setup(2));
+    crossing_exits=0; crosses(Told+1); executes_elsewhere(); crosses(Told+1);
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],crossing_script,crossing_exits);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==crossing_exits+1 && vcpu[0].rep==Told);
+    for (unsigned k=0;k<2;++k) {
+        /* vCPU 1 has a line of its own. */
+        if (k) stop=run_second(crossing_script,2*(Told+1));
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && vcpu[k].rep==Told);
+        /* The owner whose last answer CUR to PDE describe has not been asked yet. */
+        (void)snprintf(line,sizeof line,"HV:NPT:LOOP:P=%016llX:H=0000000000000002:RIP=%016llX:CUR=%016X:NEW=%016X:TI=%016X:PDE=%016X:LW=%016llX:V=%016X\r\n",
+                       (unsigned long long)CrossedGpa,(unsigned long long)(CrossedGpa-2),0,0,0,0,(unsigned long long)CrossedGpa,k);
+        CHECK(strstr(harness_serial,line) && count_of("HV:NPT:LOOP:")==k+1 && !strstr(harness_serial,"HV:REPEXE"));
+    }
+    /* An INIT forgets the count, but not that the line is out. */
+    stock_vcpu_apply_init(&vcpu[0],&smp.record[0],0,&stock_npt_tlb);
+    CHECK(!vcpu[0].rep);
+    memcpy(page0+Es,page1+Es,EFI_PAGE_SIZE-Es);
+    stop=harness_run(&board,&cpu[0],&vcpu[0],crossing_script,2*(Told+1));
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && vcpu[0].rep==Told && count_of("HV:NPT:LOOP:")==2);
+    /* With one vCPU the line is HV:REPEXE, as before. */
+    CHECK(crossing_setup(1));
+    crossing_exits=0; crosses(Told+1);
+    stop=harness_run(&board,&cpu[0],&vcpu[0],crossing_script,crossing_exits);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && count_of("HV:REPEXE:P=")==7 && !strstr(harness_serial,"HV:NPT:LOOP"));
+    /* Code at a high address gets both rights for good, in a page of that image
+     * too: an operating system that uses the memory again does not get here. */
+    static const HarnessExit reused[2]={FETCH_AGAIN,{0x400,(UINT64_C(1)<<32)|7,PageGpa,0,at_fault_rip}};
+    CHECK(crossing_setup(2));
+    stop=harness_run(&board,&cpu[0],&vcpu[0],reused,2);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3 && leaf()==((stock_ram.backing_pa+PageGpa)|7));
+    stock_dxe_registry_count=0;
+    return 0;
+}
+
 /* A processor that goes on reporting an access the leaf grants: the resume of
  * the first report flushes, so the second is not a translation of before. */
 static int grants_and_faults(void)
@@ -1609,6 +1689,7 @@ int main(void)
     CHECK(!change_refused());
     CHECK(!owner_never_grants());
     CHECK(!right_taken_before_the_entry());
+    CHECK(!two_faults_undo_each_other());
     CHECK(!grants_and_faults());
     CHECK(!mapped_after_the_report());
     CHECK(!guest_went_on());

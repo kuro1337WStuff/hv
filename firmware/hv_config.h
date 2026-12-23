@@ -48,7 +48,8 @@
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED`,
  * and `HV:REPEXE`, which a board with several virtual processors never
- * prints), the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the
+ * prints), `HV:NPT:LOOP`, which only such a board prints and which is no
+ * stop, the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the
  * wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the configuration line
  * `HV:CFG`. Evidence and the bench's completion and stop rules depend on
  * them.

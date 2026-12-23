@@ -146,10 +146,15 @@ typedef struct {
      * page of the last execute fault of this vCPU that an admission took,
      * `rep` how often in a row that page came back. Some of the repeats
      * print `HV:REPEXE`, which the result tools treat as a stop marker; on a
-     * board with several vCPUs, where a repeat can be legal, they do not.
-     * Cold: both zero. */
+     * board with several vCPUs, where a repeat can be legal, they do not
+     * (stock_repexe_head()). Cold: both zero. */
     UINT64 last_ep;
     unsigned rep;
+#if HV_STOCK_SMP >= 2
+    /** Nonzero once this vCPU's `HV:NPT:LOOP` line is out: one per boot, so an
+     * INIT leaves it. Cold: 0. */
+    UINT8 loop_told;
+#endif
     /** What the MMIO owner did with this vCPU's last nested page fault
      * (stock_last_call.h). Cold: all zero. */
     StockMmioLast mmio;
