@@ -110,8 +110,12 @@ static void machine_out(unsigned port, UINT8 value)
 #define __readcr3() ((UINT64)0x1000)
 #define __writecr2(value) ((void)(value))
 #define __writecr4(value) ((void)(value))
-#define __readdr(index) ((UINT64)0)
-#define __writedr(index,value) ((void)(value))
+/* The host's debug registers; the write to DR7 has to be the last one. */
+static UINT64 host_dr[8];
+static unsigned dr_order;
+static void write_dr(unsigned index, UINT64 value) { host_dr[index]=value; dr_order=index; }
+#define __readdr(index) (host_dr[index])
+#define __writedr(index,value) write_dr((index),(UINT64)(value))
 #define _xsetbv(index,value) ((void)(value))
 #include "stock_vcpu_harness.h"
 static UINT64 machine_time(void) { return harness_clock; }
@@ -184,6 +188,7 @@ static const char *launch(BOOLEAN vm_cr_changed, const HarnessExit *script, unsi
     memset(&stock_bsp,0,sizeof stock_bsp); /* the image launches once, with a cold record */
     memset(&stock_smp,0,sizeof stock_smp);
     stock_smp.refusal="REFUSED BY THE TEST"; stock_smp.vm_cr=OldVmCr; stock_smp.vm_cr_changed=vm_cr_changed;
+    for (unsigned i=0;i<8;++i) host_dr[i]=0x1000+i;
     logged_writes=0; harness_serial[0]=0; harness_entries=0; harness_exits=count; harness_script=script;
     return run_standalone_l2(reservation);
 }
@@ -258,6 +263,8 @@ static int host_is_restored(void)
     CHECK(host_log[vm_cr].value==OldVmCr && host_log[hsave].value==OldHsave && host_log[efer].value==0xd01);
     CHECK(last(Clgi,0)<vm_cr && vm_cr<stgi && hsave<stgi && stgi<efer && !stock_smp.vm_cr_changed);
     CHECK(stock_board.ports.vcpus==1 && !stock_board.smp);
+    for (unsigned i=0;i<8;++i) CHECK(host_dr[i]==0x1000+i);
+    CHECK(dr_order==7);
     return 0;
 }
 /* Before the first entry EFER.SVME is set, then VM_HSAVE_PA names the arena's

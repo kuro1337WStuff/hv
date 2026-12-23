@@ -519,6 +519,7 @@ SPECIAL = [
     ('stock_tsc_probe_guest_test.py', test_py_script),
     ('fexit_guest_test.py', test_py_script),
     ('reset_guest_test.py', test_py_script),
+    ('breakpoint_guest_test.py', test_py_script),
     ('hvbench_wire_test.c', test_hvbench_wire),
     ('test_journal_gate.py', test_journal_gate),
     ('stock_image_strings_test.py', test_image_strings),

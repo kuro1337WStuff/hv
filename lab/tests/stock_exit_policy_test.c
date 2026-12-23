@@ -36,9 +36,10 @@ int main(void)
      * from Table B-1, with these deliberate differences: vector 3 bit 17
      * (POPF) and vector 4 bit 8 (ICEBP), neither of which had a handler, so
      * the first guest POPF or INT1 ended the run; vector 0 bits 8 and 24
-     * (CR8 read and write), which the base set and emulated; and in vector
-     * 2 the exception intercepts of #BP, #OF and #PF, which the processor
-     * delivers, and bits 2 and 9, whose effect is undefined. */
+     * (CR8 read and write), which the base set and emulated; all of vector 1
+     * (MOV DR), which the processor executes; and in vector 2 the exception
+     * intercepts of #BP, #OF and #PF, which the processor delivers, and bits
+     * 2 and 9, whose effect is undefined. */
     /* Vector 0 (000h): exactly the two CR8 bits left the base value 01100100h.
      * With V_INTR_MASKING, MOV to and from CR8 is the processor's access to
      * V_TPR (APM §15.21.2), so EXITCODE 08h is not expected from this policy
@@ -46,7 +47,7 @@ int main(void)
      * (stock_event.h, pinned in stock_event_test). CR4 write stays. */
     CHECK(STOCK_POLICY_VECTOR0==(1u<<20));
     CHECK((STOCK_POLICY_VECTOR0^0x01100100u)==((1u<<8)|(1u<<24)));
-    CHECK(STOCK_POLICY_VECTOR1==0xffffffffu);
+    CHECK(STOCK_POLICY_VECTOR1==0);
     /* Vector 2 (008h): exactly bits 2, 3, 4, 9 and 14 left the base value
      * FFFFFFFFh; the other 27 exception intercepts are unchanged. */
     CHECK(STOCK_POLICY_VECTOR2==(0xffffffffu^((1u<<2)|(1u<<3)|(1u<<4)|(1u<<9)|(1u<<14)))); /* FFFFBDE3h */
@@ -88,10 +89,11 @@ int main(void)
         CHECK(stock_policy_requested(code,v)==want);
         if (want) { ++requested; CHECK(stock_exit_kind(code)!=StockExitUnlisted); }
     }
-    CHECK(requested==1+32+27+16+14+3);
-    /* Exits the base handled are all requested, except the two CR8 codes and
-     * the three exception intercepts that were dropped (below)... */
-    static const uint64_t taken[]={0x14,0x20,0x27,0x30,0x37,0x41,0x46,0x48,0x4d,0x6e,0x72,0x78,0x7b,0x7c,0x7f,0x89,0x400};
+    CHECK(requested==1+0+27+16+14+3);
+    /* Exits the base handled are all requested, except the two CR8 codes, the
+     * MOV DR codes and the three exception intercepts that were dropped
+     * (below)... */
+    static const uint64_t taken[]={0x14,0x41,0x46,0x48,0x4d,0x6e,0x72,0x78,0x7b,0x7c,0x7f,0x89,0x400};
     for (unsigned i=0;i<sizeof(taken)/sizeof(taken[0]);++i) CHECK(stock_policy_requested(taken[i],v));
     CHECK(stock_policy_requested(~UINT64_C(0),v)); /* VMEXIT_INVALID needs no request */
     /* ...and codes of intercepts the policy never sets are not: POPF, PUSHF,
@@ -111,6 +113,8 @@ int main(void)
      * (00h-0Fh) and no other MOV to a CR (10h-1Fh). */
     for (uint64_t code=0x00;code<=0x1f;++code) CHECK(stock_policy_requested(code,v)==(code==0x14));
     CHECK(stock_exit_kind(0x08)==StockExitCrAccess && stock_exit_kind(0x18)==StockExitCrAccess);
+    /* No MOV DR code is requested; each keeps its row, so a stop names it. */
+    for (uint64_t code=0x20;code<=0x3f;++code) CHECK(!stock_policy_requested(code,v) && stock_exit_kind(code)==StockExitDrAccess);
     CHECK(stock_exit_kind(0x88)==StockExitOther && !strcmp(stock_exit_find(0x88)->name,"VMEXIT_ICEBP"));
     /* 42h, 43h (#BP), 44h (#OF), 49h and 4Eh (#PF) are the only exception codes
      * that are not requested: every other code 40h-5Fh still is. Each keeps its

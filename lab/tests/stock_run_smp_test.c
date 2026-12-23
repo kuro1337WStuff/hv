@@ -1644,7 +1644,7 @@ static int guest_entry_kept(void)
 
 /* The exits behind the lines that describe one vCPU's exit. */
 #define LazyFailGpa UINT64_C(0x3a00000)
-static void dr7_armed(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Dr7)=0x401; }
+static void vm_flag(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)=0x20002; }
 static void out_string(UINT8 *vmcb, UINT64 *frame)
 {
     *stock_cpu_gpr(vmcb,frame,1)=1; *stock_cpu_gpr(vmcb,frame,2)=0x511; *stock_cpu_gpr(vmcb,frame,6)=0x5000;
@@ -1660,7 +1660,7 @@ static void not_executable_again(UINT8 *vmcb, UINT64 *frame)
 }
 static const HarnessExit smi_exit[1]={{0x62,0,0,0,0}};
 static const HarnessExit shutdown_exit[1]={{0x7f,0,0,0,0}};
-static const HarnessExit refused_exec[1]={{0x400,(UINT64_C(1)<<32)|0x15,LazyFailGpa,0,dr7_armed}};
+static const HarnessExit refused_exec[1]={{0x400,(UINT64_C(1)<<32)|0x15,LazyFailGpa,0,vm_flag}};
 static const HarnessExit refused_out[1]={{0x7b,0x05110e1c,UINT64_C(0xfffff80000001002),2,out_string}};
 static const HarnessExit wire_exit[1]={{0x72,0,0,2,wire_request}};
 static const HarnessExit undefined_opcode[1]={{0x46,0,0,0,0}};

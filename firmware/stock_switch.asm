@@ -36,8 +36,9 @@ EXTERN RunGprGuest:PROC
 ;     segments through the VMCB and the host save area.
 ;   4 after the last #VMEXIT: VMSAVE guest -> VMCB, VMLOAD host <- [R8], then
 ;     the extended-state images swapped back.
-; Not switched: DR0-DR3 (guest values are never loaded), CR2 and host
-; DR6/DR7 (saved and restored once by run_standalone_l2), XCR0 (fixed).
+; Not switched: DR0-DR3 (the guest's stay in its processor; the host's, like
+; CR2 and host DR6/DR7, are saved and restored once by run_standalone_l2),
+; XCR0 (fixed).
 ;
 ; One VMRUN per call: every #VMEXIT returns to C and the stub emulates
 ; nothing. Guest MOV to and from CR8 normally accesses V_TPR directly

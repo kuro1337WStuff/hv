@@ -121,7 +121,7 @@ static int ap_vmcb(void)
     want[TlbControl]=StockTlbAll;
     CHECK(!first_vmcb[TlbControl] && !memcmp(second_vmcb,want,Es));
     stock_event_init(&events,HARNESS_FEATURES);
-    CHECK(stock_cpu_controls_ready(second_vmcb,arena,HarnessVector5,&events,0xffffffffu));
+    CHECK(stock_cpu_controls_ready(second_vmcb,arena,HarnessVector5,&events));
     CHECK(stock_switch_fp_ready(second_vmcb,arena,HarnessXstateBytes,harness_cr0,harness_cr4,0x1d01));
     CHECK(!stock_vcpu_ready(&board,&vcpu[1]));
     const char *stop=harness_run(&board,&cpu[1],&vcpu[1],0,0);

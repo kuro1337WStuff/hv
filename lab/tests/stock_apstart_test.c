@@ -62,6 +62,7 @@ static UINT64 test_rdmsr(UINT32 index)
 }
 #define STOCK_NPT_RDMSR(index) test_rdmsr((UINT32)(index))
 #define STOCK_NPT_CPUID(regs,leaf) test_cpuid(regs,leaf)
+#define __writedr(index,value) ((void)(value)) /* an INIT clears DR0-DR3 (stock_vcpu_init_test.c) */
 
 #include "../../firmware/fixed_vmcb.h"
 #include "../../firmware/q35_low_ram.h"

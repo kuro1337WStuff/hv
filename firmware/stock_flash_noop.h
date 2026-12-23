@@ -9,14 +9,14 @@
 #define HV_STOCK_FLASH_NOOP_H
 #include "stock_data_walk.h"
 #include "stock_event.h"
+#include "stock_breakpoint.h"
 #include "stock_gpr.h"
 
 static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, StockArena *arena, UINT64 frame[14], UINT32 svm_features,
                                       StockEvents *events)
 {
     if (!vmcb || !arena || !frame || !events || !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
-        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_completing_long_mode(vmcb) ||
-        stock_event_step_refused(events,vmcb)) return FALSE;
+        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_completing_long_mode(vmcb)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info1), gpa=FIELD(UINT64,Info2);
     if ((fault&~6ull)!=((1ull<<32)|1) || !(fault&2)) return FALSE; /* write data NPF only */
     if (gpa<W01_CODE_GPA || gpa>=0x100000000ull) return FALSE; /* CODE flash only */
@@ -65,7 +65,9 @@ static BOOLEAN stock_flash_noop_write(UINT8 *vmcb, StockArena *arena, UINT64 fra
     if (va&(bytes-1)) return FALSE;
     StockDataWalk walk;
     if (!stock_data_walk(vmcb,arena,va,TRUE,&walk) || walk.gpa!=gpa) return FALSE;
+    const unsigned hits=stock_breakpoint_hits(vmcb,StockAccessWrite,va,bytes);
+    if (stock_event_step_refused(events,vmcb,hits)) return FALSE;
     stock_data_commit(&walk,TRUE);
-    return !stock_event_insn_done(events,vmcb,next);
+    return !stock_event_insn_done(events,vmcb,next,hits);
 }
 #endif

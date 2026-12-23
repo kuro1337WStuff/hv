@@ -441,6 +441,10 @@ rem                   vCPU 0 starts in a fixture guest (smp_fixture.h,
 rem                   smp_guest.asm) instead of at the reset vector. The guest
 rem                   starts vCPU 1 itself. The -absent variant sends INIT and
 rem                   STARTUP to the APIC ID that does not exist and halts.
+rem   smp-fixture-storm
+rem                   the same board; vCPU 1 takes one debug exception after
+rem                   the other without an end while vCPU 0 works on, and an
+rem                   INIT ends it (HV_SMP_FIXTURE=7)
 rem   smp-stress      the same board in a second guest (smp_stress.h,
 rem                   smp_stress_guest.asm, HV_SMP_STRESS=1) for two to eight
 rem                   processors: messages and changes of the nested table
@@ -519,6 +523,13 @@ rem                   (HV_RESET_FIXTURE=1 to 5). The machine must start again,
 rem                   or turn off. It does so at every start: end the run at
 rem                   the second HV:STOCK:RUN. A probe word like the ones
 rem                   above.
+rem   breakpoints, breakpoints-negative
+rem                   a fixture image: the one vCPU starts in
+rem                   breakpoint_guest.asm, which sets hardware breakpoints and
+rem                   checks each #DB (HV_BREAKPOINTS=1|2). In the negative the
+rem                   board finds no breakpoint of an access it emulates; the
+rem                   guest must name these cases, PORT first. A probe word,
+rem                   with the rules of fexit-events.
 rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
 rem component: no preset turns it on. It combines with every other word except
 rem +smp2, and so not with a multiprocessor fixture: its rules are written for
@@ -559,6 +570,7 @@ rem   -tsc-probe[-negative]            the TSC probe
 rem   -fexit-events[-negative|-lost]   the forced-exit guest, in its place
 rem   -reset-fixture[-kbc|-port92|-shutdown|-poweroff]
 rem                                    the reset fixture, in its place too
+rem   -breakpoints[-negative]          the breakpoint guest, in its place
 rem   -apstart-observe                 the observation of the processor start
 rem   -smp1 | -smp2                    HV_STOCK_SMP
 rem   -forced-exit                     the forced exit
@@ -600,6 +612,7 @@ if /i "%WORD%"=="apstart-high" set "FIXTURE_MODE=7"
 if /i "%WORD%"=="apstart-pages" set "FIXTURE_MODE=8"
 if /i "%WORD%"=="apstart-io" set "FIXTURE_MODE=9"
 if /i "%WORD%"=="apstart-real" set "FIXTURE_MODE=10"
+if /i "%WORD%"=="smp-fixture-storm" set "FIXTURE_MODE=11"
 if defined FIXTURE_MODE goto :stock_fixture
 set "SMP_FAULT="
 if /i "%WORD%"=="nokick" set "SMP_FAULT=nokick" & set "SMP_FAULT_MODE=1"
@@ -622,6 +635,8 @@ if /i "%WORD%"=="reset-fixture-kbc" set "PROBE_MODE=2"
 if /i "%WORD%"=="reset-fixture-port92" set "PROBE_MODE=3"
 if /i "%WORD%"=="reset-fixture-shutdown" set "PROBE_MODE=4"
 if /i "%WORD%"=="reset-fixture-poweroff" set "PROBE_MODE=5"
+if /i "%WORD%"=="breakpoints" set "PROBE_MODE=1"
+if /i "%WORD%"=="breakpoints-negative" set "PROBE_MODE=2"
 if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
@@ -668,8 +683,8 @@ goto :stock_word
 if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" if not "%HV_STOCK_SMP%"=="2" (echo HV_STOCK_SMP must be unset, 0, 1 or 2. & exit /b 1)
 if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
 if "%HV_STOCK_SMP%"=="2" (call :stock_switch smp 2 || exit /b 1)
-rem Modes 1 to 3 are event fixtures, 4, 5 and 7 to 10 the multiprocessor
-rem fixture, which is HV_SMP_FIXTURE 1 to 6, and 6 the stress guest,
+rem Modes 1 to 3 are event fixtures, 4, 5 and 7 to 11 the multiprocessor
+rem fixture, which is HV_SMP_FIXTURE 1 to 7, and 6 the stress guest,
 rem HV_SMP_STRESS 1: these need the multiprocessor board.
 set "SMP_GUEST="
 if "%STOCK_FIXTURE_MODE%"=="4" set "SMP_GUEST=1"
@@ -679,6 +694,7 @@ if "%STOCK_FIXTURE_MODE%"=="7" set "SMP_GUEST=3"
 if "%STOCK_FIXTURE_MODE%"=="8" set "SMP_GUEST=4"
 if "%STOCK_FIXTURE_MODE%"=="9" set "SMP_GUEST=5"
 if "%STOCK_FIXTURE_MODE%"=="10" set "SMP_GUEST=6"
+if "%STOCK_FIXTURE_MODE%"=="11" set "SMP_GUEST=7"
 if defined SMP_GUEST if not defined SW_smp set "SW_smp=2"
 if defined STOCK_OBSERVE if not defined SW_smp set "SW_smp=2"
 if not defined SW_smp set "SW_smp=0"
@@ -711,6 +727,11 @@ if defined STOCK_PROBE if /i "%STOCK_PROBE:~0,13%"=="reset-fixture" (
   set "PROBE_NAME=reset fixture"
   set "PROBE_DEFINE=HV_RESET_FIXTURE"
   set "PROBE_ASM=reset_guest"
+)
+if defined STOCK_PROBE if /i "%STOCK_PROBE:~0,11%"=="breakpoints" (
+  set "PROBE_NAME=breakpoint guest"
+  set "PROBE_DEFINE=HV_BREAKPOINTS"
+  set "PROBE_ASM=breakpoint_guest"
 )
 if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The %PROBE_NAME% is not built with a fixture guest. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FAULT (echo The %PROBE_NAME% is not built with a fault word. & exit /b 1)
@@ -746,6 +767,7 @@ if "%SMP_GUEST%"=="stress" (
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% smp_stress_guest"
 )
 if "%SMP_GUEST%"=="2" set "EXTRA_ASM_FLAGS=/DSMP_FIXTURE_ABSENT"
+if "%SMP_GUEST%"=="7" set "EXTRA_ASM_FLAGS=/DSMP_FIXTURE_STORM"
 set "SMP_FAULT_FLAG=/DHV_FAULT_SMP=%STOCK_SMP_FAULT_MODE%"
 if "%STOCK_SMP_FAULT_MODE%"=="reg" set "SMP_FAULT_FLAG=/DHV_FAULT_REG=1"
 if defined STOCK_SMP_FAULT (
@@ -793,8 +815,8 @@ if "%SW_disk-cache%"=="1" (
   set "STOCK_TAG=%STOCK_TAG%-disk-cache"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_DISK_CACHE=1"
 )
-rem Two parts of smp_guest.asm need a board that ends a guest run by itself.
-if "%SW_forced-exit%"=="1" if defined SMP_GUEST if not "%SMP_GUEST%"=="2" if not "%SMP_GUEST%"=="stress" set "EXTRA_ASM_FLAGS=/DSMP_FIXTURE_FEXIT"
+rem Two parts of smp_guest.asm need a board that ends a guest run by itself. The absent and storm guests lack them.
+if "%SW_forced-exit%"=="1" if defined SMP_GUEST if not "%SMP_GUEST%"=="2" if not "%SMP_GUEST%"=="7" if not "%SMP_GUEST%"=="stress" set "EXTRA_ASM_FLAGS=/DSMP_FIXTURE_FEXIT"
 exit /b 0
 rem %1 = component, smp, forced-exit or disk-cache, %2 = 0 or 1 as the command line asks for it.
 :stock_switch

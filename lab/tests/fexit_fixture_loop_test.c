@@ -194,13 +194,15 @@ static int check_steps(void)
     return 0;
 }
 
-/* STEP as journal trial 291 reported it: the entry that injects the #DB is held
- * until the vector is requested, the handler's read of DR6 exits first, and the
- * interrupt ends the entry behind that. The read's clock sample has raised the
- * guest's tick and left nothing armed, so the interrupt counts as stale. */
-static void read_dr6(UINT8 *vmcb, UINT64 *frame)
+/* STEP when another exit comes first, as in journal trial 291 (there the
+ * handler's read of DR6, which no longer exits): the entry that injects the #DB
+ * is held until the vector is requested, the other exit ends it, and the
+ * interrupt ends the entry behind that. The clock sample of the first has raised
+ * the guest's tick and left nothing armed, so the interrupt counts as stale. */
+static void exits_first(UINT8 *vmcb, UINT64 *frame)
 {
     (void)frame;
+    FIELD(UINT64,Rax)=0;
     FIELD(UINT64,Flags)&=~UINT64_C(0x300);
     harness_clock=board.clock.epoch+TIMER_NS/100+50;
 }
@@ -209,7 +211,7 @@ static void end_step(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,StockFevtC
 static int check_late_interrupt(void)
 {
     static const HarnessExit script[]={ {0x81,0,0,3,begin_step}, {0x81,0,0,3,stall}, {0x72,0,0,2,step},
-        {0x26,1,0,3,read_dr6}, {0x60,0,0,0,late}, {0x81,0,0,3,end_step} };
+        {0x72,0,0,2,exits_first}, {0x60,0,0,0,late}, {0x81,0,0,3,end_step} };
     CHECK(!cold());
     harness_apic.reg[HostIrr/16]=1u<<(StockFexitTimerVector&31);
     run(script,6);
@@ -218,7 +220,7 @@ static int check_late_interrupt(void)
     CHECK(cpu.fexit.exits==1 && cpu.fexit.stale==1 && !cpu.fexit.samerip);
     CHECK(strstr(harness_serial,"HV:FEVT:STEP:NOTSHOWN:"));
     CHECK(strstr(harness_serial,"HV:FEVT:HELD:DR6:EVENT=0000000080000301:"));
-    CHECK(strstr(harness_serial,":EXIT=0000000000000026:") && strstr(harness_serial,":BEHIND=0000000000000001:"));
+    CHECK(strstr(harness_serial,":EXIT=0000000000000072:") && strstr(harness_serial,":BEHIND=0000000000000001:"));
     return 0;
 }
 
