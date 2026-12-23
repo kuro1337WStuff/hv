@@ -543,9 +543,10 @@ static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_
     if (!(rb&0x40u)) { *next_ns=0; return; }
     unsigned rate=ra&0x0fu;
     if (rate<1u || rate>15u) { *next_ns=0; return; }
-    uint64_t hz=32768ull >> (rate-1u);
-    if (!hz) { *next_ns=0; return; }
-    uint64_t period=1000000000ull/hz;
+    /* 2^(16-rate) Hz, but 256 and 128 Hz for rates 1 and 2: MC146818A data
+     * sheet, table 5, 32.768 kHz time base, physical p. 13. */
+    if (rate<3u) rate+=7u;
+    const uint64_t period=1000000000ull>>(16u-rate);
     if (!*next_ns) *next_ns=now_ns+period;
     if (now_ns>=*next_ns) {
         board->ram->cmos[Q35RtcC]|=Q35RtcPf; /* until the guest reads register C */

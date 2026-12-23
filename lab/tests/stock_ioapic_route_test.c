@@ -261,6 +261,34 @@ static StockXapic today_rtc(const StockXapic *start, uint32_t low, uint32_t high
     stock_rtc_tick(&board_today.ports,&a,2,&next);
     return a;
 }
+/* The period of each rate, ns: MC146818A data sheet, table 5, 32.768 kHz. */
+static const uint64_t rtc_period[16]={0,3906250,7812500,122070,244140,488281,976562,1953125,3906250,7812500,
+    15625000,31250000,62500000,125000000,250000000,500000000};
+/* Each rate from a cold beat: nothing one ns before its period, then the
+ * interrupt and its flag, and the next edge one period on. */
+static int rtc_rates(void)
+{
+    board_today.ports.ioapic.redir[16]=0x31;
+    stock_ram.cmos_written[0x0a]=1;
+    for (unsigned rate=0;rate<16;++rate) {
+        const uint64_t start=UINT64_C(5000000000), edge=start+rtc_period[rate];
+        StockXapic a=cold;
+        uint64_t next=0;
+        stock_ram.cmos[0x0a]=(uint8_t)(0x20|rate); stock_ram.cmos[0x0c]=0;
+        stock_rtc_tick(&board_today.ports,&a,start,&next);
+        if (!rate) {
+            stock_rtc_tick(&board_today.ports,&a,2*start,&next);
+            CHECK(!next && !a.irr[1] && !stock_ram.cmos[0x0c]);
+            continue;
+        }
+        stock_rtc_tick(&board_today.ports,&a,edge-1,&next);
+        CHECK(next==edge && !a.irr[1] && !stock_ram.cmos[0x0c]);
+        stock_rtc_tick(&board_today.ports,&a,edge,&next);
+        CHECK(next==edge+rtc_period[rate] && a.irr[1]==1u<<(0x31-32) && stock_ram.cmos[0x0c]==0x40);
+    }
+    stock_ram.cmos_written[0x0a]=0; stock_ram.cmos[0x0a]=0; stock_ram.cmos[0x0c]=0;
+    return 0;
+}
 /* The AHCI path: a read of GHC while the port interrupt is pending and enabled. */
 static int ahci_served;
 static StockXapic today_ahci(const StockXapic *start, uint32_t low, uint32_t high)
@@ -372,6 +400,8 @@ static int differential(void)
       /* The flag of that edge stands in register C, with IRQF, until it is read. */
       CHECK(q35_rtc_read(&stock_ram,&board_today.ports.rtc_edge_ns,0x0c,0)==0xc0 &&
             q35_rtc_read(&stock_ram,&board_today.ports.rtc_edge_ns,0x0c,0)==0); }
+
+    CHECK(!rtc_rates());
 
     /* Every field against a set of local APIC states. */
     for (unsigned sv=0;sv<2;++sv) for (unsigned df=0;df<3;++df) for (unsigned ld=0;ld<5;++ld) {
