@@ -552,11 +552,12 @@ class TestRowStates(unittest.TestCase):
     CLOCK_INDEX = dict(qpc_read=5, rdtsc_lfence=6, rdtscp=7)  # rows of the cohort table
 
     def check_row(self, name, edit):
-        """Validate today's cohort records with @edit applied to the run that measures clock row @name:
+        """Validate one of today's cohort records with @edit applied, the run that measures clock row @name:
         the timing-pass hv run, or the first no-hv run for rdtscp (the hv arm has no RDTSCP).
         Returns the arm whose run was edited."""
         if name == 'rdtscp':
-            results.load_cohort(COHORT_TIMING, [self.edited(COHORT_NOHV[0], edit), COHORT_NOHV[1]], 'synthetic')
+            text = self.edited(COHORT_NOHV[0], edit).read_text(encoding='utf-8')
+            results.check_run(results.select_run(results.parse_log(text), 'nohv'), 'nohv')
             return 'nohv'
         hv, serial = COHORT_TIMING[0]
         results.validate(self.edited(hv, edit), serial, 'synthetic')
@@ -965,6 +966,110 @@ class TestProcessorRows(unittest.TestCase):
             self.validate(lambda t: t.replace(' state_idle=0', ''))
 
 
+class TestImagesAndProof(unittest.TestCase):
+    """What the two passes, the runs of a cohort and the two arms must have in common."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.count = 0
+        one = dict(hv=COHORT_HV[0][0], serial=COHORT_HV[0][1], timing_hv=COHORT_TIMING[0][0],
+                   timing_serial=COHORT_TIMING[0][1], nohv=COHORT_NOHV[0])
+        self.one = {name: Path(path).read_text(encoding='utf-8') for name, path in one.items()}
+
+    def path(self, text):
+        self.count += 1
+        path = Path(self.tmp.name) / f'{self.count}.txt'
+        path.write_text(text, encoding='utf-8', newline='')
+        return path
+
+    def pair(self, texts, **edits):
+        """Both passes with their control through the tools; @edits: name -> function of its text."""
+        path = {}
+        for name, text in texts.items():
+            edited = edits.get(name, lambda t: t)(text)
+            self.assertTrue(name not in edits or edited != text, f'the edit of {name} changed nothing')
+            path[name] = self.path(edited)
+        profile = results.load(path['hv'], path['nohv'], path['serial'], 'synthetic')
+        timing = results.load(path['timing_hv'], path['nohv'], path['timing_serial'], 'synthetic')
+        results.check_passes(profile, timing)
+
+    @staticmethod
+    def field(name, value):
+        return lambda t: re.sub(rf'(HV:CFG:.*:{name}=)[0-9A-F]+', rf'\g<1>{value:016X}', t)
+
+    @staticmethod
+    def without_proof(text):
+        text = re.sub(r' (clock_proof|lfence_serializing|tsc_invariant)=\S+', '', text)
+        text = re.sub(r' clock_(backward|early|late|stalled)=\d+', '', text)
+        return re.sub(r' (clock_reads|qpc_backward|tsc_backward|run_tsc_outer)=\d+', '', text)
+
+    def test_the_passes_differ_in_the_exit_profile_alone(self):
+        for texts in (self.one, synthetic_hvbench.smp_texts()):
+            self.pair(texts)
+            for name, value, other in (('serial', 0x180, '0x180 and 0x0'), ('timing_serial', 0x100, '0x80 and 0x100'),
+                                       ('timing_serial', 0x7f, '0x80 and 0x7f')):
+                with self.assertRaisesRegex(ValueError, f'^images differ in MASK of the HV:CFG: line: {other}$'):
+                    self.pair(texts, **{name: self.field('MASK', value)})
+        # the images of the earlier records: every component on in both, the profile in one
+        debug = lambda mask: lambda t: self.field('MASK', mask)(self.field('DEF', 0xff)(self.field('DEBUG', 1)(t)))
+        self.pair(self.one, serial=debug(0xff), timing_serial=debug(0x7f))
+        with self.assertRaisesRegex(ValueError, '^images differ in OPT of the HV:CFG: line: 0x2 and 0x1$'):
+            self.pair(self.one, timing_serial=self.field('OPT', 1))
+        drop = lambda t: re.sub('HV:CFG:.*\n', '', t)
+        with self.assertRaisesRegex(ValueError, '^one serial log has an HV:CFG: line, the other has none$'):
+            self.pair(self.one, timing_serial=drop)
+        self.pair(self.one, serial=drop, timing_serial=drop)  # images older than the line
+        gone = lambda t: re.sub(r'(HV:CFG:.*):FIX=[0-9A-F]+', r'\1', t)
+        with self.assertRaisesRegex(ValueError, '^images differ in FIX of the HV:CFG: line: 0x0 and absent$'):
+            self.pair(self.one, timing_serial=gone)
+
+    def test_the_runs_of_a_cohort_have_one_configuration(self):
+        serials = [Path(serial).read_text(encoding='utf-8') for _, serial in COHORT_HV]
+        for mask in (0x180, 0):  # within an arm the profile bit has to agree as well
+            pairs = [(hv, self.path(self.field('MASK', mask)(text) if n == 1 else text))
+                     for n, ((hv, _), text) in enumerate(zip(COHORT_HV, serials))]
+            with self.assertRaisesRegex(ValueError, f'^images differ in MASK of the HV:CFG: line: 0x80 and {mask:#x}$'):
+                results.load_cohort(pairs, COHORT_NOHV, 'synthetic')
+
+    def test_the_image_fits_the_processors(self):
+        smp = synthetic_hvbench.smp_texts()
+        with self.assertRaisesRegex(ValueError, r'^the run header counts 2 processors, the image was built for one vCPU '
+                                                r'\(SMP=0\)$'):
+            self.pair(smp, serial=self.field('SMP', 0))
+        # Windows that found one processor on a board for several is not the documented one-vCPU case
+        two = dict(serial=self.field('SMP', 2), timing_serial=self.field('SMP', 2))
+        with self.assertRaisesRegex(ValueError, '^the hv run has 1 processors, its control 4: an image built for several '
+                                                'vCPUs needs a control with as many$'):
+            self.pair(self.one, **two)
+        self.pair(self.one, nohv=lambda t: t.replace(' cpus=4 ', ' cpus=1 '), **two)
+        self.pair(self.one)  # one vCPU against the larger control of the kept pairs
+
+    def test_both_arms_have_a_clock_proof_or_neither(self):
+        with self.assertRaisesRegex(ValueError, '^one arm has a clock proof, the other has none'):
+            self.pair(self.one, nohv=self.without_proof)
+        hv, nohv, serial = (self.path(edit(self.one[name])) for name, edit in (
+            ('timing_hv', self.without_proof), ('nohv', self.without_proof), ('timing_serial', lambda t: t)))
+        results.load(hv, nohv, serial, 'synthetic')  # logs from before the proof
+        with self.assertRaisesRegex(ValueError, '^nohv runs differ in clock_proof: 1 and None$'):  # the second control
+            results.load_cohort(COHORT_TIMING, [COHORT_NOHV[0], self.path(self.without_proof(
+                Path(COHORT_NOHV[1]).read_text(encoding='utf-8')))], 'synthetic')
+
+    def test_the_cycles_of_the_serial_table_add_up(self):
+        more = lambda t: re.sub(r'(HV:XPROF:K=0000000000000072:N=[0-9A-F]+:C=)([0-9A-F]+)',
+                                lambda m: f'{m[1]}{int(m[2], 16) * 10:016X}', t)
+        for texts in (self.one, synthetic_hvbench.smp_texts()):
+            with self.assertRaisesRegex(ValueError, r'the cycles of the K rows and OVF add up to \d+, HOST is \d+ and BACK is zero$'):
+                self.pair(texts, serial=more)
+        with self.assertRaisesRegex(ValueError, r'window cpuid_leaf0: row cycles differ from host_cycles$'):
+            self.pair(self.one, hv=lambda t: re.sub(r'(HVBENCH_XEXIT v=1 workload=cpuid_leaf0 .* cycles=)(\d+)',
+                                                    lambda m: f'{m[1]}{int(m[2]) + 1}', t))
+
+    def test_an_end_line_without_the_tsc_rate_is_refused_by_name(self):
+        with self.assertRaisesRegex(ValueError, 'missing tsc_hz_est$'):
+            self.pair(self.one, hv=lambda t: re.sub(r' tsc_hz_est=\S+', '', t))
+
+
 class TestStartedRows(unittest.TestCase):
     """HVBENCH_ROW: the program names each row before it starts."""
 
@@ -1168,8 +1273,11 @@ class TestSeveralVcpus(unittest.TestCase):
         hv, serial = COHORT_HV[0]
         two = Path(self.tmp.name) / 'two.txt'
         two.write_text(Path(hv).read_text(encoding='utf-8').replace(' cpus=1 ', ' cpus=2 '), encoding='utf-8', newline='')
+        board = Path(self.tmp.name) / 'board.txt'
+        board.write_text(re.sub(':SMP=0{16}', f':SMP={2:016X}', Path(serial).read_text(encoding='utf-8')),
+                         encoding='utf-8', newline='')
         with self.assertRaisesRegex(ValueError, r'^window __at_start__ is of 1 vCPU\(s\), the run header counts 2 '):
-            results.validate(two, serial, 'synthetic')
+            results.validate(two, board, 'synthetic')
 
     def test_aborted_entries_belong_to_a_board_with_several_vcpus(self):
         hv, serial = (Path(p).read_text(encoding='utf-8') for p in COHORT_HV[0])

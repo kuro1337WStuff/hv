@@ -365,7 +365,7 @@ def parse_log(text):
             window['shares'].append(record)
         elif kind == 'HVBENCH_END':
             close_window(number); window = None
-            need(record, ('result', 'arm', 'profile', 'workloads', 'wire_requests', 'hv_exits_end'), number)
+            need(record, ('result', 'arm', 'profile', 'workloads', 'wire_requests', 'hv_exits_end', 'tsc_hz_est'), number)
             if 'clock_proof' in run['run']:
                 need(record, CHAIN_FIELDS, number)
             require(record['arm'] == run['run']['arm'] and record['profile'] == run['run']['profile'],
@@ -488,6 +488,10 @@ def parse_serial(text):
             counted = sum(k['count'] for k in dump['kinds'] if k['exitcode'] != ABORTED) + dump['ovf']['count']
             require(stop or counted == dump['sum'] == dump['total'],
                     f'serial line {number}: K counts {counted}, SUM {dump["sum"]}, TOTAL {dump["total"]} differ')
+            cycles = sum(k['cycles'] for k in dump['kinds']) + dump['ovf']['cycles']
+            require(stop or cycles == dump['host'] or dump['back'],
+                    f'serial line {number}: the cycles of the K rows and OVF add up to {cycles}, HOST is {dump["host"]} '
+                    f'and BACK is zero')
             require(dump['fast']['count'] or not dump['fast']['cycles'],
                     f'serial line {number}: FAST cycles without a FAST count')
             tiled = (dump['host'] + dump['guest'] + dump['serial'] + dump['fast']['cycles'] + dump.get('lock', 0)
@@ -868,13 +872,14 @@ def check_pair(hv, nohv, serial):
     """Cross-checks that make the three files one experiment. Returns the facts used downstream."""
     facts = check_hv(hv, serial)
     check_run(nohv, 'nohv')
-    check_same_rows(hv, nohv)
+    check_same_rows(hv, nohv, (image_config(serial) or {}).get('SMP') == 2)
     return facts
 
 
-def check_same_rows(hv, nohv):
+def check_same_rows(hv, nohv, several=False):
     """The two arms went through the same ratio rows. A row one arm could not run (status
-    unsupported) is accounted for and simply has no ratio; a row missing from one log is not."""
+    unsupported) is accounted for and simply has no ratio; a row missing from one log is not. @several: the
+    image was built for several vCPUs, so a guest that shows one processor is no board of one vCPU."""
     def table(run):
         return {row_key(w)[:4] for w in run['workloads'] + run['unsupported'] if w['workload'] != 'wire_xprof_read'}
 
@@ -889,11 +894,14 @@ def check_same_rows(hv, nohv):
     for fact in BOTH_ARMS:
         require(hv['run'].get(fact) == nohv['run'].get(fact),
                 f'arms differ in {fact}: hv {hv["run"].get(fact)!r}, nohv {nohv["run"].get(fact)!r}')
-    # What a row costs that makes one processor wait for the others depends on their number. A guest of
+    require(('clock_proof' in hv['run']) == ('clock_proof' in nohv['run']),
+            'one arm has a clock proof, the other has none: they are not runs of one program')
+    # What a row costs that makes one processor wait for the others depends on their number. A board of
     # one vCPU is compared with a larger control as before; arm_mismatch() reports it.
-    require(hv['run']['cpus'] in (1, nohv['run']['cpus']),
-            f'the hv run has {hv["run"]["cpus"]} processors, its control {nohv["run"]["cpus"]}: a guest with several '
-            f'vCPUs needs a control with as many')
+    require(hv['run']['cpus'] == nohv['run']['cpus'] or hv['run']['cpus'] == 1 and not several,
+            f'the hv run has {hv["run"]["cpus"]} processors, its control {nohv["run"]["cpus"]}: '
+            + ('an image built for several vCPUs' if hv['run']['cpus'] == 1 else 'a guest with several vCPUs')
+            + ' needs a control with as many')
 
 
 def arm_mismatch(hv, nohv):
@@ -903,6 +911,28 @@ def arm_mismatch(hv, nohv):
     close = lambda a, b: a is not None and b is not None and abs(a - b) * 64 <= max(a, b)
     return {fact: arms for fact, arms in shape.items()
             if not (close(*arms) if fact == 'mem_mb' else arms[0] == arms[1])}
+
+
+def image_config(serial):
+    """The fields of a serial log's HV:CFG: line as {name: number}, or None for a log without one."""
+    lines = serial['config_lines']
+    return {k: int(v, 16) for k, v in re.findall(r':([A-Z][A-Z0-9_]*)=([0-9A-F]{16})', lines[0])} if lines else None
+
+
+PROFILE_BIT = 1 << 7  # HvCfgProfile in firmware/hv_config.h, a bit of the HV:CFG: line's MASK
+
+
+def check_images(first, other, passes):
+    """The images of two boots that are compared or pooled had the same configuration. Those of a profile
+    and a timing pass (@passes) may differ in the exit profile, bit 7 of MASK, and in nothing else."""
+    a, b = image_config(first), image_config(other)
+    require((a is None) == (b is None), 'one serial log has an HV:CFG: line, the other has none')
+    for field in sorted(a.keys() | b.keys()) if a else ():
+        x, y = a.get(field), b.get(field)
+        if passes and field == 'MASK' and None not in (x, y):
+            x, y = x & ~PROFILE_BIT, y & ~PROFILE_BIT
+        require(x == y, f'images differ in {field} of the HV:CFG: line: '
+                        + ' and '.join('absent' if v is None else f'{v:#x}' for v in (a.get(field), b.get(field))))
 
 
 # Without a forced exit a guest that only computes gets no clock interrupt until it exits by itself, and
@@ -917,8 +947,7 @@ def check_batch_length(hv, serial):
     """Refuse a run of the hypervisor arm with batches longer than MAX_BATCH_MS, unless its image was
     built with +forced-exit. A log without an HV:CFG: line does not show that word. A batch is as long
     as the longer of its two clocks says: the counter this rule is about can have lost time."""
-    mask = [int(m[1], 16) for line in serial['config_lines'] if (m := re.search(':MASK=([0-9A-F]{16})', line))]
-    if mask and mask[0] & FORCED_EXIT:
+    if (image_config(serial) or {}).get('MASK', 0) & FORCED_EXIT:
         return
     target, rate = hv['run']['target_ms'], hv['end']['tsc_hz_est']
     require(target <= MAX_TARGET_MS,
@@ -941,6 +970,9 @@ def check_hv(hv, serial):
     check_run(hv, 'hv')
     require(not serial['stop_markers'], f'serial log has stop markers: {serial["stop_markers"][:3]}')
     check_batch_length(hv, serial)
+    built = (image_config(serial) or {}).get('SMP')
+    require(built is None or built == 2 or hv['run']['cpus'] == 1,
+            f'the run header counts {hv["run"]["cpus"]} processors, the image was built for one vCPU (SMP={built})')
     timed = {w['workload']: w for w in hv['workloads']}
     first_count, last_count, ping_indices = check_counts(hv, serial)
     if hv['run']['profile'] != 'on':
@@ -1085,7 +1117,7 @@ def serial_identity(serial_log):
 
 
 ARM_FACTS = ('profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor', 'rev',
-             'rows', 'windows', 'mem_mb', 'timer')  # HVBENCH_RUN fields that must agree within one arm
+             'rows', 'windows', 'mem_mb', 'timer', 'clock_proof')  # HVBENCH_RUN fields that must agree within one arm
 BOTH_ARMS = ('target_ms', 'batches', 'rev', 'rows', 'windows', 'timer')  # ... and between the arms
 CLEAN_REV = re.compile('[0-9a-f]{12,40}')            # git rev-parse --short=12 may extend a colliding prefix
 
@@ -1118,6 +1150,7 @@ def check_passes(profile, timing):
     def controls(data):
         return [(r['sources']['nohv']['sha256'], r['nohv']['first_line']) for r in data['nohv_runs']]
     require(controls(profile) == controls(timing), 'profile and timing use different controls')
+    check_images(profile['serial'], timing['serial'], passes=True)
     for fact in ARM_FACTS:
         if fact != 'profile':
             require(profile['hv']['run'].get(fact) == timing['hv']['run'].get(fact),
@@ -1185,7 +1218,9 @@ def load_cohort(hv_pairs, nohv_logs, origin, hv_index=None, nohv_index=None):
     check_arm('hv', [r['hv'] for r in hv_runs], cohort)
     check_arm('nohv', [r['nohv'] for r in nohv_runs], cohort)
     hv, nohv = hv_runs[0], nohv_runs[0]
-    check_same_rows(hv['hv'], nohv['nohv'])
+    for run in hv_runs[1:]:
+        check_images(hv['serial'], run['serial'], passes=False)
+    check_same_rows(hv['hv'], nohv['nohv'], (image_config(hv['serial']) or {}).get('SMP') == 2)
     return dict(origin=origin, cohort=cohort, hv_runs=hv_runs, nohv_runs=nohv_runs, hv=hv['hv'], nohv=nohv['nohv'],
                 serial=hv['serial'], sources=dict(hv['sources'], nohv=nohv['sources']['nohv']), profile=hv['profile'],
                 windows=hv['windows'], final_dump=hv['final_dump'], tsc_hz=hv['tsc_hz'], provenance=None)

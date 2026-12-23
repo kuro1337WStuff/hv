@@ -573,7 +573,7 @@ Staging is done while the guest Windows image is booted without the hypervisor.
 Use the bench runner for the whole pair. Give the control the same vCPU count and memory as the
 guest above the hypervisor, or record the mismatch. For a guest with several vCPUs the tools refuse a
 control with another number of processors. A guest with one vCPU is accepted with a larger control, as
-in the kept pairs. The manifest and the printed JSON name every difference of processors or memory under
+in the kept pairs, unless its image was built with `+smp2`: then Windows did not find the second processor. The manifest and the printed JSON name every difference of processors or memory under
 `arm_mismatch`, as `[hv, nohv]`; up to 1/64 of the memory, which the hypervisor and the firmware keep, is none.
 
 1. On the installation boot, check the original logon script byte for byte, stage the executable and
@@ -943,7 +943,11 @@ does not identify the hypervisor image.
 | `<arm> runs differ in <fact>`, `arms differ in <fact>` | runs of different `hvbench` builds or options, or guests of different shape, are not pooled |
 | `<arm> run of a cohort does not name a clean hvbench revision` | `hvbench.exe` was built outside a checkout or from modified sources (`rev=unknown`, `rev=...-dirty`) |
 | `<arm> runs do not hold the same measured rows` | the runs of one arm did not go through the same rows |
-| `the hv run has N processors, its control M: ...` | a guest with several vCPUs and a control of another size |
+| `the hv run has N processors, its control M: ...` | a guest with several vCPUs, or an image built for several, and a control of another size |
+| `the run header counts N processors, the image was built for one vCPU (SMP=...)` | the serial log is not that of the guest log's boot |
+| `images differ in <field> of the HV:CFG: line: ...`, `one serial log has an HV:CFG: line, the other has none` | the runs of an arm come from images of different configuration, or a profile and a timing pass from images that differ in more than the exit profile (bit 7 of `MASK`): one has `+forced-exit` or debug components, the other has not |
+| `one arm has a clock proof, the other has none: ...` | the arms are not runs of one program |
+| `serial line N: the cycles of the K rows and OVF add up to M, HOST is K and BACK is zero` | the serial table's cycles per exit code are not its total |
 | `hv run: --target-ms N is above 500 ...`, `hv run: row <name> (index N): a batch lasted N ms, above 1000 ms ...` | batches too long for an image without `+forced-exit` ([Batch length](#clock-checks)) |
 | `window <name> is of N vCPU(s), the run header counts M processor(s)`, `the serial end dump is of ...` | the profile and Windows disagree on the number of processors |
 | `window <name>: the vCPU lines add up to <field> N, the window has <total> M`, `window <name>: vCPU K books N cycles in M` | the vCPU lines are not the shares of their window |

@@ -276,6 +276,7 @@ def two_vcpus(guest_log, serial_log):
         text = re.sub('FAST:N=[0-9A-F]+:C=[0-9A-F]+', f'FAST:N={0:016X}:C={0:016X}', text)
         return re.sub('END:ROWS=([0-9A-F]+)', lambda m: f'END:ROWS={int(m[1], 16) + 1:016X}', text)
 
+    serial_log = re.sub(r'(HV:CFG:.*):SMP=[0-9A-F]+', rf'\1:SMP={2:016X}', serial_log)
     vcpu = itertools.cycle((0, 1, 1))
     guest = re.sub(r'HVBENCH_XPROF .*\n(?:HVBENCH_XEXIT .*\n)*', window, guest_log.replace(' cpus=1 ', ' cpus=2 '))
     serial = re.sub(r'HV:XPROF:BEGIN(?s:.*?)END:ROWS=[0-9A-F]+', dump, serial_log)
