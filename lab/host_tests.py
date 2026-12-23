@@ -75,8 +75,8 @@ C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com leg
 ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_acpi
 stock_ahci_lost""".split()
 # Names above are without the `_test.c` suffix.
-PY_SCRIPTS = ['smp_fixture_replay', 'stock_kick_entry_test', 'stock_smp_entry_test', 'stock_status_records_test',
-              'w01_media_test']
+PY_SCRIPTS = ['smp_fixture_replay', 'smp_stress_replay', 'stock_kick_entry_test', 'stock_smp_entry_test',
+              'stock_status_records_test', 'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test inspect_exec_layout_test install_content_witness_test
 install_udf_extent_test paired_boot_evidence_test plan_cards_test verify_initramfs_test
 win_core_inventory_test winpe_optical_test winpe_storage_test""".split()
@@ -112,9 +112,10 @@ STAGED = {
     'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('',)),
     'stock_run_interleave_test.c': (HARNESS, ('',)),
     'stock_run_vcpu1_test.c': (HARNESS, ('', RELEASE)),
-    # The last three are the fault images: only the third reaches the check for a stale epoch.
+    # The last six are the fault images: only the third reaches the check for a stale epoch.
     'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_APSTART_OBSERVE=1',
-                                       '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3')),
+                                       '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3',
+                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6')),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
