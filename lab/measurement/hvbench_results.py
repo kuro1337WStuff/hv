@@ -1033,6 +1033,25 @@ def wake_rounds(run):
     return {k: row[k] for k in WAKE_FIELDS + ('units',)} if row else None
 
 
+def wake_totals(rounds):
+    """The wake_rounds() of an arm's runs as one: rounds and late ones added up, the longest of all. None
+    when no run has the fields."""
+    rounds = [r for r in rounds if r]
+    return dict(units=sum(r['units'] for r in rounds), rounds_late=sum(r['rounds_late'] for r in rounds),
+                round_bound_ns=rounds[0]['round_bound_ns'],
+                round_max_ns=max(r['round_max_ns'] for r in rounds)) if rounds else None
+
+
+def print_wake_rounds(pass_kind, arms):
+    """One line per arm on stderr, because stdout is one JSON object; none when no arm has the fields.
+    @arms: arm -> its runs' wake_rounds()."""
+    totals = {arm: wake_totals(rounds) for arm, rounds in arms.items()}
+    for arm, total in totals.items() if any(totals.values()) else ():
+        print(f'LATE ROUNDS {pass_kind} {arm}: ' + (
+            f'{total["rounds_late"]} of {total["units"]} rounds of {WAKE_ROW} above {total["round_bound_ns"]} ns, '
+            f'longest {total["round_max_ns"]} ns' if total else 'not recorded'), file=sys.stderr)
+
+
 def smp_dump(final):
     """What a summary adds for a dump of several vCPUs."""
     return dict(vcpus=final['vcpus'], lock_cycles=final['lock'], elapsed_sum=final['elapsed'],
@@ -1630,9 +1649,12 @@ def write_csv(path, rows, origin):
 
 def workload_rows(data):
     """Every workload line of every run, measured or unsupported, with its run and source. state is the
-    row's row_states() state; wire_xprof_read, not a row of the table, has none."""
+    row's row_states() state; wire_xprof_read, not a row of the table, has none. The four columns of the late
+    wake-ups are there when a run has them, and empty in every line but WAKE_ROW's."""
     rows = []
-    for arm, runs in (('hv', data['hv_runs']), ('nohv', data['nohv_runs'])):
+    arms = (('hv', data['hv_runs']), ('nohv', data['nohv_runs']))
+    recorded = any(wake_rounds(run[arm]) for arm, runs in arms for run in runs)
+    for arm, runs in arms:
         for index, run in enumerate(runs):
             states = {s['index']: s['state'] for s in row_states(run[arm])}
             lines = sorted(run[arm]['workloads'] + run[arm]['unsupported'], key=lambda w: w['index'])
@@ -1641,7 +1663,10 @@ def workload_rows(data):
                                  status=w.get('status', 'ok'),
                                  state='' if w['workload'] == 'wire_xprof_read' else states[w['index']],
                                  reason=w.get('reason', ''),
-                                 **{k: w.get(k, '') for k in WORKLOAD_FIELDS + STAT_FIELDS + ('errors', 'calib_units')}))
+                                 **{k: w.get(k, '') for k in WORKLOAD_FIELDS + STAT_FIELDS + ('errors', 'calib_units')},
+                                 **(dict(rounds=w['units'] if 'rounds_late' in w else '',
+                                         **{k: w.get(k, '') for k in ('rounds_late', 'round_bound_ns', 'round_max_ns')})
+                                    if recorded else {})))
     return rows
 
 
@@ -1741,8 +1766,10 @@ def main():
         parser.error('validation takes one --hv-log and its --serial')
     try:
         if not args.nohv_log:
-            print(json.dumps(validate(args.hv_log[0], args.serial[0], args.origin, args.hv_index, args.provenance,
-                                      args.require_provenance)['summary'], indent=2))
+            summary = validate(args.hv_log[0], args.serial[0], args.origin, args.hv_index, args.provenance,
+                               args.require_provenance)['summary']
+            print(json.dumps(summary, indent=2))
+            print_wake_rounds(summary['pass_kind'], {'hv': [summary.get('wake_rounds')]})
             return
         data = load_cohort(zip(args.hv_log, args.serial), args.nohv_log, args.origin, args.hv_index, args.nohv_index)
         record_provenance(args.provenance, args.require_provenance, data)
@@ -1762,6 +1789,7 @@ def main():
                                        for arm in ('hv', 'nohv')},
                           provenance=f'{len(recorded)} file(s) checked against the loaded runs' if recorded
                           else 'not recorded'), indent=2))
+    print_wake_rounds(manifest['pass_kind'], manifest['wake_rounds'])
 
 
 if __name__ == '__main__':

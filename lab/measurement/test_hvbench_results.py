@@ -891,12 +891,53 @@ class TestClockProof(unittest.TestCase):
                 'tsc_per_unit_max=312.500 check=0x2 errors=3 calib_units=15 check_kind=clock')), serial, 'synthetic')
 
 
+PROCESSOR_TABLE = (('ipi_wake_pingpong', 'roundtrip', 1), ('ipi_broadcast_flush', 'op', 1),
+                   ('tlb_remote_protect', 'protect', 1), ('tlb_remote_decommit', 'decommit', 1),
+                   ('vcpu_state_isolation', 'ms', 0))
+CLEAN_STATE = ' state_checks=600 state_gpr=0 state_sse=0 state_x87=0 state_control=0 state_idle=0'
+
+
+def rounds_text(max_ticks=25, late=0, result=None):
+    """The late wake-up fields of ipi_wake_pingpong, whose 3000 invented rounds take 3 ms together."""
+    return (f' round_max_ticks={max_ticks} round_max_ns={max_ticks * 100} round_bound_ns=1000000 rounds_late={late} '
+            f'round_result={result or ("late" if late else "ok")}')
+
+
+def with_processor_rows(text, tsc_per_tick, unsupported=(), rounds=rounds_text()):
+    """@text, an invented cohort log, with the five rows behind its table; those named are unsupported."""
+    table, lines = len(synthetic_hvbench.COHORT_WORKLOADS), ''
+    for n, (name, unit, ratio) in enumerate(PROCESSOR_TABLE):
+        head = f'HVBENCH v=1 workload={name} index={table + n} unit={unit} ratio={ratio} '
+        if name in unsupported:
+            lines += head + 'status=unsupported reason=one_processor\n'
+            continue
+        batches, units = (1, 3000) if ratio == 0 else (3, 1000)
+        ticks = units * batches * (10_000 if ratio == 0 else 10)
+        ns, tsc = ticks * 100 / units / batches, ticks * tsc_per_tick / units / batches
+        lines += (head + f'batches={batches} batch_units={units} units={units * batches} capped=0 qpc_ticks={ticks} '
+                  f'qpc_hz=10000000 qpc_ns={ticks * 100} tsc_cycles={ticks * tsc_per_tick} '
+                  + ''.join(f'{k}_per_unit_{s}={v:.3f} ' for k, v in (('ns', ns), ('tsc', tsc)) for s in ('p50', 'min', 'max'))
+                  + 'check=0x0 errors=0 calib_units=0 check_kind=failed_units'
+                  + {'vcpu_state_isolation': CLEAN_STATE, 'ipi_wake_pingpong': rounds}.get(name, '') + '\n')
+    text = text.replace(f' rows={table} ', f' rows={table + 5} ').replace(f' workloads={table} ', f' workloads={table + 5} ')
+    return text.replace('HVBENCH_END', lines + 'HVBENCH_END')
+
+
+def processor_pair(directory, hv=rounds_text(), nohv=rounds_text()):
+    """[hv log, control, serial log] of an invented timing pass on two processors, with each arm's rounds."""
+    texts, ticks = synthetic_hvbench.smp_texts(), synthetic_hvbench.GUEST_TSC_PER_TICK
+    paths = []
+    for name, text in (('hv', with_processor_rows(texts['timing_hv'], ticks['hv'], rounds=hv)),
+                       ('nohv', with_processor_rows(texts['nohv'], ticks['nohv'], rounds=nohv)),
+                       ('serial', texts['timing_serial'])):
+        paths.append(Path(directory) / f'processors-{name}.txt')
+        paths[-1].write_text(text, encoding='utf-8', newline='')
+    return paths
+
+
 class TestProcessorRows(unittest.TestCase):
     """The rows that need a second processor, added to today's invented records of a board with two."""
-    ROWS = (('ipi_wake_pingpong', 'roundtrip', 1), ('ipi_broadcast_flush', 'op', 1), ('tlb_remote_protect', 'protect', 1),
-            ('tlb_remote_decommit', 'decommit', 1), ('vcpu_state_isolation', 'ms', 0))
-    CLEAN = ' state_checks=600 state_gpr=0 state_sse=0 state_x87=0 state_control=0 state_idle=0'
-    ROUNDS = ' round_max_ticks=25 round_max_ns=2500 round_bound_ns=1000000 rounds_late=0 round_result=ok'
+    ROWS, CLEAN, ROUNDS = PROCESSOR_TABLE, CLEAN_STATE, rounds_text()
 
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -905,24 +946,8 @@ class TestProcessorRows(unittest.TestCase):
     def validate(self, edit=lambda t: t, unsupported=(), cpus=2):
         """The timing pass with the five rows behind the table; those named are unsupported for one_processor."""
         texts = synthetic_hvbench.smp_texts()
-        table = len(synthetic_hvbench.COHORT_WORKLOADS)
-        lines = ''
-        for n, (name, unit, ratio) in enumerate(self.ROWS):
-            head = f'HVBENCH v=1 workload={name} index={table + n} unit={unit} ratio={ratio} '
-            if name in unsupported:
-                lines += head + 'status=unsupported reason=one_processor\n'
-                continue
-            batches, units = (1, 3000) if ratio == 0 else (3, 1000)
-            ticks = units * batches * (10_000 if ratio == 0 else 10)
-            ns, tsc = ticks * 100 / units / batches, ticks * 250 / units / batches
-            lines += (head + f'batches={batches} batch_units={units} units={units * batches} capped=0 qpc_ticks={ticks} '
-                      f'qpc_hz=10000000 qpc_ns={ticks * 100} tsc_cycles={ticks * 250} '
-                      + ''.join(f'{k}_per_unit_{s}={v:.3f} ' for k, v in (('ns', ns), ('tsc', tsc))
-                                for s in ('p50', 'min', 'max'))
-                      + 'check=0x0 errors=0 calib_units=0 check_kind=failed_units'
-                      + {'vcpu_state_isolation': self.CLEAN, 'ipi_wake_pingpong': self.ROUNDS}.get(name, '') + '\n')
-        hv = texts['timing_hv'].replace(' cpus=2 ', f' cpus={cpus} ').replace(f' rows={table} ', f' rows={table + 5} ')
-        hv = hv.replace(f' workloads={table} ', f' workloads={table + 5} ').replace('HVBENCH_END', lines + 'HVBENCH_END')
+        hv = with_processor_rows(texts['timing_hv'].replace(' cpus=2 ', f' cpus={cpus} '),
+                                 synthetic_hvbench.GUEST_TSC_PER_TICK['hv'], unsupported)
         paths = [Path(self.tmp.name) / 'hv.txt', Path(self.tmp.name) / 'serial.txt']
         for path, text in zip(paths, (edit(hv), texts['timing_serial'])):
             path.write_text(text, encoding='utf-8', newline='')
@@ -938,10 +963,53 @@ class TestProcessorRows(unittest.TestCase):
                     ValueError, rf'^hv run: {name} unsupported \(reason=one_processor\) on a run with 2 processors$'):
                 self.validate(unsupported=[name])
 
+    def command(self, *arguments):
+        """hvbench_results.py: (its JSON, its stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['hvbench_results.py', '--origin', 'synthetic', *map(str, arguments)]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            results.main()
+        return json.loads(out.getvalue()), err.getvalue()
+
+    def test_late_wake_ups_reach_the_csv_and_one_line_per_arm(self):
+        hv, nohv, serial = processor_pair(self.tmp.name, hv=rounds_text(12_000, 2))
+        out = Path(self.tmp.name) / 'out'
+        _, err = self.command('--hv-log', hv, '--serial', serial, '--nohv-log', nohv, '--out-dir', out)
+        line = 'LATE ROUNDS timing-pass {}: {} of 3000 rounds of ipi_wake_pingpong above 1000000 ns, longest {} ns\n'
+        self.assertEqual(err, line.format('hv', 2, 1_200_000) + line.format('nohv', 0, 2500))
+        self.assertEqual(self.command('--hv-log', hv, '--serial', serial)[1], line.format('hv', 2, 1_200_000))
+        columns = ('rounds', 'rounds_late', 'round_bound_ns', 'round_max_ns')
+        with open(out / 'hvbench-workloads.timing-pass.csv', newline='', encoding='utf-8') as f:
+            lines = list(csv.DictReader(f))
+        cells = {(r['arm'], r['workload']): tuple(r[c] for c in columns) for r in lines}
+        self.assertEqual(cells.pop(('hv', 'ipi_wake_pingpong')), ('3000', '2', '1000000', '1200000'))
+        self.assertEqual(cells.pop(('nohv', 'ipi_wake_pingpong')), ('3000', '0', '1000000', '2500'))
+        self.assertEqual(set(cells.values()), {('',) * 4})
+        # one arm without the fields: empty cells there; no arm with them: the file and the output of before
+        data = results.load(hv, nohv, serial, 'synthetic')
+        row = next(w for w in data['nohv']['workloads'] if w['workload'] == 'ipi_wake_pingpong')
+        for field in results.WAKE_FIELDS:
+            del row[field]
+        with mock.patch.object(results, 'wake_rounds', lambda run: None if run is data['nohv'] else {'units': 1}):
+            cells = {r['arm']: tuple(r[c] for c in columns) for r in results.workload_rows(data)
+                     if r['workload'] == 'ipi_wake_pingpong'}
+        self.assertEqual(cells, {'hv': (3000, 2, 1_000_000, 1_200_000), 'nohv': ('',) * 4})
+        older = results.load_cohort(COHORT_TIMING, COHORT_NOHV, 'synthetic')
+        self.assertFalse(set(columns) & set(results.workload_rows(older)[0]))
+        self.assertEqual(self.command('--hv-log', COHORT_TIMING[0][0], '--serial', COHORT_TIMING[0][1])[1], '')
+
+    def test_the_runs_of_an_arm_are_added_up(self):
+        run = lambda units, late, longest: dict(units=units, rounds_late=late, round_bound_ns=1_000_000, round_max_ns=longest)
+        self.assertEqual(results.wake_totals([run(3000, 2, 1_200_000), None, run(500, 1, 9_000_000), run(1, 0, 5)]),
+                         run(3501, 3, 9_000_000))
+        self.assertIsNone(results.wake_totals([None, None]))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            results.print_wake_rounds('timing-pass', {'hv': [run(3000, 0, 5)], 'nohv': [None]})
+        self.assertIn('LATE ROUNDS timing-pass nohv: not recorded\n', err.getvalue())
+
     def test_late_wake_ups_are_reported_and_must_agree_with_the_longest_round(self):
-        late = lambda max_ticks, count, result='late': lambda t: t.replace(self.ROUNDS, (
-            f' round_max_ticks={max_ticks} round_max_ns={max_ticks * 100} round_bound_ns=1000000 rounds_late={count} '
-            f'round_result={result}'))
+        late = lambda max_ticks, count, result='late': lambda t: t.replace(self.ROUNDS, rounds_text(max_ticks, count, result))
         self.assertEqual(self.validate()['wake_rounds']['round_result'], 'ok')
         summary = self.validate(late(10_001, 2))
         self.assertEqual((summary['result'], summary['wake_rounds']['rounds_late'], summary['wake_rounds']['round_max_ns'],

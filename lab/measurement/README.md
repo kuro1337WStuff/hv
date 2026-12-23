@@ -184,7 +184,20 @@ the bound) and `round_result=ok` or `late`. The bound of 1 ms lies between two t
 thread whose wake-up got lost and that waits for the next clock interrupt of Windows waits up to about 15 ms. What a round
 between two processors takes above the hypervisor has not been measured; if most rounds are late, the board is slow and
 the bound says nothing about single ones. A late round does not fail the run, because the host can also have taken
-the processor away: compare the count with the control's. The tools print the fields under `wake_rounds`.
+the processor away: compare the count with the control's.
+
+The tools show the late rounds of both arms in four places, and show nothing new for logs without the fields:
+
+- `hvbench-workloads.*.csv` has the columns `rounds`, `rounds_late`, `round_bound_ns` and `round_max_ns`. They are empty in
+  every other row and for an arm without the fields.
+- Figures 7 and 8 put `*` behind the time of an arm with late rounds, and the note below the table gives the counts. If the
+  counts do not fit, it names the CSV.
+- `hvbench_results.py` and `hvbench_figures.py` print one line per arm on stderr, for example
+  `LATE ROUNDS timing-pass hv: 2 of 3000 rounds of ipi_wake_pingpong above 1000000 ns, longest 1200000 ns`. Validation of a single
+  hv log has the hv line only.
+- The printed JSON and the manifest have the fields of every run under `wake_rounds`.
+
+For a cohort the figures and the lines add up the runs of an arm and give the longest round of all; the CSV has one line per run.
 
 `check` of the three helper rows is the number of failed calls, plus one for each helper that read nothing
 during the batch. A helper reads and counts only, so it makes no exit of its own.
