@@ -290,7 +290,7 @@ Every other fetch of that phase ends the run, on any vCPU that is in long mode. 
 |---|---|
 | `DXE CORE CONTENT` | the firmware has named a DXE core, or the image has its content, and it is not the pinned core as the module record describes it |
 | `FIRMWARE FETCH BEFORE DXE CORE` | any other refused fetch of the phase |
-| `DISK COMMAND BEFORE DXE CORE` | with several virtual processors: the guest wrote the command register of the disk controller. The board copies a command's data into guest memory itself, so the write would not show in the nested table. The pinned firmware has no disk driver before the core |
+| `DISK COMMAND BEFORE DXE CORE` | in an image for several virtual processors, on one processor too: the guest wrote the command register of the disk controller. The board copies a command's data into guest memory itself, so the write would not show in the nested table. The pinned firmware has no disk driver before the core |
 
 With several virtual processors some pages are executable without such a check: those a starting processor runs on before 64-bit mode ([`stock_apstart.h`](../firmware/stock_apstart.h)). While the phase lasts, a write to such a page takes its right to execute, so firmware code loaded over it is checked at its first instruction. Until the phase ends, a starting processor gets no page of a firmware image and none of the memory the firmware has unpacked its DXE volume into (`900000h` to `177FFFFh`), and its store into a page of its own ends the run with `NESTED PAGE FAULT`.
 
@@ -310,7 +310,7 @@ The W01 pack command performs this structural readback automatically. For indepe
 | `release` | `/O2` | none |
 | `bench` | `/O2` | `profile` only |
 
-Every preset builds the board that runs one virtual processor for each processor of the machine that can run one, up to 254; a machine with more stops with `ACPI VCPU COUNT`. The word `-smp` builds the board with one virtual processor. On a machine with one processor both have one. Windows has run on up to four. When a processor of the machine gets no virtual processor, because it was refused, stayed silent or bring-up is off, the board runs with fewer and says so in every image: `HV:SMP:LEFTOUT:VCPUS=<n>:CPUS=<processors found>`, with `:OFF=<reason>` when bring-up is off. `debug` or `+boot` names each processor.
+Every preset builds the board that runs one virtual processor for each processor of the machine that can run one, up to 254. The word `-smp` builds the board with one virtual processor. On a machine with one processor both have one. Windows has run on one, two and four. When a processor of the machine gets no virtual processor, because it was refused, stayed silent, is one too many or bring-up is off, the board runs with fewer and says so in every image: `HV:SMP:LEFTOUT:VCPUS=<n>:CPUS=<processors found>`, with `:OFF=<reason>` when bring-up is off. `debug` or `+boot` names each processor.
 
 Every preset also has the forced exit on (the word `-forced-exit` leaves it out), for the board that starts at the reset vector, also with a fault word. It is off with a fixture guest, a probe word and `apstart-observe`.
 

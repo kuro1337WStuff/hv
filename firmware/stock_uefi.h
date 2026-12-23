@@ -2740,14 +2740,12 @@ static int stock_board_bindable(void *ctx, uint32_t slot) { (void)ctx; return st
  * Specification 1.4 §3.6.6, physical p. 33).
  * @param v  vCPU 0, cold, its VMCB complete: the others copy its control area.
  * The other parameters are those of stock_board_cold().
- * @return NULL, or the refusal of stock_board_join_number(),
- *         stock_board_cold() or stock_vcpu_ready(). */
+ * @return NULL, or the refusal of stock_board_cold() or stock_vcpu_ready(). */
 static const char *stock_board_build(StockBoard *board, StockCpu *cpu, StockVcpu *v, StockArena *arena,
                                      UINT32 features, UINT32 vector5)
 {
     StockBoardSmp *smp=&stock_board_smp;
-    const char *stop=stock_board_join_number(smp,stock_smp.cpus,stock_board_bindable,NULL);
-    if (stop) return stop;
+    stock_board_join_number(smp,(uint32_t)stock_smp.cpus,stock_board_bindable,NULL);
     const uint32_t n=smp->count;
     if (n>1) {
         smp->apic_base=__readmsr(STOCK_SMP_APIC_BASE_MSR);
@@ -2763,7 +2761,7 @@ static const char *stock_board_build(StockBoard *board, StockCpu *cpu, StockVcpu
             stock_board_join_vcpu(smp,k,other,runs,stock_smp.cpu[slot].apic_id,mmio,stock_board_lock_clock);
         }
     }
-    stop=stock_board_cold(board,arena,features,vector5,n,smp->record,&cpu->clock);
+    const char *stop=stock_board_cold(board,arena,features,vector5,n,smp->record,&cpu->clock);
     for (uint32_t k=0;!stop && k<n;++k) stop=stock_vcpu_ready(board,k ? smp->vcpu[k] : v);
     if (!stop && n>1) stock_board_share(board,smp);
     return stop;
@@ -2773,8 +2771,9 @@ static const char *stock_board_build(StockBoard *board, StockCpu *cpu, StockVcpu
 /* Which processor runs which vCPU, for a board with several:
  *   HV:SMP:VCPUS=<n>:ROSTER=<processors>:REFUSED=<r>:SILENT=<s>
  *   HV:SMP:VCPU=<k>:CPU=<slot>:APIC=<APIC ID of that processor>   one per vCPU
- * ROSTER is the sum of the other three. REFUSED did not pass admission or its
- * probe; SILENT never published a result. */
+ * ROSTER is the sum of the other three, and one more where 255 processors can
+ * run a vCPU. REFUSED did not pass admission or its probe; SILENT never
+ * published a result. */
 static void stock_board_print_vcpus(const StockBoardSmp *smp)
 {
     UINTN refused=0, silent=0;
@@ -2792,15 +2791,18 @@ static void stock_board_print_vcpus(const StockBoardSmp *smp)
 #endif
 
 /* A processor that runs no vCPU is never left out silently: one line in every
- * image, which no component gates, when the board has fewer vCPUs than the
- * firmware's tables name enabled processors, or when bring-up is off:
+ * image built with HV_STOCK_SMP = 2, which no component gates, when the board
+ * has fewer vCPUs than the firmware's tables name enabled processors:
  *   HV:SMP:LEFTOUT:VCPUS=<n>:CPUS=<enabled processors found>[:OFF=<why bring-up is off>]
- * With bring-up off before the tables were read CPUS is 0. The reason for a
- * single processor is in its HV:SMP:CPU line (HV_DBG_BOOT). */
+ * With bring-up off before the tables were read CPUS is 0 and the line comes
+ * too, because nobody knows then who is left out. The reason for a single
+ * processor is in its HV:SMP:CPU line (HV_DBG_BOOT). The line is about boards
+ * that run: a numbered processor that is silent at the join, or refuses its
+ * timer, ends the board by a stop that names it (stock_board_join). */
 static void stock_board_print_left_out(uint32_t vcpus)
 {
     const UINT64 found=(UINT64)(stock_smp.refusal ? stock_smp.census.count : (UINT32)stock_smp.cpus)+stock_smp.census.unaddressable;
-    if (!stock_smp.refusal && found<=vcpus) return;
+    if (found && found<=vcpus) return;
     stock_uart("HV:SMP:LEFTOUT:VCPUS="); stock_uart_hex(vcpus);
     stock_uart(":CPUS="); stock_uart_hex(found);
     if (stock_smp.refusal) { stock_uart(":OFF="); stock_uart(stock_smp.refusal); }
@@ -2814,9 +2816,11 @@ static void stock_board_print_left_out(uint32_t vcpus)
  * Every bindable processor is released on every path, because one that is not
  * polls for the rest of the boot (stock_smp.h). When the board could not be
  * built the stop is recorded first, and a released processor parks on it
- * without reading anything else. The wait holds no board lock: a released
- * processor takes that lock on its way into the wait where it reports. A
- * processor that did not arrive is named by the line of
+ * without reading anything else. A processor above the limit of the vCPUs
+ * (stock_board_join_number) is released too and parks: nobody waits for it.
+ * The wait holds no board lock: a released processor takes that lock on its
+ * way into the wait where it reports. A processor that did not arrive is named
+ * by the line of
  * stock_board_print_no_answer(); with the stop "REFERENCE CLOCK" that is the
  * one the wait had come to when the clock stood still.
  * @return NULL: run vCPU 0. Else the reason of the stop, which is complete
@@ -2837,7 +2841,8 @@ static const char *stock_board_join(StockBoard *board, StockCpu *cpu, StockVcpu 
         board->smp->cpu[k]->fexit.numbered=1;
     }
 #endif
-    for (UINTN slot=1;slot<stock_smp.cpus;++slot) (void)stock_smp_join(slot);
+    for (UINTN slot=1;slot<stock_smp.cpus;++slot)
+        if (stock_smp_join(slot) && !stop && slot>stock_board_smp.slot_of[stock_board_smp.count-1]) stock_smp_arrived(slot);
     if (stop || !board->smp) return stop;
     UINTN silent=0;
     stop=stock_smp_join_wait(&silent);
@@ -2866,8 +2871,9 @@ static const char *stock_board_join(StockBoard *board, StockCpu *cpu, StockVcpu 
 }
 
 /** The run loop of a released processor (contract: stock_smp.h). A board that
- * was not built has no tables and parks it; one that is stopped already parks
- * it through stock_board_stop_end(), with its arrival and its parked mark. A
+ * was not built has no tables and parks it, and so does one that has no vCPU
+ * for it; one that is stopped already parks it through
+ * stock_board_stop_end(), with its arrival and its parked mark. A
  * processor whose local APIC is not reached as the first one's is the stop
  * "APIC MODE ROW": the kick messages of the tables have the wrong form for it,
  * so it sends none, its own stop's included. */
@@ -2877,7 +2883,8 @@ __declspec(noreturn) void StockSmpRunAp(UINTN slot)
     const StockBoardSmp *smp=board->smp;
     if (!smp) StockApPark();
     uint32_t k=1;
-    while (smp->slot_of[k]!=slot) ++k; /* every slot released on a running board has a number */
+    while (k<smp->count && smp->slot_of[k]!=slot) ++k;
+    if (k==smp->count) StockApPark();
     StockCpu *cpu=smp->cpu[k];
     StockVcpu *v=smp->vcpu[k];
     const char *stop=stock_board_join_apic(smp->apic_base,__readmsr(STOCK_SMP_APIC_BASE_MSR));

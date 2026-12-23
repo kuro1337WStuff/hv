@@ -941,7 +941,8 @@ static inline int stock_smp_join(UINTN slot)
     return 1;
 }
 
-/** The released AP reports that it is in the first wait of its loop. */
+/** The released AP reports that it is in the first wait of its loop; for one
+ * that gets no vCPU the first processor writes it, so that nobody waits. */
 static inline void stock_smp_arrived(UINTN slot) { (void)_InterlockedExchange(&stock_smp.cpu[slot].arrived, 1); }
 
 /** What the fail-stop of a slot's processor left: StockSmpMark*. */
