@@ -421,8 +421,36 @@ static int check_arm(void)
     return 0;
 }
 
+/* The cover of the board's one RTC, one call after the other on one record. */
+static int check_cover(void)
+{
+    static const struct { uint32_t self; uint64_t rtc_ns; int timekeeper; uint64_t arms; uint32_t holder; } rows[] = {
+        { 0, 5000, 0, 5000, 1 }, /* free: vCPU 0 takes it */
+        { 1, 5000, 0, 0, 1 },    /* the same edge: one processor is enough */
+        { 1, 9000, 0, 0, 1 },    /* the holder still ends its run for the edge before */
+        { 0, 9000, 0, 9000, 1 }, /* the holder's next entry */
+        { 1, 4000, 0, 4000, 2 }, /* the RTC went off and on again, faster */
+        { 1, 0, 0, 0, 0 },       /* the holder finds it off and does not keep the cover */
+        { 0, 7000, 0, 7000, 1 }, /* so another one is armed when it is on again */
+        { 0, 8000, 1, 0, 0 },    /* a waiting processor polls the clock */
+        { 2, 8000, 0, 8000, 3 } };
+    StockFexitCover c = {0};
+    for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
+        CHECK(stock_fexit_cover(&c, rows[i].self, rows[i].rtc_ns, rows[i].timekeeper) == rows[i].arms);
+        CHECK(c.holder == rows[i].holder && (!rows[i].arms || c.ns == rows[i].arms));
+    }
+    stock_fexit_uncover(&c, 1);
+    CHECK(c.holder == 3u);
+    stock_fexit_uncover(&c, 2);
+    CHECK(!c.holder);
+    CHECK(stock_fexit_sooner(0, 0) == 0 && stock_fexit_sooner(0, 7) == 7 && stock_fexit_sooner(7, 0) == 7);
+    CHECK(stock_fexit_sooner(7, 9) == 7 && stock_fexit_sooner(9, 7) == 7);
+    return 0;
+}
+
 int main(void)
 {
+    if (check_cover()) return 1;
     if (check_deadline()) return 1;
     if (check_rate()) return 1;
     if (check_rate_phases()) return 1;

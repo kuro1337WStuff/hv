@@ -198,9 +198,9 @@ StockDlOutside ENDP
 ;                                counters hold their own address to tell.
 ;   anything else                jump to [StockDlNmiNext], frame untouched
 ; A gate entered from outside the window has a foreign RAX, and that processor
-; is about to halt. Reading through it can only fault (#PF, or #GP and #SS for
-; an address that is not canonical: vol. 2 pp. 718-720), which halts too;
-; nothing is written through it.
+; is about to halt. Reading through it can only fault (#PF, or #GP for an
+; address that is not canonical: vol. 2 p. 720), which halts too; nothing is
+; written through it.
 ; IRETQ also ends the NMI masking (p. 708).
 StockDlNmiGate PROC
     push rcx                        ; [rsp+8] = interrupted RIP

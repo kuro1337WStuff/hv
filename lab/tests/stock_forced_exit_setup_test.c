@@ -617,20 +617,20 @@ static int check_take(void)
     unsigned eois = machine.eois;
     unsigned windows = machine.windows;
     machine.pending = 1;
-    CHECK(stock_fexit_take(&s) == StockFexitTookTimer);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookTimer);
     CHECK(machine.eois == eois + 1u);
     CHECK(machine.windows == windows + 1u);
 
     eois = machine.eois;
     windows = machine.windows;
-    CHECK(stock_fexit_take(&s) == StockFexitTookNothing);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookNothing);
     CHECK(machine.eois == eois);
     CHECK(machine.windows == windows + 16u);
 
     machine.pending = 0;
     machine.inject_spurious = 1;
     eois = machine.eois;
-    CHECK(stock_fexit_take(&s) == StockFexitTookSpurious);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookSpurious);
     CHECK(machine.eois == eois);
     machine.inject_spurious = 0;
 
@@ -652,15 +652,27 @@ static int check_take(void)
     machine.post_pass = machine.windows + 2u;
     eois = machine.eois;
     windows = machine.windows;
-    CHECK(stock_fexit_take(&s) == StockFexitTookNmi);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookNmi);
     CHECK(machine.windows == windows + 2u);
     CHECK(machine.eois == eois + 1u && !machine.pending);
     machine.inject_nmi = 0;
 
+    /* where processors kick each other the NMIs are handed on, those of this
+     * call only, and the interrupt beside them decides */
+    int64_t nmis = 7;
+    machine.inject_nmi = 1;
+    machine.pending = 1;
+    machine.post_pass = machine.windows + 2u;
+    CHECK(stock_fexit_take(&s, &nmis) == StockFexitTookTimer && nmis == 2);
+    CHECK(stock_fexit_take(&s, &nmis) == StockFexitTookNothing && nmis == 16);
+    machine.inject_nmi = 0;
+    machine.pending = 1;
+    CHECK(stock_fexit_take(&s, &nmis) == StockFexitTookTimer && nmis == 0);
+
     machine.inject_stray = 1;
     machine.pending = 1;
     eois = machine.eois;
-    CHECK(stock_fexit_take(&s) == StockFexitTookStray);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookStray);
     CHECK(machine.eois == eois + 1u);
     machine.inject_stray = 0;
 
@@ -671,12 +683,12 @@ static int check_take(void)
     for (unsigned i = 0; i < 3u; ++i) {
         *inject[i] = 1;
         machine.pending = 1;
-        CHECK(stock_fexit_take(&s) == found[i]);
+        CHECK(stock_fexit_take(&s, NULL) == found[i]);
         *inject[i] = 0;
         machine.pending = 1;
         machine.post_pass = machine.windows + 2u;
         windows = machine.windows;
-        CHECK(stock_fexit_take(&s) == StockFexitTookTimer);
+        CHECK(stock_fexit_take(&s, NULL) == StockFexitTookTimer);
         CHECK(machine.windows == windows + 2u);
     }
     machine.pending = 0;

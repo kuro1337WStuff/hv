@@ -9,6 +9,10 @@
  * was changed before the refusal is set by hand. No guest instruction runs:
  * the first entry ends in INVALID VMCB.
  *
+ * With /DHV_FORCED_EXIT=1 one other case runs: the first processor's setup of
+ * the forced exit is refused, and the processors that hold for the join are
+ * released. An accepted setup needs a local APIC and is not tested here.
+ *
  * Needs the staged build inputs (see the harness) and the pinned firmware
  * under build\w01. From the checkout root:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
@@ -66,8 +70,27 @@ static void machine_cpuid(int r[4], unsigned leaf)
 
 static _Alignas(4096) UINT8 reservation[(size_t)StandaloneGuestPages*W01Page];
 enum { OldHsave=0x1234000, OldVmCr=8 };
+#if HV_FORCED_EXIT
+static unsigned apic_base_reads;
+static StockSmpCpu others[3];
+/* The APIC base is read by the admission (w01_host_ready), by the bring-up and
+ * then by the setup of the forced exit. Before that third reading a bring-up
+ * that is not refused has left its processors: here slot 1 was not admitted and
+ * slot 2 holds for the join. The local APIC reads as switched off, so the setup
+ * is refused before it touches anything. */
+static UINT64 third_reading(void)
+{
+    others[1].state=others[2].state=StockSmpDone;
+    others[1].verdict=StockSmpSvmDisabled; others[2].verdict=StockSmpAdmitted; others[2].pass=TRUE;
+    stock_smp.cpu=others; stock_smp.cpus=3;
+    return 0xfee00100u;
+}
+#endif
 static UINT64 at_msr(unsigned index)
 {
+#if HV_FORCED_EXIT
+    if (index==0x1b && ++apic_base_reads==3) return third_reading();
+#endif
     return index==0x1b ? 0xfee00900u : index==MSR_HSAVE ? OldHsave : 0;
 }
 static int read_flash(const char *path, UINT8 *to, size_t bytes)
@@ -94,6 +117,19 @@ static const char *launch(BOOLEAN vm_cr_changed)
     return run_standalone_l2(reservation);
 }
 
+#if HV_FORCED_EXIT
+/* A refused setup skips the join, which alone releases the processors that
+ * hold for it: they are released all the same, and find no board. */
+static int others_are_released(void)
+{
+    memset(others,0,sizeof others); apic_base_reads=0;
+    const char *stop=launch(TRUE);
+    CHECK(stop && !strcmp(stop,"HOST APIC DISABLED") && apic_base_reads==3 && !harness_entries);
+    CHECK(others[2].join && !others[1].join && !stock_board.smp);
+    CHECK(last(WriteMsr,MSR_VM_CR)<last(Stgi,0) && last(Stgi,0)<64);
+    return 0;
+}
+#else
 /* What the bring-up changed is put back before STGI, and SVM is switched off
  * after it. */
 static int host_is_restored(void)
@@ -114,6 +150,7 @@ static int nothing_to_restore(void)
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && last(WriteMsr,MSR_VM_CR)==64);
     return 0;
 }
+#endif
 
 int main(void)
 {
@@ -122,8 +159,13 @@ int main(void)
     CHECK(read_flash("build\\w01\\W01CODE.FD",flash+W01VarsBytes,W01CodeBytes));
     CHECK(harness_dram() && q35_low_ram_bind(&stock_ram,(UINTN)harness_dram(),Q35_LOW_DRAM_BYTES) && harness_ram(0,W01Page));
     harness_on_msr=at_msr; harness_host_gdt=1;
+#if HV_FORCED_EXIT
+    CHECK(!others_are_released());
+    puts("stock run launch: PASS (the forced exit refused on the first processor: the others are released, no entry)");
+#else
     CHECK(!host_is_restored());
     CHECK(!nothing_to_restore());
     puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it)");
+#endif
     return 0;
 }

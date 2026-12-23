@@ -58,7 +58,7 @@ int main(void)
     CHECK(session.next_seq == 1);
     STOCK_XPROF_ENTER(0,&run.last_clock); STOCK_XPROF_EXIT(0,0x72); STOCK_XPROF_STOP(0);
     { UINT64 at = STOCK_XPROF_TSC();
-      STOCK_XPROF_BOARD(0,2); STOCK_XPROF_EXIT_LOCKED(0,0x72,at,at); STOCK_XPROF_ABORT(0,at,at); }
+      STOCK_XPROF_BOARD(0,2); STOCK_XPROF_EXIT_LOCKED(0,0x72,at,at); STOCK_XPROF_EXIT_WINDOW(0,0x60,at,at,at); STOCK_XPROF_ABORT(0,at,at); }
     (void)run;
     puts("stock exit profile compiled out: PASS");
     return 0;
@@ -1301,6 +1301,24 @@ static int test_hooks(void)
     stock_xprof_enter(&vt[0], STOCK_XPROF_TSC(), &ref);
     STOCK_XPROF_EXIT_LOCKED(&vt[0], 0x72, 1, 2);
     CHECK(vt[0].live.kind[0x72].count == 1 && vt[0].live.lock_cycles == 0 && vt[0].live.tsc_backward == 0);
+#if HV_FORCED_EXIT
+    /* an exit 60h: 30 guest, 11 in the window that takes the interrupt, 9 for
+     * the lock, 20 up to the next entry. The window is the exit's work */
+    reset_vcpus(1);
+    STOCK_XPROF_BOARD(table, 2);
+    stock_xprof_enter(&vt[0], 100, &ref);
+    STOCK_XPROF_EXIT_WINDOW(&vt[0], 0x60, 130, 141, 150);
+    stock_xprof_enter(&vt[0], 170, &ref);
+    CHECK(vt[0].live.guest_cycles == 30 && vt[0].live.lock_cycles == 9 && vt[0].live.host_cycles == 31 &&
+          vt[0].live.kind[0x60].count == 1 && vt[0].live.kind[0x60].cycles == 31);
+    /* with one vCPU there is no wait: all of it is the exit's work */
+    reset_vcpus(1);
+    stock_xprof_enter(&vt[0], 100, &ref);
+    STOCK_XPROF_EXIT_WINDOW(&vt[0], 0x60, 130, 141, 150);
+    stock_xprof_enter(&vt[0], 170, &ref);
+    CHECK(vt[0].live.guest_cycles == 30 && vt[0].live.lock_cycles == 0 && vt[0].live.host_cycles == 40 &&
+          vt[0].live.kind[0x60].count == 1 && vt[0].live.kind[0x60].cycles == 40);
+#endif
     return 0;
 }
 

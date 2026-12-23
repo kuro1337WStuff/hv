@@ -33,6 +33,24 @@
  * slices, one empty exit each. */
 #define STOCK_FEXIT_SLICE_NS UINT64_C(100000000)
 
+/** The earlier of two deadlines; 0 is none. */
+static inline uint64_t stock_fexit_sooner(uint64_t a, uint64_t b)
+{
+    return !a || (b && b < a) ? b : a;
+}
+
+/** The RTC's part of stock_fexit_deadline(): its next periodic interrupt, or
+ * 0 when it cannot raise one. */
+static inline uint64_t stock_fexit_rtc_deadline(const Q35LowRam *ram, const StockIoapic *io,
+                                                uint64_t rtc_next_ns, uint64_t now_ns)
+{
+    const uint8_t rb = ram->cmos_written[0x0b] ? ram->cmos[0x0b] : 0x02u;
+    const uint8_t ra = ram->cmos_written[0x0a] ? ram->cmos[0x0a] : 0x26u;
+    const uint32_t irq8 = io->redir[16];
+    if (!(rb & 0x40u) || !(ra & 0x0fu) || (irq8 & 0x10000u) || (irq8 & 0xffu) < 16u) return 0;
+    return rtc_next_ns ? rtc_next_ns : now_ns;
+}
+
 /** The deadline the guest's next emulated timer edge sets, in board ns, or 0
  * for none. The earliest of:
  *  - the guest's local APIC timer (stock_apic_deadline: 0 when stopped,
@@ -46,15 +64,37 @@
 static inline uint64_t stock_fexit_deadline(const StockXapic *apic, const Q35LowRam *ram, const StockIoapic *io,
                                             uint64_t rtc_next_ns, uint64_t now_ns)
 {
-    uint64_t deadline = stock_apic_deadline(apic);
-    const uint8_t rb = ram->cmos_written[0x0b] ? ram->cmos[0x0b] : 0x02u;
-    const uint8_t ra = ram->cmos_written[0x0a] ? ram->cmos[0x0a] : 0x26u;
-    const uint32_t irq8 = io->redir[16];
-    if ((rb & 0x40u) && (ra & 0x0fu) && !(irq8 & 0x10000u) && (irq8 & 0xffu) >= 16u) {
-        const uint64_t rtc = rtc_next_ns ? rtc_next_ns : now_ns;
-        if (!deadline || rtc < deadline) deadline = rtc;
-    }
-    return deadline;
+    return stock_fexit_sooner(stock_apic_deadline(apic), stock_fexit_rtc_deadline(ram, io, rtc_next_ns, now_ns));
+}
+
+/** The cover: which vCPU's processor has armed its timer for the board's one
+ * RTC. The others arm for their own APIC timer only, so that one edge ends one
+ * guest run. Written with the board lock held. Cold: all zero, nobody. */
+typedef struct {
+    uint64_t ns;     /**< the RTC deadline the holder armed for */
+    uint32_t holder; /**< its vCPU number plus 1; 0 = nobody */
+} StockFexitCover;
+
+/** vCPU `self` does not enter the guest now: if it has the cover, nobody has. */
+static inline void stock_fexit_uncover(StockFexitCover *c, uint32_t self)
+{
+    if (c->holder == self + 1u) c->holder = 0;
+}
+
+/** Before every arming of a board with several vCPUs, whatever the RTC does.
+ * The own cover is given up first: whoever has it then entered with a count
+ * for the RTC, and one that finds the RTC off does not keep it.
+ * @param rtc_ns      stock_fexit_rtc_deadline().
+ * @param timekeeper  a waiting processor polls the clock (stock_vcpu_wait.h)
+ *                    and raises the RTC's edges.
+ * @return the RTC deadline vCPU `self` has to arm for, 0 for none. */
+static inline uint64_t stock_fexit_cover(StockFexitCover *c, uint32_t self, uint64_t rtc_ns, int timekeeper)
+{
+    stock_fexit_uncover(c, self);
+    if (!rtc_ns || timekeeper || (c->holder && rtc_ns >= c->ns)) return 0;
+    c->holder = self + 1u;
+    c->ns = rtc_ns;
+    return rtc_ns;
 }
 
 /** How soon the board looks again while an NMI of the guest waits and nothing
@@ -237,10 +277,17 @@ typedef struct {
     /** Interrupts of the timer that never came, and how often the board had to
      * wait to find out (stock_fexit_lost). */
     uint64_t lost, waits;
+    /** Those of the board's other processors, for limits that hold for the
+     * board. Written under the board lock by the processor that lost one. */
+    uint64_t lost_others;
     /** When the lines of the run were last printed while it goes on, board ns
      * (stock_fexit_printed), and how often they were. */
     uint64_t print_from, print_to;
     unsigned snapshots, nows;
+    /** On a board with several vCPUs, set before the others are released: its
+     * lines name `vcpu`. `refused`: the setup of a processor that is not the
+     * first returned a stop name. */
+    uint8_t numbered, vcpu, refused;
     /** INTR exits at the RIP an event was injected at (stock_fexit_same_rip),
      * and the first min(samerip, StockFexitRecords) of them. */
     uint64_t samerip;
@@ -398,7 +445,7 @@ static inline int stock_fexit_lost(StockFexit *s, uint64_t now)
     if (!s->armed || now <= s->armed) return 0;
     void *c = s->ops->context;
     if (s->ops->read(c, StockFexitCurrentCount) || stock_fexit_requested(s)) return 0;
-    if (s->lost < StockFexitNows) {
+    if (s->lost + s->lost_others < StockFexitNows) {
         ++s->waits;
         const uint64_t from = s->ops->clock(c);
         for (uint64_t polls = 0; polls < STOCK_FEXIT_POLLS; ++polls) {
@@ -452,7 +499,8 @@ static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexi
  * masked (p. 1130), and an INTR exit that was taken and not yet accounted for
  * is counted. Its other entries stay masked: what they held after INIT is 0
  * in the extended ones, which is unmasked with vector 0 (Table 16-2, p. 1125).
- * A request that is already in IRR stays there; GIF = 0 holds it (p. 1015).
+ * The manual does not say whether masking withdraws a request that is already
+ * in IRR; GIF = 0 holds one that stays (Table 15-10, p. 1015).
  * Also for a setup that refused. Nothing on a processor whose setup changed
  * nothing. The first processor calls it too, before stock_fexit_teardown(). */
 static inline void stock_fexit_retire(StockFexit *s)
@@ -589,8 +637,11 @@ static inline const char *stock_fexit_took_stop(StockFexitTook took)
  * mode, p. 1152); the spurious vector gets none (p. 1134). An NMI, a
  * redirected INIT or another vector of class F is named, not handled. Only
  * what came in this call decides: the counts are totals of the run.
- * Touches this processor's state only, so it needs no board lock. */
-static inline StockFexitTook stock_fexit_take(StockFexit *s)
+ * Touches this processor's state only, so it needs no board lock.
+ * @param nmis  NULL: an NMI is StockFexitTookNmi. Else the number of NMIs that
+ *              came is stored here and decides nothing: where processors kick
+ *              each other, stock_kick_check() judges them. */
+static inline StockFexitTook stock_fexit_take(StockFexit *s, int64_t *nmis)
 {
     StockFexitCounts *n = &s->counts;
     const int64_t taken = n->taken, spurious = n->spurious, stray = n->stray, nmi = n->nmi, sx = n->sx;
@@ -600,8 +651,9 @@ static inline StockFexitTook stock_fexit_take(StockFexit *s)
         if (n->taken != taken || n->spurious != spurious || n->stray != stray || n->sx != sx) break;
     }
     if (n->taken != taken) s->ops->write(s->ops->context, StockFexitEoi, 0);
+    if (nmis) *nmis = n->nmi - nmi;
     if (n->sx != sx) return StockFexitTookInit;
-    if (n->nmi != nmi) return StockFexitTookNmi;
+    if (!nmis && n->nmi != nmi) return StockFexitTookNmi;
     if (n->stray != stray) return StockFexitTookStray;
     if (n->taken != taken) return StockFexitTookTimer;
     return n->spurious != spurious ? StockFexitTookSpurious : StockFexitTookNothing;
@@ -742,7 +794,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
         const uint64_t now = ops->clock(c);
         s->test_count = ops->read(c, StockFexitCurrentCount);
         if (!s->test_count) {
-            took = stock_fexit_take(s);
+            took = stock_fexit_take(s, 0);
             if (took != StockFexitTookNothing && took != StockFexitTookSpurious) break;
             polls += StockFexitWindows;
         }

@@ -105,6 +105,12 @@ static void pkg_observe(const char *label, UINT64 value);
 static unsigned harness_if, harness_stis; /* host RFLAGS.IF as the run loop leaves it; STIs executed */
 #define _enable() (harness_if=1, ++harness_stis)
 #define _disable() (harness_if=0)
+#if HV_STOCK_SMP >= 2 /* StockSmpRunAp() sets up the timer of its processor */
+static const void *harness_other_ops(void);
+static UINT8 *harness_other_idt(void);
+#define STOCK_FEXIT_OTHER_OPS harness_other_ops()
+#define STOCK_FEXIT_OTHER_IDT harness_other_idt()
+#endif
 #endif
 #include "../../firmware/stock_uefi.h"
 
@@ -113,10 +119,17 @@ static unsigned harness_if, harness_stis; /* host RFLAGS.IF as the run loop leav
  * is a member of harness_fexit_ops. */
 const UINT64 StockDlGateTargets[StockFexitGates]={1};
 void StockDlWindow(StockFexitCounts *counts) { (void)counts; }
+#if HV_STOCK_SMP >= 2
+UINT64 StockDlNmiNext, StockDlFaultNext;
+#endif
 
-/** The processor's own local APIC: an xAPIC with six LVT entries whose timer
+/** The local APIC of each processor: an xAPIC with six LVT entries whose timer
  * counts 5 per 100 ns of the harness clock. A test sets `pending` for an
- * expired timer and the other switches for what the window finds. */
+ * expired timer and the other switches for what the window finds. A test that
+ * runs several processors says in harness_processor which one runs. */
+enum { HarnessProcessors=8 };
+static unsigned harness_processor;
+#define harness_apic harness_apics[harness_processor]
 static struct {
     UINT32 reg[0x60];
     UINT64 loaded_at, vm_cr;
@@ -126,11 +139,14 @@ static struct {
     unsigned windows, eois, writes, reads;
     unsigned open_if; /* windows opened with host IF still 1; the window's contract is IF = 0 */
     struct { unsigned offset; UINT32 value; UINT64 clock_reads; } log[64];
-} harness_apic;
+    int refuse;       /* the count never ends: the setup refuses with "HOST TIMER" */
+    int setting_up;   /* until the first entry: see harness_apic_clock */
+    int clock_read;   /* the clock was read since the last register access */
+} harness_apics[HarnessProcessors];
 static uint32_t harness_apic_read(void *context, unsigned offset)
 {
     (void)context;
-    ++harness_apic.reads;
+    ++harness_apic.reads; harness_apic.clock_read=0;
     if (offset==StockFexitIrr+0x70) {
         if (harness_apic.post_in && !--harness_apic.post_in) harness_apic.pending=1;
         return harness_apic.reg[offset/16]|(UINT32)(harness_apic.pending!=0)<<(StockFexitTimerVector&31);
@@ -139,6 +155,7 @@ static uint32_t harness_apic_read(void *context, unsigned offset)
     harness_clock+=10; /* time passes while a count is polled */
     const UINT64 gone=(harness_clock-harness_apic.loaded_at)*5;
     const UINT32 initial=harness_apic.reg[StockFexitInitialCount/16];
+    if (harness_apic.refuse && !(harness_apic.reg[StockFexitTimerLvt/16]&0x10000u)) return initial;
     if (gone<initial) return initial-(UINT32)gone;
     if (initial && !(harness_apic.reg[StockFexitTimerLvt/16]&0x10000u) && !harness_apic.lost) harness_apic.pending=1;
     return 0;
@@ -147,6 +164,7 @@ static void harness_apic_write(void *context, unsigned offset, uint32_t value)
 {
     (void)context;
     const unsigned n=harness_apic.writes++;
+    harness_apic.clock_read=0;
     if (n<64) {
         harness_apic.log[n].offset=offset; harness_apic.log[n].value=value;
         harness_apic.log[n].clock_reads=harness_clock_reads;
@@ -155,11 +173,39 @@ static void harness_apic_write(void *context, unsigned offset, uint32_t value)
     harness_apic.reg[offset/16]=value;
     if (offset==StockFexitInitialCount) harness_apic.loaded_at=harness_clock;
 }
-static uint64_t harness_apic_clock(void *context) { (void)context; return harness_msr(0x40000020u); }
+/** While a processor other than the first sets its timer up, the readings that
+ * bracket a register access are undisturbed: a rate measured across another
+ * processor's turn is refused. Every further reading in a row is a wait: time
+ * passes in large steps, and the hook lets others run. */
+static uint64_t harness_apic_clock(void *context)
+{
+    (void)context;
+    if (harness_apic.setting_up) {
+        if (!harness_apic.clock_read) { harness_apic.clock_read=1; ++harness_clock_reads; return harness_clock+=7; }
+        harness_clock+=20000;
+    }
+    return harness_msr(0x40000020u);
+}
 static uint8_t harness_in8(void *context, uint16_t port) { (void)context; (void)port; return 0; }
 static void harness_out8(void *context, uint16_t port, uint8_t value) { (void)context; (void)port; (void)value; }
 static uint64_t harness_vm_cr_read(void *context) { (void)context; return harness_apic.vm_cr; }
 static void harness_vm_cr_write(void *context, uint64_t value) { (void)context; harness_apic.vm_cr=value; }
+#if HV_STOCK_SMP >= 2
+static int harness_nmi_pending; /* described with the other seams of several processors */
+/** Has the count of the running processor ended? Then its interrupt waits and
+ * ends the guest's run with exit 60h. A test whose guest runs until something
+ * happens asks at each step; reading does not let time pass. */
+static int harness_timer_due(void)
+{
+    const UINT32 initial=harness_apic.reg[StockFexitInitialCount/16];
+    if (initial && !(harness_apic.reg[StockFexitTimerLvt/16]&0x10000u) && !harness_apic.lost &&
+        (harness_clock-harness_apic.loaded_at)*5>=initial) {
+        harness_apic.reg[StockFexitInitialCount/16]=0; /* a one-shot: once */
+        harness_apic.pending=1;
+    }
+    return harness_apic.pending;
+}
+#endif
 /** Called at each pass of the window, before it takes anything. */
 static void (*harness_on_window)(void);
 static void harness_window(void *context, StockFexitCounts *counts)
@@ -171,6 +217,9 @@ static void harness_window(void *context, StockFexitCounts *counts)
     if (harness_apic.spurious) ++counts->spurious;
     if (harness_apic.stray) { ++counts->stray; counts->vector=0xf5; }
     if (harness_apic.nmi) ++counts->nmi;
+#if HV_STOCK_SMP >= 2
+    if (harness_nmi_pending) { harness_nmi_pending=0; ++counts->nmi; } /* a kick that arrived behind step F's look */
+#endif
     if (harness_apic.pending && !harness_apic.take_nothing) { ++counts->taken; harness_apic.pending=0; }
 }
 #if HV_DBG_BOOT
@@ -183,15 +232,39 @@ static const StockFexitOps harness_fexit_ops={
     harness_mark
 #endif
 };
+static UINT8 harness_idt[HarnessProcessors][4096];
+static void harness_apic_cold(void)
+{
+    memset(&harness_apic,0,sizeof harness_apic);
+    harness_apic.reg[StockFexitVersion/16]=0x00050010u;
+    harness_apic.reg[StockFexitSvr/16]=0x1ffu;
+}
+#if HV_STOCK_SMP >= 2
+static const StockFexitOps harness_fexit_other={
+    NULL, harness_apic_read, harness_apic_write, harness_apic_clock, NULL, NULL,
+    harness_vm_cr_read, harness_vm_cr_write, harness_window,
+#if HV_DBG_BOOT
+    NULL
+#endif
+};
+/** The setup of the running processor begins: its APIC as an INIT left it, but
+ * for what the test asked for. */
+static const void *harness_other_ops(void)
+{
+    const int refuse=harness_apic.refuse;
+    harness_apic_cold();
+    harness_apic.refuse=refuse; harness_apic.setting_up=1; harness_apic.vm_cr=2; /* R_INIT is set at bring-up */
+    return &harness_fexit_other;
+}
+static UINT8 *harness_other_idt(void) { return harness_idt[harness_processor]; }
+#endif
 /** A cold APIC and a cold forced-exit state on `cpu`, set up as
  * run_standalone_l2 does it; the log starts empty afterwards. Returns the
  * stop name of the setup, NULL when it succeeded. */
 static const char *harness_fexit_start(StockCpu *cpu)
 {
-    static UINT8 idt[4096];
-    memset(&harness_apic,0,sizeof harness_apic);
-    harness_apic.reg[StockFexitVersion/16]=0x00050010u;
-    harness_apic.reg[StockFexitSvr/16]=0x1ffu;
+    UINT8 *const idt=harness_idt[harness_processor];
+    harness_apic_cold();
     memset(&cpu->fexit,0,sizeof cpu->fexit);
     const char *stop=stock_fexit_start(&cpu->fexit,&harness_fexit_ops,idt,StockDlGateTargets,0);
     harness_apic.writes=0; harness_apic.eois=0; harness_apic.windows=0;
@@ -205,8 +278,14 @@ static const char *harness_fexit_start(StockCpu *cpu)
 static int harness_nmi_pending;
 /** Called where the processor under test sleeps, before the pending NMI is taken. */
 static void (*harness_on_sleep)(void);
+#if HV_FORCED_EXIT
+static unsigned harness_absorb_if; /* absorb and sleep windows opened with host IF still 1 */
+#endif
 void StockAbsorbWindow(volatile int64_t *taken)
 {
+#if HV_FORCED_EXIT
+    harness_absorb_if+=harness_if;
+#endif
     if (harness_nmi_pending) { harness_nmi_pending=0; (void)_InterlockedIncrement64(taken); }
 }
 void StockSleepWindow(volatile int64_t *taken)
@@ -294,6 +373,9 @@ void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstate
     UINT8 *vmcb=(UINT8 *)vmcb_pa;
     harness_seen.vmcb_pa=vmcb_pa; harness_seen.frame=frame; harness_seen.ext_host_pa=ext_host_pa; harness_seen.banks=banks;
     const unsigned entry=harness_entries++;
+#if HV_FORCED_EXIT
+    harness_apic.setting_up=0;
+#endif
     if (harness_on_entry) harness_on_entry(entry);
     if (harness_board && stock_board_stop_raised(&harness_board->stop)) harness_refused=1;
     if (entry>=harness_exits) { FIELD(UINT64,ExitCode)=~0ull; return; } /* script over: VMEXIT_INVALID ends the loop */
