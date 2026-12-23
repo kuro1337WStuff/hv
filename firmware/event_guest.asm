@@ -141,7 +141,8 @@ option casemap:none
 ;                   follows, and the trap must report the NOP, not the byte
 ;                   after it
 ;       SS-CPUID    MOV SS, then CPUID (leaf 0) in its interrupt shadow: the
-;                   table values (6, "AuthenticAMD"), and no stop
+;                   largest function read just before, 6 or more, with
+;                   "AuthenticAMD", and no stop
 ;       STEP-IN     the same trap with IN AL,DX from COM1's line status
 ;                   register, a port the board emulates
 ;     The three #DB come from the board, not from the processor: it injects
@@ -314,7 +315,8 @@ option casemap:none
 ;   EVENT:FIXTURE:DELIVER:...:CASE=<STEP-CPUID|STEP-RDTSC|STEP-IN>  as for
 ;       STEP: once, RIP = the byte after the instruction
 ;   EVENT:FIXTURE:SSCPUID:<OK|FAIL>:EAX=<..>:EBX=<..>:ECX=<..>:EDX=<..>
-;       OK: 6, 68747541h, 444D4163h and 69746E65h
+;       OK: the largest standard function (the machine's, 6 or more),
+;       68747541h, 444D4163h and 69746E65h
 ;   EVENT:FIXTURE:SITES:MSR-ADDR=<a>:MSR-PAT=<a>     addresses of the two WRMSR
 ;                                            of part 9 that must fault
 ;   EVENT:FIXTURE:MSR:<OK|FAIL>:CASE=<MSR-ADDR|MSR-PAT>:ERR=<error code>
@@ -1163,8 +1165,13 @@ ef_step_rdtsc_after:
     ef_dr6_after ef_n_step_rdtsc, EF_FAIL_STEP_RDTSC
     ef_verdict ef_n_step_rdtsc, ef_step_rdtsc_after, EF_FAIL_STEP_RDTSC, ef_report_plain, 0
 
-    ; SS-CPUID: no #DB, so R12 keeps the xAPIC base
+    ; SS-CPUID: no #DB, so R12 keeps the xAPIC base. RDI = the largest
+    ; standard function as read outside the shadow: it is the machine's, and
+    ; the board never shows less than 6.
     mov r12, rbx
+    xor eax, eax
+    cpuid
+    mov edi, eax
     mov cx, ss
     xor eax, eax                ; leaf 0
     mov ss, cx                  ; shadow: covers exactly the CPUID
@@ -1175,8 +1182,10 @@ EfSsCpuidSite LABEL BYTE
     mov r11, rcx
     mov r13, rdx
     mov rbx, r12
-    cmp r8, 6
+    cmp r8, rdi
     jne short ef_ss_cpuid_bad
+    cmp r8, 6
+    jb short ef_ss_cpuid_bad
     cmp r9, 68747541h           ; "Auth"
     jne short ef_ss_cpuid_bad
     cmp r11, 444D4163h          ; "cAMD"

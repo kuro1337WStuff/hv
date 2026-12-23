@@ -28,19 +28,24 @@ typedef int BOOLEAN;
  * TSC_AUX. Every other word is zero. */
 static UINT32 host_ext_edx;
 /* While `on`, another processor answers instead, the one stock_cpuid_capture()
- * reads: a different word in every register, a level 3 cache at subleaf
- * `l3_at` of 8000_001Dh and the end of its list at `end_at`. */
-static struct { int on; UINT32 max_ext, ext_ecx; int l3_at, end_at; unsigned beyond, asked_1d; } other;
+ * reads: a different word in every register, and the ends of the lists of
+ * 8000_001Dh and 8000_0026h at subleaves `caches` and `levels`. */
+static struct { int on; UINT32 max_std, max_ext, ext_ecx; int caches, levels; unsigned beyond, asked_1d, asked_26; } other;
 static void other_cpuid(int r[4], UINT32 leaf, int sub)
 {
     for (unsigned i=0;i<4;++i) r[i]=(int)(0xb0000000u|(leaf&0xffu)<<8|(leaf>>31)<<4|i);
-    if (leaf>=0x80000000u && leaf>other.max_ext) ++other.beyond;
+    if (leaf>(leaf>=0x80000000u ? other.max_ext : other.max_std)) ++other.beyond;
+    if (!leaf) r[0]=(int)other.max_std;
     if (leaf==0x80000000u) r[0]=(int)other.max_ext;
     if (leaf==0x80000001u) r[2]=(int)other.ext_ecx;
     if (leaf==0x8000001du) {
         ++other.asked_1d;
-        r[0]=sub==other.end_at ? 0 : sub==other.l3_at ? 0x163 : 0x143;
+        r[0]=sub==other.caches ? 0x7fffffe0 : 0x143; /* type 0 is the end, whatever else is set */
         r[1]=0x100+sub; r[2]=0x200+sub; r[3]=0x300+sub;
+    }
+    if (leaf==0x80000026u) {
+        ++other.asked_26;
+        r[2]=sub==other.levels ? (int)0xffff00ffu : (sub+1)<<8|sub;
     }
 }
 static void test_cpuid(int r[4], int leaf, int sub)
@@ -86,35 +91,44 @@ enum { Nrips=1u<<3 };
 
 #ifdef _MSC_VER
 /* What stock_cpuid_capture() reads of the other processor: nothing above its
- * largest extended function, 8000_001Dh with TopologyExtensions only and up to
- * the level 3 cache, the end of the list or 32 subleaves. */
+ * largest functions, 8000_001Dh with TopologyExtensions only, and each list up
+ * to its end or the subleaves the board keeps. */
 static int captured(void)
 {
     StockCpuidMachine m;
-    static const struct { UINT32 max_ext, ecx; int l3_at, end_at; unsigned taken, asked; int l3; } t[]={
-        {0x80000028u,1u<<22, 3, 4,5, 4, 3},   /* the level 3 cache is the last of four */
-        {0x80000028u,1u<<22, 0, 4,5, 1, 0},   /* or the first */
-        {0x80000028u,1u<<22,-1, 3,5, 4,-1},   /* none before the end */
-        {0x80000028u,1u<<22, 5, 4,5, 5,-1},   /* what follows the end is not read */
-        {0x80000028u,1u<<22,-1,-1,5,32,-1},   /* a list without an end */
-        {0x80000028u,~(1u<<22),3,4,5, 0,-1},  /* no TopologyExtensions: reserved */
-        {0x8000001cu,1u<<22, 3, 4,5, 0,-1},
-        {0x80000006u,1u<<22, 3, 4,5, 0,-1},
-        {0x80000005u,1u<<22, 3, 4,4, 0,-1},
-        {0x80000001u,1u<<22, 3, 4,0, 0,-1},
-        {0x80000000u,1u<<22, 3, 4,0, 0,-1}};
+    static const struct { UINT32 max_std, max_ext, ecx; int caches, levels; unsigned taken, asked_1d, asked_26, kept_1d, kept_26; } t[]={
+        {0x10,0x80000028u,1u<<22, 4, 3,5,5,4,4,3},
+        {0x10,0x80000028u,1u<<22, 0, 0,5,1,1,0,0},    /* empty lists */
+        {0x0b,0x80000028u,1u<<22,-1,-1,5,8,8,8,8},    /* lists without an end */
+        {0x0a,0x80000028u,1u<<22, 8, 7,5,8,8,8,7},    /* no 0Bh; eight caches fit */
+        {0x10,0x80000028u,~(1u<<22),4,3,5,0,4,0,3},   /* no TopologyExtensions: 1Dh is reserved */
+        {0x10,0x80000026u,1u<<22, 4, 3,5,5,4,4,3},
+        {0x10,0x80000025u,1u<<22, 4, 3,5,5,0,4,0},
+        {0x10,0x80000020u,1u<<22, 4, 3,5,5,0,4,0},
+        {0x10,0x8000001du,1u<<22, 4, 3,5,5,0,4,0},
+        {0x10,0x8000001cu,1u<<22, 4, 3,5,0,0,0,0},
+        {0x10,0x80000007u,1u<<22, 4, 3,5,0,0,0,0},
+        {0x10,0x80000005u,1u<<22, 4, 3,4,0,0,0,0},
+        {0x10,0x80000001u,1u<<22, 4, 3,0,0,0,0,0},
+        {0x01,0x80000000u,1u<<22, 4, 3,0,0,0,0,0}};
     for (unsigned n=0;n<sizeof(t)/sizeof(t[0]);++n) {
         memset(&m,0x5a,sizeof m); memset(&other,0,sizeof other);
-        other.on=1; other.max_ext=t[n].max_ext; other.ext_ecx=t[n].ecx; other.l3_at=t[n].l3_at; other.end_at=t[n].end_at;
+        other.on=1; other.max_std=t[n].max_std; other.max_ext=t[n].max_ext; other.ext_ecx=t[n].ecx;
+        other.caches=t[n].caches; other.levels=t[n].levels;
         stock_cpuid_capture(&m);
         other.on=0;
-        CHECK(!other.beyond && other.asked_1d==t[n].asked);
-        CHECK(m.max_std==0xb0000000u && m.max_ext==t[n].max_ext && m.signature==0xb0000100u && m.basic_ecx==0xb0000102u && m.basic_edx==0xb0000103u);
+        CHECK(!other.beyond && other.asked_1d==t[n].asked_1d && other.asked_26==t[n].asked_26);
+        CHECK(m.max_std==t[n].max_std && m.max_ext==t[n].max_ext && m.signature==0xb0000100u && m.basic_ecx==0xb0000102u && m.basic_edx==0xb0000103u);
         CHECK(m.ext_ecx==(t[n].max_ext>0x80000000u ? t[n].ecx : 0) && m.ext_edx==(t[n].max_ext>0x80000000u ? 0xb0000113u : 0));
+        CHECK(m.topology_ebx==(t[n].max_std>=0xb ? 0xb0000b01u : 0));
+        CHECK(m.ext8_ebx==(t[n].max_ext>=0x80000008u ? 0xb0000811u : 0) && m.ext21_eax==(t[n].max_ext>=0x80000021u ? 0xb0002110u : 0));
         for (unsigned i=0;i<StockCpuidTakenLeaves;++i)
             for (unsigned k=0;k<4;++k) CHECK(m.word[i][k]==(i<t[n].taken ? 0xb0000010u|(2+i)<<8|k : 0));
-        if (t[n].l3<0) CHECK(!m.l3[0] && !m.l3[1] && !m.l3[2] && !m.l3[3]);
-        else CHECK(m.l3[0]==0x163 && m.l3[1]==0x100u+(unsigned)t[n].l3 && m.l3[2]==0x200u+(unsigned)t[n].l3 && m.l3[3]==0x300u+(unsigned)t[n].l3);
+        for (unsigned i=0;i<StockCpuidListed;++i) {
+            CHECK(m.cache[i][0]==(i<t[n].kept_1d ? 0x143u : 0));
+            for (unsigned k=1;k<4;++k) CHECK(m.cache[i][k]==(i<t[n].kept_1d ? k*0x100+i : 0));
+            CHECK(m.level_ecx[i]==(i<t[n].kept_26 ? (i+1)<<8|i : 0));
+        }
     }
     return 0;
 }
@@ -271,8 +285,7 @@ int main(void)
     FIELD(UINT32,IntControl)=0; CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec)); /* V_INTR_MASKING is not optional */
     FIELD(UINT32,IntControl)=1u<<24;
 
-    /* CPUID in real/protected mode keeps the hidden upper halves; ECX is
-     * not an input of any leaf. */
+    /* CPUID in real/protected mode keeps the hidden upper halves. */
     const UINT64 upper=UINT64_C(0xcafeabcd00000000);
     FIELD(UINT64,Rip)=0x2310; FIELD(UINT64,Rax)=upper;
     regs[0]=regs[1]=regs[2]=upper|0xfeedu;
@@ -300,6 +313,13 @@ int main(void)
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker && (UINT32)FIELD(UINT64,Rax)==0xc0de0000u && (UINT32)regs[0]==0xc0de0001u &&
           (UINT32)regs[1]==0xc0de0002u && (UINT32)regs[2]==0xc0de0003u);
     for (unsigned i=0;i<4;++i) stock_cpuid_image.word[1][i]=0;
+    /* ECX selects the subleaf, the upper half of RCX does not: the core level
+     * as vCPU 2 of 3 reads it, on a machine with leaf 0Bh. */
+    stock_cpuid_image.topology=1;
+    FIELD(UINT64,Rax)=0xb; regs[1]=upper|1; stopped(0x72,0,2); r=stock_exit_cpuid(vmcb,regs,0,2,3);
+    CHECK(r.outcome==StockOutcomeAdvance && !r.marker && (UINT32)FIELD(UINT64,Rax)==2 && (UINT32)regs[0]==3 &&
+          (UINT32)regs[1]==0x201 && (UINT32)regs[2]==2);
+    stock_cpuid_image.topology=0;
     /* The name of a hypervisor: none, and no leaf outside the policy either. */
     FIELD(UINT64,Rax)=0x40000000u; stopped(0x72,0,2); r=stock_exit_cpuid(vmcb,regs,0,0,1);
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker && !(UINT32)FIELD(UINT64,Rax) && !(UINT32)regs[0] && !(UINT32)regs[1] && !(UINT32)regs[2]);

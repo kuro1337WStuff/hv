@@ -14,18 +14,135 @@ static int answers(uint32_t leaf, uint32_t a, uint32_t b, uint32_t c, uint32_t d
     return r && r->eax==a && r->ebx==b && r->ecx==c && r->edx==d;
 }
 
-/* The image of a machine whose package L3 word is `edx` and whose level 3
- * subleaf is `a`, `b`, `c`: the L3 word the guest reads. */
+/* The image of a machine whose package L3 word is `edx` and whose fourth cache
+ * is `a`, `b`, `c`: the L3 word the guest reads. */
 static uint32_t l3_word(uint32_t edx, uint32_t a, uint32_t b, uint32_t c)
 {
     StockCpuidMachine m;
     StockCpuidImage image;
     uint32_t w[4]={0,0,0,0};
     memset(&m,0,sizeof m); memset(&image,0x5a,sizeof image);
-    m.word[StockCpuidTakenL3][3]=edx; m.l3[0]=a; m.l3[1]=b; m.l3[2]=c;
+    m.word[StockCpuidTakenL3][3]=edx;
+    m.cache[0][0]=0x121; m.cache[1][0]=0x122; m.cache[2][0]=0x143;
+    m.cache[3][0]=a; m.cache[3][1]=b; m.cache[3][2]=c;
     stock_cpuid_take(&m,&image);
-    (void)stock_cpuid_answer(&image,0x80000006u,0,1,w);
+    (void)stock_cpuid_answer(&image,0x80000006u,0,0,1,w);
     return w[3];
+}
+
+/* Does vCPU `k` of `n` read these four words? */
+static int reads(const StockCpuidImage *image, uint32_t leaf, uint32_t sub, unsigned k, unsigned n,
+                 uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+    uint32_t w[4];
+    memset(w,0xa5,sizeof w);
+    return stock_cpuid_answer(image,leaf,sub,k,n,w)==StockCpuidAnswered && w[0]==a && w[1]==b && w[2]==c && w[3]==d;
+}
+
+/* A machine with every topology leaf. Its own counts and IDs, none of which
+ * the guest may see, are 32 processors, two threads and APIC ID 1Fh. */
+static StockCpuidMachine large(void)
+{
+    static const uint32_t caches[4][4]={{0x00004121,0x02c0003f,0x3f,0},{0x00004122,0x01c0003f,0x3f,0},
+                                        {0x00004143,0x03c0003f,0x3ff,2},{0x0003c163,0x03c0003f,0x7fff,1}};
+    StockCpuidMachine m;
+    memset(&m,0,sizeof m);
+    m.max_std=0x10; m.max_ext=0x80000028u; m.ext_ecx=1u<<22; m.topology_ebx=2;
+    memcpy(m.cache,caches,sizeof caches);
+    for (unsigned i=0;i<4;++i) m.level_ecx[i]=(i+1)<<8|i;
+    return m;
+}
+
+/* The topology leaves for one to 255 vCPUs, and on machines that lack them. */
+static int topology(void)
+{
+    static const struct { unsigned n, k; uint32_t s; } t[]={{1,0,0},{2,0,1},{2,1,1},{3,2,2},{4,0,2},{4,3,2},{8,7,3},{9,8,4},{255,0,8},{255,254,8}};
+    static const uint32_t far_sub[]={0x100,0x12345678u,0x80000000u,0xffffffffu};
+    static StockCpuidMachine m;
+    static StockCpuidImage image;
+    m=large(); memset(&image,0x5a,sizeof image); stock_cpuid_take(&m,&image);
+    for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) {
+        const unsigned n=t[i].n, k=t[i].k;
+        const uint32_t s=t[i].s;
+        /* 0Bh: a core of one thread, then n cores (vol. 3 pp. 1963-1965). */
+        CHECK(reads(&image,0xb,0,k,n,0,1,0x100,k) && reads(&image,0xb,1,k,n,s,n,0x201,k) && reads(&image,0xb,2,k,n,0,0,2,k));
+        /* 8000_001Dh: the machine's shapes; only the L3 is shared (pp. 1993-1995). */
+        CHECK(reads(&image,0x8000001du,0,k,n,0x121,0x02c0003f,0x3f,0) && reads(&image,0x8000001du,1,k,n,0x122,0x01c0003f,0x3f,0));
+        CHECK(reads(&image,0x8000001du,2,k,n,0x143,0x03c0003f,0x3ff,2) && reads(&image,0x8000001du,3,k,n,0x163|(n-1)<<14,0x03c0003f,0x7fff,1));
+        CHECK(reads(&image,0x8000001du,4,k,n,0,0,0,0));
+        /* 8000_001Eh: unit k with one thread, node 0 of one (pp. 1995-1996). */
+        CHECK(reads(&image,0x8000001eu,0,k,n,k,k,0,0) && reads(&image,0x8000001eu,7,k,n,k,k,0,0));
+        /* 8000_0026h: core, complex, die, socket (pp. 2005-2006). */
+        CHECK(reads(&image,0x80000026u,0,k,n,0,1,0x100,k) && reads(&image,0x80000026u,1,k,n,s,n,0x201,k));
+        CHECK(reads(&image,0x80000026u,2,k,n,s,n,0x302,k) && reads(&image,0x80000026u,3,k,n,s,n,0x403,k));
+        CHECK(reads(&image,0x80000026u,4,k,n,0,0,4,k) && reads(&image,0x80000026u,8,k,n,0,0,8,k));
+        for (unsigned f=0;f<sizeof(far_sub)/sizeof(far_sub[0]);++f) {
+            CHECK(reads(&image,0xb,far_sub[f],k,n,0,0,far_sub[f]&0xff,k) && reads(&image,0x80000026u,far_sub[f],k,n,0,0,far_sub[f]&0xff,k));
+            CHECK(reads(&image,0x8000001du,far_sub[f],k,n,0,0,0,0));
+        }
+        CHECK(reads(&image,0x80000001u,0,k,n,0x00020f32,0,0x00400001|(n>1 ? 2u : 0),0x2191fbfd));
+    }
+    /* The largest functions: the machine's, and never less than the board
+     * needs for its own leaves. */
+    CHECK(reads(&image,0,0,0,1,0x10,0x68747541,0x444d4163,0x69746e65) && reads(&image,0x80000000u,0,0,1,0x80000028u,0x68747541,0x444d4163,0x69746e65));
+    m.max_std=1; m.max_ext=0x80000001u; stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,0,0,0,1,6,0x68747541,0x444d4163,0x69746e65) && reads(&image,0x80000000u,0,0,1,0x80000008u,0x68747541,0x444d4163,0x69746e65));
+    /* A machine without 0Bh: no processor counted at the thread level. */
+    m=large(); m.topology_ebx=0xffff0000u; stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,0xb,0,1,2,0,0,0,0) && reads(&image,0xb,1,1,2,0,0,0,0) && reads(&image,0xb,2,1,2,0,0,0,0));
+    /* TopologyExtensions stands for 1Dh and 1Eh: none of the three without the
+     * bit, or when the machine ends before 1Eh. */
+    for (unsigned lacks=0;lacks<2;++lacks) {
+        m=large();
+        if (lacks) m.ext_ecx=~(1u<<22); else m.max_ext=0x8000001du;
+        stock_cpuid_take(&m,&image);
+        CHECK(reads(&image,0x80000001u,0,1,2,0x00020f32,0,3,0x2191fbfd));
+        CHECK(reads(&image,0x8000001du,0,1,2,0,0,0,0) && reads(&image,0x8000001du,3,1,2,0,0,0,0) && reads(&image,0x8000001eu,0,1,2,0,0,0,0));
+    }
+    /* 8000_0026h: absent, and with two of the four levels. */
+    m=large(); memset(m.level_ecx,0,sizeof m.level_ecx); stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,0x80000026u,0,1,2,0,0,0,0) && reads(&image,0x80000026u,1,1,2,0,0,0,0));
+    m.level_ecx[0]=0x100; m.level_ecx[1]=0x401; stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,0x80000026u,0,2,3,0,1,0x100,2) && reads(&image,0x80000026u,1,2,3,2,3,0x401,2) && reads(&image,0x80000026u,2,2,3,0,0,2,2));
+    /* Nothing behind the end of a list is shown. */
+    m=large(); m.cache[1][0]=0x5a5a5a40u; m.level_ecx[1]=0xffff00ffu; stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,0x8000001du,0,1,2,0x121,0x02c0003f,0x3f,0) && reads(&image,0x8000001du,1,1,2,0,0,0,0) && reads(&image,0x8000001du,3,1,2,0,0,0,0));
+    CHECK(reads(&image,0x80000026u,0,1,2,0,1,0x100,1) && reads(&image,0x80000026u,1,1,2,0,0,1,1) && reads(&image,0x80000026u,3,1,2,0,0,3,1));
+    return 0;
+}
+
+/* A machine with every bit set, as vCPU 1 of 4: the words of the leaves that
+ * have any, literal, and zero in every other leaf up to 40h. */
+static int every_bit(void)
+{
+    static const struct { uint32_t leaf, w[4]; } t[]={
+        {0x00000000u,{0xffffffff,0x68747541,0x444d4163,0x69746e65}},
+        {0x00000001u,{0x00020f32,0x01040800,0x00982201,0x1789f3fd}},
+        {0x00000006u,{4,0,0,0}},
+        {0x0000000bu,{0,1,0x100,1}},
+        {0x80000000u,{0xffffffff,0x68747541,0x444d4163,0x69746e65}},
+        {0x80000001u,{0x00020f32,0,0x00400003,0x2191fbfd}},
+        {0x80000008u,{0x00003020,0x20100004,0x00002003,0}},
+        {0x8000001du,{0xfc003fff,0xffffffff,0xffffffff,0xffffffff}},
+        {0x8000001eu,{1,1,0,0}},
+        {0x80000021u,{0x60014266,0,0,0}},
+        {0x80000026u,{2,4,0xff00,1}}};
+    static StockCpuidMachine every;
+    static StockCpuidImage full;
+    memset(&every,0xff,sizeof every);
+    stock_cpuid_take(&every,&full);
+    unsigned listed=0;
+    for (unsigned high=0;high<2;++high) for (uint32_t i=0;i<=0x40;++i) {
+        const uint32_t leaf=high<<31|i;
+        unsigned at=0;
+        if (leaf>=0x80000002u && leaf<=0x80000006u) continue; /* the taken leaves */
+        while (at<sizeof(t)/sizeof(t[0]) && t[at].leaf!=leaf) ++at;
+        if (at==sizeof(t)/sizeof(t[0])) CHECK(reads(&full,leaf,0,1,4,0,0,0,0));
+        else { ++listed; CHECK(reads(&full,leaf,0,1,4,t[at].w[0],t[at].w[1],t[at].w[2],t[at].w[3])); }
+    }
+    CHECK(listed==sizeof(t)/sizeof(t[0]));
+    CHECK(reads(&full,0x40000000u,0,1,4,0,0,0,0) && reads(&full,0x40000001u,0,1,4,0,0,0,0));
+    return 0;
 }
 
 int main(void)
@@ -87,7 +204,7 @@ int main(void)
         for (unsigned end=0;end<2;++end)
             for (unsigned i=0;i<StockCpuidTakenLeaves;++i) {
                 const unsigned n=counts[c], k=end ? n-1 : 0;
-                CHECK(stock_cpuid_answer(&image,0x80000002u+i,k,n,w)==StockCpuidAnswered);
+                CHECK(stock_cpuid_answer(&image,0x80000002u+i,end,k,n,w)==StockCpuidAnswered);
                 for (unsigned r=0;r<4;++r) CHECK(w[r]==0xa0b0c000u+i*16+r);
             }
     /* A leaf the processor below did not have was captured as zero. */
@@ -96,8 +213,9 @@ int main(void)
     memset(&none,0x5a,sizeof none);
     stock_cpuid_take(&nothing,&none);
     for (unsigned i=0;i<StockCpuidTakenLeaves;++i) {
-        CHECK(stock_cpuid_answer(&none,0x80000002u+i,0,1,w)==StockCpuidAnswered && !w[0] && !w[1] && !w[2] && !w[3]);
+        CHECK(stock_cpuid_answer(&none,0x80000002u+i,0,0,1,w)==StockCpuidAnswered && !w[0] && !w[1] && !w[2] && !w[3]);
     }
+    CHECK(!topology() && !every_bit());
 
     /* L3: the package's sum becomes the size of one cache, nothing else of the
      * word moves. 16 ways, 64 bytes, 32768 sets are 32 MB = 40h units of 512
@@ -113,22 +231,8 @@ int main(void)
     CHECK(l3_word(0x02009140u,0,0,0)==0x02009140u);                           /* no subleaf */
     CHECK(l3_word(0xffffffffu,0x00000163u,0xffffffffu,0xffffffffu)==0xffffffffu); /* 2^64 bytes wrap to nothing */
 
-    /* No other answer depends on the machine: with every bit set and with
-     * none, all other leaves read the same. */
-    static StockCpuidMachine every;
-    static StockCpuidImage full;
-    memset(&every,0xff,sizeof every);
-    stock_cpuid_take(&every,&full);
-    for (unsigned i=0;i<StockCpuidRowCount;++i) for (unsigned end=0;end<2;++end) {
-        const uint32_t leaf=end ? stock_cpuid_rows[i].last : stock_cpuid_rows[i].first;
-        uint32_t other[4];
-        if (leaf>=0x80000002u && leaf<=0x80000006u) continue;
-        CHECK(stock_cpuid_answer(&full,leaf,1,4,w)==StockCpuidAnswered && stock_cpuid_answer(&none,leaf,1,4,other)==StockCpuidAnswered);
-        CHECK(!memcmp(w,other,sizeof w));
-    }
-
-    /* What a vCPU reads. One vCPU: every word is the table's, at both ends of
-     * every range. */
+    /* What a vCPU reads on a machine that adds nothing. One vCPU: every word
+     * is the table's, at both ends of every range. */
     static const struct { uint32_t first, last, w[4]; } today[]={
         {0x00000000u,0x00000000u,{6,0x68747541,0x444d4163,0x69746e65}},
         {0x00000001u,0x00000001u,{0x00020f32,0x00010800,0x00982201,0x0789f3fd}},
@@ -143,8 +247,8 @@ int main(void)
         {0x80000008u,0x80000008u,{0x00003020,0x00100000,0,0}},
         {0x80000009u,0x8000ffffu,{0,0,0,0}}};
     for (unsigned i=0;i<sizeof(today)/sizeof(today[0]);++i) {
-        CHECK(stock_cpuid_answer(&image,today[i].first,0,1,w)==StockCpuidAnswered && !memcmp(w,today[i].w,sizeof w));
-        CHECK(stock_cpuid_answer(&image,today[i].last,0,1,w)==StockCpuidAnswered && !memcmp(w,today[i].w,sizeof w));
+        CHECK(stock_cpuid_answer(&none,today[i].first,0,0,1,w)==StockCpuidAnswered && !memcmp(w,today[i].w,sizeof w));
+        CHECK(stock_cpuid_answer(&none,today[i].last,0,0,1,w)==StockCpuidAnswered && !memcmp(w,today[i].w,sizeof w));
     }
     /* Several vCPUs (AMD APM vol. 3 App. E, Table E-5 p. 2007, ApicIdSize
      * p. 1985): leaf 1 EBX carries the asking vCPU in [31:24] and n in
@@ -166,12 +270,12 @@ int main(void)
             if (leaf==1) { want[1]=many[m].ebx1; want[3]=0x1789f3fd; }
             if (leaf==0x80000001u) want[2]=0x00000003;
             if (leaf==0x80000008u) want[2]=many[m].ecx8;
-            CHECK(stock_cpuid_answer(&image,leaf,many[m].k,many[m].n,w)==StockCpuidAnswered && !memcmp(w,want,sizeof w));
+            CHECK(stock_cpuid_answer(&none,leaf,0,many[m].k,many[m].n,w)==StockCpuidAnswered && !memcmp(w,want,sizeof w));
         }
     /* A leaf without a row answers no words but zero, for any vCPU. */
     for (unsigned i=0;i<sizeof(outside)/sizeof(outside[0]);++i) {
         memset(w,0xa5,sizeof w);
-        CHECK(stock_cpuid_answer(&image,outside[i],1,2,w)==StockCpuidUnlisted && !w[0] && !w[1] && !w[2] && !w[3]);
+        CHECK(stock_cpuid_answer(&image,outside[i],0,1,2,w)==StockCpuidUnlisted && !w[0] && !w[1] && !w[2] && !w[3]);
     }
     /* A count of 0 or above 255, or an index that is not below the count, is
      * refused, not clamped, and nothing is written: for a leaf of the table
@@ -180,9 +284,9 @@ int main(void)
     for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i) for (unsigned taken=0;taken<2;++taken) {
         static const uint32_t left[4]={0xa5a5a5a5,0xa5a5a5a5,0xa5a5a5a5,0xa5a5a5a5};
         memcpy(w,left,sizeof w);
-        CHECK(stock_cpuid_answer(&image,taken ? 0x80000002u : 1u,bad[i].k,bad[i].n,w)==StockCpuidBadVcpu && !memcmp(w,left,sizeof w));
+        CHECK(stock_cpuid_answer(&image,taken ? 0x80000002u : 1u,0,bad[i].k,bad[i].n,w)==StockCpuidBadVcpu && !memcmp(w,left,sizeof w));
     }
     puts("stock exit cpuid: PASS (table exact; hypervisor range zero; name and caches the machine's, one L3; outside leaves have no row; "
-         "one vCPU, 2..255 per Table E-5)");
+         "one vCPU, 2..255 per Table E-5; topology leaves for 1..255 and absent; every machine bit masked)");
     return 0;
 }

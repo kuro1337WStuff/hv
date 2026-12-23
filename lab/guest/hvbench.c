@@ -1383,9 +1383,8 @@ static void cpuid_text(unsigned leaf, char text[13])
 
 /** "1" or "0": bit @bit of register @reg (0 EAX .. 3 EDX) of extended CPUID leaf @leaf, or "unknown"
  * when CPUID Fn8000_0000 EAX (the highest extended leaf) is below @leaf. The gate keeps the program
- * from reading a leaf the processor does not report. Under the lab hypervisor the reported maximum is
- * 8000_0008h, so Fn8000_0021 reads "unknown" there (its table answers 8000_0009h to 8000_FFFFh with
- * zeros; it does not stop the guest). Used for Fn8000_0021_EAX[2] (LFENCE is always dispatch
+ * from reading a leaf the processor does not report. Under the lab hypervisor the maximum and the
+ * flag of Fn8000_0021 are those of the processor below. Used for Fn8000_0021_EAX[2] (LFENCE is always dispatch
  * serializing) and Fn8000_0007_EDX[8] (invariant TSC). */
 static const char *cpuid_flag(unsigned leaf, unsigned reg, unsigned bit)
 {

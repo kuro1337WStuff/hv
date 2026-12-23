@@ -253,9 +253,9 @@ static void sim_cpuid(int regs[4], unsigned leaf)
     static const StockCpuidImage machine = {0}; /* the leaves the board takes from the machine: no name, no caches */
     uint32_t word[4];
     if (!hv_present || leaf < 0x80000000u) { __cpuid(regs, (int)leaf); return; }
-    (void)stock_cpuid_answer(&machine, 0x80000000u, 0, 1, word);
+    (void)stock_cpuid_answer(&machine, 0x80000000u, 0, 0, 1, word);
     if (leaf > word[0]) ++cpuid_beyond_max;
-    (void)stock_cpuid_answer(&machine, leaf, 0, 1, word);
+    (void)stock_cpuid_answer(&machine, leaf, 0, 0, 1, word);
     for (unsigned i = 0; i < 4; ++i) regs[i] = (int)word[i];
 }
 static UINT64 spoil_log_at;   /* wire request at which one write to the benchmark's log file fails */
