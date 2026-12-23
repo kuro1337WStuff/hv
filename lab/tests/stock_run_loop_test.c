@@ -230,6 +230,25 @@ static int booking_first(void)
     return 0;
 }
 
+/* DR0-DR3 are 0 and no host breakpoint is enabled at the first entry; what the
+ * guest loads into them afterwards stays. */
+static UINT64 dr_seen[2][8];
+static void look_at_dr(unsigned n) { if (n<2) memcpy(dr_seen[n],harness_dr,sizeof harness_dr); }
+static void guest_loads_dr(UINT8 *vmcb, UINT64 *frame) { cpuid0(vmcb,frame); for (unsigned i=0;i<4;++i) harness_dr[i]=0x5000+i; }
+static int debug_registers(void)
+{
+    static const HarnessExit script[1]={{0x72,0,0,2,guest_loads_dr}};
+    CHECK(fresh());
+    for (unsigned i=0;i<8;++i) harness_dr[i]=0x1000+i;
+    harness_on_entry=look_at_dr;
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,1);
+    harness_on_entry=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+    CHECK(dr_seen[0][7]==0x400);
+    for (unsigned i=0;i<4;++i) CHECK(!dr_seen[0][i] && dr_seen[1][i]==0x5000+i);
+    return 0;
+}
+
 static unsigned clock_reads, clock_unlocked;
 static uint64_t elapsed_under_lock(void *context)
 {
@@ -297,6 +316,67 @@ static int debugctl_and_db(void)
     return 0;
 }
 
+/* A #UD behind MOV SS or STI, whose injected delivery then meets a page that is
+ * not executable yet: the page is admitted and the #UD injected again. */
+static struct { UINT64 event, rip; UINT32 shadow; } delivered[4];
+static void look_at_shadow(unsigned n)
+{
+    UINT8 *vmcb=page;
+    if (n<4) { delivered[n].event=FIELD(UINT64,0xa8); delivered[n].rip=FIELD(UINT64,Rip); delivered[n].shadow=FIELD(UINT32,0x68); }
+}
+static void in_shadow(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT32,0x68)=1; }
+static void ud_interrupted(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,0x88)=0x80000306u; }
+static int exception_in_shadow(void)
+{
+    static const HarnessExit script[2]={{0x46,0,0,0,in_shadow},{0x400,(1ull<<32)|0x15,0x600000,0,ud_interrupted}};
+    CHECK(fresh() && harness_ram(0x600000,0x200000));
+    harness_on_entry=look_at_shadow;
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,2);
+    harness_on_entry=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3);
+    for (unsigned i=1;i<3;++i) CHECK(delivered[i].event==0x80000306u && delivered[i].shadow==1);
+    return 0;
+}
+
+/* The same page fault in an event the processor delivers itself behind MOV SS
+ * or STI: INT3, INT 50h, #PF. The board goes on as it does without a shadow,
+ * and leaves the shadow as the exit saved it. */
+static UINT64 cut; static UINT32 saved;
+static void delivery_cut(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,0x88)=cut; FIELD(UINT32,0x68)=saved; }
+static int delivery_in_shadow(void)
+{
+    static const HarnessExit script[1]={{0x400,(1ull<<32)|0x15,0x600000,0,delivery_cut}};
+    static const UINT64 event[3]={0x80000303u,0x80000450u,UINT64_C(0x280000b0e)};
+    for (unsigned i=0;i<3;++i) {
+        UINT64 plain=0, rip=0;
+        cut=event[i];
+        for (saved=0;saved<2;++saved) {
+            CHECK(fresh() && harness_ram(0x600000,0x200000));
+            harness_on_entry=look_at_shadow;
+            const char *stop=harness_run(&board,&cpu,&vcpu,script,1);
+            harness_on_entry=0;
+            CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && delivered[1].shadow==saved);
+            if (!saved) { plain=delivered[1].event; rip=delivered[1].rip; }
+            CHECK(delivered[1].event==plain && delivered[1].rip==rip && (i<2 || plain==event[2]));
+        }
+    }
+    return 0;
+}
+
+/* A #DB at every exit: each is injected, and the exception line stays bounded. */
+static int debug_storm(void)
+{
+    static HarnessExit script[1000];
+    unsigned lines=0;
+    for (unsigned i=0;i<1000;++i) script[i].exitcode=0x41;
+    CHECK(fresh());
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,1000);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1001);
+    for (const char *at=harness_serial;(at=strstr(at,"HV:EXC="))!=0;++at) ++lines;
+    CHECK(lines<=8);
+    return 0;
+}
+
 /* A vCPU that stock_vcpu_ready() has not prepared is refused by name. */
 static int not_ready(void)
 {
@@ -315,9 +395,13 @@ int main(void)
     CHECK(!inbox());
     CHECK(!stop_in_guest());
     CHECK(!booking_first());
+    CHECK(!debug_registers());
     CHECK(!real_time_clock());
     CHECK(!debugctl_and_db());
+    CHECK(!exception_in_shadow());
+    CHECK(!delivery_in_shadow());
+    CHECK(!debug_storm());
     CHECK(!not_ready());
-    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer; the guest's real-time clock on the board clock and under the lock; a #DB clears DebugCtl)");
+    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer; the guest's real-time clock on the board clock and under the lock; a #DB clears DebugCtl; a page fault inside a delivery in an interrupt shadow is repaired and the shadow kept)");
     return 0;
 }

@@ -273,11 +273,12 @@
 #endif
 
 /** Defined only in the multiprocessor fixture images: 1 the guest, 2 its
- * absent-processor variant, 3 to 6 the four whose start pages must be refused
- * (the guest differs, the board does not; SF_MODE_ in smp_fixture.h). */
+ * absent-processor variant, 3 to 6 the four whose start pages must be refused,
+ * 7 the #DB storm (the guest differs, the board does not; SF_MODE_ in
+ * smp_fixture.h). */
 #ifdef HV_SMP_FIXTURE
-#if HV_SMP_FIXTURE < 1 || HV_SMP_FIXTURE > 6
-#error hv_config.h: HV_SMP_FIXTURE is 1 to 6
+#if HV_SMP_FIXTURE < 1 || HV_SMP_FIXTURE > 7
+#error hv_config.h: HV_SMP_FIXTURE is 1 to 7
 #endif
 #if !defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2
 #error hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only
@@ -326,6 +327,21 @@
 #error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only
 #endif
 
+/** 1 in the breakpoints image, 2 in its negative, whose
+ * stock_breakpoint_hits() finds nothing (stock_breakpoint.h), 0 in every other
+ * image: the board's one vCPU starts in breakpoint_guest.asm. */
+#ifndef HV_BREAKPOINTS
+#define HV_BREAKPOINTS 0
+#endif
+#if HV_BREAKPOINTS < 0 || HV_BREAKPOINTS > 2
+#error hv_config.h: HV_BREAKPOINTS is 0, 1 or 2
+#endif
+#if HV_BREAKPOINTS && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 1
+#error hv_config.h: HV_BREAKPOINTS is not built with HV_STOCK_SMP = 1 or 2
+#endif
+#if HV_BREAKPOINTS && (defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE)
+#error hv_config.h: HV_BREAKPOINTS is not built together with another guest or a fault
+#endif
 /** 1 only in the two `wrongfault` images: three wrong answers to a refused
  * register access (the head of this file). */
 #ifndef HV_FAULT_REG
@@ -397,8 +413,10 @@ enum {
  * dead (HV_FEXIT_EVENTS); 61h the stress guest (HV_SMP_STRESS), 62h to 67h the
  * same with HV_FAULT_SMP 1 to 6; 70h the observation image of the processor
  * start (HV_APSTART_OBSERVE); 71h to 74h the multiprocessor fixture with start
- * pages the board must refuse (HV_SMP_FIXTURE 3 to 6); 91h the event fixture and
- * 94h the multiprocessor fixture with HV_FAULT_REG, 90h more than without it. */
+ * pages the board must refuse (HV_SMP_FIXTURE 3 to 6), 75h its #DB storm
+ * (HV_SMP_FIXTURE 7); 91h the event fixture and 94h the multiprocessor fixture
+ * with HV_FAULT_REG, 90h more than without it; A1h the breakpoint guest and A2h
+ * its negative (HV_BREAKPOINTS). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -426,6 +444,8 @@ enum {
 #define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)
 #elif HV_FEXIT_EVENTS
 #define HV_CFG_FIXTURE (0x50 + HV_FEXIT_EVENTS)
+#elif HV_BREAKPOINTS
+#define HV_CFG_FIXTURE (0xa0 + HV_BREAKPOINTS)
 #elif HV_APSTART_OBSERVE
 #define HV_CFG_FIXTURE 0x70
 #else

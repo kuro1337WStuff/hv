@@ -21,7 +21,7 @@
 #include "stock_dxe_admit.h"
 #include "stock_pei_admit.h"
 #include "stock_flash_noop.h"
-#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS
+#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
 #ifdef HV_SMP_FIXTURE
@@ -74,6 +74,11 @@ extern const EventFixtureGate TscGates[], TscGatesEnd[];
 /* fexit_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
 extern const UINT8 FxStart[], FxEnd[];
 extern const EventFixtureGate FxGates[], FxGatesEnd[];
+#endif
+#if HV_BREAKPOINTS
+/* breakpoint_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
+extern const UINT8 BpStart[], BpEnd[];
+extern const EventFixtureGate BpGates[], BpGatesEnd[];
 #endif
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 #if HV_STOCK_SMP >= 2
@@ -964,7 +969,7 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
     (void)frame;
     UINT64 nr=FIELD(UINT64,NextRip), ip=FIELD(UINT64,Rip);
     if (FIELD(UINT64,Flags)&0x100u) return stock_exit_terminal("HLT WITH TF","UNH");
-    (void)stock_event_insn_done(&c->vcpu->events,vmcb,(nr>ip && nr<=ip+15)?nr:ip+1); /* refuses only with TF */
+    (void)stock_event_insn_done(&c->vcpu->events,vmcb,(nr>ip && nr<=ip+15)?nr:ip+1,0); /* refuses only with TF */
 #if HV_STOCK_SMP >= 2
     /* Step B of the next pass finds the vCPU halted and waits. */
     if (c->board->smp) { c->vcpu->halted=1; return stock_exit_resume(); }
@@ -1045,7 +1050,7 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
         if (stock_data_walk(vmcb,c->board->arena,rsp,FALSE,&wr) && q35_low_ram_span(&stock_ram,wr.gpa,8,&pa2)) ret=*(volatile UINT64 *)(UINTN)pa2;
         stock_uart("HV:EXC="); stock_uart_hex(vec); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":I1="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2)); stock_uart(":OP="); stock_uart_hex(op); if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); }
         stock_uart(":RSP="); stock_uart_hex(rsp); stock_uart(":RET="); stock_uart_hex(ret);
-        stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":GPA="); stock_uart_hex(w.gpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":DR6="); stock_uart_hex(FIELD(UINT64,Dr6)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); stock_uart(":TPR="); stock_uart_hex(c->vcpu->apic.tpr);
+        stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":GPA="); stock_uart_hex(w.gpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":DR6="); stock_uart_hex(FIELD(UINT64,Dr6)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); stock_uart(":EI="); stock_uart_hex(FIELD(UINT64,0x88)); stock_uart(":TPR="); stock_uart_hex(c->vcpu->apic.tpr);
         UINT64 pab=0;
         if (q35_low_ram_span(&stock_ram,w.gpa,16,&pab)) { stock_uart(":B="); stock_uart_hex(*(volatile UINT64 *)(UINTN)pab); stock_uart("_"); stock_uart_hex(*(volatile UINT64 *)(UINTN)(pab+8)); }
         STOCK_LINE_VCPU(c->board,c->vcpu); stock_uart("\r\n"); ++gexc_log;
@@ -1192,11 +1197,6 @@ static StockExitResult stock_handle_cr(void *context, UINT8 *vmcb, UINT64 frame[
 {
     StockExitCtx *c=context;
     return stock_exit_cr(vmcb,frame,&c->vcpu->apic.tpr);
-}
-static StockExitResult stock_handle_dr(void *context, UINT8 *vmcb, UINT64 frame[14])
-{
-    (void)context;
-    return stock_exit_dr(vmcb,frame);
 }
 
 /** WBINVD (89h): retired as a no-op only under the VMware outer hypervisor
@@ -1356,7 +1356,7 @@ static StockExitResult stock_handle_nmi(void *context, UINT8 *vmcb, UINT64 frame
  * on purpose: the dispatcher contains it before any handler runs. */
 static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitCrAccess]=stock_handle_cr,
-    [StockExitDrAccess]=stock_handle_dr,
+    [StockExitDrAccess]=stock_handle_refuse,
     [StockExitException]=stock_handle_exception,
 #if HV_FORCED_EXIT
     [StockExitIntr]=stock_handle_intr,
@@ -1883,8 +1883,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  *     1 across the entry (stock_forced_exit.h); an interrupt that ended the
  *     guest's run (60h) is taken before the board lock, and step 6 accounts
  *     for it
- *   3 snapshot EXITCODE/EXITINFO/RIP; restore the exception policy after an
- *     injection; stop on FERR freeze
+ *   3 snapshot EXITCODE/EXITINFO/RIP; stop on FERR freeze
  *   4 account for the entry's events (stock_event_exited): the xAPIC TPR
  *     follows a guest CR8 write (V_TPR), an offered vector the processor
  *     took is accepted, EVENTINJ is consumed and an interrupted delivery
@@ -1978,7 +1977,14 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         v->index>=board->router.count ? "VCPU NOT READY" :
 #endif
         board->router.vcpu[v->index].apic!=&v->apic ? "VCPU NOT READY" : stock_board_take(board,v);
-    if (!reason) { held=1; reason=stock_vcpu_passes(board,cpu,v,&held); }
+    if (!reason) {
+        held=1;
+        /* L1 uses no breakpoint. Disable what the host left before its
+         * addresses go; a wait before the first VMRUN runs with GIF = 1. */
+        __writedr(7,0x400);
+        stock_vcpu_debug_addresses_cold();
+        reason=stock_vcpu_passes(board,cpu,v,&held);
+    }
     /* An earlier stop keeps its name: a loser never reports its own. */
     const int stopper=stock_board_stop_claim(&board->stop,reason,v->index);
     if (!stopper) reason=board->stop.reason;
@@ -2090,7 +2096,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&v->events,vmcb,&v->apic); if (event_stop) return event_stop; }
         stock_msr_event_entered(&v->msr,v->events.submitted);
-        if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
 #if HV_STOCK_SMP >= 2
         /* The gate above lets any N_CR3 pass, and a control area that was never
          * written names a nested table at physical 0. */
@@ -2250,7 +2256,6 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #if HV_STOCK_SMP >= 2
         stock_apstart_exited(v);
 #endif
-        if (v->inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; v->inject_vec=0xffffffffu; }
         if (entered==StockEntryFerrFreeze) return "FERR FREEZE";
 #if HV_FORCED_EXIT
         /* before stock_event_exited() forgets what this entry injected */
@@ -2349,7 +2354,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
             STOCK_MARK(result.marker);
-        const char *stop=stock_exit_complete(vmcb,board->features,result,&v->events,&v->apic,&v->inject_vec);
+        const char *stop=stock_exit_complete(vmcb,board->features,result,&v->events,&v->apic);
         if (stop) {
             if (result.outcome!=StockOutcomeTerminal) STOCK_MARK("UNH:COMPLETE");
             return stop;
@@ -2724,9 +2729,16 @@ static const char *run_standalone_l2(void *reservation)
     reason=event_fixture_cold(v->vmcb,arena,FxStart,(UINTN)(FxEnd-FxStart),FxGates,(UINTN)(FxGatesEnd-FxGates),EF_MODE_RUN);
     if (reason) return reason;
 #endif
+#if HV_BREAKPOINTS
+    /* build.cmd ... breakpoints[-negative]: the audited cold board starts in
+     * the breakpoint guest (breakpoint_guest.asm). */
+    reason=event_fixture_cold(v->vmcb,arena,BpStart,(UINTN)(BpEnd-BpStart),BpGates,(UINTN)(BpGatesEnd-BpGates),EF_MODE_RUN);
+    if (reason) return reason;
+#endif
     UINT8 gdtrs[20];
     if (!W01PrepareHostGdt(cpu->host_gdt,gdtrs)) return "HOST GDT";
-    UINT64 cr2=__readcr2(), dr6=__readdr(6), dr7=__readdr(7);
+    const UINT64 cr2=__readcr2(), dr0=__readdr(0), dr1=__readdr(1), dr2=__readdr(2), dr3=__readdr(3),
+                 dr6=__readdr(6), dr7=__readdr(7);
     __writemsr(MSR_EFER,efer|SVME|0x800);
     UINT64 hsave=__readmsr(MSR_HSAVE);
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
@@ -2755,7 +2767,9 @@ static const char *run_standalone_l2(void *reservation)
 #if HV_FORCED_EXIT
     stock_fexit_end(&cpu->fexit,board->clock.epoch); /* GIF still 0: the host's interrupt sources as before the run */
 #endif
-    __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
+    __writecr2(cr2);
+    __writedr(0,dr0); __writedr(1,dr1); __writedr(2,dr2); __writedr(3,dr3);
+    __writedr(6,dr6); __writedr(7,dr7); /* last: it may enable the others */
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     /* HOOK: VM_CR as it was; empty unless HV_STOCK_SMP = 2. Before STGI, which
      * releases a held INIT: what that INIT does is R_INIT's to decide (AMD APM

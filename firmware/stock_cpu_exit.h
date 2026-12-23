@@ -85,10 +85,8 @@ static inline int stock_cpu_controls(UINT8 *vmcb, StockArena *arena, UINT32 vect
 }
 
 /** Cheap per-entry check that the control area still equals the policy.
- * vector5 is the immutable result of BSP admission. The exception vector
- * may lack the one bit stock_exit_inject dropped for this entry:
- * `inject_vec` is that vector as the vCPU of this VMCB records it
- * (StockVcpu.inject_vec; 32 or more means none). VMCB 060h,
+ * vector5 is the immutable result of BSP admission. The exception vector is
+ * the policy in every entry, also in one that injects an exception. VMCB 060h,
  * the VINTR / IRET bits of vector 3 and the CR8-write bit of vector 0
  * belong to the guest event layer: they must have a legal shape and equal
  * what `events` requested for this entry (stock_event_entry_legal,
@@ -100,12 +98,11 @@ static inline int stock_cpu_controls(UINT8 *vmcb, StockArena *arena, UINT32 vect
  * policy, XSAVE and backing. */
 _Static_assert(!(STOCK_POLICY_VECTOR3&STOCK_EVENT_DYNAMIC_INTERCEPTS),"VINTR and IRET intercepts are per-entry, not policy rows");
 _Static_assert(!(STOCK_POLICY_VECTOR0&(StockEvtCr8ReadIntercept|StockEvtCr8WriteIntercept)),"CR8 is the processor's V_TPR, not a policy row");
-static inline int stock_cpu_controls_ready(UINT8 *vmcb, StockArena *arena, UINT32 vector5, const StockEvents *events,
-                                           unsigned inject_vec)
+static inline int stock_cpu_controls_ready(UINT8 *vmcb, StockArena *arena, UINT32 vector5, const StockEvents *events)
 {
     return vmcb && arena && events && !(vector5&~STOCK_POLICY_VECTOR5_GATED) && (!(vector5&1) || (vector5&16)) &&
            stock_event_cr_legal(events,FIELD(UINT32,0),STOCK_POLICY_VECTOR0) && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 &&
-           FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2 & ~(inject_vec<32u ? (1u<<inject_vec) : 0u)) &&
+           FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2 &&
            stock_event_entry_legal(events,FIELD(UINT64,IntControl),FIELD(UINT32,Intercepts),STOCK_POLICY_VECTOR3) &&
            FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==vector5 &&
            FIELD(UINT64,IopmPa)==(UINTN)w01_page(arena,Iopm) &&
@@ -132,26 +129,24 @@ static StockHvStats stock_wire_stats;
  * here (CPUID 72h, MSR 7Ch, MOV-to-CR4 14h, WBINVD 89h). Returns NULL when
  * the exit may be emulated, else the static stop reason; reads only.
  * Refused: CPL above 0 (CPUID alone is also taken at CPL 3); an interrupted
- * delivery (EXITINTINFO.V) or a queued event (EVENTINJ.V); VM; an armed DR7
- * breakpoint at CPL 0; CS.L without EFER.LMA; and an nRIP that is not a
- * plausible end of this instruction (2..15 bytes, 3 for MOV CR). Whether the
- * next instruction can be fetched there is not asked (stock_exit_retire).
- * Hardware NRIPS supplies the length, never a firmware site table. An
- * interrupt shadow and RFLAGS.TF are not refused: the completion ends the one
- * and delivers the trap of the other (stock_event_insn_done). Nor is RFLAGS.RF:
- * an instruction restarted after a fault starts with it, because the processor
- * sets it in the RFLAGS
- * image a fault pushes (APM vol. 2 §3.1.6, p. 517; §8.2.2, p. 713). It only
- * holds back instruction breakpoints, of which the guest can enable none,
- * and the completion clears it. */
+ * delivery (EXITINTINFO.V) or a queued event (EVENTINJ.V); VM; CS.L without
+ * EFER.LMA; and an nRIP that is not a plausible end of this instruction
+ * (2..15 bytes, 3 for MOV CR). Whether the next instruction can be fetched
+ * there is not asked (stock_exit_retire). Hardware NRIPS supplies the length,
+ * never a firmware site table. An interrupt shadow and RFLAGS.TF are not
+ * refused: the completion ends the one and delivers the trap of the other
+ * (stock_event_insn_done). Nor is RFLAGS.RF: an instruction restarted after a
+ * fault starts with it, because the processor sets it in the RFLAGS image a
+ * fault pushes (APM vol. 2 §3.1.6, p. 517; §8.2.2, p. 713). It only holds back
+ * an instruction breakpoint, which the processor checks before the intercept
+ * (§15.7, p. 992), and the completion clears it. */
 static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
 {
     UINT8 cpl=FIELD(UINT8,0x4cb);
     if (cpl!=0 && !(code==0x72 && cpl==3)) return "INSTRUCTION EXIT ABOVE CPL0";
     if ((FIELD(UINT32,0x88)&(1u<<31)) || (FIELD(UINT32,0xa8)&(1u<<31)))
         return "INSTRUCTION EXIT WITH EVENT";
-    if ((FIELD(UINT64,Flags)&0x20000u) || (cpl==0 && (FIELD(UINT64,Dr7)&0xff)))
-        return "INSTRUCTION EXIT WITH DEBUG STATE";
+    if (FIELD(UINT64,Flags)&0x20000u) return "INSTRUCTION EXIT WITH DEBUG STATE";
     const UINT64 bytes=stock_exit_insn_bytes(vmcb);
     if (((FIELD(UINT16,Cs+2)&0x200) && !(FIELD(UINT64,GuestEfer)&0x400)) || bytes>15 || bytes<(code==0x14?3u:2u))
         return "NRIP OUT OF RANGE";
@@ -374,39 +369,6 @@ static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT3
     if (value!=FIELD(UINT64,Cr4)) FIELD(UINT8,TlbControl)=1;
     FIELD(UINT64,Cr4)=value;
     return stock_exit_advance();
-}
-
-/** MOV DR exits 20h-3Fh (EXITINFO1 bits 3:0 = GPR number). Guest debug
- * registers live only in the VMCB: DR6/DR7 read and write the save area;
- * DR0-DR3 read as zero and writes are dropped (no hardware breakpoint is
- * ever armed for the guest); a DR7 write that enables a breakpoint, a
- * write to DR4/DR5 and any access to DR8-DR15 stop.
- * Outside 64-bit code (EFER.LMA and CS.L) the operand is 32 bits (APM vol. 3
- * MOV DRn, p. 1754) and the register's upper half is undefined (vol. 1
- * §3.4.5, p. 114), so a write takes bits 31:0: VMRUN refuses ones in bits
- * 63:32 of DR6 or DR7 (vol. 2 §15.5.1, p. 989). In 64-bit code such ones
- * are #GP ahead of the intercept (vol. 3 p. 1755; vol. 2 Table 15-7,
- * p. 998). Advance on success. */
-static inline StockExitResult stock_exit_dr(UINT8 *vmcb, UINT64 frame[14])
-{
-    UINT64 code=FIELD(UINT64,ExitCode);
-    unsigned n=(unsigned)(code&7);
-    volatile UINT64 *reg=stock_cpu_gpr(vmcb,frame,(unsigned)(FIELD(UINT64,Info1)&15));
-    if (code>=0x20 && code<0x28) {
-        *reg=(n==6)?FIELD(UINT64,Dr6):((n==7)?FIELD(UINT64,Dr7):0);
-        return stock_exit_advance();
-    }
-    if (code>=0x30 && code<0x38) {
-        const int wide=(FIELD(UINT64,GuestEfer)&0x400) && (FIELD(UINT16,Cs+2)&0x200);
-        UINT64 v=wide?*reg:(UINT32)*reg;
-        if (n==6) FIELD(UINT64,Dr6)=v;
-        else if (n==7) {
-            if (v&0xffu) return stock_exit_terminal("DEBUG BREAKPOINT","UNH");
-            FIELD(UINT64,Dr7)=v;
-        } else if (n>=4) return stock_exit_terminal("DR4/DR5","UNH");
-        return stock_exit_advance();
-    }
-    return stock_exit_terminal("DR8-DR15 ACCESS","UNH");
 }
 
 /** Intercepted exception (EXITCODE 40h + vector; APM vol. 2 §15.12):

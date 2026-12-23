@@ -18,9 +18,10 @@ typedef struct {
      * stock_completing_long_mode: VM, CPL above 0; a valid EXITINTINFO; no
      * decode assists). 1: not a final, not-present
      * data fault in a device hole. 2: instruction form refused. 3: operand
-     * address formed; a retired access also leaves 3. 4: operand misaligned
-     * or not mapped by the guest. 5: the operand translates to another
-     * address than EXITINFO2. 6: the device refused. */
+     * address formed; a retired access also leaves 3, and one refused because
+     * its debug trap meets a queued event. 4: operand misaligned or not
+     * mapped by the guest. 5: the operand translates to another address than
+     * EXITINFO2. 6: the device refused. */
     unsigned stage;
     /** Guest-virtual operand address (stage 3 and later) and its
      * guest-physical translation (stages 5, 6 and a retired access); else 0. */
@@ -32,8 +33,8 @@ typedef struct {
 typedef struct {
     /** Where the last call refused: 1 preconditions or form, 2 next RIP,
      * 3 guest walk, 4 the guest page is not one it may access, 5 the board
-     * refused the byte, 6 a single-stepped REP with more than one element
-     * left (StockInsStageStep); 0 after a byte was moved. */
+     * refused the byte, 6 a debug trap is due and another event is queued
+     * (StockInsStageStep); 0 after a byte was moved. */
     unsigned stage;
     /** Guest-physical address the last element resolved to. */
     UINT64 gpa;
