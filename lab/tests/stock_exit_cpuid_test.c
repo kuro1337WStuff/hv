@@ -104,6 +104,10 @@ static int topology(void)
         CHECK(reads(&image,0x8000001du,0,1,2,0,0,0,0) && reads(&image,0x8000001du,3,1,2,0,0,0,0) && reads(&image,0x8000001eu,0,1,2,0,0,0,0));
         CHECK(reads(&image,0x80000026u,0,1,2,0,1,0x100,1)); /* 26h does not depend on it */
     }
+    /* A machine whose largest extended function is 1Eh itself has all three. */
+    m=large(); m.max_ext=0x8000001eu; stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,0x80000001u,0,1,2,0x00a40f41,0,0x00400003,0x2191fbfd));
+    CHECK(reads(&image,0x8000001du,0,1,2,0x121,0x02c0003f,0x3f,0) && reads(&image,0x8000001eu,0,1,2,1,1,0,0));
     /* Two L3 caches of unlike size in the list: the size shown is the first one's. */
     m=large(); m.word[StockCpuidTakenL3][3]=0x03009140u;
     memcpy(m.cache[4],m.cache[3],sizeof m.cache[4]); m.cache[4][2]=0x3fff;
