@@ -8,6 +8,14 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[359 · With the real processor family Windows asks for one register more, and does not start](trials/359.md) — draft #539 at `df978c6`. Not as declared, ended after one boot.** The board refuses a read of `C001_1029h` and names it in the log. The disk of the boot was thrown away.
+
+**[358 · What Windows writes on the board reaches the drive](trials/358.md) — draft #530 at `91d94f2`. All four boots as declared.** The same Windows without the board reads 37 MiB back and finds no wrong sector.
+
+**[357 · Windows on the disk branch](trials/357.md) — draft #530 at `91d94f2`. All eight boots as declared.** With a build word flushes of the guest reach the drive and come back.
+
+**[356 · The board's topology in Windows, the kept boots](trials/356.md) — draft #539 at `9b33f03`. One boot as declared, one never started.** The step before it ran out of time on a loaded host.
+
 **[355 · Hardware breakpoints inside Windows, on the merged commit](trials/355.md) — draft #526 at `72c7234`. Both boots as declared.** On one processor and on four, with the forced exit, the program sees the same stops as without the hypervisor.
 
 **[354 · First boots of the disk branch, stopped after an error in running the bench](trials/354.md) — draft #530 at `91d94f2`. Three of four fixture boots as declared; the Windows part does not count.** The fourth fixture boot was declared wrongly. The one Windows boot ran with the logon script of trial 353.
