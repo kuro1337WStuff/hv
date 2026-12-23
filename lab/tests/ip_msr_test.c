@@ -103,6 +103,7 @@ static void machine_reset(int svm_lock, int ratio, int adjust)
     *cpuid_word(0x80000008u,EAX)=48u<<8|PhysBits;
     *cpuid_word(0x8000000au,EDX)=(svm_lock?1u<<2:0)|(ratio?1u<<4:0);
     *cpuid_word(7,EBX)=adjust?1u<<1:0;
+    *held(0xfe)=0x520; /* MTRRcap: 32 pairs, fixed ranges, write-combining (p. 689) */
 }
 
 /* ---- the permission map ---- */
@@ -274,17 +275,13 @@ static void check_svm(void)
     refused(0xc0010117u,0x3001);
     refused(0xc0010117u,0x3800);
     CHECK(!writes);
-    /* SVM_KEY: only with SVM-Lock; reads zero, a write does nothing. */
-    start(0,0,0);
-    CHECK(rd(0xc0010118u)==IpMsrGp); refused(0xc0010118u,0x1234);
+    /* SVM_KEY with SVM-Lock: reads zero, a write does nothing. */
     start(1,0,0);
     CHECK(rd(0xc0010118u)==IpMsrNext && !value);
     CHECK(wr(0xc0010118u,0x1234)==IpMsrNext && rd(0xc0010114u)==IpMsrNext && value==0x18);
     CHECK(!writes);
-    /* TSC ratio: only where CPUID has it; the guest's own, 1.0 at first. */
+    /* TSC ratio: the guest's own, 1.0 at first. */
     start(0,0,0);
-    CHECK(rd(0xc0000104u)==IpMsrGp); refused(0xc0000104u,1ull<<32);
-    CHECK(!reads);
     CHECK(guest.tsc_ratio==1ull<<32);
     machine_reset(0,1,0); *held(0xc0000104u)=3ull<<31; /* a firmware that left 1.5 */
     ip_msr_cpu_read(&cpu); ip_msr_guest_init(&cpu,&guest);
@@ -304,9 +301,6 @@ static void check_tsc(void)
     CHECK(rd(0x10)==IpMsrNext && value==5100);
     CHECK(run(0x10,1,7,TSC_OFFSET)==IpMsrTscSet && rd(0x10)==IpMsrNext && value==7); /* backwards */
     CHECK(!writes && !reads);
-    /* Without TSC_ADJUST the register does not exist. */
-    CHECK(rd(0x3b)==IpMsrGp); refused(0x3b,5);
-    CHECK(!reads);
     machine_reset(0,0,1); *held(0x3b)=70;
     ip_msr_cpu_read(&cpu); ip_msr_guest_init(&cpu,&guest);
     VMCB(TSC_OFFSET)=0; reads=writes=0;
@@ -392,17 +386,12 @@ static void check_carried_out(void)
     faulting=0xc0010064u;
     refused(0xc0010064u,1);
 
-    /* GHCB: #GP, as on the bare machine; the processor's is never touched. */
-    start(0,0,0);
-    CHECK(rd(0xc0010130u)==IpMsrGp && value==0xfeedfacefeedfaceull);
-    refused(0xc0010130u,0x1000);
-    CHECK(!reads && !writes);
-
-    /* x2APIC ICR: #GP outside x2APIC mode and on a reserved bit (p. 1155). */
+    /* x2APIC ICR: outside x2APIC mode the machine answers, which is #GP (p. 1151);
+     * inside, a reserved bit is #GP (p. 1155). */
     static const uint64_t modes[]={0,0xfee00800u,0xfee00400u};
     for (unsigned i=0;i<3;++i) {
-        start(0,0,0); *held(0x1b)=modes[i];
-        refused(0x830,0x4500);
+        start(0,0,0); *held(0x1b)=modes[i]; faulting=0x830;
+        CHECK(wr(0x830,0x4500)==IpMsrGp && !writes);
         CHECK(rd(0x830)==IpMsrGp && value==0xfeedfacefeedfaceull);
     }
     start(0,0,0); *held(0x1b)=0xfee00d00u;
@@ -414,8 +403,36 @@ static void check_carried_out(void)
     CHECK(rd(0x830)==IpMsrNext && !value);
     guest.icr=0x300000000004500ull;
     CHECK(rd(0x830)==IpMsrNext && value==0x300000000004500ull && !writes);
-    faulting=0x1b;
-    refused(0x830,0x4500);
+}
+
+/** A register that a row lists for a feature, on a processor without the feature:
+ * the guest gets what the machine gives, be it zero, another value or a fault, and
+ * nothing of the guest's copies or of the VMCB changes. */
+static void check_not_offered(void)
+{
+    static const uint32_t msr[]={0x3b,0x830,0xc0000104u,0xc0010118u,0xc0010130u, /* and with 8 pairs, no fixed: */
+                                 0x210,0x211,0x23f,0x250,0x258,0x26f};
+    static const uint64_t answer[]={0,1ull<<32,0x1122334455667788ull};
+    for (unsigned i=0;i<sizeof msr/sizeof msr[0];++i)
+        for (unsigned k=0;k<sizeof answer/sizeof answer[0];++k) {
+            machine_reset(0,0,0);
+            *held(0xfe)=0x408; *held(0x1b)=0xfee00900u; *held(msr[i])=answer[k]; /* write-combining, no FIX */
+            ip_msr_cpu_read(&cpu); ip_msr_guest_init(&cpu,&guest);
+            const IpMsrGuest kept=guest;
+            writes=0;
+            CHECK(rd(msr[i])==IpMsrNext && value==answer[k] && read_last==msr[i] && !writes);
+            CHECK(wr(msr[i],~0ull)==IpMsrNext && writes==1 && written==msr[i] && *held(msr[i])==~0ull);
+            faulting=msr[i];
+            CHECK(rd(msr[i])==IpMsrGp && value==0xfeedfacefeedfaceull);
+            CHECK(wr(msr[i],1)==IpMsrGp && writes==1 && *held(msr[i])==~0ull);
+            CHECK(guest.unlisted==kept.unlisted+4);
+            guest.unlisted=kept.unlisted;
+            CHECK(!memcmp(&kept,&guest,sizeof guest));
+        }
+    /* The last pair the processor has is still the caller's to write. */
+    machine_reset(0,0,0); *held(0xfe)=0x408;
+    ip_msr_cpu_read(&cpu); ip_msr_guest_init(&cpu,&guest);
+    left_to_caller(0x20f,0x800,IpMsrMtrr);
 }
 
 /** What the guest's copies start with: the message in the register where the
@@ -467,6 +484,7 @@ static void check_exits(Exit exit)
     check_svm();
     check_tsc();
     check_carried_out();
+    check_not_offered();
     check_start();
     check_unlisted();
     check_reads_never_write();

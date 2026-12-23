@@ -16,6 +16,10 @@
  * processor, by the caller: a large page over two memory types is undefined
  * (p. 690), so the nested map is split for the old and the new value first.
  *
+ * A row that is there for a feature counts only where the processor offers it
+ * (ip_msr_offered()). Without the feature the access is carried out as one that
+ * no row lists, and the guest gets what the machine gives: a value, or #GP.
+ *
  * ip_msr_exit() never touches the guest's RIP or registers, and never stops:
  * it names what the caller still has to do. It writes a real MSR only through
  * IP_MSR_WRITE, which survives a #GP (ip_msr_access.asm). The caller clears
@@ -135,8 +139,9 @@ static const IpMsrRow ip_msr_rows[]={
     /* SVM_KEY, where CPUID has SVM-Lock: reads zero, a write is ignored as with
      * a key of zero (pp. 1073-1074). */
     {0xc0010118u,0xc0010118u,IpMsrRW,IpMsrSvmKey},
-    /* GHCB: exists in guest mode only; on the bare machine, which is host mode,
-     * an access is #GP (p. 1087). */
+    /* GHCB: it can be accessed in guest mode only (p. 1087), which the guest must
+     * not notice. So it exits, and the access is carried out in host mode, where
+     * a system without a hypervisor makes it. */
     {0xc0010130u,0xc0010130u,IpMsrRW,IpMsrGhcb}
 };
 enum { IpMsrRowCount=sizeof ip_msr_rows/sizeof ip_msr_rows[0] };
@@ -166,12 +171,14 @@ typedef struct {
     uint64_t efer;       /**< bits a write may set; SVME is never among them */
     uint64_t phys_limit; /**< first physical address the processor cannot form */
     uint8_t svm_lock, tsc_ratio, tsc_adjust;
+    uint8_t mtrr_pairs, mtrr_fixed; /**< MTRRcap: VCNT and FIX (p. 689) */
 } IpMsrCpu;
 
 /** EFER bits by their CPUID flags: "attempting to set an enable bit for a
  * feature that is not supported" is #GP(0) (p. 518). Fn8000_0001 (pp.
  * 1975-1976), Fn8000_0008 (pp. 1984-1985), Fn8000_000A (pp. 1987-1988),
- * Fn8000_0021 (p. 2002), Fn0000_0007 (p. 1961). */
+ * Fn8000_0021 (p. 2002), Fn0000_0007 (p. 1961). Reads MTRRcap, so it needs the
+ * #GP gate as ip_msr_guest_init() does. */
 static inline void ip_msr_cpu_read(IpMsrCpu *cpu)
 {
     int r[4];
@@ -204,6 +211,10 @@ static inline void ip_msr_cpu_read(IpMsrCpu *cpu)
     cpu->svm_lock=(uint8_t)((xa_d>>2)&1);
     cpu->tsc_ratio=(uint8_t)((xa_d>>4)&1);
     cpu->tsc_adjust=(uint8_t)((std7_b>>1)&1);
+    uint64_t cap=0;
+    if (IP_MSR_READ(0xfeu,&cap)) cap=0;
+    cpu->mtrr_pairs=(uint8_t)cap;
+    cpu->mtrr_fixed=(uint8_t)((cap>>8)&1);
 }
 
 /** The guest's own copies, one per processor. */
@@ -296,6 +307,24 @@ static inline uint64_t *ip_msr_field(uint8_t *vmcb, unsigned offset)
     return (uint64_t*)(vmcb+offset);
 }
 
+/** Does this processor offer what the row of `msr` is there for? The x2APIC
+ * registers are there in x2APIC mode only (p. 1151). GHCB: never, see its row. */
+static inline int ip_msr_offered(const IpMsrCpu *cpu, uint32_t msr, IpMsrKind kind)
+{
+    uint64_t base=0;
+    switch (kind) {
+    case IpMsrTscAdjust: return cpu->tsc_adjust;
+    case IpMsrRatio: return cpu->tsc_ratio;
+    case IpMsrSvmKey: return cpu->svm_lock;
+    case IpMsrGhcb: return 0;
+    case IpMsrIcrReg: return !IP_MSR_READ(0x1bu,&base) && (base&0xc00)==0xc00;
+    case IpMsrMtrrWrite:
+        if (msr>=0x200 && msr<0x200+2*STOCK_MTRR_MAX_VARIABLE) return (msr-0x200)>>1<cpu->mtrr_pairs;
+        return msr<0x250 || msr>0x26f || cpu->mtrr_fixed;
+    default: return 1;
+    }
+}
+
 /** One MSR exit (EXITCODE 7Ch) of the processor this runs on; `write` is
  * EXITINFO1. *value is EDX:EAX, in for a write, out for a read that ends in
  * IpMsrNext. The processor has checked the guest's CPL before (p. 1003). */
@@ -304,7 +333,7 @@ static inline IpMsrResult ip_msr_exit(const IpMsrCpu *cpu, IpMsrGuest *guest,
                                       uint64_t *value)
 {
     const IpMsrRow *row=ip_msr_find(msr);
-    if (!row || !(row->exits&(write?IpMsrW:IpMsrR))) {
+    if (!row || !(row->exits&(write?IpMsrW:IpMsrR)) || !ip_msr_offered(cpu,msr,(IpMsrKind)row->kind)) {
         ++guest->unlisted;
         if (write) return IP_MSR_WRITE(msr,*value) ? IpMsrGp : IpMsrNext;
         uint64_t read=0;
@@ -336,11 +365,9 @@ static inline IpMsrResult ip_msr_exit(const IpMsrCpu *cpu, IpMsrGuest *guest,
         guest->hsave_pa=v;
         return IpMsrNext;
     case IpMsrSvmKey:
-        if (!cpu->svm_lock) return IpMsrGp;
         if (!write) *value=0;
         return IpMsrNext;
     case IpMsrRatio:
-        if (!cpu->tsc_ratio) return IpMsrGp;
         if (!write) { *value=guest->tsc_ratio; return IpMsrNext; }
         if (v>>40) return IpMsrGp;
         guest->tsc_ratio=v;
@@ -354,28 +381,23 @@ static inline IpMsrResult ip_msr_exit(const IpMsrCpu *cpu, IpMsrGuest *guest,
         return IpMsrTscSet;
     }
     case IpMsrTscAdjust:
-        if (!cpu->tsc_adjust) return IpMsrGp;
         if (!write) { *value=guest->tsc_adjust; return IpMsrNext; }
         *ip_msr_field(vmcb,IpMsrVmcbTscOffset)+=v-guest->tsc_adjust;
         guest->tsc_adjust=v;
         return IpMsrTscSet;
     case IpMsrApicBaseWrite:
         return ip_msr_reserved(msr,v) ? IpMsrGp : IpMsrApicBase;
-    case IpMsrIcrReg: {
-        /* Outside x2APIC mode the register does not exist (p. 1151). */
-        uint64_t base=0;
-        if (IP_MSR_READ(0x1bu,&base) || (base&0xc00)!=0xc00) return IpMsrGp;
+    case IpMsrIcrReg:
         if (!write) { *value=guest->icr; return IpMsrNext; }
         return v&IP_MSR_ICR_MBZ ? IpMsrGp : IpMsrIcr;
-    }
     case IpMsrMtrrWrite:
         return ip_msr_reserved(msr,v) ? IpMsrGp : IpMsrMtrr;
     case IpMsrMicrocodeWrite:
         return IpMsrMicrocode;
     case IpMsrPStateWrite:
         return IP_MSR_WRITE(msr,v) ? IpMsrGp : IpMsrPState;
-    case IpMsrGhcb:
-        return IpMsrGp;
+    case IpMsrGhcb: /* carried out above */
+        break;
     }
     return IpMsrGp;
 }
