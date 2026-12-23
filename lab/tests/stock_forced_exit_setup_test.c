@@ -291,11 +291,14 @@ static int check_success(void)
                             | ((uint64_t)g[10] << 48)
                             | ((uint64_t)g[11] << 56);
         CHECK(back == targets[i]);
+        /* byte 4 is the IST index: 0 for every gate but the NMI's, which keeps its own */
         for (unsigned j = 2; j <= 5; ++j)
-            CHECK(g[j] == before.idt[16u * v + j]);
+            CHECK(g[j] == (j == 4u && v != 2u ? 0u : before.idt[16u * v + j]));
         for (unsigned j = 12; j <= 15; ++j)
             CHECK(g[j] == before.idt[16u * v + j]);
     }
+    CHECK(before.idt[16u * 2u + 4u] && before.idt[16u * 30u + 4u]);
+    CHECK(s.counts.self == (uint64_t)(uintptr_t)&s.counts);
     CHECK(stock_fexit_gate_vector(0) == 0xF0u);
     CHECK(stock_fexit_gate_vector(15) == 0xFFu);
     CHECK(stock_fexit_gate_vector(16) == 2u);
@@ -614,20 +617,20 @@ static int check_take(void)
     unsigned eois = machine.eois;
     unsigned windows = machine.windows;
     machine.pending = 1;
-    CHECK(stock_fexit_take(&s) == StockFexitTookTimer);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookTimer);
     CHECK(machine.eois == eois + 1u);
     CHECK(machine.windows == windows + 1u);
 
     eois = machine.eois;
     windows = machine.windows;
-    CHECK(stock_fexit_take(&s) == StockFexitTookNothing);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookNothing);
     CHECK(machine.eois == eois);
     CHECK(machine.windows == windows + 16u);
 
     machine.pending = 0;
     machine.inject_spurious = 1;
     eois = machine.eois;
-    CHECK(stock_fexit_take(&s) == StockFexitTookSpurious);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookSpurious);
     CHECK(machine.eois == eois);
     machine.inject_spurious = 0;
 
@@ -649,15 +652,27 @@ static int check_take(void)
     machine.post_pass = machine.windows + 2u;
     eois = machine.eois;
     windows = machine.windows;
-    CHECK(stock_fexit_take(&s) == StockFexitTookNmi);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookNmi);
     CHECK(machine.windows == windows + 2u);
     CHECK(machine.eois == eois + 1u && !machine.pending);
     machine.inject_nmi = 0;
 
+    /* where processors kick each other the NMIs are handed on, those of this
+     * call only, and the interrupt beside them decides */
+    int64_t nmis = 7;
+    machine.inject_nmi = 1;
+    machine.pending = 1;
+    machine.post_pass = machine.windows + 2u;
+    CHECK(stock_fexit_take(&s, &nmis) == StockFexitTookTimer && nmis == 2);
+    CHECK(stock_fexit_take(&s, &nmis) == StockFexitTookNothing && nmis == 16);
+    machine.inject_nmi = 0;
+    machine.pending = 1;
+    CHECK(stock_fexit_take(&s, &nmis) == StockFexitTookTimer && nmis == 0);
+
     machine.inject_stray = 1;
     machine.pending = 1;
     eois = machine.eois;
-    CHECK(stock_fexit_take(&s) == StockFexitTookStray);
+    CHECK(stock_fexit_take(&s, NULL) == StockFexitTookStray);
     CHECK(machine.eois == eois + 1u);
     machine.inject_stray = 0;
 
@@ -668,16 +683,83 @@ static int check_take(void)
     for (unsigned i = 0; i < 3u; ++i) {
         *inject[i] = 1;
         machine.pending = 1;
-        CHECK(stock_fexit_take(&s) == found[i]);
+        CHECK(stock_fexit_take(&s, NULL) == found[i]);
         *inject[i] = 0;
         machine.pending = 1;
         machine.post_pass = machine.windows + 2u;
         windows = machine.windows;
-        CHECK(stock_fexit_take(&s) == StockFexitTookTimer);
+        CHECK(stock_fexit_take(&s, NULL) == StockFexitTookTimer);
         CHECK(machine.windows == windows + 2u);
     }
     machine.pending = 0;
     return 0;
+}
+
+/* A processor other than the first, as an INIT and the start-up leave it
+ * (Table 16-2, p. 1125): entries masked, but the eight extended ones 0, which
+ * is unmasked with vector 0; TPR and divide 0; APIC enabled; VM_CR.R_INIT set.
+ * It has no 8259 and may not print. */
+static StockFexitOps other_processor(void)
+{
+    cold(&machine);
+    machine.reg[0x30 / 16] = 0x80050010u;
+    machine.reg[0x400 / 16] = 0x00080007u;
+    machine.reg[0x80 / 16] = 0;
+    machine.reg[0x3E0 / 16] = 0;
+    for (unsigned at = 0x320; at <= 0x370; at += 16) machine.reg[at / 16] = 0x00010000u;
+    machine.vm_cr = 0xAu;
+    set_targets();
+    StockFexitOps ops = machine_ops(&machine);
+    ops.in8 = NULL;
+    ops.out8 = NULL;
+    ops.mark = NULL;
+    return ops;
+}
+
+static int other_is_silent(void)
+{
+    CHECK(find_write(&machine, 0x1021, 0) == -1 && find_write(&machine, 0x10a1, 0) == -1);
+    CHECK(machine.pic[0] == 0xF8u && machine.pic[1] == 0x8Fu);
+    CHECK(find_write(&machine, 0x2000, 0) == -1 && machine.vm_cr == 0xAu);
+    CHECK(!machine.marks);
+    for (unsigned at = 0x500; at <= 0x570; at += 16) CHECK(machine.reg[at / 16] == 0x10000u);
+    return 0;
+}
+
+/* Its setup, and the end of its timer: count 0, entry masked, nothing given
+ * back, and an exit that was taken but not accounted for is counted once. */
+static int check_other(void)
+{
+    StockFexitOps ops = other_processor();
+    StockFexit s = {0};
+    stock_fexit_retire(&s); /* it never came to its setup: no ops yet */
+    CHECK(!s.installed && !machine.writes);
+
+    CHECK(stock_fexit_setup(&s, &ops, machine.idt, targets) == NULL);
+    CHECK(s.step == 3u && s.counts.taken == 1);
+    if (other_is_silent()) return 1;
+    stock_fexit_arm(&s, 5000000, machine.clock);
+    stock_fexit_left(&s, 0x1234);
+    const unsigned from = machine.writes;
+    stock_fexit_retire(&s);
+    CHECK(machine.writes == from + 2u);
+    CHECK(machine.log[from].what == 0x380u && machine.log[from].value == 0u);
+    CHECK(machine.log[from + 1u].what == 0x320u && machine.log[from + 1u].value == 0x100F0u);
+    CHECK(!s.armed && !s.counting && !s.left && s.exits == 1u && s.first[0].rip == 0x1234u);
+    stock_fexit_retire(&s);
+    CHECK(s.exits == 1u);
+    if (other_is_silent()) return 1;
+
+    /* refused: what the first processor will print is in the record */
+    ops = other_processor();
+    machine.no_delivery = 1;
+    StockFexit t = {0};
+    const char *r = stock_fexit_setup(&t, &ops, machine.idt, targets);
+    CHECK(r && strcmp(r, "HOST TIMER") == 0);
+    CHECK(t.step == 3u && t.tested && t.passes && t.test_units >= 2u * STOCK_FEXIT_WAIT_UNITS);
+    stock_fexit_retire(&t);
+    CHECK(machine.reg[0x380 / 16] == 0u && machine.reg[0x320 / 16] == 0x100F0u);
+    return other_is_silent();
 }
 
 typedef struct {
@@ -743,6 +825,7 @@ int main(void)
     if (check_late_post()) return 1;
     if (check_spurious_first()) return 1;
     if (check_descheduled()) return 1;
+    if (check_other()) return 1;
     if (check_take()) return 1;
     if (check_apic_mode()) return 1;
     printf("stock forced exit setup: PASS\n");

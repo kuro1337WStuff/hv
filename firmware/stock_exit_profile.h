@@ -257,6 +257,21 @@ static inline void stock_xprof_locked(StockXprofTimeline *p, UINT64 tsc)
     p->lock_due = 0;
 }
 
+#if HV_FORCED_EXIT
+/** Call after stock_xprof_exit() and before stock_xprof_locked(), for an exit
+ * 60h. @param tsc host TSC behind the window that took its interrupt, where
+ * the wait for the lock begins. The time from the #VMEXIT to here is the
+ * exit's own work, and only the rest up to the lock is a wait. */
+static inline void stock_xprof_window(StockXprofTimeline *p, UINT64 tsc)
+{
+    const UINT64 d = stock_xprof_span(p, p->exit_tsc, tsc);
+    StockXprofCell *cell = &p->live.kind[p->pending_kind];
+    cell->cycles = stock_xprof_add(cell->cycles, d);
+    p->live.host_cycles = stock_xprof_add(p->live.host_cycles, d);
+    p->exit_tsc = tsc;
+}
+#endif
+
 /** After serial output requested through the wire: restart the guest
  * interval at @p tsc and book the gap as serial_cycles. */
 static inline void stock_xprof_resume(StockXprofTimeline *p, UINT64 tsc)
@@ -681,6 +696,14 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
             stock_xprof_locked((timeline), (lock_tsc)); \
         } else STOCK_XPROF_EXIT((timeline), (exitcode)); \
     } while (0)
+/* EXIT_LOCKED for an exit 60h, whose window ends at wait_tsc. */
+#define STOCK_XPROF_EXIT_WINDOW(timeline,exitcode,exit_tsc,wait_tsc,lock_tsc) do { \
+        stock_xprof_exit((timeline), (exitcode), (exit_tsc)); \
+        if (stock_xprof_latch.board.count > 1u) { \
+            stock_xprof_window((timeline), (wait_tsc)); \
+            stock_xprof_locked((timeline), (lock_tsc)); \
+        } \
+    } while (0)
 #define STOCK_XPROF_ABORT(timeline,abort_tsc,lock_tsc) do { \
         stock_xprof_abort((timeline), (abort_tsc)); \
         stock_xprof_locked((timeline), (lock_tsc)); \
@@ -696,6 +719,7 @@ typedef struct StockXprofTimeline StockXprofTimeline; /* never defined: only a n
 #define STOCK_XPROF_BOARD(table,count) ((void)(table), (void)(count))
 #define STOCK_XPROF_TSC() 0ull
 #define STOCK_XPROF_EXIT_LOCKED(timeline,exitcode,exit_tsc,lock_tsc) ((void)(exit_tsc), (void)(lock_tsc))
+#define STOCK_XPROF_EXIT_WINDOW(timeline,exitcode,exit_tsc,wait_tsc,lock_tsc) ((void)(exit_tsc), (void)(wait_tsc), (void)(lock_tsc))
 #define STOCK_XPROF_ABORT(timeline,abort_tsc,lock_tsc) ((void)(abort_tsc), (void)(lock_tsc))
 #endif
 #endif

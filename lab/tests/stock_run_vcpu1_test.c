@@ -217,7 +217,8 @@ static int halts(void)
     CHECK(run(plain,1,-1) && served(1));
     CHECK(at[1].rip==RIP1+1 && at[1].flags==0x202 && !at[1].shadow && !vcpu[1].halted);
     CHECK((at[1].control&StockEvtVIrq) && ((at[1].control&StockEvtVPrio)>>16)==Vector>>4);
-    CHECK(vcpu[1].apic.isr[Vector>>5]==1u<<(Vector&31));
+    /* not taken by the scripted guest: with the forced exit it is back in IRR */
+    CHECK((HV_FORCED_EXIT ? vcpu[1].apic.irr : vcpu[1].apic.isr)[Vector>>5]==1u<<(Vector&31));
     return 0;
 }
 

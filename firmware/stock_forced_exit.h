@@ -33,6 +33,24 @@
  * slices, one empty exit each. */
 #define STOCK_FEXIT_SLICE_NS UINT64_C(100000000)
 
+/** The earlier of two deadlines; 0 is none. */
+static inline uint64_t stock_fexit_sooner(uint64_t a, uint64_t b)
+{
+    return !a || (b && b < a) ? b : a;
+}
+
+/** The RTC's part of stock_fexit_deadline(): its next periodic interrupt, or
+ * 0 when it cannot raise one. */
+static inline uint64_t stock_fexit_rtc_deadline(const Q35LowRam *ram, const StockIoapic *io,
+                                                uint64_t rtc_next_ns, uint64_t now_ns)
+{
+    const uint8_t rb = ram->cmos_written[0x0b] ? ram->cmos[0x0b] : 0x02u;
+    const uint8_t ra = ram->cmos_written[0x0a] ? ram->cmos[0x0a] : 0x26u;
+    const uint32_t irq8 = io->redir[16];
+    if (!(rb & 0x40u) || !(ra & 0x0fu) || (irq8 & 0x10000u) || (irq8 & 0xffu) < 16u) return 0;
+    return rtc_next_ns ? rtc_next_ns : now_ns;
+}
+
 /** The deadline the guest's next emulated timer edge sets, in board ns, or 0
  * for none. The earliest of:
  *  - the guest's local APIC timer (stock_apic_deadline: 0 when stopped,
@@ -46,15 +64,37 @@
 static inline uint64_t stock_fexit_deadline(const StockXapic *apic, const Q35LowRam *ram, const StockIoapic *io,
                                             uint64_t rtc_next_ns, uint64_t now_ns)
 {
-    uint64_t deadline = stock_apic_deadline(apic);
-    const uint8_t rb = ram->cmos_written[0x0b] ? ram->cmos[0x0b] : 0x02u;
-    const uint8_t ra = ram->cmos_written[0x0a] ? ram->cmos[0x0a] : 0x26u;
-    const uint32_t irq8 = io->redir[16];
-    if ((rb & 0x40u) && (ra & 0x0fu) && !(irq8 & 0x10000u) && (irq8 & 0xffu) >= 16u) {
-        const uint64_t rtc = rtc_next_ns ? rtc_next_ns : now_ns;
-        if (!deadline || rtc < deadline) deadline = rtc;
-    }
-    return deadline;
+    return stock_fexit_sooner(stock_apic_deadline(apic), stock_fexit_rtc_deadline(ram, io, rtc_next_ns, now_ns));
+}
+
+/** The cover: which vCPU's processor has armed its timer for the board's one
+ * RTC. The others arm for their own APIC timer only, so that one edge ends one
+ * guest run. Written with the board lock held. Cold: all zero, nobody. */
+typedef struct {
+    uint64_t ns;     /**< the RTC deadline the holder armed for */
+    uint32_t holder; /**< its vCPU number plus 1; 0 = nobody */
+} StockFexitCover;
+
+/** vCPU `self` does not enter the guest now: if it has the cover, nobody has. */
+static inline void stock_fexit_uncover(StockFexitCover *c, uint32_t self)
+{
+    if (c->holder == self + 1u) c->holder = 0;
+}
+
+/** Before every arming of a board with several vCPUs, whatever the RTC does.
+ * The own cover is given up first: whoever has it then entered with a count
+ * for the RTC, and one that finds the RTC off does not keep it.
+ * @param rtc_ns      stock_fexit_rtc_deadline().
+ * @param timekeeper  a waiting processor polls the clock (stock_vcpu_wait.h)
+ *                    and raises the RTC's edges.
+ * @return the RTC deadline vCPU `self` has to arm for, 0 for none. */
+static inline uint64_t stock_fexit_cover(StockFexitCover *c, uint32_t self, uint64_t rtc_ns, int timekeeper)
+{
+    stock_fexit_uncover(c, self);
+    if (!rtc_ns || timekeeper || (c->holder && rtc_ns >= c->ns)) return 0;
+    c->holder = self + 1u;
+    c->ns = rtc_ns;
+    return rtc_ns;
 }
 
 /** How soon the board looks again while an NMI of the guest waits and nothing
@@ -122,8 +162,11 @@ typedef struct {
     volatile int64_t vector;   /**< +24 the last such vector */
     volatile int64_t nmi;      /**< +32 NMI */
     volatile int64_t sx;       /**< +40 #SX: a redirected INIT (p. 1050) */
+    /** +48 the address of this record, written once by the setup: an NMI that
+     * arrives inside a gate tells by it that RAX is these counters. */
+    volatile uint64_t self;
 } StockFexitCounts;
-_Static_assert(sizeof(StockFexitCounts) == 48, "the gates of stock_forced_exit.asm use these offsets");
+_Static_assert(sizeof(StockFexitCounts) == 56, "the gates of stock_forced_exit.asm use these offsets");
 
 /** Local APIC registers by their MMIO offset (Table 16-2, p. 1125). */
 enum {
@@ -169,6 +212,8 @@ typedef struct {
     /** The reference counter, 100 ns units; the board's time is this less the
      * epoch. */
     uint64_t (*clock)(void *context);
+    /** Ports of the two 8259s. There is one pair for the board and the first
+     * processor masks it: both are NULL on every other one. */
     uint8_t (*in8)(void *context, uint16_t port);
     void (*out8)(void *context, uint16_t port, uint8_t value);
     uint64_t (*vm_cr_read)(void *context);
@@ -178,7 +223,8 @@ typedef struct {
     void (*window)(void *context, StockFexitCounts *counts);
 #if HV_DBG_BOOT
     /** Print one whole serial line. The setup says with it which step comes
-     * next: L1's IDT is fail-stop, so a fault in that step prints nothing. */
+     * next: L1's IDT is fail-stop, so a fault in that step prints nothing.
+     * NULL on a processor that may not print: the step is in its record. */
     void (*mark)(void *context, const char *line);
 #endif
 } StockFexitOps;
@@ -221,6 +267,17 @@ typedef struct {
      * one left pending by an earlier count), interrupts taken with nothing
      * armed, and the largest lateness in ns (stock_fexit_sampled). */
     uint64_t exits, arms, early, stale, maxlate;
+#if HV_DBG_COUNTERS
+    /* For the printed totals alone. `earlymax`: the most an interrupt came
+     * before its deadline, ns, since the totals were last printed while the
+     * run goes on. `over`: counts written for another deadline after the armed
+     * one had passed and before its interrupt was taken; if that count had
+     * ended, its interrupt ends a later run early. `kicks`, `hlts`: runs of
+     * the guest that ended with exit 61h and 78h (stock_fexit_ended). `taken`:
+     * interrupts of a count that were taken before it was replaced or stopped
+     * and so ended no run (stock_fexit_left_over). */
+    uint64_t earlymax, over, kicks, hlts, taken;
+#endif
     /** The longest an INTR exit waited for the board lock, ns
      * (stock_fexit_waited). */
     uint64_t lockwait;
@@ -231,10 +288,17 @@ typedef struct {
     /** Interrupts of the timer that never came, and how often the board had to
      * wait to find out (stock_fexit_lost). */
     uint64_t lost, waits;
+    /** Those of the board's other processors, for limits that hold for the
+     * board. Written under the board lock by the processor that lost one. */
+    uint64_t lost_others;
     /** When the lines of the run were last printed while it goes on, board ns
      * (stock_fexit_printed), and how often they were. */
     uint64_t print_from, print_to;
     unsigned snapshots, nows;
+    /** On a board with several vCPUs, set before the others are released: its
+     * lines name `vcpu`. `refused`: the setup of a processor that is not the
+     * first returned a stop name. */
+    uint8_t numbered, vcpu, refused;
     /** INTR exits at the RIP an event was injected at (stock_fexit_same_rip),
      * and the first min(samerip, StockFexitRecords) of them. */
     uint64_t samerip;
@@ -251,6 +315,11 @@ typedef struct {
     uint64_t passes, test_units;
     uint32_t test_count;
     uint8_t tested;
+#if HV_DBG_BOOT
+    /** The setup's step begun last: 0 none, 1 APIC, 2 VMCR, 3 TEST. Another
+     * processor reads it when this one does not arrive. */
+    volatile uint8_t step;
+#endif
     StockFexitCounts counts;
     /* What stock_fexit_setup found, for stock_fexit_teardown to put back;
      * nothing to put back while `installed` is 0. */
@@ -275,6 +344,9 @@ static inline void stock_fexit_arm(StockFexit *s, uint64_t deadline, uint64_t ep
         s->counting = 0;
     } else {
         const uint64_t now = (s->ops->clock(s->ops->context) - epoch) * 100u;
+#if HV_DBG_COUNTERS
+        s->over += s->armed && s->armed <= now;
+#endif
         s->ops->write(s->ops->context, StockFexitInitialCount,
                       stock_fexit_count(stock_fexit_delay(deadline, now), s->rate.hi));
         s->counting = 1;
@@ -300,12 +372,15 @@ static inline void stock_fexit_printed(StockFexit *s, uint64_t from, uint64_t to
 /** How long the armed deadline has passed at `now`, ns, without the part of
  * that time in which the lines of the run were last printed. A deadline that
  * fell due during the print is late from the end of the print; one that was
- * late before it keeps that lateness.
- * Precondition: s->armed <= now, and `now` is not before the last print. */
+ * late before it keeps that lateness. The print can be another processor's,
+ * whose readings of the clock may be ahead of `now`: only the part before
+ * `now` is taken out.
+ * Precondition: s->armed <= now. */
 static inline uint64_t stock_fexit_late(const StockFexit *s, uint64_t now)
 {
     const uint64_t from = s->armed > s->print_from ? s->armed : s->print_from;
-    return now - s->armed - (s->print_to > from ? s->print_to - from : 0u);
+    const uint64_t to = s->print_to < now ? s->print_to : now;
+    return now - s->armed - (to > from ? to - from : 0u);
 }
 
 /** The clock sample of an exit, any exit: if the timer is armed and its
@@ -325,12 +400,15 @@ static inline void stock_fexit_sampled(StockFexit *s, uint64_t now)
 /** An INTR exit whose interrupt was taken at `from`, before the board lock,
  * and whose clock sample under the lock is `to`: keep the longest such wait.
  * It is part of the lateness too and tells which part the lock had. Both are
- * the calling processor's own readings. Lines of the run printed in between
- * are no wait; their print ended before the sample. */
+ * the calling processor's own readings, so from <= to. Lines of the run
+ * printed in between are no wait. Another processor may have printed them and
+ * read the clock for it: of its print only the part between `from` and `to` is
+ * taken out, also when it began before `from`. */
 static inline void stock_fexit_waited(StockFexit *s, uint64_t from, uint64_t to)
 {
-    uint64_t wait = to - from;
-    if (s->print_from >= from) wait -= s->print_to - s->print_from;
+    const uint64_t first = s->print_from > from ? s->print_from : from;
+    const uint64_t last = s->print_to < to ? s->print_to : to;
+    const uint64_t wait = to - from - (last > first ? last - first : 0u);
     if (wait > s->lockwait) s->lockwait = wait;
 }
 
@@ -345,6 +423,26 @@ static inline int stock_fexit_requested(const StockFexit *s)
     if (s->ops->read(c, StockFexitTimerLvt) & 0x1000u) return 1;
     return (int)((s->ops->read(c, StockFexitIrr + (StockFexitTimerVector >> 5) * 0x10u) >>
                   (StockFexitTimerVector & 31)) & 1u);
+}
+
+/** Before stock_fexit_arm() with the same `deadline`: does the count that it
+ * replaces or stops leave an interrupt behind? The armed deadline has passed,
+ * another one or none is wanted, and the timer's request still waits. The clock
+ * sample of any vCPU's exit can have raised the guest's edge first, and an
+ * entry given up before VMRUN gets here without an exit of its own. The manual
+ * does not say that a new initial count withdraws a request (p. 1130; only its
+ * delivery is said to reset the IRR bit, p. 1145), so it would end the guest's
+ * next run at once, long before the new deadline.
+ * No if the new deadline has passed too: that edge is still to be raised by an
+ * exit's clock sample, and the request brings the exit at once. A new count
+ * would bring it only after STOCK_FEXIT_FLOOR_NS.
+ * Not seen, and the cost is one such run each: a request that comes only after
+ * this look, and that of a slice, which ends before its deadline.
+ * @param now the board's latest time, ns. No register is read unless the armed
+ *            deadline has passed and is replaced by none or a later one. */
+static inline int stock_fexit_left_over(const StockFexit *s, uint64_t deadline, uint64_t now)
+{
+    return s->armed && now >= s->armed && (!deadline || deadline > now) && stock_fexit_requested(s);
 }
 
 /** At an exit other than 60h, behind stock_fexit_sampled(): did the platform
@@ -381,7 +479,7 @@ static inline int stock_fexit_lost(StockFexit *s, uint64_t now)
     if (!s->armed || now <= s->armed) return 0;
     void *c = s->ops->context;
     if (s->ops->read(c, StockFexitCurrentCount) || stock_fexit_requested(s)) return 0;
-    if (s->lost < StockFexitNows) {
+    if (s->lost + s->lost_others < StockFexitNows) {
         ++s->waits;
         const uint64_t from = s->ops->clock(c);
         for (uint64_t polls = 0; polls < STOCK_FEXIT_POLLS; ++polls) {
@@ -403,7 +501,13 @@ static inline StockFexitHit stock_fexit_fired(StockFexit *s, uint64_t now)
 {
     StockFexitHit hit = { s->armed, 0, 0 };
     if (!s->armed) ++s->stale;
-    else if (now < s->armed) { hit.early = s->armed - now; ++s->early; }
+    else if (now < s->armed) {
+        hit.early = s->armed - now;
+        ++s->early;
+#if HV_DBG_COUNTERS
+        if (hit.early > s->earlymax) s->earlymax = hit.early;
+#endif
+    }
     else hit.late = stock_fexit_late(s, now);
     s->armed = 0;
     return hit;
@@ -419,6 +523,18 @@ static inline void stock_fexit_left(StockFexit *s, uint64_t rip)
     s->left_rip = rip;
 }
 
+#if HV_DBG_COUNTERS
+/** What ended a run of the guest, called at every exit. A processor that
+ * computes and is reached by the others' kicks has many exits 61h and few 78h,
+ * an idle one has many 78h. A kick taken in a sleep or beside an exit 60h ended
+ * no run and is not counted. */
+static inline void stock_fexit_ended(StockFexit *s, uint64_t exitcode)
+{
+    s->kicks += exitcode == 0x61;
+    s->hlts += exitcode == 0x78;
+}
+#endif
+
 /** Count one INTR exit and keep it if it is among the first. */
 static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexitHit hit)
 {
@@ -428,6 +544,25 @@ static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexi
         s->first[s->exits].hit = hit;
     }
     ++s->exits;
+}
+
+/** The end of the timer on a processor that gives nothing back, because it
+ * halts with GIF = 0 until a RESET: the count is stopped and the timer entry
+ * masked (p. 1130), and an INTR exit that was taken and not yet accounted for
+ * is counted. Its other entries stay masked: what they held after INIT is 0
+ * in the extended ones, which is unmasked with vector 0 (Table 16-2, p. 1125).
+ * The manual does not say whether masking withdraws a request that is already
+ * in IRR; GIF = 0 holds one that stays (Table 15-10, p. 1015).
+ * Also for a setup that refused. Nothing on a processor whose setup changed
+ * nothing. The first processor calls it too, before stock_fexit_teardown(). */
+static inline void stock_fexit_retire(StockFexit *s)
+{
+    if (!s->installed) return;
+    s->ops->write(s->ops->context, StockFexitInitialCount, 0);
+    s->ops->write(s->ops->context, StockFexitTimerLvt, 0x10000u | StockFexitTimerVector);
+    s->counting = 0;
+    s->armed = 0;
+    if (s->left) stock_fexit_count_exit(s, s->left_rip, (StockFexitHit){0, 0, 0});
 }
 
 /** An INTR exit of an entry that injected `event` (EVENTINJ, 0 = none): count
@@ -502,12 +637,16 @@ static inline unsigned stock_fexit_gate_vector(unsigned i)
     return i < 16 ? (unsigned)StockFexitTimerVector + i : i == 16 ? 2u : 30u;
 }
 
-/** Point the 16-byte long-mode gate at `gate` to `target` and leave its
- * selector, IST and type bytes (p. 566). */
-static inline void stock_fexit_gate_target(volatile uint8_t *gate, uint64_t target)
+/** Point the 16-byte long-mode gate of `vector` at `gate` to `target` and
+ * leave its selector and type bytes (p. 566). Every gate but the NMI's gets
+ * IST 0, the stack in use: an NMI can arrive while such a gate runs, and on
+ * the same IST its frame would overwrite the first one (p. 750). The NMI's
+ * keeps the IST it has. */
+static inline void stock_fexit_gate_target(volatile uint8_t *gate, unsigned vector, uint64_t target)
 {
     gate[0] = (uint8_t)target;
     gate[1] = (uint8_t)(target >> 8);
+    if (vector != 2u) gate[4] = 0;
     for (unsigned i = 0; i < 6; ++i) gate[6 + i] = (uint8_t)(target >> (16 + 8 * i));
 }
 
@@ -550,8 +689,11 @@ static inline const char *stock_fexit_took_stop(StockFexitTook took)
  * mode, p. 1152); the spurious vector gets none (p. 1134). An NMI, a
  * redirected INIT or another vector of class F is named, not handled. Only
  * what came in this call decides: the counts are totals of the run.
- * Touches this processor's state only, so it needs no board lock. */
-static inline StockFexitTook stock_fexit_take(StockFexit *s)
+ * Touches this processor's state only, so it needs no board lock.
+ * @param nmis  NULL: an NMI is StockFexitTookNmi. Else the number of NMIs that
+ *              came is stored here and decides nothing: where processors kick
+ *              each other, stock_kick_check() judges them. */
+static inline StockFexitTook stock_fexit_take(StockFexit *s, int64_t *nmis)
 {
     StockFexitCounts *n = &s->counts;
     const int64_t taken = n->taken, spurious = n->spurious, stray = n->stray, nmi = n->nmi, sx = n->sx;
@@ -561,8 +703,9 @@ static inline StockFexitTook stock_fexit_take(StockFexit *s)
         if (n->taken != taken || n->spurious != spurious || n->stray != stray || n->sx != sx) break;
     }
     if (n->taken != taken) s->ops->write(s->ops->context, StockFexitEoi, 0);
+    if (nmis) *nmis = n->nmi - nmi;
     if (n->sx != sx) return StockFexitTookInit;
-    if (n->nmi != nmi) return StockFexitTookNmi;
+    if (!nmis && n->nmi != nmi) return StockFexitTookNmi;
     if (n->stray != stray) return StockFexitTookStray;
     if (n->taken != taken) return StockFexitTookTimer;
     return n->spurious != spurious ? StockFexitTookSpurious : StockFexitTookNothing;
@@ -584,6 +727,14 @@ static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *
     ops->write(c, StockFexitInitialCount, 0);
     return a1 - b0 >= STOCK_FEXIT_WAIT_UNITS && stock_fexit_rate(a0, c0, b0, a1, c1, b1, out);
 }
+
+#if HV_DBG_BOOT
+static inline void stock_fexit_step(StockFexit *s, uint8_t step, const char *line)
+{
+    s->step = step;
+    if (s->ops->mark) s->ops->mark(s->ops->context, line);
+}
+#endif
 
 /** Prepare the calling processor's host for forced exits, once, before the
  * first guest entry. Preconditions: L1 on its own IDT `idt` (256 gates),
@@ -624,7 +775,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
 {
     void *c = ops->context;
     s->ops = ops;
-    HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:APIC\r\n"); );
+    HV_LOG_BOOT( stock_fexit_step(s, 1, "HV:FEXIT:SETUP:APIC\r\n"); );
     const uint32_t version = ops->read(c, StockFexitVersion);
     /* Extended APIC space: version bit 31; XLC = bits 23:16 of 400h (p. 1127). */
     const unsigned ext = version & 0x80000000u ? (ops->read(c, StockFexitExtFeature) >> 16) & 0xffu : 0;
@@ -636,8 +787,10 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     s->svr = ops->read(c, StockFexitSvr);
     s->divide = ops->read(c, StockFexitDivideConfig);
     for (unsigned i = 0; i < StockFexitLegacyLvts + ext; ++i) s->lvt[i] = ops->read(c, stock_fexit_lvt_offset(i));
-    s->pic[0] = ops->in8(c, 0x21);
-    s->pic[1] = ops->in8(c, 0xa1);
+    if (ops->in8) {
+        s->pic[0] = ops->in8(c, 0x21);
+        s->pic[1] = ops->in8(c, 0xa1);
+    }
     s->vm_cr = ops->vm_cr_read(c);
     s->idt = idt;
     for (unsigned g = 0; g < StockFexitGates; ++g) {
@@ -649,8 +802,10 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     /* The host's interrupt sources, here and in the LVT loop below; put back
      * by stock_fexit_teardown(). Observed on VMware nested SVM only. */
     ops->write(c, StockFexitTpr, StockFexitPriority);
-    ops->out8(c, 0x21, 0xff);
-    ops->out8(c, 0xa1, 0xff);
+    if (ops->out8) {
+        ops->out8(c, 0x21, 0xff);
+        ops->out8(c, 0xa1, 0xff);
+    }
     /* Spurious register: VEC 7:0, ASE 8 (p. 1135). */
     ops->write(c, StockFexitSvr, (s->svr & ~0xffu) | 0x100u | StockFexitSpuriousVector);
     for (unsigned i = 1; i < StockFexitLegacyLvts + ext; ++i)
@@ -659,10 +814,11 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     /* Timer entry: VEC 7:0, M 16, TMM 17 = 0 one-shot; no message type (p. 1130). */
     ops->write(c, StockFexitTimerLvt, 0x10000u | StockFexitTimerVector);
     ops->write(c, StockFexitDivideConfig, 3); /* DV = 011b: by 16 */
+    s->counts.self = (uint64_t)(uintptr_t)&s->counts;
     for (unsigned g = 0; g < StockFexitGates; ++g)
-        stock_fexit_gate_target(idt + 16u * stock_fexit_gate_vector(g), targets[g]);
-    HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:VMCR\r\n"); );
-    ops->vm_cr_write(c, s->vm_cr | 2u);
+        stock_fexit_gate_target(idt + 16u * stock_fexit_gate_vector(g), stock_fexit_gate_vector(g), targets[g]);
+    HV_LOG_BOOT( stock_fexit_step(s, 2, "HV:FEXIT:SETUP:VMCR\r\n"); );
+    if (!(s->vm_cr & 2u)) ops->vm_cr_write(c, s->vm_cr | 2u); /* set already where several processors run */
     if (!(ops->vm_cr_read(c) & 2u)) return "HOST INIT REDIRECT";
 
     int measured = 0;
@@ -676,7 +832,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     }
     if (!measured) return "HOST TIMER RATE";
 
-    HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:TEST\r\n"); );
+    HV_LOG_BOOT( stock_fexit_step(s, 3, "HV:FEXIT:SETUP:TEST\r\n"); );
     s->tested = 1;
     ops->write(c, StockFexitTimerLvt, StockFexitTimerVector);
     const uint64_t from = ops->clock(c);
@@ -690,7 +846,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
         const uint64_t now = ops->clock(c);
         s->test_count = ops->read(c, StockFexitCurrentCount);
         if (!s->test_count) {
-            took = stock_fexit_take(s);
+            took = stock_fexit_take(s, 0);
             if (took != StockFexitTookNothing && took != StockFexitTookSpurious) break;
             polls += StockFexitWindows;
         }

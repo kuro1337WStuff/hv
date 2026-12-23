@@ -231,21 +231,26 @@ GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATI
 SMP_GUEST = ('SMP:FIXTURE:PASS', 'SMP:FIXTURE:SPIN:PASS', 'SMP:FIXTURE:APSTART:PASS', 'SMP:FIXTURE:FAIL:TRAP:')
 SMP_GUEST_ABSENT = ('SMP:FIXTURE:ABSENT:SENT:ID=',)
 SMP_GUEST_STORM = ('SMP:FIXTURE:STORM:CODE:PASS:RAN=', 'SMP:FIXTURE:STORM:STACK:PASS:RAN=')
+# Two parts that need the forced exit: with `+forced-exit` only, and not in the absent or the storm variant
+# (SMP_FIXTURE_FEXIT).
+SMP_GUEST_FEXIT = ('SMP:FIXTURE:COMPUTE:PASS', 'SMP:FIXTURE:RTC:PASS')
 # And for smp_stress_guest.asm.
 STRESS_GUEST = ('SMP:STRESS:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=', 'SMP:STRESS:TOUCH:PASS:CHECKS=',
                 'SMP:STRESS:RACE:PASS:ROUNDS=', 'SMP:STRESS:EVENTS:PASS', 'SMP:STRESS:EVENTS:SHOWS-NOTHING',
                 'SMP:STRESS:EVENTS:NOT-COUNTED', 'SMP:STRESS:INIT:PASS:STARTS=', 'SMP:STRESS:NO-VERDICT')
 
 
-def guest_markers(fixture):
-    """The guest strings of the fixture mode `fixture`, and those it must not hold."""
+def guest_markers(config):
+    """The guest strings of the configuration's fixture, and those it must not hold."""
+    fixture = config.fixture
     wanted = (GUEST if fixture in FIXTURES.values() else
               STRESS_GUEST if fixture == SMP_FIXTURES['smp-stress'] else
               SMP_GUEST + (SMP_GUEST_ABSENT if fixture == SMP_FIXTURES['smp-fixture-absent'] else
-                           SMP_GUEST_STORM if fixture == SMP_FIXTURES['smp-fixture-storm'] else ())
+                           SMP_GUEST_STORM if fixture == SMP_FIXTURES['smp-fixture-storm'] else
+                           SMP_GUEST_FEXIT if config.forced else ())
               if fixture in SMP_FIXTURES.values() else ())
-    return wanted, tuple(m for m in GUEST + SMP_GUEST + SMP_GUEST_ABSENT + SMP_GUEST_STORM + STRESS_GUEST
-                         if m not in wanted)
+    every = GUEST + SMP_GUEST + SMP_GUEST_ABSENT + SMP_GUEST_STORM + SMP_GUEST_FEXIT + STRESS_GUEST
+    return wanted, tuple(m for m in every if m not in wanted)
 
 
 class Config:
@@ -350,8 +355,8 @@ def validated(config):
         raise ValueError('the observation image without debug or HV_STOCK_SMP = 2, or with another guest or fault')
     if (config.probe in FEXIT_GUESTS or config.probe in BREAKPOINT_GUESTS) and config.smp:
         raise ValueError('the forced-exit or breakpoint guest with smp')
-    if config.forced and config.smp == 2:
-        raise ValueError('the forced exit with HV_STOCK_SMP = 2')
+    if config.forced and config.observe:
+        raise ValueError('the observation image with the forced exit')
     return config
 
 
@@ -436,7 +441,7 @@ def check(image, config):
         shared = config.smp and marker in FORCED_OR_SMP or config.smp == 2 and marker in FORCED_OR_SMP2
         if present != bool(config.forced) and not (present and shared):
             errors.append(f'{marker!r} (forced exit) is {"unexpected" if present else "missing"}')
-    wanted, unwanted = guest_markers(config.fixture)
+    wanted, unwanted = guest_markers(config)
     errors += [f'{m!r} (fixture guest) is missing' for m in wanted if m.encode() not in image]
     errors += [f'{m!r} (fixture guest) is unexpected' for m in unwanted if m.encode() in image]
     return errors
@@ -473,7 +478,10 @@ MATRIX = (*([base] for base in PRESETS),
           ['debug', '+smp2'], ['release', '+smp2'],
           *([base, fixture] for base in PRESETS for fixture in SMP_FIXTURES),
           *(['release', 'smp-stress', fault] for fault in SMP_FAULTS),
-          ['debug', OBSERVE], ['debug', '-npt', '-boot', OBSERVE])
+          ['debug', OBSERVE], ['debug', '-npt', '-boot', OBSERVE],
+          *([base, '+smp2', '+forced-exit'] for base in PRESETS), ['release', '+counters', '+smp2', '+forced-exit'],
+          *(['debug', fixture, '+forced-exit'] for fixture in SMP_FIXTURES),
+          *(['release', 'smp-stress', fault, '+forced-exit'] for fault in SMP_FAULTS))
 # Command suffix, environment HV_STOCK_SMP, expected reason.
 REFUSED = (
     ('', '', 'requires debug, release or bench'),
@@ -554,9 +562,7 @@ REFUSED = (
     ('debug breakpoints event-fixture', '', 'The breakpoint guest is not built with a fixture guest'),
     ('release breakpoints-negative disk-lost', '', 'The breakpoint guest is not built with a fault word'),
     ('debug breakpoints +smp2', '', 'The breakpoint guest is not built with per-processor bring-up'),
-    ('release +forced-exit +smp2', '', 'The forced exit is not built with HV_STOCK_SMP = 2'),
-    ('debug +forced-exit', '2', 'The forced exit is not built with HV_STOCK_SMP = 2'),
-    ('bench smp-fixture +forced-exit', '', 'The forced exit is not built with HV_STOCK_SMP = 2'),
+    ('debug apstart-observe +forced-exit', '', 'The apstart-observe image is not built with the forced exit'),
     ('release tsc-probe +smp2', '', 'The TSC probe is not built with HV_STOCK_SMP = 2'),
     ('debug tsc-probe-negative', '2', 'The TSC probe is not built with HV_STOCK_SMP = 2'),
     ('release apstart-observe', '', 'The apstart-observe image is built with debug only'),
@@ -603,6 +609,7 @@ HOST_CASES = (
     ('stock_firmware_image', '/DHV_STOCK_SMP=1'), ('stock_firmware_image', '/DHV_STOCK_SMP=2'),
     ('stock_firmware_image', '/DHV_STOCK_SMP=2 /DHV_BUILD_DEBUG=0'),
     ('stock_firmware_image', '/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1'),
+    ('stock_exit_profile', '/DHV_FORCED_EXIT=1'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
@@ -693,7 +700,7 @@ INVALID_CASES = (
     ('/DHV_BREAKPOINTS=1 /DHV_FEXIT_EVENTS=1', 'hv_config.h: HV_BREAKPOINTS is not built together'),
     ('/DHV_BREAKPOINTS=2 /DHV_FAULT_DISK=1', 'hv_config.h: HV_BREAKPOINTS is not built together'),
     ('/DHV_BREAKPOINTS=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_BREAKPOINTS is not built with HV_STOCK_SMP = 1 or 2'),
-    ('/DHV_FORCED_EXIT=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_FORCED_EXIT is not built with HV_STOCK_SMP = 2'),
+    ('/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DHV_FORCED_EXIT=1', 'hv_config.h: HV_APSTART_OBSERVE is not built together'),
     ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_TSC_PROBE is not built with HV_STOCK_SMP = 2'),
 )
 
@@ -791,7 +798,7 @@ def image_of(config, extra=(), without=()):
              if allowed(config, owner, condition) and text not in without]
     texts += [marker for owner, markers in MARKERS.items() if allowed(config, owner, None)
               for marker in markers if marker not in without]
-    texts += [marker for marker in guest_markers(config.fixture)[0] if marker not in without]
+    texts += [marker for marker in guest_markers(config)[0] if marker not in without]
     if config.forced:
         texts += [marker for marker in FORCED if marker not in without]
     return b'\0' + b'\0'.join(text.encode() for text in (*texts, *extra)) + b'\0'
@@ -970,14 +977,24 @@ class Rules(unittest.TestCase):
         both = config_of_words(['release', '+smp', '+forced-exit'])
         for text in FORCED:
             self.assertTrue(check(image_of(both, without=[text]), both), text)
-        # Several vCPUs have a third name, and are not built with the forced exit.
+        # Several vCPUs have a third name themselves; with the forced exit they have all of them.
         several = config_of_words(['release', '+smp2'])
         for text in FORCED:
             self.assertEqual(not check(image_of(several, extra=[text]), several),
                              text in ('HOST APIC DISABLED', 'HOST APIC UNMAPPED', 'PHYSICAL NMI'), text)
         for words in (['release', '+smp2', '+forced-exit'], ['debug', 'smp-fixture', '+forced-exit']):
-            self.assertRaises(ValueError, config_of_words, words)
-        self.assertRaises(ValueError, config_of_name, 'L1STOCKUEFI-release-smp2-forced-exit.EFI')
+            several = config_of_words(words)
+            for text in FORCED:
+                self.assertTrue(check(image_of(several, without=[text]), several), (words, text))
+        self.assertEqual(config_of_words(['release', '+smp2', '+forced-exit']).name(), 'L1STOCKUEFI-release-smp2-forced-exit.EFI')
+        # The two parts of the fixture guest that need it: there with the word, absent without it and in the absent variant.
+        for words, there in ((['debug', 'smp-fixture', '+forced-exit'], True), (['debug', 'smp-fixture'], False),
+                             (['debug', 'smp-fixture-absent', '+forced-exit'], False)):
+            guest = config_of_words(words)
+            for text in SMP_GUEST_FEXIT:
+                changed = image_of(guest, without=[text]) if there else image_of(guest, extra=[text])
+                self.assertTrue(check(changed, guest), (words, text))
+        self.assertRaises(ValueError, config_of_words, ['debug', OBSERVE, '+forced-exit'])
 
     def test_sources_agree_on_the_probe_words(self):
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
