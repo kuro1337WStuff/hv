@@ -701,6 +701,10 @@ In trial 310 `nearflush` passed in both boots, although that board, with four vC
 
 Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_stress_replay.py`, with the same limits as the replay of the fixture.
 
+### Windows program that uses the debug facilities (`userprobe.exe`)
+
+`lab\guest\build_userprobe.cmd` builds `build\userprobe.exe`, a console program without a driver and without administrator rights. `userprobe.exe [--log PATH] [--tag NAME] [--seconds N] all | <case>...` does what a normal program can do that has stopped the board: single steps into pages never executed, `DR7` bits 8 and 9, which this Windows may turn into `DebugCtl` writes, `CPUID` and `RDTSC` in the last bytes below 4 GiB, and hardware breakpoints. It writes `USERPROBE:<case>:BEGIN` to the disk before each case and `:OK:` or `:WRONG:` with values behind it, then `USERPROBE:END:ok=..:wrong=..`; without an `END` line the last line names the case that ended the machine. On a machine without the hypervisor every case must be `OK` (exit code 0). `OK` in `dr7-300-step` allows a board that steps every instruction instead of branches only (`N=` tells), and `ss-ud2` shows only that its stop did not happen in 256 rounds. `ticks` is about lost time and not about a stop: on every processor two threads that only compute must take turns for `N` seconds (default 40), which needs an interrupt on that processor; it prints one line for each, and cannot tell the processor's own timer from a message of another processor. The cases are described in [`userprobe.c`](guest/userprobe.c); `lab/tests/userprobe_log_test.py` holds the parser of the log.
+
 ### W01: pinned guest firmware reset to SEC (bench A)
 
 `l1-w01` is an opt-in standalone AMD SVM/NPT profile, not a Windows installer. Build the split OVMF image with `bash lab/w01/build.sh` in the pinned CI container, or download `w01-split-flash` from the corresponding successful project workflow into `build/w01`. Use the CODE and VARS SHA-256 values **from that build’s log**, not values first calculated from the download.
