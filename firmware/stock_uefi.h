@@ -535,21 +535,25 @@ static void stock_uart_tx(UINT8 c)
     char s[2]={(char)c,0};
     stock_uart(s);
 }
+/** The RTC's periodic beat at one sample of the board clock: the flag PF at
+ * the selected rate whether or not PIE is set, the interrupt only with PIE
+ * (MC146818A data sheet, physical pp. 15 and 16). Rate 0 stops the beat. */
 static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_ns, uint64_t *next_ns)
 {
     if (!board || !board->ram || !next_ns) return;
     uint8_t rb=(board->ram->cmos_written[0x0b]?board->ram->cmos[0x0b]:0x02u);
     uint8_t ra=(board->ram->cmos_written[0x0a]?board->ram->cmos[0x0a]:0x26u);
-    if (!(rb&0x40u)) { *next_ns=0; return; }
     unsigned rate=ra&0x0fu;
     if (rate<1u || rate>15u) { *next_ns=0; return; }
     /* 2^(16-rate) Hz, but 256 and 128 Hz for rates 1 and 2: MC146818A data
      * sheet, table 5, 32.768 kHz time base, physical p. 13. */
     if (rate<3u) rate+=7u;
     const uint64_t period=1000000000ull>>(16u-rate);
-    if (!*next_ns) *next_ns=now_ns+period;
+    /* Further away than one period: the guest has chosen a faster rate. */
+    if (!*next_ns || *next_ns>now_ns+period) *next_ns=now_ns+period;
     if (now_ns>=*next_ns) {
         board->ram->cmos[Q35RtcC]|=Q35RtcPf; /* until the guest reads register C */
+        if (!(rb&0x40u)) { *next_ns=now_ns+period; return; }
 #if HV_STOCK_SMP >= 2
         if (board->interrupt) { board->interrupt(board->clock_context,apic,8); *next_ns=now_ns+period; return; }
 #endif

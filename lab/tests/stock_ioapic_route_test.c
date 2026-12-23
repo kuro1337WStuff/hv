@@ -289,6 +289,38 @@ static int rtc_rates(void)
     stock_ram.cmos_written[0x0a]=0; stock_ram.cmos[0x0a]=0; stock_ram.cmos[0x0c]=0;
     return 0;
 }
+/* PIE = 0: a guest that polls register C sees PF once per period and gets no
+ * interrupt. PIE set in the middle of a period: the interrupt at its end. */
+static int rtc_flag_alone(void)
+{
+    const uint64_t start=UINT64_C(5000000000), period=976562;
+    uint64_t *const second=&board_today.ports.rtc_edge_ns, next=0, now=start;
+    StockXapic a=cold;
+    board_today.ports.ioapic.redir[16]=0x31;
+    stock_ram.cmos[0x0b]=0x02; stock_ram.cmos[0x0c]=0;
+    *second=UINT64_C(1)<<62; /* no update flag in between */
+    stock_rtc_tick(&board_today.ports,&a,now,&next);
+    for (unsigned n=0;n<3;++n) {
+        now+=period-1; stock_rtc_tick(&board_today.ports,&a,now,&next);
+        CHECK(q35_rtc_read(&stock_ram,second,0x0c,now)==0);
+        now+=1; stock_rtc_tick(&board_today.ports,&a,now,&next);
+        CHECK(q35_rtc_read(&stock_ram,second,0x0c,now)==0x40 && q35_rtc_read(&stock_ram,second,0x0c,now)==0);
+        CHECK(!a.irr[1]);
+    }
+    q35_rtc_write(&stock_ram,second,0x0b,0x42,now+period/2);
+    stock_rtc_tick(&board_today.ports,&a,now+period-1,&next); CHECK(!a.irr[1]);
+    stock_rtc_tick(&board_today.ports,&a,now+period,&next); CHECK(a.irr[1]==1u<<(0x31-32));
+    CHECK(q35_rtc_read(&stock_ram,second,0x0c,now+period)==0xc0);
+    /* From 2 Hz to 8192 Hz: the first edge is one new period away at most. */
+    now+=period; next=0; a=cold;
+    q35_rtc_write(&stock_ram,second,0x0a,0x2f,now); stock_rtc_tick(&board_today.ports,&a,now,&next);
+    CHECK(next==now+500000000);
+    q35_rtc_write(&stock_ram,second,0x0a,0x23,now); stock_rtc_tick(&board_today.ports,&a,now,&next);
+    CHECK(next==now+122070 && !a.irr[1]);
+    stock_ram.cmos_written[0x0a]=0; stock_ram.cmos[0x0a]=0; stock_ram.cmos[0x0c]=0;
+    *second=Q35_RTC_FIRST_EDGE_NS;
+    return 0;
+}
 /* The AHCI path: a read of GHC while the port interrupt is pending and enabled. */
 static int ahci_served;
 static StockXapic today_ahci(const StockXapic *start, uint32_t low, uint32_t high)
@@ -402,6 +434,7 @@ static int differential(void)
             q35_rtc_read(&stock_ram,&board_today.ports.rtc_edge_ns,0x0c,0)==0); }
 
     CHECK(!rtc_rates());
+    CHECK(!rtc_flag_alone());
 
     /* Every field against a set of local APIC states. */
     for (unsigned sv=0;sv<2;++sv) for (unsigned df=0;df<3;++df) for (unsigned ld=0;ld<5;++ld) {

@@ -265,7 +265,8 @@ typedef struct {
      * stock_cpu_host_ready(); the per-entry gate compares the VMCB with it. */
     UINT32 vector5;
     /** Next periodic edge of the board's RTC, in ns since the board's
-     * epoch; 0 = disarmed. Written by stock_rtc_tick() only. Cold: 0. */
+     * epoch, also while its interrupt is off; 0 = no beat yet, or rate 0.
+     * Written by stock_rtc_tick() only. Cold: 0. */
     UINT64 rtc_next_ns;
     /** The board clock (stock_clock.h), started by stock_board_cold() and
      * sampled by the run loop once per exit, and on each pass while the vCPU
