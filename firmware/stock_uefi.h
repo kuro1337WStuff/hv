@@ -1614,14 +1614,15 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  * than that, plus what the timer and the exit take. It also makes exits at
  * which no edge is due: at the end of each slice of a far deadline, and for a
  * count that expired but no longer belongs to a deadline.
- * The entry count bounds L1 dispatches, NOT time spent between VMEXITs. A
- * guest that never exits needs the independent attended capture/stop
- * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
- * interrupts disabled, may call. Returns a non-null terminal reason (static
- * string); never restart an exhausted trial. On a board with several vCPUs
- * only the first processor returns, and it parks instead when the stopping
- * processor has printed the stop line already; every other processor parks for
- * good (stock_board_stop_end). No allocation. The waits:
+ * Neither the entries nor the time of a run are bounded: a guest that runs on
+ * is no error. One that hangs, with exits or without, needs the independent
+ * attended capture/stop procedure. Only an admitted board, with the BSP
+ * stopped, GIF = 0 and interrupts disabled, may call. Returns a non-null
+ * terminal reason (static string); never run a stopped board again. On a
+ * board with several vCPUs only the first processor returns, and it parks
+ * instead when the stopping processor has printed the stop line already; every
+ * other processor parks for good (stock_board_stop_end). No allocation. The
+ * waits:
  *   - the board lock, bounded per step of a hold (stock_board_lock.h);
  *   - the disk commands of a guest PxCI write (outer_nvme.h: onvme_io_rw),
  *     each bounded by the reference counter; a counter that stands still is
@@ -1697,7 +1698,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #else
 #define STOCK_MARK(marker) stock_exit_mark(marker,vmcb,board->arena,frame)
 #endif
-    while (v->run.entries<67108864ull) {
+    for (;;) {
 #if HV_STOCK_SMP >= 2
         if (board->smp) {
             /* B: the one place this vCPU's request bits are cleared; what they
@@ -1935,11 +1936,6 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         if (result.outcome==StockOutcomeAdvance) ++v->run.cpu;
 #endif
     }
-    if (v->run.entries) { stock_uart("HV:LIMIT:EX="); stock_uart_hex(v->run.exitcode); stock_uart(":RIP="); stock_uart_hex(v->run.rip);
-        stock_uart(":I1="); stock_uart_hex(v->run.info1); stock_uart(":I2="); stock_uart_hex(v->run.info2);
-        stock_uart(":ST="); stock_uart_hex(board->clock.epoch); stock_uart(":LT="); stock_uart_hex(board->clock.floor);
-        stock_uart(":NOW="); stock_uart_hex(stock_clock_read()); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); }
-    return "EXIT COUNT LIMIT";
 }
 
 /** Give the board its cold state: the admitted constants and the devices.

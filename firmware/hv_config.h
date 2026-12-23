@@ -70,7 +70,7 @@
  * it.
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
- * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
+ * `HV:UNH`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
  * `HV:NPT:REFUSED`, `HV:FWIMAGE:REFUSED`), `HV:FWIMAGE:VOID`, the disk lines
  * `HV:NVME:LOST` and `HV:NVME:SLOW`, the wire receipt `HV:WIRE`,
  * `HV:STOCK:RUN` and the configuration line `HV:CFG`. Evidence and the bench's
