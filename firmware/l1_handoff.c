@@ -500,6 +500,7 @@ __declspec(noreturn) void L1OwnedMain(void)
             for (unsigned k=0;k<16;++k) { stock_uart(":"); stock_uart_hex(onvme_data[k]); }
             stock_uart(":SIG="); stock_uart_hex(((UINT16)onvme_data[510])|((UINT16)onvme_data[511]<<8));
             stock_uart(":NSZE="); stock_uart_hex(onvme_nsze);
+            stock_uart(":VWC="); stock_uart_hex(onvme_vwc); /* 1: the drive has a volatile write cache */
             stock_uart(":MCHK="); stock_uart_hex((UINT32)onvme_check_multi());
             stock_uart(":BCHK="); stock_uart_hex((UINT32)onvme_check_big());
         }

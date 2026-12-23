@@ -97,7 +97,8 @@
  * `HV:FWIMAGE:REFUSED`, `HV:MEMTYPE:REFUSED`, and `HV:REPEXE`, which a board
  * with several virtual processors never prints), `HV:FWIMAGE:VOID`,
  * `HV:NPT:LOOP`, which only such a board prints and which is no stop, the disk
- * lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the wire receipt `HV:WIRE`,
+ * lines `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:NVME:ERROR`,
+ * `HV:NVME:FLUSHERROR` and `HV:NVME:FORMAT`, the wire receipt `HV:WIRE`,
  * `HV:STOCK:RUN` and the configuration line `HV:CFG`. Evidence and the bench's
  * completion and stop rules depend on them.
  *
@@ -250,6 +251,20 @@
 #error hv_config.h: HV_FORCED_EXIT is 0 or 1
 #endif
 
+/** 1 only in an image built with the word `+disk-cache`: the board treats the
+ * outer drive as one with a volatile write cache whatever the drive says
+ * (outer_nvme.h: onvme_has_cache), so the guest is told of a cache and its
+ * flushes reach the drive. For a machine whose drive has none: it shows the way
+ * of a flush, not that data is safe. `HV:NVME:INIT` keeps the drive's own VWC.
+ * Its MASK bit is HvCfgDiskCache; DEF never has it. It combines with every other
+ * word. */
+#ifndef HV_DISK_CACHE
+#define HV_DISK_CACHE 0
+#endif
+#if HV_DISK_CACHE != 0 && HV_DISK_CACHE != 1
+#error hv_config.h: HV_DISK_CACHE is 0 or 1
+#endif
+
 /** 1 only in the dxe-core-changed image: stock_firmware_judge
  * (stock_pei_admit.h) changes one code byte of the DXE core before it compares
  * the content. 0 in every other image. */
@@ -398,13 +413,14 @@ enum {
     HvCfgCounters = 1 << 6,
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
-    HvCfgForcedExit = 1 << 8   /* not a component: not in HvCfgAll */
+    HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll */
+    HvCfgDiskCache  = 1 << 10  /* nor is this one, and never in DEF; bit 9 belongs to the guest's reset */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
-                     HV_FORCED_EXIT * HvCfgForcedExit)
+                     HV_FORCED_EXIT * HvCfgForcedExit | HV_DISK_CACHE * HvCfgDiskCache)
 /** What HV_BUILD_DEBUG alone selects, and the forced exit where it is on by
  * default. MASK ^ DEF includes the profile bit in bench, whether selected by
  * name or by `release +profile`. */

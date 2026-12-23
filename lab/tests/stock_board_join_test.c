@@ -205,7 +205,7 @@ static StockDiskResult disk_command(int completes, UINT32 status)
 {
     volatile UINT32 *cq=(volatile UINT32 *)(onvme_iocq+onvme_iocq_head*16);
     if (completes) cq[3]=((UINT32)onvme_iocq_phase<<16)|(status<<17);
-    return board.ports.disk_rw(FALSE,5,1,disk_page);
+    return board.ports.disk_rw(StockDiskRead,5,1,disk_page);
 }
 static unsigned commands_ended, half_commands, commands_failed, last_is_stuck;
 /* The other processor serves the request in one hold. A command takes 22.5 s,
@@ -243,7 +243,29 @@ static int disk_request(void)
 #if STOCK_HOLD_LINES
     CHECK(stock_hold_disk);
 #endif
-    CHECK(disk_command(0,0)==StockDiskLost && board.lock.steps==1);
+    /* Its line names the vCPU whose exit ran it, once the vCPUs share the board. */
+    harness_serial[0]=0; board.smp=&smp;
+    CHECK(!stock_disk_report(&board,&vcpu[1]));
+    board.smp=0;
+    CHECK(!strcmp(harness_serial,"HV:NVME:ERROR:W=0:LBA=0000000000000005:N=0000000000000001:ST=0000000000000002:V=0000000000000001\r\n"));
+    CHECK(board.ports.disk_rw(StockDiskHasCache,0,0,0)==StockDiskError && board.lock.steps==1); /* no command */
+    CHECK(board.ports.disk_rw(StockDiskSize,0,0,disk_page)==StockDiskOk && board.lock.steps==1); /* nor this */
+    /* A flush that ended is a step as well, and a disk part of the hold. */
+#if STOCK_HOLD_LINES
+    stock_hold_disk=0;
+#endif
+    onvme_vwc=TRUE;
+    { volatile UINT32 *cq=(volatile UINT32 *)(onvme_iocq+onvme_iocq_head*16); cq[3]=(UINT32)onvme_iocq_phase<<16; }
+    CHECK(board.ports.disk_rw(StockDiskFlush,0,0,0)==StockDiskOk && board.lock.steps==2);
+#if STOCK_HOLD_LINES
+    CHECK(stock_hold_disk);
+#endif
+    /* Before that, as for a probe read, no vCPU is named and none is read. */
+    CHECK(disk_command(1,2)==StockDiskError && board.lock.steps==3);
+    harness_serial[0]=0;
+    CHECK(!stock_disk_report(&board,0));
+    CHECK(!strcmp(harness_serial,"HV:NVME:ERROR:W=0:LBA=0000000000000005:N=0000000000000001:ST=0000000000000002\r\n"));
+    CHECK(disk_command(0,0)==StockDiskLost && board.lock.steps==3);
     return 0;
 }
 #endif
