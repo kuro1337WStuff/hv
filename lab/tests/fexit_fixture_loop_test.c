@@ -47,7 +47,7 @@ static int cold(void)
     stock_vcpu_cold_first(&vcpu,arena);
     vcpu.vmcb=vmcb_page;
     if (harness_fexit_start(&cpu)) return 2;
-    if (stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5)) return 3;
+    if (stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,1,harness_records,&cpu.clock)) return 3;
     vcpu.apic.svr=0x1ff; vcpu.apic.lvt=StockFevtTimerVector; vcpu.apic.divide=0xb; vcpu.apic.initial=(uint32_t)TIMER_NS;
     harness_on_entry=seen;
     return 0;
@@ -103,8 +103,8 @@ static int check_hold(void)
     CHECK(!cold());
     run(script,3);
     CHECK(harness_entries==4 && !entry[3].held);
-    CHECK(entry[3].clock-board.start_clock>=TIMER_NS/100+STOCK_FEVT_HOLD_UNITS);
-    CHECK(entry[3].clock-board.start_clock<TIMER_NS/100+STOCK_FEVT_HOLD_UNITS+1000);
+    CHECK(entry[3].clock-board.clock.epoch>=TIMER_NS/100+STOCK_FEVT_HOLD_UNITS);
+    CHECK(entry[3].clock-board.clock.epoch<TIMER_NS/100+STOCK_FEVT_HOLD_UNITS+1000);
 
     /* an injected #UD (an unknown command) on a held entry that ends with 60h:
      * met when the vector was requested before the entry, else not */
@@ -158,7 +158,7 @@ static void read_dr6(UINT8 *vmcb, UINT64 *frame)
 {
     (void)frame;
     FIELD(UINT64,Flags)&=~UINT64_C(0x300);
-    harness_clock=board.start_clock+TIMER_NS/100+50;
+    harness_clock=board.clock.epoch+TIMER_NS/100+50;
 }
 static void late(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.pending=1; }
 static void end_step(UINT8 *vmcb, UINT64 *frame) { command(vmcb,frame,StockFevtCallEnd,StockFevtStep); }
@@ -185,7 +185,7 @@ static void begin_part(UINT8 *vmcb, UINT64 *frame) { begin(vmcb,frame,part); }
 static void due(UINT8 *vmcb, UINT64 *frame)
 {
     (void)frame;
-    harness_clock=board.start_clock+TIMER_NS/100+50;
+    harness_clock=board.clock.epoch+TIMER_NS/100+50;
     harness_apic.pending=1;
     if (part==StockFevtCli) FIELD(UINT64,Flags)&=~UINT64_C(0x200);
     else if (part==StockFevtShadow) FIELD(UINT32,Shadow)|=1u;

@@ -8,10 +8,12 @@
  *  - StockBoard: what the one emulated board owns, shared by its vCPUs;
  *  - StockCpu: what one physical processor of the machine owns while it
  *    runs a guest.
- * One processor runs one vCPU of one board, exactly as before: nothing here
- * adds a processor, a lock or a second vCPU, and every address a record
- * holds is the address the run loop derived from the arena base before.
- * lab/tests/stock_vcpu_layout_test.c compares the two for arbitrary bases.
+ * One processor runs one vCPU for the life of the board. The board has one
+ * vCPU, or with HV_STOCK_SMP = 2 one for each processor that can run one
+ * (stock_board_join.h). Every address in the records of vCPU 0 and of the
+ * first processor is the address the run loop derived from the arena base
+ * before there were records; lab/tests/stock_vcpu_layout_test.c compares the
+ * two for arbitrary bases.
  *
  * Include after the fixed VMCB and the stock memory layout (fixed_vmcb.h,
  * w01_memory.h), like stock_switch.h. */
@@ -30,6 +32,15 @@
 #include "stock_forced_exit.h"
 #endif
 #include "hv_config.h"
+#include "stock_clock.h"
+#include "stock_board_lock.h"
+#include "stock_board_stop.h"
+#include "stock_smp_ipi.h"
+#if HV_STOCK_SMP >= 2
+#include "stock_vcpu_words.h"
+#include "stock_kick.h"
+#include "stock_smp_npt.h" /* STOCK_SMP_SHOOT_NEVER */
+#endif
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* StockClockFault: rule state of the clock-fault image */
 #endif
@@ -53,9 +64,14 @@ typedef struct {
 /** What one processor of the guest (vCPU) owns.
  *
  * Ownership: the physical processor that runs this vCPU. That processor is
- * the only writer of every member and of the pages the pointers name; the
- * guest reaches none of it except through VMRUN and the entry stub.
- * Filled by stock_vcpu_cold_first() before the first entry.
+ * the only writer of the pages the pointers name and of every member, with two
+ * exceptions on a board with several vCPUs: any processor sets bits of
+ * `words.request` (stock_vcpu_words.h), and the holder of the board lock
+ * latches an NMI message in `apic` (stock_smp_ipi.h). The guest reaches none
+ * of it except through VMRUN and the entry stub.
+ * Filled before the first entry by stock_vcpu_cold_first() (vCPU 0) or
+ * stock_vcpu_cold_waiting() (the others, stock_vcpu_start.h). An INIT the
+ * guest sends resets the members stock_vcpu_apply_init() names.
  *
  * Invariants: `vmcb` and `frame` are distinct 4 KiB aligned pages of the L1
  * reservation and stay bound for the life of the boot. */
@@ -75,6 +91,11 @@ typedef struct {
      * policy after that entry returns and sets it back to FFFFFFFFh, and
      * stock_cpu_controls_ready() accounts for it. Cold: FFFFFFFFh. */
     unsigned inject_vec;
+    /** Number of this vCPU, 0 up to the board's count (StockPeiPorts.vcpus)
+     * minus one. It is also the vCPU's guest APIC ID, so `apic.id` holds the
+     * same value. Decides what CPUID and APIC_BASE tell this vCPU. Fixed
+     * before the first entry. Cold: 0. */
+    unsigned index;
     /** Software storage of the MSRs the contract emulates from memory
      * (stock_msr_rows, backing Slot): MTRR, MCG_CTL, VM_CR, the C001_00xx
      * rows, TSC_AUX, and the TSC bias (StockMsrSlotTscBias: guest TSC minus
@@ -90,16 +111,17 @@ typedef struct {
     StockNpfRetry npf_retry;
     /** Event state between two VMRUNs (stock_event.h): the EVENTINJ queue,
      * NMI pending and blocked, the VINTR and IRET windows and the V_IRQ
-     * offer of this vCPU. The run loop gives it its cold state with
-     * stock_event_init() before the first entry; afterwards only the event
-     * layer writes it, on this vCPU's own entries and exits. */
+     * offer of this vCPU. stock_vcpu_ready() (stock_uefi.h) gives it its cold
+     * state with stock_event_init() before the first entry; afterwards only
+     * the event layer writes it, on this vCPU's own entries and exits. */
     StockEvents events;
     /** The six intercept vectors (VMCB 000h-014h) as the entry just left
      * ran with them: the policy rows (stock_policy_vectors) plus, in words
      * 0 and 3, the CR8-write and VINTR / IRET bits the event layer
-     * requested for that entry. The run loop fills it before the first
-     * entry and rewrites words 0 and 3 after every exit; the dispatcher
-     * reads it to decide whether an exit was requested. */
+     * requested for that entry. stock_vcpu_ready() (stock_uefi.h) fills it
+     * before the first entry and the run loop rewrites words 0 and 3 after
+     * every exit; the dispatcher reads it to decide whether an exit was
+     * requested. */
     UINT32 policy[6];
     /** Local APIC of this vCPU (stock_xapic.h): timer, IRR/ISR, TPR, LDR/DFR,
      * ICR and the NMI latch. Written by this vCPU's own exits (xAPIC MMIO,
@@ -125,12 +147,46 @@ typedef struct {
     /** What the lazy page owners did last for this vCPU (stock_last_call.h).
      * Cold: all zero. */
     StockLazyLast lazy;
+    /** Nonzero while this vCPU has retired a HLT and nothing has woken it.
+     * Written by its own processor inside the board lock only: set when the
+     * HLT is retired, cleared when the wait returns with a wake and by an
+     * INIT (stock_vcpu_start.h). Another processor may read it inside the
+     * lock, to decide whether any vCPU can still run. Cold: 0. */
+    UINT8 halted;
+#if HV_STOCK_SMP >= 2
+    /** The request word and run state of this vCPU (stock_vcpu_words.h). Cold:
+     * no request, host mode. */
+    StockVcpuWords words;
+    /** Epoch of the nested tables at this vCPU's last flush request
+     * (stock_npt_world.h). stock_board_join_vcpu() makes it "never". */
+    UINT64 flush_seen;
+    /** Timer deadline in board ns this vCPU published while it waits; 0 = none
+     * (stock_vcpu_wait.h). Cold: 0. */
+    UINT64 deadline_ns;
+    uint64_t lock_holder;   /**< 0, or 1 + the vCPU that held the board lock when this
+                             * one gave up waiting for it (STOCK_BOARD_LOCK_NOBODY when unknown). */
+#endif
 #if HV_WITH_EXIT_PROFILE
     /** Exit-cost timeline of this vCPU (stock_exit_profile.h). Cold: all
      * zero. */
     StockXprofTimeline xprof;
 #endif
 } StockVcpu;
+
+/** Give the local APIC model of vCPU `index` its state after reset and INIT
+ * (STOCK_XAPIC_COLD; APM vol. 2 Table 16-2, p. 1125). `index` is the vCPU's
+ * number and its APIC ID (§16.3.3, p. 1126: the initial ID is the value of
+ * CPUID Fn0000_0001_EBX[31:24]), which the constant initialiser cannot
+ * carry. Every byte of the model is written, the NMI latch included.
+ * Writes the model only. */
+static inline void stock_vcpu_apic_cold(StockXapic *apic, unsigned index)
+{
+    static const StockXapic cold=STOCK_XAPIC_COLD;
+    const UINT8 *from=(const UINT8 *)&cold;
+    volatile UINT8 *to=(volatile UINT8 *)apic; /* freestanding image: no memcpy call */
+    for (unsigned i=0;i<sizeof(*apic);++i) to[i]=from[i];
+    apic->id=index;
+}
 
 /** Give the first vCPU its cold state and bind it to the pages the run
  * loop has always used for it: page Vmcb (the first page) of the control
@@ -148,24 +204,41 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, StockArena *arena)
     v->vmcb=w01_page(arena,Vmcb);
     v->frame=w01_table(arena,Code);
     v->inject_vec=0xffffffffu;
-    static const StockXapic cold_apic=STOCK_XAPIC_COLD;
-    const UINT8 *from=(const UINT8 *)&cold_apic;
-    volatile UINT8 *to=(volatile UINT8 *)&v->apic;
-    for (unsigned i=0;i<sizeof(v->apic);++i) to[i]=from[i];
+    stock_vcpu_apic_cold(&v->apic,0);
 }
 
 /** What the one emulated Q35 board owns: state every vCPU of the board
  * shares.
  *
- * Ownership: the board. Today the board has one vCPU and the processor
- * that runs it is the only reader and writer. Given its cold state once by
- * stock_board_cold() (stock_uefi.h) before the first entry.
+ * Ownership: the board. Given its cold state once by stock_board_cold()
+ * (stock_uefi.h) on the first processor, before the first entry. From the
+ * start of the run loop to the board's stop, every member that still changes
+ * is read and written by the holder of `lock` only, except `lock` and `stop`
+ * themselves.
+ *
+ * The vCPU count is `ports.vcpus` (stock_pei_ports.h), cold 1; the board
+ * keeps no second copy.
  *
  * Invariants: `arena`, `features` and `vector5` do not change after the cold
  * call. */
 typedef struct {
     /** The board's control arena (StockArena, w01_memory.h). */
     StockArena *arena;
+    /** The board lock (stock_board_lock.h) and the board's one stop
+     * (stock_board_stop.h). Cold: free, running. */
+    StockBoardLock lock;
+    StockBoardStop stop;
+    /** The message router (stock_smp_ipi.h): one record per vCPU, in storage
+     * the caller of stock_board_cold() supplies. A record holds the inbox
+     * through which anything but the vCPU's own processor requests a vector;
+     * stock_vcpu_ready() (stock_uefi.h) binds it to the vCPU's local APIC.
+     * With one vCPU nothing posts to it. */
+    StockSmpIpi router;
+#if HV_STOCK_SMP >= 2
+    /** What the processors of several vCPUs share (stock_board_join.h). Set
+     * before the first entry when the board has more than one vCPU; else NULL. */
+    struct StockBoardSmp *smp;
+#endif
     /** The devices: PCI configuration, fw_cfg cursor, ramfb latch, PIC,
      * I/O APIC, HPET, UART, PM1, AHCI (stock_pei_ports.h). The local APIC
      * is not a board device: it is StockVcpu.apic. */
@@ -178,14 +251,13 @@ typedef struct {
     /** Next periodic edge of the board's RTC, in ns since the board's
      * epoch; 0 = disarmed. Written by stock_rtc_tick() only. Cold: 0. */
     UINT64 rtc_next_ns;
-    /** The board clock, in 100 ns ticks of the reference counter the run
-     * loop reads (MSR 40000020h): `start_clock` is the epoch, sampled once
-     * before the first entry; `last_clock` is the latest sample the loop
-     * took (one per exit, more while the vCPU is halted). The devices read
-     * "now" as the difference (stock_elapsed_ns) and the guest TSC is
-     * derived from it (stock_tsc_base). With one vCPU the board's latest
-     * sample is that vCPU's sample of the current exit. */
-    UINT64 start_clock, last_clock;
+    /** The board clock (stock_clock.h), started by stock_board_cold() and
+     * sampled by the run loop once per exit, and on each pass while the vCPU
+     * is halted. The devices read "now" as the latest value minus the epoch
+     * (stock_elapsed_ns) and the guest TSC is derived from the same two
+     * (stock_tsc_base). With one vCPU the latest value is that vCPU's sample
+     * of the current exit. */
+    StockBoardClock clock;
     /** First observations of the firmware phase, zero until made: the PC
      * of the first port exit inside the SEC image, and the address of the
      * first admitted fetch fault in the PEI firmware volume. */
@@ -204,10 +276,13 @@ _Static_assert(sizeof(((StockBoard *)0)->ports)==sizeof(StockPeiPorts),"the boar
 /** What one physical processor owns while it runs a guest: the pages its
  * own host state is saved in, and the extended-state facts admitted for it.
  *
- * Ownership: the processor the record describes. It is filled once, by
- * stock_cpu_bind_first() on that processor before its first VMRUN, and is
- * read-only afterwards; no other processor reads or writes it. The pages
- * are in the L1 reservation and never reachable from the guest.
+ * Ownership: the processor the record describes. The first processor fills
+ * every record once, its own with stock_cpu_bind_first() and the others' with
+ * stock_smp_bind_cpu() (stock_smp.h), before the described processor's first
+ * VMRUN. Afterwards that processor writes `clock` and, with several vCPUs,
+ * `kick_blocked`; `kick` is written by it and by every processor that sends it
+ * a kick (stock_kick.h); nothing else changes. The pages are never reachable
+ * from the guest.
  *
  * Invariants: the four pages are distinct, 4 KiB aligned and private to
  * this processor; `banks` is two consecutive pages (StockXstatePair). */
@@ -236,6 +311,20 @@ typedef struct {
      * live XCR0 with `xcr0` before every entry. */
     unsigned xstate_bytes;
     UINT64 xcr0;
+    /** This processor's side of the board clock (stock_clock.h): its latest
+     * reading of the source, written by it at every sample. Cold: zero. */
+    StockCpuClock clock;
+#if HV_STOCK_SMP >= 2
+    /** Kicks sent to this processor and NMIs it took (stock_kick.h): the one
+     * part of the record other processors write. */
+    StockKick kick;
+    /** This processor's slot (stock_smp.h); the vCPU numbers have no gaps,
+     * the slots do. */
+    UINT32 slot;
+    /** Nonzero once this processor's ICR did not become ready: it sends no
+     * further kick. */
+    UINT8 kick_blocked;
+#endif
 #if HV_FORCED_EXIT
     /** The forced exit of this processor: its timer's rate, what is armed
      * and what to put back (stock_forced_exit.h). Cold: all zero, from the
@@ -245,9 +334,9 @@ typedef struct {
 #endif
 } StockCpu;
 
-/** Bind the record of the first processor (the one that runs the board
- * today) to the pages it has always used: HostSave, W01HostGdt, W01ExtHost
- * and the StockHostX/StockGuestX pair of the control arena.
+/** Bind the record of the first processor (the one that runs vCPU 0) to the
+ * pages it has always used: HostSave, W01HostGdt, W01ExtHost and the
+ * StockHostX/StockGuestX pair of the control arena.
  * @param cpu          record to fill; every member is written (`fexit` of a
  *                     forced-exit image is not: stock_fexit_start fills it).
  * @param arena        base of the control arena (the L1 reservation).
@@ -263,5 +352,6 @@ static inline void stock_cpu_bind_first(StockCpu *cpu, StockArena *arena, unsign
     cpu->banks=stock_cpu_banks(arena);
     cpu->xstate_bytes=xstate_bytes;
     cpu->xcr0=xcr0;
+    cpu->clock.last_raw=0;
 }
 #endif

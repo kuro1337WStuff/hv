@@ -159,7 +159,10 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
     return 0;
 }
 
-/** CPUID (EXITCODE 72h), CPL 0 or 3. A diagnostic-wire v5 request (EAX=1,
+/** CPUID of vCPU `k` (StockVcpu.index) of `n` (StockPeiPorts.vcpus): the
+ * words are stock_cpuid_answer()'s, and a pair it refuses is a terminal that
+ * changes no guest register.
+ * EXITCODE 72h, CPL 0 or 3. A diagnostic-wire v5 request (EAX=1,
  * R10 sentinel, nonzero R11 tag; stock_hypercall.h) is consumed first.
  * Otherwise the leaf in EAX is answered from stock_cpuid_rows; ECX is not
  * an input. A leaf outside every row is answered with zero in EAX, EBX,
@@ -169,7 +172,7 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
  * success; a refused precondition (stock_cpu_insn_gate) is a Terminal
  * verdict that changes no guest register.
  * @param xprof profile timeline of the vCPU that exited, for wire slot 33. */
-static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], StockXprofTimeline *xprof)
+static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], StockXprofTimeline *xprof, unsigned k, unsigned n)
 {
     const char *gate=stock_cpu_insn_gate(vmcb,0x72);
     if (gate) return stock_exit_terminal(gate,"UNH");
@@ -182,11 +185,13 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], St
     volatile UINT64 *r11=stock_cpu_gpr(vmcb,frame,11);
     if (stock_wire_dispatch(rax,rcx,rdx,r8,r10,r11,FIELD(UINT8,0x4cb),&stock_wire_session,&stock_wire_stats,xprof))
         return stock_exit_advance();
-    const StockCpuidRow *row=stock_cpuid_find((UINT32)FIELD(UINT64,Rax));
-    stock_cpu_put32(&FIELD(UINT64,Rax),row?row->eax:0,wide); stock_cpu_put32(&frame[0],row?row->ebx:0,wide);
-    stock_cpu_put32(&frame[1],row?row->ecx:0,wide); stock_cpu_put32(&frame[2],row?row->edx:0,wide);
+    UINT32 w[4];
+    const StockCpuidVerdict verdict=stock_cpuid_answer((UINT32)FIELD(UINT64,Rax),k,n,w);
+    if (verdict==StockCpuidBadVcpu) return stock_exit_terminal("CPUID VCPU OUT OF RANGE","UNH");
+    stock_cpu_put32(&FIELD(UINT64,Rax),w[0],wide); stock_cpu_put32(&frame[0],w[1],wide);
+    stock_cpu_put32(&frame[1],w[2],wide); stock_cpu_put32(&frame[2],w[3],wide);
     StockExitResult r=stock_exit_advance();
-    if (!row) r.marker=HV_CPU_MARK("CPUID:ZERO");
+    if (verdict==StockCpuidUnlisted) r.marker=HV_CPU_MARK("CPUID:ZERO");
     return r;
 }
 
@@ -218,8 +223,10 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], co
  *   100 ns) + the bias slot; a write sets the bias. As in the base this
  *   row alone skips stock_cpu_insn_gate.
  * - Vmcb / Slot / Const rows: read the backing value; write per the row.
- *   An accepted write of a Same row's own value changes no guest state and
- *   with HV_DBG_CPU is counted in same_writes, with the MSR in same_msr.
+ *   A Const row's value is the one of vCPU `k`: bits in the row's `where`
+ *   read as zero for k >= 1. An accepted write of the value a Same row
+ *   reads changes no guest state and with HV_DBG_CPU is counted in
+ *   same_writes, with the MSR in same_msr.
  * - EFER: SVME is hidden; only LME, NXE and SCE may be requested, LMA must
  *   match and LME may not change under paging; a change flushes the TLB.
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
@@ -228,7 +235,8 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], co
  *   `HV:MSR:DENIED`: the register and RIP stay.
  * A refused precondition, EXITINFO1 above 1, a Stop write or an exit for a
  * Pass row is a Terminal verdict that changes nothing. Advance on success. */
-static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], StockMsrBank *bank, UINT64 tsc_base)
+static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], StockMsrBank *bank, UINT64 tsc_base,
+                                             unsigned k)
 {
     UINT64 dir=FIELD(UINT64,Info1);
     UINT32 msr=(UINT32)frame[1];
@@ -252,7 +260,7 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         value=efer&~SVME; break;
     case StockMsrVmcb: value=FIELD(UINT64,row->where); break;
     case StockMsrSlot: value=bank->slot[row->where+(msr-row->first)]; break;
-    case StockMsrConst: value=row->value; break;
+    case StockMsrConst: value=row->value&~(UINT64)(k?row->where:0); break;
     default: return stock_exit_terminal("MSR EXIT OUTSIDE MSRPM POLICY","UNH"); /* Pass row */
     }
     if (!dir) {
@@ -269,7 +277,7 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_advance();
     }
     if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
-    if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==row->value) {
+    if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==value) {
         HV_LOG_CPU( ++bank->same_writes; bank->same_msr=msr; );
         return stock_exit_advance();
     }

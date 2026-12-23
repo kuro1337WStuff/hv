@@ -3,8 +3,8 @@
  * One board, one processor record and two vCPU records, A and B, each with
  * a VMCB page and a register frame of its own. Neither VMCB is a page of the
  * board's control arena; both name the board's permission maps and nested
- * table, and the arena's first page, poisoned, must stay as it was. A last
- * run of A touches the legacy hole for the first time, which stock_page_exit
+ * table, and the arena's first page, poisoned, must stay as it was. A fourth
+ * run, of A, touches the legacy hole for the first time, which stock_page_exit
  * backs with a leaf in the arena's table. The firmware's run loop
  * (stock_run_vcpu, through the scripted processor of stock_vcpu_harness.h)
  * runs A through one exit of each kind that keeps state outside the VMCB:
@@ -38,6 +38,16 @@
  * A state object that is taken out of the record and made a file-scope
  * object again fails here: the value is then missing in A (MSR bank, retry
  * record), or the gate refuses A's own entry (dropped intercept).
+ *
+ * A last run is B's, as vCPU 1 of a board of two: CPUID leaf 1 must give it
+ * APIC ID 1 and a count of 2 (EBX 01020800h), and RDMSR 1Bh FEE00800h,
+ * without the BSC bit (APM vol. 2 §16.3.1). The loop's handlers must hand
+ * the exit's own vCPU index and the board's count to both.
+ *
+ * Then B writes values the board refuses or cuts: a non-canonical FS.base
+ * must put one #GP(0) into B's VMCB at the unchanged RIP and leave B's
+ * FS.base alone, and DR6 and DR7 written outside 64-bit code must take the
+ * low 32 bits. A, its VMCB and its register frame must stay as they were.
  *
  * Needs the staged build inputs (see the harness). From the checkout root:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
@@ -163,6 +173,34 @@ static const HarnessExit third[1]={{0x400,(1ull<<32)|0x15,EXEC_GPA+0x1000,0,dr7_
 /* A read of the legacy hole, absent from the cold map. */
 static const HarnessExit fourth[1]={{0x400,(1ull<<32)|0x4,Q35_PC_HOLE_START,0,0}};
 
+/* What vCPU 1 of 2 reads about itself. */
+static void cpuid1(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,0,1); }
+static void rdmsr_apic_base(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,1,0x1b); set(vmcb,frame,0,0); set(vmcb,frame,2,~0ull); }
+static const HarnessExit fifth[2]={{0x72,0,0,2,cpuid1},{0x7c,0,0,2,rdmsr_apic_base}};
+
+/* Values the board refuses or cuts, written by vCPU 1. */
+#define FS_KEPT UINT64_C(0x0000123456789000)
+#define FS_REFUSED UINT64_C(0x0000800000000000) /* bit 47 set, bits 63:48 clear: not canonical */
+static void wrmsr_fs(UINT8 *vmcb, UINT64 *frame, UINT64 value)
+{
+    set(vmcb,frame,1,0xc0000100u); set(vmcb,frame,0,(UINT32)value); set(vmcb,frame,2,value>>32);
+}
+static void wrmsr_fs_kept(UINT8 *vmcb, UINT64 *frame) { wrmsr_fs(vmcb,frame,FS_KEPT); }
+static void wrmsr_fs_refused(UINT8 *vmcb, UINT64 *frame) { wrmsr_fs(vmcb,frame,FS_REFUSED); }
+static void dr6_upper(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,3,UINT64_C(0xffffffffffff4ff0)); }
+static void dr7_upper(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,3,UINT64_C(0xffffffff00002400)); }
+static const HarnessExit sixth[4]={{0x7c,1,0,2,wrmsr_fs_kept},{0x7c,1,0,2,wrmsr_fs_refused},{0x36,3,0,3,dr6_upper},{0x37,3,0,3,dr7_upper}};
+static struct { UINT64 rip_before, rip_after, eventinj, fs; unsigned inject_vec; } refused;
+static void entry_b(unsigned n)
+{
+    UINT8 *vmcb=b.vmcb;
+    if (n==1) refused.rip_before=FIELD(UINT64,Rip);
+    if (n==2) {
+        refused.rip_after=FIELD(UINT64,Rip); refused.eventinj=FIELD(UINT64,0xa8);
+        refused.fs=FIELD(UINT64,0x448); refused.inject_vec=b.inject_vec;
+    }
+}
+
 int main(void)
 {
     for (unsigned n=0;n<32 && !exception_vector;++n)
@@ -174,7 +212,7 @@ int main(void)
     stock_cpu_bind_first(&cpu,arena_a,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&a,arena_a);
     a.vmcb=vmcb_a; /* not arena page Vmcb, where the first vCPU of the image has it */
-    stock_board_cold(&board,arena_a,HARNESS_FEATURES,HarnessVector5);
+    stock_board_cold(&board,arena_a,HARNESS_FEATURES,HarnessVector5,1,harness_records,&cpu.clock);
     CHECK(a.vmcb!=b.vmcb && a.frame!=b.frame);
     CHECK(stock_cpu_controls_ready(b.vmcb,arena_a,HarnessVector5,&b.events,b.inject_vec));
 
@@ -231,8 +269,9 @@ int main(void)
     CHECK(b.inject_vec==0xffffffffu && !b.npf_retry.pending && !b.msr.slot[StockMsrSlotTscBias] && !b.run.entries);
 
     /* The board: the latest clock sample (one read per exit) and nothing else. */
-    CHECK(board.last_clock==board_before.last_clock+(UINT64)(Exits+1)*7 && board.start_clock==board_before.start_clock);
-    board_before.last_clock=board.last_clock;
+    CHECK(board.clock.floor==board_before.clock.floor+(UINT64)(Exits+1)*7 && board.clock.epoch==board_before.clock.epoch);
+    CHECK(cpu.clock.last_raw==board.clock.floor);
+    board_before.clock.floor=board.clock.floor;
     CHECK(!memcmp(&board,&board_before,sizeof board));
     CHECK(stock_wire_stats.exits==exits_before+Exits+1); /* the board's exit total, outside the record */
     CHECK(harness_ramfb_ports==&board.ports);
@@ -258,7 +297,7 @@ int main(void)
           strstr(harness_serial,":WHY=IOIO FW_CFG STREAM\r\n"));
     CHECK(!memcmp(&b,&b_before,sizeof b));
     CHECK(!memcmp(arena_b,arena_b_before,sizeof arena_b));
-    board_before.last_clock=board.last_clock;
+    board_before.clock.floor=board.clock.floor;
     CHECK(!memcmp(&board,&board_before,sizeof board));
 
     /* ---- the third run: a fetch fault the lazy execute owner refuses, so the
@@ -276,7 +315,33 @@ int main(void)
           ((stock_ram.backing_pa+Q35_PC_HOLE_START)|W01_NX|7ull));
     CHECK(harness_poison_kept(arena_a));
 
-    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only)\n",
+    /* ---- the fifth run: B is vCPU 1 of 2. ---- */
+    b.index=1; b.apic.id=1; board.ports.vcpus=2; board.router.count=2;
+    stop=harness_run(&board,&cpu,&b,fifth,2);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3); /* both exits retired */
+    vmcb=b.vmcb;
+    CHECK(*stock_cpu_gpr(vmcb,b.frame,3)==0x01020800u); /* CPUID leaf 1 EBX; RDMSR leaves RBX */
+    /* APIC_BASE in EDX:EAX. B is not in 64-bit code: only the low halves are
+     * written, and EDX held ones before the exit. */
+    CHECK(*stock_cpu_gpr(vmcb,b.frame,0)==0xfee00800u && !(UINT32)*stock_cpu_gpr(vmcb,b.frame,2));
+    CHECK(harness_poison_kept(arena_a));
+
+    /* ---- the sixth run: B's refused and cut values. ---- */
+    { static StockVcpu a_before; static UINT8 vmcb_a_before[sizeof vmcb_a]; UINT64 frame_a_before[14];
+      a_before=a; memcpy(vmcb_a_before,vmcb_a,sizeof vmcb_a); memcpy(frame_a_before,a.frame,sizeof frame_a_before);
+      harness_on_entry=entry_b;
+      stop=harness_run(&board,&cpu,&b,sixth,4);
+      harness_on_entry=0;
+      CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5); /* no exit was refused */
+      CHECK(refused.eventinj==UINT64_C(0x80000b0d) && refused.rip_after==refused.rip_before); /* #GP, error code 0 */
+      CHECK(refused.fs==FS_KEPT && FIELD(UINT64,0x448)==FS_KEPT);
+      CHECK(refused.inject_vec==((STOCK_POLICY_VECTOR2>>13&1) ? 13u : 0xffffffffu));
+      CHECK(FIELD(UINT64,Dr6)==0xffff4ff0u && FIELD(UINT64,Dr7)==0x2400);
+      CHECK(!b.events.queued && b.inject_vec==0xffffffffu);
+      CHECK(!memcmp(&a,&a_before,sizeof a) && !memcmp(vmcb_a,vmcb_a_before,sizeof vmcb_a));
+      CHECK(!memcmp(a.frame,frame_a_before,sizeof frame_a_before) && harness_poison_kept(arena_a)); }
+
+    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only; then B as vCPU 1 of 2: CPUID, APIC_BASE, a refused FS.base, DR6 and DR7 outside 64-bit code)\n",
            (unsigned)Exits,exception_vector);
     return 0;
 }

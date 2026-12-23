@@ -12,6 +12,13 @@ L1Idtr WORD 4095
 
 .code
 ; Prepare, but do not load, a private fail-stop IDT while still in EFI.
+; Every gate goes to L1Halt for the whole start-up. With HV_STOCK_SMP = 2 the
+; exception gates (0 to 31) change later, at the end of stock_smp_start()
+; (stock_smp.h: stock_smp_first_gates, GIF = 0): vector 2 to StockNmiGate,
+; because the run loop takes kicks there, and the others to StockApFault,
+; which marks the processor's record; all stay IST 0. Not earlier: until then
+; no NMI is expected and a fault must end in L1Halt, also one before the
+; processor has a record to mark.
 PUBLIC L1PrepareIdt
 L1PrepareIdt PROC
     lea rdx, L1Idt

@@ -7,7 +7,9 @@
  * This file is the only writer of EVENTINJ (VMCB 0A8h), of the virtual
  * interrupt bits of VMCB 060h, of the VINTR (bit 4) and IRET (bit 20)
  * intercept bits of VMCB 00Ch and of the CR8-write intercept (bit 24) of
- * VMCB 000h. All state belongs to one stopped vCPU; call only between
+ * VMCB 000h. An INIT of the vCPU (stock_vcpu_start.h) is the one other
+ * writer of EVENTINJ and VMCB 060h, and resets this state with them.
+ * All state belongs to one stopped vCPU; call only between
  * #VMEXIT and the next VMRUN. `vmcb` is the host-virtual address of the
  * L1-owned VMCB page, never a guest address. No function here touches the
  * host APIC or sleeps; one, stock_event_insn_done(), retires an
@@ -100,7 +102,9 @@
  * both through stock_event_int1_exit(), stock_event_int1.h), then its exit
  * dispatch (stock_event_exit(), stock_event_exception()), then
  * stock_event_enter() once immediately before VMRUN, then the per-entry
- * gates stock_event_entry_legal() and stock_event_cr_legal().
+ * gates stock_event_entry_legal() and stock_event_cr_legal(). A caller that
+ * gives an entry up before VMRUN calls stock_event_enter() and the gates
+ * again (the function's contract has the rule).
  *
  * Known limits (no single-step is used; every case but the last two is a
  * delay or an early end of NMI blocking, never a lost event):
@@ -634,7 +638,8 @@ static inline int stock_event_soft_interrupt(StockEvents *e, uint8_t *vmcb, unsi
     return 1;
 }
 
-/** Call once immediately before VMRUN. Writes EVENTINJ, VMCB 060h, the
+/** Call immediately before VMRUN: once per entry, and again if the caller
+ * gave that entry up without VMRUN. Writes EVENTINJ, VMCB 060h, the
  * VINTR/IRET intercept bits and the CR8-write intercept from the state, in
  * priority order:
  *  1. a queued event (re-injection or reflected exception): unconditional;
@@ -662,6 +667,25 @@ static inline int stock_event_soft_interrupt(StockEvents *e, uint8_t *vmcb, unsi
  * writes are intercepted exactly while TPR[3:0] is nonzero. An armed
  * vector that the last entry did not take stays armed unchanged; an offer
  * it did not take is made again from the current state.
+ * An entry given up: stock_event_exited() clears `submitted` at every
+ * #VMEXIT, so a nonzero `submitted` here says that no VMRUN has run since
+ * the last call. An event that no VMRUN has taken stays submitted
+ * unchanged: EVENTINJ, its nRIP and the `submitted` members are left as they
+ * are, neither rule 1 nor rule 2 is applied, and the entry counts as one
+ * that injects. An event or an NMI that waits now waits behind it as behind
+ * any injected event; windows, the offer and V_TPR are decided again from
+ * the current state. Without anything new in between, the call changes
+ * nothing. Not every new arrival is signalled. With vNMI an NMI behind the
+ * kept event reaches V_NMI at the earliest at the entry after the next exit:
+ * if that exit cuts the event's delivery, the event is queued again and the
+ * NMI waits behind it once more. A vector requested while another is armed in
+ * V_IRQ gets no window of its own and waits for an exit after the armed one
+ * has been taken, not just for the next exit. Without vNMI, an NMI that a kept
+ * or injected event or a shadow holds back gets no window of rule 3 while a
+ * vector is armed in V_IRQ; rule 2 injects it at the first later entry at
+ * which nothing holds it back, at the earliest the one after the next exit.
+ * All three are delays, not losses, and one forced exit need not end any of
+ * them: a sender that needs a bound cannot get it from one kick.
  * Also records whether this entry intercepts #DB (VMCB 008h bit 1), which
  * the caller must have settled by now; stock_event_exited() needs it to
  * recognise the #DB of an INT1.
@@ -677,7 +701,8 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
     uint64_t image;
     e->db_intercept=(uint8_t)((STOCK_EVT(uint32_t,StockEvtExceptions)>>1)&1u);
     if (apic->nmi) { apic->nmi=0; e->nmi_pending=1; }
-    if (e->queued) {
+    if (e->submitted) injecting=1; /* no VMRUN has taken it: EVENTINJ stays */
+    else if (e->queued) {
         if (!stock_event_image_legal(e->queued)) { e->queued=0; return "EVENTINJ RESERVED"; }
         if (e->queued_soft) STOCK_EVT(uint64_t,StockEvtNextRip)=e->queued_next_rip;
         STOCK_EVT(uint64_t,StockEvtInject)=e->queued;

@@ -23,6 +23,9 @@
 #if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
+#ifdef HV_SMP_FIXTURE
+#include "smp_fixture.h" /* opt-in guest for two or more vCPUs; see run_standalone_l2 */
+#endif
 #if HV_FAULT_CLOCK
 #include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
 #endif
@@ -48,10 +51,12 @@ static BOOLEAN stock_ref_clock_available(void)
     __cpuid(r,0x40000001); if ((UINT32)r[0]!=0x31237648u) return FALSE;
     __cpuid(r,0x40000003); return (r[0]&2)!=0;
 }
+/** The devices' clock (StockPeiPorts.elapsed_ns): board time in ns at the
+ * loop's latest sample. @param context the StockBoard. */
 static uint64_t stock_elapsed_ns(void *context)
 {
-    const StockBoard *board=context;
-    return (board->last_clock-board->start_clock)*100;
+    StockBoard *board=context;
+    return stock_clock_elapsed_ns(&board->clock);
 }
 #if HV_TSC_PROBE
 #include "stock_tsc_probe.h" /* tsc-probe image only */
@@ -66,6 +71,13 @@ extern const UINT8 FxStart[], FxEnd[];
 extern const EventFixtureGate FxGates[], FxGatesEnd[];
 #endif
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
+#if HV_STOCK_SMP >= 2
+#include "stock_board_join.h"
+/** The loop has the three fault switches of the nested-table protocol
+ * (HV_FAULT_SMP, hv_config.h): 1 in stock_board_share(), 2 in
+ * stock_board_world_stop(), 3 at step C of stock_vcpu_passes(). */
+#define STOCK_SMP_FAULT_SWITCHES 1
+#endif
 
 #if HV_FORCED_EXIT
 /* The run loop's STI and CLI: without this the debug image's /O1 calls them as
@@ -242,7 +254,7 @@ static void stock_fexit_write(void *context, unsigned offset, uint32_t value)
     if (a->mmio) a->mmio[offset/4]=value;
     else __writemsr(0x800u+(offset>>4),value);
 }
-static uint64_t stock_fexit_clock(void *context) { (void)context; return __readmsr(0x40000020); }
+static uint64_t stock_fexit_clock(void *context) { (void)context; return stock_clock_read(); }
 static uint8_t stock_fexit_in8(void *context, uint16_t port) { (void)context; return __inbyte(port); }
 static void stock_fexit_out8(void *context, uint16_t port, uint8_t value) { (void)context; __outbyte(port,value); }
 static uint64_t stock_fexit_vm_cr_read(void *context) { (void)context; return __readmsr(MSR_VM_CR); }
@@ -292,6 +304,21 @@ static StockDiskResult stock_disk_rw(BOOLEAN write, uint64_t lba, uint32_t secto
     if (onvme_buf_rw(write,lba,sectors,buf)) return StockDiskOk;
     return onvme_lost ? StockDiskLost : StockDiskError;
 }
+#if HV_STOCK_SMP >= 2
+/** The lock of the board whose guest uses the disk: what stock_board_cold()
+ * set together with the callback below. */
+static StockBoardLock *stock_disk_lock;
+/** The block callback of a board with several processors, called with the board
+ * lock held. The AHCI model calls it once per 64 KiB of a request, which is one
+ * disk command. A command that ended, well or not, is a step of the hold
+ * (stock_board_lock_step()); a lost one is not. */
+static StockDiskResult stock_disk_rw_step(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf)
+{
+    const StockDiskResult result=stock_disk_rw(write,lba,sectors,buf);
+    if (result!=StockDiskLost) stock_board_lock_step(stock_disk_lock);
+    return result;
+}
+#endif
 /** One serial line for a record of outer_nvme.h; @p head ends in "W=". */
 static void stock_disk_line(const char *head, const OnvmeIoRecord *r)
 {
@@ -321,6 +348,24 @@ static const char *stock_disk_report(void)
 }
 #endif
 
+/** The last field of a line that describes one vCPU's exit: `:V=<vCPU>` on a
+ * board with several vCPUs, nothing with one. For the lines of this file; goes
+ * before the line's CR LF. */
+#if HV_STOCK_SMP >= 2
+static void stock_uart_vcpu(const StockBoard *board, const StockVcpu *v)
+{
+    if (board->smp) { stock_uart(":V="); stock_uart_hex(v->index); }
+}
+#define STOCK_LINE_VCPU(board,v) stock_uart_vcpu((board),(v))
+#else
+#define STOCK_LINE_VCPU(board,v) /* no expression: ((void)0) reorders the constants of some images */
+#endif
+
+#if HV_STOCK_SMP >= 2
+static const char *stock_board_world_stop(StockBoard *board, uint32_t self);
+static void stock_board_world_release(StockBoard *board, const StockVcpu *v);
+#endif
+
 /* Never interpret a guest-supplied address as a host pointer, or a generic
  * NPF as a code fault. A final fetch can report a page-granular GPA. Resolve
  * the current guest RIP separately before consulting the pinned page set. */
@@ -336,6 +381,12 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
 #endif
     }
     if (stock_shadow_write_stop(vmcb,arena)) return "SEALED SHADOW WRITE";
+#if HV_STOCK_SMP >= 2
+    /* Each owner below may store to the one nested table: none of the other
+     * vCPUs is in guest mode from here until stock_handle_npf() ends the change
+     * (stock_npt_world.h). The faults that need no stop have returned above. */
+    if (board->smp) { const char *world_stop=stock_board_world_stop(board,v->index); if (world_stop) return world_stop; }
+#endif
     UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
     if (info==((1ull<<32)|0x3) && stock_dxe_data_copy_write(vmcb,arena,&v->lazy)) return NULL;
     if (info==((1ull<<32)|0x3) && stock_lazy_write_page(vmcb,arena,&v->lazy)) return NULL;
@@ -380,7 +431,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
             BOOLEAN ex=stock_lazy_exec_page(vmcb,arena,&v->lazy);
             if (ex) handler=3;
             else HV_LOG_NPT( if ((fault & ~0x1fffffull)==0x3a00000ull) {
-                stock_uart("HV:LAZYFAIL:GPA="); stock_uart_hex(fault); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new); stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde); stock_uart(":ST="); stock_uart_hex(v->lazy.stage); stock_uart("\r\n");
+                stock_uart("HV:LAZYFAIL:GPA="); stock_uart_hex(fault); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new); stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde); stock_uart(":ST="); stock_uart_hex(v->lazy.stage); STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
             } );
         }
         if (handler) {
@@ -391,7 +442,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
                     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
                     stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new);
                     stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde);
-                    stock_uart(":LW="); stock_uart_hex(v->lazy.write_last_page); stock_uart("\r\n");
+                    stock_uart(":LW="); stock_uart_hex(v->lazy.write_last_page); STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
                 }
             } else { v->last_ep=ep; v->rep=0; }
             return NULL;
@@ -403,6 +454,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
     if (frame) { stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RBX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,3)); stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart(":MST="); stock_uart_hex(v->mmio.stage); stock_uart(":MVA="); stock_uart_hex(v->mmio.va); stock_uart(":MWG="); stock_uart_hex(v->mmio.wgpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":CS="); stock_uart_hex(FIELD(UINT16,Cs+2)); stock_uart(":EFER="); stock_uart_hex(FIELD(UINT64,GuestEfer)); stock_uart(":CR0="); stock_uart_hex(FIELD(UINT64,Cr0)); stock_uart(":CR4="); stock_uart_hex(FIELD(UINT64,Cr4)); stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); }
     stock_uart(":LZ="); stock_uart_hex(v->lazy.stage); /* why the lazy execute owner refused; 0: it was not the one */
     stock_uart(":EI="); stock_uart_hex(FIELD(UINT64,0x88)); /* EXITINTINFO; bit 31: the fault interrupted a delivery */
+    STOCK_LINE_VCPU(board,v);
     stock_uart("\r\n");
     return "NESTED PAGE FAULT";
 }
@@ -426,6 +478,9 @@ static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_
     uint64_t period=1000000000ull/hz;
     if (!*next_ns) *next_ns=now_ns+period;
     if (now_ns>=*next_ns) {
+#if HV_STOCK_SMP >= 2
+        if (board->interrupt) { board->interrupt(board->clock_context,apic,8); *next_ns=now_ns+period; return; }
+#endif
         uint32_t lo=board->ioapic.redir[16];
         if (!(lo&0x10000u)) {
             unsigned vec=lo&0xffu;
@@ -438,17 +493,23 @@ static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_
 typedef struct {
     StockBoard *board;      /* the board: devices, admitted constants, RTC edge */
     StockVcpu *vcpu;        /* the vCPU whose exit is dispatched */
-#if HV_FORCED_EXIT
-    StockCpu *cpu;          /* the processor running it: its forced-exit state */
+    StockCpu *cpu;          /* the processor running it: its side of the clock, its forced exit */
+#if HV_STOCK_SMP >= 2
+    StockKickResult kick;   /* what step F made of the last exit (stock_kick_exited) */
 #endif
 } StockExitCtx;
 
 /** Log one named observation for the exit in the VMCB:
- * `HV:<marker>:EX=..:RIP=..:INFO1=..:RCX=..:RAX=..[shutdown dump]:K=<Table C-1 name>`.
+ * `HV:<marker>:EX=..:RIP=..:INFO1=..:RCX=..:RAX=..[shutdown dump]:K=<Table C-1 name>`,
+ * with several vCPUs then `:V=<vCPU>`.
  * Reads guest registers and, for SHUTDOWN only, guest IDT/code/stack bytes
  * through the bounded data walk over the nested table of the control arena
  * `arena`. No guest state changes. */
-static void stock_exit_mark(const char *marker, UINT8 *vmcb, StockArena *arena, UINT64 *frame)
+static void stock_exit_mark(const char *marker, UINT8 *vmcb, StockArena *arena, UINT64 *frame
+#if HV_STOCK_SMP >= 2
+                            , const StockBoard *board, const StockVcpu *v
+#endif
+                            )
 {
     UINT64 reason=FIELD(UINT64,ExitCode);
     const StockExitRow *row=stock_exit_find(reason);
@@ -481,6 +542,7 @@ static void stock_exit_mark(const char *marker, UINT8 *vmcb, StockArena *arena, 
             stock_uart(":STK="), stock_uart_hex(*(volatile UINT64 *)(UINTN)pa0);
     }
     stock_uart(":K="); stock_uart(row ? row->name : "UNLISTED");
+    STOCK_LINE_VCPU(board,v);
     stock_uart("\r\n");
 }
 
@@ -496,6 +558,16 @@ static StockExitResult stock_handle_npf(void *context, UINT8 *vmcb, UINT64 frame
     ++c->vcpu->run.npf;
 #endif
     const char *stop=stock_page_exit(vmcb,c->vcpu,c->board,frame);
+#if HV_STOCK_SMP >= 2
+    if (!stop && c->board->smp) {
+        /* After a stop the editor stays recorded and nothing is released: the
+         * board stop is raised before the lock is given up. */
+        if (c->board->smp->editor) stock_board_world_release(c->board,c->vcpu);
+        /* The kick for a guest message or an AHCI interrupt of this exit could
+         * not be sent (stock_board_message, stock_board_interrupt). */
+        if (c->cpu->kick_blocked) stop="IPI PENDING";
+    }
+#endif
     return stop ? stock_exit_terminal(stop,0) : stock_exit_resume();
 }
 
@@ -530,6 +602,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
         stock_uart(":DXW="); stock_uart_hex(stock_dxe_ram_write_at(vmcb,c->board->arena,g)?1u:0u);
     }
     stock_uart(":WHY="); stock_uart(c->vcpu->port.refusal ? c->vcpu->port.refusal : "?");
+    STOCK_LINE_VCPU(c->board,c->vcpu);
     stock_uart("\r\n");
     return stock_exit_terminal("IOIO REFUSED",0);
 }
@@ -546,7 +619,10 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
  * with "GUEST HLT". A single-stepped HLT (RFLAGS.TF) stops with "HLT WITH
  * TF" before it retires: a #DB follows an instruction that completes
  * (AMD64 APM Vol. 2, physical p. 516), and the manual does not say whether
- * that is before or after the halt. Resume otherwise. */
+ * that is before or after the halt. Resume otherwise.
+ * With more than one vCPU the handler only retires the HLT and marks the vCPU
+ * halted: the loop waits, and there an IF of 0 keeps a vector from waking it
+ * (stock_vcpu_wait.h). */
 static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -555,6 +631,10 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
     UINT64 nr=FIELD(UINT64,NextRip), ip=FIELD(UINT64,Rip);
     if (FIELD(UINT64,Flags)&0x100u) return stock_exit_terminal("HLT WITH TF","UNH");
     (void)stock_event_insn_done(&c->vcpu->events,vmcb,(nr>ip && nr<=ip+15)?nr:ip+1); /* refuses only with TF */
+#if HV_STOCK_SMP >= 2
+    /* Step B of the next pass finds the vCPU halted and waits. */
+    if (c->board->smp) { c->vcpu->halted=1; return stock_exit_resume(); }
+#endif
     uint64_t ns=stock_elapsed_ns(c->board);
     if (!stock_apic_advance(&c->vcpu->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
     HV_LOG_EVENT(
@@ -577,10 +657,9 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
         stock_fexit_disarm(&c->cpu->fexit);
 #endif
         for (;;) {
-            UINT64 nowt=__readmsr(0x40000020);
-            if (nowt<c->board->start_clock) return stock_exit_terminal("REFERENCE CLOCK",0);
-            c->board->last_clock=nowt;
-            ns=(nowt-c->board->start_clock)*100;
+            const char *clock_stop=stock_clock_sample(&c->board->clock,&c->cpu->clock);
+            if (clock_stop) return stock_exit_terminal(clock_stop,0);
+            ns=stock_clock_elapsed_ns(&c->board->clock);
             if (!stock_apic_advance(&c->vcpu->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
             stock_rtc_tick(board,&c->vcpu->apic,ns,&c->board->rtc_next_ns);
             stock_ramfb_bind(board); stock_scanout(ns);
@@ -629,7 +708,7 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
         stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3)); stock_uart(":GPA="); stock_uart_hex(w.gpa); stock_uart(":RFL="); stock_uart_hex(FIELD(UINT64,Flags)); stock_uart(":DR6="); stock_uart_hex(FIELD(UINT64,Dr6)); stock_uart(":DR7="); stock_uart_hex(FIELD(UINT64,Dr7)); stock_uart(":TPR="); stock_uart_hex(c->vcpu->apic.tpr);
         UINT64 pab=0;
         if (q35_low_ram_span(&stock_ram,w.gpa,16,&pab)) { stock_uart(":B="); stock_uart_hex(*(volatile UINT64 *)(UINTN)pab); stock_uart("_"); stock_uart_hex(*(volatile UINT64 *)(UINTN)(pab+8)); }
-        stock_uart("\r\n"); ++gexc_log;
+        STOCK_LINE_VCPU(c->board,c->vcpu); stock_uart("\r\n"); ++gexc_log;
     }
 #else
     (void)context; (void)frame;
@@ -647,18 +726,19 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
 {
     StockExitCtx *c=context;
     UINT64 wire_before=stock_wire_stats.wire_requests;
-    StockExitResult r=stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu));
+    StockExitResult r=stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu),c->vcpu->index,c->board->ports.vcpus);
     if (stock_wire_stats.wire_requests!=wire_before) {
 #if HV_FORCED_EXIT
         if (stock_wire_stats.wire_last_rcx==stock_wire_pack(HV_WIRE_SLOT_SESSION,0,1) &&
             *stock_cpu_gpr(vmcb,frame,10)==HV_WIRE_ACCEPTED)
-            stock_fexit_snapshot(&c->cpu->fexit,c->board->start_clock);
+            stock_fexit_snapshot(&c->cpu->fexit,c->board->clock.epoch);
 #endif
         stock_uart("HV:WIRE:RCX="); stock_uart_hex(stock_wire_stats.wire_last_rcx);
         stock_uart(":R10="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,10));
         stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0));
         stock_uart(":CPL="); stock_uart_hex(FIELD(UINT8,0x4cb));
         stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3));
+        STOCK_LINE_VCPU(c->board,c->vcpu);
         stock_uart("\r\n");
     }
     return r;
@@ -674,7 +754,8 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
 #if HV_DBG_CPU
     const UINT64 same_before=c->vcpu->msr.same_writes;
 #endif
-    StockExitResult r=stock_exit_msr(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->start_clock,c->board->last_clock));
+    StockExitResult r=stock_exit_msr(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->clock.epoch,c->board->clock.floor),
+                                     c->vcpu->index);
     HV_LOG_CPU( stock_msr_trace_same(&c->vcpu->msr,vmcb,same_before); );
     return r;
 }
@@ -754,11 +835,11 @@ static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 fra
 {
     const StockExitCtx *c=context;
 #if HV_FAULT_CLOCK
-    const StockExitResult r=stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->start_clock,c->board->last_clock));
+    const StockExitResult r=stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->clock.epoch,c->board->clock.floor));
     stock_clock_fault_rdtsc(&c->vcpu->run,vmcb,frame);
     return r;
 #else
-    return stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->start_clock,c->board->last_clock));
+    return stock_exit_rdtsc(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->clock.epoch,c->board->clock.floor));
 #endif
 }
 
@@ -800,7 +881,7 @@ static StockExitResult stock_handle_vmmcall(void *context, UINT8 *vmcb, UINT64 f
 {
 #if HV_TSC_PROBE
     const StockExitCtx *c=context;
-    return stock_tsc_probe_call(vmcb,frame,c->board->last_clock);
+    return stock_tsc_probe_call(vmcb,frame,c->board->clock.floor);
 #elif HV_FEXIT_EVENTS
     (void)context;
     return stock_fevt_call(&stock_fevt,vmcb,frame);
@@ -897,6 +978,20 @@ static StockExitResult stock_handle_refuse(void *context, UINT8 *vmcb, UINT64 fr
     return stock_exit_terminal(row ? row->name : "UNLISTED EXITCODE","UNH");
 }
 
+#if HV_STOCK_SMP >= 2
+/** NMI (61h) with several vCPUs: a kick ends the guest with it, and step F of
+ * the loop has taken the pending NMI in a window. Resume when that was this
+ * processor's outstanding kick; an NMI nobody here sent and one the window
+ * never took are the stops "PHYSICAL NMI" and "NMI NOT TAKEN". With one vCPU
+ * nobody sends a kick, no window is opened and the exit is refused. */
+static StockExitResult stock_handle_nmi(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    const StockExitCtx *c=context;
+    if (!c->board->smp) return stock_handle_refuse(context,vmcb,frame);
+    return c->kick==StockKickTaken ? stock_exit_resume() : stock_exit_terminal(stock_kick_stop_name(c->kick),"UNH");
+}
+#endif
+
 /** Exit kind -> owning handler. Every kind has an entry (checked before the
  * first entry by stock_exit_handlers_complete); StockExitUnlisted has none
  * on purpose: the dispatcher contains it before any handler runs. */
@@ -909,7 +1004,11 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
 #else
     [StockExitIntr]=stock_handle_refuse,
 #endif
+#if HV_STOCK_SMP >= 2
+    [StockExitNmi]=stock_handle_nmi,
+#else
     [StockExitNmi]=stock_handle_refuse,
+#endif
     [StockExitSmi]=stock_handle_refuse,
     [StockExitInit]=stock_handle_refuse,
     [StockExitVintr]=stock_handle_event,
@@ -937,6 +1036,444 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitInvalid]=stock_handle_invalid,
     [StockExitOther]=stock_handle_refuse
 };
+
+/** What vCPU `v` of `board` needs before its first pass through the run loop:
+ * the six intercept vectors of the policy, a cold event state and its router
+ * record (local APIC bound; vCPU 0 started, every other one waiting for
+ * STARTUP). Call once per vCPU, after stock_board_cold() and the vCPU's cold
+ * call and before stock_run_vcpu(). With HV_DBG_EVENT the call for vCPU 0
+ * prints the board's event gates (stock_event_trace_gates).
+ * @return NULL, or "EXIT TABLE INCOMPLETE" (a kind without a handler, or a
+ *         vector 5 the policy cannot express): enter no guest then. In images
+ *         with HV_STOCK_SMP = 2 also "VCPU NOT READY" for a vCPU number the
+ *         router does not have. */
+static const char *stock_vcpu_ready(const StockBoard *board, StockVcpu *v)
+{
+    if (!stock_policy_vectors(board->vector5,v->policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
+#if HV_STOCK_SMP >= 2
+    if (v->index>=board->router.count) return "VCPU NOT READY";
+#endif
+    stock_event_init(&v->events,board->features);
+    StockSmpIpiVcpu *message=&board->router.vcpu[v->index];
+    message->apic=&v->apic;
+    message->life=(uint8_t)(v->index ? StockVcpuWaitSipi : StockVcpuStarted);
+    HV_LOG_EVENT( if (!v->index) stock_event_trace_gates(&v->events); );
+    return NULL;
+}
+
+/* The board lock's clock and stop flag (stock_board_lock_acquire). */
+static uint64_t stock_board_lock_clock(void *ctx) { (void)ctx; return stock_clock_read(); }
+static int stock_board_stopped(void *ctx) { return stock_board_stop_raised(&((const StockBoard *)ctx)->stop); }
+
+/** Bound of one hold of the board lock as stock_board_take() passes it, in
+ * 100 ns ticks of the reference counter.
+ *
+ * With several processors (HV_STOCK_SMP = 2) and the disk backend, one hold
+ * can contain many disk commands: a guest's write to PxCI runs every slot it
+ * names, in commands of 64 KiB. outer_nvme.h waits for each up to
+ * ONVME_IO_TIMEOUT_TICKS. A waiter starts its measurement again at the end of
+ * each command (stock_disk_rw_step()), so the bound is that of one command plus
+ * STOCK_BOARD_LOCK_HOLD_TICKS for the rest of the hold. Its limit: every other
+ * vCPU that exits during such a write waits for all of its commands, with
+ * GIF = 0. The waiter's poll budget from this bound, which ends the wait when
+ * the clock stands still, is 1,300,004,096 polls (stock_smp_wait_spins). */
+#if HV_STOCK_SMP >= 2 && defined(HV_OUTER_NVME)
+#define STOCK_BOARD_TAKE_TICKS (ONVME_IO_TIMEOUT_TICKS+STOCK_BOARD_LOCK_HOLD_TICKS)
+_Static_assert(STOCK_BOARD_TAKE_TICKS>ONVME_IO_TIMEOUT_TICKS,"a step of a hold may be a disk command that takes the whole disk bound");
+#else
+#define STOCK_BOARD_TAKE_TICKS STOCK_BOARD_LOCK_HOLD_TICKS
+#endif
+
+/** A seam for the host tests: called with the board after every release of
+ * the board lock in the run loop. The image defines nothing here. */
+#ifndef STOCK_BOARD_UNLOCKED
+#define STOCK_BOARD_UNLOCKED(board) ((void)0)
+#endif
+/** Give the board lock up. */
+#define STOCK_BOARD_UNLOCK(board) do { stock_board_lock_release(&(board)->lock); STOCK_BOARD_UNLOCKED(board); } while (0)
+#if HV_STOCK_SMP >= 2
+/* The same as the release of stock_kick_enter_guest(). */
+static void stock_board_unlock(void *ctx) { StockBoard *board=ctx; STOCK_BOARD_UNLOCK(board); }
+#endif
+
+/** A seam for the host tests: called with the board when the run loop has just
+ * taken its lock. The image defines nothing here. */
+#ifndef STOCK_BOARD_TAKEN
+#define STOCK_BOARD_TAKEN(board) ((void)0)
+#endif
+
+/** Take the board lock for the processor of vCPU `v`.
+ * @return NULL: held. Else it is not held: the reason of the stop the board
+ *         has already taken, or "BOARD LOCK TIMEOUT". */
+static const char *stock_board_take(StockBoard *board, StockVcpu *v)
+{
+    uint32_t holder;
+    const StockBoardLockResult r=stock_board_lock_acquire(&board->lock,v->index,STOCK_BOARD_TAKE_TICKS,
+                                                          stock_board_lock_clock,stock_board_stopped,board,&holder);
+    if (r==StockBoardLockHeld) { STOCK_BOARD_TAKEN(board); return NULL; }
+#if HV_STOCK_SMP >= 2
+    if (r!=StockBoardLockStopped) v->lock_holder=(uint64_t)holder+1u;
+#endif
+    return r==StockBoardLockStopped ? board->stop.reason : "BOARD LOCK TIMEOUT";
+}
+
+#if HV_STOCK_SMP >= 2
+/** Post `bits` to vCPU k and kick its processor (stock_kick.h). After its
+ * first blocked send a processor sends no further kick, since each would wait
+ * out the bound again; the bits are posted all the same.
+ * @param from  record of the calling processor.
+ * @return NULL, or "IPI PENDING": this processor cannot send. */
+static const char *stock_board_kick(StockBoard *board, StockCpu *from, uint32_t k, uint64_t bits)
+{
+    StockBoardSmp *smp=board->smp;
+    if (from->kick_blocked) { (void)stock_vcpu_post(&smp->vcpu[k]->words,bits); return "IPI PENDING"; }
+    if (stock_kick(&smp->vcpu[k]->words,&smp->cpu[k]->kick,bits,&smp->ops,&smp->ipi[k])!=StockKickBlocked) return NULL;
+    from->kick_blocked=1;
+    return "IPI PENDING";
+}
+
+#if HV_DBG_BOOT
+/** Lines a run prints for each name of a dropped message, and for each of a
+ * dropped device interrupt. */
+#define STOCK_BOARD_DROP_LINES 4u
+#endif
+
+/* Ring every vCPU of the set `changed` but `self`, whose processor calls. */
+static void stock_board_ring(StockBoard *board, uint32_t self, const uint32_t *changed, uint64_t bell)
+{
+    StockBoardSmp *smp=board->smp;
+    for (uint32_t k=0;k<smp->count;++k)
+        if (k!=self && ((changed[k>>5]>>(k&31u))&1u)) (void)stock_board_kick(board,smp->cpu[self],k,bell);
+}
+
+/** StockPeiPorts.message of a board with several vCPUs: send what the guest
+ * has just written to the ICR of `from` through the router (stock_smp_ipi.h).
+ * A message to the sender itself waits in its inbox, which the top of its next
+ * pass merges before anything reads its local APIC again; every other vCPU the
+ * message was applied to gets the doorbell of what changed and, in guest mode
+ * or asleep, a kick. A send that finds this processor's ICR busy sets
+ * StockCpu.kick_blocked, which ends the run with "IPI PENDING" at the end of
+ * the exit.
+ *
+ * With HV_DBG_BOOT the first few messages of each verdict other than
+ * DELIVERED and INIT DEASSERT print
+ *   HV:SMP:IPI:DROP:<verdict>:FROM=<vCPU>:ICR=<high half, low half>
+ * The second STARTUP of the usual start sequence is one of them (SIPI
+ * IGNORED). */
+static void stock_board_message(void *context, StockXapic *from)
+{
+    StockBoard *board=context;
+    const uint32_t self=from->id, low=from->icr_low, high=from->icr_high, type=(low>>8)&7u;
+    uint32_t changed[STOCK_SMP_IPI_WORDS(STOCK_BOARD_VCPU_MAX)];
+    const StockIpiVerdict verdict=stock_smp_ipi_send(&board->router,self,low,high,changed);
+    HV_LOG_BOOT(
+    if (verdict!=StockIpiDelivered && verdict!=StockIpiDeassert && board->smp->drop_lines[verdict]<STOCK_BOARD_DROP_LINES) {
+        ++board->smp->drop_lines[verdict];
+        stock_uart("HV:SMP:IPI:DROP:"); stock_uart(stock_smp_ipi_name(verdict));
+        stock_uart(":FROM="); stock_uart_hex(self);
+        stock_uart(":ICR="); stock_uart_hex(((UINT64)high<<32)|low); stock_uart("\r\n");
+    }
+    );
+    (void)verdict;
+    stock_board_ring(board,self,changed,type==5u ? STOCK_REQ_INIT : type==6u ? STOCK_REQ_STARTUP : STOCK_REQ_EVENT);
+}
+
+/** StockPeiPorts.interrupt of a board with several vCPUs: route the pin's
+ * redirection entry (stock_ioapic_route.h). The calling vCPU's inbox is merged
+ * here: the exit being handled may read its local APIC. Every other vCPU that
+ * took the vector gets EVENT and, in guest mode or asleep, a kick. A send that
+ * finds this processor's ICR busy sets StockCpu.kick_blocked; the caller of
+ * the device path ends the run with "IPI PENDING".
+ *
+ * With HV_DBG_BOOT the first few interrupts of each verdict other than ROUTED
+ * and MASKED print
+ *   HV:SMP:IOAPIC:DROP:<verdict>:PIN=<pin>:ENTRY=<high half, low half> */
+static void stock_board_interrupt(void *context, StockXapic *apic, unsigned pin)
+{
+    StockBoard *board=context;
+    const uint32_t self=apic->id, low=board->ports.ioapic.redir[2*pin], high=board->ports.ioapic.redir[2*pin+1];
+    uint32_t changed[STOCK_SMP_IPI_WORDS(STOCK_BOARD_VCPU_MAX)];
+    const StockIoapicVerdict verdict=stock_ioapic_route(&board->router,low,high,changed);
+    HV_LOG_BOOT(
+    if (verdict!=StockIoapicRouted && verdict!=StockIoapicMasked && board->smp->route_lines[verdict]<STOCK_BOARD_DROP_LINES) {
+        ++board->smp->route_lines[verdict];
+        stock_uart("HV:SMP:IOAPIC:DROP:"); stock_uart(stock_ioapic_route_name(verdict));
+        stock_uart(":PIN="); stock_uart_hex(pin);
+        stock_uart(":ENTRY="); stock_uart_hex(((UINT64)high<<32)|low); stock_uart("\r\n");
+    }
+    );
+    (void)verdict;
+    stock_smp_ipi_merge(&board->router.vcpu[self]);
+    stock_board_ring(board,self,changed,STOCK_REQ_EVENT);
+}
+
+/** Give a cold board of several vCPUs its tables and the paths that lead from
+ * one vCPU to another, and the exit profile the timelines of all of them. Call
+ * after stock_board_cold(), before the first entry. A board with one vCPU does
+ * not get them. */
+static void stock_board_share(StockBoard *board, StockBoardSmp *smp)
+{
+    board->smp=smp;
+    board->ports.message=stock_board_message;
+    board->ports.interrupt=stock_board_interrupt;
+#if HV_WITH_EXIT_PROFILE
+    STOCK_XPROF_BOARD(smp->timeline,smp->count);
+#endif
+#if HV_FAULT_SMP == 1
+    /* The fault `nokick`: a world stop finds a kick outstanding everywhere, so
+     * it posts PAUSE and sends nothing. The processors' own accounting, which
+     * every other kick uses, is not touched. */
+    static StockKick outstanding;
+    outstanding.pending=1;
+    for (uint32_t k=0;k<smp->count;++k) smp->world_vcpu[k].kick=&outstanding;
+#endif
+}
+
+/** Bound of each wait of the stop, 100 ns ticks: 1 s. */
+#define STOCK_BOARD_PARK_TICKS UINT64_C(10000000)
+
+typedef struct { const StockBoardSmp *smp; uint32_t self; } StockBoardOthers;
+static int stock_board_others_parked(void *arg)
+{
+    const StockBoardOthers *o=arg;
+    for (uint32_t k=0;k<o->smp->count;++k)
+        if (k!=o->self && o->smp->vcpu[k]->words.state!=StockVcpuParked) return 0;
+    return 1;
+}
+static int stock_board_line_taken(void *arg) { return ((const StockBoard *)arg)->stop.line!=0; }
+
+/* Which processor the stopping one waited for without getting the lock. */
+static void stock_board_print_holder(const StockBoard *board)
+{
+    const StockBoardSmp *smp=board->smp;
+    /* The stopper's number is past the tables when it was refused for that. */
+    const uint64_t holder=board->stop.vcpu<smp->count ? smp->vcpu[board->stop.vcpu]->lock_holder : 0;
+    if (!holder) return;
+    stock_uart("HV:SMP:STOP:LOCK HOLDER:CPU=");
+    stock_uart_hex(holder-1u<smp->count ? smp->slot_of[holder-1u] : STOCK_BOARD_LOCK_NOBODY);
+    stock_uart("\r\n");
+}
+
+#if HV_DBG_BOOT
+/* What the run counted, for the first processor once the others are parked or
+ * named as silent. A line for each vCPU, then the board's two:
+ *   HV:SMP:RUN:VCPU=<k>:ENTRIES=<VMRUNs>:SENT=<kicks sent to its processor>
+ *     :TAKEN=<NMIs that one took>:PENDING=<1: a kick is outstanding>
+ *   HV:SMP:CLOCK:CLAMPED=<samples below the board time>:MAXLAG=<the largest
+ *     lag, 100 ns units>
+ *   HV:SMP:IPI:SENT=<guest messages>:DROPPED=<of those>:STARTUP=<accepted>
+ *     :IGNORED=<STARTUPs to a vCPU that did not wait for one>:INIT=<accepted>
+ * After a run in which every kick arrived SENT equals TAKEN and PENDING is 0. */
+static void stock_board_print_run(const StockBoard *board)
+{
+    const StockBoardSmp *smp=board->smp;
+    for (uint32_t k=0;k<smp->count;++k) {
+        const StockKick *kick=&smp->cpu[k]->kick;
+        stock_smp_kv("HV:SMP:RUN:VCPU=",k); stock_smp_kv(":ENTRIES=",smp->vcpu[k]->run.entries);
+        stock_smp_kv(":SENT=",(UINT64)kick->sent); stock_smp_kv(":TAKEN=",(UINT64)kick->taken);
+        stock_smp_kv(":PENDING=",(UINT64)kick->pending); stock_uart("\r\n");
+    }
+    stock_smp_kv("HV:SMP:CLOCK:CLAMPED=",board->clock.clamped); stock_smp_kv(":MAXLAG=",board->clock.max_lag); stock_uart("\r\n");
+    stock_smp_kv("HV:SMP:IPI:SENT=",board->router.sent); stock_smp_kv(":DROPPED=",board->router.dropped);
+    stock_smp_kv(":STARTUP=",board->router.sipi_accepted); stock_smp_kv(":IGNORED=",board->router.sipi_ignored);
+    stock_smp_kv(":INIT=",board->router.init_accepted); stock_uart("\r\n");
+}
+#endif
+
+/** The end of the run of one processor of a board with several vCPUs, after
+ * the stop is claimed and the lock given up. The stopping processor posts STOP
+ * to every other vCPU and kicks it; the first one does so too, because the
+ * stopping one may be unable to send. A processor that stops before its first
+ * wait reports its arrival here, so that a first processor still waiting for
+ * it (stock_smp_join_wait) goes on and finds the stop.
+ *
+ * Returns on the first processor only, whose caller prints the one stop line:
+ * it waits for the others to park, names the silent ones with their fail-stop
+ * marks and, with HV_DBG_BOOT, prints the run's counters
+ * (stock_board_print_run). Every other processor parks here for good, with
+ * GIF = 0. If the first processor does not take the stop within the bound, the
+ * stopping one prints the stop line itself, and the first one parks when it
+ * gets here; nobody waits for that, and its run state stays "host".
+ *
+ * What the line of the silent ones means:
+ *   HV:SMP:STOP:SILENT=<slot>:MARK=<mark>[,<slot>:MARK=<mark>]
+ * SILENT: that processor had not parked within the bound. It need not be dead:
+ * when the stop came from a processor without the lock, the holder first ends
+ * its exit, with its disk commands, and may still print meanwhile, so a line
+ * can come late or be cut. It enters no guest afterwards. MARK=0: it recorded
+ * no fail-stop (stock_smp_mark).
+ *
+ * The line of the stopping processor when the first one does not take the stop:
+ *   HV:SMP:STOP:CPU=0:NO ANSWER:MARK=<mark>
+ * stock_smp_first_gates() says when a fail-stop of the first processor leaves
+ * no line at all.
+ * @param stopper  this processor's claim recorded the stop. */
+static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v, int stopper)
+{
+    StockBoardSmp *smp=board->smp;
+    /* Before any kick and before the first processor's STGI: from here on an
+     * NMI outside the windows is a late kick and is dropped (stock_kick.h). */
+    (void)_InterlockedExchange(&StockNmiBoardStop,1);
+    if (!v->index && !stock_board_stop_take_line(&board->stop)) StockApPark(); /* the line is out already */
+    if (v->index) stock_smp_arrived(cpu->slot);
+    if (stopper || !v->index)
+        for (uint32_t k=0;k<smp->count;++k)
+            if (k!=v->index) (void)stock_board_kick(board,cpu,k,STOCK_REQ_STOP);
+    if (v->index) {
+        if (stopper &&
+            stock_smp_wait_until(stock_board_lock_clock,board,STOCK_BOARD_PARK_TICKS,stock_board_line_taken,board)!=StockSmpWaitMet &&
+            stock_board_stop_take_line(&board->stop)) {
+            stock_board_print_holder(board);
+            stock_uart("HV:SMP:STOP:CPU=0:NO ANSWER:MARK="); stock_uart_hex(stock_smp_mark(0)); stock_uart("\r\n");
+            stock_uart("HV:STOCK:STOP:"); stock_uart(board->stop.reason); stock_uart("\r\n");
+        }
+        stock_vcpu_set_state(&v->words,StockVcpuParked);
+        StockApPark();
+    }
+    StockBoardOthers others={smp,v->index};
+    (void)stock_smp_wait_until(stock_board_lock_clock,board,STOCK_BOARD_PARK_TICKS,stock_board_others_parked,&others);
+    stock_board_print_holder(board);
+    int silent=0;
+    for (uint32_t k=1;k<smp->count;++k) {
+        if (smp->vcpu[k]->words.state==StockVcpuParked) continue;
+        stock_uart(silent++ ? "," : "HV:SMP:STOP:SILENT=");
+        stock_uart_hex(smp->slot_of[k]);
+        stock_uart(":MARK="); stock_uart_hex(stock_smp_mark(smp->slot_of[k]));
+    }
+    if (silent) stock_uart("\r\n");
+    HV_LOG_BOOT( stock_board_print_run(board); );
+}
+
+/** The vCPU whose run record the rows after the loop describe: the one whose
+ * processor took the stop. */
+static StockVcpu *stock_board_stopped_vcpu(const StockBoard *board, StockVcpu *v)
+{
+    return board->smp && board->stop.vcpu<board->smp->count ? board->smp->vcpu[board->stop.vcpu] : v;
+}
+
+/** The line before the stop of a processor that did not answer: what was asked
+ * of vCPU k and how far the kicks to its processor got. The caller has decided
+ * on k; the fields are read here, so STATE can show an answer that came after
+ * the bound. */
+static void stock_board_print_no_answer(const StockBoard *board, uint32_t k)
+{
+    const StockBoardSmp *smp=board->smp;
+    stock_uart("HV:SMP:STOP:NO ANSWER:CPU="); stock_uart_hex(smp->slot_of[k]);
+    stock_uart(":VCPU="); stock_uart_hex(k);
+    stock_uart(":REQ="); stock_uart_hex((UINT64)smp->vcpu[k]->words.request);
+    stock_uart(":STATE="); stock_uart_hex((UINT64)smp->vcpu[k]->words.state);
+    stock_uart(":SENT="); stock_uart_hex((UINT64)smp->cpu[k]->kick.sent);
+    stock_uart(":TAKEN="); stock_uart_hex((UINT64)smp->cpu[k]->kick.taken);
+    stock_uart("\r\n");
+}
+
+/** Stop the other vCPUs for a change of the nested table by vCPU `self`
+ * (stock_npt_world_stop) and check that none is in guest mode. Lock held, on
+ * the processor of `self`, which keeps it until stock_board_world_release() or
+ * the board stop.
+ * @return NULL: the table may be changed. Else the board stop, with nothing
+ *         changed: "PROCESSOR NO ANSWER" after the line of the vCPU that stayed
+ *         in guest mode, "IPI PENDING" (this processor sends nothing more), or
+ *         "NPT EDIT WITH PROCESSOR IN GUEST" after
+ *         HV:SMP:STOP:NPT EDIT:BY=<self>:VCPU=<lowest vCPU in guest mode>. */
+static const char *stock_board_world_stop(StockBoard *board, uint32_t self)
+{
+    StockBoardSmp *smp=board->smp;
+#if HV_FAULT_SMP == 2
+    smp->editor=self+1u; /* the fault `editlive`: nobody is asked, nobody is waited for */
+#else
+    const StockNptWorldOps ops={&smp->ops,stock_board_lock_clock,board};
+    const StockNptWorldResult r=stock_npt_world_stop(&smp->world,self,&ops);
+    if (r.stop) {
+        if (r.stop[0]=='I') smp->cpu[self]->kick_blocked=1; /* "IPI PENDING" */
+        else stock_board_print_no_answer(board,r.vcpu);
+        return r.stop;
+    }
+#endif
+    const StockNptWorldResult live=stock_npt_world_edit_check(&smp->world,self);
+    if (live.stop) {
+        stock_uart("HV:SMP:STOP:NPT EDIT:BY="); stock_uart_hex(self);
+        stock_uart(":VCPU="); stock_uart_hex(live.vcpu); stock_uart("\r\n");
+    }
+    return live.stop;
+}
+
+/** End the change of vCPU `v` after a stock_board_world_stop() that returned
+ * NULL, the lock still held: the epoch moves when an owner changed the table. */
+static void stock_board_world_release(StockBoard *board, const StockVcpu *v)
+{
+    StockBoardSmp *smp=board->smp;
+    const uint64_t before=stock_smp_shoot_load(&smp->shoot);
+    stock_npt_world_release(&smp->world,v->vmcb);
+    if (stock_smp_shoot_load(&smp->shoot)!=before) smp->changed_by=v->index;
+}
+
+/* The line before the stop of an entry that would have run on translations
+ * older than the last change of the nested table. */
+static void stock_board_print_stale(const StockBoardSmp *smp, const StockVcpu *v)
+{
+    stock_uart("HV:SMP:STOP:STALE EPOCH:VCPU="); stock_uart_hex(v->index);
+    stock_uart(":SEEN="); stock_uart_hex(v->flush_seen);
+    stock_uart(":EPOCH="); stock_uart_hex(stock_smp_shoot_load(&smp->shoot));
+    stock_uart(":BY="); stock_uart_hex(smp->changed_by); stock_uart("\r\n");
+}
+
+/* What the wait of a vCPU cannot decide (StockVcpuWaitOps); `ctx` is the
+ * StockExitCtx of the waiting processor. */
+static const char *stock_board_wait_lock(void *ctx)
+{
+    const StockExitCtx *c=ctx;
+    const char *stop=stock_board_take(c->board,c->vcpu);
+    if (stop || !stock_board_stop_raised(&c->board->stop)) return stop;
+    /* The same missed flag as at the take after VMRUN: the wait would sample
+     * the clock and tick the devices of a stopped board. */
+    STOCK_BOARD_UNLOCK(c->board);
+    return c->board->stop.reason;
+}
+/* The first release of a processor other than the first one is its arrival
+ * (stock_smp_arrived): it is inside its first wait, its run state is published
+ * and it needs nothing more from the processor that waits for it. */
+static void stock_board_wait_unlock(void *ctx)
+{
+    const StockExitCtx *c=ctx;
+    if (c->vcpu->index && !stock_smp.cpu[c->cpu->slot].arrived) stock_smp_arrived(c->cpu->slot);
+    STOCK_BOARD_UNLOCK(c->board);
+}
+static const char *stock_board_wait_sleep(void *ctx)
+{
+    const StockExitCtx *c=ctx;
+    StockSleepWindow(&c->cpu->kick.taken);
+    return stock_kick_stop_name(stock_kick_check(&c->cpu->kick));
+}
+/* The board work of a pass, for a processor with no exit: what step 5 does. */
+static const char *stock_board_wait_sample(void *ctx, uint64_t *now_ns)
+{
+    const StockExitCtx *c=ctx;
+    StockBoard *board=c->board;
+    const char *stop=stock_clock_sample(&board->clock,&c->cpu->clock);
+    if (stop) return stop;
+    *now_ns=stock_clock_elapsed_ns(&board->clock);
+    if (!stock_apic_advance(&c->vcpu->apic,*now_ns)) return "REFERENCE CLOCK";
+    stock_rtc_tick(&board->ports,&c->vcpu->apic,*now_ns,&board->rtc_next_ns);
+    stock_ramfb_bind(&board->ports); stock_scanout(*now_ns);
+    return c->cpu->kick_blocked ? "IPI PENDING" : NULL; /* the RTC interrupt's kick */
+}
+static const char *stock_board_wait_kick(void *ctx, unsigned k, uint64_t bits)
+{
+    const StockExitCtx *c=ctx;
+    return stock_board_kick(c->board,c->cpu,k,bits);
+}
+static int stock_board_wait_stopped(void *ctx) { const StockExitCtx *c=ctx; return stock_board_stopped(c->board); }
+static int stock_board_wait_rtc_on(void *ctx)
+{
+    const StockExitCtx *c=ctx;
+    const Q35LowRam *ram=c->board->ports.ram;
+    return stock_vcpu_wait_rtc_on(ram->cmos,ram->cmos_written);
+}
+#endif
+
+/* The passes themselves; defined below stock_run_vcpu(). */
+static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu *v, int *held);
 
 /** Run one vCPU of the admitted board on the calling processor: one ordered
  * pass per #VMEXIT until a terminal.
@@ -966,6 +1503,28 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  *     hands the exception to the event layer (stock_exit_inject), the one
  *     owner of EVENTINJ: an intercepted exception that interrupted a
  *     delivery is combined with it there (#DF, triple-fault stop)
+ * With HV_STOCK_SMP = 2 and more than one vCPU (StockBoard.smp) the pass also
+ * reads the stop flag and clears its request word at its top; publishes "in
+ * guest" before it gives the lock up and reads the request word once more
+ * before VMRUN, giving the entry up when a bit is set; and after VMRUN
+ * publishes "host" and takes a kick's NMI before the lock (stock_kick.h).
+ * An INIT or STARTUP another vCPU sent is applied at the top of the pass,
+ * after the last exit was booked (stock_vcpu_start.h).
+ * A halted vCPU, and one that waits for STARTUP, waits at the top of the pass
+ * with the lock given up (stock_vcpu_wait.h); before VMRUN a free timekeeper
+ * role is given to a sleeper that needs one, and after the clock sample the
+ * sleepers whose deadline has passed are rung.
+ * Named limit: stock_observe() reaches fail() when the screen's rows are full;
+ * on a processor other than the first that halts that processor and not the
+ * board.
+ * The vCPU's inbox (StockBoard.router) is moved into its IRR before step 1
+ * and again after step 4, never between a VMRUN and the booking of its exit
+ * (stock_smp_ipi.h has the reason).
+ * The processor holds the board lock from the return of VMRUN to the next
+ * VMRUN, so steps 3 to 7 and 1 and 2 of the next pass run inside it, and it is
+ * free while the guest runs. The first reason any processor stops with is the
+ * board's (stock_board_stop.h); a processor that asks for the lock of a
+ * stopped board gets that reason instead and enters no guest.
  * Ordinary CR8 accesses do not force step 5. Only a write with a nonzero
  * TPR sub-class exits (stock_event.h). While the guest runs without an
  * exit the board samples no clock and cannot raise a new timer edge; with
@@ -978,18 +1537,29 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * guest that never exits needs the independent attended capture/stop
  * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
  * interrupts disabled, may call. Returns a non-null terminal reason (static
- * string); never restart an exhausted trial. No allocation and no blocking
- * wait other than the halted-vCPU poll and the disk commands of a guest PxCI
- * write (outer_nvme.h: onvme_io_rw, bounded by the reference counter; a
- * counter that stands still is not detected).
+ * string); never restart an exhausted trial. On a board with several vCPUs
+ * only the first processor returns, and it parks instead when the stopping
+ * processor has printed the stop line already; every other processor parks for
+ * good (stock_board_stop_end). No allocation. The waits:
+ *   - the board lock, bounded per step of a hold (stock_board_lock.h);
+ *   - the disk commands of a guest PxCI write (outer_nvme.h: onvme_io_rw),
+ *     each bounded by the reference counter; a counter that stands still is
+ *     not detected;
+ *   - a halted vCPU, and one that waits for STARTUP: until it can run or the
+ *     board stops, with the lock given up and no bound of its own;
+ *   - with several vCPUs also, each with a bound of its own: the own ICR
+ *     before a kick (STOCK_KICK_IPI_TICKS), the other vCPUs leaving guest mode
+ *     (STOCK_NPT_WORLD_ANSWER_TICKS), the new timekeeper leaving its sleep
+ *     (STOCK_VCPU_WAIT_ANSWER_TICKS), and the two waits of the stop
+ *     (STOCK_BOARD_PARK_TICKS).
  * @param board the board the vCPU belongs to: control arena, devices,
  *              admitted constants, clock. stock_board_cold() has given it
  *              its cold state and started its clock; nothing of the board
  *              is constructed here.
  * @param cpu   the calling processor's host pages and XSAVE facts.
- * @param v     the vCPU to run, cold from stock_vcpu_cold_first(); its
- *              intercept vectors and event state get their cold values
- *              here, before the first entry.
+ * @param v     the vCPU to run: cold from stock_vcpu_cold_first() and made
+ *              ready by stock_vcpu_ready(); without that the stop is
+ *              "VCPU NOT READY" and no guest is entered.
  * The function keeps nothing of its own beyond the exit context. In the
  * three records: the state of the vCPU, the board's devices, clock and
  * marker log, and the processor's pages. Still outside them, in file-scope
@@ -1001,45 +1571,147 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
  * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)
 {
+    int held=0;
+    /* A router record that stock_vcpu_ready() has not bound holds no local APIC
+     * to merge into. */
+    const char *reason=
+#if HV_STOCK_SMP >= 2
+        v->index>=board->router.count ? "VCPU NOT READY" :
+#endif
+        board->router.vcpu[v->index].apic!=&v->apic ? "VCPU NOT READY" : stock_board_take(board,v);
+    if (!reason) { held=1; reason=stock_vcpu_passes(board,cpu,v,&held); }
+    /* An earlier stop keeps its name: a loser never reports its own. */
+    const int stopper=stock_board_stop_claim(&board->stop,reason,v->index);
+    if (!stopper) reason=board->stop.reason;
+    if (held) STOCK_BOARD_UNLOCK(board);
+#if HV_STOCK_SMP >= 2
+    if (board->smp) stock_board_stop_end(board,cpu,v,stopper);
+#endif
+    return reason;
+}
+
+/** The passes of stock_run_vcpu(). Called with the board lock held, and
+ * `*held` is 1 then. Every return is a terminal. It returns with the lock held,
+ * except where the lock was given up and could not be taken again: after a
+ * VMRUN, after an entry given up before VMRUN, and in the wait of a vCPU that
+ * cannot run. `*held` is 0 then. */
+static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu *v, int *held)
+{
     UINT8 *vmcb=v->vmcb;
     UINT64 *frame=v->frame;
-    if (!stock_policy_vectors(board->vector5,v->policy) || !stock_exit_handlers_complete(stock_exit_handlers)) return "EXIT TABLE INCOMPLETE";
-    stock_event_init(&v->events,board->features);
-    StockExitCtx ctx={board,v};
-#if HV_FORCED_EXIT
-    ctx.cpu=cpu;
+    StockSmpIpiVcpu *const message=&board->router.vcpu[v->index];
+    StockExitCtx ctx={board,v,cpu};
+#if HV_STOCK_SMP >= 2
+    StockVcpuWaitOps waiting={0,stock_board_wait_lock,stock_board_wait_unlock,stock_board_wait_sleep,stock_board_wait_sample,
+                              stock_board_wait_kick,stock_board_wait_stopped,stock_board_wait_rtc_on,stock_board_lock_clock};
+    waiting.ctx=&ctx;
 #endif
 #if HV_DBG_CPU
 #define STOCK_MARK_DUE(marker) stock_exit_mark_due(&board->marks,marker)
 #else /* the markers of resumable outcomes are null then (HV_CPU_MARK) */
 #define STOCK_MARK_DUE(marker) 0
 #endif
-    HV_LOG_EVENT( stock_event_trace_gates(&v->events); );
+#if HV_STOCK_SMP >= 2
+#define STOCK_MARK(marker) stock_exit_mark(marker,vmcb,board->arena,frame,board,v)
+#else
+#define STOCK_MARK(marker) stock_exit_mark(marker,vmcb,board->arena,frame)
+#endif
     while (v->run.entries<67108864ull) {
+#if HV_STOCK_SMP >= 2
+        if (board->smp) {
+            /* B: the one place this vCPU's request bits are cleared; what they
+             * refer to is read afterwards (stock_vcpu_words.h). */
+            (void)stock_vcpu_take(&v->words);
+            /* A: so is the stop flag. A processor that does not hold the lock may
+             * raise it and post STOP at any moment: read before the exchange, the
+             * flag could still be down and the exchange then drop the STOP. */
+            if (stock_board_stop_raised(&board->stop)) return board->stop.reason;
+        }
+#endif
+        stock_smp_ipi_merge(message);
+#if HV_STOCK_SMP >= 2
+        /* B: an accepted INIT, then an accepted STARTUP. Before the wait check,
+         * which lets a vCPU with a request run: it would enter without a start
+         * state. In the INIT state only a STARTUP is answered (AMD APM vol. 2,
+         * 24593 Rev. 3.46, §16.5, physical p. 1137). */
+        if (message->init_req || message->startup_req) {
+            stock_vcpu_start(v,message,v->index,&stock_npt_tlb);
+            v->flush_seen=STOCK_SMP_SHOOT_NEVER;
+        }
+        /* B, its end: a vCPU that cannot run waits (stock_vcpu_wait.h), and the
+         * pass starts again. */
+        if (board->smp && stock_vcpu_wait_due(&board->smp->view[v->index])) {
+            const StockVcpuWaitResult waited=stock_vcpu_wait(&board->smp->wait,v->index,&waiting);
+            if (!waited.locked) *held=0;
+            if (!waited.stop) continue;
+            if (waited.silent!=STOCK_VCPU_WAIT_NOBODY) stock_board_print_no_answer(board,waited.silent);
+            return waited.stop;
+        }
+        /* C: another vCPU's change of the nested table asks for a flush, which
+         * stays requested until a VMRUN has done it. */
+        if (board->smp) {
+#if HV_FAULT_SMP == 3
+            /* The fault `noflush`: left out for a vCPU that has entered before
+             * when another one made the last change. */
+            if (v->flush_seen==STOCK_SMP_SHOOT_NEVER || board->smp->changed_by==v->index)
+#endif
+            stock_npt_world_flush(&board->smp->world,&v->flush_seen,vmcb,&stock_npt_tlb);
+        }
+#endif
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&v->events,vmcb,&v->apic); if (event_stop) return event_stop; }
-        if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+#if HV_STOCK_SMP >= 2
+        /* The gate above lets any N_CR3 pass, and a control area that was never
+         * written names a nested table at physical 0. */
+        if (FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(board->arena,Pml4)) return "NESTED ROOT CHANGED";
+        if (board->smp) {
+            const char *stale=stock_npt_world_entry_check(&board->smp->world,v->flush_seen,vmcb);
+            if (stale) { stock_board_print_stale(board->smp,v); return stale; }
+            /* The RTC may have been switched on while every other vCPU was
+             * asleep: one of them has to watch the clock while this one runs. */
+            const char *cover_stop=stock_vcpu_wait_cover(&board->smp->wait,&waiting);
+            if (cover_stop) return cover_stop;
+        }
+#endif
         FIELD(UINT32,0xc0)=0; /* never reuse cached VMCB fields */
         FIELD(UINT64,ExitCode)=~0ull;
         FIELD(UINT64,Info1)=FIELD(UINT64,Info2)=0;
 #if HV_FORCED_EXIT
         /* The count follows the earliest emulated timer edge as this exit's
          * handler left it; unchanged, no register is touched. Before the
-         * profile's mark, so that its cost counts as the exit's. */
+         * profile's mark, so that its cost counts as the exit's, and before
+         * the lock is given up: the RTC and the board clock are board state. */
         stock_fexit_arm(&cpu->fexit,stock_fexit_deadline(&v->apic,board->ports.ram,&board->ports.ioapic,
-            board->rtc_next_ns,stock_elapsed_ns(board)),board->start_clock);
+            board->rtc_next_ns,stock_elapsed_ns(board)),board->clock.epoch);
 #endif
-        STOCK_XPROF_ENTER(&v->xprof,board); /* stock_exit_profile.h: closes the previous exit's interval */
-#if HV_TSC_PROBE
-        stock_tsc_probe_enter(vmcb); /* after the gate: a probe case may change 00Ch and 050h */
-#endif
+        STOCK_XPROF_ENTER(&v->xprof,&board->clock.floor); /* stock_exit_profile.h: closes the previous exit's interval */
 #if HV_FEXIT_EVENTS
         if (stock_fevt_enter(&stock_fevt,vmcb)) { /* the guest asked to hold this entry back */
 #if HV_FORCED_EXIT
-            stock_fevt_waited(&stock_fevt,stock_fevt_hold(&cpu->fexit,board->start_clock));
+            stock_fevt_waited(&stock_fevt,stock_fevt_hold(&cpu->fexit,board->clock.epoch));
 #endif
         }
+#endif
+#if HV_STOCK_SMP >= 2
+        if (board->smp) {
+            /* D: say "in guest", give the lock up, look at the request word once
+             * more. A request that came in ends this entry before VMRUN: what
+             * stock_event_enter() put into the VMCB stays submitted and a flush
+             * request stays set, and the pass is run again. */
+            if (!stock_kick_enter_guest(&v->words,stock_board_unlock,board)) {
+                const UINT64 abort_tsc=STOCK_XPROF_TSC();
+                { const char *lock_stop=stock_board_take(board,v); if (lock_stop) { *held=0; return lock_stop; } }
+                STOCK_XPROF_ABORT(&v->xprof,abort_tsc,STOCK_XPROF_TSC());
+                continue;
+            }
+        } else STOCK_BOARD_UNLOCK(board);
+#else
+        STOCK_BOARD_UNLOCK(board);
+#endif
+#if HV_TSC_PROBE
+        stock_tsc_probe_enter(vmcb); /* after the gate: a probe case may change 00Ch and 050h */
 #endif
 #if HV_FORCED_EXIT
         /* IF = 1 for VMRUN to save (APM vol. 2 p. 986): with V_INTR_MASKING
@@ -1061,6 +1733,20 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
 #if HV_FEXIT_EVENTS
         stock_fevt_exit(&stock_fevt,vmcb);
 #endif
+#if HV_STOCK_SMP >= 2
+        /* F: publish "host" and, only after a 61h exit, take the NMI that ended
+         * the guest, before the lock. */
+        const UINT64 exit_tsc=STOCK_XPROF_TSC();
+        if (board->smp) ctx.kick=stock_kick_exited(&v->words,&cpu->kick,FIELD(UINT64,ExitCode),STOCK_KICK_ABSORB_PASSES,StockAbsorbWindow);
+#endif
+        { const char *lock_stop=stock_board_take(board,v); if (lock_stop) { *held=0; return lock_stop; } }
+#if HV_STOCK_SMP >= 2
+        const UINT64 lock_tsc=STOCK_XPROF_TSC();
+        /* A waiter can find its turn and miss a flag that a processor without
+         * the lock raised just then (stock_board_lock.h): no exit is handled
+         * on a stopped board. */
+        if (board->smp && stock_board_stop_raised(&board->stop)) return board->stop.reason;
+#endif
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
         /* Snapshot before emulation, including a terminal fault or refusal. */
@@ -1074,7 +1760,7 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
             stock_fexit_same_rip(&cpu->fexit,v->events.submitted,entry_place,FIELD(UINT64,0x88),
                 (StockFexitPlace){v->run.rip,*stock_cpu_gpr(vmcb,frame,4)}) &&
             stock_fexit_unreturned(v->events.submitted,v->apic.isr,v->events.vnmi))
-            stock_fexit_now(&cpu->fexit,v->events.submitted,v->run.rip,board->start_clock);
+            stock_fexit_now(&cpu->fexit,v->events.submitted,v->run.rip,board->clock.epoch);
 #endif
         /* The xAPIC model takes over from the processor: TPR from V_TPR,
          * and an offered vector the guest took. An interrupted IDT delivery
@@ -1087,21 +1773,25 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
           stock_event_int1_exit(&v->events,vmcb,board->arena);
           HV_LOG_EVENT( stock_event_trace_exit(&v->events,vmcb,FIELD(UINT64,ExitCode)); );
           if (event_stop) return event_stop; }
+        stock_smp_ipi_merge(message); /* a taken offer is booked now */
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
+#if HV_STOCK_SMP >= 2
+        STOCK_XPROF_EXIT_LOCKED(&v->xprof,reason,exit_tsc,lock_tsc); /* per-EXITCODE count; same total as the line above */
+#else
         STOCK_XPROF_EXIT(&v->xprof,reason); /* per-EXITCODE count; same total as the line above */
+#endif
         {
-            UINT64 now=__readmsr(0x40000020);
-            if (now<board->last_clock || now-board->start_clock>~0ull/100) return "REFERENCE CLOCK";
-            board->last_clock=now;
+            const char *clock_stop=stock_clock_sample(&board->clock,&cpu->clock);
+            if (clock_stop) return clock_stop;
             /* Deliver LAPIC timer edges even while the guest is not halted. */
-            UINT64 now_ns=(now-board->start_clock)*100;
+            const UINT64 now_ns=stock_clock_elapsed_ns(&board->clock);
 #if HV_FORCED_EXIT
             stock_fexit_sampled(&cpu->fexit,now_ns); /* before a handler arms, disarms or takes the timer */
             const UINT64 owed=cpu->fexit.armed;
             if (reason!=0x60 && stock_fexit_lost(&cpu->fexit,now_ns))
-                stock_fexit_lost_now(&cpu->fexit,owed,now_ns,reason,v->run.rip,board->start_clock);
+                stock_fexit_lost_now(&cpu->fexit,owed,now_ns,reason,v->run.rip,board->clock.epoch);
 #endif
             if (!stock_apic_advance(&v->apic,now_ns)) return "REFERENCE CLOCK";
             stock_rtc_tick(&board->ports,&v->apic,now_ns,&board->rtc_next_ns);
@@ -1109,13 +1799,20 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
 #if HV_FEXIT_EVENTS == 2
             stock_fevt_sampled(&stock_fevt,vmcb,&v->apic);
 #endif
+#if HV_STOCK_SMP >= 2
+            if (board->smp) {
+                if (cpu->kick_blocked) return "IPI PENDING"; /* the RTC interrupt's kick */
+                const char *wake_stop=stock_vcpu_wait_wake_due(&board->smp->wait,now_ns,&waiting);
+                if (wake_stop) return wake_stop;
+            }
+#endif
         }
         HV_LOG_CPU(
         if (stock_probe_trace && stock_trace_exit<600 && reason!=0x6e &&
             !(reason==0x7b && (((FIELD(UINT64,Info1)>>16)&0xffffu)>=0x3f8u) && (((FIELD(UINT64,Info1)>>16)&0xffffu)<=0x3ffu))) {
             stock_trace_exit++;
             stock_uart("HV:EX:"); stock_uart_hex(reason); stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
-            stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); stock_uart("\r\n");
+            stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0)); stock_uart(":RCX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,1)); STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
         }
         );
         UINT32 pc;
@@ -1134,10 +1831,10 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
          * observations (an injected #GP or #UD, a zero CPUID answer) are component output
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
-            stock_exit_mark(result.marker,vmcb,board->arena,frame);
+            STOCK_MARK(result.marker);
         const char *stop=stock_exit_complete(vmcb,board->features,result,&v->events,&v->apic,&v->inject_vec);
         if (stop) {
-            if (result.outcome!=StockOutcomeTerminal) stock_exit_mark("UNH:COMPLETE",vmcb,board->arena,frame);
+            if (result.outcome!=StockOutcomeTerminal) STOCK_MARK("UNH:COMPLETE");
             return stop;
         }
 #if HV_DBG_COUNTERS
@@ -1146,8 +1843,8 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
     }
     if (v->run.entries) { stock_uart("HV:LIMIT:EX="); stock_uart_hex(v->run.exitcode); stock_uart(":RIP="); stock_uart_hex(v->run.rip);
         stock_uart(":I1="); stock_uart_hex(v->run.info1); stock_uart(":I2="); stock_uart_hex(v->run.info2);
-        stock_uart(":ST="); stock_uart_hex(board->start_clock); stock_uart(":LT="); stock_uart_hex(board->last_clock);
-        stock_uart(":NOW="); stock_uart_hex(__readmsr(0x40000020)); stock_uart("\r\n"); }
+        stock_uart(":ST="); stock_uart_hex(board->clock.epoch); stock_uart(":LT="); stock_uart_hex(board->clock.floor);
+        stock_uart(":NOW="); stock_uart_hex(stock_clock_read()); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); }
     return "EXIT COUNT LIMIT";
 }
 
@@ -1160,17 +1857,25 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
  *                 read or written here.
  * @param features CPUID Fn8000_000A_EDX of the first processor.
  * @param vector5  intercept vector 5 as admitted (stock_cpu_host_ready).
+ * @param vcpus    the board's vCPU count, final here: it replaces the cold
+ *                 value of the devices' count (StockPeiPorts.vcpus) before
+ *                 the guest's ACPI tables are built from it.
+ * @param records  storage for `vcpus` router records, cleared here and owned
+ *                 by the board afterwards (StockBoard.router).
  * The devices get the cold values of STOCK_PEI_COLD over the board's DRAM
  * descriptor, the clock and serial hooks and, with HV_OUTER_NVME, the disk
  * backend. Also binds the fw_cfg alternate write check
- * (stock_fw_cfg_alt_write), of which the image has one. Last, it starts
- * the board clock: epoch and latest sample are one read of the reference
- * counter, so the board's time is zero when this returns. Call it directly
- * before the run loop: time that passes between the two is guest time.
+ * (stock_fw_cfg_alt_write), of which the image has one, and builds the
+ * guest's ACPI tables. Last, it starts the board clock (stock_clock_start) on
+ * the calling processor, so the board's time is zero when this returns; that
+ * processor's record `first` receives the reading. Call it directly before
+ * the run loop: time that passes between the two is guest time.
  * @return NULL when the board may run. "DISK TIMEOUT" when a disk read made
- *         before the board existed was lost (stock_disk_report): enter no
+ *         before the board existed was lost (stock_disk_report), or
+ *         stock_acpi_build()'s refusal ("ACPI BLOB CAPACITY"): enter no
  *         guest; the clock is not started then. */
-static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32 features, UINT32 vector5)
+static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32 features, UINT32 vector5,
+                                    unsigned vcpus, StockSmpIpiVcpu *records, StockCpuClock *first)
 {
     static const StockPeiPorts cold=STOCK_PEI_COLD(&stock_ram);
     __stosb((UINT8 *)board,0,sizeof(*board));
@@ -1178,10 +1883,18 @@ static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32
     board->features=features;
     board->vector5=vector5;
     __movsb((UINT8 *)&board->ports,(const UINT8 *)&cold,sizeof(board->ports));
+    board->ports.vcpus=(uint16_t)vcpus;
+    __stosb((UINT8 *)records,0,(size_t)vcpus*sizeof(*records));
+    board->router.count=vcpus;
+    board->router.vcpu=records;
     board->ports.elapsed_ns=stock_elapsed_ns; board->ports.clock_context=board; board->ports.serial_tx=stock_uart_tx;
     stock_fw_cfg_alt_write=stock_dxe_ram_write_at;
 #ifdef HV_OUTER_NVME
+#if HV_STOCK_SMP >= 2
+    board->ports.disk_rw=stock_disk_rw_step; stock_disk_lock=&board->lock;
+#else
     board->ports.disk_rw=stock_disk_rw;
+#endif
 #if HV_DBG_DISK
     /* Only these images read the disk before the board runs (l1_handoff.c:
      * the HV:NVME:INIT probe reads). A lost one ends the run here, before the
@@ -1195,7 +1908,8 @@ static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32
     onvme_fault_armed=TRUE; /* disk-lost image: from here on, not for the probe reads */
 #endif
 #endif
-    board->start_clock=board->last_clock=__readmsr(0x40000020);
+    { const char *acpi_stop=stock_acpi_build(board->ports.vcpus); if (acpi_stop) return acpi_stop; }
+    stock_clock_start(&board->clock,first);
     return NULL;
 }
 
@@ -1215,6 +1929,138 @@ static StockCpu stock_bsp;
  * the control arena, and reached only through the pointer that function
  * hands on. */
 static StockVcpu stock_vcpu0;
+
+#if HV_STOCK_SMP < 2
+/** The router record of that vCPU: the board has one. */
+static StockSmpIpiVcpu stock_message0;
+#else
+/** What the processors of the board share, and the router records of its
+ * vCPUs. Static storage: no EFI call can allocate any more. */
+static StockBoardSmp stock_board_smp;
+
+static int stock_board_bindable(void *ctx, uint32_t slot) { (void)ctx; return stock_smp_bindable(slot); }
+
+/** Build the board with one vCPU for every processor that can run one: the
+ * first processor's `v`, and one waiting for STARTUP for each bindable slot
+ * (stock_smp_bindable). Nothing is released here. With one vCPU the board has
+ * no tables (StockBoard.smp stays NULL) and runs as without this step.
+ * A processor's APIC ID is the roster's, never its slot or vCPU number: local
+ * APIC IDs "must be unique, and need not be consecutive" (Intel MultiProcessor
+ * Specification 1.4 §3.6.6, physical p. 33).
+ * @param v  vCPU 0, cold, its VMCB complete: the others copy its control area.
+ * The other parameters are those of stock_board_cold().
+ * @return NULL, or the refusal of stock_board_join_number(),
+ *         stock_board_cold() or stock_vcpu_ready(). */
+static const char *stock_board_build(StockBoard *board, StockCpu *cpu, StockVcpu *v, StockArena *arena,
+                                     UINT32 features, UINT32 vector5)
+{
+    StockBoardSmp *smp=&stock_board_smp;
+    const char *stop=stock_board_join_number(smp,stock_smp.cpus,stock_board_bindable,NULL);
+    if (stop) return stop;
+    const uint32_t n=smp->count;
+    if (n>1) {
+        smp->apic_base=__readmsr(STOCK_SMP_APIC_BASE_MSR);
+        volatile UINT32 *mmio=smp->apic_base&0x400u ? NULL : (volatile UINT32 *)(UINTN)(smp->apic_base&0x000ffffffffff000ull);
+        stock_board_join_vcpu(smp,0,v,cpu,stock_smp.cpu[0].apic_id,mmio,stock_board_lock_clock);
+        for (uint32_t k=1;k<n;++k) {
+            const UINTN slot=smp->slot_of[k];
+            UINT8 *vmcb=stock_smp_page(slot,StockSmpVmcb);
+            StockCpu *runs=stock_smp_bind_cpu(slot);
+            StockVcpu *other=stock_smp_vcpu(slot);
+            stock_board_join_vmcb(vmcb,v->vmcb);
+            stock_vcpu_cold_waiting(other,vmcb,(UINT64 *)stock_smp_page(slot,StockSmpFrame),runs->banks,k);
+            stock_board_join_vcpu(smp,k,other,runs,stock_smp.cpu[slot].apic_id,mmio,stock_board_lock_clock);
+        }
+    }
+    stop=stock_board_cold(board,arena,features,vector5,n,smp->record,&cpu->clock);
+    for (uint32_t k=0;!stop && k<n;++k) stop=stock_vcpu_ready(board,k ? smp->vcpu[k] : v);
+    if (!stop && n>1) stock_board_share(board,smp);
+    return stop;
+}
+
+#if HV_DBG_BOOT
+/* Which processor runs which vCPU, for a board with several:
+ *   HV:SMP:VCPUS=<n>:ROSTER=<processors>:REFUSED=<r>:SILENT=<s>
+ *   HV:SMP:VCPU=<k>:CPU=<slot>:APIC=<APIC ID of that processor>   one per vCPU
+ * ROSTER is the sum of the other three. REFUSED did not pass admission or its
+ * probe; SILENT never published a result. */
+static void stock_board_print_vcpus(const StockBoardSmp *smp)
+{
+    UINTN refused=0, silent=0;
+    for (UINTN slot=1;slot<stock_smp.cpus;++slot) {
+        if (stock_smp_bindable(slot)) continue;
+        if (stock_smp.cpu[slot].state==StockSmpDone) ++refused; else ++silent;
+    }
+    stock_smp_kv("HV:SMP:VCPUS=",smp->count); stock_smp_kv(":ROSTER=",stock_smp.cpus);
+    stock_smp_kv(":REFUSED=",refused); stock_smp_kv(":SILENT=",silent); stock_uart("\r\n");
+    for (uint32_t k=0;k<smp->count;++k) {
+        stock_smp_kv("HV:SMP:VCPU=",k); stock_smp_kv(":CPU=",smp->slot_of[k]);
+        stock_smp_kv(":APIC=",stock_smp.cpu[smp->slot_of[k]].apic_id); stock_uart("\r\n");
+    }
+}
+#endif
+
+/** Build the board, hand every bindable processor to its loop and wait until
+ * each is in its first wait. Call on the first processor, GIF = 0, after
+ * stock_smp_start() returned NULL.
+ *
+ * Every bindable processor is released on every path, because one that is not
+ * polls for the rest of the boot (stock_smp.h). When the board could not be
+ * built the stop is recorded first, and a released processor parks on it
+ * without reading anything else. The wait holds no board lock: a released
+ * processor takes that lock on its way into the wait where it reports. A
+ * processor that did not arrive is named by the line of
+ * stock_board_print_no_answer(); with the stop "REFERENCE CLOCK" that is the
+ * one the wait had come to when the clock stood still.
+ * @return NULL: run vCPU 0. Else the reason of the stop, which is complete
+ *         here: the others are parked or named, and no guest was entered. */
+static const char *stock_board_join(StockBoard *board, StockCpu *cpu, StockVcpu *v, StockArena *arena,
+                                    UINT32 features, UINT32 vector5)
+{
+    const char *stop=stock_board_build(board,cpu,v,arena,features,vector5);
+    if (stop) {
+        (void)stock_board_stop_claim(&board->stop,stop,0);
+        (void)_InterlockedExchange(&StockNmiBoardStop,1);
+    }
+    HV_LOG_BOOT( if (!stop && board->smp) stock_board_print_vcpus(board->smp); ); /* nobody else prints yet */
+    for (UINTN slot=1;slot<stock_smp.cpus;++slot) (void)stock_smp_join(slot);
+    if (stop || !board->smp) return stop;
+    UINTN silent=0;
+    stop=stock_smp_join_wait(&silent);
+    if (!stop) return NULL;
+    const int stopper=stock_board_stop_claim(&board->stop,stop,0);
+    if (stopper) {
+        uint32_t k=1;
+        while (board->smp->slot_of[k]!=silent) ++k; /* only a numbered slot was released */
+        stock_board_print_no_answer(board,k);
+    } else stop=board->stop.reason;
+    stock_board_stop_end(board,cpu,v,stopper);
+    return stop;
+}
+
+/** The run loop of a released processor (contract: stock_smp.h). A board that
+ * was not built has no tables and parks it; one that is stopped already parks
+ * it through stock_board_stop_end(), with its arrival and its parked mark. A
+ * processor whose local APIC is not reached as the first one's is the stop
+ * "APIC MODE ROW": the kick messages of the tables have the wrong form for it,
+ * so it sends none, its own stop's included. */
+__declspec(noreturn) void StockSmpRunAp(UINTN slot)
+{
+    StockBoard *board=&stock_board;
+    const StockBoardSmp *smp=board->smp;
+    if (!smp) StockApPark();
+    uint32_t k=1;
+    while (smp->slot_of[k]!=slot) ++k; /* every slot released on a running board has a number */
+    StockCpu *cpu=smp->cpu[k];
+    StockVcpu *v=smp->vcpu[k];
+    const char *stop=stock_board_join_apic(smp->apic_base,__readmsr(STOCK_SMP_APIC_BASE_MSR));
+    if (stop) {
+        cpu->kick_blocked=1;
+        stock_board_stop_end(board,cpu,v,stock_board_stop_claim(&board->stop,stop,k));
+    } else (void)stock_run_vcpu(board,cpu,v);
+    StockApPark();
+}
+#endif
 
 /** Post-ExitBootServices L1 entry. Both reservations were admitted against
  * the outer final memory map. Consume fresh private split flash, cleared
@@ -1270,6 +2116,16 @@ static const char *run_standalone_l2(void *reservation)
 #endif
     if (reason) return reason;
 #endif
+#if HV_FAULT_SMP && !defined(STOCK_SMP_FAULT_SWITCHES)
+#error stock_uefi.h: HV_FAULT_SMP needs the fault switches of the run loop (STOCK_SMP_FAULT_SWITCHES)
+#endif
+#ifdef HV_SMP_FIXTURE
+    /* build.cmd ... smp-fixture[-absent]: vCPU 0 starts in the fixture guest
+     * instead of at the reset vector; the other vCPUs keep the INIT state
+     * until the guest starts them (smp_fixture.h). */
+    reason=smp_fixture_cold(v->vmcb,v->frame);
+    if (reason) return reason;
+#endif
 #if HV_TSC_PROBE
     /* build.cmd ... tsc-probe[-negative]: the audited cold board starts in
      * the probe guest (stock_tsc_probe.h). */
@@ -1295,15 +2151,31 @@ static const char *run_standalone_l2(void *reservation)
      * A refusal is a stop before the first entry. */
     if (!reason) reason=stock_fexit_host_start(&cpu->fexit);
 #endif
-    if (!reason) reason=stock_board_cold(board,arena,features,vector5);
+#if HV_STOCK_SMP >= 2
+    if (!reason) reason=stock_board_join(board,cpu,v,arena,features,vector5);
+#else
+    if (!reason) reason=stock_board_cold(board,arena,features,vector5,1,&stock_message0,&cpu->clock);
+    if (!reason) reason=stock_vcpu_ready(board,v);
+#endif
     if (!reason) reason=stock_run_vcpu(board,cpu,v);
 #if HV_FORCED_EXIT
-    stock_fexit_end(&cpu->fexit,board->start_clock); /* GIF still 0: the host's interrupt sources as before the run */
+    stock_fexit_end(&cpu->fexit,board->clock.epoch); /* GIF still 0: the host's interrupt sources as before the run */
 #endif
     __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
+    /* HOOK: VM_CR as it was; empty unless HV_STOCK_SMP = 2. Before STGI, which
+     * releases a held INIT: what that INIT does is R_INIT's to decide (AMD APM
+     * vol. 2, 24593 Rev. 3.46, Table 15-12, physical p. 1021; §15.30.1,
+     * physical p. 1070). EFER comes last: with EFER.SVME clear, STGI is #UD on
+     * a processor that has neither SKINIT nor SVM-Lock (vol. 2 §15.4, physical
+     * p. 984; §15.31, physical p. 1073; vol. 3, 24594 Rev. 3.39, STGI, physical
+     * p. 1809). */
+    stock_smp_leave();
     __svm_stgi(); __writemsr(MSR_EFER,efer);
     STOCK_XPROF_STOP(&v->xprof); /* serial HV:XPROF table of the whole run */
+#if HV_STOCK_SMP >= 2
+    v=stock_board_stopped_vcpu(board,v);
+#endif
     HV_LOG_NPT( if (stock_lazy_shadow_restarts) { /* all of them; HV:NPT:INTSHADOW lines exist for the first few only */
         stock_uart("HV:NPT:INTSHADOW:TOTAL="); stock_uart_hex(stock_lazy_shadow_restarts); stock_uart("\r\n");
     } );

@@ -52,7 +52,7 @@ int main(void)
     stock_cpu_bind_first(&cpu,arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu,arena);
     vcpu.vmcb=vmcb_page; /* not arena page Vmcb, where the first vCPU of the image has it */
-    CHECK(!stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5));
+    CHECK(!stock_board_cold(&board,arena,HARNESS_FEATURES,HarnessVector5,1,harness_records,&cpu.clock));
     harness_on_entry=seen;
     const char *stop=harness_run(&board,&cpu,&vcpu,script,5);
     CHECK(stop && !strcmp(stop,"TSC PROBE COMPLETE") && harness_entries==5);

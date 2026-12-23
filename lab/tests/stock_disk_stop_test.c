@@ -130,8 +130,10 @@ int main(void)
 
     /* Nothing lost: the board starts, prints nothing, starts its clock and
      * hands the guest's disk commands to the callback above. */
-    CHECK(!stock_board_cold(&board,arena,0,0) && !serial[0]);
-    CHECK(board.start_clock==REF_COUNTER && board.last_clock==REF_COUNTER);
+    static StockCpuClock first;
+    static StockSmpIpiVcpu record;
+    CHECK(!stock_board_cold(&board,arena,0,0,1,&record,&first) && !serial[0]);
+    CHECK(board.clock.epoch==REF_COUNTER && board.clock.floor==REF_COUNTER && first.last_raw==REF_COUNTER);
     CHECK(board.ports.disk_rw==stock_disk_rw);
 #if HV_FAULT_DISK
     CHECK(onvme_fault_armed);
@@ -148,7 +150,7 @@ int main(void)
     /* The same loss by a probe read before the board starts: stock_board_cold
      * returns the stop, with the clock not started and no fault armed. */
     serial[0]=0;
-    CHECK(is(stock_board_cold(&board,arena,0,0),"DISK TIMEOUT") && !board.start_clock);
+    CHECK(is(stock_board_cold(&board,arena,0,0,1,&record,&first),"DISK TIMEOUT") && !board.clock.epoch);
     CHECK(is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
 #if HV_FAULT_DISK
     CHECK(!onvme_fault_armed);

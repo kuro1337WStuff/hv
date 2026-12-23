@@ -44,6 +44,12 @@
  * HV_BUILD_DEBUG does not select it: it is 0 unless the build sets it, also
  * with nothing defined. With 0 the image holds no code, no object and no
  * string of it.
+ * HV_SMP_FIXTURE (build.cmd words `smp-fixture` = 1, `smp-fixture-absent` =
+ * 2) puts vCPU 0 of the multiprocessor board (HV_STOCK_SMP = 2) into a
+ * fixture guest (smp_fixture.h). HV_FAULT_SMP (build.cmd words `nokick` = 1,
+ * `editlive` = 2, `noflush` = 3, with that guest 1 only) makes the board break
+ * one step of its nested-table protocol, so that it must stop by name. Both
+ * are 0 or absent unless the build sets them, and neither has a MASK bit.
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
@@ -126,13 +132,17 @@
 /** 1 in the tsc-probe image, 2 in its negative, 0 in every other image
  * (stock_tsc_probe.h): the board's one vCPU starts in tsc_probe_guest.asm.
  * It is a guest of its own, so it is not built together with a fixture guest
- * or a fault word; with per-processor bring-up it also measures every
- * processor's TSC against the first's. */
+ * or a fault word; with HV_STOCK_SMP = 1 it also measures every processor's
+ * TSC against the first's. It is not built with HV_STOCK_SMP = 2, where the
+ * other processors enter the run loop instead of answering it. */
 #ifndef HV_TSC_PROBE
 #define HV_TSC_PROBE 0
 #endif
 #if HV_TSC_PROBE < 0 || HV_TSC_PROBE > 2
 #error hv_config.h: HV_TSC_PROBE is 0, 1 or 2
+#endif
+#if HV_TSC_PROBE && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2
+#error hv_config.h: HV_TSC_PROBE is not built with HV_STOCK_SMP = 2
 #endif
 #if HV_TSC_PROBE && (defined(HV_EVENT_FIXTURE) || HV_FAULT_CLOCK)
 #error hv_config.h: HV_TSC_PROBE is not built together with HV_EVENT_FIXTURE or a fault
@@ -148,6 +158,9 @@
 #endif
 #if HV_FEXIT_EVENTS < 0 || HV_FEXIT_EVENTS > 2
 #error hv_config.h: HV_FEXIT_EVENTS is 0, 1 or 2
+#endif
+#if HV_FEXIT_EVENTS && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 1
+#error hv_config.h: HV_FEXIT_EVENTS is not built with HV_STOCK_SMP = 1 or 2
 #endif
 #if HV_FEXIT_EVENTS && (defined(HV_EVENT_FIXTURE) || HV_FAULT_CLOCK || HV_TSC_PROBE)
 #error hv_config.h: HV_FEXIT_EVENTS is not built together with another guest or a fault
@@ -179,13 +192,49 @@
  * guest's run when its next emulated timer is due, by arming the processor's
  * own local APIC timer and taking it as #VMEXIT(INTR)
  * (stock_forced_exit.h). Its MASK bit is HvCfgForcedExit; DEF never has it,
- * so MASK ^ DEF shows it. It combines with every preset, component, fixture
- * guest, probe and fault word. */
+ * so MASK ^ DEF shows it. It combines with every preset, component, event
+ * fixture guest, probe and fault word and with HV_STOCK_SMP = 1. It is not
+ * built with HV_STOCK_SMP = 2: its rules are written for one processor that
+ * runs a guest, and the kicks of several vCPUs use the NMI gate it replaces. */
 #ifndef HV_FORCED_EXIT
 #define HV_FORCED_EXIT 0
 #endif
+#if HV_FORCED_EXIT && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2
+#error hv_config.h: HV_FORCED_EXIT is not built with HV_STOCK_SMP = 2
+#endif
 #if HV_FORCED_EXIT != 0 && HV_FORCED_EXIT != 1
 #error hv_config.h: HV_FORCED_EXIT is 0 or 1
+#endif
+
+/** Defined only in the multiprocessor fixture images: 1 the guest, 2 its
+ * absent-processor variant (the guest differs, the board does not). */
+#ifdef HV_SMP_FIXTURE
+#if HV_SMP_FIXTURE != 1 && HV_SMP_FIXTURE != 2
+#error hv_config.h: HV_SMP_FIXTURE is 1 or 2
+#endif
+#if !defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2
+#error hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only
+#endif
+#ifdef HV_EVENT_FIXTURE
+#error hv_config.h: HV_SMP_FIXTURE is not built together with HV_EVENT_FIXTURE
+#endif
+#if HV_FAULT_CLOCK || HV_FAULT_DISK
+#error hv_config.h: HV_SMP_FIXTURE is not built together with a fault of the one-processor board
+#endif
+#endif
+
+/** Non-zero only in a negative image of the nested-table protocol: 1 a table
+ * change kicks nobody, 2 it edits while a processor is in the guest, 3 an
+ * entry misses the flush another vCPU's change asked for. The run loop has all
+ * three (stock_uefi.h); another value or another guest is refused below. */
+#ifndef HV_FAULT_SMP
+#define HV_FAULT_SMP 0
+#endif
+#if HV_FAULT_SMP < 0 || HV_FAULT_SMP > 3
+#error hv_config.h: HV_FAULT_SMP is 0 to 3
+#endif
+#if HV_FAULT_SMP && (!defined(HV_SMP_FIXTURE) || HV_SMP_FIXTURE != 1)
+#error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 only
 #endif
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
@@ -215,15 +264,22 @@ enum {
  * compiler's optimisation level as build.cmd chose it (1 = /O1, 2 = /O2;
  * 0 = not stated). HV_CFG_FIXTURE is the FIX field: 0 for the board that
  * starts at the reset vector and is otherwise unchanged; 1 to 3 the mode of
- * a fixture guest (HV_EVENT_FIXTURE); 10h the clock fault (HV_FAULT_CLOCK)
- * and 20h the disk fault (HV_FAULT_DISK), both on the board that starts at
- * the reset vector; 31h the TSC probe and 32h its negative (HV_TSC_PROBE);
- * 51h the forced-exit guest and 52h its negative (HV_FEXIT_EVENTS). */
+ * an event fixture guest (HV_EVENT_FIXTURE); 4 and 5 the multiprocessor
+ * fixture and its absent-processor variant (HV_SMP_FIXTURE); 10h the clock
+ * fault (HV_FAULT_CLOCK) and 20h the disk fault (HV_FAULT_DISK), both on the
+ * board that starts at the reset vector; 31h the TSC probe and 32h its
+ * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
+ * HV_FAULT_SMP 1 to 3; 51h the forced-exit guest and 52h its negative
+ * (HV_FEXIT_EVENTS). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
 #ifdef HV_EVENT_FIXTURE
 #define HV_CFG_FIXTURE HV_EVENT_FIXTURE
+#elif HV_FAULT_SMP
+#define HV_CFG_FIXTURE (0x40 + HV_FAULT_SMP)
+#elif defined(HV_SMP_FIXTURE)
+#define HV_CFG_FIXTURE (3 + HV_SMP_FIXTURE)
 #elif HV_FAULT_CLOCK
 #define HV_CFG_FIXTURE 0x10
 #elif HV_FAULT_DISK

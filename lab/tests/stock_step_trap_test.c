@@ -148,7 +148,8 @@ static int poison_kept(void)
 static UINT8 *dram;
 static StockBoard board;
 static StockVcpu vcpu;
-static StockExitCtx ctx={&board,&vcpu};
+static StockCpu cpu;
+static StockExitCtx ctx={&board,&vcpu,&cpu};
 static unsigned inject_vec=0xffffffffu;
 
 static UINT8 *ram(UINT64 gpa, UINT64 bytes)
@@ -188,7 +189,8 @@ static int cold(void)
         for (unsigned i=0;i<512;++i) put64(pd+8*i,(((UINT64)slot[n]<<30)+((UINT64)i<<21))|0x83);
     }
     board.ports=fresh; board.ports.elapsed_ns=stock_elapsed_ns; board.ports.clock_context=&board;
-    board.features=Nrips|DecodeAssists; board.start_clock=board.last_clock=test_clock;
+    board.features=Nrips|DecodeAssists;
+    memset(&cpu,0,sizeof cpu); stock_clock_start(&board.clock,&cpu.clock);
     vcpu.vmcb=vmcb; vcpu.apic=fresh_apic;
     stock_event_init(&vcpu.events,board.features);
     return 1;

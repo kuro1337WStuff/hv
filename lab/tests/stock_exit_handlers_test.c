@@ -75,7 +75,8 @@ __declspec(align(4096)) static UINT8 page[4096];
 static UINT8 *const vmcb=page;
 static UINT64 frame[14];
 static StockVcpu vcpu;
-static StockExitCtx ctx={0,&vcpu};
+static StockBoard board; /* the CPUID handler reads its vCPU count */
+static StockExitCtx ctx={&board,&vcpu};
 
 static int marked(StockExitResult r, const char *name)
 {
@@ -108,6 +109,7 @@ int main(void)
         0x79,0x7d,0x88,0x8f,0xa0,0xa1,0xa2,0xa3,0xa4,0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,
         ~UINT64_C(1),~UINT64_C(2),~UINT64_C(3),~UINT64_C(4),~UINT64_C(5)};
     unsigned seen=0;
+    board.ports.vcpus=1;
     CHECK(stock_exit_handlers_complete(stock_exit_handlers));
     for (unsigned i=0;i<StockExitRowCount;++i) for (UINT64 code=stock_exit_rows[i].first;;++code) {
         int listed=0;
