@@ -9,7 +9,8 @@
  * was changed before the refusal is set by hand. No guest instruction runs:
  * the first entry ends in INVALID VMCB.
  *
- * With /DHV_FORCED_EXIT=1 two other cases run. The first processor's setup of
+ * With /DHV_FORCED_EXIT=1 the cases that look at the restore of the host are
+ * replaced by two others. The first processor's setup of
  * the forced exit is refused, and the processors that hold for the join are
  * released. And it is accepted: the local APIC is the harness's, in x2APIC
  * mode, where its registers are MSRs, so that the board's own access functions
@@ -246,7 +247,14 @@ static int launched_with_a_timer(void)
     }
     return 0;
 }
+/* The other cases: a timer that is accepted, and no other processor. */
+static void timer_accepted(void)
+{
+    harness_apic_cold();
+    memset(others,0,sizeof others); apic_base_reads=0; apic_base=0xfee00d00u; brought_up=NULL;
+}
 #else
+static void timer_accepted(void) { }
 /* What the bring-up changed is put back before STGI, and SVM is switched off
  * after it. */
 static int host_is_restored(void)
@@ -260,10 +268,19 @@ static int host_is_restored(void)
     CHECK(stock_board.ports.vcpus==1 && !stock_board.smp);
     return 0;
 }
+/* A bring-up that changed nothing has nothing put back. */
+static int nothing_to_restore(void)
+{
+    const char *stop=launch(FALSE,NULL,0);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && last(WriteMsr,MSR_VM_CR)==64);
+    return 0;
+}
+#endif
 /* Before the first entry EFER.SVME is set, then VM_HSAVE_PA names the arena's
  * save page: VMRUN is #UD without the first (APM vol. 2 physical p. 985). */
 static int svm_is_enabled(void)
 {
+    timer_accepted();
     (void)launch(FALSE,NULL,0);
     unsigned efer=64, hsave=64;
     for (unsigned i=0;i<logged_writes && i<64;++i) {
@@ -280,6 +297,7 @@ static int svm_is_enabled(void)
  * its state and no entry. */
 static int refused(const char *name)
 {
+    timer_accepted();
     const char *stop=launch(FALSE,NULL,0);
     return stop && !strcmp(stop,name) && !harness_entries && !logged_writes;
 }
@@ -303,18 +321,12 @@ static int memory_type_refused(void)
 {
     const UINT64 good=harness_pat;
     harness_pat=(good&~0xffull)|4; /* PA0 = WT */
+    timer_accepted();
     const char *stop=launch(FALSE,NULL,0);
     harness_pat=good;
     CHECK(stop && !strcmp(stop,"CONTROL MEMORY TYPE") && !harness_entries && !logged_writes);
     CHECK(strstr(harness_serial,"HV:MEMTYPE:REFUSED:CPU=0000000000000000:VMCB:PA=") &&
           strstr(harness_serial,":MTRR=0000000000000006:PAT=0000000000000004\r\n"));
-    return 0;
-}
-/* A bring-up that changed nothing has nothing put back. */
-static int nothing_to_restore(void)
-{
-    const char *stop=launch(FALSE,NULL,0);
-    CHECK(stop && !strcmp(stop,"INVALID VMCB") && last(WriteMsr,MSR_VM_CR)==64);
     return 0;
 }
 
@@ -331,12 +343,12 @@ static int date_is_taken(void)
 {
     static const UINT8 of_machine[8]={0x07,0x59,0x23,5,0x31,0x12,0x26,0x20}, fallback[8]={0,0,0,7,1,1,0,0x20};
     harness_on_entry=date_seen;
-    rtc.accesses=0; rtc.absent=0;
+    rtc.accesses=0; rtc.absent=0; timer_accepted();
     const char *stop=launch(FALSE,NULL,0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !memcmp(date_at_entry,of_machine,8));
     CHECK(rtc.accesses && stock_board.clock.epoch==rtc.at_clock+7); /* the next reading of the counter is the epoch */
     CHECK(strstr(harness_serial,"HV:RTC:DATE=0020261231235907\r\n") && !strstr(harness_serial,"HV:RTC:NODATE"));
-    rtc.accesses=0; rtc.absent=1;
+    rtc.accesses=0; rtc.absent=1; timer_accepted();
     stop=launch(FALSE,NULL,0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !memcmp(date_at_entry,fallback,8) && rtc.accesses<200000);
     CHECK(strstr(harness_serial,"HV:RTC:NODATE:WHY=UPDATE:A=00000000000000FF:B=00000000000000FF:D=00000000000000FF:RAW=0000000000000000\r\n") &&
@@ -344,7 +356,6 @@ static int date_is_taken(void)
     harness_on_entry=0; rtc.absent=0;
     return 0;
 }
-#endif
 
 int main(void)
 {
@@ -357,14 +368,17 @@ int main(void)
 #if HV_FORCED_EXIT
     CHECK(!others_are_released());
     CHECK(!launched_with_a_timer());
-    puts("stock run launch: PASS (the forced exit refused on the first processor: the others are released, no entry; accepted: the timer ends a run, NMIs and faults go where the bring-up says, the host is as before at STGI)");
 #else
     CHECK(!host_is_restored());
     CHECK(!nothing_to_restore());
+#endif
     CHECK(!memory_type_refused());
     CHECK(!svm_is_enabled());
     CHECK(!host_refusals());
     CHECK(!date_is_taken());
+#if HV_FORCED_EXIT
+    puts("stock run launch: PASS (the forced exit refused on the first processor: the others are released, no entry; accepted: the timer ends a run, NMIs and faults go where the bring-up says, the host is as before at STGI; refusals and the machine's date as without it)");
+#else
     puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it; the machine's date taken before board time zero, or the fallback and its line)");
 #endif
     return 0;
