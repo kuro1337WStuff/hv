@@ -22,6 +22,7 @@ static void cold(uint32_t features)
     STOCK_EVT(uint32_t,StockEvtCrIntercepts)=FIXED0;
     STOCK_EVT(uint32_t,StockEvtIntercepts3)=FIXED3;
     STOCK_EVT(uint64_t,StockEvtIntCtl)=StockEvtVIntrMasking;
+    STOCK_EVT(uint64_t,StockEvtCr0)=0x80000033u;
     STOCK_EVT(uint64_t,StockEvtRflags)=0x202; STOCK_EVT(uint64_t,StockEvtRip)=0x1000;
     stock_event_init(&ev,features);
 }
@@ -70,6 +71,31 @@ static const char *left(void) { return stock_event_exited(&ev,vmcb,&apic); }
 static uint64_t image(unsigned type, unsigned vector, int has_error, uint32_t error)
 {
     uint64_t i=0; return stock_event_encode(type,vector,has_error,error,&i) ? i : 0;
+}
+
+/* No exception pushes an error code in real mode (CR0.PE = 0; §8.6), so EVENTINJ has neither EV
+ * nor the code there, for a reflected exception and for a #DF made here. Protected mode has both,
+ * virtual-8086 mode included: the board has no VME, so its exceptions go through the protected-mode IDT. */
+static int real_mode(void)
+{
+    static const struct { uint64_t cr0; uint32_t flags; int real; } mode[]={
+        {0x60000010u,2,1},{0x10u,2,1},{0x11u,2,0},{0x80000033u,2,0},{0x80000011u,0x20002,0}};
+    for (unsigned m=0;m<sizeof(mode)/sizeof(mode[0]);++m) for (unsigned v=0;v<32;++v) {
+        if (v==2 || v==3 || v==4) continue;                     /* the NMI; #BP and #OF have an nRIP to give */
+        const int code=stock_event_has_error(v) && !mode[m].real;
+        const uint64_t want=UINT64_C(0x80000300)|v|(code ? UINT64_C(0x800)|(v==8?0:UINT64_C(0x5a)<<32) : 0);
+        cold(StockEvtCpuNrips); STOCK_EVT(uint64_t,StockEvtCr0)=mode[m].cr0; STOCK_EVT(uint64_t,StockEvtRflags)=mode[m].flags;
+        exit_with(0,0x3000,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,v,0x5a));
+        CHECK(!run() && inj()==want && ev.submitted==want);
+        /* Its delivery is cut: the same image again, once, at the same RIP. */
+        exit_with(want,0x3000,0); CHECK(!left() && ev.queued==want && !run() && inj()==want);
+        exit_with(0,0x4000,0); CHECK(!left() && !run() && !inj());
+    }
+    /* #GP during the delivery of a #GP. */
+    cold(StockEvtCpuNrips); STOCK_EVT(uint64_t,StockEvtCr0)=0x10;
+    exit_with(UINT64_C(0x8000030d),0x3000,0);
+    CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,13,0) && !run() && inj()==UINT64_C(0x80000308));
+    return 0;
 }
 
 /* The caller gives the entry up and decides again, with no VMRUN and no exit between: nothing
@@ -718,6 +744,7 @@ int main(void)
         CHECK(!left() && !stock_event_int1_due(&ev) && ev.queued==other[n]);
         CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && ev.queued==other[n]);
     }
+    CHECK(!real_mode());
     CHECK(!given_up());
     CHECK(!delays());
     puts("stock event: EVENTINJ kinds and refusals, EXITINTINFO re-injection, entry given up, interrupted INT1, #DF combine, PPR, shadow, VINTR window, NMI blocking, vNMI gate; authored VMCB, no VMRUN: PASS");

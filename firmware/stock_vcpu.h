@@ -50,7 +50,7 @@
  * the cold state. Written by the run loop of that vCPU only; read after
  * the loop returned to report the stop. */
 typedef struct {
-    UINT64 entries; /**< VMRUNs of this vCPU; the loop's bound counts them */
+    UINT64 entries; /**< VMRUNs of this vCPU; a count, not a bound */
     /** The last #VMEXIT, taken before any emulation: EXITCODE, EXITINFO1,
      * EXITINFO2, guest RIP, CS base, and RCX from the register frame. */
     UINT64 exitcode, info1, info2, rip, cs_base, rcx;

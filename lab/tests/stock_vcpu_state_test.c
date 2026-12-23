@@ -325,7 +325,7 @@ int main(void)
       stop=harness_run(&board,&cpu,&b,sixth,2);
       harness_on_entry=0;
       CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3); /* no exit was refused */
-      CHECK(refused.eventinj==UINT64_C(0x80000b0d) && refused.rip_after==refused.rip_before); /* #GP, error code 0 */
+      CHECK(refused.eventinj==UINT64_C(0x8000030d) && refused.rip_after==refused.rip_before); /* #GP; B is in real mode: no error code */
       CHECK(refused.fs==FS_KEPT && FIELD(UINT64,0x448)==FS_KEPT);
       CHECK(!b.events.queued);
       CHECK(!memcmp(&a,&a_before,sizeof a) && !memcmp(vmcb_a,vmcb_a_before,sizeof vmcb_a));

@@ -120,11 +120,11 @@ FAMILIES = (
     ('HV:NPT:REFUSED:L2M=', ALWAYS, None),
     ('HV:FWIMAGE:REFUSED:GPA=', ALWAYS, None),  # firmware code refused before the DXE core runs
     ('HV:FWIMAGE:VOID:GPA=', ALWAYS, None),     # a firmware image that something else wrote to
-    ('HV:LIMIT:EX=', ALWAYS, None),
     ('HV:IOFAIL=', ALWAYS, None),
     ('HV:REPEXE:P=', ALWAYS, None),
     ('HV:CC:IC=', ALWAYS, None),
     ('HV:XSTATE:P1ECX=', ALWAYS, None),
+    ('HV:MEMTYPE:REFUSED:CPU=', ALWAYS, None),  # a page VMRUN uses is not writeback (stock_memory_type.h)
     ('HV:WIRE:RCX=', ALWAYS, None),
     ('HV:FAULT:*', ALWAYS, 'clock-fault'),    # the injected backward TSC values, first four of a run
     ('HV:NVME:LOST:W=', ALWAYS, None),        # a disk command whose completion was not seen
@@ -165,7 +165,10 @@ FAMILIES = (
     ('HV:DISK:*', 'disk', None),
     ('HV:PCI:NOHANDLES', 'disk', None),
     ('HV:NVME:*', 'disk', None),
+    ('HV:RTC:NODATE:WHY=', ALWAYS, None),     # the machine's clock chip gave no date
+    ('HV:RTC:DATE=', 'boot', None),
     ('HV:NPT:PLAN:L2M=', 'boot', None),
+    ('HV:MEMTYPE:WB:PAT=', 'boot', None),
     ('HV:DXECORE:BASE=', 'boot', None),
     ('HV:SMP:*', 'boot', 'smp'),
     ('HV:SMP:STOP:LOCK HOLDER:CPU=', ALWAYS, 'smp2'),   # the stop lines of a board with several vCPUs
@@ -188,11 +191,11 @@ FAMILIES = (
 # C strings printed after a separate prefix, stop reasons and screen rows.
 MARKERS = {
     ALWAYS: ('UNH', 'UNH:COMPLETE', 'UNH:UNLISTED', 'UNH:UNOWNED',
-             'UNH:UNREQUESTED', 'MSR WRITE REFUSED', 'NESTED PAGE FAULT', 'EXIT COUNT LIMIT',
+             'UNH:UNREQUESTED', 'MSR WRITE REFUSED', 'NESTED PAGE FAULT',
              'DXE CORE CONTENT', 'FIRMWARE FETCH BEFORE DXE CORE',
              'VIRTUAL INTERRUPT NOT REQUESTED', 'VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET'),
-    'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'CR8:GP', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD',
-            'RSM:UD', 'RDPRU:UD', 'MONITOR:UD', 'MWAIT:UD', 'CPUID:ZERO'),
+    'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'CR8:GP', 'CR4:GP', 'RDPMC:GP', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD',
+            'RSM:UD', 'RDPRU:UD', 'MONITOR:UD', 'MWAIT:UD', 'TLB:UD', 'CPUID:ZERO'),
     'counters': ('IO EXITS ', 'NPF EXITS ', 'CPU RETIRED '),
     'event': ('REEXEC', 'RETIRED', 'AMBIGUOUS', 'NEITHER', 'UNREAD'),
 }

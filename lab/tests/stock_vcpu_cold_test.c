@@ -106,7 +106,7 @@ int main(void)
     { static const Q35PciConfig pci=Q35_PCI_COLD; static const StockHpet hpet=STOCK_HPET_COLD;
       StockBoard want; memset(&want,0,sizeof want);
       want.ports.ram=&stock_ram; want.ports.pci=pci; want.ports.hpet=hpet;
-      want.ports.vcpus=1;
+      want.ports.vcpus=1; want.ports.rtc_edge_ns=1000000000; /* the clock's first update, one second after the start */
       CHECK(pci.pciexbar_low==0xb0000000u && hpet.general_caps==0x8086a201u && hpet.timer_cfg[2]==0x80000000u);
       memcpy(&want.ports.pci,&pci,sizeof pci); memcpy(&want.ports.hpet,&hpet,sizeof hpet);
       want.ports.elapsed_ns=stock_elapsed_ns; want.ports.clock_context=&board; want.ports.serial_tx=stock_uart_tx;

@@ -7,6 +7,7 @@
 #include "w01_flash.h"
 #include "w01_cold.h"
 #include "stock_flash_xip.h"
+#include "stock_memory_type.h"
 #include "stock_shadow_seal.h"
 #include "stock_port_exit.h"
 #include "stock_mmio_exit.h"
@@ -33,6 +34,7 @@
 #include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
 #endif
 #include "stock_vcpu.h"
+#include "stock_machine_date.h"
 
 static void stock_observe(const char *label, UINT64 value);
 #if defined(HV_STOCK_UEFI)
@@ -619,6 +621,7 @@ static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_
     uint64_t period=1000000000ull/hz;
     if (!*next_ns) *next_ns=now_ns+period;
     if (now_ns>=*next_ns) {
+        board->ram->cmos[Q35RtcC]|=Q35RtcPf; /* until the guest reads register C */
 #if HV_STOCK_SMP >= 2
         if (board->interrupt) { board->interrupt(board->clock_context,apic,8); *next_ns=now_ns+period; return; }
 #endif
@@ -786,7 +789,8 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
     if (!stock_apic_advance(&c->vcpu->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
     HV_LOG_EVENT(
         static unsigned hlt_log;
-        if (hlt_log++<8) {
+        if (hlt_log<8) {
+            ++hlt_log;
             stock_uart("HV:HLT:RIP="); stock_uart_hex(ip); stock_uart(":IF="); stock_uart_hex((FIELD(UINT64,Flags)>>9)&1);
             stock_uart(":SH="); stock_uart_hex(FIELD(UINT64,0x68)&1); stock_uart(":V="); stock_uart_hex(stock_apic_pending(&c->vcpu->apic)); stock_uart("\r\n");
         }
@@ -990,6 +994,11 @@ static StockExitResult stock_handle_rdtsc(void *context, UINT8 *vmcb, UINT64 fra
 #endif
 }
 
+static StockExitResult stock_handle_rdpmc(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    const StockExitCtx *c=context;
+    return stock_exit_rdpmc(vmcb,frame,&c->vcpu->msr);
+}
 static StockExitResult stock_handle_cr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -1057,6 +1066,11 @@ static StockExitResult stock_handle_mwait(void *context, UINT8 *vmcb, UINT64 fra
     (void)context; (void)vmcb; (void)frame;
     return stock_exit_mwait();
 }
+static StockExitResult stock_handle_tlb_insn(void *context, UINT8 *vmcb, UINT64 frame[14])
+{
+    (void)context; (void)vmcb; (void)frame;
+    return stock_exit_tlb_insn();
+}
 
 /** SHUTDOWN (7Fh): the guest triple-faulted. Terminal, with the IDT/code/
  * stack dump of stock_exit_mark. The guest is not reset. */
@@ -1108,8 +1122,8 @@ static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 fram
 #endif
 /** Named refusal for an intercept that has no emulation: physical
  * INTR/NMI/SMI/INIT (L1 has no host IDT window for them; a forced-exit image
- * opens one for INTR alone, stock_handle_intr), RDPMC, INVD,
- * task switch, INVLPGB/INVPCID/TLBSYNC, and the kinds the policy never
+ * opens one for INTR alone, stock_handle_intr), INVD,
+ * task switch, and the kinds the policy never
  * requests (ICEBP among them: an exit for one of those is contained by the
  * dispatcher before it gets here). The stop
  * reason is the Table C-1 mnemonic of the EXITCODE. */
@@ -1174,6 +1188,8 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitXsetbv]=stock_handle_xsetbv,
     [StockExitRsm]=stock_handle_rsm,
     [StockExitRdpru]=stock_handle_rdpru,
+    [StockExitRdpmc]=stock_handle_rdpmc,
+    [StockExitTlbInsn]=stock_handle_tlb_insn,
     [StockExitNpf]=stock_handle_npf,
     [StockExitInvalid]=stock_handle_invalid,
     [StockExitOther]=stock_handle_refuse
@@ -1691,14 +1707,15 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  * than that, plus what the timer and the exit take. It also makes exits at
  * which no edge is due: at the end of each slice of a far deadline, and for a
  * count that expired but no longer belongs to a deadline.
- * The entry count bounds L1 dispatches, NOT time spent between VMEXITs. A
- * guest that never exits needs the independent attended capture/stop
- * procedure. Only an admitted board, with the BSP stopped, GIF = 0 and
- * interrupts disabled, may call. Returns a non-null terminal reason (static
- * string); never restart an exhausted trial. On a board with several vCPUs
- * only the first processor returns, and it parks instead when the stopping
- * processor has printed the stop line already; every other processor parks for
- * good (stock_board_stop_end). No allocation. The waits:
+ * Neither the entries nor the time of a run are bounded: a guest that runs on
+ * is no error. One that hangs, with exits or without, needs the independent
+ * attended capture/stop procedure. Only an admitted board, with the BSP
+ * stopped, GIF = 0 and interrupts disabled, may call. Returns a non-null
+ * terminal reason (static string); never run a stopped board again. On a
+ * board with several vCPUs only the first processor returns, and it parks
+ * instead when the stopping processor has printed the stop line already; every
+ * other processor parks for good (stock_board_stop_end). No allocation. The
+ * waits:
  *   - the board lock, bounded per step of a hold (stock_board_lock.h);
  *   - the disk commands of a guest PxCI write (outer_nvme.h: onvme_io_rw),
  *     each bounded by the reference counter; a counter that stands still is
@@ -1782,7 +1799,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #else
 #define STOCK_MARK(marker) stock_exit_mark(marker,vmcb,board->arena,frame)
 #endif
-    while (v->run.entries<67108864ull) {
+    for (;;) {
 #if HV_STOCK_SMP >= 2
         if (board->smp) {
             /* B: the one place this vCPU's request bits are cleared; what they
@@ -2047,11 +2064,6 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         if (result.outcome==StockOutcomeAdvance) ++v->run.cpu;
 #endif
     }
-    if (v->run.entries) { stock_uart("HV:LIMIT:EX="); stock_uart_hex(v->run.exitcode); stock_uart(":RIP="); stock_uart_hex(v->run.rip);
-        stock_uart(":I1="); stock_uart_hex(v->run.info1); stock_uart(":I2="); stock_uart_hex(v->run.info2);
-        stock_uart(":ST="); stock_uart_hex(board->clock.epoch); stock_uart(":LT="); stock_uart_hex(board->clock.floor);
-        stock_uart(":NOW="); stock_uart_hex(stock_clock_read()); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); }
-    return "EXIT COUNT LIMIT";
 }
 
 /** Give the board its cold state: the admitted constants and the devices.
@@ -2268,9 +2280,47 @@ __declspec(noreturn) void StockSmpRunAp(UINTN slot)
 }
 #endif
 
+static uint8_t stock_machine_in8(void *context, uint16_t port) { (void)context; return __inbyte(port); }
+static void stock_machine_out8(void *context, uint16_t port, uint8_t value) { (void)context; __outbyte(port,value); }
+
+/** Set the guest's clock to the date in the machine's own clock chip
+ * (stock_machine_date.h). Call directly before the board clock starts: the time
+ * between the two is missing in the guest's date. One line, with the date the
+ * guest starts with as decimal digits:
+ *   HV:RTC:DATE=00<YYYYMMDDhhmmss>        (HV_DBG_BOOT)
+ * A machine without a date is no stop. The guest then starts at 2000-01-01
+ * 00:00:00, and the line, which no component gates, has the bytes as they were
+ * read:
+ *   HV:RTC:NODATE:WHY=<UPDATE|BATTERY|VALUE>:A=<A>:B=<B>:D=<D>:RAW=<year, month, day, hours, minutes, seconds> */
+static void stock_rtc_take_date(Q35LowRam *ram)
+{
+    static const StockMachinePorts ports={NULL,stock_machine_in8,stock_machine_out8};
+    static const UINT8 order[]={9,8,7,4,2,0};
+    static const Q35RtcDate fallback={2000,1,1,0,0,0};
+    StockMachineClock seen;
+    Q35RtcDate date;
+    UINT64 digits=0;
+    const char *why=stock_machine_date(&ports,&seen,&date);
+    if (!why) {
+        q35_rtc_start(ram,&date);
+        HV_LOG_BOOT(
+            digits=ram->cmos[Q35RtcCentury]; /* the guest's clock is cold: BCD, 24 hours */
+            for (unsigned i=0;i<sizeof order;++i) digits=digits<<8|ram->cmos[order[i]];
+            stock_uart("HV:RTC:DATE="); stock_uart_hex(digits); stock_uart("\r\n");
+        );
+        return;
+    }
+    q35_rtc_start(ram,&fallback);
+    for (unsigned i=0;i<sizeof order;++i) digits=digits<<8|seen.reg[order[i]];
+    stock_uart("HV:RTC:NODATE:WHY="); stock_uart(why); stock_uart(":A="); stock_uart_hex(seen.a);
+    stock_uart(":B="); stock_uart_hex(seen.b); stock_uart(":D="); stock_uart_hex(seen.d);
+    stock_uart(":RAW="); stock_uart_hex(digits); stock_uart("\r\n");
+}
+
 /** Post-ExitBootServices L1 entry. Both reservations were admitted against
  * the outer final memory map. Consume fresh private split flash, cleared
- * DRAM and control pages. No EFI calls. Host port I/O is the serial line and,
+ * DRAM and control pages. No EFI calls. Host port I/O is the serial line, one
+ * reading of the clock chip (ports 70h and 71h: stock_rtc_take_date) and,
  * with HV_FORCED_EXIT, the mask registers of the two 8259s (ports 21h and
  * A1h: stock_fexit_setup, stock_fexit_teardown). Restore host software-owned
  * registers, GDTR, HSAVE and EFER before reporting a stop. */
@@ -2309,6 +2359,8 @@ static const char *run_standalone_l2(void *reservation)
     w01_reset_state(arena);
     if (!stock_cpu_controls(v->vmcb,arena,vector5)) return "MSR CONTRACT";
     if (!stock_flash_xip_cold(v->vmcb,arena)) return "COLD FLASH OR NPT";
+    reason=stock_memory_first(arena);
+    if (reason) return reason;
     stock_xstate_cold(cpu->banks);
     v->frame[2]=STOCK_CPU_SIGNATURE;
 #ifdef HV_EVENT_FIXTURE
@@ -2364,6 +2416,7 @@ static const char *run_standalone_l2(void *reservation)
      * A refusal is a stop before the first entry. */
     if (!reason) reason=stock_fexit_host_start(&cpu->fexit);
 #endif
+    if (!reason) stock_rtc_take_date(&stock_ram);
 #if HV_STOCK_SMP >= 2
     if (!reason) reason=stock_board_join(board,cpu,v,arena,features,vector5);
 #else

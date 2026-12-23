@@ -46,6 +46,8 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
+**[Trial 323 · Windows with the start and lifetime fixes](trials/323.md).** Fifteen boots of #516, #517, #519 and #521 in one tree, with one, two and four virtual processors, end as declared. Windows starts with the right date. [Trial 324](trials/324.md) ran it past the number of entries at which `main` ends every run. A guest that uses hardware breakpoints or steps into a new page still stops the board of `main`.
+
 **[Trial 316 · Windows on four cores from its normal disk](trials/316.md).** [#504](https://github.com/kuro1337WStuff/hv/pull/504) at `7623ae1`. The build word `+smp2` gives the guest as many cores as the machine has processors; four is the largest number that ran. Windows ran on four from its normal disk, held for five minutes, and its event log lists processors 0 to 3. The default is one.
 
 **Trials [320](trials/320.md) and [321 · the benchmark on two and on four cores](trials/321.md).** Draft [#513](https://github.com/kuro1337WStuff/hv/pull/513) at `3b68f54`. The first valid pairs on several virtual processors, as exit counts.

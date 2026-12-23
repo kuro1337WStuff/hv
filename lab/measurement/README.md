@@ -529,8 +529,9 @@ start the post-receipt hold at that retire. A watcher must not take any of these
 - The `hypercall_ping` row prints accepted exit counts in mid-run. None of them is followed by a retire.
 - The profile table alone is not the end: the final count and the retire follow it.
 - A hypervisor stop is not the end. Any line matching `HV:(STOCK:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)`
-  means the run loop stopped; keep the log as a failed run. A profile-on image then also prints its
-  whole-run table with `MARK=0000000053544F50`.
+  means the run loop stopped; keep the log as a failed run. `HV:LIMIT` is in logs of older images
+  only, whose loop ended after 2^26 entries. A profile-on image then also prints its whole-run table
+  with `MARK=0000000053544F50`.
 
 No time bound for a pass under a nested hypervisor has been measured. Use the markers with a generous
 timeout and record a timeout as such.
@@ -925,9 +926,9 @@ python -B -m unittest test_hvbench_results test_hvbench_figures test_cohort
   its own exits.
 - RDTSC is not fenced, in C or in the stub.
 - HLT time is idle wait, and every wire request prints a serial line; neither is handling cost.
-- The run loop stops after 2^26 entries (`HV:LIMIT`). Boot to logon plus one pass must stay below it.
-  The unit cap bounds work per batch, not elapsed time or exit count. `--target-ms` is a calibration
-  target, not a deadline. Enforce a separate outer timeout.
+- The run loop bounds neither entries nor time. The unit cap bounds work per batch, not elapsed time
+  or exit count. `--target-ms` is a calibration target, not a deadline. Enforce a separate outer
+  timeout.
 
 ## What a nested bench can and cannot say
 

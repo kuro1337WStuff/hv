@@ -20,8 +20,9 @@
 
 /** Exception vectors 0-31 (APM vol. 2 Table 8-1): mnemonic and whether the
  * processor pushes an error code (§8.2.x "Error Code Returned"). EVENTINJ
- * must carry EV exactly when the vector defines one, or the guest handler's
- * stack frame is off by eight bytes. */
+ * must carry EV exactly when the processor would push one, or the guest
+ * handler's stack frame is off by it. In real mode it pushes none, whatever
+ * this table says: stock_event_exception() drops the code there. */
 typedef struct { const char *name; uint8_t has_error; } StockExceptionRow;
 static const StockExceptionRow stock_exception_rows[32]={
     {"#DE",0},{"#DB",0},{"NMI",0},{"#BP",0},{"#OF",0},{"#BR",0},{"#UD",0},{"#NM",0},
@@ -116,7 +117,7 @@ typedef StockExitResult (*StockExitHandler)(void *context, UINT8 *vmcb, UINT64 f
  * One slot per distinct marker name (compared by address: each name is one
  * string literal). Zero-initialise once per run. */
 enum { StockMarkSlots=16 }; /* not fewer than the resumable marker names: one without a slot is not throttled */
-typedef struct { const char *marker[StockMarkSlots]; UINT32 count[StockMarkSlots]; } StockMarkLog;
+typedef struct { const char *marker[StockMarkSlots]; UINT64 count[StockMarkSlots]; } StockMarkLog;
 
 /** Count one occurrence of `marker` and say whether to log it: the first
  * 16 occurrences of each marker, then every occurrence whose ordinal is a
@@ -128,8 +129,7 @@ static inline int stock_exit_mark_due(StockMarkLog *log, const char *marker)
     for (unsigned i=0;i<StockMarkSlots;++i) {
         if (!log->marker[i]) log->marker[i]=marker;
         if (log->marker[i]!=marker) continue;
-        UINT32 seen=log->count[i];
-        if (seen!=0xffffffffu) log->count[i]=seen+1;
+        const UINT64 seen=log->count[i]++;
         return seen<16 || !((seen+1)&seen);
     }
     return 1;

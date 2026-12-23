@@ -201,24 +201,73 @@ static void hold_from_the_guest(unsigned n)
     stock_board_lock_draw(&board.lock,&other,1,0); other_holds=1;
     (void)ring();
 }
+static unsigned held_readings;
+/* At the waiter's second clock reading: its first poll finds the lock held. */
 static void look_and_release(void)
 {
-    if (!other_holds) return;
+    if (!other_holds || ++held_readings<2) return;
     other_holds=0;
     state_seen=(StockVcpuState)vcpu[0].words.state; taken_while_waiting=(uint32_t)cpu[0].kick.taken;
     stock_board_lock_release(&board.lock);
 }
+static unsigned early_takes;
+static void taken_early(void) { if (other_holds) ++early_takes; }
 /* "Host" is published and the NMI is taken before the lock is waited for: a
- * holder that posts to this vCPU meanwhile sends nothing. */
-static int exit_while_held(void)
+ * holder that posts to this vCPU meanwhile sends nothing. The run begins at
+ * lock ticket `first`: every exit of every vCPU draws one of 32 bits, so a long
+ * run wraps them. */
+static int exit_while_held(uint32_t first)
 {
     static const HarnessExit script[2]={{0x61,0,0,0,0},{0x72,0,0,2,cpuid0}};
     CHECK(setup(2));
+    board.lock.next=board.lock.serving=(long)first;
     harness_on_entry=hold_from_the_guest; harness_on_clock=look_and_release; other_holds=0; state_seen=StockVcpuInGuest;
+    on_taken=taken_early; early_takes=0; held_readings=0;
     const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,2);
     harness_on_clock=0;
-    CHECK(state_seen==StockVcpuHost && taken_while_waiting==1);
+    CHECK(state_seen==StockVcpuHost && taken_while_waiting==1 && other.ticket==first+1u && !early_takes);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3);
+    /* One take to start, the other processor's, one after each VMRUN. */
+    CHECK((uint32_t)harness_lock_after.next==first+5u && harness_lock_after.serving==harness_lock_after.next);
+    return 0;
+}
+
+/* The number of entries ends nothing. From just below 2^26, where the loop once
+ * stopped, and from just below 2^32 the guest goes on, and the counts of its
+ * exits go on with it: its own, the board's and the profile's sum over the
+ * vCPUs. */
+static int entries_without_end(void)
+{
+    static const UINT64 starts[2]={67108862,UINT64_C(0xfffffffe)};
+    static const HarnessExit script[4]={{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0}};
+    for (unsigned i=0;i<2;++i) for (unsigned n=1;n<=2;++n) {
+        const UINT64 from=starts[i], all=n*from+5;
+        CHECK(setup(n));
+        stock_wire_stats.exits=n*from;
+        for (unsigned k=0;k<n;++k) {
+            vcpu[k].run.entries=from;
+#if HV_WITH_EXIT_PROFILE
+            vcpu[k].xprof.live.kind[0x72].count=from;
+#endif
+        }
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,4);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5);
+        CHECK(vcpu[0].run.entries==from+5 && vcpu[0].run.exitcode==~0ull && stock_wire_stats.exits==all);
+        CHECK(n==1 || vcpu[1].run.entries==from);
+#if HV_WITH_EXIT_PROFILE
+        const StockXprofSet timelines={smp.timeline,n};
+        UINT64 meta[STOCK_XPROF_META_SMP_COUNT];
+        stock_xprof_window_meta(&timelines,&vcpu[0].xprof,0,stock_wire_stats.exits,meta);
+        CHECK(meta[STOCK_XPROF_META_TOTAL_EXITS]==all && meta[STOCK_XPROF_META_SUM_COUNTS]==all);
+#endif
+#if HV_DBG_BOOT
+        for (unsigned k=0;n==2 && k<n;++k) {
+            char line[80];
+            (void)snprintf(line,sizeof line,"HV:SMP:RUN:VCPU=%016X:ENTRIES=%016llX:",k,(unsigned long long)vcpu[k].run.entries);
+            CHECK(strstr(harness_serial,line));
+        }
+#endif
+    }
     return 0;
 }
 
@@ -1614,7 +1663,6 @@ static const HarnessExit exec_twice[2]={{0x400,(UINT64_C(1)<<32)|0x15,PageGpa,0,
 static void change_controls(void) { UINT8 *vmcb=page0; FIELD(UINT32,0x14)^=1; }
 static void break_controls(void) { harness_on_ramfb=change_controls; }
 static void trace_exits(void) { stock_probe_trace=1; stock_trace_exit=0; }
-static void near_the_limit(void) { vcpu[0].run.entries=67108863; }
 /* 1: the first line with this beginning ends in the field of vCPU k; 0: it does
  * not; -1: there is no such line. */
 static int names_vcpu(const char *head, unsigned k)
@@ -1636,7 +1684,7 @@ static int lines_name_the_vcpu(void)
         {"HV:IOFAIL=",1,refused_out,1,0}, {"HV:WIRE:RCX=",1,wire_exit,1,0}, {"HV:CC:IC=",1,two_cpuid,1,break_controls},
         {"HV:REPEXE:P=",1,exec_twice,2,0,1}, {"HV:NPT:AGAIN:EXEC:P=",HV_DBG_NPT,exec_twice,2,0,2},
         {"HV:NPT:AGAIN:GPA=",HV_DBG_NPT,exec_twice,2,0,2}, {"HV:NPF:CLASS=",1,reads,2,0},
-        {"HV:NPT:RETRY:CLASS=",HV_DBG_NPT,reads,2,0}, {"HV:LIMIT:EX=",1,two_cpuid,1,near_the_limit},
+        {"HV:NPT:RETRY:CLASS=",HV_DBG_NPT,reads,2,0},
         {"HV:EX:",HV_DBG_CPU,two_cpuid,1,trace_exits}, {"HV:EXC=",HV_DBG_EVENT,undefined_opcode,1,0}};
     for (unsigned i=0;i<sizeof lines/sizeof lines[0];++i) for (unsigned n=1;n<=2;++n) {
         CHECK(setup(n) && harness_ram(PageGpa,EFI_PAGE_SIZE) && harness_ram(LazyFailGpa,EFI_PAGE_SIZE));
@@ -1649,18 +1697,9 @@ static int lines_name_the_vcpu(void)
             return 1;
         }
     }
-    /* The clock fields of the limit's line. */
-    CHECK(setup(2));
-    near_the_limit();
-    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,1);
-    char clocks[64];
-    (void)snprintf(clocks,sizeof clocks,":ST=%016llX:LT=%016llX:NOW=",(unsigned long long)board.clock.epoch,(unsigned long long)board.clock.floor);
-    const char *at=strstr(harness_serial,clocks);
-    CHECK(stop && !strcmp(stop,"EXIT COUNT LIMIT") && harness_entries==1 && board.clock.floor>board.clock.epoch);
-    CHECK(at && strtoull(at+strlen(clocks),0,16)>board.clock.floor);
     /* Another vCPU's own number. */
     CHECK(setup(2));
-    stop=run_second(smi_exit,1);
+    const char *stop=run_second(smi_exit,1);
     CHECK(stop && !strcmp(stop,stock_exit_find(0x62)->name) && harness_entries==1 && names_vcpu("HV:UNH",1)==1);
     return 0;
 }
@@ -2036,7 +2075,9 @@ int main(void)
     CHECK(!waits_for_startup());
     CHECK(!one_vcpu());
     CHECK(!kick_in_guest());
-    CHECK(!exit_while_held());
+    CHECK(!exit_while_held(0));
+    CHECK(!exit_while_held(0xfffffffeu)); /* the holder has the last ticket, this vCPU waits with ticket 0 */
+    CHECK(!entries_without_end());
     CHECK(!given_up_entry());
 #if STOCK_EVENT_KICKS
     CHECK(!events_met_by_kicks());
@@ -2047,6 +2088,6 @@ int main(void)
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
-    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say; a change of the nested table waits for the other vCPU, moves the epoch and is flushed at the next entry; the same nested fault again is answered when another vCPU took the right away and stops by name when nothing explains it; a line about an exit names its vCPU; a started vCPU's first page is admitted until its first 64-bit exit)");
+    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say; a change of the nested table waits for the other vCPU, moves the epoch and is flushed at the next entry; the same nested fault again is answered when another vCPU took the right away and stops by name when nothing explains it; a line about an exit names its vCPU; no number of entries ends the run, lock tickets and counts go on past 32 bits; a started vCPU's first page is admitted until its first 64-bit exit)");
     return 0;
 }

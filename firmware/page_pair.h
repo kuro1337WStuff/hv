@@ -138,7 +138,7 @@ static const char *pair_case(UINT8 *vmcb, enum PairArm arm)
         return "PAIR GUEST WALK";
     if (FIELD(UINT64,Flags)!=2 || FIELD(UINT64,GuestEfer)!=0x1d00 ||
         FIELD(UINT64,Cr0)!=0x80010031 || FIELD(UINT64,Cr4)!=0x20 ||
-        FIELD(UINT32,Exceptions)!=0xffffffffu || !(FIELD(UINT32,Intercepts)&(1u<<24)) ||
+        FIELD(UINT32,Exceptions)!=VMCB_EXCEPTIONS_ALL || !(FIELD(UINT32,Intercepts)&(1u<<24)) ||
         FIELD(UINT32,Asid)!=1 || FIELD(UINT8,TlbControl)!=1 || FIELD(UINT32,0xc0)!=0)
         return "PAIR ENTRY CONTROL";
     unsigned before=linux_vmrun_count;

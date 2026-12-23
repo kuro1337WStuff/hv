@@ -39,7 +39,9 @@
  * leave out, and what trial 325 saw on VMware. L1 is safe from the guest's
  * breakpoints: #VMEXIT disables them in DR7 (p. 991).
  * Base c26ac33 intercepted all 32 exception vectors and injected each one
- * again. Three are not requested:
+ * again. Bits 2 and 9 are not requested because the effect of setting them is
+ * undefined (vmcb_exceptions.h, physical pp. 1004 and 1005); the NMI has the
+ * row at 00Ch bit 1. Three more are not requested:
  *  - #PF (vector 14, bit 14 at 008h). The board runs with nested paging, so
  *    the guest's own page tables are its business: "Guest faults ... are
  *    delivered to the guest as normal #PF exceptions without any VMM
@@ -55,19 +57,19 @@
  *    the trap, where a processor restarts it (§8.2.15: the saved pointer
  *    is the instruction that caused the #PF). Nothing on the board needs to
  *    see either trap, so the processor delivers them.
- * EXITCODEs 43h, 44h and 4Eh keep their Table C-1 rows: one that arrives
+ * EXITCODEs 42h, 43h, 44h, 49h and 4Eh keep their Table C-1 rows: one that arrives
  * anyway is contained by the dispatcher as an exit nobody requested.
  * Vector 5 (014h) is not listed here because each of its bits exists only
  * when the host CPU reports the instruction (STOCK_POLICY_VECTOR5_GATED). */
 #define STOCK_INTERCEPT_POLICY(X) \
     X(0x000,1u<<20,       "CR4 write",           "CR4 is checked against the virtual CPU before it takes effect") \
-    X(0x008,0xffffbfe7u,  "exception 0-2, 5-13, 15-31", "observed and re-injected; #BP, #OF and #PF are the guest's") \
+    X(0x008,0xffffbde3u,  "exception 0, 1, 5-8, 10-13, 15-31", "observed and re-injected; #BP, #OF and #PF are the guest's") \
     X(0x00c,1u<<0,        "INTR",                "physical interrupt belongs to L1") \
     X(0x00c,1u<<1,        "NMI",                 "physical NMI belongs to L1") \
     X(0x00c,1u<<2,        "SMI",                 "physical SMI belongs to L1") \
     X(0x00c,1u<<3,        "INIT",                "physical INIT belongs to L1") \
     X(0x00c,1u<<14,       "RDTSC",               "guest TSC is derived from the reference clock") \
-    X(0x00c,1u<<15,       "RDPMC",               "no performance counters in the virtual CPU") \
+    X(0x00c,1u<<15,       "RDPMC",               "no host performance counter reaches the guest") \
     X(0x00c,1u<<18,       "CPUID",               "CPUID answers come from the leaf policy; outside it they are zero") \
     X(0x00c,1u<<19,       "RSM",                 "no guest SMM, so RSM is #UD") \
     X(0x00c,1u<<22,       "INVD",                "global cache operation") \

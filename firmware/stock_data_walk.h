@@ -5,6 +5,7 @@
 #ifndef HV_STOCK_DATA_WALK_H
 #define HV_STOCK_DATA_WALK_H
 #include "w01_memory.h"
+#include "stock_cr4.h"
 
 typedef struct { UINT64 *entries[4]; unsigned depth; UINT64 gpa; } StockDataWalk;
 
@@ -17,7 +18,7 @@ static BOOLEAN stock_long_mode_profile_cpl(UINT8 *vmcb, UINT32 refused_flags, BO
     UINT8 cpl=FIELD(UINT8,0x4cb);
     return (cpl==0 || (allow_user && cpl==3)) && (FIELD(UINT16,Cs+2)&0x698)==0x298 &&
         (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull && (FIELD(UINT64,GuestEfer)&(1u<<10)) &&
-        !(FIELD(UINT64,Cr4)&~0x6f8ull) && (FIELD(UINT64,Cr4)&0x20) &&
+        !(FIELD(UINT64,Cr4)&~(UINT64)STOCK_CPU_CR4) && (FIELD(UINT64,Cr4)&0x20) &&
         !(FIELD(UINT64,Flags)&refused_flags);
 }
 static BOOLEAN stock_long_mode_profile(UINT8 *vmcb, UINT32 refused_flags)
@@ -117,7 +118,7 @@ static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
     BOOLEAN mode_ok=(cpl==0 && code64) || (cpl==3 && (code64 || code32));
     BOOLEAN shadow=(FIELD(UINT32,0x68)&1)!=0, delivering=(FIELD(UINT32,0x88)&(1u<<31))!=0;
     return mode_ok && (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull &&
-        (FIELD(UINT64,GuestEfer)&(1u<<10)) && !(FIELD(UINT64,Cr4)&~0x6f8ull) &&
+        (FIELD(UINT64,GuestEfer)&(1u<<10)) && !(FIELD(UINT64,Cr4)&~(UINT64)STOCK_CPU_CR4) &&
         (FIELD(UINT64,Cr4)&0x20) && !(FIELD(UINT64,Flags)&0x20100u) &&
         !(shadow && delivering);
 }
