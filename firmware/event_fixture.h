@@ -32,9 +32,7 @@
  *    interrupted one is the unmapped address (§8.9.4).
  *  - One single-step trap (§13.1.4): a #DB with a cause, which the board
  *    does intercept (EXITCODE 41h) and injects. Its delivery is not
- *    interrupted: a nested page fault taken with RFLAGS.TF set is one the
- *    lazy write owner refuses (stock_lazy_long_profile), and the fixture
- *    relaxes no stop.
+ *    interrupted here.
  *  - The task priority without CR8 exits (stock_event.h, "Task priority
  *    without CR8 exits"; §15.21.2, §15.21.4, §16.6.4): the guest raises
  *    CR8 to the class of its timer vector, reads it back through CR8 and

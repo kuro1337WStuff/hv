@@ -171,9 +171,12 @@ static uint8_t harness_in8(void *context, uint16_t port) { (void)context; (void)
 static void harness_out8(void *context, uint16_t port, uint8_t value) { (void)context; (void)port; (void)value; }
 static uint64_t harness_vm_cr_read(void *context) { (void)context; return harness_apic.vm_cr; }
 static void harness_vm_cr_write(void *context, uint64_t value) { (void)context; harness_apic.vm_cr=value; }
+/** Called at each pass of the window, before it takes anything. */
+static void (*harness_on_window)(void);
 static void harness_window(void *context, StockFexitCounts *counts)
 {
     (void)context;
+    if (harness_on_window) harness_on_window();
     ++harness_apic.windows;
     harness_apic.open_if+=harness_if;
     if (harness_apic.spurious) ++counts->spurious;
@@ -181,10 +184,15 @@ static void harness_window(void *context, StockFexitCounts *counts)
     if (harness_apic.nmi) ++counts->nmi;
     if (harness_apic.pending && !harness_apic.take_nothing) { ++counts->taken; harness_apic.pending=0; }
 }
+#if HV_DBG_BOOT
 static void harness_mark(void *context, const char *line) { (void)context; stock_uart(line); }
+#endif
 static const StockFexitOps harness_fexit_ops={
     NULL, harness_apic_read, harness_apic_write, harness_apic_clock, harness_in8, harness_out8,
-    harness_vm_cr_read, harness_vm_cr_write, harness_window, harness_mark
+    harness_vm_cr_read, harness_vm_cr_write, harness_window,
+#if HV_DBG_BOOT
+    harness_mark
+#endif
 };
 /** A cold APIC and a cold forced-exit state on `cpu`, set up as
  * run_standalone_l2 does it; the log starts empty afterwards. Returns the
