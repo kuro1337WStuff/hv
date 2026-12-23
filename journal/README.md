@@ -8,7 +8,13 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[370 · A page-table walk on a page that the guest has executed](trials/370.md) — `fix/walk-on-exec-page` at `5f7a10de`. All three boots as declared.** Without the repair the board stops, with it the walk is served.
+
+**[368 · Round 3 in Windows](trials/368.md) — the joint tree at `96f9dcd`. All twelve boots as declared, two of them judged by hand.** #536, #530, #548, #549 and #539 together, on one virtual processor and on four.
+
 **[366 · How often the stress fixture sees its rare case](trials/366.md) — the joint tree of round 3 at `96f9dcd`. All twelve boots as declared.** A boot of trial 365 did not show the case. It was chance: with the forced exit and without, each of the twelve shows it.
+
+**[365 · The joint tree of round 3](trials/365.md) — at `96f9dcd`. Seven of eight fixture boots as declared, and the first Windows boot; the second was cut off from outside.** The eighth fixture showed nothing about its rare case; 366 does.
 
 **[364 · The instructions of virtualization in a program inside Windows](trials/364.md) — draft #545 at `87aa45d`. As declared.** Each of the seven gives a program the exception of a processor on which virtualization is off.
 
