@@ -1,7 +1,7 @@
 option casemap:none
 
-; Guest of the images fexit-events and fexit-events-negative
-; (build.cmd l1-stock-uefi <preset> fexit-events[-negative] [+forced-exit]):
+; Guest of the images fexit-events, fexit-events-negative and fexit-events-lost
+; (build.cmd l1-stock-uefi <preset> fexit-events[-negative|-lost] [+forced-exit]):
 ; forced exits (firmware/stock_forced_exit.h) that meet events, single steps,
 ; interrupt shadows and a raised task priority.
 ;

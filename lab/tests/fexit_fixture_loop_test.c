@@ -7,7 +7,7 @@
  * event_fixture_cold() accepts.
  *
  * Needs the staged build inputs of the harness. From the checkout root, also
- * with HV_FEXIT_EVENTS=2:
+ * with HV_FEXIT_EVENTS=2 and 3:
  * ml64 /nologo /c /Fobuild\fexit_guest_test.obj firmware\fexit_guest.asm
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_FEXIT_EVENTS=1 /DHV_FORCED_EXIT=1
  *    /Ibuild\tools\edk2\MdePkg\Include /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
@@ -84,6 +84,33 @@ static void cut_int(UINT8 *vmcb, UINT64 *frame)
 }
 static void forced(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.spurious=1; }
 static void step(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)|=0x100; FIELD(UINT64,Rax)=0; }
+
+static const int dead=HV_FEXIT_EVENTS==3; /* the board's own timer behind its self-test */
+static void begin_loop(UINT8 *vmcb, UINT64 *frame) { begin(vmcb,frame,StockFevtLoop); }
+/* The guest runs past its edge and leaves by a CPUID. */
+static void past(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    harness_clock=board.clock.epoch+TIMER_NS/100+50; FIELD(UINT64,Rax)=0;
+}
+static int check_dead(void)
+{
+    /* the count has ended: its request is there, unless the entry is masked */
+    static const HarnessExit script[]={ {0x81,0,0,3,begin_loop}, {0x72,0,0,2,past} };
+    CHECK(!cold());
+    run(script,2);
+    CHECK(harness_entries==3 && !cpu.fexit.exits);
+    CHECK(cpu.fexit.lost==(UINT64)dead);
+    CHECK(!strstr(harness_serial,"HV:FEXIT:LOST:NOW=0000000000000001:")==!dead);
+
+    /* a dead timer holds no entry back */
+    static const HarnessExit injected[]={ {0x81,0,0,3,begin_inject}, {0x81,0,0,3,stall}, {0x81,0,0,3,stranger} };
+    CHECK(!cold());
+    harness_apic.reg[HostIrr/16]=1u<<(StockFexitTimerVector&31);
+    run(injected,3);
+    CHECK((entry[3].eventinj&0x800007ffu)==0x80000306u && entry[3].held==(UINT64)!dead);
+    return 0;
+}
 
 static int check_hold(void)
 {
@@ -220,7 +247,8 @@ static int check_guest(void)
 
 int main(void)
 {
-    if (check_hold() || check_steps() || check_late_interrupt() || check_masked() || check_guest()) return 1;
+    if (!dead && (check_hold() || check_late_interrupt())) return 1; /* both need a held entry */
+    if (check_dead() || check_steps() || check_masked() || check_guest()) return 1;
     puts("fexit fixture loop: PASS");
     return 0;
 }

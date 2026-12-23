@@ -148,16 +148,17 @@
 #error hv_config.h: HV_TSC_PROBE is not built together with HV_EVENT_FIXTURE or a fault
 #endif
 
-/** 1 in the fexit-events image, 2 in its negative, 0 in every other image
- * (fexit_fixture.h): the board's one vCPU starts in fexit_guest.asm, whose
- * timer ticks meet events, single steps, interrupt shadows and a raised TPR.
+/** 1 in the fexit-events image, 2 in its negative, 3 in fexit-events-lost, 0 in
+ * every other image (fexit_fixture.h): the board's one vCPU starts in
+ * fexit_guest.asm, whose timer ticks meet events, single steps, interrupt
+ * shadows and a raised TPR; with 3 the board's own timer is dead.
  * A guest of its own for one processor: not built together with another guest,
  * a fault word or per-processor bring-up. */
 #ifndef HV_FEXIT_EVENTS
 #define HV_FEXIT_EVENTS 0
 #endif
-#if HV_FEXIT_EVENTS < 0 || HV_FEXIT_EVENTS > 2
-#error hv_config.h: HV_FEXIT_EVENTS is 0, 1 or 2
+#if HV_FEXIT_EVENTS < 0 || HV_FEXIT_EVENTS > 3
+#error hv_config.h: HV_FEXIT_EVENTS is 0 to 3
 #endif
 #if HV_FEXIT_EVENTS && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 1
 #error hv_config.h: HV_FEXIT_EVENTS is not built with HV_STOCK_SMP = 1 or 2
@@ -269,8 +270,8 @@ enum {
  * fault (HV_FAULT_CLOCK) and 20h the disk fault (HV_FAULT_DISK), both on the
  * board that starts at the reset vector; 31h the TSC probe and 32h its
  * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
- * HV_FAULT_SMP 1 to 3; 51h the forced-exit guest and 52h its negative
- * (HV_FEXIT_EVENTS). */
+ * HV_FAULT_SMP 1 to 3; 51h the forced-exit guest, 52h its negative and 53h
+ * the same guest with the board's own timer dead (HV_FEXIT_EVENTS). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif

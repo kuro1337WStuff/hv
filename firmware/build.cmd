@@ -451,14 +451,17 @@ rem                   stock_tsc_probe.h). With +smp it also measures every
 rem                   processor's TSC against the first's. The negative must
 rem                   fail by name. Not with a fixture guest, a fault word or
 rem                   +smp2.
-rem   fexit-events, fexit-events-negative
+rem   fexit-events, fexit-events-negative, fexit-events-lost
 rem                   a fixture image: the one vCPU starts in fexit_guest.asm,
 rem                   whose timer ticks meet injected events, single steps,
-rem                   interrupt shadows and a raised TPR (HV_FEXIT_EVENTS=1|2,
+rem                   interrupt shadows and a raised TPR (HV_FEXIT_EVENTS=1|2|3,
 rem                   fexit_fixture.h). Meant for +forced-exit; without it
 rem                   every part must fail with LOST. The negative must fail
 rem                   each part by its own name; only SHADOW may print
-rem                   NOTSHOWN instead. A probe word: not with another one, a
+rem                   NOTSHOWN instead. In fexit-events-lost the board's own
+rem                   timer is dead behind its self-test: every part must
+rem                   fail with LOST, and HV:FEXIT:TOTAL must count the lost
+rem                   interrupts. A probe word: not with another one, a
 rem                   fixture guest, a fault word or smp.
 rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
 rem component: no preset turns it on. It combines with every other word except
@@ -485,7 +488,7 @@ rem   -smp-fixture[-absent]            the multiprocessor fixture
 rem   -clock-fault | -disk-lost        the clock or the disk fault
 rem   -nokick | -editlive | -noflush   a fault of the table protocol
 rem   -tsc-probe[-negative]            the TSC probe
-rem   -fexit-events[-negative]         the forced-exit guest, in its place
+rem   -fexit-events[-negative|-lost]   the forced-exit guest, in its place
 rem   -smp1 | -smp2                    HV_STOCK_SMP
 rem   -forced-exit                     the forced exit, last in the name
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
@@ -530,6 +533,7 @@ if /i "%WORD%"=="tsc-probe" set "PROBE_MODE=1"
 if /i "%WORD%"=="tsc-probe-negative" set "PROBE_MODE=2"
 if /i "%WORD%"=="fexit-events" set "PROBE_MODE=1"
 if /i "%WORD%"=="fexit-events-negative" set "PROBE_MODE=2"
+if /i "%WORD%"=="fexit-events-lost" set "PROBE_MODE=3"
 if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"

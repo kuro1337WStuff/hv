@@ -7,7 +7,7 @@
 The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
 `-NAME-off`, fixture, fault word, `-tsc-probe[-negative]` or
-`-fexit-events[-negative]`, `-smp1` or `-smp2`, `-forced-exit`),
+`-fexit-events[-negative|-lost]`, `-smp1` or `-smp2`, `-forced-exit`),
 so the check also holds the name to the contents. For each image:
 
 - a string of a component that is off must not be in the image (FAMILIES,
@@ -25,8 +25,8 @@ so the check also holds the name to the contents. For each image:
   with HV_STOCK_SMP = 2 also FORCED_OR_SMP2);
 - the `HV:TSCP:` families belong to the build words `tsc-probe` and
   `tsc-probe-negative`, `HV:TSCP:SMP:` to those words with bring-up;
-- the `HV:FEVT:` lines belong to the build words `fexit-events` and
-  `fexit-events-negative`;
+- the `HV:FEVT:` lines belong to the build words `fexit-events`,
+  `fexit-events-negative` and `fexit-events-lost`;
 - every `HV:` string must be registered in FAMILIES. A new serial line is added
   there with its component, or it fails here.
 
@@ -34,7 +34,7 @@ It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode (1 to 3 event fixtures, 4 and 5 the multiprocessor
 fixture), 10h for a clock-fault image, 20h for a disk-lost image, 31h or 32h
 for a TSC probe or its negative, 41h to 43h for a nokick, editlive or noflush
-image, 51h or 52h for the forced-exit guest or its negative, 0 otherwise. The
+image, 51h to 53h for the forced-exit guest (fexit-events, -negative, -lost), 0 otherwise. The
 MASK field of a forced-exit image has bit 8 set; DEF does not. Strings do not
 prove the absence of code; that rests on the
 HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
@@ -83,7 +83,7 @@ FAULTS = {
 # Probe word -> (FIX field of its image, the value of HV_TSC_PROBE).
 TSC_PROBES = {'tsc-probe': (0x31, 1), 'tsc-probe-negative': (0x32, 2)}
 # The forced-exit guest's words take the same place; HV_FEXIT_EVENTS has the value.
-FEXIT_GUESTS = {'fexit-events': (0x51, 1), 'fexit-events-negative': (0x52, 2)}
+FEXIT_GUESTS = {'fexit-events': (0x51, 1), 'fexit-events-negative': (0x52, 2), 'fexit-events-lost': (0x53, 3)}
 PROBES = {**TSC_PROBES, **FEXIT_GUESTS}
 ALWAYS = 'always'    # never switched
 
@@ -531,7 +531,7 @@ INVALID_CASES = (
     ('/DHV_TSC_PROBE=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
     ('/DHV_TSC_PROBE=2 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
     ('/DHV_TSC_PROBE=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
-    ('/DHV_FEXIT_EVENTS=3', 'hv_config.h: HV_FEXIT_EVENTS is 0, 1 or 2'),
+    ('/DHV_FEXIT_EVENTS=4', 'hv_config.h: HV_FEXIT_EVENTS is 0 to 3'),
     ('/DHV_FEXIT_EVENTS=1 /DHV_TSC_PROBE=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
     ('/DHV_FEXIT_EVENTS=2 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
     ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),

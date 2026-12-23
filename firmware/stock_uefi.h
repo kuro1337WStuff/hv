@@ -142,6 +142,11 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
     stock_fexit_kv("HV:FEXIT:ON:X2=",(UINT64)x2); stock_fexit_kv(":VECTOR=",StockFexitTimerVector);
     stock_fexit_kv(":RLO=",s->rate.lo); stock_fexit_kv(":RHI=",s->rate.hi);
     stock_fexit_kv(":PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u); stock_uart("\r\n");
+#if HV_FEXIT_EVENTS == 3
+    /* fexit-events-lost: the timer is dead from here on. Its count still runs
+     * and ends, but a masked entry raises no interrupt (p. 1130). */
+    ops->write(ops->context,StockFexitTimerLvt,0x10000u|StockFexitTimerVector);
+#endif
     return NULL;
 }
 

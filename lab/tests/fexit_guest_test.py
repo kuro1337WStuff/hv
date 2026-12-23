@@ -1,4 +1,4 @@
-"""Replay of firmware/fexit_guest.asm, the guest of the images fexit-events[-negative].
+"""Replay of firmware/fexit_guest.asm, the guest of the images fexit-events[-negative|-lost].
 
 Runs the assembled blob in Unicorn. The instructions run as they are; the
 processor's event delivery and the board (firmware/fexit_fixture.h and the run
@@ -12,7 +12,8 @@ of board and processor, not how either of them behaves.
     is requested (LATE). INJECT and STEP count as shown only where a forced exit
     came directly behind an event, cut its delivery or found TF set, and the
     held entries of STEP's DR6 passes end as in journal trial 291;
-  - board without the forced exit: every part ends with LOST at its first tick;
+  - board without the forced exit, or with its own timer dead (fexit-events-lost):
+    every part ends with LOST at its first tick;
   - one defect at a time: exactly the part it belongs to fails, by name;
   - the five defects of the negative image together: each part fails by its own name.
 

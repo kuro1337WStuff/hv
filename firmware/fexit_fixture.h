@@ -1,5 +1,5 @@
 /** @file Forced exits that meet events (build.cmd l1-stock-uefi <preset>
- * fexit-events[-negative] [+forced-exit]): the board's side of
+ * fexit-events[-negative|-lost] [+forced-exit]): the board's side of
  * fexit_guest.asm.
  *
  * A fixture image, not a board to run an operating system on. The board is
@@ -35,6 +35,13 @@
  * interrupts are not recognized (APM vol. 2 §15.21.5, physical p. 1019). When
  * none falls there, the negative prints NOTSHOWN for SHADOW like the other
  * image.
+ *
+ * HV_FEXIT_EVENTS = 3, the image fexit-events-lost, needs +forced-exit: the
+ * board's own timer is dead behind its self-test (stock_fexit_start,
+ * stock_uefi.h), so that a boot shows what lost interrupts look like. No forced
+ * exit comes, each part fails with LOST at its first tick, and HV:FEXIT:TOTAL
+ * counts one LOST for each. No entry is held back: the vector it would wait for
+ * never comes.
  *
  * Serial lines, one per part and never switched:
  *   HV:FEVT:<LOOP|INJECT|STEP|CLI|SHADOW|TPR>:<PASS|NOTSHOWN|FAIL:<reason>>
@@ -199,7 +206,11 @@ static inline int stock_fevt_enter(StockFevt *p, UINT8 *vmcb)
 #endif
     p->event = FIELD(UINT64, 0xa8);
     p->from = FIELD(UINT64, Rip);
+#if HV_FEXIT_EVENTS == 3
+    return 0;
+#else
     return p->completing && p->hold && !--p->hold;
+#endif
 }
 
 /** The entry in progress was held back; `requested`: until its vector was. */
