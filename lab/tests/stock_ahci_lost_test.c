@@ -412,6 +412,10 @@ static int second_failure(AhciState *a)
         CHECK(store(a,0x08,1) && load(a,0x08)==enabled);
         CHECK(store(a,0x110,1u<<30) && store(a,0x08,1) && !load(a,0x08));
     }
+    /* A cause that is pending when the driver enables it sets IS at once, and
+     * one that is not enabled does not. */
+    CHECK(sized(0x00,0,0,1,512,512,a) && store(a,0x138,1) && a->cmd_fail==1 && !load(a,0x08));
+    CHECK(store(a,0x114,1) && !load(a,0x08) && store(a,0x114,1u<<30) && load(a,0x08)==1);
     return 0;
 }
 

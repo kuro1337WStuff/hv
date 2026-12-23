@@ -343,7 +343,11 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
     if (!a || !pci || !ram || !value || bytes!=4) return 0;
     if (input) {
         uint32_t v=0;
-        if (off==0x00) v=0x0001F000u; /* NP=0, NCS=31, 32-bit, no NCQ */
+        /* CAP (AHCI 1.3.1, section 3.1.1, physical pp. 23 to 25): S64A=0 and
+         * SNCQ=0, so 32-bit addresses and no NCQ; NCS=10h, so 17 command slots;
+         * NP=0, one port. FBSS, PMD, SSC and PSC are set too; FBSS without SPM
+         * is a value the specification does not allow (physical p. 24). */
+        if (off==0x00) v=0x0001F000u;
         else if (off==0x04) v=a->ghc & ~1u;
         else if (off==0x08) v=a->is;
         else if (off==0x0c) v=1u;
@@ -376,11 +380,7 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
         }
         else a->ghc=v & ~1u;
     } else if (off==0x08) {
-        /* A cause that is still pending in PxIS sets the bit again (AHCI
-         * 1.3.1, physical p. 118): a command that failed while the driver
-         * handled the one before it keeps its interrupt. */
         a->is &= ~v;
-        if (a->pxie & a->pxis) a->is |= 1u;
     } else if (off==0x100) a->pxclb=v;
     else if (off==0x104) a->pxclbu=v;
     else if (off==0x108) a->pxfb=v;
@@ -405,8 +405,12 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
             if (ok) { a->pxci &= ~bit; a->pxis |= 0x1u; }
             else { a->pxis |= (1u<<30); a->halted=1; a->failed_slot=slot; }
         }
-        if (a->pxie & a->pxis) a->is |= 1u;
     }
+    /* PxIS AND PxIE is a level that sets the bit of IS, whichever register was
+     * written (AHCI 1.3.1, physical p. 118). So a command that failed while the
+     * driver handled the one before it keeps its interrupt when IS is cleared,
+     * and a cause that is enabled late gets one. */
+    if (a->pxie & a->pxis) a->is |= 1u;
     return 1;
 }
 #endif
