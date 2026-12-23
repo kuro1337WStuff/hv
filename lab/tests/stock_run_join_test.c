@@ -362,6 +362,32 @@ static int board_refused(void)
     return 0;
 }
 
+/* A processor without a vCPU is named in every image, whatever left it out, and
+ * a board that uses all of them says nothing. */
+static int left_out_is_said(void)
+{
+    static const char line[]="HV:SMP:LEFTOUT:";
+    CHECK(setup()); /* slot 1 was refused */
+    CHECK(!join(HarnessVector5) && times(line)==1 && said("HV:SMP:LEFTOUT:VCPUS=0000000000000003:CPUS=0000000000000004\r\n"));
+    CHECK(setup()); /* a silent one */
+    records[1].verdict=StockSmpAdmitted; records[1].pass=1; records[2].state=StockSmpAbandoned;
+    CHECK(!join(HarnessVector5) && times(line)==1 && said("HV:SMP:LEFTOUT:VCPUS=0000000000000003:CPUS=0000000000000004\r\n"));
+    CHECK(setup()); /* all four run one */
+    records[1].verdict=StockSmpAdmitted; records[1].pass=1;
+    CHECK(!join(HarnessVector5) && stock_board_smp.count==4 && !said(line));
+    CHECK(setup()); /* two more have an ID above 254, which the roster does not take */
+    records[1].verdict=StockSmpAdmitted; records[1].pass=1; stock_smp.census.unaddressable=2;
+    CHECK(!join(HarnessVector5) && times(line)==1 && said("HV:SMP:LEFTOUT:VCPUS=0000000000000004:CPUS=0000000000000006\r\n"));
+    CHECK(setup()); /* bring-up is off */
+    stock_smp.cpus=0; stock_smp.census.count=4; stock_smp.refusal="BSP NOT IN MADT";
+    CHECK(!join(HarnessVector5) && !stock_board.smp && times(line)==1);
+    CHECK(said("HV:SMP:LEFTOUT:VCPUS=0000000000000001:CPUS=0000000000000004:OFF=BSP NOT IN MADT\r\n"));
+    CHECK(setup()); /* a machine with one processor */
+    stock_smp.cpus=1; stock_smp.census.count=1;
+    CHECK(!join(HarnessVector5) && !stock_board.smp && stock_board.ports.vcpus==1 && !said(line));
+    return 0;
+}
+
 /* Bring-up is off: one vCPU, no tables, and the run is the one-vCPU run. */
 static int alone(void)
 {
@@ -390,6 +416,7 @@ int main(void)
     CHECK(!other_apic(2,0x400));
     CHECK(!board_refused());
     CHECK(!alone());
+    CHECK(!left_out_is_said());
     puts("stock run join: PASS (every bindable processor released and in its first wait, none counted before it; a silent one and one with another APIC mode or base stop by name before an entry; a refused board parks them; one vCPU alone)");
     return 0;
 }

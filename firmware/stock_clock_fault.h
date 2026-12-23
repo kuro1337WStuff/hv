@@ -1,5 +1,6 @@
-/** @file Deliberate guest-clock fault of the clock-fault image (stock board,
- * `build.cmd l1-stock-uefi ... clock-fault`, HV_FAULT_CLOCK in hv_config.h).
+/** @file Deliberate guest-clock faults of the clock-fault image (stock board,
+ * `build.cmd l1-stock-uefi ... clock-fault`, HV_FAULT_CLOCK = 1 in hv_config.h)
+ * and, at the end of the file, of clock-fault-cross (HV_FAULT_CLOCK = 2).
  *
  * A test fixture, not a feature. A guest benchmark that checks its clock
  * must be shown to notice a clock that runs backward. This rule decides when
@@ -86,5 +87,29 @@ static inline uint64_t stock_clock_fault_tsc(StockClockFault *f, uint64_t exit_s
     f->last_rip = rip;
     f->last_value = value;
     return value;
+}
+
+/** clock-fault-cross: the vCPU whose programs read a late TSC, and by how many
+ * guest TSC ticks. 1 ms, at the board's 25 ticks per 100 ns: far more than one
+ * processor needs to hand a value to another, so a program that compares the
+ * two sees the lag at almost every handover to this vCPU. */
+#define STOCK_CLOCK_LAG_VCPU  1u
+#define STOCK_CLOCK_LAG_TICKS 250000u
+
+/** The value to hand out for one RDTSC exit in the clock-fault-cross image.
+ * The lag is constant, so the values that one program reads on the late vCPU
+ * alone still rise, as the manual has it for one counter (AMD APM vol. 2,
+ * 24593 Rev. 3.46, §13.2.4, physical p. 887). Only a comparison between
+ * processors, or a thread that moves to the late one, can show the fault.
+ * @param vcpu number of the vCPU that executed the RDTSC.
+ * @param cpl  its privilege level then. Only CPL 3 lags: the guest's kernel
+ *             keeps the board's clock.
+ * @param tsc  the true guest TSC for this exit.
+ * @return `tsc`, or for CPL 3 on STOCK_CLOCK_LAG_VCPU STOCK_CLOCK_LAG_TICKS
+ *         less, not below 0. */
+static inline uint64_t stock_clock_lag_tsc(uint32_t vcpu, unsigned cpl, uint64_t tsc)
+{
+    if (vcpu != STOCK_CLOCK_LAG_VCPU || cpl != 3) return tsc;
+    return tsc < STOCK_CLOCK_LAG_TICKS ? 0 : tsc - STOCK_CLOCK_LAG_TICKS;
 }
 #endif

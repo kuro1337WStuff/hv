@@ -31,7 +31,9 @@
  * that reads the TSC in a tight loop at CPL 3 one value below the one
  * before it (stock_clock_fault.h). It has no MASK bit and HV_BUILD_DEBUG
  * does not select it: it is 0 unless the build sets it, also with nothing
- * defined. With 0 the image holds no code, no state and no string of it.
+ * defined. With 0 the image holds no code, no state and no string of it. With 2
+ * (`clock-fault-cross`, HV_STOCK_SMP = 2 only) the TSC that programs read on
+ * vCPU 1 is behind that of the other vCPUs instead.
  *
  * HV_FAULT_DISK (build.cmd word `disk-lost`) is the second such fixture: the
  * first disk command issued after the board starts to run is never handed to
@@ -98,7 +100,8 @@
  * `HV:UNH`, `HV:IOFAIL`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED`,
  * `HV:FWIMAGE:REFUSED`, `HV:MEMTYPE:REFUSED`, and `HV:REPEXE`, which a board
  * with several virtual processors never prints), `HV:FWIMAGE:VOID`,
- * `HV:NPT:LOOP`, which only such a board prints and which is no stop, the disk
+ * `HV:NPT:LOOP`, which only such a board prints and which is no stop,
+ * `HV:SMP:LEFTOUT` (a processor of the machine runs no vCPU), the disk
  * lines `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:NVME:ERROR`,
  * `HV:NVME:FLUSHERROR` and `HV:NVME:FORMAT`, `HV:STOCK:RUN` and the
  * configuration line `HV:CFG`; and the wire receipt `HV:WIRE`, except with
@@ -168,14 +171,18 @@
 #endif
 
 /** 1 only in the clock-fault image: `stock_handle_rdtsc` (stock_uefi.h)
- * passes every RDTSC value through `stock_clock_fault_tsc`. 0 in every
+ * passes every RDTSC value through `stock_clock_fault_tsc`. 2 only in the
+ * clock-fault-cross image, where it is `stock_clock_lag_tsc`. 0 in every
  * other image. A fixture guest replaces the guest that starts at the reset
  * vector, the one the fault is for: the two are not built together. */
 #ifndef HV_FAULT_CLOCK
 #define HV_FAULT_CLOCK 0
 #endif
-#if HV_FAULT_CLOCK != 0 && HV_FAULT_CLOCK != 1
-#error hv_config.h: HV_FAULT_CLOCK is 0 or 1
+#if HV_FAULT_CLOCK < 0 || HV_FAULT_CLOCK > 2
+#error hv_config.h: HV_FAULT_CLOCK is 0, 1 or 2
+#endif
+#if HV_FAULT_CLOCK == 2 && (!defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2)
+#error hv_config.h: HV_FAULT_CLOCK = 2 is built with HV_STOCK_SMP = 2 only
 #endif
 #if HV_FAULT_CLOCK && defined(HV_EVENT_FIXTURE)
 #error hv_config.h: HV_FAULT_CLOCK is not built together with HV_EVENT_FIXTURE
@@ -391,6 +398,7 @@
 #if HV_FAULT_REG && HV_FAULT_SMP
 #error hv_config.h: HV_FAULT_REG is not built together with HV_FAULT_SMP
 #endif
+
 /** 1 only in the observation image of the processor start (stock_apstart.h).
  * It watches the start code of the guest at the reset vector, so it is not
  * built with a guest or a fault of another image. */
@@ -428,12 +436,12 @@
 #endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
- * board that starts at the reset vector with one vCPU, 0 with a fixture guest,
- * a probe or HV_STOCK_SMP = 2. Only the DEF field uses it here. It stands
- * behind the definition of every guest it names: before it a name would count
- * as 0 without a word. */
-#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS || HV_RESET_FIXTURE || \
-    (defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2)
+ * board that starts at the reset vector, 0 with a guest of our own, a probe or
+ * the observation of the processor start. Only the DEF field uses it here. It
+ * stands behind the definition of everything it names: before it a name would
+ * count as 0 without a word. */
+#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_TSC_PROBE || HV_FEXIT_EVENTS || \
+    HV_BREAKPOINTS || HV_RESET_FIXTURE || HV_APSTART_OBSERVE
 #define HV_FORCED_EXIT_DEFAULT 0
 #else
 #define HV_FORCED_EXIT_DEFAULT 1
@@ -507,7 +515,8 @@ enum {
  * starts at the reset vector and is otherwise unchanged; 1 to 3 the mode of
  * an event fixture guest (HV_EVENT_FIXTURE); 4 and 5 the multiprocessor
  * fixture and its absent-processor variant (HV_SMP_FIXTURE); 10h the clock
- * fault (HV_FAULT_CLOCK), 20h the disk fault (HV_FAULT_DISK) and 80h the
+ * fault and 11h that of one of several vCPUs (HV_FAULT_CLOCK 1 and 2), 20h the
+ * disk fault (HV_FAULT_DISK) and 80h the
  * changed DXE core (HV_FAULT_DXE_CORE), all on the board that starts at the
  * reset vector; 31h the TSC probe and 32h its negative (HV_TSC_PROBE); 41h to
  * 43h the multiprocessor fixture with HV_FAULT_SMP 1 to 3; 51h the forced-exit
@@ -537,6 +546,8 @@ enum {
 #define HV_CFG_FIXTURE (0x6e + HV_SMP_FIXTURE)
 #elif defined(HV_SMP_FIXTURE)
 #define HV_CFG_FIXTURE (3 + HV_SMP_FIXTURE)
+#elif HV_FAULT_CLOCK == 2
+#define HV_CFG_FIXTURE 0x11
 #elif HV_FAULT_CLOCK
 #define HV_CFG_FIXTURE 0x10
 #elif HV_FAULT_DISK

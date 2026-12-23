@@ -119,7 +119,7 @@ STAGED = {
     'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_APSTART_OBSERVE=1',
                                        '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3',
                                        '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6',
-                                       '/DHV_FAULT_REG=1', *FORCED,
+                                       '/DHV_FAULT_REG=1', '/DHV_FAULT_CLOCK=2', *FORCED,
                                        # A board without the diagnostic wire, as a product image is.
                                        '/DHV_WIRE=0 /DHV_FORCED_EXIT=1', f'/DHV_WIRE=0 {RELEASE}')),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
