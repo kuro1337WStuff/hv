@@ -305,8 +305,8 @@ static int refused(void)
 /* The line of a refused MSR access: one for each MSR and direction of the
  * board, with the value of a write and none for a read, RIP and vCPU. An
  * accepted access, here of an MSR that is never refused, gets none. */
-static void unknown_read(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0011029u,UINT64_C(0x1111111122222222)); }
-static void unknown_write(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0011029u,UINT64_C(0x3333333344444444)); }
+static void unknown_read(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc001102cu,UINT64_C(0x1111111122222222)); }
+static void unknown_write(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc001102cu,UINT64_C(0x3333333344444444)); }
 static unsigned lines_with(const char *text)
 {
     unsigned n=0;
@@ -320,8 +320,8 @@ static int refused_lines(void)
     row=0; kicked=0;
     CHECK(setup() && run(script,6,-1) && served(6));
     CHECK(lines_with("HV:MSR:NEW:")==(HV_DBG_CPU ? 3u : 0u));
-    CHECK(lines_with("HV:MSR:NEW:MSR=00000000C0011029:OP=R:RIP=FFFFF80000101000:V=0000000000000001\r\n")==HV_DBG_CPU);
-    CHECK(lines_with("HV:MSR:NEW:MSR=00000000C0011029:OP=W:VALUE=3333333344444444:RIP=FFFFF80000101000:V=0000000000000001\r\n")==HV_DBG_CPU);
+    CHECK(lines_with("HV:MSR:NEW:MSR=00000000C001102C:OP=R:RIP=FFFFF80000101000:V=0000000000000001\r\n")==HV_DBG_CPU);
+    CHECK(lines_with("HV:MSR:NEW:MSR=00000000C001102C:OP=W:VALUE=3333333344444444:RIP=FFFFF80000101000:V=0000000000000001\r\n")==HV_DBG_CPU);
     CHECK(lines_with("HV:MSR:NEW:MSR=00000000C0000100:OP=W:VALUE=0000800000000000:RIP=FFFFF80000101000:V=0000000000000001\r\n")==HV_DBG_CPU);
     return 0;
 }
@@ -339,6 +339,23 @@ static int own_name(void)
     memset(stock_cpuid_image.word,0,sizeof stock_cpuid_image.word);
     CHECK(ran && (UINT32)at[1].rax==0x64636261 && (UINT32)at[3].rax==0x74757677 && (UINT32)frame1[2]==0x70717273);
     CHECK(vcpu[0].msr.slot[StockMsrSlotAmd+0x35]==UINT64_C(0x6867666564636261));
+    return 0;
+}
+
+/* C001_1029h of vCPU 1: read and written without a fault or a line. Every bit
+ * written is kept, a reserved one too, and vCPU 0 has its own. */
+static void lfence_read(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0011029u,0); }
+static void lfence_write(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0011029u,UINT64_C(0x0100000000000200)); }
+static int own_lfence_msr(void)
+{
+    static const HarnessExit script[3]={{0x7c,0,0,2,lfence_read},{0x7c,1,0,2,lfence_write},{0x7c,0,0,2,lfence_read}};
+    stock_cpuid_image.ext21_eax=4;
+    row=0; kicked=0;
+    const int ran=setup() && run(script,3,-1) && served(3);
+    stock_cpuid_image.ext21_eax=0;
+    CHECK(ran && !at[1].event && !at[2].event && !at[3].event && !lines_with("HV:MSR:"));
+    CHECK((UINT32)at[1].rax==2 && (UINT32)at[3].rax==0x200 && (UINT32)frame1[2]==0x01000000);
+    CHECK(vcpu[0].msr.slot[StockMsrSlotDeCfg]==2);
     return 0;
 }
 
@@ -410,7 +427,7 @@ static int own_registers(void)
 
 int main(void)
 {
-    if (halts() || stepped() || steps_onto_a_new_page() || refused() || refused_lines() || refused_lines_end() || own_name() || interrupted_delivery() || own_registers()) return 1;
+    if (halts() || stepped() || steps_onto_a_new_page() || refused() || refused_lines() || refused_lines_end() || own_name() || own_lfence_msr() || interrupted_delivery() || own_registers()) return 1;
     puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, a user step onto a new page, refused MSR values, DR, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
     return 0;
 }

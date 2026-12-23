@@ -38,7 +38,7 @@ static void note(int kind, unsigned index, UINT64 value)
     if (logged_writes<64) { host_log[logged_writes].kind=kind; host_log[logged_writes].index=index; host_log[logged_writes].value=value; }
     ++logged_writes;
 }
-static int machine_nasid=8, machine_svm_edx=0x89;
+static int machine_nasid=8, machine_svm_edx=0x89, machine_ext21=-1;
 static UINT64 machine_vm_cr, vm_cr_at_launch=OldVmCr;
 static UINT8 machine_idt[4096], machine_pic[2]; /* pic: the masks of the two 8259s */
 /* The host when GIF is set again: what was held is taken from then on, an INIT
@@ -82,7 +82,7 @@ static void machine_cpuid(int r[4], unsigned leaf, unsigned sub)
         if (leaf==0x80000006u) r[3]=0x02009140; /* 64 MB of L3 in the package */
         break;
     case 0x8000001du: for (unsigned i=0;i<4 && sub<4;++i) r[i]=(int)caches[sub][i]; break;
-    case 0x80000021u: r[0]=(int)0xffffffff; break;
+    case 0x80000021u: r[0]=machine_ext21; break;
     case 0x80000026u: if (sub<2) r[2]=(int)((sub+1)<<8|sub); break;
     default: break;
     }
@@ -390,6 +390,23 @@ static int name_msrs_are_the_leaves(void)
     }
     return 0;
 }
+/* C001_1029h starts with SerializeLfence, bit 1, exactly when the machine says
+ * that its LFENCE is always serializing, 8000_0021h EAX[2]. */
+static int lfence_msr_is_the_flag(void)
+{
+    static const HarnessExit read[1]={{0x7c,0,0,2,ask_msr}};
+    static const struct { int flags; UINT32 low; } t[]={{-1,2},{4,2},{~4,0},{0,0}};
+    asked_msr=0xc0011029u;
+    for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) {
+        machine_ext21=t[i].flags;
+        const char *stop=launch(FALSE,read,1);
+        machine_ext21=-1;
+        UINT8 *vmcb=w01_page((StockArena *)reservation,Vmcb);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK((UINT32)FIELD(UINT64,Rax)==t[i].low && !(UINT32)stock_vcpu0.frame[2]);
+    }
+    return 0;
+}
 /* Each half of that line has its own largest functions. No admitted machine
  * shows it, because there both are the same: here is one that ends earlier. */
 static int line_has_two_halves(void)
@@ -455,6 +472,7 @@ int main(void)
     CHECK(!date_is_taken());
     CHECK(!identity_is_taken());
     CHECK(!name_msrs_are_the_leaves());
+    CHECK(!lfence_msr_is_the_flag());
     CHECK(!line_has_two_halves());
     puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it; the machine's date taken before board time zero, or the fallback and its line)");
 #endif

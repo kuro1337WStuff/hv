@@ -120,7 +120,7 @@ typedef struct {
      * also by stock_msr_event_entered(), which clears it at an entry that
      * injects a #DB. Cold: all zero, so the guest TSC starts at the
      * reference-derived value; stock_vcpu_ready() then puts the processor
-     * name into C001_0030h-C001_0035h. */
+     * name into C001_0030h-C001_0035h and the LFENCE bit into C001_1029h. */
     StockMsrBank msr;
     /** Retry record of the nested-page-fault classifier (stock_npt_fault.h):
      * the address and RIP of the one spurious or unexplained fault of this

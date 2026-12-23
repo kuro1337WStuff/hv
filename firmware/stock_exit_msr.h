@@ -21,6 +21,19 @@
  * (stock_vcpu_ready). A guest write is kept for that vCPU and does not change
  * its CPUID, which on a processor returns the state of these registers.
  *
+ * DE_CFG (C001_1029h). No text about it was found in the APM, nor in the
+ * manual of Family 1Ah Model 44h (57896 Rev. 3.00). Those of Models 02h, 51h,
+ * 70h and C0h list it: read-write, bit 1 SerializeLfence, every other bit
+ * reserved (57238 Rev. 0.49 vol. 1, p. 275; 58264 Rev. 0.50 vol. 1, p. 282;
+ * 57930 Rev. 3.00, p. 247; 58655 Rev. 0.47 vol. 1, p. 282). Reserved is
+ * "write-as-read" there: software writes back what it read (57238, p. 27).
+ * What another value does is not said. The board keeps every bit and raises no
+ * fault; that is its decision. Bit 1 starts as 1 when the machine says that
+ * LFENCE is always dispatch serializing (Fn8000_0021_EAX[2]; vol. 2 p. 674),
+ * else as 0 (stock_vcpu_ready).
+ * Limit: storage only. On a machine without that flag a guest that sets bit 1
+ * reads it back as 1, and the machine's LFENCE stays as the machine has it.
+ *
  * DebugCtl (1D9h) and the four branch records (1DBh-1DEh; vol. 2 §13.1.1.6
  * and §13.1.1.7, pp. 861-863). DebugCtl keeps LBR (bit 0) and BTF (bit 1)
  * per vCPU, zero after RESET (Table A-5, p. 1233) and unchanged by INIT
@@ -106,6 +119,7 @@ enum {
     StockMsrSlotTscAux,
     StockMsrSlotTscBias,                        /* guest TSC minus reference-derived TSC */
     StockMsrSlotDebugCtl,                       /* LBR and BTF; cleared by stock_msr_event_entered() */
+    StockMsrSlotDeCfg,                          /* C001_1029h */
     StockMsrSlotCount
 };
 typedef struct {
@@ -238,7 +252,8 @@ static const StockMsrRow stock_msr_rows[]={
     {0xc0000104u,0xc0000104u,StockMsrGp,   StockMsrWriteStop,  0,0,"TSC ratio"},
     {0xc0010000u,0xc001003fu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotAmd,STOCK_MSR_ALL,"AMD C001_00xx"},
     {0xc0010114u,0xc0010114u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotVmCr,STOCK_MSR_ALL,"VM_CR"},
-    {0xc0010117u,0xc0010117u,StockMsrGp,   StockMsrWriteStop,  0,0,"VM_HSAVE_PA"}
+    {0xc0010117u,0xc0010117u,StockMsrGp,   StockMsrWriteStop,  0,0,"VM_HSAVE_PA"},
+    {0xc0011029u,0xc0011029u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotDeCfg,STOCK_MSR_ALL,"DE_CFG"}
 };
 enum { StockMsrRowCount=sizeof(stock_msr_rows)/sizeof(stock_msr_rows[0]) };
 
