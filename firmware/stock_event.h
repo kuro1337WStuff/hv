@@ -81,15 +81,16 @@
  *    #DB; then the window is requested with it.
  * What a guest can newly observe:
  *  - Time. The board samples its reference clock only at a #VMEXIT, and
- *    physical interrupts do not end a guest run, so the xAPIC timer raises
+ *    physical interrupts do not end a guest run (with HV_FORCED_EXIT the
+ *    board's own timer does, stock_forced_exit.h), so the xAPIC timer raises
  *    its request at the first exit after its deadline. The old CR8 path
  *    sampled every 256th C entry, not every 256th MOV: the stub could
  *    retire 1,023 CR8 exits before returning one to C. Ordinary CR8 moves
  *    no longer exit. Code that executes only those moves and non-exiting
  *    instructions now waits for its timer interrupt until its next exit of
  *    any kind (port, MSR, RDTSC, CPUID, HLT, an emulated device access, a
- *    nested page fault), as code without CR8 moves always did. Nothing in
- *    L1 bounds that wait.
+ *    nested page fault), as code without CR8 moves always did. Only
+ *    HV_FORCED_EXIT bounds that wait: it makes an exit when the edge is due.
  *  - Outside 64-bit mode the LOCK MOV CR0 form used to end the run ("CR8
  *    OUTSIDE LONG MODE"); it now executes as on any AMD processor, and
  *    still stops when it is a write that the sub-class rule intercepts.
