@@ -293,6 +293,11 @@ typedef struct {
     /** Next periodic edge of the board's RTC, in ns since the board's
      * epoch; 0 = disarmed. Written by stock_rtc_tick() only. Cold: 0. */
     UINT64 rtc_next_ns;
+#if HV_FORCED_EXIT && HV_STOCK_SMP >= 2
+    /** Which vCPU's processor has armed its own timer for that edge
+     * (stock_forced_exit.h). Cold: nobody. */
+    StockFexitCover rtc_cover;
+#endif
     /** The board clock (stock_clock.h), started by stock_board_cold() and
      * sampled by the run loop once per exit, and on each pass while the vCPU
      * is halted. The devices read "now" as the latest value minus the epoch
