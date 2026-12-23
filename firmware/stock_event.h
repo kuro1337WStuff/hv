@@ -513,7 +513,12 @@ static inline int stock_event_int1(StockEvents *e, int readable, unsigned before
  * say whether EV in real mode is one.
  * The interrupt shadow (VMCB 068h bit 0) ends with the queued exception: it is
  * "a single-instruction window" (§15.21.5, p. 1019), and what runs next is the
- * handler. The manual does not name this case; that it ends here is inferred.
+ * handler. The manual does not name this case; that it ends here is inferred,
+ * and not tried on a processor. Two sentences can be read against it: after
+ * MOV SS or POP SS nothing is taken until the next instruction "completes
+ * execution" (§8.1.4, p. 708), after STI not until "after the instruction
+ * following STI" (Vol. 3, p. 1807), and an instruction that faults does not
+ * complete.
  * A shadow kept would cover the handler's first instruction, and a page fault
  * of the injected delivery would be refused (stock_lazy_long_profile).
  * @param error Used only when the exception pushes an error code; #DF always pushes zero.
