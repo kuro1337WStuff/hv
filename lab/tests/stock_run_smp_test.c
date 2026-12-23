@@ -1657,6 +1657,7 @@ static void not_executable_again(UINT8 *vmcb, UINT64 *frame)
     w01_table(arena,stock_dxe_window_find(PageGpa))[(PageGpa>>12)&511]=(stock_ram.backing_pa+PageGpa)|W01_NX|7;
 }
 static const HarnessExit smi_exit[1]={{0x62,0,0,0,0}};
+static const HarnessExit shutdown_exit[1]={{0x7f,0,0,0,0}};
 static const HarnessExit refused_exec[1]={{0x400,(UINT64_C(1)<<32)|0x15,LazyFailGpa,0,dr7_armed}};
 static const HarnessExit refused_out[1]={{0x7b,0x05110e1c,UINT64_C(0xfffff80000001002),2,out_string}};
 static const HarnessExit wire_exit[1]={{0x72,0,0,2,wire_request}};
@@ -1683,7 +1684,7 @@ static int lines_name_the_vcpu(void)
     static const HarnessExit reads[2]={READ_AGAIN,READ_AGAIN};
     /* `only`: the number of vCPUs the line is for, 0 any. */
     static const struct { const char *head; int built; const HarnessExit *script; unsigned exits; void (*begin)(void); unsigned only; } lines[]={
-        {"HV:UNH",1,smi_exit,1,0}, {"HV:NPF:GPA=",1,refused_exec,1,0}, {"HV:LAZYFAIL:GPA=",HV_DBG_NPT,refused_exec,1,0},
+        {"HV:UNH",1,smi_exit,1,0}, {"HV:UNH",1,shutdown_exit,1,0}, {"HV:NPF:GPA=",1,refused_exec,1,0}, {"HV:LAZYFAIL:GPA=",HV_DBG_NPT,refused_exec,1,0},
         {"HV:IOFAIL=",1,refused_out,1,0}, {"HV:WIRE:RCX=",1,wire_exit,1,0}, {"HV:CC:IC=",1,two_cpuid,1,break_controls},
         {"HV:REPEXE:P=",1,exec_twice,2,0,1}, {"HV:NPT:AGAIN:EXEC:P=",HV_DBG_NPT,exec_twice,2,0,2},
         {"HV:NPT:AGAIN:GPA=",HV_DBG_NPT,exec_twice,2,0,2}, {"HV:NPF:CLASS=",1,reads,2,0},
@@ -1858,15 +1859,20 @@ static int start_page_in_a_rebuilt_block(void)
     return 0;
 }
 
+static void reset_value(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rax)=6; }
 /* A port before 64-bit mode is refused; the observation image serves it, but no
- * string form. A device access stops in both. */
+ * string form, and a reset asked for there ends the run. A device access stops
+ * in both. */
 static int devices_before_long_mode(void)
 {
+    static const HarnessExit reset[1]={{0x7b,0x0cf90010,2,2,reset_value}};
     static const HarnessExit ports[2]={{0x7b,0x00210010,2,2,0},{0x7b,0x05110e1c,4,2,0}};
     static const HarnessExit device[1]={{0x400,(UINT64_C(1)<<32)|4,IRR_WORD,0,0}};
     CHECK(!started_runs(ports,2));
     CHECK(harness_entries==(HV_APSTART_OBSERVE ? 2u : 1u) && board.stop.reason && !strcmp(board.stop.reason,"IOIO REFUSED"));
     CHECK(count_of("HV:IOFAIL=")==1 && count_of(":IO:MODE=real:")==(HV_APSTART_OBSERVE ? 2u : 0u));
+    CHECK(!started_runs(reset,1));
+    CHECK(harness_entries==1 && board.stop.reason && !strcmp(board.stop.reason,HV_APSTART_OBSERVE ? "GUEST RESET CF9" : "IOIO REFUSED"));
     CHECK(!started_runs(device,1));
     CHECK(harness_entries==1 && board.stop.reason && !strcmp(board.stop.reason,"NESTED PAGE FAULT"));
     CHECK(count_of("HV:NPF:GPA=")==1 && count_of(":MMIO:MODE=real:")==(HV_APSTART_OBSERVE ? 1u : 0u));
