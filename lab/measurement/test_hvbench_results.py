@@ -888,6 +888,135 @@ class TestClockProof(unittest.TestCase):
                 'tsc_per_unit_max=312.500 check=0x2 errors=3 calib_units=15 check_kind=clock')), serial, 'synthetic')
 
 
+class TestSeveralVcpus(unittest.TestCase):
+    """A board with two vCPUs: profile layout 4 (synthetic_hvbench.smp_texts)."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.texts = synthetic_hvbench.smp_texts()
+
+    def files(self, *names, **edits):
+        paths = []
+        for name in names:
+            path = Path(self.tmp.name) / f'{name}.txt'
+            path.write_text(edits.get(name, lambda t: t)(self.texts[name]), encoding='utf-8', newline='')
+            paths.append(path)
+        return paths
+
+    def refused(self, message, **edits):
+        with self.assertRaisesRegex(ValueError, message):
+            results.validate(*self.files('hv', 'serial', **edits), 'synthetic')
+
+    def test_the_profile_is_accepted_and_added_up_over_the_vcpus(self):
+        summary = results.validate(*self.files('hv', 'serial'), 'synthetic')['summary']
+        self.assertEqual((summary['result'], summary['pass_kind']), ('VALID', 'profile-pass'))
+        end = summary['end_dump']
+        self.assertEqual((end['vcpus'], end['lock_cycles'], end['aborted_entries']), (2, 1600, 3))
+        self.assertEqual(end['host_cycles'] + end['guest_cycles'] + end['lock_cycles'] + end['serial_cycles'],
+                         end['elapsed_sum'])
+        hv, serial, nohv = self.files('hv', 'serial', 'nohv')
+        data = results.load(hv, nohv, serial, 'synthetic')
+        results.write_outputs(data, self.tmp.name)
+        # an aborted entry is no exit: one exit per CPUID, as on a board with one vCPU
+        rows = {r['workload']: r for r in results.ratio_rows(data)}
+        self.assertEqual(rows['cpuid_leaf0']['exits_per_unit'], 1.0)
+        with open(Path(self.tmp.name) / 'hvbench-exit-profile.csv', newline='', encoding='utf-8') as f:
+            window = {r['exitcode']: r for r in csv.DictReader(f)
+                      if (r['workload'], r['window']) == ('cpuid_leaf0', 'delta')}
+        self.assertEqual({k: (r['exit_name'], r['count'], r['cycles']) for k, r in window.items()},
+                         {'0x72': ('CPUID', '6000', '54000000'), '0xf0000000': ('ENTRY_ABORTED', '3', '2100'),
+                          'lock': ('#VMEXIT to board lock', '6003', '1600')})
+        with open(Path(self.tmp.name) / 'hvbench-vcpus.csv', newline='', encoding='utf-8') as f:
+            shares = [r for r in csv.DictReader(f) if (r['workload'], r['window']) == ('cpuid_leaf0', 'delta')]
+        self.assertEqual([(r['vcpu'], r['exits'], r['lock_cycles']) for r in shares],
+                         [('0', '4500', '900'), ('1', '1500', '700')])
+
+    def test_one_vcpu_writes_no_vcpu_file(self):
+        hv, serial = COHORT_HV[0]
+        results.write_outputs(results.load(hv, COHORT_NOHV[0], serial, 'synthetic'), self.tmp.name)
+        self.assertFalse((Path(self.tmp.name) / 'hvbench-vcpus.csv').exists())
+
+    def test_the_vcpu_lines_must_add_up_to_their_window(self):
+        def more(field):
+            return lambda t: re.sub(rf'(HVBENCH_XVCPU v=1 workload=cpuid_leaf0 .* vcpu=1 .*{field}=)(\d+)',
+                                    lambda m: f'{m[1]}{int(m[2]) + 1}', t)
+        for field, total in (('exits', 'sum_counts'), ('host_cycles', 'host_cycles'), ('guest_cycles', 'guest_cycles'),
+                             ('lock_cycles', 'lock_cycles'), ('tsc_elapsed', 'elapsed_sum'),
+                             ('tsc_backward', 'tsc_backward')):
+            with self.subTest(field=field):
+                self.refused(rf'^window cpuid_leaf0: the vCPU lines add up to {field} \d+, the window has {total} \d+$',
+                             hv=more(field))
+        # cycles moved from one vCPU to the other: every sum holds, one vCPU books more than its own span
+        def moved(text):
+            for vcpu, by in ((0, -50_000), (1, 50_000)):
+                text = re.sub(rf'(HVBENCH_XVCPU v=1 workload=cpuid_leaf0 .* vcpu={vcpu} .*guest_cycles=)(\d+)',
+                              lambda m, by=by: f'{m[1]}{int(m[2]) + by}', text)
+            return text
+        self.refused(r'^window cpuid_leaf0: vCPU 1 books \d+ cycles in \d+$', hv=moved)
+
+    def test_a_window_of_several_vcpus_must_be_whole(self):
+        drop = lambda pattern: lambda t: re.sub(pattern, '', t, count=1)
+        self.refused('window __at_start__ announces 2 vCPU lines, has 1$',
+                     hv=drop(r'HVBENCH_XVCPU v=1 workload=__at_start__ window=total vcpu=1 .*\n'))
+        self.refused('vCPU lines are not 0, 1, ...$',
+                     hv=drop(r'HVBENCH_XVCPU v=1 workload=__at_start__ window=total vcpu=0 .*\n'))
+        self.refused('missing lock_cycles$', hv=drop(r' lock_cycles=\d+(?= elapsed_sum)'))
+        # the lock cycles are part of the sum
+        lock = lambda t: re.sub(r'(workload=cpuid_leaf0 .*) lock_cycles=1600 ', r'\1 lock_cycles=1601 ', t)
+        self.refused('window cpuid_leaf0: the vCPU lines add up to lock_cycles 1600', hv=lock)
+        # one more elapsed cycle in the window and in a vCPU line: they agree, the parts leave a gap
+        longer = lambda t: re.sub(r'(workload=cpuid_leaf0 .*(?: elapsed_sum=| vcpu=1 .* tsc_elapsed=))(\d+)',
+                                  lambda m: f'{m[1]}{int(m[2]) + 1}', t)
+        self.refused('window cpuid_leaf0: tiling flag contradicts its numbers$', hv=longer)
+
+    def test_the_dump_of_several_vcpus_must_account_for_its_exits_and_ticks(self):
+        begin = 'HV:XPROF:BEGIN:V=0000000000000004'
+        self.refused('HOST \\+ GUEST \\+ LOCK \\+ SERIAL \\+ FAST cycles differ from ELAPSED',
+                     serial=lambda t: t.replace(f':LOCK={1600:016X}', f':LOCK={1601:016X}'))
+        self.refused('unsupported layout', serial=lambda t: t.replace(begin, 'HV:XPROF:BEGIN:V=0000000000000002'))
+        self.refused('unsupported layout', serial=lambda t: re.sub(':VCPUS=[^\r\n]*', '', t))
+        self.refused('unsupported layout', serial=lambda t: t.replace(begin, 'HV:XPROF:BEGIN:V=0000000000000003'))
+        self.refused('VCPU line outside its place', serial=lambda t: t.replace(
+            'HV:XPROF:END', 'HV:XPROF:VCPU:' + ':'.join(f'{k}={0:016X}' for k in (
+                'ID', 'EXITS', 'HOST', 'GUEST', 'LOCK', 'TSC', 'BACK')) + '\r\nHV:XPROF:END'))
+        self.refused('the serial end dump is of 3 vCPU', serial=lambda t: t.replace(
+            f':VCPUS={2:016X}', f':VCPUS={3:016X}'))
+
+    def test_a_stop_dump_is_read_and_its_numbers_are_not_compared(self):
+        # printed while another processor may still run: here its SUM and ELAPSED disagree with its rows
+        zero = ':'.join(f'{k}={0:016X}' for k in ('EXITS', 'HOST', 'GUEST', 'LOCK', 'TSC', 'BACK'))
+        vcpu = lambda k: f'HV:XPROF:VCPU:ID={k:016X}:{zero}\r\n'
+        text = self.texts['serial']
+        stop = text[text.index('HV:XPROF:BEGIN'):text.index('\n', text.index('HV:XPROF:END')) + 1]
+        stop = stop.replace(':MARK=0048564245454E44:', ':MARK=0000000053544F50:').replace(
+            f':LOCK={1600:016X}', f':LOCK={1:016X}')
+        whole = stop.replace('HV:XPROF:END', vcpu(0) + vcpu(1) + 'HV:XPROF:END')
+        self.assertEqual([d['mark'] for d in results.parse_serial(text + whole)['dumps']],
+                         [results.END_MARK, results.STOP_MARK])
+        with self.assertRaisesRegex(ValueError, r'1 VCPU lines in a dump of 2 vCPU\(s\)$'):
+            results.parse_serial(text + stop.replace('HV:XPROF:END', vcpu(0) + 'HV:XPROF:END'))
+        with self.assertRaisesRegex(ValueError, 'VCPU line outside its place'):
+            results.parse_serial(text + stop.replace('HV:XPROF:END', vcpu(1) + 'HV:XPROF:END'))
+
+    def test_the_guest_uses_every_vcpu_of_its_board(self):
+        self.refused(r'^window __at_start__ is of 2 vCPU\(s\), the run header counts 1 processor\(s\)$',
+                     hv=lambda t: t.replace(' cpus=2 ', ' cpus=1 '))
+        hv, serial = COHORT_HV[0]
+        two = Path(self.tmp.name) / 'two.txt'
+        two.write_text(Path(hv).read_text(encoding='utf-8').replace(' cpus=1 ', ' cpus=2 '), encoding='utf-8', newline='')
+        with self.assertRaisesRegex(ValueError, r'^window __at_start__ is of 1 vCPU\(s\), the run header counts 2 '):
+            results.validate(two, serial, 'synthetic')
+
+    def test_aborted_entries_belong_to_a_board_with_several_vcpus(self):
+        hv, serial = (Path(p).read_text(encoding='utf-8') for p in COHORT_HV[0])
+        extra = re.sub(r'(HV:XPROF:OVF:)', f'HV:XPROF:K={0xF0000000:016X}:N={1:016X}:C={0:016X}\r\n' + r'\1', serial)
+        extra = re.sub('END:ROWS=([0-9A-F]+)', lambda m: f'END:ROWS={int(m[1], 16) + 1:016X}', extra)
+        with self.assertRaisesRegex(ValueError, 'aborted entries on a board with one vCPU'):
+            results.parse_serial(extra)
+        self.assertNotIn('vcpus', hv)
+
+
 class TestHvbenchResults(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -1286,6 +1415,15 @@ class TestHvbenchResults(unittest.TestCase):
         self.assertEqual(proof['clock_proof']['windows_compared'], proof['measured_rows'])
         self.assertEqual(proof['clock_proof']['rows_qpc_against_tsc']['rows'], proof['measured_rows'])
         self.assertEqual(timing['hv']['run']['clock_proof'], 1)
+        # the same program on a board with two vCPUs; hvbench_wire_test.exe on one processor writes no such logs
+        if (sim / 'hvbench-sim-hv-smp.txt').exists():
+            smp = results.load(sim / 'hvbench-sim-hv-smp.txt', sim / 'hvbench-sim-nohv.txt',
+                               sim / 'hvbench-sim-serial-smp.txt', 'synthetic')
+            self.assertEqual((smp['final_dump']['vcpus'], smp['hv']['run']['cpus']), (2, 2))
+            self.assertIn('tsc_cross_lp_monotonic', {r['workload'] for r in results.ratio_rows(smp)})
+            timed = results.load(sim / 'hvbench-sim-hv-smp-timing.txt', sim / 'hvbench-sim-nohv.txt',
+                                 sim / 'hvbench-sim-serial-smp-timing.txt', 'synthetic')
+            results.check_passes(smp, timed)
         # The guest QPC lost 5 % of one timed cpuid_leaf0 batch while the TSC ran: the program's own checks
         # pass (no clock row, no window in a timing pass); the row's spans do not.
         lag = sim / 'hvbench-sim-hv-qpc-lag.txt'

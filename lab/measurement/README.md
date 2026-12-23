@@ -844,6 +844,11 @@ does not identify the hypervisor image.
 | `<arm> runs differ in <fact>`, `arms differ in <fact>` | runs of different `hvbench` builds or options, or guests of different shape, are not pooled |
 | `<arm> run of a cohort does not name a clean hvbench revision` | `hvbench.exe` was built outside a checkout or from modified sources (`rev=unknown`, `rev=...-dirty`) |
 | `<arm> runs do not hold the same measured rows` | the runs of one arm did not go through the same rows |
+| `window <name> is of N vCPU(s), the run header counts M processor(s)`, `the serial end dump is of ...` | the profile and Windows disagree on the number of processors |
+| `window <name>: the vCPU lines add up to <field> N, the window has <total> M`, `window <name>: vCPU K books N cycles in M` | the vCPU lines are not the shares of their window |
+| `... announces N vCPU lines, has M`, `vCPU lines are not 0, 1, ...`, `VCPU line outside its place` | a vCPU line is missing or misplaced |
+| `... aborted entries on a board with one vCPU` | row `F0000000` in a log of layout 2 |
+| `... HOST + GUEST + LOCK + SERIAL + FAST cycles differ from ELAPSED and BACK is zero` | a table of layout 4 that does not account for every tick |
 | `a cohort needs at least two runs in each arm` | one arm has several runs, the other one |
 | `serial log has no receipt of the hv log's first exit count` | the serial log is from another boot, or the benchmark never started |
 | `... final exit count: benchmark not complete on serial` | the capture stopped before the final count |
@@ -863,7 +868,7 @@ does not identify the hypervisor image.
 | `... fast_cycles without a fast_count`, `... FAST cycles without a FAST count` | fast-path cycles that no row would carry |
 | `cannot read an input or write an output: ...` | an input or output path is inaccessible |
 | `line N: missing fast_count, fast_cycles`, `dump has no FAST line (fast-path row dropped)` | a log from a program or image without the fast-path row |
-| `serial line N: unsupported layout` | serial table of another layout version |
+| `serial line N: unsupported layout` | serial table of another layout version, or one whose fields are not those of its version |
 | `run has no HVBENCH_END (truncated log)` | the guest log is incomplete |
 | `N runs of arm=hv: choose one with an index` | pass `--hv-index` |
 | `arm=<arm> run index N out of range` | the log holds no such run of the arm |
@@ -892,6 +897,28 @@ both fields, and a CR8 write that does exit (EXITCODE 18h, only while the guest 
 through the xAPIC page) is an ordinary row. The fields, the serial line and the identity
 `host + guest + serial + fast = elapsed TSC` stay as they are, so logs of earlier images, whose fast-path
 row is not zero, remain valid input.
+
+## The profile of several vCPUs
+
+A board with more than one vCPU speaks layout 4 of the profile
+([`stock_exit_profile_wire.h`](../../firmware/stock_exit_profile_wire.h)); the program asks for layout 2 first and
+takes the layout the board names. Both kinds of log are read by the same commands. What differs:
+
+| Where | One vCPU | Several vCPUs |
+|---|---|---|
+| Counts and cycles of a window or table | of the vCPU | sums over the vCPUs |
+| `tsc_elapsed`, `ref_100ns` / `TSC`, `REF` | of the vCPU | of the vCPU that asked, so that their quotient is one processor's rate |
+| Added to `HVBENCH_XPROF` and to the table's first line | – | `vcpus` / `VCPUS`, `lock_cycles` / `LOCK` (from a `#VMEXIT` until its processor held the board lock), `elapsed_sum` / `ELAPSED` |
+| Identity the tools check | host + guest + serial + fast = elapsed TSC | host + guest + lock + serial + fast = `elapsed_sum` |
+| `HVBENCH_XVCPU`, one line per vCPU and window | – | its exits, host, guest, lock and elapsed cycles; the tools require that they add up to the window |
+| Row `0xf0000000` | refused | entries given up before `VMRUN` because another processor had posted a request. They are no exits and in no exit total |
+| CSV | | `hvbench-exit-profile.csv` has a row `lock` per window; `hvbench-vcpus.csv` has the vCPU lines |
+
+A window counts what **every** vCPU did while it was open: the idle exits of a second processor are in it. Do not
+compare exits per operation of a board with two vCPUs with those of a board with one.
+
+The two whole-run windows are both asked for on the first processor, because the reference span of such a window
+begins at the first guest entry of the vCPU that asks. The rows themselves run unbound, as on one vCPU.
 
 ## Host tests
 

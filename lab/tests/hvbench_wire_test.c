@@ -12,7 +12,11 @@
  * each simulated #VMEXIT) is this workstation's QPC in 100 ns units; the
  * guest's QPC and TSC are this workstation's QPC and TSC, through
  * sim_qpc()/sim_rdtsc() so that a case can step them back, stop them, slow
- * them down or skew them for one thread. */
+ * them down or skew them for one thread.
+ * Processors: the program sees a machine of sim_cpus processors, 1 or 2. The
+ * process is bound to two of this workstation's for the whole test; the
+ * simulated board has one vCPU per processor the program sees, and an exit is
+ * booked on the vCPU of the processor it happened on. */
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -139,13 +143,18 @@ static UINT64 sim_rdtsc(void)
         now -= 1000000000ull;
     return now;
 }
-/* one_processor: the process affinity mask the program sees holds only its lowest processor */
-static int one_processor;
+/* sim_cpus: the processors the program sees; with 1 its affinity mask holds only the lowest */
+static unsigned sim_cpus = 1;
 static BOOL sim_process_affinity(HANDLE process, PDWORD_PTR process_mask, PDWORD_PTR system_mask)
 {
     BOOL ok = GetProcessAffinityMask(process, process_mask, system_mask);
-    if (ok && one_processor) *process_mask &= (DWORD_PTR)0 - *process_mask;
+    if (ok && sim_cpus == 1) *process_mask &= (DWORD_PTR)0 - *process_mask;
     return ok;
+}
+static void sim_system_info(SYSTEM_INFO *info)
+{
+    GetSystemInfo(info);
+    info->dwNumberOfProcessors = sim_cpus;
 }
 /* ---- the calls of timer_wait_500us ----
  * The program looks them up by name (sim_proc). They are counted and passed on to Windows. With
@@ -189,6 +198,7 @@ static FARPROC sim_proc(HMODULE module, const char *name)
 }
 #define GetProcAddress sim_proc
 #define GetProcessAffinityMask sim_process_affinity
+#define GetSystemInfo sim_system_info
 #define HVB_RDTSC() sim_rdtsc()
 #define HVB_QPC_SAMPLE(now) sim_qpc_sample(now)
 #define QueryPerformanceCounter sim_harness_qpc
@@ -203,12 +213,17 @@ static FARPROC sim_proc(HMODULE module, const char *name)
 #undef VirtualProtect
 #undef QueryPerformanceCounter
 #undef GetProcessAffinityMask
+#undef GetSystemInfo
 #undef GetProcAddress
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
 static StockHvStats stock_wire_stats; /* names used by the STOCK_XPROF_* hook macros */
 static StockHvSession session;
-static StockXprofTimeline timeline; /* the one vCPU's (StockVcpu.xprof) */
+static StockXprofTimeline timeline[2]; /* of each vCPU (StockVcpu.xprof) */
+static StockXprofTimeline *const timelines[2] = { &timeline[0], &timeline[1] };
+static CRITICAL_SECTION board_lock;    /* held from an exit to the next entry, as by the run loop */
+static unsigned exiting;               /* the vCPU whose exit holds it */
+static UINT64 total_askers;            /* bit k: vCPU k sent a LATCH_TOTAL */
 static struct { UINT64 last_clock; } run_storage, *run = &run_storage;
 static char serial[1 << 20];
 static size_t serial_len;
@@ -306,14 +321,29 @@ static UINT64 sim_reference(void)
     return now / (UINT64)hz.QuadPart * 10000000ull + now % (UINT64)hz.QuadPart * 10000000ull / (UINT64)hz.QuadPart;
 }
 
-/* one simulated #VMEXIT in run-loop order: counter, EXIT hook, reference sample, ... ENTER hook */
+static unsigned current_vcpu(void)
+{
+    DWORD_PTR mask = 0, system_mask = 0;
+    if (sim_cpus == 1) return 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &mask, &system_mask);
+    return (((DWORD_PTR)1 << GetCurrentProcessorNumber()) & (mask & (0 - mask))) == 0;
+}
+/* one simulated #VMEXIT in run-loop order: lock, counter, EXIT hook, reference sample, ... ENTER hook */
 static void exit_begin(UINT64 code)
 {
+    const unsigned v = current_vcpu();
+    const UINT64 exit_tsc = STOCK_XPROF_TSC();
+    EnterCriticalSection(&board_lock);
+    exiting = v;
     ++stock_wire_stats.exits;
-    STOCK_XPROF_EXIT(&timeline,code);
+    STOCK_XPROF_EXIT_LOCKED(&timeline[v], code, exit_tsc, STOCK_XPROF_TSC());
     run->last_clock = sim_reference();
 }
-static void exit_end(void) { STOCK_XPROF_ENTER(&timeline,&run->last_clock); }
+static void exit_end(void)
+{
+    STOCK_XPROF_ENTER(&timeline[exiting], &run->last_clock);
+    LeaveCriticalSection(&board_lock);
+}
 
 UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10)
 {
@@ -335,6 +365,8 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
         if (wire_calls == spoil_log_at) lose_one_log_write();
         if (lose_count_at && wire_calls == lose_count_at) lose_counts = 2;
         exit_begin(0x72);
+        if (rcx >> 58 == HV_WIRE_SLOT_EXIT_PROFILE && (rcx & 0xfffffffffull) == STOCK_XPROF_OP_LATCH_TOTAL)
+            total_askers |= 1ull << exiting;
         if (lose_counts && rcx >> 58 == HV_WIRE_SLOT_DIAG) {
             /* a count request and its retry after the re-establish are both refused */
             --lose_counts; ++stock_wire_stats.wire_requests; r10 = HV_WIRE_REJECTED; rax = HV_WIRE_FAILURE;
@@ -342,7 +374,8 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
         if ((slot33_refused || (refuse_from && wire_calls >= refuse_from)) && rcx >> 58 == HV_WIRE_SLOT_EXIT_PROFILE) {
             /* a hypervisor built with HV_WITH_EXIT_PROFILE=0: consumed, REJECTED, nothing else changes */
             ++stock_wire_stats.wire_requests; r10 = HV_WIRE_REJECTED; rax = HV_WIRE_FAILURE;
-        } else if (!stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, 3, &session, &stock_wire_stats, &timeline))
+        } else if (!stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, 3, &session, &stock_wire_stats,
+                                        &timeline[exiting]))
             rax = 0x00020f32;
         if (r10 == HV_WIRE_ACCEPTED) {
             ++accepted_receipts;
@@ -351,7 +384,9 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
         if (r10 != HV_WIRE_SENTINEL) { /* the run loop's receipt line (stock_uefi.h), same field order */
             stock_uart("HV:WIRE:RCX="); stock_uart_hex(rcx_packed);
             stock_uart(":R10="); stock_uart_hex(r10); stock_uart(":RAX="); stock_uart_hex(rax);
-            stock_uart(":CPL="); stock_uart_hex(3); stock_uart(":CR3="); stock_uart_hex(0x1000); stock_uart("\r\n");
+            stock_uart(":CPL="); stock_uart_hex(3); stock_uart(":CR3="); stock_uart_hex(0x1000);
+            if (sim_cpus > 1) { stock_uart(":V="); stock_uart_hex(exiting); }
+            stock_uart("\r\n");
         }
         exit_end();
     } else rax = 0x00b40f40;
@@ -432,7 +467,9 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     FILE *f;
     size_t n;
     int rc;
-    memset(&timeline, 0, sizeof timeline); memset(&stock_xprof_latch, 0, sizeof stock_xprof_latch);
+    memset(timeline, 0, sizeof timeline); memset(&stock_xprof_latch, 0, sizeof stock_xprof_latch);
+    if (sim_cpus > 1) STOCK_XPROF_BOARD(timelines, sim_cpus);
+    total_askers = 0;
     memset(&stock_wire_stats, 0, sizeof stock_wire_stats);
     memset(&session, 0, sizeof session);
     serial_len = 0; serial[0] = 0; hv_present = present; steal_at = steal; wire_calls = 0;
@@ -444,8 +481,11 @@ static int run_bench(const char *log_path, int present, UINT64 steal, const char
     lose_counts = 0; rdtscp_under_hv = 0; rdtsc_previous_count = 0;
     tsc_back_total = 0; tsc_frozen = 0; qpc_slow = 0; qpc_slow_base = 0;
     qpc_call_samples = 0; qpc_previous_calls[0] = qpc_previous_calls[1] = 0; qpc_frozen = 0; cpuid_beyond_max = 0;
-    run->last_clock = sim_reference(); /* the run loop's first reference sample */
-    exit_end(); /* first guest entry */
+    for (n = 0; n < sim_cpus; ++n) { /* first guest entries, the second vCPU's 50 ms after the first's */
+        if (n) Sleep(50);
+        run->last_clock = sim_reference();
+        STOCK_XPROF_ENTER(&timeline[n], &run->last_clock);
+    }
     rc = hvbench_main(mode ? 6 : 5, argv);
     f = fopen(log_path, "rb");
     if (!f) return -1;
@@ -576,16 +616,21 @@ int main(int argc, char **argv)
     const unsigned table = (unsigned)(sizeof workloads / sizeof workloads[0]); /* rows of the benchmark */
     unsigned unsupported_rows, measured;
     char end_line[96], temp_file[MAX_PATH + 24], *slash;
-    DWORD_PTR process_mask = 0, system_mask = 0;
+    DWORD_PTR process_mask = 0, system_mask = 0, second;
     int two_processors;
 
     if (argc == 2 && !strcmp(argv[1], "--spawn-child")) return hvbench_main(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--fail-child")) return 3;
     if (argc == 2 && !strcmp(argv[1], "--slow-child")) { Sleep(10000); return 0; }
     main_thread = helper_test_thread = GetCurrentThreadId();
-    /* tsc_cross_lp_monotonic needs two processors in this process's affinity mask */
+    InitializeCriticalSection(&board_lock);
+    /* two processors of this process's mask, where it has them, for the whole test */
     CHECK(GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask) && process_mask);
-    two_processors = (process_mask & (process_mask - 1)) != 0;
+    second = process_mask & (process_mask - 1);
+    second &= 0 - second;
+    process_mask = (process_mask & (0 - process_mask)) | second;
+    CHECK(SetProcessAffinityMask(GetCurrentProcess(), process_mask));
+    two_processors = second != 0;
     CHECK(setup_spawn() == SETUP_OK);
     CHECK(spawn_children(1, L"--fail-child", 30000) == 1);
     CHECK(spawn_children(1, L"--slow-child", 50) == 1);
@@ -645,6 +690,7 @@ int main(int argc, char **argv)
         if (two_processors) {
             /* the helper is bound to every other processor of the mask in turn, the first one as well */
             DWORD_PTR others = process_mask & (process_mask - 1);
+            sim_cpus = 2;
             g_fail = 0; helper_masks = 0;
             CHECK(setup_cross() == SETUP_OK && g_cross_thread);
             CHECK(work_cross(2u * g_cross.other_count) == 0);
@@ -665,9 +711,8 @@ int main(int argc, char **argv)
             CHECK(!g_cross_thread && !g_fail && !cross_stall_ms);
             g_cross_timeout_ms = 5000;
         }
-        one_processor = 1;
+        sim_cpus = 1;
         CHECK(setup_cross() == SETUP_UNSUPPORTED && !strcmp(g_reason, "one_processor") && !g_cross_thread);
-        one_processor = 0;
     }
     {   /* stall rule: a clock C that went from 1000 to 1100 (at least 99 ticks) while the other clock O went
          * from 0 to 10000 (at most 10001 ticks) has at most 101.02 O ticks per C tick. A batch is long enough
@@ -819,17 +864,15 @@ int main(int argc, char **argv)
     CHECK(line_of("HVBENCH v=1 workload=rdtscp index=7 unit=op ratio=1 status=unsupported "
                   "reason=cpuid_80000001_edx27_clear\r\n") && rdtscp_under_hv == 0);
     CHECK(unsupported_rows == 1u + (line_of("workload=mem_first_touch_large_page index=25 unit=page ratio=0 "
-                                            "status=unsupported reason=") != NULL) + !two_processors);
+                                            "status=unsupported reason=") != NULL) + 1u);
     CHECK(!strstr(log_text, "status=skipped") && count_of(log_text, " errors=0 ") == measured);
     /* every measured row says what its check value is, as row_kinds says it must */
     CHECK(row_kinds_hold(table) == 0 && count_of(log_text, " check_kind=") == measured);
     CHECK(in_line(line_of("HVBENCH v=1 workload=rdtsc_lfence "), " check=0x0 errors=0 "));
-    /* the cross-processor row: two processors hand RDTSC and QPC back and forth without a violation */
-    CHECK(two_processors ? in_line(line_of("HVBENCH v=1 workload=tsc_cross_lp_monotonic index=28 unit=roundtrip "
-                                           "ratio=1 "), " check=0x0 errors=0 ") &&
-                           in_line(line_of("HVBENCH v=1 workload=tsc_cross_lp_monotonic "), " check_kind=clock\r\n")
-                         : line_of("HVBENCH v=1 workload=tsc_cross_lp_monotonic index=28 unit=roundtrip ratio=1 "
-                                   "status=unsupported reason=one_processor\r\n") != NULL);
+    /* the board of this arm has one vCPU: the cross-processor row says so, and the profile is layout 2 */
+    CHECK(line_of("HVBENCH v=1 workload=tsc_cross_lp_monotonic index=28 unit=roundtrip ratio=1 status=unsupported "
+                  "reason=one_processor\r\n") && in_line(line_of("HVBENCH_RUN v=1 "), " cpus=1 "));
+    CHECK(!strstr(log_text, "vcpu") && !strstr(serial, ":VCPUS=") && !strstr(serial, ":V=0000000000000000\r\n"));
     /* clock proof: the marker, a harness chain without a backward read, every delta window's guest
      * clocks agree with the hypervisor's reference clock */
     /* the hypervisor's highest extended leaf is 8000_0008h: the program does not read 8000_0021h there and
@@ -1028,6 +1071,44 @@ int main(int argc, char **argv)
      *      handover to the lagging thread is a violation, counted in that clock row, whichever thread and
      *      whichever clock sees it ---- */
     if (two_processors) {
+        const unsigned rows2 = table - 1u - (line_of("workload=mem_first_touch_large_page index=25 unit=page ratio=0 "
+                                                     "status=unsupported reason=") != NULL); /* all but rdtscp */
+        DWORD_PTR here;
+        sim_cpus = 2;
+        /* ---- a board with two vCPUs, no fault: the profile is layout 4, every window adds up over the vCPUs,
+         *      and the program, which starts on the second processor, asks for both whole-run windows on the
+         *      first: their reference spans begin at the first entry of the vCPU that asks ---- */
+        here = SetThreadAffinityMask(GetCurrentThread(), second);
+        CHECK(here && run_bench(log_path, 1, 0, 0) == 0);
+        CHECK(SetThreadAffinityMask(GetCurrentThread(), here) == second && total_askers == 1);
+        CHECK(save(fixtures, "hvbench-sim-hv-smp.txt", log_text) && save(fixtures, "hvbench-sim-serial-smp.txt", serial));
+        CHECK(line_of("HVBENCH_RUN v=1 arm=hv wire=accepted profile=on ") &&
+              in_line(line_of("HVBENCH_RUN v=1 "), " cpus=2 "));
+        CHECK(row_kinds_hold(table) == 0 && count_of(log_text, " errors=0 ") == rows2);
+        line = line_of("HVBENCH v=1 workload=tsc_cross_lp_monotonic index=28 unit=roundtrip ratio=1 ");
+        CHECK(in_line(line, " check=0x0 errors=0 ") && in_line(line, " check_kind=clock\r\n"));
+        CHECK(count_of(log_text, " vcpus=2 ") == rows2 + 2 && count_of(log_text, " tiling=ok ") == rows2 + 2 &&
+              count_of(log_text, " sum=ok ") == rows2 + 2 && count_of(log_text, " ref_check=ok ") == rows2 &&
+              count_of(log_text, "HVBENCH_XVCPU v=1 ") == 2 * (rows2 + 2) && strstr(log_text, " run_ref_check=ok "));
+        for (line = line_of("HVBENCH_XPROF v=1 "); line; line = strstr(line + 1, "HVBENCH_XPROF v=1 ")) {
+            const char *share = strstr(line, "HVBENCH_XVCPU v=1 "), *other = share ? strstr(share + 1, "HVBENCH_XVCPU v=1 ") : 0;
+            static const char *const names[][2] = { { "sum_counts", "exits" }, { "host_cycles", "host_cycles" },
+                { "guest_cycles", "guest_cycles" }, { "lock_cycles", "lock_cycles" }, { "elapsed_sum", "tsc_elapsed" } };
+            CHECK(in_line(share, " vcpu=0 ") && in_line(other, " vcpu=1 "));
+            for (count = 0; count < sizeof names / sizeof names[0]; ++count)
+                CHECK(field(line, names[count][0], &total) && field(share, names[count][1], &v) &&
+                      field(other, names[count][1], &sum) && v + sum == total);
+        }
+        /* the end table is layout 4's; both vCPUs made requests */
+        CHECK(strstr(serial, "HV:XPROF:BEGIN:V=0000000000000004:MARK=0048564245454E44:") &&
+              strstr(serial, ":VCPUS=0000000000000002:LOCK=") && !strstr(serial, "HV:XPROF:VCPU:"));
+        CHECK(strstr(serial, ":V=0000000000000000\r\n") && strstr(serial, ":V=0000000000000001\r\n"));
+        CHECK(retire_after_end && accepted_receipts == wire_calls);
+        /* the timing pass of that board */
+        CHECK(run_bench(log_path, 1, 0, "--no-profile") == 0);
+        CHECK(save(fixtures, "hvbench-sim-hv-smp-timing.txt", log_text) &&
+              save(fixtures, "hvbench-sim-serial-smp-timing.txt", serial));
+
         for (cross_skew = 1; cross_skew <= 3; ++cross_skew) {
             CHECK(run_bench(log_path, 1, 0, 0) == 1);
             if (cross_skew != 2)
@@ -1038,10 +1119,11 @@ int main(int argc, char **argv)
             /* one reception per roundtrip is the lagging thread's: one violation per timed roundtrip */
             CHECK(field(line, "units", &units) && field(line, "check", &v) && v == units &&
                   field(line, "errors", &count) && count > v && in_line(line, " check_kind=clock\r\n"));
-            CHECK(count_of(log_text, " errors=0 ") == measured - 1 && line_of("HVBENCH_END v=1 result=FAIL "));
+            CHECK(count_of(log_text, " errors=0 ") == rows2 - 1 && line_of("HVBENCH_END v=1 result=FAIL "));
         }
         cross_skew = 0;
-    } else puts("hvbench wire arm: one processor, cross-processor violation case not run");
+        sim_cpus = 1;
+    } else puts("hvbench wire arm: one processor, no case of a board with two vCPUs");
     snprintf(end_line, sizeof end_line, "HVBENCH_END v=1 result=PASS arm=hv profile=on workloads=%u ", table);
 
     /* ---- the single session is replaced between two windows (at the first NOTE):
@@ -1081,7 +1163,7 @@ int main(int argc, char **argv)
     CHECK(line_of(end_line));
     CHECK(count_of(log_text, "\nHVBENCH v=1 workload=") == table && !strstr(log_text, "HVBENCH_X"));
     CHECK(!strstr(serial, "HV:XPROF") && count_of(serial, "HV:WIRE:RCX=") == pings + 4);
-    CHECK(!timeline.marked && !stock_xprof_latch.latched && !stock_xprof_latch.serial_request);
+    CHECK(!timeline[0].marked && !stock_xprof_latch.latched && !stock_xprof_latch.serial_request);
     CHECK(accepted_receipts == pings + 4 && last_count_rcx == stock_wire_pack(HV_WIRE_SLOT_DIAG, (UINT32)pings + 2, 0) &&
           !session.valid);
     CHECK(retire_after_end);
@@ -1161,6 +1243,7 @@ int main(int argc, char **argv)
     CHECK(strstr(serial, "HV:XPROF:END:ROWS=")); /* the run itself got as far as its end dump */
 
     /* ---- no hypervisor: same workload lines, no profile lines ---- */
+    sim_cpus = two_processors ? 2 : 1;
     CHECK(run_bench(log_path, 0, 0, 0) == 0);
     CHECK(save(fixtures, "hvbench-sim-nohv.txt", log_text));
     CHECK(line_of("HVBENCH_RUN v=1 arm=nohv wire=nohv profile=off "));

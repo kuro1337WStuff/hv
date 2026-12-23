@@ -93,7 +93,18 @@
  *                 reference span). __at_end__ also carries the same
  *                 comparison over the whole run between the LATCH_TOTAL
  *                 requests of __at_start__ and __at_end__ (run_*)
- *   HVBENCH_XEXIT one per EXITCODE with exits in that window
+ *                 On a board with several vCPUs (profile layout 4) the counts
+ *                 and cycles are sums over the vCPUs, tsc_elapsed and
+ *                 ref_100ns those of the vCPU that asked, and the line also
+ *                 carries vcpus, lock_cycles (#VMEXIT to board lock) and
+ *                 elapsed_sum; tiling=ok then means host + guest + lock +
+ *                 serial + fast cycles equal elapsed_sum
+ *   HVBENCH_XEXIT one per EXITCODE with exits in that window; with several
+ *                 vCPUs exitcode=0xf0000000 counts entries given up before
+ *                 VMRUN, which are no exits and in no total
+ *   HVBENCH_XVCPU several vCPUs only: one per vCPU and window, its share of
+ *                 exits, host_cycles, guest_cycles, lock_cycles,
+ *                 tsc_elapsed and tsc_backward
  *   HVBENCH_END   result; run_qpc_ns / run_tsc_cycles = the run's QPC span
  *                 and the TSC span inside it, run_tsc_outer = the TSC span
  *                 of the two reads around that QPC span; clock_reads = QPC
@@ -181,6 +192,18 @@ static UINT64 wire_pack(unsigned slot, UINT32 seq, UINT64 data)
 
 enum { WIRE_NOHV, WIRE_OK, WIRE_REJECTED };
 static const char *const wire_names[] = { "nohv", "accepted", "rejected" };
+
+/** The processors this process may run on, one bit each, lowest first. Only the first processor
+ * group is used (a DWORD_PTR affinity mask). @return their number, 0 when Windows does not say. */
+#define MAX_PROCESSORS (8u * sizeof(DWORD_PTR))
+static unsigned processor_list(DWORD_PTR list[MAX_PROCESSORS])
+{
+    DWORD_PTR mask, system_mask, bit;
+    unsigned n = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &mask, &system_mask)) return 0;
+    for (bit = 1; bit; bit <<= 1) if (mask & bit) list[n++] = bit;
+    return n;
+}
 
 static FILE *g_log;
 static UINT32 g_seq;
@@ -901,7 +924,7 @@ static struct {
     volatile LONG turn, stop;          /* turn 1: B holds the token; stop: B returns */
     volatile UINT64 tsc, qpc;          /* published by the token's latest holder */
     volatile UINT64 peer_violations;   /* B's count; read by A only while A holds the token */
-    DWORD_PTR others[8u * sizeof(DWORD_PTR)]; /* the other processors of the mask, one bit each */
+    DWORD_PTR others[MAX_PROCESSORS];  /* the other processors of the mask, one bit each */
     unsigned other_count, next;        /* B's next processor: others[next] */
     int timed_out;                     /* a handover timed out: the row stops */
 } g_cross;
@@ -957,18 +980,15 @@ static void teardown_cross(void)
  * waits for it to return. */
 static int setup_cross(void)
 {
-    DWORD_PTR process_mask, system_mask, a = 0, bit;
-    if (!GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask)) return SETUP_FAILED;
-    g_cross.other_count = 0; g_cross.next = 0;
-    for (bit = 1; bit; bit <<= 1)
-        if (process_mask & bit) {
-            if (!a) a = bit;
-            else g_cross.others[g_cross.other_count++] = bit;
-        }
-    if (!g_cross.other_count) return unsupported("one_processor", 0);
+    DWORD_PTR processors[MAX_PROCESSORS];
+    unsigned count = processor_list(processors);
+    if (!count) return SETUP_FAILED;
+    if (count == 1) return unsupported("one_processor", 0);
+    g_cross.other_count = count - 1; g_cross.next = 0;
+    memcpy(g_cross.others, processors + 1, (count - 1) * sizeof processors[0]);
     g_cross.turn = 0; g_cross.stop = 0; g_cross.tsc = 0; g_cross.qpc = 0; g_cross.peer_violations = 0;
     g_cross.timed_out = 0;
-    g_cross_old_mask = SetThreadAffinityMask(GetCurrentThread(), a);
+    g_cross_old_mask = SetThreadAffinityMask(GetCurrentThread(), processors[0]);
     /* created suspended: B never runs on A's processor */
     if (g_cross_old_mask) g_cross_thread = CreateThread(NULL, 0, cross_peer, NULL, CREATE_SUSPENDED, NULL);
     if (!g_cross_thread || !SetThreadAffinityMask(g_cross_thread, g_cross.others[0]) ||
@@ -1199,8 +1219,11 @@ static int compare_double(const void *a, const void *b)
 
 /* The one window buffer (fixed memory). */
 static StockXprofRow g_rows[MAX_ROWS];
-static UINT64 g_meta[STOCK_XPROF_META_COUNT];
+static UINT64 g_meta[STOCK_XPROF_META_SMP_COUNT];
 static UINT32 g_row_count;
+static StockXprofVcpuRow g_vcpu_rows[STOCK_XPROF_VCPUS_MAX]; /* layout 4 */
+static UINT32 g_vcpu_count;
+static unsigned g_layout; /* the profile layout the board speaks (probe_profile) */
 enum { WINDOW_SESSION_REPLACED = StockXprofClientNoMark + 1 };
 
 /* Latch (total or delta) and read one profile window into the buffer.
@@ -1211,8 +1234,48 @@ enum { WINDOW_SESSION_REPLACED = StockXprofClientNoMark + 1 };
  * session_replaced instead of ok. */
 static int read_window(int delta, UINT64 since, WindowClocks *clocks)
 {
-    int status = stock_xprof_client_read(wire_call, clocks, delta, g_rows, MAX_ROWS, &g_row_count, g_meta);
+    int status = g_layout == STOCK_XPROF_LAYOUT_SMP
+        ? stock_xprof_client_read_smp(wire_call, clocks, delta, g_rows, MAX_ROWS, &g_row_count, g_meta, g_vcpu_rows,
+                                      STOCK_XPROF_VCPUS_MAX, &g_vcpu_count)
+        : stock_xprof_client_read(wire_call, clocks, delta, g_rows, MAX_ROWS, &g_row_count, g_meta);
     return status == StockXprofClientOk && g_reestablished != since ? WINDOW_SESSION_REPLACED : status;
+}
+
+/* A whole-run window. In layout 4 its TSC and REF spans begin at the first guest entry of the vCPU
+ * that asks, and print_window() subtracts the REF of __at_start__ from that of __at_end__: both are
+ * asked for on the first processor. The thread is bound for the reads only, not for the rows. */
+static int read_total(WindowClocks *clocks)
+{
+    UINT64 since = g_reestablished;
+    DWORD_PTR processors[MAX_PROCESSORS], old = 0;
+    int status;
+    if (g_layout == STOCK_XPROF_LAYOUT_SMP &&
+        (!processor_list(processors) || (old = SetThreadAffinityMask(GetCurrentThread(), processors[0])) == 0))
+        g_fail = 1;
+    status = read_window(0, since, clocks);
+    if (old) SetThreadAffinityMask(GetCurrentThread(), old);
+    return status;
+}
+
+/* Nonzero when @rax is a MARK reply that took the mark under the board's layout. */
+static int mark_taken(UINT64 rax)
+{
+    return rax >> 32 == ((STOCK_XPROF_TAG_OF(g_layout) << 8) | STOCK_XPROF_ST_OK);
+}
+
+/* Asks for the exit profile with a MARK of layout 2. A board with several vCPUs answers it with
+ * layout 4 (BAD_VERSION, stock_exit_profile_wire.h), and the MARK is repeated in that layout.
+ * Without retry: a refusal must not disturb the sequence the end marker relies on. */
+static int probe_profile(void)
+{
+    UINT64 rax = 0;
+    g_layout = STOCK_XPROF_LAYOUT;
+    if (!wire_op(HV_WIRE_SLOT_EXIT_PROFILE, STOCK_XPROF_OP_MARK, g_layout, 0, &rax, 0)) return 0;
+    if (rax == stock_xprof_tagged_as(STOCK_XPROF_LAYOUT_SMP, STOCK_XPROF_ST_BAD_VERSION, STOCK_XPROF_LAYOUT_SMP)) {
+        g_layout = STOCK_XPROF_LAYOUT_SMP;
+        if (!wire_op(HV_WIRE_SLOT_EXIT_PROFILE, STOCK_XPROF_OP_MARK, g_layout, 0, &rax, 0)) return 0;
+    }
+    return mark_taken(rax);
 }
 
 /* Print the window read by read_window(), whose result is @status. A delta window also carries
@@ -1224,7 +1287,7 @@ static int read_window(int delta, UINT64 since, WindowClocks *clocks)
 static int g_start_ok;
 static void print_window(const char *name, int delta, int status)
 {
-    char guest[320] = "";
+    char guest[320] = "", board[96] = "";
     static const char *const status_names[] = { "ok", "rejected", "protocol", "short", "bad_version", "no_mark",
                                                 "session_replaced" };
     const StockXprofRow *rows = g_rows;
@@ -1239,12 +1302,18 @@ static void print_window(const char *name, int delta, int status)
     /* SUM == TOTAL: every exit the run loop counted has a kind. host + guest
      * + serial + fast == elapsed: the intervals tile the window. fast is
      * what a hypervisor's entry stub retired without reaching its run loop,
-     * zero where it retires nothing. */
+     * zero where it retires nothing. In layout 4 the lock cycles are a part
+     * of their own and elapsed is the sum over the vCPUs. */
     {
+        int smp = g_layout == STOCK_XPROF_LAYOUT_SMP;
         int sum_ok = meta[STOCK_XPROF_META_SUM_COUNTS] == meta[STOCK_XPROF_META_TOTAL_EXITS];
         int tile_ok = meta[STOCK_XPROF_META_HOST_CYCLES] + meta[STOCK_XPROF_META_GUEST_CYCLES] +
-                      meta[STOCK_XPROF_META_SERIAL_CYCLES] + meta[STOCK_XPROF_META_FAST_CYCLES] ==
-                      meta[STOCK_XPROF_META_TSC_ELAPSED];
+                      meta[STOCK_XPROF_META_SERIAL_CYCLES] + meta[STOCK_XPROF_META_FAST_CYCLES] +
+                      (smp ? meta[STOCK_XPROF_META_LOCK_CYCLES] : 0) ==
+                      meta[smp ? STOCK_XPROF_META_ELAPSED_SUM : STOCK_XPROF_META_TSC_ELAPSED];
+        if (smp)
+            snprintf(board, sizeof board, " vcpus=%llu lock_cycles=%llu elapsed_sum=%llu", meta[STOCK_XPROF_META_VCPUS],
+                     meta[STOCK_XPROF_META_LOCK_CYCLES], meta[STOCK_XPROF_META_ELAPSED_SUM]);
         if (!sum_ok) g_fail = 1;
         UINT64 ref = meta[STOCK_XPROF_META_REF_ELAPSED];
         double slack;
@@ -1273,18 +1342,25 @@ static void print_window(const char *name, int delta, int status)
         } else g_fail = 1; /* no reference span between the two total windows */
         emit("HVBENCH_XPROF v=1 workload=%s window=%s status=ok rows=%u total_exits=%llu sum_counts=%llu sum=%s "
              "ovf_count=%llu ovf_cycles=%llu ovf_last=0x%llx host_cycles=%llu guest_cycles=%llu serial_cycles=%llu "
-             "fast_count=%llu fast_cycles=%llu tsc_elapsed=%llu tiling=%s ref_100ns=%llu tsc_backward=%llu%s\n",
+             "fast_count=%llu fast_cycles=%llu tsc_elapsed=%llu tiling=%s ref_100ns=%llu tsc_backward=%llu%s%s\n",
              name, delta ? "delta" : "total", count, meta[STOCK_XPROF_META_TOTAL_EXITS],
              meta[STOCK_XPROF_META_SUM_COUNTS], sum_ok ? "ok" : "MISMATCH", meta[STOCK_XPROF_META_OVF_COUNT],
              meta[STOCK_XPROF_META_OVF_CYCLES], meta[STOCK_XPROF_META_OVF_LAST], meta[STOCK_XPROF_META_HOST_CYCLES],
              meta[STOCK_XPROF_META_GUEST_CYCLES], meta[STOCK_XPROF_META_SERIAL_CYCLES],
              meta[STOCK_XPROF_META_FAST_COUNT], meta[STOCK_XPROF_META_FAST_CYCLES],
              meta[STOCK_XPROF_META_TSC_ELAPSED], tile_ok ? "ok" : "gap", meta[STOCK_XPROF_META_REF_ELAPSED],
-             meta[STOCK_XPROF_META_TSC_BACKWARD], guest);
+             meta[STOCK_XPROF_META_TSC_BACKWARD], board, guest);
     }
     for (i = 0; i < count; ++i)
         emit("HVBENCH_XEXIT v=1 workload=%s window=%s exitcode=0x%llx count=%llu cycles=%llu\n", name,
              delta ? "delta" : "total", rows[i].key, rows[i].count, rows[i].cycles);
+    for (i = 0; g_layout == STOCK_XPROF_LAYOUT_SMP && i < g_vcpu_count; ++i) {
+        const UINT64 *f = g_vcpu_rows[i].field;
+        emit("HVBENCH_XVCPU v=1 workload=%s window=%s vcpu=%u exits=%llu host_cycles=%llu guest_cycles=%llu "
+             "lock_cycles=%llu tsc_elapsed=%llu tsc_backward=%llu\n", name, delta ? "delta" : "total", i,
+             f[STOCK_XPROF_VCPU_EXITS], f[STOCK_XPROF_VCPU_HOST], f[STOCK_XPROF_VCPU_GUEST], f[STOCK_XPROF_VCPU_LOCK],
+             f[STOCK_XPROF_VCPU_ELAPSED], f[STOCK_XPROF_VCPU_BACKWARD]);
+    }
 }
 
 static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned batches)
@@ -1311,8 +1387,7 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     }
     if (g_profile) { /* the MARK between the window's first two pairs of harness reads (WindowClocks) */
         g_window_clocks.q[0] = harness_qpc(); g_window_clocks.t[0] = harness_tsc();
-        marked = wire_call(0, STOCK_XPROF_OP_MARK, STOCK_XPROF_LAYOUT, 0, &rax) &&
-                 rax >> 32 == ((STOCK_XPROF_TAG << 8) | STOCK_XPROF_ST_OK);
+        marked = wire_call(0, STOCK_XPROF_OP_MARK, g_layout, 0, &rax) && mark_taken(rax);
         g_window_clocks.t[1] = harness_tsc(); g_window_clocks.q[1] = harness_qpc();
     }
     since = g_reestablished;
@@ -1458,9 +1533,7 @@ int main(int argc, char **argv)
         /* the hypervisor's own exit counter (slot 32), present with or without the profile */
         counted = wire_op(HV_WIRE_SLOT_DIAG, 0, 0, 0, &exits_start, 1);
         if (want_profile) {
-            /* probe without retry: a refusal must not disturb the sequence the end marker relies on */
-            g_profile = wire_op(HV_WIRE_SLOT_EXIT_PROFILE, STOCK_XPROF_OP_MARK, STOCK_XPROF_LAYOUT, 0, &rax, 0) &&
-                        rax >> 32 == ((STOCK_XPROF_TAG << 8) | STOCK_XPROF_ST_OK);
+            g_profile = probe_profile();
             profile = g_profile ? "on" : "unavailable";
         }
     }
@@ -1473,7 +1546,7 @@ int main(int argc, char **argv)
          (unsigned)(sizeof workloads / sizeof workloads[0]), windows, (UINT64)(memory.ullTotalPhys >> 20),
          g_timer_high ? "high_resolution" : "clock_tick", cpuid_flag(0x80000021u, 0, 2), cpuid_flag(0x80000007u, 3, 8));
     if (g_wire == WIRE_REJECTED || (g_wire == WIRE_OK && !counted)) g_fail = 1; /* answered, then refused */
-    if (g_profile) print_window("__at_start__", 0, read_window(0, g_reestablished, &g_total_start));
+    if (g_profile) print_window("__at_start__", 0, read_total(&g_total_start));
 
     /* The run's reads: TSC (outer), QPC, TSC, the rows, TSC, QPC, TSC (outer). The inner TSC span lies
      * inside the QPC span and the QPC span inside the outer TSC span, so the two TSC spans bound the
@@ -1493,7 +1566,7 @@ int main(int argc, char **argv)
         Batch read_cost;
         r0 = harness_qpc();
         read_cost.tsc = harness_tsc();
-        print_window("__at_end__", 0, read_window(0, g_reestablished, &g_total_end));
+        print_window("__at_end__", 0, read_total(&g_total_end));
         read_cost.tsc = harness_tsc() - read_cost.tsc;
         read_cost.qpc = harness_qpc() - r0;
         /* not a workload ratio: includes printing, and the hypervisor writes one serial receipt per request */

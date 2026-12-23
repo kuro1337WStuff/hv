@@ -17,6 +17,7 @@ from xml.dom import minidom
 
 import hvbench_figures as figures
 import hvbench_results as results
+import synthetic_hvbench
 from test_hvbench_results import (COHORT_HV, COHORT_NOHV, COHORT_TIMING, HV, NOHV, SERIAL, TIMING_HV, TIMING_SERIAL,
                                   cohort_with_provenance, invented, load_edited, provenance_file)
 
@@ -122,6 +123,21 @@ class TestFill(unittest.TestCase):
         mixed = figures.fill_all(self.data, TEMPLATE_DIR, Path(self.tmp.name) / 'mixed', 'run-profile', 'run-nohv')
         self.assertIn('Timed WITH the exit profile running (slot 33)', mixed[0].read_text(encoding='utf-8'))
         self.assertIn('profile pass, nested', mixed[2].read_text(encoding='utf-8'))
+
+    def test_a_board_with_several_vcpus_ranks_no_aborted_entry_and_times_idle_by_the_reference(self):
+        paths = []
+        for name, text in synthetic_hvbench.smp_texts().items():
+            paths.append(Path(self.tmp.name) / f'smp-{name}.txt')
+            paths[-1].write_text(text, encoding='utf-8', newline='')
+        nohv, hv, serial = paths[:3]
+        data = results.load(hv, nohv, serial, 'synthetic')
+        for run in data['hv_runs']:  # aborted entries that would lead the ranking, and an asker that slept at the MARK
+            run['windows'][('__at_end__', 'total')]['exits'][-1]['cycles'] = 10**15
+            run['windows'][('idle_sleep', 'delta')]['tsc_elapsed'] //= 100
+        seven, _, nine = (p.read_text(encoding='utf-8') for p in
+                          figures.fill_all(data, TEMPLATE_DIR, self.tmp.name, 'run-hv-smp', 'run-nohv-smp'))
+        self.assertNotIn('ABORTED', nine)
+        self.assertIn('>128 exits/s</text>', seven)  # 64 INTR + 64 HLT in 1.0004 s
 
     def test_no_ratio_is_invented_when_the_comparison_arm_has_no_time(self):
         zero = lambda text: re.sub(r'(workload=rdtsc_lfence .*?ns_per_unit_p50=)[0-9.]+', r'\g<1>0.000', text)

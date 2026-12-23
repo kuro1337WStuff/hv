@@ -227,10 +227,14 @@ def non_ratio(data):
 
 
 def idle_rate(run):
-    """Exits per second of one hv run's idle_sleep window, or None without a profile."""
+    """Exits per second of one hv run's idle_sleep window, or None without a profile. With several
+    vCPUs tsc_elapsed is that of the vCPU that closed the window; if it was halted at the MARK its
+    span begins at its next entry, so the window's length is taken from the reference clock."""
     idle = run['windows'].get(('idle_sleep', 'delta'))
     if not idle or not idle['tsc_elapsed'] or not run['tsc_hz']:
         return None
+    if 'vcpus' in idle:
+        return idle['total_exits'] * results.REF_HZ / idle['ref_100ns']
     return idle['total_exits'] / (idle['tsc_elapsed'] / run['tsc_hz'])
 
 
@@ -653,7 +657,8 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
     for run in runs:
         for code, e in run['total'].items():
             cycles[code] = cycles.get(code, 0) + e['cycles']
-    ranked = sorted((code for code in cycles if code not in (0x78, 0x64, 0x18)), key=lambda code: (-cycles[code], code))
+    ranked = sorted((code for code in cycles if code not in (0x78, 0x64, 0x18, results.ABORTED)),
+                    key=lambda code: (-cycles[code], code))
     top = [whole(code) for code in ranked[:6]]
     top += [dict(label='(no further EXITCODE in this run)', value=None, rng='—', rows='0', users='—')] * (6 - len(top))
     filled = [isolated('cpuid_leaf1', 0x72), isolated('cpuid_leaf0', 0x72), isolated('rdtsc_lfence', 0x6e),
