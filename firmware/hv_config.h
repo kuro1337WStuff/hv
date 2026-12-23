@@ -46,8 +46,9 @@
  * are 0 or absent unless the build sets them, and neither has a MASK bit.
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
- * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
- * `HV:NPT:REFUSED`), the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the
+ * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:CC`, `HV:XSTATE`, `HV:NPT:REFUSED`,
+ * and `HV:REPEXE`, which a board with several virtual processors never
+ * prints), the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the
  * wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the configuration line
  * `HV:CFG`. Evidence and the bench's completion and stop rules depend on
  * them.
