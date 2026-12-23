@@ -62,6 +62,11 @@
 #define STOCK_XPROF_CELLS      (STOCK_XPROF_KINDS + 2u)
 #define STOCK_XPROF_REQ_NOTE   1u
 #define STOCK_XPROF_REQ_DUMP   2u
+/** Most tables and most NOTE lines a run prints on the guest's request; later
+ * requests are refused. hvbench asks for one table, and for one line for each
+ * of its workloads. The stop dump is not counted. */
+#define STOCK_XPROF_DUMPS      64u
+#define STOCK_XPROF_NOTES      1024u
 
 typedef struct { UINT64 count, cycles; } StockXprofCell;
 
@@ -103,6 +108,7 @@ typedef struct {
 typedef struct {
     StockXprofSet board;
     UINT8 latched, serial_request;
+    UINT32 dumps, notes;   /**< granted so far (STOCK_XPROF_DUMPS, STOCK_XPROF_NOTES) */
     UINT32 rows;           /**< valid entries of row[] */
     UINT32 vcpu_rows;      /**< latched vCPU rows (timeline->latched); 0 in layout 2 */
     StockXprofRow row[STOCK_XPROF_KINDS + 1u];
@@ -494,6 +500,8 @@ static inline int stock_xprof_wire_op(StockXprofLatch *p, UINT64 data, UINT64 rd
         return 1;
     }
     if (data == STOCK_XPROF_OP_NOTE) {
+        if (p->notes >= STOCK_XPROF_NOTES) return 0;
+        ++p->notes;
         p->note_mark = rdx; p->note_value = r8;
         p->serial_request |= STOCK_XPROF_REQ_NOTE;
         *reply = stock_xprof_tagged_as(layout, STOCK_XPROF_ST_OK, 0);
@@ -502,6 +510,8 @@ static inline int stock_xprof_wire_op(StockXprofLatch *p, UINT64 data, UINT64 rd
     if (data == STOCK_XPROF_OP_DUMP) {
         /* the stop dump's mark selects its form (stock_xprof_dump) */
         if (layout == STOCK_XPROF_LAYOUT_SMP && rdx == STOCK_XPROF_MARK_STOP) return 0;
+        if (p->dumps >= STOCK_XPROF_DUMPS) return 0;
+        ++p->dumps;
         p->dump_mark = rdx;
         p->serial_request |= STOCK_XPROF_REQ_DUMP;
         *reply = stock_xprof_tagged_as(layout, STOCK_XPROF_ST_OK, 0);
@@ -663,14 +673,21 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
  * A loop that runs a second vCPU without STOCK_XPROF_BOARD gets the line
  * HV:XPROF:NOBOARD at that vCPU's first entry. It is no record of a table, so
  * the result tools refuse the log. */
-#define STOCK_XPROF_ENTER(timeline,reference) do { \
-        if (!(timeline)->started && stock_xprof_unregistered(&stock_xprof_latch, (timeline))) \
-            stock_uart("HV:XPROF:NOBOARD\r\n"); \
-        stock_xprof_enter((timeline), __rdtsc(), (reference)); \
+#if HV_WIRE /* only a wire request sets serial_request */
+#define STOCK_XPROF_REQUESTED(timeline) do { \
         if (stock_xprof_latch.serial_request) { \
             stock_xprof_serial(&stock_xprof_latch, stock_wire_stats.exits, stock_uart, stock_uart_hex, (timeline)); \
             stock_xprof_resume((timeline), __rdtsc()); \
         } \
+    } while (0)
+#else
+#define STOCK_XPROF_REQUESTED(timeline) ((void)0)
+#endif
+#define STOCK_XPROF_ENTER(timeline,reference) do { \
+        if (!(timeline)->started && stock_xprof_unregistered(&stock_xprof_latch, (timeline))) \
+            stock_uart("HV:XPROF:NOBOARD\r\n"); \
+        stock_xprof_enter((timeline), __rdtsc(), (reference)); \
+        STOCK_XPROF_REQUESTED(timeline); \
     } while (0)
 #define STOCK_XPROF_EXIT(timeline,exitcode) \
     stock_xprof_exit((timeline), (exitcode), __rdtsc())

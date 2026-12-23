@@ -530,6 +530,9 @@ rem +disk-cache (outer_nvme.h, HV_DISK_CACHE=1) is not an output component
 rem either: the board treats the outer drive as one with a volatile write
 rem cache, so that the guest sends its flushes and they reach the drive. It
 rem combines with every other word.
+rem wire (stock_hypercall.h, HV_WIRE) is on in every preset and no component
+rem either. -wire builds an image without the diagnostic wire, as a product
+rem image is; not with smp-stress, whose guest reads the exit count over it.
 rem smp is per-processor bring-up (stock_smp.h), not an output component:
 rem HV_STOCK_SMP=1 (+smp) admits and probes every processor and parks the
 rem others, HV_STOCK_SMP=2 (+smp2) runs a vCPU on each; the environment
@@ -563,6 +566,7 @@ rem   -fexit-events[-negative|-lost]   the forced-exit guest, in its place
 rem   -breakpoints[-negative]          the breakpoint guest, in its place
 rem   -apstart-observe                 the observation of the processor start
 rem   -smp1 | -smp2                    HV_STOCK_SMP
+rem   -wire-off                        no diagnostic wire (the word -wire)
 rem   -forced-exit | -forced-exit-off  the forced exit where the default is off,
 rem                                    or its absence where the default is on
 rem   -disk-cache                      the reported write cache, last in the name
@@ -578,7 +582,7 @@ if /i "%~2"=="release" set "STOCK_MODE=release"
 if /i "%~2"=="bench" set "STOCK_MODE=bench"
 if not defined STOCK_MODE (echo l1-stock-uefi requires debug, release or bench. & exit /b 1)
 set "STOCK_COMPONENTS=npt event cpu fwcfg disk boot counters profile"
-for %%c in (%STOCK_COMPONENTS% smp forced-exit disk-cache) do set "SW_%%c="
+for %%c in (%STOCK_COMPONENTS% smp wire forced-exit disk-cache) do set "SW_%%c="
 set "STOCK_FIXTURE_MODE="
 set "STOCK_FAULT="
 set "STOCK_SMP_FAULT="
@@ -635,7 +639,7 @@ set "VALUE="
 if "%WORD:~0,1%"=="+" set "VALUE=1"
 if "%WORD:~0,1%"=="-" set "VALUE=0"
 set "KNOWN="
-if defined VALUE for %%c in (%STOCK_COMPONENTS% smp forced-exit disk-cache) do if /i "%WORD:~1%"=="%%c" set "KNOWN=%%c"
+if defined VALUE for %%c in (%STOCK_COMPONENTS% smp wire forced-exit disk-cache) do if /i "%WORD:~1%"=="%%c" set "KNOWN=%%c"
 if not defined KNOWN (echo Unexpected stock firmware build argument: %WORD% & exit /b 1)
 call :stock_switch %KNOWN% %VALUE% || exit /b 1
 goto :stock_word
@@ -690,6 +694,8 @@ if defined STOCK_FIXTURE set "DEF_forced-exit=0"
 if defined STOCK_PROBE set "DEF_forced-exit=0"
 if "%SW_smp%"=="2" set "DEF_forced-exit=0"
 if not defined SW_forced-exit set "SW_forced-exit=%DEF_forced-exit%"
+if not defined SW_wire set "SW_wire=1"
+if "%SMP_GUEST%%SW_wire%"=="stress0" (echo The smp-stress guest needs the diagnostic wire. & exit /b 1)
 if defined SMP_GUEST if not "%SW_smp%"=="2" (echo The %STOCK_FIXTURE% guest is built with HV_STOCK_SMP = 2 only. & exit /b 1)
 if defined STOCK_FIXTURE if not defined SMP_GUEST if not "%SW_smp%"=="0" (echo A fixture guest is not built with per-processor bring-up. & exit /b 1)
 set "FAULT_NAME=clock"
@@ -791,6 +797,10 @@ if "%SW_smp%"=="2" (
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_STOCK_SMP=2"
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_ap_entry stock_kick"
 )
+if "%SW_wire%"=="0" (
+  set "STOCK_TAG=%STOCK_TAG%-wire-off"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_WIRE=0"
+)
 if "%SW_forced-exit%%DEF_forced-exit%"=="10" set "STOCK_TAG=%STOCK_TAG%-forced-exit"
 if "%SW_forced-exit%%DEF_forced-exit%"=="01" set "STOCK_TAG=%STOCK_TAG%-forced-exit-off"
 rem Appended: the fixture, probe and smp lines above assign STOCK_EXTRA_ASM.
@@ -805,7 +815,7 @@ if "%SW_disk-cache%"=="1" (
 rem Two parts of smp_guest.asm need a board that ends a guest run by itself. The absent and storm guests lack them.
 if "%SW_forced-exit%"=="1" if defined SMP_GUEST if not "%SMP_GUEST%"=="2" if not "%SMP_GUEST%"=="7" if not "%SMP_GUEST%"=="stress" set "EXTRA_ASM_FLAGS=/DSMP_FIXTURE_FEXIT"
 exit /b 0
-rem %1 = component, smp, forced-exit or disk-cache, %2 = 0 or 1 as the command line asks for it.
+rem %1 = component, smp, wire, forced-exit or disk-cache, %2 = 0 or 1 as the command line asks for it.
 :stock_switch
 call set "ASKED=%%SW_%1%%"
 if defined ASKED if not "%ASKED%"=="%2" (echo Contradictory stock firmware build arguments for %1. & exit /b 1)

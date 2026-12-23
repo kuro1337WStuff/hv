@@ -509,6 +509,31 @@ static int test_serial(void)
     return 0;
 }
 
+/* What a guest can have printed ends: the request behind the last table or NOTE
+ * line is refused, prints nothing and takes no sequence number. The requests
+ * that print nothing go on. */
+static int test_serial_limits(void)
+{
+    static const struct { UINT64 op; unsigned most; } kind[] = {
+        { STOCK_XPROF_OP_DUMP, STOCK_XPROF_DUMPS }, { STOCK_XPROF_OP_NOTE, STOCK_XPROF_NOTES } };
+    UINT64 rax;
+    reset();
+    CHECK(establish(HV_WIRE_CLASS_DIAG));
+    for (unsigned k = 0; k < 2; ++k) {
+        for (unsigned i = 0; i < kind[k].most; ++i) {
+            out_len = 0; out[0] = 0;
+            CHECK(sim_wire(kind[k].op, 0xfeed, i, &rax) && out_len);
+        }
+        const UINT32 seq = session.next_seq;
+        out_len = 0; out[0] = 0;
+        CHECK(!sim_wire(kind[k].op, 0xfeed, 0, &rax) && rax == HV_WIRE_FAILURE);
+        CHECK(!out_len && !stock_xprof_latch.serial_request && session.next_seq == seq);
+    }
+    CHECK(sim_wire(STOCK_XPROF_OP_MARK, STOCK_XPROF_LAYOUT, 0, &rax));
+    CHECK(sim_wire(STOCK_XPROF_OP_LATCH_TOTAL, STOCK_XPROF_LAYOUT, 1000, &rax) && stock_xprof_latch.latched);
+    return 0;
+}
+
 /* The fast-path row is empty: the entry stub retires no exit, so every exit
  * is in a row, a CR8 exit that reaches C (18h, intercepted for a TPR
  * sub-class) included, and host + guest + serial tile the window alone. The
@@ -1330,6 +1355,7 @@ int main(void)
     if (test_wire()) return 1;
     if (test_client_defence()) return 1;
     if (test_serial()) return 1;
+    if (test_serial_limits()) return 1;
     if (test_fast_row_empty()) return 1;
     if (test_lock_and_abort()) return 1;
     if (test_one_vcpu_reference(0)) return 1;
