@@ -40,12 +40,11 @@ enum { StockInsnMax=15 };
  * - at the saved RIP, which is the instruction's own (p. 1003), any number of
  *   prefixes, then 0F 01 and D8, DA, DB, DC, DD, DE or DF (vol. 3 Table A-8,
  *   p. 1866), 15 bytes at most. A REX byte counts in 64-bit code only. Where it
- *   stands and which prefixes go with these opcodes is not asked. The manual
- *   allows one REX, directly before the opcode or its first escape byte
- *   (p. 1344), and names no exception for another place; its #UD is for REX
- *   with VEX, XOP or EVEX (p. 1332) and for LOCK with an instruction that does
- *   not take it (p. 1341). Such bytes in front leave the instruction one of the
- *   seven, and that is #UD here;
+ *   stands and which prefixes go with these opcodes is not asked. REX has to
+ *   stand directly before the opcode or its first escape byte (p. 1344), and in
+ *   any other place it is ignored (vol. 1, 24592 Rev. 3.25, §3.5.2, p. 119), so
+ *   the instruction stays one of the seven. LOCK with them is #UD too (vol. 3
+ *   p. 1341). The #UD of p. 1332 is for REX with VEX, XOP or EVEX;
  * - every byte up to there inside the CS limit, which counts in compatibility
  *   mode: past it the #GP is the limit's and comes before #UD (vol. 2 pp. 720,
  *   729).
