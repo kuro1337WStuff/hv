@@ -84,6 +84,14 @@
  *                 timed batches (round_max_ticks of QPC, round_max_ns), the
  *                 rounds above round_bound_ns (rounds_late) and round_result=
  *                 ok or late; late rounds do not fail the run
+ *                 tlb_remote_protect prints how often it took the right to
+ *                 write away (protect_takes), its helpers (protect_helpers),
+ *                 their access violations (protect_faults, one per helper and
+ *                 taking) and the four counts its check adds up:
+ *                 protect_failed, protect_unseen, protect_late_writes and
+ *                 protect_same_processor (work_remote_protect()).
+ *                 status=skipped reason=helper_not_reached: a helper went on
+ *                 writing, or did not write again, for 5 s
  *                 status=skipped reason=helper_stuck: a helper thread or child
  *                 did not end within 5 s of being told to; the run ends there
  *                 (HVBENCH_END result=FAIL)
@@ -1094,38 +1102,45 @@ static __declspec(noinline) UINT64 work_cross(UINT64 roundtrips)
 }
 
 /* The rows that interrupt every other processor. This thread is bound to the first processor of the
- * process affinity mask; on each other one a helper thread reads one byte of g_protect_page without
- * pause, so that this address space is in use there and the page's translation is present.
- *   ipi_broadcast_flush  FlushProcessWriteBuffers
- *   tlb_remote_protect   work_protect: VirtualProtect of that page, read-only and read/write in turn
- *   tlb_remote_decommit  commit one page of a reserved region, write it, decommit it
+ * process affinity mask; on each other one a helper thread uses g_protect_page without pause, so that
+ * this address space is in use there.
+ *   ipi_broadcast_flush  FlushProcessWriteBuffers; the helpers read the page
+ *   tlb_remote_decommit  commit one page of a reserved region, write it, decommit it; the same helpers
  * check = failed calls, plus the helpers that read nothing during the batch: after its last unit a
- * batch waits for each of them, up to g_timeout_ms. A helper that runs costs no wait. */
+ * batch waits for each of them, up to g_timeout_ms. A helper that runs costs no wait.
+ *   tlb_remote_protect   VirtualProtect of the page, read-only and read/write in turn; each helper
+ *                        writes a cache line of its own in it (work_remote_protect) */
 static struct {
     HANDLE thread[MAX_PROCESSORS];
     unsigned count;
     volatile LONG stop;
-    struct { volatile UINT64 count; UINT8 line[56]; } reads[MAX_PROCESSORS]; /* one cache line each */
+    volatile LONG given; /* how often tlb_remote_protect gave the right to write back */
+    struct { volatile UINT64 count, faults; volatile DWORD cpu; UINT8 line[44]; } helper[MAX_PROCESSORS]; /* a cache line each */
 } g_remote;
 static DWORD_PTR g_remote_old_mask;
 static UINT8 *g_decommit;
 
 static DWORD WINAPI remote_reader(LPVOID index)
 {
-    volatile UINT64 *reads = &g_remote.reads[(UINT_PTR)index].count;
+    volatile UINT64 *reads = &g_remote.helper[(UINT_PTR)index].count;
     while (!g_remote.stop) { (void)*g_protect_page; ++*reads; }
     return 0;
+}
+/* Waits until *@value is no longer @before, up to g_timeout_ms after @start. @return 1 when it changed. */
+static int changed(const volatile UINT64 *value, UINT64 before, UINT64 start)
+{
+    while (*value == before) {
+        if (GetTickCount64() - start > g_timeout_ms) return 0;
+        YieldProcessor();
+    }
+    return 1;
 }
 /* Waits until every helper has read since @before. @return the helpers that did not in time. */
 static UINT64 remote_idle(const UINT64 *before)
 {
     UINT64 idle = 0, start = GetTickCount64();
     unsigned i;
-    for (i = 0; i < g_remote.count; ++i)
-        while (g_remote.reads[i].count == before[i]) {
-            if (GetTickCount64() - start > g_timeout_ms) { ++idle; break; }
-            YieldProcessor();
-        }
+    for (i = 0; i < g_remote.count; ++i) idle += !changed(&g_remote.helper[i].count, before[i], start);
     return idle;
 }
 static void teardown_remote(void)
@@ -1144,7 +1159,7 @@ static void teardown_remote(void)
     g_decommit = NULL;
     teardown_protect();
 }
-static int setup_remote(void)
+static int start_remote(LPTHREAD_START_ROUTINE helper)
 {
     static const UINT64 none[MAX_PROCESSORS] = { 0 };
     DWORD_PTR processors[MAX_PROCESSORS];
@@ -1156,7 +1171,7 @@ static int setup_remote(void)
     g_remote_old_mask = SetThreadAffinityMask(GetCurrentThread(), processors[0]);
     if (setup_protect() != SETUP_OK || !g_decommit || !g_remote_old_mask) goto failed;
     for (i = 1; i < count; ++i) {
-        HANDLE thread = CreateThread(NULL, 0, remote_reader, (LPVOID)(UINT_PTR)(i - 1), CREATE_SUSPENDED, NULL);
+        HANDLE thread = CreateThread(NULL, 0, helper, (LPVOID)(UINT_PTR)(i - 1), CREATE_SUSPENDED, NULL);
         if (!thread) goto failed;
         g_remote.thread[g_remote.count++] = thread;
         if (!SetThreadAffinityMask(thread, processors[i]) || ResumeThread(thread) == (DWORD)-1) goto failed;
@@ -1166,11 +1181,12 @@ failed:
     teardown_remote();
     return SETUP_FAILED;
 }
+static int setup_remote(void) { return start_remote(remote_reader); }
 static UINT64 remote_batch(UINT64 (*work)(UINT64), UINT64 units)
 {
     UINT64 before[MAX_PROCESSORS], failed;
     unsigned i;
-    for (i = 0; i < g_remote.count; ++i) before[i] = g_remote.reads[i].count;
+    for (i = 0; i < g_remote.count; ++i) before[i] = g_remote.helper[i].count;
     failed = work(units);
     return failed + remote_idle(before);
 }
@@ -1188,8 +1204,82 @@ static UINT64 commit_decommit(UINT64 units)
     return failed;
 }
 static __declspec(noinline) UINT64 work_broadcast(UINT64 units) { return remote_batch(flush_buffers, units); }
-static __declspec(noinline) UINT64 work_remote_protect(UINT64 units) { return remote_batch(work_protect, units); }
 static __declspec(noinline) UINT64 work_remote_decommit(UINT64 units) { return remote_batch(commit_decommit, units); }
+
+/* tlb_remote_protect. A helper that only reads is not interrupted: Windows changes the right without a
+ * message to the other processors when nobody wrote the page since the right was given (seen in trials
+ * 320 and 321 and without the hypervisor; README). So each helper writes, and the row proves every
+ * taking by the helper's own access violation. One pair of units:
+ *   take the right; every helper must fault, on another processor than this one, and its line must
+ *   not change any more; give the right back; every helper must write again.
+ * check = protect_failed (calls) + protect_unseen (helpers that did not fault or did not write again
+ * within g_timeout_ms; the row then stops) + protect_late_writes (lines that changed after the taking
+ * had returned) + protect_same_processor (faults on this thread's processor). */
+static struct {
+    UINT64 takes, faults, failed, unseen, late_writes, same_processor; /* since measure() cleared them */
+    int timed_out;
+} g_protect;
+
+static volatile UINT64 *protect_line(unsigned helper) { return (volatile UINT64 *)(g_protect_page + 64u * helper); }
+/* Exception filter: the refused write to @line and nothing else. */
+static int write_refused(const EXCEPTION_POINTERS *e, const volatile UINT64 *line)
+{
+    const EXCEPTION_RECORD *r = e->ExceptionRecord;
+    return r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->ExceptionInformation[0] == 1 &&
+           r->ExceptionInformation[1] == (UINT_PTR)line ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
+}
+static DWORD WINAPI remote_writer(LPVOID index)
+{
+    const unsigned n = (unsigned)(UINT_PTR)index;
+    volatile UINT64 *line = protect_line(n);
+    while (!g_remote.stop) {
+        __try {
+            while (!g_remote.stop) { ++*line; ++g_remote.helper[n].count; }
+        } __except (write_refused(GetExceptionInformation(), line)) {
+            /* read before the fault is reported: the right comes back only after that */
+            const LONG given = g_remote.given;
+            g_remote.helper[n].cpu = GetCurrentProcessorNumber();
+            ++g_remote.helper[n].faults;
+            while (g_remote.given == given && !g_remote.stop) YieldProcessor();
+        }
+    }
+    return 0;
+}
+static int setup_remote_protect(void)
+{
+    memset(&g_protect, 0, sizeof g_protect);
+    return start_remote(remote_writer);
+}
+static __declspec(noinline) UINT64 work_remote_protect(UINT64 units)
+{
+    UINT64 faults[MAX_PROCESSORS], written[MAX_PROCESSORS], takes, failed = 0, unseen = 0, late = 0, same = 0;
+    const DWORD here = GetCurrentProcessorNumber();
+    DWORD old;
+    unsigned i;
+    for (takes = 0; takes < units / 2 && !g_protect.timed_out; ++takes) {
+        const UINT64 start = GetTickCount64();
+        for (i = 0; i < g_remote.count; ++i) faults[i] = g_remote.helper[i].faults;
+        failed += !VirtualProtect((void *)g_protect_page, 4096, PAGE_READONLY, &old);
+        for (i = 0; i < g_remote.count; ++i) written[i] = *protect_line(i);
+        for (i = 0; i < g_remote.count; ++i) {
+            if (changed(&g_remote.helper[i].faults, faults[i], start)) {
+                ++g_protect.faults;
+                same += g_remote.helper[i].cpu == here;
+            } else { ++unseen; g_protect.timed_out = 1; }
+        }
+        for (i = 0; i < g_remote.count; ++i) {
+            late += *protect_line(i) != written[i];
+            written[i] = *protect_line(i);
+        }
+        failed += !VirtualProtect((void *)g_protect_page, 4096, PAGE_READWRITE, &old);
+        InterlockedIncrement(&g_remote.given);
+        for (i = 0; i < g_remote.count && !g_protect.timed_out; ++i)
+            if (!changed(protect_line(i), written[i], start)) { ++unseen; g_protect.timed_out = 1; }
+    }
+    g_protect.takes += takes; g_protect.failed += failed; g_protect.unseen += unseen;
+    g_protect.late_writes += late; g_protect.same_processor += same;
+    return failed + unseen + late + same;
+}
 
 /* vcpu_state_isolation: one thread bound to each processor of the mask runs hvb_state_loop
  * (hvbench_state.asm) again and again for @ms milliseconds, each call with other values in the 15
@@ -1432,7 +1522,7 @@ static Workload workloads[] = {
     { "timer_wait_500us",           "wait",      1, work_timer_wait_500us, 0, 0, 8, 256, setup_timer_wait, teardown_timer_wait, CHECK_FAILED_UNITS, 0 },
     { "ipi_wake_pingpong",          "roundtrip", 1, work_wake, 0, 0, 16, 1u << 22, setup_wake, teardown_switch, CHECK_FAILED_UNITS, 0 },
     { "ipi_broadcast_flush",        "op",        1, work_broadcast, 0, 0, 64, 1u << 24, setup_remote, teardown_remote, CHECK_FAILED_UNITS, 0 },
-    { "tlb_remote_protect",         "protect",   1, work_remote_protect, 0, 0, 64, 1u << 24, setup_remote, teardown_remote, CHECK_FAILED_UNITS, 0 },
+    { "tlb_remote_protect",         "protect",   1, work_remote_protect, 0, 0, 16, 1u << 24, setup_remote_protect, teardown_remote, CHECK_FAILED_UNITS, 0 },
     { "tlb_remote_decommit",        "decommit",  1, work_remote_decommit, 0, 0, 64, 1u << 24, setup_remote, teardown_remote, CHECK_FAILED_UNITS, 0 },
     { "vcpu_state_isolation",       "ms",        0, work_state, 0, 0, 3000, 3000, setup_state, 0, CHECK_FAILED_UNITS, 0 },
 };
@@ -1484,7 +1574,8 @@ static int run_batch(const Workload *w, UINT64 units, Batch *batch)
     /* No further calibration or timing after a failed child or peer handoff, or beside a stuck helper. */
     if (g_stuck) return 0;
     return !batch->check || (w->run != work_spawn && w->run != work_switch && w->run != work_wake &&
-                             !(w->run == work_cross && g_cross.timed_out));
+                             !(w->run == work_cross && g_cross.timed_out) &&
+                             !(w->run == work_remote_protect && g_protect.timed_out));
 }
 
 static int compare_double(const void *a, const void *b)
@@ -1645,8 +1736,8 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     double ns[MAX_BATCHES], cycles[MAX_BATCHES];
     UINT64 units = w->min_units, qpc = 0, tsc = 0, check = 0, rax = 0, since, calib_units = 0, errors = 0;
     UINT64 faults[FAULT_KINDS] = { 0 };
-    char fault_text[192] = "";
-    unsigned i, k, capped = 0;
+    char fault_text[320] = "";
+    unsigned i, k, capped = 0, helpers;
     int marked = 0, window = StockXprofClientRejected, ready = SETUP_OK;
 
     if (w->hv_only && g_wire != WIRE_OK) ready = unsupported("no_hypervisor", 0);
@@ -1668,6 +1759,7 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     }
     since = g_reestablished;
     memset(&g_rounds, 0, sizeof g_rounds);
+    memset(&g_protect, 0, sizeof g_protect);
     for (i = 0; i < batches; ++i) {
         if (!run_batch(w, units, &batch[i])) goto skipped;
         qpc += batch[i].qpc; tsc += batch[i].tsc; check += batch[i].check;
@@ -1677,6 +1769,7 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     }
     /* close the window before anything is printed: console and file output are not the workload */
     if (marked) window = read_window(1, since, &g_window_clocks);
+    helpers = g_remote.count; /* the teardown clears it */
     if (w->teardown) w->teardown();
     if (g_stuck) goto stuck; /* its batches ran beside a helper that no longer answers */
     /* failed units or clock faults: every batch counts, calibration included */
@@ -1691,6 +1784,10 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
         snprintf(fault_text, sizeof fault_text, " round_max_ticks=%llu round_max_ns=%.0f round_bound_ns=%u rounds_late=%llu "
                  "round_result=%s", g_rounds.longest, qpc_ns(g_rounds.longest), LATE_ROUND_US * 1000u, g_rounds.late,
                  g_rounds.late ? "late" : "ok");
+    if (w->run == work_remote_protect)
+        snprintf(fault_text, sizeof fault_text, " protect_takes=%llu protect_helpers=%u protect_faults=%llu protect_failed=%llu "
+                 "protect_unseen=%llu protect_late_writes=%llu protect_same_processor=%llu", g_protect.takes, helpers,
+                 g_protect.faults, g_protect.failed, g_protect.unseen, g_protect.late_writes, g_protect.same_processor);
     if (w->run == work_state) /* one batch */
         snprintf(fault_text, sizeof fault_text, " state_checks=%llu state_gpr=%llu state_sse=%llu state_x87=%llu "
                  "state_control=%llu state_idle=%llu", g_state_checks, g_state_wrong[STATE_GPR], g_state_wrong[STATE_SSE],
@@ -1725,7 +1822,8 @@ skipped:
     if (ready == SETUP_OK && w->teardown) w->teardown();
 stuck:
     emit("HVBENCH v=1 workload=%s index=%u unit=%s status=skipped%s\n", w->name, index, w->unit,
-         g_stuck ? " reason=helper_stuck" : "");
+         g_stuck ? " reason=helper_stuck" :
+         w->run == work_remote_protect && g_protect.timed_out ? " reason=helper_not_reached" : "");
     g_fail = 1;
     return 0;
 }

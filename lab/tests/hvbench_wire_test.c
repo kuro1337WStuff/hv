@@ -35,10 +35,12 @@ static DWORD_PTR main_mask; /* the latest mask the test's thread gave itself */
 static HANDLE failed_peer;
 static int refuse_affinity, limit_large;
 static int hold_helper; /* the next thread bound by another one stays suspended; failed_peer is its handle */
+static int silent_protect; /* VirtualProtect succeeds and changes nothing */
 static BOOL counted_protect(void *page, SIZE_T size, DWORD flags, DWORD *old)
 {
     ++protects;
     protects_readonly += flags == PAGE_READONLY;
+    if (silent_protect) return TRUE;
     return VirtualProtect(page, size, flags, old);
 }
 static void counted_flush(void) { ++flushes; FlushProcessWriteBuffers(); }
@@ -594,7 +596,7 @@ static const char *const row_kinds[][2] = {
     { "hypercall_ping", "failed_units" }, { "idle_sleep", "value" }, { "tsc_cross_lp_monotonic", "clock" },
     { "mem_random_chase", "failed_units" }, { "timer_wait_500us", "failed_units" },
     { "ipi_wake_pingpong", "rounds" }, { "ipi_broadcast_flush", "failed_units" },
-    { "tlb_remote_protect", "failed_units" }, { "tlb_remote_decommit", "failed_units" },
+    { "tlb_remote_protect", "takes" }, { "tlb_remote_decommit", "failed_units" },
     { "vcpu_state_isolation", "state" } };
 /* Checks the current log (log_text, a clean run with clock_proof=1): every one of the table rows is present
  * in row_kinds' order, every row that is not status=unsupported prints the kind row_kinds gives it, and
@@ -614,6 +616,7 @@ static int row_kinds_hold(unsigned table)
         if (!strcmp(row_kinds[k][1], "sampled")) snprintf(kind, sizeof kind, "%s", clean_clock_row);
         else if (!strcmp(row_kinds[k][1], "rounds")) snprintf(kind, sizeof kind, " check_kind=failed_units round_max_ticks=");
         else if (!strcmp(row_kinds[k][1], "state")) snprintf(kind, sizeof kind, " check_kind=failed_units state_checks=");
+        else if (!strcmp(row_kinds[k][1], "takes")) snprintf(kind, sizeof kind, " check_kind=failed_units protect_takes=");
         else snprintf(kind, sizeof kind, " check_kind=%s\r\n", row_kinds[k][1]);
         CHECK(in_line(line, kind));
         ++checked;
@@ -951,12 +954,11 @@ int main(int argc, char **argv)
             helper_masks = 0;
             CHECK(setup_remote() == SETUP_OK && g_remote.count == 1 && helper_masks == second &&
                   main_mask == (process_mask & ~second));
-            /* each row does its work: a flush per unit, both rights in turn, a written page per decommit */
-            flushes = protects = protects_readonly = decommits_written = 0;
+            /* each row does its work: a flush per unit, a written page per decommit */
+            flushes = protects = decommits_written = 0;
             CHECK(work_broadcast(8) == 0 && flushes == 8 && !protects);
-            CHECK(work_remote_protect(8) == 0 && protects == 8 && protects_readonly == 4);
-            CHECK(work_remote_decommit(8) == 0 && decommits_written == 8 && flushes == 8 && protects == 8);
-            {   /* the helper reads the page whose rights change */
+            CHECK(work_remote_decommit(8) == 0 && decommits_written == 8 && flushes == 8 && !protects);
+            {   /* the helper reads the page */
                 void *handler = AddVectoredExceptionHandler(1, planted);
                 UINT64 start = GetTickCount64();
                 DWORD old;
@@ -968,7 +970,7 @@ int main(int argc, char **argv)
             g_timeout_ms = 50;
             CHECK(SuspendThread(g_remote.thread[0]) == 0);
             Sleep(1); /* the suspension takes effect */
-            CHECK(work_broadcast(8) == 1 && work_remote_protect(8) == 1 && work_remote_decommit(8) == 1);
+            CHECK(work_broadcast(8) == 1 && work_remote_decommit(8) == 1);
             {   /* a helper that does not end keeps its page and does not keep the program */
                 HANDLE reader = g_remote.thread[0];
                 CHECK(SuspendThread(reader) == 1);
@@ -981,6 +983,45 @@ int main(int argc, char **argv)
             CHECK(setup_remote() == SETUP_OK && work_broadcast(8) == 0);
             teardown_remote();
             CHECK(!g_remote.count && !g_protect_page && !g_decommit);
+            /* tlb_remote_protect: both rights in turn, and every taking stops the helper, which writes on the
+             * other processor, by a fault of its own */
+            helper_masks = 0; protects = protects_readonly = 0;
+            CHECK(setup_remote_protect() == SETUP_OK && g_remote.count == 1 && helper_masks == second &&
+                  main_mask == (process_mask & ~second));
+            CHECK(work_remote_protect(200) == 0 && protects == 200 && protects_readonly == 100 && g_protect.takes == 100 &&
+                  g_protect.faults == 100 && g_remote.helper[0].faults == 100 && *protect_line(0) > 100);
+            /* a helper on this thread's processor faults as well, but nobody had to be reached */
+            CHECK(SetThreadAffinityMask(g_remote.thread[0], process_mask & ~second) == second);
+            CHECK(work_remote_protect(4) == 2 && g_protect.same_processor == 2 && !g_protect.unseen && !g_protect.timed_out);
+            CHECK(SetThreadAffinityMask(g_remote.thread[0], second) && work_remote_protect(4) == 0);
+            /* a right that is not taken: the helper writes on and never faults. The row stops at the first */
+            silent_protect = 1; g_timeout_ms = 50;
+            CHECK(work_remote_protect(8) == 2 && g_protect.unseen == 1 && g_protect.late_writes == 1 && g_protect.timed_out);
+            silent_protect = 0; g_timeout_ms = 5000;
+            teardown_remote();
+            /* a helper that stands still is not proof either, and the next setup starts afresh */
+            CHECK(setup_remote_protect() == SETUP_OK && !g_protect.timed_out && work_remote_protect(4) == 0);
+            g_timeout_ms = 50;
+            CHECK(SuspendThread(g_remote.thread[0]) == 0);
+            Sleep(1);
+            CHECK(work_remote_protect(8) == 1 && g_protect.unseen == 1 && !g_protect.late_writes && g_protect.timed_out);
+            CHECK(ResumeThread(g_remote.thread[0]) == 1);
+            g_timeout_ms = 5000;
+            teardown_remote();
+            CHECK(!g_remote.count && !g_protect_page && !g_stuck && !g_fail);
+            {   /* the row line of a right that is not taken names the reason and is no result */
+                Workload row = { "tlb_remote_protect", "protect", 1, work_remote_protect, 0, 0, 64, 64, setup_remote_protect,
+                                 teardown_remote, CHECK_FAILED_UNITS, 0 };
+                g_log = tmpfile();
+                CHECK(g_log);
+                silent_protect = 1; g_timeout_ms = 50;
+                CHECK(!measure(&row, 33, 1, 1) && g_fail && !g_stuck);
+                silent_protect = 0; g_timeout_ms = 5000; g_fail = 0;
+                rewind(g_log);
+                CHECK(fgets(log_text, sizeof log_text, g_log) && !strcmp(log_text,
+                      "HVBENCH v=1 workload=tlb_remote_protect index=33 unit=protect status=skipped reason=helper_not_reached\n"));
+                fclose(g_log); g_log = NULL;
+            }
             CHECK(commit_decommit(1) == 1); /* no region: the page is committed elsewhere, its decommit fails */
             refuse_affinity = 1;
             CHECK(setup_remote() == SETUP_FAILED && !g_remote.count && failed_peer &&
@@ -1383,6 +1424,10 @@ int main(int argc, char **argv)
         CHECK(row_kinds_hold(table) == 0 && count_of(log_text, " errors=0 ") == rows2);
         line = line_of("HVBENCH v=1 workload=tsc_cross_lp_monotonic index=28 unit=roundtrip ratio=1 ");
         CHECK(in_line(line, " check=0x0 errors=0 ") && in_line(line, " check_kind=clock\r\n"));
+        line = line_of("HVBENCH v=1 workload=tlb_remote_protect index=33 unit=protect ratio=1 ");
+        CHECK(field(line, "units", &units) && field(line, "protect_takes", &v) && v == units / 2 &&
+              field(line, "protect_faults", &v) && v == units / 2 && in_line(line, " protect_helpers=1 ") &&
+              in_line(line, " protect_failed=0 protect_unseen=0 protect_late_writes=0 protect_same_processor=0\r\n"));
         line = line_of("HVBENCH v=1 workload=vcpu_state_isolation index=35 unit=ms ratio=0 batches=1 ");
         CHECK(field(line, "units", &units) && units == 300 && field(line, "state_checks", &v) && v >= 2 &&
               in_line(line, " state_gpr=0 state_sse=0 state_x87=0 state_control=0 state_idle=0\r\n"));

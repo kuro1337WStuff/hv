@@ -156,8 +156,8 @@ processor. They run last, after all the rows of earlier revisions.
 |---|---|---|---|
 | `ipi_wake_pingpong` | roundtrip | the handover of `context_switch_same_vp`, but the helper is bound to the second processor of the process affinity mask and this thread to the first: each waits while the other runs, so a roundtrip is two wake-ups of another processor | idle, unless Windows has other work for them |
 | `ipi_broadcast_flush` | op | `FlushProcessWriteBuffers` | each has a helper thread that reads one byte of a page without pause |
-| `tlb_remote_protect` | protect | `VirtualProtect` of that page, alternately read-only and read-write, with one read after each call | the same helpers: they use the page whose rights change |
-| `tlb_remote_decommit` | decommit | commit one page of a reserved region, write it, decommit it. The unit holds all three, so it is not the cost of the decommit alone | the same helpers; they do not touch this page, only the same address space |
+| `tlb_remote_protect` | protect | `VirtualProtect` of one page, alternately read-only and read-write. After the first call the row waits until every helper has faulted, after the second until every helper writes again; both waits are part of the unit | each has a helper thread that writes a cache line of its own in the page without pause |
+| `tlb_remote_decommit` | decommit | commit one page of a reserved region, write it, decommit it. The unit holds all three, so it is not the cost of the decommit alone | the helpers of `ipi_broadcast_flush`; they do not touch this page, only the same address space |
 | `vcpu_state_isolation` | ms, no ratio | see below; one batch of 3,000 ms (300 ms with `--quick`) | |
 
 **How long a run takes.** In 208 kept passes and controls with up to 29 measured rows, the whole program took 3.5 to 16.4 s
@@ -202,21 +202,50 @@ The tools show the late rounds of both arms in four places, and show nothing new
 
 For a cohort the figures and the lines add up the runs of an arm and give the longest round of all; the CSV has one line per run.
 
-`check` of the three helper rows is the number of failed calls, plus one for each helper that read nothing
-during the batch. A helper reads and counts only, so it makes no exit of its own.
+`check` of `ipi_broadcast_flush` and `tlb_remote_decommit` is the number of failed calls, plus one for each helper that
+read nothing during the batch. A helper reads and counts only, so it makes no exit of its own.
 
-Only every second unit of `tlb_remote_protect` takes a right away. Giving one back needs no invalidation (APM vol. 2,
-24593 rev. 3.46, section 5.5.3, physical page 624), so whether Windows interrupts the others for it is not known, and
-the time per unit is the mean of both directions.
+**`tlb_remote_protect` proves every taking.** A helper can go on only while the page may be written. When the main
+thread takes the right away, each helper must run into an access violation of its own; the row counts them. Its line
+ends with
+
+| Field | Meaning |
+|---|---|
+| `protect_takes`, `protect_helpers`, `protect_faults` | takings, helpers and access violations; the tools require takings × helpers violations, half as many takings as units, and one helper for each other processor |
+| `protect_failed` | `VirtualProtect` calls that failed |
+| `protect_unseen` | helpers that did not fault, or did not write again, within 5 s |
+| `protect_late_writes` | helper lines that still changed after the taking call had returned |
+| `protect_same_processor` | violations that happened on the main thread's processor |
+
+`check` is the sum of the last four and must be 0. After a `protect_unseen` the row stops with
+`status=skipped reason=helper_not_reached` and the run fails. `hvbench-workloads.*.csv` has the first three fields as columns.
+The time per unit is half of one round: take, wait for the faults, give, wait for the writes. It is not the cost of
+`VirtualProtect` or of the message alone, and Windows' handling of the access violation is in it.
+
+Up to revision `3b68f54` the row measured something else: the helpers only read, and Windows did not interrupt them. The
+hypervisor's exit table of trial 320 showed it. Small runs on a workstation without the hypervisor (Windows 10.0.26200, one
+helper bound to another processor, 200,000 units, repeated) found:
+
+| Who writes the page after the right is given back | Interruptions of the helper per unit |
+|---|---|
+| nobody; the helper reads it | 0.000 |
+| the main thread; the helper reads it | 0.50 |
+| the main thread; the helper never touches it | 0.50 |
+
+So the helper ran on its own processor and used the page, and every call changed the right, but Windows sent no message
+unless the page had been written since. An inference that fits: the processor marks a page as dirty when it is written, and
+"If PTE[D] is cleared to 0, software can rely on the fact that the page has not been written" (APM vol. 2, 24593 rev. 3.46,
+section 5.4.2, physical page 621). Windows can then know that no processor holds a translation that allows writing. Times of
+the row from before and after that revision are not comparable; the tools still read the old logs, whose lines have none of
+these fields. `tlb_shootdown_protect` only reads as well and is a local call.
 
 The rows do not show **how** Windows reaches the other processors. That it sends an interrupt is an inference:
 the hypervisor offers no hypercall for it, and its CPUID leaf 8000_0008h answers EBX = 0, so the guest is not
 offered the broadcast instruction INVLPGB (bit 3; APM vol. 3, 24594 rev. 3.39, physical pages 1725 and 1985). The
-control's CPUID was not looked at. That a changed right is seen on the other processor is not checked either: the
-page stays readable for the helpers throughout.
+control's CPUID was not looked at.
 
-**Was the other processor reached?** The times of `tlb_remote_protect` do not say so; the exit rows of a profile
-pass do. An interrupt between two vCPUs leaves these exits, read from the firmware:
+**Was the other processor reached?** `tlb_remote_protect` answers this itself, in both arms. For the other rows the exit rows
+of a profile pass do. An interrupt between two vCPUs leaves these exits, read from the firmware:
 
 | Exit | On | Why |
 |---|---|---|
@@ -224,22 +253,27 @@ pass do. An interrupt between two vCPUs leaves these exits, read from the firmwa
 | `0x61` (NMI) | the receiver | the hypervisor makes a vCPU that is running guest code leave it (`firmware/stock_kick.h`) |
 | `0x400` (NPF) | the receiver | its write to the end-of-interrupt register |
 
-A helper that only reads makes no exit of its own, so in the window `tlb_remote_protect` look at `exits_per_unit` of `0x61`
-in `hvbench-exit-profile.csv`, and at the exits of vCPU 1 in `hvbench-vcpus.csv`. With two processors:
+Look at `exits_per_unit` of `0x61` in `hvbench-exit-profile.csv`, and at the exits of the other vCPUs in `hvbench-vcpus.csv`.
+Expected are one per unit and helper for `ipi_broadcast_flush` and `tlb_remote_decommit`, and one per two units and helper for
+`tlb_remote_protect`, whose taking needs a message and whose giving need not have one. The architecture allows that: an entry
+from which a restriction is removed needs no invalidation, because "current AMD64 processors" walk the tables again before
+they report a page fault. After any other change it is unpredictable whether the old or the new entry is used until an
+invalidation is performed (APM vol. 2, 24593 rev. 3.46, §5.5.3, physical pages 624 and 625). The helpers' access violations
+add no exit of their own: a fault from the guest's page tables goes to the guest unless the hypervisor intercepts #PF
+(15.25.7, physical page 1038), and this one does not (`firmware/stock_exit_policy.h`).
 
-- about 0.5 per unit: the other processor was interrupted when the right was taken away and not when it was given back.
-  The architecture allows this. An entry from which a restriction is removed needs no invalidation: "current AMD64
-  processors" walk the tables again before they report a page fault. After any other change it is unpredictable whether
-  the old or the new entry is used until an invalidation is performed (APM vol. 2, 24593 rev. 3.46, §5.5.3, physical
-  pages 624 and 625). That Windows makes use of this is an inference;
-- about 1: in both directions;
-- near 0, with few exits on vCPU 1: it was not reached, and the row measured a local call.
+Seen, `0x61` per unit in the profile pass:
 
-Compare with `tlb_shootdown_protect` in the same log, where no helper runs. A few `0x61` belong to neither row: clock
-interrupts for the other processor cause them too. A receiver that is already in the hypervisor, or halted, is told
-without a `0x61`, so the count is a lower bound. That vCPU 1 is the helper's processor follows from the order in which the
-firmware lists the processors and is an inference. No such window has been recorded yet, so the three figures are
-expectations.
+| Row | Trial 320, two processors | Trial 321, four processors |
+|---|---|---|
+| `ipi_broadcast_flush` | 0.83 (11,912 in 14,336 units) | 3.08 (22,113 in 7,168) |
+| `tlb_remote_decommit` | 1.05 (15,083 in 14,336) | 3.06 (21,968 in 7,168) |
+| `tlb_remote_protect` as it was, helpers that read | 0 in 1,835,008; vCPU 1 made no exit at all | 0.00001 (20 in 1,835,008) |
+| `tlb_remote_protect` as it is | not recorded yet | not recorded yet |
+
+A few `0x61` belong to no row: clock interrupts for another processor cause them too. A receiver that is already in the
+hypervisor, or halted, is told without a `0x61`, so the count is a lower bound. That vCPU 1 is a helper's processor follows
+from the order in which the firmware lists the processors and is an inference.
 
 **State isolation.** `vcpu_state_isolation` binds one thread to each processor. Each thread loads the 15
 general registers other than RSP, XMM0-XMM15, ST(0)-ST(7), MXCSR and the x87 control word with values no other
@@ -982,6 +1016,9 @@ does not identify the hypervisor image.
 | `line N: lfence_serializing and tsc_invariant must be 0, 1 or unknown` | an ordering fact the program cannot print |
 | `<arm> run: <row> unsupported (reason=...) on a run with N processors` | a row that needs a second processor was skipped although the run header counts more than one |
 | `line N: vcpu_state_isolation faults add up to N, check is M` | the five counts of the row do not make its `check` |
+| `line N: tlb_remote_protect faults add up to N, check is M` | the four counts of the row do not make its `check` |
+| `line N: tlb_remote_protect shows N fault(s) of M helper(s) for K taking(s) in ...` | a taking without an access violation of every helper, or fewer takings or helpers than the units and processors need |
+| `hv run: row tlb_remote_protect ... failed: status=skipped ... reason=helper_not_reached` | a helper went on writing after the right was taken away, or did not write again after it was given back |
 | `line N: vcpu_state_isolation made N comparison(s) on M processors` | a clean result with fewer comparisons than processors |
 | `whole run: guest QPC span ... shorter/longer than the hypervisor reference span ...`, `whole run: ref_check=... contradicts its numbers` | the guest's QPC against the reference between the two `LATCH_TOTAL` requests |
 | `<arm> run: run_ref_100ns=N is not the reference span between the two total windows ...` | the whole-run reference span does not follow from the two total windows |

@@ -906,6 +906,9 @@ def rounds_text(max_ticks=25, late=0, result=None):
 def with_processor_rows(text, tsc_per_tick, unsupported=(), rounds=rounds_text()):
     """@text, an invented cohort log, with the five rows behind its table; those named are unsupported."""
     table, lines = len(synthetic_hvbench.COHORT_WORKLOADS), ''
+    helpers = int(re.search(r' cpus=(\d+) ', text)[1]) - 1
+    protect = (f' protect_takes=1500 protect_helpers={helpers} protect_faults={1500 * helpers} protect_failed=0 '
+               'protect_unseen=0 protect_late_writes=0 protect_same_processor=0')
     for n, (name, unit, ratio) in enumerate(PROCESSOR_TABLE):
         head = f'HVBENCH v=1 workload={name} index={table + n} unit={unit} ratio={ratio} '
         if name in unsupported:
@@ -918,7 +921,8 @@ def with_processor_rows(text, tsc_per_tick, unsupported=(), rounds=rounds_text()
                   f'qpc_hz=10000000 qpc_ns={ticks * 100} tsc_cycles={ticks * tsc_per_tick} '
                   + ''.join(f'{k}_per_unit_{s}={v:.3f} ' for k, v in (('ns', ns), ('tsc', tsc)) for s in ('p50', 'min', 'max'))
                   + 'check=0x0 errors=0 calib_units=0 check_kind=failed_units'
-                  + {'vcpu_state_isolation': CLEAN_STATE, 'ipi_wake_pingpong': rounds}.get(name, '') + '\n')
+                  + {'vcpu_state_isolation': CLEAN_STATE, 'ipi_wake_pingpong': rounds,
+                     'tlb_remote_protect': protect}.get(name, '') + '\n')
     text = text.replace(f' rows={table} ', f' rows={table + 5} ').replace(f' workloads={table} ', f' workloads={table + 5} ')
     return text.replace('HVBENCH_END', lines + 'HVBENCH_END')
 
@@ -1029,6 +1033,41 @@ class TestProcessorRows(unittest.TestCase):
                 self.validate(wrong)
         with self.assertRaisesRegex(ValueError, 'missing rounds_late$'):
             self.validate(lambda t: t.replace(' rounds_late=0', ''))
+
+    def test_a_taking_that_the_helper_did_not_feel_is_no_result(self):
+        for old, new, shown in ((' protect_faults=1500 ', ' protect_faults=0 ', '0 fault(s) of 1 helper(s) for 1500 taking(s)'),
+                                (' protect_faults=1500 ', ' protect_faults=1499 ', '1499 fault(s) of 1 helper(s) for 1500'),
+                                (' protect_takes=1500 ', ' protect_takes=0 ', '1500 fault(s) of 1 helper(s) for 0 taking(s)'),
+                                (' protect_helpers=1 protect_faults=1500 ', ' protect_helpers=0 protect_faults=0 ',
+                                 '0 fault(s) of 0 helper(s) for 1500 taking(s)'),
+                                (' protect_takes=1500 protect_helpers=1 protect_faults=1500 ',
+                                 ' protect_takes=1 protect_helpers=1 protect_faults=1 ', '1 fault(s) of 1 helper(s) for 1 taking(s)')):
+            with self.subTest(new=new), self.assertRaisesRegex(
+                    ValueError, rf'tlb_remote_protect shows {re.escape(shown)}.* in 3000 units on 2 processors$'):
+                self.validate(lambda t: t.replace(old, new))
+        with self.assertRaisesRegex(ValueError, 'tlb_remote_protect faults add up to 3, check is 0$'):
+            self.validate(lambda t: t.replace(' protect_same_processor=0', ' protect_same_processor=3'))
+        bad = lambda t: re.sub(r'(workload=tlb_remote_protect .*) check=0x0 errors=0 (.*) protect_same_processor=0',
+                               r'\1 check=0x3 errors=3 \2 protect_same_processor=3', t)
+        with self.assertRaisesRegex(ValueError, r'hv run: row tlb_remote_protect \(index 15\) failed: 3 failed unit\(s\) in its '
+                                                r'timed batches \(check=0x3\) \[failed 0, unseen 0, late writes 0, same processor 3\]'):
+            self.validate(bad)
+        with self.assertRaisesRegex(ValueError, 'missing protect_unseen$'):
+            self.validate(lambda t: t.replace(' protect_unseen=0', ''))
+        # the logs of trials 320 and 321 have none of the fields and stay readable
+        self.assertEqual(self.validate(lambda t: re.sub(r' protect_\w+=\d+', '', t))['result'], 'VALID')
+
+    def test_the_proof_of_the_takings_reaches_the_csv(self):
+        columns = ('protect_takes', 'protect_helpers', 'protect_faults')
+        paths = processor_pair(self.tmp.name)
+        cells = {(r['arm'], r['workload']): tuple(r[c] for c in columns)
+                 for r in results.workload_rows(results.load(*paths, 'synthetic'))}
+        for arm in ('hv', 'nohv'):
+            self.assertEqual(cells.pop((arm, 'tlb_remote_protect')), (1500, 1, 1500))
+        self.assertEqual(set(cells.values()), {('',) * 3})
+        for path in paths[:2]:  # an earlier program: the columns of before
+            path.write_text(re.sub(r' protect_\w+=\d+', '', path.read_text(encoding='utf-8')), encoding='utf-8', newline='')
+        self.assertFalse(set(columns) & set(results.workload_rows(results.load(*paths, 'synthetic'))[0]))
 
     def test_a_register_that_came_back_wrong_fails_the_run_by_its_kind(self):
         bad = lambda t: re.sub(r'(workload=vcpu_state_isolation .*) check=0x0 errors=0 (.*) state_sse=0 ',

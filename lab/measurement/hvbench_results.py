@@ -136,6 +136,9 @@ PROCESSOR_ROWS = ('tsc_cross_lp_monotonic', 'ipi_wake_pingpong', 'ipi_broadcast_
 WAKE_ROW = 'ipi_wake_pingpong'
 WAKE_FIELDS = ('round_max_ticks', 'round_max_ns', 'round_bound_ns', 'rounds_late', 'round_result')
 STATE_FAULTS = ('state_gpr', 'state_sse', 'state_x87', 'state_control', 'state_idle')  # their sum is the row's check
+PROTECT_ROW = 'tlb_remote_protect'
+PROTECT_FAULTS = ('protect_failed', 'protect_unseen', 'protect_late_writes', 'protect_same_processor')  # so is theirs
+PROTECT_FIELDS = ('protect_takes', 'protect_helpers', 'protect_faults') + PROTECT_FAULTS
 
 # AMD64 APM vol. 2 Appendix C, Table C-1 (24593 r3.46). Ranges are generated, the rest is the table.
 EXIT_NAMES = {0x60: 'INTR', 0x61: 'NMI', 0x62: 'SMI', 0x63: 'INIT', 0x64: 'VINTR', 0x65: 'CR0_SEL_WRITE',
@@ -320,6 +323,18 @@ def parse_log(text):
                         and late == (record['rounds_late'] > 0) and record['rounds_late'] <= record['units']
                         and record['round_result'] == ('late' if late else 'ok'),
                         f'line {number}: {WAKE_ROW} longest round, late rounds and result do not agree')
+            # the program of trials 320 and 321 printed none of these: its row reached no other processor
+            if record['workload'] == PROTECT_ROW and any(k in record for k in PROTECT_FIELDS):
+                need(record, PROTECT_FIELDS, number)
+                faults = sum(record[k] for k in PROTECT_FAULTS)
+                require(faults == record['check'], f'line {number}: {PROTECT_ROW} faults add up to {faults}, check is '
+                                                   f'{record["check"]}')
+                require(faults or 2 * record['protect_takes'] == record['units'] and
+                        record['protect_helpers'] == run['run']['cpus'] - 1 and
+                        record['protect_faults'] == record['protect_takes'] * record['protect_helpers'],
+                        f'line {number}: {PROTECT_ROW} shows {record["protect_faults"]} fault(s) of '
+                        f'{record["protect_helpers"]} helper(s) for {record["protect_takes"]} taking(s) in '
+                        f'{record["units"]} units on {run["run"]["cpus"]} processors')
             if 'check_kind' in record:
                 require(record['check_kind'] in CHECK_KINDS,
                         f'line {number}: unknown check_kind {record["check_kind"]!r}')
@@ -641,7 +656,9 @@ def row_states(run, other=None):
             if kind == 'failed_units' and w['check']:
                 faults.append(f'{w["check"]} failed unit(s) in its timed batches (check=0x{w["check"]:x})' +
                               (' [' + ', '.join(f'{k[6:]} {w[k]}' for k in STATE_FAULTS) + ']'
-                               if STATE_FAULTS[0] in w else ''))
+                               if STATE_FAULTS[0] in w else
+                               ' [' + ', '.join(f'{k[8:].replace("_", " ")} {w[k]}' for k in PROTECT_FAULTS) + ']'
+                               if PROTECT_FAULTS[0] in w else ''))
             if w.get('errors'):
                 what = {'clock': 'clock faults', 'failed_units': 'failed units'}.get(kind)
                 faults.append(f'errors={w["errors"]}' + (f' ({what}, calibration included)' if what else ''))
@@ -1650,10 +1667,12 @@ def write_csv(path, rows, origin):
 def workload_rows(data):
     """Every workload line of every run, measured or unsupported, with its run and source. state is the
     row's row_states() state; wire_xprof_read, not a row of the table, has none. The four columns of the late
-    wake-ups are there when a run has them, and empty in every line but WAKE_ROW's."""
+    wake-ups are there when a run has them, and empty in every line but WAKE_ROW's; so are the three that
+    prove PROTECT_ROW."""
     rows = []
     arms = (('hv', data['hv_runs']), ('nohv', data['nohv_runs']))
     recorded = any(wake_rounds(run[arm]) for arm, runs in arms for run in runs)
+    proven = any('protect_takes' in w for arm, runs in arms for run in runs for w in run[arm]['workloads'])
     for arm, runs in arms:
         for index, run in enumerate(runs):
             states = {s['index']: s['state'] for s in row_states(run[arm])}
@@ -1666,7 +1685,8 @@ def workload_rows(data):
                                  **{k: w.get(k, '') for k in WORKLOAD_FIELDS + STAT_FIELDS + ('errors', 'calib_units')},
                                  **(dict(rounds=w['units'] if 'rounds_late' in w else '',
                                          **{k: w.get(k, '') for k in ('rounds_late', 'round_bound_ns', 'round_max_ns')})
-                                    if recorded else {})))
+                                    if recorded else {}),
+                                 **({k: w.get(k, '') for k in PROTECT_FIELDS[:3]} if proven else {})))
     return rows
 
 
