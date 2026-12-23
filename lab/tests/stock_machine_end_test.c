@@ -54,7 +54,14 @@ static void step(char c) { const size_t n=strlen(steps); if (n+1<sizeof(steps)) 
 static void stock_uart(const char *s) { strcat_s(serial,sizeof(serial),s); }
 static __declspec(noreturn) void fail(const char *reason) { failed=reason; longjmp(out,1); }
 static const char *onvme_shutdown(void) { step('D'); return m.disk; }
-static const char *stock_disk_report(void) { return m.lost; }
+typedef struct { int unused; } StockBoard;
+typedef struct { int unused; } StockVcpu;
+static StockBoard stock_board;
+static StockVcpu stock_vcpu0;
+static const char *stock_disk_report(const StockBoard *board, const StockVcpu *v)
+{
+    return board==&stock_board && v==&stock_vcpu0 ? m.lost : "REPORT OF ANOTHER VCPU";
+}
 static UINT8 in_byte(UINT16 port)
 {
     if (port!=COM1+5 || m.busy-->0) return 0x20;

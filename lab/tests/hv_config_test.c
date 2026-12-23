@@ -34,6 +34,7 @@ _Static_assert(HvCfgNpt == 0x01 && HvCfgEvent == 0x02 && HvCfgCpu == 0x04 && HvC
                HvCfgDisk == 0x10 && HvCfgBoot == 0x20 && HvCfgCounters == 0x40 && HvCfgProfile == 0x80 &&
                HvCfgAll == 0xff, "component bits");
 _Static_assert(HvCfgForcedExit == 0x100, "the forced exit's bit is above every component's and not in HvCfgAll");
+_Static_assert(HvCfgDiskCache == 0x400, "so is the disk cache's; 0x200 is the guest reset's");
 #ifndef EXPECT_FIX
 #define EXPECT_FIX 0 /* no fixture guest and no fault */
 #endif

@@ -156,7 +156,7 @@ static int disk_error_interrupt(void)
     static uint8_t memory[0x3000]; /* command list at 1000h, command table at 2000h */
     Q35LowRam ram={0};
     ram.backing_pa=(uint64_t)(uintptr_t)memory;
-    memory[0x1000]=5; memory[0x1009]=0x20; memory[0x2000]=0x27; memory[0x2002]=0xe7;
+    memory[0x1000]=5; memory[0x1009]=0x20; memory[0x2000]=0x27; memory[0x2001]=0x80; memory[0x2002]=0xe7;
     const uint32_t Abar=0xc1000000u;
     static const struct { uint32_t ghc, enable; int taken; } cases[]={{2,1u<<30,1},{2,1,0},{0,1u<<30,0}};
     for (unsigned i=0;i<3;++i) {
@@ -168,6 +168,12 @@ static int disk_error_interrupt(void)
         CHECK(mmio_write(&b,Abar+0x118,4,1) && mmio_write(&b,Abar+0x138,4,1));
         CHECK(b.ahci.cmd_fail==1 && mmio_eq(&b,Abar+0x110,4,1u<<30));
         CHECK(vapic.irr[3]==(cases[i].taken?2u:0u));
+        /* Clearing IS alone leaves PxIS pending: the interrupt comes again. */
+        vapic.irr[3]=0;
+        CHECK(mmio_write(&b,Abar+8,4,1) && vapic.irr[3]==(cases[i].taken?2u:0u));
+        CHECK(mmio_write(&b,Abar+0x110,4,1u<<30) && mmio_write(&b,Abar+8,4,1) && mmio_eq(&b,Abar+8,4,0));
+        vapic.irr[3]=0;
+        CHECK(mmio_eq(&b,Abar+8,4,0) && !vapic.irr[3]);
     }
     vapic.irr[3]=0;
     return 0;

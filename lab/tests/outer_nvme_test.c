@@ -4,7 +4,8 @@
  * device, VM or UEFI is involved: nothing here says how a controller behaves.
  *
  * cl /nologo /std:c11 /W4 /WX /TC lab\tests\outer_nvme_test.c /Fobuild\outer_nvme_test.obj /Febuild\outer_nvme_test.exe
- * With /DHV_FAULT_DISK=1 it also covers the injected loss of the disk-lost image. */
+ * With /DHV_FAULT_DISK=1 it also covers the injected loss of the disk-lost image,
+ * with /DHV_DISK_CACHE=1 the flush to a drive that reports no cache. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -58,8 +59,32 @@ static void device(void)
     if (regs[SQ_DOORBELL]==onvme_iosq_tail) complete(fake.done_status);
 }
 static void controller(void);
+static int bring_up;     /* the controller answers onvme_init() */
+static UINT8 bring_vwc;  /* byte 525 of its controller data; every look-alike holds the opposite */
+/* Its namespace: size, number of formats less 1, FLBAS, and the format in use; every other format is unusable. */
+static struct { UINT64 nsze; UINT8 nlbaf, flbas, index; UINT32 format; } bring_ns={0x2800000,0,0,0,9u<<16};
+static void admin_device(void)
+{
+    regs[0x1c/4]=regs[0x14/4]&1u;
+    if (!regs[0x1000/4]) return;
+    const volatile UINT32 *cmd=(volatile UINT32 *)(onvme_asq+(onvme_asq_tail+ONVME_ADMIN_Q-1)%ONVME_ADMIN_Q*64);
+    if ((cmd[0]&0xff)==6) {
+        const UINT8 other=(UINT8)!bring_vwc;
+        memset(onvme_data,0,sizeof(onvme_data));
+        onvme_data[524]=onvme_data[526]=other;
+        onvme_data[525]=cmd[10]==1?bring_vwc:other;
+        if (!cmd[10] && cmd[1]==1) {
+            for (unsigned i=0;i<64;++i) *(UINT32 *)(onvme_data+128+4*i)=0x000c0008u;
+            *(UINT64 *)onvme_data=bring_ns.nsze; onvme_data[25]=bring_ns.nlbaf; onvme_data[26]=bring_ns.flbas;
+            *(UINT32 *)(onvme_data+128+4*bring_ns.index)=bring_ns.format;
+        }
+    }
+    volatile UINT32 *cq=(volatile UINT32 *)(onvme_acq+onvme_acq_head*16);
+    cq[3]=(UINT32)onvme_acq_phase<<16;
+}
 static void test_pause(void)
 {
+    if (bring_up) { admin_device(); return; }
     controller();
     if (++fake.polls==fake.done_at_poll) device();
 }
@@ -163,7 +188,7 @@ static int no_completion(void)
     cold();
     /* While nothing is lost, a three-page transfer writes the page list. */
     script(SECOND,0); fake.done_at_poll=1;
-    CHECK(onvme_buf_rw(FALSE,1,24,buffer) && list[0]==(UINT64)(UINTN)buffer+4096);
+    CHECK(onvme_buf_rw(FALSE,1,24,buffer,NULL) && list[0]==(UINT64)(UINTN)buffer+4096);
     cold(); script(SECOND,0);
     CHECK(!io(TRUE,0xba4f38ull,8,&st) && st==0xffff && onvme_lost && !fake.runaway && !fake.uneven);
     CHECK(fake.samples==61 && fake.now-START==60*SECOND);
@@ -174,7 +199,7 @@ static int no_completion(void)
     complete(0); script(SECOND,0);
     CHECK(!io(FALSE,9,1,&st) && st==0xffff && !fake.samples && !fake.polls);
     CHECK(onvme_iosq_tail==1 && onvme_iocq_head==0 && regs[SQ_DOORBELL]==1 && !regs[CQ_DOORBELL] && slot_empty(1));
-    CHECK(!onvme_buf_rw(FALSE,1,24,buffer) && !list[0] && onvme_lost_io.lba==0xba4f38ull);
+    CHECK(!onvme_buf_rw(FALSE,1,24,buffer,NULL) && !list[0] && onvme_lost_io.lba==0xba4f38ull);
     return 0;
 }
 static int no_clock(void)
@@ -233,6 +258,9 @@ static void shutdown_script(UINT32 sq_status, UINT32 cq_status, UINT64 done_at)
     onvme_asq_tail=onvme_acq_head=0; onvme_acq_phase=1;
     regs[0x14/4]=1u|(6u<<16)|(4u<<20)|(2u<<14); regs[0x1c/4]=1;
     onvme_clock=shutdown_clock;
+#if HV_DISK_CACHE
+    fake.done_at_poll=1; /* the flush is sent to a drive without a cache too, and ends well */
+#endif
 }
 #define CC_NORMAL (1u|(6u<<16)|(4u<<20)|(1u<<14))
 static int shutdown(void)
@@ -272,9 +300,18 @@ static int shutdown(void)
 static int flush(void)
 {
     UINT16 st=0x1234;
-    /* Without a volatile write cache nothing is sent, and it succeeds. */
     cold();
+#if HV_DISK_CACHE
+    /* The drive reports no cache and gets the Flush all the same; its answer counts. */
+    script(SECOND,SECOND);
+    CHECK(onvme_has_cache() && !onvme_vwc && onvme_flush(&st) && st==0 && regs[SQ_DOORBELL]==1 && *(UINT32 *)(onvme_iosq+4)==1);
+    script(SECOND,SECOND); fake.done_status=0x281;
+    CHECK(!onvme_flush(&st) && st==0x281 && regs[SQ_DOORBELL]==2);
+    onvme_ready=FALSE; CHECK(!onvme_has_cache()); /* no drive, no cache */
+#else
+    /* Without a volatile write cache nothing is sent, and it succeeds. */
     CHECK(onvme_flush(&st) && st==0 && slot_empty(0) && !regs[SQ_DOORBELL] && !fake.polls);
+#endif
     /* With one: opcode 00h for namespace 1, and the answer waits for the drive. */
     cold(); onvme_vwc=TRUE; script(SECOND,3*SECOND); st=0x1234;
     CHECK(onvme_flush(&st) && st==0 && fake.now-START==4*SECOND && regs[SQ_DOORBELL]==1); /* one more sample after the end */
@@ -288,6 +325,36 @@ static int flush(void)
     CHECK(!onvme_flush(&st) && st==0xffff && onvme_lost && onvme_lost_io.ms==60000);
     onvme_vwc=FALSE;
     CHECK(!onvme_flush(&st) && st==0xffff && regs[SQ_DOORBELL]==3);
+    return 0;
+}
+/* The write cache is byte 525 of the controller's data, not of the namespace's. */
+static int cache_reported(void)
+{
+    for (bring_vwc=0;bring_vwc<2;++bring_vwc) {
+        cold(); onvme_ready=FALSE; onvme_vwc=(BOOLEAN)!bring_vwc;
+        bring_up=1; const BOOLEAN up=onvme_init(); bring_up=0;
+        CHECK(up && onvme_vwc==bring_vwc);
+    }
+    return 0;
+}
+/* The size and the format of namespace 1: another sector size than 512, metadata
+ * or a size of 0 is refused by name, and no I/O queue is created. */
+static int namespace_checked(void)
+{
+    static const struct { UINT64 nsze; UINT8 nlbaf, flbas, index; UINT32 format; const char *refused; } cases[]={
+        {0x7800000,0,0,0,9u<<16,NULL},{0x123456789abcdef0ull,3,2,2,0x02090000u,NULL},{8,15,0x7f,15,9u<<16,NULL},{8,63,0x65,53,9u<<16,NULL},
+        {0,0,0,0,9u<<16,"DISK SIZE ZERO"},{0,0,0,0,0,"DISK SIZE ZERO"},{0x7800000,0,0,0,12u<<16,"DISK SECTOR SIZE"},
+        {0x7800000,1,1,0,9u<<16,"DISK SECTOR SIZE"},{0x7800000,0,0,0,0,"DISK SECTOR SIZE"},
+        {0x7800000,0,0,0,9u<<16|8,"DISK SECTOR SIZE"},{0x7800000,0,0,0,9u<<16|0x100,"DISK SECTOR SIZE"}};
+    for (unsigned i=0;i<sizeof cases/sizeof *cases;++i) {
+        cold(); onvme_ready=FALSE;
+        bring_ns.nsze=cases[i].nsze; bring_ns.nlbaf=cases[i].nlbaf; bring_ns.flbas=cases[i].flbas;
+        bring_ns.index=cases[i].index; bring_ns.format=cases[i].format;
+        bring_up=1; const BOOLEAN up=onvme_init(); bring_up=0;
+        CHECK(up==!cases[i].refused && onvme_ready==up && onvme_nsze==cases[i].nsze && onvme_asq_tail==(up?4u:1u));
+        CHECK(up ? !onvme_refused : onvme_refused && !strcmp(onvme_refused,cases[i].refused));
+        CHECK(onvme_nlbaf==cases[i].nlbaf && onvme_flbas==cases[i].flbas && (onvme_lbaf==cases[i].format || cases[i].flbas!=cases[i].index));
+    }
     return 0;
 }
 #if HV_FAULT_DISK
@@ -308,7 +375,8 @@ static int injected_loss(void)
 int main(void)
 {
     if (completion_already_there() || late_completion() || slow_records() || no_completion() ||
-        no_clock() || failed_status() || clock_goes_backwards() || flush() || shutdown()) return 1;
+        no_clock() || failed_status() || clock_goes_backwards() || flush() || cache_reported() ||
+        namespace_checked() || shutdown()) return 1;
 #if HV_FAULT_DISK
     if (injected_loss()) return 1;
 #endif

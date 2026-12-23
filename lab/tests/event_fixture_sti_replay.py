@@ -27,6 +27,10 @@ and that the guest's verdict fails when the model does not execute a
 crossing instruction, loses the store, reads another version, takes a stray
 vector inside the shadow, delivers the timer vector inside the shadow,
 loses it or never makes it pending.
+The three STEP cases use the base model's single-step trap: a first fetch, a
+store to a read+execute page and the push of the #DB frame onto one, each with
+RFLAGS.TF set. With the fault 'refuse-step' the model is a board whose owners
+refuse such a fault: the run ends at STEP-FETCH, after MMIO-READ has passed.
 With the fault 'refuse-shadow' the model is a board whose lazy page owners
 refuse a fault taken in an interrupt shadow: the run then ends at STI-WRITE
 with the board's stop, after PLAIN has passed.
@@ -61,7 +65,10 @@ VERSION = 0x00050014  # stock_xapic.h, register 30h
 TIMER = 0x42
 STRAY = 0x51       # a vector the guest has no handler for
 WAIT_LIMIT = 100000  # event_guest.asm EFS_WAIT_LIMIT
-CASES = ('PLAIN', 'STI-WRITE', 'STI-READ', 'STI-STORE', 'STI-IRQ', 'MMIO-WRITE', 'MMIO-READ')
+TF = 0x100
+DR6_STEP = 0xFFFF4FF0
+CASES = ('PLAIN', 'STI-WRITE', 'STI-READ', 'STI-STORE', 'STI-IRQ', 'MMIO-WRITE', 'MMIO-READ',
+         'STEP-FETCH', 'STEP-STORE', 'STEP-PUSH')
 # Trap page each crossing instruction starts on.
 CROSSING = {'PLAIN': 0, 'STI-WRITE': 1, 'STI-READ': 2, 'STI-IRQ': 3, 'MMIO-WRITE': 4, 'MMIO-READ': 5}
 STORE_INSN = b'\xfb\x41\x89\x86\x00\x08\x00\x00\xfa'  # STI; MOV [R14+800h],EAX; CLI
@@ -77,12 +84,14 @@ class StiBoard(base.Board):
     that case, inside its shadow), 'drop-shadow' (the shadow does not hold a
     pending vector back: the timer vector is delivered before the
     instruction after the STI), 'lose:42' (the timer vector is dropped),
-    'no-timer' (the one-shot never expires). `wait_limit` replaces the
+    'no-timer' (the one-shot never expires), 'refuse-step' (the board stops at
+    the first nested page fault taken with RFLAGS.TF set). `wait_limit` replaces the
     number of IRR reads the guest makes before it gives up."""
 
     def __init__(self, image, mode=MODE_STI, faults=(), trap_pages=None, wait_limit=None):
         self.fetched = []        # (rip, page): first fetch from a page
         self.shadow_faults = []  # (kind, rip, page): page fault taken in the shadow
+        self.step_faults = []    # (kind, rip, page): page fault taken with RFLAGS.TF set
         self.apic_log = []       # ('r', offset) / ('w', offset, value)
         self.previous = b''      # the instruction executed before the current one
         self.in_shadow = False   # the current instruction follows an STI
@@ -113,6 +122,17 @@ class StiBoard(base.Board):
             return True
         return False
 
+    def stepped(self, kind, rip, page):
+        """Record a page fault with TF set; True if the board refuses it."""
+        if not self.m.reg_read(x.UC_X86_REG_EFLAGS) & TF:
+            return False
+        self.step_faults.append((kind, rip, page))
+        if 'refuse-step' in self.faults:
+            self.pending = ('npf-stop',)
+            self.m.emu_stop()
+            return True
+        return False
+
     def on_code(self, m, address, size, user):
         self.in_shadow = self.previous == b'\xfb'
         self.previous = bytes(m.mem_read(address, size))
@@ -130,6 +150,8 @@ class StiBoard(base.Board):
         for page in sorted({address & ~(PAGE - 1), (address + size - 1) & ~(PAGE - 1)}):
             if self.rights[page] == RW:
                 if self.in_shadow and self.refuse('fetch', address, page):
+                    return
+                if self.stepped('fetch', address, page):
                     return
                 self.rights[page] = RX
                 self.fetched.append((address, page))
@@ -149,8 +171,10 @@ class StiBoard(base.Board):
         rip = m.reg_read(x.UC_X86_REG_RIP)
         if self.in_shadow:
             self.refuse('store', rip, page)
-        else:
+        elif not m.reg_read(x.UC_X86_REG_EFLAGS) & TF:
             self.stray_writes.append((rip, address))
+        elif self.stepped('store', rip, page):
+            return
         self.rights[page] = RWX
 
     # ---- devices ----
@@ -219,13 +243,20 @@ class EventFixtureStiReplay(unittest.TestCase):
             'EVENT:FIXTURE:STI:OK:CASE=STI-IRQ',
             'EVENT:FIXTURE:STI:OK:CASE=MMIO-WRITE',
             'EVENT:FIXTURE:STI:OK:CASE=MMIO-READ',
+            'EVENT:FIXTURE:STI:OK:CASE=STEP-FETCH',
+            'EVENT:FIXTURE:STI:OK:CASE=STEP-STORE',
+            'EVENT:FIXTURE:STI:OK:CASE=STEP-PUSH',
             'EVENT:FIXTURE:STI:PASS', ''])
         page = lambda n: trap + n * PAGE
         # First fetches, in order: the blob; the first stub's own page; then
         # one crossing per stub, each with its RIP five bytes before the end
         # of one page and the fetch from the next.
         self.assertEqual(b.fetched, [(code, code), (page(0) + STUB_AT, page(0))] +
-                         [(page(n) + CROSS_AT, page(n + 1)) for n in range(6)])
+                         [(page(n) + CROSS_AT, page(n + 1)) for n in range(6)] +
+                         [(page(7), page(7)), (page(8), page(8))])
+        # The first fetch from page 7 and the store to it are single-stepped;
+        # the call that arms page 8 is not.
+        self.assertEqual([(kind, at) for kind, _, at in b.step_faults], [('fetch', page(7)), ('store', page(7))])
         # Exactly four of the guest's page faults are taken in the shadow.
         self.assertEqual(b.shadow_faults, [
             ('fetch', page(1) + CROSS_AT, page(2)),
@@ -236,7 +267,10 @@ class EventFixtureStiReplay(unittest.TestCase):
         # line says its return RIP was the CLI after the crossing MOV of
         # STI-IRQ; test_timer_vector_delivered_inside_the_shadow_fails_sti_irq
         # shows the line fails for the other RIP.
-        self.assertEqual((b.delivered, b.interrupted), ([TIMER], []))
+        # Then the three single steps; only the frame of the last one meets a
+        # read+execute page.
+        self.assertEqual(b.delivered, [TIMER, 1, 1, 1])
+        self.assertEqual([(kind, vector, at) for kind, vector, _, at in b.interrupted], [('exception', 1, page(8))])
         self.assertEqual(bytes(b.m.mem_read(page(3) + AFTER_AT, 2)), b'\xfa\xc3')
         # The xAPIC accesses: before the two STIs; the one-shot, one read of
         # IRR and the handler's EOI; the two crossing ones; the final mask.
@@ -248,7 +282,7 @@ class EventFixtureStiReplay(unittest.TestCase):
         self.assertEqual(b.stray_writes, [])
         self.assertEqual(bytes(b.m.mem_read(page(0) + STORE_AT, 4)), bytes.fromhex('f4f3f2f1'))
         self.assertEqual(b.rights[code], RX)
-        self.assertEqual([b.rights[page(n)] for n in range(7)], [RWX] + [RX] * 6)
+        self.assertEqual([b.rights[page(n)] for n in range(9)], [RWX] + [RX] * 6 + [RWX] * 2)
         self.assert_halted(b)
 
     def test_stub_layout_in_the_trap_pages(self):
@@ -281,6 +315,31 @@ class EventFixtureStiReplay(unittest.TestCase):
         self.assertEqual((b.reg(x.UC_X86_REG_RAX), b.reg(x.UC_X86_REG_RCX)), (0, 0))
         self.assertEqual(b.rights[b.trap + 2 * PAGE], RW)
 
+    def test_board_that_refuses_a_stepped_fault_stops_at_step_fetch(self):
+        b = self.run_board(faults=['refuse-step'])
+        self.assertEqual(b.lines()[-2:], ['EVENT:FIXTURE:STI:OK:CASE=MMIO-READ', ''])
+        self.assertEqual(b.stop, 'NESTED PAGE FAULT')
+        page = b.trap + 7 * PAGE
+        self.assertEqual(b.step_faults, [('fetch', page, page)])
+        self.assertEqual((b.reg(x.UC_X86_REG_RIP), b.rights[page]), (page, RW))
+        self.assertTrue(b.reg(x.UC_X86_REG_EFLAGS) & TF)
+
+    def test_step_trap_lost_doubled_early_or_with_another_dr6_fails_the_cases(self):
+        for fault, count in (('lose:1', 0), ('twice:1', 2), ('step-b0', 1)):
+            lines = self.run_board(faults=[fault]).lines()
+            bad = [l for l in lines if ':FAIL:CASE=STEP-' in l]
+            self.assertTrue(bad, (fault, lines))
+            self.assertIn(':COUNT=%016X:' % count, bad[0])
+            self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
+            self.assertEqual(len([l for l in lines if ':OK:CASE=' in l and 'STEP' not in l]), 7, lines)
+        # 'step-early' moves the pushed RIP back by one byte. Behind the RET of
+        # STEP-FETCH that is the last byte of the guest's IRETQ, which this
+        # model does not run: the run ends there, before any STEP line.
+        b = StiBoard(IMAGE, faults=['step-early'])
+        self.assertRaises(base.Stop, b.run)
+        self.assertEqual(b.delivered, [TIMER, 1])
+        self.assertFalse([l for l in b.lines() if 'STEP' in l or l.endswith('PASS')])
+
     def test_timer_vector_delivered_inside_the_shadow_fails_sti_irq(self):
         # What a lost shadow looks like to the guest: the vector arrives at
         # the crossing MOV, ten bytes before the address it must arrive at.
@@ -290,11 +349,11 @@ class EventFixtureStiReplay(unittest.TestCase):
         self.assertIn('EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:COUNT=0000000000000001:RIP=%016X:WANT=%016X'
                       ':RAX=9192939495969798:WANT=9192939495969798' % (site, site + 10), lines)
         self.assertEqual(site + 10, b.trap + 3 * PAGE + AFTER_AT)
-        self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), 6, lines)
+        self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), len(CASES) - 1, lines)
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
         # the fetch fault of the MOV was still taken in the shadow, before the vector
         self.assertIn(('fetch', site, b.trap + 4 * PAGE), b.shadow_faults)
-        self.assertEqual(b.delivered, [TIMER])
+        self.assertEqual(b.delivered[0], TIMER)
 
     def test_lost_timer_vector_fails_sti_irq(self):
         b = self.run_board(faults=['lose:%x' % TIMER])
@@ -303,7 +362,7 @@ class EventFixtureStiReplay(unittest.TestCase):
         self.assertIn('EVENT:FIXTURE:STI:FAIL:CASE=STI-IRQ:COUNT=0000000000000000:RIP=0000000000000000:WANT=%016X'
                       ':RAX=9192939495969798:WANT=9192939495969798' % want, lines)
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
-        self.assertEqual(b.delivered, [])
+        self.assertNotIn(TIMER, b.delivered)
 
     def test_timer_that_never_expires_fails_sti_irq_without_running_its_stub(self):
         b = self.run_board(faults=['no-timer'], wait_limit=3)
@@ -326,7 +385,7 @@ class EventFixtureStiReplay(unittest.TestCase):
             self.assertTrue(bad[0].startswith(
                 'EVENT:FIXTURE:STI:FAIL:CASE=%s:RAX=0000000000000000:WANT=%016X:RCX=' % (case, rax)), bad[0])
             self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
-            self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), 6, lines)
+            self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), len(CASES) - 1, lines)
 
     def test_crossing_instruction_of_sti_irq_not_executed_fails_it(self):
         b = self.run_board(faults=['drop:STI-IRQ'])
@@ -357,7 +416,7 @@ class EventFixtureStiReplay(unittest.TestCase):
                       ':RCX=0000000000050015:WANT=0000000000050014', lines)
         self.assertIn('EVENT:FIXTURE:STI:FAIL:CASE=MMIO-READ:RAX=00000000E1E2E3E4:WANT=00000000E1E2E3E4'
                       ':RCX=0000000000050015:WANT=0000000000050014', lines)
-        self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), 5, lines)
+        self.assertEqual(len([l for l in lines if ':OK:CASE=' in l]), len(CASES) - 2, lines)
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:STI:FAIL', ''])
 
     def test_stray_vector_in_the_shadow_is_reported_and_ends_the_run(self):
@@ -373,7 +432,7 @@ class EventFixtureStiReplay(unittest.TestCase):
             self.assertEqual(b.stop, 'GUEST HLT')
 
     def test_wrong_mode_or_too_few_trap_pages_is_refused_by_the_guest(self):
-        for kw in ({'mode': 1}, {'mode': 2}, {'trap_pages': 6}):
+        for kw in ({'mode': 1}, {'mode': 2}, {'trap_pages': 8}):
             b = self.run_board(**kw)
             self.assertEqual(b.lines(), ['EVENT:FIXTURE:STI:FAIL:ENTRY', ''])
             self.assertEqual((b.fetched, b.shadow_faults), ([(b.cpu['rip'], b.cpu['rip'])], []))

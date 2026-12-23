@@ -40,8 +40,8 @@
  * board's own timer is dead behind its self-test (stock_fexit_start,
  * stock_uefi.h), so that a boot shows what lost interrupts look like. No forced
  * exit comes, each part fails with LOST at its first tick, and HV:FEXIT:TOTAL
- * counts one LOST for each. No entry is held back: the vector it would wait for
- * never comes.
+ * (an image with `counters`) counts one LOST for each. No entry is held back:
+ * the vector it would wait for never comes.
  *
  * Serial lines, one per part and never switched:
  *   HV:FEVT:<LOOP|INJECT|STEP|CLI|SHADOW|TPR>:<PASS|NOTSHOWN|FAIL:<reason>>

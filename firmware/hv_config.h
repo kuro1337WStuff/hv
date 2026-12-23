@@ -43,8 +43,10 @@
  * of HV_FAULT_DISK hold. No two of the three are built together.
  *
  * HV_FORCED_EXIT (build.cmd word `+forced-exit`) is not a component either:
- * it changes what the board does (stock_forced_exit.h). Its image also prints
- * the HV:FEXIT lines, which no component gates.
+ * it changes what the board does (stock_forced_exit.h). Of its HV:FEXIT lines
+ * SETUP and ON belong to `boot`, and N, SAMERIP=<number> and TOTAL to
+ * `counters`. The others report that something is wrong, and no component
+ * gates them.
  * HV_BUILD_DEBUG does not select it: it is 0 unless the build sets it, also
  * with nothing defined. With 0 the image holds no code, no object and no
  * string of it.
@@ -80,7 +82,8 @@
  * `HV:FWIMAGE:REFUSED`, `HV:MEMTYPE:REFUSED`, and `HV:REPEXE`, which a board
  * with several virtual processors never prints), `HV:FWIMAGE:VOID`,
  * `HV:NPT:LOOP`, which only such a board prints and which is no stop, the disk
- * lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the wire receipt `HV:WIRE`,
+ * lines `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:NVME:ERROR`,
+ * `HV:NVME:FLUSHERROR` and `HV:NVME:FORMAT`, the wire receipt `HV:WIRE`,
  * `HV:STOCK:RUN` and the configuration line `HV:CFG`. Evidence and the bench's
  * completion and stop rules depend on them.
  *
@@ -223,17 +226,28 @@
  * own local APIC timer and taking it as #VMEXIT(INTR)
  * (stock_forced_exit.h). Its MASK bit is HvCfgForcedExit; DEF never has it,
  * so MASK ^ DEF shows it. It combines with every preset, component, event
- * fixture guest, probe and fault word and with HV_STOCK_SMP = 1. It is not
- * built with HV_STOCK_SMP = 2: its rules are written for one processor that
- * runs a guest, and the kicks of several vCPUs use the NMI gate it replaces. */
+ * fixture guest, probe and fault word and with HV_STOCK_SMP = 1 and 2, but not
+ * with HV_APSTART_OBSERVE. With 2 every processor that runs a vCPU has a timer
+ * of its own. */
 #ifndef HV_FORCED_EXIT
 #define HV_FORCED_EXIT 0
 #endif
-#if HV_FORCED_EXIT && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2
-#error hv_config.h: HV_FORCED_EXIT is not built with HV_STOCK_SMP = 2
-#endif
 #if HV_FORCED_EXIT != 0 && HV_FORCED_EXIT != 1
 #error hv_config.h: HV_FORCED_EXIT is 0 or 1
+#endif
+
+/** 1 only in an image built with the word `+disk-cache`: the board treats the
+ * outer drive as one with a volatile write cache whatever the drive says
+ * (outer_nvme.h: onvme_has_cache), so the guest is told of a cache and its
+ * flushes reach the drive. For a machine whose drive has none: it shows the way
+ * of a flush, not that data is safe. `HV:NVME:INIT` keeps the drive's own VWC.
+ * Its MASK bit is HvCfgDiskCache; DEF never has it. It combines with every other
+ * word. */
+#ifndef HV_DISK_CACHE
+#define HV_DISK_CACHE 0
+#endif
+#if HV_DISK_CACHE != 0 && HV_DISK_CACHE != 1
+#error hv_config.h: HV_DISK_CACHE is 0 or 1
 #endif
 
 /** 1 only in the dxe-core-changed image: stock_firmware_judge
@@ -327,8 +341,8 @@
 #if HV_APSTART_OBSERVE && !HV_BUILD_DEBUG
 #error hv_config.h: HV_APSTART_OBSERVE is built with HV_BUILD_DEBUG = 1 only
 #endif
-#if HV_APSTART_OBSERVE && (defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE || HV_TSC_PROBE)
-#error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault or the TSC probe
+#if HV_APSTART_OBSERVE && (defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE || HV_TSC_PROBE || HV_FORCED_EXIT)
+#error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault, the TSC probe or the forced exit
 #endif
 
 /** 1 to 5 in the images reset-fixture, -kbc, -port92, -shutdown and -poweroff, 0
@@ -377,13 +391,15 @@ enum {
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
     HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll, so never in DEF */
-    HvCfgGuestReset = 1 << 9   /* nor is this one */
+    HvCfgGuestReset = 1 << 9,  /* nor is this one */
+    HvCfgDiskCache  = 1 << 10  /* nor this one */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
-                     HV_FORCED_EXIT * HvCfgForcedExit | HV_GUEST_RESET * HvCfgGuestReset)
+                     HV_FORCED_EXIT * HvCfgForcedExit | HV_GUEST_RESET * HvCfgGuestReset | \
+                     HV_DISK_CACHE * HvCfgDiskCache)
 /** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
  * in bench, whether selected by name or by `release +profile`. */
 #define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)

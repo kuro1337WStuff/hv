@@ -8,14 +8,15 @@ The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
 `-NAME-off`, fixture, fault word, `-tsc-probe[-negative]` or
 `-fexit-events[-negative|-lost]`, `-apstart-observe`, `-smp1` or `-smp2`,
-`-forced-exit`),
+`-forced-exit`, `-disk-cache`),
 so the check also holds the name to the contents. For each image:
 
 - a string of a component that is off must not be in the image (FAMILIES,
   MARKERS): a switched-off component leaves no string behind;
 - every family of a component that is on, and every line that is never
-  switched (stop lines, `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:WIRE`,
-  `HV:STOCK:RUN`, `HV:CFG`), must be there. The two disk lines are exact
+  switched (stop lines, `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:NVME:ERROR`,
+  `HV:NVME:FLUSHERROR`, `HV:NVME:FORMAT`, `HV:WIRE`,
+  `HV:STOCK:RUN`, `HV:CFG`), must be there. These five disk lines are exact
   entries, and so is `HV:NVME:FLUSH` of component `counters`; every other
   `HV:NVME:` string belongs to component `disk`;
 - the `HV:FAULT:` family belongs to the build word `clock-fault` alone: it
@@ -23,7 +24,8 @@ so the check also holds the name to the contents. For each image:
   components, and in no other image. `disk-lost` and `dxe-core-changed` have
   no string of their own;
 - the `HV:FEXIT:` lines and the stop names of the forced exit belong to the
-  build word `+forced-exit` (FAMILIES, FORCED). Two of the names may also be
+  build word `+forced-exit` (FAMILIES, FORCED); of the lines, those of a sound
+  run also need `boot` or `counters`. Two of the names may also be
   in an image with bring-up, whose own code uses them (FORCED_OR_SMP,
   with HV_STOCK_SMP = 2 also FORCED_OR_SMP2);
 - the `HV:TSCP:` families belong to the build words `tsc-probe` and
@@ -43,7 +45,8 @@ image of that fixture, 51h to 53h for the forced-exit guest (fexit-events,
 images, 70h for the observation of the processor start, 71h to 74h for an
 apstart-high, apstart-pages, apstart-io or apstart-real image, 80h for a
 dxe-core-changed image, 0 otherwise. The MASK field of a forced-exit image has
-bit 8 set; DEF does not. Strings do not prove the absence of code; that rests on
+bit 8 set, that of a disk-cache image bit 10; DEF has neither. The word
+`+disk-cache` adds no string. Strings do not prove the absence of code; that rests on
 the HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
 and its neighbours around their code.
@@ -136,6 +139,9 @@ FAMILIES = (
     ('HV:FAULT:*', ALWAYS, 'clock-fault'),    # the injected backward TSC values, first four of a run
     ('HV:NVME:LOST:W=', ALWAYS, None),        # a disk command whose completion was not seen
     ('HV:NVME:SLOW:W=', ALWAYS, None),        # a disk command that took 1 s or longer
+    ('HV:NVME:ERROR:W=', ALWAYS, None),       # a read or write that the drive failed
+    ('HV:NVME:FLUSHERROR:ST=', ALWAYS, None), # a flush that the drive failed
+    ('HV:NVME:FORMAT:NSZE=', ALWAYS, None),   # a drive the board refuses, before the stop
     ('HV:TSCP:CPU0:*', ALWAYS, 'probe'),      # the TSC probe's lines (stock_tsc_probe.h)
     ('HV:TSCP:NOEXIT:*', ALWAYS, 'probe'),
     ('HV:TSCP:OFFSET:*', ALWAYS, 'probe'),
@@ -143,7 +149,16 @@ FAMILIES = (
     ('HV:TSCP:DONE:*', ALWAYS, 'probe'),
     ('HV:TSCP:TRAP:*', ALWAYS, 'probe'),
     ('HV:TSCP:SMP:*', ALWAYS, 'probe-smp'),
-    ('HV:FEXIT:*', ALWAYS, 'forced-exit'),    # the forced exit's lines (stock_uefi.h)
+    ('HV:FEXIT:SETUP:*', 'boot', 'forced-exit'),    # the forced exit's lines (stock_uefi.h)
+    ('HV:FEXIT:ON:X2=', 'boot', 'forced-exit'),
+    ('HV:FEXIT:N=', 'counters', 'forced-exit'),
+    ('HV:FEXIT:SAMERIP=', 'counters', 'forced-exit'),
+    ('HV:FEXIT:TOTAL:EXITS=', 'counters', 'forced-exit'),
+    ('HV:FEXIT:SAMERIP:NOW=', ALWAYS, 'forced-exit'),   # these five say that something is wrong
+    ('HV:FEXIT:LOST:NOW=', ALWAYS, 'forced-exit'),
+    ('HV:FEXIT:TEST:PASSES=', ALWAYS, 'forced-exit'),
+    ('HV:FEXIT:STRAY:VECTOR=', ALWAYS, 'forced-exit'),
+    ('HV:FEXIT:GATE:VECTOR=', ALWAYS, 'forced-exit'),
     ('HV:FEVT:*', ALWAYS, 'fexit-guest'),     # the forced-exit guest's lines (fexit_fixture.h)
     ('HV:SHADOW:*', 'npt', None),
     ('HV:PEIBA=', 'npt', None),
@@ -222,6 +237,8 @@ GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATI
 # The same for smp_guest.asm: in both variants, and in the absent one alone.
 SMP_GUEST = ('SMP:FIXTURE:PASS', 'SMP:FIXTURE:SPIN:PASS', 'SMP:FIXTURE:APSTART:PASS', 'SMP:FIXTURE:FAIL:TRAP:')
 SMP_GUEST_ABSENT = ('SMP:FIXTURE:ABSENT:SENT:ID=',)
+# Two parts that need the forced exit: with `+forced-exit` only, and not in the absent variant (SMP_FIXTURE_FEXIT).
+SMP_GUEST_FEXIT = ('SMP:FIXTURE:COMPUTE:PASS', 'SMP:FIXTURE:RTC:PASS')
 # And for smp_stress_guest.asm.
 STRESS_GUEST = ('SMP:STRESS:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=', 'SMP:STRESS:TOUCH:PASS:CHECKS=',
                 'SMP:STRESS:RACE:PASS:ROUNDS=', 'SMP:STRESS:EVENTS:PASS', 'SMP:STRESS:EVENTS:SHOWS-NOTHING',
@@ -232,22 +249,25 @@ STRESS_GUEST = ('SMP:STRESS:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=', 'SMP:STRESS
 RESET_GUEST = ('RESET:FIXTURE:WAY=', 'RESET:FIXTURE:FAIL:STILL RUNNING', 'RESET:FIXTURE:FAIL:TRAP')
 
 
-def guest_markers(fixture):
-    """The guest strings of the fixture mode `fixture`, and those it must not hold."""
+def guest_markers(config):
+    """The guest strings of the configuration's fixture, and those it must not hold."""
+    fixture = config.fixture
     wanted = (GUEST if fixture in FIXTURES.values() else
               STRESS_GUEST if fixture == SMP_FIXTURES['smp-stress'] else
-              SMP_GUEST + (SMP_GUEST_ABSENT if fixture == SMP_FIXTURES['smp-fixture-absent'] else ())
+              SMP_GUEST + (SMP_GUEST_ABSENT if fixture == SMP_FIXTURES['smp-fixture-absent'] else
+                           SMP_GUEST_FEXIT if config.forced else ())
               if fixture in SMP_FIXTURES.values() else ())
-    return wanted, tuple(m for m in GUEST + SMP_GUEST + SMP_GUEST_ABSENT + STRESS_GUEST if m not in wanted)
+    every = GUEST + SMP_GUEST + SMP_GUEST_ABSENT + SMP_GUEST_FEXIT + STRESS_GUEST
+    return wanted, tuple(m for m in every if m not in wanted)
 
 
 class Config:
     """One build configuration: preset base, component switches, fixture mode, bring-up (HV_STOCK_SMP), fault word
-    of the one-processor board or of the table protocol, probe word, forced exit, observation word."""
+    of the one-processor board or of the table protocol, probe word, forced exit, observation word, reported cache."""
 
-    def __init__(self, base, switches, fixture=0, smp=0, fault='', smp_fault='', probe='', forced=0, observe=''):
+    def __init__(self, base, switches, fixture=0, smp=0, fault='', smp_fault='', probe='', forced=0, observe='', cache=0):
         self.base, self.switches, self.fixture, self.smp, self.fault = base, dict(switches), fixture, smp, fault
-        self.smp_fault, self.probe, self.forced, self.observe = smp_fault, probe, forced, observe
+        self.smp_fault, self.probe, self.forced, self.observe, self.cache = smp_fault, probe, forced, observe, cache
 
     @property
     def debug(self):
@@ -274,7 +294,8 @@ class Config:
         for word in (self.fault, self.smp_fault, self.probe, self.observe):
             if word:
                 tag += '-' + word
-        return f'L1STOCKUEFI-{tag}{f"-smp{self.smp}" if self.smp else ""}{"-forced-exit" if self.forced else ""}.EFI'
+        return (f'L1STOCKUEFI-{tag}{f"-smp{self.smp}" if self.smp else ""}{"-forced-exit" if self.forced else ""}'
+                f'{"-disk-cache" if self.cache else ""}.EFI')
 
     def cfg_line(self):
         """The `HV:CFG` line the image prints (l1_handoff.c: stock_config_line)."""
@@ -284,7 +305,8 @@ class Config:
                0x40 + SMP_FAULTS[self.smp_fault] if self.smp_fault else
                PROBES[self.probe][0] if self.probe else OBSERVE_FIX if self.observe else
                APSTART_FIX.get(self.fixture, self.fixture))
-        fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask() | self.forced << 8 | self.reset << 9),
+        fields = (('V', 1), ('DEBUG', self.debug),
+                  ('MASK', self.mask() | self.forced << 8 | self.reset << 9 | self.cache << 10),
                   ('DEF', self.mask(default)),
                   ('OPT', 1 if self.debug else 2), ('FIX', fix), ('SMP', self.smp))
         return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in fields)
@@ -319,7 +341,7 @@ def config_of_words(words):
             if observe:
                 raise ValueError('a second observation word')
             observe = word
-        elif word == '+smp2' or word[:1] in '+-' and word[1:] in COMPONENTS + ('smp', 'forced-exit'):
+        elif word == '+smp2' or word[:1] in '+-' and word[1:] in COMPONENTS + ('smp', 'forced-exit', 'disk-cache'):
             name, value = ('smp', 2) if word == '+smp2' else (word[1:], int(word[0] == '+'))
             if asked.setdefault(name, value) != value:
                 raise ValueError(f'contradictory: {name}')
@@ -327,8 +349,9 @@ def config_of_words(words):
             raise ValueError(f'word: {word}')
     smp = asked.pop('smp', 2 if fixture in SMP_FIXTURES.values() or observe else 0)
     forced = asked.pop('forced-exit', 0)
+    cache = asked.pop('disk-cache', 0)
     switches = {**PRESETS[preset], **asked}
-    return validated(Config(base_of(preset, switches), switches, fixture, smp, fault, smp_fault, probe, forced, observe))
+    return validated(Config(base_of(preset, switches), switches, fixture, smp, fault, smp_fault, probe, forced, observe, cache))
 
 
 def validated(config):
@@ -349,8 +372,8 @@ def validated(config):
         raise ValueError('the observation image without debug or HV_STOCK_SMP = 2, or with another guest or fault')
     if config.probe and config.probe not in TSC_PROBES and config.smp:
         raise ValueError('the forced-exit guest or the reset fixture with smp')
-    if config.forced and config.smp == 2:
-        raise ValueError('the forced exit with HV_STOCK_SMP = 2')
+    if config.forced and config.observe:
+        raise ValueError('the observation image with the forced exit')
     return config
 
 
@@ -360,7 +383,7 @@ def base_of(preset, switches):
 
 
 NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(?:-(%s))?(?:-(%s))?'
-                  r'(?:-(apstart-observe))?(?:-smp([12]))?(-forced-exit)?\.EFI\Z'
+                  r'(?:-(apstart-observe))?(?:-smp([12]))?(-forced-exit)?(-disk-cache)?\.EFI\Z'
                   % ('|'.join(COMPONENTS), '|'.join(sorted((*FIXTURES, *SMP_FIXTURES), key=len, reverse=True)),
                      '|'.join((*FAULTS, *SMP_FAULTS)), '|'.join(sorted(PROBES, key=len, reverse=True))), re.I)
 
@@ -370,7 +393,7 @@ def config_of_name(file_name):
     match = NAME.match(file_name)
     if not match:
         raise ValueError(f'not a stock image name: {file_name}')
-    base, deviations, fixture, fault, probe, observe, smp, forced = match.groups()
+    base, deviations, fixture, fault, probe, observe, smp, forced, cache = match.groups()
     switches = dict(PRESETS[base.lower()])
     for name, state in re.findall(r'-(\w+)-(on|off)', deviations.lower()):
         switches[name] = int(state == 'on')
@@ -378,7 +401,7 @@ def config_of_name(file_name):
     config = validated(Config(base_of(base.lower(), switches), switches,
                               {**FIXTURES, **SMP_FIXTURES}[fixture.lower()] if fixture else 0, int(smp or 0),
                               fault if fault in FAULTS else '', fault if fault in SMP_FAULTS else '',
-                              (probe or '').lower(), int(bool(forced)), (observe or '').lower()))
+                              (probe or '').lower(), int(bool(forced)), (observe or '').lower(), int(bool(cache))))
     if config.name().lower() != file_name.lower():
         raise ValueError(f'{file_name} is not the name of its configuration ({config.name()})')
     return config
@@ -436,7 +459,7 @@ def check(image, config):
         shared = config.smp and marker in FORCED_OR_SMP or config.smp == 2 and marker in FORCED_OR_SMP2
         if present != bool(config.forced) and not (present and shared):
             errors.append(f'{marker!r} (forced exit) is {"unexpected" if present else "missing"}')
-    wanted, unwanted = guest_markers(config.fixture)
+    wanted, unwanted = guest_markers(config)
     errors += [f'{m!r} (fixture guest) is missing' for m in wanted if m.encode() not in image]
     errors += [f'{m!r} (fixture guest) is unexpected' for m in unwanted if m.encode() in image]
     errors += [f'{m!r} (reset fixture) is in the wrong image or missing' for m in RESET_GUEST
@@ -469,14 +492,20 @@ MATRIX = (*([base] for base in PRESETS),
           *([base, probe] for base in PRESETS for probe in (*TSC_PROBES, *FEXIT_GUESTS)),
           ['debug', 'reset-fixture'], *(['release', guest] for guest in RESET_GUESTS),
           *(['debug', probe, '+smp'] for probe in TSC_PROBES), ['release', '+smp', 'tsc-probe'],
-          *([base, '+forced-exit'] for base in PRESETS),
+          *([base, '+forced-exit'] for base in PRESETS), ['release', '+counters', '+forced-exit'],
+          ['release', '+boot', '+forced-exit'],
           *(['release', probe, '+forced-exit'] for probe in (*TSC_PROBES, *FEXIT_GUESTS)),
           ['release', '+smp', '+forced-exit'],
           # HV_STOCK_SMP = 2: they link only with the run loop's StockSmpRunAp.
           ['debug', '+smp2'], ['release', '+smp2'],
           *([base, fixture] for base in PRESETS for fixture in SMP_FIXTURES),
           *(['release', 'smp-stress', fault] for fault in SMP_FAULTS),
-          ['debug', OBSERVE], ['debug', '-npt', '-boot', OBSERVE])
+          ['debug', OBSERVE], ['debug', '-npt', '-boot', OBSERVE],
+          *([base, '+smp2', '+forced-exit'] for base in PRESETS), ['release', '+counters', '+smp2', '+forced-exit'],
+          *(['debug', fixture, '+forced-exit'] for fixture in SMP_FIXTURES),
+          *(['release', 'smp-stress', fault, '+forced-exit'] for fault in SMP_FAULTS),
+          *([base, '+disk-cache'] for base in PRESETS), ['release', '+disk', '+counters', '+disk-cache'],
+          ['release', '+disk', '+counters', '+smp2', '+forced-exit', '+disk-cache'])
 # Command suffix, environment HV_STOCK_SMP, expected reason.
 REFUSED = (
     ('', '', 'requires debug, release or bench'),
@@ -555,9 +584,7 @@ REFUSED = (
     ('release reset-fixture reset-fixture-kbc', '', 'a second probe word, reset-fixture-kbc'),
     ('debug reset-fixture-shutdown +smp2', '', 'The reset fixture is not built with per-processor bring-up'),
     ('release reset-fixture disk-lost', '', 'The reset fixture is not built with a fault word'),
-    ('release +forced-exit +smp2', '', 'The forced exit is not built with HV_STOCK_SMP = 2'),
-    ('debug +forced-exit', '2', 'The forced exit is not built with HV_STOCK_SMP = 2'),
-    ('bench smp-fixture +forced-exit', '', 'The forced exit is not built with HV_STOCK_SMP = 2'),
+    ('debug apstart-observe +forced-exit', '', 'The apstart-observe image is not built with the forced exit'),
     ('release tsc-probe +smp2', '', 'The TSC probe is not built with HV_STOCK_SMP = 2'),
     ('debug tsc-probe-negative', '2', 'The TSC probe is not built with HV_STOCK_SMP = 2'),
     ('release apstart-observe', '', 'The apstart-observe image is built with debug only'),
@@ -570,6 +597,7 @@ REFUSED = (
     ('debug apstart-observe disk-lost', '', 'The disk fault is not built with per-processor bring-up'),
     ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
     ('release +forced-exit -forced-exit', '', 'Contradictory stock firmware build arguments for forced-exit'),
+    ('release +disk-cache -disk-cache', '', 'Contradictory stock firmware build arguments for disk-cache'),
 )
 # Commands the parser accepts: in an empty tree they reach the first missing input.
 ACCEPTED = (
@@ -593,6 +621,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_GUEST_RESET=0 /DEXPECT_RESET=0'), ('hv_config', '/DHV_RESET_FIXTURE=5 /DEXPECT_FIX=0x95'),
     ('hv_config', '/DHV_EVENT_FIXTURE=1 /DEXPECT_FIX=1'), ('hv_config', '/DHV_TSC_PROBE=1 /DEXPECT_FIX=0x31'),
     ('hv_config', '/DHV_FEXIT_EVENTS=1 /DEXPECT_FIX=0x51'), ('hv_config', '/DHV_FAULT_DISK=1 /DEXPECT_FIX=0x20'),
+    ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_DISK_CACHE=1 /DEXPECT_MASK=0x400 /DEXPECT_DEF=0'),
     ('event_fixture', ''), ('event_fixture', '/DHV_BUILD_DEBUG=0'),
     ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
@@ -607,6 +636,7 @@ HOST_CASES = (
     ('stock_firmware_image', '/DHV_STOCK_SMP=1'), ('stock_firmware_image', '/DHV_STOCK_SMP=2'),
     ('stock_firmware_image', '/DHV_STOCK_SMP=2 /DHV_BUILD_DEBUG=0'),
     ('stock_firmware_image', '/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1'),
+    ('stock_exit_profile', '/DHV_FORCED_EXIT=1'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
@@ -616,7 +646,8 @@ HOST_CASES = (
     ('stock_tsc_probe', '/DHV_TSC_PROBE=1'), ('stock_tsc_probe', '/DHV_TSC_PROBE=2'),
     ('fexit_fixture', '/DHV_FEXIT_EVENTS=1'), ('fexit_fixture', '/DHV_FEXIT_EVENTS=1 /DHV_FORCED_EXIT=1'),
     ('fexit_fixture', '/DHV_FEXIT_EVENTS=2'), ('fexit_fixture', '/DHV_FEXIT_EVENTS=2 /DHV_FORCED_EXIT=1'),
-    ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'),
+    ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'), ('outer_nvme', '/DHV_DISK_CACHE=1'),
+    ('stock_disk_stop', '/DHV_DISK_CACHE=1'), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_DISK_CACHE=1'),
     ('stock_ahci_lost', ''),
     ('stock_disk_stop', ''), ('stock_disk_stop', '/DHV_BUILD_DEBUG=0'),
     ('stock_disk_stop', '/DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1'),
@@ -646,6 +677,7 @@ INVALID_CASES = (
     ('/DHV_RESET_FIXTURE=6', 'hv_config.h: HV_RESET_FIXTURE is 0 to 5'),
     ('/DHV_RESET_FIXTURE=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_RESET_FIXTURE is not built with HV_STOCK_SMP'),
     ('/DHV_RESET_FIXTURE=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_RESET_FIXTURE is not built together'),
+    ('/DHV_DISK_CACHE=2', 'hv_config.h: HV_DISK_CACHE is 0 or 1'),
     ('/DHV_FAULT_CLOCK=2', 'hv_config.h: HV_FAULT_CLOCK is 0 or 1'),
     ('/DHV_FAULT_CLOCK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_CLOCK is not built together'),
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
@@ -694,7 +726,7 @@ INVALID_CASES = (
     ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
     ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_DXE_CORE=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
     ('/DHV_FEXIT_EVENTS=1 /DHV_STOCK_SMP=1', 'hv_config.h: HV_FEXIT_EVENTS is not built with HV_STOCK_SMP = 1 or 2'),
-    ('/DHV_FORCED_EXIT=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_FORCED_EXIT is not built with HV_STOCK_SMP = 2'),
+    ('/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DHV_FORCED_EXIT=1', 'hv_config.h: HV_APSTART_OBSERVE is not built together'),
     ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_TSC_PROBE is not built with HV_STOCK_SMP = 2'),
 )
 
@@ -792,7 +824,7 @@ def image_of(config, extra=(), without=()):
              if allowed(config, owner, condition) and text not in without]
     texts += [marker for owner, markers in MARKERS.items() if allowed(config, owner, None)
               for marker in markers if marker not in without]
-    texts += [marker for marker in guest_markers(config.fixture)[0] if marker not in without]
+    texts += [marker for marker in guest_markers(config)[0] if marker not in without]
     if config.probe in RESET_GUESTS:
         texts += [marker for marker in RESET_GUEST if marker not in without]
     if config.forced:
@@ -849,7 +881,7 @@ class Rules(unittest.TestCase):
                     self.assertTrue(check(image_of(config, without=[text]), config), text)
 
     def test_disk_stop_lines_are_in_every_image_and_the_other_disk_lines_are_not(self):
-        lines = ['HV:NVME:LOST:W=', 'HV:NVME:SLOW:W=']
+        lines = ['HV:NVME:LOST:W=', 'HV:NVME:SLOW:W=', 'HV:NVME:ERROR:W=', 'HV:NVME:FLUSHERROR:ST=', 'HV:NVME:FORMAT:NSZE=']
         for words in (['debug'], ['release'], ['bench'], ['release', 'disk-lost'], ['debug', '-disk']):
             config = config_of_words(words)
             image = image_of(config)
@@ -979,8 +1011,14 @@ class Rules(unittest.TestCase):
                 self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
         for base in PRESETS:
             forced = config_of_words([base, '+forced-exit'])
-            for text in ('HV:FEXIT:*', *FORCED):
+            for text in ('HV:FEXIT:LOST:NOW=', 'HV:FEXIT:GATE:VECTOR=', *FORCED):
                 self.assertTrue(check(image_of(forced, without=[text]), forced), (base, text))
+        # The lines of a sound run belong to a component each: there with it, absent without it.
+        for text, owner in (('HV:FEXIT:SETUP:*', 'boot'), ('HV:FEXIT:ON:X2=', 'boot'), ('HV:FEXIT:N=', 'counters'),
+                            ('HV:FEXIT:SAMERIP=', 'counters'), ('HV:FEXIT:TOTAL:EXITS=', 'counters')):
+            on, off = config_of_words(['release', f'+{owner}', '+forced-exit']), config_of_words(['release', '+forced-exit'])
+            self.assertTrue(check(image_of(on, without=[text]), on), text)
+            self.assertTrue(check(image_of(off, extra=[text.replace('*', 'APIC')]), off), text)
         # Bring-up has two of the names itself: allowed there, and only those two.
         for words in (['release', '+smp'], ['debug', '+smp'], ['release', '+smp', 'tsc-probe']):
             smp = config_of_words(words)
@@ -990,14 +1028,24 @@ class Rules(unittest.TestCase):
         both = config_of_words(['release', '+smp', '+forced-exit'])
         for text in FORCED:
             self.assertTrue(check(image_of(both, without=[text]), both), text)
-        # Several vCPUs have a third name, and are not built with the forced exit.
+        # Several vCPUs have a third name themselves; with the forced exit they have all of them.
         several = config_of_words(['release', '+smp2'])
         for text in FORCED:
             self.assertEqual(not check(image_of(several, extra=[text]), several),
                              text in ('HOST APIC DISABLED', 'HOST APIC UNMAPPED', 'PHYSICAL NMI'), text)
         for words in (['release', '+smp2', '+forced-exit'], ['debug', 'smp-fixture', '+forced-exit']):
-            self.assertRaises(ValueError, config_of_words, words)
-        self.assertRaises(ValueError, config_of_name, 'L1STOCKUEFI-release-smp2-forced-exit.EFI')
+            several = config_of_words(words)
+            for text in FORCED:
+                self.assertTrue(check(image_of(several, without=[text]), several), (words, text))
+        self.assertEqual(config_of_words(['release', '+smp2', '+forced-exit']).name(), 'L1STOCKUEFI-release-smp2-forced-exit.EFI')
+        # The two parts of the fixture guest that need it: there with the word, absent without it and in the absent variant.
+        for words, there in ((['debug', 'smp-fixture', '+forced-exit'], True), (['debug', 'smp-fixture'], False),
+                             (['debug', 'smp-fixture-absent', '+forced-exit'], False)):
+            guest = config_of_words(words)
+            for text in SMP_GUEST_FEXIT:
+                changed = image_of(guest, without=[text]) if there else image_of(guest, extra=[text])
+                self.assertTrue(check(changed, guest), (words, text))
+        self.assertRaises(ValueError, config_of_words, ['debug', OBSERVE, '+forced-exit'])
 
     def test_sources_agree_on_the_probe_words(self):
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
@@ -1162,12 +1210,25 @@ class Rules(unittest.TestCase):
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
         self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FORCED_EXIT=1"\n', script)
 
+    def test_disk_cache_word(self):
+        for words, mask, name in ((['release'], 0x600, 'release'), (['debug'], 0x6ff, 'debug'),
+                                  (['release', '+smp2', '+forced-exit'], 0x700, 'release-smp2-forced-exit')):
+            config = config_of_words([*words, '+disk-cache'])
+            self.assertEqual(config.name(), f'L1STOCKUEFI-{name}-disk-cache.EFI')
+            self.assertIn(f':MASK={mask:016X}:DEF={0xff if words == ["debug"] else 0:016X}:', config.cfg_line())
+            self.assertEqual(config_of_name(config.name()).cfg_line(), config.cfg_line())
+            self.assertIn(f':MASK={mask & ~0x400:016X}:', config_of_words(words).cfg_line())
+        self.assertRaises(ValueError, config_of_name, 'L1STOCKUEFI-release-disk-cache-forced-exit.EFI')
+        script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
+        self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_DISK_CACHE=1"\n', script)
+
     def test_sources_agree_on_the_components(self):
         """hv_config.h bit order, build.cmd's component list and its cl flags name the same components."""
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
         bits = dict(re.findall(r'HvCfg(\w+)\s*=\s*1 << (\d+)', header))
         self.assertEqual(bits.pop('ForcedExit'), '8')  # not a component: a word of its own
         self.assertEqual(bits.pop('GuestReset'), '9')  # nor is this one: it follows from the guest
+        self.assertEqual(bits.pop('DiskCache'), '10')  # nor this one
         self.assertEqual([name.lower() for name, bit in sorted(bits.items(), key=lambda item: int(item[1]))],
                          list(COMPONENTS))
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')

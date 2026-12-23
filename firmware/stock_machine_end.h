@@ -7,7 +7,8 @@
  *
  * Included by l1_handoff.c only, with HV_GUEST_RESET = 1 (hv_config.h). The
  * includer provides the UEFI types, stock_uart(), fail(), COM1, the disk
- * backend and stock_disk_report(). Host test: lab/tests/stock_machine_end_test.c.
+ * backend, stock_board, stock_vcpu0 and stock_disk_report(). Host test:
+ * lab/tests/stock_machine_end_test.c.
  *
  * "p. N" is a physical page of the UEFI specification, release 2.11. */
 #ifndef HV_STOCK_MACHINE_END_H
@@ -91,7 +92,10 @@ static const char *stock_machine_end(EFI_RUNTIME_SERVICES *rs, const char *stop,
     const BOOLEAN off=stock_same_text(stop,"GUEST POWEROFF");
     if ((!how && !off) || silent) return stop;
     const char *disk=onvme_shutdown();
-    const char *lost=stock_disk_report(); /* prints a slow or a lost flush */
+    /* Prints a slow, a failed or a lost flush. Each guest command was reported
+     * in its own exit, so what is new here is the flush above, which this
+     * processor sent. */
+    const char *lost=stock_disk_report(&stock_board,&stock_vcpu0);
     if (lost) return lost;
     if (disk) return disk;
     stock_runtime_ready();

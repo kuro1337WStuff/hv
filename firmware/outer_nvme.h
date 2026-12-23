@@ -15,7 +15,7 @@
  * not compared, and there is no controller reset or retry.
  *
  * The header prints nothing: it is included before the serial output exists.
- * It records slow and lost commands, and the board owner (stock_uefi.h:
+ * It records slow, failed and lost commands, and the board owner (stock_uefi.h:
  * stock_disk_report) prints them and stops the run with DISK TIMEOUT.
  *
  * The includer provides the UEFI base types (UINT8 to UINT64, UINTN,
@@ -40,12 +40,31 @@ __declspec(align(4096)) static UINT8 onvme_big[131072];
 static UINT32 onvme_asq_tail, onvme_acq_head, onvme_iosq_tail, onvme_iocq_head;
 static UINT16 onvme_acq_phase, onvme_iocq_phase;
 static UINT16 onvme_cid = 1;
+/** Size of namespace 1 in sectors of 512 bytes, once onvme_ready is set. */
 static UINT64 onvme_nsze = 0;
+/** The stop of a run whose drive answered and cannot be used: "DISK SIZE ZERO",
+ * or "DISK SECTOR SIZE" when a sector is not 512 bytes without metadata. NULL
+ * otherwise, also without a drive. Set by onvme_init(). */
+static const char *onvme_refused;
+/** What namespace 1 said of its format, for the line of a refused drive:
+ * NLBAF, FLBAS and the dword of the format in use. */
+static UINT8 onvme_nlbaf, onvme_flbas;
+static UINT32 onvme_lbaf;
 static BOOLEAN onvme_ready = FALSE;
 /** The controller has a volatile write cache: Identify Controller byte 525
- * (VWC), bit 0 (NVM Express Base Specification 2.0e, physical p. 283). Set by
- * onvme_init(). */
+ * (VWC), bit 0 (NVM Express 1.0e, section 5.11, physical p. 74; Base
+ * Specification 2.0e, physical p. 283). Set by onvme_init(). */
 static BOOLEAN onvme_vwc = FALSE;
+/** Whether the board treats the drive as one with a volatile write cache: the
+ * drive says so, or the image is built with HV_DISK_CACHE. */
+static BOOLEAN onvme_has_cache(void)
+{
+#if HV_DISK_CACHE
+    return onvme_ready;
+#else
+    return onvme_vwc;
+#endif
+}
 
 /** Bound of the wait for one I/O completion: 60 s in 100 ns ticks of
  * onvme_clock. A write that took 22.5 s was observed on the VMware bench
@@ -57,15 +76,19 @@ static BOOLEAN onvme_vwc = FALSE;
 #define ONVME_SLOW_TICKS 10000000ull
 /** Slow commands recorded in one run: the first this many. */
 #define ONVME_SLOW_RECORDS 4u
+/** Commands that ended with an error status and are recorded in one run: the
+ * first this many reads and writes, and the first this many flushes. */
+#define ONVME_ERROR_RECORDS 4u
 /** Completion polls before the first clock sample, and between samples. A
  * command whose completion is seen earlier reads no clock. */
 #define ONVME_POLLS_PER_SAMPLE 4096u
 
-/** One slow or lost I/O command. A Flush is a write of 0 sectors at LBA 0. */
+/** One slow, failed or lost I/O command. A Flush is a write of 0 sectors at LBA 0. */
 typedef struct {
     UINT64 lba;      /**< first logical block */
     UINT64 ms;       /**< milliseconds since the first clock sample of the wait, which follows ONVME_POLLS_PER_SAMPLE polls */
     UINT32 sectors;  /**< logical blocks */
+    UINT16 status;   /**< of a failed command only: the status field of its completion without the phase bit */
     BOOLEAN write;
 } OnvmeIoRecord;
 
@@ -79,6 +102,10 @@ static BOOLEAN onvme_lost;
 static OnvmeIoRecord onvme_lost_io;                       /* valid while onvme_lost */
 static OnvmeIoRecord onvme_slow_io[ONVME_SLOW_RECORDS];   /* the first onvme_slow_count are valid */
 static UINT32 onvme_slow_count;
+static OnvmeIoRecord onvme_error_io[ONVME_ERROR_RECORDS]; /* reads and writes; the first onvme_error_count are valid */
+static UINT32 onvme_error_count;
+static UINT16 onvme_flush_error[ONVME_ERROR_RECORDS];     /* statuses of flushes; the first onvme_flush_error_count are valid */
+static UINT32 onvme_flush_error_count;
 #if HV_FAULT_DISK
 /** disk-lost image only (HV_FAULT_DISK, hv_config.h). Set by the board owner
  * when the board starts to run: the next I/O command is not handed to the
@@ -125,7 +152,8 @@ static BOOLEAN onvme_admin(const UINT32 cmd[16], UINT32 *res)
 /** Issue one command on I/O queue 1 and poll for its completion.
  * @param cmd        the submission entry without its command identifier, which
  *                   is added here.
- * @param write, lba, sectors  what a slow or lost command is recorded as.
+ * @param write, lba, sectors  what a slow, failed or lost command is recorded
+ *                   as; 0 sectors is a Flush.
  * @param status     optional; receives the completion status field, or FFFFh
  *                   when no completion was taken.
  * @return TRUE when the completion was seen with status 0. FALSE with that
@@ -167,6 +195,12 @@ static BOOLEAN onvme_io(UINT32 cmd[16], BOOLEAN write, UINT64 lba, UINT32 sector
                     onvme_record(&onvme_slow_io[onvme_slow_count++],write,lba,sectors,ticks);
             }
             if (status) *status=(UINT16)st;
+            if (st && !sectors) {
+                if (onvme_flush_error_count<ONVME_ERROR_RECORDS) onvme_flush_error[onvme_flush_error_count++]=(UINT16)st;
+            } else if (st && onvme_error_count<ONVME_ERROR_RECORDS) {
+                onvme_error_io[onvme_error_count].status=(UINT16)st;
+                onvme_record(&onvme_error_io[onvme_error_count++],write,lba,sectors,0);
+            }
             return st==0;
         }
         _mm_pause();
@@ -200,13 +234,15 @@ static BOOLEAN onvme_io_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT64 prp
 }
 /** Have the drive commit every write it has completed to its non-volatile
  * medium (Flush, opcode 00h: NVM Express Base Specification 2.0e, §7.1,
- * physical p. 353). Without a volatile write cache a Flush has no effect
- * (physical p. 354), and none is sent.
+ * physical p. 353). Without a volatile write cache a Flush has to succeed and
+ * has no effect (NVM Express 1.0e, section 5.11, physical p. 74; 2.0e, physical
+ * p. 354, where it may fail during a sanitize operation), and none is sent,
+ * except with HV_DISK_CACHE.
  * @return as onvme_io(); TRUE with status 0 when none is needed. */
 static BOOLEAN onvme_flush(UINT16 *status)
 {
     if (!onvme_ready || onvme_lost) { if (status) *status=0xffff; return FALSE; }
-    if (!onvme_vwc) { if (status) *status=0; return TRUE; }
+    if (!onvme_has_cache()) { if (status) *status=0; return TRUE; }
     UINT32 cmd[16];
     onvme_zero(cmd,16);
     cmd[1]=1; /* NSID */
@@ -247,6 +283,26 @@ static inline const char *onvme_shutdown(void)
     }
     return NULL;
 }
+/** Take the size of namespace 1 from its Identify data and check its format:
+ * NSZE is bytes 7:0, NLBAF byte 25, FLBAS byte 26 with the index of the format
+ * in use in bits 3:0 (and 6:5 when NLBAF is above 16), and the formats are
+ * dwords from byte 128 with the metadata size in bits 15:0 and the power of two
+ * of the sector size in bits 23:16 (NVM Command Set Specification 1.0e,
+ * physical pp. 57, 58, 64 and 65). Data of an inactive namespace is all zero.
+ * @return NULL, or the refusal (onvme_refused). */
+static const char *onvme_namespace(const volatile UINT8 *id)
+{
+    onvme_nsze=0;
+    for (unsigned i=8;i;--i) onvme_nsze=onvme_nsze<<8|id[i-1];
+    onvme_nlbaf=id[25]; onvme_flbas=id[26];
+    const unsigned format=(onvme_flbas&15u)|(onvme_nlbaf>16?(onvme_flbas&0x60u)>>1:0u);
+    onvme_lbaf=*(const volatile UINT32 *)(id+128+4*format);
+    if (!onvme_nsze) return "DISK SIZE ZERO";
+    return (onvme_lbaf&0xffffffu)!=9u<<16 ? "DISK SECTOR SIZE" : NULL;
+}
+/** Bring the controller up with one I/O queue pair.
+ * @return TRUE when I/O commands may be issued. FALSE without a drive, when it
+ *         does not answer, or when it is refused (onvme_refused). */
 static BOOLEAN onvme_init(void)
 {
     if (onvme_ready) return TRUE;
@@ -269,7 +325,8 @@ static BOOLEAN onvme_init(void)
     c[6]=(UINT32)(UINT64)(UINTN)onvme_data; c[7]=(UINT32)((UINT64)(UINTN)onvme_data>>32);
     c[10]=0; c[11]=0;
     if (!onvme_admin(c,NULL)) return FALSE;
-    { volatile UINT32 *idw=(volatile UINT32 *)onvme_data; onvme_nsze=(UINT64)idw[0]|((UINT64)idw[1]<<32); }
+    onvme_refused=onvme_namespace(onvme_data);
+    if (onvme_refused) return FALSE;
     /* Identify the controller (CNS=1), for its volatile write cache. */
     for (unsigned i=0;i<16;++i) c[i]=0;
     c[0]=0x06|((UINT32)onvme_cid++<<16);
@@ -292,14 +349,23 @@ static BOOLEAN onvme_init(void)
     onvme_ready=TRUE;
     return TRUE;
 }
-static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf);
+/** Status of a read whose data the drive could not recover from the medium:
+ * status code type 2h, code 81h, in bits 10:0 of the status field (NVM Express
+ * 1.0e, section 4.5, physical pp. 47, 48 and 50; Base Specification 2.0e,
+ * physical pp. 109 and 116). The bits above say whether and when to retry and
+ * are not part of the reason: Do Not Retry, More, and in 2.0e a retry delay
+ * where 1.0e has reserved bits. */
+#define ONVME_UNRECOVERED_READ 0x281u
+/** Read or write @p sectors sectors through a page-aligned buffer.
+ * @param status optional; as of onvme_io(), and FFFFh when nothing was sent. */
+static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf, UINT16 *status);
 #if HV_DBG_DISK
 /* Probe reads for the HV:NVME:INIT line only: a multi-sector read compared
  * with the same sectors read one by one. Read-only; -1 = equal. */
 static int onvme_check_multi(void)
 {
     if (!onvme_ready) return -2;
-    if (!onvme_buf_rw(FALSE,1,32,onvme_testbuf)) return -3;
+    if (!onvme_buf_rw(FALSE,1,32,onvme_testbuf,NULL)) return -3;
     for (unsigned s=0;s<32;++s) {
         UINT16 st=0;
         if (!onvme_io_rw(FALSE,1+s,1,(UINT64)(UINTN)onvme_data,0,&st)) return -4;
@@ -308,8 +374,9 @@ static int onvme_check_multi(void)
     return -1;
 }
 #endif
-static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf)
+static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf, UINT16 *status)
 {
+    if (status) *status=0xffff;
     if (!onvme_ready || onvme_lost || !buf || !sectors) return FALSE; /* lost: onvme_prplist is still the device's */
     if (((UINT64)(UINTN)buf & 0xfffull)!=0) return FALSE;
     UINT64 total=(UINT64)sectors*512ull, done=0;
@@ -326,8 +393,7 @@ static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *bu
             _mm_mfence();
             prp2=(UINT64)(UINTN)onvme_prplist;
         }
-        UINT16 st=0;
-        if (!onvme_io_rw(write,lba+done/512u,chunk_sec,prp1,prp2,&st)) return FALSE;
+        if (!onvme_io_rw(write,lba+done/512u,chunk_sec,prp1,prp2,status)) return FALSE;
         done+=chunk;
     }
     return TRUE;
@@ -336,7 +402,7 @@ static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *bu
 static int onvme_check_big(void)
 {
     if (!onvme_ready) return -2;
-    if (!onvme_buf_rw(FALSE,0xba4f38ull,256,onvme_big)) return -3;
+    if (!onvme_buf_rw(FALSE,0xba4f38ull,256,onvme_big,NULL)) return -3;
     for (UINT32 s=0;s<256;++s) {
         UINT16 st=0;
         if (!onvme_io_rw(FALSE,0xba4f38ull+s,1,(UINT64)(UINTN)onvme_data,0,&st)) return -4;
