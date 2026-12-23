@@ -251,6 +251,8 @@ int main(void)
     FIELD(UINT64,Rax)=0x20000000u; stopped(0x72,0,2);
     FIELD(UINT32,0x88)=1u<<31; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT WITH EVENT")); FIELD(UINT32,0x88)=0;
     FIELD(UINT64,Flags)=0x20002; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT WITH DEBUG STATE")); FIELD(UINT64,Flags)=2;
+    /* A breakpoint armed in DR7 is the guest's own, also at CPL 0. */
+    FIELD(UINT64,Dr7)=0x401; CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance); FIELD(UINT64,Dr7)=0x400;
     /* A diagnostic-wire request comes first: it is answered in RAX and R10,
      * and EBX, ECX and EDX are not written. The same R10 and R11 with another
      * leaf are no request. */
@@ -320,47 +322,6 @@ int main(void)
     for (unsigned i=0;i<sizeof(other_cr)/sizeof(other_cr[0]);++i) {
         stopped(other_cr[i],UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR ACCESS WITHOUT HANDLER"));
     }
-
-    /* MOV DR: DR6/DR7 live in the VMCB; DR0-3 read zero and drop writes. */
-    FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400;
-    regs[1]=~UINT64_C(0); stopped(0x26,1,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0xffff0ff0u);
-    regs[1]=~UINT64_C(0); stopped(0x27,1,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0x400);
-    for (unsigned n=0;n<6;++n) if (n!=4 && n!=5) { regs[2]=~UINT64_C(0); stopped(0x20+n,2,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && !regs[2]); }
-    regs[0]=0xffff4ff1u; stopped(0x36,3,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff4ff1u);
-    regs[0]=0x2400; stopped(0x37,3,3); CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==0x2400);
-    regs[0]=0xfffff80012345678ull; stopped(0x30,3,3); snapshot();
-    CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && unchanged()); /* DR0 write dropped */
-    regs[0]=0x401; stopped(0x37,3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DEBUG BREAKPOINT"));
-    stopped(0x34,3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DR4/DR5"));
-    stopped(0x35,3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DR4/DR5"));
-    static const UINT64 high_dr[]={0x28,0x2f,0x38,0x3f};
-    for (unsigned i=0;i<4;++i) { stopped(high_dr[i],3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DR8-DR15 ACCESS")); }
-
-    /* Outside 64-bit code MOV DRn moves 32 bits (APM vol. 3 p. 1754) and the
-     * register's upper half is undefined (vol. 1 §3.4.5): compatibility
-     * mode, legacy protected mode, and legacy mode with the L bit, which is
-     * reserved there, also with EFER.LME set and LMA clear. */
-    static const struct { UINT64 efer; UINT16 cs; } narrow[]={{SVME|0xd01,0xc9b},{SVME,0xc9b},{SVME,0x29b},{SVME|0x100,0x29b}};
-    for (unsigned i=0;i<sizeof narrow/sizeof narrow[0];++i) {
-        FIELD(UINT64,GuestEfer)=narrow[i].efer; FIELD(UINT16,Cs+2)=narrow[i].cs;
-        FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400;
-        regs[0]=UINT64_C(0xdeadbeefffff4ff1); stopped(0x36,3,3);
-        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff4ff1u);
-        regs[0]=UINT64_C(0xdeadbeef00002400); stopped(0x37,3,3);
-        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==0x2400);
-        regs[1]=~UINT64_C(0); stopped(0x26,1,3);
-        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0xffff4ff1u);
-        regs[1]=~UINT64_C(0); stopped(0x27,1,3);
-        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0x2400);
-    }
-    /* 64-bit code takes the whole register. A processor raises #GP for ones
-     * above bit 31 before the intercept, so the handler does not mask them. */
-    FIELD(UINT64,GuestEfer)=SVME|0xd01; FIELD(UINT16,Cs+2)=0x29b;
-    regs[0]=UINT64_C(0x1ffff4ff1); stopped(0x36,3,3);
-    CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==UINT64_C(0x1ffff4ff1));
-    regs[0]=UINT64_C(0x100002400); stopped(0x37,3,3);
-    CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==UINT64_C(0x100002400));
-    FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400;
 
     /* RDTSC writes EDX:EAX whole. */
     FIELD(UINT64,Rax)=upper; regs[2]=upper; stopped(0x6e,0,2);
@@ -442,6 +403,6 @@ int main(void)
     CHECK(FIELD(UINT64,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)));
     CHECK(FIELD(UINT64,Rip)==0xfffff80000002310ull && FIELD(UINT64,Rax)==0x10 && apic.tpr==0xd7);
     CHECK(poison_kept());
-    puts("stock cpu exit: PASS (policy controls; CPUID table, zero outside it, wire first; CR4/CR8; DR; exceptions re-injected; absent features #UD)");
+    puts("stock cpu exit: PASS (policy controls; CPUID table, zero outside it, wire first; CR4/CR8; exceptions re-injected; absent features #UD)");
     return 0;
 }

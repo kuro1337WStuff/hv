@@ -67,9 +67,9 @@
  *    part 9).
  *  - MOV to DR6 and DR7 from ring 0 code in compatibility mode, with ones in
  *    the upper halves of the source registers: both must read back as the
- *    low 32 bits (stock_exit_dr). The guest builds the GDT with the 32-bit
- *    code segment itself; event_guest.asm part 10 says when a pass of this
- *    case proves nothing.
+ *    low 32 bits (the processor executes them). The guest builds the GDT
+ *    with the 32-bit code segment itself; event_guest.asm part 10 says when
+ *    a pass of this case proves nothing.
  *  - Completed instructions that start with RFLAGS.RF set: a WRMSR and an
  *    xAPIC load restarted after a repaired #GP and #PF, and an RDMSR and a
  *    port IN started by an IRETQ that sets RF. Each must complete once and

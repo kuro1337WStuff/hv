@@ -1118,7 +1118,7 @@ sf_regs_pass:
     call sf_pattern
     sf_case 9, sf_stub_dr7, 1
     call sf_pattern
-    sf_case 14, sf_stub_drw, 0  ; DR0 writes are dropped by the board
+    sf_case 14, sf_stub_drw, 0  ; does not exit; nothing enables DR0
     call sf_pattern
     mov qword ptr gs:[A_UDSKIP], 2
     sf_case 10, sf_stub_ud, 0

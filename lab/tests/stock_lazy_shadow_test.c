@@ -27,7 +27,7 @@
  *    then emulated (MMIO-WRITE, MMIO-READ);
  *  - what stays a stop: a shadow together with an interrupted delivery
  *    (EXITINTINFO valid, also for an event that would only re-execute),
- *    TF, VM, an armed DR7 breakpoint, a mode outside
+ *    TF, VM, a mode outside
  *    the profile, an emulated xAPIC access inside a shadow, and a fetch
  *    from a page that is not DRAM or that policy never makes executable.
  * The VMCB is not a page of the control arena: the owners and the per-entry
@@ -496,10 +496,9 @@ static int run(void)
        * too, conservatively. */
       REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000b0eu,FIELD(UINT64,ExitIntInfo)=0);
       REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000441u,FIELD(UINT64,ExitIntInfo)=0);
-      /* Single step, virtual-8086 flag, an armed breakpoint: as without a shadow. */
+      /* Single step, virtual-8086 flag: as without a shadow. */
       REFUSED(FIELD(UINT64,Flags)|=0x100,(void)0);
       REFUSED(FIELD(UINT64,Flags)|=0x20000,(void)0);
-      REFUSED(FIELD(UINT64,Dr7)=0x401,FIELD(UINT64,Dr7)=0x400);
       /* Modes outside the profile: CR4 with a bit the board does not run
        * (SMEP), compatibility code at CPL 0, CPL 1, paging off. */
       REFUSED(FIELD(UINT64,Cr4)|=1u<<20,FIELD(UINT64,Cr4)&=~(UINT64)(1u<<20));

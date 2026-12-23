@@ -8,8 +8,8 @@
 
 typedef struct { UINT64 *entries[4]; unsigned depth; UINT64 gpa; } StockDataWalk;
 
-/** Restrictive data-access profile: flat 64-bit CPL0, no armed DR7, LA57,
- * SMAP, protection keys or CET, and no RFLAGS bit of `refused_flags`. The
+/** Restrictive data-access profile: flat 64-bit CPL0, no LA57, SMAP,
+ * protection keys or CET, and no RFLAGS bit of `refused_flags`. The
  * interrupt shadow is the caller's to judge. No exception injection on
  * refusal. */
 static BOOLEAN stock_long_mode_profile_cpl(UINT8 *vmcb, UINT32 refused_flags, BOOLEAN allow_user)
@@ -18,7 +18,7 @@ static BOOLEAN stock_long_mode_profile_cpl(UINT8 *vmcb, UINT32 refused_flags, BO
     return (cpl==0 || (allow_user && cpl==3)) && (FIELD(UINT16,Cs+2)&0x698)==0x298 &&
         (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull && (FIELD(UINT64,GuestEfer)&(1u<<10)) &&
         !(FIELD(UINT64,Cr4)&~0x6f8ull) && (FIELD(UINT64,Cr4)&0x20) &&
-        !(FIELD(UINT64,Flags)&refused_flags) && !(FIELD(UINT64,Dr7)&0xff);
+        !(FIELD(UINT64,Flags)&refused_flags);
 }
 static BOOLEAN stock_long_mode_profile(UINT8 *vmcb, UINT32 refused_flags)
 {
@@ -40,8 +40,8 @@ static BOOLEAN stock_completing_long_mode(UINT8 *vmcb)
 {
     return stock_long_mode_profile_cpl(vmcb,0x20000u,FALSE);
 }
-/** Restart-only NPT handlers do not retire the instruction; RF alone is
- * consumed by its re-execution and DR7 breakpoints remain refused. */
+/** Restart-only NPT handlers do not retire the instruction: RF is consumed
+ * by its re-execution, which also meets the guest's breakpoints. */
 static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
 {
     return stock_long_mode_profile(vmcb,0x20100u);
@@ -52,8 +52,11 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  *
  * Accepted: 64-bit code at CPL 0, 64-bit or compatibility code at CPL 3
  * (WoW64); long mode with paging; CR4 inside the stock set, PAE on; RFLAGS
- * without TF and VM (RF is consumed by the re-execution); at CPL 0 no
- * armed DR7 breakpoint.
+ * without TF and VM (RF is consumed by the re-execution). Breakpoints in DR7
+ * are no matter: the instruction meets them when it executes again, and an
+ * instruction breakpoint already reported stays quiet as long as the saved
+ * RF is still 1 (seen on VMware in trial 325, INSN-PAGE; the manual does not
+ * say which RF #VMEXIT saves).
  *
  * Interrupt shadow (VMCB 068h bit 0; AMD64 APM Vol. 2 §15.21.5, Appendix B
  * Table B-1): accepted when the exit interrupted no event delivery.
@@ -95,8 +98,7 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  *    the event layer lets re-execute would be a plain restart; it is
  *    refused all the same, conservatively: this check does not look at the
  *    event type;
- *  - TF, VM, an armed DR7 breakpoint at CPL 0, and every mode outside the
- *    list above, unchanged.
+ *  - TF, VM, and every mode outside the list above, unchanged.
  * Two other gates test the shadow and keep refusing it:
  * stock_plain_long_mode (the PEI image and shadow admissions) and
  * stock_restart_long_mode above (the two image owners of
@@ -117,7 +119,7 @@ static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
     return mode_ok && (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull &&
         (FIELD(UINT64,GuestEfer)&(1u<<10)) && !(FIELD(UINT64,Cr4)&~0x6f8ull) &&
         (FIELD(UINT64,Cr4)&0x20) && !(FIELD(UINT64,Flags)&0x20100u) &&
-        (cpl!=0 || !(FIELD(UINT64,Dr7)&0xff)) && !(shadow && delivering);
+        !(shadow && delivering);
 }
 
 /** Resolve a guest-virtual address through the guest's four-level tables

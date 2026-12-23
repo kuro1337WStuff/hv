@@ -609,15 +609,11 @@ static int run(void)
      * so the processor delivers its #DB (APM Vol. 2 §15.9 Table 15-7). A
      * trap page whose RET was not executed is still writable: the first
      * INT1 has no fault to take there. The blob's MOV RAX,DR6 before the
-     * INT1 and in its handler exits (20h + 6, EXITINFO1 = register number)
-     * and is answered from the VMCB. */
+     * INT1 and in its handler does not exit either. */
     exited(0x400,0,0,CODE,0,0); FIELD(UINT64,Flags)=2;
     CHECK(!stock_event_exited(&ev,vmcb,&vapic));
-    CHECK(!(FIELD(UINT32,SvmIntercepts)&(1u<<8)) && (FIELD(UINT32,0x004)&(1u<<6))); /* INT1 not requested; DR6 read is */
+    CHECK(!(FIELD(UINT32,SvmIntercepts)&(1u<<8)) && !FIELD(UINT32,0x004)); /* neither INT1 nor any MOV DR is requested */
     CHECK(writable(TRAP(4)) && !executable(TRAP(4)));
-    exited(0x26,0,0,CODE+ICEBP_NPF_AT,CODE+ICEBP_NPF_AT+3,0); FIELD(UINT64,Rax)=0x5a5a;
-    r=stock_exit_dr(vmcb,frame);
-    CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Rax)==0xffff0ff0u && FIELD(UINT64,Dr6)==0xffff0ff0u);
     /* ICEBP-NPF: the push of the processor's own delivery faults. INT1 is
      * an exception for EXITINTINFO (§15.7.2): type 3 vector 1, no error
      * code. With the saved RIP at the INT1, as a nested implementation
@@ -726,14 +722,6 @@ static int run(void)
     CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1);
     CHECK(FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2 && (STOCK_POLICY_VECTOR2&2u) && FIELD(UINT64,Dr6)==0xffff4ff0u);
-    /* The handler's MOV DR6,RAX (30h + 6) with BS cleared is stored in the
-     * VMCB; here on a copy, the steps below keep the stepping state. */
-    { static UINT8 copy[EFI_PAGE_SIZE];
-      memcpy(copy,vmcb,sizeof copy);
-      exited(0x36,0,0,CODE+0x40,CODE+0x43,0); FIELD(UINT64,Rax)=0xffff0ff0u;
-      r=stock_exit_dr(vmcb,frame);
-      CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff0ff0u && FIELD(UINT64,Dr7)==0x400);
-      memcpy(vmcb,copy,sizeof copy); }
     /* Were that delivery interrupted on an armed page, the event layer
      * would queue the same image once more, as its own event. But the
      * fault is taken with TF still set in the saved RFLAGS, and the lazy
@@ -957,15 +945,7 @@ static int run(void)
           CHECK(!writes[i].gp || (r.vector==13 && r.has_error && !r.error));
       } }
 
-    /* ---- Part 10: MOV DR6,EAX and MOV DR7,ECX under the blob's own 32-bit
-     * code segment (attributes of 00CF9B000000FFFFh), ones in bits 63:32 ---- */
-    { const UINT16 cs=FIELD(UINT16,Cs+2);
-      FIELD(UINT16,Cs+2)=0xc9b;
-      exited(0x36,0,0,CODE+0x30,CODE+0x33,0); FIELD(UINT64,Rax)=UINT64_C(0xffffffffffff4ff0);
-      CHECK(stock_exit_dr(vmcb,frame).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff4ff0u);
-      exited(0x37,1,0,CODE+0x33,CODE+0x36,0); *stock_cpu_gpr(vmcb,frame,1)=UINT64_C(0xffffffff000f0400);
-      CHECK(stock_exit_dr(vmcb,frame).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==0xf0400);
-      FIELD(UINT16,Cs+2)=cs; FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400; }
+    /* Part 10, MOV DR6,EAX and MOV DR7,ECX in 32-bit code, does not exit. */
 
     /* ---- Part 11: the four instructions with RFLAGS.RF set. Each completes
      * once and leaves RF clear; the refused WRMSR leaves it to the #GP ---- */

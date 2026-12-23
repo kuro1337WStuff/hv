@@ -240,6 +240,15 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, StockArena *arena)
     stock_vcpu_apic_cold(&v->apic,0);
 }
 
+/** Give the guest's DR0-DR3 their value after RESET and INIT, 0 (APM vol. 2
+ * Table 14-1, p. 966). They live in the processor, not in the VMCB, so call
+ * this on the vCPU's own processor only: before its first entry and when it
+ * takes an INIT. */
+static inline void stock_vcpu_debug_addresses_cold(void)
+{
+    __writedr(0,0); __writedr(1,0); __writedr(2,0); __writedr(3,0);
+}
+
 /** What the one emulated Q35 board owns: state every vCPU of the board
  * shares.
  *

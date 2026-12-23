@@ -114,7 +114,7 @@ int main(void)
     board.ports.vcpus=1;
     CHECK(stock_exit_handlers_complete(stock_exit_handlers));
     for (unsigned i=0;i<StockExitRowCount;++i) for (UINT64 code=stock_exit_rows[i].first;;++code) {
-        int listed=0;
+        int listed=code>=0x20 && code<=0x3f; /* MOV DR: not requested, so nothing emulates it */
         for (unsigned n=0;n<sizeof(refused)/sizeof(refused[0]);++n) listed|=refused[n]==code;
         const StockExitHandler handler=stock_exit_handlers[stock_exit_rows[i].kind];
         if ((handler==stock_handle_refuse)!=listed) { printf("FAIL code %llx: refusal=%d\n",(unsigned long long)code,!listed); return 1; }
@@ -126,7 +126,7 @@ int main(void)
         }
         if (code==stock_exit_rows[i].last) break;
     }
-    CHECK(seen==sizeof(refused)/sizeof(refused[0]));
+    CHECK(seen==32+sizeof(refused)/sizeof(refused[0]));
 #if HV_FORCED_EXIT
     CHECK(stock_exit_handlers[stock_exit_find(0x60)->kind]==stock_handle_intr);
 #endif

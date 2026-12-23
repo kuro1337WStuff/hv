@@ -66,6 +66,7 @@ static void step_b(void)
         const uint32_t nmi=v.apic.nmi;
         memset(&v.apic,0xa5,sizeof v.apic);
         v.apic.nmi=nmi;
+        for (unsigned i=0;i<4;++i) harness_dr[i]=0x1000+i;
     }
     stock_vcpu_start(&v,&record[self],self,&caps);
 }
@@ -133,6 +134,7 @@ static int init_applied(int nmi)
     CHECK(FIELD(UINT64,IntControl)==StockEvtVIntrMasking && !FIELD(UINT64,0xa8) && !FIELD(UINT64,0x68));
     CHECK(FIELD(UINT8,TlbControl)==StockTlbAsid);
     CHECK(!v.halted && !record[self].init_req && record[self].life==StockVcpuWaitSipi);
+    for (unsigned i=0;i<4;++i) CHECK(!harness_dr[i]); /* DR0-DR3: Table 14-1, p. 966 */
     CHECK(!processor_state(0xf000,0xffff0000ull,0xfff0,0x10));
     return 0;
 }
@@ -407,7 +409,10 @@ static int cold_waiting(void)
     FIELD(UINT64,NpEnable)=1; FIELD(UINT32,Asid)=1; FIELD(UINT32,IntControl)=1u<<24; FIELD(UINT8,TlbControl)=1;
     CHECK(stock_cpu_controls(vmcb,arena,HarnessVector5));
     memcpy(control,vmcb,sizeof control);
+    /* The first processor does this for another one: its own DR0-DR3 stay. */
+    for (unsigned i=0;i<4;++i) harness_dr[i]=0x1000+i;
     stock_vcpu_cold_waiting(&v,vmcb,bank,&pair,3);
+    for (unsigned i=0;i<4;++i) CHECK(harness_dr[i]==0x1000+i);
 
     { static StockVcpu want; static StockXapic model;
       memset(&want,0,sizeof want); want.vmcb=vmcb; want.frame=bank;

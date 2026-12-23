@@ -190,6 +190,7 @@ static void exited(UINT64 code, UINT64 info1, UINT64 info2, UINT64 next)
     FIELD(UINT64,ExitCode)=code; FIELD(UINT64,Info1)=info1; FIELD(UINT64,Info2)=info2;
     FIELD(UINT64,Rip)=CODE; FIELD(UINT64,NextRip)=next; FIELD(UINT64,0x88)=0; FIELD(UINT32,0xa8)=0;
     FIELD(UINT32,0x68)=shadow; FIELD(UINT64,Flags)=2|(tf?0x100u:0u)|(rf?0x10000u:0u); FIELD(UINT64,Dr6)=DR6_BEFORE;
+    FIELD(UINT64,Dr7)=0x2401; /* GD and an instruction breakpoint, which no owner refuses */
     vcpu.events.queued=pending; vcpu.events.queued_soft=0;
 }
 
@@ -201,6 +202,7 @@ static int completed(UINT64 next)
     CHECK(!FIELD(UINT32,0x68));
     CHECK(vcpu.events.queued==(tf?DB_EVENT:0));
     CHECK(FIELD(UINT64,Dr6)==(tf?DR6_AFTER:DR6_BEFORE));
+    CHECK(FIELD(UINT64,Dr7)==(tf?0x401u:0x2401u)); /* a queued #DB ends general detect (APM vol. 2 p. 860) */
     CHECK((FIELD(UINT64,Flags)&0x10100u)==(tf?0x100u:0u)); /* TF itself stays for the frame the #DB pushes */
     CHECK(poison_kept());
     return 0;

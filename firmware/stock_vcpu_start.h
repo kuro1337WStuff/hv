@@ -85,6 +85,7 @@ static inline void stock_vcpu_apply_init(StockVcpu *v, StockSmpIpiVcpu *record, 
     stock_event_init(&v->events,v->events.features);
     FIELD(UINT64,IntControl)=StockEvtVIntrMasking;
     stock_smp_vmcb_init_state(vmcb,v->frame,STOCK_CPU_SIGNATURE);
+    stock_vcpu_debug_addresses_cold();
     stock_tlb_request(vmcb,caps);
     v->npf_retry.pending=0;
     v->last_ep=0; v->rep=0;

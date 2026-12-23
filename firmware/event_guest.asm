@@ -176,9 +176,9 @@ option casemap:none
 ;     of its own with one more descriptor (L = 0, D = 1, DPL 0), puts ones in
 ;     bits 63:32 of RAX and RCX, goes there with a far RET, writes DR6 from
 ;     EAX and DR7 from ECX and comes back with a far RET. Both registers must
-;     read back as the low 32 bits (stock_exit_dr, stock_cpu_exit.h). A board
-;     that takes all 64 bits loses the vCPU at its next VMRUN, which refuses
-;     ones in DR6 or DR7 bits 63:32 (15.5.1). The DR7 value sets no enable
+;     read back as the low 32 bits. The processor executes both. A board that
+;     intercepts them and takes 64 bits loses the vCPU at its next VMRUN,
+;     which refuses ones in DR6 or DR7 bits 63:32 (15.5.1). The DR7 value sets no enable
 ;     bit and not GD. IF stays 0.
 ;     What a pass shows depends on the platform. The processor does not
 ;     preserve bits 63:32 of a GPR across the change of mode, and in
@@ -514,8 +514,7 @@ ef_verdict MACRO name, want_rip, fail_bit, routine:=<ef_report>, step:=<1000h>
     add r10, step
 ENDM
 
-;; Before a #DB: RDI = DR6 now, R9 = 0 (no handler has read it yet). The
-;; MOV from DR6 is intercepted and answered from the VMCB (stock_exit_dr).
+;; Before a #DB: RDI = DR6 now, R9 = 0 (no handler has read it yet).
 ef_dr6_before MACRO
     mov rax, dr6
     mov rdi, rax

@@ -174,7 +174,7 @@
 enum {
     StockEvtCrIntercepts=0x000, StockEvtExceptions=0x008, StockEvtIntercepts3=0x00c, StockEvtIntCtl=0x060, StockEvtIntVector=0x064,
     StockEvtShadow=0x068, StockEvtExitIntInfo=0x088, StockEvtInject=0x0a8, StockEvtNextRip=0x0c8,
-    StockEvtDr6=0x568, StockEvtRflags=0x570, StockEvtRip=0x578
+    StockEvtDr7=0x560, StockEvtDr6=0x568, StockEvtRflags=0x570, StockEvtRip=0x578
 };
 /** EVENTINJ / EXITINTINFO TYPE values (APM Tables 15-1 and 15-11). 1 and 5..7 are reserved. */
 enum { StockEvtIntr=0, StockEvtNmi=2, StockEvtException=3, StockEvtSoft=4 };
@@ -584,10 +584,9 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  *    changes. BD, BS and BT are never cleared by the processor, BLD changes
  *    only for a bus lock, and B3-B0 are updated on every debug breakpoint
  *    or general-detect condition (§13.1.1.3, pp. 857-858; Table 13-2,
- *    p. 869). The guest can enable no address breakpoint on this board
- *    (stock_exit_dr stops a DR7 write with a bit of 7:0 set), so none of
- *    the four is set here. A DR7 value with GD set is accepted; this
- *    function does not produce the general-detect condition.
+ *    p. 869). DR7.GD is cleared, as the processor does when it enters the
+ *    #DB handler (p. 860); otherwise the handler's first MOV DR would raise
+ *    a second #DB.
  * TF is the value at the start of the instruction (p. 516): no instruction
  * the board completes writes RFLAGS.
  *
@@ -614,6 +613,7 @@ static inline const char *stock_event_insn_done(StockEvents *e, uint8_t *vmcb, u
     STOCK_EVT(uint64_t,StockEvtRflags)=flags&~UINT64_C(0x10000);
     if (flags&0x100u) {
         STOCK_EVT(uint64_t,StockEvtDr6)=(STOCK_EVT(uint64_t,StockEvtDr6)&~UINT64_C(0xf))|0x4000u;
+        STOCK_EVT(uint64_t,StockEvtDr7)&=~UINT64_C(0x2000);
         (void)stock_event_encode(StockEvtException,1,0,0,&e->queued); /* a legal image by construction */
         e->queued_soft=0;
     }

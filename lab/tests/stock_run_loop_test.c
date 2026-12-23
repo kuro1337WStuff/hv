@@ -230,6 +230,25 @@ static int booking_first(void)
     return 0;
 }
 
+/* DR0-DR3 are 0 and no host breakpoint is enabled at the first entry; what the
+ * guest loads into them afterwards stays. */
+static UINT64 dr_seen[2][8];
+static void look_at_dr(unsigned n) { if (n<2) memcpy(dr_seen[n],harness_dr,sizeof harness_dr); }
+static void guest_loads_dr(UINT8 *vmcb, UINT64 *frame) { cpuid0(vmcb,frame); for (unsigned i=0;i<4;++i) harness_dr[i]=0x5000+i; }
+static int debug_registers(void)
+{
+    static const HarnessExit script[1]={{0x72,0,0,2,guest_loads_dr}};
+    CHECK(fresh());
+    for (unsigned i=0;i<8;++i) harness_dr[i]=0x1000+i;
+    harness_on_entry=look_at_dr;
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,1);
+    harness_on_entry=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+    CHECK(dr_seen[0][7]==0x400);
+    for (unsigned i=0;i<4;++i) CHECK(!dr_seen[0][i] && dr_seen[1][i]==0x5000+i);
+    return 0;
+}
+
 /* A vCPU that stock_vcpu_ready() has not prepared is refused by name. */
 static int not_ready(void)
 {
@@ -248,6 +267,7 @@ int main(void)
     CHECK(!inbox());
     CHECK(!stop_in_guest());
     CHECK(!booking_first());
+    CHECK(!debug_registers());
     CHECK(!not_ready());
     puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer)");
     return 0;

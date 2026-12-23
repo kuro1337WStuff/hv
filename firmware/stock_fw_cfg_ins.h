@@ -40,7 +40,7 @@ static inline int stock_ins_step_refused(UINT8 *vmcb, UINT64 count)
 
 /** Account for at most one element from a hardware IOIO exit. frame is the
  * private RunGprGuest bank (RCX/RDX/RDI slots 1/2/5). Require CPL0 64-bit
- * code/addressing, ordinary four-level paging, no armed DR7 or extended
+ * code/addressing, ordinary four-level paging, no extended
  * protection mode (stock_completing_long_mode). ES base is ignored in 64-bit
  * code. A refusal is a terminal, not injected #PF or permission to skip the
  * instruction. More leaves RIP on REP and the interrupt shadow and event

@@ -30,8 +30,8 @@
  * Modes 1 to 4 run twice. In the second pass the guests also execute instructions
  * that end in an event of their own: a single-stepped CPUID or local APIC store
  * (#DB), a WRMSR of a non-canonical FS.base (#GP, then in half the cases the
- * repaired write, restarted with RFLAGS.RF set), and MOV to DR7 outside 64-bit
- * code. Each entry is checked for exactly the event its vCPU is owed, at the
+ * repaired write, restarted with RFLAGS.RF set), and a CPUID behind a MOV to
+ * DR7. Each entry is checked for exactly the event its vCPU is owed, at the
  * right RIP. An NMI that meets an injected event may cut its delivery; the model
  * then reports the event in EXITINTINFO. Whether a processor can take the exit
  * for an NMI that is pending at VMRUN before the event, and what it records
@@ -291,9 +291,8 @@ static int raise_event(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
         g->owed=GP; g->owed_rip=rip;
         return wrmsr_fs(vmcb,frame,UINT64_C(0x800000000000)|me,e);
     default:
-        FIELD(UINT16,Cs+2)=0xc9b; g->dr7=1; *stock_cpu_gpr(vmcb,frame,3)=UINT64_C(0xffffffff00002400)|((UINT64)me<<16);
-        e->exitcode=0x37; e->info1=3; e->length=3;
-        return 1;
+        g->dr7=1; FIELD(UINT64,Dr7)=0x2400u|(me<<16); /* the MOV itself does not exit */
+        return cpuid(vmcb,frame,e);
     }
 }
 static UINT64 cutting[Max];
@@ -313,7 +312,7 @@ static int judge_event(unsigned me, UINT8 *vmcb)
     if (with_events && FIELD(UINT64,0x448)!=g->fs) die("an FS.base this vCPU did not write");
     if (g->dr7) {
         if (FIELD(UINT64,Dr7)!=(0x2400u|(me<<16))) die("a DR7 this vCPU did not write");
-        FIELD(UINT16,Cs+2)=0x29b; g->dr7=0; ++dr_writes;
+        g->dr7=0; ++dr_writes;
     }
     if (!event) return 0;
     if (FIELD(UINT64,Rip)!=g->owed_rip) die("the event at another RIP");

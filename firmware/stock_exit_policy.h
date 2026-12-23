@@ -30,6 +30,14 @@
  * with it (§15.21.4). The CR8-write bit is set per entry by the guest event
  * layer for one state only, a nonzero TPR sub-class (stock_event.h); the
  * CR8-read bit is never set.
+ * No debug register access is a row (the word at 004h is 0). MOV DR runs in
+ * the processor, which knows the fixed bits, DR4 and DR5, general detect and
+ * #UD for DR8-DR15 (§13.1.1, pp. 856-861; §13.1.3.5, p. 871). VMRUN and
+ * #VMEXIT switch DR6 and DR7 (pp. 987, 991). DR0-DR3 stay in the processor,
+ * which is the vCPU's own for the whole boot; that they survive VMRUN and
+ * #VMEXIT is not a sentence of the manual, but what the lists on those pages
+ * leave out, and what trial 325 saw on VMware. L1 is safe from the guest's
+ * breakpoints: #VMEXIT disables them in DR7 (p. 991).
  * Base c26ac33 intercepted all 32 exception vectors and injected each one
  * again. Three are not requested:
  *  - #PF (vector 14, bit 14 at 008h). The board runs with nested paging, so
@@ -53,7 +61,6 @@
  * when the host CPU reports the instruction (STOCK_POLICY_VECTOR5_GATED). */
 #define STOCK_INTERCEPT_POLICY(X) \
     X(0x000,1u<<20,       "CR4 write",           "CR4 is checked against the virtual CPU before it takes effect") \
-    X(0x004,0xffffffffu,  "DR0-15 read/write",   "guest debug registers are never loaded into the BSP") \
     X(0x008,0xffffbfe7u,  "exception 0-2, 5-13, 15-31", "observed and re-injected; #BP, #OF and #PF are the guest's") \
     X(0x00c,1u<<0,        "INTR",                "physical interrupt belongs to L1") \
     X(0x00c,1u<<1,        "NMI",                 "physical NMI belongs to L1") \

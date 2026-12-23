@@ -36,9 +36,11 @@ option casemap:none
 ;             are completed by the board, the others by the processor. The
 ;             board holds back one of the 14 injections, another one each time.
 ;             A processor may run on behind the injected #DB although the
-;             interrupt is already requested. The handler's first access to DR6
-;             then exits before the interrupt does, and that exit raises the
-;             tick. So the passes take turns:
+;             interrupt is already requested. The handler itself does not exit;
+;             the next trap does, and if it comes before the interrupt, that
+;             exit raises the tick. (In journal trial 291 the handler's first
+;             access to DR6 was that exit: the board intercepted it then.) So
+;             the passes take turns:
 ;               DR6    every handler reads and clears DR6. The control: up to
 ;                      that read the handler has as many instructions as the
 ;                      one of journal trial 291.
@@ -51,11 +53,8 @@ option casemap:none
 ;                      each trap. An interrupt that every entry with a #DB
 ;                      leaves pending can then be taken at a stepped
 ;                      instruction, with TF set, where the board ends its
-;                      interrupt window. The entry that hands on a #DB the
-;                      board has intercepted does not intercept the next one
-;                      (stock_exit_inject), which the processor then delivers
-;                      itself: only 11 entries carry one of the 14 traps, and
-;                      one of the first 8 is held back.
+;                      interrupt window. One of the first 8 traps is held
+;                      back.
 ;             WAIT alone does not depend on when the interrupt is taken, and so
 ;             says nothing about it.
 ;   4 CLI     32 ticks that expire in a stretch with IF = 0: none in it.
@@ -204,8 +203,7 @@ inside MACRO low, high, but
     mov [r15+FX_BUT], rax
 ENDM
 
-;; DR6.BS has to be set; clears it. Two exits: both accesses are intercepted
-;; and answered from the VMCB. Clobbers RAX, RCX, RDX.
+;; DR6.BS has to be set; clears it. No exit. Clobbers RAX, RCX, RDX.
 take_dr6 MACRO
     LOCAL is_set
     mov rcx, dr6
@@ -400,7 +398,7 @@ step_pass:
     mov rdx, [r15+FX_HOLD]
     cmp ecx, STEP_QUIET
     jne step_hold
-    and edx, 7                  ; an entry that comes in every QUIET block
+    and edx, 7                  ; one of the first 8
 step_hold:
     inc edx
     lea r8, FxDb
@@ -796,9 +794,9 @@ FxPf LABEL BYTE
 
 ; 1, the single-step trap. TF stays set in the pushed RFLAGS until the last
 ; trap of the block, which clears it; a trap behind that is one too many.
-; No exit before db_dr6, and none at all in a QUIET pass. In a DR6 pass 21
-; instructions run before the first exit, 22 at the last trap, as in trial 291:
-; whatever only the other kinds need stands behind db_kind.
+; No exit. In a DR6 pass 21 instructions run before DR6 is read, 22 at the last
+; trap, as in trial 291: whatever only the other kinds need stands behind
+; db_kind.
 FxDb LABEL BYTE
     push rax
     push rcx

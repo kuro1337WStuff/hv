@@ -15,7 +15,6 @@
  *   WRMSR C0000103h (TSC_AUX)    msr: the TSC_AUX slot
  *   RDMSR C0000103h              RAX of A's VMCB: the value written
  *   MOV CR4 (14h)                CR4 of A's VMCB
- *   MOV DR6 (36h)                DR6 of A's VMCB
  *   intercepted exception        events: the queued exception
  *   nested page fault (400h)     npf_retry: the resumed spurious fault
  *   every exit                   run: entry count and last-exit snapshot; policy
@@ -82,17 +81,15 @@ static void wrmsr_tsc(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,1,0x10); set(
 static void wrmsr_aux(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,1,0xc0000103u); set(vmcb,frame,0,0x77); set(vmcb,frame,2,0); }
 static void rdmsr_aux(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,1,0xc0000103u); set(vmcb,frame,0,0); set(vmcb,frame,2,0); }
 static void cr4_value(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,3,0x6b8); }
-static void dr6_value(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,3,0xffff4ff0u); }
 static void cpuid0(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,0,0); }
 
-enum { ExitCpuidIrq, ExitWrTsc, ExitWrAux, ExitRdAux, ExitCr4, ExitDr6, ExitException, ExitNpf, ExitCpuid, Exits };
+enum { ExitCpuidIrq, ExitWrTsc, ExitWrAux, ExitRdAux, ExitCr4, ExitException, ExitNpf, ExitCpuid, Exits };
 static HarnessExit script[Exits]={
     [ExitCpuidIrq]={0x72,0,0,2,virq_taken_cpuid0},
     [ExitWrTsc]={0x7c,1,0,2,wrmsr_tsc},
     [ExitWrAux]={0x7c,1,0,2,wrmsr_aux},
     [ExitRdAux]={0x7c,0,0,2,rdmsr_aux},
     [ExitCr4]={0x14,(1ull<<63)|3,0,3,cr4_value},
-    [ExitDr6]={0x36,3,0,3,dr6_value},
     [ExitException]={0,0,0,0,0}, /* code 40h + exception_vector, set in main */
     [ExitNpf]={0x400,(1ull<<32)|4,SPURIOUS_GPA,0,0},
     [ExitCpuid]={0x72,0,0,2,cpuid0},
@@ -164,10 +161,10 @@ static const HarnessExit second[SecondExits]={
     [ExitOutsb]={0x7b,OUTSB_INFO1,RIP0+20,2,outsb}, /* EXITINFO2: the RIP behind it */
 };
 
-/* A breakpoint enabled in DR7: the lazy execute owner refuses such a guest at
- * its first check. */
-static void dr7_enabled(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Dr7)=0x401; }
-static const HarnessExit third[1]={{0x400,(1ull<<32)|0x15,EXEC_GPA+0x1000,0,dr7_enabled}};
+/* RFLAGS.VM set: the lazy execute owner refuses such a guest at its first
+ * check. */
+static void vm_flag(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)=0x20002; }
+static const HarnessExit third[1]={{0x400,(1ull<<32)|0x15,EXEC_GPA+0x1000,0,vm_flag}};
 
 /* A read of the legacy hole, absent from the cold map. */
 static const HarnessExit fourth[1]={{0x400,(1ull<<32)|0x4,Q35_PC_HOLE_START,0,0}};
@@ -177,7 +174,7 @@ static void cpuid1(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,0,1); }
 static void rdmsr_apic_base(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,1,0x1b); set(vmcb,frame,0,0); set(vmcb,frame,2,~0ull); }
 static const HarnessExit fifth[2]={{0x72,0,0,2,cpuid1},{0x7c,0,0,2,rdmsr_apic_base}};
 
-/* Values the board refuses or cuts, written by vCPU 1. */
+/* A value the board refuses, written by vCPU 1. */
 #define FS_KEPT UINT64_C(0x0000123456789000)
 #define FS_REFUSED UINT64_C(0x0000800000000000) /* bit 47 set, bits 63:48 clear: not canonical */
 static void wrmsr_fs(UINT8 *vmcb, UINT64 *frame, UINT64 value)
@@ -186,9 +183,7 @@ static void wrmsr_fs(UINT8 *vmcb, UINT64 *frame, UINT64 value)
 }
 static void wrmsr_fs_kept(UINT8 *vmcb, UINT64 *frame) { wrmsr_fs(vmcb,frame,FS_KEPT); }
 static void wrmsr_fs_refused(UINT8 *vmcb, UINT64 *frame) { wrmsr_fs(vmcb,frame,FS_REFUSED); }
-static void dr6_upper(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,3,UINT64_C(0xffffffffffff4ff0)); }
-static void dr7_upper(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,3,UINT64_C(0xffffffff00002400)); }
-static const HarnessExit sixth[4]={{0x7c,1,0,2,wrmsr_fs_kept},{0x7c,1,0,2,wrmsr_fs_refused},{0x36,3,0,3,dr6_upper},{0x37,3,0,3,dr7_upper}};
+static const HarnessExit sixth[2]={{0x7c,1,0,2,wrmsr_fs_kept},{0x7c,1,0,2,wrmsr_fs_refused}};
 static struct { UINT64 rip_before, rip_after, eventinj, fs; } refused;
 static void entry_b(unsigned n)
 {
@@ -240,11 +235,11 @@ int main(void)
     CHECK(seen.virq_first && !a.apic.irr[Vector>>5] && a.apic.isr[Vector>>5]==1u<<(Vector&31));
     CHECK(a.msr.slot[StockMsrSlotTscBias]==0x1000ull-(UINT64)(ExitWrTsc+1)*7*25);
     CHECK(a.msr.slot[StockMsrSlotTscAux]==0x77 && seen.rax_after_rdmsr==0x77);
-    CHECK(FIELD(UINT64,Cr4)==0x6b8 && FIELD(UINT64,Dr6)==0xffff4ff0u);
+    CHECK(FIELD(UINT64,Cr4)==0x6b8);
     CHECK((seen.eventinj_after_exception&0x800007ffu)==(0x80000000u|(3u<<8)|exception_vector));
     CHECK(seen.exceptions_after_exception==STOCK_POLICY_VECTOR2 && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
-    CHECK(a.npf_retry.pending==1 && a.npf_retry.gpa==SPURIOUS_GPA && a.npf_retry.rip==RIP0+2+2+2+2+3+3); /* RIP behind the six retired instructions */
-    CHECK(FIELD(UINT64,Rip)==RIP0+2+2+2+2+3+3+2);
+    CHECK(a.npf_retry.pending==1 && a.npf_retry.gpa==SPURIOUS_GPA && a.npf_retry.rip==RIP0+2+2+2+2+3); /* RIP behind the five retired instructions */
+    CHECK(FIELD(UINT64,Rip)==RIP0+2+2+2+2+3+2);
     CHECK(a.policy[0]==STOCK_POLICY_VECTOR0 && a.policy[3]==STOCK_POLICY_VECTOR3 && a.policy[5]==HarnessVector5);
     CHECK(a.events.features==HARNESS_FEATURES && !a.events.queued);
 #if HV_DBG_EVENT
@@ -323,21 +318,20 @@ int main(void)
     CHECK(*stock_cpu_gpr(vmcb,b.frame,0)==0xfee00800u && !(UINT32)*stock_cpu_gpr(vmcb,b.frame,2));
     CHECK(harness_poison_kept(arena_a));
 
-    /* ---- the sixth run: B's refused and cut values. ---- */
+    /* ---- the sixth run: B's refused value. ---- */
     { static StockVcpu a_before; static UINT8 vmcb_a_before[sizeof vmcb_a]; UINT64 frame_a_before[14];
       a_before=a; memcpy(vmcb_a_before,vmcb_a,sizeof vmcb_a); memcpy(frame_a_before,a.frame,sizeof frame_a_before);
       harness_on_entry=entry_b;
-      stop=harness_run(&board,&cpu,&b,sixth,4);
+      stop=harness_run(&board,&cpu,&b,sixth,2);
       harness_on_entry=0;
-      CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5); /* no exit was refused */
+      CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3); /* no exit was refused */
       CHECK(refused.eventinj==UINT64_C(0x80000b0d) && refused.rip_after==refused.rip_before); /* #GP, error code 0 */
       CHECK(refused.fs==FS_KEPT && FIELD(UINT64,0x448)==FS_KEPT);
-      CHECK(FIELD(UINT64,Dr6)==0xffff4ff0u && FIELD(UINT64,Dr7)==0x2400);
       CHECK(!b.events.queued);
       CHECK(!memcmp(&a,&a_before,sizeof a) && !memcmp(vmcb_a,vmcb_a_before,sizeof vmcb_a));
       CHECK(!memcmp(a.frame,frame_a_before,sizeof frame_a_before) && harness_poison_kept(arena_a)); }
 
-    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only; then B as vCPU 1 of 2: CPUID, APIC_BASE, a refused FS.base, DR6 and DR7 outside 64-bit code)\n",
+    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only; then B as vCPU 1 of 2: CPUID, APIC_BASE, a refused FS.base)\n",
            (unsigned)Exits,exception_vector);
     return 0;
 }

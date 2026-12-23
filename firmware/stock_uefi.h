@@ -995,11 +995,6 @@ static StockExitResult stock_handle_cr(void *context, UINT8 *vmcb, UINT64 frame[
     StockExitCtx *c=context;
     return stock_exit_cr(vmcb,frame,&c->vcpu->apic.tpr);
 }
-static StockExitResult stock_handle_dr(void *context, UINT8 *vmcb, UINT64 frame[14])
-{
-    (void)context;
-    return stock_exit_dr(vmcb,frame);
-}
 
 /** WBINVD (89h): retired as a no-op only under the VMware outer hypervisor
  * (L1 has no cache to flush on the guest's behalf there); on any other
@@ -1144,7 +1139,7 @@ static StockExitResult stock_handle_nmi(void *context, UINT8 *vmcb, UINT64 frame
  * on purpose: the dispatcher contains it before any handler runs. */
 static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
     [StockExitCrAccess]=stock_handle_cr,
-    [StockExitDrAccess]=stock_handle_dr,
+    [StockExitDrAccess]=stock_handle_refuse,
     [StockExitException]=stock_handle_exception,
 #if HV_FORCED_EXIT
     [StockExitIntr]=stock_handle_intr,
@@ -1743,7 +1738,14 @@ static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v
         v->index>=board->router.count ? "VCPU NOT READY" :
 #endif
         board->router.vcpu[v->index].apic!=&v->apic ? "VCPU NOT READY" : stock_board_take(board,v);
-    if (!reason) { held=1; reason=stock_vcpu_passes(board,cpu,v,&held); }
+    if (!reason) {
+        held=1;
+        /* L1 uses no breakpoint. Disable what the host left before its
+         * addresses go; a wait before the first VMRUN runs with GIF = 1. */
+        __writedr(7,0x400);
+        stock_vcpu_debug_addresses_cold();
+        reason=stock_vcpu_passes(board,cpu,v,&held);
+    }
     /* An earlier stop keeps its name: a loser never reports its own. */
     const int stopper=stock_board_stop_claim(&board->stop,reason,v->index);
     if (!stopper) reason=board->stop.reason;
@@ -2350,7 +2352,8 @@ static const char *run_standalone_l2(void *reservation)
 #endif
     UINT8 gdtrs[20];
     if (!W01PrepareHostGdt(cpu->host_gdt,gdtrs)) return "HOST GDT";
-    UINT64 cr2=__readcr2(), dr6=__readdr(6), dr7=__readdr(7);
+    const UINT64 cr2=__readcr2(), dr0=__readdr(0), dr1=__readdr(1), dr2=__readdr(2), dr3=__readdr(3),
+                 dr6=__readdr(6), dr7=__readdr(7);
     __writemsr(MSR_EFER,efer|SVME|0x800);
     UINT64 hsave=__readmsr(MSR_HSAVE);
     __svm_clgi(); W01LoadGdtr(gdtrs+10);
@@ -2371,7 +2374,9 @@ static const char *run_standalone_l2(void *reservation)
 #if HV_FORCED_EXIT
     stock_fexit_end(&cpu->fexit,board->clock.epoch); /* GIF still 0: the host's interrupt sources as before the run */
 #endif
-    __writecr2(cr2); __writedr(6,dr6); __writedr(7,dr7);
+    __writecr2(cr2);
+    __writedr(0,dr0); __writedr(1,dr1); __writedr(2,dr2); __writedr(3,dr3);
+    __writedr(6,dr6); __writedr(7,dr7); /* last: it may enable the others */
     __writemsr(MSR_HSAVE,hsave); W01LoadGdtr(gdtrs);
     /* HOOK: VM_CR as it was; empty unless HV_STOCK_SMP = 2. Before STGI, which
      * releases a held INIT: what that INIT does is R_INIT's to decide (AMD APM
