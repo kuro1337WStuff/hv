@@ -256,10 +256,19 @@ int main(void)
     stopped(0xfe,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==8);
     stopped(0x400,0,UINT64_C(0x5555555555555555)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0);
     stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
-    stopped(0x1b,1,UINT64_C(0xfee00d00)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH"));
+    stopped(0x1b,1,UINT64_C(0xfee00100)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH"));
+    /* Every bit flipped alone (APM vol. 2 Figure 16-2, p. 1124; §16.8,
+     * p. 1148): a reserved bit, and x2APIC mode, which the CPUID does not
+     * offer, is #GP(0); the base, the enable bit and BSC are the stop. */
+    for (unsigned at=0;at<64;++at) {
+        stopped(0x1b,1,UINT64_C(0xfee00900)^(UINT64_C(1)<<at)); CHECK(unchanged_by(&r));
+        if (at>=52 || at==10 || at==9 || at<=7)
+            CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
+        else CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED"));
+    }
     /* Rewriting the board value changes nothing and retires. Clearing the
-     * enable bit, moving the base, dropping the BSP flag or setting a high
-     * bit is still the stop above, with nothing changed. */
+     * enable bit, moving the base or dropping the BSP flag is still the stop
+     * above, with nothing changed. */
     stopped(0x1b,1,UINT64_C(0xfee00900)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
     stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
     {
