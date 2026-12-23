@@ -15,12 +15,14 @@
  * run is about to end. Lost is nonzero: compare with StockDiskOk, never test
  * the result by truth value. */
 typedef enum { StockDiskError=0, StockDiskOk=1, StockDiskLost=2 } StockDiskResult;
-typedef enum { StockDiskRead=0, StockDiskWrite=1, StockDiskFlush=2, StockDiskHasCache=3 } StockDiskOp;
+typedef enum { StockDiskRead=0, StockDiskWrite=1, StockDiskFlush=2, StockDiskHasCache=3, StockDiskSize=4 } StockDiskOp;
 /** The board's block device: @p sectors 512-byte sectors at @p lba, to or
  * from @p buf. StockDiskFlush (0, 0, no buffer) returns when every write that
  * completed before it is on the drive's non-volatile medium.
  * StockDiskHasCache (0, 0, no buffer) sends no command: StockDiskOk when the
- * drive has a volatile write cache, else StockDiskError. */
+ * drive has a volatile write cache, else StockDiskError.
+ * StockDiskSize (0, 0) sends no command either: it stores the drive's size in
+ * sectors, a uint64_t, at @p buf; 0 when there is no usable drive. */
 typedef StockDiskResult (*StockDiskRw)(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf);
 typedef struct {
     uint32_t ghc, is;
@@ -38,6 +40,9 @@ typedef struct {
 /** ERROR field of a failed command: the device aborted it (T13/2161-D revision
  * 5, physical p. 90). */
 #define ATA_ERROR_ABORT 0x04u
+/** The same for a transfer that does not lie on the disk: ID NOT FOUND, with
+ * ABORT clear (physical p. 90). */
+#define ATA_ERROR_ID_NOT_FOUND 0x10u
 /** What the device's Register FIS says at the end of a command beside the
  * status. A command starts with `error` = ATA_ERROR_ABORT and the rest zero. */
 typedef struct {
@@ -118,12 +123,24 @@ static BOOLEAN ahci_guest_io(AhciData *d, uint8_t *buf, uint32_t len, int to_gue
     }
     return TRUE;
 }
+/** Sectors of the disk the guest sees: the drive's, at most the largest number
+ * IDENTIFY can hold (T13/2161-D revision 5, physical p. 159). 0 without one. */
+static uint64_t ahci_sectors(StockDiskRw rw)
+{
+    uint64_t sectors=0;
+    if (!rw || rw(StockDiskSize,0,0,(uint8_t *)&sectors)!=StockDiskOk) return 0;
+    return sectors>0xffffffffffffull?0xffffffffffffull:sectors;
+}
 /** Move @p sectors sectors between the backing device and the guest, in parts of
  * at most AHCI_BOUNCE_BYTES. @p data NULL, for a read only: the sectors are read
- * and dropped (READ VERIFY). */
-static BOOLEAN ahci_data_xfer(const AhciState *a, StockDiskRw rw, BOOLEAN write, AhciData *data, uint64_t lba, uint32_t sectors)
+ * and dropped (READ VERIFY). A range that does not lie on the disk as a whole
+ * is the guest's error, and no part of it reaches the drive. */
+static BOOLEAN ahci_data_xfer(const AhciState *a, StockDiskRw rw, BOOLEAN write, AhciData *data, uint64_t lba, uint32_t sectors,
+                              AhciAnswer *answer)
 {
     if (!rw || !sectors || ahci_bounce_owned) return FALSE;
+    const uint64_t size=ahci_sectors(rw);
+    if (sectors>size || lba>size-sectors) { answer->error=ATA_ERROR_ID_NOT_FOUND; return FALSE; }
     uint64_t total=(uint64_t)sectors*512ull, done=0;
     while (done<total) {
         uint32_t chunk=(uint32_t)((total-done)>AHCI_BOUNCE_BYTES?AHCI_BOUNCE_BYTES:(total-done));
@@ -136,9 +153,10 @@ static BOOLEAN ahci_data_xfer(const AhciState *a, StockDiskRw rw, BOOLEAN write,
     }
     return !write || !a->cache_off || rw(StockDiskFlush,0,0,0)==StockDiskOk;
 }
-static BOOLEAN ahci_identify(const AhciState *a, StockDiskRw rw, AhciData *data, uint64_t sectors)
+static BOOLEAN ahci_identify(const AhciState *a, StockDiskRw rw, AhciData *data)
 {
     if (ahci_bounce_owned) return FALSE;
+    const uint64_t sectors=ahci_sectors(rw);
     ahci_zero8(ahci_bounce,512);
     uint16_t *id=(uint16_t *)ahci_bounce;
     id[0]=0x0040; id[1]=16383; id[3]=16; id[6]=63;
@@ -241,21 +259,21 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
     if (wide || answer->narrow) answer->lba=wide?lba48:lba28;
     switch (cmd) {
     case 0xec: { /* IDENTIFY DEVICE */
-        if (!ahci_identify(a,rw,&data,0x7800000ull)) return FALSE;
+        if (!ahci_identify(a,rw,&data)) return FALSE;
         *prdbc=512u; return TRUE;
     }
     case 0x25: case 0x60: { /* READ DMA EXT / READ FPDMA QUEUED */
         uint32_t count=(cmd==0x60)?ahci_count48(cfis[3],cfis[11]):ahci_count48(cfis[12],cfis[13]);
         a->last_lba_lo=(uint32_t)lba48; a->last_lba_hi=(uint32_t)(lba48>>32); a->last_count=count;
         if (total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(a,rw,FALSE,&data,lba48,count)) return FALSE;
+        if (!ahci_data_xfer(a,rw,FALSE,&data,lba48,count,answer)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
     case 0x35: case 0x3d: case 0x61: { /* WRITE DMA EXT / WRITE DMA FUA EXT / WRITE FPDMA QUEUED */
         uint32_t count=(cmd==0x61)?ahci_count48(cfis[3],cfis[11]):ahci_count48(cfis[12],cfis[13]);
         a->last_lba_lo=(uint32_t)lba48; a->last_lba_hi=(uint32_t)(lba48>>32); a->last_count=count;
         if (total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(a,rw,TRUE,&data,lba48,count)) return FALSE;
+        if (!ahci_data_xfer(a,rw,TRUE,&data,lba48,count,answer)) return FALSE;
         /* FUA: on the medium before the command ends, whatever the cache setting
          * (physical p. 311). With the cache off the transfer has flushed. */
         if (cmd==0x3d && !a->cache_off && rw(StockDiskFlush,0,0,0)!=StockDiskOk) return FALSE;
@@ -264,27 +282,27 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
     case 0x40: case 0x42: { /* READ VERIFY SECTOR(S) / EXT: no data for the guest (physical pp. 216 and 217) */
         uint32_t count=cmd==0x42?ahci_count48(cfis[12],cfis[13]):cfis[12]?cfis[12]:256;
         a->last_lba_lo=(uint32_t)answer->lba; a->last_lba_hi=(uint32_t)(answer->lba>>32); a->last_count=count;
-        return ahci_data_xfer(a,rw,FALSE,NULL,answer->lba,count);
+        return ahci_data_xfer(a,rw,FALSE,NULL,answer->lba,count,answer);
     }
     case 0xc8: case 0xca: { /* legacy DMA */
         uint32_t count=cfis[12]?cfis[12]:256;
         a->last_lba_lo=(uint32_t)lba28; a->last_count=count;
         if (total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(a,rw,cmd==0xca,&data,lba28,count)) return FALSE;
+        if (!ahci_data_xfer(a,rw,cmd==0xca,&data,lba28,count,answer)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
     case 0x20: case 0x30: { /* PIO READ SECTORS / WRITE SECTORS */
         uint32_t count=cfis[12]?cfis[12]:256;
         a->last_lba_lo=(uint32_t)lba28; a->last_count=count;
         if (total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(a,rw,cmd==0x30,&data,lba28,count)) return FALSE;
+        if (!ahci_data_xfer(a,rw,cmd==0x30,&data,lba28,count,answer)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
     case 0x24: case 0x34: { /* PIO READ/WRITE SECTORS EXT */
         uint32_t count=ahci_count48(cfis[12],cfis[13]);
         a->last_lba_lo=(uint32_t)lba48; a->last_lba_hi=(uint32_t)(lba48>>32); a->last_count=count;
         if (total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(a,rw,cmd==0x34,&data,lba48,count)) return FALSE;
+        if (!ahci_data_xfer(a,rw,cmd==0x34,&data,lba48,count,answer)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
     /* SET FEATURES: subcommand 02h enables the volatile write cache; 82h

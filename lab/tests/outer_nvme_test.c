@@ -59,6 +59,8 @@ static void device(void)
 }
 static int bring_up;     /* the controller answers onvme_init() */
 static UINT8 bring_vwc;  /* byte 525 of its controller data; every look-alike holds the opposite */
+/* Its namespace: size, number of formats less 1, FLBAS, and the format in use; every other format is unusable. */
+static struct { UINT64 nsze; UINT8 nlbaf, flbas, index; UINT32 format; } bring_ns={0x2800000,0,0,0,9u<<16};
 static void admin_device(void)
 {
     regs[0x1c/4]=regs[0x14/4]&1u;
@@ -69,6 +71,11 @@ static void admin_device(void)
         memset(onvme_data,0,sizeof(onvme_data));
         onvme_data[524]=onvme_data[526]=other;
         onvme_data[525]=cmd[10]==1?bring_vwc:other;
+        if (!cmd[10] && cmd[1]==1) {
+            for (unsigned i=0;i<64;++i) *(UINT32 *)(onvme_data+128+4*i)=0x000c0008u;
+            *(UINT64 *)onvme_data=bring_ns.nsze; onvme_data[25]=bring_ns.nlbaf; onvme_data[26]=bring_ns.flbas;
+            *(UINT32 *)(onvme_data+128+4*bring_ns.index)=bring_ns.format;
+        }
     }
     volatile UINT32 *cq=(volatile UINT32 *)(onvme_acq+onvme_acq_head*16);
     cq[3]=(UINT32)onvme_acq_phase<<16;
@@ -250,6 +257,25 @@ static int cache_reported(void)
     }
     return 0;
 }
+/* The size and the format of namespace 1: another sector size than 512, metadata
+ * or a size of 0 is refused by name, and no I/O queue is created. */
+static int namespace_checked(void)
+{
+    static const struct { UINT64 nsze; UINT8 nlbaf, flbas, index; UINT32 format; const char *refused; } cases[]={
+        {0x7800000,0,0,0,9u<<16,NULL},{0x123456789abcdef0ull,3,2,2,0x02090000u,NULL},{8,15,0x7f,15,9u<<16,NULL},{8,63,0x65,53,9u<<16,NULL},
+        {0,0,0,0,9u<<16,"DISK SIZE ZERO"},{0,0,0,0,0,"DISK SIZE ZERO"},{0x7800000,0,0,0,12u<<16,"DISK SECTOR SIZE"},
+        {0x7800000,1,1,0,9u<<16,"DISK SECTOR SIZE"},{0x7800000,0,0,0,0,"DISK SECTOR SIZE"},
+        {0x7800000,0,0,0,9u<<16|8,"DISK SECTOR SIZE"},{0x7800000,0,0,0,9u<<16|0x100,"DISK SECTOR SIZE"}};
+    for (unsigned i=0;i<sizeof cases/sizeof *cases;++i) {
+        cold(); onvme_ready=FALSE;
+        bring_ns.nsze=cases[i].nsze; bring_ns.nlbaf=cases[i].nlbaf; bring_ns.flbas=cases[i].flbas;
+        bring_ns.index=cases[i].index; bring_ns.format=cases[i].format;
+        bring_up=1; const BOOLEAN up=onvme_init(); bring_up=0;
+        CHECK(up==!cases[i].refused && onvme_ready==up && onvme_nsze==cases[i].nsze && onvme_asq_tail==(up?4u:1u));
+        CHECK(up ? !onvme_refused : onvme_refused && !strcmp(onvme_refused,cases[i].refused));
+    }
+    return 0;
+}
 #if HV_FAULT_DISK
 static int injected_loss(void)
 {
@@ -268,7 +294,8 @@ static int injected_loss(void)
 int main(void)
 {
     if (completion_already_there() || late_completion() || slow_records() || no_completion() ||
-        no_clock() || failed_status() || clock_goes_backwards() || flush() || cache_reported()) return 1;
+        no_clock() || failed_status() || clock_goes_backwards() || flush() || cache_reported() ||
+        namespace_checked()) return 1;
 #if HV_FAULT_DISK
     if (injected_loss()) return 1;
 #endif

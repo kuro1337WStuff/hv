@@ -1429,6 +1429,7 @@ static UINT8 sector[512];
 static unsigned disk_calls;
 static StockDiskResult disk_rw(StockDiskOp op, uint64_t lba, uint32_t count, uint8_t *buf)
 {
+    if (op==StockDiskSize) { const uint64_t sectors=1; memcpy(buf,&sectors,sizeof sectors); return StockDiskOk; }
     if (op!=StockDiskRead || lba || count!=1) return StockDiskError;
     ++disk_calls; memcpy(buf,sector,sizeof sector);
     return StockDiskOk;

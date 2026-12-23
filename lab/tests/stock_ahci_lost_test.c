@@ -28,6 +28,7 @@ static StockDiskOp last_op;
 static uint64_t sectors_moved;
 static uint8_t feature; /* FEATURE field of slot 0 */
 static int drive_cache; /* the drive has a volatile write cache */
+static uint64_t drive_sectors=0xffffffffffffull; /* its size */
 /* Memory behind the backend, for transfers(): Sectors sectors from drive_base. */
 enum { Sectors=400 };
 static uint8_t drive[Sectors*512];
@@ -41,6 +42,7 @@ static StockDiskResult backend(StockDiskOp op, uint64_t lba, uint32_t sectors, u
 {
     (void)lba; (void)buf;
     if (op==StockDiskHasCache) return drive_cache ? StockDiskOk : StockDiskError; /* a question, no command */
+    if (op==StockDiskSize) { memcpy(buf,&drive_sectors,sizeof drive_sectors); return StockDiskOk; }
     last_op=op; sectors_moved+=sectors;
     if (change_table && !calls) put32(LongTable+0x94,1); /* region 1 leaves guest memory during the first part */
     if (drive_on) {
@@ -286,6 +288,40 @@ static int answers(AhciState *a)
     return 0;
 }
 
+/* IDENTIFY reports the drive's size, and a transfer that does not lie on the
+ * disk as a whole is ID NOT FOUND without a call of the backend. */
+static int disk_size(AhciState *a)
+{
+    static const struct { uint64_t drive, all; uint32_t narrow; } sizes[]={
+        {0x7800000,0x7800000,0x7800000},{0x2800000,0x2800000,0x2800000},{0x10000005,0x10000005,0xfffffff},
+        {0x123456789abcull,0x123456789abcull,0xfffffff},{0x1000000000005ull,0xffffffffffffull,0xfffffff},{0,0,0}};
+    for (unsigned i=0;i<sizeof sizes/sizeof *sizes;++i) {
+        drive_sectors=sizes[i].drive;
+        CHECK(issue(StockDiskOk,FlushCache,Identify,a) && !a->cmd_fail);
+        CHECK((word(60)|(uint32_t)word(61)<<16)==sizes[i].narrow);
+        CHECK((word(100)|(uint64_t)word(101)<<16|(uint64_t)word(102)<<32|(uint64_t)word(103)<<48)==sizes[i].all);
+    }
+    static const struct { uint8_t cmd; int wide; } commands[]={{0x25,1},{0x35,1},{0x3d,1},{0x60,1},{0x61,1},{0x24,1},{0x34,1},
+        {0x42,1},{0x40,0},{0xc8,0},{0xca,0},{0x20,0},{0x30,0}};
+    static const struct { uint64_t size, lba; uint32_t sectors; int fits; } ranges[]={
+        {1000,999,1,1},{1000,998,2,1},{1000,1000,1,0},{1000,999,2,0},{1000,5000,1,0},{200,0,200,1},{199,0,200,0},{200,1,200,0},{0,0,1,0}};
+    ahci_bounce_owned=FALSE; odd_call=~0u;
+    for (unsigned c=0;c<sizeof commands/sizeof *commands;++c) for (unsigned r=0;r<sizeof ranges/sizeof *ranges;++r) {
+        drive_sectors=ranges[r].size;
+        CHECK(sized(commands[c].cmd,commands[c].wide,ranges[r].lba,ranges[r].sectors,0x20000,0x20000,a) && store(a,0x108,Fis));
+        guest[LongTable+3]=(uint8_t)ranges[r].sectors; guest[LongTable+11]=0; /* where 60h and 61h have the count */
+        CHECK(store(a,0x138,1) && a->cmd_fail==(ranges[r].fits?0u:1u));
+        if (ranges[r].fits) CHECK(calls && load(a,0x120)==0x50);
+        else CHECK(!calls && load(a,0x120)==0x1051 && fis_is(0x51,0x10,ranges[r].lba,0x40,0));
+        guest[LongTable+3]=0;
+    }
+    /* The highest address with the count 0, 65536 sectors. */
+    drive_sectors=~0ull;
+    CHECK(sized(0x42,1,0xffffffffffffull,0x10000,0x2000000,0,a) && store(a,0x138,1) && a->cmd_fail==1 && !calls);
+    drive_sectors=0xffffffffffffull;
+    return 0;
+}
+
 /* A software reset: two FISes with the C bit clear, SRST set and then clear. It
  * is no command, whatever the command byte holds, and the port goes on. */
 static int software_reset(AhciState *a)
@@ -393,7 +429,7 @@ int main(void)
     CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
     feature=0;
     if (long_commands(&a) || transfers(&a) || write_cache(&a) || second_failure(&a) || answers(&a) ||
-        claimed(&a) || software_reset(&a)) return 1;
+        claimed(&a) || software_reset(&a) || disk_size(&a)) return 1;
     puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }

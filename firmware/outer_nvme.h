@@ -40,7 +40,12 @@ __declspec(align(4096)) static UINT8 onvme_big[131072];
 static UINT32 onvme_asq_tail, onvme_acq_head, onvme_iosq_tail, onvme_iocq_head;
 static UINT16 onvme_acq_phase, onvme_iocq_phase;
 static UINT16 onvme_cid = 1;
+/** Size of namespace 1 in sectors of 512 bytes, once onvme_ready is set. */
 static UINT64 onvme_nsze = 0;
+/** The stop of a run whose drive answered and cannot be used: "DISK SIZE ZERO",
+ * or "DISK SECTOR SIZE" when a sector is not 512 bytes without metadata. NULL
+ * otherwise, also without a drive. Set by onvme_init(). */
+static const char *onvme_refused;
 static BOOLEAN onvme_ready = FALSE;
 /** The controller has a volatile write cache: Identify Controller byte 525
  * (VWC), bit 0 (NVM Express Base Specification 2.0e, physical p. 283). Set by
@@ -212,6 +217,25 @@ static BOOLEAN onvme_flush(UINT16 *status)
     cmd[1]=1; /* NSID */
     return onvme_io(cmd,TRUE,0,0,status);
 }
+/** Take the size of namespace 1 from its Identify data and check its format:
+ * NSZE is bytes 7:0, NLBAF byte 25, FLBAS byte 26 with the index of the format
+ * in use in bits 3:0 (and 6:5 when NLBAF is above 16), and the formats are
+ * dwords from byte 128 with the metadata size in bits 15:0 and the power of two
+ * of the sector size in bits 23:16 (NVM Command Set Specification 1.0e,
+ * physical pp. 57, 58, 64 and 65). Data of an inactive namespace is all zero.
+ * @return NULL, or the refusal (onvme_refused). */
+static const char *onvme_namespace(const volatile UINT8 *id)
+{
+    onvme_nsze=0;
+    for (unsigned i=8;i;--i) onvme_nsze=onvme_nsze<<8|id[i-1];
+    if (!onvme_nsze) return "DISK SIZE ZERO";
+    const unsigned format=(id[26]&15u)|(id[25]>16?(id[26]&0x60u)>>1:0u);
+    const volatile UINT8 *lbaf=id+128+4*format;
+    return lbaf[0] || lbaf[1] || lbaf[2]!=9 ? "DISK SECTOR SIZE" : NULL;
+}
+/** Bring the controller up with one I/O queue pair.
+ * @return TRUE when I/O commands may be issued. FALSE without a drive, when it
+ *         does not answer, or when it is refused (onvme_refused). */
 static BOOLEAN onvme_init(void)
 {
     if (onvme_ready) return TRUE;
@@ -234,7 +258,8 @@ static BOOLEAN onvme_init(void)
     c[6]=(UINT32)(UINT64)(UINTN)onvme_data; c[7]=(UINT32)((UINT64)(UINTN)onvme_data>>32);
     c[10]=0; c[11]=0;
     if (!onvme_admin(c,NULL)) return FALSE;
-    { volatile UINT32 *idw=(volatile UINT32 *)onvme_data; onvme_nsze=(UINT64)idw[0]|((UINT64)idw[1]<<32); }
+    onvme_refused=onvme_namespace(onvme_data);
+    if (onvme_refused) return FALSE;
     /* Identify the controller (CNS=1), for its volatile write cache. */
     for (unsigned i=0;i<16;++i) c[i]=0;
     c[0]=0x06|((UINT32)onvme_cid++<<16);

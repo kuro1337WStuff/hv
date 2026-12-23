@@ -124,6 +124,12 @@ int main(void)
     CHECK(stock_disk_rw(StockDiskHasCache,0,0,0)==StockDiskError);
     onvme_vwc=TRUE;
     CHECK(stock_disk_rw(StockDiskHasCache,0,0,0)==StockDiskOk && onvme_iosq_tail==2);
+    /* The size is the drive's, and 0 when it was not brought up. */
+    UINT64 sectors=1;
+    onvme_nsze=0x2800000; onvme_ready=FALSE;
+    CHECK(stock_disk_rw(StockDiskSize,0,0,(UINT8 *)&sectors)==StockDiskOk && !sectors);
+    onvme_ready=TRUE;
+    CHECK(stock_disk_rw(StockDiskSize,0,0,(UINT8 *)&sectors)==StockDiskOk && sectors==0x2800000 && onvme_iosq_tail==2);
     for (unsigned i=1;i<=4;++i) {
         complete(i==3?2:0);
         CHECK(stock_disk_rw(StockDiskFlush,0,0,0)==(i==3?StockDiskError:StockDiskOk) && onvme_iosq_tail==2+i);
@@ -154,6 +160,10 @@ int main(void)
      * hands the guest's disk commands to the callback above. */
     static StockCpuClock first;
     static StockSmpIpiVcpu record;
+    /* A refused drive stops the run by its name before the clock starts. */
+    onvme_refused="DISK SECTOR SIZE";
+    CHECK(is(stock_board_cold(&board,arena,0,0,1,&record,&first),"DISK SECTOR SIZE") && !board.clock.epoch && !serial[0]);
+    onvme_refused=NULL;
     CHECK(!stock_board_cold(&board,arena,0,0,1,&record,&first) && !serial[0]);
     CHECK(board.clock.epoch==REF_COUNTER && board.clock.floor==REF_COUNTER && first.last_raw==REF_COUNTER);
     CHECK(board.ports.disk_rw==stock_disk_rw);

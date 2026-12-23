@@ -338,6 +338,7 @@ static BOOLEAN stock_disk_flush(void)
 static StockDiskResult stock_disk_rw(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
     if (op==StockDiskHasCache) return onvme_vwc ? StockDiskOk : StockDiskError;
+    if (op==StockDiskSize) { *(UINT64 *)buf=onvme_ready ? onvme_nsze : 0; return StockDiskOk; }
     if (op==StockDiskFlush ? stock_disk_flush() : onvme_buf_rw(op==StockDiskWrite,lba,sectors,buf)) return StockDiskOk;
     return onvme_lost ? StockDiskLost : StockDiskError;
 }
@@ -349,11 +350,11 @@ static StockBoardLock *stock_disk_lock;
  * lock held. The AHCI model calls it once per 64 KiB of a request and once per
  * flush; each call is at most one disk command. A command that ended, well or
  * not, is a step of the hold (stock_board_lock_step()); a lost one is not, and
- * neither is StockDiskHasCache, which sends none. */
+ * neither are StockDiskHasCache and StockDiskSize, which send none. */
 static StockDiskResult stock_disk_rw_step(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
     const StockDiskResult result=stock_disk_rw(op,lba,sectors,buf);
-    if (result!=StockDiskLost && op!=StockDiskHasCache) stock_board_lock_step(stock_disk_lock);
+    if (result!=StockDiskLost && op!=StockDiskHasCache && op!=StockDiskSize) stock_board_lock_step(stock_disk_lock);
     return result;
 }
 #endif
@@ -2141,6 +2142,7 @@ static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32
 #else
     board->ports.disk_rw=stock_disk_rw;
 #endif
+    if (onvme_refused) return onvme_refused;
 #if HV_DBG_DISK
     /* Only these images read the disk before the board runs (l1_handoff.c:
      * the HV:NVME:INIT probe reads). A lost one ends the run here, before the
