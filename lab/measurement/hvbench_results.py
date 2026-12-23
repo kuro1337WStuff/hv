@@ -62,7 +62,11 @@ ORIGINS = ('observed', 'synthetic')
 END_MARK = 0x48564245454E44  # HVBENCH_MARK_END in lab/guest/hvbench.c
 TEXT_FIELDS = {'workload', 'unit', 'window', 'status', 'sum', 'tiling', 'arm', 'wire', 'cpu_vendor',
                'hv_vendor', 'result', 'profile', 'reason', 'rev', 'windows', 'timer', 'check_kind', 'ref_check',
-               'run_ref_check', 'lfence_serializing', 'tsc_invariant', 'round_result'}
+               'run_ref_check', 'lfence_serializing', 'tsc_invariant', 'round_result', 'wire_by'}
+# HVBENCH_RUN wire_by=: the instruction that carried the wire requests, and the EXITCODE each of them
+# then ends in (CPUID 72h, VMMCALL 81h: AMD APM vol. 2, 24593 rev. 3.46, appendix C, PDF pp. 1262-1263).
+# A log without the field is from a program that used CPUID.
+WIRE_EXITS = {'cpuid': 0x72, 'vmmcall': 0x81}
 # check_kind= of a measured workload line (lab/guest/hvbench.c): what its check value is. 'value' is
 # informational (a checksum or a sum: any value is legitimate); 'failed_units' and 'clock' must be 0.
 CHECK_KINDS = ('value', 'failed_units', 'clock')
@@ -268,6 +272,8 @@ def parse_log(text):
                 require(record['timer'] in ('high_resolution', 'clock_tick') and 0 < record['rows'] < 256,
                         f'line {number}: invalid timer or row count')
             require(record['profile'] in PROFILE_STATES, f'line {number}: unknown profile state')
+            require(record.get('wire_by', 'cpuid') in WIRE_EXITS,
+                    f'line {number}: unknown wire_by {record.get("wire_by")!r}')
             require(record.get('clock_proof', CLOCK_PROOF) == CLOCK_PROOF,
                     f'line {number}: unknown clock_proof revision {record.get("clock_proof")}')
             if 'clock_proof' in record:
@@ -1030,9 +1036,10 @@ def check_hv(hv, serial):
         previous = position
         note += 1
     require(note == len(serial['notes']), 'unexpected extra NOTE receipt')
-    if PING in timed:  # each request is a CPUID exit (72h) inside that row's window
-        cpuid = next((e['count'] for e in windows[(PING, 'delta')]['exits'] if e['exitcode'] == 0x72), 0)
-        require(cpuid >= timed[PING]['units'], f'{PING} window holds fewer CPUID exits than requests')
+    if PING in timed:  # each request is an exit of its carrier inside that row's window
+        carrier = hv['run'].get('wire_by', 'cpuid')
+        exits = next((e['count'] for e in windows[(PING, 'delta')]['exits'] if e['exitcode'] == WIRE_EXITS[carrier]), 0)
+        require(exits >= timed[PING]['units'], f'{PING} window holds fewer {carrier.upper()} exits than requests')
     finals = [d for d in serial['dumps'] if d['mark'] == END_MARK]
     require(len(finals) == 1, f'serial log has {len(finals)} end-of-benchmark dumps, expected 1')
     final, at_end = finals[0], windows[('__at_end__', 'total')]
@@ -1160,8 +1167,9 @@ def serial_identity(serial_log):
 
 
 ARM_FACTS = ('profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor', 'rev',
-             'rows', 'windows', 'mem_mb', 'timer', 'clock_proof')  # HVBENCH_RUN fields that must agree within one arm
-BOTH_ARMS = ('target_ms', 'batches', 'rev', 'rows', 'windows', 'timer')  # ... and between the arms
+             'rows', 'windows', 'mem_mb', 'timer', 'clock_proof',
+             'wire_by')  # HVBENCH_RUN fields that must agree within one arm
+BOTH_ARMS = ('target_ms', 'batches', 'rev', 'rows', 'windows', 'timer', 'wire_by')  # ... and between the arms
 CLEAN_REV = re.compile('[0-9a-f]{12,40}')            # git rev-parse --short=12 may extend a colliding prefix
 
 

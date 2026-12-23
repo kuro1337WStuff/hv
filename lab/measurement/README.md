@@ -343,7 +343,7 @@ Rows without a ratio:
 | Template row | Program row | What it is |
 |---|---|---|
 | `mem_first_touch_large_page` | same name, unit page | like `mem_first_touch_4k` with `MEM_LARGE_PAGES`; needs `SeLockMemoryPrivilege`. Without it the row is `status=unsupported reason=large_pages_error_1300`. 1300 is `ERROR_NOT_ALL_ASSIGNED` from `AdjustTokenPrivileges`: the token of the account that runs the benchmark does not hold the privilege. An account gets it from the guest's "Lock pages in memory" user right; enabling a privilege cannot add one the token lacks, and granting that right would change the guest's security policy, which the benchmark does not do, so the row stays unsupported. Windows zeroes large pages when it allocates them, so the timed write takes no demand-zero fault |
-| `hypercall_ping` | same name, unit request | one diagnostic-wire exit-count request (slot 32): a CPUID exit plus one serial receipt line. `status=unsupported reason=no_hypervisor` in the control |
+| `hypercall_ping` | same name, unit request | one diagnostic-wire exit-count request (slot 32): a CPUID exit (VMMCALL exit with `--vmmcall`) plus one serial receipt line. `status=unsupported reason=no_hypervisor` in the control |
 | `idle_exit_profile` | `idle_sleep`, unit ms | one `Sleep(1000)` (`Sleep(100)` with `--quick`); Figure 7 shows exits/s when a profile window is available |
 
 An unsupported row is reported with its reason and does not fail the run. The tools account for it and
@@ -675,6 +675,14 @@ Staging is done while the guest Windows image is booted without the hypervisor.
 | Profile pass command | `"%USERPROFILE%\hvbench\hvbench.exe" "%USERPROFILE%\hvbench\hvbench-profile.log"` |
 | Control command | `"%USERPROFILE%\hvbench\hvbench.exe" "%USERPROFILE%\hvbench\hvbench-nohv.log"` |
 | Logs | the path given on the command line; one file per pass, in `%USERPROFILE%\hvbench\` |
+
+**Carrier of the wire.** A request is a `CPUID` unless `hvwire.exe` or `hvbench.exe` is given `--vmmcall`
+(`hvwire.exe [--vmmcall] [log-path]`), for a hypervisor that `CPUID` does not reach. Without a hypervisor
+`VMMCALL` raises `#UD`, which both programs report as they report no hypervisor; so is a VMM that consumes
+the instruction and leaves the request's sentinel in R10. `HVBENCH_RUN` records the choice as
+`wire_by=cpuid|vmmcall`. Give the control command and both pass commands the same: the tools refuse arms or
+passes that differ, and in a profile pass they look for the `hypercall_ping` requests under that
+instruction's EXITCODE. A log without the field was written by a program that used `CPUID`.
 
 Use the bench runner for the whole pair. Give the control the same vCPU count and memory as the
 guest above the hypervisor, or record the mismatch. For a guest with several vCPUs the tools refuse a

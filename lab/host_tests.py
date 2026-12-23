@@ -502,10 +502,15 @@ def test_image_strings(name, tmp):
 
 def test_hvbench_wire(name, tmp):
     (BUILD / 'sim').mkdir(parents=True, exist_ok=True)
-    obj = tmp / 'hvbench_state.obj'
-    msg, out = assemble(ROOT / 'lab' / 'guest' / 'hvbench_state.asm', obj)
+    guest = ROOT / 'lab' / 'guest'
+    msg, out, objs = None, '', []
+    # hvbench.asm and hvwire.asm are linked for their request routines, which the test executes
+    for asm in (guest / 'hvbench_state.asm', guest / 'hvbench.asm', guest / 'hvwire.asm', TESTS / 'hvbench_wire_regs.asm'):
+        objs.append(tmp / (asm.stem + '.obj'))
+        if msg is None:
+            msg, out = assemble(asm, objs[-1])
     if msg is None:
-        msg, out, _ = build_and_run(name, tmp, objs=[obj], args=[str(Path('build') / 'sim')])
+        msg, out, _ = build_and_run(name, tmp, objs=objs, args=[str(Path('build') / 'sim')])
     finish(name, msg, out)
 
 
