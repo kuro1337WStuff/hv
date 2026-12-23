@@ -1,0 +1,74 @@
+/** @file What the in-place hypervisor reads from the machine's ACPI tables before it
+ * enters: a table by its signature, and whether the machine has one processor.
+ *
+ * Page numbers are physical pages of ACPI 6.6: RSDP pp. 175-176, table header p. 176,
+ * XSDT p. 181, MADT pp. 204-207, Multiprocessor Wakeup Structure pp. 221-222.
+ *
+ * Pure: tables are reached through the caller's mapper. NULL is success, everything
+ * else the name of the refusal. Host test: lab/tests/ip_acpi_test.c. */
+#ifndef HV_IP_ACPI_H
+#define HV_IP_ACPI_H
+#include <stdint.h>
+#include "stock_smp_roster.h" /* StockSmpAcpiMap, stock_smp_roster_scan, byte helpers */
+
+/** Find the first table with this signature and check all of it.
+ * The RSDP's extended checksum covers "the entire table", so it is taken over its
+ * Length field (p. 175). An XSDT entry that the mapper refuses is passed over.
+ * @param rsdp_pa   physical address of the RSDP, of revision 2 or later.
+ * @param signature 4 characters.
+ * @param table,len written on success only.
+ * @return NULL; "NO RSDP"; "NO XSDT"; "NO ACPI TABLE"; "ACPI TABLE": its length is not
+ *         36 to STOCK_SMP_ACPI_TABLE_MAX, it cannot be mapped, or it does not sum to
+ *         zero. */
+static inline const char *ip_acpi_find(uint64_t rsdp_pa, StockSmpAcpiMap map, void *ctx, const char *signature,
+                                       const uint8_t **table, uint32_t *len)
+{
+    static const char rsdp[8] = {'R', 'S', 'D', ' ', 'P', 'T', 'R', ' '};
+    const uint8_t *p = map(ctx, rsdp_pa, 36);
+    if (!p) return "NO RSDP";
+    for (unsigned i = 0; i < 8; ++i) if (p[i] != (uint8_t)rsdp[i]) return "NO RSDP";
+    const uint32_t bytes = stock_smp_le32(p + 20);
+    if (!stock_smp_sum_ok(p, 20) || p[15] < 2 || bytes < 36 || bytes > STOCK_SMP_ACPI_TABLE_MAX) return "NO RSDP";
+    p = map(ctx, rsdp_pa, bytes);
+    if (!p || !stock_smp_sum_ok(p, bytes)) return "NO RSDP";
+    const uint64_t xsdt_pa = stock_smp_le64(p + 24);
+    const uint8_t *x = map(ctx, xsdt_pa, 36);
+    if (!x || x[0] != 'X' || x[1] != 'S' || x[2] != 'D' || x[3] != 'T') return "NO XSDT";
+    const uint32_t xlen = stock_smp_le32(x + 4);
+    if (xlen < 36 || xlen > STOCK_SMP_ACPI_TABLE_MAX || ((xlen - 36) & 7u)) return "NO XSDT";
+    x = map(ctx, xsdt_pa, xlen);
+    if (!x || !stock_smp_sum_ok(x, xlen)) return "NO XSDT";
+    for (uint32_t off = 36; off < xlen; off += 8) {
+        const uint64_t pa = stock_smp_le64(x + off);
+        const uint8_t *t = map(ctx, pa, 36);
+        if (!t || t[0] != (uint8_t)signature[0] || t[1] != (uint8_t)signature[1] ||
+            t[2] != (uint8_t)signature[2] || t[3] != (uint8_t)signature[3]) continue;
+        const uint32_t tlen = stock_smp_le32(t + 4);
+        if (tlen < 36 || tlen > STOCK_SMP_ACPI_TABLE_MAX) return "ACPI TABLE";
+        t = map(ctx, pa, tlen);
+        if (!t || !stock_smp_sum_ok(t, tlen)) return "ACPI TABLE";
+        *table = t;
+        *len = tlen;
+        return 0;
+    }
+    return "NO ACPI TABLE";
+}
+
+/** Is this a machine that the image `inplace` may take? It holds one processor. With
+ * more, the operating system would start the others outside the hypervisor.
+ * @param madt   from ip_acpi_find(..., "APIC", ...).
+ * @param census always written; zero when the table is refused. `disabled` entries do
+ *               not refuse: they are for the log.
+ * @return NULL; the name of stock_smp_madt_name() for a damaged table; "PROCESSOR
+ *         MAILBOX": a wakeup structure (type 10h), through which a processor is started
+ *         without a message that could be trapped; "MORE THAN ONE PROCESSOR". */
+static inline const char *ip_acpi_one_processor(const uint8_t *madt, uint32_t len, StockSmpCensus *census)
+{
+    const StockMadtVerdict v = stock_smp_roster_scan(madt, len, 0, 0, census);
+    if (v != StockMadtOk) return stock_smp_madt_name(v);
+    /* The scan has checked that every entry has a length and lies in the table. */
+    for (uint32_t off = 44; off < len; off += madt[off + 1])
+        if (madt[off] == 0x10) return "PROCESSOR MAILBOX";
+    return census->count + census->unaddressable > 1 ? "MORE THAN ONE PROCESSOR" : 0;
+}
+#endif
