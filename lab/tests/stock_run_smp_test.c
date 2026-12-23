@@ -13,9 +13,9 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_run_smp_test.c
- * With /DHV_FAULT_SMP=1 to 5 the loop is the one of that fault image, and the
+ * With /DHV_FAULT_SMP=1 to 6 the loop is the one of that fault image, and the
  * one test that runs is of the fault: 1 to 3 stop by their name, 4 loses an
- * event, 5 keeps an interrupt request across an INIT.
+ * event, 5 keeps an interrupt request across an INIT, 6 leaves out a flush.
  */
 #define HV_STOCK_SMP 2
 #if defined(HV_FAULT_SMP) && HV_FAULT_SMP >= 4
@@ -1228,6 +1228,27 @@ static int fault_keeps_vector(void)
     return 0;
 }
 
+/* The image `nearflush`: vCPU 0 flushes after a change by vCPU 1, whose
+ * neighbour it is. After one by vCPU 2 it records the change without a flush and
+ * enters all the same. Only the number of that vCPU counts: this board has two. */
+static uint32_t changer;
+static void changer_changes_the_table(unsigned n)
+{
+    look_at_entry(n);
+    if (n==1) { (void)stock_smp_shoot_begin(&smp.shoot); smp.changed_by=changer; }
+}
+static int fault_flushes_near(void)
+{
+    for (changer=1;changer<3;++changer) {
+        CHECK(setup(2));
+        harness_on_entry=changer_changes_the_table;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],three_cpuid,3);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==4);
+        CHECK(flush_at[0] && !flush_at[1] && (flush_at[2]!=0)==(changer==1) && !flush_at[3] && vcpu[0].flush_seen==1);
+    }
+    return 0;
+}
+
 static void second_leaves_at_the_line(const char *s)
 {
     if (strstr(s,"NPT EDIT:BY=")) stock_vcpu_set_state(&vcpu[1].words,StockVcpuHost);
@@ -1289,6 +1310,11 @@ int main(void)
     if (fault_image==5) {
         CHECK(!fault_keeps_vector());
         puts("stock run smp: PASS (fault image 5 keeps the interrupt requests across an INIT, and nothing else of the local APIC)");
+        return 0;
+    }
+    if (fault_image==6) {
+        CHECK(!fault_flushes_near());
+        puts("stock run smp: PASS (fault image 6 flushes only behind the vCPU that changed the table, and enters elsewhere)");
         return 0;
     }
     if (fault_image) {

@@ -77,7 +77,7 @@ extern const EventFixtureGate FxGates[], FxGatesEnd[];
 #if HV_STOCK_SMP >= 2
 #include "stock_board_join.h"
 /** The loop has the fault switches of HV_FAULT_SMP (hv_config.h): 1 in
- * stock_board_share(), 2 in stock_board_world_stop(), 3 at step C of
+ * stock_board_share(), 2 in stock_board_world_stop(), 3 and 6 at step C of
  * stock_vcpu_passes(), 4 after its step D and 5 in stock_vcpu_apply_init(). */
 #define STOCK_SMP_FAULT_SWITCHES 1
 #endif
@@ -1668,6 +1668,15 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             /* The fault `noflush`: left out for a vCPU that has entered before
              * when another one made the last change. */
             if (v->flush_seen==STOCK_SMP_SHOOT_NEVER || board->smp->changed_by==v->index)
+#endif
+#if HV_FAULT_SMP == 6
+            /* The fault `nearflush`: of the other vCPUs only the one behind the
+             * vCPU that made the last change flushes. The rest record the change
+             * without a flush, so that the check of the epoch below finds
+             * nothing and the guest has to. */
+            if (v->flush_seen!=STOCK_SMP_SHOOT_NEVER && board->smp->changed_by!=v->index &&
+                (board->smp->changed_by+1u)%board->smp->count!=v->index)
+                v->flush_seen=stock_smp_shoot_load(&board->smp->shoot);
 #endif
             stock_npt_world_flush(&board->smp->world,&v->flush_seen,vmcb,&stock_npt_tlb);
         }

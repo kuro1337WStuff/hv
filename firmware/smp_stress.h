@@ -40,8 +40,8 @@ enum {
     SS_P_NOBODY,      /**< record of a vCPU whose number is not usable */
     SS_P_AREA,        /**< SS_VCPUS records, one page each */
     SS_P_STACK=SS_P_AREA+SS_VCPUS,
-    SS_P_TOUCH=SS_P_STACK+SS_VCPUS, /**< SS_VCPUS fresh pages, one for each turn of TOUCH */
-    SS_P_CODE=SS_P_TOUCH+SS_VCPUS,  /**< first page of the blob */
+    SS_P_TOUCH=SS_P_STACK+SS_VCPUS, /**< fresh pages of TOUCH, one for each pair of vCPUs */
+    SS_P_CODE=SS_P_TOUCH+SS_VCPUS*SS_VCPUS, /**< first page of the blob */
     SS_P_EVENT=128,                 /**< fresh pages of EVENTS, to the end of the block */
     SS_BLOCK_PAGES=512,
     SS_RACE_PAGES=512, /**< the second block: SS_RACE_ROUNDS groups of four */
@@ -53,9 +53,9 @@ enum {
     SS_GDTR=0x100, SS_IDTR=0x110
 };
 _Static_assert(!(SS_G_BASE&0x1fffff) && SS_P_CODE<SS_BLOCK_PAGES, "the fixed pages lie in the first block");
-_Static_assert(SS_P_CODE-SS_P_GDT==0x1c && SS_P_CODE-SS_P_MAIL==0x1a && SS_P_CODE-SS_P_AREA==0x18 &&
-               SS_P_STACK-SS_P_AREA==8 && SS_P_CODE-SS_P_TOUCH==8 && SS_BLOCK_PAGES-SS_P_CODE==0x1e0 &&
-               SS_P_EVENT-SS_P_CODE==0x60 && SS_BLOCK_PAGES-SS_P_EVENT==0x180,
+_Static_assert(SS_P_CODE-SS_P_GDT==0x54 && SS_P_CODE-SS_P_MAIL==0x52 && SS_P_CODE-SS_P_AREA==0x50 &&
+               SS_P_STACK-SS_P_AREA==8 && SS_P_CODE-SS_P_TOUCH==0x40 && SS_BLOCK_PAGES-SS_P_CODE==0x1a8 &&
+               SS_P_EVENT-SS_P_CODE==0x28 && SS_BLOCK_PAGES-SS_P_EVENT==0x180,
                "the SS_OFF_ constants of smp_stress_guest.asm");
 _Static_assert(SS_G_BASE+(SS_BLOCK_PAGES+SS_RACE_PAGES)*SF_PAGE<=0x1780000,
                "below the addresses the board's PEI rules look at");

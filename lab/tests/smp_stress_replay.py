@@ -49,7 +49,7 @@ from smp_fixture_replay import APIC, PAGE, Stop, run
 
 BLOCK, BLOCKS = 0x1000000, 0x400000     # smp_stress.h: SS_G_BASE, both 2 MiB blocks
 LATE_PAGE, START_PAGE = 0x8000, 0x9000  # smp_fixture.h
-P_MAIL, P_AREA, P_TOUCH, P_CODE, P_EVENT = 6, 8, 24, 32, 128    # smp_stress.h, SS_P_
+P_MAIL, P_AREA, P_TOUCH, P_CODE, P_EVENT = 6, 8, 24, 88, 128    # smp_stress.h, SS_P_
 RACE = BLOCK + 0x200000
 A_STEP, A_ASLEEP, A_AT, A_STARTS = 0x08, 0x28, 0x40, 0x68   # smp_stress_guest.asm: a vCPU's record
 M_PART, M_FAILED, M_GO = 0x58, 0x88, 0x100          # and the mailbox
@@ -388,6 +388,8 @@ class Board:
             wider = right == 'rwx'
             if o is not v and self.faults.get('keep-narrow' if wider else 'keep-wide') == o.k:
                 continue                            # it is not flushed
+            if 'near-flush' in self.faults and o.k not in (v.k, (v.k + 1) % self.n):
+                continue
             o.m.mem_protect(page, PAGE, RWX[right])
         if self.faults.get('wrong-frame') == v.k and access == 'fetch' and page >= RACE:
             v.m.mem_unmap(page, PAGE)
@@ -687,6 +689,12 @@ def drawn(seed):
     return lambda k: source.choice((1, 1, 2, 3, 5, 9, 20, 60, 200))
 
 
+def touch_page(changer, writer):
+    """The page of TOUCH in which the first fetch of `changer` takes the right
+    that `writer` has cached."""
+    return BLOCK + (P_TOUCH + 8 * changer + writer) * PAGE
+
+
 IMAGE = None
 SCHEDULES = {'equal': lambda: fixed(40), 'single': lambda: fixed(1), 'odd': lambda: fixed(11, 13, 17, 19),
              'skewed': lambda: fixed(300, 9, 60, 25), **{'drawn %d' % s: (lambda s=s: drawn(s)) for s in range(3)}}
@@ -732,7 +740,8 @@ class Replay(unittest.TestCase):
         self.assertEqual(said['EQUAL'], 2 * n * EQUAL_ROUNDS)
         # each odd turn's sleeper is halted before anybody sends to it
         self.assertGreaterEqual(said['HALTS'], n * SLEEP_TURNS // 2)
-        self.assertEqual(values(lines[3])['CHECKS'], n)
+        pairs = [(k, (k + d) % n) for k in range(n) for d in range(1, n)]
+        self.assertEqual(values(lines[3])['CHECKS'], len(pairs))
         self.assertEqual(values(lines[4])['ROUNDS'], RACE_ROUNDS)
         phases = [values(line) for line in lines[5:9]]
         self.assertEqual([phase['PHASE'] for phase in phases], [0, 1, 2, 3])
@@ -750,10 +759,9 @@ class Replay(unittest.TestCase):
         # once the other vCPUs run
         late = [change for change in b.changes if change[3] >= 2]
         self.assertFalse([change for change in b.changes if change[3] < 2 and change[4]])
-        touch = [BLOCK + (P_TOUCH + k) * PAGE for k in range(n)]
         self.assertEqual([(k, page, right) for k, page, right, part, _ in late if part == 2],
-                         [entry for k in range(n)
-                          for entry in ((k, touch[k], 'rx'), ((k + 1) % n, touch[k], 'rwx'))])
+                         [entry for pair in pairs
+                          for entry in ((pair[0], touch_page(*pair), 'rx'), (pair[1], touch_page(*pair), 'rwx'))])
         self.assertEqual(sorted((page, right) for _, page, right, part, _ in late if part == 3),
                          sorted((RACE + p * PAGE, right) for p in range(4 * RACE_ROUNDS) for right in ('rx', 'rwx')))
         share = EVENT_PAGES // 2 // n
@@ -803,7 +811,7 @@ class Replay(unittest.TestCase):
                 with self.subTest(n=n, schedule=name):
                     b = board(n=n, schedule=name, nokick=True)
                     self.assertEqual(b.stop, 'PROCESSOR NO ANSWER 1')
-                    self.assertEqual(b.changes[-1], (0, BLOCK + P_TOUCH * PAGE, 'rx', 2, n - 1))
+                    self.assertEqual(b.changes[-1], (0, touch_page(0, 1), 'rx', 2, n - 1))
                     self.assertFalse([change for change in b.changes[:-1] if change[4]])
                     self.assertTrue(b.lines()[-2].startswith('SMP:STRESS:MESSAGES:PASS:'), b.lines())
 
@@ -922,7 +930,15 @@ class Replay(unittest.TestCase):
         for k in range(4):
             fields = self.fails('TOUCH', 'OLD-TRANSLATION', k, keep_wide=k)
             self.assertEqual((fields['GOT'], fields['WANT']), (1, 2))
-            self.assertEqual(fields['AT'], BLOCK + (P_TOUCH + (k - 1) % 4) * PAGE)
+            self.assertEqual(fields['AT'], touch_page(0, k) if k else touch_page(1, 0))
+
+    def test_change_flushed_by_the_neighbour_only(self):
+        # the defect of the image nearflush: with two vCPUs it is none
+        for n in (3, 4):
+            fields = self.fails('TOUCH', 'OLD-TRANSLATION', 2, n=n, near_flush=True)
+            self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['ROUND'], fields['BY']),
+                             (touch_page(0, 2), 1, 2, 2, 0))
+        self.check_pass(board(n=2, near_flush=True), 2)
 
     def test_translation_kept_after_a_right_was_given(self):
         # legal: one more fault, which the count shows

@@ -39,7 +39,11 @@ option casemap:none
 ;             after which the board has it read+execute; another one stores
 ;             into it again. That store must exit, which vCPU 0 reads from the
 ;             board's exit count: without an exit that vCPU still ran on the
-;             writable translation from before the change.
+;             writable translation from before the change. The board has to
+;             flush on every processor after a change that takes a right away
+;             (AMD APM vol. 2, 24593 Rev. 3.46, section 15.16.1, physical p.
+;             1014), so each pair of changing and storing vCPU has a turn and a
+;             fresh page of its own.
 ;   RACE      SS_RACE_ROUNDS groups of four neighbouring fresh pages. All
 ;             vCPUs make the first fetch, then the first store, at the same
 ;             moment: in the same page or each in its own (bits 0 and 1 of the
@@ -81,7 +85,12 @@ option casemap:none
 ; The first change of the nested table after START is the first fetch of TOUCH,
 ; by vCPU 0, with every other vCPU in its loop. The images smp-stress-nokick,
 ; -editlive and -noflush take the board's named stop there: PROCESSOR NO
-; ANSWER, NPT EDIT WITH PROCESSOR IN GUEST, ENTRY WITH STALE EPOCH.
+; ANSWER, NPT EDIT WITH PROCESSOR IN GUEST, ENTRY WITH STALE EPOCH. In the image
+; -nearflush only the vCPU behind the changing one flushes, and the board does not
+; notice: with three or more vCPUs the second turn of TOUCH has to end in
+; OLD-TRANSLATION. The processor also replaces cached translations on its own (AMD
+; APM vol. 2, 24593 Rev. 3.46, section 5.5.3, physical p. 623), so a pass of that
+; image would show nothing about the board.
 ;
 ; What a pass cannot show: that two vCPUs were in the same nested page fault
 ; (the METF and METW fields say only that all were at the access before the
@@ -156,15 +165,15 @@ option casemap:none
 SS_VCPUS_MAX  EQU 8
 
 ; Data pages, relative to SsStart (smp_stress.h, SS_P_ and SS_G_BASE).
-SS_OFF_GDT    EQU -1C000h
-SS_OFF_MAIL   EQU -1A000h
-SS_OFF_AREA   EQU -18000h
-SS_OFF_TOUCH  EQU -8000h
-SS_OFF_EVENT  EQU 60000h        ; behind the largest blob
-SS_OFF_RACE   EQU 1E0000h       ; the second block
+SS_OFF_GDT    EQU -54000h
+SS_OFF_MAIL   EQU -52000h
+SS_OFF_AREA   EQU -50000h
+SS_OFF_TOUCH  EQU -40000h
+SS_OFF_EVENT  EQU 28000h        ; behind the largest blob
+SS_OFF_RACE   EQU 1A8000h       ; the second block
 SS_AREA_STACK EQU 8000h         ; from a record to the same vCPU's stack page
 SSM  TEXTEQU <SsStart+SS_OFF_MAIL>
-SS_BLOB_MAX   EQU 60000h
+SS_BLOB_MAX   EQU 28000h
 SS_EVENT_PAGES EQU 180h         ; half for the steps, half for the NMIs
 SS_GDTR       EQU 100h          ; in the GDT page: the operands of LGDT, LIDT
 SS_IDTR       EQU 110h
@@ -719,11 +728,22 @@ ss_exact_next:
     mov qword ptr [SSM+M_PART], 2
     call ss_wire_open
 
-    ; ---- TOUCH: R11 is the vCPU that makes the first fetch ----
+    ; ---- TOUCH: R11 is the vCPU that makes the first fetch, R9 the one whose
+    ; store must exit: from the one behind R11 round to the one before it ----
 ss_touch:
+    mov qword ptr [r10+A_ROUND], 0
     xor r11d, r11d
+ss_touch_changer:
+    mov r9, r11
 ss_touch_next:
-    mov [r10+A_ROUND], r11
+    inc r9d
+    cmp r9, rbp
+    jb short ss_touch_pair
+    xor r9d, r9d
+ss_touch_pair:
+    cmp r9, r11
+    je ss_touch_changed
+    inc qword ptr [r10+A_ROUND]
     cmp qword ptr [r10+A_ME], 0
     jne short ss_touch_filled
     call ss_touch_page
@@ -744,24 +764,18 @@ ss_touch_fetched:
     call ss_barrier
     call ss_barrier             ; the kicked ones have been in the guest again:
                                 ; their exits are counted
-    ; the store that must exit: R9 is the vCPU behind the fetching one
-    lea r9, [r11+1]
-    cmp r9, rbp
-    jb short ss_touch_writer
-    xor r9d, r9d
-ss_touch_writer:
+    ; the store that must exit
     cmp qword ptr [r10+A_ME], 0
     je short ss_touch_count
     cmp r9, [r10+A_ME]
     jne ss_touch_stored
     lea rdi, [SSM+M_GO]
-    lea rsi, [r11+1]
+    mov rsi, [r10+A_ROUND]
     ss_wait
     jc ss_writer_late
     call ss_touch_page
     lock inc qword ptr [rdi+P_SHARED]
-    lea rax, [r11+1]
-    mov [SSM+M_WROTE], rax
+    mov [SSM+M_WROTE], rsi
     jmp ss_touch_stored
 ss_touch_count:
     call ss_exits
@@ -772,7 +786,7 @@ ss_touch_count:
     lock inc qword ptr [rdi+P_SHARED]
     jmp short ss_touch_counted
 ss_touch_other:
-    lea rsi, [r11+1]
+    mov rsi, [r10+A_ROUND]
     mov [SSM+M_GO], rsi
     lea rdi, [SSM+M_WROTE]
     ss_wait
@@ -814,12 +828,14 @@ ss_touch_all:
     ss_fail SS_C_SHARED, <qword ptr [rdi+P_SHARED]>, rsi, rdi, 0
 ss_touch_done:
     call ss_barrier
+    jmp ss_touch_next
+ss_touch_changed:
     inc r11d
     cmp r11d, ebp
-    jb ss_touch_next
+    jb ss_touch_changer
     cmp qword ptr [r10+A_ME], 0
     jne ss_race
-    ss_value ss_t_touch, rbp
+    ss_value ss_t_touch, <qword ptr [r10+A_ROUND]>
     ss_value ss_t_extra, <qword ptr [SSM+M_EXTRA]>
     call ss_crlf
     mov qword ptr [SSM+M_PART], 3
@@ -1385,9 +1401,10 @@ ss_sync:
     mov ebx, SS_APIC
     ret
 
-; Out: RDI = the page of TOUCH's turn R11. Clobbers RAX.
+; Out: RDI = the page of TOUCH for the changing vCPU R11 and the storing one R9.
+; Clobbers RAX.
 ss_touch_page:
-    mov rax, r11
+    lea rax, [r9+r11*SS_VCPUS_MAX]
     shl rax, 12
     lea rdi, [SsStart+SS_OFF_TOUCH]
     add rdi, rax

@@ -51,8 +51,9 @@
  * `editlive` = 2, `noflush` = 3, with HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only)
  * makes the board break one step of its nested-table protocol, so that it must
  * stop by name. With HV_SMP_STRESS only, 4 (`dropevent`) makes the board lose an
- * injected event when a kick is outstanding, and 5 (`keepvector`) keep a
- * requested interrupt across an INIT; the guest has to name both. All are 0 or
+ * injected event when a kick is outstanding, 5 (`keepvector`) keep a requested
+ * interrupt across an INIT, and 6 (`nearflush`) flush only one other vCPU after a
+ * change of the nested table; the guest has to name all three. All are 0 or
  * absent unless the build sets them, and none has a MASK bit.
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
@@ -247,16 +248,18 @@
  * processor is in the guest, 3 an entry misses the flush another vCPU's change
  * asked for. Of the events: 4 an injected exception or NMI is lost when a kick
  * is outstanding at the entry. Of the start: 5 an INIT leaves the interrupt
- * requests as they are (stock_vcpu_start.h). The run loop has the others
- * (stock_uefi.h); another value or another guest is refused below. */
+ * requests as they are (stock_vcpu_start.h). Of the table again: 6 only the vCPU
+ * behind the one that changed it flushes, and the board's own check is blind to
+ * it. The run loop has the others (stock_uefi.h); another value or another guest
+ * is refused below. */
 #ifndef HV_FAULT_SMP
 #define HV_FAULT_SMP 0
 #endif
-#if HV_FAULT_SMP < 0 || HV_FAULT_SMP > 5
-#error hv_config.h: HV_FAULT_SMP is 0 to 5
+#if HV_FAULT_SMP < 0 || HV_FAULT_SMP > 6
+#error hv_config.h: HV_FAULT_SMP is 0 to 6
 #endif
 #if HV_FAULT_SMP >= 4 && !HV_SMP_STRESS
-#error hv_config.h: HV_FAULT_SMP = 4 or 5 is built with the guest HV_SMP_STRESS only
+#error hv_config.h: HV_FAULT_SMP = 4 to 6 is built with the guest HV_SMP_STRESS only
 #endif
 #if HV_FAULT_SMP && !HV_SMP_STRESS && (!defined(HV_SMP_FIXTURE) || HV_SMP_FIXTURE != 1)
 #error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only
@@ -296,7 +299,7 @@ enum {
  * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
  * HV_FAULT_SMP 1 to 3; 51h the forced-exit guest, 52h its negative and 53h
  * the same guest with the board's own timer dead (HV_FEXIT_EVENTS); 61h the
- * stress guest (HV_SMP_STRESS), 62h to 66h the same with HV_FAULT_SMP 1 to 5. */
+ * stress guest (HV_SMP_STRESS), 62h to 67h the same with HV_FAULT_SMP 1 to 6. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
