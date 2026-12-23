@@ -52,8 +52,8 @@ typedef struct {
 } StockPortLast;
 
 /** What the lazy page owners record (stock_dxe_admit.h). The stop and the
- * `HV:REPEXE` and `HV:LAZYFAIL` lines of the same vCPU print it
- * (stock_uefi.h). */
+ * `HV:REPEXE`, `HV:NPT:LOOP`, `HV:NPT:AGAIN:EXEC` and `HV:LAZYFAIL` lines of
+ * the same vCPU print it (stock_uefi.h). */
 typedef struct {
     /** Leaf found, leaf wanted, page-directory entry and table index of the
      * last stock_lazy_exec_page() call that got as far as the leaf. */

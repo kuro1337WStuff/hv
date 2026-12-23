@@ -372,6 +372,68 @@ static void stock_uart_vcpu(const StockBoard *board, const StockVcpu *v)
 #if HV_STOCK_SMP >= 2
 static const char *stock_board_world_stop(StockBoard *board, uint32_t self);
 static void stock_board_world_release(StockBoard *board, const StockVcpu *v);
+
+/** The beginning of the line for an execute page that one vCPU was admitted to
+ * twice in a row, or NULL when none is due. With one vCPU it is HV:REPEXE, which
+ * the result tools take for a stop. With several another vCPU may have written
+ * the page in between; the repeat that is none of that ends in a stop of
+ * stock_npf_gate(), and these are diagnostic lines:
+ *  - HV:NPT:LOOP, in every image, once per vCPU and boot, when the page has
+ *    come back 1000 times. stock_npf_gate() compares a fault with the last one
+ *    only, so it does not see two faults that undo each other's answer: an
+ *    instruction in a loaded image that runs into the page it writes loses
+ *    execute to its write (stock_dxe_write_page()) and write to its fetch
+ *    (stock_dxe_rebuild_window()). The run goes on, because the count does not
+ *    say whether the guest got on in between, and with several vCPUs one that
+ *    writes the page and one that executes it reach it legally. A page outside
+ *    a loaded image keeps both rights after its first write
+ *    (stock_lazy_write_page()), until its block is rebuilt. A fetch that
+ *    stock_apstart_page() serves, before the first 64-bit code of a started
+ *    vCPU, is not counted;
+ *  - HV:NPT:AGAIN:EXEC, with HV_DBG_NPT, for the first repeats of the boot.
+ * Lock held; sets v->loop_told with the first of the two. */
+static const char *stock_repexe_head(const StockBoard *board, StockVcpu *v)
+{
+    if (!board->smp) return v->rep<=5 || v->rep==100 || v->rep==1000 ? "HV:REPEXE:P=" : NULL;
+    if (v->rep==1000 && !v->loop_told) { v->loop_told=1; return "HV:NPT:LOOP:P="; }
+#if HV_DBG_NPT
+    if (stock_npf_again_due()) return "HV:NPT:AGAIN:EXEC:P=";
+#endif
+    return NULL;
+}
+
+/** Whether a device access that stock_mmio_mov_exit() refused is resumed, on a
+ * board with several vCPUs, because the guest's page tables do not lead to the
+ * reported address (StockMmioLast.stage 4 and 5). The processor walked them
+ * before the exit and the board after it; another vCPU can have changed them in
+ * between. The refusal comes before the device is asked, so nothing has
+ * happened yet: the flush makes the processor walk the tables as they are now,
+ * and it reports the access again or raises the guest's own #PF.
+ *
+ * Once: the same access at the next exit with the same result of the walk ends
+ * the run as with one vCPU. Another result shows that the tables changed again,
+ * and any other exit in between, a kick included, begins anew. Stage 4 is also
+ * a misaligned operand, which stops one exit later than with one vCPU. Lock
+ * held; writes the flush request and v->rewalk only. */
+static BOOLEAN stock_mmio_rewalk(UINT8 *vmcb, const StockBoard *board, StockVcpu *v)
+{
+    if (!board->smp || (v->mmio.stage!=4 && v->mmio.stage!=5)) return FALSE;
+    const StockMmioRewalk now={v->run.entries,FIELD(UINT64,Info2),FIELD(UINT64,Info1),FIELD(UINT64,Rip),v->mmio.va,v->mmio.wgpa};
+    const StockMmioRewalk *was=&v->rewalk;
+    if (was->at+1==now.at && was->gpa==now.gpa && was->info==now.info && was->rip==now.rip && was->va==now.va &&
+        was->wgpa==now.wgpa) return FALSE;
+    v->rewalk=now;
+    stock_npt_flush(vmcb);
+#if HV_DBG_NPT
+    if (stock_npf_again_due()) {
+        stock_uart("HV:NPT:AGAIN:WALK:GPA="); stock_uart_hex(now.gpa); stock_uart(":RIP="); stock_uart_hex(now.rip);
+        stock_uart(":VA="); stock_uart_hex(now.va); stock_uart(":WGPA="); stock_uart_hex(now.wgpa);
+        STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
+    }
+#endif
+    return TRUE;
+}
+
 #include "stock_apstart.h"
 #ifdef HV_SMP_FIXTURE
 _Static_assert(SF_LEAD_PAGES==STOCK_APSTART_PAGES && SF_AFTER_PEI==W01PeiFvGpa+W01PeiFvBytes && SF_AFTER_HOLE==Q35_PC_HOLE_END,
@@ -416,6 +478,9 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
         return NULL;
 #endif
     }
+#if HV_STOCK_SMP >= 2
+    if (stock_mmio_rewalk(vmcb,board,v)) return NULL;
+#endif
     if (stock_shadow_write_stop(vmcb,arena)) return "SEALED SHADOW WRITE";
 #if HV_STOCK_SMP >= 2
     /* Each owner below may store to the one nested table: none of the other
@@ -503,8 +568,15 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
 #endif
             if (ep==v->last_ep) {
                 ++v->rep;
+#if HV_STOCK_SMP >= 2
+                const char *const head=stock_repexe_head(board,v);
+                if (head) {
+                    stock_uart(head);
+#else
                 if (v->rep<=5 || v->rep==100 || v->rep==1000) {
-                    stock_uart("HV:REPEXE:P="); stock_uart_hex(ep); stock_uart(":H="); stock_uart_hex(handler);
+                    stock_uart("HV:REPEXE:P=");
+#endif
+                    stock_uart_hex(ep); stock_uart(":H="); stock_uart_hex(handler);
                     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));
                     stock_uart(":CUR="); stock_uart_hex(v->lazy.dbg_cur); stock_uart(":NEW="); stock_uart_hex(v->lazy.dbg_new);
                     stock_uart(":TI="); stock_uart_hex(v->lazy.dbg_ti); stock_uart(":PDE="); stock_uart_hex(v->lazy.dbg_pde);
@@ -1334,6 +1406,8 @@ static void stock_board_print_holder(const StockBoard *board)
  * named as silent. Two lines for each vCPU, then the board's two:
  *   HV:SMP:RUN:VCPU=<k>:ENTRIES=<VMRUNs>:SENT=<kicks sent to its processor>
  *     :TAKEN=<NMIs that one took>:PENDING=<1: a kick is outstanding>
+ *     :REFAULTS=<how often in a row, at most, one nested fault came again
+ *     because another vCPU had taken the right away (StockNpfRetry.longest)>
  *   HV:SMP:EVENTS:VCPU=<k>:INJECTED=<of ENTRIES, those with an event in
  *     EVENTINJ>:KICKED=<of those, the ones a kick ended>:CUT=<of those, the
  *     ones whose delivery was reported as interrupted> (stock_event_kicks.h)
@@ -1352,7 +1426,8 @@ static void stock_board_print_run(const StockBoard *board)
         const StockKick *kick=&smp->cpu[k]->kick;
         stock_smp_kv("HV:SMP:RUN:VCPU=",k); stock_smp_kv(":ENTRIES=",smp->vcpu[k]->run.entries);
         stock_smp_kv(":SENT=",(UINT64)kick->sent); stock_smp_kv(":TAKEN=",(UINT64)kick->taken);
-        stock_smp_kv(":PENDING=",(UINT64)kick->pending); stock_uart("\r\n");
+        stock_smp_kv(":PENDING=",(UINT64)kick->pending); stock_smp_kv(":REFAULTS=",smp->vcpu[k]->npf_retry.longest);
+        stock_uart("\r\n");
         const StockEventKicks *met=&smp->vcpu[k]->run.event_kicks;
         stock_smp_kv("HV:SMP:EVENTS:VCPU=",k); stock_smp_kv(":INJECTED=",met->injected);
         stock_smp_kv(":KICKED=",met->kicked); stock_smp_kv(":CUT=",met->cut); stock_uart("\r\n");
@@ -1656,8 +1731,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  * state of the page owners and of some devices, the wire statistics
  * and session (stock_wire_stats, stock_wire_session), the profile latch
  * (stock_xprof_latch), the exit trace (stock_probe_trace,
- * stock_trace_exit) and the log throttles (stock_npf_resumes, hlt_log,
- * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
+ * stock_trace_exit) and the log throttles (stock_npf_resumes,
+ * stock_npf_again_lines, stock_mmio_walk_logs, hlt_log, gexc_log, apicw_log,
+ * and logged / taken_logged of the event layer). */
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)
 {
     int held=0;
@@ -1761,6 +1837,12 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
                 v->flush_seen=stock_smp_shoot_load(&board->smp->shoot);
 #endif
             stock_npt_world_flush(&board->smp->world,&v->flush_seen,vmcb,&stock_npt_tlb);
+            /* The lock has been held since the last exit was answered: only the
+             * wait above gives it up, and no vCPU waits at a fault it was
+             * answered (HLT has retired, and an INIT ends the record). So this
+             * look sees that answer before another vCPU can take it back. An
+             * entry given up at step D comes here again. */
+            stock_npf_look(vmcb,board->arena,&v->npf_retry,&board->smp->shoot.epoch,v->index);
         }
 #endif
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
