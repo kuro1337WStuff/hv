@@ -107,6 +107,19 @@ static int host_is_restored(void)
     CHECK(stock_board.ports.vcpus==1 && !stock_board.smp);
     return 0;
 }
+/* Memory that is not writeback by the PAT ends the launch before any entry and
+ * before the host's state is touched. */
+static int memory_type_refused(void)
+{
+    const UINT64 good=harness_pat;
+    harness_pat=(good&~0xffull)|4; /* PA0 = WT */
+    const char *stop=launch(FALSE);
+    harness_pat=good;
+    CHECK(stop && !strcmp(stop,"CONTROL MEMORY TYPE") && !harness_entries && !logged_writes);
+    CHECK(strstr(harness_serial,"HV:MEMTYPE:REFUSED:CPU=0000000000000000:VMCB:PA=") &&
+          strstr(harness_serial,":MTRR=0000000000000006:PAT=0000000000000004\r\n"));
+    return 0;
+}
 /* A bring-up that changed nothing has nothing put back. */
 static int nothing_to_restore(void)
 {
@@ -124,6 +137,7 @@ int main(void)
     harness_on_msr=at_msr; harness_host_gdt=1;
     CHECK(!host_is_restored());
     CHECK(!nothing_to_restore());
+    CHECK(!memory_type_refused());
     puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it)");
     return 0;
 }

@@ -122,6 +122,7 @@ FAMILIES = (
     ('HV:REPEXE:P=', ALWAYS, None),
     ('HV:CC:IC=', ALWAYS, None),
     ('HV:XSTATE:P1ECX=', ALWAYS, None),
+    ('HV:MEMTYPE:REFUSED:CPU=', ALWAYS, None),  # a page VMRUN uses is not writeback (stock_memory_type.h)
     ('HV:WIRE:RCX=', ALWAYS, None),
     ('HV:FAULT:*', ALWAYS, 'clock-fault'),    # the injected backward TSC values, first four of a run
     ('HV:NVME:LOST:W=', ALWAYS, None),        # a disk command whose completion was not seen
@@ -161,6 +162,7 @@ FAMILIES = (
     ('HV:PCI:NOHANDLES', 'disk', None),
     ('HV:NVME:*', 'disk', None),
     ('HV:NPT:PLAN:L2M=', 'boot', None),
+    ('HV:MEMTYPE:WB:PAT=', 'boot', None),
     ('HV:DXECORE:BASE=', 'boot', None),
     ('HV:SMP:*', 'boot', 'smp'),
     ('HV:SMP:STOP:LOCK HOLDER:CPU=', ALWAYS, 'smp2'),   # the stop lines of a board with several vCPUs

@@ -78,6 +78,7 @@ typedef enum {
     StockSmpHsaveStuck,    /* VM_HSAVE_PA did not read back */
     StockSmpXstateRow,     /* XSAVE area size under the BSP's XCR0 differs */
     StockSmpRInitStuck,    /* VM_CR.R_INIT did not read back as 1 */
+    StockSmpMemoryType,    /* a page VMRUN uses is not writeback here (stock_memory_type.h) */
     StockSmpAdmitCount
 } StockSmpAdmit;
 
@@ -89,7 +90,8 @@ static inline const char *stock_smp_admit_name(StockSmpAdmit a)
         "NO NESTED PAGING", "NO NRIPS", "NO GUEST ASID", "WRONG APIC ID",
         "SVM FEATURE ROW", "NO XSAVE", "XCR0 COMPONENT", "CPU FEATURE ROW", "PHYS BITS", "PAT ROW",
         "INTERCEPT ROW", "TSC AUX ROW", "DEBUGCTL ROW", "LBR STACK", "MTRR ROW",
-        "HSAVE RANGE", "EFER SVME STUCK", "HSAVE STUCK", "XSTATE ROW", "VM CR R_INIT STUCK"
+        "HSAVE RANGE", "EFER SVME STUCK", "HSAVE STUCK", "XSTATE ROW", "VM CR R_INIT STUCK",
+        "CONTROL MEMORY TYPE"
     };
     return (unsigned)a < StockSmpAdmitCount ? names[a] : "UNKNOWN";
 }

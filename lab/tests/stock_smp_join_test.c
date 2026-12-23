@@ -151,9 +151,34 @@ static void fake_pause(void)
 }
 #define _mm_pause() fake_pause()
 
-static void test_cpuid(int r[4], int leaf) { (void)leaf; r[0] = r[1] = r[2] = r[3] = 0; }
-#define STOCK_NPT_RDMSR(index) ((void)(index), (UINT64)0)
+/* Memory types: each processor has writeback as the default MTRR type unless
+ * uc_page names a page it holds as uncacheable. L1's tables map every address
+ * to itself by 1 GiB leaves of PAT index 0. */
+static UINT64 uc_page[MaxSlots];
+static void test_cpuid(int r[4], int leaf)
+{
+    r[0] = r[1] = r[2] = r[3] = 0;
+    if (leaf == 1) r[3] = 1 << 12;
+    if ((unsigned)leaf == 0x80000008u) r[0] = 48;
+}
+static UINT64 test_mtrr(unsigned index)
+{
+    switch (index) {
+    case 0xfe: return 8;
+    case 0x2ff: return 0x806;
+    case 0x200: return uc_page[current];
+    case 0x201: return uc_page[current] ? 0x0000fffffffff800ull : 0;
+    default: return 0;
+    }
+}
+static UINT64 test_table(UINT64 table, unsigned index)
+{
+    if (table == 0x1000) return (0x100000 + (UINT64)index * 0x1000) | 7;
+    return ((table - 0x100000) >> 12 << 39) | ((UINT64)index << 30) | 0x83;
+}
+#define STOCK_NPT_RDMSR(index) test_mtrr((unsigned)(index))
 #define STOCK_NPT_CPUID(regs, leaf) test_cpuid(regs, leaf)
+#define STOCK_HOST_TABLE_READ(table_pa, index) test_table((table_pa), (index))
 
 static void stock_uart(const char *s);
 static void stock_uart_hex(UINT64 v);
@@ -314,6 +339,7 @@ static void machine(unsigned count, UINT32 bsp)
     static UINT32 ids[300];
     for (unsigned s = 0; s < MaxSlots; ++s) if (fiber[s]) { DeleteFiber(fiber[s]); fiber[s] = 0; }
     memset(&stock_smp, 0, sizeof stock_smp);
+    memset(uc_page, 0, sizeof uc_page);
     memset(processor, 0, sizeof processor); memset(ap_state, 0, sizeof ap_state); memset(ap_polls, 0, sizeof ap_polls);
     memset((void *)StockApMarks, 0, sizeof StockApMarks);
     StockApTable = 0; StockApCount = 0; serial[0] = 0; current = 0;
@@ -344,7 +370,7 @@ static void machine(unsigned count, UINT32 bsp)
 }
 
 static _Alignas(4096) UINT8 arena_bytes[2 * 4096];
-/* The control arena: only the address of its page HostSave is used. */
+/* The control arena: only addresses of its pages are used, never the pages. */
 static StockArena *const arena = (StockArena *)arena_bytes;
 
 /** The firmware's bring-up on the first processor, with the guest VMCB's
@@ -470,6 +496,40 @@ static int bring_up_case(unsigned count)
 static void publish_hook(void) { ap_step(hook_slot); }
 static void arrive_hook(void) { stock_smp_arrived(hook_slot); }
 static int said(const char *text) { return strstr(serial, text) != 0; }
+
+/* ---- a page that is not writeback on one processor ---- */
+/* Each page an AP's VMRUN uses, its own and the shared ones, refuses that AP
+ * alone, before EFER.SVME; one the first processor uses turns SMP off. */
+static int memory_type_case(void)
+{
+    static const struct { UINTN page; int shared; const char *name; } used[] = {
+        { StockSmpVmcb, 0, ":VMCB:PA=" }, { StockSmpHsave, 0, ":HOST SAVE:PA=" },
+        { StockSmpExtHost, 0, ":HOST VMSAVE:PA=" }, { StockSmpMaps + 2, 1, ":IOPM:PA=" },
+        { StockSmpMaps + 4, 1, ":MSRPM:PA=" }, { StockSmpNpt + 3, 1, ":NESTED TABLES:PA=" } };
+    for (unsigned i = 0; i < sizeof used / sizeof used[0]; ++i) {
+        machine(4, 0);
+        uc_page[2] = (UINTN)(used[i].shared ? stock_smp_shared(used[i].page) : stock_smp_page(2, used[i].page));
+        CHECK(!bring_up() && !stock_smp.refusal && stock_smp.cpu[2].verdict == StockSmpMemoryType);
+        CHECK(stock_smp.cpu[2].memory.pa == uc_page[2] && !stock_smp.cpu[2].memory.mtrr && stock_smp.cpu[2].memory.pat == 6);
+        CHECK(said("HV:MEMTYPE:REFUSED:CPU=0000000000000002:") && said(used[i].name) &&
+              said(":REFUSED:CONTROL MEMORY TYPE\r\n"));
+        CHECK(!(processor[2].efer & SVME) && !processor[2].hsave && !stock_smp.cpu[2].launched && !stock_smp_bindable(2));
+        CHECK(stock_smp_bindable(1) && stock_smp_bindable(3) && ap_state[2] == ApParked);
+    }
+    /* The arena's tables and maps, which every vCPU uses. */
+    const UINTN common[] = { Pml4, W01Pdpt, W01PdRam, W01Flash - 1, Iopm, Msrpm + 1 };
+    for (unsigned i = 0; i < sizeof common / sizeof common[0]; ++i) {
+        machine(3, 0);
+        uc_page[1] = (UINTN)w01_page(arena, common[i]);
+        CHECK(!bring_up() && stock_smp.cpu[1].verdict == StockSmpMemoryType && stock_smp.cpu[1].memory.pa == uc_page[1]);
+        CHECK(stock_smp_bindable(2));
+    }
+    machine(3, 0);
+    uc_page[0] = (UINTN)stock_smp_page(0, StockSmpVmcb);
+    CHECK(!bring_up() && stock_smp.refusal && !strcmp(stock_smp.refusal, "CONTROL MEMORY TYPE") && !ipis && !vm_cr_writes);
+    CHECK(said("HV:MEMTYPE:REFUSED:CPU=0000000000000000:VMCB:PA=") && said("HV:SMP:OFF:CONTROL MEMORY TYPE\r\n"));
+    return 0;
+}
 
 /* ---- 3. a held AP joins when released; the arrival wait ---- */
 static int join_case(void)
@@ -650,7 +710,7 @@ int main(void)
     /* Without the join a processor has ten pages: no vCPU pages. */
 #if HV_STOCK_SMP >= 2
     CHECK(StockSmpCpuPages > 10 && !pages_case());
-    if (join_case() || refused_case() || close_publish_case() || off_case() || apic_case()) return 1;
+    if (join_case() || refused_case() || close_publish_case() || off_case() || apic_case() || memory_type_case()) return 1;
     puts("stock SMP block, gates, INIT redirection and join for 1, 2, 8, 9 and 255 processors: PASS");
 #else
     CHECK(StockSmpCpuPages == 10);

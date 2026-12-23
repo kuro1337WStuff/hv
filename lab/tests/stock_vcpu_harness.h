@@ -58,6 +58,15 @@ static UINT64 harness_cr0=0x80050033ull, harness_cr4=(1u<<5)|(1u<<9)|(1u<<18), h
 /** Called before every reading of the reference counter. */
 static void (*harness_on_clock)(void);
 static UINT64 harness_apic_base; /* MSR 1Bh when nonzero; else harness_on_msr answers it */
+static UINT64 harness_pat=0x0007040600070406ull; /* the host's PAT, MSR 277h */
+/** L1's page tables with CR3 = 1000h: every address mapped to itself by 1 GiB
+ * leaves of PAT index 0. */
+static UINT64 harness_table_read(UINT64 table, unsigned index)
+{
+    if (table==0x1000) return (0x100000+(UINT64)index*0x1000)|7;
+    return ((table-0x100000)>>12<<39)|((UINT64)index<<30)|0x83;
+}
+#define STOCK_HOST_TABLE_READ(table_pa,index) harness_table_read((table_pa),(index))
 /** Answers every MSR the harness has no value for; without it they read 0. */
 static UINT64 (*harness_on_msr)(unsigned index);
 static UINT64 harness_msr(unsigned index)
@@ -65,6 +74,7 @@ static UINT64 harness_msr(unsigned index)
     if (index==0x40000020u) { ++harness_clock_reads; if (harness_on_clock) harness_on_clock(); return harness_clock+=7; }
     if (index==0xc0000080u) return 0x1d01; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
     if (index==0x1bu && harness_apic_base) return harness_apic_base;
+    if (index==0x277u) return harness_pat;
     return harness_on_msr ? harness_on_msr(index) : 0;
 }
 #define __readmsr(index) harness_msr((unsigned)(index))
