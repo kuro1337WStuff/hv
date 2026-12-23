@@ -252,6 +252,10 @@ int main(void)
     CHECK(a.events.features==HARNESS_FEATURES && !a.events.queued);
 #if HV_DBG_EVENT
     CHECK(a.events.injected==1);
+    /* RIP has no translation here: the line gives no address and no bytes. */
+    { const char *line=strstr(harness_serial,"HV:EXC="), *gpa=line ? strstr(line,":GPA=FFFFFFFFFFFFFFFF:RFL=") : 0;
+      const char *end=line ? strstr(line,"\r\n") : 0, *bytes=line ? strstr(line,":B=") : 0;
+      CHECK(gpa && end && gpa<end && (!bytes || bytes>end)); }
 #endif
 #if HV_DBG_COUNTERS
     CHECK(a.run.npf==1 && a.run.io==0);

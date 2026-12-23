@@ -339,7 +339,7 @@ Words may come in any order. An unknown word, a second fixture, a second fault w
 | Component | Define | Serial lines and work it switches |
 |---|---|---|
 | `npt` | `HV_DBG_NPT` | `HV:SHADOW:*` (one line per execute fault the board resolves lazily: 4,271 of the 4,374 serial lines of one Windows boot of the debug image), `HV:PEIBA`, `HV:MW:LV`, `HV:NPT:RETRY`, `HV:NPT:INTSHADOW`; on a board with several virtual processors `HV:NPT:AGAIN` (below) |
-| `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC`, event counters and the exception log's opcode and stack walks. The code-byte reads that decide interrupted `INT1` delivery always run when due. |
+| `event` | `HV_DBG_EVENT` | `HV:EVT:*`, `HV:APICW`, `HV:HLT`, `HV:EXC` (`GPA=FFFFFFFFFFFFFFFF` and no `B=`: the guest's tables do not translate `RIP`), event counters and the exception log's opcode and stack walks. The code-byte reads that decide interrupted `INT1` delivery always run when due. |
 | `cpu` | `HV_DBG_CPU` | `HV:MSR:SAME`; the lines of injected faults `HV:MSR:UNLISTED`, `HV:MSR:DENIED`, `HV:XSETBV:UD`, `HV:SVM:UD`, `HV:VMMCALL:UD`, `HV:RDTSCP:UD`, `HV:RSM:UD`, `HV:RDPRU:UD`, `HV:MONITOR:UD`, `HV:MWAIT:UD`; `HV:CPUID:ZERO` (below) |
 | `fwcfg` | `HV_DBG_FWCFG` | `HV:FWCFG:ITEM`, `HV:RAMFBDIR`, `HV:RAMFB:*` |
 | `disk` | `HV_DBG_DISK` | `HV:DISK:*`, `HV:PCI:NOHANDLES`, `HV:NVME:*` except `LOST` and `SLOW`, with the block-device listing and the three probe reads those lines report |
