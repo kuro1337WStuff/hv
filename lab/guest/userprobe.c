@@ -53,9 +53,10 @@ unsigned up_insn(void);
 unsigned up_data(volatile unsigned *at);
 void up_store(volatile UINT64_ *to, UINT64_ value);
 void up_ss_ud2(void);
+void up_vmmcall(UINT64_ regs[16]);
 void up_compat(unsigned eip, void *low_stack, UINT64_ *saved_rsp);
 extern const unsigned char up_step_stored[], up_insn_at[], up_data_read1[], up_data_write1[], up_data_read2[],
-    up_data_write2[], up_store_after[], up_ud2_at[], up_compat_back[];
+    up_data_write2[], up_store_after[], up_ud2_at[], up_vmmcall_at[], up_compat_back[];
 #define AT(label) ((UINT64_)(ULONG_PTR)(label))
 
 #define EFLAGS_TF 0x100u
@@ -113,6 +114,7 @@ static struct {
     unsigned kind, most;     /* Catch*; more than `most` of them are an error */
     UINT64_ stop;            /* CatchStep: the address where stepping ends. CatchSkip: the only address expected */
     unsigned skip;           /* CatchSkip: bytes of the instruction to pass */
+    DWORD code;              /* of the last exception */
     unsigned n;
     UINT64_ rip[TRAPS], dr6[TRAPS];
     UINT64_ rsp;             /* CatchEdge: the stack to go back to; then the registers of the 32-bit code */
@@ -145,6 +147,7 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *info)
     if (GetCurrentThreadId() == seen.thread && seen.n < seen.most) {
         if (seen.n < TRAPS) { seen.rip[seen.n] = c->Rip; seen.dr6[seen.n] = c->Dr6; }
         ++seen.n;
+        seen.code = code;
         switch (seen.kind) {
         case CatchStep:
             if (code != (DWORD)EXCEPTION_SINGLE_STEP) break;
@@ -253,6 +256,15 @@ static int seen_exactly(const UINT64_ *at, unsigned n, unsigned b)
     for (unsigned i = 0; good && i < n; ++i)
         good = seen.rip[i] == at[i] && (seen.dr6[i] & (DR6_BS | 15u)) == 1ull << b;
     return good;
+}
+
+/** Keep this thread on the processor it runs on: the time stamp counters of two processors need not agree in a VM.
+ * @return the mask for SetThreadAffinityMask() that ends it. */
+static DWORD_PTR stay(void)
+{
+    const DWORD_PTR before = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << GetCurrentProcessorNumber());
+    if (!before) give_up("STAY=%llX:ERROR=%llX", 0, GetLastError());
+    return before;
 }
 
 /* ---- the cases: each returns 1 for OK and writes its values ---- */
@@ -452,6 +464,7 @@ static int case_ticks(Text *t, unsigned unused)
     if (!GetProcessAffinityMask(GetCurrentProcess(), &mask, &machine)) give_up("AFFINITY=%llX:ERROR=%llX", 0, GetLastError());
 
     /* 200 ms for the rate of the TSC and of the loop; the PM timer behind QPC wraps after 4.7 s, so never longer. */
+    const DWORD_PTR anywhere = stay();
     QueryPerformanceFrequency(&hz);
     QueryPerformanceCounter(&from);
     const UINT64_ tsc = __rdtsc();
@@ -462,6 +475,7 @@ static int case_ticks(Text *t, unsigned unused)
     } while (now.QuadPart - from.QuadPart < hz.QuadPart / 5);
     const double measured = (double)(now.QuadPart - from.QuadPart) / (double)hz.QuadPart;
     const double tsc_per_us = (double)(__rdtsc() - tsc) / measured / 1e6;
+    SetThreadAffinityMask(GetCurrentThread(), anywhere);
 
     const unsigned most = ticks_seconds * 512u + 64u;
     ticks_go = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -614,9 +628,11 @@ static int case_edge(Text *t, unsigned opcode)
     FlushInstructionCache(GetCurrentProcess(), top, 0x10000);
     __cpuid(id, 0);
     expect(GetCurrentThreadId(), CatchEdge, 1);
+    const DWORD_PTR anywhere = stay();
     const UINT64_ before = __rdtsc();
     up_compat(0xfffffffeu, stack + stack_bytes - 0x100, &seen.rsp);
     const UINT64_ after = __rdtsc(), read = seen.rdx << 32 | (unsigned)seen.rax;
+    SetThreadAffinityMask(GetCurrentThread(), anywhere);
     const int completed = opcode == 0xa2 ? (unsigned)seen.rax == (unsigned)id[0] && (unsigned)seen.rbx == (unsigned)id[1]
                                          : before <= read && read <= after;
     put(t, "N=%u:RIP=%llX:COMPLETED=%d", seen.n, seen.rip[0], completed);
@@ -638,7 +654,9 @@ static int case_ss_ud2(Text *t, unsigned times)
 }
 
 /** Instructions that a program may not execute and whose exit the board refuses or answers for the kernel: each must
- * be an exception of the program. CAUGHT and OF have one bit for each, in the order of the table. */
+ * be an exception of the program. CAUGHT and OF have one bit for each, in the order of the table. For all of them the
+ * fault for the privilege level comes before the intercept (APM vol. 2 Table 15-7, pp. 998-1000), so a hypervisor below
+ * does not change that. IN and OUT use port 80h: a hypervisor may open a port of its own to programs, as VMware does. */
 static int case_privileged(Text *t, unsigned unused)
 {
     static const struct { unsigned char n, code[5]; } insns[] = {
@@ -653,7 +671,6 @@ static int case_privileged(Text *t, unsigned unused)
         { 3, { 0x0f, 0x21, 0xf8 } },             /* MOV RAX, DR7 */
         { 1, { 0xec } },                         /* IN AL, DX */
         { 1, { 0xee } },                         /* OUT DX, AL */
-        { 3, { 0x0f, 0x01, 0xd9 } },             /* VMMCALL */
     };
     static UINT64_ operand[2];
     unsigned char *page = new_pages();
@@ -666,12 +683,31 @@ static int case_privileged(Text *t, unsigned unused)
         expect(GetCurrentThreadId(), CatchSkip, 1);
         seen.stop = AT(page);
         seen.skip = insns[i].n;
-        ((void (*)(void *))(ULONG_PTR)page)(operand);
+        ((void (*)(void *, UINT64_))(ULONG_PTR)page)(operand, 0x80); /* RCX, RDX */
         caught |= seen.n << i;
     }
     VirtualFree(page, 0, MEM_RELEASE);
     put(t, "CAUGHT=%X:OF=%X", caught, (1u << ARRAYSIZE(insns)) - 1);
     return caught == (1u << ARRAYSIZE(insns)) - 1;
+}
+
+/** VMMCALL with registers that are no call of a known interface. Always OK: it reports what a program sees and has no
+ * expectation. The intercept comes before the exceptions, so a hypervisor decides whether a program may execute it; not
+ * intercepted, or with SVM off, it is #UD (APM vol. 2 pp. 984, 999, 1015; vol. 3 p. 1831). CAUGHT=1: it faulted, EXC is
+ * the exception as Windows names it. CHANGED has a bit for each general register that is different behind it. */
+static int case_vmmcall(Text *t, unsigned unused)
+{
+    UINT64_ before[16], after[16];
+    unsigned changed = 0;
+    (void)unused;
+    for (unsigned i = 0; i < 16; ++i) before[i] = after[i] = 0x1021324354657687ull * (i + 1);
+    expect(GetCurrentThreadId(), CatchSkip, 1);
+    seen.stop = AT(up_vmmcall_at);
+    seen.skip = 3;
+    up_vmmcall(after);
+    for (unsigned i = 0; i < 16; ++i) changed |= (unsigned)(after[i] != before[i]) << i;
+    put(t, "CAUGHT=%u:EXC=%lX:CHANGED=%X:RAX=%llX", seen.n, seen.code, changed, after[0]);
+    return 1;
 }
 
 static volatile unsigned results;
@@ -753,6 +789,7 @@ static const struct { const char *name; int (*run)(Text *, unsigned); unsigned a
     { "rdtsc-4g", case_edge, 0x31 },
     { "ss-ud2", case_ss_ud2, 256 },
     { "privileged", case_privileged, 0 },
+    { "vmmcall", case_vmmcall, 0 },
     { "bp-exec", case_bp_exec, 0 },
     { "bp-write", case_bp_data, 1 },
     { "bp-rw", case_bp_data, 3 },

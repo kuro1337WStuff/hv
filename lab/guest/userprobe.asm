@@ -78,6 +78,65 @@ up_ud2_at::
         ret
 up_ss_ud2 endp
 
+; void up_vmmcall(UINT64 regs[16]);
+; Loads the general registers from `regs` (index = register number; 4, RSP, is
+; left out), executes VMMCALL and writes them back as they are then. If it
+; faults, the handler goes on behind it. All nonvolatile registers are kept.
+up_vmmcall proc
+        push    rbx
+        push    rbp
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        push    r14
+        push    r15
+        push    rcx
+        mov     rax, [rcx]
+        mov     rdx, [rcx + 10h]
+        mov     rbx, [rcx + 18h]
+        mov     rbp, [rcx + 28h]
+        mov     rsi, [rcx + 30h]
+        mov     rdi, [rcx + 38h]
+        mov     r8,  [rcx + 40h]
+        mov     r9,  [rcx + 48h]
+        mov     r10, [rcx + 50h]
+        mov     r11, [rcx + 58h]
+        mov     r12, [rcx + 60h]
+        mov     r13, [rcx + 68h]
+        mov     r14, [rcx + 70h]
+        mov     r15, [rcx + 78h]
+        mov     rcx, [rcx + 8]
+up_vmmcall_at::
+        db      0Fh, 01h, 0D9h              ; VMMCALL
+        xchg    rcx, [rsp]                  ; RCX = regs, [RSP] = RCX behind the instruction
+        mov     [rcx], rax
+        mov     [rcx + 10h], rdx
+        mov     [rcx + 18h], rbx
+        mov     [rcx + 28h], rbp
+        mov     [rcx + 30h], rsi
+        mov     [rcx + 38h], rdi
+        mov     [rcx + 40h], r8
+        mov     [rcx + 48h], r9
+        mov     [rcx + 50h], r10
+        mov     [rcx + 58h], r11
+        mov     [rcx + 60h], r12
+        mov     [rcx + 68h], r13
+        mov     [rcx + 70h], r14
+        mov     [rcx + 78h], r15
+        pop     rax
+        mov     [rcx + 8], rax
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbp
+        pop     rbx
+        ret
+up_vmmcall endp
+
 ; void up_compat(UINT32 eip, void *low_stack, UINT64 *saved_rsp);
 ; Jumps to 32-bit code at 23h:eip with EAX = ECX = 0 and the stack `low_stack`,
 ; which must lie below 4 GiB: Windows cuts RSP to 32 bits when it delivers an
@@ -115,7 +174,7 @@ up_compat_back::
 up_compat endp
 
 public up_step_stored, up_insn_at, up_data_read1, up_data_write1, up_data_read2, up_data_write2
-public up_store_after, up_ud2_at, up_compat_back
+public up_store_after, up_ud2_at, up_vmmcall_at, up_compat_back
 
 _TEXT ends
         end

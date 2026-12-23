@@ -12,7 +12,7 @@ import re
 import unittest
 
 CASES = ('step-new-page', 'ticks', 'step-write-code', 'dr7-100', 'dr7-200', 'dr7-300', 'dr7-300-step', 'cpuid-4g', 'rdtsc-4g', 'ss-ud2',
-         'privileged', 'bp-exec', 'bp-write', 'bp-rw', 'bp-syscall')
+         'privileged', 'vmmcall', 'bp-exec', 'bp-write', 'bp-rw', 'bp-syscall')
 RUN = re.compile(r'USERPROBE:RUN:V=1:TAG=([\w.\-]+):REV=([\w\-]+):WINDOWS=([\d.]+):ADMIN=(-?\d):WORDS=([\w,\-]+)')
 LINE = re.compile(r'USERPROBE:([a-z0-9\-]+):(?:(BEGIN)|(OK|WRONG):(.*))')
 END = re.compile(r'USERPROBE:END:ok=(\d+):wrong=(\d+)')
@@ -105,6 +105,11 @@ def judge(run, words, stopped_at=None, open_case=None):
     return wrong
 
 
+def values_of(run, case):
+    """The values behind OK or WRONG of a case, or None if the run has no such line."""
+    return next((values for name, state, values in run['lines'] if name == case and state != 'BEGIN'), None)
+
+
 def tick_line(cpu, switches=1280, run_us=32000, ms=40000, good=1):
     return (f'USERPROBE:ticks:CPU={cpu}:SWITCHES={switches}:LONGEST_GAP_US=15625:LONGEST_RUN_US={run_us}:CPUTIME_MS=20000,20000:MS={ms}:'
             f'KICKED=2600:CONTEXTS=1300:DPCS=90:CAPPED=0:GOOD={good}\r\n')
@@ -147,6 +152,12 @@ class UserprobeLog(unittest.TestCase):
             self.refused(good.replace(tick_line(2), bad), ('ticks',))
         self.refused(good.replace('GOOD=4', 'GOOD=3'), ('ticks',))
         self.refused(made(('bp-rw',)).replace('USERPROBE:END', tick_line(0) + 'USERPROBE:END'), ('bp-rw',))  # outside its case
+
+    def test_values(self):
+        run = runs(made(stopped_at='bp-exec').replace('vmmcall:OK:N=1:DR6=4FF0', 'vmmcall:OK:CAUGHT=0:EXC=0:CHANGED=1:RAX=5'))[0]
+        self.assertEqual(judge(run, CASES, 'bp-exec'), [])
+        self.assertEqual(values_of(run, 'vmmcall'), 'CAUGHT=0:EXC=0:CHANGED=1:RAX=5')
+        self.assertIsNone(values_of(run, 'bp-exec'))
 
     def test_open_case(self):
         words = ('step-new-page', 'ticks', 'bp-exec')
