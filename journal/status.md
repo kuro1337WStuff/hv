@@ -46,6 +46,8 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
+**[Trial 345 · Windows with the forced exit on several cores](trials/345.md).** On two and on four virtual processors Windows runs with a board timer of its own for each processor. Computing programs take turns on all four, and no timer interrupt is lost. The word stays off by default. The fixtures are in [trial 343](trials/343.md) and [trial 344](trials/344.md).
+
 **[Trial 340 · A program's debug bits](trials/340.md).** The joint tree of #515, #522 and #528 takes the single steps, the debug bits and the CPUID edge of a normal program. The board still stops at a hardware breakpoint; #526 repairs that and passes its fixtures ([341](trials/341.md)). A restart and a power-off by the guest work in the fixture ([342](trials/342.md)).
 
 **[Trial 333 · Computing programs on four cores](trials/333.md).** Without the forced exit a program that computes on every processor stops Windows until it ends. `main` has no forced exit for several virtual processors, and for one it is off by default. **[Trial 337 · A normal program against the board](trials/337.md)** shows two more ways in which a program without rights ends the guest of `main`. The repairs are booted ([334](trials/334.md), [335](trials/335.md)) and not merged yet.
