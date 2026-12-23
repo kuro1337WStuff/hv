@@ -8,11 +8,21 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[354 · First boots of the disk branch, stopped after an error in running the bench](trials/354.md) — draft #530 at `91d94f2`. Three of four fixture boots as declared; the Windows part does not count.** The fourth fixture boot was declared wrongly. The one Windows boot ran with the logon script of trial 353.
+
+**[353 · Windows sees the topology of the board](trials/353.md) — draft #539 at `9b33f03`. Four of five boots as declared.** Windows shows one processor with four cores. One kept boot was disturbed by trial 354.
+
+**[352 · Windows on images that have the forced exit by default](trials/352.md) — draft #536 at `16f59e7`. All four boots as declared.** The planted fault of the clock still shows.
+
+**[351 · Windows sees the machine's processor name](trials/351.md) — draft #539 at `30cc1ba`. Both boots as declared.** Before, the board showed an empty name.
+
 **[350 · A waiting program on one core, without and with the forced exit](trials/350.md) — draft #534 at `588f9c4`. Both boots as declared.** Without the forced exit a sleep of 1 ms does not end within 1 s while another thread waits for it in a loop; with it it does.
 
 **[349 · The benchmark program for several cores, with one core](trials/349.md) — draft #513 at `92f339b`. As declared.** The program for guests with several processors gives a valid report with one, and all 25 judged rows are within their limits.
 
 **[348 · The register faults in the fixtures, together with the forced exit](trials/348.md) — draft #527 at `3c0b1d8`. All seven boots as declared.** The fault in real mode also arrives on a processor with a timer of its own.
+
+**[347 · Hardware breakpoints in the fixtures, after the review](trials/347.md) — draft #526 at `72c7234`. All fifteen boots as declared.** Two cases name what the platform does, and the board goes on through a storm of debug exceptions.
 
 **[346 · A program sets hardware breakpoints inside Windows](trials/346.md) — draft #526 at `ccaf7b2`. All three boots as declared.** The program sees the same stops with and without the hypervisor, on one processor and on four. `main` stopped at the first of them.
 
