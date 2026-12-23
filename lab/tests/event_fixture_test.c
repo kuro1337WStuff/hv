@@ -42,7 +42,7 @@
  *    bits 31:0 of its SFMASK value and of its DR6 and DR7 writes from
  *    compatibility mode;
  *  - the board's answers to the register accesses of part 12, refused and
- *    legal.
+ *    legal; with /DHV_FAULT_REG=1 the two wrong ones of the image `wrongfault`.
  * No guest instruction runs: what a processor or an outer hypervisor
  * reports for these deliveries is exactly what the fixture image is for.
  *
@@ -1015,7 +1015,7 @@ static int run(void)
           FIELD(UINT64,Rax)=(efer&~SVME)^(legal ? 1 : 0x1001); *stock_cpu_gpr(vmcb,frame,2)=0;
           r=stock_exit_msr(vmcb,frame,&bank,0,0);
           CHECK(legal ? r.outcome==StockOutcomeAdvance : r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
-          CHECK(FIELD(UINT64,GuestEfer)==(legal ? efer^1 : efer));
+          CHECK(FIELD(UINT64,GuestEfer)==(legal || HV_FAULT_REG ? efer^1 : efer));
       }
       FIELD(UINT64,GuestEfer)=efer;
       for (unsigned i=0;i<5;++i) {
@@ -1029,7 +1029,7 @@ static int run(void)
       exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0x1b;
       FIELD(UINT64,Rax)=0xfee00d00u; *stock_cpu_gpr(vmcb,frame,2)=0;
       r=stock_exit_msr(vmcb,frame,&bank,0,0);
-      CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
+      CHECK(HV_FAULT_REG ? r.outcome==StockOutcomeAdvance : r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
       exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0xc0010004u;
       FIELD(UINT64,Rax)=0x56789abcu; *stock_cpu_gpr(vmcb,frame,2)=0x1234;
       CHECK(stock_exit_msr(vmcb,frame,&bank,0,0).outcome==StockOutcomeAdvance);

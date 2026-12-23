@@ -41,7 +41,8 @@ image of that fixture, 51h to 53h for the forced-exit guest (fexit-events,
 -negative, -lost), 61h for the stress guest and 62h to 67h for its six fault
 images, 70h for the observation of the processor start, 71h to 74h for an
 apstart-high, apstart-pages, apstart-io or apstart-real image, 80h for a
-dxe-core-changed image, 0 otherwise. The MASK field of a forced-exit image has
+dxe-core-changed image, 91h and 94h for a wrongfault image of the event and of
+the multiprocessor fixture, 0 otherwise. The MASK field of a forced-exit image has
 bit 8 set; DEF does not. Strings do not prove the absence of code; that rests on
 the HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
@@ -86,6 +87,10 @@ APSTART_FIX = {7: 0x71, 8: 0x72, 9: 0x73, 10: 0x74}
 SMP_FAULTS = {'nokick': 1, 'editlive': 2, 'noflush': 3, 'dropevent': 4, 'keepvector': 5, 'nearflush': 6}
 SMP_FAULT_GUESTS = {**dict.fromkeys(SMP_FAULTS, ('smp-fixture', 'smp-stress')),
                     **dict.fromkeys(('dropevent', 'keepvector', 'nearflush'), ('smp-stress',))}
+# The fault of refused registers, HV_FAULT_REG: it stands where a fault of SMP_FAULTS stands, but is no value of
+# HV_FAULT_SMP and has the event fixture as a second guest. FIX is the guest's own plus REG_FIX.
+REG_FAULT, REG_FIX = 'wrongfault', 0x90
+SMP_FAULT_GUESTS[REG_FAULT] = ('event-fixture', 'smp-fixture')
 STRESS_FIX = 0x61    # FIX of the stress guest; its fault images follow it
 # Fault word -> (FIX field of its image (hv_config.h: HV_CFG_FIXTURE), its define, the word in refusals).
 FAULTS = {
@@ -265,6 +270,7 @@ class Config:
         """The `HV:CFG` line the image prints (l1_handoff.c: stock_config_line)."""
         default = PRESETS['debug' if self.debug else 'release']
         fix = (FAULTS[self.fault][0] if self.fault else
+               REG_FIX + self.fixture if self.smp_fault == REG_FAULT else
                STRESS_FIX + SMP_FAULTS.get(self.smp_fault, 0) if self.fixture == SMP_FIXTURES['smp-stress'] else
                0x40 + SMP_FAULTS[self.smp_fault] if self.smp_fault else
                PROBES[self.probe][0] if self.probe else OBSERVE_FIX if self.observe else
@@ -291,7 +297,7 @@ def config_of_words(words):
             if fault:
                 raise ValueError(f'a second fault word, {word}')
             fault = word
-        elif word in SMP_FAULTS:
+        elif word in SMP_FAULT_GUESTS:
             if smp_fault:
                 raise ValueError(f'a second fault word, {word}')
             smp_fault = word
@@ -324,7 +330,7 @@ def validated(config):
     if config.fault and (config.fixture or config.smp):
         raise ValueError(f'the {FAULTS[config.fault][2]} fault with a fixture or smp')
     guests = SMP_FAULT_GUESTS.get(config.smp_fault, ())
-    if config.smp_fault and config.fixture not in [SMP_FIXTURES[guest] for guest in guests]:
+    if config.smp_fault and config.fixture not in [{**FIXTURES, **SMP_FIXTURES}[guest] for guest in guests]:
         raise ValueError(f'the {config.smp_fault} fault without the {" or ".join(guests)} guest')
     if config.probe and (config.fixture or config.fault or config.smp == 2):
         raise ValueError('a probe word with a fixture, a fault or HV_STOCK_SMP = 2')
@@ -346,7 +352,7 @@ def base_of(preset, switches):
 NAME = re.compile(r'L1STOCKUEFI-(debug|release|bench)((?:-(?:%s)-(?:on|off))*)(?:-(%s))?(?:-(%s))?(?:-(%s))?'
                   r'(?:-(apstart-observe))?(?:-smp([12]))?(-forced-exit)?\.EFI\Z'
                   % ('|'.join(COMPONENTS), '|'.join(sorted((*FIXTURES, *SMP_FIXTURES), key=len, reverse=True)),
-                     '|'.join((*FAULTS, *SMP_FAULTS)), '|'.join(sorted(PROBES, key=len, reverse=True))), re.I)
+                     '|'.join((*FAULTS, *SMP_FAULT_GUESTS)), '|'.join(sorted(PROBES, key=len, reverse=True))), re.I)
 
 
 def config_of_name(file_name):
@@ -361,7 +367,7 @@ def config_of_name(file_name):
     fault = (fault or '').lower()
     config = validated(Config(base_of(base.lower(), switches), switches,
                               {**FIXTURES, **SMP_FIXTURES}[fixture.lower()] if fixture else 0, int(smp or 0),
-                              fault if fault in FAULTS else '', fault if fault in SMP_FAULTS else '',
+                              fault if fault in FAULTS else '', fault if fault in SMP_FAULT_GUESTS else '',
                               (probe or '').lower(), int(bool(forced)), (observe or '').lower()))
     if config.name().lower() != file_name.lower():
         raise ValueError(f'{file_name} is not the name of its configuration ({config.name()})')
@@ -455,6 +461,7 @@ MATRIX = (*([base] for base in PRESETS),
           ['debug', '+smp2'], ['release', '+smp2'],
           *([base, fixture] for base in PRESETS for fixture in SMP_FIXTURES),
           *(['release', 'smp-stress', fault] for fault in SMP_FAULTS),
+          *([base, guest, REG_FAULT] for base in ('debug', 'release') for guest in SMP_FAULT_GUESTS[REG_FAULT]),
           ['debug', OBSERVE], ['debug', '-npt', '-boot', OBSERVE])
 # Command suffix, environment HV_STOCK_SMP, expected reason.
 REFUSED = (
@@ -502,6 +509,13 @@ REFUSED = (
     ('debug keepvector smp-fixture', '', 'The keepvector fault is built with the smp-stress guest only'),
     ('debug nearflush smp-fixture', '', 'The nearflush fault is built with the smp-stress guest only'),
     ('debug smp-fixture nokick editlive', '', 'a second fault word, editlive'),
+    ('release wrongfault', '', 'The wrongfault fault is built with the event-fixture or smp-fixture guest only'),
+    ('debug +smp2 wrongfault', '', 'The wrongfault fault is built with the event-fixture or smp-fixture guest only'),
+    ('debug smp-stress wrongfault', '', 'The wrongfault fault is built with the event-fixture or smp-fixture guest only'),
+    ('debug wrongfault event-fixture-negative', '',
+     'The wrongfault fault is built with the event-fixture or smp-fixture guest only'),
+    ('debug event-fixture nokick', '', 'The nokick fault is built with the smp-fixture or smp-stress guest only'),
+    ('debug smp-fixture wrongfault nokick', '', 'a second fault word, nokick'),
     ('debug smp-stress smp-fixture', '', 'a second fixture'),
     ('release smp-stress +smp', '', 'The smp-stress guest is built with HV_STOCK_SMP = 2 only'),
     ('release smp-stress disk-lost', '', 'The disk fault is not built with a fixture guest'),
@@ -555,7 +569,7 @@ ACCEPTED = (
     ('debug dropevent smp-stress', ''), ('release smp-stress keepvector', ''), ('debug smp-stress nearflush', ''),
     ('debug apstart-observe', ''), ('debug +smp2 apstart-observe', '2'),
     ('debug apstart-high', ''), ('release apstart-pages +smp2', ''), ('debug apstart-io', '2'),
-    ('debug apstart-real', ''),
+    ('debug apstart-real', ''), ('release event-fixture wrongfault', ''), ('debug wrongfault smp-fixture', ''),
 )
 # lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
@@ -568,6 +582,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0xff'),
     ('event_fixture', ''), ('event_fixture', '/DHV_BUILD_DEBUG=0'),
     ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
+    ('event_fixture', '/DHV_FAULT_REG=1'), ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_FAULT_REG=1'),
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
     ('stock_cpu_exit', ''), ('stock_cpu_exit', '/DHV_DBG_CPU=0'),
     ('stock_exit_handlers', ''), ('stock_exit_handlers', '/DHV_BUILD_DEBUG=0'),
@@ -609,6 +624,9 @@ HOST_CASES = (
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_SMP=5 /DEXPECT_FIX=0x66'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_SMP=6 /DEXPECT_FIX=0x67'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DEXPECT_FIX=0x70'),
+    ('hv_config', '/DHV_EVENT_FIXTURE=1 /DEXPECT_FIX=1'),
+    ('hv_config', '/DHV_EVENT_FIXTURE=1 /DHV_FAULT_REG=1 /DEXPECT_FIX=0x91'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_REG=1 /DEXPECT_FIX=0x94'),
     ('stock_apstart', ''), ('stock_apstart', '/DHV_BUILD_DEBUG=0'), ('stock_apstart', '/DHV_APSTART_OBSERVE=1'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
@@ -639,6 +657,13 @@ INVALID_CASES = (
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=6', 'hv_config.h: HV_FAULT_SMP = 4 to 6 is built with the guest'),
     ('/DHV_STOCK_SMP=2 /DHV_FAULT_SMP=1', 'hv_config.h: HV_FAULT_SMP is built with the guest'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DHV_FAULT_SMP=2', 'hv_config.h: HV_FAULT_SMP is built with the guest'),
+    ('/DHV_EVENT_FIXTURE=1 /DHV_FAULT_REG=2', 'hv_config.h: HV_FAULT_REG is 0 or 1'),
+    ('/DHV_FAULT_REG=1', 'hv_config.h: HV_FAULT_REG is built with the guest'),
+    ('/DHV_EVENT_FIXTURE=2 /DHV_FAULT_REG=1', 'hv_config.h: HV_FAULT_REG is built with the guest'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DHV_FAULT_REG=1', 'hv_config.h: HV_FAULT_REG is built with the guest'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_REG=1', 'hv_config.h: HV_FAULT_REG is built with the guest'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=1 /DHV_FAULT_REG=1',
+     'hv_config.h: HV_FAULT_REG is not built together with HV_FAULT_SMP'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=2', 'hv_config.h: HV_SMP_STRESS is 0 or 1'),
     ('/DHV_STOCK_SMP=1 /DHV_SMP_STRESS=1', 'hv_config.h: HV_SMP_STRESS is built with HV_STOCK_SMP = 2 only'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_SMP_FIXTURE=1', 'hv_config.h: HV_SMP_STRESS is not built together'),
@@ -1026,6 +1051,11 @@ class Rules(unittest.TestCase):
             self.assertEqual(name('debug', word), f'L1STOCKUEFI-debug-{word}-smp2.EFI')
             self.assertTrue(line('debug', word).endswith(':FIX=%016X:SMP=%016X' % (fix, 2)))
             self.assertEqual(config_of_name(f'L1STOCKUEFI-release-{word}-smp2.EFI').cfg_line(), line('release', word))
+        for guest, tag, fix, smp in (('event-fixture', 'event-fixture-wrongfault', 0x91, 0),
+                                     ('smp-fixture', 'smp-fixture-wrongfault-smp2', 0x94, 2)):
+            self.assertEqual(name('debug', 'wrongfault', guest), f'L1STOCKUEFI-debug-{tag}.EFI')
+            self.assertTrue(line('debug', guest, 'wrongfault').endswith(':FIX=%016X:SMP=%016X' % (fix, smp)))
+            self.assertEqual(config_of_name(f'L1STOCKUEFI-release-{tag}.EFI').cfg_line(), line('release', guest, 'wrongfault'))
         self.assertEqual(name('release', 'disk-lost'), 'L1STOCKUEFI-release-disk-lost.EFI')
         self.assertEqual(name('release', 'disk-lost', '+profile'), 'L1STOCKUEFI-bench-disk-lost.EFI')
         self.assertEqual(config_of_name('L1STOCKUEFI-debug-cpu-off-disk-lost.EFI').fault, 'disk-lost')
@@ -1066,7 +1096,9 @@ class Rules(unittest.TestCase):
                       ['debug', 'smp-stress', '+smp'], ['debug', 'smp-stress', 'smp-fixture'],
                       ['debug', 'smp-stress', 'clock-fault'], ['debug', 'dropevent'],
                       ['debug', 'smp-fixture', 'dropevent'], ['debug', '+smp2', 'keepvector'],
-                      ['release', 'smp-fixture', 'nearflush']):
+                      ['release', 'smp-fixture', 'nearflush'], ['release', 'wrongfault'], ['debug', '+smp2', 'wrongfault'],
+                      ['debug', 'smp-stress', 'wrongfault'], ['debug', 'event-fixture-negative', 'wrongfault'],
+                      ['debug', 'event-fixture', 'nokick'], ['debug', 'smp-fixture', 'wrongfault', 'nokick']):
             self.assertRaises(ValueError, config_of_words, words)
         for bad in ('L1STOCKUEFI-debug-npt-on.EFI', 'L1STOCKUEFI-release-profile-on.EFI',
                     'L1STOCKUEFI-release-boot-off.EFI', 'L1STOCKUEFI-debug-event-fixture-smp1.EFI',
@@ -1128,6 +1160,10 @@ class Rules(unittest.TestCase):
             self.assertIn(f'if /i "%WORD%"=="{word}" set "FIXTURE_MODE={mode}"', script)
         for word, mode in SMP_FAULTS.items():
             self.assertIn(f'if /i "%WORD%"=="{word}" set "SMP_FAULT={word}" & set "SMP_FAULT_MODE={mode}"', script)
+        self.assertIn(f'if /i "%WORD%"=="{REG_FAULT}" set "SMP_FAULT={REG_FAULT}" & set "SMP_FAULT_MODE=reg"\n', script)
+        self.assertIn('if "%STOCK_SMP_FAULT_MODE%"=="reg" set "SMP_FAULT_FLAG=/DHV_FAULT_REG=1"\n', script)
+        self.assertIn(f'#if HV_FAULT_REG && defined(HV_EVENT_FIXTURE)\n#define HV_CFG_FIXTURE (0x{REG_FIX:x} + HV_EVENT_FIXTURE)\n'
+                      f'#elif HV_FAULT_REG\n#define HV_CFG_FIXTURE (0x{REG_FIX + 3:x} + HV_SMP_FIXTURE)\n', header)
         self.assertIn('  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_SMP_STRESS=1"\n', script)
         self.assertIn(f'#elif HV_SMP_STRESS\n#define HV_CFG_FIXTURE (0x{STRESS_FIX:x} + HV_FAULT_SMP)\n', header)
         self.assertIn('#elif HV_FAULT_SMP\n#define HV_CFG_FIXTURE (0x40 + HV_FAULT_SMP)\n', header)

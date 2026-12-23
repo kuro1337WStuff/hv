@@ -16,13 +16,15 @@
  * With /DHV_FAULT_SMP=1 to 6 the loop is the one of that fault image, and the
  * one test that runs is of the fault: 1 to 3 stop by their name, 4 loses an
  * event, 5 keeps an interrupt request across an INIT, 6 leaves out a flush.
+ * With /DHV_FAULT_REG=1 it is the loop of the image `wrongfault`, and the one
+ * test is of an exception in real mode.
  * With /DHV_APSTART_OBSERVE=1 it is the loop of the observation image of the
  * processor start.
  */
 #define HV_STOCK_SMP 2
 #if defined(HV_FAULT_SMP) && HV_FAULT_SMP >= 4
 #define HV_SMP_STRESS 1 /* these fault images exist with this guest only */
-#elif defined(HV_FAULT_SMP) && HV_FAULT_SMP
+#elif (defined(HV_FAULT_SMP) && HV_FAULT_SMP) || (defined(HV_FAULT_REG) && HV_FAULT_REG)
 #define HV_SMP_FIXTURE 1
 #endif
 static void seam_unlock(void);
@@ -1977,7 +1979,7 @@ static int counters_of_the_second(void)
 
 /* The WRMSR of the multiprocessor fixture's part 9: EFER with SVME and SCE by a
  * started vCPU in real mode. The #GP goes in at the WRMSR without an error code
- * (EVENTINJ bit 11), and EFER stays. */
+ * (EVENTINJ bit 11), and EFER stays. The image `wrongfault` does neither. */
 static UINT64 real_event, real_rip, real_efer;
 static void look_at_real_event(unsigned n)
 {
@@ -1999,7 +2001,7 @@ static int fault_in_real_mode(void)
         CHECK(!"the other processor returns");
     }
     CHECK(harness_entries==2 && real_rip==0x128);
-    CHECK(real_event==0x8000030du && real_efer==SVME);
+    CHECK(real_event==(HV_FAULT_REG ? 0x80000b0du : 0x8000030du) && real_efer==(HV_FAULT_REG ? SVME|1 : SVME));
     return 0;
 }
 
@@ -2051,6 +2053,11 @@ static int fault_stops(void)
 
 int main(void)
 {
+    if (HV_FAULT_REG) {
+        CHECK(!fault_in_real_mode());
+        puts("stock run smp: PASS (the image wrongfault gives a #GP in real mode an error code and keeps a bit of the refused value)");
+        return 0;
+    }
     if (fault_image==4) {
         CHECK(!fault_drops_event());
         puts("stock run smp: PASS (fault image 4 loses an exception when a kick is outstanding at the entry, and only then)");
