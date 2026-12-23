@@ -20,7 +20,7 @@
 #include "stock_dxe_admit.h"
 #include "stock_pei_admit.h"
 #include "stock_flash_noop.h"
-#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS
+#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_DR_PROBE
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
 #ifdef HV_SMP_FIXTURE
@@ -66,6 +66,12 @@ static uint64_t stock_elapsed_ns(void *context)
 /* tsc_probe_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
 extern const UINT8 TscStart[], TscEnd[];
 extern const EventFixtureGate TscGates[], TscGatesEnd[];
+#endif
+#if HV_DR_PROBE
+#include "stock_dr_probe.h" /* dr-probe image only */
+/* dr_probe_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
+extern const UINT8 DrpStart[], DrpEnd[];
+extern const EventFixtureGate DrpGates[], DrpGatesEnd[];
 #endif
 #if HV_FEXIT_EVENTS
 #include "fexit_fixture.h" /* fexit-events images only */
@@ -1032,6 +1038,9 @@ static StockExitResult stock_handle_vmmcall(void *context, UINT8 *vmcb, UINT64 f
 #elif HV_FEXIT_EVENTS
     (void)context;
     return stock_fevt_call(&stock_fevt,vmcb,frame);
+#elif HV_DR_PROBE
+    (void)context;
+    return stock_dr_probe_call(vmcb,frame);
 #else
     (void)context; (void)vmcb; (void)frame;
     return stock_exit_vmmcall();
@@ -1908,6 +1917,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #if HV_TSC_PROBE
         stock_tsc_probe_enter(vmcb); /* after the gate: a probe case may change 00Ch and 050h */
 #endif
+#if HV_DR_PROBE
+        stock_dr_probe_enter(vmcb); /* after the gate: a probe case changes 004h, 008h and DR7 */
+#endif
 #if HV_FORCED_EXIT
         /* IF = 1 for VMRUN to save (APM vol. 2 p. 986): with V_INTR_MASKING
          * the saved host IF governs physical interrupts while the guest runs
@@ -1924,6 +1936,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #endif
 #if HV_TSC_PROBE
         stock_tsc_probe_exit(vmcb);
+#endif
+#if HV_DR_PROBE
+        stock_dr_probe_exit(vmcb);
 #endif
 #if HV_FEXIT_EVENTS
         stock_fevt_exit(&stock_fevt,vmcb);
@@ -2342,6 +2357,12 @@ static const char *run_standalone_l2(void *reservation)
     /* build.cmd ... tsc-probe[-negative]: the audited cold board starts in
      * the probe guest (stock_tsc_probe.h). */
     reason=event_fixture_cold(v->vmcb,arena,TscStart,(UINTN)(TscEnd-TscStart),TscGates,(UINTN)(TscGatesEnd-TscGates),EF_MODE_RUN);
+    if (reason) return reason;
+#endif
+#if HV_DR_PROBE
+    /* build.cmd ... dr-probe: the same, in the debug register probe's guest
+     * (stock_dr_probe.h). */
+    reason=event_fixture_cold(v->vmcb,arena,DrpStart,(UINTN)(DrpEnd-DrpStart),DrpGates,(UINTN)(DrpGatesEnd-DrpGates),EF_MODE_RUN);
     if (reason) return reason;
 #endif
 #if HV_FEXIT_EVENTS

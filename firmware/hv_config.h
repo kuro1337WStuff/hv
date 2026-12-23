@@ -193,6 +193,22 @@
 #error hv_config.h: HV_FEXIT_EVENTS is not built together with another guest or a fault
 #endif
 
+/** 1 only in the dr-probe image (stock_dr_probe.h): the board's one vCPU starts
+ * in dr_probe_guest.asm, which has the debug registers to itself while a case
+ * runs. A guest of its own for one processor. */
+#ifndef HV_DR_PROBE
+#define HV_DR_PROBE 0
+#endif
+#if HV_DR_PROBE != 0 && HV_DR_PROBE != 1
+#error hv_config.h: HV_DR_PROBE is 0 or 1
+#endif
+#if HV_DR_PROBE && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 1
+#error hv_config.h: HV_DR_PROBE is not built with HV_STOCK_SMP = 1 or 2
+#endif
+#if HV_DR_PROBE && (defined(HV_EVENT_FIXTURE) || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE || HV_TSC_PROBE || HV_FEXIT_EVENTS)
+#error hv_config.h: HV_DR_PROBE is not built together with another guest or a fault
+#endif
+
 /** 1 only in the disk-lost image: the board owner arms `onvme_fault_armed`
  * (outer_nvme.h) when the board starts, and the next disk command gets no
  * doorbell. 0 in every other image. */
@@ -359,7 +375,8 @@ enum {
  * fixture and its absent-processor variant (HV_SMP_FIXTURE); 10h the clock
  * fault (HV_FAULT_CLOCK), 20h the disk fault (HV_FAULT_DISK) and 80h the
  * changed DXE core (HV_FAULT_DXE_CORE), all on the board that starts at the
- * reset vector; 31h the TSC probe and 32h its negative (HV_TSC_PROBE); 41h to
+ * reset vector; 31h the TSC probe and 32h its negative (HV_TSC_PROBE); 33h the
+ * debug register probe (HV_DR_PROBE); 41h to
  * 43h the multiprocessor fixture with HV_FAULT_SMP 1 to 3; 51h the forced-exit
  * guest, 52h its negative and 53h the same guest with the board's own timer
  * dead (HV_FEXIT_EVENTS); 61h the stress guest (HV_SMP_STRESS), 62h to 67h the
@@ -387,6 +404,8 @@ enum {
 #define HV_CFG_FIXTURE 0x80
 #elif HV_TSC_PROBE
 #define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)
+#elif HV_DR_PROBE
+#define HV_CFG_FIXTURE 0x33
 #elif HV_FEXIT_EVENTS
 #define HV_CFG_FIXTURE (0x50 + HV_FEXIT_EVENTS)
 #elif HV_APSTART_OBSERVE

@@ -63,7 +63,7 @@ linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_disco
 optical_select pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables shared_sci_pic stock_apstart stock_board_lock stock_clock
 stock_clock_fault stock_cpu_exit
-stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stock_exit_cpuid
+stock_diag_scope stock_disk_stop stock_dr_probe stock_dram_npt stock_dxe_state stock_event stock_exit_cpuid
 stock_exit_dispatch stock_exit_handlers stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
 stock_firmware_image stock_forced_exit stock_forced_exit_setup
 stock_hypercall stock_ioapic_route stock_kick stock_npf_repeat stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan
@@ -504,6 +504,7 @@ SPECIAL = [
     ('stock_smp_tramp_emu_test.py', test_py_script),
     ('stock_tsc_probe_guest_test.py', test_py_script),
     ('fexit_guest_test.py', test_py_script),
+    ('stock_dr_probe_guest_test.py', test_py_script),
     ('hvbench_wire_test.c', test_hvbench_wire),
     ('test_journal_gate.py', test_journal_gate),
     ('stock_image_strings_test.py', test_image_strings),

@@ -482,6 +482,12 @@ rem                   stock_tsc_probe.h). With +smp it also measures every
 rem                   processor's TSC against the first's. The negative must
 rem                   fail by name. Not with a fixture guest, a fault word or
 rem                   +smp2.
+rem   dr-probe        a fixture image, not a board to run an operating system
+rem                   on: the one vCPU starts in dr_probe_guest.asm, which has
+rem                   the debug registers to itself while a case runs
+rem                   (HV_DR_PROBE=1, stock_dr_probe.h). It reports and does
+rem                   not judge. A probe word: not with another one, a fixture
+rem                   guest, a fault word or smp.
 rem   apstart-observe the observation image of the processor start, not a
 rem                   production board: the board that starts at the reset
 rem                   vector with HV_STOCK_SMP=2 (implied) prints every step a
@@ -535,6 +541,7 @@ rem   -keepvector                      the fault of INIT
 rem   -nearflush                       the fault of the flush
 rem   -tsc-probe[-negative]            the TSC probe
 rem   -fexit-events[-negative|-lost]   the forced-exit guest, in its place
+rem   -dr-probe                        the debug register probe, in its place
 rem   -apstart-observe                 the observation of the processor start
 rem   -smp1 | -smp2                    HV_STOCK_SMP
 rem   -forced-exit                     the forced exit, last in the name
@@ -587,6 +594,7 @@ if defined SMP_FAULT goto :stock_smp_fault
 set "PROBE_MODE="
 if /i "%WORD%"=="tsc-probe" set "PROBE_MODE=1"
 if /i "%WORD%"=="tsc-probe-negative" set "PROBE_MODE=2"
+if /i "%WORD%"=="dr-probe" set "PROBE_MODE=1"
 if /i "%WORD%"=="fexit-events" set "PROBE_MODE=1"
 if /i "%WORD%"=="fexit-events-negative" set "PROBE_MODE=2"
 if /i "%WORD%"=="fexit-events-lost" set "PROBE_MODE=3"
@@ -674,9 +682,15 @@ if defined STOCK_PROBE if /i "%STOCK_PROBE:~0,12%"=="fexit-events" (
   set "PROBE_DEFINE=HV_FEXIT_EVENTS"
   set "PROBE_ASM=fexit_guest"
 )
+if /i "%STOCK_PROBE%"=="dr-probe" (
+  set "PROBE_NAME=debug register probe"
+  set "PROBE_DEFINE=HV_DR_PROBE"
+  set "PROBE_ASM=dr_probe_guest"
+)
 if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The %PROBE_NAME% is not built with a fixture guest. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FAULT (echo The %PROBE_NAME% is not built with a fault word. & exit /b 1)
 if "%PROBE_DEFINE%"=="HV_FEXIT_EVENTS" if not "%SW_smp%"=="0" (echo The %PROBE_NAME% is not built with per-processor bring-up. & exit /b 1)
+if "%PROBE_DEFINE%"=="HV_DR_PROBE" if not "%SW_smp%"=="0" (echo The %PROBE_NAME% is not built with per-processor bring-up. & exit /b 1)
 if defined STOCK_PROBE if "%SW_smp%"=="2" (echo The %PROBE_NAME% is not built with HV_STOCK_SMP = 2. & exit /b 1)
 set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"
