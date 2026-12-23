@@ -753,6 +753,7 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
     return 0;
 }
 
+#if HV_FORCED_EXIT
 /** After stock_event_enter(): whether an NMI still waits and this entry may
  * bring no exit for it. An entry that intercepts IRET does: the NMI waits for
  * that IRET. The window of rule 3 is no answer for an NMI. It opens only with
@@ -801,6 +802,7 @@ static inline const char *stock_event_hand_back(StockEvents *e, uint8_t *vmcb, S
     e->armed=0;
     return 0;
 }
+#endif
 
 /** Dispatch the two exits this file requests. 64h (VINTR, APM §15.13.5):
  * the guest reached an interruptible boundary; the vector-less request is

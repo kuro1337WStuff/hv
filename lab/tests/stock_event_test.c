@@ -5,6 +5,7 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_event_test.c */
 #include <stdio.h>
 #include <string.h>
+#define HV_FORCED_EXIT 1 /* for the questions only that run loop asks: forced() */
 #include "../../firmware/stock_event.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
