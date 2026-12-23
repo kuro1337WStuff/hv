@@ -99,6 +99,17 @@ typedef struct {
     uint32_t level[StockCpuidListed];           /* LevelType of Fn8000_0026; zero behind the last level */
 } StockCpuidImage;
 
+/** What RDMSR of C001_0030h + `i` gives, `i` 0 to 5: eight characters of the
+ * processor name, the first in the lowest byte. The manual lists the six MSRs
+ * as support of the CPUID name string (vol. 2 Table A-9, p. 1237) and leaves
+ * the layout to the model's own manual; that of Family 1Ah Model 44h says that
+ * CPUID returns their state, block by block (57896 Rev. 3.00, p. 207). Pure. */
+static inline uint64_t stock_cpuid_name_msr(const StockCpuidImage *image, unsigned i)
+{
+    const uint32_t *half=&image->word[i>>1][(i&1u)<<1];
+    return (uint64_t)half[1]<<32|half[0];
+}
+
 /** Fill `image` from `machine`. The words of the taken leaves are the
  * machine's, with one exception.
  * Fn8000_0006_EDX[31:18] L3Size, in units of 512 KB, covers the L3 "shared

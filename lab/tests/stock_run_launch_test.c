@@ -367,6 +367,29 @@ static int identity_is_taken(void)
                                  "C81=0000000000400001:D81=000000002191FBFD\r\n")!=0)==HV_DBG_BOOT);
     return 0;
 }
+/* The six name MSRs hold the text of CPUID 8000_0002h-8000_0004h, EBX:EAX and
+ * EDX:ECX of each leaf in turn; their neighbours stay zero. */
+static UINT32 asked_msr;
+static void ask_msr(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; frame[1]=asked_msr; }
+static int name_msrs_are_the_leaves(void)
+{
+    static const HarnessExit read[1]={{0x7c,0,0,2,ask_msr}};
+    static const struct { UINT32 msr, low, high; } t[]={
+        {0xc001002fu,0,0},
+        {0xc0010030u,0x4e410020,0x4e410021},{0xc0010031u,0x4e410022,0x4e410023},
+        {0xc0010032u,0x4e410030,0x4e410031},{0xc0010033u,0x4e410032,0x4e410033},
+        {0xc0010034u,0x4e410040,0x4e410041},{0xc0010035u,0x4e410042,0x4e410043},
+        {0xc0010036u,0,0}};
+    for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) {
+        asked_msr=t[i].msr;
+        memset(&stock_cpuid_image,0x5a,sizeof stock_cpuid_image);
+        const char *stop=launch(FALSE,read,1);
+        UINT8 *vmcb=w01_page((StockArena *)reservation,Vmcb);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK((UINT32)FIELD(UINT64,Rax)==t[i].low && (UINT32)stock_vcpu0.frame[2]==t[i].high);
+    }
+    return 0;
+}
 /* Each half of that line has its own largest functions. No admitted machine
  * shows it, because there both are the same: here is one that ends earlier. */
 static int line_has_two_halves(void)
@@ -431,6 +454,7 @@ int main(void)
     CHECK(!host_refusals());
     CHECK(!date_is_taken());
     CHECK(!identity_is_taken());
+    CHECK(!name_msrs_are_the_leaves());
     CHECK(!line_has_two_halves());
     puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it; the machine's date taken before board time zero, or the fallback and its line)");
 #endif

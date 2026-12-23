@@ -17,6 +17,9 @@
  * canonical values for them was found in the APM. MTRR, VM_CR and
  * C001_0000h-C001_003Fh are stored unchecked too; they are Slot rows,
  * software storage that no hardware register is loaded from.
+ * C001_0030h-C001_0035h start with the processor name that CPUID gives
+ * (stock_vcpu_ready). A guest write is kept for that vCPU and does not change
+ * its CPUID, which on a processor returns the state of these registers.
  *
  * DebugCtl (1D9h) and the four branch records (1DBh-1DEh; vol. 2 §13.1.1.6
  * and §13.1.1.7, pp. 861-863). DebugCtl keeps LBR (bit 0) and BTF (bit 1)
