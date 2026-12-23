@@ -12,7 +12,8 @@ It builds each test into a temporary directory, runs it from the repository
 root and prints one line per test. Some tests write their own files under
 build/. Several tests run at a time, `--jobs N` of them (default: one per
 processor, at most 8). The lines come in the same order for every N. A test that
-reads what another one writes is in AFTER; no two others may share a file.
+reads what another one writes is in AFTER; no two others may share a file. A test
+in ALONE starts when all the others have ended, and nothing runs beside it.
 
 Every file under lab/tests must be in one of its lists unless it is a header,
 assembly or data file (`.h`, `.asm`, `.json`); a file in none, or a listed file
@@ -113,10 +114,11 @@ STAGED = {
     'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('', FORCED[0])),
     'stock_run_interleave_test.c': (HARNESS, ('', FORCED[0])),
     'stock_run_vcpu1_test.c': (HARNESS, ('', RELEASE, *FORCED)),
-    # The last six are the fault images: only the third reaches the check for a stale epoch.
+    # Seven are the fault images: only the third of HV_FAULT_SMP reaches the check for a stale epoch.
     'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_APSTART_OBSERVE=1',
                                        '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3',
-                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6', *FORCED)),
+                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6',
+                                       '/DHV_FAULT_REG=1', *FORCED)),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
@@ -151,6 +153,8 @@ XSTATE_ASM = ROOT / 'lab' / 'tests' / 'stock_xstate_roundtrip.asm'
 FORCED_EXIT_ASM = ROOT / 'firmware' / 'stock_forced_exit.asm'
 OPTICAL_REPLAY_SOURCE = 'optical_read10_replay.c'
 
+# Tests that wait for threads of their own with bounds in milliseconds: other tests beside them make them fail.
+ALONE = ('hvbench_wire_test.c',)
 # Each test here reads a file that the other one writes, and runs after it.
 AFTER = {
     'event_fixture_replay.py': 'event_fixture_test.c',
@@ -265,11 +269,14 @@ def show(name, status, detail, output, cases_skipped, to):
 def run_all(tests, workers):
     """Run `tests`, a list of (name, function, arguments), `workers` at a time and show their results in
     the order of the list. A test in AFTER must stand behind the one it needs: workers take the tests in
-    that order, so the one waited for has always been taken before. LONGEST needs none. A test function
-    that raises has failed; the others go on."""
+    that order, so the one waited for has always been taken before. LONGEST needs none. Those in ALONE are
+    taken last, and each waits for all taken before it. A test function that raises has failed; the others
+    go on."""
     futures = {}
 
-    def run(name, function, args):
+    def run(before, name, function, args):
+        for future in before:
+            future.result()
         if name in AFTER:
             futures[AFTER[name]].result()
         here.result = None
@@ -286,11 +293,14 @@ def run_all(tests, workers):
     for name, needed in AFTER.items():
         if name in order and needed not in order[:order.index(name)]:
             raise SystemExit('%s must run after %s' % (name, needed))
+        if needed in ALONE and name not in ALONE:
+            raise SystemExit('%s cannot run after %s, which runs last' % (name, needed))
     to = sys.stdout  # test_image_strings redirects sys.stdout while others are shown
     with ThreadPoolExecutor(workers) as pool:
         try:
-            for test in sorted(tests, key=lambda test: test[0] != LONGEST):
-                futures[test[0]] = pool.submit(run, *test)
+            for test in sorted(tests, key=lambda test: (test[0] in ALONE, test[0] != LONGEST)):
+                before = list(futures.values()) if test[0] in ALONE else []
+                futures[test[0]] = pool.submit(run, before, *test)
             for name in order:
                 show(*futures[name].result(), to)
         except BaseException:  # Ctrl+C: do not start the tests that still wait

@@ -38,7 +38,7 @@ static void note(int kind, unsigned index, UINT64 value)
     if (logged_writes<64) { host_log[logged_writes].kind=kind; host_log[logged_writes].index=index; host_log[logged_writes].value=value; }
     ++logged_writes;
 }
-static int machine_nasid=8, machine_svm_edx=0x89;
+static int machine_nasid=8, machine_svm_edx=0x89, machine_leaf7_ebx, machine_leaf8_ebx=4;
 static UINT64 machine_vm_cr, vm_cr_at_launch=OldVmCr;
 static UINT8 machine_idt[4096], machine_pic[2]; /* pic: the masks of the two 8259s */
 /* The host when GIF is set again: what was held is taken from then on, an INIT
@@ -64,14 +64,14 @@ static void machine_cpuid(int r[4], unsigned leaf)
     switch (leaf) {
     case 0: r[0]=0x10; r[1]=0x68747541; r[3]=0x69746e65; r[2]=0x444d4163; break; /* AuthenticAMD */
     case 1: r[2]=(int)((1u<<31)|(3u<<26)); r[3]=(int)0xffffffff; break;
-    case 7: r[2]=1<<22; break;
+    case 7: r[1]=machine_leaf7_ebx; r[2]=1<<22; break;
     case 0xd: r[0]=7; r[1]=832; break;
     case 0x40000000u: r[0]=0x40000010; r[1]=0x61774d56; r[2]=0x4d566572; r[3]=0x65726177; break; /* VMwareVMware */
     case 0x40000001u: r[0]=0x31237648; break;
     case 0x40000003u: r[0]=2; break;
     case 0x80000000u: r[0]=(int)0x8000000au; break;
     case 0x80000001u: r[2]=4; r[3]=(int)0xffffffff; break;
-    case 0x80000008u: r[0]=48; r[1]=4; break;
+    case 0x80000008u: r[0]=48; r[1]=machine_leaf8_ebx; break;
     case 0x8000000au: r[0]=1; r[1]=machine_nasid; r[3]=machine_svm_edx; break;
     default: break;
     }
@@ -318,6 +318,28 @@ static int nothing_to_restore(void)
     return 0;
 }
 
+/* The log says once which of the three TLB instructions the board asked to
+ * intercept, and the VMCB of the first entry holds the same. */
+static UINT32 vector5_at_entry;
+static void vector5_seen(unsigned entry) { const UINT8 *vmcb=stock_vcpu0.vmcb; if (!entry) vector5_at_entry=FIELD(UINT32,0x14); }
+static int vector5_is_printed(void)
+{
+    static const struct { int leaf7_ebx, leaf8_ebx, svm_edx; UINT32 vector; const char *line; } machine[3]={
+        {0,4,0x89,0,"HV:CPU:VECTOR5=0000000000000000\r\n"},
+        {1<<10,4,0x89,4,"HV:CPU:VECTOR5=0000000000000004\r\n"},
+        {1<<10,4|8,0x89|1<<24,0x15,"HV:CPU:VECTOR5=0000000000000015\r\n"}};
+    harness_on_entry=vector5_seen;
+    for (unsigned i=0;i<3;++i) {
+        machine_leaf7_ebx=machine[i].leaf7_ebx; machine_leaf8_ebx=machine[i].leaf8_ebx; machine_svm_edx=machine[i].svm_edx;
+        const char *stop=launch(FALSE,NULL,0);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && vector5_at_entry==machine[i].vector);
+        const char *line=strstr(harness_serial,machine[i].line);
+        CHECK(line && !strstr(line+1,"HV:CPU:VECTOR5="));
+    }
+    harness_on_entry=0; machine_leaf7_ebx=0; machine_leaf8_ebx=4; machine_svm_edx=0x89;
+    return 0;
+}
+
 static UINT8 date_at_entry[8];
 static void date_seen(unsigned entry)
 {
@@ -365,6 +387,7 @@ int main(void)
     CHECK(!svm_is_enabled());
     CHECK(!host_refusals());
     CHECK(!date_is_taken());
+    CHECK(!vector5_is_printed());
     puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it; the machine's date taken before board time zero, or the fallback and its line)");
 #endif
     return 0;

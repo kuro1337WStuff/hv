@@ -41,14 +41,14 @@ _Static_assert(HvCfgTripleFaultReset == 0x800, "and the triple fault's");
 #endif
 /* The board that starts at the reset vector, with or without a fault, resets
  * the machine for its guest; an image with a fixture guest does not, except the
- * reset fixture (91h to 95h). */
+ * reset fixture (B1h to B5h). */
 #ifndef EXPECT_RESET
 #define EXPECT_RESET (EXPECT_FIX == 0 || EXPECT_FIX == 0x10 || EXPECT_FIX == 0x20 || EXPECT_FIX == 0x70 || EXPECT_FIX == 0x80 || \
-                      EXPECT_FIX > 0x90)
+                      EXPECT_FIX > 0xb0)
 #endif
 _Static_assert(HV_GUEST_RESET == EXPECT_RESET, "whether the guest's reset is the machine's");
 #ifndef EXPECT_FAULT_RESET
-#define EXPECT_FAULT_RESET (EXPECT_FIX == 0x94) /* reset-fixture-shutdown alone */
+#define EXPECT_FAULT_RESET (EXPECT_FIX == 0xb4) /* reset-fixture-shutdown alone */
 #endif
 _Static_assert(HV_CFG_MASK == (EXPECT_MASK | EXPECT_RESET << 9 | EXPECT_FAULT_RESET << 11),
                "components compiled in, and the bits of the two resets");

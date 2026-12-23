@@ -465,6 +465,14 @@ rem                   only (HV_FAULT_SMP=6): after a change only one other vCPU
 rem                   flushes. With three or more vCPUs the guest names it on
 rem                   the replay: TOUCH, CASE=OLD-TRANSLATION. On VMware
 rem                   nested SVM it passed (lab\README.md).
+rem   wrongfault      a negative image of the faults the board injects for a
+rem                   refused register access, with event-fixture or
+rem                   smp-fixture only (HV_FAULT_REG=1): a refused write of
+rem                   EFER is taken in part, one of APIC_BASE raises nothing,
+rem                   an exception in real mode gets an error code. The guest
+rem                   must name it: EFER-SVME and APIC-EXTD, or REALGP,
+rem                   CASE=FRAME-6-BYTES, where the processor does not refuse
+rem                   the error code first (INVALID VMCB).
 rem   apstart-high, apstart-pages, apstart-io, apstart-real
 rem                   negative images of the owner that admits a started
 rem                   processor's first pages (stock_apstart.h): the board and
@@ -546,6 +554,7 @@ rem   -nokick | -editlive | -noflush   a fault of the table protocol
 rem   -dropevent                       the fault of the events
 rem   -keepvector                      the fault of INIT
 rem   -nearflush                       the fault of the flush
+rem   -wrongfault                      the fault of the refused registers
 rem   -tsc-probe[-negative]            the TSC probe
 rem   -fexit-events[-negative|-lost]   the forced-exit guest, in its place
 rem   -reset-fixture[-kbc|-port92|-shutdown|-poweroff]
@@ -599,6 +608,8 @@ if /i "%WORD%"=="noflush" set "SMP_FAULT=noflush" & set "SMP_FAULT_MODE=3"
 if /i "%WORD%"=="dropevent" set "SMP_FAULT=dropevent" & set "SMP_FAULT_MODE=4"
 if /i "%WORD%"=="keepvector" set "SMP_FAULT=keepvector" & set "SMP_FAULT_MODE=5"
 if /i "%WORD%"=="nearflush" set "SMP_FAULT=nearflush" & set "SMP_FAULT_MODE=6"
+rem Not a value of HV_FAULT_SMP: a fault of every board, built with either guest.
+if /i "%WORD%"=="wrongfault" set "SMP_FAULT=wrongfault" & set "SMP_FAULT_MODE=reg"
 if defined SMP_FAULT goto :stock_smp_fault
 set "PROBE_MODE="
 if /i "%WORD%"=="tsc-probe" set "PROBE_MODE=1"
@@ -682,7 +693,8 @@ if defined STOCK_FAULT if not "%SW_smp%"=="0" (echo The %FAULT_NAME% fault is no
 if "%STOCK_SMP_FAULT_MODE%"=="4" if not "%STOCK_FIXTURE_MODE%"=="6" (echo The %STOCK_SMP_FAULT% fault is built with the smp-stress guest only. & exit /b 1)
 if "%STOCK_SMP_FAULT_MODE%"=="5" if not "%STOCK_FIXTURE_MODE%"=="6" (echo The %STOCK_SMP_FAULT% fault is built with the smp-stress guest only. & exit /b 1)
 if "%STOCK_SMP_FAULT_MODE%"=="6" if not "%STOCK_FIXTURE_MODE%"=="6" (echo The %STOCK_SMP_FAULT% fault is built with the smp-stress guest only. & exit /b 1)
-if defined STOCK_SMP_FAULT if not "%STOCK_FIXTURE_MODE%"=="4" if not "%STOCK_FIXTURE_MODE%"=="6" (echo The %STOCK_SMP_FAULT% fault is built with the smp-fixture or smp-stress guest only. & exit /b 1)
+if "%STOCK_SMP_FAULT_MODE%"=="reg" if not "%STOCK_FIXTURE_MODE%"=="1" if not "%STOCK_FIXTURE_MODE%"=="4" (echo The %STOCK_SMP_FAULT% fault is built with the event-fixture or smp-fixture guest only. & exit /b 1)
+if defined STOCK_SMP_FAULT if not "%STOCK_SMP_FAULT_MODE%"=="reg" if not "%STOCK_FIXTURE_MODE%"=="4" if not "%STOCK_FIXTURE_MODE%"=="6" (echo The %STOCK_SMP_FAULT% fault is built with the smp-fixture or smp-stress guest only. & exit /b 1)
 if defined STOCK_OBSERVE if not "%STOCK_MODE%"=="debug" (echo The apstart-observe image is built with debug only. & exit /b 1)
 if defined STOCK_OBSERVE if not "%SW_smp%"=="2" (echo The apstart-observe image is built with HV_STOCK_SMP = 2 only. & exit /b 1)
 if defined STOCK_OBSERVE if defined STOCK_FIXTURE (echo The apstart-observe image is not built with a fixture guest. & exit /b 1)
@@ -734,9 +746,11 @@ if "%SMP_GUEST%"=="stress" (
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% smp_stress_guest"
 )
 if "%SMP_GUEST%"=="2" set "EXTRA_ASM_FLAGS=/DSMP_FIXTURE_ABSENT"
+set "SMP_FAULT_FLAG=/DHV_FAULT_SMP=%STOCK_SMP_FAULT_MODE%"
+if "%STOCK_SMP_FAULT_MODE%"=="reg" set "SMP_FAULT_FLAG=/DHV_FAULT_REG=1"
 if defined STOCK_SMP_FAULT (
   set "STOCK_TAG=%STOCK_TAG%-%STOCK_SMP_FAULT%"
-  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_SMP=%STOCK_SMP_FAULT_MODE%"
+  set "STOCK_FLAGS=%STOCK_FLAGS% %SMP_FAULT_FLAG%"
 )
 if "%STOCK_FAULT%"=="clock-fault" (
   set "STOCK_TAG=%STOCK_TAG%-clock-fault"

@@ -294,8 +294,12 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
     if (row->backing==StockMsrEfer) {
         requested&=~STOCK_EFER_RAZ;
         if ((requested&~0xd01ull) || ((requested^value)&0x400) ||
-            (((requested^value)&0x100) && (FIELD(UINT64,Cr0)&(1ull<<31))))
+            (((requested^value)&0x100) && (FIELD(UINT64,Cr0)&(1ull<<31)))) {
+#if HV_FAULT_REG
+            FIELD(UINT64,GuestEfer)=(efer&~1ull)|(requested&1); /* the image `wrongfault`: SCE is taken all the same */
+#endif
             return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
+        }
         FIELD(UINT64,GuestEfer)=requested|SVME;
         if (requested!=value) FIELD(UINT8,TlbControl)=1;
         return stock_exit_advance();
@@ -306,6 +310,9 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         HV_LOG_CPU( ++bank->same_writes; bank->same_msr=msr; );
         return stock_exit_advance();
     }
+#if HV_FAULT_REG
+    if (msr==0x1bu && (requested&STOCK_APIC_BASE_MBZ)) return stock_exit_advance(); /* the image `wrongfault`: no fault */
+#endif
     if (msr==0x1bu && (requested&STOCK_APIC_BASE_MBZ)) return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     if (row->write>StockMsrWritePat || row->backing==StockMsrConst)
         return stock_exit_terminal("MSR WRITE REFUSED","UNH");
