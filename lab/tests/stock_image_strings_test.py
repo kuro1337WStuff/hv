@@ -126,6 +126,7 @@ FAMILIES = (
     ('HV:CC:IC=', ALWAYS, None),
     ('HV:XSTATE:P1ECX=', ALWAYS, None),
     ('HV:WIRE:RCX=', ALWAYS, None),
+    ('HV:WIRE:LIMIT:ACCEPTED=', ALWAYS, None),
     ('HV:FAULT:*', ALWAYS, 'clock-fault'),    # the injected backward TSC values, first four of a run
     ('HV:NVME:LOST:W=', ALWAYS, None),        # a disk command whose completion was not seen
     ('HV:NVME:SLOW:W=', ALWAYS, None),        # a disk command that took 1 s or longer

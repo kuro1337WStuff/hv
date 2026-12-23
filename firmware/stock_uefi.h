@@ -865,7 +865,10 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
 
 /** CPUID (72h): leaf policy or diagnostic wire. Emits one `HV:WIRE` receipt
  * per consumed wire request, with the guest's CPL and CR3 so a CPL3 line
- * identifies an L2 user process (stock_hypercall.h).
+ * identifies an L2 user process (stock_hypercall.h). The number of receipts of
+ * a run is limited (stock_wire_receipt); behind the last one of a kind stands
+ *   HV:WIRE:LIMIT:ACCEPTED=<1 accepted, 0 refused requests>
+ * and later requests of that kind are answered without a line.
  * Forced-exit image: an accepted session retire first prints the lines of the
  * run so far. Before the receipt, because a watcher of the serial port may
  * end the machine on it. */
@@ -875,11 +878,13 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
     UINT64 wire_before=stock_wire_stats.wire_requests;
     StockExitResult r=stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu),c->vcpu->index,c->board->ports.vcpus);
     if (stock_wire_stats.wire_requests!=wire_before) {
+        const int accepted=*stock_cpu_gpr(vmcb,frame,10)==HV_WIRE_ACCEPTED;
 #if HV_FORCED_EXIT
-        if (stock_wire_stats.wire_last_rcx==stock_wire_pack(HV_WIRE_SLOT_SESSION,0,1) &&
-            *stock_cpu_gpr(vmcb,frame,10)==HV_WIRE_ACCEPTED)
+        if (stock_wire_stats.wire_last_rcx==stock_wire_pack(HV_WIRE_SLOT_SESSION,0,1) && accepted)
             stock_fexit_snapshot(&c->cpu->fexit,c->board->clock.epoch);
 #endif
+        const StockWireReceipt receipt=stock_wire_receipt(&stock_wire_stats,accepted);
+        if (receipt==StockWireQuiet) return r;
         stock_uart("HV:WIRE:RCX="); stock_uart_hex(stock_wire_stats.wire_last_rcx);
         stock_uart(":R10="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,10));
         stock_uart(":RAX="); stock_uart_hex(*stock_cpu_gpr(vmcb,frame,0));
@@ -887,6 +892,11 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
         stock_uart(":CR3="); stock_uart_hex(FIELD(UINT64,Cr3));
         STOCK_LINE_VCPU(c->board,c->vcpu);
         stock_uart("\r\n");
+        if (receipt==StockWirePrintLast) {
+            stock_uart("HV:WIRE:LIMIT:ACCEPTED="); stock_uart_hex((UINT64)accepted);
+            STOCK_LINE_VCPU(c->board,c->vcpu);
+            stock_uart("\r\n");
+        }
     }
     return r;
 }

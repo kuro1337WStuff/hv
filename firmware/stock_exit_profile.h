@@ -62,6 +62,11 @@
 #define STOCK_XPROF_CELLS      (STOCK_XPROF_KINDS + 2u)
 #define STOCK_XPROF_REQ_NOTE   1u
 #define STOCK_XPROF_REQ_DUMP   2u
+/** Most tables and most NOTE lines a run prints on the guest's request; later
+ * requests are refused. hvbench asks for one table, and for one line for each
+ * of its workloads. The stop dump is not counted. */
+#define STOCK_XPROF_DUMPS      64u
+#define STOCK_XPROF_NOTES      1024u
 
 typedef struct { UINT64 count, cycles; } StockXprofCell;
 
@@ -103,6 +108,7 @@ typedef struct {
 typedef struct {
     StockXprofSet board;
     UINT8 latched, serial_request;
+    UINT32 dumps, notes;   /**< granted so far (STOCK_XPROF_DUMPS, STOCK_XPROF_NOTES) */
     UINT32 rows;           /**< valid entries of row[] */
     UINT32 vcpu_rows;      /**< latched vCPU rows (timeline->latched); 0 in layout 2 */
     StockXprofRow row[STOCK_XPROF_KINDS + 1u];
@@ -479,6 +485,8 @@ static inline int stock_xprof_wire_op(StockXprofLatch *p, UINT64 data, UINT64 rd
         return 1;
     }
     if (data == STOCK_XPROF_OP_NOTE) {
+        if (p->notes >= STOCK_XPROF_NOTES) return 0;
+        ++p->notes;
         p->note_mark = rdx; p->note_value = r8;
         p->serial_request |= STOCK_XPROF_REQ_NOTE;
         *reply = stock_xprof_tagged_as(layout, STOCK_XPROF_ST_OK, 0);
@@ -487,6 +495,8 @@ static inline int stock_xprof_wire_op(StockXprofLatch *p, UINT64 data, UINT64 rd
     if (data == STOCK_XPROF_OP_DUMP) {
         /* the stop dump's mark selects its form (stock_xprof_dump) */
         if (layout == STOCK_XPROF_LAYOUT_SMP && rdx == STOCK_XPROF_MARK_STOP) return 0;
+        if (p->dumps >= STOCK_XPROF_DUMPS) return 0;
+        ++p->dumps;
         p->dump_mark = rdx;
         p->serial_request |= STOCK_XPROF_REQ_DUMP;
         *reply = stock_xprof_tagged_as(layout, STOCK_XPROF_ST_OK, 0);

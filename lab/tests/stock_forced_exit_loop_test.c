@@ -557,6 +557,25 @@ static int check_snapshot(void)
     return 0;
 }
 
+/* The receipts end at their limit, with one line that says so. The requests
+ * behind it are answered as before, and the other kind still has its lines. */
+static int check_receipt_limit(void)
+{
+    static const HarnessExit script[]={ {0x72,0,0,2,establish}, {0x72,0,0,2,retire}, {0x72,0,0,2,retire_other},
+        {0x72,0,0,2,retire_other}, {0x72,0,0,2,establish} };
+    CHECK(!cold());
+    harness_serial[0]=0;
+    stock_wire_stats.receipts[0]=StockWireRefusedLines-1u;
+    stock_wire_stats.receipts[1]=StockWireAcceptedLines-1u;
+    run(script,5);
+    CHECK(harness_entries==6);
+    CHECK(count_of("HV:WIRE:RCX=")==2);
+    CHECK(count_of("HV:WIRE:LIMIT:ACCEPTED=0000000000000001")==1 && count_of("HV:WIRE:LIMIT:ACCEPTED=0000000000000000")==1);
+    CHECK(stock_wire_session.valid && stock_wire_session.tag==0x77);
+    stock_wire_stats.receipts[0]=stock_wire_stats.receipts[1]=0;
+    return 0;
+}
+
 static int check_halt(void)
 {
     static const HarnessExit script[]={ {0x78,0,0,1,halt} };
@@ -646,7 +665,7 @@ int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
         check_eoi_and_lines() || check_cut_delivery() || check_step() || check_same_rip() || check_unreturned() ||
-        check_stops() || check_snapshot() || check_halt() || check_lost()) return 1;
+        check_stops() || check_snapshot() || check_receipt_limit() || check_halt() || check_lost()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;
