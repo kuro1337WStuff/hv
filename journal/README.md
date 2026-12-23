@@ -8,6 +8,16 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[327 · The forced exit on several virtual processors](trials/327.md) — draft #523 at `ac2bdbe`.** Each virtual processor has a timer of its own. Two processors compute at the same time in the fixture and each still gets its clock interrupts; the planted faults show as before. Ten boots as declared. No Windows yet.
+
+**[326 · Single steps into a new page](trials/326.md) — draft #522 at `da5b070`.** A program in single steps could end the guest. The fixture shows the stop without the fix and none with it. Four boots as declared.
+
+**[325 · Breakpoint registers](trials/325.md) — probe `a0813e2`.** VMware keeps DR0 to DR3 between the board and its guest. Two boots, the same 27 answers. It prepares hardware breakpoints for the guest, which stop the board today.
+
+**[324 · Past 2^26 entries](trials/324.md) — #517 in the joint tree `599373b`.** `main` ends every run after 67,108,864 entries. Without that bound Windows goes on past 78 million.
+
+**[323 · Four start and lifetime fixes together](trials/323.md) — #516, #517, #519 and #521 as `599373b`.** Fifteen boots as declared: fixtures, the firmware, and Windows with one, two and four virtual processors. Windows now starts with the right date.
+
 **[321 · The benchmark on four cores](trials/321.md) and [320 · on two](trials/320.md) — draft #513 at `3b68f54`.** The first valid pairs of Windows on several virtual processors: all 36 rows run, the clocks agree, and no processor disturbs another one's registers. One new row does not measure what its name says. Counts only.
 
 **[319 · The forced exit's benchmark pair](trials/319.md) — draft #515 at `b96610b`.** Not passed: one row of 25 is above its declared limit. The host was not quiet during that boot. The pair is repeated with stricter rules.
