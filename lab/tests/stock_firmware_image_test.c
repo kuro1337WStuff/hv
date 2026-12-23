@@ -609,6 +609,30 @@ static int outside_phase(void)
     return 0;
 }
 
+/* The owner of the PEI volume ends with the phase. Before, a fetch at CPL 3 or
+ * from a page without code there stops by its name; after the core is admitted
+ * both are ordinary memory, and so is a page the owner had sealed. */
+static int volume_owner(void)
+{
+    const UINT64 erased=W01PeiFvGpa+W01PeiFvBytes-0x1000, base=bases[1];
+    const char *stop;
+    name="volume before the core"; CHECK(!phase()); place_core(base);
+    stop=fetch(erased+0x10); CHECK(stop && !strcmp(stop,"PEIFV NONCODE FETCH") && rights(erased)==3);
+    FIELD(UINT8,0x4cb)=3;
+    stop=fetch(erased+0x10); CHECK(stop && !strcmp(stop,"PEIFV FAULT") && rights(erased)==3);
+    FIELD(UINT8,0x4cb)=0;
+    name="volume after the core"; CHECK(!fetch(entry_of(core,base)) && !stock_firmware_phase(arena));
+    CHECK(!fetch(erased+0x10) && rights(erased)==5 && FIELD(UINT8,TlbControl)==3);
+    FIELD(UINT8,0x4cb)=3;
+    CHECK(!fetch(erased-0x1000+0x10) && rights(erased-0x1000)==5);
+    /* The board's own accesses follow the leaf: refused while it is read and
+     * execute, served once the guest's store has made it writable. */
+    CHECK(!stock_ram_write_at(vmcb,arena,PEIFV_PAGE+8));
+    CHECK(!store(PEIFV_PAGE,0x401000) && rights(PEIFV_PAGE)==7);
+    CHECK(stock_ram_write_at(vmcb,arena,PEIFV_PAGE+8)==dram+PEIFV_PAGE+8);
+    return 0;
+}
+
 /* A store from another page into the code of an admitted image, in a block with
  * a table of the pool: the page loses the right to execute and gets it back at
  * the next fetch of the phase, without a new comparison. */
@@ -700,7 +724,7 @@ int main(int argc, char **argv)
         printf("stock firmware images: PASS (dxe-core-changed: one code byte changed, refused for its content at three load addresses)\n");
         return 0;
     }
-    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || regranted()) return 1;
+    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || regranted()) return 1;
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,
 #ifdef STOCK_STAGED_PINS
