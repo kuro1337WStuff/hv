@@ -198,13 +198,17 @@ static void hold_from_the_guest(unsigned n)
     stock_board_lock_draw(&board.lock,&other,1,0); other_holds=1;
     (void)ring();
 }
+static unsigned held_readings;
+/* At the waiter's second clock reading: its first poll finds the lock held. */
 static void look_and_release(void)
 {
-    if (!other_holds) return;
+    if (!other_holds || ++held_readings<2) return;
     other_holds=0;
     state_seen=(StockVcpuState)vcpu[0].words.state; taken_while_waiting=(uint32_t)cpu[0].kick.taken;
     stock_board_lock_release(&board.lock);
 }
+static unsigned early_takes;
+static void taken_early(void) { if (other_holds) ++early_takes; }
 /* "Host" is published and the NMI is taken before the lock is waited for: a
  * holder that posts to this vCPU meanwhile sends nothing. The run begins at
  * lock ticket `first`: every exit of every vCPU draws one of 32 bits, so a long
@@ -215,9 +219,10 @@ static int exit_while_held(uint32_t first)
     CHECK(setup(2));
     board.lock.next=board.lock.serving=(long)first;
     harness_on_entry=hold_from_the_guest; harness_on_clock=look_and_release; other_holds=0; state_seen=StockVcpuInGuest;
+    on_taken=taken_early; early_takes=0; held_readings=0;
     const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,2);
     harness_on_clock=0;
-    CHECK(state_seen==StockVcpuHost && taken_while_waiting==1 && other.ticket==first+1u);
+    CHECK(state_seen==StockVcpuHost && taken_while_waiting==1 && other.ticket==first+1u && !early_takes);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3);
     /* One take to start, the other processor's, one after each VMRUN. */
     CHECK((uint32_t)harness_lock_after.next==first+5u && harness_lock_after.serving==harness_lock_after.next);
