@@ -176,6 +176,21 @@ static int one_vcpu(void)
     return 0;
 }
 
+/* CPUID says how many processors the board has, not which one asks: vCPU 0
+ * reads the count of its board in leaf 1, EBX[23:16]. */
+static void cpuid1(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=1; }
+static int count_is_the_boards(void)
+{
+    static const HarnessExit script[1]={{0x72,0,0,2,cpuid1}};
+    for (unsigned n=1;n<=2;++n) {
+        CHECK(setup(n));
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK((UINT32)vcpu[0].frame[0]==(n<<16|0x800u));
+    }
+    return 0;
+}
+
 static StockKickSendResult rang;
 static StockVcpuState state_seen;
 static unsigned lock_held_in_guest;
@@ -2653,6 +2668,7 @@ int main(void)
 #endif
 #endif
     CHECK(!one_vcpu());
+    CHECK(!count_is_the_boards());
     CHECK(!kick_in_guest());
     CHECK(!exit_while_held(0));
     CHECK(!exit_while_held(0xfffffffeu)); /* the holder has the last ticket, this vCPU waits with ticket 0 */

@@ -8,7 +8,7 @@
  *  - the machine: family, model and stepping, the processor name, the cache
  *    and TLB leaves, the largest functions, which topology leaves exist and
  *    the flags of the *_TAKEN masks, read once at boot (stock_cpuid_capture,
- *    stock_cpu_exit.h) and kept in a StockCpuidImage, so that no exit
+ *    stock_cpu_exit.h) and kept in a StockCpuidImage, so that no CPUID exit
  *    executes CPUID;
  *  - the board: every processor count and APIC ID, from the vCPU count and
  *    the asking vCPU's index.
@@ -53,8 +53,14 @@
 #define STOCK_CPU_EXT8_EBX_TAKEN  0x20000004u
 #define STOCK_CPU_EXT21_EAX_TAKEN 0x60014266u
 
-/** Does the guest's CPUID show SVM (Fn8000_0001_ECX[2])? For every rule that
- * depends on what the guest was told, not on what the processor has. Pure. */
+/** Does the guest's CPUID show SVM (Fn8000_0001_ECX[2])? That is, was SVM
+ * offered: for every rule that depends on what the guest was told, not on what
+ * the processor has. It is not the condition for #UD. VMRUN, VMLOAD, VMSAVE,
+ * CLGI, VMMCALL and INVLPGA are #UD while EFER.SVME is 0, offered or not, and
+ * SKINIT and STGI while SVME and Fn8000_0001_ECX[SKINIT] both are (vol. 2
+ * §15.4, p. 984). The two agree as long as the guest cannot set SVME; a board
+ * that offers SVM needs a second predicate that reads the vCPU's own SVME.
+ * Pure. */
 static inline int stock_cpuid_shows_svm(void) { return (STOCK_CPU_EXT_ECX>>2)&1; }
 
 /** The leaves whose words are the machine's: 8000_0002h-8000_0004h, the
@@ -92,6 +98,17 @@ typedef struct {
     uint32_t cache[StockCpuidListed][4];        /* NumSharingCache zero; zero behind the last cache */
     uint32_t level[StockCpuidListed];           /* LevelType of Fn8000_0026; zero behind the last level */
 } StockCpuidImage;
+
+/** What RDMSR of C001_0030h + `i` gives, `i` 0 to 5: eight characters of the
+ * processor name, the first in the lowest byte. The manual lists the six MSRs
+ * as support of the CPUID name string (vol. 2 Table A-9, p. 1237) and leaves
+ * the layout to the model's own manual; that of Family 1Ah Model 44h says that
+ * CPUID returns their state, block by block (57896 Rev. 3.00, p. 207). Pure. */
+static inline uint64_t stock_cpuid_name_msr(const StockCpuidImage *image, unsigned i)
+{
+    const uint32_t *half=&image->word[i>>1][(i&1u)<<1];
+    return (uint64_t)half[1]<<32|half[0];
+}
 
 /** Fill `image` from `machine`. The words of the taken leaves are the
  * machine's, with one exception.

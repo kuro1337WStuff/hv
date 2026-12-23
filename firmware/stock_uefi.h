@@ -1597,7 +1597,9 @@ static const StockExitHandler stock_exit_handlers[StockExitKindCount]={
 };
 
 /** What vCPU `v` of `board` needs before its first pass through the run loop:
- * the six intercept vectors of the policy, a cold event state and its router
+ * the six intercept vectors of the policy, a cold event state, the processor
+ * name of stock_cpuid_image in its name MSRs, bit 1 of its C001_1029h from the
+ * image's LFenceAlwaysSerializing (stock_exit_msr.h) and its router
  * record (local APIC bound; vCPU 0 started, every other one waiting for
  * STARTUP). Call once per vCPU, after stock_board_cold() and the vCPU's cold
  * call and before stock_run_vcpu(). With HV_DBG_EVENT the call for vCPU 0
@@ -1613,6 +1615,8 @@ static const char *stock_vcpu_ready(const StockBoard *board, StockVcpu *v)
     if (v->index>=board->router.count) return "VCPU NOT READY";
 #endif
     stock_event_init(&v->events,board->features);
+    for (unsigned i=0;i<6;++i) v->msr.slot[StockMsrSlotAmd+0x30+i]=stock_cpuid_name_msr(&stock_cpuid_image,i);
+    v->msr.slot[StockMsrSlotDeCfg]=(stock_cpuid_image.ext21_eax>>2&1u)<<1;
     StockSmpIpiVcpu *message=&board->router.vcpu[v->index];
     message->apic=&v->apic;
     message->life=(uint8_t)(v->index ? StockVcpuWaitSipi : StockVcpuStarted);

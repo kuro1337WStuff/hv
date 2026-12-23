@@ -100,7 +100,13 @@ static int topology(void)
         stock_cpuid_take(&m,&image);
         CHECK(reads(&image,0x80000001u,0,1,2,0x00a40f41,0,3,0x2191fbfd));
         CHECK(reads(&image,0x8000001du,0,1,2,0,0,0,0) && reads(&image,0x8000001du,3,1,2,0,0,0,0) && reads(&image,0x8000001eu,0,1,2,0,0,0,0));
+        CHECK(reads(&image,0x80000026u,0,1,2,0,1,0x100,1)); /* 26h does not depend on it */
     }
+    /* Two L3 caches of unlike size in the list: the size shown is the first one's. */
+    m=large(); m.word[StockCpuidTakenL3][3]=0x03009140u;
+    memcpy(m.cache[4],m.cache[3],sizeof m.cache[4]); m.cache[4][2]=0x3fff;
+    stock_cpuid_take(&m,&image);
+    CHECK(reads(&image,0x80000006u,0,0,1,0,0,0,0x01009140u));
     /* 8000_0026h: absent, and with two of the four levels. */
     m=large(); memset(m.level_ecx,0,sizeof m.level_ecx); stock_cpuid_take(&m,&image);
     CHECK(reads(&image,0x80000026u,0,1,2,0,0,0,0) && reads(&image,0x80000026u,1,1,2,0,0,0,0));
@@ -227,6 +233,7 @@ int main(void)
     CHECK(l3_word(0x01009140u,0x0003c163u,0x03c0003fu,0x7fffu)==0x01009140u); /* one cache: as it is */
     CHECK(l3_word(0x00c09140u,0x0003c163u,0x03c0003fu,0x7fffu)==0x00c09140u); /* one larger than the sum: not believed */
     CHECK(l3_word(0x04009140u,0x00000063u,0x03c0103fu,0x7fffu)==0x02009140u); /* two line partitions double it */
+    CHECK(l3_word(0x02009140u,0x0003c163u,0x03c001ffu,0x0fffu)==0x01009140u); /* a line size above 256 bytes: the field has 12 bits */
     CHECK(l3_word(0x02009140u,0x0003c143u,0x03c0003fu,0x7fffu)==0x02009140u); /* that subleaf is a level 2 cache */
     CHECK(l3_word(0x02009140u,0x0003c363u,0x03c0003fu,0x7fffu)==0x02009140u); /* fully associative: no set count */
     CHECK(l3_word(0x02009140u,0x0003c163u,0x03c0003fu,0x0fu)==0x02009140u);   /* below 512 KB: no unit left */
