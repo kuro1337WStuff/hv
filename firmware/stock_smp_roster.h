@@ -14,11 +14,10 @@
  * p. 213; the APIC ID field of type 0 is one byte, Table 5.22, p. 207) and is
  * counted as unaddressable.
  *
- * Replaces stock_smp_roster() and stock_smp_madt_parse() of stock_smp_madt.h,
- * whose verdicts, names, mapper type and byte helpers it uses. No firmware
- * file includes this header yet; the bring-up (stock_smp.h) moves to it with
- * multi-processor support, and the old form goes then. Pure: tables are
- * reached through the caller's mapper.
+ * The bring-up (stock_smp.h) decides with it which processors it tries to
+ * start: from the tables the outer firmware published on this boot, never from
+ * a configured count. Verdicts, names, mapper type and byte helpers are those
+ * of stock_smp_madt.h. Pure: tables are reached through the caller's mapper.
  */
 #ifndef HV_STOCK_SMP_ROSTER_H
 #define HV_STOCK_SMP_ROSTER_H
@@ -34,8 +33,7 @@ typedef struct {
 } StockSmpCensus;
 
 /** Walk RSDP -> XSDT to the first table with signature "APIC" and map it
- * whole. The same checks and verdicts as stock_smp_roster() up to its parse;
- * lab/tests/stock_smp_madt_test.c holds the two together.
+ * whole.
  *
  * ACPI 6.6, physical pages: RSDP §5.2.5.3 Table 5.3 (pp. 175-176: signature,
  * checksum over bytes 0-19; Revision, "Larger revision numbers are backward
@@ -61,7 +59,7 @@ static inline StockMadtVerdict stock_smp_roster_find(uint64_t rsdp_pa, StockSmpA
      * entire table" and Length is "the length of the table" (Table 5.3), but
      * 36 bytes are summed whatever Length says. For Length 36 both agree. A
      * valid longer RSDP is refused and damage beyond byte 35 is not noticed.
-     * Kept as stock_smp_roster() has it until the bring-up moves here. */
+     * lab/tests/stock_smp_madt_test.c pins both. */
     if (!p || p[0] != 'R' || p[1] != 'S' || p[2] != 'D' || p[3] != ' ' || p[4] != 'P' || p[5] != 'T' ||
         p[6] != 'R' || p[7] != ' ' || !stock_smp_sum_ok(p, 20) || p[15] < 2 ||
         stock_smp_le32(p + 20) < 36 || !stock_smp_sum_ok(p, 36)) return StockMadtNoRsdp;
@@ -87,12 +85,17 @@ static inline StockMadtVerdict stock_smp_roster_find(uint64_t rsdp_pa, StockSmpA
     return StockMadtAbsent;
 }
 
-/** One pass over a complete MADT image (`len` readable bytes at `madt`): the
- * acceptance rules of stock_smp_madt_parse(), except that every enabled
- * addressable id is checked for a duplicate (a set of 256 bits, the width of
- * the id), stored or not. The first `room` ids are written to `ids`, in table
- * order; `ids` may be NULL when `room` is 0. On any verdict but StockMadtOk
- * *out is zeroed. */
+/** One pass over a complete MADT image (`len` readable bytes at `madt`).
+ * Unknown entry types are skipped by their length. Every enabled addressable
+ * id is checked for a duplicate (a set of 256 bits, the width of the id),
+ * stored or not. The first `room` ids are written to `ids`, in table order;
+ * `ids` may be NULL when `room` is 0. On any verdict but StockMadtOk *out is
+ * zeroed.
+ * A Local APIC Address Override (type 5, 12 bytes, 64-bit address at +4)
+ * replaces the header's 32-bit address wherever it stands in the table: "If
+ * defined, OSPM must use the address specified in this structure ... Only one
+ * Local APIC Address Override Structure may be defined" (ACPI 6.6 §5.2.12.8).
+ * A second one, or one of another length, is StockMadtEntry. */
 static inline StockMadtVerdict stock_smp_roster_scan(const uint8_t *madt, uint32_t len, uint32_t *ids,
                                                      uint32_t room, StockSmpCensus *out)
 {

@@ -16,8 +16,21 @@
  *   6 mode 5, and one vCPU fetches a data page of that image from its code: the
  *     image owner answers and does not make it executable, which has to stop the
  *     board by the third report
- * A failure names its mode and seed. Arguments: the number of seeds, the first
- * seed.
+ * Modes 1 to 4 run twice. In the second pass the guests also execute instructions
+ * that end in an event of their own: a single-stepped CPUID or local APIC store
+ * (#DB), a WRMSR of a non-canonical FS.base (#GP, then in half the cases the
+ * repaired write, restarted with RFLAGS.RF set), and MOV to DR7 outside 64-bit
+ * code. Each entry is checked for exactly the event its vCPU is owed, at the
+ * right RIP. An NMI that meets an injected event may cut its delivery; the model
+ * then reports the event in EXITINTINFO. Whether a processor can take the exit
+ * for an NMI that is pending at VMRUN before the event, and what it records
+ * then, is not known from the manual; a loss there would not show here.
+ *
+ * With 40,000 seeds: 2412688 halts, 269934 first fetches, 263529 table changes,
+ * 479003 starts and 1644257 interrupts taken in the first pass. A change of the
+ * loop that moves no seam leaves them equal.
+ * A failure names its pass, mode and seed. Arguments: the number of seeds, the
+ * first seed.
  *
  * Needs the staged build inputs (see the harness). From the checkout root:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
@@ -63,13 +76,14 @@ static StockSmpCpu records[Max];
 static UINT8 *block;
 static void *fiber[Max+1];
 static unsigned current, fibers, cpus, mode, rate, rounds;
+static int with_events; /* the second pass */
 static int live, nmi[Max+1], parked[Max+1], asleep[Max+1];
 static UINT64 seed, state, steps, limit, trigger;
 
 static UINT64 rnd(void) { state^=state<<13; state^=state>>7; state^=state<<17; return state; }
 static void die(const char *why)
 {
-    fprintf(stderr,"mode %u seed %llu cpus %u step %llu cpu %u: %s\n",mode,(unsigned long long)seed,cpus,(unsigned long long)steps,current,why);
+    fprintf(stderr,"%smode %u seed %llu cpus %u step %llu cpu %u: %s\n",with_events ? "with events, " : "",mode,(unsigned long long)seed,cpus,(unsigned long long)steps,current,why);
     for (unsigned k=0;k<cpus && stock_board.smp;++k)
         fprintf(stderr,"  vcpu %u state %ld req %llx life %u halted %u asleep %d parked %d nmi %d pending %ld sent %lld taken %lld\n",k,
                 stock_board_smp.vcpu[k]->words.state,(unsigned long long)stock_board_smp.vcpu[k]->words.request,stock_board_smp.record[k].life,
@@ -131,12 +145,19 @@ static void __stdcall outsider(void *p) /* as a waiter whose bound ran out: clai
 }
 
 /* ---- the guests ---- */
-typedef struct { unsigned lives, phase, vec, replied, cli, waiting, rounds, tstep, tset, tgot, rwait, rgot, r0, done, halted, bring, page, fetch, op, accesses; } Guest;
+typedef struct {
+    unsigned lives, phase, vec, replied, cli, waiting, rounds, tstep, tset, tgot, rwait, rgot, r0, done, halted, bring, page, fetch, op, accesses;
+    /* The second pass: the event the next entry owes this guest and its RIP;
+     * RFLAGS to go on with; FS.base; a MOV to DR7 or a repaired WRMSR is under way. */
+    UINT64 owed, owed_rip, flags, fs;
+    unsigned dr7, repair, repaired;
+} Guest;
 static Guest G[Max];
 static unsigned sent_req[Max][Max], got_req[Max][Max], sent_ack[Max][Max], got_ack[Max][Max], arrivals[Max], expect[Max];
 static unsigned done, all, up, rtc_target, rtc_used, spin_all, stopper, bad_stop;
 static UINT64 tlb_sum[Max], wakes, fetches, edits_seen, starts, irqs, refaults;
 static unsigned bad_fetches;
+static UINT64 traps, faults, repairs, dr_writes, cuts;
 #define REQ(i) (0x51u+0x10u*(i))
 #define ACK(j) (0x91u+0x10u*(j))
 enum { TimerVec=0xd2, RtcVec=0xc2, FinVec=0xe2 };
@@ -224,6 +245,64 @@ static void take(unsigned me, UINT8 *vmcb)
     die("a vector nobody sent");
 }
 static void set_rtc(int on) { stock_board.ports.ram->cmos[0x0b]=(UINT8)(on ? 0x42 : 2); stock_board.ports.ram->cmos_written[0x0b]=1; }
+
+/* ---- the second pass: instructions that end in an event ---- */
+#define DB UINT64_C(0x80000301) /* EVENTINJ: valid, exception, vector 1 */
+#define GP UINT64_C(0x80000b0d) /* valid, exception, error code 0, vector 13 */
+static int wrmsr_fs(UINT8 *vmcb, UINT64 *frame, UINT64 value, HarnessExit *e)
+{
+    *stock_cpu_gpr(vmcb,frame,1)=0xc0000100u; FIELD(UINT64,Rax)=(UINT32)value; *stock_cpu_gpr(vmcb,frame,2)=value>>32;
+    e->exitcode=0x7c; e->info1=1; e->length=2;
+    return 1;
+}
+static int raise_event(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
+{
+    Guest *g=&G[me];
+    const UINT64 rip=FIELD(UINT64,Rip);
+    g->flags=FIELD(UINT64,Flags);
+    switch (rnd()%5) {
+    case 0: case 1:
+        FIELD(UINT64,Flags)=g->flags|0x100|(rnd()%2 ? 0x10000 : 0); FIELD(UINT64,Dr6)=0xffff0ff0u|(me+1); FIELD(UINT32,0x68)=(UINT32)(rnd()%2);
+        g->owed=DB; g->owed_rip=rip+2;
+        return rnd()%2 ? mmio(vmcb,frame,0x80,0,e) : cpuid(vmcb,frame,e);
+    case 2: case 3:
+        g->owed=GP; g->owed_rip=rip;
+        return wrmsr_fs(vmcb,frame,UINT64_C(0x800000000000)|me,e);
+    default:
+        FIELD(UINT16,Cs+2)=0xc9b; g->dr7=1; *stock_cpu_gpr(vmcb,frame,3)=UINT64_C(0xffffffff00002400)|((UINT64)me<<16);
+        e->exitcode=0x37; e->info1=3; e->length=3;
+        return 1;
+    }
+}
+static UINT64 cutting[Max];
+static void cut(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,0x88)=cutting[current]; }
+/* What this entry injects is what the guest is owed.
+ * @return 1: a pending NMI ends the guest within the delivery. */
+static int judge_event(unsigned me, UINT8 *vmcb)
+{
+    Guest *g=&G[me];
+    const UINT64 event=(FIELD(UINT64,0xa8)>>31)&1 ? FIELD(UINT64,0xa8) : 0;
+    if ((me && !(FIELD(UINT64,Cr0)&1)) || !g->lives) { if (event) die("an event of the old life"); return 0; }
+    if (event!=g->owed) die(g->owed ? "the event of this vCPU is lost, or another one is injected" : "an injected event nobody raised");
+    if (g->repaired) {
+        if (FIELD(UINT64,Flags)&0x10000) die("RF after a completed WRMSR");
+        g->repaired=0; g->fs^=0x1000; ++repairs;
+    }
+    if (with_events && FIELD(UINT64,0x448)!=g->fs) die("an FS.base this vCPU did not write");
+    if (g->dr7) {
+        if (FIELD(UINT64,Dr7)!=(0x2400u|(me<<16))) die("a DR7 this vCPU did not write");
+        FIELD(UINT16,Cs+2)=0x29b; g->dr7=0; ++dr_writes;
+    }
+    if (!event) return 0;
+    if (FIELD(UINT64,Rip)!=g->owed_rip) die("the event at another RIP");
+    if (event==DB && (FIELD(UINT64,Dr6)!=0xffff4ff0u || (FIELD(UINT32,0x68)&1) || (FIELD(UINT64,Flags)&0x10000)))
+        die("DR6, the shadow or RF after a stepped instruction");
+    if (harness_nmi_pending && rnd()%2) { cutting[me]=event; ++cuts; return 1; }
+    FIELD(UINT64,Flags)=g->flags; g->owed=0;
+    if (event==DB) ++traps;
+    else { ++faults; if (rnd()%2) g->repair=1; else FIELD(UINT64,Rip)+=2; }
+    return 0;
+}
 /* One step of the guest. @return 1: it exits with *e. */
 static int act(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
 {
@@ -238,6 +317,8 @@ static int act(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
     if (g->cli==2) { g->cli=0; FIELD(UINT64,Flags)=0x202; return 0; }
     if (g->cli==1) g->cli=2;
     if (g->fetch) return fetch(g,e);
+    if (g->repair) { g->repair=0; g->repaired=1; FIELD(UINT64,Flags)|=0x10000; return wrmsr_fs(vmcb,frame,g->fs^0x1000,e); }
+    if (with_events && !g->tstep && rnd()%5==0) return raise_event(me,vmcb,frame,e);
     if (g->tstep==1) { g->tstep=2; return mmio(vmcb,frame,0x320,TimerVec,e); }
     if (g->tstep==2) { g->tstep=3; ++g->tset; return mmio(vmcb,frame,0x380,3000u+(UINT32)(rnd()%60000),e); }
     if (g->tstep==3) { if (g->tgot==g->tset) { g->tstep=0; return 0; } return rnd()%4 ? halt(g,vmcb,1,e) : cpuid(vmcb,frame,e); }
@@ -317,6 +398,7 @@ static void begin_life(unsigned me, UINT8 *vmcb)
         FIELD(UINT64,Rip)=UINT64_C(0xfffff80000001000)+0x100000u*me;
     }
     memset(g,0,sizeof *g); g->lives=1;
+    if (with_events) g->fs=FIELD(UINT64,0x448)=UINT64_C(0x10000)*(me+1);
     FIELD(UINT64,Flags)=0x202;
     stock_board_smp.vcpu[me]->apic.svr=0x1ff; stock_board_smp.vcpu[me]->apic.ldr=1u<<(24+me);
     ++arrivals[me]; ++up; ++starts;
@@ -331,11 +413,11 @@ static void guest(unsigned n)
     const StockSmpIpiVcpu *rec=&stock_board_smp.record[me];
     HarnessExit e={0,0,0,0,0};
     if (rec->life==StockVcpuWaitSipi && !rec->init_req) die("an entry without a start state");
-    if ((FIELD(UINT64,0xa8)>>31)&1) die("an injected event nobody raised");
+    const int cut_short=judge_event(me,vmcb);
     const UINT64 sum=table_sum();
     if (vmcb[0x5c]) tlb_sum[me]=sum;
     else if (tlb_sum[me]!=sum) die("an entry on translations older than the last change");
-    for (;;) {
+    if (cut_short) { e.exitcode=0x61; e.prepare=cut; } else for (;;) {
         if (table_sum()!=sum) die("the nested table changed while this vCPU is in guest mode");
         if (harness_nmi_pending) { e.exitcode=0x61; break; }
         if ((me && !(FIELD(UINT64,Cr0)&1)) || !G[me].lives) begin_life(me,vmcb);
@@ -403,7 +485,7 @@ static int setup(void)
 }
 static void run(unsigned m, UINT64 s)
 {
-    mode=m; seed=s; state=s*UINT64_C(0x9e3779b97f4a7c15)+m*1000003u+1; for (unsigned i=0;i<8;++i) (void)rnd();
+    mode=m; seed=s; state=s*UINT64_C(0x9e3779b97f4a7c15)+(m+4u*(unsigned)with_events)*1000003u+1; for (unsigned i=0;i<8;++i) (void)rnd();
     cpus=2+(unsigned)(rnd()%2); rate=1+(unsigned)(rnd()%6); rounds=2+(unsigned)(rnd()%4); steps=0; limit=8000000;
     trigger=300+rnd()%4000; stopper=(unsigned)(rnd()%cpus); rtc_used=m==1 && rnd()%8==0; rtc_target=(unsigned)(rnd()%cpus);
     if (!setup()) { fprintf(stderr,"no memory\n"); exit(1); }
@@ -427,11 +509,21 @@ int main(int argc, char **argv)
 {
     const UINT64 seeds=argc>1 ? strtoull(argv[1],0,10) : SEEDS, from=argc>2 ? strtoull(argv[2],0,10) : 1;
     fiber[0]=ConvertThreadToFiber(0);
-    for (UINT64 s=from;s<from+seeds;++s) for (unsigned m=1;m<=6;++m) run(m,s);
+    for (with_events=0;with_events<2;++with_events) {
+        wakes=fetches=edits_seen=starts=irqs=0;
+        for (UINT64 s=from;s<from+seeds;++s) for (unsigned m=1;m<=4;++m) run(m,s);
+        printf("stock run interleave%s: PASS %llu seeds x 4 modes; %llu halts, %llu first fetches, %llu table changes, %llu starts, %llu interrupts taken\n",
+               with_events ? " with events" : "",
+               (unsigned long long)seeds,(unsigned long long)wakes,(unsigned long long)fetches,(unsigned long long)edits_seen,
+               (unsigned long long)starts,(unsigned long long)irqs);
+    }
+    printf("  %llu #DB, %llu #GP, %llu repaired writes, %llu DR7 writes, %llu deliveries cut\n",
+           (unsigned long long)traps,(unsigned long long)faults,(unsigned long long)repairs,(unsigned long long)dr_writes,(unsigned long long)cuts);
+    with_events=0; edits_seen=0; /* an event between two reports would end the record modes 5 and 6 are about */
+    for (UINT64 s=from;s<from+seeds;++s) for (unsigned m=5;m<=6;++m) run(m,s);
     if (seeds>=100 && !refaults) { fprintf(stderr,"no fault came again after a lost right: mode 5 showed nothing\n"); return 1; }
-    printf("stock run interleave: PASS %llu seeds x 6 modes; %llu halts, %llu first fetches, %llu table changes, %llu starts, %llu interrupts taken, "
+    printf("stock run interleave, one page written and executed: PASS %llu seeds x 2 modes; %llu table changes, "
            "one fault at most %llu times in a row after a lost right\n",
-           (unsigned long long)seeds,(unsigned long long)wakes,(unsigned long long)fetches,(unsigned long long)edits_seen,
-           (unsigned long long)starts,(unsigned long long)irqs,(unsigned long long)refaults);
+           (unsigned long long)seeds,(unsigned long long)edits_seen,(unsigned long long)refaults);
     return 0;
 }
