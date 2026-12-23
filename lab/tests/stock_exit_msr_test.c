@@ -322,8 +322,8 @@ int main(void)
     CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,GuestEfer)==(SVME|0xd00) && FIELD(UINT8,TlbControl)==1);
     /* Every bit flipped alone, with paging on and with paging off (APM vol. 2
      * pp. 518-520 and Table 14-5, p. 975): SCE and NXE may change, LME only
-     * without paging, bits 7:1 are dropped, LMSLE stops, every other bit and
-     * a different LMA is #GP(0) and changes nothing. */
+     * without paging, bits 7:1 are dropped, every other bit and a different
+     * LMA is #GP(0) and changes nothing. */
     {
         for (unsigned paging=0;paging<2;++paging) {
             const UINT64 old=paging?0xd01:0x901;
@@ -337,16 +337,12 @@ int main(void)
                 } else if (at>=1 && at<=7) {
                     CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance &&
                           FIELD(UINT64,GuestEfer)==(SVME|old) && !FIELD(UINT8,TlbControl));
-                } else if (at==13) {
-                    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"EFER WRITE REFUSED"));
                 } else {
                     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 &&
                           !strcmp(r.marker,"MSR:DENIED"));
                 }
             }
         }
-        /* An illegal bit beside LMSLE: the fault, not the stop. */
-        stopped(MSR_EFER,1,0x3d01); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13);
     }
     /* A write at +40 reference ticks must be visible through both read
      * paths. The next exit has a new sample, not the previous exit's. */

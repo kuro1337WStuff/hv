@@ -23,7 +23,6 @@
 #define STOCK_CPU_CR4       0x6f8u /* DE, PAE, MCE, PGE, OSFXSR, OSXMMEXCPT */
 #define STOCK_CR4_LEGAL     0x104u /* TSD, PCE: legal for the CPUID shown, not emulated */
 #define STOCK_CPU_EFER      (SVME|0xd01ull) /* LME, LMA, NXE, SCE; SVME internal only */
-#define STOCK_EFER_LMSLE    0x2000ull       /* legal for the CPUID shown (Fn8000_0008_EBX bit 20 = 0), not emulated */
 #define STOCK_EFER_RAZ      0xfeull         /* bits 7:1 */
 _Static_assert((STOCK_APIC_BASE|0x900u)==UINT64_C(0xfee00900),"APIC_BASE contract row");
 
@@ -234,8 +233,8 @@ static inline StockExitResult stock_exit_rdtsc(UINT8 *vmcb, UINT64 frame[14], co
  *   flushes the TLB. Bits 7:1 read as zero whatever is written (vol. 2
  *   p. 519) and are dropped. #GP(0) with `HV:MSR:DENIED`, as on a processor
  *   with the CPUID shown: a reserved bit or the enable bit of a feature it
- *   lacks (p. 518), an LMA that differs (p. 520), an LME change under paging
- *   (Table 14-5, p. 975). LMSLE alone is legal there and stops.
+ *   lacks (p. 518; LMSLE by Fn8000_0008_EBX[20], p. 520), an LMA that
+ *   differs (p. 520), an LME change under paging (Table 14-5, p. 975).
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
  *   `HV:MSR:DENIED` / `HV:MSR:UNLISTED`; no guest register changes.
  * - A value the row refuses (Canonical, Pat, the MBZ bits of APIC_BASE) is
@@ -277,10 +276,9 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
     }
     if (row->backing==StockMsrEfer) {
         requested&=~STOCK_EFER_RAZ;
-        if ((requested&~(0xd01ull|STOCK_EFER_LMSLE)) || ((requested^value)&0x400) ||
+        if ((requested&~0xd01ull) || ((requested^value)&0x400) ||
             (((requested^value)&0x100) && (FIELD(UINT64,Cr0)&(1ull<<31))))
             return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
-        if (requested&STOCK_EFER_LMSLE) return stock_exit_terminal("EFER WRITE REFUSED","UNH");
         FIELD(UINT64,GuestEfer)=requested|SVME;
         if (requested!=value) FIELD(UINT8,TlbControl)=1;
         return stock_exit_advance();
