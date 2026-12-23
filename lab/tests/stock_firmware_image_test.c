@@ -844,6 +844,53 @@ static int kept_rights(void)
     return 0;
 }
 
+static UINT64 *leaf_of(UINT64 gpa) { return &stock_image_table(arena,gpa&~0x1fffffull)[(gpa>>12)&511]; }
+/* The audit of the tables, leaf by leaf and link by link: it accepts what the
+ * owners leave in a block with firmware images, and nothing else. */
+static int audited(void)
+{
+    const unsigned n=core?0:1;
+    UINT32 size;
+    const UINT64 nx=W01_NX, base=bases[2], next=(base&~0x1fffffull)+0x200000;
+    const UINT64 code=base+section_at(core,0x20000000u,&size), data=base+section_at(core,0x80000000u,&size);
+    const StockDxeImageInfo later={0x7fb40000ull,0x3000,0x7fb41000ull,1,{{0x7fb41000ull,0x7fb42000ull}}};
+    name="tables with a module, the core and a later image"; CHECK(!phase());
+    place(n,MODULE_AT(n)); CHECK(!fetch(entry_of(n,MODULE_AT(n))));
+    place_core(base); CHECK(!fetch(entry_of(core,base)));
+    CHECK(stock_dxe_reg_add(&later)); *leaf_of(later.entry)=(stock_ram.backing_pa+later.entry)|5;
+    CHECK(stock_npt_owned(vmcb,arena,FALSE));
+    const struct { const char *what; UINT64 gpa, rights; int owned; } leaf[]={
+        {"code, read and execute",code,5,1},{"code, accessed and dirty",code,0x65,1},{"code, written",code,7,1},
+        {"code, written from another page",code,nx|7,1},{"code, read only",code,nx|5,0},{"code, absent",code,0,0},
+        {"code, another memory type",code,0xd,0},{"code in the second block, written",next,7,1},
+        {"code in the second block, read only",next,nx|5,0},
+        {"page in front of the code",base,5,0},{"page in front of the code, written",base,7,0},
+        {"page behind the code",data,5,0},{"page behind the code, written",data,7,0},
+        {"page of no image, pool table",0x7fb00000ull,5,0},{"page of no image, first table",0x7fd00000ull,5,0},
+        {"page of no image, block of the PEI core",0x7ff00000ull,5,0},
+        {"PEI core, writable",SHADOW,7,0},{"PEI core, not executable",SHADOW+0x7000,nx|7,0},
+        {"later image, not executable",later.entry,nx|7,0},{"later image, data",later.base,5,0}};
+    for (unsigned i=0;i<sizeof leaf/sizeof leaf[0];++i) {
+        UINT64 *const at=leaf_of(leaf[i].gpa), was=*at;
+        name=leaf[i].what; *at=leaf[i].rights ? (stock_ram.backing_pa+leaf[i].gpa)|leaf[i].rights : 0;
+        CHECK(!stock_npt_owned(vmcb,arena,FALSE)==!leaf[i].owned);
+        *at=was^0x1000; name="frame of another page"; CHECK(!stock_npt_owned(vmcb,arena,FALSE));
+        *at=was;
+    }
+    for (UINT64 window=HIGH;window<HIGH+HighPages*4096ull;window+=0x200000) {
+        UINT64 *const link=&w01_table(arena,W01PdRam+1)[(window>>21)&511];
+        name="link with another memory type"; *link^=8; CHECK(!stock_npt_owned(vmcb,arena,FALSE));
+        *link^=8; CHECK(stock_npt_owned(vmcb,arena,FALSE));
+    }
+    /* The first block of the core has a table of the pool, so its second block
+     * gets the first table and no image begins there. */
+    name="block in which an image only ends"; CHECK(!phase());
+    CHECK(stock_dxe_rebuild_window(vmcb,arena,base&~0x1fffffull,0));
+    place_core(base); CHECK(!fetch(entry_of(core,base)));
+    CHECK(!stock_dxe_window_find(next) && stock_npt_owned(vmcb,arena,FALSE));
+    return 0;
+}
+
 /* The shape rules one by one, and what the relocation table may say. */
 static int shapes(void)
 {
@@ -952,7 +999,7 @@ int main(int argc, char **argv)
         printf("stock firmware images: PASS (dxe-core-changed: one code byte changed, refused for its content at three load addresses)\n");
         return 0;
     }
-    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || regranted() || kept_rights() || image_pages()) return 1;
+    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || regranted() || kept_rights() || image_pages() || audited()) return 1;
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,
 #ifdef STOCK_STAGED_PINS

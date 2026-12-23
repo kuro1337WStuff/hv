@@ -9,7 +9,7 @@
  *
  * | define                | build.cmd | switches                                                  |
  * |-----------------------|-----------|-----------------------------------------------------------|
- * | HV_DBG_NPT            | npt       | nested paging observations: shadow, PE store, PEI and DXE |
+ * | HV_DBG_NPT            | npt       | nested paging observations: shadow, PEI and DXE           |
  * |                       |           | admission, operand walks, classifier retries              |
  * | HV_DBG_EVENT          | event     | event delivery, xAPIC, HLT and exception observations     |
  * | HV_DBG_CPU            | cpu       | accepted same-value MSR writes; markers of injected #UD   |

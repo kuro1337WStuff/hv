@@ -122,7 +122,6 @@ FAMILIES = (
     ('HV:TSCP:SMP:*', ALWAYS, 'probe-smp'),
     ('HV:SHADOW:*', 'npt', None),
     ('HV:PEIBA=', 'npt', None),
-    ('HV:PS:*', 'npt', None),
     ('HV:MW:LV=', 'npt', None),
     ('HV:NPT:RETRY:CLASS=', 'npt', None),
     ('HV:NPT:INTSHADOW:*', 'npt', None),
@@ -660,7 +659,7 @@ class Rules(unittest.TestCase):
 
     def test_off_component_string_is_refused(self):
         release = config_of_words(['release'])
-        for text in ('HV:SHADOW:F=', 'HV:PS:RAW=', 'HV:FWCFG:ITEM=', 'HV:NVME:CAP=', 'HV:MSR:SAME:MSR=',
+        for text in ('HV:SHADOW:F=', 'HV:FWCFG:ITEM=', 'HV:NVME:CAP=', 'HV:MSR:SAME:MSR=',
                      'HV:XPROF:K=', 'SVM:UD', 'HV:NPT:PLAN:L2M=', 'CPU RETIRED ', 'REEXEC'):
             self.assertTrue(check(image_of(release, extra=[text]), release), text)
 

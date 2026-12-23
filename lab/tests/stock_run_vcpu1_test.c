@@ -13,8 +13,8 @@
  *   exit of vCPU 1                              required
  *   HLT with RFLAGS.TF                          the named stop; nothing retired
  *   HLT                                         retired; the vector that wakes it is vCPU 1's
- *   CPUID, IN, local APIC store and the two     complete once; one #DB, DR6.BS set, shadow
- *     firmware stores, with TF, RF and a shadow and RF clear
+ *   CPUID, IN, stores to the local APIC and     complete once; one #DB, DR6.BS set, shadow
+ *     CODE flash, with TF, RF and a shadow      and RF clear
  *   WRMSR of a non-canonical FS.base, bad PAT   one #GP(0) at the same RIP, the old value
  *   the FS.base repaired, restarted with RF     stored, RF clear
  *   #GP within the delivery of an interrupt     #GP injected, the vector back in IRR
@@ -26,10 +26,7 @@
  * for a kick, whose NMI exit then cuts the delivery of the event: the event must
  * reach the guest all the same.
  *
- * The pinned PE store is admitted under the VMware vendor leaf for one image
- * text only: both are stand-ins, as in stock_step_trap_test.c. Without TF
- * stock_lazy_write_page() takes that fault first. No processor is started and
- * no guest instruction runs.
+ * No processor is started and no guest instruction runs.
  *
  * Needs the staged build inputs (see the harness). From the checkout root:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
@@ -40,22 +37,6 @@
 #define HV_STOCK_SMP 2
 static void seam_unlock(void);
 #define STOCK_BOARD_UNLOCKED(board) ((void)(board), seam_unlock())
-#include <Uefi.h> /* before the compiler's headers, as in the harness */
-#include <intrin.h>
-#include <string.h>
-#include "../../firmware/hv_sha256.h"
-static const UINT8 *image_pin; /* digest the text of the pinned PE image is given */
-static void image_digest(const UINT8 *data, size_t bytes, UINT8 out[32])
-{
-    if (image_pin && bytes==0x1740) memcpy(out,image_pin,32); else hv_sha256(data,bytes,out);
-}
-#define hv_sha256(data,bytes,out) image_digest(data,bytes,out)
-static void vendor_cpuid(int r[4], int leaf)
-{
-    __cpuid(r,leaf);
-    if (leaf==0x40000000) { r[1]=0x61774d56; r[2]=0x4d566572; r[3]=0x65726177; }
-}
-#define __cpuid(r,leaf) vendor_cpuid(r,leaf)
 #include "stock_vcpu_harness.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s [case %u, kicked %d]\n",__LINE__,#e,row,kicked); return 1; } } while (0)
@@ -84,7 +65,6 @@ static StockCpu cpu[2];
 static StockVcpu vcpu[2];
 static StockSmpCpu records[2];
 static UINT8 long_state[EFI_PAGE_SIZE]; /* save area of the 64-bit guest vCPU 1 is given */
-static UINT64 start_rip;
 
 static int bindable(void *ctx, uint32_t slot) { (void)ctx; (void)slot; return 1; }
 static uint64_t clock_of(void *ctx) { (void)ctx; return stock_clock_read(); }
@@ -117,7 +97,7 @@ static void look(unsigned n)
     UINT8 *vmcb=page1;
     if (!n) { /* the start state has been applied: go on as a 64-bit guest */
         memcpy(vmcb+Es,long_state+Es,EFI_PAGE_SIZE-Es);
-        FIELD(UINT64,Rip)=start_rip;
+        FIELD(UINT64,Rip)=RIP1;
     }
     if (n>=Entries) return;
     at[n].event=FIELD(UINT64,0xa8); at[n].rip=FIELD(UINT64,Rip); at[n].flags=FIELD(UINT64,Flags);
@@ -130,7 +110,6 @@ static void look(unsigned n)
 static int setup(void)
 {
     UINT8 *vmcb=page0;
-    start_rip=RIP1; image_pin=0;
     kick_before=-1; kicks=0; harness_nmi_pending=0; harness_serial[0]=0; harness_on_sleep=never_woken; harness_on_entry=0;
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp); memset(cpu,0,sizeof cpu); memset(frame1,0,sizeof frame1);
@@ -241,67 +220,27 @@ static int halts(void)
     return 0;
 }
 
-/* The nested table as the firmware's PEI phase leaves it for the first pinned
- * store: the shadow split, the image window read-only and executable, and the
- * flash executed in place. */
-#define SHADOW_BASE UINT64_C(0x1800000)
-#define PE_BASE UINT64_C(0x7fc5c000)
-static int pe_image(void)
-{
-    const StockPeStoreSite *s=&stock_pe_store_sites[0];
-    const UINT64 window=PE_BASE&~UINT64_C(0x1fffff);
-    UINT64 *shadow=w01_table(arena,StockShadowPt), *pe=w01_table(arena,StockPePt);
-    StockPeRecord *record=stock_pe_record(arena);
-    UINT8 *ram=harness_ram(window,0x200000);
-    if (!ram) return 0;
-    w01_table(arena,StockShadowInfo)[0]=SHADOW_BASE;
-    record->count=1;
-    record->image[0].base=record->image[0].exec=PE_BASE;
-    record->image[0].end=record->image[0].exec_end=PE_BASE+0x2000;
-    for (unsigned i=0;i<512;++i) {
-        const UINT64 a=SHADOW_BASE+(UINT64)i*W01Page, b=window+(UINT64)i*W01Page;
-        shadow[i]=(stock_ram.backing_pa+a)|(a<SHADOW_BASE+0x8000 ? 5ull : (W01_NX|7ull));
-        pe[i]=(stock_ram.backing_pa+b)|(b>=PE_BASE && b<PE_BASE+0x2000 ? 5ull : (W01_NX|7ull));
-    }
-    w01_table(arena,W01PdRam)[SHADOW_BASE>>21]=(UINTN)w01_page(arena,StockShadowPt)|7ull;
-    w01_table(arena,W01PdRam+1)[(PE_BASE>>21)&511]=(UINTN)w01_page(arena,StockPePt)|7ull;
-    for (unsigned n=0;n<1024;++n)
-        if (stock_xip_frame(W01_FLASH_GPA+n*W01Page)) w01_table(arena,W01PtFlash+n/512)[n%512]&=~W01_NX;
-    memcpy(ram+(PE_BASE-window)+s->rip_rva,s->bytes,s->len);
-    memset(ram+(PE_BASE-window)+s->dest_rva,0,8);
-    image_pin=stock_pe_store_s3_hash; start_rip=PE_BASE+s->rip_rva;
-    return stock_npt_owned(page1,arena,FALSE);
-}
-static UINT64 pe_stored(void)
-{
-    UINT64 value;
-    memcpy(&value,harness_dram()+PE_BASE+stock_pe_store_sites[0].dest_rva,8);
-    return value;
-}
-
 /* A completed instruction with TF, RF and a shadow: one #DB, in vCPU 1. */
-enum { StepCpuid, StepIn, StepApic, StepFlash, StepPe };
+enum { StepCpuid, StepIn, StepApic, StepFlash };
 static int stepped(void)
 {
     static const struct { HarnessExit exit; unsigned length; } step[]={
         {{0x72,0,0,2,step_cpuid},2},
         {{0x7b,(0x21u<<16)|(1u<<9)|(1u<<4)|1u,RIP1+1,0,step_in},1},
         {{0x400,FINAL|6,STOCK_APIC_BASE+0x80,0,step_store},2},
-        {{0x400,FINAL|3,W01_CODE_GPA,0,step_flash},2},
-        {{0x400,FINAL|3,PE_BASE+0x1000,0,hlt_step},11}};
+        {{0x400,FINAL|3,W01_CODE_GPA,0,step_flash},2}};
     for (row=0;row<sizeof step/sizeof step[0];++row) for (kicked=0;kicked<2;++kicked) {
         const HarnessExit plain[2]={step[row].exit,HANDLER}, cut[3]={step[row].exit,KICK_EXIT(cut_db),HANDLER};
         const unsigned exits=kicked ? 3 : 2;
-        CHECK(setup() && (row!=StepPe || pe_image()));
+        CHECK(setup());
         CHECK(run(kicked ? cut : plain,exits,kicked ? 1 : -1));
         CHECK(served(exits) && kicks==(unsigned)kicked);
         for (unsigned n=1;n<exits;++n) {
-            CHECK(at[n].event==DB && at[n].rip==start_rip+step[row].length && at[n].dr6==0xffffeff0u);
+            CHECK(at[n].event==DB && at[n].rip==RIP1+step[row].length && at[n].dr6==0xffffeff0u);
             CHECK(!at[n].shadow && at[n].flags==0x302);
         }
         CHECK(!at[exits].event);
         CHECK(vcpu[1].apic.tpr==(row==StepApic ? 0x30u : 0u));
-        if (row==StepPe) CHECK(pe_stored()==stock_pe_store_sites[0].value);
     }
     return 0;
 }
@@ -377,6 +316,6 @@ static int own_registers(void)
 int main(void)
 {
     if (halts() || stepped() || refused() || interrupted_delivery() || own_registers()) return 1;
-    puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC, flash and PE store, refused MSR values, DR, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
+    puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, refused MSR values, DR, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
     return 0;
 }
