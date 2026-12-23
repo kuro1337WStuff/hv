@@ -535,6 +535,24 @@ static void stock_uart_tx(UINT8 c)
     char s[2]={(char)c,0};
     stock_uart(s);
 }
+/** Raise the RTC's interrupt, pin 8 of the I/O APIC. `apic` belongs to the
+ * vCPU whose exit or wait this processor handles. */
+static void stock_rtc_raise(StockPeiPorts *board, StockXapic *apic)
+{
+#if HV_STOCK_SMP >= 2
+    if (board->interrupt) { board->interrupt(board->clock_context,apic,8); return; }
+#endif
+    const uint32_t lo=board->ioapic.redir[16];
+    if (!(lo&0x10000u)) {
+        const unsigned vec=lo&0xffu;
+        if (vec>=16u) apic->irr[vec>>5]|=UINT32_C(1)<<(vec&31);
+    }
+}
+/** Whether the periodic flag drives the RTC's IRQ pin: PF and PIE both set. */
+static int stock_rtc_asserts(const Q35LowRam *ram)
+{
+    return (ram->cmos[Q35RtcC] & q35_rtc_b(ram) & Q35RtcPf) != 0;
+}
 /** The RTC's periodic beat at one sample of the board clock: the flag PF at
  * the selected rate whether or not PIE is set, the interrupt only with PIE
  * (MC146818A data sheet, physical pp. 15 and 16). Rate 0 stops the beat. */
@@ -553,16 +571,8 @@ static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_
     if (!*next_ns || *next_ns>now_ns+period) *next_ns=now_ns+period;
     if (now_ns>=*next_ns) {
         board->ram->cmos[Q35RtcC]|=Q35RtcPf; /* until the guest reads register C */
-        if (!(rb&0x40u)) { *next_ns=now_ns+period; return; }
-#if HV_STOCK_SMP >= 2
-        if (board->interrupt) { board->interrupt(board->clock_context,apic,8); *next_ns=now_ns+period; return; }
-#endif
-        uint32_t lo=board->ioapic.redir[16];
-        if (!(lo&0x10000u)) {
-            unsigned vec=lo&0xffu;
-            if (vec>=16u && vec<256u) apic->irr[vec>>5]|=UINT32_C(1)<<(vec&31);
-        }
         *next_ns=now_ns+period;
+        if (rb&0x40u) stock_rtc_raise(board,apic);
     }
 }
 /** Private state of one run of the exit loop, handed to every handler. */
@@ -649,7 +659,9 @@ static StockExitResult stock_handle_npf(void *context, UINT8 *vmcb, UINT64 frame
 
 /** IOIO (7Bh): stock_port_exit decodes EXITINFO1 and retires through
  * EXITINFO2 itself, so success is Resume. A refusal logs `HV:IOFAIL` with
- * the decoder's reason (`:WHY=`) and stops; it is never skipped. */
+ * the decoder's reason (`:WHY=`) and stops; it is never skipped. An access
+ * that enables the RTC's periodic interrupt while its flag stands raises it at
+ * once (MC146818A data sheet, physical p. 12). */
 static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -657,13 +669,23 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
 #if HV_DBG_COUNTERS
     ++c->vcpu->run.io;
 #endif
+    const int asserted=stock_rtc_asserts(board->ram);
 #if HV_APSTART_OBSERVE
     /* A started vCPU before 64-bit mode is served too, at CPL 0. */
-    if (stock_port_exit_as(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events,
-                           c->vcpu->pre_long && !FIELD(UINT8,0x4cb))) return stock_exit_resume();
+    const BOOLEAN served=stock_port_exit_as(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events,
+                                            c->vcpu->pre_long && !FIELD(UINT8,0x4cb));
 #else
-    if (stock_port_exit(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events)) return stock_exit_resume();
+    const BOOLEAN served=stock_port_exit(vmcb,c->board->arena,board,frame,&c->vcpu->port,&c->vcpu->events);
 #endif
+    if (served) {
+        if (!asserted && stock_rtc_asserts(board->ram)) {
+            stock_rtc_raise(board,&c->vcpu->apic);
+#if HV_STOCK_SMP >= 2
+            if (c->cpu->kick_blocked) return stock_exit_terminal("IPI PENDING",0);
+#endif
+        }
+        return stock_exit_resume();
+    }
     stock_uart("HV:IOFAIL="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rax)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2));
     stock_uart(":RCX="); stock_uart_hex(frame[1]); stock_uart(":RDX="); stock_uart_hex(frame[2]);

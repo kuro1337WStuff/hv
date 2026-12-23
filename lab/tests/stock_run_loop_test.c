@@ -267,6 +267,31 @@ static int real_time_clock(void)
     return 0;
 }
 
+static void al_b(UINT8 *vmcb, UINT64 *frame)   { *stock_cpu_gpr(vmcb,frame,0)=0x0b; }
+static void al_pie(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x42; }
+static UINT32 irr_seen[4];
+static void keep_irr(unsigned n) { if (n<4) { irr_seen[n]=vcpu.apic.irr[2]; vcpu.apic.irr[2]=0; } }
+
+/* PIE set while PF stands: the interrupt comes with that write, not at the
+ * next edge; the same write again raises nothing. Without PF: nothing. */
+static int periodic_enabled_late(void)
+{
+    enum { Out70=(0x70<<16)|0x210, Out71=(0x71<<16)|0x210 };
+    static HarnessExit script[]={ {0x7b,Out70,0,2,al_b}, {0x7b,Out71,0,2,al_pie}, {0x7b,Out71,0,2,al_pie} };
+    for (unsigned pf=0;pf<2;++pf) {
+        CHECK(fresh());
+        const UINT8 *vmcb=page;
+        for (unsigned i=0;i<3;++i) script[i].info2=FIELD(UINT64,Rip)+2*(i+1);
+        board.ports.ioapic.redir[16]=0x51;
+        stock_ram.cmos[0x0c]=pf ? 0x40 : 0;
+        harness_on_entry=keep_irr;
+        const char *stop=harness_run(&board,&cpu,&vcpu,script,3);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==4);
+        CHECK(!irr_seen[0] && !irr_seen[1] && irr_seen[2]==(pf ? 1u<<(0x51-64) : 0u) && !irr_seen[3]);
+    }
+    return 0;
+}
+
 /* A vCPU that stock_vcpu_ready() has not prepared is refused by name. */
 static int not_ready(void)
 {
@@ -283,6 +308,7 @@ int main(void)
     CHECK(!board_clock());
     CHECK(!lock_and_stop());
     CHECK(!inbox());
+    CHECK(!periodic_enabled_late());
     CHECK(!stop_in_guest());
     CHECK(!booking_first());
     CHECK(!real_time_clock());
