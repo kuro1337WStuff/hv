@@ -202,6 +202,10 @@ class Board:
         spin = [self.code + m.start() for m in re.finditer(rb'\x48\x39\x37\x73', blob)]
         assert len(spin) == 1, spin
         self.spin = range(spin[0], spin[0] + 0x1E)
+        # ss_stepped_end, behind the eight pairs of CPUID and NOP of ss_steps.
+        steps = [self.code + m.end() for m in re.finditer(rb'(?:\x0f\xa2\x90){8}', blob)]
+        assert len(steps) == 1, steps
+        self.stepped, self.dropped = steps[0], 0
         self.vcpus = [Vcpu(k) for k in range(n)]
         m = self.engine(self.vcpus[0], self.head['gdt_base'], self.head['gdt_limit'], 8)
         m.reg_write(x.UC_X86_REG_IDTR, (0, self.head['idt_base'], self.head['idt_limit'], 0))
@@ -270,7 +274,10 @@ class Board:
             v.blocked, v.open = False, None
 
     def on_exception(self, v, number):
-        if number == DB and self.flags(v) & 0x100:
+        """The trap of a step. TF counts as it was when the instruction began,
+        so the POPFQ that clears it has a trap too (AMD APM vol. 2, 24593 Rev.
+        3.46, section 3.1.6, physical p. 516)."""
+        if number == DB:
             if not v.completed:
                 self.exit(v, 'db')
             v.trap, v.completed = True, False
@@ -537,13 +544,17 @@ class Board:
         """One entry of `v` with a trap or an NMI. True when a kick ended it."""
         self.injected += 1
         kicked, v.kicked = v.kicked, False
-        if not kicked:
+        k, count = self.faults.get('lose-last-steps', (None, 0))
+        lost = vector == DB and v.k == k and self.dropped < count and \
+            (self.dropped > 0 or v.m.reg_read(x.UC_X86_REG_RIP) == self.stepped)
+        self.dropped += lost
+        if not kicked and not lost:
             self.take(v, vector)
             v.open = vector
             return False
         self.exit(v, 'kick')
         self.met[vector] += 1
-        if self.faults.get('lose-event') == vector:
+        if lost or self.faults.get('lose-event') == vector:
             v.trap, v.nmi = v.trap and vector != DB, v.nmi and vector != NMI
         elif self.faults.get('event-twice') == vector:
             self.take(v, vector)
@@ -981,12 +992,24 @@ class Replay(unittest.TestCase):
         self.assertEqual(values(board(until=3).lines()[3])['EXTRA'], 0)
 
     def test_event_lost_at_a_kick(self):
-        # a lost trap shows at the next instruction: NOP, CPUID, or the MOV behind the last step
+        # a lost trap shows at the next instruction: NOP, CPUID, or the PUSHFQ behind the last step
         fields = self.fails('EVENTS', 'STEP-LOST', lose_event=DB)
-        self.assertIn(fields['GOT'] - fields['WANT'], (1, 2, 5))
+        self.assertIn(fields['GOT'] - fields['WANT'], (1, 2))
         self.assertEqual((fields['VCPU'], fields['ROUND']), (fields['BY'], fields['BY'] + 1))
         fields = self.fails('EVENTS', 'NMI-LOST', lose_event=NMI)
         self.assertEqual((fields['GOT'] + 1, fields['VCPU']), (fields['WANT'], fields['BY']))
+
+    def test_last_steps_of_a_run_lost(self):
+        # The last trap ends the stepping. When it is lost, TF stays set and the
+        # instructions behind the run trap too: PUSHFQ, AND and the POPFQ that
+        # clears TF, 1, 7 and 1 bytes long. However many of these are lost as
+        # well, the case and its line stay the same. From the fourth on no trap
+        # is left, and the guest finds the step missing itself.
+        for k in range(2):
+            for count, distance in ((1, 1), (3, 9), (4, 1), (15, 1), (16, 1)):
+                fields = self.fails('EVENTS', 'STEP-LOST', k, n=2, lose_last_steps=(k, count))
+                self.assertEqual((fields['GOT'] - fields['WANT'], fields['AT'], fields['ROUND'], fields['BY']),
+                                 (distance, 0, k + 1, k))
 
     def test_event_twice_at_a_kick(self):
         self.fails('EVENTS', 'STEP-EXTRA', event_twice=DB)

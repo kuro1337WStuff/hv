@@ -1731,6 +1731,9 @@ REPEAT SS_STEP_PAIRS
     nop
 ENDM
 ss_stepped_end:                 ; the trap that returns here has cleared TF
+    pushfq                      ; unless it was lost. Then TF ends here, while
+    and dword ptr [rsp], NOT 100h ; A_AT still names the step that is due: each
+    popfq                       ; trap up to that of the POPFQ is STEP-LOST
     mov ebx, SS_APIC
     lea rcx, ss_stepped_end
     mov rax, [r10+A_AT]
