@@ -3,6 +3,13 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_exit_policy_test.c */
 #include <stdio.h>
 #include <string.h>
+#define HV_NPT_HOST_TYPES 1
+#include "../../firmware/stock_npt_types.h"
+#ifndef EFI_PAGE_SIZE
+#define EFI_PAGE_SIZE 4096
+#endif
+#define __readmsr(index) ((void)(index),(UINT64)0)
+#include "../../firmware/fixed_vmcb.h"
 #include "../../firmware/stock_exit_policy.h"
 #include "../../firmware/stock_exit_table.h"
 
@@ -31,7 +38,7 @@ int main(void)
      * the first guest POPF or INT1 ended the run; vector 0 bits 8 and 24
      * (CR8 read and write), which the base set and emulated; and in vector
      * 2 the exception intercepts of #BP, #OF and #PF, which the processor
-     * delivers. */
+     * delivers, and bits 2 and 9, whose effect is undefined. */
     /* Vector 0 (000h): exactly the two CR8 bits left the base value 01100100h.
      * With V_INTR_MASKING, MOV to and from CR8 is the processor's access to
      * V_TPR (APM §15.21.2), so EXITCODE 08h is not expected from this policy
@@ -40,9 +47,16 @@ int main(void)
     CHECK(STOCK_POLICY_VECTOR0==(1u<<20));
     CHECK((STOCK_POLICY_VECTOR0^0x01100100u)==((1u<<8)|(1u<<24)));
     CHECK(STOCK_POLICY_VECTOR1==0xffffffffu);
-    /* Vector 2 (008h): exactly bits 3, 4 and 14 left the base value
-     * FFFFFFFFh; the other 29 exception intercepts are unchanged. */
-    CHECK(STOCK_POLICY_VECTOR2==(0xffffffffu^((1u<<3)|(1u<<4)|(1u<<14)))); /* FFFFBFE7h */
+    /* Vector 2 (008h): exactly bits 2, 3, 4, 9 and 14 left the base value
+     * FFFFFFFFh; the other 27 exception intercepts are unchanged. */
+    CHECK(STOCK_POLICY_VECTOR2==(0xffffffffu^((1u<<2)|(1u<<3)|(1u<<4)|(1u<<9)|(1u<<14)))); /* FFFFBDE3h */
+    /* The effect of exception intercepts 2 and 9 is undefined (APM vol. 2
+     * physical pp. 1004, 1005). The NMI keeps its own intercept, 00Ch bit 1.
+     * The same for the VMCB the images without this policy start from. */
+    CHECK(!(STOCK_POLICY_VECTOR2&0x204u) && (STOCK_POLICY_VECTOR3&(1u<<1)));
+    { static UINT8 vmcb[4096];
+      fixed_vmcb_defaults(vmcb,0x100000);
+      CHECK(FIELD(UINT32,Exceptions)==0xfffffdfbu && (FIELD(UINT32,Intercepts)&(1u<<1))); }
     const uint32_t base_vector3=(1u<<17)|0x0fu|(3u<<14)|(1u<<18)|(1u<<19)|(1u<<22)|(1u<<24)|(0x3fu<<26);
     CHECK(STOCK_POLICY_VECTOR3==(base_vector3&~(1u<<17)));
     CHECK(!(STOCK_POLICY_VECTOR3&(1u<<17)) && !(STOCK_POLICY_VECTOR3&(1u<<16))); /* POPF, PUSHF not requested */
@@ -74,7 +88,7 @@ int main(void)
         CHECK(stock_policy_requested(code,v)==want);
         if (want) { ++requested; CHECK(stock_exit_kind(code)!=StockExitUnlisted); }
     }
-    CHECK(requested==1+32+29+16+14+3);
+    CHECK(requested==1+32+27+16+14+3);
     /* Exits the base handled are all requested, except the two CR8 codes and
      * the three exception intercepts that were dropped (below)... */
     static const uint64_t taken[]={0x14,0x20,0x27,0x30,0x37,0x41,0x46,0x48,0x4d,0x6e,0x72,0x78,0x7b,0x7c,0x7f,0x89,0x400};
@@ -98,12 +112,12 @@ int main(void)
     for (uint64_t code=0x00;code<=0x1f;++code) CHECK(stock_policy_requested(code,v)==(code==0x14));
     CHECK(stock_exit_kind(0x08)==StockExitCrAccess && stock_exit_kind(0x18)==StockExitCrAccess);
     CHECK(stock_exit_kind(0x88)==StockExitOther && !strcmp(stock_exit_find(0x88)->name,"VMEXIT_ICEBP"));
-    /* 43h (#BP), 44h (#OF) and 4Eh (#PF) are the only exception codes that
-     * are not requested: every other code 40h-5Fh still is. Each keeps its
+    /* 42h, 43h (#BP), 44h (#OF), 49h and 4Eh (#PF) are the only exception codes
+     * that are not requested: every other code 40h-5Fh still is. Each keeps its
      * Table C-1 row, name and kind, so one that arrives anyway is a named
      * stop (pinned in stock_exit_dispatch_test). */
     for (uint64_t code=0x40;code<=0x5f;++code)
-        CHECK(stock_policy_requested(code,v)==(code!=0x43 && code!=0x44 && code!=0x4e));
+        CHECK(stock_policy_requested(code,v)==(code!=0x42 && code!=0x43 && code!=0x44 && code!=0x49 && code!=0x4e));
     CHECK(stock_exit_kind(0x4e)==StockExitException && stock_exit_kind(0x43)==StockExitException &&
           stock_exit_kind(0x44)==StockExitException);
     CHECK(!strcmp(stock_exit_find(0x4e)->name,stock_exit_find(0x4d)->name) && stock_exit_find(0x4e)->first<=0x43);

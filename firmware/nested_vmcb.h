@@ -19,6 +19,7 @@
 #define HV_NESTED_VMCB_H
 #include <stddef.h>
 #include <stdint.h>
+#include "vmcb_exceptions.h"
 #ifdef _MSC_VER
 #include <intrin.h>
 /* Freestanding firmware has no C library: use the string intrinsics. */
@@ -284,7 +285,8 @@ static inline void nested_host_restore(uint8_t *vmcb01, const NestedHost *h)
  * Field rules (APM Appendix B offsets):
  *  - intercept words 000h–014h: VMCB12 OR VMCB01 OR mandatory (NV_MANDATORY_EXC,
  *    NV_MANDATORY_3, NV_MANDATORY_4; OR only, so a guest-hypervisor bit can
- *    never clear a host bit); CR8 read/write added
+ *    never clear a host bit), without the undefined exception intercepts 2
+ *    and 9 (vmcb_exceptions.h); CR8 read/write added
  *    when VMCB12 has V_INTR_MASKING = 0, because VMCB02 always runs with
  *    V_INTR_MASKING = 1 and the nested guest must not reach the physical TPR.
  *  - IOPM/MSRPM bases: the host's merged private maps (see nested_merge_map).
@@ -322,7 +324,7 @@ static inline void nested_vmcb02_build(uint8_t *vmcb02, const uint8_t *vmcb12, c
     NESTED_ZERO(vmcb02,NV_PAGE);
     for (unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i) {
         uint32_t v=nv_r32(vmcb12,words[i])|nv_r32(vmcb01,words[i]);
-        if (words[i]==NV_INTERCEPT_EXC) v|=NV_MANDATORY_EXC;
+        if (words[i]==NV_INTERCEPT_EXC) v=(v|NV_MANDATORY_EXC)&VMCB_EXCEPTIONS_ALL;
         if (words[i]==NV_INTERCEPT_3) v|=NV_MANDATORY_3;
         if (words[i]==NV_INTERCEPT_4) v|=NV_MANDATORY_4;
         if (words[i]==NV_INTERCEPT_CR && !(int12&NV_INT_V_INTR_MASKING)) v|=(1u<<8)|(1u<<24);

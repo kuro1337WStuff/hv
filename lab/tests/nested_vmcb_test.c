@@ -122,24 +122,28 @@ static int test_merge(void)
      * every SVM instruction, MONITOR, both MWAIT forms, XSETBV. */
     CHECK(NV_MANDATORY_EXC==0x00020002u && NV_MANDATORY_3==0xdc40000fu && NV_MANDATORY_4==0x00003c7du);
     /* Each single host policy bit survives a VMCB12 that has it clear, and
-     * each single VMCB12 bit reaches VMCB02; nothing else appears. */
+     * each single VMCB12 bit reaches VMCB02; nothing else appears. Exception
+     * intercepts 2 and 9, whose effect is undefined (APM vol. 2 physical
+     * pp. 1004, 1005), never do. */
     for (unsigned i=0;i<6;++i) for (unsigned bit=0;bit<32;++bit) {
+        const uint32_t passed=i==2 && (bit==2 || bit==9) ? 0 : 1u<<bit;
         valid_real(v12); nv_w32(v12,NV_INTERCEPT_3,0); memset(v01,0,sizeof(v01));
         nv_w32(v01,words[i],1u<<bit);
         nested_vmcb02_build(v02,v12,v01,&caps,0,0,0,0);
         for (unsigned j=0;j<6;++j)
-            CHECK(nv_r32(v02,words[j])==(need[j]|(j==4?NV_I4_VMRUN:0)|(j==i?1u<<bit:0)));
+            CHECK(nv_r32(v02,words[j])==(need[j]|(j==4?NV_I4_VMRUN:0)|(j==i?passed:0)));
         memset(v01,0,sizeof(v01));
         nv_w32(v12,words[i],nv_r32(v12,words[i])|(1u<<bit));
         nested_vmcb02_build(v02,v12,v01,&caps,0,0,0,0);
         for (unsigned j=0;j<6;++j)
-            CHECK(nv_r32(v02,words[j])==(need[j]|(j==4?NV_I4_VMRUN:0)|(j==i?1u<<bit:0)));
+            CHECK(nv_r32(v02,words[j])==(need[j]|(j==4?NV_I4_VMRUN:0)|(j==i?passed:0)));
     }
-    /* All-ones host policy with an all-zero request: nothing is cleared. */
+    /* All-ones host policy with an all-zero request: only the two undefined
+     * exception intercepts are cleared. */
     valid_real(v12); nv_w32(v12,NV_INTERCEPT_3,0);
     memset(v01,0,sizeof(v01)); for (unsigned i=0;i<6;++i) nv_w32(v01,words[i],0xffffffffu);
     nested_vmcb02_build(v02,v12,v01,&caps,0,0,0,0);
-    for (unsigned i=0;i<6;++i) CHECK(nv_r32(v02,words[i])==0xffffffffu);
+    for (unsigned i=0;i<6;++i) CHECK(nv_r32(v02,words[i])==(i==2 ? 0xfffffdfbu : 0xffffffffu));
 
     /* Field rules. */
     valid_real(v12); memset(v01,0x5a,sizeof(v01));

@@ -174,10 +174,11 @@ int main(void)
     stock_inject_vec=0xffffffffu; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     CHECK(stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
     /* An intercept the policy does not request is refused as well: every
-     * exception vector, #PF, #BP or #OF alone, with or without an injection. */
+     * exception vector, #PF, #BP, #OF or an undefined bit (2, 9) alone, with or
+     * without an injection. */
     FIELD(UINT32,Exceptions)=0xffffffffu; CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
-    static const unsigned guest_owned[]={14,3,4};
-    for (unsigned n=0;n<3;++n) {
+    static const unsigned guest_owned[]={14,3,4,2,9};
+    for (unsigned n=0;n<5;++n) {
         FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2|(1u<<guest_owned[n]); CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
         stock_inject_vec=guest_owned[n]; CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
         stock_inject_vec=0xffffffffu;

@@ -369,7 +369,7 @@ static void stock_smp_launch(UINTN slot)
     const UINT64 seed = UINT64_C(0xa5000000) | ((UINT64)slot << 16);
     __stosb(vmcb, 0, EFI_PAGE_SIZE);
     __stosb((UINT8 *)frame, 0, EFI_PAGE_SIZE);
-    FIELD(UINT32,Exceptions) = 0xffffffffu;
+    FIELD(UINT32,Exceptions) = VMCB_EXCEPTIONS_ALL;
     FIELD(UINT32,Intercepts) = 0x0fu | (1u << 24) | (1u << 27) | (1u << 28) | (1u << 31);
     FIELD(UINT32,SvmIntercepts) = 0x7f; /* includes the mandatory VMRUN intercept */
     FIELD(UINT64,IopmPa) = (UINTN)stock_smp_shared(StockSmpMaps);

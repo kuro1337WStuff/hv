@@ -67,6 +67,8 @@ static char serial[1 << 16];
 static void (*clock_hook)(void);
 static unsigned clock_hook_reads, publish_after, hook_slot;
 
+static unsigned bad_intercepts; /* probe VMCBs with an undefined exception intercept or without the NMI's */
+
 static void ap_yield(int state)
 {
     ap_state[current] = state;
@@ -202,6 +204,8 @@ void RunGprGuest(UINTN vmcb_pa, UINT64 frame[14])
 {
     UINT8 *vmcb = (UINT8 *)vmcb_pa;
     (void)frame;
+    /* Exception intercepts 2 and 9 are undefined (APM vol. 2 physical pp. 1004, 1005). */
+    bad_intercepts += FIELD(UINT32, Exceptions) != 0xfffffdfbu || !(FIELD(UINT32, Intercepts) & (1u << 1));
     if (current && processor[current].stall_in_probe) { processor[current].stall_in_probe = 0; ap_yield(ApStalled); }
     FIELD(UINT64, ExitCode) = processor[current].probe_fails ? 0x400 : 0x78;
     FIELD(UINT64, Rip) = FixedGuestGpa + 3;
@@ -412,7 +416,7 @@ static int pages_case(void)
 static int bring_up_case(unsigned count)
 {
     machine(count, count > 1 ? 1 : 0);
-    CHECK(!bring_up() && !stock_smp.refusal && StockApCount == count - 1 && !unknown_msrs);
+    CHECK(!bring_up() && !stock_smp.refusal && StockApCount == count - 1 && !unknown_msrs && !bad_intercepts);
     /* The probe hands the first processor its host save area back: the page of
      * the control arena, whatever the guest VMCB's address is. */
     CHECK(processor[0].hsave == (UINTN)w01_page(arena, HostSave));

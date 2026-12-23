@@ -1,6 +1,7 @@
 #ifndef HV_FIXED_VMCB_H
 #define HV_FIXED_VMCB_H
 #include "fixed_npt.h"
+#include "vmcb_exceptions.h"
 
 /* AMD64 APM Vol. 2, Appendix B: offsets from the VMCB page base. */
 enum {
@@ -23,7 +24,7 @@ static const UINT8 fixed_mov_hlt[]={0xb8, MARKER & 0xff, MARKER >> 8, 0xf4};
 /* Called on a zeroed VMCB. Individual smoke profiles may override these defaults. */
 static inline void fixed_vmcb_defaults(UINT8 *vmcb, UINT64 base)
 {
-    FIELD(UINT32,Exceptions)=0xffffffffu;
+    FIELD(UINT32,Exceptions)=VMCB_EXCEPTIONS_ALL;
     FIELD(UINT32,Intercepts)=0x0fu | (1u<<24) | (1u<<27) | (1u<<28) | (1u<<31);
     FIELD(UINT32,SvmIntercepts)=0x7f; /* includes mandatory VMRUN intercept */
     FIELD(UINT64,IopmPa)=base+Iopm*EFI_PAGE_SIZE;

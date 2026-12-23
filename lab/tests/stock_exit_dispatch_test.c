@@ -69,7 +69,7 @@ int main(void)
         CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec),"UNLISTED EXITCODE"));
     }
     /* 2. A listed code whose intercept the policy never set is contained too. */
-    static const UINT64 unrequested[]={0x08,0x18,0x71,0x70,0x88,0x4e,0x43,0x44,0x00,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,0x8f,0x90,0x94,
+    static const UINT64 unrequested[]={0x08,0x18,0x71,0x70,0x88,0x4e,0x42,0x43,0x44,0x49,0x00,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,0x8f,0x90,0x94,
         0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,~UINT64_C(1)};
     for (unsigned i=0;i<sizeof(unrequested)/sizeof(unrequested[0]);++i) {
         FIELD(UINT64,ExitCode)=unrequested[i];
@@ -88,7 +88,7 @@ int main(void)
         }
         if (code==stock_exit_rows[i].last) break;
     }
-    CHECK(routed==95+2); /* 95 requested vector bits + NPF + VMEXIT_INVALID */
+    CHECK(routed==93+2); /* 93 requested vector bits + NPF + VMEXIT_INVALID */
     /* #PF (4Eh), #BP (43h) and #OF (44h) are not intercepted. An exit with
      * one of those codes is the named stop above: no handler runs, CR2 is
      * not loaded from EXITINFO2, and completing the verdict changes
