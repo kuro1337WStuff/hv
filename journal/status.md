@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 387 · Windows reaches its desktop on the in-place form](trials/387.md).** The hypervisor is loaded by the machine's own firmware, takes the running processor in place and lets the disk's own boot manager start Windows. Nothing is emulated. One processor so far, and the log port has to be repaired ([386](trials/386.md)). The fixture and its negatives: [383](trials/383.md), [384](trials/384.md), [385](trials/385.md). The matched arm without the hypervisor: [388](trials/388.md).
+
 **[Trial 382 · Three looks before a running machine is taken in place](trials/382.md).** The first boots of the next form: interrupts go straight to the guest without a loss, and an INIT to a processor that runs a guest can be caught. No operating system yet.
 
 **[Trial 381 · The benchmark on four virtual processors before the change of form](trials/381.md).** The starting value: 8,291,407 exits of a whole run. The next form of the hypervisor starts beneath the machine's own Windows, and the clock, the ports and CPUID no longer leave the guest there. It is in work and has not been booted.
