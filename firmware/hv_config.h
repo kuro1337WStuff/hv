@@ -61,6 +61,20 @@
  * replay, but passed on VMware nested SVM (lab/README.md). All are 0 or absent
  * unless the build sets them, and none has a MASK bit.
  *
+ * HV_SMP_FIXTURE = 3, 4, 5 and 6 (`apstart-high`, `apstart-pages`,
+ * `apstart-io`, `apstart-real`) are negative images of the owner that admits
+ * a started vCPU's first pages (stock_apstart.h): the guest of 1, whose last
+ * part starts vCPU 1 on pages the unchanged board must refuse by name.
+ *
+ * HV_APSTART_OBSERVE (build.cmd word `apstart-observe`) is the observation
+ * image of the start of the other processors (stock_apstart.h): the board that
+ * starts at the reset vector, with HV_STOCK_SMP = 2, prints every step a
+ * started vCPU takes before 64-bit mode, serves its port accesses and counts
+ * its pages and writes without a limit. It is no production board: the FIX
+ * field marks it, it needs HV_BUILD_DEBUG = 1, and it has no MASK bit. 0 unless
+ * the build sets it; with 0 the image holds no code, no state and no string of
+ * it.
+ *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
  * `HV:NPT:REFUSED`, `HV:FWIMAGE:REFUSED`), `HV:FWIMAGE:VOID`, the disk lines
@@ -240,10 +254,11 @@
 #endif
 
 /** Defined only in the multiprocessor fixture images: 1 the guest, 2 its
- * absent-processor variant (the guest differs, the board does not). */
+ * absent-processor variant, 3 to 6 the four whose start pages must be refused
+ * (the guest differs, the board does not; SF_MODE_ in smp_fixture.h). */
 #ifdef HV_SMP_FIXTURE
-#if HV_SMP_FIXTURE != 1 && HV_SMP_FIXTURE != 2
-#error hv_config.h: HV_SMP_FIXTURE is 1 or 2
+#if HV_SMP_FIXTURE < 1 || HV_SMP_FIXTURE > 6
+#error hv_config.h: HV_SMP_FIXTURE is 1 to 6
 #endif
 #if !defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2
 #error hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only
@@ -292,6 +307,25 @@
 #error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only
 #endif
 
+/** 1 only in the observation image of the processor start (stock_apstart.h).
+ * It watches the start code of the guest at the reset vector, so it is not
+ * built with a guest or a fault of another image. */
+#ifndef HV_APSTART_OBSERVE
+#define HV_APSTART_OBSERVE 0
+#endif
+#if HV_APSTART_OBSERVE != 0 && HV_APSTART_OBSERVE != 1
+#error hv_config.h: HV_APSTART_OBSERVE is 0 or 1
+#endif
+#if HV_APSTART_OBSERVE && (!defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2)
+#error hv_config.h: HV_APSTART_OBSERVE is built with HV_STOCK_SMP = 2 only
+#endif
+#if HV_APSTART_OBSERVE && !HV_BUILD_DEBUG
+#error hv_config.h: HV_APSTART_OBSERVE is built with HV_BUILD_DEBUG = 1 only
+#endif
+#if HV_APSTART_OBSERVE && (defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE || HV_TSC_PROBE)
+#error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault or the TSC probe
+#endif
+
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
  * A new component takes the next free bit; a bit is never reused. */
 enum {
@@ -327,7 +361,9 @@ enum {
  * 43h the multiprocessor fixture with HV_FAULT_SMP 1 to 3; 51h the forced-exit
  * guest, 52h its negative and 53h the same guest with the board's own timer
  * dead (HV_FEXIT_EVENTS); 61h the stress guest (HV_SMP_STRESS), 62h to 67h the
- * same with HV_FAULT_SMP 1 to 6. */
+ * same with HV_FAULT_SMP 1 to 6; 70h the observation image of the processor
+ * start (HV_APSTART_OBSERVE); 71h to 74h the multiprocessor fixture with start
+ * pages the board must refuse (HV_SMP_FIXTURE 3 to 6). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -337,6 +373,8 @@ enum {
 #define HV_CFG_FIXTURE (0x61 + HV_FAULT_SMP)
 #elif HV_FAULT_SMP
 #define HV_CFG_FIXTURE (0x40 + HV_FAULT_SMP)
+#elif defined(HV_SMP_FIXTURE) && HV_SMP_FIXTURE > 2
+#define HV_CFG_FIXTURE (0x6e + HV_SMP_FIXTURE)
 #elif defined(HV_SMP_FIXTURE)
 #define HV_CFG_FIXTURE (3 + HV_SMP_FIXTURE)
 #elif HV_FAULT_CLOCK
@@ -349,6 +387,8 @@ enum {
 #define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)
 #elif HV_FEXIT_EVENTS
 #define HV_CFG_FIXTURE (0x50 + HV_FEXIT_EVENTS)
+#elif HV_APSTART_OBSERVE
+#define HV_CFG_FIXTURE 0x70
 #else
 #define HV_CFG_FIXTURE 0
 #endif

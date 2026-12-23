@@ -18,11 +18,8 @@
  * Also with /DHV_BUILD_DEBUG=0, and both again with /DHV_FAULT_DXE_CORE=1: the
  * dxe-core-changed image, where only injected() runs. With /DHV_STOCK_SMP=1 or
  * /DHV_STOCK_SMP=2 the same cases run in the board with per-processor bring-up
- * or with several vCPUs compiled in; that needs the EDK II headers
- * (/Ibuild\tools\edk2\MdePkg\Include /Ibuild\tools\edk2\MdePkg\Include\X64). */
-#if HV_STOCK_SMP
-#include <Uefi.h>
-#endif
+ * or with several vCPUs compiled in, and with /DHV_STOCK_SMP=2
+ * /DHV_APSTART_OBSERVE=1 in the observation image. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -36,7 +33,6 @@ enum { MEM_COMMIT=0x1000, MEM_RESERVE=0x2000, PAGE_NOACCESS=1, PAGE_READWRITE=4 
 #define HV_STOCK_UEFI 1
 #define HV_STOCK_DRAM 1
 #define HV_W01_FLASH_H /* staged flash loading: EFI protocols and build/w01_pin.h */
-#if !HV_STOCK_SMP
 #define EFI_PAGE_SIZE 4096
 #define FALSE 0
 #define TRUE 1
@@ -51,6 +47,25 @@ typedef int32_t INT32;
 typedef int64_t INT64;
 typedef struct EFI_BOOT_SERVICES EFI_BOOT_SERVICES;
 typedef struct EFI_SYSTEM_TABLE EFI_SYSTEM_TABLE;
+#if HV_STOCK_SMP
+/* What the bring-up headers name of UEFI, in place of the EDK II headers: only
+ * the members they use, and none of it is called here. */
+#pragma include_alias(<Uefi.h>, <stdint.h>)
+#define EFIAPI
+#define EFI_SUCCESS 0
+#define EFI_PAGE_SHIFT 12
+#define EFI_MEMORY_DESCRIPTOR_VERSION 1
+#define EFI_MEMORY_RUNTIME 0x8000000000000000ull
+#define MAX_UINT64 UINT64_MAX
+#define MAX_UINTN UINTPTR_MAX
+typedef UINTN EFI_STATUS;
+typedef UINT64 EFI_PHYSICAL_ADDRESS;
+typedef enum { AllocateAnyPages, AllocateMaxAddress } EFI_ALLOCATE_TYPE;
+typedef enum { EfiLoaderData=2 } EFI_MEMORY_TYPE;
+typedef EFI_STATUS (EFIAPI *EFI_ALLOCATE_PAGES)(EFI_ALLOCATE_TYPE type, EFI_MEMORY_TYPE kind, UINTN pages, EFI_PHYSICAL_ADDRESS *at);
+typedef struct { UINT32 Type; EFI_PHYSICAL_ADDRESS PhysicalStart; UINT64 VirtualStart, NumberOfPages, Attribute; } EFI_MEMORY_DESCRIPTOR;
+struct EFI_BOOT_SERVICES { EFI_ALLOCATE_PAGES AllocatePages; };
+struct EFI_SYSTEM_TABLE { UINTN NumberOfTableEntries; struct { UINT8 VendorGuid[16]; void *VendorTable; } *ConfigurationTable; };
 #endif
 
 static UINT64 test_msr(unsigned long index) { (void)index; return 0; }
@@ -301,6 +316,12 @@ static int cold(void)
     memset(arena_bytes,0,sizeof arena_bytes); memset(frame,0,sizeof frame); serial[0]=0;
     memset(&vcpu,0,sizeof vcpu); memset(&second,0,sizeof second); memset(&board,0,sizeof board);
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
+#if HV_STOCK_SMP >= 2
+    stock_apstart_grant_count=0;
+#endif
+#if HV_APSTART_OBSERVE
+    stock_apstart_core_told=FALSE;
+#endif
     if (!q35_low_ram_bind(&stock_ram,(UINTN)dram,Q35_LOW_DRAM_BYTES)) return 0;
     w01_memory(arena);
     cpu(vmcb); cpu(second_vmcb);
@@ -458,6 +479,9 @@ static int served(void)
         CHECK(rights(base)==3 && rights(entry)==5 && rights(base+pages(core)-1)==3);
 #if HV_DBG_BOOT
         CHECK(strstr(serial,"HV:DXECORE:BASE=") && strstr(serial,b==2?":BLOCKS=0000000000000002\r\n":":BLOCKS=0000000000000001\r\n"));
+#endif
+#if HV_APSTART_OBSERVE
+        CHECK(strstr(serial,"HV:APSTART:DXECORE:CHECKED:BASE="));
 #endif
     }
     CHECK((bases[2]>>21)!=((bases[2]+pages(core)-1)>>21)); /* the third address does span two blocks */
@@ -726,6 +750,11 @@ static int volume_owner(void)
     FIELD(UINT8,0x4cb)=3;
     stop=fetch(erased+0x10); CHECK(stop && !strcmp(stop,"PEIFV FAULT") && rights(erased)==3);
     FIELD(UINT8,0x4cb)=0;
+    { const unsigned n=core?0:1; const UINT64 at=MODULE_AT(n);
+      name="volume after an image became void"; CHECK(!phase()); place(n,at); CHECK(!fetch(entry_of(n,at)));
+      CHECK(!store(entry_of(n,at)&~0xfffull,0x7fae0010ull) && stock_pe_record(arena)->voids==1);
+      stop=fetch(erased+0x10); CHECK(stop && !strcmp(stop,"PEIFV NONCODE FETCH") && rights(erased)==3);
+      CHECK(!phase()); place_core(base); }
     name="volume after the core"; CHECK(!fetch(entry_of(core,base)) && !stock_firmware_phase(arena));
     CHECK(!fetch(erased+0x10) && rights(erased)==5 && FIELD(UINT8,TlbControl)==3);
     FIELD(UINT8,0x4cb)=3;
@@ -866,6 +895,11 @@ static int stores(void)
         CHECK(stock_pe_record(arena)->count==2 && stock_dxe_registry_count==2);
         CHECK(!store(high,0x7fae0010ull) && is_void(n,high,high,0x7fae0010ull,1));
     }
+    /* The writer is the image, not the page: the code around the store may lie
+     * in another page than the data. */
+    name="own store from another code page of the image"; CHECK(!phase()); place(n,at[0]); CHECK(!fetch(entry_of(n,at[0])));
+    CHECK((code&~0xfffu)!=(data&~0xfffu) && !store(at[0]+data,at[0]+code));
+    CHECK(rights(at[0]+data)==7 && !serial[0] && stock_pe_record(arena)->count==1);
     name="lines of a boot"; CHECK(!phase()); place(n,at[0]);
     for (unsigned i=0;i<10;++i) {
         CHECK(!fetch(entry_of(n,at[0])) && !store(at[0]+code,0x7fae0010ull) && rights(at[0])==3);
@@ -998,17 +1032,48 @@ static int image_pages(void)
 #undef OF_IMAGE
 }
 
+/* A PEI module with a page behind its code, Pins if there is none. `*end` is
+ * the offset of that page. */
+static unsigned with_data(UINT32 *end)
+{
+    unsigned n=0;
+    UINT32 size;
+    for (;n<Pins;++n) {
+        if (n==core) continue;
+        *end=section_at(n,0x20000000u,&size); *end=(*end+size+0xfff)&~0xfffu;
+        if (*end<pages(n)) break;
+    }
+    return n;
+}
+
+/* The core over two admitted images at once: the last page of one, which holds
+ * data only, and behind it an image of one page that has written itself. None of
+ * the loader's stores faults, so only the grant can void them, and it has to
+ * void both. */
+static int over_two_images(void)
+{
+    UINT32 end=0, size;
+    const unsigned first=with_data(&end);
+    unsigned one=0;
+    while (one<Pins && pages(one)!=0x1000) ++one;
+    CHECK(first<Pins && one<Pins);
+    const UINT64 low=0x7fc40000ull, high=low+pages(first), base=high-0x1000, entry=entry_of(core,base);
+    name="core over two images"; CHECK(!phase());
+    place(first,low); CHECK(!fetch(entry_of(first,low)));
+    place(one,high); CHECK(!fetch(entry_of(one,high)) && !store(high+section_at(one,0x80000000u,&size),entry_of(one,high)));
+    CHECK(rights(base)==3 && rights(high)==7 && stock_pe_record(arena)->count==2 && !(rights(entry)&4));
+    place_core(base); snapshot();
+    for (UINT64 page=low;page<high;page+=0x1000) before[(page-HIGH)>>12]=3;
+    CHECK(!fetch(entry) && stock_pe_record(arena)->count==1 && stock_dxe_registry_count==1 && admitted(core,base));
+    return 0;
+}
+
 /* The data of an admitted image is no code for the rest of the phase, and a
  * block built anew from the registry keeps the rights of the core. */
 static int kept_rights(void)
 {
-    unsigned n=0;
-    UINT32 end=0, size;
-    for (;n<Pins;++n) {
-        if (n==core) continue;
-        end=section_at(n,0x20000000u,&size); end=(end+size+0xfff)&~0xfffu;
-        if (end<pages(n)) break;
-    }
+    UINT32 end=0;
+    const unsigned n=with_data(&end);
     CHECK(n<Pins);
     const UINT64 base=MODULE_AT(n);
     name="fetch from the data of a PEI module"; CHECK(!phase()); place(n,base);
@@ -1111,6 +1176,228 @@ static int audited(void)
       w01_link(arena,W01PdRam+1,(UINTN)((window>>21)&511),StockPePt); CHECK(!stock_npt_owned(vmcb,arena,TRUE)); }
     return 0;
 }
+
+#if HV_STOCK_SMP >= 2
+/* A processor that was started and has not reached 64-bit code: in real mode, in
+ * flat 32-bit code, or with paging on. Its fetch or store at `gpa`; with paging
+ * on, RIP does not name that page. */
+enum { Real, Flat, Paged };
+static const char *started(unsigned mode, UINT64 info1, UINT64 gpa, UINT64 at)
+{
+    UINT8 *const vmcb_of=second_vmcb;
+    second.pre_long=1; second.index=1;
+#define vmcb vmcb_of
+    FIELD(UINT64,Cr0)=mode==Paged?0x80000011u:mode==Flat?0x11u:0x10u;
+    FIELD(UINT64,GuestEfer)=mode==Paged?SVME|0x500:SVME; FIELD(UINT64,Cr4)=mode==Paged?0x20u:0;
+    FIELD(UINT16,Cs+2)=mode==Real?0x9b:0xc9b; FIELD(UINT64,Cs+8)=mode==Real?at&~0xfffull:0;
+#undef vmcb
+    return exits(&second,info1,gpa,mode==Real?at&0xfff:at);
+}
+static const char *start_fetch(unsigned mode, UINT64 at) { return started(mode,FINAL|0x15,at&~0xfffull,mode==Paged?0x40007aull:at); }
+static int stops_as(const char *got, const char *want) { return got && !strcmp(got,want); }
+
+/* The rule between this owner and the one of start pages (stock_apstart.h),
+ * through the board's own order of owners. */
+static int start_pages(void)
+{
+    static const char *const where[3]={"start page under the core's header","start page under the core's code","start page is the core's entry page"};
+    UINT32 size;
+    const UINT32 code=section_at(core,0x20000000u,&size);
+    for (unsigned b=0;b<3;++b) for (unsigned k=0;k<3;++k) for (unsigned changed=0;changed<2;++changed) {
+        const UINT64 base=bases[b], entry=entry_of(core,base);
+        const UINT64 page=k==2 ? entry&~0xfffull : k==1 ? (base+code+size-1)&~0xfffull : base;
+        const UINT64 byte=k==2 ? entry : k==1 ? base+code+size-1 : base+0x20;
+        name=where[k]; CHECK(!phase()); memset(dram+HIGH,0,HighPages*4096ull);
+        CHECK(!start_fetch(Flat,page+0x10) && rights(page)==5 && stock_apstart_granted(page));
+        /* The loader's first store there; without this the core's fetch would not fault. */
+        CHECK(!store(page+0x20,0x7fc60010ull) && rights(page)==3 && FIELD(UINT8,TlbControl)==3);
+        CHECK(stock_npt_owned(vmcb,arena,FALSE));
+        place_core(base); snapshot();
+        if (changed) {
+            dram[byte]^=1;
+            CHECK(refused(fetch(entry),CORE_STOP,"CONTENT"));
+            dram[byte]^=1;
+        }
+        CHECK(!fetch(entry) && admitted(core,base) && stock_pe_record(arena)->core==base);
+    }
+    { const UINT64 base=bases[2], beside=0x7fc33000ull;
+      name="start page beside the core, in its second block"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,beside+0x39) && rights(beside)==5); place_core(base); snapshot();
+      CHECK(!fetch(entry_of(core,base)) && admitted(core,base) && rights(beside)==5); }
+
+    /* An image admitted over a former start page is no start page any more: its
+     * store into its own data leaves the page executable, as for any image. Else
+     * the fetch and the store would take the page from each other for ever. */
+    { const unsigned n=core?0:1; const UINT64 base=MODULE_AT(n), entry=entry_of(n,base);
+      const UINT64 data=base+section_at(n,0x80000000u,&size), page=data&~0xfffull;
+      name="PEI module over a former start page"; CHECK(!phase()); memset(dram+HIGH,0,HighPages*4096ull);
+      CHECK(!start_fetch(Flat,page+0x10) && !store(page+0x20,0x7fb00010ull) && rights(page)==3);
+      place(n,base); snapshot();
+      CHECK(!fetch(entry) && admitted(n,base) && stock_firmware_phase(arena));
+      CHECK(rights(page)==5 && !store(data,entry) && rights(page)==7 && stock_npt_owned(vmcb,arena,FALSE)); }
+
+    name="repeated starts on one page with a counter in it"; CHECK(!phase());
+    for (unsigned n=0;n<3;++n) {
+        CHECK(!start_fetch(Real,0x9f000) && rights(0x9f000)==5 && stock_apstart_grant_count==1);
+        CHECK(!store(0x9f058,0x7fc33083ull) && rights(0x9f000)==3 && stock_npt_owned(vmcb,arena,FALSE));
+    }
+
+    { const UINT64 page=0x7fb00000ull;
+      name="paging on before 64-bit code"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,page+0x39) && !store(page+0x100,0x7fc60010ull) && rights(page)==3);
+      CHECK(!start_fetch(Paged,page) && rights(page)==5 && stock_apstart_grant_count==1);
+      snapshot(); CHECK(refused(start_fetch(Paged,page+0x1000),OTHER_STOP,"STATE"));
+      name="store into its own start page";
+      CHECK(stops_as(started(Flat,FINAL|7,page+0x100,page+0x40),"NESTED PAGE FAULT") && rights(page)==5 && !second.start_flips);
+      CHECK(stops_as(started(Paged,FINAL|7,page+0x100,0x40007a),"NESTED PAGE FAULT") && rights(page)==5 && !second.start_flips); }
+
+    { const UINT64 base=bases[1], entry=entry_of(core,base);
+      name="start page in the loaded core"; CHECK(!phase()); place_core(base); snapshot();
+      CHECK(stops_as(start_fetch(Flat,base+0x10),"NESTED PAGE FAULT") && stops_as(start_fetch(Flat,entry),"NESTED PAGE FAULT"));
+      CHECK(!stock_apstart_grant_count && rights(base)==3 && rights(entry)==3);
+      CHECK(!fetch(entry) && admitted(core,base));
+      name="start page in the core's memory after the phase"; /* no image is judged any more */
+      CHECK(!start_fetch(Flat,base+0x10) && rights(base)==5 && stock_apstart_grant_count==1); }
+    return 0;
+}
+
+/* The loader's store into a former start page finds the core's headers in memory
+ * already. Nothing may enter the core in the registry then: the next start that
+ * splits a block would make the core's code in it executable, and the audit
+ * would refuse the tables. In one block and across a 2 MiB border, with the
+ * second block split before or not. */
+static int core_loaded_over_a_start_page(void)
+{
+    const unsigned n=core?0:1;
+    const UINT64 loader=SHADOW+0x2010, next=0x7fd00000ull;
+    for (unsigned b=1;b<3;++b) for (unsigned split=0;split<2;++split) for (unsigned changed=0;changed<2;++changed) {
+        const UINT64 base=bases[b], entry=entry_of(core,base), page=base+0x2000;
+        name=b==1?"core over a start page in one block":split?"core over a start page, second block split":"core over a start page, second block whole";
+        CHECK((entry&~0x1fffffull)==(next&~0x1fffffull) && ((base^entry)>>21!=0)==(b==2));
+        CHECK(!phase()); memset(dram+HIGH,0,HighPages*4096ull);
+        if (split) { place(n,MODULE_AT(n)); CHECK(!fetch(entry_of(n,MODULE_AT(n)))); }
+        CHECK(!start_fetch(Flat,page+0x10) && rights(page)==5);
+        place_core(base);
+        CHECK(!store(page,loader) && rights(page)==3 && FIELD(UINT8,TlbControl)==3);
+        CHECK(stock_dxe_registry_count==split && stock_npt_owned(vmcb,arena,FALSE));
+#ifndef STOCK_STAGED_PINS
+        { W01ExecPagePin pin={.gpa=PEIFV_PAGE+0x1000}; /* the audit runs before a new page of the PEI volume */
+          hv_sha256(dram+pin.gpa,4096,pin.sha256); stock_pei_exec_pins[0]=pin;
+          CHECK(!fetch(pin.gpa+0x10) && rights(pin.gpa)==5); }
+#endif
+        CHECK(!start_fetch(Flat,next+0x10) && rights(next)==5 && rights(entry)==3);
+        snapshot();
+        if (changed) { dram[entry]^=1; CHECK(refused(fetch(entry),CORE_STOP,"CONTENT")); dram[entry]^=1; }
+        CHECK(!fetch(entry) && admitted(core,base) && rights(next)==5);
+    }
+    return 0;
+}
+
+/* Where the owner of start pages stops and that of images begins: pages that
+ * were start pages, or are in the record, and now belong to an image. */
+static int start_pages_of_images(void)
+{
+    const UINT64 base=bases[1], page=entry_of(core,base)&~0xfffull;
+    { const unsigned n=core?0:1; const UINT64 at=MODULE_AT(n), code=entry_of(n,at)&~0xfffull;
+      name="store of a started vCPU into an image on another's start page"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,code+0x10) && !store(code+0x20,0x7fb00010ull)); stock_apstart_grants[0].vcpu=2;
+      place(n,at); CHECK(!fetch(entry_of(n,at)) && rights(code)==5);
+      CHECK(stops_as(started(Flat,FINAL|7,code+0x100,0x7fb00040ull),"NESTED PAGE FAULT") && rights(code)==5 && !second.start_flips); }
+
+    name="page of its record that holds the loaded core"; CHECK(!phase());
+    CHECK(!start_fetch(Flat,page+0x10) && !store(page+0x20,0x7fc60010ull)); place_core(base);
+    CHECK(stops_as(start_fetch(Flat,page+0x10),"NESTED PAGE FAULT") && rights(page)==3);
+
+    name="page of a core that only its module record names"; CHECK(!phase()); place_core(base); dram[base]=0;
+    CHECK(stops_as(start_fetch(Flat,base+0x2010),"NESTED PAGE FAULT") && rights(base+0x2000)==3 && !stock_apstart_grant_count);
+    dram[base]='M';
+
+    /* The audit counts the record for no page of any admitted image. */
+    { UINT32 end=0; const unsigned second_image=with_data(&end); unsigned first=0;
+      while (first==core || first==second_image) ++first;
+      CHECK(second_image<Pins && first<Pins);
+      const UINT64 data=MODULE_AT(second_image)+end;
+      name="record on a data page of the second image"; CHECK(!phase());
+      place(first,MODULE_AT(first)); CHECK(!fetch(entry_of(first,MODULE_AT(first))));
+      place(second_image,MODULE_AT(second_image)); CHECK(!fetch(entry_of(second_image,MODULE_AT(second_image))));
+      CHECK(stops_as(start_fetch(Flat,data+0x10),"NESTED PAGE FAULT") && rights(data)==3 && !stock_apstart_grant_count);
+      stock_apstart_grants[stock_apstart_grant_count++]=(StockApstartGrant){(UINT32)(data>>12),1};
+      CHECK(rights(data)==3 && stock_npt_owned(vmcb,arena,FALSE));
+      *leaf_of(data)=(stock_ram.backing_pa+data)|5; CHECK(!stock_npt_owned(vmcb,arena,FALSE)); }
+
+    /* The DXE volume's memory: 900000h to 177FFFFh, the first MiB of it in the
+     * block of the PEI volume. */
+    { static const UINT64 volume[3]={0x900000,0xa00000,0x177f000};
+      for (unsigned i=0;i<3;++i) {
+          name="start page in the DXE volume while the phase lasts"; CHECK(!phase());
+          CHECK(stops_as(start_fetch(Flat,volume[i]+0x10),"NESTED PAGE FAULT") && !stock_apstart_grant_count);
+      }
+      name="start page behind the DXE volume"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,0x1780010) && rights(0x1780000)==5 && stock_apstart_grant_count==1);
+      name="start page in the DXE volume's memory after the phase"; CHECK(!phase());
+      place_core(base); CHECK(!fetch(entry_of(core,base)));
+      CHECK(!start_fetch(Flat,0xa00010) && rights(0xa00000)==5 && stock_apstart_grant_count==1); }
+
+    /* A started vCPU that has reached 64-bit code: its stores follow the same
+     * rule as those of the first one. */
+    { const unsigned n=core?0:1; const UINT64 start=0x7fb00000ull, at=MODULE_AT(n), code=entry_of(n,at)&~0xfffull;
+      name="store of a started vCPU in 64-bit code into a start page"; CHECK(!phase()); CHECK(!start_fetch(Flat,start+0x10));
+      cpu(second_vmcb); second.pre_long=0;
+      CHECK(second.index==1 && !exits(&second,FINAL|7,start+0x58,start+0x83) && rights(start)==3 && *(UINT8 *)(second_vmcb+0x5c)==3);
+      name="store of a started vCPU in 64-bit code into an image"; CHECK(!phase()); place(n,at); CHECK(!fetch(entry_of(n,at)));
+      second.index=1;
+      CHECK(!exits(&second,FINAL|7,code+0x100,start+0x83) && rights(code)==3 && *(UINT8 *)(second_vmcb+0x5c)==3);
+      CHECK(!stock_pe_record(arena)->count && !stock_dxe_registry_count && stock_npt_owned(vmcb,arena,FALSE)); }
+
+    /* The fixture guest makes this store; it never enters the phase. */
+    name="store into its own start page outside the phase"; CHECK(cold());
+    CHECK(!start_fetch(Flat,0x7fb00010ull) && !started(Flat,FINAL|7,0x7fb00200ull,0x7fb00040ull));
+    CHECK(rights(0x7fb00000ull)==7 && second.start_flips==1);
+    return 0;
+}
+
+/* A disk command: the guest's MOV to the command register, the AHCI model, the
+ * board's block callback and the copy into guest memory. */
+#define ABAR 0xc1000000ull
+static UINT8 sector[512];
+static unsigned disk_calls;
+static StockDiskResult disk_rw(BOOLEAN write, uint64_t lba, uint32_t count, uint8_t *buf)
+{
+    if (write || lba || count!=1) return StockDiskError;
+    ++disk_calls; memcpy(buf,sector,sizeof sector);
+    return StockDiskOk;
+}
+/* mov [rax],ecx (89h) or mov ecx,[rax] (8Bh) on a register of the controller. */
+static const char *disk_access(UINT8 opcode, UINT32 reg, UINT32 value)
+{
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=opcode; FIELD(UINT8,0xd2)=0x08;
+    FIELD(UINT64,Rax)=ABAR+reg; frame[1]=value;
+    return exits(&vcpu,FINAL|(opcode==0x89?6:4),ABAR+reg,0x7fc60010ull);
+}
+static int disk_before_core(void)
+{
+    static const char STOP[]="DISK COMMAND BEFORE DXE CORE";
+    const UINT64 base=bases[1], to=0x7fb00000ull;
+    UINT8 *const list=dram+DATA+0x9000, *const table=dram+DATA+0xa000;
+    name="disk registers while the phase lasts"; CHECK(!phase());
+    memset(sector,0xa5,sizeof sector); memset(dram+to,0,sizeof sector); disk_calls=0;
+    memset(list,0,32); memset(table,0,0x100);
+    put32(list,5|(1u<<16)); put64(list+8,DATA+0xa000);
+    table[0]=0x27; table[1]=0x80; table[2]=0x25; table[7]=0x40; table[12]=1; /* READ DMA EXT, one sector */
+    put64(table+0x80,to); put32(table+0x8c,sizeof sector-1);
+    board.ports.pci.ahci_bar=(uint32_t)ABAR; board.ports.pci.ahci_cmd=6; board.ports.disk_rw=disk_rw;
+    CHECK(!disk_access(0x89,0x100,(UINT32)(DATA+0x9000)) && board.ports.ahci.pxclb==DATA+0x9000);
+    CHECK(!disk_access(0x8b,0x138,~0u) && !frame[1]);
+    name="disk command while the phase lasts";
+    CHECK(stops_as(disk_access(0x89,0x138,1),STOP) && !disk_calls && !board.ports.ahci.cmd_count && !dram[to]);
+    name="the same store with the controller's memory off"; board.ports.pci.ahci_cmd=0;
+    { const char *got=disk_access(0x89,0x138,1); CHECK(got && !stops_as(got,STOP) && !disk_calls); }
+    board.ports.pci.ahci_cmd=6;
+    name="disk command after the DXE core"; place_core(base); CHECK(!fetch(entry_of(core,base)));
+    CHECK(!disk_access(0x89,0x138,1) && disk_calls==1 && board.ports.ahci.last_ok && !memcmp(dram+to,sector,sizeof sector));
+    return 0;
+}
+#endif
 
 /* The shape rules one by one, and what the relocation table may say. */
 static int shapes(void)
@@ -1223,7 +1510,10 @@ int main(int argc, char **argv)
         printf("stock firmware images: PASS (dxe-core-changed: one code byte changed, refused for its content at three load addresses)\n");
         return 0;
     }
-    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || stores() || reloaded() || kept_rights() || image_pages() || audited()) return 1;
+    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || stores() || reloaded() || over_two_images() || kept_rights() || image_pages() || audited()) return 1;
+#if HV_STOCK_SMP >= 2
+    if (start_pages() || core_loaded_over_a_start_page() || start_pages_of_images() || disk_before_core()) return 1;
+#endif
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,
 #ifdef STOCK_STAGED_PINS
