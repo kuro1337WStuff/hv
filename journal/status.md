@@ -48,6 +48,8 @@
 
 **[Trial 358 · What Windows writes reaches the drive](trials/358.md).** On the branch of #530 a program writes on the board, and the same Windows without the board finds every byte on the drive.
 
+**[Trial 368 · Round 3 in Windows](trials/368.md).** Five branches in one tree, twelve boots on one virtual processor and on four: the forced exit by default with one processor (#536), flushes and errors of the disk (#530), details of the clock chip (#548), a build word for an image without the diagnostic question (#549), and the machine's processor name, topology and family (#539).
+
 **[Trial 360 · The real processor family](trials/360.md).** On the branch of #539 Windows shows the family, model and stepping of the machine, with one processor and with four. In [trial 359](trials/359.md) it did not start, because the board refused a register that Windows then reads.
 
 **[Trial 361 · Restart and power-off by the guest](trials/361.md).** On the branch of #531 both work in the fixture. The first try with Windows, [trial 363](trials/363.md), ended without a restart.
