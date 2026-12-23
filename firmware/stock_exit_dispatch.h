@@ -20,8 +20,9 @@
 
 /** Exception vectors 0-31 (APM vol. 2 Table 8-1): mnemonic and whether the
  * processor pushes an error code (§8.2.x "Error Code Returned"). EVENTINJ
- * must carry EV exactly when the vector defines one, or the guest handler's
- * stack frame is off by eight bytes. */
+ * must carry EV exactly when the processor would push one, or the guest
+ * handler's stack frame is off by it. In real mode it pushes none, whatever
+ * this table says: stock_event_exception() drops the code there. */
 typedef struct { const char *name; uint8_t has_error; } StockExceptionRow;
 static const StockExceptionRow stock_exception_rows[32]={
     {"#DE",0},{"#DB",0},{"NMI",0},{"#BP",0},{"#OF",0},{"#BR",0},{"#UD",0},{"#NM",0},

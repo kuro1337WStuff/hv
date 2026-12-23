@@ -1,5 +1,6 @@
 #include "svm.h"
 #include "../fixed_npt.h"
+#include "../vmcb_exceptions.h"
 #ifdef HV_NPT_BROADCAST
 #include <limine.h>
 #endif
@@ -209,7 +210,7 @@ void cross_init(uint64_t kernel_va, uint64_t kernel_pa)
     }
     for (unsigned i = 0; i < 2; ++i) {
         uint8_t *vmcb = pages.cpu[i].vmcb;
-        FIELD(uint32_t, Exceptions) = UINT32_MAX;
+        FIELD(uint32_t, Exceptions) = VMCB_EXCEPTIONS_ALL;
         FIELD(uint32_t, Intercepts) = 0x0fu | (1u << 24) | (1u << 27) | (1u << 28) | (1u << 31);
         FIELD(uint32_t, SvmIntercepts) = 0x7f; /* includes mandatory VMRUN intercept */
         FIELD(uint64_t, IopmPa) = pa(pages.maps);

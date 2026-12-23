@@ -7,6 +7,7 @@
 #include "w01_flash.h"
 #include "w01_cold.h"
 #include "stock_flash_xip.h"
+#include "stock_memory_type.h"
 #include "stock_shadow_seal.h"
 #include "stock_port_exit.h"
 #include "stock_mmio_exit.h"
@@ -2309,6 +2310,8 @@ static const char *run_standalone_l2(void *reservation)
     w01_reset_state(arena);
     if (!stock_cpu_controls(v->vmcb,arena,vector5)) return "MSR CONTRACT";
     if (!stock_flash_xip_cold(v->vmcb,arena)) return "COLD FLASH OR NPT";
+    reason=stock_memory_first(arena);
+    if (reason) return reason;
     stock_xstate_cold(cpu->banks);
     v->frame[2]=STOCK_CPU_SIGNATURE;
 #ifdef HV_EVENT_FIXTURE
