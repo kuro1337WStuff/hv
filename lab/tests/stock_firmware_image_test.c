@@ -168,9 +168,9 @@ static const char *name="-";
 enum { HighPages=3*512 };
 #define PEIFV_PAGE (W01PeiFvGpa+0x7000ull)
 #define MODULE_AT(i) (0x7fc40000ull+(i)*0x11000ull)
-/* Load addresses of the core: with one and with two processors as observed, and
- * with four, two stacks of 8000h bytes further down: that one spans two blocks. */
-static const UINT64 bases[3]={0x7fc15000ull,0x7fc0a000ull,0x7fbfa000ull};
+/* Load addresses of the core as observed with one, two and four processors
+ * (trials 311, 312 and 302). The last one spans two blocks. */
+static const UINT64 bases[3]={0x7fc15000ull,0x7fc0a000ull,0x7fbf8000ull};
 
 static _Alignas(4096) UINT8 vmcb[4096], second_vmcb[4096];
 static _Alignas(4096) UINT8 arena_bytes[StandaloneGuestPages*4096];
@@ -1580,7 +1580,7 @@ int main(int argc, char **argv)
 #if HV_STOCK_SMP >= 2
     if (start_pages() || core_loaded_over_a_start_page() || start_pages_of_images() || repeats() || disk_before_core()) return 1;
 #endif
-    printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
+    printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBF8000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,
 #ifdef STOCK_STAGED_PINS
            " of the pinned firmware"

@@ -32,7 +32,8 @@
  * Never admitted: the 2 MiB block of the PEI volume, whose seal compares every
  * leaf of the block (w01_seal_exec_page); a page whose leaf is not one the lazy
  * owners manage; with guest paging on before 64-bit code, a page that no vCPU
- * was granted.
+ * was granted here, also when 64-bit code has made it executable: that is not
+ * recorded, so such a page is a stop once its block was written anew.
  *
  * The leaf is changed by the lazy owners' code (stock_dxe_admit.h), so the
  * page is an ordinary lazily admitted page from then on and nothing is undone
