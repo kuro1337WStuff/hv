@@ -52,10 +52,16 @@
  * string of it.
  * HV_SMP_FIXTURE (build.cmd words `smp-fixture` = 1, `smp-fixture-absent` =
  * 2) puts vCPU 0 of the multiprocessor board (HV_STOCK_SMP = 2) into a
- * fixture guest (smp_fixture.h). HV_FAULT_SMP (build.cmd words `nokick` = 1,
- * `editlive` = 2, `noflush` = 3, with that guest 1 only) makes the board break
- * one step of its nested-table protocol, so that it must stop by name. Both
- * are 0 or absent unless the build sets them, and neither has a MASK bit.
+ * fixture guest (smp_fixture.h), HV_SMP_STRESS (`smp-stress`) into the stress
+ * guest (smp_stress.h). HV_FAULT_SMP (build.cmd words `nokick` = 1,
+ * `editlive` = 2, `noflush` = 3, with HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only)
+ * makes the board break one step of its nested-table protocol, so that it must
+ * stop by name. With HV_SMP_STRESS only, 4 (`dropevent`) makes the board lose an
+ * injected event when a kick is outstanding, 5 (`keepvector`) keep a requested
+ * interrupt across an INIT, and 6 (`nearflush`) flush only one other vCPU after a
+ * change of the nested table. The guest has to name 4 and 5; it names 6 on the
+ * replay, but passed on VMware nested SVM (lab/README.md). All are 0 or absent
+ * unless the build sets them, and none has a MASK bit.
  *
  * HV_SMP_FIXTURE = 3, 4, 5 and 6 (`apstart-high`, `apstart-pages`,
  * `apstart-io`, `apstart-real`) are negative images of the owner that admits
@@ -267,18 +273,40 @@
 #endif
 #endif
 
-/** Non-zero only in a negative image of the nested-table protocol: 1 a table
- * change kicks nobody, 2 it edits while a processor is in the guest, 3 an
- * entry misses the flush another vCPU's change asked for. The run loop has all
- * three (stock_uefi.h); another value or another guest is refused below. */
+/** 1 only in the images of the stress guest for several vCPUs. */
+#ifndef HV_SMP_STRESS
+#define HV_SMP_STRESS 0
+#endif
+#if HV_SMP_STRESS != 0 && HV_SMP_STRESS != 1
+#error hv_config.h: HV_SMP_STRESS is 0 or 1
+#endif
+#if HV_SMP_STRESS && (!defined(HV_STOCK_SMP) || HV_STOCK_SMP != 2)
+#error hv_config.h: HV_SMP_STRESS is built with HV_STOCK_SMP = 2 only
+#endif
+#if HV_SMP_STRESS && (defined(HV_SMP_FIXTURE) || defined(HV_EVENT_FIXTURE) || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE)
+#error hv_config.h: HV_SMP_STRESS is not built together with another guest or a fault of the one-processor board
+#endif
+
+/** Non-zero only in a negative image of a board with several vCPUs. Of the
+ * nested-table protocol: 1 a table change kicks nobody, 2 it edits while a
+ * processor is in the guest, 3 an entry misses the flush another vCPU's change
+ * asked for. Of the events: 4 an injected exception or NMI is lost when a kick
+ * is outstanding at the entry. Of the start: 5 an INIT leaves the interrupt
+ * requests as they are (stock_vcpu_start.h). Of the table again: 6 only the vCPU
+ * behind the one that changed it flushes, and the board's own check is blind to
+ * it. The run loop has the others (stock_uefi.h); another value or another guest
+ * is refused below. */
 #ifndef HV_FAULT_SMP
 #define HV_FAULT_SMP 0
 #endif
-#if HV_FAULT_SMP < 0 || HV_FAULT_SMP > 3
-#error hv_config.h: HV_FAULT_SMP is 0 to 3
+#if HV_FAULT_SMP < 0 || HV_FAULT_SMP > 6
+#error hv_config.h: HV_FAULT_SMP is 0 to 6
 #endif
-#if HV_FAULT_SMP && (!defined(HV_SMP_FIXTURE) || HV_SMP_FIXTURE != 1)
-#error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 only
+#if HV_FAULT_SMP >= 4 && !HV_SMP_STRESS
+#error hv_config.h: HV_FAULT_SMP = 4 to 6 is built with the guest HV_SMP_STRESS only
+#endif
+#if HV_FAULT_SMP && !HV_SMP_STRESS && (!defined(HV_SMP_FIXTURE) || HV_SMP_FIXTURE != 1)
+#error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only
 #endif
 
 /** 1 only in the observation image of the processor start (stock_apstart.h).
@@ -296,7 +324,7 @@
 #if HV_APSTART_OBSERVE && !HV_BUILD_DEBUG
 #error hv_config.h: HV_APSTART_OBSERVE is built with HV_BUILD_DEBUG = 1 only
 #endif
-#if HV_APSTART_OBSERVE && (defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE || HV_TSC_PROBE)
+#if HV_APSTART_OBSERVE && (defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE || HV_TSC_PROBE)
 #error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault or the TSC probe
 #endif
 
@@ -334,14 +362,17 @@ enum {
  * reset vector; 31h the TSC probe and 32h its negative (HV_TSC_PROBE); 41h to
  * 43h the multiprocessor fixture with HV_FAULT_SMP 1 to 3; 51h the forced-exit
  * guest, 52h its negative and 53h the same guest with the board's own timer
- * dead (HV_FEXIT_EVENTS); 70h the observation image of the processor start
- * (HV_APSTART_OBSERVE); 71h to 74h the multiprocessor fixture with start pages
- * the board must refuse (HV_SMP_FIXTURE 3 to 6). */
+ * dead (HV_FEXIT_EVENTS); 61h the stress guest (HV_SMP_STRESS), 62h to 67h the
+ * same with HV_FAULT_SMP 1 to 6; 70h the observation image of the processor
+ * start (HV_APSTART_OBSERVE); 71h to 74h the multiprocessor fixture with start
+ * pages the board must refuse (HV_SMP_FIXTURE 3 to 6). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
 #ifdef HV_EVENT_FIXTURE
 #define HV_CFG_FIXTURE HV_EVENT_FIXTURE
+#elif HV_SMP_STRESS
+#define HV_CFG_FIXTURE (0x61 + HV_FAULT_SMP)
 #elif HV_FAULT_SMP
 #define HV_CFG_FIXTURE (0x40 + HV_FAULT_SMP)
 #elif defined(HV_SMP_FIXTURE) && HV_SMP_FIXTURE > 2

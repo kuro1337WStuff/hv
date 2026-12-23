@@ -34,11 +34,37 @@ int main(void)
     rax=1; r10=HV_WIRE_SENTINEL;
     CHECK(stock_wire_dispatch(&rax,&rcx,&rdx,&r8,&r10,&r11,0,&sess,&s,0));
     CHECK(r10==HV_WIRE_REJECTED && rax==HV_WIRE_FAILURE && sess.next_seq==2);
+    /* Slot 35 counts the entries with an injected event where that counter is
+     * compiled in. Elsewhere, and for a count that does not exist, it is
+     * refused and the sequence stays. */
+#if STOCK_EVENT_KICKS
+    stock_event_kicks_book(&s.event_kicks,0,0x61,UINT64_C(0x80000301));                    /* no event */
+    stock_event_kicks_book(&s.event_kicks,UINT64_C(0x80000301),0x41,0);                    /* another exit */
+    stock_event_kicks_book(&s.event_kicks,UINT64_C(0x80000301),0x72,UINT64_C(0x80000301));
+    stock_event_kicks_book(&s.event_kicks,UINT64_C(0x80000202),0x61,UINT64_C(0x7fffffff)); /* a kick, delivered */
+    stock_event_kicks_book(&s.event_kicks,UINT64_C(0x80000202),0x61,UINT64_C(0x80000202)); /* a kick, interrupted */
+    stock_event_kicks_book(&s.event_kicks,UINT64_C(0x80000301),0x61,0);
+    CHECK(s.event_kicks.injected==5 && s.event_kicks.kicked==3 && s.event_kicks.cut==1);
+#endif
+    for (unsigned which=0;which<4;++which) {
+        static const UINT64 count[3]={5,3,1};
+        const int counted=STOCK_EVENT_KICKS && which<3;
+        const UINT32 before=sess.next_seq;
+        rax=1; r10=HV_WIRE_SENTINEL;
+        rcx=stock_wire_pack(HV_WIRE_SLOT_EVENT_KICKS,before,which);
+        CHECK(stock_wire_dispatch(&rax,&rcx,&rdx,&r8,&r10,&r11,0,&sess,&s,0));
+        CHECK(r10==(counted ? HV_WIRE_ACCEPTED : HV_WIRE_REJECTED) && rax==(counted ? count[which] : HV_WIRE_FAILURE));
+        CHECK(sess.next_seq==before+(counted ? 1u : 0u));
+    }
+    rax=1; r10=HV_WIRE_SENTINEL;
+    rcx=stock_wire_pack(36,sess.next_seq,0);
+    CHECK(stock_wire_dispatch(&rax,&rcx,&rdx,&r8,&r10,&r11,0,&sess,&s,0) && r10==HV_WIRE_REJECTED);
     /* Wrong tag rejected. */
     rax=1; r10=HV_WIRE_SENTINEL; r11^=1;
-    rcx=stock_wire_pack(HV_WIRE_SLOT_DIAG,2,0);
+    const UINT32 next=sess.next_seq;
+    rcx=stock_wire_pack(HV_WIRE_SLOT_DIAG,next,0);
     CHECK(stock_wire_dispatch(&rax,&rcx,&rdx,&r8,&r10,&r11,0,&sess,&s,0));
-    CHECK(r10==HV_WIRE_REJECTED && sess.next_seq==2);
+    CHECK(r10==HV_WIRE_REJECTED && sess.next_seq==next);
     /* Retire session. */
     r11=0xABCDEF0123456789ull;
     rax=1; r10=HV_WIRE_SENTINEL;

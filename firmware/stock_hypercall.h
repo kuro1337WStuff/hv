@@ -25,11 +25,18 @@
 #define HV_WIRE_SLOT_SESSION 12u
 #define HV_WIRE_SLOT_DIAG    32u
 #define HV_WIRE_SLOT_CR3VIEW 34u
+/** Board total of the entries with an injected event. The op data selects the
+ * count: 0 all of them, 1 those a kick ended, 2 those of 1 whose delivery was
+ * reported as interrupted (stock_event_kicks.h). RAX only, class DIAG. Refused
+ * like an unassigned slot, without advancing the sequence, where
+ * STOCK_EVENT_KICKS is 0. */
+#define HV_WIRE_SLOT_EVENT_KICKS 35u
 #define HV_WIRE_CLASS_QUERY  0x01u
 #define HV_WIRE_CLASS_MEMRD  0x02u
 #define HV_WIRE_CLASS_MEMWR  0x04u
 #define HV_WIRE_CLASS_DIAG   0x10u
 #include "stock_exit_profile.h" /* slot 33 handler; needs only UINT8/32/64 */
+#include "stock_event_kicks.h"
 
 /** Tiny read-only state backing the diagnostic class (slot 32). */
 typedef struct {
@@ -39,6 +46,9 @@ typedef struct {
      * packed RCX of the most recent one; L0 uses the count to emit one
      * serial receipt per request. */
     UINT64 wire_requests, wire_last_rcx;
+#if STOCK_EVENT_KICKS
+    StockEventKicks event_kicks; /**< sum over the vCPUs, for HV_WIRE_SLOT_EVENT_KICKS */
+#endif
 } StockHvStats;
 
 typedef struct {
@@ -104,7 +114,7 @@ static inline int stock_wire_dispatch(volatile UINT64 *rax, volatile UINT64 *rcx
         *r10 = HV_WIRE_ACCEPTED; *rax = HV_WIRE_ACK;
         return 1;
     }
-    if (slot >= 35) return 1; /* unassigned */
+    if (slot >= 35 && !(STOCK_EVENT_KICKS && slot == HV_WIRE_SLOT_EVENT_KICKS)) return 1; /* unassigned */
     if (slot == 4 || slot == 5 || slot == 6 || slot == 7 || slot == 8 ||
         slot == 9 || slot == 10 || slot == 11 || (slot >= 16 && slot <= 30))
         return 1; /* retired */
@@ -124,6 +134,15 @@ static inline int stock_wire_dispatch(volatile UINT64 *rax, volatile UINT64 *rcx
         if (session->cls != HV_WIRE_CLASS_DIAG ||
             !stock_xprof_wire(data, *rdx, *r8, stats ? stats->exits : 0, &reply,xprof)) return 1;
         *r10 = HV_WIRE_ACCEPTED; *rax = reply;
+        session->next_seq = seq + 1;
+        return 1;
+    }
+#endif
+#if STOCK_EVENT_KICKS
+    if (slot == HV_WIRE_SLOT_EVENT_KICKS) {
+        if (session->cls != HV_WIRE_CLASS_DIAG || data > 2 || !stats) return 1;
+        const StockEventKicks *c = &stats->event_kicks;
+        *r10 = HV_WIRE_ACCEPTED; *rax = data == 0 ? c->injected : data == 1 ? c->kicked : c->cut;
         session->next_seq = seq + 1;
         return 1;
     }

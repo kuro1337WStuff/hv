@@ -503,10 +503,32 @@ static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh
     return 1;
 }
 
-#if defined(HV_SMP_FIXTURE) && defined(HV_STOCK_UEFI)
+#if (defined(HV_SMP_FIXTURE) || HV_SMP_STRESS) && defined(HV_STOCK_UEFI)
 #include "hv_config.h"
 /* ---- firmware glue: vCPU 0's cold VMCB starts in the fixture ---- */
 
+/** Load the start state `cpu` into vCPU 0's cold VMCB and register bank: the
+ * registers smp_fixture_cold() names, and nothing else. Shared with the stress
+ * guest (smp_stress.h). */
+static void smp_fixture_load(UINT8 *vmcb, UINT64 frame[14], const SmpFixtureCpu *cpu)
+{
+    FIELD(UINT64,Cr0)=cpu->cr0; FIELD(UINT64,Cr3)=cpu->cr3; FIELD(UINT64,Cr4)=cpu->cr4;
+    FIELD(UINT64,GuestEfer)=cpu->efer|SVME;
+    for (UINTN seg=Es;seg<=0x450;seg+=16) { /* ES, CS, SS, DS, FS, GS (APM Vol. 2 Table B-2) */
+        FIELD(UINT16,seg)=seg==Cs ? SF_SEL_CODE : SF_SEL_DATA;
+        FIELD(UINT16,seg+2)=seg==Cs ? 0x29b : 0xc93; /* L + P + code | G + D + P + data */
+        FIELD(UINT32,seg+4)=0xffffffffu;
+        FIELD(UINT64,seg+8)=0;
+    }
+    FIELD(UINT8,0x4cb)=0; /* CPL */
+    FIELD(UINT32,0x464)=cpu->gdt_limit; FIELD(UINT64,0x468)=cpu->gdt_base;
+    FIELD(UINT32,0x484)=cpu->idt_limit; FIELD(UINT64,0x488)=cpu->idt_base;
+    FIELD(UINT64,Rip)=cpu->rip; FIELD(UINT64,Rsp)=cpu->rsp; FIELD(UINT64,Flags)=cpu->rflags;
+    *stock_cpu_gpr(vmcb,frame,3)=cpu->rbx;
+}
+#endif
+
+#if defined(HV_SMP_FIXTURE) && defined(HV_STOCK_UEFI)
 /** smp_guest.asm. SfStart..SfEnd is the blob (entry contract beside
  * SfStart), SfApStart and SfApLate the 64-bit entries of the two start
  * pages, SfApFresh that of the pages of part 12, SfGates..SfGatesEnd the IDT
@@ -548,19 +570,7 @@ static const char *smp_fixture_cold(UINT8 *vmcb, UINT64 frame[14])
                            (UINT8 *)(UINTN)refused,SfStart,bytes,SfGates,(UINTN)(SfGatesEnd-SfGates),(UINTN)(SfApStart-SfStart),
                            (UINTN)(SfApLate-SfStart),(UINTN)(SfApFresh-SfStart),HV_SMP_FIXTURE,&cpu))
         return "SMP FIXTURE LAYOUT";
-    FIELD(UINT64,Cr0)=cpu.cr0; FIELD(UINT64,Cr3)=cpu.cr3; FIELD(UINT64,Cr4)=cpu.cr4;
-    FIELD(UINT64,GuestEfer)=cpu.efer|SVME;
-    for (UINTN seg=Es;seg<=0x450;seg+=16) { /* ES, CS, SS, DS, FS, GS (APM Vol. 2 Table B-2) */
-        FIELD(UINT16,seg)=seg==Cs ? SF_SEL_CODE : SF_SEL_DATA;
-        FIELD(UINT16,seg+2)=seg==Cs ? 0x29b : 0xc93; /* L + P + code | G + D + P + data */
-        FIELD(UINT32,seg+4)=0xffffffffu;
-        FIELD(UINT64,seg+8)=0;
-    }
-    FIELD(UINT8,0x4cb)=0; /* CPL */
-    FIELD(UINT32,0x464)=cpu.gdt_limit; FIELD(UINT64,0x468)=cpu.gdt_base;
-    FIELD(UINT32,0x484)=cpu.idt_limit; FIELD(UINT64,0x488)=cpu.idt_base;
-    FIELD(UINT64,Rip)=cpu.rip; FIELD(UINT64,Rsp)=cpu.rsp; FIELD(UINT64,Flags)=cpu.rflags;
-    *stock_cpu_gpr(vmcb,frame,3)=cpu.rbx;
+    smp_fixture_load(vmcb,frame,&cpu);
     HV_LOG_BOOT(
         stock_uart("HV:SMP:FIXTURE:RIP="); stock_uart_hex(cpu.rip);
         stock_uart(":BYTES="); stock_uart_hex(bytes); stock_uart("\r\n");
