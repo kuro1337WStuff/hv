@@ -584,6 +584,9 @@ static void dropped_by_platform(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)
 static void posted_later(UINT8 *vmcb, UINT64 *frame) { dropped_by_platform(vmcb,frame); harness_apic.post_in=5; }
 static void on_its_way(UINT8 *vmcb, UINT64 *frame) { dropped_by_platform(vmcb,frame); harness_apic.reg[StockFexitTimerLvt/16]|=0x1000u; }
 static void spurious_instead(UINT8 *vmcb, UINT64 *frame) { dropped_by_platform(vmcb,frame); harness_apic.spurious=1; }
+/* 50 ms without an exit, and the line about the loss takes 100 ms. */
+static void lost_for_long(UINT8 *vmcb, UINT64 *frame) { dropped_by_platform(vmcb,frame); harness_clock+=480000; }
+static void slow_lost(const char *s) { if (!strcmp(s,"HV:FEXIT:LOST:NOW=")) harness_clock+=1000000; }
 static int check_lost(void)
 {
 #define TOOK {0x60,0,0,0,on_time}
@@ -610,6 +613,19 @@ static int check_lost(void)
         for (unsigned n=1;n<7;++n) CHECK(entry[n].armed); /* the next entry has a count again */
         if (rows[i].lines) CHECK(strstr(harness_serial,":EXIT=0000000000000081:RIP="));
     }
+
+    /* the line names the deadline that was missed; its lateness is in MAXLATE,
+     * the time of the print is not */
+    static const HarnessExit late[]={ {0x60,0,0,0,on_time}, {0x81,0,0,3,lost_for_long}, {0x60,0,0,0,left_over} };
+    CHECK(!cold());
+    vcpu.apic.lvt=(uint32_t)TimerVector|(uint32_t)StockApicPeriodic;
+    harness_serial[0]=0;
+    harness_on_uart=slow_lost;
+    run(late,3);
+    harness_on_uart=NULL;
+    CHECK(entry[1].armed==2*TIMER_NS);
+    CHECK(strstr(harness_serial,"HV:FEXIT:LOST:NOW=0000000000000001:D=00000000001E8480:T="));
+    CHECK(cpu.fexit.maxlate>=48900000 && cpu.fexit.maxlate<50000000);
 
     /* no register is read before the deadline has passed or with nothing
      * armed, and a count that still runs has lost nothing */
