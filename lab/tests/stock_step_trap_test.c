@@ -725,7 +725,7 @@ static int not_completed(void)
         const StockExitResult r=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
         CHECK(r.outcome==StockOutcomeInject);
         CHECK(!stock_exit_complete(vmcb,board.features,r,&vcpu.events,&vcpu.apic));
-        CHECK(FIELD(UINT64,Rip)==CODE && FIELD(UINT32,0x68)==1 && FIELD(UINT64,Dr6)==DR6_BEFORE);
+        CHECK(FIELD(UINT64,Rip)==CODE && !FIELD(UINT32,0x68) && FIELD(UINT64,Dr6)==DR6_BEFORE);
         CHECK((vcpu.events.queued&0x800007ff)==(0x80000300u|cases[n].vector));
     }
     site_name="refusal: CPL 1"; CHECK(cold());

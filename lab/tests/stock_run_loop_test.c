@@ -316,6 +316,28 @@ static int debugctl_and_db(void)
     return 0;
 }
 
+/* A #UD behind MOV SS or STI, whose injected delivery then meets a page that is
+ * not executable yet: the page is admitted and the #UD injected again. */
+static struct { UINT32 event, shadow; } delivered[4];
+static void look_at_shadow(unsigned n)
+{
+    UINT8 *vmcb=page;
+    if (n<4) { delivered[n].event=FIELD(UINT32,0xa8); delivered[n].shadow=FIELD(UINT32,0x68); }
+}
+static void in_shadow(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT32,0x68)=1; }
+static void ud_interrupted(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,0x88)=0x80000306u; }
+static int exception_in_shadow(void)
+{
+    static const HarnessExit script[2]={{0x46,0,0,0,in_shadow},{0x400,(1ull<<32)|0x15,0x600000,0,ud_interrupted}};
+    CHECK(fresh() && harness_ram(0x600000,0x200000));
+    harness_on_entry=look_at_shadow;
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,2);
+    harness_on_entry=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3);
+    for (unsigned i=1;i<3;++i) CHECK(delivered[i].event==0x80000306u && !delivered[i].shadow);
+    return 0;
+}
+
 /* A vCPU that stock_vcpu_ready() has not prepared is refused by name. */
 static int not_ready(void)
 {
@@ -337,7 +359,8 @@ int main(void)
     CHECK(!debug_registers());
     CHECK(!real_time_clock());
     CHECK(!debugctl_and_db());
+    CHECK(!exception_in_shadow());
     CHECK(!not_ready());
-    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer; the guest's real-time clock on the board clock and under the lock; a #DB clears DebugCtl)");
+    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer; the guest's real-time clock on the board clock and under the lock; a #DB clears DebugCtl; an exception ends the interrupt shadow)");
     return 0;
 }

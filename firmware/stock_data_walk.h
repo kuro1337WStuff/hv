@@ -105,7 +105,9 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  *    combination no run has shown. A software interrupt, INT3 or INTO that
  *    the event layer lets re-execute would be a plain restart; it is
  *    refused all the same, conservatively: this check does not look at the
- *    event type;
+ *    event type. An exception the board reflects does not get here, because
+ *    stock_event_exception() ends the shadow; what is left is an event the
+ *    processor delivered itself;
  *  - VM, and every mode outside the list above.
  * Two other gates test the shadow and TF and refuse both:
  * stock_plain_long_mode (the PEI image and shadow admissions) and

@@ -511,6 +511,11 @@ static inline int stock_event_int1(StockEvents *e, int readable, unsigned before
  * exception that pushes one (§15.20, p. 1017). An event impossible for the
  * guest's mode ends VMRUN with VMEXIT_INVALID (p. 1016); the manual does not
  * say whether EV in real mode is one.
+ * The interrupt shadow (VMCB 068h bit 0) ends with the queued exception: it is
+ * "a single-instruction window" (§15.21.5, p. 1019), and what runs next is the
+ * handler. The manual does not name this case; that it ends here is inferred.
+ * A shadow kept would cover the handler's first instruction, and a page fault
+ * of the injected delivery would be refused (stock_lazy_long_profile).
  * @param error Used only when the exception pushes an error code; #DF always pushes zero.
  * @return Null with the event queued for stock_event_enter(), or a terminal
  * stop name (vector 2 or above 31, triple fault, an interrupted external
@@ -555,6 +560,7 @@ static inline const char *stock_event_exception(StockEvents *e, uint8_t *vmcb, S
     if (!stock_event_encode(StockEvtException,vector,stock_event_has_error(vector),error,&image)) return "EVENT ENCODE";
     if (!(STOCK_EVT(uint64_t,StockEvtCr0)&1)) image&=UINT64_C(0xfffff7ff); /* real mode: no EV, no error code */
     e->queued=image; e->queued_soft=(uint8_t)soft; e->queued_next_rip=next; e->queued_rewind=rewind;
+    STOCK_EVT(uint32_t,StockEvtShadow)&=~1u;
     return 0;
 }
 
