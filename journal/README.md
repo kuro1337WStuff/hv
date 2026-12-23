@@ -8,6 +8,14 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[317 · The control pages lie in writeback memory](trials/317.md) — draft #516 at `8699d6b`.** The board now checks the memory type of the pages that VMRUN reads. Four boots of the firmware pass the check on this platform.
+
+**[316 · Windows on four cores from its normal disk](trials/316.md) — #504 at `7623ae1`.** Thirteen declared boots end as declared. Windows runs on four virtual processors with every rule enforced, held for five minutes, and its own event log lists processors 0 to 3.
+
+**[315 · Windows with the forced exit, not judged](trials/315.md) — draft #515 at `686097b`.** A disk command took 4.8 s on the loaded host, and the declared rule does not judge such a boot. The guest's clock kept time in it; the boot has to be repeated.
+
+**[314 · The fixtures of the forced exit](trials/314.md) — draft #515 at `686097b`.** Nine declared boots end as declared.
+
 **[313 · The repaired stress guest](trials/313.md) — #498 at `38d0a31`.** Fifteen declared boots end as declared, on four and on two processors. A lost single step is named in four boots; a lost last step, for which the guest was repaired, did not come up. Not shown: that every processor is flushed after a table change, which this platform does not tell apart.
 
 **[312 · Windows on two processors from its normal disk](trials/312.md) — draft #499 at `850a6b2`.** Eleven declared boots end as declared. Windows reaches its logon script on three images that enforce every rule, holds for up to 300 s, and its own event log lists two processors for each start. Found on the way: the guest starts with the date of its last shutdown. Not shown: more than two processors.
