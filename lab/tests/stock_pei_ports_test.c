@@ -168,6 +168,12 @@ static int disk_error_interrupt(void)
         CHECK(mmio_write(&b,Abar+0x118,4,1) && mmio_write(&b,Abar+0x138,4,1));
         CHECK(b.ahci.cmd_fail==1 && mmio_eq(&b,Abar+0x110,4,1u<<30));
         CHECK(vapic.irr[3]==(cases[i].taken?2u:0u));
+        /* Clearing IS alone leaves PxIS pending: the interrupt comes again. */
+        vapic.irr[3]=0;
+        CHECK(mmio_write(&b,Abar+8,4,1) && vapic.irr[3]==(cases[i].taken?2u:0u));
+        CHECK(mmio_write(&b,Abar+0x110,4,1u<<30) && mmio_write(&b,Abar+8,4,1) && mmio_eq(&b,Abar+8,4,0));
+        vapic.irr[3]=0;
+        CHECK(mmio_eq(&b,Abar+8,4,0) && !vapic.irr[3]);
     }
     vapic.irr[3]=0;
     return 0;

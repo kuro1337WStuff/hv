@@ -276,7 +276,11 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
         if (v&1u) { ahci_zero8(a,sizeof(*a)); a->pxcmd=0; a->pxtfd=0x50; a->pxssts=0x123; }
         else a->ghc=v & ~1u;
     } else if (off==0x08) {
+        /* A cause that is still pending in PxIS sets the bit again (AHCI
+         * 1.3.1, physical p. 118): a command that failed while the driver
+         * handled the one before it keeps its interrupt. */
         a->is &= ~v;
+        if (a->pxie & a->pxis) a->is |= 1u;
     } else if (off==0x100) a->pxclb=v;
     else if (off==0x104) a->pxclbu=v;
     else if (off==0x108) a->pxfb=v;

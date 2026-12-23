@@ -251,6 +251,24 @@ static int write_cache(AhciState *a)
     return 0;
 }
 
+/* A second command fails while the driver's handler is at work on the first:
+ * it clears PxIS, restarts the port, issues the second, and only then clears
+ * IS. The interrupt of the second must be left. */
+static int second_failure(AhciState *a)
+{
+    for (unsigned enabled=0;enabled<2;++enabled) {
+        CHECK(sized(ReadDmaExt,1,0,1,512,512,a) && store(a,0x114,enabled?1u<<30:0));
+        command(1,Table1,0x00,Data1,1); /* NOP: fails without the drive */
+        guest[LongTable+2]=0x00;
+        CHECK(store(a,0x138,1) && a->cmd_fail==1 && load(a,0x08)==enabled);
+        CHECK(store(a,0x110,1u<<30) && store(a,0x118,0x10) && store(a,0x118,0x11));
+        CHECK(store(a,0x138,2) && a->cmd_fail==2 && load(a,0x110)==1u<<30);
+        CHECK(store(a,0x08,1) && load(a,0x08)==enabled);
+        CHECK(store(a,0x110,1u<<30) && store(a,0x08,1) && !load(a,0x08));
+    }
+    return 0;
+}
+
 int main(void)
 {
     AhciState a;
@@ -287,7 +305,7 @@ int main(void)
     feature=0x02; /* enable the write cache: nothing to flush */
     CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
     feature=0;
-    if (long_commands(&a) || transfers(&a) || write_cache(&a)) return 1;
+    if (long_commands(&a) || transfers(&a) || write_cache(&a) || second_failure(&a)) return 1;
     puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }
