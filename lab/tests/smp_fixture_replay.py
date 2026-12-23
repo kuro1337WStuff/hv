@@ -358,9 +358,11 @@ class Board:
             raise Stop('NESTED PAGE FAULT fetch %x' % page)
         high = [p for p in v.granted if p >= 0x100000]
         if page not in v.granted:
-            if 'no-start-limit' not in self.faults and (
-                    len(v.granted) >= APSTART_PAGES or page >= 0x100000 and len(high) >= APSTART_HIGH):
-                raise Stop('AP START PAGE LIMIT %x' % page)
+            if 'no-start-limit' not in self.faults:
+                if len(v.granted) >= APSTART_PAGES:
+                    raise Stop('AP START PAGE LIMIT %x' % page)
+                if page >= 0x100000 and len(high) >= APSTART_HIGH:
+                    raise Stop('AP START HIGH PAGE LIMIT %x' % page)
             v.granted.append(page)
         self.rights[page] = 'rx'
         self.first_fetch.append((v.k, page))

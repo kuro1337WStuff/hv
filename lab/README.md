@@ -650,6 +650,8 @@ The last part, `APSTART` (part 12), starts vCPU 1 twice more on pages nobody has
 | `apstart-pages` | runs through 8 pages with one far jump each, as many as one vCPU may be granted; its start page would be the 9th | `HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000028000:PAGES=0000000000000008`, `AP START PAGE LIMIT` |
 | `apstart-io` | writes a byte to COM1 in real mode, a port the board serves in 64-bit mode | `HV:IOFAIL=` with `:WHY=IOIO PRECONDITION`, `IOIO REFUSED` |
 
+A starting processor has two more limits, which no image reaches: a fifth page from 1 MiB up ends the run with `AP START HIGH PAGE LIMIT`, a ninth write of one start to a start page with `AP START FLIP LIMIT`. The `HV:SMP:STOP:AP START` line before the stop gives the counts.
+
 Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_fixture_replay.py` runs the assembled guest under Unicorn 2.1.4 as two processors over one memory against a model of the board, on several fixed schedules, and checks that a defect of the model ends in the guest line that names it. It also checks that the four negative `apstart-` images stop in the model, and that each prints `PASS` when the model lacks the rule it tests. It runs no hypervisor code and no SVM; its file comment lists what it cannot show.
 
 ### W01: pinned guest firmware reset to SEC (bench A)

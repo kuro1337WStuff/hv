@@ -401,7 +401,7 @@ static int limits(void)
 #if HV_APSTART_OBSERVE
     CHECK(asked(1) && !stop && rights(High+0x10000)==5);
 #else
-    CHECK(asked(1) && stop && !strcmp(stop,"AP START PAGE LIMIT") && rights(High+0x10000)==COLD);
+    CHECK(asked(1) && stop && !strcmp(stop,"AP START HIGH PAGE LIMIT") && rights(High+0x10000)==COLD);
     CHECK(strstr(serial,":PAGES=0000000000000004:HIGH=0000000000000004:FLIPS=0000000000000000\r\n"));
 #endif
     real_at(1,0x1000); CHECK(fetch(1,0x1000));

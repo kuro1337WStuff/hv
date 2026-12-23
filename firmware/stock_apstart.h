@@ -299,8 +299,9 @@ static void stock_apstart_print_limit(const StockVcpu *v, UINT64 page, StockApst
  * @param pins the images of the pinned firmware, `count` of them, as for
  *             stock_firmware_fetch().
  * @param stop receives NULL (the instruction restarts), or the board stop
- *             "AP START PAGE LIMIT" or "AP START FLIP LIMIT", with no leaf
- *             changed and the line of stock_apstart_print_limit() printed.
+ *             "AP START PAGE LIMIT", "AP START HIGH PAGE LIMIT" (from 1 MiB
+ *             up) or "AP START FLIP LIMIT", with no leaf changed and the line
+ *             of stock_apstart_print_limit() printed.
  * @return FALSE when the fault is not one this owner serves: nothing is
  *         changed and *stop is NULL. */
 static BOOLEAN stock_apstart_page(UINT8 *vmcb, StockArena *arena, StockVcpu *v,
@@ -340,7 +341,7 @@ static BOOLEAN stock_apstart_page(UINT8 *vmcb, StockArena *arena, StockVcpu *v,
     if (!known && (c.pages>=STOCK_APSTART_PAGES || (page>=Q35_PC_HOLE_END && c.high>=STOCK_APSTART_HIGH_PAGES))) {
 #endif
         stock_apstart_print_limit(v,page,c);
-        *stop="AP START PAGE LIMIT";
+        *stop=!HV_APSTART_OBSERVE && c.pages<STOCK_APSTART_PAGES ? "AP START HIGH PAGE LIMIT" : "AP START PAGE LIMIT";
         return TRUE;
     }
     if (!stock_lazy_exec_as(vmcb,arena,&v->lazy,TRUE)) return FALSE;
