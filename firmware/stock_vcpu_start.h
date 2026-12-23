@@ -73,7 +73,15 @@ static inline void stock_vcpu_apply_init(StockVcpu *v, StockSmpIpiVcpu *record, 
     UINT8 *vmcb=v->vmcb;
     const int nmi=v->apic.nmi || v->events.nmi_pending || stock_vcpu_nmi_image(v->events.queued) ||
                   stock_vcpu_nmi_image(v->events.submitted) || (FIELD(UINT32,IntControl)&StockEvtVNmi);
+#if HV_FAULT_SMP == 5
+    /* The fault `keepvector`: what was requested before the INIT stays requested. */
+    volatile UINT32 kept[8]; /* volatile: no memcpy call, as in stock_vcpu_apic_cold() */
+    for (unsigned i=0;i<8;++i) kept[i]=v->apic.irr[i];
+#endif
     stock_vcpu_apic_cold(&v->apic,index);
+#if HV_FAULT_SMP == 5
+    for (unsigned i=0;i<8;++i) v->apic.irr[i]=kept[i];
+#endif
     v->apic.nmi=(uint32_t)nmi;
     stock_event_init(&v->events,v->events.features);
     FIELD(UINT64,IntControl)=StockEvtVIntrMasking;
