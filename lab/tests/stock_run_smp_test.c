@@ -243,6 +243,28 @@ static int given_up_entry(void)
     return 0;
 }
 
+#if STOCK_EVENT_KICKS
+/* The counter of the entries with an injected event: the event a kick cut
+ * short is injected again and the kick of that entry finds it delivered, then
+ * one ends in an exit of its own. The first exit reports an interrupted
+ * delivery of an entry that injected nothing, which is not counted. */
+static void ring_three_times(unsigned n) { if (n<3) (void)ring(); }
+static int events_met_by_kicks(void)
+{
+    static const HarnessExit script[6]={{0x61,0,0,0,nmi_in_delivery},{0x61,0,0,0,nmi_in_delivery},{0x61,0,0,0,0},
+                                        {0x4d,0,0,0,0},{0x72,0,0,2,cpuid0},{0x72,0,0,2,cpuid0}};
+    CHECK(setup(2));
+    stock_wire_stats.event_kicks=(StockEventKicks){100,100,100};
+    harness_on_entry=ring_three_times;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,6);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==7);
+    const StockEventKicks *own=&vcpu[0].run.event_kicks, *all=&stock_wire_stats.event_kicks;
+    CHECK(own->injected==3 && own->kicked==2 && own->cut==1);
+    CHECK(all->injected==103 && all->kicked==102 && all->cut==101 && !vcpu[1].run.event_kicks.injected);
+    return 0;
+}
+#endif
+
 /* The stop of a processor that does not hold the lock, raised while this one
  * handles an exit: no further VMRUN. */
 static void stop_in_host(void) { if (harness_entries==1) (void)stock_board_stop_claim(&board.stop,"OTHER PROCESSOR",1); }
@@ -1241,6 +1263,9 @@ int main(void)
     CHECK(!kick_in_guest());
     CHECK(!exit_while_held());
     CHECK(!given_up_entry());
+#if STOCK_EVENT_KICKS
+    CHECK(!events_met_by_kicks());
+#endif
     CHECK(!stop_at_the_top());
     CHECK(!stop_as_the_lock_comes_back());
     CHECK(!stop_before_the_exchange());

@@ -989,9 +989,12 @@ static void stock_board_print_holder(const StockBoard *board)
 
 #if HV_DBG_BOOT
 /* What the run counted, for the first processor once the others are parked or
- * named as silent. A line for each vCPU, then the board's two:
+ * named as silent. Two lines for each vCPU, then the board's two:
  *   HV:SMP:RUN:VCPU=<k>:ENTRIES=<VMRUNs>:SENT=<kicks sent to its processor>
  *     :TAKEN=<NMIs that one took>:PENDING=<1: a kick is outstanding>
+ *   HV:SMP:EVENTS:VCPU=<k>:INJECTED=<of ENTRIES, those with an event in
+ *     EVENTINJ>:KICKED=<of those, the ones a kick ended>:CUT=<of those, the
+ *     ones whose delivery was reported as interrupted> (stock_event_kicks.h)
  *   HV:SMP:CLOCK:CLAMPED=<samples below the board time>:MAXLAG=<the largest
  *     lag, 100 ns units>
  *   HV:SMP:IPI:SENT=<guest messages>:DROPPED=<of those>:STARTUP=<accepted>
@@ -1005,6 +1008,9 @@ static void stock_board_print_run(const StockBoard *board)
         stock_smp_kv("HV:SMP:RUN:VCPU=",k); stock_smp_kv(":ENTRIES=",smp->vcpu[k]->run.entries);
         stock_smp_kv(":SENT=",(UINT64)kick->sent); stock_smp_kv(":TAKEN=",(UINT64)kick->taken);
         stock_smp_kv(":PENDING=",(UINT64)kick->pending); stock_uart("\r\n");
+        const StockEventKicks *met=&smp->vcpu[k]->run.event_kicks;
+        stock_smp_kv("HV:SMP:EVENTS:VCPU=",k); stock_smp_kv(":INJECTED=",met->injected);
+        stock_smp_kv(":KICKED=",met->kicked); stock_smp_kv(":CUT=",met->cut); stock_uart("\r\n");
     }
     stock_smp_kv("HV:SMP:CLOCK:CLAMPED=",board->clock.clamped); stock_smp_kv(":MAXLAG=",board->clock.max_lag); stock_uart("\r\n");
     stock_smp_kv("HV:SMP:IPI:SENT=",board->router.sent); stock_smp_kv(":DROPPED=",board->router.dropped);
@@ -1437,6 +1443,11 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #endif
         if (entered==StockEntryRefused) return "CPU ENTRY REFUSED";
         ++v->run.entries;
+#if STOCK_EVENT_KICKS
+        /* Before stock_event_exited(), which clears `submitted`. */
+        stock_event_kicks_book(&v->run.event_kicks,v->events.submitted,FIELD(UINT64,ExitCode),FIELD(UINT64,0x88));
+        stock_event_kicks_book(&stock_wire_stats.event_kicks,v->events.submitted,FIELD(UINT64,ExitCode),FIELD(UINT64,0x88));
+#endif
         /* Snapshot before emulation, including a terminal fault or refusal. */
         v->run.exitcode=FIELD(UINT64,ExitCode); v->run.info1=FIELD(UINT64,Info1); v->run.info2=FIELD(UINT64,Info2);
         v->run.rip=FIELD(UINT64,Rip); v->run.cs_base=FIELD(UINT64,Cs+8); v->run.rcx=frame[1];

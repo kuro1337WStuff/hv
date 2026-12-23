@@ -458,6 +458,8 @@ HOST_CASES = (
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
     ('stock_clock_fault', ''),
+    ('stock_hypercall', ''), ('stock_hypercall', '/DHV_STOCK_SMP=2'),
+    ('stock_hypercall', '/DHV_STOCK_SMP=2 /DHV_DBG_BOOT=0'),
     ('stock_tsc_probe', '/DHV_TSC_PROBE=1'), ('stock_tsc_probe', '/DHV_TSC_PROBE=2'),
     ('outer_nvme', ''), ('outer_nvme', '/DHV_FAULT_DISK=1'),
     ('stock_ahci_lost', ''),
