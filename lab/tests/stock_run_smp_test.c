@@ -1091,6 +1091,7 @@ static int repeat_setup(unsigned vcpus)
     return 1;
 }
 static void ring_in_second_guest(unsigned n) { if (n==1) (void)ring(); }
+static void interruptible(UINT8 *vmcb, UINT64 *frame) { at_fault_rip(vmcb,frame); FIELD(UINT64,Flags)=0x202; }
 static void other_page_changes(void) { (void)stock_smp_shoot_begin(&smp.shoot); }
 /* An owner that says "handled" and does not grant: planted at the first thing
  * the next pass does, before the vCPU looks. The board stops at the second
@@ -1138,6 +1139,14 @@ static int owner_never_grants(void)
     CHECK(repeat_setup(2));
     on_exchange=take_execute_away; harness_on_entry=ring_in_second_guest;
     stop=harness_run(&board,&cpu[0],&vcpu[0],kicked,3);
+    CHECK(stop && !strcmp(stop,"NPF NOT GRANTED REPEAT") && harness_entries==3);
+    /* Nor does the interrupt window (64h), which a waiting vector asks for. */
+    static const HarnessExit window[3]={FETCH_AGAIN,{0x64,0,0,0,interruptible},FETCH_AGAIN};
+    CHECK(repeat_setup(2));
+    { UINT8 *vmcb=page0; FIELD(UINT64,Flags)=2; }
+    vcpu[0].apic.svr=0x1ff; vcpu[0].apic.irr[Vector>>5]=1u<<(Vector&31);
+    on_exchange=take_execute_away;
+    stop=harness_run(&board,&cpu[0],&vcpu[0],window,3);
     CHECK(stop && !strcmp(stop,"NPF NOT GRANTED REPEAT") && harness_entries==3);
     return 0;
 }
@@ -1337,6 +1346,9 @@ static void store_there(UINT8 *vmcb, UINT64 *frame)
     FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=0x89; FIELD(UINT8,0xd2)=0x03; /* mov [rbx],eax */
 }
 #define STORE_THERE {0x400,(UINT64_C(1)<<32)|6,StoreGpa,0,store_there}
+/* The task priority has eight bits: the board's local APIC refuses this value. */
+static void store_too_much(UINT8 *vmcb, UINT64 *frame) { store_there(vmcb,frame); FIELD(UINT64,Rax)=0x100; }
+#define STORE_REFUSED {0x400,(UINT64_C(1)<<32)|6,StoreGpa,0,store_too_much}
 static const char *remapped(unsigned vcpus, const HarnessExit *script, unsigned exits)
 {
     if (!repeat_setup(vcpus)) return "SETUP";
@@ -1377,6 +1389,19 @@ static int guest_table_changed(void)
     stop=remapped(2,many,12);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==13 && !devices_moved);
     CHECK(count_of("HV:MW:LV=0000000000000015:")==(HV_DBG_NPT ? 4u : 0u));
+    /* Each vCPU has a record of its own. The same access with the same result
+     * by vCPU 1, at the exit that would be vCPU 0's next, is vCPU 1's first. */
+    walk_to[0]=walk_to[1]=ioapic;
+    stop=remapped(2,stores,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && vcpu[0].rewalk.at);
+    vcpu[1].run.entries=vcpu[0].rewalk.at;
+    stop=run_second(stores,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && vcpu[1].rewalk.at==vcpu[0].rewalk.at+1);
+    /* A walk that agrees and a register that refuses: nothing to walk again. */
+    static const HarnessExit refused[2]={STORE_REFUSED,STORE_REFUSED};
+    walk_to[0]=walk_to[1]=apic;
+    stop=remapped(2,refused,2);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==1 && strstr(harness_serial,":MST=0000000000000006:"));
     /* One vCPU: nobody else can have changed the table. */
     walk_to[0]=ioapic;
     stop=remapped(1,stores,4);
