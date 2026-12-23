@@ -681,17 +681,24 @@ static int outside_phase(void)
     CHECK(!fetch(entry) && !stock_firmware_phase(arena));
     CHECK(!fetch(page+0x10) && rights(page)==5 && !strstr(serial,"HV:FWIMAGE"));
 
-    /* The audit accepts the table with the core in it, so the write to the PEI
-     * core's sealed pages stops by name here too, not only before the core. */
-    name="sealed shadow after the core"; CHECK(!phase()); place_core(base);
-    CHECK(!fetch(entry) && stock_npt_owned(vmcb,arena,FALSE));
-    { const char *stop=store(SHADOW+0x7000,entry); CHECK(stop && !strcmp(stop,"SEALED SHADOW WRITE")); }
+    /* The sealed pages of the PEI core: a write stops by name until the DXE
+     * core is admitted, and is an ordinary one from then on, whether or not a
+     * page of no image has run in between. */
+    const unsigned n=core?0:1;
+    name="sealed shadow in the phase"; CHECK(!phase()); place(n,MODULE_AT(n)); CHECK(!fetch(entry_of(n,MODULE_AT(n))));
+    { const char *stop=store(SHADOW+0x7000,entry_of(n,MODULE_AT(n)));
+      CHECK(stop && !strcmp(stop,"SEALED SHADOW WRITE") && rights(SHADOW+0x7000)==5); }
+    for (unsigned other=0;other<2;++other) {
+        name="former PEI core after the phase"; CHECK(!phase()); place_core(base); CHECK(!fetch(entry));
+        if (other) CHECK(!fetch(page+0x10));
+        CHECK(!store(SHADOW+0x7000,entry) && rights(SHADOW+0x7000)==7 && rights(SHADOW)==5);
+    }
 
     /* A store into the core's code: served, the page stays executable, and
      * the audit still accepts the table. */
-    name="store into the core"; CHECK(!store(entry&~0xfffull,entry+0x10) && rights(entry)==7);
+    name="store into the core"; CHECK(!phase()); place_core(base); CHECK(!fetch(entry));
+    CHECK(!store(entry&~0xfffull,entry+0x10) && rights(entry)==7);
     CHECK(stock_npt_owned(vmcb,arena,FALSE));
-    { const char *stop=store(SHADOW+0x7000,entry); CHECK(stop && !strcmp(stop,"SEALED SHADOW WRITE")); }
     return 0;
 }
 
