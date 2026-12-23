@@ -625,6 +625,71 @@ static int breakpoints(void)
     return 0;
 }
 
+/* What is compared: the linear address of a memory operand, every byte of a
+ * port access, RSI for OUTSB and RDI for INSB, and each register on its own. */
+#define HIGH UINT64_C(0x140000000) /* 5 GiB: maps the 2 MiB block that holds the case's physical address */
+static UINT64 high_of(UINT64 gpa)
+{
+    const UINT64 pd=TABLES+0x5000;
+    memset(dram+pd,0,EFI_PAGE_SIZE);
+    put64(TABLES+0x1000+8*(HIGH>>30),pd|3); put64(pd,(gpa&~UINT64_C(0x1fffff))|0x83);
+    return HIGH+(gpa&0x1fffff);
+}
+static int operands(void)
+{
+    static const UINT8 store[2]={0x89,0x03}, load[2]={0x8b,0x03}; /* MOV [RBX],EAX and MOV EAX,[RBX] */
+    static const struct { const char *name; UINT64 gpa, info; const UINT8 *insn; } on[3]={
+        {"device store at another linear address",STOCK_APIC_BASE+0xb0,FINAL|6,store},
+        {"device load at another linear address",STOCK_APIC_BASE+0x30,FINAL|4,load},
+        {"flash store at another linear address",W01_CODE_GPA,FINAL|3,store}};
+    tf=shadow=rf=0;
+    for (unsigned n=0;n<3;++n) {
+        site_name=on[n].name;
+        CHECK(cold());
+        const UINT64 va=high_of(on[n].gpa);
+        /* DR1 has the linear address, DR3 the physical one; both are enabled, for 4 bytes. */
+        test_dr[0]=test_dr[2]=0; test_dr[1]=va; test_dr[3]=on[n].gpa;
+        armed=0x400|(1ull<<2)|(1ull<<6)|(0xfull<<20)|(0xfull<<28);
+        exited(0x400,on[n].info,on[n].gpa,0);
+        FIELD(UINT8,0xd0)=2; memcpy(vmcb+0xd1,on[n].insn,2);
+        *stock_cpu_gpr(vmcb,frame,3)=va; FIELD(UINT64,Rax)=0;
+        const char *stop=stock_page_exit(vmcb,&vcpu,&board,frame);
+        CHECK(!stop && FIELD(UINT64,Rip)==CODE+2 && vcpu.events.queued==DB_EVENT);
+        CHECK(FIELD(UINT64,Dr6)==((DR6_BEFORE&~0xfull)|2u));
+    }
+    site_name="OUT of four bytes";
+    for (unsigned at=0xcf7;at<=0xcfc;++at) {
+        CHECK(cold());
+        test_dr[0]=at; test_dr[1]=test_dr[2]=test_dr[3]=0;
+        armed=0x400|1|(2ull<<16);
+        exited(0x7b,(0xcf8ull<<16)|(1u<<9)|(1u<<6),CODE+1,0); FIELD(UINT64,Rax)=0x80000000u;
+        CHECK(stock_handle_ioio(&ctx,vmcb,frame).outcome==StockOutcomeResume);
+        CHECK(vcpu.events.queued==(at>=0xcf8 && at<=0xcfb ? DB_EVENT : 0));
+    }
+    for (int in=1;in>=0;--in) {
+        site_name=in ? "REP INSB with RSI elsewhere" : "REP OUTSB with RDI elsewhere";
+        CHECK(cold());
+        /* DR0 has the byte that is accessed, DR1 the one the other register names. */
+        test_dr[0]=BUFFER; test_dr[1]=BUFFER+0x800; test_dr[2]=test_dr[3]=0;
+        armed=0x400|1|(1ull<<2)|(3ull<<16)|(3ull<<20);
+        exited(0x7b,in ? (0x511ull<<16)|(1u<<9)|0x1du : 0x05110e1cull,CODE+2,0);
+        frame[1]=1; frame[2]=0x511; frame[5]=BUFFER+(in ? 0 : 0x800); *stock_cpu_gpr(vmcb,frame,6)=BUFFER+(in ? 0x800 : 0);
+        board.ports.item=in ? 0 : STOCK_RAMFB_ITEM; board.ports.offset=0;
+        CHECK(stock_handle_ioio(&ctx,vmcb,frame).outcome==StockOutcomeResume);
+        CHECK(vcpu.events.queued==DB_EVENT && FIELD(UINT64,Dr6)==((DR6_BEFORE&~0xfull)|1u));
+    }
+    site_name="IN, one register of four";
+    for (unsigned n=0;n<4;++n) {
+        CHECK(cold());
+        for (unsigned i=0;i<4;++i) test_dr[i]=i==n ? 0x21 : 0x1000+i;
+        armed=0x400|0x55|(0x2222ull<<16);
+        CHECK(!port_in() && FIELD(UINT64,Dr6)==((DR6_BEFORE&~0xfull)|(1ull<<n)));
+    }
+    armed=GdAndInsn;
+    memset(test_dr,0,sizeof test_dr);
+    return 0;
+}
+
 /* The owners that restart the instruction complete nothing: no trap, the
  * shadow stays. With TF the same: the restarted instruction owes its #DB. */
 static int restart(void)
@@ -720,7 +785,7 @@ int main(void)
         return 2;
     }
     if (every_site() || queued_event() || resume_flag() || predicates() || late_refusals() || rep() || match_rule() ||
-        breakpoints() || restart() || not_completed() || waiting()) return 1;
+        breakpoints() || operands() || restart() || not_completed() || waiting()) return 1;
     puts("stock step trap: PASS (every completion ends the shadow, clears RF and queues one #DB under TF or for the breakpoints its access hits; refusals, restarts and injected faults do not)");
     return 0;
 }

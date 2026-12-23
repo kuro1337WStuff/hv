@@ -66,6 +66,11 @@ static void seam(void);
 #define _InterlockedExchangeAdd(a,b) (seam(),_InterlockedExchangeAdd(a,b))
 #define _InterlockedIncrement64(a) (seam(),_InterlockedIncrement64(a))
 #define _InterlockedCompareExchange(a,b,c) (seam(),_InterlockedCompareExchange(a,b,c))
+/* Every processor has debug registers of its own. */
+static unsigned current;
+static unsigned long long dr_of[5][8];
+#define __writedr(i,v) ((void)(dr_of[current][i]=(unsigned long long)(v)))
+#define __readdr(i) (dr_of[current][i])
 #include "stock_vcpu_harness.h"
 __declspec(dllimport) void *__stdcall ConvertThreadToFiber(void *parameter);
 __declspec(dllimport) void *__stdcall CreateFiber(size_t stack, void (__stdcall *entry)(void *), void *parameter);
@@ -89,7 +94,7 @@ static _Alignas(4096) UINT8 page0[EFI_PAGE_SIZE], long_state[EFI_PAGE_SIZE];
 static StockSmpCpu records[Max];
 static UINT8 *block;
 static void *fiber[Max+1];
-static unsigned current, fibers, cpus, mode, rate, rounds;
+static unsigned fibers, cpus, mode, rate, rounds;
 static int with_events; /* the second pass */
 static int live, nmi[Max+1], parked[Max+1], asleep[Max+1];
 static UINT64 seed, state, steps, limit, trigger;
@@ -162,9 +167,10 @@ static void __stdcall outsider(void *p) /* as a waiter whose bound ran out: clai
 typedef struct {
     unsigned lives, phase, vec, replied, cli, waiting, rounds, tstep, tset, tgot, rwait, rgot, r0, done, halted, bring, page, fetch, op, accesses;
     /* The second pass: the event the next entry owes this guest and its RIP;
-     * RFLAGS to go on with; FS.base; a MOV to DR7 or a repaired WRMSR is under way. */
+     * RFLAGS to go on with; FS.base; a MOV to DR7 or a repaired WRMSR is under way;
+     * a breakpoint is due, 2: together with a single step. */
     UINT64 owed, owed_rip, flags, fs;
-    unsigned dr7, repair, repaired;
+    unsigned dr7, repair, repaired, bp;
     unsigned round, target, point, running, finished; /* modes 7 to 9 */
 } Guest;
 static Guest G[Max];
@@ -172,7 +178,9 @@ static unsigned sent_req[Max][Max], got_req[Max][Max], sent_ack[Max][Max], got_a
 static unsigned done, all, up, rtc_target, rtc_used, spin_all, stopper, bad_stop;
 static UINT64 tlb_sum[Max], wakes, fetches, edits_seen, starts, irqs, refaults;
 static unsigned bad_fetches;
-static UINT64 traps, faults, repairs, dr_writes, cuts;
+static UINT64 traps, faults, repairs, dr_writes, cuts, breaks;
+/* What vCPU `me` keeps in DR0-DR3: register `me` has an address it stores to. */
+static UINT64 dr_own(unsigned me, unsigned i) { return i==me ? STOCK_APIC_BASE+0x80 : UINT64_C(0x5000)*(me+1)+i; }
 #define REQ(i) (0x51u+0x10u*(i))
 #define ACK(j) (0x91u+0x10u*(j))
 enum { TimerVec=0xd2, RtcVec=0xc2, FinVec=0xe2 };
@@ -291,8 +299,16 @@ static int raise_event(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
         g->owed=GP; g->owed_rip=rip;
         return wrmsr_fs(vmcb,frame,UINT64_C(0x800000000000)|me,e);
     default:
-        g->dr7=1; FIELD(UINT64,Dr7)=0x2400u|(me<<16); /* the MOV itself does not exit */
-        return cpuid(vmcb,frame,e);
+        if (rnd()%2) {
+            g->dr7=1; FIELD(UINT64,Dr7)=0x2400u|(me<<16); /* the MOV itself does not exit */
+            return cpuid(vmcb,frame,e);
+        }
+        /* A write breakpoint of 4 bytes in register `me`, also with a single step. */
+        g->bp=1+(unsigned)(rnd()%2);
+        FIELD(UINT64,Dr7)=0x2400u|(1u<<(2*me))|(0xdu<<(16+4*me));
+        FIELD(UINT64,Flags)=g->flags|(g->bp==2 ? 0x100 : 0); FIELD(UINT64,Dr6)=0xffff0ff0u|((me+1)&15u); FIELD(UINT32,0x68)=(UINT32)(rnd()%2);
+        g->owed=DB; g->owed_rip=rip+2;
+        return mmio(vmcb,frame,0x80,0,e);
     }
 }
 static UINT64 cutting[Max];
@@ -304,6 +320,7 @@ static int judge_event(unsigned me, UINT8 *vmcb)
     Guest *g=&G[me];
     const UINT64 event=(FIELD(UINT64,0xa8)>>31)&1 ? FIELD(UINT64,0xa8) : 0;
     if ((me && !(FIELD(UINT64,Cr0)&1)) || !g->lives) { if (event) die("an event of the old life"); return 0; }
+    for (unsigned i=0;i<4;++i) if (dr_of[me][i]!=dr_own(me,i)) die("DR0-DR3 are not this vCPU's");
     if (event!=g->owed) die(g->owed ? "the event of this vCPU is lost, or another one is injected" : "an injected event nobody raised");
     if (g->repaired) {
         if (FIELD(UINT64,Flags)&0x10000) die("RF after a completed WRMSR");
@@ -316,9 +333,12 @@ static int judge_event(unsigned me, UINT8 *vmcb)
     }
     if (!event) return 0;
     if (FIELD(UINT64,Rip)!=g->owed_rip) die("the event at another RIP");
-    if (event==DB && (FIELD(UINT64,Dr6)!=0xffff4ff0u || (FIELD(UINT32,0x68)&1) || (FIELD(UINT64,Flags)&0x10000)))
-        die("DR6, the shadow or RF after a stepped instruction");
+    const UINT64 dr6=g->bp ? 0xffff0ff0u|(1u<<me)|(g->bp==2 ? 0x4000u : 0) : 0xffff4ff0u;
+    if (event==DB && (FIELD(UINT64,Dr6)!=dr6 || (FIELD(UINT32,0x68)&1) || (FIELD(UINT64,Flags)&0x10000)))
+        die("DR6, the shadow or RF after a stepped instruction or a breakpoint");
+    if (g->bp && FIELD(UINT64,Dr7)!=(0x400u|(1u<<(2*me))|(0xdu<<(16+4*me)))) die("DR7 of a queued breakpoint");
     if (harness_nmi_pending && rnd()%2) { cutting[me]=event; ++cuts; return 1; }
+    if (g->bp) { g->bp=0; ++breaks; FIELD(UINT64,Dr7)=0x400; }
     FIELD(UINT64,Flags)=g->flags; g->owed=0;
     if (event==DB) ++traps;
     else { ++faults; if (rnd()%2) g->repair=1; else FIELD(UINT64,Rip)+=2; }
@@ -490,6 +510,10 @@ static void begin_life(unsigned me, UINT8 *vmcb)
         for (unsigned i=Es;i<EFI_PAGE_SIZE;++i) vmcb[i]=long_state[i];
         FIELD(UINT64,Rip)=UINT64_C(0xfffff80000001000)+0x100000u*me;
     }
+    for (unsigned i=0;i<4;++i) {
+        if (dr_of[me][i]) die("DR0-DR3 at the first entry or after INIT");
+        dr_of[me][i]=dr_own(me,i);
+    }
     memset(g,0,sizeof *g); g->lives=1;
     if (with_events) g->fs=FIELD(UINT64,0x448)=UINT64_C(0x10000)*(me+1);
     FIELD(UINT64,Flags)=0x202;
@@ -568,6 +592,7 @@ static int setup(void)
     memset(G,0,sizeof G); memset(sent_req,0,sizeof sent_req); memset(got_req,0,sizeof got_req);
     memset(sent_ack,0,sizeof sent_ack); memset(got_ack,0,sizeof got_ack); memset(arrivals,0,sizeof arrivals); memset(expect,0,sizeof expect);
     done=all=up=spin_all=bad_stop=0; next_page=0; bad_fetches=0;
+    for (unsigned p=0;p<5;++p) for (unsigned i=0;i<8;++i) dr_of[p][i]=0x7777; /* of the host */
     stock_dxe_registry_count=0;
     stock_apstart_grant_count=0;
     if (mode==5 || mode==6 || mode==8) {
@@ -629,8 +654,9 @@ int main(int argc, char **argv)
                (unsigned long long)seeds,(unsigned long long)wakes,(unsigned long long)fetches,(unsigned long long)edits_seen,
                (unsigned long long)starts,(unsigned long long)irqs);
     }
-    printf("  %llu #DB, %llu #GP, %llu repaired writes, %llu DR7 writes, %llu deliveries cut\n",
-           (unsigned long long)traps,(unsigned long long)faults,(unsigned long long)repairs,(unsigned long long)dr_writes,(unsigned long long)cuts);
+    if (seeds>=100 && !breaks) { fprintf(stderr,"no breakpoint was hit\n"); return 1; }
+    printf("  %llu #DB, %llu of them breakpoints, %llu #GP, %llu repaired writes, %llu DR7 writes, %llu deliveries cut\n",
+           (unsigned long long)traps,(unsigned long long)breaks,(unsigned long long)faults,(unsigned long long)repairs,(unsigned long long)dr_writes,(unsigned long long)cuts);
     with_events=0; edits_seen=0; /* an event between two reports would end the record modes 5 and 6 are about */
     for (UINT64 s=from;s<from+seeds;++s) for (unsigned m=5;m<=6;++m) run(m,s);
     if (seeds>=100 && !refaults) { fprintf(stderr,"no fault came again after a lost right: mode 5 showed nothing\n"); return 1; }
