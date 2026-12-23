@@ -40,9 +40,9 @@ int main(void)
     CHECK(get(&b,0x220,4) && !stock_apic_pending(a));
     CHECK(put(&b,0xb0,0) && get(&b,0x120,0) && stock_apic_pending(a)==0x42);
     CHECK(stock_apic_accept(a,0x42) && put(&b,0xb0,0) && !stock_apic_pending(a));
-    /* A mode change under a running count is refused; a divide change
-     * restarts the count from the write (base c26ac33 behaviour). */
-    CHECK(!put(&b,0x320,0x42) && !put(&b,0x390,0) && !put(&b,0x3e0,4));
+    /* A divide change restarts the count from the write (base c26ac33
+     * behaviour). */
+    CHECK(!put(&b,0x390,0) && !put(&b,0x3e0,4));
     CHECK(put(&b,0x3e0,0) && get(&b,0x390,10) && put(&b,0x3e0,0xb) && get(&b,0x390,10));
     CHECK(put(&b,0x380,0) && put(&b,0x320,0x55) && put(&b,0x380,3));
     ns+=3; CHECK(get(&b,0x390,0) && stock_apic_accept(a,0x55) && put(&b,0xb0,0));
@@ -52,6 +52,36 @@ int main(void)
     CHECK(!stock_pei_mmio(&b,STOCK_APIC_BASE+4096+0x320,4,1,&guard));
     --ns; CHECK(!put(&b,0x380,2)); ++ns; CHECK(get(&b,0x380,3));
     ns=UINT64_MAX-2; CHECK(put(&b,0x380,3) && !stock_apic_deadline(a));
+    /* The timer mode changes under a nonzero initial count (APM vol. 2
+     * §16.4.1, physical p. 1130), as Windows does it when it arms its clock. */
+    { Board c={STOCK_XAPIC_COLD}; StockXapic *p=&c.apic; ns=1000;
+      CHECK(put(&c,0xf0,0x1ff) && put(&c,0x3e0,0xb) && put(&c,0x320,0x20042) && put(&c,0x380,100));
+      /* Periodic to one-shot in the third period: its rest runs, one edge, then the end. */
+      ns+=230; CHECK(get(&c,0x390,70) && stock_apic_pending(p)==0x42 && stock_apic_accept(p,0x42) && put(&c,0xb0,0));
+      CHECK(put(&c,0x320,0x43) && get(&c,0x320,0x43) && get(&c,0x380,100) && get(&c,0x390,70) && stock_apic_deadline(p)==ns+70);
+      ns+=69; CHECK(get(&c,0x390,1) && !stock_apic_pending(p));
+      ns+=1; CHECK(get(&c,0x390,0) && stock_apic_pending(p)==0x43 && stock_apic_accept(p,0x43) && put(&c,0xb0,0) && !stock_apic_deadline(p));
+      ns+=500; CHECK(get(&c,0x390,0) && !stock_apic_pending(p));
+      /* The ended one-shot made periodic: it stands until 380h is written, whatever comes between. */
+      CHECK(put(&c,0x320,0x20044) && get(&c,0x390,0) && !stock_apic_deadline(p));
+      ns+=1000; CHECK(get(&c,0x390,0) && !stock_apic_pending(p) && put(&c,0x320,0x44) && put(&c,0x3e0,0) && get(&c,0x390,0));
+      CHECK(put(&c,0x320,0x20044) && put(&c,0x3e0,0xb) && get(&c,0x390,0) && !stock_apic_deadline(p));
+      CHECK(put(&c,0x380,100) && get(&c,0x390,100) && stock_apic_deadline(p)==ns+100);
+      ns+=250; CHECK(get(&c,0x390,50) && stock_apic_accept(p,0x44) && put(&c,0xb0,0));
+      /* At a period's end the timer has just been loaded: one full period more. */
+      ns+=50; CHECK(put(&c,0x320,0x45) && get(&c,0x390,100) && stock_apic_accept(p,0x44) && put(&c,0xb0,0));
+      ns+=99; CHECK(!stock_apic_pending(p)); ns+=1; CHECK(get(&c,0x390,0) && stock_apic_accept(p,0x45) && put(&c,0xb0,0));
+      /* One-shot to periodic before its end: it goes on and is loaded again. */
+      CHECK(put(&c,0x380,100)); ns+=40; CHECK(put(&c,0x320,0x20046) && get(&c,0x390,60) && stock_apic_deadline(p)==ns+60);
+      ns+=60; CHECK(get(&c,0x390,100) && stock_apic_accept(p,0x46) && put(&c,0xb0,0) && stock_apic_deadline(p)==ns+100);
+      /* Masked, with a divide of 4, and the mode changed twice at one moment. */
+      CHECK(put(&c,0x320,0x30046) && put(&c,0x3e0,1) && put(&c,0x380,100)); ns+=530;
+      CHECK(get(&c,0x390,68) && put(&c,0x320,0x10046) && put(&c,0x320,0x30046) && put(&c,0x320,0x47) && get(&c,0x390,68));
+      CHECK(stock_apic_deadline(p)==ns+270); ns+=270; CHECK(get(&c,0x390,0) && stock_apic_accept(p,0x47) && put(&c,0xb0,0));
+      /* Windows' order: 320h in the other mode, 3E0h, 380h. */
+      CHECK(put(&c,0x320,0x200d1) && put(&c,0x3e0,0xb) && put(&c,0x380,1000)); ns+=10;
+      CHECK(put(&c,0x320,0xd1) && put(&c,0x3e0,0xb) && put(&c,0x380,20) && stock_apic_deadline(p)==ns+20);
+      ns+=20; CHECK(get(&c,0x390,0) && stock_apic_accept(p,0xd1) && put(&c,0xb0,0) && !stock_apic_deadline(p)); }
     /* PPR (APM vol. 2 Figure 16-27): TPR with its sub-class while TPR's class
      * is not below the in-service class, else the in-service class alone. */
     { Board c={STOCK_XAPIC_COLD}; StockXapic *p=&c.apic; ns=0;

@@ -26,6 +26,10 @@ typedef struct {
      * Whoever gives a vCPU other than vCPU 0 its model, or resets one to
      * STOCK_XAPIC_COLD, stores it afterwards. */
     uint32_t id;
+    /** The timer has reached zero as a one-shot and was made periodic since:
+     * it stands at zero until the initial count is written again. Without it
+     * the periodic mode would compute a running count from `initial`. */
+    uint32_t spent;
 } StockXapic;
 
 /** The model after reset and INIT (APM vol. 2 Table 16-2), which is also the
@@ -53,7 +57,7 @@ static inline int stock_apic_advance(StockXapic *a, uint64_t ns)
 {
     if (ns<a->last_ns) return 0;
     if (ns==a->last_ns) return 1;
-    if (a->initial && (a->svr & StockApicEnable) && !(a->lvt & StockApicMask)) {
+    if (a->initial && !a->spent && (a->svr & StockApicEnable) && !(a->lvt & StockApicMask)) {
         unsigned sh=stock_apic_shift(a);
         uint64_t before=(a->last_ns-a->load_ns)>>sh, now=(ns-a->load_ns)>>sh;
         int expired=(a->lvt & StockApicPeriodic) ?
@@ -190,19 +194,39 @@ static inline int stock_apic_icr_self(const StockXapic *a, uint32_t low, uint32_
  * the representable epoch. Check already-pending IRR separately. */
 static inline uint64_t stock_apic_deadline(const StockXapic *a)
 {
-    if (!a->initial || !(a->svr & StockApicEnable) || (a->lvt & StockApicMask)) return 0;
+    if (!a->initial || a->spent || !(a->svr & StockApicEnable) || (a->lvt & StockApicMask)) return 0;
     uint64_t period=(uint64_t)a->initial<<stock_apic_shift(a), elapsed=a->last_ns-a->load_ns;
     if (!(a->lvt & StockApicPeriodic) && elapsed>=period) return 0;
     uint64_t delta=period-(elapsed % period);
     return UINT64_MAX-a->last_ns<delta ? 0 : a->last_ns+delta;
 }
 
+/** The guest has changed the timer mode under a nonzero initial count, at the
+ * board time a->last_ns. Windows does it whenever it arms its clock in the
+ * other mode: 320h, 3E0h, 380h, with no stop before (HalpApicTimerArm; trial
+ * 378). The mode says what happens at zero and not what the counter holds now
+ * (APM vol. 2, 24593 Rev. 3.46, §16.4.1, physical p. 1130: a one-shot stops
+ * at zero, the periodic timer is initialized again), so the running count
+ * goes on:
+ *  - to one-shot: the period that runs is the last one;
+ *  - to periodic: a count above zero ends and is loaded again. One that has
+ *    ended stays at zero until 380h is written; the manual does not name this
+ *    case, and Windows writes 380h next. */
+static inline void stock_apic_timer_mode(StockXapic *a, uint32_t lvt)
+{
+    if (!a->initial || a->spent || !((lvt ^ a->lvt) & StockApicPeriodic)) return;
+    const uint64_t period=(uint64_t)a->initial<<stock_apic_shift(a), elapsed=a->last_ns-a->load_ns;
+    if (lvt & StockApicPeriodic) a->spent=elapsed>=period;
+    else a->load_ns+=elapsed-elapsed%period;
+}
+
 /** Handle one decoded 32-bit MMIO operation at a guest physical address.
  * Validate the aperture, access and time before any effect. Unsupported
- * modes stop, including changing the timer mode with a nonzero initial
- * count or disabling the live controller. A changed divide value restarts
- * the count from this write. Guest code may stop/rearm with ICR=0.
- * No write can remap host state; no access retires a CPU instruction. */
+ * modes stop, including disabling the live controller. The timer mode may
+ * change while the timer runs (stock_apic_timer_mode()). A changed divide
+ * value restarts the count from this write. Guest code may stop/rearm with
+ * ICR=0. No write can remap host state; no access retires a CPU
+ * instruction. */
 static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
                                   unsigned width, int input, uint32_t *value)
 {
@@ -222,7 +246,6 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
     case 0x280: if (!input && v) return 0; break; /* write to latch ESR */
     case 0x320:
         if (!input && ((v & ~(StockApicMask|StockApicPeriodic|255u)) ||
-            (a->initial && ((v ^ a->lvt) & StockApicPeriodic)) ||
             (!(a->svr & StockApicEnable) && !(v & StockApicMask)))) return 0;
         break;
     case 0x300: case 0x310: break; /* ICR low/high */
@@ -250,7 +273,7 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
     }
     case 0x0f0: if (input) *value=a->svr; else a->svr=v; break;
     case 0x280: if (input) *value=a->esr; else { a->esr=a->errors; a->errors=0; } break;
-    case 0x320: if (input) *value=a->lvt; else a->lvt=v; break;
+    case 0x320: if (input) *value=a->lvt; else { stock_apic_timer_mode(a,v); a->lvt=v; } break;
     case 0x300: case 0x310: {
         if (input) *value = (reg==0x300)?a->icr_low:a->icr_high;
         else {
@@ -283,11 +306,11 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
         if (input) *value=a->lvlt[k]; else a->lvlt[k]=v;
         break;
     }
-    case 0x380: if (input) *value=a->initial; else { a->initial=v; a->load_ns=ns; } break;
+    case 0x380: if (input) *value=a->initial; else { a->initial=v; a->load_ns=ns; a->spent=0; } break;
     case 0x390: {
         uint64_t ticks=(ns-a->load_ns)>>stock_apic_shift(a);
         if (a->initial && (a->lvt & StockApicPeriodic)) ticks%=a->initial;
-        *value=ticks>=a->initial ? 0 : a->initial-(uint32_t)ticks; break;
+        *value=a->spent || ticks>=a->initial ? 0 : a->initial-(uint32_t)ticks; break;
     }
     case 0x3e0: if (input) *value=a->divide; else { if (v!=a->divide) { a->divide=v; a->load_ns=ns; } } break;
     default: *value=(reg<0x200 ? a->isr : a->irr)[(reg>>4)&7u];
