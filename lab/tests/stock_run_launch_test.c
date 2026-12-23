@@ -29,6 +29,8 @@ static void note(int kind, unsigned index, UINT64 value)
     if (logged_writes<64) { host_log[logged_writes].kind=kind; host_log[logged_writes].index=index; host_log[logged_writes].value=value; }
     ++logged_writes;
 }
+static int machine_nasid=8, machine_svm_edx=0x89;
+static UINT64 machine_vm_cr;
 static void machine_cpuid(int r[4], unsigned leaf)
 {
     r[0]=r[1]=r[2]=r[3]=0;
@@ -43,7 +45,7 @@ static void machine_cpuid(int r[4], unsigned leaf)
     case 0x80000000u: r[0]=(int)0x8000000au; break;
     case 0x80000001u: r[2]=4; r[3]=(int)0xffffffff; break;
     case 0x80000008u: r[0]=48; r[1]=4; break;
-    case 0x8000000au: r[0]=1; r[1]=8; r[3]=0x89; break;
+    case 0x8000000au: r[0]=1; r[1]=machine_nasid; r[3]=machine_svm_edx; break;
     default: break;
     }
 }
@@ -68,7 +70,7 @@ static _Alignas(4096) UINT8 reservation[(size_t)StandaloneGuestPages*W01Page];
 enum { OldHsave=0x1234000, OldVmCr=8 };
 static UINT64 at_msr(unsigned index)
 {
-    return index==0x1b ? 0xfee00900u : index==MSR_HSAVE ? OldHsave : 0;
+    return index==0x1b ? 0xfee00900u : index==MSR_HSAVE ? OldHsave : index==MSR_VM_CR ? machine_vm_cr : 0;
 }
 static int read_flash(const char *path, UINT8 *to, size_t bytes)
 {
@@ -102,9 +104,59 @@ static int host_is_restored(void)
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && logged_writes<64);
     const unsigned vm_cr=last(WriteMsr,MSR_VM_CR), hsave=last(WriteMsr,MSR_HSAVE), efer=last(WriteMsr,MSR_EFER), stgi=last(Stgi,0);
     CHECK(vm_cr<64 && hsave<64 && efer<64 && stgi<64);
-    CHECK(host_log[vm_cr].value==OldVmCr && host_log[hsave].value==OldHsave && host_log[efer].value==0x1d01);
+    CHECK(host_log[vm_cr].value==OldVmCr && host_log[hsave].value==OldHsave && host_log[efer].value==0xd01);
     CHECK(last(Clgi,0)<vm_cr && vm_cr<stgi && hsave<stgi && stgi<efer && !stock_smp.vm_cr_changed);
     CHECK(stock_board.ports.vcpus==1 && !stock_board.smp);
+    return 0;
+}
+/* Before the first entry EFER.SVME is set, then VM_HSAVE_PA names the arena's
+ * save page: VMRUN is #UD without the first (APM vol. 2 physical p. 985). */
+static int svm_is_enabled(void)
+{
+    (void)launch(FALSE);
+    unsigned efer=64, hsave=64;
+    for (unsigned i=0;i<logged_writes && i<64;++i) {
+        if (host_log[i].kind!=WriteMsr) continue;
+        if (host_log[i].index==MSR_EFER && efer==64) efer=i;
+        if (host_log[i].index==MSR_HSAVE && hsave==64) hsave=i;
+    }
+    CHECK(harness_entries==1 && efer<hsave && hsave<64);
+    CHECK((host_log[efer].value&(SVME|0x800))==(SVME|0x800));
+    CHECK(host_log[hsave].value==(UINTN)w01_page((StockArena *)reservation,HostSave));
+    return 0;
+}
+/* A processor on which VMRUN cannot work is refused by name, with no write to
+ * its state and no entry. */
+static int refused(const char *name)
+{
+    const char *stop=launch(FALSE);
+    return stop && !strcmp(stop,name) && !harness_entries && !logged_writes;
+}
+static int host_refusals(void)
+{
+    const UINT64 cr4=harness_cr4;
+    machine_vm_cr=1u<<4; CHECK(refused("HOST SVM MODE")); machine_vm_cr=0; /* SVMDIS */
+    harness_cr4=cr4|(1u<<12); CHECK(refused("HOST SVM MODE"));             /* LA57 */
+    harness_cr4=cr4|(1u<<23); CHECK(refused("HOST SVM MODE"));             /* CET */
+    harness_cr4=cr4;
+    machine_nasid=1; CHECK(refused("NPT NRIP ASID")); machine_nasid=8;     /* no ASID but the host's */
+    machine_svm_edx=0x88; CHECK(refused("NPT NRIP ASID"));                 /* no nested paging */
+    machine_svm_edx=0x81; CHECK(refused("NPT NRIP ASID")); machine_svm_edx=0x89;
+    harness_host_gdt=0; CHECK(refused("HOST GDT")); harness_host_gdt=1;
+    CHECK(!refused("HOST GDT") && harness_entries==1);
+    return 0;
+}
+/* Memory that is not writeback by the PAT ends the launch before any entry and
+ * before the host's state is touched. */
+static int memory_type_refused(void)
+{
+    const UINT64 good=harness_pat;
+    harness_pat=(good&~0xffull)|4; /* PA0 = WT */
+    const char *stop=launch(FALSE);
+    harness_pat=good;
+    CHECK(stop && !strcmp(stop,"CONTROL MEMORY TYPE") && !harness_entries && !logged_writes);
+    CHECK(strstr(harness_serial,"HV:MEMTYPE:REFUSED:CPU=0000000000000000:VMCB:PA=") &&
+          strstr(harness_serial,":MTRR=0000000000000006:PAT=0000000000000004\r\n"));
     return 0;
 }
 /* A bring-up that changed nothing has nothing put back. */
@@ -122,8 +174,12 @@ int main(void)
     CHECK(read_flash("build\\w01\\W01CODE.FD",flash+W01VarsBytes,W01CodeBytes));
     CHECK(harness_dram() && q35_low_ram_bind(&stock_ram,(UINTN)harness_dram(),Q35_LOW_DRAM_BYTES) && harness_ram(0,W01Page));
     harness_on_msr=at_msr; harness_host_gdt=1;
+    harness_efer=0xd01; /* without SVME: the launch has to set it */
     CHECK(!host_is_restored());
     CHECK(!nothing_to_restore());
+    CHECK(!memory_type_refused());
+    CHECK(!svm_is_enabled());
+    CHECK(!host_refusals());
     puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it)");
     return 0;
 }

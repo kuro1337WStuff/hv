@@ -153,6 +153,26 @@ int main(void)
     FIELD(UINT64,MsrpmPa)+=EFI_PAGE_SIZE;
     FIELD(UINT64,IopmPa)+=EFI_PAGE_SIZE; CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
     FIELD(UINT64,IopmPa)-=EFI_PAGE_SIZE;
+    /* What else VMRUN refuses or would act on (APM vol. 2 physical pp. 989,
+     * 1012, 1034-1037, 1042, 1076, 1120), one field at a time. 090h: NP_ENABLE
+     * alone, not SEV, SSS, GMET, GAAT or paging-write; ASID 1; no clean bit;
+     * EFER with SVME and CR4, both inside the virtual CPU. */
+#define READY() stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec)
+    CHECK(READY());
+    for (unsigned bit=0;bit<64;++bit) {
+        const UINT64 one_bit=UINT64_C(1)<<bit;
+        FIELD(UINT64,NpEnable)=1^one_bit; CHECK(!READY()); FIELD(UINT64,NpEnable)=1;
+        if (bit<32) {
+            FIELD(UINT32,Asid)=1^(UINT32)one_bit; CHECK(!READY()); FIELD(UINT32,Asid)=1;
+            FIELD(UINT32,0xc0)=(UINT32)one_bit; CHECK(!READY()); FIELD(UINT32,0xc0)=0;
+        }
+        FIELD(UINT64,0xb8)=one_bit; CHECK(!READY()); FIELD(UINT64,0xb8)=0;
+        FIELD(UINT64,GuestEfer)=SVME^one_bit; CHECK(READY()==(bit==0 || bit==8 || bit==10 || bit==11));
+        FIELD(UINT64,GuestEfer)=SVME;
+        FIELD(UINT64,Cr4)=one_bit; CHECK(READY()==((0x6f8u>>bit&1) && bit<32)); FIELD(UINT64,Cr4)=0;
+    }
+    CHECK(READY());
+#undef READY
     /* The maps are the board's, in the arena, wherever the VMCB lies: this one
      * is outside it and passes above. A VMCB that names a map at its own
      * address plus the arena's offset, or anywhere else, is refused, for each
@@ -174,10 +194,11 @@ int main(void)
     stock_inject_vec=0xffffffffu; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     CHECK(stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
     /* An intercept the policy does not request is refused as well: every
-     * exception vector, #PF, #BP or #OF alone, with or without an injection. */
+     * exception vector, #PF, #BP, #OF or an undefined bit (2, 9) alone, with or
+     * without an injection. */
     FIELD(UINT32,Exceptions)=0xffffffffu; CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
-    static const unsigned guest_owned[]={14,3,4};
-    for (unsigned n=0;n<3;++n) {
+    static const unsigned guest_owned[]={14,3,4,2,9};
+    for (unsigned n=0;n<5;++n) {
         FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2|(1u<<guest_owned[n]); CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
         stock_inject_vec=guest_owned[n]; CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
         stock_inject_vec=0xffffffffu;
