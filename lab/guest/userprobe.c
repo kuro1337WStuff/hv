@@ -607,6 +607,7 @@ static int case_ticks(Text *t, unsigned unused)
 /* ---- spin-sleep ---- */
 #define SPIN_LIMIT_MS 1000u
 #define SPIN_SECONDS 5u
+#define SPIN_LEAST_ROUNDS 20000000ull /* if another program ran during the calibration, its turns made the rounds look slow */
 static HANDLE spin_running;
 static volatile LONG spin_stop;
 static volatile UINT64_ spin_rounds;
@@ -627,7 +628,7 @@ static DWORD WINAPI spin_main(void *unused)
 
 /** One processor: this thread sleeps for 1 ms while another one gives its turn away in a loop. The sleep ends only by a
  * clock interrupt, and nothing in that loop leaves a guest. A board that raises a due timer at an exit only never ends
- * the sleep. The loop has a bound of about 5 s in rounds, so the case ends by itself: then the processor idles, which is
+ * the sleep. The loop has a bound of rounds, so the case ends by itself: then the processor idles, which is
  * an exit. OK: the sleep ended within the limit and before the bound. ROUNDS = OF: only the bound ended it. With several
  * processors another one can bring the clock interrupt, so WRONG is certain on a board with one processor only. */
 static int case_spin_sleep(Text *t, unsigned unused)
@@ -637,6 +638,7 @@ static int case_spin_sleep(Text *t, unsigned unused)
     const DWORD_PTR anywhere = stay();
     const double tsc_per_us = calibrate(batch_switch, &batches);
     spin_most = (UINT64_)(SPIN_SECONDS * batches * 1000);
+    if (spin_most < SPIN_LEAST_ROUNDS) spin_most = SPIN_LEAST_ROUNDS;
     spin_rounds = 0;
     spin_stop = 0;
     spin_running = new_event();
