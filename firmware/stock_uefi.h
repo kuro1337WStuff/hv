@@ -777,7 +777,7 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
     (void)frame;
     UINT64 nr=FIELD(UINT64,NextRip), ip=FIELD(UINT64,Rip);
     if (FIELD(UINT64,Flags)&0x100u) return stock_exit_terminal("HLT WITH TF","UNH");
-    (void)stock_event_insn_done(&c->vcpu->events,vmcb,(nr>ip && nr<=ip+15)?nr:ip+1); /* refuses only with TF */
+    (void)stock_event_insn_done(&c->vcpu->events,vmcb,(nr>ip && nr<=ip+15)?nr:ip+1,0); /* refuses only with TF */
 #if HV_STOCK_SMP >= 2
     /* Step B of the next pass finds the vCPU halted and waits. */
     if (c->board->smp) { c->vcpu->halted=1; return stock_exit_resume(); }

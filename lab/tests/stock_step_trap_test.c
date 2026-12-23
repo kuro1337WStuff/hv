@@ -46,6 +46,8 @@ typedef struct EFI_SYSTEM_TABLE EFI_SYSTEM_TABLE;
 static UINT64 test_clock;
 static UINT64 test_msr(unsigned long index) { return index==0x40000020ul ? (test_clock+=1000) : 0; }
 #define __readmsr(index) test_msr(index)
+static UINT64 test_dr[4]; /* the guest's DR0-DR3 in this processor */
+#define __readdr(index) test_dr[index]
 
 /* The cold map reads CPUID and the MTRRs through two seams; model one
  * write-back range over everything, as event_fixture_test.c does. */
@@ -184,13 +186,15 @@ static int cold(void)
 }
 
 static UINT64 pending; /* an event already queued when the exit is handled */
+enum { GdAndInsn=0x2401 };          /* GD and an instruction breakpoint, which no owner refuses */
+static UINT64 armed=GdAndInsn;      /* DR7 at the exit */
 /* A fresh exit at RIP = CODE; TF, RF and the shadow as the case asks. */
 static void exited(UINT64 code, UINT64 info1, UINT64 info2, UINT64 next)
 {
     FIELD(UINT64,ExitCode)=code; FIELD(UINT64,Info1)=info1; FIELD(UINT64,Info2)=info2;
     FIELD(UINT64,Rip)=CODE; FIELD(UINT64,NextRip)=next; FIELD(UINT64,0x88)=0; FIELD(UINT32,0xa8)=0;
     FIELD(UINT32,0x68)=shadow; FIELD(UINT64,Flags)=2|(tf?0x100u:0u)|(rf?0x10000u:0u); FIELD(UINT64,Dr6)=DR6_BEFORE;
-    FIELD(UINT64,Dr7)=0x2401; /* GD and an instruction breakpoint, which no owner refuses */
+    FIELD(UINT64,Dr7)=armed;
     vcpu.events.queued=pending; vcpu.events.queued_soft=0;
 }
 
@@ -376,6 +380,8 @@ static int queued_event(void)
         memcpy(buffer,dram+BUFFER,sizeof buffer);
         memcpy(tables,dram+TABLES,sizeof tables);
         const StockXapic held=vcpu.apic;
+        board.ports.pic.master.imr=0xa5; /* IN 21h reads it, OUT 21h writes 0 */
+        const Pic8259 pic=board.ports.pic;
         pending=other;
         const char *stop=sites[n].run();
         pending=0;
@@ -385,6 +391,7 @@ static int queued_event(void)
         CHECK(FIELD(UINT64,Rip)==CODE && FIELD(UINT32,0x68)==1 && FIELD(UINT64,Dr6)==DR6_BEFORE && vcpu.events.queued==other);
         CHECK(!memcmp(buffer,dram+BUFFER,sizeof buffer));
         CHECK(!memcmp(tables,dram+TABLES,sizeof tables) && !memcmp(&held,&vcpu.apic,sizeof held));
+        CHECK(!memcmp(&pic,&board.ports.pic,sizeof pic));
         if (FIELD(UINT64,ExitCode)==0x7b) {
             CHECK(!board.ports.offset && *stock_cpu_gpr(vmcb,frame,0)==0);
             if (FIELD(UINT64,Info1)&4) CHECK(frame[1]<=1 && frame[5]==BUFFER && *stock_cpu_gpr(vmcb,frame,6)==BUFFER);
@@ -392,7 +399,7 @@ static int queued_event(void)
         /* Without TF nothing is queued, so the event already there stays and
          * the instruction completes. */
         FIELD(UINT64,Flags)=2;
-        CHECK(!stock_event_insn_done(&vcpu.events,vmcb,CODE+2) && vcpu.events.queued==other && !FIELD(UINT32,0x68));
+        CHECK(!stock_event_insn_done(&vcpu.events,vmcb,CODE+2,0) && vcpu.events.queued==other && !FIELD(UINT32,0x68));
     }
     return 0;
 }
@@ -484,8 +491,8 @@ static int late_refusals(void)
     return 0;
 }
 
-/* REP with elements left is not complete: no trap, and the shadow and RF
- * stay. Single-stepping it is refused before a byte moves. */
+/* REP with elements left is not complete: RIP and RF stay. Without TF there is
+ * no trap and the shadow stays too; with TF each element traps. */
 static int rep(void)
 {
     for (int in=1;in>=0;--in) {
@@ -502,12 +509,113 @@ static int rep(void)
         tf=1; shadow=1;
         CHECK(cold());
         memset(dram+BUFFER,0x5a,4);
-        const char *stop=string_port(in,2);
-        CHECK(stop && !strcmp(stop,"IOIO REP WITH TF") && vcpu.port.fw_cfg.stage==StockInsStageStep);
-        CHECK(frame[1]==2 && frame[5]==BUFFER && *stock_cpu_gpr(vmcb,frame,6)==BUFFER && !board.ports.offset);
-        CHECK(dram[BUFFER]==0x5a);
-        if (untouched(0)) return 1;
+        CHECK(!string_port(in,2));
+        CHECK(frame[1]==1 && (in ? frame[5] : *stock_cpu_gpr(vmcb,frame,6))==BUFFER+1);
+        CHECK(FIELD(UINT64,Rip)==CODE && !FIELD(UINT32,0x68) && vcpu.events.queued==DB_EVENT);
+        CHECK(FIELD(UINT64,Dr6)==DR6_AFTER && FIELD(UINT64,Dr7)==0x401);
     }
+    return 0;
+}
+
+/* AMD APM vol. 2 Table 13-1 (pp. 867-868), row by row, as a read and write
+ * breakpoint in each of the four registers; then the access types of p. 860. */
+static int match_rule(void)
+{
+    site_name="match rule";
+    static const struct { unsigned at, bytes; int hit[3]; } rows[]={
+        {0xeffb,8,{1,0,1}},{0xeffe,2,{0,0,0}},{0xeffe,4,{1,0,1}},{0xf000,1,{1,0,1}},{0xf001,2,{0,0,1}},{0xf005,4,{0,1,1}}};
+    static const struct { UINT64 dr; unsigned len; } columns[3]={{0xf000,0},{0xf004,3},{0xf005,2}};
+    for (unsigned r=0;r<6;++r) for (unsigned c=0;c<3;++c) for (unsigned n=0;n<4;++n) for (unsigned g=0;g<2;++g) {
+        UINT64 dr[4]={0,0,0,0};
+        dr[n]=columns[c].dr;
+        const UINT64 control=(UINT64)((columns[c].len<<2)|3u)<<(16+4*n), enable=1ull<<(2*n+g);
+        const unsigned want=rows[r].hit[c] ? 1u<<n : 0;
+        CHECK(stock_breakpoint_match(control|enable,dr,0,StockAccessRead,rows[r].at,rows[r].bytes)==want);
+        CHECK(stock_breakpoint_match(control|enable,dr,0,StockAccessWrite,rows[r].at,rows[r].bytes)==want);
+        CHECK(!stock_breakpoint_match(control,dr,1,StockAccessWrite,rows[r].at,rows[r].bytes)); /* not enabled */
+    }
+    static const UINT64 dr[4]={0x21,0x21,0x21,0x21}; /* R/W0-R/W3 = 00b, 01b, 10b, 11b */
+    const UINT64 types=(1ull<<20)|(2ull<<24)|(3ull<<28)|0xff;
+    CHECK(stock_breakpoint_match(types,dr,1,StockAccessRead,0x21,1)==8);
+    CHECK(stock_breakpoint_match(types,dr,1,StockAccessWrite,0x21,1)==(2|8));
+    CHECK(stock_breakpoint_match(types,dr,1,StockAccessIo,0x21,1)==4);
+    CHECK(!stock_breakpoint_match(types,dr,0,StockAccessIo,0x21,1));
+    /* The top of the address space does not wrap into address 0. */
+    static const UINT64 top[4]={~0ull,0,0,0};
+    CHECK(stock_breakpoint_match((3ull<<16)|(3ull<<20)|0xf,top,0,StockAccessRead,~0ull,1)==1);
+    return 0;
+}
+
+/* Every access the board emulates raises the breakpoints it hits, once and
+ * together with a single step, and only those. */
+static int breakpoints(void)
+{
+    static const struct { const char *name; const char *(*run)(void); UINT64 next, at; unsigned last; StockAccessKind kind; } on[]={
+        {"IN with a breakpoint",port_in,CODE+1,0x21,0,StockAccessIo},
+        {"OUT with a breakpoint",port_out,CODE+1,0x21,0,StockAccessIo},
+        {"device store with a breakpoint",mmio_store,CODE+6,STOCK_APIC_BASE+0xb0,3,StockAccessWrite},
+        {"device load with a breakpoint",mmio_load,CODE+6,STOCK_APIC_BASE+0x30,3,StockAccessRead},
+        {"flash store with a breakpoint",flash_store,CODE+2,W01_CODE_GPA,3,StockAccessWrite},
+        {"REP INSB with a breakpoint on the port",insb_one,CODE+2,0x511,0,StockAccessIo},
+        {"REP INSB with a breakpoint on the byte",insb_one,CODE+2,BUFFER,0,StockAccessWrite},
+        {"REP OUTSB with a breakpoint on the port",outsb_one,CODE+2,0x511,0,StockAccessIo},
+        {"REP OUTSB with a breakpoint on the byte",outsb_one,CODE+2,BUFFER,0,StockAccessRead}};
+    shadow=1; rf=1;
+    for (unsigned n=0;n<sizeof on/sizeof on[0];++n) for (tf=0;tf<2;++tf) for (unsigned type=0;type<4;++type) for (unsigned de=0;de<2;++de) {
+        site_name=on[n].name;
+        CHECK(cold());
+        if (!de) FIELD(UINT64,Cr4)&=~8ull;
+        /* DR2 on the last byte of the access; DR1 just behind it, DR3 on it but not enabled. */
+        test_dr[0]=0; test_dr[1]=on[n].at+on[n].last+1; test_dr[2]=test_dr[3]=on[n].at+on[n].last;
+        armed=0x2400|(1ull<<2)|(1ull<<5)|((UINT64)type<<20)|((UINT64)type<<24)|((UINT64)type<<28);
+        const char *stop=on[n].run();
+        const int hit=on[n].kind==StockAccessIo ? type==2 && de : type==3 || (type==1 && on[n].kind==StockAccessWrite);
+        const UINT64 kept=armed;
+        armed=GdAndInsn;
+        CHECK(!stop);
+        CHECK(FIELD(UINT64,Rip)==on[n].next && !FIELD(UINT32,0x68) && !(FIELD(UINT64,Flags)&0x10000));
+        CHECK(vcpu.events.queued==(hit || tf ? DB_EVENT : 0));
+        CHECK(FIELD(UINT64,Dr6)==(hit || tf ? (DR6_BEFORE&~0xfull)|(tf?0x4000u:0u)|(hit?4u:0u) : DR6_BEFORE));
+        CHECK(FIELD(UINT64,Dr7)==(hit || tf ? kept&~0x2000ull : kept));
+        /* With another event queued the access is refused before it happens. */
+        if (!hit || tf) continue;
+        CHECK(cold());
+        vcpu.apic.svr=0x1ff; vcpu.apic.isr[2]=1u<<2;
+        dram[BUFFER]=0x5a;
+        const StockXapic held=vcpu.apic;
+        board.ports.pic.master.imr=0xa5;
+        const Pic8259 pic=board.ports.pic;
+        armed=kept; pending=UINT64_C(0x80000202);
+        stop=on[n].run();
+        armed=GdAndInsn; pending=0;
+        CHECK(stop && vcpu.events.queued==UINT64_C(0x80000202) && !memcmp(&held,&vcpu.apic,sizeof held));
+        CHECK(FIELD(UINT64,Rip)==CODE && FIELD(UINT64,Dr6)==DR6_BEFORE && dram[BUFFER]==0x5a && !board.ports.offset);
+        CHECK(!memcmp(&pic,&board.ports.pic,sizeof pic));
+        if (FIELD(UINT64,ExitCode)==0x7b) CHECK(!strcmp(stop,"SINGLE STEP WITH EVENT QUEUED") && !FIELD(UINT64,Rax));
+    }
+    /* A REP with count zero accesses neither its port nor its byte. */
+    tf=0; rf=0;
+    site_name="REP INSB count zero with breakpoints";
+    CHECK(cold());
+    test_dr[0]=0x511; test_dr[1]=BUFFER; test_dr[2]=test_dr[3]=0;
+    armed=0x400|1|(1ull<<2)|(2ull<<16)|(3ull<<20);
+    const char *none=insb_zero();
+    armed=GdAndInsn;
+    CHECK(!none && FIELD(UINT64,Rip)==CODE+2 && !vcpu.events.queued && FIELD(UINT64,Dr6)==DR6_BEFORE);
+    /* With elements left the trap comes behind the one that hit, at the REP. */
+    for (int in=1;in>=0;--in) for (unsigned element=0;element<2;++element) {
+        site_name=in ? "REP INSB, breakpoint on one element" : "REP OUTSB, breakpoint on one element";
+        CHECK(cold());
+        test_dr[0]=BUFFER+element; test_dr[1]=test_dr[2]=test_dr[3]=0;
+        armed=0x400|1|(3ull<<16);
+        const char *stop=string_port(in,3);
+        armed=GdAndInsn;
+        CHECK(!stop && frame[1]==2 && FIELD(UINT64,Rip)==CODE);
+        CHECK(vcpu.events.queued==(element ? 0 : DB_EVENT) && FIELD(UINT32,0x68)==(element ? 1u : 0u));
+        CHECK(FIELD(UINT64,Dr6)==(element ? DR6_BEFORE : (DR6_BEFORE&~0xfull)|1u));
+    }
+    memset(test_dr,0,sizeof test_dr);
+    shadow=0;
     return 0;
 }
 
@@ -606,8 +714,8 @@ int main(void)
         fprintf(stderr,"cannot commit the DRAM model\n");
         return 2;
     }
-    if (every_site() || queued_event() || resume_flag() || predicates() || late_refusals() || rep() || restart() ||
-        not_completed() || waiting()) return 1;
-    puts("stock step trap: PASS (every completion ends the shadow, clears RF and queues one #DB under TF; refusals, restarts and injected faults do not)");
+    if (every_site() || queued_event() || resume_flag() || predicates() || late_refusals() || rep() || match_rule() ||
+        breakpoints() || restart() || not_completed() || waiting()) return 1;
+    puts("stock step trap: PASS (every completion ends the shadow, clears RF and queues one #DB under TF or for the breakpoints its access hits; refusals, restarts and injected faults do not)");
     return 0;
 }

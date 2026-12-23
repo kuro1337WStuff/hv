@@ -239,7 +239,7 @@ static int step_dropped(void)
         UINT8 *vmcb=v.vmcb;
         RUNS(enter()); RUNS(booked(0));
         FIELD(UINT64,Flags)|=0x100;
-        CHECK(!stock_event_insn_done(&v.events,vmcb,FIELD(UINT64,Rip)+2));
+        CHECK(!stock_event_insn_done(&v.events,vmcb,FIELD(UINT64,Rip)+2,0));
         CHECK(v.events.queued==DB && (FIELD(UINT64,Dr6)&0x4000));
         if (given_up) { RUNS(enter()); CHECK(v.events.submitted==DB && FIELD(UINT64,0xa8)==DB); }
         FIELD(UINT32,0x68)=1;

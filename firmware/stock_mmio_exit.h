@@ -6,6 +6,7 @@
 #include "hv_config.h"
 #include "stock_data_walk.h"
 #include "stock_event.h"
+#include "stock_breakpoint.h"
 #include "stock_gpr.h"
 #include "stock_last_call.h"
 
@@ -42,7 +43,7 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts
     last->stage=0; last->va=0; last->wgpa=0;
     if (!vmcb || !arena || !frame || !b || !events || b->ram!=&stock_ram || !stock_ram.backing_pa ||
         !(svm_features&(1u<<7)) || FIELD(UINT64,ExitCode)!=0x400 ||
-        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_completing_long_mode(vmcb) || stock_event_step_refused(events,vmcb) ||
+        (FIELD(UINT32,0x88)&(1u<<31)) || !stock_completing_long_mode(vmcb) ||
         FIELD(UINT64,NpEnable)!=1 || FIELD(UINT64,NestedCr3)!=(UINTN)w01_page(arena,Pml4)) return FALSE;
     UINT64 fault=FIELD(UINT64,Info1), gpa=FIELD(UINT64,Info2);
     last->stage=1; last->va=0; last->wgpa=0;
@@ -166,6 +167,9 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts
     }
     last->wgpa=walk.gpa;
     if (walk.gpa!=gpa) { last->stage=5; return FALSE; }
+    /* The DS base is 0 in 64-bit mode, so the operand address is linear. */
+    const unsigned hits=stock_breakpoint_hits(vmcb,store ? StockAccessWrite : StockAccessRead,va,bytes);
+    if (stock_event_step_refused(events,vmcb,hits)) return FALSE;
     volatile UINT64 *reg=0;
     UINT32 mask=bytes==4?0xffffffffu:(bytes==2?0xffffu:0xffu);
     UINT32 value=0;
@@ -187,6 +191,6 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts
         if (extend || bytes==4) *reg=value; /* destination r32 clears high half */
         else *reg=(*reg&~(UINT64)mask)|value; /* r8/r16 preserve upper bits */
     }
-    return !stock_event_insn_done(events,vmcb,next);
+    return !stock_event_insn_done(events,vmcb,next,hits);
 }
 #endif

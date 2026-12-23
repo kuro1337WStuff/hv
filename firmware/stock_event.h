@@ -79,8 +79,8 @@
  *    next entry decides the now eligible vector like any other.
  *  - A completed instruction ends the shadow (stock_event_insn_done). A
  *    vector, or an NMI without vNMI, that waited behind it is accepted or
- *    injected at the next entry, unless that entry carries the single-step
- *    #DB; then the window is requested with it.
+ *    injected at the next entry, unless that entry carries the #DB of a
+ *    single step or breakpoint; then the window is requested with it.
  * What a guest can newly observe:
  *  - Time. The board samples its reference clock only at a #VMEXIT, and
  *    physical interrupts do not end a guest run (with HV_FORCED_EXIT the
@@ -553,13 +553,39 @@ static inline const char *stock_event_exception(StockEvents *e, uint8_t *vmcb, S
 }
 
 /** Why the instruction at guest RIP cannot be completed like a processor
- * would: its single-step trap is due (RFLAGS.TF) and another event already
- * waits for the next entry. One EVENTINJ cannot carry both and neither may
- * be overwritten. NULL otherwise. Reads only. An owner with effects of its
- * own asks before the first of them. */
-static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t *vmcb)
+ * would: a debug trap is due (RFLAGS.TF, or the breakpoints `hits` of its
+ * access, stock_breakpoint.h) and another event already waits for the next
+ * entry. One EVENTINJ cannot carry both and neither may be overwritten. NULL
+ * otherwise. Reads only. An owner with effects of its own asks before the
+ * first of them. */
+static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t *vmcb, unsigned hits)
 {
-    return (STOCK_EVT(uint64_t,StockEvtRflags)&0x100u) && e->queued ? "SINGLE STEP WITH EVENT QUEUED" : 0;
+    return (hits || (STOCK_EVT(uint64_t,StockEvtRflags)&0x100u)) && e->queued ? "SINGLE STEP WITH EVENT QUEUED" : 0;
+}
+
+/** Queue the debug trap that is due behind an instruction, or behind one
+ * element of a REP string instruction, at guest RIP as it stands: one #DB
+ * (exception, vector 1, no error code) for the single step and the
+ * breakpoints `hits` (DR6.B3-B0) together. Nothing when neither is due. The
+ * caller has asked stock_event_step_refused().
+ *  - DR6.BS is set for RFLAGS.TF, and B3-B0 become `hits`; no other DR6 bit
+ *    changes. BD, BS and BT are never cleared by the processor, BLD changes
+ *    only for a bus lock, and B3-B0 are updated on every debug breakpoint
+ *    or general-detect condition (§13.1.1.3, pp. 857-858);
+ *  - DR7.GD is cleared, as the processor does when it enters the #DB handler
+ *    (p. 860); otherwise the handler's first MOV DR would raise a second #DB;
+ *  - the interrupt shadow ends. Behind an element of a REP this is a limit:
+ *    after MOV SS a processor holds the trap until the instruction is
+ *    complete (§8.1.4, p. 708). */
+static inline void stock_event_debug_trap(StockEvents *e, uint8_t *vmcb, unsigned hits)
+{
+    const uint64_t step=(STOCK_EVT(uint64_t,StockEvtRflags)&0x100u) ? 0x4000u : 0;
+    if (!step && !hits) return;
+    STOCK_EVT(uint64_t,StockEvtDr6)=(STOCK_EVT(uint64_t,StockEvtDr6)&~UINT64_C(0xf))|step|hits;
+    STOCK_EVT(uint64_t,StockEvtDr7)&=~UINT64_C(0x2000);
+    STOCK_EVT(uint32_t,StockEvtShadow)&=~1u;
+    (void)stock_event_encode(StockEvtException,1,0,0,&e->queued); /* a legal image by construction */
+    e->queued_soft=0;
 }
 
 /** Complete an instruction the board performed for the guest, so that it
@@ -570,6 +596,8 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  * faulting instruction, a REP element with more to go).
  *
  * @param next RIP of the following instruction.
+ * @param hits breakpoints its access hit (stock_breakpoint_hits()); 0 for an
+ *             instruction without a memory or port operand.
  * @return NULL, or the reason of stock_event_step_refused() with nothing
  *         changed.
  *
@@ -579,14 +607,9 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  *    instruction, and that was this one (Vol. 2 §15.21.5, p. 1019);
  *  - RFLAGS.RF is cleared, as after every instruction that executes
  *    successfully (p. 517);
- *  - with RFLAGS.TF set, one #DB is queued (exception, vector 1, no error
- *    code), DR6.BS is set and DR6.B3-B0 are cleared; no other DR6 bit
- *    changes. BD, BS and BT are never cleared by the processor, BLD changes
- *    only for a bus lock, and B3-B0 are updated on every debug breakpoint
- *    or general-detect condition (§13.1.1.3, pp. 857-858; Table 13-2,
- *    p. 869). DR7.GD is cleared, as the processor does when it enters the
- *    #DB handler (p. 860); otherwise the handler's first MOV DR would raise
- *    a second #DB.
+ *  - with RFLAGS.TF set or a breakpoint hit, one #DB is queued
+ *    (stock_event_debug_trap); both come after the instruction (Table 13-2,
+ *    p. 869).
  * TF is the value at the start of the instruction (p. 516): no instruction
  * the board completes writes RFLAGS.
  *
@@ -599,24 +622,17 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  *
  * Not modelled here: DebugCtl.BTF, which the guest cannot set (MSR 1D9h has
  * no contract row, so WRMSR is #GP, and admission requires the host value
- * 0). Two cases stay stops in their owners: HLT with TF (the manual does not
- * say when its trap is taken) and REP INSB/OUTSB with TF and more than one
- * element (a trap between iterations is permitted, p. 869, and this board
- * does not model it). */
-static inline const char *stock_event_insn_done(StockEvents *e, uint8_t *vmcb, uint64_t next)
+ * 0). HLT with TF stays a stop in its owner: the manual does not say when
+ * its trap is taken. */
+static inline const char *stock_event_insn_done(StockEvents *e, uint8_t *vmcb, uint64_t next, unsigned hits)
 {
-    const char *stop=stock_event_step_refused(e,vmcb);
+    const char *stop=stock_event_step_refused(e,vmcb,hits);
     if (stop) return stop;
     const uint64_t flags=STOCK_EVT(uint64_t,StockEvtRflags);
     STOCK_EVT(uint64_t,StockEvtRip)=next;
     STOCK_EVT(uint32_t,StockEvtShadow)&=~1u;
     STOCK_EVT(uint64_t,StockEvtRflags)=flags&~UINT64_C(0x10000);
-    if (flags&0x100u) {
-        STOCK_EVT(uint64_t,StockEvtDr6)=(STOCK_EVT(uint64_t,StockEvtDr6)&~UINT64_C(0xf))|0x4000u;
-        STOCK_EVT(uint64_t,StockEvtDr7)&=~UINT64_C(0x2000);
-        (void)stock_event_encode(StockEvtException,1,0,0,&e->queued); /* a legal image by construction */
-        e->queued_soft=0;
-    }
+    stock_event_debug_trap(e,vmcb,hits);
     return 0;
 }
 

@@ -27,8 +27,9 @@
  * than 64-bit CPL0 (stock_completing_long_mode), an implausible EXITINFO2 or
  * a port the board refuses. A refusal neither retires nor changes RAX and
  * records its name in `last->refusal`; the caller stops. A served access is
- * completed by stock_event_insn_done(); a REP string with elements left is
- * not, and leaves RIP, the interrupt shadow and the event queue alone.
+ * completed by stock_event_insn_done(), with the I/O breakpoints it hit; a REP
+ * string with elements left is not, and leaves RIP alone, and without a debug
+ * trap behind the element the interrupt shadow and the event queue too.
  * @param vmcb VMCB of the stopped vCPU.
  * @param arena base of the control arena; only the string forms reach it.
  * @param last   the stopped vCPU's record (stock_last_call.h).
@@ -44,8 +45,6 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *bo
     last->refusal="IOIO PRECONDITION";
     if (!vmcb || !arena || !frame || !board || !events || board->ram!=&stock_ram || FIELD(UINT64,ExitCode)!=0x7b ||
         (FIELD(UINT32,0x88)&(1u<<31)) || !STOCK_PORT_STATE(vmcb)) return FALSE;
-    last->refusal=stock_event_step_refused(events,vmcb);
-    if (last->refusal) return FALSE;
     StockIoio io;
     last->refusal=stock_ioio_decode(FIELD(UINT64,Info1),&io);
     /* A string form refused before the fw_cfg handlers run reports their
@@ -61,7 +60,7 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *bo
         }
         if ((io.in ? stock_fw_cfg_rep_insb(vmcb,arena,board,frame,&last->fw_cfg,events)
                    : stock_fw_cfg_rep_outsb(vmcb,arena,board,frame,&last->fw_cfg,events))==StockInsRefused) {
-            last->refusal=last->fw_cfg.stage==StockInsStageStep ? "IOIO REP WITH TF" : "IOIO FW_CFG STREAM";
+            last->refusal=last->fw_cfg.stage==StockInsStageStep ? "SINGLE STEP WITH EVENT QUEUED" : "IOIO FW_CFG STREAM";
             return FALSE;
         }
         last->refusal=0;
@@ -72,13 +71,16 @@ static BOOLEAN stock_port_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *bo
     if (!stock_canonical48(ip) || !stock_canonical48(next) || next<=ip || next-ip>15) return FALSE;
     UINT64 ax=FIELD(UINT64,Rax);
     UINT32 value=(UINT32)ax;
+    const unsigned hits=stock_breakpoint_hits(vmcb,StockAccessIo,io.port,io.bytes);
+    last->refusal=stock_event_step_refused(events,vmcb,hits);
+    if (last->refusal) return FALSE;
     last->refusal="IOIO PORT REFUSED BY BOARD";
     if (!stock_pei_port(board,io.port,io.bytes,io.in,&value)) return FALSE;
     if (io.in) {
         UINT64 mask=io.bytes==1?0xffull:io.bytes==2?0xffffull:0xffffffffull;
         FIELD(UINT64,Rax)=(io.bytes==4?0:ax&~mask)|(value&mask);
     }
-    last->refusal=stock_event_insn_done(events,vmcb,next);
+    last->refusal=stock_event_insn_done(events,vmcb,next,hits);
     return !last->refusal;
 }
 #undef STOCK_PORT_STATE

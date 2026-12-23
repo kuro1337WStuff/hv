@@ -45,7 +45,7 @@ static inline const char *stock_exit_retire(UINT8 *vmcb, UINT32 svm_features, St
     if (!(svm_features&(1u<<3))) return "NRIPS ABSENT";
     UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,NextRip);
     if (next<=ip || next-ip>15) return "NRIP OUT OF RANGE";
-    return stock_event_insn_done(events,vmcb,next);
+    return stock_event_insn_done(events,vmcb,next,0);
 }
 
 /** Queue one hardware exception (EVENTINJ type 3) for the next VMRUN at the

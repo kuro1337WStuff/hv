@@ -75,6 +75,7 @@ static UINT64 harness_msr(unsigned index)
 /** The processor's debug registers, as the firmware writes them. */
 static UINT64 harness_dr[8];
 #define __writedr(index,value) ((void)(harness_dr[index]=(UINT64)(value)))
+#define __readdr(index) (harness_dr[index])
 #endif
 static void harness_cpuid(int r[4], int leaf)
 {

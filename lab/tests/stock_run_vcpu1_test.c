@@ -15,6 +15,7 @@
  *   HLT                                         retired; the vector that wakes it is vCPU 1's
  *   CPUID, IN, stores to the local APIC and     complete once; one #DB, DR6.BS set, shadow
  *     CODE flash, with TF, RF and a shadow      and RF clear
+ *   store to CODE flash with a breakpoint       one #DB, DR6.B1 set, by this vCPU's DR7
  *   WRMSR of a non-canonical FS.base, bad PAT   one #GP(0) at the same RIP, the old value
  *   the FS.base repaired, restarted with RF     stored, RF clear
  *   #GP within the delivery of an interrupt     #GP injected, the vector back in IRR
@@ -243,6 +244,31 @@ static int stepped(void)
     return 0;
 }
 
+/* A store the board performs, on an address DR1 of vCPU 1's processor names.
+ * Only DR7 of vCPU 1 says whether that is a breakpoint. */
+enum { WatchWrites=0x400|(1<<2)|(1<<20) }; /* L1, R/W1 = 01b, one byte */
+static void store_flash(UINT8 *vmcb, UINT64 *frame, UINT64 control)
+{
+    FIELD(UINT64,Flags)=0x202; FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=control;
+    harness_dr[1]=W01_CODE_GPA;
+    access(vmcb,frame,0x89,0x03,W01_CODE_GPA);
+}
+static void store_watched(UINT8 *vmcb, UINT64 *frame) { store_flash(vmcb,frame,WatchWrites); }
+static void store_free(UINT8 *vmcb, UINT64 *frame) { store_flash(vmcb,frame,0x400); }
+static int watched(void)
+{
+    static const HarnessExit script[2][1]={{{0x400,FINAL|3,W01_CODE_GPA,0,store_free}},{{0x400,FINAL|3,W01_CODE_GPA,0,store_watched}}};
+    kicked=0;
+    for (row=0;row<2;++row) {
+        UINT8 *vmcb=page0;
+        CHECK(setup());
+        FIELD(UINT64,Dr7)=row ? 0x400 : WatchWrites; /* vCPU 0 has the opposite */
+        CHECK(run(script[row],1,-1) && served(1));
+        CHECK(at[1].rip==RIP1+2 && at[1].event==(row ? DB : 0) && at[1].dr6==(row ? 0xffff0ff2u : 0xffff0ff0u));
+    }
+    return 0;
+}
+
 /* A value the board refuses: #GP(0) at the same RIP and the old value. The
  * repaired write restarts with RF set and is stored. */
 static int refused(void)
@@ -309,7 +335,7 @@ static int own_registers(void)
 
 int main(void)
 {
-    if (halts() || stepped() || refused() || interrupted_delivery() || own_registers()) return 1;
-    puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, refused MSR values, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
+    if (halts() || stepped() || watched() || refused() || interrupted_delivery() || own_registers()) return 1;
+    puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, a data breakpoint, refused MSR values, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
     return 0;
 }
