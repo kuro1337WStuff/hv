@@ -21,6 +21,7 @@
 #include "w01_memory.h" /* StockArena, w01_page; after the VMCB layout */
 
 #define STOCK_CPU_CR4       0x6f8u /* DE, PAE, MCE, PGE, OSFXSR, OSXMMEXCPT */
+#define STOCK_CR4_LEGAL     0x104u /* TSD, PCE: legal for the CPUID shown, not emulated */
 #define STOCK_CPU_EFER      (SVME|0xd01ull) /* LME, LMA, NXE, SCE; SVME internal only */
 #define STOCK_EFER_LMSLE    0x2000ull       /* legal for the CPUID shown (Fn8000_0008_EBX bit 20 = 0), not emulated */
 #define STOCK_EFER_RAZ      0xfeull         /* bits 7:1 */
@@ -309,9 +310,13 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
  *   every CR8 read, is the processor's own access to V_TPR (§15.21.2) and
  *   never exits; a CR8 read that arrives here was not requested and is
  *   refused like any other CR code.
- * - CR4 write 14h: pre-effect; the value must stay inside STOCK_CPU_CR4 and
- *   keep PAE under long mode, else the exit is refused. A change flushes
- *   the TLB. The host CR4 is not loaded.
+ * - CR4 write 14h: pre-effect. A change inside STOCK_CPU_CR4 is stored and
+ *   flushes the TLB. The host CR4 is not loaded. #GP(0) with `HV:CR4:GP`,
+ *   as on a processor with the CPUID shown: a reserved bit, the bit of a
+ *   feature it lacks (vol. 2 pp. 509-510; vol. 3 p. 1753), and PAE cleared
+ *   under long mode (Table 14-5, p. 975). A processor checks before the
+ *   intercept (Table 15-7), but against its own features, not the ones
+ *   shown. TSD and PCE are legal there and stop.
  * Any other CR code reaching here was not requested by the policy and is
  * refused. Advance on success; a refusal changes nothing. */
 static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT32 *tpr)
@@ -338,8 +343,9 @@ static inline StockExitResult stock_exit_cr(UINT8 *vmcb, UINT64 frame[14], UINT3
     if ((info&~15ull)!=(1ull<<63) || (!wide && (info&8))) return stock_exit_terminal("CR4 EXITINFO1","UNH");
     UINT64 value=*stock_cpu_gpr(vmcb,frame,(unsigned)(info&15));
     if (!wide) value=(UINT32)value;
-    if ((value&~(UINT64)STOCK_CPU_CR4) || ((efer&0x400) && !(value&0x20)))
-        return stock_exit_terminal("CR4 VALUE OUTSIDE VIRTUAL CPU","UNH");
+    if ((value&~(UINT64)(STOCK_CPU_CR4|STOCK_CR4_LEGAL)) || ((efer&0x400) && !(value&0x20)))
+        return stock_exit_inject_gp0(HV_CPU_MARK("CR4:GP"));
+    if (value&STOCK_CR4_LEGAL) return stock_exit_terminal("CR4 VALUE OUTSIDE VIRTUAL CPU","UNH");
     if (value!=FIELD(UINT64,Cr4)) FIELD(UINT8,TlbControl)=1;
     FIELD(UINT64,Cr4)=value;
     return stock_exit_advance();

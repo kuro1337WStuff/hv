@@ -251,7 +251,7 @@ int main(void)
 
     /* 8. Marker throttle: every marker logs from its first use, however many
      *    other markers came before; a repeated one thins out but never stops. */
-    static const char *const names[]={"MSR:UNLISTED","MSR:DENIED","CR8:GP","SVM:UD","VMMCALL:UD","RDTSCP:UD",
+    static const char *const names[]={"MSR:UNLISTED","MSR:DENIED","CR8:GP","CR4:GP","SVM:UD","VMMCALL:UD","RDTSCP:UD",
         "XSETBV:UD","RSM:UD","RDPRU:UD","MONITOR:UD","MWAIT:UD","CPUID:ZERO"}; /* every resumable marker */
     enum { Names=sizeof(names)/sizeof(names[0]) };
     StockMarkLog log; memset(&log,0,sizeof(log));

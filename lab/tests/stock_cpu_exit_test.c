@@ -290,7 +290,6 @@ int main(void)
     }
     stopped(0x14,0,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 EXITINFO1"));
     stopped(0x14,(UINT64_C(1)<<63)|8,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 EXITINFO1")); /* R8 in legacy mode */
-    FIELD(UINT64,Rax)=0x40020; stopped(0x14,UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 VALUE OUTSIDE VIRTUAL CPU")); /* OSXSAVE */
     stopped(0x14,UINT64_C(1)<<63,2); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"NRIP OUT OF RANGE")); /* MOV CR is 3+ bytes */
     long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
@@ -299,7 +298,29 @@ int main(void)
     regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); FIELD(UINT64,Flags)=0x20002; snapshot();
     CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"INSTRUCTION EXIT WITH DEBUG STATE"));
     FIELD(UINT64,Flags)=2; CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
-    regs[13]=0x698; stopped(0x14,(UINT64_C(1)<<63)|15,4); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 VALUE OUTSIDE VIRTUAL CPU")); /* PAE off under LMA */
+    /* Every CR4 bit flipped alone, in 64-bit, compatibility and protected
+     * mode (APM vol. 2 pp. 509-510, Table 14-5 on p. 975; vol. 3 p. 1753).
+     * The bits of the virtual CPU may change, PAE only outside long mode;
+     * TSD and PCE are legal and stop; every other bit is #GP(0) and changes
+     * nothing. Outside 64-bit code bits 63:32 of the register do not count. */
+    for (unsigned mode=0;mode<3;++mode) for (unsigned at=0;at<64;++at) {
+        const UINT64 old=0x6b8, want=old^(UINT64_C(1)<<at);
+        FIELD(UINT64,Cr0)=mode==2?0x33u:0x80000033u;
+        FIELD(UINT64,GuestEfer)=mode==2?SVME:SVME|0xd01;
+        FIELD(UINT16,Cs+2)=mode==0?0x29b:0xc9b;
+        FIELD(UINT64,Rip)=mode==0?0xfffff80000002310ull:0x2310;
+        FIELD(UINT64,Cr4)=old; FIELD(UINT64,Rax)=want; stopped(0x14,UINT64_C(1)<<63,3); snapshot();
+        r=stock_exit_cr(vmcb,regs,&tpr);
+        if (at>=32 && mode) CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==old && !FIELD(UINT8,TlbControl));
+        else if (at<32 && ((0x6d8u>>at)&1 || (at==5 && mode==2)))
+            CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==want && FIELD(UINT8,TlbControl)==1);
+        else if (at==2 || at==8) CHECK(terminal(r,"CR4 VALUE OUTSIDE VIRTUAL CPU"));
+        else CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && cpu_marker(r,"CR4:GP") && unchanged());
+    }
+    /* An illegal bit beside TSD: the fault, not the stop. */
+    FIELD(UINT64,Rax)=0x406bcu; stopped(0x14,UINT64_C(1)<<63,3); snapshot(); r=stock_exit_cr(vmcb,regs,&tpr);
+    CHECK(r.outcome==StockOutcomeInject && r.vector==13 && unchanged());
+    long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     /* CR8 write, the one CR8 exit left (requested only while the xAPIC TPR
      * has a sub-class): the class from the register, the sub-class cleared,
      * the register untouched; 64-bit code only. Reserved bits are #GP(0), as
