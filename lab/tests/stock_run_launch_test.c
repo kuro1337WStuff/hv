@@ -104,7 +104,7 @@ static int host_is_restored(void)
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && logged_writes<64);
     const unsigned vm_cr=last(WriteMsr,MSR_VM_CR), hsave=last(WriteMsr,MSR_HSAVE), efer=last(WriteMsr,MSR_EFER), stgi=last(Stgi,0);
     CHECK(vm_cr<64 && hsave<64 && efer<64 && stgi<64);
-    CHECK(host_log[vm_cr].value==OldVmCr && host_log[hsave].value==OldHsave && host_log[efer].value==0x1d01);
+    CHECK(host_log[vm_cr].value==OldVmCr && host_log[hsave].value==OldHsave && host_log[efer].value==0xd01);
     CHECK(last(Clgi,0)<vm_cr && vm_cr<stgi && hsave<stgi && stgi<efer && !stock_smp.vm_cr_changed);
     CHECK(stock_board.ports.vcpus==1 && !stock_board.smp);
     return 0;
@@ -174,6 +174,7 @@ int main(void)
     CHECK(read_flash("build\\w01\\W01CODE.FD",flash+W01VarsBytes,W01CodeBytes));
     CHECK(harness_dram() && q35_low_ram_bind(&stock_ram,(UINTN)harness_dram(),Q35_LOW_DRAM_BYTES) && harness_ram(0,W01Page));
     harness_on_msr=at_msr; harness_host_gdt=1;
+    harness_efer=0xd01; /* without SVME: the launch has to set it */
     CHECK(!host_is_restored());
     CHECK(!nothing_to_restore());
     CHECK(!memory_type_refused());

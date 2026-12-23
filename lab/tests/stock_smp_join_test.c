@@ -516,8 +516,8 @@ static int memory_type_case(void)
         CHECK(!(processor[2].efer & SVME) && !processor[2].hsave && !stock_smp.cpu[2].launched && !stock_smp_bindable(2));
         CHECK(stock_smp_bindable(1) && stock_smp_bindable(3) && ap_state[2] == ApParked);
     }
-    /* The arena's tables and maps, which every vCPU uses. */
-    const UINTN common[] = { Pml4, W01Pdpt, W01PdRam, W01Flash - 1, Iopm, Msrpm + 1 };
+    /* The arena's save pages, and its tables and maps, which every vCPU uses. */
+    const UINTN common[] = { HostSave, W01ExtHost, Pml4, W01Pdpt, W01PdRam, W01Flash - 1, Iopm, Iopm + 2, Msrpm + 1 };
     for (unsigned i = 0; i < sizeof common / sizeof common[0]; ++i) {
         machine(3, 0);
         uc_page[1] = (UINTN)w01_page(arena, common[i]);

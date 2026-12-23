@@ -69,10 +69,11 @@ static UINT64 harness_table_read(UINT64 table, unsigned index)
 #define STOCK_HOST_TABLE_READ(table_pa,index) harness_table_read((table_pa),(index))
 /** Answers every MSR the harness has no value for; without it they read 0. */
 static UINT64 (*harness_on_msr)(unsigned index);
+static UINT64 harness_efer=0x1d01; /* SCE, LME, LMA, NXE, SVME; no FFXSR */
 static UINT64 harness_msr(unsigned index)
 {
     if (index==0x40000020u) { ++harness_clock_reads; if (harness_on_clock) harness_on_clock(); return harness_clock+=7; }
-    if (index==0xc0000080u) return 0x1d01; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
+    if (index==0xc0000080u) return harness_efer;
     if (index==0x1bu && harness_apic_base) return harness_apic_base;
     if (index==0x277u) return harness_pat;
     return harness_on_msr ? harness_on_msr(index) : 0;
