@@ -714,15 +714,18 @@ class Rules(unittest.TestCase):
         self.assertTrue(check(image_of(quiet, extra=['HV:SMP:CPU=']), quiet))
 
     def test_stop_lines_of_several_vcpus_follow_the_run_loop_only(self):
-        lines = [text for text, owner, condition in FAMILIES if condition == 'smp2']
-        self.assertTrue(lines)
+        lines = [(text, owner) for text, owner, condition in FAMILIES if condition == 'smp2']
+        stops = [owner for text, owner in lines if text.startswith('HV:SMP:STOP:')]
+        self.assertTrue(stops)
+        self.assertEqual(set(stops), {ALWAYS})      # a stop line is never gated
         for words in (['release', '+smp2'], ['bench', '+smp2'], ['debug', '+smp2'], ['release', 'smp-fixture']):
             config = config_of_words(words)
-            for text in lines:      # a stop line is never gated, so each is there with every component off
-                self.assertEqual(check(image_of(config, without=[text]), config), [f'{text!r} (always) is missing'], words)
+            for text, owner in lines:      # a line of a component is there with that component only
+                missing = [f'{text!r} ({owner}) is missing'] if owner == ALWAYS or config.switches[owner] else []
+                self.assertEqual(check(image_of(config, without=[text]), config), missing, words)
         for words in (['release'], ['debug'], ['release', '+smp'], ['debug', '+smp']):
             config = config_of_words(words)
-            for text in lines:
+            for text, _ in lines:
                 self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
 
     def test_names_and_lines(self):
