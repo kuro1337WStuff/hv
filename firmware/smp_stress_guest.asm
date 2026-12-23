@@ -43,7 +43,14 @@ option casemap:none
 ;             flush on every processor after a change that takes a right away
 ;             (AMD APM vol. 2, 24593 Rev. 3.46, section 15.16.1, physical p.
 ;             1014), so each pair of changing and storing vCPU has a turn and a
-;             fresh page of its own.
+;             fresh page of its own. Then each vCPU once halts while its
+;             neighbour makes the first fetch, 2 ms after the vCPU announced its
+;             HLT. A message wakes it, and its handler stores into the page before
+;             anything else, so without an exit in between. Entering a guest does
+;             not flush by itself (section 15.16, p. 1013): that store must exit
+;             too. The same once more with every right given is the control: it
+;             must take one exit less, or the wake itself would hide a missing
+;             flush.
 ;   RACE      SS_RACE_ROUNDS groups of four neighbouring fresh pages. All
 ;             vCPUs make the first fetch, then the first store, at the same
 ;             moment: in the same page or each in its own (bits 0 and 1 of the
@@ -129,7 +136,9 @@ option casemap:none
 ;       :HALTS=<HLTs that ended>:EQUAL=<arrivals of the vector that is sent
 ;       again while it is in service: two for each turn>
 ;   SMP:STRESS:TOUCH:PASS:CHECKS=<stores that had to exit and did>
-;       :EXTRA=<exits where every vCPU's rights were there already>
+;       :ASLEEP=<the same of vCPUs that slept across the change>
+;       :EXTRA=<exits where every vCPU's rights were there already, the control
+;       of the sleepers included>
 ;   SMP:STRESS:RACE:PASS:ROUNDS=<groups>:METF=<:METW=> of them, those in which
 ;       every vCPU had reached the first fetch (the first store) before the
 ;       first one was through
@@ -154,7 +163,8 @@ option casemap:none
 ; one that is behind),
 ; TRAP (a vector without a case; GOT and WANT = the first two words of its
 ; frame), STRAY-NMI (also one taken twice), EXIT-COUNT (the board refused the
-; count), WRITER, OLD-TRANSLATION, CODE, STORE-LOST, SHARED-LOST, HALTS,
+; count), WRITER, OLD-TRANSLATION, OLD-ASLEEP (the same of a vCPU that slept
+; across the change), CODE, STORE-LOST, SHARED-LOST, HALTS,
 ; STEP-LOST and STEP-EXTRA (GOT = the return address of the trap that came,
 ; WANT = that of the one due), NMI-LOST, INIT-IGNORED (GOT and WANT = the turns
 ; counted), START-LOST, START-TWICE, START-PAGE (it came through the first one),
@@ -200,6 +210,7 @@ SS_ICR_LATE   EQU 4608h         ; STARTUP to one vCPU, vector of SF_LATE_PAGE
 SS_VEC_BASE   EQU 50h           ; + sender; the second lane 10h above
 SS_VEC_NUDGE  EQU 70h           ; the vector of EVENTS
 SS_VEC_EQUAL  EQU 80h           ; the one that is sent again while it is in service
+SS_VEC_WAKE   EQU 90h           ; wakes the sleeper of TOUCH
 
 SS_LONE_ROUNDS EQU 32
 SS_RUN_ROUNDS  EQU 256
@@ -240,6 +251,8 @@ A_EQUAL       EQU 100h          ; entries of the handler of SS_VEC_EQUAL
 A_HELD        EQU 108h          ; the round whose first one is in service
 A_AGAIN       EQU 110h          ; the round whose second one was sent
 A_DUE         EQU 118h          ; the most A_EQUAL may be now
+A_PAGE        EQU 120h          ; TOUCH: the page of the sleeper's turn
+A_WOKEN       EQU 128h          ; the round whose message has woken it
 
 ;; The mailbox. Words that several vCPUs write have a cache line of their own.
 M_ARRIVED     EQU 0             ; arrivals at all barriers so far
@@ -279,6 +292,9 @@ M_TURNS       EQU 500h          ; INIT: turns of the loop that never exits
 M_READY       EQU 540h          ; the round whose vCPU waits for its INIT
 M_BACK        EQU 580h          ; the round whose vCPU has been started again
 M_STARTS      EQU 5C0h          ; the A_STARTS it has to find
+M_SLEEPS      EQU 600h          ; TOUCH: the round whose sleeper halts next
+M_SEEN        EQU 640h          ; vCPUs that have been in the guest behind the change
+M_FREE        EQU 680h          ; the round whose exits have been read
 
 ;; A fresh page: code at 0, then
 P_SHARED      EQU 100h          ; stores of all vCPUs
@@ -352,6 +368,7 @@ ss_case_list MACRO op
     op EXITS,   <'EXIT-COUNT'>
     op WRITER,  <'WRITER'>
     op OLD,     <'OLD-TRANSLATION'>
+    op DOZED,   <'OLD-ASLEEP'>
     op CODE,    <'CODE'>
     op STORE,   <'STORE-LOST'>
     op SHARED,  <'SHARED-LOST'>
@@ -833,9 +850,129 @@ ss_touch_changed:
     inc r11d
     cmp r11d, ebp
     jb ss_touch_changer
+
+    ; ---- TOUCH, one halted: R9 is the sleeper, R11 the vCPU behind it, which
+    ; changes the table, wakes the sleeper and reads the count. The page is the
+    ; one of the pair of R9 with itself. R12 = 1: the control, the same again
+    ; without a change ----
+    xor r9d, r9d
+ss_doze_next:
+    xor r12d, r12d
+ss_doze_pass:
+    inc qword ptr [r10+A_ROUND]
+    imul eax, r9d, SS_VCPUS_MAX + 1
+    shl rax, 12
+    lea rdi, [SsStart+SS_OFF_TOUCH]
+    add rdi, rax
+    mov [r10+A_PAGE], rdi
+    lea r11, [r9+1]
+    cmp r11, rbp
+    jb short ss_doze_changer
+    xor r11d, r11d
+ss_doze_changer:
+    mov rax, [r10+A_ME]
+    or rax, r12
+    jnz short ss_doze_filled
+    call ss_fill
+ss_doze_filled:
+    call ss_barrier
+    call ss_sync
+    mov rdi, [r10+A_PAGE]
+    lock inc qword ptr [rdi+P_SHARED]
+    call ss_barrier
+    cmp r9, [r10+A_ME]
+    je ss_doze_sleep
+    cmp r11, [r10+A_ME]
+    je short ss_doze_change
+    lea rdi, [SSM+M_GO]         ; neither of the two: back in the guest behind
+    mov rsi, [r10+A_ROUND]      ; the change, so its exit for that is counted
+    ss_wait
+    lock inc qword ptr [SSM+M_SEEN]
+    jmp ss_doze_done
+ss_doze_change:
+    lea rdi, [SSM+M_SLEEPS]
+    mov rsi, [r10+A_ROUND]
+    ss_wait
+    jnc short ss_doze_asleep
+    ss_fail SS_C_READY, <qword ptr [rdi]>, rsi, 0, r9
+ss_doze_asleep:
+    call ss_delay               ; time to reach the HLT
+    mov rdi, [r10+A_PAGE]
+    call ss_call
+    mov rsi, [r10+A_ROUND]
+    mov [SSM+M_GO], rsi
+    lea rax, [rbp-2]
+    lea rsi, [r12+r9*2+1]
+    imul rsi, rax
+    lea rdi, [SSM+M_SEEN]
+    ss_wait                     ; the next barrier names one that is late
+    call ss_exits
+    mov [SSM+M_EXITS], rax
+    mov eax, r9d
+    shl eax, 24
+    mov edx, SS_R_ICRH
+    call ss_apic_write
+    ss_apic SS_R_ICRL, SS_ICR_FIXED + SS_VEC_WAKE
+    lea rdi, [SSM+M_WROTE]
+    mov rsi, [r10+A_ROUND]
+    ss_wait
+    jnc short ss_doze_counted
+    ss_fail SS_C_HALTED, <qword ptr [rdi]>, rsi, SS_VEC_WAKE, r9
+ss_doze_counted:
+    call ss_exits               ; this reading, two for the message, the store
+    mov [SSM+M_FREE], rsi
+    sub rax, [SSM+M_EXITS]
+    test r12d, r12d
+    jnz short ss_doze_control
+    cmp rax, 4
+    jae short ss_doze_done
+    ss_fail SS_C_DOZED, rax, 4, <qword ptr [r10+A_PAGE]>, r9
+ss_doze_control:
+    sub rax, 3
+    add [SSM+M_EXTRA], rax
+    jmp short ss_doze_done
+ss_doze_sleep:
+    cli
+    mov rax, [r10+A_ROUND]
+    mov [SSM+M_SLEEPS], rax
+ss_doze_again:
+    cli
+    mov rax, [r10+A_ROUND]
+    cmp [r10+A_WOKEN], rax
+    jae short ss_doze_up
+    cmp qword ptr [SSM+M_FAILED], 0
+    jne ss_stopped
+    sti                         ; its shadow covers the HLT
+    hlt
+    jmp ss_doze_again
+ss_doze_up:
+    sti
+ss_doze_done:
+    call ss_barrier
+    cmp qword ptr [r10+A_ME], 0
+    jne short ss_doze_stored
+    mov rdi, [r10+A_PAGE]
+    lea rax, [rbp+1]
+    lea rsi, [r12+1]
+    imul rsi, rax
+    cmp [rdi+P_SHARED], rsi
+    je short ss_doze_stored
+    ss_fail SS_C_SHARED, <qword ptr [rdi+P_SHARED]>, rsi, rdi, r9
+ss_doze_stored:
+    call ss_barrier
+    inc r12d
+    cmp r12d, 2
+    jb ss_doze_pass
+    inc r9d
+    cmp r9d, ebp
+    jb ss_doze_next
     cmp qword ptr [r10+A_ME], 0
     jne ss_race
-    ss_value ss_t_touch, <qword ptr [r10+A_ROUND]>
+    mov r9, [r10+A_ROUND]       ; the turns without these
+    sub r9, rbp
+    sub r9, rbp
+    ss_value ss_t_touch, r9
+    ss_value ss_t_asleep, rbp
     ss_value ss_t_extra, <qword ptr [SSM+M_EXTRA]>
     call ss_crlf
     mov qword ptr [SSM+M_PART], 3
@@ -1722,6 +1859,27 @@ ss_nudge:
     inc qword ptr gs:[A_NUDGES]
     jmp ss_irq_end
 
+; The vector that wakes the sleeper of TOUCH. The store comes first; this vCPU
+; makes no exit of its own before the count has been read.
+ss_wake:
+    push rax
+    push rbx
+    push rdx
+    mov rax, gs:[A_PAGE]
+    lock inc qword ptr [rax+P_SHARED]
+    push rdi
+    push rsi
+    push r8
+    mov rsi, gs:[A_ROUND]
+    mov gs:[A_WOKEN], rsi
+    mov [SSM+M_WROTE], rsi
+    lea rdi, [SSM+M_FREE]
+    ss_wait
+    pop r8
+    pop rsi
+    pop rdi
+    jmp ss_irq_end
+
 ; The vector that is sent twice. The first of a round, an odd one, lets the
 ; sender send it again and stays in service until that is done, with IF = 1: the
 ; second one must not come before the EOI. One more than is due is a failure at
@@ -1948,6 +2106,7 @@ ss_text ss_t_taken,    <':TAKEN='>
 ss_text ss_t_halts,    <':HALTS='>
 ss_text ss_t_equal,    <':EQUAL='>
 ss_text ss_t_touch,    <'SMP:STRESS:TOUCH:PASS:CHECKS='>
+ss_text ss_t_asleep,   <':ASLEEP='>
 ss_text ss_t_extra,    <':EXTRA='>
 ss_text ss_t_race,     <'SMP:STRESS:RACE:PASS:ROUNDS='>
 ss_text ss_t_metf,     <':METF='>
@@ -2005,6 +2164,7 @@ SsGates LABEL DWORD
     dd 2,               ss_nmi - SsStart
     dd SS_VEC_NUDGE,    ss_nudge - SsStart
     dd SS_VEC_EQUAL,    ss_equal - SsStart
+    dd SS_VEC_WAKE,     ss_wake - SsStart
 ss_n = 0
 REPEAT 2 * SS_VCPUS_MAX
     ss_gate_entry %ss_n

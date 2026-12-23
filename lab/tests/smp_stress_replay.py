@@ -56,7 +56,7 @@ M_PART, M_FAILED, M_GO = 0x58, 0x88, 0x100          # and the mailbox
 P_SHARED = 0x100
 LONE_ROUNDS, RUN_ROUNDS, SLEEP_TURNS, RACE_ROUNDS = 32, 256, 16, 128
 EVENT_PAGES, EVENT_RUNS, RUN_STEPS, RUN_NMIS, NUDGE = 0x180, 64, 16, 8, 0x70
-EQUAL_ROUNDS, EQUAL = 16, 0x80
+EQUAL_ROUNDS, EQUAL, WAKE = 16, 0x80, 0x90
 DB, NMI = 1, 2                          # the vectors of the two events
 DR6_INIT = 0xFFFF0FF0
 OLD_STATE = {0: x.UC_X86_REG_R9, 0xC2: x.UC_X86_REG_CR2, 0xD6: x.UC_X86_REG_DR6}    # AT of the OLD-STATE case
@@ -176,7 +176,7 @@ class Board:
         self.changes = []               # (vCPU, page, new rights, part, exits of each other running vCPU)
         self.retried = 0
         self.merged = 0
-        self.sent = 0                   # fixed messages without NUDGE and EQUAL
+        self.sent = 0                   # fixed messages without NUDGE, EQUAL and WAKE
         self.injected = 0               # entries with a trap or an NMI
         self.met = {DB: 0, NMI: 0}      # of them, ended by a kick
         self.cut = 0                    # of those, with an interrupted delivery
@@ -190,12 +190,13 @@ class Board:
         self.code = BLOCK + P_CODE * PAGE
         struct.pack_into('<I', self.memory, P_CODE * PAGE + self.head['turns'], turns)
         blob = block[P_CODE * PAGE:]
-        # The guest's only STI; HLT, CLI; HLT and RDTSC: the model stops there.
+        # The guest's two STI; HLT, its CLI; HLT and its RDTSC: the model stops there.
         self.hlt = [self.code + m.start() + 1 for m in re.finditer(rb'[\xfa\xfb]\xf4', blob)]
         self.rdtsc = [self.code + m.start() for m in re.finditer(rb'\x0f\x31', blob)]
         # IRETQ ends the blocking of NMIs. A match inside another instruction is never reached.
         self.iret = [self.code + m.start() for m in re.finditer(rb'\x48\xcf', blob)]
-        assert len(self.hlt) == 2 and len(self.rdtsc) == 1, (self.hlt, self.rdtsc)
+        assert len(self.hlt) == 3 and len(self.rdtsc) == 1, (self.hlt, self.rdtsc)
+        self.shadowed = {address for address in self.hlt if blob[address - self.code - 1] == 0xFB}
         # ss_spin, the loop of every wait: CMP [RDI], RSI; JAE up to its RET.
         spin = [self.code + m.start() for m in re.finditer(rb'\x48\x39\x37\x73', blob)]
         assert len(spin) == 1, spin
@@ -390,6 +391,8 @@ class Board:
                 continue                            # it is not flushed
             if 'near-flush' in self.faults and o.k not in (v.k, (v.k + 1) % self.n):
                 continue
+            if 'no-wake-flush' in self.faults and o.halted:
+                continue
             o.m.mem_protect(page, PAGE, RWX[right])
         if self.faults.get('wrong-frame') == v.k and access == 'fetch' and page >= RACE:
             v.m.mem_unmap(page, PAGE)
@@ -434,7 +437,7 @@ class Board:
         else:
             raise Stop('SHORTHAND %d' % shorthand)
         if kind == 0:
-            self.sent += vector not in (NUDGE, EQUAL)
+            self.sent += vector not in (NUDGE, EQUAL, WAKE)
             if len(targets) != 1 or not targets[0].svr & 0x100:
                 raise Stop('MESSAGE TO NOBODY')
             self.fixed(source, targets[0], vector)
@@ -607,13 +610,15 @@ class Board:
             if self.due(v) is None or self.faults.get('no-wake') == v.k and not v.nmi:
                 return False
             v.halted = False
+            if 'wake-exit' in self.faults:
+                self.exit(v, 'window')
         if v.fault:
             (access, address), v.fault = v.fault, None
             self.fault(v, access, address)
             return True
         rip = v.m.reg_read(x.UC_X86_REG_RIP)
         # No interrupt between STI and the HLT behind it.
-        vector = self.due(v) if rip != self.sleep_hlt else None
+        vector = self.due(v) if rip not in self.shadowed else None
         if vector is not None:
             if vector not in (DB, NMI):
                 self.take(v, vector)
@@ -641,10 +646,6 @@ class Board:
                 v.m.reg_write(x.UC_X86_REG_RDX, self.ticks >> 32)
             v.m.reg_write(x.UC_X86_REG_RIP, address + (1 if address in self.hlt else 2))
         return True
-
-    @property
-    def sleep_hlt(self):
-        return self.hlt[0]
 
     def run(self, until, limit=3_000_000):
         """Run until no vCPU can run (stop 'GUEST HLT'), the guest's part
@@ -727,7 +728,7 @@ class Replay(unittest.TestCase):
         self.assertEqual([re.sub(r'=[0-9A-F]{16}', '=', line) for line in lines],
                          ['SMP:STRESS:VCPUS=', 'SMP:STRESS:START:PASS',
                           'SMP:STRESS:MESSAGES:PASS:SENT=:TAKEN=:HALTS=:EQUAL=',
-                          'SMP:STRESS:TOUCH:PASS:CHECKS=:EXTRA=', 'SMP:STRESS:RACE:PASS:ROUNDS=:METF=:METW=',
+                          'SMP:STRESS:TOUCH:PASS:CHECKS=:ASLEEP=:EXTRA=', 'SMP:STRESS:RACE:PASS:ROUNDS=:METF=:METW=',
                           *['SMP:STRESS:EVENTS:PHASE=:TAKEN=:KICKED=:CUT='] * 4, 'SMP:STRESS:EVENTS:PASS',
                           'SMP:STRESS:INIT:PASS:STARTS=', 'SMP:STRESS:PASS', ''])
         self.assertEqual(values(lines[0]), {'VCPUS': n})
@@ -741,7 +742,7 @@ class Replay(unittest.TestCase):
         # each odd turn's sleeper is halted before anybody sends to it
         self.assertGreaterEqual(said['HALTS'], n * SLEEP_TURNS // 2)
         pairs = [(k, (k + d) % n) for k in range(n) for d in range(1, n)]
-        self.assertEqual(values(lines[3])['CHECKS'], len(pairs))
+        self.assertEqual((values(lines[3])['CHECKS'], values(lines[3])['ASLEEP']), (len(pairs), n))
         self.assertEqual(values(lines[4])['ROUNDS'], RACE_ROUNDS)
         phases = [values(line) for line in lines[5:9]]
         self.assertEqual([phase['PHASE'] for phase in phases], [0, 1, 2, 3])
@@ -761,7 +762,9 @@ class Replay(unittest.TestCase):
         self.assertFalse([change for change in b.changes if change[3] < 2 and change[4]])
         self.assertEqual([(k, page, right) for k, page, right, part, _ in late if part == 2],
                          [entry for pair in pairs
-                          for entry in ((pair[0], touch_page(*pair), 'rx'), (pair[1], touch_page(*pair), 'rwx'))])
+                          for entry in ((pair[0], touch_page(*pair), 'rx'), (pair[1], touch_page(*pair), 'rwx'))] +
+                         [entry for k in range(n)
+                          for entry in (((k + 1) % n, touch_page(k, k), 'rx'), (k, touch_page(k, k), 'rwx'))])
         self.assertEqual(sorted((page, right) for _, page, right, part, _ in late if part == 3),
                          sorted((RACE + p * PAGE, right) for p in range(4 * RACE_ROUNDS) for right in ('rx', 'rwx')))
         share = EVENT_PAGES // 2 // n
@@ -939,6 +942,16 @@ class Replay(unittest.TestCase):
             self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['ROUND'], fields['BY']),
                              (touch_page(0, 2), 1, 2, 2, 0))
         self.check_pass(board(n=2, near_flush=True), 2)
+
+    def test_change_while_a_vcpu_sleeps(self):
+        # a board that flushes only the vCPUs that were awake
+        for n in (2, 4):
+            fields = self.fails('TOUCH', 'OLD-ASLEEP', 0, n=n, no_wake_flush=True)
+            self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['ROUND'], fields['BY']),
+                             (touch_page(0, 0), 3, 4, n * (n - 1) + 1, 1))
+        # a board whose wake costs one more exit hides that defect, and says so
+        b = board(n=2, no_wake_flush=True, wake_exit=True)
+        self.assertEqual(values(b.lines()[3])['EXTRA'], 2, b.lines())
 
     def test_translation_kept_after_a_right_was_given(self):
         # legal: one more fault, which the count shows
