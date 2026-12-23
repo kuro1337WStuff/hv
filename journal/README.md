@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[349 · The benchmark program for several cores, with one core](trials/349.md) — draft #513 at `92f339b`. As declared.** The program for guests with several processors gives a valid report with one, and all 25 judged rows are within their limits.
+
+**[346 · A program sets hardware breakpoints inside Windows](trials/346.md) — draft #526 at `ccaf7b2`. All three boots as declared.** The program sees the same stops with and without the hypervisor, on one processor and on four. `main` stopped at the first of them.
+
 **[345 · Windows with the forced exit on two and four cores, after the repair](trials/345.md) — draft #523 at `73c8687`. All six boots as declared.** No timer interrupt is lost, hardly a forced exit comes early, and computing programs take turns on all four processors. Without the forced exit the same program stops Windows.
 
 **[344 · The forced exit with one core after the repair](trials/344.md) — draft #523 at `73c8687`. Two of nine boots not as declared, without a sign of a defect.** No interrupt is lost, and the 28 stale interrupts of trial 335 are gone.
