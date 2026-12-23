@@ -994,6 +994,14 @@ class TestProcessorRows(unittest.TestCase):
             cells = {r['arm']: tuple(r[c] for c in columns) for r in results.workload_rows(data)
                      if r['workload'] == 'ipi_wake_pingpong'}
         self.assertEqual(cells, {'hv': (3000, 2, 1_000_000, 1_200_000), 'nohv': ('',) * 4})
+        # one vCPU against a larger control: only the control has the row
+        ticks, names = synthetic_hvbench.GUEST_TSC_PER_TICK, [name for name, _, _ in self.ROWS]
+        for path, source, arm, unsupported in ((hv, COHORT_TIMING[0][0], 'hv', names), (nohv, COHORT_NOHV[0], 'nohv', ())):
+            path.write_text(with_processor_rows(Path(source).read_text(encoding='utf-8'), ticks[arm], unsupported),
+                            encoding='utf-8', newline='')
+        one = results.workload_rows(results.load(hv, nohv, COHORT_TIMING[0][1], 'synthetic'))
+        self.assertEqual({r['arm']: tuple(r[c] for c in columns) for r in one if r['workload'] == 'ipi_wake_pingpong'},
+                         {'hv': ('',) * 4, 'nohv': (3000, 0, 1_000_000, 2500)})
         older = results.load_cohort(COHORT_TIMING, COHORT_NOHV, 'synthetic')
         self.assertFalse(set(columns) & set(results.workload_rows(older)[0]))
         self.assertEqual(self.command('--hv-log', COHORT_TIMING[0][0], '--serial', COHORT_TIMING[0][1])[1], '')
