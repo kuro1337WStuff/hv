@@ -74,6 +74,9 @@ int main(void)
       /* One-shot to periodic before its end: it goes on and is loaded again. */
       CHECK(put(&c,0x380,100)); ns+=40; CHECK(put(&c,0x320,0x20046) && get(&c,0x390,60) && stock_apic_deadline(p)==ns+60);
       ns+=60; CHECK(get(&c,0x390,100) && stock_apic_accept(p,0x46) && put(&c,0xb0,0) && stock_apic_deadline(p)==ns+100);
+      /* Made periodic at the very moment a one-shot reaches zero: it has ended. */
+      CHECK(put(&c,0x320,0x48) && put(&c,0x380,100)); ns+=100;
+      CHECK(put(&c,0x320,0x20048) && get(&c,0x390,0) && !stock_apic_deadline(p) && stock_apic_accept(p,0x48) && put(&c,0xb0,0));
       /* Masked, with a divide of 4, and the mode changed twice at one moment. */
       CHECK(put(&c,0x320,0x30046) && put(&c,0x3e0,1) && put(&c,0x380,100)); ns+=530;
       CHECK(get(&c,0x390,68) && put(&c,0x320,0x10046) && put(&c,0x320,0x30046) && put(&c,0x320,0x47) && get(&c,0x390,68));
