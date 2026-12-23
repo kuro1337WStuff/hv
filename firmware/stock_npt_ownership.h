@@ -8,6 +8,9 @@
 #include "hv_config.h"
 #include "w01_memory.h"
 #include "stock_dxe_registry.h"
+#if HV_STOCK_SMP >= 2
+#include "stock_apstart_pages.h"
+#endif
 
 static BOOLEAN stock_xip_frame(UINT32 gpa)
 {
@@ -38,18 +41,34 @@ static StockPeRecord *stock_pe_record(StockArena *arena)
     return (StockPeRecord *)w01_page(arena,StockPeInfo);
 }
 
+#if HV_STOCK_SMP >= 2
+/** Whether the page of `gpa` belongs to an image admitted by content, its data
+ * included. */
+static BOOLEAN stock_image_admitted(const StockPeRecord *record, UINT64 gpa)
+{
+    for (UINT64 k=0;k<record->count && k<STOCK_PE_IMAGES;++k)
+        if (gpa>=record->image[k].base && gpa<record->image[k].end) return TRUE;
+    return FALSE;
+}
+#endif
+
 /* A leaf of a split block: the page's own frame, and the rights an owner gave
  * it. A code page of an admitted image is read+execute. If it holds a part of
  * the image's writable section too, it may be writable besides
  * (stock_firmware_store). That is the state until the DXE core is admitted;
  * the owners behind it change these pages by other rules, and no decision
- * depends on this audit then. `exec`: another owner has the page executable. */
+ * depends on this audit then. `exec`: another owner has the page executable.
+ * The record of the started vCPUs counts for no page of an admitted image, its
+ * data included, and for no page another owner has executable. */
 static BOOLEAN stock_leaf_owned(const StockPeRecord *record, UINT64 entry, UINT64 frame, UINT64 gpa, BOOLEAN exec)
 {
     const UINT64 rights=(entry&~0x60ull)^frame;
     for (UINT64 k=0;k<record->count && k<STOCK_PE_IMAGES;++k)
         if (gpa>=record->image[k].exec && gpa<record->image[k].exec_end)
             return rights==5 || (rights==7 && gpa+W01Page>record->image[k].data && gpa<record->image[k].data_end);
+#if HV_STOCK_SMP >= 2
+    if (!exec && stock_apstart_leaf(entry,gpa)) return !stock_image_admitted(record,gpa);
+#endif
     return rights==(exec?5ull:(W01_NX|7ull));
 }
 
@@ -60,6 +79,13 @@ static BOOLEAN stock_leaf_owned(const StockPeRecord *record, UINT64 entry, UINT6
  * firmware content. Retained EFI receipts and absence of DMA are preconditions.
  * A valid map is one-to-one from ordinary GPA to backing, including through
  * 2 MiB boundaries; flash is disjoint and there are no extra GPA aliases.
+ * With HV_STOCK_SMP >= 2 a page recorded as granted to a started vCPU
+ * (stock_apstart_pages.h) may also be executable, in the first 2 MiB, in the
+ * windows of the DXE and PEI images and in the shadow's windows. The record
+ * changes nothing for a page of an image admitted by content, the DXE core
+ * among them, for an executable page of another DXE image or for the sealed
+ * shadow; it does count on a data page of such another image. Pages in the
+ * block of the PEI volume are never granted.
  * `vmcb` is the VMCB that must name the root; `arena` is the control arena,
  * whose pages are the only tables read. */
 static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
@@ -95,6 +121,9 @@ static BOOLEAN stock_npt_owned(UINT8 *vmcb, StockArena *arena, BOOLEAN cold)
         UINT64 low=(UINT64)i*W01Page, entry=w01_table(arena,W01PtRam)[i];
         if (low>=Q35_PC_HOLE_START && low<Q35_PC_HOLE_END) {
             if (entry) { return FALSE; }
+#if HV_STOCK_SMP >= 2
+        } else if (stock_apstart_leaf(entry,low)) { continue;
+#endif
         } else if ((entry&~0x60ull)!=((ram+low)|W01_NX|7)) { return FALSE; }
     }
     for (unsigned gig=0;gig<2;++gig) {
