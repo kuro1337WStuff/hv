@@ -467,14 +467,14 @@ An `INT 41h` directly follows each instruction, and `RF` must be clear in the `R
 
 **When a pass of the `RF` cases proves nothing.** The `CONTROL` line is the image of an `INT 41h` that itself started with `RF` set. With bit 16 (`10000h`) clear there, the platform does not show `RF` in that image, and a clear bit in `AFTER` says nothing. `START` is the `RFLAGS` image the instruction was started with; with bit 16 clear there, it did not start with `RF` set, and a board that refuses `RF` passes the case too. The guest prints both and judges neither.
 
-The last part makes register accesses that a processor with the board's `CPUID` refuses, and legal ones beside them, so that a board that refuses everything fails too ([`stock_cpu_exit.h`](../firmware/stock_cpu_exit.h)). Each case prints one `EVENT:FIXTURE:REG` line with all that came. A refused case passes only with exactly one fault, at the instruction, with its error code, and with the register unchanged. The refused values of `EFER` and `CR4` also flip a bit that is legal alone, so that a write taken in part shows in `VALUE`.
+The last part makes register accesses that a processor with the board's `CPUID` refuses, and legal ones beside them, so that a board that refuses everything fails too ([`stock_cpu_exit.h`](../firmware/stock_cpu_exit.h)). Each case prints one `EVENT:FIXTURE:REG` line with all that came. A refused case passes only with exactly one fault, at the instruction, with its error code, with the `RFLAGS` and `SS` of the interrupted code in the frame, and with the register unchanged. The refused values of `EFER` and `CR4` also flip every bit that is legal alone, so that a write taken in part shows in `VALUE`. `RF` in the pushed `RFLAGS` (bit 16, `FLAGS=10093`) is printed and not judged: the manual says that a fault "normally" sets it (Vol. 2, 24593 Rev. 3.46, §8.2.2, physical p. 713).
 
 | Case | What the guest does | What must happen |
 |---|---|---|
-| `EFER-SVME`, `EFER-SCE` | `WRMSR` of `EFER` with `SVME` and `SCE` flipped; then `SCE` alone | `#GP(0)` and `EFER` unchanged; then the value |
-| `CR4-SMEP`, `CR4-PAE` | `MOV CR4` with `SMEP`, or without `PAE`, and with `TSD` set | `#GP(0)` and `CR4` unchanged |
-| `CR4-TSD`, `TSD-CPL0`, `TSD-CPL3` | sets `CR4.TSD`; `RDTSC` at CPL 0 and at CPL 3 | taken; a value; `#GP(0)` with `RAX` and `RDX` unchanged |
-| `CR4-TSD-OFF`, `TSC-CPL3` | clears `CR4.TSD`; `RDTSC` at CPL 3 | taken; a value |
+| `EFER-SVME`, `EFER-SCE` | `WRMSR` of `EFER` with `SVME`, `SCE` and `NXE` flipped; then `SCE` alone | `#GP(0)` and `EFER` unchanged; then the value |
+| `CR4-SMEP`, `CR4-PAE` | `MOV CR4` with `SMEP`, or without `PAE`, and with every bit flipped that the board shows (7DCh) | `#GP(0)` and `CR4` unchanged |
+| `CR4-TSD`, `TSD-CPL0`, `TSD-CPL3` | sets `CR4.TSD`; `RDTSC` at CPL 0 and at CPL 3 | taken; a value above the last one; `#GP(0)` with `RAX` and `RDX` unchanged |
+| `CR4-TSD-OFF`, `TSC-CPL3` | clears `CR4.TSD`; `RDTSC` at CPL 3 | taken; a value above the last one |
 | `APIC-EXTD` | `WRMSR` of `APIC_BASE` with `EXTD` (x2APIC) | `#GP(0)` and `APIC_BASE` unchanged |
 | `RDPMC-0`, `RDPMC-4` | writes counter 0 and reads it with `RDPMC`; reads counter 4, which is not shown | the value written; `#GP(0)` |
 | `PCE-OFF`, `CR4-PCE`, `PCE-ON` | `RDPMC` of counter 0 at CPL 3 without `CR4.PCE`; sets it; the same again | `#GP(0)`; taken; the value |
@@ -482,7 +482,18 @@ The last part makes register accesses that a processor with the board's `CPUID` 
 
 The guest goes to CPL 3 for one instruction at a time and undoes what it needs for that. The way back is the `#UD` of a `UD2`, which is why `TSC-CPL3` and `PCE-ON` pass with `VEC=6`. The `#GP` of `TSD-CPL3` and `PCE-OFF` is the processor's: it checks the privilege level before the intercept (Vol. 2, 24593 Rev. 3.46, Table 15-7, physical p. 998), and the board answers both exits without looking at it. A platform that reports the exit first fails these two cases; VMware does not, both pass there ([trial 331](https://github.com/kuro1337WStuff/hv/issues/13#issuecomment-7988376127)).
 
-**`RAN`.** When one of the three TLB instructions runs through, with no fault and nothing changed, its line is `EVENT:FIXTURE:REG:RAN:CASE=<case>:COUNT=0:..:SITE=<s>:..`, neither `OK` nor `FAIL`. If nothing failed, the run then ends with `EVENT:FIXTURE:PASS:RAN=<number of such cases>` in place of `EVENT:FIXTURE:PASS`. The board asks for the intercept of each of them when the processor reports the instruction (`STOCK_POLICY_VECTOR5_GATED`, [`stock_exit_policy.h`](../firmware/stock_exit_policy.h); VMCB offset 014h, Vol. 2, 24593 Rev. 3.46, Table B-1, physical p. 1243). A processor that honours the request leaves no `RAN`, so a run on a physical processor must not have one. The guest cannot tell an ignored request from one the board never made: compare `HV:CPU:VECTOR5` in a debug image.
+**`RAN`.** When one of the three TLB instructions runs through, with no fault and nothing changed, its line is `EVENT:FIXTURE:REG:RAN:CASE=<case>:COUNT=0:..:SITE=<s>:..`, neither `OK` nor `FAIL`. If nothing failed, the run then ends with `EVENT:FIXTURE:PASS:RAN=<number of such cases>` in place of `EVENT:FIXTURE:PASS`. The board asks for the intercept of each of them when the processor reports the instruction (`STOCK_POLICY_VECTOR5_GATED`, [`stock_exit_policy.h`](../firmware/stock_exit_policy.h); VMCB offset 014h, Vol. 2, 24593 Rev. 3.46, Table B-1, physical p. 1243). A processor that honours the request leaves no `RAN`, so a run on a physical processor must not have one. The guest cannot tell an ignored request from a board that never asked, or from one that took the exit and skipped the instruction. The debug log decides it. A `RAN` case counts only when the bit of its instruction is set in `HV:CPU:VECTOR5` and the exit profile has no row of its exit: `HV:XPROF:K=00000000000000A0` for `INVLPGB`, `..A2` for `INVPCID`, `..A4` for `TLBSYNC`. A row there means that the board got the exit and did not answer with `#UD`, and the case has failed. The profile must be whole for this: `HV:XPROF:END` is there and `HV:XPROF:OVF:N=0000000000000000`.
+
+**What a debug boot must show.** The guest sees that a fault came, not who raised it, so a pass by itself does not show that the board refuses anything. These lines are required in the debug log, each between the `REG` line before its case and that of the case:
+
+| Case | Line |
+|---|---|
+| `EFER-SVME` | `HV:MSR:DENIED:..:RCX=00000000C0000080:..` |
+| `CR4-SMEP` | `HV:CR4:GP:..` |
+| `APIC-EXTD` | `HV:MSR:DENIED:..:RCX=000000000000001B:..` |
+| `RDPMC-4` | `HV:RDPMC:GP:..` |
+
+A debug boot without one of them has not shown that refusal, whatever the guest says. A release image prints none of them: its pass counts beside a debug boot of the same commit that has them all. In trial 331 all four came from the board. The faults of `CR4-PAE`, `TSD-CPL3`, `PCE-OFF`, `INVLPGB` and `TLBSYNC` came from the platform, so on VMware the board's own answer to those five is shown by the host tests only. The four `EVENT:FIXTURE:RF:OK` lines count only with bit 16 set in `START`, for the reason given above.
 
 **Observed on VMware nested SVM (trial 331).** `INVPCID` ran through with `COUNT=0` in all four boots; that guest had no `RAN` yet and named the case as failed. The CPUID that VMware shows the board has `INVPCID` (Fn0000_0007 EBX bit 10) and neither `INVLPGB` (Fn8000_0008 EBX bit 3) nor the `TLBSYNC` intercept (Fn8000_000A EDX bit 24; Vol. 3, 24594 Rev. 3.39, physical pp. 1961, 1985, 1987). By its code the board therefore asked for `INVPCID` alone, `HV:CPU:VECTOR5=0000000000000004`, and VMware ran the instruction all the same. That line was not yet in those images. `INVLPGB` and `TLBSYNC` gave their `#UD`. A plan for VMware declares `REG:RAN:CASE=INVPCID` and `PASS:RAN=0000000000000001`.
 
@@ -582,30 +593,30 @@ EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RF-IN
 EVENT:FIXTURE:RF:OK:CASE=RF-PF:START=000000000001....:AFTER=000000000000....:FAULTS=0000000000000001:VALUE=0000000000050014:WANT=0000000000050014
 EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=RF-PF
 HV:MSR:DENIED:EX=000000000000007C:RIP=<s>:...:RCX=00000000C0000080:...:K=VMEXIT_MSR
-EVENT:FIXTURE:REG:OK:CASE=EFER-SVME:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:RSP=<r>:VALUE=500:WANT=500
-EVENT:FIXTURE:REG:OK:CASE=EFER-SCE:COUNT=0:VEC=0:ERR=FFFFFFFFFFFFFFFF:RIP=0:SITE=0:CS=0:RSP=0:VALUE=501:WANT=501
-EVENT:FIXTURE:REG:OK:CASE=CR4-SMEP:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:RSP=<r>:VALUE=20:WANT=20
-EVENT:FIXTURE:REG:OK:CASE=CR4-PAE:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:RSP=<r>:VALUE=20:WANT=20
+EVENT:FIXTURE:REG:OK:CASE=EFER-SVME:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=500:WANT=500
+EVENT:FIXTURE:REG:OK:CASE=EFER-SCE:COUNT=0:VEC=0:ERR=FFFFFFFFFFFFFFFF:RIP=0:SITE=0:CS=0:FLAGS=0:RSP=0:SS=0:VALUE=501:WANT=501
+EVENT:FIXTURE:REG:OK:CASE=CR4-SMEP:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=20:WANT=20
+EVENT:FIXTURE:REG:OK:CASE=CR4-PAE:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=20:WANT=20
 EVENT:FIXTURE:REG:OK:CASE=CR4-TSD:COUNT=0:...:VALUE=24:WANT=24
 EVENT:FIXTURE:REG:OK:CASE=TSD-CPL0:COUNT=0:...:VALUE=<t>:WANT=<t>
-EVENT:FIXTURE:REG:OK:CASE=TSD-CPL3:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=23:RSP=<r>:VALUE=A5A55A5A5A5AA5A5:WANT=A5A55A5A5A5AA5A5
+EVENT:FIXTURE:REG:OK:CASE=TSD-CPL3:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=23:FLAGS=10093:RSP=<r>:SS=1B:VALUE=A5A55A5A5A5AA5A5:WANT=A5A55A5A5A5AA5A5
 EVENT:FIXTURE:REG:OK:CASE=CR4-TSD-OFF:COUNT=0:...:VALUE=20:WANT=20
-EVENT:FIXTURE:REG:OK:CASE=TSC-CPL3:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=23:RSP=<r>:VALUE=<t>:WANT=<t>
+EVENT:FIXTURE:REG:OK:CASE=TSC-CPL3:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=23:FLAGS=10093:RSP=<r>:SS=1B:VALUE=<t>:WANT=<t>
 HV:MSR:DENIED:EX=000000000000007C:RIP=<s>:...:RCX=000000000000001B:...:K=VMEXIT_MSR
-EVENT:FIXTURE:REG:OK:CASE=APIC-EXTD:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:RSP=<r>:VALUE=FEE00900:WANT=FEE00900
+EVENT:FIXTURE:REG:OK:CASE=APIC-EXTD:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=FEE00900:WANT=FEE00900
 EVENT:FIXTURE:REG:OK:CASE=RDPMC-0:COUNT=0:...:VALUE=123456789ABC:WANT=123456789ABC
-EVENT:FIXTURE:REG:OK:CASE=RDPMC-4:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:RSP=<r>:VALUE=A5A55A5A5A5AA5A5:WANT=A5A55A5A5A5AA5A5
-EVENT:FIXTURE:REG:OK:CASE=PCE-OFF:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=23:RSP=<r>:VALUE=A5A55A5A5A5AA5A5:WANT=A5A55A5A5A5AA5A5
+EVENT:FIXTURE:REG:OK:CASE=RDPMC-4:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=A5A55A5A5A5AA5A5:WANT=A5A55A5A5A5AA5A5
+EVENT:FIXTURE:REG:OK:CASE=PCE-OFF:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=23:FLAGS=10093:RSP=<r>:SS=1B:VALUE=A5A55A5A5A5AA5A5:WANT=A5A55A5A5A5AA5A5
 EVENT:FIXTURE:REG:OK:CASE=CR4-PCE:COUNT=0:...:VALUE=120:WANT=120
-EVENT:FIXTURE:REG:OK:CASE=PCE-ON:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=23:RSP=<r>:VALUE=123456789ABC:WANT=123456789ABC
-EVENT:FIXTURE:REG:OK:CASE=INVLPGB:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=8:RSP=<r>:VALUE=0:WANT=0
-EVENT:FIXTURE:REG:OK:CASE=INVPCID:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=8:RSP=<r>:VALUE=<d>:WANT=<d>
-EVENT:FIXTURE:REG:OK:CASE=TLBSYNC:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=8:RSP=<r>:VALUE=0:WANT=0
+EVENT:FIXTURE:REG:OK:CASE=PCE-ON:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=23:FLAGS=10093:RSP=<r>:SS=1B:VALUE=123456789ABC:WANT=123456789ABC
+EVENT:FIXTURE:REG:OK:CASE=INVLPGB:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=0:WANT=0
+EVENT:FIXTURE:REG:OK:CASE=INVPCID:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=<d>:WANT=<d>
+EVENT:FIXTURE:REG:OK:CASE=TLBSYNC:COUNT=1:VEC=6:ERR=FFFFFFFFFFFFFFFF:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=0:WANT=0
 EVENT:FIXTURE:PASS
 HV:STOCK:STOP:GUEST HLT
 ```
 
-The `REG` lines are shortened: every field has 16 digits, `<s>` differs from line to line and `<r>` is the end of the last trap page. The other cases of that part can have a line of the board too, `HV:CR4:GP`, `HV:RDPMC:GP` or `HV:TLB:UD` where the board raised the fault, `HV:EXC` where the processor did; both are right.
+The `REG` lines are shortened: every field has 16 digits, `<s>` differs from line to line and `<r>` is the end of the last trap page. The lines of the board that must stand between them are listed above ("What a debug boot must show"). The other cases can have one too, `HV:CR4:GP` or `HV:TLB:UD` where the board raised the fault, `HV:EXC` where the processor did; both are right.
 
 Each TPR case needs its `HV:EVT:TPR:TAKEN` line, two in the run, with `EX=0000000000000400` and `TPR=0`: without it the vector was not delivered through the offer. The first is reported at the handler's EOI store, and between `SITES:TPR` and `TPR:AFTER` there must be no `HV:EVT:ID` line; the second is reported at the nested page fault that interrupted the delivery and is followed by its `HV:EVT:ID` line. In the exit profile that a profile-on image prints at the stop, the whole run must have no row `HV:XPROF:K=0000000000000008` (CR8 read), the row `HV:XPROF:K=0000000000000018:N=0000000000000001` (the one CR8 write after the sub-class store), and `HV:XPROF:FAST:N=0000000000000000:C=0000000000000000`: of the guest's six `MOV` to `CR8` and two from it, five and two caused no exit. `TPR:RAISE:FAIL` with `SUB=45` means the intercepted write did not clear the sub-class. `TPR:RAISE:FAIL` with `APIC=0` means the processor did not write the virtual TPR back to the VMCB; `TPR:MASKED:FAIL` with `COUNT=1` that it took the vector against the virtual TPR; `DELIVER:FAIL:COUNT=0...:CASE=TPR` that lowering `CR8` did not deliver it, and a `RIP` one byte past `WANT` that it was delivered an instruction late. `HV:STOCK:STOP:VIRTUAL INTERRUPT NOT REQUESTED` means the processor took a vector the xAPIC model no longer requested, and `HV:STOCK:STOP:VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET` that `EXITINTINFO` reported the offered vector while `V_IRQ` was still set, against §15.21.4.
 
@@ -622,8 +633,8 @@ The two ICEBP-NPF lines above are the ones for a saved `RIP` at the `INT1`. Wher
 `firmware\build.cmd l1-stock-uefi debug event-fixture wrongfault` builds the event fixture on a board with two wrong answers. Every line up to the `REG` lines is that of a pass. The run must have exactly two failed cases and end without `EVENT:FIXTURE:PASS`:
 
 ```text
-EVENT:FIXTURE:REG:FAIL:CASE=EFER-SVME:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:RSP=<r>:VALUE=501:WANT=500
-EVENT:FIXTURE:REG:FAIL:CASE=APIC-EXTD:COUNT=0:VEC=0:ERR=FFFFFFFFFFFFFFFF:RIP=0:SITE=<s>:CS=0:RSP=0:VALUE=FEE00900:WANT=FEE00900
+EVENT:FIXTURE:REG:FAIL:CASE=EFER-SVME:COUNT=1:VEC=D:ERR=0:RIP=<s>:SITE=<s>:CS=8:FLAGS=10093:RSP=<r>:SS=10:VALUE=501:WANT=500
+EVENT:FIXTURE:REG:FAIL:CASE=APIC-EXTD:COUNT=0:VEC=0:ERR=FFFFFFFFFFFFFFFF:RIP=0:SITE=<s>:CS=0:FLAGS=0:RSP=0:SS=0:VALUE=FEE00900:WANT=FEE00900
 EVENT:FIXTURE:FAIL:EFER-SVME
 EVENT:FIXTURE:FAIL:APIC-EXTD
 HV:STOCK:STOP:GUEST HLT
@@ -732,7 +743,7 @@ What that run shows and what it does not:
 
 It runs ten parts and prints one verdict line each on COM1: `IDENTITY`, `START`, `REALGP`, `MESSAGES`, `HALT`, `NOVCPU`, `CLOCK`, `REGS`, `SPIN` and `APSTART`. A passing run ends with `SMP:FIXTURE:PASS`, every vCPU halted and the board's `GUEST HLT` stop. A failure is `SMP:FIXTURE:<part>:FAIL:CASE=<case>:GOT=..:WANT=..:AP=<vCPU 1's code>` and ends the run at that part. All lines and every wait of the guest are described at the head of `smp_guest.asm`. The guest's lines are on COM1 in every build. A release image prints none of the board's `HV:SMP` receipts, among them `HV:SMP:FIXTURE`, which says that the fixture was loaded: record a boot with a debug or a `+boot` image.
 
-`REALGP` (part 9) judges a fault that vCPU 1 raises in real mode, in the code of its first start: a `WRMSR` of `EFER` with `SVME`, which the board refuses with `#GP`. In real mode the frame is `FLAGS`, `CS` and `IP`, six bytes without an error code (AMD64 APM Vol. 2, 24593 Rev. 3.46, §8.6, physical pp. 733-734). The handler keeps `SP` and the frame, and vCPU 0 checks them, the number of entries and `EFER`. The line of a pass is `SMP:FIXTURE:REALGP:PASS:SP=00000000000007FA:IP=0000000000000128:CS=0000000000000900:FLAGS=<16 digits>`. A failure names `HANDLER-ONCE`, `FRAME-6-BYTES`, `RETURN-IP`, `RETURN-CS`, `RETURN-FLAGS` or `EFER-KEPT`.
+`REALGP` (part 11) judges a fault that vCPU 1 raises in real mode, in the code of its first start: a `WRMSR` of `EFER` with `SVME`, which the board refuses with `#GP`. In real mode the frame is `FLAGS`, `CS` and `IP`, six bytes without an error code (AMD64 APM Vol. 2, 24593 Rev. 3.46, §8.6, physical pp. 733-734). The handler keeps `SP` and the frame, and vCPU 0 checks them, the number of entries and `EFER`. The line of a pass is `SMP:FIXTURE:REALGP:PASS:SP=00000000000007FA:IP=0000000000000128:CS=0000000000000900:FLAGS=<16 digits>`. A failure names `HANDLER-ONCE`, `FRAME-6-BYTES`, `RETURN-IP`, `RETURN-CS`, `RETURN-FLAGS` or `EFER-KEPT`. A debug boot must show the board's `HV:MSR:DENIED:..:RCX=00000000C0000080:..:V=0000000000000001` before this line. On VMware the case cannot show a board that asks for an error code in real mode, because that platform pushes none (`wrongfault` below); there `stock_run_smp_test.c` and `stock_event_test.c` are the check.
 
 The last part, `APSTART` (part 12), starts vCPU 1 twice more on pages nobody has executed, the way the pinned firmware does it: real-mode code on a page below 1 MiB, then 32-bit and 64-bit code on a page above. The guest cannot see what the board admitted for that. In a debug or `+boot` image the board counts it at its stop, and a boot shows the path only with this line: `HV:SMP:APSTART:VCPU=0000000000000001:PAGES=0000000000000002:HIGH=0000000000000001:FLIPS=0000000000000001`. `FLIPS` is the one store the second start makes into its own page before 64-bit mode.
 
