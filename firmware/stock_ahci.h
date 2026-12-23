@@ -218,6 +218,15 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
     const uint8_t *cfis=(const uint8_t *)(UINTN)cpa;
     volatile uint32_t *prdbc=(volatile uint32_t *)(UINTN)(hpa+4);
     if (cfis[0]!=0x27) return FALSE;
+    /* C bit clear: the FIS carries the Device Control register and no command.
+     * That is a software reset (AHCI 1.3.1, physical p. 114). The write cache
+     * setting survives it (T13/2161-D revision 5, physical p. 257). The model
+     * answers both FISes of the sequence with the signature of an ATA disk; a
+     * device answers the second only. */
+    if (!(cfis[1]&0x80u)) {
+        answer->code=1; answer->count=1; answer->lba=1;
+        return TRUE;
+    }
     uint8_t cmd=cfis[2];
     a->last_cmd=cmd; a->last_lba_lo=0; a->last_lba_hi=0; a->last_count=0;
     AhciData data={ram,ct+0x80,prdtl,0,0};

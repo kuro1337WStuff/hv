@@ -156,7 +156,7 @@ static int disk_error_interrupt(void)
     static uint8_t memory[0x3000]; /* command list at 1000h, command table at 2000h */
     Q35LowRam ram={0};
     ram.backing_pa=(uint64_t)(uintptr_t)memory;
-    memory[0x1000]=5; memory[0x1009]=0x20; memory[0x2000]=0x27; memory[0x2002]=0xe7;
+    memory[0x1000]=5; memory[0x1009]=0x20; memory[0x2000]=0x27; memory[0x2001]=0x80; memory[0x2002]=0xe7;
     const uint32_t Abar=0xc1000000u;
     static const struct { uint32_t ghc, enable; int taken; } cases[]={{2,1u<<30,1},{2,1,0},{0,1u<<30,0}};
     for (unsigned i=0;i<3;++i) {

@@ -58,7 +58,7 @@ static void command(unsigned slot, uint32_t table, uint8_t cmd, uint32_t data, u
 {
     put32(List+slot*32,1u<<16); /* one data region */
     put32(List+slot*32+8,table);
-    guest[table]=0x27; guest[table+2]=cmd; guest[table+4]=(uint8_t)(slot+1);
+    guest[table]=0x27; guest[table+1]=0x80; guest[table+2]=cmd; guest[table+4]=(uint8_t)(slot+1);
     guest[table+12]=(uint8_t)sectors; guest[table+13]=(uint8_t)(sectors>>8);
     put32(table+0x80,data);
     put32(table+0x80+12,sectors*512-1);
@@ -286,6 +286,24 @@ static int answers(AhciState *a)
     return 0;
 }
 
+/* A software reset: two FISes with the C bit clear, SRST set and then clear. It
+ * is no command, whatever the command byte holds, and the port goes on. */
+static int software_reset(AhciState *a)
+{
+    static const uint8_t left[3]={0x00,WriteDmaExt,FlushCache};
+    ahci_bounce_owned=FALSE; odd_call=~0u;
+    for (unsigned i=0;i<3;++i) {
+        CHECK(sized(left[i],1,0x1000,1,512,512,a) && store(a,0x108,Fis)); a->cache_off=1;
+        command(1,Table1,left[i],Data1,1);
+        guest[LongTable+1]=guest[Table1+1]=0; guest[LongTable+15]=4;
+        CHECK(store(a,0x138,3) && !calls && a->cmd_count==2 && !a->cmd_fail && !a->halted && !load(a,0x138));
+        CHECK(load(a,0x110)==1 && load(a,0x120)==0x150 && fis_is(0x50,1,1,0x40,1) && a->cache_off);
+        guest[LongTable+1]=0x80; /* the same FIS as a command */
+        CHECK(store(a,0x138,1) && a->cmd_fail==(left[i]?0u:1u) && calls==(left[i]==WriteDmaExt?2u:left[i]?1u:0u));
+    }
+    return 0;
+}
+
 /* The commands that every disk with these IDENTIFY words has to serve. */
 static int claimed(AhciState *a)
 {
@@ -375,7 +393,7 @@ int main(void)
     CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
     feature=0;
     if (long_commands(&a) || transfers(&a) || write_cache(&a) || second_failure(&a) || answers(&a) ||
-        claimed(&a)) return 1;
+        claimed(&a) || software_reset(&a)) return 1;
     puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }
