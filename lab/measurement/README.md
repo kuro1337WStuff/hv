@@ -63,7 +63,7 @@ The SVG shows cohort IDs, build commits, number of independent boots per arm, th
 
 # hvbench measurement pair
 
-How to build, stage, run and validate one benchmark pair of the stock single-vCPU hypervisor
+How to build, stage, run and validate one benchmark pair of the stock hypervisor
 (`l1-stock-uefi`) with the Windows guest program `hvbench.exe`, and how to repeat it into a cohort of
 several boots per arm ([Cohorts](#cohorts)). No `hvbench` measurement is stored in
 this directory: its fixtures are invented records, marked `# SYNTHETIC`, and the tools refuse to report
@@ -83,14 +83,14 @@ are descriptive samples, not evidence of a timing difference.
 
 ## Rows
 
-`hvbench.exe` goes through 31 rows in a fixed order. Their names and units are those of the three figure
+`hvbench.exe` goes through 36 rows in a fixed order. The names and units of 35 are those of the three figure
 templates (38 ratio rows and 3 rows without a ratio); a template row that is not in the program is
-listed below with the reason. `--only NAME` runs one row; such a log cannot be validated (its other rows
+listed below with the reason. `vcpu_state_isolation` is in no template. `--only NAME` runs one row; such a log cannot be validated (its other rows
 are `not_measured`). The one exception is a log without `rows=` in its `HVBENCH_RUN` header (the first
 eight-row format), which names no absent row unless the other arm's log holds them, and so validates
 on its own with the one row it holds.
 
-Except for the fixed sleep, each row runs with a doubling unit count until one batch takes
+Except for the two rows of a fixed length (`idle_sleep`, `vcpu_state_isolation`), each row runs with a doubling unit count until one batch takes
 `--target-ms` (40 ms) or reaches the row's cap; that count is then timed for `--batches` (7) batches.
 A batch is timed from one `QueryPerformanceCounter` and RDTSC read immediately before the work to one
 immediately after it. The row's value is the median batch time divided by the units of a batch
@@ -105,7 +105,7 @@ reader's own `wire_xprof_read` line has neither field):
 | `check_kind` | Rows | `check` is | Must be 0 |
 |---|---|---|---|
 | `value` | the compute, CPUID, memory, processor-number and yield rows, `idle_sleep` | a checksum, a sum or a count of successes | no: any value is legitimate |
-| `failed_units` | the syscall, context-switch, timer, protect, spawn, file, `hypercall_ping` and `mem_random_chase` rows | units that failed: the call failed, or the row's check of the work did | yes |
+| `failed_units` | the syscall, context-switch, timer, protect, spawn, file, `hypercall_ping`, `mem_random_chase` and [processor](#rows-that-need-a-second-processor) rows except the clock row | units that failed: the call failed, or the row's check of the work did | yes |
 | `clock` | `qpc_read`, `rdtsc_lfence`, `rdtscp`, `tsc_cross_lp_monotonic` | clock faults ([Clock checks](#clock-checks)); for the three sampling rows, samples lower than their predecessor within one call of the sampling loop (the predecessor restarts in every call, so a step between two batches is not counted by this row; equal samples count as forward) plus the edge and stall faults | yes |
 
 For `failed_units` and `clock` rows `errors=` is the sum of the check values of every batch, calibration
@@ -136,7 +136,7 @@ measurement.
 | `context_switch_same_vp` | roundtrip | this thread and a helper bound to the same processor hand over with `SignalObjectAndWait` on two events and back: two thread switches | none from the switch itself |
 | `timer_arm_cancel` | op | `SetWaitableTimer` (due in 10 s) then `CancelWaitableTimer` | timer reprogramming, if Windows touches the timer device |
 | `timer_wake_500us`, `timer_wake_5ms` | wait | `SetWaitableTimer` (due in 500 µs / 5 ms) then `WaitForSingleObject` on it | HLT 78h while idle, timer device access, possibly VINTR 64h for an interrupt window (not the timer interrupt itself) |
-| `tlb_shootdown_protect` | protect | `VirtualProtect` of one present page, alternately read-only and read-write, with one read after each call | none expected with one processor: there is no other processor to interrupt |
+| `tlb_shootdown_protect` | protect | `VirtualProtect` of one present page, alternately read-only and read-write, with one read after each call | none expected with one processor: there is no other processor to interrupt. With several, no other thread of the program runs, so whether another one is interrupted is up to Windows; `tlb_remote_protect` is the row that makes sure |
 | `mem_page_touch` | page | one byte written in the next 4 KiB page of a 64 MiB buffer that is already present | none |
 | `mem_bandwidth_read_64mib`, `_256mib` | MiB | every 64-bit word of the next 1 MiB of the buffer read in address order | none |
 | `mem_dense_chase_64mib`, `_256mib` | access | one load of the next node's index; the nodes are every 64-byte line of the buffer, linked into one cycle in random order (fixed seed) | none |
@@ -146,9 +146,62 @@ measurement.
 | `mem_random_chase` | access | one load of the next node's address; one node in each of 65,535 pages of a 256 MiB buffer (64-byte line `page mod 64` of the page), linked into one cycle in random order (fixed seed). All loads of a batch count as failed when the batch does not end on the node its load count leads to | none from the loads |
 | `timer_wait_500us` | wait | `NtDelayExecution` with a relative timeout of 500 µs, no timer object, with a timer resolution of 1 ms requested (`timeBeginPeriod(1)`, `winmm.dll` loaded by the row, not linked) for the length of the row. A batch holds at least 8 waits. All waits of a batch count as failed when the batch took less than its waits × 500 µs, less 1 ms | HLT 78h while idle, timer device access |
 
-`mem_random_chase` and `timer_wait_500us` run after all the rows of earlier revisions, whose names,
-indices and order are unchanged, so their results stay comparable, with two qualifications. `process_spawn` starts `hvbench.exe` itself, and the program grew with the two rows. Built with `cl` 19.50.35729 it is 1,024 bytes larger on disk than at revision 87511b0 (virtual sizes: `.text` +1,056 bytes, `.rdata` +128, `.data` +160, `.pdata` +48, `.reloc` +24), with the same image size in memory and the same imports, so a `process_spawn` difference across this revision is between two slightly different child programs. The assembly loops of `cpuid_leaf0`, `cpuid_leaf1`, `rdtsc_lfence` and `rdtscp` moved by the same 1,056 bytes and now start at another offset within a 64-byte line; whether that changes their times was not measured. The whole-run totals of a profile
-pass (the serial end table) include the two new rows and are not comparable with the totals of earlier
+### Rows that need a second processor
+
+`tsc_cross_lp_monotonic` above and the five rows below. On one processor each is
+`status=unsupported reason=one_processor`; the tools accept that only from a run whose header counts one
+processor. They run last, after all the rows of earlier revisions.
+
+| Row | Unit | One unit of work | Other processors meanwhile |
+|---|---|---|---|
+| `ipi_wake_pingpong` | roundtrip | the handover of `context_switch_same_vp`, but the helper is bound to the second processor of the process affinity mask and this thread to the first: each waits while the other runs, so a roundtrip is two wake-ups of another processor | idle, unless Windows has other work for them |
+| `ipi_broadcast_flush` | op | `FlushProcessWriteBuffers` | each has a helper thread that reads one byte of a page without pause |
+| `tlb_remote_protect` | protect | `VirtualProtect` of that page, alternately read-only and read-write, with one read after each call | the same helpers: they use the page whose rights change |
+| `tlb_remote_decommit` | decommit | commit one page of a reserved region, write it, decommit it. The unit holds all three, so it is not the cost of the decommit alone | the same helpers; they do not touch this page, only the same address space |
+| `vcpu_state_isolation` | ms, no ratio | see below; one batch of 3,000 ms (300 ms with `--quick`) | |
+
+`check` of the three helper rows is the number of failed calls, plus one for each helper that read nothing
+during the batch. A helper reads and counts only, so it makes no exit of its own.
+
+Only every second unit of `tlb_remote_protect` takes a right away. Giving one back needs no invalidation (APM vol. 2,
+24593 rev. 3.46, section 5.5.3, physical page 624), so whether Windows interrupts the others for it is not known, and
+the time per unit is the mean of both directions.
+
+The rows do not show **how** Windows reaches the other processors. That it sends an interrupt is an inference:
+the hypervisor offers no hypercall for it, and its CPUID leaf 8000_0008h answers EBX = 0, so the guest is not
+offered the broadcast instruction INVLPGB (bit 3; APM vol. 3, 24594 rev. 3.39, physical pages 1725 and 1985). The
+control's CPUID was not looked at. The exit rows of a profile pass are the place to check it. That a changed
+right is seen on the other processor is not checked either: the page stays readable for the helpers throughout.
+
+**State isolation.** `vcpu_state_isolation` binds one thread to each processor. Each thread loads the 15
+general registers other than RSP, XMM0-XMM15, ST(0)-ST(7), MXCSR and the x87 control word with values no other
+thread has, turns them in place for 32 blocks of 16,384 rounds, compares every register with what was
+loaded and starts again with other values (`lab/guest/hvbench_state.asm`). Each block ends with one RDTSC or
+CPUID. Meanwhile the main thread, bound nowhere, executes CPUID and RDTSC, touches fresh pages, changes a
+page's rights and yields. The line ends with
+
+| Field | Meaning |
+|---|---|
+| `state_checks` | loops compared, all threads together; the tools require at least one per processor |
+| `state_gpr`, `state_sse`, `state_x87` | registers that came back wrong |
+| `state_control` | MXCSR or x87 control words that came back wrong |
+| `state_idle` | processors whose thread compared nothing or could not be started |
+
+`check` is the sum of the last five and must be 0. The row is there because VMRUN and `#VMEXIT` exchange only
+part of a processor's state: the lists of what they load and write back name RAX, RSP and RIP but no other
+general register and no x87 or SSE register (APM vol. 2, 24593 rev. 3.46, sections 15.5.1 and 15.6, physical
+pages 986, 987 and 991 of the combined PDF), and neither does the list of VMSAVE and VMLOAD (15.5.2, page 990).
+The exception is a guest with SEV-ES, for which the processor switches them itself (15.35.8 and 15.35.9,
+pages 1087 and 1088). It is enabled by bit 2 of VMCB offset 90h (15.35.2, page 1082; Table B-1, page 1245), and this
+hypervisor writes 1 there, which is nested paging alone. The rest is the hypervisor's work, for each vCPU.
+*Does not prove:* anything about YMM or upper vector state, debug registers, segment bases or other state
+that is not listed here; which side lost a value, because Windows also saves and restores these registers
+when it switches threads; and a clean result does not show that a mix-up would be found on this board. The host
+test shows that the loop reports one changed bit of each of the four kinds.
+
+`mem_random_chase` and `timer_wait_500us` run after all the rows that were there before them, whose names,
+indices and order are unchanged, so their results stay comparable, with two qualifications. `process_spawn` starts `hvbench.exe` itself, and the program grew with the two rows. Built with `cl` 19.50.35729 it is 1,024 bytes larger on disk than at revision 87511b0 (virtual sizes: `.text` +1,056 bytes, `.rdata` +128, `.data` +160, `.pdata` +48, `.reloc` +24), with the same image size in memory and the same imports, so a `process_spawn` difference across this revision is between two slightly different child programs. The assembly loops of `cpuid_leaf0`, `cpuid_leaf1`, `rdtsc_lfence` and `rdtscp` moved by the same 1,056 bytes and now start at another offset within a 64-byte line; whether that changes their times was not measured. The five processor rows made the program larger again; by how much, and what it changes, was not measured. The whole-run totals of a profile
+pass (the serial end table) include every added row and are not comparable with the totals of earlier
 revisions.
 
 `timer_wait_500us` requests the 1 ms resolution and does not check what it gets: waits that each end on
@@ -186,7 +239,6 @@ Template rows the program does not have:
 
 | Rows | Why |
 |---|---|
-| `ipi_broadcast_flush`, `ipi_wake_pingpong`, `tlb_remote_decommit`, `tlb_remote_protect` | they need a second processor; this guest has one |
 | `mem_seq_read` | it would repeat `mem_bandwidth_read_64mib` (next table) |
 | `file_read_unbuffered_v2`, `file_write_unbuffered_v2`, `mem_random_chase_v2`, `mem_dense_chase_64mib_v2`, `mem_dense_chase_256mib_v2` | nothing says what the second version changes (next table) |
 
@@ -380,8 +432,9 @@ they rely on LFENCE being dispatch serializing, which the run header records.
    44 ticks (12 µs) — the end gaps the inner span leaves out.
 
 **Gate.** No timing claim for more than one processor until `tsc_cross_lp_monotonic` passes under the
-hypervisor on a guest with several processors. The lab hypervisor runs one virtual CPU, so this row is
-unsupported in its arm today; the control's result says nothing about the hypervisor.
+hypervisor on a guest with several processors. The row is unsupported above an image with one vCPU and is
+measured above one built with `+smp2`. No such run is recorded yet; the control's result says nothing
+about the hypervisor.
 
 The host simulator (`lab/tests/hvbench_wire_test.c`) replaces the assembly loops and counts backward
 samples itself (for `rdtscp` only without the simulated hypervisor, where the row is measured; no case
@@ -403,7 +456,8 @@ quarter of that.
 
 `hvbench_results.py` refuses a longer target, or a row with a longer batch by either clock, from an image
 whose `HV:CFG:` line does not show the word (bit 8 of `MASK`). A log without that line is treated as an
-image without the word. The control is not limited, and neither is `idle_sleep`, which sleeps. The word cannot be
+image without the word. The control is not limited, and neither are `idle_sleep`, which sleeps, and
+`vcpu_state_isolation`, whose threads exit after every 16,384 rounds. The word cannot be
 built together with `+smp2`, so on several vCPUs the limit always holds.
 
 Choices the templates leave open, made here and recorded in the log where they can differ: buffer sizes
@@ -429,6 +483,11 @@ lab\guest\build_hvbench.cmd
 | `... release` | `build\hv-l1-stock-uefi-release.iso` | timing | `/O2`, all optional diagnostics off, including `boot` and the exit profile |
 | `... bench` | `build\hv-l1-stock-uefi-bench.iso` | profile | `release` with the C exit profile (`HV_WITH_EXIT_PROFILE=1` for `cl`; the assembly stub is unchanged) |
 | `build_hvbench.cmd` | `build\hvbench.exe` | | guest program, static CRT, no driver, no installer |
+
+For a pair on two processors add the build word `+smp2` to both images
+(`firmware\build.cmd l1-stock-uefi release +smp2`, `... bench +smp2`). The images are then
+`build\hv-l1-stock-uefi-release-smp2.iso` and `build\hv-l1-stock-uefi-bench-smp2.iso`, their `HV:CFG:` line says
+`SMP=2`, and the control needs two processors as well. `hvbench.exe` is the same program.
 
 The presets, the per-component switches and the image names are described in
 [`lab/README.md`](../README.md#stock-board-build-configuration). Every image prints its configuration
@@ -539,7 +598,7 @@ order, with nothing but other serial text between them:
 | Pass | Lines that end it |
 |---|---|
 | timing | an accepted exit count `HV:WIRE:RCX=80...:R10=4856523341435054:RAX=<exit count>`, then `HV:WIRE:RCX=3000000000000001:R10=4856523341435054:RAX=0000000032535348` (retire). The sequence number in that count's `RCX` is 2 plus the requests of the `hypercall_ping` row, so it differs between runs |
-| profile | `HV:XPROF:BEGIN:V=0000000000000002:MARK=0048564245454E44:...` through `HV:XPROF:END:ROWS=...` (the end-of-benchmark table, with its `HV:XPROF:FAST:N=...:C=...` line), then an accepted exit count `HV:WIRE:RCX=80...:R10=4856523341435054:...`, then the retire line above |
+| profile | `HV:XPROF:BEGIN:V=0000000000000002:MARK=0048564245454E44:...` (`V=0000000000000004` on a board with several vCPUs) through `HV:XPROF:END:ROWS=...` (the end-of-benchmark table, with its `HV:XPROF:FAST:N=...:C=...` line), then an accepted exit count `HV:WIRE:RCX=80...:R10=4856523341435054:...`, then the retire line above |
 
 The retire is sent only after the guest log, `HVBENCH_END` line included, has been flushed to disk, so
 start the post-receipt hold at that retire. A watcher must not take any of these for the end:
@@ -836,7 +895,9 @@ does not identify the hypervisor image.
 | `line N: missing <field>` on a log with `clock_proof=1` | a field of the clock checks is absent |
 | `line N: clock proof field(s) <fields> without clock_proof=1 in the run header` | a log without the marker carries a field of the clock checks |
 | `line N: lfence_serializing and tsc_invariant must be 0, 1 or unknown` | an ordering fact the program cannot print |
-| `<arm> run: tsc_cross_lp_monotonic unsupported (reason=...) on a run with N processors` | the cross-processor row was skipped although the run header counts more than one processor |
+| `<arm> run: <row> unsupported (reason=...) on a run with N processors` | a row that needs a second processor was skipped although the run header counts more than one |
+| `line N: vcpu_state_isolation faults add up to N, check is M` | the five counts of the row do not make its `check` |
+| `line N: vcpu_state_isolation made N comparison(s) on M processors` | a clean result with fewer comparisons than processors |
 | `whole run: guest QPC span ... shorter/longer than the hypervisor reference span ...`, `whole run: ref_check=... contradicts its numbers` | the guest's QPC against the reference between the two `LATCH_TOTAL` requests |
 | `<arm> run: run_ref_100ns=N is not the reference span between the two total windows ...` | the whole-run reference span does not follow from the two total windows |
 | `<window or whole run>: ref_slack_ns=... or ref_slack_frac=... is not the slack its brackets allow ...` | a printed tolerance its brackets do not give |
@@ -947,7 +1008,8 @@ From the repository root in an x64 MSVC developer prompt:
 ```bat
 cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_exit_profile_test.c /Fobuild\stock_exit_profile_test.obj /Febuild\stock_exit_profile_test.exe && build\stock_exit_profile_test.exe
 cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_WITH_EXIT_PROFILE=0 lab\tests\stock_exit_profile_test.c /Fobuild\stock_exit_profile_off_test.obj /Febuild\stock_exit_profile_off_test.exe && build\stock_exit_profile_off_test.exe
-cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\hvbench_wire_test.c /Fobuild\hvbench_wire_test.obj /Febuild\hvbench_wire_test.exe && build\hvbench_wire_test.exe build\sim
+ml64 /nologo /c /Fobuild\hvbench_state.obj lab\guest\hvbench_state.asm
+cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\hvbench_wire_test.c /Fobuild\hvbench_wire_test.obj /Febuild\hvbench_wire_test.exe /link build\hvbench_state.obj && build\hvbench_wire_test.exe build\sim
 ```
 
 `build\sim` must exist before `hvbench_wire_test.exe` is given it. Then, from `lab\measurement`:
@@ -1001,9 +1063,8 @@ It cannot say:
   `QueryPerformanceCounter` above the hypervisor reads the emulated ACPI PM timer, one exit per read;
 - that the arms differ only by the hypervisor. The two guests do not have the same shape: processors,
   memory, timer source and device models differ, and the figures' cards print each arm's values;
-- anything that needs more than one processor: the hypervisor runs one virtual CPU, and no timing
-  claim for more than one processor is made until `tsc_cross_lp_monotonic` passes under the hypervisor
-  on a guest with several processors ([Clock checks](#clock-checks));
+- anything about time on more than one processor until `tsc_cross_lp_monotonic` passes under the
+  hypervisor on a guest with several processors ([Clock checks](#clock-checks));
 - equivalence. An unresolved row is a row this cohort could not separate, and no multiplicity correction
   is applied across rows;
 - that one pair establishes a timing change. The two hypervisor boots of

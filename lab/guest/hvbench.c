@@ -18,7 +18,8 @@
  *
  * Usage: hvbench.exe [--quick] [--no-profile] [--target-ms N] [--batches N] [--only NAME] [log-path]
  *        hvbench.exe --spawn-child   (returns 0 at once: the child that process_spawn starts)
- *   --quick       5 ms batches, 3 batches, 100 ms idle window (smoke test)
+ *   --quick       5 ms batches, 3 batches, 100 ms idle window, 300 ms of
+ *                 vcpu_state_isolation (smoke test)
  *   --no-profile  timing pass: never use the exit-profile operation
  *   --target-ms N calibrate each batch to at least N ms (default 40)
  *   --batches N   timed batches per workload, 1..31 (default 7)
@@ -74,7 +75,11 @@
  *                 clock_late (the last sample above the harness read just
  *                 after it) and clock_stalled (last <= first although the
  *                 batch lasted at least two ticks of that clock, by the rate
- *                 the harness reads showed so far)
+ *                 the harness reads showed so far). vcpu_state_isolation
+ *                 prints state_checks (loops compared) and the five counts its
+ *                 check adds up: state_gpr, state_sse, state_x87 and
+ *                 state_control (registers that came back wrong) and state_idle
+ *                 (processors whose thread compared nothing)
  *   HVBENCH_XPROF one per profile window (arm=hv only): window totals.
  *                 fast_count / fast_cycles are the exits the hypervisor's
  *                 entry stub retired without reaching its run loop (zero
@@ -115,7 +120,7 @@
  * A workload line carries status=unsupported reason=<token> instead of
  * numbers when this machine cannot run the row (no RDTSCP in CPUID, no
  * large-page privilege, hypercall_ping without the hypervisor); that is
- * reported and is not a failure (tsc_cross_lp_monotonic says
+ * reported and is not a failure (the rows that need a second processor say
  * reason=one_processor when the process can use one processor only).
  * errors=<n> is the sum of the check values
  * of every batch, calibration included, for the rows whose check_kind is
@@ -172,6 +177,18 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
 UINT64 hvb_cpuid_loop(UINT32 leaf, UINT64 count);
 UINT64 hvb_rdtsc_lfence_loop(UINT64 count, UINT64 first_last[2]);
 UINT64 hvb_rdtscp_loop(UINT64 count, UINT64 first_last[2]);
+
+/** The registers vcpu_state_isolation holds; hvbench_state.asm uses these offsets. */
+typedef struct {
+    UINT64 gpr[15], blocks; /* blocks: input only */
+    UINT64 xmm[16][2];
+    UINT8 x87[8][10];
+    UINT32 mxcsr;
+    UINT16 fcw, unused;
+} HvbState;
+C_ASSERT(FIELD_OFFSET(HvbState, blocks) == 120 && FIELD_OFFSET(HvbState, xmm) == 128 && FIELD_OFFSET(HvbState, x87) == 384 &&
+         FIELD_OFFSET(HvbState, mxcsr) == 464 && FIELD_OFFSET(HvbState, fcw) == 468);
+void hvb_state_loop(const HvbState *in, HvbState *out);
 
 /** Source revision this program was built from: build_hvbench.cmd passes the
  * commit (at least 12 hex digits, "-dirty" for modified inputs). It is
@@ -707,20 +724,34 @@ static void teardown_switch(void)
     if (g_switch_old_mask) SetThreadAffinityMask(GetCurrentThread(), g_switch_old_mask);
     g_switch_thread = g_switch_here = g_switch_peer = NULL; g_switch_old_mask = 0;
 }
-static int setup_switch(void)
+static int start_switch(DWORD_PTR here, DWORD_PTR peer)
 {
-    DWORD_PTR mask = (DWORD_PTR)1 << (GetCurrentProcessorNumber() % (8u * sizeof(DWORD_PTR)));
     g_switch_stop = 0;
-    g_switch_old_mask = SetThreadAffinityMask(GetCurrentThread(), mask);
+    g_switch_old_mask = SetThreadAffinityMask(GetCurrentThread(), here);
     g_switch_here = CreateEventW(NULL, FALSE, FALSE, NULL);
     g_switch_peer = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (g_switch_old_mask && g_switch_here && g_switch_peer)
         g_switch_thread = CreateThread(NULL, 0, switch_peer, NULL, 0, NULL);
-    if (!g_switch_thread || !SetThreadAffinityMask(g_switch_thread, mask)) {
+    if (!g_switch_thread || !SetThreadAffinityMask(g_switch_thread, peer)) {
         teardown_switch();
         return SETUP_FAILED;
     }
     return SETUP_OK;
+}
+static int setup_switch(void)
+{
+    DWORD_PTR mask = (DWORD_PTR)1 << (GetCurrentProcessorNumber() % MAX_PROCESSORS);
+    return start_switch(mask, mask);
+}
+/* ipi_wake_pingpong: the same roundtrip with the helper bound to the second processor of the process
+ * affinity mask and this thread to the first. Each thread waits while the other runs, so each
+ * handover is one processor waking the other. */
+static int setup_wake(void)
+{
+    DWORD_PTR processors[MAX_PROCESSORS];
+    unsigned count = processor_list(processors);
+    if (!count) return SETUP_FAILED;
+    return count == 1 ? unsupported("one_processor", 0) : start_switch(processors[0], processors[1]);
 }
 static __declspec(noinline) UINT64 work_switch(UINT64 roundtrips)
 {
@@ -1019,6 +1050,200 @@ static __declspec(noinline) UINT64 work_cross(UINT64 roundtrips)
     return violations + g_cross.peer_violations;
 }
 
+/* The rows that interrupt every other processor. This thread is bound to the first processor of the
+ * process affinity mask; on each other one a helper thread reads one byte of g_protect_page without
+ * pause, so that this address space is in use there and the page's translation is present.
+ *   ipi_broadcast_flush  FlushProcessWriteBuffers
+ *   tlb_remote_protect   work_protect: VirtualProtect of that page, read-only and read/write in turn
+ *   tlb_remote_decommit  commit one page of a reserved region, write it, decommit it
+ * check = failed calls, plus the helpers that read nothing during the batch: after its last unit a
+ * batch waits for each of them, up to g_cross_timeout_ms. A helper that runs costs no wait. */
+static struct {
+    HANDLE thread[MAX_PROCESSORS];
+    unsigned count;
+    volatile LONG stop;
+    struct { volatile UINT64 count; UINT8 line[56]; } reads[MAX_PROCESSORS]; /* one cache line each */
+} g_remote;
+static DWORD_PTR g_remote_old_mask;
+static UINT8 *g_decommit;
+
+static DWORD WINAPI remote_reader(LPVOID index)
+{
+    volatile UINT64 *reads = &g_remote.reads[(UINT_PTR)index].count;
+    while (!g_remote.stop) { (void)*g_protect_page; ++*reads; }
+    return 0;
+}
+/* Waits until every helper has read since @before. @return the helpers that did not in time. */
+static UINT64 remote_idle(const UINT64 *before)
+{
+    UINT64 idle = 0, start = GetTickCount64();
+    unsigned i;
+    for (i = 0; i < g_remote.count; ++i)
+        while (g_remote.reads[i].count == before[i]) {
+            if (GetTickCount64() - start > g_cross_timeout_ms) { ++idle; break; }
+            YieldProcessor();
+        }
+    return idle;
+}
+static void teardown_remote(void)
+{
+    unsigned i;
+    InterlockedExchange(&g_remote.stop, 1);
+    for (i = 0; i < g_remote.count; ++i) {
+        ResumeThread(g_remote.thread[i]); /* a helper still suspended by a failed setup */
+        WaitForSingleObject(g_remote.thread[i], INFINITE);
+        CloseHandle(g_remote.thread[i]);
+    }
+    g_remote.count = 0;
+    if (g_remote_old_mask) SetThreadAffinityMask(GetCurrentThread(), g_remote_old_mask);
+    g_remote_old_mask = 0;
+    if (g_decommit) VirtualFree(g_decommit, 0, MEM_RELEASE);
+    g_decommit = NULL;
+    teardown_protect();
+}
+static int setup_remote(void)
+{
+    static const UINT64 none[MAX_PROCESSORS] = { 0 };
+    DWORD_PTR processors[MAX_PROCESSORS];
+    unsigned i, count = processor_list(processors);
+    if (!count) return SETUP_FAILED;
+    if (count == 1) return unsupported("one_processor", 0);
+    memset(&g_remote, 0, sizeof g_remote);
+    g_decommit = VirtualAlloc(NULL, 4096, MEM_RESERVE, PAGE_READWRITE);
+    g_remote_old_mask = SetThreadAffinityMask(GetCurrentThread(), processors[0]);
+    if (setup_protect() != SETUP_OK || !g_decommit || !g_remote_old_mask) goto failed;
+    for (i = 1; i < count; ++i) {
+        HANDLE thread = CreateThread(NULL, 0, remote_reader, (LPVOID)(UINT_PTR)(i - 1), CREATE_SUSPENDED, NULL);
+        if (!thread) goto failed;
+        g_remote.thread[g_remote.count++] = thread;
+        if (!SetThreadAffinityMask(thread, processors[i]) || ResumeThread(thread) == (DWORD)-1) goto failed;
+    }
+    if (!remote_idle(none)) return SETUP_OK;
+failed:
+    teardown_remote();
+    return SETUP_FAILED;
+}
+static UINT64 remote_batch(UINT64 (*work)(UINT64), UINT64 units)
+{
+    UINT64 before[MAX_PROCESSORS], failed;
+    unsigned i;
+    for (i = 0; i < g_remote.count; ++i) before[i] = g_remote.reads[i].count;
+    failed = work(units);
+    return failed + remote_idle(before);
+}
+static UINT64 flush_buffers(UINT64 units) { while (units--) FlushProcessWriteBuffers(); return 0; }
+static UINT64 commit_decommit(UINT64 units)
+{
+    UINT64 failed = 0;
+    while (units--) {
+        volatile UINT8 *page = VirtualAlloc(g_decommit, 4096, MEM_COMMIT, PAGE_READWRITE);
+        if (!page) { ++failed; continue; }
+        *page = 1;
+#pragma warning(suppress: 6250) /* the address range stays reserved for the next unit */
+        failed += !VirtualFree(g_decommit, 4096, MEM_DECOMMIT);
+    }
+    return failed;
+}
+static __declspec(noinline) UINT64 work_broadcast(UINT64 units) { return remote_batch(flush_buffers, units); }
+static __declspec(noinline) UINT64 work_remote_protect(UINT64 units) { return remote_batch(work_protect, units); }
+static __declspec(noinline) UINT64 work_remote_decommit(UINT64 units) { return remote_batch(commit_decommit, units); }
+
+/* vcpu_state_isolation: one thread bound to each processor of the mask runs hvb_state_loop
+ * (hvbench_state.asm) again and again for @ms milliseconds, each call with other values in the 15
+ * general registers, XMM0-XMM15, ST(0)-ST(7), MXCSR and the x87 control word, and compares what comes
+ * back. Meanwhile this thread, bound nowhere, makes exits, changes page tables and yields. The loop
+ * itself exits every 16384 rounds. check = registers that came back wrong, plus processors whose
+ * thread compared nothing or could not be started. */
+#define STATE_BLOCKS 32u
+enum { STATE_GPR, STATE_SSE, STATE_X87, STATE_CONTROL, STATE_IDLE, STATE_KINDS };
+typedef struct { UINT64 checks, wrong[STATE_KINDS]; unsigned processor; } StateThread;
+static StateThread g_state[MAX_PROCESSORS];
+static volatile LONG g_state_stop;
+static UINT64 g_state_checks, g_state_wrong[STATE_KINDS]; /* of the latest batch, over all threads */
+
+/* Values that no two threads and no two calls share. The control words mask every exception.
+ * AMD APM vol. 1 (24592 rev. 3.25), physical pages of the combined PDF (40332): MXCSR 156-157, x87
+ * control word 333, its precision values 349 (01b is reserved), extended format 340-341. */
+static void state_fill(HvbState *s, UINT64 seed)
+{
+    unsigned i;
+    memset(s, 0, sizeof *s);
+    for (i = 0; i < 15; ++i) s->gpr[i] = splitmix_next(&seed);
+    for (i = 0; i < 16; ++i) { s->xmm[i][0] = splitmix_next(&seed); s->xmm[i][1] = splitmix_next(&seed); }
+    for (i = 0; i < 8; ++i) { /* a normal number in extended format */
+        UINT64 mantissa = splitmix_next(&seed) | 1ull << 63, r = splitmix_next(&seed);
+        UINT16 top = (UINT16)((r & 0x8000u) | (0x3c00u + (r & 0x7ffu)));
+        memcpy(s->x87[i], &mantissa, 8); memcpy(s->x87[i] + 8, &top, 2);
+    }
+    /* MXCSR: rounding, flush to zero and the six sticky flags vary; x87: rounding and precision */
+    s->mxcsr = 0x1f80u | (UINT32)(splitmix_next(&seed) & 0xe03fu);
+    s->fcw = (UINT16)(0x027fu | (splitmix_next(&seed) & 0x0d00u));
+}
+static void state_compare(const HvbState *want, const HvbState *got, UINT64 *wrong)
+{
+    unsigned i;
+    for (i = 0; i < 15; ++i) wrong[STATE_GPR] += want->gpr[i] != got->gpr[i];
+    for (i = 0; i < 16; ++i) wrong[STATE_SSE] += memcmp(want->xmm[i], got->xmm[i], 16) != 0;
+    for (i = 0; i < 8; ++i) wrong[STATE_X87] += memcmp(want->x87[i], got->x87[i], 10) != 0;
+    wrong[STATE_CONTROL] += (want->mxcsr != got->mxcsr) + (want->fcw != got->fcw);
+}
+static DWORD WINAPI state_thread(LPVOID argument)
+{
+    StateThread *t = argument;
+    HvbState in, out;
+    while (!g_state_stop) {
+        state_fill(&in, (UINT64)(t->processor + 1u) << 40 | t->checks);
+        in.blocks = STATE_BLOCKS;
+        memset(&out, 0, sizeof out);
+        hvb_state_loop(&in, &out);
+        state_compare(&in, &out, t->wrong);
+        ++t->checks;
+    }
+    return 0;
+}
+static int setup_state(void)
+{
+    DWORD_PTR processors[MAX_PROCESSORS];
+    unsigned count = processor_list(processors);
+    return !count ? SETUP_FAILED : count == 1 ? unsupported("one_processor", 0) : SETUP_OK;
+}
+static __declspec(noinline) UINT64 work_state(UINT64 ms)
+{
+    DWORD_PTR processors[MAX_PROCESSORS];
+    HANDLE thread[MAX_PROCESSORS];
+    UINT64 start = GetTickCount64(), check = 0, samples[2];
+    unsigned i, k, count = processor_list(processors);
+    memset(g_state, 0, sizeof g_state);
+    memset(g_state_wrong, 0, sizeof g_state_wrong);
+    g_state_checks = 0; g_state_stop = 0;
+    for (i = 0; i < count; ++i) {
+        g_state[i].processor = i;
+        thread[i] = CreateThread(NULL, 0, state_thread, &g_state[i], CREATE_SUSPENDED, NULL);
+        if (!thread[i]) continue;
+        if (!SetThreadAffinityMask(thread[i], processors[i])) InterlockedExchange(&g_state_stop, 1);
+        ResumeThread(thread[i]);
+    }
+    while (!g_state_stop && GetTickCount64() - start < ms) {
+        hvb_cpuid_loop(0, 16);
+        hvb_rdtsc_lfence_loop(16, samples);
+        if (prepare_mem(16)) {
+            DWORD old;
+            work_touch(16);
+            VirtualProtect((void *)g_mem, 4096, PAGE_READONLY, &old);
+            cleanup_mem();
+        }
+        SwitchToThread();
+    }
+    InterlockedExchange(&g_state_stop, 1);
+    for (i = 0; i < count; ++i) {
+        if (thread[i]) { WaitForSingleObject(thread[i], INFINITE); CloseHandle(thread[i]); }
+        g_state_checks += g_state[i].checks;
+        g_state[i].wrong[STATE_IDLE] = !g_state[i].checks;
+        for (k = 0; k < STATE_KINDS; ++k) { g_state_wrong[k] += g_state[i].wrong[k]; check += g_state[i].wrong[k]; }
+    }
+    return check;
+}
+
 /* mem_random_chase: one node in each of RANDOM_NODES 4 KiB pages of a 256 MiB buffer, at the
  * 64-byte line (page mod 64) of its page; each node holds the address of its successor. The
  * successors form one cycle through all nodes in random order (Fisher-Yates over the page
@@ -1161,6 +1386,11 @@ static Workload workloads[] = {
     { "tsc_cross_lp_monotonic",     "roundtrip", 1, work_cross, 0, 0, 16, 1u << 24, setup_cross, teardown_cross, CHECK_CLOCK, 0 },
     { "mem_random_chase",           "access",    1, work_random_chase, 0, 0, 4096, 1u << 28, setup_random_chase, teardown_random_chase, CHECK_FAILED_UNITS, 0 },
     { "timer_wait_500us",           "wait",      1, work_timer_wait_500us, 0, 0, 8, 256, setup_timer_wait, teardown_timer_wait, CHECK_FAILED_UNITS, 0 },
+    { "ipi_wake_pingpong",          "roundtrip", 1, work_switch, 0, 0, 16, 1u << 22, setup_wake, teardown_switch, CHECK_FAILED_UNITS, 0 },
+    { "ipi_broadcast_flush",        "op",        1, work_broadcast, 0, 0, 64, 1u << 24, setup_remote, teardown_remote, CHECK_FAILED_UNITS, 0 },
+    { "tlb_remote_protect",         "protect",   1, work_remote_protect, 0, 0, 64, 1u << 24, setup_remote, teardown_remote, CHECK_FAILED_UNITS, 0 },
+    { "tlb_remote_decommit",        "decommit",  1, work_remote_decommit, 0, 0, 64, 1u << 24, setup_remote, teardown_remote, CHECK_FAILED_UNITS, 0 },
+    { "vcpu_state_isolation",       "ms",        0, work_state, 0, 0, 3000, 3000, setup_state, 0, CHECK_FAILED_UNITS, 0 },
 };
 
 /** Clock faults of a row that samples one clock in a loop (printed as clock_backward,
@@ -1369,7 +1599,7 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     double ns[MAX_BATCHES], cycles[MAX_BATCHES];
     UINT64 units = w->min_units, qpc = 0, tsc = 0, check = 0, rax = 0, since, calib_units = 0, errors = 0;
     UINT64 faults[FAULT_KINDS] = { 0 };
-    char fault_text[128] = "";
+    char fault_text[192] = "";
     unsigned i, k, capped = 0;
     int marked = 0, window = StockXprofClientRejected, ready = SETUP_OK;
 
@@ -1409,6 +1639,10 @@ static int measure(const Workload *w, unsigned index, UINT64 target_ms, unsigned
     if (sampled_clock(w) != SAMPLES_NONE)
         snprintf(fault_text, sizeof fault_text, " clock_backward=%llu clock_early=%llu clock_late=%llu clock_stalled=%llu",
                  faults[FAULT_BACKWARD], faults[FAULT_EARLY], faults[FAULT_LATE], faults[FAULT_STALLED]);
+    if (w->run == work_state) /* one batch */
+        snprintf(fault_text, sizeof fault_text, " state_checks=%llu state_gpr=%llu state_sse=%llu state_x87=%llu "
+                 "state_control=%llu state_idle=%llu", g_state_checks, g_state_wrong[STATE_GPR], g_state_wrong[STATE_SSE],
+                 g_state_wrong[STATE_X87], g_state_wrong[STATE_CONTROL], g_state_wrong[STATE_IDLE]);
     emit("HVBENCH v=1 workload=%s index=%u unit=%s ratio=%d batches=%u batch_units=%llu units=%llu capped=%u "
          "qpc_ticks=%llu qpc_hz=%llu qpc_ns=%.0f tsc_cycles=%llu "
          "ns_per_unit_p50=%.3f ns_per_unit_min=%.3f ns_per_unit_max=%.3f "
@@ -1503,7 +1737,8 @@ int main(int argc, char **argv)
         if (!g_log) { fprintf(stderr, "hvbench: cannot open %s\n", log_path); return 1; } /* before any wire request */
     }
     for (i = 0; i < sizeof workloads / sizeof workloads[0]; ++i)
-        if (workloads[i].run == work_sleep) workloads[i].min_units = workloads[i].max_units = idle_ms;
+        if (workloads[i].run == work_sleep || workloads[i].run == work_state)
+            workloads[i].min_units = workloads[i].max_units = idle_ms * (workloads[i].run == work_state ? 3u : 1u);
 
     QueryPerformanceFrequency(&hz);
     g_qpc_hz = (UINT64)hz.QuadPart;

@@ -116,16 +116,24 @@ BUILD_FIELDS = ('rev', 'rows', 'windows', 'mem_mb', 'timer')  # added together a
 # name alone is not sufficient to put an input number under one of those labels.
 RATIO_UNITS = {
     'op': ('cpuid_leaf0', 'cpuid_leaf1', 'qpc_read', 'rdtsc_lfence', 'rdtscp', 'syscall_nt_query_process',
-           'syscall_process_id', 'current_processor_number', 'yield_sleep0', 'yield_switch_thread', 'timer_arm_cancel'),
+           'syscall_process_id', 'current_processor_number', 'yield_sleep0', 'yield_switch_thread', 'timer_arm_cancel',
+           'ipi_broadcast_flush'),
     'iteration': ('compute_splitmix',), 'page': ('mem_first_touch_4k', 'mem_page_touch'),
     'access': ('mem_dense_chase_64mib', 'mem_dense_chase_256mib', 'mem_random_chase'),
     'MiB': ('file_write_unbuffered', 'file_read_unbuffered', 'mem_bandwidth_read_64mib', 'mem_bandwidth_read_256mib'),
-    'wait': ('timer_wake_500us', 'timer_wake_5ms', 'timer_wait_500us'), 'protect': ('tlb_shootdown_protect',),
-    'process': ('process_spawn',), 'roundtrip': ('context_switch_same_vp', 'tsc_cross_lp_monotonic'),
+    'wait': ('timer_wake_500us', 'timer_wake_5ms', 'timer_wait_500us'),
+    'protect': ('tlb_shootdown_protect', 'tlb_remote_protect'), 'decommit': ('tlb_remote_decommit',),
+    'process': ('process_spawn',), 'roundtrip': ('context_switch_same_vp', 'tsc_cross_lp_monotonic', 'ipi_wake_pingpong'),
 }
 ROW_CONTRACT = {name: (unit, 1) for unit, names in RATIO_UNITS.items() for name in names}
 ROW_CONTRACT.update(mem_first_touch_large_page=('page', 0), idle_sleep=('ms', 0),
-                    hypercall_ping=('request', 0), wire_xprof_read=('request', 0))
+                    hypercall_ping=('request', 0), wire_xprof_read=('request', 0), vcpu_state_isolation=('ms', 0))
+STATE_ROW = 'vcpu_state_isolation'
+FIXED_ROWS = ('idle_sleep', STATE_ROW)  # one batch of a fixed length
+# rows that only a guest of one processor may report unsupported (reason=one_processor)
+PROCESSOR_ROWS = ('tsc_cross_lp_monotonic', 'ipi_wake_pingpong', 'ipi_broadcast_flush', 'tlb_remote_protect',
+                  'tlb_remote_decommit', STATE_ROW)
+STATE_FAULTS = ('state_gpr', 'state_sse', 'state_x87', 'state_control', 'state_idle')  # their sum is the row's check
 
 # AMD64 APM vol. 2 Appendix C, Table C-1 (24593 r3.46). Ranges are generated, the rest is the table.
 EXIT_NAMES = {0x60: 'INTR', 0x61: 'NMI', 0x62: 'SMI', 0x63: 'INIT', 0x64: 'VINTR', 0x65: 'CR0_SEL_WRITE',
@@ -194,7 +202,7 @@ def check_measurement(row, header, number):
             f'line {number}: units != batches * batch_units')
     require(row['qpc_hz'] == header['qpc_hz'] and row['qpc_hz'] > 0,
             f'line {number}: QPC frequency differs from the run header')
-    require(row['batches'] == (1 if name in ('idle_sleep', 'wire_xprof_read') else header['batches']),
+    require(row['batches'] == (1 if name in FIXED_ROWS + ('wire_xprof_read',) else header['batches']),
             f'line {number}: {name} batch count differs from the run')
     elapsed = row['qpc_ticks'] * 1e9 / row['qpc_hz']
     require(elapsed > 0 and row['qpc_ns'] == round(elapsed), f'line {number}: {name} inconsistent QPC elapsed time')
@@ -278,6 +286,14 @@ def parse_log(text):
             require(record.get('status') in (None, 'skipped'), f'line {number}: unknown workload status')
             if record.get('status') != 'skipped':
                 check_measurement(record, run['run'], number)
+            if record['workload'] == STATE_ROW and 'status' not in record:
+                need(record, ('check_kind', 'state_checks') + STATE_FAULTS, number)
+                faults = sum(record[k] for k in STATE_FAULTS)
+                require(faults == record['check'], f'line {number}: {STATE_ROW} faults add up to {faults}, check is '
+                                                   f'{record["check"]}')
+                require(faults or record['state_checks'] >= run['run']['cpus'],
+                        f'line {number}: {STATE_ROW} made {record["state_checks"]} comparison(s) on '
+                        f'{run["run"]["cpus"]} processors')
             if 'check_kind' in record:
                 require(record['check_kind'] in CHECK_KINDS,
                         f'line {number}: unknown check_kind {record["check_kind"]!r}')
@@ -590,7 +606,9 @@ def row_states(run, other=None):
                               (' [' + ', '.join(f'{k[6:]} {w[k]}' for k in CLOCK_FAULTS) + ']'
                                if CLOCK_FAULTS[0] in w else ''))
             if kind == 'failed_units' and w['check']:
-                faults.append(f'{w["check"]} failed unit(s) in its timed batches (check=0x{w["check"]:x})')
+                faults.append(f'{w["check"]} failed unit(s) in its timed batches (check=0x{w["check"]:x})' +
+                              (' [' + ', '.join(f'{k[6:]} {w[k]}' for k in STATE_FAULTS) + ']'
+                               if STATE_FAULTS[0] in w else ''))
             if w.get('errors'):
                 what = {'clock': 'clock faults', 'failed_units': 'failed units'}.get(kind)
                 faults.append(f'errors={w["errors"]}' + (f' ({what}, calibration included)' if what else ''))
@@ -793,11 +811,11 @@ def check_run(run, arm):
         if w['workload'] == PING:
             require((arm == 'hv') == ('status' not in w), 'hypercall_ping requires the hypervisor')
         if w.get('status') == 'unsupported':
-            require(w['workload'] in ('rdtscp', 'mem_first_touch_large_page', PING, 'tsc_cross_lp_monotonic'),
+            require(w['workload'] in ('rdtscp', 'mem_first_touch_large_page', PING) + PROCESSOR_ROWS,
                     f'{arm} cannot report {w["workload"]} unsupported')
-            if w['workload'] == 'tsc_cross_lp_monotonic':  # the gate: only a guest of one processor may skip it
+            if w['workload'] in PROCESSOR_ROWS:  # the gate: only a guest of one processor may skip them
                 require(w['reason'] == 'one_processor' and header['cpus'] == 1,
-                        f'{arm} run: tsc_cross_lp_monotonic unsupported (reason={w["reason"]}) on a run with '
+                        f'{arm} run: {w["workload"]} unsupported (reason={w["reason"]}) on a run with '
                         f'{header["cpus"]} processors')
     check_states(run, arm)
     # row accounting: every row the run says it went through is a line, measured or unsupported
@@ -813,8 +831,8 @@ def check_run(run, arm):
 
 
 def row_key(w):
-    """Calibration can change the timed unit count except for the fixed Sleep interval."""
-    return w['index'], w['workload'], w['unit'], w['ratio'], w['units'] if w['workload'] == 'idle_sleep' else None
+    """Calibration can change the timed unit count except for the rows of a fixed length."""
+    return w['index'], w['workload'], w['unit'], w['ratio'], w.get('units') if w['workload'] in FIXED_ROWS else None
 
 
 def check_pair(hv, nohv, serial):
@@ -829,12 +847,16 @@ def check_same_rows(hv, nohv):
     """The two arms went through the same ratio rows. A row one arm could not run (status
     unsupported) is accounted for and simply has no ratio; a row missing from one log is not."""
     def table(run):
-        return {row_key(w) for w in run['workloads'] + run['unsupported'] if w['workload'] != 'wire_xprof_read'}
+        return {row_key(w)[:4] for w in run['workloads'] + run['unsupported'] if w['workload'] != 'wire_xprof_read'}
 
     check_states(hv, 'hv', nohv)
     check_states(nohv, 'nohv', hv)
     timed = lambda run: {w['workload'] for w in run['workloads'] if w['ratio']}
-    require(table(hv) == table(nohv) and timed(hv) & timed(nohv), 'arms do not hold the same ratio workloads or table')
+    # a row of a fixed length that one arm could not run has no length to compare
+    lengths = [{w['workload']: w['units'] for w in run['workloads'] if w['workload'] in FIXED_ROWS} for run in (hv, nohv)]
+    require(table(hv) == table(nohv) and timed(hv) & timed(nohv) and
+            all(lengths[0][name] == lengths[1][name] for name in lengths[0].keys() & lengths[1].keys()),
+            'arms do not hold the same ratio workloads or table')
     for fact in BOTH_ARMS:
         require(hv['run'].get(fact) == nohv['run'].get(fact),
                 f'arms differ in {fact}: hv {hv["run"].get(fact)!r}, nohv {nohv["run"].get(fact)!r}')
@@ -859,7 +881,7 @@ def arm_mismatch(hv, nohv):
 MAX_BATCH_MS = 1000
 MAX_TARGET_MS = MAX_BATCH_MS // 2  # calibration doubles the work: a batch can last twice the target
 FORCED_EXIT = 1 << 8  # HvCfgForcedExit in firmware/hv_config.h, a bit of the HV:CFG: line's MASK
-EXITING_ROWS = ('idle_sleep',)  # one long batch by design, in which the processors do exit
+EXITING_ROWS = FIXED_ROWS  # one long batch by design, in which the processors do exit
 
 
 def check_batch_length(hv, serial):

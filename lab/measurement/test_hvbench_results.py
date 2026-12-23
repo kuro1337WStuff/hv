@@ -888,6 +888,66 @@ class TestClockProof(unittest.TestCase):
                 'tsc_per_unit_max=312.500 check=0x2 errors=3 calib_units=15 check_kind=clock')), serial, 'synthetic')
 
 
+class TestProcessorRows(unittest.TestCase):
+    """The rows that need a second processor, added to today's invented records of a board with two."""
+    ROWS = (('ipi_wake_pingpong', 'roundtrip', 1), ('ipi_broadcast_flush', 'op', 1), ('tlb_remote_protect', 'protect', 1),
+            ('tlb_remote_decommit', 'decommit', 1), ('vcpu_state_isolation', 'ms', 0))
+    CLEAN = ' state_checks=600 state_gpr=0 state_sse=0 state_x87=0 state_control=0 state_idle=0'
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def validate(self, edit=lambda t: t, unsupported=(), cpus=2):
+        """The timing pass with the five rows behind the table; those named are unsupported for one_processor."""
+        texts = synthetic_hvbench.smp_texts()
+        table = len(synthetic_hvbench.COHORT_WORKLOADS)
+        lines = ''
+        for n, (name, unit, ratio) in enumerate(self.ROWS):
+            head = f'HVBENCH v=1 workload={name} index={table + n} unit={unit} ratio={ratio} '
+            if name in unsupported:
+                lines += head + 'status=unsupported reason=one_processor\n'
+                continue
+            batches, units = (1, 3000) if ratio == 0 else (3, 1000)
+            ticks = units * batches * (10_000 if ratio == 0 else 10)
+            ns, tsc = ticks * 100 / units / batches, ticks * 250 / units / batches
+            lines += (head + f'batches={batches} batch_units={units} units={units * batches} capped=0 qpc_ticks={ticks} '
+                      f'qpc_hz=10000000 qpc_ns={ticks * 100} tsc_cycles={ticks * 250} '
+                      + ''.join(f'{k}_per_unit_{s}={v:.3f} ' for k, v in (('ns', ns), ('tsc', tsc))
+                                for s in ('p50', 'min', 'max'))
+                      + 'check=0x0 errors=0 calib_units=0 check_kind=failed_units'
+                      + (self.CLEAN if name == 'vcpu_state_isolation' else '') + '\n')
+        hv = texts['timing_hv'].replace(' cpus=2 ', f' cpus={cpus} ').replace(f' rows={table} ', f' rows={table + 5} ')
+        hv = hv.replace(f' workloads={table} ', f' workloads={table + 5} ').replace('HVBENCH_END', lines + 'HVBENCH_END')
+        paths = [Path(self.tmp.name) / 'hv.txt', Path(self.tmp.name) / 'serial.txt']
+        for path, text in zip(paths, (edit(hv), texts['timing_serial'])):
+            path.write_text(text, encoding='utf-8', newline='')
+        return results.validate(*paths, 'synthetic')['summary']
+
+    def test_the_rows_are_measured_on_two_processors_and_unsupported_on_one(self):
+        self.assertEqual(self.validate()['result'], 'VALID')
+        names = [name for name, _, _ in self.ROWS]
+        one = self.validate(unsupported=names, cpus=1)
+        self.assertEqual({name: one['unsupported'][name] for name in names}, dict.fromkeys(names, 'one_processor'))
+        for name in names:  # none of them can be skipped on two
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    ValueError, rf'^hv run: {name} unsupported \(reason=one_processor\) on a run with 2 processors$'):
+                self.validate(unsupported=[name])
+
+    def test_a_register_that_came_back_wrong_fails_the_run_by_its_kind(self):
+        bad = lambda t: re.sub(r'(workload=vcpu_state_isolation .*) check=0x0 errors=0 (.*) state_sse=0 ',
+                               r'\1 check=0x2 errors=2 \2 state_sse=2 ', t)
+        with self.assertRaisesRegex(ValueError, r'hv run: row vcpu_state_isolation \(index 17\) failed: 2 failed unit\(s\) in '
+                                                r'its timed batches \(check=0x2\) \[gpr 0, sse 2, x87 0, control 0, idle 0\]'):
+            self.validate(bad)
+        with self.assertRaisesRegex(ValueError, 'vcpu_state_isolation faults add up to 1, check is 0$'):
+            self.validate(lambda t: t.replace(' state_x87=0 ', ' state_x87=1 '))
+        with self.assertRaisesRegex(ValueError, r'vcpu_state_isolation made 1 comparison\(s\) on 2 processors$'):
+            self.validate(lambda t: t.replace(' state_checks=600 ', ' state_checks=1 '))
+        with self.assertRaisesRegex(ValueError, 'missing state_idle$'):
+            self.validate(lambda t: t.replace(' state_idle=0', ''))
+
+
 class TestBatchLength(unittest.TestCase):
     """A long batch without a clock interrupt (journal trial 306) needs an image built with +forced-exit."""
 
@@ -1491,7 +1551,10 @@ class TestHvbenchResults(unittest.TestCase):
             smp = results.load(sim / 'hvbench-sim-hv-smp.txt', sim / 'hvbench-sim-nohv.txt',
                                sim / 'hvbench-sim-serial-smp.txt', 'synthetic')
             self.assertEqual((smp['final_dump']['vcpus'], smp['hv']['run']['cpus']), (2, 2))
-            self.assertIn('tsc_cross_lp_monotonic', {r['workload'] for r in results.ratio_rows(smp)})
+            self.assertLessEqual({'tsc_cross_lp_monotonic', 'ipi_wake_pingpong', 'ipi_broadcast_flush', 'tlb_remote_protect',
+                                  'tlb_remote_decommit'}, {r['workload'] for r in results.ratio_rows(smp)})
+            self.assertEqual({o['state'] for o in results.other_rows(smp) if o['workload'] == 'vcpu_state_isolation'},
+                             {'measured'})
             timed = results.load(sim / 'hvbench-sim-hv-smp-timing.txt', sim / 'hvbench-sim-nohv.txt',
                                  sim / 'hvbench-sim-serial-smp-timing.txt', 'synthetic')
             results.check_passes(smp, timed)
