@@ -12,6 +12,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **[349 · The benchmark program for several cores, with one core](trials/349.md) — draft #513 at `92f339b`. As declared.** The program for guests with several processors gives a valid report with one, and all 25 judged rows are within their limits.
 
+**[348 · The register faults in the fixtures, together with the forced exit](trials/348.md) — draft #527 at `3c0b1d8`. All seven boots as declared.** The fault in real mode also arrives on a processor with a timer of its own.
+
 **[346 · A program sets hardware breakpoints inside Windows](trials/346.md) — draft #526 at `ccaf7b2`. All three boots as declared.** The program sees the same stops with and without the hypervisor, on one processor and on four. `main` stopped at the first of them.
 
 **[345 · Windows with the forced exit on two and four cores, after the repair](trials/345.md) — draft #523 at `73c8687`. All six boots as declared.** No timer interrupt is lost, hardly a forced exit comes early, and computing programs take turns on all four processors. Without the forced exit the same program stops Windows.
