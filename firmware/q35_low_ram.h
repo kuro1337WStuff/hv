@@ -37,9 +37,12 @@ typedef struct {
  * descriptor. No host memory is accessed here. Invalid input closes the
  * descriptor; the device cannot then publish a size or a PA.
  * The clock's bytes are zero, which is no date, until q35_rtc_start().
+ * CMOS 34h/35h then hold the DRAM above 16 MiB in units of 64 KiB, little
+ * endian; 5Bh to 5Dh, the same above 4 GiB, stay 0.
  */
 static inline int q35_low_ram_bind(Q35LowRam *ram, uint64_t first_pa, uint64_t bytes)
 {
+    const uint32_t units = (uint32_t)((Q35_LOW_DRAM_BYTES - 0x1000000u) >> 16);
     ram->backing_pa = 0;
     ram->cmos_address = 0;
     ram->shutdown_status = 0; /* cold boot; no saved CMOS or S3 state */
@@ -48,31 +51,17 @@ static inline int q35_low_ram_bind(Q35LowRam *ram, uint64_t first_pa, uint64_t b
     if (bytes != Q35_LOW_DRAM_BYTES || !first_pa ||
         (first_pa & (Q35_LOW_DRAM_ALIGNMENT - 1)) ||
         first_pa > UINT64_MAX - (bytes - 1)) return 0;
+    ram->cmos[0x34] = (uint8_t)units;
+    ram->cmos[0x35] = (uint8_t)(units >> 8);
     ram->backing_pa = first_pa;
     return 1;
 }
 
-/** Read one already-selected PC CMOS memory-size register. On refusal the
- * caller's byte is unchanged: other registers belong to other devices. The
- * 16-bit value in 0x34/0x35 counts 64 KiB units above 16 MiB (little endian);
- * 0x5b..0x5d count 64 KiB units above 4 GiB.
- */
-static inline int q35_low_ram_cmos(const Q35LowRam *ram, uint8_t reg, uint8_t *value)
-{
-    const unsigned units = (unsigned)((Q35_LOW_DRAM_BYTES - 0x1000000u) >> 16);
-    if (!ram->backing_pa) return 0;
-    switch (reg) {
-    case 0x34: *value = (uint8_t)units; return 1;
-    case 0x35: *value = (uint8_t)(units >> 8); return 1;
-    case 0x5b: case 0x5c: case 0x5d: *value = 0; return 1;
-    default: return 0;
-    }
-}
-
 /** Guest-private PC CMOS register file on ports 0x70/0x71. Reading 0x70
- * returns the selected index; writing 0x71 stores the selected register
- * except the read-only DRAM size fields 0x34/0x35. Register 0x0f is the
- * local shutdown status used by PlatformPei. No host RTC or host memory is
+ * returns the selected index; writing 0x71 stores the selected register, the
+ * DRAM size included: 0Eh to 7Fh are user RAM (ICH9 data sheet 316972-004,
+ * physical p. 480), and the board itself never reads it back. Register 0x0f
+ * is the local shutdown status used by PlatformPei. No host RTC or host memory is
  * used. Port 0x71 with an index of the clock (q35_rtc_owns) is not for these
  * two functions: the caller sends it to q35_rtc_read() or q35_rtc_write(). */
 static inline int q35_cmos_out8(Q35LowRam *ram, uint16_t port, uint8_t value)
@@ -81,15 +70,14 @@ static inline int q35_cmos_out8(Q35LowRam *ram, uint16_t port, uint8_t value)
     if (port == 0x70) { ram->cmos_address = value; return 1; }
     if (port != 0x71) return 0;
     uint8_t index = ram->cmos_address & 0x7f;
-    if (index == 0x34 || index == 0x35) return 0; /* DRAM size fields read-only */
     if (index == 0x0f) { ram->shutdown_status = value; return 1; }
     ram->cmos[index] = value;
     return 1;
 }
 
 /** Handle one CMOS data byte input for the currently selected register.
- * Shutdown status is initially zero and local to each cold binding. Size
- * bytes are read-only. Refusal leaves *value unchanged. */
+ * Shutdown status is initially zero and local to each cold binding. Refusal
+ * leaves *value unchanged. */
 static inline int q35_cmos_in8(const Q35LowRam *ram, uint16_t port, uint8_t *value)
 {
     if (!ram->backing_pa || !value) return 0;
@@ -97,8 +85,6 @@ static inline int q35_cmos_in8(const Q35LowRam *ram, uint16_t port, uint8_t *val
     if (port != 0x71) return 0;
     uint8_t index = ram->cmos_address & 0x7f;
     if (index == 0x0f) { *value = ram->shutdown_status; return 1; }
-    if (index == 0x34 || index == 0x35 || index >= 0x5b && index <= 0x5d)
-        return q35_low_ram_cmos(ram, index, value);
     *value = ram->cmos[index];
     return 1;
 }
