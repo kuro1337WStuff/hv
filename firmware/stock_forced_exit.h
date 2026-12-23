@@ -267,6 +267,15 @@ typedef struct {
      * one left pending by an earlier count), interrupts taken with nothing
      * armed, and the largest lateness in ns (stock_fexit_sampled). */
     uint64_t exits, arms, early, stale, maxlate;
+#if HV_DBG_COUNTERS
+    /* For the printed totals alone. `earlymax`: the most an interrupt came
+     * before its deadline, ns, since the totals were last printed while the
+     * run goes on. `over`: counts written for another deadline after the armed
+     * one had passed and before its interrupt was taken; if that count had
+     * ended, its interrupt ends a later run early. `kicks`, `hlts`: runs of
+     * the guest that ended with exit 61h and 78h (stock_fexit_ended). */
+    uint64_t earlymax, over, kicks, hlts;
+#endif
     /** The longest an INTR exit waited for the board lock, ns
      * (stock_fexit_waited). */
     uint64_t lockwait;
@@ -333,6 +342,9 @@ static inline void stock_fexit_arm(StockFexit *s, uint64_t deadline, uint64_t ep
         s->counting = 0;
     } else {
         const uint64_t now = (s->ops->clock(s->ops->context) - epoch) * 100u;
+#if HV_DBG_COUNTERS
+        s->over += s->armed && s->armed <= now;
+#endif
         s->ops->write(s->ops->context, StockFexitInitialCount,
                       stock_fexit_count(stock_fexit_delay(deadline, now), s->rate.hi));
         s->counting = 1;
@@ -467,7 +479,13 @@ static inline StockFexitHit stock_fexit_fired(StockFexit *s, uint64_t now)
 {
     StockFexitHit hit = { s->armed, 0, 0 };
     if (!s->armed) ++s->stale;
-    else if (now < s->armed) { hit.early = s->armed - now; ++s->early; }
+    else if (now < s->armed) {
+        hit.early = s->armed - now;
+        ++s->early;
+#if HV_DBG_COUNTERS
+        if (hit.early > s->earlymax) s->earlymax = hit.early;
+#endif
+    }
     else hit.late = stock_fexit_late(s, now);
     s->armed = 0;
     return hit;
@@ -482,6 +500,18 @@ static inline void stock_fexit_left(StockFexit *s, uint64_t rip)
     s->left = 1;
     s->left_rip = rip;
 }
+
+#if HV_DBG_COUNTERS
+/** What ended a run of the guest, called at every exit. A processor that
+ * computes and is reached by the others' kicks has many exits 61h and few 78h,
+ * an idle one has many 78h. A kick taken in a sleep or beside an exit 60h ended
+ * no run and is not counted. */
+static inline void stock_fexit_ended(StockFexit *s, uint64_t exitcode)
+{
+    s->kicks += exitcode == 0x61;
+    s->hlts += exitcode == 0x78;
+}
+#endif
 
 /** Count one INTR exit and keep it if it is among the first. */
 static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexitHit hit)

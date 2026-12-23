@@ -1949,6 +1949,9 @@ static int kick_in_the_timer_window(void)
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3 && rang==StockKickSent);
     CHECK(cpu[0].kick.sent==1 && cpu[0].kick.taken==1 && !cpu[0].kick.pending && cpu[0].fexit.exits==2);
     CHECK(!if_wrong && !lock_in_window);
+#if HV_DBG_COUNTERS
+    CHECK(!cpu[0].fexit.kicks); /* the timer ended both runs */
+#endif
     CHECK(forced_setup());
     harness_on_entry=timer_and_foreign_nmi;
     stop=harness_run(&board,&cpu[0],&vcpu[0],script,1);
@@ -2008,6 +2011,9 @@ static int higher_vector_at_a_given_up_entry(void)
     CHECK((control_at[0]&StockEvtVIrq) && ((control_at[0]&StockEvtVPrio)>>16)==(Higher>>4) && waits_at_entry);
     CHECK(!back_too_soon && !if_wrong);
     CHECK(cpu[0].kick.taken==1 && !harness_absorb_if); /* the exit 61h took the kick in the absorb window */
+#if HV_DBG_COUNTERS
+    CHECK(cpu[0].fexit.kicks==1 && !cpu[0].fexit.hlts);
+#endif
     return 0;
 }
 
@@ -2031,6 +2037,9 @@ static int no_count_in_the_wait(void)
     harness_on_clock=0;
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
     CHECK(count_at_entry && looks_in_wait && !counts_in_wait);
+#if HV_DBG_COUNTERS
+    CHECK(cpu[0].fexit.hlts==1 && !cpu[0].fexit.kicks);
+#endif
     return 0;
 }
 
@@ -2157,17 +2166,20 @@ static int losses_of_the_board(void)
 #if HV_DBG_COUNTERS
 /* A snapshot has the lines of every vCPU with its number, takes its time out of
  * the lateness of each, gives the lock's waiters a new bound behind each and
- * comes four times in a run, whoever asks. */
+ * comes four times in a run, whoever asks. EARLYMAX starts again behind it. */
 static int snapshot_of_all(void)
 {
     CHECK(both_set_up());
     const long steps=board.lock.steps;
+    cpu[0].fexit.earlymax=0x7000; cpu[1].fexit.earlymax=0x8000;
     for (unsigned i=0;i<6;++i) {
         harness_processor=i&1;
         stock_fexit_snapshot(&board,&cpu[i&1].fexit);
         if (!i) {
             CHECK(count_of("HV:FEXIT:TOTAL:")==2 && board.lock.steps-steps==2);
             CHECK(count_of(":VCPU=0000000000000000\r\n")==1 && count_of(":VCPU=0000000000000001\r\n")==1);
+            CHECK(count_of(":EARLYMAX=0000000000007000:")==1 && count_of(":EARLYMAX=0000000000008000:")==1);
+            CHECK(!cpu[0].fexit.earlymax && !cpu[1].fexit.earlymax);
             CHECK(cpu[0].fexit.print_to>cpu[0].fexit.print_from && cpu[0].fexit.print_from==cpu[1].fexit.print_from &&
                   cpu[0].fexit.print_to==cpu[1].fexit.print_to);
         }

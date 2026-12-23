@@ -136,14 +136,18 @@ static int check_start_and_end(void)
     stock_fexit_count_exit(&cpu.fexit,0x1234,(StockFexitHit){0x50,6,0});
     cpu.fexit.arms=2; cpu.fexit.early=3; cpu.fexit.stale=4; cpu.fexit.maxlate=5; cpu.fexit.lost=6; cpu.fexit.waits=7;
     cpu.fexit.lockwait=8;
+#if HV_DBG_COUNTERS
+    cpu.fexit.earlymax=9; cpu.fexit.over=10; cpu.fexit.kicks=11; cpu.fexit.hlts=12;
+#endif
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
-    char lines[400];
+    char lines[600];
     snprintf(lines,sizeof lines,"HV:FEXIT:N=0000000000000001:RIP=0000000000001234:D=0000000000000050:"
         "LATE=0000000000000006:EARLY=0000000000000000\r\n"
         "HV:FEXIT:TOTAL:EXITS=0000000000000001:ARMS=0000000000000002:"
         "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005:LOCKWAIT=0000000000000008:"
         "SAMERIP=0000000000000000:"
-        "LOST=0000000000000006:WAITS=0000000000000007:TIME=%016llX\r\n",
+        "LOST=0000000000000006:WAITS=0000000000000007:EARLYMAX=0000000000000009:OVER=000000000000000A:"
+        "KICKS=000000000000000B:HLT=000000000000000C:TIME=%016llX\r\n",
         (unsigned long long)(harness_clock-board.clock.epoch)*100);
     CHECK(!strcmp(harness_serial,run_lines ? lines : ""));
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);

@@ -417,6 +417,30 @@ static int check_arm(void)
     w = f.writes;
     stock_fexit_disarm(&s);
     CHECK(f.writes == w);
+#if HV_DBG_COUNTERS
+    /* 13: a count for another deadline goes over the armed one only if that
+     * has passed and its interrupt was not taken */
+    CHECK(s.over == 0);
+    stock_fexit_arm(&s, 5000000, epoch);
+    f.clock = epoch + 49999;
+    stock_fexit_arm(&s, 6000000, epoch);
+    CHECK(s.over == 0);
+    f.clock = epoch + 60000;
+    stock_fexit_arm(&s, 7000000, epoch);
+    CHECK(s.over == 1);
+    f.clock = epoch + 70000;
+    hit = stock_fexit_fired(&s, 7000000);
+    stock_fexit_arm(&s, 8000000, epoch);
+    CHECK(s.over == 1);
+
+    /* 14: the most an interrupt came early; a smaller one does not lower it */
+    CHECK(s.earlymax == 1000);
+    hit = stock_fexit_fired(&s, 7999900);
+    CHECK(hit.early == 100 && s.earlymax == 1000);
+    stock_fexit_arm(&s, 9000000, epoch);
+    hit = stock_fexit_fired(&s, 8000000);
+    CHECK(s.earlymax == 1000000);
+#endif
     (void)hit;
     return 0;
 }

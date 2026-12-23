@@ -203,7 +203,11 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
  *   :LOCKWAIT=<longest wait of an INTR exit for the board lock, ns>
  *   :SAMERIP=<how many stock_fexit_same_rip() counted>
  *   :LOST=<timer interrupts that never came>:WAITS=<how often the board
- *   waited to find out, stock_fexit_lost()>:TIME=<board time, ns>
+ *   waited to find out, stock_fexit_lost()>
+ *   :EARLYMAX=<the most an interrupt came before its deadline since the last
+ *   snapshot, ns>:OVER=<counts written after the armed deadline had passed and
+ *   before its interrupt was taken>:KICKS=<exits 61h>:HLT=<exits 78h>
+ *   :TIME=<board time, ns>
  * They can come more than once in a run (stock_fexit_snapshot): the last
  * HV:FEXIT:TOTAL is the one that counts, and two of them give a rate. On a
  * board with several vCPUs each has its own lines, with :VCPU=<k> at the end.
@@ -222,7 +226,10 @@ static void stock_fexit_lines(const StockFexit *s, UINT64 now_ns)
     stock_fexit_kv("HV:FEXIT:TOTAL:EXITS=",s->exits); stock_fexit_kv(":ARMS=",s->arms);
     stock_fexit_kv(":EARLY=",s->early); stock_fexit_kv(":STALE=",s->stale);
     stock_fexit_kv(":MAXLATE=",s->maxlate); stock_fexit_kv(":LOCKWAIT=",s->lockwait); stock_fexit_kv(":SAMERIP=",s->samerip);
-    stock_fexit_kv(":LOST=",s->lost); stock_fexit_kv(":WAITS=",s->waits); stock_fexit_kv(":TIME=",now_ns); stock_fexit_eol(s);
+    stock_fexit_kv(":LOST=",s->lost); stock_fexit_kv(":WAITS=",s->waits);
+    stock_fexit_kv(":EARLYMAX=",s->earlymax); stock_fexit_kv(":OVER=",s->over);
+    stock_fexit_kv(":KICKS=",s->kicks); stock_fexit_kv(":HLT=",s->hlts);
+    stock_fexit_kv(":TIME=",now_ns); stock_fexit_eol(s);
 }
 #endif
 
@@ -248,7 +255,8 @@ static void stock_fexit_print_done(StockBoard *board, StockFexit *s, UINT64 from
  * waits for the serial port meanwhile; that time is kept out of its lateness.
  * Board lock held: what the lines show of another processor's record is
  * written under it. Each vCPU's lines get the whole bound of the lock's
- * waiters. */
+ * waiters. EARLYMAX starts again behind them: the firmware's timer of 10 ms
+ * would otherwise hide what an operating system's faster one does. */
 static void stock_fexit_snapshot(StockBoard *board, StockFexit *s)
 {
     unsigned *taken=&s->snapshots;
@@ -260,11 +268,13 @@ static void stock_fexit_snapshot(StockBoard *board, StockFexit *s)
     const UINT64 from=s->ops->clock(s->ops->context), now_ns=(from-board->clock.epoch)*100u;
 #if HV_STOCK_SMP >= 2
     if (board->smp) for (uint32_t k=0;k<board->smp->count;++k) {
-        stock_fexit_lines(&board->smp->cpu[k]->fexit,now_ns);
+        StockFexit *each=&board->smp->cpu[k]->fexit;
+        stock_fexit_lines(each,now_ns);
+        each->earlymax=0;
         stock_board_lock_step(&board->lock);
     } else
 #endif
-    stock_fexit_lines(s,now_ns);
+    { stock_fexit_lines(s,now_ns); s->earlymax=0; }
     stock_fexit_print_done(board,s,from);
 }
 #endif
@@ -2213,6 +2223,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
         ++stock_wire_stats.exits; /* reported by the wire diag op (slot 32) */
+#if HV_FORCED_EXIT && HV_DBG_COUNTERS
+        stock_fexit_ended(&cpu->fexit,reason);
+#endif
 #if HV_STOCK_SMP >= 2
 #if HV_FORCED_EXIT
         /* the window of step F is work of this exit, not a wait for the lock */
