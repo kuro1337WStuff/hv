@@ -5,6 +5,16 @@
  * sheet, SNLS378C, Texas Instruments, May 2015. The record holds numbers only: it is
  * copied with the image, and no variable may hold an address inside it (ip_image.h).
  *
+ * The guest does not get the port. It gets the model of ip_uart.h, which starts with what
+ * the firmware left in the registers.
+ *
+ * A port whose LSR reads FFh does not answer: it is gone, for instance because an operating
+ * system took the device away. (A port that was set up here, with parity off (p. 20), has
+ * no parity error to show in bit 2.) The text stays in the ring and counts as lost, and
+ * the port is asked once for each character. When it answers again it is set up as at the
+ * start, and "HV:IP:LOG:BACK:LOST=" with the count since the start goes out on its own
+ * line.
+ *
  * The port accesses are macros, so that a host test can be the UART:
  * lab/tests/ip_log_test.c. */
 #ifndef HV_IP_LOG_H
@@ -32,6 +42,7 @@ typedef struct {
     uint8_t ports;     /**< how many; 0: no port, the text goes to the ring only */
     uint8_t found;     /**< IpLogFound */
     uint8_t stuck;     /**< the transmitter did not take the last character */
+    uint8_t gone;      /**< LSR read FFh, and the port has not been set up since */
     uint32_t lost;     /**< characters that did not reach the port */
     uint32_t written;  /**< characters ever put into the ring; its next place, modulo its size */
     IpUart guest;      /**< what the guest finds at these ports */
@@ -111,26 +122,58 @@ static inline const char *ip_log_open(IpLog *log)
 
 /** Wait until a bit of LSR is set: 20h THRE, "ready to accept a new character", or 40h
  * TEMT, the last one has left (p. 22). A transmitter that did not answer once is asked
- * only once from then on, so that it cannot hold every exit up.
- * @return 0 if it did not come. */
+ * only once from then on, so that it cannot hold every exit up. FFh ends the wait at once
+ * and marks the port as gone: it has every bit set.
+ * @return 0 if the bit did not come. */
 static inline int ip_log_ready(IpLog *log, uint8_t bit)
 {
     for (unsigned n = log->stuck ? 1 : IpLogPolls; n; --n) {
-        if (IP_LOG_IN((uint16_t)(log->base + IpUartLsr)) & bit) { log->stuck = 0; return 1; }
+        const uint8_t lsr = IP_LOG_IN((uint16_t)(log->base + IpUartLsr));
+        if (lsr == 0xff) { log->gone = 1; return 0; }
+        if (lsr & bit) { log->stuck = 0; return 1; }
         _mm_pause();
     }
     log->stuck = 1;
     return 0;
 }
 
+/** One character: into the ring, and to the port if that takes it. */
+static inline void ip_log_char(IpLog *log, char c)
+{
+    log->ring[log->written++ & (IpLogRing - 1)] = c;
+    if (!log->ports) return;
+    if (!log->gone && ip_log_ready(log, 0x20)) IP_LOG_OUT(log->base, (uint8_t)c);
+    else ++log->lost;
+}
+
+/** @param text receives 16 hexadecimal digits and a zero. */
+static inline void ip_log_digits(uint64_t value, char text[17])
+{
+    for (unsigned i = 0; i < 16; ++i) text[i] = "0123456789ABCDEF"[value >> (60 - 4 * i) & 15];
+    text[16] = 0;
+}
+
+/** The port answers again: set it up and say how much it missed. A port that goes again
+ * in the middle of the line gets the whole line the next time. */
+static inline void ip_log_back(IpLog *log)
+{
+    char digits[17];
+    ip_log_setup(log->base);
+    log->gone = 0;
+    log->stuck = 0;
+    ip_log_digits(log->lost, digits);
+    for (const char *t = "\r\nHV:IP:LOG:BACK:LOST="; *t; ++t) ip_log_char(log, *t);
+    for (const char *t = digits; *t; ++t) ip_log_char(log, *t);
+    ip_log_char(log, '\r');
+    ip_log_char(log, '\n');
+}
+
 /** Write text. Carriage return and line feed are the caller's. */
 static inline void ip_log_text(IpLog *log, const char *text)
 {
     for (; *text; ++text) {
-        log->ring[log->written++ & (IpLogRing - 1)] = *text;
-        if (!log->ports) continue;
-        if (ip_log_ready(log, 0x20)) IP_LOG_OUT(log->base, (uint8_t)*text);
-        else ++log->lost;
+        if (log->gone && IP_LOG_IN((uint16_t)(log->base + IpUartLsr)) != 0xff) ip_log_back(log);
+        ip_log_char(log, *text);
     }
 }
 
@@ -138,14 +181,13 @@ static inline void ip_log_text(IpLog *log, const char *text)
 static inline void ip_log_hex(IpLog *log, uint64_t value)
 {
     char text[17];
-    for (unsigned i = 0; i < 16; ++i) text[i] = "0123456789ABCDEF"[value >> (60 - 4 * i) & 15];
-    text[16] = 0;
+    ip_log_digits(value, text);
     ip_log_text(log, text);
 }
 
 /** Before a reset: it would cut the end of the last line. */
 static inline void ip_log_drain(IpLog *log)
 {
-    if (log->ports) (void)ip_log_ready(log, 0x40);
+    if (log->ports && !log->gone) (void)ip_log_ready(log, 0x40);
 }
 #endif
