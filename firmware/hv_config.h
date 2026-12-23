@@ -13,11 +13,13 @@
  * |                       |           | admission, operand walks, classifier retries              |
  * | HV_DBG_EVENT          | event     | event delivery, xAPIC, HLT and exception observations     |
  * | HV_DBG_CPU            | cpu       | accepted same-value MSR writes; markers of injected #UD   |
- * |                       |           | and #GP and of CPUID leaves answered with zero; the run   |
- * |                       |           | loop's exit trace; the admitted intercept vector 5        |
+ * |                       |           | and #GP and of CPUID leaves answered with zero; each MSR  |
+ * |                       |           | refused for the first time; the run loop's exit trace;    |
+ * |                       |           | the admitted intercept vector 5                           |
  * | HV_DBG_FWCFG          | fwcfg     | fw_cfg selection, ramfb and scanout, the port trace       |
  * | HV_DBG_DISK           | disk      | outer disk and NVMe discovery, with its probe reads       |
- * | HV_DBG_BOOT           | boot      | once-per-boot receipts: nested page table plan, SMP roster |
+ * | HV_DBG_BOOT           | boot      | once-per-boot receipts: nested page table plan, SMP       |
+ * |                       |           | roster, the CPUID of the machine and of the guest         |
  * | HV_DBG_COUNTERS       | counters  | per-run IOIO / NPF / retired-instruction counters         |
  * | HV_WITH_EXIT_PROFILE  | profile   | exit-cost profile (stock_exit_profile.h)                  |
  *
@@ -418,7 +420,9 @@
 #endif
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
- * A new component takes the next free bit; a bit is never reused. */
+ * A new component takes the next free bit; a bit is never reused. Bits 9 and
+ * 11 (200h, 800h) are taken by the guest's reset, which is not in this file
+ * yet. The next free bit is 13 (2000h). */
 enum {
     HvCfgNpt      = 1 << 0,
     HvCfgEvent    = 1 << 1,
@@ -430,7 +434,7 @@ enum {
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
     HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll */
-    HvCfgDiskCache  = 1 << 10, /* nor is this one, and never in DEF; bits 9 and 11 belong to the guest's reset */
+    HvCfgDiskCache  = 1 << 10, /* nor is this one, and never in DEF */
     HvCfgNoWire     = 1 << 12  /* the same; set when HV_WIRE is 0 */
 };
 /** Components compiled into this image. */

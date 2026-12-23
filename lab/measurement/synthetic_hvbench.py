@@ -15,7 +15,7 @@ QPC_HZ = 10_000_000                       # invented: 100 ns per QPC tick in bot
 HOST_TSC_PER_TICK = 300                   # invented hypervisor TSC: 3.0 GHz
 GUEST_TSC_PER_TICK = {'hv': 250, 'nohv': 300}
 ARMS = {  # invented guests: one virtual CPU above the hypervisor, four without it
-    'hv': dict(cpus=1, uptime_ms=200_000, cpuid1_eax=0x00020f32, hv_vendor='none'),
+    'hv': dict(cpus=1, uptime_ms=200_000, cpuid1_eax=0x00a00f00, hv_vendor='none'),
     'nohv': dict(cpus=4, uptime_ms=90_000, cpuid1_eax=0x00a00f00, hv_vendor='InventedHvId'),
 }
 BATCHES, TARGET_MS = 3, 40

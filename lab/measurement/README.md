@@ -387,8 +387,9 @@ proof of every run of every arm (`runs.<arm>[n].clock_proof`).
 
 **Ordering.** `HVBENCH_RUN` records `lfence_serializing` (CPUID Fn8000_0021_EAX[2]) and `tsc_invariant`
 (CPUID Fn8000_0007_EDX[8]) as `1`, `0` or `unknown`; a leaf is read only when CPUID Fn8000_0000_EAX
-lists it. Under the lab hypervisor the header always reads `lfence_serializing=unknown tsc_invariant=0`:
-its virtual CPU reports 8000_0008h as its highest extended leaf and a zero Fn8000_0007 EDX. Neither
+lists it. Under the lab hypervisor `tsc_invariant` is always 0, because its virtual CPU answers a zero
+Fn8000_0007 EDX, and `lfence_serializing` is the flag of the processor below. Logs of images whose
+virtual CPU still ended at leaf 8000_0008h read `lfence_serializing=unknown` there. Neither
 field limits that arm: every RDTSC there is an intercept, and the guest TSC is 25 times the
 hypervisor's reference by construction. In the other arm both must be 1 for the TSC comparisons below
 to hold. The tool carries both into the summary and does not judge them. What

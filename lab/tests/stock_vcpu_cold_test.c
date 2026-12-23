@@ -119,7 +119,7 @@ int main(void)
     CHECK(harness_clock==clock_before+7);
     CHECK(board.ports.elapsed_ns(board.ports.clock_context)==0); /* the board's time starts at zero */
 #if HV_DBG_CPU
-    CHECK(zero(&board.marks,sizeof board.marks));
+    CHECK(zero(&board.marks,sizeof board.marks) && zero(&board.msr_refused,sizeof board.msr_refused));
 #endif
     CHECK(stock_fw_cfg_alt_write==stock_dxe_ram_write_at);
 

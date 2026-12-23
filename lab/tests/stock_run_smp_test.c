@@ -176,6 +176,21 @@ static int one_vcpu(void)
     return 0;
 }
 
+/* CPUID says how many processors the board has, not which one asks: vCPU 0
+ * reads the count of its board in leaf 1, EBX[23:16]. */
+static void cpuid1(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=1; }
+static int count_is_the_boards(void)
+{
+    static const HarnessExit script[1]={{0x72,0,0,2,cpuid1}};
+    for (unsigned n=1;n<=2;++n) {
+        CHECK(setup(n));
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK((UINT32)vcpu[0].frame[0]==(n<<16|0x800u));
+    }
+    return 0;
+}
+
 static StockKickSendResult rang;
 static StockVcpuState state_seen;
 static unsigned lock_held_in_guest;
@@ -334,7 +349,9 @@ static int events_met_by_kicks(void)
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==7);
     const StockEventKicks *own=&vcpu[0].run.event_kicks, *all=&stock_wire_stats.event_kicks;
     CHECK(own->injected==3 && own->kicked==2 && own->cut==1);
-    CHECK(all->injected==103 && all->kicked==102 && all->cut==101 && !vcpu[1].run.event_kicks.injected);
+    /* The board's sum is read over the wire only. */
+    CHECK(HV_WIRE ? all->injected==103 && all->kicked==102 && all->cut==101 : all->injected==100 && all->kicked==100 && all->cut==100);
+    CHECK(!vcpu[1].run.event_kicks.injected);
     return 0;
 }
 #endif
@@ -1712,7 +1729,7 @@ static int lines_name_the_vcpu(void)
     /* `only`: the number of vCPUs the line is for, 0 any. */
     static const struct { const char *head; int built; const HarnessExit *script; unsigned exits; void (*begin)(void); unsigned only; } lines[]={
         {"HV:UNH",1,smi_exit,1,0}, {"HV:NPF:GPA=",1,refused_exec,1,0}, {"HV:LAZYFAIL:GPA=",HV_DBG_NPT,refused_exec,1,0},
-        {"HV:IOFAIL=",1,refused_out,1,0}, {"HV:WIRE:RCX=",1,wire_exit,1,0}, {"HV:CC:IC=",1,two_cpuid,1,break_controls},
+        {"HV:IOFAIL=",1,refused_out,1,0}, {"HV:WIRE:RCX=",HV_WIRE,wire_exit,1,0}, {"HV:CC:IC=",1,two_cpuid,1,break_controls},
         {"HV:REPEXE:P=",1,exec_twice,2,0,1}, {"HV:NPT:AGAIN:EXEC:P=",HV_DBG_NPT,exec_twice,2,0,2},
         {"HV:NPT:AGAIN:GPA=",HV_DBG_NPT,exec_twice,2,0,2}, {"HV:NPF:CLASS=",1,reads,2,0},
         {"HV:NPT:RETRY:CLASS=",HV_DBG_NPT,reads,2,0},
@@ -2167,7 +2184,7 @@ static int rtc_while_somebody_polls(void)
     return 0;
 }
 
-#if HV_DBG_COUNTERS
+#if STOCK_HOLD_LINES
 static unsigned readings_held;
 static void timer_while_held(unsigned n)
 {
@@ -2418,7 +2435,7 @@ static int losses_of_the_board(void)
     CHECK(count_of("HV:FEXIT:LOST:NOW=")==2 && cpu[0].fexit.lost_others==2);
     return 0;
 }
-#if HV_DBG_COUNTERS
+#if STOCK_HOLD_LINES
 /* A snapshot has the lines of every vCPU with its number, takes its time out of
  * the lateness of each and out of the hold, gives the lock's waiters a new
  * bound behind each and comes four times in a run, whoever asks. EARLYMAX and
@@ -2646,13 +2663,14 @@ int main(void)
     CHECK(!one_vcpu_behind_its_edge());
     CHECK(!own_edge_not_put_off());
     CHECK(!losses_of_the_board());
-#if HV_DBG_COUNTERS
+#if STOCK_HOLD_LINES
     CHECK(!lock_wait_of_a_timer_exit());
     CHECK(!longest_hold_is_named());
     CHECK(!snapshot_of_all());
 #endif
 #endif
     CHECK(!one_vcpu());
+    CHECK(!count_is_the_boards());
     CHECK(!kick_in_guest());
     CHECK(!exit_while_held(0));
     CHECK(!exit_while_held(0xfffffffeu)); /* the holder has the last ticket, this vCPU waits with ticket 0 */

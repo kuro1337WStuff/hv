@@ -39,7 +39,7 @@ static void note(int kind, unsigned index, UINT64 value)
     if (logged_writes<64) { host_log[logged_writes].kind=kind; host_log[logged_writes].index=index; host_log[logged_writes].value=value; }
     ++logged_writes;
 }
-static int machine_nasid=8, machine_svm_edx=0x89, machine_leaf7_ebx, machine_leaf8_ebx=4;
+static int machine_nasid=8, machine_svm_edx=0x89, machine_leaf7_ebx, machine_leaf8_ebx=4, machine_ext21=-1;
 static UINT64 machine_vm_cr, vm_cr_at_launch=OldVmCr;
 static UINT8 machine_idt[4096], machine_pic[2]; /* pic: the masks of the two 8259s */
 /* The host when GIF is set again: what was held is taken from then on, an INIT
@@ -59,21 +59,32 @@ static void machine_sidt(void *idtr)
     memcpy(idtr,&limit,2); memcpy((UINT8 *)idtr+2,&base,8);
 }
 static void machine_wrmsr(unsigned index, UINT64 value); /* behind the harness, which has the local APIC */
-static void machine_cpuid(int r[4], unsigned leaf)
+static void machine_cpuid(int r[4], unsigned leaf, unsigned sub)
 {
+    /* Its caches: L1 data, L1 code, L2 and one of its two L3 of 32 MB. */
+    static const UINT32 caches[4][4]={{0x00004121,0x02c0003f,0x3f,0},{0x00004122,0x01c0003f,0x3f,0},
+                                      {0x00004143,0x03c0003f,0x3ff,2},{0x0003c163,0x03c0003f,0x7fff,1}};
     r[0]=r[1]=r[2]=r[3]=0;
     switch (leaf) {
     case 0: r[0]=0x10; r[1]=0x68747541; r[3]=0x69746e65; r[2]=0x444d4163; break; /* AuthenticAMD */
-    case 1: r[2]=(int)((1u<<31)|(3u<<26)); r[3]=(int)0xffffffff; break;
+    case 1: r[0]=0x00a40f41; r[2]=(int)((1u<<31)|(3u<<26)); r[3]=(int)0xffffffff; break;
     case 7: r[1]=machine_leaf7_ebx; r[2]=1<<22; break;
+    case 0xb: r[0]=1; r[1]=2; r[2]=0x100; break;
     case 0xd: r[0]=7; r[1]=832; break;
     case 0x40000000u: r[0]=0x40000010; r[1]=0x61774d56; r[2]=0x4d566572; r[3]=0x65726177; break; /* VMwareVMware */
     case 0x40000001u: r[0]=0x31237648; break;
     case 0x40000003u: r[0]=2; break;
-    case 0x80000000u: r[0]=(int)0x8000000au; break;
-    case 0x80000001u: r[2]=4; r[3]=(int)0xffffffff; break;
+    case 0x80000000u: r[0]=(int)0x80000026u; break;
+    case 0x80000001u: r[2]=(1<<22)|4; r[3]=(int)0xffffffff; break;
     case 0x80000008u: r[0]=48; r[1]=machine_leaf8_ebx; break;
     case 0x8000000au: r[0]=1; r[1]=machine_nasid; r[3]=machine_svm_edx; break;
+    case 0x80000002u: case 0x80000003u: case 0x80000004u: case 0x80000005u: case 0x80000006u:
+        for (unsigned i=0;i<4;++i) r[i]=(int)(0x4e410000u|(leaf&0xff)<<4|i); /* the name and the caches */
+        if (leaf==0x80000006u) r[3]=0x02009140; /* 64 MB of L3 in the package */
+        break;
+    case 0x8000001du: for (unsigned i=0;i<4 && sub<4;++i) r[i]=(int)caches[sub][i]; break;
+    case 0x80000021u: r[0]=machine_ext21; break;
+    case 0x80000026u: if (sub<2) r[2]=(int)((sub+1)<<8|sub); break;
     default: break;
     }
 }
@@ -100,8 +111,8 @@ static void machine_out(unsigned port, UINT8 value)
 }
 #define __inbyte(port) machine_in((unsigned)(port))
 #define __outbyte(port,value) machine_out((unsigned)(port),(UINT8)(value))
-#define __cpuid(r,leaf) machine_cpuid((r),(unsigned)(leaf))
-#define __cpuidex(r,leaf,subleaf) machine_cpuid((r),(unsigned)(leaf))
+#define __cpuid(r,leaf) machine_cpuid((r),(unsigned)(leaf),0)
+#define __cpuidex(r,leaf,subleaf) machine_cpuid((r),(unsigned)(leaf),(unsigned)(subleaf))
 #define __writemsr(index,value) machine_wrmsr((unsigned)(index),(UINT64)(value))
 #define __svm_clgi() note(Clgi,0,0)
 #define __svm_stgi() machine_stgi()
@@ -353,9 +364,103 @@ static int vector5_is_printed(void)
         const char *stop=launch(FALSE,NULL,0);
         CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && vector5_at_entry==machine[i].vector);
         const char *line=strstr(harness_serial,machine[i].line);
-        CHECK(line && !strstr(line+1,"HV:CPU:VECTOR5="));
+        CHECK((line!=0)==HV_DBG_CPU && (!line || !strstr(line+1,"HV:CPU:VECTOR5=")));
     }
     harness_on_entry=0; machine_leaf7_ebx=0; machine_leaf8_ebx=4; machine_svm_edx=0x89;
+    return 0;
+}
+
+/* The machine's name, caches, topology leaves and flags reach the guest: taken
+ * at the launch and answered by its CPUID exits, with the size of one L3 where
+ * the machine gives the sum of two. The hypervisor this machine names at
+ * 4000_0000h does not. One line says what the machine is and what is shown. */
+static UINT32 asked_leaf, asked_sub;
+static void ask_leaf(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=asked_leaf; *stock_cpu_gpr(vmcb,frame,1)=asked_sub; }
+/* RDX at the first entry: the machine's signature, as after a reset. */
+static UINT64 rdx_at_entry;
+static void rdx_seen(unsigned entry) { if (!entry) rdx_at_entry=stock_vcpu0.frame[2]; }
+static int identity_is_taken(void)
+{
+    static const HarnessExit ask[1]={{0x72,0,0,2,ask_leaf}};
+    static const struct { UINT32 leaf, sub, w[4]; } t[]={
+        {0x80000003u,0,{0x4e410030,0x4e410031,0x4e410032,0x4e410033}},
+        {0x80000006u,0,{0x4e410060,0x4e410061,0x4e410062,0x01009140}},
+        {0x40000000u,0,{0,0,0,0}},
+        {0x0000000bu,1,{0,1,0x201,0}},
+        {0x8000001du,3,{0x163,0x03c0003f,0x7fff,1}},
+        {0x80000021u,0,{0x60014266,0,0,0}},
+        {0x80000026u,1,{0,1,0x201,0}}};
+    for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) {
+        asked_leaf=t[i].leaf; asked_sub=t[i].sub;
+        memset(&stock_cpuid_image,0x5a,sizeof stock_cpuid_image);
+        rdx_at_entry=~UINT64_C(0); harness_on_entry=rdx_seen;
+        const char *stop=launch(FALSE,ask,1);
+        harness_on_entry=0;
+        CHECK(rdx_at_entry==0x00a40f41u);
+        UINT8 *vmcb=w01_page((StockArena *)reservation,Vmcb);
+        UINT64 *frame=stock_vcpu0.frame;
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK(FIELD(UINT64,Rax)==t[i].w[0] && frame[0]==t[i].w[1] && frame[1]==t[i].w[2] && frame[2]==t[i].w[3]);
+    }
+    CHECK((strstr(harness_serial,"HV:CPUID:HOST:SIG=0000000000A40F41:STD=0000000000000010:EXT=0000000080000026:C1=000000008C000000:"
+                                 "D1=00000000FFFFFFFF:C81=0000000000400004:D81=00000000FFFFFFFF:GUEST:SIG=0000000000A40F41:"
+                                 "STD=0000000000000010:EXT=0000000080000026:C1=0000000000982201:D1=000000000789F3FD:"
+                                 "C81=0000000000400001:D81=000000002191FBFD\r\n")!=0)==HV_DBG_BOOT);
+    return 0;
+}
+/* The six name MSRs hold the text of CPUID 8000_0002h-8000_0004h, EBX:EAX and
+ * EDX:ECX of each leaf in turn; their neighbours stay zero. */
+static UINT32 asked_msr;
+static void ask_msr(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; frame[1]=asked_msr; }
+static int name_msrs_are_the_leaves(void)
+{
+    static const HarnessExit read[1]={{0x7c,0,0,2,ask_msr}};
+    static const struct { UINT32 msr, low, high; } t[]={
+        {0xc001002fu,0,0},
+        {0xc0010030u,0x4e410020,0x4e410021},{0xc0010031u,0x4e410022,0x4e410023},
+        {0xc0010032u,0x4e410030,0x4e410031},{0xc0010033u,0x4e410032,0x4e410033},
+        {0xc0010034u,0x4e410040,0x4e410041},{0xc0010035u,0x4e410042,0x4e410043},
+        {0xc0010036u,0,0}};
+    for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) {
+        asked_msr=t[i].msr;
+        memset(&stock_cpuid_image,0x5a,sizeof stock_cpuid_image);
+        const char *stop=launch(FALSE,read,1);
+        UINT8 *vmcb=w01_page((StockArena *)reservation,Vmcb);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK((UINT32)FIELD(UINT64,Rax)==t[i].low && (UINT32)stock_vcpu0.frame[2]==t[i].high);
+    }
+    return 0;
+}
+/* C001_1029h starts with SerializeLfence, bit 1, exactly when the machine says
+ * that its LFENCE is always serializing, 8000_0021h EAX[2]. */
+static int lfence_msr_is_the_flag(void)
+{
+    static const HarnessExit read[1]={{0x7c,0,0,2,ask_msr}};
+    static const struct { int flags; UINT32 low; } t[]={{-1,2},{4,2},{~4,0},{0,0}};
+    asked_msr=0xc0011029u;
+    for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) {
+        machine_ext21=t[i].flags;
+        const char *stop=launch(FALSE,read,1);
+        machine_ext21=-1;
+        UINT8 *vmcb=w01_page((StockArena *)reservation,Vmcb);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK((UINT32)FIELD(UINT64,Rax)==t[i].low && !(UINT32)stock_vcpu0.frame[2]);
+    }
+    return 0;
+}
+/* Each half of that line has its own largest functions. No admitted machine
+ * shows it, because there both are the same: here is one that ends earlier. */
+static int line_has_two_halves(void)
+{
+#if HV_DBG_BOOT
+    static StockCpuidMachine small;
+    small.max_std=1; small.max_ext=0x80000001u; small.signature=0x00a40f41u;
+    stock_cpuid_take(&small,&stock_cpuid_image);
+    harness_serial[0]=0;
+    stock_cpuid_boot_line(&small);
+    CHECK(strstr(harness_serial,"HV:CPUID:HOST:SIG=0000000000A40F41:STD=0000000000000001:EXT=0000000080000001:"));
+    CHECK(strstr(harness_serial,":GUEST:SIG=0000000000A40F41:STD=0000000000000006:EXT=0000000080000008:"));
+#endif
     return 0;
 }
 
@@ -376,7 +481,7 @@ static int date_is_taken(void)
     const char *stop=launch(FALSE,NULL,0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !memcmp(date_at_entry,of_machine,8));
     CHECK(rtc.accesses && stock_board.clock.epoch==rtc.at_clock+7); /* the next reading of the counter is the epoch */
-    CHECK(strstr(harness_serial,"HV:RTC:DATE=0020261231235907\r\n") && !strstr(harness_serial,"HV:RTC:NODATE"));
+    CHECK((strstr(harness_serial,"HV:RTC:DATE=0020261231235907\r\n")!=0)==HV_DBG_BOOT && !strstr(harness_serial,"HV:RTC:NODATE"));
     rtc.accesses=0; rtc.absent=1; timer_accepted();
     stop=launch(FALSE,NULL,0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !memcmp(date_at_entry,fallback,8) && rtc.accesses<200000);
@@ -406,6 +511,10 @@ int main(void)
     CHECK(!host_refusals());
     CHECK(!date_is_taken());
     CHECK(!vector5_is_printed());
+    CHECK(!identity_is_taken());
+    CHECK(!name_msrs_are_the_leaves());
+    CHECK(!lfence_msr_is_the_flag());
+    CHECK(!line_has_two_halves());
 #if HV_FORCED_EXIT
     puts("stock run launch: PASS (the forced exit refused on the first processor: the others are released, no entry; accepted: the timer ends a run, NMIs and faults go where the bring-up says, the host is as before at STGI; refusals and the machine's date as without it)");
 #else

@@ -17,6 +17,22 @@
  * canonical values for them was found in the APM. MTRR, VM_CR and
  * C001_0000h-C001_003Fh are stored unchecked too; they are Slot rows,
  * software storage that no hardware register is loaded from.
+ * C001_0030h-C001_0035h start with the processor name that CPUID gives
+ * (stock_vcpu_ready). A guest write is kept for that vCPU and does not change
+ * its CPUID, which on a processor returns the state of these registers.
+ *
+ * DE_CFG (C001_1029h). No text about it was found in the APM, nor in the
+ * manual of Family 1Ah Model 44h (57896 Rev. 3.00). Those of Models 02h, 51h,
+ * 70h and C0h list it: read-write, bit 1 SerializeLfence, every other bit
+ * reserved (57238 Rev. 0.49 vol. 1, p. 275; 58264 Rev. 0.50 vol. 1, p. 282;
+ * 57930 Rev. 3.00, p. 247; 58655 Rev. 0.47 vol. 1, p. 282). Reserved is
+ * "write-as-read" there: software writes back what it read (57238, p. 27).
+ * What another value does is not said. The board keeps every bit and raises no
+ * fault; that is its decision. Bit 1 starts as 1 when the machine says that
+ * LFENCE is always dispatch serializing (Fn8000_0021_EAX[2]; vol. 2 p. 674),
+ * else as 0 (stock_vcpu_ready).
+ * Limit: storage only. On a machine without that flag a guest that sets bit 1
+ * reads it back as 1, and the machine's LFENCE stays as the machine has it.
  *
  * DebugCtl (1D9h) and the four branch records (1DBh-1DEh; vol. 2 §13.1.1.6
  * and §13.1.1.7, pp. 861-863). DebugCtl keeps LBR (bit 0) and BTF (bit 1)
@@ -103,6 +119,7 @@ enum {
     StockMsrSlotTscAux,
     StockMsrSlotTscBias,                        /* guest TSC minus reference-derived TSC */
     StockMsrSlotDebugCtl,                       /* LBR and BTF; cleared by stock_msr_event_entered() */
+    StockMsrSlotDeCfg,                          /* C001_1029h */
     StockMsrSlotCount
 };
 typedef struct {
@@ -137,6 +154,38 @@ enum { StockMsrSameLogLimit=4 };
 static inline int stock_msr_same_log_due(uint64_t before, uint64_t after)
 {
     return after!=before && after<=StockMsrSameLogLimit;
+}
+
+/** The refused MSR accesses of a run that have had their serial line, one
+ * entry per MSR and direction. Diagnostics only: no guest-visible value
+ * depends on it. Cold: all zero. */
+enum { StockMsrRefusedLimit=32 };
+typedef struct {
+    uint32_t msr[StockMsrRefusedLimit];
+    uint32_t writes; /* bit i: entry i was a WRMSR */
+    uint32_t count;  /* entries in use; one more once the end was reported */
+} StockMsrRefusedLog;
+typedef enum {
+    StockMsrRefusedKnown=0, /* had its line, or came after the end was reported */
+    StockMsrRefusedNew,     /* the first of its kind: it gets a line */
+    StockMsrRefusedFull     /* the first one the log has no room for: once per run */
+} StockMsrRefusedVerdict;
+
+/** Note a refused RDMSR (`write` 0) or WRMSR (1) of `msr`. The marker lines
+ * HV:MSR:UNLISTED and HV:MSR:DENIED stop at 16 of a kind whatever the MSR, so
+ * a new one behind them would leave no trace; this tells each of the first
+ * StockMsrRefusedLimit apart. Changes only `*log`. */
+static inline StockMsrRefusedVerdict stock_msr_refused_note(StockMsrRefusedLog *log, uint32_t msr, int write)
+{
+    const uint32_t used=log->count<StockMsrRefusedLimit ? log->count : StockMsrRefusedLimit, way=write ? 1u : 0u;
+    for (uint32_t i=0;i<used;++i)
+        if (log->msr[i]==msr && ((log->writes>>i)&1u)==way) return StockMsrRefusedKnown;
+    if (log->count>StockMsrRefusedLimit) return StockMsrRefusedKnown;
+    ++log->count;
+    if (used==StockMsrRefusedLimit) return StockMsrRefusedFull;
+    log->msr[used]=msr;
+    log->writes|=way<<used;
+    return StockMsrRefusedNew;
 }
 
 /** APIC_BASE bit 8, BSC: "this CPU core is the boot core of the BSP. Each
@@ -202,7 +251,8 @@ static const StockMsrRow stock_msr_rows[]={
     {0xc0000104u,0xc0000104u,StockMsrGp,   StockMsrWriteStop,  0,0,"TSC ratio"},
     {0xc0010000u,0xc001003fu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotAmd,STOCK_MSR_ALL,"AMD C001_00xx"},
     {0xc0010114u,0xc0010114u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotVmCr,STOCK_MSR_ALL,"VM_CR"},
-    {0xc0010117u,0xc0010117u,StockMsrGp,   StockMsrWriteStop,  0,0,"VM_HSAVE_PA"}
+    {0xc0010117u,0xc0010117u,StockMsrGp,   StockMsrWriteStop,  0,0,"VM_HSAVE_PA"},
+    {0xc0011029u,0xc0011029u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotDeCfg,STOCK_MSR_ALL,"DE_CFG"}
 };
 enum { StockMsrRowCount=sizeof(stock_msr_rows)/sizeof(stock_msr_rows[0]) };
 
