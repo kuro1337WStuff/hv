@@ -78,7 +78,7 @@ stock_ahci_lost""".split()
 PY_SCRIPTS = ['smp_fixture_replay', 'smp_stress_replay', 'stock_forced_exit_entry_test', 'stock_kick_entry_test',
               'stock_smp_entry_test', 'stock_status_records_test', 'w01_host_gdt_test', 'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test inspect_exec_layout_test install_content_witness_test
-install_udf_extent_test paired_boot_evidence_test plan_cards_test verify_initramfs_test
+install_udf_extent_test paired_boot_evidence_test plan_cards_test userprobe_log_test verify_initramfs_test
 win_core_inventory_test winpe_optical_test winpe_storage_test""".split()
 POWERSHELL = ['lane_preflight_test', 'stage_identity_test']
 NOT_RUN = {
@@ -113,10 +113,11 @@ STAGED = {
     'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('', FORCED[0])),
     'stock_run_interleave_test.c': (HARNESS, ('', FORCED[0])),
     'stock_run_vcpu1_test.c': (HARNESS, ('', RELEASE, *FORCED)),
-    # The last six are the fault images: only the third reaches the check for a stale epoch.
+    # Seven are the fault images: only the third of HV_FAULT_SMP reaches the check for a stale epoch.
     'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_APSTART_OBSERVE=1',
                                        '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3',
-                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6', *FORCED)),
+                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6',
+                                       '/DHV_FAULT_REG=1', *FORCED)),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
@@ -479,7 +480,10 @@ def test_image_strings(name, tmp):
 
 def test_hvbench_wire(name, tmp):
     (BUILD / 'sim').mkdir(parents=True, exist_ok=True)
-    msg, out, _ = build_and_run(name, tmp, args=[str(Path('build') / 'sim')])
+    obj = tmp / 'hvbench_state.obj'
+    msg, out = assemble(ROOT / 'lab' / 'guest' / 'hvbench_state.asm', obj)
+    if msg is None:
+        msg, out, _ = build_and_run(name, tmp, objs=[obj], args=[str(Path('build') / 'sim')])
     finish(name, msg, out)
 
 

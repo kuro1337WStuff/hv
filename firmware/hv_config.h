@@ -14,7 +14,7 @@
  * | HV_DBG_EVENT          | event     | event delivery, xAPIC, HLT and exception observations     |
  * | HV_DBG_CPU            | cpu       | accepted same-value MSR writes; markers of injected #UD   |
  * |                       |           | and #GP and of CPUID leaves answered with zero; the run   |
- * |                       |           | loop's exit trace                                         |
+ * |                       |           | loop's exit trace; the admitted intercept vector 5        |
  * | HV_DBG_FWCFG          | fwcfg     | fw_cfg selection, ramfb and scanout, the port trace       |
  * | HV_DBG_DISK           | disk      | outer disk and NVMe discovery, with its probe reads       |
  * | HV_DBG_BOOT           | boot      | once-per-boot receipts: nested page table plan, SMP roster |
@@ -67,6 +67,21 @@
  * `apstart-io`, `apstart-real`) are negative images of the owner that admits
  * a started vCPU's first pages (stock_apstart.h): the guest of 1, whose last
  * part starts vCPU 1 on pages the unchanged board must refuse by name.
+ *
+ * HV_FAULT_REG (build.cmd word `wrongfault`, with HV_EVENT_FIXTURE = 1 or
+ * HV_SMP_FIXTURE = 1 only) is a negative image of the faults the board injects
+ * for a refused register access. It gives three wrong answers: a refused write
+ * of EFER keeps the SCE bit it carries and a refused write of APIC_BASE raises
+ * nothing (both stock_exit_msr), and an exception in real mode gets an error
+ * code (stock_event_exception). The event fixture's guest has to name the first
+ * two, the multiprocessor fixture's the third. Both writes are WRMSR because the
+ * checks of a value come after that intercept (AMD APM vol. 2 section 15.11, p.
+ * 1003): no processor and no outer hypervisor can raise the fault in the
+ * board's place. An error code in real mode is an event that is impossible for
+ * the mode: by the manual VMRUN may refuse it (section 15.20, p. 1016), and the
+ * image then stops with INVALID VMCB in place of the guest's line. 0 unless the
+ * build sets it; with 0 the image holds no code of it. It has no string of its
+ * own.
  *
  * HV_APSTART_OBSERVE (build.cmd word `apstart-observe`) is the observation
  * image of the start of the other processors (stock_apstart.h): the board that
@@ -327,6 +342,20 @@
 #if HV_BREAKPOINTS && (defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE)
 #error hv_config.h: HV_BREAKPOINTS is not built together with another guest or a fault
 #endif
+/** 1 only in the two `wrongfault` images: three wrong answers to a refused
+ * register access (the head of this file). */
+#ifndef HV_FAULT_REG
+#define HV_FAULT_REG 0
+#endif
+#if HV_FAULT_REG != 0 && HV_FAULT_REG != 1
+#error hv_config.h: HV_FAULT_REG is 0 or 1
+#endif
+#if HV_FAULT_REG && !(defined(HV_EVENT_FIXTURE) && HV_EVENT_FIXTURE == 1) && !(defined(HV_SMP_FIXTURE) && HV_SMP_FIXTURE == 1)
+#error hv_config.h: HV_FAULT_REG is built with the guest HV_EVENT_FIXTURE = 1 or HV_SMP_FIXTURE = 1 only
+#endif
+#if HV_FAULT_REG && HV_FAULT_SMP
+#error hv_config.h: HV_FAULT_REG is not built together with HV_FAULT_SMP
+#endif
 
 /** 1 only in the observation image of the processor start (stock_apstart.h).
  * It watches the start code of the guest at the reset vector, so it is not
@@ -385,12 +414,17 @@ enum {
  * same with HV_FAULT_SMP 1 to 6; 70h the observation image of the processor
  * start (HV_APSTART_OBSERVE); 71h to 74h the multiprocessor fixture with start
  * pages the board must refuse (HV_SMP_FIXTURE 3 to 6), 75h its #DB storm
- * (HV_SMP_FIXTURE 7); A1h the breakpoint guest
- * and A2h its negative (HV_BREAKPOINTS). */
+ * (HV_SMP_FIXTURE 7); 91h the event fixture and 94h the multiprocessor fixture
+ * with HV_FAULT_REG, 90h more than without it; A1h the breakpoint guest and A2h
+ * its negative (HV_BREAKPOINTS). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
-#ifdef HV_EVENT_FIXTURE
+#if HV_FAULT_REG && defined(HV_EVENT_FIXTURE)
+#define HV_CFG_FIXTURE (0x90 + HV_EVENT_FIXTURE)
+#elif HV_FAULT_REG
+#define HV_CFG_FIXTURE (0x93 + HV_SMP_FIXTURE)
+#elif defined(HV_EVENT_FIXTURE)
 #define HV_CFG_FIXTURE HV_EVENT_FIXTURE
 #elif HV_SMP_STRESS
 #define HV_CFG_FIXTURE (0x61 + HV_FAULT_SMP)

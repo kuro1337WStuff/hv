@@ -2682,6 +2682,9 @@ static const char *run_standalone_l2(void *reservation)
     StockBoard *board=&stock_board;
     w01_reset_state(arena);
     if (!stock_cpu_controls(v->vmcb,arena,vector5)) return "MSR CONTRACT";
+    /* Once per boot, for every vCPU of the board: the intercepts of INVLPGB (bit 0), INVPCID (2) and TLBSYNC (4)
+     * that this processor made the board ask for (STOCK_POLICY_VECTOR5_GATED). */
+    HV_LOG_CPU( stock_uart("HV:CPU:VECTOR5="); stock_uart_hex(vector5); stock_uart("\r\n"); );
     if (!stock_flash_xip_cold(v->vmcb,arena)) return "COLD FLASH OR NPT";
     reason=stock_memory_first(arena);
     if (reason) return reason;

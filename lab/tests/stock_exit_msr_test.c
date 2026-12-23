@@ -384,6 +384,9 @@ int main(void)
                 } else {
                     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 &&
                           !strcmp(r.marker,"MSR:DENIED"));
+                    /* The same bit with SCE and NXE flipped: neither stays. */
+                    FIELD(UINT64,Rax)^=0x801;
+                    CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0);
                 }
             }
         }

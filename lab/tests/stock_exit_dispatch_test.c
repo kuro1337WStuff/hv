@@ -213,6 +213,21 @@ int main(void)
     CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==6 && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
     FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
+    /* Whatever exit the exception answers, the guest's saved state goes into the
+     * entry as it was: the processor builds the frame from its RIP, RFLAGS, CS,
+     * SS and RSP (APM vol. 2 §8.9.3, pp. 746-747; an injected event is taken as
+     * one that occurred in the guest, §15.20, p. 1016). */
+    for (unsigned code=0;code<0xc0;++code) for (unsigned ud=0;ud<2;++ud) {
+        static UINT8 state[EFI_PAGE_SIZE-0x400];
+        FIELD(UINT64,ExitCode)=code; FIELD(UINT64,Flags)=code&1?0x10093:0x93;
+        memcpy(state,page+0x400,sizeof(state));
+        CHECK(!stock_exit_complete(vmcb,Nrips,ud?stock_exit_inject_ud("X"):stock_exit_inject_gp0("X"),&ev,&apic) &&
+              !stock_event_enter(&ev,vmcb,&apic) && (FIELD(UINT32,0xa8)&0xff)==(ud?6u:13u));
+        CHECK(!memcmp(state,page+0x400,sizeof(state)));
+        FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
+        CHECK(!stock_event_exited(&ev,vmcb,&apic) && !ev.submitted && !ev.queued);
+    }
+    FIELD(UINT64,Flags)=2;
     /* The one exception that may meet a queued event is the one this exit
      * intercepted while that event was being delivered (EXITINTINFO): the
      * event layer combines them. The interrupted event here is a #PF the
