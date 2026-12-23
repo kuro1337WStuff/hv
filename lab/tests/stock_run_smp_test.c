@@ -1956,6 +1956,27 @@ static int kick_in_the_timer_window(void)
     return 0;
 }
 
+static void timer_in_second_guest(unsigned n) { if (n==1) harness_apic.pending=1; }
+static void taken_during_the_timer_exit(void) { if (harness_entries==2) take_execute_away(); }
+/* An exit 60h between two reports of one nested fault says nothing about the
+ * guest: an owner that does not grant is still found at the second report. When
+ * another vCPU takes the right away during that exit, the fault is answered
+ * again, because the look before the entry that ended in 60h saw the right. */
+static int forced_exit_between_two_reports(void)
+{
+    static const HarnessExit script[3]={FETCH_AGAIN,{0x60,0,0,0,0},FETCH_AGAIN};
+    for (unsigned lost=0;lost<2;++lost) {
+        CHECK(forced_setup() && harness_ram(PageGpa,EFI_PAGE_SIZE));
+        { UINT8 *vmcb=page0; FIELD(UINT64,Rip)=FaultRip; }
+        if (lost) on_taken=taken_during_the_timer_exit; else on_exchange=take_execute_away;
+        harness_on_entry=timer_in_second_guest;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,3);
+        CHECK(stop && !strcmp(stop,lost ? "INVALID VMCB" : "NPF NOT GRANTED REPEAT") && harness_entries==(lost ? 4u : 3u));
+        CHECK(cpu[0].fexit.exits==1 && vcpu[0].npf_retry.reports==2 && vcpu[0].npf_retry.longest==lost);
+    }
+    return 0;
+}
+
 enum { Higher=0x71 };
 static unsigned back_too_soon, waits_at_entry;
 static void higher_at_the_first_release(void)
@@ -2198,6 +2219,7 @@ int main(void)
     CHECK(!waits_for_startup());
 #if HV_FORCED_EXIT
     CHECK(!kick_in_the_timer_window());
+    CHECK(!forced_exit_between_two_reports());
     CHECK(!higher_vector_at_a_given_up_entry());
     CHECK(!no_count_in_the_wait());
     CHECK(!losses_of_the_board());
