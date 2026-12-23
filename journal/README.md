@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[382 · Three looks before a running machine is taken in place](trials/382.md) — `probe/inplace-looks` at `cddc7cd0`. Two of four boots as declared; the rule for the log was too narrow for the other two.** A guest gets the machine's own interrupts without a loss, and VMware offers an AMD IOMMU.
+
 **[381 · The benchmark on four virtual processors before the change of form](trials/381.md) — round 4 at `0ab760a0`. All boots as declared.** The pair that stopped in 378 is valid, and the image with a late clock is refused. The starting value for the work on exits.
 
 **[380 · A guest may change the mode of a running APIC timer](trials/380.md) — `fix/apic-timer-mode` at `e3af61b8`. All three boots as declared.** Without the repair the fixture stops as Windows did in 378.

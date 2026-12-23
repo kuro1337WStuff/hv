@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 382 · Three looks before a running machine is taken in place](trials/382.md).** The first boots of the next form: interrupts go straight to the guest without a loss, and an INIT to a processor that runs a guest can be caught. No operating system yet.
+
 **[Trial 381 · The benchmark on four virtual processors before the change of form](trials/381.md).** The starting value: 8,291,407 exits of a whole run. The next form of the hypervisor starts beneath the machine's own Windows, and the clock, the ports and CPUID no longer leave the guest there. It is in work and has not been booted.
 
 **[Trial 380 · A guest may change the mode of a running APIC timer](trials/380.md).** The repair of the stop in [trial 378](trials/378.md).
