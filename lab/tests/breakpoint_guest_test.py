@@ -25,13 +25,13 @@ from stock_tsc_probe_guest_test import assemble, load_coff
 SRC = pathlib.Path('firmware/breakpoint_guest.asm')
 HEADER = pathlib.Path('firmware/event_fixture.h')
 OBJ = pathlib.Path('build/breakpoint_guest_test.obj')
-BLOCK, CODE, STACK = 0x1000000, 0x1014000, 0x1006000
+BLOCK, CODE, STACK, TRAPS = 0x1000000, 0x1014000, 0x1006000, 0x1007000
 APIC, APIC_ALIAS, FLASH = 0xfee00000, 0x1200000, 0x1490000
 GD, DE, TF, RF, IF = 0x2000, 8, 0x100, 0x10000, 0x200
-B0, BD, BS = 1, 0x2000, 0x4000
+B0, B1, BD, BS = 1, 2, 0x2000, 0x4000
 WIDTH = {0: 1, 1: 2, 2: 8, 3: 4}
-CASES = ('STACK', 'INSN', 'WRITE', 'ACCESS', 'READ-W', 'PORT', 'PORT-WIDE', 'PORT-MISS', 'DEVICE', 'DEVICE-PA',
-         'FLASH', 'REP', 'STEP', 'GD-MISS', 'GD-HIT')
+CASES = ('STACK', 'INSN', 'WRITE', 'ACCESS', 'READ-W', 'PAGE-WRITE', 'PAGE-STEP', 'PAGE-FETCH', 'PAGE-INSN', 'PORT',
+         'PORT-WIDE', 'PORT-MISS', 'DEVICE', 'DEVICE-PA', 'FLASH', 'REP', 'STEP', 'GD-MISS', 'GD-HIT')
 BOARD = {'PORT': 'COUNT', 'PORT-WIDE': 'COUNT', 'DEVICE': 'COUNT', 'FLASH': 'COUNT', 'REP': 'COUNT', 'STEP': 'DR6',
          'GD-HIT': 'RIP'}
 # A defect of the model -> the cases that fail and why. None: the run ends with the TRAP line in this case.
@@ -42,8 +42,13 @@ DEFECTS = {
     'any-port': {'PORT-MISS': 'COUNT', 'GD-MISS': 'RIP'},
     'rep-at-end': {'REP': 'RIP'},
     'rep-every': {'REP': 'COUNT'},
-    'step-twice': {'STEP': 'COUNT'},
-    'step-lost': {'STEP': 'DR6'},
+    'step-twice': {'PAGE-STEP': 'COUNT', 'STEP': 'COUNT'},
+    'step-lost': {'PAGE-STEP': 'DR6', 'PAGE-FETCH': 'DR6', 'STEP': 'DR6'},
+    'page-rf-lost': {'PAGE-INSN': 'COUNT'},
+    'page-steps': {'PAGE-STEP': 'COUNT', 'PAGE-FETCH': 'COUNT'},
+    'page-hit-lost': {'PAGE-WRITE': 'COUNT', 'PAGE-STEP': 'DR6', 'PAGE-FETCH': 'DR6'},
+    'page-skips': {'PAGE-WRITE': 'COUNT', 'PAGE-STEP': 'DR6'},
+    'fetch-is-data': {'PAGE-FETCH': 'DR6'},
     'gd-stays': {'GD-HIT': None},
     'gd-cleared': {'GD-MISS': 'COUNT'},
     'not-done': {'PORT': 'DONE', 'DEVICE': 'DONE', 'STEP': 'DONE', 'GD-MISS': 'DONE', 'GD-HIT': 'DONE'},
@@ -52,7 +57,8 @@ DEFECTS = {
     'rf-kept': dict.fromkeys(CASES, 'RF'),
     'timer-lost': {'STACK': 'DONE'},
     'timer-twice': {'STACK': 'DONE'},
-    'native-lost': {'STACK': 'COUNT', 'INSN': 'COUNT', 'WRITE': 'COUNT', 'ACCESS': 'COUNT'},
+    'native-lost': {'STACK': 'COUNT', 'INSN': 'COUNT', 'WRITE': 'COUNT', 'ACCESS': 'COUNT', 'PAGE-WRITE': 'COUNT',
+                    'PAGE-STEP': 'DR6', 'PAGE-FETCH': 'DR6', 'PAGE-INSN': 'COUNT'},
     'reads-as-writes': {'READ-W': 'COUNT'},
 }
 DEFECTS['rf-kept'] = {case: 'RF' for case in CASES if case not in ('READ-W', 'PORT-MISS', 'DEVICE-PA')}
@@ -69,13 +75,17 @@ class Guest:
         self.pending, self.count, self.text = 0, 0, bytearray()
         self.apic = {0x80: 0}
         self.flash, self.latch, self.item = 0x12345678, 0, b''
-        self.error, self.halted, self.emulating = None, False, False
+        self.error, self.halted, self.stopped = None, False, False
+        self.executable, self.writable, self.faults = set(), set(), []   # of the trap pages
+        self.missed = self.tf = False       # tf: RFLAGS.TF, kept here because Unicorn would trap by itself
         uc = self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
         uc.mem_map(BLOCK, 0x20000)
         for base in (APIC, APIC_ALIAS, FLASH):
             uc.mem_map(base, 0x1000)
         uc.mem_write(CODE, text[names['BpStart']:names['BpEnd']])
         uc.mem_write(FLASH, struct.pack('<I', self.flash))
+        for page in range(12):
+            uc.mem_write(TRAPS + 0x1000 * page, b'\xc3')
         uc.reg_write(UC_X86_REG_RSP, STACK + 0x1000)
         uc.reg_write(UC_X86_REG_RBX, APIC)
         uc.reg_write(UC_X86_REG_EFLAGS, 2)
@@ -90,7 +100,7 @@ class Guest:
             raise self.error or error
         if self.error:
             raise self.error
-        assert self.halted
+        assert self.halted or self.stopped
         return self
 
     def reg(self, register, value=None):
@@ -100,16 +110,19 @@ class Guest:
         return value
 
     def hits(self, kind, at, size):
-        """DR6.B0: whether breakpoint 0 is hit; the guest uses no other."""
-        control = self.dr[7] >> 16 & 15
+        """DR6.B1 and B0: which of the breakpoints 0 and 1 are hit; the guest uses no other."""
         kinds = {'write': (1, 3), 'read': (3,), 'port': (2,), 'fetch': (0,)}[kind]
         if kind == 'read' and self.defect == 'reads-as-writes':
             kinds = (1, 3)
-        if not self.dr[7] & 1 or control & 3 not in kinds or kind == 'port' and not self.cr4 & DE:
-            return 0
-        width = WIDTH[control >> 2]
-        base = self.dr[0] & ~(width - 1)
-        return int(at < base + width and base < at + size)
+        found = 0
+        for n in (0, 1):
+            control = self.dr[7] >> 16 + 4 * n & 15
+            if not self.dr[7] >> 2 * n & 1 or control & 3 not in kinds or kind == 'port' and not self.cr4 & DE:
+                continue
+            width = WIDTH[control >> 2]
+            base = self.dr[n] & ~(width - 1)
+            found |= int(at < base + width and base < at + size) << n
+        return found
 
     def emulated(self, kind, at, size, physical=None):
         """The hits the board finds for an access that ended in an exit."""
@@ -138,8 +151,43 @@ class Guest:
             if self.defect != 'flash-written':
                 self.restore = True
             self.pending |= self.emulated(kind, address, size, 0xffc90000 + offset)
-        elif self.defect != 'native-lost':
+        elif self.defect != 'native-lost' and not self.missed:
             self.pending |= self.hits(kind, address, size)
+
+    def page_fault(self, address, raw):
+        """The nested page fault of this instruction, if it has one: a first fetch from a trap page, or a store
+        to one that is executable and not writable. The board changes the page and the instruction starts
+        again. True when the instruction must not run now."""
+        page, rdi = address & ~0xfff, self.reg(UC_X86_REG_RDI)
+        if TRAPS <= page < TRAPS + 0xc000 and page not in self.executable:
+            kind = 'fetch'
+            self.executable.add(page)
+        elif raw[:3] == b'\xc7\x47\x08' and rdi in self.executable and rdi not in self.writable:
+            kind = 'store'
+            self.writable.add(rdi)
+        else:
+            return False
+        stepped = self.tf
+        self.faults.append((kind, stepped, bool(self.dr[7] & 0xff)))
+        if self.defect == 'page-refused' and (stepped or self.dr[7] & 0xff):
+            self.stopped = True
+            self.uc.emu_stop()
+            return True
+        if self.defect == 'page-rf-lost' and self.hits('fetch', address, 1):
+            self.debug(address, B0)
+            return True
+        if self.defect == 'page-steps' and stepped:
+            self.debug(address, BS)
+            return True
+        if self.defect == 'page-skips' and kind == 'store':
+            self.uc.mem_write(rdi + 8, raw[3:7])
+            self.stepping = stepped
+            self.reg(UC_X86_REG_RIP, address + 7)
+            return True
+        self.missed = self.defect == 'page-hit-lost'
+        if self.defect == 'fetch-is-data' and kind == 'fetch':
+            self.pending |= self.hits('read', address, 1)
+        return False
 
     def push(self, value):
         rsp = self.reg(UC_X86_REG_RSP) - 8
@@ -153,6 +201,7 @@ class Guest:
         self.reg(UC_X86_REG_RSP, rsp & ~15)
         for value in (0x10, rsp, flags, 8, rip):
             self.push(value)
+        self.tf = False
         self.reg(UC_X86_REG_EFLAGS, flags & ~(TF | IF | RF))
         self.reg(UC_X86_REG_RIP, target)
 
@@ -163,7 +212,7 @@ class Guest:
         if self.defect != 'gd-stays' or cause == BD and self.text.endswith(b'STEP:OK\r\n'):
             self.dr[7] &= ~GD
         self.rf = False
-        flags = self.reg(UC_X86_REG_EFLAGS) & ~RF | (RF if self.defect == 'rf-kept' else 0)
+        flags = self.reg(UC_X86_REG_EFLAGS) & ~RF | (RF if self.defect == 'rf-kept' else 0) | (TF if self.tf else 0)
         self.frame(self.at['BpDb'], rip, flags)
 
     def instruction(self, uc, address, size, data):
@@ -192,9 +241,19 @@ class Guest:
             return
         if self.defect != 'native-lost' and not self.rf and self.hits('fetch', address, 1):
             return self.debug(address, B0)
+        self.missed = False
+        if self.page_fault(address, raw):
+            return
         self.rf = False
-        if self.reg(UC_X86_REG_EFLAGS) & TF:
+        if self.tf:
             self.stepping = True
+        if raw[:1] == b'\x9d':                                           # POPFQ
+            rsp = self.reg(UC_X86_REG_RSP)
+            flags = struct.unpack('<Q', self.uc.mem_read(rsp, 8))[0]
+            self.reg(UC_X86_REG_RSP, rsp + 8)
+            self.tf = bool(flags & TF)
+            self.reg(UC_X86_REG_EFLAGS, flags & ~TF)
+            return self.reg(UC_X86_REG_RIP, address + 1)
         rax, rdx = self.reg(UC_X86_REG_RAX), self.reg(UC_X86_REG_RDX) & 0xffff
         if raw[:2] in (b'\x0f\x21', b'\x0f\x23'):                        # MOV from DR, MOV to DR
             if self.dr[7] & GD:
@@ -219,8 +278,8 @@ class Guest:
             rsp = self.reg(UC_X86_REG_RSP)
             rip, _, flags, back, _ = struct.unpack('<5Q', self.uc.mem_read(rsp, 40))
             self.reg(UC_X86_REG_RSP, back)
-            self.rf = bool(flags & RF)
-            self.reg(UC_X86_REG_EFLAGS, flags & ~RF)
+            self.rf, self.tf = bool(flags & RF), bool(flags & TF)
+            self.reg(UC_X86_REG_EFLAGS, flags & ~(RF | TF))
             return self.reg(UC_X86_REG_RIP, rip)
         return None
 
@@ -336,6 +395,12 @@ def main():
 
     honest = Guest(text, names).run()
     assert honest.verdict() == (dict.fromkeys(CASES, ''), 'BP:FIXTURE:PASS'), honest.text.decode()
+    # Each PAGE case meets its page fault, with the breakpoint and, in two of them, the single step.
+    assert honest.faults == [('fetch', False, False), ('store', False, True), ('fetch', False, False),
+                             ('store', True, True), ('fetch', True, True), ('fetch', False, True)], honest.faults
+    # A board whose page owners refuse TF or an armed breakpoint stops in the first of them.
+    refused = Guest(text, names, 'page-refused').run()
+    assert refused.stopped and refused.text.endswith(b'READ-W:OK\r\n'), refused.text.decode()
     tables = struct.unpack('<2Q', honest.uc.mem_read(BLOCK + 0x2000 + 8 * 9, 16))
     assert tables == (0xfee00083, 0xffc00083)
     for defect, wanted in DEFECTS.items():

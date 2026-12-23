@@ -23,6 +23,19 @@ option casemap:none
 ;   WRITE      a data write, after the instruction (p. 870).
 ;   ACCESS     a data read, breakpoint on reads and writes.
 ;   READ-W     a data read, breakpoint on writes: no #DB.
+;   The next four meet a page the board has to change first: a nested page fault
+;   that restarts the instruction. VMRUN with TF set traps behind the first
+;   guest instruction, and RF of the VMCB covers it (p. 990), so each still
+;   gives one #DB.
+;   PAGE-WRITE a watched store to a page that has been executed.
+;   PAGE-STEP  the same, single-stepped: one #DB with BS and B0.
+;   PAGE-FETCH a stepped RET on a page never executed. DR1 watches the return
+;              address it reads, DR0 its own byte, for data: one #DB with BS and
+;              B1, without B0.
+;   PAGE-INSN  an instruction breakpoint on a page never executed. The handler
+;              sets RF, and the page fault comes behind it. The manual does not
+;              say which RF this #VMEXIT saves (p. 990 refers to 15.7.1, pp.
+;              992-993, which is silent): with RF saved clear, COUNT is 2.
 ;   PORT       board: IN from the watched port (pp. 870-871).
 ;   PORT-WIDE  board: OUT CF8h of four bytes, CF9h is watched. That a
 ;              breakpoint of one byte is hit by a wider access is the rule of
@@ -66,6 +79,9 @@ SEL_DATA     EQU 10h
 CODE_PAGE    EQU 20             ; event_fixture.h EF_P_CODE
 PD_PAGE      EQU 2              ; EF_P_PD_RAM
 BP_PD        TEXTEQU <BpStart - (CODE_PAGE - PD_PAGE) * 1000h>
+TRAP_PAGE    EQU 7              ; EF_P_TRAP: pages that start with RET, not executable yet
+BP_TRAP      TEXTEQU <BpStart - (CODE_PAGE - TRAP_PAGE) * 1000h>
+STORED       EQU 5A5A1234h
 APIC_VA      EQU 1200000h       ; the 2 MiB block of the xAPIC again
 FLASH_VA     EQU 1400000h       ; the last 4 MiB of flash start here: FFC00000h
 FLASH_AT     EQU FLASH_VA + 90000h ; FFC90000h, CODE flash (W01_CODE_GPA = FFC84000h)
@@ -75,6 +91,7 @@ DR6_NONE     EQU 0FFFF0FF0h
 DR6_B0       EQU 0FFFF0FF1h
 DR6_BD       EQU 0FFFF2FF0h
 DR6_BS_B0    EQU 0FFFF4FF1h
+DR6_BS_B1    EQU 0FFFF4FF2h
 DR7_OFF      EQU 400h
 DR7_INSN     EQU 000000401h     ; L0; instruction
 DR7_WRITE1   EQU 000010401h     ; L0; write, 1 byte
@@ -82,6 +99,7 @@ DR7_WRITE4   EQU 0000D0401h     ; L0; write, 4 bytes
 DR7_WRITE8   EQU 000090401h     ; L0; write, 8 bytes
 DR7_ACCESS4  EQU 0000F0401h     ; L0; read or write, 4 bytes
 DR7_IO1      EQU 000020401h     ; L0; I/O with CR4.DE, 1 byte
+DR7_FETCH    EQU 000B30405h     ; L0, L1; both read or write; 1 and 8 bytes
 DR7_GD       EQU 2000h
 
 LOG_COUNT    EQU 0              ; #DBs of the case
@@ -208,6 +226,74 @@ bp_access:
     bp_arm DR7_WRITE4
     mov eax, dword ptr [r15+DATA]
     bp_end bp_n_read_w, 0, 0
+
+    ; ---- PAGE-WRITE ----
+    call bp_begin
+    lea rdi, [BP_TRAP]
+    call rdi                    ; from here on it is read+execute
+    lea r13, bp_page_write
+    lea rax, [rdi+8]
+    bp_arm DR7_WRITE4
+    mov dword ptr [rdi+8], STORED
+bp_page_write:
+    mov eax, DR7_OFF
+    mov dr7, rax
+    mov eax, dword ptr [rdi+8]
+    bp_need rax, STORED
+    bp_end bp_n_page_write, 1, DR6_B0
+
+    ; ---- PAGE-STEP ----
+    call bp_begin
+    lea rdi, [BP_TRAP+1000h]
+    call rdi
+    lea r13, bp_page_step
+    lea rax, [rdi+8]
+    bp_arm DR7_WRITE4
+    pushfq
+    or dword ptr [rsp], 100h
+    popfq
+    mov dword ptr [rdi+8], STORED
+bp_page_step:
+    mov eax, DR7_OFF
+    mov dr7, rax
+    mov eax, dword ptr [rdi+8]
+    bp_need rax, STORED
+    bp_end bp_n_page_step, 1, DR6_BS_B0
+
+    ; ---- PAGE-FETCH. The return address lies on a multiple of 16, so that the
+    ; frame of the #DB, pushed below it, does not hit it again ----
+    call bp_begin
+    lea rdi, [BP_TRAP+2000h]
+    lea r13, bp_page_fetch
+    mov r12, rsp
+    and rsp, -16
+    sub rsp, 8
+    push r13                    ; the RET takes it
+    mov rax, rsp
+    mov dr1, rax
+    mov rcx, rax
+    mov rax, rdi
+    bp_arm DR7_FETCH
+    push SEL_DATA
+    push rcx
+    pushfq
+    or dword ptr [rsp], 100h
+    push 8                      ; EF_SEL_CODE
+    push rdi
+    iretq
+bp_page_fetch:
+    mov eax, DR7_OFF
+    mov dr7, rax
+    mov rsp, r12
+    bp_end bp_n_page_fetch, 1, DR6_BS_B1
+
+    ; ---- PAGE-INSN ----
+    call bp_begin
+    lea r13, [BP_TRAP+3000h]
+    mov rax, r13
+    bp_arm DR7_INSN
+    call r13
+    bp_end bp_n_page_insn, 1, DR6_B0
 
     ; ---- PORT ----
     call bp_begin
@@ -596,6 +682,10 @@ bp_text bp_n_insn,      <'INSN'>
 bp_text bp_n_write,     <'WRITE'>
 bp_text bp_n_access,    <'ACCESS'>
 bp_text bp_n_read_w,    <'READ-W'>
+bp_text bp_n_page_write, <'PAGE-WRITE'>
+bp_text bp_n_page_step, <'PAGE-STEP'>
+bp_text bp_n_page_fetch, <'PAGE-FETCH'>
+bp_text bp_n_page_insn, <'PAGE-INSN'>
 bp_text bp_n_port,      <'PORT'>
 bp_text bp_n_wide,      <'PORT-WIDE'>
 bp_text bp_n_miss,      <'PORT-MISS'>
