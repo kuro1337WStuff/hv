@@ -206,8 +206,10 @@ For a cohort the figures and the lines add up the runs of an arm and give the lo
 read nothing during the batch. A helper reads and counts only, so it makes no exit of its own.
 
 **`tlb_remote_protect` proves every taking.** A helper can go on only while the page may be written. When the main
-thread takes the right away, each helper must run into an access violation of its own; the row counts them. Its line
-ends with
+thread takes the right away, each helper must run into an access violation of its own; the row counts them. A violation
+proves that the helper met the new right on its own processor, not that it was interrupted: a helper that is suspended
+during every taking gives the same counts. Only the exit rows of a profile pass show the interrupt. The row's line ends
+with
 
 | Field | Meaning |
 |---|---|
@@ -244,8 +246,8 @@ the hypervisor offers no hypercall for it, and its CPUID leaf 8000_0008h answers
 offered the broadcast instruction INVLPGB (bit 3; APM vol. 3, 24594 rev. 3.39, physical pages 1725 and 1985). The
 control's CPUID was not looked at.
 
-**Was the other processor reached?** `tlb_remote_protect` answers this itself, in both arms. For the other rows the exit rows
-of a profile pass do. An interrupt between two vCPUs leaves these exits, read from the firmware:
+**Was the other processor interrupted?** The exit rows of a profile pass answer this, and nothing in the control's log does.
+An interrupt between two vCPUs leaves these exits, read from the firmware:
 
 | Exit | On | Why |
 |---|---|---|
@@ -264,12 +266,12 @@ add no exit of their own: a fault from the guest's page tables goes to the guest
 
 Seen, `0x61` per unit in the profile pass:
 
-| Row | Trial 320, two processors | Trial 321, four processors |
+| Row | Trial 320 or 329, two processors | Trial 321, four processors |
 |---|---|---|
 | `ipi_broadcast_flush` | 0.83 (11,912 in 14,336 units) | 3.08 (22,113 in 7,168) |
 | `tlb_remote_decommit` | 1.05 (15,083 in 14,336) | 3.06 (21,968 in 7,168) |
 | `tlb_remote_protect` as it was, helpers that read | 0 in 1,835,008; vCPU 1 made no exit at all | 0.00001 (20 in 1,835,008) |
-| `tlb_remote_protect` as it is | not recorded yet | not recorded yet |
+| `tlb_remote_protect` as it is, trial 329 | 0.53 (7,557 in 14,336); vCPU 1 made 44,309 exits | not measured |
 
 A few `0x61` belong to no row: clock interrupts for another processor cause them too. A receiver that is already in the
 hypervisor, or halted, is told without a `0x61`, so the count is a lower bound. That vCPU 1 is a helper's processor follows
