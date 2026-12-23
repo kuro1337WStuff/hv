@@ -118,14 +118,16 @@ STAGED = {
     'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_APSTART_OBSERVE=1',
                                        '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3',
                                        '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6',
-                                       '/DHV_FAULT_REG=1', *FORCED)),
+                                       '/DHV_FAULT_REG=1', *FORCED,
+                                       # A board without the diagnostic wire, as a product image is.
+                                       '/DHV_WIRE=0 /DHV_FORCED_EXIT=1', f'/DHV_WIRE=0 {RELEASE}')),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
     'stock_vcpu_state_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_tsc_probe_loop_test.c': (HARNESS, ('/DHV_TSC_PROBE=1', '/DHV_TSC_PROBE=1 /DHV_FORCED_EXIT=1')),
     'stock_tsc_probe_smp_test.c': (HARNESS, ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=1',)),
-    'stock_forced_exit_loop_test.c': (HARNESS, FORCED),
+    'stock_forced_exit_loop_test.c': (HARNESS, (*FORCED, '/DHV_WIRE=0 /DHV_FORCED_EXIT=1')),
     'fexit_fixture_loop_test.c': (HARNESS, ('/DHV_FEXIT_EVENTS=1 /DHV_FORCED_EXIT=1', '/DHV_FEXIT_EVENTS=2 /DHV_FORCED_EXIT=1',
                                               '/DHV_FEXIT_EVENTS=3 /DHV_FORCED_EXIT=1')),
 }

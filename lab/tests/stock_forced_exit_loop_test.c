@@ -637,6 +637,7 @@ static int check_unreturned(void)
     return 0;
 }
 
+#if HV_WIRE
 /* A user program's wire session: establish and retire (stock_hypercall.h). */
 static void wire(UINT8 *vmcb, UINT64 *frame, UINT64 data, UINT64 tag)
 {
@@ -699,11 +700,16 @@ static int check_snapshot(void)
     CHECK(count_of("HV:FEXIT:TOTAL:")==4);
     return 0;
 }
+#endif
 
 /* At a board time of 1 s. Near its start the board's epoch and its last clock
  * sample hardly differ, so a line that is timed against the wrong one of the
  * two looks right there. */
+#if HV_WIRE
 static void after_a_second(UINT8 *vmcb, UINT64 *frame) { establish(vmcb,frame); harness_clock+=10000000; }
+static UINT64 clock_at_total;
+static void note_total(const char *s) { if (!strcmp(s,"HV:FEXIT:TOTAL:EXITS=")) clock_at_total=harness_clock; }
+#endif
 static void nmi_after_a_second(UINT8 *vmcb, UINT64 *frame)
 {
     (void)frame;
@@ -711,8 +717,6 @@ static void nmi_after_a_second(UINT8 *vmcb, UINT64 *frame)
 }
 /* The timer's exit, with the board lock taken only a second later. */
 static void expired_lock_busy(UINT8 *vmcb, UINT64 *frame) { expired(vmcb,frame); lock_delay=10000000; }
-static UINT64 clock_at_total;
-static void note_total(const char *s) { if (!strcmp(s,"HV:FEXIT:TOTAL:EXITS=")) clock_at_total=harness_clock; }
 /* The line takes 2 ms; what was late before it does not count here. */
 static void only_the_print(const char *s)
 {
@@ -720,6 +724,7 @@ static void only_the_print(const char *s)
 }
 static int check_late_board(void)
 {
+#if HV_WIRE
     /* the lines of a run that goes on carry the board's time */
     static const HarnessExit session[]={ {0x72,0,0,2,after_a_second}, {0x72,0,0,2,retire} };
     CHECK(!cold());
@@ -729,6 +734,7 @@ static int check_late_board(void)
     char time[40];
     snprintf(time,sizeof time,":TIME=%016llX\r\n",(unsigned long long)(clock_at_total-board.clock.epoch)*100);
     if (run_lines) CHECK(clock_at_total-board.clock.epoch>10000000 && strstr(harness_serial,time));
+#endif
 
     /* an edge that falls due while SAMERIP:NOW goes out is not late by the print */
     static const HarnessExit same[]={ {0x72,0,0,2,nmi_after_a_second}, {0x60,0,0,0,dropped} };
@@ -751,6 +757,7 @@ static int check_late_board(void)
     return 0;
 }
 
+#if HV_WIRE
 /* The receipts end at their limit, with one line that says so. The requests
  * behind it are answered as before, and the other kind still has its lines. */
 static int check_receipt_limit(void)
@@ -769,6 +776,7 @@ static int check_receipt_limit(void)
     stock_wire_stats.receipts[0]=stock_wire_stats.receipts[1]=0;
     return 0;
 }
+#endif
 
 static int check_halt(void)
 {
@@ -947,8 +955,10 @@ int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
         check_eoi_and_lines() || check_cut_delivery() || check_step() || check_same_rip() || check_unreturned() ||
-        check_stops() || check_snapshot() || check_late_board() || check_receipt_limit() || check_halt() || check_lost() ||
-        check_waiting()) return 1;
+        check_stops() || check_late_board() || check_halt() || check_lost() || check_waiting()) return 1;
+#if HV_WIRE
+    if (check_snapshot() || check_receipt_limit()) return 1;
+#endif
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;
