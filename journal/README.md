@@ -8,6 +8,58 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[381 · The benchmark on four virtual processors before the change of form](trials/381.md) — round 4 at `0ab760a0`. All boots as declared.** The pair that stopped in 378 is valid, and the image with a late clock is refused. The starting value for the work on exits.
+
+**[380 · A guest may change the mode of a running APIC timer](trials/380.md) — `fix/apic-timer-mode` at `e3af61b8`. All three boots as declared.** Without the repair the fixture stops as Windows did in 378.
+
+**[379 · Five questions to VMware before the hidden breakpoints](trials/379.md) — `probe/analysis-looks` at `b7dad489`. All three boots as declared.** A breakpoint resumed with `RF` hits once, and the board needs a flush when it changes a translation. VMware offers no address masks.
+
+**[378 · Windows changes the mode of a running timer, and the board stops](trials/378.md) — round 4 at `765d1ebb`. Not as declared, ended after one boot on the board.** The model of the APIC refused a store that the manual allows. 380 has the repair.
+
+**[377 · Several processors by default: the closing series](trials/377.md) — round 4 at `765d1ebb`. All 21 boots as declared.** Ten of ten Windows boots on one, two and four processors.
+
+**[376 · Round 4 on one tree](trials/376.md) — the joint tree at `d9d7af9a`. All twelve boots as declared.** Windows on four virtual processors restarts, switches off, and gets the exceptions of a processor without virtualization.
+
+**[375 · A program without rights at VMware's two ports](trials/375.md) — `main` at `6723b1b1` and round 5's first part at `af111740`. All three boots as declared.** No such access reaches our code, and the program gets `#GP`.
+
+**[374 · Three small repairs in the event fixture](trials/374.md) — round 5's first part at `af111740`. Both boots as declared.** Page-table walks on executed pages, INVPCID and the permission for a port.
+
+**[373 · More of the machine's instructions for Windows](trials/373.md) — `feature/cpu-identity-4` at `611212eb`. All six boots as declared.** AES, SHA, GFNI, BMI1, BMI2, ADX, RDRAND and others give the right results on one virtual processor and on four.
+
+**[372 · Eight and sixteen virtual processors](trials/372.md) — the joint tree of round 3 at `96f9dcd`. A look, no claim.** Windows runs on eight in one boot. On sixteen it does not reach its logon, because the board drops the interrupt of its disk.
+
+**[371 · Restart and SVM instructions on the first joint tree of round 4](trials/371.md) — at `7f2e7de3`. All seven fixture boots as declared.** Restart and power-off beside several processors by default.
+
+**[370 · A page-table walk on a page that the guest has executed](trials/370.md) — `fix/walk-on-exec-page` at `5f7a10de`. All three boots as declared.** Without the repair the board stops, with it the walk is served.
+
+**[369 · Why Windows did not restart in trial 363](trials/369.md) — draft #531 at `eafb7ea`. As declared.** The same image and disk, but `shutdown` with `/f`: Windows restarts.
+
+**[368 · Round 3 in Windows](trials/368.md) — the joint tree at `96f9dcd`. All twelve boots as declared, two of them judged by hand.** #536, #530, #548, #549 and #539 together, on one virtual processor and on four.
+
+**[367 · Windows restarts and switches off on the board](trials/367.md) — draft #531 at `eafb7ea`. All four boots as declared.** With one virtual processor and with four.
+
+**[366 · How often the stress fixture sees its rare case](trials/366.md) — the joint tree of round 3 at `96f9dcd`. All twelve boots as declared.** A boot of trial 365 did not show the case. It was chance: with the forced exit and without, each of the twelve shows it.
+
+**[365 · The joint tree of round 3](trials/365.md) — at `96f9dcd`. Seven of eight fixture boots as declared, and the first Windows boot; the second was cut off from outside.** The eighth fixture showed nothing about its rare case; 366 does.
+
+**[364 · The instructions of virtualization in a program inside Windows](trials/364.md) — draft #545 at `87aa45d`. As declared.** Each of the seven gives a program the exception of a processor on which virtualization is off.
+
+**[363 · Windows is told to restart on the board, and does not ask for it](trials/363.md) — draft #531 at `eafb7ea`. Not as declared, ended after one boot of eight.** The board was never asked. The script may have been held up by open programs.
+
+**[362 · Instructions of virtualization raise the exception of a processor without it](trials/362.md) — draft #545 at `87aa45d`. Both fixture boots as declared.** `CLGI` in a user mode program gives `#UD`.
+
+**[361 · Restart and power-off by the guest, after the review](trials/361.md) — draft #531 at `eafb7ea`. All five fixture boots as declared.** Each of the four ways of a restart starts the board again, and the power-off switches it off.
+
+**[360 · Windows sees the machine's processor family](trials/360.md) — draft #539 at `7708c2c`. All five boots as declared.** Family, model and stepping are those that Windows shows without the board. The L3 cache is still missing.
+
+**[359 · With the real processor family Windows asks for one register more, and does not start](trials/359.md) — draft #539 at `df978c6`. Not as declared, ended after one boot.** The board refuses a read of `C001_1029h` and names it in the log. The disk of the boot was thrown away.
+
+**[358 · What Windows writes on the board reaches the drive](trials/358.md) — draft #530 at `91d94f2`. All four boots as declared.** The same Windows without the board reads 37 MiB back and finds no wrong sector.
+
+**[357 · Windows on the disk branch](trials/357.md) — draft #530 at `91d94f2`. All eight boots as declared.** With a build word flushes of the guest reach the drive and come back.
+
+**[356 · The board's topology in Windows, the kept boots](trials/356.md) — draft #539 at `9b33f03`. One boot as declared, one never started.** The step before it ran out of time on a loaded host.
+
 **[355 · Hardware breakpoints inside Windows, on the merged commit](trials/355.md) — draft #526 at `72c7234`. Both boots as declared.** On one processor and on four, with the forced exit, the program sees the same stops as without the hypervisor.
 
 **[354 · First boots of the disk branch, stopped after an error in running the bench](trials/354.md) — draft #530 at `91d94f2`. Three of four fixture boots as declared; the Windows part does not count.** The fourth fixture boot was declared wrongly. The one Windows boot ran with the logon script of trial 353.

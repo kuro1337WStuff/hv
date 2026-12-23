@@ -46,13 +46,37 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
-**[Trial 353 · The processor that Windows sees](trials/353.md).** On the branch of #539 Windows shows the machine's processor name and one processor with as many cores as the board has. The family is still an invented old one. On `main` the name is empty.
+**[Trial 358 · What Windows writes reaches the drive](trials/358.md).** A program writes on the board, and the same Windows without the board finds every byte on the drive.
+
+**[Trial 368 · Round 3 in Windows](trials/368.md).** Five branches in one tree, twelve boots on one virtual processor and on four: the forced exit by default with one processor (#536), flushes and errors of the disk (#530), details of the clock chip (#548), a build word for an image without the diagnostic question (#549), and the machine's processor name, topology and family (#539). All five are merged.
+
+**[Trial 360 · The real processor family](trials/360.md).** Windows shows the family, model and stepping of the machine, with one processor and with four. In [trial 359](trials/359.md) it did not start, because the board refused a register that Windows then reads.
+
+**[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
+
+**[Trial 381 · The benchmark on four virtual processors before the change of form](trials/381.md).** The starting value: 8,291,407 exits of a whole run. The next form of the hypervisor starts beneath the machine's own Windows, and the clock, the ports and CPUID no longer leave the guest there. It is in work and has not been booted.
+
+**[Trial 380 · A guest may change the mode of a running APIC timer](trials/380.md).** The repair of the stop in [trial 378](trials/378.md).
+
+**[Trial 379 · Five questions to VMware before the hidden breakpoints](trials/379.md).** VMware's nested SVM keeps to the rules that the board's own breakpoints need, as far as the image judges them. Nothing about a processor.
+
+**[Trial 377 · Several processors by default: the closing series](trials/377.md).** Ten of ten Windows boots on one, two and four processors under VMware. One boot of the same tree stopped later in trial 378. A failure rate of up to about one in four is not excluded.
+
+**[Trial 376 · Round 4 on one tree](trials/376.md).** Restart, power-off, the instructions of virtualization and the image without diagnostic answers, with Windows on four virtual processors. The closing series for several processors is [trial 377](trials/377.md).
+
+**[Trials 373 to 375](trials/373.md).** More of the machine's instructions for Windows; [three small repairs](trials/374.md) in the event fixture; and [VMware's two ports](trials/375.md), which a program without rights does not reach through the board.
+
+**[Trial 372 · Eight and sixteen virtual processors](trials/372.md).** Windows ran on eight in one boot. On sixteen the board drops the interrupt of the disk and Windows does not reach its logon; a repair is in preparation. The claim stays at four.
+
+**[Trial 364 · Instructions of virtualization](trials/364.md).** On the branch of #545 a program inside Windows gets the exception of a processor on which virtualization is off.
+
+**[Trial 353 · The processor that Windows sees](trials/353.md).** Windows shows the machine's processor name and one processor with as many cores as the board has.
 
 **[Trial 352 · The forced exit by default](trials/352.md).** The images of #536 with one virtual processor boot Windows with it, and the guest's clock keeps time while a program computes.
 
-**[Trial 350 · A waiting program on one core](trials/350.md) and [trial 322 · the forced exit in the benchmark](trials/322.md).** On one virtual processor an ordinary program that waits in a loop holds Windows up unless the forced exit is on. Turning it on by default is draft #536. Its benchmark did not pass its own rule: three rows left their limits, a different one in each of three pairs.
+**[Trial 350 · A waiting program on one core](trials/350.md) and [trial 322 · the forced exit in the benchmark](trials/322.md).** On one virtual processor an ordinary program that waits in a loop holds Windows up unless the forced exit is on. #536 turned it on by default. Its benchmark did not pass its own rule: three rows left their limits, a different one in each of three pairs.
 
-**[Trial 346 · Hardware breakpoints inside Windows](trials/346.md).** On the branch of #526 a normal program sets hardware breakpoints on code and data, and Windows and the board go on. On `main` the same program still stops the board.
+**[Trial 355 · Hardware breakpoints inside Windows](trials/355.md).** A normal program sets hardware breakpoints on code and data, and Windows and the board go on, on one virtual processor and on four. #526 is merged. Before it the first such breakpoint stopped the board ([trial 340](trials/340.md)).
 
 **[Trial 345 · Windows with the forced exit on several cores](trials/345.md).** On two and on four virtual processors Windows runs with a board timer of its own for each processor. Computing programs take turns on all four, and no timer interrupt is lost. The word stays off by default. The fixtures are in [trial 343](trials/343.md) and [trial 344](trials/344.md).
 
