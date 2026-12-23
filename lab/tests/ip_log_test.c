@@ -12,6 +12,8 @@ static uint8_t dll, dlm, ier, line_control, mcr, fcr, scratch, last;
 static unsigned busy, busy_for, early, foreign, sent, reads, die_at;
 static unsigned gone;                  /* every read gives ones, a write does nothing */
 static unsigned zeros;                 /* every read gives zeros, a write does nothing */
+static unsigned shifting;              /* reads of LSR with THRE set and TEMT still clear */
+static uint8_t fifo_error;             /* LSR bit 7 (p. 22) */
 static char line[40000];
 
 static uint8_t in8(uint16_t port)
@@ -28,7 +30,10 @@ static uint8_t in8(uint16_t port)
     case 2: return fcr&1 ? 0xc1 : 0x01;
     case 3: return line_control;
     case 4: return mcr;
-    case 5: if (busy) { --busy; return 0; } return 0x60;
+    case 5:
+        if (busy) { --busy; return 0; }
+        if (shifting) { --shifting; return 0x20; }
+        return (uint8_t)(0x60 | fifo_error);
     case 6: return 0;
     default: return kind==NoScratch ? 0 : scratch;
     }
@@ -64,7 +69,7 @@ static IpLog text;
 static void fresh(Kind k)
 {
     kind=k; dll=12; dlm=0x11; ier=5;    /* a divisor that is no IER: bits 7:4 set */ line_control=0x9b; mcr=0; fcr=0; scratch=0x3c; last=0;
-    busy=busy_for=early=foreign=sent=reads=die_at=gone=zeros=0;
+    busy=busy_for=early=foreign=sent=reads=die_at=gone=zeros=shifting=0; fifo_error=0;
     memset(line,0,sizeof line); memset(&text,0,sizeof text);
 }
 
@@ -93,6 +98,9 @@ static int check_text(void)
     ip_log_text(&text,"HV:A="); ip_log_hex(&text,UINT64_C(0x0123456789abcdef)); ip_log_text(&text,"\r\n");
     CHECK(!strcmp(line,"HV:A=0123456789ABCDEF\r\n") && !early && !text.lost && text.written==23);
     CHECK(busy); ip_log_drain(&text); CHECK(!busy);
+    shifting=5; ip_log_drain(&text); CHECK(!shifting);   /* until the last character has left */
+    fifo_error=0x80; ip_log_text(&text,"\n"); fifo_error=0;   /* every bit but FFh is a port */
+    CHECK(!text.gone && !text.lost && line[sent-1]=='\n' && text.written==24);
     /* The ring keeps the last text and never writes behind its end. */
     for (unsigned i=text.written;i<IpLogRing+5;++i) ip_log_text(&text,"x");
     ip_log_text(&text,"END");
