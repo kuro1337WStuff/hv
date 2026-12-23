@@ -16,7 +16,7 @@ so the check also holds the name to the contents. For each image:
 - every family of a component that is on, and every line that is never
   switched (stop lines, `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:NVME:ERROR`,
   `HV:NVME:FLUSHERROR`, `HV:WIRE`,
-  `HV:STOCK:RUN`, `HV:CFG`), must be there. The two disk lines are exact
+  `HV:STOCK:RUN`, `HV:CFG`), must be there. These four disk lines are exact
   entries, and so is `HV:NVME:FLUSH` of component `counters`; every other
   `HV:NVME:` string belongs to component `disk`;
 - the `HV:FAULT:` family belongs to the build word `clock-fault` alone: it
