@@ -43,6 +43,7 @@ option casemap:none
 ;   PORT-MISS  the same OUT, CFCh is watched: no #DB.
 ;   DEVICE     board: a store to the xAPIC through a linear address that is not
 ;              the physical one. The linear address is watched.
+;   DEVICE-READ board: a load from there, breakpoint on reads and writes.
 ;   DEVICE-PA  the same store, the physical address is watched: no #DB.
 ;   FLASH      board: a store to the read-only CODE flash.
 ;   REP        board: REP INSB of four bytes, the third one in memory is
@@ -346,6 +347,17 @@ bp_device:
     mov r12, rax
     bp_need r12, 20h
     bp_end bp_n_device, 1, DR6_B0
+
+    ; ---- DEVICE-READ: what DEVICE stored ----
+    call bp_begin
+    lea r13, bp_device_read
+    mov edi, APIC_VA + 80h
+    mov rax, rdi
+    bp_arm DR7_ACCESS4
+    mov eax, dword ptr [rdi]
+bp_device_read:
+    bp_need [r15+LOG_RAX], 20h
+    bp_end bp_n_device_read, 1, DR6_B0
 
     ; ---- DEVICE-PA ----
     call bp_begin
@@ -690,6 +702,7 @@ bp_text bp_n_port,      <'PORT'>
 bp_text bp_n_wide,      <'PORT-WIDE'>
 bp_text bp_n_miss,      <'PORT-MISS'>
 bp_text bp_n_device,    <'DEVICE'>
+bp_text bp_n_device_read, <'DEVICE-READ'>
 bp_text bp_n_device_pa, <'DEVICE-PA'>
 bp_text bp_n_flash,     <'FLASH'>
 bp_text bp_n_rep,       <'REP'>

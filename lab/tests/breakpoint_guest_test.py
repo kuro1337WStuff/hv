@@ -31,13 +31,14 @@ GD, DE, TF, RF, IF = 0x2000, 8, 0x100, 0x10000, 0x200
 B0, B1, BD, BS = 1, 2, 0x2000, 0x4000
 WIDTH = {0: 1, 1: 2, 2: 8, 3: 4}
 CASES = ('STACK', 'INSN', 'WRITE', 'ACCESS', 'READ-W', 'PAGE-WRITE', 'PAGE-STEP', 'PAGE-FETCH', 'PAGE-INSN', 'PORT',
-         'PORT-WIDE', 'PORT-MISS', 'DEVICE', 'DEVICE-PA', 'FLASH', 'REP', 'STEP', 'GD-MISS', 'GD-HIT')
-BOARD = {'PORT': 'COUNT', 'PORT-WIDE': 'COUNT', 'DEVICE': 'COUNT', 'FLASH': 'COUNT', 'REP': 'COUNT', 'STEP': 'DR6',
-         'GD-HIT': 'RIP'}
+         'PORT-WIDE', 'PORT-MISS', 'DEVICE', 'DEVICE-READ', 'DEVICE-PA', 'FLASH', 'REP', 'STEP', 'GD-MISS', 'GD-HIT')
+BOARD = {'PORT': 'COUNT', 'PORT-WIDE': 'COUNT', 'DEVICE': 'COUNT', 'DEVICE-READ': 'COUNT', 'FLASH': 'COUNT',
+         'REP': 'COUNT', 'STEP': 'DR6', 'GD-HIT': 'RIP'}
 # A defect of the model -> the cases that fail and why. None: the run ends with the TRAP line in this case.
 DEFECTS = {
     'board-blind': BOARD,
-    'physical': {'DEVICE': 'COUNT', 'DEVICE-PA': 'COUNT', 'FLASH': 'COUNT'},
+    'physical': {'DEVICE': 'COUNT', 'DEVICE-READ': 'COUNT', 'DEVICE-PA': 'COUNT', 'FLASH': 'COUNT'},
+    'loads-lost': {'DEVICE-READ': 'COUNT'},
     'first-byte': {'PORT-WIDE': 'COUNT'},
     'any-port': {'PORT-MISS': 'COUNT', 'GD-MISS': 'RIP'},
     'rep-at-end': {'REP': 'RIP'},
@@ -51,7 +52,8 @@ DEFECTS = {
     'fetch-is-data': {'PAGE-FETCH': 'DR6'},
     'gd-stays': {'GD-HIT': None},
     'gd-cleared': {'GD-MISS': 'COUNT'},
-    'not-done': {'PORT': 'DONE', 'DEVICE': 'DONE', 'STEP': 'DONE', 'GD-MISS': 'DONE', 'GD-HIT': 'DONE'},
+    'not-done': {'PORT': 'DONE', 'DEVICE': 'DONE', 'DEVICE-READ': 'DONE', 'STEP': 'DONE', 'GD-MISS': 'DONE',
+                 'GD-HIT': 'DONE'},
     'flash-written': {'FLASH': 'DONE'},
     'rip-before': {'PORT': None},
     'rf-kept': dict.fromkeys(CASES, 'RF'),
@@ -126,7 +128,7 @@ class Guest:
 
     def emulated(self, kind, at, size, physical=None):
         """The hits the board finds for an access that ended in an exit."""
-        if self.defect == 'board-blind':
+        if self.defect == 'board-blind' or self.defect == 'loads-lost' and kind == 'read':
             return 0
         if self.defect == 'physical' and physical is not None:
             at = physical
