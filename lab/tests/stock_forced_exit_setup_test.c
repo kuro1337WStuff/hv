@@ -291,11 +291,14 @@ static int check_success(void)
                             | ((uint64_t)g[10] << 48)
                             | ((uint64_t)g[11] << 56);
         CHECK(back == targets[i]);
+        /* byte 4 is the IST index: 0 for every gate but the NMI's, which keeps its own */
         for (unsigned j = 2; j <= 5; ++j)
-            CHECK(g[j] == before.idt[16u * v + j]);
+            CHECK(g[j] == (j == 4u && v != 2u ? 0u : before.idt[16u * v + j]));
         for (unsigned j = 12; j <= 15; ++j)
             CHECK(g[j] == before.idt[16u * v + j]);
     }
+    CHECK(before.idt[16u * 2u + 4u] && before.idt[16u * 30u + 4u]);
+    CHECK(s.counts.self == (uint64_t)(uintptr_t)&s.counts);
     CHECK(stock_fexit_gate_vector(0) == 0xF0u);
     CHECK(stock_fexit_gate_vector(15) == 0xFFu);
     CHECK(stock_fexit_gate_vector(16) == 2u);

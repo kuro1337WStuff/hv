@@ -122,8 +122,11 @@ typedef struct {
     volatile int64_t vector;   /**< +24 the last such vector */
     volatile int64_t nmi;      /**< +32 NMI */
     volatile int64_t sx;       /**< +40 #SX: a redirected INIT (p. 1050) */
+    /** +48 the address of this record, written once by the setup: an NMI that
+     * arrives inside a gate tells by it that RAX is these counters. */
+    volatile uint64_t self;
 } StockFexitCounts;
-_Static_assert(sizeof(StockFexitCounts) == 48, "the gates of stock_forced_exit.asm use these offsets");
+_Static_assert(sizeof(StockFexitCounts) == 56, "the gates of stock_forced_exit.asm use these offsets");
 
 /** Local APIC registers by their MMIO offset (Table 16-2, p. 1125). */
 enum {
@@ -508,12 +511,16 @@ static inline unsigned stock_fexit_gate_vector(unsigned i)
     return i < 16 ? (unsigned)StockFexitTimerVector + i : i == 16 ? 2u : 30u;
 }
 
-/** Point the 16-byte long-mode gate at `gate` to `target` and leave its
- * selector, IST and type bytes (p. 566). */
-static inline void stock_fexit_gate_target(volatile uint8_t *gate, uint64_t target)
+/** Point the 16-byte long-mode gate of `vector` at `gate` to `target` and
+ * leave its selector and type bytes (p. 566). Every gate but the NMI's gets
+ * IST 0, the stack in use: an NMI can arrive while such a gate runs, and on
+ * the same IST its frame would overwrite the first one (p. 750). The NMI's
+ * keeps the IST it has. */
+static inline void stock_fexit_gate_target(volatile uint8_t *gate, unsigned vector, uint64_t target)
 {
     gate[0] = (uint8_t)target;
     gate[1] = (uint8_t)(target >> 8);
+    if (vector != 2u) gate[4] = 0;
     for (unsigned i = 0; i < 6; ++i) gate[6 + i] = (uint8_t)(target >> (16 + 8 * i));
 }
 
@@ -665,8 +672,9 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     /* Timer entry: VEC 7:0, M 16, TMM 17 = 0 one-shot; no message type (p. 1130). */
     ops->write(c, StockFexitTimerLvt, 0x10000u | StockFexitTimerVector);
     ops->write(c, StockFexitDivideConfig, 3); /* DV = 011b: by 16 */
+    s->counts.self = (uint64_t)(uintptr_t)&s->counts;
     for (unsigned g = 0; g < StockFexitGates; ++g)
-        stock_fexit_gate_target(idt + 16u * stock_fexit_gate_vector(g), targets[g]);
+        stock_fexit_gate_target(idt + 16u * stock_fexit_gate_vector(g), stock_fexit_gate_vector(g), targets[g]);
     HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:VMCR\r\n"); );
     ops->vm_cr_write(c, s->vm_cr | 2u);
     if (!(ops->vm_cr_read(c) & 2u)) return "HOST INIT REDIRECT";
