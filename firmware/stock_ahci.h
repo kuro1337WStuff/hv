@@ -25,6 +25,10 @@ typedef struct {
     uint32_t pxclb, pxclbu, pxfb, pxfbu;
     uint32_t pxis, pxie, pxcmd, pxtfd, pxsig, pxssts, pxsctl, pxserr, pxci;
     uint32_t last_cmd, last_ok, last_lba_lo, last_lba_hi, last_count, cmd_count, cmd_fail;
+    /** A command failed: the port runs no command until software clears
+     * PxCMD.ST, and PxCI keeps the bit of the failed one, `failed_slot`, and
+     * of those behind it (AHCI 1.3.1, physical pp. 40, 77, 92 and 94). */
+    uint32_t halted, failed_slot;
 } AhciState;
 /** Offset of PxCI of port 0, the command register: a store there runs the
  * commands of its set bits, and nothing else in this model touches guest memory
@@ -224,7 +228,8 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
         else if (off==0x10c) v=a->pxfbu;
         else if (off==0x110) v=a->pxis;
         else if (off==0x114) v=a->pxie;
-        else if (off==0x118) v=a->pxcmd | ((a->pxcmd&1u)?0x8000u:0u) | ((a->pxcmd&0x10u)?0x4000u:0u);
+        else if (off==0x118) /* a halted port: CR is 0 and CCS names the failed slot (physical pp. 35 and 94) */
+            v=a->pxcmd | (a->halted?a->failed_slot<<8:(a->pxcmd&1u)?0x8000u:0u) | ((a->pxcmd&0x10u)?0x4000u:0u);
         else if (off==0x120) v=a->pxtfd;
         else if (off==0x124) v=0x00000101u;
         else if (off==0x128) v=0x00000123u;
@@ -247,23 +252,20 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
     else if (off==0x110) a->pxis &= ~v;
     else if (off==0x114) a->pxie=v;
     else if (off==0x118) {
-        a->pxcmd=v & ~0xc000u;
-        if (!(v&1u)) { a->pxci=0; }
+        a->pxcmd=v & ~0xff00u; /* CR, FR, MPSS and CCS are read-only (physical p. 35) */
+        if (!(v&1u)) { a->pxci=0; a->halted=0; a->failed_slot=0; }
     } else if (off==0x120) a->pxtfd=v;
     else if (off==0x12c) a->pxsctl=v;
     else if (off==0x130) a->pxserr &= ~v;
     else if (off==AHCI_PXCI) {
-        uint32_t bits=v;
-        a->pxci|=bits;
-        for (unsigned slot=0; slot<32 && bits; ++slot) {
+        a->pxci|=v;
+        for (unsigned slot=0; slot<32 && a->pxci && !a->halted; ++slot) {
             uint32_t bit=1u<<slot;
-            if (!(bits&bit)) continue;
-            bits&=~bit;
+            if (!(a->pxci&bit)) continue;
             BOOLEAN ok=ahci_exec_slot(a,rw,ram,slot);
             a->last_ok=ok?1u:0u; a->cmd_count++; if (!ok) a->cmd_fail++;
-            a->pxci &= ~bit;
-            if (ok) { a->pxis |= 0x1u; a->pxtfd=0x00000050u; }
-            else { a->pxis |= (1u<<30); a->pxtfd=0x00000051u; }
+            if (ok) { a->pxci &= ~bit; a->pxis |= 0x1u; a->pxtfd=0x00000050u; }
+            else { a->pxis |= (1u<<30); a->pxtfd=0x00000051u; a->halted=1; a->failed_slot=slot; }
         }
         if (a->pxie & a->pxis) a->is |= 1u;
     }

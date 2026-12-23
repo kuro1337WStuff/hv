@@ -143,6 +143,36 @@ static int receive(void *context, uint8_t byte)
     return 1;
 }
 
+/* The disk controller's interrupt, pin 16: a command that the drive fails
+ * interrupts through PxIE bit 30 alone, not without it and not while GHC.IE is
+ * clear. The command is a FLUSH CACHE without a data region. */
+static StockDiskResult failing_disk(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
+{
+    (void)op; (void)lba; (void)sectors; (void)buf;
+    return StockDiskError;
+}
+static int disk_error_interrupt(void)
+{
+    static uint8_t memory[0x3000]; /* command list at 1000h, command table at 2000h */
+    Q35LowRam ram={0};
+    ram.backing_pa=(uint64_t)(uintptr_t)memory;
+    memory[0x1000]=5; memory[0x1009]=0x20; memory[0x2000]=0x27; memory[0x2002]=0xe7;
+    const uint32_t Abar=0xc1000000u;
+    static const struct { uint32_t ghc, enable; int taken; } cases[]={{2,1u<<30,1},{2,1,0},{0,1u<<30,0}};
+    for (unsigned i=0;i<3;++i) {
+        StockPeiPorts b=STOCK_PEI_COLD(&ram);
+        b.pci.ahci_bar=Abar; b.pci.ahci_cmd=2; b.ioapic.redir[16*2]=0x61; b.disk_rw=failing_disk;
+        vapic.irr[3]=0;
+        CHECK(mmio_write(&b,Abar+0x100,4,0x1000));
+        CHECK(mmio_write(&b,Abar+4,4,cases[i].ghc) && mmio_write(&b,Abar+0x114,4,cases[i].enable));
+        CHECK(mmio_write(&b,Abar+0x118,4,1) && mmio_write(&b,Abar+0x138,4,1));
+        CHECK(b.ahci.cmd_fail==1 && mmio_eq(&b,Abar+0x110,4,1u<<30));
+        CHECK(vapic.irr[3]==(cases[i].taken?2u:0u));
+    }
+    vapic.irr[3]=0;
+    return 0;
+}
+
 int main(void)
 {
     Q35LowRam ram_a={0}, ram_b={0};
@@ -152,6 +182,7 @@ int main(void)
     CHECK(q35_low_ram_bind(&ram_a,0x200000,Q35_LOW_DRAM_BYTES));
     CHECK(q35_low_ram_bind(&ram_b,UINT64_C(0x100000000),Q35_LOW_DRAM_BYTES));
     CHECK(windows(&ram_a,&ram_b)==0);
+    CHECK(disk_error_interrupt()==0);
     uint32_t control=0;
     CHECK(stock_pei_port(&a,0x92,1,1,&control) && control==2);
     CHECK(out(&a,0x92,1,control|2) && out(&a,0x92,1,0xffffff02u));

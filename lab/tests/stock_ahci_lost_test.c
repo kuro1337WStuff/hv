@@ -50,14 +50,24 @@ static int filled(const uint8_t *p, uint8_t value)
     for (unsigned i=0;i<512;++i) if (p[i]!=value) return 0;
     return 1;
 }
+static Q35LowRam ram;
+static Q35PciConfig pci;
+static int store(AhciState *a, uint32_t reg, uint32_t value)
+{
+    return stock_ahci_mmio(a,&pci,backend,&ram,reg,4,0,&value)==1;
+}
+static uint32_t load(AhciState *a, uint32_t reg)
+{
+    uint32_t value=0;
+    return stock_ahci_mmio(a,&pci,backend,&ram,reg,4,1,&value)==1 ? value : ~0u;
+}
 /* Two slots in one PxCI write: slot 0 transfers @p sectors0, slot 1 one sector.
  * Transfer number @p at ends with @p result. Slot 0's data is AAh, after its
- * first 64 KiB CCh; slot 1's is BBh. */
+ * first 64 KiB CCh; slot 1's is BBh. When slot 0 fails, the port must have
+ * halted with both slots still issued; the port is then restarted as a driver
+ * does it, and slot 1 issued again. */
 static int issue_at(unsigned at, StockDiskResult result, uint8_t cmd0, uint32_t sectors0, uint8_t cmd1, AhciState *a)
 {
-    Q35LowRam ram={0};
-    Q35PciConfig pci={0};
-    uint32_t value=3;
     memset(guest,0,sizeof(guest));
     memset(ahci_bounce,0,sizeof(ahci_bounce));
     memset(a,0,sizeof(*a));
@@ -69,7 +79,18 @@ static int issue_at(unsigned at, StockDiskResult result, uint8_t cmd0, uint32_t 
     command(0,Table0,cmd0,Data0,sectors0); guest[Table0+3]=feature;
     command(1,Table1,cmd1,Data1,1);
     ahci_bounce_owned=FALSE; calls=0; odd_call=at; odd_result=result;
-    return stock_ahci_mmio(a,&pci,backend,&ram,0x138,4,0,&value)==1 && !a->pxci && a->cmd_count==2;
+    if (!store(a,0x118,0x11) || load(a,0x118)!=0xc011 || !store(a,0x138,3)) return 0;
+    if (a->cmd_fail) {
+        /* CR 0, CCS 0, the error in PxTFD and PxIS; a further PxCI write runs nothing. */
+        if (a->cmd_count!=1 || load(a,0x138)!=3 || load(a,0x118)!=0x4011 || load(a,0x120)!=0x51 ||
+            load(a,0x110)!=1u<<30) return 0;
+        if (!store(a,0x138,4) || a->cmd_count!=1 || load(a,0x138)!=7) return 0;
+        if (!store(a,0x118,0x10) || load(a,0x138) || !store(a,0x118,0x11) || load(a,0x118)!=0xc011 ||
+            !store(a,0x138,2)) return 0;
+    }
+    /* Slot 1 is the second command: after it the port is idle or halted on it. */
+    if (a->cmd_count!=2) return 0;
+    return a->last_ok ? !load(a,0x138) : load(a,0x138)==2 && load(a,0x118)==0x4111;
 }
 /* Two one-sector slots; @p result is how the first transfer ends. */
 static int issue(StockDiskResult result, uint8_t cmd0, uint8_t cmd1, AhciState *a)
