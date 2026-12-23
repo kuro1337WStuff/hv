@@ -30,10 +30,10 @@ typedef struct {
 } StockMachineClock;
 
 enum {
-    /** Reads of register A before an update that does not end is given up. One
-     * read is two port accesses and more, about a microsecond each on a PC, and
-     * UIP is set for less than 3 ms. A count and not a time: it ends also when
-     * no clock advances. */
+    /** Reads of register A, over all readings, before an update that does not
+     * end is given up. One read is three port accesses and UIP is set for less
+     * than 3 ms, so this outlasts an update when an access takes 20 ns or more.
+     * A count and not a time: it ends also when no clock advances. */
     StockMachineUipReads = 50000,
     /** Whole readings that an update may spoil, one after the other. */
     StockMachineReadings = 4
