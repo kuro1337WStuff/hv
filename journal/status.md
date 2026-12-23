@@ -46,7 +46,21 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
+**[Trial 346 · Hardware breakpoints inside Windows](trials/346.md).** On the branch of #526 a normal program sets hardware breakpoints on code and data, and Windows and the board go on. On `main` the same program still stops the board.
+
+**[Trial 345 · Windows with the forced exit on several cores](trials/345.md).** On two and on four virtual processors Windows runs with a board timer of its own for each processor. Computing programs take turns on all four, and no timer interrupt is lost. The word stays off by default. The fixtures are in [trial 343](trials/343.md) and [trial 344](trials/344.md).
+
+**[Trial 340 · A program's debug bits](trials/340.md).** The joint tree of #515, #522 and #528 takes the single steps, the debug bits and the CPUID edge of a normal program. The board still stops at a hardware breakpoint; #526 repairs that and passes its fixtures ([341](trials/341.md)). A restart and a power-off by the guest work in the fixture ([342](trials/342.md)).
+
+**[Trial 333 · Computing programs on four cores](trials/333.md).** Without the forced exit a program that computes on every processor stops Windows until it ends. `main` has no forced exit for several virtual processors, and for one it is off by default. **[Trial 337 · A normal program against the board](trials/337.md)** shows two more ways in which a program without rights ends the guest of `main`. The repairs are booted ([334](trials/334.md), [335](trials/335.md)) and not merged yet.
+
+**[Trial 328 · Windows on two cores with the forced exit](trials/328.md) and [330 · on four](trials/330.md).** On two the boots end as declared, on four the declared number of forced exits is not reached. The forced exit is not in `main` for several virtual processors, and off by default for one.
+
+**[Trial 323 · Windows with the start and lifetime fixes](trials/323.md).** Fifteen boots of #516, #517, #519 and #521 in one tree, with one, two and four virtual processors, end as declared. Windows starts with the right date. [Trial 324](trials/324.md) ran it past the number of entries at which `main` ends every run. A guest that uses hardware breakpoints or steps into a new page still stops the board of `main`.
+
 **[Trial 316 · Windows on four cores from its normal disk](trials/316.md).** [#504](https://github.com/kuro1337WStuff/hv/pull/504) at `7623ae1`. The build word `+smp2` gives the guest as many cores as the machine has processors; four is the largest number that ran. Windows ran on four from its normal disk, held for five minutes, and its event log lists processors 0 to 3. The default is one.
+
+**Trials [320](trials/320.md) and [321 · the benchmark on two and on four cores](trials/321.md).** Draft [#513](https://github.com/kuro1337WStuff/hv/pull/513) at `3b68f54`. The first valid pairs on several virtual processors, as exit counts.
 
 **[Trial 312 · Windows on two processors from its normal disk](trials/312.md).** [#499](https://github.com/kuro1337WStuff/hv/pull/499) at `850a6b2`, merged. The limits of a processor start are on, the firmware's DXE core is compared where it lies, and a disk command before that stops the run. Four processors follow with [#504](https://github.com/kuro1337WStuff/hv/pull/504). The board's real-time clock has no date, so Windows starts with the time it last stored; that gets a change of its own.
 
@@ -56,7 +70,7 @@
 
 **[Trial 309 · Windows on two processors with every rule enforced](trials/309.md).** [#499](https://github.com/kuro1337WStuff/hv/pull/499) at `84aaa6f`, with [#506](https://github.com/kuro1337WStuff/hv/pull/506). The limits of a processor start are on, and the firmware's DXE core is compared where it lies. Still to do before the merge: the delta review, and the same boots on the version with the final #506 and on the normal disk. Four processors follow with [#504](https://github.com/kuro1337WStuff/hv/pull/504).
 
-**Trials [314](trials/314.md) and [315 · the forced exit, prepared as the default](trials/315.md).** Draft [#515](https://github.com/kuro1337WStuff/hv/pull/515) at `686097b`. The fixtures end as declared. The Windows boot is not judged, because a disk command stalled on the loaded host; it has to be repeated.
+**Trials [314](trials/314.md), [318](trials/318.md) and [319 · the forced exit, prepared as the default](trials/319.md).** Draft [#515](https://github.com/kuro1337WStuff/hv/pull/515). The fixtures and Windows with one virtual processor end as declared, and Windows' clock keeps time. The benchmark pair is not passed: one row of 25 takes more exits than its limit allows. It is repeated, and the forced exit stays off by default until then.
 
 **[Trial 317 · the control pages' memory type](trials/317.md).** Draft [#516](https://github.com/kuro1337WStuff/hv/pull/516) at `8699d6b`. A check that the pages which VMRUN reads lie in writeback memory; this platform passes it.
 

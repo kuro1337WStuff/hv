@@ -350,6 +350,14 @@ static int check_arm(void)
     CHECK(s.early == 1);
     CHECK(s.maxlate == 300);
 
+    /* 9a: that interrupt was an earlier count's, and the count written for the
+     * deadline still runs: without a deadline it is stopped, once */
+    w = f.writes;
+    stock_fexit_arm(&s, 0, epoch);
+    CHECK(f.writes == w + 1 && f.last_offset == 0x380 && f.last_value == 0);
+    stock_fexit_disarm(&s);
+    CHECK(f.writes == w + 1);
+
     /* 10: fired with nothing armed: no deadline, so no lateness */
     stock_fexit_sampled(&s, 9999999);
     hit = stock_fexit_fired(&s, 9999999);
@@ -366,11 +374,14 @@ static int check_arm(void)
 
     /* 11a: printing took 20000 ns, up to 9020000. A deadline that fell due
      * meanwhile is late from the end of the print, one that was late before
-     * also by that part, and one behind the print as if there had been none. */
+     * also by that part, and one behind the print as if there had been none.
+     * The last three: another processor printed, and this one's reading is
+     * behind the end of the print or behind its start. */
     {
         static const struct { uint64_t armed, now, late; } rows[] = {
             { 9010000, 9020700, 700 }, { 8999000, 9020700, 1700 }, { 9020500, 9020700, 200 },
-            { 9020000, 9020700, 700 }, { 9000000, 9020700, 700 } };
+            { 9020000, 9020700, 700 }, { 9000000, 9020700, 700 },
+            { 9010000, 9015000, 0 }, { 8999000, 9015000, 1000 }, { 8999000, 8999500, 500 } };
         for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
             StockFexit p = {0};
             p.armed = rows[i].armed;
@@ -382,6 +393,22 @@ static int check_arm(void)
         }
     }
 
+    /* 11b: the same print and the wait of an INTR exit for the board lock. Of
+     * the print only the part between the two readings is no wait: the whole
+     * of it, its rest when it began first, and what a reading behind the
+     * printer's leaves; nothing of a print before or behind the wait. */
+    {
+        static const struct { uint64_t from, to, wait; } rows[] = {
+            { 8999000, 9020700, 1700 }, { 9000050, 9020102, 102 }, { 8996700, 9016600, 3300 },
+            { 9005000, 9015000, 0 }, { 9030000, 9030500, 500 }, { 8990000, 8990400, 400 } };
+        for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
+            StockFexit p = {0};
+            stock_fexit_printed(&p, 9000000, 9020000);
+            stock_fexit_waited(&p, rows[i].from, rows[i].to);
+            CHECK(p.lockwait == rows[i].wait);
+        }
+    }
+
     /* 12: disarm stops the timer; a second disarm writes nothing */
     stock_fexit_arm(&s, 9000000, epoch);
     stock_fexit_disarm(&s);
@@ -390,12 +417,64 @@ static int check_arm(void)
     w = f.writes;
     stock_fexit_disarm(&s);
     CHECK(f.writes == w);
+#if HV_DBG_COUNTERS
+    /* 13: a count for another deadline goes over the armed one only if that
+     * has passed and its interrupt was not taken */
+    CHECK(s.over == 0);
+    stock_fexit_arm(&s, 5000000, epoch);
+    f.clock = epoch + 49999;
+    stock_fexit_arm(&s, 6000000, epoch);
+    CHECK(s.over == 0);
+    f.clock = epoch + 60000;
+    stock_fexit_arm(&s, 7000000, epoch);
+    CHECK(s.over == 1);
+    f.clock = epoch + 70000;
+    hit = stock_fexit_fired(&s, 7000000);
+    stock_fexit_arm(&s, 8000000, epoch);
+    CHECK(s.over == 1);
+
+    /* 14: the most an interrupt came early; a smaller one does not lower it */
+    CHECK(s.earlymax == 1000);
+    hit = stock_fexit_fired(&s, 7999900);
+    CHECK(hit.early == 100 && s.earlymax == 1000);
+    stock_fexit_arm(&s, 9000000, epoch);
+    hit = stock_fexit_fired(&s, 8000000);
+    CHECK(s.earlymax == 1000000);
+#endif
     (void)hit;
+    return 0;
+}
+
+/* The cover of the board's one RTC, one call after the other on one record. */
+static int check_cover(void)
+{
+    static const struct { uint32_t self; uint64_t rtc_ns; int timekeeper; uint64_t arms; uint32_t holder; } rows[] = {
+        { 0, 5000, 0, 5000, 1 }, /* free: vCPU 0 takes it */
+        { 1, 5000, 0, 0, 1 },    /* the same edge: one processor is enough */
+        { 1, 9000, 0, 0, 1 },    /* the holder still ends its run for the edge before */
+        { 0, 9000, 0, 9000, 1 }, /* the holder's next entry */
+        { 1, 4000, 0, 4000, 2 }, /* the RTC went off and on again, faster */
+        { 1, 0, 0, 0, 0 },       /* the holder finds it off and does not keep the cover */
+        { 0, 7000, 0, 7000, 1 }, /* so another one is armed when it is on again */
+        { 0, 8000, 1, 0, 0 },    /* a waiting processor polls the clock */
+        { 2, 8000, 0, 8000, 3 } };
+    StockFexitCover c = {0};
+    for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
+        CHECK(stock_fexit_cover(&c, rows[i].self, rows[i].rtc_ns, rows[i].timekeeper) == rows[i].arms);
+        CHECK(c.holder == rows[i].holder && (!rows[i].arms || c.ns == rows[i].arms));
+    }
+    stock_fexit_uncover(&c, 1);
+    CHECK(c.holder == 3u);
+    stock_fexit_uncover(&c, 2);
+    CHECK(!c.holder);
+    CHECK(stock_fexit_sooner(0, 0) == 0 && stock_fexit_sooner(0, 7) == 7 && stock_fexit_sooner(7, 0) == 7);
+    CHECK(stock_fexit_sooner(7, 9) == 7 && stock_fexit_sooner(9, 7) == 7);
     return 0;
 }
 
 int main(void)
 {
+    if (check_cover()) return 1;
     if (check_deadline()) return 1;
     if (check_rate()) return 1;
     if (check_rate_phases()) return 1;

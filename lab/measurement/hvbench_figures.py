@@ -227,11 +227,38 @@ def non_ratio(data):
 
 
 def idle_rate(run):
-    """Exits per second of one hv run's idle_sleep window, or None without a profile."""
+    """Exits per second of one hv run's idle_sleep window, or None without a profile. With several
+    vCPUs tsc_elapsed is that of the vCPU that closed the window; if it was halted at the MARK its
+    span begins at its next entry, so the window's length is taken from the reference clock."""
     idle = run['windows'].get(('idle_sleep', 'delta'))
     if not idle or not idle['tsc_elapsed'] or not run['tsc_hz']:
         return None
+    if 'vcpus' in idle:
+        return idle['total_exits'] * results.REF_HZ / idle['ref_100ns']
     return idle['total_exits'] / (idle['tsc_elapsed'] / run['tsc_hz'])
+
+
+def late_rounds(data):
+    """arm -> results.wake_totals() of each arm with late wake-ups, for the row ipi_wake_pingpong."""
+    totals = {arm: results.wake_totals(results.wake_rounds(run[arm]) for run in data[arm + '_runs']) for arm in ('hv', 'nohv')}
+    return {arm: t for arm, t in totals.items() if t and t['rounds_late']}
+
+
+def late_mark(data, row, arm):
+    """'*' behind the time of an arm with late wake-ups; the cell has no room for more, late_note() says the rest."""
+    return '*' if row['workload'] == results.WAKE_ROW and arm in late_rounds(data) else ''
+
+
+def late_note(data, rows, line, limit):
+    """@line, a note of at most @limit characters, with what the '*' means behind it if a row carries one."""
+    late = late_rounds(data)
+    if not late or not any(r['workload'] == results.WAKE_ROW for r in rows):
+        return line
+    bound = f'{next(iter(late.values()))["round_bound_ns"] / 1e6:g} ms'
+    counts = ', '.join(f'{"no-hv" if arm == "nohv" else arm} {t["rounds_late"]} of {t["units"]}' for arm, t in late.items())
+    return first_fit(limit, f'{line} * = rounds above {bound}: {counts}.',
+                     f'{line} * = rounds above {bound}: {counts.replace(" of ", "/")}.',
+                     f'{line} * = some rounds above {bound}: workload CSV.')
 
 
 DIAMOND = {'slower': 'msg', 'faster': 'mhv', 'unresolved': 'mun'}  # template classes of Figure 8's median marker
@@ -292,10 +319,12 @@ def figure7(data, template_dir, out_path, hv_label, nohv_label, profile=None):
         dash = '<text class="m mu" x="{x}" y="{y}" text-anchor="{a}">—</text>'
         value = '<text class="m" x="{x}" y="{y}" text-anchor="{a}">{v}</text>'
         return [(dash.format(x=252, y=y, a='start'),
-                 value.format(x=252, y=y, a='start', v=range_text(row['hv_ns_p50'], row['hv_ns_min'], row['hv_ns_max']))),
+                 value.format(x=252, y=y, a='start', v=range_text(row['hv_ns_p50'], row['hv_ns_min'], row['hv_ns_max'])
+                              + late_mark(data, row, 'hv'))),
                 (dash.format(x=420, y=y, a='start'),
                  value.format(x=420, y=y, a='start',
-                              v=range_text(row['nohv_ns_p50'], row['nohv_ns_min'], row['nohv_ns_max']))),
+                              v=range_text(row['nohv_ns_p50'], row['nohv_ns_min'], row['nohv_ns_max'])
+                              + late_mark(data, row, 'nohv'))),
                 (dash.format(x=940, y=y, a='end'),
                  value.format(x=940, y=y, a='end', v=ratio_text(row['ratio'])))]
 
@@ -403,7 +432,8 @@ def figure7(data, template_dir, out_path, hv_label, nohv_label, profile=None):
            'QueryPerformanceCounter.', 170)
     t.line('Nothing in this figure is a measurement: every cell is an empty slot. Row order follows the Intel figure; it is '
            'not an AMD ranking.',
-           'Dash = no comparison; see workload CSV for unsupported rows. Row order follows the Intel figure.', 170)
+           late_note(data, rows, 'Dash = no comparison; see workload CSV for unsupported rows. Row order follows the Intel '
+                                 'figure.', 170), 170)
     t.line('Workload and idle profile passes are separate and are not subtracted from timing; profile host-time totals are '
            'not guest latency.',
            'Profile windows bracket the batches; hypercall_ping times wire requests. Profile host-time totals are not guest latency.'
@@ -450,8 +480,10 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
         dash = '<text class="m mu" x="{x}" y="{y}" text-anchor="end">—</text>'
         value = '<text class="m" x="{x}" y="{y}" text-anchor="end">{v}</text>'
         excess = ('+' if row['excess_ns'] >= 0 else '−') + time_text(abs(row['excess_ns']))
-        return [(dash.format(x=318, y=y), value.format(x=318, y=y, v=time_text(row['nohv_ns_p50']))),
-                (dash.format(x=388, y=y), value.format(x=388, y=y, v=time_text(row['hv_ns_p50']))),
+        return [(dash.format(x=318, y=y),
+                 value.format(x=318, y=y, v=time_text(row['nohv_ns_p50']) + late_mark(data, row, 'nohv'))),
+                (dash.format(x=388, y=y),
+                 value.format(x=388, y=y, v=time_text(row['hv_ns_p50']) + late_mark(data, row, 'hv'))),
                 (dash.format(x=458, y=y), value.format(x=458, y=y, v=fit(excess, 10))),
                 (dash.format(x=940, y=y), value.format(x=940, y=y, v=ratio_text(row['ratio'])))]
 
@@ -544,9 +576,10 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
            'Filled marker = hv ÷ no-hv ratio of the batch p50s; hollow marker = off the axis (value in the RATIO column).',
            LEGEND_CHARS)
     t.line('Ratio = median of the hv per-run p50s ÷ median of the native per-run p50s; EXCESS = hv − native median p50 per unit.',
-           'Ratio = median of the hv per-run p50s ÷ median of the no-hv per-run p50s; EXCESS = hv − no-hv median p50 per unit.'
-           if cohort else
-           'Ratio = hv batch p50 ÷ no-hv batch p50, one process per arm; EXCESS = hv − no-hv batch p50 per unit.', 170)
+           late_note(data, rows, 'Ratio = median of the hv per-run p50s ÷ median of the no-hv per-run p50s; EXCESS = hv − '
+                                 'no-hv median p50 per unit.' if cohort else
+                     'Ratio = hv batch p50 ÷ no-hv batch p50, one process per arm; EXCESS = hv − no-hv batch p50 per unit.',
+                     170), 170)
     t.line('Points would show each run’s p50 ÷ native median. Nothing in this figure is a measurement: every cell is an empty slot.',
            'Bootstrap: runs resampled per arm, fixed seed (same logs, same classes). Run spread = the larger min–max of the '
            'two arms’ per-run p50s. Dash = no comparison.' if cohort else
@@ -653,7 +686,8 @@ def figure9(data, template_dir, out_path, hv_label, nohv_label, timing=None):
     for run in runs:
         for code, e in run['total'].items():
             cycles[code] = cycles.get(code, 0) + e['cycles']
-    ranked = sorted((code for code in cycles if code not in (0x78, 0x64, 0x18)), key=lambda code: (-cycles[code], code))
+    ranked = sorted((code for code in cycles if code not in (0x78, 0x64, 0x18, results.ABORTED)),
+                    key=lambda code: (-cycles[code], code))
     top = [whole(code) for code in ranked[:6]]
     top += [dict(label='(no further EXITCODE in this run)', value=None, rng='—', rows='0', users='—')] * (6 - len(top))
     filled = [isolated('cpuid_leaf1', 0x72), isolated('cpuid_leaf0', 0x72), isolated('rdtsc_lfence', 0x6e),
@@ -819,9 +853,9 @@ def main():
         results.check_passes(data, timing)  # one profile pass and one timing pass before a file is matched to them
     results.record_provenance(args.provenance, args.require_provenance, data, *((timing,) if timing else ()))
     paths = fill_all(data, args.template_dir, args.out_dir, args.hv_label, args.nohv_label, timing, args.timing_label)
-    results.write_outputs(data, args.out_dir)
-    if timing:
-        results.write_outputs(timing, args.out_dir)
+    for loaded in (data, timing) if timing else (data,):
+        manifest = results.write_outputs(loaded, args.out_dir)
+        results.print_wake_rounds(manifest['pass_kind'], manifest['wake_rounds'])
     for path in paths:
         print(path)
 

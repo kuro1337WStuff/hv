@@ -38,6 +38,12 @@ loop are in no EXITCODE row and in no exit total. They are fast_count / fast_cyc
 guest window and the HV:XPROF:FAST line of a serial dump, and every window and dump must
 satisfy host + guest + serial + fast cycles == elapsed TSC (or report a TSC anomaly). An
 image that leaves CR8 to the processor's virtual TPR retires none and reports zero in both.
+Several vCPUs: a window or dump of such a board (profile layout 4) is the sum over its vCPUs and
+also names their number, the cycles from a #VMEXIT to the board lock and the summed elapsed TSC;
+host + guest + lock + serial + fast cycles must equal that sum, and a guest window's per-vCPU
+lines (HVBENCH_XVCPU) must add up to it. Its row 0xf0000000 counts entries given up before
+VMRUN: they are no exits and in no total. tsc_elapsed and ref_100ns stay those of one vCPU, the
+one that asked.
 Record grammar: lab/guest/hvbench.c (HVBENCH*) and firmware/stock_exit_profile.h (HV:XPROF).
 """
 import argparse
@@ -56,7 +62,7 @@ ORIGINS = ('observed', 'synthetic')
 END_MARK = 0x48564245454E44  # HVBENCH_MARK_END in lab/guest/hvbench.c
 TEXT_FIELDS = {'workload', 'unit', 'window', 'status', 'sum', 'tiling', 'arm', 'wire', 'cpu_vendor',
                'hv_vendor', 'result', 'profile', 'reason', 'rev', 'windows', 'timer', 'check_kind', 'ref_check',
-               'run_ref_check', 'lfence_serializing', 'tsc_invariant'}
+               'run_ref_check', 'lfence_serializing', 'tsc_invariant', 'round_result'}
 # check_kind= of a measured workload line (lab/guest/hvbench.c): what its check value is. 'value' is
 # informational (a checksum or a sum: any value is legitimate); 'failed_units' and 'clock' must be 0.
 CHECK_KINDS = ('value', 'failed_units', 'clock')
@@ -95,23 +101,44 @@ STAT_FIELDS = ('ns_per_unit_p50', 'ns_per_unit_min', 'ns_per_unit_max',
 WINDOW_FIELDS = ('workload', 'window', 'status', 'rows', 'total_exits', 'sum_counts', 'sum', 'ovf_count',
                  'ovf_cycles', 'ovf_last', 'host_cycles', 'guest_cycles', 'serial_cycles', 'fast_count',
                  'fast_cycles', 'tsc_elapsed', 'tiling', 'ref_100ns', 'tsc_backward')
-LAYOUT = 2  # STOCK_XPROF_LAYOUT in firmware/stock_exit_profile_wire.h
+LAYOUT, LAYOUT_SMP = 2, 4  # STOCK_XPROF_LAYOUT, STOCK_XPROF_LAYOUT_SMP in firmware/stock_exit_profile_wire.h
+ABORTED = 0xF0000000  # STOCK_XPROF_KEY_ABORTED: a row of layout 4 that counts no exits
+STOP_MARK = 0x53544F50  # STOCK_XPROF_MARK_STOP: the dump printed when the run loop stops
+SMP_WINDOW_FIELDS = ('vcpus', 'lock_cycles', 'elapsed_sum')  # all three on a window of layout 4, none on layout 2
+# a window's total and the field of its HVBENCH_XVCPU lines that adds up to it
+VCPU_SUMS = (('sum_counts', 'exits'), ('host_cycles', 'host_cycles'), ('guest_cycles', 'guest_cycles'),
+             ('lock_cycles', 'lock_cycles'), ('elapsed_sum', 'tsc_elapsed'), ('tsc_backward', 'tsc_backward'))
+VCPU_FIELDS = tuple(field for _, field in VCPU_SUMS)
+LOCK_ROW = 'lock'  # CSV exitcode column of the row for the time from #VMEXIT to the board lock
 FAST_ROW = 'fast-cr8'  # CSV exitcode column of the row for CR8 exits retired in the entry stub
 BUILD_FIELDS = ('rev', 'rows', 'windows', 'mem_mb', 'timer')  # added together after the first eight-row logs
 # The fixed unit labels in the figures are not derived from the logs. A matching
 # name alone is not sufficient to put an input number under one of those labels.
 RATIO_UNITS = {
     'op': ('cpuid_leaf0', 'cpuid_leaf1', 'qpc_read', 'rdtsc_lfence', 'rdtscp', 'syscall_nt_query_process',
-           'syscall_process_id', 'current_processor_number', 'yield_sleep0', 'yield_switch_thread', 'timer_arm_cancel'),
+           'syscall_process_id', 'current_processor_number', 'yield_sleep0', 'yield_switch_thread', 'timer_arm_cancel',
+           'ipi_broadcast_flush'),
     'iteration': ('compute_splitmix',), 'page': ('mem_first_touch_4k', 'mem_page_touch'),
     'access': ('mem_dense_chase_64mib', 'mem_dense_chase_256mib', 'mem_random_chase'),
     'MiB': ('file_write_unbuffered', 'file_read_unbuffered', 'mem_bandwidth_read_64mib', 'mem_bandwidth_read_256mib'),
-    'wait': ('timer_wake_500us', 'timer_wake_5ms', 'timer_wait_500us'), 'protect': ('tlb_shootdown_protect',),
-    'process': ('process_spawn',), 'roundtrip': ('context_switch_same_vp', 'tsc_cross_lp_monotonic'),
+    'wait': ('timer_wake_500us', 'timer_wake_5ms', 'timer_wait_500us'),
+    'protect': ('tlb_shootdown_protect', 'tlb_remote_protect'), 'decommit': ('tlb_remote_decommit',),
+    'process': ('process_spawn',), 'roundtrip': ('context_switch_same_vp', 'tsc_cross_lp_monotonic', 'ipi_wake_pingpong'),
 }
 ROW_CONTRACT = {name: (unit, 1) for unit, names in RATIO_UNITS.items() for name in names}
 ROW_CONTRACT.update(mem_first_touch_large_page=('page', 0), idle_sleep=('ms', 0),
-                    hypercall_ping=('request', 0), wire_xprof_read=('request', 0))
+                    hypercall_ping=('request', 0), wire_xprof_read=('request', 0), vcpu_state_isolation=('ms', 0))
+STATE_ROW = 'vcpu_state_isolation'
+FIXED_ROWS = ('idle_sleep', STATE_ROW)  # one batch of a fixed length
+# rows that only a guest of one processor may report unsupported (reason=one_processor)
+PROCESSOR_ROWS = ('tsc_cross_lp_monotonic', 'ipi_wake_pingpong', 'ipi_broadcast_flush', 'tlb_remote_protect',
+                  'tlb_remote_decommit', STATE_ROW)
+WAKE_ROW = 'ipi_wake_pingpong'
+WAKE_FIELDS = ('round_max_ticks', 'round_max_ns', 'round_bound_ns', 'rounds_late', 'round_result')
+STATE_FAULTS = ('state_gpr', 'state_sse', 'state_x87', 'state_control', 'state_idle')  # their sum is the row's check
+PROTECT_ROW = 'tlb_remote_protect'
+PROTECT_FAULTS = ('protect_failed', 'protect_unseen', 'protect_late_writes', 'protect_same_processor')  # so is theirs
+PROTECT_FIELDS = ('protect_takes', 'protect_helpers', 'protect_faults') + PROTECT_FAULTS
 
 # AMD64 APM vol. 2 Appendix C, Table C-1 (24593 r3.46). Ranges are generated, the rest is the table.
 EXIT_NAMES = {0x60: 'INTR', 0x61: 'NMI', 0x62: 'SMI', 0x63: 'INIT', 0x64: 'VINTR', 0x65: 'CR0_SEL_WRITE',
@@ -126,7 +153,7 @@ EXIT_NAMES = {0x60: 'INTR', 0x61: 'NMI', 0x62: 'SMI', 0x63: 'INIT', 0x64: 'VINTR
               0x90: 'CR0_WRITE_TRAP', 0x93: 'CR3_WRITE_TRAP', 0x94: 'CR4_WRITE_TRAP', 0xa0: 'INVLPGB',
               0xa1: 'INVLPGB_ILLEGAL', 0xa2: 'INVPCID', 0xa3: 'MCOMMIT', 0xa4: 'TLBSYNC', 0xa5: 'BUSLOCK',
               0xa6: 'IDLE_HLT', 0x400: 'NPF', 0x401: 'AVIC_INCOMPLETE_IPI', 0x402: 'AVIC_NOACCEL',
-              0x403: 'VMGEXIT', 0x407: 'PML_FULL', 2**64 - 1: 'INVALID'}
+              0x403: 'VMGEXIT', 0x407: 'PML_FULL', ABORTED: 'ENTRY_ABORTED', 2**64 - 1: 'INVALID'}
 
 
 def require(condition, message):
@@ -180,7 +207,7 @@ def check_measurement(row, header, number):
             f'line {number}: units != batches * batch_units')
     require(row['qpc_hz'] == header['qpc_hz'] and row['qpc_hz'] > 0,
             f'line {number}: QPC frequency differs from the run header')
-    require(row['batches'] == (1 if name in ('idle_sleep', 'wire_xprof_read') else header['batches']),
+    require(row['batches'] == (1 if name in FIXED_ROWS + ('wire_xprof_read',) else header['batches']),
             f'line {number}: {name} batch count differs from the run')
     elapsed = row['qpc_ticks'] * 1e9 / row['qpc_hz']
     require(elapsed > 0 and row['qpc_ns'] == round(elapsed), f'line {number}: {name} inconsistent QPC elapsed time')
@@ -203,6 +230,11 @@ def check_measurement(row, header, number):
             f'line {number}: {name} QPC statistics disagree with elapsed ticks')
 
 
+def last_started(run):
+    """For a refusal: the row a log stops in, when the program names each row before it starts."""
+    return '; the last row started is {} (index {})'.format(*run['started'][-1]) if run and run['started'] else ''
+
+
 def parse_log(text):
     """All complete runs in an hvbench log. Lines that do not start with HVBENCH are ignored
     (a wrapper script may add its own); an unknown HVBENCH record, a record outside a run, a
@@ -214,6 +246,9 @@ def parse_log(text):
             require(len(window['exits']) == window['rows'],
                     f'line {number}: window {window["workload"]} announces {window["rows"]} rows, '
                     f'has {len(window["exits"])}')
+            require(len(window['shares']) == window.get('vcpus', 0),
+                    f'line {number}: window {window["workload"]} announces {window.get("vcpus", 0)} vCPU lines, '
+                    f'has {len(window["shares"])}')
 
     for number, line in enumerate(text.splitlines(), start=1):
         if not line.startswith('HVBENCH'):
@@ -223,7 +258,7 @@ def parse_log(text):
         stray = [k for k in PROOF_ONLY.get(kind, ()) if k in record] if not marked else []
         require(not stray, f'line {number}: clock proof field(s) {", ".join(stray)} without clock_proof=1 in the run header')
         if kind == 'HVBENCH_RUN':
-            require(run is None, f'line {number}: run starts inside an unfinished run')
+            require(run is None, f'line {number}: run starts inside an unfinished run{last_started(run)}')
             need(record, ('arm', 'wire', 'profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'hv_exits_start',
                           'uptime_ms', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor'), number)
             require(0 < record['batches'] <= 31 and 0 < record['target_ms'] <= 10000 and record['cpus'] > 0,
@@ -239,13 +274,22 @@ def parse_log(text):
                 need(record, ORDER_FIELDS, number)
                 require(all(record[k] in ORDER_VALUES for k in ORDER_FIELDS),
                         f'line {number}: lfence_serializing and tsc_invariant must be 0, 1 or unknown')
-            run = dict(run=record, workloads=[], unsupported=[], windows=[], first_line=number)
+            run = dict(run=record, workloads=[], unsupported=[], windows=[], started=[], first_line=number)
             window = None
             continue
         require(run is not None, f'line {number}: {kind} outside a run')
-        if kind == 'HVBENCH':
+        if kind == 'HVBENCH_ROW':
+            close_window(number); window = None
+            need(record, ('workload', 'index'), number)
+            run['started'].append((record['workload'], record['index']))
+        elif kind == 'HVBENCH':
             close_window(number); window = None
             need(record, ('workload', 'index', 'unit'), number)
+            # each row's line follows the line that named it, from the program that prints one
+            require(not run['started'] or record['workload'] == 'wire_xprof_read' or
+                    run['started'][-1] == (record['workload'], record['index']) and
+                    len(run['started']) == len(table_rows(run)) + 1,
+                    f'line {number}: row {record["workload"]} without its own HVBENCH_ROW line')
             if record.get('status') != 'skipped':
                 need(record, ('ratio',), number)
                 require(ROW_CONTRACT.get(record['workload']) == (record['unit'], record['ratio']),
@@ -261,6 +305,36 @@ def parse_log(text):
             require(record.get('status') in (None, 'skipped'), f'line {number}: unknown workload status')
             if record.get('status') != 'skipped':
                 check_measurement(record, run['run'], number)
+            if record['workload'] == STATE_ROW and 'status' not in record:
+                need(record, ('check_kind', 'state_checks') + STATE_FAULTS, number)
+                faults = sum(record[k] for k in STATE_FAULTS)
+                require(faults == record['check'], f'line {number}: {STATE_ROW} faults add up to {faults}, check is '
+                                                   f'{record["check"]}')
+                require(faults or record['state_checks'] >= run['run']['cpus'],
+                        f'line {number}: {STATE_ROW} made {record["state_checks"]} comparison(s) on '
+                        f'{run["run"]["cpus"]} processors')
+            if record['workload'] == WAKE_ROW and 'status' not in record:
+                need(record, WAKE_FIELDS, number)
+                longest = record['round_max_ticks']
+                late = longest * 10**9 > record['round_bound_ns'] * record['qpc_hz']
+                require(longest * record['units'] >= record['qpc_ticks'] - 2 * record['units'] * record['batches']
+                        and longest <= record['qpc_ticks']
+                        and record['round_max_ns'] == round(longest * 1e9 / record['qpc_hz'])
+                        and late == (record['rounds_late'] > 0) and record['rounds_late'] <= record['units']
+                        and record['round_result'] == ('late' if late else 'ok'),
+                        f'line {number}: {WAKE_ROW} longest round, late rounds and result do not agree')
+            # the program of trials 320 and 321 printed none of these: its row reached no other processor
+            if record['workload'] == PROTECT_ROW and any(k in record for k in PROTECT_FIELDS):
+                need(record, PROTECT_FIELDS, number)
+                faults = sum(record[k] for k in PROTECT_FAULTS)
+                require(faults == record['check'], f'line {number}: {PROTECT_ROW} faults add up to {faults}, check is '
+                                                   f'{record["check"]}')
+                require(faults or 2 * record['protect_takes'] == record['units'] and
+                        record['protect_helpers'] == run['run']['cpus'] - 1 and
+                        record['protect_faults'] == record['protect_takes'] * record['protect_helpers'],
+                        f'line {number}: {PROTECT_ROW} shows {record["protect_faults"]} fault(s) of '
+                        f'{record["protect_helpers"]} helper(s) for {record["protect_takes"]} taking(s) in '
+                        f'{record["units"]} units on {run["run"]["cpus"]} processors')
             if 'check_kind' in record:
                 require(record['check_kind'] in CHECK_KINDS,
                         f'line {number}: unknown check_kind {record["check_kind"]!r}')
@@ -279,13 +353,16 @@ def parse_log(text):
             require(record['window'] in ('total', 'delta'), f'line {number}: unknown window')
             if record['status'] == 'ok':
                 need(record, WINDOW_FIELDS, number)
+                if any(k in record for k in SMP_WINDOW_FIELDS):
+                    need(record, SMP_WINDOW_FIELDS, number)
+                    require(record['vcpus'] > 1, f'line {number}: a window of several vCPUs counts {record["vcpus"]}')
                 if 'clock_proof' in run['run'] and run['run']['profile'] == 'on' and record['window'] == 'delta':
                     need(record, GUEST_WINDOW_FIELDS, number)
                     require(record['ref_check'] in REF_CHECKS, f'line {number}: unknown ref_check')
                 if 'clock_proof' in run['run'] and run['run']['profile'] == 'on' and record['workload'] == '__at_end__':
                     need(record, RUN_REF_FIELDS, number)
                     require(record['run_ref_check'] in REF_CHECKS, f'line {number}: unknown run_ref_check')
-            window = dict(record, exits=[])
+            window = dict(record, exits=[], shares=[])
             run['windows'].append(window)
         elif kind == 'HVBENCH_XEXIT':
             need(record, ('workload', 'window', 'exitcode', 'count', 'cycles'), number)
@@ -295,19 +372,27 @@ def parse_log(text):
             require(all(e['exitcode'] < record['exitcode'] for e in window['exits']),
                     f'line {number}: exit rows not strictly ascending')
             window['exits'].append(record)
+        elif kind == 'HVBENCH_XVCPU':
+            need(record, ('workload', 'window', 'vcpu') + VCPU_FIELDS, number)
+            require(window is not None and window['workload'] == record['workload'] and
+                    window['window'] == record['window'], f'line {number}: vCPU line without its window')
+            require(record['vcpu'] == len(window['shares']), f'line {number}: vCPU lines are not 0, 1, ...')
+            window['shares'].append(record)
         elif kind == 'HVBENCH_END':
             close_window(number); window = None
-            need(record, ('result', 'arm', 'profile', 'workloads', 'wire_requests', 'hv_exits_end'), number)
+            need(record, ('result', 'arm', 'profile', 'workloads', 'wire_requests', 'hv_exits_end', 'tsc_hz_est'), number)
             if 'clock_proof' in run['run']:
                 need(record, CHAIN_FIELDS, number)
             require(record['arm'] == run['run']['arm'] and record['profile'] == run['run']['profile'],
                     f'line {number}: END arm or profile differs from RUN')
+            require(len(run['started']) in (0, len(table_rows(run))),
+                    f'line {number}: run ends inside a row{last_started(run)}')
             run['end'] = record
             run['last_line'] = number
             runs.append(run); run = None
         else:
             require(False, f'line {number}: unknown record {kind}')
-    require(run is None, f'line {run and run["first_line"]}: run has no HVBENCH_END (truncated log)')
+    require(run is None, f'line {run and run["first_line"]}: run has no HVBENCH_END (truncated log){last_started(run)}')
     return runs
 
 
@@ -324,14 +409,17 @@ def select_run(runs, arm, index=None):
 
 SERIAL_BEGIN = re.compile('HV:XPROF:BEGIN:V=([0-9A-F]{16}):MARK=([0-9A-F]{16}):TOTAL=([0-9A-F]{16}):'
                           'SUM=([0-9A-F]{16}):HOST=([0-9A-F]{16}):GUEST=([0-9A-F]{16}):SERIAL=([0-9A-F]{16}):'
-                          'TSC=([0-9A-F]{16}):REF=([0-9A-F]{16}):BACK=([0-9A-F]{16})')
+                          'TSC=([0-9A-F]{16}):REF=([0-9A-F]{16}):BACK=([0-9A-F]{16})'
+                          '(?::VCPUS=([0-9A-F]{16}):LOCK=([0-9A-F]{16}):ELAPSED=([0-9A-F]{16}))?')
 SERIAL_KIND = re.compile('HV:XPROF:K=([0-9A-F]{16}):N=([0-9A-F]{16}):C=([0-9A-F]{16})')
 SERIAL_OVF = re.compile('HV:XPROF:OVF:N=([0-9A-F]{16}):C=([0-9A-F]{16}):LAST=([0-9A-F]{16})')
 SERIAL_FAST = re.compile('HV:XPROF:FAST:N=([0-9A-F]{16}):C=([0-9A-F]{16})')
+SERIAL_VCPU = re.compile('HV:XPROF:VCPU:ID=([0-9A-F]{16}):EXITS=([0-9A-F]{16}):HOST=([0-9A-F]{16}):'
+                         'GUEST=([0-9A-F]{16}):LOCK=([0-9A-F]{16}):TSC=([0-9A-F]{16}):BACK=([0-9A-F]{16})')
 SERIAL_END = re.compile('HV:XPROF:END:ROWS=([0-9A-F]{16})')
 SERIAL_NOTE = re.compile('HV:XPROF:NOTE:M=([0-9A-F]{16}):V=([0-9A-F]{16})')
 SERIAL_WIRE = re.compile('HV:WIRE:RCX=([0-9A-F]{16}):R10=([0-9A-F]{16}):RAX=([0-9A-F]{16}):')
-STOP_MARKERS = re.compile('HV:(STOCK:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
+STOP_MARKERS = re.compile('HV:(STOCK:STOP|SMP:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
 SERIAL_BOOT = re.compile(r'HV:STOCK:RUN(?![\w:])')  # printed once per boot, when the run loop is entered
 SERIAL_CONFIG = 'HV:CFG:'                           # an image's configuration, its first serial line
 CONFIG_LINE = re.compile('HV:CFG(:[A-Z][A-Z0-9_]*=[0-9A-F]{16})+')  # as printed: every value 16 hexadecimal digits
@@ -342,7 +430,11 @@ def parse_serial(text):
     HV:WIRE receipts as (RCX, R10, RAX) in order. A dump that is truncated, whose ROWS differs
     from its K lines, or whose SUM differs from TOTAL is an error: the table would not account
     for every exit. So is a dump without its FAST line, or one whose HOST + GUEST + SERIAL +
-    FAST cycles differ from TSC while BACK is zero: it would not account for every tick.
+    FAST cycles differ from TSC while BACK is zero: it would not account for every tick. A dump
+    of several vCPUs (layout 4) has VCPUS, LOCK and ELAPSED on its first line; there the LOCK
+    cycles are part of the sum, ELAPSED takes the place of TSC and row F0000000 counts no
+    exits. Its stop dump has one VCPU line per vCPU and is printed while other processors may
+    still run, so its numbers need not agree and are not compared.
     One file is the capture of one boot from before its run loop was entered, because every
     later check would take the first receipt or table that fits without saying which boot it
     came from. Refused:
@@ -374,9 +466,12 @@ def parse_serial(text):
             note_positions.append(len(wire))
         elif (m := SERIAL_BEGIN.fullmatch(line)):
             require(dump is None, f'serial line {number}: dump starts inside a dump')
-            names = ('layout', 'mark', 'total', 'sum', 'host', 'guest', 'serial', 'tsc', 'ref', 'back')
-            dump = dict(zip(names, (int(g, 16) for g in m.groups())), kinds=[], line=number)
-            require(dump['layout'] == LAYOUT, f'serial line {number}: unsupported layout')
+            names = ('layout', 'mark', 'total', 'sum', 'host', 'guest', 'serial', 'tsc', 'ref', 'back', 'vcpus',
+                     'lock', 'elapsed')
+            dump = dict(((n, int(g, 16)) for n, g in zip(names, m.groups()) if g), kinds=[], shares=0, line=number)
+            require(dump['layout'] == (LAYOUT_SMP if 'vcpus' in dump else LAYOUT),
+                    f'serial line {number}: unsupported layout')
+            require(dump.get('vcpus', 2) > 1, f'serial line {number}: a dump of several vCPUs counts {dump.get("vcpus")}')
             require(all(d['mark'] != dump['mark'] for d in dumps),
                     f'serial line {number}: second table with MARK={dump["mark"]:016X} in one serial log')
         elif (m := SERIAL_KIND.fullmatch(line)):
@@ -392,18 +487,34 @@ def parse_serial(text):
             require(dump is not None and 'ovf' in dump and 'fast' not in dump,
                     f'serial line {number}: FAST outside a dump or before OVF')
             dump['fast'] = dict(count=int(m[1], 16), cycles=int(m[2], 16))
+        elif (m := SERIAL_VCPU.fullmatch(line)):
+            require(dump is not None and 'fast' in dump and 'vcpus' in dump and dump['mark'] == STOP_MARK
+                    and int(m[1], 16) == dump['shares'], f'serial line {number}: VCPU line outside its place')
+            dump['shares'] += 1
         elif (m := SERIAL_END.fullmatch(line)):
             require(dump is not None and 'ovf' in dump, f'serial line {number}: END without BEGIN/OVF')
             require('fast' in dump, f'serial line {number}: dump has no FAST line (fast-path row dropped)')
             require(int(m[1], 16) == len(dump['kinds']), f'serial line {number}: ROWS differs from K lines')
-            counted = sum(k['count'] for k in dump['kinds']) + dump['ovf']['count']
-            require(counted == dump['sum'] == dump['total'],
+            stop = 'vcpus' in dump and dump['mark'] == STOP_MARK
+            require(dump['shares'] == (dump['vcpus'] if stop else 0),
+                    f'serial line {number}: {dump["shares"]} VCPU lines in a dump of {dump.get("vcpus", 1)} vCPU(s)')
+            require('vcpus' in dump or all(k['exitcode'] != ABORTED for k in dump['kinds']),
+                    f'serial line {number}: aborted entries on a board with one vCPU')
+            counted = sum(k['count'] for k in dump['kinds'] if k['exitcode'] != ABORTED) + dump['ovf']['count']
+            require(stop or counted == dump['sum'] == dump['total'],
                     f'serial line {number}: K counts {counted}, SUM {dump["sum"]}, TOTAL {dump["total"]} differ')
+            cycles = sum(k['cycles'] for k in dump['kinds']) + dump['ovf']['cycles']
+            require(stop or cycles == dump['host'] or dump['back'],
+                    f'serial line {number}: the cycles of the K rows and OVF add up to {cycles}, HOST is {dump["host"]} '
+                    f'and BACK is zero')
             require(dump['fast']['count'] or not dump['fast']['cycles'],
                     f'serial line {number}: FAST cycles without a FAST count')
-            tiled = dump['host'] + dump['guest'] + dump['serial'] + dump['fast']['cycles'] == dump['tsc']
-            require(tiled or dump['back'],
-                    f'serial line {number}: HOST + GUEST + SERIAL + FAST cycles differ from TSC and BACK is zero')
+            tiled = (dump['host'] + dump['guest'] + dump['serial'] + dump['fast']['cycles'] + dump.get('lock', 0)
+                     == dump.get('elapsed', dump['tsc']))
+            require(stop or tiled or dump['back'],
+                    f'serial line {number}: HOST + GUEST + SERIAL + FAST cycles differ from TSC and BACK is zero'
+                    if 'vcpus' not in dump else
+                    f'serial line {number}: HOST + GUEST + LOCK + SERIAL + FAST cycles differ from ELAPSED and BACK is zero')
             dump['wire_count'] = len(wire)  # index of the first receipt after END
             dumps.append(dump); dump = None
         else:
@@ -419,13 +530,25 @@ def parse_serial(text):
 def check_window(w):
     """Recompute what the guest printed: the rows account for every exit and the intervals tile."""
     require(w['status'] == 'ok', f'window {w["workload"]}: status {w["status"]}')
-    counted = sum(e['count'] for e in w['exits']) + w['ovf_count']
+    several = 'vcpus' in w
+    require(several or all(e['exitcode'] != ABORTED for e in w['exits']),
+            f'window {w["workload"]}: aborted entries on a board with one vCPU')
+    counted = sum(e['count'] for e in w['exits'] if e['exitcode'] != ABORTED) + w['ovf_count']
     require(counted == w['sum_counts'] == w['total_exits'] and w['sum'] == 'ok',
             f'window {w["workload"]}: rows {counted}, sum {w["sum_counts"]}, total {w["total_exits"]} differ')
     cycles = sum(e['cycles'] for e in w['exits']) + w['ovf_cycles']
     require(cycles == w['host_cycles'], f'window {w["workload"]}: row cycles differ from host_cycles')
     require(w['fast_count'] or not w['fast_cycles'], f'window {w["workload"]}: fast_cycles without a fast_count')
-    tiled = w['host_cycles'] + w['guest_cycles'] + w['serial_cycles'] + w['fast_cycles'] == w['tsc_elapsed']
+    for total, field in VCPU_SUMS if several else ():
+        added = sum(share[field] for share in w['shares'])
+        require(added == w[total], f'window {w["workload"]}: the vCPU lines add up to {field} {added}, '
+                                   f'the window has {total} {w[total]}')
+    for share in w['shares']:
+        booked = share['host_cycles'] + share['guest_cycles'] + share['lock_cycles']
+        require(booked <= share['tsc_elapsed'] or share['tsc_backward'],
+                f'window {w["workload"]}: vCPU {share["vcpu"]} books {booked} cycles in {share["tsc_elapsed"]}')
+    tiled = (w['host_cycles'] + w['guest_cycles'] + w['serial_cycles'] + w['fast_cycles'] + w.get('lock_cycles', 0)
+             == w.get('elapsed_sum', w['tsc_elapsed']))
     require(tiled == (w['tiling'] == 'ok'), f'window {w["workload"]}: tiling flag contradicts its numbers')
     require(tiled or w['tsc_backward'], f'window {w["workload"]}: intervals do not tile and no TSC anomaly')
 
@@ -522,7 +645,8 @@ def row_states(run, other=None):
         if w.get('status') == 'unsupported':
             state, detail = 'unsupported', w['reason']
         elif w.get('status') == 'skipped':
-            state, detail = 'failed', 'status=skipped (setup, a prepare or a batch failed; no numbers)'
+            state, detail = 'failed', ('status=skipped (setup, a prepare or a batch failed; no numbers)' +
+                                       (f', reason={w["reason"]}' if 'reason' in w else ''))
         else:
             faults, kind = [], check_kind(w)
             if kind == 'clock' and w['check']:
@@ -530,7 +654,11 @@ def row_states(run, other=None):
                               (' [' + ', '.join(f'{k[6:]} {w[k]}' for k in CLOCK_FAULTS) + ']'
                                if CLOCK_FAULTS[0] in w else ''))
             if kind == 'failed_units' and w['check']:
-                faults.append(f'{w["check"]} failed unit(s) in its timed batches (check=0x{w["check"]:x})')
+                faults.append(f'{w["check"]} failed unit(s) in its timed batches (check=0x{w["check"]:x})' +
+                              (' [' + ', '.join(f'{k[6:]} {w[k]}' for k in STATE_FAULTS) + ']'
+                               if STATE_FAULTS[0] in w else
+                               ' [' + ', '.join(f'{k[8:].replace("_", " ")} {w[k]}' for k in PROTECT_FAULTS) + ']'
+                               if PROTECT_FAULTS[0] in w else ''))
             if w.get('errors'):
                 what = {'clock': 'clock faults', 'failed_units': 'failed units'}.get(kind)
                 faults.append(f'errors={w["errors"]}' + (f' ({what}, calibration included)' if what else ''))
@@ -733,11 +861,11 @@ def check_run(run, arm):
         if w['workload'] == PING:
             require((arm == 'hv') == ('status' not in w), 'hypercall_ping requires the hypervisor')
         if w.get('status') == 'unsupported':
-            require(w['workload'] in ('rdtscp', 'mem_first_touch_large_page', PING, 'tsc_cross_lp_monotonic'),
+            require(w['workload'] in ('rdtscp', 'mem_first_touch_large_page', PING) + PROCESSOR_ROWS,
                     f'{arm} cannot report {w["workload"]} unsupported')
-            if w['workload'] == 'tsc_cross_lp_monotonic':  # the gate: only a guest of one processor may skip it
+            if w['workload'] in PROCESSOR_ROWS:  # the gate: only a guest of one processor may skip them
                 require(w['reason'] == 'one_processor' and header['cpus'] == 1,
-                        f'{arm} run: tsc_cross_lp_monotonic unsupported (reason={w["reason"]}) on a run with '
+                        f'{arm} run: {w["workload"]} unsupported (reason={w["reason"]}) on a run with '
                         f'{header["cpus"]} processors')
     check_states(run, arm)
     # row accounting: every row the run says it went through is a line, measured or unsupported
@@ -753,31 +881,102 @@ def check_run(run, arm):
 
 
 def row_key(w):
-    """Calibration can change the timed unit count except for the fixed Sleep interval."""
-    return w['index'], w['workload'], w['unit'], w['ratio'], w['units'] if w['workload'] == 'idle_sleep' else None
+    """Calibration can change the timed unit count except for the rows of a fixed length."""
+    return w['index'], w['workload'], w['unit'], w['ratio'], w.get('units') if w['workload'] in FIXED_ROWS else None
 
 
 def check_pair(hv, nohv, serial):
     """Cross-checks that make the three files one experiment. Returns the facts used downstream."""
     facts = check_hv(hv, serial)
     check_run(nohv, 'nohv')
-    check_same_rows(hv, nohv)
+    check_same_rows(hv, nohv, (image_config(serial) or {}).get('SMP') == 2)
     return facts
 
 
-def check_same_rows(hv, nohv):
+def check_same_rows(hv, nohv, several=False):
     """The two arms went through the same ratio rows. A row one arm could not run (status
-    unsupported) is accounted for and simply has no ratio; a row missing from one log is not."""
+    unsupported) is accounted for and simply has no ratio; a row missing from one log is not. @several: the
+    image was built for several vCPUs, so a guest that shows one processor is no board of one vCPU."""
     def table(run):
-        return {row_key(w) for w in run['workloads'] + run['unsupported'] if w['workload'] != 'wire_xprof_read'}
+        return {row_key(w)[:4] for w in run['workloads'] + run['unsupported'] if w['workload'] != 'wire_xprof_read'}
 
     check_states(hv, 'hv', nohv)
     check_states(nohv, 'nohv', hv)
     timed = lambda run: {w['workload'] for w in run['workloads'] if w['ratio']}
-    require(table(hv) == table(nohv) and timed(hv) & timed(nohv), 'arms do not hold the same ratio workloads or table')
+    # a row of a fixed length that one arm could not run has no length to compare
+    lengths = [{w['workload']: w['units'] for w in run['workloads'] if w['workload'] in FIXED_ROWS} for run in (hv, nohv)]
+    require(table(hv) == table(nohv) and timed(hv) & timed(nohv) and
+            all(lengths[0][name] == lengths[1][name] for name in lengths[0].keys() & lengths[1].keys()),
+            'arms do not hold the same ratio workloads or table')
     for fact in BOTH_ARMS:
         require(hv['run'].get(fact) == nohv['run'].get(fact),
                 f'arms differ in {fact}: hv {hv["run"].get(fact)!r}, nohv {nohv["run"].get(fact)!r}')
+    require(('clock_proof' in hv['run']) == ('clock_proof' in nohv['run']),
+            'one arm has a clock proof, the other has none: they are not runs of one program')
+    # What a row costs that makes one processor wait for the others depends on their number. A board of
+    # one vCPU is compared with a larger control as before; arm_mismatch() reports it.
+    require(hv['run']['cpus'] == nohv['run']['cpus'] or hv['run']['cpus'] == 1 and not several,
+            f'the hv run has {hv["run"]["cpus"]} processors, its control {nohv["run"]["cpus"]}: '
+            + ('an image built for several vCPUs' if hv['run']['cpus'] == 1 else 'a guest with several vCPUs')
+            + ' needs a control with as many')
+
+
+def arm_mismatch(hv, nohv):
+    """The processors and the memory of the two arms where they differ, as {fact: [hv, nohv]}. The
+    hypervisor and the firmware keep a few MiB of the guest's memory: up to 1/64 is no difference."""
+    shape = {fact: [hv['run'].get(fact), nohv['run'].get(fact)] for fact in ('cpus', 'mem_mb')}
+    close = lambda a, b: a is not None and b is not None and abs(a - b) * 64 <= max(a, b)
+    return {fact: arms for fact, arms in shape.items()
+            if not (close(*arms) if fact == 'mem_mb' else arms[0] == arms[1])}
+
+
+def image_config(serial):
+    """The fields of a serial log's HV:CFG: line as {name: number}, or None for a log without one."""
+    lines = serial['config_lines']
+    return {k: int(v, 16) for k, v in re.findall(r':([A-Z][A-Z0-9_]*)=([0-9A-F]{16})', lines[0])} if lines else None
+
+
+PROFILE_BIT = 1 << 7  # HvCfgProfile in firmware/hv_config.h, a bit of the HV:CFG: line's MASK
+
+
+def check_images(first, other, passes):
+    """The images of two boots that are compared or pooled had the same configuration. Those of a profile
+    and a timing pass (@passes) may differ in the exit profile, bit 7 of MASK, and in nothing else."""
+    a, b = image_config(first), image_config(other)
+    require((a is None) == (b is None), 'one serial log has an HV:CFG: line, the other has none')
+    for field in sorted(a.keys() | b.keys()) if a else ():
+        x, y = a.get(field), b.get(field)
+        if passes and field == 'MASK' and None not in (x, y):
+            x, y = x & ~PROFILE_BIT, y & ~PROFILE_BIT
+        require(x == y, f'images differ in {field} of the HV:CFG: line: '
+                        + ' and '.join('absent' if v is None else f'{v:#x}' for v in (a.get(field), b.get(field))))
+
+
+# Without a forced exit a guest that only computes gets no clock interrupt until it exits by itself, and
+# Windows' performance counter went backward after such batches of 2.6 s (journal trial 306).
+MAX_BATCH_MS = 1000
+MAX_TARGET_MS = MAX_BATCH_MS // 2  # calibration doubles the work: a batch can last twice the target
+FORCED_EXIT = 1 << 8  # HvCfgForcedExit in firmware/hv_config.h, a bit of the HV:CFG: line's MASK
+EXITING_ROWS = FIXED_ROWS  # one long batch by design, in which the processors do exit
+
+
+def check_batch_length(hv, serial):
+    """Refuse a run of the hypervisor arm with batches longer than MAX_BATCH_MS, unless its image was
+    built with +forced-exit. A log without an HV:CFG: line does not show that word. A batch is as long
+    as the longer of its two clocks says: the counter this rule is about can have lost time."""
+    if (image_config(serial) or {}).get('MASK', 0) & FORCED_EXIT:
+        return
+    target, rate = hv['run']['target_ms'], hv['end']['tsc_hz_est']
+    require(target <= MAX_TARGET_MS,
+            f'hv run: --target-ms {target} is above {MAX_TARGET_MS} on an image without +forced-exit: a batch can '
+            f'then last longer than {MAX_BATCH_MS} ms without a clock interrupt')
+    for w in table_rows(hv):
+        if 'status' in w or w['workload'] in EXITING_ROWS:
+            continue
+        longest = max(w['ns_per_unit_max'] / 1e6, w['tsc_per_unit_max'] * 1e3 / rate) * w['batch_units']
+        require(longest <= MAX_BATCH_MS,
+                f'hv run: row {w["workload"]} (index {w["index"]}): a batch lasted {longest:.0f} ms, above '
+                f'{MAX_BATCH_MS} ms on an image without +forced-exit')
 
 
 def check_hv(hv, serial):
@@ -787,6 +986,10 @@ def check_hv(hv, serial):
     ticks and the end-of-benchmark dump is this run's. Returns the facts used downstream."""
     check_run(hv, 'hv')
     require(not serial['stop_markers'], f'serial log has stop markers: {serial["stop_markers"][:3]}')
+    check_batch_length(hv, serial)
+    built = (image_config(serial) or {}).get('SMP')
+    require(built is None or built == 2 or hv['run']['cpus'] == 1,
+            f'the run header counts {hv["run"]["cpus"]} processors, the image was built for one vCPU (SMP={built})')
     timed = {w['workload']: w for w in hv['workloads']}
     first_count, last_count, ping_indices = check_counts(hv, serial)
     if hv['run']['profile'] != 'on':
@@ -833,8 +1036,44 @@ def check_hv(hv, serial):
             all(serial_counts.get(e['exitcode'], 0) >= e['count'] for e in at_end['exits']),
             'serial end dump is older than the guest end window: files are from different runs')
     require(final['ref'] > 0 and final['tsc'] > 0, 'serial end dump has no clock span')
+    for name, count in [(f'window {name}', w.get('vcpus', 1)) for (name, _), w in windows.items()] + [
+            ('the serial end dump', final.get('vcpus', 1))]:
+        require(count == hv['run']['cpus'],
+                f'{name} is of {count} vCPU(s), the run header counts {hv["run"]["cpus"]} processor(s)')
     return dict(profile='on', windows=windows, final_dump=final,
                 tsc_hz=final['tsc'] * 10_000_000 / final['ref'])  # REF counts 100 ns ticks
+
+
+def wake_rounds(run):
+    """The late wake-ups of one run, for its summary: WAKE_FIELDS and units, or None without that row."""
+    row = next((w for w in run['workloads'] if w['workload'] == WAKE_ROW), None)
+    return {k: row[k] for k in WAKE_FIELDS + ('units',)} if row else None
+
+
+def wake_totals(rounds):
+    """The wake_rounds() of an arm's runs as one: rounds and late ones added up, the longest of all. None
+    when no run has the fields."""
+    rounds = [r for r in rounds if r]
+    return dict(units=sum(r['units'] for r in rounds), rounds_late=sum(r['rounds_late'] for r in rounds),
+                round_bound_ns=rounds[0]['round_bound_ns'],
+                round_max_ns=max(r['round_max_ns'] for r in rounds)) if rounds else None
+
+
+def print_wake_rounds(pass_kind, arms):
+    """One line per arm on stderr, because stdout is one JSON object; none when no arm has the fields.
+    @arms: arm -> its runs' wake_rounds()."""
+    totals = {arm: wake_totals(rounds) for arm, rounds in arms.items()}
+    for arm, total in totals.items() if any(totals.values()) else ():
+        print(f'LATE ROUNDS {pass_kind} {arm}: ' + (
+            f'{total["rounds_late"]} of {total["units"]} rounds of {WAKE_ROW} above {total["round_bound_ns"]} ns, '
+            f'longest {total["round_max_ns"]} ns' if total else 'not recorded'), file=sys.stderr)
+
+
+def smp_dump(final):
+    """What a summary adds for a dump of several vCPUs."""
+    return dict(vcpus=final['vcpus'], lock_cycles=final['lock'], elapsed_sum=final['elapsed'],
+                aborted_entries=sum(k['count'] for k in final['kinds'] if k['exitcode'] == ABORTED)
+                ) if 'vcpus' in final else {}
 
 
 def sha256(path):
@@ -914,7 +1153,7 @@ def serial_identity(serial_log):
 
 
 ARM_FACTS = ('profile', 'qpc_hz', 'target_ms', 'batches', 'cpus', 'cpu_vendor', 'cpuid1_eax', 'hv_vendor', 'rev',
-             'rows', 'windows', 'mem_mb', 'timer')  # HVBENCH_RUN fields that must agree within one arm
+             'rows', 'windows', 'mem_mb', 'timer', 'clock_proof')  # HVBENCH_RUN fields that must agree within one arm
 BOTH_ARMS = ('target_ms', 'batches', 'rev', 'rows', 'windows', 'timer')  # ... and between the arms
 CLEAN_REV = re.compile('[0-9a-f]{12,40}')            # git rev-parse --short=12 may extend a colliding prefix
 
@@ -947,6 +1186,7 @@ def check_passes(profile, timing):
     def controls(data):
         return [(r['sources']['nohv']['sha256'], r['nohv']['first_line']) for r in data['nohv_runs']]
     require(controls(profile) == controls(timing), 'profile and timing use different controls')
+    check_images(profile['serial'], timing['serial'], passes=True)
     for fact in ARM_FACTS:
         if fact != 'profile':
             require(profile['hv']['run'].get(fact) == timing['hv']['run'].get(fact),
@@ -1014,7 +1254,9 @@ def load_cohort(hv_pairs, nohv_logs, origin, hv_index=None, nohv_index=None):
     check_arm('hv', [r['hv'] for r in hv_runs], cohort)
     check_arm('nohv', [r['nohv'] for r in nohv_runs], cohort)
     hv, nohv = hv_runs[0], nohv_runs[0]
-    check_same_rows(hv['hv'], nohv['nohv'])
+    for run in hv_runs[1:]:
+        check_images(hv['serial'], run['serial'], passes=False)
+    check_same_rows(hv['hv'], nohv['nohv'], (image_config(hv['serial']) or {}).get('SMP') == 2)
     return dict(origin=origin, cohort=cohort, hv_runs=hv_runs, nohv_runs=nohv_runs, hv=hv['hv'], nohv=nohv['nohv'],
                 serial=hv['serial'], sources=dict(hv['sources'], nohv=nohv['sources']['nohv']), profile=hv['profile'],
                 windows=hv['windows'], final_dump=hv['final_dump'], tsc_hz=hv['tsc_hz'], provenance=None)
@@ -1054,11 +1296,13 @@ def validate(hv_log, serial_log, origin, hv_index=None, provenance=(), require_p
         unsupported={w['workload']: w['reason'] for w in hv['unsupported']},
         clock_proof=check_clock_proof(hv, 'hv') or 'not recorded',
         windows=len(facts['windows']),
+        **({'wake_rounds': rounds} if (rounds := wake_rounds(hv)) else {}),
         hv_exits_start=hv['run']['hv_exits_start'], hv_exits_end=hv['end']['hv_exits_end'],
         serial_wire_lines=len(serial['wire']),
         end_dump=dict(total_exits=final['total'], fast_count=final['fast']['count'],
                       fast_cycles=final['fast']['cycles'], host_cycles=final['host'], guest_cycles=final['guest'],
-                      serial_cycles=final['serial'], tsc=final['tsc'], tsc_backward=final['back']) if final else None,
+                      serial_cycles=final['serial'], tsc=final['tsc'], tsc_backward=final['back'],
+                      **smp_dump(final)) if final else None,
         provenance=recorded or 'not recorded')
     return dict(origin=origin, hv=hv, serial=serial, identity=identity, provenance=recorded, summary=summary, **facts)
 
@@ -1358,18 +1602,20 @@ def profile_rows(data):
     """One row per (run, window, EXITCODE): guest-read windows first, then the serial dumps,
     run by run (@run is the 0-based position of the hv log on the command line). A window or
     dump in which the entry stub retired CR8 exits has one more row, exitcode FAST_ROW: those
-    exits are not part of any EXITCODE row or exit total above it."""
+    exits are not part of any EXITCODE row or exit total above it. A window or dump of several
+    vCPUs has one more, exitcode LOCK_ROW: the cycles its processors waited for the board lock,
+    over its exits and aborted entries. Those cycles are in no EXITCODE row."""
+    names = {FAST_ROW: 'CR8 retired in entry stub', LOCK_ROW: '#VMEXIT to board lock'}
     rows = []
     for index, run in enumerate(data['hv_runs']):
         hz = run['tsc_hz']
         units = {w['workload']: w['units'] for w in run['hv']['workloads']}
 
         def add(source, window, name, code, count, cycles, per_unit_of):
-            fast = code == FAST_ROW
             rows.append(dict(
                 run=index, source=source, source_sha256=run['sources'][source]['sha256'], window=window,
-                workload=name, exitcode=code if fast else f'0x{code:x}',
-                exit_name='CR8 retired in entry stub' if fast else exit_name(code), count=count, cycles=cycles,
+                workload=name, exitcode=code if code in names else f'0x{code:x}',
+                exit_name=names.get(code) or exit_name(code), count=count, cycles=cycles,
                 cycles_per_exit=cycles / count, us_per_exit=cycles / count * 1e6 / hz,
                 exits_per_unit=count / units[per_unit_of] if per_unit_of in units else ''))
 
@@ -1379,6 +1625,9 @@ def profile_rows(data):
                 add('hv', w['window'], w['workload'], e['exitcode'], e['count'], e['cycles'], per_unit_of)
             if w['fast_count']:
                 add('hv', w['window'], w['workload'], FAST_ROW, w['fast_count'], w['fast_cycles'], per_unit_of)
+            taken = sum(e['count'] for e in w['exits']) + w['ovf_count']
+            if 'vcpus' in w and taken:
+                add('hv', w['window'], w['workload'], LOCK_ROW, taken, w['lock_cycles'], per_unit_of)
             if w['ovf_count']:
                 rows.append(dict(run=index, source='hv', source_sha256=run['sources']['hv']['sha256'],
                                  window=w['window'], workload=w['workload'], exitcode='overflow',
@@ -1391,7 +1640,17 @@ def profile_rows(data):
             if d['fast']['count']:
                 add('serial', 'serial-dump', f'mark=0x{d["mark"]:x}', FAST_ROW, d['fast']['count'],
                     d['fast']['cycles'], None)
+            taken = sum(k['count'] for k in d['kinds']) + d['ovf']['count']
+            if 'vcpus' in d and taken:
+                add('serial', 'serial-dump', f'mark=0x{d["mark"]:x}', LOCK_ROW, taken, d['lock'], None)
     return rows
+
+
+def vcpu_rows(data):
+    """One row per (run, window, vCPU) of the guest-read windows; none for a board with one vCPU."""
+    return [dict(run=index, source_sha256=run['sources']['hv']['sha256'], window=w['window'], workload=w['workload'],
+                 vcpu=share['vcpu'], **{field: share[field] for field in VCPU_FIELDS})
+            for index, run in enumerate(data['hv_runs']) for w in run['hv']['windows'] for share in w['shares']]
 
 
 def write_csv(path, rows, origin):
@@ -1407,9 +1666,14 @@ def write_csv(path, rows, origin):
 
 def workload_rows(data):
     """Every workload line of every run, measured or unsupported, with its run and source. state is the
-    row's row_states() state; wire_xprof_read, not a row of the table, has none."""
+    row's row_states() state; wire_xprof_read, not a row of the table, has none. The four columns of the late
+    wake-ups are there when a run has them, and empty in every line but WAKE_ROW's; so are the three that
+    prove PROTECT_ROW."""
     rows = []
-    for arm, runs in (('hv', data['hv_runs']), ('nohv', data['nohv_runs'])):
+    arms = (('hv', data['hv_runs']), ('nohv', data['nohv_runs']))
+    recorded = any(wake_rounds(run[arm]) for arm, runs in arms for run in runs)
+    proven = any('protect_takes' in w for arm, runs in arms for run in runs for w in run[arm]['workloads'])
+    for arm, runs in arms:
         for index, run in enumerate(runs):
             states = {s['index']: s['state'] for s in row_states(run[arm])}
             lines = sorted(run[arm]['workloads'] + run[arm]['unsupported'], key=lambda w: w['index'])
@@ -1418,7 +1682,11 @@ def workload_rows(data):
                                  status=w.get('status', 'ok'),
                                  state='' if w['workload'] == 'wire_xprof_read' else states[w['index']],
                                  reason=w.get('reason', ''),
-                                 **{k: w.get(k, '') for k in WORKLOAD_FIELDS + STAT_FIELDS + ('errors', 'calib_units')}))
+                                 **{k: w.get(k, '') for k in WORKLOAD_FIELDS + STAT_FIELDS + ('errors', 'calib_units')},
+                                 **(dict(rounds=w['units'] if 'rounds_late' in w else '',
+                                         **{k: w.get(k, '') for k in ('rounds_late', 'round_bound_ns', 'round_max_ns')})
+                                    if recorded else {}),
+                                 **({k: w.get(k, '') for k in PROTECT_FIELDS[:3]} if proven else {})))
     return rows
 
 
@@ -1430,7 +1698,8 @@ def run_facts(run):
 
 def write_outputs(data, out_dir):
     """hvbench-workloads.csv, hvbench-ratios.csv, manifest.json and, for a profile pass,
-    hvbench-exit-profile.csv. File names carry @data's pass kind so the two are never merged.
+    hvbench-exit-profile.csv and, for a board with several vCPUs, hvbench-vcpus.csv. File names
+    carry @data's pass kind so the two are never merged.
     The manifest names every run by its identity (runs.<arm>[n].identity) and holds under
     provenance what record_provenance() checked, or null when no provenance file was given."""
     out = Path(out_dir)
@@ -1441,12 +1710,14 @@ def write_outputs(data, out_dir):
     final = data['final_dump']
     if final:
         write_csv(out / 'hvbench-exit-profile.csv', profile_rows(data), data['origin'])
+        if (shares := vcpu_rows(data)):
+            write_csv(out / 'hvbench-vcpus.csv', shares, data['origin'])
 
     def end_dump(final):
         return dict(total_exits=final['total'], tsc=final['tsc'], ref_100ns=final['ref'],
                     host_cycles=final['host'], guest_cycles=final['guest'], serial_cycles=final['serial'],
                     fast_count=final['fast']['count'], fast_cycles=final['fast']['cycles'],
-                    tsc_backward=final['back']) if final else None
+                    tsc_backward=final['back'], **smp_dump(final)) if final else None
 
     manifest = dict(
         origin=data['origin'], sources=data['sources'], pass_kind=kind, hv_profile=data['profile'],
@@ -1458,6 +1729,7 @@ def write_outputs(data, out_dir):
         hv_exits_start=data['hv']['run']['hv_exits_start'], hv_exits_end=data['hv']['end']['hv_exits_end'],
         serial_wire_lines=len(data['serial']['wire']),
         arms={arm: run_facts(data[arm]) for arm in ('hv', 'nohv')},
+        arm_mismatch=arm_mismatch(data['hv'], data['nohv']),
         run_counts=dict(hv=len(data['hv_runs']), nohv=len(data['nohv_runs'])),
         provenance=data['provenance'],
         runs=dict(hv=[dict(sources=run['sources'], identity=run['identity'],
@@ -1470,6 +1742,7 @@ def write_outputs(data, out_dir):
                              uptime_ms=run['nohv']['run'].get('uptime_ms'),
                              clock_proof=check_clock_proof(run['nohv'], 'nohv') or 'not recorded')
                         for run in data['nohv_runs']]),
+        wake_rounds={arm: [wake_rounds(run[arm]) for run in data[f'{arm}_runs']] for arm in ('hv', 'nohv')},
         rows_without_ratio=other_rows(data),
         saturation=dict(compute_splitmix_max_over_min=saturation(data), threshold=None, excluded_by_tool=0),
         statistics=dict(
@@ -1513,8 +1786,10 @@ def main():
         parser.error('validation takes one --hv-log and its --serial')
     try:
         if not args.nohv_log:
-            print(json.dumps(validate(args.hv_log[0], args.serial[0], args.origin, args.hv_index, args.provenance,
-                                      args.require_provenance)['summary'], indent=2))
+            summary = validate(args.hv_log[0], args.serial[0], args.origin, args.hv_index, args.provenance,
+                               args.require_provenance)['summary']
+            print(json.dumps(summary, indent=2))
+            print_wake_rounds(summary['pass_kind'], {'hv': [summary.get('wake_rounds')]})
             return
         data = load_cohort(zip(args.hv_log, args.serial), args.nohv_log, args.origin, args.hv_index, args.nohv_index)
         record_provenance(args.provenance, args.require_provenance, data)
@@ -1526,12 +1801,15 @@ def main():
         print(f'REFUSED: cannot read an input or write an output: {unreadable}', file=sys.stderr)
         sys.exit(3)
     recorded = manifest['provenance']
-    print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], tsc_hz=manifest['tsc_hz'],
+    print(json.dumps(dict(out_dir=args.out_dir, pass_kind=manifest['pass_kind'], rev=data['hv']['run'].get('rev'),
+                          tsc_hz=manifest['tsc_hz'],
                           hv_exits_start=manifest['hv_exits_start'], run_counts=manifest['run_counts'],
+                          arm_mismatch=manifest['arm_mismatch'], wake_rounds=manifest['wake_rounds'],
                           clock_proof={arm: [run['clock_proof'] for run in manifest['runs'][arm]]
                                        for arm in ('hv', 'nohv')},
                           provenance=f'{len(recorded)} file(s) checked against the loaded runs' if recorded
                           else 'not recorded'), indent=2))
+    print_wake_rounds(manifest['pass_kind'], manifest['wake_rounds'])
 
 
 if __name__ == '__main__':

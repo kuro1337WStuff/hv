@@ -15,6 +15,8 @@
  *   HLT                                         retired; the vector that wakes it is vCPU 1's
  *   CPUID, IN, stores to the local APIC and     complete once; one #DB, DR6.BS set, shadow
  *     CODE flash, with TF, RF and a shadow      and RF clear
+ *   a stepped user instruction on a page        restarted with TF, no #DB of the board
+ *     nobody has executed, its store there
  *   WRMSR of a non-canonical FS.base, bad PAT   one #GP(0) at the same RIP, the old value
  *   the FS.base repaired, restarted with RF     stored, RF clear
  *   #GP within the delivery of an interrupt     #GP injected, the vector back in IRR
@@ -187,7 +189,11 @@ static void fs_repaired(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0000100u
 static void pat_refused(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0x277,UINT64_C(0x0207040600070406)); }
 static void aux_write(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0000103u,0x77); }
 static void aux_read(UINT8 *vmcb, UINT64 *frame) { msr(vmcb,frame,0xc0000103u,0); }
-static void dr_value(UINT8 *vmcb, UINT64 *frame) { FIELD(UINT16,Cs+2)=0xc9b; set(vmcb,frame,RegB,UINT64_C(0xffffffff00002400)); }
+/* 32-bit code: its instruction pointer has 32 bits too. */
+static void dr_value(UINT8 *vmcb, UINT64 *frame)
+{
+    FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT64,Rip)=(UINT32)FIELD(UINT64,Rip); set(vmcb,frame,RegB,UINT64_C(0xffffffff00002400));
+}
 static void tpr_subclass(UINT8 *vmcb, UINT64 *frame) { store_tpr(vmcb,frame,0x31); } /* MOV CR8 is intercepted from now on */
 static void cr8_value(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,RegB,4); }
 static void load_id(UINT8 *vmcb, UINT64 *frame) { access(vmcb,frame,0x8b,0x03,STOCK_APIC_BASE+0x20); set(vmcb,frame,RegA,0); FIELD(UINT64,Flags)=0x10202; }
@@ -216,7 +222,8 @@ static int halts(void)
     CHECK(run(plain,1,-1) && served(1));
     CHECK(at[1].rip==RIP1+1 && at[1].flags==0x202 && !at[1].shadow && !vcpu[1].halted);
     CHECK((at[1].control&StockEvtVIrq) && ((at[1].control&StockEvtVPrio)>>16)==Vector>>4);
-    CHECK(vcpu[1].apic.isr[Vector>>5]==1u<<(Vector&31));
+    /* not taken by the scripted guest: with the forced exit it is back in IRR */
+    CHECK((HV_FORCED_EXIT ? vcpu[1].apic.irr : vcpu[1].apic.isr)[Vector>>5]==1u<<(Vector&31));
     return 0;
 }
 
@@ -241,6 +248,33 @@ static int stepped(void)
         }
         CHECK(!at[exits].event);
         CHECK(vcpu[1].apic.tpr==(row==StepApic ? 0x30u : 0u));
+    }
+    return 0;
+}
+
+/* A user program single-steps onto a page nobody has executed and then stores
+ * to it. Both faults restart the instruction: TF stays, the board makes no #DB,
+ * and a given-up entry or a kick in between changes nothing. */
+#define NewPage UINT64_C(0x600000)
+static void user_step(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT8,0x4cb)=3; FIELD(UINT16,Cs+2)=0x2fb; FIELD(UINT64,Flags)=0x302;
+}
+static int steps_onto_a_new_page(void)
+{
+    static const HarnessExit fetch={0x400,FINAL|0x15,NewPage,0,user_step}, store={0x400,FINAL|7,NewPage+8,0,user_step};
+    const HarnessExit plain[2]={fetch,store}, cut[3]={fetch,KICK_EXIT(0),store};
+    row=0;
+    for (kicked=0;kicked<2;++kicked) {
+        const unsigned exits=kicked ? 3 : 2;
+        CHECK(setup() && harness_ram(NewPage,EFI_PAGE_SIZE));
+        CHECK(run(kicked ? cut : plain,exits,kicked ? 1 : -1));
+        CHECK(served(exits) && kicks==(unsigned)kicked);
+        for (unsigned n=1;n<=exits;++n)
+            CHECK(!at[n].event && at[n].rip==RIP1 && at[n].flags==0x302 && at[n].dr6==0xffff0ff0u);
+        const UINT64 table=stock_dxe_window_find(NewPage);
+        CHECK(table && (w01_table(arena,table)[(NewPage>>12)&511]&~UINT64_C(0x60))==((stock_ram.backing_pa+NewPage)|7));
     }
     return 0;
 }
@@ -302,7 +336,7 @@ static int own_registers(void)
                                       {0x400,FINAL|4,STOCK_APIC_BASE+0x20,0,load_id}};
     row=0; kicked=0;
     CHECK(setup() && run(dr,2,-1) && served(2));
-    CHECK(at[1].dr7==0x2400 && at[2].dr6==0x2400 && at[2].rip==RIP1+6);
+    CHECK(at[1].dr7==0x2400 && at[2].dr6==0x2400 && at[2].rip==(RIP1&0xffffffffu)+6);
     row=1;
     CHECK(setup() && run(aux,2,-1) && served(2));
     CHECK(vcpu[1].msr.slot[StockMsrSlotTscAux]==0x77 && at[2].rax==0x77);
@@ -315,7 +349,7 @@ static int own_registers(void)
 
 int main(void)
 {
-    if (halts() || stepped() || refused() || interrupted_delivery() || own_registers()) return 1;
-    puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, refused MSR values, DR, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
+    if (halts() || stepped() || steps_onto_a_new_page() || refused() || interrupted_delivery() || own_registers()) return 1;
+    puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, a user step onto a new page, refused MSR values, DR, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
     return 0;
 }

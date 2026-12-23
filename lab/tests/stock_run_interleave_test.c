@@ -93,6 +93,22 @@ static unsigned current, fibers, cpus, mode, rate, rounds;
 static int with_events; /* the second pass */
 static int live, nmi[Max+1], parked[Max+1], asleep[Max+1];
 static UINT64 seed, state, steps, limit, trigger;
+#if HV_FORCED_EXIT
+static UINT64 forced; /* runs of the guest that the board's timer ended */
+/* The RTC while every guest computes: rtc_target waits for its interrupt
+ * without an exit, and until then the others execute nothing that exits. Only a
+ * processor that armed its timer for the RTC can end that. At other times
+ * rtc_switcher turns the RTC off and on again. */
+static unsigned rtc_spin, rtc_switcher;
+static UINT64 rtc_spins, rtc_switches;
+/* Two NMIs from nmi_from to nmi_to, the second while the first one's handler
+ * runs. Step 1: the first is sent; 2: its handler runs and waits for the second
+ * to be sent; 3: it returns, and then no guest executes anything that exits, so
+ * that only the board's look for a waiting NMI can bring the second; 4: that
+ * one's handler runs. */
+static unsigned nmi_step, nmi_from, nmi_to;
+static UINT64 nmi_seconds;
+#endif
 
 static UINT64 rnd(void) { state^=state<<13; state^=state>>7; state^=state<<17; return state; }
 static void die(const char *why)
@@ -115,6 +131,9 @@ static void yield(void)
     if (!n) { if (!runnable(current)) die("nobody can run: a wake was lost"); return; }
     const unsigned t=c[rnd()%n];
     current=t; harness_nmi_pending=nmi[t];
+#if HV_FORCED_EXIT
+    harness_processor=t;
+#endif
     SwitchToFiber(fiber[t]);
 }
 static void seam(void)
@@ -165,6 +184,11 @@ typedef struct {
      * RFLAGS to go on with; FS.base; a MOV to DR7 or a repaired WRMSR is under way. */
     UINT64 owed, owed_rip, flags, fs;
     unsigned dr7, repair, repaired;
+#if HV_FORCED_EXIT
+    unsigned rset; /* step of turning the RTC off and on */
+    unsigned nin, nsend; /* 1 in the NMI handler, 2 at its intercepted IRET; the second NMI is on its way */
+    UINT64 nrip, nflags; /* where that IRET returns to */
+#endif
     unsigned round, target, point, running, finished; /* modes 7 to 9 */
 } Guest;
 static Guest G[Max];
@@ -267,10 +291,42 @@ static void take(unsigned me, UINT8 *vmcb)
     die("a vector nobody sent");
 }
 static void set_rtc(int on) { stock_board.ports.ram->cmos[0x0b]=(UINT8)(on ? 0x42 : 2); stock_board.ports.ram->cmos_written[0x0b]=1; }
+#if HV_FORCED_EXIT
+static int out8(UINT8 *vmcb, UINT64 *frame, unsigned port, UINT8 value, HarnessExit *e) /* out dx, al */
+{
+    FIELD(UINT64,Rax)=value; *stock_cpu_gpr(vmcb,frame,2)=port;
+    e->exitcode=0x7b; e->info1=((UINT64)port<<16)|(1u<<9)|(1u<<4); e->info2=FIELD(UINT64,Rip)+1; e->length=1;
+    return 1;
+}
+/* Register B of the RTC: periodic interrupts off, some time, on again. */
+static int switch_rtc(Guest *g, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
+{
+    switch (g->rset) {
+    case 1: case 4: ++g->rset; return out8(vmcb,frame,0x70,0x0b,e);
+    case 2: ++g->rset; return out8(vmcb,frame,0x71,0x02,e);
+    case 3: if (rnd()%8==0) ++g->rset; return 0;
+    default: g->rset=0; ++rtc_switches; return out8(vmcb,frame,0x71,0x42,e);
+    }
+}
+/* One step of the NMI handler. */
+static int nmi_handler(Guest *g, UINT8 *vmcb, HarnessExit *e)
+{
+    if (g->nin==1) {
+        if (nmi_step==2) return 0;
+        if (!(FIELD(UINT32,0x0c)&(1u<<20))) die("the IRET of an NMI handler is not intercepted");
+        g->nin=2; e->exitcode=0x74;
+        return 1;
+    }
+    g->nin=0; FIELD(UINT64,Rip)=g->nrip; FIELD(UINT64,Flags)=g->nflags;
+    if (nmi_step==4) { nmi_step=0; ++nmi_seconds; }
+    return 0;
+}
+#endif
 
 /* ---- the second pass: instructions that end in an event ---- */
 #define DB UINT64_C(0x80000301) /* EVENTINJ: valid, exception, vector 1 */
 #define GP UINT64_C(0x80000b0d) /* valid, exception, error code 0, vector 13 */
+#define NMI_EVENT UINT64_C(0x80000202) /* valid, NMI, vector 2 */
 static int wrmsr_fs(UINT8 *vmcb, UINT64 *frame, UINT64 value, HarnessExit *e)
 {
     *stock_cpu_gpr(vmcb,frame,1)=0xc0000100u; FIELD(UINT64,Rax)=(UINT32)value; *stock_cpu_gpr(vmcb,frame,2)=value>>32;
@@ -305,6 +361,10 @@ static int judge_event(unsigned me, UINT8 *vmcb)
     Guest *g=&G[me];
     const UINT64 event=(FIELD(UINT64,0xa8)>>31)&1 ? FIELD(UINT64,0xa8) : 0;
     if ((me && !(FIELD(UINT64,Cr0)&1)) || !g->lives) { if (event) die("an event of the old life"); return 0; }
+#if HV_FORCED_EXIT
+    const int an_nmi=event==NMI_EVENT && !g->owed && !g->nin && me==nmi_to && (nmi_step==1 || nmi_step==3);
+    if (!an_nmi)
+#endif
     if (event!=g->owed) die(g->owed ? "the event of this vCPU is lost, or another one is injected" : "an injected event nobody raised");
     if (g->repaired) {
         if (FIELD(UINT64,Flags)&0x10000) die("RF after a completed WRMSR");
@@ -316,6 +376,14 @@ static int judge_event(unsigned me, UINT8 *vmcb)
         FIELD(UINT16,Cs+2)=0x29b; g->dr7=0; ++dr_writes;
     }
     if (!event) return 0;
+#if HV_FORCED_EXIT
+    if (an_nmi) {
+        if (harness_nmi_pending && rnd()%2) { cutting[me]=event; ++cuts; return 1; }
+        g->nin=1; g->nrip=FIELD(UINT64,Rip); g->nflags=FIELD(UINT64,Flags); ++nmi_step;
+        FIELD(UINT64,Rip)=UINT64_C(0xfffff80000f00000); FIELD(UINT64,Flags)=2;
+        return 0;
+    }
+#endif
     if (FIELD(UINT64,Rip)!=g->owed_rip) die("the event at another RIP");
     if (event==DB && (FIELD(UINT64,Dr6)!=0xffff4ff0u || (FIELD(UINT32,0x68)&1) || (FIELD(UINT64,Flags)&0x10000)))
         die("DR6, the shadow or RF after a stepped instruction");
@@ -330,6 +398,11 @@ static int act(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
 {
     Guest *g=&G[me];
     if (spin_all) return 0;
+#if HV_FORCED_EXIT
+    if (rtc_spin && me!=rtc_target) return 0;
+    if (g->nin) return nmi_handler(g,vmcb,e);
+    if (nmi_step==3) return 0;
+#endif
     if (g->phase==2) { g->phase=0; FIELD(UINT64,Flags)=0x202; return 0; }
     if (g->phase==1) {
         for (unsigned i=0;!g->replied && i<cpus;++i) if (g->vec==REQ(i)) { g->replied=1; ++sent_ack[me][i]; return send(me,vmcb,frame,i,ACK(me),e); }
@@ -340,6 +413,20 @@ static int act(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
     if (g->cli==1) g->cli=2;
     if (g->fetch) return fetch(g,e);
     if (g->repair) { g->repair=0; g->repaired=1; FIELD(UINT64,Flags)|=0x10000; return wrmsr_fs(vmcb,frame,g->fs^0x1000,e); }
+#if HV_FORCED_EXIT
+    if (g->rset) return switch_rtc(g,vmcb,frame,e);
+    if (nmi_step && me==nmi_from) {
+        if (nmi_step!=2) return 0;
+        if (!g->nsend) { g->nsend=1; return send(me,vmcb,frame,nmi_to,0x400,e); }
+        g->nsend=0; nmi_step=3; /* this step comes after the exit that sent it */
+        return 0;
+    }
+    if (g->rwait==2) {
+        if (g->rgot==g->r0) return 0;
+        g->rwait=0; rtc_spin=0; ++rtc_spins;
+        return 0;
+    }
+#endif
     if (with_events && !g->tstep && rnd()%5==0) return raise_event(me,vmcb,frame,e);
     if (g->tstep==1) { g->tstep=2; return mmio(vmcb,frame,0x320,TimerVec,e); }
     if (g->tstep==2) { g->tstep=3; ++g->tset; return mmio(vmcb,frame,0x380,3000u+(UINT32)(rnd()%60000),e); }
@@ -403,7 +490,17 @@ static int act(unsigned me, UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
         if (to==me) to=(to+1)%cpus;
         g->waiting=1; ++g->rounds; ++sent_req[me][to];
         return send(me,vmcb,frame,to,REQ(me),e); }
-    case 6: if (rtc_used && me==rtc_target) { g->rwait=1; g->r0=g->rgot; } return 0;
+    case 6:
+#if HV_FORCED_EXIT
+        if (mode==1 && !nmi_step && !rtc_spin && rnd()%2) {
+            nmi_from=me; nmi_to=(me+1+(unsigned)(rnd()%(cpus-1)))%cpus; nmi_step=1;
+            return send(me,vmcb,frame,nmi_to,0x400,e);
+        }
+        if (rtc_used && me==rtc_switcher) { g->rset=1; return 0; }
+        /* never while the RTC is off: nobody would turn it on again */
+        if (rtc_used && me==rtc_target && !G[rtc_switcher].rset && !nmi_step && rnd()%2) { g->rwait=2; g->r0=g->rgot; rtc_spin=1; return 0; }
+#endif
+        if (rtc_used && me==rtc_target) { g->rwait=1; g->r0=g->rgot; } return 0;
     default: return 0;
     }
 }
@@ -514,6 +611,9 @@ static void guest(unsigned n)
     if (cut_short) { e.exitcode=0x61; e.prepare=cut; } else for (;;) {
         if (table_sum()!=sum) die("the nested table changed while this vCPU is in guest mode");
         if (harness_nmi_pending) { e.exitcode=0x61; break; }
+#if HV_FORCED_EXIT
+        if (harness_timer_due()) { e.exitcode=0x60; ++forced; break; }
+#endif
         if (mode<7 && ((me && !(FIELD(UINT64,Cr0)&1)) || !G[me].lives)) begin_life(me,vmcb);
         const UINT32 ctl=FIELD(UINT32,0x60);
         if ((FIELD(UINT64,Flags)&0x200) && (ctl&0x100) && !spin_all) {
@@ -524,6 +624,9 @@ static void guest(unsigned n)
             }
         }
         if (mode<7 ? act(me,vmcb,frame,&e) : me ? start_code(me,vmcb,&e) : start_others(vmcb,frame,&e)) break;
+#if HV_FORCED_EXIT
+        harness_clock+=20; /* 2 us for a guest step: time passes without an exit too */
+#endif
         if (++steps>limit) die("the run does not end");
         if (rnd()%2) yield();
     }
@@ -557,6 +660,10 @@ static int setup(void)
         tlb_sum[s]=UINT64_MAX-1;
     }
     stock_cpu_bind_first(&stock_bsp,arena,HarnessXstateBytes,harness_xcr0);
+#if HV_FORCED_EXIT /* as run_standalone_l2: before the join. The others do it in StockSmpRunAp */
+    harness_processor=0;
+    if (harness_fexit_start(&stock_bsp)) return 0;
+#endif
     stock_vcpu_cold_first(&stock_vcpu0,arena);
     stock_vcpu0.vmcb=page0;
     { UINT8 *vmcb=page0;
@@ -569,6 +676,9 @@ static int setup(void)
     memset(G,0,sizeof G); memset(sent_req,0,sizeof sent_req); memset(got_req,0,sizeof got_req);
     memset(sent_ack,0,sizeof sent_ack); memset(got_ack,0,sizeof got_ack); memset(arrivals,0,sizeof arrivals); memset(expect,0,sizeof expect);
     done=all=up=spin_all=bad_stop=0; next_page=0; bad_fetches=0;
+#if HV_FORCED_EXIT
+    rtc_spin=0; rtc_switcher=(rtc_target+1)%cpus; nmi_step=0;
+#endif
     stock_dxe_registry_count=0;
     stock_apstart_grant_count=0;
     if (mode==5 || mode==6 || mode==8) {
@@ -596,7 +706,7 @@ static void run(unsigned m, UINT64 s)
 {
     mode=m; seed=s; state=s*UINT64_C(0x9e3779b97f4a7c15)+(m+4u*(unsigned)with_events)*1000003u+1; for (unsigned i=0;i<8;++i) (void)rnd();
     cpus=2+(unsigned)(rnd()%(Max-1)); rate=1+(unsigned)(rnd()%6); rounds=2+(unsigned)(rnd()%4); steps=0; limit=8000000;
-    trigger=300+rnd()%4000; stopper=(unsigned)(rnd()%cpus); rtc_used=m==1 && rnd()%8==0; rtc_target=(unsigned)(rnd()%cpus);
+    trigger=300+rnd()%4000; stopper=(unsigned)(rnd()%cpus); rtc_used=m==1 && rnd()%(HV_FORCED_EXIT ? 2 : 8)==0; rtc_target=(unsigned)(rnd()%cpus);
     if (!setup()) { fprintf(stderr,"no memory\n"); exit(1); }
     live=1;
     const char *stop=stock_board_join(&stock_board,&stock_bsp,&stock_vcpu0,arena,HARNESS_FEATURES,HarnessVector5);
@@ -632,6 +742,14 @@ int main(int argc, char **argv)
     }
     printf("  %llu #DB, %llu #GP, %llu repaired writes, %llu DR7 writes, %llu deliveries cut\n",
            (unsigned long long)traps,(unsigned long long)faults,(unsigned long long)repairs,(unsigned long long)dr_writes,(unsigned long long)cuts);
+#if HV_FORCED_EXIT
+    /* A pass without such an exit would say nothing about the forced exit. */
+    printf("  %llu guest runs ended by the board's timer\n",(unsigned long long)forced);
+    printf("  %llu RTC interrupts awaited while every guest computed, RTC turned off and on %llu times\n",
+           (unsigned long long)rtc_spins,(unsigned long long)rtc_switches);
+    printf("  %llu second NMIs taken while every guest computed\n",(unsigned long long)nmi_seconds);
+    if (!forced || !rtc_spins || !rtc_switches || !nmi_seconds) { fprintf(stderr,"a part of the forced exit's cases did not occur\n"); return 1; }
+#endif
     with_events=0; edits_seen=0; /* an event between two reports would end the record modes 5 and 6 are about */
     for (UINT64 s=from;s<from+seeds;++s) for (unsigned m=5;m<=6;++m) run(m,s);
     if (seeds>=100 && !refaults) { fprintf(stderr,"no fault came again after a lost right: mode 5 showed nothing\n"); return 1; }

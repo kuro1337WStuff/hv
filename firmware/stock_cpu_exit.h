@@ -133,13 +133,14 @@ static StockHvStats stock_wire_stats;
  * the exit may be emulated, else the static stop reason; reads only.
  * Refused: CPL above 0 (CPUID alone is also taken at CPL 3); an interrupted
  * delivery (EXITINTINFO.V) or a queued event (EVENTINJ.V); VM; an armed DR7
- * breakpoint at CPL 0; and an nRIP that is not a
- * plausible end of this instruction (2..15 bytes, 3 for MOV CR; canonical in
- * 64-bit code, inside the CS limit otherwise). Hardware NRIPS supplies the
- * length, never a firmware site table. An interrupt shadow and RFLAGS.TF are
- * not refused: the completion ends the one and delivers the trap of the
- * other (stock_event_insn_done). Nor is RFLAGS.RF: an instruction restarted
- * after a fault starts with it, because the processor sets it in the RFLAGS
+ * breakpoint at CPL 0; CS.L without EFER.LMA; and an nRIP that is not a
+ * plausible end of this instruction (2..15 bytes, 3 for MOV CR). Whether the
+ * next instruction can be fetched there is not asked (stock_exit_retire).
+ * Hardware NRIPS supplies the length, never a firmware site table. An
+ * interrupt shadow and RFLAGS.TF are not refused: the completion ends the one
+ * and delivers the trap of the other (stock_event_insn_done). Nor is RFLAGS.RF:
+ * an instruction restarted after a fault starts with it, because the processor
+ * sets it in the RFLAGS
  * image a fault pushes (APM vol. 2 §3.1.6, p. 517; §8.2.2, p. 713). It only
  * holds back instruction breakpoints, of which the guest can enable none,
  * and the completion clears it. */
@@ -151,11 +152,8 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
         return "INSTRUCTION EXIT WITH EVENT";
     if ((FIELD(UINT64,Flags)&0x20000u) || (cpl==0 && (FIELD(UINT64,Dr7)&0xff)))
         return "INSTRUCTION EXIT WITH DEBUG STATE";
-    UINT64 ip=FIELD(UINT64,Rip), next=FIELD(UINT64,NextRip);
-    UINT64 efer=FIELD(UINT64,GuestEfer);
-    int wide=(FIELD(UINT16,Cs+2)&0x200)!=0;
-    if ((wide && (!(efer&0x400) || (next>>47!=0 && next>>47!=0x1ffffu))) ||
-        (!wide && next>FIELD(UINT32,Cs+4)) || next<=ip || next-ip>15 || next-ip<(code==0x14?3u:2u))
+    const UINT64 bytes=stock_exit_insn_bytes(vmcb);
+    if (((FIELD(UINT16,Cs+2)&0x200) && !(FIELD(UINT64,GuestEfer)&0x400)) || bytes>15 || bytes<(code==0x14?3u:2u))
         return "NRIP OUT OF RANGE";
     return 0;
 }
@@ -255,8 +253,9 @@ static inline StockExitResult stock_exit_rdpmc(UINT8 *vmcb, UINT64 frame[14], co
  *   differs (p. 520), an LME change under paging (Table 14-5, p. 975).
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
  *   `HV:MSR:DENIED` / `HV:MSR:UNLISTED`; no guest register changes.
- * - A value the row refuses (Canonical, Pat, the MBZ bits of APIC_BASE) is
- *   the same #GP(0) with `HV:MSR:DENIED`: the register and RIP stay.
+ * - A value the row refuses (Canonical, DebugCtl, Pat, the MBZ bits of
+ *   APIC_BASE) and any write of a ReadOnly row is the same #GP(0) with
+ *   `HV:MSR:DENIED`: the register and RIP stay.
  * A refused precondition, EXITINFO1 above 1, a Stop write or an exit for a
  * Pass row is a Terminal verdict that changes nothing. Advance on success. */
 static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], StockMsrBank *bank, UINT64 tsc_base,
@@ -302,6 +301,7 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_advance();
     }
     if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
+    if (row->write==StockMsrWriteReadOnly) return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==value) {
         HV_LOG_CPU( ++bank->same_writes; bank->same_msr=msr; );
         return stock_exit_advance();
@@ -311,6 +311,7 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_terminal("MSR WRITE REFUSED","UNH");
     /* The processor's own check of the value, before anything is stored. */
     if ((row->write==StockMsrWriteCanonical && !stock_canonical48(requested)) ||
+        (row->write==StockMsrWriteDebugCtl && (requested&STOCK_MSR_DEBUGCTL_MBZ)) ||
         (row->write==StockMsrWritePat && !stock_msr_pat_legal(requested)))
         return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     if (row->backing==StockMsrVmcb) FIELD(UINT64,row->where)=requested&row->value;
