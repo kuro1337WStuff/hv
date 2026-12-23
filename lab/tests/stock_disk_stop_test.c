@@ -87,6 +87,25 @@ void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstate
 const UINT64 StockDlGateTargets[StockFexitGates]={1};
 void StockDlWindow(StockFexitCounts *counts) { (void)counts; }
 #endif
+/* The end of a run on the machine, over the real board and backend: only its
+ * disk step is reached here. stock_machine_end_test.c has the other steps, with
+ * a stand-in for the disk. */
+typedef wchar_t CHAR16;
+typedef UINTN EFI_STATUS;
+typedef struct { UINT32 a; UINT16 b, c; UINT8 d[8]; } EFI_GUID;
+typedef enum { EfiResetCold, EfiResetWarm, EfiResetShutdown } EFI_RESET_TYPE;
+#define EFI_SUCCESS 0
+#define EFI_VARIABLE_NON_VOLATILE 1
+#define EFI_VARIABLE_BOOTSERVICE_ACCESS 2
+#define EFI_VARIABLE_RUNTIME_ACCESS 4
+typedef struct {
+    EFI_STATUS (*GetVariable)(CHAR16 *, EFI_GUID *, UINT32 *, UINTN *, void *);
+    EFI_STATUS (*SetVariable)(CHAR16 *, EFI_GUID *, UINT32, UINTN, void *);
+    void (*ResetSystem)(EFI_RESET_TYPE, EFI_STATUS, UINTN, void *);
+} EFI_RUNTIME_SERVICES;
+#define COM1 0x3f8
+static __declspec(noreturn) void fail(const char *reason) { (void)reason; for (;;) _mm_pause(); }
+#include "../../firmware/stock_machine_end.h"
 #pragma warning(pop)
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
@@ -151,6 +170,10 @@ int main(void)
     serial[0]=0;
     /* The failed one has a line of its own. */
     CHECK(!stock_disk_report(&board,NULL) && is(serial,"HV:NVME:FLUSHERROR:ST=0000000000000002\r\n"));
+    /* So has the flush before a reset of the machine, and nothing is reset. */
+    serial[0]=0; complete(0x80);
+    CHECK(is(stock_machine_end(NULL,"GUEST RESET CF9",0),"RESET DISK FLUSH") && onvme_ready && !onvme_lost);
+    CHECK(is(serial,"HV:NVME:FLUSHERROR:ST=0000000000000080\r\n"));
     /* Four of each kind in a run, counted apart: many failed reads do not hide a failed flush. */
     serial[0]=0;
     for (unsigned i=0;i<6;++i) { complete(0x4281); CHECK(stock_disk_rw(StockDiskRead,0x100+i,1,buffer)==StockDiskUnread); }
@@ -167,7 +190,6 @@ int main(void)
     serial[0]=0;
     CHECK(!stock_disk_report(&board,NULL));
     CHECK(is(serial,"HV:NVME:FLUSHERROR:ST=0000000000000080\r\n"
-                    "HV:NVME:FLUSHERROR:ST=0000000000000080\r\n"
                     "HV:NVME:FLUSHERROR:ST=0000000000000080\r\n"));
     serial[0]=0;
 
@@ -206,6 +228,8 @@ int main(void)
     CHECK(stock_disk_rw(StockDiskRead,9,1,buffer)==StockDiskLost); /* refused after a loss: still lost */
     CHECK(is(stock_disk_report(&board,NULL),"DISK TIMEOUT"));
     CHECK(is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
+    /* A reset asked for after that keeps the loss as its stop. */
+    CHECK(is(stock_machine_end(NULL,"GUEST RESET CF9",0),"DISK TIMEOUT"));
 
 #if HV_DBG_DISK
     /* The same loss by a probe read before the board starts: stock_board_cold

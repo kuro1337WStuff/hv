@@ -286,7 +286,8 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
 }
 
 #if (defined(HV_EVENT_FIXTURE) || (defined(HV_TSC_PROBE) && HV_TSC_PROBE) || \
-     (defined(HV_FEXIT_EVENTS) && HV_FEXIT_EVENTS) || (defined(HV_BREAKPOINTS) && HV_BREAKPOINTS)) && defined(HV_STOCK_UEFI)
+     (defined(HV_FEXIT_EVENTS) && HV_FEXIT_EVENTS) || (defined(HV_BREAKPOINTS) && HV_BREAKPOINTS) || \
+     (defined(HV_RESET_FIXTURE) && HV_RESET_FIXTURE)) && defined(HV_STOCK_UEFI)
 #include "hv_config.h"
 /* ---- firmware glue: the cold stock VMCB starts in the fixture ---- */
 
@@ -313,8 +314,9 @@ extern const UINT8 EfStiStart[], EfStiEnd[], EfStiStubs[], EfStiStoreSite[];
 extern const EventFixtureGate EfStiGates[], EfStiGatesEnd[];
 
 /** Replace the reset state of the cold stock BSP by the fixture guest.
- * The tsc-probe, fexit-events and breakpoints images start blobs of their own
- * (tsc_probe_guest.asm, fexit_guest.asm, breakpoint_guest.asm) the same way.
+ * The tsc-probe, fexit-events, breakpoints and reset-fixture images start blobs
+ * of their own (tsc_probe_guest.asm, fexit_guest.asm, breakpoint_guest.asm,
+ * reset_guest.asm) the same way.
  *
  * Call once, after w01_reset_state, stock_cpu_controls and the cold flash
  * and NPT audit, before the first VMRUN; BSP stopped. `vmcb` is the

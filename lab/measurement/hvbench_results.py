@@ -419,7 +419,8 @@ SERIAL_VCPU = re.compile('HV:XPROF:VCPU:ID=([0-9A-F]{16}):EXITS=([0-9A-F]{16}):H
 SERIAL_END = re.compile('HV:XPROF:END:ROWS=([0-9A-F]{16})')
 SERIAL_NOTE = re.compile('HV:XPROF:NOTE:M=([0-9A-F]{16}):V=([0-9A-F]{16})')
 SERIAL_WIRE = re.compile('HV:WIRE:RCX=([0-9A-F]{16}):R10=([0-9A-F]{16}):RAX=([0-9A-F]{16}):')
-STOP_MARKERS = re.compile('HV:(STOCK:STOP|SMP:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
+# The end of a run: a stop, or the machine's reset or power-off that the guest asked for (FIRMWARE is the line before it).
+STOP_MARKERS = re.compile('HV:(STOCK:(STOP|FAIL|FIRMWARE|RESET|POWEROFF)|SMP:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
 # A disk command the drive failed. No stop, but the guest may have reported a failed flush as done.
 DISK_ERRORS = re.compile('HV:NVME:(ERROR|FLUSHERROR):')
 SERIAL_BOOT = re.compile(r'HV:STOCK:RUN(?![\w:])')  # printed once per boot, when the run loop is entered

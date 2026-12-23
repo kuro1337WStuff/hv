@@ -21,7 +21,7 @@
 #include "stock_dxe_admit.h"
 #include "stock_pei_admit.h"
 #include "stock_flash_noop.h"
-#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS
+#if defined(HV_EVENT_FIXTURE) || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS || HV_RESET_FIXTURE
 #include "event_fixture.h" /* opt-in guest for this board; see run_standalone_l2 */
 #endif
 #ifdef HV_SMP_FIXTURE
@@ -75,6 +75,11 @@ extern const EventFixtureGate TscGates[], TscGatesEnd[];
 /* fexit_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
 extern const UINT8 FxStart[], FxEnd[];
 extern const EventFixtureGate FxGates[], FxGatesEnd[];
+#endif
+#if HV_RESET_FIXTURE
+/* reset_guest.asm: the same. */
+extern const UINT8 RfStart[], RfEnd[];
+extern const EventFixtureGate RfGates[], RfGatesEnd[];
 #endif
 #if HV_BREAKPOINTS
 /* breakpoint_guest.asm: the blob and its IDT gate table, data for event_fixture_cold. */
@@ -1060,8 +1065,17 @@ static StockExitResult stock_handle_npf(void *context, UINT8 *vmcb, UINT64 frame
     return stop ? stock_exit_terminal(stop,0) : stock_exit_resume();
 }
 
+/** The outcome of a served port access: resume, or the stop of the reset, the
+ * power-off or the sleep state that the write asked for. */
+static StockExitResult stock_port_served(const StockPeiPorts *board)
+{
+    const char *stop=stock_power_stop(board->power);
+    return stop ? stock_exit_terminal(stop,0) : stock_exit_resume();
+}
+
 /** IOIO (7Bh): stock_port_exit decodes EXITINFO1 and retires through
- * EXITINFO2 itself, so success is Resume. A refusal logs `HV:IOFAIL` with
+ * EXITINFO2 itself, so success is Resume, unless the write asked for a reset
+ * or a power-off (stock_port_served). A refusal logs `HV:IOFAIL` with
  * the decoder's reason (`:WHY=`) and stops; it is never skipped. An access
  * that enables the RTC's periodic interrupt while its flag stands raises it at
  * once (MC146818A data sheet, physical p. 12). */
@@ -1087,7 +1101,7 @@ static StockExitResult stock_handle_ioio(void *context, UINT8 *vmcb, UINT64 fram
             if (c->cpu->kick_blocked) return stock_exit_terminal("IPI PENDING",0);
 #endif
         }
-        return stock_exit_resume();
+        return stock_port_served(board);
     }
     stock_uart("HV:IOFAIL="); stock_uart_hex(FIELD(UINT64,Info1)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rax)); stock_uart(":"); stock_uart_hex(FIELD(UINT64,Rip));
     stock_uart(":I2="); stock_uart_hex(FIELD(UINT64,Info2));
@@ -1468,7 +1482,10 @@ static StockExitResult stock_handle_tlb_insn(void *context, UINT8 *vmcb, UINT64 
 }
 
 /** SHUTDOWN (7Fh): the guest triple-faulted. Terminal, with the IDT/code/
- * stack dump of stock_exit_mark. The guest is not reset. */
+ * stack dump of stock_exit_mark. With HV_TRIPLE_FAULT_RESET the machine is reset
+ * after it (stock_machine_end.h). The save area is undefined after this exit (APM
+ * vol. 2, 24593 Rev. 3.46, §15.14.3, physical p. 1009), so the registers in the
+ * dump need not be the guest's last ones. */
 static StockExitResult stock_handle_shutdown(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     (void)context; (void)vmcb; (void)frame;
@@ -1937,6 +1954,7 @@ static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v,
         stock_uart_hex(smp->slot_of[k]);
         stock_uart(":MARK="); stock_uart_hex(stock_smp_mark(smp->slot_of[k]));
     }
+    board->stop.silent=(uint32_t)silent;
     if (silent) stock_uart("\r\n");
 #if HV_FORCED_EXIT
     /* What the others had to say about their timers. Only of a parked one: its
@@ -2949,6 +2967,13 @@ static const char *run_standalone_l2(void *reservation)
      * the forced-exit guest (fexit_fixture.h). */
     reason=event_fixture_cold(v->vmcb,arena,FxStart,(UINTN)(FxEnd-FxStart),FxGates,(UINTN)(FxGatesEnd-FxGates),EF_MODE_RUN);
     if (reason) return reason;
+#endif
+#if HV_RESET_FIXTURE
+    /* build.cmd ... reset-fixture[-...]: the audited cold board starts in the
+     * guest that asks for a reset; RCX is the way it takes. */
+    reason=event_fixture_cold(v->vmcb,arena,RfStart,(UINTN)(RfEnd-RfStart),RfGates,(UINTN)(RfGatesEnd-RfGates),EF_MODE_RUN);
+    if (reason) return reason;
+    *stock_cpu_gpr(v->vmcb,v->frame,1)=HV_RESET_FIXTURE;
 #endif
 #if HV_BREAKPOINTS
     /* build.cmd ... breakpoints[-negative]: the audited cold board starts in

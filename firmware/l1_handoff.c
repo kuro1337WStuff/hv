@@ -1,4 +1,6 @@
-/* BSP-only, x64 Gen2 lab image. The post-exit side receives no EFI pointers. */
+/* BSP-only, x64 Gen2 lab image. The post-exit side receives no EFI pointers,
+ * except the stock board's: it ends a run with the runtime services
+ * (stock_machine_end.h). */
 #include <Uefi.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/BlockIo.h>
@@ -458,6 +460,10 @@ __declspec(noinline) static void *take_pages(UINTN count)
     return (void *)start;
 }
 
+#if defined(HV_STOCK_UEFI) && HV_GUEST_RESET
+#include "stock_machine_end.h"
+#endif
+
 __declspec(noreturn) void L1OwnedMain(void)
 {
     volatile UINTN stack_probe = 0;
@@ -508,7 +514,11 @@ __declspec(noreturn) void L1OwnedMain(void)
         );
     }
     stock_uart("HV:STOCK:RUN\r\n");
+#if HV_GUEST_RESET
+    const char *stock_end=stock_run_to_the_end(reservation);
+#else
     const char *stock_end=run_standalone_l2(reservation);
+#endif
     screen("L1 STOCK UEFI STOP",stock_end,0xff00ff);
     stock_uart("HV:STOCK:STOP:");
     stock_uart(stock_end);
@@ -778,8 +788,12 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     const char *media_error=linux_read_media(image,st,linux_stage((UINT8 *)(UINTN)owned_base));
     if (media_error) fail(media_error);
 #endif
+#if defined(HV_STOCK_UEFI) && HV_GUEST_RESET
+    stock_machine_keep(st->RuntimeServices);
+#endif
     L1PrepareIdt();
-    /* Nothing below this point calls EFI except GetMemoryMap/ExitBootServices.
+    /* Nothing below this point calls EFI except GetMemoryMap/ExitBootServices,
+     * and the runtime services at the end of a run (stock_machine_end.h).
      * The fixed map buffer also survives a partially completed EFI shutdown. */
     for (unsigned attempt = 0; attempt < 8; ++attempt) {
         UINTN bytes = sizeof(map_storage), key, stride;

@@ -75,7 +75,24 @@ typedef struct {
 #endif
     StockDiskRw disk_rw;
     AhciState ahci;
+    uint8_t reset_control; /* port CF9h, bits 3:1 as last written */
+    uint8_t power;         /* StockPowerRequest: set by the port write that asked, never cleared */
 } StockPeiPorts;
+
+/** What a port write asked the machine for. */
+typedef enum { StockPowerNone=0, StockPowerCf9, StockPowerKbc, StockPowerPort92, StockPowerOff, StockPowerSleep } StockPowerRequest;
+/** The board's stop for a request; NULL for none. */
+static inline const char *stock_power_stop(uint8_t power)
+{
+    switch (power) {
+    case StockPowerNone: return 0;
+    case StockPowerCf9: return "GUEST RESET CF9";
+    case StockPowerKbc: return "GUEST RESET KBC";
+    case StockPowerPort92: return "GUEST RESET PORT92";
+    case StockPowerOff: return "GUEST POWEROFF";
+    default: return "GUEST SLEEP STATE";
+    }
+}
 
 /** Cold initializer of a one-vCPU board; no board clock or host interrupt
  * controller is inherited. */
@@ -345,12 +362,26 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
     if (!board->ram || !board->ram->backing_pa) return 0;
     /* PlatformMiscInitialization (edk2 556dcfb4) does IoOr8(0x92,BIT1).
      * This board's guest-physical decode already distinguishes bit 20. Report
-     * that state; only its idempotent byte write is supported. Never mask
-     * addresses, pulse reset (bit 0), or forward a write to the host. */
+     * that state; a byte write that keeps it is supported. Never mask addresses
+     * or forward a write to the host. Bit 0 reads 0, so writing it as 1 is the
+     * edge that resets the processor (Intel ICH9, 316972-004, physical pp. 156
+     * and 485). */
     if (port == 0x92) {
         if (bytes != 1) return 0;
-        if (!input) return (uint8_t)*value == 2;
+        if (!input) {
+            if (*value & 1u) { board->power = StockPowerPort92; return 1; }
+            return (uint8_t)*value == 2;
+        }
         *value = 2;
+        return 1;
+    }
+    /* Reset control: bit 2 going from 0 to 1 resets, bits 1 and 3 choose how
+     * (ICH9, physical p. 486). Byte access only: the wider ports here are the
+     * PCI address register. */
+    if (port == 0xcf9 && bytes == 1) {
+        if (input) { *value = board->reset_control; return 1; }
+        if ((*value & 4u) && !(board->reset_control & 4u)) board->power = StockPowerCf9;
+        board->reset_control = (uint8_t)(*value & 0x0eu);
         return 1;
     }
     /* SEC masks both PICs before programming the xAPIC; later firmware and
@@ -385,7 +416,25 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
             }
             if (off==0x00) { if (input) *value=0; return 1; } /* PM1_STS read-only/w1c */
             if (off==0x02 && bytes==2) { if (input) *value=board->pm1_en; else board->pm1_en=(uint16_t)*value; return 1; }
-            if (off==0x04 && bytes==2) { if (input) *value=board->pm1_cnt; else board->pm1_cnt=(uint16_t)*value; return 1; }
+            if (off>=0x04 && off<0x08) {
+                /* PM1_CNT, 32 bits. SLP_EN (bit 13) is write-only and enters the
+                 * state of SLP_TYP (bits 12:10): 111b is soft off, 000b the
+                 * working state (ICH9, physical p. 507). The pinned firmware
+                 * (edk2 556dcfb4) turns the machine off with 000b. Read as 0:
+                 * SLP_EN, GBL_RLS (bit 2, the same page) and the reserved bits
+                 * 15:14 (ACPI 6.6, physical p. 153). */
+                const unsigned shift=(off-4u)*8u;
+                const uint32_t mask=(bytes==4?UINT32_MAX:(UINT32_C(1)<<(bytes*8u))-1u);
+                if (input) { *value=((uint32_t)board->pm1_cnt>>shift)&mask; return 1; }
+                const uint32_t written=(*value&mask)<<shift;
+                const uint32_t now=((uint32_t)board->pm1_cnt&~(mask<<shift))|written;
+                board->pm1_cnt=(uint16_t)(now&~0xe004u);
+                if (written&0x2000u) {
+                    const uint32_t type=(now>>10)&7u;
+                    board->power=type==0u || type==7u ? StockPowerOff : StockPowerSleep;
+                }
+                return 1;
+            }
             if (off==0x20 || off==0x22) { if (input) *value=0; return 1; } /* GPE0_STS/EN */
             if (input) *value=0;
             return 1;
@@ -411,6 +460,9 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
     if (port==0x60 || port==0x64) {
         if (bytes!=1) return 0;
         if (input) *value = (port==0x64) ? 0x1c : 0x00;
+        /* Command FEh pulses the processor's reset line (the pinned firmware's
+         * warm reset; the chipset's side is ICH9, physical p. 75). */
+        else if (port==0x64 && (uint8_t)*value==0xfeu) board->power = StockPowerKbc;
         return 1;
     }
     /* Legacy COM2/COM3/COM4 probes: these UARTs are absent on the board;
