@@ -279,6 +279,13 @@ static int answers(AhciState *a)
     odd_call=~0u;
     CHECK(sized(ReadDmaExt,1,0x1000,1,512,512,a) && store(a,0x108,Fis) && store(a,0x138,1));
     CHECK(load(a,0x120)==0x50 && guest[Fis+0x42]==0x50 && !guest[Fis+0x43]);
+    /* An HBA reset leaves both addresses of the port: a command works after it
+     * without a new PxCLB and PxFB, and nothing is written at address 40h. */
+    CHECK(store(a,0x104,3) && store(a,0x10c,5) && store(a,0x04,1) && load(a,0x100)==List && load(a,0x104)==3 &&
+          load(a,0x108)==Fis && load(a,0x10c)==5 && !load(a,0x118));
+    memset(guest+Fis,0xee,0x100); memset(guest,0xee,0x100);
+    CHECK(store(a,0x104,0) && store(a,0x10c,0) && store(a,0x118,0x11) && store(a,0x138,1) && a->last_ok);
+    CHECK(guest[Fis+0x40]==0x34 && guest[0x40]==0xee);
     /* Not received: FRE clear, or an area that is no guest memory. */
     memset(guest+Fis,0xee,0x100);
     CHECK(sized(0x00,0,0,1,512,512,a) && store(a,0x108,Fis) && store(a,0x118,1) && store(a,0x138,1));

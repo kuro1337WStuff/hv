@@ -367,7 +367,13 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
     }
     uint32_t v=*value;
     if (off==0x04) {
-        if (v&1u) { ahci_zero8(a,sizeof(*a)); a->pxcmd=0; a->pxtfd=0x50; a->pxssts=0x123; }
+        if (v&1u) {
+            /* The two addresses of the port survive (AHCI 1.3.1, physical p. 115): the
+             * next Register FIS goes where the guest said, not to address 40h. */
+            const uint32_t clb=a->pxclb, clbu=a->pxclbu, fb=a->pxfb, fbu=a->pxfbu;
+            ahci_zero8(a,sizeof(*a)); a->pxcmd=0; a->pxtfd=0x50; a->pxssts=0x123;
+            a->pxclb=clb; a->pxclbu=clbu; a->pxfb=fb; a->pxfbu=fbu;
+        }
         else a->ghc=v & ~1u;
     } else if (off==0x08) {
         /* A cause that is still pending in PxIS sets the bit again (AHCI
