@@ -3,7 +3,9 @@ built by firmware/smp_fixture.h) with Unicorn, as two virtual processors over
 one memory, against a small model of the stock board.
 
 Run from the worktree root inside a vcvars64 prompt:
-    python -B lab/tests/smp_fixture_replay.py
+    python -B lab/tests/smp_fixture_replay.py [unittest arguments]
+Without arguments it runs every test, several at a time in processes of their
+own; with any it is unittest.main, one test after another.
 The test assembles both variants of the guest with ml64 and builds a small
 program with cl that links the guest, calls smp_fixture_build and writes the
 image, also those of the four negative images, which differ in their pages
@@ -34,11 +36,14 @@ a real NMI or wake arrives; the nested walk; real time
 vector x 1000h, as the MultiProcessor Specification 1.4 (B.4.2) says.
 """
 import ctypes
+import io
+import os
 import shutil
 import struct
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import unicorn as uc
@@ -1175,10 +1180,37 @@ class Replay(unittest.TestCase):
 
 
 def setUpModule():
-    """Build every variant once."""
-    for variant in MODES:
-        IMAGES[variant] = build(variant)
+    """Build every variant once; a process of run_all has them already."""
+    if not IMAGES:
+        for variant in MODES:
+            IMAGES[variant] = build(variant)
+
+
+def take_images(images):
+    """Start of a process of run_all: use the images the first process built."""
+    IMAGES.update(images)
+
+
+def run_one(name):
+    """Run one test of Replay in this process: (passed, what unittest prints)."""
+    if not IMAGES:
+        raise RuntimeError('no images: processes that build them write the same files')
+    out = io.StringIO()
+    done = unittest.TextTestRunner(out).run(unittest.TestSuite([Replay(name)]))
+    return done.wasSuccessful() and done.testsRun == 1 and not done.skipped, out.getvalue()
+
+
+def run_all():
+    """Run every test of Replay in processes that share the images built here.
+    Print what each failing one prints. True: all passed."""
+    setUpModule()
+    names = unittest.defaultTestLoader.getTestCaseNames(Replay)
+    with ProcessPoolExecutor(min(8, os.cpu_count() or 1), initializer=take_images, initargs=(IMAGES,)) as pool:
+        failed = [text for passed, text in pool.map(run_one, names) if not passed]
+    print(*failed, sep='\n', end='')
+    print('Ran %d tests in processes: %s' % (len(names), 'FAILED (%d)' % len(failed) if failed else 'OK'))
+    return bool(names) and not failed
 
 
 if __name__ == '__main__':
-    sys.exit(unittest.main())
+    sys.exit(unittest.main() if len(sys.argv) > 1 else not run_all())

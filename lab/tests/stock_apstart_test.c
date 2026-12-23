@@ -452,10 +452,12 @@ static int audit(void)
 
 /* The two authored blocks of the PEI phase: the sealed PEI Core shadow across
  * a 2 MiB boundary, and one admitted image in the StockPePt block, with code
- * from its second page on and data around it. */
+ * from its second page on. Its writable section begins in the last page with
+ * code. */
 #define Shadow UINT64_C(0x1ffc000)
 #define Image UINT64_C(0x7fc15000)
 #define ImageCode (Image+0x1000)
+#define ImageData (Image+0x19800)
 static void split(UINT64 block, UINTN table, UINT64 from, UINT64 to)
 {
     for (unsigned i=0;i<512;++i) {
@@ -472,7 +474,7 @@ static void pei_blocks(void)
     split(0x7fc00000,StockPePt,ImageCode,Image+0x1a000);
     StockPeRecord *images=stock_pe_record(ctl);
     images->count=1;
-    images->image[0]=(StockPeImage){Image,Image+0x25000,ImageCode,Image+0x1a000};
+    images->image[0]=(StockPeImage){Image,Image+0x25000,ImageCode,Image+0x1a000,ImageData,Image+0x1b000};
 }
 static int sealed_shadow(void)
 {
@@ -480,22 +482,18 @@ static int sealed_shadow(void)
     CHECK(!cold()); pei_blocks(); CHECK(owned());
     startup(1,0x9f);
     CHECK(fetch(1,First) && owned());
-    /* The page before the shadow and one in the image's block; not the shadow. */
+    /* The page before the shadow and one in the image's block. */
     flat_at(1,Shadow-0x1000); CHECK(fetch(1,Shadow-0x1000) && rights(Shadow-0x1000)==5 && owned());
     flat_at(1,0x7fc01000); CHECK(fetch(1,0x7fc01000) && rights(0x7fc01000)==5 && owned());
-    for (UINT64 at=Shadow;at<Shadow+0x8000;at+=0x7000) {
-        const unsigned granted=stock_apstart_grant_count; const UINT64 before=table_hash();
-        flat_at(1,at); exits(1,FETCH,at);
-        CHECK(!asked(1) && !stop && granted==stock_apstart_grant_count && before==table_hash());
-    }
     /* A store to the shadow still stops by its name. */
     exits(0,WRITE,Shadow+0x7090); CHECK(stock_shadow_write_stop(vmcb,ctl));
     exits(0,WRITE,First); CHECK(!stock_shadow_write_stop(vmcb,ctl));
     /* The shadow may not be writable. */
     *leaf_of(Shadow)|=2; CHECK(!owned()); *leaf_of(Shadow)&=~2ull; CHECK(owned());
-    /* An admitted image: a store may have changed its code; its data may not be
-     * executable, also when the record names the page. */
-    *leaf_of(ImageCode)|=2; CHECK(owned()); *leaf_of(ImageCode)&=~2ull;
+    /* An admitted image: code is writable only in the page that holds data too;
+     * its data may not be executable, also when the record names the page. */
+    *leaf_of(ImageData)|=2; CHECK(owned()); *leaf_of(ImageData)&=~2ull;
+    *leaf_of(ImageCode)|=2; CHECK(!owned()); *leaf_of(ImageCode)&=~2ull; CHECK(owned());
     stock_apstart_grants[stock_apstart_grant_count++]=(StockApstartGrant){(UINT32)(Image>>12),1};
     CHECK(owned());
     *leaf_of(Image)=(stock_ram.backing_pa+Image)|5; CHECK(!owned());
@@ -540,11 +538,19 @@ static int pei_volume(void)
  * stock_firmware_image_test.c's subject. */
 #define Hob UINT64_C(0x11100000)
 #define Loaded UINT64_C(0x7e010000) /* an image of two pages, loaded and not entered */
+/* The owners stock_page_exit() asks for a store in 64-bit code, without that of
+ * later images, which it asks outside the phase only. */
+static BOOLEAN stored(unsigned k)
+{
+    UINT8 *vmcb=pages[k];
+    return (stock_firmware_phase(ctl) && stock_lazy_long_profile(vmcb) && stock_firmware_store(vmcb,ctl,&vcpu[k].lazy)) ||
+           stock_lazy_write_page(vmcb,ctl,&vcpu[k].lazy);
+}
 static BOOLEAN written_by_first(UINT64 at)
 {
     UINT8 *vmcb=pages[0];
     exits(0,WRITE,at); FIELD(UINT64,Rip)=0x200000;
-    return stock_lazy_write_page(vmcb,ctl,&vcpu[0].lazy) && flush(0);
+    return stored(0) && flush(0);
 }
 static int begin_phase(void)
 {
@@ -592,21 +598,22 @@ static int firmware_phase(void)
     paged_at(1,0x40007a);
     CHECK(fetch(1,High) && rights(High)==5 && stock_apstart_grant_count==3);
 
-    /* Pages of an image: loaded only, and admitted. */
-    for (unsigned n=0;n<3;++n) {
-        const UINT64 at[3]={Loaded+0x10,Loaded+0x1010,Image+0x10}, before=table_hash();
+    /* Pages of an image: loaded only, admitted, and the sealed PEI core. */
+    for (unsigned n=0;n<5;++n) {
+        const UINT64 at[5]={Loaded+0x10,Loaded+0x1010,Image+0x10,Shadow,Shadow+0x7000}, before=table_hash();
         flat_at(1,at[n]); exits(1,FETCH,at[n]);
         CHECK(!asked(1) && !stop && before==table_hash() && stock_apstart_grant_count==3);
     }
     flat_at(1,Loaded+0x2000); CHECK(fetch(1,Loaded+0x2000) && rights(Loaded+0x2000)==5 && owned());
 
-    /* The core is admitted: a written start page stays executable again, and
-     * memory that only looks like an image is no longer refused. */
+    /* The core is admitted: a written start page stays executable again, and no
+     * memory is refused for the image in it: loaded, admitted or the PEI core. */
     stock_pe_record(ctl)->core=Image;
     CHECK(!stock_firmware_phase(ctl));
     CHECK(written_by_first(First+0x58) && rights(First)==7 && owned());
     flat_at(1,Loaded+0x10); CHECK(fetch(1,Loaded+0x10));
-    flat_at(1,Image+0x10); exits(1,FETCH,Image+0x10); CHECK(!asked(1) && !stop);
+    flat_at(1,Image+0x10); CHECK(fetch(1,Image+0x10) && rights(Image)==5);
+    flat_at(2,Shadow+0x10); CHECK(fetch(2,Shadow+0x10) && rights(Shadow)==5);
     return 0;
 }
 
@@ -619,7 +626,7 @@ static const char *page_fault(unsigned k, UINT64 info, UINT64 gpa)
     exits(k,info,gpa);
     const char *named=stock_npf_gate(vmcb,ctl,&vcpu[k].npf_retry,&done);
     if (done) return named;
-    if (info==WRITE && stock_lazy_write_page(vmcb,ctl,&vcpu[k].lazy)) return 0;
+    if (info==WRITE && stored(k)) return 0;
     return asked(k) ? stop : "NESTED PAGE FAULT";
 }
 static void long_at(unsigned k, UINT64 at)

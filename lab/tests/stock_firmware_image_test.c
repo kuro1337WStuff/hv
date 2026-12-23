@@ -106,7 +106,7 @@ static Q35LowRam stock_ram;
 enum { Pins=sizeof stock_image_pins/sizeof stock_image_pins[0] };
 #else
 #pragma include_alias("stock_pei_pins.h", "hv_config.h")
-enum { Pins=3 };
+enum { Pins=4 };
 static W01ExecPagePin stock_pei_exec_pins[1];
 static StockImagePin stock_image_pins[Pins];
 #endif
@@ -578,6 +578,12 @@ static int described_core(void)
     name="translation"; CHECK(!phase()); place_core(bases[2]);
     put64(dram+TABLES+0x3000+8*((0x7fa00000ull>>21)&511),0x7f800083ull); /* the first block of the image is mapped elsewhere */
     CHECK(refused(fetch(entry_of(core,bases[2])),CORE_STOP,"TRANSLATION"));
+    /* The same behind the entry: every page counts, not the first alone. */
+    name="translation of the last pages"; CHECK(!phase());
+    { const UINT64 split=0x7fc00000ull, at=split-((stock_image_pins[core].entry&~0xfffull)+0x4000);
+      place_core(at); CHECK(entry_of(core,at)<split && at+pages(core)>split);
+      put64(dram+TABLES+0x3000+8*((split>>21)&511),0x7f800083ull);
+      CHECK(refused(fetch(entry_of(core,at)),CORE_STOP,"TRANSLATION")); }
     name="no room for the image"; CHECK(!phase()); place_core(base); stock_pe_record(arena)->count=STOCK_PE_IMAGES;
     CHECK(refused(fetch(entry),CORE_STOP,"TABLE"));
     name="image in the first block"; CHECK(!phase()); place_core(0x100000ull); /* split for the PC hole, by no owner of images */
@@ -705,17 +711,24 @@ static int outside_phase(void)
     CHECK(!fetch(entry) && !stock_firmware_phase(arena));
     CHECK(!fetch(page+0x10) && rights(page)==5 && !strstr(serial,"HV:FWIMAGE"));
 
-    /* The audit accepts the table with the core in it, so the write to the PEI
-     * core's sealed pages stops by name here too, not only before the core. */
-    name="sealed shadow after the core"; CHECK(!phase()); place_core(base);
-    CHECK(!fetch(entry) && stock_npt_owned(vmcb,arena,FALSE));
-    { const char *stop=store(SHADOW+0x7000,entry); CHECK(stop && !strcmp(stop,"SEALED SHADOW WRITE")); }
+    /* The sealed pages of the PEI core: a write stops by name until the DXE
+     * core is admitted, and is an ordinary one from then on, whether or not a
+     * page of no image has run in between. */
+    const unsigned n=core?0:1;
+    name="sealed shadow in the phase"; CHECK(!phase()); place(n,MODULE_AT(n)); CHECK(!fetch(entry_of(n,MODULE_AT(n))));
+    { const char *stop=store(SHADOW+0x7000,entry_of(n,MODULE_AT(n)));
+      CHECK(stop && !strcmp(stop,"SEALED SHADOW WRITE") && rights(SHADOW+0x7000)==5); }
+    for (unsigned other=0;other<2;++other) {
+        name="former PEI core after the phase"; CHECK(!phase()); place_core(base); CHECK(!fetch(entry));
+        if (other) CHECK(!fetch(page+0x10));
+        CHECK(!store(SHADOW+0x7000,entry) && rights(SHADOW+0x7000)==7 && rights(SHADOW)==5);
+    }
 
-    /* A store into the core's code: served, the page stays executable, and
-     * the audit still accepts the table. */
-    name="store into the core"; CHECK(!store(entry&~0xfffull,entry+0x10) && rights(entry)==7);
-    CHECK(stock_npt_owned(vmcb,arena,FALSE));
-    { const char *stop=store(SHADOW+0x7000,entry); CHECK(stop && !strcmp(stop,"SEALED SHADOW WRITE")); }
+    /* A store into the core's code after its admission: served, the page stays
+     * executable, and the core stays in the record. */
+    name="store into the core"; CHECK(!phase()); place_core(base); CHECK(!fetch(entry));
+    CHECK(!store(entry&~0xfffull,entry+0x10) && rights(entry)==7);
+    CHECK(stock_pe_record(arena)->core==base && stock_pe_record(arena)->count==1 && !strstr(serial,"HV:FWIMAGE"));
     return 0;
 }
 
@@ -743,24 +756,34 @@ static int volume_owner(void)
     return 0;
 }
 
-/* A store into a page the phase holds read and execute. The lazy owner serves
- * it in plain 64-bit code. With TF set, or from a vCPU that is not in long
- * mode, no owner takes it and the run stops by name at the first exit: nothing
- * is stored, RIP stays and the page keeps its rights. */
+/* The page of image `n` at `base` that holds code and writable data, or 0. */
+static UINT64 shared_page(unsigned n, UINT64 base)
+{
+    UINT32 size;
+    const UINT32 code=section_at(n,0x20000000u,&size), last=(code+size-1)&~0xfffu, data=section_at(n,0x80000000u,&size)&~0xfffu;
+    return last==data ? base+data : 0;
+}
+
+/* A store of an image into its own data, which lie in a page the phase holds
+ * read and execute: served in plain 64-bit code. With TF set, or from a vCPU
+ * that is not in long mode, no owner takes it and the run stops by name at the
+ * first exit: nothing is stored, RIP stays and the page keeps its rights. */
 static int refused_store(void)
 {
     static const char *const how[3]={"store in 64-bit code","store with TF","store before long mode"};
     static UINT8 kept[4096];
     const unsigned n=core?0:1;
-    const UINT64 base=MODULE_AT(n), entry=entry_of(n,base), page=entry&~0xfffull;
+    UINT32 size;
+    const UINT64 base=MODULE_AT(n), entry=entry_of(n,base), page=shared_page(n,base), data=base+section_at(n,0x80000000u,&size);
     const char *stop;
+    CHECK(page);
     for (unsigned k=0;k<3;++k) {
         name=how[k]; CHECK(!phase()); place(n,base);
         CHECK(!fetch(entry) && admitted(n,base));
         memcpy(kept,dram+page,sizeof kept);
         if (k==1) FIELD(UINT64,Flags)|=0x100;
         if (k==2) { FIELD(UINT64,GuestEfer)=SVME; FIELD(UINT64,Cr0)=0x11; FIELD(UINT16,Cs+2)=0x49b; }
-        stop=store(page+0x20,entry);
+        stop=store(data,entry);
         CHECK(FIELD(UINT64,Rip)==entry && !memcmp(kept,dram+page,sizeof kept));
         if (!k) { CHECK(!stop && rights(page)==7); continue; }
         CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && strstr(serial,"HV:NPF:GPA=") && rights(page)==5);
@@ -771,27 +794,145 @@ static int refused_store(void)
     return 0;
 }
 
-/* A store from another page into the code of an admitted image, in a block with
- * a table of the pool: the page loses the right to execute and gets it back at
- * the next fetch of the phase, without a new comparison. */
-static int regranted(void)
+/* Image `n` at `base` has just been voided by a store to `gpa` from `rip`: no
+ * page of it is executable, every other page of the three blocks is as before,
+ * neither the record nor the registry knows it, one line says so, a flush is
+ * requested and the audit accepts the tables. */
+static int is_void(unsigned n, UINT64 base, UINT64 gpa, UINT64 rip, unsigned left)
 {
+    char line[160];
+    for (unsigned i=0;i<HighPages;++i) {
+        const UINT64 at=HIGH+i*4096ull;
+        if (rights(at)!=(at>=base && at<base+pages(n)?3u:before[i])) return 0;
+    }
+    for (unsigned i=0;i<stock_dxe_registry_count;++i)
+        if (stock_dxe_registry[i].base<base+pages(n) && base<stock_dxe_registry[i].base+stock_dxe_registry[i].size) return 0;
+    snprintf(line,sizeof line,"HV:FWIMAGE:VOID:GPA=%016llX:RIP=%016llX:BASE=%016llX:BYTES=%016llX\r\n",
+             (unsigned long long)gpa,(unsigned long long)rip,(unsigned long long)base,(unsigned long long)pages(n));
+    return !strcmp(serial,line) && stock_pe_record(arena)->count==left && stock_dxe_registry_count==left &&
+        FIELD(UINT8,TlbControl)==3 && stock_npt_owned(vmcb,arena,FALSE);
+}
+
+/* A store into an admitted image, by whom and where, for an image in the first
+ * table, in one of the pool and in both. Another image stays admitted. */
+static int stores(void)
+{
+    enum { Outside, Neighbour, Itself, Elsewhere, Delivery, Ring3 };
+    static const char *const who[6]={"nobody's code","another image","the image","an alias of the image","an event delivery","CPL 3"};
+    static const UINT64 at[3]={0x7fc40000ull,0x7fb40000ull,0x7fbff000ull};
     const unsigned n=core?0:1;
-    const UINT64 base=0x7fbff000ull, entry=entry_of(n,base), first=0x7fc00000ull;
-    name="store into a PEI module"; CHECK(!phase());
-    place(n,MODULE_AT(n)); CHECK(!fetch(entry_of(n,MODULE_AT(n)))); /* takes the fixed table */
-    place(n,base); snapshot(); CHECK(!fetch(entry));
-    CHECK(rights(base)==5 && rights(first)==5 && stock_dxe_window_find(0x7fa00000ull));
-    CHECK(!store(base+0x800,0x7fb00010ull) && rights(base)==3 && rights(first)==5);
-    CHECK(stock_npt_owned(vmcb,arena,FALSE));
-    dram[base+0x800]^=1; /* what the store changed is not looked at again */
-    CHECK(!fetch(base+0x900) && rights(base)==5 && FIELD(UINT8,TlbControl)==3 && stock_pe_record(arena)->count==2);
-    dram[base+0x800]^=1;
+    const UINT64 other=0x7fc80000ull;
+    UINT32 bytes, code_bytes;
+    const UINT32 data=section_at(n,0x80000000u,&bytes), code=section_at(n,0x20000000u,&code_bytes);
+    const UINT32 target[]={data,data+bytes-1,data-1,data+bytes,code,0};
+    CHECK(shared_page(n,0) && data+bytes<pages(n) && pages(n)==0x2000);
+    for (unsigned k=0;k<3;++k) for (unsigned w=0;w<6;++w) for (unsigned t=0;t<sizeof target/sizeof target[0];++t) {
+        const UINT64 base=at[k], entry=entry_of(n,base), gpa=base+target[t], page=gpa&~0xfffull;
+        const UINT64 rip=w==Outside?0x7fae0010ull:w==Neighbour?entry_of(n,other):entry;
+        name=who[w]; CHECK(!phase());
+        place(n,other); CHECK(!fetch(entry_of(n,other)));
+        place(n,base); snapshot(); CHECK(!fetch(entry) && admitted(n,base)); snapshot();
+        CHECK((stock_dxe_window_find(base&~0x1fffffull)!=0)==(k!=0));
+        if (w==Elsewhere) put64(dram+TABLES+0x3000+8*((entry>>21)&511),0x7f800083ull);
+        if (w==Delivery) FIELD(UINT32,0x88)=0x80000020u;
+        if (w==Ring3) FIELD(UINT8,0x4cb)=3;
+        CHECK(!store(gpa,rip));
+        FIELD(UINT32,0x88)=0; FIELD(UINT8,0x4cb)=0;
+        CHECK(vcpu.lazy.write_last_page==page);
+        if (w==Itself && t<2) {
+            CHECK(rights(page)==7 && !serial[0] && FIELD(UINT8,TlbControl)==3);
+            before[(page-HIGH)>>12]=7;
+            for (unsigned i=0;i<HighPages;++i) CHECK(rights(HIGH+i*4096ull)==before[i]);
+            CHECK(stock_pe_record(arena)->count==2 && stock_npt_owned(vmcb,arena,FALSE));
+            continue;
+        }
+        CHECK(is_void(n,base,gpa,rip,1)); snapshot();
+        if (w==Elsewhere) continue;
+        /* The next fetch is judged: refused anywhere but at the entry, and
+         * there by the content. */
+        if (entry!=base+code) CHECK(refused(fetch(base+code),OTHER_STOP,"ENTRY"));
+        UINT8 *const written=dram+gpa+(target[t]?0:2); /* not the signature: that is refused as a header */
+        *written^=1; CHECK(refused(fetch(entry),OTHER_STOP,"CONTENT"));
+        *written^=1; CHECK(!fetch(entry) && admitted(n,base) && stock_pe_record(arena)->count==2);
+    }
+    for (unsigned k=0;k<3;++k) { /* the block stays split, without an image in it */
+        name="store into the only image"; CHECK(!phase()); place(n,at[k]); CHECK(!fetch(entry_of(n,at[k])));
+        CHECK(!store(at[k]+code,0x7fae0010ull) && is_void(n,at[k],at[k]+code,0x7fae0010ull,0));
+        CHECK(!fetch(entry_of(n,at[k])) && admitted(n,at[k]));
+    }
+    name="store by another vCPU"; CHECK(!phase()); place(n,at[0]); CHECK(!fetch(entry_of(n,at[0]))); snapshot();
+    CHECK(!exits(&second,FINAL|7,at[0]+code,0x7fae0010ull) && *(UINT8 *)(second_vmcb+0x5c)==3 && rights(at[0])==3 && !stock_pe_record(arena)->count);
+    name="lines of a boot"; CHECK(!phase()); place(n,at[0]);
+    for (unsigned i=0;i<10;++i) {
+        CHECK(!fetch(entry_of(n,at[0])) && !store(at[0]+code,0x7fae0010ull) && rights(at[0])==3);
+        CHECK((strstr(serial,"HV:FWIMAGE:VOID:")!=NULL)==(i<8));
+    }
+    /* A page somebody made executable in an image nobody has judged: no owner
+     * enters that image in the registry, which would make its code executable. */
+    name="store into an image that is not judged"; CHECK(!phase()); place(n,other);
+    CHECK(stock_dxe_rebuild_window(vmcb,arena,other&~0x1fffffull,0));
+    { UINT64 *pt; CHECK(stock_dxe_window_table(arena,other&~0x1fffffull,&pt)); pt[(other>>12)&511]=(stock_ram.backing_pa+other)|5; }
+    CHECK(!store(other+code,entry_of(n,other)+0x1000) && !stock_dxe_registry_count && rights(other+0x1000)==3);
     return 0;
 }
 
-/* What an owner of start pages is told: the pages of images, loaded or
- * admitted, and no other page. */
+/* An image loaded over an admitted one: every pair of images at every page
+ * offset where they overlap, before and after the old one has stored into its
+ * own data, in the three kinds of tables of stores(). The right image runs and
+ * is the one in the record; one with a changed byte is refused for its content.
+ * The exception is the gap named at the head of stock_pei_admit.h, computed
+ * here from the section tables; it is counted, so that it cannot grow or go
+ * unnoticed. */
+static int reloaded(void)
+{
+    static const UINT64 at[3]={0x7fc80000ull,0x7fb80000ull,0x7fbff000ull};
+    const UINT64 loader=SHADOW+0x2010;
+    unsigned gaps=0;
+    UINT32 size;
+    for (unsigned k=0;k<3;++k) for (unsigned o=0;o<Pins;++o) for (unsigned n=0;n<Pins && o!=core;++n)
+    for (UINT64 base=at[k]+0x1000-pages(n);base<at[k]+pages(o);base+=0x1000) for (unsigned own=0;own<2;++own) for (unsigned changed=0;changed<2;++changed) {
+        const UINT64 old=at[k], entry=entry_of(n,base), entry_page=entry&~0xfffull, shared=shared_page(o,old);
+        const UINT64 code=old+(section_at(o,0x20000000u,&size)&~0xfffu), code_end=(old+section_at(o,0x20000000u,&size)+size+0xfff)&~0xfffull;
+        if (own && !shared) continue;
+        name="image over an admitted one"; CHECK(!phase());
+        if (k==1) { place(o,0x7fc40000ull); CHECK(!fetch(entry_of(o,0x7fc40000ull))); }
+        place(o,old); CHECK(!fetch(entry_of(o,old)));
+        if (own) CHECK(!store(old+section_at(o,0x80000000u,&size),entry_of(o,old)) && rights(shared)==7);
+        BOOLEAN another=FALSE; /* the new image covers a code page of the old one that is still protected */
+        for (UINT64 page=code;page<code_end;page+=0x1000) if (page>=base && page<base+pages(n) && !(own && page==shared)) another=TRUE;
+        for (UINT64 page=base;page<base+pages(n);page+=0x1000) if (!(rights(page)&2)) CHECK(!store(page,loader));
+        const UINT64 left=stock_pe_record(arena)->count;
+        CHECK(left==(k==1)+(another?0u:1u));
+        if (n==core) place_core(base); else place(n,base);
+        if (changed) dram[entry]^=1;
+        if (own && entry_page==shared && !another) { CHECK(rights(entry)==7); ++gaps; continue; }
+        CHECK(!(rights(entry)&4)); snapshot();
+        if (changed) { CHECK(refused(fetch(entry),n==core?CORE_STOP:OTHER_STOP,"CONTENT")); continue; }
+        CHECK(!fetch(entry) && (strstr(serial,"HV:FWIMAGE:VOID:")!=NULL)==!another);
+        for (UINT64 page=old;page<old+pages(o);page+=0x1000) before[(page-HIGH)>>12]=3;
+        CHECK(admitted(n,base) && stock_pe_record(arena)->count==(k==1)+1u && stock_pe_record(arena)->core==(n==core?base:0));
+    }
+    /* What the gap takes: an old image with one code page, or a new one entered
+     * in its first page, at the page the two parts of the old one share. */
+    unsigned want=0;
+    for (unsigned o=0;o<Pins;++o) for (unsigned n=0;n<Pins && o!=core;++n) {
+        const UINT32 code=section_at(o,0x20000000u,&size);
+        const BOOLEAN one=(code&~0xfffu)==((code+size-1)&~0xfffu);
+        if (shared_page(o,0x1000) && (one || stock_image_pins[n].entry<0x1000)) want+=3*2;
+    }
+    name="number of open pairs"; CHECK(gaps==want);
+    unsigned one=0;
+    while (one<Pins && pages(one)!=0x1000) ++one;
+    name="open: a changed image runs over the one page an old one has written"; CHECK(one<Pins && !phase());
+    { const UINT64 base=at[0], entry=entry_of(one,base);
+      place(one,base); CHECK(!fetch(entry) && !store(base+section_at(one,0x80000000u,&size),entry));
+      CHECK(rights(base)==7); /* the loader's stores do not fault, and neither does the entry */
+      place(one,base); dram[entry]^=1; CHECK(rights(entry)==7 && stock_pe_record(arena)->count==1); }
+    return 0;
+}
+
+/* What an owner of start pages is told while the phase lasts: the pages of
+ * images, loaded or admitted, and no other page. After it, nothing. */
 static int image_pages(void)
 {
 #define OF_IMAGE(gpa) stock_firmware_image_page(arena,stock_image_pins,Pins,gpa)
@@ -822,7 +963,18 @@ static int image_pages(void)
       }
       w01_table(arena,StockShadowInfo)[1]=list; CHECK(!OF_IMAGE(start)); }
     name="image pages after the phase"; CHECK(!fetch(entry_of(core,base)) && !stock_firmware_phase(arena));
-    CHECK(OF_IMAGE(base) && OF_IMAGE(end) && !OF_IMAGE(end+0x1000) && OF_IMAGE(SHADOW) && !OF_IMAGE(module_at));
+    CHECK(!OF_IMAGE(base) && !OF_IMAGE(entry_of(core,base)&~0xfffull) && !OF_IMAGE(end) && !OF_IMAGE(SHADOW) && !OF_IMAGE(module_at));
+    put64(dram+DATA+0x2000+48,0); CHECK(!OF_IMAGE(base) && !OF_IMAGE(start)); /* nor when the records are gone */
+    /* A larger code record around an image, in front of its own and behind it. */
+    for (unsigned after=0;after<2;++after) for (unsigned which=0;which<2;++which) {
+        const UINT64 at=which?base:module_at, tail=which?end:last;
+        name="image pages inside another record"; CHECK(!phase());
+        put64(dram+at-0x10000,0); /* no image begins there, left by an earlier case */
+        if (!after) record(at-0x10000,0x40000,3);
+        if (which) { place_core(base); dram[base]=0; } else place(n,module_at);
+        if (after) record(at-0x10000,0x40000,3);
+        CHECK(OF_IMAGE(at) && OF_IMAGE(tail) && !OF_IMAGE(at-0x1000) && !OF_IMAGE(tail+0x1000));
+    }
     name="image pages, admitted module"; CHECK(!phase()); place(n,module_at);
     CHECK(!fetch(entry_of(n,module_at))); put64(dram+DATA+0x2000+48,0);
     CHECK(OF_IMAGE(module_at) && OF_IMAGE(last));
@@ -886,9 +1038,12 @@ static int audited(void)
     CHECK(stock_dxe_reg_add(&later)); *leaf_of(later.entry)=(stock_ram.backing_pa+later.entry)|5;
     CHECK(stock_npt_owned(vmcb,arena,FALSE));
     const struct { const char *what; UINT64 gpa, rights; int owned; } leaf[]={
-        {"code, read and execute",code,5,1},{"code, accessed and dirty",code,0x65,1},{"code, written",code,7,1},
-        {"code, written from another page",code,nx|7,1},{"code, read only",code,nx|5,0},{"code, absent",code,0,0},
-        {"code, another memory type",code,0xd,0},{"code in the second block, written",next,7,1},
+        {"code, read and execute",code,5,1},{"code, accessed and dirty",code,0x65,1},{"code, written",code,7,0},
+        {"code, not executable",code,nx|7,0},{"code, read only",code,nx|5,0},{"code, absent",code,0,0},
+        {"code, another memory type",code,0xd,0},{"code in the second block, written",next,7,0},
+        {"page with code and data, written",shared_page(n,MODULE_AT(n)),7,1},
+        {"page with code and data, not executable",shared_page(n,MODULE_AT(n)),nx|7,0},
+        {"code in front of the page with data, written",shared_page(n,MODULE_AT(n))-0x1000,7,0},
         {"code in the second block, read only",next,nx|5,0},
         {"page in front of the code",base,5,0},{"page in front of the code, written",base,7,0},
         {"page behind the code",data,5,0},{"page behind the code, written",data,7,0},
@@ -914,6 +1069,32 @@ static int audited(void)
     CHECK(stock_dxe_rebuild_window(vmcb,arena,base&~0x1fffffull,0));
     place_core(base); CHECK(!fetch(entry_of(core,base)));
     CHECK(!stock_dxe_window_find(next) && stock_npt_owned(vmcb,arena,FALSE));
+    name="image that ends where a block ends"; CHECK(!phase()); /* the next block stays one large page */
+    place_core(next-pages(core)); CHECK(!fetch(entry_of(core,next-pages(core))) && admitted(core,next-pages(core)));
+
+    /* The block of the PEI volume: executable pages lie in the volume, and it
+     * is split only once there is one. */
+    UINT8 *const bits=w01_page(arena,W01ExecBits);
+    for (unsigned inside=0;inside<2;++inside) {
+        const UINT64 page=W01PeiFvGpa-(inside?0:0x1000);
+        const UINTN i=(UINTN)((page>>12)&511);
+        name=inside?"executable page of the PEI volume":"executable page beside the PEI volume"; CHECK(!phase());
+        bits[i>>3]|=(UINT8)(1u<<(i&7)); w01_table(arena,W01ExecPt)[i]=(stock_ram.backing_pa+page)|5;
+        CHECK(!stock_npt_owned(vmcb,arena,FALSE)==!inside);
+    }
+    name="PEI volume split without an executable page"; CHECK(!phase());
+    { const UINTN i=(UINTN)((PEIFV_PAGE>>12)&511);
+      bits[i>>3]=0; w01_table(arena,W01ExecPt)[i]=(stock_ram.backing_pa+PEIFV_PAGE)|nx|7;
+      CHECK(!stock_npt_owned(vmcb,arena,FALSE)); }
+    /* The PEI core sealed at an address it may have, and at one below. */
+    for (unsigned valid=0;valid<2;++valid) {
+        const UINT64 at=valid?0x1800000ull:0x1600000ull, former=SHADOW&~0x1fffffull;
+        name=valid?"PEI core at another address":"PEI core at an address it cannot have"; CHECK(!phase());
+        w01_table(arena,W01PdRam+1)[(former>>21)&511]=(stock_ram.backing_pa+former)|nx|0x87;
+        for (unsigned i=0;i<512;++i) w01_table(arena,StockShadowPt)[i]=(stock_ram.backing_pa+at+i*4096ull)|(i<8?5ull:nx|7);
+        w01_link(arena,W01PdRam,(UINTN)(at>>21),StockShadowPt); w01_table(arena,StockShadowInfo)[0]=at;
+        CHECK(!stock_npt_owned(vmcb,arena,FALSE)==!valid);
+    }
     return 0;
 }
 
@@ -966,14 +1147,15 @@ static int start_pages(void)
       CHECK(!fetch(entry_of(core,base)) && admitted(core,base) && rights(beside)==5); }
 
     /* An image admitted over a former start page is no start page any more: its
-     * store into the page it runs on leaves that executable, as for any image.
-     * Else the fetch and the store would take the page from each other for ever. */
-    { const unsigned n=core?0:1; const UINT64 base=MODULE_AT(n), entry=entry_of(n,base), page=entry&~0xfffull;
+     * store into its own data leaves the page executable, as for any image. Else
+     * the fetch and the store would take the page from each other for ever. */
+    { const unsigned n=core?0:1; const UINT64 base=MODULE_AT(n), entry=entry_of(n,base);
+      const UINT64 data=base+section_at(n,0x80000000u,&size), page=data&~0xfffull;
       name="PEI module over a former start page"; CHECK(!phase()); memset(dram+HIGH,0,HighPages*4096ull);
       CHECK(!start_fetch(Flat,page+0x10) && !store(page+0x20,0x7fb00010ull) && rights(page)==3);
       place(n,base); snapshot();
       CHECK(!fetch(entry) && admitted(n,base) && stock_firmware_phase(arena));
-      CHECK(!store(page+0x20,entry) && rights(page)==7 && stock_npt_owned(vmcb,arena,FALSE)); }
+      CHECK(rights(page)==5 && !store(data,entry) && rights(page)==7 && stock_npt_owned(vmcb,arena,FALSE)); }
 
     name="repeated starts on one page with a counter in it"; CHECK(!phase());
     for (unsigned n=0;n<3;++n) {
@@ -995,8 +1177,8 @@ static int start_pages(void)
       CHECK(stops_as(start_fetch(Flat,base+0x10),"NESTED PAGE FAULT") && stops_as(start_fetch(Flat,entry),"NESTED PAGE FAULT"));
       CHECK(!stock_apstart_grant_count && rights(base)==3 && rights(entry)==3);
       CHECK(!fetch(entry) && admitted(core,base));
-      name="start page in the admitted core";
-      CHECK(stops_as(start_fetch(Flat,base+0x10),"NESTED PAGE FAULT") && rights(base)==3 && !stock_apstart_grant_count); }
+      name="start page in the core's memory after the phase"; /* no image is judged any more */
+      CHECK(!start_fetch(Flat,base+0x10) && rights(base)==5 && stock_apstart_grant_count==1); }
     return 0;
 }
 
@@ -1027,6 +1209,7 @@ static int start_pages_of_images(void)
       name="record on a data page of the second image"; CHECK(!phase());
       place(first,MODULE_AT(first)); CHECK(!fetch(entry_of(first,MODULE_AT(first))));
       place(second_image,MODULE_AT(second_image)); CHECK(!fetch(entry_of(second_image,MODULE_AT(second_image))));
+      CHECK(stops_as(start_fetch(Flat,data+0x10),"NESTED PAGE FAULT") && rights(data)==3 && !stock_apstart_grant_count);
       stock_apstart_grants[stock_apstart_grant_count++]=(StockApstartGrant){(UINT32)(data>>12),1};
       CHECK(rights(data)==3 && stock_npt_owned(vmcb,arena,FALSE));
       *leaf_of(data)=(stock_ram.backing_pa+data)|5; CHECK(!stock_npt_owned(vmcb,arena,FALSE)); }
@@ -1109,10 +1292,12 @@ static int shapes(void)
         {"section table outside the headers",opt+60,sec},{"length that cuts the last section",opt+56,bytes-64},{"length beyond the record",opt+56,bytes+64},
         {"table before the headers",opt+152,0x40},{"table outside the image",opt+156,bytes},{"table longer than the image",opt+156,bytes+64},
         {"section in the headers",sec+12,0x40},{"section outside the image",sec+8,bytes},{"section longer than the image",sec+8,bytes+64},
-        {"code that is not executable",sec+36,0x40000040},
+        {"code that is not executable",sec+36,0x40000040},{"code that is writable",sec+36,0xe0000020},
+        {"second writable section",sec+80+36,0xc0000040},
         {"second code section apart",sec+80+36,0x60000020},{"entry outside the code",opt+16,table}};
     memcpy(m,files[core],bytes); memset(m+bytes,0xff,64); name="shape of the file"; CHECK(stock_image_shape(m,bytes,&s));
     CHECK(s.bytes==bytes && s.entry==stock_image_pins[core].entry && s.reloc==table && s.reloc_end==end);
+    CHECK(s.data==get32(m+sec+40+12) && s.data_end==s.data+get32(m+sec+40+8));
     const UINT32 code_end=s.exec_end;
     for (unsigned i=0;i<sizeof bad/sizeof bad[0];++i) {
         memcpy(m,files[core],bytes); put32(m+bad[i].at,bad[i].value);
@@ -1183,6 +1368,7 @@ static int prepare(int argc, char **argv)
     author(0,0x1e40,0x240,0x1940,0x1d80,0x1700,0x837ac0,0);
     author(1,0x5080,0x240,0x2000,0x5000,0x1234,0x84c040,0);  /* pages 2 to 5 hold no code */
     author(2,0x25000,0x1000,0x1a000,0x24000,0x12335,0,1);
+    author(3,0xd00,0x240,0xa80,0xcc0,0x6b6,0x83d340,0);      /* one page for everything */
 #endif
     for (unsigned n=0;n<Pins;++n) if (stock_image_pins[n].core) core=n;
     return 1;
@@ -1202,7 +1388,7 @@ int main(int argc, char **argv)
         printf("stock firmware images: PASS (dxe-core-changed: one code byte changed, refused for its content at three load addresses)\n");
         return 0;
     }
-    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || regranted() || kept_rights() || image_pages() || audited()) return 1;
+    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || stores() || reloaded() || kept_rights() || image_pages() || audited()) return 1;
 #if HV_STOCK_SMP >= 2
     if (start_pages() || start_pages_of_images() || disk_before_core()) return 1;
 #endif

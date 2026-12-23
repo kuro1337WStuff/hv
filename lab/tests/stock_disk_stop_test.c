@@ -12,7 +12,8 @@
  * before the board starts, and the case of such a read being lost is not
  * compiled. With /DHV_BUILD_DEBUG=0 /DHV_DBG_DISK=1 it is on without the debug
  * preset. With /DHV_FAULT_DISK=1 the start must also arm the injected loss;
- * run it with /DHV_BUILD_DEBUG=0 as well, the shape of the image that is booted. */
+ * run it with /DHV_BUILD_DEBUG=0 as well, the shape of the image that is booted.
+ * With /DHV_FORCED_EXIT=1 the same holds in a forced-exit image. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -55,6 +56,7 @@ static Q35LowRam stock_ram;
 static const W01ExecPagePin stock_pei_exec_pins[1]={{0,{0}}};
 #include "../../firmware/stock_image_pin.h"
 static const StockImagePin stock_image_pins[1]={{0}};
+#define STOCK_IDENTITY_LIMIT (UINT64_C(1)<<47) /* of stock_dram.h, which needs the EFI headers; not used here */
 
 static char serial[4096];
 static void stock_uart(const char *s)
@@ -79,6 +81,10 @@ static void stock_ramfb_bind(StockPeiPorts *board) { (void)board; }
 static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
 void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks)
 { (void)vmcb_pa; (void)frame; (void)ext_host_pa; (void)banks; }
+#if HV_FORCED_EXIT /* stock_forced_exit.asm */
+const UINT64 StockDlGateTargets[StockFexitGates]={1};
+void StockDlWindow(StockFexitCounts *counts) { (void)counts; }
+#endif
 #pragma warning(pop)
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)

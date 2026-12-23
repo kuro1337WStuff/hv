@@ -111,6 +111,16 @@ class StockPeiLayoutTest(unittest.TestCase):
         rows = re.findall(r'\{0x([0-9a-f]+), 0x([0-9a-f]+), 0x([0-9a-f]+)ULL, ([01]), \{([^}]+)\}, \{([^}]+)\}\}',
                           layout.c_image_pins(self.report))
         self.assertEqual(len(rows), len(pins))
+        # One row for each relocatable image of the two volumes, two files of one name included, with the name as the
+        # file header holds it: the board compares it with a record in memory.
+        pei, dxe, _ = layout._volumes(self.compact)
+        names = []
+        for fv, volume, wanted in ((pei, layout.PEIFV, 6), (dxe, layout.DXEFV, 5)):
+            for offset, _, kind, body in layout.files(fv, volume):
+                for _, typ, image in layout.sections(body) if kind == wanted else ():
+                    if typ == 0x10 and layout.le(image, layout.le(image, 60, 4) + 24 + 156, 4):
+                        names.append(bytes(fv[offset:offset + 16]))
+        self.assertEqual([bytes(int(x, 16) for x in row[4].split(',')) for row in rows], names)
         for row, p, image in zip(rows, pins, loadable_bytes(self.compact)):
             self.assertEqual([int(x, 16) for x in row[:4]],
                              [p['image_size'], p['entry_rva'], p['preferred'], int(p['core'])])
@@ -135,6 +145,8 @@ class StockPeiLayoutTest(unittest.TestCase):
             'headers longer than a page': [(opt + 60, word(0x1040))],
             'section that moves when loaded': [(opt + 240 + 20, word(0x2000))],
             'section that grows when loaded': [(opt + 240 + 8, word(raw + 1))],
+            'code in a writable section': [(opt + 240 + 36, word(0xe0000020))],
+            'two writable sections': [(opt + 240 + 2*40 + 36, word(0xc0000040))],
             'table in the headers': [(0x40, word(0) + word(8)), (opt + 152, word(0x40) + word(8))],
             'table that leaves the file': [(opt + 156, word(len(image) - table + 8))],
             'empty block': [(table + 4, word(0))],

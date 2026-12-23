@@ -25,9 +25,9 @@
  *  - a write to a page of the record below. The page stays executable, except in
  *    the phase described below.
  * Never admitted: the 2 MiB block of the PEI volume, whose seal compares every
- * leaf of the block (w01_seal_exec_page); the sealed PEI Core shadow; a page
- * whose leaf is not one the lazy owners manage; with guest paging on before
- * 64-bit code, a page that is new to this vCPU, also when another one has it.
+ * leaf of the block (w01_seal_exec_page); a page whose leaf is not one the lazy
+ * owners manage; with guest paging on before 64-bit code, a page that is new to
+ * this vCPU, also when another one has it.
  *
  * The leaf is changed by the lazy owners' code (stock_dxe_admit.h), so the
  * page is an ordinary lazily admitted page from then on and nothing is undone
@@ -48,9 +48,11 @@
  *    one it runs on, is refused. It would lose the page it executes from, get it
  *    back and store again, without end. The pinned firmware makes no such store
  *    (trials 293, 300 and 302).
- *  - A page of an image is never granted, in the phase one that is loaded and
- *    not entered yet among them (stock_firmware_image_page). The audit does not
- *    count the record for a page of an admitted image (stock_npt_ownership.h).
+ *  - A page of an image is never granted, the sealed PEI core and an image that
+ *    is loaded and not entered yet among them (stock_firmware_image_page). Once
+ *    the DXE core is admitted that memory is served like any other. The audit
+ *    does not count the record for a page of an admitted image
+ *    (stock_npt_ownership.h).
  *  - A page of the firmware's unpacked DXE volume, which the DXE core is loaded
  *    from, is never granted. The firmware records the volume as boot services
  *    data (edk2 556dcfb4, OvmfPkg/PlatformPei/Fv.c), "available for general use"
@@ -263,8 +265,8 @@ static BOOLEAN stock_apstart_fetch_at(UINT8 *vmcb, UINT64 page)
 #define STOCK_DXE_FV_BYTES UINT64_C(0xe80000)
 
 /* Whether the owner may make `page` executable at all. Its leaf is judged by
- * stock_lazy_exec_as(); pages of firmware images, the sealed PEI core among
- * them, are refused before (stock_firmware_image_page). */
+ * stock_lazy_exec_as(); while the phase lasts, pages of firmware images, the
+ * sealed PEI core among them, are refused before (stock_firmware_image_page). */
 static BOOLEAN stock_apstart_page_allowed(UINT8 *vmcb, StockArena *arena, UINT64 page)
 {
     const UINT64 block=~(UINT64)0x1fffff;

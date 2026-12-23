@@ -20,6 +20,11 @@ EXTERN RunGprGuest:PROC
 ; physical NMI, SMI or INIT exits as 61h-63h and is a named stop; a physical
 ; INTR stays pending, because the caller enters with host RFLAGS.IF = 0 and
 ; V_INTR_MASKING = 1 lets that saved host IF gate physical INTR (§15.21.1).
+; A forced-exit image (HV_FORCED_EXIT) is the exception: its caller enters
+; with host RFLAGS.IF = 1 (STI before the call, CLI after it; with GIF = 0
+; nothing is delivered in L1), so a physical INTR ends the guest's run as
+; 60h, and L1 takes it in the one window it then opens, StockDlWindow
+; (stock_forced_exit.asm), with gates of its own. This stub is the same.
 ;
 ; State switched here, in order:
 ;   1 host x87/SSE/AVX image saved, guest image restored (stock_xstate.inc)

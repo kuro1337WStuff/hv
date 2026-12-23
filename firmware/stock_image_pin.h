@@ -37,6 +37,7 @@ typedef struct {
     UINT32 image_base;          /* where the ImageBase field lies */
     UINT32 reloc, reloc_end;    /* the base relocation directory */
     UINT32 exec, exec_end;      /* the pages that hold code */
+    UINT32 data, data_end;      /* the bytes of the writable section; both 0: there is none */
 } StockImageShape;
 
 static UINT32 stock_image_u32(const UINT8 *p) { return *(const UINT32 *)p; }
@@ -45,8 +46,8 @@ static UINT32 stock_image_u32(const UINT8 *p) { return *(const UINT32 *)p; }
  * @param room bytes readable at `m`, at least one page.
  * @return FALSE for anything but an AMD64 PE32+ image whose sections and
  *         relocation directory lie behind the headers and inside SizeOfImage
- *         <= room, and whose code is one run of pages that holds the entry
- *         point. */
+ *         <= room, whose code is one run of pages that holds the entry point,
+ *         and which has at most one writable section, without code in it. */
 static BOOLEAN stock_image_shape(const UINT8 *m, UINT64 room, StockImageShape *s)
 {
     if (m[0]!='M' || m[1]!='Z') return FALSE;
@@ -61,12 +62,16 @@ static BOOLEAN stock_image_shape(const UINT8 *m, UINT64 room, StockImageShape *s
     const UINT32 table=stock_image_u32(opt+156);
     if (pe+24+240+40*sections>s->headers || s->bytes>room ||
         s->reloc<s->headers || table>s->bytes || s->reloc>s->bytes-table) return FALSE;
-    s->reloc_end=s->reloc+table; s->exec=s->exec_end=0;
+    s->reloc_end=s->reloc+table; s->exec=s->exec_end=s->data=s->data_end=0;
     BOOLEAN entered=FALSE;
     for (UINT32 i=0;i<sections;++i,section+=40) {
-        const UINT32 size=stock_image_u32(section+8), at=stock_image_u32(section+12);
+        const UINT32 size=stock_image_u32(section+8), at=stock_image_u32(section+12), flags=stock_image_u32(section+36);
         if (at<s->headers || size>s->bytes || at>s->bytes-size) return FALSE;
-        if (!(stock_image_u32(section+36)&0x20000000u)) continue; /* IMAGE_SCN_MEM_EXECUTE */
+        if (flags&0x80000000u) { /* IMAGE_SCN_MEM_WRITE */
+            if ((flags&0x20000000u) || s->data_end) return FALSE;
+            s->data=at; s->data_end=at+size;
+        }
+        if (!(flags&0x20000000u)) continue; /* IMAGE_SCN_MEM_EXECUTE */
         const UINT32 first=at&~0xfffu, end=(at+size+0xfff)&~0xfffu;
         if (!s->exec_end) s->exec=first;
         else if (first<s->exec || first>s->exec_end) return FALSE;
