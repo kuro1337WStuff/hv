@@ -186,7 +186,7 @@ static int no_completion(void)
     cold();
     /* While nothing is lost, a three-page transfer writes the page list. */
     script(SECOND,0); fake.done_at_poll=1;
-    CHECK(onvme_buf_rw(FALSE,1,24,buffer) && list[0]==(UINT64)(UINTN)buffer+4096);
+    CHECK(onvme_buf_rw(FALSE,1,24,buffer,NULL) && list[0]==(UINT64)(UINTN)buffer+4096);
     cold(); script(SECOND,0);
     CHECK(!io(TRUE,0xba4f38ull,8,&st) && st==0xffff && onvme_lost && !fake.runaway && !fake.uneven);
     CHECK(fake.samples==61 && fake.now-START==60*SECOND);
@@ -197,7 +197,7 @@ static int no_completion(void)
     complete(0); script(SECOND,0);
     CHECK(!io(FALSE,9,1,&st) && st==0xffff && !fake.samples && !fake.polls);
     CHECK(onvme_iosq_tail==1 && onvme_iocq_head==0 && regs[SQ_DOORBELL]==1 && !regs[CQ_DOORBELL] && slot_empty(1));
-    CHECK(!onvme_buf_rw(FALSE,1,24,buffer) && !list[0] && onvme_lost_io.lba==0xba4f38ull);
+    CHECK(!onvme_buf_rw(FALSE,1,24,buffer,NULL) && !list[0] && onvme_lost_io.lba==0xba4f38ull);
     return 0;
 }
 static int no_clock(void)

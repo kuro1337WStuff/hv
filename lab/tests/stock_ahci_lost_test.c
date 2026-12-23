@@ -276,6 +276,10 @@ static int answers(AhciState *a)
     CHECK(fis_is(0x51,4,0x345678,0x4a,0));
     CHECK(sized(0x00,0,0x5000102,7,4096,4096,a) && store(a,0x108,Fis) && store(a,0x138,1)); /* NOP */
     CHECK(a->cmd_fail==1 && calls==0 && fis_is(0x51,4,0x102,0x45,7));
+    /* An unreadable sector is UNCORRECTABLE ERROR and not ABORT. */
+    odd_result=StockDiskUnread;
+    CHECK(sized(ReadDmaExt,1,0x1000,1,512,512,a) && store(a,0x108,Fis) && store(a,0x138,1));
+    CHECK(a->cmd_fail==1 && a->halted && !ahci_bounce_owned && load(a,0x120)==0x4051 && fis_is(0x51,0x40,0x1000,0x40,0));
     odd_call=~0u;
     CHECK(sized(ReadDmaExt,1,0x1000,1,512,512,a) && store(a,0x108,Fis) && store(a,0x138,1));
     CHECK(load(a,0x120)==0x50 && guest[Fis+0x42]==0x50 && !guest[Fis+0x43]);

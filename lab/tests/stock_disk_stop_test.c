@@ -153,11 +153,16 @@ int main(void)
     CHECK(!stock_disk_report(&board,NULL) && is(serial,"HV:NVME:FLUSHERROR:ST=0000000000000002\r\n"));
     /* Four of each kind in a run, counted apart: many failed reads do not hide a failed flush. */
     serial[0]=0;
-    for (unsigned i=0;i<6;++i) { complete(0x4281); CHECK(stock_disk_rw(StockDiskRead,0x100+i,1,buffer)==StockDiskError); }
+    for (unsigned i=0;i<6;++i) { complete(0x4281); CHECK(stock_disk_rw(StockDiskRead,0x100+i,1,buffer)==StockDiskUnread); }
     CHECK(!stock_disk_report(&board,NULL));
     CHECK(is(serial,"HV:NVME:ERROR:W=0:LBA=0000000000000100:N=0000000000000001:ST=0000000000004281\r\n"
                     "HV:NVME:ERROR:W=0:LBA=0000000000000101:N=0000000000000001:ST=0000000000004281\r\n"
                     "HV:NVME:ERROR:W=0:LBA=0000000000000102:N=0000000000000001:ST=0000000000004281\r\n"));
+    /* Only that status, of a read, is an unreadable sector: 181h is another
+     * type, 286h another media error. */
+    complete(0x181); CHECK(stock_disk_rw(StockDiskRead,0x100,1,buffer)==StockDiskError);
+    complete(0x286); CHECK(stock_disk_rw(StockDiskRead,0x100,1,buffer)==StockDiskError);
+    complete(0x281); CHECK(stock_disk_rw(StockDiskWrite,0x100,1,buffer)==StockDiskError);
     for (unsigned i=0;i<6;++i) { complete(0x80); CHECK(stock_disk_rw(StockDiskFlush,0,0,0)==StockDiskError); }
     serial[0]=0;
     CHECK(!stock_disk_report(&board,NULL));

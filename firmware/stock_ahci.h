@@ -10,11 +10,12 @@
 #include "q35_pci_windows.h"
 /** Result of one transfer of the backing block callback. StockDiskError: the
  * transfer ended and failed, and the buffer is the caller's again.
+ * StockDiskUnread: the same for a read whose data the medium did not give back.
  * StockDiskOk: it completed. StockDiskLost: its end was not seen, the backend
  * still owns the buffer and may read or write it at any later time, and the
  * run is about to end. Lost is nonzero: compare with StockDiskOk, never test
  * the result by truth value. */
-typedef enum { StockDiskError=0, StockDiskOk=1, StockDiskLost=2 } StockDiskResult;
+typedef enum { StockDiskError=0, StockDiskOk=1, StockDiskLost=2, StockDiskUnread=3 } StockDiskResult;
 typedef enum { StockDiskRead=0, StockDiskWrite=1, StockDiskFlush=2, StockDiskHasCache=3, StockDiskSize=4 } StockDiskOp;
 /** The board's block device: @p sectors 512-byte sectors at @p lba, to or
  * from @p buf. StockDiskFlush (0, 0, no buffer) returns when every write that
@@ -43,6 +44,11 @@ typedef struct {
 /** The same for a transfer that does not lie on the disk: ID NOT FOUND, with
  * ABORT clear (physical p. 90). */
 #define ATA_ERROR_ID_NOT_FOUND 0x10u
+/** The same for a read of an unreadable sector: UNCORRECTABLE ERROR, with ABORT
+ * clear (physical pp. 90 and 91). The LBA field should name that sector
+ * (physical p. 92); the drive's completion does not say which one it was, so the
+ * field holds the first sector of the command. */
+#define ATA_ERROR_UNCORRECTABLE 0x40u
 /** What the device's Register FIS says at the end of a command beside the
  * status. A command starts with `error` = ATA_ERROR_ABORT and the rest zero. */
 typedef struct {
@@ -147,6 +153,7 @@ static BOOLEAN ahci_data_xfer(const AhciState *a, StockDiskRw rw, BOOLEAN write,
         if (write) { if (!ahci_guest_io(data,ahci_bounce,chunk,0)) return FALSE; }
         const StockDiskResult result=rw(write?StockDiskWrite:StockDiskRead,lba+done/512,chunk/512,ahci_bounce);
         if (result==StockDiskLost) ahci_bounce_owned=TRUE;
+        if (result==StockDiskUnread) answer->error=ATA_ERROR_UNCORRECTABLE;
         if (result!=StockDiskOk) return FALSE;
         if (!write && data) { if (!ahci_guest_io(data,ahci_bounce,chunk,1)) return FALSE; }
         done+=chunk;

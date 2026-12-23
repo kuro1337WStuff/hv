@@ -314,14 +314,23 @@ static BOOLEAN onvme_init(void)
     onvme_ready=TRUE;
     return TRUE;
 }
-static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf);
+/** Status of a read whose data the drive could not recover from the medium:
+ * status code type 2h, code 81h, in bits 10:0 of the status field (NVM Express
+ * 1.0e, section 4.5, physical pp. 47, 48 and 50; Base Specification 2.0e,
+ * physical pp. 109 and 116). The bits above say whether and when to retry and
+ * are not part of the reason: Do Not Retry, More, and in 2.0e a retry delay
+ * where 1.0e has reserved bits. */
+#define ONVME_UNRECOVERED_READ 0x281u
+/** Read or write @p sectors sectors through a page-aligned buffer.
+ * @param status optional; as of onvme_io(), and FFFFh when nothing was sent. */
+static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf, UINT16 *status);
 #if HV_DBG_DISK
 /* Probe reads for the HV:NVME:INIT line only: a multi-sector read compared
  * with the same sectors read one by one. Read-only; -1 = equal. */
 static int onvme_check_multi(void)
 {
     if (!onvme_ready) return -2;
-    if (!onvme_buf_rw(FALSE,1,32,onvme_testbuf)) return -3;
+    if (!onvme_buf_rw(FALSE,1,32,onvme_testbuf,NULL)) return -3;
     for (unsigned s=0;s<32;++s) {
         UINT16 st=0;
         if (!onvme_io_rw(FALSE,1+s,1,(UINT64)(UINTN)onvme_data,0,&st)) return -4;
@@ -330,8 +339,9 @@ static int onvme_check_multi(void)
     return -1;
 }
 #endif
-static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf)
+static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *buf, UINT16 *status)
 {
+    if (status) *status=0xffff;
     if (!onvme_ready || onvme_lost || !buf || !sectors) return FALSE; /* lost: onvme_prplist is still the device's */
     if (((UINT64)(UINTN)buf & 0xfffull)!=0) return FALSE;
     UINT64 total=(UINT64)sectors*512ull, done=0;
@@ -348,8 +358,7 @@ static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *bu
             _mm_mfence();
             prp2=(UINT64)(UINTN)onvme_prplist;
         }
-        UINT16 st=0;
-        if (!onvme_io_rw(write,lba+done/512u,chunk_sec,prp1,prp2,&st)) return FALSE;
+        if (!onvme_io_rw(write,lba+done/512u,chunk_sec,prp1,prp2,status)) return FALSE;
         done+=chunk;
     }
     return TRUE;
@@ -358,7 +367,7 @@ static BOOLEAN onvme_buf_rw(BOOLEAN write, UINT64 lba, UINT32 sectors, UINT8 *bu
 static int onvme_check_big(void)
 {
     if (!onvme_ready) return -2;
-    if (!onvme_buf_rw(FALSE,0xba4f38ull,256,onvme_big)) return -3;
+    if (!onvme_buf_rw(FALSE,0xba4f38ull,256,onvme_big,NULL)) return -3;
     for (UINT32 s=0;s<256;++s) {
         UINT16 st=0;
         if (!onvme_io_rw(FALSE,0xba4f38ull+s,1,(UINT64)(UINTN)onvme_data,0,&st)) return -4;

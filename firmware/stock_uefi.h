@@ -511,14 +511,17 @@ static BOOLEAN stock_disk_flush(void)
 #endif
 }
 /** The board's block callback (stock_ahci.h: StockDiskRw) over onvme_buf_rw
- * and onvme_flush: a failure with the lost state set is StockDiskLost, any
- * other one StockDiskError. */
+ * and onvme_flush: a failure with the lost state set is StockDiskLost, a read
+ * that the medium did not give back StockDiskUnread, any other one
+ * StockDiskError. */
 static StockDiskResult stock_disk_rw(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
     if (op==StockDiskHasCache) return onvme_has_cache() ? StockDiskOk : StockDiskError;
     if (op==StockDiskSize) { *(UINT64 *)buf=onvme_ready ? onvme_nsze : 0; return StockDiskOk; }
-    if (op==StockDiskFlush ? stock_disk_flush() : onvme_buf_rw(op==StockDiskWrite,lba,sectors,buf)) return StockDiskOk;
-    return onvme_lost ? StockDiskLost : StockDiskError;
+    UINT16 status=0;
+    if (op==StockDiskFlush ? stock_disk_flush() : onvme_buf_rw(op==StockDiskWrite,lba,sectors,buf,&status)) return StockDiskOk;
+    if (onvme_lost) return StockDiskLost;
+    return op==StockDiskRead && (status&0x7ffu)==ONVME_UNRECOVERED_READ ? StockDiskUnread : StockDiskError;
 }
 #if HV_STOCK_SMP >= 2
 /** The lock of the board whose guest uses the disk: what stock_board_cold()
