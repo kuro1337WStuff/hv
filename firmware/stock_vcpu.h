@@ -58,6 +58,18 @@ typedef struct {
 #endif
 } StockRun;
 
+#if HV_STOCK_SMP >= 2
+/** The last device access of one vCPU that was resumed because the guest's own
+ * page tables no longer led to the reported address (stock_mmio_rewalk(),
+ * stock_uefi.h). It counts for the next exit only: `at` is StockRun.entries of
+ * the exit that was resumed. An INIT leaves it: the start state is real mode,
+ * where stock_mmio_mov_exit() refuses before it walks. Cold: all zero. */
+typedef struct {
+    UINT64 at, gpa, info, rip; /**< that exit: its number, EXITINFO2, EXITINFO1, RIP */
+    UINT64 va, wgpa;           /**< operand address; where the tables led, 0: nowhere */
+} StockMmioRewalk;
+#endif
+
 /** What one processor of the guest (vCPU) owns.
  *
  * Ownership: the physical processor that runs this vCPU. That processor is
@@ -141,6 +153,10 @@ typedef struct {
     /** What the MMIO owner did with this vCPU's last nested page fault
      * (stock_last_call.h). Cold: all zero. */
     StockMmioLast mmio;
+#if HV_STOCK_SMP >= 2
+    /** The one resume of a device access whose guest translation changed. */
+    StockMmioRewalk rewalk;
+#endif
     /** What the port owner did with this vCPU's last IOIO exit
      * (stock_last_call.h). Cold: all zero. */
     StockPortLast port;

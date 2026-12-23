@@ -30,6 +30,12 @@
  * its start. A retired access is completed by stock_event_insn_done() on
  * `events`, the stopped vCPU's event state.
  */
+#if HV_STOCK_SMP >= 2 && HV_DBG_NPT
+/** Walks printed as HV:MW:LV on a board with several vCPUs, where a refused
+ * walk can be resumed (stock_mmio_rewalk(), stock_uefi.h) and come again. */
+static UINT32 stock_mmio_walk_logs;
+#define STOCK_MMIO_WALK_LOGS 4u
+#endif
 static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts *b, StockXapic *apic, UINT64 frame[14],
                                    UINT32 svm_features, StockMmioLast *last, StockEvents *events)
 {
@@ -139,6 +145,9 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts
     last->va=va; last->wgpa=0; last->stage=3;
     if ((va&(bytes-1)) || !stock_data_walk(vmcb,arena,va,store,&walk)) {
 #ifdef HV_STOCK_UEFI
+#if HV_STOCK_SMP >= 2 && HV_DBG_NPT
+        if (b->vcpus<2 || (stock_mmio_walk_logs<STOCK_MMIO_WALK_LOGS && ++stock_mmio_walk_logs))
+#endif
         HV_LOG_NPT(
         UINT64 cr3pa=FIELD(UINT64,Cr3)&0x000ffffffffff000ull;
         for (unsigned s=39;;s-=9) {

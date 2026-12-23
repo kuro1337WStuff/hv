@@ -156,6 +156,38 @@ static const char *stock_repexe_head(const StockBoard *board, const StockVcpu *v
 #endif
     return NULL;
 }
+
+/** Whether a device access that stock_mmio_mov_exit() refused is resumed, on a
+ * board with several vCPUs, because the guest's page tables do not lead to the
+ * reported address (StockMmioLast.stage 4 and 5). The processor walked them
+ * before the exit and the board after it; another vCPU can have changed them in
+ * between. The refusal comes before the device is asked, so nothing has
+ * happened yet: the flush makes the processor walk the tables as they are now,
+ * and it reports the access again or raises the guest's own #PF.
+ *
+ * Once: the same access at the next exit with the same result of the walk ends
+ * the run as with one vCPU. Another result shows that the tables changed again,
+ * and any other exit in between, a kick included, begins anew. Stage 4 is also
+ * a misaligned operand, which stops one exit later than with one vCPU. Lock
+ * held; writes the flush request and v->rewalk only. */
+static BOOLEAN stock_mmio_rewalk(UINT8 *vmcb, const StockBoard *board, StockVcpu *v)
+{
+    if (!board->smp || (v->mmio.stage!=4 && v->mmio.stage!=5)) return FALSE;
+    const StockMmioRewalk now={v->run.entries,FIELD(UINT64,Info2),FIELD(UINT64,Info1),FIELD(UINT64,Rip),v->mmio.va,v->mmio.wgpa};
+    const StockMmioRewalk *was=&v->rewalk;
+    if (was->at+1==now.at && was->gpa==now.gpa && was->info==now.info && was->rip==now.rip && was->va==now.va &&
+        was->wgpa==now.wgpa) return FALSE;
+    v->rewalk=now;
+    stock_npt_flush(vmcb);
+#if HV_DBG_NPT
+    if (stock_npf_again_due()) {
+        stock_uart("HV:NPT:AGAIN:WALK:GPA="); stock_uart_hex(now.gpa); stock_uart(":RIP="); stock_uart_hex(now.rip);
+        stock_uart(":VA="); stock_uart_hex(now.va); stock_uart(":WGPA="); stock_uart_hex(now.wgpa);
+        STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
+    }
+#endif
+    return TRUE;
+}
 #endif
 
 /* Never interpret a guest-supplied address as a host pointer, or a generic
@@ -172,6 +204,9 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
         return NULL;
 #endif
     }
+#if HV_STOCK_SMP >= 2
+    if (stock_mmio_rewalk(vmcb,board,v)) return NULL;
+#endif
     if (stock_shadow_write_stop(vmcb,arena)) return "SEALED SHADOW WRITE";
 #if HV_STOCK_SMP >= 2
     /* Each owner below may store to the one nested table: none of the other
@@ -1314,8 +1349,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  * state of the page owners and of some devices, the wire statistics
  * and session (stock_wire_stats, stock_wire_session), the profile latch
  * (stock_xprof_latch), the exit trace (stock_probe_trace,
- * stock_trace_exit) and the log throttles (stock_npf_resumes, hlt_log,
- * gexc_log, apicw_log, and logged / taken_logged of the event layer). */
+ * stock_trace_exit) and the log throttles (stock_npf_resumes,
+ * stock_npf_again_lines, stock_mmio_walk_logs, hlt_log, gexc_log, apicw_log,
+ * and logged / taken_logged of the event layer). */
 static const char *stock_run_vcpu(StockBoard *board, StockCpu *cpu, StockVcpu *v)
 {
     int held=0;

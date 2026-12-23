@@ -118,7 +118,7 @@ static int setup(unsigned vcpus)
     unlocks=0; unlock_limit=64; sends=0; icr_waits=0; harness_on_sleep=0; icr_busy=0;
     harness_on_entry=0; harness_on_ramfb=0; harness_on_clock=0; harness_nmi_pending=0; harness_serial[0]=0;
 #if HV_DBG_NPT
-    stock_npf_again_lines=0; stock_npf_resumes=0;
+    stock_npf_again_lines=0; stock_npf_resumes=0; stock_mmio_walk_logs=0;
 #endif
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp);
@@ -1291,6 +1291,87 @@ static int polls(void)
     return 0;
 }
 
+/* ---- a guest page table changed between the fault and the board's walk ---- */
+#define StoreGpa (STOCK_APIC_BASE+0x80) /* the task priority register */
+static UINT64 *guest_pde(void) { return (UINT64 *)harness_ram(0x3000,EFI_PAGE_SIZE)+((STOCK_APIC_BASE>>21)&511); }
+enum { Walks=16 };
+static UINT64 walk_to[Walks]; /* the guest entry when the board walks after exit n; 0 not mapped */
+static StockPeiPorts ports_before;
+static StockXapic apic_before;
+static UINT64 rip_before;
+static unsigned devices_moved, rewalk_flush[Walks], sends_before_the_stop;
+static void other_remaps(void)
+{
+    if (!harness_entries || harness_entries>Walks) return;
+    *guest_pde()=walk_to[harness_entries-1];
+}
+static void before_the_dispatch(void)
+{
+    UINT8 *vmcb=page0;
+    ports_before=board.ports; apic_before=vcpu[0].apic; rip_before=FIELD(UINT64,Rip);
+}
+static void after_the_dispatch(unsigned n)
+{
+    UINT8 *vmcb=page0;
+    if (!n || n>Walks) return;
+    rewalk_flush[n-1]=FIELD(UINT8,TlbControl); sends_before_the_stop=sends;
+    if (memcmp(&ports_before,&board.ports,sizeof ports_before) || memcmp(&apic_before,&vcpu[0].apic,sizeof apic_before) ||
+        rip_before!=FIELD(UINT64,Rip)) devices_moved|=1u<<(n-1);
+}
+static void store_there(UINT8 *vmcb, UINT64 *frame)
+{
+    at_fault_rip(vmcb,frame);
+    *stock_cpu_gpr(vmcb,frame,3)=StoreGpa; FIELD(UINT64,Rax)=0x20;
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=0x89; FIELD(UINT8,0xd2)=0x03; /* mov [rbx],eax */
+}
+#define STORE_THERE {0x400,(UINT64_C(1)<<32)|6,StoreGpa,0,store_there}
+static const char *remapped(unsigned vcpus, const HarnessExit *script, unsigned exits)
+{
+    if (!repeat_setup(vcpus)) return "SETUP";
+    if (vcpus>1) { second_runs(); on_send=second_leaves; } /* the owners asked before the stop kick it */
+    devices_moved=0; memset(rewalk_flush,0,sizeof rewalk_flush);
+    on_taken=other_remaps; harness_on_ramfb=before_the_dispatch; harness_on_entry=after_the_dispatch;
+    return harness_run(&board,&cpu[0],&vcpu[0],script,exits);
+}
+static int guest_table_changed(void)
+{
+    static const HarnessExit stores[4]={STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE};
+    static const HarnessExit apart[4]={STORE_THERE,{0x72,0,0,2,cpuid_there},STORE_THERE,{0x72,0,0,2,cpuid_there}};
+    const UINT64 apic=(STOCK_APIC_BASE&~UINT64_C(0x1fffff))|0x83, ioapic=UINT64_C(0xfec00000)|0x83, hpet=UINT64_C(0xfe800000)|0x83;
+    /* Elsewhere, elsewhere again, nowhere: resumed with a flush, nothing has
+     * reached a device and RIP stays. Then the store is done, once. */
+    walk_to[0]=ioapic; walk_to[1]=hpet; walk_to[2]=0; walk_to[3]=apic; walk_to[4]=apic;
+    const char *stop=remapped(2,stores,4);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5 && devices_moved==1u<<3 && vcpu[0].apic.tpr==0x20);
+    CHECK(rewalk_flush[0]==StockTlbAsid && rewalk_flush[1]==StockTlbAsid && rewalk_flush[2]==StockTlbAsid && !rewalk_flush[3]);
+    CHECK(!smp.shoot.epoch && !smp.editor && !sends_before_the_stop); /* nobody was stopped for it */
+    CHECK(count_of("HV:NPT:AGAIN:WALK:GPA=00000000FEE00080:RIP=FFFFF80000004000:VA=00000000FEE00080:WGPA=")==(HV_DBG_NPT ? 3u : 0u));
+    /* The same result again is not a change: the stop of one vCPU. */
+    walk_to[0]=walk_to[1]=ioapic;
+    stop=remapped(2,stores,4);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==2 && !devices_moved && !vcpu[0].apic.tpr);
+    CHECK(strstr(harness_serial,":MST=0000000000000005:MVA=00000000FEE00080:MWG=00000000FEC00080:"));
+    walk_to[0]=walk_to[1]=0;
+    stop=remapped(2,stores,4);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==2 && strstr(harness_serial,":MST=0000000000000004:"));
+    /* Another exit in between: the guest went on. */
+    walk_to[0]=walk_to[2]=ioapic; walk_to[1]=walk_to[3]=walk_to[4]=apic;
+    stop=remapped(2,apart,4);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5);
+    /* A table that changes every time is resumed every time; its lines end. */
+    static const HarnessExit many[12]={STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,
+                                       STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE};
+    for (unsigned i=0;i<Walks;++i) walk_to[i]=i&1 ? ioapic : 0;
+    stop=remapped(2,many,12);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==13 && !devices_moved);
+    CHECK(count_of("HV:MW:LV=0000000000000015:")==(HV_DBG_NPT ? 4u : 0u));
+    /* One vCPU: nobody else can have changed the table. */
+    walk_to[0]=ioapic;
+    stop=remapped(1,stores,4);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==1 && !strstr(harness_serial,"HV:NPT:AGAIN"));
+    return 0;
+}
+
 /* An INIT ends the record of the vCPU it is for, and no other one. */
 static UINT8 pending_at_start[2];
 static void look_at_record(unsigned n)
@@ -1501,6 +1582,7 @@ int main(void)
     CHECK(!guest_went_on());
     CHECK(!polls());
     CHECK(!init_ends_the_record());
+    CHECK(!guest_table_changed());
     CHECK(!flush_after_a_change());
     CHECK(!guest_entry_kept());
     CHECK(!lines_name_the_vcpu());
