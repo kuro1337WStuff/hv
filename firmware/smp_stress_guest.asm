@@ -941,6 +941,8 @@ ss_events_run:
 ss_events_nmis:
     call ss_nmis
 ss_events_ran:
+    call ss_sync                ; its exit ends the entry with the last event, or a
+                                ; kick during the wait below would count for it
     mov rax, [r10+A_ROUND]      ; only the changer sets it before the end
     cmp [SSM+M_ENOUGH], rax
     jae short ss_events_turned

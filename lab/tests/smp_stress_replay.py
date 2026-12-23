@@ -51,7 +51,7 @@ BLOCK, BLOCKS = 0x1000000, 0x400000     # smp_stress.h: SS_G_BASE, both 2 MiB bl
 LATE_PAGE, START_PAGE = 0x8000, 0x9000  # smp_fixture.h
 P_MAIL, P_AREA, P_TOUCH, P_CODE, P_EVENT = 6, 8, 24, 32, 128    # smp_stress.h, SS_P_
 RACE = BLOCK + 0x200000
-A_STEP, A_ASLEEP, A_STARTS = 0x08, 0x28, 0x68       # smp_stress_guest.asm: a vCPU's record
+A_STEP, A_ASLEEP, A_AT, A_STARTS = 0x08, 0x28, 0x40, 0x68   # smp_stress_guest.asm: a vCPU's record
 M_PART, M_FAILED, M_GO = 0x58, 0x88, 0x100          # and the mailbox
 P_SHARED = 0x100
 LONE_ROUNDS, RUN_ROUNDS, SLEEP_TURNS, RACE_ROUNDS = 32, 256, 16, 128
@@ -147,6 +147,7 @@ class Vcpu:
         self.trap = False               # the trap of a step waits for the next entry
         self.completed = False          # the board completed the stepped instruction: no exit for its trap
         self.kicked = False             # a kick will end that entry
+        self.open = None                # for 'idle-kick': the event of the entry that has not ended yet
         self.svr, self.icr_high = 0xFF, 0
         self.irr, self.isr = set(), set()
         self.unseen = set()             # for 'no-kick': vectors it learns of at its next exit
@@ -178,6 +179,7 @@ class Board:
         self.injected = 0               # entries with a trap or an NMI
         self.met = {DB: 0, NMI: 0}      # of them, ended by a kick
         self.cut = 0                    # of those, with an interrupted delivery
+        self.idled = 0                  # for 'idle-kick': kicks to a vCPU that waits without an exit
         self.wire = None                # next sequence number of the open session
         self.trapped = None
         self.memory = (ctypes.c_uint8 * BLOCKS)()
@@ -193,6 +195,10 @@ class Board:
         # IRETQ ends the blocking of NMIs. A match inside another instruction is never reached.
         self.iret = [self.code + m.start() for m in re.finditer(rb'\x48\xcf', blob)]
         assert len(self.hlt) == 2 and len(self.rdtsc) == 1, (self.hlt, self.rdtsc)
+        # ss_spin, the loop of every wait: CMP [RDI], RSI; JAE up to its RET.
+        spin = [self.code + m.start() for m in re.finditer(rb'\x48\x39\x37\x73', blob)]
+        assert len(spin) == 1, spin
+        self.spin = range(spin[0], spin[0] + 0x1E)
         self.vcpus = [Vcpu(k) for k in range(n)]
         m = self.engine(self.vcpus[0], self.head['gdt_base'], self.head['gdt_limit'], 8)
         m.reg_write(x.UC_X86_REG_IDTR, (0, self.head['idt_base'], self.head['idt_limit'], 0))
@@ -243,7 +249,7 @@ class Board:
         for address in self.hlt + self.rdtsc:
             m.hook_add(uc.UC_HOOK_CODE, self.on_trapped, None, address, address)
         for address in self.iret:
-            m.hook_add(uc.UC_HOOK_CODE, lambda m, a, s, u: setattr(v, 'blocked', False), None, address, address)
+            m.hook_add(uc.UC_HOOK_CODE, lambda m, a, s, u: self.on_iret(v), None, address, address)
         return m
 
     def on_protected(self, m, access, address, size, value, user):
@@ -253,6 +259,12 @@ class Board:
     def on_trapped(self, m, address, size, user):
         self.trapped = ('instruction', address)
         m.emu_stop()
+
+    def on_iret(self, v):
+        """The IRET of an NMI handler is an exit of the board, which ends the
+        entry that carried the NMI."""
+        if v.blocked:
+            v.blocked, v.open = False, None
 
     def on_exception(self, v, number):
         if number == DB and self.flags(v) & 0x100:
@@ -268,6 +280,7 @@ class Board:
         """Book one #VMEXIT of `v`."""
         self.exits += 1
         v.exits += 1
+        v.open = None
         key = (self.mail(M_PART), kind)
         self.kinds[key] = self.kinds.get(key, 0) + 1
         self.request(v, v.unseen)
@@ -279,7 +292,17 @@ class Board:
         v.irr |= vectors
 
     def meet(self, v):
-        """Whether a kick sent to `v` now meets an entry with an event."""
+        """Whether a kick sent to `v` now meets an entry with an event. With
+        'idle-kick' none ever does; but the entry that carried the event lasts
+        until the next exit, and the board counts a kick that ends it while the
+        vCPU waits at the barrier behind its run."""
+        if 'idle-kick' in self.faults:
+            if v.m and not v.halted and not self.area(v.k, A_AT) and v.m.reg_read(x.UC_X86_REG_RIP) in self.spin:
+                self.idled += 1
+                if v.open:
+                    self.met[v.open] += 1
+            v.open = None
+            return False
         v.kicked = v.kicked or v.trap or v.nmi and not v.blocked
         return v.kicked
 
@@ -483,6 +506,7 @@ class Board:
         kicked, v.kicked = v.kicked, False
         if not kicked:
             self.take(v, vector)
+            v.open = vector
             return False
         self.exit(v, 'kick')
         self.met[vector] += 1
@@ -902,6 +926,17 @@ class Replay(unittest.TestCase):
                                  ('GUEST HLT', 'SMP:STRESS:EVENTS:' + verdict, 'SMP:STRESS:NO-VERDICT'))
                 self.assertFalse([line for line in b.lines() if line in ('SMP:STRESS:EVENTS:PASS', 'SMP:STRESS:PASS')])
                 self.assertEqual({'KICKED' in line for line in b.lines()[5:9]}, {verdict != 'NOT-COUNTED'})
+
+    def test_kick_only_while_the_vcpu_idles(self):
+        # Kicks that end an entry long after its event show nothing. The guest
+        # leaves the entry of its last event before it waits at the barrier.
+        for n, name in ((4, 'equal'), (4, 'odd'), (3, 'drawn 1'), (2, 'equal')):
+            with self.subTest(n=n, schedule=name):
+                b = board(n=n, schedule=name, idle_kick=True)
+                self.assertEqual((b.stop, b.lines()[-4], b.lines()[-2]),
+                                 ('GUEST HLT', 'SMP:STRESS:EVENTS:SHOWS-NOTHING', 'SMP:STRESS:NO-VERDICT'))
+                self.assertEqual([values(line)['KICKED'] for line in b.lines()[5:9]], [0] * 4)
+                self.assertTrue(b.injected and b.idled, (b.injected, b.idled))
 
     def test_merged_message_of_events(self):
         for k in (0, 2):
