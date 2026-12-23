@@ -7,7 +7,8 @@
  * (stock_forced_exit_gate_test.c); its window is privileged code that no host
  * test runs.
  *
- * Needs the staged build inputs of the harness. From the checkout root:
+ * Needs the staged build inputs of the harness. From the checkout root, also
+ * with /DHV_BUILD_DEBUG=0, where the lines of a sound run are left out:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_FORCED_EXIT=1 /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_forced_exit_loop_test.c */
@@ -28,6 +29,9 @@ static _Alignas(4096) UINT8 vmcb_page[EFI_PAGE_SIZE];
 static StockBoard board;
 static StockCpu cpu;
 static StockVcpu vcpu;
+
+/* Which lines this image has: those of the setup, and those of the run. */
+static const int boot_lines=HV_DBG_BOOT, run_lines=HV_DBG_COUNTERS;
 
 /* Every take of the board lock, and those with host RFLAGS.IF still 1. */
 static unsigned takes, takes_if;
@@ -104,9 +108,10 @@ static void halt(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; reads_at
 static int check_start_and_end(void)
 {
     CHECK(!cold());
-    CHECK(strstr(harness_serial,"HV:FEXIT:SETUP:APIC\r\nHV:FEXIT:SETUP:VMCR\r\nHV:FEXIT:SETUP:TEST\r\n"
-        "HV:FEXIT:ON:X2=0000000000000000:VECTOR=00000000000000F0:RLO="));
-    CHECK(strstr(harness_serial,":PASSES=0000000000000001:TIME="));
+    CHECK((strstr(harness_serial,"HV:FEXIT:SETUP:APIC\r\nHV:FEXIT:SETUP:VMCR\r\nHV:FEXIT:SETUP:TEST\r\n"
+        "HV:FEXIT:ON:X2=0000000000000000:VECTOR=00000000000000F0:RLO=")!=NULL)==boot_lines);
+    CHECK((strstr(harness_serial,":PASSES=0000000000000001:TIME=")!=NULL)==boot_lines);
+    CHECK((strstr(harness_serial,"HV:FEXIT:")!=NULL)==boot_lines);
     CHECK(cpu.fexit.test_units>=1000 && cpu.fexit.test_units<2000); /* the one-shot is 100 us */
     CHECK(cpu.fexit.installed==1);
     CHECK(harness_apic.reg[StockFexitTpr/16]==StockFexitPriority);
@@ -121,7 +126,7 @@ static int check_start_and_end(void)
         "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005:SAMERIP=0000000000000000:"
         "LOST=0000000000000006:WAITS=0000000000000007:TIME=%016llX\r\n",
         (unsigned long long)(harness_clock-board.clock.epoch)*100);
-    CHECK(!strcmp(harness_serial,lines));
+    CHECK(!strcmp(harness_serial,run_lines ? lines : ""));
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);
     harness_serial[0]=0;
     stock_fexit_end(&cpu.fexit,board.clock.epoch); /* not started, or ended: no line */
@@ -133,7 +138,7 @@ static int check_start_and_end(void)
     const char *stop=stock_fexit_start(&cpu.fexit,&harness_fexit_ops,idt,StockDlGateTargets,0);
     CHECK(stop && !strcmp(stop,"HOST TIMER LVT"));
     CHECK(!cpu.fexit.installed);
-    CHECK(!strcmp(harness_serial,"HV:FEXIT:SETUP:APIC\r\n"));
+    CHECK(!strcmp(harness_serial,boot_lines ? "HV:FEXIT:SETUP:APIC\r\n" : ""));
     /* the self-test fails after TPR and the masks have been written */
     harness_apic.reg[StockFexitVersion/16]=0x00050010u;
     harness_apic.take_nothing=1;
@@ -200,7 +205,7 @@ static int check_interrupt(void)
      * port; the end of the run prints it */
     CHECK(!strstr(harness_serial,"HV:FEXIT:"));
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
-    CHECK(strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:D=00000000000F4240:LATE="));
+    CHECK((strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:D=00000000000F4240:LATE=")!=NULL)==run_lines);
     /* the spent one-shot is no deadline any more: nothing is left armed */
     CHECK(cpu.fexit.armed==0);
     return 0;
@@ -294,7 +299,7 @@ static int check_eoi_and_lines(void)
     run(many,5);
     CHECK(cpu.fexit.exits==5);
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
-    CHECK(strstr(harness_serial,"HV:FEXIT:N=0000000000000004:"));
+    CHECK((strstr(harness_serial,"HV:FEXIT:N=0000000000000004:")!=NULL)==run_lines);
     CHECK(!strstr(harness_serial,"HV:FEXIT:N=0000000000000005:"));
     return 0;
 }
@@ -431,6 +436,9 @@ static int check_same_rip(void)
     harness_serial[0]=0;
     run(many,10);
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
+    CHECK(cpu.fexit.samerip==5);
+    CHECK(count_of("HV:FEXIT:")==(run_lines ? 4u+4u+1u : 0u)); /* N, SAMERIP and TOTAL */
+    if (!run_lines) return 0;
     CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000001:EVENT=0000000080000306:RIP=FFFFF80000001000\r\n"));
     CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000004:EVENT=0000000080000306:RIP=FFFFF80000001000\r\n"));
     CHECK(!strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000005:"));
@@ -530,6 +538,11 @@ static int check_snapshot(void)
     run(script,4);
     CHECK(harness_entries==5);
     CHECK(count_of("HV:WIRE:RCX=")==3);
+    if (!run_lines) {
+        stock_fexit_end(&cpu.fexit,board.clock.epoch);
+        CHECK(!cpu.fexit.installed && !count_of("HV:FEXIT:"));
+        return 0;
+    }
     CHECK(count_of("HV:FEXIT:N=")==1 && count_of("HV:FEXIT:TOTAL:")==1);
     const char *refused=strstr(harness_serial,"HV:WIRE:RCX=3000000000000001");
     const char *lines=strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:");
@@ -591,7 +604,7 @@ static int check_late_board(void)
     harness_on_uart=NULL;
     char time[40];
     snprintf(time,sizeof time,":TIME=%016llX\r\n",(unsigned long long)(clock_at_total-board.clock.epoch)*100);
-    CHECK(clock_at_total-board.clock.epoch>10000000 && strstr(harness_serial,time));
+    if (run_lines) CHECK(clock_at_total-board.clock.epoch>10000000 && strstr(harness_serial,time));
 
     /* an edge that falls due while SAMERIP:NOW goes out is not late by the print */
     static const HarnessExit same[]={ {0x72,0,0,2,nmi_after_a_second}, {0x60,0,0,0,dropped} };

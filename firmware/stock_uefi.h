@@ -116,7 +116,8 @@ static void stock_fexit_stray(const StockFexit *s)
 }
 
 /** stock_fexit_setup, which prints HV:FEXIT:SETUP:APIC, :VMCR and :TEST
- * before three of its steps, then either the one line
+ * before three of its steps, then either the one line (all four with
+ * HV_DBG_BOOT only)
  *   HV:FEXIT:ON:X2=<x2APIC mode>:VECTOR=<timer vector>:RLO=<rate>:RHI=<rate>
  *   :PASSES=<window passes of the self-test>:TIME=<ns from arming its
  *   one-shot of STOCK_FEXIT_TEST_NS until it was taken>
@@ -139,9 +140,12 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
         }
         stock_fexit_stray(s); stock_fexit_teardown(s); return stop;
     }
+    HV_LOG_BOOT(
     stock_fexit_kv("HV:FEXIT:ON:X2=",(UINT64)x2); stock_fexit_kv(":VECTOR=",StockFexitTimerVector);
     stock_fexit_kv(":RLO=",s->rate.lo); stock_fexit_kv(":RHI=",s->rate.hi);
     stock_fexit_kv(":PASSES=",s->passes); stock_fexit_kv(":TIME=",s->test_units*100u); stock_uart("\r\n");
+    );
+    (void)x2;
 #if HV_FEXIT_EVENTS == 3
     /* fexit-events-lost: the timer is dead from here on. Its count still runs
      * and ends, but a masked entry raises no interrupt (p. 1130). */
@@ -150,6 +154,7 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
     return NULL;
 }
 
+#if HV_DBG_COUNTERS
 /** The lines of a run so far. First the INTR exits it kept, at most
  * StockFexitRecords, one line each:
  *   HV:FEXIT:N=<exit>:RIP=<guest RIP>:D=<armed deadline, board ns>
@@ -198,6 +203,7 @@ static void stock_fexit_snapshot(StockFexit *s, UINT64 epoch)
     stock_fexit_lines(s,(from-epoch)*100u);
     stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
 }
+#endif
 
 /** An exit that stock_fexit_unreturned() names, printed at once, because a
  * guest that lost the event may hang and never bring the lines of the run:
@@ -229,8 +235,9 @@ static void stock_fexit_lost_now(StockFexit *s, UINT64 deadline, UINT64 now_ns, 
     stock_fexit_printed(s,(from-epoch)*100u,(s->ops->clock(s->ops->context)-epoch)*100u);
 }
 
-/** The end of a run that stock_fexit_start() accepted: its lines and the
- * teardown. Nothing for a run that was not started. GIF = 0, RFLAGS.IF = 0.
+/** The end of a run that stock_fexit_start() accepted: with HV_DBG_COUNTERS its
+ * lines, and the teardown. Nothing for a run that was not started. GIF = 0,
+ * RFLAGS.IF = 0.
  * Every stop that stock_run_vcpu() returns gets here. These ends do not, and
  * leave only the snapshots printed before them: fail() inside a run
  * (OBSERVATION LIMIT), a fault or a gate that halts L1, a guest that never
@@ -238,7 +245,11 @@ static void stock_fexit_lost_now(StockFexit *s, UINT64 deadline, UINT64 now_ns, 
 static void stock_fexit_end(StockFexit *s, UINT64 epoch) /* epoch 0: the board refused before its clock started */
 {
     if (!s->installed) return;
+#if HV_DBG_COUNTERS
     stock_fexit_lines(s,epoch ? (s->ops->clock(s->ops->context)-epoch)*100u : 0);
+#else
+    (void)epoch;
+#endif
     stock_fexit_teardown(s);
 }
 
@@ -265,10 +276,15 @@ static void stock_fexit_out8(void *context, uint16_t port, uint8_t value) { (voi
 static uint64_t stock_fexit_vm_cr_read(void *context) { (void)context; return __readmsr(MSR_VM_CR); }
 static void stock_fexit_vm_cr_write(void *context, uint64_t value) { (void)context; __writemsr(MSR_VM_CR,value); }
 static void stock_fexit_window(void *context, StockFexitCounts *counts) { (void)context; StockDlWindow(counts); }
+#if HV_DBG_BOOT
 static void stock_fexit_mark(void *context, const char *line) { (void)context; stock_uart(line); }
+#endif
 static const StockFexitOps stock_fexit_host_ops={
     &stock_fexit_apic, stock_fexit_read, stock_fexit_write, stock_fexit_clock, stock_fexit_in8, stock_fexit_out8,
-    stock_fexit_vm_cr_read, stock_fexit_vm_cr_write, stock_fexit_window, stock_fexit_mark
+    stock_fexit_vm_cr_read, stock_fexit_vm_cr_write, stock_fexit_window,
+#if HV_DBG_BOOT
+    stock_fexit_mark
+#endif
 };
 
 /** Table reader of stock_fexit_apic_mode: L1 reads a paging-structure page
@@ -733,7 +749,7 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
     UINT64 wire_before=stock_wire_stats.wire_requests;
     StockExitResult r=stock_exit_cpuid(vmcb,frame,STOCK_XPROF_OF(c->vcpu),c->vcpu->index,c->board->ports.vcpus);
     if (stock_wire_stats.wire_requests!=wire_before) {
-#if HV_FORCED_EXIT
+#if HV_FORCED_EXIT && HV_DBG_COUNTERS
         if (stock_wire_stats.wire_last_rcx==stock_wire_pack(HV_WIRE_SLOT_SESSION,0,1) &&
             *stock_cpu_gpr(vmcb,frame,10)==HV_WIRE_ACCEPTED)
             stock_fexit_snapshot(&c->cpu->fexit,c->board->clock.epoch);

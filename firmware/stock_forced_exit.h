@@ -15,6 +15,7 @@
 #ifndef HV_STOCK_FORCED_EXIT_H
 #define HV_STOCK_FORCED_EXIT_H
 #include <stdint.h>
+#include "hv_config.h" /* HV_DBG_BOOT: the lines of the setup */
 #include "q35_low_ram.h"
 #include "stock_ioapic.h"
 #include "stock_smp_host.h" /* stock_smp_host_range: is the xAPIC page mapped on L1's tables */
@@ -170,9 +171,11 @@ typedef struct {
     /** StockDlWindow (stock_forced_exit.asm): open GIF and IF for one
      * instruction boundary; the gates count into `counts`. */
     void (*window)(void *context, StockFexitCounts *counts);
+#if HV_DBG_BOOT
     /** Print one whole serial line. The setup says with it which step comes
      * next: L1's IDT is fail-stop, so a fault in that step prints nothing. */
     void (*mark)(void *context, const char *line);
+#endif
 } StockFexitOps;
 
 /** One taken timer interrupt against what was armed, in ns. */
@@ -554,10 +557,10 @@ static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *
  * more, 10 ms from the clock read that showed it: L1 may have been descheduled
  * for all of the first wait. Then it gives up, or, should the reference
  * counter stand still, after STOCK_FEXIT_POLLS count reads and window passes.
- * Three lines go out through ops->mark: HV:FEXIT:SETUP:APIC before the first
- * local APIC register is touched, HV:FEXIT:SETUP:VMCR before VM_CR is written
- * and HV:FEXIT:SETUP:TEST before the self-test, the first time L1 takes an
- * interrupt. If the machine halts with one of them as its last line, it
+ * With HV_DBG_BOOT three lines go out through ops->mark: HV:FEXIT:SETUP:APIC
+ * before the first local APIC register is touched, HV:FEXIT:SETUP:VMCR before
+ * VM_CR is written and HV:FEXIT:SETUP:TEST before the self-test, the first
+ * time L1 takes an interrupt. If the machine halts with one of them as its last line, it
  * halted in that step or behind it, before the next line; behind VMCR comes
  * the rate measurement.
  * What is done to the host's interrupt sources (the 8259 masks, the LVT
@@ -574,7 +577,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
 {
     void *c = ops->context;
     s->ops = ops;
-    ops->mark(c, "HV:FEXIT:SETUP:APIC\r\n");
+    HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:APIC\r\n"); );
     const uint32_t version = ops->read(c, StockFexitVersion);
     /* Extended APIC space: version bit 31; XLC = bits 23:16 of 400h (p. 1127). */
     const unsigned ext = version & 0x80000000u ? (ops->read(c, StockFexitExtFeature) >> 16) & 0xffu : 0;
@@ -611,7 +614,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     ops->write(c, StockFexitDivideConfig, 3); /* DV = 011b: by 16 */
     for (unsigned g = 0; g < StockFexitGates; ++g)
         stock_fexit_gate_target(idt + 16u * stock_fexit_gate_vector(g), targets[g]);
-    ops->mark(c, "HV:FEXIT:SETUP:VMCR\r\n");
+    HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:VMCR\r\n"); );
     ops->vm_cr_write(c, s->vm_cr | 2u);
     if (!(ops->vm_cr_read(c) & 2u)) return "HOST INIT REDIRECT";
 
@@ -626,7 +629,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     }
     if (!measured) return "HOST TIMER RATE";
 
-    ops->mark(c, "HV:FEXIT:SETUP:TEST\r\n");
+    HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:TEST\r\n"); );
     s->tested = 1;
     ops->write(c, StockFexitTimerLvt, StockFexitTimerVector);
     const uint64_t from = ops->clock(c);
