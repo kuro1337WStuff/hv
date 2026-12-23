@@ -533,6 +533,11 @@ start the post-receipt hold at that retire. A watcher must not take any of these
   only, whose loop ended after 2^26 entries. A profile-on image then also prints its whole-run table
   with `MARK=0000000053544F50`.
 
+A line `HV:NVME:ERROR:` or `HV:NVME:FLUSHERROR:` is neither a stop nor the end: the drive failed a command
+and the run goes on. The guest may have told its programs that a failed flush was done, so the run does not
+count, and `hvbench_results.py` refuses its log. Let the run finish and judge the retained log; a watcher
+that ends the machine on the line would cut off a guest that is writing.
+
 No time bound for a pass under a nested hypervisor has been measured. Use the markers with a generous
 timeout and record a timeout as such.
 
