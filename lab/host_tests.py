@@ -57,13 +57,14 @@ sys.path.insert(0, str(TESTS))
 from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  # noqa: E402  (--matrix runs these too)
 
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
-C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fp_cold
+C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fexit_fixture fp_cold
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 optical_select pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables shared_sci_pic stock_board_lock stock_clock
 stock_clock_fault stock_cpu_exit
 stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stock_exit_cpuid
 stock_exit_dispatch stock_exit_handlers stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
+stock_forced_exit stock_forced_exit_setup
 stock_hypercall stock_ioapic_route stock_kick stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan stock_pe_store
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
 stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_vcpu_wait
@@ -113,11 +114,14 @@ STAGED = {
     # The last three are the fault images: only the third reaches the check for a stale epoch.
     'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3')),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
-    'stock_vcpu_cold_test.c': (HARNESS, ('',)),
+    'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
-    'stock_vcpu_state_test.c': (HARNESS, ('',)),
-    'stock_tsc_probe_loop_test.c': (HARNESS, ('/DHV_TSC_PROBE=1',)),
+    'stock_vcpu_state_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
+    'stock_tsc_probe_loop_test.c': (HARNESS, ('/DHV_TSC_PROBE=1', '/DHV_TSC_PROBE=1 /DHV_FORCED_EXIT=1')),
     'stock_tsc_probe_smp_test.c': (HARNESS, ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=1',)),
+    'stock_forced_exit_loop_test.c': (HARNESS, ('/DHV_FORCED_EXIT=1',)),
+    'fexit_fixture_loop_test.c': (HARNESS, ('/DHV_FEXIT_EVENTS=1 /DHV_FORCED_EXIT=1', '/DHV_FEXIT_EVENTS=2 /DHV_FORCED_EXIT=1',
+                                              '/DHV_FEXIT_EVENTS=3 /DHV_FORCED_EXIT=1')),
 }
 STAGED_INCLUDES = ['/Ibuild\\tools\\edk2\\MdePkg\\Include', '/Ibuild\\tools\\edk2\\MdePkg\\Include\\X64',
                    '/Ibuild\\stock-uefi-debug']
@@ -135,8 +139,10 @@ CL = ['cl', '/nologo', '/std:c11', '/O2', '/W4', '/WX', '/TC']
 CL_PLAIN = ['cl', '/nologo', '/std:c11', '/W4', '/WX', '/TC']
 EVENT_GUEST = ROOT / 'firmware' / 'event_guest.asm'
 NESTED_GUEST = ROOT / 'firmware' / 'nested_guest.asm'
-STAGED_GUEST = {'stock_tsc_probe_loop_test.c': ROOT / 'firmware' / 'tsc_probe_guest.asm'}
+STAGED_GUEST = {'stock_tsc_probe_loop_test.c': ROOT / 'firmware' / 'tsc_probe_guest.asm',
+                'fexit_fixture_loop_test.c': ROOT / 'firmware' / 'fexit_guest.asm'}
 XSTATE_ASM = ROOT / 'lab' / 'tests' / 'stock_xstate_roundtrip.asm'
+FORCED_EXIT_ASM = ROOT / 'firmware' / 'stock_forced_exit.asm'
 OPTICAL_REPLAY_SOURCE = 'optical_read10_replay.c'
 
 # Each test here reads a file that the other one writes, and runs after it.
@@ -355,6 +361,14 @@ def test_nested_fixture(name, tmp):
     finish(name, msg, out)
 
 
+def test_forced_exit_gate(name, tmp):
+    obj = tmp / 'stock_forced_exit_gate.obj'
+    msg, out = assemble(FORCED_EXIT_ASM, obj)
+    if msg is None:
+        msg, out, _ = build_and_run(name, tmp, objs=[obj])
+    finish(name, msg, out)
+
+
 def test_stock_xstate(name, tmp):
     obj = tmp / 'stock_xstate_roundtrip.obj'
     msg, out = assemble(XSTATE_ASM, obj)
@@ -461,11 +475,13 @@ SPECIAL = [
     ('event_fixture_sti_replay.py', test_event_fixture_sti_replay),
     ('nested_fixture_test.c', test_nested_fixture),
     ('stock_xstate_test.c', test_stock_xstate),
+    ('stock_forced_exit_gate_test.c', test_forced_exit_gate),
     ('optical_capacity_test.c', test_optical_capacity),
     ('check_optical_replay.py', test_check_optical_replay),
     ('stock_smp_tramp_disasm_test.py', test_py_script),
     ('stock_smp_tramp_emu_test.py', test_py_script),
     ('stock_tsc_probe_guest_test.py', test_py_script),
+    ('fexit_guest_test.py', test_py_script),
     ('hvbench_wire_test.c', test_hvbench_wire),
     ('test_journal_gate.py', test_journal_gate),
     ('stock_image_strings_test.py', test_image_strings),
