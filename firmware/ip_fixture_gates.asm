@@ -98,7 +98,7 @@ ENDM
     op fx_vmmcall, vmmcall
     op fx_invd, invd
 
-; A write of EFER with SVME, and a read of the GHCB register.
+; A write of EFER with SVME.
 PUBLIC fx_svme
 fx_svme PROC
     mov ecx, 0C0000080h
@@ -107,12 +107,6 @@ fx_svme PROC
     wrmsr
     ret
 fx_svme ENDP
-PUBLIC fx_ghcb
-fx_ghcb PROC
-    mov ecx, 0C0010130h
-    rdmsr
-    ret
-fx_ghcb ENDP
 
 ; void fx_halt(void): enable interrupts and halt; STI holds them back for one instruction.
 PUBLIC fx_halt

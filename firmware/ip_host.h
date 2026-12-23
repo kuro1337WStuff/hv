@@ -10,9 +10,9 @@
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46.
  *
  * Lines of the hypervisor:
- *   HV:IP:HOST   its tables are loaded. GP: how many of two MSR accesses that have to
- *                fault did, one write and one read; its own #GP gate brought them back,
- *                with GIF = 0
+ *   HV:IP:HOST   its tables are loaded. WRITEGP, READGP: did a write of MTRRcap and a
+ *                read of the GHCB register fault, as the manual says? Each 1 is a way
+ *                through its own #GP gate and back, with GIF = 0
  *   HV:IP:EXIT, HV:IP:KERNEL, HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT
  *   HV:IP:STOP=<name>, HV:IP:AT and HV:IP:REGS, HV:STOCK:STOP:<name>
  * The last one is the line on which the bench tools end a run. No stop line is ever
@@ -174,7 +174,7 @@ void IpHostStart(IpStart *start)
     /* #GP: a write of MTRRcap (p. 688), and the GHCB register in host mode (p. 1087). */
     uint64_t ghcb;
     const int write_faulted = ip_msr_write(0xfe, 0), read_faulted = ip_msr_read(0xc0010130u, &ghcb);
-    ip_field("HV:IP:HOST:GP=", (uint64_t)write_faulted + (uint64_t)read_faulted);
+    ip_field("HV:IP:HOST:WRITEGP=", (uint64_t)write_faulted); ip_field(":READGP=", (uint64_t)read_faulted);
     ip_field(":CR0=", __readcr0()); ip_field(":CR3=", __readcr3()); ip_field(":CR4=", __readcr4());
     ip_field(":EFER=", __readmsr(0xc0000080u)); ip_out("\r\n");
 }

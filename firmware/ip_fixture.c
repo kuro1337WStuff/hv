@@ -25,7 +25,7 @@
 extern void fx_gates(void), fx_back(void), fx_halt(void);
 extern int fx_try(void (*op)(void));
 extern void fx_vmrun(void), fx_vmload(void), fx_vmsave(void), fx_clgi(void), fx_stgi(void), fx_skinit(void),
-    fx_invlpga(void), fx_vmmcall(void), fx_invd(void), fx_svme(void), fx_ghcb(void);
+    fx_invlpga(void), fx_vmmcall(void), fx_invd(void), fx_svme(void);
 extern uint64_t fx_bank(const uint64_t in[48], uint64_t out[48]);
 __declspec(noreturn) extern void fx_shutdown(void);
 __declspec(noreturn) extern void fx_switch(uint64_t cr3, const void *gdtr, const void *idtr, uint64_t stack,
@@ -212,7 +212,7 @@ static void check_instructions(void)
     const struct { const char *name; void (*op)(void); int vector; } row[] = {
         {"VMRUN", fx_vmrun, 6}, {"VMLOAD", fx_vmload, 6}, {"VMSAVE", fx_vmsave, 6}, {"CLGI", fx_clgi, 6},
         {"STGI", fx_stgi, unlocked ? 0 : 6}, {"SKINIT", fx_skinit, 6}, {"INVLPGA", fx_invlpga, 6},
-        {"VMMCALL", fx_vmmcall, 6}, {"INVD", fx_invd, 0}, {"SVME", fx_svme, 13}, {"GHCB", fx_ghcb, 13}};
+        {"VMMCALL", fx_vmmcall, 6}, {"INVD", fx_invd, 0}, {"SVME", fx_svme, 13}};
     for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
         const int got = fx_try(row[i].op);
         if (got == row[i].vector) continue;
