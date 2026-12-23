@@ -7,10 +7,13 @@
  * (stock_forced_exit_gate_test.c); its window is privileged code that no host
  * test runs.
  *
- * Needs the staged build inputs of the harness. From the checkout root:
+ * Needs the staged build inputs of the harness. From the checkout root, also
+ * with /DHV_BUILD_DEBUG=0, where the lines of a sound run are left out:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_FORCED_EXIT=1 /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_forced_exit_loop_test.c */
+static void taken(void);
+#define STOCK_BOARD_TAKEN(board) ((void)(board), taken())
 #include "stock_vcpu_harness.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n%s",__LINE__,#e,harness_serial); return 1; } } while (0)
@@ -27,10 +30,26 @@ static StockBoard board;
 static StockCpu cpu;
 static StockVcpu vcpu;
 
+/* Which lines this image has: those of the setup, and those of the run. */
+static const int boot_lines=HV_DBG_BOOT, run_lines=HV_DBG_COUNTERS;
+
+/* Every take of the board lock, and those with host RFLAGS.IF still 1. */
+static unsigned takes, takes_if;
+static UINT64 lock_delay; /* how long the next take of the lock waits, 100 ns units */
+static void taken(void) { ++takes; takes_if+=harness_if!=0; harness_clock+=lock_delay; lock_delay=0; }
+
+/* Window passes with the board lock held, and the TSC at the last one. */
+static unsigned window_locked;
+static UINT64 window_tsc;
+static void at_window(void) { window_locked+=board.lock.next!=board.lock.serving; window_tsc=__rdtsc(); }
+
 static struct {
     unsigned host_if, writes;
-    UINT64 rip, shadow, intctl, eventinj, armed, rtc_next, flags, dr6;
+    UINT64 rip, shadow, intctl, eventinj, armed, rtc_next, flags, dr6, now;
     UINT32 isr, irr, intercepts;
+#if HV_WITH_EXIT_PROFILE
+    UINT64 exit_tsc; /* where the profile lets the last exit's work begin */
+#endif
 } entry[8];
 static void seen(unsigned n)
 {
@@ -41,14 +60,17 @@ static void seen(unsigned n)
     entry[n].intctl=FIELD(UINT64,IntControl); entry[n].eventinj=FIELD(UINT64,EventInj);
     entry[n].isr=vcpu.apic.isr[TimerVector>>5]; entry[n].irr=vcpu.apic.irr[TimerVector>>5];
     entry[n].flags=FIELD(UINT64,Flags); entry[n].dr6=FIELD(UINT64,Dr6); entry[n].intercepts=FIELD(UINT32,Intercepts);
-    entry[n].armed=cpu.fexit.armed; entry[n].rtc_next=board.rtc_next_ns;
+    entry[n].armed=cpu.fexit.armed; entry[n].rtc_next=board.rtc_next_ns; entry[n].now=stock_elapsed_ns(&board);
+#if HV_WITH_EXIT_PROFILE
+    entry[n].exit_tsc=vcpu.xprof.exit_tsc;
+#endif
 }
 
 /** A cold board and vCPU with the forced exit set up, and the guest's timer
  * armed for TIMER_NS. Returns 0 on success. */
 static int cold(void)
 {
-    memset(entry,0,sizeof entry); harness_serial[0]=0; harness_xcr0=7;
+    memset(entry,0,sizeof entry); harness_serial[0]=0; harness_xcr0=7; takes=takes_if=0;
     if (harness_arena_cold(vmcb_page,arena)) return 1;
     stock_cpu_bind_first(&cpu,arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu,arena);
@@ -79,6 +101,11 @@ static void expired(UINT8 *vmcb, UINT64 *frame)
 static void expired_in_shadow(UINT8 *vmcb, UINT64 *frame) { expired(vmcb,frame); FIELD(UINT32,Shadow)=1; }
 /* A leftover of an earlier count: taken before the armed deadline. */
 static void left_over(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.pending=1; }
+/* The same, and the guest has no timer any more. */
+static void left_over_stopped(UINT8 *vmcb, UINT64 *frame) { left_over(vmcb,frame); vcpu.apic.initial=0; }
+/* EXITINTINFO has a type the manual reserves (APM vol. 2, 24593 Rev. 3.46,
+ * Table 15-1, physical p. 994): the run stops before the exit is handled. */
+static void expired_reserved(UINT8 *vmcb, UINT64 *frame) { expired(vmcb,frame); FIELD(UINT64,ExitIntInfo)=(1ull<<31)|(1u<<8); }
 static void spurious(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.spurious=1; }
 static void nothing(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.take_nothing=1; harness_apic.pending=1; }
 static void stray(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.stray=1; }
@@ -98,24 +125,27 @@ static void halt(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; reads_at
 static int check_start_and_end(void)
 {
     CHECK(!cold());
-    CHECK(strstr(harness_serial,"HV:FEXIT:SETUP:APIC\r\nHV:FEXIT:SETUP:VMCR\r\nHV:FEXIT:SETUP:TEST\r\n"
-        "HV:FEXIT:ON:X2=0000000000000000:VECTOR=00000000000000F0:RLO="));
-    CHECK(strstr(harness_serial,":PASSES=0000000000000001:TIME="));
+    CHECK((strstr(harness_serial,"HV:FEXIT:SETUP:APIC\r\nHV:FEXIT:SETUP:VMCR\r\nHV:FEXIT:SETUP:TEST\r\n"
+        "HV:FEXIT:ON:X2=0000000000000000:VECTOR=00000000000000F0:RLO=")!=NULL)==boot_lines);
+    CHECK((strstr(harness_serial,":PASSES=0000000000000001:TIME=")!=NULL)==boot_lines);
+    CHECK((strstr(harness_serial,"HV:FEXIT:")!=NULL)==boot_lines);
     CHECK(cpu.fexit.test_units>=1000 && cpu.fexit.test_units<2000); /* the one-shot is 100 us */
     CHECK(cpu.fexit.installed==1);
     CHECK(harness_apic.reg[StockFexitTpr/16]==StockFexitPriority);
     harness_serial[0]=0;
     stock_fexit_count_exit(&cpu.fexit,0x1234,(StockFexitHit){0x50,6,0});
     cpu.fexit.arms=2; cpu.fexit.early=3; cpu.fexit.stale=4; cpu.fexit.maxlate=5; cpu.fexit.lost=6; cpu.fexit.waits=7;
+    cpu.fexit.lockwait=8;
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
     char lines[400];
     snprintf(lines,sizeof lines,"HV:FEXIT:N=0000000000000001:RIP=0000000000001234:D=0000000000000050:"
         "LATE=0000000000000006:EARLY=0000000000000000\r\n"
         "HV:FEXIT:TOTAL:EXITS=0000000000000001:ARMS=0000000000000002:"
-        "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005:SAMERIP=0000000000000000:"
+        "EARLY=0000000000000003:STALE=0000000000000004:MAXLATE=0000000000000005:LOCKWAIT=0000000000000008:"
+        "SAMERIP=0000000000000000:"
         "LOST=0000000000000006:WAITS=0000000000000007:TIME=%016llX\r\n",
         (unsigned long long)(harness_clock-board.clock.epoch)*100);
-    CHECK(!strcmp(harness_serial,lines));
+    CHECK(!strcmp(harness_serial,run_lines ? lines : ""));
     CHECK(harness_apic.reg[StockFexitTpr/16]==0);
     harness_serial[0]=0;
     stock_fexit_end(&cpu.fexit,board.clock.epoch); /* not started, or ended: no line */
@@ -127,7 +157,7 @@ static int check_start_and_end(void)
     const char *stop=stock_fexit_start(&cpu.fexit,&harness_fexit_ops,idt,StockDlGateTargets,0);
     CHECK(stop && !strcmp(stop,"HOST TIMER LVT"));
     CHECK(!cpu.fexit.installed);
-    CHECK(!strcmp(harness_serial,"HV:FEXIT:SETUP:APIC\r\n"));
+    CHECK(!strcmp(harness_serial,boot_lines ? "HV:FEXIT:SETUP:APIC\r\n" : ""));
     /* the self-test fails after TPR and the masks have been written */
     harness_apic.reg[StockFexitVersion/16]=0x00050010u;
     harness_apic.take_nothing=1;
@@ -163,15 +193,25 @@ static int check_interrupt(void)
     CHECK(!cold());
     harness_serial[0]=0;
     const UINT64 rip=guest_rip();
-    harness_stis=0;
+    harness_stis=0; window_locked=0; window_tsc=0;
+    harness_on_window=at_window;
     const char *stop=run(script,1);
+    harness_on_window=NULL;
     CHECK(stop && !strcmp(stop,"INVALID VMCB")); /* the script ran out: exit 60h did not end the run */
+    /* the interrupt is taken with the board lock free, and the profile counts
+     * the window as work of the exit */
+    CHECK(window_tsc && !window_locked);
+#if HV_WITH_EXIT_PROFILE
+    CHECK(entry[1].exit_tsc && entry[1].exit_tsc<=window_tsc);
+#endif
     CHECK(harness_entries==2);
     /* IF = 1 at each VMRUN, 0 once the call is back */
     CHECK(entry[0].host_if==1);
     CHECK(entry[1].host_if==1);
     CHECK(harness_if==0);
     CHECK(harness_stis==2);
+    /* before the lock is taken: at the start of the run and behind each entry */
+    CHECK(takes==3 && !takes_if);
     /* and 0 already when the window is opened for the exit */
     CHECK(harness_apic.windows==1 && harness_apic.open_if==0);
     /* armed once before the first entry, for the edge 1 ms after the board's
@@ -192,7 +232,8 @@ static int check_interrupt(void)
      * port; the end of the run prints it */
     CHECK(!strstr(harness_serial,"HV:FEXIT:"));
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
-    CHECK(strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:D=00000000000F4240:LATE="));
+    CHECK((strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:D=00000000000F4240:LATE=")!=NULL)==run_lines);
+    CHECK(cpu.fexit.exits==1); /* the end of the run does not count it again */
     /* the spent one-shot is no deadline any more: nothing is left armed */
     CHECK(cpu.fexit.armed==0);
     return 0;
@@ -251,7 +292,7 @@ static int check_unchanged_state(void)
     CHECK(entry[1].rip==rip);
     CHECK(guest_rip()==rip);
 
-    /* a vector already armed as V_IRQ stays armed, and no second one is accepted */
+    /* a vector armed as V_IRQ and not taken is armed again, and no second one is accepted */
     static const HarnessExit stale[]={ {0x60,0,0,0,left_over}, {0x60,0,0,0,left_over} };
     CHECK(!cold());
     vcpu.apic.irr[TimerVector>>5]=1u<<(TimerVector&31);
@@ -260,11 +301,20 @@ static int check_unchanged_state(void)
     CHECK(entry[1].intctl==entry[0].intctl);
     CHECK(entry[2].intctl==entry[0].intctl);
     CHECK(entry[2].isr==1u<<(TimerVector&31));
-    CHECK(!entry[1].irr && !entry[2].irr); /* exit 60h raises no tick of its own: the guest's edge is not due yet */
+    CHECK(!entry[1].irr && !entry[2].irr); /* one request: armed again, and none left behind */
     CHECK(harness_apic.eois==2);
     /* taken before the deadline: early, and the unchanged deadline is armed again */
     CHECK(cpu.fexit.early==2);
     CHECK(entry[1].writes==entry[0].writes+1+1); /* the EOI and the new count */
+
+    /* nothing is requested and the guest's edge is not due yet: exit 60h raises
+     * no tick of its own. The case above cannot show it, its vector is
+     * requested anyway. */
+    static const HarnessExit early[]={ {0x60,0,0,0,left_over} };
+    CHECK(!cold());
+    run(early,1);
+    CHECK(harness_entries==2 && cpu.fexit.early==1);
+    CHECK(!entry[1].irr && !entry[1].isr && !(entry[1].intctl&(1u<<8)));
     return 0;
 }
 
@@ -286,7 +336,7 @@ static int check_eoi_and_lines(void)
     run(many,5);
     CHECK(cpu.fexit.exits==5);
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
-    CHECK(strstr(harness_serial,"HV:FEXIT:N=0000000000000004:"));
+    CHECK((strstr(harness_serial,"HV:FEXIT:N=0000000000000004:")!=NULL)==run_lines);
     CHECK(!strstr(harness_serial,"HV:FEXIT:N=0000000000000005:"));
     return 0;
 }
@@ -304,8 +354,9 @@ static int check_cut_delivery(void)
 
 static int check_stops(void)
 {
-    static const struct { void (*prepare)(UINT8 *, UINT64 *); const char *stop; } rows[]={
-        {nothing,"INTR NOT TAKEN"}, {stray,"HOST VECTOR"}, {nmi,"PHYSICAL NMI"} };
+    static const struct { void (*prepare)(UINT8 *, UINT64 *); const char *stop; unsigned windows; } rows[]={
+        {nothing,"INTR NOT TAKEN",StockFexitWindows}, {stray,"HOST VECTOR",1},
+        {nmi,"PHYSICAL NMI",StockFexitWindows} }; /* an NMI alone: the interrupt is still looked for */
     for (unsigned i=0;i<3;++i) {
         const HarnessExit script[]={ {0x60,0,0,0,rows[i].prepare} };
         CHECK(!cold());
@@ -316,8 +367,22 @@ static int check_stops(void)
         CHECK(strstr(harness_serial,"HV:UNH:EX=0000000000000060:"));
         /* the vector's number goes with HOST VECTOR and with no other stop */
         CHECK((strstr(harness_serial,"HV:FEXIT:STRAY:VECTOR=00000000000000F5\r\n")!=NULL)==(rows[i].prepare==stray));
+        CHECK(harness_apic.windows==rows[i].windows);
+        stock_fexit_end(&cpu.fexit,board.clock.epoch);
+        CHECK(cpu.fexit.exits==1); /* the exit the run stopped at is one of them */
     }
-    CHECK(harness_apic.windows==1); /* the NMI row: named after one pass */
+
+    /* a stop between the window and the handler: the end of the run counts it */
+    static const HarnessExit reserved[]={ {0x60,0,0,0,left_over}, {0x60,0,0,0,expired_reserved} };
+    CHECK(!cold());
+    harness_serial[0]=0;
+    const char *cut_short=run(reserved,2);
+    CHECK(cut_short && !strcmp(cut_short,"EXITINTINFO RESERVED"));
+    CHECK(harness_apic.eois==2 && cpu.fexit.exits==1);
+    stock_fexit_end(&cpu.fexit,board.clock.epoch);
+    CHECK(cpu.fexit.exits==2);
+    CHECK((strstr(harness_serial,"HV:FEXIT:N=0000000000000002:RIP=FFFFF80000001000:D=0000000000000000:")!=NULL)==run_lines);
+    CHECK((strstr(harness_serial,"HV:FEXIT:TOTAL:EXITS=0000000000000002:")!=NULL)==run_lines);
 
     /* an entry refused after STI: IF is 0 again */
     static const HarnessExit refused[]={ {0x60,0,0,0,lose_xcr0} };
@@ -327,7 +392,7 @@ static int check_stops(void)
     CHECK(stop && !strcmp(stop,"CPU ENTRY REFUSED"));
     CHECK(harness_entries==1);
     CHECK(harness_stis==2);
-    CHECK(harness_if==0);
+    CHECK(harness_if==0 && !takes_if);
     harness_xcr0=7;
     return 0;
 }
@@ -423,6 +488,9 @@ static int check_same_rip(void)
     harness_serial[0]=0;
     run(many,10);
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
+    CHECK(cpu.fexit.samerip==5);
+    CHECK(count_of("HV:FEXIT:")==(run_lines ? 4u+4u+1u : 0u)); /* N, SAMERIP and TOTAL */
+    if (!run_lines) return 0;
     CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000001:EVENT=0000000080000306:RIP=FFFFF80000001000\r\n"));
     CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000004:EVENT=0000000080000306:RIP=FFFFF80000001000\r\n"));
     CHECK(!strstr(harness_serial,"HV:FEXIT:SAMERIP=0000000000000005:"));
@@ -522,6 +590,11 @@ static int check_snapshot(void)
     run(script,4);
     CHECK(harness_entries==5);
     CHECK(count_of("HV:WIRE:RCX=")==3);
+    if (!run_lines) {
+        stock_fexit_end(&cpu.fexit,board.clock.epoch);
+        CHECK(!cpu.fexit.installed && !count_of("HV:FEXIT:"));
+        return 0;
+    }
     CHECK(count_of("HV:FEXIT:N=")==1 && count_of("HV:FEXIT:TOTAL:")==1);
     const char *refused=strstr(harness_serial,"HV:WIRE:RCX=3000000000000001");
     const char *lines=strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:");
@@ -554,6 +627,57 @@ static int check_snapshot(void)
     run(many,10);
     CHECK(count_of("HV:WIRE:RCX=3000000000000001")==5);
     CHECK(count_of("HV:FEXIT:TOTAL:")==4);
+    return 0;
+}
+
+/* At a board time of 1 s. Near its start the board's epoch and its last clock
+ * sample hardly differ, so a line that is timed against the wrong one of the
+ * two looks right there. */
+static void after_a_second(UINT8 *vmcb, UINT64 *frame) { establish(vmcb,frame); harness_clock+=10000000; }
+static void nmi_after_a_second(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    harness_clock+=10000000; vcpu.apic.nmi=1; FIELD(UINT64,Rax)=0;
+}
+/* The timer's exit, with the board lock taken only a second later. */
+static void expired_lock_busy(UINT8 *vmcb, UINT64 *frame) { expired(vmcb,frame); lock_delay=10000000; }
+static UINT64 clock_at_total;
+static void note_total(const char *s) { if (!strcmp(s,"HV:FEXIT:TOTAL:EXITS=")) clock_at_total=harness_clock; }
+/* The line takes 2 ms; what was late before it does not count here. */
+static void only_the_print(const char *s)
+{
+    if (!strcmp(s,"HV:FEXIT:SAMERIP:NOW=")) { cpu.fexit.maxlate=0; harness_clock+=20000; }
+}
+static int check_late_board(void)
+{
+    /* the lines of a run that goes on carry the board's time */
+    static const HarnessExit session[]={ {0x72,0,0,2,after_a_second}, {0x72,0,0,2,retire} };
+    CHECK(!cold());
+    harness_on_uart=note_total;
+    run(session,2);
+    harness_on_uart=NULL;
+    char time[40];
+    snprintf(time,sizeof time,":TIME=%016llX\r\n",(unsigned long long)(clock_at_total-board.clock.epoch)*100);
+    if (run_lines) CHECK(clock_at_total-board.clock.epoch>10000000 && strstr(harness_serial,time));
+
+    /* an edge that falls due while SAMERIP:NOW goes out is not late by the print */
+    static const HarnessExit same[]={ {0x72,0,0,2,nmi_after_a_second}, {0x60,0,0,0,dropped} };
+    CHECK(!cold());
+    vcpu.apic.lvt=(uint32_t)TimerVector|(uint32_t)StockApicPeriodic;
+    harness_on_uart=only_the_print;
+    run(same,2);
+    harness_on_uart=NULL;
+    CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP:NOW=0000000000000001:EVENT=0000000080000202:"));
+    CHECK(cpu.fexit.maxlate<200000);
+    CHECK(cpu.fexit.lockwait<200000); /* nor did the exit wait for the lock that long */
+
+    /* a second's wait for the lock: the guest's edge is late by it, and
+     * LOCKWAIT says that the lock was the reason */
+    static const HarnessExit busy[]={ {0x60,0,0,0,expired_lock_busy} };
+    CHECK(!cold());
+    run(busy,1);
+    CHECK(cpu.fexit.exits==1 && cpu.fexit.maxlate>=1000000000u);
+    CHECK(run_lines ? cpu.fexit.lockwait>=1000000000u && cpu.fexit.lockwait<=cpu.fexit.maxlate : !cpu.fexit.lockwait);
     return 0;
 }
 
@@ -642,11 +766,99 @@ static int check_lost(void)
     return 0;
 }
 
+/* What waits in the guest and has no timer edge of its own. */
+enum { NmiImage=0x202, Iret=1u<<20, Vintr=1u<<4 };
+#define NMI_INJECTED ((1ull<<31)|NmiImage)
+/* CPUID in the handler of the first NMI, and a second one arrives. */
+static void second_nmi(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rax)=0; vcpu.apic.nmi=1; }
+static void nmi_comes(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; vcpu.apic.nmi=1; }
+static void nmi_in_shadow(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    vcpu.apic.nmi=1; harness_apic.spurious=1; FIELD(UINT32,Shadow)=1; FIELD(UINT64,Flags)=2;
+}
+/* The guest is behind the IRET. */
+static void returned(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=0x6000; }
+static void looked(UINT8 *vmcb, UINT64 *frame) { returned(vmcb,frame); harness_clock+=STOCK_FEXIT_LOOK_NS/100+50; harness_apic.pending=1; }
+static int check_waiting(void)
+{
+    /* the second of two NMIs: IRET is intercepted, so no look is needed; behind
+     * that exit the board looks again 1 ms later and finds the IRET retired */
+    static const HarnessExit twice[]={ {0x72,0,0,2,second_nmi}, {0x74,0,0,0,0}, {0x60,0,0,0,looked} };
+    CHECK(!cold());
+    vcpu.apic.initial=0; vcpu.apic.nmi=1;
+    run(twice,3);
+    CHECK(harness_entries==4);
+    CHECK(entry[0].eventinj==NMI_INJECTED && !entry[0].armed);
+    CHECK((entry[1].intercepts&Iret) && !entry[1].eventinj && !entry[1].armed);
+    CHECK(!(entry[2].intercepts&(Iret|Vintr)) && !entry[2].eventinj);
+    CHECK(entry[2].armed==entry[2].now+STOCK_FEXIT_LOOK_NS);
+    CHECK(entry[3].eventinj==NMI_INJECTED && !entry[3].armed);
+
+    /* the guest's own edge comes first: that one is armed */
+    CHECK(!cold());
+    vcpu.apic.nmi=1;
+    run(twice,2);
+    CHECK(entry[2].now && entry[2].armed==TIMER_NS);
+
+    /* it ends a HLT behind the IRET, with no timer that could; not one in the handler */
+    static const HarnessExit halted[]={ {0x72,0,0,2,second_nmi}, {0x74,0,0,0,0}, {0x78,0,0,1,returned} };
+    CHECK(!cold());
+    vcpu.apic.initial=0; vcpu.apic.nmi=1;
+    const char *stop=run(halted,3);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==4);
+    CHECK(entry[3].eventinj==NMI_INJECTED && entry[3].rip==0x6001);
+    static const HarnessExit inside[]={ {0x78,0,0,1,nmi_comes} };
+    CHECK(!cold());
+    vcpu.apic.initial=0; vcpu.apic.nmi=1;
+    stop=run(inside,1);
+    CHECK(stop && !strcmp(stop,"GUEST HLT") && harness_entries==1);
+
+    /* behind an injected #UD, whose handler may run with IF = 0, with and without vNMI */
+    static const HarnessExit behind[]={ {0x81,0,0,3,nmi_comes}, {0x60,0,0,0,in_handler} };
+    for (unsigned vnmi=0;vnmi<2;++vnmi) {
+        CHECK(!cold());
+        vcpu.apic.initial=0;
+        if (vnmi) board.features|=1u<<25;
+        run(behind,2);
+        CHECK(harness_entries==3 && vcpu.events.vnmi==vnmi);
+        CHECK(entry[1].eventinj==((1ull<<31)|0x306) && entry[1].armed==entry[1].now+STOCK_FEXIT_LOOK_NS);
+        CHECK(vnmi ? (entry[2].intctl&(1u<<11))!=0 : entry[2].eventinj==NMI_INJECTED);
+        CHECK(!entry[2].armed);
+    }
+
+    /* in an interrupt shadow with IF = 0: the window that is there may never open */
+    static const HarnessExit shadowed[]={ {0x60,0,0,0,nmi_in_shadow} };
+    CHECK(!cold());
+    vcpu.apic.initial=0;
+    run(shadowed,1);
+    CHECK((entry[1].intercepts&Vintr) && !entry[1].eventinj && entry[1].armed==entry[1].now+STOCK_FEXIT_LOOK_NS);
+
+    /* a vector armed and not taken when the timer's higher class falls due:
+     * the timer's goes first, and the other one is requested, not in service */
+    static const HarnessExit overtaken[]={ {0x60,0,0,0,expired} };
+    CHECK(!cold());
+    vcpu.apic.irr[1]=1u<<17;
+    run(overtaken,1);
+    CHECK((entry[0].intctl&(1u<<8)) && ((entry[0].intctl>>32)&0xff)==0x31);
+    CHECK((entry[1].intctl&(1u<<8)) && ((entry[1].intctl>>32)&0xff)==TimerVector);
+    CHECK(vcpu.apic.irr[1]==1u<<17 && !vcpu.apic.isr[1]);
+
+    /* an early interrupt, and the guest's timer is off: the count written for
+     * it is stopped, although no exit is owed */
+    static const HarnessExit stopped[]={ {0x60,0,0,0,left_over_stopped} };
+    CHECK(!cold());
+    run(stopped,1);
+    CHECK(cpu.fexit.early==1 && !entry[1].armed && entry[1].writes==entry[0].writes+2); /* the EOI and the 0 */
+    CHECK(harness_apic.log[entry[1].writes-1].offset==StockFexitInitialCount && !harness_apic.log[entry[1].writes-1].value);
+    return 0;
+}
+
 int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
         check_eoi_and_lines() || check_cut_delivery() || check_step() || check_same_rip() || check_unreturned() ||
-        check_stops() || check_snapshot() || check_halt() || check_lost()) return 1;
+        check_stops() || check_snapshot() || check_late_board() || check_halt() || check_lost() || check_waiting()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;
