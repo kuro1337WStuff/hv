@@ -55,11 +55,11 @@ runs here. A small model stands in for the stock board:
 - the register accesses of part 12 as the board answers them: EFER, CR4,
   APIC_BASE and PerfCtr0, RDPMC, INVLPGB, INVPCID and TLBSYNC, and RDTSC and
   RDPMC at CPL 3 by CR4.TSD and CR4.PCE, and CLGI there as #UD
-  (stock_svm_ud.h). A fault at CPL 3 is delivered on the
-  stack RSP0 of the TSS names, with the user CS and SS in its frame (AMD APM
-  vol. 2, 24593 Rev. 3.46, section 8.9.3, physical pp. 746-748). The processor
-  loads a null SS then; here SS stays what it was at CPL 0, which the guest does
-  not read. Unicorn runs the code at CPL 3 on the guest's own GDT and tables.
+  (stock_svm_ud.h). A fault at CPL 3 is delivered on the stack RSP0 of the TSS
+  names, with the user CS and SS in its frame (AMD APM vol. 2, 24593 Rev. 3.46,
+  section 8.9.3, physical pp. 746-748). The processor loads a null SS then; here
+  SS stays what it was at CPL 0, which the guest does not read. Unicorn runs the
+  code at CPL 3 on the guest's own GDT and tables.
 
 It checks the guest's logic: its serial lines, that every case of part 2 and
 the second INT1 really start their delivery on a page they may not write and
