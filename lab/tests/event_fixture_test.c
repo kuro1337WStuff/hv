@@ -40,7 +40,9 @@
  *    and its APIC_BASE writes (same value retires, cleared enable bit
  *    stops), refuses its bad FS.base and PAT values with #GP(0) and keeps
  *    bits 31:0 of its SFMASK value and of its DR6 and DR7 writes from
- *    compatibility mode.
+ *    compatibility mode;
+ *  - the board's answers to the register accesses of part 12, refused and
+ *    legal.
  * No guest instruction runs: what a processor or an outer hypervisor
  * reports for these deliveries is exactly what the fixture image is for.
  *
@@ -159,6 +161,8 @@ extern const UINT8 EfRsmSite[], EfRdpruSite[], EfMonitorxSite[], EfMwaitxSite[],
 extern const UINT8 EfStepCpuidSite[], EfStepRdtscSite[], EfSsCpuidSite[], EfStepInSite[];
 extern const UINT8 EfMsrAddrSite[], EfMsrPatSite[], EfDrCompatSite[];
 extern const UINT8 EfRfGpSite[], EfRfMsrSite[], EfRfInSite[], EfRfPfSite[];
+extern const UINT8 EfEferSvmeSite[], EfCr4SmepSite[], EfCr4PaeSite[], EfApicExtdSite[], EfRdpmcBadSite[];
+extern const UINT8 EfUserTscSite[], EfUserPmcSite[], EfInvlpgbSite[], EfInvpcidSite[], EfTlbsyncSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -1000,6 +1004,45 @@ static int run(void)
       CHECK(took("mmio") && FIELD(UINT64,Rax)==version && FIELD(UINT64,Flags)==2);
       CHECK(FIELD(UINT64,Rip)==CODE+12+sizeof apic_load_insn); }
 
+    /* ---- Part 12: the accesses that reach the board. The #GP of RDTSC and
+     * RDPMC at CPL 3 is the processor's own ---- */
+    { const UINT64 efer=FIELD(UINT64,GuestEfer), cr4=FIELD(UINT64,Cr4);
+      static const struct { UINT64 flip; int gp; } cr4_writes[5]={{0x100004,1},{0x24,1},{4,0},{0,0},{0x100,0}};
+      FIELD(UINT64,Flags)=2;
+      for (unsigned legal=0;legal<2;++legal) { /* SCE with and without SVME */
+          FIELD(UINT64,GuestEfer)=efer;
+          exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0xc0000080u;
+          FIELD(UINT64,Rax)=(efer&~SVME)^(legal ? 1 : 0x1001); *stock_cpu_gpr(vmcb,frame,2)=0;
+          r=stock_exit_msr(vmcb,frame,&bank,0,0);
+          CHECK(legal ? r.outcome==StockOutcomeAdvance : r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
+          CHECK(FIELD(UINT64,GuestEfer)==(legal ? efer^1 : efer));
+      }
+      FIELD(UINT64,GuestEfer)=efer;
+      for (unsigned i=0;i<5;++i) {
+          FIELD(UINT64,Cr4)=cr4;
+          exited(0x14,1ull<<63,0,CODE+0x30,CODE+0x33,0); FIELD(UINT64,Rax)=cr4^cr4_writes[i].flip;
+          r=stock_exit_cr(vmcb,frame,&vapic.tpr);
+          if (cr4_writes[i].gp) CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error && FIELD(UINT64,Cr4)==cr4);
+          else CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==(cr4^cr4_writes[i].flip));
+      }
+      FIELD(UINT64,Cr4)=cr4;
+      exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0x1b;
+      FIELD(UINT64,Rax)=0xfee00d00u; *stock_cpu_gpr(vmcb,frame,2)=0;
+      r=stock_exit_msr(vmcb,frame,&bank,0,0);
+      CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
+      exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0xc0010004u;
+      FIELD(UINT64,Rax)=0x56789abcu; *stock_cpu_gpr(vmcb,frame,2)=0x1234;
+      CHECK(stock_exit_msr(vmcb,frame,&bank,0,0).outcome==StockOutcomeAdvance);
+      exited(0x6f,0,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0; FIELD(UINT64,Rax)=0; *stock_cpu_gpr(vmcb,frame,2)=0;
+      CHECK(stock_exit_rdpmc(vmcb,frame,&bank).outcome==StockOutcomeAdvance);
+      CHECK(FIELD(UINT64,Rax)==0x56789abcu && *stock_cpu_gpr(vmcb,frame,2)==0x1234);
+      *stock_cpu_gpr(vmcb,frame,1)=4;
+      r=stock_exit_rdpmc(vmcb,frame,&bank);
+      CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
+      CHECK(FIELD(UINT64,Rax)==0x56789abcu && *stock_cpu_gpr(vmcb,frame,2)==0x1234);
+      r=stock_exit_tlb_insn();
+      CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error); }
+
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
     /* Size. The blob assembled against the bound event_fixture.h computes.
@@ -1118,6 +1161,19 @@ static int run(void)
       CHECK(!memcmp(EfRfMsrSite,rdmsr,sizeof rdmsr) && !memcmp(EfRfMsrSite-2,iretq,2));
       CHECK(!memcmp(EfRfInSite,in,sizeof in) && !memcmp(EfRfInSite-2,iretq,2));
       CHECK(!memcmp(EfRfPfSite,apic_load_insn,sizeof apic_load_insn) && !memcmp(EfRfPfSite+sizeof apic_load_insn,soft,2)); }
+    /* Part 12. LEA RSP,[R10+1000h] directly before each instruction that must
+     * fault at CPL 0; the two at CPL 3 are followed by UD2, the way back. */
+    { static const UINT8 lea_rsp[7]={0x49,0x8d,0xa2,0x00,0x10,0x00,0x00};
+      const struct { const UINT8 *at; UINT8 code[5]; size_t bytes; } insn[8]={
+          {EfEferSvmeSite,{0x0f,0x30},2},{EfCr4SmepSite,{0x0f,0x22,0xe0},3},{EfCr4PaeSite,{0x0f,0x22,0xe0},3},
+          {EfApicExtdSite,{0x0f,0x30},2},{EfRdpmcBadSite,{0x0f,0x33},2},{EfInvlpgbSite,{0x0f,0x01,0xfe},3},
+          {EfInvpcidSite,{0x66,0x0f,0x38,0x82,0x08},5},{EfTlbsyncSite,{0x0f,0x01,0xff},3}};
+      static const UINT8 user_tsc[4]={0x0f,0x31,0x0f,0x0b}, user_pmc[4]={0x0f,0x33,0x0f,0x0b};
+      for (unsigned i=0;i<8;++i) {
+          CHECK(!memcmp(insn[i].at,insn[i].code,insn[i].bytes) && !memcmp(insn[i].at-7,lea_rsp,7));
+          CHECK(insn[i].at>(i ? insn[i-1].at : EfRfPfSite));
+      }
+      CHECK(!memcmp(EfUserTscSite,user_tsc,4) && !memcmp(EfUserPmcSite,user_pmc,4)); }
 #endif
     CHECK(poison_kept());
     return 0;
