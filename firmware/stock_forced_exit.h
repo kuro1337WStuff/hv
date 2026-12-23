@@ -1,5 +1,6 @@
 /** @file The forced exit: the board ends a guest's run when its next emulated
- * timer is due, by arming the processor's own local APIC timer and taking it
+ * timer is due, or after STOCK_FEXIT_LOOK_NS while an NMI of the guest waits,
+ * by arming the processor's own local APIC timer and taking it
  * as #VMEXIT(INTR). Built into an image only with HV_FORCED_EXIT=1
  * (hv_config.h); this header itself is pure and compiles on the host
  * (lab/tests/stock_forced_exit_test.c).
@@ -55,6 +56,10 @@ static inline uint64_t stock_fexit_deadline(const StockXapic *apic, const Q35Low
     }
     return deadline;
 }
+
+/** How soon the board looks again while an NMI of the guest waits and nothing
+ * else brings an exit for it (stock_event_nmi_waits), ns. */
+#define STOCK_FEXIT_LOOK_NS UINT64_C(1000000)
 
 /** Bounds of the APIC timer's rate, counts per 100 ns in 32.32 fixed point. */
 typedef struct { uint64_t lo, hi; } StockFexitRate;
@@ -207,6 +212,10 @@ typedef struct {
     /** The deadline the running count was written for, board ns; 0 = no
      * count is owed an exit. */
     uint64_t armed;
+    /** An initial count was written, and no 0 since. A count can run on while
+     * `armed` is 0: the interrupt of an earlier count was taken before it
+     * ended. */
+    uint8_t counting;
     /* Totals of the run: INTR exits, initial counts written, interrupts
      * taken before their deadline (the end of a slice of a far deadline, or
      * one left pending by an earlier count), interrupts taken with nothing
@@ -215,6 +224,10 @@ typedef struct {
     /** The longest an INTR exit waited for the board lock, ns
      * (stock_fexit_waited). */
     uint64_t lockwait;
+    /** An INTR exit whose interrupt was taken and which is not in `exits`
+     * yet, and the guest RIP at it (stock_fexit_left). */
+    uint8_t left;
+    uint64_t left_rip;
     /** Interrupts of the timer that never came, and how often the board had to
      * wait to find out (stock_fexit_lost). */
     uint64_t lost, waits;
@@ -251,23 +264,26 @@ typedef struct {
 /** Before VMRUN: make the running count match `deadline` (board ns, 0 = none).
  * Unchanged and not yet fired: nothing is touched. Otherwise the reference
  * counter is read once and the initial count written; with no deadline the
- * timer is stopped if it was armed.
+ * timer is stopped if a count was written since it was last stopped, also when
+ * none is owed an exit any more.
  * @param epoch the reference counter's value at board time 0. */
 static inline void stock_fexit_arm(StockFexit *s, uint64_t deadline, uint64_t epoch)
 {
-    if (deadline == s->armed) return;
+    if (deadline ? deadline == s->armed : !s->counting) return;
     if (!deadline) {
         s->ops->write(s->ops->context, StockFexitInitialCount, 0);
+        s->counting = 0;
     } else {
         const uint64_t now = (s->ops->clock(s->ops->context) - epoch) * 100u;
         s->ops->write(s->ops->context, StockFexitInitialCount,
                       stock_fexit_count(stock_fexit_delay(deadline, now), s->rate.hi));
+        s->counting = 1;
         ++s->arms;
     }
     s->armed = deadline;
 }
 
-/** Stop the timer if it is armed, so that no exit is owed. */
+/** Stop the timer, so that no count ends from here on. */
 static inline void stock_fexit_disarm(StockFexit *s)
 {
     stock_fexit_arm(s, 0, 0);
@@ -393,9 +409,20 @@ static inline StockFexitHit stock_fexit_fired(StockFexit *s, uint64_t now)
     return hit;
 }
 
+/** An INTR exit at guest `rip` whose interrupt has just been taken, before the
+ * board lock. The run can stop between here and stock_fexit_count_exit(); the
+ * end of the run then counts it (stock_fexit_end, stock_uefi.h), so that
+ * `exits` is the number of all of them. */
+static inline void stock_fexit_left(StockFexit *s, uint64_t rip)
+{
+    s->left = 1;
+    s->left_rip = rip;
+}
+
 /** Count one INTR exit and keep it if it is among the first. */
 static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexitHit hit)
 {
+    s->left = 0;
     if (s->exits < StockFexitRecords) {
         s->first[s->exits].rip = rip;
         s->first[s->exits].hit = hit;
@@ -521,21 +548,22 @@ static inline const char *stock_fexit_took_stop(StockFexitTook took)
  * interrupt, which would otherwise stay behind. A taken timer
  * vector gets its EOI (a write of 0, p. 1146; a non-zero one is #GP in x2APIC
  * mode, p. 1152); the spurious vector gets none (p. 1134). An NMI, a
- * redirected INIT or another vector of class F is named, not handled.
+ * redirected INIT or another vector of class F is named, not handled. Only
+ * what came in this call decides: the counts are totals of the run.
  * Touches this processor's state only, so it needs no board lock. */
 static inline StockFexitTook stock_fexit_take(StockFexit *s)
 {
     StockFexitCounts *n = &s->counts;
-    const int64_t taken = n->taken, spurious = n->spurious;
+    const int64_t taken = n->taken, spurious = n->spurious, stray = n->stray, nmi = n->nmi, sx = n->sx;
     for (unsigned i = 0; i < StockFexitWindows; ++i) {
         ++s->passes;
         s->ops->window(s->ops->context, n);
-        if (n->taken != taken || n->spurious != spurious || n->stray || n->sx) break;
+        if (n->taken != taken || n->spurious != spurious || n->stray != stray || n->sx != sx) break;
     }
     if (n->taken != taken) s->ops->write(s->ops->context, StockFexitEoi, 0);
-    if (n->sx) return StockFexitTookInit;
-    if (n->nmi) return StockFexitTookNmi;
-    if (n->stray) return StockFexitTookStray;
+    if (n->sx != sx) return StockFexitTookInit;
+    if (n->nmi != nmi) return StockFexitTookNmi;
+    if (n->stray != stray) return StockFexitTookStray;
     if (n->taken != taken) return StockFexitTookTimer;
     return n->spurious != spurious ? StockFexitTookSpurious : StockFexitTookNothing;
 }
@@ -702,5 +730,6 @@ static inline void stock_fexit_teardown(StockFexit *s)
     }
     s->installed = 0;
     s->armed = 0;
+    s->counting = 0;
 }
 #endif

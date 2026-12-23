@@ -653,7 +653,6 @@ static int check_take(void)
     CHECK(machine.windows == windows + 2u);
     CHECK(machine.eois == eois + 1u && !machine.pending);
     machine.inject_nmi = 0;
-    s.counts = (StockFexitCounts){0};
 
     machine.inject_stray = 1;
     machine.pending = 1;
@@ -661,6 +660,22 @@ static int check_take(void)
     CHECK(stock_fexit_take(&s) == StockFexitTookStray);
     CHECK(machine.eois == eois + 1u);
     machine.inject_stray = 0;
+
+    /* the counts are totals: what one call found neither ends nor decides the
+     * next one, which finds the timer alone and only in its second pass */
+    static const StockFexitTook found[] = { StockFexitTookNmi, StockFexitTookStray, StockFexitTookInit };
+    int *const inject[] = { &machine.inject_nmi, &machine.inject_stray, &machine.inject_sx };
+    for (unsigned i = 0; i < 3u; ++i) {
+        *inject[i] = 1;
+        machine.pending = 1;
+        CHECK(stock_fexit_take(&s) == found[i]);
+        *inject[i] = 0;
+        machine.pending = 1;
+        machine.post_pass = machine.windows + 2u;
+        windows = machine.windows;
+        CHECK(stock_fexit_take(&s) == StockFexitTookTimer);
+        CHECK(machine.windows == windows + 2u);
+    }
     machine.pending = 0;
     return 0;
 }

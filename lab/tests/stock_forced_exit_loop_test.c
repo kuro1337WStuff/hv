@@ -45,7 +45,7 @@ static void at_window(void) { window_locked+=board.lock.next!=board.lock.serving
 
 static struct {
     unsigned host_if, writes;
-    UINT64 rip, shadow, intctl, eventinj, armed, rtc_next, flags, dr6;
+    UINT64 rip, shadow, intctl, eventinj, armed, rtc_next, flags, dr6, now;
     UINT32 isr, irr, intercepts;
 #if HV_WITH_EXIT_PROFILE
     UINT64 exit_tsc; /* where the profile lets the last exit's work begin */
@@ -60,7 +60,7 @@ static void seen(unsigned n)
     entry[n].intctl=FIELD(UINT64,IntControl); entry[n].eventinj=FIELD(UINT64,EventInj);
     entry[n].isr=vcpu.apic.isr[TimerVector>>5]; entry[n].irr=vcpu.apic.irr[TimerVector>>5];
     entry[n].flags=FIELD(UINT64,Flags); entry[n].dr6=FIELD(UINT64,Dr6); entry[n].intercepts=FIELD(UINT32,Intercepts);
-    entry[n].armed=cpu.fexit.armed; entry[n].rtc_next=board.rtc_next_ns;
+    entry[n].armed=cpu.fexit.armed; entry[n].rtc_next=board.rtc_next_ns; entry[n].now=stock_elapsed_ns(&board);
 #if HV_WITH_EXIT_PROFILE
     entry[n].exit_tsc=vcpu.xprof.exit_tsc;
 #endif
@@ -101,6 +101,11 @@ static void expired(UINT8 *vmcb, UINT64 *frame)
 static void expired_in_shadow(UINT8 *vmcb, UINT64 *frame) { expired(vmcb,frame); FIELD(UINT32,Shadow)=1; }
 /* A leftover of an earlier count: taken before the armed deadline. */
 static void left_over(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.pending=1; }
+/* The same, and the guest has no timer any more. */
+static void left_over_stopped(UINT8 *vmcb, UINT64 *frame) { left_over(vmcb,frame); vcpu.apic.initial=0; }
+/* EXITINTINFO has a type the manual reserves (APM vol. 2, 24593 Rev. 3.46,
+ * Table 15-1, physical p. 994): the run stops before the exit is handled. */
+static void expired_reserved(UINT8 *vmcb, UINT64 *frame) { expired(vmcb,frame); FIELD(UINT64,ExitIntInfo)=(1ull<<31)|(1u<<8); }
 static void spurious(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.spurious=1; }
 static void nothing(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.take_nothing=1; harness_apic.pending=1; }
 static void stray(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; harness_apic.stray=1; }
@@ -228,6 +233,7 @@ static int check_interrupt(void)
     CHECK(!strstr(harness_serial,"HV:FEXIT:"));
     stock_fexit_end(&cpu.fexit,board.clock.epoch);
     CHECK((strstr(harness_serial,"HV:FEXIT:N=0000000000000001:RIP=FFFFF80000001000:D=00000000000F4240:LATE=")!=NULL)==run_lines);
+    CHECK(cpu.fexit.exits==1); /* the end of the run does not count it again */
     /* the spent one-shot is no deadline any more: nothing is left armed */
     CHECK(cpu.fexit.armed==0);
     return 0;
@@ -286,7 +292,7 @@ static int check_unchanged_state(void)
     CHECK(entry[1].rip==rip);
     CHECK(guest_rip()==rip);
 
-    /* a vector already armed as V_IRQ stays armed, and no second one is accepted */
+    /* a vector armed as V_IRQ and not taken is armed again, and no second one is accepted */
     static const HarnessExit stale[]={ {0x60,0,0,0,left_over}, {0x60,0,0,0,left_over} };
     CHECK(!cold());
     vcpu.apic.irr[TimerVector>>5]=1u<<(TimerVector&31);
@@ -353,7 +359,21 @@ static int check_stops(void)
         /* the vector's number goes with HOST VECTOR and with no other stop */
         CHECK((strstr(harness_serial,"HV:FEXIT:STRAY:VECTOR=00000000000000F5\r\n")!=NULL)==(rows[i].prepare==stray));
         CHECK(harness_apic.windows==rows[i].windows);
+        stock_fexit_end(&cpu.fexit,board.clock.epoch);
+        CHECK(cpu.fexit.exits==1); /* the exit the run stopped at is one of them */
     }
+
+    /* a stop between the window and the handler: the end of the run counts it */
+    static const HarnessExit reserved[]={ {0x60,0,0,0,left_over}, {0x60,0,0,0,expired_reserved} };
+    CHECK(!cold());
+    harness_serial[0]=0;
+    const char *cut_short=run(reserved,2);
+    CHECK(cut_short && !strcmp(cut_short,"EXITINTINFO RESERVED"));
+    CHECK(harness_apic.eois==2 && cpu.fexit.exits==1);
+    stock_fexit_end(&cpu.fexit,board.clock.epoch);
+    CHECK(cpu.fexit.exits==2);
+    CHECK((strstr(harness_serial,"HV:FEXIT:N=0000000000000002:RIP=FFFFF80000001000:D=0000000000000000:")!=NULL)==run_lines);
+    CHECK((strstr(harness_serial,"HV:FEXIT:TOTAL:EXITS=0000000000000002:")!=NULL)==run_lines);
 
     /* an entry refused after STI: IF is 0 again */
     static const HarnessExit refused[]={ {0x60,0,0,0,lose_xcr0} };
@@ -737,11 +757,99 @@ static int check_lost(void)
     return 0;
 }
 
+/* What waits in the guest and has no timer edge of its own. */
+enum { NmiImage=0x202, Iret=1u<<20, Vintr=1u<<4 };
+#define NMI_INJECTED ((1ull<<31)|NmiImage)
+/* CPUID in the handler of the first NMI, and a second one arrives. */
+static void second_nmi(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rax)=0; vcpu.apic.nmi=1; }
+static void nmi_comes(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; (void)frame; vcpu.apic.nmi=1; }
+static void nmi_in_shadow(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    vcpu.apic.nmi=1; harness_apic.spurious=1; FIELD(UINT32,Shadow)=1; FIELD(UINT64,Flags)=2;
+}
+/* The guest is behind the IRET. */
+static void returned(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=0x6000; }
+static void looked(UINT8 *vmcb, UINT64 *frame) { returned(vmcb,frame); harness_clock+=STOCK_FEXIT_LOOK_NS/100+50; harness_apic.pending=1; }
+static int check_waiting(void)
+{
+    /* the second of two NMIs: IRET is intercepted, so no look is needed; behind
+     * that exit the board looks again 1 ms later and finds the IRET retired */
+    static const HarnessExit twice[]={ {0x72,0,0,2,second_nmi}, {0x74,0,0,0,0}, {0x60,0,0,0,looked} };
+    CHECK(!cold());
+    vcpu.apic.initial=0; vcpu.apic.nmi=1;
+    run(twice,3);
+    CHECK(harness_entries==4);
+    CHECK(entry[0].eventinj==NMI_INJECTED && !entry[0].armed);
+    CHECK((entry[1].intercepts&Iret) && !entry[1].eventinj && !entry[1].armed);
+    CHECK(!(entry[2].intercepts&(Iret|Vintr)) && !entry[2].eventinj);
+    CHECK(entry[2].armed==entry[2].now+STOCK_FEXIT_LOOK_NS);
+    CHECK(entry[3].eventinj==NMI_INJECTED && !entry[3].armed);
+
+    /* the guest's own edge comes first: that one is armed */
+    CHECK(!cold());
+    vcpu.apic.nmi=1;
+    run(twice,2);
+    CHECK(entry[2].now && entry[2].armed==TIMER_NS);
+
+    /* it ends a HLT behind the IRET, with no timer that could; not one in the handler */
+    static const HarnessExit halted[]={ {0x72,0,0,2,second_nmi}, {0x74,0,0,0,0}, {0x78,0,0,1,returned} };
+    CHECK(!cold());
+    vcpu.apic.initial=0; vcpu.apic.nmi=1;
+    const char *stop=run(halted,3);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==4);
+    CHECK(entry[3].eventinj==NMI_INJECTED && entry[3].rip==0x6001);
+    static const HarnessExit inside[]={ {0x78,0,0,1,nmi_comes} };
+    CHECK(!cold());
+    vcpu.apic.initial=0; vcpu.apic.nmi=1;
+    stop=run(inside,1);
+    CHECK(stop && !strcmp(stop,"GUEST HLT") && harness_entries==1);
+
+    /* behind an injected #UD, whose handler may run with IF = 0, with and without vNMI */
+    static const HarnessExit behind[]={ {0x81,0,0,3,nmi_comes}, {0x60,0,0,0,in_handler} };
+    for (unsigned vnmi=0;vnmi<2;++vnmi) {
+        CHECK(!cold());
+        vcpu.apic.initial=0;
+        if (vnmi) board.features|=1u<<25;
+        run(behind,2);
+        CHECK(harness_entries==3 && vcpu.events.vnmi==vnmi);
+        CHECK(entry[1].eventinj==((1ull<<31)|0x306) && entry[1].armed==entry[1].now+STOCK_FEXIT_LOOK_NS);
+        CHECK(vnmi ? (entry[2].intctl&(1u<<11))!=0 : entry[2].eventinj==NMI_INJECTED);
+        CHECK(!entry[2].armed);
+    }
+
+    /* in an interrupt shadow with IF = 0: the window that is there may never open */
+    static const HarnessExit shadowed[]={ {0x60,0,0,0,nmi_in_shadow} };
+    CHECK(!cold());
+    vcpu.apic.initial=0;
+    run(shadowed,1);
+    CHECK((entry[1].intercepts&Vintr) && !entry[1].eventinj && entry[1].armed==entry[1].now+STOCK_FEXIT_LOOK_NS);
+
+    /* a vector armed and not taken when the timer's higher class falls due:
+     * the timer's goes first, and the other one is requested, not in service */
+    static const HarnessExit overtaken[]={ {0x60,0,0,0,expired} };
+    CHECK(!cold());
+    vcpu.apic.irr[1]=1u<<17;
+    run(overtaken,1);
+    CHECK((entry[0].intctl&(1u<<8)) && ((entry[0].intctl>>32)&0xff)==0x31);
+    CHECK((entry[1].intctl&(1u<<8)) && ((entry[1].intctl>>32)&0xff)==TimerVector);
+    CHECK(vcpu.apic.irr[1]==1u<<17 && !vcpu.apic.isr[1]);
+
+    /* an early interrupt, and the guest's timer is off: the count written for
+     * it is stopped, although no exit is owed */
+    static const HarnessExit stopped[]={ {0x60,0,0,0,left_over_stopped} };
+    CHECK(!cold());
+    run(stopped,1);
+    CHECK(cpu.fexit.early==1 && !entry[1].armed && entry[1].writes==entry[0].writes+2); /* the EOI and the 0 */
+    CHECK(harness_apic.log[entry[1].writes-1].offset==StockFexitInitialCount && !harness_apic.log[entry[1].writes-1].value);
+    return 0;
+}
+
 int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
         check_eoi_and_lines() || check_cut_delivery() || check_step() || check_same_rip() || check_unreturned() ||
-        check_stops() || check_snapshot() || check_late_board() || check_halt() || check_lost()) return 1;
+        check_stops() || check_snapshot() || check_late_board() || check_halt() || check_lost() || check_waiting()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;

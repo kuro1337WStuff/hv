@@ -159,9 +159,9 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
  * StockFexitRecords, one line each:
  *   HV:FEXIT:N=<exit>:RIP=<guest RIP>:D=<armed deadline, board ns>
  *   :LATE=<ns past it>:EARLY=<ns before it>
- * (D, LATE and EARLY are 0 when nothing was armed or the vector taken was
- * not the timer's). Then as many of the exits stock_fexit_same_rip() counted,
- * which are no errors by themselves:
+ * (D, LATE and EARLY are 0 when nothing was armed, the vector taken was not
+ * the timer's, or the run stopped at this exit). Then as many of the exits
+ * stock_fexit_same_rip() counted, which are no errors by themselves:
  *   HV:FEXIT:SAMERIP=<number>:EVENT=<EVENTINJ>:RIP=<guest RIP>
  * Then
  *   HV:FEXIT:TOTAL:EXITS=<INTR exits>:ARMS=<initial counts written>
@@ -246,6 +246,8 @@ static void stock_fexit_lost_now(StockFexit *s, UINT64 deadline, UINT64 now_ns, 
 static void stock_fexit_end(StockFexit *s, UINT64 epoch) /* epoch 0: the board refused before its clock started */
 {
     if (!s->installed) return;
+    /* the run stopped at an INTR exit before that one was accounted for */
+    if (s->left) stock_fexit_count_exit(s,s->left_rip,(StockFexitHit){0,0,0});
 #if HV_DBG_COUNTERS
     stock_fexit_lines(s,epoch ? (s->ops->clock(s->ops->context)-epoch)*100u : 0);
 #else
@@ -662,6 +664,11 @@ static StockExitResult stock_handle_hlt(void *context, UINT8 *vmcb, UINT64 frame
 #if HV_STOCK_SMP >= 2
     /* Step B of the next pass finds the vCPU halted and waits. */
     if (c->board->smp) { c->vcpu->halted=1; return stock_exit_resume(); }
+#endif
+#if HV_FORCED_EXIT
+    /* The wait below stops the timer and looks for vectors only: an NMI that
+     * is due would wait there without a bound. */
+    if (stock_event_nmi_due(&c->vcpu->events,vmcb,&c->vcpu->apic)) return stock_exit_resume();
 #endif
     uint64_t ns=stock_elapsed_ns(c->board);
     if (!stock_apic_advance(&c->vcpu->apic,ns)) return stock_exit_terminal("GUEST HLT",0);
@@ -1717,8 +1724,14 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
          * handler left it; unchanged, no register is touched. Before the
          * profile's mark, so that its cost counts as the exit's, and before
          * the lock is given up: the RTC and the board clock are board state. */
-        stock_fexit_arm(&cpu->fexit,stock_fexit_deadline(&v->apic,board->ports.ram,&board->ports.ioapic,
-            board->rtc_next_ns,stock_elapsed_ns(board)),board->clock.epoch);
+        {
+            const UINT64 sampled_ns=stock_elapsed_ns(board);
+            UINT64 due_ns=stock_fexit_deadline(&v->apic,board->ports.ram,&board->ports.ioapic,board->rtc_next_ns,sampled_ns);
+            /* An NMI that this entry leaves waiting has no edge of its own. */
+            if (stock_event_nmi_waits(&v->events,vmcb) && (!due_ns || due_ns>sampled_ns+STOCK_FEXIT_LOOK_NS))
+                due_ns=sampled_ns+STOCK_FEXIT_LOOK_NS;
+            stock_fexit_arm(&cpu->fexit,due_ns,board->clock.epoch);
+        }
 #endif
         STOCK_XPROF_ENTER(&v->xprof,&board->clock.floor); /* stock_exit_profile.h: closes the previous exit's interval */
 #if HV_FEXIT_EVENTS
@@ -1776,6 +1789,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         if (FIELD(UINT64,ExitCode)==0x60) {
             window_tsc=STOCK_XPROF_TSC();
             ctx.took=stock_fexit_take(&cpu->fexit);
+            stock_fexit_left(&cpu->fexit,FIELD(UINT64,Rip));
 #if HV_DBG_COUNTERS
             ctx.took_at=cpu->fexit.ops->clock(cpu->fexit.ops->context);
 #endif
@@ -1821,6 +1835,11 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
           stock_event_int1_exit(&v->events,vmcb,board->arena);
           HV_LOG_EVENT( stock_event_trace_exit(&v->events,vmcb,FIELD(UINT64,ExitCode)); );
           if (event_stop) return event_stop; }
+#if HV_FORCED_EXIT
+        /* A forced exit can come before the guest takes the vector armed for
+         * it, and the clock sample below may request one of a higher class. */
+        { const char *back_stop=stock_event_hand_back(&v->events,vmcb,&v->apic); if (back_stop) return back_stop; }
+#endif
         stock_smp_ipi_merge(message); /* a taken offer is booked now */
         FIELD(UINT8,TlbControl)=0; /* prior request consumed; dispatch may set it again */
         UINT64 reason=FIELD(UINT64,ExitCode);
