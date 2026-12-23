@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[299 · Exits per operation on the run loop branch](trials/299.md) — draft #493 at `9745e0e`.** One benchmark pair on `main` and one on the change: all 25 judged rows are within the limits set before the run, and a board with a faulty TSC is refused. Not shown: the cost of an exit, and several vCPUs.
+
 **[298 · The small guests with the resume flag change](trials/298.md) — draft #493 at `9745e0e`.** Fifteen declared boots end as declared, four of them on the event fixture and six on boards with four vCPUs. Not shown: an event injected at the same moment as a kick.
 
 **[297 · Forced exits among events, counted anew](trials/297.md) — draft #489 at `0774920`.** Eight declared boots end as declared. A forced exit meets a single-stepped instruction 16 times in each of two boots, and no step is lost. Not shown: one directly behind an injected event, inside a delivery or in an interrupt shadow; the guest says so.

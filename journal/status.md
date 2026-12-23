@@ -46,7 +46,7 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
-**[Trials 298](trials/298.md) and [295 · the run loop branch with one vCPU](trials/295.md).** Draft [#493](https://github.com/kuro1337WStuff/hv/pull/493) at `9745e0e`, with `main` at `39b03e0` merged in. Fifteen small guests and three Windows boots end as declared, and the independent review accepted the commit. Exits per operation against `main` and the clock fault under Windows come next, then the merge.
+**Trials [298](trials/298.md), [295](trials/295.md) and [299 · the run loop branch with one vCPU](trials/299.md).** Draft [#493](https://github.com/kuro1337WStuff/hv/pull/493) at `9745e0e`, with `main` at `39b03e0` merged in. Fifteen small guests and three Windows boots end as declared, exits per operation stay within the limits set from trial 277, and the independent review accepted the commit. It can be merged. Windows on several vCPUs is not shown.
 
 **[Trial 297 · forced exits among events, counted anew](trials/297.md).** Draft [#489](https://github.com/kuro1337WStuff/hv/pull/489) at `0774920`. A forced exit meets single steps and loses none. The cause that trial 291 left open is shown: its test guest made an exit of its own first. Forced exits directly behind an injected event, inside a delivery and in an interrupt shadow did not occur on this platform and rest on host tests. The review is running; Windows with the build word follows.
 
