@@ -5,6 +5,7 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_event_test.c */
 #include <stdio.h>
 #include <string.h>
+#define HV_FORCED_EXIT 1 /* for the questions only that run loop asks: forced() */
 #include "../../firmware/stock_event.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
@@ -22,6 +23,7 @@ static void cold(uint32_t features)
     STOCK_EVT(uint32_t,StockEvtCrIntercepts)=FIXED0;
     STOCK_EVT(uint32_t,StockEvtIntercepts3)=FIXED3;
     STOCK_EVT(uint64_t,StockEvtIntCtl)=StockEvtVIntrMasking;
+    STOCK_EVT(uint64_t,StockEvtCr0)=0x80000033u;
     STOCK_EVT(uint64_t,StockEvtRflags)=0x202; STOCK_EVT(uint64_t,StockEvtRip)=0x1000;
     stock_event_init(&ev,features);
 }
@@ -70,6 +72,31 @@ static const char *left(void) { return stock_event_exited(&ev,vmcb,&apic); }
 static uint64_t image(unsigned type, unsigned vector, int has_error, uint32_t error)
 {
     uint64_t i=0; return stock_event_encode(type,vector,has_error,error,&i) ? i : 0;
+}
+
+/* No exception pushes an error code in real mode (CR0.PE = 0; §8.6), so EVENTINJ has neither EV
+ * nor the code there, for a reflected exception and for a #DF made here. Protected mode has both,
+ * virtual-8086 mode included: the board has no VME, so its exceptions go through the protected-mode IDT. */
+static int real_mode(void)
+{
+    static const struct { uint64_t cr0; uint32_t flags; int real; } mode[]={
+        {0x60000010u,2,1},{0x10u,2,1},{0x11u,2,0},{0x80000033u,2,0},{0x80000011u,0x20002,0}};
+    for (unsigned m=0;m<sizeof(mode)/sizeof(mode[0]);++m) for (unsigned v=0;v<32;++v) {
+        if (v==2 || v==3 || v==4) continue;                     /* the NMI; #BP and #OF have an nRIP to give */
+        const int code=stock_event_has_error(v) && !mode[m].real;
+        const uint64_t want=UINT64_C(0x80000300)|v|(code ? UINT64_C(0x800)|(v==8?0:UINT64_C(0x5a)<<32) : 0);
+        cold(StockEvtCpuNrips); STOCK_EVT(uint64_t,StockEvtCr0)=mode[m].cr0; STOCK_EVT(uint64_t,StockEvtRflags)=mode[m].flags;
+        exit_with(0,0x3000,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,v,0x5a));
+        CHECK(!run() && inj()==want && ev.submitted==want);
+        /* Its delivery is cut: the same image again, once, at the same RIP. */
+        exit_with(want,0x3000,0); CHECK(!left() && ev.queued==want && !run() && inj()==want);
+        exit_with(0,0x4000,0); CHECK(!left() && !run() && !inj());
+    }
+    /* #GP during the delivery of a #GP. */
+    cold(StockEvtCpuNrips); STOCK_EVT(uint64_t,StockEvtCr0)=0x10;
+    exit_with(UINT64_C(0x8000030d),0x3000,0);
+    CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,13,0) && !run() && inj()==UINT64_C(0x80000308));
+    return 0;
 }
 
 /* The caller gives the entry up and decides again, with no VMRUN and no exit between: nothing
@@ -201,6 +228,59 @@ static int delays(void)
     CHECK(!run() && inj()==gp && ev.armed && !ev.window && ev.nmi_pending && icpt()==FIXED3 && (ctl()>>32)==0x51);
     exit_with(0,0x1002,0); CHECK(!left());
     CHECK(!run() && inj()==nmi && !ev.nmi_pending && ev.armed);
+    return 0;
+}
+
+/* What a run loop that can make an exit asks beside the contract of
+ * stock_event_enter(): does an NMI wait without an exit to come, and which
+ * vector goes first when an armed one was not taken. */
+static int forced(void)
+{
+    const uint64_t gp=UINT64_C(0x0000001880000b0d), nmi=UINT64_C(0x80000202);
+    const char *stop;
+
+    /* No vNMI. A second NMI waits for the IRET of the first one's handler: the
+     * intercept brings the exit. Behind the intercepted IRET nothing does. */
+    cold(StockEvtCpuNrips); CHECK(!run() && !stock_event_nmi_waits(&ev,vmcb));
+    apic.nmi=1; CHECK(!run() && inj()==nmi && !stock_event_nmi_waits(&ev,vmcb));
+    exit_with(0,0x2000,0); CHECK(!left()); apic.nmi=1;
+    CHECK(!stock_event_nmi_due(&ev,vmcb,&apic)); /* its handler runs: a HLT there goes on */
+    CHECK(!run() && ev.nmi_pending && (icpt()&StockEvtIretIntercept) && !stock_event_nmi_waits(&ev,vmcb));
+    exit_with(0,0x2004,0); CHECK(!left() && stock_event_exit(&ev,vmcb,0x74,&stop) && !stop);
+    CHECK(!run() && !inj() && icpt()==FIXED3 && stock_event_nmi_waits(&ev,vmcb));
+    exit_with(0,0x1000,0); CHECK(!left() && stock_event_nmi_due(&ev,vmcb,&apic));
+    CHECK(!run() && inj()==nmi && !stock_event_nmi_waits(&ev,vmcb));
+
+    /* Behind an injected event, with vNMI too, and in a shadow. There is a
+     * window without vNMI, and it needs RFLAGS.IF. */
+    for (unsigned vnmi=0;vnmi<2;++vnmi) {
+        cold(StockEvtCpuNrips|(vnmi?(uint32_t)StockEvtCpuVNmi:0u)); ev.queued=gp; apic.nmi=1;
+        CHECK(!run() && inj()==gp && ev.window==!vnmi && stock_event_nmi_waits(&ev,vmcb));
+        exit_with(0,0x3000,0); CHECK(!left() && !run() && !stock_event_nmi_waits(&ev,vmcb));
+        CHECK(vnmi ? (ctl()&StockEvtVNmi)!=0 && !inj() : inj()==nmi);
+        CHECK(stock_event_nmi_due(&ev,vmcb,&apic)==(int)vnmi); /* V_NMI not taken yet */
+    }
+    cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtShadow)=1; STOCK_EVT(uint64_t,StockEvtRflags)=2; apic.nmi=1;
+    CHECK(!run() && !inj() && ev.window && stock_event_nmi_waits(&ev,vmcb));
+
+    /* An armed vector that was not taken goes back, and the higher class is
+     * armed; the first one is still requested and is not in service. */
+    cold(StockEvtCpuNrips); request(0x51); CHECK(!run() && ev.armed && in_service(0x51));
+    exit_with(0,0x1000,0); CHECK(!left() && !stock_event_hand_back(&ev,vmcb,&apic));
+    CHECK(requested(0x51) && !in_service(0x51) && !(ctl()&StockEvtVIrq));
+    request(0x91);
+    CHECK(!run() && ev.armed && (ctl()>>32)==0x91 && in_service(0x91) && requested(0x51) && !in_service(0x51));
+    /* One that was taken stays in service; a window and an offer are none. */
+    CHECK(cpu_takes()==0x91);
+    exit_with(0,0x1100,0); CHECK(!left() && !stock_event_hand_back(&ev,vmcb,&apic) && in_service(0x91) && !requested(0x91));
+    cold(StockEvtCpuNrips); request(0x51); STOCK_EVT(uint64_t,StockEvtRflags)=2; CHECK(!run() && ev.window);
+    exit_with(0,0x1000,0); CHECK(!left() && !stock_event_hand_back(&ev,vmcb,&apic) && ev.window && (ctl()&StockEvtVIrq));
+    cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.deferred);
+    exit_with(0,0x1000,0); CHECK(!left() && !stock_event_hand_back(&ev,vmcb,&apic) && ev.deferred && requested(0x51));
+    /* The VMCB names a vector that is not in service. */
+    cold(StockEvtCpuNrips); request(0x51); CHECK(!run()); exit_with(0,0x1000,0); CHECK(!left());
+    apic.isr[0x51>>5]=0; stop=stock_event_hand_back(&ev,vmcb,&apic);
+    CHECK(stop && !strcmp(stop,"INTERRUPT REQUEUE"));
     return 0;
 }
 
@@ -725,8 +805,10 @@ int main(void)
         CHECK(!left() && !stock_event_int1_due(&ev) && ev.queued==other[n]);
         CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && ev.queued==other[n]);
     }
+    CHECK(!real_mode());
     CHECK(!given_up());
     CHECK(!delays());
+    CHECK(!forced());
     puts("stock event: EVENTINJ kinds and refusals, EXITINTINFO re-injection, entry given up, interrupted INT1, #DF combine, PPR, shadow, VINTR window, NMI blocking, vNMI gate; authored VMCB, no VMRUN: PASS");
     return 0;
 }

@@ -8,6 +8,7 @@
 
 #include "hv_config.h"
 #include "q35_low_ram.h"
+#include "q35_rtc.h"
 #include "q35_pci_windows.h"
 #include "stock_ahci.h"
 #include "pic8259.h"
@@ -55,6 +56,7 @@ typedef struct {
     StockHpet hpet;
     Uart16450 uart;
     uint16_t pm1_en, pm1_cnt;
+    uint64_t rtc_edge_ns; /* board time of the real-time clock's next update (q35_rtc.h) */
     void (*serial_tx)(uint8_t);
 #if HV_STOCK_SMP >= 2
     /** Sends the message a guest has just written to ICR-low of `from`, whose
@@ -77,7 +79,8 @@ typedef struct {
 
 /** Cold initializer of a one-vCPU board; no board clock or host interrupt
  * controller is inherited. */
-#define STOCK_PEI_COLD(owner) { .ram=(owner), .vcpus=1, .pci=Q35_PCI_COLD, .hpet=STOCK_HPET_COLD }
+#define STOCK_PEI_COLD(owner) { .ram=(owner), .vcpus=1, .pci=Q35_PCI_COLD, .hpet=STOCK_HPET_COLD, \
+                                .rtc_edge_ns=Q35_RTC_FIRST_EDGE_NS }
 
 /** Dispatch a decoded data transaction to the stopped board. xAPIC, ECAM
  * and RCRB must remain absent from NPT; no path maps the faulting GPA.
@@ -216,7 +219,8 @@ static inline int stock_fw_cfg_register_byte(void *context, uint8_t byte)
  #if defined(HV_STOCK_UEFI) && HV_DBG_FWCFG
  static void stock_ramfb_log(const char *label, uint64_t a, uint64_t b, uint64_t c)
 {
-    if (stock_ramfb_trace++ >= 8) return;
+    if (stock_ramfb_trace >= 8) return;
+    ++stock_ramfb_trace;
     stock_uart("HV:RAMFB:"); stock_uart(label);
     stock_uart("="); stock_uart_hex(a); stock_uart(":"); stock_uart_hex(b);
     stock_uart(":"); stock_uart_hex(c); stock_uart("\r\n");
@@ -260,7 +264,8 @@ static inline int stock_fw_cfg_ramfb_write(StockPeiPorts *board, uint8_t byte)
 #ifdef HV_STOCK_UEFI
     HV_LOG_FWCFG(   /* Own cap: the shared trace budget is spent on directory selects. */
         static unsigned mode_log;
-        if (mode_log++ < 4u) {
+        if (mode_log < 4u) {
+            ++mode_log;
             stock_uart("HV:RAMFB:MODE:A="); stock_uart_hex(addr);
             stock_uart(":F="); stock_uart_hex(board->ramfb_format);
             stock_uart(":W="); stock_uart_hex(board->ramfb_width);
@@ -355,7 +360,15 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
     }
     if (port == 0x70 || port == 0x71) {
         uint8_t data;
+        const uint8_t index = board->ram->cmos_address & 0x7f;
         if (bytes != 1) return 0;
+        if (port == 0x71 && q35_rtc_owns(index)) {
+            if (!board->elapsed_ns) return 0;
+            const uint64_t now = board->elapsed_ns(board->clock_context);
+            if (input) *value = q35_rtc_read(board->ram, &board->rtc_edge_ns, index, now);
+            else q35_rtc_write(board->ram, &board->rtc_edge_ns, index, (uint8_t)*value, now);
+            return 1;
+        }
         if (!input) return q35_cmos_out8(board->ram, port, (uint8_t)*value);
         if (!q35_cmos_in8(board->ram, port, &data)) return 0;
         *value = data;
@@ -399,7 +412,8 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
             stock_ramfb_log("SEL", board->item, stock_acpi_dir_len, stock_ramfb_len);
         {   /* Every fw_cfg item selected, once per distinct run of selects. */
             static uint16_t last_item = 0xffffu; static unsigned item_log;
-            if (board->item != last_item && item_log++ < 48u) {
+            if (board->item != last_item && item_log < 48u) {
+                ++item_log;
                 last_item = board->item;
                 stock_uart("HV:FWCFG:ITEM="); stock_uart_hex(board->item); stock_uart("\r\n");
             }

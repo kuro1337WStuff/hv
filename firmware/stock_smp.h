@@ -87,6 +87,7 @@ static inline void stock_smp_leave(void) { }
 #include "stock_smp_admit.h"
 #include "stock_smp_roster.h"
 #include "stock_smp_host.h"
+#include "stock_memory_type.h"
 #include "stock_smp_tramp.h"
 #include "stock_smp_wait.h"
 #if HV_STOCK_SMP >= 2
@@ -183,6 +184,7 @@ typedef struct {
     StockTscBox tsc;             /* tsc-probe image */
 #endif
     UINT64 efer, hsave, exitcode, rip, next_rip, rax;
+    StockMemoryRefusal memory;   /* set with the verdict StockSmpMemoryType */
     UINT8 gdtr[10], idtr[10];
     StockSmpRow row;
 } StockSmpCpu;
@@ -220,6 +222,7 @@ static struct {
     UINT64 xcr0;                     /* BSP XCR0 every AP adopts; 0 = BSP has CR4.OSXSAVE clear, no XSETBV */
     UINT64 table_limit;              /* paging-structure pages at or above this are never read (stock_smp_host.h) */
     StockSmpCpu *cpu;                /* cpus records, in the block */
+    StockArena *arena;               /* the board's control arena */
 #if HV_STOCK_SMP >= 2
     UINT32 xsave_bytes;              /* BSP's XSAVE area size under xcr0; 0 with xcr0 = 0 */
     UINT64 vm_cr;                    /* BSP VM_CR before INIT redirection, valid while vm_cr_changed */
@@ -352,6 +355,28 @@ static int stock_smp_mapped(UINT64 base, UINT64 bytes, unsigned need)
                                 stock_smp.table_limit, base, bytes, need);
 }
 
+/** Are all pages that VMRUN uses on the executing processor in writeback
+ * memory by its own MTRRs and PAT: the control arena, the launch test's maps
+ * and tables, and the pages of `slot`, which is this processor's? Admission
+ * compares the MTRRs and the PAT with the first processor's, but not TOP_MEM2
+ * and SYS_CFG, which also decide the type. Writes *bad only. */
+static int stock_smp_memory_ready(UINTN slot, StockMemoryRefusal *bad)
+{
+    StockMtrr mtrr;
+    const StockMemorySpan span[] = {
+        { "VMCB", (UINTN)stock_smp_page(slot, StockSmpVmcb), 1, 0 },
+        { "HOST SAVE", (UINTN)stock_smp_page(slot, StockSmpHsave), 1, 0 },
+#if HV_STOCK_SMP >= 2
+        { "HOST VMSAVE", (UINTN)stock_smp_page(slot, StockSmpExtHost), 1, 0 },
+#endif
+        { "IOPM", (UINTN)stock_smp_shared(StockSmpMaps), 3, 0 },
+        { "MSRPM", (UINTN)stock_smp_shared(StockSmpMaps + 3), 2, 0 },
+        { "NESTED TABLES", (UINTN)stock_smp_shared(StockSmpNpt), NptTableCount, 1 } };
+    bad->name = "MTRRS"; bad->pa = 0; bad->mtrr = bad->pat = 0xff; /* no MTRRs to judge by */
+    return stock_npt_read_mtrr(&mtrr) && stock_memory_arena(&mtrr, stock_smp.arena, bad) &&
+           stock_memory_here(&mtrr, span, sizeof(span) / sizeof(span[0]), bad);
+}
+
 /** Run `mov ax, imm16; hlt` once in real mode on this processor's own VMCB
  * under the shared fixed NPT and record the exit in its record.
  * Preconditions: executing processor = slot's processor, EFER.SVME = 1,
@@ -369,7 +394,7 @@ static void stock_smp_launch(UINTN slot)
     const UINT64 seed = UINT64_C(0xa5000000) | ((UINT64)slot << 16);
     __stosb(vmcb, 0, EFI_PAGE_SIZE);
     __stosb((UINT8 *)frame, 0, EFI_PAGE_SIZE);
-    FIELD(UINT32,Exceptions) = 0xffffffffu;
+    FIELD(UINT32,Exceptions) = VMCB_EXCEPTIONS_ALL;
     FIELD(UINT32,Intercepts) = 0x0fu | (1u << 24) | (1u << 27) | (1u << 28) | (1u << 31);
     FIELD(UINT32,SvmIntercepts) = 0x7f; /* includes the mandatory VMRUN intercept */
     FIELD(UINT64,IopmPa) = (UINTN)stock_smp_shared(StockSmpMaps);
@@ -442,7 +467,8 @@ static void stock_smp_apic_enable(const StockSmpCpuOps *ops)
  * here whatever the BSP row says; stock_smp_admit masks it) -> BSP's CR4,
  * then XCR0 (XSETBV needs CR4.OSXSAVE; admission has checked that this
  * processor has XSAVE and every XCR0 component) -> with HV_STOCK_SMP = 2,
- * the XSAVE area size under that XCR0 -> EFER.SVME and own VM_HSAVE_PA ->
+ * the XSAVE area size under that XCR0 -> the memory type of the pages VMRUN
+ * uses (stock_smp_memory_ready) -> EFER.SVME and own VM_HSAVE_PA ->
  * with HV_STOCK_SMP = 2, VM_CR.R_INIT -> CLGI -> one-instruction guest ->
  * publish StockSmpDone -> park, or with HV_STOCK_SMP = 2 hold for the join.
  *
@@ -465,8 +491,8 @@ static void stock_smp_apic_enable(const StockSmpCpuOps *ops)
  * has written EFER once in the start page (LME, NXE, SCE). Beyond that:
  * stock_smp_admit writes no MSR and a processor it refuses never set
  * EFER.SVME and keeps the start page's CR4. A processor refused later has
- * already adopted the BSP's CR4 and XCR0, and: XSTATE ROW and HSAVE RANGE
- * wrote no MSR; EFER SVME STUCK wrote EFER and read SVME back as 0; HSAVE
+ * already adopted the BSP's CR4 and XCR0, and: XSTATE ROW, CONTROL MEMORY TYPE
+ * and HSAVE RANGE wrote no MSR; EFER SVME STUCK wrote EFER and read SVME back as 0; HSAVE
  * STUCK set EFER.SVME, wrote VM_HSAVE_PA, then cleared SVME again; VM CR
  * R_INIT STUCK has EFER.SVME and VM_HSAVE_PA set and has written VM_CR. For
  * the two EFER cases the record's `efer` is the last EFER read-back and the
@@ -488,6 +514,7 @@ void StockSmpApMain(UINTN slot)
         if (stock_smp.xcr0) c->verdict = stock_smp_xstate_row(&stock_smp_ops, stock_smp.xsave_bytes);
 #endif
     }
+    if (c->verdict == StockSmpAdmitted && !stock_smp_memory_ready(slot, &c->memory)) c->verdict = StockSmpMemoryType;
     if (c->verdict == StockSmpAdmitted) {
         c->hsave = (UINTN)stock_smp_page(slot, StockSmpHsave);
         c->verdict = stock_smp_enable(&stock_smp_ops, c->hsave, &c->row, &c->efer);
@@ -699,6 +726,7 @@ static void stock_smp_prepare_ap(UINTN slot)
 static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena)
 {
     if (!stock_smp.refusal && !stock_smp.covered) stock_smp.refusal = "NOT IN FINAL MEMORY MAP";
+    stock_smp.arena = arena;
     stock_smp.cr0 = __readcr0(); stock_smp.cr3 = __readcr3(); stock_smp.cr4 = __readcr4();
     stock_smp.efer = __readmsr(MSR_EFER);
     stock_smp.xcr0 = stock_smp.cr4 & (1u << 18) ? _xgetbv(0) : 0; /* XGETBV is #UD without CR4.OSXSAVE */
@@ -732,6 +760,10 @@ static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena)
     if (!stock_smp.refusal && (!stock_smp_mapped(stock_smp.low, EFI_PAGE_SIZE, StockHostWrite | StockHostExec) ||
         !stock_smp_mapped(stock_smp.block, stock_smp.block_pages * EFI_PAGE_SIZE, StockHostWrite) ||
         !stock_smp_mapped((UINT64)(UINTN)StockApEntry, 1, StockHostExec))) stock_smp.refusal = "AP PAGES NOT IDENTITY MAPPED";
+    if (!stock_smp.refusal && !stock_smp_memory_ready(0, &bsp->memory)) {
+        stock_memory_print(0, &bsp->memory);
+        stock_smp.refusal = stock_smp_admit_name(StockSmpMemoryType);
+    }
     StockSmpTrampArgs args = { stock_smp.low, stock_smp.cr3, stock_smp.cr4, stock_smp.cr0, stock_smp.efer,
                                (UINT64)(UINTN)StockApEntry };
     if (!stock_smp.refusal && !stock_smp_tramp_build((UINT8 *)(UINTN)stock_smp.low, &args))
@@ -824,6 +856,7 @@ static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena)
         const long seen = stock_smp_record_close(&c->state, StockSmpDone, StockSmpAbandoned);
         if (seen == StockSmpDone) {
             HV_LOG_BOOT( stock_smp_report(slot, NULL); );
+            if (c->verdict == StockSmpMemoryType) stock_memory_print(slot, &c->memory);
             if (c->verdict != StockSmpAdmitted) ++refused; else passed += c->pass;
         } else {
             HV_LOG_BOOT( stock_smp_report(slot, cut ? cut : seen == StockSmpWaiting ? "TIMEOUT:NO START" : "TIMEOUT:STARTED"); );

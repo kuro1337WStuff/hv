@@ -568,8 +568,10 @@ int main(int argc, char **argv)
     CHECK(!stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,0));
     FIELD(UINT64,GuestEfer)=0;
     CHECK(!stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,1u<<14));
-    FIELD(UINT64,Cr4)=1u<<18;
-    CHECK(!stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,0));
+    for (unsigned bit=0;bit<64;++bit) { /* the bits MOV CR4 accepts, TSD and PCE among them, and no other */
+        FIELD(UINT64,Cr4)=UINT64_C(1)<<bit;
+        CHECK(stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,0)==(bit>=2 && bit<=10));
+    }
     FIELD(UINT64,Cr4)=0;
     FIELD(UINT16,2)=0;
     CHECK(!stock_switch_fp_ready(vmcb,ctl,832,0,host_fp,0));
@@ -741,7 +743,6 @@ int main(int argc, char **argv)
     CHECK(q35_cmos_in8(&stock_ram,0x71,&b) && b==0x7f);
     /* 0x70 reads back the latched selector, last written as 0xb5 above. */
     CHECK(q35_cmos_in8(&stock_ram,0x70,&b) && b==0xb5);
-    CHECK(q35_cmos_out8(&stock_ram,0x70,0x0a) && q35_cmos_in8(&stock_ram,0x71,&b) && b==0x26);
     for (UINT8 idx=0x5b;idx<=0x5d;++idx)
         CHECK(q35_cmos_out8(&stock_ram,0x70,idx) && q35_cmos_in8(&stock_ram,0x71,&b) && b==0);
 

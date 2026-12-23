@@ -153,6 +153,26 @@ int main(void)
     FIELD(UINT64,MsrpmPa)+=EFI_PAGE_SIZE;
     FIELD(UINT64,IopmPa)+=EFI_PAGE_SIZE; CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
     FIELD(UINT64,IopmPa)-=EFI_PAGE_SIZE;
+    /* What else VMRUN refuses or would act on (APM vol. 2 physical pp. 989,
+     * 1012, 1034-1037, 1042, 1076, 1120), one field at a time. 090h: NP_ENABLE
+     * alone, not SEV, SSS, GMET, GAAT or paging-write; ASID 1; no clean bit;
+     * EFER with SVME and CR4, both inside the virtual CPU. */
+#define READY() stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec)
+    CHECK(READY());
+    for (unsigned bit=0;bit<64;++bit) {
+        const UINT64 one_bit=UINT64_C(1)<<bit;
+        FIELD(UINT64,NpEnable)=1^one_bit; CHECK(!READY()); FIELD(UINT64,NpEnable)=1;
+        if (bit<32) {
+            FIELD(UINT32,Asid)=1^(UINT32)one_bit; CHECK(!READY()); FIELD(UINT32,Asid)=1;
+            FIELD(UINT32,0xc0)=(UINT32)one_bit; CHECK(!READY()); FIELD(UINT32,0xc0)=0;
+        }
+        FIELD(UINT64,0xb8)=one_bit; CHECK(!READY()); FIELD(UINT64,0xb8)=0;
+        FIELD(UINT64,GuestEfer)=SVME^one_bit; CHECK(READY()==(bit==0 || bit==8 || bit==10 || bit==11));
+        FIELD(UINT64,GuestEfer)=SVME;
+        FIELD(UINT64,Cr4)=one_bit; CHECK(READY()==((0x7fcu>>bit&1) && bit<32)); FIELD(UINT64,Cr4)=0;
+    }
+    CHECK(READY());
+#undef READY
     /* The maps are the board's, in the arena, wherever the VMCB lies: this one
      * is outside it and passes above. A VMCB that names a map at its own
      * address plus the arena's offset, or anywhere else, is refused, for each
@@ -174,10 +194,11 @@ int main(void)
     stock_inject_vec=0xffffffffu; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     CHECK(stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
     /* An intercept the policy does not request is refused as well: every
-     * exception vector, #PF, #BP or #OF alone, with or without an injection. */
+     * exception vector, #PF, #BP, #OF or an undefined bit (2, 9) alone, with or
+     * without an injection. */
     FIELD(UINT32,Exceptions)=0xffffffffu; CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
-    static const unsigned guest_owned[]={14,3,4};
-    for (unsigned n=0;n<3;++n) {
+    static const unsigned guest_owned[]={14,3,4,2,9};
+    for (unsigned n=0;n<5;++n) {
         FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2|(1u<<guest_owned[n]); CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
         stock_inject_vec=guest_owned[n]; CHECK(!stock_cpu_controls_ready(vmcb,arena,0x15,&ev,stock_inject_vec));
         stock_inject_vec=0xffffffffu;
@@ -276,7 +297,23 @@ int main(void)
     FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance); FIELD(UINT64,Flags)=2; /* RF is no refusal */
     FIELD(UINT64,Rax)=0; stopped(0x72,0,1); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE"));
     stopped(0x72,0,16); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE"));
-    FIELD(UINT64,NextRip)=0x0000900000000000ull; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE")); /* non-canonical */
+    FIELD(UINT64,NextRip)=0x0000900000000000ull; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE")); /* far away */
+    /* The last instruction of the lower canonical half, of the 32-bit address
+     * space (nRIP with and without the carry) and of a segment, at CPL 3: it
+     * completes, and the next RIP is left to the processor's fetch. */
+    { static const struct { UINT64 ip, next, want; UINT16 cs; UINT32 limit; } edge[]={
+          {0x7ffffffffffeull,0x800000000000ull,0x800000000000ull,0x2fb,0xffffffffu},
+          {0xfffffffeull,0x100000000ull,0,0x4fb,0xffffffffu},
+          {0xfffffffeull,0,0,0x4fb,0xffffffffu},
+          {0x1ffeull,0x2000,0x2000,0x4fb,0x1fff}};
+      for (unsigned i=0;i<sizeof(edge)/sizeof(edge[0]);++i) {
+          FIELD(UINT8,0x4cb)=3; FIELD(UINT16,Cs+2)=edge[i].cs; FIELD(UINT32,Cs+4)=edge[i].limit;
+          FIELD(UINT64,Rip)=edge[i].ip; FIELD(UINT64,Rax)=0; stopped(0x72,0,2); FIELD(UINT64,NextRip)=edge[i].next;
+          r=stock_exit_cpuid(vmcb,regs,0,0,1);
+          CHECK(r.outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==6);
+          CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec));
+          CHECK(FIELD(UINT64,Rip)==edge[i].want && !ev.queued);
+      } }
 
     /* MOV to CR4 before long mode: every legacy GPR number (incl. VMCB RSP). */
     CHECK(cold());
@@ -290,7 +327,6 @@ int main(void)
     }
     stopped(0x14,0,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 EXITINFO1"));
     stopped(0x14,(UINT64_C(1)<<63)|8,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 EXITINFO1")); /* R8 in legacy mode */
-    FIELD(UINT64,Rax)=0x40020; stopped(0x14,UINT64_C(1)<<63,3); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 VALUE OUTSIDE VIRTUAL CPU")); /* OSXSAVE */
     stopped(0x14,UINT64_C(1)<<63,2); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"NRIP OUT OF RANGE")); /* MOV CR is 3+ bytes */
     long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
@@ -299,7 +335,25 @@ int main(void)
     regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); FIELD(UINT64,Flags)=0x20002; snapshot();
     CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"INSTRUCTION EXIT WITH DEBUG STATE"));
     FIELD(UINT64,Flags)=2; CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
-    regs[13]=0x698; stopped(0x14,(UINT64_C(1)<<63)|15,4); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 VALUE OUTSIDE VIRTUAL CPU")); /* PAE off under LMA */
+    /* Every CR4 bit flipped alone, in 64-bit, compatibility and protected
+     * mode (APM vol. 2 pp. 509-510, Table 14-5 on p. 975; vol. 3 p. 1753).
+     * The bits of the virtual CPU may change, TSD and PCE among them, PAE
+     * only outside long mode; every other bit is #GP(0) and changes
+     * nothing. Outside 64-bit code bits 63:32 of the register do not count. */
+    for (unsigned mode=0;mode<3;++mode) for (unsigned at=0;at<64;++at) {
+        const UINT64 old=0x6b8, want=old^(UINT64_C(1)<<at);
+        FIELD(UINT64,Cr0)=mode==2?0x33u:0x80000033u;
+        FIELD(UINT64,GuestEfer)=mode==2?SVME:SVME|0xd01;
+        FIELD(UINT16,Cs+2)=mode==0?0x29b:0xc9b;
+        FIELD(UINT64,Rip)=mode==0?0xfffff80000002310ull:0x2310;
+        FIELD(UINT64,Cr4)=old; FIELD(UINT64,Rax)=want; stopped(0x14,UINT64_C(1)<<63,3); snapshot();
+        r=stock_exit_cr(vmcb,regs,&tpr);
+        if (at>=32 && mode) CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==old && !FIELD(UINT8,TlbControl));
+        else if (at<32 && ((0x7dcu>>at)&1 || (at==5 && mode==2)))
+            CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==want && FIELD(UINT8,TlbControl)==1);
+        else CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && cpu_marker(r,"CR4:GP") && unchanged());
+    }
+    long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     /* CR8 write, the one CR8 exit left (requested only while the xAPIC TPR
      * has a sub-class): the class from the register, the sub-class cleared,
      * the register untouched; 64-bit code only. Reserved bits are #GP(0), as

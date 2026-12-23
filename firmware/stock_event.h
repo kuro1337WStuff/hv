@@ -176,7 +176,7 @@
 enum {
     StockEvtCrIntercepts=0x000, StockEvtExceptions=0x008, StockEvtIntercepts3=0x00c, StockEvtIntCtl=0x060, StockEvtIntVector=0x064,
     StockEvtShadow=0x068, StockEvtExitIntInfo=0x088, StockEvtInject=0x0a8, StockEvtNextRip=0x0c8,
-    StockEvtDr6=0x568, StockEvtRflags=0x570, StockEvtRip=0x578
+    StockEvtCr0=0x558, StockEvtDr6=0x568, StockEvtRflags=0x570, StockEvtRip=0x578
 };
 /** EVENTINJ / EXITINTINFO TYPE values (APM Tables 15-1 and 15-11). 1 and 5..7 are reserved. */
 enum { StockEvtIntr=0, StockEvtNmi=2, StockEvtException=3, StockEvtSoft=4 };
@@ -509,7 +509,12 @@ static inline int stock_event_int1(StockEvents *e, int readable, unsigned before
  * caller may already have advanced RIP by the same amount. The stock policy
  * intercepts neither of them nor #PF, so on that board `vector` is never 3,
  * 4 or 14; a #PF can still be the interrupted first event (EXITINTINFO).
- * @param error Used only when the vector pushes an error code; #DF always pushes zero.
+ * In real mode (CR0.PE = 0) no vector pushes an error code: the processor
+ * pushes FLAGS, CS and IP (§8.6, pp. 733-734), and EV is set only for an
+ * exception that pushes one (§15.20, p. 1017). An event impossible for the
+ * guest's mode ends VMRUN with VMEXIT_INVALID (p. 1016); the manual does not
+ * say whether EV in real mode is one.
+ * @param error Used only when the exception pushes an error code; #DF always pushes zero.
  * @return Null with the event queued for stock_event_enter(), or a terminal
  * stop name (vector 2 or above 31, triple fault, an interrupted external
  * interrupt that is not in service in this APIC, #BP/#OF without a usable
@@ -551,6 +556,7 @@ static inline const char *stock_event_exception(StockEvents *e, uint8_t *vmcb, S
         STOCK_EVT(uint64_t,StockEvtRip)=next;
     }
     if (!stock_event_encode(StockEvtException,vector,stock_event_has_error(vector),error,&image)) return "EVENT ENCODE";
+    if (!(STOCK_EVT(uint64_t,StockEvtCr0)&1)) image&=UINT64_C(0xfffff7ff); /* real mode: no EV, no error code */
     e->queued=image; e->queued_soft=(uint8_t)soft; e->queued_next_rip=next; e->queued_rewind=rewind;
     return 0;
 }
@@ -601,12 +607,14 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  * the interrupt, which is taken at the first boundary of the handler that
  * has RFLAGS.IF set.
  *
- * Not modelled here: DebugCtl.BTF, which the guest cannot set (MSR 1D9h has
- * no contract row, so WRMSR is #GP, and admission requires the host value
- * 0). Two cases stay stops in their owners: HLT with TF (the manual does not
- * say when its trap is taken) and REP INSB/OUTSB with TF and more than one
- * element (a trap between iterations is permitted, p. 869, and this board
- * does not model it). */
+ * Not modelled here: DebugCtl.BTF. The guest can set it, but it is storage
+ * only (stock_exit_msr.h): the trap is queued after every completed
+ * instruction, not after control transfers alone, as the processor does for
+ * the instructions it runs itself with the host's DebugCtl of 0, which
+ * admission requires. Two cases stay stops in their owners: HLT with TF
+ * (the manual does not say when its trap is taken) and REP INSB/OUTSB with
+ * TF and more than one element (a trap between iterations is permitted,
+ * p. 869, and this board does not model it). */
 static inline const char *stock_event_insn_done(StockEvents *e, uint8_t *vmcb, uint64_t next)
 {
     const char *stop=stock_event_step_refused(e,vmcb);
@@ -685,7 +693,10 @@ static inline int stock_event_soft_interrupt(StockEvents *e, uint8_t *vmcb, unsi
  * vector is armed in V_IRQ; rule 2 injects it at the first later entry at
  * which nothing holds it back, at the earliest the one after the next exit.
  * All three are delays, not losses, and one forced exit need not end any of
- * them: a sender that needs a bound cannot get it from one kick.
+ * them: a sender that needs a bound cannot get it from one kick. With
+ * HV_FORCED_EXIT the run loop bounds them: stock_event_hand_back() leaves no
+ * vector armed that another one could wait for, and stock_event_nmi_waits()
+ * says when the board has to look again for an NMI.
  * Also records whether this entry intercepts #DB (VMCB 008h bit 1), which
  * the caller must have settled by now; stock_event_exited() needs it to
  * recognise the #DB of an INT1.
@@ -749,6 +760,57 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
     STOCK_EVT(uint32_t,StockEvtCrIntercepts)=cr;
     return 0;
 }
+
+#if HV_FORCED_EXIT
+/** After stock_event_enter(): whether an NMI still waits and this entry may
+ * bring no exit for it. An entry that intercepts IRET does: the NMI waits for
+ * that IRET. The window of rule 3 is no answer for an NMI. It opens only with
+ * RFLAGS.IF set (APM vol. 2 §15.21.4, physical p. 1019), which an NMI does not
+ * ask for (§8.1.4, p. 708), and the handler of an event injected at this entry
+ * may run with IF clear. So this holds
+ *  - behind an intercepted IRET that has not retired yet (no vNMI);
+ *  - behind an injected event, with vNMI as well;
+ *  - in an interrupt shadow (no vNMI).
+ * The next exit of any kind ends each of these waits, unless it cut the
+ * event's delivery or the IRET has still not retired: then this holds again.
+ * Only a caller that can make an exit has a use for it (HV_FORCED_EXIT).
+ * Pure query. */
+static inline int stock_event_nmi_waits(const StockEvents *e, uint8_t *vmcb)
+{
+    return e->nmi_pending && !(STOCK_EVT(uint32_t,StockEvtIntercepts3)&StockEvtIretIntercept);
+}
+
+/** Between #VMEXIT and the next entry: whether an NMI waits that the guest may
+ * take. It ends a HLT, whatever RFLAGS.IF says (APM vol. 3, 24594 Rev. 3.39,
+ * HLT, physical p. 1714), but not while the handler of an earlier NMI runs
+ * (vol. 2 §8.1.4, p. 708). V_NMI can still be set at a HLT that executed in an
+ * interrupt shadow, which holds a virtual NMI back (§15.21.10, p. 1022). Pure
+ * query. */
+static inline int stock_event_nmi_due(const StockEvents *e, uint8_t *vmcb, const StockXapic *apic)
+{
+    return (apic->nmi || e->nmi_pending || (STOCK_EVT(uint32_t,StockEvtIntCtl)&StockEvtVNmi)) && !e->nmi_blocked;
+}
+
+/** After stock_event_exited(), before anything reads or changes the xAPIC: a
+ * vector armed in V_IRQ that the guest has not taken goes back from ISR to
+ * IRR, where a request belongs until the processor takes it (APM vol. 2
+ * §16.6.3, physical p. 1141). V_IRQ still set in the VMCB says that it was not
+ * taken (§15.21.4, p. 1019). The next stock_event_enter() then chooses among
+ * all requests, so that one of a higher class does not wait behind it, and the
+ * guest does not read it as in service. A second request of the same vector
+ * that comes now is one with it, as for any request not yet taken. Its IRR bit
+ * is clear here: the acceptance cleared it, and only the board sets it.
+ * @return Null, or a terminal stop name when the vector is not in service. */
+static inline const char *stock_event_hand_back(StockEvents *e, uint8_t *vmcb, StockXapic *apic)
+{
+    const uint32_t ctl=STOCK_EVT(uint32_t,StockEvtIntCtl);
+    if (!e->armed || !(ctl&StockEvtVIrq)) return 0;
+    if (!stock_apic_requeue(apic,STOCK_EVT(uint8_t,StockEvtIntVector))) return "INTERRUPT REQUEUE";
+    STOCK_EVT(uint32_t,StockEvtIntCtl)=ctl&~(uint32_t)(StockEvtVIrq|StockEvtVPrio);
+    e->armed=0;
+    return 0;
+}
+#endif
 
 /** Dispatch the two exits this file requests. 64h (VINTR, APM §15.13.5):
  * the guest reached an interruptible boundary; the vector-less request is

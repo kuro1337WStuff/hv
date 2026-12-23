@@ -60,13 +60,13 @@ from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  #
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
 C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fexit_fixture fp_cold
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
-optical_select pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
-power_event power_request power_sci power_tables shared_sci_pic stock_apstart stock_board_lock stock_clock
+optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
+power_event power_request power_sci power_tables q35_rtc shared_sci_pic stock_apstart stock_board_lock stock_clock
 stock_clock_fault stock_cpu_exit
 stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stock_exit_cpuid
 stock_exit_dispatch stock_exit_handlers stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
 stock_firmware_image stock_forced_exit stock_forced_exit_setup
-stock_hypercall stock_ioapic_route stock_kick stock_npf_repeat stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan
+stock_hypercall stock_ioapic_route stock_kick stock_memory_type stock_npf_repeat stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
 stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_vcpu_wait
 stock_xapic uart16450""".split()
@@ -75,8 +75,8 @@ C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com leg
 ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_acpi
 stock_ahci_lost""".split()
 # Names above are without the `_test.c` suffix.
-PY_SCRIPTS = ['smp_fixture_replay', 'smp_stress_replay', 'stock_kick_entry_test', 'stock_smp_entry_test',
-              'stock_status_records_test', 'w01_media_test']
+PY_SCRIPTS = ['smp_fixture_replay', 'smp_stress_replay', 'stock_forced_exit_entry_test', 'stock_kick_entry_test',
+              'stock_smp_entry_test', 'stock_status_records_test', 'w01_host_gdt_test', 'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test inspect_exec_layout_test install_content_witness_test
 install_udf_extent_test paired_boot_evidence_test plan_cards_test verify_initramfs_test
 win_core_inventory_test winpe_optical_test winpe_storage_test""".split()
@@ -104,25 +104,26 @@ NOT_RUN = {
 EDK2 = 'build/tools/edk2/MdePkg/Include'
 HARNESS = (EDK2, 'build/w01_pin.h', 'build/stock-uefi-debug/stock_pei_pins.h')
 RELEASE = '/DHV_BUILD_DEBUG=0'
+FORCED = ('/DHV_FORCED_EXIT=1', f'{RELEASE} /DHV_FORCED_EXIT=1')
 STAGED = {
     'stock_board_join_test.c': (HARNESS, ('', '/DHV_OUTER_NVME')),
-    'stock_board_stop_test.c': (HARNESS, ('', RELEASE)),
+    'stock_board_stop_test.c': (HARNESS, ('', RELEASE, *FORCED)),
     'stock_run_loop_test.c': (HARNESS, ('', RELEASE)),
-    'stock_run_join_test.c': (HARNESS, ('', RELEASE)),
-    'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('',)),
-    'stock_run_interleave_test.c': (HARNESS, ('',)),
-    'stock_run_vcpu1_test.c': (HARNESS, ('', RELEASE)),
+    'stock_run_join_test.c': (HARNESS, ('', RELEASE, *FORCED)),
+    'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('', FORCED[0])),
+    'stock_run_interleave_test.c': (HARNESS, ('', FORCED[0])),
+    'stock_run_vcpu1_test.c': (HARNESS, ('', RELEASE, *FORCED)),
     # The last six are the fault images: only the third reaches the check for a stale epoch.
     'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_APSTART_OBSERVE=1',
                                        '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3',
-                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6')),
+                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6', *FORCED)),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
     'stock_vcpu_state_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_tsc_probe_loop_test.c': (HARNESS, ('/DHV_TSC_PROBE=1', '/DHV_TSC_PROBE=1 /DHV_FORCED_EXIT=1')),
     'stock_tsc_probe_smp_test.c': (HARNESS, ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=1',)),
-    'stock_forced_exit_loop_test.c': (HARNESS, ('/DHV_FORCED_EXIT=1',)),
+    'stock_forced_exit_loop_test.c': (HARNESS, FORCED),
     'fexit_fixture_loop_test.c': (HARNESS, ('/DHV_FEXIT_EVENTS=1 /DHV_FORCED_EXIT=1', '/DHV_FEXIT_EVENTS=2 /DHV_FORCED_EXIT=1',
                                               '/DHV_FEXIT_EVENTS=3 /DHV_FORCED_EXIT=1')),
 }

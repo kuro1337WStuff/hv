@@ -352,7 +352,7 @@ static int test_entry_and_reflection(void)
     CHECK(nv_r32(V02,NV_ASID)==2 && V02[NV_TLB_CONTROL]==3);                 /* first entry flushes */
     CHECK(nv_r64(V02,NV_NCR3)==nested_npt_root(&s.npt,s.binding) && nv_r64(V02,NV_NCR3)>=ARENA_HPA);
     CHECK(nv_r64(V02,NV_MSRPM_PA)==HPA(P_MSRPM02) && nv_r64(V02,NV_IOPM_PA)==HPA(P_IOPM02));
-    CHECK(nv_r32(V02,NV_INTERCEPT_EXC)==0xffffffffu);
+    CHECK(nv_r32(V02,NV_INTERCEPT_EXC)==0xfffffdfbu); /* not the undefined bits 2 and 9 */
     CHECK((nv_r32(V02,NV_INTERCEPT_3)&(nv_r32(V01,NV_INTERCEPT_3)|NV_MANDATORY_3))==(nv_r32(V01,NV_INTERCEPT_3)|NV_MANDATORY_3));
     CHECK((nv_r32(V02,NV_INTERCEPT_4)&NV_MANDATORY_4)==NV_MANDATORY_4);
     CHECK(nv_r64(V02,NV_TSC_OFFSET)==0x1100 && nv_r64(V02,NV_RIP)==0x1000 && nv_r64(V02,NV_STAR)==0x1111);

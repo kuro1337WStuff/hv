@@ -53,7 +53,18 @@ option casemap:none
 ;               apstart-high, apstart-real, apstart-pages and apstart-io have
 ;               this guest and other pages, and the board must stop in the
 ;               first of these starts.
-; Parts 9 to 11 do not exist. The guest stops at the first part that fails.
+; Part 11 does not exist. The guest stops at the first part that fails.
+;
+; SMP_FIXTURE_FEXIT (ml64 /DSMP_FIXTURE_FEXIT, the images with +forced-exit)
+; adds two parts behind part 8. Only a board that ends a guest run by itself
+; can pass them, so no other image has them:
+;   9 COMPUTE   both vCPUs run loops that never exit, each until its own timer
+;               has interrupted it, several times.
+;  10 RTC       the periodic interrupt of the RTC goes to vCPU 1 while both
+;               vCPUs run loops that never exit. Its handler does not read
+;               register C: the board raises every edge without that.
+; Their loops are bounded by a count of turns (SF_NOEXIT). vCPU 1 reports a
+; loop that nothing ended with the AP code 700h.
 ;
 ; SMP_FIXTURE_ABSENT (ml64 /DSMP_FIXTURE_ABSENT, the image
 ; smp-fixture-absent): after part 1 vCPU 0 sends INIT and STARTUP to APIC ID
@@ -121,6 +132,8 @@ option casemap:none
 ;   SMP:FIXTURE:REGS:PASS
 ;   SMP:FIXTURE:SPIN:VCPU=1:OUT
 ;   SMP:FIXTURE:SPIN:PASS
+;   SMP:FIXTURE:COMPUTE:PASS                  with SMP_FIXTURE_FEXIT only
+;   SMP:FIXTURE:RTC:PASS                      the same
 ;   SMP:FIXTURE:APSTART:PASS
 ;   SMP:FIXTURE:PASS                          the last line of a pass
 ;   SMP:FIXTURE:<part>:FAIL:CASE=<case>:GOT=<value>:WANT=<value>:AP=<vCPU 1's
@@ -134,7 +147,7 @@ option casemap:none
 ; VMMCALL, STGI, XSETBV, HLT, FIRST-FETCH, WRITE-FAULT. RDTSCP, VMMCALL, STGI
 ; (one of the SVM instructions) and XSETBV end in an injected #UD, DE is an
 ; intercepted exception that is injected again. Not made: WBINVD, which the board retires only under
-; VMware, and the instructions it answers with a stop (RDPMC, INVD, RSM,
+; VMware, RDPMC, and the instructions it answers with a stop (INVD, RSM,
 ; MONITOR, MWAIT).
 
 ; Data pages, relative to SfStart (smp_fixture.h, SF_P_ and SF_G_BASE).
@@ -289,6 +302,17 @@ SF_ROUNDS     EQU 256          ; reads of each vCPU in part 6
 
 SF_TIMER_NS   EQU 20000000     ; one-shot count: 20 ms at divide-by-1
 SF_NOEXIT     EQU 40000000h    ; bound of a loop that must not exit, in turns
+IFDEF SMP_FIXTURE_FEXIT
+SF_OFF_PD_APIC EQU -0A000h     ; SF_P_PD_APIC: the page directory of the APIC block
+SF_IOAPIC     EQU 0FEC00000h
+SF_IOAPIC_PDE EQU 502 * 8      ; its entry in that directory
+SF_COMPUTES   EQU 4            ; part 9: timers of each vCPU
+SF_RTC_EDGES  EQU 16           ; part 10: interrupts vCPU 1 waits for
+M_BUSY        EQU 0F0h         ; vCPU 1 computes; in part 10 the count it waits for
+CMD_COMPUTE   EQU 10           ; part 9
+CMD_RTC       EQU 11           ; part 10
+AP_COMPUTE    EQU 700h         ; parts 9 and 10: nothing ended the loop
+ENDIF
 
 ;; Failure codes vCPU 1 leaves in M_AP_FAIL.
 AP_NOCMD      EQU 500h         ; no command arrived in time
@@ -784,6 +808,65 @@ sf_spin_kept:
     sf_want <qword ptr [SFA1+A_NMI]>, 3, sf_p_spin, sf_c_nmicount
     sf_say sf_t_spin
 
+IFDEF SMP_FIXTURE_FEXIT
+    sf_touch
+    ; ---- Part 9: both vCPUs compute, each with its own timer. Between the
+    ; store that starts a timer and its interrupt neither loop exits. ----
+    mov qword ptr [SFM+M_BUSY], 0
+    sf_do CMD_COMPUTE, 0
+    lea rdi, [SFM+M_BUSY]
+    mov esi, 1
+    call sf_compute
+    jnc sf_compute_both
+    sf_fail sf_p_compute, sf_c_computes, 0, 1
+sf_compute_both:
+    lea rdi, [SFA0+A_HITS+64]
+    call sf_computes
+    jnc sf_compute_ended
+    sf_fail sf_p_compute, sf_c_own, r14, rsi
+sf_compute_ended:
+    sf_done sf_p_compute, sf_c_vcpu1
+    sf_want <qword ptr [SFM+M_AP_FAIL]>, 0, sf_p_compute, sf_c_vcpu1
+    sf_say sf_t_compute
+
+    ; ---- Part 10: the RTC while both compute. vCPU 0 makes its last exit when
+    ; it turns the periodic interrupt on; vCPU 1's only exits are its EOIs. ----
+    mov eax, SF_IOAPIC + 83h    ; present, writable, 2 MiB, as the APIC's leaf
+    mov [SfStart+SF_OFF_PD_APIC+SF_IOAPIC_PDE], rax
+    mov qword ptr [SFM+M_BUSY], 0
+    sf_do CMD_RTC, 0
+    lea rdi, [SFM+M_BUSY]
+    mov esi, 1
+    call sf_compute
+    jnc sf_rtc_both
+    sf_fail sf_p_rtc, sf_c_computes, 0, 1
+sf_rtc_both:
+    mov ebx, SF_IOAPIC          ; IRQ8: registers 21h and 20h through IOREGSEL
+    sf_apic 0, 21h              ; and IOWIN; fixed, edge, to APIC ID 1
+    sf_apic 10h, SF_DEST_1
+    sf_apic 0, 20h
+    sf_apic 10h, SF_VEC_BASE + 5
+    mov ebx, SF_APIC
+    mov al, 42h                 ; PIE; register A keeps its 1024 Hz
+    call sf_rtc_b
+    lea rdi, [SFM+M_DONE]
+    mov rsi, [SFM+M_SEQ]
+    call sf_compute
+    mov r14, [SFA1+A_HITS+40]   ; the verdict: vCPU 1's bound may have ended both loops
+    mov al, 2
+    call sf_rtc_b
+    mov ebx, SF_IOAPIC
+    sf_apic 10h, SF_LVT_MASKED  ; IOREGSEL still names register 20h
+    mov ebx, SF_APIC
+    cmp r14, [SFM+M_BUSY]
+    jae sf_rtc_ended
+    sf_fail sf_p_rtc, sf_c_edges, r14, <qword ptr [SFM+M_BUSY]>
+sf_rtc_ended:
+    sf_want <qword ptr [SFM+M_AP_FAIL]>, 0, sf_p_rtc, sf_c_vcpu1
+    sf_say sf_t_rtc
+    sf_touch
+ENDIF
+
     sf_do CMD_HALT, 0
     sf_expect [SFM+M_HALTING], 1, sf_p_spin, sf_c_halt
     sf_touch
@@ -961,6 +1044,12 @@ sf_ap_next:
     je sf_ap_spin
     cmp eax, CMD_HALT
     je sf_ap_stop
+IFDEF SMP_FIXTURE_FEXIT
+    cmp eax, CMD_COMPUTE
+    je sf_ap_compute
+    cmp eax, CMD_RTC
+    je sf_ap_rtc
+ENDIF
 sf_ap_lost:
     mov qword ptr [SFM+M_AP_FAIL], AP_NOCMD
 sf_ap_halt:
@@ -1060,6 +1149,25 @@ sf_ap_spin:                     ; part 8
     sf_say sf_t_spin_out        ; the one line vCPU 1 prints
     mov qword ptr [SFM+M_OUT], 1
     jmp sf_ap_done
+IFDEF SMP_FIXTURE_FEXIT
+sf_ap_compute:                  ; part 9
+    mov ebx, SF_APIC            ; part 8 left a pattern's remains in it
+    mov qword ptr [SFM+M_BUSY], 1
+    lea rdi, [SFA1+A_HITS+64]
+    call sf_computes
+    jnc sf_ap_done
+sf_ap_not_ended:
+    mov qword ptr [SFM+M_AP_FAIL], AP_COMPUTE
+    jmp sf_ap_done
+sf_ap_rtc:                      ; part 10
+    lea rdi, [SFA1+A_HITS+40]
+    mov rsi, [rdi]
+    add rsi, SF_RTC_EDGES
+    mov [SFM+M_BUSY], rsi
+    call sf_compute
+    jc sf_ap_not_ended
+    jmp sf_ap_done
+ENDIF
 sf_ap_stop:
     mov rax, gs:[A_SEQ]
     mov [SFM+M_DONE], rax
@@ -1605,6 +1713,56 @@ sf_delay:
     mov r8d, SF_SETTLE
     jmp sf_wait
 
+IFDEF SMP_FIXTURE_FEXIT
+; In: RDI = address of a quadword, RSI = value. Computes, with no instruction
+; that exits, until the quadword is at least the value. Out: CF = 1 when
+; SF_NOEXIT turns passed first. Clobbers RCX.
+sf_compute:
+    mov ecx, SF_NOEXIT
+sf_compute_turn:
+    cmp [rdi], rsi
+    jae short sf_compute_done   ; CF = 0
+    pause
+    dec ecx
+    jnz short sf_compute_turn
+    stc
+sf_compute_done:
+    ret
+
+; In: RDI = address of the vCPU's own count of vector 58h, RBX = xAPIC base,
+; IF = 1. SF_COMPUTES times: start the own one-shot timer and compute until its
+; interrupt has come. Out: CF = 1 when one did not come, then R14 = the count at
+; the end of that loop, before any exit, and RSI = the count it waited for.
+; Clobbers RAX, RCX, RDX, RSI, R14, R15.
+sf_computes:
+    mov r15d, SF_COMPUTES
+    sf_apic SF_R_TDCR, 0Bh      ; divide by 1
+    sf_apic SF_R_LVTT, SF_VEC_BASE + 8
+sf_computes_next:
+    mov rsi, [rdi]
+    inc rsi
+    sf_apic SF_R_TICR, SF_TIMER_NS
+    call sf_compute
+    mov r14, [rdi]
+    jc short sf_computes_end
+    dec r15d                    ; keeps CF
+    jnz short sf_computes_next
+sf_computes_end:
+    sf_apic SF_R_LVTT, SF_LVT_MASKED    ; changes no flag
+    ret
+
+; In: AL = value for register B of the RTC. Clobbers RAX, RDX; keeps the flags.
+sf_rtc_b:
+    mov ah, al
+    mov edx, 70h
+    mov al, 0Bh
+    out dx, al
+    mov edx, 71h
+    mov al, ah
+    out dx, al
+    ret
+ENDIF
+
 ; Out: RAX = TSC. Clobbers RDX.
 sf_tsc:
     rdtsc
@@ -1770,6 +1928,15 @@ sf_text sf_c_entry,     <'ONE-ENTRY-PER-START'>
 sf_text sf_c_count64,   <'START-PAGE-COUNT'>
 sf_text sf_c_store,     <'STORE-BEFORE-LONG-MODE'>
 sf_text sf_t_apstart,   <'SMP:FIXTURE:APSTART:PASS', 13, 10>
+IFDEF SMP_FIXTURE_FEXIT
+sf_text sf_p_compute,   <'COMPUTE'>
+sf_text sf_c_computes,  <'VCPU1-COMPUTES'>
+sf_text sf_c_own,       <'OWN-TIMER-BOTH-COMPUTE'>
+sf_text sf_t_compute,   <'SMP:FIXTURE:COMPUTE:PASS', 13, 10>
+sf_text sf_p_rtc,       <'RTC'>
+sf_text sf_c_edges,     <'EDGES-BOTH-COMPUTE'>
+sf_text sf_t_rtc,       <'SMP:FIXTURE:RTC:PASS', 13, 10>
+ENDIF
 IFDEF SMP_FIXTURE_ABSENT
 sf_text sf_t_absent,    <'SMP:FIXTURE:ABSENT:SENT:ID='>
 sf_text sf_t_absent_skip, <'SMP:FIXTURE:ABSENT:SKIP:VCPUS='>

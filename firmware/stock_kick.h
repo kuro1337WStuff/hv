@@ -49,8 +49,9 @@ typedef struct {
                             *   target only, with one locked store in stock_kick_check() */
     volatile int64_t sent; /**< kicks sent to this processor. Written by the sender that set `pending`, with
                             *   a locked increment before its ICR write */
-    volatile int64_t taken; /**< NMIs this processor took in a window. Written by StockNmiGate only, with a
-                             *   locked increment */
+    volatile int64_t taken; /**< NMIs this processor took in a window. Written by this processor only: by
+                             *   StockNmiGate with a locked increment, and with GIF = 0 by the run loop, which
+                             *   adds those of the forced exit's window (stock_forced_exit.h) */
     uint64_t taken_seen; /**< value of `taken` at the last accepted check. Private to the target */
 } StockKick;
 
@@ -223,8 +224,9 @@ static inline const char *stock_kick_stop_name(StockKickResult result)
 }
 
 /** The check that follows every window. Called by the processor that owns
- * `kick`, after the window's CLGI and before it takes the board lock. The
- * only place that clears `pending`.
+ * `kick`, after the window's CLGI: before it takes the board lock, or with the
+ * lock held behind the one window that opens there (stock_fexit_replace,
+ * stock_uefi.h). It needs no lock. The only place that clears `pending`.
  *
  * Accepts exactly one new NMI that `sent` includes while `pending` is set.
  * Anything else that advanced `taken` is StockKickForeign and leaves the

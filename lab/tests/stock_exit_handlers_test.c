@@ -107,8 +107,8 @@ int main(void)
 #if !HV_FORCED_EXIT
         0x60,
 #endif
-        0x61,0x62,0x63,0x66,0x67,0x68,0x69,0x6a,0x6b,0x6c,0x6d,0x6f,0x70,0x71,0x75,0x76,0x77,
-        0x79,0x7d,0x88,0x8f,0xa0,0xa1,0xa2,0xa3,0xa4,0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,
+        0x61,0x62,0x63,0x66,0x67,0x68,0x69,0x6a,0x6b,0x6c,0x6d,0x70,0x71,0x75,0x76,0x77,
+        0x79,0x7d,0x88,0x8f,0xa1,0xa3,0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,
         ~UINT64_C(1),~UINT64_C(2),~UINT64_C(3),~UINT64_C(4),~UINT64_C(5)};
     unsigned seen=0;
     board.ports.vcpus=1;
@@ -133,15 +133,37 @@ int main(void)
 
     UINT32 policy[6];
     CHECK(stock_policy_vectors(0x15,policy));
-    /* RSM, RDPRU, MONITOR(X) and both MWAIT(X) codes, dispatched as the run
-     * loop does: #UD at the unchanged RIP, and nothing else changes. */
+    /* RSM, RDPRU, MONITOR(X), both MWAIT(X) codes, INVLPGB, INVPCID and
+     * TLBSYNC, dispatched as the run loop does on a host that has them: #UD
+     * at the unchanged RIP, and nothing else changes. */
     static const struct { UINT64 code; const char *mark; } absent[]={
-        {0x73,"RSM:UD"},{0x8a,"MONITOR:UD"},{0x8b,"MWAIT:UD"},{0x8c,"MWAIT:UD"},{0x8e,"RDPRU:UD"}};
+        {0x73,"RSM:UD"},{0x8a,"MONITOR:UD"},{0x8b,"MWAIT:UD"},{0x8c,"MWAIT:UD"},{0x8e,"RDPRU:UD"},
+        {0xa0,"TLB:UD"},{0xa2,"TLB:UD"},{0xa4,"TLB:UD"}};
     for (unsigned i=0;i<sizeof(absent)/sizeof(absent[0]);++i) {
         static UINT8 before[4096]; static UINT64 bank[14];
         exited(absent[i].code); memcpy(before,page,sizeof page); memcpy(bank,frame,sizeof frame);
         const StockExitResult r=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
         CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error && marked(r,absent[i].mark));
+        CHECK(!memcmp(before,page,sizeof page) && !memcmp(bank,frame,sizeof frame));
+    }
+    /* RDPMC at CPL 3, as with CR4.PCE = 1: counter n reads the MSR
+     * C001_0004h + n of this vCPU, ECX has 32 bits, and every other counter
+     * number is #GP(0) with nothing changed (APM vol. 3 pp. 1766-1767). */
+    for (unsigned n=0;n<4;++n) vcpu.msr.slot[StockMsrSlotAmd+4+n]=0x1111222200000000ull*(n+1)+n;
+    vcpu.msr.slot[StockMsrSlotAmd+3]=vcpu.msr.slot[StockMsrSlotAmd+8]=0x0bad0bad0bad0badull;
+    for (unsigned n=0;n<4;++n) {
+        exited(0x6f); frame[1]=0xffffffff00000000ull|n;
+        const StockExitResult pmc=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
+        const UINT64 count=0x1111222200000000ull*(n+1)+n;
+        CHECK(pmc.outcome==StockOutcomeAdvance && !pmc.marker && FIELD(UINT64,Rax)==(UINT32)count && frame[2]==count>>32);
+        CHECK(frame[0]==0x5a5a5a5a5a5a5a5aull && frame[1]==(0xffffffff00000000ull|n));
+    }
+    static const UINT32 no_counter[]={4,5,6,9,10,15,16,27,28,0x40000000u,0xc0010004u,0xffffffffu};
+    for (unsigned i=0;i<sizeof(no_counter)/sizeof(no_counter[0]);++i) {
+        static UINT8 before[4096]; static UINT64 bank[14];
+        exited(0x6f); frame[1]=no_counter[i]; memcpy(before,page,sizeof page); memcpy(bank,frame,sizeof frame);
+        const StockExitResult pmc=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
+        CHECK(pmc.outcome==StockOutcomeInject && pmc.vector==13 && pmc.has_error && !pmc.error && marked(pmc,"RDPMC:GP"));
         CHECK(!memcmp(before,page,sizeof page) && !memcmp(bank,frame,sizeof frame));
     }
     /* CPUID of a leaf outside the policy goes on. Not in the shadow: the

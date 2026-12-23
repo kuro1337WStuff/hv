@@ -1,7 +1,8 @@
 /** @file
  * Cold single-BSP Q35 low DRAM for the non-SMM stock OvmfPkgX64 profile.
  * Models the ordinary DRAM aperture, CMOS size fields and cold-boot shutdown
- * status byte. It does not provide an RTC, PCI decoder, fw_cfg or NPT.
+ * status byte. It holds the bytes of the real-time clock but does not run it
+ * (q35_rtc.h) and provides no PCI decoder, fw_cfg or NPT.
  *
  * OVMF edk2 556dcfb4, OvmfPkg/Library/PlatformInitLib/MemDetect.c:
  * PlatformGetSystemMemorySizeBelow4gb, PlatformGetSystemMemorySizeAbove4gb,
@@ -24,8 +25,8 @@ typedef struct {
     uint64_t backing_pa;
     uint8_t cmos_address;
     uint8_t shutdown_status;
-    uint8_t cmos[128];         /* guest-private battery-backed register file */
-    uint8_t cmos_written[128]; /* 1 when the guest wrote that register */
+    uint8_t cmos[128];         /* guest-private battery-backed register file, the clock's bytes included */
+    uint8_t cmos_written[128]; /* 1 when the guest wrote that register of the clock (q35_rtc.h) */
 } Q35LowRam;
 
 /** Bind a previously acquired, zeroed, contiguous, guest-private 2 GiB DRAM
@@ -35,6 +36,7 @@ typedef struct {
  * descriptor. It retains the full allocation for the lifetime of this
  * descriptor. No host memory is accessed here. Invalid input closes the
  * descriptor; the device cannot then publish a size or a PA.
+ * The clock's bytes are zero, which is no date, until q35_rtc_start().
  */
 static inline int q35_low_ram_bind(Q35LowRam *ram, uint64_t first_pa, uint64_t bytes)
 {
@@ -53,7 +55,7 @@ static inline int q35_low_ram_bind(Q35LowRam *ram, uint64_t first_pa, uint64_t b
 /** Read one already-selected PC CMOS memory-size register. On refusal the
  * caller's byte is unchanged: other registers belong to other devices. The
  * 16-bit value in 0x34/0x35 counts 64 KiB units above 16 MiB (little endian);
- * 0x5b..0x5d count 64 KiB units above 4 GiB. No RTC or time is synthesized.
+ * 0x5b..0x5d count 64 KiB units above 4 GiB.
  */
 static inline int q35_low_ram_cmos(const Q35LowRam *ram, uint8_t reg, uint8_t *value)
 {
@@ -71,22 +73,8 @@ static inline int q35_low_ram_cmos(const Q35LowRam *ram, uint8_t reg, uint8_t *v
  * returns the selected index; writing 0x71 stores the selected register
  * except the read-only DRAM size fields 0x34/0x35. Register 0x0f is the
  * local shutdown status used by PlatformPei. No host RTC or host memory is
- * used; the default registers describe a cold 24-hour BCD RTC. */
-static inline int q35_cmos_default48(uint8_t reg, uint8_t *value)
-{
-    /* Cold RTC/firmware defaults: 24-hour BCD, UIP clear, battery good. */
-    switch (reg) {
-    case 0x06: *value = 0x01; return 1; /* day of week */
-    case 0x07: *value = 0x01; return 1; /* day of month */
-    case 0x08: *value = 0x01; return 1; /* month */
-    case 0x0a: *value = 0x26; return 1; /* status A */
-    case 0x0b: *value = 0x02; return 1; /* status B */
-    case 0x0c: *value = 0x00; return 1; /* status C */
-    case 0x0d: *value = 0x80; return 1; /* status D */
-    case 0x32: *value = 0x20; return 1; /* century */
-    default:   *value = 0x00; return 1;
-    }
-}
+ * used. Port 0x71 with an index of the clock (q35_rtc_owns) is not for these
+ * two functions: the caller sends it to q35_rtc_read() or q35_rtc_write(). */
 static inline int q35_cmos_out8(Q35LowRam *ram, uint16_t port, uint8_t value)
 {
     if (!ram->backing_pa) return 0;
@@ -96,7 +84,6 @@ static inline int q35_cmos_out8(Q35LowRam *ram, uint16_t port, uint8_t value)
     if (index == 0x34 || index == 0x35) return 0; /* DRAM size fields read-only */
     if (index == 0x0f) { ram->shutdown_status = value; return 1; }
     ram->cmos[index] = value;
-    ram->cmos_written[index] = 1;
     return 1;
 }
 
@@ -109,12 +96,11 @@ static inline int q35_cmos_in8(const Q35LowRam *ram, uint16_t port, uint8_t *val
     if (port == 0x70) { *value = ram->cmos_address; return 1; }
     if (port != 0x71) return 0;
     uint8_t index = ram->cmos_address & 0x7f;
-    if (index == 0x0d) { *value = 0x80; return 1; } /* VRT: valid RAM/time */
     if (index == 0x0f) { *value = ram->shutdown_status; return 1; }
     if (index == 0x34 || index == 0x35 || index >= 0x5b && index <= 0x5d)
         return q35_low_ram_cmos(ram, index, value);
-    if (ram->cmos_written[index]) { *value = ram->cmos[index]; return 1; }
-    return q35_cmos_default48(index, value);
+    *value = ram->cmos[index];
+    return 1;
 }
 
 /** Resolve a nonempty GPA byte span within ordinary low DRAM into its private

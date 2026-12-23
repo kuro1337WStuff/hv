@@ -24,13 +24,14 @@ int main(void)
     }
     /* Every leaf base c26ac33 answered explicitly, with its exact words
      * (stock_cpu_exit switch at the base), literal here on purpose; the
-     * extended EDX is the base's plus the shared flags it left out. */
+     * extended EDX is the base's plus the shared flags it left out, and
+     * Fn8000_0008_EBX says that EFER.LMSLE is unsupported. */
     CHECK(answers(0,6,0x68747541,0x444d4163,0x69746e65));
     CHECK(answers(1,0x00020f32,0x00010800,0x00982201,0x0789f3fd));
     CHECK(answers(6,4,0,0,0) && answers(7,0,0,0,0));
     CHECK(answers(0x40000000u,0x40000000u,0x614c7648,0x444d4162,0x74736554) && answers(0x40000001u,0,0,0,0));
     CHECK(answers(0x80000000u,0x80000008u,0x68747541,0x444d4163,0x69746e65));
-    CHECK(answers(0x80000001u,0x00020f32,0,1,0x2191fbfd) && answers(0x80000008u,0x3020,0,0,0));
+    CHECK(answers(0x80000001u,0x00020f32,0,1,0x2191fbfd) && answers(0x80000008u,0x3020,0x00100000,0,0));
     /* The policy must not advertise what the virtual CPU lacks. */
     const StockCpuidRow *one=stock_cpuid_find(1), *ext=stock_cpuid_find(0x80000001u);
     CHECK(!(one->ecx&(1u<<31)));  /* hypervisor present */
@@ -70,7 +71,7 @@ int main(void)
         {0x80000000u,0x80000000u,{0x80000008,0x68747541,0x444d4163,0x69746e65}},
         {0x80000001u,0x80000001u,{0x00020f32,0,0x00000001,0x2191fbfd}},
         {0x80000002u,0x80000007u,{0,0,0,0}},
-        {0x80000008u,0x80000008u,{0x00003020,0,0,0}},
+        {0x80000008u,0x80000008u,{0x00003020,0x00100000,0,0}},
         {0x80000009u,0x8000ffffu,{0,0,0,0}}};
     uint32_t w[4];
     for (unsigned i=0;i<sizeof(today)/sizeof(today[0]);++i) {
