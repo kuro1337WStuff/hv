@@ -15,9 +15,9 @@ option casemap:none
 ;   MESSAGES  Fixed interrupts between all vCPUs. A sender has a vector of its
 ;             own in each of two lanes and sends it to a target again only
 ;             after every vCPU has passed a barrier behind the last receipt.
-;             So no two equal vectors are ever outstanding at a target, no
-;             merge (AMD APM vol. 2, 24593 Rev. 3.46, physical p. 1142) is
-;             legal, and each lost or doubled message shows in a count.
+;             So no two of these are ever outstanding at a target, no merge
+;             (AMD APM vol. 2, 24593 Rev. 3.46, section 16.6.3, physical p.
+;             1142) is legal, and each lost or doubled message shows in a count.
 ;             First SS_LONE_ROUNDS rounds with one sender and one lane at a
 ;             time: each target is in a loop that never exits and gets one
 ;             message, so only the board's kick can deliver it. Then
@@ -25,7 +25,14 @@ option casemap:none
 ;             one at once and waits in such a loop. Then every vCPU is
 ;             SS_SLEEP_TURNS times the one that halts while all others
 ;             send to it: in the odd turns 2 ms after it announced its HLT, so
-;             that it sleeps, in the even ones at once, against its HLT.
+;             that it sleeps, in the even ones at once, against its HLT. Last,
+;             SS_EQUAL_ROUNDS times each vCPU gets a vector of its own kind
+;             twice: the second is sent while the handler of the first runs with
+;             IF = 1 and has not written EOI. It has to stay requested (section
+;             16.6.3, p. 1142), must not interrupt that handler, whose priority
+;             is the same (section 16.6.4, p. 1145), and has to arrive once
+;             behind the EOI. A third one is never sent: it would be rejected and
+;             retried (pp. 1141-1142), so its count is not defined.
 ;   TOUCH     One vCPU at a time changes the nested table while the others run
 ;             a loop that never exits. Every vCPU stores into a fresh page,
 ;             which costs no exit; one vCPU makes the first fetch from it,
@@ -110,7 +117,8 @@ option casemap:none
 ;   SMP:STRESS:VCPUS=<n>
 ;   SMP:STRESS:START:PASS
 ;   SMP:STRESS:MESSAGES:PASS:SENT=<messages>:TAKEN=<handler entries>
-;       :HALTS=<HLTs that ended>
+;       :HALTS=<HLTs that ended>:EQUAL=<arrivals of the vector that is sent
+;       again while it is in service: two for each turn>
 ;   SMP:STRESS:TOUCH:PASS:CHECKS=<stores that had to exit and did>
 ;       :EXTRA=<exits where every vCPU's rights were there already>
 ;   SMP:STRESS:RACE:PASS:ROUNDS=<groups>:METF=<:METW=> of them, those in which
@@ -132,7 +140,9 @@ option casemap:none
 ;       :BY=<the vCPU that found it>
 ; Cases: COUNT (WANT = the most it can use), VCPU-ARRIVES, VCPU-NUMBER,
 ; RUNNING-LOST (one sender), CROSSED-LOST (all send), HALTED-LOST,
-; SLEEPER-READY, MESSAGE-EXTRA, BARRIER (VCPU = the lowest one that is behind),
+; SLEEPER-READY, MESSAGE-EXTRA, EQUAL-LOST (the second of two equal vectors),
+; EQUAL-NESTED (it came before the EOI of the first), BARRIER (VCPU = the lowest
+; one that is behind),
 ; TRAP (a vector without a case; GOT and WANT = the first two words of its
 ; frame), STRAY-NMI (also one taken twice), EXIT-COUNT (the board refused the
 ; count), WRITER, OLD-TRANSLATION, CODE, STORE-LOST, SHARED-LOST, HALTS,
@@ -180,10 +190,13 @@ SS_ICR_RESET  EQU 4500h         ; INIT to one vCPU
 SS_ICR_LATE   EQU 4608h         ; STARTUP to one vCPU, vector of SF_LATE_PAGE
 SS_VEC_BASE   EQU 50h           ; + sender; the second lane 10h above
 SS_VEC_NUDGE  EQU 70h           ; the vector of EVENTS
+SS_VEC_EQUAL  EQU 80h           ; the one that is sent again while it is in service
 
 SS_LONE_ROUNDS EQU 32
 SS_RUN_ROUNDS  EQU 256
 SS_SLEEP_TURNS EQU 16
+SS_EQUAL_ROUNDS EQU 16
+SS_EQUAL_GAP  EQU 100h          ; turns in which the second one could interrupt
 SS_RACE_ROUNDS EQU 128
 SS_EVENT_RUNS EQU 64            ; runs of ss_steps or ss_nmis against messages
 SS_EVENT_LONG EQU 4000h         ; at most, against changes of the table
@@ -214,6 +227,10 @@ A_NMIS        EQU 58h           ; of them, taken
 A_NUDGES      EQU 60h           ; entries of the handler of SS_VEC_NUDGE
 A_STARTS      EQU 68h           ; arrivals through the second start page
 A_HITS        EQU 80h           ; + 8 * (sender + 8 * lane)
+A_EQUAL       EQU 100h          ; entries of the handler of SS_VEC_EQUAL
+A_HELD        EQU 108h          ; the round whose first one is in service
+A_AGAIN       EQU 110h          ; the round whose second one was sent
+A_DUE         EQU 118h          ; the most A_EQUAL may be now
 
 ;; The mailbox. Words that several vCPUs write have a cache line of their own.
 M_ARRIVED     EQU 0             ; arrivals at all barriers so far
@@ -318,6 +335,8 @@ ss_case_list MACRO op
     op HALTED,  <'HALTED-LOST'>
     op READY,   <'SLEEPER-READY'>
     op EXTRA,   <'MESSAGE-EXTRA'>
+    op EQUAL,   <'EQUAL-LOST'>
+    op NESTED,  <'EQUAL-NESTED'>
     op BARRIER, <'BARRIER'>
     op TRAP,    <'TRAP'>
     op NMI,     <'STRAY-NMI'>
@@ -606,6 +625,62 @@ ss_sleep_done:
     cmp qword ptr [r10+A_ROUND], SS_SLEEP_TURNS
     jb ss_sleep_turn
 
+    ; ---- MESSAGES, two equal ones: R11 is the target ----
+    mov qword ptr [r10+A_ROUND], 0
+ss_equal_round:
+    inc qword ptr [r10+A_ROUND]
+    xor r11d, r11d
+ss_equal_turn:
+    cmp r11, [r10+A_ME]
+    je ss_equal_take
+    call ss_barrier
+    mov rax, [r10+A_ROUND]      ; the sender is another one in each round
+    xor edx, edx
+    lea rcx, [rbp-1]
+    div rcx
+    lea rax, [r11+rdx+1]
+    cmp rax, rbp
+    jb short ss_equal_sender
+    sub rax, rbp
+ss_equal_sender:
+    cmp rax, [r10+A_ME]
+    jne ss_equal_done
+    mov eax, r11d
+    shl eax, 24
+    mov edx, SS_R_ICRH
+    call ss_apic_write
+    ss_apic SS_R_ICRL, SS_ICR_FIXED + SS_VEC_EQUAL
+    mov rax, r11
+    call ss_area
+    mov r9, rax
+    lea rdi, [r9+A_HELD]        ; the first one is in service
+    mov rsi, [r10+A_ROUND]
+    ss_wait
+    jc ss_equal_done            ; the target reports it
+    ss_apic SS_R_ICRL, SS_ICR_FIXED + SS_VEC_EQUAL
+    mov [r9+A_AGAIN], rsi
+    jmp short ss_equal_done
+ss_equal_take:
+    mov rax, [r10+A_ROUND]
+    add rax, rax
+    mov [r10+A_DUE], rax
+    call ss_barrier
+    lea rdi, [r10+A_EQUAL]
+    mov rsi, [r10+A_DUE]
+    ss_wait
+    jnc short ss_equal_done
+    test byte ptr [rdi], 1
+    jnz short ss_equal_second
+    ss_fail SS_C_LOST, <qword ptr [rdi]>, rsi, SS_VEC_EQUAL, r11
+ss_equal_second:
+    ss_fail SS_C_EQUAL, <qword ptr [rdi]>, rsi, SS_VEC_EQUAL, r11
+ss_equal_done:
+    inc r11d
+    cmp r11d, ebp
+    jb ss_equal_turn
+    cmp qword ptr [r10+A_ROUND], SS_EQUAL_ROUNDS
+    jb ss_equal_round
+
     ; every count exact, after time for a late second delivery
     call ss_barrier
     call ss_delay
@@ -636,6 +711,9 @@ ss_exact_next:
     call ss_sum
     ss_say ss_t_halts
     mov r12d, A_HALTS
+    call ss_sum
+    ss_say ss_t_equal
+    mov r12d, A_EQUAL
     call ss_sum
     call ss_crlf
     mov qword ptr [SSM+M_PART], 2
@@ -1627,6 +1705,48 @@ ss_nudge:
     inc qword ptr gs:[A_NUDGES]
     jmp ss_irq_end
 
+; The vector that is sent twice. The first of a round, an odd one, lets the
+; sender send it again and stays in service until that is done, with IF = 1: the
+; second one must not come before the EOI. One more than is due is a failure at
+; once, whenever it comes. R10 is valid while one is due.
+ss_equal:
+    push rax
+    push rbx
+    push rdx
+    mov rax, gs:[A_EQUAL]
+    inc rax
+    mov gs:[A_EQUAL], rax
+    cmp rax, gs:[A_DUE]
+    ja ss_equal_extra
+    test al, 1
+    jz ss_irq_end
+    push rdi
+    push rsi
+    push r8
+    mov rsi, gs:[A_DUE]
+    shr rsi, 1                  ; the round
+    sti
+    mov gs:[A_HELD], rsi
+    lea rdi, [r10+A_AGAIN]
+    ss_wait                     ; when the bound passes, the count shows it
+    mov r8d, SS_EQUAL_GAP
+ss_equal_gap:
+    pause
+    dec r8d
+    jnz ss_equal_gap
+    cli
+    lea rsi, [rsi*2-1]
+    cmp gs:[A_EQUAL], rsi
+    je short ss_equal_alone
+    ss_fail SS_C_NESTED, <qword ptr gs:[A_EQUAL]>, rsi, SS_VEC_EQUAL, <qword ptr gs:[A_ME]>
+ss_equal_alone:
+    pop r8
+    pop rsi
+    pop rdi
+    jmp ss_irq_end
+ss_equal_extra:
+    ss_fail SS_C_EXTRA, rax, <qword ptr gs:[A_DUE]>, SS_VEC_EQUAL, <qword ptr gs:[A_ME]>
+
 ; #DB: the trap of a single step. Its return address is the end of the
 ; instruction at A_AT: NOP has one byte, CPUID two. One behind that end shows
 ; that a trap was lost. One before it shows that a trap came twice, and so does
@@ -1809,6 +1929,7 @@ ss_text ss_t_start,    <'SMP:STRESS:START:PASS', 13, 10>
 ss_text ss_t_messages, <'SMP:STRESS:MESSAGES:PASS:SENT='>
 ss_text ss_t_taken,    <':TAKEN='>
 ss_text ss_t_halts,    <':HALTS='>
+ss_text ss_t_equal,    <':EQUAL='>
 ss_text ss_t_touch,    <'SMP:STRESS:TOUCH:PASS:CHECKS='>
 ss_text ss_t_extra,    <':EXTRA='>
 ss_text ss_t_race,     <'SMP:STRESS:RACE:PASS:ROUNDS='>
@@ -1866,6 +1987,7 @@ SsGates LABEL DWORD
     dd 1,               ss_step - SsStart
     dd 2,               ss_nmi - SsStart
     dd SS_VEC_NUDGE,    ss_nudge - SsStart
+    dd SS_VEC_EQUAL,    ss_equal - SsStart
 ss_n = 0
 REPEAT 2 * SS_VCPUS_MAX
     ss_gate_entry %ss_n

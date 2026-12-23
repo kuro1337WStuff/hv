@@ -56,6 +56,7 @@ M_PART, M_FAILED, M_GO = 0x58, 0x88, 0x100          # and the mailbox
 P_SHARED = 0x100
 LONE_ROUNDS, RUN_ROUNDS, SLEEP_TURNS, RACE_ROUNDS = 32, 256, 16, 128
 EVENT_PAGES, EVENT_RUNS, RUN_STEPS, RUN_NMIS, NUDGE = 0x180, 64, 16, 8, 0x70
+EQUAL_ROUNDS, EQUAL = 16, 0x80
 DB, NMI = 1, 2                          # the vectors of the two events
 DR6_INIT = 0xFFFF0FF0
 OLD_STATE = {0: x.UC_X86_REG_R9, 0xC2: x.UC_X86_REG_CR2, 0xD6: x.UC_X86_REG_DR6}    # AT of the OLD-STATE case
@@ -175,7 +176,7 @@ class Board:
         self.changes = []               # (vCPU, page, new rights, part, exits of each other running vCPU)
         self.retried = 0
         self.merged = 0
-        self.sent = 0                   # fixed messages without those of EVENTS, which may merge
+        self.sent = 0                   # fixed messages without NUDGE and EQUAL
         self.injected = 0               # entries with a trap or an NMI
         self.met = {DB: 0, NMI: 0}      # of them, ended by a kick
         self.cut = 0                    # of those, with an interrupted delivery
@@ -287,8 +288,12 @@ class Board:
         v.unseen = set()
 
     def request(self, v, vectors):
-        """Set request bits of `v`; two equal ones become one."""
-        self.merged += len(vectors & (v.irr | v.isr) - {NUDGE})
+        """Set request bits of `v`; two equal ones become one. One in service
+        does not count for that (AMD APM vol. 2, 24593 Rev. 3.46, section
+        16.6.3, physical p. 1142)."""
+        self.merged += len(vectors & (v.irr | v.isr - {EQUAL}) - {NUDGE})
+        if 'drop-in-service' in self.faults:
+            vectors = vectors - v.isr
         v.irr |= vectors
 
     def meet(self, v):
@@ -427,7 +432,7 @@ class Board:
         else:
             raise Stop('SHORTHAND %d' % shorthand)
         if kind == 0:
-            self.sent += vector != NUDGE
+            self.sent += vector not in (NUDGE, EQUAL)
             if len(targets) != 1 or not targets[0].svr & 0x100:
                 raise Stop('MESSAGE TO NOBODY')
             self.fixed(source, targets[0], vector)
@@ -469,6 +474,14 @@ class Board:
                 del self.faults['nudge-twice']
                 self.again = target, vector
             return
+        if vector == EQUAL:
+            again = vector in target.isr
+            if self.faults.get('lose-first') != target.k:
+                self.request(target, {vector})
+            if again and self.faults.get('equal-twice') == target.k:
+                del self.faults['equal-twice']
+                self.again = target, vector
+            return
         if self.faults.get('wrong-vector') == self.sent:
             vector = 0x4F
         if self.faults.get('wrong-target') == self.sent:
@@ -489,6 +502,8 @@ class Board:
     def top(self, v):
         """The vector `v` would take now, or None."""
         vector = max(v.irr, default=None)
+        if 'nest-equal' in self.faults and vector == EQUAL:
+            return vector
         return vector if vector is not None and vector >> 4 > max(v.isr, default=0) >> 4 else None
 
     def due(self, v):
@@ -702,7 +717,8 @@ class Replay(unittest.TestCase):
         lines = b.lines()
         self.assertEqual(b.stop, 'GUEST HLT', lines)
         self.assertEqual([re.sub(r'=[0-9A-F]{16}', '=', line) for line in lines],
-                         ['SMP:STRESS:VCPUS=', 'SMP:STRESS:START:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=:TAKEN=:HALTS=',
+                         ['SMP:STRESS:VCPUS=', 'SMP:STRESS:START:PASS',
+                          'SMP:STRESS:MESSAGES:PASS:SENT=:TAKEN=:HALTS=:EQUAL=',
                           'SMP:STRESS:TOUCH:PASS:CHECKS=:EXTRA=', 'SMP:STRESS:RACE:PASS:ROUNDS=:METF=:METW=',
                           *['SMP:STRESS:EVENTS:PHASE=:TAKEN=:KICKED=:CUT='] * 4, 'SMP:STRESS:EVENTS:PASS',
                           'SMP:STRESS:INIT:PASS:STARTS=', 'SMP:STRESS:PASS', ''])
@@ -713,6 +729,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(again, 2 * (n - 1))
         self.assertEqual((said['SENT'], said['TAKEN'], b.sent), (messages, messages, messages + again))
         self.assertEqual(b.merged, 0)               # no merge was ever possible
+        self.assertEqual(said['EQUAL'], 2 * n * EQUAL_ROUNDS)
         # each odd turn's sleeper is halted before anybody sends to it
         self.assertGreaterEqual(said['HALTS'], n * SLEEP_TURNS // 2)
         self.assertEqual(values(lines[3])['CHECKS'], n)
@@ -864,6 +881,20 @@ class Replay(unittest.TestCase):
         self.fails('MESSAGES', 'RUNNING-LOST', wrong_target=101)
         fields = self.fails('MESSAGES', 'TRAP', wrong_vector=100)
         self.assertEqual(fields['VCPU'], fields['BY'])
+
+    def test_equal_vector_while_the_first_is_in_service(self):
+        # dropped instead of kept as a request
+        for n in (2, 4):
+            fields = self.fails('MESSAGES', 'EQUAL-LOST', 0, n=n, drop_in_service=True)
+            self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['ROUND']), (EQUAL, 1, 2, 1))
+        # delivered into the handler of the first, before its EOI
+        fields = self.fails('MESSAGES', 'EQUAL-NESTED', 0, nest_equal=True)
+        self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['ROUND']), (EQUAL, 2, 1, 1))
+        # delivered once more; and the first one lost
+        fields = self.fails('MESSAGES', 'MESSAGE-EXTRA', 2, equal_twice=2)
+        self.assertEqual((fields['AT'], fields['GOT'], fields['WANT']), (EQUAL, 3, 2))
+        fields = self.fails('MESSAGES', 'RUNNING-LOST', 3, lose_first=3)
+        self.assertEqual((fields['AT'], fields['GOT'], fields['WANT']), (EQUAL, 0, 2))
 
     def test_vcpu_that_stops_running(self):
         # while vCPU 0 is the sender: the others miss vCPU k at the next barrier
