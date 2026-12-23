@@ -420,7 +420,9 @@
 #endif
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
- * A new component takes the next free bit; a bit is never reused. */
+ * A new component takes the next free bit; a bit is never reused. Bits 9 and
+ * 11 (200h, 800h) are taken by the guest's reset, which is not in this file
+ * yet. The next free bit is 13 (2000h). */
 enum {
     HvCfgNpt      = 1 << 0,
     HvCfgEvent    = 1 << 1,
@@ -432,7 +434,7 @@ enum {
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
     HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll */
-    HvCfgDiskCache  = 1 << 10, /* nor is this one, and never in DEF; bits 9 and 11 belong to the guest's reset */
+    HvCfgDiskCache  = 1 << 10, /* nor is this one, and never in DEF */
     HvCfgNoWire     = 1 << 12  /* the same; set when HV_WIRE is 0 */
 };
 /** Components compiled into this image. */
