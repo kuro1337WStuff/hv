@@ -15,7 +15,7 @@ with INIT, STARTUP, fixed, lowest-priority and NMI messages by AMD APM vol. 2
 chapter 16; NMI blocking until IRET; HLT with wake; a one-shot timer; the
 guest TSC; nested page rights (writable and not executable until the first
 fetch, then read+execute until a write); for a started vCPU before 64-bit mode
-the rules of firmware/stock_apstart.h: which pages its fetches get, at most 16
+the rules of firmware/stock_apstart.h: which pages its fetches get, at most 8
 and 4 of them from 1 MiB up, writes to those pages only, no port. The vCPUs
 are switched at instruction boundaries by fixed schedules of (instructions of
 vCPU 0, instructions of vCPU 1). A vCPU's INIT, STARTUP and interrupts take

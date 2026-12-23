@@ -1017,6 +1017,19 @@ static int start_pages_of_images(void)
       CHECK(rights(data)==3 && stock_npt_owned(vmcb,arena,FALSE));
       *leaf_of(data)=(stock_ram.backing_pa+data)|5; CHECK(!stock_npt_owned(vmcb,arena,FALSE)); }
 
+    /* The DXE volume's memory: 900000h to 177FFFFh, the first MiB of it in the
+     * block of the PEI volume. */
+    { static const UINT64 volume[3]={0x900000,0xa00000,0x177f000};
+      for (unsigned i=0;i<3;++i) {
+          name="start page in the DXE volume while the phase lasts"; CHECK(!phase());
+          CHECK(stops_as(start_fetch(Flat,volume[i]+0x10),"NESTED PAGE FAULT") && !stock_apstart_grant_count);
+      }
+      name="start page behind the DXE volume"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,0x1780010) && rights(0x1780000)==5 && stock_apstart_grant_count==1);
+      name="start page in the DXE volume's memory after the phase"; CHECK(!phase());
+      place_core(base); CHECK(!fetch(entry_of(core,base)));
+      CHECK(!start_fetch(Flat,0xa00010) && rights(0xa00000)==5 && stock_apstart_grant_count==1); }
+
     /* The fixture guest makes this store; it never enters the phase. */
     name="store into its own start page outside the phase"; CHECK(cold());
     CHECK(!start_fetch(Flat,0x7fb00010ull) && !started(Flat,FINAL|7,0x7fb00200ull,0x7fb00040ull));

@@ -51,10 +51,19 @@
  *  - A page of an image is never granted, in the phase one that is loaded and
  *    not entered yet among them (stock_firmware_image_page). The audit does not
  *    count the record for a page of an admitted image (stock_npt_ownership.h).
+ *  - A page of the firmware's unpacked DXE volume, which the DXE core is loaded
+ *    from, is never granted. The firmware records the volume as boot services
+ *    data (edk2 556dcfb4, OvmfPkg/PlatformPei/Fv.c), "available for general use"
+ *    once an operating system has called ExitBootServices() (UEFI 2.11 §7.2,
+ *    table 7.10, physical p. 237), so this ends with the phase.
  * Neither the address of an image nor the owner that split its block plays a
  * part. Data of a disk command would reach a granted page without a nested
  * fault, because the board stores them; the board stops at such a command as
  * long as the phase lasts (stock_disk_command_early, stock_uefi.h).
+ * Not covered: a page granted and written before the phase begins. It keeps the
+ * right to execute, and an image loaded over it would run unjudged. The pinned
+ * firmware starts its processors from a module of the PEI volume (CpuMpPei), so
+ * its first start comes after the first sealed page of that volume.
  *
  * All of it runs on the vCPU's own processor inside the board lock, after the
  * world stop (stock_npt_world.h). HV_STOCK_SMP >= 2 only; include after
@@ -247,14 +256,21 @@ static BOOLEAN stock_apstart_fetch_at(UINT8 *vmcb, UINT64 page)
     return (first&~0xfffu)==page || (last&~0xfffu)==page;
 }
 
+/** Where the pinned firmware unpacks its DXE volume, guest-physical (edk2
+ * 556dcfb4, OvmfPkg/Include/Fdf/MemFd.fdf.inc: PcdOvmfDxeMemFvBase and
+ * PcdOvmfDxeMemFvSize). */
+#define STOCK_DXE_FV_GPA UINT64_C(0x900000)
+#define STOCK_DXE_FV_BYTES UINT64_C(0xe80000)
+
 /* Whether the owner may make `page` executable at all. Its leaf is judged by
  * stock_lazy_exec_as(); pages of firmware images, the sealed PEI core among
  * them, are refused before (stock_firmware_image_page). */
-static BOOLEAN stock_apstart_page_allowed(UINT8 *vmcb, UINT64 page)
+static BOOLEAN stock_apstart_page_allowed(UINT8 *vmcb, StockArena *arena, UINT64 page)
 {
     const UINT64 block=~(UINT64)0x1fffff;
     if (page<Q35_PC_HOLE_START) return TRUE;
     if (!(FIELD(UINT64,Cr0)&1) || page<Q35_PC_HOLE_END || page>=Q35_LOW_DRAM_BYTES) return FALSE;
+    if (page>=STOCK_DXE_FV_GPA && page-STOCK_DXE_FV_GPA<STOCK_DXE_FV_BYTES && stock_firmware_phase(arena)) return FALSE;
     return (page&block)!=((UINT64)W01PeiFvGpa&block);
 }
 
@@ -316,7 +332,7 @@ static BOOLEAN stock_apstart_page(UINT8 *vmcb, StockArena *arena, StockVcpu *v,
 #endif
         return TRUE;
     }
-    if (info!=((1ull<<32)|0x11) || !stock_apstart_page_allowed(vmcb,page)) return FALSE;
+    if (info!=((1ull<<32)|0x11) || !stock_apstart_page_allowed(vmcb,arena,page)) return FALSE;
     if ((FIELD(UINT64,Cr0)&0x80000000u) ? !known : !stock_apstart_fetch_at(vmcb,page)) return FALSE;
 #if HV_APSTART_OBSERVE
     if (!known && stock_apstart_grant_count>=STOCK_APSTART_GRANTS) {
