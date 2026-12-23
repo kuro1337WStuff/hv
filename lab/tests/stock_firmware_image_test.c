@@ -554,6 +554,12 @@ static int described_core(void)
     name="translation"; CHECK(!phase()); place_core(bases[2]);
     put64(dram+TABLES+0x3000+8*((0x7fa00000ull>>21)&511),0x7f800083ull); /* the first block of the image is mapped elsewhere */
     CHECK(refused(fetch(entry_of(core,bases[2])),CORE_STOP,"TRANSLATION"));
+    /* The same behind the entry: every page counts, not the first alone. */
+    name="translation of the last pages"; CHECK(!phase());
+    { const UINT64 split=0x7fc00000ull, at=split-((stock_image_pins[core].entry&~0xfffull)+0x4000);
+      place_core(at); CHECK(entry_of(core,at)<split && at+pages(core)>split);
+      put64(dram+TABLES+0x3000+8*((split>>21)&511),0x7f800083ull);
+      CHECK(refused(fetch(entry_of(core,at)),CORE_STOP,"TRANSLATION")); }
     name="no room for the image"; CHECK(!phase()); place_core(base); stock_pe_record(arena)->count=STOCK_PE_IMAGES;
     CHECK(refused(fetch(entry),CORE_STOP,"TABLE"));
     name="image in the first block"; CHECK(!phase()); place_core(0x100000ull); /* split for the PC hole, by no owner of images */
@@ -811,6 +817,7 @@ static int image_pages(void)
     for (unsigned after=0;after<2;++after) for (unsigned which=0;which<2;++which) {
         const UINT64 at=which?base:module_at, tail=which?end:last;
         name="image pages inside another record"; CHECK(!phase());
+        put64(dram+at-0x10000,0); /* no image begins there, left by an earlier case */
         if (!after) record(at-0x10000,0x40000,3);
         if (which) { place_core(base); dram[base]=0; } else place(n,module_at);
         if (after) record(at-0x10000,0x40000,3);
@@ -898,6 +905,32 @@ static int audited(void)
     CHECK(stock_dxe_rebuild_window(vmcb,arena,base&~0x1fffffull,0));
     place_core(base); CHECK(!fetch(entry_of(core,base)));
     CHECK(!stock_dxe_window_find(next) && stock_npt_owned(vmcb,arena,FALSE));
+    name="image that ends where a block ends"; CHECK(!phase()); /* the next block stays one large page */
+    place_core(next-pages(core)); CHECK(!fetch(entry_of(core,next-pages(core))) && admitted(core,next-pages(core)));
+
+    /* The block of the PEI volume: executable pages lie in the volume, and it
+     * is split only once there is one. */
+    UINT8 *const bits=w01_page(arena,W01ExecBits);
+    for (unsigned inside=0;inside<2;++inside) {
+        const UINT64 page=W01PeiFvGpa-(inside?0:0x1000);
+        const UINTN i=(UINTN)((page>>12)&511);
+        name=inside?"executable page of the PEI volume":"executable page beside the PEI volume"; CHECK(!phase());
+        bits[i>>3]|=(UINT8)(1u<<(i&7)); w01_table(arena,W01ExecPt)[i]=(stock_ram.backing_pa+page)|5;
+        CHECK(!stock_npt_owned(vmcb,arena,FALSE)==!inside);
+    }
+    name="PEI volume split without an executable page"; CHECK(!phase());
+    { const UINTN i=(UINTN)((PEIFV_PAGE>>12)&511);
+      bits[i>>3]=0; w01_table(arena,W01ExecPt)[i]=(stock_ram.backing_pa+PEIFV_PAGE)|nx|7;
+      CHECK(!stock_npt_owned(vmcb,arena,FALSE)); }
+    /* The PEI core sealed at an address it may have, and at one below. */
+    for (unsigned valid=0;valid<2;++valid) {
+        const UINT64 at=valid?0x1800000ull:0x1600000ull, former=SHADOW&~0x1fffffull;
+        name=valid?"PEI core at another address":"PEI core at an address it cannot have"; CHECK(!phase());
+        w01_table(arena,W01PdRam+1)[(former>>21)&511]=(stock_ram.backing_pa+former)|nx|0x87;
+        for (unsigned i=0;i<512;++i) w01_table(arena,StockShadowPt)[i]=(stock_ram.backing_pa+at+i*4096ull)|(i<8?5ull:nx|7);
+        w01_link(arena,W01PdRam,(UINTN)(at>>21),StockShadowPt); w01_table(arena,StockShadowInfo)[0]=at;
+        CHECK(!stock_npt_owned(vmcb,arena,FALSE)==!valid);
+    }
     return 0;
 }
 
