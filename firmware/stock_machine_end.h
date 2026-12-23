@@ -66,7 +66,7 @@ static const char *stock_boot_again(EFI_RUNTIME_SERVICES *rs)
 static void stock_runtime_ready(void)
 {
     /* FXRSTOR image: FCW in bytes 1:0, MXCSR in bytes 1Bh:18h (AMD APM vol. 2,
-     * 24593 Rev. 3.46, physical pp. 825-826). */
+     * 24593 Rev. 3.46, physical pp. 825-827). */
     __declspec(align(16)) static UINT32 image[128];
     image[0]=0x037f; image[6]=0x1f80;
     __writecr0(__readcr0()&~(UINT64)0xc);
