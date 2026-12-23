@@ -750,6 +750,11 @@ static int volume_owner(void)
     FIELD(UINT8,0x4cb)=3;
     stop=fetch(erased+0x10); CHECK(stop && !strcmp(stop,"PEIFV FAULT") && rights(erased)==3);
     FIELD(UINT8,0x4cb)=0;
+    { const unsigned n=core?0:1; const UINT64 at=MODULE_AT(n);
+      name="volume after an image became void"; CHECK(!phase()); place(n,at); CHECK(!fetch(entry_of(n,at)));
+      CHECK(!store(entry_of(n,at)&~0xfffull,0x7fae0010ull) && stock_pe_record(arena)->voids==1);
+      stop=fetch(erased+0x10); CHECK(stop && !strcmp(stop,"PEIFV NONCODE FETCH") && rights(erased)==3);
+      CHECK(!phase()); place_core(base); }
     name="volume after the core"; CHECK(!fetch(entry_of(core,base)) && !stock_firmware_phase(arena));
     CHECK(!fetch(erased+0x10) && rights(erased)==5 && FIELD(UINT8,TlbControl)==3);
     FIELD(UINT8,0x4cb)=3;
@@ -890,6 +895,11 @@ static int stores(void)
         CHECK(stock_pe_record(arena)->count==2 && stock_dxe_registry_count==2);
         CHECK(!store(high,0x7fae0010ull) && is_void(n,high,high,0x7fae0010ull,1));
     }
+    /* The writer is the image, not the page: the code around the store may lie
+     * in another page than the data. */
+    name="own store from another code page of the image"; CHECK(!phase()); place(n,at[0]); CHECK(!fetch(entry_of(n,at[0])));
+    CHECK((code&~0xfffu)!=(data&~0xfffu) && !store(at[0]+data,at[0]+code));
+    CHECK(rights(at[0]+data)==7 && !serial[0] && stock_pe_record(arena)->count==1);
     name="lines of a boot"; CHECK(!phase()); place(n,at[0]);
     for (unsigned i=0;i<10;++i) {
         CHECK(!fetch(entry_of(n,at[0])) && !store(at[0]+code,0x7fae0010ull) && rights(at[0])==3);
@@ -1034,6 +1044,28 @@ static unsigned with_data(UINT32 *end)
         if (*end<pages(n)) break;
     }
     return n;
+}
+
+/* The core over two admitted images at once: the last page of one, which holds
+ * data only, and behind it an image of one page that has written itself. None of
+ * the loader's stores faults, so only the grant can void them, and it has to
+ * void both. */
+static int over_two_images(void)
+{
+    UINT32 end=0, size;
+    const unsigned first=with_data(&end);
+    unsigned one=0;
+    while (one<Pins && pages(one)!=0x1000) ++one;
+    CHECK(first<Pins && one<Pins);
+    const UINT64 low=0x7fc40000ull, high=low+pages(first), base=high-0x1000, entry=entry_of(core,base);
+    name="core over two images"; CHECK(!phase());
+    place(first,low); CHECK(!fetch(entry_of(first,low)));
+    place(one,high); CHECK(!fetch(entry_of(one,high)) && !store(high+section_at(one,0x80000000u,&size),entry_of(one,high)));
+    CHECK(rights(base)==3 && rights(high)==7 && stock_pe_record(arena)->count==2 && !(rights(entry)&4));
+    place_core(base); snapshot();
+    for (UINT64 page=low;page<high;page+=0x1000) before[(page-HIGH)>>12]=3;
+    CHECK(!fetch(entry) && stock_pe_record(arena)->count==1 && stock_dxe_registry_count==1 && admitted(core,base));
+    return 0;
 }
 
 /* The data of an admitted image is no code for the rest of the phase, and a
@@ -1306,6 +1338,17 @@ static int start_pages_of_images(void)
       place_core(base); CHECK(!fetch(entry_of(core,base)));
       CHECK(!start_fetch(Flat,0xa00010) && rights(0xa00000)==5 && stock_apstart_grant_count==1); }
 
+    /* A started vCPU that has reached 64-bit code: its stores follow the same
+     * rule as those of the first one. */
+    { const unsigned n=core?0:1; const UINT64 start=0x7fb00000ull, at=MODULE_AT(n), code=entry_of(n,at)&~0xfffull;
+      name="store of a started vCPU in 64-bit code into a start page"; CHECK(!phase()); CHECK(!start_fetch(Flat,start+0x10));
+      cpu(second_vmcb); second.pre_long=0;
+      CHECK(second.index==1 && !exits(&second,FINAL|7,start+0x58,start+0x83) && rights(start)==3 && *(UINT8 *)(second_vmcb+0x5c)==3);
+      name="store of a started vCPU in 64-bit code into an image"; CHECK(!phase()); place(n,at); CHECK(!fetch(entry_of(n,at)));
+      second.index=1;
+      CHECK(!exits(&second,FINAL|7,code+0x100,start+0x83) && rights(code)==3 && *(UINT8 *)(second_vmcb+0x5c)==3);
+      CHECK(!stock_pe_record(arena)->count && !stock_dxe_registry_count && stock_npt_owned(vmcb,arena,FALSE)); }
+
     /* The fixture guest makes this store; it never enters the phase. */
     name="store into its own start page outside the phase"; CHECK(cold());
     CHECK(!start_fetch(Flat,0x7fb00010ull) && !started(Flat,FINAL|7,0x7fb00200ull,0x7fb00040ull));
@@ -1467,7 +1510,7 @@ int main(int argc, char **argv)
         printf("stock firmware images: PASS (dxe-core-changed: one code byte changed, refused for its content at three load addresses)\n");
         return 0;
     }
-    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || stores() || reloaded() || kept_rights() || image_pages() || audited()) return 1;
+    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || stores() || reloaded() || over_two_images() || kept_rights() || image_pages() || audited()) return 1;
 #if HV_STOCK_SMP >= 2
     if (start_pages() || core_loaded_over_a_start_page() || start_pages_of_images() || disk_before_core()) return 1;
 #endif
