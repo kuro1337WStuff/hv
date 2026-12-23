@@ -48,7 +48,11 @@
 
 **[Trial 358 · What Windows writes reaches the drive](trials/358.md).** On the branch of #530 a program writes on the board, and the same Windows without the board finds every byte on the drive.
 
-**[Trial 359 · The real processor family](trials/359.md).** With it Windows does not start yet, because the board refuses one register that Windows then reads. A repair is being tried.
+**[Trial 360 · The real processor family](trials/360.md).** On the branch of #539 Windows shows the family, model and stepping of the machine, with one processor and with four. In [trial 359](trials/359.md) it did not start, because the board refused a register that Windows then reads.
+
+**[Trial 361 · Restart and power-off by the guest](trials/361.md).** On the branch of #531 both work in the fixture. The first try with Windows, [trial 363](trials/363.md), ended without a restart.
+
+**[Trial 364 · Instructions of virtualization](trials/364.md).** On the branch of #545 a program inside Windows gets the exception of a processor on which virtualization is off.
 
 **[Trial 353 · The processor that Windows sees](trials/353.md).** On the branch of #539 Windows shows the machine's processor name and one processor with as many cores as the board has. The family is still an invented old one. On `main` the name is empty.
 
