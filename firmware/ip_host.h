@@ -13,6 +13,8 @@
  *   HV:IP:HOST   its tables are loaded. WRITEGP, READGP: did a write of MTRRcap and a
  *                read of the GHCB register fault, as the manual says? Each 1 is a way
  *                through its own #GP gate and back, with GIF = 0
+ *   HV:STOCK:RUN the run loop begins: once in a boot, before any receipt of the wire. The
+ *                bench tools count boots by it
  *   HV:IP:EXIT, HV:IP:KERNEL, HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT
  *   HV:IP:STOP=<name>, HV:IP:AT and HV:IP:REGS, HV:STOCK:STOP:<name>
  * The last one is the line on which the bench tools end a run. No stop line is ever
@@ -176,7 +178,7 @@ void IpHostStart(IpStart *start)
     const int write_faulted = ip_msr_write(0xfe, 0), read_faulted = ip_msr_read(0xc0010130u, &ghcb);
     ip_field("HV:IP:HOST:WRITEGP=", (uint64_t)write_faulted); ip_field(":READGP=", (uint64_t)read_faulted);
     ip_field(":CR0=", __readcr0()); ip_field(":CR3=", __readcr3()); ip_field(":CR4=", __readcr4());
-    ip_field(":EFER=", __readmsr(0xc0000080u)); ip_out("\r\n");
+    ip_field(":EFER=", __readmsr(0xc0000080u)); ip_out("\r\nHV:STOCK:RUN\r\n");
 }
 
 void IpFault(const IpTrap *trap)
