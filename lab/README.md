@@ -808,6 +808,34 @@ In trial 310 `nearflush` passed in both boots, although that board, with four vC
 
 Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_stress_replay.py`, with the same limits as the replay of the fixture.
 
+### Windows program that uses the debug facilities (`userprobe.exe`)
+
+`lab\guest\build_userprobe.cmd` builds `build\userprobe.exe`, a console program without a driver and without administrator rights. `userprobe.exe [--log PATH] [--tag NAME] [--seconds N] all | <case>...` does what a normal program can do that has stopped the board or shows it. It writes `USERPROBE:<case>:BEGIN` to the disk before each case and `:OK:` or `:WRONG:` with values behind it, then `USERPROBE:END:ok=..:wrong=..`. Without an `END` line the last line names the case that was running when the machine ended, which need not be the cause: a stop between the end of a case and its `OK` line is charged to it too. On a machine without any hypervisor every case must be `OK` (exit code 0).
+
+An `OK` says that the guest survived the case and that the program saw what the table names. It never says that the board cannot be seen.
+
+| Case | `OK` proves | It does not prove |
+|---|---|---|
+| `step-new-page`, `step-write-code` | single steps into pages never executed, and over a store to a page that was executed, trap at the right addresses | that `DR6` is right: Windows shows a program 0 for a plain step |
+| `ticks` | computing threads take turns on each processor, interrupts were counted there, and Windows' clock neither stood nor jumped by more than 1 s | that it was that processor's own timer, or that the clock is right. `LONGEST_GAP_US` is a step of the one clock that all processors share |
+| `spin-sleep` | a sleep of 1 ms ends within 1 s while another thread of the same processor spins | on several processors, that the timer of the spinning one works: another processor may bring the clock interrupt |
+| `dr7-100`, `dr7-200`, `dr7-300` | `DR7` bits 8 and 9 survive system calls and waits | that Windows wrote `DebugCtl`, or that the write had an effect. Only a board that refuses MSR 1D9h and logs it shows the first |
+| `dr7-300-step` | all five steps (`N=5`), or only the two at branches (`N=2`) | that the board filters by branches: `N` tells |
+| `cpuid-4g`, `rdtsc-4g` | the instruction in the last bytes below 4 GiB completes and the fetch behind it faults | which address is right for that fault, 0 or 1_0000_0000h: `RIP` is reported |
+| `ss-ud2` | 256 times `UD2` behind `MOV SS`, 256 exceptions, the last one `#UD` | that the stop is gone: it also needs a page fault of the board during the delivery, which a program cannot arrange |
+| `privileged` | each of 11 instructions raised an exception | that it was the right one: `KINDS` tells (`U` for `#UD`, `G` for `#GP`) |
+| `vmmcall`, `cpuid-hv` | nothing, they are always `OK` and only report | |
+| `svm-cpl3` | the seven SVM instructions raise what a processor with SVM off raises | anything about `VMMCALL`, which has its own case |
+| `bp-exec`, `bp-write`, `bp-rw`, `bp-syscall` | hardware breakpoints of a program hit at the right place, the right number of times, with the right bit of `DR6` | breakpoints on ports, or those that the kernel sets for itself |
+
+`spin-sleep` is the shortest proof of what the forced exit is for. The spinning thread leaves the guest by nothing, so on one processor a board without the forced exit raises no timer and the sleep does not end. A count of rounds (`OF=`, about 5 s and at least 20 million) ends the loop, and the case says `WRONG` with `ROUNDS` equal to `OF`. In no other case does a thread spin while another one sleeps.
+
+`svm-cpl3`: with `EFER.SVME` = 0 the instructions `VMRUN`, `VMLOAD`, `VMSAVE`, `CLGI` and `INVLPGA` are `#UD` (AMD APM vol. 3, 24594 Rev. 3.39, physical pages 1836, 1830, 1838, 1708, 1722). `STGI` and `SKINIT` are `#UD` only if `CPUID` shows neither SKINIT nor SVM-Lock, else `#GP` (pages 1809, 1802). A guest runs with `EFER.SVME` = 1 in the processor, and the `#GP` for the privilege level comes before the intercept (vol. 2, 24593 Rev. 3.46, pages 989, 999), so a hypervisor that uses SVM can show itself here. The board tells the guest that there is no SVM, so there all seven have to be `#UD`. A machine without a hypervisor that offers SVM gives five `#UD` and two `#GP`. A virtual machine without the board may say `WRONG` for the hypervisor below it; so this case is reported in both arms and judged by nobody.
+
+`vmmcall` reports whether `VMMCALL` faulted (`CAUGHT=`), with which exception (`EXC=`) and which general registers it changed (`CHANGED=`). A VMware VM without the board ran it without a fault, while the board raises `#UD`, as a processor without a hypervisor does. `cpuid-hv` reports `CPUID` 1 `ECX`[31], 4000_0000h to 4000_0005h, 8000_0001h `ECX`[2] and [12], and 8000_000Ah. Where a board and its control differ, that is a finding and no error of the test, because a program can compare too.
+
+The cases are described in [`userprobe.c`](guest/userprobe.c); `lab/tests/userprobe_log_test.py` holds the parser of the log.
+
 ### W01: pinned guest firmware reset to SEC (bench A)
 
 `l1-w01` is an opt-in standalone AMD SVM/NPT profile, not a Windows installer. Build the split OVMF image with `bash lab/w01/build.sh` in the pinned CI container, or download `w01-split-flash` from the corresponding successful project workflow into `build/w01`. Use the CODE and VARS SHA-256 values **from that build’s log**, not values first calculated from the download.
