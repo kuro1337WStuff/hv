@@ -168,9 +168,9 @@ static const char *name="-";
 enum { HighPages=3*512 };
 #define PEIFV_PAGE (W01PeiFvGpa+0x7000ull)
 #define MODULE_AT(i) (0x7fc40000ull+(i)*0x11000ull)
-/* Load addresses of the core: with one and with two processors as observed, and
- * with four, two stacks of 8000h bytes further down: that one spans two blocks. */
-static const UINT64 bases[3]={0x7fc15000ull,0x7fc0a000ull,0x7fbfa000ull};
+/* Load addresses of the core as observed with one, two and four processors
+ * (trials 311, 312 and 302). The last one spans two blocks. */
+static const UINT64 bases[3]={0x7fc15000ull,0x7fc0a000ull,0x7fbf8000ull};
 
 static _Alignas(4096) UINT8 vmcb[4096], second_vmcb[4096];
 static _Alignas(4096) UINT8 arena_bytes[StandaloneGuestPages*4096];
@@ -1338,6 +1338,24 @@ static int start_pages_of_images(void)
       place_core(base); CHECK(!fetch(entry_of(core,base)));
       CHECK(!start_fetch(Flat,0xa00010) && rights(0xa00000)==5 && stock_apstart_grant_count==1); }
 
+    /* With paging on a started vCPU gets a page that another one was granted, but
+     * not once an image lies there, and not in the block of the PEI volume or the
+     * DXE volume, whatever the record says. */
+    { const unsigned n=core?0:1; const UINT64 at=MODULE_AT(n), code=entry_of(n,at)&~0xfffull;
+      static const UINT64 closed[2]={0x810000,0xa00000};
+      name="another vCPU's start page with paging on"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,code+0x10) && !store(code+0x20,0x7fb00010ull)); stock_apstart_grants[0].vcpu=2;
+      CHECK(!start_fetch(Paged,code) && rights(code)==5 && stock_apstart_grant_count==2 && stock_npt_owned(vmcb,arena,FALSE));
+      name="another vCPU's start page with an image in it"; CHECK(!store(code+0x20,0x7fb00010ull)); stock_apstart_grant_count=1;
+      place(n,at); snapshot();
+      CHECK(refused(start_fetch(Paged,code),OTHER_STOP,"STATE") && stock_apstart_grant_count==1);
+      CHECK(!fetch(entry_of(n,at)) && rights(code)==5 && stock_pe_record(arena)->count==1);
+      for (unsigned i=0;i<2;++i) {
+          name="recorded page of a volume with paging on"; CHECK(!phase()); snapshot();
+          stock_apstart_grants[stock_apstart_grant_count++]=(StockApstartGrant){(UINT32)(closed[i]>>12),2};
+          CHECK(refused(start_fetch(Paged,closed[i]),OTHER_STOP,"STATE") && rights(closed[i])==3 && stock_apstart_grant_count==1);
+      } }
+
     /* A started vCPU that has reached 64-bit code: its stores follow the same
      * rule as those of the first one. */
     { const unsigned n=core?0:1; const UINT64 start=0x7fb00000ull, at=MODULE_AT(n), code=entry_of(n,at)&~0xfffull;
@@ -1353,6 +1371,54 @@ static int start_pages_of_images(void)
     name="store into its own start page outside the phase"; CHECK(cold());
     CHECK(!start_fetch(Flat,0x7fb00010ull) && !started(Flat,FINAL|7,0x7fb00200ull,0x7fb00040ull));
     CHECK(rights(0x7fb00000ull)==7 && second.start_flips==1);
+    return 0;
+}
+
+/* The same nested fault again (stock_npf_judge()) on pages these two owners
+ * decide. After each change both vCPUs look at their leaf, as the run loop does
+ * before an entry. */
+static UINT64 epoch;
+static void changed(void)
+{
+    ++epoch;
+    stock_npf_look(vmcb,arena,&vcpu.npf_retry,&epoch,0);
+    stock_npf_look(second_vmcb,arena,&second.npf_retry,&epoch,1);
+}
+static int repeats(void)
+{
+    enum { Times=50 };
+    const unsigned n=core?0:1;
+    const UINT64 at=MODULE_AT(n), entry=entry_of(n,at), code=entry&~0xfffull;
+    /* One vCPU enters an image, the other one writes to it: each takes the right
+     * from the other. Every entry is judged by content, however often it comes. */
+    name="image entered and voided in turn"; CHECK(!phase()); place(n,at); second.index=1; epoch=0; changed();
+    for (unsigned i=0;i<Times;++i) {
+        CHECK(!fetch(entry) && rights(code)==5 && stock_pe_record(arena)->count==1); changed();
+        CHECK(!exits(&second,FINAL|7,code+0x100,0x7fb00010ull) && rights(code)==3 && !stock_pe_record(arena)->count); changed();
+    }
+    CHECK(vcpu.npf_retry.longest==Times-1 && second.npf_retry.longest==Times-1 && stock_npt_owned(vmcb,arena,FALSE));
+    name="the same entry of an image that has changed"; snapshot();
+    dram[entry]^=1; CHECK(refused(fetch(entry),OTHER_STOP,"CONTENT") && vcpu.npf_retry.reports==Times+1); dram[entry]^=1;
+
+    /* A start page, an image over it, the image void. While the image lies there
+     * the start is refused, by the owner and not by the repeat rule; the board
+     * ends there. Were it to go on, the second report would be the stop. */
+    name="start page under an image that became void"; CHECK(!phase()); epoch=0; changed();
+    CHECK(!start_fetch(Flat,code+0x10) && rights(code)==5); changed();
+    CHECK(!store(code+0x20,0x7fc60010ull) && rights(code)==3); changed();
+    place(n,at); CHECK(!fetch(entry) && rights(code)==5); changed();
+    CHECK(!store(code+0x20,0x7fc60010ull) && rights(code)==3 && !stock_pe_record(arena)->count); changed();
+    CHECK(stops_as(start_fetch(Flat,code+0x10),"NESTED PAGE FAULT") && strstr(serial,"HV:NPF:GPA=") && rights(code)==3);
+    CHECK(second.npf_retry.reports==2 && second.npf_retry.lost==1); changed();
+    CHECK(stops_as(start_fetch(Flat,code+0x10),"NPF NOT GRANTED REPEAT") && rights(code)==3 && stock_apstart_grant_count==1);
+
+    /* The image is gone from that memory: a start page as before. */
+    name="start page after a void"; dram[at]=0; second.npf_retry.pending=0; second.npf_retry.longest=0; changed();
+    for (unsigned i=0;i<Times;++i) {
+        CHECK(!start_fetch(Flat,code+0x10) && rights(code)==5 && stock_apstart_grant_count==1); changed();
+        CHECK(!store(code+0x58,0x7fc60010ull) && rights(code)==3); changed();
+    }
+    CHECK(second.npf_retry.longest==Times-1 && !stock_dxe_registry_count && stock_npt_owned(vmcb,arena,FALSE));
     return 0;
 }
 
@@ -1512,9 +1578,9 @@ int main(int argc, char **argv)
     }
     if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || stores() || reloaded() || over_two_images() || kept_rights() || image_pages() || audited()) return 1;
 #if HV_STOCK_SMP >= 2
-    if (start_pages() || core_loaded_over_a_start_page() || start_pages_of_images() || disk_before_core()) return 1;
+    if (start_pages() || core_loaded_over_a_start_page() || start_pages_of_images() || repeats() || disk_before_core()) return 1;
 #endif
-    printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
+    printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBF8000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,
 #ifdef STOCK_STAGED_PINS
            " of the pinned firmware"

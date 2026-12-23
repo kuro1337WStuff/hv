@@ -46,6 +46,10 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
+**[Trial 316 · Windows on four cores from its normal disk](trials/316.md).** [#504](https://github.com/kuro1337WStuff/hv/pull/504) at `7623ae1`. The build word `+smp2` gives the guest as many cores as the machine has processors; four is the largest number that ran. Windows ran on four from its normal disk, held for five minutes, and its event log lists processors 0 to 3. The default is one.
+
+**Trials [320](trials/320.md) and [321 · the benchmark on two and on four cores](trials/321.md).** Draft [#513](https://github.com/kuro1337WStuff/hv/pull/513) at `3b68f54`. The first valid pairs on several virtual processors, as exit counts.
+
 **[Trial 312 · Windows on two processors from its normal disk](trials/312.md).** [#499](https://github.com/kuro1337WStuff/hv/pull/499) at `850a6b2`, merged. The limits of a processor start are on, the firmware's DXE core is compared where it lies, and a disk command before that stops the run. Four processors follow with [#504](https://github.com/kuro1337WStuff/hv/pull/504). The board's real-time clock has no date, so Windows starts with the time it last stored; that gets a change of its own.
 
 **[Trial 311 · firmware code admitted by content](trials/311.md).** [#506](https://github.com/kuro1337WStuff/hv/pull/506) at `76fda82`, merged. The firmware's own code runs only after its content was compared, wherever it lies, and a store from outside voids an admitted image. Windows with one vCPU runs on it from its normal disk. A small gap stays and is described: a changed image loaded over one that has a single page of code.
@@ -53,6 +57,10 @@
 **[Trial 313 · the repaired stress guest](trials/313.md).** [#498](https://github.com/kuro1337WStuff/hv/pull/498) at `38d0a31`. A small guest that brings messages, table changes, injected events and INIT together on up to four processors passes on the board of `main`, and three planted faults are found by name. A fourth, a flush that reaches only one neighbour, cannot be seen on this platform; that every processor is flushed rests on host tests. Trials [301](trials/301.md), [304](trials/304.md) and [310](trials/310.md) are its earlier versions.
 
 **[Trial 309 · Windows on two processors with every rule enforced](trials/309.md).** [#499](https://github.com/kuro1337WStuff/hv/pull/499) at `84aaa6f`, with [#506](https://github.com/kuro1337WStuff/hv/pull/506). The limits of a processor start are on, and the firmware's DXE core is compared where it lies. Still to do before the merge: the delta review, and the same boots on the version with the final #506 and on the normal disk. Four processors follow with [#504](https://github.com/kuro1337WStuff/hv/pull/504).
+
+**Trials [314](trials/314.md), [318](trials/318.md) and [319 · the forced exit, prepared as the default](trials/319.md).** Draft [#515](https://github.com/kuro1337WStuff/hv/pull/515). The fixtures and Windows with one virtual processor end as declared, and Windows' clock keeps time. The benchmark pair is not passed: one row of 25 takes more exits than its limit allows. It is repeated, and the forced exit stays off by default until then.
+
+**[Trial 317 · the control pages' memory type](trials/317.md).** Draft [#516](https://github.com/kuro1337WStuff/hv/pull/516) at `8699d6b`. A check that the pages which VMRUN reads lie in writeback memory; this platform passes it.
 
 **Trials [305](trials/305.md) and [306 · Windows with the forced exit](trials/306.md).** [#489](https://github.com/kuro1337WStuff/hv/pull/489) at `f991a31`, merged. Windows with one vCPU computes for a minute and keeps its clock when the board ends its run at each timer deadline. Without the word, as on `main` today, the guest's performance counter goes backward: a computing guest gives the board no exit, and its clock interrupt waits. The word is off by default and refuses several vCPUs. One timer per processor comes next, then the word on by default.
 

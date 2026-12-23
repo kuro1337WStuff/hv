@@ -79,10 +79,10 @@ static int bindable(void *ctx, uint32_t slot) { (void)ctx; (void)slot; return 1;
 static uint64_t clock_of(void *ctx) { (void)ctx; return stock_clock_read(); }
 
 static void (*on_unlock)(void);
-static unsigned unlocks;
+static unsigned unlocks, unlock_limit;
 static void seam_unlock(void)
 {
-    if (++unlocks>64) { fprintf(stderr,"the loop gives the lock up without end\n"); exit(1); }
+    if (++unlocks>unlock_limit) { fprintf(stderr,"the loop gives the lock up without end\n"); exit(1); }
     if (on_unlock) on_unlock();
 }
 
@@ -126,8 +126,11 @@ static int setup(unsigned vcpus)
 {
     on_unlock=0; on_taken=0; on_exchange=0; on_or=0; on_send=0;
     stock_apstart_grant_count=0;
-    unlocks=0; sends=0; icr_waits=0; harness_on_sleep=0; icr_busy=0;
+    unlocks=0; unlock_limit=64; sends=0; icr_waits=0; harness_on_sleep=0; icr_busy=0;
     harness_on_entry=0; harness_on_ramfb=0; harness_on_clock=0; harness_nmi_pending=0; harness_serial[0]=0;
+#if HV_DBG_NPT
+    stock_npf_again_lines=0; stock_npf_resumes=0; stock_mmio_walk_logs=0;
+#endif
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp);
     stock_smp.cpu=records; stock_smp.cpus=2; StockNmiBoardStop=0;
@@ -422,6 +425,23 @@ static void second_sleeps(UINT64 deadline_ns)
 static void rtc_on(void)
 {
     board.ports.ram->cmos[0x0b]=0x42; board.ports.ram->cmos_written[0x0b]=1;
+}
+
+/* vCPU 1's loop on the board as it is, in the processor state vCPU 0 has now.
+ * Its processor parks and does not return; the result is the board's stop. As
+ * after harness_run(), the board's lock and stop record are cold again. */
+static const char *run_second(const HarnessExit *script, unsigned exits)
+{
+    memcpy(page1+Es,page0+Es,EFI_PAGE_SIZE-Es);
+    smp.record[1].life=StockVcpuStarted;
+    harness_script=script; harness_exits=exits; harness_entries=0;
+    if (setjmp(harness_parked)) {
+        const char *const stop=board.stop.reason;
+        memset(&board.lock,0,sizeof board.lock); memset(&board.stop,0,sizeof board.stop);
+        return stop;
+    }
+    (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+    return "THE OTHER PROCESSOR RETURNS";
 }
 
 static unsigned sleeps;
@@ -1088,6 +1108,455 @@ static int change_refused(void)
     return 0;
 }
 
+/* ---- the same nested fault again (stock_npf_judge(), stock_npf_look()) ---- */
+#define FaultRip UINT64_C(0xfffff80000004000)
+static UINT64 *page_leaf(void)
+{
+    const UINT64 table=stock_dxe_window_find(PageGpa);
+    return table ? &w01_table(arena,table)[(PageGpa>>12)&511] : 0;
+}
+/* What a change by vCPU 1 leaves behind: the leaf without execute, the epoch. */
+static void take_execute_away(void)
+{
+    UINT64 *const pte=page_leaf();
+    if (!pte || (*pte>>63)) return;
+    *pte=(stock_ram.backing_pa+PageGpa)|W01_NX|7;
+    (void)stock_smp_shoot_begin(&smp.shoot); smp.changed_by=1;
+}
+static void at_fault_rip(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=FaultRip; }
+#define FETCH_AGAIN {0x400,(UINT64_C(1)<<32)|0x15,PageGpa,0,at_fault_rip}
+#define READ_AGAIN {0x400,(UINT64_C(1)<<32)|4,0x300010,0,at_fault_rip} /* the page is mapped */
+static const HarnessExit fetches[4]={FETCH_AGAIN,FETCH_AGAIN,FETCH_AGAIN,FETCH_AGAIN};
+static int repeat_setup(unsigned vcpus)
+{
+    UINT8 *vmcb=page0;
+    if (!setup(vcpus) || !harness_ram(PageGpa,EFI_PAGE_SIZE)) return 0;
+    FIELD(UINT64,Rip)=FaultRip;
+    return 1;
+}
+static void ring_in_second_guest(unsigned n) { if (n==1) (void)ring(); }
+static void interruptible(UINT8 *vmcb, UINT64 *frame) { at_fault_rip(vmcb,frame); FIELD(UINT64,Flags)=0x202; }
+static void other_page_changes(void) { (void)stock_smp_shoot_begin(&smp.shoot); }
+/* An owner that says "handled" and does not grant: planted at the first thing
+ * the next pass does, before the vCPU looks. The board stops at the second
+ * report, by name, with the vCPU, the address and what was seen; at the third
+ * when another vCPU changes other pages all the time. */
+static int owner_never_grants(void)
+{
+    char line[256];
+    CHECK(repeat_setup(2));
+    on_exchange=take_execute_away;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],fetches,4);
+    CHECK(stop && !strcmp(stop,"NPF NOT GRANTED REPEAT") && harness_entries==2);
+    (void)snprintf(line,sizeof line,"HV:NPF:CLASS=cache_miss:GPA=%016llX:RIP=%016llX:INFO=0000000100000015:LEAF=000000000000000C:"
+                   "FRAME=%016llX:FOREIGN=0000000000000000:N=0000000000000002:SEEN=0000000093319330:V=0000000000000000\r\n",
+                   (unsigned long long)PageGpa,(unsigned long long)FaultRip,(unsigned long long)(stock_ram.backing_pa+PageGpa));
+    CHECK(strstr(harness_serial,line) && !strstr(harness_serial,"HV:REPEXE"));
+    CHECK(repeat_setup(2));
+    on_exchange=take_execute_away; on_taken=other_page_changes;
+    stop=harness_run(&board,&cpu[0],&vcpu[0],fetches,4);
+    CHECK(stop && !strcmp(stop,"NPF NOT GRANTED REPEAT") && harness_entries==3);
+    CHECK(strstr(harness_serial,":N=0000000000000003:SEEN=00009F3193329330:V=0000000000000000\r\n"));
+    /* A change before the vCPU's last entry leaves nothing unknown. */
+    CHECK(repeat_setup(2));
+    on_exchange=take_execute_away; (void)stock_smp_shoot_begin(&smp.shoot);
+    stop=harness_run(&board,&cpu[0],&vcpu[0],fetches,4);
+    CHECK(stop && !strcmp(stop,"NPF NOT GRANTED REPEAT") && harness_entries==2);
+    /* An owner of the board that does it: a fetch of a data page by the code of
+     * its image is answered with the image's own rights. */
+    static const StockDxeImageInfo image={PageGpa,0x4000,PageGpa+0x1000,1,{{PageGpa+0x1000,PageGpa+0x2000}}};
+    static const HarnessExit from_code[4]={{0x400,(UINT64_C(1)<<32)|0x15,PageGpa,0,0},{0x400,(UINT64_C(1)<<32)|0x15,PageGpa,0,0},
+                                           {0x400,(UINT64_C(1)<<32)|0x15,PageGpa,0,0},{0x400,(UINT64_C(1)<<32)|0x15,PageGpa,0,0}};
+    CHECK(repeat_setup(2) && stock_dxe_reg_add(&image));
+    { UINT8 *vmcb=page0; FIELD(UINT64,Rip)=PageGpa+0x1000; }
+    stop=harness_run(&board,&cpu[0],&vcpu[0],from_code,4);
+    CHECK(stop && !strcmp(stop,"NPF NOT GRANTED REPEAT") && harness_entries==2 && smp.shoot.epoch==1);
+    CHECK(!strstr(harness_serial,"HV:REPEXE") && strstr(harness_serial,":SEEN=0000000093319330:V="));
+    /* With one vCPU nothing ends it, and HV:REPEXE tells. */
+    CHECK(repeat_setup(1));
+    { UINT8 *vmcb=page0; FIELD(UINT64,Rip)=PageGpa+0x1000; }
+    stop=harness_run(&board,&cpu[0],&vcpu[0],from_code,4);
+    stock_dxe_registry_count=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5 && count_of("HV:REPEXE:P=")==3);
+    /* A kick between two reports says nothing about the guest. */
+    static const HarnessExit kicked[3]={FETCH_AGAIN,{0x61,0,0,0,0},FETCH_AGAIN};
+    CHECK(repeat_setup(2));
+    on_exchange=take_execute_away; harness_on_entry=ring_in_second_guest;
+    stop=harness_run(&board,&cpu[0],&vcpu[0],kicked,3);
+    CHECK(stop && !strcmp(stop,"NPF NOT GRANTED REPEAT") && harness_entries==3);
+    /* Nor does the interrupt window (64h), which a waiting vector asks for. */
+    static const HarnessExit window[3]={FETCH_AGAIN,{0x64,0,0,0,interruptible},FETCH_AGAIN};
+    CHECK(repeat_setup(2));
+    { UINT8 *vmcb=page0; FIELD(UINT64,Flags)=2; }
+    vcpu[0].apic.svr=0x1ff; vcpu[0].apic.irr[Vector>>5]=1u<<(Vector&31);
+    on_exchange=take_execute_away;
+    stop=harness_run(&board,&cpu[0],&vcpu[0],window,3);
+    CHECK(stop && !strcmp(stop,"NPF NOT GRANTED REPEAT") && harness_entries==3);
+    return 0;
+}
+
+/* vCPU 1 gets the lock vCPU 0 gives up before VMRUN, takes the right away it
+ * was just answered with, and kicks. vCPU 0 gives the entry up, the kick's NMI
+ * ends the next one before an instruction ran, and the fetch faults again:
+ * legal, every time. */
+enum { Rounds=500 };
+static HarnessExit script_of[2*Rounds+8];
+static void taken_at_the_release(void)
+{
+    UINT64 *const pte=page_leaf();
+    if (!pte || (*pte>>63)) return;
+    take_execute_away();
+    (void)stock_kick_running(&vcpu[0].words,&cpu[0].kick,STOCK_REQ_PAUSE,&test_ops,&smp.ipi[0]);
+}
+static int right_taken_before_the_entry(void)
+{
+    static const HarnessExit fetch_again=FETCH_AGAIN, nmi={0x61,0,0,0,0};
+    for (unsigned i=0;i<Rounds;++i) { script_of[2*i]=fetch_again; script_of[2*i+1]=nmi; }
+    CHECK(repeat_setup(2));
+    unlock_limit=4*Rounds; on_unlock=taken_at_the_release;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script_of,2*Rounds);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2*Rounds+1 && cpu[0].kick.taken==Rounds);
+    CHECK(vcpu[0].npf_retry.longest==Rounds-1 && vcpu[0].npf_retry.reports==Rounds && !vcpu[1].npf_retry.longest);
+    CHECK(count_of("HV:NPT:AGAIN:")==(HV_DBG_NPT ? 16u : 0u) && !strstr(harness_serial,"HV:REPEXE"));
+    CHECK(strstr(harness_serial,HV_DBG_NPT ? ":N=0000000000000002:SEEN=0000000093319333:V=0000000000000000\r\n" : ""));
+    CHECK(count_of(":REFAULTS=00000000000001F3\r\n")==(unsigned)HV_DBG_BOOT);
+    /* The fault is reported before the kick's NMI ends the entry: only the look
+     * after the entry that was given up has seen the leaf it was taken on. */
+    for (unsigned i=0;i<20;++i) script_of[i]=fetch_again;
+    CHECK(repeat_setup(2));
+    on_unlock=taken_at_the_release;
+    stop=harness_run(&board,&cpu[0],&vcpu[0],script_of,20);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==21 && vcpu[0].npf_retry.longest==19);
+    return 0;
+}
+
+/* One instruction of a loaded image that lies across a page boundary and writes
+ * the page it runs into. The owner of its write takes execute away, the owner
+ * of its fetch takes write away, and no fault equals the one before it. */
+#define CrossedGpa (PageGpa+0x2000)
+enum { Told=1000 }; /* the repeat that prints the line */
+static const StockDxeImageInfo crossed_image={PageGpa,0x4000,PageGpa+0x1000,1,{{PageGpa+0x1000,PageGpa+0x3000}}};
+static HarnessExit crossing_script[4*Told+8];
+static unsigned crossing_exits;
+/* With RF set the PEI owners refuse at once: a debug image prints no line for
+ * each fault, and harness_serial holds the whole run. */
+static void at_the_crossing(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=CrossedGpa-2; FIELD(UINT64,Flags)|=0x10000; }
+static void crosses(unsigned fetches_wanted)
+{
+    static const HarnessExit write={0x400,(UINT64_C(1)<<32)|7,CrossedGpa+0x10,0,at_the_crossing};
+    static const HarnessExit fetch={0x400,(UINT64_C(1)<<32)|0x15,CrossedGpa,0,at_the_crossing};
+    for (unsigned i=0;i<fetches_wanted;++i) { crossing_script[crossing_exits++]=write; crossing_script[crossing_exits++]=fetch; }
+}
+static void executes_elsewhere(void)
+{
+    static const HarnessExit fetch={0x400,(UINT64_C(1)<<32)|0x15,PageGpa+0x8000,0,at_fault_rip};
+    crossing_script[crossing_exits++]=fetch;
+}
+static int crossing_setup(unsigned vcpus)
+{
+    if (!repeat_setup(vcpus) || !harness_ram(PageGpa,0x9000)) return 0;
+    unlock_limit=16*Told; stock_dxe_registry_count=0;
+    return stock_dxe_reg_add(&crossed_image);
+}
+static int two_faults_undo_each_other(void)
+{
+    char line[256];
+    /* One time too few, and twice too few with another page in between. */
+    for (unsigned apart=0;apart<2;++apart) {
+        CHECK(crossing_setup(2));
+        crossing_exits=0; crosses(apart ? 600 : Told);
+        if (apart) { executes_elsewhere(); crosses(600); }
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],crossing_script,crossing_exits);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==crossing_exits+1 && !strstr(harness_serial,"HV:NPT:LOOP"));
+        CHECK(vcpu[0].rep==(apart ? 599u : Told-1u));
+    }
+    /* Once more: one line, and no second one when it happens again. */
+    CHECK(crossing_setup(2));
+    crossing_exits=0; crosses(Told+1); executes_elsewhere(); crosses(Told+1);
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],crossing_script,crossing_exits);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==crossing_exits+1 && vcpu[0].rep==Told);
+    for (unsigned k=0;k<2;++k) {
+        /* vCPU 1 has a line of its own. */
+        if (k) stop=run_second(crossing_script,2*(Told+1));
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && vcpu[k].rep==Told);
+        /* The owner whose last answer CUR to PDE describe has not been asked yet. */
+        (void)snprintf(line,sizeof line,"HV:NPT:LOOP:P=%016llX:H=0000000000000002:RIP=%016llX:CUR=%016X:NEW=%016X:TI=%016X:PDE=%016X:LW=%016llX:V=%016X\r\n",
+                       (unsigned long long)CrossedGpa,(unsigned long long)(CrossedGpa-2),0,0,0,0,(unsigned long long)CrossedGpa,k);
+        CHECK(strstr(harness_serial,line) && count_of("HV:NPT:LOOP:")==k+1 && !strstr(harness_serial,"HV:REPEXE"));
+    }
+    /* An INIT forgets the count, but not that the line is out. */
+    stock_vcpu_apply_init(&vcpu[0],&smp.record[0],0,&stock_npt_tlb);
+    CHECK(!vcpu[0].rep);
+    memcpy(page0+Es,page1+Es,EFI_PAGE_SIZE-Es);
+    stop=harness_run(&board,&cpu[0],&vcpu[0],crossing_script,2*(Told+1));
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && vcpu[0].rep==Told && count_of("HV:NPT:LOOP:")==2);
+    /* With one vCPU the line is HV:REPEXE, as before. */
+    CHECK(crossing_setup(1));
+    crossing_exits=0; crosses(Told+1);
+    stop=harness_run(&board,&cpu[0],&vcpu[0],crossing_script,crossing_exits);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && count_of("HV:REPEXE:P=")==7 && !strstr(harness_serial,"HV:NPT:LOOP"));
+    /* Code at a high address gets both rights for good, in a page of that image
+     * too: an operating system that uses the memory again does not get here. */
+    static const HarnessExit reused[2]={FETCH_AGAIN,{0x400,(UINT64_C(1)<<32)|7,PageGpa,0,at_fault_rip}};
+    CHECK(crossing_setup(2));
+    stop=harness_run(&board,&cpu[0],&vcpu[0],reused,2);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3 && leaf()==((stock_ram.backing_pa+PageGpa)|7));
+    stock_dxe_registry_count=0;
+    return 0;
+}
+
+/* A processor that goes on reporting an access the leaf grants: the resume of
+ * the first report flushes, so the second is not a translation of before. */
+static int grants_and_faults(void)
+{
+    static const HarnessExit reads[2]={READ_AGAIN,READ_AGAIN};
+    static const HarnessExit writes[2]={{0x400,(UINT64_C(1)<<32)|7,0x300010,0,at_fault_rip},{0x400,(UINT64_C(1)<<32)|7,0x300010,0,at_fault_rip}};
+    for (unsigned w=0;w<2;++w) {
+        CHECK(repeat_setup(2));
+        harness_on_entry=look_at_entry;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],w ? writes : reads,2);
+        CHECK(stop && !strcmp(stop,w ? "NPF UNEXPLAINED REPEAT" : "NPF SPURIOUS REPEAT") && harness_entries==2);
+        CHECK(flush_at[1]==StockTlbAsid && !smp.shoot.epoch);
+        CHECK(strstr(harness_serial,w ? "SEEN=0000000033313330:V=" : "SEEN=0000000003310330:V="));
+    }
+    /* With one vCPU the first spurious report is resumed unchanged. */
+    CHECK(repeat_setup(1));
+    harness_on_entry=look_at_entry;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],reads,2);
+    CHECK(stop && !strcmp(stop,"NPF SPURIOUS REPEAT") && harness_entries==2 && !flush_at[1] && !strstr(harness_serial,"SEEN="));
+    return 0;
+}
+
+/* Two vCPUs touch one absent page of the legacy hole, and the other one's fault
+ * has mapped it, writable, when this report is looked at. A write is resumed. A
+ * fetch stops the board, as it does with one vCPU: no owner makes a page of the
+ * hole executable. */
+#define HoleGpa UINT64_C(0xa0000)
+static void other_maps_the_hole(void)
+{
+    if (harness_entries!=1) return;
+    w01_table(arena,W01PtRam)[HoleGpa>>12]=(stock_ram.backing_pa+HoleGpa)|W01_NX|7;
+    (void)stock_smp_shoot_begin(&smp.shoot); smp.changed_by=1;
+}
+static int mapped_after_the_report(void)
+{
+    static const HarnessExit write[1]={{0x400,(UINT64_C(1)<<32)|6,HoleGpa,0,at_fault_rip}};
+    static const HarnessExit fetch[2]={{0x400,(UINT64_C(1)<<32)|0x14,HoleGpa,0,at_fault_rip},
+                                       {0x400,(UINT64_C(1)<<32)|0x15,HoleGpa,0,at_fault_rip}};
+    CHECK(repeat_setup(2) && harness_ram(HoleGpa,EFI_PAGE_SIZE));
+    on_taken=other_maps_the_hole;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],write,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && smp.shoot.epoch==1);
+    CHECK(vcpu[0].npf_retry.pending && vcpu[0].npf_retry.seen==0x2f31);
+    CHECK(repeat_setup(2));
+    on_taken=other_maps_the_hole;
+    stop=harness_run(&board,&cpu[0],&vcpu[0],fetch,2);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==1);
+    for (unsigned vcpus=1;vcpus<=2;++vcpus) {
+        CHECK(repeat_setup(vcpus));
+        stop=harness_run(&board,&cpu[0],&vcpu[0],fetch,2);
+        CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==2);
+    }
+    return 0;
+}
+
+/* What shows that the guest went on between two equal faults ends the record:
+ * an instruction the board completes, and one element of a string of port
+ * accesses, which leaves RIP where it is. */
+#define DataVa UINT64_C(0xc0200000)
+static void cpuid_there(UINT8 *vmcb, UINT64 *frame) { at_fault_rip(vmcb,frame); cpuid0(vmcb,frame); }
+static void poll_register(UINT8 *vmcb, UINT64 *frame) { at_fault_rip(vmcb,frame); load_from=IRR_WORD; load(vmcb,frame); }
+static void string_in(UINT8 *vmcb, UINT64 *frame)
+{
+    at_fault_rip(vmcb,frame);
+    *stock_cpu_gpr(vmcb,frame,1)=5; *stock_cpu_gpr(vmcb,frame,2)=0x511; *stock_cpu_gpr(vmcb,frame,7)=DataVa;
+}
+static void port_in(UINT8 *vmcb, UINT64 *frame) { (void)frame; at_fault_rip(vmcb,frame); FIELD(UINT64,Rax)=0; }
+#define FlashVa UINT64_C(0xc0400000)
+static void store_to_flash(UINT8 *vmcb, UINT64 *frame)
+{
+    at_fault_rip(vmcb,frame);
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=0x89; FIELD(UINT8,0xd2)=0x08; /* mov [rax],ecx */
+    FIELD(UINT64,Rax)=FlashVa+(W01_CODE_GPA&0x1fffff);
+}
+static const HarnessExit completed[5]={
+    {0x72,0,0,2,cpuid_there},
+    {0x400,(UINT64_C(1)<<32)|4,IRR_WORD,0,poll_register},
+    {0x400,(UINT64_C(1)<<32)|7,W01_CODE_GPA,0,store_to_flash},
+    {0x7b,(UINT64_C(0x21)<<16)|(1u<<9)|(1u<<4)|1u,FaultRip+1,1,port_in},
+    {0x7b,(UINT64_C(0x511)<<16)|(1u<<9)|0x1du,FaultRip+2,2,string_in}};
+static int map_guest_data(void)
+{
+    UINT64 *pd=(UINT64 *)harness_ram(0x3000,EFI_PAGE_SIZE);
+    if (!pd) return 0;
+    pd[1]=PageGpa|0x83; pd[2]=(W01_CODE_GPA&~UINT64_C(0x1fffff))|0x83;
+    return 1;
+}
+static void ring_in_every_guest(unsigned n) { if (n&1) (void)ring(); }
+static void elsewhere(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Rip)=FaultRip+0x40; }
+static int guest_went_on(void)
+{
+    static const HarnessExit read_again=READ_AGAIN, kicked_elsewhere={0x61,0,0,0,elsewhere};
+    /* A kick ends the guest at another RIP, and it comes back. */
+    for (unsigned i=0;i<20;++i) script_of[i]=i&1 ? kicked_elsewhere : read_again;
+    CHECK(repeat_setup(2));
+    harness_on_entry=ring_in_every_guest;
+    const char *moved_on=harness_run(&board,&cpu[0],&vcpu[0],script_of,20);
+    CHECK(moved_on && !strcmp(moved_on,"INVALID VMCB") && harness_entries==21);
+    for (unsigned k=0;k<5;++k) {
+        for (unsigned i=0;i<20;++i) script_of[i]=i&1 ? completed[k] : read_again;
+        CHECK(repeat_setup(2) && map_guest_data());
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script_of,20);
+        if (!stop || strcmp(stop,"INVALID VMCB") || harness_entries!=21) {
+            fprintf(stderr,"line %d: completed exit %u: %s after %u entries\n",__LINE__,k,stop,harness_entries);
+            return 1;
+        }
+    }
+    return 0;
+}
+/* A loop on one device register, flash address or port is the same exit for
+ * ever and no repeat. */
+static int polls(void)
+{
+    for (unsigned k=0;k<5;++k) {
+        for (unsigned i=0;i<2*Rounds;++i) script_of[i]=completed[k];
+        CHECK(repeat_setup(2) && map_guest_data());
+        unlock_limit=4*Rounds;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script_of,2*Rounds);
+        if (!stop || strcmp(stop,"INVALID VMCB") || harness_entries!=2*Rounds+1 || vcpu[0].npf_retry.pending) {
+            fprintf(stderr,"line %d: completed exit %u: %s after %u entries\n",__LINE__,k,stop,harness_entries);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ---- a guest page table changed between the fault and the board's walk ---- */
+#define StoreGpa (STOCK_APIC_BASE+0x80) /* the task priority register */
+static UINT64 *guest_pde(void) { return (UINT64 *)harness_ram(0x3000,EFI_PAGE_SIZE)+((STOCK_APIC_BASE>>21)&511); }
+enum { Walks=16 };
+static UINT64 walk_to[Walks]; /* the guest entry when the board walks after exit n; 0 not mapped */
+static StockPeiPorts ports_before;
+static StockXapic apic_before;
+static UINT64 rip_before;
+static unsigned devices_moved, rewalk_flush[Walks], sends_before_the_stop;
+static void other_remaps(void)
+{
+    if (!harness_entries || harness_entries>Walks) return;
+    *guest_pde()=walk_to[harness_entries-1];
+}
+static void before_the_dispatch(void)
+{
+    UINT8 *vmcb=page0;
+    ports_before=board.ports; apic_before=vcpu[0].apic; rip_before=FIELD(UINT64,Rip);
+}
+static void after_the_dispatch(unsigned n)
+{
+    UINT8 *vmcb=page0;
+    if (!n || n>Walks) return;
+    rewalk_flush[n-1]=FIELD(UINT8,TlbControl); sends_before_the_stop=sends;
+    if (memcmp(&ports_before,&board.ports,sizeof ports_before) || memcmp(&apic_before,&vcpu[0].apic,sizeof apic_before) ||
+        rip_before!=FIELD(UINT64,Rip)) devices_moved|=1u<<(n-1);
+}
+static void store_there(UINT8 *vmcb, UINT64 *frame)
+{
+    at_fault_rip(vmcb,frame);
+    *stock_cpu_gpr(vmcb,frame,3)=StoreGpa; FIELD(UINT64,Rax)=0x20;
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=0x89; FIELD(UINT8,0xd2)=0x03; /* mov [rbx],eax */
+}
+#define STORE_THERE {0x400,(UINT64_C(1)<<32)|6,StoreGpa,0,store_there}
+/* The task priority has eight bits: the board's local APIC refuses this value. */
+static void store_too_much(UINT8 *vmcb, UINT64 *frame) { store_there(vmcb,frame); FIELD(UINT64,Rax)=0x100; }
+#define STORE_REFUSED {0x400,(UINT64_C(1)<<32)|6,StoreGpa,0,store_too_much}
+static const char *remapped(unsigned vcpus, const HarnessExit *script, unsigned exits)
+{
+    if (!repeat_setup(vcpus)) return "SETUP";
+    if (vcpus>1) { second_runs(); on_send=second_leaves; } /* the owners asked before the stop kick it */
+    devices_moved=0; memset(rewalk_flush,0,sizeof rewalk_flush);
+    on_taken=other_remaps; harness_on_ramfb=before_the_dispatch; harness_on_entry=after_the_dispatch;
+    return harness_run(&board,&cpu[0],&vcpu[0],script,exits);
+}
+static int guest_table_changed(void)
+{
+    static const HarnessExit stores[4]={STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE};
+    static const HarnessExit apart[4]={STORE_THERE,{0x72,0,0,2,cpuid_there},STORE_THERE,{0x72,0,0,2,cpuid_there}};
+    const UINT64 apic=(STOCK_APIC_BASE&~UINT64_C(0x1fffff))|0x83, ioapic=UINT64_C(0xfec00000)|0x83, hpet=UINT64_C(0xfe800000)|0x83;
+    /* Elsewhere, elsewhere again, nowhere: resumed with a flush, nothing has
+     * reached a device and RIP stays. Then the store is done, once. */
+    walk_to[0]=ioapic; walk_to[1]=hpet; walk_to[2]=0; walk_to[3]=apic; walk_to[4]=apic;
+    const char *stop=remapped(2,stores,4);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5 && devices_moved==1u<<3 && vcpu[0].apic.tpr==0x20);
+    CHECK(rewalk_flush[0]==StockTlbAsid && rewalk_flush[1]==StockTlbAsid && rewalk_flush[2]==StockTlbAsid && !rewalk_flush[3]);
+    CHECK(!smp.shoot.epoch && !smp.editor && !sends_before_the_stop); /* nobody was stopped for it */
+    CHECK(count_of("HV:NPT:AGAIN:WALK:GPA=00000000FEE00080:RIP=FFFFF80000004000:VA=00000000FEE00080:WGPA=")==(HV_DBG_NPT ? 3u : 0u));
+    /* The same result again is not a change: the stop of one vCPU. */
+    walk_to[0]=walk_to[1]=ioapic;
+    stop=remapped(2,stores,4);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==2 && !devices_moved && !vcpu[0].apic.tpr);
+    CHECK(strstr(harness_serial,":MST=0000000000000005:MVA=00000000FEE00080:MWG=00000000FEC00080:"));
+    walk_to[0]=walk_to[1]=0;
+    stop=remapped(2,stores,4);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==2 && strstr(harness_serial,":MST=0000000000000004:"));
+    /* Another exit in between: the guest went on. */
+    walk_to[0]=walk_to[2]=ioapic; walk_to[1]=walk_to[3]=walk_to[4]=apic;
+    stop=remapped(2,apart,4);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5);
+    /* A table that changes every time is resumed every time; its lines end. */
+    static const HarnessExit many[12]={STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,
+                                       STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE,STORE_THERE};
+    for (unsigned i=0;i<Walks;++i) walk_to[i]=i&1 ? ioapic : 0;
+    stop=remapped(2,many,12);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==13 && !devices_moved);
+    CHECK(count_of("HV:MW:LV=0000000000000015:")==(HV_DBG_NPT ? 4u : 0u));
+    /* Each vCPU has a record of its own. The same access with the same result
+     * by vCPU 1, at the exit that would be vCPU 0's next, is vCPU 1's first. */
+    walk_to[0]=walk_to[1]=ioapic;
+    stop=remapped(2,stores,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && vcpu[0].rewalk.at);
+    vcpu[1].run.entries=vcpu[0].rewalk.at;
+    stop=run_second(stores,1);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && vcpu[1].rewalk.at==vcpu[0].rewalk.at+1);
+    /* A walk that agrees and a register that refuses: nothing to walk again. */
+    static const HarnessExit refused[2]={STORE_REFUSED,STORE_REFUSED};
+    walk_to[0]=walk_to[1]=apic;
+    stop=remapped(2,refused,2);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==1 && strstr(harness_serial,":MST=0000000000000006:"));
+    /* One vCPU: nobody else can have changed the table. */
+    walk_to[0]=ioapic;
+    stop=remapped(1,stores,4);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==1 && !strstr(harness_serial,"HV:NPT:AGAIN"));
+    return 0;
+}
+
+/* An INIT ends the record of the vCPU it is for, and no other one. */
+static UINT8 pending_at_start[2];
+static void look_at_record(unsigned n)
+{
+    look_at_start(n);
+    if (n>1) return;
+    pending_at_start[n]=vcpu[1].npf_retry.pending;
+    if (n) return;
+    /* A fault at the RIP the vCPU will start again at. */
+    vcpu[1].npf_retry.pending=1; vcpu[1].npf_retry.gpa=PageGpa; vcpu[1].npf_retry.rip=0;
+}
+static int init_ends_the_record(void)
+{
+    static const HarnessExit script[1]={{0x61,0,0,0,left_by_kick}};
+    CHECK(repeat_setup(2));
+    vcpu[0].words.state=StockVcpuInGuest;
+    vcpu[0].npf_retry.pending=1; vcpu[0].npf_retry.gpa=0x5000; vcpu[0].npf_retry.rip=FaultRip;
+    const StockNpfRetry kept=vcpu[0].npf_retry;
+    sleeps=0; memset(started,0,sizeof started); harness_on_sleep=startup_while_asleep; harness_on_entry=look_at_record;
+    harness_script=script; harness_exits=1; harness_entries=0;
+    if (!setjmp(harness_parked)) {
+        (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+        CHECK(!"the other processor returns");
+    }
+    CHECK(harness_entries==2 && !pending_at_start[0] && !pending_at_start[1]);
+    CHECK(!memcmp(&kept,&vcpu[0].npf_retry,sizeof kept));
+    return 0;
+}
+
 static UINT8 start_flush[4];
 static void look_at_start_entry(unsigned n) { UINT8 *vmcb=page1; if (n<4) start_flush[n]=FIELD(UINT8,TlbControl); }
 static void other_changes_the_table(unsigned n)
@@ -1162,17 +1631,21 @@ static int names_vcpu(const char *head, unsigned k)
  * number; with one vCPU it is the line it was. */
 static int lines_name_the_vcpu(void)
 {
-    static const struct { const char *head; int built; const HarnessExit *script; unsigned exits; void (*begin)(void); } lines[]={
+    static const HarnessExit reads[2]={READ_AGAIN,READ_AGAIN};
+    /* `only`: the number of vCPUs the line is for, 0 any. */
+    static const struct { const char *head; int built; const HarnessExit *script; unsigned exits; void (*begin)(void); unsigned only; } lines[]={
         {"HV:UNH",1,smi_exit,1,0}, {"HV:NPF:GPA=",1,refused_exec,1,0}, {"HV:LAZYFAIL:GPA=",HV_DBG_NPT,refused_exec,1,0},
         {"HV:IOFAIL=",1,refused_out,1,0}, {"HV:WIRE:RCX=",1,wire_exit,1,0}, {"HV:CC:IC=",1,two_cpuid,1,break_controls},
-        {"HV:REPEXE:P=",1,exec_twice,2,0}, {"HV:LIMIT:EX=",1,two_cpuid,1,near_the_limit},
+        {"HV:REPEXE:P=",1,exec_twice,2,0,1}, {"HV:NPT:AGAIN:EXEC:P=",HV_DBG_NPT,exec_twice,2,0,2},
+        {"HV:NPT:AGAIN:GPA=",HV_DBG_NPT,exec_twice,2,0,2}, {"HV:NPF:CLASS=",1,reads,2,0},
+        {"HV:NPT:RETRY:CLASS=",HV_DBG_NPT,reads,2,0}, {"HV:LIMIT:EX=",1,two_cpuid,1,near_the_limit},
         {"HV:EX:",HV_DBG_CPU,two_cpuid,1,trace_exits}, {"HV:EXC=",HV_DBG_EVENT,undefined_opcode,1,0}};
     for (unsigned i=0;i<sizeof lines/sizeof lines[0];++i) for (unsigned n=1;n<=2;++n) {
         CHECK(setup(n) && harness_ram(PageGpa,EFI_PAGE_SIZE) && harness_ram(LazyFailGpa,EFI_PAGE_SIZE));
         if (lines[i].begin) lines[i].begin();
         const char *stop=harness_run(&board,&cpu[0],&vcpu[0],lines[i].script,lines[i].exits);
         stock_probe_trace=0;
-        const int found=names_vcpu(lines[i].head,0), wanted=lines[i].built ? n==2 : -1;
+        const int found=names_vcpu(lines[i].head,0), wanted=lines[i].built && (!lines[i].only || lines[i].only==n) ? n==2 : -1;
         if (found!=wanted) {
             fprintf(stderr,"line %d: %s with %u vCPUs: %d, not %d (stop %s)\n",__LINE__,lines[i].head,n,found,wanted,stop);
             return 1;
@@ -1189,13 +1662,8 @@ static int lines_name_the_vcpu(void)
     CHECK(at && strtoull(at+strlen(clocks),0,16)>board.clock.floor);
     /* Another vCPU's own number. */
     CHECK(setup(2));
-    smp.record[1].life=StockVcpuStarted; smp.record[1].startup_req=1; smp.record[1].startup_vector=9;
-    harness_script=smi_exit; harness_exits=1; harness_entries=0;
-    if (!setjmp(harness_parked)) {
-        (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
-        CHECK(!"the other processor returns");
-    }
-    CHECK(harness_entries==1 && names_vcpu("HV:UNH",1)==1);
+    stop=run_second(smi_exit,1);
+    CHECK(stop && !strcmp(stop,stock_exit_find(0x62)->name) && harness_entries==1 && names_vcpu("HV:UNH",1)==1);
     return 0;
 }
 
@@ -1681,6 +2149,15 @@ int main(void)
     CHECK(!change_with_other_in_guest());
     CHECK(!faults_that_stop_nobody());
     CHECK(!change_refused());
+    CHECK(!owner_never_grants());
+    CHECK(!right_taken_before_the_entry());
+    CHECK(!two_faults_undo_each_other());
+    CHECK(!grants_and_faults());
+    CHECK(!mapped_after_the_report());
+    CHECK(!guest_went_on());
+    CHECK(!polls());
+    CHECK(!init_ends_the_record());
+    CHECK(!guest_table_changed());
     CHECK(!flush_after_a_change());
     CHECK(!guest_entry_kept());
     CHECK(!lines_name_the_vcpu());
@@ -1741,6 +2218,6 @@ int main(void)
     CHECK(!other_nmis());
     CHECK(!nothing_after_the_release());
     CHECK(!lock_never_freed());
-    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say; a change of the nested table waits for the other vCPU, moves the epoch and is flushed at the next entry; a line about an exit names its vCPU; a started vCPU's first page is admitted until its first 64-bit exit)");
+    puts("stock run smp: PASS (one vCPU unchanged; a kick ends the guest and resumes, host published before the lock; an entry given up keeps event and flush and is booked; a stop is seen before VMRUN; a foreign and an untaken NMI stop; nothing moves after the release; a lock never freed stops; a halted vCPU wakes by message, NMI or its timer, the role is covered and handed over, GUEST HLT once; a blocked send ends the run; a guest's messages reach the other vCPU with their doorbell and itself once, INIT and STARTUP are applied before the wait; RTC and AHCI interrupts go where their entries say; a change of the nested table waits for the other vCPU, moves the epoch and is flushed at the next entry; the same nested fault again is answered when another vCPU took the right away and stops by name when nothing explains it; a line about an exit names its vCPU; a started vCPU's first page is admitted until its first 64-bit exit)");
     return 0;
 }
