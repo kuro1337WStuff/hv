@@ -253,8 +253,9 @@ static inline StockExitResult stock_exit_rdpmc(UINT8 *vmcb, UINT64 frame[14], co
  *   differs (p. 520), an LME change under paging (Table 14-5, p. 975).
  * - Gp row, or no row: #GP(0) is injected at the unchanged RIP with marker
  *   `HV:MSR:DENIED` / `HV:MSR:UNLISTED`; no guest register changes.
- * - A value the row refuses (Canonical, Pat, the MBZ bits of APIC_BASE) is
- *   the same #GP(0) with `HV:MSR:DENIED`: the register and RIP stay.
+ * - A value the row refuses (Canonical, DebugCtl, Pat, the MBZ bits of
+ *   APIC_BASE) and any write of a ReadOnly row is the same #GP(0) with
+ *   `HV:MSR:DENIED`: the register and RIP stay.
  * A refused precondition, EXITINFO1 above 1, a Stop write or an exit for a
  * Pass row is a Terminal verdict that changes nothing. Advance on success. */
 static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], StockMsrBank *bank, UINT64 tsc_base,
@@ -300,6 +301,7 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_advance();
     }
     if (row->write==StockMsrWriteIgnore) return stock_exit_advance();
+    if (row->write==StockMsrWriteReadOnly) return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     if (row->write==StockMsrWriteSame && row->backing==StockMsrConst && requested==value) {
         HV_LOG_CPU( ++bank->same_writes; bank->same_msr=msr; );
         return stock_exit_advance();
@@ -309,6 +311,7 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
         return stock_exit_terminal("MSR WRITE REFUSED","UNH");
     /* The processor's own check of the value, before anything is stored. */
     if ((row->write==StockMsrWriteCanonical && !stock_canonical48(requested)) ||
+        (row->write==StockMsrWriteDebugCtl && (requested&STOCK_MSR_DEBUGCTL_MBZ)) ||
         (row->write==StockMsrWritePat && !stock_msr_pat_legal(requested)))
         return stock_exit_inject_gp0(HV_CPU_MARK("MSR:DENIED"));
     if (row->backing==StockMsrVmcb) FIELD(UINT64,row->where)=requested&row->value;
