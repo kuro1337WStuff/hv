@@ -104,7 +104,7 @@ static int check_stuck(void)
     CHECK(!ip_log_open(&text));
     busy=0xffffffffu; reads=0;
     ip_log_text(&text,"abcd");
-    CHECK(!sent && text.lost==4 && text.stuck && reads==IpLogPolls+3 && !memcmp(text.ring,"abcd",4));
+    CHECK(!sent && text.lost==4 && text.stuck && reads==IpLogPolls+4 && !memcmp(text.ring,"abcd",4));
     busy=0;                                                 /* it comes back */
     ip_log_text(&text,"ef");
     CHECK(sent==2 && !strcmp(line,"ef") && text.lost==4 && !text.stuck);
@@ -124,7 +124,7 @@ static int check_gone(void)
     ip_log_text(&text,"one ");
     gone=1; reads=0;
     ip_log_text(&text,"two");
-    CHECK(text.gone && text.lost==3 && reads==3 && sent==4 && text.written==7);   /* one question per character */
+    CHECK(text.gone && text.lost==3 && reads==4 && sent==4 && text.written==7);   /* one per text, one per character */
     reads=0; ip_log_drain(&text); CHECK(!reads);
     ip_log_hex(&text,0); CHECK(text.lost==19 && reads==16);
 
@@ -162,9 +162,27 @@ static int check_gone(void)
     return 0;
 }
 
+/* Switched off and on again between two texts: it answers, with the reset values of p. 19
+ * and without its divisor. */
+static int check_reset(void)
+{
+    fresh(Uart);
+    CHECK(!ip_log_open(&text));
+    ip_log_text(&text,"one ");
+    reads=0; ip_log_text(&text,"ab"); CHECK(reads==3 && !text.gone);  /* one more read for a text */
+    dll=dlm=0; ier=0; fcr=0; line_control=0; mcr=0; sent=0; memset(line,0,sizeof line);
+    ip_log_text(&text,"two");
+    CHECK(set_up() && !text.gone && !text.lost && !early && !foreign);
+    CHECK(!strcmp(line,BACK("0000000000000000") "two"));
+    line_control=0x1b; sent=0; memset(line,0,sizeof line);    /* any other value */
+    ip_log_hex(&text,1);
+    CHECK(set_up() && !strcmp(line,BACK("0000000000000000") "0000000000000001"));
+    return 0;
+}
+
 int main(void)
 {
-    if (check_find() || check_text() || check_stuck() || check_gone()) return 1;
-    puts("ip_log: port found and refused, text, ring, a stuck transmitter and a port that goes passed");
+    if (check_find() || check_text() || check_stuck() || check_gone() || check_reset()) return 1;
+    puts("ip_log: port found and refused, text, ring, a stuck transmitter, a port that goes and one that is reset passed");
     return 0;
 }
