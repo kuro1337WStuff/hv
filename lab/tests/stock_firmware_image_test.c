@@ -688,7 +688,7 @@ static int any_vcpu(void)
     name="CPL 3"; CHECK(!phase()); place_core(base); FIELD(UINT8,0x4cb)=3;
     CHECK(refused(fetch(entry),CORE_STOP,"STATE"));
     name="TF"; CHECK(!phase()); place_core(base); FIELD(UINT64,Flags)|=0x100;
-    CHECK(refused(fetch(entry),CORE_STOP,"STATE"));
+    CHECK(!fetch(entry) && (FIELD(UINT64,Flags)&0x100) && admitted(core,base));
     name="compatibility mode"; CHECK(!phase()); FIELD(UINT16,Cs+2)=0x49b;
     CHECK(refused(fetch(page+0x10),OTHER_STOP,"STATE"));
     name="interrupt shadow"; CHECK(!phase()); place_core(base); FIELD(UINT32,0x68)=1;
@@ -776,8 +776,8 @@ static UINT64 shared_page(unsigned n, UINT64 base)
 }
 
 /* A store of an image into its own data, which lie in a page the phase holds
- * read and execute: served in plain 64-bit code. With TF set, or from a vCPU
- * that is not in long mode, no owner takes it and the run stops by name at the
+ * read and execute: served in 64-bit code, single-stepped or not. From a vCPU
+ * that is not in long mode no owner takes it and the run stops by name at the
  * first exit: nothing is stored, RIP stays and the page keeps its rights. */
 static int refused_store(void)
 {
@@ -796,10 +796,11 @@ static int refused_store(void)
         if (k==2) { FIELD(UINT64,GuestEfer)=SVME; FIELD(UINT64,Cr0)=0x11; FIELD(UINT16,Cs+2)=0x49b; }
         stop=store(data,entry);
         CHECK(FIELD(UINT64,Rip)==entry && !memcmp(kept,dram+page,sizeof kept));
-        if (!k) { CHECK(!stop && rights(page)==7); continue; }
+        if (k<2) { CHECK(!stop && rights(page)==7 && !(FIELD(UINT64,Flags)&0x100)==!k); continue; }
         CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && strstr(serial,"HV:NPF:GPA=") && rights(page)==5);
     }
-    name="store with TF into the PEI volume"; CHECK(!phase()); FIELD(UINT64,Flags)|=0x100;
+    name="store before long mode into the PEI volume"; CHECK(!phase());
+    FIELD(UINT64,GuestEfer)=SVME; FIELD(UINT64,Cr0)=0x11; FIELD(UINT16,Cs+2)=0x49b;
     stop=store(PEIFV_PAGE+8,PEIFV_PAGE+0x10);
     CHECK(stop && !strcmp(stop,"SEALED PEIFV WRITE") && rights(PEIFV_PAGE)==5);
     return 0;

@@ -16,6 +16,8 @@
  *   CPUID, IN, stores to the local APIC and     complete once; one #DB, DR6.BS set, shadow
  *     CODE flash, with TF, RF and a shadow      and RF clear
  *   store to CODE flash with a breakpoint       one #DB, DR6.B1 set, by this vCPU's DR7
+ *   a stepped user instruction on a page        restarted with TF, no #DB of the board
+ *     nobody has executed, its store there
  *   WRMSR of a non-canonical FS.base, bad PAT   one #GP(0) at the same RIP, the old value
  *   the FS.base repaired, restarted with RF     stored, RF clear
  *   #GP within the delivery of an interrupt     #GP injected, the vector back in IRR
@@ -269,6 +271,33 @@ static int watched(void)
     return 0;
 }
 
+/* A user program single-steps onto a page nobody has executed and then stores
+ * to it. Both faults restart the instruction: TF stays, the board makes no #DB,
+ * and a given-up entry or a kick in between changes nothing. */
+#define NewPage UINT64_C(0x600000)
+static void user_step(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT8,0x4cb)=3; FIELD(UINT16,Cs+2)=0x2fb; FIELD(UINT64,Flags)=0x302;
+}
+static int steps_onto_a_new_page(void)
+{
+    static const HarnessExit fetch={0x400,FINAL|0x15,NewPage,0,user_step}, store={0x400,FINAL|7,NewPage+8,0,user_step};
+    const HarnessExit plain[2]={fetch,store}, cut[3]={fetch,KICK_EXIT(0),store};
+    row=0;
+    for (kicked=0;kicked<2;++kicked) {
+        const unsigned exits=kicked ? 3 : 2;
+        CHECK(setup() && harness_ram(NewPage,EFI_PAGE_SIZE));
+        CHECK(run(kicked ? cut : plain,exits,kicked ? 1 : -1));
+        CHECK(served(exits) && kicks==(unsigned)kicked);
+        for (unsigned n=1;n<=exits;++n)
+            CHECK(!at[n].event && at[n].rip==RIP1 && at[n].flags==0x302 && at[n].dr6==0xffff0ff0u);
+        const UINT64 table=stock_dxe_window_find(NewPage);
+        CHECK(table && (w01_table(arena,table)[(NewPage>>12)&511]&~UINT64_C(0x60))==((stock_ram.backing_pa+NewPage)|7));
+    }
+    return 0;
+}
+
 /* A value the board refuses: #GP(0) at the same RIP and the old value. The
  * repaired write restarts with RF set and is stored. */
 static int refused(void)
@@ -335,7 +364,7 @@ static int own_registers(void)
 
 int main(void)
 {
-    if (halts() || stepped() || watched() || refused() || interrupted_delivery() || own_registers()) return 1;
-    puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, a data breakpoint, refused MSR values, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
+    if (halts() || stepped() || watched() || steps_onto_a_new_page() || refused() || interrupted_delivery() || own_registers()) return 1;
+    puts("stock run vcpu1: PASS (exits of vCPU 1 of 2: HLT, stepped CPUID, IN, APIC and flash store, a data breakpoint, a user step onto a new page, refused MSR values, TSC_AUX, CR8, APIC ID, a cut interrupt; events kept over a given-up entry and a cut delivery; vCPU 0 unchanged)");
     return 0;
 }

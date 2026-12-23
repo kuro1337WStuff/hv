@@ -18,6 +18,19 @@
  * C001_0000h-C001_003Fh are stored unchecked too; they are Slot rows,
  * software storage that no hardware register is loaded from.
  *
+ * DebugCtl (1D9h) and the four branch records (1DBh-1DEh; vol. 2 §13.1.1.6
+ * and §13.1.1.7, pp. 861-863). DebugCtl keeps LBR (bit 0) and BTF (bit 1)
+ * per vCPU, zero after RESET (Table A-5, p. 1233) and unchanged by INIT
+ * (Table 14-1, p. 966). A 1 in bits 6:3, which must be zero, is #GP(0)
+ * (Table 8-6, p. 720; vol. 3 p. 1842). Bits 63:13 and 10:7 read as zero
+ * whatever was written (RAZ: Figure 13-4, p. 455). So do 12, 11 and 2 here,
+ * because the virtual CPU reports neither LbrAndPmcFreeze
+ * (Fn8000_0022_EAX[2]) nor BUSLOCKTRAP (Fn0000_0007_ECX[24]); the manual
+ * does not say what writing an unsupported one does. The records are
+ * read-only (p. 863), so WRMSR is #GP(0).
+ * Limits: the two bits are storage only. No branch is recorded, the records
+ * read 0, and with BTF set RFLAGS.TF still traps after every instruction.
+ *
  * Two limits. The HV:MSR:DENIED line of a refused value shows RCX and RAX,
  * not RDX, the half that makes an address non-canonical; its marker, and so
  * its log throttle, is the one of the Gp rows. Nothing forces a new address
@@ -48,6 +61,8 @@ typedef enum {
  * Store:  (EDX:EAX & value-mask) replaces the backing value.
  * Canonical: Store, of a canonical 48-bit address only; any other value is
  *         #GP(0) and changes nothing.
+ * DebugCtl: Store, of a value without a 1 in STOCK_MSR_DEBUGCTL_MBZ only;
+ *         any other value is #GP(0) and changes nothing.
  * Pat:    Store, of a value stock_msr_pat_legal() accepts only; any other
  *         value is #GP(0) and changes nothing.
  * Ignore: accepted and dropped (the base's behaviour for capability and
@@ -56,8 +71,14 @@ typedef enum {
  * Same:   Const rows only. A write of exactly the value the writing vCPU
  *         reads changes nothing and is accepted; any other value is the same
  *         containment stop as Stop, except that an APIC_BASE value with a bit
- *         of STOCK_APIC_BASE_MBZ is #GP(0). */
-typedef enum { StockMsrWriteStore, StockMsrWriteCanonical, StockMsrWritePat, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame } StockMsrWrite;
+ *         of STOCK_APIC_BASE_MBZ is #GP(0).
+ * ReadOnly: Const rows only. Every write is #GP(0) and changes nothing. */
+typedef enum { StockMsrWriteStore, StockMsrWriteCanonical, StockMsrWriteDebugCtl, StockMsrWritePat, StockMsrWriteIgnore, StockMsrWriteStop, StockMsrWriteSame, StockMsrWriteReadOnly } StockMsrWrite;
+
+/** DebugCtl bits: LBR and BTF, which the board keeps, and the bits 6:3 that
+ * must be zero (APM vol. 2 Figure 13-4, p. 862). */
+#define STOCK_MSR_DEBUGCTL_KEPT UINT64_C(0x3)
+#define STOCK_MSR_DEBUGCTL_MBZ UINT64_C(0x78)
 
 /** Is every PA field of `pat` one of UC 0, WC 1, WT 4, WP 5, WB 6, UC- 7,
  * with the reserved bits 7:3 of its byte zero? APM vol. 2 §7.8.1 Table 7-9:
@@ -81,6 +102,7 @@ enum {
     StockMsrSlotVmCr,
     StockMsrSlotTscAux,
     StockMsrSlotTscBias,                        /* guest TSC minus reference-derived TSC */
+    StockMsrSlotDebugCtl,                       /* LBR and BTF; cleared by stock_msr_event_entered() */
     StockMsrSlotCount
 };
 typedef struct {
@@ -90,6 +112,20 @@ typedef struct {
     uint32_t same_msr;
 #endif
 } StockMsrBank;
+
+/** The coming VMRUN injects `event` (an EVENTINJ image; 0 for none). A #DB
+ * clears DebugCtl.LBR and DebugCtl.BTF (APM vol. 2 §13.1.6.1, p. 873;
+ * §13.1.6.2, p. 874); any other event leaves the bank alone. Every #DB the
+ * board delivers passes here: a reflected one, the single-step trap of a
+ * completed instruction, and one whose delivery was interrupted.
+ * Limit: a #DB the processor delivers without an exit clears nothing. That
+ * is the #DB of INT1, which is outside the #DB intercept (§15.12.2,
+ * p. 1004). */
+static inline void stock_msr_event_entered(StockMsrBank *bank, uint64_t event)
+{
+    /* V, type 3 (exception), vector 1 (§15.20, Figure 15-5) */
+    if ((event&0x800007ffu)==0x80000301u) bank->slot[StockMsrSlotDebugCtl]=0;
+}
 
 /** Number of accepted same-value writes that get a serial line. */
 enum { StockMsrSameLogLimit=4 };
@@ -129,7 +165,9 @@ typedef struct {
 #define STOCK_MSR_ALL (~UINT64_C(0))
 /* Ascending and disjoint. Derived from what base c26ac33 answered during the
  * proven Windows boot (stock_cpu_exit / stock_run_vcpu); the four Gp rows
- * are additions that name registers of features the virtual CPU lacks. */
+ * are additions that name registers of features the virtual CPU lacks, and
+ * 1D9h and 1DBh-1DEh are additions for a kernel that uses them on any AMD
+ * processor when a debugger sets DR7 bit 8 or 9. */
 static const StockMsrRow stock_msr_rows[]={
     {0x00000010u,0x00000010u,StockMsrTsc,  StockMsrWriteStore, StockMsrSlotTscBias,0,"TSC"},
     /* xAPIC on at FEE0_0000h; BSP on vCPU 0 only. Windows was observed
@@ -144,6 +182,8 @@ static const StockMsrRow stock_msr_rows[]={
     {0x00000179u,0x00000179u,StockMsrConst,StockMsrWriteIgnore,0,0,"MCG_CAP"},
     {0x0000017au,0x0000017au,StockMsrConst,StockMsrWriteIgnore,0,0,"MCG_STATUS"},
     {0x0000017bu,0x0000017bu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMcgCtl,STOCK_MSR_ALL,"MCG_CTL"},
+    {0x000001d9u,0x000001d9u,StockMsrSlot, StockMsrWriteDebugCtl,StockMsrSlotDebugCtl,STOCK_MSR_DEBUGCTL_KEPT,"DebugCtl"},
+    {0x000001dbu,0x000001deu,StockMsrConst,StockMsrWriteReadOnly,0,0,"branch records"},
     {0x00000200u,0x00000276u,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMtrr,STOCK_MSR_ALL,"MTRR"},
     {0x00000277u,0x00000277u,StockMsrVmcb, StockMsrWritePat, 0x668,STOCK_MSR_ALL,"PAT"},          /* G_PAT */
     {0x00000278u,0x000002ffu,StockMsrSlot, StockMsrWriteStore, StockMsrSlotMtrr+0x78,STOCK_MSR_ALL,"MTRR"},

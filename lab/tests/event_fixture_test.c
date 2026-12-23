@@ -26,8 +26,8 @@
  *    line for both saved-RIP readings and for every pair that must not
  *    drop the event, unreadable bytes included;
  *  - the single-step trap as an intercepted #DB that is injected once, and
- *    why the fixture cannot interrupt that delivery (the write owner
- *    refuses a fault taken with RFLAGS.TF set);
+ *    again, once, when a store fault with RFLAGS.TF still set interrupts
+ *    its delivery;
  *  - the task priority cases: no entry intercepts CR8 except the one that
  *    follows a store of a sub-class to the xAPIC TPR, whose CR8 write is
  *    emulated and clears it; the xAPIC loads of the blob return what an
@@ -722,21 +722,18 @@ static int run(void)
     CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1);
     CHECK(FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2 && (STOCK_POLICY_VECTOR2&2u) && FIELD(UINT64,Dr6)==0xffff4ff0u);
-    /* Were that delivery interrupted on an armed page, the event layer
-     * would queue the same image once more, as its own event. But the
-     * fault is taken with TF still set in the saved RFLAGS, and the lazy
-     * write owner refuses that state: the board's NESTED PAGE FAULT stop.
-     * This is why the fixture steps on a writable stack. With TF clear the
-     * same fault is repaired. */
+    /* Were that delivery interrupted on an armed page, the fault would be
+     * taken with TF still set in the saved RFLAGS. The lazy write owner
+     * repairs the page, leaves TF alone, and the same image is injected
+     * once more: no second #DB is made for the restart. */
     {
 #if HV_DBG_EVENT
       const UINT64 reinjected=ev.reinjected;
 #endif
-      CHECK(!strcmp(push_fault(6,CODE+STEP_AT+1,0x80000301u),"NESTED PAGE FAULT") && int1_verdict==StockInt1None);
-      CHECK(ev.queued==0x80000301u && !writable(TRAP(6)));
+      CHECK(!strcmp(push_fault(6,CODE+STEP_AT+1,0x80000301u),"lazy write") && int1_verdict==StockInt1None);
+      CHECK(ev.queued==0x80000301u && writable(TRAP(6)) && FIELD(UINT64,Flags)==0x102 && FIELD(UINT64,Dr6)==0xffff4ff0u);
       HV_LOG_EVENT( CHECK(ev.reinjected==reinjected+1); );
-      FIELD(UINT64,Flags)=2; CHECK(took("lazy write") && writable(TRAP(6)));
-      CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u); }
+      CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1 && !ev.queued); }
     /* An INT1 in the entry that injected a #DB, at another RIP: decided like
      * any other, so with F1h at its saved RIP it executes again. */
     { const UINT64 at=TRAP(4)+0x800;

@@ -499,9 +499,9 @@ rem                   every part must fail with LOST. The negative must fail
 rem                   each part by its own name; only SHADOW may print
 rem                   NOTSHOWN instead. In fexit-events-lost the board's own
 rem                   timer is dead behind its self-test: every part must
-rem                   fail with LOST, and HV:FEXIT:TOTAL must count the lost
-rem                   interrupts. A probe word: not with another one, a
-rem                   fixture guest, a fault word or smp.
+rem                   fail with LOST, and HV:FEXIT:TOTAL (+counters) must
+rem                   count the lost interrupts. A probe word: not with
+rem                   another one, a fixture guest, a fault word or smp.
 rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
 rem component: no preset turns it on. It combines with every other word except
 rem +smp2, and so not with a multiprocessor fixture: its rules are written for

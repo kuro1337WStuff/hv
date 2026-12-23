@@ -108,10 +108,12 @@ typedef struct {
     unsigned index;
     /** Software storage of the MSRs the contract emulates from memory
      * (stock_msr_rows, backing Slot): MTRR, MCG_CTL, VM_CR, the C001_00xx
-     * rows, TSC_AUX, and the TSC bias (StockMsrSlotTscBias: guest TSC minus
-     * the reference-derived TSC, set by a guest write of MSR 10h). Written
-     * by stock_exit_msr() on this vCPU's own MSR exits only. Cold: all
-     * zero, so the guest TSC starts at the reference-derived value. */
+     * rows, TSC_AUX, DebugCtl, and the TSC bias (StockMsrSlotTscBias: guest
+     * TSC minus the reference-derived TSC, set by a guest write of MSR 10h).
+     * Written by stock_exit_msr() on this vCPU's own MSR exits, and DebugCtl
+     * also by stock_msr_event_entered(), which clears it at an entry that
+     * injects a #DB. Cold: all zero, so the guest TSC starts at the
+     * reference-derived value. */
     StockMsrBank msr;
     /** Retry record of the nested-page-fault classifier (stock_npt_fault.h):
      * the address and RIP of the one spurious or unexplained fault of this

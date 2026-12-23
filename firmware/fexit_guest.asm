@@ -865,7 +865,7 @@ FxStepTable LABEL DWORD
 FxCodeEnd LABEL BYTE
 FxEnd LABEL BYTE
 ; One page, fetched at FxStart: no part meets the nested page fault of a first
-; fetch, which the board refuses with RFLAGS.TF set (stock_lazy_long_profile).
+; fetch, an exit its count does not expect.
 IF (FxEnd - FxStart) GT 1000h
     .ERR <FEXIT GUEST TOO LARGE: FxStart to FxEnd must fit into one page>
 ENDIF

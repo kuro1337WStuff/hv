@@ -286,6 +286,36 @@ static int real_time_clock(void)
     return 0;
 }
 
+/* DebugCtl at each entry, with the event the entry injects. A #DB clears LBR
+ * and BTF (AMD APM vol. 2 pp. 873-874), whether the board queued it for a
+ * completed instruction or reflects one; a #UD clears nothing. */
+static struct { UINT64 debugctl; UINT32 event; } at_entry[8];
+static void look_at_debugctl(unsigned n)
+{
+    UINT8 *vmcb=page;
+    if (n<8) { at_entry[n].debugctl=vcpu.msr.slot[StockMsrSlotDebugCtl]; at_entry[n].event=FIELD(UINT32,0xa8); }
+}
+static void set_debugctl(UINT8 *vmcb, UINT64 *frame)
+{
+    FIELD(UINT64,Flags)=2;
+    *stock_cpu_gpr(vmcb,frame,1)=0x1d9; *stock_cpu_gpr(vmcb,frame,0)=3; *stock_cpu_gpr(vmcb,frame,2)=0;
+}
+static void cpuid_with_tf(UINT8 *vmcb, UINT64 *frame) { cpuid0(vmcb,frame); FIELD(UINT64,Flags)=0x102; }
+static int debugctl_and_db(void)
+{
+    static const HarnessExit script[6]={{0x7c,1,0,2,set_debugctl},{0x72,0,0,2,cpuid_with_tf},
+        {0x7c,1,0,2,set_debugctl},{0x41,0,0,0,0},{0x7c,1,0,2,set_debugctl},{0x46,0,0,0,0}};
+    static const struct { UINT64 debugctl; UINT32 event; } want[7]={
+        {0,0},{3,0},{0,0x80000301u},{3,0},{0,0x80000301u},{3,0},{3,0x80000306u}};
+    CHECK(fresh());
+    harness_on_entry=look_at_debugctl;
+    const char *stop=harness_run(&board,&cpu,&vcpu,script,6);
+    harness_on_entry=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==7);
+    for (unsigned i=0;i<7;++i) CHECK(at_entry[i].debugctl==want[i].debugctl && at_entry[i].event==want[i].event);
+    return 0;
+}
+
 /* A vCPU that stock_vcpu_ready() has not prepared is refused by name. */
 static int not_ready(void)
 {
@@ -306,7 +336,8 @@ int main(void)
     CHECK(!booking_first());
     CHECK(!debug_registers());
     CHECK(!real_time_clock());
+    CHECK(!debugctl_and_db());
     CHECK(!not_ready());
-    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer; the guest's real-time clock on the board clock and under the lock)");
+    puts("stock run loop: PASS (board clock to the guest TSC and the devices; a backwards source stops at an exit and in the halted vCPU's poll; the lock free in the guest and held after it, no clock read for a free lock; one stop, and no entry after it; the inbox merged before the entry and after the booking; a stop raised while the guest runs; the exit booked before the clock sample and the timer; the guest's real-time clock on the board clock and under the lock; a #DB clears DebugCtl)");
     return 0;
 }

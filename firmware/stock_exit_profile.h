@@ -659,6 +659,9 @@ static inline int stock_xprof_wire(UINT64 data, UINT64 rdx, UINT64 r8, UINT64 to
     } while (0)
 #define STOCK_XPROF_EXIT(timeline,exitcode) \
     stock_xprof_exit((timeline), (exitcode), __rdtsc())
+/* EXIT for an exit whose work began before the hook, at `tsc`. */
+#define STOCK_XPROF_EXIT_AT(timeline,exitcode,tsc) \
+    stock_xprof_exit((timeline), (exitcode), (tsc))
 #define STOCK_XPROF_STOP(timeline) \
     stock_xprof_dump(&stock_xprof_latch.board, (timeline), stock_wire_stats.exits, STOCK_XPROF_MARK_STOP, \
                      stock_uart, stock_uart_hex)
@@ -688,6 +691,7 @@ typedef struct StockXprofTimeline StockXprofTimeline; /* never defined: only a n
 #define STOCK_XPROF_OF(vcpu) ((void)(vcpu),(StockXprofTimeline *)0)
 #define STOCK_XPROF_ENTER(timeline,reference) ((void)0)
 #define STOCK_XPROF_EXIT(timeline,exitcode) ((void)0)
+#define STOCK_XPROF_EXIT_AT(timeline,exitcode,tsc) ((void)(tsc))
 #define STOCK_XPROF_STOP(timeline) ((void)0)
 #define STOCK_XPROF_BOARD(table,count) ((void)(table), (void)(count))
 #define STOCK_XPROF_TSC() 0ull

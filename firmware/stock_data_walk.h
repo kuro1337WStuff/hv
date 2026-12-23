@@ -53,11 +53,18 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  *
  * Accepted: 64-bit code at CPL 0, 64-bit or compatibility code at CPL 3
  * (WoW64); long mode with paging; CR4 inside the stock set, PAE on; RFLAGS
- * without TF and VM (RF is consumed by the re-execution). Breakpoints in DR7
- * are no matter: the instruction meets them when it executes again, and an
+ * without VM (RF is consumed by the re-execution). Breakpoints in DR7 are no
+ * matter: the instruction meets them when it executes again, and an
  * instruction breakpoint already reported stays quiet as long as the saved
  * RF is still 1 (seen on VMware in trial 325, INSN-PAGE; the manual does not
  * say which RF #VMEXIT saves).
+ *
+ * RFLAGS.TF: accepted. Nothing has retired, so no trap is due yet, and VMRUN
+ * with TF set traps after the first guest instruction, not before it (AMD64
+ * APM Vol. 2, 24593 Rev. 3.46, §15.5.1, physical p. 990): the restarted
+ * instruction gives the one #DB it owes. If the fault interrupted the delivery
+ * of an event, the next entry injects that event again. A #DB is one of those:
+ * its handler is entered with TF clear (§13.1.4, physical p. 872).
  *
  * Interrupt shadow (VMCB 068h bit 0; AMD64 APM Vol. 2 §15.21.5, Appendix B
  * Table B-1): accepted when the exit interrupted no event delivery.
@@ -99,12 +106,12 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  *    the event layer lets re-execute would be a plain restart; it is
  *    refused all the same, conservatively: this check does not look at the
  *    event type;
- *  - TF, VM, and every mode outside the list above, unchanged.
- * Two other gates test the shadow and keep refusing it:
+ *  - VM, and every mode outside the list above.
+ * Two other gates test the shadow and TF and refuse both:
  * stock_plain_long_mode (the PEI image and shadow admissions) and
  * stock_restart_long_mode above (the two image owners of
  * stock_dxe_admit.h, which restart like the lazy owners; a fault it refuses
- * for the shadow goes on to the lazy owners). The owners that complete an
+ * for either goes on to the lazy owners). The owners that complete an
  * instruction accept it (stock_completing_long_mode above,
  * stock_cpu_insn_gate in stock_cpu_exit.h) and end it with the instruction
  * (stock_event_insn_done). Nothing is said here about handlers behind none
@@ -119,7 +126,7 @@ static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
     BOOLEAN shadow=(FIELD(UINT32,0x68)&1)!=0, delivering=(FIELD(UINT32,0x88)&(1u<<31))!=0;
     return mode_ok && (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull &&
         (FIELD(UINT64,GuestEfer)&(1u<<10)) && !(FIELD(UINT64,Cr4)&~(UINT64)STOCK_CPU_CR4) &&
-        (FIELD(UINT64,Cr4)&0x20) && !(FIELD(UINT64,Flags)&0x20100u) &&
+        (FIELD(UINT64,Cr4)&0x20) && !(FIELD(UINT64,Flags)&0x20000u) &&
         !(shadow && delivering);
 }
 

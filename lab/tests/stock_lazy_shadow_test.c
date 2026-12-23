@@ -25,11 +25,14 @@
  *    describe that later exit, not the retired access;
  *  - an xAPIC access that itself crosses the page boundary is admitted and
  *    then emulated (MMIO-WRITE, MMIO-READ);
+ *  - a single-stepped instruction that takes either fault, at CPL 0 and in
+ *    64-bit and compatibility code at CPL 3, restarts with RFLAGS.TF as it
+ *    was and without a #DB of the board;
  *  - what stays a stop: a shadow together with an interrupted delivery
  *    (EXITINTINFO valid, also for an event that would only re-execute),
- *    TF, VM, a mode outside
- *    the profile, an emulated xAPIC access inside a shadow, and a fetch
- *    from a page that is not DRAM or that policy never makes executable.
+ *    VM, a mode outside the profile, an emulated xAPIC access inside a
+ *    shadow, and a fetch from a page that is not DRAM or that policy never
+ *    makes executable.
  * The VMCB is not a page of the control arena: the owners and the per-entry
  * gate must reach the arena through its own base, and the arena's first page,
  * poisoned, must stay as it was.
@@ -362,7 +365,7 @@ static int run(void)
       snprintf(want,sizeof want,"HV:EVT:FIXTURE:MODE=0000000000000003:RIP=%016llX:",(unsigned long long)CODE);
       CHECK((strstr(serial,want)!=NULL)==HV_DBG_EVENT); }
     CHECK(*stock_cpu_gpr(vmcb,frame,1)==EF_MODE_STI && *stock_cpu_gpr(vmcb,frame,6)==TRAP(0));
-    CHECK(*stock_cpu_gpr(vmcb,frame,7)>=Stubs+1); /* six boundaries: seven trap pages */
+    CHECK(*stock_cpu_gpr(vmcb,frame,7)>=Stubs+3); /* six boundaries: seven trap pages, and two for the STEP cases */
     CHECK(stock_lazy_long_profile(vmcb) && stock_plain_long_mode(vmcb));
 
     /* The guest's first fetch, then its copy of the stubs: every trap page
@@ -478,6 +481,24 @@ static int run(void)
       CHECK(apic_store(0xb0,0) && !vapic.isr[2] && !ev.armed);
       CHECK(apic_store(0x320,0x10000) && !stock_apic_deadline(&vapic)); } /* as efs_halt leaves it */
 
+    /* ---- Single step: the first fetch from a page, then a store to it. The
+     * instruction has not retired, so its trap is still the processor's to
+     * raise: TF and DR6 stay and nothing is injected. ---- */
+    { static const struct { UINT8 cpl; UINT16 cs; } from[]={{0,0x29b},{3,0x2fb},{3,0x4fb}};
+      const UINT64 dr6=FIELD(UINT64,Dr6);
+      for (unsigned i=0;i<sizeof(from)/sizeof(from[0]);++i) {
+          const UINT64 page=EF_G_BASE+0x140000+(UINT64)i*EF_PAGE, rip=page-5;
+          CHECK(fresh(page));
+          for (unsigned store=0;store<2;++store) {
+              npf(store?WRITE_FAULT:EXEC_FAULT,page,rip,FALSE,0);
+              FIELD(UINT64,Flags)=0x346; FIELD(UINT8,0x4cb)=from[i].cpl; FIELD(UINT16,Cs+2)=from[i].cs;
+              CHECK(!strcmp(exit_and_enter(),store?"lazy write":"lazy exec"));
+              CHECK(store ? writable(page) && executable(page) : admitted(page));
+              CHECK(restarts(rip,FALSE) && FIELD(UINT64,Flags)==0x346 && FIELD(UINT64,Dr6)==dr6);
+          }
+      }
+      FIELD(UINT8,0x4cb)=0; FIELD(UINT16,Cs+2)=0x29b; }
+
     /* ---- What stays a stop. Each is tried on a page never fetched from
      * and must leave the nested table, RIP and the counters alone. ---- */
     { const UINT64 page=EF_G_BASE+0x102000, rip=EF_G_BASE+0x101ffb;
@@ -496,8 +517,7 @@ static int run(void)
        * too, conservatively. */
       REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000b0eu,FIELD(UINT64,ExitIntInfo)=0);
       REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000441u,FIELD(UINT64,ExitIntInfo)=0);
-      /* Single step, virtual-8086 flag: as without a shadow. */
-      REFUSED(FIELD(UINT64,Flags)|=0x100,(void)0);
+      /* Virtual-8086 flag: as without a shadow. */
       REFUSED(FIELD(UINT64,Flags)|=0x20000,(void)0);
       /* Modes outside the profile: CR4 with a bit the board does not run
        * (SMEP), compatibility code at CPL 0, CPL 1, paging off. */
@@ -622,7 +642,7 @@ static int run(void)
 
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
-    CHECK(BLOB_BYTES<=EF_BLOB_MAX && BLOB[0]==0xfc && GATE_COUNT==2);
+    CHECK(BLOB_BYTES<=EF_BLOB_MAX && BLOB[0]==0xfc && GATE_COUNT==3);
     /* After CLD the blob calls its touch pass (event_guest.asm, "Size"):
      * the last routine of its code, right before the stubs. This blob has
      * no touch point today, so the pass is the RET alone, and that is
@@ -634,6 +654,7 @@ static int run(void)
       const size_t pass=(size_t)(6+rel);
       CHECK(pass>6 && pass<EF_PAGE && BLOB[pass]==0xc3 && BLOB+pass+1==EfStiStubs); }
     CHECK(GATES[0].vector==TimerVector && GATES[1].vector==EF_GATE_DEFAULT && GATES[0].offset!=GATES[1].offset);
+    CHECK(GATES[2].vector==1 && GATES[2].offset!=GATES[1].offset);
     CHECK(!memcmp(EfStiStubs,stub,sizeof stub) && EfStiStubs+sizeof stub<=EfStiEnd);
     CHECK(!memcmp(EfStiStoreSite-1,store_insn,sizeof store_insn));
     /* The timer handler ends with the EOI store and IRETQ (48 CF); the
