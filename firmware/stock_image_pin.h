@@ -21,7 +21,7 @@
 
 /** One image of the pinned firmware as its file holds it. */
 typedef struct {
-    UINT32 bytes;       /**< SizeOfImage */
+    UINT32 bytes;       /**< SizeOfImage, a multiple of 64 (stock_pei_layout.py requires it) */
     UINT32 entry;       /**< AddressOfEntryPoint, relative to the image */
     UINT64 preferred;   /**< ImageBase of the file */
     UINT32 core;        /**< 1: the DXE core, 0: a PEI module */
@@ -42,16 +42,16 @@ typedef struct {
 static UINT32 stock_image_u32(const UINT8 *p) { return *(const UINT32 *)p; }
 
 /** Read the header of the image at `m`.
- * @param room bytes readable at `m`, at least one page, below 4 GiB.
- * @return FALSE for anything but an AMD64 PE32+ image whose headers end in the
- *         first page, whose sections and relocation directory lie inside
- *         SizeOfImage <= room, whose length is a multiple of 64 and whose code
- *         is one run of pages that holds the entry point. */
+ * @param room bytes readable at `m`, at least one page.
+ * @return FALSE for anything but an AMD64 PE32+ image whose sections and
+ *         relocation directory lie behind the headers and inside SizeOfImage
+ *         <= room, and whose code is one run of pages that holds the entry
+ *         point. */
 static BOOLEAN stock_image_shape(const UINT8 *m, UINT64 room, StockImageShape *s)
 {
-    if (room<0x1000 || room>>32 || m[0]!='M' || m[1]!='Z') return FALSE;
+    if (m[0]!='M' || m[1]!='Z') return FALSE;
     const UINT32 pe=stock_image_u32(m+0x3c);
-    if (pe<0x40 || pe>0x1000-(24+240)) return FALSE;
+    if (pe>0x1000-(24+240)) return FALSE;
     const UINT8 *file=m+pe+4, *opt=m+pe+24, *section=opt+240;
     const UINT32 sections=*(const UINT16 *)(file+2);
     if (stock_image_u32(m+pe)!=0x4550 || *(const UINT16 *)file!=0x8664 || *(const UINT16 *)(file+16)!=240 ||
@@ -59,14 +59,14 @@ static BOOLEAN stock_image_shape(const UINT8 *m, UINT64 room, StockImageShape *s
     s->bytes=stock_image_u32(opt+56); s->entry=stock_image_u32(opt+16); s->headers=stock_image_u32(opt+60);
     s->image_base=pe+24+24; s->reloc=stock_image_u32(opt+152);
     const UINT32 table=stock_image_u32(opt+156);
-    if (!sections || s->headers>0x1000 || pe+24+240+40*sections>s->headers || s->bytes<s->headers || s->bytes>room ||
-        (s->bytes&63) || s->reloc<s->headers || table>s->bytes || s->reloc>s->bytes-table) return FALSE;
+    if (pe+24+240+40*sections>s->headers || s->bytes>room ||
+        s->reloc<s->headers || table>s->bytes || s->reloc>s->bytes-table) return FALSE;
     s->reloc_end=s->reloc+table; s->exec=s->exec_end=0;
     BOOLEAN entered=FALSE;
     for (UINT32 i=0;i<sections;++i,section+=40) {
         const UINT32 size=stock_image_u32(section+8), at=stock_image_u32(section+12);
         if (at<s->headers || size>s->bytes || at>s->bytes-size) return FALSE;
-        if (!size || !(stock_image_u32(section+36)&0x20000000u)) continue; /* IMAGE_SCN_MEM_EXECUTE */
+        if (!(stock_image_u32(section+36)&0x20000000u)) continue; /* IMAGE_SCN_MEM_EXECUTE */
         const UINT32 first=at&~0xfffu, end=(at+size+0xfff)&~0xfffu;
         if (!s->exec_end) s->exec=first;
         else if (first<s->exec || first>s->exec_end) return FALSE;
@@ -98,7 +98,7 @@ static int stock_image_next_fixup(const UINT8 *m, const StockImageShape *s, Stoc
         const UINT32 entry=*(const UINT16 *)(m+f->at), offset=entry&0xfff;
         f->at+=2;
         if (!(entry>>12)) continue; /* IMAGE_REL_BASED_ABSOLUTE: padding */
-        if (entry>>12!=10 || f->page>=s->reloc || f->page+offset<f->floor || f->page+offset>s->reloc-8) return -1;
+        if (entry>>12!=10 || f->page+offset<f->floor || f->page+offset>s->reloc-8) return -1;
         *fixup=f->page+offset; f->floor=*fixup+8;
         return 1;
     }
@@ -107,7 +107,6 @@ static int stock_image_next_fixup(const UINT8 *m, const StockImageShape *s, Stoc
 /** Whether the image at `m`, loaded at guest-physical `base`, is the pinned
  * file. Hashes in blocks of 64 bytes and puts the file's value in place of
  * each relocated word on the way, so the image is neither copied nor changed.
- * SHA-256: FIPS 180-4 §5.1.1, §5.3.3, §6.2.
  * @param s shape of the same image, from stock_image_shape(). */
 static BOOLEAN stock_image_matches(const UINT8 *m, const StockImageShape *s, UINT64 base, const StockImagePin *pin)
 {

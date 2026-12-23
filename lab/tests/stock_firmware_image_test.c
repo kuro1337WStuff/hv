@@ -16,7 +16,13 @@
  * Windows and MSVC only (VirtualAlloc; #pragma include_alias).
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_firmware_image_test.c /Fobuild\stock_firmware_image_test.obj /Febuild\stock_firmware_image_test.exe
  * Also with /DHV_BUILD_DEBUG=0, and both again with /DHV_FAULT_DXE_CORE=1: the
- * dxe-core-changed image, where only injected() runs. */
+ * dxe-core-changed image, where only injected() runs. With /DHV_STOCK_SMP=1 the
+ * same cases run in the board with per-processor bring-up compiled in; that
+ * needs the EDK II headers (/Ibuild\tools\edk2\MdePkg\Include
+ * /Ibuild\tools\edk2\MdePkg\Include\X64). */
+#if HV_STOCK_SMP
+#include <Uefi.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,6 +36,7 @@ enum { MEM_COMMIT=0x1000, MEM_RESERVE=0x2000, PAGE_NOACCESS=1, PAGE_READWRITE=4 
 #define HV_STOCK_UEFI 1
 #define HV_STOCK_DRAM 1
 #define HV_W01_FLASH_H /* staged flash loading: EFI protocols and build/w01_pin.h */
+#if !HV_STOCK_SMP
 #define EFI_PAGE_SIZE 4096
 #define FALSE 0
 #define TRUE 1
@@ -44,6 +51,7 @@ typedef int32_t INT32;
 typedef int64_t INT64;
 typedef struct EFI_BOOT_SERVICES EFI_BOOT_SERVICES;
 typedef struct EFI_SYSTEM_TABLE EFI_SYSTEM_TABLE;
+#endif
 
 static UINT64 test_msr(unsigned long index) { (void)index; return 0; }
 #define __readmsr(index) test_msr(index)
@@ -70,6 +78,9 @@ static UINT64 test_mtrr(UINT32 index)
 #define STOCK_NPT_CPUID(regs,leaf) test_cpuid(regs,leaf)
 
 #include "../../firmware/fixed_vmcb.h"
+#if HV_STOCK_SMP
+#include "../../firmware/stock_dram.h"
+#endif
 #include "../../firmware/q35_low_ram.h"
 #include "../../firmware/hv_sha256.h"
 static Q35LowRam stock_ram;
@@ -111,6 +122,16 @@ static void stock_ramfb_bind(StockPeiPorts *board) { (void)board; }
 static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
 void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks)
 { (void)vmcb_pa; (void)frame; (void)ext_host_pa; (void)banks; }
+#if HV_STOCK_SMP /* what stock_ap_entry.asm and vcpu_gpr.asm supply; never called here */
+void RunGprGuest(UINTN vmcb_pa, UINT64 frame[14]) { (void)vmcb_pa; (void)frame; }
+void StockApEntry(void) {}
+void StockApFault(void) {}
+void StockApLoadTables(const UINT8 *gdtr, const UINT8 *idtr, UINT16 tss) { (void)gdtr; (void)idtr; (void)tss; }
+__declspec(noreturn) void StockApPark(void) { for (;;) {} }
+__typeof__(StockApTable[0]) StockApTable[4];
+UINT32 StockApRows=4, StockApCount;
+UINT8 StockApEarlyIdtr[10];
+#endif
 #pragma warning(pop)
 
 static const char *name="-";
@@ -161,7 +182,7 @@ static void author(unsigned n, UINT32 bytes, UINT32 headers, UINT32 data, UINT32
     for (unsigned i=0;i<3;++i) { put32(s+40*i+8,at[i+1]-at[i]); put32(s+40*i+12,at[i]); put32(s+40*i+36,flags[i]); }
     UINT8 *t=m+reloc;
     for (UINT32 page=headers&~0xfffu;page<reloc;page+=0x1000) {
-        static const UINT32 offsets[4]={0x43c,0x448,0x7f9,0xe00};
+        static const UINT32 offsets[4]={0x43c,0x448,0x7fd,0xe00};
         UINT32 size=8;
         for (unsigned i=0;i<4;++i) {
             const UINT32 where=page+offsets[i];
@@ -295,15 +316,24 @@ static int cold(void)
     list_cold();
     return 1;
 }
+/* Whether the last exit reached an owner behind stock_firmware_fetch(). The
+ * last of them, stock_lazy_exec_page(), writes `stage` on every call, so a
+ * value it never writes shows whether it ran; the one before it serves the
+ * fetch itself, which rights() shows, or adds to the image registry. */
+static BOOLEAN later_owner;
 static const char *exits(StockVcpu *v, UINT64 info1, UINT64 gpa, UINT64 rip)
 {
     UINT8 *const vmcb_of=v->vmcb;
+    const unsigned images=stock_dxe_registry_count;
+    v->lazy.stage=~0ull;
     serial[0]=0;
 #define vmcb vmcb_of
     FIELD(UINT64,ExitCode)=0x400; FIELD(UINT64,Info1)=info1; FIELD(UINT64,Info2)=gpa; FIELD(UINT64,Rip)=rip;
     FIELD(UINT8,TlbControl)=0;
 #undef vmcb
-    return stock_page_exit(v->vmcb,v,&board,frame);
+    const char *stop=stock_page_exit(v->vmcb,v,&board,frame);
+    later_owner=v->lazy.stage!=~0ull || stock_dxe_registry_count!=images;
+    return stop;
 }
 /* The bench reports the page of a fetch fault, not the byte. */
 static const char *fetch(UINT64 rip) { return exits(&vcpu,FINAL|0x15,rip&~0xfffull,rip); }
@@ -331,7 +361,7 @@ static void seal_pei_core(void)
         w01_table(arena,StockShadowPt)[i]=(stock_ram.backing_pa+gpa)|(gpa>=SHADOW && gpa<SHADOW+0x8000?5ull:(W01_NX|7ull));
     }
     w01_link(arena,W01PdRam+(UINTN)(window>>30),(UINTN)((window>>21)&511),StockShadowPt);
-    w01_table(arena,StockShadowInfo)[0]=SHADOW;
+    w01_table(arena,StockShadowInfo)[0]=SHADOW; w01_table(arena,StockShadowInfo)[1]=DATA+0x2000;
 }
 static int phase(void)
 {
@@ -362,7 +392,8 @@ static int admitted(unsigned n, UINT64 base)
     }
     return FIELD(UINT8,TlbControl)==3 && stock_npt_owned(vmcb,arena,FALSE);
 }
-/* Refused under `stop` for the reason `why`: no page became executable. */
+/* Refused under `stop` for the reason `why`: no page became executable and no
+ * later owner was asked. */
 static int refused(const char *got, const char *stop, const char *why)
 {
     char tail[64];
@@ -371,7 +402,7 @@ static int refused(const char *got, const char *stop, const char *why)
         printf("stop %s\n",got?got:"none"); return 0;
     }
     for (unsigned i=0;i<HighPages;++i) if (rights(HIGH+i*4096ull)!=before[i]) return 0;
-    return !stock_pe_record(arena)->core && stock_firmware_phase(arena);
+    return !later_owner && !stock_pe_record(arena)->core && stock_firmware_phase(arena);
 }
 #define CORE_STOP "DXE CORE CONTENT"
 #define OTHER_STOP "FIRMWARE FETCH BEFORE DXE CORE"
@@ -492,6 +523,12 @@ static int described_core(void)
     CHECK(refused(fetch(entry),CORE_STOP,"SIZE"));
     name="module record entry"; CHECK(!phase()); r=place_core(base); put64(r+64,entry+1);
     CHECK(refused(fetch(entry),CORE_STOP,"MODULE RECORD"));
+    name="module record of another length than the pages"; CHECK(!phase()); r=place_core(base); put64(r+32,size+0x1000); record(base,size,3);
+    CHECK(refused(fetch(entry),CORE_STOP,"MODULE RECORD"));
+    for (unsigned at=8;at<24;at+=8) {
+        name="the core's name in a record of another kind"; CHECK(!phase()); place_core(base); r=module(base,size,entry); r[at]^=1;
+        CHECK(!fetch(entry) && admitted(core,base));
+    }
     name="two module records"; CHECK(!phase()); place_core(base); module(base,size,entry);
     CHECK(refused(fetch(entry),CORE_STOP,"MODULE RECORD"));
     name="record of another memory type"; CHECK(!phase()); place(core,base); r=place_core(base); put32(r+40,4);
@@ -511,6 +548,19 @@ static int described_core(void)
     put64(dram+TABLES+0x3000+8*((0x7fa00000ull>>21)&511),0x7f800083ull); /* the first block of the image is mapped elsewhere */
     CHECK(refused(fetch(entry_of(core,bases[2])),CORE_STOP,"TRANSLATION"));
     name="no room for the image"; CHECK(!phase()); place_core(base); stock_pe_record(arena)->count=STOCK_PE_IMAGES;
+    CHECK(refused(fetch(entry),CORE_STOP,"TABLE"));
+    name="image in the first block"; CHECK(!phase()); place_core(0x100000ull); /* split for the PC hole, by no owner of images */
+    CHECK(refused(fetch(entry_of(core,0x100000ull)),CORE_STOP,"TABLE"));
+    name="no table left for a second block"; CHECK(!phase());
+    { const unsigned n=core?0:1; const UINT64 pool=stock_dxe_next_pool;
+      place(n,MODULE_AT(n)); CHECK(!fetch(entry_of(n,MODULE_AT(n)))); /* takes the fixed table */
+      place_core(bases[2]); snapshot(); stock_dxe_next_pool=StockDxePoolPages;
+      const UINT64 *const link=&w01_table(arena,W01PdRam+1)[(bases[2]>>21)&511], was=*link;
+      const char *stop=fetch(entry_of(core,bases[2]));
+      stock_dxe_next_pool=pool; CHECK(refused(stop,CORE_STOP,"TABLE") && *link==was); /* still one large page */ }
+    name="a leaf with another frame"; CHECK(!phase());
+    { const unsigned n=core?0:1; place(n,MODULE_AT(n)); CHECK(!fetch(entry_of(n,MODULE_AT(n)))); }
+    place_core(base); w01_table(arena,StockPePt)[((base+0x3000)>>12)&511]^=0x1000; snapshot();
     CHECK(refused(fetch(entry),CORE_STOP,"TABLE"));
     name="a table without an owner"; CHECK(!phase()); place_core(base);
     for (unsigned i=0;i<512;++i) w01_table(arena,StockDxeInfo)[i]=(stock_ram.backing_pa+(base&~0x1fffffull)+i*4096ull)|W01_NX|7ull;
@@ -536,6 +586,10 @@ static int other_code(void)
             dram[base+at]^=0x40;
         }
         CHECK(!fetch(entry) && admitted(n,base));
+        for (unsigned at=48;at<64;at+=8) { /* either half of the file name differs from the core's */
+            name="PEI module with a module record of its own"; CHECK(!phase()); place(n,base); module(base,pages(n),entry)[at]^=1;
+            CHECK(!fetch(entry) && admitted(n,base) && stock_firmware_phase(arena));
+        }
         name="PEI module named as the core"; CHECK(!phase()); place(n,base); module(base,pages(n),entry);
         CHECK(refused(fetch(entry),CORE_STOP,"MODULE RECORD"));
         name="PEI module after the core was named"; CHECK(!phase()); place_core(bases[0]-0x100000); place(n,base); snapshot();
@@ -548,12 +602,37 @@ static int other_code(void)
     CHECK(refused(fetch(page+0x10),OTHER_STOP,"HEADER"));
     name="record outside DRAM"; record(page,0x80000000ull,3);
     CHECK(refused(fetch(page+0x10),OTHER_STOP,"RECORD"));
-    name="record not page aligned"; record(page+8,0x1000,3);
+    name="record that begins inside a page"; CHECK(!phase()); record(page-0xff8,0x2000,3);
     CHECK(refused(fetch(page+0x10),OTHER_STOP,"RECORD"));
-    name="list without an end"; put64(dram+DATA+0x2000+list_end,0);
+    name="record that ends inside a page"; CHECK(!phase()); record(page,0x1008,3);
+    CHECK(refused(fetch(page+0x10),OTHER_STOP,"RECORD"));
+    name="record of another kind"; CHECK(!phase()); put32(record(page,0x3000,3),0x00300003);
+    CHECK(refused(fetch(page+0x10),OTHER_STOP,"NO RECORD"));
+    /* Where its length and type would be, the next record lies. */
+    name="allocation record that ends early"; CHECK(!phase());
+    { UINT8 *q=record(page,0,0); put32(q,0x00200002); put32(q+32,0x00180004); put64(q+40,3); list_end+=8; list_seal(); }
+    CHECK(refused(fetch(page+0x10),OTHER_STOP,"NO RECORD"));
+    name="list without an end marker"; CHECK(!phase()); record(page,0x3000,3); put64(dram+DATA+0x2000+list_end,0x0008fffe);
     CHECK(refused(fetch(page+0x10),OTHER_STOP,"NO RECORD LIST"));
-    name="list with a record of length 0"; CHECK(!phase()); put32(record(page,0x1000,3),0x00000002);
-    CHECK(refused(fetch(page+0x10),OTHER_STOP,"NO RECORD LIST"));
+    /* A record length the list cannot have, with an end marker wherever a walk
+     * that followed it would look next. */
+    for (unsigned k=0;k<4;++k) {
+        static const UINT32 length[4]={0,4,12,0x100};
+        name="record of an impossible length"; CHECK(!phase()); record(page,0x3000,3);
+        UINT8 *q=dram+DATA+0x2000+list_end;
+        put64(q,0xfffe|length[k]<<16); put32(q+8,0x0008ffff); put32(q+12,0x0008ffff); put32(q+0x100,0x0008ffff);
+        list_end+=16; list_seal();
+        CHECK(refused(fetch(page+0x10),OTHER_STOP,"NO RECORD LIST"));
+    }
+    for (unsigned k=0;k<4;++k) {
+        static const char *const what[4]={"end of the list not aligned","end of the list before its first record",
+                                          "list longer than 2 MiB","end of the list on a page mapped elsewhere"};
+        name=what[k]; CHECK(!phase()); record(page,0x3000,3);
+        const UINT64 list=DATA+0x2000, last[4]={list+list_end+4,list,list+0x200000,0x600000};
+        if (k==3) put64(dram+TABLES+0x2000+8*3,0x800083);
+        put64(dram+list+48,last[k]);
+        CHECK(refused(fetch(page+0x10),OTHER_STOP,"NO RECORD LIST"));
+    }
     name="no list"; put64(dram+DATA+0x100,0);
     CHECK(refused(fetch(page+0x10),OTHER_STOP,"NO RECORD LIST"));
     name="PEI core not sealed"; CHECK(cold() && enter_volume()); snapshot(); place_core(bases[0]);
@@ -680,42 +759,149 @@ static int regranted(void)
     return 0;
 }
 
+/* What an owner of start pages is told: the pages of images, loaded or
+ * admitted, and no other page. */
+static int image_pages(void)
+{
+#define OF_IMAGE(gpa) stock_firmware_image_page(arena,stock_image_pins,Pins,gpa)
+    const unsigned n=core?0:1;
+    const UINT64 module_at=MODULE_AT(n), last=module_at+pages(n)-0x1000, base=bases[2], start=0x7fb00000ull, end=base+pages(core)-0x1000;
+    name="image pages before the PEI core is sealed"; CHECK(cold() && enter_volume()); place_core(base);
+    CHECK(stock_firmware_phase(arena) && !OF_IMAGE(base) && !OF_IMAGE(SHADOW));
+    name="image pages while the phase lasts"; CHECK(!phase());
+    CHECK(OF_IMAGE(SHADOW) && OF_IMAGE(SHADOW+0x7000) && !OF_IMAGE(SHADOW+0x8000) && !OF_IMAGE(SHADOW-0x1000));
+    CHECK(!OF_IMAGE(module_at) && !OF_IMAGE(start));
+    record(start,0x1000,3); record(start+0x1000,0x1000,4); memcpy(dram+start+0x1000,"MZ",2); memcpy(dram+start,"\xfa\x5a",2);
+    CHECK(!OF_IMAGE(start) && !OF_IMAGE(start+0x1000)); /* a start page, and data that looks like an image */
+    memcpy(dram+start,"M\x5b",2); CHECK(!OF_IMAGE(start)); memcpy(dram+start,"\xfa\x5a",2);
+    place(n,module_at);
+    CHECK(OF_IMAGE(module_at) && OF_IMAGE(last) && !OF_IMAGE(module_at-0x1000) && !OF_IMAGE(last+0x1000));
+    place_core(base); dram[base]=0; /* named by its module record, whatever its bytes are */
+    CHECK(OF_IMAGE(base) && OF_IMAGE(end) && !OF_IMAGE(base-0x1000) && !OF_IMAGE(end+0x1000));
+    dram[base]='M';
+    name="image pages with a list that cannot be read";
+    { const UINT64 list=DATA+0x2000;
+      put64(dram+list+48,0); CHECK(OF_IMAGE(start) && OF_IMAGE(0x1000)); list_seal();
+      put64(dram+list+list_end,0); CHECK(OF_IMAGE(start)); list_seal(); CHECK(!OF_IMAGE(start));
+      /* The same records at an address no list has, and in a list that ends behind DRAM. */
+      const UINT64 at[2]={DATA+0x8004,HIGH+HighPages*4096ull-0x800}, ends[2]={at[0]+list_end+4,HIGH+HighPages*4096ull};
+      for (unsigned k=0;k<2;++k) {
+          memcpy(dram+at[k],dram+list,list_end+8); put64(dram+at[k]+48,ends[k]);
+          w01_table(arena,StockShadowInfo)[1]=at[k]; CHECK(OF_IMAGE(start));
+      }
+      w01_table(arena,StockShadowInfo)[1]=list; CHECK(!OF_IMAGE(start)); }
+    name="image pages after the phase"; CHECK(!fetch(entry_of(core,base)) && !stock_firmware_phase(arena));
+    CHECK(OF_IMAGE(base) && OF_IMAGE(end) && !OF_IMAGE(end+0x1000) && OF_IMAGE(SHADOW) && !OF_IMAGE(module_at));
+    name="image pages, admitted module"; CHECK(!phase()); place(n,module_at);
+    CHECK(!fetch(entry_of(n,module_at))); put64(dram+DATA+0x2000+48,0);
+    CHECK(OF_IMAGE(module_at) && OF_IMAGE(last));
+    /* A record without room for a file name; the next one begins with the
+     * bytes the name has. */
+    name="image pages, record too short for a file name"; CHECK(!phase());
+    { static const UINT8 header[8]={4,0,24};
+      StockImagePin own=stock_image_pins[core];
+      UINT8 *r=module(start,0x1000,0);
+      memcpy(own.name,header,8); memcpy(r+48,header,8);
+      CHECK(stock_firmware_image_page(arena,&own,1,start));
+      put32(r,0x00300002); CHECK(!stock_firmware_image_page(arena,&own,1,start)); }
+    return 0;
+#undef OF_IMAGE
+}
+
+/* The data of an admitted image is no code for the rest of the phase, and a
+ * block built anew from the registry keeps the rights of the core. */
+static int kept_rights(void)
+{
+    unsigned n=0;
+    UINT32 end=0, size;
+    for (;n<Pins;++n) {
+        if (n==core) continue;
+        end=section_at(n,0x20000000u,&size); end=(end+size+0xfff)&~0xfffu;
+        if (end<pages(n)) break;
+    }
+    CHECK(n<Pins);
+    const UINT64 base=MODULE_AT(n);
+    name="fetch from the data of a PEI module"; CHECK(!phase()); place(n,base);
+    CHECK(!fetch(entry_of(n,base)) && admitted(n,base)); snapshot();
+    CHECK(refused(fetch(base+end+0x10),OTHER_STOP,"ENTRY"));
+    name="block of the core built anew"; place_core(bases[2]); CHECK(!fetch(entry_of(core,bases[2]))); snapshot();
+    CHECK(rights(bases[2]+0x1000)==5 && stock_dxe_rebuild_window(vmcb,arena,bases[2]&~0x1fffffull,0));
+    for (unsigned i=0;i<HighPages;++i) CHECK(rights(HIGH+i*4096ull)==before[i]);
+    return 0;
+}
+
 /* The shape rules one by one, and what the relocation table may say. */
 static int shapes(void)
 {
-    static _Alignas(8) UINT8 m[0x25000];
+    static _Alignas(8) UINT8 m[0x25000+64];
     const UINT32 bytes=stock_image_pins[core].bytes;
     StockImageShape s;
     const UINT32 pe=get32(files[core]+0x3c), opt=pe+24, sec=opt+240, table=get32(files[core]+opt+152);
+    const UINT32 end=table+get32(files[core]+opt+156);
     const struct { const char *what; UINT32 at, value; } bad[]={
-        {"PE offset below the DOS header",0x3c,0x20},{"PE offset too high",0x3c,0xff0},{"PE signature",pe,0x4551},
-        {"machine",pe+4,0x0003014c},{"no sections",pe+4,0x00008664},{"optional header size",pe+20,0x00e0},
-        {"PE32",opt,0x10b},{"no relocation directory",opt+108,5},{"headers longer than a page",opt+60,0x1040},
-        {"section table outside the headers",opt+60,sec},{"length not of 64",opt+56,bytes-32},{"length beyond the record",opt+56,bytes+64},
-        {"table before the headers",opt+152,0x40},{"table outside the image",opt+156,bytes},
-        {"section in the headers",sec+12,0x40},{"section outside the image",sec+8,bytes},{"code that is not executable",sec+36,0x40000040},
+        {"first byte of the DOS signature",0,0x5a00},{"second byte of the DOS signature",0,0x4d},
+        {"PE signature",pe,0x4551},{"machine",pe+4,0x0003014c},{"no sections",pe+4,0x00008664},{"optional header size",pe+20,0x00e0},
+        {"PE32",opt,0x10b},{"no relocation directory",opt+108,5},{"headers that reach into the code",opt+60,0x1040},
+        {"section table outside the headers",opt+60,sec},{"length that cuts the last section",opt+56,bytes-64},{"length beyond the record",opt+56,bytes+64},
+        {"table before the headers",opt+152,0x40},{"table outside the image",opt+156,bytes},{"table longer than the image",opt+156,bytes+64},
+        {"section in the headers",sec+12,0x40},{"section outside the image",sec+8,bytes},{"section longer than the image",sec+8,bytes+64},
+        {"code that is not executable",sec+36,0x40000040},
         {"second code section apart",sec+80+36,0x60000020},{"entry outside the code",opt+16,table}};
-    memcpy(m,files[core],bytes); name="shape of the file"; CHECK(stock_image_shape(m,bytes,&s));
-    CHECK(s.bytes==bytes && s.entry==stock_image_pins[core].entry && s.reloc==table && s.reloc_end==table+get32(m+opt+156));
-    CHECK(!stock_image_shape(m,0xfff,&s) && !stock_image_shape(m,FINAL,&s));
+    memcpy(m,files[core],bytes); memset(m+bytes,0xff,64); name="shape of the file"; CHECK(stock_image_shape(m,bytes,&s));
+    CHECK(s.bytes==bytes && s.entry==stock_image_pins[core].entry && s.reloc==table && s.reloc_end==end);
+    const UINT32 code_end=s.exec_end;
     for (unsigned i=0;i<sizeof bad/sizeof bad[0];++i) {
         memcpy(m,files[core],bytes); put32(m+bad[i].at,bad[i].value);
         name=bad[i].what; CHECK(!stock_image_shape(m,bytes,&s));
     }
-    /* A table that is refused before the hash could tell. Each edit leaves the
-     * walk inside the image; none may be accepted. */
-    const struct { const char *what; UINT32 at, value; } fix[]={
-        {"block of size 0",table+4,0},{"block of odd size",table+4,0x12},{"block past the table",table+4,bytes},
-        {"block page past the table",table,table},{"another type",table+8,0x3000}};
+    memcpy(m,files[core],bytes); put32(m+sec+8,0x10); put32(m+sec+12,table);
+    put32(m+sec+40+36,0x60000020); put32(m+opt+16,get32(m+sec+40+12));
+    name="second code section in front of the first"; CHECK(!stock_image_shape(m,bytes,&s));
+    memcpy(m,files[core],bytes); put32(m+sec+40+8,0x10); put32(m+sec+40+12,get32(m+sec+12)); put32(m+sec+40+36,0x60000020);
+    name="second code section inside the first"; CHECK(stock_image_shape(m,bytes,&s) && s.exec_end==code_end);
+    /* No read leaves the memory the caller names: behind `edge` nothing can be
+     * read, so one that does ends this program. */
+    {
+        UINT8 *edge=dram+HIGH+HighPages*4096ull-0x1000;
+        const StockImageShape t={0x1000,0,0x240,0,0xffc,0x1000,0,0};
+        StockFixups f={0xffc,0xffc,0,0x240}; UINT32 word;
+        memset(edge,0,0x1000); edge[0]='M'; edge[1]='Z';
+        put32(edge+0x3c,0xff0); put32(edge+0xff0,0x4550); put32(edge+0xff4,0x00018664);
+        name="headers that run out of the page"; CHECK(!stock_image_shape(edge,0x1000,&s));
+        name="table that ends inside a block header"; CHECK(stock_image_next_fixup(edge,&t,&f,&word)<0);
+        memset(edge,0,0x1000);
+    }
     StockImagePin pin=stock_image_pins[core];
     memcpy(m,files[core],bytes); name="file against its pin";
     CHECK(stock_image_shape(m,bytes,&s) && stock_image_matches(m,&s,pin.preferred,&pin));
+    for (unsigned i=0;i<32;++i) { pin.sha256[i]^=1; CHECK(!stock_image_matches(m,&s,pin.preferred,&pin)); pin.sha256[i]^=1; }
+    pin.entry^=1; CHECK(!stock_image_matches(m,&s,pin.preferred,&pin)); pin.entry^=1;
+    pin.bytes+=64; CHECK(!stock_image_matches(m,&s,pin.preferred,&pin)); pin.bytes-=64;
+    /* Tables that are refused before the hash could tell. Each edit leaves the
+     * walk inside the image; none may be accepted. AsIs: as in the file. */
+    enum { AsIs=0x10000 };
+    const struct { const char *what; UINT32 page, first, second; } fix[]={
+        {"another type",AsIs,0x3000,AsIs},{"page behind the table",table,AsIs,AsIs},
+        {"fixup that reaches into the table",(table-4)&~0xfffu,0xa000|((table-4)&0xfff),AsIs},
+        {"fixup in the headers",0,0xa010,AsIs},{"a fixup twice",AsIs,AsIs,(UINT32)files[core][table+8]|(UINT32)files[core][table+9]<<8}};
     for (unsigned i=0;i<sizeof fix/sizeof fix[0];++i) {
         StockFixups f={table,table,0,s.headers}; UINT32 word; int r;
-        memcpy(m,files[core],bytes); put32(m+fix[i].at,fix[i].value);
+        memcpy(m,files[core],bytes);
+        if (fix[i].page!=AsIs) put32(m+table,fix[i].page);
+        if (fix[i].first!=AsIs) put16(m+table+8,fix[i].first);
+        if (fix[i].second!=AsIs) put16(m+table+10,fix[i].second);
         name=fix[i].what;
         while ((r=stock_image_next_fixup(m,&s,&f,&word))>0) CHECK(word>=s.headers && word+8<=table);
         CHECK(r<0 && !stock_image_matches(m,&s,pin.preferred,&pin));
+    }
+    /* Block lengths: the rest of the table is padding, so only the length can
+     * stop the walk, and it has to stop inside the table. */
+    const UINT32 lengths[4]={0,4,9,end-table+4};
+    for (unsigned i=0;i<4;++i) {
+        StockFixups f={table,table,0,s.headers}; UINT32 word; int r;
+        memcpy(m,files[core],bytes); memset(m+table,0,end-table); put32(m+table+4,lengths[i]);
+        name="block length"; while ((r=stock_image_next_fixup(m,&s,&f,&word))>0) CHECK(word+8<=table);
+        CHECK(r<0 && f.at<=end && !stock_image_matches(m,&s,pin.preferred,&pin)); /* and the comparison ends */
     }
     return 0;
 }
@@ -752,7 +938,7 @@ int main(int argc, char **argv)
         printf("stock firmware images: PASS (dxe-core-changed: one code byte changed, refused for its content at three load addresses)\n");
         return 0;
     }
-    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || regranted()) return 1;
+    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || regranted() || kept_rights() || image_pages()) return 1;
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,
 #ifdef STOCK_STAGED_PINS

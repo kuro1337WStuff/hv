@@ -69,7 +69,8 @@ static BOOLEAN stock_seal_shadow(UINT8 *vmcb, StockArena *arena)
     }
     w01_table(arena,StockShadowInfo)[0]=v.base;
     /* Snapshot guest-produced evidence while the stopped PHIT view is valid.
-     * Only slot zero is a permission input. Never follow these as L1 VAs. */
+     * Slot zero is a permission input; slot one, the record list, can only
+     * refuse one (stock_firmware_image_page). Never follow these as L1 VAs. */
     UINT64 *receipt=w01_table(arena,StockShadowInfo);
     const UINT64 *phit=(const UINT64 *)v.hobs;
     receipt[1]=v.hob; receipt[2]=v.hob_bytes; receipt[3]=phit[2]; receipt[4]=phit[4];

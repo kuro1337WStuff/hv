@@ -91,6 +91,8 @@ NOT_RUN = {
 # Parts of a test that runs here and passes without them.
 PART_NOT_RUN = {'stock_dram_npt_test.c':
                 'check_split_fetch, check_shadow_view and check_xip need the staged W01 firmware under build/w01',
+                'stock_firmware_image_test.c':
+                'the /DHV_STOCK_SMP=1 build needs the EDK II headers under build/tools, /DSTOCK_STAGED_PINS a built stock_pei_pins.h',
                 'stock_image_strings_test.py':
                 'the image builds of --matrix need build/tools and the staged inputs'}
 SUPPORT_SUFFIXES = {'.h', '.asm', '.json'}

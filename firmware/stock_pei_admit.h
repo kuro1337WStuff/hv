@@ -28,7 +28,19 @@
 #include "stock_shadow_capture.h"
 #include "stock_image_pin.h"
 
-/** Whether the phase described above lasts. */
+/** Whether the phase described above lasts: FALSE before the first page of the
+ * PEI volume is sealed, and from the admission of the DXE core on.
+ *
+ * An owner that makes pages executable for a started vCPU asks this too. While
+ * it is TRUE, one rule holds between the two: the first 64-bit fetch from a
+ * page faults and is judged by content, unless the page was granted to a
+ * started vCPU and nobody has written to it since. This file makes only pages
+ * of images executable that it has judged. The other owner refuses every page
+ * for which stock_firmware_image_page() is TRUE, and takes the right to execute
+ * from a granted page when it is written.
+ *
+ * Reads the arena only. The caller has every vCPU of the board out of guest
+ * mode, as for every edit of the nested tables. */
 static BOOLEAN stock_firmware_phase(StockArena *arena)
 {
     return !stock_pe_record(arena)->core &&
@@ -43,19 +55,30 @@ typedef struct {
     BOOLEAN is_core;                     /* the image at `base` has the content of the core */
 } StockFirmwareRecords;
 
-/* Read the records through the PEI Services pointer in front of the guest's
- * IDT (edk2 556dcfb4: PeiServicesTablePointerLibIdt; PI vol. III ch. 5). The
- * last record wins: the core has two, its pages and then its module record.
- * FALSE: there is no well-formed list to read. */
-static BOOLEAN stock_firmware_records(UINT8 *vmcb, StockArena *arena, UINT64 fault, const StockImagePin *core, StockFirmwareRecords *r)
+static const StockImagePin *stock_image_core(const StockImagePin *pins, UINTN count)
 {
-    const UINT64 idt=FIELD(UINT64,0x488);
-    UINT64 ps, hob, last, pa;
-    if (idt<8 || !stock_pei_qword(vmcb,arena,idt-8,&ps) || !stock_pei_qword(vmcb,arena,ps+0xc0,&hob) ||
-        !stock_pei_qword(vmcb,arena,hob+48,&last) || (last&7) || last<hob+56 || last+8-hob>0x200000 ||
-        !stock_pei_identity_span(vmcb,arena,hob,last+8) || !q35_low_ram_span(&stock_ram,hob,last+8-hob,&pa)) return FALSE;
-    const UINT8 *list=(const UINT8 *)(UINTN)pa;
-    const UINT64 bytes=last+8-hob;
+    for (UINTN i=0;i<count;++i) if (pins[i].core) return &pins[i];
+    return NULL;
+}
+
+/* The record list that begins at guest-physical `hob`, and its length with the
+ * end record; NULL if its first record names no end inside DRAM. */
+static const UINT8 *stock_firmware_list(UINT64 hob, UINT64 *bytes)
+{
+    UINT64 pa;
+    if ((hob&7) || !q35_low_ram_span(&stock_ram,hob,56,&pa)) return NULL;
+    const UINT64 last=((const UINT64 *)(UINTN)pa)[6];
+    if ((last&7) || last<hob+56 || last+8-hob>0x200000 || !q35_low_ram_span(&stock_ram,hob,last+8-hob,&pa)) return NULL;
+    *bytes=last+8-hob;
+    return (const UINT8 *)(UINTN)pa;
+}
+
+/* What the list says of guest-physical `fault`. The last record wins: the core
+ * has two, its pages and then its module record. Type 3 is boot services code
+ * (UEFI 2.11 §7.2.1, EFI_MEMORY_TYPE, physical p. 239).
+ * FALSE: the list is not well-formed. */
+static BOOLEAN stock_firmware_collect(const UINT8 *list, UINT64 bytes, UINT64 fault, const StockImagePin *core, StockFirmwareRecords *r)
+{
     for (UINT64 pos=56, size;bytes-pos>=8;pos+=size) {
         const UINT64 *q=(const UINT64 *)(list+pos);
         const UINT16 kind=(UINT16)q[0];
@@ -73,13 +96,64 @@ static BOOLEAN stock_firmware_records(UINT8 *vmcb, StockArena *arena, UINT64 fau
     return FALSE;
 }
 
+/* Read the records through the PEI Services pointer in front of the guest's
+ * IDT (edk2 556dcfb4: PeiServicesTablePointerLibIdt). FALSE: there is no
+ * well-formed list that the guest maps one to one. */
+static BOOLEAN stock_firmware_records(UINT8 *vmcb, StockArena *arena, UINT64 fault, const StockImagePin *core, StockFirmwareRecords *r)
+{
+    const UINT64 idt=FIELD(UINT64,0x488);
+    UINT64 ps, hob, bytes;
+    if (!stock_pei_qword(vmcb,arena,idt-8,&ps) || !stock_pei_qword(vmcb,arena,ps+0xc0,&hob)) return FALSE;
+    const UINT8 *list=stock_firmware_list(hob,&bytes);
+    return list && stock_pei_identity_span(vmcb,arena,hob,hob+bytes) && stock_firmware_collect(list,bytes,fault,core,r);
+}
+
+/** Whether guest-physical `page` (page aligned) belongs to an image this file
+ * has admitted or will be asked about: an admitted image, the sealed PEI core,
+ * or an image that is loaded and not entered yet. A page made executable for
+ * another reason, as the start page of a vCPU, must not be one of these: the
+ * image would be entered without a fault and nobody would compare it.
+ *
+ * Loaded is what the firmware's records say while the phase lasts: the module
+ * record that names the DXE core, or a boot services code allocation that
+ * begins with "MZ". A start page is such an allocation as well, without an
+ * image in it (edk2 556dcfb4, UefiCpuPkg/Library/MpInitLib/PeiMpLib.c,
+ * AllocateCodePage). The list is the one the PEI core had when it was sealed.
+ * The core restarted in memory keeps its address (MdeModulePkg/Core/Pei,
+ * PeiMain/PeiMain.c and Memory/MemoryServices.c). So no vCPU's registers are
+ * needed, and a vCPU in real mode can ask.
+ *
+ * Not covered: memory an image is loaded into later. The rule at
+ * stock_firmware_phase() covers it, because loading writes.
+ *
+ * @return FALSE for every page that is not of an admitted image before the PEI
+ *         core is sealed: there is no list to ask yet. TRUE for every page
+ *         while the phase lasts and the list cannot be read. After the phase
+ *         only admitted images and the PEI core count. */
+static BOOLEAN stock_firmware_image_page(StockArena *arena, const StockImagePin *pins, UINTN count, UINT64 page)
+{
+    const StockPeRecord *record=stock_pe_record(arena);
+    const UINT64 *seal=w01_table(arena,StockShadowInfo);
+    for (UINT64 k=0;k<record->count;++k) if (page>=record->image[k].base && page<record->image[k].end) return TRUE;
+    if (!seal[0]) return FALSE;
+    if (page>=seal[0] && page-seal[0]<0x8000) return TRUE;
+    if (!stock_firmware_phase(arena)) return FALSE;
+    StockFirmwareRecords r={0,0,0,0,0,0,FALSE};
+    UINT64 bytes, pa;
+    const UINT8 *list=stock_firmware_list(seal[1],&bytes);
+    if (!list || !stock_firmware_collect(list,bytes,page,stock_image_core(pins,count),&r)) return TRUE;
+    if (r.cores && page>=r.core && page-r.core<r.core_bytes) return TRUE;
+    if (!r.base || !q35_low_ram_span(&stock_ram,r.base,2,&pa)) return FALSE;
+    const UINT8 *m=(const UINT8 *)(UINTN)pa;
+    return m[0]=='M' && m[1]=='Z';
+}
+
 /* The table with the 4 KiB leaves of the block at `window`, if one of the
  * board's own tables is linked there: that of the PEI images, one of the
  * sealed shadow, or the one the window registry names, whoever split the
  * block. NULL for a block that is not split and for any other table. */
 static UINT64 *stock_image_table(StockArena *arena, UINT64 window)
 {
-    if (!stock_dxe_window_ok(window)) return NULL;
     const UINTN gig=(UINTN)(window>>30);
     if ((w01_table(arena,Pml4)[0]&~0x20ull)!=((UINTN)w01_page(arena,W01Pdpt)|7ull) ||
         (w01_table(arena,W01Pdpt)[gig]&~0x20ull)!=((UINTN)w01_page(arena,W01PdRam+gig)|7ull)) return NULL;
@@ -96,7 +170,7 @@ static UINT64 *stock_image_table(StockArena *arena, UINT64 window)
 static UINT64 *stock_image_split(StockArena *arena, UINT64 window)
 {
     UINT64 *pt=stock_image_table(arena,window);
-    if (pt || !stock_dxe_window_ok(window)) return pt;
+    if (pt) return pt;
     const UINTN gig=(UINTN)(window>>30), pde=(UINTN)((window>>21)&511);
     if ((w01_table(arena,W01PdRam+gig)[pde]&~0x60ull)!=((stock_ram.backing_pa+window)|W01_NX|0x87)) return NULL;
     UINTN ti=StockPePt;
@@ -171,11 +245,10 @@ static BOOLEAN stock_image_regrant(UINT8 *vmcb, StockArena *arena, UINT64 fault)
 static const char *stock_firmware_judge(UINT8 *vmcb, StockArena *arena, const StockImagePin *pins, UINTN count, StockFirmwareRecords *r)
 {
     const UINT64 fault=FIELD(UINT64,Info2), rip=FIELD(UINT64,Rip);
-    const StockImagePin *core=NULL, *pin=NULL;
+    const StockImagePin *pin=NULL;
     StockImageShape s;
     UINT64 pa;
-    for (UINTN i=0;i<count;++i) if (pins[i].core) core=&pins[i];
-    const BOOLEAN listed=stock_firmware_records(vmcb,arena,fault,core,r);
+    const BOOLEAN listed=stock_firmware_records(vmcb,arena,fault,stock_image_core(pins,count),r);
     if (FIELD(UINT8,0x4cb) || !stock_lazy_long_profile(vmcb)) return "STATE";
     if (stock_image_regrant(vmcb,arena,fault)) return NULL;
     if (!w01_table(arena,StockShadowInfo)[0]) return "PEI CORE NOT SEALED";
