@@ -47,6 +47,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / 'lab' / 'tests'
@@ -159,18 +160,24 @@ passed = refused = failed = skipped = 0
 here = threading.local()  # .result: what the test on this thread reported
 
 
+TIMEOUT = 600  # seconds for one command
+
+
 def sh(cmd):
+    """Run one command: (exit code, its output, None), or (None, output, why) if it did not start or end."""
     try:
-        p = subprocess.run(cmd, cwd=ROOT, env=CHILD_ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, errors='replace', timeout=600)
-        return p.returncode, p.stdout, None
-    except subprocess.TimeoutExpired as e:
-        out = e.output or ''
-        if isinstance(out, bytes):
-            out = out.decode('utf-8', 'replace')
-        return None, out, 'timed out'
+        p = subprocess.Popen(cmd, cwd=ROOT, env=CHILD_ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors='replace')
     except OSError as e:
         return None, '', str(e)
+    with p:
+        try:
+            out, _ = p.communicate(timeout=TIMEOUT)
+            return p.returncode, out, None
+        except subprocess.TimeoutExpired:
+            # With its own processes: they hold the pipe open, and reading it would wait for them.
+            subprocess.run(['taskkill', '/t', '/f', '/pid', str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return None, p.communicate()[0], 'timed out'
 
 
 def ok_run(cmd, what):
@@ -253,26 +260,37 @@ def show(name, status, detail, output, cases_skipped, to):
 def run_all(tests, workers):
     """Run `tests`, a list of (name, function, arguments), `workers` at a time and show their results in
     the order of the list. A test in AFTER must stand behind the one it needs: workers take the tests in
-    that order, so the one waited for has always been taken before. LONGEST needs none."""
+    that order, so the one waited for has always been taken before. LONGEST needs none. A test function
+    that raises has failed; the others go on."""
     futures = {}
 
     def run(name, function, args):
         if name in AFTER:
             futures[AFTER[name]].result()
         here.result = None
-        function(name, *args)
+        try:
+            function(name, *args)
+        except BaseException as e:  # SystemExit too: it would end the runner with the test's own code
+            return name, 'FAIL', 'raised ' + repr(e), traceback.format_exc(), 0
         return here.result or (name, 'FAIL', 'reported no result', '', 0)
 
     order = [name for name, _, _ in tests]
+    twice = sorted({name for name in order if order.count(name) > 1})
+    if twice:
+        raise SystemExit('in two lists: ' + ', '.join(twice))
     for name, needed in AFTER.items():
         if name in order and needed not in order[:order.index(name)]:
             raise SystemExit('%s must run after %s' % (name, needed))
     to = sys.stdout  # test_image_strings redirects sys.stdout while others are shown
     with ThreadPoolExecutor(workers) as pool:
-        for test in sorted(tests, key=lambda test: test[0] != LONGEST):
-            futures[test[0]] = pool.submit(run, *test)
-        for name in order:
-            show(*futures[name].result(), to)
+        try:
+            for test in sorted(tests, key=lambda test: test[0] != LONGEST):
+                futures[test[0]] = pool.submit(run, *test)
+            for name in order:
+                show(*futures[name].result(), to)
+        except BaseException:  # Ctrl+C: do not start the tests that still wait
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
 
 
 def test_c(name, tmp, cl):
