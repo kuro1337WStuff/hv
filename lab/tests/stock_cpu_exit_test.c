@@ -273,7 +273,7 @@ int main(void)
     FIELD(UINT32,0xa8)=1u<<31; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT WITH EVENT")); FIELD(UINT32,0xa8)=0;
     FIELD(UINT64,Flags)=0x102; CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance); FIELD(UINT64,Flags)=2; FIELD(UINT64,Rax)=0;
     FIELD(UINT64,Flags)=0x20002; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT WITH DEBUG STATE")); FIELD(UINT64,Flags)=2;
-    FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance); FIELD(UINT64,Flags)=2; /* RF alone is fine for CPUID */
+    FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance); FIELD(UINT64,Flags)=2; /* RF is no refusal */
     FIELD(UINT64,Rax)=0; stopped(0x72,0,1); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE"));
     stopped(0x72,0,16); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE"));
     FIELD(UINT64,NextRip)=0x0000900000000000ull; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"NRIP OUT OF RANGE")); /* non-canonical */
@@ -294,6 +294,11 @@ int main(void)
     stopped(0x14,UINT64_C(1)<<63,2); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"NRIP OUT OF RANGE")); /* MOV CR is 3+ bytes */
     long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
+    regs[13]=0x6f8; stopped(0x14,(UINT64_C(1)<<63)|15,4); FIELD(UINT64,Flags)=0x10002; /* restarted after a fault: RF */
+    CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6f8);
+    regs[13]=0x6b8; stopped(0x14,(UINT64_C(1)<<63)|15,4); FIELD(UINT64,Flags)=0x20002; snapshot();
+    CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"INSTRUCTION EXIT WITH DEBUG STATE"));
+    FIELD(UINT64,Flags)=2; CHECK(stock_exit_cr(vmcb,regs,&tpr).outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==0x6b8);
     regs[13]=0x698; stopped(0x14,(UINT64_C(1)<<63)|15,4); snapshot(); CHECK(terminal(stock_exit_cr(vmcb,regs,&tpr),"CR4 VALUE OUTSIDE VIRTUAL CPU")); /* PAE off under LMA */
     /* CR8 write, the one CR8 exit left (requested only while the xAPIC TPR
      * has a sub-class): the class from the register, the sub-class cleared,
@@ -332,6 +337,32 @@ int main(void)
     stopped(0x35,3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DR4/DR5"));
     static const UINT64 high_dr[]={0x28,0x2f,0x38,0x3f};
     for (unsigned i=0;i<4;++i) { stopped(high_dr[i],3,3); snapshot(); CHECK(terminal(stock_exit_dr(vmcb,regs),"DR8-DR15 ACCESS")); }
+
+    /* Outside 64-bit code MOV DRn moves 32 bits (APM vol. 3 p. 1754) and the
+     * register's upper half is undefined (vol. 1 §3.4.5): compatibility
+     * mode, legacy protected mode, and legacy mode with the L bit, which is
+     * reserved there, also with EFER.LME set and LMA clear. */
+    static const struct { UINT64 efer; UINT16 cs; } narrow[]={{SVME|0xd01,0xc9b},{SVME,0xc9b},{SVME,0x29b},{SVME|0x100,0x29b}};
+    for (unsigned i=0;i<sizeof narrow/sizeof narrow[0];++i) {
+        FIELD(UINT64,GuestEfer)=narrow[i].efer; FIELD(UINT16,Cs+2)=narrow[i].cs;
+        FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400;
+        regs[0]=UINT64_C(0xdeadbeefffff4ff1); stopped(0x36,3,3);
+        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff4ff1u);
+        regs[0]=UINT64_C(0xdeadbeef00002400); stopped(0x37,3,3);
+        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==0x2400);
+        regs[1]=~UINT64_C(0); stopped(0x26,1,3);
+        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0xffff4ff1u);
+        regs[1]=~UINT64_C(0); stopped(0x27,1,3);
+        CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && regs[1]==0x2400);
+    }
+    /* 64-bit code takes the whole register. A processor raises #GP for ones
+     * above bit 31 before the intercept, so the handler does not mask them. */
+    FIELD(UINT64,GuestEfer)=SVME|0xd01; FIELD(UINT16,Cs+2)=0x29b;
+    regs[0]=UINT64_C(0x1ffff4ff1); stopped(0x36,3,3);
+    CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==UINT64_C(0x1ffff4ff1));
+    regs[0]=UINT64_C(0x100002400); stopped(0x37,3,3);
+    CHECK(stock_exit_dr(vmcb,regs).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==UINT64_C(0x100002400));
+    FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400;
 
     /* RDTSC writes EDX:EAX whole. */
     FIELD(UINT64,Rax)=upper; regs[2]=upper; stopped(0x6e,0,2);

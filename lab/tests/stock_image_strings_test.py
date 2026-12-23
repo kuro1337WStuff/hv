@@ -141,7 +141,7 @@ FAMILIES = (
     ('HV:NPT:PLAN:L2M=', 'boot', None),
     ('HV:SMP:*', 'boot', 'smp'),
     ('HV:SMP:STOP:LOCK HOLDER:CPU=', ALWAYS, 'smp2'),   # the stop lines of a board with several vCPUs
-    ('HV:SMP:STOP:CPU=0:NO ANSWER', ALWAYS, 'smp2'),
+    ('HV:SMP:STOP:CPU=0:NO ANSWER:MARK=', ALWAYS, 'smp2'),
     ('HV:SMP:STOP:SILENT=', ALWAYS, 'smp2'),
     ('HV:SMP:STOP:NO ANSWER:CPU=', ALWAYS, 'smp2'),
     ('HV:SMP:STOP:NPT EDIT:BY=', ALWAYS, 'smp2'),

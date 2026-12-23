@@ -148,9 +148,9 @@ StockApLoadTables ENDP
 
 ; The fail-stop of one processor: target of every gate in an AP's IDT except
 ; an AP's vector-2 gate with HV_STOCK_SMP = 2, and of the first processor's
-; vector 30 (#SX, a redirected INIT) there. An exception or interrupt is a
-; stop for that processor only. During bring-up the BSP sees the processor's
-; last stage and reports a timeout; later a waiter finds it silent.
+; other exception vectors there (stock_smp_first_gates). An exception or
+; interrupt is a stop for that processor only. During bring-up the BSP sees the
+; processor's last stage and reports a timeout; later a waiter finds it silent.
 ; Not a C function: entered through a gate, never returns, never executes
 ; IRET. Uses no stack beyond the gate's frame. Clobbers RAX, RBX, RCX, RDX,
 ; RSI. Leaves mark 1 (host fault) through StockMarkAndHalt.

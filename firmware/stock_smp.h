@@ -584,12 +584,29 @@ static void stock_smp_gate(UINT8 *idt, unsigned vector, UINT16 selector, void (*
 }
 
 #if HV_STOCK_SMP >= 2
-/** Give the first processor's IDT (L1Idt, l1_handoff.asm) the two gates a
- * processor with a window needs: vector 2 -> StockNmiGate (stock_kick.h) and
- * vector 30, #SX from a redirected INIT, -> the fail-stop that marks the
- * record. Until now every vector of that IDT halts, which is right for the
- * whole start-up: no NMI is expected before kicks exist. IST 0: this
- * processor has no TSS of ours. The selector of each gate is kept.
+/** Give the first processor's IDT (L1Idt, l1_handoff.asm) the gates it needs
+ * while it runs a vCPU: vector 2 -> StockNmiGate (stock_kick.h), every other
+ * exception vector (0 to 31, with #SX from a redirected INIT, 30) -> the
+ * fail-stop that marks the record. Until now every vector of that IDT halts
+ * without a mark, which is right for the whole start-up: no NMI is expected
+ * before kicks exist. IST 0: this processor has no TSS of ours. The selector
+ * of each gate is kept.
+ *
+ * The mark reaches the log only through another processor: one that stops the
+ * board, for any reason, and finds that the first one does not take the stop
+ * (stock_board_stop_end). Two cases leave a mark and no line:
+ *  - every other processor sleeps or runs a guest that needs nothing from the
+ *    first one: nobody stops the board, and the log just ends;
+ *  - the first processor has taken the stop line and faults before it has
+ *    printed it. The others find the line taken and print nothing, so the
+ *    HV:STOCK:STOP line is missing as well.
+ * No mark is left by a fault whose handler cannot be entered (the
+ * gates use the stack in use at the fault), nor by a machine check with
+ * CR4.MCE clear, or with GIF = 0 where the implementation does not hold it
+ * pending: each shuts the processor down (APM vol. 2, 24593 Rev. 3.46,
+ * §8.2.9, physical p. 716; §9.4, physical p. 784; Table 15-10, physical
+ * p. 1015).
+ *
  * Call with GIF = 0, so that no NMI and no INIT meets a half-written gate
  * (APM vol. 2 Tables 15-10 and 15-12). */
 static void stock_smp_first_gates(void)
@@ -597,8 +614,8 @@ static void stock_smp_first_gates(void)
     UINT8 idtr[10];
     __sidt(idtr);
     UINT8 *idt = (UINT8 *)(UINTN)*(const UINT64 *)(idtr + 2);
-    stock_smp_gate(idt, 2, *(const UINT16 *)(idt + 2 * 16 + 2), StockNmiGate, 0);
-    stock_smp_gate(idt, 30, *(const UINT16 *)(idt + 30 * 16 + 2), StockApFault, 0);
+    for (unsigned v = 0; v < 32; ++v)
+        stock_smp_gate(idt, v, *(const UINT16 *)(idt + v * 16 + 2), v == 2 ? StockNmiGate : StockApFault, 0);
 }
 #endif
 
@@ -676,7 +693,7 @@ static void stock_smp_prepare_ap(UINTN slot)
  *    base image makes both kinds of access with its own pages: its
  *    VM_HSAVE_PA write before this hook, its VMRUN after it.
  * With HV_STOCK_SMP = 2 and SMP on, the BSP has VM_CR.R_INIT set on return
- * (until stock_smp_leave()), its IDT has the two gates of
+ * (until stock_smp_leave()), its IDT has the gates of
  * stock_smp_first_gates(), and the admitted APs hold for the join. A BSP on
  * which the bit does not stay set turns SMP off before any AP is started. */
 static const char *stock_smp_start(UINT8 *guest_vmcb, StockArena *arena)

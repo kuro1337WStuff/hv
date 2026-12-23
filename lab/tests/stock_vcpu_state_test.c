@@ -44,6 +44,11 @@
  * without the BSC bit (APM vol. 2 §16.3.1). The loop's handlers must hand
  * the exit's own vCPU index and the board's count to both.
  *
+ * Then B writes values the board refuses or cuts: a non-canonical FS.base
+ * must put one #GP(0) into B's VMCB at the unchanged RIP and leave B's
+ * FS.base alone, and DR6 and DR7 written outside 64-bit code must take the
+ * low 32 bits. A, its VMCB and its register frame must stay as they were.
+ *
  * Needs the staged build inputs (see the harness). From the checkout root:
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
@@ -173,6 +178,29 @@ static void cpuid1(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,0,1); }
 static void rdmsr_apic_base(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,1,0x1b); set(vmcb,frame,0,0); set(vmcb,frame,2,~0ull); }
 static const HarnessExit fifth[2]={{0x72,0,0,2,cpuid1},{0x7c,0,0,2,rdmsr_apic_base}};
 
+/* Values the board refuses or cuts, written by vCPU 1. */
+#define FS_KEPT UINT64_C(0x0000123456789000)
+#define FS_REFUSED UINT64_C(0x0000800000000000) /* bit 47 set, bits 63:48 clear: not canonical */
+static void wrmsr_fs(UINT8 *vmcb, UINT64 *frame, UINT64 value)
+{
+    set(vmcb,frame,1,0xc0000100u); set(vmcb,frame,0,(UINT32)value); set(vmcb,frame,2,value>>32);
+}
+static void wrmsr_fs_kept(UINT8 *vmcb, UINT64 *frame) { wrmsr_fs(vmcb,frame,FS_KEPT); }
+static void wrmsr_fs_refused(UINT8 *vmcb, UINT64 *frame) { wrmsr_fs(vmcb,frame,FS_REFUSED); }
+static void dr6_upper(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,3,UINT64_C(0xffffffffffff4ff0)); }
+static void dr7_upper(UINT8 *vmcb, UINT64 *frame) { set(vmcb,frame,3,UINT64_C(0xffffffff00002400)); }
+static const HarnessExit sixth[4]={{0x7c,1,0,2,wrmsr_fs_kept},{0x7c,1,0,2,wrmsr_fs_refused},{0x36,3,0,3,dr6_upper},{0x37,3,0,3,dr7_upper}};
+static struct { UINT64 rip_before, rip_after, eventinj, fs; unsigned inject_vec; } refused;
+static void entry_b(unsigned n)
+{
+    UINT8 *vmcb=b.vmcb;
+    if (n==1) refused.rip_before=FIELD(UINT64,Rip);
+    if (n==2) {
+        refused.rip_after=FIELD(UINT64,Rip); refused.eventinj=FIELD(UINT64,0xa8);
+        refused.fs=FIELD(UINT64,0x448); refused.inject_vec=b.inject_vec;
+    }
+}
+
 int main(void)
 {
     for (unsigned n=0;n<32 && !exception_vector;++n)
@@ -298,7 +326,22 @@ int main(void)
     CHECK(*stock_cpu_gpr(vmcb,b.frame,0)==0xfee00800u && !(UINT32)*stock_cpu_gpr(vmcb,b.frame,2));
     CHECK(harness_poison_kept(arena_a));
 
-    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only; then B as vCPU 1 of 2: CPUID and APIC_BASE)\n",
+    /* ---- the sixth run: B's refused and cut values. ---- */
+    { static StockVcpu a_before; static UINT8 vmcb_a_before[sizeof vmcb_a]; UINT64 frame_a_before[14];
+      a_before=a; memcpy(vmcb_a_before,vmcb_a,sizeof vmcb_a); memcpy(frame_a_before,a.frame,sizeof frame_a_before);
+      harness_on_entry=entry_b;
+      stop=harness_run(&board,&cpu,&b,sixth,4);
+      harness_on_entry=0;
+      CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==5); /* no exit was refused */
+      CHECK(refused.eventinj==UINT64_C(0x80000b0d) && refused.rip_after==refused.rip_before); /* #GP, error code 0 */
+      CHECK(refused.fs==FS_KEPT && FIELD(UINT64,0x448)==FS_KEPT);
+      CHECK(refused.inject_vec==((STOCK_POLICY_VECTOR2>>13&1) ? 13u : 0xffffffffu));
+      CHECK(FIELD(UINT64,Dr6)==0xffff4ff0u && FIELD(UINT64,Dr7)==0x2400);
+      CHECK(!b.events.queued && b.inject_vec==0xffffffffu);
+      CHECK(!memcmp(&a,&a_before,sizeof a) && !memcmp(vmcb_a,vmcb_a_before,sizeof vmcb_a));
+      CHECK(!memcmp(a.frame,frame_a_before,sizeof frame_a_before) && harness_poison_kept(arena_a)); }
+
+    printf("stock vcpu state: PASS (%u exits on vCPU A: local APIC, MSR bank, CR4, DR6, injected exception %u, retry record, run record; on a second run the repeat detector and the MMIO, port, fw_cfg and lazy-owner records; vCPU B, its VMCB and frame unchanged; board: clock sample only; then B as vCPU 1 of 2: CPUID, APIC_BASE, a refused FS.base, DR6 and DR7 outside 64-bit code)\n",
            (unsigned)Exits,exception_vector);
     return 0;
 }
