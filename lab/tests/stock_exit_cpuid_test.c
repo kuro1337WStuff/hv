@@ -149,6 +149,9 @@ static int every_bit(void)
         else { ++listed; CHECK(reads(&full,leaf,0,1,4,t[at].w[0],t[at].w[1],t[at].w[2],t[at].w[3])); }
     }
     CHECK(listed==sizeof(t)/sizeof(t[0]));
+    /* One vCPU, so no CmpLegacy: the word is the mask that stock_svm_ud.h
+     * asserts on, neither more nor less. */
+    CHECK(reads(&full,0x80000001u,0,0,1,0xffffffff,0,STOCK_CPU_EXT_ECX_SHOWN,0x2191fbfd));
     CHECK(reads(&full,0x40000000u,0,1,4,0,0,0,0) && reads(&full,0x40000001u,0,1,4,0,0,0,0));
     return 0;
 }
