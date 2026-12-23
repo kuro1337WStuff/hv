@@ -15,9 +15,11 @@
  * run is about to end. Lost is nonzero: compare with StockDiskOk, never test
  * the result by truth value. */
 typedef enum { StockDiskError=0, StockDiskOk=1, StockDiskLost=2 } StockDiskResult;
+typedef enum { StockDiskRead=0, StockDiskWrite=1, StockDiskFlush=2 } StockDiskOp;
 /** The board's block device: @p sectors 512-byte sectors at @p lba, to or
- * from @p buf. */
-typedef StockDiskResult (*StockDiskRw)(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf);
+ * from @p buf. StockDiskFlush (0, 0, no buffer) returns when every write that
+ * completed before it is on the drive's non-volatile medium. */
+typedef StockDiskResult (*StockDiskRw)(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf);
 typedef struct {
     uint32_t ghc, is;
     uint32_t pxclb, pxclbu, pxfb, pxfbu;
@@ -92,7 +94,7 @@ static BOOLEAN ahci_data_xfer(StockDiskRw rw, Q35LowRam *ram, BOOLEAN write, con
     while (done<total) {
         uint32_t chunk=(uint32_t)((total-done)>AHCI_BOUNCE_BYTES?AHCI_BOUNCE_BYTES:(total-done));
         if (write) { if (!ahci_guest_io(ram,segs,nsegs,done,ahci_bounce,chunk,0)) return FALSE; }
-        const StockDiskResult result=rw(write,lba+done/512,chunk/512,ahci_bounce);
+        const StockDiskResult result=rw(write?StockDiskWrite:StockDiskRead,lba+done/512,chunk/512,ahci_bounce);
         if (result==StockDiskLost) ahci_bounce_owned=TRUE;
         if (result!=StockDiskOk) return FALSE;
         if (!write) { if (!ahci_guest_io(ram,segs,nsegs,done,ahci_bounce,chunk,1)) return FALSE; }
@@ -190,7 +192,17 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
         if (!ahci_data_xfer(rw,ram,cmd==0x34,segs,nsegs,lba48,count)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
-    case 0xe7: case 0xea: case 0xef: case 0xe0: case 0xe1: case 0xe5: case 0x00: case 0x06: case 0x91: case 0xf5:
+    /* SET FEATURES: subcommand 82h, disable the volatile write cache, flushes
+     * it before it completes (ATA/ATAPI Command Set 3, T13/2161-D revision 5,
+     * physical p. 253); every other one is accepted without effect. */
+    case 0xef:
+        if (cfis[3]!=0x82) return TRUE;
+        /* fall through */
+    /* STANDBY IMMEDIATE, FLUSH CACHE, FLUSH CACHE EXT: complete only when the
+     * data is on the medium, or with an error (physical pp. 293, 124, 125). */
+    case 0xe0: case 0xe7: case 0xea:
+        return rw && rw(StockDiskFlush,0,0,0)==StockDiskOk;
+    case 0xe1: case 0xe5: case 0x00: case 0x06: case 0x91: case 0xf5:
         return TRUE;
     default:
         return FALSE;

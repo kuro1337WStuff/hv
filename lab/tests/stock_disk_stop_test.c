@@ -112,10 +112,28 @@ int main(void)
 
     /* A completed and a failed command: nothing to print, no stop. */
     complete(0);
-    CHECK(stock_disk_rw(FALSE,5,1,buffer)==StockDiskOk);
+    CHECK(stock_disk_rw(StockDiskRead,5,1,buffer)==StockDiskOk);
     complete(2);
-    CHECK(stock_disk_rw(TRUE,6,1,buffer)==StockDiskError && !onvme_lost);
+    CHECK(stock_disk_rw(StockDiskWrite,6,1,buffer)==StockDiskError && !onvme_lost);
     CHECK(!stock_disk_report() && !serial[0]);
+
+    /* A flush: no command and no line without a volatile write cache. With one
+     * its status is the result, and the counters component prints flush 1, 2
+     * and 4, not 3. */
+    CHECK(stock_disk_rw(StockDiskFlush,0,0,0)==StockDiskOk && onvme_iosq_tail==2 && !serial[0]);
+    onvme_vwc=TRUE;
+    for (unsigned i=1;i<=4;++i) {
+        complete(i==3?2:0);
+        CHECK(stock_disk_rw(StockDiskFlush,0,0,0)==(i==3?StockDiskError:StockDiskOk) && onvme_iosq_tail==2+i);
+    }
+#if HV_DBG_COUNTERS
+    CHECK(is(serial,"HV:NVME:FLUSH:N=0000000000000001:US=00000000000F4240\r\n"
+                    "HV:NVME:FLUSH:N=0000000000000002:US=00000000000F4240\r\n"
+                    "HV:NVME:FLUSH:N=0000000000000004:US=00000000000F4240\r\n"));
+#else
+    CHECK(!serial[0]);
+#endif
+    serial[0]=0;
 
     /* Slow commands: each is printed once, and they are no stop. */
     onvme_record(&onvme_slow_io[0],TRUE,0x1234,8,10000000ull);
@@ -143,8 +161,8 @@ int main(void)
 #endif
 
     /* No completion: lost, not an error, and the run stops after the LOST line. */
-    CHECK(stock_disk_rw(TRUE,0xba4f38,8,buffer)==StockDiskLost && onvme_lost);
-    CHECK(stock_disk_rw(FALSE,9,1,buffer)==StockDiskLost); /* refused after a loss: still lost */
+    CHECK(stock_disk_rw(StockDiskWrite,0xba4f38,8,buffer)==StockDiskLost && onvme_lost);
+    CHECK(stock_disk_rw(StockDiskRead,9,1,buffer)==StockDiskLost); /* refused after a loss: still lost */
     CHECK(is(stock_disk_report(),"DISK TIMEOUT"));
     CHECK(is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
 

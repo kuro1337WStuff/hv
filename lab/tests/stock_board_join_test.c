@@ -205,7 +205,7 @@ static StockDiskResult disk_command(int completes, UINT32 status)
 {
     volatile UINT32 *cq=(volatile UINT32 *)(onvme_iocq+onvme_iocq_head*16);
     if (completes) cq[3]=((UINT32)onvme_iocq_phase<<16)|(status<<17);
-    return board.ports.disk_rw(FALSE,5,1,disk_page);
+    return board.ports.disk_rw(StockDiskRead,5,1,disk_page);
 }
 static unsigned commands_ended, half_commands, commands_failed, last_is_stuck;
 /* The other processor serves the request in one hold. A command takes 22.5 s,

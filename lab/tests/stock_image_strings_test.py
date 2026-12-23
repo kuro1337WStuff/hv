@@ -16,7 +16,8 @@ so the check also holds the name to the contents. For each image:
 - every family of a component that is on, and every line that is never
   switched (stop lines, `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:WIRE`,
   `HV:STOCK:RUN`, `HV:CFG`), must be there. The two disk lines are exact
-  entries; every other `HV:NVME:` string belongs to component `disk`;
+  entries, and so is `HV:NVME:FLUSH` of component `counters`; every other
+  `HV:NVME:` string belongs to component `disk`;
 - the `HV:FAULT:` family belongs to the build word `clock-fault` alone: it
   must be in an image with `-clock-fault` in its name, whatever its
   components, and in no other image. `disk-lost` and `dxe-core-changed` have
@@ -164,6 +165,7 @@ FAMILIES = (
     ('HV:PIO:', 'fwcfg', None),
     ('HV:DISK:*', 'disk', None),
     ('HV:PCI:NOHANDLES', 'disk', None),
+    ('HV:NVME:FLUSH:N=', 'counters', None),   # flushes of the drive so far and the longest one
     ('HV:NVME:*', 'disk', None),
     ('HV:RTC:NODATE:WHY=', ALWAYS, None),     # the machine's clock chip gave no date
     ('HV:RTC:DATE=', 'boot', None),

@@ -306,12 +306,38 @@ static const char *stock_fexit_host_start(StockFexit *s)
 #endif
 
 #ifdef HV_OUTER_NVME
-/** The board's block callback (stock_ahci.h: StockDiskRw) over onvme_buf_rw:
- * a failure with the lost state set is StockDiskLost, any other one
- * StockDiskError. */
-static StockDiskResult stock_disk_rw(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf)
+/** A Flush of the drive. With HV_DBG_COUNTERS it is counted and timed, when
+ * the drive has a volatile write cache:
+ *   HV:NVME:FLUSH:N=<flushes so far>:US=<longest so far, microseconds>
+ * is printed when N is a power of two or the longest has at least doubled
+ * since the last line, so a run prints fewer than 100. The caller holds the
+ * board lock for all of that time. */
+static BOOLEAN stock_disk_flush(void)
 {
-    if (onvme_buf_rw(write,lba,sectors,buf)) return StockDiskOk;
+#if HV_DBG_COUNTERS
+    static UINT64 count, longest, printed;
+    if (!onvme_vwc || !onvme_clock) return onvme_flush(NULL);
+    const UINT64 first=onvme_clock();
+    const BOOLEAN done=onvme_flush(NULL);
+    const UINT64 now=onvme_clock(), ticks=now>first?now-first:0;
+    if (ticks>longest) longest=ticks;
+    ++count;
+    if (!(count&(count-1)) || longest>=2*printed+20) { /* 20 ticks: 2 us, so that 0 can double */
+        printed=longest;
+        stock_uart("HV:NVME:FLUSH:N="); stock_uart_hex(count);
+        stock_uart(":US="); stock_uart_hex(longest/10); stock_uart("\r\n");
+    }
+    return done;
+#else
+    return onvme_flush(NULL);
+#endif
+}
+/** The board's block callback (stock_ahci.h: StockDiskRw) over onvme_buf_rw
+ * and onvme_flush: a failure with the lost state set is StockDiskLost, any
+ * other one StockDiskError. */
+static StockDiskResult stock_disk_rw(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
+{
+    if (op==StockDiskFlush ? stock_disk_flush() : onvme_buf_rw(op==StockDiskWrite,lba,sectors,buf)) return StockDiskOk;
     return onvme_lost ? StockDiskLost : StockDiskError;
 }
 #if HV_STOCK_SMP >= 2
@@ -319,12 +345,12 @@ static StockDiskResult stock_disk_rw(BOOLEAN write, uint64_t lba, uint32_t secto
  * set together with the callback below. */
 static StockBoardLock *stock_disk_lock;
 /** The block callback of a board with several processors, called with the board
- * lock held. The AHCI model calls it once per 64 KiB of a request, which is one
- * disk command. A command that ended, well or not, is a step of the hold
- * (stock_board_lock_step()); a lost one is not. */
-static StockDiskResult stock_disk_rw_step(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf)
+ * lock held. The AHCI model calls it once per 64 KiB of a request and once per
+ * flush; each call is at most one disk command. A command that ended, well or
+ * not, is a step of the hold (stock_board_lock_step()); a lost one is not. */
+static StockDiskResult stock_disk_rw_step(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
-    const StockDiskResult result=stock_disk_rw(write,lba,sectors,buf);
+    const StockDiskResult result=stock_disk_rw(op,lba,sectors,buf);
     if (result!=StockDiskLost) stock_board_lock_step(stock_disk_lock);
     return result;
 }

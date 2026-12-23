@@ -1427,9 +1427,9 @@ static int repeats(void)
 #define ABAR 0xc1000000ull
 static UINT8 sector[512];
 static unsigned disk_calls;
-static StockDiskResult disk_rw(BOOLEAN write, uint64_t lba, uint32_t count, uint8_t *buf)
+static StockDiskResult disk_rw(StockDiskOp op, uint64_t lba, uint32_t count, uint8_t *buf)
 {
-    if (write || lba || count!=1) return StockDiskError;
+    if (op!=StockDiskRead || lba || count!=1) return StockDiskError;
     ++disk_calls; memcpy(buf,sector,sizeof sector);
     return StockDiskOk;
 }

@@ -18,16 +18,20 @@ typedef unsigned char BOOLEAN;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
 enum { List=0x1000, Table0=0x2000, Table1=0x3000, Data0=0x10000, Data1=0x40000, RamBytes=0x50000 };
-enum { ReadDmaExt=0x25, WriteDmaExt=0x35, Identify=0xec };
+enum { ReadDmaExt=0x25, WriteDmaExt=0x35, Identify=0xec, StandbyImmediate=0xe0, FlushCache=0xe7, FlushCacheExt=0xea,
+       SetFeatures=0xef };
 
 static uint8_t guest[RamBytes];
 static unsigned calls, odd_call;
 static StockDiskResult odd_result;
+static StockDiskOp last_op;
+static uint8_t feature; /* FEATURE field of slot 0 */
 
 /* Transfer number odd_call (from 0) ends as the case says; every other one succeeds. */
-static StockDiskResult backend(BOOLEAN write, uint64_t lba, uint32_t sectors, uint8_t *buf)
+static StockDiskResult backend(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
-    (void)write; (void)lba; (void)sectors; (void)buf;
+    (void)lba; (void)sectors; (void)buf;
+    last_op=op;
     return calls++==odd_call ? odd_result : StockDiskOk;
 }
 static void put32(uint32_t at, uint32_t v) { memcpy(guest+at,&v,4); }
@@ -62,7 +66,7 @@ static int issue_at(unsigned at, StockDiskResult result, uint8_t cmd0, uint32_t 
     memset(guest+Data1,0xbb,512);
     ram.backing_pa=(uint64_t)(UINTN)guest;
     a->pxclb=List;
-    command(0,Table0,cmd0,Data0,sectors0);
+    command(0,Table0,cmd0,Data0,sectors0); guest[Table0+3]=feature;
     command(1,Table1,cmd1,Data1,1);
     ahci_bounce_owned=FALSE; calls=0; odd_call=at; odd_result=result;
     return stock_ahci_mmio(a,&pci,backend,&ram,0x138,4,0,&value)==1 && !a->pxci && a->cmd_count==2;
@@ -93,6 +97,22 @@ int main(void)
      * buffer keeps that chunk, and the next slot does not run. */
     CHECK(issue_at(1,StockDiskLost,WriteDmaExt,256,WriteDmaExt,&a));
     CHECK(calls==2 && a.cmd_fail==2 && ahci_bounce_owned && filled(ahci_bounce,0xcc));
-    puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer");
+    /* The commands that must empty the drive's write cache reach the backend
+     * as a flush, and how it ends is what the guest is told. Slot 1 is an
+     * IDENTIFY, which needs no backend. */
+    static const uint8_t flushes[4]={FlushCache,FlushCacheExt,StandbyImmediate,SetFeatures};
+    for (unsigned i=0;i<4;++i) {
+        feature=flushes[i]==SetFeatures?0x82:0;
+        CHECK(issue(StockDiskOk,flushes[i],Identify,&a));
+        CHECK(calls==1 && last_op==StockDiskFlush && !a.cmd_fail && !(a.pxis&(1u<<30)));
+        CHECK(issue(StockDiskError,flushes[i],Identify,&a));
+        CHECK(calls==1 && a.cmd_fail==1 && (a.pxis&(1u<<30)));
+        CHECK(issue(StockDiskLost,flushes[i],Identify,&a));
+        CHECK(calls==1 && a.cmd_fail==1 && (a.pxis&(1u<<30)));
+    }
+    feature=0x02; /* enable the write cache: nothing to flush */
+    CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
+    feature=0;
+    puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }
