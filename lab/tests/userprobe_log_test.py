@@ -78,8 +78,9 @@ def judge(run, words, stopped_at=None, open_case=None):
     @param open_case  a case whose outcome nobody declares: OK, WRONG, or the run ends in it. The rest is judged as usual."""
     if open_case is not None:
         states = [state for case, state, _ in run['lines'] if case == open_case]
-        if states == ['BEGIN'] and run['end'] is None:
-            return judge(run, words, open_case)
+        if run['end'] is None and states in (['BEGIN'], ['BEGIN', 'WRONG']):  # the program gives up behind a WRONG without END
+            lines = [line for line in run['lines'] if line[:2] != (open_case, 'WRONG')]
+            return judge(run | {'lines': lines}, words, open_case)
         if states == ['BEGIN', 'WRONG']:
             lines = [(case, 'OK' if (case, state) == (open_case, 'WRONG') else state, values) for case, state, values in run['lines']]
             end = run['end'] and (run['end'][0] + 1, run['end'][1] - 1)
@@ -151,9 +152,12 @@ class UserprobeLog(unittest.TestCase):
         words = ('step-new-page', 'ticks', 'bp-exec')
         good = made(words)
         said_wrong = good.replace('ticks:OK', 'ticks:WRONG').replace('GOOD=1', 'GOOD=0').replace('ok=3:wrong=0', 'ok=2:wrong=1')
-        for text in (good, said_wrong, made(words, 'ticks'), made(words, 'ticks') + tick_line(0)):
+        gave_up = made(words, 'ticks') + 'USERPROBE:ticks:WRONG:JOIN=2:ERROR=0\r\n'
+        for text in (good, said_wrong, made(words, 'ticks'), made(words, 'ticks') + tick_line(0), gave_up):
             self.assertEqual(judge(runs(text)[0], words, open_case='ticks'), [])
         self.refused(said_wrong, words)
+        self.refused(gave_up, words)
+        self.assertTrue(judge(runs(gave_up + 'USERPROBE:bp-exec:BEGIN\r\n')[0], words, open_case='ticks'))
         for bad in (said_wrong.replace('bp-exec:OK', 'bp-exec:WRONG'), said_wrong.replace('ok=2', 'ok=1'), made(words, 'bp-exec'),
                     made(words, 'step-new-page'), said_wrong.replace('USERPROBE:ticks:BEGIN\r\n', '')):
             self.assertTrue(judge(runs(bad)[0], words, open_case='ticks'), bad)
