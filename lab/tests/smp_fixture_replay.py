@@ -187,8 +187,8 @@ FIRMWARE_AGAIN = ['cr4', 'msr', 'msr']
 # The kinds of exit part 7 takes on both vCPUs, and the guest's case name.
 EXIT_CASES = (('cpuid', 'CPUID'), ('rdmsr', 'RDMSR'), ('wrmsr', 'WRMSR'), ('rdtsc', 'RDTSC'),
               ('in', 'PORT-READ'), ('out', 'PORT-WRITE'), ('apic-read', 'APIC-READ'),
-              ('apic-write', 'APIC-WRITE'), ('cr4', 'CR4'), ('cr8', 'CR8'), ('dr-read', 'DR-READ'),
-              ('dr-write', 'DR-WRITE'), ('ud', 'UD'), ('de', 'DE'), ('vmmcall', 'VMMCALL'),
+              ('apic-write', 'APIC-WRITE'), ('cr4', 'CR4'), ('cr8', 'CR8'),
+              ('ud', 'UD'), ('de', 'DE'), ('vmmcall', 'VMMCALL'),
               ('rdtscp', 'RDTSCP'), ('stgi', 'STGI'), ('xsetbv', 'XSETBV'), ('hlt', 'HLT'))
 # The registers of the board's software bank (stock_gpr.h: all but RAX and
 # RSP, which are VMCB fields) and the XMM registers, for the 'stale' defects.
@@ -645,10 +645,9 @@ class Board:
             if trapped:
                 self.exit(v, 'cr8')
         elif code == b'\x0f\x21\xf8':
-            m.reg_write(x.UC_X86_REG_RAX, 0x400)
-            self.exit(v, 'dr-read')
+            m.reg_write(x.UC_X86_REG_RAX, 0x400)    # MOV DR does not exit
         elif code == b'\x0f\x23\xc0':
-            self.exit(v, 'dr-write')
+            pass
         else:
             self.exit(v, 'hlt')
             v.halted = True
@@ -961,7 +960,7 @@ class Replay(unittest.TestCase):
         # every kind of exit of part 7 happened on both vCPUs
         for k in (0, 1):
             self.assertLessEqual({'cpuid', 'rdmsr', 'wrmsr', 'rdtsc', 'in', 'out', 'apic-read', 'apic-write',
-                                  'cr4', 'cr8', 'dr-read', 'dr-write', 'ud', 'de', 'vmmcall', 'rdtscp', 'stgi',
+                                  'cr4', 'cr8', 'ud', 'de', 'vmmcall', 'rdtscp', 'stgi',
                                   'xsetbv', 'hlt'}, set(b.exits[k]))
 
     def test_start_pages_the_board_must_refuse(self):

@@ -1887,11 +1887,11 @@ EfDb LABEL BYTE
     mov r13, [rsp]
     mov r12, [rsp+18h]
     push rax
-    mov rax, dr6                ; intercepted; answered from the VMCB
+    mov rax, dr6
     mov r9, rax
     and qword ptr [rsp+18h], NOT 100h   ; RFLAGS image, above the saved RAX
     btr eax, 14
-    mov dr6, rax                ; intercepted; stored in the VMCB
+    mov dr6, rax
     pop rax
     iretq
 
@@ -2679,7 +2679,7 @@ EfStiDb LABEL BYTE
     mov rdi, [rsp]
     and qword ptr [rsp+10h], NOT EFS_TF
     push rax
-    mov rax, dr6                ; intercepted; answered from the VMCB
+    mov rax, dr6
     mov r8, rax
     btr eax, 14
     mov dr6, rax

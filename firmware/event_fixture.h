@@ -20,9 +20,9 @@
  *  - INT1 (ICEBP, opcode F1h), which the intercept policy leaves to the
  *    processor (stock_exit_policy.h): once on a writable stack, where no
  *    exit belongs to the delivery, and once interrupted like the events
- *    above. The handler also reads DR6 through the MOV DR intercept
- *    (§8.2.2, §13.1.1.3, §15.9 Table 15-7, §15.12.2). The interrupted one
- *    is what stock_event_int1() decides (stock_event.h).
+ *    above. The handler also reads DR6 (§8.2.2, §13.1.1.3, §15.9 Table
+ *    15-7, §15.12.2). The interrupted one is what stock_event_int1()
+ *    decides (stock_event.h).
  *  - Guest page faults, which the intercept policy leaves to the processor
  *    like INT3 (stock_exit_policy.h): a store to an address the guest's
  *    tables do not map, once with no exit at all and once with the push of
