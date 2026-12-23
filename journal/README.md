@@ -8,6 +8,32 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[342 · Restart and power-off by the guest](trials/342.md) — draft #531 at `1035e97`. One of five boots not as declared, for a line in its log.** On `main` a restart or shutdown ends in a stop or a hang. In the fixture four ways to restart and the power-off work.
+
+**[341 · Hardware breakpoints of the guest](trials/341.md) — draft #526 at `ccaf7b2`. Two of fourteen boots not as declared, for one case of an older fixture.** All 19 breakpoint cases pass, and the board goes on through a storm of debug exceptions.
+
+**[340 · A program's debug bits](trials/340.md) — #522 and #528 in the joint tree `bf623fd`. One of two boots not as declared: the crashed guest of `main` did not start again.** With the joint tree the same program runs up to the hardware breakpoint. The hang of trial 337 came from the missing forced exit.
+
+**[338 · The early forced exits](trials/338.md) — draft #523 at `b9f7b54`. One of four boots not as declared.** After the repair no forced exit of the long run comes early, against 16,566 before.
+
+**[337 · A normal program against the board](trials/337.md) — #522 and #528 in the joint tree `bf623fd`. Two of four boots not as declared.** On `main` a program without administrator rights ends the guest by a single step into a new page, and by a CPUID at the 4 GiB edge. With #522 the steps are right. In the case of the debug bits the guest stood still on both trees, most likely because these images have no forced exit.
+
+**[335 · The forced exit with one core in the joint tree](trials/335.md) — #515 in `bf623fd`.** Nine fixtures and Windows, eleven boots as declared, after `main` changed its run loop and its register checks.
+
+**[334 · Three more changes in one tree](trials/334.md) — #515, #522 and #528 as `bf623fd`.** Fifteen boots as declared: fixtures, the firmware, and Windows with one, two and four virtual processors.
+
+**[333 · Computing programs on four cores](trials/333.md) — draft #523 at `ac2bdbe`.** Two threads on each processor only compute. Without the forced exit Windows stands still for the whole run, with it all four processors take turns. That answers what trial 330 left open.
+
+**[332 · A normal program against the board, first attempt](trials/332.md).** Ended before a boot: one case expected a fault that VMware does not give in a virtual machine without the hypervisor.
+
+**[331 · Illegal register writes in the fixtures](trials/331.md) — draft #527 at `f2b4c3c`. Four of six boots not as declared, for one of 18 cases.** VMware runs INVPCID although the board asks for the exit. The other cases pass, and so does a fault in the real mode of a processor that is being started.
+
+**[330 · Windows on four cores with the forced exit](trials/330.md) — draft #523 at `ac2bdbe`. Not passed.** Windows runs and no timer interrupt is lost, but processors 1 to 3 have about 100 forced exits where the declaration asks for 200. The logs cannot say whether they computed too little or got their clock interrupts in another way.
+
+**[329 · The repaired row between two cores](trials/329.md) — draft #513 at `92f339b`.** `tlb_remote_protect` now reaches the other processor: 0.53 of the exit 61h for each operation, about 0.5 declared.
+
+**[328 · Windows on two cores, each with its own forced exit](trials/328.md) — draft #523 at `ac2bdbe`.** Both boots as declared. Most forced exits of processor 0 come before their deadline, twice as many as with one virtual processor; the cause is open.
+
 **[327 · The forced exit on several virtual processors](trials/327.md) — draft #523 at `ac2bdbe`.** Each virtual processor has a timer of its own. Two processors compute at the same time in the fixture and each still gets its clock interrupts; the planted faults show as before. Ten boots as declared. No Windows yet.
 
 **[326 · Single steps into a new page](trials/326.md) — draft #522 at `da5b070`.** A program in single steps could end the guest. The fixture shows the stop without the fix and none with it. Four boots as declared.
