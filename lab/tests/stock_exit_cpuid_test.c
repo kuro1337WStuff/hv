@@ -47,7 +47,7 @@ static StockCpuidMachine large(void)
                                         {0x00004143,0x03c0003f,0x3ff,2},{0x0003c163,0x03c0003f,0x7fff,1}};
     StockCpuidMachine m;
     memset(&m,0,sizeof m);
-    m.max_std=0x10; m.max_ext=0x80000028u; m.ext_ecx=1u<<22; m.topology_ebx=2;
+    m.max_std=0x10; m.max_ext=0x80000028u; m.signature=0x00a40f41; m.ext_ecx=1u<<22; m.topology_ebx=2;
     memcpy(m.cache,caches,sizeof caches);
     for (unsigned i=0;i<4;++i) m.level_ecx[i]=(i+1)<<8|i;
     return m;
@@ -80,7 +80,9 @@ static int topology(void)
             CHECK(reads(&image,0xb,far_sub[f],k,n,0,0,far_sub[f]&0xff,k) && reads(&image,0x80000026u,far_sub[f],k,n,0,0,far_sub[f]&0xff,k));
             CHECK(reads(&image,0x8000001du,far_sub[f],k,n,0,0,0,0));
         }
-        CHECK(reads(&image,0x80000001u,0,k,n,0x00020f32,0,0x00400001|(n>1 ? 2u : 0),0x2191fbfd));
+        /* The machine's signature, the same word in both leaves. */
+        CHECK(reads(&image,1,0,k,n,0x00a40f41,n>1 ? k<<24|n<<16|0x800 : 0x00010800,0x00982201,0x0789f3fd|(n>1 ? 1u<<28 : 0)));
+        CHECK(reads(&image,0x80000001u,0,k,n,0x00a40f41,0,0x00400001|(n>1 ? 2u : 0),0x2191fbfd));
     }
     /* The largest functions: the machine's, and never less than the board
      * needs for its own leaves. */
@@ -96,7 +98,7 @@ static int topology(void)
         m=large();
         if (lacks) m.ext_ecx=~(1u<<22); else m.max_ext=0x8000001du;
         stock_cpuid_take(&m,&image);
-        CHECK(reads(&image,0x80000001u,0,1,2,0x00020f32,0,3,0x2191fbfd));
+        CHECK(reads(&image,0x80000001u,0,1,2,0x00a40f41,0,3,0x2191fbfd));
         CHECK(reads(&image,0x8000001du,0,1,2,0,0,0,0) && reads(&image,0x8000001du,3,1,2,0,0,0,0) && reads(&image,0x8000001eu,0,1,2,0,0,0,0));
     }
     /* 8000_0026h: absent, and with two of the four levels. */
@@ -117,11 +119,11 @@ static int every_bit(void)
 {
     static const struct { uint32_t leaf, w[4]; } t[]={
         {0x00000000u,{0xffffffff,0x68747541,0x444d4163,0x69746e65}},
-        {0x00000001u,{0x00020f32,0x01040800,0x00982201,0x1789f3fd}},
+        {0x00000001u,{0xffffffff,0x01040800,0x00982201,0x1789f3fd}},
         {0x00000006u,{4,0,0,0}},
         {0x0000000bu,{0,1,0x100,1}},
         {0x80000000u,{0xffffffff,0x68747541,0x444d4163,0x69746e65}},
-        {0x80000001u,{0x00020f32,0,0x00400003,0x2191fbfd}},
+        {0x80000001u,{0xffffffff,0,0x00400003,0x2191fbfd}},
         {0x80000008u,{0x00003020,0x20100004,0x00002003,0}},
         {0x8000001du,{0xfc003fff,0xffffffff,0xffffffff,0xffffffff}},
         {0x8000001eu,{1,1,0,0}},
@@ -157,10 +159,10 @@ int main(void)
     }
     /* The leaves the board decides, literal here on purpose. */
     CHECK(answers(0,6,0x68747541,0x444d4163,0x69746e65));
-    CHECK(answers(1,0x00020f32,0x00010800,0x00982201,0x0789f3fd));
+    CHECK(answers(1,0,0x00010800,0x00982201,0x0789f3fd)); /* the signature is not the table's */
     CHECK(answers(6,4,0,0,0) && answers(7,0,0,0,0));
     CHECK(answers(0x80000000u,0x80000008u,0x68747541,0x444d4163,0x69746e65));
-    CHECK(answers(0x80000001u,0x00020f32,0,1,0x2191fbfd) && answers(0x80000008u,0x3020,0x00100000,0,0));
+    CHECK(answers(0x80000001u,0,0,1,0x2191fbfd) && answers(0x80000008u,0x3020,0x00100000,0,0));
     /* The policy must not advertise what the virtual CPU lacks. */
     const StockCpuidRow *one=stock_cpuid_find(1), *ext=stock_cpuid_find(0x80000001u);
     CHECK(!(one->ecx&(1u<<31)));  /* hypervisor present */
@@ -235,14 +237,14 @@ int main(void)
      * is the table's, at both ends of every range. */
     static const struct { uint32_t first, last, w[4]; } today[]={
         {0x00000000u,0x00000000u,{6,0x68747541,0x444d4163,0x69746e65}},
-        {0x00000001u,0x00000001u,{0x00020f32,0x00010800,0x00982201,0x0789f3fd}},
+        {0x00000001u,0x00000001u,{0,0x00010800,0x00982201,0x0789f3fd}},
         {0x00000002u,0x00000005u,{0,0,0,0}},
         {0x00000006u,0x00000006u,{4,0,0,0}},
         {0x00000007u,0x00000007u,{0,0,0,0}},
         {0x00000008u,0x0000ffffu,{0,0,0,0}},
         {0x40000000u,0x4000ffffu,{0,0,0,0}},
         {0x80000000u,0x80000000u,{0x80000008,0x68747541,0x444d4163,0x69746e65}},
-        {0x80000001u,0x80000001u,{0x00020f32,0,0x00000001,0x2191fbfd}},
+        {0x80000001u,0x80000001u,{0,0,0x00000001,0x2191fbfd}},
         {0x80000007u,0x80000007u,{0,0,0,0}},
         {0x80000008u,0x80000008u,{0x00003020,0x00100000,0,0}},
         {0x80000009u,0x8000ffffu,{0,0,0,0}}};

@@ -296,15 +296,16 @@ int main(void)
     CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0x2312);
     FIELD(UINT64,Rax)=0x80000000u; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance);
     CHECK((UINT32)FIELD(UINT64,Rax)==0x80000008u);
+    stock_cpuid_image.signature=0x00a40f41u; /* the machine's, in leaves 1 and 8000_0001h */
     FIELD(UINT64,Rax)=1; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance);
-    CHECK((UINT32)FIELD(UINT64,Rax)==STOCK_CPU_SIGNATURE && (UINT32)regs[0]==0x10800 &&
+    CHECK((UINT32)FIELD(UINT64,Rax)==0x00a40f41u && (UINT32)regs[0]==0x10800 &&
           (UINT32)regs[1]==0x00982201u && (UINT32)regs[2]==0x0789f3fdu);
     FIELD(UINT64,Rax)=0x80000001u; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance);
-    CHECK((UINT32)regs[1]==1 && (UINT32)regs[2]==0x2191fbfdu);
+    CHECK((UINT32)FIELD(UINT64,Rax)==0x00a40f41u && (UINT32)regs[1]==1 && (UINT32)regs[2]==0x2191fbfdu);
     /* The answer is that of the asking vCPU: vCPU 2 of 3. An index that is
      * not below the count stops by name and writes nothing. */
     FIELD(UINT64,Rax)=1; stopped(0x72,0,2); CHECK(stock_exit_cpuid(vmcb,regs,0,2,3).outcome==StockOutcomeAdvance);
-    CHECK((UINT32)FIELD(UINT64,Rax)==STOCK_CPU_SIGNATURE && (UINT32)regs[0]==0x02030800u &&
+    CHECK((UINT32)FIELD(UINT64,Rax)==0x00a40f41u && (UINT32)regs[0]==0x02030800u &&
           (UINT32)regs[1]==0x00982201u && (UINT32)regs[2]==0x1789f3fdu);
     FIELD(UINT64,Rax)=1; stopped(0x72,0,2); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,3,3),"CPUID VCPU OUT OF RANGE"));
     /* A leaf taken from the machine comes from the board's image. */

@@ -5,10 +5,11 @@
  *
  * Three sources, one per word:
  *  - the table: feature words the board decides;
- *  - the machine: the processor name, the cache and TLB leaves, the largest
- *    functions, which topology leaves exist and the flags of the *_TAKEN
- *    masks, read once at boot (stock_cpuid_capture, stock_cpu_exit.h) and
- *    kept in a StockCpuidImage, so that no exit executes CPUID;
+ *  - the machine: family, model and stepping, the processor name, the cache
+ *    and TLB leaves, the largest functions, which topology leaves exist and
+ *    the flags of the *_TAKEN masks, read once at boot (stock_cpuid_capture,
+ *    stock_cpu_exit.h) and kept in a StockCpuidImage, so that no exit
+ *    executes CPUID;
  *  - the board: every processor count and APIC ID, from the vCPU count and
  *    the asking vCPU's index.
  *
@@ -25,7 +26,6 @@
 #define HV_STOCK_EXIT_CPUID_H
 #include <stdint.h>
 
-#define STOCK_CPU_SIGNATURE 0x00020f32u /* virtual FMS, also cold EDX */
 /* Fn0000_0001_EDX: FPU DE PSE TSC MSR PAE MCE CX8 APIC MTRR PGE MCA CMOV PAT
  * CLFSH MMX FXSR SSE SSE2. AMD's extended EDX repeats the shared features,
  * FPU DE PSE TSC MSR PAE MCE CX8 APIC MTRR PGE MCA CMOV PAT MMX FXSR, each
@@ -65,9 +65,8 @@ enum { StockCpuidTakenLeaves=5, StockCpuidTakenL3=4 /* index of 8000_0006h */,
        StockCpuidListed=8 /* subleaves kept of Fn8000_001D and of Fn8000_0026 */ };
 
 /** What the board read of the first processor, once, before the first entry.
- * A leaf the processor does not have is zero here. `signature`, `basic_ecx`,
- * `basic_edx` and `ext_edx` are for the boot line only: no answer depends on
- * them. */
+ * A leaf the processor does not have is zero here. `basic_ecx`, `basic_edx`
+ * and `ext_edx` are for the boot line only: no answer depends on them. */
 typedef struct {
     uint32_t max_std, max_ext, signature;
     uint32_t basic_ecx, basic_edx, ext_ecx, ext_edx;
@@ -80,10 +79,14 @@ typedef struct {
 
 /** The machine's part of the guest's CPUID. One per board, written before the
  * first entry and only read afterwards. Cold: zero, which answers what the
- * table and the vCPU count give alone, without a topology leaf. */
+ * table and the vCPU count give alone, without a signature or a topology
+ * leaf.
+ * `signature` is family, model and stepping: Fn0000_0001_EAX, the same word in
+ * Fn8000_0001_EAX (vol. 3 pp. 1955, 1973), and RDX after RESET and after INIT
+ * (vol. 2 Table 14-1, p. 966; §14.2.1, p. 968). All of them read this member. */
 typedef struct {
     uint32_t word[StockCpuidTakenLeaves][4];
-    uint32_t max_std, max_ext;
+    uint32_t max_std, max_ext, signature;
     uint32_t topology;                          /* 1: Fn0000_000B exists */
     uint32_t ext_ecx, ext8_ebx, ext21_eax;      /* the machine's flags within the masks above */
     uint32_t cache[StockCpuidListed][4];        /* NumSharingCache zero; zero behind the last cache */
@@ -106,7 +109,7 @@ static inline void stock_cpuid_take(const StockCpuidMachine *machine, StockCpuid
     volatile uint32_t *to=&image->word[0][0]; /* volatile: no memcpy call in a freestanding build */
     const uint32_t *from=&machine->word[0][0], *l3=0;
     for (unsigned i=0;i<StockCpuidTakenLeaves*4u;++i) to[i]=from[i];
-    image->max_std=machine->max_std; image->max_ext=machine->max_ext;
+    image->max_std=machine->max_std; image->max_ext=machine->max_ext; image->signature=machine->signature;
     image->topology=(machine->topology_ebx&0xffffu)!=0;
     image->ext_ecx=machine->max_ext>=0x8000001eu ? machine->ext_ecx&STOCK_CPU_TOPOLOGY_EXTENSIONS : 0;
     image->ext8_ebx=machine->ext8_ebx&STOCK_CPU_EXT8_EBX_TAKEN;
@@ -147,15 +150,15 @@ typedef struct {
  * fallback. */
 static const StockCpuidRow stock_cpuid_rows[]={
     {0x00000000u,0x00000000u,6u,0x68747541u,0x444d4163u,0x69746e65u,"max standard leaf, at least 6, + vendor"},
-    {0x00000001u,0x00000001u,STOCK_CPU_SIGNATURE,(1u<<16)|(8u<<8),STOCK_CPU_BASIC_ECX,STOCK_CPU_BASIC_EDX,
-        "family/model, 64-byte CLFLUSH line, features"},
+    {0x00000001u,0x00000001u,0,(1u<<16)|(8u<<8),STOCK_CPU_BASIC_ECX,STOCK_CPU_BASIC_EDX,
+        "machine's signature, 64-byte CLFLUSH line, features"},
     {0x00000002u,0x00000005u,0,0,0,0,"reserved standard leaves"},
     {0x00000006u,0x00000006u,0x4u,0,0,0,"ARAT: always-running APIC timer"},
     {0x00000007u,0x00000007u,0,0,0,0,"structured extended features: none"},
     {0x00000008u,0x0000ffffu,0,0,0,0,"0Bh: topology; the others empty"},
     {0x40000000u,0x4000ffffu,0,0,0,0,"no hypervisor: as a processor without one"},
     {0x80000000u,0x80000000u,0x80000008u,0x68747541u,0x444d4163u,0x69746e65u,"max extended leaf, at least 8000_0008h, + vendor"},
-    {0x80000001u,0x80000001u,STOCK_CPU_SIGNATURE,0,STOCK_CPU_EXT_ECX,STOCK_CPU_EXT_EDX,"extended features"},
+    {0x80000001u,0x80000001u,0,0,STOCK_CPU_EXT_ECX,STOCK_CPU_EXT_EDX,"machine's signature, extended features"},
     {STOCK_CPUID_TAKEN_FIRST,STOCK_CPUID_TAKEN_FIRST+StockCpuidTakenLeaves-1u,0,0,0,0,"name, caches and TLBs: the machine's"},
     {0x80000007u,0x80000007u,0,0,0,0,"no power management or RAS features"},
     {0x80000008u,0x80000008u,0x3020u,STOCK_CPU_EXT8_EBX,0,0,"48-bit linear, 32-bit physical, no EFER.LMSLE"},
@@ -242,6 +245,7 @@ static inline StockCpuidVerdict stock_cpuid_answer(const StockCpuidImage *image,
     case 0x00000000u: if (image->max_std>w[0]) w[0]=image->max_std; break;
     case 0x80000000u: if (image->max_ext>w[0]) w[0]=image->max_ext; break;
     case 0x00000001u:
+        w[0]=image->signature;
         if (n>1u) { w[1]=(w[1]&0x0000ffffu)|(n<<16)|(k<<24); w[3]|=1u<<28; }
         break;
     case 0x0000000bu:
@@ -249,7 +253,7 @@ static inline StockCpuidVerdict stock_cpuid_answer(const StockCpuidImage *image,
         if (sub<2u) { w[0]=sub ? stock_cpuid_id_bits(n) : 0; w[1]=sub ? n : 1u; w[2]=(sub+1u)<<8; }
         w[2]|=sub&0xffu; w[3]=k;
         break;
-    case 0x80000001u: w[2]|=image->ext_ecx|(n>1u ? 1u<<1 : 0); break;
+    case 0x80000001u: w[0]=image->signature; w[2]|=image->ext_ecx|(n>1u ? 1u<<1 : 0); break;
     case 0x80000008u:
         w[1]|=image->ext8_ebx;
         if (n>1u) w[2]=(w[2]&~0xf0ffu)|(stock_cpuid_id_bits(n)<<12)|(n-1u);

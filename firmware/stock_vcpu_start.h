@@ -26,7 +26,7 @@
 #include "stock_vcpu.h"
 #include "stock_smp_ipi.h"
 #include "stock_npt_invalidate.h"
-#include "stock_exit_cpuid.h"
+#include "stock_cpu_exit.h" /* stock_cpuid_image: the signature in RDX */
 #include "stock_exit_policy.h"
 
 /** G_PAT of a vCPU before its guest writes MSR 277h: the reset value of the
@@ -87,7 +87,7 @@ static inline void stock_vcpu_apply_init(StockVcpu *v, StockSmpIpiVcpu *record, 
     FIELD(UINT64,IntControl)=StockEvtVIntrMasking;
     v->inject_vec=0xffffffffu;
     FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
-    stock_smp_vmcb_init_state(vmcb,v->frame,STOCK_CPU_SIGNATURE);
+    stock_smp_vmcb_init_state(vmcb,v->frame,stock_cpuid_image.signature);
     stock_tlb_request(vmcb,caps);
     v->npf_retry.pending=0;
     v->last_ep=0; v->rep=0;
@@ -165,7 +165,7 @@ static inline void stock_vcpu_cold_waiting(StockVcpu *v, UINT8 *vmcb, UINT64 *fr
     for (unsigned i=Es;i<EFI_PAGE_SIZE;++i) ((volatile UINT8 *)vmcb)[i]=0;
     FIELD(UINT64,Pat)=STOCK_VCPU_RESET_PAT;
     FIELD(UINT64,Cr0)=0x60000010u;
-    stock_smp_vmcb_init_state(vmcb,frame,STOCK_CPU_SIGNATURE);
+    stock_smp_vmcb_init_state(vmcb,frame,stock_cpuid_image.signature);
     stock_xstate_cold(banks);
 }
 #endif

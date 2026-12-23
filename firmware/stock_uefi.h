@@ -2702,7 +2702,7 @@ static const char *run_standalone_l2(void *reservation)
     reason=stock_memory_first(arena);
     if (reason) return reason;
     stock_xstate_cold(cpu->banks);
-    v->frame[2]=STOCK_CPU_SIGNATURE;
+    v->frame[2]=stock_cpuid_image.signature; /* RDX after RESET (APM vol. 2 p. 966) */
 #ifdef HV_EVENT_FIXTURE
     /* build.cmd ... event-fixture[-negative|-sti]: the audited cold board
      * starts in a fixture guest instead of at the reset vector. Mode 3

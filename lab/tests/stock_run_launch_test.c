@@ -63,7 +63,7 @@ static void machine_cpuid(int r[4], unsigned leaf)
     r[0]=r[1]=r[2]=r[3]=0;
     switch (leaf) {
     case 0: r[0]=0x10; r[1]=0x68747541; r[3]=0x69746e65; r[2]=0x444d4163; break; /* AuthenticAMD */
-    case 1: r[2]=(int)((1u<<31)|(3u<<26)); r[3]=(int)0xffffffff; break;
+    case 1: r[0]=0x00a40f41; r[2]=(int)((1u<<31)|(3u<<26)); r[3]=(int)0xffffffff; break;
     case 7: r[2]=1<<22; break;
     case 0xd: r[0]=7; r[1]=832; break;
     case 0x40000000u: r[0]=0x40000010; r[1]=0x61774d56; r[2]=0x4d566572; r[3]=0x65726177; break; /* VMwareVMware */
@@ -327,6 +327,9 @@ static int nothing_to_restore(void)
 static void name_leaf(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x80000003u; }
 static void cache_leaf(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x80000006u; }
 static void vendor_leaf(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x40000000u; }
+/* RDX at the first entry: the machine's signature, as after a reset. */
+static UINT64 rdx_at_entry;
+static void rdx_seen(unsigned entry) { if (!entry) rdx_at_entry=stock_vcpu0.frame[2]; }
 static int identity_is_taken(void)
 {
     static const struct { void (*leaf)(UINT8 *vmcb, UINT64 *frame); UINT32 first, step; } t[]={
@@ -334,15 +337,18 @@ static int identity_is_taken(void)
     for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) {
         const HarnessExit ask[1]={{0x72,0,0,2,t[i].leaf}};
         memset(&stock_cpuid_image,0x5a,sizeof stock_cpuid_image);
+        rdx_at_entry=~UINT64_C(0); harness_on_entry=rdx_seen;
         const char *stop=launch(FALSE,ask,1);
+        harness_on_entry=0;
+        CHECK(rdx_at_entry==0x00a40f41u);
         UINT8 *vmcb=w01_page((StockArena *)reservation,Vmcb);
         UINT64 *frame=stock_vcpu0.frame;
         CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
         CHECK(FIELD(UINT64,Rax)==t[i].first && frame[0]==t[i].first+t[i].step && frame[1]==t[i].first+2*t[i].step &&
               frame[2]==t[i].first+3*t[i].step);
     }
-    CHECK((strstr(harness_serial,"HV:CPUID:HOST:SIG=0000000000000000:STD=0000000000000010:EXT=000000008000000A:C1=000000008C000000:"
-                                 "D1=00000000FFFFFFFF:C81=0000000000000004:D81=00000000FFFFFFFF:GUEST:SIG=0000000000020F32:"
+    CHECK((strstr(harness_serial,"HV:CPUID:HOST:SIG=0000000000A40F41:STD=0000000000000010:EXT=000000008000000A:C1=000000008C000000:"
+                                 "D1=00000000FFFFFFFF:C81=0000000000000004:D81=00000000FFFFFFFF:GUEST:SIG=0000000000A40F41:"
                                  "STD=0000000000000010:EXT=000000008000000A:C1=0000000000982201:D1=000000000789F3FD:"
                                  "C81=0000000000000001:D81=000000002191FBFD\r\n")!=0)==HV_DBG_BOOT);
     return 0;

@@ -344,7 +344,7 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
             /* a hypervisor built with HV_WITH_EXIT_PROFILE=0: consumed, REJECTED, nothing else changes */
             ++stock_wire_stats.wire_requests; r10 = HV_WIRE_REJECTED; rax = HV_WIRE_FAILURE;
         } else if (!stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, 3, &session, &stock_wire_stats, &timeline))
-            rax = 0x00020f32;
+            rax = 0x00b40f40; /* the machine's signature, as without the hypervisor below */
         if (r10 == HV_WIRE_ACCEPTED) {
             ++accepted_receipts;
             if (rcx_packed >> 58 == HV_WIRE_SLOT_DIAG) last_count_rcx = rcx_packed;
