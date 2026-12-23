@@ -20,13 +20,15 @@
  *    image's 2 MiB block written anew (stock_dxe_rebuild_window), and a start
  *    page in it is cold again. Of several vCPUs started on one page only the
  *    first one faults and has it in its record; the others run on the leaf it
- *    got, which all of them share. So this gives a vCPU no page that was not
- *    executable for it before, and none that a fetch of its own with paging off
- *    could not have had within the same limits: it gives back what the new
- *    leaves took away. CS base + RIP is a linear address then, so EXITINFO2 alone
- *    names the page: it holds the "faulting guest physical address", and
- *    EXITINFO1 bit 32 says that this is the final one, reached after the guest's
- *    own tables (APM vol. 2, 24593 Rev. 3.46, §15.25.7, physical pp. 1037-1038);
+ *    got, which all of them share. What carries the rule is that it gives a vCPU
+ *    no page that a fetch of its own with paging off could not have had, within
+ *    the same limits. It does not say that the page was executable just before:
+ *    a write in the phase described below, or an image that became void, can
+ *    have left it cold as well. CS base + RIP is a linear address then, so
+ *    EXITINFO2 alone names the page: it holds the "faulting guest physical
+ *    address", and EXITINFO1 bit 32 says that this is the final one, reached
+ *    after the guest's own tables (APM vol. 2, 24593 Rev. 3.46, §15.25.7,
+ *    physical pp. 1037-1038);
  *  - a write to a page of the record below. The page stays executable, except in
  *    the phase described below.
  * Never admitted: the 2 MiB block of the PEI volume, whose seal compares every

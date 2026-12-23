@@ -210,10 +210,10 @@ static inline UINT8 stock_npf_leaf(const StockNptRights *r)
  * that does not grant leaves the leaf as it was: the second, or the third after
  * an unknown first (lab/tests/stock_npf_repeat_test.c). Rule 1 has no number of
  * its own: each use costs another vCPU a nested fault that took the right away,
- * and two vCPUs that write and execute one page can go on doing that. It ends
- * with the entry limit of the run loop. That the vCPU gets an instruction done
- * in between is not guaranteed; `longest` counts how often in a row it had the
- * right, lost it and came back to the same fault.
+ * and two vCPUs that write and execute one page can go on doing that. Nothing
+ * here ends it. That the vCPU gets an instruction done in between is not
+ * guaranteed; `longest` counts how often in a row it had the right, lost it and
+ * came back to the same fault.
  *
  * Each report leaves four hexadecimal digits in `seen`: what was reported (1 P,
  * 2 write, 4 guest-table stage, 8 fetch), the leaf at the entry, the leaf now
