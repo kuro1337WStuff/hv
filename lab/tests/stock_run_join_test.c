@@ -153,7 +153,7 @@ static int all_join(void)
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1);
     CHECK(where[2]==Parked && where[3]==Parked && sends[0]==2 && !said("HV:SMP:STOP") && !said("HV:STOCK:STOP"));
     CHECK(said("HV:SMP:RUN:VCPU=0000000000000002:ENTRIES=0000000000000000:SENT=0000000000000001:TAKEN=0000000000000001:"
-               "PENDING=0000000000000000\r\n")==HV_DBG_BOOT);
+               "PENDING=0000000000000000:REFAULTS=0000000000000000\r\n")==HV_DBG_BOOT);
     return 0;
 }
 

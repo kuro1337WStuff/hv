@@ -65,6 +65,18 @@ typedef struct {
 #endif
 } StockRun;
 
+#if HV_STOCK_SMP >= 2
+/** The last device access of one vCPU that was resumed because the guest's own
+ * page tables no longer led to the reported address (stock_mmio_rewalk(),
+ * stock_uefi.h). It counts for the next exit only: `at` is StockRun.entries of
+ * the exit that was resumed. An INIT leaves it: the start state is real mode,
+ * where stock_mmio_mov_exit() refuses before it walks. Cold: all zero. */
+typedef struct {
+    UINT64 at, gpa, info, rip; /**< that exit: its number, EXITINFO2, EXITINFO1, RIP */
+    UINT64 va, wgpa;           /**< operand address; where the tables led, 0: nowhere */
+} StockMmioRewalk;
+#endif
+
 /** What one processor of the guest (vCPU) owns.
  *
  * Ownership: the physical processor that runs this vCPU. That processor is
@@ -111,7 +123,9 @@ typedef struct {
      * the address and RIP of the one spurious or unexplained fault of this
      * vCPU that was resumed and not yet superseded. Read and written by
      * stock_npf_gate() on this vCPU's own faults only. Cold: all zero (no
-     * retry pending). */
+     * retry pending). On a board with several vCPUs the vCPU's own processor
+     * also brings it up to date before every entry (stock_npf_look()), inside
+     * the board lock. */
     StockNpfRetry npf_retry;
     /** Event state between two VMRUNs (stock_event.h): the EVENTINJ queue,
      * NMI pending and blocked, the VINTR and IRET windows and the V_IRQ
@@ -138,13 +152,23 @@ typedef struct {
     /** Repeat detector of stock_page_exit (stock_uefi.h): `last_ep` is the
      * page of the last execute fault of this vCPU that an admission took,
      * `rep` how often in a row that page came back. Some of the repeats
-     * print `HV:REPEXE`, which the result tools treat as a stop marker.
-     * Cold: both zero. */
+     * print `HV:REPEXE`, which the result tools treat as a stop marker; on a
+     * board with several vCPUs, where a repeat can be legal, they do not
+     * (stock_repexe_head()). Cold: both zero. */
     UINT64 last_ep;
     unsigned rep;
+#if HV_STOCK_SMP >= 2
+    /** Nonzero once this vCPU's `HV:NPT:LOOP` line is out: one per boot, so an
+     * INIT leaves it. Cold: 0. */
+    UINT8 loop_told;
+#endif
     /** What the MMIO owner did with this vCPU's last nested page fault
      * (stock_last_call.h). Cold: all zero. */
     StockMmioLast mmio;
+#if HV_STOCK_SMP >= 2
+    /** The one resume of a device access whose guest translation changed. */
+    StockMmioRewalk rewalk;
+#endif
     /** What the port owner did with this vCPU's last IOIO exit
      * (stock_last_call.h). Cold: all zero. */
     StockPortLast port;
