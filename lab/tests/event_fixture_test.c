@@ -40,7 +40,9 @@
  *    and its APIC_BASE writes (same value retires, cleared enable bit
  *    stops), refuses its bad FS.base and PAT values with #GP(0) and keeps
  *    bits 31:0 of its SFMASK value and of its DR6 and DR7 writes from
- *    compatibility mode.
+ *    compatibility mode;
+ *  - the board's answers to the register accesses of part 12, refused and
+ *    legal; with /DHV_FAULT_REG=1 the two wrong ones of the image `wrongfault`.
  * No guest instruction runs: what a processor or an outer hypervisor
  * reports for these deliveries is exactly what the fixture image is for.
  *
@@ -129,7 +131,6 @@ static StockLazyLast vlazy; /* the one vCPU's lazy-owner record (StockVcpu.lazy)
 #include "../../firmware/event_fixture.h"
 #include "../../firmware/stock_event_int1.h"
 static StockPortLast vport; /* the one vCPU's port last-call record (StockVcpu.port) */
-static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 
 static char serial[4096];
 static void stock_uart(const char *s)
@@ -159,6 +160,8 @@ extern const UINT8 EfRsmSite[], EfRdpruSite[], EfMonitorxSite[], EfMwaitxSite[],
 extern const UINT8 EfStepCpuidSite[], EfStepRdtscSite[], EfSsCpuidSite[], EfStepInSite[];
 extern const UINT8 EfMsrAddrSite[], EfMsrPatSite[], EfDrCompatSite[];
 extern const UINT8 EfRfGpSite[], EfRfMsrSite[], EfRfInSite[], EfRfPfSite[];
+extern const UINT8 EfEferSvmeSite[], EfCr4SmepSite[], EfCr4PaeSite[], EfApicExtdSite[], EfRdpmcBadSite[];
+extern const UINT8 EfUserTscSite[], EfUserPmcSite[], EfInvlpgbSite[], EfInvpcidSite[], EfTlbsyncSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -252,7 +255,6 @@ static int cold(void)
     memset(vcpu_vmcb,0,sizeof vcpu_vmcb);
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;
-    stock_inject_vec=0xffffffffu;
     CHECK(q35_low_ram_bind(&stock_ram,(UINTN)dram,Q35_LOW_DRAM_BYTES));
     w01_memory(ctl);
     FIELD(UINT64,IopmPa)=(UINTN)ctl+Iopm*EFI_PAGE_SIZE;
@@ -277,8 +279,6 @@ static void exited(UINT64 code, UINT64 info1, UINT64 info2, UINT64 rip, UINT64 n
     FIELD(UINT64,ExitCode)=code; FIELD(UINT64,Info1)=info1; FIELD(UINT64,Info2)=info2;
     FIELD(UINT64,Rip)=rip; FIELD(UINT64,NextRip)=next; FIELD(UINT64,0x88)=exitintinfo;
     FIELD(UINT8,TlbControl)=0; serial[0]=0;
-    /* the run loop restores the exception policy after an injecting entry */
-    if (stock_inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu; }
 }
 
 /* The owners stock_page_exit consults for a nested page fault, in its
@@ -364,7 +364,7 @@ static const char *push_fault(unsigned n, UINT64 rip, UINT64 info)
 }
 static int enter_ok(void)
 {
-    return !stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev,stock_inject_vec);
+    return !stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev);
 }
 /* An exit of the fixture guest that interrupted no delivery, as far as the
  * event layer is concerned. */
@@ -377,13 +377,13 @@ static int left(void)
 static UINT32 vintr(void) { return FIELD(UINT32,IntControl)&0x011f01ffu; }
 
 /* An INT1 whose delivery was interrupted with `rip` saved, from a clean
- * entry that intercepts #DB: whatever an earlier step queued is delivered
- * first. Leaves the decision's serial line, if any, alone in `serial`. */
+ * entry: whatever an earlier step queued is delivered first. Leaves the
+ * decision's serial line, if any, alone in `serial`. */
 static int int1_at(UINT64 rip)
 {
     if (!enter_ok()) return -1;
     exited(0x400,0,0,CODE,0,0);
-    if (stock_event_exited(&ev,vmcb,&vapic) || ev.queued || !enter_ok() || !ev.db_intercept) return -1;
+    if (stock_event_exited(&ev,vmcb,&vapic) || ev.queued || !enter_ok()) return -1;
     exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,rip,0,0x80000301u);
     if (stock_event_exited(&ev,vmcb,&vapic)) return -1;
     return int1_verdict=stock_event_int1_exit(&ev,vmcb,ctl);
@@ -578,7 +578,7 @@ static int run(void)
     exited(0x46,0,0,CODE+UD_AT,0,0);
     CHECK(!stock_event_exited(&ev,vmcb,&vapic));
     r=stock_exit_exception(vmcb);
-    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec));
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000306u);
     CHECK(!strcmp(push_fault(2,CODE+UD_AT,0x80000306u),"lazy write"));
     CHECK(ev.queued==0x80000306u);
@@ -613,22 +613,18 @@ static int run(void)
      * so the processor delivers its #DB (APM Vol. 2 §15.9 Table 15-7). A
      * trap page whose RET was not executed is still writable: the first
      * INT1 has no fault to take there. The blob's MOV RAX,DR6 before the
-     * INT1 and in its handler exits (20h + 6, EXITINFO1 = register number)
-     * and is answered from the VMCB. */
+     * INT1 and in its handler does not exit either. */
     exited(0x400,0,0,CODE,0,0); FIELD(UINT64,Flags)=2;
     CHECK(!stock_event_exited(&ev,vmcb,&vapic));
-    CHECK(!(FIELD(UINT32,SvmIntercepts)&(1u<<8)) && (FIELD(UINT32,0x004)&(1u<<6))); /* INT1 not requested; DR6 read is */
+    CHECK(!(FIELD(UINT32,SvmIntercepts)&(1u<<8)) && !FIELD(UINT32,0x004)); /* neither INT1 nor any MOV DR is requested */
     CHECK(writable(TRAP(4)) && !executable(TRAP(4)));
-    exited(0x26,0,0,CODE+ICEBP_NPF_AT,CODE+ICEBP_NPF_AT+3,0); FIELD(UINT64,Rax)=0x5a5a;
-    r=stock_exit_dr(vmcb,frame);
-    CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Rax)==0xffff0ff0u && FIELD(UINT64,Dr6)==0xffff0ff0u);
     /* ICEBP-NPF: the push of the processor's own delivery faults. INT1 is
      * an exception for EXITINTINFO (§15.7.2): type 3 vector 1, no error
      * code. With the saved RIP at the INT1, as a nested implementation
      * reported it, the instruction has not retired: nothing is queued and
      * it executes again on the repaired page. */
     CHECK(BLOB[ICEBP_NPF_AT]==0xf1 && BLOB[ICEBP_NPF_AT-1]!=0xf1 && !arm(5));
-    CHECK(enter_ok() && ev.db_intercept==1);
+    CHECK(enter_ok());
     CHECK(!strcmp(push_fault(5,CODE+ICEBP_NPF_AT,0x80000301u),"lazy write") && int1_verdict==StockInt1Reexecute);
 #if HV_DBG_EVENT
     { char want[128];
@@ -722,22 +718,14 @@ static int run(void)
     /* STEP: the single-step trap has a cause and is intercepted (41h) with
      * the RIP after the stepped NOP and DR6.BS already in the VMCB
      * (§15.12.2). It is not an INT1 and nothing is decided: the board
-     * injects it, dropping the #DB intercept for that one entry. */
+     * injects it, with the #DB intercept still set. */
     CHECK(BLOB[STEP_AT]==0x90 && !arm(6) && enter_ok());
     exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102; FIELD(UINT64,Dr6)=0xffff4ff0u;
     CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_exit(&ev,vmcb,ctl)==StockInt1None && !serial[0]);
     r=stock_exit_exception(vmcb);
-    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec));
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1);
-    CHECK(FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~2u) && !ev.db_intercept && FIELD(UINT64,Dr6)==0xffff4ff0u);
-    /* The handler's MOV DR6,RAX (30h + 6) with BS cleared is stored in the
-     * VMCB; here on a copy, the steps below keep the stepping state. */
-    { static UINT8 copy[EFI_PAGE_SIZE];
-      memcpy(copy,vmcb,sizeof copy);
-      exited(0x36,0,0,CODE+0x40,CODE+0x43,0); FIELD(UINT64,Rax)=0xffff0ff0u;
-      r=stock_exit_dr(vmcb,frame);
-      CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff0ff0u && FIELD(UINT64,Dr7)==0x400);
-      memcpy(vmcb,copy,sizeof copy); stock_inject_vec=1; }
+    CHECK(FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2 && (STOCK_POLICY_VECTOR2&2u) && FIELD(UINT64,Dr6)==0xffff4ff0u);
     /* Were that delivery interrupted on an armed page, the fault would be
      * taken with TF still set in the saved RFLAGS. The lazy write owner
      * repairs the page, leaves TF alone, and the same image is injected
@@ -749,19 +737,19 @@ static int run(void)
       CHECK(!strcmp(push_fault(6,CODE+STEP_AT+1,0x80000301u),"lazy write") && int1_verdict==StockInt1None);
       CHECK(ev.queued==0x80000301u && writable(TRAP(6)) && FIELD(UINT64,Flags)==0x102 && FIELD(UINT64,Dr6)==0xffff4ff0u);
       HV_LOG_EVENT( CHECK(ev.reinjected==reinjected+1); );
-      CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1 && ev.db_intercept==1 && !ev.queued); }
-    /* A #DB delivered in the entry that did not intercept #DB is not taken
-     * for an INT1, even with F1h at its saved RIP: it is injected again. */
+      CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1 && !ev.queued); }
+    /* An INT1 in the entry that injected a #DB, at another RIP: decided like
+     * any other, so with F1h at its saved RIP it executes again. */
     { const UINT64 at=TRAP(4)+0x800;
       image[(EF_P_TRAP+4)*EF_PAGE+0x800]=0xf1;
       exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102;
       CHECK(!stock_event_exited(&ev,vmcb,&vapic));
       r=stock_exit_exception(vmcb);
-      CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec));
-      CHECK(enter_ok() && !ev.db_intercept);
+      CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic));
+      CHECK(enter_ok());
       exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,at,0,0x80000301u);
-      CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_exit(&ev,vmcb,ctl)==StockInt1None && !serial[0]);
-      CHECK(ev.queued==0x80000301u && enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==at);
+      CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_exit(&ev,vmcb,ctl)==StockInt1Reexecute);
+      CHECK(!ev.queued && enter_ok() && !FIELD(UINT64,0xa8) && FIELD(UINT64,Rip)==at);
       image[(EF_P_TRAP+4)*EF_PAGE+0x800]=0; }
     /* The timer handler's EOI of the TIMER case. */
     FIELD(UINT64,Flags)=2;
@@ -787,7 +775,7 @@ static int run(void)
     CHECK(!stock_event_exited(&ev,vmcb,&vapic) && vapic.tpr==0x45);
     r=stock_exit_cr(vmcb,frame,&vapic.tpr);
     CHECK(r.outcome==StockOutcomeAdvance && vapic.tpr==0x40);
-    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec) && FIELD(UINT64,Rip)==CODE+0x54);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&vapic) && FIELD(UINT64,Rip)==CODE+0x54);
     CHECK(enter_ok() && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && vintr()==0x01000004u);
     CHECK(left() && apic_load(0x80)==0x40);
     /* The one-shot is started and expires with IF = 1. Its vector is
@@ -958,15 +946,7 @@ static int run(void)
           CHECK(!writes[i].gp || (r.vector==13 && r.has_error && !r.error));
       } }
 
-    /* ---- Part 10: MOV DR6,EAX and MOV DR7,ECX under the blob's own 32-bit
-     * code segment (attributes of 00CF9B000000FFFFh), ones in bits 63:32 ---- */
-    { const UINT16 cs=FIELD(UINT16,Cs+2);
-      FIELD(UINT16,Cs+2)=0xc9b;
-      exited(0x36,0,0,CODE+0x30,CODE+0x33,0); FIELD(UINT64,Rax)=UINT64_C(0xffffffffffff4ff0);
-      CHECK(stock_exit_dr(vmcb,frame).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff4ff0u);
-      exited(0x37,1,0,CODE+0x33,CODE+0x36,0); *stock_cpu_gpr(vmcb,frame,1)=UINT64_C(0xffffffff000f0400);
-      CHECK(stock_exit_dr(vmcb,frame).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==0xf0400);
-      FIELD(UINT16,Cs+2)=cs; FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400; }
+    /* Part 10, MOV DR6,EAX and MOV DR7,ECX in 32-bit code, does not exit. */
 
     /* ---- Part 11: the four instructions with RFLAGS.RF set. Each completes
      * once and leaves RF clear; the refused WRMSR leaves it to the #GP ---- */
@@ -977,7 +957,7 @@ static int run(void)
       *stock_cpu_gpr(vmcb,frame,2)=0;
       r=stock_exit_msr(vmcb,frame,&bank,0,0);
       CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x56789000);
-      CHECK(!stock_event_insn_done(&ev,vmcb,CODE+0x32) && FIELD(UINT64,Flags)==2 && FIELD(UINT64,Rip)==CODE+0x32);
+      CHECK(!stock_event_insn_done(&ev,vmcb,CODE+0x32,0) && FIELD(UINT64,Flags)==2 && FIELD(UINT64,Rip)==CODE+0x32);
       exited(0x7c,0,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Flags)=0x10002; *stock_cpu_gpr(vmcb,frame,1)=0x1b;
       CHECK(stock_exit_msr(vmcb,frame,&bank,0,0).outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==0xfee00900u);
       /* fw_cfg item 0 is "QEMU": one byte per IN */
@@ -996,6 +976,45 @@ static int run(void)
       *stock_cpu_gpr(vmcb,frame,3)=EF_APIC_VA; *stock_cpu_gpr(vmcb,frame,2)=0x30; FIELD(UINT64,Rax)=~0ull;
       CHECK(took("mmio") && FIELD(UINT64,Rax)==version && FIELD(UINT64,Flags)==2);
       CHECK(FIELD(UINT64,Rip)==CODE+12+sizeof apic_load_insn); }
+
+    /* ---- Part 12: the accesses that reach the board. The #GP of RDTSC and
+     * RDPMC at CPL 3 is the processor's own ---- */
+    { const UINT64 efer=FIELD(UINT64,GuestEfer), cr4=FIELD(UINT64,Cr4);
+      static const struct { UINT64 flip; int gp; } cr4_writes[5]={{0x1007dc,1},{0x7fc,1},{4,0},{0,0},{0x100,0}};
+      FIELD(UINT64,Flags)=2;
+      for (unsigned legal=0;legal<2;++legal) { /* SCE alone, and SCE and NXE with SVME */
+          FIELD(UINT64,GuestEfer)=efer;
+          exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0xc0000080u;
+          FIELD(UINT64,Rax)=(efer&~SVME)^(legal ? 1 : 0x1801); *stock_cpu_gpr(vmcb,frame,2)=0;
+          r=stock_exit_msr(vmcb,frame,&bank,0,0);
+          CHECK(legal ? r.outcome==StockOutcomeAdvance : r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
+          CHECK(FIELD(UINT64,GuestEfer)==(legal || HV_FAULT_REG ? efer^1 : efer));
+      }
+      FIELD(UINT64,GuestEfer)=efer;
+      for (unsigned i=0;i<5;++i) {
+          FIELD(UINT64,Cr4)=cr4;
+          exited(0x14,1ull<<63,0,CODE+0x30,CODE+0x33,0); FIELD(UINT64,Rax)=cr4^cr4_writes[i].flip;
+          r=stock_exit_cr(vmcb,frame,&vapic.tpr);
+          if (cr4_writes[i].gp) CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error && FIELD(UINT64,Cr4)==cr4);
+          else CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Cr4)==(cr4^cr4_writes[i].flip));
+      }
+      FIELD(UINT64,Cr4)=cr4;
+      exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0x1b;
+      FIELD(UINT64,Rax)=0xfee00d00u; *stock_cpu_gpr(vmcb,frame,2)=0;
+      r=stock_exit_msr(vmcb,frame,&bank,0,0);
+      CHECK(HV_FAULT_REG ? r.outcome==StockOutcomeAdvance : r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
+      exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0xc0010004u;
+      FIELD(UINT64,Rax)=0x56789abcu; *stock_cpu_gpr(vmcb,frame,2)=0x1234;
+      CHECK(stock_exit_msr(vmcb,frame,&bank,0,0).outcome==StockOutcomeAdvance);
+      exited(0x6f,0,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0; FIELD(UINT64,Rax)=0; *stock_cpu_gpr(vmcb,frame,2)=0;
+      CHECK(stock_exit_rdpmc(vmcb,frame,&bank).outcome==StockOutcomeAdvance);
+      CHECK(FIELD(UINT64,Rax)==0x56789abcu && *stock_cpu_gpr(vmcb,frame,2)==0x1234);
+      *stock_cpu_gpr(vmcb,frame,1)=4;
+      r=stock_exit_rdpmc(vmcb,frame,&bank);
+      CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
+      CHECK(FIELD(UINT64,Rax)==0x56789abcu && *stock_cpu_gpr(vmcb,frame,2)==0x1234);
+      r=stock_exit_tlb_insn();
+      CHECK(r.outcome==StockOutcomeInject && r.vector==6 && !r.has_error); }
 
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
@@ -1115,6 +1134,19 @@ static int run(void)
       CHECK(!memcmp(EfRfMsrSite,rdmsr,sizeof rdmsr) && !memcmp(EfRfMsrSite-2,iretq,2));
       CHECK(!memcmp(EfRfInSite,in,sizeof in) && !memcmp(EfRfInSite-2,iretq,2));
       CHECK(!memcmp(EfRfPfSite,apic_load_insn,sizeof apic_load_insn) && !memcmp(EfRfPfSite+sizeof apic_load_insn,soft,2)); }
+    /* Part 12. LEA RSP,[R10+1000h] directly before each instruction that must
+     * fault at CPL 0; the two at CPL 3 are followed by UD2, the way back. */
+    { static const UINT8 lea_rsp[7]={0x49,0x8d,0xa2,0x00,0x10,0x00,0x00};
+      const struct { const UINT8 *at; UINT8 code[5]; size_t bytes; } insn[8]={
+          {EfEferSvmeSite,{0x0f,0x30},2},{EfCr4SmepSite,{0x0f,0x22,0xe0},3},{EfCr4PaeSite,{0x0f,0x22,0xe0},3},
+          {EfApicExtdSite,{0x0f,0x30},2},{EfRdpmcBadSite,{0x0f,0x33},2},{EfInvlpgbSite,{0x0f,0x01,0xfe},3},
+          {EfInvpcidSite,{0x66,0x0f,0x38,0x82,0x08},5},{EfTlbsyncSite,{0x0f,0x01,0xff},3}};
+      static const UINT8 user_tsc[4]={0x0f,0x31,0x0f,0x0b}, user_pmc[4]={0x0f,0x33,0x0f,0x0b};
+      for (unsigned i=0;i<8;++i) {
+          CHECK(!memcmp(insn[i].at,insn[i].code,insn[i].bytes) && !memcmp(insn[i].at-7,lea_rsp,7));
+          CHECK(insn[i].at>(i ? insn[i-1].at : EfRfPfSite));
+      }
+      CHECK(!memcmp(EfUserTscSite,user_tsc,4) && !memcmp(EfUserPmcSite,user_pmc,4)); }
 #endif
     CHECK(poison_kept());
     return 0;

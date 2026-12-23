@@ -118,10 +118,9 @@ typedef struct {
  * §13.1.6.2, p. 874); any other event leaves the bank alone. Every #DB the
  * board delivers passes here: a reflected one, the single-step trap of a
  * completed instruction, and one whose delivery was interrupted.
- * Limits: a #DB the processor delivers without an exit clears nothing. That
+ * Limit: a #DB the processor delivers without an exit clears nothing. That
  * is the #DB of INT1, which is outside the #DB intercept (§15.12.2,
- * p. 1004), and any further #DB in the one entry that reflects a #DB, for
- * which stock_exit_inject() drops the intercept. */
+ * p. 1004). */
 static inline void stock_msr_event_entered(StockMsrBank *bank, uint64_t event)
 {
     /* V, type 3 (exception), vector 1 (§15.20, Figure 15-5) */

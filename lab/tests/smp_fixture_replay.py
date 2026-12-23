@@ -18,9 +18,12 @@ chapter 16; NMI blocking until IRET; HLT with wake; a one-shot timer; the
 guest TSC; nested page rights (writable and not executable until the first
 fetch, then read+execute until a write); for a started vCPU before 64-bit mode
 the rules of firmware/stock_apstart.h: which pages its fetches get, at most 8
-and 4 of them from 1 MiB up, writes to those pages only, no port. The vCPUs
-are switched at instruction boundaries by fixed schedules of (instructions of
-vCPU 0, instructions of vCPU 1). A vCPU's INIT, STARTUP and interrupts take
+and 4 of them from 1 MiB up, writes to those pages only, no port; the #GP of
+the WRMSR that part 11 makes in real mode, delivered through the vector table the
+guest loaded with a frame of FLAGS, CS and IP (AMD APM vol. 2, 24593 Rev. 3.46,
+section 8.6, physical pp. 733-734). The vCPUs are switched at instruction
+boundaries by fixed schedules of (instructions of vCPU 0, instructions of
+vCPU 1). A vCPU's INIT, STARTUP and interrupts take
 effect at its next instruction boundary.
 
 It cannot show: anything of the hypervisor's own code (its exit handlers,
@@ -52,14 +55,17 @@ from unicorn import x86_const as x
 PAGE = 4096
 APIC = 0xFEE00000
 BLOCK = 0x1000000
-START_PAGE, LATE_PAGE = 0x9000, 0x8000
+START_PAGE, LATE_PAGE, LOW_PAGES = 0x9000, 0x8000, 3    # with SF_REAL_PAGE, the page of part 11
+REAL_TOP, REAL_IP = 0x800, 0x128    # part 11: SP before the #GP, and IP of its WRMSR
+EFER, SVME, SCE = 0xC0000080, 0x1000, 1
 # Part 12 (smp_fixture.h): its start page, the page above 1 MiB with its word SF_HIGH_SAID, the 2 MiB block of the PEI
 # volume, no page of which a started vCPU gets.
 FRESH_PAGE, FRESH_PAGES, HIGH_PAGE, HIGH_SAID, PEI_BLOCK = 0x20000, 9, 0x1233000, 0x1233200, 0x800000
 FRESH_SAID = 0x20208            # SF_FRESH_SAID in the start page
 APSTART_PAGES, APSTART_HIGH = 8, 4      # stock_apstart.h: the limits of one vCPU
-MODES = {'': 1, 'absent': 2, 'high': 3, 'pages': 4, 'io': 5, 'real': 6, 'fexit': 1}     # smp_fixture.h SF_MODE_
-DEFINES = {'absent': 'SMP_FIXTURE_ABSENT', 'fexit': 'SMP_FIXTURE_FEXIT'}    # what build.cmd gives ml64 for the variant
+MODES = {'': 1, 'absent': 2, 'high': 3, 'pages': 4, 'io': 5, 'real': 6, 'storm': 7, 'fexit': 1}     # smp_fixture.h SF_MODE_
+# what build.cmd gives ml64 for the variant
+DEFINES = {'absent': 'SMP_FIXTURE_ABSENT', 'storm': 'SMP_FIXTURE_STORM', 'fexit': 'SMP_FIXTURE_FEXIT'}
 TICKS = 2500                    # guest TSC ticks per emulated instruction
 CLOCK0 = 10 ** 13               # the TSC at the start of a run
 # Offsets in the image block (smp_fixture.h SF_P_) and in the mailbox.
@@ -80,7 +86,7 @@ HEADER = Path('firmware/smp_fixture.h')
 # Writes the image: rip, rsp, cr3, cr4, cr0, efer, rflags, rbx, gdt base,
 # gdt limit, idt base, idt limit, pages, then the offsets of SfApStart,
 # SfApLate, SfCodeEnd and SfApFresh and the address of the refused page, then the
-# block, the two start pages, the fresh pages, the high page and the refused page
+# block, the SF_LOW_PAGES low pages, the fresh pages, the high page and the refused page
 # (zeros when there is none), for the mode in the second argument. With the
 # argument "refuse" it checks that bad arguments write nothing.
 DUMPER = r'''
@@ -96,9 +102,9 @@ int main(int argc, char **argv)
 {
     const size_t bytes=(size_t)(SfEnd-SfStart), count=(size_t)(SfGatesEnd-SfGates);
     const size_t ap=(size_t)(SfApStart-SfStart), late=(size_t)(SfApLate-SfStart), first=(size_t)(SfApFresh-SfStart);
-    const size_t pages=smp_fixture_pages(bytes), rest=2+SF_FRESH_PAGES+2;
+    const size_t pages=smp_fixture_pages(bytes), rest=SF_LOW_PAGES+SF_FRESH_PAGES+2;
     uint8_t *block=_aligned_malloc(pages*SF_PAGE,SF_PAGE), *low=_aligned_malloc(rest*SF_PAGE,SF_PAGE);
-    uint8_t *fresh=low+2*SF_PAGE, *high=fresh+SF_FRESH_PAGES*SF_PAGE, *refused=high+SF_PAGE;
+    uint8_t *fresh=low+SF_LOW_PAGES*SF_PAGE, *high=fresh+SF_FRESH_PAGES*SF_PAGE, *refused=high+SF_PAGE;
     SmpFixtureCpu cpu;
     if (argc!=3 || !pages || !block || !low) return 2;
     memset(low,0,rest*SF_PAGE);
@@ -112,7 +118,7 @@ int main(int argc, char **argv)
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,bytes,mode,&cpu) ||
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,ap,mode,&cpu) ||
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,0,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,SF_MODE_REAL+1,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,SF_MODE_STORM+1,&cpu) ||
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count-1,ap,late,first,mode,&cpu) ||
             smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,bad,2,ap,late,first,mode,&cpu) ||
             smp_fixture_build(block,low+1,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
@@ -175,10 +181,11 @@ def build(variant):
 
 # Instruction bytes the board (or this model in its place) acts on: CPUID,
 # RDMSR, WRMSR, RDTSC, OUT DX,AL, IN AL,DX, OUT DX,EAX, HLT, UD2, VMMCALL,
-# MOV CR4, MOV CR8, MOV from DR7, MOV to DR0, RDTSCP, STGI, XSETBV, DIV ECX.
+# MOV CR4, MOV CR8, MOV from DR7 and DR0, MOV to DR0 and DR7, RDTSCP, STGI, XSETBV, DIV ECX.
 INTERCEPTED = {b'\x0f\xa2', b'\x0f\x32', b'\x0f\x30', b'\x0f\x31', b'\xee', b'\xec', b'\xef', b'\xf4',
                b'\x0f\x0b', b'\x0f\x01\xd9', b'\x0f\x22\xe0', b'\x44\x0f\x22\xc0', b'\x0f\x21\xf8',
-               b'\x0f\x23\xc0', b'\x0f\x01\xf9', b'\x0f\x01\xdc', b'\x0f\x01\xd1', b'\xf7\xf1'}
+               b'\x0f\x23\xc0', b'\x0f\x01\xf9', b'\x0f\x01\xdc', b'\x0f\x01\xd1', b'\xf7\xf1',
+               b'\x0f\x21\xc0', b'\x0f\x23\xf8', b'\x0f\x23\xc7'}
 # The instructions that do not retire: exit kind and the vector injected.
 FAULTING = {b'\x0f\x0b': ('ud', 6), b'\x0f\x01\xd9': ('vmmcall', 6), b'\x0f\x01\xf9': ('rdtscp', 6),
             b'\x0f\x01\xdc': ('stgi', 6), b'\x0f\x01\xd1': ('xsetbv', 6), b'\xf7\xf1': ('de', 0)}
@@ -189,12 +196,14 @@ START_EXITS = {b'\x0f\x22\xe0': 'cr4', b'\x0f\x32': 'msr', b'\x0f\x30': 'msr'}
 # (trial 293, HV:APSTART lines from STARTUP to LONG).
 FIRMWARE_FIRST = ['fetch-real', 'fetch-protected', 'cr4', 'msr', 'msr']
 FIRMWARE_AGAIN = ['cr4', 'msr', 'msr']
+# The fixture's own exits before those in its first start: RDMSR, the refused WRMSR, RDMSR, in real mode.
+REAL_FAULT = ['msr', 'msr', 'msr']
 
 # The kinds of exit part 7 takes on both vCPUs, and the guest's case name.
 EXIT_CASES = (('cpuid', 'CPUID'), ('rdmsr', 'RDMSR'), ('wrmsr', 'WRMSR'), ('rdtsc', 'RDTSC'),
               ('in', 'PORT-READ'), ('out', 'PORT-WRITE'), ('apic-read', 'APIC-READ'),
-              ('apic-write', 'APIC-WRITE'), ('cr4', 'CR4'), ('cr8', 'CR8'), ('dr-read', 'DR-READ'),
-              ('dr-write', 'DR-WRITE'), ('ud', 'UD'), ('de', 'DE'), ('vmmcall', 'VMMCALL'),
+              ('apic-write', 'APIC-WRITE'), ('cr4', 'CR4'), ('cr8', 'CR8'),
+              ('ud', 'UD'), ('de', 'DE'), ('vmmcall', 'VMMCALL'),
               ('rdtscp', 'RDTSCP'), ('stgi', 'STGI'), ('xsetbv', 'XSETBV'), ('hlt', 'HLT'))
 # The registers of the board's software bank (stock_gpr.h: all but RAX and
 # RSP, which are VMCB fields) and the XMM registers, for the 'stale' defects.
@@ -265,6 +274,9 @@ class Vcpu:
         self.inited = False       # it has had an INIT, for 'needs-init'
         self.queued = 0           # NMIs sent and not taken, for 'nmi-counted'
         self.again = None         # a vector to request once more, for 'twice'
+        self.dr = {0: 0, 7: 0x400}      # DR0 and DR7
+        self.trap = False         # breakpoint 0 was hit by a write
+        self.debugs = 0           # its #DBs
         self.armed = 0            # its exits up to the last start of its timer
 
 
@@ -306,7 +318,7 @@ class Board:
         self.block = (ctypes.c_uint8 * 0x200000)()
         self.high = (ctypes.c_uint8 * 0x200000)()       # the 2 MiB block of HIGH_PAGE
         self.pei = (ctypes.c_uint8 * 0x200000)()        # PEI_BLOCK
-        fresh, high = 2 * PAGE, (2 + FRESH_PAGES) * PAGE
+        fresh, high = LOW_PAGES * PAGE, (LOW_PAGES + FRESH_PAGES) * PAGE
         ctypes.memmove(ctypes.addressof(self.low) + LATE_PAGE, low[:fresh], fresh)
         ctypes.memmove(ctypes.addressof(self.low) + FRESH_PAGE, low[fresh:high], high - fresh)
         ctypes.memmove(ctypes.addressof(self.high) + HIGH_PAGE % 0x200000, low[high:high + PAGE], PAGE)
@@ -398,7 +410,7 @@ class Board:
         m = uc.Uc(uc.UC_ARCH_X86, uc.UC_MODE_16)
         self.map_memory(m)
         m.reg_write(x.UC_X86_REG_CS, base >> 4)
-        state = {'count': 0}
+        state = {'count': 0, 'fault': False}
 
         def step(m, address, size, user):
             page = address & ~(PAGE - 1)
@@ -417,6 +429,9 @@ class Board:
             state['count'] += 1
             if state['count'] > 128:
                 raise Stop('START CODE DOES NOT ARRIVE')
+            if code == b'\x0f\x30' and m.reg_read(x.UC_X86_REG_EAX) & SVME:
+                state['fault'] = True
+                m.emu_stop()
 
         def write(m, access, address, size, value, user):
             page = address & ~(PAGE - 1)
@@ -438,6 +453,11 @@ class Board:
         m.hook_add(uc.UC_HOOK_CODE, step)
         m.hook_add(uc.UC_HOOK_MEM_WRITE, write)
         m.emu_start(base, 2 ** 64 - 1)
+        while state['fault']:
+            state['fault'] = False
+            m.emu_start(self.refused_in_real_mode(m), 2 ** 64 - 1)
+        if 'real-efer' in self.faults:      # the check of the control registers below is not about this defect
+            m.msr_write(EFER, m.msr_read(EFER) & ~SCE)
         if 'start-write-lost' in self.faults:
             m.mem_write(HIGH_SAID, bytes(4))
         self.ticks += self.tick * state['count']
@@ -458,13 +478,42 @@ class Board:
         v.m.reg_write(x.UC_X86_REG_RIP, rip)
         v.m.reg_write(x.UC_X86_REG_EFLAGS, 2)
 
+    def refused_in_real_mode(self, m):
+        """The board's answer to the WRMSR of part 11: #GP in real mode (APM
+        vol. 2 section 8.6, Figure 8-7, p. 734). Returns the linear address to go on
+        at. The 'real-...' entries of `faults` are its defects."""
+        if m.reg_read(x.UC_X86_REG_CR0) & 1:
+            raise Stop('EFER WRITE REFUSED outside real mode')
+        def words(at, *values):
+            m.mem_write(at, struct.pack('<%dH' % len(values), *values))
+        ip, cs, sp = (m.reg_read(r) & 0xFFFF for r in (x.UC_X86_REG_IP, x.UC_X86_REG_CS, x.UC_X86_REG_SP))
+        flags, ss = m.reg_read(x.UC_X86_REG_EFLAGS) & 0xFFFF, m.reg_read(x.UC_X86_REG_SS) << 4
+        if 'real-efer' in self.faults:
+            m.msr_write(EFER, m.msr_read(EFER) | SCE)
+        if 'real-lose' in self.faults:
+            return (cs << 4) + ip + 2
+        sp -= 6
+        words(ss + sp, ip + 2 if 'real-past' in self.faults else ip, cs ^ 0x100 if 'real-cs' in self.faults else cs,
+              flags ^ 0x40 if 'real-flags' in self.faults else flags)
+        if 'real-error-code' in self.faults:
+            sp -= 2
+            words(ss + sp, 0)
+        table = m.reg_read(x.UC_X86_REG_IDTR)[1]
+        to_ip, to_cs = struct.unpack('<2H', m.mem_read(table + 4 * (6 if 'real-vector' in self.faults else 13), 4))
+        m.reg_write(x.UC_X86_REG_SP, sp)
+        m.reg_write(x.UC_X86_REG_CS, to_cs)
+        m.reg_write(x.UC_X86_REG_EFLAGS, flags & ~0x300 | 2)
+        return (to_cs << 4) + to_ip
+
     def init(self, v):
         """INIT: the vCPU waits for STARTUP; its local APIC is reset; a latched
         NMI stays."""
         v.life, v.vector, v.halted, v.blocked, v.shadow, v.iret = 'wait', None, False, False, False, False
         v.apic = Apic()
         v.m = None
-        v.inited = True
+        v.inited, v.trap = True, False
+        if 'dr-kept' not in self.faults:
+            v.dr = {0: 0, 7: 0x400}
         if self.current is v:
             self.quantum = 0
 
@@ -473,6 +522,7 @@ class Board:
         """A store: makes a read+execute page writable, and records the two
         words of part 8."""
         page = address & ~(PAGE - 1)
+        self.watch(v, address, 8)
         if self.rights.get(page) == 'rx':
             self.rights[page] = 'rwx'
             self.exit(v, 'write-fault')
@@ -489,6 +539,26 @@ class Board:
             self.spin_if = bool(v.m.reg_read(x.UC_X86_REG_EFLAGS) & 0x200)
         if address == mail + M_GO and v.k == 0 and self.spin:
             self.spin[1] = [len(e) for e in self.exits]
+
+    def armed(self, v, kind):
+        """Whether breakpoint 0, the only one the guest sets, is enabled and of this kind (DR7.R/W0)."""
+        return bool(v.dr[7] & 1) and v.dr[7] >> 16 & 3 == kind and not ('storm-once' in self.faults and v.debugs)
+
+    def watch(self, v, address, size):
+        """A write of `v`: a hit of its breakpoint makes a #DB due at the next boundary."""
+        if 'hits-lost' in self.faults or 'store-hit-lost' in self.faults and size == 8:
+            return
+        if self.armed(v, 1) and address < v.dr[0] + 8 and v.dr[0] < address + size:
+            v.trap = True
+
+    def debug(self, v):
+        """The #DB of a breakpoint: an exit, then the board's injection."""
+        v.trap, v.debugs = False, v.debugs + 1
+        self.quantum -= 1
+        self.ticks += self.tick
+        self.timers()
+        self.exit(v, 'db')
+        self.deliver(v, 1, v.m.reg_read(x.UC_X86_REG_RIP))
 
     def on_exception(self, v, number):
         """An exception the model does not expect stops the run."""
@@ -508,6 +578,10 @@ class Board:
         if v.iret:
             v.iret, v.blocked = False, False
         if self.quantum <= 0 or v.life != 'running' or v.vector is not None:
+            m.emu_stop()
+            return
+        if v.trap or self.armed(v, 0) and address == v.dr[0]:
+            self.pending = ('debug',)
             m.emu_stop()
             return
         if not v.shadow and self.deliverable(v):
@@ -661,11 +735,10 @@ class Board:
             v.apic.tpr = (rax & 15) << 4
             if trapped:
                 self.exit(v, 'cr8')
-        elif code == b'\x0f\x21\xf8':
-            m.reg_write(x.UC_X86_REG_RAX, 0x400)
-            self.exit(v, 'dr-read')
-        elif code == b'\x0f\x23\xc0':
-            self.exit(v, 'dr-write')
+        elif code[:2] == b'\x0f\x21':               # MOV DR does not exit
+            m.reg_write(x.UC_X86_REG_RAX, v.dr[code[2] >> 3 & 7])
+        elif code[:2] == b'\x0f\x23':
+            v.dr[code[2] >> 3 & 7] = m.reg_read(x.UC_X86_REG_RDI) if code[2] & 7 == 7 else rax
         else:
             self.exit(v, 'hlt')
             v.halted = True
@@ -683,15 +756,20 @@ class Board:
 
     def deliver(self, v, vector, rip):
         """Push the long-mode frame and enter the handler of `vector` (APM
-        vol. 2 section 8.9.3; interrupt gate, IST 0)."""
+        vol. 2 sections 8.9.3 and 8.9.4; interrupt gate, IST 0, or 1 for the storm's #DB)."""
         m = v.m
         _, base, _, _ = m.reg_read(x.UC_X86_REG_IDTR)
         low, high = struct.unpack('<QQ', m.mem_read(base + 16 * vector, 16))
-        if (low >> 32) & 0xFF07 != 0x8E00 or (low >> 16) & 0xFFFF != 8:
+        ist = low >> 32 & 7
+        if (low >> 40) & 0xFF != 0x8E or ist > (vector == 1) or (low >> 16) & 0xFFFF != 8:
             raise Stop('IDT gate %x' % vector)
         old = m.reg_read(x.UC_X86_REG_RSP)
         flags = m.reg_read(x.UC_X86_REG_EFLAGS)
         top = (old & ~0xF) - 40
+        if ist:
+            top = struct.unpack('<Q', m.mem_read(m.reg_read(x.UC_X86_REG_TR)[1] + 0x24, 8))[0] - 40
+        if 'push-hit-lost' not in self.faults:
+            self.watch(v, top, 40)
         m.mem_write(top, struct.pack('<5Q', rip, m.reg_read(x.UC_X86_REG_CS), flags, old, 0x10))
         m.reg_write(x.UC_X86_REG_RSP, top)
         m.reg_write(x.UC_X86_REG_EFLAGS, flags & ~0x10300)
@@ -910,6 +988,8 @@ class Board:
                     raise Stop('EMULATION STOPPED at %x' % v.m.reg_read(x.UC_X86_REG_RIP))
             elif pending[0] == 'interrupt':
                 self.take(v)
+            elif pending[0] == 'debug':
+                self.debug(v)
             else:
                 self.instruction(v, pending[1])
         return True
@@ -941,19 +1021,19 @@ class Board:
 IMAGES = {}
 
 
-def board(variant='', **kw):
-    """One run of the image of `variant`."""
-    return Board(IMAGES[variant], **kw).run()
+def board(variant='', limit=4_000_000, **kw):
+    """One run of the image of `variant`, of at most `limit` instructions."""
+    return Board(IMAGES[variant], **kw).run(limit)
 
 
 def parts(lines):
     """The verdict lines without the values that depend on the schedule."""
-    return [l.split(':NMI2-DELAY=')[0].split(':EBX1=')[0] for l in lines]
+    return [l.split(':NMI2-DELAY=')[0].split(':EBX1=')[0].split(':SP=')[0] for l in lines]
 
 
 def passing(novcpu='SMP:FIXTURE:NOVCPU:PASS'):
     """The verdict lines of a pass, as parts() gives them."""
-    return ['SMP:FIXTURE:IDENTITY:PASS', 'SMP:FIXTURE:START:PASS', 'SMP:FIXTURE:MESSAGES:PASS',
+    return ['SMP:FIXTURE:IDENTITY:PASS', 'SMP:FIXTURE:START:PASS', 'SMP:FIXTURE:REALGP:PASS', 'SMP:FIXTURE:MESSAGES:PASS',
             'SMP:FIXTURE:HALT:PASS', novcpu, 'SMP:FIXTURE:CLOCK:PASS', 'SMP:FIXTURE:REGS:PASS',
             'SMP:FIXTURE:SPIN:VCPU=1:OUT', 'SMP:FIXTURE:SPIN:PASS', 'SMP:FIXTURE:APSTART:PASS',
             'SMP:FIXTURE:PASS', '']
@@ -975,6 +1055,10 @@ class Replay(unittest.TestCase):
                     'SMP:FIXTURE:ID0:APIC=0000000000000000:EBX=0000000000040800:BASE=00000000FEE00900'], lines)
                 self.assertEqual(parts(lines[2:]), passing(), lines)
                 self.assertEqual(lines[2], 'SMP:FIXTURE:IDENTITY:PASS:EBX1=0000000001040800')
+                # the WRMSR lies where the guest expects it; FLAGS is the run's own (the OR before it leaves AF undefined)
+                self.assertEqual(bytes(b.low[START_PAGE + REAL_IP:START_PAGE + REAL_IP + 2]), b'\x0f\x30')
+                self.assertRegex(lines[4], '^SMP:FIXTURE:REALGP:PASS:SP=%016X:IP=%016X:CS=%016X:FLAGS=0{12}[0-9A-F]{4}$' % (
+                    REAL_TOP - 6, REAL_IP, START_PAGE >> 4))
                 self.check_end(b)
 
     def check_end(self, b):
@@ -1010,7 +1094,7 @@ class Replay(unittest.TestCase):
         # what HV:SMP:APSTART counts: PAGES=2:HIGH=1:FLIPS=1
         self.assertEqual((one.granted, one.flips, zero.granted), ([FRESH_PAGE, HIGH_PAGE], 1, []))
         # the exits of the starts are the firmware's; the store is the fixture's own
-        self.assertEqual(one.steps, [FIRMWARE_AGAIN, FIRMWARE_FIRST, ['write'] + FIRMWARE_AGAIN])
+        self.assertEqual(one.steps, [REAL_FAULT + FIRMWARE_AGAIN, FIRMWARE_FIRST, ['write'] + FIRMWARE_AGAIN])
         # the pages written after they were executed are part 7's and the two of part 12
         self.assertEqual((b.rights[START_PAGE], b.rights[LATE_PAGE]), ('rx', 'rx'))
         self.assertEqual(sorted(p for p, r in b.rights.items() if r == 'rwx'),
@@ -1018,7 +1102,7 @@ class Replay(unittest.TestCase):
         # every kind of exit of part 7 happened on both vCPUs
         for k in (0, 1):
             self.assertLessEqual({'cpuid', 'rdmsr', 'wrmsr', 'rdtsc', 'in', 'out', 'apic-read', 'apic-write',
-                                  'cr4', 'cr8', 'dr-read', 'dr-write', 'ud', 'de', 'vmmcall', 'rdtscp', 'stgi',
+                                  'cr4', 'cr8', 'ud', 'de', 'vmmcall', 'rdtscp', 'stgi',
                                   'xsetbv', 'hlt'}, set(b.exits[k]))
 
     def test_both_compute(self):
@@ -1070,6 +1154,45 @@ class Replay(unittest.TestCase):
         self.fails('always-9000', 'APSTART', 'ONE-ENTRY-PER-START', [(50, 50)])
         self.fails('restart-fresh', 'APSTART', 'ONE-ENTRY-PER-START', [(50, 50)])
         self.fails('start-write-lost', 'APSTART', 'STORE-BEFORE-LONG-MODE', [(50, 50)])
+
+    def test_storm(self):
+        head = ['SMP:FIXTURE:IDENTITY:PASS', 'SMP:FIXTURE:START:PASS', 'SMP:FIXTURE:REALGP:PASS']
+        for schedule in SCHEDULES:
+            with self.subTest(schedule=schedule):
+                b = board('storm', schedule=schedule)
+                lines = b.lines()
+                self.assertEqual((b.stop, parts(lines[2:5])), ('GUEST HLT', head), lines)
+                self.assertGreaterEqual(int(lines[5].removeprefix('SMP:FIXTURE:STORM:CODE:PASS:RAN='), 16), 100)
+                self.assertEqual(lines[6:], ['SMP:FIXTURE:STORM:STACK:PASS:RAN=0000000000000000', 'SMP:FIXTURE:PASS', ''])
+                self.assertEqual(b.vcpus[1].arrived, [START_PAGE] * 3)
+                self.assertTrue(b.vcpus[0].halted and b.vcpus[1].halted)
+                self.assertGreater(b.exits[1].count('db'), 200)
+        # a processor that does not report the hit of the push: the handler runs once
+        lines = board('storm', faults=['push-hit-lost']).lines()
+        self.assertEqual(lines[6:], ['SMP:FIXTURE:STORM:STACK:PASS:RAN=0000000000000001', 'SMP:FIXTURE:PASS', ''])
+
+    def test_defects_of_the_storm(self):
+        # 'hits-lost', 'store-hit-lost': vCPU 1 runs past its store with no #DB, and RAN = 0 would look like a storm
+        for fault, case in (('storm-once', 'BEGINS'), ('hits-lost', 'BEGINS'), ('store-hit-lost', 'BEGINS'),
+                            ('dr-kept', 'DR0-AFTER-INIT'), ('lose:52', 'SELF'),
+                            ('lose-timers:0', 'VCPU0-TIMER')):
+            self.fails(fault, 'STORM', case, [(50, 50)], 'storm')
+        # without INIT the storm outlives the verdict: vCPU 0 halts, vCPU 1 never does
+        for fault, case in (('init-lost', 'INIT-ENDS-IT'), ('second-init-lost', 'RESTART-ARRIVES')):
+            b = board('storm', limit=700_000, faults=[fault], tick=4 * TICKS)
+            lines = b.lines()
+            self.assertTrue(lines[-2].startswith('SMP:FIXTURE:STORM:FAIL:CASE=%s:' % case), (b.stop, lines))
+            self.assertEqual((b.stop, b.vcpus[0].halted, b.vcpus[1].halted), ('RUN LIMIT', True, False))
+
+    def test_defects_of_the_fault_in_real_mode(self):
+        for fault, case, got in (('real-lose', 'HANDLER-ONCE', 0), ('real-vector', 'HANDLER-ONCE', 0x100),
+                                 ('real-error-code', 'FRAME-6-BYTES', REAL_TOP - 8), ('real-past', 'RETURN-IP', REAL_IP + 2),
+                                 ('real-cs', 'RETURN-CS', START_PAGE >> 4 ^ 0x100), ('real-flags', 'RETURN-FLAGS', None),
+                                 ('real-efer', 'EFER-KEPT', SCE)):
+            self.fails(fault, 'REALGP', case, [(50, 50)])
+            line = board(faults=[fault]).lines()[-2]
+            if got is not None:
+                self.assertIn(':GOT=%016X:' % got, line)
 
     def test_two_vcpus_only(self):
         b = board(n=2)

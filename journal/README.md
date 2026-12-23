@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[350 · A waiting program on one core, without and with the forced exit](trials/350.md) — draft #534 at `588f9c4`. Both boots as declared.** Without the forced exit a sleep of 1 ms does not end within 1 s while another thread waits for it in a loop; with it it does.
+
+**[349 · The benchmark program for several cores, with one core](trials/349.md) — draft #513 at `92f339b`. As declared.** The program for guests with several processors gives a valid report with one, and all 25 judged rows are within their limits.
+
+**[346 · A program sets hardware breakpoints inside Windows](trials/346.md) — draft #526 at `ccaf7b2`. All three boots as declared.** The program sees the same stops with and without the hypervisor, on one processor and on four. `main` stopped at the first of them.
+
 **[345 · Windows with the forced exit on two and four cores, after the repair](trials/345.md) — draft #523 at `73c8687`. All six boots as declared.** No timer interrupt is lost, hardly a forced exit comes early, and computing programs take turns on all four processors. Without the forced exit the same program stops Windows.
 
 **[344 · The forced exit with one core after the repair](trials/344.md) — draft #523 at `73c8687`. Two of nine boots not as declared, without a sign of a defect.** No interrupt is lost, and the 28 stale interrupts of trial 335 are gone.
@@ -51,6 +57,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 **[324 · Past 2^26 entries](trials/324.md) — #517 in the joint tree `599373b`.** `main` ends every run after 67,108,864 entries. Without that bound Windows goes on past 78 million.
 
 **[323 · Four start and lifetime fixes together](trials/323.md) — #516, #517, #519 and #521 as `599373b`.** Fifteen boots as declared: fixtures, the firmware, and Windows with one, two and four virtual processors. Windows now starts with the right date.
+
+**[322 · The forced exit in the benchmark, three pairs](trials/322.md) — `73c8687`, for draft #536. Not passed by its own rule.** Three rows lie outside their limits, a different one in each pair. No interrupt is lost, and the rows together stay below their limit.
 
 **[321 · The benchmark on four cores](trials/321.md) and [320 · on two](trials/320.md) — draft #513 at `3b68f54`.** The first valid pairs of Windows on several virtual processors: all 36 rows run, the clocks agree, and no processor disturbs another one's registers. One new row does not measure what its name says. Counts only.
 

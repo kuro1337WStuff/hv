@@ -10,8 +10,9 @@ of board and processor, not how either of them behaves.
   - honest board: the guest finds nothing wrong in any part;
   - the same when the processor runs on behind an entry although the interrupt
     is requested (LATE). INJECT and STEP count as shown only where a forced exit
-    came directly behind an event, cut its delivery or found TF set, and the
-    held entries of STEP's DR6 passes end as in journal trial 291;
+    came directly behind an event, cut its delivery or found TF set. A held
+    entry of STEP ends with the forced exit, unless that comes so late that the
+    next trap exits first;
   - board without the forced exit, or with its own timer dead (fexit-events-lost):
     every part ends with LOST at its first tick;
   - one defect at a time: exactly the part it belongs to fails, by name;
@@ -68,7 +69,6 @@ class Guest:
         self.irr = self.isr = 0
         self.cr8, self.cr2, self.dr6 = 0, 0, 0xffff0ff0
         self.tf = self.trap = self.shadow = False
-        self.completed = self.native = False               # the last instruction ended in the board; #DB is not intercepted
         self.armed, self.used = set(), set()
         self.behind, self.plain = behind, plain
         self.requested = self.held = False                 # the board's own timer; the entry in progress was held back
@@ -118,7 +118,7 @@ class Guest:
     def sample(self):
         """An exit that is not forced, and the entry behind it."""
         self.end_held('other')
-        self.left, self.native = self.plain, False
+        self.left = self.plain
         self.clock()
 
     def end_held(self, code):
@@ -159,7 +159,7 @@ class Guest:
         self.add('TF', self.tf)
         self.stale[self.part] += not self.edge
         self.end_held('60h')
-        self.requested = self.native = False
+        self.requested = False
         self.clock()
 
     def complete(self, injected):
@@ -295,12 +295,7 @@ class Guest:
             self.trap = False
             quiet = self.kind == QUIET and 'no DR6.BS in QUIET' in self.defects
             self.dr6 |= 0 if quiet or self.nth('no DR6.BS', 9) else 0x4000
-            completed, self.completed = self.completed, False
-            if self.native:                                # stock_exit_inject: not intercepted in this entry
-                self.deliver(1, address)
-                return
             self.sample()
-            self.native = not completed
             self.complete(True)
             if not self.nth('lost step', 20):
                 self.deliver(1, address)
@@ -361,14 +356,12 @@ class Guest:
             self.fault(14, address, 2)
         elif raw[:2] in (b'\x0f\xa2', b'\x0f\x31'):            # CPUID, RDTSC
             self.sample()
-            self.completed = True
             for which in (UC_X86_REG_RAX, UC_X86_REG_RDX) + ((UC_X86_REG_RBX, UC_X86_REG_RCX) if raw[1] == 0xa2 else ()):
                 self.reg(which, 0x5a5a5a5a)
             after = 2
         elif raw[:1] == b'\xec':                               # IN AL, DX
             assert self.reg(UC_X86_REG_RDX) == 0x3fd
             self.sample()
-            self.completed = True
             after = 1
         elif raw == b'\x44\x0f\x22\xc0':                       # MOV CR8, RAX
             self.cr8 = self.reg(UC_X86_REG_RAX)
@@ -379,11 +372,9 @@ class Guest:
         elif raw[:3] == b'\x0f\x21\xf1':                       # MOV RCX, DR6
             if self.kind == DR6_PASS and self.in_handler(address):
                 self.to_dr6.add(self.count - self.entered - 1)
-            self.sample()
             self.reg(UC_X86_REG_RCX, self.dr6)
             after = 3
         elif raw[:3] == b'\x0f\x23\xf1':                       # MOV DR6, RCX
-            self.sample()
             self.dr6 = self.reg(UC_X86_REG_RCX)
             after = 3
         elif raw[:1] == b'\xc3' and address < CODE - PAGE or address >= CODE + PAGE:
@@ -490,10 +481,13 @@ def check_late(text, names):
         assert (guest.shown(INJECT), guest.shown(STEP)) == shown, late
         at = (guest.total(INJECT, 'AT'), guest.total(STEP, 'AT'))
         assert at == {(0, 0): (32, 48), (5000, 1): (32, 0)}.get(late, (0, 0)), (late, at, 'AT: the first instruction only')
-        assert step[DR6_PASS] == ({'other': 16} if late[0] in (24, 5000) else {'60h': 16}), (late, step)
-    assert all(runs[late][0].stale[STEP] >= 16 for late in ((24, 24), (5000, 0))), 'as in trial 291'
+        # behind the last trap of a block no other one comes: that held entry ends with the forced exit
+        assert step[DR6_PASS] == ({'other': 15, '60h': 1} if late[0] == 5000 else {'60h': 16}), (late, step)
+        assert step[QUIET] == ({'other': 16} if late[0] == 5000 else {'60h': 16}), (late, step)
+        assert (guest.stale[STEP] >= 16) == (late[0] == 5000), (late, 'the next trap has raised the tick')
     late = runs[5000, 0][0]
-    assert late.n[STEP, QUIET, 'TF'] == late.total(STEP, 'TF') >= 8, 'only QUIET brings trap flag and forced exit together'
+    assert late.n[STEP, DR6_PASS, 'TF'] >= 8 and late.n[STEP, QUIET, 'TF'] >= 8 and not late.n[STEP, WAIT, 'TF'], \
+        'trap flag and forced exit come together where the handler does not wait'
     return runs[0, 0][0]
 
 

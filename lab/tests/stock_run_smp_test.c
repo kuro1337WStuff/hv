@@ -16,13 +16,15 @@
  * With /DHV_FAULT_SMP=1 to 6 the loop is the one of that fault image, and the
  * one test that runs is of the fault: 1 to 3 stop by their name, 4 loses an
  * event, 5 keeps an interrupt request across an INIT, 6 leaves out a flush.
+ * With /DHV_FAULT_REG=1 it is the loop of the image `wrongfault`, and the one
+ * test is of an exception in real mode.
  * With /DHV_APSTART_OBSERVE=1 it is the loop of the observation image of the
  * processor start.
  */
 #define HV_STOCK_SMP 2
 #if defined(HV_FAULT_SMP) && HV_FAULT_SMP >= 4
 #define HV_SMP_STRESS 1 /* these fault images exist with this guest only */
-#elif defined(HV_FAULT_SMP) && HV_FAULT_SMP
+#elif (defined(HV_FAULT_SMP) && HV_FAULT_SMP) || (defined(HV_FAULT_REG) && HV_FAULT_REG)
 #define HV_SMP_FIXTURE 1
 #endif
 static void seam_unlock(void);
@@ -1646,7 +1648,7 @@ static int guest_entry_kept(void)
 
 /* The exits behind the lines that describe one vCPU's exit. */
 #define LazyFailGpa UINT64_C(0x3a00000)
-static void dr7_armed(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Dr7)=0x401; }
+static void vm_flag(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,Flags)=0x20002; }
 static void out_string(UINT8 *vmcb, UINT64 *frame)
 {
     *stock_cpu_gpr(vmcb,frame,1)=1; *stock_cpu_gpr(vmcb,frame,2)=0x511; *stock_cpu_gpr(vmcb,frame,6)=0x5000;
@@ -1661,7 +1663,7 @@ static void not_executable_again(UINT8 *vmcb, UINT64 *frame)
     w01_table(arena,stock_dxe_window_find(PageGpa))[(PageGpa>>12)&511]=(stock_ram.backing_pa+PageGpa)|W01_NX|7;
 }
 static const HarnessExit smi_exit[1]={{0x62,0,0,0,0}};
-static const HarnessExit refused_exec[1]={{0x400,(UINT64_C(1)<<32)|0x15,LazyFailGpa,0,dr7_armed}};
+static const HarnessExit refused_exec[1]={{0x400,(UINT64_C(1)<<32)|0x15,LazyFailGpa,0,vm_flag}};
 static const HarnessExit refused_out[1]={{0x7b,0x05110e1c,UINT64_C(0xfffff80000001002),2,out_string}};
 static const HarnessExit wire_exit[1]={{0x72,0,0,2,wire_request}};
 static const HarnessExit undefined_opcode[1]={{0x46,0,0,0,0}};
@@ -2435,6 +2437,54 @@ static void second_leaves_at_the_line(const char *s)
     if (strstr(s,"NPT EDIT:BY=")) stock_vcpu_set_state(&vcpu[1].words,StockVcpuHost);
 }
 
+/* RDPMC on vCPU 1 reads the counters of vCPU 1. */
+static unsigned counter;
+static void ask_counter(UINT8 *vmcb, UINT64 *frame) { (void)vmcb; frame[1]=counter; }
+static int counters_of_the_second(void)
+{
+    static const HarnessExit rdpmc[1]={{0x6f,0,0,2,ask_counter}};
+    const UINT8 *vmcb=page1;
+    for (counter=0;counter<4;++counter) {
+        CHECK(setup(2));
+        for (unsigned i=0;i<4;++i) {
+            vcpu[0].msr.slot[StockMsrSlotAmd+4+i]=UINT64_C(0xaaaa00000000)+i;
+            vcpu[1].msr.slot[StockMsrSlotAmd+4+i]=UINT64_C(0xbbbb00000010)+i;
+        }
+        const char *stop=run_second(rdpmc,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK(FIELD(UINT64,Rax)==0x10+counter && frame1[2]==0xbbbb);
+    }
+    return 0;
+}
+
+/* The WRMSR of the multiprocessor fixture's part 11: EFER with SVME and SCE by a
+ * started vCPU in real mode. The #GP goes in at the WRMSR without an error code
+ * (EVENTINJ bit 11), and EFER stays. The image `wrongfault` does neither. */
+static UINT64 real_event, real_rip, real_efer;
+static void look_at_real_event(unsigned n)
+{
+    const UINT8 *vmcb=page1;
+    if (n==1) { real_event=FIELD(UINT64,0xa8); real_rip=FIELD(UINT64,Rip); real_efer=FIELD(UINT64,GuestEfer); }
+}
+static void write_efer_in_real_mode(UINT8 *vmcb, UINT64 *frame)
+{
+    FIELD(UINT64,Rip)=0x128; FIELD(UINT64,Rax)=0x1001; frame[1]=0xc0000080u; frame[2]=0;
+}
+static int fault_in_real_mode(void)
+{
+    static const HarnessExit wrmsr[1]={{0x7c,1,0,2,write_efer_in_real_mode}};
+    CHECK(setup(2));
+    smp.record[1].life=StockVcpuStarted; smp.record[1].startup_req=1; smp.record[1].startup_vector=9;
+    harness_script=wrmsr; harness_exits=1; harness_entries=0; harness_on_entry=look_at_real_event;
+    if (!setjmp(harness_parked)) {
+        (void)stock_run_vcpu(&board,&cpu[1],&vcpu[1]);
+        CHECK(!"the other processor returns");
+    }
+    CHECK(harness_entries==2 && real_rip==0x128);
+    CHECK(real_event==(HV_FAULT_REG ? 0x80000b0du : 0x8000030du) && real_efer==(HV_FAULT_REG ? SVME|1 : SVME));
+    return 0;
+}
+
 static int fault_image=HV_FAULT_SMP;
 /* Each fault image stops by its own name, with the line that says what
  * happened, and before a table is changed or a guest entered on it. */
@@ -2483,6 +2533,11 @@ static int fault_stops(void)
 
 int main(void)
 {
+    if (HV_FAULT_REG) {
+        CHECK(!fault_in_real_mode());
+        puts("stock run smp: PASS (the image wrongfault gives a #GP in real mode an error code and keeps a bit of the refused value)");
+        return 0;
+    }
     if (fault_image==4) {
         CHECK(!fault_drops_event());
         puts("stock run smp: PASS (fault image 4 loses an exception when a kick is outstanding at the entry, and only then)");
@@ -2545,6 +2600,8 @@ int main(void)
     CHECK(!message_dropped());
     CHECK(!message_blocked());
     CHECK(!init_and_startup());
+    CHECK(!counters_of_the_second());
+    CHECK(!fault_in_real_mode());
     CHECK(!rtc_from_the_timekeeper());
     CHECK(!device_to_other());
     CHECK(!device_to_self());

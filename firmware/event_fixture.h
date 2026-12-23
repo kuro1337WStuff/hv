@@ -20,9 +20,9 @@
  *  - INT1 (ICEBP, opcode F1h), which the intercept policy leaves to the
  *    processor (stock_exit_policy.h): once on a writable stack, where no
  *    exit belongs to the delivery, and once interrupted like the events
- *    above. The handler also reads DR6 through the MOV DR intercept
- *    (§8.2.2, §13.1.1.3, §15.9 Table 15-7, §15.12.2). The interrupted one
- *    is what stock_event_int1() decides (stock_event.h).
+ *    above. The handler also reads DR6 (§8.2.2, §13.1.1.3, §15.9 Table
+ *    15-7, §15.12.2). The interrupted one is what stock_event_int1()
+ *    decides (stock_event.h).
  *  - Guest page faults, which the intercept policy leaves to the processor
  *    like INT3 (stock_exit_policy.h): a store to an address the guest's
  *    tables do not map, once with no exit at all and once with the push of
@@ -63,16 +63,26 @@
  *    give one #GP(0) at the instruction and leave the register alone, and
  *    ones in SFMASK bits 63:32 must read back as zero (event_guest.asm
  *    part 9).
- *  - MOV to DR6 and DR7 from ring 0 code in compatibility mode, with ones in
- *    the upper halves of the source registers: both must read back as the
- *    low 32 bits (stock_exit_dr). The guest builds the GDT with the 32-bit
- *    code segment itself; event_guest.asm part 10 says when a pass of this
- *    case proves nothing.
+ *  - MOV to DR6 and DR7 from ring 0 code in compatibility mode, with zeros and
+ *    with ones in the upper halves of the source registers: both must read
+ *    back as the low 32 bits (the processor executes them). A platform that
+ *    raises #GP for the ones gets a verdict of its own. The guest builds the
+ *    GDT with the 32-bit code segment itself; event_guest.asm part 10 says
+ *    when a pass proves nothing.
  *  - Completed instructions that start with RFLAGS.RF set: a WRMSR and an
  *    xAPIC load restarted after a repaired #GP and #PF, and an RDMSR and a
  *    port IN started by an IRETQ that sets RF. Each must complete once and
  *    leave RF clear (stock_event_insn_done). event_guest.asm part 11 says
  *    when a pass proves nothing.
+ *  - Accesses to EFER, CR4, APIC_BASE and the performance counters, and
+ *    INVLPGB, INVPCID and TLBSYNC, that a processor with the board's CPUID
+ *    refuses with #GP(0) or #UD (stock_cpu_exit.h), each kind with legal
+ *    neighbours: one fault at the instruction, and nothing of the write
+ *    taken. One of the three TLB instructions that runs without a fault has
+ *    the verdict RAN: the processor under the board did not make the exit.
+ *    RDTSC and RDPMC also run at CPL 3. The tables built here are
+ *    supervisor only; the guest sets the U/S bits, the user segments and
+ *    RSP0 of the TSS itself and undoes them (event_guest.asm part 12).
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched
@@ -276,7 +286,7 @@ static inline int event_fixture_build(uint8_t *block, const uint8_t *blob, size_
 }
 
 #if (defined(HV_EVENT_FIXTURE) || (defined(HV_TSC_PROBE) && HV_TSC_PROBE) || \
-     (defined(HV_FEXIT_EVENTS) && HV_FEXIT_EVENTS)) && defined(HV_STOCK_UEFI)
+     (defined(HV_FEXIT_EVENTS) && HV_FEXIT_EVENTS) || (defined(HV_BREAKPOINTS) && HV_BREAKPOINTS)) && defined(HV_STOCK_UEFI)
 #include "hv_config.h"
 /* ---- firmware glue: the cold stock VMCB starts in the fixture ---- */
 
@@ -303,8 +313,8 @@ extern const UINT8 EfStiStart[], EfStiEnd[], EfStiStubs[], EfStiStoreSite[];
 extern const EventFixtureGate EfStiGates[], EfStiGatesEnd[];
 
 /** Replace the reset state of the cold stock BSP by the fixture guest.
- * The tsc-probe and fexit-events images start blobs of their own
- * (tsc_probe_guest.asm, fexit_guest.asm) the same way.
+ * The tsc-probe, fexit-events and breakpoints images start blobs of their own
+ * (tsc_probe_guest.asm, fexit_guest.asm, breakpoint_guest.asm) the same way.
  *
  * Call once, after w01_reset_state, stock_cpu_controls and the cold flash
  * and NPT audit, before the first VMRUN; BSP stopped. `vmcb` is the

@@ -53,7 +53,6 @@ static inline int stock_vcpu_nmi_image(UINT64 image) { return ((image>>8)&7u)==S
  *  - events: cold, so no queued or submitted event, NMI blocking or window;
  *  - VMCB 060h: V_INTR_MASKING alone, so CR8 is 0 and no V_IRQ or V_NMI of
  *    before is left, which the next entry would read back as armed;
- *  - inject_vec and the exception intercepts: the policy value;
  *  - a TLB flush, because the paging mode changes (§15.16);
  *  - npf_retry, last_ep, rep: they compare the next fault with the last one,
  *    and execution does not go on from there;
@@ -85,9 +84,8 @@ static inline void stock_vcpu_apply_init(StockVcpu *v, StockSmpIpiVcpu *record, 
     v->apic.nmi=(uint32_t)nmi;
     stock_event_init(&v->events,v->events.features);
     FIELD(UINT64,IntControl)=StockEvtVIntrMasking;
-    v->inject_vec=0xffffffffu;
-    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     stock_smp_vmcb_init_state(vmcb,v->frame,STOCK_CPU_SIGNATURE);
+    stock_vcpu_debug_addresses_cold();
     stock_tlb_request(vmcb,caps);
     v->npf_retry.pending=0;
     v->last_ep=0; v->rep=0;
@@ -157,7 +155,6 @@ static inline void stock_vcpu_cold_waiting(StockVcpu *v, UINT8 *vmcb, UINT64 *fr
     v->vmcb=vmcb;
     v->frame=frame;
     v->index=index;
-    v->inject_vec=0xffffffffu;
     stock_vcpu_apic_cold(&v->apic,index);
     /* What Table 14-1 does not set after INIT, and the MSRs the VMCB holds,
      * have their reset values: zero, except the PAT. CD and NW of CR0, which

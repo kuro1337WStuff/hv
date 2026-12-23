@@ -79,8 +79,8 @@
  *    next entry decides the now eligible vector like any other.
  *  - A completed instruction ends the shadow (stock_event_insn_done). A
  *    vector, or an NMI without vNMI, that waited behind it is accepted or
- *    injected at the next entry, unless that entry carries the single-step
- *    #DB; then the window is requested with it.
+ *    injected at the next entry, unless that entry carries the #DB of a
+ *    single step or breakpoint; then the window is requested with it.
  * What a guest can newly observe:
  *  - Time. The board samples its reference clock only at a #VMEXIT, and
  *    physical interrupts do not end a guest run (with HV_FORCED_EXIT the
@@ -138,8 +138,6 @@
  *        readings cannot be told apart;
  *      - an INT1 with prefixes that had not retired (F1h is not the byte
  *        at the saved RIP);
- *      - an INT1 in the one entry in which this file injects a #DB for the
- *        caller, because the caller drops the #DB intercept for that entry;
  *      - code bytes that cannot be read (not long mode, not mapped, not
  *        DRAM);
  *  - a guest #PF is not intercepted (stock_exit_policy.h), so one that
@@ -176,7 +174,7 @@
 enum {
     StockEvtCrIntercepts=0x000, StockEvtExceptions=0x008, StockEvtIntercepts3=0x00c, StockEvtIntCtl=0x060, StockEvtIntVector=0x064,
     StockEvtShadow=0x068, StockEvtExitIntInfo=0x088, StockEvtInject=0x0a8, StockEvtNextRip=0x0c8,
-    StockEvtCr0=0x558, StockEvtDr6=0x568, StockEvtRflags=0x570, StockEvtRip=0x578
+    StockEvtCr0=0x558, StockEvtDr7=0x560, StockEvtDr6=0x568, StockEvtRflags=0x570, StockEvtRip=0x578
 };
 /** EVENTINJ / EXITINTINFO TYPE values (APM Tables 15-1 and 15-11). 1 and 5..7 are reserved. */
 enum { StockEvtIntr=0, StockEvtNmi=2, StockEvtException=3, StockEvtSoft=4 };
@@ -221,7 +219,6 @@ typedef struct {
 #endif
     uint8_t cr8_trap;         /**< The entry intercepts CR8 writes: TPR[3:0] is nonzero. */
     uint8_t vnmi;             /**< V_NMI_ENABLE in use (CPUID gate passed). */
-    uint8_t db_intercept;     /**< The entry in progress or just exited intercepts #DB (VMCB 008h bit 1). */
     uint8_t int1;             /**< The last exit queued an INT1's #DB that stock_event_int1() has to decide. */
 #if HV_DBG_EVENT
     uint64_t injected, reinjected, reexecuted, requeued, double_faults, windows, nmis;
@@ -397,9 +394,9 @@ static inline void stock_event_raise_nmi(StockEvents *e) { e->nmi_pending=1; }
  *    nothing was queued and the handler ran once. INTO was not observed;
  *  - any other event (external or virtual interrupt, NMI, fault, trap): the
  *    recorded type, vector and error code are queued for the next entry.
- *    If it is an exception with vector 1 and the entry just left
- *    intercepted #DB, it is the #DB of an INT1: every other vector 1
- *    exception would have caused the #DB intercept instead of being
+ *    If it is an exception with vector 1 it is the #DB of an INT1. The
+ *    caller intercepts #DB in every entry, so every other vector 1
+ *    exception would have caused that intercept instead of being
  *    delivered (§15.12.2, §15.9 Table 15-7), and INT n is type 4
  *    (§15.12). stock_event_int1_due() then reports it and
  *    stock_event_int1() may still cancel the queued event.
@@ -446,7 +443,7 @@ static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, Stoc
         e->queued=(info&0x800u)?info:(info&UINT64_C(0xffffffff));
         e->queued_soft=0; e->queued_next_rip=e->queued_rewind=0;
         HV_LOG_EVENT( ++e->reinjected; );
-        e->int1=(uint8_t)(type==StockEvtException && vector==1 && e->db_intercept);
+        e->int1=(uint8_t)(type==StockEvtException && vector==1);
     }
     return 0;
 }
@@ -514,6 +511,10 @@ static inline int stock_event_int1(StockEvents *e, int readable, unsigned before
  * exception that pushes one (§15.20, p. 1017). An event impossible for the
  * guest's mode ends VMRUN with VMEXIT_INVALID (p. 1016); the manual does not
  * say whether EV in real mode is one.
+ * The interrupt shadow (VMCB 068h bit 0) stays as the exit saved it. The
+ * manual does not say whether a shadow lasts into the handler of an event
+ * injected in it (§15.20, p. 1016; §15.21.5, p. 1019), so that is left to the
+ * processor.
  * @param error Used only when the exception pushes an error code; #DF always pushes zero.
  * @return Null with the event queued for stock_event_enter(), or a terminal
  * stop name (vector 2 or above 31, triple fault, an interrupted external
@@ -556,19 +557,47 @@ static inline const char *stock_event_exception(StockEvents *e, uint8_t *vmcb, S
         STOCK_EVT(uint64_t,StockEvtRip)=next;
     }
     if (!stock_event_encode(StockEvtException,vector,stock_event_has_error(vector),error,&image)) return "EVENT ENCODE";
+#if !HV_FAULT_REG /* the image `wrongfault` keeps the error code */
     if (!(STOCK_EVT(uint64_t,StockEvtCr0)&1)) image&=UINT64_C(0xfffff7ff); /* real mode: no EV, no error code */
+#endif
     e->queued=image; e->queued_soft=(uint8_t)soft; e->queued_next_rip=next; e->queued_rewind=rewind;
     return 0;
 }
 
 /** Why the instruction at guest RIP cannot be completed like a processor
- * would: its single-step trap is due (RFLAGS.TF) and another event already
- * waits for the next entry. One EVENTINJ cannot carry both and neither may
- * be overwritten. NULL otherwise. Reads only. An owner with effects of its
- * own asks before the first of them. */
-static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t *vmcb)
+ * would: a debug trap is due (RFLAGS.TF, or the breakpoints `hits` of its
+ * access, stock_breakpoint.h) and another event already waits for the next
+ * entry. One EVENTINJ cannot carry both and neither may be overwritten. NULL
+ * otherwise. Reads only. An owner with effects of its own asks before the
+ * first of them. */
+static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t *vmcb, unsigned hits)
 {
-    return (STOCK_EVT(uint64_t,StockEvtRflags)&0x100u) && e->queued ? "SINGLE STEP WITH EVENT QUEUED" : 0;
+    return (hits || (STOCK_EVT(uint64_t,StockEvtRflags)&0x100u)) && e->queued ? "SINGLE STEP WITH EVENT QUEUED" : 0;
+}
+
+/** Queue the debug trap that is due behind an instruction, or behind one
+ * element of a REP string instruction, at guest RIP as it stands: one #DB
+ * (exception, vector 1, no error code) for the single step and the
+ * breakpoints `hits` (DR6.B3-B0) together. Nothing when neither is due. The
+ * caller has asked stock_event_step_refused().
+ *  - DR6.BS is set for RFLAGS.TF, and B3-B0 become `hits`; no other DR6 bit
+ *    changes. BD, BS and BT are never cleared by the processor, BLD changes
+ *    only for a bus lock, and B3-B0 are updated on every debug breakpoint
+ *    or general-detect condition (§13.1.1.3, pp. 857-858);
+ *  - DR7.GD is cleared, as the processor does when it enters the #DB handler
+ *    (p. 860); otherwise the handler's first MOV DR would raise a second #DB;
+ *  - the interrupt shadow ends. Behind an element of a REP this is a limit:
+ *    after MOV SS a processor holds the trap until the instruction is
+ *    complete (§8.1.4, p. 708). */
+static inline void stock_event_debug_trap(StockEvents *e, uint8_t *vmcb, unsigned hits)
+{
+    const uint64_t step=(STOCK_EVT(uint64_t,StockEvtRflags)&0x100u) ? 0x4000u : 0;
+    if (!step && !hits) return;
+    STOCK_EVT(uint64_t,StockEvtDr6)=(STOCK_EVT(uint64_t,StockEvtDr6)&~UINT64_C(0xf))|step|hits;
+    STOCK_EVT(uint64_t,StockEvtDr7)&=~UINT64_C(0x2000);
+    STOCK_EVT(uint32_t,StockEvtShadow)&=~1u;
+    (void)stock_event_encode(StockEvtException,1,0,0,&e->queued); /* a legal image by construction */
+    e->queued_soft=0;
 }
 
 /** Complete an instruction the board performed for the guest, so that it
@@ -579,6 +608,8 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  * faulting instruction, a REP element with more to go).
  *
  * @param next RIP of the following instruction.
+ * @param hits breakpoints its access hit (stock_breakpoint_hits()); 0 for an
+ *             instruction without a memory or port operand.
  * @return NULL, or the reason of stock_event_step_refused() with nothing
  *         changed.
  *
@@ -588,15 +619,9 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  *    instruction, and that was this one (Vol. 2 §15.21.5, p. 1019);
  *  - RFLAGS.RF is cleared, as after every instruction that executes
  *    successfully (p. 517);
- *  - with RFLAGS.TF set, one #DB is queued (exception, vector 1, no error
- *    code), DR6.BS is set and DR6.B3-B0 are cleared; no other DR6 bit
- *    changes. BD, BS and BT are never cleared by the processor, BLD changes
- *    only for a bus lock, and B3-B0 are updated on every debug breakpoint
- *    or general-detect condition (§13.1.1.3, pp. 857-858; Table 13-2,
- *    p. 869). The guest can enable no address breakpoint on this board
- *    (stock_exit_dr stops a DR7 write with a bit of 7:0 set), so none of
- *    the four is set here. A DR7 value with GD set is accepted; this
- *    function does not produce the general-detect condition.
+ *  - with RFLAGS.TF set or a breakpoint hit, one #DB is queued
+ *    (stock_event_debug_trap); both come after the instruction (Table 13-2,
+ *    p. 869).
  * TF is the value at the start of the instruction (p. 516): no instruction
  * the board completes writes RFLAGS.
  *
@@ -611,23 +636,17 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  * only (stock_exit_msr.h): the trap is queued after every completed
  * instruction, not after control transfers alone, as the processor does for
  * the instructions it runs itself with the host's DebugCtl of 0, which
- * admission requires. Two cases stay stops in their owners: HLT with TF
- * (the manual does not say when its trap is taken) and REP INSB/OUTSB with
- * TF and more than one element (a trap between iterations is permitted,
- * p. 869, and this board does not model it). */
-static inline const char *stock_event_insn_done(StockEvents *e, uint8_t *vmcb, uint64_t next)
+ * admission requires. HLT with TF stays a stop in its owner: the manual does
+ * not say when its trap is taken. */
+static inline const char *stock_event_insn_done(StockEvents *e, uint8_t *vmcb, uint64_t next, unsigned hits)
 {
-    const char *stop=stock_event_step_refused(e,vmcb);
+    const char *stop=stock_event_step_refused(e,vmcb,hits);
     if (stop) return stop;
     const uint64_t flags=STOCK_EVT(uint64_t,StockEvtRflags);
     STOCK_EVT(uint64_t,StockEvtRip)=next;
     STOCK_EVT(uint32_t,StockEvtShadow)&=~1u;
     STOCK_EVT(uint64_t,StockEvtRflags)=flags&~UINT64_C(0x10000);
-    if (flags&0x100u) {
-        STOCK_EVT(uint64_t,StockEvtDr6)=(STOCK_EVT(uint64_t,StockEvtDr6)&~UINT64_C(0xf))|0x4000u;
-        (void)stock_event_encode(StockEvtException,1,0,0,&e->queued); /* a legal image by construction */
-        e->queued_soft=0;
-    }
+    stock_event_debug_trap(e,vmcb,hits);
     return 0;
 }
 
@@ -697,9 +716,6 @@ static inline int stock_event_soft_interrupt(StockEvents *e, uint8_t *vmcb, unsi
  * HV_FORCED_EXIT the run loop bounds them: stock_event_hand_back() leaves no
  * vector armed that another one could wait for, and stock_event_nmi_waits()
  * says when the board has to look again for an NMI.
- * Also records whether this entry intercepts #DB (VMCB 008h bit 1), which
- * the caller must have settled by now; stock_event_exited() needs it to
- * recognise the #DB of an INT1.
  * @return Null, or a terminal stop name when the queued image is not a
  * legal event (EVENTINJ is then left clear). */
 static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, StockXapic *apic)
@@ -710,7 +726,6 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
     int shadow=STOCK_EVT(uint32_t,StockEvtShadow)&1, iflag=(STOCK_EVT(uint64_t,StockEvtRflags)>>9)&1;
     int armed=!e->window && !e->deferred && (ctl&StockEvtVIrq), injecting=0;
     uint64_t image;
-    e->db_intercept=(uint8_t)((STOCK_EVT(uint32_t,StockEvtExceptions)>>1)&1u);
     if (apic->nmi) { apic->nmi=0; e->nmi_pending=1; }
     if (e->submitted) injecting=1; /* no VMRUN has taken it: EVENTINJ stays */
     else if (e->queued) {

@@ -42,6 +42,19 @@
  *    the bytes of smp_fixture_tramp hold neither (the host replay checks
  *    it on the emulated path).
  *
+ * The #GP in real mode (part 11). The first start of vCPU 1 begins with one more
+ * piece of code (smp_fixture_real): it writes EFER with SVME set, a feature the
+ * virtual CPU does not show, still in real mode. The board has to inject a #GP,
+ * and in real mode an exception pushes FLAGS, CS and IP and no error code (AMD
+ * APM vol. 2, 24593 Rev. 3.46, section 8.6, Figures 8-6 and 8-7, physical
+ * pp. 733 and 734). The handler stores SP and the three words above it for
+ * vCPU 0 to judge, sets SP back and goes on behind the WRMSR; it does not IRET,
+ * so that a wrong frame is reported and not followed. The code lies in
+ * SF_START_PAGE, whose own start code leaves room for it; the stack, the vector
+ * table and the record lie in SF_REAL_PAGE, because a start page cannot be
+ * written without a #VMEXIT. The late page and the pages of part 12 do not have
+ * it, nor has the stress guest.
+ *
  * Fresh pages (part 12). The guest starts vCPU 1 twice more, on pages that
  * nobody has executed, so that the board's owner for a started vCPU
  * (stock_apstart.h) has to admit them. The way is the pinned firmware's:
@@ -131,7 +144,8 @@ enum {
     SF_MODE_HIGH,
     SF_MODE_PAGES,
     SF_MODE_IO,
-    SF_MODE_REAL
+    SF_MODE_REAL,
+    SF_MODE_STORM     /**< the assembled guest differs (SMP_FIXTURE_STORM), the pages do not */
 };
 
 /** Guest-physical layout: consecutive 4 KiB pages from SF_G_BASE,
@@ -149,6 +163,8 @@ enum {
     SF_G_BASE=0x1000000,
     SF_START_PAGE=0x9000,  /**< vCPU 1 starts here: STARTUP vector 09h */
     SF_LATE_PAGE=0x8000,   /**< only an ignored second STARTUP names it: vector 08h */
+    SF_REAL_PAGE=0xa000,   /**< part 11: vector table, record and stack of vCPU 1 in real mode */
+    SF_LOW_PAGES=3,        /**< SF_LATE_PAGE, SF_START_PAGE, SF_REAL_PAGE */
     SF_FRESH_PAGE=0x20000, /**< part 12 starts vCPU 1 here: vector 20h */
     SF_LEAD_PAGES=8,       /**< pages before the start page in SF_MODE_PAGES: STOCK_APSTART_PAGES */
     SF_FRESH_PAGES=SF_LEAD_PAGES+1, /**< pages reserved from SF_FRESH_PAGE */
@@ -184,6 +200,13 @@ enum {
     SF_TR_GDTR=0x88,    /**< limit 1Fh, 32-bit base */
     SF_TR_RET=0xf0,     /**< the one-byte routine vCPU 0 calls */
     SF_TR_HIGH=0x100,   /**< in SF_HIGH_PAGE: smp_fixture_high, before the code at SF_TR_PM */
+    SF_TR_START=0x06,   /**< the start code behind the loading of DS */
+    SF_TR_REAL=0x100,   /**< in SF_START_PAGE: smp_fixture_real */
+    SF_TR_REAL_GP=SF_TR_REAL+0x37,    /**< the handler of vector 13 */
+    SF_TR_REAL_OTHER=SF_TR_REAL+0x59, /**< that of vectors 0 to 31 but 13 */
+    SF_REAL_VECTORS=32,
+    SF_REAL_IDTR=0x80,  /**< in SF_REAL_PAGE, behind the vectors: limit, 32-bit base */
+    SF_REAL_TOP=0x800,  /**< SP before the fault */
     /* Doublewords of part 12, each at the start of a zeroed quadword. */
     SF_FRESH_ASK=0x200,  /**< in SF_FRESH_PAGE, set by vCPU 0: what to store before 64-bit mode, 0 = nothing */
     SF_FRESH_SAID=0x208, /**< in SF_FRESH_PAGE: arrivals counted by 64-bit code */
@@ -203,8 +226,9 @@ enum {
 _Static_assert(!(SF_G_BASE&0x1fffff) && SF_P_CODE<SF_BLOCK_PAGES, "the fixture's pages lie in one 2 MiB block");
 _Static_assert(!(SF_START_PAGE&(SF_PAGE-1)) && !(SF_LATE_PAGE&(SF_PAGE-1)) && SF_LATE_PAGE &&
                SF_START_PAGE==SF_LATE_PAGE+SF_PAGE, "two consecutive start pages, the late one lower, not page 0");
-_Static_assert(SF_START_PAGE+SF_PAGE<=0xa0000, "the start pages lie below the legacy hole");
-_Static_assert(!(SF_FRESH_PAGE&(SF_PAGE-1)) && SF_FRESH_PAGE>SF_START_PAGE &&
+_Static_assert(SF_REAL_PAGE==SF_START_PAGE+SF_PAGE && SF_LATE_PAGE+SF_LOW_PAGES*SF_PAGE==SF_REAL_PAGE+SF_PAGE &&
+               SF_REAL_PAGE+SF_PAGE<=0xa0000, "the page of part 11 follows the start pages, below the legacy hole");
+_Static_assert(!(SF_FRESH_PAGE&(SF_PAGE-1)) && SF_FRESH_PAGE>SF_REAL_PAGE &&
                SF_FRESH_PAGE+SF_FRESH_PAGES*SF_PAGE<=0xa0000, "the fresh pages lie below the legacy hole, after the start pages");
 _Static_assert(!(SF_HIGH_PAGE&(SF_PAGE-1)) && SF_HIGH_PAGE>=SF_G_BASE+SF_BLOCK_PAGES*SF_PAGE && SF_HIGH_PAGE<0x1780000,
                "the high page lies in a block after the fixture's, below the addresses of the PEI owner");
@@ -254,6 +278,56 @@ static const uint8_t smp_fixture_tramp[] = {
 };
 _Static_assert(sizeof smp_fixture_tramp==SF_TR_ENTRY+8+2 && sizeof smp_fixture_tramp<=SF_TR_GDT,
                "the patch offsets name the code above");
+
+/** 16-bit code at SF_TR_REAL of SF_START_PAGE, entered from the page's first
+ * byte in the state after STARTUP; leaves to SF_TR_START of the same page with
+ * DS = CS, as the code it takes the place of. DS and SS name SF_REAL_PAGE. Its
+ * record there, for vCPU 0 (smp_guest.asm, SF_REAL_), one word or doubleword at
+ * the start of each zeroed quadword:
+ *   100h EFER before, 108h EFER after, 110h FLAGS before the WRMSR,
+ *   118h entries of the #GP handler + 100h for each other vector,
+ *   120h SP at the entry of the handler, 128h, 130h, 138h the words at SP,
+ *   SP + 2 and SP + 4: IP, CS and FLAGS when the frame is right.
+ * Clobbers EAX, ECX, EDX, BP, SP, SS and IDTR. */
+static const uint8_t smp_fixture_real[] = {
+    0xfa,                               /* 00 cli */
+    0xfc,                               /* 01 cld */
+    0xb8, 0x00, SF_REAL_PAGE>>12,       /* 02 mov ax, SF_REAL_PAGE>>4 */
+    0x8e, 0xd8,                         /* 05 mov ds, ax */
+    0x8e, 0xd0,                         /* 07 mov ss, ax */
+    0xbc, 0x00, SF_REAL_TOP>>8,         /* 09 mov sp, SF_REAL_TOP */
+    0x0f, 0x01, 0x1e, SF_REAL_IDTR, 0x00, /* 0c lidt [SF_REAL_IDTR] */
+    0x66, 0xb9, 0x80, 0x00, 0x00, 0xc0, /* 11 mov ecx, C0000080h (EFER) */
+    0x0f, 0x32,                         /* 17 rdmsr */
+    0x66, 0xa3, 0x00, 0x01,             /* 19 mov [100h], eax */
+    0x66, 0x0d, 0x01, 0x10, 0x00, 0x00, /* 1d or eax, 1001h (SVME, SCE) */
+    0x9c,                               /* 23 pushf */
+    0x8f, 0x06, 0x10, 0x01,             /* 24 pop word [110h] */
+    0x0f, 0x30,                         /* 28 wrmsr: the #GP */
+    0x0f, 0x32,                         /* 2a rdmsr */
+    0x66, 0xa3, 0x08, 0x01,             /* 2c mov [108h], eax */
+    0x8c, 0xc8,                         /* 30 mov ax, cs */
+    0x8e, 0xd8,                         /* 32 mov ds, ax */
+    0xe9, (SF_TR_START-(SF_TR_REAL+0x37)) & 0xff, (SF_TR_START-(SF_TR_REAL+0x37))>>8 & 0xff, /* 34 jmp SF_TR_START */
+    /* vector 13 */
+    0x83, 0x06, 0x18, 0x01, 0x01,       /* 37 add word [118h], 1 */
+    0x89, 0x26, 0x20, 0x01,             /* 3c mov [120h], sp */
+    0x8b, 0xec,                         /* 40 mov bp, sp */
+    0x8b, 0x46, 0x00,                   /* 42 mov ax, [bp] */
+    0xa3, 0x28, 0x01,                   /* 45 mov [128h], ax */
+    0x8b, 0x46, 0x02,                   /* 48 mov ax, [bp+2] */
+    0xa3, 0x30, 0x01,                   /* 4b mov [130h], ax */
+    0x8b, 0x46, 0x04,                   /* 4e mov ax, [bp+4] */
+    0xa3, 0x38, 0x01,                   /* 51 mov [138h], ax */
+    0xbc, 0x00, SF_REAL_TOP>>8,         /* 54 mov sp, SF_REAL_TOP */
+    0xeb, 0xd1,                         /* 57 jmp 2a */
+    /* every other vector */
+    0x81, 0x06, 0x18, 0x01, 0x00, 0x01, /* 59 add word [118h], 100h */
+    0xeb, 0xdb                          /* 5f jmp 3c */
+};
+_Static_assert(!(SF_REAL_PAGE&0xfff) && SF_REAL_PAGE<0x10000 && !(SF_REAL_TOP&0xff) && sizeof smp_fixture_real==0x61 &&
+               SF_TR_REAL>SF_TR_RET && SF_REAL_VECTORS*4<=SF_REAL_IDTR && SF_REAL_IDTR+6<=0x100 && SF_REAL_TOP>0x140,
+               "the immediates, offsets and areas above");
 
 /** 32-bit code at SF_TR_HIGH of SF_HIGH_PAGE, entered by the far jump of the
  * fresh start page: flat code and data, paging off, no stack. Stores the word
@@ -325,6 +399,24 @@ static inline void smp_fixture_start_page(uint8_t *page, uint32_t base, uint32_t
     page[SF_TR_GDTR]=4*8-1;
     stock_tramp_put32(page,SF_TR_GDTR+2,base+SF_TR_GDT);
     page[SF_TR_RET]=0xc3;
+}
+
+/** Part 11: put smp_fixture_real in front of the start code of `start`, a page
+ * smp_fixture_start_page has written for SF_START_PAGE, and lay out `real`, the
+ * page of SF_REAL_PAGE: its vector table and the operand of the LIDT, zeros
+ * elsewhere. Both are host pointers. */
+static inline void smp_fixture_real_fault(uint8_t *start, uint8_t *real)
+{
+    volatile uint8_t *to=real;
+    for (size_t i=0;i<SF_PAGE;++i) to[i]=0;
+    for (unsigned vector=0;vector<SF_REAL_VECTORS;++vector)
+        stock_tramp_put32(real,4*vector,(uint32_t)(SF_START_PAGE>>4)<<16 |
+                                        (vector==13 ? (uint32_t)SF_TR_REAL_GP : (uint32_t)SF_TR_REAL_OTHER));
+    real[SF_REAL_IDTR]=4*SF_REAL_VECTORS-1;
+    stock_tramp_put32(real,SF_REAL_IDTR+2,SF_REAL_PAGE);
+    to=start+SF_TR_REAL;
+    for (size_t i=0;i<sizeof smp_fixture_real;++i) to[i]=smp_fixture_real[i];
+    start[0]=0xe9; start[1]=(uint8_t)(SF_TR_REAL-3); start[2]=(uint8_t)((SF_TR_REAL-3)>>8); /* jmp SF_TR_REAL */
 }
 
 /** The page whose first fetch the board must refuse in the variant `mode` and
@@ -400,9 +492,9 @@ static inline uint64_t sf_data_descriptor(uint32_t base)
  * @param block      host pointer to the smp_fixture_pages(blob_bytes) pages
  *                   that back guest-physical SF_G_BASE; page aligned. All of
  *                   them are overwritten.
- * @param low        host pointer to the two pages that back guest-physical
- *                   SF_LATE_PAGE and SF_START_PAGE, in this order; page
- *                   aligned.
+ * @param low        host pointer to the SF_LOW_PAGES pages that back
+ *                   guest-physical SF_LATE_PAGE, SF_START_PAGE and
+ *                   SF_REAL_PAGE, in this order; page aligned.
  * @param fresh      host pointer to the SF_FRESH_PAGES pages that back
  *                   SF_FRESH_PAGE; page aligned.
  * @param high       host pointer to the page that backs SF_HIGH_PAGE; page
@@ -431,7 +523,8 @@ static inline uint64_t sf_data_descriptor(uint32_t base)
  * interrupt gates, DPL 0, IST 0 (no TSS is used: there is no privilege change);
  * two empty stacks, two empty records and an empty mailbox; two pages that
  * each start with RET (C3h); the blob, with zeros after it to the end of its
- * last page; the two start pages; the pages of part 12. */
+ * last page; the two start pages, the first one with the code of part 11; the
+ * page of part 11; the pages of part 12. */
 static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh, uint8_t *high, uint8_t *refused,
                                     const uint8_t *blob, size_t blob_bytes,
                                     const SmpFixtureGate *gates, size_t gate_count,
@@ -443,7 +536,7 @@ static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh
     if (!block || ((uintptr_t)block&(SF_PAGE-1)) || !low || ((uintptr_t)low&(SF_PAGE-1)) || !blob || !pages ||
         !fresh || ((uintptr_t)fresh&(SF_PAGE-1)) || !high || ((uintptr_t)high&(SF_PAGE-1)) ||
         (refused_page && (!refused || ((uintptr_t)refused&(SF_PAGE-1)))) ||
-        !gates || !gate_count || gate_count>257 || !cpu || mode<SF_MODE_RUN || mode>SF_MODE_REAL ||
+        !gates || !gate_count || gate_count>257 || !cpu || mode<SF_MODE_RUN || mode>SF_MODE_STORM ||
         ap_entry>=blob_bytes || late_entry>=blob_bytes || fresh_entry>=blob_bytes ||
         ap_entry==late_entry || ap_entry==fresh_entry || late_entry==fresh_entry) return 0;
     size_t fallback=gate_count;
@@ -488,6 +581,7 @@ static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh
     const uint32_t cr3=SF_G_BASE+SF_P_PML4*SF_PAGE;
     smp_fixture_start_page(low,SF_LATE_PAGE,cr3,code+late_entry);
     smp_fixture_start_page(low+SF_PAGE,SF_START_PAGE,cr3,code+ap_entry);
+    smp_fixture_real_fault(low+SF_PAGE,low+2*SF_PAGE);
     smp_fixture_fresh_pages(fresh,high,refused,cr3,code+fresh_entry,mode);
 
     cpu->cr0=SF_CR0;
@@ -562,7 +656,7 @@ static const char *smp_fixture_cold(UINT8 *vmcb, UINT64 frame[14])
     const UINTN bytes=(UINTN)(SfEnd-SfStart);
     const UINT64 pages=smp_fixture_pages(bytes);
     if (!pages || !q35_low_ram_span(&stock_ram,SF_G_BASE,pages*SF_PAGE,&pa) ||
-        !q35_low_ram_span(&stock_ram,SF_LATE_PAGE,2*SF_PAGE,&low) ||
+        !q35_low_ram_span(&stock_ram,SF_LATE_PAGE,SF_LOW_PAGES*SF_PAGE,&low) ||
         !q35_low_ram_span(&stock_ram,SF_FRESH_PAGE,SF_FRESH_PAGES*SF_PAGE,&fresh) ||
         !q35_low_ram_span(&stock_ram,SF_HIGH_PAGE,SF_PAGE,&high) ||
         (refused_page && !q35_low_ram_span(&stock_ram,refused_page,SF_PAGE,&refused)) ||

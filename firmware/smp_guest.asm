@@ -42,6 +42,12 @@ option casemap:none
 ;               patterns of part 7 in its registers across that loop, so the
 ;               exit of the board's kick is checked as well, and that the
 ;               kick reached vCPU 1 as no NMI.
+;  11 REALGP    judged right after part 2: the first start of vCPU 1 writes EFER
+;               with SVME set while it is in real mode (smp_fixture.h, "The #GP
+;               in real mode"). Its #GP handler must run once with a frame of
+;               three words, IP, CS and FLAGS, and no error code: SP six bytes
+;               below where it was, IP at the WRMSR, FLAGS as before it, and
+;               EFER as before it.
 ;  12 APSTART   vCPU 1 is started twice more, on two pages that nobody has
 ;               executed: real-mode code on a page below 1 MiB, then 32-bit and
 ;               64-bit code on a page above (smp_fixture.h, "Fresh pages"). The
@@ -53,11 +59,13 @@ option casemap:none
 ;               apstart-high, apstart-real, apstart-pages and apstart-io have
 ;               this guest and other pages, and the board must stop in the
 ;               first of these starts.
-; Part 11 does not exist. The guest stops at the first part that fails.
+; Parts 9 and 10 exist only with SMP_FIXTURE_FEXIT. The guest stops at the
+; first part that fails.
 ;
-; SMP_FIXTURE_FEXIT (ml64 /DSMP_FIXTURE_FEXIT, the images with +forced-exit)
-; adds two parts behind part 8. Only a board that ends a guest run by itself
-; can pass them, so no other image has them:
+; SMP_FIXTURE_FEXIT (ml64 /DSMP_FIXTURE_FEXIT, the images with +forced-exit
+; except the absent and the storm one) adds two parts behind part 8. Only a
+; board that ends a guest run by itself can pass them, so no other image has
+; them:
 ;   9 COMPUTE   both vCPUs run loops that never exit, each until its own timer
 ;               has interrupted it, several times.
 ;  10 RTC       the periodic interrupt of the RTC goes to vCPU 1 while both
@@ -70,6 +78,22 @@ option casemap:none
 ; smp-fixture-absent): after part 1 vCPU 0 sends INIT and STARTUP to APIC ID
 ; n, masks its timer and halts with IF = 0. No other vCPU is started, so no
 ; vCPU can run and the board takes its GUEST HLT stop. No PASS line.
+;
+; SMP_FIXTURE_STORM (ml64 /DSMP_FIXTURE_STORM, the image smp-fixture-storm):
+; after parts 2 and 11 come two #DB storms on vCPU 1 instead of the other parts,
+; each without an end of its own.
+;   CODE   the #DB handler has an instruction breakpoint behind its second
+;          instruction, so each #DB leads to the next. The handler counts.
+;   STACK  the #DB is delivered to a stack (IST 1) whose RIP slot has a write
+;          breakpoint: the push of each #DB is the next one's cause, and the
+;          handler never gets to an instruction, nor vCPU 1 behind the first
+;          store. Where the processor does not report the hit of the push the
+;          handler runs once and vCPU 1 halts; RAN says so. Where it reports no
+;          hit at all vCPU 1 goes on with RAN = 0: that fails as BEGINS.
+; Meanwhile vCPU 0 makes a first fetch, which needs vCPU 1 out of guest mode,
+; and takes a message and its timer. Then it ends the storm with INIT, sees
+; that the count stands still, starts vCPU 1 again and has it read DR0 and DR7,
+; which INIT has reset (AMD APM vol. 2 Table 14-1, p. 966).
 ;
 ; Printing. Only vCPU 0 writes to COM1, except for one line of part 8, which
 ; vCPU 1 writes while vCPU 0 waits for vCPU 1 to finish that command; vCPU 0
@@ -124,6 +148,8 @@ option casemap:none
 ;   SMP:FIXTURE:ID0:APIC=<ID register>:EBX=<leaf 1 EBX>:BASE=<MSR 1Bh>
 ;   SMP:FIXTURE:IDENTITY:PASS:EBX1=<vCPU 1's leaf 1 EBX>
 ;   SMP:FIXTURE:START:PASS
+;   SMP:FIXTURE:REALGP:PASS:SP=<at the handler>:IP=<pushed>:CS=<pushed>
+;       :FLAGS=<pushed>      SP = 7FAh, IP = 128h, CS = 900h
 ;   SMP:FIXTURE:MESSAGES:PASS:NMI2-DELAY=<TSC ticks from the end of the first
 ;       NMI handler to the start of the second>
 ;   SMP:FIXTURE:HALT:PASS
@@ -140,8 +166,13 @@ option casemap:none
 ;       failure code, 0 = none>
 ;   SMP:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>   vCPU 0 took a vector
 ;       without a case; S0 is the error code or the RIP
+;   SMP:FIXTURE:STORM:CODE:PASS:RAN=<entries of the #DB handler>   the storm
+;   SMP:FIXTURE:STORM:STACK:PASS:RAN=<the same; 0 = no instruction ran>  variant
 ;   SMP:FIXTURE:ABSENT:SENT:ID=<n>            the absent variant, before HLT
 ;   SMP:FIXTURE:ABSENT:SKIP:VCPUS=<n>         the absent variant with n = 255
+; The cases of REALGP: HANDLER-ONCE (GOT = entries of the #GP handler, + 100h for
+; each other vector), FRAME-6-BYTES (GOT = SP; 7F8h: an error code was pushed),
+; RETURN-IP, RETURN-CS, RETURN-FLAGS, EFER-KEPT.
 ; The cases of REGS: CPUID, RDMSR, WRMSR, RDTSC, RDTSCP, PORT-READ,
 ; PORT-WRITE, APIC-READ, APIC-WRITE, CR4, CR8, DR-READ, DR-WRITE, UD, DE,
 ; VMMCALL, STGI, XSETBV, HLT, FIRST-FETCH, WRITE-FAULT. RDTSCP, VMMCALL, STGI
@@ -178,6 +209,18 @@ SF_FRESH_ASK  EQU 20200h       ; SF_FRESH_PAGE + SF_FRESH_ASK
 SF_FRESH_SAID EQU 20208h       ; SF_FRESH_PAGE + SF_FRESH_SAID
 SF_HIGH_SAID  EQU 1233200h     ; SF_HIGH_PAGE + SF_HIGH_SAID
 SF_ASKED      EQU 5AA5h        ; part 12: what the second start stores
+;; Part 11: the record of smp_fixture_real in SF_REAL_PAGE, and what it must hold.
+SF_REAL_BEFORE EQU 0A100h      ; EFER before the WRMSR
+SF_REAL_AFTER EQU 0A108h       ; and after it
+SF_REAL_FLAGS EQU 0A110h       ; FLAGS before the WRMSR
+SF_REAL_COUNT EQU 0A118h       ; handler entries
+SF_REAL_SP    EQU 0A120h       ; SP at the handler
+SF_REAL_IP    EQU 0A128h       ; the three words pushed
+SF_REAL_CS    EQU 0A130h
+SF_REAL_PUSHED EQU 0A138h
+SF_REAL_WANT_SP EQU 7FAh       ; SF_REAL_TOP - 6
+SF_REAL_WANT_IP EQU 128h       ; the WRMSR in SF_START_PAGE
+SF_REAL_WANT_CS EQU 900h       ; SF_START_PAGE >> 4
 
 ;; xAPIC registers (APM vol. 2 Table 16-2).
 SF_R_ID       EQU 20h
@@ -283,6 +326,12 @@ M_REGS0       EQU 0D8h         ; vCPU 0 has ended its cases of part 7
 M_COM         EQU 0E0h         ; bit 0: COM1 is taken (sf_own_com)
 M_FRESH       EQU 0E8h         ; entries of vCPU 1 from the pages of part 12
 
+M_STORMING    EQU 0F0h         ; storm: vCPU 1 has begun
+M_DBS         EQU 0F8h         ; entries of the #DB handler
+M_LEFT        EQU 100h         ; it got past the breakpoint
+M_DR0         EQU 108h         ; after the restart
+M_DR7         EQU 110h
+
 SF_VEC_BASE   EQU 50h          ; k: 0 to vCPU 1, 1 to vCPU 0, 2 self, 3 all
 SF_HOLD_EXITS EQU 1000000h     ; excluding self, 4 lowest priority
 
@@ -296,6 +345,11 @@ CMD_CLOCK     EQU 6            ; take the odd turns of the token
 CMD_REGS      EQU 7            ; part 7
 CMD_SPIN      EQU 8            ; part 8
 CMD_HALT      EQU 9            ; CLI; HLT for good
+CMD_STORM     EQU 10           ; #DB storm; argument: 0 CODE, 1 STACK
+CMD_DRS       EQU 11           ; store DR0 and DR7 in the mailbox
+SF_STORM_DBS  EQU 100          ; #DBs that make a storm
+SF_AREA_TSS   EQU 800h         ; in vCPU 1's record page: its TSS; IST 1 is the page's end
+SF_SEL_TSS    EQU 30h
 SF_CASE_DE    EQU 18           ; the DE case of part 7
 SF_CASE_SPIN  EQU 21           ; the register case of part 8, after part 7's
 SF_ROUNDS     EQU 256          ; reads of each vCPU in part 6
@@ -574,7 +628,119 @@ ENDIF
     call sf_hex
     call sf_crlf
     sf_say sf_t_start
+
+    ; ---- Part 11: the #GP vCPU 1 took in real mode ----
+    mov edi, SF_REAL_COUNT
+    sf_want <qword ptr [rdi]>, 1, sf_p_realgp, sf_c_real_once
+    mov edi, SF_REAL_SP
+    sf_want <qword ptr [rdi]>, SF_REAL_WANT_SP, sf_p_realgp, sf_c_real_frame
+    mov edi, SF_REAL_IP
+    sf_want <qword ptr [rdi]>, SF_REAL_WANT_IP, sf_p_realgp, sf_c_real_ip
+    mov edi, SF_REAL_CS
+    sf_want <qword ptr [rdi]>, SF_REAL_WANT_CS, sf_p_realgp, sf_c_real_cs
+    mov edi, SF_REAL_FLAGS
+    mov rsi, [rdi]
+    mov edi, SF_REAL_PUSHED
+    sf_want <qword ptr [rdi]>, rsi, sf_p_realgp, sf_c_real_flags
+    mov edi, SF_REAL_BEFORE
+    mov rsi, [rdi]
+    mov edi, SF_REAL_AFTER
+    sf_want <qword ptr [rdi]>, rsi, sf_p_realgp, sf_c_real_efer
+    sf_say sf_t_realgp
+    mov edi, SF_REAL_SP
+    mov rax, [rdi]
+    call sf_hex
+    sf_say sf_t_ip
+    mov edi, SF_REAL_IP
+    mov rax, [rdi]
+    call sf_hex
+    sf_say sf_t_cs
+    mov edi, SF_REAL_CS
+    mov rax, [rdi]
+    call sf_hex
+    sf_say sf_t_flags
+    mov edi, SF_REAL_PUSHED
+    mov rax, [rdi]
+    call sf_hex
+    call sf_crlf
     sf_touch
+
+IFDEF SMP_FIXTURE_STORM
+    ; ---- The storm variant. R14 = 0 CODE, 1 STACK ----
+    sti
+    sf_apic SF_R_TDCR, 0Bh      ; divide by 1
+    xor r14d, r14d
+sf_storm_next:
+    mov qword ptr [SFM+M_DBS], 0
+    mov qword ptr [SFM+M_LEFT], 0
+    mov qword ptr [SFM+M_STORMING], 0
+    sf_do CMD_STORM, r14
+    sf_expect [SFM+M_STORMING], 1, sf_p_storm, sf_c_begins
+    test r14d, r14d
+    jnz sf_storm_on
+    sf_expect [SFM+M_DBS], SF_STORM_DBS, sf_p_storm, sf_c_begins
+sf_storm_on:
+    call sf_delay
+    ; vCPU 0 goes on: a first fetch, a message, the timer
+    lea rax, [SfStart+SF_OFF_SPIN]
+    lea rcx, [SfStart+SF_OFF_TOUCH]
+    test r14d, r14d
+    cmovnz rax, rcx
+    call rax
+    lea r13, [r14+1]
+    sf_apic SF_R_ICRL, SF_ICR_SELF + SF_ICR_FIXED + SF_VEC_BASE + 2
+    sf_expect [SFA0+A_HITS+16], r13, sf_p_storm, sf_c_self
+    sf_apic SF_R_LVTT, SF_VEC_BASE + 8
+    sf_apic SF_R_TICR, SF_TIMER_NS
+    sf_expect [SFA0+A_HITS+64], r13, sf_p_storm, sf_c_mytimer
+    test r14d, r14d
+    jnz sf_storm_stack
+    mov r13, [SFM+M_DBS]
+    call sf_delay
+    mov rax, [SFM+M_DBS]
+    cmp rax, r13
+    ja sf_storm_rises
+    sf_fail sf_p_storm, sf_c_rises, rax, r13
+sf_storm_rises:
+    sf_want <qword ptr [SFM+M_LEFT]>, 0, sf_p_storm, sf_c_rises
+    jmp sf_storm_init
+sf_storm_stack:
+    cmp qword ptr [SFM+M_DBS], 0
+    jne sf_storm_init
+    sf_want <qword ptr [SFM+M_LEFT]>, 0, sf_p_storm, sf_c_begins
+sf_storm_init:
+    mov qword ptr [SFM+M_AP_HERE], 0
+    sf_ipi SF_DEST_1, SF_ICR_INIT
+    call sf_delay
+    mov r13, [SFM+M_DBS]
+    call sf_delay
+    sf_want <qword ptr [SFM+M_DBS]>, r13, sf_p_storm, sf_c_ends
+    sf_apic SF_R_ICRL, SF_ICR_SIPI + SF_VEC_START
+    sf_expect [SFM+M_AP_HERE], 1, sf_p_storm, sf_c_second
+    sf_do CMD_DRS, 0
+    sf_done sf_p_storm, sf_c_second
+    sf_want <qword ptr [SFM+M_DR0]>, 0, sf_p_storm, sf_c_dr0
+    sf_want <qword ptr [SFM+M_DR7]>, 400h, sf_p_storm, sf_c_dr7
+    sf_want <qword ptr [SFM+M_AP_FAIL]>, 0, sf_p_storm, sf_c_vcpu1
+    test r14d, r14d
+    jnz sf_storm_say_stack
+    sf_say sf_t_storm_code
+    jmp sf_storm_say
+sf_storm_say_stack:
+    sf_say sf_t_storm_stack
+sf_storm_say:
+    mov rax, [SFM+M_DBS]
+    call sf_hex
+    call sf_crlf
+    inc r14d
+    cmp r14d, 2
+    jb sf_storm_next
+    sf_do CMD_HALT, 0
+    sf_expect [SFM+M_HALTING], 1, sf_p_storm, sf_c_halt
+    sf_say sf_t_pass
+    jmp sf_halt
+    sf_touch_here
+ENDIF
 
     ; ---- Part 3: messages ----
     sti
@@ -1044,6 +1210,12 @@ sf_ap_next:
     je sf_ap_spin
     cmp eax, CMD_HALT
     je sf_ap_stop
+IFDEF SMP_FIXTURE_STORM
+    cmp eax, CMD_STORM
+    je sf_ap_storm
+    cmp eax, CMD_DRS
+    je sf_ap_drs
+ENDIF
 IFDEF SMP_FIXTURE_FEXIT
     cmp eax, CMD_COMPUTE
     je sf_ap_compute
@@ -1175,6 +1347,66 @@ sf_ap_stop:
     jmp sf_ap_halt
     sf_touch_here
 
+IFDEF SMP_FIXTURE_STORM
+sf_ap_drs:
+    mov rax, dr0
+    mov [SFM+M_DR0], rax
+    mov rax, dr7
+    mov [SFM+M_DR7], rax
+    jmp sf_ap_done
+sf_ap_storm:                    ; EDX = 0 CODE, 1 STACK
+    cli
+    mov qword ptr [SFM+M_STORMING], 1
+    test edx, edx
+    jnz short sf_ap_storm_stack
+    lea rax, sf_db_again
+    mov dr0, rax
+    mov eax, 401h               ; L0; instruction
+    mov dr7, rax
+    jmp sf_db_again
+sf_ap_storm_stack:
+    ; a TSS with IST 1, its descriptor (available 64-bit TSS) and the gate
+    lea rdi, [SFA1+SF_AREA_TSS]
+    lea rax, [SFA1+1000h]
+    mov [rdi+24h], rax
+    mov eax, edi
+    and eax, 0FFFFFFh
+    shl rax, 16
+    mov rcx, 890000000067h
+    or rax, rcx
+    mov ecx, edi
+    shr ecx, 24
+    shl rcx, 56
+    or rax, rcx
+    lea rdi, [SfStart+SF_OFF_GDT]
+    mov [rdi+SF_SEL_TSS], rax
+    mov qword ptr [rdi+SF_SEL_TSS+8], 0
+    sub rsp, 16
+    mov word ptr [rsp+6], SF_SEL_TSS + 15
+    mov [rsp+8], rdi
+    lgdt fword ptr [rsp+6]
+    add rsp, 16
+    mov eax, SF_SEL_TSS
+    ltr ax
+    lea rdi, [SfStart+SF_OFF_IDT]
+    mov byte ptr [rdi+16+4], 1  ; vector 1: IST 1
+    lea rdi, [SFA1+1000h-28h]   ; where the frame's RIP goes
+    mov dr0, rdi
+    mov eax, 90401h             ; L0; write, 8 bytes
+    mov dr7, rax
+    mov [rdi], rax              ; the first hit
+    jmp sf_db_again
+; #DB of the storms. Does not return.
+sf_db:
+    inc qword ptr [SFM+M_DBS]
+    lea rsp, [SfStart+SF_OFF_STACK1+1000h]
+sf_db_again:                    ; CODE: the breakpoint
+    nop
+    mov qword ptr [SFM+M_LEFT], 1
+    jmp sf_ap_halt
+    sf_touch_here
+ENDIF
+
 ; ---- Part 7 ----
 ; Run the cases SF_REG_PASSES times. In: GS = the vCPU's record, IF = 0.
 ; Clobbers every general register but RSP, and XMM0 to XMM15. Returns when
@@ -1226,7 +1458,7 @@ sf_regs_pass:
     call sf_pattern
     sf_case 9, sf_stub_dr7, 1
     call sf_pattern
-    sf_case 14, sf_stub_drw, 0  ; DR0 writes are dropped by the board
+    sf_case 14, sf_stub_drw, 0  ; does not exit; nothing enables DR0
     call sf_pattern
     mov qword ptr gs:[A_UDSKIP], 2
     sf_case 10, sf_stub_ud, 0
@@ -1849,6 +2081,17 @@ sf_text sf_c_ebx1,      <'VCPU1-EBX'>
 sf_text sf_c_base1,     <'VCPU1-BASE'>
 sf_text sf_t_identity,  <'SMP:FIXTURE:IDENTITY:PASS:EBX1='>
 sf_text sf_t_start,     <'SMP:FIXTURE:START:PASS', 13, 10>
+sf_text sf_p_realgp,    <'REALGP'>
+sf_text sf_c_real_once, <'HANDLER-ONCE'>
+sf_text sf_c_real_frame, <'FRAME-6-BYTES'>
+sf_text sf_c_real_ip,   <'RETURN-IP'>
+sf_text sf_c_real_cs,   <'RETURN-CS'>
+sf_text sf_c_real_flags, <'RETURN-FLAGS'>
+sf_text sf_c_real_efer, <'EFER-KEPT'>
+sf_text sf_t_realgp,    <'SMP:FIXTURE:REALGP:PASS:SP='>
+sf_text sf_t_ip,        <':IP='>
+sf_text sf_t_cs,        <':CS='>
+sf_text sf_t_flags,     <':FLAGS='>
 sf_text sf_t_trap,      <'SMP:FIXTURE:FAIL:TRAP:S0='>
 sf_text sf_t_s1,        <':S1='>
 sf_text sf_p_msg,       <'MESSAGES'>
@@ -1928,6 +2171,17 @@ sf_text sf_c_entry,     <'ONE-ENTRY-PER-START'>
 sf_text sf_c_count64,   <'START-PAGE-COUNT'>
 sf_text sf_c_store,     <'STORE-BEFORE-LONG-MODE'>
 sf_text sf_t_apstart,   <'SMP:FIXTURE:APSTART:PASS', 13, 10>
+IFDEF SMP_FIXTURE_STORM
+sf_text sf_p_storm,     <'STORM'>
+sf_text sf_c_begins,    <'BEGINS'>
+sf_text sf_c_mytimer,   <'VCPU0-TIMER'>
+sf_text sf_c_rises,     <'GOES-ON'>
+sf_text sf_c_ends,      <'INIT-ENDS-IT'>
+sf_text sf_c_dr0,       <'DR0-AFTER-INIT'>
+sf_text sf_c_dr7,       <'DR7-AFTER-INIT'>
+sf_text sf_t_storm_code, <'SMP:FIXTURE:STORM:CODE:PASS:RAN='>
+sf_text sf_t_storm_stack, <'SMP:FIXTURE:STORM:STACK:PASS:RAN='>
+ENDIF
 IFDEF SMP_FIXTURE_FEXIT
 sf_text sf_p_compute,   <'COMPUTE'>
 sf_text sf_c_computes,  <'VCPU1-COMPUTES'>
@@ -1954,6 +2208,9 @@ ENDIF
     ALIGN 4
 SfGates LABEL DWORD
     dd 0,               sf_de - SfStart
+IFDEF SMP_FIXTURE_STORM
+    dd 1,               sf_db - SfStart
+ENDIF
     dd 2,               sf_nmi - SfStart
     dd 6,               sf_ud - SfStart
     dd SF_VEC_BASE,     sf_irq_0 - SfStart

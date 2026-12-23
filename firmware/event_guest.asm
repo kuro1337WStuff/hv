@@ -168,19 +168,27 @@ option casemap:none
 ;                   fails with READ = the bad value. No page of the guest is
 ;                   mapped through PA7
 ;     The guest writes the first value of each register back afterwards.
-; 10. DR-COMPAT: MOV to DR6 and DR7 from ring 0 code in compatibility mode,
-;     where the operand is 32 bits (Vol. 3, MOV DRn). The guest loads a GDT
-;     of its own with one more descriptor (L = 0, D = 1, DPL 0), puts ones in
-;     bits 63:32 of RAX and RCX, goes there with a far RET, writes DR6 from
-;     EAX and DR7 from ECX and comes back with a far RET. Both registers must
-;     read back as the low 32 bits (stock_exit_dr, stock_cpu_exit.h). A board
-;     that takes all 64 bits loses the vCPU at its next VMRUN, which refuses
-;     ones in DR6 or DR7 bits 63:32 (15.5.1). The DR7 value sets no enable
+; 10. MOV to DR6 and DR7 from ring 0 code in compatibility mode, where the
+;     operand is 32 bits (Vol. 3, MOV DRn, physical p. 1754). The guest loads
+;     a GDT of its own with one more descriptor (L = 0, D = 1, DPL 0), goes
+;     there with a far RET, writes DR6 from EAX and DR7 from ECX and comes back
+;     with a far RET. Both registers must read back as the low 32 bits.
+;       DR-COMPAT       bits 63:32 of RAX and RCX are zero
+;       DR-COMPAT-HIGH  they are ones. The manual lists the #GP for ones there
+;                       for 64-bit mode only (p. 1755). VMware raises it here
+;                       too (trial 341). One #GP(0) at the MOV to DR6 with both
+;                       registers unchanged is the verdict GP, neither OK nor
+;                       FAIL. The guest cannot tell who raised it: a debug
+;                       image prints HV:EXC=000000000000000D at that RIP when
+;                       it came from below the board.
+;     The processor executes both. A board that
+;     intercepts them and takes 64 bits loses the vCPU at its next VMRUN,
+;     which refuses ones in DR6 or DR7 bits 63:32 (15.5.1, p. 989). The DR7 value sets no enable
 ;     bit and not GD. IF stays 0.
 ;     What a pass shows depends on the platform. The processor does not
 ;     preserve bits 63:32 of a GPR across the change of mode, and in
 ;     compatibility mode they are undefined and may change from cycle to
-;     cycle (Vol. 1, 3.1.2.4), so no guest code can tell whether they still
+;     cycle (Vol. 1, 3.1.2.4, p. 70), so no guest code can tell whether they still
 ;     held ones when the MOV ran. The guest prints RAX and RCX as they are
 ;     back in 64-bit code, and does not judge them: with bits 63:32 clear
 ;     there, a pass proves nothing about the board; with ones there, the ones
@@ -207,7 +215,63 @@ option casemap:none
 ;     A board that refuses RF stops at the first instruction that has it:
 ;     INSTRUCTION EXIT WITH DEBUG STATE for the MSR cases, IOIO REFUSED for
 ;     RF-IN, NESTED PAGE FAULT for RF-PF.
-; 12. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
+; 12. Register accesses that a processor with the board's CPUID refuses, each
+;     kind with legal neighbours, so that a board that refuses everything fails
+;     too (stock_cpu_exit.h). Every case runs with the #GP and #UD handlers
+;     armed and prints one REG line with all that came. A refused write of EFER
+;     or CR4 also flips every bit that is legal by itself (EF_EFER_LEGAL,
+;     EF_CR4_LEGAL): a board that raises the fault and keeps any legal part of
+;     the value shows it in the value read back. Every case starts with the
+;     RFLAGS EF_REG_START, some status flags set and some clear; the frame must
+;     hold them and the SS of the interrupted code. RF is printed and not judged:
+;     a fault "normally" sets it in the image (8.2.2, p. 713).
+;       EFER-SVME   WRMSR of EFER with SVME (12), a feature not shown, and SCE
+;                   and NXE flipped: #GP(0) (3.1.7, p. 518)
+;       EFER-SCE    SCE flipped alone: taken
+;       CR4-SMEP    MOV CR4 with SMEP (20), not shown, and the legal bits:
+;                   #GP(0). The manual states the #GP for a feature that is not
+;                   shown for UMIP only (p. 637); the board treats the others
+;                   alike
+;       CR4-PAE     PAE cleared in long mode, and the legal bits: #GP(0) (Table
+;                   14-5, p. 975). A processor raises this one before the
+;                   intercept
+;       CR4-TSD     TSD set alone: taken
+;       TSD-CPL0    RDTSC at CPL 0 with TSD set: a value above the last reading
+;       TSD-CPL3    RDTSC at CPL 3 with TSD set: #GP(0) (Vol. 3, RDTSC, p. 1770),
+;                   and RAX and RDX keep what they held
+;       CR4-TSD-OFF TSD cleared: taken
+;       TSC-CPL3    RDTSC at CPL 3 with TSD clear: a value above the last reading
+;       APIC-EXTD   WRMSR of APIC_BASE with EXTD (10), x2APIC, not shown: #GP(0).
+;                   Its legal neighbour is part 1
+;       RDPMC-0     PerfCtr0 written, RDPMC of counter 0 at CPL 0: that value
+;                   (Vol. 3, RDPMC, p. 1766: "All processors")
+;       RDPMC-4     RDPMC of counter 4, not shown: #GP(0) (p. 1767)
+;       PCE-OFF     RDPMC of counter 0 at CPL 3 with CR4.PCE clear: #GP(0)
+;                   (p. 1767)
+;       CR4-PCE     PCE set: taken
+;       PCE-ON      RDPMC of counter 0 at CPL 3 with PCE set: the value
+;       INVLPGB, INVPCID, TLBSYNC   at CPL 0, not shown: #UD (Vol. 3, pp. 1725,
+;                   1728, 1825). The operands are legal ones. One of them that
+;                   runs through without a fault and changes nothing is RAN,
+;                   neither passed nor failed: the board gets no exit it could
+;                   answer with #UD when the processor under it runs the
+;                   instruction without the intercept the board asked for
+;                   (VMCB 014h, Table B-1, p. 1243). The guest cannot tell that
+;                   from a board that skips the instruction or never asked. A
+;                   debug image shows both: HV:CPU:VECTOR5 what the board asked
+;                   for, and a row HV:XPROF:K= A0h, A2h or A4h that it got the
+;                   exit
+;     The #GP of TSD-CPL3 and PCE-OFF is the processor's own: RDTSC and RDPMC
+;     check all exceptions before the intercept (15.9 Table 15-7, p. 998).
+;     CPL 3. The guest sets the U/S bit of the three table entries that map its
+;     block (all of them must allow it, 5.8, p. 631), loads a GDT with a user
+;     code and a user data segment, stores RSP0 into the TSS, where the
+;     processor takes RSP from when a fault leaves CPL 3 (8.9.3, pp. 747 and
+;     748), and goes to one of two stubs with an IRETQ. A stub is one
+;     instruction and a UD2, whose #UD is the way back; the handlers of this
+;     part always return to CPL 0. Afterwards the tables, the GDT and the data
+;     segments are as before.
+; 13. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
 ;     the board must refuse with its terminal stop.
 ;
 ; Entry (set by event_fixture_build; not a callable procedure):
@@ -216,7 +280,7 @@ option casemap:none
 ;   GDTR: flat code 08h / data 10h. IDTR: the gates of EfGates below.
 ;   RSP = top of a private writable stack page.
 ;   RBX = virtual address of the xAPIC page (FEE00000h).
-;   RCX = mode: 1 run parts 1 to 11; 2 run part 12.
+;   RCX = mode: 1 run parts 1 to 12; 2 run part 13.
 ;   RSI = virtual address of the first of RDI consecutive 4 KiB trap pages.
 ;         Each starts with a RET (C3h) and has never been executed or
 ;         written to through the guest.
@@ -230,8 +294,7 @@ option casemap:none
 ; one page: event_fixture.h gives it the pages EfEnd - EfStart needs, up to
 ; the end of the 2 MiB block (EF_BLOB_MAX; a larger blob does not assemble).
 ; The board admits each of those pages for execution at its first fetch, by
-; a nested page fault that its owner refuses in an interrupt shadow when it
-; interrupts an event delivery (stock_lazy_long_profile). So that no case
+; a nested page fault (stock_lazy_long_profile). So that no case
 ; depends on where a page boundary falls, EfStart first calls ef_touch_all,
 ; which executes one RET in every page that holds code: the touch points,
 ; set with ef_touch and ef_touch_here. Two of them, or EfStart and the first,
@@ -245,7 +308,8 @@ option casemap:none
 ; blob of this file (EfStiStart) is built the same way, with its own touch
 ; pass, so that its cases keep the one fetch fault each of them is about.
 ; Register use: RBX xAPIC base, R15 boot RSP, R10 current trap page, EBP
-; mask of failed parts, R14/R13/R12 handler entry count and the RIP and RSP
+; mask of failed parts (part 12 has a mask of its own; the first one is then in
+; the TSS page), R14/R13/R12 handler entry count and the RIP and RSP
 ; the CPU pushed; in parts 3 and 4 also RDI = DR6 the handler must read and
 ; R9 = DR6 it read; in part 5 R8/R9/R11 = the values of the line being
 ; printed and EDI = IRR reads left; in part 9 RDI = the value an MSR must read
@@ -326,10 +390,11 @@ option casemap:none
 ;       OK: READ = bits 31:0 of WROTE
 ;   EVENT:FIXTURE:SITES:DR-COMPAT=<a>        address of the MOV to DR6; the
 ;                                            MOV to DR7 follows it
-;   EVENT:FIXTURE:DR:<OK|FAIL>:CASE=DR-COMPAT:DR6=<..>:DR7=<..>:RAX=<..>
-;       :RCX=<..>
+;   EVENT:FIXTURE:DR:<OK|GP|FAIL>:CASE=<DR-COMPAT|DR-COMPAT-HIGH>:DR6=<..>
+;       :DR7=<..>:RAX=<..>:RCX=<..>:GPS=<entries of the #GP handler>
 ;       DR6 and DR7 as read back; OK: FFFF4FF0h and F0400h. RAX and RCX, the
-;       sources, as they are after the return to 64-bit code, see part 10
+;       sources, as they are after the return to 64-bit code, see part 10.
+;       GP: DR-COMPAT-HIGH only, see there
 ;   EVENT:FIXTURE:SITES:RF-GP=<a>:RF-MSR=<a>:RF-IN=<a>:RF-PF=<a>
 ;                                            addresses of the four of part 11
 ;   EVENT:FIXTURE:RF:CONTROL:IMAGE=<RFLAGS pushed by an INT 41h that starts
@@ -344,11 +409,31 @@ option casemap:none
 ;       ones when the INT 41h did not run
 ;   EVENT:FIXTURE:DELIVER:...:CASE=<RF-GP|RF-MSR|RF-IN|RF-PF>   the handler of
 ;       that INT 41h, as for part 3: once, RIP = the byte after the INT
+;   EVENT:FIXTURE:REG:<OK|RAN|FAIL>:CASE=<case of part 12>:COUNT=<entries of the
+;       two handlers>:VEC=<vector>:ERR=<error code>:RIP=<pushed>:SITE=<RIP it
+;       must be>:CS=<pushed>:FLAGS=<pushed>:RSP=<pushed>:SS=<pushed>:VALUE=<..>
+;       :WANT=<..>
+;       OK for a #GP: 1, 0Dh, 0, SITE, 8 or 23h (CPL 3), EF_REG_START with or
+;       without RF, the end of the last trap page, 10h or 1Bh. For a #UD the
+;       same with VEC = 6 and ERR all ones: it has no error code. TSC-CPL3 and
+;       PCE-ON end in the #UD of their stub's UD2. Without a fault COUNT, VEC,
+;       RIP, SITE, CS, FLAGS, RSP and SS are 0 and ERR is all ones. VALUE must
+;       be WANT: the register read back; what RDPMC returned; what EDX:EAX held
+;       before a refused RDTSC or RDPMC; RAX for the three TLB instructions. For
+;       a TSC reading WANT is VALUE itself, or one more than the reading before
+;       it when VALUE is not above that.
+;       RAN: INVLPGB, INVPCID or TLBSYNC with COUNT = 0 and VALUE = WANT; SITE
+;       is the instruction
 ;   EVENT:FIXTURE:PASS                       every part passed
+;   EVENT:FIXTURE:PASS[:GP=<cases that are GP>][:RAN=<cases that are RAN>]
+;       in place of it when no part failed and a case has one of these verdicts;
+;       a count of 0 is left out
 ;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP|TPR
 ;       |TPR-NPF|PF|PF-NPF|BP-PF|RSM|RDPRU|MONITORX|MWAITX|CPUID|EDX
 ;       |STEP-CPUID|STEP-RDTSC|SS-CPUID|STEP-IN|MSR-ADDR|MSR-SFMASK|MSR-PAT
-;       |DR-COMPAT|RF-GP|RF-MSR|RF-IN|RF-PF> one line per failed part
+;       |DR-COMPAT|DR-COMPAT-HIGH|RF-GP|RF-MSR|RF-IN|RF-PF
+;       |a case of part 12> one line per
+;       failed part
 ;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
 ;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
 ;       a vector without a case; S0 is the error code or the RIP
@@ -365,8 +450,8 @@ EF_VEC_SOFT   EQU 41h
 EF_VEC_TIMER  EQU 42h
 EF_TRAP_PAGES EQU 12           ; one per case of parts 2 to 6
 ;; The TSS page: the page before EfStart. The blob keeps the record of its
-;; #PF handler, two words of part 9, the GDT of part 10 and the record of
-;; part 11 in the unused part of that page.
+;; #PF handler, two words of part 9, the GDT of part 10, the record of part 11
+;; and the data of part 12 in the unused part of that page.
 EF_TSS_OFFSET EQU -1000h
 EF_TSS_IST1   EQU 24h          ; IST 1 pointer in the 64-bit TSS (12.2.5)
 EF_PF_AREA    EQU 80h          ; record: quadwords at the offsets below
@@ -376,7 +461,7 @@ EF_PF_RIP     EQU 10h          ; pushed RIP
 EF_PF_RSP     EQU 18h          ; pushed RSP
 EF_PF_ERR     EQU 20h          ; pushed error code
 EF_PF_CR2     EQU 28h          ; CR2 as the handler read it
-EF_GP_ARMED   EQU 0B0h         ; 1 while a case of part 9 expects a #GP, 2 for RF-GP
+EF_GP_ARMED   EQU 0B0h         ; 1 while a case of part 9 expects a #GP, 2 for RF-GP, 3 in part 10
 EF_MSR_FIRST  EQU 0B8h         ; FS.base as part 9 found it
 EF_MSR_PAT    EQU 277h
 EF_MSR_SFMASK EQU 0C0000084h
@@ -397,6 +482,48 @@ EF_DR_UPPER   EQU 0FFFFFFFF00000000h
 EF_RF_START   EQU 100h         ; RFLAGS image the instruction is started with
 EF_RF_AFTER   EQU 108h         ; RFLAGS image of the last INT 41h or INT3
 EF_RF_FAULTS  EQU 110h         ; entries of the #GP or #PF handler
+EF_DR_GP      EQU 118h         ; cases of part 10 with the verdict GP; 0 at entry
+EF_FAIL_FIRST EQU 120h         ; part 12: the mask of parts 1 to 11
+EF_REG_ARMED  EQU 128h         ; 1 while a case of part 12 runs
+EF_REG_COUNT  EQU 130h         ; what its handlers saw (ef_reg_fault)
+EF_REG_VEC    EQU 138h
+EF_REG_ERR    EQU 140h
+EF_REG_RIP    EQU 148h
+EF_REG_CS     EQU 150h
+EF_REG_RSP    EQU 158h
+EF_REG_WANT_VEC EQU 160h       ; what the case expects (ef_reg_report)
+EF_REG_WANT_CS EQU 168h
+EF_REG_TSC    EQU 170h         ; the last TSC reading, at first one from the start of part 12
+EF_REG_CR4    EQU 178h         ; CR4 and PerfCtr0 as part 12 found them
+EF_REG_PMC    EQU 180h
+EF_REG_RAN    EQU 188h         ; cases with the verdict RAN; 0 at entry
+EF_REG_ZERO   EQU 190h         ; 16 bytes never written: INVPCID's descriptor
+EF_GDT_USER   EQU 1A0h         ; null, 08h and 10h as entered with, 18h, 20h
+EF_GDTR_USER  EQU 1D0h
+EF_GDTR_KEPT  EQU 1E0h
+EF_REG_FLAGS  EQU 1F0h         ; also of ef_reg_fault: the pushed RFLAGS and SS
+EF_REG_SS     EQU 1F8h
+EF_REG_START  EQU 93h          ; RFLAGS a case starts with: CF, AF, SF and bit 1
+EF_TSS_RSP0   EQU 4            ; stack pointer for CPL 0 in the TSS (Figure 12-8, p. 842)
+EF_SEL_USER_DATA EQU 1Bh       ; 18h with RPL 3
+EF_SEL_USER_CODE EQU 23h       ; 20h with RPL 3
+EF_USER_DATA  EQU 00CFF3000000FFFFh    ; flat, P, DPL 3, read/write, accessed
+EF_USER_CODE  EQU 0020FB0000000000h    ; L, P, DPL 3, execute/read, accessed
+EF_MSR_EFER   EQU 0C0000080h
+EF_MSR_PERFCTR0 EQU 0C0010004h
+EF_EFER_SCE   EQU 1
+EF_EFER_SVME  EQU 1000h
+EF_EFER_LEGAL EQU 801h         ; SCE and NXE: LME and LMA cannot change here
+EF_CR4_TSD    EQU 4
+EF_CR4_PAE    EQU 20h
+EF_CR4_PCE    EQU 100h
+EF_CR4_SMEP   EQU 100000h
+EF_CR4_LEGAL  EQU 7DCh         ; TSD, DE, PSE, MCE, PGE, PCE, OSFXSR, OSXMMEXCPT
+EF_APIC_EXTD  EQU 400h
+EF_PMC_VALUE  EQU 0000123456789ABCh    ; written to PerfCtr0
+EF_KEPT_EAX   EQU 5A5AA5A5h    ; EDX:EAX before an instruction that must fault
+EF_KEPT_EDX   EQU 0A5A55A5Ah
+EF_KEPT       EQU 0A5A55A5A5A5AA5A5h
 EF_RF         EQU 10000h
 EF_SEL_DATA   EQU 10h
 EF_RF_FS_EDX  EQU 8000h        ; not canonical; the handler clears EDX
@@ -451,6 +578,27 @@ EF_FAIL_RF_GP    EQU 8000000h
 EF_FAIL_RF_MSR   EQU 10000000h
 EF_FAIL_RF_IN    EQU 20000000h
 EF_FAIL_RF_PF    EQU 40000000h
+EF_FAIL_DR_HIGH  EQU 80000000h
+;; Part 12 has its own mask.
+EF_FAIL2_EFER_SVME EQU 1
+EF_FAIL2_EFER_SCE  EQU 2
+EF_FAIL2_CR4_SMEP  EQU 4
+EF_FAIL2_CR4_PAE   EQU 8
+EF_FAIL2_CR4_TSD   EQU 10h
+EF_FAIL2_TSD_CPL0  EQU 20h
+EF_FAIL2_TSD_CPL3  EQU 40h
+EF_FAIL2_TSD_OFF   EQU 80h
+EF_FAIL2_TSC_CPL3  EQU 100h
+EF_FAIL2_APIC_EXTD EQU 200h
+EF_FAIL2_RDPMC_0   EQU 400h
+EF_FAIL2_RDPMC_4   EQU 800h
+EF_FAIL2_PCE_OFF   EQU 1000h
+EF_FAIL2_CR4_PCE   EQU 2000h
+EF_FAIL2_PCE_ON    EQU 4000h
+EF_FAIL2_INVLPGB   EQU 8000h
+EF_FAIL2_INVPCID   EQU 10000h
+EF_FAIL2_TLBSYNC   EQU 20000h
+EF_FAIL2_TLB       EQU EF_FAIL2_INVLPGB OR EF_FAIL2_INVPCID OR EF_FAIL2_TLBSYNC ; may be RAN
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -510,8 +658,7 @@ ef_verdict MACRO name, want_rip, fail_bit, routine:=<ef_report>, step:=<1000h>
     add r10, step
 ENDM
 
-;; Before a #DB: RDI = DR6 now, R9 = 0 (no handler has read it yet). The
-;; MOV from DR6 is intercepted and answered from the VMCB (stock_exit_dr).
+;; Before a #DB: RDI = DR6 now, R9 = 0 (no handler has read it yet).
 ef_dr6_before MACRO
     mov rax, dr6
     mov rdi, rax
@@ -586,6 +733,47 @@ ef_rf_verdict MACRO name, want_rip, fail_bit, faults
     mov ecx, fail_bit
     call ef_rf
     ef_verdict name, want_rip, fail_bit, ef_report_plain, 0
+ENDM
+
+;; Part 12: start a case at CPL 0. Clear and arm the record, RSI = `after`,
+;; where the handlers continue, RSP = the end of the current trap page, RFLAGS =
+;; EF_REG_START. Changes no other register.
+ef_reg_begin MACRO after
+    call ef_reg_arm
+    lea rsi, after
+    lea rsp, [r10+1000h]
+ENDM
+
+;; Part 12: the same for a case at CPL 3, and go to `stub` with an IRETQ whose
+;; frame lies on the boot stack. RAX, RCX and RDX are the stub's; changes R8.
+ef_user_case MACRO stub, after
+    call ef_reg_arm
+    lea rsi, after
+    push EF_SEL_USER_DATA
+    lea r8, [r10+1000h]
+    push r8
+    push EF_REG_START           ;; RFLAGS: IF, TF and IOPL 0
+    push EF_SEL_USER_CODE
+    lea r8, stub
+    push r8
+    iretq
+ENDM
+
+;; After a case of part 12, on the boot stack, with RAX = the value it ended
+;; with and RDI = the value it must be: print its line. vector and selector are
+;; the fault it must have raised at `site`, vector 0 for none.
+ef_reg_end MACRO name, site, fail_bit, vector, selector
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_WANT_VEC], vector
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_WANT_CS], selector
+IF vector
+    lea r9, site
+ELSE
+    xor r9d, r9d
+ENDIF
+    lea r11, name
+    mov r8d, name&_len
+    mov ecx, fail_bit
+    call ef_reg_report
 ENDM
 
 ;; Print a label and one 16-digit value. Clobbers RAX, RCX, RDX, RSI.
@@ -701,6 +889,8 @@ PUBLIC EfRsmSite, EfRdpruSite, EfMonitorxSite, EfMwaitxSite, EfCpuidSite
 PUBLIC EfStepCpuidSite, EfStepRdtscSite, EfSsCpuidSite, EfStepInSite
 PUBLIC EfMsrAddrSite, EfMsrPatSite, EfDrCompatSite
 PUBLIC EfRfGpSite, EfRfMsrSite, EfRfInSite, EfRfPfSite
+PUBLIC EfEferSvmeSite, EfCr4SmepSite, EfCr4PaeSite, EfApicExtdSite, EfRdpmcBadSite
+PUBLIC EfUserTscSite, EfUserPmcSite, EfInvlpgbSite, EfInvpcidSite, EfTlbsyncSite
 
 EfStart LABEL BYTE
     cld
@@ -1282,13 +1472,24 @@ ef_msr_pat_after:
     ef_verdict ef_n_msr_pat, EfMsrPatSite, EF_FAIL_MSR_PAT, ef_report_plain, 0
     ef_touch
 
-    ; ---- Part 10, DR-COMPAT: DR6 and DR7 written in compatibility mode ----
+    ; ---- Part 10: DR6 and DR7 written in compatibility mode ----
     ef_say ef_t_sites_dr_compat
     lea rax, EfDrCompatSite
     call ef_hex
     call ef_crlf
+    xor edx, edx
+    call ef_dr_compat
+    mov rdx, EF_DR_UPPER
+    call ef_dr_compat
+    jmp ef_dr_compat_done
+
+; One case of part 10. In: RDX = bits 63:32 of both sources, 0 for DR-COMPAT
+; and ones for DR-COMPAT-HIGH. Prints its line; EBP |= its fail bit. Keeps RBX,
+; R10 and R15.
+ef_dr_compat:
     ; Everything that has to survive goes on the boot stack: the change of
     ; mode does not preserve the upper half of any GPR.
+    push rdx
     push rbx
     push rbp
     push r10
@@ -1312,6 +1513,9 @@ ef_msr_pat_after:
     lea rax, [rbx+EF_GDT]
     mov qword ptr [rbx+EF_GDTR_OWN+2], rax
     lgdt fword ptr [rbx+EF_GDTR_OWN]
+    mov qword ptr [rbx+EF_GP_ARMED], 3
+    xor r14d, r14d
+    mov r8, [rsp+30h]           ; RDX as pushed first
     mov edx, EF_SEL_CODE64      ; frame of the 32-bit far RET: EIP, then CS
     shl rdx, 32
     lea rax, ef_dr_compat_back
@@ -1320,8 +1524,10 @@ ef_msr_pat_after:
     push EF_SEL_CODE32          ; frame of the 64-bit far RET: RIP, then CS
     lea rax, EfDrCompatSite
     push rax
-    mov rax, EF_DR_UPPER OR EF_DR6_KEPT
-    mov rcx, EF_DR_UPPER OR EF_DR7_KEPT
+    mov eax, EF_DR6_KEPT        ; zero-extended
+    or rax, r8
+    mov ecx, EF_DR7_KEPT
+    or rcx, r8
     db 48h, 0CBh                ; RETF, 64-bit operand size
     ; 32-bit code up to the RETF. It must write no register.
 EfDrCompatSite LABEL BYTE
@@ -1330,6 +1536,8 @@ EfDrCompatSite LABEL BYTE
     db 0CBh                     ; RETF, 32-bit operand size
 ef_dr_compat_back:
     mov esp, esp                ; clears bits 63:32; the stack is below 4 GiB
+    mov r14d, r14d
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
     mov r8, rax
     mov r9, rcx
     mov rax, dr6
@@ -1339,28 +1547,64 @@ ef_dr_compat_back:
     lgdt fword ptr [EfStart + EF_TSS_OFFSET + EF_GDTR_FIRST]
     pop rax
     mov dr7, rax
+    mov rsi, rax
     pop rax
     mov dr6, rax
     pop r15
     pop r10
     pop rbp
     pop rbx
+    pop rdx
+    test r14d, r14d
+    jnz short ef_dr_compat_gp
     mov eax, EF_DR6_KEPT        ; zero-extended
     cmp r11, rax
     jne short ef_dr_compat_bad
     cmp rdi, EF_DR7_KEPT
     jne short ef_dr_compat_bad
-    ef_say ef_t_dr_ok
-    jmp short ef_dr_compat_values
+    lea rsi, ef_t_dr_ok
+    mov ecx, ef_t_dr_ok_len
+    jmp short ef_dr_compat_say
+ef_dr_compat_gp:                ; RAX, RSI = DR6, DR7 before; R12, R13: ef_gp_compat
+    test rdx, rdx
+    jz short ef_dr_compat_bad
+    cmp r14d, 1
+    jne short ef_dr_compat_bad
+    test r12, r12
+    jnz short ef_dr_compat_bad
+    cmp r11, rax
+    jne short ef_dr_compat_bad
+    cmp rdi, rsi
+    jne short ef_dr_compat_bad
+    lea rax, EfDrCompatSite
+    cmp r13, rax
+    jne short ef_dr_compat_bad
+    inc qword ptr [EfStart + EF_TSS_OFFSET + EF_DR_GP]
+    lea rsi, ef_t_dr_gp
+    mov ecx, ef_t_dr_gp_len
+    jmp short ef_dr_compat_say
 ef_dr_compat_bad:
-    or ebp, EF_FAIL_DR_COMPAT
-    ef_say ef_t_dr_fail
+    mov eax, EF_FAIL_DR_COMPAT
+    mov ecx, EF_FAIL_DR_HIGH
+    test rdx, rdx
+    cmovnz eax, ecx
+    or ebp, eax
+    lea rsi, ef_t_dr_fail
+    mov ecx, ef_t_dr_fail_len
+ef_dr_compat_say:
+    mov r12, rdx
+    call ef_print
+    test r12, r12
+    jz short ef_dr_compat_values
+    ef_say ef_t_dr_high
 ef_dr_compat_values:
     ef_field ef_t_dr6, r11
     ef_field ef_t_dr7, rdi
     ef_field ef_t_rax, r8
     ef_field ef_t_rcx, r9
-    call ef_crlf
+    ef_field ef_t_gps, r14
+    jmp ef_crlf
+ef_dr_compat_done:
     ef_touch
 
     ; ---- Part 11: completed instructions that start with RFLAGS.RF set ----
@@ -1469,12 +1713,278 @@ ef_rf_pf_after:
     ef_rf_verdict ef_n_rf_pf, ef_rf_pf_after, EF_FAIL_RF_PF, 1
     ef_touch
 
+    ; ---- Part 12: register accesses the virtual CPU refuses, and legal ones ----
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_FAIL_FIRST], rbp
+    xor ebp, ebp
+    mov rax, cr4
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_CR4], rax
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_TSC], rax
+
+    ; EFER-SVME. Here and below the first value is written back after the line,
+    ; so that a write that was taken fails its own case only.
+    mov ecx, EF_MSR_EFER
+    call ef_rdmsr
+    mov rdi, rax
+    xor rax, EF_EFER_SVME OR EF_EFER_LEGAL
+    mov rdx, rax
+    shr rdx, 32
+    ef_reg_begin ef_efer_svme_after
+EfEferSvmeSite LABEL BYTE
+    wrmsr
+ef_efer_svme_after:
+    mov rsp, r15
+    call ef_rdmsr
+    ef_reg_end ef_n_efer_svme, EfEferSvmeSite, EF_FAIL2_EFER_SVME, EF_VEC_GP, EF_SEL_CODE64
+    mov ecx, EF_MSR_EFER
+    mov rax, rdi
+    call ef_wrmsr
+
+    ; EFER-SCE
+    xor rdi, EF_EFER_SCE
+    mov rax, rdi
+    mov rdx, rax
+    shr rdx, 32
+    ef_reg_begin ef_efer_sce_after
+    wrmsr
+ef_efer_sce_after:
+    mov rsp, r15
+    call ef_rdmsr
+    ef_reg_end ef_n_efer_sce, 0, EF_FAIL2_EFER_SCE, 0, 0
+    mov ecx, EF_MSR_EFER
+    mov rax, rdi
+    xor rax, EF_EFER_SCE
+    call ef_wrmsr
+
+    ; CR4-SMEP
+    mov rdi, qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_CR4]
+    mov rax, rdi
+    xor rax, EF_CR4_SMEP OR EF_CR4_LEGAL
+    ef_reg_begin ef_cr4_smep_after
+EfCr4SmepSite LABEL BYTE
+    mov cr4, rax
+ef_cr4_smep_after:
+    mov rsp, r15
+    mov rax, cr4
+    ef_reg_end ef_n_cr4_smep, EfCr4SmepSite, EF_FAIL2_CR4_SMEP, EF_VEC_GP, EF_SEL_CODE64
+    mov rax, rdi
+    mov cr4, rax
+
+    ; CR4-PAE
+    mov rax, rdi
+    xor rax, EF_CR4_PAE OR EF_CR4_LEGAL
+    ef_reg_begin ef_cr4_pae_after
+EfCr4PaeSite LABEL BYTE
+    mov cr4, rax
+ef_cr4_pae_after:
+    mov rsp, r15
+    mov rax, cr4
+    ef_reg_end ef_n_cr4_pae, EfCr4PaeSite, EF_FAIL2_CR4_PAE, EF_VEC_GP, EF_SEL_CODE64
+    mov rax, rdi
+    mov cr4, rax
+    ef_touch
+
+    ; CR4-TSD: stays set up to CR4-TSD-OFF
+    or rdi, EF_CR4_TSD
+    mov rax, rdi
+    ef_reg_begin ef_cr4_tsd_after
+    mov cr4, rax
+ef_cr4_tsd_after:
+    mov rsp, r15
+    mov rax, cr4
+    ef_reg_end ef_n_cr4_tsd, 0, EF_FAIL2_CR4_TSD, 0, 0
+
+    ; TSD-CPL0
+    xor eax, eax
+    xor edx, edx
+    ef_reg_begin ef_tsd_cpl0_after
+    rdtsc
+ef_tsd_cpl0_after:
+    mov rsp, r15
+    call ef_reg_tsc
+    ef_reg_end ef_n_tsd_cpl0, 0, EF_FAIL2_TSD_CPL0, 0, 0
+
+    ; TSD-CPL3
+    call ef_user_on
+    mov eax, EF_KEPT_EAX
+    mov edx, EF_KEPT_EDX
+    ef_user_case EfUserTscSite, ef_tsd_cpl3_after
+ef_tsd_cpl3_after:
+    mov rsp, r15
+    shl rdx, 32
+    or rax, rdx
+    mov rdi, EF_KEPT
+    ef_reg_end ef_n_tsd_cpl3, EfUserTscSite, EF_FAIL2_TSD_CPL3, EF_VEC_GP, EF_SEL_USER_CODE
+
+    ; CR4-TSD-OFF
+    mov rdi, qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_CR4]
+    mov rax, rdi
+    ef_reg_begin ef_cr4_tsd_off_after
+    mov cr4, rax
+ef_cr4_tsd_off_after:
+    mov rsp, r15
+    mov rax, cr4
+    ef_reg_end ef_n_cr4_tsd_off, 0, EF_FAIL2_TSD_OFF, 0, 0
+
+    ; TSC-CPL3
+    xor eax, eax
+    xor edx, edx
+    ef_user_case EfUserTscSite, ef_tsc_cpl3_after
+ef_tsc_cpl3_after:
+    mov rsp, r15
+    call ef_reg_tsc
+    ef_reg_end ef_n_tsc_cpl3, ef_user_tsc_back, EF_FAIL2_TSC_CPL3, EF_VEC_UD, EF_SEL_USER_CODE
+    ef_touch
+
+    ; APIC-EXTD
+    mov ecx, 1Bh
+    call ef_rdmsr
+    mov rdi, rax
+    xor rax, EF_APIC_EXTD
+    mov rdx, rax
+    shr rdx, 32
+    ef_reg_begin ef_apic_extd_after
+EfApicExtdSite LABEL BYTE
+    wrmsr
+ef_apic_extd_after:
+    mov rsp, r15
+    call ef_rdmsr
+    ef_reg_end ef_n_apic_extd, EfApicExtdSite, EF_FAIL2_APIC_EXTD, EF_VEC_GP, EF_SEL_CODE64
+
+    ; RDPMC-0: PerfCtr0 keeps this value up to PCE-ON
+    mov ecx, EF_MSR_PERFCTR0
+    call ef_rdmsr
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_PMC], rax
+    mov rax, EF_PMC_VALUE
+    call ef_wrmsr
+    xor eax, eax
+    xor edx, edx
+    xor ecx, ecx
+    ef_reg_begin ef_rdpmc_0_after
+    rdpmc
+ef_rdpmc_0_after:
+    mov rsp, r15
+    shl rdx, 32
+    or rax, rdx
+    mov rdi, EF_PMC_VALUE
+    ef_reg_end ef_n_rdpmc_0, 0, EF_FAIL2_RDPMC_0, 0, 0
+
+    ; RDPMC-4
+    mov eax, EF_KEPT_EAX
+    mov edx, EF_KEPT_EDX
+    mov ecx, 4
+    ef_reg_begin ef_rdpmc_4_after
+EfRdpmcBadSite LABEL BYTE
+    rdpmc
+ef_rdpmc_4_after:
+    mov rsp, r15
+    shl rdx, 32
+    or rax, rdx
+    mov rdi, EF_KEPT
+    ef_reg_end ef_n_rdpmc_4, EfRdpmcBadSite, EF_FAIL2_RDPMC_4, EF_VEC_GP, EF_SEL_CODE64
+
+    ; PCE-OFF
+    mov eax, EF_KEPT_EAX
+    mov edx, EF_KEPT_EDX
+    xor ecx, ecx
+    ef_user_case EfUserPmcSite, ef_pce_off_after
+ef_pce_off_after:
+    mov rsp, r15
+    shl rdx, 32
+    or rax, rdx
+    mov rdi, EF_KEPT
+    ef_reg_end ef_n_pce_off, EfUserPmcSite, EF_FAIL2_PCE_OFF, EF_VEC_GP, EF_SEL_USER_CODE
+    ef_touch
+
+    ; CR4-PCE
+    mov rdi, qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_CR4]
+    or rdi, EF_CR4_PCE
+    mov rax, rdi
+    ef_reg_begin ef_cr4_pce_after
+    mov cr4, rax
+ef_cr4_pce_after:
+    mov rsp, r15
+    mov rax, cr4
+    ef_reg_end ef_n_cr4_pce, 0, EF_FAIL2_CR4_PCE, 0, 0
+
+    ; PCE-ON
+    xor eax, eax
+    xor edx, edx
+    xor ecx, ecx
+    ef_user_case EfUserPmcSite, ef_pce_on_after
+ef_pce_on_after:
+    mov rsp, r15
+    shl rdx, 32
+    or rax, rdx
+    mov rdi, EF_PMC_VALUE
+    ef_reg_end ef_n_pce_on, ef_user_pmc_back, EF_FAIL2_PCE_ON, EF_VEC_UD, EF_SEL_USER_CODE
+    call ef_user_off
+    mov rax, qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_CR4]
+    mov cr4, rax
+    mov ecx, EF_MSR_PERFCTR0
+    mov rax, qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_PMC]
+    call ef_wrmsr
+
+    ; INVLPGB: no valid bit in RAX, one page, ASID and PCID 0
+    xor eax, eax
+    xor ecx, ecx
+    xor edx, edx
+    xor edi, edi
+    ef_reg_begin ef_invlpgb_after
+EfInvlpgbSite LABEL BYTE
+    db 0Fh, 01h, 0FEh           ; INVLPGB
+ef_invlpgb_after:
+    mov rsp, r15
+    ef_reg_end ef_n_invlpgb, EfInvlpgbSite, EF_FAIL2_INVLPGB, EF_VEC_UD, EF_SEL_CODE64
+
+    ; INVPCID: type 2, all entries; the descriptor is zero
+    lea rax, [EfStart + EF_TSS_OFFSET + EF_REG_ZERO]
+    mov rdi, rax
+    mov ecx, 2
+    ef_reg_begin ef_invpcid_after
+EfInvpcidSite LABEL BYTE
+    db 66h, 0Fh, 38h, 82h, 08h  ; INVPCID RCX,[RAX]
+ef_invpcid_after:
+    mov rsp, r15
+    ef_reg_end ef_n_invpcid, EfInvpcidSite, EF_FAIL2_INVPCID, EF_VEC_UD, EF_SEL_CODE64
+
+    ; TLBSYNC
+    xor eax, eax
+    xor edi, edi
+    ef_reg_begin ef_tlbsync_after
+EfTlbsyncSite LABEL BYTE
+    db 0Fh, 01h, 0FFh           ; TLBSYNC
+ef_tlbsync_after:
+    mov rsp, r15
+    ef_reg_end ef_n_tlbsync, EfTlbsyncSite, EF_FAIL2_TLBSYNC, EF_VEC_UD, EF_SEL_CODE64
+    ef_touch
+
     ; ---- Verdict ----
-    test ebp, ebp
-    jnz short ef_failed
+    mov eax, dword ptr [EfStart + EF_TSS_OFFSET + EF_FAIL_FIRST]
+    or eax, ebp
+    jnz ef_failed
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_DR_GP], 0
+    jne ef_passed_gp
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_RAN], 0
+    jne ef_passed_ran
     ef_say ef_t_pass
     jmp ef_halt
+ef_passed_gp:
+    ef_field ef_t_pass_gp, <qword ptr [EfStart + EF_TSS_OFFSET + EF_DR_GP]>
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_RAN], 0
+    je ef_passed_end
+    ef_field ef_t_ran, <qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_RAN]>
+    jmp ef_passed_end
+ef_passed_ran:
+    ef_field ef_t_pass_ran, <qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_RAN]>
+ef_passed_end:
+    call ef_crlf
+    jmp ef_halt
 ef_failed:
+    mov r12d, ebp               ; part 12's mask; the lines of parts 1 to 11 first
+    mov ebp, dword ptr [EfStart + EF_TSS_OFFSET + EF_FAIL_FIRST]
     ef_fail_line EF_FAIL_APICBASE, ef_t_fail_apicbase
     ef_fail_line EF_FAIL_SOFT, ef_t_fail_soft
     ef_fail_line EF_FAIL_BP, ef_t_fail_bp
@@ -1502,13 +2012,33 @@ ef_failed:
     ef_fail_line EF_FAIL_MSR_SFMASK, ef_t_fail_msr_sfmask
     ef_fail_line EF_FAIL_MSR_PAT, ef_t_fail_msr_pat
     ef_fail_line EF_FAIL_DR_COMPAT, ef_t_fail_dr_compat
+    ef_fail_line EF_FAIL_DR_HIGH, ef_t_fail_dr_high
     ef_fail_line EF_FAIL_RF_GP, ef_t_fail_rf_gp
     ef_fail_line EF_FAIL_RF_MSR, ef_t_fail_rf_msr
     ef_fail_line EF_FAIL_RF_IN, ef_t_fail_rf_in
     ef_fail_line EF_FAIL_RF_PF, ef_t_fail_rf_pf
+    mov ebp, r12d
+    ef_fail_line EF_FAIL2_EFER_SVME, ef_t_fail_efer_svme
+    ef_fail_line EF_FAIL2_EFER_SCE, ef_t_fail_efer_sce
+    ef_fail_line EF_FAIL2_CR4_SMEP, ef_t_fail_cr4_smep
+    ef_fail_line EF_FAIL2_CR4_PAE, ef_t_fail_cr4_pae
+    ef_fail_line EF_FAIL2_CR4_TSD, ef_t_fail_cr4_tsd
+    ef_fail_line EF_FAIL2_TSD_CPL0, ef_t_fail_tsd_cpl0
+    ef_fail_line EF_FAIL2_TSD_CPL3, ef_t_fail_tsd_cpl3
+    ef_fail_line EF_FAIL2_TSD_OFF, ef_t_fail_cr4_tsd_off
+    ef_fail_line EF_FAIL2_TSC_CPL3, ef_t_fail_tsc_cpl3
+    ef_fail_line EF_FAIL2_APIC_EXTD, ef_t_fail_apic_extd
+    ef_fail_line EF_FAIL2_RDPMC_0, ef_t_fail_rdpmc_0
+    ef_fail_line EF_FAIL2_RDPMC_4, ef_t_fail_rdpmc_4
+    ef_fail_line EF_FAIL2_PCE_OFF, ef_t_fail_pce_off
+    ef_fail_line EF_FAIL2_CR4_PCE, ef_t_fail_cr4_pce
+    ef_fail_line EF_FAIL2_PCE_ON, ef_t_fail_pce_on
+    ef_fail_line EF_FAIL2_INVLPGB, ef_t_fail_invlpgb
+    ef_fail_line EF_FAIL2_INVPCID, ef_t_fail_invpcid
+    ef_fail_line EF_FAIL2_TLBSYNC, ef_t_fail_tlbsync
     jmp ef_halt
 
-    ; ---- Part 12 (mode 2): a value the board must refuse ----
+    ; ---- Part 13 (mode 2): a value the board must refuse ----
 ef_negative:
     ef_say ef_t_negative
     mov ecx, 1Bh
@@ -1750,6 +2280,193 @@ ef_rf_values:
     ef_field ef_t_want, rdi
     jmp ef_crlf
 
+; Clear the record of part 12, arm its handlers and load RFLAGS with
+; EF_REG_START. Changes no other register.
+ef_reg_arm:
+    push rax
+    lea rax, [EfStart + EF_TSS_OFFSET]
+    mov qword ptr [rax+EF_REG_COUNT], 0
+    mov qword ptr [rax+EF_REG_VEC], 0
+    mov qword ptr [rax+EF_REG_ERR], -1
+    mov qword ptr [rax+EF_REG_RIP], 0
+    mov qword ptr [rax+EF_REG_CS], 0
+    mov qword ptr [rax+EF_REG_RSP], 0
+    mov qword ptr [rax+EF_REG_FLAGS], 0
+    mov qword ptr [rax+EF_REG_SS], 0
+    mov qword ptr [rax+EF_REG_ARMED], 1
+    push EF_REG_START
+    popfq                       ; not intercepted
+    pop rax
+    ret
+
+; In: EDX:EAX = a TSC reading. Out: RAX = its 64 bits, RDI = the same, or one
+; more than the reading before it when that is higher: the counter must have
+; moved. Keeps the reading for the next call. Changes RDX.
+ef_reg_tsc:
+    shl rdx, 32
+    or rax, rdx
+    mov rdi, qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_TSC]
+    inc rdi
+    cmp rax, rdi
+    cmovae rdi, rax
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_TSC], rax
+    ret
+
+; In: RAX = value a case of part 12 ended with, RDI = the value it must be, R9 =
+; the instruction that must have faulted (0 = none), R10 = trap page of the
+; case, R11 = case name, R8D = its length, ECX = fail bit; the record and the
+; expected vector and CS in the TSS page. Disarms the handlers. Passes when the
+; values agree and exactly the expected fault came: a #GP with error code 0, a
+; #UD without one, or none, with the RFLAGS (but for RF) and the SS of the
+; interrupted code in its frame. A case of EF_FAIL2_TLB whose values agree and in
+; which no handler was entered is RAN and counted in EF_REG_RAN. Out: EBP |= ECX
+; on failure. Clobbers RAX, RCX, RDX, RSI.
+ef_reg_report:
+    push rbx
+    push rax
+    lea rbx, [EfStart + EF_TSS_OFFSET]
+    mov qword ptr [rbx+EF_REG_ARMED], 0
+    cmp rax, rdi
+    jne ef_reg_bad
+    test ecx, EF_FAIL2_TLB
+    jz short ef_reg_must_fault
+    cmp qword ptr [rbx+EF_REG_COUNT], 0
+    je ef_reg_ran
+ef_reg_must_fault:
+    cmp [rbx+EF_REG_RIP], r9
+    jne ef_reg_bad
+    mov rax, [rbx+EF_REG_WANT_CS]
+    cmp [rbx+EF_REG_CS], rax
+    jne ef_reg_bad
+    mov rax, [rbx+EF_REG_WANT_VEC]
+    cmp [rbx+EF_REG_VEC], rax
+    jne ef_reg_bad
+    xor edx, edx                ; the error code
+    cmp eax, EF_VEC_GP
+    je short ef_reg_code
+    dec rdx                     ; none came
+ef_reg_code:
+    cmp [rbx+EF_REG_ERR], rdx
+    jne ef_reg_bad
+    xor edx, edx                ; entries and pushed RSP without a fault
+    xor eax, eax
+    test r9, r9
+    jz short ef_reg_none
+    inc edx
+    lea rax, [r10+1000h]
+ef_reg_none:
+    cmp [rbx+EF_REG_COUNT], rdx
+    jne ef_reg_bad
+    cmp [rbx+EF_REG_RSP], rax
+    jne ef_reg_bad
+    xor edx, edx                ; pushed RFLAGS and SS without a fault
+    xor esi, esi
+    test r9, r9
+    jz short ef_reg_frame
+    mov edx, EF_REG_START
+    mov esi, EF_SEL_DATA
+    cmp qword ptr [rbx+EF_REG_WANT_CS], EF_SEL_USER_CODE
+    jne short ef_reg_frame
+    mov esi, EF_SEL_USER_DATA
+ef_reg_frame:
+    cmp [rbx+EF_REG_SS], rsi
+    jne ef_reg_bad
+    mov rax, [rbx+EF_REG_FLAGS]
+    btr rax, 16                 ; RF
+    cmp rax, rdx
+    jne ef_reg_bad
+    ef_say ef_t_reg_ok
+    jmp short ef_reg_values
+ef_reg_ran:
+    inc qword ptr [rbx+EF_REG_RAN]
+    ef_say ef_t_reg_ran
+    jmp short ef_reg_values
+ef_reg_bad:
+    or ebp, ecx
+    ef_say ef_t_reg_fail
+ef_reg_values:
+    call ef_name
+    ef_field ef_t_count, <qword ptr [rbx+EF_REG_COUNT]>
+    ef_field ef_t_vec, <qword ptr [rbx+EF_REG_VEC]>
+    ef_field ef_t_err, <qword ptr [rbx+EF_REG_ERR]>
+    ef_field ef_t_rip, <qword ptr [rbx+EF_REG_RIP]>
+    ef_field ef_t_site, r9
+    ef_field ef_t_cs, <qword ptr [rbx+EF_REG_CS]>
+    ef_field ef_t_flags, <qword ptr [rbx+EF_REG_FLAGS]>
+    ef_field ef_t_rsp, <qword ptr [rbx+EF_REG_RSP]>
+    ef_field ef_t_ss, <qword ptr [rbx+EF_REG_SS]>
+    ef_say ef_t_value
+    pop rax
+    call ef_hex
+    ef_field ef_t_want, rdi
+    pop rbx
+    jmp ef_crlf
+    ef_touch_here
+
+; Part 12, before its first case at CPL 3: a GDT with two user segments, the
+; stack the processor loads when a fault leaves CPL 3 (the boot stack, on which
+; nothing is live during a case), and user access to the fixture's block. In:
+; R15 = boot RSP. Clobbers RAX, RCX, RDX.
+ef_user_on:
+    push rbx
+    lea rbx, [EfStart + EF_TSS_OFFSET]
+    mov [rbx+EF_TSS_RSP0], r15
+    sgdt fword ptr [rbx+EF_GDTR_KEPT]
+    mov rdx, qword ptr [rbx+EF_GDTR_KEPT+2]
+    xor eax, eax
+    mov [rbx+EF_GDT_USER], rax
+    mov rax, [rdx+8]
+    mov [rbx+EF_GDT_USER+8], rax
+    mov rax, [rdx+10h]
+    mov [rbx+EF_GDT_USER+10h], rax
+    mov rax, EF_USER_DATA
+    mov [rbx+EF_GDT_USER+18h], rax
+    mov rax, EF_USER_CODE
+    mov [rbx+EF_GDT_USER+20h], rax
+    mov word ptr [rbx+EF_GDTR_USER], 27h
+    lea rax, [rbx+EF_GDT_USER]
+    mov qword ptr [rbx+EF_GDTR_USER+2], rax
+    lgdt fword ptr [rbx+EF_GDTR_USER]
+    pop rbx
+; Flip U/S (bit 2) in the PML4, PDP and PD entry that map the fixture's block
+; and flush the TLB. Clobbers RAX, RCX, RDX.
+ef_user_flip:
+    mov rax, cr3
+    xor qword ptr [rax], 4
+    mov rdx, [rax]
+    and rdx, -1000h
+    xor qword ptr [rdx], 4
+    mov rdx, [rdx]
+    and rdx, -1000h
+    lea rcx, EfStart
+    shr rcx, 21
+    and ecx, 511
+    xor qword ptr [rdx+rcx*8], 4
+    mov cr3, rax                ; not intercepted
+    ret
+
+; Part 12, after its last case at CPL 3: undo ef_user_on. The IRETQ to CPL 3 has
+; loaded null selectors into the data segments, whose DPL is 0 (Vol. 3, IRET,
+; p. 1732). Clobbers RAX, RCX, RDX.
+ef_user_off:
+    lgdt fword ptr [EfStart + EF_TSS_OFFSET + EF_GDTR_KEPT]
+    mov eax, EF_SEL_DATA
+    mov ds, eax
+    mov es, eax
+    mov fs, eax
+    mov gs, eax
+    jmp ef_user_flip
+
+; The code at CPL 3. The UD2 is the way back when the first one did not fault.
+EfUserTscSite LABEL BYTE
+    rdtsc
+ef_user_tsc_back LABEL BYTE
+    ud2
+EfUserPmcSite LABEL BYTE
+    rdpmc
+ef_user_pmc_back LABEL BYTE
+    ud2
+
 ef_name:                        ; In: R11 = text, R8D = length
     mov rsi, r11
     mov ecx, r8d
@@ -1888,34 +2605,77 @@ EfDb LABEL BYTE
     mov r13, [rsp]
     mov r12, [rsp+18h]
     push rax
-    mov rax, dr6                ; intercepted; answered from the VMCB
+    mov rax, dr6
     mov r9, rax
     and qword ptr [rsp+18h], NOT 100h   ; RFLAGS image, above the saved RAX
     btr eax, 14
-    mov dr6, rax                ; intercepted; stored in the VMCB
+    mov dr6, rax
     pop rax
     iretq
 
 ; Vector 6 (#UD): the pushed RIP is the faulting instruction. Continues at
 ; RSI, which every case that raises #UD sets to the byte after its
-; instruction, so that a wrong pushed RIP is reported and not followed.
+; instruction, so that a wrong pushed RIP is reported and not followed. While a
+; case of part 12 is armed the frame goes to ef_reg_fault.
 EfUd LABEL BYTE
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_ARMED], 0
+    jne short ef_ud_reg
     inc r14d
     mov r13, [rsp]
     mov r12, [rsp+18h]
     mov [rsp], rsi
+    iretq
+ef_ud_reg:
+    push -1                     ; no error code
+    push EF_VEC_UD
+; Part 12, #UD and #GP: [RSP] vector, [RSP+8] error code, then the frame: RIP,
+; CS, RFLAGS, RSP, SS. Records it in the TSS page and continues at RSI at CPL 0,
+; on the stack of the interrupted code. Changes no register.
+ef_reg_fault:
+    push rax
+    push rcx
+    lea rcx, [EfStart + EF_TSS_OFFSET]
+    inc qword ptr [rcx+EF_REG_COUNT]
+    mov rax, [rsp+10h]
+    mov [rcx+EF_REG_VEC], rax
+    mov rax, [rsp+18h]
+    mov [rcx+EF_REG_ERR], rax
+    mov rax, [rsp+20h]
+    mov [rcx+EF_REG_RIP], rax
+    mov rax, [rsp+28h]
+    mov [rcx+EF_REG_CS], rax
+    mov rax, [rsp+30h]
+    mov [rcx+EF_REG_FLAGS], rax
+    mov rax, [rsp+38h]
+    mov [rcx+EF_REG_RSP], rax
+    mov rax, [rsp+40h]
+    mov [rcx+EF_REG_SS], rax
+    mov [rsp+20h], rsi
+    mov qword ptr [rsp+28h], EF_SEL_CODE64
+    mov qword ptr [rsp+40h], EF_SEL_DATA
+    pop rcx
+    pop rax
+    add rsp, 10h
     iretq
 
 ; Vector 13 (#GP), with an error code below the frame: [RSP] error code,
 ; [RSP+8] RIP, [RSP+20h] RSP. As for #UD, and R9 = the error code. A #GP no
 ; case armed goes to EfTrap, which reports the frame and stops. For RF-GP it
 ; does none of that: it keeps the pushed RFLAGS, clears EDX, which makes the
-; value canonical, disarms itself and returns to the WRMSR.
+; value canonical, disarms itself and returns to the WRMSR. For part 10 it
+; counts in R14D; the first time R12 = the error code, R13 = the RIP, and it
+; returns to ef_dr_compat_back in 64-bit code, with the frame of the far RET
+; that did not run taken off the stack. It clobbers RDX there. While a case of
+; part 12 is armed the frame goes to ef_reg_fault.
 EfGp LABEL BYTE
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_ARMED], 0
+    jne short ef_gp_reg
     cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
     je ef_trap
     cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 2
     je short ef_gp_restart
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 3
+    je short ef_gp_compat
     inc r14d
     mov r9, [rsp]
     mov r13, [rsp+8]
@@ -1929,6 +2689,24 @@ ef_gp_restart:
     inc qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_FAULTS]
     mov qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
     xor edx, edx
+    add rsp, 8
+    iretq
+ef_gp_reg:
+    push EF_VEC_GP
+    jmp ef_reg_fault
+ef_gp_compat:
+    inc r14d
+    cmp r14d, 1
+    jne short ef_gp_compat_return
+    mov r12, [rsp]
+    mov r13, [rsp+8]
+    lea rdx, ef_dr_compat_back
+    mov [rsp+8], rdx
+    mov qword ptr [rsp+10h], EF_SEL_CODE64
+    mov edx, dword ptr [rsp+20h]
+    add edx, 8
+    mov [rsp+20h], rdx
+ef_gp_compat_return:
     add rsp, 8
     iretq
 
@@ -2037,6 +2815,9 @@ ef_text ef_t_dr6_ok,        <'EVENT:FIXTURE:DR6:OK:CASE='>
 ef_text ef_t_dr6_fail,      <'EVENT:FIXTURE:DR6:FAIL:CASE='>
 ef_text ef_t_dr6,           <':DR6='>
 ef_text ef_t_pass,          <'EVENT:FIXTURE:PASS', 13, 10>
+ef_text ef_t_pass_gp,       <'EVENT:FIXTURE:PASS:GP='>
+ef_text ef_t_pass_ran,      <'EVENT:FIXTURE:PASS:RAN='>
+ef_text ef_t_ran,           <':RAN='>
 ef_text ef_t_fail_apicbase, <'EVENT:FIXTURE:FAIL:APICBASE', 13, 10>
 ef_text ef_t_fail_soft,     <'EVENT:FIXTURE:FAIL:SOFT', 13, 10>
 ef_text ef_t_fail_bp,       <'EVENT:FIXTURE:FAIL:BP', 13, 10>
@@ -2101,10 +2882,14 @@ ef_text ef_t_fail_msr_pat,  <'EVENT:FIXTURE:FAIL:MSR-PAT', 13, 10>
 ef_text ef_t_sites_dr_compat, <'EVENT:FIXTURE:SITES:DR-COMPAT='>
 ef_text ef_t_dr_ok,         <'EVENT:FIXTURE:DR:OK:CASE=DR-COMPAT'>
 ef_text ef_t_dr_fail,       <'EVENT:FIXTURE:DR:FAIL:CASE=DR-COMPAT'>
+ef_text ef_t_dr_gp,         <'EVENT:FIXTURE:DR:GP:CASE=DR-COMPAT'>
+ef_text ef_t_dr_high,       <'-HIGH'>
+ef_text ef_t_gps,           <':GPS='>
 ef_text ef_t_dr7,           <':DR7='>
 ef_text ef_t_rax,           <':RAX='>
 ef_text ef_t_rcx,           <':RCX='>
 ef_text ef_t_fail_dr_compat, <'EVENT:FIXTURE:FAIL:DR-COMPAT', 13, 10>
+ef_text ef_t_fail_dr_high,  <'EVENT:FIXTURE:FAIL:DR-COMPAT-HIGH', 13, 10>
 ef_text ef_t_sites_rf_gp,   <'EVENT:FIXTURE:SITES:RF-GP='>
 ef_text ef_t_site_rf_msr,   <':RF-MSR='>
 ef_text ef_t_site_rf_in,    <':RF-IN='>
@@ -2124,6 +2909,50 @@ ef_text ef_t_fail_rf_gp,    <'EVENT:FIXTURE:FAIL:RF-GP', 13, 10>
 ef_text ef_t_fail_rf_msr,   <'EVENT:FIXTURE:FAIL:RF-MSR', 13, 10>
 ef_text ef_t_fail_rf_in,    <'EVENT:FIXTURE:FAIL:RF-IN', 13, 10>
 ef_text ef_t_fail_rf_pf,    <'EVENT:FIXTURE:FAIL:RF-PF', 13, 10>
+ef_text ef_t_reg_ok,        <'EVENT:FIXTURE:REG:OK:CASE='>
+ef_text ef_t_reg_ran,       <'EVENT:FIXTURE:REG:RAN:CASE='>
+ef_text ef_t_reg_fail,      <'EVENT:FIXTURE:REG:FAIL:CASE='>
+ef_text ef_t_vec,           <':VEC='>
+ef_text ef_t_site,          <':SITE='>
+ef_text ef_t_cs,            <':CS='>
+ef_text ef_t_flags,         <':FLAGS='>
+ef_text ef_t_ss,            <':SS='>
+ef_text ef_n_efer_svme,     <'EFER-SVME'>
+ef_text ef_n_efer_sce,      <'EFER-SCE'>
+ef_text ef_n_cr4_smep,      <'CR4-SMEP'>
+ef_text ef_n_cr4_pae,       <'CR4-PAE'>
+ef_text ef_n_cr4_tsd,       <'CR4-TSD'>
+ef_text ef_n_tsd_cpl0,      <'TSD-CPL0'>
+ef_text ef_n_tsd_cpl3,      <'TSD-CPL3'>
+ef_text ef_n_cr4_tsd_off,   <'CR4-TSD-OFF'>
+ef_text ef_n_tsc_cpl3,      <'TSC-CPL3'>
+ef_text ef_n_apic_extd,     <'APIC-EXTD'>
+ef_text ef_n_rdpmc_0,       <'RDPMC-0'>
+ef_text ef_n_rdpmc_4,       <'RDPMC-4'>
+ef_text ef_n_pce_off,       <'PCE-OFF'>
+ef_text ef_n_cr4_pce,       <'CR4-PCE'>
+ef_text ef_n_pce_on,        <'PCE-ON'>
+ef_text ef_n_invlpgb,       <'INVLPGB'>
+ef_text ef_n_invpcid,       <'INVPCID'>
+ef_text ef_n_tlbsync,       <'TLBSYNC'>
+ef_text ef_t_fail_efer_svme, <'EVENT:FIXTURE:FAIL:EFER-SVME', 13, 10>
+ef_text ef_t_fail_efer_sce, <'EVENT:FIXTURE:FAIL:EFER-SCE', 13, 10>
+ef_text ef_t_fail_cr4_smep, <'EVENT:FIXTURE:FAIL:CR4-SMEP', 13, 10>
+ef_text ef_t_fail_cr4_pae,  <'EVENT:FIXTURE:FAIL:CR4-PAE', 13, 10>
+ef_text ef_t_fail_cr4_tsd,  <'EVENT:FIXTURE:FAIL:CR4-TSD', 13, 10>
+ef_text ef_t_fail_tsd_cpl0, <'EVENT:FIXTURE:FAIL:TSD-CPL0', 13, 10>
+ef_text ef_t_fail_tsd_cpl3, <'EVENT:FIXTURE:FAIL:TSD-CPL3', 13, 10>
+ef_text ef_t_fail_cr4_tsd_off, <'EVENT:FIXTURE:FAIL:CR4-TSD-OFF', 13, 10>
+ef_text ef_t_fail_tsc_cpl3, <'EVENT:FIXTURE:FAIL:TSC-CPL3', 13, 10>
+ef_text ef_t_fail_apic_extd, <'EVENT:FIXTURE:FAIL:APIC-EXTD', 13, 10>
+ef_text ef_t_fail_rdpmc_0,  <'EVENT:FIXTURE:FAIL:RDPMC-0', 13, 10>
+ef_text ef_t_fail_rdpmc_4,  <'EVENT:FIXTURE:FAIL:RDPMC-4', 13, 10>
+ef_text ef_t_fail_pce_off,  <'EVENT:FIXTURE:FAIL:PCE-OFF', 13, 10>
+ef_text ef_t_fail_cr4_pce,  <'EVENT:FIXTURE:FAIL:CR4-PCE', 13, 10>
+ef_text ef_t_fail_pce_on,   <'EVENT:FIXTURE:FAIL:PCE-ON', 13, 10>
+ef_text ef_t_fail_invlpgb,  <'EVENT:FIXTURE:FAIL:INVLPGB', 13, 10>
+ef_text ef_t_fail_invpcid,  <'EVENT:FIXTURE:FAIL:INVPCID', 13, 10>
+ef_text ef_t_fail_tlbsync,  <'EVENT:FIXTURE:FAIL:TLBSYNC', 13, 10>
 ef_text ef_t_fail_entry,    <'EVENT:FIXTURE:FAIL:ENTRY', 13, 10>
 ef_text ef_t_fail_trap,     <'EVENT:FIXTURE:FAIL:TRAP:S0='>
 ef_text ef_t_s1,            <':S1='>
@@ -2680,7 +3509,7 @@ EfStiDb LABEL BYTE
     mov rdi, [rsp]
     and qword ptr [rsp+10h], NOT EFS_TF
     push rax
-    mov rax, dr6                ; intercepted; answered from the VMCB
+    mov rax, dr6
     mov r8, rax
     btr eax, 14
     mov dr6, rax
