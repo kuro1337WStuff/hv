@@ -15,9 +15,11 @@
  * nested entries, not through L1's tables; the board leaves PCD and PWT clear
  * there, which selects PA0 (physical pp. 694 and 1039).
  *
- * Not checked: CR0.CD, and a large leaf of L1 that spans MTRR types, for which
- * the type is undefined (7.7.4, physical p. 690). Each page is judged by its
- * own frame.
+ * Not checked: CR0.CD; a large leaf of L1 that spans MTRR types, for which the
+ * type is undefined (7.7.4, physical p. 690): each page is judged by its own
+ * frame; the protected SMM ranges ASeg and TSeg (10.2.5, physical pp. 796 and
+ * 797); and TOP_MEM and the IORRs, which can direct accesses to memory-mapped
+ * I/O (7.9.4, physical p. 700; 7.9.2, physical pp. 698 and 700).
  *
  * The first part is pure (host-testable); the second, with HV_STOCK_UEFI,
  * reads the executing processor's registers. Nothing is ever written. */
