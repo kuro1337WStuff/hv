@@ -126,6 +126,12 @@ static int silent_processors(void)
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_clock-before>=10000000u);
     CHECK(count("HV:SMP:STOP:SILENT=0000000000000002:MARK=0000000000000002,0000000000000003:MARK=0000000000000000\r\n")==1);
     CHECK(board.stop.silent==2); /* the machine is not reset then (stock_machine_end.h) */
+    /* One of the two parks: the other alone counts, and is named. */
+    CHECK(setup());
+    vcpu[1].words.state=StockVcpuInGuest; vcpu[2].words.state=StockVcpuInGuest; parks_on_kick=2;
+    stop=run(0);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && board.stop.silent==1);
+    CHECK(count("HV:SMP:STOP:SILENT=0000000000000003:MARK=0000000000000000\r\n")==1);
     return 0;
 }
 
