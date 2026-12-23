@@ -85,7 +85,7 @@ static void cold(void)
     memset(onvme_prplist,0,sizeof(onvme_prplist));
     outer_nvme_bar=(UINT64)(UINTN)regs;
     onvme_iosq_tail=onvme_iocq_head=0; onvme_iocq_phase=1;
-    onvme_ready=TRUE; onvme_lost=FALSE; onvme_slow_count=0;
+    onvme_ready=TRUE; onvme_lost=FALSE; onvme_slow_count=0; onvme_vwc=FALSE;
     memset(&onvme_lost_io,0,sizeof(onvme_lost_io));
     onvme_clock=fake_clock;
     script(0,0);
@@ -202,6 +202,27 @@ static int clock_goes_backwards(void)
     CHECK(fake.samples==3 && onvme_lost_io.ms==1000);
     return 0;
 }
+static int flush(void)
+{
+    UINT16 st=0x1234;
+    /* Without a volatile write cache nothing is sent, and it succeeds. */
+    cold();
+    CHECK(onvme_flush(&st) && st==0 && slot_empty(0) && !regs[SQ_DOORBELL] && !fake.polls);
+    /* With one: opcode 00h for namespace 1, and the answer waits for the drive. */
+    cold(); onvme_vwc=TRUE; script(SECOND,3*SECOND); st=0x1234;
+    CHECK(onvme_flush(&st) && st==0 && fake.now-START==4*SECOND && regs[SQ_DOORBELL]==1); /* one more sample after the end */
+    CHECK(!onvme_iosq[0] && !onvme_iosq[1] && *(UINT32 *)(onvme_iosq+4)==1);
+    CHECK(onvme_slow_count==1 && onvme_slow_io[0].write==TRUE && !onvme_slow_io[0].lba && !onvme_slow_io[0].sectors);
+    /* The drive's error is the caller's. */
+    script(SECOND,SECOND); fake.done_status=0x281;
+    CHECK(!onvme_flush(&st) && st==0x281 && !onvme_lost);
+    /* No completion: lost, and no later flush succeeds, with or without a cache. */
+    script(SECOND,0);
+    CHECK(!onvme_flush(&st) && st==0xffff && onvme_lost && onvme_lost_io.ms==60000);
+    onvme_vwc=FALSE;
+    CHECK(!onvme_flush(&st) && st==0xffff && regs[SQ_DOORBELL]==3);
+    return 0;
+}
 #if HV_FAULT_DISK
 static int injected_loss(void)
 {
@@ -220,10 +241,10 @@ static int injected_loss(void)
 int main(void)
 {
     if (completion_already_there() || late_completion() || slow_records() || no_completion() ||
-        no_clock() || failed_status() || clock_goes_backwards()) return 1;
+        no_clock() || failed_status() || clock_goes_backwards() || flush()) return 1;
 #if HV_FAULT_DISK
     if (injected_loss()) return 1;
 #endif
-    puts("PASS outer_nvme: completion wait, loss, slow records");
+    puts("PASS outer_nvme: completion wait, loss, slow records, flush");
     return 0;
 }
