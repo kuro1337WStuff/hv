@@ -250,7 +250,7 @@ static UINT64 rdtsc_previous_count, tsc_back_at, slow_qpc_from, slow_qpc_to;
 static UINT64 cpuid_beyond_max;
 static void sim_cpuid(int regs[4], unsigned leaf)
 {
-    static const StockCpuidImage machine; /* the leaves the board takes from the machine: no name, no caches */
+    static const StockCpuidImage machine = {0}; /* the leaves the board takes from the machine: no name, no caches */
     uint32_t word[4];
     if (!hv_present || leaf < 0x80000000u) { __cpuid(regs, (int)leaf); return; }
     (void)stock_cpuid_answer(&machine, 0x80000000u, 0, 1, word);
