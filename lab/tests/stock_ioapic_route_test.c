@@ -360,7 +360,7 @@ static int differential(void)
 
     stock_ram.backing_pa=0x1000;
     stock_ram.cmos_written[0x0b]=1; stock_ram.cmos[0x0b]=0x42;
-    board_today.ports.ram=&stock_ram;
+    board_today.ports.ram=&stock_ram; board_today.ports.rtc_edge_ns=Q35_RTC_FIRST_EDGE_NS;
     board_today.ports.pci.ahci_bar=0xc0000000u; board_today.ports.pci.ahci_cmd=2;
     board_today.ports.ahci.ghc=2; board_today.ports.ahci.is=1;
     board_today.ports.ahci.pxis=1; board_today.ports.ahci.pxie=1;
@@ -368,7 +368,10 @@ static int differential(void)
     /* Both paths do set a bit for a plain entry, or nothing below means
      * anything. */
     { StockXapic a=cold, r=today_rtc(&a,0x31,0), d=today_ahci(&a,0x41,0);
-      CHECK(r.irr[1]==1u<<(0x31-32) && d.irr[2]==1u<<(0x41-64) && ahci_served); }
+      CHECK(r.irr[1]==1u<<(0x31-32) && d.irr[2]==1u<<(0x41-64) && ahci_served);
+      /* The flag of that edge stands in register C, with IRQF, until it is read. */
+      CHECK(q35_rtc_read(&stock_ram,&board_today.ports.rtc_edge_ns,0x0c,0)==0xc0 &&
+            q35_rtc_read(&stock_ram,&board_today.ports.rtc_edge_ns,0x0c,0)==0); }
 
     /* Every field against a set of local APIC states. */
     for (unsigned sv=0;sv<2;++sv) for (unsigned df=0;df<3;++df) for (unsigned ld=0;ld<5;++ld) {

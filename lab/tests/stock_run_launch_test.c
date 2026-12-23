@@ -49,6 +49,24 @@ static void machine_cpuid(int r[4], unsigned leaf)
     default: break;
     }
 }
+/* The machine's clock chip: a stopped date in BCD and 24 hours, 2026-12-31
+ * 23:59:07, or no chip at all. */
+static struct { UINT8 index; int absent; unsigned accesses; UINT64 at_clock; } rtc;
+static UINT64 machine_time(void); /* the reference counter, without reading it */
+static UINT8 machine_in(unsigned port)
+{
+    ++rtc.accesses; rtc.at_clock=machine_time();
+    if (rtc.absent) return 0xff;
+    if (port==0x70) return rtc.index;
+    switch (rtc.index&0x7f) {
+    case 0: return 0x07; case 2: return 0x59; case 4: return 0x23; case 6: return 5; case 7: return 0x31;
+    case 8: return 0x12; case 9: return 0x26; case 0xa: return 0x26; case 0xb: return 2; case 0xd: return 0x80;
+    default: return 0x5a;
+    }
+}
+static void machine_out(unsigned port, UINT8 value) { ++rtc.accesses; if (port==0x70) rtc.index=value; }
+#define __inbyte(port) machine_in((unsigned)(port))
+#define __outbyte(port,value) machine_out((unsigned)(port),(UINT8)(value))
 #define __cpuid(r,leaf) machine_cpuid((r),(unsigned)(leaf))
 #define __cpuidex(r,leaf,subleaf) machine_cpuid((r),(unsigned)(leaf))
 #define __writemsr(index,value) note(WriteMsr,(unsigned)(index),(UINT64)(value))
@@ -63,6 +81,7 @@ static void machine_cpuid(int r[4], unsigned leaf)
 #define __writedr(index,value) ((void)(value))
 #define _xsetbv(index,value) ((void)(value))
 #include "stock_vcpu_harness.h"
+static UINT64 machine_time(void) { return harness_clock; }
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 
@@ -167,6 +186,33 @@ static int nothing_to_restore(void)
     return 0;
 }
 
+static UINT8 date_at_entry[8];
+static void date_seen(unsigned entry)
+{
+    static const UINT8 at[8]={0,2,4,6,7,8,9,0x32};
+    if (!entry) for (unsigned i=0;i<8;++i) date_at_entry[i]=stock_ram.cmos[at[i]];
+}
+/* The guest's clock has the machine's date before the first entry, taken when
+ * no board time has passed; without a chip it has the fallback, and one line
+ * says why. The run goes on in both cases. */
+static int date_is_taken(void)
+{
+    static const UINT8 of_machine[8]={0x07,0x59,0x23,5,0x31,0x12,0x26,0x20}, fallback[8]={0,0,0,7,1,1,0,0x20};
+    harness_on_entry=date_seen;
+    rtc.accesses=0; rtc.absent=0;
+    const char *stop=launch(FALSE);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !memcmp(date_at_entry,of_machine,8));
+    CHECK(rtc.accesses && stock_board.clock.epoch==rtc.at_clock+7); /* the next reading of the counter is the epoch */
+    CHECK(strstr(harness_serial,"HV:RTC:DATE=0020261231235907\r\n") && !strstr(harness_serial,"HV:RTC:NODATE"));
+    rtc.accesses=0; rtc.absent=1;
+    stop=launch(FALSE);
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !memcmp(date_at_entry,fallback,8) && rtc.accesses<200000);
+    CHECK(strstr(harness_serial,"HV:RTC:NODATE:WHY=UPDATE:A=00000000000000FF:B=00000000000000FF:D=00000000000000FF:RAW=0000000000000000\r\n") &&
+          !strstr(harness_serial,"HV:RTC:DATE="));
+    harness_on_entry=0; rtc.absent=0;
+    return 0;
+}
+
 int main(void)
 {
     UINT8 *flash=reservation+(size_t)W01Flash*W01Page;
@@ -180,6 +226,7 @@ int main(void)
     CHECK(!memory_type_refused());
     CHECK(!svm_is_enabled());
     CHECK(!host_refusals());
-    puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it)");
+    CHECK(!date_is_taken());
+    puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it; the machine's date taken before board time zero, or the fallback and its line)");
     return 0;
 }

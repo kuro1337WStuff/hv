@@ -84,6 +84,9 @@
  * `HV:STOCK:RUN` and the configuration line `HV:CFG`. Evidence and the bench's
  * completion and stop rules depend on them.
  *
+ * Nor is `HV:RTC:NODATE`, printed when the machine's clock chip gives no date
+ * (stock_uefi.h: stock_rtc_take_date).
+ *
  * A component that is off leaves no code and no string in the image: its
  * HV_LOG_<NAME>() body is removed by the preprocessor, at any optimisation
  * level. Rules for a body:
