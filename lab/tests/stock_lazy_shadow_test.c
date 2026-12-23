@@ -28,11 +28,11 @@
  *  - a single-stepped instruction that takes either fault, at CPL 0 and in
  *    64-bit and compatibility code at CPL 3, restarts with RFLAGS.TF as it
  *    was and without a #DB of the board;
- *  - what stays a stop: a shadow together with an interrupted delivery
- *    (EXITINTINFO valid, also for an event that would only re-execute),
- *    VM, a mode outside the profile, an emulated xAPIC access inside a
- *    shadow, and a fetch from a page that is not DRAM or that policy never
- *    makes executable.
+ *  - an interrupted delivery (EXITINTINFO valid) is repaired in a shadow as
+ *    without one, and the shadow stays;
+ *  - what stays a stop: VM, a mode outside the profile, an emulated xAPIC
+ *    access that interrupted a delivery, and a fetch from a page that is not
+ *    DRAM or that policy never makes executable.
  * The VMCB is not a page of the control arena: the owners and the per-entry
  * gate must reach the arena through its own base, and the arena's first page,
  * poisoned, must stay as it was.
@@ -513,13 +513,6 @@ static int run(void)
         CHECK(took("NESTED PAGE FAULT") && hash==table_hash() && FIELD(UINT64,Rip)==rip && \
               !FIELD(UINT8,TlbControl) && stock_lazy_shadow_restarts==count && !strstr(serial,INTSHADOW)); \
         CHECK(vlazy.stage==1); restore; } while (0)
-      /* An interrupted delivery in a shadow. #PF with an error code (type
-       * 3, vector 14) is an event the event layer injects again: the next
-       * entry would not be a plain restart. INT 41h (type 4) would only
-       * re-execute; the profile does not look at the type and refuses it
-       * too, conservatively. */
-      REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000b0eu,FIELD(UINT64,ExitIntInfo)=0);
-      REFUSED(FIELD(UINT64,ExitIntInfo)=0x80000441u,FIELD(UINT64,ExitIntInfo)=0);
       /* Virtual-8086 flag: as without a shadow. */
       REFUSED(FIELD(UINT64,Flags)|=0x20000,(void)0);
       /* Modes outside the profile: CR4 with a bit the board does not run
@@ -536,28 +529,28 @@ static int run(void)
       REFUSED(FIELD(UINT8,0x4cb)=1,FIELD(UINT8,0x4cb)=0);
       REFUSED(FIELD(UINT64,Cr0)&=~0x80000000ull,FIELD(UINT64,Cr0)|=0x80000000ull);
 #undef REFUSED
-      /* The same delivery without a shadow, and the same shadow at CPL 3
-       * (MOV SS opens one there), are restarts like any other. */
-      npf(EXEC_FAULT,page,rip,FALSE,0x80000b0eu);
-      CHECK(stock_lazy_long_profile(vmcb));
+      /* An interrupted delivery, of a #PF that is injected again and of an
+       * INT 41h that executes again, with and without a shadow; and a shadow
+       * at CPL 3 (MOV SS opens one there): restarts like any other. */
+      for (unsigned shadow=0;shadow<2;++shadow) {
+          npf(EXEC_FAULT,page,rip,(BOOLEAN)shadow,0x80000b0eu); CHECK(stock_lazy_long_profile(vmcb));
+          npf(EXEC_FAULT,page,rip,(BOOLEAN)shadow,0x80000441u); CHECK(stock_lazy_long_profile(vmcb));
+      }
       npf(EXEC_FAULT,page,rip,TRUE,0); FIELD(UINT8,0x4cb)=3;
       CHECK(stock_lazy_long_profile(vmcb));
       FIELD(UINT8,0x4cb)=0;
       CHECK(hash==table_hash() && fresh(page));
 
-      /* The write owner refuses the same conjunction: the first push of a
-       * delivery (EXITINTINFO valid) on a read+execute page, in a shadow.
-       * Without the shadow that push is the event fixture's own case and
-       * is repaired. */
+      /* The write owner: the first push of a delivery on a read+execute page,
+       * in a shadow. Without the shadow it is the event fixture's own case. */
       { UINT8 *stack=ram(page+EF_PAGE,EF_PAGE);
         CHECK(stack);
         npf(EXEC_FAULT,page+EF_PAGE,page+EF_PAGE,FALSE,0);
         CHECK(took("lazy exec") && admitted(page+EF_PAGE));
-        hash=table_hash();
         npf(WRITE_FAULT,page+2*EF_PAGE-8,CODE,TRUE,0x80000b0eu);
-        CHECK(took("NESTED PAGE FAULT") && hash==table_hash() && !FIELD(UINT8,TlbControl) && !strstr(serial,INTSHADOW));
-        npf(WRITE_FAULT,page+2*EF_PAGE-8,CODE,FALSE,0x80000b0eu);
-        CHECK(took("lazy write") && writable(page+EF_PAGE) && stock_lazy_shadow_restarts==count); }
+        CHECK(took("lazy write") && writable(page+EF_PAGE) && FIELD(UINT64,Rip)==CODE && FIELD(UINT64,Shadow)==1);
+        CHECK(strstr(serial,INTSHADOW) && stock_lazy_shadow_restarts==count+1);
+        stock_lazy_shadow_restarts=count; }
 
       /* An emulated access inside a shadow is retired like any other and
        * ends the shadow (stock_event_insn_done). One that interrupted a

@@ -67,7 +67,7 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  * its handler is entered with TF clear (§13.1.4, physical p. 872).
  *
  * Interrupt shadow (VMCB 068h bit 0; AMD64 APM Vol. 2 §15.21.5, Appendix B
- * Table B-1): accepted when the exit interrupted no event delivery.
+ * Table B-1): accepted, also when the exit interrupted an event delivery.
  * #VMEXIT saves the field and VMRUN loads it, and these owners write
  * neither RIP nor the field. That the faulting instruction has changed no
  * state and executes again from the saved RIP is the premise of every lazy
@@ -81,6 +81,12 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  * vector already armed as V_IRQ before the exit, a vector that only the
  * task priority masks, which it offers as V_IRQ without accepting it, and
  * a pending V_NMI (stock_event.h).
+ * After an interrupted delivery that entry injects the event through EVENTINJ,
+ * or lets a software interrupt execute again, with 068h as the exit saved it.
+ * An injected event is treated as if it had occurred normally in the guest
+ * (§15.20, physical p. 1016); the manual names no exception for a shadow and
+ * does not say how long it lasts then, and no run has shown it. Should it reach
+ * into the handler, it holds interrupts back for one instruction.
  * The fault needs nothing unusual: the instruction after an STI is the
  * first one fetched from its page, or crosses into a page not fetched from
  * yet, or stores to a page the board holds read+execute. A Windows boot
@@ -97,18 +103,8 @@ static BOOLEAN stock_restart_long_mode(UINT8 *vmcb)
  * host control (lab/tests/stock_lazy_shadow_test.c), and the run's exit
  * profile has the one VINTR exit the window takes instead.
  *
- * Still refused, as the caller's stop:
- *  - a shadow together with a valid EXITINTINFO (VMCB 088h bit 31,
- *    §15.7.2), whatever the event. For an exception or interrupt the event
- *    layer queues, the next entry is not a plain restart: it injects
- *    through EVENTINJ (§15.20) while 068h still holds the shadow, a
- *    combination no run has shown. A software interrupt, INT3 or INTO that
- *    the event layer lets re-execute would be a plain restart; it is
- *    refused all the same, conservatively: this check does not look at the
- *    event type. An exception the board reflects does not get here, because
- *    stock_event_exception() ends the shadow; what is left is an event the
- *    processor delivered itself;
- *  - VM, and every mode outside the list above.
+ * Still refused, as the caller's stop: VM, and every mode outside the list
+ * above.
  * Two other gates test the shadow and TF and refuse both:
  * stock_plain_long_mode (the PEI image and shadow admissions) and
  * stock_restart_long_mode above (the two image owners of
@@ -125,11 +121,9 @@ static BOOLEAN stock_lazy_long_profile(UINT8 *vmcb)
     BOOLEAN code64=(attrs&0x698)==0x298;
     BOOLEAN code32=(attrs&0x698)==0x498;
     BOOLEAN mode_ok=(cpl==0 && code64) || (cpl==3 && (code64 || code32));
-    BOOLEAN shadow=(FIELD(UINT32,0x68)&1)!=0, delivering=(FIELD(UINT32,0x88)&(1u<<31))!=0;
     return mode_ok && (FIELD(UINT64,Cr0)&0x80000001ull)==0x80000001ull &&
         (FIELD(UINT64,GuestEfer)&(1u<<10)) && !(FIELD(UINT64,Cr4)&~(UINT64)STOCK_CPU_CR4) &&
-        (FIELD(UINT64,Cr4)&0x20) && !(FIELD(UINT64,Flags)&0x20000u) &&
-        !(shadow && delivering);
+        (FIELD(UINT64,Cr4)&0x20) && !(FIELD(UINT64,Flags)&0x20000u);
 }
 
 /** Resolve a guest-virtual address through the guest's four-level tables

@@ -503,14 +503,15 @@ int main(void)
     CHECK(!run() && !ev.deferred && !ev.armed && !ev.window && !(ctl()&StockEvtVIrq) && !inj());
     STOCK_EVT(uint32_t,StockEvtShadow)=0; CHECK(!cpu_takes());
     exit_with(0,0x1702,0); CHECK(!left() && !ev.took && ev.taken==1 && !run() && !(ctl()&StockEvtVIrq));
-    /* The offer shares the entry with EVENTINJ (an intercepted #GP inside a shadow, which ends it)
-     * and with a pending vNMI. Neither accepts it; it is taken once when CR8 drops. */
+    /* The offer shares a shadowed entry with EVENTINJ (an intercepted #GP inside the shadow) and
+     * with a pending vNMI. Neither accepts it; it is taken once when CR8 drops. */
     cold(StockEvtCpuNrips); request(0x51); apic.tpr=0x50; CHECK(!run() && ev.offers==1);
     STOCK_EVT(uint32_t,StockEvtShadow)=1; exit_with(0,0x1800,0);
     CHECK(!left() && !ev.took && !stock_event_exception(&ev,vmcb,&apic,13,0));
     CHECK(!run() && inj()==UINT64_C(0x80000b0d) && ev.deferred && ev.offers==1 && (ctl()>>32)==0x51 && icpt()==FIXED3);
     CHECK(!ev.armed && !ev.window && !in_service(0x51) && requested(0x51) && !cpu_takes());
-    CHECK(!STOCK_EVT(uint32_t,StockEvtShadow));
+    CHECK(STOCK_EVT(uint32_t,StockEvtShadow)==1);
+    STOCK_EVT(uint32_t,StockEvtShadow)=0; CHECK(!cpu_takes());
     guest_cr8(0); CHECK(cpu_takes()==0x51 && !cpu_takes());
     exit_with(0,0x1900,0); CHECK(!left() && ev.took==0x51 && ev.taken==1 && in_service(0x51) && !ev.queued);
     cold(StockEvtCpuNrips|StockEvtCpuVNmi); request(0x51); apic.tpr=0x50; STOCK_EVT(uint32_t,StockEvtShadow)=1;
