@@ -56,6 +56,7 @@ int main(void)
     CHECK(stock_policy_vectors(0x15,policy));
     Seen seen={0,-1};
     StockExitResult r;
+    FIELD(UINT64,Cr0)=0x80000033u; /* protected mode: exceptions have their error codes */
     stock_event_init(&ev,Nrips);
 
     /* 1. An EXITCODE with no Table C-1 row is contained before any handler,
