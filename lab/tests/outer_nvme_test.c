@@ -57,8 +57,10 @@ static void device(void)
 {
     if (regs[SQ_DOORBELL]==onvme_iosq_tail) complete(fake.done_status);
 }
+static void controller(void);
 static void test_pause(void)
 {
+    controller();
     if (++fake.polls==fake.done_at_poll) device();
 }
 static UINT64 fake_clock(void)
@@ -202,6 +204,71 @@ static int clock_goes_backwards(void)
     CHECK(fake.samples==3 && onvme_lost_io.ms==1000);
     return 0;
 }
+/* The registers and the admin queue as the shutdown uses them. The controller
+ * answers an admin command at the poll after its doorbell and reports the end
+ * of the shutdown at a set time after the notification. */
+static struct { BOOLEAN on; UINT32 seen, status[2], opcode[2], queue[2], cc[2]; UINT64 done_at; } ctl;
+static void controller(void)
+{
+    if (!ctl.on || ctl.seen==onvme_asq_tail || ctl.seen>=2) return;
+    const UINT32 *cmd=(const UINT32 *)(onvme_asq+ctl.seen*64);
+    ctl.opcode[ctl.seen]=cmd[0]&0xffu; ctl.queue[ctl.seen]=cmd[10]; ctl.cc[ctl.seen]=regs[0x14/4];
+    volatile UINT32 *cq=(volatile UINT32 *)(onvme_acq+ctl.seen*16);
+    cq[3]=(1u<<16)|(ctl.status[ctl.seen]<<17);
+    ++ctl.seen;
+}
+static UINT64 shutdown_clock(void)
+{
+    fake.now+=SECOND;
+    if (++fake.samples==fake.back_at) return START;
+    if (ctl.done_at && fake.samples>ctl.done_at) regs[0x1c/4]=0x09;
+    return fake.now;
+}
+static void shutdown_script(UINT32 sq_status, UINT32 cq_status, UINT64 done_at)
+{
+    cold();
+    memset(onvme_asq,0,sizeof(onvme_asq)); memset(onvme_acq,0,sizeof(onvme_acq));
+    memset(&ctl,0,sizeof(ctl));
+    ctl.on=TRUE; ctl.status[0]=sq_status; ctl.status[1]=cq_status; ctl.done_at=done_at;
+    onvme_asq_tail=onvme_acq_head=0; onvme_acq_phase=1;
+    regs[0x14/4]=1u|(6u<<16)|(4u<<20)|(2u<<14); regs[0x1c/4]=1;
+    onvme_clock=shutdown_clock;
+}
+#define CC_NORMAL (1u|(6u<<16)|(4u<<20)|(1u<<14))
+static int shutdown(void)
+{
+    /* Submission queue before completion queue, both before the notification. */
+    shutdown_script(0,0,5);
+    CHECK(!onvme_shutdown() && ctl.seen==2 && ctl.opcode[0]==0 && ctl.opcode[1]==4 && ctl.queue[0]==1 && ctl.queue[1]==1);
+    CHECK((ctl.cc[0]>>14&3)==2 && (ctl.cc[1]>>14&3)==2 && regs[0x14/4]==CC_NORMAL && fake.samples==6);
+    UINT16 st=0;
+    CHECK(!onvme_ready && !onvme_flush(&st) && st==0xffff && !onvme_shutdown() && ctl.seen==2);
+    /* With a write cache the flush comes first; its error or loss ends it there. */
+    shutdown_script(0,0,1); onvme_vwc=TRUE; fake.done_at_poll=1;
+    CHECK(!onvme_shutdown() && regs[SQ_DOORBELL]==1 && !onvme_iosq[0] && ctl.seen==2);
+    shutdown_script(0,0,1); onvme_vwc=TRUE; fake.done_at_poll=1; fake.done_status=0x281;
+    CHECK(!strcmp(onvme_shutdown(),"RESET DISK FLUSH") && !onvme_lost && !ctl.seen && (regs[0x14/4]>>14&3)==2);
+    shutdown_script(0,0,1); onvme_lost=TRUE;
+    CHECK(!strcmp(onvme_shutdown(),"RESET DISK FLUSH") && !ctl.seen && (regs[0x14/4]>>14&3)==2);
+    /* A queue that is not deleted: no notification. */
+    shutdown_script(1,0,1);
+    CHECK(!strcmp(onvme_shutdown(),"RESET DISK SHUTDOWN") && ctl.seen==1 && (regs[0x14/4]>>14&3)==2);
+    shutdown_script(0,1,1);
+    CHECK(!strcmp(onvme_shutdown(),"RESET DISK SHUTDOWN") && ctl.seen==2 && (regs[0x14/4]>>14&3)==2);
+    /* Never complete: 60 s after the notification. A clock that goes back ends it too. */
+    shutdown_script(0,0,0);
+    CHECK(!strcmp(onvme_shutdown(),"RESET DISK SHUTDOWN") && fake.samples==61 && regs[0x14/4]==CC_NORMAL);
+    shutdown_script(0,0,0); fake.back_at=3;
+    CHECK(!strcmp(onvme_shutdown(),"RESET DISK SHUTDOWN") && fake.samples==3);
+    /* The state of a subsystem shutdown (ST = 1) is not this controller's. */
+    shutdown_script(0,0,0); regs[0x1c/4]=0x49;
+    CHECK(!strcmp(onvme_shutdown(),"RESET DISK SHUTDOWN"));
+    /* A drive that was never brought up. */
+    shutdown_script(0,0,1); onvme_ready=FALSE;
+    CHECK(!onvme_shutdown() && !ctl.seen && (regs[0x14/4]>>14&3)==2);
+    ctl.on=FALSE;
+    return 0;
+}
 static int flush(void)
 {
     UINT16 st=0x1234;
@@ -241,7 +308,7 @@ static int injected_loss(void)
 int main(void)
 {
     if (completion_already_there() || late_completion() || slow_records() || no_completion() ||
-        no_clock() || failed_status() || clock_goes_backwards() || flush()) return 1;
+        no_clock() || failed_status() || clock_goes_backwards() || flush() || shutdown()) return 1;
 #if HV_FAULT_DISK
     if (injected_loss()) return 1;
 #endif
