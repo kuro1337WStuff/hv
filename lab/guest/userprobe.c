@@ -654,9 +654,11 @@ static int case_ss_ud2(Text *t, unsigned times)
 }
 
 /** Instructions that a program may not execute and whose exit the board refuses or answers for the kernel: each must
- * be an exception of the program. CAUGHT and OF have one bit for each, in the order of the table. For all of them the
- * fault for the privilege level comes before the intercept (APM vol. 2 Table 15-7, pp. 998-1000), so a hypervisor below
- * does not change that. IN and OUT use port 80h: a hypervisor may open a port of its own to programs, as VMware does. */
+ * be an exception of the program. CAUGHT and OF have one bit for each, in the order of the table. The fault for the
+ * privilege level comes before the intercept (APM vol. 2 Table 15-7, pp. 998-1000; IN and OUT: IOPL and the TSS bitmap,
+ * p. 1001), so it does not depend on a hypervisor below that keeps to the manual. RDPMC faults only while CR4.PCE = 0
+ * (vol. 3 p. 1767), which is Windows' choice. IN and OUT use port 80h: a hypervisor may open a port of its own to
+ * programs, as VMware does. */
 static int case_privileged(Text *t, unsigned unused)
 {
     static const struct { unsigned char n, code[5]; } insns[] = {
