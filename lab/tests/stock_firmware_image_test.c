@@ -1182,6 +1182,38 @@ static int start_pages(void)
     return 0;
 }
 
+/* The loader's store into a former start page finds the core's headers in memory
+ * already. Nothing may enter the core in the registry then: the next start that
+ * splits a block would make the core's code in it executable, and the audit
+ * would refuse the tables. In one block and across a 2 MiB border, with the
+ * second block split before or not. */
+static int core_loaded_over_a_start_page(void)
+{
+    const unsigned n=core?0:1;
+    const UINT64 loader=SHADOW+0x2010, next=0x7fd00000ull;
+    for (unsigned b=1;b<3;++b) for (unsigned split=0;split<2;++split) for (unsigned changed=0;changed<2;++changed) {
+        const UINT64 base=bases[b], entry=entry_of(core,base), page=base+0x2000;
+        name=b==1?"core over a start page in one block":split?"core over a start page, second block split":"core over a start page, second block whole";
+        CHECK((entry&~0x1fffffull)==(next&~0x1fffffull) && ((base^entry)>>21!=0)==(b==2));
+        CHECK(!phase()); memset(dram+HIGH,0,HighPages*4096ull);
+        if (split) { place(n,MODULE_AT(n)); CHECK(!fetch(entry_of(n,MODULE_AT(n)))); }
+        CHECK(!start_fetch(Flat,page+0x10) && rights(page)==5);
+        place_core(base);
+        CHECK(!store(page,loader) && rights(page)==3 && FIELD(UINT8,TlbControl)==3);
+        CHECK(stock_dxe_registry_count==split && stock_npt_owned(vmcb,arena,FALSE));
+#ifndef STOCK_STAGED_PINS
+        { W01ExecPagePin pin={.gpa=PEIFV_PAGE+0x1000}; /* the audit runs before a new page of the PEI volume */
+          hv_sha256(dram+pin.gpa,4096,pin.sha256); stock_pei_exec_pins[0]=pin;
+          CHECK(!fetch(pin.gpa+0x10) && rights(pin.gpa)==5); }
+#endif
+        CHECK(!start_fetch(Flat,next+0x10) && rights(next)==5 && rights(entry)==3);
+        snapshot();
+        if (changed) { dram[entry]^=1; CHECK(refused(fetch(entry),CORE_STOP,"CONTENT")); dram[entry]^=1; }
+        CHECK(!fetch(entry) && admitted(core,base) && rights(next)==5);
+    }
+    return 0;
+}
+
 /* Where the owner of start pages stops and that of images begins: pages that
  * were start pages, or are in the record, and now belong to an image. */
 static int start_pages_of_images(void)
@@ -1390,7 +1422,7 @@ int main(int argc, char **argv)
     }
     if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || stores() || reloaded() || kept_rights() || image_pages() || audited()) return 1;
 #if HV_STOCK_SMP >= 2
-    if (start_pages() || start_pages_of_images() || disk_before_core()) return 1;
+    if (start_pages() || core_loaded_over_a_start_page() || start_pages_of_images() || disk_before_core()) return 1;
 #endif
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,

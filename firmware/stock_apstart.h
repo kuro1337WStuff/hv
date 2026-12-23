@@ -37,9 +37,11 @@
  * judges firmware images by content, and the rule at stock_firmware_phase()
  * holds between the two owners. For this one it means:
  *  - A write to a granted page, by any vCPU, takes the right to execute
- *    (stock_lazy_write_as). The DXE core loaded over a former start page faults
- *    at its first fetch and is judged, also when that page holds its entry. A
- *    later start on a written page faults and is granted again. With three or
+ *    (stock_firmware_store). The DXE core loaded over a former start page faults
+ *    at its first fetch and is judged, also when that page holds its entry. The
+ *    image registry learns judged images only meanwhile, so a block that a later
+ *    start splits makes no other page of a loaded core executable. A later
+ *    start on a written page faults and is granted again. With three or
  *    more started vCPUs on one page, one of them can so report the same write
  *    twice in a row after others had it granted, and stock_npf_gate() stops
  *    the board with NPF UNEXPLAINED REPEAT (lab/tests/stock_apstart_test.c,
@@ -325,7 +327,8 @@ static BOOLEAN stock_apstart_page(UINT8 *vmcb, StockArena *arena, StockVcpu *v,
             return TRUE;
         }
 #endif
-        if (!stock_lazy_write_as(vmcb,arena,&v->lazy,TRUE)) return FALSE;
+        if (!(stock_firmware_phase(arena) ? stock_firmware_store(vmcb,arena,&v->lazy)
+                                          : stock_lazy_write_as(vmcb,arena,&v->lazy,TRUE))) return FALSE;
         ++v->start_flips;
 #if HV_APSTART_OBSERVE
         if (stock_apstart_line(v,"WRITE",FIELD(UINT64,Info2),FIELD(UINT64,Info1),FALSE)) {
