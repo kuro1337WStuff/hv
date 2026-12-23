@@ -172,6 +172,8 @@ typedef struct {
     /** The reference counter, 100 ns units; the board's time is this less the
      * epoch. */
     uint64_t (*clock)(void *context);
+    /** Ports of the two 8259s. There is one pair for the board and the first
+     * processor masks it: both are NULL on every other one. */
     uint8_t (*in8)(void *context, uint16_t port);
     void (*out8)(void *context, uint16_t port, uint8_t value);
     uint64_t (*vm_cr_read)(void *context);
@@ -181,7 +183,8 @@ typedef struct {
     void (*window)(void *context, StockFexitCounts *counts);
 #if HV_DBG_BOOT
     /** Print one whole serial line. The setup says with it which step comes
-     * next: L1's IDT is fail-stop, so a fault in that step prints nothing. */
+     * next: L1's IDT is fail-stop, so a fault in that step prints nothing.
+     * NULL on a processor that may not print: the step is in its record. */
     void (*mark)(void *context, const char *line);
 #endif
 } StockFexitOps;
@@ -254,6 +257,11 @@ typedef struct {
     uint64_t passes, test_units;
     uint32_t test_count;
     uint8_t tested;
+#if HV_DBG_BOOT
+    /** The setup's step begun last: 0 none, 1 APIC, 2 VMCR, 3 TEST. Another
+     * processor reads it when this one does not arrive. */
+    volatile uint8_t step;
+#endif
     StockFexitCounts counts;
     /* What stock_fexit_setup found, for stock_fexit_teardown to put back;
      * nothing to put back while `installed` is 0. */
@@ -439,6 +447,24 @@ static inline void stock_fexit_count_exit(StockFexit *s, uint64_t rip, StockFexi
     ++s->exits;
 }
 
+/** The end of the timer on a processor that gives nothing back, because it
+ * halts with GIF = 0 until a RESET: the count is stopped and the timer entry
+ * masked (p. 1130), and an INTR exit that was taken and not yet accounted for
+ * is counted. Its other entries stay masked: what they held after INIT is 0
+ * in the extended ones, which is unmasked with vector 0 (Table 16-2, p. 1125).
+ * A request that is already in IRR stays there; GIF = 0 holds it (p. 1015).
+ * Also for a setup that refused. Nothing on a processor whose setup changed
+ * nothing. The first processor calls it too, before stock_fexit_teardown(). */
+static inline void stock_fexit_retire(StockFexit *s)
+{
+    if (!s->installed) return;
+    s->ops->write(s->ops->context, StockFexitInitialCount, 0);
+    s->ops->write(s->ops->context, StockFexitTimerLvt, 0x10000u | StockFexitTimerVector);
+    s->counting = 0;
+    s->armed = 0;
+    if (s->left) stock_fexit_count_exit(s, s->left_rip, (StockFexitHit){0, 0, 0});
+}
+
 /** An INTR exit of an entry that injected `event` (EVENTINJ, 0 = none): count
  * it if the guest is still at the RIP and RSP the event was injected at and
  * EXITINTINFO names no interrupted delivery. The delivery pushes a frame, so
@@ -598,6 +624,14 @@ static inline int stock_fexit_measure(const StockFexitOps *ops, StockFexitRate *
     return a1 - b0 >= STOCK_FEXIT_WAIT_UNITS && stock_fexit_rate(a0, c0, b0, a1, c1, b1, out);
 }
 
+#if HV_DBG_BOOT
+static inline void stock_fexit_step(StockFexit *s, uint8_t step, const char *line)
+{
+    s->step = step;
+    if (s->ops->mark) s->ops->mark(s->ops->context, line);
+}
+#endif
+
 /** Prepare the calling processor's host for forced exits, once, before the
  * first guest entry. Preconditions: L1 on its own IDT `idt` (256 gates),
  * GIF = 0, RFLAGS.IF = 0, `s` cold.
@@ -637,7 +671,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
 {
     void *c = ops->context;
     s->ops = ops;
-    HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:APIC\r\n"); );
+    HV_LOG_BOOT( stock_fexit_step(s, 1, "HV:FEXIT:SETUP:APIC\r\n"); );
     const uint32_t version = ops->read(c, StockFexitVersion);
     /* Extended APIC space: version bit 31; XLC = bits 23:16 of 400h (p. 1127). */
     const unsigned ext = version & 0x80000000u ? (ops->read(c, StockFexitExtFeature) >> 16) & 0xffu : 0;
@@ -649,8 +683,10 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     s->svr = ops->read(c, StockFexitSvr);
     s->divide = ops->read(c, StockFexitDivideConfig);
     for (unsigned i = 0; i < StockFexitLegacyLvts + ext; ++i) s->lvt[i] = ops->read(c, stock_fexit_lvt_offset(i));
-    s->pic[0] = ops->in8(c, 0x21);
-    s->pic[1] = ops->in8(c, 0xa1);
+    if (ops->in8) {
+        s->pic[0] = ops->in8(c, 0x21);
+        s->pic[1] = ops->in8(c, 0xa1);
+    }
     s->vm_cr = ops->vm_cr_read(c);
     s->idt = idt;
     for (unsigned g = 0; g < StockFexitGates; ++g) {
@@ -662,8 +698,10 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     /* The host's interrupt sources, here and in the LVT loop below; put back
      * by stock_fexit_teardown(). Observed on VMware nested SVM only. */
     ops->write(c, StockFexitTpr, StockFexitPriority);
-    ops->out8(c, 0x21, 0xff);
-    ops->out8(c, 0xa1, 0xff);
+    if (ops->out8) {
+        ops->out8(c, 0x21, 0xff);
+        ops->out8(c, 0xa1, 0xff);
+    }
     /* Spurious register: VEC 7:0, ASE 8 (p. 1135). */
     ops->write(c, StockFexitSvr, (s->svr & ~0xffu) | 0x100u | StockFexitSpuriousVector);
     for (unsigned i = 1; i < StockFexitLegacyLvts + ext; ++i)
@@ -675,8 +713,8 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     s->counts.self = (uint64_t)(uintptr_t)&s->counts;
     for (unsigned g = 0; g < StockFexitGates; ++g)
         stock_fexit_gate_target(idt + 16u * stock_fexit_gate_vector(g), stock_fexit_gate_vector(g), targets[g]);
-    HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:VMCR\r\n"); );
-    ops->vm_cr_write(c, s->vm_cr | 2u);
+    HV_LOG_BOOT( stock_fexit_step(s, 2, "HV:FEXIT:SETUP:VMCR\r\n"); );
+    if (!(s->vm_cr & 2u)) ops->vm_cr_write(c, s->vm_cr | 2u); /* set already where several processors run */
     if (!(ops->vm_cr_read(c) & 2u)) return "HOST INIT REDIRECT";
 
     int measured = 0;
@@ -690,7 +728,7 @@ static inline const char *stock_fexit_setup(StockFexit *s, const StockFexitOps *
     }
     if (!measured) return "HOST TIMER RATE";
 
-    HV_LOG_BOOT( ops->mark(c, "HV:FEXIT:SETUP:TEST\r\n"); );
+    HV_LOG_BOOT( stock_fexit_step(s, 3, "HV:FEXIT:SETUP:TEST\r\n"); );
     s->tested = 1;
     ops->write(c, StockFexitTimerLvt, StockFexitTimerVector);
     const uint64_t from = ops->clock(c);

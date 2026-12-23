@@ -683,6 +683,73 @@ static int check_take(void)
     return 0;
 }
 
+/* A processor other than the first, as an INIT and the start-up leave it
+ * (Table 16-2, p. 1125): entries masked, but the eight extended ones 0, which
+ * is unmasked with vector 0; TPR and divide 0; APIC enabled; VM_CR.R_INIT set.
+ * It has no 8259 and may not print. */
+static StockFexitOps other_processor(void)
+{
+    cold(&machine);
+    machine.reg[0x30 / 16] = 0x80050010u;
+    machine.reg[0x400 / 16] = 0x00080007u;
+    machine.reg[0x80 / 16] = 0;
+    machine.reg[0x3E0 / 16] = 0;
+    for (unsigned at = 0x320; at <= 0x370; at += 16) machine.reg[at / 16] = 0x00010000u;
+    machine.vm_cr = 0xAu;
+    set_targets();
+    StockFexitOps ops = machine_ops(&machine);
+    ops.in8 = NULL;
+    ops.out8 = NULL;
+    ops.mark = NULL;
+    return ops;
+}
+
+static int other_is_silent(void)
+{
+    CHECK(find_write(&machine, 0x1021, 0) == -1 && find_write(&machine, 0x10a1, 0) == -1);
+    CHECK(machine.pic[0] == 0xF8u && machine.pic[1] == 0x8Fu);
+    CHECK(find_write(&machine, 0x2000, 0) == -1 && machine.vm_cr == 0xAu);
+    CHECK(!machine.marks);
+    for (unsigned at = 0x500; at <= 0x570; at += 16) CHECK(machine.reg[at / 16] == 0x10000u);
+    return 0;
+}
+
+/* Its setup, and the end of its timer: count 0, entry masked, nothing given
+ * back, and an exit that was taken but not accounted for is counted once. */
+static int check_other(void)
+{
+    StockFexitOps ops = other_processor();
+    StockFexit s = {0};
+    stock_fexit_retire(&s); /* it never came to its setup: no ops yet */
+    CHECK(!s.installed && !machine.writes);
+
+    CHECK(stock_fexit_setup(&s, &ops, machine.idt, targets) == NULL);
+    CHECK(s.step == 3u && s.counts.taken == 1);
+    if (other_is_silent()) return 1;
+    stock_fexit_arm(&s, 5000000, machine.clock);
+    stock_fexit_left(&s, 0x1234);
+    const unsigned from = machine.writes;
+    stock_fexit_retire(&s);
+    CHECK(machine.writes == from + 2u);
+    CHECK(machine.log[from].what == 0x380u && machine.log[from].value == 0u);
+    CHECK(machine.log[from + 1u].what == 0x320u && machine.log[from + 1u].value == 0x100F0u);
+    CHECK(!s.armed && !s.counting && !s.left && s.exits == 1u && s.first[0].rip == 0x1234u);
+    stock_fexit_retire(&s);
+    CHECK(s.exits == 1u);
+    if (other_is_silent()) return 1;
+
+    /* refused: what the first processor will print is in the record */
+    ops = other_processor();
+    machine.no_delivery = 1;
+    StockFexit t = {0};
+    const char *r = stock_fexit_setup(&t, &ops, machine.idt, targets);
+    CHECK(r && strcmp(r, "HOST TIMER") == 0);
+    CHECK(t.step == 3u && t.tested && t.passes && t.test_units >= 2u * STOCK_FEXIT_WAIT_UNITS);
+    stock_fexit_retire(&t);
+    CHECK(machine.reg[0x380 / 16] == 0u && machine.reg[0x320 / 16] == 0x100F0u);
+    return other_is_silent();
+}
+
 typedef struct {
     uint64_t pml4e0, pdpte3;
     unsigned reads;
@@ -746,6 +813,7 @@ int main(void)
     if (check_late_post()) return 1;
     if (check_spurious_first()) return 1;
     if (check_descheduled()) return 1;
+    if (check_other()) return 1;
     if (check_take()) return 1;
     if (check_apic_mode()) return 1;
     printf("stock forced exit setup: PASS\n");
