@@ -8,9 +8,17 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[372 · Eight and sixteen virtual processors](trials/372.md) — the joint tree of round 3 at `96f9dcd`. A look, no claim.** Windows runs on eight in one boot. On sixteen it does not reach its logon, because the board drops the interrupt of its disk.
+
+**[371 · Restart and SVM instructions on the first joint tree of round 4](trials/371.md) — at `7f2e7de3`. All seven fixture boots as declared.** Restart and power-off beside several processors by default.
+
 **[370 · A page-table walk on a page that the guest has executed](trials/370.md) — `fix/walk-on-exec-page` at `5f7a10de`. All three boots as declared.** Without the repair the board stops, with it the walk is served.
 
+**[369 · Why Windows did not restart in trial 363](trials/369.md) — draft #531 at `eafb7ea`. As declared.** The same image and disk, but `shutdown` with `/f`: Windows restarts.
+
 **[368 · Round 3 in Windows](trials/368.md) — the joint tree at `96f9dcd`. All twelve boots as declared, two of them judged by hand.** #536, #530, #548, #549 and #539 together, on one virtual processor and on four.
+
+**[367 · Windows restarts and switches off on the board](trials/367.md) — draft #531 at `eafb7ea`. All four boots as declared.** With one virtual processor and with four.
 
 **[366 · How often the stress fixture sees its rare case](trials/366.md) — the joint tree of round 3 at `96f9dcd`. All twelve boots as declared.** A boot of trial 365 did not show the case. It was chance: with the forced exit and without, each of the twelve shows it.
 
