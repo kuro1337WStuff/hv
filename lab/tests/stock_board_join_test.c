@@ -36,21 +36,28 @@ static int numbering(void)
 {
     memset(usable,0,sizeof usable);
     usable[2]=usable[4]=1;
-    CHECK(!stock_board_join_number(&smp,5,bindable,0));
+    stock_board_join_number(&smp,5,bindable,0);
     CHECK(smp.count==3 && smp.slot_of[0]==0 && smp.slot_of[1]==2 && smp.slot_of[2]==4);
     CHECK(smp.wait.count==3 && smp.wait.vcpu==smp.view && smp.wait.timekeeper==STOCK_VCPU_WAIT_NOBODY);
     CHECK(smp.world.count==3 && smp.world.vcpu==smp.world_vcpu && smp.world.editor==&smp.editor && smp.world.shoot==&smp.shoot);
     CHECK(smp.ops.ready==stock_kick_ipi_ready && smp.ops.send==stock_kick_send_nmi);
     /* No processor beside the first one. */
-    CHECK(!stock_board_join_number(&smp,1,bindable,0) && smp.count==1);
-    CHECK(!stock_board_join_number(&smp,0,bindable,0) && smp.count==1);
-    /* 254 vCPUs fit; one more is refused by name and nothing is written past the table. */
+    stock_board_join_number(&smp,1,bindable,0);
+    CHECK(smp.count==1);
+    stock_board_join_number(&smp,0,bindable,0);
+    CHECK(smp.count==1);
+    /* 254 vCPUs fit; one more processor gets none and nothing is written past the table. */
     memset(usable,1,sizeof usable);
-    CHECK(!stock_board_join_number(&smp,254,bindable,0) && smp.count==254 && smp.slot_of[253]==253);
     StockVcpu *const marker=(StockVcpu *)(uintptr_t)0x1234;
     smp.vcpu[0]=marker;
-    const char *stop=stock_board_join_number(&smp,255,bindable,0);
-    CHECK(stop && !strcmp(stop,"ACPI VCPU COUNT") && !smp.count && smp.vcpu[0]==marker);
+    for (uint32_t slots=254;slots<=255;++slots) {
+        stock_board_join_number(&smp,slots,bindable,0);
+        CHECK(smp.count==254 && smp.slot_of[253]==253 && smp.vcpu[0]==marker);
+    }
+    /* The limit is on vCPUs, not on slots. */
+    usable[7]=0;
+    stock_board_join_number(&smp,255,bindable,0);
+    CHECK(smp.count==254 && smp.slot_of[253]==254);
     return 0;
 }
 
@@ -62,7 +69,7 @@ static int join_two(void)
     memset(usable,0,sizeof usable);
     usable[2]=1;
     memset(&smp,0,sizeof smp);
-    if (stock_board_join_number(&smp,3,bindable,0)) return 0;
+    stock_board_join_number(&smp,3,bindable,0);
     memset(cpu,0xa5,sizeof cpu);
     stock_cpu_bind_first(&cpu[0],arena,HarnessXstateBytes,harness_xcr0);
     stock_cpu_bind_first(&cpu[1],arena,HarnessXstateBytes,harness_xcr0);

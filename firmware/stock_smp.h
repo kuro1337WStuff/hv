@@ -10,12 +10,14 @@
  * here: with HV_STOCK_SMP = 2 this file only holds the APs until the first
  * processor hands them over.
  *
- * Selection: HV_STOCK_SMP = 0 (default) compiles three empty hooks and the
- * image behaves as before. HV_STOCK_SMP = 1 admits and probes every
+ * Selection: HV_STOCK_SMP = 0 (build.cmd word `-smp`, and a compilation that
+ * does not name it) compiles three empty hooks: the board has one vCPU and
+ * starts no other processor. HV_STOCK_SMP = 1 admits and probes every
  * processor, then parks each AP. HV_STOCK_SMP = 2 does the same, but an
  * admitted and probed AP does not park: it holds until the first processor
- * hands it to the run loop (the join, below). Larger values are refused at
- * compile time.
+ * hands it to the run loop (the join, below); build.cmd builds the board that
+ * starts at the reset vector this way. Larger values are refused at compile
+ * time.
  *
  * Control flow with HV_STOCK_SMP non-zero:
  *  - stock_smp_reserve()   BSP, boot services live: parse MADT, allocate.
@@ -939,7 +941,8 @@ static inline int stock_smp_join(UINTN slot)
     return 1;
 }
 
-/** The released AP reports that it is in the first wait of its loop. */
+/** The released AP reports that it is in the first wait of its loop; for one
+ * that gets no vCPU the first processor writes it, so that nobody waits. */
 static inline void stock_smp_arrived(UINTN slot) { (void)_InterlockedExchange(&stock_smp.cpu[slot].arrived, 1); }
 
 /** What the fail-stop of a slot's processor left: StockSmpMark*. */

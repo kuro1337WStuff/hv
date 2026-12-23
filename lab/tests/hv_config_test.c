@@ -44,7 +44,7 @@ _Static_assert(HvCfgNoWire == 0x1000, "the bit of an image without the wire is n
  * the machine for its guest; an image with a fixture guest does not, except the
  * reset fixture (B1h to B5h). */
 #ifndef EXPECT_RESET
-#define EXPECT_RESET (EXPECT_FIX == 0 || EXPECT_FIX == 0x10 || EXPECT_FIX == 0x20 || EXPECT_FIX == 0x70 || EXPECT_FIX == 0x80 || \
+#define EXPECT_RESET (EXPECT_FIX == 0 || EXPECT_FIX == 0x10 || EXPECT_FIX == 0x11 || EXPECT_FIX == 0x20 || EXPECT_FIX == 0x70 || EXPECT_FIX == 0x80 || \
                       EXPECT_FIX > 0xb0)
 #endif
 _Static_assert(HV_GUEST_RESET == EXPECT_RESET, "whether the guest's reset is the machine's");

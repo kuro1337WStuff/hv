@@ -334,13 +334,14 @@ static void stock_uart_hex(UINT64 v)
  *   HV:CFG:V=<line layout, 1>:DEBUG=<HV_BUILD_DEBUG>:MASK=<components
  *   compiled in, HvCfg* bits>:DEF=<the default, HV_CFG_DEFAULT_MASK>:OPT=<1 /O1,
  *   2 /O2, 0 not stated>:FIX=<0 board at the reset vector; 1-5 fixture guest;
- *   10h clock fault; 20h disk fault; 31h, 32h TSC probe and its negative;
+ *   10h clock fault, 11h that of one of several vCPUs; 20h disk fault; 31h,
+ *   32h TSC probe and its negative;
  *   41h-43h multiprocessor fixture with a table-protocol fault; 51h-53h
  *   forced-exit guest, its negative and the one with the board's own timer
  *   dead; 70h observation of the processor start; 71h-74h multiprocessor
  *   fixture with start pages the board refuses; 80h changed DXE core
  *   (HV_CFG_FIXTURE)>:SMP=<HV_STOCK_SMP>
- * Bench has MASK=180h, DEF=100h: it adds profiling to release. The image
+ * Bench is release with bit 80h, the exit profile, in MASK. The image
  * name states the same switches (firmware\build.cmd). Nothing reads this
  * line back; it is never gated. */
 static void stock_config_line(void)

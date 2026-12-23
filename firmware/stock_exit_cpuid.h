@@ -50,6 +50,10 @@
  * SMM_CTL MSR, C001_0116h, does not exist (vol. 2 §15.30.3, p. 1071); the board
  * has no row for it on any machine and answers #GP (stock_exit_msr.h). */
 #define STOCK_CPU_TOPOLOGY_EXTENSIONS (1u<<22)
+/* Every bit of Fn8000_0001_ECX that a guest can read, but CmpLegacy, which
+ * several vCPUs add: the board's own and the machine's. stock_cpuid_take()
+ * takes no bit that is not here, and stock_svm_ud.h asserts on it. */
+#define STOCK_CPU_EXT_ECX_SHOWN (STOCK_CPU_EXT_ECX|STOCK_CPU_TOPOLOGY_EXTENSIONS)
 #define STOCK_CPU_EXT8_EBX_TAKEN  0x20000004u
 #define STOCK_CPU_EXT21_EAX_TAKEN 0x60014266u
 
@@ -128,7 +132,7 @@ static inline void stock_cpuid_take(const StockCpuidMachine *machine, StockCpuid
     for (unsigned i=0;i<StockCpuidTakenLeaves*4u;++i) to[i]=from[i];
     image->max_std=machine->max_std; image->max_ext=machine->max_ext; image->signature=machine->signature;
     image->topology=(machine->topology_ebx&0xffffu)!=0;
-    image->ext_ecx=machine->max_ext>=0x8000001eu ? machine->ext_ecx&STOCK_CPU_TOPOLOGY_EXTENSIONS : 0;
+    image->ext_ecx=machine->max_ext>=0x8000001eu ? machine->ext_ecx&(STOCK_CPU_EXT_ECX_SHOWN&~STOCK_CPU_EXT_ECX) : 0;
     image->ext8_ebx=machine->ext8_ebx&STOCK_CPU_EXT8_EBX_TAKEN;
     image->ext21_eax=machine->ext21_eax&STOCK_CPU_EXT21_EAX_TAKEN;
     for (unsigned i=0, caches=1, levels=1;i<StockCpuidListed;++i) {

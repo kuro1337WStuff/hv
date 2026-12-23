@@ -64,7 +64,8 @@ static int setup(void)
     if (harness_arena_cold(pages[0],arena)) return 0;
     memset(&smp,0,sizeof smp);
     memset(records,0,sizeof records); stock_smp.cpu=records; stock_smp.cpus=Slots;
-    if (stock_board_join_number(&smp,Slots,bindable,0) || smp.count!=Vcpus) return 0;
+    stock_board_join_number(&smp,Slots,bindable,0);
+    if (smp.count!=Vcpus) return 0;
     for (unsigned k=0;k<Vcpus;++k) stock_cpu_bind_first(&cpu[k],arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu[0],arena);
     vcpu[0].vmcb=pages[0];

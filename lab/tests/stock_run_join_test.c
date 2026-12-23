@@ -26,23 +26,23 @@ __declspec(dllimport) void __stdcall DeleteFiber(void *fiber);
 __declspec(dllimport) void __stdcall SwitchToFiber(void *fiber);
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
-enum { Slots=4 };
+enum { Slots=4, Most=255 }; /* Most: one processor more than a board has vCPUs */
 enum { NotRun=0, Held, Polls, Asleep, Parked, InGuest };
 
 static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
 static StockArena *const arena=(StockArena *)arena_bytes;
 static _Alignas(4096) UINT8 page0[EFI_PAGE_SIZE];
 static _Alignas(4096) UINT32 apic_page[1024]; /* the local APIC's register page */
-static StockSmpCpu records[Slots];
+static StockSmpCpu records[Most];
 static const UINT32 apic_ids[Slots]={4,9,20,7};
 static UINT8 *block;
 
 /* ---- the processors ---- */
-static void *fiber[Slots], *first;
+static void *fiber[Most], *first;
 static unsigned current;              /* slot of the processor that executes */
-static int where[Slots], absent[Slots], nmi[Slots];
-static UINT64 apic_base[Slots];       /* MSR 1Bh of each */
-static unsigned sends[Slots];         /* NMI messages by sender */
+static int where[Most], absent[Most], nmi[Most];
+static UINT64 apic_base[Most];        /* MSR 1Bh of each */
+static unsigned sends[Most];          /* NMI messages by sender */
 static void (*on_turn)(void);         /* before the others get a turn */
 
 static void executes(unsigned s)
@@ -56,7 +56,7 @@ static void give_back(int state) { where[current]=state; SwitchToFiber(first); }
 static void turn(void)
 {
     if (on_turn) on_turn();
-    for (unsigned s=1;s<Slots;++s) {
+    for (unsigned s=1;s<Most;++s) {
         if (absent[s]) continue;
         executes(s); SwitchToFiber(fiber[s]); executes(0);
     }
@@ -95,10 +95,10 @@ static int setup(void)
     harness_on_entry=0; harness_on_ramfb=0; harness_board=0; harness_script=0; harness_exits=0; harness_entries=0;
     harness_on_clock=0; harness_on_sleep=at_sleep; harness_on_park=at_park; harness_on_msr=at_msr;
     if (harness_arena_cold(page0,arena)) return 0;
-    const size_t bytes=(size_t)Slots*StockSmpCpuPages*EFI_PAGE_SIZE;
-    if (!block) block=VirtualAlloc(0,bytes,HARNESS_MEM_RESERVE|HARNESS_MEM_COMMIT,HARNESS_PAGE_READWRITE);
+    const size_t each=(size_t)StockSmpCpuPages*EFI_PAGE_SIZE;
+    if (!block) block=VirtualAlloc(0,Most*each,HARNESS_MEM_RESERVE|HARNESS_MEM_COMMIT,HARNESS_PAGE_READWRITE);
     if (!block) return 0;
-    memset(block,0,bytes);
+    memset(block,0,Slots*each); /* only one_too_many(), which runs once, uses the rest */
     memset(&stock_smp,0,sizeof stock_smp); memset(records,0,sizeof records);
     memset(&stock_board,0,sizeof stock_board); memset(&stock_board_smp,0,sizeof stock_board_smp);
 #if HV_WITH_EXIT_PROFILE
@@ -114,6 +114,7 @@ static int setup(void)
         if (fiber[s]) DeleteFiber(fiber[s]);
         fiber[s]=s ? CreateFiber(0,processor,(void *)(UINTN)s) : 0;
     }
+    for (unsigned s=Slots;s<Most;++s) absent[s]=1;
     stock_cpu_bind_first(&stock_bsp,arena,HarnessXstateBytes,harness_xcr0);
 #if HV_FORCED_EXIT /* as run_standalone_l2: before the join. The others do it in StockSmpRunAp */
     if (harness_fexit_start(&stock_bsp)) return 0;
@@ -356,17 +357,84 @@ static int board_refused(void)
     CHECK(setup());
     const char *stop=join(0xffffffffu);
     CHECK(stop && !strcmp(stop,"EXIT TABLE INCOMPLETE") && !stock_board.smp && StockNmiBoardStop);
+    CHECK(!said("HV:SMP:LEFTOUT:")); /* slot 1 was refused, but this board does not run */
     CHECK(where[2]==Held && where[3]==Held);
     turn();
     CHECK(where[1]==Held && where[2]==Parked && where[3]==Parked && !harness_entries);
     return 0;
 }
 
-/* Bring-up is off: one vCPU, no tables, and the run is the one-vCPU run. */
+/* Whether another processor was released when the line began: it prints too, so
+ * the line would be cut. */
+static int released_before_the_line;
+static void at_uart(const char *s)
+{
+    if (strcmp(s,"HV:SMP:LEFTOUT:VCPUS=")) return;
+    for (unsigned i=1;i<Slots;++i) released_before_the_line|=records[i].join!=0;
+}
+/* A processor without a vCPU is named in every image, whatever left it out, and
+ * a board that uses all of them says nothing. */
+static int left_out_is_said(void)
+{
+    static const char line[]="HV:SMP:LEFTOUT:";
+    CHECK(setup()); /* slot 1 was refused */
+    released_before_the_line=0; harness_on_uart=at_uart;
+    const char *const joined=join(HarnessVector5);
+    harness_on_uart=0;
+    CHECK(!joined && !released_before_the_line && times(line)==1 && said("HV:SMP:LEFTOUT:VCPUS=0000000000000003:CPUS=0000000000000004\r\n"));
+    CHECK(setup()); /* a silent one */
+    records[1].verdict=StockSmpAdmitted; records[1].pass=1; records[2].state=StockSmpAbandoned;
+    CHECK(!join(HarnessVector5) && times(line)==1 && said("HV:SMP:LEFTOUT:VCPUS=0000000000000003:CPUS=0000000000000004\r\n"));
+    CHECK(setup()); /* all four run one */
+    records[1].verdict=StockSmpAdmitted; records[1].pass=1;
+    CHECK(!join(HarnessVector5) && stock_board_smp.count==4 && !said(line));
+    CHECK(setup()); /* two more have an ID above 254, which the roster does not take */
+    records[1].verdict=StockSmpAdmitted; records[1].pass=1; stock_smp.census.unaddressable=2;
+    CHECK(!join(HarnessVector5) && times(line)==1 && said("HV:SMP:LEFTOUT:VCPUS=0000000000000004:CPUS=0000000000000006\r\n"));
+    CHECK(setup()); /* bring-up is off */
+    stock_smp.cpus=0; stock_smp.census.count=4; stock_smp.refusal="BSP NOT IN MADT";
+    CHECK(!join(HarnessVector5) && !stock_board.smp && times(line)==1);
+    CHECK(said("HV:SMP:LEFTOUT:VCPUS=0000000000000001:CPUS=0000000000000004:OFF=BSP NOT IN MADT\r\n"));
+    CHECK(setup()); /* off, and the machine has one processor: nobody is left out */
+    stock_smp.cpus=0; stock_smp.census.count=1; stock_smp.refusal="BSP NOT IN MADT";
+    CHECK(!join(HarnessVector5) && !stock_board.smp && !said(line));
+    CHECK(setup()); /* off before the tables were read: nobody knows */
+    stock_smp.cpus=0; stock_smp.census.count=0; stock_smp.refusal="BSP NOT IN MADT";
+    CHECK(!join(HarnessVector5) && !stock_board.smp && times(line)==1);
+    CHECK(said("HV:SMP:LEFTOUT:VCPUS=0000000000000001:CPUS=0000000000000000:OFF=BSP NOT IN MADT\r\n"));
+    CHECK(setup()); /* a machine with one processor */
+    stock_smp.cpus=1; stock_smp.census.count=1;
+    CHECK(!join(HarnessVector5) && !stock_board.smp && stock_board.ports.vcpus==1 && !said(line));
+    return 0;
+}
+
+/* 255 processors can run a vCPU and a board has 254: the last one is released,
+ * so that it does not poll for the rest of the boot, and parks; nobody waits
+ * for it and the board says so. Slots 4 to 253 count as arrived from the start. */
+static int one_too_many(void)
+{
+    const unsigned last=Most-1;
+    CHECK(setup());
+    for (unsigned s=0;s<Most;++s) {
+        records[s].apic_id=s; records[s].state=StockSmpDone; records[s].verdict=StockSmpAdmitted; records[s].pass=1;
+        records[s].arrived=s>=Slots && s!=last;
+    }
+    apic_base[last]=(UINTN)apic_page|0x800u; where[last]=NotRun; absent[last]=0;
+    fiber[last]=CreateFiber(0,processor,(void *)(UINTN)last);
+    stock_smp.cpus=Most;
+    CHECK(!join(HarnessVector5) && stock_board_smp.count==254 && stock_board_smp.slot_of[253]==253);
+    CHECK(stock_board.ports.vcpus==254 && stock_board.router.count==254); /* what the guest's ACPI tables and CPUID are made from */
+    CHECK(records[last].join && where[last]==Parked && where[1]==Asleep && where[2]==Asleep && where[3]==Asleep);
+    CHECK(times("HV:SMP:LEFTOUT:")==1 && said("HV:SMP:LEFTOUT:VCPUS=00000000000000FE:CPUS=00000000000000FF\r\n"));
+    DeleteFiber(fiber[last]); fiber[last]=0;
+    return 0;
+}
+
+/* Bring-up is off on a machine with one processor: one vCPU, no tables, and the run is the one-vCPU run. */
 static int alone(void)
 {
     CHECK(setup());
-    stock_smp.cpus=0;
+    stock_smp.cpus=0; stock_smp.census.count=1; stock_smp.refusal="BSP NOT IN MADT";
     CHECK(!join(HarnessVector5) && !stock_board.smp && stock_board.ports.vcpus==1);
     const char *stop=run_first();
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && !StockNmiBoardStop && where[2]==Held);
@@ -390,6 +458,8 @@ int main(void)
     CHECK(!other_apic(2,0x400));
     CHECK(!board_refused());
     CHECK(!alone());
-    puts("stock run join: PASS (every bindable processor released and in its first wait, none counted before it; a silent one and one with another APIC mode or base stop by name before an entry; a refused board parks them; one vCPU alone)");
+    CHECK(!left_out_is_said());
+    CHECK(!one_too_many());
+    puts("stock run join: PASS (every bindable processor released and in its first wait, none counted before it; a silent one and one with another APIC mode or base stop by name before an entry; a refused board parks them; one vCPU alone; the 255th processor parks and is said)");
     return 0;
 }

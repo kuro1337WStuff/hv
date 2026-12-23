@@ -17,7 +17,8 @@
  * one test that runs is of the fault: 1 to 3 stop by their name, 4 loses an
  * event, 5 keeps an interrupt request across an INIT, 6 leaves out a flush.
  * With /DHV_FAULT_REG=1 it is the loop of the image `wrongfault`, and the one
- * test is of an exception in real mode.
+ * test is of an exception in real mode. With /DHV_FAULT_CLOCK=2 it is the loop
+ * of the image `clock-fault-cross`, and the one test is of the late TSC.
  * With /DHV_APSTART_OBSERVE=1 it is the loop of the observation image of the
  * processor start.
  */
@@ -141,7 +142,7 @@ static int setup(unsigned vcpus)
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp);
     stock_smp.cpu=records; stock_smp.cpus=2; StockNmiBoardStop=0;
-    if (stock_board_join_number(&smp,vcpus,bindable,0)) return 0;
+    stock_board_join_number(&smp,vcpus,bindable,0);
     stock_cpu_bind_first(&cpu[0],arena,HarnessXstateBytes,harness_xcr0);
     stock_cpu_bind_first(&cpu[1],arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu[0],arena);
@@ -2420,6 +2421,27 @@ static int both_set_up(void)
     harness_serial[0]=0;
     return !stop;
 }
+static unsigned stopped_before_parked, stopped_after_parked;
+static void look_at_the_timer_stop(unsigned offset, UINT32 value)
+{
+    if (offset!=StockFexitInitialCount || value) return;
+    if (vcpu[1].words.state==StockVcpuParked) ++stopped_after_parked; else ++stopped_before_parked;
+}
+/* "Parked" says that the totals of a processor are final and that its timer is
+ * stopped: the first processor prints the ones and resets the machine on the
+ * other. So a processor writes the count of 0 before it says so. */
+static int timer_stopped_before_parked(void)
+{
+    CHECK(both_set_up());
+    stopped_before_parked=stopped_after_parked=0;
+    harness_processor=1; harness_on_apic_write=look_at_the_timer_stop;
+    const char *stop=run_second(NULL,0);
+    harness_processor=0; harness_on_apic_write=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && vcpu[1].words.state==StockVcpuParked);
+    CHECK(stopped_before_parked && !stopped_after_parked);
+    CHECK(!harness_apics[1].reg[StockFexitInitialCount/16] && (harness_apics[1].reg[StockFexitTimerLvt/16]&0x10000u));
+    return 0;
+}
 /* A lost interrupt is waited for and told twice in a run of the board, not
  * twice per processor. */
 static int losses_of_the_board(void)
@@ -2502,6 +2524,35 @@ static int counters_of_the_second(void)
     return 0;
 }
 
+/* The image clock-fault-cross: a program on vCPU 1 reads the TSC 250,000 ticks
+ * late, in both halves of the value. Its kernel and vCPU 0 read the board's. */
+static unsigned reader_cpl;
+static UINT64 clock_at_the_exit;
+static void read_the_tsc(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT8,0x4cb)=(UINT8)reader_cpl; }
+/* The entry behind the RDTSC. The exit that ends the script samples the board
+ * clock again, so afterwards it is too late to ask. */
+static void look_at_the_clock(unsigned n) { if (n==1) clock_at_the_exit=stock_clock_tsc_base(&board.clock); }
+static int second_clock_is_late(void)
+{
+    static const HarnessExit rdtsc[1]={{0x6e,0,0,2,read_the_tsc}};
+    for (unsigned k=0;k<2;++k) for (reader_cpl=0;reader_cpl<=3;reader_cpl+=3) {
+        CHECK(setup(2));
+        /* The borrow of the subtraction reaches EDX. */
+        vcpu[k].msr.slot[StockMsrSlotTscBias]=UINT64_C(0x5000000100)-stock_clock_tsc_base(&board.clock);
+        harness_on_entry=look_at_the_clock;
+        const char *stop=k ? run_second(rdtsc,1) : harness_run(&board,&cpu[0],&vcpu[0],rdtsc,1);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        const UINT8 *vmcb=vcpu[k].vmcb;
+        const UINT64 clock=clock_at_the_exit+vcpu[k].msr.slot[StockMsrSlotTscBias];
+        const UINT64 seen=vcpu[k].frame[2]<<32|FIELD(UINT64,Rax);
+        const int late=k==1 && reader_cpl==3;
+        CHECK(clock>>32==0x50 && seen==clock-(late ? 250000u : 0u) && FIELD(UINT64,Rax)<=0xffffffffu);
+        CHECK((strstr(harness_serial,"HV:FAULT:LAG:N=0000000000000001:")!=0)==late);
+        CHECK(!late || strstr(harness_serial,":VCPU=0000000000000001\r\n"));
+    }
+    return 0;
+}
+
 /* The WRMSR of the multiprocessor fixture's part 11: EFER with SVME and SCE by a
  * started vCPU in real mode. The #GP goes in at the WRMSR without an error code
  * (EVENTINJ bit 11), and EFER stays. The image `wrongfault` does neither. */
@@ -2578,6 +2629,11 @@ static int fault_stops(void)
 
 int main(void)
 {
+    if (HV_FAULT_CLOCK) {
+        CHECK(!second_clock_is_late());
+        puts("stock run smp: PASS (the image clock-fault-cross: a program on vCPU 1 reads a TSC 250000 ticks late, its kernel and vCPU 0 do not)");
+        return 0;
+    }
     if (HV_FAULT_REG) {
         CHECK(!fault_in_real_mode());
         puts("stock run smp: PASS (the image wrongfault gives a #GP in real mode an error code and keeps a bit of the refused value)");
@@ -2669,6 +2725,7 @@ int main(void)
     CHECK(!one_vcpu_behind_its_edge());
     CHECK(!own_edge_not_put_off());
     CHECK(!losses_of_the_board());
+    CHECK(!timer_stopped_before_parked());
 #if STOCK_HOLD_LINES
     CHECK(!lock_wait_of_a_timer_exit());
     CHECK(!longest_hold_is_named());
