@@ -633,6 +633,34 @@ static int volume_owner(void)
     return 0;
 }
 
+/* A store into a page the phase holds read and execute. The lazy owner serves
+ * it in plain 64-bit code. With TF set, or from a vCPU that is not in long
+ * mode, no owner takes it and the run stops by name at the first exit: nothing
+ * is stored, RIP stays and the page keeps its rights. */
+static int refused_store(void)
+{
+    static const char *const how[3]={"store in 64-bit code","store with TF","store before long mode"};
+    static UINT8 kept[4096];
+    const unsigned n=core?0:1;
+    const UINT64 base=MODULE_AT(n), entry=entry_of(n,base), page=entry&~0xfffull;
+    const char *stop;
+    for (unsigned k=0;k<3;++k) {
+        name=how[k]; CHECK(!phase()); place(n,base);
+        CHECK(!fetch(entry) && admitted(n,base));
+        memcpy(kept,dram+page,sizeof kept);
+        if (k==1) FIELD(UINT64,Flags)|=0x100;
+        if (k==2) { FIELD(UINT64,GuestEfer)=SVME; FIELD(UINT64,Cr0)=0x11; FIELD(UINT16,Cs+2)=0x49b; }
+        stop=store(page+0x20,entry);
+        CHECK(FIELD(UINT64,Rip)==entry && !memcmp(kept,dram+page,sizeof kept));
+        if (!k) { CHECK(!stop && rights(page)==7); continue; }
+        CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && strstr(serial,"HV:NPF:GPA=") && rights(page)==5);
+    }
+    name="store with TF into the PEI volume"; CHECK(!phase()); FIELD(UINT64,Flags)|=0x100;
+    stop=store(PEIFV_PAGE+8,PEIFV_PAGE+0x10);
+    CHECK(stop && !strcmp(stop,"SEALED PEIFV WRITE") && rights(PEIFV_PAGE)==5);
+    return 0;
+}
+
 /* A store from another page into the code of an admitted image, in a block with
  * a table of the pool: the page loses the right to execute and gets it back at
  * the next fetch of the phase, without a new comparison. */
@@ -724,7 +752,7 @@ int main(int argc, char **argv)
         printf("stock firmware images: PASS (dxe-core-changed: one code byte changed, refused for its content at three load addresses)\n");
         return 0;
     }
-    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || regranted()) return 1;
+    if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || regranted()) return 1;
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,
 #ifdef STOCK_STAGED_PINS
