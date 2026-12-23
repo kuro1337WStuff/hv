@@ -19,11 +19,7 @@
  * dxe-core-changed image, where only injected() runs. With /DHV_STOCK_SMP=1 or
  * /DHV_STOCK_SMP=2 the same cases run in the board with per-processor bring-up
  * or with several vCPUs compiled in, and with /DHV_STOCK_SMP=2
- * /DHV_APSTART_OBSERVE=1 in the observation image; that needs the EDK II headers
- * (/Ibuild\tools\edk2\MdePkg\Include /Ibuild\tools\edk2\MdePkg\Include\X64). */
-#if HV_STOCK_SMP
-#include <Uefi.h>
-#endif
+ * /DHV_APSTART_OBSERVE=1 in the observation image. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -37,7 +33,6 @@ enum { MEM_COMMIT=0x1000, MEM_RESERVE=0x2000, PAGE_NOACCESS=1, PAGE_READWRITE=4 
 #define HV_STOCK_UEFI 1
 #define HV_STOCK_DRAM 1
 #define HV_W01_FLASH_H /* staged flash loading: EFI protocols and build/w01_pin.h */
-#if !HV_STOCK_SMP
 #define EFI_PAGE_SIZE 4096
 #define FALSE 0
 #define TRUE 1
@@ -52,6 +47,25 @@ typedef int32_t INT32;
 typedef int64_t INT64;
 typedef struct EFI_BOOT_SERVICES EFI_BOOT_SERVICES;
 typedef struct EFI_SYSTEM_TABLE EFI_SYSTEM_TABLE;
+#if HV_STOCK_SMP
+/* What the bring-up headers name of UEFI, in place of the EDK II headers: only
+ * the members they use, and none of it is called here. */
+#pragma include_alias(<Uefi.h>, <stdint.h>)
+#define EFIAPI
+#define EFI_SUCCESS 0
+#define EFI_PAGE_SHIFT 12
+#define EFI_MEMORY_DESCRIPTOR_VERSION 1
+#define EFI_MEMORY_RUNTIME 0x8000000000000000ull
+#define MAX_UINT64 UINT64_MAX
+#define MAX_UINTN UINTPTR_MAX
+typedef UINTN EFI_STATUS;
+typedef UINT64 EFI_PHYSICAL_ADDRESS;
+typedef enum { AllocateAnyPages, AllocateMaxAddress } EFI_ALLOCATE_TYPE;
+typedef enum { EfiLoaderData=2 } EFI_MEMORY_TYPE;
+typedef EFI_STATUS (EFIAPI *EFI_ALLOCATE_PAGES)(EFI_ALLOCATE_TYPE type, EFI_MEMORY_TYPE kind, UINTN pages, EFI_PHYSICAL_ADDRESS *at);
+typedef struct { UINT32 Type; EFI_PHYSICAL_ADDRESS PhysicalStart; UINT64 VirtualStart, NumberOfPages, Attribute; } EFI_MEMORY_DESCRIPTOR;
+struct EFI_BOOT_SERVICES { EFI_ALLOCATE_PAGES AllocatePages; };
+struct EFI_SYSTEM_TABLE { UINTN NumberOfTableEntries; struct { UINT8 VendorGuid[16]; void *VendorTable; } *ConfigurationTable; };
 #endif
 
 static UINT64 test_msr(unsigned long index) { (void)index; return 0; }
