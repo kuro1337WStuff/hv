@@ -54,6 +54,18 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 381 · The benchmark on four virtual processors before the change of form](trials/381.md).** The starting value: 8,291,407 exits of a whole run. The next form of the hypervisor starts beneath the machine's own Windows, and the clock, the ports and CPUID no longer leave the guest there. It is in work and has not been booted.
+
+**[Trial 380 · A guest may change the mode of a running APIC timer](trials/380.md).** The repair of the stop in [trial 378](trials/378.md).
+
+**[Trial 379 · Five questions to VMware before the hidden breakpoints](trials/379.md).** VMware's nested SVM keeps to the rules that the board's own breakpoints need, as far as the image judges them. Nothing about a processor.
+
+**[Trial 377 · Several processors by default: the closing series](trials/377.md).** Ten of ten Windows boots on one, two and four processors under VMware. One boot of the same tree stopped later in trial 378. A failure rate of up to about one in four is not excluded.
+
+**[Trial 376 · Round 4 on one tree](trials/376.md).** Restart, power-off, the instructions of virtualization and the image without diagnostic answers, with Windows on four virtual processors. The closing series for several processors is [trial 377](trials/377.md).
+
+**[Trials 373 to 375](trials/373.md).** More of the machine's instructions for Windows; [three small repairs](trials/374.md) in the event fixture; and [VMware's two ports](trials/375.md), which a program without rights does not reach through the board.
+
 **[Trial 372 · Eight and sixteen virtual processors](trials/372.md).** Windows ran on eight in one boot. On sixteen the board drops the interrupt of the disk and Windows does not reach its logon; a repair is in preparation. The claim stays at four.
 
 **[Trial 364 · Instructions of virtualization](trials/364.md).** On the branch of #545 a program inside Windows gets the exception of a processor on which virtualization is off.

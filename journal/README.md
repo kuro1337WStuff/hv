@@ -8,6 +8,24 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[381 · The benchmark on four virtual processors before the change of form](trials/381.md) — round 4 at `0ab760a0`. All boots as declared.** The pair that stopped in 378 is valid, and the image with a late clock is refused. The starting value for the work on exits.
+
+**[380 · A guest may change the mode of a running APIC timer](trials/380.md) — `fix/apic-timer-mode` at `e3af61b8`. All three boots as declared.** Without the repair the fixture stops as Windows did in 378.
+
+**[379 · Five questions to VMware before the hidden breakpoints](trials/379.md) — `probe/analysis-looks` at `b7dad489`. All three boots as declared.** A breakpoint resumed with `RF` hits once, and the board needs a flush when it changes a translation. VMware offers no address masks.
+
+**[378 · Windows changes the mode of a running timer, and the board stops](trials/378.md) — round 4 at `765d1ebb`. Not as declared, ended after one boot on the board.** The model of the APIC refused a store that the manual allows. 380 has the repair.
+
+**[377 · Several processors by default: the closing series](trials/377.md) — round 4 at `765d1ebb`. All 21 boots as declared.** Ten of ten Windows boots on one, two and four processors.
+
+**[376 · Round 4 on one tree](trials/376.md) — the joint tree at `d9d7af9a`. All twelve boots as declared.** Windows on four virtual processors restarts, switches off, and gets the exceptions of a processor without virtualization.
+
+**[375 · A program without rights at VMware's two ports](trials/375.md) — `main` at `6723b1b1` and round 5's first part at `af111740`. All three boots as declared.** No such access reaches our code, and the program gets `#GP`.
+
+**[374 · Three small repairs in the event fixture](trials/374.md) — round 5's first part at `af111740`. Both boots as declared.** Page-table walks on executed pages, INVPCID and the permission for a port.
+
+**[373 · More of the machine's instructions for Windows](trials/373.md) — `feature/cpu-identity-4` at `611212eb`. All six boots as declared.** AES, SHA, GFNI, BMI1, BMI2, ADX, RDRAND and others give the right results on one virtual processor and on four.
+
 **[372 · Eight and sixteen virtual processors](trials/372.md) — the joint tree of round 3 at `96f9dcd`. A look, no claim.** Windows runs on eight in one boot. On sixteen it does not reach its logon, because the board drops the interrupt of its disk.
 
 **[371 · Restart and SVM instructions on the first joint tree of round 4](trials/371.md) — at `7f2e7de3`. All seven fixture boots as declared.** Restart and power-off beside several processors by default.
