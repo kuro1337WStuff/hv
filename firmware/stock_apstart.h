@@ -52,8 +52,9 @@
  *    not entered yet among them (stock_firmware_image_page). The audit does not
  *    count the record for a page of an admitted image (stock_npt_ownership.h).
  * Neither the address of an image nor the owner that split its block plays a
- * part. Not covered: data a disk command writes to a granted page, because the
- * board stores them without a nested fault.
+ * part. Data of a disk command would reach a granted page without a nested
+ * fault, because the board stores them; the board stops at such a command as
+ * long as the phase lasts (stock_disk_command_early, stock_uefi.h).
  *
  * All of it runs on the vCPU's own processor inside the board lock, after the
  * world stop (stock_npt_world.h). HV_STOCK_SMP >= 2 only; include after

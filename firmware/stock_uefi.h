@@ -148,6 +148,25 @@ _Static_assert(SF_LEAD_PAGES==STOCK_APSTART_PAGES && SF_AFTER_PEI==W01PeiFvGpa+W
                "apstart-pages asks for one page more than the limit, apstart-high for the page after the PEI volume, "
                "apstart-real for the one after the legacy hole");
 #endif
+
+/** Whether this nested page fault is a disk command of the guest while
+ * stock_firmware_phase() lasts: its store to the command register of the disk
+ * controller. The board copies the data of a command itself, so no store of it
+ * faults and no owner below would see an image change or a start page keep its
+ * right to execute.
+ *
+ * The pinned firmware gives none: its PEI volume has no disk driver (edk2
+ * 556dcfb4, OvmfPkg/OvmfPkgX64.fdf, FV.PEIFV), and it is the DXE phase that
+ * gives the controller its address. The other registers move no data and stay
+ * served. A store that names the register otherwise than by its own address in
+ * EXITINFO2 is no command either: stock_mmio_mov_exit() takes the register from
+ * there and compares it with the operand. Reads only. */
+static BOOLEAN stock_disk_command_early(UINT8 *vmcb, const StockBoard *board)
+{
+    const Q35PciConfig *pci=&board->ports.pci;
+    return (FIELD(UINT64,Info1)&2) && pci->ahci_bar && (pci->ahci_cmd&2u) &&
+           FIELD(UINT64,Info2)==(pci->ahci_bar&~0xfffull)+AHCI_PXCI && stock_firmware_phase(board->arena);
+}
 #endif
 
 /* Never interpret a guest-supplied address as a host pointer, or a generic
@@ -157,6 +176,9 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
 {
     StockArena *const arena=board->arena;
     { BOOLEAN done; const char *stop=stock_npf_gate(vmcb,arena,&v->npf_retry,&done); if (done) return stop; } /* stock_npt_ownership.h */
+#if HV_STOCK_SMP >= 2
+    if (stock_disk_command_early(vmcb,board)) return "DISK COMMAND BEFORE DXE CORE";
+#endif
     if (stock_mmio_mov_exit(vmcb,arena,&board->ports,&v->apic,frame,board->features,&v->mmio,&v->events)) {
 #ifdef HV_OUTER_NVME
         return stock_disk_report(); /* guest disk commands run inside this exit */

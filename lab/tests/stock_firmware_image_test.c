@@ -976,6 +976,48 @@ static int start_pages(void)
       CHECK(stops_as(start_fetch(Flat,base+0x10),"NESTED PAGE FAULT") && rights(base)==3 && !stock_apstart_grant_count); }
     return 0;
 }
+
+/* A disk command: the guest's MOV to the command register, the AHCI model, the
+ * board's block callback and the copy into guest memory. */
+#define ABAR 0xc1000000ull
+static UINT8 sector[512];
+static unsigned disk_calls;
+static StockDiskResult disk_rw(BOOLEAN write, uint64_t lba, uint32_t count, uint8_t *buf)
+{
+    if (write || lba || count!=1) return StockDiskError;
+    ++disk_calls; memcpy(buf,sector,sizeof sector);
+    return StockDiskOk;
+}
+/* mov [rax],ecx (89h) or mov ecx,[rax] (8Bh) on a register of the controller. */
+static const char *disk_access(UINT8 opcode, UINT32 reg, UINT32 value)
+{
+    FIELD(UINT8,0xd0)=2; FIELD(UINT8,0xd1)=opcode; FIELD(UINT8,0xd2)=0x08;
+    FIELD(UINT64,Rax)=ABAR+reg; frame[1]=value;
+    return exits(&vcpu,FINAL|(opcode==0x89?6:4),ABAR+reg,0x7fc60010ull);
+}
+static int disk_before_core(void)
+{
+    static const char STOP[]="DISK COMMAND BEFORE DXE CORE";
+    const UINT64 base=bases[1], to=0x7fb00000ull;
+    UINT8 *const list=dram+DATA+0x9000, *const table=dram+DATA+0xa000;
+    name="disk registers while the phase lasts"; CHECK(!phase());
+    memset(sector,0xa5,sizeof sector); memset(dram+to,0,sizeof sector); disk_calls=0;
+    memset(list,0,32); memset(table,0,0x100);
+    put32(list,5|(1u<<16)); put64(list+8,DATA+0xa000);
+    table[0]=0x27; table[1]=0x80; table[2]=0x25; table[7]=0x40; table[12]=1; /* READ DMA EXT, one sector */
+    put64(table+0x80,to); put32(table+0x8c,sizeof sector-1);
+    board.ports.pci.ahci_bar=(uint32_t)ABAR; board.ports.pci.ahci_cmd=6; board.ports.disk_rw=disk_rw;
+    CHECK(!disk_access(0x89,0x100,(UINT32)(DATA+0x9000)) && board.ports.ahci.pxclb==DATA+0x9000);
+    CHECK(!disk_access(0x8b,0x138,~0u) && !frame[1]);
+    name="disk command while the phase lasts";
+    CHECK(stops_as(disk_access(0x89,0x138,1),STOP) && !disk_calls && !board.ports.ahci.cmd_count && !dram[to]);
+    name="the same store with the controller's memory off"; board.ports.pci.ahci_cmd=0;
+    { const char *got=disk_access(0x89,0x138,1); CHECK(got && !stops_as(got,STOP) && !disk_calls); }
+    board.ports.pci.ahci_cmd=6;
+    name="disk command after the DXE core"; place_core(base); CHECK(!fetch(entry_of(core,base)));
+    CHECK(!disk_access(0x89,0x138,1) && disk_calls==1 && board.ports.ahci.last_ok && !memcmp(dram+to,sector,sizeof sector));
+    return 0;
+}
 #endif
 
 /* The shape rules one by one, and what the relocation table may say. */
@@ -1088,7 +1130,7 @@ int main(int argc, char **argv)
     }
     if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || regranted() || kept_rights() || image_pages() || audited()) return 1;
 #if HV_STOCK_SMP >= 2
-    if (start_pages()) return 1;
+    if (start_pages() || disk_before_core()) return 1;
 #endif
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,

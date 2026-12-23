@@ -286,6 +286,7 @@ Every other fetch of that phase ends the run, on any vCPU that is in long mode. 
 |---|---|
 | `DXE CORE CONTENT` | the firmware has named a DXE core, or the image has its content, and it is not the pinned core as the module record describes it |
 | `FIRMWARE FETCH BEFORE DXE CORE` | any other refused fetch of the phase |
+| `DISK COMMAND BEFORE DXE CORE` | with several virtual processors: the guest wrote the command register of the disk controller. The board copies a command's data into guest memory itself, so the write would not show in the nested table. The pinned firmware has no disk driver before the core |
 
 With several virtual processors some pages are executable without such a check: those a starting processor runs on before 64-bit mode ([`stock_apstart.h`](../firmware/stock_apstart.h)). While the phase lasts, a write to such a page takes its right to execute, so firmware code loaded over it is checked at its first instruction. A starting processor gets no page of a firmware image, and its store into a page of its own ends the run with `NESTED PAGE FAULT`.
 
