@@ -31,8 +31,10 @@
  *   SHADOW  a forced exit in a shadow comes back without it      INSIDE
  *   TPR     a forced exit under a raised TPR comes back with 0   INSIDE
  * The last three need a forced exit, so they need +forced-exit too. The one of
- * SHADOW needs it on the one instruction behind an STI or a MOV SS. When none
- * falls there, the negative prints NOTSHOWN for SHADOW like the other image.
+ * SHADOW needs it on the one instruction behind an STI or a MOV SS, where
+ * interrupts are not recognized (APM vol. 2 §15.21.5, physical p. 1019). When
+ * none falls there, the negative prints NOTSHOWN for SHADOW like the other
+ * image.
  *
  * Serial lines, one per part and never switched:
  *   HV:FEVT:<LOOP|INJECT|STEP|CLI|SHADOW|TPR>:<PASS|NOTSHOWN|FAIL:<reason>>

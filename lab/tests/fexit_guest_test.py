@@ -66,6 +66,7 @@ class Guest:
         self.irr = self.isr = 0
         self.cr8, self.cr2, self.dr6 = 0, 0, 0xffff0ff0
         self.tf = self.trap = self.shadow = False
+        self.completed = self.native = False               # the last instruction ended in the board; #DB is not intercepted
         self.armed, self.used = set(), set()
         self.behind, self.plain = behind, plain
         self.requested = self.held = False                 # the board's own timer; the entry in progress was held back
@@ -115,7 +116,7 @@ class Guest:
     def sample(self):
         """An exit that is not forced, and the entry behind it."""
         self.end_held('other')
-        self.left = self.plain
+        self.left, self.native = self.plain, False
         self.clock()
 
     def end_held(self, code):
@@ -155,7 +156,7 @@ class Guest:
         self.add('TF', self.tf)
         self.stale[self.part] += not self.edge
         self.end_held('60h')
-        self.requested = False
+        self.requested = self.native = False
         self.clock()
 
     def complete(self, injected):
@@ -291,7 +292,12 @@ class Guest:
             self.trap = False
             quiet = self.kind == QUIET and 'no DR6.BS in QUIET' in self.defects
             self.dr6 |= 0 if quiet or self.nth('no DR6.BS', 9) else 0x4000
+            completed, self.completed = self.completed, False
+            if self.native:                                # stock_exit_inject: not intercepted in this entry
+                self.deliver(1, address)
+                return
             self.sample()
+            self.native = not completed
             self.complete(True)
             if not self.nth('lost step', 20):
                 self.deliver(1, address)
@@ -352,12 +358,14 @@ class Guest:
             self.fault(14, address, 2)
         elif raw[:2] in (b'\x0f\xa2', b'\x0f\x31'):            # CPUID, RDTSC
             self.sample()
+            self.completed = True
             for which in (UC_X86_REG_RAX, UC_X86_REG_RDX) + ((UC_X86_REG_RBX, UC_X86_REG_RCX) if raw[1] == 0xa2 else ()):
                 self.reg(which, 0x5a5a5a5a)
             after = 2
         elif raw[:1] == b'\xec':                               # IN AL, DX
             assert self.reg(UC_X86_REG_RDX) == 0x3fd
             self.sample()
+            self.completed = True
             after = 1
         elif raw == b'\x44\x0f\x22\xc0':                       # MOV CR8, RAX
             self.cr8 = self.reg(UC_X86_REG_RAX)
@@ -465,6 +473,7 @@ def honest_run(text, names, behind=0, plain=0):
         assert guest.total(part, 'MET') == met, f'{late}: one forced exit per tick in the stretch of part {part}'
     assert all(ended == {'60h': 16} for ended in held[INJECT].values()), f'{late}: nothing else exits in INJECT'
     assert held[STEP][WAIT] == {'60h': 16}, f'{late}: nor in the held handler of a WAIT pass'
+    assert [sum(ended.values()) for ended in held[STEP].values()] == [16] * 3, f'{late}: one held entry in every pass'
     assert guest.to_dr6 == {21, 22}, f'the control is not the handler of trial 291: {guest.to_dr6}'
     return guest, held[STEP]
 

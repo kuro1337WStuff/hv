@@ -51,13 +51,19 @@ option casemap:none
 ;                      each trap. An interrupt that every entry with a #DB
 ;                      leaves pending can then be taken at a stepped
 ;                      instruction, with TF set, where the board ends its
-;                      interrupt window.
+;                      interrupt window. The entry that hands on a #DB the
+;                      board has intercepted does not intercept the next one
+;                      (stock_exit_inject), which the processor then delivers
+;                      itself: only 11 entries carry one of the 14 traps, and
+;                      one of the first 8 is held back.
 ;             WAIT alone does not depend on when the interrupt is taken, and so
 ;             says nothing about it.
 ;   4 CLI     32 ticks that expire in a stretch with IF = 0: none in it.
 ;   5 SHADOW  64 ticks in turn in a loop of STI; NOP; CLI and in one of MOV SS;
 ;             NOP. None may arrive at the instruction behind an STI or a MOV SS.
-;             Whether a forced exit falls on that one instruction is luck.
+;             A forced exit may never fall on that instruction: interrupts are
+;             not recognized in a shadow (p. 1019), and journal trial 291 saw
+;             none there. Then the part shows the tick only, and says NOTSHOWN.
 ;   6 TPR     32 ticks that expire while CR8 holds the class of their vector:
 ;             none before CR8 is lowered, one after it.
 ; In every part ticks = arms: none lost, none twice, none before the count has
@@ -392,6 +398,10 @@ step_pass:
     mov [r15+FX_KIND], rdx
     mov ecx, edx
     mov rdx, [r15+FX_HOLD]
+    cmp ecx, STEP_QUIET
+    jne step_hold
+    and edx, 7                  ; an entry that comes in every QUIET block
+step_hold:
     inc edx
     lea r8, FxDb
     call_board CALL_PASS
