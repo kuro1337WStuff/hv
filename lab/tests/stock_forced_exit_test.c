@@ -374,11 +374,14 @@ static int check_arm(void)
 
     /* 11a: printing took 20000 ns, up to 9020000. A deadline that fell due
      * meanwhile is late from the end of the print, one that was late before
-     * also by that part, and one behind the print as if there had been none. */
+     * also by that part, and one behind the print as if there had been none.
+     * The last three: another processor printed, and this one's reading is
+     * behind the end of the print or behind its start. */
     {
         static const struct { uint64_t armed, now, late; } rows[] = {
             { 9010000, 9020700, 700 }, { 8999000, 9020700, 1700 }, { 9020500, 9020700, 200 },
-            { 9020000, 9020700, 700 }, { 9000000, 9020700, 700 } };
+            { 9020000, 9020700, 700 }, { 9000000, 9020700, 700 },
+            { 9010000, 9015000, 0 }, { 8999000, 9015000, 1000 }, { 8999000, 8999500, 500 } };
         for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
             StockFexit p = {0};
             p.armed = rows[i].armed;
@@ -387,6 +390,22 @@ static int check_arm(void)
             CHECK(p.maxlate == rows[i].late);
             hit = stock_fexit_fired(&p, rows[i].now);
             CHECK(hit.late == rows[i].late);
+        }
+    }
+
+    /* 11b: the same print and the wait of an INTR exit for the board lock. Of
+     * the print only the part between the two readings is no wait: the whole
+     * of it, its rest when it began first, and what a reading behind the
+     * printer's leaves; nothing of a print before or behind the wait. */
+    {
+        static const struct { uint64_t from, to, wait; } rows[] = {
+            { 8999000, 9020700, 1700 }, { 9000050, 9020102, 102 }, { 8996700, 9016600, 3300 },
+            { 9005000, 9015000, 0 }, { 9030000, 9030500, 500 }, { 8990000, 8990400, 400 } };
+        for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
+            StockFexit p = {0};
+            stock_fexit_printed(&p, 9000000, 9020000);
+            stock_fexit_waited(&p, rows[i].from, rows[i].to);
+            CHECK(p.lockwait == rows[i].wait);
         }
     }
 

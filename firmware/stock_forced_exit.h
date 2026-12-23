@@ -300,12 +300,15 @@ static inline void stock_fexit_printed(StockFexit *s, uint64_t from, uint64_t to
 /** How long the armed deadline has passed at `now`, ns, without the part of
  * that time in which the lines of the run were last printed. A deadline that
  * fell due during the print is late from the end of the print; one that was
- * late before it keeps that lateness.
- * Precondition: s->armed <= now, and `now` is not before the last print. */
+ * late before it keeps that lateness. The print can be another processor's,
+ * whose readings of the clock may be ahead of `now`: only the part before
+ * `now` is taken out.
+ * Precondition: s->armed <= now. */
 static inline uint64_t stock_fexit_late(const StockFexit *s, uint64_t now)
 {
     const uint64_t from = s->armed > s->print_from ? s->armed : s->print_from;
-    return now - s->armed - (s->print_to > from ? s->print_to - from : 0u);
+    const uint64_t to = s->print_to < now ? s->print_to : now;
+    return now - s->armed - (to > from ? to - from : 0u);
 }
 
 /** The clock sample of an exit, any exit: if the timer is armed and its
@@ -325,12 +328,15 @@ static inline void stock_fexit_sampled(StockFexit *s, uint64_t now)
 /** An INTR exit whose interrupt was taken at `from`, before the board lock,
  * and whose clock sample under the lock is `to`: keep the longest such wait.
  * It is part of the lateness too and tells which part the lock had. Both are
- * the calling processor's own readings. Lines of the run printed in between
- * are no wait; their print ended before the sample. */
+ * the calling processor's own readings, so from <= to. Lines of the run
+ * printed in between are no wait. Another processor may have printed them and
+ * read the clock for it: of its print only the part between `from` and `to` is
+ * taken out, also when it began before `from`. */
 static inline void stock_fexit_waited(StockFexit *s, uint64_t from, uint64_t to)
 {
-    uint64_t wait = to - from;
-    if (s->print_from >= from) wait -= s->print_to - s->print_from;
+    const uint64_t first = s->print_from > from ? s->print_from : from;
+    const uint64_t last = s->print_to < to ? s->print_to : to;
+    const uint64_t wait = to - from - (last > first ? last - first : 0u);
     if (wait > s->lockwait) s->lockwait = wait;
 }
 
