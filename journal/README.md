@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[321 · The benchmark on four cores](trials/321.md) and [320 · on two](trials/320.md) — draft #513 at `3b68f54`.** The first valid pairs of Windows on several virtual processors: all 36 rows run, the clocks agree, and no processor disturbs another one's registers. One new row does not measure what its name says. Counts only.
+
+**[319 · The forced exit's benchmark pair](trials/319.md) — draft #515 at `b96610b`.** Not passed: one row of 25 is above its declared limit. The host was not quiet during that boot. The pair is repeated with stricter rules.
+
+**[318 · Windows with the forced exit on a quiet host](trials/318.md) — draft #515 at `b96610b`.** The repeat of 315: both boots end as declared, and the guest's clock keeps time.
+
 **[317 · The control pages lie in writeback memory](trials/317.md) — draft #516 at `8699d6b`.** The board now checks the memory type of the pages that VMRUN reads. Four boots of the firmware pass the check on this platform.
 
 **[316 · Windows on four cores from its normal disk](trials/316.md) — #504 at `7623ae1`.** Thirteen declared boots end as declared. Windows runs on four virtual processors with every rule enforced, held for five minutes, and its own event log lists processors 0 to 3.
