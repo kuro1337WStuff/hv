@@ -10,7 +10,7 @@ python lab/hv_queue.py run
 
 The default order is `l2`, `cpuid`, `npt-write`, `npt-remap`, `npt-cross`. To rebuild and run just two profiles: `python lab/hv_queue.py run --rebuild npt-write npt-remap`. Without `--rebuild`, the runner uses the already-built ISOs in `build/`. It freezes the ordered profiles and SHA-256 digests for this batch before asking Windows to launch the visible Hyper-V worker. Building and staging use the caller's existing privileges. No change to UAC, no service and no per-test approval. An operator must still authorize elevation when Windows requires it.
 
-From an x64 MSVC developer prompt, `python lab\host_tests.py` builds and runs every host test under `lab/tests` that needs no staged input, as the Host controls workflow does, and those of the run loop where their staged inputs are there; its docstring names what else it needs, and a new test file there fails the run until the runner lists it.
+From an x64 MSVC developer prompt, `python lab\host_tests.py` builds and runs every host test under `lab/tests` that needs no staged input, as the Host controls workflow does, and those of the run loop where their staged inputs are there. It runs several at a time, at most `--jobs N`; its docstring names what else it needs, and a new test file there fails the run until the runner lists it.
 
 ### Windows-visible core and SMT inventory (host only)
 

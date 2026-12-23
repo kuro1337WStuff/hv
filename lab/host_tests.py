@@ -10,7 +10,9 @@ an ISO-sized file there).
 
 It builds each test into a temporary directory, runs it from the repository
 root and prints one line per test. Some tests write their own files under
-build/.
+build/. Several tests run at a time, `--jobs N` of them (default: one per
+processor, at most 8). The lines come in the same order for every N. A test that
+reads what another one writes is in AFTER; no two others may share a file.
 
 Every file under lab/tests must be in one of its lists unless it is a header,
 assembly or data file (`.h`, `.asm`, `.json`); a file in none, or a listed file
@@ -30,9 +32,12 @@ Exit 77 from stock_xstate_test means this processor was refused admission: it
 is reported as refused, not as a pass, and it does not fail the run.
 
 Exit status: 0 if all ran tests passed; 1 if a test failed or did not build,
-or the lists and lab/tests disagree; 2 if the MSVC tools are not on PATH.
+or the lists and lab/tests disagree; 2 if the MSVC tools are not on PATH or the
+arguments are wrong.
 """
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import argparse
 import contextlib
 import io
 import os
@@ -41,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / 'lab' / 'tests'
@@ -133,8 +139,18 @@ STAGED_GUEST = {'stock_tsc_probe_loop_test.c': ROOT / 'firmware' / 'tsc_probe_gu
 XSTATE_ASM = ROOT / 'lab' / 'tests' / 'stock_xstate_roundtrip.asm'
 OPTICAL_REPLAY_SOURCE = 'optical_read10_replay.c'
 
-passed = refused = failed = 0
-skipped = 0
+# Each test here reads a file that the other one writes, and runs after it.
+AFTER = {
+    'event_fixture_replay.py': 'event_fixture_test.c',
+    'event_fixture_sti_replay.py': 'stock_lazy_shadow_test.c',
+    'stock_smp_tramp_disasm_test.py': 'stock_smp_tramp_test.c',
+    'stock_smp_tramp_emu_test.py': 'stock_smp_tramp_test.c',
+}
+# The longest test: started first, so that the others run beside it.
+LONGEST = 'smp_fixture_replay.py'
+
+passed = refused = failed = skipped = 0
+here = threading.local()  # .result: what the test on this thread reported
 
 
 def sh(cmd):
@@ -197,29 +213,60 @@ def last_line(text):
     return lines[-1] if lines else ''
 
 
-def report(name, status, detail='', output=''):
-    global passed, refused, failed
-    if status == 'ok':
-        passed += 1
-        print('%-8s%s' % ('ok', name) + (' (%s)' % detail if detail else ''), flush=True)
-    elif status == 'refused':
-        refused += 1
-        print('%-8s%s: %s' % ('refused', name, detail), flush=True)
-    else:
-        failed += 1
-        print('%-8s%s: %s' % ('FAIL', name, detail), flush=True)
-        for line in output.splitlines()[-20:]:
-            print('    ' + line, flush=True)
+def report(name, status, detail='', output='', cases_skipped=0):
+    """Keep the result of the test that runs on this thread. A test calls this
+    or finish() once, as its last step."""
+    here.result = (name, status, detail, output, cases_skipped)
 
 
 def finish(name, msg, out):
-    global skipped
     if msg is None:
         count = sum(int(n) for n in re.findall(r'^OK \([^)\n]*skipped=(\d+)', out, re.M))
-        skipped += count
-        report(name, 'ok', '%d cases skipped' % count if count else '')
+        report(name, 'ok', '%d cases skipped' % count if count else '', cases_skipped=count)
     else:
         report(name, 'FAIL', msg, out)
+
+
+def show(name, status, detail, output, cases_skipped, to):
+    """Count one result and print it to `to`."""
+    global passed, refused, failed, skipped
+    skipped += cases_skipped
+    if status == 'ok':
+        passed += 1
+        print('%-8s%s' % ('ok', name) + (' (%s)' % detail if detail else ''), file=to, flush=True)
+    elif status == 'refused':
+        refused += 1
+        print('%-8s%s: %s' % ('refused', name, detail), file=to, flush=True)
+    else:
+        failed += 1
+        print('%-8s%s: %s' % ('FAIL', name, detail), file=to, flush=True)
+        for line in output.splitlines()[-20:]:
+            print('    ' + line, file=to, flush=True)
+
+
+def run_all(tests, workers):
+    """Run `tests`, a list of (name, function, arguments), `workers` at a time and show their results in
+    the order of the list. A test in AFTER must stand behind the one it needs: workers take the tests in
+    that order, so the one waited for has always been taken before. LONGEST needs none."""
+    futures = {}
+
+    def run(name, function, args):
+        if name in AFTER:
+            futures[AFTER[name]].result()
+        here.result = None
+        function(name, *args)
+        return here.result or (name, 'FAIL', 'reported no result', '', 0)
+
+    order = [name for name, _, _ in tests]
+    for name, needed in AFTER.items():
+        if name in order and needed not in order[:order.index(name)]:
+            raise SystemExit('%s must run after %s' % (name, needed))
+    to = sys.stdout  # test_image_strings redirects sys.stdout while others are shown
+    with ThreadPoolExecutor(workers) as pool:
+        for test in sorted(tests, key=lambda test: test[0] != LONGEST):
+            futures[test[0]] = pool.submit(run, *test)
+        for name in order:
+            show(*futures[name].result(), to)
 
 
 def test_c(name, tmp, cl):
@@ -262,7 +309,7 @@ def test_amd_vi_firmware_flags(name, tmp):
 
 def run_event_steps(name, tmp, image):
     src = TESTS / name
-    guest_obj = tmp / 'event_guest.obj'
+    guest_obj = tmp / (Path(name).stem + '-guest.obj')
     msg, out = assemble(EVENT_GUEST, guest_obj)
     if msg is None:
         msg, out, _ = build_and_run(name, tmp)
@@ -370,6 +417,17 @@ def test_py_script(name, tmp):
     finish(name, msg, out)
 
 
+def test_py_module(name, tmp):
+    msg, out = ok_run([sys.executable, '-B', '-m', 'unittest', 'lab.tests.' + Path(name).stem], 'run')
+    finish(name, msg, out)
+
+
+def test_powershell(name, tmp):
+    cmd = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(TESTS / name)]
+    msg, out = ok_run(cmd, 'run')
+    finish(name, msg, out)
+
+
 def test_image_strings(name, tmp):
     msg, out = ok_run([sys.executable, '-B', str(TESTS / name)], 'run')
     if msg is None:
@@ -416,6 +474,11 @@ SPECIAL = [
 
 def main():
     global failed
+    parser = argparse.ArgumentParser(description='Run the host tests under lab/tests.')
+    parser.add_argument('--jobs', type=int, default=min(8, os.cpu_count() or 1), help='tests to run at a time')
+    jobs = parser.parse_args().jobs
+    if jobs < 1:
+        parser.error('--jobs must be at least 1')
     sys.stdout.reconfigure(errors='replace')
     missing_tools = [tool for tool in ('cl', 'ml64', 'dumpbin') if shutil.which(tool) is None]
     if missing_tools:
@@ -449,35 +512,14 @@ def main():
 
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
-        for t in C_O2:
-            name = t + '_test.c'
-            if name in present:
-                test_c(name, tmp, CL)
-        for name, func in SPECIAL:
-            if name in present:
-                func(name, tmp)
-        for name in STAGED:
-            if name in present and not missing_inputs(name):
-                test_staged(name, tmp)
-        for t in C_PLAIN:
-            name = t + '_test.c'
-            if name in present:
-                test_c(name, tmp, CL_PLAIN)
-        for t in PY_SCRIPTS:
-            name = t + '.py'
-            if name in present:
-                test_py_script(name, tmp)
-        for t in PY_MODULES:
-            name = t + '.py'
-            if name in present:
-                msg, out = ok_run([sys.executable, '-B', '-m', 'unittest', 'lab.tests.' + t], 'run')
-                finish(name, msg, out)
-        for t in POWERSHELL:
-            name = t + '.ps1'
-            if name in present:
-                cmd = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(TESTS / name)]
-                msg, out = ok_run(cmd, 'run')
-                finish(name, msg, out)
+        tests = ([(t + '_test.c', test_c, (tmp, CL)) for t in C_O2]
+                 + [(name, function, (tmp,)) for name, function in SPECIAL]
+                 + [(name, test_staged, (tmp,)) for name in STAGED if not missing_inputs(name)]
+                 + [(t + '_test.c', test_c, (tmp, CL_PLAIN)) for t in C_PLAIN]
+                 + [(t + '.py', test_py_script, (tmp,)) for t in PY_SCRIPTS]
+                 + [(t + '.py', test_py_module, (tmp,)) for t in PY_MODULES]
+                 + [(t + '.ps1', test_powershell, (tmp,)) for t in POWERSHELL])
+        run_all([test for test in tests if test[0] in present], jobs)
 
         for stem in sorted({case for case, _ in HOST_CASES} - built):
             failed += 1
