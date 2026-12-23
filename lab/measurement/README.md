@@ -174,7 +174,7 @@ smallest batch then takes longer than 40 ms. Estimates from the kept rows, not m
 Windows needed 27 to 32 s to the program's start in most kept boots and 213 s in the slowest. The slowest boot, the
 last line and 15 s of holding make 454 s, so a runner limit of 600 s fits a board with two vCPUs. In that last case
 batches are longer than 1 s and the tools refuse the run anyway ([Batch length](#clock-checks)). A helper that never
-answers ends the run after `g_timeout_ms` (5 s) and does not use up the limit.
+answers ends the run after two waits of `g_timeout_ms` (5 s each) and does not use up the limit.
 
 **Late wake-ups.** A few late wake-ups do not show in a batch time, so `ipi_wake_pingpong` times every round with
 one `QueryPerformanceCounter` read, which is part of the unit. Its line ends with `round_max_ticks=`,
@@ -184,7 +184,10 @@ the bound) and `round_result=ok` or `late`. The bound of 1 ms lies between two t
 thread whose wake-up got lost and that waits for the next clock interrupt of Windows waits up to about 15 ms. What a round
 between two processors takes above the hypervisor has not been measured; if most rounds are late, the board is slow and
 the bound says nothing about single ones. A late round does not fail the run, because the host can also have taken
-the processor away: compare the count with the control's.
+the processor away: compare the count with the control's. The count alone does not find a lost wake-up: on a busy host
+without the hypervisor, three runs of the row had 14, 194 and 76 late rounds, and a run in which one round in 20,000
+was made 15 ms late had 22. The clock read weighs more above the hypervisor: in trial 299 one `qpc_read` took 2.98 µs
+there and 15 ns in the control.
 
 The tools show the late rounds of both arms in four places, and show nothing new for logs without the fields:
 
@@ -262,7 +265,10 @@ hypervisor writes 1 there, which is nested paging alone. The rest is the hypervi
 *Does not prove:* anything about YMM or upper vector state, debug registers, segment bases or other state
 that is not listed here; which side lost a value, because Windows also saves and restores these registers
 when it switches threads; and a clean result does not show that a mix-up would be found on this board. The host
-test shows that the loop reports one changed bit of each of the four kinds.
+test shows that the loop reports one changed bit of each of the four kinds. At the loop's own RDTSC and CPUID exits
+RAX, RBX, RCX and RDX are not covered: CPUID writes all four and RDTSC writes EDX:EAX (APM vol. 3, 24594 rev. 3.39,
+physical pages 1498 and 1769), so the loop keeps their values on the stack across both. A mix-up of RBX or RCX at an
+RDTSC exit is therefore not seen there. At an exit during the rounds the four hold values that are compared.
 
 `mem_random_chase` and `timer_wait_500us` run after all the rows that were there before them, whose names,
 indices and order are unchanged, so their results stay comparable, with two qualifications. `process_spawn` starts `hvbench.exe` itself, and the program grew with the two rows. Built with `cl` 19.50.35729 it is 1,024 bytes larger on disk than at revision 87511b0 (virtual sizes: `.text` +1,056 bytes, `.rdata` +128, `.data` +160, `.pdata` +48, `.reloc` +24), with the same image size in memory and the same imports, so a `process_spawn` difference across this revision is between two slightly different child programs. The assembly loops of `cpuid_leaf0`, `cpuid_leaf1`, `rdtsc_lfence` and `rdtscp` moved by the same 1,056 bytes and now start at another offset within a 64-byte line; whether that changes their times was not measured. The five processor rows made the program larger again; by how much, and what it changes, was not measured. The whole-run totals of a profile
@@ -288,7 +294,8 @@ the handle, flushing before reads; each read checks the block index. Closing the
 read row or at program exit deletes the scratch file. `FILE_FLAG_WRITE_THROUGH` is not set.
 A failed child launch, wait, exit status or thread handoff stops that row and fails the run.
 
-**Waits between threads.** Every wait for a helper thread or a killed child ends after 5 s. A helper that has
+**Waits between threads.** Every wait for a helper thread or a killed child ends after 5 s. A row can need two of them,
+one for an answer and one for the helper's end, and then fails after about 10 s. A helper that has
 not ended 5 s after it was told to is stuck, for example because its wake-up got lost. Its row is then
 `status=skipped reason=helper_stuck`, no further row starts, and the run ends with `result=FAIL`, its end markers
 included. The program writes `HVBENCH_ROW v=1 workload=<name> index=<N>` and flushes it to disk before each row's
