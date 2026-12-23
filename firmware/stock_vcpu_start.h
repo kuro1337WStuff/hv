@@ -57,13 +57,14 @@ static inline int stock_vcpu_nmi_image(UINT64 image) { return ((image>>8)&7u)==S
  *  - a TLB flush, because the paging mode changes (§15.16);
  *  - npf_retry, last_ep, rep: they compare the next fault with the last one,
  *    and execution does not go on from there;
- *  - halted, and the record's init_req.
+ *  - halted, pre_long, and the record's init_req.
  * Left as they are: the software MSRs with the TSC bias, G_PAT and the MSRs
  * the VMCB holds, and the extended-state image (Table 14-1: not modified);
  * the VINTR, IRET and CR8-write intercepts and `policy`, which every entry
  * and exit writes anew; EXITINTINFO, which every #VMEXIT writes before
  * anything reads it; run, mmio, port, lazy and the profile, which are
- * diagnostics.
+ * diagnostics; the pages granted to this vCPU before 64-bit mode
+ * (stock_apstart_pages.h), which count for the whole boot.
  * v->events has had its stock_event_init(): the feature word is taken from
  * it. */
 static inline void stock_vcpu_apply_init(StockVcpu *v, StockSmpIpiVcpu *record, unsigned index,
@@ -83,16 +84,27 @@ static inline void stock_vcpu_apply_init(StockVcpu *v, StockSmpIpiVcpu *record, 
     v->npf_retry.pending=0;
     v->last_ep=0; v->rep=0;
     v->halted=0;
+#if HV_STOCK_SMP >= 2
+    v->pre_long=0;
+#endif
     record->init_req=0;
 }
 
 /** Load the start state of the accepted STARTUP of `record` into vCPU `v`,
  * which is in the INIT state: real mode at vector << 12
  * (stock_smp_vmcb_sipi_state()), and record it as started (the router's
- * send has stored the same life already). */
+ * send has stored the same life already). From here to its first 64-bit code
+ * the vCPU may execute pages nobody has executed (StockVcpu.pre_long); the
+ * writes counted for that begin at zero, its pages do not. */
 static inline void stock_vcpu_apply_startup(StockVcpu *v, StockSmpIpiVcpu *record)
 {
     stock_smp_vmcb_sipi_state(v->vmcb,record->startup_vector);
+#if HV_STOCK_SMP >= 2
+    v->pre_long=1; v->start_flips=0;
+#if HV_APSTART_OBSERVE
+    v->start_steps=v->start_lines=0;
+#endif
+#endif
     record->life=StockVcpuStarted;
     record->startup_req=0;
 }

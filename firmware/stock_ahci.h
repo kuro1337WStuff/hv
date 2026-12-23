@@ -24,6 +24,10 @@ typedef struct {
     uint32_t pxis, pxie, pxcmd, pxtfd, pxsig, pxssts, pxsctl, pxserr, pxci;
     uint32_t last_cmd, last_ok, last_lba_lo, last_lba_hi, last_count, cmd_count, cmd_fail;
 } AhciState;
+/** Offset of PxCI of port 0, the command register: a store there runs the
+ * commands of its set bits, and nothing else in this model touches guest memory
+ * or the backing device. */
+#define AHCI_PXCI 0x138u
 #define AHCI_BOUNCE_BYTES 65536u
 __declspec(align(4096)) static uint8_t ahci_bounce[AHCI_BOUNCE_BYTES];
 /** Set when the callback returned StockDiskLost: the backend still owns
@@ -215,7 +219,7 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
         else if (off==0x12c) v=a->pxsctl;
         else if (off==0x130) v=a->pxserr;
         else if (off==0x134) v=0u;
-        else if (off==0x138) v=a->pxci;
+        else if (off==AHCI_PXCI) v=a->pxci;
         *value=v; return 1;
     }
     uint32_t v=*value;
@@ -236,7 +240,7 @@ static int stock_ahci_mmio(AhciState *a, Q35PciConfig *pci, StockDiskRw rw, Q35L
     } else if (off==0x120) a->pxtfd=v;
     else if (off==0x12c) a->pxsctl=v;
     else if (off==0x130) a->pxserr &= ~v;
-    else if (off==0x138) {
+    else if (off==AHCI_PXCI) {
         uint32_t bits=v;
         a->pxci|=bits;
         for (unsigned slot=0; slot<32 && bits; ++slot) {

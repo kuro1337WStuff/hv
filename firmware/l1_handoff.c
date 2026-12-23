@@ -328,7 +328,9 @@ static void stock_uart_hex(UINT64 v)
  *   10h clock fault; 20h disk fault; 31h, 32h TSC probe and its negative;
  *   41h-43h multiprocessor fixture with a table-protocol fault; 51h-53h
  *   forced-exit guest, its negative and the one with the board's own timer
- *   dead; 80h changed DXE core (HV_CFG_FIXTURE)>:SMP=<HV_STOCK_SMP>
+ *   dead; 70h observation of the processor start; 71h-74h multiprocessor
+ *   fixture with start pages the board refuses; 80h changed DXE core
+ *   (HV_CFG_FIXTURE)>:SMP=<HV_STOCK_SMP>
  * Bench has MASK=80h, DEF=0: it adds profiling to release. The image
  * name states the same switches (firmware\build.cmd). Nothing reads this
  * line back; it is never gated. */
