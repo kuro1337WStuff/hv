@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[303 · Firmware code admitted by content](trials/303.md) — draft #506 at `ddadf30`.** Nine declared boots end as declared. On `main` a DXE core with one changed byte fails its check and still runs to the boot manager; on the branch the same change stops the run before the core executes. Windows with one vCPU boots on three images of the branch. Not shown: the core at the address it has with several processors.
+
 **[302 · Windows on four vCPUs, an observation](trials/302.md) — draft #499 at `d13ad4f`.** Two declared boots end as declared: Windows starts all three further vCPUs, reaches its logon script and holds for 60 s and 300 s. Not shown: an image that enforces its limits and checks the firmware's DXE core, and work on all four vCPUs.
 
 **[301 · Injected events under a stream of kicks](trials/301.md) — draft #498 at `38909f4`.** Eight declared boots end as declared. 45,392 injected steps and NMIs arrive once each, and a kick had ended 314 of those entries. Not shown: external interrupts, faults with an error code, and a processor without an outer hypervisor.
