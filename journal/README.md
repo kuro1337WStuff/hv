@@ -8,6 +8,18 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[388 · The matched arm: the slower start belongs to the hypervisor arm](trials/388.md) — no image.** The VM of trials 386 and 387 without the hypervisor. Its start is quicker, and exits do not explain the difference.
+
+**[387 · Windows reaches its desktop on the in-place form](trials/387.md) — `feature/inplace` at `ccddfcb0`.** Windows 10 starts from its own boot manager on one processor and names no hypervisor. No exit from the logon on but those of our own requests. The hidden log port made Windows give the port up, so the log went silent.
+
+**[386 · Windows starts on the in-place form, and the log goes silent](trials/386.md) — `feature/inplace` at `ccddfcb0`. Not as declared.** The first operating system on the in-place form. Nothing stops, but the wire lines do not come.
+
+**[385 · The fixture again, on the loader that starts Windows](trials/385.md) — `feature/inplace` at `ccddfcb0`.** One boot, as declared.
+
+**[384 · The in-place form passes its fixture](trials/384.md) — `feature/inplace` at `d727042c`.** Nine boots as declared: the fixture finds nothing changed but virtualization switched off, and eight faulty images stop by name.
+
+**[383 · A running machine is taken in place for the first time](trials/383.md) — `feature/inplace` at `824b403c`. Five of nine as declared.** The entry works. One register that the processor does not offer answered differently.
+
 **[382 · Three looks before a running machine is taken in place](trials/382.md) — `probe/inplace-looks` at `cddc7cd0`. Two of four boots as declared; the rule for the log was too narrow for the other two.** A guest gets the machine's own interrupts without a loss, and VMware offers an AMD IOMMU.
 
 **[381 · The benchmark on four virtual processors before the change of form](trials/381.md) — round 4 at `0ab760a0`. All boots as declared.** The pair that stopped in 378 is valid, and the image with a late clock is refused. The starting value for the work on exits.
