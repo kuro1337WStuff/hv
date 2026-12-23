@@ -124,23 +124,19 @@ static int clauses(void)
     CHECK(report(&r,Fetch,1,Ro).outcome==StockNpfMaterialize);
     look(&r,Rw); look(&r,Ro);
     CHECK(report(&r,Fetch,1,Ro).outcome==StockNpfTerminal);
-    /* A fetch from an absent page: writable first, executable second. */
+    /* A leaf that changed and still refuses is answered once more. */
     cold(&r);
     CHECK(report(&r,Fetch,0,Gone).outcome==StockNpfMaterialize);
     look(&r,Rw);
     CHECK(report(&r,Fetch,1,Rw).outcome==StockNpfMaterialize);
     look(&r,Rx);
     CHECK(report(&r,Fetch,1,Rx).outcome==StockNpfFlushResume);
-    /* Another vCPU mapped the absent page before the report was looked at: no
-     * owner is asked with it, and that is done once. */
+    /* Another vCPU mapped the absent page before the report was looked at: the
+     * leaf grants a write, and a fetch is for the owners to refuse. */
     cold(&r); ++epoch;
-    CHECK(is(report(&r,Fetch,0,Rw),StockNpfCacheMiss,StockNpfFlushResume));
-    look(&r,Rw);
-    CHECK(is(report(&r,Fetch,1,Rw),StockNpfCacheMiss,StockNpfMaterialize));
-    cold(&r);
-    CHECK(report(&r,Fetch,0,Rw).outcome==StockNpfFlushResume);
-    look(&r,Rw);
-    CHECK(is(report(&r,Fetch,0,Rw),StockNpfCacheMiss,StockNpfTerminal));
+    CHECK(is(report(&r,Write,0,Rw),StockNpfSpurious,StockNpfFlushResume));
+    cold(&r); ++epoch;
+    CHECK(is(report(&r,Fetch,0,Rw),StockNpfCacheMiss,StockNpfMaterialize));
     /* A write and a fetch at one address and RIP are two faults. */
     cold(&r);
     CHECK(report(&r,Write,1,Ro).outcome==StockNpfMaterialize);
@@ -220,8 +216,7 @@ static int bound(void)
         cold(&r); ++epoch; /* the first entry unknown: one answer more */
         memset(known,0,sizeof known);
         const unsigned row=set ? longest_row(&r,access,every,6) : longest_row(&r,access,owners,4);
-        /* A leaf that is present grants a read: no report of one comes late. */
-        CHECK(row==(set ? 8u : 6u)-(access==Read));
+        CHECK(row==(set ? 7u : 5u));
     }
     return 0;
 }
@@ -249,16 +244,18 @@ static int order(unsigned variant, UINT64 seed, unsigned vcpus)
 {
     static Vcpu v[4];
     state=seed*0x9e3779b97f4a7c15ull+variant+1; for (unsigned i=0;i<8;++i) (void)rnd();
-    epoch=0; page=rnd()%4 ? Rw : Gone;
+    epoch=0;
+    /* An absent page is read and written only: no owner makes it executable. */
+    const unsigned hole=variant!=NeverGrants && rnd()%4==0;
+    page=hole ? Gone : Rw;
     /* The image owner takes execute away with every write; after the lazy one
      * the page stays writable and executable and nothing is lost any more. */
     const unsigned lazy=rnd()%4==0;
     for (unsigned k=0;k<vcpus;++k) {
         memset(&v[k],0,sizeof v[k]);
-        v[k].access=k==0 ? Fetch : rnd()%2 ? Write : Fetch;
+        v[k].access=hole ? (rnd()%2 ? Write : Read) : k==0 ? Fetch : rnd()%2 ? Write : Fetch;
         v[k].r.tables=&epoch; v[k].entry=page; look(&v[k].r,page); v[k].in=1;
     }
-    if (variant==NeverGrants) page=Rw;
     for (unsigned n=0;n<4000;++n) {
         Vcpu *a=&v[rnd()%vcpus];
         const int planted=a==&v[0] && variant!=Honest; /* vCPU 0 meets the defect */
@@ -269,7 +266,7 @@ static int order(unsigned variant, UINT64 seed, unsigned vcpus)
             const unsigned need=a->access==Write ? 2u : a->access==Fetch ? 4u : 1u;
             if ((a->entry&need) && !(planted && variant==FaultsAlways)) { /* done: it goes on elsewhere and comes back */
                 a->r.pending=0; a->row=0; a->entry=page; look(&a->r,page);
-                if (a!=&v[0] || variant==Honest) a->access=rnd()%2 ? Write : Fetch;
+                if (a!=&v[0] || variant==Honest) a->access=rnd()%2 ? Write : hole ? Read : Fetch;
                 continue;
             }
             a->p=a->entry&1; a->in=0; ++faults;
@@ -280,7 +277,7 @@ static int order(unsigned variant, UINT64 seed, unsigned vcpus)
         if (a->r.reports>1 && (a->r.seen&0xf)==StockNpfSeenLost) { ++lost; a->row=1; } else ++a->row;
         if (got.outcome==StockNpfTerminal) {
             if (!planted) { fprintf(stderr,"variant %u seed %llu: vCPU %u stopped, seen %llx\n",variant,(unsigned long long)seed,(unsigned)(a-v),(unsigned long long)a->r.seen); return 1; }
-            if (a->row>(variant==NeverGrants ? 3u : 7u)) { fprintf(stderr,"variant %u seed %llu: stop at report %u\n",variant,(unsigned long long)seed,a->row); return 1; }
+            if (a->row>(variant==NeverGrants ? 3u : 6u)) { fprintf(stderr,"variant %u seed %llu: stop at report %u\n",variant,(unsigned long long)seed,a->row); return 1; }
             if (a->row>latest[variant]) latest[variant]=a->row;
             ++stops;
             return 0;

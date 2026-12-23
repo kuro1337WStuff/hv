@@ -1187,9 +1187,10 @@ static int grants_and_faults(void)
     return 0;
 }
 
-/* Two vCPUs fetch from one absent page of the legacy hole. The other one's
- * fault has mapped it, writable, when this report is looked at: no owner takes
- * a not-present report of a page that is present. */
+/* Two vCPUs touch one absent page of the legacy hole, and the other one's fault
+ * has mapped it, writable, when this report is looked at. A write is resumed. A
+ * fetch stops the board, as it does with one vCPU: no owner makes a page of the
+ * hole executable. */
 #define HoleGpa UINT64_C(0xa0000)
 static void other_maps_the_hole(void)
 {
@@ -1199,13 +1200,23 @@ static void other_maps_the_hole(void)
 }
 static int mapped_after_the_report(void)
 {
-    static const HarnessExit script[2]={{0x400,(UINT64_C(1)<<32)|0x14,HoleGpa,0,at_fault_rip},
-                                        {0x400,(UINT64_C(1)<<32)|0x15,HoleGpa,0,at_fault_rip}};
+    static const HarnessExit write[1]={{0x400,(UINT64_C(1)<<32)|6,HoleGpa,0,at_fault_rip}};
+    static const HarnessExit fetch[2]={{0x400,(UINT64_C(1)<<32)|0x14,HoleGpa,0,at_fault_rip},
+                                       {0x400,(UINT64_C(1)<<32)|0x15,HoleGpa,0,at_fault_rip}};
     CHECK(repeat_setup(2) && harness_ram(HoleGpa,EFI_PAGE_SIZE));
     on_taken=other_maps_the_hole;
-    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],script,1);
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],write,1);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && smp.shoot.epoch==1);
-    CHECK(vcpu[0].npf_retry.pending && vcpu[0].npf_retry.seen==0x8f31);
+    CHECK(vcpu[0].npf_retry.pending && vcpu[0].npf_retry.seen==0x2f31);
+    CHECK(repeat_setup(2));
+    on_taken=other_maps_the_hole;
+    stop=harness_run(&board,&cpu[0],&vcpu[0],fetch,2);
+    CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==1);
+    for (unsigned vcpus=1;vcpus<=2;++vcpus) {
+        CHECK(repeat_setup(vcpus));
+        stop=harness_run(&board,&cpu[0],&vcpu[0],fetch,2);
+        CHECK(stop && !strcmp(stop,"NESTED PAGE FAULT") && harness_entries==2);
+    }
     return 0;
 }
 

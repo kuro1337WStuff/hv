@@ -1,7 +1,8 @@
 /** @file Nested page fault classification. Pure: no hardware access, no
  * table edit, no VMCB write. AMD64 APM Vol. 2 (24593 r3.46) §15.25.7
- * "Nested Page Faults and Fault Ordering"; erratum 1621 (Revision Guides
- * 58251 and 58730, Family 1Ah Models 00h-1Fh).
+ * "Nested Page Faults and Fault Ordering", physical pp. 1037-1038; erratum
+ * 1621 (Revision Guide for AMD Family 1Ah Models 00h-0Fh Processors, 58251
+ * Rev. 1.30, physical p. 62; Models 10h-1Fh, 58730 Rev. 1.30, physical p. 60).
  *
  * Naming. The code calls this hypervisor L1 and its guest L2; the figure
  * set calls them L0 and L1. To keep both readable the classes use roles:
@@ -146,7 +147,6 @@ static inline BOOLEAN stock_npt_grants(const StockNptRights *r, BOOLEAN write, B
 #define STOCK_NPF_LEAF_X    4u /**< and executable */
 #define STOCK_NPF_LEAF_NONE 8u /**< grants nothing although it may be present: U/S = 0, or no usable walk */
 #define STOCK_NPF_LEAF_UNKNOWN 15u /**< of a first fault only: the tables changed after the entry */
-#define STOCK_NPF_LEAF_LATER 14u   /**< in `met` only: the leaf became present after the report */
 
 /** The last digit of a report in StockNpfRetry.seen: how it was answered. */
 enum { StockNpfSeenStop, StockNpfSeenFirst, StockNpfSeenAgain, StockNpfSeenLost };
@@ -186,10 +186,10 @@ static inline UINT8 stock_npf_leaf(const StockNptRights *r)
  *    That is legal however often it happens. It is answered, and what was met
  *    before is forgotten;
  *  2 else nothing explains it, and it is answered once for each leaf the vCPU
- *    entered on. A second answer can be needed: a fetch from a page that is not
- *    present is answered with a writable page, the next one with an executable
- *    one. Every resume flushes, so a second fault on a leaf that grants is not
- *    a translation of before;
+ *    entered on. A second answer can be needed: the leaf can have changed from
+ *    one that refuses the access to another one that does. Every resume
+ *    flushes, so a second fault on a leaf that grants is not a translation of
+ *    before;
  *  3 a leaf met before is the stop. An owner that says it answered and does not
  *    grant, and a processor that goes on reporting a leaf that grants, both end
  *    here at the second report.
@@ -198,15 +198,15 @@ static inline UINT8 stock_npf_leaf(const StockNptRights *r)
  * unknown, which counts as one more leaf: the stop then comes at the third
  * report. Every later report has a look behind it, so this happens once.
  *
- * A report of a page that is not present, while the leaf now is present and
- * still refuses the access, describes a table that is gone: two vCPUs make the
- * first fetch from one page, and the other one has mapped it meanwhile. No
- * owner takes that report. It is resumed, so that the processor reports the
- * leaf as it is, and counts as one more leaf too.
+ * A report of a page that is not present can be looked at after another vCPU
+ * has mapped it. The leaf then grants a read or a write, and the fault is
+ * resumed like every other one that was repaired meanwhile. A fetch goes to the
+ * owners. None of them makes a page of the legacy hole executable, the only RAM
+ * that starts absent, so the board stops as it does with one vCPU.
  *
- * Bound. Rule 2: the leaves are 0, 1, 3, 5, 7, 8 and the two of the last two
- * paragraphs, so after at most eight answers in a row the ninth report stops.
- * With the leaves the owners write (0, 3, 5, 7) it is the seventh, and an owner
+ * Bound. Rule 2: the leaves are 0, 1, 3, 5, 7, 8 and the unknown one, so after
+ * at most seven answers in a row the eighth report stops.
+ * With the leaves the owners write (0, 3, 5, 7) it is the sixth, and an owner
  * that does not grant leaves the leaf as it was: the second, or the third after
  * an unknown first (lab/tests/stock_npf_repeat_test.c). Rule 1 has no number of
  * its own: each use costs another vCPU a nested fault that took the right away,
@@ -233,8 +233,7 @@ static inline StockNpfVerdict stock_npf_judge(const StockNpfInput *in, const Sto
     const BOOLEAN same=was->pending && was->gpa==in->info2 && was->rip==in->rip && was->need==need;
     const UINT8 entry=(UINT8)(same ? was->entry : was->looked==*was->tables ? now : STOCK_NPF_LEAF_UNKNOWN);
     const BOOLEAN lost=same && (was->granted&need) && !(entry&need);
-    const BOOLEAN later=!(in->info1&STOCK_NPF_P) && (now&STOCK_NPF_LEAF_P) && !(now&need);
-    const UINT32 met=1u<<(later ? STOCK_NPF_LEAF_LATER : entry);
+    const UINT32 met=1u<<entry;
     const BOOLEAN stop=same && !lost && (was->met&met);
     const UINT32 report=((in->info1&STOCK_NPF_P) ? 1u : 0) | (need==STOCK_NPF_LEAF_W ? 2u : 0) |
                         ((in->info1&STOCK_NPF_TABLE) ? 4u : 0) | (need==STOCK_NPF_LEAF_X ? 8u : 0);
@@ -249,7 +248,7 @@ static inline StockNpfVerdict stock_npf_judge(const StockNpfInput *in, const Sto
     retry->met=(UINT16)((same && !lost ? was->met : 0) | met);
     retry->lost=lost ? was->lost+1u : 0;
     if (retry->lost>retry->longest) retry->longest=retry->lost;
-    v.outcome=(now&need) || later ? StockNpfFlushResume : StockNpfMaterialize;
+    v.outcome=(now&need) ? StockNpfFlushResume : StockNpfMaterialize;
     return v;
 }
 #endif
@@ -271,7 +270,9 @@ static inline StockNpfVerdict stock_npf_judge(const StockNpfInput *in, const Sto
  * grants the access. The first such fault is resumed unchanged. The same
  * guest-physical address at the same RIP again, with no other nested fault
  * classified in between, is terminal. That bound of one retry is hypervisor
- * policy, not an AMD rule.
+ * policy, not an AMD rule. No rule here needs the erratum to occur. The two
+ * guides list it for Models 00h-1Fh; a bench with another model can neither
+ * show it nor rule it out.
  *
  * Unexplained rule: P = 1 is reported for an access the installed leaf
  * grants. No table explains it; the only benign source is a translation

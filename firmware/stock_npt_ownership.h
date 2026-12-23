@@ -157,11 +157,11 @@ static BOOLEAN stock_npf_again_due(void)
  * The record ends when the guest is no longer at its RIP, or when the last exit
  * was one the guest's instruction caused: a string of port accesses goes on at
  * one RIP. The exits that say nothing about the guest are a nested page fault,
- * the interrupts (EXITCODE 60h to 64h: INTR, NMI, SMI, INIT, VINTR; APM vol. 2
- * Appendix C) and none at all, ~0, after an entry that was given up. Otherwise
- * the leaf of its address is walked in software in the tables of `arena`, which
- * are the ones the entry uses (the run loop refuses another root). Nothing is
- * changed but *retry.
+ * the interrupts (EXITCODE 60h to 64h: INTR, NMI, SMI, INIT, VINTR; APM vol. 2,
+ * 24593 Rev. 3.46, Table C-1, physical p. 1262) and none at all, ~0, after an
+ * entry that was given up. Otherwise the leaf of its address is walked in
+ * software in the tables of `arena`, which are the ones the entry uses (the run
+ * loop refuses another root). Nothing is changed but *retry.
  * @param vmcb  VMCB of the vCPU, RIP as the entry will use it and EXITCODE of
  *              the last exit.
  * @param epoch the board's epoch of the tables (StockSmpShoot.epoch); it moves
