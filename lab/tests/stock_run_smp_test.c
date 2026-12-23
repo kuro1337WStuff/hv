@@ -1268,12 +1268,18 @@ static int devices_before_long_mode(void)
     return 0;
 }
 
-/* The three stops of the fixture's negative images (smp_fixture.h, SF_MODE_),
+/* The stops of the fixture's four negative images (smp_fixture.h, SF_MODE_),
  * from the exits those guests cause, with the lines a boot must show. */
-static void at_beyond(UINT8 *vmcb, UINT64 *frame)
+#define AfterPei (W01PeiFvGpa+(UINT64)W01PeiFvBytes)
+static void after_the_pei_volume(UINT8 *vmcb, UINT64 *frame)
 {
     (void)frame;
-    FIELD(UINT64,Cr0)=0x60000011u; FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT64,Cs+8)=0; FIELD(UINT64,Rip)=Q35_LOW_DRAM_BYTES;
+    FIELD(UINT64,Cr0)=0x60000011u; FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT64,Cs+8)=0; FIELD(UINT64,Rip)=AfterPei+0x100;
+}
+static void after_the_legacy_hole(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    FIELD(UINT16,Cs)=0xffff; FIELD(UINT64,Cs+8)=0xffff0; FIELD(UINT64,Rip)=0x10; /* still real mode */
 }
 #define LeadGpa(n) (0x20000+(n)*UINT64_C(0x1000))
 static void next_lead_page(UINT8 *vmcb, UINT64 *frame)
@@ -1284,12 +1290,18 @@ static void next_lead_page(UINT8 *vmcb, UINT64 *frame)
 static int stops_of_the_negative_guests(void)
 {
     static const HarnessExit high[2]={{0x400,(UINT64_C(1)<<32)|0x15,StartGpa,0,0},
-                                      {0x400,(UINT64_C(1)<<32)|0x14,Q35_LOW_DRAM_BYTES,0,at_beyond}};
+                                      {0x400,(UINT64_C(1)<<32)|0x15,AfterPei,0,after_the_pei_volume}};
+    static const HarnessExit real[2]={{0x400,(UINT64_C(1)<<32)|0x15,StartGpa,0,0},
+                                      {0x400,(UINT64_C(1)<<32)|0x15,Q35_PC_HOLE_END,0,after_the_legacy_hole}};
     static const HarnessExit out[1]={{0x7b,0x03f80090,6,1,0}};
     HarnessExit pages[STOCK_APSTART_PAGES+1];
     CHECK(!started_runs(high,2));
     CHECK(harness_entries==2 && board.stop.reason && !strcmp(board.stop.reason,"NESTED PAGE FAULT") && stock_apstart_grant_count==1);
-    CHECK(strstr(harness_serial,"HV:NPF:GPA=0000000080000000:RIP=0000000080000000:INFO=0000000100000010:"));
+    CHECK(strstr(harness_serial,"HV:NPF:GPA=0000000000900000:RIP=0000000000900100:INFO=0000000100000011:"));
+    CHECK(!started_runs(real,2));
+    CHECK(harness_entries==2 && board.stop.reason && !strcmp(board.stop.reason,"NESTED PAGE FAULT") && stock_apstart_grant_count==1);
+    CHECK(strstr(harness_serial,"HV:NPF:GPA=0000000000100000:RIP=0000000000000010:INFO=0000000100000011:"));
+    CHECK(low_leaf(Q35_PC_HOLE_END)==((stock_ram.backing_pa+Q35_PC_HOLE_END)|W01_NX|7));
     CHECK(!started_runs(out,1));
 #if HV_APSTART_OBSERVE
     CHECK(board.stop.reason && strcmp(board.stop.reason,"IOIO REFUSED"));

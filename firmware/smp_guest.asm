@@ -50,9 +50,9 @@ option casemap:none
 ;               its own page before 64-bit mode.
 ;               What the board admitted for this is in its line
 ;               HV:SMP:APSTART:VCPU=, which a guest cannot read. The images
-;               apstart-high, apstart-pages and apstart-io have this guest and
-;               other pages, and the board must stop in the first of these
-;               starts.
+;               apstart-high, apstart-real, apstart-pages and apstart-io have
+;               this guest and other pages, and the board must stop in the
+;               first of these starts.
 ; Parts 9 to 11 do not exist. The guest stops at the first part that fails.
 ;
 ; SMP_FIXTURE_ABSENT (ml64 /DSMP_FIXTURE_ABSENT, the image

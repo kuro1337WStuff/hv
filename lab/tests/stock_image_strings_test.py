@@ -29,8 +29,8 @@ It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode (1 to 3 event fixtures, 4 and 5 the multiprocessor
 fixture), 10h for a clock-fault image, 20h for a disk-lost image, 31h or 32h
 for a TSC probe or its negative, 41h to 43h for a nokick, editlive or noflush
-image, 70h for the observation of the processor start, 71h to 73h for an
-apstart-high, apstart-pages or apstart-io image, 0 otherwise. Strings do not
+image, 70h for the observation of the processor start, 71h to 74h for an
+apstart-high, apstart-pages, apstart-io or apstart-real image, 0 otherwise. Strings do not
 prove the absence of code; that rests on the
 HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
@@ -67,9 +67,10 @@ PRESETS = {
 }
 FIXTURES = {'event-fixture': 1, 'event-fixture-negative': 2, 'event-fixture-sti': 3}
 # The multiprocessor fixture: built with HV_STOCK_SMP = 2 only.
-SMP_FIXTURES = {'smp-fixture': 4, 'smp-fixture-absent': 5, 'apstart-high': 7, 'apstart-pages': 8, 'apstart-io': 9}
+SMP_FIXTURES = {'smp-fixture': 4, 'smp-fixture-absent': 5, 'apstart-high': 7, 'apstart-pages': 8, 'apstart-io': 9,
+                'apstart-real': 10}
 # Those whose start pages the board must refuse: the guest of smp-fixture, so only FIX and the name tell them apart.
-APSTART_FIX = {7: 0x71, 8: 0x72, 9: 0x73}
+APSTART_FIX = {7: 0x71, 8: 0x72, 9: 0x73, 10: 0x74}
 # Faults of the nested-table protocol: HV_FAULT_SMP, with 'smp-fixture' only.
 SMP_FAULTS = {'nokick': 1, 'editlive': 2, 'noflush': 3}
 # Fault word -> (FIX field of its image (hv_config.h: HV_CFG_FIXTURE), its define, the word in refusals).
@@ -434,6 +435,7 @@ REFUSED = (
     ('debug smp-fixture apstart-io', '', 'a second fixture, apstart-io'),
     ('release apstart-high +smp', '', 'The apstart-high guest is built with HV_STOCK_SMP = 2 only'),
     ('debug apstart-pages', '1', 'The apstart-pages guest is built with HV_STOCK_SMP = 2 only'),
+    ('debug apstart-real', '1', 'The apstart-real guest is built with HV_STOCK_SMP = 2 only'),
     ('debug apstart-pages nokick', '', 'The nokick fault is built with the smp-fixture guest only'),
     ('debug apstart-io apstart-observe', '', 'The apstart-observe image is not built with a fixture guest'),
     ('release apstart-io disk-lost', '', 'The disk fault is not built with a fixture guest'),
@@ -462,6 +464,7 @@ ACCEPTED = (
     ('debug smp-fixture-absent', '2'), ('debug smp-fixture nokick', ''), ('release editlive smp-fixture', ''),
     ('debug smp-fixture noflush', ''), ('debug apstart-observe', ''), ('debug +smp2 apstart-observe', '2'),
     ('debug apstart-high', ''), ('release apstart-pages +smp2', ''), ('debug apstart-io', '2'),
+    ('debug apstart-real', ''),
 )
 # lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
@@ -490,7 +493,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DEXPECT_FIX=4'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DEXPECT_FIX=5'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=3 /DEXPECT_FIX=0x71'),
-    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=5 /DEXPECT_FIX=0x73'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=6 /DEXPECT_FIX=0x74'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=1 /DEXPECT_FIX=0x41'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=3 /DEXPECT_FIX=0x43'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DEXPECT_FIX=0x70'),
@@ -504,8 +507,8 @@ INVALID_CASES = (
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
     ('/DHV_FAULT_DISK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_EVENT_FIXTURE'),
     ('/DHV_FAULT_DISK=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_FAULT_CLOCK'),
-    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=6', 'hv_config.h: HV_SMP_FIXTURE is 1 to 5'),
-    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=0', 'hv_config.h: HV_SMP_FIXTURE is 1 to 5'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=7', 'hv_config.h: HV_SMP_FIXTURE is 1 to 6'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=0', 'hv_config.h: HV_SMP_FIXTURE is 1 to 6'),
     ('/DHV_STOCK_SMP=1 /DHV_SMP_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only'),
     ('/DHV_SMP_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is not built together'),
@@ -820,7 +823,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(config_of_name('L1STOCKUEFI-debug-smp-fixture-nokick-smp2.EFI').smp_fault, 'nokick')
         self.assertTrue(line('debug', 'smp-fixture').endswith(':FIX=%016X:SMP=%016X' % (4, 2)))
         self.assertTrue(line('release', 'smp-fixture', 'editlive').endswith(':FIX=%016X:SMP=%016X' % (0x42, 2)))
-        for word, fix in (('apstart-high', 0x71), ('apstart-pages', 0x72), ('apstart-io', 0x73)):
+        for word, fix in (('apstart-high', 0x71), ('apstart-pages', 0x72), ('apstart-io', 0x73),
+                          ('apstart-real', 0x74)):
             self.assertEqual(name('debug', word), f'L1STOCKUEFI-debug-{word}-smp2.EFI')
             self.assertTrue(line('debug', word).endswith(':FIX=%016X:SMP=%016X' % (fix, 2)))
             self.assertEqual(config_of_name(f'L1STOCKUEFI-release-{word}-smp2.EFI').cfg_line(), line('release', word))
@@ -897,7 +901,7 @@ class Rules(unittest.TestCase):
         self.assertIn('#elif defined(HV_SMP_FIXTURE)\n#define HV_CFG_FIXTURE (3 + HV_SMP_FIXTURE)\n', header)
         self.assertIn('#elif defined(HV_SMP_FIXTURE) && HV_SMP_FIXTURE > 2\n#define HV_CFG_FIXTURE (0x6e + HV_SMP_FIXTURE)\n',
                       header)
-        modes = dict(re.findall(r'if "%STOCK_FIXTURE_MODE%"=="(\d)" set "SMP_GUEST=(\d)"', script))
+        modes = dict(re.findall(r'if "%STOCK_FIXTURE_MODE%"=="(\d+)" set "SMP_GUEST=(\d)"', script))
         self.assertEqual({int(mode): 0x6e + int(guest) for mode, guest in modes.items() if int(guest) > 2}, APSTART_FIX)
 
     def test_sources_agree_on_the_fault_words(self):

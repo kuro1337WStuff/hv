@@ -304,7 +304,7 @@ The W01 pack command performs this structural readback automatically. For indepe
 | `+smp2` | one vCPU per admitted processor (`HV_STOCK_SMP=2`); the environment variable `HV_STOCK_SMP=2` means the same. |
 | `smp-fixture`, `smp-fixture-absent` | start the `HV_STOCK_SMP=2` board, which these words imply, in the multiprocessor fixture guest (below) |
 | `nokick`, `editlive`, `noflush` | with `smp-fixture` only: a negative image of the nested-table protocol (`HV_FAULT_SMP=1`, `2`, `3`), which must stop by name: `PROCESSOR NO ANSWER`, `NPT EDIT WITH PROCESSOR IN GUEST` and `ENTRY WITH STALE EPOCH` |
-| `apstart-high`, `apstart-pages`, `apstart-io` | the board and guest of `smp-fixture` with start pages the board must refuse (below); the images must stop with `NESTED PAGE FAULT`, `AP START PAGE LIMIT` and `IOIO REFUSED` |
+| `apstart-high`, `apstart-pages`, `apstart-io`, `apstart-real` | the board and guest of `smp-fixture` with start pages the board must refuse (below); the images must stop with `NESTED PAGE FAULT`, `AP START PAGE LIMIT`, `IOIO REFUSED` and `NESTED PAGE FAULT` |
 | `apstart-observe` | with `debug` only: the observation image of the processor start, not a production board (`HV_APSTART_OBSERVE=1`). The `HV_STOCK_SMP=2` board, which the word implies, starts at the reset vector, prints every step a started processor takes before 64-bit mode as `HV:APSTART:` lines, serves its port accesses and does not enforce the page and write limits. The lines and their bounds are in `firmware/stock_apstart.h` |
 
 **An `HV_STOCK_SMP=2` image is a test image for now.** The board compares the hash of the firmware's DXE core only at one address, `7FC15000h`. With two processors the firmware loads the core at another address, and the board then admits it without comparing the hash. The observation image prints `HV:APSTART:DXECORE:UNCHECKED:BASE=<base>` when that happened; the other `+smp2` images have no such line. Before a `+smp2` image is used as a board, the check has to cover every address, and a hash that differs has to stop the board.
@@ -346,7 +346,7 @@ Never switched, in every image: `HV:CFG`, `HV:STOCK:RUN`, `HV:STOCK:STOP`, `HV:S
 **Boot line.** After the outer-hypervisor check, the first serial line states the same switches, each value as 16 hexadecimal digits:
 
 ```text
-HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<0 board at the reset vector; 1-5 fixture guest; 10h clock fault; 20h disk fault; 31h, 32h TSC probe and its negative; 41h-43h nokick, editlive, noflush; 70h apstart-observe; 71h-73h apstart-high, apstart-pages, apstart-io>:SMP=<0|1|2>
+HV:CFG:V=<1>:DEBUG=<0|1>:MASK=<components on>:DEF=<what DEBUG alone selects>:OPT=<1 /O1, 2 /O2>:FIX=<0 board at the reset vector; 1-5 fixture guest; 10h clock fault; 20h disk fault; 31h, 32h TSC probe and its negative; 41h-43h nokick, editlive, noflush; 70h apstart-observe; 71h-74h apstart-high, apstart-pages, apstart-io, apstart-real>:SMP=<0|1|2>
 ```
 
 `MASK` and `DEF` have one bit per component in the order of the table (`npt` = 01h, `event` = 02h, `cpu` = 04h, `fwcfg` = 08h, `disk` = 10h, `boot` = 20h, `counters` = 40h, `profile` = 80h). `debug` prints `MASK=..FF:DEF=..FF`, `release` `MASK=..00:DEF=..00`, `bench` `MASK=..80:DEF=..00`. `DEF` is the default for `HV_BUILD_DEBUG`, so `bench` shows profiling as an addition to `release`. `FIX` is 1 to 3 for an event fixture guest, 4 for `smp-fixture`, 5 for `smp-fixture-absent`, 10h for a `clock-fault` image, 20h for a `disk-lost` image, 31h and 32h for a `tsc-probe` and a `tsc-probe-negative` image, 41h to 43h for a `nokick`, `editlive` or `noflush` image, 70h for an `apstart-observe` image, 71h to 73h for an `apstart-high`, `apstart-pages` or `apstart-io` image and 0 otherwise.
@@ -626,15 +626,16 @@ The last part, `APSTART` (part 12), starts vCPU 1 twice more on pages nobody has
 
 `nokick`, `editlive` and `noflush` break one step of the board's nested-table protocol in the `smp-fixture` image. Part 8 of the guest, where vCPU 1 runs a loop that only the board's kick can end and vCPU 0 makes the first fetch from a page, then reaches the stop at the latest: `PROCESSOR NO ANSWER`, `NPT EDIT WITH PROCESSOR IN GUEST` or `ENTRY WITH STALE EPOCH`.
 
-`apstart-high`, `apstart-pages` and `apstart-io` are the negative images of `APSTART`. The board and the guest's code are those of `smp-fixture`; only the pages differ on which the last part starts vCPU 1. Each prints every verdict line up to `SPIN` and then has to stop, without `SMP:FIXTURE:APSTART:PASS`:
+`apstart-high`, `apstart-pages`, `apstart-io` and `apstart-real` are the negative images of `APSTART`. The board and the guest's code are those of `smp-fixture`; only the pages differ on which the last part starts vCPU 1. Each prints every verdict line up to `SPIN` and then has to stop, without `SMP:FIXTURE:APSTART:PASS`:
 
 | Image | What vCPU 1 does | Line and stop |
 |---|---|---|
-| `apstart-high` | jumps to `80000000h`, the first address after the DRAM, in protected mode | `HV:NPF:GPA=0000000080000000`, `NESTED PAGE FAULT` |
+| `apstart-high` | jumps in protected mode to `900100h`, ordinary DRAM behind the PEI volume, in the 2 MiB block a started processor gets no page of | `HV:NPF:GPA=` in page `900000h` with `:RIP=0000000000900100`, `NESTED PAGE FAULT` |
+| `apstart-real` | jumps in real mode to `FFFF:0010h`, which is `100000h`; a page from 1 MiB up is served in protected mode only | `HV:NPF:GPA=` in page `100000h` with `:RIP=0000000000000010`, `NESTED PAGE FAULT` |
 | `apstart-pages` | runs through 16 pages with one far jump each, as many as one vCPU may be granted; its start page would be the 17th | `HV:SMP:STOP:AP START:VCPU=0000000000000001:GPA=0000000000030000:PAGES=0000000000000010`, `AP START PAGE LIMIT` |
 | `apstart-io` | writes a byte to COM1 in real mode, a port the board serves in 64-bit mode | `HV:IOFAIL=` with `:WHY=IOIO PRECONDITION`, `IOIO REFUSED` |
 
-Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_fixture_replay.py` runs the assembled guest under Unicorn 2.1.4 as two processors over one memory against a model of the board, on several fixed schedules, and checks that a defect of the model ends in the guest line that names it. It also checks that the three negative `apstart-` images stop in the model, and that `apstart-pages` and `apstart-io` print `PASS` when the model lacks the rule they test. It runs no hypervisor code and no SVM; its file comment lists what it cannot show.
+Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_fixture_replay.py` runs the assembled guest under Unicorn 2.1.4 as two processors over one memory against a model of the board, on several fixed schedules, and checks that a defect of the model ends in the guest line that names it. It also checks that the four negative `apstart-` images stop in the model, and that each prints `PASS` when the model lacks the rule it tests. It runs no hypervisor code and no SVM; its file comment lists what it cannot show.
 
 ### W01: pinned guest firmware reset to SEC (bench A)
 

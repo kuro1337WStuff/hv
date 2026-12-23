@@ -6,7 +6,7 @@ Run from the worktree root inside a vcvars64 prompt:
     python -B lab/tests/smp_fixture_replay.py
 The test assembles both variants of the guest with ml64 and builds a small
 program with cl that links the guest, calls smp_fixture_build and writes the
-image, also those of the three negative images, which differ in their pages
+image, also those of the four negative images, which differ in their pages
 only; without the tools it accepts images that are not older than the
 sources. Everything it writes is under build/.
 
@@ -48,12 +48,12 @@ PAGE = 4096
 APIC = 0xFEE00000
 BLOCK = 0x1000000
 START_PAGE, LATE_PAGE = 0x9000, 0x8000
-# Part 12 (smp_fixture.h): its start page, the page above 1 MiB with its word SF_HIGH_SAID, the first address after
-# the DRAM.
-FRESH_PAGE, FRESH_PAGES, HIGH_PAGE, HIGH_SAID, BEYOND = 0x20000, 17, 0x1233000, 0x1233200, 0x80000000
+# Part 12 (smp_fixture.h): its start page, the page above 1 MiB with its word SF_HIGH_SAID, the 2 MiB block of the PEI
+# volume, no page of which a started vCPU gets.
+FRESH_PAGE, FRESH_PAGES, HIGH_PAGE, HIGH_SAID, PEI_BLOCK = 0x20000, 17, 0x1233000, 0x1233200, 0x800000
 FRESH_SAID = 0x20208            # SF_FRESH_SAID in the start page
 APSTART_PAGES, APSTART_HIGH = 16, 4     # stock_apstart.h: the limits of one vCPU
-MODES = {'': 1, 'absent': 2, 'high': 3, 'pages': 4, 'io': 5}    # smp_fixture.h SF_MODE_
+MODES = {'': 1, 'absent': 2, 'high': 3, 'pages': 4, 'io': 5, 'real': 6}     # smp_fixture.h SF_MODE_
 TICKS = 2500                    # guest TSC ticks per emulated instruction
 CLOCK0 = 10 ** 13               # the TSC at the start of a run
 # Offsets in the image block (smp_fixture.h SF_P_) and in the mailbox.
@@ -68,8 +68,9 @@ HEADER = Path('firmware/smp_fixture.h')
 
 # Writes the image: rip, rsp, cr3, cr4, cr0, efer, rflags, rbx, gdt base,
 # gdt limit, idt base, idt limit, pages, then the offsets of SfApStart,
-# SfApLate, SfCodeEnd and SfApFresh, then the block, the two start pages, the
-# fresh pages and the high page, for the mode in the second argument. With the
+# SfApLate, SfCodeEnd and SfApFresh and the address of the refused page, then the
+# block, the two start pages, the fresh pages, the high page and the refused page
+# (zeros when there is none), for the mode in the second argument. With the
 # argument "refuse" it checks that bad arguments write nothing.
 DUMPER = r'''
 #include <stdio.h>
@@ -84,46 +85,50 @@ int main(int argc, char **argv)
 {
     const size_t bytes=(size_t)(SfEnd-SfStart), count=(size_t)(SfGatesEnd-SfGates);
     const size_t ap=(size_t)(SfApStart-SfStart), late=(size_t)(SfApLate-SfStart), first=(size_t)(SfApFresh-SfStart);
-    const size_t pages=smp_fixture_pages(bytes), rest=2+SF_FRESH_PAGES+1;
+    const size_t pages=smp_fixture_pages(bytes), rest=2+SF_FRESH_PAGES+2;
     uint8_t *block=_aligned_malloc(pages*SF_PAGE,SF_PAGE), *low=_aligned_malloc(rest*SF_PAGE,SF_PAGE);
-    uint8_t *fresh=low+2*SF_PAGE, *high=fresh+SF_FRESH_PAGES*SF_PAGE;
+    uint8_t *fresh=low+2*SF_PAGE, *high=fresh+SF_FRESH_PAGES*SF_PAGE, *refused=high+SF_PAGE;
     SmpFixtureCpu cpu;
     if (argc!=3 || !pages || !block || !low) return 2;
+    memset(low,0,rest*SF_PAGE);
     const unsigned mode=(unsigned)atoi(argv[2]);
     if (!strcmp(argv[1],"refuse")) {
         SmpFixtureGate bad[2]={{SF_GATE_DEFAULT,0},{SF_GATE_DEFAULT,0}};
         memset(block,0xab,pages*SF_PAGE); memset(low,0xab,rest*SF_PAGE);
-        if (smp_fixture_build(block,low,fresh,high,SfStart,bytes,SfGates,count,ap,ap,first,mode,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,SfStart,bytes,SfGates,count,bytes,late,first,mode,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,SfStart,bytes,SfGates,count,ap,bytes,first,mode,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,SfStart,bytes,SfGates,count,ap,late,bytes,mode,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,SfStart,bytes,SfGates,count,ap,late,ap,mode,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,SfStart,bytes,SfGates,count,ap,late,first,0,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,SfStart,bytes,SfGates,count,ap,late,first,SF_MODE_IO+1,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,SfStart,bytes,SfGates,count-1,ap,late,first,mode,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,SfStart,bytes,bad,2,ap,late,first,mode,&cpu) ||
-            smp_fixture_build(block,low+1,fresh,high,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
-            smp_fixture_build(block,low,fresh+1,high,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
-            smp_fixture_build(block,low,fresh,high+1,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
-            smp_fixture_build(block+1,low,fresh,high,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
-            smp_fixture_build(block,low,fresh,high,SfStart,SF_BLOB_MAX+1,SfGates,count,ap,late,first,mode,&cpu)) return 3;
+        if (smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,ap,first,mode,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,bytes,late,first,mode,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,bytes,first,mode,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,bytes,mode,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,ap,mode,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,0,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,SF_MODE_REAL+1,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count-1,ap,late,first,mode,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,bad,2,ap,late,first,mode,&cpu) ||
+            smp_fixture_build(block,low+1,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
+            smp_fixture_build(block,low,fresh+1,high,refused,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
+            smp_fixture_build(block,low,fresh,high+1,refused,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
+            (smp_fixture_refused(mode) &&
+             smp_fixture_build(block,low,fresh,high,refused+1,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu)) ||
+            smp_fixture_build(block+1,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu) ||
+            smp_fixture_build(block,low,fresh,high,refused,SfStart,SF_BLOB_MAX+1,SfGates,count,ap,late,first,mode,&cpu)) return 3;
         for (size_t i=0;i<pages*SF_PAGE;++i) if (block[i]!=0xab) return 4;
         for (size_t i=0;i<rest*SF_PAGE;++i) if (low[i]!=0xab) return 5;
         if (SfBlobMax!=SF_BLOB_MAX) return 9;
         return smp_fixture_pages(SF_BLOB_MAX)==SF_BLOCK_PAGES && !smp_fixture_pages(SF_BLOB_MAX+1) &&
                !smp_fixture_pages(0) ? 0 : 6;
     }
-    if (!smp_fixture_build(block,low,fresh,high,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu)) return 7;
-    const uint64_t head[17]={cpu.rip,cpu.rsp,cpu.cr3,cpu.cr4,cpu.cr0,cpu.efer,cpu.rflags,cpu.rbx,
-        cpu.gdt_base,cpu.gdt_limit,cpu.idt_base,cpu.idt_limit,pages,ap,late,(uint64_t)(SfCodeEnd-SfStart),first};
+    if (!smp_fixture_build(block,low,fresh,high,refused,SfStart,bytes,SfGates,count,ap,late,first,mode,&cpu)) return 7;
+    const uint64_t head[18]={cpu.rip,cpu.rsp,cpu.cr3,cpu.cr4,cpu.cr0,cpu.efer,cpu.rflags,cpu.rbx,
+        cpu.gdt_base,cpu.gdt_limit,cpu.idt_base,cpu.idt_limit,pages,ap,late,(uint64_t)(SfCodeEnd-SfStart),first,
+        smp_fixture_refused(mode)};
     FILE *out=fopen(argv[1],"wb");
-    if (!out || fwrite(head,8,17,out)!=17 || fwrite(block,SF_PAGE,pages,out)!=pages ||
+    if (!out || fwrite(head,8,18,out)!=18 || fwrite(block,SF_PAGE,pages,out)!=pages ||
         fwrite(low,SF_PAGE,rest,out)!=rest || fclose(out)) return 8;
     return 0;
 }
 '''
 HEAD = ('rip', 'rsp', 'cr3', 'cr4', 'cr0', 'efer', 'rflags', 'rbx', 'gdt_base', 'gdt_limit', 'idt_base',
-        'idt_limit', 'pages', 'ap', 'late', 'code_end', 'fresh')
+        'idt_limit', 'pages', 'ap', 'late', 'code_end', 'fresh', 'refused')
 
 
 def run(command):
@@ -284,10 +289,14 @@ class Board:
         self.low = (ctypes.c_uint8 * 0x200000)()
         self.block = (ctypes.c_uint8 * 0x200000)()
         self.high = (ctypes.c_uint8 * 0x200000)()       # the 2 MiB block of HIGH_PAGE
+        self.pei = (ctypes.c_uint8 * 0x200000)()        # PEI_BLOCK
         fresh, high = 2 * PAGE, (2 + FRESH_PAGES) * PAGE
         ctypes.memmove(ctypes.addressof(self.low) + LATE_PAGE, low[:fresh], fresh)
         ctypes.memmove(ctypes.addressof(self.low) + FRESH_PAGE, low[fresh:high], high - fresh)
-        ctypes.memmove(ctypes.addressof(self.high) + HIGH_PAGE % 0x200000, low[high:], PAGE)
+        ctypes.memmove(ctypes.addressof(self.high) + HIGH_PAGE % 0x200000, low[high:high + PAGE], PAGE)
+        if head['refused']:
+            into = self.low if head['refused'] < 0x200000 else self.pei
+            ctypes.memmove(ctypes.addressof(into) + head['refused'] % 0x200000, low[high + PAGE:], PAGE)
         ctypes.memmove(self.block, block, len(block))
         self.code = BLOCK + P_CODE * PAGE
         self.vcpus = [Vcpu(k) for k in range(min(n, 256))]
@@ -302,11 +311,12 @@ class Board:
 
     # ---- memory and engines ----
     def map_memory(self, m):
-        """Give the emulator `m` the first 2 MiB, the fixture's block and that
-        of HIGH_PAGE, the memory both vCPUs share."""
+        """Give the emulator `m` the first 2 MiB, the fixture's block, that of
+        HIGH_PAGE and PEI_BLOCK, the memory both vCPUs share."""
         m.mem_map_ptr(0, len(self.low), uc.UC_PROT_ALL, ctypes.addressof(self.low))
         m.mem_map_ptr(BLOCK, len(self.block), uc.UC_PROT_ALL, ctypes.addressof(self.block))
         m.mem_map_ptr(HIGH_PAGE & ~0x1FFFFF, len(self.high), uc.UC_PROT_ALL, ctypes.addressof(self.high))
+        m.mem_map_ptr(PEI_BLOCK, len(self.pei), uc.UC_PROT_ALL, ctypes.addressof(self.pei))
 
     def long_mode_engine(self, v, gdt, gdt_limit, cs):
         """A 64-bit emulator for `v` on the fixture's tables, with its own
@@ -341,7 +351,10 @@ class Board:
         """A fetch before 64-bit mode from a page that is not executable: the
         rules of stock_apstart_page() (firmware/stock_apstart.h), guest paging
         being off, as far as these guests reach them."""
-        if 'no-start-owner' in self.faults or not (page < 0xA0000 or protected and 0x100000 <= page < BEYOND):
+        served = page < 0xA0000 or page >= 0x100000 and (protected or 'real-above-hole' in self.faults)
+        if page & ~0x1FFFFF == PEI_BLOCK and 'pei-block' not in self.faults:
+            served = False
+        if 'no-start-owner' in self.faults or not served:
             raise Stop('NESTED PAGE FAULT fetch %x' % page)
         high = [p for p in v.granted if p >= 0x100000]
         if page not in v.granted:
@@ -401,21 +414,11 @@ class Board:
                 raise Stop('IOIO REFUSED before long mode')
             return 0
 
-        def nowhere(m, access, address, size, value, user):
-            state['nowhere'] = address      # emu_start() raises its own error before one of a hook
-            return False
-
         m.hook_add(uc.UC_HOOK_INSN, port, None, 1, 0, x.UC_X86_INS_IN)
         m.hook_add(uc.UC_HOOK_INSN, port, None, 1, 0, x.UC_X86_INS_OUT)
         m.hook_add(uc.UC_HOOK_CODE, step)
         m.hook_add(uc.UC_HOOK_MEM_WRITE, write)
-        m.hook_add(uc.UC_HOOK_MEM_FETCH_UNMAPPED, nowhere)
-        try:
-            m.emu_start(base, 2 ** 64 - 1)
-        except uc.UcError:
-            if 'nowhere' not in state:
-                raise
-            raise Stop('NESTED PAGE FAULT fetch %x' % state['nowhere'])
+        m.emu_start(base, 2 ** 64 - 1)
         if 'start-write-lost' in self.faults:
             m.mem_write(HIGH_SAID, bytes(4))
         self.ticks += self.tick * state['count']
@@ -957,7 +960,8 @@ class Replay(unittest.TestCase):
     def test_start_pages_the_board_must_refuse(self):
         before = passing()[:-3]     # every verdict line up to SPIN
         for variant, stop, granted in (
-                ('high', 'NESTED PAGE FAULT fetch 80000000', [FRESH_PAGE]),
+                ('high', 'NESTED PAGE FAULT fetch 900000', [FRESH_PAGE]),
+                ('real', 'NESTED PAGE FAULT fetch 100000', [FRESH_PAGE]),
                 ('pages', 'AP START PAGE LIMIT 30000', [FRESH_PAGE + n * PAGE for n in range(APSTART_PAGES)]),
                 ('io', 'IOIO REFUSED before long mode', [FRESH_PAGE])):
             for schedule in SCHEDULES:
@@ -967,7 +971,8 @@ class Replay(unittest.TestCase):
                     self.assertEqual(b.vcpus[1].granted, granted)
 
     def test_negative_images_pass_without_the_rule(self):
-        for variant, fault in (('pages', 'no-start-limit'), ('io', 'start-port')):
+        for variant, fault in (('high', 'pei-block'), ('real', 'real-above-hole'), ('pages', 'no-start-limit'),
+                               ('io', 'start-port')):
             b = board(variant, faults=[fault])
             self.assertEqual((parts(b.lines()[2:]), b.stop), (passing(), 'GUEST HLT'), variant)
         # and the board of before, without the owner, stops at the first fetch

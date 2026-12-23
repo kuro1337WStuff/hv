@@ -144,8 +144,9 @@ static const char *stock_board_world_stop(StockBoard *board, uint32_t self);
 static void stock_board_world_release(StockBoard *board, const StockVcpu *v);
 #include "stock_apstart.h"
 #ifdef HV_SMP_FIXTURE
-_Static_assert(SF_LEAD_PAGES==STOCK_APSTART_PAGES && SF_BEYOND==Q35_LOW_DRAM_BYTES,
-               "apstart-pages asks for one page more than the limit, apstart-high for the first address after the DRAM");
+_Static_assert(SF_LEAD_PAGES==STOCK_APSTART_PAGES && SF_AFTER_PEI==W01PeiFvGpa+W01PeiFvBytes && SF_AFTER_HOLE==Q35_PC_HOLE_END,
+               "apstart-pages asks for one page more than the limit, apstart-high for the page after the PEI volume, "
+               "apstart-real for the one after the legacy hole");
 #endif
 #endif
 

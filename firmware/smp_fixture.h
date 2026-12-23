@@ -58,17 +58,25 @@
  * That line, not the guest's PASS, says that the owner ran.
  *
  * Negative images of that owner (SF_MODE_, the build words apstart-high,
- * apstart-pages and apstart-io). The guest's code is the same; the pages of
- * part 12 differ in one thing, and the board must stop there by name:
- *  - high: the far jump goes to SF_BEYOND, the first address after the DRAM:
- *    NESTED PAGE FAULT, with GPA=80000000h in the HV:NPF line;
+ * apstart-real, apstart-pages and apstart-io). The guest's code is the same;
+ * the pages of part 12 differ in one thing, and the board must stop there by
+ * name:
+ *  - high: the far jump to 32-bit code goes to a copy of the high page at
+ *    SF_AFTER_PEI, ordinary DRAM in the 2 MiB block of the PEI volume, all of
+ *    which the owner refuses: NESTED PAGE FAULT, with RIP=900100h in the
+ *    HV:NPF line;
+ *  - real: one page comes first that jumps to FFFF:0010h. That is SF_AFTER_HOLE,
+ *    1 MiB (AMD APM vol. 2, 24593 Rev. 3.46, section 1.2.4, physical p. 472; no
+ *    A20 masking of guest physical addresses, section 15.25.12, p. 1041), still
+ *    in real mode, where the owner serves pages below the legacy hole only:
+ *    NESTED PAGE FAULT, with RIP=10h in the HV:NPF line. The code there jumps on
+ *    to the start page;
  *  - pages: SF_LEAD_PAGES pages with one far jump each come first, as many as
  *    one vCPU may be granted, and the start page is one more: AP START PAGE
  *    LIMIT;
  *  - io: one page comes first that writes a byte to COM1, a port the board
  *    serves in 64-bit mode: IOIO REFUSED.
- * A board without the limit, or one that serves the port, goes on to the start
- * page and prints the PASS line. Behind SF_BEYOND there is nothing to go on to.
+ * A board without the rule in question goes on and prints the PASS line.
  *
  * The board's fault images. A hypervisor built to skip the kick, the wait or
  * the flush of its table protocol needs nothing more from the guest than part
@@ -122,14 +130,16 @@ enum {
     SF_MODE_ABSENT,   /**< the assembled guest differs (SMP_FIXTURE_ABSENT), the pages do not */
     SF_MODE_HIGH,
     SF_MODE_PAGES,
-    SF_MODE_IO
+    SF_MODE_IO,
+    SF_MODE_REAL
 };
 
 /** Guest-physical layout: consecutive 4 KiB pages from SF_G_BASE,
  * identity-mapped by the guest's own tables, which also map the first 2 MiB
- * (the start pages), the block of SF_HIGH_PAGE and the block of the xAPIC
- * page. The pages before the blob are fixed; the blob comes last and takes the
- * pages its assembled size needs (smp_fixture_pages). SF_G_BASE is the same
+ * (the start pages), the block of SF_HIGH_PAGE, that of smp_fixture_refused()
+ * and that of the xAPIC page. The pages before the blob are fixed; the blob
+ * comes last and takes the pages its assembled size needs
+ * (smp_fixture_pages). SF_G_BASE is the same
  * choice as EF_G_BASE of the event fixture and for the same reason: any
  * 2 MiB-aligned block of low DRAM above the first 2 MiB and below 1780000h
  * serves. smp_guest.asm addresses the data pages relative to SfStart (its
@@ -143,9 +153,11 @@ enum {
     SF_LEAD_PAGES=16,      /**< pages before the start page in SF_MODE_PAGES: STOCK_APSTART_PAGES */
     SF_FRESH_PAGES=SF_LEAD_PAGES+1, /**< pages reserved from SF_FRESH_PAGE */
     SF_HIGH_PAGE=0x1233000, /**< the 32-bit and 64-bit code of part 12 */
+    SF_AFTER_PEI=0x900000,  /**< SF_MODE_HIGH: the first page after the PEI volume */
+    SF_AFTER_HOLE=0x100000, /**< SF_MODE_REAL: the first page after the legacy hole, FFFF:0010h */
     SF_P_PML4=0,      /**< guest PML4: slot 0 only */
     SF_P_PDPT,        /**< slot 0 -> SF_P_PD_RAM, slot 3 -> SF_P_PD_APIC */
-    SF_P_PD_RAM,      /**< three 2 MiB leaves: the first 2 MiB, the fixture's block, that of SF_HIGH_PAGE */
+    SF_P_PD_RAM,      /**< 2 MiB leaves: the first 2 MiB, the blocks of the fixture, of SF_HIGH_PAGE and of smp_fixture_refused() */
     SF_P_PD_APIC,     /**< one 2 MiB leaf: the block holding the xAPIC page */
     SF_P_GDT,         /**< see SF_SEL_ */
     SF_P_IDT,         /**< 256 interrupt gates, shared by both vCPUs */
@@ -178,7 +190,6 @@ enum {
     SF_HIGH_SAID=0x200,  /**< in SF_HIGH_PAGE: the value stored before 64-bit mode */
     SF_TR_BYTES=0x90    /**< bytes of the code and tables, without the routine */
 };
-#define SF_BEYOND UINT32_C(0x80000000)  /**< Q35_LOW_DRAM_BYTES */
 #define SF_APIC_VA UINT64_C(0xfee00000) /**< xAPIC page, identity (stock_xapic.h STOCK_APIC_BASE) */
 #define SF_CR4 UINT64_C(0x620)          /**< PAE, OSFXSR, OSXMMEXCPT: part 7 uses XMM */
 #define SF_CR0 UINT64_C(0x80000033)     /**< PG, NE, ET, MP, PE */
@@ -197,6 +208,8 @@ _Static_assert(!(SF_FRESH_PAGE&(SF_PAGE-1)) && SF_FRESH_PAGE>SF_START_PAGE &&
                SF_FRESH_PAGE+SF_FRESH_PAGES*SF_PAGE<=0xa0000, "the fresh pages lie below the legacy hole, after the start pages");
 _Static_assert(!(SF_HIGH_PAGE&(SF_PAGE-1)) && SF_HIGH_PAGE>=SF_G_BASE+SF_BLOCK_PAGES*SF_PAGE && SF_HIGH_PAGE<0x1780000,
                "the high page lies in a block after the fixture's, below the addresses of the PEI owner");
+_Static_assert(!(SF_AFTER_PEI&(SF_PAGE-1)) && SF_AFTER_PEI>=0x200000 && SF_AFTER_PEI+SF_PAGE<=SF_G_BASE &&
+               SF_AFTER_HOLE==(0xffff<<4)+0x10, "the refused pages overlap no other page, and FFFF:0010h is the second one");
 _Static_assert(SF_TR_GDT+4*8<=SF_TR_GDTR && SF_TR_GDTR+6<=SF_TR_BYTES &&
                SF_TR_BYTES<=SF_TR_RET && SF_TR_RET<SF_PAGE, "tables and routine lie in the start page");
 _Static_assert((SF_TR_DESC_CODE32>>40&1) && (SF_TR_DESC_DATA>>40&1) && (SF_TR_DESC_CODE64>>40&1),
@@ -314,35 +327,65 @@ static inline void smp_fixture_start_page(uint8_t *page, uint32_t base, uint32_t
     page[SF_TR_RET]=0xc3;
 }
 
+/** The page whose first fetch the board must refuse in the variant `mode` and
+ * that holds code to go on with; 0 for a variant without such a page. */
+static inline uint32_t smp_fixture_refused(unsigned mode)
+{
+    return mode==SF_MODE_HIGH ? (uint32_t)SF_AFTER_PEI : mode==SF_MODE_REAL ? (uint32_t)SF_AFTER_HOLE : 0u;
+}
+
+/** JMP segment:offset, five bytes in 16-bit code. */
+static inline void sf_far_jump(uint8_t *at, uint32_t segment, uint32_t offset)
+{
+    at[0]=0xea; at[1]=(uint8_t)offset; at[2]=(uint8_t)(offset>>8);
+    at[3]=(uint8_t)segment; at[4]=(uint8_t)(segment>>8);
+}
+
+/** The page the fresh start page jumps to in protected mode, for the page at
+ * guest-physical `base`. The word SF_HIGH_SAID is always that of SF_HIGH_PAGE,
+ * where the guest reads it. Other parameters as smp_fixture_start_page. */
+static inline void smp_fixture_high_page(uint8_t *page, uint32_t base, uint32_t cr3, uint64_t entry)
+{
+    smp_fixture_start_page(page,base,cr3,entry);
+    for (size_t i=0;i<sizeof smp_fixture_high;++i) page[SF_TR_HIGH+i]=smp_fixture_high[i];
+    stock_tramp_put32(page,SF_TR_HIGH+0x07,SF_FRESH_PAGE+SF_FRESH_ASK);
+    stock_tramp_put32(page,SF_TR_HIGH+0x10,SF_HIGH_PAGE+SF_HIGH_SAID);
+    stock_tramp_put32(page,SF_TR_HIGH+0x15,(uint32_t)SF_TR_PM-(uint32_t)(SF_TR_HIGH+sizeof smp_fixture_high));
+}
+
 /** The pages of part 12 for the variant `mode` (SF_MODE_).
  * @param fresh host pointer to the SF_FRESH_PAGES pages of SF_FRESH_PAGE
  * @param high  host pointer to the page of SF_HIGH_PAGE
+ * @param refused host pointer to the page of smp_fixture_refused(mode); not
+ *              used when that is 0
  * @param cr3   the guest's CR3
  * @param entry guest address of the 64-bit code both starts arrive at */
-static inline void smp_fixture_fresh_pages(uint8_t *fresh, uint8_t *high, uint32_t cr3, uint64_t entry, unsigned mode)
+static inline void smp_fixture_fresh_pages(uint8_t *fresh, uint8_t *high, uint8_t *refused, uint32_t cr3,
+                                           uint64_t entry, unsigned mode)
 {
-    const unsigned lead=mode==SF_MODE_PAGES ? SF_LEAD_PAGES : mode==SF_MODE_IO ? 1u : 0u;
+    const unsigned lead=mode==SF_MODE_PAGES ? SF_LEAD_PAGES : mode==SF_MODE_IO || mode==SF_MODE_REAL ? 1u : 0u;
     volatile uint8_t *clear=fresh;
     for (size_t i=0;i<(size_t)SF_FRESH_PAGES*SF_PAGE;++i) clear[i]=0;
     for (unsigned n=0;n<lead;++n) {
         uint8_t *at=fresh+(size_t)n*SF_PAGE;
-        const uint32_t segment=(SF_FRESH_PAGE+(n+1)*SF_PAGE)>>4;
         if (mode==SF_MODE_IO) {
             *at++=0xba; *at++=0xf8; *at++=0x03; /* mov dx, 3F8h */
             *at++=0xb0; *at++='!';              /* mov al, '!' */
             *at++=0xee;                         /* out dx, al */
         }
-        at[0]=0xea; at[1]=at[2]=0;              /* jmp segment:0, the next page */
-        at[3]=(uint8_t)segment; at[4]=(uint8_t)(segment>>8);
+        if (mode==SF_MODE_REAL) sf_far_jump(at,0xffff,0x10);
+        else sf_far_jump(at,(SF_FRESH_PAGE+(n+1)*SF_PAGE)>>4,0); /* the next page */
     }
     uint8_t *start=fresh+(size_t)lead*SF_PAGE;
     smp_fixture_start_page(start,SF_FRESH_PAGE+lead*SF_PAGE,cr3,entry);
-    stock_tramp_put32(start,SF_TR_PM_PTR,mode==SF_MODE_HIGH ? SF_BEYOND : SF_HIGH_PAGE+SF_TR_HIGH);
-    smp_fixture_start_page(high,SF_HIGH_PAGE,cr3,entry);
-    for (size_t i=0;i<sizeof smp_fixture_high;++i) high[SF_TR_HIGH+i]=smp_fixture_high[i];
-    stock_tramp_put32(high,SF_TR_HIGH+0x07,SF_FRESH_PAGE+SF_FRESH_ASK);
-    stock_tramp_put32(high,SF_TR_HIGH+0x10,SF_HIGH_PAGE+SF_HIGH_SAID);
-    stock_tramp_put32(high,SF_TR_HIGH+0x15,(uint32_t)SF_TR_PM-(uint32_t)(SF_TR_HIGH+sizeof smp_fixture_high));
+    stock_tramp_put32(start,SF_TR_PM_PTR,(mode==SF_MODE_HIGH ? SF_AFTER_PEI : SF_HIGH_PAGE)+SF_TR_HIGH);
+    smp_fixture_high_page(high,SF_HIGH_PAGE,cr3,entry);
+    if (mode==SF_MODE_HIGH) smp_fixture_high_page(refused,SF_AFTER_PEI,cr3,entry);
+    if (mode==SF_MODE_REAL) {
+        clear=refused;
+        for (size_t i=0;i<SF_PAGE;++i) clear[i]=0;
+        sf_far_jump(refused,(SF_FRESH_PAGE+SF_PAGE)>>4,0); /* the start page */
+    }
 }
 
 /** A flat data descriptor (present, DPL 0, read/write, accessed) with the
@@ -364,6 +407,9 @@ static inline uint64_t sf_data_descriptor(uint32_t base)
  *                   SF_FRESH_PAGE; page aligned.
  * @param high       host pointer to the page that backs SF_HIGH_PAGE; page
  *                   aligned.
+ * @param refused    host pointer to the page that backs
+ *                   smp_fixture_refused(mode); page aligned. Not looked at
+ *                   when that is 0.
  * @param blob       guest code, copied to page SF_P_CODE and the pages after
  *                   it; vCPU 0 enters it at its first byte.
  * @param blob_bytes its size, 1..SF_BLOB_MAX.
@@ -376,25 +422,28 @@ static inline uint64_t sf_data_descriptor(uint32_t base)
  * @param mode       SF_MODE_: which pages part 12 finds.
  * @param cpu        receives the start state of vCPU 0.
  * @return 1 when built; 0 when an argument is refused, with nothing written
- *         to `block`, `low`, `fresh`, `high` or `cpu`.
+ *         to `block`, `low`, `fresh`, `high`, `refused` or `cpu`.
  *
  * Result: four-level tables whose only leaves are the first 2 MiB, the
- * fixture's 2 MiB block, that of SF_HIGH_PAGE and that of the xAPIC page, all
- * identity, writable and supervisor; the GDT of SF_SEL_ and an IDT of 64-bit
+ * fixture's 2 MiB block, that of SF_HIGH_PAGE, that of the refused page of
+ * `mode` and that of the xAPIC page, all identity, writable and supervisor;
+ * the GDT of SF_SEL_ and an IDT of 64-bit
  * interrupt gates, DPL 0, IST 0 (no TSS is used: there is no privilege change);
  * two empty stacks, two empty records and an empty mailbox; two pages that
  * each start with RET (C3h); the blob, with zeros after it to the end of its
  * last page; the two start pages; the pages of part 12. */
-static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh, uint8_t *high,
+static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh, uint8_t *high, uint8_t *refused,
                                     const uint8_t *blob, size_t blob_bytes,
                                     const SmpFixtureGate *gates, size_t gate_count,
                                     size_t ap_entry, size_t late_entry, size_t fresh_entry, unsigned mode,
                                     SmpFixtureCpu *cpu)
 {
     const size_t pages=smp_fixture_pages(blob_bytes);
+    const uint64_t refused_page=smp_fixture_refused(mode);
     if (!block || ((uintptr_t)block&(SF_PAGE-1)) || !low || ((uintptr_t)low&(SF_PAGE-1)) || !blob || !pages ||
         !fresh || ((uintptr_t)fresh&(SF_PAGE-1)) || !high || ((uintptr_t)high&(SF_PAGE-1)) ||
-        !gates || !gate_count || gate_count>257 || !cpu || mode<SF_MODE_RUN || mode>SF_MODE_IO ||
+        (refused_page && (!refused || ((uintptr_t)refused&(SF_PAGE-1)))) ||
+        !gates || !gate_count || gate_count>257 || !cpu || mode<SF_MODE_RUN || mode>SF_MODE_REAL ||
         ap_entry>=blob_bytes || late_entry>=blob_bytes || fresh_entry>=blob_bytes ||
         ap_entry==late_entry || ap_entry==fresh_entry || late_entry==fresh_entry) return 0;
     size_t fallback=gate_count;
@@ -418,6 +467,7 @@ static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh
     sf_put64(pd,0x83);
     sf_put64(pd+8*((base>>21)&511),base|0x83);
     sf_put64(pd+8*((SF_HIGH_PAGE>>21)&511),(SF_HIGH_PAGE&~UINT64_C(0x1fffff))|0x83);
+    if (refused_page) sf_put64(pd+8*((refused_page>>21)&511),(refused_page&~UINT64_C(0x1fffff))|0x83);
     sf_put64(block+SF_P_PD_APIC*SF_PAGE+8*((SF_APIC_VA>>21)&511),(SF_APIC_VA&~UINT64_C(0x1fffff))|0x83);
     sf_put64(gdt+SF_SEL_CODE,UINT64_C(0x00209b0000000000)); /* L, P, DPL 0, execute/read, accessed */
     sf_put64(gdt+SF_SEL_DATA,SF_TR_DESC_DATA);
@@ -438,7 +488,7 @@ static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh
     const uint32_t cr3=SF_G_BASE+SF_P_PML4*SF_PAGE;
     smp_fixture_start_page(low,SF_LATE_PAGE,cr3,code+late_entry);
     smp_fixture_start_page(low+SF_PAGE,SF_START_PAGE,cr3,code+ap_entry);
-    smp_fixture_fresh_pages(fresh,high,cr3,code+fresh_entry,mode);
+    smp_fixture_fresh_pages(fresh,high,refused,cr3,code+fresh_entry,mode);
 
     cpu->cr0=SF_CR0;
     cpu->cr3=cr3;
@@ -484,7 +534,8 @@ extern const SmpFixtureGate SfGates[], SfGatesEnd[];
  *         the bank unchanged when a DRAM span or the blob is refused. */
 static const char *smp_fixture_cold(UINT8 *vmcb, UINT64 frame[14])
 {
-    UINT64 pa, low, fresh, high;
+    const UINT32 refused_page=smp_fixture_refused(HV_SMP_FIXTURE);
+    UINT64 pa, low, fresh, high, refused=0;
     SmpFixtureCpu cpu;
     const UINTN bytes=(UINTN)(SfEnd-SfStart);
     const UINT64 pages=smp_fixture_pages(bytes);
@@ -492,8 +543,9 @@ static const char *smp_fixture_cold(UINT8 *vmcb, UINT64 frame[14])
         !q35_low_ram_span(&stock_ram,SF_LATE_PAGE,2*SF_PAGE,&low) ||
         !q35_low_ram_span(&stock_ram,SF_FRESH_PAGE,SF_FRESH_PAGES*SF_PAGE,&fresh) ||
         !q35_low_ram_span(&stock_ram,SF_HIGH_PAGE,SF_PAGE,&high) ||
+        (refused_page && !q35_low_ram_span(&stock_ram,refused_page,SF_PAGE,&refused)) ||
         !smp_fixture_build((UINT8 *)(UINTN)pa,(UINT8 *)(UINTN)low,(UINT8 *)(UINTN)fresh,(UINT8 *)(UINTN)high,
-                           SfStart,bytes,SfGates,(UINTN)(SfGatesEnd-SfGates),(UINTN)(SfApStart-SfStart),
+                           (UINT8 *)(UINTN)refused,SfStart,bytes,SfGates,(UINTN)(SfGatesEnd-SfGates),(UINTN)(SfApStart-SfStart),
                            (UINTN)(SfApLate-SfStart),(UINTN)(SfApFresh-SfStart),HV_SMP_FIXTURE,&cpu))
         return "SMP FIXTURE LAYOUT";
     FIELD(UINT64,Cr0)=cpu.cr0; FIELD(UINT64,Cr3)=cpu.cr3; FIELD(UINT64,Cr4)=cpu.cr4;
