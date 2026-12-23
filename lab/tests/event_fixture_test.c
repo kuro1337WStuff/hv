@@ -915,7 +915,7 @@ static int run(void)
     /* ---- APIC_BASE: read, same value retires, cleared enable bit stops ---- */
     static StockMsrBank bank;
     exited(0x7c,0,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0x1b;
-    r=stock_exit_msr(vmcb,frame,&bank,0);
+    r=stock_exit_msr(vmcb,frame,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==0xfee00900u && !(UINT32)*stock_cpu_gpr(vmcb,frame,2));
     /* The accepted write gets its serial line, as stock_handle_msr emits it;
      * only the first StockMsrSameLogLimit do. The write with the enable bit
@@ -925,7 +925,7 @@ static int run(void)
         UINT64 same_before=bank.same_writes;
 #endif
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u;
-        CHECK(stock_exit_msr(vmcb,frame,&bank,0).outcome==StockOutcomeAdvance);
+        CHECK(stock_exit_msr(vmcb,frame,&bank,0,0).outcome==StockOutcomeAdvance);
 #if HV_DBG_CPU
         stock_msr_trace_same(&bank,vmcb,same_before);
         if (n==1) {
@@ -939,7 +939,7 @@ static int run(void)
         CHECK(!serial[0]);
 #endif
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u&~0x800u;
-        r=stock_exit_msr(vmcb,frame,&bank,0);
+        r=stock_exit_msr(vmcb,frame,&bank,0,0);
         HV_LOG_CPU( stock_msr_trace_same(&bank,vmcb,same_before); );
         CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH") && !serial[0]);
     }
@@ -953,7 +953,7 @@ static int run(void)
           FIELD(UINT64,writes[i].field)=writes[i].first;
           exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=writes[i].msr;
           FIELD(UINT64,Rax)=(UINT32)writes[i].wrote; *stock_cpu_gpr(vmcb,frame,2)=writes[i].wrote>>32;
-          r=stock_exit_msr(vmcb,frame,&bank,0);
+          r=stock_exit_msr(vmcb,frame,&bank,0,0);
           CHECK(r.outcome==(writes[i].gp ? StockOutcomeInject : StockOutcomeAdvance) && FIELD(UINT64,writes[i].field)==writes[i].kept);
           CHECK(!writes[i].gp || (r.vector==13 && r.has_error && !r.error));
       } }
@@ -972,14 +972,14 @@ static int run(void)
      * once and leaves RF clear; the refused WRMSR leaves it to the #GP ---- */
     { exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Flags)=0x10002; *stock_cpu_gpr(vmcb,frame,1)=0xc0000100u;
       FIELD(UINT64,Rax)=0x56789000; *stock_cpu_gpr(vmcb,frame,2)=0x8000;
-      r=stock_exit_msr(vmcb,frame,&bank,0);
+      r=stock_exit_msr(vmcb,frame,&bank,0,0);
       CHECK(r.outcome==StockOutcomeInject && r.vector==13 && FIELD(UINT64,Flags)==0x10002);
       *stock_cpu_gpr(vmcb,frame,2)=0;
-      r=stock_exit_msr(vmcb,frame,&bank,0);
+      r=stock_exit_msr(vmcb,frame,&bank,0,0);
       CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x56789000);
       CHECK(!stock_event_insn_done(&ev,vmcb,CODE+0x32) && FIELD(UINT64,Flags)==2 && FIELD(UINT64,Rip)==CODE+0x32);
       exited(0x7c,0,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Flags)=0x10002; *stock_cpu_gpr(vmcb,frame,1)=0x1b;
-      CHECK(stock_exit_msr(vmcb,frame,&bank,0).outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==0xfee00900u);
+      CHECK(stock_exit_msr(vmcb,frame,&bank,0,0).outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==0xfee00900u);
       /* fw_cfg item 0 is "QEMU": one byte per IN */
       exited(0x7b,(0x510u<<16)|0x20,CODE+0x21,CODE+0x20,0,0); FIELD(UINT64,Rax)=0; *stock_cpu_gpr(vmcb,frame,2)=0x510;
       CHECK(stock_port_exit(vmcb,ctl,&board,frame,&vport,&ev));

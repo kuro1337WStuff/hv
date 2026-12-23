@@ -75,11 +75,10 @@
  * All values are hexadecimal; LO and HI are two's complement. A run of an
  * +smp image on n processors is complete only with PEERS = n - 1. No probe
  * line states n: take it from the machine's configuration, or build +boot,
- * whose HV:SMP:ROSTER line gives the processors bring-up will try (CPUS=, at
- * most STOCK_SMP_MAX_CPUS; OVERFLOW= counts those beyond that, X2ONLY= those
- * that need x2APIC). A processor that is not tried (bring-up refused, AP start
- * ended on the clock, not in the roster) gets no HV:TSCP:SMP line, and FAIL
- * can still be 0.
+ * whose HV:SMP:ROSTER line gives the processors bring-up will try (CPUS=;
+ * X2ONLY= counts those that need x2APIC and are not tried). A processor that
+ * is not tried (bring-up refused, AP start ended on the clock, not in the
+ * roster) gets no HV:TSCP:SMP line, and FAIL can still be 0.
  *
  * A VMMCALL that is no probe command is answered as on the board (#UD), which
  * ends in HV:TSCP:TRAP:FRAME=.. and the stop "TSC PROBE TRAP". FRAME is the

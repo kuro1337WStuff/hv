@@ -1,4 +1,4 @@
-/** @file Guest-private xAPIC for the single-BSP stock board.
+/** @file Guest-private xAPIC of one vCPU of the stock board.
  * AMD APM vol. 2 §§16.4.1, 16.4.6, 16.5, 16.6: local timer, errors, the
  * interrupt command register and priority. Fixed MMIO base, one timer
  * source, IPIs only to this one processor (fixed and NMI messages), no
@@ -20,11 +20,23 @@ typedef struct {
      * not yet handed to the CPU event layer (stock_event.h). One latch: a
      * second NMI before the first is taken collapses, as on hardware. */
     uint32_t nmi;
+    /** APIC ID of this processor, 0..254, read back in bits 31:24 of the ID
+     * register (APM vol. 2 §16.3.3, p. 1126): the vCPU's index, the value of
+     * CPUID Fn0000_0001_EBX[31:24]. The guest cannot write it. Cold: 0.
+     * Whoever gives a vCPU other than vCPU 0 its model, or resets one to
+     * STOCK_XAPIC_COLD, stores it afterwards. */
+    uint32_t id;
 } StockXapic;
 
-/** Match cold Q35 SVR and LVT state. Software enable is initially clear.
- * DFR resets to the flat model, FFFFFFFFh (APM vol. 2 Table 16-2). */
-#define STOCK_XAPIC_COLD { .svr=0xff, .lvt=StockApicMask, .dfr=0xffffffffu }
+/** The model after reset and INIT (APM vol. 2 Table 16-2), which is also the
+ * cold Q35 state: software enable clear, DFR at the flat model, FFFFFFFFh,
+ * and all six local vector table entries masked (timer 320h in lvt, LINT0
+ * 350h in lvt0, LINT1 360h in lvt1; thermal 330h, performance 340h and error
+ * 370h in lvlt[], indexed by bits 7:4 of the offset). Only the timer entry
+ * has a source in this model. */
+#define STOCK_XAPIC_COLD { .svr=0xff, .lvt=StockApicMask, .dfr=0xffffffffu, \
+    .lvt0=StockApicMask, .lvt1=StockApicMask, \
+    .lvlt={ [3]=StockApicMask, [4]=StockApicMask, [7]=StockApicMask } }
 
 /* Virtual bus clock: one tick/ns before DCR, independent of the host CPU.
  * Encoding 0,1,2,3,8,9,A,B gives /2,/4,/8,/16,/32,/64,/128,/1. */
@@ -156,8 +168,8 @@ static inline int stock_apic_requeue(StockXapic *a, unsigned v)
 }
 
 /** Decide whether an ICR message with shorthand sh (ICR[19:18]) and
- * destination dest (ICR[63:56]) addresses this single processor, APIC ID 0
- * (APM vol. 2 §16.5, §16.6.1). Physical mode: ID 0 or broadcast FFh.
+ * destination dest (ICR[63:56]) addresses the sending processor itself
+ * (APM vol. 2 §16.5, §16.6.1). Physical mode: its ID or broadcast FFh.
  * Logical mode (ICR[11]): flat model (DFR[31:28]=Fh) matches any common bit
  * with LDR[31:24]; cluster model (0h) needs the same cluster and a common
  * member bit; broadcast FFh always matches. Pure query. */
@@ -167,7 +179,7 @@ static inline int stock_apic_icr_self(const StockXapic *a, uint32_t low, uint32_
     if (sh==1 || sh==2) return 1; /* self; all including self */
     if (sh==3) return 0;          /* all excluding self */
     if (dest==0xffu) return 1;
-    if (!(low&0x800u)) return dest==0;
+    if (!(low&0x800u)) return dest==a->id;
     if ((a->dfr>>28)==0xfu) return (dest&id)!=0;
     if ((a->dfr>>28)==0) return (dest>>4)==(id>>4) && (dest&id&0xfu)!=0;
     return 0;
@@ -198,7 +210,7 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
     unsigned reg=(unsigned)(gpa-STOCK_APIC_BASE);
     uint32_t v=input ? 0 : *value;
     switch (reg) {
-    case 0x020: if (!input) return 0; break; /* APIC ID: fixed BSP */
+    case 0x020: if (!input) return 0; break; /* APIC ID: read-only */
     case 0x030: if (!input) return 0; break; /* version: read-only */
     case 0x090: if (!input) return 0; break; /* APR: read-only */
     case 0x0a0: if (!input) return 0; break; /* PPR: read-only */
@@ -225,7 +237,7 @@ static inline int stock_apic_mmio(StockXapic *a, uint64_t ns, uint64_t gpa,
     }
     if (!stock_apic_advance(a,ns)) return 0;
     switch (reg) {
-    case 0x020: *value=0; break;
+    case 0x020: *value=a->id<<24; break;
     case 0x030: *value=0x00050014u; break;
     case 0x080: if (input) *value=a->tpr; else a->tpr=v; break;
     case 0x090: *value=stock_apic_apr(a); break;

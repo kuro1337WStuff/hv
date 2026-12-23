@@ -46,8 +46,8 @@ void StockApEntry(void) {}
 void StockApFault(void) {}
 void StockApLoadTables(const UINT8 *gdtr, const UINT8 *idtr, UINT16 tss) { (void)gdtr; (void)idtr; (void)tss; }
 __declspec(noreturn) void StockApPark(void) { _endthreadex(0); }
-__typeof__(StockApTable[0]) StockApTable[4];
-UINT32 StockApRows=4, StockApCount;
+StockSmpApRow *StockApTable;
+UINT32 StockApCount;
 UINT8 StockApEarlyIdtr[10];
 
 /* ---- the second processor ---- */
@@ -81,17 +81,23 @@ static void icr_write(unsigned msr, unsigned long long value)
 static _Alignas(4096) UINT8 arena_bytes[(size_t)W01Flash*W01Page];
 static _Alignas(4096) UINT8 guest_vmcb[EFI_PAGE_SIZE]; /* TLB_CONTROL 0 */
 
-/** One bring-up of one AP, from a cold probe record. Returns 0 when
- * stock_smp_start let the board go on and the AP's thread, if any, ended. */
+/** One bring-up of one AP, from a cold probe record and a block laid out and
+ * zeroed as stock_smp_reserve() leaves it. Returns 0 when stock_smp_start let
+ * the board go on and the AP's thread, if any, ended. */
 static int bring_up(int arrives)
 {
     static _Alignas(4096) UINT8 block[64*EFI_PAGE_SIZE];
+    const StockSmpLayout l=stock_smp_layout(2);
+    if (l.pages>64) return 1;
+    memset(block,0,sizeof block);
     memset(&stock_tsc_probe,0,sizeof stock_tsc_probe);
-    memset((void *)stock_tsc_box,0,sizeof stock_tsc_box);
     harness_serial[0]=0; ap_arrives=arrives; ap_thread=0;
     stock_smp.covered=1; stock_smp.cpus=2; stock_smp.bsp_apic=0;
+    stock_smp.low=0x8000; stock_smp.block=(UINT64)(UINTN)block; stock_smp.block_pages=l.pages;
+    stock_smp.slot_pages=l.slots;
+    stock_smp.cpu=(StockSmpCpu *)stock_smp_shared(l.records);
+    StockApTable=(StockSmpApRow *)stock_smp_shared(l.rows);
     stock_smp.cpu[1].apic_id=5;
-    stock_smp.low=0x8000; stock_smp.block=(UINT64)(UINTN)block; stock_smp.block_pages=64;
     if (stock_smp_start(guest_vmcb,(StockArena *)arena_bytes)) return 1;
     if (!ap_thread) return arrives;
     if (WaitForSingleObject((void *)ap_thread,60000)) return 1;
@@ -121,7 +127,7 @@ int main(void)
     CHECK(peer_lines()==1);
     CHECK(strstr(harness_serial,"HV:TSCP:SMP:NOANSWER:CPU=0000000000000001:APIC=0000000000000005:LO="));
     CHECK(strstr(harness_serial,":ROUNDS=0000000000000000:"));
-    CHECK(!stock_tsc_box[1].turn); /* a processor that published no record is not measured at all */
+    CHECK(!stock_smp.cpu[1].tsc.turn); /* a processor that published no record is not measured at all */
     CHECK(!stock_tsc_probe.peers && stock_tsc_probe.failed==1);
 
     puts("stock tsc probe smp: PASS");

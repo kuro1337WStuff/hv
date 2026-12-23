@@ -1,4 +1,5 @@
-"""Run every host test under lab/tests that needs no staged input.
+"""Run every host test under lab/tests that needs no staged input, and those of
+the run loop (STAGED) where their staged inputs are there.
 
 The hosted checks and local use share this runner. From an x64 MSVC developer
 prompt, run `python lab\\host_tests.py`. Besides `cl`, `ml64`, `dumpbin`,
@@ -13,8 +14,10 @@ build/.
 
 Every file under lab/tests must be in one of its lists unless it is a header,
 assembly or data file (`.h`, `.asm`, `.json`); a file in none, or a listed file
-that is gone, fails the run. Add a new test to a list; put it in NOT_RUN with
-its reason only if it needs input that a clean checkout lacks. Build variants
+that is gone, fails the run. Add a new test to a list; put it in STAGED or, with
+its reason, in NOT_RUN only if it needs input that a clean checkout lacks. A
+STAGED test runs in every build listed there when all its inputs exist, and is
+printed as not run, with what is missing, otherwise. Build variants
 come from HOST_CASES and INVALID_CASES in lab/tests/stock_image_strings_test.py,
 the table its `--matrix` runs. For stock_image_strings_test.py it also calls
 refused_cases(), the refused build arguments that --matrix checks and that need
@@ -51,18 +54,21 @@ from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  #
 C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fp_cold
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 optical_select pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
-power_event power_request power_sci power_tables shared_sci_pic stock_clock_fault stock_cpu_exit
+power_event power_request power_sci power_tables shared_sci_pic stock_board_lock stock_clock
+stock_clock_fault stock_cpu_exit
 stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stock_exit_cpuid
 stock_exit_dispatch stock_exit_handlers stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
-stock_hypercall stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan stock_pe_store
+stock_hypercall stock_ioapic_route stock_kick stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan stock_pe_store
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
-stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_xapic
-uart16450""".split()
+stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_vcpu_wait
+stock_xapic uart16450""".split()
 # The documented command of these has no /O2.
 C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com legacy_elcr outer_nvme
-ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_ahci_lost""".split()
+ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_acpi
+stock_ahci_lost""".split()
 # Names above are without the `_test.c` suffix.
-PY_SCRIPTS = ['stock_smp_entry_test', 'stock_status_records_test', 'w01_media_test']
+PY_SCRIPTS = ['smp_fixture_replay', 'stock_kick_entry_test', 'stock_smp_entry_test', 'stock_status_records_test',
+              'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test inspect_exec_layout_test install_content_witness_test
 install_udf_extent_test paired_boot_evidence_test plan_cards_test verify_initramfs_test
 win_core_inventory_test winpe_optical_test winpe_storage_test""".split()
@@ -72,10 +78,6 @@ NOT_RUN = {
     'hv_handoff_test.c': 'needs the EDK II headers under build/tools',
     'loader_reservation_scope_test.c': 'needs the EDK II headers under build/tools',
     'stock_dram_reservation_test.c': 'needs the EDK II headers under build/tools',
-    'stock_vcpu_cold_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
-    'stock_vcpu_state_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
-    'stock_tsc_probe_loop_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
-    'stock_tsc_probe_smp_test.c': 'needs the EDK II headers under build/tools, build/w01_pin.h and a built stock_pei_pins.h',
     'entry_guard_test.c': 'needs the staged Linux inputs',
     'linux_entry_test.c': 'needs the staged Linux inputs',
     'linux_final_inputs_test.c': 'needs the staged Linux inputs',
@@ -87,6 +89,32 @@ NOT_RUN = {
     'reproducible_image_test.py': 'builds images: needs build/tools and the staged inputs',
     'journal_gate.py': 'not a test: the Journal gate workflow runs it on a pull request event',
 }
+
+# Tests of the run loop and the bring-up on the firmware's own headers. Each: the inputs it needs and the
+# defines of every build to run. The EDK II headers and the W01 firmware with its pin are staged by hand;
+# `firmware\build.cmd l1-stock-uefi debug` writes stock_pei_pins.h.
+EDK2 = 'build/tools/edk2/MdePkg/Include'
+HARNESS = (EDK2, 'build/w01_pin.h', 'build/stock-uefi-debug/stock_pei_pins.h')
+RELEASE = '/DHV_BUILD_DEBUG=0'
+STAGED = {
+    'stock_board_join_test.c': (HARNESS, ('', '/DHV_OUTER_NVME')),
+    'stock_board_stop_test.c': (HARNESS, ('', RELEASE)),
+    'stock_run_loop_test.c': (HARNESS, ('', RELEASE)),
+    'stock_run_join_test.c': (HARNESS, ('', RELEASE)),
+    'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('',)),
+    'stock_run_interleave_test.c': (HARNESS, ('',)),
+    'stock_run_vcpu1_test.c': (HARNESS, ('', RELEASE)),
+    # The last three are the fault images: only the third reaches the check for a stale epoch.
+    'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3')),
+    'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
+    'stock_vcpu_cold_test.c': (HARNESS, ('',)),
+    'stock_vcpu_init_test.c': (HARNESS, ('',)),
+    'stock_vcpu_state_test.c': (HARNESS, ('',)),
+    'stock_tsc_probe_loop_test.c': (HARNESS, ('/DHV_TSC_PROBE=1',)),
+    'stock_tsc_probe_smp_test.c': (HARNESS, ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=1',)),
+}
+STAGED_INCLUDES = ['/Ibuild\\tools\\edk2\\MdePkg\\Include', '/Ibuild\\tools\\edk2\\MdePkg\\Include\\X64',
+                   '/Ibuild\\stock-uefi-debug']
 
 # Parts of a test that runs here and passes without them.
 PART_NOT_RUN = {'stock_dram_npt_test.c':
@@ -101,6 +129,7 @@ CL = ['cl', '/nologo', '/std:c11', '/O2', '/W4', '/WX', '/TC']
 CL_PLAIN = ['cl', '/nologo', '/std:c11', '/W4', '/WX', '/TC']
 EVENT_GUEST = ROOT / 'firmware' / 'event_guest.asm'
 NESTED_GUEST = ROOT / 'firmware' / 'nested_guest.asm'
+STAGED_GUEST = {'stock_tsc_probe_loop_test.c': ROOT / 'firmware' / 'tsc_probe_guest.asm'}
 XSTATE_ASM = ROOT / 'lab' / 'tests' / 'stock_xstate_roundtrip.asm'
 OPTICAL_REPLAY_SOURCE = 'optical_read10_replay.c'
 
@@ -297,6 +326,28 @@ def test_stock_xstate(name, tmp):
     finish(name, msg, out)
 
 
+def missing_inputs(name):
+    return [path for path in STAGED[name][0] if not (ROOT / path).exists()]
+
+
+def test_staged(name, tmp):
+    stem = name[:-len('_test.c')]
+    msg, out, objs = None, '', []
+    if name in STAGED_GUEST:
+        objs = [tmp / (stem + '-guest.obj')]
+        msg, out = assemble(STAGED_GUEST[name], objs[0])
+    for i, flags in enumerate(STAGED[name][1]):
+        if msg is not None:
+            break
+        exe = tmp / ('%s-%d.exe' % (stem, i))
+        msg, out = compile_cl(TESTS / name, exe, extra=flags.split() + STAGED_INCLUDES, objs=objs)
+        if msg is None:
+            msg, out = ok_run([str(exe)], 'run')
+        if msg is not None and flags:
+            msg += ' with ' + flags
+    finish(name, msg, out)
+
+
 def test_optical_capacity(name, tmp):
     msg, out, exe = build_and_run(name, tmp)
     if msg is None:
@@ -376,7 +427,7 @@ def main():
     listed = ({t + '_test.c' for t in C_O2 + C_PLAIN}
               | {t + '.py' for t in PY_SCRIPTS + PY_MODULES}
               | {t + '.ps1' for t in POWERSHELL}
-              | set(NOT_RUN)
+              | set(NOT_RUN) | set(STAGED)
               | {name for name, _ in SPECIAL}
               | {OPTICAL_REPLAY_SOURCE})
     present = set()
@@ -405,6 +456,9 @@ def main():
         for name, func in SPECIAL:
             if name in present:
                 func(name, tmp)
+        for name in STAGED:
+            if name in present and not missing_inputs(name):
+                test_staged(name, tmp)
         for t in C_PLAIN:
             name = t + '_test.c'
             if name in present:
@@ -429,12 +483,13 @@ def main():
             failed += 1
             print('FAIL variants not built: lab/tests/%s_test.c' % stem, flush=True)
 
-    for name, reason in NOT_RUN.items():
+    unstaged = {name: 'needs ' + ', '.join(missing_inputs(name)) for name in STAGED if missing_inputs(name)}
+    for name, reason in {**NOT_RUN, **unstaged}.items():
         print('not run %s: %s' % (name, reason), flush=True)
     for name, reason in PART_NOT_RUN.items():
         print('not run part of %s: %s' % (name, reason), flush=True)
     print('host tests: %d passed, %d refused, %d failed, %d not run, %d cases skipped'
-          % (passed, refused, failed, len(NOT_RUN), skipped))
+          % (passed, refused, failed, len(NOT_RUN) + len(unstaged), skipped))
     return 1 if failed else 0
 
 

@@ -48,7 +48,7 @@ static int unchanged_by(StockExitResult *out)
 {
     static UINT8 save[EFI_PAGE_SIZE]; UINT64 frame[14]; StockMsrBank b=bank;
     memcpy(save,vmcb,sizeof(save)); memcpy(frame,regs,sizeof(frame));
-    *out=stock_exit_msr(vmcb,regs,&bank,0);
+    *out=stock_exit_msr(vmcb,regs,&bank,0,0);
     return !memcmp(save,vmcb,sizeof(save)) && !memcmp(frame,regs,sizeof(frame)) && !memcmp(&b,&bank,sizeof(b));
 }
 
@@ -63,44 +63,47 @@ static int value_checks(void)
     for (unsigned i=0;i<sizeof(canon)/sizeof(canon[0]);++i) {
         for (unsigned j=0;j<sizeof(accepted)/sizeof(accepted[0]);++j) {
             stopped(canon[i].msr,1,accepted[j]);
-            CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,canon[i].off)==accepted[j]);
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,canon[i].off)==accepted[j]);
             stopped(canon[i].msr,0,0);
-            CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==accepted[j]);
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==accepted[j]);
         }
         for (unsigned j=0;j<sizeof(refused)/sizeof(refused[0]);++j) {
             stopped(canon[i].msr,1,UINT64_C(0x12345000));
-            CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
             stopped(canon[i].msr,1,refused[j]);
             CHECK(unchanged_by(&r));
             CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
             CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
             CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
                   !ev.queued && FIELD(UINT64,Rip)==0x1000 && FIELD(UINT64,canon[i].off)==UINT64_C(0x12345000));
+            /* The #VMEXIT after that entry: until then the event stays submitted. */
+            CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
         }
     }
     stopped(0xc0000084u,1,UINT64_C(0xffffffff00047700));
-    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x618)==0x47700);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x618)==0x47700);
     stopped(0xc0000084u,0,0);
-    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0x47700);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0x47700);
     stopped(0xc0000084u,1,UINT64_MAX);
-    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x618)==0xffffffff);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x618)==0xffffffff);
     stopped(0xc0000084u,0,0);
-    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0xffffffff);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0xffffffff);
     const UINT64 pat_reset=UINT64_C(0x0007040600070406);
     for (unsigned at=0;at<8;++at) for (unsigned type=0;type<256;++type) {
         stopped(0x277,1,pat_reset);
-        CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
+        CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
         const UINT64 value=(pat_reset&~(UINT64_C(0xff)<<(at*8)))|((UINT64)type<<(at*8));
         const int legal=(type==0 || type==1 || type==4 || type==5 || type==6 || type==7);
         stopped(0x277,1,value);
         if (legal)
-            CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,Pat)==value);
+            CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,Pat)==value);
         else {
             CHECK(unchanged_by(&r));
             CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
             CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
             CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
                   !ev.queued && FIELD(UINT64,Rip)==0x1000 && FIELD(UINT64,Pat)==pat_reset);
+            CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
         }
     }
     /* The value check is made for WRMSR alone, of EDX:EAX alone, after the
@@ -108,9 +111,9 @@ static int value_checks(void)
     static const UINT32 gated[]={0xc0000100u,0xc0000101u,0xc0000102u,0xc0000082u,0xc0000083u,0x277u};
     for (unsigned i=0;i<6;++i) { /* RDMSR ignores what EDX:EAX hold */
         stopped(gated[i],0,UINT64_C(0x0000800000000002));
-        CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance); }
+        CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance); }
     stopped(0xc0000100u,1,0x1000); regs[2]|=UINT64_C(0xdead0000)<<32; FIELD(UINT64,Rax)|=UINT64_C(0xbeef)<<32;
-    CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x1000);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x1000);
     stopped(0xc0000100u,1,UINT64_C(0x8000000000000000)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
     stopped(0x277,1,UINT64_C(0x0202020202020202)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
     stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT16,Cs+2)=0xc9b; FIELD(UINT32,Cs+4)=0xffffffffu;
@@ -122,14 +125,14 @@ static int value_checks(void)
      * the completion clears RF. */
     stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT64,Flags)=0x10002;
     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13);
-    stopped(0xc0000100u,1,0x7000); FIELD(UINT64,Flags)=0x10002; r=stock_exit_msr(vmcb,regs,&bank,0);
+    stopped(0xc0000100u,1,0x7000); FIELD(UINT64,Flags)=0x10002; r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x7000);
     CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0x1002 && FIELD(UINT64,Flags)==2);
     stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT32,0x68)=1; /* the gate lets a shadow pass, the value check does not */
     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
     static const UINT32 unchecked[]={0x175u,0x176u,0x200u,0xc0010015u};
     for (unsigned i=0;i<4;++i) { stopped(unchecked[i],1,UINT64_C(0x0000800000000000));
-        CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance); }
+        CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance); }
     return 0;
 }
 
@@ -213,6 +216,7 @@ int main(void)
         CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
         CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
               FIELD(UINT64,Rip)==0x1000 && FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~(1u<<13)) && stock_inject_vec==13);
+        CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
     }
     /* A listed-as-absent MSR does the same under its own marker. */
     stopped(0x802,0,0); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13 && !strcmp(r.marker,"MSR:DENIED"));
@@ -222,42 +226,42 @@ int main(void)
 
     CHECK(!value_checks());
     /* Listed MSRs: one case per backing. Vmcb: STAR round trip. */
-    stopped(0xc0000081u,1,UINT64_C(0x0023001000000000)); r=stock_exit_msr(vmcb,regs,&bank,0);
+    stopped(0xc0000081u,1,UINT64_C(0x0023001000000000)); r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,0x600)==UINT64_C(0x0023001000000000));
     CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0x1002);
-    stopped(0xc0000081u,0,0); r=stock_exit_msr(vmcb,regs,&bank,0);
+    stopped(0xc0000081u,0,0); r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && result64()==UINT64_C(0x0023001000000000));
     /* SYSENTER_CS keeps 32 bits; KernelGsBase, FS.base, GS.base, PAT are whole. */
-    stopped(0x174,1,UINT64_C(0xffffffff00000008)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x628)==8);
-    stopped(0xc0000102u,1,UINT64_C(0xffff800012345000)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x620)==UINT64_C(0xffff800012345000));
-    stopped(0xc0000100u,1,UINT64_C(0x7ff012345000)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==UINT64_C(0x7ff012345000));
-    stopped(0xc0000101u,1,UINT64_C(0xfffff80012340000)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x458)==UINT64_C(0xfffff80012340000));
-    stopped(0x277,1,UINT64_C(0x0007010600070106)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && FIELD(UINT64,Pat)==UINT64_C(0x0007010600070106));
+    stopped(0x174,1,UINT64_C(0xffffffff00000008)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x628)==8);
+    stopped(0xc0000102u,1,UINT64_C(0xffff800012345000)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x620)==UINT64_C(0xffff800012345000));
+    stopped(0xc0000100u,1,UINT64_C(0x7ff012345000)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==UINT64_C(0x7ff012345000));
+    stopped(0xc0000101u,1,UINT64_C(0xfffff80012340000)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,0x458)==UINT64_C(0xfffff80012340000));
+    stopped(0x277,1,UINT64_C(0x0007010600070106)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && FIELD(UINT64,Pat)==UINT64_C(0x0007010600070106));
     /* Slot: MTRR base 0 and default type are distinct; TSC_AUX keeps 32 bits. */
-    stopped(0x200,1,0x6); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
-    stopped(0x2ff,1,0xc06); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
-    stopped(0x200,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0x6);
-    stopped(0x2ff,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0xc06);
-    stopped(0x276,1,0x11); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
-    stopped(0x278,1,0x22); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
+    stopped(0x200,1,0x6); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+    stopped(0x2ff,1,0xc06); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+    stopped(0x200,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0x6);
+    stopped(0x2ff,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0xc06);
+    stopped(0x276,1,0x11); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+    stopped(0x278,1,0x22); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
     CHECK(bank.slot[StockMsrSlotMtrr+0x76]==0x11 && bank.slot[StockMsrSlotMtrr+0x78]==0x22 && !bank.slot[StockMsrSlotMtrr+0x77]);
-    stopped(0xc0000103u,1,UINT64_C(0x1234567800000007)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
-    stopped(0xc0000103u,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==7);
-    stopped(0xc0010015u,1,UINT64_C(0x9000011)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
-    stopped(0xc0010015u,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0x9000011);
+    stopped(0xc0000103u,1,UINT64_C(0x1234567800000007)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+    stopped(0xc0000103u,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==7);
+    stopped(0xc0010015u,1,UINT64_C(0x9000011)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+    stopped(0xc0010015u,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0x9000011);
     /* Const: MTRRcap reads 8 and ignores a write; APIC_BASE reads the board
      * value and a write that would change it is a containment stop that
      * changes nothing. */
-    stopped(0xfe,1,0x508); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
-    stopped(0xfe,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==8);
-    stopped(0x400,0,UINT64_C(0x5555555555555555)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0);
-    stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
+    stopped(0xfe,1,0x508); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+    stopped(0xfe,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==8);
+    stopped(0x400,0,UINT64_C(0x5555555555555555)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0);
+    stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
     stopped(0x1b,1,UINT64_C(0xfee00d00)); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH"));
     /* Rewriting the board value changes nothing and retires. Clearing the
      * enable bit, moving the base, dropping the BSP flag or setting a high
      * bit is still the stop above, with nothing changed. */
-    stopped(0x1b,1,UINT64_C(0xfee00900)); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
-    stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
+    stopped(0x1b,1,UINT64_C(0xfee00900)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+    stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00900));
     {
         static const UINT64 other[]={UINT64_C(0xfee00100),UINT64_C(0xfed00900),UINT64_C(0xfee00800),UINT64_C(0x1fee00900),0};
         for (unsigned i=0;i<sizeof(other)/sizeof(other[0]);++i) {
@@ -265,22 +269,38 @@ int main(void)
             CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED"));
         }
     }
+    /* BSC (bit 8) is the boot processor's alone (APM vol. 2 §16.3.1): vCPU
+     * k >= 1 reads FEE0_0800h and may rewrite exactly that; vCPU 0's value is
+     * the stop for it, as its value is for vCPU 0 above. Other Const rows
+     * read the same on every vCPU. */
+    {
+        static const unsigned ap[]={1,2,8,254};
+        for (unsigned i=0;i<sizeof(ap)/sizeof(ap[0]);++i) {
+            stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,ap[i]).outcome==StockOutcomeAdvance && result64()==UINT64_C(0xfee00800));
+            stopped(0x1b,1,UINT64_C(0xfee00800)); CHECK(stock_exit_msr(vmcb,regs,&bank,0,ap[i]).outcome==StockOutcomeAdvance);
+            stopped(0x1b,1,UINT64_C(0xfee00900)); r=stock_exit_msr(vmcb,regs,&bank,0,ap[i]);
+            CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED"));
+            stopped(0x1b,1,UINT64_C(0xfee00000)); r=stock_exit_msr(vmcb,regs,&bank,0,ap[i]);
+            CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED"));
+            stopped(0xfe,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,ap[i]).outcome==StockOutcomeAdvance && result64()==8);
+        }
+    }
     /* Accepted same-value writes are counted, with their MSR, for the
      * bounded HV:MSR:SAME serial line. Nothing else moves the count: a
      * read, an ignored or stored write, an injected #GP, a refused value. */
     {
         StockMsrBank fresh; memset(&fresh,0,sizeof(fresh));
-        stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeAdvance && !fresh.same_writes);
-        stopped(0xfe,1,0x508); CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeAdvance && !fresh.same_writes);
-        stopped(0xc0000081u,1,1); CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeAdvance && !fresh.same_writes);
-        stopped(0x1a0,1,0); CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeInject && !fresh.same_writes);
+        stopped(0x1b,0,0); CHECK(stock_exit_msr(vmcb,regs,&fresh,0,0).outcome==StockOutcomeAdvance && !fresh.same_writes);
+        stopped(0xfe,1,0x508); CHECK(stock_exit_msr(vmcb,regs,&fresh,0,0).outcome==StockOutcomeAdvance && !fresh.same_writes);
+        stopped(0xc0000081u,1,1); CHECK(stock_exit_msr(vmcb,regs,&fresh,0,0).outcome==StockOutcomeAdvance && !fresh.same_writes);
+        stopped(0x1a0,1,0); CHECK(stock_exit_msr(vmcb,regs,&fresh,0,0).outcome==StockOutcomeInject && !fresh.same_writes);
         stopped(0x1b,1,UINT64_C(0xfee00100));
-        CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeTerminal && !fresh.same_writes && !fresh.same_msr);
+        CHECK(stock_exit_msr(vmcb,regs,&fresh,0,0).outcome==StockOutcomeTerminal && !fresh.same_writes && !fresh.same_msr);
         /* One line for each of the first StockMsrSameLogLimit, none after. */
         for (unsigned n=1;n<=StockMsrSameLogLimit+2;++n) {
             const UINT64 before=fresh.same_writes;
             stopped(0x1b,1,UINT64_C(0xfee00900));
-            CHECK(stock_exit_msr(vmcb,regs,&fresh,0).outcome==StockOutcomeAdvance && fresh.same_writes==n && fresh.same_msr==0x1b);
+            CHECK(stock_exit_msr(vmcb,regs,&fresh,0,0).outcome==StockOutcomeAdvance && fresh.same_writes==n && fresh.same_msr==0x1b);
             CHECK(stock_msr_same_log_due(before,fresh.same_writes)==(n<=StockMsrSameLogLimit));
         }
         /* An exit that accepted no such write logs nothing, early or late. */
@@ -289,8 +309,8 @@ int main(void)
     }
     /* EFER: SVME hidden on read; legal write keeps SVME; reserved bit, LMA
      * flip and LME flip under paging are refused unchanged. */
-    stopped(MSR_EFER,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance && result64()==0xd01);
-    stopped(MSR_EFER,1,0xd00); r=stock_exit_msr(vmcb,regs,&bank,0);
+    stopped(MSR_EFER,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance && result64()==0xd01);
+    stopped(MSR_EFER,1,0xd00); r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,GuestEfer)==(SVME|0xd00) && FIELD(UINT8,TlbControl)==1);
     static const UINT64 bad_efer[]={0x1d01,0x901,0xc01,0x4d01,0x2d01};
     for (unsigned i=0;i<sizeof(bad_efer)/sizeof(bad_efer[0]);++i) {
@@ -300,16 +320,16 @@ int main(void)
      * paths. The next exit has a new sample, not the previous exit's. */
     const UINT64 start=UINT64_C(0x100000002);
     stopped(0x10,1,UINT64_C(0x500000000));
-    CHECK(stock_exit_msr(vmcb,regs,&bank,stock_tsc_base(start,start+40)).outcome==StockOutcomeAdvance);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,stock_tsc_base(start,start+40),0).outcome==StockOutcomeAdvance);
     stopped(0x10,0,0);
-    CHECK(stock_exit_msr(vmcb,regs,&bank,stock_tsc_base(start,start+50)).outcome==StockOutcomeAdvance &&
+    CHECK(stock_exit_msr(vmcb,regs,&bank,stock_tsc_base(start,start+50),0).outcome==StockOutcomeAdvance &&
           result64()==UINT64_C(0x500000000)+250);
     FIELD(UINT64,ExitCode)=0x6e;
     CHECK(stock_exit_rdtsc(vmcb,regs,&bank,stock_tsc_base(start,start+51)).outcome==StockOutcomeAdvance &&
           result64()==UINT64_C(0x500000000)+275);
     /* Bias addition wraps, unlike the checked reference time conversion. */
     stopped(0x10,1,UINT64_MAX-9);
-    CHECK(stock_exit_msr(vmcb,regs,&bank,stock_tsc_base(start,start+52)).outcome==StockOutcomeAdvance);
+    CHECK(stock_exit_msr(vmcb,regs,&bank,stock_tsc_base(start,start+52),0).outcome==StockOutcomeAdvance);
     FIELD(UINT64,ExitCode)=0x6e;
     CHECK(stock_exit_rdtsc(vmcb,regs,&bank,stock_tsc_base(start,start+53)).outcome==StockOutcomeAdvance &&
           FIELD(UINT64,Rax)==15 && regs[2]==0);
@@ -318,18 +338,18 @@ int main(void)
     stopped(0xc0000081u,2,0); CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR EXITINFO1"));
     stopped(0xc0000081u,0,0); FIELD(UINT8,0x4cb)=3; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
     /* A shadow and TF are no refusal: the completion handles both. */
-    stopped(0xc0000081u,0,0); FIELD(UINT32,0x68)=1; CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
+    stopped(0xc0000081u,0,0); FIELD(UINT32,0x68)=1; CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
     stopped(0xc0000081u,0,0); FIELD(UINT32,0x88)=1u<<31; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal);
-    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x102; CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance);
-    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_msr(vmcb,regs,&bank,0).outcome==StockOutcomeAdvance); /* RF */
+    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x102; CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+    stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x10002; CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance); /* RF */
     stopped(0xc0000081u,0,0); FIELD(UINT64,Flags)=0x20002; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* VM */
     stopped(0xc0000081u,0,0); FIELD(UINT64,NextRip)=0x1001; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"NRIP OUT OF RANGE"));
     stopped(0x1a0,0,0); FIELD(UINT8,0x4cb)=3; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* gate precedes #GP */
     /* An exception cannot be queued on top of another one. */
-    stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0); FIELD(UINT32,0xa8)=14u|(3u<<8)|(1u<<11)|(1u<<31);
+    stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0,0); FIELD(UINT32,0xa8)=14u|(3u<<8)|(1u<<11)|(1u<<31);
     CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec),"EVENT ALREADY QUEUED") && (FIELD(UINT32,0xa8)&0xff)==14 && !ev.queued);
     /* Nor on top of one that is still in the event layer's queue. */
-    stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0); ev.queued=14u|(3u<<8)|(1u<<11)|(1u<<31);
+    stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0,0); ev.queued=14u|(3u<<8)|(1u<<11)|(1u<<31);
     CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec),"EVENT ALREADY QUEUED") && (ev.queued&0xff)==14 && !FIELD(UINT32,0xa8));
     puts("stock exit msr: PASS (one disposition per MSR; unlisted -> #GP(0) + MSR:UNLISTED; MSRPM from table)");
     return 0;

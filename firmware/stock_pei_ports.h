@@ -34,6 +34,12 @@ typedef struct {
     uint32_t pci_address;
     Q35PciConfig pci;
     uint16_t item;
+    /** The board's vCPU count n, 1..254, and its only copy: fw_cfg item 5
+     * reads it here, and the ACPI tables, CPUID and the run loop take it from
+     * this member. It is not a device register; it lives with the devices
+     * because the fw_cfg read is handed nothing else. Set before the ACPI
+     * tables are built and fixed after the first entry. Cold: 1. */
+    uint16_t vcpus;
     uint32_t offset;
     /** etc/ramfb is a one-way, board-private PIO latch for the pinned
      * QemuRamfbDxe fallback: address, format 0x34325258 (BGRX), flags,
@@ -50,12 +56,28 @@ typedef struct {
     Uart16450 uart;
     uint16_t pm1_en, pm1_cnt;
     void (*serial_tx)(uint8_t);
+#if HV_STOCK_SMP >= 2
+    /** Sends the message a guest has just written to ICR-low of `from`, whose
+     * two ICR halves hold it. Called inside the board lock, on the processor
+     * of that vCPU, with `clock_context`. NULL on a board with one vCPU: its
+     * local APIC then delivers to itself (stock_apic_mmio). */
+    void (*message)(void *context, StockXapic *from);
+    /** Delivers the interrupt of one I/O APIC pin to the vCPUs its redirection
+     * entry names (ioapic.redir[2*pin] and the word behind it). Called inside
+     * the board lock with `clock_context`, on the processor of the vCPU that
+     * `apic` belongs to and after its last exit was booked; an interrupt for
+     * that vCPU is in `apic` on return. NULL on a board with one vCPU: the
+     * device path then sets the request in `apic` itself, from the vector and
+     * the mask alone. */
+    void (*interrupt)(void *context, StockXapic *apic, unsigned pin);
+#endif
     StockDiskRw disk_rw;
     AhciState ahci;
 } StockPeiPorts;
 
-/** Cold initializer; no board clock or host interrupt controller is inherited. */
-#define STOCK_PEI_COLD(owner) { .ram=(owner), .pci=Q35_PCI_COLD, .hpet=STOCK_HPET_COLD }
+/** Cold initializer of a one-vCPU board; no board clock or host interrupt
+ * controller is inherited. */
+#define STOCK_PEI_COLD(owner) { .ram=(owner), .vcpus=1, .pci=Q35_PCI_COLD, .hpet=STOCK_HPET_COLD }
 
 /** Dispatch a decoded data transaction to the stopped board. xAPIC, ECAM
  * and RCRB must remain absent from NPT; no path maps the faulting GPA.
@@ -63,7 +85,8 @@ typedef struct {
  * do not sample time.
  * @param apic local APIC of the vCPU whose access this is (StockVcpu.apic):
  *        the target of an xAPIC access, and where the AHCI interrupt of
- *        that access is latched. The board holds no local APIC.
+ *        that access is latched, unless StockPeiPorts.interrupt routes it.
+ *        The board holds no local APIC.
  * @return One on completion, zero without changing the operand or device.
  */
 static inline int stock_pei_mmio(StockPeiPorts *board, StockXapic *apic, uint64_t gpa, unsigned bytes,
@@ -71,11 +94,21 @@ static inline int stock_pei_mmio(StockPeiPorts *board, StockXapic *apic, uint64_
 {
     if (!board->ram || !board->ram->backing_pa || !value) return 0;
     if (gpa >= 0xFEC00000ull && gpa < 0xFEC01000ull)
-        return stock_ioapic_mmio(&board->ioapic,gpa,bytes,input,value);
+        return stock_ioapic_mmio(&board->ioapic,board->vcpus,gpa,bytes,input,value);
     if (gpa >= 0xFED00000ull && gpa < 0xFED00400ull) {
         if (board->elapsed_ns) (void)stock_hpet_advance(&board->hpet,board->elapsed_ns(board->clock_context));
         return stock_hpet_mmio(&board->hpet,gpa,bytes,input,value);
     }
+#if HV_STOCK_SMP >= 2
+    /* ICR-low of a board with several vCPUs: the write as stock_apic_mmio()
+     * takes it, with the router in place of the delivery to the sender alone. */
+    if (board->message && !input && bytes == 4 && gpa == STOCK_APIC_BASE+0x300) {
+        if (!board->elapsed_ns || !stock_apic_advance(apic,board->elapsed_ns(board->clock_context))) return 0;
+        apic->icr_low=*value;
+        board->message(board->clock_context,apic);
+        return 1;
+    }
+#endif
     if (gpa >= STOCK_APIC_BASE && gpa < STOCK_APIC_BASE+4096)
         return board->elapsed_ns && stock_apic_mmio(apic,board->elapsed_ns(board->clock_context),
                                                      gpa,bytes,input,value);
@@ -85,6 +118,9 @@ static inline int stock_pei_mmio(StockPeiPorts *board, StockXapic *apic, uint64_
             uint32_t off=(uint32_t)(gpa-base);
             int r=stock_ahci_mmio(&board->ahci,&board->pci,board->disk_rw,board->ram,off,bytes,input,value);
             if (r && (board->ahci.ghc & 2u) && (board->ahci.is & 1u) && (board->ahci.pxie & board->ahci.pxis & 1u)) {
+#if HV_STOCK_SMP >= 2
+                if (board->interrupt) { board->interrupt(board->clock_context,apic,16); return r; }
+#endif
                 uint32_t lo=board->ioapic.redir[16*2];
                 if (!(lo&0x10000u)) {
                     unsigned vec=lo&0xffu;
@@ -124,6 +160,12 @@ static inline int stock_pei_pci(StockPeiPorts *b, uint16_t port, unsigned bytes,
  * mutation. This device never receives or translates a guest address.
  * On refusal the next read sees the same byte. Completed earlier elements
  * stay committed. Instruction retirement and count/index updates are separate.
+ *
+ * Item 5 is `vcpus`, 16 bits little-endian. The file items serve what
+ * stock_acpi_build() published and no read builds anything: before that
+ * call, and after a refused one, the file directory (19h), the table blob
+ * (20h) and the loader script (21h) have length 0, so every byte read is 00h
+ * (a directory of zero files) and the cursor stays.
  */
 #if defined(HV_STOCK_UEFI) && HV_DBG_FWCFG
 static unsigned stock_ramfb_trace;
@@ -134,13 +176,13 @@ static inline int stock_fw_cfg_input(StockPeiPorts *board,
                                      int (*deliver)(void *, uint8_t), void *context)
 {
     if (!board->ram || !board->ram->backing_pa || !deliver) return 0;
-    stock_acpi_build();
     unsigned off = board->offset;
     const uint8_t *data = 0;
     uint32_t size = 0;
     static const uint8_t signature[4] = {'Q','E','M','U'};
     static const uint8_t revision[4] = {1,0,0,0};
-    static const uint8_t boot_cpus[2] = {1,0};
+    uint8_t boot_cpus[2]; /* item 5, little-endian */
+    boot_cpus[0] = (uint8_t)board->vcpus; boot_cpus[1] = (uint8_t)(board->vcpus >> 8);
     switch (board->item) {
     case 0: data = signature; size = 4; break;
     case 1: data = revision; size = 4; break;
@@ -188,7 +230,6 @@ static inline int stock_fw_cfg_register_byte(void *context, uint8_t byte)
  * framebuffer, and only a valid, 4-byte-stride BGRX low-RAM span is exposed. */
 static inline int stock_fw_cfg_ramfb_write(StockPeiPorts *board, uint8_t byte)
 {
-    stock_acpi_build();
     if (!board->ram || !board->ram->backing_pa || board->item != STOCK_RAMFB_ITEM ||
         board->offset >= STOCK_RAMFB_BYTES) return 0;
     stock_ramfb_config[board->offset++] = byte;

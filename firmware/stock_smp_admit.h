@@ -2,7 +2,7 @@
  * "Enable SVM on each logical processor" and "BSP, then every AP").
  *
  * AMD APM vol. 2 §15.4 (enabling SVM: CPUID Fn8000_0001_ECX[SVM], then
- * VM_CR.SVMDIS, then EFER.SVME), §15.30.1 (VM_CR, MSR C001_0114h),
+ * VM_CR.SVMDIS, then EFER.SVME), §15.28 (#SX), §15.30.1 (VM_CR, MSR C001_0114h),
  * §15.30.4 (VM_HSAVE_PA, MSR C001_0117h), §3.1.3 and §11.5 (CR4.OSXSAVE,
  * XCR0), vol. 3 Appendix E (CPUID).
  *
@@ -28,6 +28,7 @@
 #define STOCK_SMP_MTRR_VAR_MAX 16u
 #define STOCK_SMP_MTRR_FIXED 11u
 #define STOCK_SMP_EFER_SVME (UINT64_C(1) << 12)
+#define STOCK_SMP_VM_CR_R_INIT (UINT64_C(1) << 1)
 #define STOCK_SMP_VM_CR_SVMDIS (UINT64_C(1) << 4)
 /** CPUID Fn0000_0001_ECX[26]: XSAVE, XGETBV/XSETBV and XCR0 exist. */
 #define STOCK_SMP_CPUID1_XSAVE (UINT32_C(1) << 26)
@@ -75,6 +76,8 @@ typedef enum {
     StockSmpHsaveRange,    /* host save PA zero, unaligned or >= MAXPHYADDR */
     StockSmpEferStuck,     /* EFER.SVME did not read back as 1 */
     StockSmpHsaveStuck,    /* VM_HSAVE_PA did not read back */
+    StockSmpXstateRow,     /* XSAVE area size under the BSP's XCR0 differs */
+    StockSmpRInitStuck,    /* VM_CR.R_INIT did not read back as 1 */
     StockSmpAdmitCount
 } StockSmpAdmit;
 
@@ -86,7 +89,7 @@ static inline const char *stock_smp_admit_name(StockSmpAdmit a)
         "NO NESTED PAGING", "NO NRIPS", "NO GUEST ASID", "WRONG APIC ID",
         "SVM FEATURE ROW", "NO XSAVE", "XCR0 COMPONENT", "CPU FEATURE ROW", "PHYS BITS", "PAT ROW",
         "INTERCEPT ROW", "TSC AUX ROW", "DEBUGCTL ROW", "LBR STACK", "MTRR ROW",
-        "HSAVE RANGE", "EFER SVME STUCK", "HSAVE STUCK"
+        "HSAVE RANGE", "EFER SVME STUCK", "HSAVE STUCK", "XSTATE ROW", "VM CR R_INIT STUCK"
     };
     return (unsigned)a < StockSmpAdmitCount ? names[a] : "UNKNOWN";
 }
@@ -275,6 +278,39 @@ static inline StockSmpAdmit stock_smp_enable(const StockSmpCpuOps *ops, uint64_t
     return StockSmpAdmitted;
 }
 
+/** Require the executing processor's XSAVE area to have the first
+ * processor's size: the entry stub switches both images of a processor by
+ * the size admitted on the first one (stock_switch_fp_ready).
+ * CPUID Fn0000_000D_EBX_x0 XFeatureEnabledSizeMax is the "Size in bytes of
+ * XSAVE/XRSTOR area for the currently enabled features in XCR0" (APM vol. 3
+ * Appendix E), so the caller has loaded the first processor's XCR0 here.
+ * @param bsp_bytes  that leaf's EBX on the first processor under its XCR0.
+ * @return StockSmpAdmitted or StockSmpXstateRow. Writes nothing. */
+static inline StockSmpAdmit stock_smp_xstate_row(const StockSmpCpuOps *ops, uint32_t bsp_bytes)
+{
+    uint32_t r[4];
+    ops->cpuid(ops->ctx, 0xd, 0, r);
+    return r[1] == bsp_bytes ? StockSmpAdmitted : StockSmpXstateRow;
+}
+
+/** Turn INIT redirection on for the executing processor, so that an INIT
+ * that no intercept takes arrives as #SX (vector 30) instead of
+ * reinitializing the processor (APM vol. 2 §15.30.1: VM_CR bit 1 R_INIT,
+ * "If set, non-intercepted INIT signals are converted into an #SX
+ * exception"; §15.28). Needed before the processor first sets GIF outside a
+ * guest: a held INIT is then "Taken normally" without it (§15.21.8 Table
+ * 15-12).
+ * @param ops  provider bound to an admitted processor (VM_CR exists).
+ * @param old  out: VM_CR as read before the write, for a later restore.
+ * @return StockSmpAdmitted with R_INIT set and every other bit written back
+ *   as read; StockSmpRInitStuck if the bit does not read back as 1. */
+static inline StockSmpAdmit stock_smp_redirect_init(const StockSmpCpuOps *ops, uint64_t *old)
+{
+    *old = ops->rdmsr(ops->ctx, STOCK_SMP_MSR_VM_CR);
+    ops->wrmsr(ops->ctx, STOCK_SMP_MSR_VM_CR, *old | STOCK_SMP_VM_CR_R_INIT);
+    return ops->rdmsr(ops->ctx, STOCK_SMP_MSR_VM_CR) & STOCK_SMP_VM_CR_R_INIT ? StockSmpAdmitted
+                                                                             : StockSmpRInitStuck;
+}
 /** Finish the BSP launch probe before any further VMRUN (AMD APM vol. 2
  * §15.30.4). With GIF clear and SVM enabled, restore the stock VMCB's
  * host-save page (guest_hsave: valid, aligned host-physical byte address).
