@@ -7,7 +7,9 @@
  *
  * MSVC only (#pragma include_alias stands in for the generated pin header).
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_exit_handlers_test.c /Fobuild\stock_exit_handlers_test.obj /Febuild\stock_exit_handlers_test.exe
- * With /DHV_BUILD_DEBUG=0 the markers of resumable outcomes are null. */
+ * With /DHV_BUILD_DEBUG=0 the markers of resumable outcomes are null. With
+ * /DHV_FORCED_EXIT=1 code 60h has a handler of its own; the physical NMI, SMI
+ * and INIT (61h-63h) are refused as before. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,6 +49,9 @@ static Q35LowRam stock_ram;
  * that is already in. */
 #pragma include_alias("stock_pei_pins.h", "hv_config.h")
 static const W01ExecPagePin stock_pei_exec_pins[1]={{0,{0}}};
+#include "../../firmware/stock_image_pin.h"
+static const StockImagePin stock_image_pins[1]={{0}};
+#define STOCK_IDENTITY_LIMIT (UINT64_C(1)<<47) /* of stock_dram.h, which needs the EFI headers; not used here */
 
 static void stock_uart(const char *s) { (void)s; }
 static void stock_uart_hex(UINT64 v) { (void)v; }
@@ -60,6 +65,10 @@ static void stock_ramfb_bind(StockPeiPorts *board) { (void)board; }
 static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
 void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks)
 { (void)vmcb_pa; (void)frame; (void)ext_host_pa; (void)banks; }
+#if HV_FORCED_EXIT /* stock_forced_exit.asm */
+const UINT64 StockDlGateTargets[StockFexitGates]={1};
+void StockDlWindow(StockFexitCounts *counts) { (void)counts; }
+#endif
 #pragma warning(pop)
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
@@ -94,7 +103,11 @@ int main(void)
 {
     /* Every EXITCODE that has no emulation, and no other, has the refusal
      * handler; it ends the run with the Table C-1 name of the code. */
-    static const UINT64 refused[]={0x60,0x61,0x62,0x63,0x66,0x67,0x68,0x69,0x6a,0x6b,0x6c,0x6d,0x6f,0x70,0x71,0x75,0x76,0x77,
+    static const UINT64 refused[]={
+#if !HV_FORCED_EXIT
+        0x60,
+#endif
+        0x61,0x62,0x63,0x66,0x67,0x68,0x69,0x6a,0x6b,0x6c,0x6d,0x6f,0x70,0x71,0x75,0x76,0x77,
         0x79,0x7d,0x88,0x8f,0xa0,0xa1,0xa2,0xa3,0xa4,0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,
         ~UINT64_C(1),~UINT64_C(2),~UINT64_C(3),~UINT64_C(4),~UINT64_C(5)};
     unsigned seen=0;
@@ -114,6 +127,9 @@ int main(void)
         if (code==stock_exit_rows[i].last) break;
     }
     CHECK(seen==sizeof(refused)/sizeof(refused[0]));
+#if HV_FORCED_EXIT
+    CHECK(stock_exit_handlers[stock_exit_find(0x60)->kind]==stock_handle_intr);
+#endif
 
     UINT32 policy[6];
     CHECK(stock_policy_vectors(0x15,policy));

@@ -31,8 +31,8 @@ static BOOLEAN stock_plain_long_mode(UINT8 *vmcb)
     return stock_long_mode_profile(vmcb,0x30100u);
 }
 /** For the owners that complete the instruction themselves, through
- * stock_event_insn_done() (MMIO, port, string port and the two firmware
- * store owners): TF, an interrupt shadow and RF are accepted, because the
+ * stock_event_insn_done() (MMIO, port, string port and the CODE flash
+ * store): TF, an interrupt shadow and RF are accepted, because the
  * completion delivers the trap, ends the shadow and clears RF; VM is not.
  * RF is set at an instruction restarted after a fault (APM Vol. 2 §3.1.6,
  * p. 517), and a REP element with more to go leaves it set. */

@@ -1,9 +1,13 @@
 /** @file Dynamic bounded admission for loaded DXE images.
  * Image bases, sections and text ranges come from each loaded PE32+ header
  * in guest RAM, parsed under the private low-DRAM span. Per-window NPT tables
- * preserve execute-only `.text` and NX data/reloc pages; copy and store
- * write faults on a pinned image page are briefly deferred and restored to
- * section rights on the next execute fault. Refusal leaves NPT unchanged.
+ * preserve execute-only `.text` and NX data/reloc pages. A store from
+ * another page makes an image page writable and not executable until the next
+ * execute fault rebuilds the block (stock_dxe_write_page). Every other store
+ * to a read+execute page makes it writable and leaves it executable
+ * (stock_lazy_write_page). No owner here compares content; before the DXE
+ * core runs none of them is asked for a fetch in long mode or for a store to an
+ * admitted image (stock_pei_admit.h). Refusal leaves NPT unchanged.
  *
  * Where a function takes `vmcb` and `arena`, the first is the VMCB of the
  * stopped vCPU (exit fields, processor state, flush request) and the second
@@ -188,6 +192,16 @@ static void stock_lazy_shadow_note(UINT8 *vmcb)
     stock_uart("\r\n");
 }
 #endif
+/* The two lazy owners below have one body and, with several vCPUs, two
+ * callers. The other one is stock_apstart_page() (stock_apstart.h), for a vCPU
+ * that has not reached 64-bit mode: it judges the processor state itself and
+ * passes `judged`. A function of its own for the leaf change would alter the
+ * code of the images with one vCPU, whose text is unchanged here. */
+#if HV_STOCK_SMP >= 2
+#define STOCK_LAZY_STATE(vmcb) (judged || stock_lazy_long_profile(vmcb))
+#else
+#define STOCK_LAZY_STATE(vmcb) stock_lazy_long_profile(vmcb)
+#endif
 /** Lazily admit an execute fetch from a low-RAM window (Windows kernel and
  * its loaded drivers use non-identity virtual addresses). The window is
  * split into 4 KiB leaves with NX, then this one page becomes RX.
@@ -196,12 +210,16 @@ static void stock_lazy_shadow_note(UINT8 *vmcb)
  * Processor state: stock_lazy_long_profile. Nothing is retired; the
  * instruction restarts.
  * @param last the stopped vCPU's record (stock_last_call.h). */
+#if HV_STOCK_SMP >= 2
+static BOOLEAN stock_lazy_exec_as(UINT8 *vmcb, StockArena *arena, StockLazyLast *last, BOOLEAN judged)
+#else
 static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
+#endif
 {
     last->stage=0;
     if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|0x11) ||
-        !stock_lazy_long_profile(vmcb)) { last->stage=1; return FALSE; }
+        !STOCK_LAZY_STATE(vmcb)) { last->stage=1; return FALSE; }
     UINT64 fault=FIELD(UINT64,Info2), page=fault&~0xfffull, pa;
     if (!q35_low_ram_span(&stock_ram,page,W01Page,&pa)) { last->stage=2; return FALSE; }
     UINT64 window=page&~0x1fffffull;
@@ -213,8 +231,8 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLas
         ((UINTN)pt|7ull)!=(pde0&~0x60ull)) {
         pt=NULL;
         if (!stock_dxe_rebuild_window(vmcb,arena,window,0)) {
-            /* A StockPePt/PEI-owned window (0x7FC00000) is reused by Windows
-             * as ordinary RAM. Admit an execute fetch by flipping the linked
+            /* A block that StockPePt holds since PEI is reused by Windows as
+             * ordinary RAM. Admit an execute fetch by flipping the linked
              * leaf from RW+NX to RX, without relinking the window table. */
             if (!pd0 || (pde0&0x80)) { last->stage=4; return FALSE; }
             UINTN fixed_pts[]={W01PtRam,W01ExecPt,StockPePt,StockShadowPt,StockShadowPt+1,StockDxePt,StockDxe2Pt,StockDxe3Pt};
@@ -245,15 +263,22 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLas
     HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );
     return TRUE;
 }
-/** A write to a lazily admitted RX page flips only that page to RW+NX; the
- * next execute fault re-admits it. This keeps lazy W^X behavior for kernel
- * self-relocation/data writes.
+/** A write to a read+execute page makes that page, and no other, writable; it
+ * stays executable (read, write and execute) until its window is rebuilt, so
+ * what was written runs without another fault and nothing looks at it. Not W^X.
+ * A leaf that is absent is filled in as RW+NX.
+ * Until the DXE core is admitted, a store to an admitted image or to a page
+ * granted to a started vCPU is decided before (stock_firmware_store).
  * @param last the stopped vCPU's record (stock_last_call.h). */
+#if HV_STOCK_SMP >= 2
+static BOOLEAN stock_lazy_write_as(UINT8 *vmcb, StockArena *arena, StockLazyLast *last, BOOLEAN judged)
+#else
 static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
+#endif
 {
     if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 ||
         (FIELD(UINT64,Info1)&~6ull)!=((1ull<<32)|1) ||
-        !stock_lazy_long_profile(vmcb)) return FALSE;
+        !STOCK_LAZY_STATE(vmcb)) return FALSE;
     UINT64 page=FIELD(UINT64,Info2)&~0xfffull, pa;
     if (!q35_low_ram_span(&stock_ram,page,W01Page,&pa)) return FALSE;
     UINT64 window=page&~0x1fffffull, *pt=NULL;
@@ -274,7 +299,7 @@ static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLa
             pt=w01_table(arena,W01ExecPt);
         } else {
             /* Other firmware-admitted image/shadow windows own a split
-             * page table (e.g. the OVMF PEI image window at 0x7FC00000 on
+             * page table (e.g. the block of the first PEI images on
              * StockPePt).  Once Windows reuses that memory, a write to a
              * previously executable page must become writable for data. */
             static const UINTN fixed_pts[] = {
@@ -304,4 +329,15 @@ static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLa
     HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );
     return TRUE;
 }
+#undef STOCK_LAZY_STATE
+#if HV_STOCK_SMP >= 2
+static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
+{
+    return stock_lazy_exec_as(vmcb,arena,last,FALSE);
+}
+static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLast *last)
+{
+    return stock_lazy_write_as(vmcb,arena,last,FALSE);
+}
+#endif
 #endif

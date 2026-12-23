@@ -28,6 +28,9 @@
 #include "stock_exit_dispatch.h"
 #include "stock_exit_profile.h"
 #include "stock_last_call.h"
+#if HV_FORCED_EXIT
+#include "stock_forced_exit.h"
+#endif
 #include "hv_config.h"
 #include "stock_clock.h"
 #include "stock_board_lock.h"
@@ -186,6 +189,18 @@ typedef struct {
     UINT64 deadline_ns;
     uint64_t lock_holder;   /**< 0, or 1 + the vCPU that held the board lock when this
                              * one gave up waiting for it (STOCK_BOARD_LOCK_NOBODY when unknown). */
+    /** 1 from an applied STARTUP to the first #VMEXIT that shows 64-bit code,
+     * or to an INIT: only then does stock_apstart_page() (stock_apstart.h) admit
+     * anything for this vCPU. vCPU 0 never gets a STARTUP. Written by its own
+     * processor inside the board lock. Cold: 0. */
+    UINT8 pre_long;
+    /** Writes stock_apstart_page() has admitted since the last STARTUP. Cold: 0. */
+    UINT32 start_flips;
+#if HV_APSTART_OBSERVE
+    /** Steps of this start and those that got a line (stock_apstart_step).
+     * Cold: 0. */
+    UINT32 start_steps, start_lines;
+#endif
 #endif
 #if HV_WITH_EXIT_PROFILE
     /** Exit-cost timeline of this vCPU (stock_exit_profile.h). Cold: all
@@ -346,12 +361,20 @@ typedef struct {
      * further kick. */
     UINT8 kick_blocked;
 #endif
+#if HV_FORCED_EXIT
+    /** The forced exit of this processor: its timer's rate, what is armed
+     * and what to put back (stock_forced_exit.h). Cold: all zero, from the
+     * static storage of the record; filled by stock_fexit_start()
+     * (stock_uefi.h). */
+    StockFexit fexit;
+#endif
 } StockCpu;
 
 /** Bind the record of the first processor (the one that runs vCPU 0) to the
  * pages it has always used: HostSave, W01HostGdt, W01ExtHost and the
  * StockHostX/StockGuestX pair of the control arena.
- * @param cpu          record to fill; every member is written.
+ * @param cpu          record to fill; every member is written (`fexit` of a
+ *                     forced-exit image is not: stock_fexit_start fills it).
  * @param arena        base of the control arena (the L1 reservation).
  * @param xstate_bytes successful result of stock_xstate_cpu_bytes() on this
  *                     processor.

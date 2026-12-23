@@ -1,9 +1,16 @@
-"""Run: python lab/tests/stock_pei_layout_test.py (requires #363 build/w01/W01CODE.FD)."""
+"""Run: python lab/tests/stock_pei_layout_test.py (requires #363 build/w01/W01CODE.FD).
+
+With `--native EXE` it instead runs stock_firmware_image_test.c, built with /DSTOCK_STAGED_PINS and the generated
+stock_pei_pins.h on the include path, over the images of the pinned firmware.
+"""
 from hashlib import sha256
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'firmware'))
@@ -14,6 +21,15 @@ def replace(data, offset, fragment):
     result = bytearray(data)
     result[offset:offset + len(fragment)] = fragment
     return result
+
+
+def loadable_bytes(compact):
+    """The image of every pin, in the order of the pins, found by its file name GUID."""
+    pei, dxe, _ = layout._volumes(compact)
+    found = {(key, kind): bytes(payload) for fv, name in ((pei, layout.PEIFV), (dxe, layout.DXEFV))
+             for _, key, kind, body in layout.files(fv, name) if kind in (5, 6)
+             for _, typ, payload in layout.sections(body) if typ == 0x10}
+    return [found[p['ffs_guid'], 5 if p['core'] else 6] for p in layout._loadable_images(pei, dxe)]
 
 
 class StockPeiLayoutTest(unittest.TestCase):
@@ -77,6 +93,96 @@ class StockPeiLayoutTest(unittest.TestCase):
                 expected.append((gpa, sha256(self.pei[offset:offset+4096]).digest()))
         self.assertEqual(pins, expected)
 
+    def test_image_pins(self):
+        pins = self.report['loadable']
+        self.assertEqual([p['ui'] for p in pins if p['core']], ['DxeCore'])
+        core = pins[-1]
+        self.assertEqual((core['ffs_guid'], core['image_size'], core['entry_rva'], core['preferred']),
+                         ('d6a2cb7f-6a18-4e2f-b43b-9920a733700a', 0x25000, 0x12335, 0))
+        # The PEI Core has its own owner; every other PEI module with relocations is pinned.
+        modules = {m['ffs_guid']: m for m in self.report['modules']}
+        for p in pins[:-1]:
+            m = modules[p['ffs_guid']]
+            self.assertEqual((p['ui'], p['image_size'], p['image_sha256'], p['preferred'] + p['entry_rva']),
+                             (m['ui'], m['image_size'], m['image_sha256'], m['entry_gpa']))
+        self.assertNotIn(layout.CORE, [p['ffs_guid'] for p in pins])
+        self.assertLessEqual({'PcdPeim', 'DxeIpl', 'S3Resume2Pei', 'CpuMpPei'}, {p['ui'] for p in pins})
+        # The C table holds the same rows, and the bytes behind them hash to their pins.
+        rows = re.findall(r'\{0x([0-9a-f]+), 0x([0-9a-f]+), 0x([0-9a-f]+)ULL, ([01]), \{([^}]+)\}, \{([^}]+)\}\}',
+                          layout.c_image_pins(self.report))
+        self.assertEqual(len(rows), len(pins))
+        # One row for each relocatable image of the two volumes, two files of one name included, with the name as the
+        # file header holds it: the board compares it with a record in memory.
+        pei, dxe, _ = layout._volumes(self.compact)
+        names = []
+        for fv, volume, wanted in ((pei, layout.PEIFV, 6), (dxe, layout.DXEFV, 5)):
+            for offset, _, kind, body in layout.files(fv, volume):
+                for _, typ, image in layout.sections(body) if kind == wanted else ():
+                    if typ == 0x10 and layout.le(image, layout.le(image, 60, 4) + 24 + 156, 4):
+                        names.append(bytes(fv[offset:offset + 16]))
+        self.assertEqual([bytes(int(x, 16) for x in row[4].split(',')) for row in rows], names)
+        for row, p, image in zip(rows, pins, loadable_bytes(self.compact)):
+            self.assertEqual([int(x, 16) for x in row[:4]],
+                             [p['image_size'], p['entry_rva'], p['preferred'], int(p['core'])])
+            self.assertEqual(bytes(int(x, 16) for x in row[5].split(',')), sha256(image).digest())
+            self.assertEqual(len(image), p['image_size'])
+
+    def test_loadable_refusals(self):
+        image = loadable_bytes(self.compact)[-1]
+        h = int.from_bytes(image[60:64], 'little')
+        opt, table = h + 24, int.from_bytes(image[h + 24 + 152:h + 24 + 156], 'little')
+        self.assertTrue(layout._loadable(image, 'k', 'u', True))
+
+        def word(value):
+            return value.to_bytes(4, 'little')
+        raw, block = (int.from_bytes(image[at:at + 4], 'little') for at in (opt + 240 + 16, table + 4))
+        cases = {
+            'not AMD64': [(h + 4, b'\x4c\x01')],
+            'optional header size': [(h + 20, b'\xe0')],
+            'PE32': [(opt, b'\x0b\x01')],
+            'no relocation directory': [(opt + 108, word(5))],
+            "SizeOfImage is not the file's": [(opt + 56, word(len(image) + 64))],
+            'headers longer than a page': [(opt + 60, word(0x1040))],
+            'section that moves when loaded': [(opt + 240 + 20, word(0x2000))],
+            'section that grows when loaded': [(opt + 240 + 8, word(raw + 1))],
+            'code in the one writable section': [(opt + 240 + 40 + 36, word(0xe0000040))],
+            'two writable sections': [(opt + 240 + 2*40 + 36, word(0xc0000040))],
+            'table in the headers': [(0x40, word(0) + word(8)), (opt + 152, word(0x40) + word(8))],
+            'table that leaves the file': [(opt + 156, word(len(image) - table + 8))],
+            'empty block': [(table + 4, word(0))],
+            'block shorter than its header': [(table + 4, word(4)), (opt + 156, word(4))],
+            'block longer than the table': [(opt + 156, word(block - 4))],
+            'block length not a multiple of four': [(table + 4, word(10)), (opt + 156, word(10))],
+            'another relocation type': [(table + 9, b'\x30')],
+            'the same fixup twice': [(table + 10, image[table + 8:table + 10])],
+            'fixup that reaches into the table': [(table, word(table - 0x1000) + word(12) + b'\xff\xaf\0\0'),
+                                                  (opt + 156, word(12))]}
+        for what, changes in cases.items():
+            changed = image
+            for off, change in changes:
+                changed = replace(changed, off, change)
+            with self.subTest(what), self.assertRaises(ValueError):
+                layout._loadable(memoryview(bytes(changed)), 'k', 'u', True)
+        with self.subTest('length not a multiple of 64'), self.assertRaises(ValueError):
+            layout._loadable(memoryview(bytes(replace(image, opt + 56, word(len(image) + 4))) + bytes(4)), 'k', 'u', True)
+
+    def test_image_list_refusals(self):
+        pei, dxe, _ = layout._volumes(self.compact)
+        loadable, sections = layout._loadable, layout.sections
+
+        def pins_with(**fields):
+            def stand_in(*args):
+                pin = loadable(*args)
+                return pin and {**pin, **fields}
+            return stand_in
+        cases = {'one DXE core': ('_loadable', pins_with(core=False)),
+                 'two images of one size and entry': ('_loadable', pins_with(image_size=64, entry_rva=0)),
+                 'one image and one name': ('sections', lambda body: [part for part in sections(body) for _ in range(2)])}
+        for message, (name, stand_in) in cases.items():
+            with self.subTest(message), mock.patch.object(layout, name, stand_in), \
+                    self.assertRaisesRegex(ValueError, message):
+                layout._loadable_images(pei, dxe)
+
     def test_authentication_no_pin_override(self):
         for data in (self.code[:-1], self.code + b'\0', replace(self.code, 0xffff, bytes([self.code[0xffff] ^ 1]))):
             with self.subTest(size=len(data)), self.assertRaisesRegex(ValueError, 'size/SHA-256'):
@@ -112,5 +218,17 @@ class StockPeiLayoutTest(unittest.TestCase):
                 layout._inventory(memoryview(replace(self.pei, off, change)))
 
 
+def native(exe):
+    with (ROOT / 'build/w01/W01CODE.FD').open('rb') as f:
+        code = f.read(0x37c001)
+    layout.inspect(code)  # the pinned file, or an exception
+    with tempfile.TemporaryDirectory() as scratch:
+        images = Path(scratch) / 'images.bin'
+        images.write_bytes(b''.join(loadable_bytes(memoryview(code)[:0x348000])))
+        return subprocess.run([exe, str(images)], check=False).returncode
+
+
 if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--native':
+        sys.exit(native(sys.argv[2]))
     unittest.main()

@@ -429,6 +429,12 @@ rem                   measure: the first disk command issued after the board
 rem                   starts is never handed to the device (HV_FAULT_DISK=1),
 rem                   so after 60 s the image must print HV:NVME:LOST and stop
 rem                   with DISK TIMEOUT.
+rem   dxe-core-changed
+rem                   a negative image of the firmware admission, not a board
+rem                   to measure: one code byte of the loaded DXE core is
+rem                   changed before its content is compared
+rem                   (HV_FAULT_DXE_CORE=1), so the image must stop with DXE
+rem                   CORE CONTENT before the core runs.
 rem   smp-fixture, smp-fixture-absent
 rem                   the multiprocessor board (HV_STOCK_SMP=2, implied) whose
 rem                   vCPU 0 starts in a fixture guest (smp_fixture.h,
@@ -442,6 +448,14 @@ rem                   a table change, edits while the other processor is in
 rem                   the guest, or enters without the flush. Each must stop by
 rem                   name. The run loop has all three (stock_uefi.h,
 rem                   STOCK_SMP_FAULT_SWITCHES); refused without smp-fixture.
+rem   apstart-high, apstart-pages, apstart-io, apstart-real
+rem                   negative images of the owner that admits a started
+rem                   processor's first pages (stock_apstart.h): the board and
+rem                   the guest of smp-fixture with other start pages in the
+rem                   guest's last part (HV_SMP_FIXTURE=3, 4, 5, 6). Each must
+rem                   stop by name: a page in the 2 MiB block of the PEI
+rem                   volume, one page more than the limit, a port write in
+rem                   real mode, a page at 1 MiB in real mode.
 rem   tsc-probe, tsc-probe-negative
 rem                   a fixture image, not a board to run an operating system
 rem                   on: the one vCPU starts in tsc_probe_guest.asm, which
@@ -451,14 +465,38 @@ rem                   stock_tsc_probe.h). With +smp it also measures every
 rem                   processor's TSC against the first's. The negative must
 rem                   fail by name. Not with a fixture guest, a fault word or
 rem                   +smp2.
+rem   apstart-observe the observation image of the processor start, not a
+rem                   production board: the board that starts at the reset
+rem                   vector with HV_STOCK_SMP=2 (implied) prints every step a
+rem                   started processor takes before 64-bit mode as HV:APSTART
+rem                   lines, serves its port accesses and does not enforce the
+rem                   page and write limits (HV_APSTART_OBSERVE=1,
+rem                   stock_apstart.h). With debug only; not with a fixture
+rem                   guest, a fault word or a probe word.
+rem   fexit-events, fexit-events-negative, fexit-events-lost
+rem                   a fixture image: the one vCPU starts in fexit_guest.asm,
+rem                   whose timer ticks meet injected events, single steps,
+rem                   interrupt shadows and a raised TPR (HV_FEXIT_EVENTS=1|2|3,
+rem                   fexit_fixture.h). Meant for +forced-exit; without it
+rem                   every part must fail with LOST. The negative must fail
+rem                   each part by its own name; only SHADOW may print
+rem                   NOTSHOWN instead. In fexit-events-lost the board's own
+rem                   timer is dead behind its self-test: every part must
+rem                   fail with LOST, and HV:FEXIT:TOTAL must count the lost
+rem                   interrupts. A probe word: not with another one, a
+rem                   fixture guest, a fault word or smp.
+rem +forced-exit (stock_forced_exit.h, HV_FORCED_EXIT=1) is not an output
+rem component: no preset turns it on. It combines with every other word except
+rem +smp2, and so not with a multiprocessor fixture: its rules are written for
+rem one processor that runs a guest.
 rem smp is per-processor bring-up (stock_smp.h), not an output component:
 rem HV_STOCK_SMP=1 (+smp) admits and probes every processor and parks the
 rem others, HV_STOCK_SMP=2 (+smp2) runs a vCPU on each; the environment
 rem variable says the same as the word. An event fixture guest is written for
 rem one processor: the combination is refused. The clock fault counts the
 rem exits of one processor and belongs to the board that starts at the reset
-rem vector: it is refused with smp and with a fixture guest. So is the disk
-rem fault, a negative of the same board.
+rem vector: it is refused with smp and with a fixture guest. So are the disk
+rem fault and the changed DXE core, negatives of the same board.
 rem Refused: an unknown word, a second fixture, a second fault word, +NAME
 rem together with -NAME.
 rem
@@ -469,10 +507,16 @@ rem   -NAME-on / -NAME-off             each component that differs from that
 rem                                    name's defaults, in the order above
 rem   -event-fixture[-negative|-sti]   the event fixture
 rem   -smp-fixture[-absent]            the multiprocessor fixture
-rem   -clock-fault | -disk-lost        the clock or the disk fault
+rem   -apstart-high | -apstart-pages | -apstart-io | -apstart-real
+rem                                    the same with start pages to refuse
+rem   -clock-fault | -disk-lost | -dxe-core-changed
+rem                                    a fault of the one-processor board
 rem   -nokick | -editlive | -noflush   a fault of the table protocol
 rem   -tsc-probe[-negative]            the TSC probe
+rem   -fexit-events[-negative|-lost]   the forced-exit guest, in its place
+rem   -apstart-observe                 the observation of the processor start
 rem   -smp1 | -smp2                    HV_STOCK_SMP
+rem   -forced-exit                     the forced exit, last in the name
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
 rem objects in build\stock-uefi-<tag>\. The image prints the same switches at
 rem boot as its HV:CFG line.
@@ -485,13 +529,14 @@ if /i "%~2"=="release" set "STOCK_MODE=release"
 if /i "%~2"=="bench" set "STOCK_MODE=bench"
 if not defined STOCK_MODE (echo l1-stock-uefi requires debug, release or bench. & exit /b 1)
 set "STOCK_COMPONENTS=npt event cpu fwcfg disk boot counters profile"
-for %%c in (%STOCK_COMPONENTS% smp) do set "SW_%%c="
+for %%c in (%STOCK_COMPONENTS% smp forced-exit) do set "SW_%%c="
 set "STOCK_FIXTURE_MODE="
 set "STOCK_FAULT="
 set "STOCK_SMP_FAULT="
 set "STOCK_SMP_FAULT_MODE="
 set "STOCK_PROBE="
 set "STOCK_PROBE_MODE="
+set "STOCK_OBSERVE="
 :stock_word
 if "%3"=="" goto :stock_resolve
 if "%~3"=="" (echo Unexpected empty stock firmware build argument. & exit /b 1)
@@ -504,6 +549,10 @@ if /i "%WORD%"=="event-fixture-negative" set "FIXTURE_MODE=2"
 if /i "%WORD%"=="event-fixture-sti" set "FIXTURE_MODE=3"
 if /i "%WORD%"=="smp-fixture" set "FIXTURE_MODE=4"
 if /i "%WORD%"=="smp-fixture-absent" set "FIXTURE_MODE=5"
+if /i "%WORD%"=="apstart-high" set "FIXTURE_MODE=7"
+if /i "%WORD%"=="apstart-pages" set "FIXTURE_MODE=8"
+if /i "%WORD%"=="apstart-io" set "FIXTURE_MODE=9"
+if /i "%WORD%"=="apstart-real" set "FIXTURE_MODE=10"
 if defined FIXTURE_MODE goto :stock_fixture
 set "SMP_FAULT="
 if /i "%WORD%"=="nokick" set "SMP_FAULT=nokick" & set "SMP_FAULT_MODE=1"
@@ -513,17 +562,22 @@ if defined SMP_FAULT goto :stock_smp_fault
 set "PROBE_MODE="
 if /i "%WORD%"=="tsc-probe" set "PROBE_MODE=1"
 if /i "%WORD%"=="tsc-probe-negative" set "PROBE_MODE=2"
+if /i "%WORD%"=="fexit-events" set "PROBE_MODE=1"
+if /i "%WORD%"=="fexit-events-negative" set "PROBE_MODE=2"
+if /i "%WORD%"=="fexit-events-lost" set "PROBE_MODE=3"
 if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
 if /i "%WORD%"=="disk-lost" set "FAULT=disk-lost"
+if /i "%WORD%"=="dxe-core-changed" set "FAULT=dxe-core-changed"
 if defined FAULT goto :stock_fault
 if /i "%WORD%"=="+smp2" goto :stock_smp2
+if /i "%WORD%"=="apstart-observe" goto :stock_observe
 set "VALUE="
 if "%WORD:~0,1%"=="+" set "VALUE=1"
 if "%WORD:~0,1%"=="-" set "VALUE=0"
 set "KNOWN="
-if defined VALUE for %%c in (%STOCK_COMPONENTS% smp) do if /i "%WORD:~1%"=="%%c" set "KNOWN=%%c"
+if defined VALUE for %%c in (%STOCK_COMPONENTS% smp forced-exit) do if /i "%WORD:~1%"=="%%c" set "KNOWN=%%c"
 if not defined KNOWN (echo Unexpected stock firmware build argument: %WORD% & exit /b 1)
 call :stock_switch %KNOWN% %VALUE% || exit /b 1
 goto :stock_word
@@ -549,27 +603,51 @@ if defined STOCK_PROBE (echo Unexpected stock firmware build argument: a second 
 set "STOCK_PROBE=%WORD%"
 set "STOCK_PROBE_MODE=%PROBE_MODE%"
 goto :stock_word
+:stock_observe
+if defined STOCK_OBSERVE (echo Unexpected stock firmware build argument: a second observation word, %WORD% & exit /b 1)
+set "STOCK_OBSERVE=1"
+goto :stock_word
 :stock_resolve
 if defined HV_STOCK_SMP if not "%HV_STOCK_SMP%"=="0" if not "%HV_STOCK_SMP%"=="1" if not "%HV_STOCK_SMP%"=="2" (echo HV_STOCK_SMP must be unset, 0, 1 or 2. & exit /b 1)
 if "%HV_STOCK_SMP%"=="1" (call :stock_switch smp 1 || exit /b 1)
 if "%HV_STOCK_SMP%"=="2" (call :stock_switch smp 2 || exit /b 1)
-rem Modes 1 to 3 are event fixtures, 4 and 5 the multiprocessor fixture, which
-rem is HV_SMP_FIXTURE 1 and 2 and needs the multiprocessor board.
+rem Modes 1 to 3 are event fixtures, 4, 5 and 7 to 10 the multiprocessor
+rem fixture, which is HV_SMP_FIXTURE 1 to 6 and needs the multiprocessor board.
 set "SMP_GUEST="
 if "%STOCK_FIXTURE_MODE%"=="4" set "SMP_GUEST=1"
 if "%STOCK_FIXTURE_MODE%"=="5" set "SMP_GUEST=2"
+if "%STOCK_FIXTURE_MODE%"=="7" set "SMP_GUEST=3"
+if "%STOCK_FIXTURE_MODE%"=="8" set "SMP_GUEST=4"
+if "%STOCK_FIXTURE_MODE%"=="9" set "SMP_GUEST=5"
+if "%STOCK_FIXTURE_MODE%"=="10" set "SMP_GUEST=6"
 if defined SMP_GUEST if not defined SW_smp set "SW_smp=2"
+if defined STOCK_OBSERVE if not defined SW_smp set "SW_smp=2"
 if not defined SW_smp set "SW_smp=0"
+if not defined SW_forced-exit set "SW_forced-exit=0"
 if defined SMP_GUEST if not "%SW_smp%"=="2" (echo The %STOCK_FIXTURE% guest is built with HV_STOCK_SMP = 2 only. & exit /b 1)
 if defined STOCK_FIXTURE if not defined SMP_GUEST if not "%SW_smp%"=="0" (echo A fixture guest is not built with per-processor bring-up. & exit /b 1)
+if "%SW_smp%%SW_forced-exit%"=="21" (echo The forced exit is not built with HV_STOCK_SMP = 2. & exit /b 1)
 set "FAULT_NAME=clock"
 if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
+if "%STOCK_FAULT%"=="dxe-core-changed" set "FAULT_NAME=DXE core"
 if defined STOCK_FAULT if defined STOCK_FIXTURE (echo The %FAULT_NAME% fault is not built with a fixture guest. & exit /b 1)
 if defined STOCK_FAULT if not "%SW_smp%"=="0" (echo The %FAULT_NAME% fault is not built with per-processor bring-up. & exit /b 1)
 if defined STOCK_SMP_FAULT if not "%STOCK_FIXTURE_MODE%"=="4" (echo The %STOCK_SMP_FAULT% fault is built with the smp-fixture guest only. & exit /b 1)
-if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The TSC probe is not built with a fixture guest. & exit /b 1)
-if defined STOCK_PROBE if defined STOCK_FAULT (echo The TSC probe is not built with a fault word. & exit /b 1)
-if defined STOCK_PROBE if "%SW_smp%"=="2" (echo The TSC probe is not built with HV_STOCK_SMP = 2. & exit /b 1)
+if defined STOCK_OBSERVE if not "%STOCK_MODE%"=="debug" (echo The apstart-observe image is built with debug only. & exit /b 1)
+if defined STOCK_OBSERVE if not "%SW_smp%"=="2" (echo The apstart-observe image is built with HV_STOCK_SMP = 2 only. & exit /b 1)
+if defined STOCK_OBSERVE if defined STOCK_FIXTURE (echo The apstart-observe image is not built with a fixture guest. & exit /b 1)
+set "PROBE_NAME=TSC probe"
+set "PROBE_DEFINE=HV_TSC_PROBE"
+set "PROBE_ASM=tsc_probe_guest"
+if defined STOCK_PROBE if /i "%STOCK_PROBE:~0,12%"=="fexit-events" (
+  set "PROBE_NAME=forced-exit guest"
+  set "PROBE_DEFINE=HV_FEXIT_EVENTS"
+  set "PROBE_ASM=fexit_guest"
+)
+if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The %PROBE_NAME% is not built with a fixture guest. & exit /b 1)
+if defined STOCK_PROBE if defined STOCK_FAULT (echo The %PROBE_NAME% is not built with a fault word. & exit /b 1)
+if "%PROBE_DEFINE%"=="HV_FEXIT_EVENTS" if not "%SW_smp%"=="0" (echo The %PROBE_NAME% is not built with per-processor bring-up. & exit /b 1)
+if defined STOCK_PROBE if "%SW_smp%"=="2" (echo The %PROBE_NAME% is not built with HV_STOCK_SMP = 2. & exit /b 1)
 set "STOCK_DEBUG=0"
 if "%STOCK_MODE%"=="debug" set "STOCK_DEBUG=1"
 if "%STOCK_DEBUG%"=="0" set "OPT=/O2"
@@ -607,10 +685,18 @@ if "%STOCK_FAULT%"=="disk-lost" (
   set "STOCK_TAG=%STOCK_TAG%-disk-lost"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_DISK=1"
 )
+if "%STOCK_FAULT%"=="dxe-core-changed" (
+  set "STOCK_TAG=%STOCK_TAG%-dxe-core-changed"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_DXE_CORE=1"
+)
 if defined STOCK_PROBE (
   set "STOCK_TAG=%STOCK_TAG%-%STOCK_PROBE%"
-  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_TSC_PROBE=%STOCK_PROBE_MODE%"
-  set "STOCK_EXTRA_ASM= tsc_probe_guest"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /D%PROBE_DEFINE%=%STOCK_PROBE_MODE%"
+  set "STOCK_EXTRA_ASM= %PROBE_ASM%"
+)
+if defined STOCK_OBSERVE (
+  set "STOCK_TAG=%STOCK_TAG%-apstart-observe"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_APSTART_OBSERVE=1"
 )
 if "%SW_smp%"=="1" (
   set "STOCK_TAG=%STOCK_TAG%-smp1"
@@ -622,8 +708,14 @@ if "%SW_smp%"=="2" (
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_STOCK_SMP=2"
   set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_ap_entry stock_kick"
 )
+rem Appended: the fixture, probe and smp lines above assign STOCK_EXTRA_ASM.
+if "%SW_forced-exit%"=="1" (
+  set "STOCK_TAG=%STOCK_TAG%-forced-exit"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FORCED_EXIT=1"
+  set "STOCK_EXTRA_ASM=%STOCK_EXTRA_ASM% stock_forced_exit"
+)
 exit /b 0
-rem %1 = component or smp, %2 = 0 or 1 as the command line asks for it.
+rem %1 = component, smp or forced-exit, %2 = 0 or 1 as the command line asks for it.
 :stock_switch
 call set "ASKED=%%SW_%1%%"
 if defined ASKED if not "%ASKED%"=="%2" (echo Contradictory stock firmware build arguments for %1. & exit /b 1)
