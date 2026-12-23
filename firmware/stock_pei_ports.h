@@ -356,10 +356,16 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
             return 1;
         }
     }
-    if (port == 0x70 || port == 0x71) {
+    /* 72h, 74h and 76h are 70h, and 73h, 75h and 77h are 71h, while the upper
+     * bank is off (ICH9 data sheet 316972-004, table 13-6, physical p. 479).
+     * It is off from reset (RC, RCRB +3400h, physical p. 383), and this board
+     * refuses that register. The index reads back there without bit 7. */
+    if (port >= 0x70 && port <= 0x77) {
         uint8_t data;
         const uint8_t index = board->ram->cmos_address & 0x7f;
         if (bytes != 1) return 0;
+        if (input && port > 0x71 && !(port & 1)) { *value = index; return 1; }
+        port = (uint16_t)(0x70 | (port & 1));
         if (port == 0x71 && q35_rtc_owns(index)) {
             if (!board->elapsed_ns) return 0;
             const uint64_t now = board->elapsed_ns(board->clock_context);

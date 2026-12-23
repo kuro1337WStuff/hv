@@ -343,6 +343,15 @@ static int flags_and_memory(void)
     put(0x0e,0x5a); put(0x33,0xa5); put(0x7f,0x11); now+=100000*SECOND;
     CHECK(get(0x0e)==0x5a && get(0x33)==0xa5 && get(0x7f)==0x11 && get(0x31)==0);
     CHECK(get(0x8a)==0x26 && in(0x70)==0x8a); /* bit 7 is no part of the index */
+    /* 72h to 77h are the same two registers: one index, one memory, one clock. */
+    for (uint16_t port=0x72;port<0x78;port+=2) {
+        out(port,0x8e); CHECK(in(port)==0x0e && in(0x70)==0x8e && in((uint16_t)(port+1))==0x5a);
+        out((uint16_t)(port+1),(uint8_t)port); CHECK(get(0x0e)==port); put(0x0e,0x5a);
+        out(port,D); CHECK(in((uint16_t)(port+1))==0x80);
+        out(port,0); CHECK(in((uint16_t)(port+1))==get(0));
+        uint32_t wide=0xcafef00d;
+        CHECK(!stock_pei_port(&board,port,2,1,&wide) && !stock_pei_port(&board,port,2,0,&wide) && wide==0xcafef00d);
+    }
     /* A wider access, and a board without a clock source: refused, nothing changed. */
     uint32_t v=0xcafef00d;
     out(0x70,0);
