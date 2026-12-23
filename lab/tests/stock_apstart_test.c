@@ -296,11 +296,32 @@ static int rebuilt_block(void)
     CHECK(rights(High)==COLD && rights(High+0x1000)==COLD && owned());
     paged_at(1,0x40007a);
     CHECK(fetch(1,High) && rights(High)==5 && flush(1) && stock_apstart_grant_count==2 && owned());
-    for (unsigned n=1;n<3;++n) { /* vCPU 2's page, then nobody's */
-        const UINT64 before=table_hash();
-        exits(1,FETCH,High+n*0x1000ull);
-        CHECK(!asked(1) && !stop && before==table_hash() && stock_apstart_grant_count==2 && !flush(1));
+    /* vCPU 2's page as well. It was refused once, which stopped a correct start:
+     * of several vCPUs on one page only the first one faults and is recorded, and
+     * the others run on the same leaf until another vCPU has it written anew.
+     * The page counts for vCPU 1 from now on, and only once. */
+    for (unsigned n=0;n<2;++n) {
+        BOOLEAN known;
+        *leaf_of(High+0x1000)=(stock_ram.backing_pa+High+0x1000)|COLD;
+        CHECK(fetch(1,High+0x1000) && rights(High+0x1000)==5 && flush(1) && stock_apstart_grant_count==3 && owned());
+        CHECK(stock_apstart_count(1,High+0x1000,&known).high==2 && known && stock_apstart_count(2,High+0x1000,&known).high==1 && known);
     }
+    /* Nobody's page, and vCPU 2's when its leaf names another frame. */
+    for (unsigned n=0;n<2;++n) {
+        const UINT64 page=High+0x2000+n*0x1000ull;
+        if (n) { flat_at(2,page); CHECK(fetch(2,page)); *leaf_of(page)=(stock_ram.backing_pa+page+0x1000)|COLD; }
+        const UINT64 before=table_hash();
+        exits(1,FETCH,page);
+        CHECK(!asked(1) && !stop && before==table_hash() && stock_apstart_grant_count==3+n && !flush(1));
+    }
+    /* Nothing once the vCPU has run 64-bit code, whatever mode it is in. */
+    { UINT8 *vmcb=pages[1];
+      FIELD(UINT16,Cs+2)=0x29b; stock_apstart_exited(&vcpu[1]); FIELD(UINT16,Cs+2)=0xc9b;
+      for (unsigned n=0;n<2;++n) {
+          const UINT64 page=High+n*0x1000ull;
+          *leaf_of(page)=(stock_ram.backing_pa+page)|COLD; exits(1,FETCH,page);
+          CHECK(!asked(1) && !stop && rights(page)==COLD);
+      } }
     return 0;
 }
 
@@ -385,6 +406,16 @@ static int limits(void)
     { BOOLEAN known; const unsigned granted=stock_apstart_grant_count;
       CHECK(fetch(2,0x3000) && stock_apstart_count(2,0x3000,&known).pages==1 && known && stock_apstart_grant_count==granted+1); }
 
+    /* With paging on the limit holds for a page that is another vCPU's too. */
+    flat_at(2,High); CHECK(fetch(2,High)); *leaf_of(High)=(stock_ram.backing_pa+High)|COLD;
+    paged_at(1,0x40007a); exits(1,FETCH,High); serial[0]=0;
+#if HV_APSTART_OBSERVE
+    CHECK(asked(1) && !stop && rights(High)==5);
+#else
+    CHECK(asked(1) && stop && !strcmp(stop,"AP START PAGE LIMIT") && rights(High)==COLD && !flush(1));
+    CHECK(strstr(serial,":GPA=000000007E000000:PAGES=0000000000000008:HIGH=0000000000000000:"));
+#endif
+
     /* Low pages do not use up the limit of the high ones. */
     CHECK(!cold()); startup(1,1);
     for (unsigned n=1;n<=STOCK_APSTART_HIGH_PAGES;++n) { real_at(1,(UINT64)n<<12); CHECK(fetch(1,(UINT64)n<<12)); }
@@ -405,6 +436,14 @@ static int limits(void)
     CHECK(strstr(serial,":PAGES=0000000000000004:HIGH=0000000000000004:FLIPS=0000000000000000\r\n"));
 #endif
     real_at(1,0x1000); CHECK(fetch(1,0x1000));
+    startup(2,3); flat_at(2,High+0x20000); CHECK(fetch(2,High+0x20000));
+    *leaf_of(High+0x20000)=(stock_ram.backing_pa+High+0x20000)|COLD;
+    paged_at(1,0x40007a); exits(1,FETCH,High+0x20000);
+#if HV_APSTART_OBSERVE
+    CHECK(asked(1) && !stop && rights(High+0x20000)==5);
+#else
+    CHECK(asked(1) && stop && !strcmp(stop,"AP START HIGH PAGE LIMIT") && rights(High+0x20000)==COLD);
+#endif
 
     CHECK(!cold()); startup(1,0x9f);
     CHECK(fetch(1,First));

@@ -1338,6 +1338,24 @@ static int start_pages_of_images(void)
       place_core(base); CHECK(!fetch(entry_of(core,base)));
       CHECK(!start_fetch(Flat,0xa00010) && rights(0xa00000)==5 && stock_apstart_grant_count==1); }
 
+    /* With paging on a started vCPU gets a page that another one was granted, but
+     * not once an image lies there, and not in the block of the PEI volume or the
+     * DXE volume, whatever the record says. */
+    { const unsigned n=core?0:1; const UINT64 at=MODULE_AT(n), code=entry_of(n,at)&~0xfffull;
+      static const UINT64 closed[2]={0x810000,0xa00000};
+      name="another vCPU's start page with paging on"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,code+0x10) && !store(code+0x20,0x7fb00010ull)); stock_apstart_grants[0].vcpu=2;
+      CHECK(!start_fetch(Paged,code) && rights(code)==5 && stock_apstart_grant_count==2 && stock_npt_owned(vmcb,arena,FALSE));
+      name="another vCPU's start page with an image in it"; CHECK(!store(code+0x20,0x7fb00010ull)); stock_apstart_grant_count=1;
+      place(n,at); snapshot();
+      CHECK(refused(start_fetch(Paged,code),OTHER_STOP,"STATE") && stock_apstart_grant_count==1);
+      CHECK(!fetch(entry_of(n,at)) && rights(code)==5 && stock_pe_record(arena)->count==1);
+      for (unsigned i=0;i<2;++i) {
+          name="recorded page of a volume with paging on"; CHECK(!phase()); snapshot();
+          stock_apstart_grants[stock_apstart_grant_count++]=(StockApstartGrant){(UINT32)(closed[i]>>12),2};
+          CHECK(refused(start_fetch(Paged,closed[i]),OTHER_STOP,"STATE") && rights(closed[i])==3 && stock_apstart_grant_count==1);
+      } }
+
     /* A started vCPU that has reached 64-bit code: its stores follow the same
      * rule as those of the first one. */
     { const unsigned n=core?0:1; const UINT64 start=0x7fb00000ull, at=MODULE_AT(n), code=entry_of(n,at)&~0xfffull;

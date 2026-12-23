@@ -15,19 +15,24 @@
  *    p. 1036). In real mode the page lies below the legacy hole; in protected
  *    mode DRAM from 1 MiB up is admitted too, because the pinned firmware
  *    leaves real mode with a far jump to a page of its general allocator;
- *  - a fetch with guest paging on, from a page this vCPU was granted already.
- *    Another vCPU that enters an image has every leaf of the image's 2 MiB block
- *    written anew (stock_dxe_rebuild_window), and a start page in it is cold
- *    again. CS base + RIP is a linear address then, so EXITINFO2 alone names the
- *    page: it holds the "faulting guest physical address", and EXITINFO1 bit 32
- *    says that this is the final one, reached after the guest's own tables (APM
- *    vol. 2, 24593 Rev. 3.46, §15.25.7, physical pp. 1037-1038);
+ *  - a fetch with guest paging on, from a page that this or another vCPU was
+ *    granted already. Another vCPU that enters an image has every leaf of the
+ *    image's 2 MiB block written anew (stock_dxe_rebuild_window), and a start
+ *    page in it is cold again. Of several vCPUs started on one page only the
+ *    first one faults and has it in its record; the others run on the leaf it
+ *    got, which all of them share. So this gives a vCPU no page that was not
+ *    executable for it before, and none that a fetch of its own with paging off
+ *    could not have had within the same limits: it gives back what the new
+ *    leaves took away. CS base + RIP is a linear address then, so EXITINFO2 alone
+ *    names the page: it holds the "faulting guest physical address", and
+ *    EXITINFO1 bit 32 says that this is the final one, reached after the guest's
+ *    own tables (APM vol. 2, 24593 Rev. 3.46, §15.25.7, physical pp. 1037-1038);
  *  - a write to a page of the record below. The page stays executable, except in
  *    the phase described below.
  * Never admitted: the 2 MiB block of the PEI volume, whose seal compares every
  * leaf of the block (w01_seal_exec_page); a page whose leaf is not one the lazy
- * owners manage; with guest paging on before 64-bit code, a page that is new to
- * this vCPU, also when another one has it.
+ * owners manage; with guest paging on before 64-bit code, a page that no vCPU
+ * was granted.
  *
  * The leaf is changed by the lazy owners' code (stock_dxe_admit.h), so the
  * page is an ordinary lazily admitted page from then on and nothing is undone
@@ -294,8 +299,9 @@ static void stock_apstart_print_limit(const StockVcpu *v, UINT64 page, StockApst
  *
  * Counted per vCPU: a new page once for the whole boot, a write each time. A
  * page the record holds for this vCPU already is granted again without
- * counting (its window may have been rebuilt), and only such a page is granted
- * with guest paging on. A write is served on a page granted to any vCPU: two of
+ * counting (its window may have been rebuilt). With guest paging on only a page
+ * of the record is granted, whoever's it is; another vCPU's counts for this one
+ * too from then on. A write is served on a page granted to any vCPU: two of
  * them may start on one page, and only the first takes the fault. Until the DXE
  * core is admitted it is served only if the page is not the vCPU's own. The
  * observation image counts and does not enforce; there only the record's room
@@ -340,7 +346,7 @@ static BOOLEAN stock_apstart_page(UINT8 *vmcb, StockArena *arena, StockVcpu *v,
         return TRUE;
     }
     if (info!=((1ull<<32)|0x11) || !stock_apstart_page_allowed(vmcb,arena,page)) return FALSE;
-    if ((FIELD(UINT64,Cr0)&0x80000000u) ? !known : !stock_apstart_fetch_at(vmcb,page)) return FALSE;
+    if ((FIELD(UINT64,Cr0)&0x80000000u) ? !stock_apstart_granted(page) : !stock_apstart_fetch_at(vmcb,page)) return FALSE;
 #if HV_APSTART_OBSERVE
     if (!known && stock_apstart_grant_count>=STOCK_APSTART_GRANTS) {
 #else

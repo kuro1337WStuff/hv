@@ -19,7 +19,11 @@
  *   7 vCPU 0 starts the others together, again and again, with the start code of
  *     the pinned firmware while its DXE core is not admitted: they fetch from one
  *     low page and count in it, and each write takes execute away
- *   8 the same after the core, where a written page stays executable
+ *   8 the same after the core, where a written page stays executable, but vCPU 0
+ *     writes and executes a page of an image in the block of the second start
+ *     page, and each such fetch makes that start page cold again. With paging on
+ *     it has to be served to a vCPU that never faulted on it. A board that serves
+ *     it only to the one that did stops at seeds 149, 169, 279 and others
  *   9 vCPU 0 starts the others one by one as Windows does
  * Modes 1 to 6 have two or three vCPUs, 7 to 9 up to four. In 7 to 9 no order may
  * stop the board or bring the line HV:NPT:LOOP.
@@ -189,7 +193,7 @@ static UINT64 window_sum(UINT64 base)
 static UINT64 table_sum(void)
 {
     UINT64 s=window_sum(PageBase);
-    if (mode==5 || mode==6) s+=7*window_sum(ImageBase);
+    if (mode==5 || mode==6 || mode==8) s+=7*window_sum(ImageBase);
     if (mode>=7) s+=13*window_sum(start_high&~UINT64_C(0x1fffff))+17*leaf_of(start_low);
     return s;
 }
@@ -468,6 +472,7 @@ static int start_others(UINT8 *vmcb, UINT64 *frame, HarnessExit *e)
     case 4: g->bring=5; return mode==9 ? send(0,vmcb,frame,g->target,0x600|vector,e) : 0; /* the second one is ignored */
     default:
         for (unsigned k=1;k<cpus;++k) if ((!g->target || k==g->target) && !G[k].finished) {
+            if (mode==8 && (g->op || rnd()%4==0)) return contend(g,vmcb,e);
             return rnd()%4 ? 0 : cpuid(vmcb,frame,e);
         }
         counting=0; g->bring=6;
@@ -566,14 +571,14 @@ static int setup(void)
     done=all=up=spin_all=bad_stop=0; next_page=0; bad_fetches=0;
     stock_dxe_registry_count=0;
     stock_apstart_grant_count=0;
-    if (mode==5 || mode==6) {
+    if (mode==5 || mode==6 || mode==8) {
         static const StockDxeImageInfo image={ImageBase,0x5000,ImageCode,1,{{ImageCode,ImageData}}};
         if (!harness_ram(ImageBase,0x200000) || !stock_dxe_reg_add(&image)) return 0;
     }
     if (mode>=7) {
         /* Windows's page was 1000h; here the guest's page tables lie there. */
         start_low=mode==7 ? 0x9f000 : mode==8 ? 0x87000 : 0x8000;
-        start_high=UINT64_C(0x7e042000);
+        start_high=mode==8 ? ImageBase+0x42000 : UINT64_C(0x7e042000);
         counting=1;
         if (!harness_ram(0,0x200000)) return 0;
     }
