@@ -337,6 +337,7 @@ static BOOLEAN stock_disk_flush(void)
  * other one StockDiskError. */
 static StockDiskResult stock_disk_rw(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
+    if (op==StockDiskHasCache) return onvme_vwc ? StockDiskOk : StockDiskError;
     if (op==StockDiskFlush ? stock_disk_flush() : onvme_buf_rw(op==StockDiskWrite,lba,sectors,buf)) return StockDiskOk;
     return onvme_lost ? StockDiskLost : StockDiskError;
 }
@@ -347,11 +348,12 @@ static StockBoardLock *stock_disk_lock;
 /** The block callback of a board with several processors, called with the board
  * lock held. The AHCI model calls it once per 64 KiB of a request and once per
  * flush; each call is at most one disk command. A command that ended, well or
- * not, is a step of the hold (stock_board_lock_step()); a lost one is not. */
+ * not, is a step of the hold (stock_board_lock_step()); a lost one is not, and
+ * neither is StockDiskHasCache, which sends none. */
 static StockDiskResult stock_disk_rw_step(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
     const StockDiskResult result=stock_disk_rw(op,lba,sectors,buf);
-    if (result!=StockDiskLost) stock_board_lock_step(stock_disk_lock);
+    if (result!=StockDiskLost && op!=StockDiskHasCache) stock_board_lock_step(stock_disk_lock);
     return result;
 }
 #endif

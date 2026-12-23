@@ -27,11 +27,13 @@ static StockDiskResult odd_result;
 static StockDiskOp last_op;
 static uint64_t sectors_moved;
 static uint8_t feature; /* FEATURE field of slot 0 */
+static int drive_cache; /* the drive has a volatile write cache */
 
 /* Transfer number odd_call (from 0) ends as the case says; every other one succeeds. */
 static StockDiskResult backend(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
     (void)lba; (void)buf;
+    if (op==StockDiskHasCache) return drive_cache ? StockDiskOk : StockDiskError; /* a question, no command */
     last_op=op; sectors_moved+=sectors;
     return calls++==odd_call ? odd_result : StockDiskOk;
 }
@@ -131,6 +133,41 @@ static int long_commands(AhciState *a)
     return 0;
 }
 
+/* Word @p i of the IDENTIFY data that slot 1 wrote. */
+static unsigned word(unsigned i) { return guest[Data1+2*i]|(unsigned)guest[Data1+2*i+1]<<8; }
+/* One more command in slot 0 of the running port; transfer @p at of it fails. */
+static int next(uint8_t cmd, uint8_t subcommand, unsigned at, AhciState *a)
+{
+    command(0,Table0,cmd,Data0,1); guest[Table0+3]=subcommand;
+    calls=0; odd_call=at; odd_result=StockDiskError;
+    return store(a,0x138,1);
+}
+static int write_cache(AhciState *a)
+{
+    /* The words are valid, and the cache is reported when the drive has one. */
+    drive_cache=0; feature=0;
+    CHECK(issue(StockDiskOk,ReadDmaExt,Identify,a) && word(82)==0x4008 && word(85)==0x4008);
+    drive_cache=1;
+    CHECK(issue(StockDiskOk,ReadDmaExt,Identify,a) && word(82)==0x4028 && word(85)==0x4028);
+    CHECK(word(83)==0x7400 && !word(84) && word(86)==0x3400 && word(87)==0x4000);
+    CHECK(next(WriteDmaExt,0,~0u,a) && calls==1 && last_op==StockDiskWrite);
+    /* Disabled by the guest: still supported, not enabled, and a write is
+     * flushed before it completes. A read is not. */
+    feature=0x82;
+    CHECK(issue(StockDiskOk,SetFeatures,Identify,a) && word(82)==0x4028 && word(85)==0x4008);
+    CHECK(next(WriteDmaExt,0,~0u,a) && calls==2 && last_op==StockDiskFlush && !a->cmd_fail);
+    CHECK(next(ReadDmaExt,0,~0u,a) && calls==1 && last_op==StockDiskRead);
+    CHECK(next(SetFeatures,0x02,~0u,a) && !calls);
+    CHECK(next(WriteDmaExt,0,~0u,a) && calls==1 && !a->cmd_fail);
+    CHECK(next(SetFeatures,0x82,~0u,a) && calls==1);
+    CHECK(next(WriteDmaExt,0,1,a) && calls==2 && a->cmd_fail==1); /* the flush after the write fails */
+    /* NOP, which word 82 reports, always ends with an error. */
+    feature=0;
+    CHECK(issue(StockDiskOk,0x00,Identify,a) && !calls && a->cmd_fail==1);
+    drive_cache=0;
+    return 0;
+}
+
 int main(void)
 {
     AhciState a;
@@ -167,7 +204,7 @@ int main(void)
     feature=0x02; /* enable the write cache: nothing to flush */
     CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
     feature=0;
-    if (long_commands(&a)) return 1;
+    if (long_commands(&a) || write_cache(&a)) return 1;
     puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }
