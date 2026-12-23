@@ -87,7 +87,8 @@ leaves RF set after an instruction that started with it, loses that
 instruction or performs its port read twice, and when it takes a register
 access of part 12 that must be refused, or a part of it, swallows its fault,
 delivers it twice, past the instruction, with another error code or as another
-vector, or refuses a legal one. It also shows
+vector, or refuses a legal one. A TLB instruction of part 12 that runs through
+without a fault gets the verdict RAN, and only when it changed nothing. It also shows
 where the guest gets to on a board without those value checks: by the manual
 to the PAT write, after which VMRUN refuses the VMCB; on a platform that does
 not refuse it, as VMware nested SVM in trial 285, to its end with both #GP
@@ -228,6 +229,8 @@ class Board:
     (neither), 'reg-twice:<case>', 'reg-past:<case>', 'reg-err:<case>' (error
     code 8), 'reg-vector:<case>' (#UD for #GP and the reverse). A legal one:
     'reg-refuse:<case>' (#GP, nothing taken), 'reg-zero:<case>' (a reading of 0).
+    'reg-lose' of a TLB instruction is also what a platform does that ignores
+    its intercept; 'reg-change:<case>' runs it and changes RAX.
 
     Two entries are no defects but what a processor may do to bits 63:32 of
     the registers at the change to compatibility mode (APM Vol. 1 section
@@ -763,7 +766,7 @@ class Board:
         keeps the legal bit of a refused value, for 'reg-part'."""
         def defect(kind):
             return self.armed() and 'reg-%s:%s' % (kind, name) in self.faults
-        if refused and not defect('open') and not defect('lose'):
+        if refused and not defect('open') and not defect('lose') and not defect('change'):
             if defect('part'):
                 part()
             if defect('vector'):
@@ -778,6 +781,8 @@ class Board:
             return True
         if not defect('lose'):
             take()
+        if defect('change'):
+            self.reg(x.UC_X86_REG_RAX, self.reg(x.UC_X86_REG_RAX) ^ 1)
         self.reg(x.UC_X86_REG_RIP, rip + size)
         return True
 
@@ -1768,7 +1773,7 @@ class EventFixtureReplay(unittest.TestCase):
         b = self.run_board(faults=['reg-%s:%s' % (kind, case)])
         lines = b.lines()
         self.assertEqual([l for l in lines if l.startswith('EVENT:FIXTURE:FAIL:')], ['EVENT:FIXTURE:FAIL:' + case], lines)
-        self.assertNotIn('EVENT:FIXTURE:PASS', lines)
+        self.assertFalse([l for l in lines if l.startswith('EVENT:FIXTURE:PASS') or ':REG:RAN:' in l], lines)
         self.assertEqual((b.stop, b.msrs, b.efer, b.cr4), ('GUEST HLT', MSR_RESET, b.cpu['efer'], b.cpu['cr4']))
         bad = [l for l in lines if ':FAIL:' in l and not l.startswith('EVENT:FIXTURE:FAIL:')]
         self.assertEqual(len(bad), 1, lines)
@@ -1777,13 +1782,12 @@ class EventFixtureReplay(unittest.TestCase):
 
     def test_refused_access_taken_without_the_fault_fails_its_case(self):
         for case in self.REG_REFUSED:
-            if case == 'APIC-EXTD':
-                continue        # the guest does not write APIC_BASE back: below
+            if case == 'APIC-EXTD' or case in TLB_INSNS:
+                continue        # the guest does not write APIC_BASE back; a TLB instruction is RAN: both below
             line = self.reg_run('open', case)
             user = self.REG_CASES[case][2]      # the stub's UD2 is the way back
             self.assertEqual((line['COUNT'], line['VEC']), (1, 6) if user else (0, 0), case)
-            if case not in TLB_INSNS:
-                self.assertNotEqual(line['VALUE'], line['WANT'], case)
+            self.assertNotEqual(line['VALUE'], line['WANT'], case)
 
     def test_apic_base_write_taken_fails_its_case(self):
         b = self.run_board(faults=['reg-open:APIC-EXTD'])
@@ -1798,9 +1802,37 @@ class EventFixtureReplay(unittest.TestCase):
 
     def test_fault_swallowed_fails_its_case(self):
         for case in self.REG_REFUSED:
+            if case in TLB_INSNS:
+                continue        # RAN: the next test
             line = self.reg_run('lose', case)
             self.assertEqual((line['COUNT'], line['VEC']), (1, 6) if self.REG_CASES[case][2] else (0, 0), case)
             self.assertEqual(line['VALUE'], line['WANT'], case)
+
+    def test_tlb_instruction_that_runs_through_has_a_verdict_of_its_own(self):
+        for cases in (['INVLPGB'], ['INVPCID'], ['TLBSYNC'], list(TLB_INSNS)):
+            b = self.run_board(faults=['reg-lose:' + c for c in cases])
+            lines = b.lines()
+            self.assertEqual(lines[-2:], ['EVENT:FIXTURE:PASS:RAN=%016X' % len(cases), ''])
+            self.assertNotIn('EVENT:FIXTURE:PASS', lines)
+            self.assertFalse([l for l in lines if ':FAIL' in l], lines)
+            ran = [l for l in lines if ':REG:RAN:' in l]
+            self.assertEqual((len(ran), sum(':REG:OK:' in l for l in lines)), (len(cases), len(self.REG_CASES) - len(cases)))
+            for case, line in zip(cases, ran):
+                got = hexes(line)
+                self.assertEqual(bytes(b.m.mem_read(got['SITE'], len(TLB_INSNS[case]))), TLB_INSNS[case])
+                self.assertEqual(line, self.reg_line('RAN', case, 0, 0, NONE, 0, got['SITE'], 0, 0, got['WANT'], got['WANT']))
+
+    def test_tlb_instruction_that_runs_and_changes_a_register_fails_its_case(self):
+        for case in TLB_INSNS:
+            line = self.reg_run('change', case)
+            self.assertEqual((line['COUNT'], line['VALUE'] ^ line['WANT']), (0, 1), case)
+
+    def test_a_failure_beside_an_instruction_that_ran_is_no_pass(self):
+        # The image `wrongfault` on a platform that ignores the intercept of INVPCID.
+        lines = self.run_board(faults=['reg-part:EFER-SVME', 'reg-lose:APIC-EXTD', 'reg-lose:INVPCID']).lines()
+        self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:EFER-SVME', 'EVENT:FIXTURE:FAIL:APIC-EXTD', ''])
+        self.assertFalse([l for l in lines if l.startswith('EVENT:FIXTURE:PASS')], lines)
+        self.assertEqual([l.split(':COUNT=')[0] for l in lines if ':REG:RAN:' in l], ['EVENT:FIXTURE:REG:RAN:CASE=INVPCID'])
 
     def test_fault_twice_past_or_with_another_code_fails_its_case(self):
         for case in self.REG_REFUSED:

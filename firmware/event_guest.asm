@@ -240,7 +240,14 @@ option casemap:none
 ;       CR4-PCE     PCE set: taken
 ;       PCE-ON      RDPMC of counter 0 at CPL 3 with PCE set: the value
 ;       INVLPGB, INVPCID, TLBSYNC   at CPL 0, not shown: #UD (Vol. 3, pp. 1725,
-;                   1728, 1825). The operands are legal ones
+;                   1728, 1825). The operands are legal ones. One of them that
+;                   runs through without a fault and changes nothing is RAN,
+;                   neither passed nor failed: the board gets no exit it could
+;                   answer with #UD when the processor under it runs the
+;                   instruction without the intercept the board asked for
+;                   (VMCB 014h, Table B-1, p. 1243). The guest cannot tell that
+;                   from a board that skips the instruction or never asked;
+;                   HV:CPU:VECTOR5 in a debug image shows what it asked for
 ;     The #GP of TSD-CPL3 and PCE-OFF is the processor's own: RDTSC and RDPMC
 ;     check all exceptions before the intercept (15.9 Table 15-7, p. 998).
 ;     CPL 3. The guest sets the U/S bit of the three table entries that map its
@@ -390,7 +397,7 @@ option casemap:none
 ;       ones when the INT 41h did not run
 ;   EVENT:FIXTURE:DELIVER:...:CASE=<RF-GP|RF-MSR|RF-IN|RF-PF>   the handler of
 ;       that INT 41h, as for part 3: once, RIP = the byte after the INT
-;   EVENT:FIXTURE:REG:<OK|FAIL>:CASE=<case of part 12>:COUNT=<entries of the
+;   EVENT:FIXTURE:REG:<OK|RAN|FAIL>:CASE=<case of part 12>:COUNT=<entries of the
 ;       two handlers>:VEC=<vector>:ERR=<error code>:RIP=<pushed>:SITE=<RIP it
 ;       must be>:CS=<pushed>:RSP=<pushed>:VALUE=<..>:WANT=<..>
 ;       OK for a #GP: 1, 0Dh, 0, SITE, 8 or 23h (CPL 3), the end of the last
@@ -400,8 +407,12 @@ option casemap:none
 ;       ones. VALUE must be WANT: the register read back; what RDPMC returned;
 ;       what EDX:EAX held before a refused RDTSC or RDPMC; RAX for the three TLB
 ;       instructions. For a TSC reading WANT is VALUE itself, or the reading
-;       made at the start of the part when VALUE is below it
+;       made at the start of the part when VALUE is below it.
+;       RAN: INVLPGB, INVPCID or TLBSYNC with COUNT = 0 and VALUE = WANT; SITE
+;       is the instruction
 ;   EVENT:FIXTURE:PASS                       every part passed
+;   EVENT:FIXTURE:PASS:RAN=<cases that are RAN>     in place of it when no part
+;       failed and at least one case is RAN
 ;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP|TPR
 ;       |TPR-NPF|PF|PF-NPF|BP-PF|RSM|RDPRU|MONITORX|MWAITX|CPUID|EDX
 ;       |STEP-CPUID|STEP-RDTSC|SS-CPUID|STEP-IN|MSR-ADDR|MSR-SFMASK|MSR-PAT
@@ -468,6 +479,7 @@ EF_REG_WANT_CS EQU 168h
 EF_REG_TSC    EQU 170h         ; a TSC reading from the start of part 12
 EF_REG_CR4    EQU 178h         ; CR4 and PerfCtr0 as part 12 found them
 EF_REG_PMC    EQU 180h
+EF_REG_RAN    EQU 188h         ; cases with the verdict RAN; 0 at entry
 EF_REG_ZERO   EQU 190h         ; 16 bytes never written: INVPCID's descriptor
 EF_GDT_USER   EQU 1A0h         ; null, 08h and 10h as entered with, 18h, 20h
 EF_GDTR_USER  EQU 1D0h
@@ -563,6 +575,7 @@ EF_FAIL2_PCE_ON    EQU 4000h
 EF_FAIL2_INVLPGB   EQU 8000h
 EF_FAIL2_INVPCID   EQU 10000h
 EF_FAIL2_TLBSYNC   EQU 20000h
+EF_FAIL2_TLB       EQU EF_FAIL2_INVLPGB OR EF_FAIL2_INVPCID OR EF_FAIL2_TLBSYNC ; may be RAN
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -1875,8 +1888,14 @@ ef_tlbsync_after:
     ; ---- Verdict ----
     mov eax, dword ptr [EfStart + EF_TSS_OFFSET + EF_FAIL_FIRST]
     or eax, ebp
-    jnz short ef_failed
+    jnz ef_failed
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_RAN], 0
+    jne short ef_passed_ran
     ef_say ef_t_pass
+    jmp ef_halt
+ef_passed_ran:
+    ef_field ef_t_pass_ran, <qword ptr [EfStart + EF_TSS_OFFSET + EF_REG_RAN]>
+    call ef_crlf
     jmp ef_halt
 ef_failed:
     mov r12d, ebp               ; part 12's mask; the lines of parts 1 to 11 first
@@ -2204,8 +2223,9 @@ ef_reg_tsc:
 ; case, R11 = case name, R8D = its length, ECX = fail bit; the record and the
 ; expected vector and CS in the TSS page. Disarms the handlers. Passes when the
 ; values agree and exactly the expected fault came: a #GP with error code 0, a
-; #UD without one, or none. Out: EBP |= ECX on failure. Clobbers RAX, RCX, RDX,
-; RSI.
+; #UD without one, or none. A case of EF_FAIL2_TLB whose values agree and in
+; which no handler was entered is RAN and counted in EF_REG_RAN. Out: EBP |= ECX
+; on failure. Clobbers RAX, RCX, RDX, RSI.
 ef_reg_report:
     push rbx
     push rax
@@ -2213,6 +2233,11 @@ ef_reg_report:
     mov qword ptr [rbx+EF_REG_ARMED], 0
     cmp rax, rdi
     jne ef_reg_bad
+    test ecx, EF_FAIL2_TLB
+    jz short ef_reg_must_fault
+    cmp qword ptr [rbx+EF_REG_COUNT], 0
+    je ef_reg_ran
+ef_reg_must_fault:
     cmp [rbx+EF_REG_RIP], r9
     jne ef_reg_bad
     mov rax, [rbx+EF_REG_WANT_CS]
@@ -2240,6 +2265,10 @@ ef_reg_none:
     cmp [rbx+EF_REG_RSP], rax
     jne ef_reg_bad
     ef_say ef_t_reg_ok
+    jmp short ef_reg_values
+ef_reg_ran:
+    inc qword ptr [rbx+EF_REG_RAN]
+    ef_say ef_t_reg_ran
     jmp short ef_reg_values
 ef_reg_bad:
     or ebp, ecx
@@ -2649,6 +2678,7 @@ ef_text ef_t_dr6_ok,        <'EVENT:FIXTURE:DR6:OK:CASE='>
 ef_text ef_t_dr6_fail,      <'EVENT:FIXTURE:DR6:FAIL:CASE='>
 ef_text ef_t_dr6,           <':DR6='>
 ef_text ef_t_pass,          <'EVENT:FIXTURE:PASS', 13, 10>
+ef_text ef_t_pass_ran,      <'EVENT:FIXTURE:PASS:RAN='>
 ef_text ef_t_fail_apicbase, <'EVENT:FIXTURE:FAIL:APICBASE', 13, 10>
 ef_text ef_t_fail_soft,     <'EVENT:FIXTURE:FAIL:SOFT', 13, 10>
 ef_text ef_t_fail_bp,       <'EVENT:FIXTURE:FAIL:BP', 13, 10>
@@ -2737,6 +2767,7 @@ ef_text ef_t_fail_rf_msr,   <'EVENT:FIXTURE:FAIL:RF-MSR', 13, 10>
 ef_text ef_t_fail_rf_in,    <'EVENT:FIXTURE:FAIL:RF-IN', 13, 10>
 ef_text ef_t_fail_rf_pf,    <'EVENT:FIXTURE:FAIL:RF-PF', 13, 10>
 ef_text ef_t_reg_ok,        <'EVENT:FIXTURE:REG:OK:CASE='>
+ef_text ef_t_reg_ran,       <'EVENT:FIXTURE:REG:RAN:CASE='>
 ef_text ef_t_reg_fail,      <'EVENT:FIXTURE:REG:FAIL:CASE='>
 ef_text ef_t_vec,           <':VEC='>
 ef_text ef_t_site,          <':SITE='>

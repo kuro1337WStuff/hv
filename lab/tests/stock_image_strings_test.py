@@ -213,9 +213,10 @@ FORCED = ('HOST APIC DISABLED', 'HOST APIC UNMAPPED', 'HOST TIMER LVT', 'HOST IN
 FORCED_OR_SMP = ('HOST APIC DISABLED', 'HOST APIC UNMAPPED')
 # The run loop of several vCPUs stops under this one (stock_kick.h: stock_kick_stop_name).
 FORCED_OR_SMP2 = ('PHYSICAL NMI',)
-# Guest assembly strings in the fixture object are not NUL-terminated.
-GUEST = ('EVENT:FIXTURE:PASS', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE',
-         'EVENT:FIXTURE:REG:OK:CASE=', 'EVENT:FIXTURE:REG:FAIL:CASE=',
+# Guest assembly strings in the fixture object are not NUL-terminated. The first
+# one has its line end: without it, it is also the start of the line with RAN.
+GUEST = ('EVENT:FIXTURE:PASS\r\n', 'EVENT:FIXTURE:FAIL:TRAP:', 'EVENT:FIXTURE:NEGATIVE:APICBASE:CLEAR-ENABLE',
+         'EVENT:FIXTURE:REG:OK:CASE=', 'EVENT:FIXTURE:REG:RAN:CASE=', 'EVENT:FIXTURE:REG:FAIL:CASE=', 'EVENT:FIXTURE:PASS:RAN=',
          'EVENT:FIXTURE:TPR:RAISE:OK:', 'EVENT:FIXTURE:TPR:MASKED:OK:', 'EVENT:FIXTURE:TPR:AFTER:OK:',
          'EVENT:FIXTURE:STI:PASS', 'EVENT:FIXTURE:STI:FAIL:TRAP:')
 # The same for smp_guest.asm: in both variants, and in the absent one alone.
