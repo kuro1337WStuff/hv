@@ -1004,12 +1004,12 @@ static int run(void)
     /* ---- Part 12: the accesses that reach the board. The #GP of RDTSC and
      * RDPMC at CPL 3 is the processor's own ---- */
     { const UINT64 efer=FIELD(UINT64,GuestEfer), cr4=FIELD(UINT64,Cr4);
-      static const struct { UINT64 flip; int gp; } cr4_writes[5]={{0x100004,1},{0x24,1},{4,0},{0,0},{0x100,0}};
+      static const struct { UINT64 flip; int gp; } cr4_writes[5]={{0x1007dc,1},{0x7fc,1},{4,0},{0,0},{0x100,0}};
       FIELD(UINT64,Flags)=2;
-      for (unsigned legal=0;legal<2;++legal) { /* SCE with and without SVME */
+      for (unsigned legal=0;legal<2;++legal) { /* SCE alone, and SCE and NXE with SVME */
           FIELD(UINT64,GuestEfer)=efer;
           exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0xc0000080u;
-          FIELD(UINT64,Rax)=(efer&~SVME)^(legal ? 1 : 0x1001); *stock_cpu_gpr(vmcb,frame,2)=0;
+          FIELD(UINT64,Rax)=(efer&~SVME)^(legal ? 1 : 0x1801); *stock_cpu_gpr(vmcb,frame,2)=0;
           r=stock_exit_msr(vmcb,frame,&bank,0,0);
           CHECK(legal ? r.outcome==StockOutcomeAdvance : r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && !r.error);
           CHECK(FIELD(UINT64,GuestEfer)==(legal || HV_FAULT_REG ? efer^1 : efer));

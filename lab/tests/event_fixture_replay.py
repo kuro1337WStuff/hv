@@ -87,7 +87,8 @@ leaves RF set after an instruction that started with it, loses that
 instruction or performs its port read twice, and when it takes a register
 access of part 12 that must be refused, or a part of it, swallows its fault,
 delivers it twice, past the instruction, with another error code or as another
-vector, or refuses a legal one. A TLB instruction of part 12 that runs through
+vector, with changed RFLAGS or SS in the frame, or refuses a legal one, and when
+the TSC stands still. A TLB instruction of part 12 that runs through
 without a fault gets the verdict RAN, and only when it changed nothing. It also shows
 where the guest gets to on a board without those value checks: by the manual
 to the PAT write, after which VMRUN refuses the VMCB; on a platform that does
@@ -147,6 +148,8 @@ UD2 = b'\x0f\x0b'
 # Told apart by their first three bytes: the emulator does not know INVPCID and reports no more of it.
 TLB_INSNS = {'INVLPGB': b'\x0f\x01\xfe', 'INVPCID': b'\x66\x0f\x38\x82\x08', 'TLBSYNC': b'\x0f\x01\xff'}
 SCE, SVME, TSD, PAE, PCE, SMEP, EXTD = 1, 0x1000, 4, 0x20, 0x100, 0x100000, 0x400
+EFER_LEGAL, CR4_LEGAL = 0x801, 0x7DC  # event_guest.asm EF_EFER_LEGAL, EF_CR4_LEGAL
+REG_START = 0x93              # event_guest.asm EF_REG_START
 CR4_SHOWN = 0x7FC             # stock_cr4.h
 PMC_VALUE = 0x0000123456789ABC  # event_guest.asm EF_PMC_VALUE
 KEPT = 0xA5A55A5A5A5AA5A5     # event_guest.asm EF_KEPT
@@ -224,13 +227,16 @@ class Board:
     set after it), 'rf-lost:<name>' (it is skipped), 'rf-twice:in' (two bytes
     are read, the second is returned).
     Register accesses of part 12, <case> a name of its REG lines. One that must
-    be refused: 'reg-open:<case>' (taken, no fault), 'reg-part:<case>' (the
-    fault comes, the legal bit of the value is kept), 'reg-lose:<case>'
+    be refused: 'reg-open:<case>' (taken, no fault), 'reg-part:<case>:<mask>'
+    (the fault comes, the bits of the value in the hexadecimal mask are kept),
+    'reg-flags:<case>' (CF and IOPL of the pushed RFLAGS changed),
+    'reg-ss:<case>' (another SS pushed), 'reg-lose:<case>'
     (neither), 'reg-twice:<case>', 'reg-past:<case>', 'reg-err:<case>' (error
     code 8), 'reg-vector:<case>' (#UD for #GP and the reverse). A legal one:
     'reg-refuse:<case>' (#GP, nothing taken), 'reg-zero:<case>' (a reading of 0).
     'reg-lose' of a TLB instruction is also what a platform does that ignores
-    its intercept; 'reg-change:<case>' runs it and changes RAX.
+    its intercept; 'reg-change:<case>' runs it and changes RAX. 'tsc-stands':
+    every RDTSC gives the same reading.
 
     Two entries are no defects but what a processor may do to bits 63:32 of
     the registers at the change to compatibility mode (APM Vol. 1 section
@@ -466,13 +472,14 @@ class Board:
             table = entry & 0x000FFFFFFFFFF000
         return True
 
-    def deliver(self, vector, kind, rip, error=None, restart=None, nested=False):
+    def deliver(self, vector, kind, rip, error=None, restart=None, nested=False, wrong_ss=0):
         """Push the long-mode interrupt frame and enter the handler of
         `vector` (APM Vol. 2 sections 8.9.3 and 8.9.4; interrupt gate, IST 0
         or 1). `error` is the error code of an exception that pushes one.
         `restart` is the address of the instruction that raised the event,
         for the case that its frame cannot be pushed. `nested` marks the
-        #PF of such a delivery, which the 'lose' defect does not apply to."""
+        #PF of such a delivery, which the 'lose' defect does not apply to.
+        `wrong_ss` is flipped in the pushed SS."""
         if 'stray-pf' in self.faults and not self.delivered and vector != 14:
             self.deliver(14, 'exception', rip, error=0, nested=True)
             return
@@ -498,7 +505,7 @@ class Board:
         else:
             image = RF if kind == 'soft' and rip - 2 == self.rf_at else 0
         image = flags | (0 if 'rf-hidden' in self.faults else image)
-        frame = [rip, cs, image, old - 8 if 'wrong-rsp:%x' % vector in self.faults else old, ss]
+        frame = [rip, cs, image, old - 8 if 'wrong-rsp:%x' % vector in self.faults else old, ss ^ wrong_ss]
         if error is not None:
             frame.insert(0, error)
         low_end = top - 8 * len(frame)
@@ -668,7 +675,7 @@ class Board:
                     self.reg(register, self.reg(register) & ~0xFFFFFFFF if 'cpuid-low' in self.faults else 0)
             return self.completed('cpuid', rip + 2)
         if code[:2] == b'\x0f\x31':                 # RDTSC
-            self.tsc += 0x100
+            self.tsc += 0 if 'tsc-stands' in self.faults else 0x100
             if self.armed():
                 user = self.cpl()
                 name = 'TSD-CPL0' if not user else 'TSD-CPL3' if self.cr4 & TSD else 'TSC-CPL3'
@@ -763,16 +770,19 @@ class Board:
     def access(self, name, rip, size, refused, take, part=None, vector=13):
         """One register access. `refused`: the fault `vector` at the
         instruction and nothing taken; otherwise `take` performs it. `part`
-        keeps the legal bit of a refused value, for 'reg-part'."""
+        keeps the bits of a refused value in a mask, for 'reg-part'."""
         def defect(kind):
             return self.armed() and 'reg-%s:%s' % (kind, name) in self.faults
         if refused and not defect('open') and not defect('lose') and not defect('change'):
-            if defect('part'):
-                part()
+            for fault in self.faults:
+                if fault.startswith('reg-part:%s:' % name) and self.armed():
+                    part(int(fault.rsplit(':', 1)[1], 16))
             if defect('vector'):
                 vector = 19 - vector
+            if defect('flags'):
+                self.reg(x.UC_X86_REG_EFLAGS, self.reg(x.UC_X86_REG_EFLAGS) ^ 0x3001)
             self.deliver(vector, 'exception', rip + size if defect('past') else rip,
-                         error=None if vector == 6 else 8 if defect('err') else 0)
+                         error=None if vector == 6 else 8 if defect('err') else 0, wrong_ss=8 if defect('ss') else 0)
             if defect('twice'):
                 self.again = (self.reg(x.UC_X86_REG_RSI), vector, 'exception')
             return True
@@ -797,7 +807,7 @@ class Board:
         name = ('CR4-SMEP' if value & SMEP else 'CR4-PAE' if not value & PAE else 'CR4-PCE' if value & PCE else
                 'CR4-TSD' if value & TSD else 'CR4-TSD-OFF')
         return self.access(name, rip, 3, value & ~CR4_SHOWN or not value & PAE, lambda: setattr(self, 'cr4', value),
-                           lambda: setattr(self, 'cr4', self.cr4 & ~TSD | value & TSD))
+                           lambda mask: setattr(self, 'cr4', self.cr4 & ~mask | value & mask))
 
     def efer_access(self, rip, write):
         if not write:
@@ -806,7 +816,8 @@ class Board:
             return True
         value = (self.reg(x.UC_X86_REG_RDX) & 0xFFFFFFFF) << 32 | self.reg(x.UC_X86_REG_RAX) & 0xFFFFFFFF
         return self.access('EFER-SVME' if value & SVME else 'EFER-SCE', rip, 2, value & ~0xD01 or (value ^ self.efer) & 0x500,
-                           lambda: setattr(self, 'efer', value), lambda: setattr(self, 'efer', self.efer & ~SCE | value & SCE))
+                           lambda: setattr(self, 'efer', value),
+                           lambda mask: setattr(self, 'efer', self.efer & ~mask | value & mask))
 
     def write_dr(self, rip, n, source):
         """MOV to DR6 or DR7. The L bit of the descriptor CS selects tells
@@ -1736,15 +1747,17 @@ class EventFixtureReplay(unittest.TestCase):
         'PCE-ON': (6, b'\x0f\x0b', 3, PMC_VALUE), 'INVLPGB': (6, TLB_INSNS['INVLPGB'], 0, 0),
         'INVPCID': (6, TLB_INSNS['INVPCID'], 0, 'zero'), 'TLBSYNC': (6, TLB_INSNS['TLBSYNC'], 0, 0)}
     REG_DELIVERED = [vector for vector, *_ in REG_CASES.values() if vector]
-    REG_WRITES = ('EFER-SVME', 'CR4-SMEP', 'CR4-PAE')   # refused values that carry a legal bit
+    REG_WRITES = {'EFER-SVME': EFER_LEGAL, 'CR4-SMEP': CR4_LEGAL, 'CR4-PAE': CR4_LEGAL}   # the legal bits of refused values
     REG_REFUSED = ('EFER-SVME', 'CR4-SMEP', 'CR4-PAE', 'TSD-CPL3', 'APIC-EXTD', 'RDPMC-4', 'PCE-OFF',
                    'INVLPGB', 'INVPCID', 'TLBSYNC')
     REG_LEGAL = ('EFER-SCE', 'CR4-TSD', 'TSD-CPL0', 'CR4-TSD-OFF', 'TSC-CPL3', 'RDPMC-0', 'CR4-PCE', 'PCE-ON')
 
     @staticmethod
     def reg_line(verdict, case, count, vector, error, rip, site, cs, rsp, value, want):
-        return ('EVENT:FIXTURE:REG:%s:CASE=%s:COUNT=%016X:VEC=%016X:ERR=%016X:RIP=%016X:SITE=%016X:CS=%016X:RSP=%016X'
-                ':VALUE=%016X:WANT=%016X' % (verdict, case, count, vector, error, rip, site, cs, rsp, value, want))
+        flags, ss = (REG_START | RF, {8: 0x10, 0x23: 0x1B}[cs]) if cs else (0, 0)
+        return ('EVENT:FIXTURE:REG:%s:CASE=%s:COUNT=%016X:VEC=%016X:ERR=%016X:RIP=%016X:SITE=%016X:CS=%016X:FLAGS=%016X'
+                ':RSP=%016X:SS=%016X:VALUE=%016X:WANT=%016X' % (
+                    verdict, case, count, vector, error, rip, site, cs, flags, rsp, ss, value, want))
 
     def reg_lines(self, b, lines):
         """The 18 lines of part 12 when every case passes. The addresses are the
@@ -1767,10 +1780,10 @@ class EventFixtureReplay(unittest.TestCase):
                                       (0x23 if cpl else 8) if vector else 0, top if vector else 0, value, value))
         return want
 
-    def reg_run(self, kind, case):
+    def reg_run(self, kind, case, more=''):
         """One run under one defect of part 12: only `case` fails, and the
         registers end with their first values. Returns the values of its line."""
-        b = self.run_board(faults=['reg-%s:%s' % (kind, case)])
+        b = self.run_board(faults=['reg-%s:%s%s' % (kind, case, more)])
         lines = b.lines()
         self.assertEqual([l for l in lines if l.startswith('EVENT:FIXTURE:FAIL:')], ['EVENT:FIXTURE:FAIL:' + case], lines)
         self.assertFalse([l for l in lines if l.startswith('EVENT:FIXTURE:PASS') or ':REG:RAN:' in l], lines)
@@ -1794,11 +1807,27 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(b.lines()[-2:], ['EVENT:FIXTURE:FAIL:APIC-EXTD', ''])
         self.assertEqual(b.apic_base, APIC_BASE_VALUE | EXTD)
 
-    def test_legal_bit_of_a_refused_value_kept_fails_its_case(self):
-        for case, bit in zip(self.REG_WRITES, (SCE, TSD, TSD)):
-            line = self.reg_run('part', case)
-            self.assertEqual((line['COUNT'], line['VEC'], line['ERR'], line['RIP'] - line['SITE']), (1, 13, 0, 0), case)
-            self.assertEqual(line['VALUE'], line['WANT'] | bit)
+    def test_any_legal_bit_of_a_refused_value_kept_fails_its_case(self):
+        for case, legal in self.REG_WRITES.items():
+            for bit in (1 << n for n in range(32) if legal >> n & 1):
+                line = self.reg_run('part', case, ':%x' % bit)
+                self.assertEqual((line['COUNT'], line['VEC'], line['ERR'], line['RIP'] - line['SITE']), (1, 13, 0, 0), case)
+                self.assertEqual(line['VALUE'], line['WANT'] | bit)
+
+    def test_changed_flags_or_stack_selector_in_the_frame_fail_the_case(self):
+        for case in self.REG_REFUSED:
+            self.assertEqual(self.reg_run('flags', case)['FLAGS'], RF | REG_START ^ 0x3001, case)
+            self.assertEqual(self.reg_run('ss', case)['SS'], 0x13 if self.REG_CASES[case][2] else 0x18, case)
+
+    def test_a_platform_that_shows_no_rf_passes(self):
+        lines = self.run_board(faults=['rf-no-fault']).lines()
+        self.assertEqual(lines[-2:], ['EVENT:FIXTURE:PASS', ''])
+        self.assertEqual({hexes(l)['FLAGS'] for l in lines if ':REG:OK:' in l}, {0, REG_START})
+
+    def test_standing_tsc_fails_both_readings(self):
+        lines = self.run_board(faults=['tsc-stands']).lines()
+        self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:TSD-CPL0', 'EVENT:FIXTURE:FAIL:TSC-CPL3', ''])
+        self.assertEqual([hexes(l)['WANT'] - hexes(l)['VALUE'] for l in lines if ':REG:FAIL:' in l], [1, 1])
 
     def test_fault_swallowed_fails_its_case(self):
         for case in self.REG_REFUSED:
@@ -1829,7 +1858,7 @@ class EventFixtureReplay(unittest.TestCase):
 
     def test_a_failure_beside_an_instruction_that_ran_is_no_pass(self):
         # The image `wrongfault` on a platform that ignores the intercept of INVPCID.
-        lines = self.run_board(faults=['reg-part:EFER-SVME', 'reg-lose:APIC-EXTD', 'reg-lose:INVPCID']).lines()
+        lines = self.run_board(faults=['reg-part:EFER-SVME:1', 'reg-lose:APIC-EXTD', 'reg-lose:INVPCID']).lines()
         self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:EFER-SVME', 'EVENT:FIXTURE:FAIL:APIC-EXTD', ''])
         self.assertFalse([l for l in lines if l.startswith('EVENT:FIXTURE:PASS')], lines)
         self.assertEqual([l.split(':COUNT=')[0] for l in lines if ':REG:RAN:' in l], ['EVENT:FIXTURE:REG:RAN:CASE=INVPCID'])
@@ -1867,7 +1896,7 @@ class EventFixtureReplay(unittest.TestCase):
     def test_the_wrongfault_image_names_two_cases(self):
         # hv_config.h, HV_FAULT_REG: SCE of the refused EFER value is kept, and
         # the refused write of APIC_BASE raises nothing.
-        b = self.run_board(faults=['reg-part:EFER-SVME', 'reg-lose:APIC-EXTD'])
+        b = self.run_board(faults=['reg-part:EFER-SVME:1', 'reg-lose:APIC-EXTD'])
         lines = b.lines()
         self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:EFER-SVME', 'EVENT:FIXTURE:FAIL:APIC-EXTD', ''])
         bad = [l for l in lines if ':REG:FAIL:' in l]
