@@ -53,60 +53,70 @@ static void ahci_ata_str(uint16_t *dst, unsigned words, const char *s)
         dst[i]=(uint16_t)(((uint16_t)lo<<8)|hi);
     }
 }
-typedef struct { uint64_t gpa; uint32_t len; } AhciSeg;
-static BOOLEAN ahci_segments(Q35LowRam *ram, uint64_t ct_gpa, uint16_t prdtl, AhciSeg *segs, uint32_t maxsegs, uint32_t *nsegs_out, uint64_t *total_out)
+/** The guest memory of one command: its descriptor table, up to 65535 entries
+ * (AHCI 1.3.1, physical p. 48), and how far the transfer has come. Entries are
+ * read from guest memory when they are used, and checked each time. */
+typedef struct {
+    Q35LowRam *ram;
+    uint64_t table;        /* guest physical address of entry 0 */
+    uint32_t count, entry; /* entries, and the one in use */
+    uint32_t used;         /* bytes of that entry already moved */
+} AhciData;
+/** Entry @p i: where its data is and its length, 1 byte to 4 MiB (physical p. 51).
+ * @return FALSE when the entry or its data is not guest memory. */
+static BOOLEAN ahci_region(const AhciData *d, uint32_t i, uint64_t *gpa, uint32_t *len)
 {
-    if (!ram || !segs || !total_out || prdtl==0 || prdtl>maxsegs) return FALSE;
-    uint64_t total=0;
-    for (unsigned i=0;i<prdtl;++i) {
-        uint64_t pa=0;
-        if (!q35_low_ram_span(ram,ct_gpa+0x80ull+i*16ull,16,&pa)) return FALSE;
-        const uint8_t *e=(const uint8_t *)(UINTN)pa;
-        uint64_t gpa=(uint64_t)e[0]|((uint64_t)e[1]<<8)|((uint64_t)e[2]<<16)|((uint64_t)e[3]<<24);
-        uint32_t dba_hi=(uint32_t)e[4]|((uint32_t)e[5]<<8)|((uint32_t)e[6]<<16)|((uint32_t)e[7]<<24);
-        uint32_t dbc=(uint32_t)e[12]|((uint32_t)e[13]<<8)|((uint32_t)e[14]<<16)|((uint32_t)e[15]<<24);
-        gpa|=(uint64_t)dba_hi<<32;
-        uint32_t len=(dbc&0x3fffffu)+1u;
-        uint64_t chk=0;
-        if (!q35_low_ram_span(ram,gpa,len,&chk)) return FALSE;
-        segs[i].gpa=gpa; segs[i].len=len; total+=len;
-    }
-    *nsegs_out=prdtl; *total_out=total; return TRUE;
+    uint64_t pa=0;
+    if (!q35_low_ram_span(d->ram,d->table+i*16ull,16,&pa)) return FALSE;
+    const volatile uint32_t *e=(const volatile uint32_t *)(UINTN)pa;
+    *gpa=e[0]|((uint64_t)e[1]<<32);
+    *len=(e[3]&0x3fffffu)+1u;
+    return q35_low_ram_span(d->ram,*gpa,*len,&pa)!=0;
 }
-static BOOLEAN ahci_guest_io(Q35LowRam *ram, const AhciSeg *segs, uint32_t nsegs, uint64_t off, uint8_t *buf, uint32_t len, int to_guest)
+/** Bytes the whole table describes; FALSE when an entry is refused. */
+static BOOLEAN ahci_data_bytes(const AhciData *d, uint64_t *total)
 {
-    uint64_t pos=0;
-    uint32_t done=0;
-    for (unsigned i=0;i<nsegs && done<len;++i) {
-        uint64_t seg_end=pos+segs[i].len;
-        if (off+len<=pos || off>=seg_end) { pos=seg_end; continue; }
-        uint64_t start=(off>pos?off:pos)-pos;
-        uint32_t avail=segs[i].len-(uint32_t)start;
-        uint32_t n=len-done; if (n>avail) n=avail;
-        uint64_t pa=0;
-        if (!q35_low_ram_span(ram,segs[i].gpa+start,n,&pa)) return FALSE;
+    uint64_t gpa;
+    uint32_t len;
+    *total=0;
+    for (uint32_t i=0;i<d->count;++i) {
+        if (!ahci_region(d,i,&gpa,&len)) return FALSE;
+        *total+=len;
+    }
+    return TRUE;
+}
+/** Move the next @p len bytes between @p buf and the guest. */
+static BOOLEAN ahci_guest_io(AhciData *d, uint8_t *buf, uint32_t len, int to_guest)
+{
+    while (len) {
+        uint64_t gpa, pa=0;
+        uint32_t size;
+        if (d->entry==d->count || !ahci_region(d,d->entry,&gpa,&size)) return FALSE;
+        if (d->used>=size) { ++d->entry; d->used=0; continue; }
+        const uint32_t n=len<size-d->used?len:size-d->used;
+        if (!q35_low_ram_span(d->ram,gpa+d->used,n,&pa)) return FALSE;
         uint8_t *host=(uint8_t *)(UINTN)pa;
-        if (to_guest) ahci_copy8(host,buf+done,n); else ahci_copy8(buf+done,host,n);
-        done+=n; pos=seg_end;
+        if (to_guest) ahci_copy8(host,buf,n); else ahci_copy8(buf,host,n);
+        buf+=n; len-=n; d->used+=n;
     }
-    return done==len;
+    return TRUE;
 }
-static BOOLEAN ahci_data_xfer(StockDiskRw rw, Q35LowRam *ram, BOOLEAN write, const AhciSeg *segs, uint32_t nsegs, uint64_t lba, uint32_t sectors)
+static BOOLEAN ahci_data_xfer(StockDiskRw rw, BOOLEAN write, AhciData *data, uint64_t lba, uint32_t sectors)
 {
     if (!rw || !sectors || ahci_bounce_owned) return FALSE;
     uint64_t total=(uint64_t)sectors*512ull, done=0;
     while (done<total) {
         uint32_t chunk=(uint32_t)((total-done)>AHCI_BOUNCE_BYTES?AHCI_BOUNCE_BYTES:(total-done));
-        if (write) { if (!ahci_guest_io(ram,segs,nsegs,done,ahci_bounce,chunk,0)) return FALSE; }
+        if (write) { if (!ahci_guest_io(data,ahci_bounce,chunk,0)) return FALSE; }
         const StockDiskResult result=rw(write?StockDiskWrite:StockDiskRead,lba+done/512,chunk/512,ahci_bounce);
         if (result==StockDiskLost) ahci_bounce_owned=TRUE;
         if (result!=StockDiskOk) return FALSE;
-        if (!write) { if (!ahci_guest_io(ram,segs,nsegs,done,ahci_bounce,chunk,1)) return FALSE; }
+        if (!write) { if (!ahci_guest_io(data,ahci_bounce,chunk,1)) return FALSE; }
         done+=chunk;
     }
     return TRUE;
 }
-static BOOLEAN ahci_identify(Q35LowRam *ram, const AhciSeg *segs, uint32_t nsegs, uint64_t sectors)
+static BOOLEAN ahci_identify(AhciData *data, uint64_t sectors)
 {
     if (ahci_bounce_owned) return FALSE;
     ahci_zero8(ahci_bounce,512);
@@ -130,7 +140,14 @@ static BOOLEAN ahci_identify(Q35LowRam *ram, const AhciSeg *segs, uint32_t nsegs
     id[100]=(uint16_t)sectors; id[101]=(uint16_t)(sectors>>16);
     id[102]=(uint16_t)(sectors>>32); id[103]=(uint16_t)(sectors>>48);
     id[255]=0;
-    return ahci_guest_io(ram,segs,nsegs,0,ahci_bounce,512,1);
+    return ahci_guest_io(data,ahci_bounce,512,1);
+}
+/** Sector count of a 48-bit command: 0 is 65536 (T13/2161-D revision 5,
+ * physical pp. 202, 310 and 323). */
+static uint32_t ahci_count48(uint8_t low, uint8_t high)
+{
+    const uint32_t count=(uint32_t)low|((uint32_t)high<<8);
+    return count?count:65536u;
 }
 static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsigned slot)
 {
@@ -150,50 +167,50 @@ static BOOLEAN ahci_exec_slot(AhciState *a, StockDiskRw rw, Q35LowRam *ram, unsi
     if (cfis[0]!=0x27) return FALSE;
     uint8_t cmd=cfis[2];
     a->last_cmd=cmd; a->last_lba_lo=0; a->last_lba_hi=0; a->last_count=0;
-    AhciSeg segs[64]; uint32_t nsegs=0; uint64_t total=0;
-    if (prdtl>64) return FALSE;
-    if (prdtl && !ahci_segments(ram,ct,prdtl,segs,64,&nsegs,&total)) return FALSE;
+    AhciData data={ram,ct+0x80,prdtl,0,0};
+    uint64_t total;
+    if (!ahci_data_bytes(&data,&total)) return FALSE;
     uint64_t lba48=(uint64_t)cfis[4]|((uint64_t)cfis[5]<<8)|((uint64_t)cfis[6]<<16)
                   |((uint64_t)cfis[8]<<24)|((uint64_t)cfis[9]<<32)|((uint64_t)cfis[10]<<40);
     uint64_t lba28=(uint64_t)cfis[4]|((uint64_t)cfis[5]<<8)|((uint64_t)cfis[6]<<16)|((uint64_t)(cfis[7]&0xf)<<24);
     switch (cmd) {
     case 0xec: { /* IDENTIFY DEVICE */
-        if (!ahci_identify(ram,segs,nsegs,0x7800000ull)) return FALSE;
+        if (!ahci_identify(&data,0x7800000ull)) return FALSE;
         *prdbc=512u; return TRUE;
     }
     case 0x25: case 0x60: { /* READ DMA EXT / READ FPDMA QUEUED */
-        uint32_t count=(cmd==0x60)?((uint32_t)cfis[3]|((uint32_t)cfis[11]<<8)):((uint32_t)cfis[12]|((uint32_t)cfis[13]<<8));
+        uint32_t count=(cmd==0x60)?ahci_count48(cfis[3],cfis[11]):ahci_count48(cfis[12],cfis[13]);
         a->last_lba_lo=(uint32_t)lba48; a->last_lba_hi=(uint32_t)(lba48>>32); a->last_count=count;
-        if (!count || total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(rw,ram,FALSE,segs,nsegs,lba48,count)) return FALSE;
+        if (total<(uint64_t)count*512ull) return FALSE;
+        if (!ahci_data_xfer(rw,FALSE,&data,lba48,count)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
     case 0x35: case 0x61: { /* WRITE DMA EXT / WRITE FPDMA QUEUED */
-        uint32_t count=(cmd==0x61)?((uint32_t)cfis[3]|((uint32_t)cfis[11]<<8)):((uint32_t)cfis[12]|((uint32_t)cfis[13]<<8));
+        uint32_t count=(cmd==0x61)?ahci_count48(cfis[3],cfis[11]):ahci_count48(cfis[12],cfis[13]);
         a->last_lba_lo=(uint32_t)lba48; a->last_lba_hi=(uint32_t)(lba48>>32); a->last_count=count;
-        if (!count || total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(rw,ram,TRUE,segs,nsegs,lba48,count)) return FALSE;
+        if (total<(uint64_t)count*512ull) return FALSE;
+        if (!ahci_data_xfer(rw,TRUE,&data,lba48,count)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
     case 0xc8: case 0xca: { /* legacy DMA */
         uint32_t count=cfis[12]?cfis[12]:256;
         a->last_lba_lo=(uint32_t)lba28; a->last_count=count;
         if (total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(rw,ram,cmd==0xca,segs,nsegs,lba28,count)) return FALSE;
+        if (!ahci_data_xfer(rw,cmd==0xca,&data,lba28,count)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
     case 0x20: case 0x30: { /* PIO READ SECTORS / WRITE SECTORS */
         uint32_t count=cfis[12]?cfis[12]:256;
         a->last_lba_lo=(uint32_t)lba28; a->last_count=count;
         if (total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(rw,ram,cmd==0x30,segs,nsegs,lba28,count)) return FALSE;
+        if (!ahci_data_xfer(rw,cmd==0x30,&data,lba28,count)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
     case 0x24: case 0x34: { /* PIO READ/WRITE SECTORS EXT */
-        uint32_t count=(uint32_t)cfis[12]|((uint32_t)cfis[13]<<8);
+        uint32_t count=ahci_count48(cfis[12],cfis[13]);
         a->last_lba_lo=(uint32_t)lba48; a->last_lba_hi=(uint32_t)(lba48>>32); a->last_count=count;
-        if (!count || total<(uint64_t)count*512ull) return FALSE;
-        if (!ahci_data_xfer(rw,ram,cmd==0x34,segs,nsegs,lba48,count)) return FALSE;
+        if (total<(uint64_t)count*512ull) return FALSE;
+        if (!ahci_data_xfer(rw,cmd==0x34,&data,lba48,count)) return FALSE;
         *prdbc=count*512u; return TRUE;
     }
     /* SET FEATURES: subcommand 82h, disable the volatile write cache, flushes

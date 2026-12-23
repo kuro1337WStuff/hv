@@ -25,13 +25,14 @@ static uint8_t guest[RamBytes];
 static unsigned calls, odd_call;
 static StockDiskResult odd_result;
 static StockDiskOp last_op;
+static uint64_t sectors_moved;
 static uint8_t feature; /* FEATURE field of slot 0 */
 
 /* Transfer number odd_call (from 0) ends as the case says; every other one succeeds. */
 static StockDiskResult backend(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
 {
-    (void)lba; (void)sectors; (void)buf;
-    last_op=op;
+    (void)lba; (void)buf;
+    last_op=op; sectors_moved+=sectors;
     return calls++==odd_call ? odd_result : StockDiskOk;
 }
 static void put32(uint32_t at, uint32_t v) { memcpy(guest+at,&v,4); }
@@ -98,6 +99,38 @@ static int issue(StockDiskResult result, uint8_t cmd0, uint8_t cmd1, AhciState *
     return issue_at(0,result,cmd0,1,cmd1,a);
 }
 
+/* One WRITE DMA EXT in slot 0 whose @p entries data regions of @p sectors each
+ * start at Data0 and are @p step bytes apart. The count field holds the low 16
+ * bits of the total. */
+static int long_write(uint32_t entries, uint32_t sectors, int32_t step, uint32_t first, AhciState *a)
+{
+    enum { Table=0x4000 }; /* 256 entries end at 5080h */
+    memset(a,0,sizeof(*a)); a->pxclb=List;
+    command(0,Table,WriteDmaExt,0,entries*sectors);
+    put32(List,entries<<16);
+    for (uint32_t i=0;i<entries;++i) {
+        put32(Table+0x80+i*16,first+(uint32_t)((int32_t)i*step)); put32(Table+0x84+i*16,0);
+        put32(Table+0x8c+i*16,sectors*512-1);
+    }
+    ahci_bounce_owned=FALSE; calls=0; sectors_moved=0; odd_call=~0u;
+    return store(a,0x118,0x11) && store(a,0x138,1) && a->cmd_count==1;
+}
+static int long_commands(AhciState *a)
+{
+    /* 200 regions of one sector, in falling addresses: two transfers, the
+     * second with sectors 128 to 199 in the order of the table. */
+    for (unsigned i=0;i<200;++i) memset(guest+Data0+(199-i)*512,(int)i,512);
+    CHECK(long_write(200,1,-512,Data0+199*512,a) && !a->cmd_fail && calls==2 && sectors_moved==200);
+    for (unsigned k=0;k<72;++k) CHECK(filled(ahci_bounce+k*512,(uint8_t)(128+k)));
+    CHECK(guest[List+4]==0x00 && guest[List+5]==0x90 && guest[List+6]==0x01); /* 19000h bytes */
+    /* Count 0 is 65536 sectors: 256 regions of 128 KiB, all of them the same memory. */
+    CHECK(long_write(256,256,0,Data0,a) && !a->cmd_fail && calls==512 && sectors_moved==65536);
+    /* The same count with one region too few is refused before any transfer. */
+    CHECK(long_write(256,256,0,Data0,a)); put32(List,255u<<16); calls=0;
+    CHECK(store(a,0x138,1) && a->cmd_fail==1 && !calls);
+    return 0;
+}
+
 int main(void)
 {
     AhciState a;
@@ -134,6 +167,7 @@ int main(void)
     feature=0x02; /* enable the write cache: nothing to flush */
     CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
     feature=0;
+    if (long_commands(&a)) return 1;
     puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }
