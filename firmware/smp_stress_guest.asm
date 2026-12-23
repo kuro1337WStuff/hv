@@ -69,7 +69,7 @@ option casemap:none
 ;             that is due, and an NMI is waited for before the next is sent.
 ;             Four phases, in each of which every vCPU once takes the events
 ;             with RFLAGS.IF = 0: steps, then NMIs, while all others send it one
-;             and the same vector without a pause; steps, then NMIs, while one
+;             and the same vector, 1 to 256 turns apart; steps, then NMIs, while one
 ;             other vCPU changes the nested table with fresh pages. That vector
 ;             merges legally and has to arrive once, when IF is set again.
 ;             The board counts the entries with an event that a kick ended
@@ -115,14 +115,20 @@ option casemap:none
 ; faults that found the page changed already); a kept translation with fewer
 ; rights, which the board answers with one retry (the EXTRA field counts it);
 ; whether a kick that ended an entry with an event came before or after the
-; event was delivered; what an INIT has to keep, such as SSE state, MSRs and a
-; pending NMI; anything of timers, other exceptions, device interrupts or a
-; disk.
+; event was delivered; of the state an INIT resets, DR0 to DR3, DR7, RDX, which
+; the start page overwrites, and a vector in service; what an INIT leaves alone,
+; SSE state and most MSRs (section 15.21.8, physical p. 1020; Table 14-1, pp.
+; 965-966, has the exceptions, EFER among them); an NMI that arrives in the INIT
+; state, which is held until the STARTUP (section 16.5, p. 1137); anything of
+; timers, other exceptions, device interrupts or a disk.
 ;
 ; Waits. Every wait is bounded by a count of turns and reads no clock, because
 ; reading it exits and an exit would hide a missing kick. A barrier has twice
 ; the count of the other waits, so that the vCPU that misses something
-; reports before those that wait for it. No verdict depends on time.
+; reports before those that wait for it. So a correct board can fail when a
+; processor does not run for that long: read a BARRIER or a LOST case on a loaded
+; host with that in mind. Where something must not come, the guest looks after a
+; fixed time (2 ms, or SS_EQUAL_GAP turns), and what comes later can be missed.
 ;
 ; Printing. Only vCPU 0 writes to COM1, and only while the others are in a
 ; loop without exits or halted, so that no line of the board cuts into its

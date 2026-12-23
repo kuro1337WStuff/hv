@@ -245,6 +245,10 @@ static int given_up_entry(void)
     CHECK(injected==GP && submitted==GP && flush_at_entry==StockTlbAsid);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==4 && vcpu[0].run.entries==4);
     CHECK(cpu[0].kick.sent==2 && cpu[0].kick.taken==2 && !cpu[0].kick.pending);
+#if STOCK_EVENT_KICKS
+    /* The event is booked once, for the entry that ran. */
+    CHECK(vcpu[0].run.event_kicks.injected==1 && vcpu[0].run.event_kicks.kicked==1 && !vcpu[0].run.event_kicks.cut);
+#endif
 #if HV_WITH_EXIT_PROFILE
     CHECK(vcpu[0].xprof.live.kind[STOCK_XPROF_ABORTED].count==1);
 #endif
