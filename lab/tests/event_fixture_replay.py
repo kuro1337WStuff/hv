@@ -236,7 +236,8 @@ class Board:
     'reg-refuse:<case>' (#GP, nothing taken), 'reg-zero:<case>' (a reading of 0).
     'reg-lose' of a TLB instruction is also what a platform does that ignores
     its intercept; 'reg-change:<case>' runs it and changes RAX. 'tsc-stands':
-    every RDTSC gives the same reading.
+    every RDTSC of a case gives the same reading, above the one from the start
+    of the part.
 
     Two entries are no defects but what a processor may do to bits 63:32 of
     the registers at the change to compatibility mode (APM Vol. 1 section
@@ -675,7 +676,7 @@ class Board:
                     self.reg(register, self.reg(register) & ~0xFFFFFFFF if 'cpuid-low' in self.faults else 0)
             return self.completed('cpuid', rip + 2)
         if code[:2] == b'\x0f\x31':                 # RDTSC
-            self.tsc += 0 if 'tsc-stands' in self.faults else 0x100
+            self.tsc = 0x7FFFFFFF if self.armed() and 'tsc-stands' in self.faults else self.tsc + 0x100
             if self.armed():
                 user = self.cpl()
                 name = 'TSD-CPL0' if not user else 'TSD-CPL3' if self.cr4 & TSD else 'TSC-CPL3'
@@ -1824,10 +1825,10 @@ class EventFixtureReplay(unittest.TestCase):
         self.assertEqual(lines[-2:], ['EVENT:FIXTURE:PASS', ''])
         self.assertEqual({hexes(l)['FLAGS'] for l in lines if ':REG:OK:' in l}, {0, REG_START})
 
-    def test_standing_tsc_fails_both_readings(self):
+    def test_standing_tsc_fails_the_second_reading(self):
         lines = self.run_board(faults=['tsc-stands']).lines()
-        self.assertEqual(lines[-3:], ['EVENT:FIXTURE:FAIL:TSD-CPL0', 'EVENT:FIXTURE:FAIL:TSC-CPL3', ''])
-        self.assertEqual([hexes(l)['WANT'] - hexes(l)['VALUE'] for l in lines if ':REG:FAIL:' in l], [1, 1])
+        self.assertEqual([l for l in lines if l.startswith('EVENT:FIXTURE:FAIL:')], ['EVENT:FIXTURE:FAIL:TSC-CPL3'], lines)
+        self.assertEqual([hexes(l)['WANT'] - hexes(l)['VALUE'] for l in lines if ':REG:FAIL:' in l], [1])
 
     def test_fault_swallowed_fails_its_case(self):
         for case in self.REG_REFUSED:
