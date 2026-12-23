@@ -84,10 +84,8 @@ static inline int stock_cpu_controls(UINT8 *vmcb, StockArena *arena, UINT32 vect
 }
 
 /** Cheap per-entry check that the control area still equals the policy.
- * vector5 is the immutable result of BSP admission. The exception vector
- * may lack the one bit stock_exit_inject dropped for this entry:
- * `inject_vec` is that vector as the vCPU of this VMCB records it
- * (StockVcpu.inject_vec; 32 or more means none). VMCB 060h,
+ * vector5 is the immutable result of BSP admission. The exception vector is
+ * the policy in every entry, also in one that injects an exception. VMCB 060h,
  * the VINTR / IRET bits of vector 3 and the CR8-write bit of vector 0
  * belong to the guest event layer: they must have a legal shape and equal
  * what `events` requested for this entry (stock_event_entry_legal,
@@ -99,12 +97,11 @@ static inline int stock_cpu_controls(UINT8 *vmcb, StockArena *arena, UINT32 vect
  * policy, XSAVE and backing. */
 _Static_assert(!(STOCK_POLICY_VECTOR3&STOCK_EVENT_DYNAMIC_INTERCEPTS),"VINTR and IRET intercepts are per-entry, not policy rows");
 _Static_assert(!(STOCK_POLICY_VECTOR0&(StockEvtCr8ReadIntercept|StockEvtCr8WriteIntercept)),"CR8 is the processor's V_TPR, not a policy row");
-static inline int stock_cpu_controls_ready(UINT8 *vmcb, StockArena *arena, UINT32 vector5, const StockEvents *events,
-                                           unsigned inject_vec)
+static inline int stock_cpu_controls_ready(UINT8 *vmcb, StockArena *arena, UINT32 vector5, const StockEvents *events)
 {
     return vmcb && arena && events && !(vector5&~STOCK_POLICY_VECTOR5_GATED) && (!(vector5&1) || (vector5&16)) &&
            stock_event_cr_legal(events,FIELD(UINT32,0),STOCK_POLICY_VECTOR0) && FIELD(UINT32,4)==STOCK_POLICY_VECTOR1 &&
-           FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2 & ~(inject_vec<32u ? (1u<<inject_vec) : 0u)) &&
+           FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2 &&
            stock_event_entry_legal(events,FIELD(UINT64,IntControl),FIELD(UINT32,Intercepts),STOCK_POLICY_VECTOR3) &&
            FIELD(UINT32,SvmIntercepts)==STOCK_POLICY_VECTOR4 && FIELD(UINT32,0x14)==vector5 &&
            FIELD(UINT64,IopmPa)==(UINTN)w01_page(arena,Iopm) &&

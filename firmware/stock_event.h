@@ -138,8 +138,6 @@
  *        readings cannot be told apart;
  *      - an INT1 with prefixes that had not retired (F1h is not the byte
  *        at the saved RIP);
- *      - an INT1 in the one entry in which this file injects a #DB for the
- *        caller, because the caller drops the #DB intercept for that entry;
  *      - code bytes that cannot be read (not long mode, not mapped, not
  *        DRAM);
  *  - a guest #PF is not intercepted (stock_exit_policy.h), so one that
@@ -221,7 +219,6 @@ typedef struct {
 #endif
     uint8_t cr8_trap;         /**< The entry intercepts CR8 writes: TPR[3:0] is nonzero. */
     uint8_t vnmi;             /**< V_NMI_ENABLE in use (CPUID gate passed). */
-    uint8_t db_intercept;     /**< The entry in progress or just exited intercepts #DB (VMCB 008h bit 1). */
     uint8_t int1;             /**< The last exit queued an INT1's #DB that stock_event_int1() has to decide. */
 #if HV_DBG_EVENT
     uint64_t injected, reinjected, reexecuted, requeued, double_faults, windows, nmis;
@@ -397,9 +394,9 @@ static inline void stock_event_raise_nmi(StockEvents *e) { e->nmi_pending=1; }
  *    nothing was queued and the handler ran once. INTO was not observed;
  *  - any other event (external or virtual interrupt, NMI, fault, trap): the
  *    recorded type, vector and error code are queued for the next entry.
- *    If it is an exception with vector 1 and the entry just left
- *    intercepted #DB, it is the #DB of an INT1: every other vector 1
- *    exception would have caused the #DB intercept instead of being
+ *    If it is an exception with vector 1 it is the #DB of an INT1. The
+ *    caller intercepts #DB in every entry, so every other vector 1
+ *    exception would have caused that intercept instead of being
  *    delivered (§15.12.2, §15.9 Table 15-7), and INT n is type 4
  *    (§15.12). stock_event_int1_due() then reports it and
  *    stock_event_int1() may still cancel the queued event.
@@ -446,7 +443,7 @@ static inline const char *stock_event_exited(StockEvents *e, uint8_t *vmcb, Stoc
         e->queued=(info&0x800u)?info:(info&UINT64_C(0xffffffff));
         e->queued_soft=0; e->queued_next_rip=e->queued_rewind=0;
         HV_LOG_EVENT( ++e->reinjected; );
-        e->int1=(uint8_t)(type==StockEvtException && vector==1 && e->db_intercept);
+        e->int1=(uint8_t)(type==StockEvtException && vector==1);
     }
     return 0;
 }
@@ -686,9 +683,6 @@ static inline int stock_event_soft_interrupt(StockEvents *e, uint8_t *vmcb, unsi
  * which nothing holds it back, at the earliest the one after the next exit.
  * All three are delays, not losses, and one forced exit need not end any of
  * them: a sender that needs a bound cannot get it from one kick.
- * Also records whether this entry intercepts #DB (VMCB 008h bit 1), which
- * the caller must have settled by now; stock_event_exited() needs it to
- * recognise the #DB of an INT1.
  * @return Null, or a terminal stop name when the queued image is not a
  * legal event (EVENTINJ is then left clear). */
 static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, StockXapic *apic)
@@ -699,7 +693,6 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
     int shadow=STOCK_EVT(uint32_t,StockEvtShadow)&1, iflag=(STOCK_EVT(uint64_t,StockEvtRflags)>>9)&1;
     int armed=!e->window && !e->deferred && (ctl&StockEvtVIrq), injecting=0;
     uint64_t image;
-    e->db_intercept=(uint8_t)((STOCK_EVT(uint32_t,StockEvtExceptions)>>1)&1u);
     if (apic->nmi) { apic->nmi=0; e->nmi_pending=1; }
     if (e->submitted) injecting=1; /* no VMRUN has taken it: EVENTINJ stays */
     else if (e->queued) {

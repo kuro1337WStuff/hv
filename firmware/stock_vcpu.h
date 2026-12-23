@@ -101,12 +101,6 @@ typedef struct {
      * RSI, RDI, R8-R15), in the order of the entry stub (vcpu_gpr.asm);
      * valid while the vCPU is stopped. */
     UINT64 *frame;
-    /** Vector whose exception intercept is dropped for exactly one entry
-     * because L1 queued that exception itself; 32 or more means none.
-     * stock_exit_inject() sets it, the run loop restores the full vector-2
-     * policy after that entry returns and sets it back to FFFFFFFFh, and
-     * stock_cpu_controls_ready() accounts for it. Cold: FFFFFFFFh. */
-    unsigned inject_vec;
     /** Number of this vCPU, 0 up to the board's count (StockPeiPorts.vcpus)
      * minus one. It is also the vCPU's guest APIC ID, so `apic.id` holds the
      * same value. Decides what CPUID and APIC_BASE tell this vCPU. Fixed
@@ -243,7 +237,6 @@ static inline void stock_vcpu_cold_first(StockVcpu *v, StockArena *arena)
     for (unsigned i=0;i<sizeof(*v);++i) bytes[i]=0;
     v->vmcb=w01_page(arena,Vmcb);
     v->frame=w01_table(arena,Code);
-    v->inject_vec=0xffffffffu;
     stock_vcpu_apic_cold(&v->apic,0);
 }
 

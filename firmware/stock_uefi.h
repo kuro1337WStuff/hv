@@ -1650,8 +1650,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  *     gate, enter (StockSwitch). With HV_FORCED_EXIT the processor's timer
  *     is first armed for the earliest emulated timer edge, and RFLAGS.IF is
  *     1 across the entry (stock_forced_exit.h)
- *   3 snapshot EXITCODE/EXITINFO/RIP; restore the exception policy after an
- *     injection; stop on FERR freeze
+ *   3 snapshot EXITCODE/EXITINFO/RIP; stop on FERR freeze
  *   4 account for the entry's events (stock_event_exited): the xAPIC TPR
  *     follows a guest CR8 write (V_TPR), an offered vector the processor
  *     took is accepted, EVENTINJ is consumed and an interrupted delivery
@@ -1848,7 +1847,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&v->events,vmcb,&v->apic); if (event_stop) return event_stop; }
-        if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
+        if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
 #if HV_STOCK_SMP >= 2
         /* The gate above lets any N_CR3 pass, and a control area that was never
          * written names a nested table at physical 0. */
@@ -1955,7 +1954,6 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #if HV_STOCK_SMP >= 2
         stock_apstart_exited(v);
 #endif
-        if (v->inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; v->inject_vec=0xffffffffu; }
         if (entered==StockEntryFerrFreeze) return "FERR FREEZE";
 #if HV_FORCED_EXIT
         /* before stock_event_exited() forgets what this entry injected */
@@ -2038,7 +2036,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
          * (HV_DBG_CPU), throttled per marker name. */
         if (result.marker && (result.outcome==StockOutcomeTerminal || STOCK_MARK_DUE(result.marker)))
             STOCK_MARK(result.marker);
-        const char *stop=stock_exit_complete(vmcb,board->features,result,&v->events,&v->apic,&v->inject_vec);
+        const char *stop=stock_exit_complete(vmcb,board->features,result,&v->events,&v->apic);
         if (stop) {
             if (result.outcome!=StockOutcomeTerminal) STOCK_MARK("UNH:COMPLETE");
             return stop;

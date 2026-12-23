@@ -670,7 +670,7 @@ int main(void)
     };
     for (unsigned n=0;n<sizeof(bytes)/sizeof(bytes[0]);++n) {
         cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtExceptions)=all;
-        CHECK(!run() && !inj() && ev.db_intercept==1);
+        CHECK(!run() && !inj());
         exit_with(db,0x7305,0);
         CHECK(!left() && stock_event_int1_due(&ev) && ev.queued==db && ev.reinjected==1 && !ev.reexecuted);
         CHECK(stock_event_int1(&ev,bytes[n].readable,bytes[n].before,bytes[n].at)==bytes[n].verdict);
@@ -690,21 +690,14 @@ int main(void)
     /* ...and the next exit without an interrupted delivery is not due. */
     exit_with(0,0x7306,0); CHECK(!left() && !stock_event_int1_due(&ev) && !ev.queued);
     CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && !ev.int1_exits);
+    /* An INT1 in the entry that injected a #DB: the injected one arrived,
+     * and the INT1 at another RIP is decided like any other. */
+    cold(StockEvtCpuNrips); exit_with(0,0x7300,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,1,0));
+    CHECK(!run() && inj()==db);
+    exit_with(db,0x7305,0); CHECK(!left() && stock_event_int1_due(&ev) && ev.queued==db);
+    CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1Reexecute && !ev.queued && !run() && !inj());
     /* Not an INT1, never due, whatever the bytes are:
-     * - the entry did not intercept #DB (the one in which the caller injects
-     *   a #DB): a single-step or breakpoint #DB can be delivered there; */
-    cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtExceptions)=all&~2u;
-    CHECK(!run() && !ev.db_intercept);
-    exit_with(db,0x7305,0);
-    CHECK(!left() && !stock_event_int1_due(&ev) && ev.queued==db);
-    CHECK(stock_event_int1(&ev,1,0x00,0xf1)==StockInt1None && ev.queued==db && !run() && inj()==db);
-    /*   the state is the one of the entry just left, not of an earlier one; */
-    exit_with(0,0x7306,0); CHECK(!left());
-    STOCK_EVT(uint32_t,StockEvtExceptions)=all; CHECK(!run() && ev.db_intercept==1);
-    exit_with(0,0x7307,0); CHECK(!left());
-    STOCK_EVT(uint32_t,StockEvtExceptions)=all&~2u; CHECK(!run() && !ev.db_intercept);
-    exit_with(db,0x7308,0); CHECK(!left() && !stock_event_int1_due(&ev) && ev.queued==db);
-    /* - a #DB this file injected (a reflected single-step trap) whose own
+     * - a #DB this file injected (a reflected single-step trap) whose own
      *   delivery is interrupted: the same image again, once; */
     cold(StockEvtCpuNrips); STOCK_EVT(uint32_t,StockEvtExceptions)=all;
     exit_with(0,0x7400,0); CHECK(!left() && !stock_event_exception(&ev,vmcb,&apic,1,0));

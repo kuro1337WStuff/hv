@@ -13,7 +13,6 @@
  *
  *   object                                 cold value
  *   stock_msr_bank (static)                all zero, the TSC bias slot included
- *   stock_inject_vec (static)              FFFFFFFFh
  *   stock_npf_retry (static)               all zero
  *   last_ep, rep (stock_page_exit)         0
  *   stock_mmio_stage, _va, _wgpa           0
@@ -87,14 +86,12 @@ int main(void)
     /* vCPU record: every byte, against a record built from the numbers above. */
     { StockVcpu want; memset(&want,0,sizeof want);
       want.vmcb=arena_bytes; want.frame=(UINT64 *)(arena_bytes+6*4096);
-      want.inject_vec=0xffffffffu;
       want.apic.svr=0xff; want.apic.lvt=0x10000; want.apic.dfr=0xffffffffu;
       want.apic.lvt0=want.apic.lvt1=0x10000; want.apic.lvlt[3]=want.apic.lvlt[4]=want.apic.lvlt[7]=0x10000;
       CHECK(!memcmp(&vcpu,&want,sizeof want)); }
     CHECK(zero(&vcpu.msr,sizeof vcpu.msr) && vcpu.msr.slot[StockMsrSlotTscBias]==0 && vcpu.msr.slot[StockMsrSlotTscAux]==0);
     CHECK(zero(&vcpu.npf_retry,sizeof vcpu.npf_retry) && !vcpu.npf_retry.pending);
     CHECK(zero(&vcpu.run,sizeof vcpu.run));
-    CHECK(vcpu.inject_vec==0xffffffffu);
     CHECK(vcpu.last_ep==0 && vcpu.rep==0);
     CHECK(zero(&vcpu.mmio,sizeof vcpu.mmio));
     CHECK(zero(&vcpu.port,sizeof vcpu.port) && !vcpu.port.refusal);
@@ -146,7 +143,7 @@ int main(void)
           at_entry.policy[2]==STOCK_POLICY_VECTOR2 && at_entry.policy[3]==STOCK_POLICY_VECTOR3 &&
           at_entry.policy[4]==STOCK_POLICY_VECTOR4 && at_entry.policy[5]==HarnessVector5);
     /* nothing else of the vCPU moved between the constructor and the first entry */
-    CHECK(at_entry.vmcb==vmcb && at_entry.inject_vec==0xffffffffu && zero(&at_entry.msr,sizeof at_entry.msr) &&
+    CHECK(at_entry.vmcb==vmcb && zero(&at_entry.msr,sizeof at_entry.msr) &&
           zero(&at_entry.npf_retry,sizeof at_entry.npf_retry) && zero(&at_entry.run,sizeof at_entry.run));
     CHECK(!at_entry.last_ep && !at_entry.rep && zero(&at_entry.mmio,sizeof at_entry.mmio) &&
           zero(&at_entry.port,sizeof at_entry.port) && zero(&at_entry.lazy,sizeof at_entry.lazy));
@@ -175,6 +172,6 @@ int main(void)
       /* The router records of both vCPUs are cleared, and no other. */
       CHECK(second.router.count==2 && zero(harness_records,2*sizeof *harness_records) &&
             *(const UINT8 *)&harness_records[2]==0xa5); }
-    puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, dropped intercept, retry record, local APIC, event state, intercept vectors, run record, repeat detector, MMIO, port, fw_cfg and lazy-owner records, profile timeline, devices, RTC edge, marker log, clock epoch: the cold values the objects had before the move, on storage that held A5h)");
+    puts("stock vcpu cold: PASS (MSR bank with the TSC bias slot, retry record, local APIC, event state, intercept vectors, run record, repeat detector, MMIO, port, fw_cfg and lazy-owner records, profile timeline, devices, RTC edge, marker log, clock epoch: the cold values the objects had before the move, on storage that held A5h)");
     return 0;
 }

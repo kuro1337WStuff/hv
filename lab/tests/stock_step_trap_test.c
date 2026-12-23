@@ -138,7 +138,6 @@ static StockBoard board;
 static StockVcpu vcpu;
 static StockCpu cpu;
 static StockExitCtx ctx={&board,&vcpu,&cpu};
-static unsigned inject_vec=0xffffffffu;
 
 static UINT8 *ram(UINT64 gpa, UINT64 bytes)
 {
@@ -155,7 +154,7 @@ static int cold(void)
     memset(vmcb,0,sizeof vmcb); memset(arena_bytes,0,sizeof arena_bytes); memset(frame,0,sizeof frame);
     memset(&vcpu,0,sizeof vcpu); memset(&board,0,sizeof board);
     memset(w01_page(arena,Vmcb),Poison,EFI_PAGE_SIZE);
-    stock_dxe_registry_count=0; stock_dxe_deferred_count=0; inject_vec=0xffffffffu;
+    stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     if (!q35_low_ram_bind(&stock_ram,(UINTN)dram,Q35_LOW_DRAM_BYTES)) return 0;
     w01_memory(arena);
     FIELD(UINT64,IopmPa)=(UINTN)w01_page(arena,Iopm);
@@ -225,7 +224,7 @@ static const char *intercept(void)
     UINT32 policy[6];
     stock_policy_vectors(Vector5,policy);
     const StockExitResult r=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
-    return stock_exit_complete(vmcb,board.features,r,&vcpu.events,&vcpu.apic,&inject_vec);
+    return stock_exit_complete(vmcb,board.features,r,&vcpu.events,&vcpu.apic);
 }
 static const char *retire_advance(void) { exited(0x72,0,0,CODE+2); FIELD(UINT64,Rax)=0; return intercept(); }
 static const char *retire_cpl3(void)
@@ -545,7 +544,7 @@ static int not_completed(void)
         exited(cases[n].code,0,0,CODE+2); frame[1]=cases[n].msr;
         const StockExitResult r=stock_exit_dispatch(stock_exit_handlers,policy,&ctx,vmcb,frame);
         CHECK(r.outcome==StockOutcomeInject);
-        CHECK(!stock_exit_complete(vmcb,board.features,r,&vcpu.events,&vcpu.apic,&inject_vec));
+        CHECK(!stock_exit_complete(vmcb,board.features,r,&vcpu.events,&vcpu.apic));
         CHECK(FIELD(UINT64,Rip)==CODE && FIELD(UINT32,0x68)==1 && FIELD(UINT64,Dr6)==DR6_BEFORE);
         CHECK((vcpu.events.queued&0x800007ff)==(0x80000300u|cases[n].vector));
     }

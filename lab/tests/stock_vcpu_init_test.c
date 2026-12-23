@@ -75,14 +75,13 @@ static const char *enter(void)
 {
     const char *stop=stock_event_enter(&v.events,v.vmcb,&v.apic);
     if (stop) return stop;
-    return stock_cpu_controls_ready(v.vmcb,arena,HarnessVector5,&v.events,v.inject_vec) ? 0 : "CPU CONTROLS CHANGED";
+    return stock_cpu_controls_ready(v.vmcb,arena,HarnessVector5,&v.events) ? 0 : "CPU CONTROLS CHANGED";
 }
 /* The #VMEXIT and its booking; `cut` is EXITINTINFO. */
 static const char *booked(UINT64 cut)
 {
     UINT8 *vmcb=v.vmcb;
     FIELD(UINT64,0x88)=cut;
-    if (v.inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; v.inject_vec=0xffffffffu; }
     FIELD(UINT8,TlbControl)=0;
     return stock_event_exited(&v.events,vmcb,&v.apic);
 }
@@ -130,7 +129,7 @@ static int init_applied(int nmi)
     CHECK(!model_cold(nmi));
     stock_event_init(&fresh,given);
     CHECK(!memcmp(&v.events,&fresh,sizeof fresh));
-    CHECK(v.inject_vec==0xffffffffu && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
+    CHECK(FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
     CHECK(FIELD(UINT64,IntControl)==StockEvtVIntrMasking && !FIELD(UINT64,0xa8) && !FIELD(UINT64,0x68));
     CHECK(FIELD(UINT8,TlbControl)==StockTlbAsid);
     CHECK(!v.halted && !record[self].init_req && record[self].life==StockVcpuWaitSipi);
@@ -192,12 +191,12 @@ static int events_dropped(void)
         CHECK(!started(Sipi));
         CHECK(!(FIELD(UINT32,IntControl)&StockEvtVIrq) && !FIELD(UINT64,0xa8));
     }
-    /* An exception queued by the exit's handler, with its intercept dropped. */
+    /* An exception queued by the exit's handler. */
     CHECK(machine(1,HARNESS_FEATURES)); vmcb=v.vmcb;
     RUNS(enter()); RUNS(booked(0));
     FIELD(UINT64,ExitCode)=0x4d;
-    CHECK(!stock_exit_inject(vmcb,13,1,0,&v.events,&v.apic,&v.inject_vec));
-    CHECK(v.events.queued==GP && v.inject_vec==13 && FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~(1u<<13)));
+    CHECK(!stock_exit_inject(vmcb,13,1,0,&v.events,&v.apic));
+    CHECK(v.events.queued==GP && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
     send(IcrInit); step_b();
     CHECK(!init_applied(0));
     CHECK(!started(Sipi));
@@ -411,7 +410,7 @@ static int cold_waiting(void)
     stock_vcpu_cold_waiting(&v,vmcb,bank,&pair,3);
 
     { static StockVcpu want; static StockXapic model;
-      memset(&want,0,sizeof want); want.vmcb=vmcb; want.frame=bank; want.inject_vec=0xffffffffu;
+      memset(&want,0,sizeof want); want.vmcb=vmcb; want.frame=bank;
       stock_vcpu_apic_cold(&model,3); want.apic=model;
       want.index=3;
       CHECK(!memcmp(&v,&want,sizeof want)); }

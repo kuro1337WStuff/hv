@@ -19,7 +19,6 @@ typedef uint64_t UINT64;
 typedef uintptr_t UINTN;
 typedef int BOOLEAN;
 #include "../../firmware/stock_exit_dispatch.h"
-static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 static _Alignas(4096) UINT8 page[EFI_PAGE_SIZE];
@@ -43,10 +42,10 @@ _Static_assert(StockExitKindCount==32,"add a stub for the new kind");
 
 static int unchanged_complete(UINT32 features, StockExitResult r, const char *want)
 {
-    UINT8 save[EFI_PAGE_SIZE]; unsigned vec=stock_inject_vec; StockEvents before=ev;
+    UINT8 save[EFI_PAGE_SIZE]; StockEvents before=ev;
     memcpy(save,page,sizeof(save));
-    const char *got=stock_exit_complete(vmcb,features,r,&ev,&apic,&stock_inject_vec);
-    return got && !strcmp(got,want) && !memcmp(save,page,sizeof(save)) && stock_inject_vec==vec &&
+    const char *got=stock_exit_complete(vmcb,features,r,&ev,&apic);
+    return got && !strcmp(got,want) && !memcmp(save,page,sizeof(save)) &&
            !memcmp(&before,&ev,sizeof(ev));
 }
 
@@ -65,7 +64,7 @@ int main(void)
         FIELD(UINT64,ExitCode)=unlisted[i];
         r=stock_exit_dispatch(stubs,all,&seen,vmcb,regs);
         CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"UNLISTED EXITCODE") && !strcmp(r.marker,"UNH:UNLISTED") && !seen.calls);
-        CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,r,&ev,&apic,&stock_inject_vec),"UNLISTED EXITCODE"));
+        CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,r,&ev,&apic),"UNLISTED EXITCODE"));
     }
     /* 2. A listed code whose intercept the policy never set is contained too. */
     static const UINT64 unrequested[]={0x08,0x18,0x71,0x70,0x88,0x4e,0x43,0x44,0x00,0x10,0x13,0x65,0x66,0x6d,0x74,0x75,0x77,0x79,0x64,0x8f,0x90,0x94,
@@ -123,9 +122,9 @@ int main(void)
       { const StockExitResult reflect={StockOutcomeInject,0,0,14,1,2};
         const UINT32 exceptions=FIELD(UINT32,Exceptions);
         FIELD(UINT64,ExitCode)=0x4e;
-        CHECK(!stock_exit_complete(vmcb,Nrips,reflect,&ev,&apic,&stock_inject_vec) && ev.requeued==1 &&
+        CHECK(!stock_exit_complete(vmcb,Nrips,reflect,&ev,&apic) && ev.requeued==1 &&
               !(apic.isr[0x51>>5]&bit51) && (apic.irr[0x51>>5]&bit51) && ev.queued==UINT64_C(0x0000000280000b0e));
-        FIELD(UINT32,Exceptions)=exceptions; stock_inject_vec=0xffffffffu; apic.irr[0x51>>5]=0; }
+        CHECK(FIELD(UINT32,Exceptions)==exceptions); apic.irr[0x51>>5]=0; }
       stock_event_init(&ev,Nrips);
       FIELD(UINT64,0x88)=0; FIELD(UINT64,Info1)=0; FIELD(UINT64,Info2)=0; FIELD(UINT64,0x640)=0; seen.calls=0; }
     /* ICEBP (88h) is not requested. An exit with that code is the named,
@@ -173,7 +172,7 @@ int main(void)
 
     /* 5. Retirement: RIP <- nRIP only with NRIPS and a 1..15 byte step. */
     FIELD(UINT64,Rip)=0xfffff80000001000ull; FIELD(UINT64,NextRip)=0xfffff80000001002ull;
-    CHECK(!stock_exit_complete(vmcb,Nrips,stock_exit_advance(),&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0xfffff80000001002ull);
+    CHECK(!stock_exit_complete(vmcb,Nrips,stock_exit_advance(),&ev,&apic) && FIELD(UINT64,Rip)==0xfffff80000001002ull);
     FIELD(UINT64,NextRip)=FIELD(UINT64,Rip)+15;
     CHECK(!stock_exit_retire(vmcb,Nrips|0x81,&ev) && FIELD(UINT64,Rip)==0xfffff80000001011ull);
     FIELD(UINT64,Rip)=0x1000; FIELD(UINT64,NextRip)=0x1002;
@@ -186,28 +185,28 @@ int main(void)
     }
     /* Resume leaves RIP alone even with a usable nRIP. */
     FIELD(UINT64,NextRip)=0x1002;
-    CHECK(!stock_exit_complete(vmcb,Nrips,stock_exit_resume(),&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0x1000);
+    CHECK(!stock_exit_complete(vmcb,Nrips,stock_exit_resume(),&ev,&apic) && FIELD(UINT64,Rip)==0x1000);
 
     /* 6. Injection: EVENTINJ = vector | type 3 | EV | V, error code in 0ACh,
-     *    RIP unchanged, that vector's intercept dropped for one entry. The
+     *    RIP unchanged, every exception intercept still set. The
      *    completion hands the exception to the event layer; the next
      *    stock_event_enter() is what writes it into the VMCB. */
     FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
-    CHECK(!stock_exit_complete(vmcb,Nrips,stock_exit_inject_ud("X"),&ev,&apic,&stock_inject_vec));
+    CHECK(!stock_exit_complete(vmcb,Nrips,stock_exit_inject_ud("X"),&ev,&apic));
     CHECK(!FIELD(UINT32,0xa8) && ev.queued==(6u|(3u<<8)|(1u<<31)));
     /* A handler-made event cannot join or replace the one still in the queue. */
     CHECK(unchanged_complete(Nrips,stock_exit_inject_gp0("X"),"EVENT ALREADY QUEUED"));
     CHECK(!stock_event_enter(&ev,vmcb,&apic) && !ev.queued);
     CHECK(FIELD(UINT32,0xa8)==(6u|(3u<<8)|(1u<<31)) && FIELD(UINT32,0xac)==0 && FIELD(UINT64,Rip)==0x1000 &&
-          FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~(1u<<6)) && stock_inject_vec==6);
+          FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
     /* A second event cannot overwrite the queued one. */
     CHECK(unchanged_complete(Nrips,stock_exit_inject_gp0("X"),"EVENT ALREADY QUEUED"));
-    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
     StockExitResult gp={StockOutcomeInject,0,0,13,1,0x6};
-    CHECK(!stock_exit_complete(vmcb,Nrips,gp,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
-    CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==6 && stock_inject_vec==13);
-    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    CHECK(!stock_exit_complete(vmcb,Nrips,gp,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
+    CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==6 && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
+    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
     /* The one exception that may meet a queued event is the one this exit
      * intercepted while that event was being delivered (EXITINTINFO): the
@@ -219,13 +218,13 @@ int main(void)
     FIELD(UINT64,ExitCode)=0x4d; FIELD(UINT32,0x88)=14u|(3u<<8)|(1u<<11)|(1u<<31); FIELD(UINT32,0x8c)=2;
     CHECK(!stock_event_exited(&ev,vmcb,&apic) && ev.queued);
     CHECK(unchanged_complete(Nrips,stock_exit_inject_ud("X"),"EVENT ALREADY QUEUED"));
-    CHECK(!stock_exit_complete(vmcb,Nrips,gp,&ev,&apic,&stock_inject_vec) && stock_inject_vec==13 && !stock_event_enter(&ev,vmcb,&apic));
+    CHECK(!stock_exit_complete(vmcb,Nrips,gp,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
     CHECK(FIELD(UINT32,0xa8)==(8u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
-          FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~(1u<<13)));
+          FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
     FIELD(UINT32,0x88)=8u|(3u<<8)|(1u<<11)|(1u<<31); FIELD(UINT32,0x8c)=0;
-    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8));
-    CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,gp,&ev,&apic,&stock_inject_vec),"GUEST TRIPLE FAULT") && stock_inject_vec==0xffffffffu);
+    CHECK(!strcmp(stock_exit_complete(vmcb,Nrips,gp,&ev,&apic),"GUEST TRIPLE FAULT"));
     FIELD(UINT32,0x88)=0; FIELD(UINT32,0x8c)=0; FIELD(UINT64,ExitCode)=0x72;
     CHECK(!stock_event_exited(&ev,vmcb,&apic)); stock_event_init(&ev,Nrips);
     /* Wrong shape refuses unchanged: vector outside 0-31, NMI, EV mismatch either way. */

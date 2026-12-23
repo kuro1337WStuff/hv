@@ -20,7 +20,6 @@ typedef uint64_t UINT64;
 typedef uintptr_t UINTN;
 typedef int BOOLEAN;
 #include "../../firmware/stock_cpu_exit.h"
-static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 static _Alignas(4096) UINT8 control[Pages*EFI_PAGE_SIZE];
@@ -39,7 +38,7 @@ static void stopped(UINT32 msr, UINT64 dir, UINT64 value)
     FIELD(UINT64,GuestEfer)=SVME|0xd01; FIELD(UINT64,Cr0)=0x80000033u; FIELD(UINT16,Cs+2)=0x29b;
     FIELD(UINT32,0xa8)=0; FIELD(UINT32,0xac)=0; FIELD(UINT32,0x88)=0; FIELD(UINT32,0x68)=0;
     FIELD(UINT64,Flags)=2; FIELD(UINT64,Dr7)=0x400; FIELD(UINT8,0x4cb)=0; FIELD(UINT8,TlbControl)=0;
-    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2;
     regs[1]=msr; regs[2]=value>>32; FIELD(UINT64,Rax)=(UINT32)value;
 }
 static UINT64 result64(void) { return ((UINT64)(UINT32)regs[2]<<32)|(UINT32)FIELD(UINT64,Rax); }
@@ -73,7 +72,7 @@ static int value_checks(void)
             stopped(canon[i].msr,1,refused[j]);
             CHECK(unchanged_by(&r));
             CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
-            CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
+            CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
             CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
                   !ev.queued && FIELD(UINT64,Rip)==0x1000 && FIELD(UINT64,canon[i].off)==UINT64_C(0x12345000));
             /* The #VMEXIT after that entry: until then the event stays submitted. */
@@ -100,7 +99,7 @@ static int value_checks(void)
         else {
             CHECK(unchanged_by(&r));
             CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
-            CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
+            CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
             CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
                   !ev.queued && FIELD(UINT64,Rip)==0x1000 && FIELD(UINT64,Pat)==pat_reset);
             CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
@@ -127,7 +126,7 @@ static int value_checks(void)
     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject && r.vector==13);
     stopped(0xc0000100u,1,0x7000); FIELD(UINT64,Flags)=0x10002; r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x7000);
-    CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0x1002 && FIELD(UINT64,Flags)==2);
+    CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic) && FIELD(UINT64,Rip)==0x1002 && FIELD(UINT64,Flags)==2);
     stopped(0xc0000100u,1,UINT64_C(0x0000800000000000)); FIELD(UINT32,0x68)=1; /* the gate lets a shadow pass, the value check does not */
     CHECK(unchanged_by(&r) && r.outcome==StockOutcomeInject);
     static const UINT32 unchecked[]={0x175u,0x176u,0x200u,0xc0010015u};
@@ -213,9 +212,9 @@ int main(void)
         stopped(unlisted[i],dir,UINT64_C(0x1122334455667788));
         CHECK(unchanged_by(&r));
         CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:UNLISTED"));
-        CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
+        CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic) && !stock_event_enter(&ev,vmcb,&apic));
         CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==0 &&
-              FIELD(UINT64,Rip)==0x1000 && FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~(1u<<13)) && stock_inject_vec==13);
+              FIELD(UINT64,Rip)==0x1000 && FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2);
         CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
     }
     /* A listed-as-absent MSR does the same under its own marker. */
@@ -228,7 +227,7 @@ int main(void)
     /* Listed MSRs: one case per backing. Vmcb: STAR round trip. */
     stopped(0xc0000081u,1,UINT64_C(0x0023001000000000)); r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,0x600)==UINT64_C(0x0023001000000000));
-    CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec) && FIELD(UINT64,Rip)==0x1002);
+    CHECK(!stock_exit_complete(vmcb,1u<<3,r,&ev,&apic) && FIELD(UINT64,Rip)==0x1002);
     stopped(0xc0000081u,0,0); r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && result64()==UINT64_C(0x0023001000000000));
     /* SYSENTER_CS keeps 32 bits; KernelGsBase, FS.base, GS.base, PAT are whole. */
@@ -347,10 +346,10 @@ int main(void)
     stopped(0x1a0,0,0); FIELD(UINT8,0x4cb)=3; CHECK(unchanged_by(&r) && r.outcome==StockOutcomeTerminal); /* gate precedes #GP */
     /* An exception cannot be queued on top of another one. */
     stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0,0); FIELD(UINT32,0xa8)=14u|(3u<<8)|(1u<<11)|(1u<<31);
-    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec),"EVENT ALREADY QUEUED") && (FIELD(UINT32,0xa8)&0xff)==14 && !ev.queued);
+    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic),"EVENT ALREADY QUEUED") && (FIELD(UINT32,0xa8)&0xff)==14 && !ev.queued);
     /* Nor on top of one that is still in the event layer's queue. */
     stopped(0x1a0,0,0); r=stock_exit_msr(vmcb,regs,&bank,0,0); ev.queued=14u|(3u<<8)|(1u<<11)|(1u<<31);
-    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic,&stock_inject_vec),"EVENT ALREADY QUEUED") && (ev.queued&0xff)==14 && !FIELD(UINT32,0xa8));
+    CHECK(!strcmp(stock_exit_complete(vmcb,1u<<3,r,&ev,&apic),"EVENT ALREADY QUEUED") && (ev.queued&0xff)==14 && !FIELD(UINT32,0xa8));
     puts("stock exit msr: PASS (one disposition per MSR; unlisted -> #GP(0) + MSR:UNLISTED; MSRPM from table)");
     return 0;
 }

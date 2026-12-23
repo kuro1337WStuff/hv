@@ -114,7 +114,6 @@ static StockLazyLast vlazy; /* the one vCPU's lazy-owner record (StockVcpu.lazy)
 #include "../../firmware/stock_shadow_seal.h"
 #include "../../firmware/stock_pei_admit.h"
 #include "../../firmware/stock_cpu_exit.h"
-static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 #include "../../firmware/event_fixture.h"
 
 static char serial[4096];
@@ -238,7 +237,6 @@ static int cold(void)
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;
     stock_lazy_shadow_restarts=0;
-    stock_inject_vec=0xffffffffu;
     CHECK(q35_low_ram_bind(&stock_ram,(UINTN)dram,Q35_LOW_DRAM_BYTES));
     w01_memory(ctl);
     FIELD(UINT64,IopmPa)=(UINTN)ctl+Iopm*EFI_PAGE_SIZE;
@@ -304,7 +302,7 @@ static const char *exit_and_enter(void)
     if (stock_event_exited(&ev,vmcb,&vapic)) return "EVENT STOP";
     const char *owner=page_exit();
     if (strcmp(owner,"lazy exec") && strcmp(owner,"lazy write") && strcmp(owner,"mmio")) return owner;
-    if (stock_event_enter(&ev,vmcb,&vapic) || !stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev,stock_inject_vec)) return "ENTRY";
+    if (stock_event_enter(&ev,vmcb,&vapic) || !stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev)) return "ENTRY";
     return owner;
 }
 static int line_is(const char *prefix, UINT64 gpa, UINT64 rip, UINT64 info, UINT64 n)
@@ -447,7 +445,7 @@ static int run(void)
       FIELD(UINT64,ExitCode)=0x64; FIELD(UINT64,Info1)=0; FIELD(UINT64,Info2)=0; FIELD(UINT64,ExitIntInfo)=0;
       FIELD(UINT64,Rip)=TRAP(StiIrq+1)+AfterAt; FIELD(UINT64,Shadow)=0; FIELD(UINT64,Flags)=0x246; serial[0]=0;
       CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_exit(&ev,vmcb,0x64,&stop) && !stop && !ev.window);
-      CHECK(!stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev,stock_inject_vec));
+      CHECK(!stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev));
       CHECK(ev.armed && (FIELD(UINT32,IntControl)&(1u<<8)) && FIELD(UINT8,0x64)==TimerVector && (vapic.isr[2]&4));
       CHECK(!FIELD(UINT64,EventInj) && FIELD(UINT64,Rip)==TRAP(StiIrq+1)+AfterAt && !serial[0]); }
     /* Taken (V_IRQ cleared by the processor); the handler writes EOI. */

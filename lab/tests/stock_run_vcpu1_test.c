@@ -258,7 +258,7 @@ static int refused(void)
         CHECK(setup() && run(kicked ? cut : plain,exits,kicked ? 2 : -1));
         CHECK(served(exits) && kicks==(unsigned)kicked);
         for (unsigned n=2;n<exits;++n) CHECK(at[n].event==GP && at[n].rip==RIP1+2 && at[n].fs==FS_KEPT);
-        CHECK(at[2].exceptions==(STOCK_POLICY_VECTOR2&~(1u<<13))); /* the intercept of #GP is dropped for one entry */
+        CHECK(at[2].exceptions==STOCK_POLICY_VECTOR2); /* the entry that injects #GP intercepts it too */
         CHECK(!at[exits].event && at[exits].rip==RIP1+4 && at[exits].fs==FS_REPAIRED);
         CHECK(at[exits].flags==0x202 && at[exits].exceptions==STOCK_POLICY_VECTOR2);
     }

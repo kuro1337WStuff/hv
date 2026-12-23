@@ -129,7 +129,6 @@ static StockLazyLast vlazy; /* the one vCPU's lazy-owner record (StockVcpu.lazy)
 #include "../../firmware/event_fixture.h"
 #include "../../firmware/stock_event_int1.h"
 static StockPortLast vport; /* the one vCPU's port last-call record (StockVcpu.port) */
-static unsigned stock_inject_vec=0xffffffffu; /* the one vCPU's dropped exception intercept (StockVcpu.inject_vec) */
 
 static char serial[4096];
 static void stock_uart(const char *s)
@@ -252,7 +251,6 @@ static int cold(void)
     memset(vcpu_vmcb,0,sizeof vcpu_vmcb);
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
     memset(&stock_npf_retry,0,sizeof stock_npf_retry); stock_npf_resumes=0;
-    stock_inject_vec=0xffffffffu;
     CHECK(q35_low_ram_bind(&stock_ram,(UINTN)dram,Q35_LOW_DRAM_BYTES));
     w01_memory(ctl);
     FIELD(UINT64,IopmPa)=(UINTN)ctl+Iopm*EFI_PAGE_SIZE;
@@ -277,8 +275,6 @@ static void exited(UINT64 code, UINT64 info1, UINT64 info2, UINT64 rip, UINT64 n
     FIELD(UINT64,ExitCode)=code; FIELD(UINT64,Info1)=info1; FIELD(UINT64,Info2)=info2;
     FIELD(UINT64,Rip)=rip; FIELD(UINT64,NextRip)=next; FIELD(UINT64,0x88)=exitintinfo;
     FIELD(UINT8,TlbControl)=0; serial[0]=0;
-    /* the run loop restores the exception policy after an injecting entry */
-    if (stock_inject_vec<32u) { FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu; }
 }
 
 /* The owners stock_page_exit consults for a nested page fault, in its
@@ -364,7 +360,7 @@ static const char *push_fault(unsigned n, UINT64 rip, UINT64 info)
 }
 static int enter_ok(void)
 {
-    return !stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev,stock_inject_vec);
+    return !stock_event_enter(&ev,vmcb,&vapic) && stock_cpu_controls_ready(vmcb,ctl,Vector5,&ev);
 }
 /* An exit of the fixture guest that interrupted no delivery, as far as the
  * event layer is concerned. */
@@ -377,13 +373,13 @@ static int left(void)
 static UINT32 vintr(void) { return FIELD(UINT32,IntControl)&0x011f01ffu; }
 
 /* An INT1 whose delivery was interrupted with `rip` saved, from a clean
- * entry that intercepts #DB: whatever an earlier step queued is delivered
- * first. Leaves the decision's serial line, if any, alone in `serial`. */
+ * entry: whatever an earlier step queued is delivered first. Leaves the
+ * decision's serial line, if any, alone in `serial`. */
 static int int1_at(UINT64 rip)
 {
     if (!enter_ok()) return -1;
     exited(0x400,0,0,CODE,0,0);
-    if (stock_event_exited(&ev,vmcb,&vapic) || ev.queued || !enter_ok() || !ev.db_intercept) return -1;
+    if (stock_event_exited(&ev,vmcb,&vapic) || ev.queued || !enter_ok()) return -1;
     exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,rip,0,0x80000301u);
     if (stock_event_exited(&ev,vmcb,&vapic)) return -1;
     return int1_verdict=stock_event_int1_exit(&ev,vmcb,ctl);
@@ -578,7 +574,7 @@ static int run(void)
     exited(0x46,0,0,CODE+UD_AT,0,0);
     CHECK(!stock_event_exited(&ev,vmcb,&vapic));
     r=stock_exit_exception(vmcb);
-    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec));
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000306u);
     CHECK(!strcmp(push_fault(2,CODE+UD_AT,0x80000306u),"lazy write"));
     CHECK(ev.queued==0x80000306u);
@@ -628,7 +624,7 @@ static int run(void)
      * reported it, the instruction has not retired: nothing is queued and
      * it executes again on the repaired page. */
     CHECK(BLOB[ICEBP_NPF_AT]==0xf1 && BLOB[ICEBP_NPF_AT-1]!=0xf1 && !arm(5));
-    CHECK(enter_ok() && ev.db_intercept==1);
+    CHECK(enter_ok());
     CHECK(!strcmp(push_fault(5,CODE+ICEBP_NPF_AT,0x80000301u),"lazy write") && int1_verdict==StockInt1Reexecute);
 #if HV_DBG_EVENT
     { char want[128];
@@ -722,14 +718,14 @@ static int run(void)
     /* STEP: the single-step trap has a cause and is intercepted (41h) with
      * the RIP after the stepped NOP and DR6.BS already in the VMCB
      * (§15.12.2). It is not an INT1 and nothing is decided: the board
-     * injects it, dropping the #DB intercept for that one entry. */
+     * injects it, with the #DB intercept still set. */
     CHECK(BLOB[STEP_AT]==0x90 && !arm(6) && enter_ok());
     exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102; FIELD(UINT64,Dr6)=0xffff4ff0u;
     CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_exit(&ev,vmcb,ctl)==StockInt1None && !serial[0]);
     r=stock_exit_exception(vmcb);
-    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec));
+    CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic));
     CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==CODE+STEP_AT+1);
-    CHECK(FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~2u) && !ev.db_intercept && FIELD(UINT64,Dr6)==0xffff4ff0u);
+    CHECK(FIELD(UINT32,Exceptions)==STOCK_POLICY_VECTOR2 && (STOCK_POLICY_VECTOR2&2u) && FIELD(UINT64,Dr6)==0xffff4ff0u);
     /* The handler's MOV DR6,RAX (30h + 6) with BS cleared is stored in the
      * VMCB; here on a copy, the steps below keep the stepping state. */
     { static UINT8 copy[EFI_PAGE_SIZE];
@@ -737,7 +733,7 @@ static int run(void)
       exited(0x36,0,0,CODE+0x40,CODE+0x43,0); FIELD(UINT64,Rax)=0xffff0ff0u;
       r=stock_exit_dr(vmcb,frame);
       CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,Dr6)==0xffff0ff0u && FIELD(UINT64,Dr7)==0x400);
-      memcpy(vmcb,copy,sizeof copy); stock_inject_vec=1; }
+      memcpy(vmcb,copy,sizeof copy); }
     /* Were that delivery interrupted on an armed page, the event layer
      * would queue the same image once more, as its own event. But the
      * fault is taken with TF still set in the saved RFLAGS, and the lazy
@@ -752,19 +748,19 @@ static int run(void)
       CHECK(ev.queued==0x80000301u && !writable(TRAP(6)));
       HV_LOG_EVENT( CHECK(ev.reinjected==reinjected+1); );
       FIELD(UINT64,Flags)=2; CHECK(took("lazy write") && writable(TRAP(6)));
-      CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && ev.db_intercept==1); }
-    /* A #DB delivered in the entry that did not intercept #DB is not taken
-     * for an INT1, even with F1h at its saved RIP: it is injected again. */
+      CHECK(enter_ok() && FIELD(UINT64,0xa8)==0x80000301u); }
+    /* An INT1 in the entry that injected a #DB, at another RIP: decided like
+     * any other, so with F1h at its saved RIP it executes again. */
     { const UINT64 at=TRAP(4)+0x800;
       image[(EF_P_TRAP+4)*EF_PAGE+0x800]=0xf1;
       exited(0x41,0,0,CODE+STEP_AT+1,0,0); FIELD(UINT64,Flags)=0x102;
       CHECK(!stock_event_exited(&ev,vmcb,&vapic));
       r=stock_exit_exception(vmcb);
-      CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec));
-      CHECK(enter_ok() && !ev.db_intercept);
+      CHECK(r.outcome==StockOutcomeInject && !stock_exit_complete(vmcb,Nrips,r,&ev,&vapic));
+      CHECK(enter_ok());
       exited(0x400,WRITE_FAULT,TRAP(5)+EF_PAGE-8,at,0,0x80000301u);
-      CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_exit(&ev,vmcb,ctl)==StockInt1None && !serial[0]);
-      CHECK(ev.queued==0x80000301u && enter_ok() && FIELD(UINT64,0xa8)==0x80000301u && FIELD(UINT64,Rip)==at);
+      CHECK(!stock_event_exited(&ev,vmcb,&vapic) && stock_event_int1_exit(&ev,vmcb,ctl)==StockInt1Reexecute);
+      CHECK(!ev.queued && enter_ok() && !FIELD(UINT64,0xa8) && FIELD(UINT64,Rip)==at);
       image[(EF_P_TRAP+4)*EF_PAGE+0x800]=0; }
     /* The timer handler's EOI of the TIMER case. */
     FIELD(UINT64,Flags)=2;
@@ -790,7 +786,7 @@ static int run(void)
     CHECK(!stock_event_exited(&ev,vmcb,&vapic) && vapic.tpr==0x45);
     r=stock_exit_cr(vmcb,frame,&vapic.tpr);
     CHECK(r.outcome==StockOutcomeAdvance && vapic.tpr==0x40);
-    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&vapic,&stock_inject_vec) && FIELD(UINT64,Rip)==CODE+0x54);
+    CHECK(!stock_exit_complete(vmcb,Nrips,r,&ev,&vapic) && FIELD(UINT64,Rip)==CODE+0x54);
     CHECK(enter_ok() && FIELD(UINT32,0)==STOCK_POLICY_VECTOR0 && vintr()==0x01000004u);
     CHECK(left() && apic_load(0x80)==0x40);
     /* The one-shot is started and expires with IF = 1. Its vector is
