@@ -982,6 +982,11 @@ ef_ud_after:
     ; ---- TIMER: external interrupt from the board's xAPIC, type 0 ----
     ef_apic 0F0h, 1FFh          ; SVR: software enable, spurious vector FFh
     ef_apic 3E0h, 0Bh           ; divide configuration: by 1
+    ; A periodic count runs, masked, when the mode changes below, as when
+    ; Windows arms its clock in the other mode (section 16.4.1, p. 1130;
+    ; trial 378). A board that refuses it stops at the next 320h.
+    ef_apic 320h, 30000h OR EF_VEC_TIMER
+    ef_apic 380h, 0FFFFFFFFh
     ef_apic 320h, EF_VEC_TIMER  ; LVT timer: one-shot, not masked
     ef_apic 380h, EF_TIMER_NS   ; initial count: starts the one-shot; IF = 0
     ef_arm
