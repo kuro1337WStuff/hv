@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[345 · Windows with the forced exit on two and four cores, after the repair](trials/345.md) — draft #523 at `73c8687`. All six boots as declared.** No timer interrupt is lost, hardly a forced exit comes early, and computing programs take turns on all four processors. Without the forced exit the same program stops Windows.
+
+**[344 · The forced exit with one core after the repair](trials/344.md) — draft #523 at `73c8687`. Two of nine boots not as declared, without a sign of a defect.** No interrupt is lost, and the 28 stale interrupts of trial 335 are gone.
+
+**[343 · The fixtures on four cores after the repair of the early exits](trials/343.md) — draft #523 at `73c8687`. All ten boots as declared.** The computing processors get their interrupts, and the planted faults still show.
+
 **[342 · Restart and power-off by the guest](trials/342.md) — draft #531 at `1035e97`. One of five boots not as declared, for a line in its log.** On `main` a restart or shutdown ends in a stop or a hang. In the fixture four ways to restart and the power-off work.
 
 **[341 · Hardware breakpoints of the guest](trials/341.md) — draft #526 at `ccaf7b2`. Two of fourteen boots not as declared, for one case of an older fixture.** All 19 breakpoint cases pass, and the board goes on through a storm of debug exceptions.
@@ -17,6 +23,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 **[338 · The early forced exits](trials/338.md) — draft #523 at `b9f7b54`. One of four boots not as declared.** After the repair no forced exit of the long run comes early, against 16,566 before.
 
 **[337 · A normal program against the board](trials/337.md) — #522 and #528 in the joint tree `bf623fd`. Two of four boots not as declared.** On `main` a program without administrator rights ends the guest by a single step into a new page, and by a CPUID at the 4 GiB edge. With #522 the steps are right. In the case of the debug bits the guest stood still on both trees, most likely because these images have no forced exit.
+
+**[336 · The register faults in the fixtures, with stricter cases](trials/336.md) — draft #527 at `c1e900f`. All six boots as declared.** An instruction that runs without the requested exit has a verdict of its own now.
 
 **[335 · The forced exit with one core in the joint tree](trials/335.md) — #515 in `bf623fd`.** Nine fixtures and Windows, eleven boots as declared, after `main` changed its run loop and its register checks.
 
