@@ -19,8 +19,9 @@
  *
  * What the check is worth: the content at entry, and what stores do to it until
  * the phase ends (stock_firmware_store). An image may store into its own
- * writable section. Any other store into a page with code voids the image: no
- * page of it is executable any more, and the next fetch is judged again. A
+ * writable section. Any other store that faults on a page with code voids the
+ * image: no page of it is executable any more, and the next fetch is judged
+ * again. The stores that do not fault are listed under "What stays open". A
  * store into a page without code is not seen, because that page is writable. An
  * image loaded there is judged when it is entered and voids the one it covers.
  * The bytes behind SizeOfImage in the last page are not compared; that page is
@@ -38,7 +39,18 @@
  * image loaded there runs too, but is not recorded, and stops the run at its
  * next page with code if it has one. The code that loads it was checked.
  * lab/tests/stock_firmware_image_test.c goes through every pair of images, and
- * its case "open:" shows a changed image run. */
+ * its case "open:" shows a changed image run.
+ * No newly loaded image is needed either: from an image's own first store on,
+ * anybody can change the code of that same image in the shared page.
+ * Two more ways past the rule, neither of which prints HV:FWIMAGE:VOID:
+ *  - Data of a disk command is written into an admitted page with code whatever
+ *    its rights are (ahci_guest_io, stock_ahci.h). The PEI volume lists no disk
+ *    driver, so no command is expected before the DXE core is admitted. This is
+ *    open with one vCPU only: with HV_STOCK_SMP=2 such a command stops the run
+ *    before any data moves (stock_disk_command_early, stock_uefi.h).
+ *  - A 64-bit store into a sealed page of the PEI volume is served in the phase
+ *    and leaves that page writable and executable. The next audit of the tables
+ *    fails, and a store into the sealed PEI core is then served too. */
 #ifndef HV_STOCK_PEI_ADMIT_H
 #define HV_STOCK_PEI_ADMIT_H
 #include "stock_shadow_capture.h"
