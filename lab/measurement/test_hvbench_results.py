@@ -1133,6 +1133,10 @@ class TestSeveralVcpus(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'aborted entries on a board with one vCPU'):
             results.parse_serial(extra)
         self.assertNotIn('vcpus', hv)
+        window = results.select_run(results.parse_log(hv), 'hv')['windows'][0]
+        results.check_window(window)
+        with self.assertRaisesRegex(ValueError, '^window __at_start__: aborted entries on a board with one vCPU$'):
+            results.check_window(dict(window, exits=window['exits'] + [dict(exitcode=results.ABORTED, count=1, cycles=0)]))
 
     def test_a_guest_with_several_vcpus_needs_a_control_with_as_many(self):
         hv, serial, nohv = self.files('timing_hv', 'timing_serial', 'nohv')

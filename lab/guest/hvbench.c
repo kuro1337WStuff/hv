@@ -1164,8 +1164,9 @@ static UINT64 g_state_checks, g_state_wrong[STATE_KINDS]; /* of the latest batch
 /* Values that no two threads and no two calls share. The control words mask every exception.
  * AMD APM vol. 1 (24592 rev. 3.25), physical pages of the combined PDF (40332): MXCSR 156-157, x87
  * control word 333, its precision values 349 (01b is reserved), extended format 340-341. */
-static void state_fill(HvbState *s, UINT64 seed)
+static void state_fill(HvbState *s, unsigned processor, UINT64 call)
 {
+    UINT64 seed = (UINT64)(processor + 1u) << 40 | call;
     unsigned i;
     memset(s, 0, sizeof *s);
     for (i = 0; i < 15; ++i) s->gpr[i] = splitmix_next(&seed);
@@ -1192,7 +1193,7 @@ static DWORD WINAPI state_thread(LPVOID argument)
     StateThread *t = argument;
     HvbState in, out;
     while (!g_state_stop) {
-        state_fill(&in, (UINT64)(t->processor + 1u) << 40 | t->checks);
+        state_fill(&in, t->processor, t->checks);
         in.blocks = STATE_BLOCKS;
         memset(&out, 0, sizeof out);
         hvb_state_loop(&in, &out);

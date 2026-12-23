@@ -756,19 +756,23 @@ int main(int argc, char **argv)
         unsigned i;
         int kind;
         for (i = 0; i < 64; ++i) {
-            state_fill(&in, i); in.blocks = 1u + i % 3u;
+            state_fill(&in, 0, i); in.blocks = 1u + i % 3u;
             memset(&out, 0, sizeof out);
             hvb_state_loop(&in, &out);
             state_compare(&in, &out, wrong);
         }
         for (i = 0; i < STATE_KINDS; ++i) CHECK(!wrong[i]);
+        /* two processors never hold the same value in a register, or a mix-up of the two would not show */
+        state_fill(&in, 0, 7); state_fill(&out, 1, 7);
+        state_compare(&in, &out, wrong);
+        CHECK(wrong[STATE_GPR] == 15 && wrong[STATE_SSE] == 16 && wrong[STATE_X87] == 8);
         /* one register changed in mid-loop is one register wrong at the end, of its own kind and no other */
         for (kind = STATE_GPR; kind <= STATE_CONTROL; ++kind) {
             HANDLE self, leak;
             DWORD code = 1;
             CHECK(DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, 0, FALSE,
                                   DUPLICATE_SAME_ACCESS));
-            state_fill(&in, 1000u + (unsigned)kind); in.blocks = 4096;
+            state_fill(&in, 0, 1000u + (unsigned)kind); in.blocks = 4096;
             memset(wrong, 0, sizeof wrong);
             leak_kind = kind;
             leak = CreateThread(NULL, 0, leak_state, self, 0, NULL);
@@ -805,14 +809,20 @@ int main(int argc, char **argv)
             CHECK(work_broadcast(8) == 0);
             teardown_remote();
             CHECK(!g_remote.count && !g_protect_page && !g_decommit);
+            CHECK(commit_decommit(1) == 1); /* no region: the page is committed elsewhere, its decommit fails */
             refuse_affinity = 1;
             CHECK(setup_remote() == SETUP_FAILED && !g_remote.count && failed_peer &&
                   WaitForSingleObject(failed_peer, 0) == WAIT_OBJECT_0);
             CloseHandle(failed_peer); failed_peer = NULL;
             refuse_affinity = 0;
-            /* both processors compare; with no time to compare anything the row fails */
+            /* both processors compare, each with a thread of its own; with no time to compare anything the row fails */
+            helper_masks = 0;
             CHECK(work_state(50) == 0 && g_state[0].checks && g_state[1].checks && !g_state[0].processor &&
                   g_state[1].processor == 1);
+            {
+                DWORD_PTR both[MAX_PROCESSORS];
+                CHECK(processor_list(both) == 2 && helper_masks == (both[0] | both[1]));
+            }
             refuse_affinity = 1;
             CHECK(work_state(50) >= 1 && g_state_wrong[STATE_IDLE] >= 1);
             CloseHandle(failed_peer); failed_peer = NULL;
