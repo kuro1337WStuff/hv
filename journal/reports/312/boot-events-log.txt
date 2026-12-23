@@ -1,0 +1,18 @@
+# System log of the guest after trial 312, newest first: time by the guest's clock (UTC-8, printed with Z), event, source, first line of the text.
+# Extracted from the full log, which also names the machine; entries older than boot 9 are left out.
+2026-12-22T21:07:57.2270000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 3 in group 0 exposes the following power management capabilities:
+2026-12-22T21:07:57.2260000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 2 in group 0 exposes the following power management capabilities:
+2026-12-22T21:07:57.2260000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 1 in group 0 exposes the following power management capabilities:
+2026-12-22T21:07:57.2250000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 0 in group 0 exposes the following power management capabilities:
+2026-12-22T21:07:58.0170000Z | 6008 | EventLog | The previous system shutdown at 7:03:59 PM on ?12/?22/?2026 was unexpected.
+2026-12-22T21:07:49.8940000Z | 12 | Microsoft-Windows-Kernel-General | The operating system started at system time ?2026?-?12?-?23T05:07:49.500000000Z.
+2026-12-22T19:03:42.4780000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 1 in group 0 exposes the following power management capabilities:
+2026-12-22T19:03:42.4770000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 0 in group 0 exposes the following power management capabilities:
+2026-12-22T19:03:59.6470000Z | 6008 | EventLog | The previous system shutdown at 7:03:39 PM on ?12/?22/?2026 was unexpected.
+2026-12-22T19:03:39.5110000Z | 12 | Microsoft-Windows-Kernel-General | The operating system started at system time ?2026?-?12?-?23T03:03:39.026832100Z.
+2026-12-22T19:03:22.0190000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 1 in group 0 exposes the following power management capabilities:
+2026-12-22T19:03:22.0160000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 0 in group 0 exposes the following power management capabilities:
+2026-12-22T19:03:39.7500000Z | 6008 | EventLog | The previous system shutdown at 7:03:15 PM on ?12/?22/?2026 was unexpected.
+2026-12-22T19:03:16.7010000Z | 12 | Microsoft-Windows-Kernel-General | The operating system started at system time ?2026?-?12?-?23T03:03:15.584576000Z.
+2026-12-22T19:02:58.1740000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 1 in group 0 exposes the following power management capabilities:
+2026-12-22T19:02:58.1730000Z | 55 | Microsoft-Windows-Kernel-Processor-Power | Processor 0 in group 0 exposes the following power management capabilities:

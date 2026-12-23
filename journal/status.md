@@ -46,7 +46,9 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
-**[Trial 311 · firmware code admitted by content](trials/311.md).** [#506](https://github.com/kuro1337WStuff/hv/pull/506) at `76fda82`. The firmware's own code runs only after its content was compared, wherever it lies, and a store from outside voids an admitted image. Windows with one vCPU runs on it from its normal disk. A small gap stays and is described: a changed image loaded over one that has a single page of code.
+**[Trial 312 · Windows on two processors from its normal disk](trials/312.md).** Draft [#499](https://github.com/kuro1337WStuff/hv/pull/499) at `850a6b2`, the version for `main`. The limits of a processor start are on, the firmware's DXE core is compared where it lies, and a disk command before that stops the run. Four processors follow with [#504](https://github.com/kuro1337WStuff/hv/pull/504). The board's real-time clock has no date, so Windows starts with the time it last stored; that gets a change of its own.
+
+**[Trial 311 · firmware code admitted by content](trials/311.md).** [#506](https://github.com/kuro1337WStuff/hv/pull/506) at `76fda82`, merged. The firmware's own code runs only after its content was compared, wherever it lies, and a store from outside voids an admitted image. Windows with one vCPU runs on it from its normal disk. A small gap stays and is described: a changed image loaded over one that has a single page of code.
 
 **[Trial 310 · the stress guest after its review](trials/310.md).** Draft [#498](https://github.com/kuro1337WStuff/hv/pull/498) at `0422d9c`. The guest got three new parts and passes. Boot 8 names a planted fault wrongly, so the guest gets one more repair. That the board flushes every processor after a table change rests on host tests; this platform does not show it.
 
