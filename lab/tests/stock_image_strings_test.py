@@ -14,7 +14,8 @@ so the check also holds the name to the contents. For each image:
 - a string of a component that is off must not be in the image (FAMILIES,
   MARKERS): a switched-off component leaves no string behind;
 - every family of a component that is on, and every line that is never
-  switched (stop lines, `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:WIRE`,
+  switched (stop lines, `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:NVME:ERROR`,
+  `HV:NVME:FLUSHERROR`, `HV:WIRE`,
   `HV:STOCK:RUN`, `HV:CFG`), must be there. The two disk lines are exact
   entries, and so is `HV:NVME:FLUSH` of component `counters`; every other
   `HV:NVME:` string belongs to component `disk`;
@@ -130,6 +131,8 @@ FAMILIES = (
     ('HV:FAULT:*', ALWAYS, 'clock-fault'),    # the injected backward TSC values, first four of a run
     ('HV:NVME:LOST:W=', ALWAYS, None),        # a disk command whose completion was not seen
     ('HV:NVME:SLOW:W=', ALWAYS, None),        # a disk command that took 1 s or longer
+    ('HV:NVME:ERROR:W=', ALWAYS, None),       # a read or write that the drive failed
+    ('HV:NVME:FLUSHERROR:ST=', ALWAYS, None), # a flush that the drive failed
     ('HV:TSCP:CPU0:*', ALWAYS, 'probe'),      # the TSC probe's lines (stock_tsc_probe.h)
     ('HV:TSCP:NOEXIT:*', ALWAYS, 'probe'),
     ('HV:TSCP:OFFSET:*', ALWAYS, 'probe'),
@@ -816,7 +819,7 @@ class Rules(unittest.TestCase):
                     self.assertTrue(check(image_of(config, without=[text]), config), text)
 
     def test_disk_stop_lines_are_in_every_image_and_the_other_disk_lines_are_not(self):
-        lines = ['HV:NVME:LOST:W=', 'HV:NVME:SLOW:W=']
+        lines = ['HV:NVME:LOST:W=', 'HV:NVME:SLOW:W=', 'HV:NVME:ERROR:W=', 'HV:NVME:FLUSHERROR:ST=']
         for words in (['debug'], ['release'], ['bench'], ['release', 'disk-lost'], ['debug', '-disk']):
             config = config_of_words(words)
             image = image_of(config)

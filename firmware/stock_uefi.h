@@ -358,33 +358,6 @@ static StockDiskResult stock_disk_rw_step(StockDiskOp op, uint64_t lba, uint32_t
     return result;
 }
 #endif
-/** One serial line for a record of outer_nvme.h; @p head ends in "W=". */
-static void stock_disk_line(const char *head, const OnvmeIoRecord *r)
-{
-    stock_uart(head); stock_uart(r->write?"1":"0");
-    stock_uart(":LBA="); stock_uart_hex(r->lba);
-    stock_uart(":N="); stock_uart_hex(r->sectors);
-    stock_uart(":MS="); stock_uart_hex(r->ms);
-    stock_uart("\r\n");
-}
-/** Print what the disk backend recorded; neither line is ever switched off.
- *   HV:NVME:SLOW:W=<0|1>:LBA=<hex>:N=<hex>:MS=<hex>  a command that
- *   completed after 1 s or longer, the first four of a run;
- *   HV:NVME:LOST:W=<0|1>:LBA=<hex>:N=<hex>:MS=<hex>  a command whose
- *   completion was not seen.
- * W=1 is a write; LBA, N (sectors) and MS (milliseconds) are 16 hexadecimal
- * digits each.
- * @return "DISK TIMEOUT" when a command was lost: the run ends and the guest
- *         does not execute again, so it never sees that command finish or
- *         fail. NULL otherwise. */
-static const char *stock_disk_report(void)
-{
-    static UINT32 printed;
-    while (printed<onvme_slow_count) stock_disk_line("HV:NVME:SLOW:W=",&onvme_slow_io[printed++]);
-    if (!onvme_lost) return NULL;
-    stock_disk_line("HV:NVME:LOST:W=",&onvme_lost_io);
-    return "DISK TIMEOUT";
-}
 #endif
 
 /** The last field of a line that describes one vCPU's exit: `:V=<vCPU>` on a
@@ -398,6 +371,55 @@ static void stock_uart_vcpu(const StockBoard *board, const StockVcpu *v)
 #define STOCK_LINE_VCPU(board,v) stock_uart_vcpu((board),(v))
 #else
 #define STOCK_LINE_VCPU(board,v) /* no expression: ((void)0) reorders the constants of some images */
+#endif
+
+#ifdef HV_OUTER_NVME
+/** The fields of one serial line for a record of outer_nvme.h, up to N;
+ * @p head ends in "W=". */
+static void stock_disk_line(const char *head, const OnvmeIoRecord *r)
+{
+    stock_uart(head); stock_uart(r->write?"1":"0");
+    stock_uart(":LBA="); stock_uart_hex(r->lba);
+    stock_uart(":N="); stock_uart_hex(r->sectors);
+}
+/** Print what the disk backend recorded; none of the lines is ever switched off.
+ *   HV:NVME:SLOW:W=<0|1>:LBA=<hex>:N=<hex>:MS=<hex>  a command that
+ *   completed after 1 s or longer, the first four of a run;
+ *   HV:NVME:ERROR:W=<0|1>:LBA=<hex>:N=<hex>:ST=<hex>  a read or write that the
+ *   drive ended with an error status, the first four of a run;
+ *   HV:NVME:FLUSHERROR:ST=<hex>  a Flush that ended so, the first four;
+ *   HV:NVME:LOST:W=<0|1>:LBA=<hex>:N=<hex>:MS=<hex>  a command whose
+ *   completion was not seen.
+ * W=1 is a write; LBA, N (sectors), MS (milliseconds) and ST (the completion's
+ * status field without the phase bit) are 16 hexadecimal digits each. On a
+ * board with several vCPUs the two error lines end with the vCPU whose exit
+ * ran the command. An error is no stop: the guest is told of it. A request the
+ * board refuses itself prints nothing here.
+ * @param v the vCPU of this exit; not read before the board has several.
+ * @return "DISK TIMEOUT" when a command was lost: the run ends and the guest
+ *         does not execute again, so it never sees that command finish or
+ *         fail. NULL otherwise. */
+static const char *stock_disk_report(const StockBoard *board, const StockVcpu *v)
+{
+    static UINT32 printed, errors, flush_errors;
+    (void)board; (void)v;
+    while (printed<onvme_slow_count) {
+        const OnvmeIoRecord *r=&onvme_slow_io[printed++];
+        stock_disk_line("HV:NVME:SLOW:W=",r); stock_uart(":MS="); stock_uart_hex(r->ms); stock_uart("\r\n");
+    }
+    while (errors<onvme_error_count) {
+        const OnvmeIoRecord *r=&onvme_error_io[errors++];
+        stock_disk_line("HV:NVME:ERROR:W=",r); stock_uart(":ST="); stock_uart_hex(r->status);
+        STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
+    }
+    while (flush_errors<onvme_flush_error_count) {
+        stock_uart("HV:NVME:FLUSHERROR:ST="); stock_uart_hex(onvme_flush_error[flush_errors++]);
+        STOCK_LINE_VCPU(board,v); stock_uart("\r\n");
+    }
+    if (!onvme_lost) return NULL;
+    stock_disk_line("HV:NVME:LOST:W=",&onvme_lost_io); stock_uart(":MS="); stock_uart_hex(onvme_lost_io.ms); stock_uart("\r\n");
+    return "DISK TIMEOUT";
+}
 #endif
 
 #if HV_STOCK_SMP >= 2
@@ -504,7 +526,7 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
 #endif
     if (stock_mmio_mov_exit(vmcb,arena,&board->ports,&v->apic,frame,board->features,&v->mmio,&v->events)) {
 #ifdef HV_OUTER_NVME
-        return stock_disk_report(); /* guest disk commands run inside this exit */
+        return stock_disk_report(board,v); /* guest disk commands run inside this exit */
 #else
         return NULL;
 #endif
@@ -2147,7 +2169,7 @@ static const char *stock_board_cold(StockBoard *board, StockArena *arena, UINT32
     /* Only these images read the disk before the board runs (l1_handoff.c:
      * the HV:NVME:INIT probe reads). A lost one ends the run here, before the
      * first guest entry. */
-    { const char *disk_stop=stock_disk_report(); if (disk_stop) return disk_stop; }
+    { const char *disk_stop=stock_disk_report(board,NULL); if (disk_stop) return disk_stop; }
 #endif
 #if HV_FAULT_DISK
 #if HV_STOCK_SMP

@@ -110,12 +110,15 @@ int main(void)
     outer_nvme_bar=(UINT64)(UINTN)regs;
     onvme_iocq_phase=1; onvme_ready=TRUE; onvme_clock=fake_clock;
 
-    /* A completed and a failed command: nothing to print, no stop. */
+    /* A completed command prints nothing, a failed one its line, once. No stop. */
     complete(0);
     CHECK(stock_disk_rw(StockDiskRead,5,1,buffer)==StockDiskOk);
     complete(2);
     CHECK(stock_disk_rw(StockDiskWrite,6,1,buffer)==StockDiskError && !onvme_lost);
-    CHECK(!stock_disk_report() && !serial[0]);
+    CHECK(!stock_disk_report(&board,NULL));
+    CHECK(is(serial,"HV:NVME:ERROR:W=1:LBA=0000000000000006:N=0000000000000001:ST=0000000000000002\r\n"));
+    serial[0]=0;
+    CHECK(!stock_disk_report(&board,NULL) && !serial[0]);
 
     /* A flush: no command and no line without a volatile write cache. With one
      * its status is the result, and the counters component prints flush 1, 2
@@ -142,17 +145,33 @@ int main(void)
     CHECK(!serial[0]);
 #endif
     serial[0]=0;
+    /* The failed one has a line of its own. */
+    CHECK(!stock_disk_report(&board,NULL) && is(serial,"HV:NVME:FLUSHERROR:ST=0000000000000002\r\n"));
+    /* Four of each kind in a run, counted apart: many failed reads do not hide a failed flush. */
+    serial[0]=0;
+    for (unsigned i=0;i<6;++i) { complete(0x4281); CHECK(stock_disk_rw(StockDiskRead,0x100+i,1,buffer)==StockDiskError); }
+    CHECK(!stock_disk_report(&board,NULL));
+    CHECK(is(serial,"HV:NVME:ERROR:W=0:LBA=0000000000000100:N=0000000000000001:ST=0000000000004281\r\n"
+                    "HV:NVME:ERROR:W=0:LBA=0000000000000101:N=0000000000000001:ST=0000000000004281\r\n"
+                    "HV:NVME:ERROR:W=0:LBA=0000000000000102:N=0000000000000001:ST=0000000000004281\r\n"));
+    for (unsigned i=0;i<6;++i) { complete(0x80); CHECK(stock_disk_rw(StockDiskFlush,0,0,0)==StockDiskError); }
+    serial[0]=0;
+    CHECK(!stock_disk_report(&board,NULL));
+    CHECK(is(serial,"HV:NVME:FLUSHERROR:ST=0000000000000080\r\n"
+                    "HV:NVME:FLUSHERROR:ST=0000000000000080\r\n"
+                    "HV:NVME:FLUSHERROR:ST=0000000000000080\r\n"));
+    serial[0]=0;
 
     /* Slow commands: each is printed once, and they are no stop. */
     onvme_record(&onvme_slow_io[0],TRUE,0x1234,8,10000000ull);
     onvme_slow_count=1;
-    CHECK(!stock_disk_report());
+    CHECK(!stock_disk_report(&board,NULL));
     CHECK(is(serial,"HV:NVME:SLOW:W=1:LBA=0000000000001234:N=0000000000000008:MS=00000000000003E8\r\n"));
     serial[0]=0;
-    CHECK(!stock_disk_report() && !serial[0]);
+    CHECK(!stock_disk_report(&board,NULL) && !serial[0]);
     onvme_record(&onvme_slow_io[1],FALSE,7,1,225000000ull);
     onvme_slow_count=2;
-    CHECK(!stock_disk_report());
+    CHECK(!stock_disk_report(&board,NULL));
     CHECK(is(serial,"HV:NVME:SLOW:W=0:LBA=0000000000000007:N=0000000000000001:MS=00000000000057E4\r\n"));
     serial[0]=0;
 
@@ -175,7 +194,7 @@ int main(void)
     /* No completion: lost, not an error, and the run stops after the LOST line. */
     CHECK(stock_disk_rw(StockDiskWrite,0xba4f38,8,buffer)==StockDiskLost && onvme_lost);
     CHECK(stock_disk_rw(StockDiskRead,9,1,buffer)==StockDiskLost); /* refused after a loss: still lost */
-    CHECK(is(stock_disk_report(),"DISK TIMEOUT"));
+    CHECK(is(stock_disk_report(&board,NULL),"DISK TIMEOUT"));
     CHECK(is(serial,"HV:NVME:LOST:W=1:LBA=0000000000BA4F38:N=0000000000000008:MS=000000000000EA60\r\n"));
 
 #if HV_DBG_DISK

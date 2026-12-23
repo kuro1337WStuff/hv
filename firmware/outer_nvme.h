@@ -15,7 +15,7 @@
  * not compared, and there is no controller reset or retry.
  *
  * The header prints nothing: it is included before the serial output exists.
- * It records slow and lost commands, and the board owner (stock_uefi.h:
+ * It records slow, failed and lost commands, and the board owner (stock_uefi.h:
  * stock_disk_report) prints them and stops the run with DISK TIMEOUT.
  *
  * The includer provides the UEFI base types (UINT8 to UINT64, UINTN,
@@ -62,15 +62,19 @@ static BOOLEAN onvme_vwc = FALSE;
 #define ONVME_SLOW_TICKS 10000000ull
 /** Slow commands recorded in one run: the first this many. */
 #define ONVME_SLOW_RECORDS 4u
+/** Commands that ended with an error status and are recorded in one run: the
+ * first this many reads and writes, and the first this many flushes. */
+#define ONVME_ERROR_RECORDS 4u
 /** Completion polls before the first clock sample, and between samples. A
  * command whose completion is seen earlier reads no clock. */
 #define ONVME_POLLS_PER_SAMPLE 4096u
 
-/** One slow or lost I/O command. A Flush is a write of 0 sectors at LBA 0. */
+/** One slow, failed or lost I/O command. A Flush is a write of 0 sectors at LBA 0. */
 typedef struct {
     UINT64 lba;      /**< first logical block */
     UINT64 ms;       /**< milliseconds since the first clock sample of the wait, which follows ONVME_POLLS_PER_SAMPLE polls */
     UINT32 sectors;  /**< logical blocks */
+    UINT16 status;   /**< of a failed command only: the status field of its completion without the phase bit */
     BOOLEAN write;
 } OnvmeIoRecord;
 
@@ -84,6 +88,10 @@ static BOOLEAN onvme_lost;
 static OnvmeIoRecord onvme_lost_io;                       /* valid while onvme_lost */
 static OnvmeIoRecord onvme_slow_io[ONVME_SLOW_RECORDS];   /* the first onvme_slow_count are valid */
 static UINT32 onvme_slow_count;
+static OnvmeIoRecord onvme_error_io[ONVME_ERROR_RECORDS]; /* reads and writes; the first onvme_error_count are valid */
+static UINT32 onvme_error_count;
+static UINT16 onvme_flush_error[ONVME_ERROR_RECORDS];     /* statuses of flushes; the first onvme_flush_error_count are valid */
+static UINT32 onvme_flush_error_count;
 #if HV_FAULT_DISK
 /** disk-lost image only (HV_FAULT_DISK, hv_config.h). Set by the board owner
  * when the board starts to run: the next I/O command is not handed to the
@@ -130,7 +138,8 @@ static BOOLEAN onvme_admin(const UINT32 cmd[16], UINT32 *res)
 /** Issue one command on I/O queue 1 and poll for its completion.
  * @param cmd        the submission entry without its command identifier, which
  *                   is added here.
- * @param write, lba, sectors  what a slow or lost command is recorded as.
+ * @param write, lba, sectors  what a slow, failed or lost command is recorded
+ *                   as; 0 sectors is a Flush.
  * @param status     optional; receives the completion status field, or FFFFh
  *                   when no completion was taken.
  * @return TRUE when the completion was seen with status 0. FALSE with that
@@ -172,6 +181,12 @@ static BOOLEAN onvme_io(UINT32 cmd[16], BOOLEAN write, UINT64 lba, UINT32 sector
                     onvme_record(&onvme_slow_io[onvme_slow_count++],write,lba,sectors,ticks);
             }
             if (status) *status=(UINT16)st;
+            if (st && !sectors) {
+                if (onvme_flush_error_count<ONVME_ERROR_RECORDS) onvme_flush_error[onvme_flush_error_count++]=(UINT16)st;
+            } else if (st && onvme_error_count<ONVME_ERROR_RECORDS) {
+                onvme_error_io[onvme_error_count].status=(UINT16)st;
+                onvme_record(&onvme_error_io[onvme_error_count++],write,lba,sectors,0);
+            }
             return st==0;
         }
         _mm_pause();
