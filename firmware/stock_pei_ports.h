@@ -356,16 +356,26 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
             return 1;
         }
     }
-    /* 72h, 74h and 76h are 70h, and 73h, 75h and 77h are 71h, while the upper
-     * bank is off (ICH9 data sheet 316972-004, table 13-6, physical p. 479).
-     * It is off from reset (RC, RCRB +3400h, physical p. 383), and this board
-     * refuses that register. The index reads back there without bit 7. */
+    /* 74h and 75h are 70h and 71h. 72h and 76h, 73h and 77h are the index and
+     * the data of the upper bank when it is on, else 70h and 71h too (ICH9
+     * data sheet 316972-004, table 13-6, physical p. 479). It is off from
+     * reset (RC, RCRB +3400h, physical p. 383). At every alias the index
+     * reads back without bit 7. A read of a locked byte gives 0: the sheet
+     * promises no value. */
     if (port >= 0x70 && port <= 0x77) {
         uint8_t data;
-        const uint8_t index = board->ram->cmos_address & 0x7f;
+        const uint8_t index = board->ram->cmos_address & 0x7f, conf = board->pci.rtc_conf;
         if (bytes != 1) return 0;
+        if ((port & 2) && (conf & Q35RtcUpperOn)) {
+            uint8_t *const at = port & 1 ? &board->ram->upper[board->ram->upper_address] : &board->ram->upper_address;
+            const int locked = (port & 1) && (conf & Q35RtcUpperLock) && board->ram->upper_address >> 3 == 7;
+            if (input) *value = locked ? 0 : *at;
+            else if (!locked) *at = (uint8_t)(port & 1 ? *value : *value & 0x7f);
+            return 1;
+        }
         if (input && port > 0x71 && !(port & 1)) { *value = index; return 1; }
         port = (uint16_t)(0x70 | (port & 1));
+        if (port == 0x71 && (conf & Q35RtcLowerLock) && index >> 3 == 7) { if (input) *value = 0; return 1; }
         if (port == 0x71 && q35_rtc_owns(index)) {
             if (!board->elapsed_ns) return 0;
             const uint64_t now = board->elapsed_ns(board->clock_context);

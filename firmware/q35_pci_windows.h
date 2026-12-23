@@ -17,6 +17,7 @@
 typedef struct {
     uint32_t pciexbar_low;
     uint32_t rcba;
+    uint8_t rtc_conf; /* RC, RCRB +3400h: Q35RtcUpperOn and the two locks */
     uint16_t pm_base;
     uint8_t acpi_enable;
     uint16_t host_cmd;
@@ -25,6 +26,11 @@ typedef struct {
     uint16_t ahci_cmd;
     uint8_t ahci_irq_line;
 } Q35PciConfig;
+
+/** RC, the RTC configuration register (ICH9 data sheet 316972-004, physical
+ * p. 383). A lock covers bytes 38h to 3Fh of its bank and, once set, stays
+ * until reset. */
+enum { Q35RtcUpperOn = 0x04, Q35RtcLowerLock = 0x08, Q35RtcUpperLock = 0x10 };
 
 /** QEMU v9.2.0 MCH_HOST_BRIDGE_PCIEXBAR_DEFAULT: base set, decode off. */
 #define Q35_PCI_COLD { .pciexbar_low=UINT32_C(0xb0000000) }
@@ -220,8 +226,9 @@ static inline int q35_pci_register(Q35PciConfig *pci, uint32_t offset, unsigned 
 }
 
 /** Decode one data transaction in an enabled guest-only window. The full
- * GPA is checked before narrowing to an ECAM offset. Only the GCS reset
- * DWORD (+3410, NO_REBOOT set) is exposed in RCRB. No watchdog/strap
+ * GPA is checked before narrowing to an ECAM offset. RCRB has two DWORDs, RC
+ * (+3400) and the reset value of GCS (+3410, NO_REBOOT set, read only), at
+ * the one width it allows (data sheet, physical p. 343). No watchdog/strap
  * changes or routing writes are implemented. No GPA is a host pointer.
  * @return One on completion; zero leaves both board and operand unchanged.
  */
@@ -232,6 +239,12 @@ static inline int q35_pci_window_mmio(Q35PciConfig *pci, uint64_t gpa, unsigned 
         return q35_pci_register(pci,(uint32_t)(gpa-Q35_ECAM_BASE),bytes,input,value,clock_bound);
     if ((pci->rcba & 1u) && gpa == Q35_RCRB_BASE+UINT64_C(0x3410) && bytes == 4 && input) {
         *value = 0x20;
+        return 1;
+    }
+    if ((pci->rcba & 1u) && gpa == Q35_RCRB_BASE+UINT64_C(0x3400) && bytes == 4) {
+        const uint8_t locks = pci->rtc_conf & (Q35RtcLowerLock | Q35RtcUpperLock);
+        if (input) *value = pci->rtc_conf;
+        else pci->rtc_conf = (uint8_t)(locks | (*value & (Q35RtcUpperOn | Q35RtcLowerLock | Q35RtcUpperLock)));
         return 1;
     }
     return 0;

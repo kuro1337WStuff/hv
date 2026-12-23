@@ -26,6 +26,8 @@ typedef struct {
     uint8_t cmos_address;
     uint8_t shutdown_status;
     uint8_t cmos[128];         /* guest-private battery-backed register file, the clock's bytes included */
+    uint8_t upper[128];        /* the upper bank, plain memory; the guest reaches it once it is on (RC, q35_pci_windows.h) */
+    uint8_t upper_address;     /* its index register, 7 bits */
     uint8_t cmos_written[128]; /* 1 when the guest wrote that register of the clock (q35_rtc.h) */
 } Q35LowRam;
 
@@ -46,8 +48,9 @@ static inline int q35_low_ram_bind(Q35LowRam *ram, uint64_t first_pa, uint64_t b
     ram->backing_pa = 0;
     ram->cmos_address = 0;
     ram->shutdown_status = 0; /* cold boot; no saved CMOS or S3 state */
-    { volatile uint8_t *c=ram->cmos, *w=ram->cmos_written;
-      for (unsigned i=0;i<128;++i) { c[i]=0; w[i]=0; } }
+    ram->upper_address = 0;
+    { volatile uint8_t *c=ram->cmos, *w=ram->cmos_written, *u=ram->upper;
+      for (unsigned i=0;i<128;++i) { c[i]=0; w[i]=0; u[i]=0; } }
     if (bytes != Q35_LOW_DRAM_BYTES || !first_pa ||
         (first_pa & (Q35_LOW_DRAM_ALIGNMENT - 1)) ||
         first_pa > UINT64_MAX - (bytes - 1)) return 0;
