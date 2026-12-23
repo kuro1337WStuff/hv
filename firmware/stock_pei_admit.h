@@ -189,6 +189,11 @@ static const char *stock_firmware_judge(UINT8 *vmcb, StockArena *arena, const St
     if (!pin) return "NO SUCH IMAGE";
     if (rip!=r->base+s.entry || (fault&~0xfffull)!=(rip&~0xfffull)) return "ENTRY";
     if (!stock_pei_identity_span(vmcb,arena,r->base,r->base+r->bytes)) return "TRANSLATION";
+#if HV_FAULT_DXE_CORE
+    /* The dxe-core-changed image: one byte in the middle of the core's code.
+     * The refusal below ends the run, so this happens once. */
+    if (pin->core) ((UINT8 *)(UINTN)pa)[s.exec+(s.exec_end-s.exec)/2]^=1;
+#endif
     if (!stock_image_matches(m,&s,r->base,pin)) return "CONTENT";
     r->is_core=pin->core!=0;
     if (r->is_core ? r->cores!=1 || r->core!=r->base || r->core_bytes!=r->bytes || r->core_entry!=rip

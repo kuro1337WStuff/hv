@@ -326,7 +326,7 @@ static void stock_uart_hex(UINT64 v)
  *   compiled in, HvCfg* bits>:DEF=<the mask DEBUG alone selects>:OPT=<1 /O1,
  *   2 /O2, 0 not stated>:FIX=<0 board at the reset vector; 1-3 fixture guest
  *   mode; 10h clock fault; 20h disk fault; 31h, 32h TSC probe and its
- *   negative (HV_CFG_FIXTURE)>:SMP=<HV_STOCK_SMP>
+ *   negative; 80h changed DXE core (HV_CFG_FIXTURE)>:SMP=<HV_STOCK_SMP>
  * Bench has MASK=80h, DEF=0: it adds profiling to release. The image
  * name states the same switches (firmware\build.cmd). Nothing reads this
  * line back; it is never gated. */

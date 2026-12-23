@@ -426,6 +426,12 @@ rem                   measure: the first disk command issued after the board
 rem                   starts is never handed to the device (HV_FAULT_DISK=1),
 rem                   so after 60 s the image must print HV:NVME:LOST and stop
 rem                   with DISK TIMEOUT.
+rem   dxe-core-changed
+rem                   a negative image of the firmware admission, not a board
+rem                   to measure: one code byte of the loaded DXE core is
+rem                   changed before its content is compared
+rem                   (HV_FAULT_DXE_CORE=1), so the image must stop with DXE
+rem                   CORE CONTENT before the core runs.
 rem   tsc-probe, tsc-probe-negative
 rem                   a fixture image, not a board to run an operating system
 rem                   on: the one vCPU starts in tsc_probe_guest.asm, which
@@ -438,10 +444,10 @@ rem smp is per-processor bring-up (stock_smp.h, HV_STOCK_SMP=1), not an output
 rem component; environment HV_STOCK_SMP=1 is +smp. A fixture guest is written
 rem for one processor: the combination is refused. The clock fault counts the
 rem exits of one processor and belongs to the board that starts at the reset
-rem vector: it is refused with smp and with a fixture guest. So is the disk
-rem fault, a negative of the same board.
+rem vector: it is refused with smp and with a fixture guest. So are the disk
+rem fault and the changed DXE core, negatives of the same board.
 rem Refused: an unknown word, a second fixture, a second fault word
-rem (clock-fault or disk-lost), +NAME together with -NAME.
+rem (clock-fault, disk-lost, dxe-core-changed), +NAME together with -NAME.
 rem
 rem Names. The tag states the configuration, not the command line, so one
 rem configuration has one name and its own object directory:
@@ -449,7 +455,8 @@ rem   debug | release | bench          release with the profile on is bench
 rem   -NAME-on / -NAME-off             each component that differs from that
 rem                                    name's defaults, in the order above
 rem   -event-fixture[-negative|-sti]   the fixture
-rem   -clock-fault | -disk-lost        the clock or the disk fault
+rem   -clock-fault | -disk-lost | -dxe-core-changed
+rem                                    the fault word
 rem   -tsc-probe[-negative]            the TSC probe
 rem   -smp1                            per-processor bring-up
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
@@ -487,6 +494,7 @@ if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
 if /i "%WORD%"=="disk-lost" set "FAULT=disk-lost"
+if /i "%WORD%"=="dxe-core-changed" set "FAULT=dxe-core-changed"
 if defined FAULT goto :stock_fault
 set "VALUE="
 if "%WORD:~0,1%"=="+" set "VALUE=1"
@@ -517,6 +525,7 @@ if not defined SW_smp set "SW_smp=0"
 if defined STOCK_FIXTURE if "%SW_smp%"=="1" (echo A fixture guest is not built with per-processor bring-up. & exit /b 1)
 set "FAULT_NAME=clock"
 if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
+if "%STOCK_FAULT%"=="dxe-core-changed" set "FAULT_NAME=DXE core"
 if defined STOCK_FAULT if defined STOCK_FIXTURE (echo The %FAULT_NAME% fault is not built with a fixture guest. & exit /b 1)
 if defined STOCK_FAULT if "%SW_smp%"=="1" (echo The %FAULT_NAME% fault is not built with per-processor bring-up. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The TSC probe is not built with a fixture guest. & exit /b 1)
@@ -547,6 +556,10 @@ if "%STOCK_FAULT%"=="clock-fault" (
 if "%STOCK_FAULT%"=="disk-lost" (
   set "STOCK_TAG=%STOCK_TAG%-disk-lost"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_DISK=1"
+)
+if "%STOCK_FAULT%"=="dxe-core-changed" (
+  set "STOCK_TAG=%STOCK_TAG%-dxe-core-changed"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_DXE_CORE=1"
 )
 if defined STOCK_PROBE (
   set "STOCK_TAG=%STOCK_TAG%-%STOCK_PROBE%"

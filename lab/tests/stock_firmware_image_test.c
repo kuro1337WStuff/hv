@@ -15,7 +15,8 @@
  *
  * Windows and MSVC only (VirtualAlloc; #pragma include_alias).
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_firmware_image_test.c /Fobuild\stock_firmware_image_test.obj /Febuild\stock_firmware_image_test.exe
- * Also with /DHV_BUILD_DEBUG=0. */
+ * Also with /DHV_BUILD_DEBUG=0, and both again with /DHV_FAULT_DXE_CORE=1: the
+ * dxe-core-changed image, where only injected() runs. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -454,6 +455,29 @@ static int changed_core(void)
     return 0;
 }
 
+/* The dxe-core-changed image: a PEI module is served unchanged, and the correct
+ * core is refused for its content because one byte of its code was changed. */
+static int injected(void)
+{
+    static UINT8 loaded[0x25000];
+    const unsigned module_pin=core?0:1;
+    UINT32 size;
+    const UINT32 code=section_at(core,0x20000000u,&size);
+    for (unsigned b=0;b<3;++b) {
+        name="injected change"; CHECK(!phase());
+        place(module_pin,MODULE_AT(module_pin)); CHECK(!fetch(entry_of(module_pin,MODULE_AT(module_pin))));
+        CHECK(admitted(module_pin,MODULE_AT(module_pin)));
+        place_core(bases[b]); snapshot();
+        memcpy(loaded,dram+bases[b],stock_image_pins[core].bytes);
+        CHECK(refused(fetch(entry_of(core,bases[b])),CORE_STOP,"CONTENT"));
+        unsigned changed=0;
+        for (UINT32 i=0;i<stock_image_pins[core].bytes;++i)
+            if (loaded[i]!=dram[bases[b]+i]) { ++changed; CHECK(i>=code && i<code+size); }
+        CHECK(changed==1);
+    }
+    return 0;
+}
+
 /* The core's bytes are right; what the firmware says of it, its header or the
  * fetch is not. */
 static int described_core(void)
@@ -671,6 +695,11 @@ int main(int argc, char **argv)
         fprintf(stderr,"cannot commit the DRAM model\n"); return 2;
     }
     if (!prepare(argc,argv)) return 2;
+    if (HV_FAULT_DXE_CORE) {
+        if (injected()) return 1;
+        printf("stock firmware images: PASS (dxe-core-changed: one code byte changed, refused for its content at three load addresses)\n");
+        return 0;
+    }
     if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || regranted()) return 1;
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,

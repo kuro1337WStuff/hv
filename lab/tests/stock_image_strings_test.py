@@ -6,8 +6,9 @@
 
 The configuration of an image is read from its name, `L1STOCKUEFI-<tag>.EFI`
 as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
-`-NAME-off`, fixture, `-clock-fault` or `-disk-lost`, `-tsc-probe[-negative]`,
-`-smp1`), so the check also holds the name to the contents. For each image:
+`-NAME-off`, fixture, `-clock-fault`, `-disk-lost` or `-dxe-core-changed`,
+`-tsc-probe[-negative]`, `-smp1`), so the check also holds the name to the
+contents. For each image:
 
 - a string of a component that is off must not be in the image (FAMILIES,
   MARKERS): a switched-off component leaves no string behind;
@@ -17,7 +18,8 @@ as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
   entries; every other `HV:NVME:` string belongs to component `disk`;
 - the `HV:FAULT:` family belongs to the build word `clock-fault` alone: it
   must be in an image with `-clock-fault` in its name, whatever its
-  components, and in no other image. `disk-lost` has no string of its own;
+  components, and in no other image. `disk-lost` and `dxe-core-changed` have
+  no string of their own;
 - the `HV:TSCP:` families belong to the build words `tsc-probe` and
   `tsc-probe-negative`, `HV:TSCP:SMP:` to those words with bring-up;
 - every `HV:` string must be registered in FAMILIES. A new serial line is added
@@ -25,11 +27,11 @@ as `firmware\\build.cmd l1-stock-uefi` writes it (preset, `-NAME-on` /
 
 It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode, 10h for a clock-fault image, 20h for a disk-lost
-image, 31h or 32h for a TSC probe or its negative, 0 otherwise. Strings do not
-prove the absence of code; that rests on the
+image, 80h for a dxe-core-changed image, 31h or 32h for a TSC probe or its
+negative, 0 otherwise. Strings do not prove the absence of code; that rests on the
 HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
-and `#if HV_FAULT_DISK` around their code.
+and its neighbours around their code.
 
 `--matrix` needs the x64 MSVC build tools and the staged stock inputs (`tools`,
 `w01`, `w01_pin.h` under --inputs, default this checkout's `build`). In one
@@ -65,6 +67,7 @@ FIXTURES = {'event-fixture': 1, 'event-fixture-negative': 2, 'event-fixture-sti'
 FAULTS = {
     'clock-fault': (0x10, 'HV_FAULT_CLOCK', 'clock'),
     'disk-lost': (0x20, 'HV_FAULT_DISK', 'disk'),
+    'dxe-core-changed': (0x80, 'HV_FAULT_DXE_CORE', 'DXE core'),
 }
 # Probe word -> (FIX field of its image, the value of HV_TSC_PROBE).
 PROBES = {'tsc-probe': (0x31, 1), 'tsc-probe-negative': (0x32, 2)}
@@ -355,6 +358,11 @@ REFUSED = (
     ('debug event-fixture-negative disk-lost', '', 'The disk fault is not built with a fixture guest'),
     ('release +smp disk-lost', '', 'The disk fault is not built with per-processor bring-up'),
     ('release disk-lost', '1', 'The disk fault is not built with per-processor bring-up'),
+    ('release dxe-core-changed disk-lost', '', 'a second fault word, disk-lost'),
+    ('release clock-fault dxe-core-changed', '', 'a second fault word, dxe-core-changed'),
+    ('release dxe-core-changed event-fixture', '', 'The DXE core fault is not built with a fixture guest'),
+    ('debug +smp dxe-core-changed', '', 'The DXE core fault is not built with per-processor bring-up'),
+    ('release tsc-probe dxe-core-changed', '', 'The TSC probe is not built with a fault word'),
     ('bench clock-fault event-fixture', '', 'The clock fault is not built with a fixture guest'),
     ('release event-fixture-sti clock-fault', '', 'The clock fault is not built with a fixture guest'),
     ('bench +smp clock-fault', '', 'The clock fault is not built with per-processor bring-up'),
@@ -381,6 +389,9 @@ HOST_CASES = (
     ('stock_cpu_exit', ''), ('stock_cpu_exit', '/DHV_DBG_CPU=0'),
     ('stock_exit_handlers', ''), ('stock_exit_handlers', '/DHV_BUILD_DEBUG=0'),
     ('stock_step_trap', ''), ('stock_step_trap', '/DHV_BUILD_DEBUG=0'),
+    ('stock_firmware_image', ''), ('stock_firmware_image', '/DHV_BUILD_DEBUG=0'),
+    ('stock_firmware_image', '/DHV_FAULT_DXE_CORE=1'),
+    ('stock_firmware_image', '/DHV_BUILD_DEBUG=0 /DHV_FAULT_DXE_CORE=1'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
@@ -401,6 +412,12 @@ INVALID_CASES = (
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
     ('/DHV_FAULT_DISK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_EVENT_FIXTURE'),
     ('/DHV_FAULT_DISK=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_FAULT_CLOCK'),
+    ('/DHV_FAULT_DXE_CORE=2', 'hv_config.h: HV_FAULT_DXE_CORE is 0 or 1'),
+    ('/DHV_FAULT_DXE_CORE=1 /DHV_EVENT_FIXTURE=1',
+     'hv_config.h: HV_FAULT_DXE_CORE is not built together with HV_EVENT_FIXTURE'),
+    ('/DHV_FAULT_DXE_CORE=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FAULT_DXE_CORE is not built together with another'),
+    ('/DHV_FAULT_DXE_CORE=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_FAULT_DXE_CORE is not built together with another'),
+    ('/DHV_TSC_PROBE=1 /DHV_FAULT_DXE_CORE=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
     ('/DHV_TSC_PROBE=3', 'hv_config.h: HV_TSC_PROBE is 0, 1 or 2'),
     ('/DHV_TSC_PROBE=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
     ('/DHV_TSC_PROBE=2 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
@@ -546,7 +563,7 @@ class Rules(unittest.TestCase):
 
     def test_never_switched_lines_are_required(self):
         for words in (['debug'], ['release'], ['bench'], ['bench', 'clock-fault'], ['release', 'disk-lost'],
-                      ['release', 'tsc-probe'], ['release', 'tsc-probe-negative', '+smp']):
+                      ['release', 'dxe-core-changed'], ['release', 'tsc-probe'], ['release', 'tsc-probe-negative', '+smp']):
             config = config_of_words(words)
             for text, owner, condition in FAMILIES:
                 if owner == ALWAYS and allowed(config, owner, condition):
@@ -649,6 +666,9 @@ class Rules(unittest.TestCase):
         self.assertEqual(config_of_name('L1STOCKUEFI-debug-cpu-off-disk-lost.EFI').fault, 'disk-lost')
         zero = '0' * 14
         self.assertIn(f':MASK={zero}00:DEF={zero}00:OPT={zero}02:FIX={zero}20:', line('release', 'disk-lost'))
+        self.assertEqual(name('release', 'dxe-core-changed'), 'L1STOCKUEFI-release-dxe-core-changed.EFI')
+        self.assertEqual(config_of_name('L1STOCKUEFI-debug-dxe-core-changed.EFI').fault, 'dxe-core-changed')
+        self.assertIn(f':MASK={zero}00:DEF={zero}00:OPT={zero}02:FIX={zero}80:', line('release', 'dxe-core-changed'))
         self.assertEqual(line('debug'), f'HV:CFG:V={zero}01:DEBUG={zero}01:MASK={zero}FF:DEF={zero}FF'
                                         f':OPT={zero}01:FIX={zero}00:SMP={zero}00')
         self.assertEqual(line('release'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={zero}00:DEF={zero}00'
@@ -666,6 +686,8 @@ class Rules(unittest.TestCase):
                       ['bench', 'clock-faults'], ['bench', '+clock-fault'],
                       ['release', 'disk-lost', 'disk-lost'], ['release', 'disk-lost', 'clock-fault'],
                       ['release', 'disk-lost', 'event-fixture'], ['release', 'disk-lost', '+smp'], ['release', '+disk-lost'],
+                      ['release', 'dxe-core-changed', 'disk-lost'], ['release', 'dxe-core-changed', '+smp'],
+                      ['release', 'dxe-core-changed', 'event-fixture'], ['release', 'tsc-probe', 'dxe-core-changed'],
                       ['release', 'tsc-probe', 'tsc-probe'], ['release', 'tsc-probe', 'event-fixture'],
                       ['release', 'tsc-probe-negative', 'clock-fault'], ['release', 'tsc-probe', 'disk-lost']):
             self.assertRaises(ValueError, config_of_words, words)
@@ -675,7 +697,8 @@ class Rules(unittest.TestCase):
                     'L1STOCKUEFI-bench-clock-fault-smp1.EFI', 'L1STOCKUEFI-bench-event-fixture-clock-fault.EFI',
                     'L1STOCKUEFI-bench-clock-fault-event-fixture.EFI', 'L1STOCKUEFI-bench-clock-fault-cpu-on.EFI',
                     'L1STOCKUEFI-release-disk-lost-smp1.EFI', 'L1STOCKUEFI-release-clock-fault-disk-lost.EFI',
-                    'L1STOCKUEFI-release-event-fixture-disk-lost.EFI',
+                    'L1STOCKUEFI-release-event-fixture-disk-lost.EFI', 'L1STOCKUEFI-release-dxe-core-changed-smp1.EFI',
+                    'L1STOCKUEFI-release-disk-lost-dxe-core-changed.EFI',
                     'L1STOCKUEFI-release-event-fixture-tsc-probe.EFI', 'L1STOCKUEFI-release-clock-fault-tsc-probe.EFI',
                     'L1STOCKUEFI-release-tsc-probe-smp1-negative.EFI'):
             self.assertRaises(ValueError, config_of_name, bad)
