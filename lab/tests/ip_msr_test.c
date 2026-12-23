@@ -1,9 +1,11 @@
 /* Host-only: the MSR table, permission map and exit handler of the hypervisor
  * under the machine's own operating system (firmware/ip_msr.h), with the test
  * as the machine, and the fault-safe access (firmware/ip_msr_access.asm) with
- * the privileged instruction fault of user mode in place of the #GP. What is
- * expected is written here from the APM, not taken from the table. Every check
- * runs once on the real code and then on planted defects, which it must catch:
+ * the privileged instruction fault of user mode in place of the #GP: the handler
+ * pushes the frame the processor would push and runs ip_msr_gp_gate. What is
+ * expected is written here from the manuals' pages, not taken from the table.
+ * Every check runs once on the real code and then on planted defects, which it
+ * must catch:
  * one row too many, one missing, the wrong half of the map, a reserved bit let
  * through, SVME visible.
  *
@@ -13,6 +15,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <windows.h>
+#include <intrin.h>
 
 static int fake_read(uint32_t msr, uint64_t *value);
 static int fake_write(uint32_t msr, uint64_t value);
@@ -73,7 +76,8 @@ static uint32_t *cpuid_word(uint32_t leaf, unsigned reg)
 }
 enum { EAX, EBX, ECX, EDX };
 
-/** The CPUID flag of each EFER bit a write may set (APM vol. 2 p. 519). */
+/** The CPUID flag of each EFER bit a write may set (APM vol. 2 pp. 520-521 and
+ * the functions of vol. 3 Appendix E that ip_msr_cpu_read() names). */
 static const struct { uint32_t leaf; unsigned reg, flag, efer; } features[]={
     {0x80000001u,EDX,11,0},  /* SysCallSysRet: SCE */
     {0x80000001u,EDX,29,8},  /* LM: LME, and LMSLE unless 8000_0008 EBX[20] */
@@ -103,13 +107,28 @@ static void machine_reset(int svm_lock, int ratio, int adjust)
 
 /* ---- the permission map ---- */
 
-/** What exits, from the list of this hypervisor: 1 reads, 2 writes. */
-static const struct { uint32_t first,last; unsigned exits; } expected[]={
-    {0x10,0x10,3}, {0x1b,0x1b,2}, {0x3b,0x3b,3}, {0x200,0x20f,2}, {0x250,0x250,2},
-    {0x258,0x259,2}, {0x268,0x26f,2}, {0x2ff,0x2ff,2}, {0x830,0x830,2},
-    {0xc0000080u,0xc0000080u,3}, {0xc0000104u,0xc0000104u,3},
-    {0xc0010010u,0xc0010010u,2}, {0xc0010016u,0xc001001au,2}, {0xc001001du,0xc001001du,2},
-    {0xc0010020u,0xc0010020u,2}, {0xc0010114u,0xc0010114u,3}, {0xc0010117u,0xc0010118u,3}
+/** What has to exit, 1 reads and 2 writes, register by register, each with the
+ * page that gives its number ("PPR": 57896 Rev. 3.00). Written from those pages
+ * and from what the hypervisor owes its guest, never from ip_msr_rows. */
+static const struct { uint32_t msr; unsigned exits; } expected[]={
+    {0x00000010u,3},                                     /* TSC, p. 1218 */
+    {0x0000001bu,2},                                     /* APIC_BASE, p. 1218 */
+    {0x0000003bu,3},                                     /* TSC_ADJUST, PPR p. 121 */
+    {0x200,2},{0x201,2},{0x202,2},{0x203,2},{0x204,2},{0x205,2},{0x206,2},{0x207,2},
+    {0x208,2},{0x209,2},{0x20a,2},{0x20b,2},{0x20c,2},{0x20d,2},{0x20e,2},{0x20f,2}, /* variable MTRRs, p. 1219 */
+    {0x250,2},{0x258,2},{0x259,2},                       /* fixed MTRRs 64K and 16K, p. 1220 */
+    {0x268,2},{0x269,2},{0x26a,2},{0x26b,2},{0x26c,2},{0x26d,2},{0x26e,2},{0x26f,2}, /* fixed 4K */
+    {0x2ff,2},                                           /* MTRRdefType, p. 1220 */
+    {0x830,3},                                           /* x2APIC ICR, p. 1151 */
+    {0xc0000080u,3},                                     /* EFER, p. 1221 */
+    {0xc0000104u,3},                                     /* TSC ratio, p. 1222 */
+    {0xc0010010u,2},                                     /* SYSCFG, p. 1224 */
+    {0xc0010016u,2},{0xc0010017u,2},{0xc0010018u,2},{0xc0010019u,2}, /* IORRs, p. 1224 */
+    {0xc001001au,2},{0xc001001du,2},                     /* TOP_MEM, TOP_MEM2, p. 1224 */
+    {0xc0010020u,2},                                     /* microcode, PPR p. 206 */
+    {0xc0010064u,2},                                     /* P0 definition, PPR p. 212 */
+    {0xc0010114u,3},{0xc0010117u,3},{0xc0010118u,3},     /* VM_CR, VM_HSAVE_PA, SVM_KEY, p. 1224 */
+    {0xc0010130u,3}                                      /* GHCB, p. 1225 */
 };
 
 /** Both bits of every MSR of the three ranges of Table 15-8 (p. 1002). */
@@ -122,7 +141,7 @@ static void check_map(const uint8_t *map)
             const uint32_t msr=ranges[r].base+i;
             unsigned want=0;
             for (unsigned k=0;k<sizeof expected/sizeof expected[0];++k)
-                if (msr>=expected[k].first && msr<=expected[k].last) want=expected[k].exits;
+                if (msr==expected[k].msr) want=expected[k].exits;
             const unsigned got=(map[ranges[r].byte+i/4]>>(i%4*2))&3u;
             wrong+=got!=want;
         }
@@ -235,9 +254,9 @@ static void check_svm(void)
     CHECK(wr(0xc0010114u,7)==IpMsrNext && rd(0xc0010114u)==IpMsrNext && value==0x1f);
     for (unsigned bit=5;bit<64;++bit) refused(0xc0010114u,1ull<<bit);
     CHECK(!writes);
-    machine_reset(0,0,0); *held(0xc0010114u)=0x2; *held(0xc0010117u)=0x7000;
+    machine_reset(0,0,0); *held(0xc0010114u)=0x7; *held(0xc0010117u)=0x7000;
     ip_msr_cpu_read(&cpu); ip_msr_guest_init(&cpu,&guest);
-    CHECK(rd(0xc0010114u)==IpMsrNext && value==0x1a);   /* R_INIT of the firmware */
+    CHECK(rd(0xc0010114u)==IpMsrNext && value==0x1f);   /* DPD, R_INIT, DIS_A20M of the firmware */
     CHECK(rd(0xc0010117u)==IpMsrNext && value==0x7000);
     /* VM_HSAVE_PA: its own copy, with the processor's two checks. */
     start(0,0,0);
@@ -258,10 +277,11 @@ static void check_svm(void)
     start(0,0,0);
     CHECK(rd(0xc0000104u)==IpMsrGp); refused(0xc0000104u,1ull<<32);
     CHECK(!reads);
-    machine_reset(0,1,0); *held(0xc0000104u)=1ull<<32;
+    CHECK(guest.tsc_ratio==1ull<<32);
+    machine_reset(0,1,0); *held(0xc0000104u)=3ull<<31; /* a firmware that left 1.5 */
     ip_msr_cpu_read(&cpu); ip_msr_guest_init(&cpu,&guest);
     writes=0;
-    CHECK(rd(0xc0000104u)==IpMsrNext && value==1ull<<32);
+    CHECK(rd(0xc0000104u)==IpMsrNext && value==3ull<<31);
     CHECK(wr(0xc0000104u,0xffffffffffull)==IpMsrNext && rd(0xc0000104u)==IpMsrNext && value==0xffffffffffull);
     for (unsigned bit=40;bit<64;++bit) refused(0xc0000104u,1ull<<bit);
     CHECK(!writes);
@@ -290,36 +310,118 @@ static void check_tsc(void)
     CHECK(!writes && !reads);
 }
 
+/** A result that leaves the write to the caller: nothing written, value kept. */
+static void left_to_caller(uint32_t msr, uint64_t in, IpMsrResult want)
+{
+    const unsigned count=writes;
+    const uint64_t kept=*held(msr);
+    CHECK(wr(msr,in)==want && writes==count && *held(msr)==kept && value==in);
+}
+
+/** Set each bit alone: those of `refuses` are #GP, the others are not. */
+static void each_bit(uint32_t msr, uint64_t refuses, IpMsrResult want)
+{
+    for (unsigned bit=0;bit<64;++bit)
+        if (refuses>>bit&1) refused(msr,1ull<<bit);
+        else left_to_caller(msr,1ull<<bit,want);
+}
+
+static void check_memory_types(void)
+{
+    start(0,0,0);
+    for (uint32_t msr=0x200;msr<0x210;msr+=2) {
+        /* p. 686: base 63:52 and 11:8 and the type in 7:0; mask 63:52 and 10:0.
+         * p. 682: types 0, 1, 4, 5, 6. */
+        each_bit(msr,0xfff0000000000ffaull,IpMsrMtrr);
+        each_bit(msr+1,0xfff00000000007ffull,IpMsrMtrr);
+        for (unsigned type=0;type<256;++type)
+            if (type<7 && type!=2 && type!=3) left_to_caller(msr,0x100000|type,IpMsrMtrr);
+            else refused(msr,0x100000|type);
+    }
+    /* p. 682: eight types; bits 7:5 of each are reserved, 4:3 are RdMem and WrMem. */
+    static const uint32_t fixed[]={0x250,0x258,0x259,0x268,0x269,0x26a,0x26b,0x26c,0x26d,0x26e,0x26f};
+    for (unsigned i=0;i<sizeof fixed/sizeof fixed[0];++i) {
+        each_bit(fixed[i],0xe2e2e2e2e2e2e2e2ull,IpMsrMtrr);
+        left_to_caller(fixed[i],0x1e1d1c1918060504ull,IpMsrMtrr);
+        refused(fixed[i],0x0700000000000000ull);
+        refused(fixed[i],0x0000000300000000ull);
+    }
+    each_bit(0x2ff,~0xcffull|0x02|0xf8,IpMsrMtrr);                    /* p. 688 */
+    left_to_caller(0x2ff,0xc06,IpMsrMtrr);
+    refused(0x2ff,0xc07);
+    each_bit(0xc0010010u,~0x07fc0000ull,IpMsrMtrr);                   /* p. 524 */
+    /* pp. 699-701: the reserved bits of these are ignored. */
+    static const uint32_t ignore[]={0xc0010016u,0xc0010017u,0xc0010018u,0xc0010019u,0xc001001au,0xc001001du};
+    for (unsigned i=0;i<sizeof ignore/sizeof ignore[0];++i) each_bit(ignore[i],0,IpMsrMtrr);
+    CHECK(!reads && !writes);
+}
+
 static void check_carried_out(void)
 {
-    static const uint32_t types[]={0x200,0x201,0x20f,0x250,0x258,0x259,0x268,0x26f,0x2ff,
-        0xc0010010u,0xc0010016u,0xc0010017u,0xc0010018u,0xc0010019u,0xc001001au,0xc001001du};
-    for (unsigned i=0;i<sizeof types/sizeof types[0];++i) {
-        start(0,0,0);
-        CHECK(wr(types[i],0x806)==IpMsrMtrr && writes==1 && written==types[i] && *held(types[i])==0x806);
-        faulting=types[i];
-        refused(types[i],0x807);
-        CHECK(*held(types[i])==0x806);
-    }
+    check_memory_types();
+
+    /* APIC_BASE (p. 1149): reserved bits and EXTD without AE are judged, the
+     * write is the caller's. */
     start(0,0,0);
-    CHECK(wr(0x1b,0xfee00d00u)==IpMsrApicBase && writes==1 && written==0x1b && *held(0x1b)==0xfee00d00u);
-    faulting=0x1b;
-    refused(0x1b,0xfee00100u);
+    for (unsigned bit=0;bit<64;++bit) {
+        const uint64_t in=0xfee00800ull|1ull<<bit;
+        if (bit<8 || bit==9 || bit>=52) refused(0x1b,in);
+        else left_to_caller(0x1b,in,IpMsrApicBase);
+    }
+    refused(0x1b,0xfee00400u);
+    left_to_caller(0x1b,0xfee00d00u,IpMsrApicBase);
+    left_to_caller(0x1b,0,IpMsrApicBase);
+
     start(0,0,0);
     CHECK(wr(0xc0010020u,0xffff800000001000ull)==IpMsrMicrocode && value==0xffff800000001000ull && !writes);
+
+    /* P0 definition: carried out and named. */
+    CHECK(wr(0xc0010064u,0x8000000012345678ull)==IpMsrPState && writes==1 && written==0xc0010064u &&
+          *held(0xc0010064u)==0x8000000012345678ull);
+    faulting=0xc0010064u;
+    refused(0xc0010064u,1);
+
+    /* GHCB: #GP, as on the bare machine; the processor's is never touched. */
+    start(0,0,0);
+    CHECK(rd(0xc0010130u)==IpMsrGp && value==0xfeedfacefeedfaceull);
+    refused(0xc0010130u,0x1000);
+    CHECK(!reads && !writes);
 
     /* x2APIC ICR: #GP outside x2APIC mode and on a reserved bit (p. 1155). */
     static const uint64_t modes[]={0,0xfee00800u,0xfee00400u};
     for (unsigned i=0;i<3;++i) {
         start(0,0,0); *held(0x1b)=modes[i];
         refused(0x830,0x4500);
+        CHECK(rd(0x830)==IpMsrGp && value==0xfeedfacefeedfaceull);
     }
     start(0,0,0); *held(0x1b)=0xfee00d00u;
-    CHECK(wr(0x830,0xffffffff000ccfffull)==IpMsrIcr && value==0xffffffff000ccfffull && !writes);
+    left_to_caller(0x830,0xffffffff000ccfffull,IpMsrIcr);
     for (unsigned bit=0;bit<32;++bit)
         if (bit==12 || bit==13 || bit==16 || bit==17 || bit>=20) refused(0x830,(1ull<<bit)|0x4500);
+    /* A read is the guest's last message, not what the register holds. */
+    *held(0x830)=0x4608; /* hv's STARTUP */
+    CHECK(rd(0x830)==IpMsrNext && !value);
+    guest.icr=0x300000000004500ull;
+    CHECK(rd(0x830)==IpMsrNext && value==0x300000000004500ull && !writes);
     faulting=0x1b;
     refused(0x830,0x4500);
+}
+
+/** What the guest's copies start with: the message in the register where the
+ * processor is in x2APIC mode, and HWCR. */
+static void check_start(void)
+{
+    machine_reset(0,0,0); *held(0x1b)=0xfee00d00u; *held(0x830)=0x200000000004500ull;
+    ip_msr_cpu_read(&cpu); ip_msr_guest_init(&cpu,&guest);
+    CHECK(rd(0x830)==IpMsrNext && value==0x200000000004500ull);
+    CHECK(!strcmp(ip_msr_smm_open(&guest),"SMM REGISTERS OPEN"));
+    machine_reset(0,0,0); *held(0x1b)=0xfee00900u; *held(0x830)=0x77; *held(0xc0010015u)=1u<<21|1;
+    ip_msr_cpu_read(&cpu); ip_msr_guest_init(&cpu,&guest);
+    CHECK(!guest.icr && guest.hwcr==(1u<<21|1) && !ip_msr_smm_open(&guest));
+    /* Only bit 0 closes the SMM registers. */
+    machine_reset(0,0,0); *held(0xc0010015u)=1u<<21;
+    ip_msr_cpu_read(&cpu); ip_msr_guest_init(&cpu,&guest);
+    CHECK(ip_msr_smm_open(&guest));
 }
 
 static void check_unlisted(void)
@@ -340,7 +442,7 @@ static void check_unlisted(void)
  * out, and no read ever writes. */
 static void check_reads_never_write(void)
 {
-    static const uint32_t write_only[]={0x1b,0x200,0x2ff,0x830,0xc0010010u,0xc0010020u};
+    static const uint32_t write_only[]={0x1b,0x200,0x2ff,0xc0010010u,0xc0010020u,0xc0010064u};
     for (unsigned i=0;i<sizeof write_only/sizeof write_only[0];++i) {
         start(0,0,0); *held(write_only[i])=0xc06;
         CHECK(rd(write_only[i])==IpMsrNext && value==0xc06 && !writes && *held(write_only[i])==0xc06);
@@ -354,6 +456,7 @@ static void check_exits(Exit exit)
     check_svm();
     check_tsc();
     check_carried_out();
+    check_start();
     check_unlisted();
     check_reads_never_write();
 }
@@ -435,21 +538,59 @@ static int planted(void)
 
 /* ---- the access that survives a fault ---- */
 
-static struct { int emulate; unsigned faults, emulated; uint32_t msr; uint64_t value; } hw;
-/** RDMSR and WRMSR fault in user mode. Either the gate of ip_msr_access.asm
- * takes the fault, or the test carries the instruction out. */
+/** A routine that faults or is not its own #GP comes here from the gate. */
+void ip_msr_gp_other(void) { __debugbreak(); }
+
+enum { Flags=0x8c1 /* CF, ZF, SF, OF */, IstWords=16384 };
+static __declspec(align(16)) uint64_t ist[IstWords];
+static struct {
+    int emulate, in_gate;
+    unsigned faults, emulated, passed_on;
+    uint32_t msr;
+    uint64_t value;
+    CONTEXT at;       /**< the registers at the fault */
+    uint64_t *frame;  /**< what the gate was entered with */
+    uint64_t pushed[6];
+} hw;
+/** RDMSR and WRMSR fault in user mode. Either the test carries the instruction
+ * out, or it delivers the fault to ip_msr_gp_gate as the processor would: the
+ * error code, RIP, CS, RFLAGS, RSP and SS on an aligned stack of its own (vol. 2
+ * pp. 746-748). CS and SS hold what no IRET would load. */
 static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e)
 {
-    if (e->ExceptionRecord->ExceptionCode!=EXCEPTION_PRIV_INSTRUCTION) return EXCEPTION_CONTINUE_SEARCH;
+    const DWORD code=e->ExceptionRecord->ExceptionCode;
     CONTEXT *c=e->ContextRecord;
+    if (hw.in_gate && code==EXCEPTION_BREAKPOINT && c->Rip-(uint64_t)(uintptr_t)&ip_msr_gp_other<4) {
+        /* Passed on: the stack and every general register as at entry. */
+        const CONTEXT *a=&hw.at;
+        hw.in_gate=0; ++hw.passed_on;
+        CHECK(c->Rsp==(uint64_t)(uintptr_t)hw.frame && !memcmp(hw.frame,hw.pushed,sizeof hw.pushed));
+        CHECK(c->Rax==a->Rax && c->Rcx==a->Rcx && c->Rdx==a->Rdx && c->Rbx==a->Rbx && c->Rbp==a->Rbp &&
+              c->Rsi==a->Rsi && c->Rdi==a->Rdi && c->R8==a->R8 && c->R9==a->R9 && c->R10==a->R10 &&
+              c->R11==a->R11 && c->R12==a->R12 && c->R13==a->R13 && c->R14==a->R14 && c->R15==a->R15);
+        *c=hw.at;
+        c->Rip+=2;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (hw.in_gate) {
+        fprintf(stderr,"the #GP gate faulted: %08lx\n",code);
+        ExitProcess(1);
+    }
+    if (code!=EXCEPTION_PRIV_INSTRUCTION) return EXCEPTION_CONTINUE_SEARCH;
     const uint8_t *at=(const uint8_t*)c->Rip;
     if (at[0]!=0x0f || (at[1]!=0x32 && at[1]!=0x30)) return EXCEPTION_CONTINUE_SEARCH;
     ++hw.faults;
     hw.msr=(uint32_t)c->Rcx;
     if (!hw.emulate) {
-        uint64_t rip=c->Rip;
-        if (!ip_msr_fault_rip(&rip)) return EXCEPTION_CONTINUE_SEARCH;
-        c->Rip=rip;
+        hw.at=*c;
+        hw.frame=ist+IstWords-8;
+        hw.pushed[0]=0; hw.pushed[1]=c->Rip; hw.pushed[2]=0xfff8;
+        hw.pushed[3]=0x202|Flags; hw.pushed[4]=c->Rsp; hw.pushed[5]=0xfff8;
+        memcpy(hw.frame,hw.pushed,sizeof hw.pushed);
+        hw.in_gate=1;
+        c->Rsp=(uint64_t)(uintptr_t)hw.frame;
+        c->Rip=(uint64_t)(uintptr_t)&ip_msr_gp_gate;
+        c->EFlags=0x202;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     ++hw.emulated;
@@ -459,20 +600,75 @@ static LONG CALLBACK on_fault(EXCEPTION_POINTERS *e)
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+/** What a call of an access routine left, with a sentinel in each nonvolatile
+ * register before it. */
+typedef struct { uint64_t result, flags, kept[8]; } Left;
+typedef void (*Thunk)(uint32_t msr, uint64_t second, void *routine, Left *left);
+#define SENTINEL(i) (0x5e5e000000000000ull+(i))
+
+static Thunk make_thunk(void)
+{
+    static const uint8_t push[]={0x53,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,
+                                 0x41,0x51,0x48,0x83,0xec,0x20};
+    static const uint8_t load[8][2]={{0x48,0xbb},{0x48,0xbd},{0x48,0xbe},{0x48,0xbf},
+                                     {0x49,0xbc},{0x49,0xbd},{0x49,0xbe},{0x49,0xbf}};
+    static const uint8_t call[]={0x41,0xff,0xd0,                 /* call r8 */
+                                 0x48,0x8b,0x4c,0x24,0x20,       /* mov rcx,[rsp+32] */
+                                 0x48,0x89,0x01,                 /* mov [rcx],rax */
+                                 0x9c,0x58,0x48,0x89,0x41,0x08}; /* the flags */
+    static const uint8_t store[8][3]={{0x48,0x89,0x59},{0x48,0x89,0x69},{0x48,0x89,0x71},{0x48,0x89,0x79},
+                                      {0x4c,0x89,0x61},{0x4c,0x89,0x69},{0x4c,0x89,0x71},{0x4c,0x89,0x79}};
+    static const uint8_t pop[]={0x48,0x83,0xc4,0x20,0x59,0x41,0x5f,0x41,0x5e,0x41,0x5d,0x41,0x5c,
+                                0x5f,0x5e,0x5d,0x5b,0xc3};
+    uint8_t *code=VirtualAlloc(0,4096,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE), *at=code;
+    if (!code) return 0;
+    memcpy(at,push,sizeof push); at+=sizeof push;
+    for (unsigned i=0;i<8;++i) {
+        const uint64_t sentinel=SENTINEL(i);
+        memcpy(at,load[i],2); memcpy(at+2,&sentinel,8); at+=10;
+    }
+    memcpy(at,call,sizeof call); at+=sizeof call;
+    for (unsigned i=0;i<8;++i) { memcpy(at,store[i],3); at[3]=(uint8_t)(16+8*i); at+=4; }
+    memcpy(at,pop,sizeof pop);
+    return (Thunk)(uintptr_t)code;
+}
+
+static Left through(Thunk thunk, uint32_t msr, uint64_t second, void *routine)
+{
+    Left left={0};
+    thunk(msr,second,routine,&left);
+    hw.in_gate=0;
+    for (unsigned i=0;i<8;++i) CHECK(left.kept[i]==SENTINEL(i));
+    return left;
+}
+
 static void check_access(void)
 {
+    const Thunk thunk=make_thunk();
+    CHECK(thunk);
+    if (!thunk) return;
     void *handler=AddVectoredExceptionHandler(1,on_fault);
     uint64_t out=0x5151515151515151ull;
+    Left left;
+    /* A fault goes through the gate: 1, nothing written, the flags of the frame. */
     hw.emulate=0;
-    CHECK(ip_msr_read(0xc0000080u,&out)==1 && out==0x5151515151515151ull && hw.msr==0xc0000080u);
-    CHECK(ip_msr_write(0x277,0x0007040600070406ull)==1 && hw.msr==0x277 && hw.faults==2);
+    left=through(thunk,0xc0000080u,(uint64_t)(uintptr_t)&out,(void*)&ip_msr_read);
+    CHECK((uint32_t)left.result==1 && (left.flags&0x8d5)==Flags && out==0x5151515151515151ull && hw.msr==0xc0000080u);
+    left=through(thunk,0x277,0x0007040600070406ull,(void*)&ip_msr_write);
+    CHECK((uint32_t)left.result==1 && (left.flags&0x8d5)==Flags && hw.msr==0x277 && hw.faults==2 && !hw.passed_on);
+    /* A #GP from anywhere else is passed on. */
+    (void)__readmsr(0x10);
+    _ReadWriteBarrier(); /* the handler wrote hw */
+    hw.in_gate=0;
+    CHECK(hw.faults==3 && hw.passed_on==1);
     hw.emulate=1; hw.value=0x8877665544332211ull;
-    CHECK(ip_msr_read(0x1b,&out)==0 && out==0x8877665544332211ull && hw.msr==0x1b);
-    CHECK(ip_msr_write(0x10,0xfedcba9876543210ull)==0 && hw.value==0xfedcba9876543210ull && hw.msr==0x10);
-    CHECK(hw.faults==4 && hw.emulated==2);
-    uint64_t rip=(uint64_t)(uintptr_t)&check_access;
-    CHECK(!ip_msr_fault_rip(&rip) && rip==(uint64_t)(uintptr_t)&check_access);
+    left=through(thunk,0x1b,(uint64_t)(uintptr_t)&out,(void*)&ip_msr_read);
+    CHECK(!(uint32_t)left.result && out==0x8877665544332211ull && hw.msr==0x1b);
+    left=through(thunk,0x10,0xfedcba9876543210ull,(void*)&ip_msr_write);
+    CHECK(!(uint32_t)left.result && hw.value==0xfedcba9876543210ull && hw.msr==0x10);
+    CHECK(hw.faults==5 && hw.emulated==2);
     RemoveVectoredExceptionHandler(handler);
+    VirtualFree((void*)(uintptr_t)thunk,0,MEM_RELEASE);
 }
 
 int main(void)
