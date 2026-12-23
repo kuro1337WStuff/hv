@@ -32,7 +32,7 @@ static int failures, quiet;
 
 /* ---- the machine ---- */
 
-enum { Registers=64 };
+enum { Registers=256 };
 static struct { uint32_t msr; uint64_t value; } machine[Registers];
 static unsigned registers;
 static uint32_t faulting;       /**< this MSR faults, read and write */
@@ -116,6 +116,13 @@ static const struct { uint32_t msr; unsigned exits; } expected[]={
     {0x0000003bu,3},                                     /* TSC_ADJUST, PPR p. 121 */
     {0x200,2},{0x201,2},{0x202,2},{0x203,2},{0x204,2},{0x205,2},{0x206,2},{0x207,2},
     {0x208,2},{0x209,2},{0x20a,2},{0x20b,2},{0x20c,2},{0x20d,2},{0x20e,2},{0x20f,2}, /* variable MTRRs, p. 1219 */
+    /* MTRRcap may report more (p. 689): up to the 32 pairs the map records. */
+    {0x210,2},{0x211,2},{0x212,2},{0x213,2},{0x214,2},{0x215,2},{0x216,2},{0x217,2},
+    {0x218,2},{0x219,2},{0x21a,2},{0x21b,2},{0x21c,2},{0x21d,2},{0x21e,2},{0x21f,2},
+    {0x220,2},{0x221,2},{0x222,2},{0x223,2},{0x224,2},{0x225,2},{0x226,2},{0x227,2},
+    {0x228,2},{0x229,2},{0x22a,2},{0x22b,2},{0x22c,2},{0x22d,2},{0x22e,2},{0x22f,2},
+    {0x230,2},{0x231,2},{0x232,2},{0x233,2},{0x234,2},{0x235,2},{0x236,2},{0x237,2},
+    {0x238,2},{0x239,2},{0x23a,2},{0x23b,2},{0x23c,2},{0x23d,2},{0x23e,2},{0x23f,2},
     {0x250,2},{0x258,2},{0x259,2},                       /* fixed MTRRs 64K and 16K, p. 1220 */
     {0x268,2},{0x269,2},{0x26a,2},{0x26b,2},{0x26c,2},{0x26d,2},{0x26e,2},{0x26f,2}, /* fixed 4K */
     {0x2ff,2},                                           /* MTRRdefType, p. 1220 */
@@ -125,6 +132,7 @@ static const struct { uint32_t msr; unsigned exits; } expected[]={
     {0xc0010010u,2},                                     /* SYSCFG, p. 1224 */
     {0xc0010016u,2},{0xc0010017u,2},{0xc0010018u,2},{0xc0010019u,2}, /* IORRs, p. 1224 */
     {0xc001001au,2},{0xc001001du,2},                     /* TOP_MEM, TOP_MEM2, p. 1224 */
+    {0xc0010112u,2},{0xc0010113u,2},                     /* SMM_ADDR, SMM_MASK, p. 1224 */
     {0xc0010020u,2},                                     /* microcode, PPR p. 206 */
     {0xc0010064u,2},                                     /* P0 definition, PPR p. 212 */
     {0xc0010114u,3},{0xc0010117u,3},{0xc0010118u,3},     /* VM_CR, VM_HSAVE_PA, SVM_KEY, p. 1224 */
@@ -329,7 +337,7 @@ static void each_bit(uint32_t msr, uint64_t refuses, IpMsrResult want)
 static void check_memory_types(void)
 {
     start(0,0,0);
-    for (uint32_t msr=0x200;msr<0x210;msr+=2) {
+    for (uint32_t msr=0x200;msr<0x240;msr+=2) {
         /* p. 686: base 63:52 and 11:8 and the type in 7:0; mask 63:52 and 10:0.
          * p. 682: types 0, 1, 4, 5, 6. */
         each_bit(msr,0xfff0000000000ffaull,IpMsrMtrr);
@@ -353,6 +361,9 @@ static void check_memory_types(void)
     /* pp. 699-701: the reserved bits of these are ignored. */
     static const uint32_t ignore[]={0xc0010016u,0xc0010017u,0xc0010018u,0xc0010019u,0xc001001au,0xc001001du};
     for (unsigned i=0;i<sizeof ignore/sizeof ignore[0];++i) each_bit(ignore[i],0,IpMsrMtrr);
+    /* p. 797: the reserved bits of SMM_ADDR and SMM_MASK read as zero. */
+    each_bit(0xc0010112u,0,IpMsrMtrr);
+    each_bit(0xc0010113u,0,IpMsrMtrr);
     CHECK(!reads && !writes);
 }
 
@@ -442,7 +453,7 @@ static void check_unlisted(void)
  * out, and no read ever writes. */
 static void check_reads_never_write(void)
 {
-    static const uint32_t write_only[]={0x1b,0x200,0x2ff,0xc0010010u,0xc0010020u,0xc0010064u};
+    static const uint32_t write_only[]={0x1b,0x200,0x2ff,0xc0010010u,0xc0010020u,0xc0010064u,0xc0010112u,0xc0010113u};
     for (unsigned i=0;i<sizeof write_only/sizeof write_only[0];++i) {
         start(0,0,0); *held(write_only[i])=0xc06;
         CHECK(rd(write_only[i])==IpMsrNext && value==0xc06 && !writes && *held(write_only[i])==0xc06);
