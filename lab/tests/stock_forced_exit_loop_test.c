@@ -591,7 +591,8 @@ static int check_lost(void)
     static const struct { unsigned lost, waits, exits, lines; HarnessExit script[6]; } rows[]={
         { 0,0,6,0, { TOOK, TOOK, TOOK, TOOK, TOOK, TOOK } },
         { 1,1,5,1, { TOOK, TOOK, PAST(dropped_by_platform), TOOK, TOOK, TOOK } },
-        { 3,3,3,2, { TOOK, TOOK, TOOK, PAST(dropped_by_platform), PAST(dropped_by_platform), PAST(dropped_by_platform) } },
+        /* waited for twice, then only looked for */
+        { 3,2,3,2, { TOOK, TOOK, TOOK, PAST(dropped_by_platform), PAST(dropped_by_platform), PAST(dropped_by_platform) } },
         { 0,1,5,0, { TOOK, TOOK, PAST(posted_later), TOOK, TOOK, TOOK } },
         { 0,0,5,0, { TOOK, TOOK, PAST(on_its_way), TOOK, TOOK, TOOK } },
         /* taken as the spurious vector: the count is spent and armed again, not lost */

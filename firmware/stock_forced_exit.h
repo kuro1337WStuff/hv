@@ -327,12 +327,16 @@ static inline int stock_fexit_requested(const StockFexit *s)
  *  - a request that comes later than the count shows 0. The manual does not
  *    say how soon it follows, and an outer hypervisor may post it later. It is
  *    waited for, at most STOCK_FEXIT_WAIT_UNITS, with the guest standing
- *    still; `waits` counts these;
+ *    still; `waits` counts these. After StockFexitNows losses the board looks
+ *    once and does not wait: a guest whose timer is dead would otherwise stand
+ *    still that long at each of its ticks;
  *  - a timer the HLT handler has stopped, an interrupt already taken, or the
  *    spurious vector taken in its place (stock_handle_intr): `armed` is 0.
  * What is missed: the end of a slice before its deadline (it is noticed when
  * the deadline has passed), and a loss while an earlier request of the same
- * vector still waits, because IRR has one bit for both.
+ * vector still waits, because IRR has one bit for both. Two failures are no
+ * loss by this rule and leave `lost` at 0: a count that stands above 0, and a
+ * request that is there but never ends the guest's run. `maxlate` shows them.
  * A lost count is spent, so the next entry arms again. Should its interrupt
  * come after all, it is counted as stale or early as well.
  * @param now the board's time sampled at this exit, ns.
@@ -342,13 +346,15 @@ static inline int stock_fexit_lost(StockFexit *s, uint64_t now)
     if (!s->armed || now <= s->armed) return 0;
     void *c = s->ops->context;
     if (s->ops->read(c, StockFexitCurrentCount) || stock_fexit_requested(s)) return 0;
-    ++s->waits;
-    const uint64_t from = s->ops->clock(c);
-    for (uint64_t polls = 0; polls < STOCK_FEXIT_POLLS; ++polls) {
-        /* Read before the look and judged behind it, as in the self-test. */
-        const uint64_t at = s->ops->clock(c);
-        if (stock_fexit_requested(s)) return 0;
-        if (at - from >= STOCK_FEXIT_WAIT_UNITS) break;
+    if (s->lost < StockFexitNows) {
+        ++s->waits;
+        const uint64_t from = s->ops->clock(c);
+        for (uint64_t polls = 0; polls < STOCK_FEXIT_POLLS; ++polls) {
+            /* Read before the look and judged behind it, as in the self-test. */
+            const uint64_t at = s->ops->clock(c);
+            if (stock_fexit_requested(s)) return 0;
+            if (at - from >= STOCK_FEXIT_WAIT_UNITS) break;
+        }
     }
     ++s->lost;
     s->armed = 0;
