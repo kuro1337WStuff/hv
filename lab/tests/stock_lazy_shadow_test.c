@@ -492,11 +492,14 @@ static int run(void)
           for (unsigned store=0;store<2;++store) {
               npf(store?WRITE_FAULT:EXEC_FAULT,page,rip,FALSE,0);
               FIELD(UINT64,Flags)=0x346; FIELD(UINT8,0x4cb)=from[i].cpl; FIELD(UINT16,Cs+2)=from[i].cs;
+              FIELD(UINT64,Dr7)=0xb30405; /* two data breakpoints: the restarted access meets them */
               CHECK(!strcmp(exit_and_enter(),store?"lazy write":"lazy exec"));
               CHECK(store ? writable(page) && executable(page) : admitted(page));
               CHECK(restarts(rip,FALSE) && FIELD(UINT64,Flags)==0x346 && FIELD(UINT64,Dr6)==dr6);
+              CHECK(FIELD(UINT64,Dr7)==0xb30405);
           }
       }
+      FIELD(UINT64,Dr7)=0x400;
       FIELD(UINT8,0x4cb)=0; FIELD(UINT16,Cs+2)=0x29b; }
 
     /* ---- What stays a stop. Each is tried on a page never fetched from
