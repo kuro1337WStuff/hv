@@ -1674,6 +1674,21 @@ class TestHvbenchResults(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"serial log has stop markers: \['HV:SMP:STOP:SILENT="):
             results.validate(hv, path, 'synthetic')
 
+    def test_a_run_that_ended_in_a_reset_or_a_power_off_is_refused(self):
+        hv, serial = COHORT_TIMING[0]
+        text = Path(serial).read_text(encoding='utf-8')
+        path = Path(self.tmp.name) / 'ended.txt'
+        for line in ('HV:STOCK:FIRMWARE:GUEST RESET CF9', 'HV:STOCK:RESET:HOW=CF9', 'HV:STOCK:POWEROFF',
+                     'HV:STOCK:FAIL:MACHINE RESET'):
+            with self.subTest(line=line):
+                path.write_text(text + line + '\r\n', encoding='utf-8', newline='')
+                with self.assertRaisesRegex(ValueError, re.escape(f"serial log has stop markers: ['{line}']")):
+                    results.validate(hv, path, 'synthetic')
+        # the boot option of the start, printed or missing, ends nothing
+        for value in ('0000000000000003', 'NONE'):
+            path.write_text(f'HV:STOCK:BOOTCURRENT={value}\r\n' + text, encoding='utf-8', newline='')
+            self.assertEqual(results.validate(hv, path, 'synthetic')['summary']['result'], 'VALID')
+
     def test_two_tables_of_one_mark_in_a_serial_log_are_refused(self):
         def table(text, mark):
             start = text.index('HV:XPROF:BEGIN')
