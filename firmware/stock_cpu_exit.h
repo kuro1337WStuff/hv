@@ -313,9 +313,10 @@ static inline StockExitResult stock_exit_msr(UINT8 *vmcb, UINT64 frame[14], Stoc
  *   refused like any other CR code.
  * - CR4 write 14h: pre-effect. A change inside STOCK_CPU_CR4 is stored and
  *   flushes the TLB. The host CR4 is not loaded. #GP(0) with `HV:CR4:GP`,
- *   as on a processor with the CPUID shown: a reserved bit, the bit of a
- *   feature it lacks (vol. 2 pp. 509-510; vol. 3 p. 1753), and PAE cleared
- *   under long mode (Table 14-5, p. 975). A processor checks before the
+ *   as on a processor with the CPUID shown: a reserved bit (vol. 2 p. 510;
+ *   vol. 3 p. 1753), the bit of a feature it lacks (stated for UMIP alone,
+ *   vol. 2 p. 637, and taken for the others), and PAE cleared under long
+ *   mode (Table 14-5, p. 975). A processor checks before the
  *   intercept (Table 15-7), but against its own features, not the ones
  *   shown. TSD and PCE are legal there and stop.
  * Any other CR code reaching here was not requested by the policy and is
