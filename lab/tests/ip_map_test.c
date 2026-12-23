@@ -748,6 +748,40 @@ static int changes(void)
     return 0;
 }
 
+/* A write that takes WB from the hidden ranges is refused, one beside them is not. */
+static int own_type(void)
+{
+    IpMapCpu a, c;
+    registers(&cpu_a.m,Desk,40,1);
+    OK(build(&cpu_a,plain,0));
+    OK(tell(&a,&cpu_a.m));
+    const IpMapHidden low=w.hidden[0], block=w.hidden[1];
+    const uint64_t page=field_of(&cpu_a.m)|0x800; /* a mask for 4 KiB */
+    const struct { uint32_t msr; uint64_t base, mask; const char *why; } row[]={
+        {0x20a,block.start|UC,page,"MTRR OVER BLOCK"},
+        {0x20a,(block.start+block.bytes-4*KIB)|UC,page,"MTRR OVER BLOCK"},
+        {0x20a,(block.start+4*KIB)|WT,page,"MTRR OVER BLOCK"},
+        {0x20a,(block.start+4*KIB)|WC,page,"MTRR OVER BLOCK"}, /* over WB: undefined */
+        {0x20a,(block.start+4*KIB)|WB,page,NULL},
+        {0x20a,(block.start+4*KIB)|UC,page&~0x800ull,NULL},    /* not valid */
+        {0x20a,(block.start-4*KIB)|UC,page,NULL},
+        {0x20a,(block.start+block.bytes)|UC,page,NULL},
+    };
+    CHECK(low.start==0x9000 && !ip_map_own_type(&w.map,&a));
+    for (unsigned i=0;i<sizeof row/sizeof row[0];++i) {
+        c=a;
+        ip_map_cpu_set(&c,row[i].msr,row[i].base); ip_map_cpu_set(&c,row[i].msr+1,row[i].mask);
+        const char *why=ip_map_own_type(&w.map,&c);
+        CHECK(row[i].why ? is(why,row[i].why) : !why);
+    }
+    c=a; ip_map_cpu_set(&c,0x2ff,0x400); CHECK(is(ip_map_own_type(&w.map,&c),"MTRR OFF"));
+    /* The low page lies in the first field of the first fixed range. */
+    c=a; ip_map_cpu_set(&c,0x250,0x1e1e1e1e1e1e1e18ull); CHECK(is(ip_map_own_type(&w.map,&c),"MTRR OVER BLOCK"));
+    ip_map_cpu_set(&c,0x2ff,0x800); CHECK(!ip_map_own_type(&w.map,&c)); /* FE clear: the variable range counts */
+    c=a; ip_map_cpu_set(&c,0x250,0x1e1e1e1e1e1e181eull); CHECK(!ip_map_own_type(&w.map,&c));
+    return 0;
+}
+
 /* Two threads of a core with one set of MTRRs (PPR pp. 43, 126). One moves a range, the
  * other then makes it smaller. With its old record the second fits a set that never
  * exists; with a record read again, as the header asks, the one that does. */
@@ -1115,7 +1149,7 @@ static int random_machines(void)
 int main(void)
 {
     static const struct { const char *name; int (*run)(void); } part[]={
-        {"sizes",sizes},{"machines",machines},{"positions",positions},{"changes",changes},{"threads",threads},{"traps",traps},
+        {"sizes",sizes},{"machines",machines},{"positions",positions},{"changes",changes},{"own type",own_type},{"threads",threads},{"traps",traps},
         {"checked",checked},{"hidden ranges",hidden_ranges},{"holes",holes},{"cost",cost},
         {"memory types",memory_types},{"random machines",random_machines}};
     for (unsigned i=0;i<sizeof part/sizeof part[0];++i)

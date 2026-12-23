@@ -17,7 +17,9 @@
  *                bench tools count boots by it
  *   HV:IP:MSRGP  an MSR access of the guest ended in #GP; the first 32 of them
  *   HV:IP:EXITS  the number of exits is a power of two, from 4096 on: where the guest is
- *   HV:IP:EXIT, HV:IP:KERNEL, HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT
+ *   HV:IP:EXIT, HV:IP:KERNEL
+ *   HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT
+ *                what the guest did there; the first 32 of them together
  *   HV:IP:STOP=<name>, HV:IP:AT and HV:IP:REGS, HV:STOCK:STOP:<name>
  * The last one is the line on which the bench tools end a run. No stop line is ever
  * left out. A minute later the hypervisor resets the machine, if its firmware says how. */
@@ -71,6 +73,7 @@ typedef struct {
     uint8_t left, kernel;          /**< boot services have ended; EFER was written after */
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
     uint8_t refused;               /**< HV:IP:MSRGP lines so far */
+    uint8_t told;                  /**< lines so far of the four that ip_tell() counts */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -231,6 +234,7 @@ static uint64_t ip_answer(const IpHv *hv, uint64_t what)
     case IpAskCs: return l->cs;
     case IpAskSs: return l->ss;
     case IpAskDs: return l->ds;
+    case IpAskMapTables: return hv->map.pool.used;
     default: return 0;
     }
 }
@@ -289,6 +293,15 @@ static int ip_exit_wire(IpHv *hv, IpBank *b)
 #endif
 }
 
+/** A line about something that the guest may do as often as it likes, with one counter for
+ * all of them: a line takes the UART milliseconds, and the guest waits for it. */
+static void ip_tell(IpHv *hv, const char *name, uint64_t value)
+{
+    if (hv->told == 32) return;
+    ++hv->told;
+    ip_field(name, value); ip_out("\r\n");
+}
+
 /** #GP(0) for an MSR access. The first ones get a line: a guest that did not expect the
  * fault ends without saying where.
  * @param value of a write; a read has none. */
@@ -307,13 +320,15 @@ static const char *ip_refuse_msr(IpHv *hv, uint32_t msr, int write, uint64_t val
  * something else there: reserved bits of SMM_ADDR and SMM_MASK read as zero (p. 797), and
  * a model may ignore the write, as Family 1Ah Model 44h does for these two while
  * HWCR.SmmLock is set (PPR 57896 Rev. 3.00, pp. 27, 204, 213-214). The map follows what
- * the register holds, whatever the reason. */
+ * the register holds, whatever the reason. A value that takes WB from the hypervisor's own
+ * memory stops the machine before it is written. */
 static const char *ip_exit_mtrr(IpHv *hv, uint32_t msr, uint64_t value, uint64_t next)
 {
     IpMapCpu c;
     BOOLEAN flush = FALSE;
     ip_map_read(&c, hv->fn80000001_edx, hv->fn80000008_eax, hv->fn8000001f_ebx);
     const char *why = ip_map_write(&hv->map, &c, msr, value, &flush);
+    if (!why) why = ip_map_own_type(&hv->map, &c);
     if (why) return why;
     const int faulted = ip_msr_write(msr, value);
     uint64_t held = value;
@@ -357,7 +372,7 @@ static const char *ip_exit_msr(IpHv *hv, IpBank *b, uint64_t next)
         const uint64_t page = value & UINT64_C(0x000ffffffffff000);
         if (page - hv->block < hv->bytes || page == hv->low) return "APIC BASE IN BLOCK";
         if (ip_msr_write(msr, value)) return ip_refuse_msr(hv, msr, 1, value);
-        ip_field("HV:IP:APICBASE=", value); ip_out("\r\n");
+        ip_tell(hv, "HV:IP:APICBASE=", value);
         return ip_done(hv, next);
     }
     case IpMsrIcr:
@@ -368,10 +383,10 @@ static const char *ip_exit_msr(IpHv *hv, IpBank *b, uint64_t next)
     case IpMsrMtrr:
         return ip_exit_mtrr(hv, msr, value, next);
     case IpMsrMicrocode:
-        ip_field("HV:IP:MICROCODE:DROPPED=", value); ip_out("\r\n");
+        ip_tell(hv, "HV:IP:MICROCODE:DROPPED=", value);
         return ip_done(hv, next);
     case IpMsrPState:
-        ip_field("HV:IP:P0:WRITTEN=", value); ip_out("\r\n");
+        ip_tell(hv, "HV:IP:P0:WRITTEN=", value);
         return ip_done(hv, next);
     }
     return "MSR RESULT";
@@ -407,7 +422,7 @@ static const char *ip_exit_one(IpHv *hv)
     case IpSvmUd: return ip_exit_fault(v, IP_EVENT_UD);
     case IpSvmNop: return ip_done(hv, next);
     case IpSvmSkinit:
-        ip_field("HV:IP:SKINIT:RIP=", ip_vmcb64(v, 0x578)); ip_out("\r\n");
+        ip_tell(hv, "HV:IP:SKINIT:RIP=", ip_vmcb64(v, 0x578));
         return ip_exit_fault(v, IP_EVENT_UD);
     case IpSvmNone: break;
     }

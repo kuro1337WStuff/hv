@@ -26,8 +26,9 @@ extern void fx_gates(void), fx_back(void), fx_halt(void);
 extern int fx_try(void (*op)(void));
 extern void fx_vmrun(void), fx_vmload(void), fx_vmsave(void), fx_clgi(void), fx_stgi(void), fx_skinit(void),
     fx_invlpga(void), fx_vmmcall(void), fx_invd(void), fx_svme(void);
+extern void fx_ask(void), fx_vector(const uint8_t in[768], uint8_t out[768], uint64_t avx);
 extern uint64_t fx_bank(const uint64_t in[48], uint64_t out[48]);
-__declspec(noreturn) extern void fx_shutdown(void);
+__declspec(noreturn) extern void fx_shutdown(uint64_t mark);
 __declspec(noreturn) extern void fx_switch(uint64_t cr3, const void *gdtr, const void *idtr, uint64_t stack,
                                            void (*then)(void));
 
@@ -35,6 +36,7 @@ enum { FxTimer = 0x40, FxSpurious = 0xff, FxStack = 0x8000 };
 static EFI_BOOT_SERVICES *bs;
 static uint64_t image, image_end, tables, tables_end;
 static uint64_t block, block_bytes, low_page;
+static uint64_t area; /* 2 MiB of the fixture's memory, mapped by 4 KiB pages */
 static IpPmTimer timer;
 static uint64_t gdt[IpGdtBytes / 8], idt[512];
 __declspec(align(16)) static uint8_t stack[FxStack];
@@ -171,6 +173,114 @@ static void check_bank(void)
     ip_say("IP:FIXTURE:BANK:PASS\r\n");
 }
 
+static void compare(const char *stop_name, unsigned which, uint64_t before, uint64_t after)
+{
+    if (before == after) return;
+    field("IP:FIXTURE:STATE:WHICH=", which); field(":BEFORE=", before); field(":AFTER=", after); ip_say("\r\n");
+    stop(stop_name);
+}
+
+/** What VMRUN does not switch, over exits: FS, GS and the system call MSRs, which VMSAVE and
+ * VMLOAD carry (p. 990), and CR2, DR0 to DR3, x87 and the vector registers, which the
+ * hypervisor has to leave alone or put back. No breakpoint is enabled in DR7. */
+static void check_state(void)
+{
+    static const uint32_t msr[] = {0xc0000100u, 0xc0000101u, 0xc0000102u, 0xc0000081u, 0xc0000082u, 0xc0000083u,
+                                   0xc0000084u, 0x174, 0x175, 0x176};
+    enum { Msrs = sizeof msr / sizeof msr[0] };
+    __declspec(align(16)) static uint8_t in[768], out[768];
+    uint64_t old[Msrs];
+    int r[4];
+    for (unsigned i = 0; i < Msrs; ++i) {
+        old[i] = __readmsr(msr[i]);
+        __writemsr(msr[i], 0x1230 + 0x11 * i); /* fits the narrowest of them */
+    }
+    __writedr(0, 0x10000); __writedr(1, 0x20000); __writedr(2, 0x30000); __writedr(3, 0x40000);
+    __writecr2(0x5a5a5000);
+    for (unsigned i = 0; i < 100; ++i) (void)ask(IpAskExits);
+    compare("FIXTURE STATE", 0x20, 0x5a5a5000, __readcr2());
+    compare("FIXTURE STATE", 0x30, 0x10000, __readdr(0));
+    compare("FIXTURE STATE", 0x31, 0x20000, __readdr(1));
+    compare("FIXTURE STATE", 0x32, 0x30000, __readdr(2));
+    compare("FIXTURE STATE", 0x33, 0x40000, __readdr(3));
+    for (unsigned i = 0; i < Msrs; ++i) {
+        compare("FIXTURE STATE", i, 0x1230 + 0x11 * i, __readmsr(msr[i]));
+        __writemsr(msr[i], old[i]);
+    }
+    __writedr(0, 0); __writedr(1, 0); __writedr(2, 0); __writedr(3, 0);
+
+    __cpuid(r, 1);
+    const int avx = (r[2] >> 26 & 5) == 5; /* XSAVE and AVX */
+    const uint64_t cr4 = __readcr4();
+    uint64_t xcr0 = 0;
+    for (unsigned i = 0; i < sizeof in; ++i) in[i] = i < 32 ? 0 : (uint8_t)(pattern(i) >> 32);
+    in[0] = 0x7f; in[1] = 0x03; in[4] = 0xff; in[24] = 0x80; in[25] = 0x5f; /* FCW; all valid; MXCSR rounds up */
+    if (avx) {
+        __writecr4(cr4 | 1u << 18);
+        xcr0 = _xgetbv(0);
+        _xsetbv(0, xcr0 | 7);
+    }
+    fx_vector(in, out, (uint64_t)avx);
+    if (avx) {
+        _xsetbv(0, xcr0);
+        __writecr4(cr4);
+    }
+    for (unsigned i = 0; i < sizeof in; ++i) {
+        /* Not state: what lies behind MXCSR and behind each x87 register, and bytes 416 to 511. */
+        if ((i > 4 && i < 24) || (i > 27 && i < 32) || (i >= 32 && i < 160 && (i & 15) > 9) || (i >= 416 && i < 512)) continue;
+        if (i >= 512 && !avx) break;
+        compare("FIXTURE STATE", 0x1000 + i, in[i], out[i]);
+    }
+    field("IP:FIXTURE:STATE:AVX=", (uint64_t)avx); ip_say("\r\n");
+}
+
+static void check_area(void)
+{
+    for (uint64_t at = area; at < area + 0x8000; at += 8)
+        if (*(const volatile uint64_t *)at != pattern(at)) {
+            field("IP:FIXTURE:MTRR:AT=", at); ip_say("\r\n");
+            stop("FIXTURE MTRR MEMORY");
+        }
+}
+/** With the caches off (p. 691 asks for one CR0.CD everywhere; here there is one processor). */
+static void write_pair(uint32_t pair, uint64_t base, uint64_t mask)
+{
+    const uint64_t cr0 = __readcr0();
+    __writecr0(cr0 | 1u << 30);
+    __wbinvd();
+    __writemsr(0x201 + 2 * pair, 0); /* not valid while the base changes */
+    __writemsr(0x200 + 2 * pair, base);
+    __writemsr(0x201 + 2 * pair, mask);
+    __wbinvd();
+    __writecr3(__readcr3());
+    __writecr0(cr0);
+    if (__readmsr(0x200 + 2 * pair) != base || __readmsr(0x201 + 2 * pair) != mask) stop("FIXTURE MTRR VALUE");
+}
+/** One page becomes UC inside 2 MiB that had one type. The hypervisor has to split its leaf
+ * before the write counts (p. 690), and the memory has to be the same through the new
+ * translation, with the page UC and after it is as before. */
+static void check_mtrr(void)
+{
+    int r[4];
+    uint32_t pair = 0;
+    const uint32_t pairs = (uint32_t)__readmsr(0xfe) & 0xff;
+    while (pair < pairs && (__readmsr(0x201 + 2 * pair) & 0x800)) ++pair;
+    if (pair == pairs) stop("FIXTURE NO FREE MTRR");
+    __cpuid(r, (int)0x80000008u);
+    const uint64_t base = __readmsr(0x200 + 2 * pair), mask = __readmsr(0x201 + 2 * pair);
+    const uint64_t field_bits = ((UINT64_C(1) << (r[0] & 0xff)) - 1) & ~UINT64_C(0xfff);
+    for (uint64_t at = area; at < area + 0x8000; at += 0x1000) fill_page(at);
+    const uint64_t before = ask(IpAskMapTables);
+    write_pair(pair, HV_FAULT_IP == 9 ? block : area + 0x3000, field_bits | 0x800);
+    const uint64_t after = ask(IpAskMapTables);
+    if (after <= before) stop("FIXTURE MTRR MAP");
+    check_area();
+    fill_page(area + 0x3000);
+    write_pair(pair, base, mask);
+    check_area();
+    field("IP:FIXTURE:MTRR:PAIR=", pair); field(":TABLES=", before); field(":SPLIT=", after); ip_say("\r\n");
+}
+
 /** The hypervisor's clock against the PM timer over half a second. Each of the two
  * readings lies between two of the timer, so an interruption widens the bound and never
  * gives a wrong verdict. Allowed beyond it: one part in a thousand. */
@@ -297,13 +407,14 @@ static void overwrite(void)
     field("IP:FIXTURE:OVERWRITTEN:PAGES=", pages); ip_say("\r\n");
 }
 
+static int small_pages(uint64_t at) { return at < 0x200000 || at - area < 0x200000; }
 /** Map [0, top) to itself: 4 KiB pages below 2 MiB, where the fixed MTRRs give more than
- * one memory type, then 2 MiB pages. */
+ * one memory type, and in `area`, where check_mtrr() does; else 2 MiB pages. */
 static void map_all(uint64_t *pool, uint64_t top)
 {
     uint64_t used = 1;
-    for (uint64_t at = 0; at < top; at += at < 0x200000 ? 0x1000 : 0x200000) {
-        const unsigned leaf = at < 0x200000 ? 12 : 21;
+    for (uint64_t at = 0; at < top; at += small_pages(at) ? 0x1000 : 0x200000) {
+        const unsigned leaf = small_pages(at) ? 12 : 21;
         uint64_t *table = pool;
         for (unsigned shift = 39; shift > leaf; shift -= 9) {
             uint64_t *slot = &table[at >> shift & 511];
@@ -326,7 +437,11 @@ static void alone(void)
 {
 #if HV_FAULT_IP == 7
     ip_say("IP:FIXTURE:SHUTDOWN\r\n");
-    fx_shutdown();
+    fx_shutdown(0);
+#elif HV_FAULT_IP == 8
+    const int vector = fx_try(fx_ask);
+    if (vector != 6) stop("FIXTURE CALLS OPEN");
+    fx_shutdown((uint64_t)vector); /* the only way left to say something */
 #else
     /* A global translation of the firmware may be read-only: MOV CR3 has kept it. */
     const uint64_t cr4 = __readcr4();
@@ -338,6 +453,8 @@ static void alone(void)
     check_timer();
     check_bank();
     check_clock();
+    check_state();
+    check_mtrr();
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
     stop("FIXTURE DONE");
 #endif
@@ -392,10 +509,11 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
         if (d->Type >= EfiLoaderCode && d->Type <= EfiConventionalMemory && end > top) top = end;
     }
     if (timer.memory && timer.address >= top) stop("FIXTURE PM TIMER");
-    const UINTN pages = (UINTN)(4 + (top >> 39) + (top >> 30));
+    const UINTN own = (UINTN)(5 + (top >> 39) + (top >> 30)), pages = own + 1024;
     if (bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &pool) != EFI_SUCCESS) stop("FIXTURE MEMORY");
     tables = pool;
     tables_end = pool + (pages << 12);
+    area = (pool + (own << 12) + 0x1fffff) & ~UINT64_C(0x1fffff);
     __stosq((unsigned long long *)pool, 0, pages * 512);
     map_all((uint64_t *)pool, top);
     ip_gdt_build(gdt, 0);
@@ -403,7 +521,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     gdtr[0] = sizeof gdt - 1; gdtr[1] = 0; ip_put64(gdtr + 2, (uint64_t)gdt);
     idtr[0] = 0xff; idtr[1] = 0x0f; ip_put64(idtr + 2, (uint64_t)idt);
 
-    ip_call(IpCallKeep, 0, 0, 0, 0);
+    if (HV_FAULT_IP != 8) ip_call(IpCallKeep, 0, 0, 0, 0);
     /* A notification may change the map, so a refused call is made again with a new key. */
     unsigned tries = 0;
     do {
@@ -412,6 +530,6 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     } while (status != EFI_SUCCESS && ++tries < 4);
     if (status != EFI_SUCCESS) stop("FIXTURE EXIT");
     _disable();
-    check_registers("LEFT", 1);
+    if (HV_FAULT_IP != 8) check_registers("LEFT", 1);
     fx_switch(pool, gdtr, idtr, (uint64_t)stack + FxStack, alone);
 }

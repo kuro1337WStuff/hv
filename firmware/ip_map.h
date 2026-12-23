@@ -531,6 +531,22 @@ static inline const char *ip_map_write(IpMap *map, IpMapCpu *c, UINT32 msr, UINT
     return why;
 }
 
+/** Is every hidden range still WB memory with these values? The VMCB "should be mapped as
+ * writeback (WB) memory" (p. 985), and it lies in one. The loader has asked the same
+ * before the first entry; this is for a guest that writes a register afterwards.
+ * @param c the record with the new value, before the WRMSR.
+ * @return NULL; "MTRR OFF" if E is clear, for then all is UC (p. 688); "MTRR OVER BLOCK"
+ *         if a range or the default type gives a hidden page another type. */
+static inline const char *ip_map_own_type(const IpMap *map, const IpMapCpu *c)
+{
+    if (!c->mtrr.enabled) return "MTRR OFF";
+    for (UINT32 i=0;i<map->hiddens;++i)
+        for (UINT64 at=0;at<map->hidden[i].bytes;at+=0x1000)
+            /* bits 4:3 of a fixed range are RdMem and WrMem (p. 696) */
+            if ((stock_mtrr_type(&c->mtrr,map->hidden[i].start+at)&7)!=StockMtrrWb) return "MTRR OVER BLOCK";
+    return NULL;
+}
+
 /** The entry of the 4 KiB leaf at gpa. Larger leaves on the way are split. */
 static inline const char *ip_map_leaf(IpMap *map, UINT64 gpa, UINT64 **slot, BOOLEAN *flush)
 {
