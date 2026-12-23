@@ -301,6 +301,36 @@ static inline void stock_trace_port(uint32_t port, int input, uint32_t value)
     }
 }
 #endif
+/** One byte at ports 70h to 77h.
+ * 74h and 75h are 70h and 71h. 72h and 76h, 73h and 77h are the index and the
+ * data of the upper bank when it is on, else 70h and 71h too (ICH9 data sheet
+ * 316972-004, table 13-6, physical p. 479). It is off from reset (RC, RCRB
+ * +3400h, physical p. 383). At every alias the index reads back without bit 7.
+ * A read of a locked byte gives 0: the sheet promises no value.
+ * @return One on completion; zero without a clock source or a DRAM owner. */
+static inline int stock_rtc_port(StockPeiPorts *board, uint16_t port, int input, uint8_t *value)
+{
+    Q35LowRam *const ram = board->ram;
+    const uint8_t index = ram->cmos_address & 0x7f, conf = board->pci.rtc_conf;
+    if ((port & 2) && (conf & Q35RtcUpperOn)) {
+        uint8_t *const at = port & 1 ? &ram->upper[ram->upper_address] : &ram->upper_address;
+        const int locked = (port & 1) && (conf & Q35RtcUpperLock) && ram->upper_address >> 3 == 7;
+        if (input) *value = locked ? 0 : *at;
+        else if (!locked) *at = (uint8_t)(port & 1 ? *value : *value & 0x7f);
+        return 1;
+    }
+    if (input && port > 0x71 && !(port & 1)) { *value = index; return 1; }
+    port = (uint16_t)(0x70 | (port & 1));
+    if (port == 0x71 && (conf & Q35RtcLowerLock) && index >> 3 == 7) { if (input) *value = 0; return 1; }
+    if (port == 0x71 && q35_rtc_owns(index)) {
+        if (!board->elapsed_ns) return 0;
+        const uint64_t now = board->elapsed_ns(board->clock_context);
+        if (input) *value = q35_rtc_read(ram, &board->rtc_edge_ns, index, now);
+        else q35_rtc_write(ram, &board->rtc_edge_ns, index, *value, now);
+        return 1;
+    }
+    return input ? q35_cmos_in8(ram, port, value) : q35_cmos_out8(ram, port, *value);
+}
 static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned bytes,
                                  int input, uint32_t *value)
 {
@@ -356,36 +386,19 @@ static inline int stock_pei_port(StockPeiPorts *board, uint16_t port, unsigned b
             return 1;
         }
     }
-    /* 74h and 75h are 70h and 71h. 72h and 76h, 73h and 77h are the index and
-     * the data of the upper bank when it is on, else 70h and 71h too (ICH9
-     * data sheet 316972-004, table 13-6, physical p. 479). It is off from
-     * reset (RC, RCRB +3400h, physical p. 383). At every alias the index
-     * reads back without bit 7. A read of a locked byte gives 0: the sheet
-     * promises no value. */
+    /* The clock's ports. A 16- or 32-bit access is one byte transfer after
+     * another to consecutive ports (ICH9 data sheet 316972-004, physical
+     * p. 127). One that leaves the range, or that has no clock source, is
+     * refused before its first byte. */
     if (port >= 0x70 && port <= 0x77) {
-        uint8_t data;
-        const uint8_t index = board->ram->cmos_address & 0x7f, conf = board->pci.rtc_conf;
-        if (bytes != 1) return 0;
-        if ((port & 2) && (conf & Q35RtcUpperOn)) {
-            uint8_t *const at = port & 1 ? &board->ram->upper[board->ram->upper_address] : &board->ram->upper_address;
-            const int locked = (port & 1) && (conf & Q35RtcUpperLock) && board->ram->upper_address >> 3 == 7;
-            if (input) *value = locked ? 0 : *at;
-            else if (!locked) *at = (uint8_t)(port & 1 ? *value : *value & 0x7f);
-            return 1;
+        uint32_t all = 0;
+        if (port+bytes > 0x78 || (bytes != 1 && !board->elapsed_ns)) return 0;
+        for (unsigned i=0; i<bytes; ++i) {
+            uint8_t byte = input ? 0 : (uint8_t)(*value >> (8*i));
+            if (!stock_rtc_port(board, (uint16_t)(port+i), input, &byte)) return 0;
+            all |= (uint32_t)byte << (8*i);
         }
-        if (input && port > 0x71 && !(port & 1)) { *value = index; return 1; }
-        port = (uint16_t)(0x70 | (port & 1));
-        if (port == 0x71 && (conf & Q35RtcLowerLock) && index >> 3 == 7) { if (input) *value = 0; return 1; }
-        if (port == 0x71 && q35_rtc_owns(index)) {
-            if (!board->elapsed_ns) return 0;
-            const uint64_t now = board->elapsed_ns(board->clock_context);
-            if (input) *value = q35_rtc_read(board->ram, &board->rtc_edge_ns, index, now);
-            else q35_rtc_write(board->ram, &board->rtc_edge_ns, index, (uint8_t)*value, now);
-            return 1;
-        }
-        if (!input) return q35_cmos_out8(board->ram, port, (uint8_t)*value);
-        if (!q35_cmos_in8(board->ram, port, &data)) return 0;
-        *value = data;
+        if (input) *value = all;
         return 1;
     }
     /* Minimal 8042 controller: report a passed POST status with empty input

@@ -385,15 +385,22 @@ static int flags_and_memory(void)
         out((uint16_t)(port+1),(uint8_t)port); CHECK(get(0x0e)==port); put(0x0e,0x5a);
         out(port,D); CHECK(in((uint16_t)(port+1))==0x80);
         out(port,0); CHECK(in((uint16_t)(port+1))==get(0));
-        uint32_t wide=0xcafef00d;
-        CHECK(!stock_pei_port(&board,port,2,1,&wide) && !stock_pei_port(&board,port,2,0,&wide) && wide==0xcafef00d);
     }
     CHECK(!upper_bank());
-    /* A wider access, and a board without a clock source: refused, nothing changed. */
-    uint32_t v=0xcafef00d;
+    /* A wider access is its bytes, the lowest port first: index, then data. */
+    uint32_t v=0x770e;
+    CHECK(stock_pei_port(&board,0x70,2,0,&v) && get(0x0e)==0x77);
+    CHECK(stock_pei_port(&board,0x70,2,1,&v) && v==0x770e);
+    v=0x34203312; CHECK(stock_pei_port(&board,0x70,4,0,&v) && get(0x12)==0x33 && get(0x20)==0x34);
+    out(0x70,0xa0); CHECK(stock_pei_port(&board,0x72,4,1,&v) && v==0x34203420);
+    out(0x70,0x12); v=0x2055; CHECK(stock_pei_port(&board,0x71,2,0,&v) && in(0x70)==0x20 && get(0x12)==0x55);
+    /* Out of the range, and a board without a clock source: refused, nothing changed. */
+    v=0xcafef00d;
+    out(0x70,0x12);
+    CHECK(!stock_pei_port(&board,0x77,2,0,&v) && !stock_pei_port(&board,0x75,4,1,&v) && v==0xcafef00d && in(0x71)==0x55);
     out(0x70,0);
-    CHECK(!stock_pei_port(&board,0x71,2,1,&v) && !stock_pei_port(&board,0x71,4,0,&v) && v==0xcafef00d);
     board.elapsed_ns=0; CHECK(!stock_pei_port(&board,0x71,1,1,&v) && v==0xcafef00d);
+    CHECK(!stock_pei_port(&board,0x70,2,0,&v) && v==0xcafef00d && ram.cmos_address==0);
     board.elapsed_ns=elapsed;
     /* Two boards have two clocks. */
     static Q35LowRam other;
