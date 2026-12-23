@@ -46,6 +46,12 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
+**Trials [305](trials/305.md) and [306 · Windows with the forced exit](trials/306.md).** Draft [#489](https://github.com/kuro1337WStuff/hv/pull/489) at `f991a31`. Windows with one vCPU computes for a minute and keeps its clock when the board ends its run at each timer deadline. Without the word, as on `main` today, the guest's performance counter goes backward: a computing guest gives the board no exit, and its clock interrupt waits. The word is off by default and refuses several vCPUs. One timer per processor comes next, then the word on by default.
+
+**[Trial 304 · INIT to a running and to a halted vCPU](trials/304.md).** Draft [#498](https://github.com/kuro1337WStuff/hv/pull/498) at `2385034`. The stress guest resets each other processor twice and starts it again; a vector from before the INIT is gone. Independent review is under way.
+
+**[Trial 308 · a faster host test runner](trials/308.md).** Draft [#508](https://github.com/kuro1337WStuff/hv/pull/508). The host tests take about a minute in place of four and a half.
+
 **[Trial 303 · firmware code admitted by content](trials/303.md).** Draft [#506](https://github.com/kuro1337WStuff/hv/pull/506) at `ddadf30`. It closes two gaps of `main`: the board compares the hash of the firmware's DXE core at one address only, and a failed comparison does not stop the run, with one processor as well. A changed core now stops with `DXE CORE CONTENT`. The independent review comes next, then the core at the address it has with several processors.
 
 **Trials [300](trials/300.md) and [302 · Windows on two and on four vCPUs](trials/302.md).** On an observation image of draft [#499](https://github.com/kuro1337WStuff/hv/pull/499) Windows starts its further processors, reaches its logon script and holds for up to 300 s without a stop. The image does not enforce the limits on start pages, and it runs the firmware's DXE core without comparing its hash. Three changes come before a board that Windows may use with several vCPUs: the check of the DXE core at any address, the rule for a nested fault that comes again (draft [#504](https://github.com/kuro1337WStuff/hv/pull/504)), and the limits on start pages.
