@@ -61,6 +61,7 @@ static inline void ip_uart_access(IpUart *u, unsigned reg, int in, uint8_t *byte
             u->thre = 1;
             if (!(u->mcr & 0x10)) return; /* out of the pin, to nobody */
             /* Loopback: "data that is transmitted is immediately received" (p. 23). */
+            /* The FIFO holds 16 bytes (p. 1). */
             if (u->count < (u->fifo ? 16 : 1)) u->rx[(u->first + u->count++) & 15] = value;
             else { /* overrun: a full FIFO keeps what it has, a single register is overwritten (p. 21) */
                 u->overrun = 1;

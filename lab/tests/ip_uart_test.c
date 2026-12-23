@@ -169,8 +169,8 @@ static int check_modem(void)
     out(Mcr,0x1a); CHECK(in(Msr)==0x99 && in(Msr)==0x90);   /* the delta bits, read once */
     out(Mcr,0x15); CHECK(in(Msr)==0x6b && in(Msr)==0x60);   /* RI began: no trailing edge */
     out(Mcr,0x11); CHECK(in(Msr)==0x24);                    /* RI ended: TERI */
-    out(Mcr,0x10); out(Mcr,0x11); CHECK(in(Msr)==0x22);     /* changes add up until read */
-    out(Mcr,0x1f); out(Mcr,0x1f); CHECK(in(Msr)==0xf9 && in(Msr)==0xf0);
+    out(Mcr,0x10); out(Mcr,0x12); CHECK(in(Msr)==0x13);     /* changes add up until read */
+    out(Mcr,0x1f); out(Mcr,0x1f); CHECK(in(Msr)==0xfa && in(Msr)==0xf0);
     out(Mcr,0x10); CHECK(in(Msr)==0x0f && in(Msr)==0x00);
     out(Mcr,0x1a); out(Mcr,0x0a); CHECK(in(Msr)==0x00);     /* out of loopback: nobody there */
     return 0;

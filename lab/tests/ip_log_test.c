@@ -156,7 +156,7 @@ static int check_gone(void)
     /* A transmitter that was stuck before it went is waited for again after. */
     busy=0xffffffffu; ip_log_text(&text,"e"); CHECK(text.stuck && !text.gone && text.lost==58);
     gone=1; busy=0; ip_log_text(&text,"f"); CHECK(text.gone && text.lost==59);
-    forget(); gone=0; busy_for=3; sent=0; early=0; memset(line,0,sizeof line);
+    forget(); gone=0; busy=busy_for=3; sent=0; early=0; memset(line,0,sizeof line);
     ip_log_text(&text,"g");
     CHECK(!strcmp(line,BACK("000000000000003B") "g") && !text.stuck && text.lost==59 && !early && !foreign);
     return 0;
