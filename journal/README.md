@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[355 · Hardware breakpoints inside Windows, on the merged commit](trials/355.md) — draft #526 at `72c7234`. Both boots as declared.** On one processor and on four, with the forced exit, the program sees the same stops as without the hypervisor.
+
 **[354 · First boots of the disk branch, stopped after an error in running the bench](trials/354.md) — draft #530 at `91d94f2`. Three of four fixture boots as declared; the Windows part does not count.** The fourth fixture boot was declared wrongly. The one Windows boot ran with the logon script of trial 353.
 
 **[353 · Windows sees the topology of the board](trials/353.md) — draft #539 at `9b33f03`. Four of five boots as declared.** Windows shows one processor with four cores. One kept boot was disturbed by trial 354.
