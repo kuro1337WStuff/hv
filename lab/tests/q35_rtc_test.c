@@ -328,6 +328,42 @@ static int no_date(void)
     return 0;
 }
 
+/* RC at RCRB +3400h: the upper bank at 72h/73h and 76h/77h, and the locks. */
+static int upper_bank(void)
+{
+    static StockXapic apic;
+    const uint64_t rc=UINT64_C(0xfed1f400);
+    uint32_t v=0;
+    #define RC_READS(want) (v=0xcafef00d, stock_pei_mmio(&board,&apic,rc,4,1,&v) && v==(want))
+    #define RC_WRITE(x)    (v=(x), stock_pei_mmio(&board,&apic,rc,4,0,&v))
+    v=0xcafef00d; CHECK(!stock_pei_mmio(&board,&apic,rc,4,1,&v) && v==0xcafef00d); /* the window is off */
+    board.pci.rcba=UINT32_C(0xfed1c001);
+    CHECK(RC_READS(0));
+    CHECK(!stock_pei_mmio(&board,&apic,rc,1,1,&v) && !stock_pei_mmio(&board,&apic,rc+4,4,1,&v));
+    put(0x39,0x11); put(0x20,0x22);
+    CHECK(RC_WRITE(0xffffffe7) && RC_READS(0x04)); /* reserved bits are not kept */
+    CHECK(get(0x20)==0x22);
+    out(0x72,0xa0); CHECK(in(0x72)==0x20 && in(0x76)==0x20 && in(0x73)==0 && in(0x70)==0x20);
+    out(0x73,0x33); out(0x76,0x39); out(0x77,0x44); out(0x72,0x0c); out(0x73,0x55);
+    CHECK(in(0x77)==0x55 && in(0x73)==0x55); /* memory, not register C */
+    CHECK(in(0x71)==0x22 && in(0x74)==0x20 && in(0x75)==0x22); /* the lower bank is as it was */
+    out(0x72,0x20); CHECK(in(0x73)==0x33);
+    CHECK(RC_WRITE(0) && in(0x73)==0x22 && in(0x72)==0x20); /* off: aliases again */
+    CHECK(RC_WRITE(0x04) && in(0x73)==0x33);                /* and the bank kept its bytes */
+    /* The locks: 38h to 3Fh of their bank, and no write takes them back. */
+    CHECK(RC_WRITE(0x14) && RC_WRITE(0x04) && RC_READS(0x14));
+    out(0x72,0x39); out(0x73,0x99); CHECK(in(0x73)==0 && board.ram->upper[0x39]==0x44);
+    out(0x72,0x37); out(0x73,0x66); CHECK(in(0x73)==0x66);
+    out(0x72,0x40); out(0x73,0x67); CHECK(in(0x73)==0x67);
+    CHECK(get(0x39)==0x11);
+    CHECK(RC_WRITE(0x08) && RC_READS(0x18));
+    put(0x39,0x99); CHECK(get(0x39)==0 && board.ram->cmos[0x39]==0x11);
+    put(0x37,0x68); put(0x40,0x69); CHECK(get(0x37)==0x68 && get(0x40)==0x69);
+    #undef RC_READS
+    #undef RC_WRITE
+    return 0;
+}
+
 /* Registers C and D, the alarm bytes, and what is not the clock's. */
 static int flags_and_memory(void)
 {
@@ -343,11 +379,28 @@ static int flags_and_memory(void)
     put(0x0e,0x5a); put(0x33,0xa5); put(0x7f,0x11); now+=100000*SECOND;
     CHECK(get(0x0e)==0x5a && get(0x33)==0xa5 && get(0x7f)==0x11 && get(0x31)==0);
     CHECK(get(0x8a)==0x26 && in(0x70)==0x8a); /* bit 7 is no part of the index */
-    /* A wider access, and a board without a clock source: refused, nothing changed. */
-    uint32_t v=0xcafef00d;
+    /* 72h to 77h are the same two registers: one index, one memory, one clock. */
+    for (uint16_t port=0x72;port<0x78;port+=2) {
+        out(port,0x8e); CHECK(in(port)==0x0e && in(0x70)==0x8e && in((uint16_t)(port+1))==0x5a);
+        out((uint16_t)(port+1),(uint8_t)port); CHECK(get(0x0e)==port); put(0x0e,0x5a);
+        out(port,D); CHECK(in((uint16_t)(port+1))==0x80);
+        out(port,0); CHECK(in((uint16_t)(port+1))==get(0));
+    }
+    CHECK(!upper_bank());
+    /* A wider access is its bytes, the lowest port first: index, then data. */
+    uint32_t v=0x770e;
+    CHECK(stock_pei_port(&board,0x70,2,0,&v) && get(0x0e)==0x77);
+    CHECK(stock_pei_port(&board,0x70,2,1,&v) && v==0x770e);
+    v=0x34203312; CHECK(stock_pei_port(&board,0x70,4,0,&v) && get(0x12)==0x33 && get(0x20)==0x34);
+    out(0x70,0xa0); CHECK(stock_pei_port(&board,0x72,4,1,&v) && v==0x34203420);
+    out(0x70,0x12); v=0x2055; CHECK(stock_pei_port(&board,0x71,2,0,&v) && in(0x70)==0x20 && get(0x12)==0x55);
+    /* Out of the range, and a board without a clock source: refused, nothing changed. */
+    v=0xcafef00d;
+    out(0x70,0x12);
+    CHECK(!stock_pei_port(&board,0x77,2,0,&v) && !stock_pei_port(&board,0x75,4,1,&v) && v==0xcafef00d && in(0x71)==0x55);
     out(0x70,0);
-    CHECK(!stock_pei_port(&board,0x71,2,1,&v) && !stock_pei_port(&board,0x71,4,0,&v) && v==0xcafef00d);
     board.elapsed_ns=0; CHECK(!stock_pei_port(&board,0x71,1,1,&v) && v==0xcafef00d);
+    CHECK(!stock_pei_port(&board,0x70,2,0,&v) && v==0xcafef00d && ram.cmos_address==0);
     board.elapsed_ns=elapsed;
     /* Two boards have two clocks. */
     static Q35LowRam other;

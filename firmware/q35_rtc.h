@@ -24,9 +24,9 @@
  *  - while UIP is set the bytes read as before the update, not undefined.
  *
  * Not modelled: the alarm (its bytes are storage, AF stays 0), the interrupts
- * for AIE and UIE, PF while PIE is 0, the daylight saving updates of DSE, the
- * square wave, and time bases other than 32.768 kHz: with a divider setting
- * other than 010b the clock stands.
+ * for AIE and UIE, the daylight saving updates of DSE, the square wave, and
+ * time bases other than 32.768 kHz: with a divider setting other than 010b the
+ * clock stands, but the periodic beat (stock_rtc_tick, stock_uefi.h) goes on.
  *
  * Every function here runs inside the board lock, like the port access or the
  * device sample it belongs to. `now_ns` is the board time of that sample: it

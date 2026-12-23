@@ -739,7 +739,7 @@ int main(int argc, char **argv)
     CHECK(q35_cmos_out8(&stock_ram,0x70,0xb5) && q35_cmos_in8(&stock_ram,0x71,&hi));
     const UINT64 capacity=0x1000000ull+((UINT64)(hi*256u+lo)<<16);
     CHECK(capacity-(0x100000-0xa0000)==(UINT64)(leaves-1024)*4096);
-    CHECK(!q35_cmos_out8(&stock_ram,0x71,0x34) && !q35_cmos_out8(&stock_ram,0x72,0x34));
+    CHECK(!q35_cmos_out8(&stock_ram,0x72,0x34));
     CHECK(q35_cmos_in8(&stock_ram,0x71,&b) && b==0x7f);
     /* 0x70 reads back the latched selector, last written as 0xb5 above. */
     CHECK(q35_cmos_in8(&stock_ram,0x70,&b) && b==0xb5);
