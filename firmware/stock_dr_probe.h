@@ -31,7 +31,9 @@
  *  - RF saved at #VMEXIT: p. 990 refers to section 15.7.1, which does not
  *    mention it (pp. 992-993).
  *  - No #DB is taken until the instruction after MOV SS completes (p. 708).
- *    What an exit in between does to one that is held: not said.
+ *    Pending data breakpoint traps "are designed to be checked before
+ *    instruction intercepts" (p. 992). Which of the two holds when the
+ *    instruction after MOV SS is intercepted: not said.
  *
  * KEEP cases: the guest loads DR0-DR3, executes CPUID, which exits, and reads
  * the four back. ARMED: with all four enabled in DR7, at addresses nothing
