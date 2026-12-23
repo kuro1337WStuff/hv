@@ -10,19 +10,25 @@ under build/.
 
 The model: COM1; CPUID leaf 1 and the board's exit count over the diagnostic
 wire; the guest TSC; one local APIC per vCPU with INIT, STARTUP, fixed and NMI
-messages, one request bit per vector; HLT with wake; one nested table (a page
+messages, one request bit per vector; HLT with wake; the trap of a single step
+and the NMI as events that the next entry of the vCPU carries, a kick that ends
+such an entry, and the board's count of them; one nested table (a page
 is writable and not executable until the first fetch, then read+execute until
 a store, then all three) and for each vCPU the rights it has cached: a change
 is one exit of every other running vCPU and a flush of all of them, a fault
 that the table grants already is flushed and tried again. A fault is handled
 in the vCPU's next turn, so that another one can take the same fault before.
+An entry with an event is met by a kick when another vCPU sends the vCPU a
+message or changes the table between the exit and that entry; every second such
+delivery is reported as interrupted and made again at the entry after it.
 The vCPUs run in turn, each for a number of instructions the schedule gives or
 until it exits; an interrupt is taken where a turn begins.
 
 It cannot show: anything of the hypervisor's own code, which this model
 replaces, its MMIO decoder included; two processors running at the same time,
 weak ordering or a lock; a real TLB; how late a kick or a wake arrives; real
-time. That the board takes its three named stops where the guest's comment says
+time; whether a platform loses an event at a kick, or how often the two meet
+there. That the board takes its three named stops where the guest's comment says
 rests on test_first_change_meets_running_vcpus: there every other vCPU stays in
 a loop without an exit.
 """
@@ -41,12 +47,14 @@ from smp_fixture_replay import APIC, PAGE, Stop, run
 
 BLOCK, BLOCKS = 0x1000000, 0x400000     # smp_stress.h: SS_G_BASE, both 2 MiB blocks
 START_PAGE = 0x9000
-P_MAIL, P_AREA, P_TOUCH, P_CODE = 6, 8, 24, 32      # smp_stress.h, SS_P_
+P_MAIL, P_AREA, P_TOUCH, P_CODE, P_EVENT = 6, 8, 24, 32, 128    # smp_stress.h, SS_P_
 RACE = BLOCK + 0x200000
 A_STEP, A_ROUND, A_ASLEEP = 0x08, 0x10, 0x28        # smp_stress_guest.asm: a vCPU's record
 M_PART, M_FAILED, M_GO = 0x58, 0x88, 0x100          # and the mailbox
 P_SHARED = 0x100
 LONE_ROUNDS, RUN_ROUNDS, SLEEP_TURNS, RACE_ROUNDS = 32, 256, 16, 128
+EVENT_PAGES, EVENT_RUNS, RUN_STEPS, RUN_NMIS, NUDGE = 0x180, 64, 16, 8, 0x70
+DB, NMI = 1, 2                          # the vectors of the two events
 TICKS = 25                              # guest TSC ticks per instruction of a turn
 RWX = {'rw': uc.UC_PROT_READ | uc.UC_PROT_WRITE, 'rx': uc.UC_PROT_READ | uc.UC_PROT_EXEC, 'rwx': uc.UC_PROT_ALL}
 WIRE_ASK, WIRE_OK, WIRE_NO = 0x4856523353454E54, 0x4856523341435054, 0x4856523352454A54
@@ -86,7 +94,7 @@ int main(int argc, char **argv)
             smp_stress_build(block,low,SsStart,SS_BLOB_MAX+1,SsGates,count,ap,&cpu)) return 3;
         for (size_t i=0;i<pages*SF_PAGE;++i) if (block[i]!=0xab) return 4;
         for (size_t i=0;i<SF_PAGE;++i) if (low[i]!=0xab) return 5;
-        return SsBlobMax==SS_BLOB_MAX && smp_stress_pages(SS_BLOB_MAX)==SS_BLOCK_PAGES ? 0 : 6;
+        return SsBlobMax==SS_BLOB_MAX && smp_stress_pages(SS_BLOB_MAX)==SS_P_EVENT ? 0 : 6;
     }
     if (!smp_stress_build(block,low,SsStart,bytes,SsGates,count,ap,&cpu)) return 7;
     const uint64_t head[16]={cpu.rip,cpu.rsp,cpu.cr3,cpu.cr4,cpu.cr0,cpu.efer,cpu.rflags,cpu.rbx,
@@ -128,6 +136,9 @@ class Vcpu:
         self.vector = None              # accepted STARTUP not yet applied
         self.halted = False
         self.nmi = self.blocked = False
+        self.trap = False               # the trap of a step waits for the next entry
+        self.completed = False          # the board completed the stepped instruction: no exit for its trap
+        self.kicked = False             # a kick will end that entry
         self.svr, self.icr_high = 0xFF, 0
         self.irr, self.isr = set(), set()
         self.unseen = set()             # for 'no-kick': vectors it learns of at its next exit
@@ -155,7 +166,10 @@ class Board:
         self.changes = []               # (vCPU, page, new rights, part, exits of each other running vCPU)
         self.retried = 0
         self.merged = 0
-        self.sent = 0
+        self.sent = 0                   # fixed messages without those of EVENTS, which may merge
+        self.injected = 0               # entries with a trap or an NMI
+        self.met = {DB: 0, NMI: 0}      # of them, ended by a kick
+        self.cut = 0                    # of those, with an interrupted delivery
         self.wire = None                # next sequence number of the open session
         self.trapped = None
         self.memory = (ctypes.c_uint8 * BLOCKS)()
@@ -168,6 +182,8 @@ class Board:
         # The guest's only STI; HLT, CLI; HLT and RDTSC: the model stops there.
         self.hlt = [self.code + m.start() + 1 for m in re.finditer(rb'[\xfa\xfb]\xf4', blob)]
         self.rdtsc = [self.code + m.start() for m in re.finditer(rb'\x0f\x31', blob)]
+        # IRETQ ends the blocking of NMIs. A match inside another instruction is never reached.
+        self.iret = [self.code + m.start() for m in re.finditer(rb'\x48\xcf', blob)]
         assert len(self.hlt) == 2 and len(self.rdtsc) == 1, (self.hlt, self.rdtsc)
         self.vcpus = [Vcpu(k) for k in range(n)]
         m = self.engine(self.vcpus[0], self.head['gdt_base'], self.head['gdt_limit'], 8)
@@ -215,6 +231,8 @@ class Board:
         m.hook_add(uc.UC_HOOK_INTR, lambda m, number, u: self.on_exception(v, number))
         for address in self.hlt + self.rdtsc:
             m.hook_add(uc.UC_HOOK_CODE, self.on_trapped, None, address, address)
+        for address in self.iret:
+            m.hook_add(uc.UC_HOOK_CODE, lambda m, a, s, u: setattr(v, 'blocked', False), None, address, address)
         return m
 
     def on_protected(self, m, access, address, size, value, user):
@@ -226,6 +244,12 @@ class Board:
         m.emu_stop()
 
     def on_exception(self, v, number):
+        if number == DB and self.flags(v) & 0x100:
+            if not v.completed:
+                self.exit(v, 'db')
+            v.trap, v.completed = True, False
+            v.m.emu_stop()
+            return
         raise Stop('EXCEPTION %d on vCPU %d at %x' % (number, v.k, v.m.reg_read(x.UC_X86_REG_RIP)))
 
     # ---- exits ----
@@ -240,13 +264,19 @@ class Board:
 
     def request(self, v, vectors):
         """Set request bits of `v`; two equal ones become one."""
-        self.merged += len(vectors & (v.irr | v.isr))
+        self.merged += len(vectors & (v.irr | v.isr) - {NUDGE})
         v.irr |= vectors
+
+    def meet(self, v):
+        """Whether a kick sent to `v` now meets an entry with an event."""
+        v.kicked = v.kicked or v.trap or v.nmi and not v.blocked
+        return v.kicked
 
     def cpuid(self, v):
         m = v.m
         read, write = m.reg_read, m.reg_write
         self.exit(v, 'cpuid')
+        v.completed = bool(self.flags(v) & 0x100)
         rax, rcx, r10 = read(x.UC_X86_REG_RAX), read(x.UC_X86_REG_RCX), read(x.UC_X86_REG_R10)
         if rax == 1 and r10 == WIRE_ASK and read(x.UC_X86_REG_R11):
             slot, sequence, good = rcx >> 58, rcx >> 36 & 0x3FFFFF, False
@@ -254,14 +284,17 @@ class Board:
                 self.wire, value, good = 1, 0x32535348, True
             elif slot == 32 and sequence == self.wire:
                 self.wire, value, good = self.wire + 1, self.exits, 'refuse-count' not in self.faults
+            elif slot == 35 and sequence == self.wire and 'not-counted' not in self.faults:
+                kicked = sum(count for vector, count in self.met.items() if self.faults.get('uncount') != vector)
+                self.wire, value, good = self.wire + 1, (self.injected, kicked, self.cut)[rcx & 0xFFFFFFFFF], True
             write(x.UC_X86_REG_R10, WIRE_OK if good else WIRE_NO)
             write(x.UC_X86_REG_RAX, value if good else 2 ** 64 - 0x200)
             return 1
         if rax & 0xFFFFFFFF == 1:
             ident = self.faults.get('same-id', v.k) if v.k else 0
             values = 0x20F32, ident << 24 | self.n << 16 | 0x800, 0, 1 << 28 | 1 << 9
-        else:
-            values = 0, 0, 0, 0
+        else:                           # stock_exit_cpuid.h; nothing reads the vendor's name
+            values = {0: 6, 6: 4}.get(rax & 0xFFFFFFFF, 0), 0, 0, 0
         for reg, value in zip((x.UC_X86_REG_RAX, x.UC_X86_REG_RBX, x.UC_X86_REG_RCX, x.UC_X86_REG_RDX), values):
             write(reg, value)
         return 1
@@ -297,7 +330,8 @@ class Board:
                 if o.exits == before and not self.trapped:
                     raise Stop('PROCESSOR NO ANSWER %d' % o.k)
         for o in others:
-            self.exit(o, 'kick')
+            if not self.meet(o):
+                self.exit(o, 'kick')
             if 'kick-nmi' in self.faults:
                 o.nmi = True
         if access == 'store' and page >= RACE:
@@ -349,7 +383,7 @@ class Board:
         else:
             raise Stop('SHORTHAND %d' % shorthand)
         if kind == 0:
-            self.sent += 1
+            self.sent += vector != NUDGE
             if len(targets) != 1 or not targets[0].svr & 0x100:
                 raise Stop('MESSAGE TO NOBODY')
             self.fixed(source, targets[0], vector)
@@ -371,6 +405,14 @@ class Board:
         lose = self.faults.get('lose')          # (vCPU, n): the n-th message to it
         target.got += 1
         if lose == (target.k, target.got) or lose == 'halted' and target.halted:
+            return
+        self.meet(target)
+        if vector == NUDGE:
+            if self.faults.get('lose-nudge') != target.k:
+                self.request(target, {vector})
+            if self.faults.get('nudge-twice') == target.k:
+                del self.faults['nudge-twice']
+                self.again = target, vector
             return
         if self.faults.get('wrong-vector') == self.sent:
             vector = 0x4F
@@ -394,16 +436,44 @@ class Board:
         vector = max(v.irr, default=None)
         return vector if vector is not None and vector >> 4 > max(v.isr, default=0) >> 4 else None
 
-    def deliverable(self, v):
-        return v.nmi and not v.blocked or bool(self.flags(v) & 0x200) and self.top(v) is not None
-
-    def take(self, v):
-        """Enter the handler of the NMI or of the highest vector: long-mode
-        frame, interrupt gate, IST 0 (AMD APM vol. 2 section 8.9.3)."""
+    def due(self, v):
+        """The vector the next entry of `v` delivers, or None. The trap goes
+        first, as on the board (stock_event_insn_done)."""
+        if v.trap:
+            return DB
         if v.nmi and not v.blocked:
-            v.nmi, v.blocked, vector = False, True, 2
+            return NMI
+        return self.top(v) if self.flags(v) & 0x200 else None
+
+    def inject(self, v, vector):
+        """One entry of `v` with a trap or an NMI. True when a kick ended it."""
+        self.injected += 1
+        kicked, v.kicked = v.kicked, False
+        if not kicked:
+            self.take(v, vector)
+            return False
+        self.exit(v, 'kick')
+        self.met[vector] += 1
+        if self.faults.get('lose-event') == vector:
+            v.trap, v.nmi = v.trap and vector != DB, v.nmi and vector != NMI
+        elif self.faults.get('event-twice') == vector:
+            self.take(v, vector)
+            v.trap, v.nmi = vector == DB, vector == NMI
+        elif sum(self.met.values()) % 2:
+            self.cut += 1
         else:
-            vector = self.top(v)
+            self.take(v, vector)
+        return True
+
+    def take(self, v, vector):
+        """Enter the handler of `vector`: long-mode frame, interrupt gate,
+        IST 0 (AMD APM vol. 2, 24593 Rev. 3.46, section 8.9.3, physical pp.
+        746-747)."""
+        if vector == DB:
+            v.trap = False
+        elif vector == NMI:
+            v.nmi, v.blocked = False, True
+        else:
             v.irr.remove(vector)
             v.isr.add(vector)
         m = v.m
@@ -457,7 +527,7 @@ class Board:
         if v.life != 'running':
             return False
         if v.halted:
-            if not self.deliverable(v) or self.faults.get('no-wake') == v.k and not v.nmi:
+            if self.due(v) is None or self.faults.get('no-wake') == v.k and not v.nmi:
                 return False
             v.halted = False
         if v.fault:
@@ -466,9 +536,13 @@ class Board:
             return True
         rip = v.m.reg_read(x.UC_X86_REG_RIP)
         # No interrupt between STI and the HLT behind it.
-        if rip != self.sleep_hlt and self.deliverable(v):
-            self.take(v)
-            rip = v.m.reg_read(x.UC_X86_REG_RIP)
+        vector = self.due(v) if rip != self.sleep_hlt else None
+        if vector in (DB, NMI):
+            if self.inject(v, vector):
+                return True
+        elif vector is not None:
+            self.take(v, vector)
+        rip = v.m.reg_read(x.UC_X86_REG_RIP)
         self.trapped = None
         try:
             v.m.emu_start(rip, 0, count=quantum)
@@ -539,14 +613,14 @@ SCHEDULES = {'equal': lambda: fixed(40), 'single': lambda: fixed(1), 'odd': lamb
              'skewed': lambda: fixed(300, 9, 60, 25), **{'drawn %d' % s: (lambda s=s: drawn(s)) for s in range(3)}}
 
 
-def board(n=4, schedule='equal', turns=1 << 16, **faults):
+def board(n=4, schedule='equal', turns=1 << 18, **faults):
     """One run."""
     return Board(IMAGE, n, SCHEDULES[schedule](), {k.replace('_', '-'): v for k, v in faults.items()}, turns).run()
 
 
 FAIL = re.compile(r'SMP:STRESS:(\w+):FAIL:CASE=([\w-]+):VCPU=(\w{16}):AT=(\w{16}):GOT=(\w{16}):WANT=(\w{16})'
                   r':ROUND=(\w{16}):BY=(\w{16})\Z')
-PARTS = ('START', 'MESSAGES', 'TOUCH', 'RACE')
+PARTS = ('START', 'MESSAGES', 'TOUCH', 'RACE', 'EVENTS')
 
 
 def values(line):
@@ -565,6 +639,7 @@ class Replay(unittest.TestCase):
         self.assertEqual([re.sub(r'=[0-9A-F]{16}', '=', line) for line in lines],
                          ['SMP:STRESS:VCPUS=', 'SMP:STRESS:START:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=:TAKEN=:HALTS=',
                           'SMP:STRESS:TOUCH:PASS:CHECKS=:EXTRA=', 'SMP:STRESS:RACE:PASS:ROUNDS=:METF=:METW=',
+                          *['SMP:STRESS:EVENTS:PHASE=:TAKEN=:KICKED=:CUT='] * 4, 'SMP:STRESS:EVENTS:PASS',
                           'SMP:STRESS:PASS', ''])
         self.assertEqual(values(lines[0]), {'VCPUS': n})
         said = values(lines[2])
@@ -575,8 +650,17 @@ class Replay(unittest.TestCase):
         self.assertGreaterEqual(said['HALTS'], n * SLEEP_TURNS // 2)
         self.assertEqual(values(lines[3])['CHECKS'], n)
         self.assertEqual(values(lines[4])['ROUNDS'], RACE_ROUNDS)
+        phases = [values(line) for line in lines[5:9]]
+        self.assertEqual([phase['PHASE'] for phase in phases], [0, 1, 2, 3])
+        self.assertEqual([phase['TAKEN'] for phase in phases[:2]],
+                         [n * EVENT_RUNS * RUN_STEPS, n * EVENT_RUNS * RUN_NMIS])
+        for phase, run in zip(phases[2:], (RUN_STEPS, RUN_NMIS)):   # until the changes are made: whole runs
+            self.assertTrue(phase['TAKEN'] >= n * run and phase['TAKEN'] % run == 0, phase)
+        self.assertEqual([phases[k]['KICKED'] + phases[k + 2]['KICKED'] for k in (0, 1)], [b.met[DB], b.met[NMI]])
+        self.assertTrue(b.met[DB] and b.met[NMI] and b.cut, (b.met, b.cut))
+        self.assertEqual(sum(phase['CUT'] for phase in phases), b.cut)
         for v in b.vcpus:
-            self.assertTrue(v.halted and not b.flags(v) & 0x200 and not v.irr | v.isr and not v.nmi)
+            self.assertTrue(v.halted and not b.flags(v) & 0x300 and not v.irr | v.isr and not v.nmi and not v.trap)
             self.assertEqual(v.starts, int(v.k > 0))
         # the table changes twice for each fresh page and for nothing else
         # once the other vCPUs run
@@ -588,6 +672,11 @@ class Replay(unittest.TestCase):
                           for entry in ((k, touch[k], 'rx'), ((k + 1) % n, touch[k], 'rwx'))])
         self.assertEqual(sorted((page, right) for _, page, right, part, _ in late if part == 3),
                          sorted((RACE + p * PAGE, right) for p in range(4 * RACE_ROUNDS) for right in ('rx', 'rwx')))
+        share = EVENT_PAGES // 2 // n
+        self.assertEqual([(k, page, right) for k, page, right, part, _ in late if part == 4],
+                         [((turn + 1) % n, BLOCK + (P_EVENT + half + turn * share + p) * PAGE, right)
+                          for half in (0, EVENT_PAGES // 2) for turn in range(n) for p in range(share)
+                          for right in ('rx', 'rwx')])
         return lines
 
     def test_passes_on_every_schedule(self):
@@ -613,7 +702,9 @@ class Replay(unittest.TestCase):
         # exits; the running receivers do not, or a lost kick would not show.
         b = board()
         self.assertEqual({kind for part, kind in b.kinds if part == 1}, {'apic', 'rdtsc', 'hlt', 'serial'})
-        self.assertEqual({kind for part, kind in b.kinds if part == 3}, {'cpuid', 'npf', 'kick', 'serial', 'hlt'})
+        self.assertEqual({kind for part, kind in b.kinds if part == 3}, {'cpuid', 'npf', 'kick', 'serial'})
+        self.assertEqual({kind for part, kind in b.kinds if part == 4},
+                         {'cpuid', 'db', 'apic', 'npf', 'kick', 'serial', 'hlt'})
 
     def test_no_page_starts_like_an_image(self):
         _, block, low = IMAGE
@@ -631,18 +722,21 @@ class Replay(unittest.TestCase):
                     self.assertFalse([change for change in b.changes[:-1] if change[4]])
                     self.assertTrue(b.lines()[-2].startswith('SMP:STRESS:MESSAGES:PASS:'), b.lines())
 
-    def fails(self, part, case, vcpu=None, schedules=('equal', 'odd'), n=4, stop='GUEST HLT', **faults):
+    def fails(self, part, case, vcpu=None, schedules=('equal', 'odd'), n=4, stop='GUEST HLT', turns=1 << 13, more=(),
+              **faults):
         """Under `faults` the guest passes the parts before `part` and ends
-        with the FAIL line of `case`. Returns the fields of the last one."""
+        with the FAIL line of `case`; `more` are the parts of further lines
+        before that one. Returns the fields of the last one."""
         fields = {}
         for name in schedules:
             with self.subTest(case=case, schedule=name, faults=faults):
-                b = board(n=n, schedule=name, turns=1 << 13, **faults)
+                b = board(n=n, schedule=name, turns=turns, **faults)
                 lines = b.lines()
                 match = FAIL.match(lines[-2]) if len(lines) > 1 else None
                 self.assertTrue(match, (b.stop, lines))
                 self.assertEqual(match.group(1, 2), (part, case), lines)
-                self.assertEqual([line.split(':')[2] for line in lines[1:-2]], list(PARTS[:PARTS.index(part)]), lines)
+                self.assertEqual([line.split(':')[2] for line in lines[1:-2]],
+                                 [*PARTS[:PARTS.index(part)], *more], lines)
                 self.assertEqual(b.stop, stop, lines)
                 fields = values(lines[-2])
                 if vcpu is not None:
@@ -715,9 +809,9 @@ class Replay(unittest.TestCase):
                    and b.area(2, A_ASLEEP) == 0)
         # the vCPU that has to store
         self.fails('TOUCH', 'WRITER', 1, stall=lambda b, v: v.k == 1 and b.mail(M_GO) == 1)
-        # after the last barrier; only turns of one instruction stop it there
-        self.fails('RACE', 'HALTS', 0, schedules=('single',), stall=lambda b, v: v.k == 3 and b.mail(M_PART) == 3
-                   and b.area(3, A_ROUND) == RACE_ROUNDS)
+        # in the last barrier, where it waits while vCPU 0 prints
+        self.fails('EVENTS', 'HALTS', 0, turns=1 << 16, more=['EVENTS'] * 5,
+                   stall=lambda b, v: v.k == 3 and b.text.endswith(b'EVENTS:PASS\r\n'))
 
     def test_kick_that_reaches_the_guest(self):
         self.fails('TOUCH', 'STRAY-NMI', kick_nmi=True)
@@ -738,6 +832,35 @@ class Replay(unittest.TestCase):
             self.assertGreater(values(b.lines()[3])['EXTRA'], 0, b.lines())
             self.assertEqual(b.lines()[-2], 'SMP:STRESS:PASS')
         self.assertEqual(values(board().lines()[3])['EXTRA'], 0)
+
+    def test_event_lost_at_a_kick(self):
+        # a lost trap shows at the next instruction: NOP, CPUID, or the MOV behind the last step
+        fields = self.fails('EVENTS', 'STEP-LOST', lose_event=DB)
+        self.assertIn(fields['GOT'] - fields['WANT'], (1, 2, 5))
+        self.assertEqual((fields['VCPU'], fields['ROUND']), (fields['BY'], fields['BY'] + 1))
+        fields = self.fails('EVENTS', 'NMI-LOST', lose_event=NMI)
+        self.assertEqual((fields['GOT'] + 1, fields['VCPU']), (fields['WANT'], fields['BY']))
+
+    def test_event_twice_at_a_kick(self):
+        self.fails('EVENTS', 'STEP-EXTRA', event_twice=DB)
+        self.fails('EVENTS', 'STRAY-NMI', event_twice=NMI)
+
+    def test_event_and_kick_never_counted_together(self):
+        # nothing failed, and yet no PASS: for one kind of event, or without the counter
+        for faults, verdict in (({'uncount': DB}, 'SHOWS-NOTHING'), ({'uncount': NMI}, 'SHOWS-NOTHING'),
+                                ({'not_counted': True}, 'NOT-COUNTED')):
+            with self.subTest(**faults):
+                b = board(**faults)
+                self.assertEqual((b.stop, b.lines()[-3:]),
+                                 ('GUEST HLT', ['SMP:STRESS:EVENTS:' + verdict, 'SMP:STRESS:NO-VERDICT', '']))
+                self.assertFalse([line for line in b.lines() if line in ('SMP:STRESS:EVENTS:PASS', 'SMP:STRESS:PASS')])
+                self.assertEqual({'KICKED' in line for line in b.lines()[5:9]}, {verdict != 'NOT-COUNTED'})
+
+    def test_merged_message_of_events(self):
+        for k in (0, 2):
+            fields = self.fails('EVENTS', 'RUNNING-LOST', k, lose_nudge=k)
+            self.assertEqual((fields['AT'], fields['GOT'], fields['WANT']), (NUDGE, 0, 1))
+        self.fails('EVENTS', 'MESSAGE-EXTRA', 1, turns=1 << 16, nudge_twice=1)
 
     def test_code_of_another_page(self):
         fields = self.fails('RACE', 'CODE', wrong_frame=1)

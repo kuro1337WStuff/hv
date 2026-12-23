@@ -27,7 +27,7 @@ It prints the expected `HV:CFG` line, not a boot observation. Its FIX field is
 the fixture guest's mode (1 to 3 event fixtures, 4 and 5 the multiprocessor
 fixture), 10h for a clock-fault image, 20h for a disk-lost image, 31h or 32h
 for a TSC probe or its negative, 41h to 43h for a nokick, editlive or noflush
-image of that fixture, 61h for the stress guest and 62h to 64h for its three
+image of that fixture, 61h for the stress guest and 62h to 65h for its four
 fault images, 0 otherwise. Strings do not prove the absence of code; that rests on the
 HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
@@ -65,9 +65,9 @@ PRESETS = {
 FIXTURES = {'event-fixture': 1, 'event-fixture-negative': 2, 'event-fixture-sti': 3}
 # The multiprocessor fixture: built with HV_STOCK_SMP = 2 only.
 SMP_FIXTURES = {'smp-fixture': 4, 'smp-fixture-absent': 5, 'smp-stress': 6}
-# Faults of the nested-table protocol: HV_FAULT_SMP, with these guests only.
-SMP_FAULTS = {'nokick': 1, 'editlive': 2, 'noflush': 3}
-SMP_FAULT_GUESTS = (SMP_FIXTURES['smp-fixture'], SMP_FIXTURES['smp-stress'])
+# Faults of a board with several vCPUs: HV_FAULT_SMP, with these guests only.
+SMP_FAULTS = {'nokick': 1, 'editlive': 2, 'noflush': 3, 'dropevent': 4}
+SMP_FAULT_GUESTS = {**dict.fromkeys(SMP_FAULTS, ('smp-fixture', 'smp-stress')), 'dropevent': ('smp-stress',)}
 STRESS_FIX = 0x61    # FIX of the stress guest; its fault images follow it
 # Fault word -> (FIX field of its image (hv_config.h: HV_CFG_FIXTURE), its define, the word in refusals).
 FAULTS = {
@@ -173,7 +173,8 @@ SMP_GUEST = ('SMP:FIXTURE:PASS', 'SMP:FIXTURE:SPIN:PASS', 'SMP:FIXTURE:FAIL:TRAP
 SMP_GUEST_ABSENT = ('SMP:FIXTURE:ABSENT:SENT:ID=',)
 # And for smp_stress_guest.asm.
 STRESS_GUEST = ('SMP:STRESS:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=', 'SMP:STRESS:TOUCH:PASS:CHECKS=',
-                'SMP:STRESS:RACE:PASS:ROUNDS=')
+                'SMP:STRESS:RACE:PASS:ROUNDS=', 'SMP:STRESS:EVENTS:PASS', 'SMP:STRESS:EVENTS:SHOWS-NOTHING',
+                'SMP:STRESS:EVENTS:NOT-COUNTED', 'SMP:STRESS:NO-VERDICT')
 
 
 def guest_markers(fixture):
@@ -271,8 +272,9 @@ def validated(config):
         raise ValueError('a fixture with smp')
     if config.fault and (config.fixture or config.smp):
         raise ValueError(f'the {FAULTS[config.fault][2]} fault with a fixture or smp')
-    if config.smp_fault and config.fixture not in SMP_FAULT_GUESTS:
-        raise ValueError(f'the {config.smp_fault} fault without the smp-fixture or smp-stress guest')
+    guests = SMP_FAULT_GUESTS.get(config.smp_fault, ())
+    if config.smp_fault and config.fixture not in [SMP_FIXTURES[guest] for guest in guests]:
+        raise ValueError(f'the {config.smp_fault} fault without the {" or ".join(guests)} guest')
     if config.probe and (config.fixture or config.fault or config.smp == 2):
         raise ValueError('the TSC probe with a fixture, a fault or HV_STOCK_SMP = 2')
     return config
@@ -419,6 +421,9 @@ REFUSED = (
     ('debug nokick', '', 'The nokick fault is built with the smp-fixture or smp-stress guest only'),
     ('debug +smp2 editlive', '', 'The editlive fault is built with the smp-fixture or smp-stress guest only'),
     ('debug smp-fixture-absent noflush', '', 'The noflush fault is built with the smp-fixture or smp-stress guest only'),
+    ('release dropevent', '', 'The dropevent fault is built with the smp-stress guest only'),
+    ('debug smp-fixture dropevent', '', 'The dropevent fault is built with the smp-stress guest only'),
+    ('debug smp-stress dropevent nokick', '', 'a second fault word, nokick'),
     ('debug smp-fixture nokick editlive', '', 'a second fault word, editlive'),
     ('debug smp-stress smp-fixture', '', 'a second fixture'),
     ('release smp-stress +smp', '', 'The smp-stress guest is built with HV_STOCK_SMP = 2 only'),
@@ -440,6 +445,7 @@ ACCEPTED = (
     ('bench', ''), ('debug +smp2', ''), ('release', '2'), ('debug smp-fixture', ''), ('release smp-fixture +smp2', ''),
     ('debug smp-fixture-absent', '2'), ('debug smp-fixture nokick', ''), ('release editlive smp-fixture', ''),
     ('debug smp-fixture noflush', ''), ('release smp-stress', ''), ('debug noflush smp-stress +smp2', ''),
+    ('debug dropevent smp-stress', ''),
 )
 # lab/host_tests.py builds every entry too: add a documented variant here, not there.
 HOST_CASES = (
@@ -474,6 +480,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DEXPECT_FIX=0x61'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_SMP=1 /DEXPECT_FIX=0x62'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_SMP=3 /DEXPECT_FIX=0x64'),
+    ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_SMP=4 /DEXPECT_FIX=0x65'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
@@ -488,7 +495,8 @@ INVALID_CASES = (
     ('/DHV_SMP_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is not built together'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_SMP_FIXTURE is not built together'),
-    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=4', 'hv_config.h: HV_FAULT_SMP is 0 to 3'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_SMP=5', 'hv_config.h: HV_FAULT_SMP is 0 to 4'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_SMP=4', 'hv_config.h: HV_FAULT_SMP = 4 is built with the guest'),
     ('/DHV_STOCK_SMP=2 /DHV_FAULT_SMP=1', 'hv_config.h: HV_FAULT_SMP is built with the guest'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=2 /DHV_FAULT_SMP=2', 'hv_config.h: HV_FAULT_SMP is built with the guest'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=2', 'hv_config.h: HV_SMP_STRESS is 0 or 1'),
@@ -777,7 +785,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(name('release', 'smp-stress'), 'L1STOCKUEFI-release-smp-stress-smp2.EFI')
         self.assertEqual(name('debug', 'nokick', 'smp-stress'), 'L1STOCKUEFI-debug-smp-stress-nokick-smp2.EFI')
         self.assertEqual(config_of_name('L1STOCKUEFI-release-smp-stress-editlive-smp2.EFI').smp_fault, 'editlive')
-        for words, fix in (((), 0x61), (('nokick',), 0x62), (('editlive',), 0x63), (('noflush',), 0x64)):
+        for words, fix in (((), 0x61), (('nokick',), 0x62), (('editlive',), 0x63), (('noflush',), 0x64),
+                           (('dropevent',), 0x65)):
             self.assertTrue(line('release', 'smp-stress', *words).endswith(':FIX=%016X:SMP=%016X' % (fix, 2)))
         self.assertEqual(name('release', 'disk-lost'), 'L1STOCKUEFI-release-disk-lost.EFI')
         self.assertEqual(name('release', 'disk-lost', '+profile'), 'L1STOCKUEFI-bench-disk-lost.EFI')
@@ -809,7 +818,8 @@ class Rules(unittest.TestCase):
                       ['release', 'tsc-probe-negative', 'clock-fault'], ['release', 'tsc-probe', 'disk-lost'],
                       ['release', 'tsc-probe', '+smp2'], ['debug', 'smp-fixture', 'tsc-probe'],
                       ['debug', 'smp-stress', '+smp'], ['debug', 'smp-stress', 'smp-fixture'],
-                      ['debug', 'smp-stress', 'clock-fault']):
+                      ['debug', 'smp-stress', 'clock-fault'], ['debug', 'dropevent'],
+                      ['debug', 'smp-fixture', 'dropevent']):
             self.assertRaises(ValueError, config_of_words, words)
         for bad in ('L1STOCKUEFI-debug-npt-on.EFI', 'L1STOCKUEFI-release-profile-on.EFI',
                     'L1STOCKUEFI-release-boot-off.EFI', 'L1STOCKUEFI-debug-event-fixture-smp1.EFI',
@@ -820,6 +830,7 @@ class Rules(unittest.TestCase):
                     'L1STOCKUEFI-release-event-fixture-disk-lost.EFI', 'L1STOCKUEFI-debug-smp-fixture.EFI',
                     'L1STOCKUEFI-debug-smp-fixture-smp1.EFI', 'L1STOCKUEFI-debug-nokick-smp2.EFI',
                     'L1STOCKUEFI-debug-smp-fixture-absent-noflush-smp2.EFI',
+                    'L1STOCKUEFI-debug-smp-fixture-dropevent-smp2.EFI',
                     'L1STOCKUEFI-debug-event-fixture-smp2.EFI',
                     'L1STOCKUEFI-release-event-fixture-tsc-probe.EFI', 'L1STOCKUEFI-release-clock-fault-tsc-probe.EFI',
                     'L1STOCKUEFI-release-tsc-probe-smp1-negative.EFI', 'L1STOCKUEFI-release-tsc-probe-smp2.EFI'):

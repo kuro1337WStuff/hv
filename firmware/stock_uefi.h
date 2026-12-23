@@ -70,9 +70,9 @@ extern const EventFixtureGate TscGates[], TscGatesEnd[];
 #include "stock_smp.h" /* HOOK: per-processor bring-up; empty unless HV_STOCK_SMP */
 #if HV_STOCK_SMP >= 2
 #include "stock_board_join.h"
-/** The loop has the three fault switches of the nested-table protocol
- * (HV_FAULT_SMP, hv_config.h): 1 in stock_board_share(), 2 in
- * stock_board_world_stop(), 3 at step C of stock_vcpu_passes(). */
+/** The loop has the fault switches of HV_FAULT_SMP (hv_config.h): 1 in
+ * stock_board_share(), 2 in stock_board_world_stop(), 3 at step C of
+ * stock_vcpu_passes() and 4 after its step D. */
 #define STOCK_SMP_FAULT_SWITCHES 1
 #endif
 
@@ -1417,6 +1417,14 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
                 continue;
             }
         } else STOCK_BOARD_UNLOCK(board);
+#if HV_FAULT_SMP == 4
+        /* The fault `dropevent`: this entry carries an exception or an NMI and
+         * a kick to this processor is outstanding. The event is lost without a
+         * trace: it stays booked as submitted, and no EXITINTINFO reports it.
+         * An interrupt is left alone, so that the guest's parts before EVENTS,
+         * which inject nothing else, run as on the correct board. */
+        if (cpu->kick.pending && ((v->events.submitted>>8)&7u)!=StockEvtIntr) FIELD(UINT64,0xa8)=0;
+#endif
 #else
         STOCK_BOARD_UNLOCK(board);
 #endif

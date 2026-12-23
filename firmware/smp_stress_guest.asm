@@ -39,6 +39,24 @@ option casemap:none
 ;             round), then walk the four pages, each from another one, with a
 ;             fetch and a store in each. Every fetch must run the page's own
 ;             code and no store may be lost.
+;   EVENTS    Events that the board injects into one vCPU while the others make
+;             it leave the guest. The kick is a physical NMI, which can arrive
+;             just before the VMRUN that carries the event. An event is one that
+;             does not come back by itself when it is lost: the trap of a single
+;             step (RFLAGS.TF, AMD APM vol. 2, 24593 Rev. 3.46, physical p.
+;             872), or an NMI the vCPU sends to itself. The steps go over CPUID
+;             and NOP in turn, because the board injects the trap of both: it
+;             completes the CPUID itself, and the trap of the NOP is an exit.
+;             The handler of the step compares each return address with the one
+;             that is due, and an NMI is waited for before the next is sent.
+;             Four phases, in each of which every vCPU once takes the events
+;             with RFLAGS.IF = 0: steps, then NMIs, while all others send it one
+;             and the same vector without a pause; steps, then NMIs, while one
+;             other vCPU changes the nested table with fresh pages. That vector
+;             merges legally and has to arrive once, when IF is set again.
+;             The board counts the entries with an event that a kick ended
+;             (stock_event_kicks.h). Without such an entry of both kinds the part
+;             has shown nothing, and says so instead of PASS.
 ; The first change of the nested table after START is the first fetch of TOUCH,
 ; by vCPU 0, with every other vCPU in its loop. The images smp-stress-nokick,
 ; -editlive and -noflush take the board's named stop there: PROCESSOR NO
@@ -49,8 +67,9 @@ option casemap:none
 ; first was through; the board's HV:NPT:RETRY lines of a debug image show the
 ; faults that found the page changed already); a kept translation with fewer
 ; rights, which the board answers with one retry (the EXTRA field counts it);
-; anything of timers, exceptions, device interrupts or a disk; INIT to a vCPU
-; that runs guest code.
+; whether a kick that ended an entry with an event came before or after the
+; event was delivered; anything of timers, other exceptions, device interrupts
+; or a disk; INIT to a vCPU that runs guest code.
 ;
 ; Waits. Every wait is bounded by a count of turns and reads no clock, because
 ; reading it exits and an exit would hide a missing kick. A barrier has twice
@@ -60,8 +79,8 @@ option casemap:none
 ; Printing. Only vCPU 0 writes to COM1, and only while the others are in a
 ; loop without exits or halted, so that no line of the board cuts into its
 ; own. Another vCPU leaves its failure in the mailbox and sends vCPU 0 an NMI;
-; the first failure wins. An NMI without a failure is one itself: the board's
-; kicks must not reach the guest.
+; the first failure wins. An NMI without a failure that the vCPU did not send to
+; itself is a failure: the board's kicks must not reach the guest.
 ;
 ; Entry of vCPU 0 (smp_stress_build; not a callable procedure): 64-bit mode,
 ;   CPL 0, IF = 0; CR3 maps the first 2 MiB, the two 2 MiB blocks of the guest
@@ -82,7 +101,16 @@ option casemap:none
 ;   SMP:STRESS:RACE:PASS:ROUNDS=<groups>:METF=<:METW=> of them, those in which
 ;       every vCPU had reached the first fetch (the first store) before the
 ;       first one was through
+;   SMP:STRESS:EVENTS:PHASE=<0 to 3, in the order above>:TAKEN=<events, each
+;       taken once>:KICKED=<entries with an event that a kick ended>:CUT=<of
+;       them, those whose delivery was reported as interrupted>
+;       four lines; without KICKED and CUT when the board does not count them
+;   SMP:STRESS:EVENTS:PASS                   KICKED is not 0 for steps and NMIs
+;   SMP:STRESS:EVENTS:SHOWS-NOTHING          it is 0 for one of the two
+;   SMP:STRESS:EVENTS:NOT-COUNTED            an image without the `boot` component
 ;   SMP:STRESS:PASS                          the last line of a pass
+;   SMP:STRESS:NO-VERDICT                    the last line when nothing failed and
+;       EVENTS did not pass
 ;   SMP:STRESS:<part>:FAIL:CASE=<case>:VCPU=<the one it concerns>:AT=<vector
 ;       or page, 0 = none>:GOT=<value>:WANT=<value>:ROUND=<round>
 ;       :BY=<the vCPU that found it>
@@ -90,9 +118,11 @@ option casemap:none
 ; RUNNING-LOST (one sender), CROSSED-LOST (all send), HALTED-LOST,
 ; SLEEPER-READY, MESSAGE-EXTRA, BARRIER (VCPU = the lowest one that is behind),
 ; TRAP (a vector without a case; GOT and WANT = the first two words of its
-; frame), STRAY-NMI, EXIT-COUNT (the board refused the count), WRITER,
-; OLD-TRANSLATION, CODE, STORE-LOST, SHARED-LOST, HALTS.
-; Each reading of the exit count also prints one HV:WIRE line of the board.
+; frame), STRAY-NMI (also one taken twice), EXIT-COUNT (the board refused the
+; count), WRITER, OLD-TRANSLATION, CODE, STORE-LOST, SHARED-LOST, HALTS,
+; STEP-LOST and STEP-EXTRA (GOT = the return address of the trap that came,
+; WANT = that of the one due), NMI-LOST.
+; Each question to the board's counters also prints one HV:WIRE line of it.
 
 SS_VCPUS_MAX  EQU 8
 
@@ -101,10 +131,12 @@ SS_OFF_GDT    EQU -1C000h
 SS_OFF_MAIL   EQU -1A000h
 SS_OFF_AREA   EQU -18000h
 SS_OFF_TOUCH  EQU -8000h
+SS_OFF_EVENT  EQU 60000h        ; behind the largest blob
 SS_OFF_RACE   EQU 1E0000h       ; the second block
 SS_AREA_STACK EQU 8000h         ; from a record to the same vCPU's stack page
 SSM  TEXTEQU <SsStart+SS_OFF_MAIL>
-SS_BLOB_MAX   EQU 1E0000h
+SS_BLOB_MAX   EQU 60000h
+SS_EVENT_PAGES EQU 180h         ; half for the steps, half for the NMIs
 SS_GDTR       EQU 100h          ; in the GDT page: the operands of LGDT, LIDT
 SS_IDTR       EQU 110h
 
@@ -125,11 +157,17 @@ SS_ICR_NMI    EQU 4400h
 SS_ICR_INIT   EQU 0C4500h       ; all excluding self
 SS_ICR_SIPI   EQU 0C4609h       ; the same, vector of SF_START_PAGE
 SS_VEC_BASE   EQU 50h           ; + sender; the second lane 10h above
+SS_VEC_NUDGE  EQU 70h           ; the vector of EVENTS
 
 SS_LONE_ROUNDS EQU 32
 SS_RUN_ROUNDS  EQU 256
 SS_SLEEP_TURNS EQU 16
 SS_RACE_ROUNDS EQU 128
+SS_EVENT_RUNS EQU 64            ; runs of ss_steps or ss_nmis against messages
+SS_EVENT_LONG EQU 4000h         ; at most, against changes of the table
+SS_STEP_PAIRS EQU 8             ; CPUID, NOP
+SS_NMI_RUN    EQU 8
+SS_NUDGES     EQU 40000h        ; messages of one sender in one turn, at most
 SS_TURNS       EQU 20000000h    ; turns of a wait, each with one PAUSE
 SS_SETTLE      EQU 50000        ; 2 ms of the guest TSC (25 per 100 ns)
 SS_SETTLE_MAX  EQU 100000h      ; readings, should that clock stand still
@@ -143,6 +181,11 @@ A_EXPECT      EQU 20h           ; A_TAKEN when it may stop halting
 A_ASLEEP      EQU 28h           ; the turn whose HLT comes next
 A_HALTS       EQU 30h
 A_SENT        EQU 38h
+A_AT          EQU 40h           ; EVENTS: the instruction being stepped, or 0
+A_STEPS       EQU 48h           ; single-step traps taken
+A_NMI_SENT    EQU 50h           ; NMIs to itself
+A_NMIS        EQU 58h           ; of them, taken
+A_NUDGES      EQU 60h           ; entries of the handler of SS_VEC_NUDGE
 A_HITS        EQU 80h           ; + 8 * (sender + 8 * lane)
 
 ;; The mailbox. Words that several vCPUs write have a cache line of their own.
@@ -150,7 +193,7 @@ M_ARRIVED     EQU 0             ; arrivals at all barriers so far
 M_HERE        EQU 40h           ; vCPUs that arrived from the start page
 M_IDS         EQU 48h           ; bit = number of a vCPU that is here
 M_COUNT       EQU 50h           ; number of vCPUs
-M_PART        EQU 58h           ; the part that runs: 0 to 3
+M_PART        EQU 58h           ; the part that runs: 0 to 4
 M_CLAIM       EQU 80h           ; bit 0: a failure is being recorded
 M_FAILED      EQU 88h           ; it is complete
 M_PRINTING    EQU 90h
@@ -171,6 +214,14 @@ M_FETCH       EQU 200h          ; RACE: vCPUs at the first fetch, + 40h: through
 M_STORE       EQU 280h          ; the same for the first store
 M_METF        EQU 300h
 M_METW        EQU 308h
+M_ENOUGH      EQU 340h          ; EVENTS: the last turn whose one side is through
+M_COUNTED     EQU 380h          ; the board counts entries with an event
+M_SHOWN       EQU 388h          ; EVENTS passed
+M_ROWS        EQU 400h          ; the totals before EVENTS and after each phase
+R_STEPS       EQU 0             ; a row of 20h bytes
+R_NMIS        EQU 8
+R_KICKED      EQU 10h
+R_CUT         EQU 18h
 
 ;; A fresh page: code at 0, then
 P_SHARED      EQU 100h          ; stores of all vCPUs
@@ -182,6 +233,7 @@ SS_WIRE_OK    EQU 4856523341435054h
 SS_WIRE_TAG   EQU 5353h
 SS_WIRE_OPEN  EQU 3000000000000000h     ; slot 12
 SS_WIRE_COUNT EQU 8000000000000000h     ; slot 32
+SS_WIRE_KICKS EQU 8C00000000000000h     ; slot 35, + 1 kicked, + 2 cut
 SS_WIRE_DIAG  EQU 10h
 SS_WIRE_V     EQU 5
 
@@ -245,6 +297,9 @@ ss_case_list MACRO op
     op STORE,   <'STORE-LOST'>
     op SHARED,  <'SHARED-LOST'>
     op HALTS,   <'HALTS'>
+    op STEP,    <'STEP-LOST'>
+    op STEP2,   <'STEP-EXTRA'>
+    op OWNNMI,  <'NMI-LOST'>
 ENDM
 ss_case_number MACRO name, string
 SS_C_&name = ss_cases
@@ -288,6 +343,7 @@ SsStart LABEL QWORD             ; typed: a data word at SsStart+SS_OFF_ is a
     ; the nested table
     call ss_page_1
     call ss_page_2
+    call ss_page_3
     mov eax, 1
     xor ecx, ecx
     cpuid
@@ -727,6 +783,142 @@ ss_race_shared:
     cmp qword ptr [r10+A_ROUND], SS_RACE_ROUNDS
     jb ss_race_round
 
+    ; ---- EVENTS: R12 is the phase (bit 0: NMIs, not steps; bit 1: against
+    ; changes of the table, not messages), R11 the vCPU that takes the events ----
+    cmp qword ptr [r10+A_ME], 0
+    jne short ss_events
+    ss_value ss_t_race, <qword ptr [r10+A_ROUND]>
+    ss_value ss_t_metf, <qword ptr [SSM+M_METF]>
+    ss_value ss_t_metw, <qword ptr [SSM+M_METW]>
+    call ss_crlf
+    mov qword ptr [SSM+M_PART], 4
+    mov qword ptr [SSM+M_COUNTED], 1
+    xor r9d, r9d
+    call ss_events_book
+ss_events:
+    mov qword ptr [r10+A_ROUND], 0
+    xor r12d, r12d
+ss_events_phase:
+    xor r11d, r11d
+ss_events_turn:
+    inc qword ptr [r10+A_ROUND]
+    cmp r11, [r10+A_ME]
+    je ss_events_take
+    call ss_barrier
+    test r12d, 2
+    jnz ss_events_change
+    ; one of the senders, until the other side has had its events
+    mov eax, r11d
+    shl eax, 24
+    mov edx, SS_R_ICRH
+    call ss_apic_write
+    mov r9d, SS_NUDGES
+ss_events_nudge:
+    ss_apic SS_R_ICRL, SS_ICR_FIXED + SS_VEC_NUDGE
+    call ss_gap
+    cmp qword ptr [SSM+M_FAILED], 0
+    jne ss_stopped
+    mov rax, [r10+A_ROUND]
+    cmp [SSM+M_ENOUGH], rax
+    jae ss_events_turned
+    dec r9d
+    jnz ss_events_nudge
+    jmp ss_events_turned
+    ; the vCPU behind the one with the events: two changes for each page
+ss_events_change:
+    lea rax, [r11+1]
+    cmp rax, rbp
+    jb short ss_events_changer
+    xor eax, eax
+ss_events_changer:
+    cmp rax, [r10+A_ME]
+    jne ss_events_turned
+    mov eax, SS_EVENT_PAGES / 2
+    xor edx, edx
+    div ebp                     ; this turn's share of the pages: R9 up to R14
+    mov r9d, r11d
+    imul r9d, eax
+    test r12d, 1
+    jz short ss_events_share
+    add r9d, SS_EVENT_PAGES / 2
+ss_events_share:
+    lea r14d, [r9+rax]
+ss_events_page:
+    mov rax, r9
+    shl rax, 12
+    lea rdi, [SsStart+SS_OFF_EVENT]
+    add rdi, rax
+    call ss_fill
+    call ss_call
+    call ss_gap
+    call ss_store
+    call ss_gap
+    inc r9d
+    cmp r9d, r14d
+    jb ss_events_page
+    mov rax, [r10+A_ROUND]
+    mov [SSM+M_ENOUGH], rax
+    jmp ss_events_turned
+    ; the vCPU with the events
+ss_events_take:
+    cli
+    call ss_barrier
+    mov r13d, SS_EVENT_RUNS
+    test r12d, 2
+    jz short ss_events_run
+    mov r13d, SS_EVENT_LONG
+ss_events_run:
+    test r12d, 1
+    jnz short ss_events_nmis
+    call ss_steps
+    jmp short ss_events_ran
+ss_events_nmis:
+    call ss_nmis
+ss_events_ran:
+    mov rax, [r10+A_ROUND]      ; only the changer sets it before the end
+    cmp [SSM+M_ENOUGH], rax
+    jae short ss_events_turned
+    dec r13d
+    jnz ss_events_run
+    test r12d, 2
+    jnz short ss_events_turned
+    mov [SSM+M_ENOUGH], rax
+ss_events_turned:
+    call ss_barrier             ; no message and no change any more
+    cmp r11, [r10+A_ME]
+    jne short ss_events_quiet
+    sti
+    test r12d, 2
+    jnz short ss_events_quiet
+    lea rdi, [r10+A_NUDGES]     ; each sender sent one at least: they are one now
+    lea esi, [r12+1]
+    ss_wait
+    jnc short ss_events_quiet
+    ss_fail SS_C_LOST, <qword ptr [rdi]>, rsi, SS_VEC_NUDGE, <qword ptr [r10+A_ME]>
+ss_events_quiet:
+    inc r11d
+    cmp r11d, ebp
+    jb ss_events_turn
+    call ss_barrier
+    cmp qword ptr [r10+A_ME], 0
+    jne short ss_events_booked
+    lea r9d, [r12+1]
+    call ss_events_book
+ss_events_booked:
+    inc r12d
+    cmp r12d, 4
+    jb ss_events_phase
+    cmp qword ptr [r10+A_NUDGES], 2
+    je short ss_events_exact
+    ss_fail SS_C_EXTRA, <qword ptr [r10+A_NUDGES]>, 2, SS_VEC_NUDGE, <qword ptr [r10+A_ME]>
+ss_events_exact:
+    call ss_barrier
+    cmp qword ptr [r10+A_ME], 0
+    jne short ss_events_done
+    call ss_events_lines
+ss_events_done:
+    call ss_barrier
+
     ; ---- Verdict: the others halt, then the last line, then vCPU 0 halts ----
     cmp qword ptr [r10+A_ME], 0
     je short ss_verdict
@@ -740,15 +932,19 @@ ss_verdict:
     jnc short ss_passed
     ss_fail SS_C_HALTS, <qword ptr [rdi]>, rsi, 0, 0
 ss_passed:
-    ss_value ss_t_race, <qword ptr [r10+A_ROUND]>
-    ss_value ss_t_metf, <qword ptr [SSM+M_METF]>
-    ss_value ss_t_metw, <qword ptr [SSM+M_METW]>
-    call ss_crlf
+    cmp qword ptr [SSM+M_SHOWN], 0
+    je short ss_no_verdict
     ss_say ss_t_pass
+    jmp short ss_dead
+ss_no_verdict:
+    ss_say ss_t_noverdict
 ss_dead:
     cli
     hlt
     jmp ss_dead
+
+ss_page_2:                      ; see SsStart
+    ret
 
 ; Meet the other vCPUs. The arrivals are never reset: barrier number s is
 ; complete at s times the number of vCPUs, and no vCPU can reach the next one
@@ -975,6 +1171,148 @@ ss_store:
     lock inc qword ptr [rdi+P_SHARED]
     ret
 
+; One run of single steps, 2 * SS_STEP_PAIRS traps. IF = 0. CPUID's leaf is the
+; EAX of the one before, from 0: the board answers 0, 6 and 4 in turn. Clobbers
+; RAX, RCX, RDX.
+ss_steps:
+    lea rax, ss_stepped
+    mov [r10+A_AT], rax
+    xor eax, eax
+    pushfq
+    or dword ptr [rsp], 100h
+    popfq                       ; TF: the first trap follows the next instruction
+ss_stepped:
+REPEAT SS_STEP_PAIRS
+    cpuid
+    nop
+ENDM
+ss_stepped_end:                 ; the trap that returns here has cleared TF
+    mov ebx, SS_APIC
+    lea rcx, ss_stepped_end
+    mov rax, [r10+A_AT]
+    mov qword ptr [r10+A_AT], 0
+    cmp rax, rcx
+    jne short ss_steps_short
+    ret
+ss_steps_short:
+    ss_fail SS_C_STEP, rcx, rax, 0, <qword ptr [r10+A_ME]>
+
+; SS_NMI_RUN NMIs to itself, one at a time, with its own APIC ID as physical
+; destination. Clobbers RAX, RDX, RDI, RSI, R8, R9.
+ss_nmis:
+    mov eax, dword ptr [r10+A_ME]
+    shl eax, 24
+    mov edx, SS_R_ICRH
+    call ss_apic_write
+    mov r9d, SS_NMI_RUN
+ss_nmis_next:
+    inc qword ptr [r10+A_NMI_SENT]
+    ss_apic SS_R_ICRL, SS_ICR_NMI
+    lea rdi, [r10+A_NMIS]
+    mov rsi, [r10+A_NMI_SENT]
+    ss_wait
+    jc short ss_nmis_lost
+    dec r9d
+    jnz ss_nmis_next
+    ret
+ss_nmis_lost:
+    ss_fail SS_C_OWNNMI, <qword ptr [rdi]>, rsi, 2, <qword ptr [r10+A_ME]>
+
+; 1 to 256 turns, another number for the next R9. No exit. Clobbers RCX.
+ss_gap:
+    imul ecx, r9d, 37
+    and ecx, 0FFh
+    inc ecx
+ss_gap_turn:
+    pause
+    dec ecx
+    jnz ss_gap_turn
+    ret
+
+; vCPU 0, the others at a barrier: write row R9 of M_ROWS, the totals so far.
+; Clobbers RAX, RCX, RDX, RDI, R9, R13.
+ss_events_book:
+    shl r9d, 5
+    lea rdi, [SSM+M_ROWS]
+    add rdi, r9
+    push r12
+    mov r12d, A_STEPS
+    call ss_total
+    mov [rdi+R_STEPS], rax
+    mov r12d, A_NMIS
+    call ss_total
+    mov [rdi+R_NMIS], rax
+    pop r12
+    cmp qword ptr [SSM+M_COUNTED], 0
+    je short ss_events_uncounted
+    mov rax, SS_WIRE_KICKS + 1
+    call ss_kicks
+    jc short ss_events_uncounted
+    mov [rdi+R_KICKED], rax
+    mov rax, SS_WIRE_KICKS + 2
+    call ss_kicks
+    jc short ss_events_uncounted
+    mov [rdi+R_CUT], rax
+    ret
+ss_events_uncounted:
+    mov qword ptr [SSM+M_COUNTED], 0
+    ret
+
+; vCPU 0, the others at a barrier: print the four phases and the verdict of
+; EVENTS. Clobbers RAX, RCX, RDX, RSI, RDI, R9, R12, R13.
+ss_events_lines:
+    lea rdi, [SSM+M_ROWS]
+    xor r9d, r9d
+    xor r12d, r12d              ; kicked entries of the steps
+    xor r13d, r13d              ; and of the NMIs
+ss_events_line:
+    ss_value ss_t_phase, r9
+    ss_say ss_t_taken
+    mov eax, r9d
+    and eax, 1                  ; R_STEPS or R_NMIS
+    mov rcx, [rdi+rax*8+20h]
+    sub rcx, [rdi+rax*8]
+    mov rax, rcx
+    call ss_hex
+    cmp qword ptr [SSM+M_COUNTED], 0
+    je short ss_events_line_end
+    ss_say ss_t_kicked
+    mov rax, [rdi+R_KICKED+20h]
+    sub rax, [rdi+R_KICKED]
+    test r9d, 1
+    jnz short ss_events_line_nmi
+    add r12, rax
+    jmp short ss_events_line_kicked
+ss_events_line_nmi:
+    add r13, rax
+ss_events_line_kicked:
+    call ss_hex
+    ss_say ss_t_cut
+    mov rax, [rdi+R_CUT+20h]
+    sub rax, [rdi+R_CUT]
+    call ss_hex
+ss_events_line_end:
+    call ss_crlf
+    add rdi, 20h
+    inc r9d
+    cmp r9d, 4
+    jb ss_events_line
+    cmp qword ptr [SSM+M_COUNTED], 0
+    je short ss_events_not_counted
+    test r12, r12
+    jz short ss_events_nothing
+    test r13, r13
+    jz short ss_events_nothing
+    mov qword ptr [SSM+M_SHOWN], 1
+    ss_say ss_t_events
+    ret
+ss_events_nothing:
+    ss_say ss_t_nothing
+    ret
+ss_events_not_counted:
+    ss_say ss_t_uncounted
+    ret
+
 ; vCPU 0: open the board's diagnostic session, whose count of exits of all
 ; vCPUs ss_exits reads. Each prints one HV:WIRE line. Clobbers RAX, RCX, RDX.
 ss_wire_open:
@@ -989,6 +1327,29 @@ ss_exits:
     mov rax, SS_WIRE_COUNT
     or rcx, rax
 ss_wire:
+    call ss_wire_ask
+    jne short ss_wire_refused
+    ret
+ss_wire_refused:
+    mov rcx, SS_WIRE_OK
+    ss_fail SS_C_EXITS, rdx, rcx, 0, 0
+; In: RAX = SS_WIRE_KICKS + a count. Out: RAX = it, or CF = 1 when the board
+; refuses, which leaves the sequence number as it is. Clobbers RCX, RDX.
+ss_kicks:
+    mov rcx, [SSM+M_SEQ]
+    shl rcx, 36
+    or rcx, rax
+    call ss_wire_ask
+    jne short ss_kicks_refused
+    inc qword ptr [SSM+M_SEQ]
+    clc
+    ret
+ss_kicks_refused:
+    stc
+    ret
+; In: RCX = a request. Out: ZF = 1 when it was accepted, RAX = the reply, RDX =
+; the answer. Clobbers RCX.
+ss_wire_ask:
     push r8
     push r10
     push r11
@@ -1005,14 +1366,15 @@ ss_wire:
     pop r11
     pop r10
     pop r8
-    jne short ss_wire_refused
     ret
-ss_wire_refused:
-    ss_fail SS_C_EXITS, rdx, rcx, 0, 0
 
 ; vCPU 0: print the sum of the word R12 of all records. Clobbers RAX, RCX,
 ; RDX, RSI, R13.
 ss_sum:
+    call ss_total
+    jmp ss_hex
+; Out: RAX = that sum. Clobbers RCX, RDX, R13.
+ss_total:
     xor ecx, ecx
     xor r13d, r13d
 ss_sum_next:
@@ -1023,7 +1385,7 @@ ss_sum_next:
     cmp ecx, ebp
     jb ss_sum_next
     mov rax, r13
-    jmp ss_hex
+    ret
 
 ; ---- Handlers. Each preserves every register. ----
 ss_n = 0
@@ -1036,6 +1398,7 @@ ss_irq:                         ; RAX = slot; the interrupted RAX is pushed
     push rdx
     inc qword ptr gs:[rax*8+A_HITS]
     inc qword ptr gs:[A_TAKEN]
+ss_irq_end:
     mov ebx, SS_APIC
     ss_apic SS_R_EOI, 0
     pop rdx
@@ -1043,14 +1406,73 @@ ss_irq:                         ; RAX = slot; the interrupted RAX is pushed
     pop rax
     iretq
 
-; NMI: to vCPU 0 the notice of a failure, everything else is a failure.
+; The vector of EVENTS.
+ss_nudge:
+    push rax
+    push rbx
+    push rdx
+    inc qword ptr gs:[A_NUDGES]
+    jmp ss_irq_end
+
+; #DB: the trap of a single step. Its return address is the end of the
+; instruction at A_AT: NOP has one byte, CPUID two. One behind that end shows
+; that a trap was lost. One before it shows that a trap came twice, and so does
+; the first instruction of this handler, where a second one arrives that follows
+; the first without an instruction between them. The last step of a run ends the
+; stepping in the RFLAGS image.
+ss_step:
+    push rax
+    push rcx
+    mov rax, gs:[A_AT]
+    test rax, rax
+    jz short ss_step_none
+    cmp byte ptr [rax], 90h
+    setne cl
+    movzx ecx, cl
+    lea rax, [rax+rcx+1]
+    mov rcx, [rsp+10h]
+    cmp rcx, rax
+    jne short ss_step_wrong
+    mov gs:[A_AT], rax
+    inc qword ptr gs:[A_STEPS]
+    lea rcx, ss_stepped_end
+    cmp rax, rcx
+    jne short ss_step_out
+    and dword ptr [rsp+20h], NOT 100h
+ss_step_out:
+    pop rcx
+    pop rax
+    iretq
+ss_step_none:                   ; nobody steps
+    pop rcx
+    pop rax
+    jmp ss_trap
+ss_step_wrong:
+    jb short ss_step_extra
+    lea rdx, ss_step
+    cmp rcx, rdx
+    je short ss_step_extra
+    ss_fail SS_C_STEP, rcx, rax, 0, <qword ptr gs:[A_ME]>
+ss_step_extra:
+    ss_fail SS_C_STEP2, rcx, rax, 0, <qword ptr gs:[A_ME]>
+
+; NMI: to vCPU 0 the notice of a failure; to any vCPU the one it has sent to
+; itself; everything else is a failure.
 ss_nmi:
     cmp qword ptr gs:[A_ME], 0
-    jne short ss_nmi_stray
+    jne short ss_nmi_own
     cmp qword ptr [SSM+M_PRINTING], 0
     jne short ss_nmi_out        ; the line is being written: go on with it
     cmp qword ptr [SSM+M_FAILED], 0
     jne ss_report
+ss_nmi_own:
+    push rax
+    mov rax, gs:[A_NMIS]
+    cmp rax, gs:[A_NMI_SENT]
+    pop rax
+    jae short ss_nmi_stray
+    inc qword ptr gs:[A_NMIS]
+    iretq
 ss_nmi_stray:
     ss_fail SS_C_NMI, <qword ptr [rsp]>, 0, 0, <qword ptr gs:[A_ME]>
 ss_nmi_out:
@@ -1162,10 +1584,10 @@ ss_hex_decimal:
     dec ecx
     jnz ss_hex_next
     ret
-ss_page_2:                      ; the last instruction: text only from here on
+ss_page_3:                      ; the last instruction: text only from here on
     ret
 
-IF (ss_page_1 - SsStart) GE 1000h OR (ss_page_2 - ss_page_1) GE 1000h
+IF (ss_page_1 - SsStart) GE 1000h OR (ss_page_2 - ss_page_1) GE 1000h OR (ss_page_3 - ss_page_2) GE 1000h
     .ERR <SMP STRESS TOUCH GAP: a page of code that SsStart does not fetch from first>
 ENDIF
 
@@ -1179,7 +1601,14 @@ ss_text ss_t_extra,    <':EXTRA='>
 ss_text ss_t_race,     <'SMP:STRESS:RACE:PASS:ROUNDS='>
 ss_text ss_t_metf,     <':METF='>
 ss_text ss_t_metw,     <':METW='>
+ss_text ss_t_phase,    <'SMP:STRESS:EVENTS:PHASE='>
+ss_text ss_t_kicked,   <':KICKED='>
+ss_text ss_t_cut,      <':CUT='>
+ss_text ss_t_events,   <'SMP:STRESS:EVENTS:PASS', 13, 10>
+ss_text ss_t_nothing,  <'SMP:STRESS:EVENTS:SHOWS-NOTHING', 13, 10>
+ss_text ss_t_uncounted, <'SMP:STRESS:EVENTS:NOT-COUNTED', 13, 10>
 ss_text ss_t_pass,     <'SMP:STRESS:PASS', 13, 10>
+ss_text ss_t_noverdict, <'SMP:STRESS:NO-VERDICT', 13, 10>
 ss_text ss_t_head,     <'SMP:STRESS:'>
 ss_text ss_t_fail,     <':FAIL:CASE='>
 ss_text ss_t_vcpu,     <':VCPU='>
@@ -1192,11 +1621,12 @@ ss_text ss_p_0,        <'START'>
 ss_text ss_p_1,        <'MESSAGES'>
 ss_text ss_p_2,        <'TOUCH'>
 ss_text ss_p_3,        <'RACE'>
+ss_text ss_p_4,        <'EVENTS'>
     ss_case_list ss_case_string
     ALIGN 4
 ss_part_table LABEL DWORD       ; name offset from SsStart and length
 ss_n = 0
-REPEAT 4
+REPEAT 5
     ss_part_entry %ss_n
     ss_n = ss_n + 1
 ENDM
@@ -1211,14 +1641,16 @@ SsTurns LABEL DWORD             ; the bound of every wait; the replay, which
 SsEnd LABEL BYTE
 
 IF (SsEnd - SsStart) GT SS_BLOB_MAX
-    .ERR <SMP STRESS BLOB TOO LARGE: SsStart to SsEnd must end inside the 2 MiB block (SS_BLOB_MAX)>
+    .ERR <SMP STRESS BLOB TOO LARGE: SsStart to SsEnd must end before the pages of EVENTS (SS_BLOB_MAX)>
 ENDIF
 
 ; Host-side descriptor, not copied into the guest: the IDT gates, as in
 ; smp_guest.asm.
     ALIGN 4
 SsGates LABEL DWORD
+    dd 1,               ss_step - SsStart
     dd 2,               ss_nmi - SsStart
+    dd SS_VEC_NUDGE,    ss_nudge - SsStart
 ss_n = 0
 REPEAT 2 * SS_VCPUS_MAX
     ss_gate_entry %ss_n

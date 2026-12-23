@@ -10,9 +10,10 @@
  * it, and the reasons for both, which stand there: vCPU 0 makes the first
  * fetch from the start page in long mode, and no start code stores anything.
  *
- * Two 2 MiB blocks. The first holds the tables, records, stacks and the code;
- * the second is left as the board has it, cold, and gives the RACE part its
- * fresh pages. No page of either may start with the bytes MZ: the board looks
+ * Two 2 MiB blocks. The first holds the tables, records, stacks and the code,
+ * and from SS_P_EVENT on the fresh pages of the EVENTS part; the second is left
+ * as the board has it, cold, and gives the RACE part its fresh pages. No page
+ * of either may start with the bytes MZ: the board looks
  * for a PE image around a first fetch (stock_dxe_find_covering).
  *
  * Two parts, as in smp_fixture.h: the first is pure, the second, compiled only
@@ -40,6 +41,7 @@ enum {
     SS_P_STACK=SS_P_AREA+SS_VCPUS,
     SS_P_TOUCH=SS_P_STACK+SS_VCPUS, /**< SS_VCPUS fresh pages, one for each turn of TOUCH */
     SS_P_CODE=SS_P_TOUCH+SS_VCPUS,  /**< first page of the blob */
+    SS_P_EVENT=128,                 /**< fresh pages of EVENTS, to the end of the block */
     SS_BLOCK_PAGES=512,
     SS_RACE_PAGES=512, /**< the second block: SS_RACE_ROUNDS groups of four */
     SS_SEL_CODE=0x08, SS_SEL_DATA=0x10,
@@ -51,14 +53,15 @@ enum {
 };
 _Static_assert(!(SS_G_BASE&0x1fffff) && SS_P_CODE<SS_BLOCK_PAGES, "the fixed pages lie in the first block");
 _Static_assert(SS_P_CODE-SS_P_GDT==0x1c && SS_P_CODE-SS_P_MAIL==0x1a && SS_P_CODE-SS_P_AREA==0x18 &&
-               SS_P_STACK-SS_P_AREA==8 && SS_P_CODE-SS_P_TOUCH==8 && SS_BLOCK_PAGES-SS_P_CODE==0x1e0,
+               SS_P_STACK-SS_P_AREA==8 && SS_P_CODE-SS_P_TOUCH==8 && SS_BLOCK_PAGES-SS_P_CODE==0x1e0 &&
+               SS_P_EVENT-SS_P_CODE==0x60 && SS_BLOCK_PAGES-SS_P_EVENT==0x180,
                "the SS_OFF_ constants of smp_stress_guest.asm");
 _Static_assert(SS_G_BASE+(SS_BLOCK_PAGES+SS_RACE_PAGES)*SF_PAGE<=0x1780000,
                "below the addresses the board's PEI rules look at");
 _Static_assert(SS_GDT_LIMIT<SS_GDTR, "the table ends before the operands");
 
 /** Largest blob, compared with SS_BLOB_MAX of smp_stress_guest.asm. */
-#define SS_BLOB_MAX ((size_t)(SS_BLOCK_PAGES-SS_P_CODE)*SF_PAGE)
+#define SS_BLOB_MAX ((size_t)(SS_P_EVENT-SS_P_CODE)*SF_PAGE)
 /** Pages of the first block for a blob of `blob_bytes`; zero when the blob is
  * empty or larger than SS_BLOB_MAX. Pure. */
 static inline size_t smp_stress_pages(size_t blob_bytes)

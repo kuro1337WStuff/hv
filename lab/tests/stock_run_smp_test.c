@@ -13,12 +13,15 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_run_smp_test.c
- * With /DHV_FAULT_SMP=1, 2 or 3 the loop is the one of that fault image, and
- * the one test that runs is that it stops by its name.
+ * With /DHV_FAULT_SMP=1, 2, 3 or 4 the loop is the one of that fault image, and
+ * the one test that runs is of the fault: 1 to 3 stop by their name, 4 loses an
+ * event.
  */
 #define HV_STOCK_SMP 2
-#if defined(HV_FAULT_SMP) && HV_FAULT_SMP
-#define HV_SMP_FIXTURE 1 /* the fault images exist with this guest only */
+#if defined(HV_FAULT_SMP) && HV_FAULT_SMP == 4
+#define HV_SMP_STRESS 1 /* this fault image exists with this guest only */
+#elif defined(HV_FAULT_SMP) && HV_FAULT_SMP
+#define HV_SMP_FIXTURE 1
 #endif
 static void seam_unlock(void);
 #define STOCK_BOARD_UNLOCKED(board) ((void)(board), seam_unlock())
@@ -48,6 +51,11 @@ static __int64 seam_or(volatile __int64 *word, __int64 bits)
 /* smp_guest.asm's; only run_standalone_l2 names them. */
 const UINT8 SfStart[1]={0}, SfEnd[1]={0}, SfApStart[1]={0}, SfApLate[1]={0};
 const SmpFixtureGate SfGates[1]={{0}}, SfGatesEnd[1]={{0}};
+#endif
+#if HV_SMP_STRESS
+/* The same of smp_stress_guest.asm. */
+const UINT8 SsStart[1]={0}, SsEnd[1]={0}, SsApStart[1]={0};
+const SmpFixtureGate SsGates[1]={{0}}, SsGatesEnd[1]={{0}};
 #endif
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
@@ -1180,6 +1188,31 @@ static int lines_name_the_vcpu(void)
     return 0;
 }
 
+#define INTR UINT64_C(0x80000050)
+static void nmi_in_interrupt(UINT8 *vmcb, UINT64 *frame) { (void)frame; FIELD(UINT64,0x88)=INTR; }
+/* The image `dropevent`. As in given_up_entry(), the kick of the entry given up
+ * is outstanding at the next one: its exception is lost without a trace, an
+ * interrupt is not. Without a kick outstanding, where that entry ends in the
+ * CPUID, the exception goes in. */
+static int fault_drops_event(void)
+{
+    static const HarnessExit exception[3]={{0x61,0,0,0,nmi_in_delivery},{0x61,0,0,0,0},{0x72,0,0,2,cpuid0}};
+    static const HarnessExit interrupt[3]={{0x61,0,0,0,nmi_in_interrupt},{0x61,0,0,0,0},{0x72,0,0,2,cpuid0}};
+    static const HarnessExit quiet[2]={{0x61,0,0,0,nmi_in_delivery},{0x72,0,0,2,cpuid0}};
+    static const struct { const HarnessExit *script; unsigned exits; void (*unlocked)(void); UINT64 submitted, injected; } cases[3]={
+        {exception,3,ring_at_second_release,GP,0}, {interrupt,3,ring_at_second_release,INTR,INTR}, {quiet,2,0,GP,GP}};
+    for (unsigned i=0;i<3;++i) {
+        CHECK(setup(2));
+        harness_on_entry=around_the_given_up_entry; on_unlock=cases[i].unlocked;
+        injected=submitted=~0ull;
+        const char *stop=harness_run(&board,&cpu[0],&vcpu[0],cases[i].script,cases[i].exits);
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==cases[i].exits+1);
+        CHECK(submitted==cases[i].submitted && injected==cases[i].injected);
+        CHECK(!vcpu[0].events.submitted && !vcpu[0].events.queued);
+    }
+    return 0;
+}
+
 static int fault_image=HV_FAULT_SMP;
 /* Each fault image stops by its own name, with the line that says what
  * happened, and before a table is changed or a guest entered on it. */
@@ -1220,6 +1253,11 @@ static int fault_stops(void)
 
 int main(void)
 {
+    if (fault_image==4) {
+        CHECK(!fault_drops_event());
+        puts("stock run smp: PASS (fault image 4 loses an exception when a kick is outstanding at the entry, and only then)");
+        return 0;
+    }
     if (fault_image) {
         CHECK(!fault_stops());
         printf("stock run smp: PASS (fault image %d stops by its name)\n",fault_image);

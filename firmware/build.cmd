@@ -446,6 +446,10 @@ rem                   a table change, edits while the other processor is in
 rem                   the guest, or enters without the flush. Each must stop by
 rem                   name. The run loop has all three (stock_uefi.h,
 rem                   STOCK_SMP_FAULT_SWITCHES); refused without either guest.
+rem   dropevent       a negative image of the events, with smp-stress only
+rem                   (HV_FAULT_SMP=4): the board loses an injected exception
+rem                   or NMI when a kick is outstanding. The guest must name
+rem                   it: EVENTS, CASE=STEP-LOST.
 rem   tsc-probe, tsc-probe-negative
 rem                   a fixture image, not a board to run an operating system
 rem                   on: the one vCPU starts in tsc_probe_guest.asm, which
@@ -476,6 +480,7 @@ rem   -smp-fixture[-absent]            the multiprocessor fixture
 rem   -smp-stress                      the multiprocessor stress guest
 rem   -clock-fault | -disk-lost        the clock or the disk fault
 rem   -nokick | -editlive | -noflush   a fault of the table protocol
+rem   -dropevent                       the fault of the events
 rem   -tsc-probe[-negative]            the TSC probe
 rem   -smp1 | -smp2                    HV_STOCK_SMP
 rem Outputs: build\L1STOCKUEFI-<tag>.EFI, build\hv-l1-stock-uefi-<tag>.iso,
@@ -515,6 +520,7 @@ set "SMP_FAULT="
 if /i "%WORD%"=="nokick" set "SMP_FAULT=nokick" & set "SMP_FAULT_MODE=1"
 if /i "%WORD%"=="editlive" set "SMP_FAULT=editlive" & set "SMP_FAULT_MODE=2"
 if /i "%WORD%"=="noflush" set "SMP_FAULT=noflush" & set "SMP_FAULT_MODE=3"
+if /i "%WORD%"=="dropevent" set "SMP_FAULT=dropevent" & set "SMP_FAULT_MODE=4"
 if defined SMP_FAULT goto :stock_smp_fault
 set "PROBE_MODE="
 if /i "%WORD%"=="tsc-probe" set "PROBE_MODE=1"
@@ -574,6 +580,7 @@ set "FAULT_NAME=clock"
 if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
 if defined STOCK_FAULT if defined STOCK_FIXTURE (echo The %FAULT_NAME% fault is not built with a fixture guest. & exit /b 1)
 if defined STOCK_FAULT if not "%SW_smp%"=="0" (echo The %FAULT_NAME% fault is not built with per-processor bring-up. & exit /b 1)
+if "%STOCK_SMP_FAULT_MODE%"=="4" if not "%STOCK_FIXTURE_MODE%"=="6" (echo The %STOCK_SMP_FAULT% fault is built with the smp-stress guest only. & exit /b 1)
 if defined STOCK_SMP_FAULT if not "%STOCK_FIXTURE_MODE%"=="4" if not "%STOCK_FIXTURE_MODE%"=="6" (echo The %STOCK_SMP_FAULT% fault is built with the smp-fixture or smp-stress guest only. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FIXTURE (echo The TSC probe is not built with a fixture guest. & exit /b 1)
 if defined STOCK_PROBE if defined STOCK_FAULT (echo The TSC probe is not built with a fault word. & exit /b 1)
