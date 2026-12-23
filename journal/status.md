@@ -46,6 +46,10 @@
 
 **Build presets: [239](trials/239.md).** On [#425](https://github.com/kuro1337WStuff/hv/pull/425) at `5154ffc`, Windows reached the receipt on `debug`, `release` and `bench`. The last two passed the timing and profile checks respectively. Their masks differed only by profiling. Use this pair as the first quiet-build reference; it does not establish a timing change.
 
+**[Trial 353 · The processor that Windows sees](trials/353.md).** On the branch of #539 Windows shows the machine's processor name and one processor with as many cores as the board has. The family is still an invented old one. On `main` the name is empty.
+
+**[Trial 352 · The forced exit by default](trials/352.md).** The images of #536 with one virtual processor boot Windows with it, and the guest's clock keeps time while a program computes.
+
 **[Trial 350 · A waiting program on one core](trials/350.md) and [trial 322 · the forced exit in the benchmark](trials/322.md).** On one virtual processor an ordinary program that waits in a loop holds Windows up unless the forced exit is on. Turning it on by default is draft #536. Its benchmark did not pass its own rule: three rows left their limits, a different one in each of three pairs.
 
 **[Trial 346 · Hardware breakpoints inside Windows](trials/346.md).** On the branch of #526 a normal program sets hardware breakpoints on code and data, and Windows and the board go on. On `main` the same program still stops the board.
