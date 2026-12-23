@@ -1,0 +1,104 @@
+/** @file The descriptor tables and page tables that the in-place hypervisor runs
+ * on. They lie in its own block, because the operating system reuses the
+ * firmware's after ExitBootServices.
+ *
+ * All of them are loaded before the first VMRUN. #VMEXIT brings back the host's
+ * CR3, GDTR, IDTR and selectors as they were at VMRUN, may read the descriptors
+ * again, and needs them "present and writable"; an exception there is a shutdown
+ * (AMD APM vol. 2, 24593 Rev. 3.46, physical pp. 986 and 991).
+ *
+ * The page tables map the hypervisor's own memory and nothing else, one to one,
+ * in 4 KiB pages, for the supervisor only. A wrong pointer then ends in a fault
+ * with a name and not in a device or in the guest. No page is writable and
+ * executable. This needs EFER.NXE = 1 before CR3 is loaded, and CR0.WP = 1. PCD,
+ * PWT and PAT are clear in every entry, which selects PA0 of the PAT; the caller
+ * checks that PA0 is WB.
+ *
+ * Pure: builds in memory, loads nothing. NULL is success, everything else the
+ * name of the refusal. Host test: lab/tests/ip_tables_test.c. */
+#ifndef HV_IP_TABLES_H
+#define HV_IP_TABLES_H
+#include "stock_npt_plan.h" /* StockNptPool, STOCK_NPT_FRAME, STOCK_NPT_NX */
+#include "ip_image.h"       /* IpMapWrite, IpMapExec */
+
+/** Selectors. Data and code have the numbers of the start page of the other
+ * processors (stock_smp_tramp.h), so that one gate fits both. */
+enum { IpSelData = 0x10, IpSelCode = 0x18, IpSelTss = 0x20, IpGdtBytes = 0x30 };
+/** Interrupt stacks, by their index in the TSS. An NMI, a double fault and a
+ * machine check can meet a stack that is no longer good. */
+enum { IpIstNmi = 1, IpIstDf = 2, IpIstMc = 3, IpIstCount = 3 };
+enum { IpTssBytes = 0x68, IpIdtBytes = 256 * 16 };
+
+/** Build the GDT: flat data, 64-bit code (L = 1, D = 0) and an available 64-bit
+ * TSS (type 9), pp. 561-563. The accessed bits are set already.
+ * @param gdt IpGdtBytes bytes. LTR marks the TSS busy in it, so it stays writable.
+ * @param tss address of the TSS, as the hypervisor will see it. */
+static inline void ip_gdt_build(uint64_t gdt[IpGdtBytes / 8], uint64_t tss)
+{
+    gdt[0] = gdt[1] = 0;
+    gdt[IpSelData / 8] = UINT64_C(0x00cf93000000ffff);
+    gdt[IpSelCode / 8] = UINT64_C(0x00af9b000000ffff);
+    gdt[IpSelTss / 8] = (uint64_t)(IpTssBytes - 1) | (tss & 0xffffff) << 16 | UINT64_C(0x89) << 40 |
+                        (tss >> 24 & 0xff) << 56;
+    gdt[IpSelTss / 8 + 1] = tss >> 32;
+}
+
+/** Build the 64-bit TSS (pp. 841-842): the interrupt stacks from 24h on, and an
+ * I/O map that begins behind the limit, which is none.
+ * @param tss IpTssBytes bytes.
+ * @param top the end of each interrupt stack, index 0 for IST 1; multiples of 16. */
+static inline void ip_tss_build(uint8_t *tss, const uint64_t top[IpIstCount])
+{
+    volatile uint8_t *fill = tss; /* volatile: no memset call without a C runtime */
+    for (unsigned i = 0; i < IpTssBytes; ++i) fill[i] = 0;
+    for (unsigned i = 0; i < IpIstCount; ++i) ip_put64(tss + 0x24 + 8 * i, top[i]);
+    tss[0x66] = IpTssBytes;
+}
+
+/** Build the IDT: an interrupt gate for each of the 256 vectors (p. 566), so that
+ * no event is without a handler.
+ * @param idt   512 quadwords.
+ * @param first address of the handler of vector 0, as the hypervisor will see it.
+ * @param step  bytes from one handler to the next. */
+static inline void ip_idt_build(uint64_t idt[IpIdtBytes / 8], uint64_t first, uint32_t step)
+{
+    for (unsigned v = 0; v < 256; ++v) {
+        const uint64_t to = first + (uint64_t)step * v;
+        const uint64_t ist = v == 2 ? IpIstNmi : v == 8 ? IpIstDf : v == 18 ? IpIstMc : 0;
+        idt[2 * v] = (to & 0xffff) | (uint64_t)IpSelCode << 16 | ist << 32 | UINT64_C(0x8e) << 40 |
+                     (to >> 16 & 0xffff) << 48;
+        idt[2 * v + 1] = to >> 32;
+    }
+}
+
+/** Map [at, at + bytes) to itself.
+ * @param pool   zeroed pages of the hypervisor's own block; the first one taken is
+ *               the root. After a refusal the tables are incomplete and must not
+ *               be loaded.
+ * @param root   address of the root page.
+ * @param rights IpMapWrite or IpMapExec or neither, never both.
+ * @return NULL; "HOST MAP RANGE": empty, not whole pages, or not below 4 GiB,
+ *         where a processor that starts can load CR3; "HOST MAP RIGHTS"; "HOST MAP
+ *         TWICE": a page that is mapped already; "HOST MAP POOL": no page left. */
+static inline const char *ip_host_map(StockNptPool *pool, uint64_t root, uint64_t at, uint64_t bytes, unsigned rights)
+{
+    if (!bytes || ((at | bytes) & 0xfff) || at >> 32 || bytes > (UINT64_C(1) << 32) - at) return "HOST MAP RANGE";
+    if (rights > IpMapExec) return "HOST MAP RIGHTS";
+    for (const uint64_t end = at + bytes; at < end; at += 0x1000) {
+        UINT64 *table = stock_npt_pool_at(pool, root);
+        for (unsigned shift = 39; table && shift > 12; shift -= 9) {
+            UINT64 *slot = &table[at >> shift & 511], next;
+            if (!*slot) {
+                if (!stock_npt_pool_take(pool, &next)) return "HOST MAP POOL";
+                *slot = next | 0x23; /* present, writable, accessed: the leaf decides */
+            }
+            table = stock_npt_pool_at(pool, *slot & STOCK_NPT_FRAME);
+        }
+        if (!table) return "HOST MAP POOL";
+        UINT64 *leaf = &table[at >> 12 & 511];
+        if (*leaf) return "HOST MAP TWICE";
+        *leaf = at | 0x21 | (rights & IpMapWrite ? 0x42 : 0) | (rights & IpMapExec ? 0 : STOCK_NPT_NX);
+    }
+    return 0;
+}
+#endif
