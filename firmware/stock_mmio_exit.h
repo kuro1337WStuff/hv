@@ -167,7 +167,8 @@ static BOOLEAN stock_mmio_mov_exit(UINT8 *vmcb, StockArena *arena, StockPeiPorts
     }
     HV_LOG_EVENT( if (store && gpa>=0xFEE00000ull && gpa<0xFEE01000ull) {
         static unsigned apicw_log;
-        if (apicw_log++<4) {
+        if (apicw_log<4) {
+            ++apicw_log;
             stock_uart("HV:APICW="); stock_uart_hex(gpa); stock_uart(":"); stock_uart_hex(value);
             stock_uart(":"); stock_uart_hex(bytes); stock_uart("\r\n");
         }

@@ -262,6 +262,10 @@ int main(void)
         logged+=due;
     }
     CHECK(logged==16+12); /* 1..16, then 32, 64, ... 65536 */
+    /* A run has no last exit: the rule holds past 32 bits. */
+    log.count[0]=UINT64_C(0xfffffff0);
+    for (UINT64 n=UINT64_C(0xfffffff1);n<=UINT64_C(0x100000020);++n)
+        CHECK(stock_exit_mark_due(&log,names[0])==(n==UINT64_C(0x100000000)));
     for (unsigned i=1;i<Names;++i) {
         CHECK(stock_exit_mark_due(&log,names[i]));          /* first use after 100000 others: logged */
         for (unsigned n=2;n<=16;++n) CHECK(stock_exit_mark_due(&log,names[i]));

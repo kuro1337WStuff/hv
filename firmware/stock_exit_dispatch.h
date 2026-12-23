@@ -119,7 +119,7 @@ typedef StockExitResult (*StockExitHandler)(void *context, UINT8 *vmcb, UINT64 f
  * One slot per distinct marker name (compared by address: each name is one
  * string literal). Zero-initialise once per run. */
 enum { StockMarkSlots=16 }; /* not fewer than the resumable marker names: one without a slot is not throttled */
-typedef struct { const char *marker[StockMarkSlots]; UINT32 count[StockMarkSlots]; } StockMarkLog;
+typedef struct { const char *marker[StockMarkSlots]; UINT64 count[StockMarkSlots]; } StockMarkLog;
 
 /** Count one occurrence of `marker` and say whether to log it: the first
  * 16 occurrences of each marker, then every occurrence whose ordinal is a
@@ -131,8 +131,7 @@ static inline int stock_exit_mark_due(StockMarkLog *log, const char *marker)
     for (unsigned i=0;i<StockMarkSlots;++i) {
         if (!log->marker[i]) log->marker[i]=marker;
         if (log->marker[i]!=marker) continue;
-        UINT32 seen=log->count[i];
-        if (seen!=0xffffffffu) log->count[i]=seen+1;
+        const UINT64 seen=log->count[i]++;
         return seen<16 || !((seen+1)&seen);
     }
     return 1;
