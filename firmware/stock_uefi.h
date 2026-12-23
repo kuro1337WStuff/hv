@@ -34,6 +34,7 @@
 #include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
 #endif
 #include "stock_vcpu.h"
+#include "stock_svm_ud.h"
 #include "stock_machine_date.h"
 
 static void stock_observe(const char *label, UINT64 value);
@@ -1200,14 +1201,15 @@ static StockExitResult stock_handle_event(void *context, UINT8 *vmcb, UINT64 fra
 
 /** Exception intercept (40h + vector): with HV_DBG_EVENT, log the first
  * eight with the opcode byte at guest RIP and the stack word. The walks
- * are diagnostic only. Always re-inject through stock_exit_exception.
- * The Inject verdict is completed
+ * are diagnostic only. Always re-inject through stock_exit_exception, except
+ * that the #GP of an SVM instruction is #UD for a guest without SVM
+ * (stock_svm_ud.h). The Inject verdict is completed
  * by the guest event layer, which combines it with an interrupted delivery
  * (EXITINTINFO) when there is one. */
 static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
-#if HV_DBG_EVENT
     StockExitCtx *c=context;
+#if HV_DBG_EVENT
     static unsigned gexc_log;
     unsigned vec=(unsigned)(FIELD(UINT64,ExitCode)-0x40);
     if (gexc_log<8) {
@@ -1223,8 +1225,9 @@ static StockExitResult stock_handle_exception(void *context, UINT8 *vmcb, UINT64
         STOCK_LINE_VCPU(c->board,c->vcpu); stock_uart("\r\n"); ++gexc_log;
     }
 #else
-    (void)context; (void)frame;
+    (void)frame;
 #endif
+    if (stock_svm_gp_is_ud(vmcb,c->vcpu,c->board->arena)) return stock_exit_svm_insn();
     return stock_exit_exception(vmcb);
 }
 
