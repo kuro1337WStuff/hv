@@ -293,14 +293,17 @@ static const char *page_exit(void)
     if (stock_mmio_mov_exit(vmcb,ctl,&board,&vapic,frame,DecodeAssists,&vmmio,&ev)) return "mmio";
     if (stock_shadow_write_stop(vmcb,ctl)) return "SEALED SHADOW WRITE";
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, fault=FIELD(UINT64,Info2);
-    if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb,ctl,&vlazy)) return "image data write";
+    if (info==(FINAL|3) && stock_firmware_phase(ctl)) {
+        if (stock_lazy_long_profile(vmcb) && stock_firmware_store(vmcb,ctl,&vlazy)) return "firmware image write";
+    } else if (info==(FINAL|3) && stock_dxe_data_copy_write(vmcb,ctl,&vlazy)) return "image data write";
     if (info==(FINAL|3) && stock_lazy_write_page(vmcb,ctl,&vlazy)) return "lazy write";
     if (info==(FINAL|0x11) && stock_seal_shadow(vmcb,ctl)) return "shadow seal";
     if (info==(FINAL|0x11)) {
         BOOLEAN restored=FALSE;
         if (!stock_dxe_restore_deferred(vmcb,ctl,fault,&restored)) return "DEFERRED RESTORE FAIL";
         if (restored) return "deferred restore";
-        if (stock_activate_pei(vmcb,ctl)) return "pei image";
+        const char *early;
+        if (stock_firmware_fetch(vmcb,ctl,NULL,0,&early)) return early ? early : "firmware image";
         if (stock_dxe_window_ok(fault&~0x1fffffull) && stock_activate_dxe(vmcb,ctl)) return "dxe image";
         if (stock_lazy_exec_page(vmcb,ctl,&vlazy)) return "lazy exec";
     }

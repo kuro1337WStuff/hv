@@ -9,7 +9,7 @@
  *
  * | define                | build.cmd | switches                                                  |
  * |-----------------------|-----------|-----------------------------------------------------------|
- * | HV_DBG_NPT            | npt       | nested paging observations: shadow, PE store, PEI and DXE |
+ * | HV_DBG_NPT            | npt       | nested paging observations: shadow, PEI and DXE           |
  * |                       |           | admission, operand walks, classifier retries              |
  * | HV_DBG_EVENT          | event     | event delivery, xAPIC, HLT and exception observations     |
  * | HV_DBG_CPU            | cpu       | accepted same-value MSR writes; markers of injected #UD   |
@@ -35,8 +35,12 @@
  * first disk command issued after the board starts to run is never handed to
  * the device, so the image must stop with DISK TIMEOUT (outer_nvme.h). The
  * same rules hold: no MASK bit, 0 unless the build sets it, no code and no
- * state with 0. It has no string of its own. The two fixtures are not built
- * together.
+ * state with 0. It has no string of its own.
+ *
+ * HV_FAULT_DXE_CORE (build.cmd word `dxe-core-changed`) is the third: one
+ * code byte of the loaded DXE core is changed before its content is compared,
+ * so the image must stop with DXE CORE CONTENT (stock_pei_admit.h). The rules
+ * of HV_FAULT_DISK hold. No two of the three are built together.
  *
  * HV_FORCED_EXIT (build.cmd word `+forced-exit`) is not a component either:
  * it changes what the board does (stock_forced_exit.h). Its image also prints
@@ -53,10 +57,10 @@
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
- * `HV:NPT:REFUSED`), the disk lines `HV:NVME:LOST` and `HV:NVME:SLOW`, the
- * wire receipt `HV:WIRE`, `HV:STOCK:RUN` and the configuration line
- * `HV:CFG`. Evidence and the bench's completion and stop rules depend on
- * them.
+ * `HV:NPT:REFUSED`, `HV:FWIMAGE:REFUSED`), `HV:FWIMAGE:VOID`, the disk lines
+ * `HV:NVME:LOST` and `HV:NVME:SLOW`, the wire receipt `HV:WIRE`,
+ * `HV:STOCK:RUN` and the configuration line `HV:CFG`. Evidence and the bench's
+ * completion and stop rules depend on them.
  *
  * A component that is off leaves no code and no string in the image: its
  * HV_LOG_<NAME>() body is removed by the preprocessor, at any optimisation
@@ -207,6 +211,28 @@
 #error hv_config.h: HV_FORCED_EXIT is 0 or 1
 #endif
 
+/** 1 only in the dxe-core-changed image: stock_firmware_judge
+ * (stock_pei_admit.h) changes one code byte of the DXE core before it compares
+ * the content. 0 in every other image. */
+#ifndef HV_FAULT_DXE_CORE
+#define HV_FAULT_DXE_CORE 0
+#endif
+#if HV_FAULT_DXE_CORE != 0 && HV_FAULT_DXE_CORE != 1
+#error hv_config.h: HV_FAULT_DXE_CORE is 0 or 1
+#endif
+#if HV_FAULT_DXE_CORE && defined(HV_EVENT_FIXTURE)
+#error hv_config.h: HV_FAULT_DXE_CORE is not built together with HV_EVENT_FIXTURE
+#endif
+#if HV_FAULT_DXE_CORE && (HV_FAULT_CLOCK || HV_FAULT_DISK)
+#error hv_config.h: HV_FAULT_DXE_CORE is not built together with another fault
+#endif
+#if HV_FAULT_DXE_CORE && HV_FEXIT_EVENTS
+#error hv_config.h: HV_FEXIT_EVENTS is not built together with another guest or a fault
+#endif
+#if HV_FAULT_DXE_CORE && HV_TSC_PROBE
+#error hv_config.h: HV_TSC_PROBE is not built together with HV_EVENT_FIXTURE or a fault
+#endif
+
 /** Defined only in the multiprocessor fixture images: 1 the guest, 2 its
  * absent-processor variant (the guest differs, the board does not). */
 #ifdef HV_SMP_FIXTURE
@@ -219,7 +245,7 @@
 #ifdef HV_EVENT_FIXTURE
 #error hv_config.h: HV_SMP_FIXTURE is not built together with HV_EVENT_FIXTURE
 #endif
-#if HV_FAULT_CLOCK || HV_FAULT_DISK
+#if HV_FAULT_CLOCK || HV_FAULT_DISK || HV_FAULT_DXE_CORE
 #error hv_config.h: HV_SMP_FIXTURE is not built together with a fault of the one-processor board
 #endif
 #endif
@@ -267,11 +293,12 @@ enum {
  * starts at the reset vector and is otherwise unchanged; 1 to 3 the mode of
  * an event fixture guest (HV_EVENT_FIXTURE); 4 and 5 the multiprocessor
  * fixture and its absent-processor variant (HV_SMP_FIXTURE); 10h the clock
- * fault (HV_FAULT_CLOCK) and 20h the disk fault (HV_FAULT_DISK), both on the
- * board that starts at the reset vector; 31h the TSC probe and 32h its
- * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
- * HV_FAULT_SMP 1 to 3; 51h the forced-exit guest, 52h its negative and 53h
- * the same guest with the board's own timer dead (HV_FEXIT_EVENTS). */
+ * fault (HV_FAULT_CLOCK), 20h the disk fault (HV_FAULT_DISK) and 80h the
+ * changed DXE core (HV_FAULT_DXE_CORE), all on the board that starts at the
+ * reset vector; 31h the TSC probe and 32h its negative (HV_TSC_PROBE); 41h to
+ * 43h the multiprocessor fixture with HV_FAULT_SMP 1 to 3; 51h the forced-exit
+ * guest, 52h its negative and 53h the same guest with the board's own timer
+ * dead (HV_FEXIT_EVENTS). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -285,6 +312,8 @@ enum {
 #define HV_CFG_FIXTURE 0x10
 #elif HV_FAULT_DISK
 #define HV_CFG_FIXTURE 0x20
+#elif HV_FAULT_DXE_CORE
+#define HV_CFG_FIXTURE 0x80
 #elif HV_TSC_PROBE
 #define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)
 #elif HV_FEXIT_EVENTS
