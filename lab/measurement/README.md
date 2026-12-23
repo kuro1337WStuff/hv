@@ -612,9 +612,9 @@ The presets, the per-component switches and the image names are described in
 as its first serial line, `HV:CFG:...`; quote that line in the record of a run. The pairs of earlier
 records used `debug profile-off` (timing) and `debug` (profile). Both `/O1` images still build
 under the same names, with every diagnostic component other than the profile enabled in both.
-`release` and `bench` both keep `HV:CFG`, wire receipts and terminal errors. Expect
-`MASK=0000000000000100` for timing, `MASK=0000000000000180` for profiling and
-`DEF=0000000000000100` for both: 100h is the forced exit, which both have by default. Neither
+`release` and `bench` both keep `HV:CFG`, wire receipts and terminal errors. Both have the forced
+exit by default, so `MASK` and `DEF` have bit 100h in both. `MASK` of the profiling pass has bit 80h,
+the exit profile, as well; the lines of the two passes differ in nothing else. Neither
 prints the optional NPT plan or SMP roster.
 
 Both outputs are reproducible: given the same sources, staged inputs and toolchain,

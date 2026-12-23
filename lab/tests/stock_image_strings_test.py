@@ -630,6 +630,7 @@ REFUSED = (
     ('debug apstart-observe apstart-observe', '', 'a second observation word, apstart-observe'),
     ('debug apstart-observe tsc-probe', '', 'The TSC probe is not built with HV_STOCK_SMP = 2'),
     ('debug apstart-observe disk-lost', '', 'The disk fault is not built with per-processor bring-up'),
+    ('debug apstart-observe clock-fault-cross', '', 'The apstart-observe image is not built with a fault word'),
     ('bench "" +event', '', 'Unexpected empty stock firmware build argument'),
     ('release +forced-exit -forced-exit', '', 'Contradictory stock firmware build arguments for forced-exit'),
 )
@@ -1143,6 +1144,10 @@ class Rules(unittest.TestCase):
             config = config_of_words(words)
             for text, _ in lines:
                 self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
+
+    def test_the_matrix_builds_every_guest_and_fault_word(self):
+        built = {word for words in MATRIX for word in words}
+        self.assertEqual({*FIXTURES, *SMP_FIXTURES, *FAULTS, *SMP_FAULT_GUESTS, *PROBES, OBSERVE} - built, set())
 
     def test_names_and_lines(self):
         line = lambda *words: config_of_words(words).cfg_line()

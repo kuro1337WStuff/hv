@@ -339,7 +339,7 @@ static void stock_uart_hex(UINT64 v)
  *   dead; 70h observation of the processor start; 71h-74h multiprocessor
  *   fixture with start pages the board refuses; 80h changed DXE core
  *   (HV_CFG_FIXTURE)>:SMP=<HV_STOCK_SMP>
- * Bench has MASK=180h, DEF=100h: it adds profiling to release. The image
+ * Bench is release with bit 80h, the exit profile, in MASK. The image
  * name states the same switches (firmware\build.cmd). Nothing reads this
  * line back; it is never gated. */
 static void stock_config_line(void)

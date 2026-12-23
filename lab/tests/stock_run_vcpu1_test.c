@@ -116,7 +116,7 @@ static int setup(void)
     if (harness_arena_cold(page0,arena)) return 0;
     memset(&smp,0,sizeof smp); memset(cpu,0,sizeof cpu); memset(frame1,0,sizeof frame1);
     stock_smp.cpu=records; stock_smp.cpus=2; StockNmiBoardStop=0;
-    if (stock_board_join_number(&smp,2,bindable,0)) return 0;
+    stock_board_join_number(&smp,2,bindable,0);
     stock_cpu_bind_first(&cpu[0],arena,HarnessXstateBytes,harness_xcr0);
     stock_cpu_bind_first(&cpu[1],arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu[0],arena);

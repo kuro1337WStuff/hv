@@ -66,20 +66,17 @@ typedef struct StockBoardSmp {
  * @param slots    processor slots in use, slot 0 included; 0 or 1 gives one
  *                 vCPU.
  * @param bindable whether slot 1 and up may run a vCPU (stock_smp_bindable()).
- * @return NULL with `count` and `slot_of` set; "ACPI VCPU COUNT" when more than
- *         STOCK_BOARD_VCPU_MAX vCPUs would be needed: no processor is left out
- *         silently, and `count` stays 0. */
-static inline const char *stock_board_join_number(StockBoardSmp *smp, uint32_t slots,
-                                                  int (*bindable)(void *ctx, uint32_t slot), void *ctx)
+ *
+ * Sets `count` and `slot_of`. At most STOCK_BOARD_VCPU_MAX vCPUs: a bindable
+ * slot above the last numbered one gets none, and stock_board_join() parks its
+ * processor and says that it is left out. */
+static inline void stock_board_join_number(StockBoardSmp *smp, uint32_t slots,
+                                           int (*bindable)(void *ctx, uint32_t slot), void *ctx)
 {
     uint32_t n=1;
-    smp->count=0;
     smp->slot_of[0]=0;
-    for (uint32_t s=1;s<slots;++s) {
-        if (!bindable(ctx,s)) continue;
-        if (n==STOCK_BOARD_VCPU_MAX) return "ACPI VCPU COUNT";
-        smp->slot_of[n++]=s;
-    }
+    for (uint32_t s=1;s<slots && n<STOCK_BOARD_VCPU_MAX;++s)
+        if (bindable(ctx,s)) smp->slot_of[n++]=s;
     smp->count=n;
     smp->ops.ready=stock_kick_ipi_ready;
     smp->ops.send=stock_kick_send_nmi;
@@ -92,7 +89,6 @@ static inline const char *stock_board_join_number(StockBoardSmp *smp, uint32_t s
     smp->world.count=n;
     smp->world.editor=&smp->editor;
     smp->world.shoot=&smp->shoot;
-    return NULL;
 }
 
 /** The control area of the VMCB of a vCPU other than vCPU 0: a copy of vCPU

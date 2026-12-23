@@ -729,6 +729,7 @@ if defined STOCK_SMP_FAULT if not "%STOCK_SMP_FAULT_MODE%"=="reg" if not "%STOCK
 if defined STOCK_OBSERVE if not "%STOCK_MODE%"=="debug" (echo The apstart-observe image is built with debug only. & exit /b 1)
 if defined STOCK_OBSERVE if not "%SW_smp%"=="2" (echo The apstart-observe image is built with HV_STOCK_SMP = 2 only. & exit /b 1)
 if defined STOCK_OBSERVE if defined STOCK_FIXTURE (echo The apstart-observe image is not built with a fixture guest. & exit /b 1)
+if defined STOCK_OBSERVE if defined STOCK_FAULT (echo The apstart-observe image is not built with a fault word. & exit /b 1)
 if defined STOCK_OBSERVE if "%SW_forced-exit%"=="1" (echo The apstart-observe image is not built with the forced exit. & exit /b 1)
 set "PROBE_NAME=TSC probe"
 set "PROBE_DEFINE=HV_TSC_PROBE"
