@@ -65,6 +65,7 @@ extern const unsigned char up_step_store_at[], up_step_stored[], up_insn_at[], u
 #define EFLAGS_TF 0x100u
 #define EFLAGS_RF 0x10000u
 #define DR6_BS 0x4000u
+#define DR6_CAUSES 0xe00fu /* BT, BS, BD, B3-B0 (APM vol. 2 pp. 857, 858) */
 #define PAGE 4096u
 #define PATIENCE_MS 60000u
 
@@ -274,12 +275,12 @@ static CONTEXT breakpoint(unsigned n, const volatile void *at, unsigned rw, unsi
     return c;
 }
 
-/** 1 if the handler saw exactly the `n` addresses, each with bit `b` of DR6 as the only one of B3-B0 and BS. */
+/** 1 if the handler saw exactly the `n` addresses, each with bit `b` of DR6 as the only one of DR6_CAUSES. */
 static int seen_exactly(const UINT64_ *at, unsigned n, unsigned b)
 {
     int good = seen.n == n;
     for (unsigned i = 0; good && i < n; ++i)
-        good = seen.rip[i] == at[i] && (seen.dr6[i] & (DR6_BS | 15u)) == 1ull << b;
+        good = seen.rip[i] == at[i] && (seen.dr6[i] & DR6_CAUSES) == 1ull << b;
     return good;
 }
 
