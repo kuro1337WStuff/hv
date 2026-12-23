@@ -108,13 +108,16 @@ ALWAYS = 'always'    # never switched
 # that entry even when a family also covers it. Trailing CR LF of a literal is
 # not part of the text. condition: None, 'smp', 'smp2' (HV_STOCK_SMP = 2 only),
 # 'fixture' (an event fixture), 'probe', 'probe-smp', 'fexit-guest',
-# 'forced-exit', 'observe' or 'clock-fault' (that build word).
+# 'forced-exit', 'observe' or 'clock-fault' (that build word), 'guest-reset'
+# (HV_GUEST_RESET: every image without a fixture guest).
 FAMILIES = (
     ('HV:', ALWAYS, None),                    # prefix of every marker line, stock_exit_mark
     ('HV:CFG:V=', ALWAYS, None),
     ('HV:STOCK:RUN', ALWAYS, None),
     ('HV:STOCK:STOP:', ALWAYS, None),
     ('HV:STOCK:FAIL:', ALWAYS, None),
+    ('HV:STOCK:RESET:HOW=', ALWAYS, 'guest-reset'),   # the guest's reset or power-off, done on the machine
+    ('HV:STOCK:POWEROFF', ALWAYS, 'guest-reset'),
     ('HV:HANDOFF', ALWAYS, None),             # a screen row, not a serial line
     ('HV:NPF:GPA=', ALWAYS, None),
     ('HV:NPF:CLASS=', ALWAYS, None),
@@ -243,6 +246,11 @@ class Config:
     def debug(self):
         return int(self.base == 'debug')
 
+    @property
+    def reset(self):
+        """HV_GUEST_RESET: 0 in an image with a fixture guest."""
+        return int(not (self.fixture or self.probe))
+
     def mask(self, switches=None):
         switches = self.switches if switches is None else switches
         return sum(1 << bit for bit, name in enumerate(COMPONENTS) if switches[name])
@@ -269,7 +277,8 @@ class Config:
                0x40 + SMP_FAULTS[self.smp_fault] if self.smp_fault else
                PROBES[self.probe][0] if self.probe else OBSERVE_FIX if self.observe else
                APSTART_FIX.get(self.fixture, self.fixture))
-        fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask() | self.forced << 8), ('DEF', self.mask(default)),
+        fields = (('V', 1), ('DEBUG', self.debug), ('MASK', self.mask() | self.forced << 8 | self.reset << 9),
+                  ('DEF', self.mask(default)),
                   ('OPT', 1 if self.debug else 2), ('FIX', fix), ('SMP', self.smp))
         return 'HV:CFG' + ''.join(f':{key}={value:016X}' for key, value in fields)
 
@@ -388,6 +397,7 @@ def allowed(config, owner, condition):
             condition == 'probe-smp' and not (config.probe in TSC_PROBES and config.smp) or
             condition == 'fexit-guest' and config.probe not in FEXIT_GUESTS or
             condition == 'forced-exit' and not config.forced or
+            condition == 'guest-reset' and not config.reset or
             condition in FAULTS and config.fault != condition):
         return False
     return owner == ALWAYS or bool(config.switches[owner])
@@ -566,6 +576,9 @@ HOST_CASES = (
     ('hv_config', '/DHV_DBG_CPU=0 /DHV_DBG_BOOT=0 /DEXPECT_MASK=0xdb /DEXPECT_DEF=0xff'),
     ('hv_config', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x100 /DEXPECT_DEF=0'),
     ('hv_config', '/DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0xff'),
+    ('hv_config', '/DHV_GUEST_RESET=0 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_EVENT_FIXTURE=1 /DEXPECT_FIX=1'), ('hv_config', '/DHV_TSC_PROBE=1 /DEXPECT_FIX=0x31'),
+    ('hv_config', '/DHV_FEXIT_EVENTS=1 /DEXPECT_FIX=0x51'), ('hv_config', '/DHV_FAULT_DISK=1 /DEXPECT_FIX=0x20'),
     ('event_fixture', ''), ('event_fixture', '/DHV_BUILD_DEBUG=0'),
     ('event_fixture', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_lazy_shadow', ''), ('stock_lazy_shadow', '/DHV_DBG_EVENT=0'),
@@ -615,6 +628,7 @@ HOST_CASES = (
 INVALID_CASES = (
     ('/DHV_DBG_NPT=2', 'hv_config.h: HV_BUILD_DEBUG'),
     ('/DHV_FORCED_EXIT=2', 'hv_config.h: HV_FORCED_EXIT is 0 or 1'),
+    ('/DHV_GUEST_RESET=2', 'hv_config.h: HV_GUEST_RESET is 0 or 1'),
     ('/DHV_FAULT_CLOCK=2', 'hv_config.h: HV_FAULT_CLOCK is 0 or 1'),
     ('/DHV_FAULT_CLOCK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_CLOCK is not built together'),
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
@@ -1030,20 +1044,21 @@ class Rules(unittest.TestCase):
         self.assertEqual(name('release', 'disk-lost', '+profile'), 'L1STOCKUEFI-bench-disk-lost.EFI')
         self.assertEqual(config_of_name('L1STOCKUEFI-debug-cpu-off-disk-lost.EFI').fault, 'disk-lost')
         zero = '0' * 14
-        self.assertIn(f':MASK={zero}00:DEF={zero}00:OPT={zero}02:FIX={zero}20:', line('release', 'disk-lost'))
+        reset = '0' * 12 + '02'    # MASK bit 9: every image without a fixture guest
+        self.assertIn(f':MASK={reset}00:DEF={zero}00:OPT={zero}02:FIX={zero}20:', line('release', 'disk-lost'))
         self.assertEqual(name('release', 'dxe-core-changed'), 'L1STOCKUEFI-release-dxe-core-changed.EFI')
         self.assertEqual(config_of_name('L1STOCKUEFI-debug-dxe-core-changed.EFI').fault, 'dxe-core-changed')
-        self.assertIn(f':MASK={zero}00:DEF={zero}00:OPT={zero}02:FIX={zero}80:', line('release', 'dxe-core-changed'))
-        self.assertEqual(line('debug'), f'HV:CFG:V={zero}01:DEBUG={zero}01:MASK={zero}FF:DEF={zero}FF'
+        self.assertIn(f':MASK={reset}00:DEF={zero}00:OPT={zero}02:FIX={zero}80:', line('release', 'dxe-core-changed'))
+        self.assertEqual(line('debug'), f'HV:CFG:V={zero}01:DEBUG={zero}01:MASK={reset}FF:DEF={zero}FF'
                                         f':OPT={zero}01:FIX={zero}00:SMP={zero}00')
-        self.assertEqual(line('release'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={zero}00:DEF={zero}00'
+        self.assertEqual(line('release'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={reset}00:DEF={zero}00'
                                           f':OPT={zero}02:FIX={zero}00:SMP={zero}00')
-        self.assertIn(f':MASK={zero}80:DEF={zero}00:', line('bench'))
-        self.assertIn(f':MASK={zero}21:DEF={zero}00:', line('release', '+npt', '+boot'))
+        self.assertIn(f':MASK={reset}80:DEF={zero}00:', line('bench'))
+        self.assertIn(f':MASK={reset}21:DEF={zero}00:', line('release', '+npt', '+boot'))
         self.assertIn(f':MASK={zero}7F:DEF={zero}FF:OPT={zero}01:FIX={zero}02:', line('debug', 'profile-off', 'event-fixture-negative'))
-        self.assertEqual(line('bench', 'clock-fault'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={zero}80:DEF={zero}00'
+        self.assertEqual(line('bench', 'clock-fault'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={reset}80:DEF={zero}00'
                                                        f':OPT={zero}02:FIX={zero}10:SMP={zero}00')
-        self.assertIn(f':MASK={zero}00:DEF={zero}00:OPT={zero}02:FIX={zero}10:', line('release', 'clock-fault'))
+        self.assertIn(f':MASK={reset}00:DEF={zero}00:OPT={zero}02:FIX={zero}10:', line('release', 'clock-fault'))
         for words in (['fast'], ['debug', 'frob'], ['debug', '+frob'], ['debug', '+npt', '-npt'],
                       ['debug', 'event-fixture', 'event-fixture-sti'], ['debug', '+smp', 'event-fixture'],
                       ['bench', 'clock-fault', 'clock-fault'], ['bench', 'clock-fault', 'event-fixture'],
@@ -1088,8 +1103,8 @@ class Rules(unittest.TestCase):
 
     def test_forced_exit_word(self):
         zero = '0' * 14
-        for words, mask, default in ((['release', '+forced-exit'], 0x100, 0), (['bench', '+forced-exit'], 0x180, 0),
-                                     (['debug', '+forced-exit'], 0x1ff, 0xff)):
+        for words, mask, default in ((['release', '+forced-exit'], 0x300, 0), (['bench', '+forced-exit'], 0x380, 0),
+                                     (['debug', '+forced-exit'], 0x3ff, 0xff)):
             line = config_of_words(words).cfg_line()
             self.assertIn(f':MASK={mask:016X}:DEF={default:016X}:', line, words)
         both = config_of_words(['release', '+forced-exit', 'tsc-probe-negative'])
@@ -1109,6 +1124,7 @@ class Rules(unittest.TestCase):
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
         bits = dict(re.findall(r'HvCfg(\w+)\s*=\s*1 << (\d+)', header))
         self.assertEqual(bits.pop('ForcedExit'), '8')  # not a component: a word of its own
+        self.assertEqual(bits.pop('GuestReset'), '9')  # nor is this one: it follows from the guest
         self.assertEqual([name.lower() for name, bit in sorted(bits.items(), key=lambda item: int(item[1]))],
                          list(COMPONENTS))
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')

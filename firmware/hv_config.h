@@ -331,6 +331,22 @@
 #error hv_config.h: HV_APSTART_OBSERVE is not built together with a fixture guest, a fault or the TSC probe
 #endif
 
+/** 1: a reset or a power-off by the guest, a triple fault included, is carried
+ * out on the machine (stock_machine_end.h). 0: each of them ends the run with a
+ * stop of its own. A fixture guest never resets on purpose, and a machine that
+ * started again would hide its failure, so 0 is the default there. Its MASK bit
+ * is HvCfgGuestReset. */
+#ifndef HV_GUEST_RESET
+#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_TSC_PROBE || HV_FEXIT_EVENTS
+#define HV_GUEST_RESET 0
+#else
+#define HV_GUEST_RESET 1
+#endif
+#endif
+#if HV_GUEST_RESET != 0 && HV_GUEST_RESET != 1
+#error hv_config.h: HV_GUEST_RESET is 0 or 1
+#endif
+
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
  * A new component takes the next free bit; a bit is never reused. */
 enum {
@@ -343,13 +359,14 @@ enum {
     HvCfgCounters = 1 << 6,
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
-    HvCfgForcedExit = 1 << 8   /* not a component: not in HvCfgAll, so never in DEF */
+    HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll, so never in DEF */
+    HvCfgGuestReset = 1 << 9   /* nor is this one */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
-                     HV_FORCED_EXIT * HvCfgForcedExit)
+                     HV_FORCED_EXIT * HvCfgForcedExit | HV_GUEST_RESET * HvCfgGuestReset)
 /** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
  * in bench, whether selected by name or by `release +profile`. */
 #define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)

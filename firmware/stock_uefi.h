@@ -1115,7 +1115,10 @@ static StockExitResult stock_handle_tlb_insn(void *context, UINT8 *vmcb, UINT64 
 }
 
 /** SHUTDOWN (7Fh): the guest triple-faulted. Terminal, with the IDT/code/
- * stack dump of stock_exit_mark. The guest is not reset. */
+ * stack dump of stock_exit_mark. With HV_GUEST_RESET the machine is reset after
+ * it (stock_machine_end.h). The save area is undefined after this exit (APM
+ * vol. 2, 24593 Rev. 3.46, §15.14.3, physical p. 1009), so the registers in the
+ * dump need not be the guest's last ones. */
 static StockExitResult stock_handle_shutdown(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     (void)context; (void)vmcb; (void)frame;
@@ -1557,6 +1560,7 @@ static void stock_board_stop_end(StockBoard *board, StockCpu *cpu, StockVcpu *v,
         stock_uart_hex(smp->slot_of[k]);
         stock_uart(":MARK="); stock_uart_hex(stock_smp_mark(smp->slot_of[k]));
     }
+    board->stop.silent=(uint32_t)silent;
     if (silent) stock_uart("\r\n");
     HV_LOG_BOOT( stock_board_print_run(board); );
 }

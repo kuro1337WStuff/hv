@@ -110,6 +110,7 @@ static int first_stops(void)
     CHECK(sends==2 && !unguarded && StockNmiBoardStop && !raised_early && board.stop.vcpu==0);
     CHECK((vcpu[1].words.request&STOCK_REQ_STOP) && (vcpu[2].words.request&STOCK_REQ_STOP));
     CHECK(!cpu[0].kick_blocked && board.stop.line && !count("HV:SMP:STOP") && !count("HV:STOCK:STOP"));
+    CHECK(!board.stop.silent);
     return 0;
 }
 
@@ -124,6 +125,7 @@ static int silent_processors(void)
     const char *stop=run(0);
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_clock-before>=10000000u);
     CHECK(count("HV:SMP:STOP:SILENT=0000000000000002:MARK=0000000000000002,0000000000000003:MARK=0000000000000000\r\n")==1);
+    CHECK(board.stop.silent==2); /* the machine is not reset then (stock_machine_end.h) */
     return 0;
 }
 

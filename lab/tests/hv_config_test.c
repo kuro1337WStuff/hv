@@ -34,11 +34,17 @@ _Static_assert(HvCfgNpt == 0x01 && HvCfgEvent == 0x02 && HvCfgCpu == 0x04 && HvC
                HvCfgDisk == 0x10 && HvCfgBoot == 0x20 && HvCfgCounters == 0x40 && HvCfgProfile == 0x80 &&
                HvCfgAll == 0xff, "component bits");
 _Static_assert(HvCfgForcedExit == 0x100, "the forced exit's bit is above every component's and not in HvCfgAll");
-_Static_assert(HV_CFG_MASK == EXPECT_MASK, "components compiled in");
-_Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG alone selects");
 #ifndef EXPECT_FIX
 #define EXPECT_FIX 0 /* no fixture guest and no fault */
 #endif
+/* The board that starts at the reset vector, with or without a fault, resets
+ * the machine for its guest; an image with a fixture guest does not. */
+#ifndef EXPECT_RESET
+#define EXPECT_RESET (EXPECT_FIX == 0 || EXPECT_FIX == 0x10 || EXPECT_FIX == 0x20 || EXPECT_FIX == 0x70 || EXPECT_FIX == 0x80)
+#endif
+_Static_assert(HV_GUEST_RESET == EXPECT_RESET, "whether the guest's reset is the machine's");
+_Static_assert(HV_CFG_MASK == (EXPECT_MASK | EXPECT_RESET << 9), "components compiled in, and the reset's bit");
+_Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG alone selects");
 _Static_assert(HV_CFG_LINE_VERSION == 1 && HV_CFG_OPT == 0 && HV_CFG_FIXTURE == EXPECT_FIX,
                "fields the build did not state");
 
