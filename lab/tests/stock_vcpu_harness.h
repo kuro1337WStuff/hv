@@ -178,9 +178,12 @@ static uint32_t harness_apic_read(void *context, unsigned offset)
     if (initial && !(harness_apic.reg[StockFexitTimerLvt/16]&0x10000u) && !harness_apic.lost) harness_apic.pending=1;
     return 0;
 }
+/** Called at each write to the local APIC, before it takes effect. */
+static void (*harness_on_apic_write)(unsigned offset, UINT32 value);
 static void harness_apic_write(void *context, unsigned offset, uint32_t value)
 {
     (void)context;
+    if (harness_on_apic_write) harness_on_apic_write(offset,value);
     const unsigned n=harness_apic.writes++;
     harness_apic.clock_read=0;
     if (n<64) {

@@ -2421,6 +2421,27 @@ static int both_set_up(void)
     harness_serial[0]=0;
     return !stop;
 }
+static unsigned stopped_before_parked, stopped_after_parked;
+static void look_at_the_timer_stop(unsigned offset, UINT32 value)
+{
+    if (offset!=StockFexitInitialCount || value) return;
+    if (vcpu[1].words.state==StockVcpuParked) ++stopped_after_parked; else ++stopped_before_parked;
+}
+/* "Parked" says that the totals of a processor are final and that its timer is
+ * stopped: the first processor prints the ones and resets the machine on the
+ * other. So a processor writes the count of 0 before it says so. */
+static int timer_stopped_before_parked(void)
+{
+    CHECK(both_set_up());
+    stopped_before_parked=stopped_after_parked=0;
+    harness_processor=1; harness_on_apic_write=look_at_the_timer_stop;
+    const char *stop=run_second(NULL,0);
+    harness_processor=0; harness_on_apic_write=0;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==1 && vcpu[1].words.state==StockVcpuParked);
+    CHECK(stopped_before_parked && !stopped_after_parked);
+    CHECK(!harness_apics[1].reg[StockFexitInitialCount/16] && (harness_apics[1].reg[StockFexitTimerLvt/16]&0x10000u));
+    return 0;
+}
 /* A lost interrupt is waited for and told twice in a run of the board, not
  * twice per processor. */
 static int losses_of_the_board(void)
@@ -2704,6 +2725,7 @@ int main(void)
     CHECK(!one_vcpu_behind_its_edge());
     CHECK(!own_edge_not_put_off());
     CHECK(!losses_of_the_board());
+    CHECK(!timer_stopped_before_parked());
 #if STOCK_HOLD_LINES
     CHECK(!lock_wait_of_a_timer_exit());
     CHECK(!longest_hold_is_named());
