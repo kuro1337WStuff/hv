@@ -202,11 +202,13 @@ int main(void)
           FIELD(UINT32,Exceptions)==(STOCK_POLICY_VECTOR2&~(1u<<6)) && stock_inject_vec==6);
     /* A second event cannot overwrite the queued one. */
     CHECK(unchanged_complete(Nrips,stock_exit_inject_gp0("X"),"EVENT ALREADY QUEUED"));
-    FIELD(UINT32,0xa8)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
     StockExitResult gp={StockOutcomeInject,0,0,13,1,0x6};
     CHECK(!stock_exit_complete(vmcb,Nrips,gp,&ev,&apic,&stock_inject_vec) && !stock_event_enter(&ev,vmcb,&apic));
     CHECK(FIELD(UINT32,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)) && FIELD(UINT32,0xac)==6 && stock_inject_vec==13);
-    FIELD(UINT32,0xa8)=0; FIELD(UINT32,0xac)=0; FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    FIELD(UINT32,Exceptions)=STOCK_POLICY_VECTOR2; stock_inject_vec=0xffffffffu;
+    CHECK(!stock_event_exited(&ev,vmcb,&apic) && !FIELD(UINT32,0xa8) && !ev.submitted && !ev.queued);
     /* The one exception that may meet a queued event is the one this exit
      * intercepted while that event was being delivered (EXITINTINFO): the
      * event layer combines them. The interrupted event here is a #PF the

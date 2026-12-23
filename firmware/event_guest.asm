@@ -188,7 +188,29 @@ option casemap:none
 ;     back in 64-bit code, and does not judge them: with bits 63:32 clear
 ;     there, a pass proves nothing about the board; with ones there, the ones
 ;     most likely were there at the MOV too.
-; 11. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
+; 11. Instructions the board completes that start with RFLAGS.RF set. A fault
+;     pushes RFLAGS with RF set and the IRET of its handler loads it, so a
+;     restarted instruction starts that way; the processor clears RF when the
+;     instruction completes (3.1.6, 8.2.2).
+;       RF-GP   WRMSR of a non-canonical FS.base: the board injects #GP, the
+;               handler repairs the value and returns to the same WRMSR
+;       RF-MSR  RDMSR of APIC_BASE, started by an IRETQ that sets RF
+;       RF-IN   IN AL,DX from the fw_cfg data port, started the same way.
+;               Every read moves on by one byte, so a second IN right after
+;               it shows whether the first was performed once
+;       RF-PF   a load from an unmapped address, a #PF of the processor; the
+;               handler repairs the address, and the load restarts as a read
+;               of the xAPIC version register, which the board emulates
+;     An INT 41h directly follows each of the four. PUSHF hides RF (Vol. 3,
+;     PUSHF), so the guest reads it in the RFLAGS image that INT pushes. The
+;     image of an INT 41h that itself starts with RF set is printed first
+;     (CONTROL) and not judged: with bit 16 clear there, a clear bit after
+;     the four proves nothing. START is not judged either: with bit 16 clear
+;     there the instruction did not start with RF set.
+;     A board that refuses RF stops at the first instruction that has it:
+;     INSTRUCTION EXIT WITH DEBUG STATE for the MSR cases, IOIO REFUSED for
+;     RF-IN, NESTED PAGE FAULT for RF-PF.
+; 12. Mode 2 only: WRMSR of APIC_BASE with the enable bit (11) cleared, which
 ;     the board must refuse with its terminal stop.
 ;
 ; Entry (set by event_fixture_build; not a callable procedure):
@@ -197,7 +219,7 @@ option casemap:none
 ;   GDTR: flat code 08h / data 10h. IDTR: the gates of EfGates below.
 ;   RSP = top of a private writable stack page.
 ;   RBX = virtual address of the xAPIC page (FEE00000h).
-;   RCX = mode: 1 run parts 1 to 10; 2 run part 11.
+;   RCX = mode: 1 run parts 1 to 11; 2 run part 12.
 ;   RSI = virtual address of the first of RDI consecutive 4 KiB trap pages.
 ;         Each starts with a RET (C3h) and has never been executed or
 ;         written to through the guest.
@@ -231,8 +253,8 @@ option casemap:none
 ; the CPU pushed; in parts 3 and 4 also RDI = DR6 the handler must read and
 ; R9 = DR6 it read; in part 5 R8/R9/R11 = the values of the line being
 ; printed and EDI = IRR reads left; in part 9 RDI = the value an MSR must read
-; back and R9 = the error code of its #GP. Clobbers every other general
-; register.
+; back and R9 = the error code of its #GP; in part 11 RDI = the value a case
+; must end with. Clobbers every other general register.
 ; Never returns: every path ends in ef_halt (CLI, timer masked, TPR class 15,
 ; HLT), which the board reports as its "GUEST HLT" stop, except mode 2, which
 ; is expected to end in the board's "MSR WRITE REFUSED" stop at the WRMSR.
@@ -312,11 +334,25 @@ option casemap:none
 ;       :RCX=<..>
 ;       DR6 and DR7 as read back; OK: FFFF4FF0h and F0400h. RAX and RCX, the
 ;       sources, as they are after the return to 64-bit code, see part 10
+;   EVENT:FIXTURE:SITES:RF-GP=<a>:RF-MSR=<a>:RF-IN=<a>:RF-PF=<a>
+;                                            addresses of the four of part 11
+;   EVENT:FIXTURE:RF:CONTROL:IMAGE=<RFLAGS pushed by an INT 41h that starts
+;       with RF set>
+;   EVENT:FIXTURE:RF:<OK|FAIL>:CASE=<RF-GP|RF-MSR|RF-IN|RF-PF>:START=<RFLAGS
+;       the instruction was started with, as in the frame of the IRETQ>
+;       :AFTER=<RFLAGS pushed by the INT 41h after it>:FAULTS=<entries of the
+;       fault handler>:VALUE=<..>:WANT=<..>
+;       OK: bit 16 of AFTER clear, VALUE = WANT, FAULTS = 1 for RF-GP and
+;       RF-PF and 0 for the others. VALUE is FS.base; APIC_BASE; the two
+;       bytes read, the first in bits 7:0; the version register. AFTER is all
+;       ones when the INT 41h did not run
+;   EVENT:FIXTURE:DELIVER:...:CASE=<RF-GP|RF-MSR|RF-IN|RF-PF>   the handler of
+;       that INT 41h, as for part 3: once, RIP = the byte after the INT
 ;   EVENT:FIXTURE:PASS                       every part passed
 ;   EVENT:FIXTURE:FAIL:<APICBASE|SOFT|BP|UD|TIMER|ICEBP|ICEBP-NPF|STEP|TPR
 ;       |TPR-NPF|PF|PF-NPF|BP-PF|RSM|RDPRU|MONITORX|MWAITX|CPUID|EDX
 ;       |STEP-CPUID|STEP-RDTSC|SS-CPUID|STEP-IN|MSR-ADDR|MSR-SFMASK|MSR-PAT
-;       |DR-COMPAT>                          one line per failed part
+;       |DR-COMPAT|RF-GP|RF-MSR|RF-IN|RF-PF> one line per failed part
 ;   EVENT:FIXTURE:FAIL:ENTRY                 unknown mode or too few trap pages
 ;   EVENT:FIXTURE:FAIL:TRAP:S0=<[RSP]>:S1=<[RSP+8]>:S2=<[RSP+10h]>
 ;       a vector without a case; S0 is the error code or the RIP
@@ -333,18 +369,18 @@ EF_VEC_SOFT   EQU 41h
 EF_VEC_TIMER  EQU 42h
 EF_TRAP_PAGES EQU 12           ; one per case of parts 2 to 6
 ;; The TSS page: the page before EfStart. The blob keeps the record of its
-;; #PF handler, two words of part 9 and the GDT of part 10 in the unused part
-;; of that page.
+;; #PF handler, two words of part 9, the GDT of part 10 and the record of
+;; part 11 in the unused part of that page.
 EF_TSS_OFFSET EQU -1000h
 EF_TSS_IST1   EQU 24h          ; IST 1 pointer in the 64-bit TSS (12.2.5)
 EF_PF_AREA    EQU 80h          ; record: quadwords at the offsets below
-EF_PF_ARMED   EQU 0            ; 1 while a case expects a #PF
+EF_PF_ARMED   EQU 0            ; 1 while a case expects a #PF, 2 for RF-PF
 EF_PF_COUNT   EQU 8            ; handler entries
 EF_PF_RIP     EQU 10h          ; pushed RIP
 EF_PF_RSP     EQU 18h          ; pushed RSP
 EF_PF_ERR     EQU 20h          ; pushed error code
 EF_PF_CR2     EQU 28h          ; CR2 as the handler read it
-EF_GP_ARMED   EQU 0B0h         ; 1 while a case of part 9 expects a #GP
+EF_GP_ARMED   EQU 0B0h         ; 1 while a case of part 9 expects a #GP, 2 for RF-GP
 EF_MSR_FIRST  EQU 0B8h         ; FS.base as part 9 found it
 EF_MSR_PAT    EQU 277h
 EF_MSR_SFMASK EQU 0C0000084h
@@ -362,6 +398,17 @@ EF_CODE32     EQU 00CF9B000000FFFFh    ; flat, D, P, DPL 0, execute/read, access
 EF_DR6_KEPT   EQU 0FFFF4FF0h   ; the reset value with BS set (13.1.1.3)
 EF_DR7_KEPT   EQU 0F0400h      ; R/W0 and LEN0 set, no enable bit (13.1.1.4)
 EF_DR_UPPER   EQU 0FFFFFFFF00000000h
+EF_RF_START   EQU 100h         ; RFLAGS image the instruction is started with
+EF_RF_AFTER   EQU 108h         ; RFLAGS image of the last INT 41h or INT3
+EF_RF_FAULTS  EQU 110h         ; entries of the #GP or #PF handler
+EF_RF         EQU 10000h
+EF_SEL_DATA   EQU 10h
+EF_RF_FS_EDX  EQU 8000h        ; not canonical; the handler clears EDX
+EF_RF_FS_EAX  EQU 56789000h
+EF_APIC_VERSION EQU 30h
+EF_FWCFG_SELECT EQU 510h
+EF_FWCFG_DATA EQU 511h
+EF_FWCFG_QE   EQU 4551h        ; first two bytes of item 0, "QEMU"
 EF_TIMER_NS   EQU 2000000      ; one-shot count; the board's virtual APIC bus
                                ; ticks once per nanosecond at divide-by-1
 ;; What is left of the 2 MiB block for the blob: the block less the pages
@@ -404,6 +451,10 @@ EF_FAIL_MSR_ADDR EQU 800000h
 EF_FAIL_MSR_SFMASK EQU 1000000h
 EF_FAIL_MSR_PAT  EQU 2000000h
 EF_FAIL_DR_COMPAT EQU 4000000h
+EF_FAIL_RF_GP    EQU 8000000h
+EF_FAIL_RF_MSR   EQU 10000000h
+EF_FAIL_RF_IN    EQU 20000000h
+EF_FAIL_RF_PF    EQU 40000000h
 
 ef_text MACRO name, string     ;; name = text, name_len = its length
 name db string
@@ -503,6 +554,42 @@ ef_gp_after MACRO name, fail_bit
     mov r8d, name&_len
     mov ecx, fail_bit
     call ef_msr
+ENDM
+
+;; Part 11: clear its record and the handler record and take the current trap
+;; page as the stack. Changes R12, R13 and R14 only.
+ef_rf_case MACRO
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_START], 0
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_AFTER], -1
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_FAULTS], 0
+    ef_stack
+ENDM
+
+;; After ef_rf_case: go to `site` with RFLAGS.RF set and RSP = the end of the
+;; trap page, by an IRETQ whose frame lies below that end. Clobbers RAX.
+ef_rf_iret MACRO site
+    lea rax, [r10+1000h]
+    push EF_SEL_DATA
+    push rax
+    pushfq
+    or qword ptr [rsp], EF_RF
+    mov rax, [rsp]
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_START], rax
+    push EF_SEL_CODE64
+    lea rax, site
+    push rax
+    iretq
+ENDM
+
+;; After a case of part 11, on the boot stack, with RAX = its value and RDI =
+;; the value it must have: print both lines of the case.
+ef_rf_verdict MACRO name, want_rip, fail_bit, faults
+    lea r11, name
+    mov r8d, name&_len
+    mov r9d, faults
+    mov ecx, fail_bit
+    call ef_rf
+    ef_verdict name, want_rip, fail_bit, ef_report_plain, 0
 ENDM
 
 ;; Print a label and one 16-digit value. Clobbers RAX, RCX, RDX, RSI.
@@ -617,6 +704,7 @@ PUBLIC EfPfSite, EfPfNpfSite, EfBpPfSite
 PUBLIC EfRsmSite, EfRdpruSite, EfMonitorxSite, EfMwaitxSite, EfCpuidSite
 PUBLIC EfStepCpuidSite, EfStepRdtscSite, EfSsCpuidSite, EfStepInSite
 PUBLIC EfMsrAddrSite, EfMsrPatSite, EfDrCompatSite
+PUBLIC EfRfGpSite, EfRfMsrSite, EfRfInSite, EfRfPfSite
 
 EfStart LABEL BYTE
     cld
@@ -1279,6 +1367,112 @@ ef_dr_compat_values:
     call ef_crlf
     ef_touch
 
+    ; ---- Part 11: completed instructions that start with RFLAGS.RF set ----
+    ef_say ef_t_sites_rf_gp
+    lea rax, EfRfGpSite
+    call ef_hex
+    ef_say ef_t_site_rf_msr
+    lea rax, EfRfMsrSite
+    call ef_hex
+    ef_say ef_t_site_rf_in
+    lea rax, EfRfInSite
+    call ef_hex
+    ef_say ef_t_site_rf_pf
+    lea rax, EfRfPfSite
+    call ef_hex
+    call ef_crlf
+
+    ; CONTROL: no exit belongs to it
+    ef_rf_case
+    ef_rf_iret ef_rf_control
+ef_rf_control:
+    int EF_VEC_SOFT
+    mov rsp, r15
+    ef_field ef_t_rf_control, <qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_AFTER]>
+    call ef_crlf
+
+    ; RF-GP
+    mov ecx, EF_MSR_FS_BASE
+    call ef_rdmsr
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_MSR_FIRST], rax
+    ef_rf_case
+    mov edx, EF_RF_FS_EDX
+    mov eax, EF_RF_FS_EAX
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 2
+EfRfGpSite LABEL BYTE
+    wrmsr
+    int EF_VEC_SOFT
+ef_rf_gp_after:
+    mov rsp, r15
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
+    call ef_rdmsr
+    mov rdi, rax
+    mov rax, qword ptr [EfStart + EF_TSS_OFFSET + EF_MSR_FIRST]
+    call ef_wrmsr
+    mov rax, rdi
+    mov edi, EF_RF_FS_EAX       ; EDX repaired to 0
+    ef_rf_verdict ef_n_rf_gp, ef_rf_gp_after, EF_FAIL_RF_GP, 1
+
+    ; RF-MSR
+    mov ecx, 1Bh
+    call ef_rdmsr
+    mov rdi, rax
+    ef_rf_case
+    ef_rf_iret EfRfMsrSite
+EfRfMsrSite LABEL BYTE
+    rdmsr
+    int EF_VEC_SOFT
+ef_rf_msr_after:
+    mov rsp, r15
+    shl rdx, 32
+    or rax, rdx
+    ef_rf_verdict ef_n_rf_msr, ef_rf_msr_after, EF_FAIL_RF_MSR, 0
+    ef_touch
+
+    ; RF-IN
+    mov edx, EF_FWCFG_SELECT
+    xor eax, eax                ; item 0, from its first byte
+    out dx, ax
+    mov edx, EF_FWCFG_DATA
+    ef_rf_case
+    ef_rf_iret EfRfInSite
+EfRfInSite LABEL BYTE
+    in al, dx
+    int EF_VEC_SOFT
+ef_rf_in_after:
+    mov rsp, r15
+    movzx r8d, al
+    in al, dx                   ; the next byte
+    movzx eax, al
+    shl eax, 8
+    or r8d, eax
+    mov edx, EF_FWCFG_SELECT
+    xor eax, eax                ; back to the first byte
+    out dx, ax
+    mov eax, r8d
+    mov edi, EF_FWCFG_QE
+    ef_rf_verdict ef_n_rf_in, ef_rf_in_after, EF_FAIL_RF_IN, 0
+
+    ; RF-PF: RBX + RDX is the unmapped address; the handler sets RDX
+    mov edx, EF_APIC_VERSION
+    call ef_apic_read
+    mov rdi, rax
+    call ef_pf_setup
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_PF_AREA + EF_PF_ARMED], 2
+    call ef_bad
+    mov rdx, rax
+    sub rdx, rbx
+    xor esi, esi                ; the load runs again
+    ef_rf_case
+EfRfPfSite LABEL BYTE
+    mov eax, dword ptr [rbx+rdx]
+    int EF_VEC_SOFT
+ef_rf_pf_after:
+    mov rsp, r15
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_PF_AREA + EF_PF_ARMED], 0
+    ef_rf_verdict ef_n_rf_pf, ef_rf_pf_after, EF_FAIL_RF_PF, 1
+    ef_touch
+
     ; ---- Verdict ----
     test ebp, ebp
     jnz short ef_failed
@@ -1312,9 +1506,13 @@ ef_failed:
     ef_fail_line EF_FAIL_MSR_SFMASK, ef_t_fail_msr_sfmask
     ef_fail_line EF_FAIL_MSR_PAT, ef_t_fail_msr_pat
     ef_fail_line EF_FAIL_DR_COMPAT, ef_t_fail_dr_compat
+    ef_fail_line EF_FAIL_RF_GP, ef_t_fail_rf_gp
+    ef_fail_line EF_FAIL_RF_MSR, ef_t_fail_rf_msr
+    ef_fail_line EF_FAIL_RF_IN, ef_t_fail_rf_in
+    ef_fail_line EF_FAIL_RF_PF, ef_t_fail_rf_pf
     jmp ef_halt
 
-    ; ---- Part 11 (mode 2): a value the board must refuse ----
+    ; ---- Part 12 (mode 2): a value the board must refuse ----
 ef_negative:
     ef_say ef_t_negative
     mov ecx, 1Bh
@@ -1527,6 +1725,35 @@ ef_msr_values:
     call ef_hex
     jmp ef_crlf
 
+; In: RAX = value a case of part 11 ended with, RDI = the value it must have,
+; R9D = entries of the fault handler it must have had, R11 = case name, R8D =
+; its length, ECX = fail bit; the record of part 11 in the TSS page. Passes
+; when both agree and the INT 41h after the instruction pushed RFLAGS with
+; RF clear. Out: EBP |= ECX on failure. Clobbers RAX, RCX, RDX, RSI.
+ef_rf:
+    push rax
+    cmp rax, rdi
+    jne short ef_rf_bad
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_FAULTS], r9
+    jne short ef_rf_bad
+    test dword ptr [EfStart + EF_TSS_OFFSET + EF_RF_AFTER], EF_RF
+    jnz short ef_rf_bad
+    ef_say ef_t_rf_ok
+    jmp short ef_rf_values
+ef_rf_bad:
+    or ebp, ecx
+    ef_say ef_t_rf_fail
+ef_rf_values:
+    call ef_name
+    ef_field ef_t_start, <qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_START]>
+    ef_field ef_t_after, <qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_AFTER]>
+    ef_field ef_t_faults, <qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_FAULTS]>
+    ef_say ef_t_value
+    pop rax
+    call ef_hex
+    ef_field ef_t_want, rdi
+    jmp ef_crlf
+
 ef_name:                        ; In: R11 = text, R8D = length
     mov rsi, r11
     mov ecx, r8d
@@ -1615,8 +1842,9 @@ ef_tpr_requested:
 ; frame: [RSP] error code, [RSP+8] RIP, [RSP+20h] RSP. Records the entry in
 ; the TSS page (EF_PF_AREA), adds RSI to the pushed RIP and makes the
 ; interrupted code continue with RSP = the end of the current trap page
-; (R10 + 1000h). A page fault no case armed goes to EfTrap, which reports
-; the frame and stops. Clobbers RAX, RCX.
+; (R10 + 1000h). For RF-PF it also keeps the pushed RFLAGS and sets EDX to
+; the offset the load restarts with. A page fault no case armed goes to
+; EfTrap, which reports the frame and stops. Clobbers RAX, RCX.
 EfPf LABEL BYTE
     lea rcx, [EfStart + EF_TSS_OFFSET + EF_PF_AREA]
     cmp qword ptr [rcx+EF_PF_ARMED], 0
@@ -1633,15 +1861,26 @@ EfPf LABEL BYTE
     add [rsp+8], rsi
     lea rax, [r10+1000h]
     mov [rsp+20h], rax
+    cmp qword ptr [rcx+EF_PF_ARMED], 2
+    jne short ef_pf_return
+    inc qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_FAULTS]
+    mov rax, [rsp+18h]
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_START], rax
+    mov edx, EF_APIC_VERSION
+ef_pf_return:
     add rsp, 8
     iretq
 
 ; Vectors 3 (#BP) and 41h (INT 41h): the pushed RIP is already past the
-; instruction.
+; instruction. Keeps the pushed RFLAGS for part 11.
 EfTrapStyle LABEL BYTE
     inc r14d
     mov r13, [rsp]
     mov r12, [rsp+18h]
+    push rax
+    mov rax, [rsp+18h]          ; RFLAGS image, above the saved RAX
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_AFTER], rax
+    pop rax
     iretq
 
 ; Vector 1 (#DB): as above, and R9 = DR6 as this handler reads it. It then
@@ -1673,15 +1912,27 @@ EfUd LABEL BYTE
 
 ; Vector 13 (#GP), with an error code below the frame: [RSP] error code,
 ; [RSP+8] RIP, [RSP+20h] RSP. As for #UD, and R9 = the error code. A #GP no
-; case armed goes to EfTrap, which reports the frame and stops.
+; case armed goes to EfTrap, which reports the frame and stops. For RF-GP it
+; does none of that: it keeps the pushed RFLAGS, clears EDX, which makes the
+; value canonical, disarms itself and returns to the WRMSR.
 EfGp LABEL BYTE
     cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
     je ef_trap
+    cmp qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 2
+    je short ef_gp_restart
     inc r14d
     mov r9, [rsp]
     mov r13, [rsp+8]
     mov r12, [rsp+20h]
     mov [rsp+8], rsi
+    add rsp, 8
+    iretq
+ef_gp_restart:
+    mov rdx, [rsp+18h]
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_START], rdx
+    inc qword ptr [EfStart + EF_TSS_OFFSET + EF_RF_FAULTS]
+    mov qword ptr [EfStart + EF_TSS_OFFSET + EF_GP_ARMED], 0
+    xor edx, edx
     add rsp, 8
     iretq
 
@@ -1858,6 +2109,25 @@ ef_text ef_t_dr7,           <':DR7='>
 ef_text ef_t_rax,           <':RAX='>
 ef_text ef_t_rcx,           <':RCX='>
 ef_text ef_t_fail_dr_compat, <'EVENT:FIXTURE:FAIL:DR-COMPAT', 13, 10>
+ef_text ef_t_sites_rf_gp,   <'EVENT:FIXTURE:SITES:RF-GP='>
+ef_text ef_t_site_rf_msr,   <':RF-MSR='>
+ef_text ef_t_site_rf_in,    <':RF-IN='>
+ef_text ef_t_site_rf_pf,    <':RF-PF='>
+ef_text ef_n_rf_gp,         <'RF-GP'>
+ef_text ef_n_rf_msr,        <'RF-MSR'>
+ef_text ef_n_rf_in,         <'RF-IN'>
+ef_text ef_n_rf_pf,         <'RF-PF'>
+ef_text ef_t_rf_control,    <'EVENT:FIXTURE:RF:CONTROL:IMAGE='>
+ef_text ef_t_rf_ok,         <'EVENT:FIXTURE:RF:OK:CASE='>
+ef_text ef_t_rf_fail,       <'EVENT:FIXTURE:RF:FAIL:CASE='>
+ef_text ef_t_start,         <':START='>
+ef_text ef_t_after,         <':AFTER='>
+ef_text ef_t_faults,        <':FAULTS='>
+ef_text ef_t_value,         <':VALUE='>
+ef_text ef_t_fail_rf_gp,    <'EVENT:FIXTURE:FAIL:RF-GP', 13, 10>
+ef_text ef_t_fail_rf_msr,   <'EVENT:FIXTURE:FAIL:RF-MSR', 13, 10>
+ef_text ef_t_fail_rf_in,    <'EVENT:FIXTURE:FAIL:RF-IN', 13, 10>
+ef_text ef_t_fail_rf_pf,    <'EVENT:FIXTURE:FAIL:RF-PF', 13, 10>
 ef_text ef_t_fail_entry,    <'EVENT:FIXTURE:FAIL:ENTRY', 13, 10>
 ef_text ef_t_fail_trap,     <'EVENT:FIXTURE:FAIL:TRAP:S0='>
 ef_text ef_t_s1,            <':S1='>

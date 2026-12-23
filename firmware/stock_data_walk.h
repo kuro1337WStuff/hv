@@ -32,11 +32,13 @@ static BOOLEAN stock_plain_long_mode(UINT8 *vmcb)
 }
 /** For the owners that complete the instruction themselves, through
  * stock_event_insn_done() (MMIO, port, string port and the two firmware
- * store owners): TF and an interrupt shadow are accepted, because the
- * completion delivers the trap and ends the shadow; VM and RF are not. */
+ * store owners): TF, an interrupt shadow and RF are accepted, because the
+ * completion delivers the trap, ends the shadow and clears RF; VM is not.
+ * RF is set at an instruction restarted after a fault (APM Vol. 2 §3.1.6,
+ * p. 517), and a REP element with more to go leaves it set. */
 static BOOLEAN stock_completing_long_mode(UINT8 *vmcb)
 {
-    return stock_long_mode_profile_cpl(vmcb,0x30000u,FALSE);
+    return stock_long_mode_profile_cpl(vmcb,0x20000u,FALSE);
 }
 /** Restart-only NPT handlers do not retire the instruction; RF alone is
  * consumed by its re-execution and DR7 breakpoints remain refused. */
@@ -153,9 +155,16 @@ static BOOLEAN stock_data_walk(UINT8 *vmcb, StockArena *arena, UINT64 va, BOOLEA
     }
 }
 
+/** Set Accessed in every guest entry of a finished walk and, for a store,
+ * Dirty in the last one. With several vCPUs (HV_STOCK_SMP = 2) another one can
+ * store to an entry meanwhile: a locked OR, which cannot undo that store. */
 static void stock_data_commit(StockDataWalk *w, BOOLEAN store)
 {
+#if HV_STOCK_SMP >= 2
+    for (unsigned n=0;n<w->depth;++n) (void)_InterlockedOr64((volatile __int64 *)w->entries[n],(store && n+1==w->depth)?0x60:0x20);
+#else
     for (unsigned n=0;n<w->depth;++n) *w->entries[n]|=(store && n+1==w->depth)?0x60u:0x20u;
+#endif
 }
 
 /** Longest guest copy one call may make, in bytes. */

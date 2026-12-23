@@ -2,7 +2,8 @@
  * compiled as it is, with the processor replaced by a script.
  *
  * The firmware's own stock_board_cold(), stock_vcpu_cold_first(),
- * stock_cpu_bind_first() and stock_run_vcpu() run here unchanged. What a
+ * stock_cpu_bind_first(), stock_vcpu_ready() and stock_run_vcpu() run here
+ * unchanged. What a
  * host process cannot do is replaced at four seams:
  *  - StockSwitch (the entry stub, stock_switch.asm) is harness_switch
  *    below: it records its four arguments, calls the test's entry hook and
@@ -29,6 +30,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <setjmp.h>
 /* windows.h is not included: its BOOLEAN is not the firmware's. */
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *address, size_t bytes,
                                                    unsigned long type, unsigned long protect);
@@ -47,12 +50,17 @@ enum { HARNESS_MEM_COMMIT=0x1000, HARNESS_MEM_RESERVE=0x2000, HARNESS_PAGE_NOACC
 /* ---- seams: the host processor as the firmware reads it ---- */
 static UINT64 harness_clock=1000000; /* reference counter 40000020h, 100 ns ticks; advances by 7 per read */
 static UINT64 harness_cr0=0x80050033ull, harness_cr4=(1u<<5)|(1u<<9)|(1u<<18), harness_xcr0=7;
-static UINT64 harness_apic_base; /* MSR 1Bh; 0 unless a test sets it */
+/** Called before every reading of the reference counter. */
+static void (*harness_on_clock)(void);
+static UINT64 harness_apic_base; /* MSR 1Bh when nonzero; else harness_on_msr answers it */
+/** Answers every MSR the harness has no value for; without it they read 0. */
+static UINT64 (*harness_on_msr)(unsigned index);
 static UINT64 harness_msr(unsigned index)
 {
-    if (index==0x40000020u) return harness_clock+=7;
-    if (index==0x1bu) return harness_apic_base;
-    return index==0xc0000080u ? 0x1d01 : 0; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
+    if (index==0x40000020u) { if (harness_on_clock) harness_on_clock(); return harness_clock+=7; }
+    if (index==0xc0000080u) return 0x1d01; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
+    if (index==0x1bu && harness_apic_base) return harness_apic_base;
+    return harness_on_msr ? harness_on_msr(index) : 0;
 }
 #define __readmsr(index) harness_msr((unsigned)(index))
 #define __readcr0() harness_cr0
@@ -81,16 +89,55 @@ static UINT64 harness_mtrr(UINT32 index) /* one write-back range over everything
 
 /* ---- the firmware, as firmware/l1_handoff.c includes it ---- */
 #include "../../firmware/hv_config.h"
+#ifdef HV_OUTER_NVME /* as firmware/l1_handoff.c: the disk backend before the board */
+#include "../../firmware/outer_nvme.h"
+#endif
 #include "../../firmware/stock_dram.h"
 static Q35LowRam stock_ram;
 #include "../../firmware/fixed_vmcb.h"
 static void pkg_observe(const char *label, UINT64 value);
 #include "../../firmware/stock_uefi.h"
 
+#if HV_STOCK_SMP >= 2
+/* ---- seams of several processors: what the assembly of value 2 provides ---- */
+/** An NMI message is pending at the processor under test. */
+static int harness_nmi_pending;
+/** Called where the processor under test sleeps, before the pending NMI is taken. */
+static void (*harness_on_sleep)(void);
+void StockAbsorbWindow(volatile int64_t *taken)
+{
+    if (harness_nmi_pending) { harness_nmi_pending=0; (void)_InterlockedIncrement64(taken); }
+}
+void StockSleepWindow(volatile int64_t *taken)
+{
+    if (harness_on_sleep) harness_on_sleep();
+    StockAbsorbWindow(taken);
+}
+/** Where a processor that halts for good ends up: the test's setjmp, unless
+ * the hook keeps it (a test that runs the processor on a fiber of its own). */
+static jmp_buf harness_parked;
+static void (*harness_on_park)(void);
+__declspec(noreturn) void StockApPark(void) { if (harness_on_park) harness_on_park(); longjmp(harness_parked,1); }
+void RunGprGuest(UINTN vmcb_pa, UINT64 frame[14]) { (void)vmcb_pa; (void)frame; }
+void StockApLoadTables(const UINT8 *gdtr, const UINT8 *idtr, UINT16 tss) { (void)gdtr; (void)idtr; (void)tss; }
+void StockApEntry(void) {}
+void StockApFault(void) {}
+void StockNmiGate(void) {}
+volatile long StockNmiBoardStop;
+StockSmpApRow *StockApTable;
+UINT32 StockApCount;
+volatile UINT32 *StockApMarks[256];
+UINT8 StockApEarlyIdtr[10];
+#endif
+
 /* ---- seams: output ---- */
 static char harness_serial[1<<16];
+/** Called with each piece of serial output before it is stored: another
+ * processor may act between two pieces of one line. */
+static void (*harness_on_uart)(const char *s);
 static void stock_uart(const char *s)
 {
+    if (harness_on_uart) harness_on_uart(s);
     const size_t used=strlen(harness_serial), more=strlen(s);
     if (used+more<sizeof harness_serial) memcpy(harness_serial+used,s,more+1);
 }
@@ -105,10 +152,18 @@ static void pkg_observe(const char *label, UINT64 value) { (void)label; (void)va
 static void stock_observe(const char *label, UINT64 value) { (void)label; (void)value; }
 static unsigned harness_ramfb_binds;
 static const StockPeiPorts *harness_ramfb_ports; /* the device record the loop handed to the display binding */
-static void stock_ramfb_bind(StockPeiPorts *board) { ++harness_ramfb_binds; harness_ramfb_ports=board; }
+/** Called where the loop binds the display: after the clock sample of an exit
+ * and after each sample of the halted vCPU's poll. */
+static void (*harness_on_ramfb)(void);
+static void stock_ramfb_bind(StockPeiPorts *board)
+{
+    ++harness_ramfb_binds; harness_ramfb_ports=board;
+    if (harness_on_ramfb) harness_on_ramfb();
+}
 static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
 /* Host-table helpers of w01_switch.asm; only run_standalone_l2 names them. */
-int W01PrepareHostGdt(UINT8 *page, UINT8 *gdtrs) { (void)page; (void)gdtrs; return 0; }
+static int harness_host_gdt; /* the answer: 0 refuses the launch */
+int W01PrepareHostGdt(UINT8 *page, UINT8 *gdtrs) { (void)page; (void)gdtrs; return harness_host_gdt; }
 void W01LoadGdtr(const UINT8 *gdtr) { (void)gdtr; }
 
 /* ---- the scripted processor ---- */
@@ -127,6 +182,11 @@ static struct { UINTN vmcb_pa, ext_host_pa; UINT64 *frame; StockXstatePair *bank
 /** Called at every entry with its ordinal (0 = first VMRUN), before the
  * scripted exit is written: what it reads is the state the entry runs with. */
 static void (*harness_on_entry)(unsigned entry);
+/** The board of the run in progress, and whether the run is due to have a take
+ * of its lock refused: somebody else raised the stop before the loop ran, or in
+ * the entry hook while the guest did. */
+static const StockBoard *harness_board;
+static int harness_refused;
 
 void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks)
 {
@@ -134,6 +194,7 @@ void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstate
     harness_seen.vmcb_pa=vmcb_pa; harness_seen.frame=frame; harness_seen.ext_host_pa=ext_host_pa; harness_seen.banks=banks;
     const unsigned entry=harness_entries++;
     if (harness_on_entry) harness_on_entry(entry);
+    if (harness_board && stock_board_stop_raised(&harness_board->stop)) harness_refused=1;
     if (entry>=harness_exits) { FIELD(UINT64,ExitCode)=~0ull; return; } /* script over: VMEXIT_INVALID ends the loop */
     const HarnessExit *e=&harness_script[entry];
     FIELD(UINT64,0x88)=0; /* EXITINTINFO: no delivery was interrupted */
@@ -168,7 +229,9 @@ static UINT8 *harness_ram(UINT64 gpa, UINT64 bytes)
 enum { HarnessPoison=0xe7 };
 static int harness_poison_kept(StockArena *arena)
 {
-    for (unsigned i=0;i<W01Page;++i) if (w01_page(arena,Vmcb)[i]!=HarnessPoison) return 0;
+    /* size_t: cl 19.50 at /O2 can take a register of which only the low half
+     * was just tested for zero as a 32-bit index, high half and all. */
+    for (size_t i=0;i<W01Page;++i) if (w01_page(arena,Vmcb)[i]!=HarnessPoison) return 0;
     return 1;
 }
 
@@ -200,10 +263,32 @@ static int harness_arena_cold(UINT8 *vmcb, StockArena *arena)
     return stock_cpu_controls(vmcb,arena,HarnessVector5) ? 0 : 3;
 }
 
-/** Run `count` scripted exits on vCPU `v`; returns the loop's stop reason. */
+/** Router records for stock_board_cold(): enough for the vCPUs a test numbers. */
+static StockSmpIpiVcpu harness_records[4];
+/** The board's lock and stop record as the last run left them. */
+static StockBoardLock harness_lock_after;
+static StockBoardStop harness_stop_after;
+
+/** Run `count` scripted exits on vCPU `v`; returns the loop's stop reason.
+ * The firmware runs a board once; a test runs one several times, so the
+ * board's lock and stop record are cold again afterwards. */
 static const char *harness_run(StockBoard *board, StockCpu *cpu, StockVcpu *v, const HarnessExit *script, unsigned count)
 {
     harness_script=script; harness_exits=count; harness_entries=0;
-    return stock_run_vcpu(board,cpu,v);
+    harness_board=board; harness_refused=stock_board_stop_raised(&board->stop);
+    const char *stop=stock_vcpu_ready(board,v);
+    if (!stop) stop=stock_run_vcpu(board,cpu,v);
+    harness_board=0;
+    /* A run takes and releases the lock in pairs. A take that a stopped board
+     * refuses leaves its ticket drawn and never served: one, and no more. */
+    const long drawn=(long)((uint32_t)board->lock.next-(uint32_t)board->lock.serving);
+    if (drawn!=harness_refused) {
+        fprintf(stderr,"harness: the run left %ld tickets of the board lock outstanding, not %d (stop %s)\n",
+                drawn,harness_refused,stop);
+        exit(1);
+    }
+    harness_lock_after=board->lock; harness_stop_after=board->stop;
+    memset(&board->lock,0,sizeof board->lock); memset(&board->stop,0,sizeof board->stop);
+    return stop;
 }
 #endif

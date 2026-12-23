@@ -79,6 +79,7 @@ class SizingReplay(unittest.TestCase):
             int cold(int bound) {
                 owner = (Q35LowRam){0};
                 board = (StockPeiPorts)STOCK_PEI_COLD(&owner);
+                if (stock_acpi_build(board.vcpus)) return 0; /* as stock_board_cold() does */
                 return !bound || q35_low_ram_bind(&owner, UINT64_C(0x100000000), Q35_LOW_DRAM_BYTES);
             }
             int bus(unsigned short port, unsigned width, int input, unsigned int *value) {

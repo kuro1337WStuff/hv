@@ -313,7 +313,7 @@ static void exit_begin(UINT64 code)
     STOCK_XPROF_EXIT(&timeline,code);
     run->last_clock = sim_reference();
 }
-static void exit_end(void) { STOCK_XPROF_ENTER(&timeline,run); }
+static void exit_end(void) { STOCK_XPROF_ENTER(&timeline,&run->last_clock); }
 
 UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10)
 {

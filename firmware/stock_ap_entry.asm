@@ -8,15 +8,23 @@ EXTERN StockSmpApMain:PROC
 
 .data
 ; Filled by the BSP before the first STARTUP IPI, read-only afterwards
-; except for the claim bit. Row n (16 bytes) describes processor slot n+1:
+; except for the claim bit. StockApTable points to the start table, which the
+; BSP allocates with one row for each processor it will start; StockApCount
+; is the number of rows. Row n (16 bytes) describes processor slot n+1:
 ;   +0 DWORD  xAPIC id expected from CPUID Fn0000_0001_EBX[31:24]
 ;   +4 DWORD  claim bit 0, set once by the arriving processor (lock bts)
 ;   +8 QWORD  top of that processor's private stack (16-byte aligned)
-PUBLIC StockApRows, StockApCount, StockApTable, StockApEarlyIdtr
+; StockApMarks[id] is the address of the DWORD in which the processor with
+; that 8-bit APIC id leaves the reason of its first fail-stop (1 = host fault,
+; 2 = foreign NMI), or 0 for no record. The fail-stops find their processor
+; by CPUID because they have no register and no stack to rely on.
+; StockNmiBoardStop: see stock_kick.h; written by the stopping processor.
+PUBLIC StockApCount, StockApTable, StockApEarlyIdtr, StockApMarks, StockNmiBoardStop
 ALIGN 16
-StockApTable     QWORD 16 DUP (0)
-StockApRows      DWORD 8            ; capacity of StockApTable in rows
+StockApTable     QWORD 0
 StockApCount     DWORD 0            ; rows in use
+StockNmiBoardStop DWORD 0
+StockApMarks     QWORD 256 DUP (0)  ; one for each value of an 8-bit APIC id
 ALIGN 16
 ; 10-byte pseudo-descriptor of the shared fail-stop IDT (selector 18h gates,
 ; IST 0: the handler runs on the interrupted stack) that covers an AP from
@@ -58,9 +66,10 @@ StockApEarlyIdtr WORD 0
 ;     This window cannot be closed from here: a handler needs a stack, and
 ;     a stack is only known after the row is claimed. It is kept short: the
 ;     start page and the instructions up to the LIDT, which touch only the
-;     start page (checked mapped by the BSP) and this file's data (written
-;     by the BSP through the same page tables before the first STARTUP
-;     IPI). The BSP sees such a processor only as TIMEOUT:NO START. What
+;     start page (checked mapped by the BSP), this file's data and the start
+;     table in the processor block (checked mapped by the BSP, both written
+;     through the same page tables before the first STARTUP IPI). The BSP
+;     sees such a processor only as TIMEOUT:NO START. What
 ;     the machine underneath does on an AP shutdown is not known from
 ;     reading.
 ;  2. the LIDT below .. the LIDT in StockApLoadTables: StockApEarlyIdtr.
@@ -74,7 +83,7 @@ StockApEntry PROC
     mov eax, 1
     cpuid
     shr ebx, 24
-    lea rsi, StockApTable
+    mov rsi, qword ptr [StockApTable]
     mov ecx, dword ptr [StockApCount]
 ap_next:
     test ecx, ecx
@@ -89,8 +98,7 @@ ap_found:
     jc ap_stop
     mov rsp, qword ptr [rsi+8]
     lidt fword ptr [StockApEarlyIdtr]
-    lea rax, StockApTable
-    sub rsi, rax
+    sub rsi, qword ptr [StockApTable]
     shr rsi, 4
     lea rcx, [rsi+1]
     sub rsp, 20h
@@ -138,16 +146,53 @@ StockApLoadTables PROC
     db 48h, 0cbh                ; retfq: 64-bit far return (ml64 has no mnemonic)
 StockApLoadTables ENDP
 
-; Target of every gate in an AP's IDT: an exception or interrupt on an AP is
-; a stop for that processor only. The BSP sees the processor's last stage
-; and reports a timeout. Never returns.
+; The fail-stop of one processor: target of every gate in an AP's IDT except
+; an AP's vector-2 gate with HV_STOCK_SMP = 2, and of the first processor's
+; other exception vectors there (stock_smp_first_gates). An exception or
+; interrupt is a stop for that processor only. During bring-up the BSP sees the
+; processor's last stage and reports a timeout; later a waiter finds it silent.
+; Not a C function: entered through a gate, never returns, never executes
+; IRET. Uses no stack beyond the gate's frame. Clobbers RAX, RBX, RCX, RDX,
+; RSI. Leaves mark 1 (host fault) through StockMarkAndHalt.
 PUBLIC StockApFault
 StockApFault PROC
     cli
-fault_stop:
-    hlt
-    jmp fault_stop
+    mov esi, 1
+    jmp StockMarkAndHalt
 StockApFault ENDP
+
+; The fail-stop of a processor that took an NMI outside the windows while the
+; board was not stopped (stock_kick.h). Entered by a jump from StockNmiGate
+; with the interrupt frame at RSP and NMIs masked; never returns, never
+; executes IRET. Uses no stack. Clobbers RAX, RBX, RCX, RDX, RSI.
+; Leaves mark 2 (foreign NMI) through StockMarkAndHalt.
+PUBLIC StockNmiStop
+StockNmiStop PROC
+    mov esi, 2
+    jmp StockMarkAndHalt
+StockNmiStop ENDP
+
+; The common end of the two fail-stops; jumped to, never called, never
+; returns. ESI = the mark. Stores it in the DWORD StockApMarks names for this
+; processor's APIC id, if any, and only while that DWORD is 0: the first
+; reason stays when a processor already stopped on one is reached by the
+; other (an NMI after a host fault, the #SX of a redirected INIT after a
+; foreign NMI). Then halts, again after every wake. Uses no stack. Clobbers
+; RAX, RBX, RCX, RDX.
+StockMarkAndHalt PROC PRIVATE
+    mov eax, 1
+    cpuid
+    shr ebx, 24                     ; 0..255: zero-extends into RBX
+    lea rax, StockApMarks
+    mov rcx, qword ptr [rax+rbx*8]
+    test rcx, rcx
+    jz mark_stop
+    xor eax, eax
+    lock cmpxchg dword ptr [rcx], esi
+mark_stop:
+    hlt
+    jmp mark_stop
+StockMarkAndHalt ENDP
 
 ; __declspec(noreturn) void StockApPark(void)
 ; Final state of an AP in this profile: interrupts off, halted. If the

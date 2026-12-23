@@ -16,10 +16,10 @@
  * Windows and MSVC only (VirtualAlloc; #pragma include_alias).
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_firmware_image_test.c /Fobuild\stock_firmware_image_test.obj /Febuild\stock_firmware_image_test.exe
  * Also with /DHV_BUILD_DEBUG=0, and both again with /DHV_FAULT_DXE_CORE=1: the
- * dxe-core-changed image, where only injected() runs. With /DHV_STOCK_SMP=1 the
- * same cases run in the board with per-processor bring-up compiled in; that
- * needs the EDK II headers (/Ibuild\tools\edk2\MdePkg\Include
- * /Ibuild\tools\edk2\MdePkg\Include\X64). */
+ * dxe-core-changed image, where only injected() runs. With /DHV_STOCK_SMP=1 or
+ * /DHV_STOCK_SMP=2 the same cases run in the board with per-processor bring-up
+ * or with several vCPUs compiled in; that needs the EDK II headers
+ * (/Ibuild\tools\edk2\MdePkg\Include /Ibuild\tools\edk2\MdePkg\Include\X64). */
 #if HV_STOCK_SMP
 #include <Uefi.h>
 #endif
@@ -128,9 +128,16 @@ void StockApEntry(void) {}
 void StockApFault(void) {}
 void StockApLoadTables(const UINT8 *gdtr, const UINT8 *idtr, UINT16 tss) { (void)gdtr; (void)idtr; (void)tss; }
 __declspec(noreturn) void StockApPark(void) { for (;;) {} }
-__typeof__(StockApTable[0]) StockApTable[4];
-UINT32 StockApRows=4, StockApCount;
+StockSmpApRow *StockApTable;
+UINT32 StockApCount;
 UINT8 StockApEarlyIdtr[10];
+#endif
+#if HV_STOCK_SMP >= 2
+void StockAbsorbWindow(volatile int64_t *taken) { (void)taken; }
+void StockSleepWindow(volatile int64_t *taken) { (void)taken; }
+void StockNmiGate(void) {}
+volatile long StockNmiBoardStop;
+volatile UINT32 *StockApMarks[256];
 #endif
 #pragma warning(pop)
 

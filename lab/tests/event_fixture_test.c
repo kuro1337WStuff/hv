@@ -158,6 +158,7 @@ extern const UINT8 EfPfSite[], EfPfNpfSite[], EfBpPfSite[];
 extern const UINT8 EfRsmSite[], EfRdpruSite[], EfMonitorxSite[], EfMwaitxSite[], EfCpuidSite[];
 extern const UINT8 EfStepCpuidSite[], EfStepRdtscSite[], EfSsCpuidSite[], EfStepInSite[];
 extern const UINT8 EfMsrAddrSite[], EfMsrPatSite[], EfDrCompatSite[];
+extern const UINT8 EfRfGpSite[], EfRfMsrSite[], EfRfInSite[], EfRfPfSite[];
 #define BLOB EfStart
 #define BLOB_BYTES ((size_t)(EfEnd-EfStart))
 #define GATES EfGates
@@ -915,7 +916,7 @@ static int run(void)
     /* ---- APIC_BASE: read, same value retires, cleared enable bit stops ---- */
     static StockMsrBank bank;
     exited(0x7c,0,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=0x1b;
-    r=stock_exit_msr(vmcb,frame,&bank,0);
+    r=stock_exit_msr(vmcb,frame,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==0xfee00900u && !(UINT32)*stock_cpu_gpr(vmcb,frame,2));
     /* The accepted write gets its serial line, as stock_handle_msr emits it;
      * only the first StockMsrSameLogLimit do. The write with the enable bit
@@ -925,7 +926,7 @@ static int run(void)
         UINT64 same_before=bank.same_writes;
 #endif
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u;
-        CHECK(stock_exit_msr(vmcb,frame,&bank,0).outcome==StockOutcomeAdvance);
+        CHECK(stock_exit_msr(vmcb,frame,&bank,0,0).outcome==StockOutcomeAdvance);
 #if HV_DBG_CPU
         stock_msr_trace_same(&bank,vmcb,same_before);
         if (n==1) {
@@ -939,7 +940,7 @@ static int run(void)
         CHECK(!serial[0]);
 #endif
         exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Rax)=0xfee00900u&~0x800u;
-        r=stock_exit_msr(vmcb,frame,&bank,0);
+        r=stock_exit_msr(vmcb,frame,&bank,0,0);
         HV_LOG_CPU( stock_msr_trace_same(&bank,vmcb,same_before); );
         CHECK(r.outcome==StockOutcomeTerminal && !strcmp(r.reason,"MSR WRITE REFUSED") && !strcmp(r.marker,"UNH") && !serial[0]);
     }
@@ -953,7 +954,7 @@ static int run(void)
           FIELD(UINT64,writes[i].field)=writes[i].first;
           exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); *stock_cpu_gpr(vmcb,frame,1)=writes[i].msr;
           FIELD(UINT64,Rax)=(UINT32)writes[i].wrote; *stock_cpu_gpr(vmcb,frame,2)=writes[i].wrote>>32;
-          r=stock_exit_msr(vmcb,frame,&bank,0);
+          r=stock_exit_msr(vmcb,frame,&bank,0,0);
           CHECK(r.outcome==(writes[i].gp ? StockOutcomeInject : StockOutcomeAdvance) && FIELD(UINT64,writes[i].field)==writes[i].kept);
           CHECK(!writes[i].gp || (r.vector==13 && r.has_error && !r.error));
       } }
@@ -967,6 +968,35 @@ static int run(void)
       exited(0x37,1,0,CODE+0x33,CODE+0x36,0); *stock_cpu_gpr(vmcb,frame,1)=UINT64_C(0xffffffff000f0400);
       CHECK(stock_exit_dr(vmcb,frame).outcome==StockOutcomeAdvance && FIELD(UINT64,Dr7)==0xf0400);
       FIELD(UINT16,Cs+2)=cs; FIELD(UINT64,Dr6)=0xffff0ff0u; FIELD(UINT64,Dr7)=0x400; }
+
+    /* ---- Part 11: the four instructions with RFLAGS.RF set. Each completes
+     * once and leaves RF clear; the refused WRMSR leaves it to the #GP ---- */
+    { exited(0x7c,1,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Flags)=0x10002; *stock_cpu_gpr(vmcb,frame,1)=0xc0000100u;
+      FIELD(UINT64,Rax)=0x56789000; *stock_cpu_gpr(vmcb,frame,2)=0x8000;
+      r=stock_exit_msr(vmcb,frame,&bank,0,0);
+      CHECK(r.outcome==StockOutcomeInject && r.vector==13 && FIELD(UINT64,Flags)==0x10002);
+      *stock_cpu_gpr(vmcb,frame,2)=0;
+      r=stock_exit_msr(vmcb,frame,&bank,0,0);
+      CHECK(r.outcome==StockOutcomeAdvance && FIELD(UINT64,0x448)==0x56789000);
+      CHECK(!stock_event_insn_done(&ev,vmcb,CODE+0x32) && FIELD(UINT64,Flags)==2 && FIELD(UINT64,Rip)==CODE+0x32);
+      exited(0x7c,0,0,CODE+0x30,CODE+0x32,0); FIELD(UINT64,Flags)=0x10002; *stock_cpu_gpr(vmcb,frame,1)=0x1b;
+      CHECK(stock_exit_msr(vmcb,frame,&bank,0,0).outcome==StockOutcomeAdvance && (UINT32)FIELD(UINT64,Rax)==0xfee00900u);
+      /* fw_cfg item 0 is "QEMU": one byte per IN */
+      exited(0x7b,(0x510u<<16)|0x20,CODE+0x21,CODE+0x20,0,0); FIELD(UINT64,Rax)=0; *stock_cpu_gpr(vmcb,frame,2)=0x510;
+      CHECK(stock_port_exit(vmcb,ctl,&board,frame,&vport,&ev));
+      for (unsigned i=0;i<2;++i) {
+          exited(0x7b,(0x511u<<16)|0x11,CODE+0x21,CODE+0x20,0,0); FIELD(UINT64,Flags)=i ? 2 : 0x10002;
+          FIELD(UINT64,Rax)=0; *stock_cpu_gpr(vmcb,frame,2)=0x511;
+          CHECK(stock_port_exit(vmcb,ctl,&board,frame,&vport,&ev) && FIELD(UINT64,Rax)==(UINT64)"QE"[i]);
+          CHECK(FIELD(UINT64,Flags)==2 && FIELD(UINT64,Rip)==CODE+0x21 && !ev.queued);
+      }
+      const UINT64 version=apic_load(0x30);
+      CHECK(version!=~0ull);
+      exited(0x400,MMIO_READ,EF_APIC_VA+0x30,CODE+12,0,0); FIELD(UINT64,Flags)=0x10002;
+      FIELD(UINT8,0xd0)=sizeof apic_load_insn; memcpy(vmcb+0xd1,apic_load_insn,sizeof apic_load_insn);
+      *stock_cpu_gpr(vmcb,frame,3)=EF_APIC_VA; *stock_cpu_gpr(vmcb,frame,2)=0x30; FIELD(UINT64,Rax)=~0ull;
+      CHECK(took("mmio") && FIELD(UINT64,Rax)==version && FIELD(UINT64,Flags)==2);
+      CHECK(FIELD(UINT64,Rip)==CODE+12+sizeof apic_load_insn); }
 
 #ifdef EVENT_FIXTURE_BLOB
     /* ---- The assembled guest ---- */
@@ -1077,6 +1107,15 @@ static int run(void)
      * DR7,ECX; RETF, and nothing that writes a register. */
     { static const UINT8 compat[9]={0x48,0xcb,0x0f,0x23,0xf0,0x0f,0x23,0xf9,0xcb};
       CHECK(EfMsrPatSite<EfDrCompatSite && !memcmp(EfDrCompatSite-2,compat,sizeof compat)); }
+    /* Part 11. INT 41h directly after each instruction; IRETQ directly
+     * before the two it starts. The load is the form apic_load() authors. */
+    { static const UINT8 iretq[2]={0x48,0xcf}, wrmsr[4]={0x0f,0x30,0xcd,0x41}, rdmsr[4]={0x0f,0x32,0xcd,0x41},
+                         in[3]={0xec,0xcd,0x41}, soft[2]={0xcd,0x41};
+      CHECK(EfDrCompatSite<EfRfGpSite && EfRfGpSite<EfRfMsrSite && EfRfMsrSite<EfRfInSite && EfRfInSite<EfRfPfSite);
+      CHECK(EfSoftSite[1]==0x41 && !memcmp(EfRfGpSite,wrmsr,sizeof wrmsr));
+      CHECK(!memcmp(EfRfMsrSite,rdmsr,sizeof rdmsr) && !memcmp(EfRfMsrSite-2,iretq,2));
+      CHECK(!memcmp(EfRfInSite,in,sizeof in) && !memcmp(EfRfInSite-2,iretq,2));
+      CHECK(!memcmp(EfRfPfSite,apic_load_insn,sizeof apic_load_insn) && !memcmp(EfRfPfSite+sizeof apic_load_insn,soft,2)); }
 #endif
     CHECK(poison_kept());
     return 0;
