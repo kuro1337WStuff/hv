@@ -301,11 +301,20 @@ static int check_unchanged_state(void)
     CHECK(entry[1].intctl==entry[0].intctl);
     CHECK(entry[2].intctl==entry[0].intctl);
     CHECK(entry[2].isr==1u<<(TimerVector&31));
-    CHECK(!entry[1].irr && !entry[2].irr); /* exit 60h raises no tick of its own: the guest's edge is not due yet */
+    CHECK(!entry[1].irr && !entry[2].irr); /* one request: armed again, and none left behind */
     CHECK(harness_apic.eois==2);
     /* taken before the deadline: early, and the unchanged deadline is armed again */
     CHECK(cpu.fexit.early==2);
     CHECK(entry[1].writes==entry[0].writes+1+1); /* the EOI and the new count */
+
+    /* nothing is requested and the guest's edge is not due yet: exit 60h raises
+     * no tick of its own. The case above cannot show it, its vector is
+     * requested anyway. */
+    static const HarnessExit early[]={ {0x60,0,0,0,left_over} };
+    CHECK(!cold());
+    run(early,1);
+    CHECK(harness_entries==2 && cpu.fexit.early==1);
+    CHECK(!entry[1].irr && !entry[1].isr && !(entry[1].intctl&(1u<<8)));
     return 0;
 }
 
