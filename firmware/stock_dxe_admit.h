@@ -5,7 +5,8 @@
  * another page makes an image page writable and not executable until the next
  * execute fault rebuilds the block (stock_dxe_write_page). Every other store
  * to a read+execute page makes it writable and leaves it executable
- * (stock_lazy_write_page). No owner here compares content; before the DXE
+ * (stock_lazy_write_page, with one exception for several vCPUs that is stated
+ * there). No owner here compares content; before the DXE
  * core runs none of them is asked for a fetch (stock_pei_admit.h). Refusal
  * leaves NPT unchanged.
  *
@@ -17,6 +18,9 @@
 #include "stock_shadow_capture.h"
 #include "stock_dxe_registry.h"
 #include "stock_last_call.h"
+#if HV_STOCK_SMP >= 2
+#include "stock_pei_admit.h" /* stock_firmware_phase */
+#endif
 #if HV_DBG_NPT
 /** Lazy permission changes made while the guest was in an interrupt shadow
  * (stock_lazy_long_profile), and how many of them get a serial line. The
@@ -267,6 +271,12 @@ static BOOLEAN stock_lazy_exec_page(UINT8 *vmcb, StockArena *arena, StockLazyLas
  * stays executable (read, write and execute) until its window is rebuilt, so
  * what was written runs without another fault and nothing looks at it. Not W^X.
  * A leaf that is absent is filled in as RW+NX.
+ * With several vCPUs one kind of page loses the right to execute instead: a page
+ * granted to a started vCPU, while the firmware's images are judged by content
+ * (the rule at stock_firmware_phase, stock_pei_admit.h). An image loaded over it
+ * then faults at its first fetch. Taking a right needs the flush requested here
+ * (AMD APM vol. 2, 24593 Rev. 3.46, §15.16.1, physical p. 1014); the other
+ * vCPUs get theirs from the epoch (stock_npt_world.h).
  * @param last the stopped vCPU's record (stock_last_call.h). */
 #if HV_STOCK_SMP >= 2
 static BOOLEAN stock_lazy_write_as(UINT8 *vmcb, StockArena *arena, StockLazyLast *last, BOOLEAN judged)
@@ -321,7 +331,12 @@ static BOOLEAN stock_lazy_write_page(UINT8 *vmcb, StockArena *arena, StockLazyLa
     UINT64 rx=back|5ull;
     if (cur==0) { *leaf=back|(W01_NX|7ull); stock_npt_flush(vmcb); HV_LOG_NPT( stock_lazy_shadow_note(vmcb); ); return TRUE; }
     if (cur!=rx && cur!=(back|(W01_NX|7ull)) && cur!=(back|3ull) && cur!=(back|7ull)) return FALSE;
+#if HV_STOCK_SMP >= 2
+    *leaf=back|(stock_apstart_granted(page) && stock_firmware_phase(arena) &&
+                !stock_image_admitted(stock_pe_record(arena),page) ? W01_NX|7ull : 7ull);
+#else
     *leaf=back|7ull;
+#endif
     last->write_last_page=page;
     stock_npt_flush(vmcb);
     HV_LOG_NPT( stock_lazy_shadow_note(vmcb); );

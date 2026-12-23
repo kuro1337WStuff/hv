@@ -209,6 +209,15 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
         stock_observe("MEM TOP ",seal[3]); stock_observe("FREE TOP ",seal[4]);
         return NULL;
     }
+#if HV_STOCK_SMP >= 2
+    /* A started vCPU before its first 64-bit code. Asked ahead of
+     * stock_firmware_fetch(), which takes every fetch with EFER.LMA = 1: that bit
+     * is set with paging, before the first 64-bit code (AMD APM vol. 2, 24593
+     * Rev. 3.46, §14.6.1, physical p. 975), and a page this vCPU was granted
+     * would stop there. No other owner below serves such a vCPU. */
+    { const char *start_stop;
+      if (stock_apstart_page(vmcb,arena,v,stock_image_pins,sizeof(stock_image_pins)/sizeof(stock_image_pins[0]),&start_stop)) return start_stop; }
+#endif
     if (info==((1ull<<32)|0x11)) {
         BOOLEAN restored_fault=FALSE;
         if (!stock_dxe_restore_deferred(vmcb,arena,fault,&restored_fault)) return "DEFERRED RESTORE FAIL";
@@ -247,13 +256,8 @@ static const char *stock_page_exit(UINT8 *vmcb, StockVcpu *v, StockBoard *board,
             return NULL;
         }
     }
-#if HV_STOCK_SMP >= 2
-    /* A started vCPU before its first 64-bit code: none of the owners above
-     * serves its mode. */
-    { const char *start_stop; if (stock_apstart_page(vmcb,arena,v,&start_stop)) return start_stop; }
 #if HV_APSTART_OBSERVE
     stock_apstart_observe_refused(v);
-#endif
 #endif
     stock_uart("HV:NPF:GPA="); stock_uart_hex(fault);
     stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip));

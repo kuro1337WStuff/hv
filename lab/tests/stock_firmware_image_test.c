@@ -302,6 +302,9 @@ static int cold(void)
     memset(arena_bytes,0,sizeof arena_bytes); memset(frame,0,sizeof frame); serial[0]=0;
     memset(&vcpu,0,sizeof vcpu); memset(&second,0,sizeof second); memset(&board,0,sizeof board);
     stock_dxe_registry_count=0; stock_dxe_deferred_count=0;
+#if HV_STOCK_SMP >= 2
+    stock_apstart_grant_count=0;
+#endif
 #if HV_APSTART_OBSERVE
     stock_apstart_core_told=FALSE;
 #endif
@@ -891,6 +894,90 @@ static int audited(void)
     return 0;
 }
 
+#if HV_STOCK_SMP >= 2
+/* A processor that was started and has not reached 64-bit code: in real mode, in
+ * flat 32-bit code, or with paging on. Its fetch or store at `gpa`; with paging
+ * on, RIP does not name that page. */
+enum { Real, Flat, Paged };
+static const char *started(unsigned mode, UINT64 info1, UINT64 gpa, UINT64 at)
+{
+    UINT8 *const vmcb_of=second_vmcb;
+    second.pre_long=1; second.index=1;
+#define vmcb vmcb_of
+    FIELD(UINT64,Cr0)=mode==Paged?0x80000011u:mode==Flat?0x11u:0x10u;
+    FIELD(UINT64,GuestEfer)=mode==Paged?SVME|0x500:SVME; FIELD(UINT64,Cr4)=mode==Paged?0x20u:0;
+    FIELD(UINT16,Cs+2)=mode==Real?0x9b:0xc9b; FIELD(UINT64,Cs+8)=mode==Real?at&~0xfffull:0;
+#undef vmcb
+    return exits(&second,info1,gpa,mode==Real?at&0xfff:at);
+}
+static const char *start_fetch(unsigned mode, UINT64 at) { return started(mode,FINAL|0x15,at&~0xfffull,mode==Paged?0x40007aull:at); }
+static int stops_as(const char *got, const char *want) { return got && !strcmp(got,want); }
+
+/* The rule between this owner and the one of start pages (stock_apstart.h),
+ * through the board's own order of owners. */
+static int start_pages(void)
+{
+    static const char *const where[3]={"start page under the core's header","start page under the core's code","start page is the core's entry page"};
+    UINT32 size;
+    const UINT32 code=section_at(core,0x20000000u,&size);
+    for (unsigned b=0;b<3;++b) for (unsigned k=0;k<3;++k) for (unsigned changed=0;changed<2;++changed) {
+        const UINT64 base=bases[b], entry=entry_of(core,base);
+        const UINT64 page=k==2 ? entry&~0xfffull : k==1 ? (base+code+size-1)&~0xfffull : base;
+        const UINT64 byte=k==2 ? entry : k==1 ? base+code+size-1 : base+0x20;
+        name=where[k]; CHECK(!phase()); memset(dram+HIGH,0,HighPages*4096ull);
+        CHECK(!start_fetch(Flat,page+0x10) && rights(page)==5 && stock_apstart_granted(page));
+        /* The loader's first store there; without this the core's fetch would not fault. */
+        CHECK(!store(page+0x20,0x7fc60010ull) && rights(page)==3 && FIELD(UINT8,TlbControl)==3);
+        CHECK(stock_npt_owned(vmcb,arena,FALSE));
+        place_core(base); snapshot();
+        if (changed) {
+            dram[byte]^=1;
+            CHECK(refused(fetch(entry),CORE_STOP,"CONTENT"));
+            dram[byte]^=1;
+        }
+        CHECK(!fetch(entry) && admitted(core,base) && stock_pe_record(arena)->core==base);
+    }
+    { const UINT64 base=bases[2], beside=0x7fc33000ull;
+      name="start page beside the core, in its second block"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,beside+0x39) && rights(beside)==5); place_core(base); snapshot();
+      CHECK(!fetch(entry_of(core,base)) && admitted(core,base) && rights(beside)==5); }
+
+    /* An image admitted over a former start page is no start page any more: its
+     * store into the page it runs on leaves that executable, as for any image.
+     * Else the fetch and the store would take the page from each other for ever. */
+    { const unsigned n=core?0:1; const UINT64 base=MODULE_AT(n), entry=entry_of(n,base), page=entry&~0xfffull;
+      name="PEI module over a former start page"; CHECK(!phase()); memset(dram+HIGH,0,HighPages*4096ull);
+      CHECK(!start_fetch(Flat,page+0x10) && !store(page+0x20,0x7fb00010ull) && rights(page)==3);
+      place(n,base); snapshot();
+      CHECK(!fetch(entry) && admitted(n,base) && stock_firmware_phase(arena));
+      CHECK(!store(page+0x20,entry) && rights(page)==7 && stock_npt_owned(vmcb,arena,FALSE)); }
+
+    name="repeated starts on one page with a counter in it"; CHECK(!phase());
+    for (unsigned n=0;n<3;++n) {
+        CHECK(!start_fetch(Real,0x9f000) && rights(0x9f000)==5 && stock_apstart_grant_count==1);
+        CHECK(!store(0x9f058,0x7fc33083ull) && rights(0x9f000)==3 && stock_npt_owned(vmcb,arena,FALSE));
+    }
+
+    { const UINT64 page=0x7fb00000ull;
+      name="paging on before 64-bit code"; CHECK(!phase());
+      CHECK(!start_fetch(Flat,page+0x39) && !store(page+0x100,0x7fc60010ull) && rights(page)==3);
+      CHECK(!start_fetch(Paged,page) && rights(page)==5 && stock_apstart_grant_count==1);
+      snapshot(); CHECK(refused(start_fetch(Paged,page+0x1000),OTHER_STOP,"STATE"));
+      name="store into its own start page";
+      CHECK(stops_as(started(Flat,FINAL|7,page+0x100,page+0x40),"NESTED PAGE FAULT") && rights(page)==5 && !second.start_flips);
+      CHECK(stops_as(started(Paged,FINAL|7,page+0x100,0x40007a),"NESTED PAGE FAULT") && rights(page)==5 && !second.start_flips); }
+
+    { const UINT64 base=bases[1], entry=entry_of(core,base);
+      name="start page in the loaded core"; CHECK(!phase()); place_core(base); snapshot();
+      CHECK(stops_as(start_fetch(Flat,base+0x10),"NESTED PAGE FAULT") && stops_as(start_fetch(Flat,entry),"NESTED PAGE FAULT"));
+      CHECK(!stock_apstart_grant_count && rights(base)==3 && rights(entry)==3);
+      CHECK(!fetch(entry) && admitted(core,base));
+      name="start page in the admitted core";
+      CHECK(stops_as(start_fetch(Flat,base+0x10),"NESTED PAGE FAULT") && rights(base)==3 && !stock_apstart_grant_count); }
+    return 0;
+}
+#endif
+
 /* The shape rules one by one, and what the relocation table may say. */
 static int shapes(void)
 {
@@ -1000,6 +1087,9 @@ int main(int argc, char **argv)
         return 0;
     }
     if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || regranted() || kept_rights() || image_pages() || audited()) return 1;
+#if HV_STOCK_SMP >= 2
+    if (start_pages()) return 1;
+#endif
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,
 #ifdef STOCK_STAGED_PINS

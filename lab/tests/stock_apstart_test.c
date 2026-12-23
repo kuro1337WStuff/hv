@@ -99,7 +99,7 @@ static void stock_uart_hex(UINT64 v)
 
 static _Alignas(4096) UINT64 arena[StandaloneGuestPages][512];
 static StockArena *const ctl=(StockArena *)arena;
-enum { Vcpus=3 };
+enum { Vcpus=4 };
 static _Alignas(4096) UINT8 pages[Vcpus][4096]; /* the VMCBs: no arena pages */
 static _Alignas(4096) StockXstatePair banks[Vcpus];
 static UINT64 frames[Vcpus][14];
@@ -192,7 +192,8 @@ static void exits(unsigned k, UINT64 info, UINT64 gpa)
     FIELD(UINT64,ExitCode)=0x400; FIELD(UINT64,Info1)=info; FIELD(UINT64,Info2)=gpa;
     FIELD(UINT64,0x88)=0; FIELD(UINT8,TlbControl)=0;
 }
-static BOOLEAN asked(unsigned k) { stop="unset"; return stock_apstart_page(pages[k],ctl,&vcpu[k],&stop); }
+static const StockImagePin pins[1]={{.core=1}};
+static BOOLEAN asked(unsigned k) { stop="unset"; return stock_apstart_page(pages[k],ctl,&vcpu[k],pins,1,&stop); }
 /* The first fetch from the page of `at`, by vCPU k running there. */
 static BOOLEAN fetch(unsigned k, UINT64 at) { exits(k,FETCH,at); return asked(k) && !stop; }
 static BOOLEAN writes(unsigned k, UINT64 at) { exits(k,WRITE,at); return asked(k) && !stop; }
@@ -493,25 +494,166 @@ static int sealed_shadow(void)
     return 0;
 }
 
-/* The PEI volume's hash-pinned admission goes on after a grant. */
-static int pei_volume(void)
+/* vCPU 0 enters its first page of the PEI volume, which is sealed. */
+#define VolumePage (Volume+0x7000)
+static int seal_volume(W01ExecPagePin *pin)
 {
     UINT8 *vmcb=pages[0];
-    const UINT64 tables=0x11000000, page=Volume+0x7000;
-    W01ExecPagePin pin={page,{0}};
-    CHECK(!cold());
-    UINT64 *guest=(UINT64 *)ram(tables,0x3000); UINT8 *code=ram(page,0x1000);
+    const UINT64 tables=0x11000000;
+    UINT64 *guest=(UINT64 *)ram(tables,0x3000); UINT8 *code=ram(VolumePage,0x1000);
     CHECK(guest && code);
     memset(guest,0,0x3000); memset(code,0xc3,0x1000);
     guest[0]=(tables+0x1000)|3; guest[512]=(tables+0x2000)|3; guest[1024+4]=0x800083;
-    hv_sha256(code,0x1000,pin.sha256);
+    pin->gpa=VolumePage; hv_sha256(code,0x1000,pin->sha256);
+    FIELD(UINT64,Cr3)=tables; FIELD(UINT64,Flags)=2; FIELD(UINT64,Dr7)=0x400; FIELD(UINT64,Rip)=VolumePage;
+    exits(0,FETCH,VolumePage);
+    CHECK(!stock_peifv_fault(vmcb,ctl,pin,1) && stock_peifv_sealed(ctl,VolumePage) && owned());
+    return 0;
+}
+
+/* The PEI volume's hash-pinned admission goes on after a grant. */
+static int pei_volume(void)
+{
+    W01ExecPagePin pin;
+    CHECK(!cold());
     startup(1,0x9f); CHECK(fetch(1,First));
     flat_at(1,High); CHECK(fetch(1,High));
-    FIELD(UINT64,Cr3)=tables; FIELD(UINT64,Flags)=2; FIELD(UINT64,Dr7)=0x400; FIELD(UINT64,Rip)=page;
-    exits(0,FETCH,page);
-    CHECK(!stock_peifv_fault(vmcb,ctl,&pin,1) && stock_peifv_sealed(ctl,page) && owned() && rights(First)==5);
-    exits(0,WRITE,page);
-    { const char *named=stock_peifv_fault(vmcb,ctl,&pin,1); CHECK(named && !strcmp(named,"SEALED PEIFV WRITE")); }
+    CHECK(!seal_volume(&pin) && rights(First)==5);
+    exits(0,WRITE,VolumePage);
+    { const char *named=stock_peifv_fault(pages[0],ctl,&pin,1); CHECK(named && !strcmp(named,"SEALED PEIFV WRITE")); }
+    return 0;
+}
+
+/* The rule shared with the owner that judges firmware images by content, while
+ * that phase lasts: what a write does to a granted page, whose store is refused
+ * and which pages are never granted. Which image is then judged is
+ * stock_firmware_image_test.c's subject. */
+#define Hob UINT64_C(0x11100000)
+#define Loaded UINT64_C(0x7e010000) /* an image of two pages, loaded and not entered */
+static BOOLEAN written_by_first(UINT64 at)
+{
+    UINT8 *vmcb=pages[0];
+    exits(0,WRITE,at); FIELD(UINT64,Rip)=0x200000;
+    return stock_lazy_write_page(vmcb,ctl,&vcpu[0].lazy) && flush(0);
+}
+static int begin_phase(void)
+{
+    W01ExecPagePin pin;
+    CHECK(!cold()); pei_blocks(); CHECK(!seal_volume(&pin));
+    UINT64 *hob=(UINT64 *)ram(Hob,0x1000); UINT8 *loaded=ram(Loaded,0x1000);
+    CHECK(hob && loaded);
+    memset(hob,0,0x1000); loaded[0]='M'; loaded[1]='Z';
+    hob[0]=0x00380001; hob[6]=Hob+104;
+    hob[7]=0x00300002; hob[10]=Loaded; hob[11]=0x2000; hob[12]=3; /* boot services code */
+    hob[13]=0x0008ffff;
+    arena[StockShadowInfo][1]=Hob;
+    CHECK(stock_firmware_phase(ctl) && owned());
+    return 0;
+}
+static int firmware_phase(void)
+{
+    CHECK(!begin_phase());
+
+    /* Starts on one page that holds a counter: it is written after each. */
+    for (unsigned n=0;n<3;++n) {
+        init(1); startup(1,0x9f);
+        CHECK(fetch(1,First) && rights(First)==5 && stock_apstart_grant_count==1);
+        CHECK(written_by_first(First+0x58) && rights(First)==COLD && owned());
+    }
+    /* An executable page nobody was granted keeps its right: the rule is about
+     * start pages only. */
+    *leaf_of(0x8000)=(stock_ram.backing_pa+0x8000)|5;
+    CHECK(written_by_first(0x8000) && rights(0x8000)==7);
+    *leaf_of(0x8000)=(stock_ram.backing_pa+0x8000)|COLD;
+    startup(2,0x9f); /* the next one to fault is another vCPU */
+    CHECK(fetch(2,First) && rights(First)==5 && stock_apstart_grant_count==2);
+
+    /* A store into a page of its own: in its record, or the one it runs on. */
+    exits(1,WRITE,First+0x40);
+    CHECK(!asked(1) && !stop && rights(First)==5 && !flush(1));
+    flat_at(1,High+0x39); CHECK(fetch(1,High+0x39));
+    exits(1,WRITE,First+0x40);
+    CHECK(!asked(1) && !stop && rights(First)==5 && !vcpu[1].start_flips);
+    flat_at(2,High+0x80); exits(2,WRITE,High+0x100);
+    CHECK(!asked(2) && !stop && rights(High)==5 && !vcpu[2].start_flips);
+    real_at(2,First); /* the other vCPU's page */
+    CHECK(writes(2,High+0x100) && rights(High)==COLD && flush(2) && vcpu[2].start_flips==1 && owned());
+    /* Its vCPU has paging on by now and gets the page back. */
+    paged_at(1,0x40007a);
+    CHECK(fetch(1,High) && rights(High)==5 && stock_apstart_grant_count==3);
+
+    /* Pages of an image: loaded only, and admitted. */
+    for (unsigned n=0;n<3;++n) {
+        const UINT64 at[3]={Loaded+0x10,Loaded+0x1010,Image+0x10}, before=table_hash();
+        flat_at(1,at[n]); exits(1,FETCH,at[n]);
+        CHECK(!asked(1) && !stop && before==table_hash() && stock_apstart_grant_count==3);
+    }
+    flat_at(1,Loaded+0x2000); CHECK(fetch(1,Loaded+0x2000) && rights(Loaded+0x2000)==5 && owned());
+
+    /* The core is admitted: a written start page stays executable again, and
+     * memory that only looks like an image is no longer refused. */
+    stock_pe_record(ctl)->core=Image;
+    CHECK(!stock_firmware_phase(ctl));
+    CHECK(written_by_first(First+0x58) && rights(First)==7 && owned());
+    flat_at(1,Loaded+0x10); CHECK(fetch(1,Loaded+0x10));
+    flat_at(1,Image+0x10); exits(1,FETCH,Image+0x10); CHECK(!asked(1) && !stop);
+    return 0;
+}
+
+/* A fault as the board takes it: the classifier first, then the owners. Their
+ * order in stock_page_exit() is the subject of other tests. */
+static const char *page_fault(unsigned k, UINT64 info, UINT64 gpa)
+{
+    UINT8 *vmcb=pages[k];
+    BOOLEAN done;
+    exits(k,info,gpa);
+    const char *named=stock_npf_gate(vmcb,ctl,&vcpu[k].npf_retry,&done);
+    if (done) return named;
+    if (info==WRITE && stock_lazy_write_page(vmcb,ctl,&vcpu[k].lazy)) return 0;
+    return asked(k) ? stop : "NESTED PAGE FAULT";
+}
+static void long_at(unsigned k, UINT64 at)
+{
+    UINT8 *vmcb=pages[k];
+    FIELD(UINT64,Cr0)=0x80000011u; FIELD(UINT64,GuestEfer)=SVME|0x500; FIELD(UINT64,Cr4)=0x20;
+    FIELD(UINT16,Cs+2)=0x29b; FIELD(UINT64,Cs+8)=0; FIELD(UINT64,Rip)=at;
+    stock_apstart_exited(&vcpu[k]);
+}
+/* Three started vCPUs on one start page, which holds two counters, as the pinned
+ * firmware starts them: vCPU 1 still runs from it, 2 and 3 are in 64-bit code
+ * and count. Each write takes the right to execute, the next fetch of vCPU 1
+ * gets it back. So vCPU 3 can report its one write twice in a row, each time
+ * after vCPU 2 had the page made writable.
+ *
+ * EXPECTED UNTIL #504: the board stops, although no vCPU did anything wrong. The
+ * rule for repeated faults on a board with several vCPUs (#504) has to resume
+ * the second report; the merge of the two changes this case. */
+static int three_on_one_page(void)
+{
+    const UINT64 counter=First+0x58, other=First+0x5c;
+    CHECK(!begin_phase());
+    for (unsigned k=1;k<Vcpus;++k) startup(k,0x9f);
+    CHECK(!page_fault(1,FETCH,First) && rights(First)==5);
+    long_at(2,High+0x83); long_at(3,High+0x83);
+    CHECK(!page_fault(2,WRITE,counter) && rights(First)==COLD);
+    CHECK(!page_fault(3,WRITE,counter) && rights(First)==COLD && vcpu[3].npf_retry.pending);
+    CHECK(!page_fault(1,FETCH,First) && rights(First)==5);
+    long_at(2,High+0x8d);
+    CHECK(!page_fault(2,WRITE,other) && rights(First)==COLD);
+    serial[0]=0;
+    { const char *named=page_fault(3,WRITE,counter);
+      CHECK(named && !strcmp(named,"NPF UNEXPLAINED REPEAT")); }
+    CHECK(strstr(serial,"HV:NPF:CLASS=unexplained:GPA=000000000009F058:RIP=000000007E000083:"));
+    /* With two of them the fetch comes between the writes of one vCPU, whose
+     * record it does not touch, and each of those faults is a new one. */
+    CHECK(!begin_phase());
+    startup(1,0x9f); startup(2,0x9f);
+    CHECK(!page_fault(1,FETCH,First));
+    long_at(2,High+0x83);
+    for (unsigned n=0;n<3;++n) {
+        CHECK(!page_fault(2,WRITE,counter) && rights(First)==COLD && !vcpu[2].npf_retry.pending);
+        CHECK(!page_fault(1,FETCH,First) && rights(First)==5 && !vcpu[1].npf_retry.pending);
+    }
     return 0;
 }
 
@@ -595,6 +737,8 @@ int main(void)
     CHECK(!audit());
     CHECK(!sealed_shadow());
     CHECK(!pei_volume());
+    CHECK(!firmware_phase());
+    CHECK(!three_on_one_page());
 #if HV_APSTART_OBSERVE
     CHECK(!observation());
     puts("stock apstart: PASS (observation image: pages and writes beyond the limits admitted, every step printed within its bounds)");

@@ -3,8 +3,8 @@
  * DRAM is not executable until somebody executes it, and the owners that admit
  * a first fetch (stock_page_exit, stock_uefi.h) serve 64-bit mode only. A
  * STARTUP puts a vCPU into real mode on a page that nobody may have executed.
- * This owner is asked after the others have refused, and only for a vCPU
- * between its STARTUP and its first 64-bit code (StockVcpu.pre_long).
+ * This owner is asked ahead of them, and only for a vCPU between its STARTUP and
+ * its first 64-bit code (StockVcpu.pre_long).
  *
  * What it admits, for such a vCPU at CPL 0 with no interrupted delivery:
  *  - a fetch with guest paging off, from the page CS base + RIP lies on or,
@@ -18,12 +18,12 @@
  *  - a fetch with guest paging on, from a page this vCPU was granted already.
  *    Another vCPU that enters an image has every leaf of the image's 2 MiB block
  *    written anew (stock_dxe_rebuild_window), and a start page in it is cold
- *    again. CS base + RIP is a linear address then, so
- *    EXITINFO2 alone names the page: it holds the "faulting guest physical
- *    address", and EXITINFO1 bit 32 says that this is the final one, reached
- *    after the guest's own tables (APM vol. 2, 24593 Rev. 3.46, §15.25.7,
- *    physical pp. 1037-1038);
- *  - a write to a page of the record below, which keeps it executable.
+ *    again. CS base + RIP is a linear address then, so EXITINFO2 alone names the
+ *    page: it holds the "faulting guest physical address", and EXITINFO1 bit 32
+ *    says that this is the final one, reached after the guest's own tables (APM
+ *    vol. 2, 24593 Rev. 3.46, §15.25.7, physical pp. 1037-1038);
+ *  - a write to a page of the record below. The page stays executable, except in
+ *    the phase described below.
  * Never admitted: the 2 MiB block of the PEI volume, whose seal compares every
  * leaf of the block (w01_seal_exec_page); the sealed PEI Core shadow; a page
  * whose leaf is not one the lazy owners manage; with guest paging on before
@@ -34,9 +34,26 @@
  * when the vCPU reaches 64-bit mode.
  *
  * Until the DXE core is admitted, stock_firmware_fetch() (stock_pei_admit.h)
- * judges firmware images by content, at every address. The rule it shares with
- * this owner stands at stock_firmware_phase(). This owner does not keep it yet:
- * a page that was granted and then written stays executable.
+ * judges firmware images by content, and the rule at stock_firmware_phase()
+ * holds between the two owners. For this one it means:
+ *  - A write to a granted page, by any vCPU, takes the right to execute
+ *    (stock_lazy_write_as). The DXE core loaded over a former start page faults
+ *    at its first fetch and is judged, also when that page holds its entry. A
+ *    later start on a written page faults and is granted again. With three or
+ *    more started vCPUs on one page, one of them can so report the same write
+ *    twice in a row after others had it granted, and stock_npf_gate() stops
+ *    the board with NPF UNEXPLAINED REPEAT (lab/tests/stock_apstart_test.c,
+ *    three_on_one_page).
+ *  - A store of a started vCPU into a page of its own, one in its record or the
+ *    one it runs on, is refused. It would lose the page it executes from, get it
+ *    back and store again, without end. The pinned firmware makes no such store
+ *    (trials 293, 300 and 302).
+ *  - A page of an image is never granted, in the phase one that is loaded and
+ *    not entered yet among them (stock_firmware_image_page). The audit does not
+ *    count the record for a page of an admitted image (stock_npt_ownership.h).
+ * Neither the address of an image nor the owner that split its block plays a
+ * part. Not covered: data a disk command writes to a granted page, because the
+ * board stores them without a nested fault.
  *
  * All of it runs on the vCPU's own processor inside the board lock, after the
  * world stop (stock_npt_world.h). HV_STOCK_SMP >= 2 only; include after
@@ -46,6 +63,7 @@
 #include "stock_acpi.h" /* STOCK_ACPI_VCPU_MAX */
 #include "stock_apstart_pages.h"
 #include "stock_dxe_admit.h"
+#include "stock_pei_admit.h"
 #include "stock_vcpu.h"
 
 /** Different pages one vCPU may be granted in the whole boot, how many of them
@@ -111,8 +129,9 @@ static inline BOOLEAN stock_apstart_long(UINT8 *vmcb)
  *   EXIT        any other exit but a kick; GPA the EXITCODE
  *   LONG        the first 64-bit code; then the totals
  * Totals: :PAGES=:HIGH= of this vCPU in the boot, :FLIPS=:STEPS= of the start.
- * FLIPS counts admitted writes; a written page is writable and executable from
- * then on and faults no more until its block is rebuilt.
+ * FLIPS counts admitted writes. Once the DXE core is admitted, a written page is
+ * writable and executable from then on and faults no more until its block is
+ * rebuilt; before, it faults again at its next fetch.
  * Bounded: STOCK_APSTART_START_LINES from one STARTUP of a vCPU to the next
  * (vCPU 0, which gets none: for the boot), INIT, LONG, MMIO and REFUSED lines
  * not counted; the first step without a line is told once, by
@@ -225,15 +244,15 @@ static BOOLEAN stock_apstart_fetch_at(UINT8 *vmcb, UINT64 page)
     return (first&~0xfffu)==page || (last&~0xfffu)==page;
 }
 
-/* Whether the owner may make `page` executable at all; its leaf is judged by
- * stock_lazy_exec_as(). */
-static BOOLEAN stock_apstart_page_allowed(UINT8 *vmcb, StockArena *arena, UINT64 page)
+/* Whether the owner may make `page` executable at all. Its leaf is judged by
+ * stock_lazy_exec_as(); pages of firmware images, the sealed PEI core among
+ * them, are refused before (stock_firmware_image_page). */
+static BOOLEAN stock_apstart_page_allowed(UINT8 *vmcb, UINT64 page)
 {
-    const UINT64 block=~(UINT64)0x1fffff, shadow=w01_table(arena,StockShadowInfo)[0];
+    const UINT64 block=~(UINT64)0x1fffff;
     if (page<Q35_PC_HOLE_START) return TRUE;
     if (!(FIELD(UINT64,Cr0)&1) || page<Q35_PC_HOLE_END || page>=Q35_LOW_DRAM_BYTES) return FALSE;
-    if ((page&block)==((UINT64)W01PeiFvGpa&block)) return FALSE;
-    return !shadow || page<shadow || page-shadow>=0x8000;
+    return (page&block)!=((UINT64)W01PeiFvGpa&block);
 }
 
 /* The line before the stop of a limit:
@@ -253,24 +272,30 @@ static void stock_apstart_print_limit(const StockVcpu *v, UINT64 page, StockApst
  * page the record holds for this vCPU already is granted again without
  * counting (its window may have been rebuilt), and only such a page is granted
  * with guest paging on. A write is served on a page granted to any vCPU: two of
- * them may start on one page, and only the first takes the fault. The
+ * them may start on one page, and only the first takes the fault. Until the DXE
+ * core is admitted it is served only if the page is not the vCPU's own. The
  * observation image counts and does not enforce; there only the record's room
  * ends in the page limit's stop.
  *
+ * @param pins the images of the pinned firmware, `count` of them, as for
+ *             stock_firmware_fetch().
  * @param stop receives NULL (the instruction restarts), or the board stop
  *             "AP START PAGE LIMIT" or "AP START FLIP LIMIT", with no leaf
  *             changed and the line of stock_apstart_print_limit() printed.
  * @return FALSE when the fault is not one this owner serves: nothing is
  *         changed and *stop is NULL. */
-static BOOLEAN stock_apstart_page(UINT8 *vmcb, StockArena *arena, StockVcpu *v, const char **stop)
+static BOOLEAN stock_apstart_page(UINT8 *vmcb, StockArena *arena, StockVcpu *v,
+                                  const StockImagePin *pins, UINTN count, const char **stop)
 {
     const UINT64 info=FIELD(UINT64,Info1)&~4ull, page=FIELD(UINT64,Info2)&~0xfffull;
     *stop=0;
     if (!v->pre_long || FIELD(UINT64,ExitCode)!=0x400 || FIELD(UINT8,0x4cb) || (FIELD(UINT32,0x88)&(1u<<31))) return FALSE;
+    if (stock_firmware_image_page(arena,pins,count,page)) return FALSE;
     BOOLEAN known;
     const StockApstartCount c=stock_apstart_count(v->index,page,&known);
     if (info==((1ull<<32)|0x3)) {
         if (!stock_apstart_granted(page)) return FALSE;
+        if (stock_firmware_phase(arena) && (known || stock_apstart_fetch_at(vmcb,page))) return FALSE;
 #if !HV_APSTART_OBSERVE
         if (v->start_flips>=STOCK_APSTART_FLIPS) {
             stock_apstart_print_limit(v,page,c);
@@ -288,7 +313,7 @@ static BOOLEAN stock_apstart_page(UINT8 *vmcb, StockArena *arena, StockVcpu *v, 
 #endif
         return TRUE;
     }
-    if (info!=((1ull<<32)|0x11) || !stock_apstart_page_allowed(vmcb,arena,page)) return FALSE;
+    if (info!=((1ull<<32)|0x11) || !stock_apstart_page_allowed(vmcb,page)) return FALSE;
     if ((FIELD(UINT64,Cr0)&0x80000000u) ? !known : !stock_apstart_fetch_at(vmcb,page)) return FALSE;
 #if HV_APSTART_OBSERVE
     if (!known && stock_apstart_grant_count>=STOCK_APSTART_GRANTS) {
