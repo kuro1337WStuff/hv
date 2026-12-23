@@ -444,7 +444,6 @@ static UINT8 *stock_ram_write_at(UINT8 *vmcb, StockArena *arena, UINT64 gpa)
         return NULL;
     UINT64 entry=w01_table(arena,pdpage)[directory];
     BOOLEAN pei_window=(gpa>>21)==(W01PeiFvGpa>>21);
-    if (pei_window && (w01_page(arena,W01ExecBits)[index>>3]&(1u<<(index&7)))) return NULL;
     UINT64 base=w01_table(arena,StockShadowInfo)[0];
     if (base && (!stock_valid_shadow_base(base) || (gpa>=base && gpa-base<0x8000))) return NULL;
     BOOLEAN near_shadow=base && (gpa>>21)>=(base>>21) && (gpa>>21)<=((base+0x7fff)>>21);
