@@ -108,7 +108,7 @@ int main(void)
         0x60,
 #endif
         0x61,0x62,0x63,0x66,0x67,0x68,0x69,0x6a,0x6b,0x6c,0x6d,0x70,0x71,0x75,0x76,0x77,
-        0x79,0x7d,0x88,0x8f,0xa0,0xa1,0xa2,0xa3,0xa4,0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,
+        0x79,0x7d,0x88,0x8f,0xa1,0xa3,0xa5,0xa6,0x401,0x402,0x403,0x407,0xf0000000ull,
         ~UINT64_C(1),~UINT64_C(2),~UINT64_C(3),~UINT64_C(4),~UINT64_C(5)};
     unsigned seen=0;
     board.ports.vcpus=1;
@@ -133,10 +133,12 @@ int main(void)
 
     UINT32 policy[6];
     CHECK(stock_policy_vectors(0x15,policy));
-    /* RSM, RDPRU, MONITOR(X) and both MWAIT(X) codes, dispatched as the run
-     * loop does: #UD at the unchanged RIP, and nothing else changes. */
+    /* RSM, RDPRU, MONITOR(X), both MWAIT(X) codes, INVLPGB, INVPCID and
+     * TLBSYNC, dispatched as the run loop does on a host that has them: #UD
+     * at the unchanged RIP, and nothing else changes. */
     static const struct { UINT64 code; const char *mark; } absent[]={
-        {0x73,"RSM:UD"},{0x8a,"MONITOR:UD"},{0x8b,"MWAIT:UD"},{0x8c,"MWAIT:UD"},{0x8e,"RDPRU:UD"}};
+        {0x73,"RSM:UD"},{0x8a,"MONITOR:UD"},{0x8b,"MWAIT:UD"},{0x8c,"MWAIT:UD"},{0x8e,"RDPRU:UD"},
+        {0xa0,"TLB:UD"},{0xa2,"TLB:UD"},{0xa4,"TLB:UD"}};
     for (unsigned i=0;i<sizeof(absent)/sizeof(absent[0]);++i) {
         static UINT8 before[4096]; static UINT64 bank[14];
         exited(absent[i].code); memcpy(before,page,sizeof page); memcpy(bank,frame,sizeof frame);
