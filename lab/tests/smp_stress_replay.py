@@ -340,7 +340,7 @@ class Board:
             return 1
         if rax & 0xFFFFFFFF == 1:
             ident = self.faults.get('same-id', v.k) if v.k else 0
-            values = 0x20F32, ident << 24 | self.n << 16 | 0x800, 0, 1 << 28 | 1 << 9
+            values = 0xA40F41, ident << 24 | self.n << 16 | 0x800, 0, 1 << 28 | 1 << 9  # EAX: a machine's signature
         else:                           # stock_exit_cpuid.h; nothing reads the vendor's name
             values = {0: 6, 6: 4}.get(rax & 0xFFFFFFFF, 0), 0, 0, 0
         for reg, value in zip((x.UC_X86_REG_RAX, x.UC_X86_REG_RBX, x.UC_X86_REG_RCX, x.UC_X86_REG_RDX), values):

@@ -315,12 +315,13 @@ static UINT64 rdtsc_previous_count, tsc_back_at, slow_qpc_from, slow_qpc_to;
 static UINT64 cpuid_beyond_max;
 static void sim_cpuid(int regs[4], unsigned leaf)
 {
-    const StockCpuidRow *row;
+    static const StockCpuidImage machine = {0}; /* the leaves the board takes from the machine: no name, no caches */
+    uint32_t word[4];
     if (!hv_present || leaf < 0x80000000u) { __cpuid(regs, (int)leaf); return; }
-    if (leaf > stock_cpuid_find(0x80000000u)->eax) ++cpuid_beyond_max;
-    row = stock_cpuid_find(leaf);
-    regs[0] = row ? (int)row->eax : 0; regs[1] = row ? (int)row->ebx : 0;
-    regs[2] = row ? (int)row->ecx : 0; regs[3] = row ? (int)row->edx : 0;
+    (void)stock_cpuid_answer(&machine, 0x80000000u, 0, 0, 1, word);
+    if (leaf > word[0]) ++cpuid_beyond_max;
+    (void)stock_cpuid_answer(&machine, leaf, 0, 0, 1, word);
+    for (unsigned i = 0; i < 4; ++i) regs[i] = (int)word[i];
 }
 static UINT64 spoil_log_at;   /* wire request at which one write to the benchmark's log file fails */
 static const char *bench_log; /* the running benchmark's log file */
@@ -426,7 +427,7 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
             ++stock_wire_stats.wire_requests; r10 = HV_WIRE_REJECTED; rax = HV_WIRE_FAILURE;
         } else if (!stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, 3, &session, &stock_wire_stats,
                                         &timeline[exiting]))
-            rax = 0x00020f32;
+            rax = 0x00b40f40; /* the machine's signature, as without the hypervisor below */
         if (r10 == HV_WIRE_ACCEPTED) {
             ++accepted_receipts;
             if (rcx_packed >> 58 == HV_WIRE_SLOT_DIAG) last_count_rcx = rcx_packed;

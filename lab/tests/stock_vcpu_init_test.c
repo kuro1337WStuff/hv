@@ -44,6 +44,7 @@ static int machine(unsigned index, UINT32 features)
     static const StockXapic cold=STOCK_XAPIC_COLD;
     StockXapic *model[Vcpus];
     self=index; given=features;
+    stock_cpuid_image.signature=0x00a40f41u; /* the machine's: RDX after INIT */
     memcpy(target,running,sizeof running);
     memset(w01_page(arena,Code),0xa5,14*8);
     stock_vcpu_cold_first(&v,arena);
@@ -119,7 +120,7 @@ static int processor_state(UINT16 cs, UINT64 cs_base, UINT64 rip, UINT64 cr0)
     CHECK(FIELD(UINT64,GuestEfer)==SVME && FIELD(UINT64,Flags)==2 && !FIELD(UINT8,0x4cb));
     CHECK(FIELD(UINT64,Dr6)==0xffff0ff0u && FIELD(UINT64,Dr7)==0x400);
     CHECK(!FIELD(UINT64,Rax) && !FIELD(UINT64,Rsp));
-    for (unsigned i=0;i<14;++i) CHECK(v.frame[i]==(i==2 ? STOCK_CPU_SIGNATURE : 0u));
+    for (unsigned i=0;i<14;++i) CHECK(v.frame[i]==(i==2 ? 0x00a40f41u : 0u));
     return 0;
 }
 /* Everything an applied INIT leaves, the NMI latch given. */
@@ -411,6 +412,7 @@ static int cold_waiting(void)
     memcpy(control,vmcb,sizeof control);
     /* The first processor does this for another one: its own DR0-DR3 stay. */
     for (unsigned i=0;i<4;++i) harness_dr[i]=0x1000+i;
+    stock_cpuid_image.signature=0x00a40f41u;
     stock_vcpu_cold_waiting(&v,vmcb,bank,&pair,3);
     for (unsigned i=0;i<4;++i) CHECK(harness_dr[i]==0x1000+i);
 

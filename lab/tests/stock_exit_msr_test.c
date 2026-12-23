@@ -179,8 +179,31 @@ static int debugctl(void)
     return 0;
 }
 
+/* Which refused accesses get the line HV:MSR:NEW: each MSR and direction once,
+ * MSR 0 and the entry of bit 31 included, then one word that the log is full
+ * and nothing after it. */
+static int refused_once(void)
+{
+    static StockMsrRefusedLog log;
+    CHECK(stock_msr_refused_note(&log,0,0)==StockMsrRefusedNew && stock_msr_refused_note(&log,0,0)==StockMsrRefusedKnown);
+    CHECK(stock_msr_refused_note(&log,0,1)==StockMsrRefusedNew && stock_msr_refused_note(&log,0,7)==StockMsrRefusedKnown);
+    for (unsigned i=2;i<StockMsrRefusedLimit;++i) {
+        CHECK(stock_msr_refused_note(&log,0xc0010000u+i,i&1)==StockMsrRefusedNew);
+        CHECK(stock_msr_refused_note(&log,0xc0010000u+i,i&1)==StockMsrRefusedKnown);
+    }
+    for (unsigned again=0;again<2;++again) { /* before and after the end is reported */
+        for (unsigned i=2;i<StockMsrRefusedLimit;++i) CHECK(stock_msr_refused_note(&log,0xc0010000u+i,i&1)==StockMsrRefusedKnown);
+        CHECK(stock_msr_refused_note(&log,0,0)==StockMsrRefusedKnown && stock_msr_refused_note(&log,0,1)==StockMsrRefusedKnown);
+        CHECK(stock_msr_refused_note(&log,0xc0010002u,1)==(again ? StockMsrRefusedKnown : StockMsrRefusedFull));
+    }
+    for (unsigned i=0;i<100000;++i) CHECK(stock_msr_refused_note(&log,0x5000+i,0)==StockMsrRefusedKnown);
+    CHECK(log.count==StockMsrRefusedLimit+1);
+    return 0;
+}
+
 int main(void)
 {
+    CHECK(!refused_once());
     /* Table shape: ascending, disjoint, named; one disposition per MSR. */
     for (unsigned i=0;i<StockMsrRowCount;++i) {
         const StockMsrRow *r=&stock_msr_rows[i];

@@ -139,6 +139,38 @@ static inline int stock_msr_same_log_due(uint64_t before, uint64_t after)
     return after!=before && after<=StockMsrSameLogLimit;
 }
 
+/** The refused MSR accesses of a run that have had their serial line, one
+ * entry per MSR and direction. Diagnostics only: no guest-visible value
+ * depends on it. Cold: all zero. */
+enum { StockMsrRefusedLimit=32 };
+typedef struct {
+    uint32_t msr[StockMsrRefusedLimit];
+    uint32_t writes; /* bit i: entry i was a WRMSR */
+    uint32_t count;  /* entries in use; one more once the end was reported */
+} StockMsrRefusedLog;
+typedef enum {
+    StockMsrRefusedKnown=0, /* had its line, or came after the end was reported */
+    StockMsrRefusedNew,     /* the first of its kind: it gets a line */
+    StockMsrRefusedFull     /* the first one the log has no room for: once per run */
+} StockMsrRefusedVerdict;
+
+/** Note a refused RDMSR (`write` 0) or WRMSR (1) of `msr`. The marker lines
+ * HV:MSR:UNLISTED and HV:MSR:DENIED stop at 16 of a kind whatever the MSR, so
+ * a new one behind them would leave no trace; this tells each of the first
+ * StockMsrRefusedLimit apart. Changes only `*log`. */
+static inline StockMsrRefusedVerdict stock_msr_refused_note(StockMsrRefusedLog *log, uint32_t msr, int write)
+{
+    const uint32_t used=log->count<StockMsrRefusedLimit ? log->count : StockMsrRefusedLimit, way=write ? 1u : 0u;
+    for (uint32_t i=0;i<used;++i)
+        if (log->msr[i]==msr && ((log->writes>>i)&1u)==way) return StockMsrRefusedKnown;
+    if (log->count>StockMsrRefusedLimit) return StockMsrRefusedKnown;
+    ++log->count;
+    if (used==StockMsrRefusedLimit) return StockMsrRefusedFull;
+    log->msr[used]=msr;
+    log->writes|=way<<used;
+    return StockMsrRefusedNew;
+}
+
 /** APIC_BASE bit 8, BSC: "this CPU core is the boot core of the BSP. Each
  * CPU core that is not the boot core of the boot processor is an AP", read
  * only (APM vol. 2 §16.3.1, p. 1124). */

@@ -1273,7 +1273,12 @@ static StockExitResult stock_handle_cpuid(void *context, UINT8 *vmcb, UINT64 fra
 /** MSR (7Ch): the MSR contract, with the guest TSC base taken from the
  * loop's latest reference-clock sample (25 TSC ticks per 100 ns). With
  * HV_DBG_CPU, emits one `HV:MSR:SAME` line for each of the first accepted
- * same-value writes (stock_msr_trace_same). */
+ * same-value writes (stock_msr_trace_same), and for each of the first
+ * StockMsrRefusedLimit pairs of MSR and direction that got #GP(0):
+ *   HV:MSR:NEW:MSR=<msr>:OP=W:VALUE=<EDX:EAX>:RIP=<guest RIP>
+ *   HV:MSR:NEW:MSR=<msr>:OP=R:RIP=<guest RIP>
+ * A refused read has no value, as it changes no register. The first pair
+ * without room gives `HV:MSR:NEW:FULL`, later ones nothing. */
 static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame[14])
 {
     StockExitCtx *c=context;
@@ -1283,6 +1288,18 @@ static StockExitResult stock_handle_msr(void *context, UINT8 *vmcb, UINT64 frame
     StockExitResult r=stock_exit_msr(vmcb,frame,&c->vcpu->msr,stock_tsc_base(c->board->clock.epoch,c->board->clock.floor),
                                      c->vcpu->index);
     HV_LOG_CPU( stock_msr_trace_same(&c->vcpu->msr,vmcb,same_before); );
+    HV_LOG_CPU(
+    if (r.outcome==StockOutcomeInject) {
+        const int write=FIELD(UINT64,Info1)!=0;
+        const StockMsrRefusedVerdict seen=stock_msr_refused_note(&c->board->msr_refused,(UINT32)frame[1],write);
+        if (seen==StockMsrRefusedFull) stock_uart("HV:MSR:NEW:FULL\r\n");
+        if (seen==StockMsrRefusedNew) {
+            stock_uart("HV:MSR:NEW:MSR="); stock_uart_hex((UINT32)frame[1]); stock_uart(write ? ":OP=W" : ":OP=R");
+            if (write) { stock_uart(":VALUE="); stock_uart_hex(((UINT64)(UINT32)frame[2]<<32)|(UINT32)FIELD(UINT64,Rax)); }
+            stock_uart(":RIP="); stock_uart_hex(FIELD(UINT64,Rip)); STOCK_LINE_VCPU(c->board,c->vcpu); stock_uart("\r\n");
+        }
+    }
+    );
     return r;
 }
 
@@ -2849,6 +2866,10 @@ static const char *run_standalone_l2(void *reservation)
     if (reason) return reason;
     UINT32 vector5;
     if (!stock_cpu_host_ready(&vector5)) return "CPU FLOOR REFUSED";
+    StockCpuidMachine machine;
+    stock_cpuid_capture(&machine);
+    stock_cpuid_take(&machine,&stock_cpuid_image);
+    HV_LOG_BOOT( stock_cpuid_boot_line(&machine); );
     if (!stock_ref_clock_available()) return "NO REFERENCE CLOCK";
     int r[4]; __cpuid(r,(int)0x8000000au);
     UINT32 features=(UINT32)r[3];
@@ -2882,7 +2903,7 @@ static const char *run_standalone_l2(void *reservation)
     reason=stock_memory_first(arena);
     if (reason) return reason;
     stock_xstate_cold(cpu->banks);
-    v->frame[2]=STOCK_CPU_SIGNATURE;
+    v->frame[2]=stock_cpuid_image.signature; /* RDX after RESET (APM vol. 2 p. 966) */
 #ifdef HV_EVENT_FIXTURE
     /* build.cmd ... event-fixture[-negative|-sti]: the audited cold board
      * starts in a fixture guest instead of at the reset vector. Mode 3

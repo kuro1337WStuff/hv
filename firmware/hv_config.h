@@ -13,11 +13,13 @@
  * |                       |           | admission, operand walks, classifier retries              |
  * | HV_DBG_EVENT          | event     | event delivery, xAPIC, HLT and exception observations     |
  * | HV_DBG_CPU            | cpu       | accepted same-value MSR writes; markers of injected #UD   |
- * |                       |           | and #GP and of CPUID leaves answered with zero; the run   |
- * |                       |           | loop's exit trace; the admitted intercept vector 5        |
+ * |                       |           | and #GP and of CPUID leaves answered with zero; each MSR  |
+ * |                       |           | refused for the first time; the run loop's exit trace;    |
+ * |                       |           | the admitted intercept vector 5                           |
  * | HV_DBG_FWCFG          | fwcfg     | fw_cfg selection, ramfb and scanout, the port trace       |
  * | HV_DBG_DISK           | disk      | outer disk and NVMe discovery, with its probe reads       |
- * | HV_DBG_BOOT           | boot      | once-per-boot receipts: nested page table plan, SMP roster |
+ * | HV_DBG_BOOT           | boot      | once-per-boot receipts: nested page table plan, SMP       |
+ * |                       |           | roster, the CPUID of the machine and of the guest         |
  * | HV_DBG_COUNTERS       | counters  | per-run IOIO / NPF / retired-instruction counters         |
  * | HV_WITH_EXIT_PROFILE  | profile   | exit-cost profile (stock_exit_profile.h)                  |
  *

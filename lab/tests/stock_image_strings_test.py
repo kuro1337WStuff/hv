@@ -195,6 +195,7 @@ FAMILIES = (
     ('HV:EXC=', 'event', None),
     ('HV:MSR:SAME:MSR=', 'cpu', None),
     ('HV:CPU:VECTOR5=', 'cpu', None),
+    ('HV:MSR:NEW:*', 'cpu', None),            # each MSR and direction refused for the first time
     ('HV:EX:', 'cpu', None),
     ('HV:FWCFG:ITEM=', 'fwcfg', None),
     ('HV:RAMFBDIR:O=', 'fwcfg', None),
@@ -206,6 +207,7 @@ FAMILIES = (
     ('HV:NVME:*', 'disk', None),
     ('HV:RTC:NODATE:WHY=', ALWAYS, None),     # the machine's clock chip gave no date
     ('HV:RTC:DATE=', 'boot', None),
+    ('HV:CPUID:HOST', 'boot', None),          # the machine's CPUID and the one the guest is shown
     ('HV:NPT:PLAN:L2M=', 'boot', None),
     ('HV:MEMTYPE:WB:PAT=', 'boot', None),
     ('HV:DXECORE:BASE=', 'boot', None),

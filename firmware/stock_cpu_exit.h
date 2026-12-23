@@ -26,11 +26,10 @@
 _Static_assert((STOCK_APIC_BASE|0x900u)==UINT64_C(0xfee00900),"APIC_BASE contract row");
 
 /* Cold BSP admission only. The caller also owns CPU identity, actual host
- * SVM/XSAVE/debug/interrupt/GDT admission and lifetime of the BSP. No host
- * CPUID word is returned as a guest leaf. A non-SEV VMLOAD does not switch
- * TSC_AUX and there is no RDPID intercept: require the actual dedicated
- * BSP's auxiliary value to equal the board's ID. Refuse when we cannot
- * check it. The guest's TSC and TSC_AUX MSRs are software values (MSR
+ * SVM/XSAVE/debug/interrupt/GDT admission and lifetime of the BSP. A non-SEV
+ * VMLOAD does not switch TSC_AUX and there is no RDPID intercept: require the
+ * actual dedicated BSP's auxiliary value to equal the board's ID. Refuse when
+ * we cannot check it. The guest's TSC and TSC_AUX MSRs are software values (MSR
  * contract); RDTSCP is not in the virtual CPU and injects #UD.
  * Every flag of STOCK_CPU_BASIC_EDX and STOCK_CPU_EXT_EDX is required of
  * the host, so those two words tell the guest of nothing the processor
@@ -60,6 +59,44 @@ static inline int stock_cpu_host_ready(UINT32 *vector5)
     if (__readmsr(0xc0000103u)!=0) return 0;
     *vector5=mask;
     return 1;
+}
+
+/** Read the calling processor's CPUID for the guest's table and the boot line.
+ * Call once, on the first processor, before the first entry. A leaf above the
+ * processor's largest function stays zero: the manual gives no value for it
+ * (vol. 3 §E.2, p. 1954). Fn8000_001D is read only with TopologyExtensions, up
+ * to the subleaf of cache type 0 (p. 1993), Fn8000_0026 up to that of level
+ * type 0 (p. 2005); what does not fit StockCpuidListed is not shown. */
+static inline void stock_cpuid_capture(StockCpuidMachine *m)
+{
+    int r[4];
+    volatile UINT8 *bytes=(volatile UINT8 *)m; /* freestanding image: no memset call */
+    for (unsigned i=0;i<sizeof(*m);++i) bytes[i]=0;
+    __cpuid(r,0); m->max_std=(UINT32)r[0];
+    __cpuid(r,1); m->signature=(UINT32)r[0]; m->basic_ecx=(UINT32)r[2]; m->basic_edx=(UINT32)r[3];
+    __cpuid(r,(int)0x80000000u); m->max_ext=(UINT32)r[0];
+    if (m->max_ext>=0x80000001u) {
+        __cpuid(r,(int)0x80000001u); m->ext_ecx=(UINT32)r[2]; m->ext_edx=(UINT32)r[3];
+    }
+    for (unsigned i=0;i<StockCpuidTakenLeaves && m->max_ext>=STOCK_CPUID_TAKEN_FIRST+i;++i) {
+        __cpuid(r,(int)(STOCK_CPUID_TAKEN_FIRST+i));
+        for (unsigned k=0;k<4;++k) m->word[i][k]=(UINT32)r[k];
+    }
+    if (m->max_std>=0xbu) { __cpuidex(r,0xb,0); m->topology_ebx=(UINT32)r[1]; }
+    if (m->max_ext>=0x80000008u) { __cpuid(r,(int)0x80000008u); m->ext8_ebx=(UINT32)r[1]; }
+    if (m->max_ext>=0x80000021u) { __cpuid(r,(int)0x80000021u); m->ext21_eax=(UINT32)r[0]; }
+    if (m->max_ext>=0x8000001du && (m->ext_ecx&STOCK_CPU_TOPOLOGY_EXTENSIONS))
+        for (int sub=0;sub<StockCpuidListed;++sub) {
+            __cpuidex(r,(int)0x8000001du,sub);
+            if (!(r[0]&0x1f)) break;
+            for (unsigned k=0;k<4;++k) m->cache[sub][k]=(UINT32)r[k];
+        }
+    if (m->max_ext>=0x80000026u)
+        for (int sub=0;sub<StockCpuidListed;++sub) {
+            __cpuidex(r,(int)0x80000026u,sub);
+            if (!(r[2]&0xff00)) break;
+            m->level_ecx[sub]=(UINT32)r[2];
+        }
 }
 #endif
 
@@ -126,6 +163,9 @@ static inline void stock_cpu_put32(volatile UINT64 *reg, UINT32 value, int wide)
 static StockHvSession stock_wire_session;
 #endif
 static StockHvStats stock_wire_stats;
+/** The leaves the guest reads from the machine: one image per board, filled
+ * by run_standalone_l2 before the first entry and only read afterwards. */
+static StockCpuidImage stock_cpuid_image;
 
 /** Preconditions of the instruction exits that have retirement semantics
  * here (CPUID 72h, MSR 7Ch, MOV-to-CR4 14h, WBINVD 89h). Returns NULL when
@@ -160,11 +200,11 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
  * changes no guest register.
  * EXITCODE 72h, CPL 0 or 3. With HV_WIRE a diagnostic-wire v5 request (EAX=1,
  * R10 sentinel, nonzero R11 tag; stock_hypercall.h) is consumed first.
- * Otherwise the leaf in EAX is answered from stock_cpuid_rows; ECX is not
- * an input. A leaf outside every row is answered with zero in EAX, EBX,
- * ECX and EDX (the board's choice, stock_exit_cpuid.h) with marker
- * `HV:CPUID:ZERO`; that line is written after the answer, so its RAX and
- * RCX are zero and only its RIP tells which instruction asked. Advance on
+ * Otherwise the leaf in EAX and the subleaf in ECX are answered from the leaf
+ * policy and stock_cpuid_image (stock_cpuid_answer). A leaf outside
+ * every row is answered with zero in EAX, EBX, ECX and EDX (stock_exit_cpuid.h)
+ * with marker `HV:CPUID:ZERO`; that line is written after the answer, so its RAX
+ * and RCX are zero and only its RIP tells which instruction asked. Advance on
  * success; a refused precondition (stock_cpu_insn_gate) is a Terminal
  * verdict that changes no guest register.
  * @param xprof profile timeline of the vCPU that exited, for wire slot 33. */
@@ -186,7 +226,7 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], St
     (void)xprof;
 #endif
     UINT32 w[4];
-    const StockCpuidVerdict verdict=stock_cpuid_answer((UINT32)FIELD(UINT64,Rax),k,n,w);
+    const StockCpuidVerdict verdict=stock_cpuid_answer(&stock_cpuid_image,(UINT32)FIELD(UINT64,Rax),(UINT32)frame[1],k,n,w);
     if (verdict==StockCpuidBadVcpu) return stock_exit_terminal("CPUID VCPU OUT OF RANGE","UNH");
     stock_cpu_put32(&FIELD(UINT64,Rax),w[0],wide); stock_cpu_put32(&frame[0],w[1],wide);
     stock_cpu_put32(&frame[1],w[2],wide); stock_cpu_put32(&frame[2],w[3],wide);
@@ -441,6 +481,33 @@ static inline StockExitResult stock_exit_rdpru(void) { return stock_exit_inject_
 static inline StockExitResult stock_exit_monitor(void) { return stock_exit_inject_ud(HV_CPU_MARK("MONITOR:UD")); }
 static inline StockExitResult stock_exit_mwait(void) { return stock_exit_inject_ud(HV_CPU_MARK("MWAIT:UD")); }
 static inline StockExitResult stock_exit_tlb_insn(void) { return stock_exit_inject_ud(HV_CPU_MARK("TLB:UD")); }
+
+#if defined(HV_STOCK_UEFI) && HV_DBG_BOOT
+static void stock_uart(const char *s);
+static void stock_uart_hex(UINT64 v);
+/** COM1 record, once per boot, of the processor under the board and of the one
+ * the guest is shown: signature, largest standard and extended function, and
+ * ECX and EDX of leaves 1 and 8000_0001h.
+ *   HV:CPUID:HOST:SIG=..:STD=..:EXT=..:C1=..:D1=..:C81=..:D81=..:GUEST:SIG=.. (the same names)
+ * The guest's half goes through stock_cpuid_answer() as vCPU 0 of one, so the
+ * fields that depend on the vCPU count are those of a board with one. */
+static inline void stock_cpuid_boot_line(const StockCpuidMachine *m)
+{
+    static const char *const names[7]={":SIG=",":STD=",":EXT=",":C1=",":D1=",":C81=",":D81="};
+    UINT32 std[4], one[4], ext[4], ext1[4];
+    (void)stock_cpuid_answer(&stock_cpuid_image,0,0,0,1,std);
+    (void)stock_cpuid_answer(&stock_cpuid_image,1,0,0,1,one);
+    (void)stock_cpuid_answer(&stock_cpuid_image,0x80000000u,0,0,1,ext);
+    (void)stock_cpuid_answer(&stock_cpuid_image,0x80000001u,0,0,1,ext1);
+    const UINT32 host[7]={m->signature,m->max_std,m->max_ext,m->basic_ecx,m->basic_edx,m->ext_ecx,m->ext_edx};
+    const UINT32 guest[7]={one[0],std[0],ext[0],one[2],one[3],ext1[2],ext1[3]};
+    stock_uart("HV:CPUID:HOST");
+    for (unsigned i=0;i<7;++i) { stock_uart(names[i]); stock_uart_hex(host[i]); }
+    stock_uart(":GUEST");
+    for (unsigned i=0;i<7;++i) { stock_uart(names[i]); stock_uart_hex(guest[i]); }
+    stock_uart("\r\n");
+}
+#endif
 
 #if defined(HV_STOCK_UEFI) && HV_DBG_CPU
 static void stock_uart(const char *s);

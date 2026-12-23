@@ -166,7 +166,7 @@ ABSENT = {'rsm': b'\x0f\xaa', 'rdpru': b'\x0f\x01\xfd', 'monitorx': b'\x0f\x01\x
 LEAF_OUTSIDE = 0x20000000     # event_guest.asm EF_LEAF_OUTSIDE
 LEAF_EDX = {1: 0x0789F3FD, 0x80000001: 0x2191FBFD}  # stock_exit_cpuid.h
 SHARED_EDX = 0x0183F3FF       # event_guest.asm EF_EDX_SHARED
-LEAF0 = {'eax': 6, 'ebx': 0x68747541, 'ecx': 0x444D4163, 'edx': 0x69746E65}  # stock_exit_cpuid.h
+LEAF0 = {'eax': 0x10, 'ebx': 0x68747541, 'ecx': 0x444D4163, 'edx': 0x69746E65}  # stock_exit_cpuid.h; EAX is a machine's, 6 or more
 LSR_EMPTY = 0x60              # COM1 line status: transmitter empty
 CPUID_REGS = {'eax': x.UC_X86_REG_RAX, 'ebx': x.UC_X86_REG_RBX, 'ecx': x.UC_X86_REG_RCX, 'edx': x.UC_X86_REG_RDX}
 STATE = ('cr0', 'cr3', 'cr4', 'efer', 'rip', 'rsp', 'rflags', 'gdt_base', 'idt_base',
@@ -207,8 +207,8 @@ class Board:
     the instruction). CPUID: 'cpuid-keeps:<register>' (the register is not
     written), 'cpuid-low' (only the low halves are cleared), 'ext-edx-lacks:<bit>'
     and 'ext-edx-adds:<bit>' (leaf 80000001h answers EDX without or with that
-    bit), 'leaf0-wrong' (leaf 0
-    answers 7). Completed instructions, <name> one of 'cpuid', 'rdtsc', 'in':
+    bit), 'leaf0-wrong' (leaf 0 answers 7 behind a MOV SS only), 'leaf0-below'
+    (it answers 5 everywhere). Completed instructions, <name> one of 'cpuid', 'rdtsc', 'in':
     'trap-late:<name>' (no trap from the board, so the processor's own comes
     after the next instruction), 'trap-never:<name>' (TF is dropped),
     'trap-twice:<name>', 'trap-nobs:<name>' (DR6.BS clear). MSR value checks,
@@ -681,8 +681,10 @@ class Board:
                 self.reg(x.UC_X86_REG_RDX, edx)
                 return self.completed('cpuid', rip + 2)
             if leaf == 0:
+                shadowed = bytes(self.m.mem_read(rip - 2, 2)) == b'\x8e\xd1'  # MOV SS,CX
+                largest = 5 if 'leaf0-below' in self.faults else 7 if shadowed and 'leaf0-wrong' in self.faults else LEAF0['eax']
                 for name, register in CPUID_REGS.items():
-                    self.reg(register, 7 if name == 'eax' and 'leaf0-wrong' in self.faults else LEAF0[name])
+                    self.reg(register, largest if name == 'eax' else LEAF0[name])
                 return self.completed('cpuid', rip + 2)
             if leaf != LEAF_OUTSIDE:
                 raise Stop('CPUID leaf %x' % leaf)
@@ -1027,7 +1029,7 @@ class EventFixtureReplay(unittest.TestCase):
             'EVENT:FIXTURE:DR6:OK:CASE=STEP-RDTSC:DR6=00000000FFFF4FF0',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP-RDTSC',
             'EVENT:FIXTURE:SSCPUID:OK:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
-                6, 0x68747541, 0x444D4163, 0x69746E65),
+                0x10, 0x68747541, 0x444D4163, 0x69746E65),
             'EVENT:FIXTURE:DR6:OK:CASE=STEP-IN:DR6=00000000FFFF4FF0',
             'EVENT:FIXTURE:DELIVER:OK:COUNT=1:CASE=STEP-IN',
             lines[40],
@@ -1513,6 +1515,11 @@ class EventFixtureReplay(unittest.TestCase):
         _, bad = self.done_run('leaf0-wrong', 'SS-CPUID')
         self.assertEqual(bad, ['EVENT:FIXTURE:SSCPUID:FAIL:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
             7, 0x68747541, 0x444D4163, 0x69746E65)])
+
+    def test_largest_function_below_the_boards_own_fails_its_case(self):
+        _, bad = self.done_run('leaf0-below', 'SS-CPUID')
+        self.assertEqual(bad, ['EVENT:FIXTURE:SSCPUID:FAIL:EAX=%016X:EBX=%016X:ECX=%016X:EDX=%016X' % (
+            5, 0x68747541, 0x444D4163, 0x69746E65)])
 
     # ---- part 9: MSR values the processor does not take as they are ----
     MSR_CASES = {'addr': ('MSR-ADDR', FS_LEGAL, FS_BAD), 'pat': ('MSR-PAT', MSR_RESET[PAT], PAT_BAD)}
