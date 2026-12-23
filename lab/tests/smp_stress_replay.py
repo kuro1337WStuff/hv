@@ -60,6 +60,7 @@ DB, NMI = 1, 2                          # the vectors of the two events
 DR6_INIT = 0xFFFF0FF0
 OLD_STATE = {0: x.UC_X86_REG_R9, 0xC2: x.UC_X86_REG_CR2, 0xD6: x.UC_X86_REG_DR6}    # AT of the OLD-STATE case
 TICKS = 25                              # guest TSC ticks per instruction of a turn
+REMAP = 64                              # changes of the table between two new mappings, see Board.fault
 RWX = {'rw': uc.UC_PROT_READ | uc.UC_PROT_WRITE, 'rx': uc.UC_PROT_READ | uc.UC_PROT_EXEC, 'rwx': uc.UC_PROT_ALL}
 WIRE_ASK, WIRE_OK, WIRE_NO = 0x4856523353454E54, 0x4856523341435054, 0x4856523352454A54
 
@@ -210,11 +211,12 @@ class Board:
     def area(self, k, offset):
         return self.word(BLOCK + (P_AREA + k) * PAGE + offset)
 
-    def map_memory(self, m):
-        """Give the emulator `m` the shared memory with the table's rights, one
-        region for each run of pages with the same ones."""
+    def map_memory(self, m, first=0):
+        """Give the emulator `m` the shared memory from the address `first` on
+        with the table's rights, one region for each run of pages with the same
+        ones."""
         for base, memory in ((0, self.low), (BLOCK, self.memory)):
-            pages = range(base, base + len(memory), PAGE)
+            pages = range(max(base, first), base + len(memory), PAGE)
             for right, run_of in itertools.groupby(pages, lambda page: self.rights.get(page, 'rw')):
                 run_of = list(run_of)
                 m.mem_map_ptr(run_of[0], len(run_of) * PAGE, RWX[right], ctypes.addressof(memory) + run_of[0] - base)
@@ -362,6 +364,16 @@ class Board:
         if self.faults.get('wrong-frame') == v.k and access == 'fetch' and page >= RACE:
             v.m.mem_unmap(page, PAGE)
             v.m.mem_map_ptr(page, PAGE, RWX[right], ctypes.addressof(self.memory) + (page ^ PAGE) - BLOCK)
+        # Each changed page is a region of the emulator, and every change costs
+        # time for each region. So map the pages of EVENTS and RACE again now and
+        # then. Not the pages before them: Unicorn 2.1.4 raises no trap of a
+        # single step any more in code that was mapped again.
+        if len(self.changes) % REMAP == 0:
+            first = BLOCK + P_EVENT * PAGE
+            for o in self.vcpus:
+                if o.m:
+                    o.m.mem_unmap(first, BLOCK + BLOCKS - first)
+                    self.map_memory(o.m, first)
 
     # ---- local APIC ----
     def apic_read(self, offset):
@@ -463,7 +475,7 @@ class Board:
             return DB
         if v.nmi and not v.blocked:
             return NMI
-        return self.top(v) if self.flags(v) & 0x200 else None
+        return self.top(v) if v.irr and self.flags(v) & 0x200 else None
 
     def inject(self, v, vector):
         """One entry of `v` with a trap or an NMI. True when a kick ended it."""
@@ -561,12 +573,12 @@ class Board:
         rip = v.m.reg_read(x.UC_X86_REG_RIP)
         # No interrupt between STI and the HLT behind it.
         vector = self.due(v) if rip != self.sleep_hlt else None
-        if vector in (DB, NMI):
-            if self.inject(v, vector):
+        if vector is not None:
+            if vector not in (DB, NMI):
+                self.take(v, vector)
+            elif self.inject(v, vector):
                 return True
-        elif vector is not None:
-            self.take(v, vector)
-        rip = v.m.reg_read(x.UC_X86_REG_RIP)
+            rip = v.m.reg_read(x.UC_X86_REG_RIP)
         self.trapped = None
         try:
             v.m.emu_start(rip, 0, count=quantum)
