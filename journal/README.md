@@ -8,6 +8,18 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[366 · How often the stress fixture sees its rare case](trials/366.md) — the joint tree of round 3 at `96f9dcd`. All twelve boots as declared.** A boot of trial 365 did not show the case. It was chance: with the forced exit and without, each of the twelve shows it.
+
+**[364 · The instructions of virtualization in a program inside Windows](trials/364.md) — draft #545 at `87aa45d`. As declared.** Each of the seven gives a program the exception of a processor on which virtualization is off.
+
+**[363 · Windows is told to restart on the board, and does not ask for it](trials/363.md) — draft #531 at `eafb7ea`. Not as declared, ended after one boot of eight.** The board was never asked. The script may have been held up by open programs.
+
+**[362 · Instructions of virtualization raise the exception of a processor without it](trials/362.md) — draft #545 at `87aa45d`. Both fixture boots as declared.** `CLGI` in a user mode program gives `#UD`.
+
+**[361 · Restart and power-off by the guest, after the review](trials/361.md) — draft #531 at `eafb7ea`. All five fixture boots as declared.** Each of the four ways of a restart starts the board again, and the power-off switches it off.
+
+**[360 · Windows sees the machine's processor family](trials/360.md) — draft #539 at `7708c2c`. All five boots as declared.** Family, model and stepping are those that Windows shows without the board. The L3 cache is still missing.
+
 **[359 · With the real processor family Windows asks for one register more, and does not start](trials/359.md) — draft #539 at `df978c6`. Not as declared, ended after one boot.** The board refuses a read of `C001_1029h` and names it in the log. The disk of the boot was thrown away.
 
 **[358 · What Windows writes on the board reaches the drive](trials/358.md) — draft #530 at `91d94f2`. All four boots as declared.** The same Windows without the board reads 37 MiB back and finds no wrong sector.
