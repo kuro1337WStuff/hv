@@ -136,15 +136,16 @@ static int reserved_bits(void)
 
 /* Every flag word, one bit of the machine at a time: the guest reads the bit
  * when it is one of these, literal here, and beside it only what the table
- * always shows. MOVBE (leaf 1 ECX[22]) and PSE36 (EDX[17] of both words) are
- * bits the machine has and the guest does not read. */
+ * always shows. MOVBE (leaf 1 ECX[22]), PSE36 (EDX[17] of both words) and
+ * RDSEED (leaf 7 EBX[18]) are bits the machine has and the guest does not
+ * read. */
 static int flags_of_the_machine(void)
 {
     static StockCpuidMachine m;
     static StockCpuidImage image;
     const struct { uint32_t leaf; unsigned reg; uint32_t *word, always, taken; } t[]={
         {1,2,&m.basic_ecx,0x00982201,0x42000002},{1,3,&m.basic_edx,0x0789f3fd,0x00000800},
-        {7,1,&m.struct7[1],0,0x218c0308},{7,2,&m.struct7[2],0,0x00000100},{7,3,&m.struct7[3],0,0x00000010},
+        {7,1,&m.struct7[1],0,0x21880308},{7,2,&m.struct7[2],0,0x00000100},{7,3,&m.struct7[3],0,0x00000010},
         {0x80000001u,2,&m.ext_ecx,0x00000001,0x004001e0},{0x80000001u,3,&m.ext_edx,0x2191fbfd,0x00400000},
         {0x80000008u,1,&m.ext8_ebx,0x00100000,0x20000004},{0x8000001au,0,&m.ext1a_eax,0,0x0000000f},
         {0x80000021u,0,&m.ext21_eax,0,0x6019ce66}};
@@ -159,7 +160,7 @@ static int flags_of_the_machine(void)
     }
     /* Leaf 7: EAX is the machine's largest subleaf, and the others are empty. */
     memset(&m,0,sizeof m); m.struct7[0]=2; m.struct7[1]=m.struct7[2]=m.struct7[3]=0xffffffffu; stock_cpuid_take(&m,&image);
-    CHECK(reads(&image,7,0,0,1,2,0x218c0308,0x100,0x10) && reads(&image,7,1,0,1,0,0,0,0) && reads(&image,7,2,0,1,0,0,0,0));
+    CHECK(reads(&image,7,0,0,1,2,0x21880308,0x100,0x10) && reads(&image,7,1,0,1,0,0,0,0) && reads(&image,7,2,0,1,0,0,0,0));
     return 0;
 }
 
@@ -171,7 +172,7 @@ static int every_bit(void)
         {0x00000000u,{0xffffffff,0x68747541,0x444d4163,0x69746e65}},
         {0x00000001u,{0xffffffff,0x01040800,0x42982203,0x1789fbfd}},
         {0x00000006u,{4,0,0,0}},
-        {0x00000007u,{0xffffffff,0x218c0308,0x00000100,0x00000010}},
+        {0x00000007u,{0xffffffff,0x21880308,0x00000100,0x00000010}},
         {0x0000000bu,{0,1,0x100,1}},
         {0x80000000u,{0xffffffff,0x68747541,0x444d4163,0x69746e65}},
         {0x80000001u,{0xffffffff,0,0x004001e3,0x21d1fbfd}},

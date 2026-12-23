@@ -46,9 +46,14 @@
  * off: the device decoder (stock_mmio_exit.h) takes MOV and MOVZX only.
  * Fn0000_0001_EDX: SysEnterSysExit (p. 1958). PSE36 stays off: it promises
  * physical address bits 39:32, and the board says 32 bits.
- * Fn0000_0007_EBX_x0: BMI1, BMI2, ERMS, RDSEED, ADX, CLFLUSHOPT, CLWB, SHA
- * (p. 1961). BMI instructions have a VEX prefix, but the exception tables do
- * not name CR4.OSXSAVE = 0 as a cause of #UD (pp. 1423, 1425, 1462, 1609).
+ * Fn0000_0007_EBX_x0: BMI1, BMI2, ERMS, ADX, CLFLUSHOPT, CLWB, SHA (p. 1961).
+ * BMI instructions have a VEX prefix, but the exception tables do not name
+ * CR4.OSXSAVE = 0 as a cause of #UD (pp. 1423, 1425, 1462, 1609). RDSEED,
+ * EBX[18], stays off on every machine: on Zen 5 its 16-bit and 32-bit forms
+ * can return 0 with CF = 1, which means a valid value (p. 1637). That is
+ * AMD-SB-7055, seen on Family 1Ah Model 44h with microcode 0B404032h, and
+ * hiding the flag is one of the workarounds AMD names there. A rule by family,
+ * model and microcode would have to be kept up to date.
  * Fn0000_0007_ECX_x0: GFNI (p. 1962).
  * Fn0000_0007_EDX_x0: FSRM, which the manual of Family 1Ah Model 44h lists
  * (57896 Rev. 3.00, p. 72) and vol. 3 p. 1962 leaves reserved.
@@ -67,7 +72,7 @@
 #define STOCK_CPU_TOPOLOGY_EXTENSIONS (1u<<22)
 #define STOCK_CPU_BASIC_ECX_TAKEN   0x42000002u
 #define STOCK_CPU_BASIC_EDX_TAKEN   0x00000800u
-#define STOCK_CPU_STRUCT7_EBX_TAKEN 0x218c0308u
+#define STOCK_CPU_STRUCT7_EBX_TAKEN 0x21880308u
 #define STOCK_CPU_STRUCT7_ECX_TAKEN 0x00000100u
 #define STOCK_CPU_STRUCT7_EDX_TAKEN 0x00000010u
 #define STOCK_CPU_EXT_ECX_TAKEN     0x000001e0u /* and TopologyExtensions, on a condition */
