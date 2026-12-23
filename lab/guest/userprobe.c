@@ -6,12 +6,13 @@
  * hypervisor shows. There every case ends with OK. In a virtual machine of
  * another hypervisor that need not hold for `svm-cpl3`.
  *
- * Usage: userprobe.exe [--log PATH] [--tag NAME] [--seconds N] all | <case>...
+ * Usage: userprobe.exe [--log PATH] [--tag NAME] [--seconds N] [--run N] all | <case>...
  *   all         every case, in the order of the table `cases`
  *   --log PATH  also append every line to PATH, written through to the disk and
  *               flushed before the program goes on
  *   --tag NAME  names the run in its first line (letters, digits, . - _)
  *   --seconds N how long `ticks` computes, 1 to 600, default 40
+ *   --run N     the number that `disk-write` writes into its file and `disk-read` wants there, default 1
  *
  * Lines (the parser and its tests are lab/tests/userprobe_log_test.py):
  *   USERPROBE:RUN:V=1:TAG=..:REV=..:WINDOWS=..:ADMIN=..:WORDS=<case>,<case>
@@ -36,6 +37,7 @@
  * the processor: only the serial log of a board without the MSR shows it. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winioctl.h>
 #include <psapi.h>
 #include <intrin.h>
 #include <stdarg.h>
@@ -942,6 +944,233 @@ static int case_bp_syscall(Text *t, unsigned unused)
     return during == 0 && seen_exactly(at, 1, 3) && from_pipe == sent && filled == 2;
 }
 
+/* ---- disk-write, disk-read ---- */
+/* One file beside the program. disk-write fills it with one pattern, writes another one over it in the ways of disk_ways[],
+ * reads it back and leaves it. disk-read, in a later start of the machine, reads it again and removes it. Every sector names
+ * its offset in the file and the run, and all its other bytes follow from the two. The first pattern has the run ~N, so a
+ * write that never reached the drive leaves a sector that says so. All reads are unbuffered: they ask the drive. */
+#define DISK_FILE "userprobe-disk.bin"
+#define DISK_UNIT 512u
+#define DISK_MIB (1u << 20)
+#define DISK_FILE_MIB 37u
+#define DISK_SPARE_MIB 256u /* must stay free beside the file */
+static UINT64_ disk_run = 1;
+static char disk_path[MAX_PATH];
+
+/* The board moves at most 64 KiB in one command to its drive and splits what is longer (firmware/stock_ahci.h), counted
+ * from the beginning of the transfer. How Windows cuts a write before that, a program does not see. */
+enum { DiskLarge, DiskSector, DiskThrough, DiskBuffered, DiskAcross };
+static const struct { const char *name; unsigned mib; DWORD flags; } disk_ways[] = {
+    { "large", 16, FILE_FLAG_NO_BUFFERING },                              /* 1 MiB each */
+    { "sector", 1, FILE_FLAG_NO_BUFFERING },                              /* one sector each, not in order */
+    { "through", 4, FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH },   /* 16 KiB each */
+    { "buffered", 8, 0 },                                                 /* odd lengths, then FlushFileBuffers */
+    { "across", 8, FILE_FLAG_NO_BUFFERING },                              /* a sector more or less than a multiple of 64 KiB */
+};
+
+static UINT64_ disk_mix(UINT64_ x)
+{
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return x ^ (x >> 31);
+}
+
+/** What the file has at `at` and behind in run `run`. `at` and `bytes` are multiples of DISK_UNIT. */
+static void disk_pattern(unsigned char *to, UINT64_ at, UINT64_ bytes, UINT64_ run)
+{
+    UINT64_ *const word = (UINT64_ *)to;
+    const UINT64_ key = disk_mix(run);
+    for (UINT64_ i = 0; i < bytes / 8; ++i, at += 8)
+        word[i] = at % DISK_UNIT == 0 ? at : at % DISK_UNIT == 8 ? run : disk_mix(at + key);
+}
+
+static unsigned char *disk_memory(SIZE_T bytes)
+{
+    unsigned char *memory = VirtualAlloc(NULL, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!memory) give_up("ALLOC=%llX:ERROR=%llX", bytes, GetLastError());
+    return memory;
+}
+
+static HANDLE disk_open(DWORD disposition, DWORD flags)
+{
+    return CreateFileA(disk_path, GENERIC_READ | GENERIC_WRITE, 0, NULL, disposition, flags, NULL);
+}
+
+static void disk_put(HANDLE file, const unsigned char *from, UINT64_ at, DWORD bytes)
+{
+    OVERLAPPED where;
+    DWORD done = 0;
+    memset(&where, 0, sizeof where);
+    where.Offset = (DWORD)at;
+    if (!WriteFile(file, from, bytes, &done, &where) || done != bytes) give_up("WRITE=%llX:ERROR=%llX", at, GetLastError());
+}
+
+/** Set disk_path, and write down what Windows says about the drive without administrator rights. DRIVE is the size of the
+ * whole drive in bytes, 0 if Windows does not tell this user (DRIVEERROR); IOCTL_DISK_GET_LENGTH_INFO would need a handle
+ * that may read the drive. CACHE is WRITE_CACHE_TYPE and WRITE_CACHE_ENABLE of winioctl.h, 0,0 if not told.
+ * @return bytes in a sector */
+static DWORD disk_describe(Text *t, UINT64_ *free_mib)
+{
+    char root[] = "C:\\", name[40];
+    DWORD per_cluster, sector, a, b, got, error = 0;
+    ULARGE_INTEGER unused_bytes = { 0 }, volume = { 0 };
+    STORAGE_DEVICE_NUMBER number = { 0 };
+    union { DISK_GEOMETRY_EX geometry; unsigned char room[1024]; } drive;
+    STORAGE_PROPERTY_QUERY query;
+    STORAGE_WRITE_CACHE_PROPERTY cache;
+    const DWORD n = GetModuleFileNameA(NULL, disk_path, sizeof disk_path);
+    char *const end = n && n < sizeof disk_path ? strrchr(disk_path, '\\') : NULL;
+    if (!end || disk_path[1] != ':' || (SIZE_T)(end + 1 - disk_path) + sizeof DISK_FILE > sizeof disk_path) give_up("PATH=%llX:ERROR=%llX", n, GetLastError());
+    strcpy(end + 1, DISK_FILE);
+    root[0] = disk_path[0];
+    if (!GetDiskFreeSpaceA(root, &per_cluster, &sector, &a, &b) || !GetDiskFreeSpaceExA(root, &unused_bytes, &volume, NULL) || sector % DISK_UNIT ||
+        sector > PAGE) give_up("VOLUME=%llX:ERROR=%llX", sector, GetLastError());
+    *free_mib = unused_bytes.QuadPart / DISK_MIB;
+
+    memset(&drive, 0, sizeof drive);
+    memset(&cache, 0, sizeof cache);
+    snprintf(name, sizeof name, "\\\\.\\%c:", root[0]);
+    HANDLE h = CreateFileA(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE || !DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &number, sizeof number, &got, NULL)) error = GetLastError();
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (!error) {
+        snprintf(name, sizeof name, "\\\\.\\PhysicalDrive%lu", number.DeviceNumber);
+        h = CreateFileA(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE || !DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, NULL, 0, &drive, sizeof drive, &got, NULL)) error = GetLastError();
+        memset(&query, 0, sizeof query);
+        query.PropertyId = StorageDeviceWriteCacheProperty;
+        query.QueryType = PropertyStandardQuery;
+        if (h != INVALID_HANDLE_VALUE) {
+            if (!DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof query, &cache, sizeof cache, &got, NULL)) memset(&cache, 0, sizeof cache);
+            CloseHandle(h);
+        }
+    }
+    put(t, "RUN=%llu:SECTOR=%lu:VOLUME=%llu:DRIVE=%llu:DRIVEERROR=%lu:CACHE=%d,%d:", disk_run, sector, volume.QuadPart,
+        error ? 0ull : (UINT64_)drive.geometry.DiskSize.QuadPart, error, (int)cache.WriteCacheType, (int)cache.WriteCacheEnabled);
+    return sector;
+}
+
+/** Read the whole file unbuffered and compare every byte. A sector that is not right is one of: LOST, it still has the
+ * first pattern; MOVED, it is right for another offset; OLD, it is right for another run; BROKEN, it is none of these;
+ * UNREAD, the read failed or the file ends before it. @return 1 if there is none and the file has the right size. */
+static int disk_compare(Text *t, HANDLE file)
+{
+    unsigned char *const got = disk_memory(DISK_MIB), *const want = disk_memory(DISK_MIB);
+    UINT64_ lost = 0, moved = 0, old = 0, broken = 0, unread = 0, first = ~0ull, names_at = 0, names_run = 0;
+    LARGE_INTEGER size;
+    DWORD error = 0;
+    if (!GetFileSizeEx(file, &size)) give_up("SIZE=%llX:ERROR=%llX", 0, GetLastError());
+    for (UINT64_ at = 0; at < (UINT64_)DISK_FILE_MIB * DISK_MIB; at += DISK_MIB) {
+        OVERLAPPED where;
+        DWORD done = 0;
+        memset(&where, 0, sizeof where);
+        where.Offset = (DWORD)at;
+        memset(got, 0, DISK_MIB);
+        if (!ReadFile(file, got, DISK_MIB, &done, &where)) { if (!error) error = GetLastError(); done = 0; }
+        disk_pattern(want, at, DISK_MIB, disk_run);
+        for (DWORD i = 0; i < DISK_MIB; i += DISK_UNIT) {
+            const UINT64_ *const says = (const UINT64_ *)(got + i);
+            unsigned char other[DISK_UNIT];
+            if (i + DISK_UNIT <= done && !memcmp(got + i, want + i, DISK_UNIT)) continue;
+            if (first == ~0ull) { first = at + i; names_at = says[0]; names_run = says[1]; }
+            if (i + DISK_UNIT > done) { ++unread; continue; }
+            disk_pattern(other, says[0] - says[0] % DISK_UNIT, DISK_UNIT, says[1]);
+            if (memcmp(other, says, DISK_UNIT)) ++broken;
+            else if (says[1] == disk_run) ++moved;
+            else if (says[1] == ~disk_run) ++lost;
+            else ++old;
+        }
+    }
+    VirtualFree(got, 0, MEM_RELEASE);
+    VirtualFree(want, 0, MEM_RELEASE);
+    put(t, "BYTES=%lld:LOST=%llu:MOVED=%llu:OLD=%llu:BROKEN=%llu:UNREAD=%llu", size.QuadPart, lost, moved, old, broken, unread);
+    if (first != ~0ull) {
+        unsigned way = 0;
+        for (UINT64_ end = (UINT64_)disk_ways[0].mib * DISK_MIB; first >= end; end += (UINT64_)disk_ways[way].mib * DISK_MIB) ++way;
+        put(t, ":FIRST=%llu:WAY=%s:NAMES=%llu,%llu:ERROR=%lu", first, disk_ways[way].name, names_at, names_run, error);
+    }
+    return first == ~0ull && size.QuadPart == (LONGLONG)DISK_FILE_MIB * DISK_MIB;
+}
+
+/** Write one part of the file, whose bytes are in `from`, in its way. */
+static void disk_write_part(HANDLE file, unsigned way, const unsigned char *from, UINT64_ start, DWORD sector)
+{
+    const DWORD bytes = disk_ways[way].mib * DISK_MIB;
+    if (way == DiskSector) {
+        const DWORD count = bytes / sector; /* a power of two, so an odd factor reaches each sector once */
+        for (DWORD i = 0; i < count; ++i) {
+            const DWORD at = i * 1103u % count * sector;
+            disk_put(file, from + at, start + at, sector);
+        }
+        return;
+    }
+    for (DWORD at = 0, i = 0, n; at < bytes; at += n, ++i) {
+        n = way == DiskLarge ? DISK_MIB : way == DiskThrough ? 16384u : way == DiskBuffered ? 10007u + i % 7u * 1013u
+            : (i % 3u + 1u) * 65536u + (i % 2u ? 0u - sector : sector);
+        if (n > bytes - at) n = bytes - at;
+        disk_put(file, from + at, start + at, n);
+    }
+}
+
+/** OK: the file could be written in each way, and read back unbuffered it has every byte. It stays there for disk-read. */
+static int case_disk_write(Text *t, unsigned unused)
+{
+    UINT64_ free_mib, start = 0;
+    unsigned largest = 0;
+    (void)unused;
+    const DWORD sector = disk_describe(t, &free_mib);
+    HANDLE file = disk_open(CREATE_ALWAYS, FILE_FLAG_NO_BUFFERING);
+    if (file == INVALID_HANDLE_VALUE) give_up("CREATE=%llX:ERROR=%llX", 0, GetLastError());
+    if (free_mib < DISK_FILE_MIB + DISK_SPARE_MIB) {
+        CloseHandle(file);
+        DeleteFileA(disk_path);
+        give_up("FREE_MIB=%llX:NEEDED=%llX", free_mib, DISK_FILE_MIB + DISK_SPARE_MIB);
+    }
+    for (unsigned way = 0; way < ARRAYSIZE(disk_ways); ++way) largest = max(largest, disk_ways[way].mib);
+    unsigned char *const part = disk_memory((SIZE_T)largest * DISK_MIB);
+    for (UINT64_ at = 0; at < (UINT64_)DISK_FILE_MIB * DISK_MIB; at += DISK_MIB) {
+        disk_pattern(part, at, DISK_MIB, ~disk_run);
+        disk_put(file, part, at, DISK_MIB);
+    }
+    if (!FlushFileBuffers(file)) give_up("FLUSH=%llX:ERROR=%llX", 0, GetLastError());
+    CloseHandle(file);
+    for (unsigned way = 0; way < ARRAYSIZE(disk_ways); ++way) {
+        const UINT64_ bytes = (UINT64_)disk_ways[way].mib * DISK_MIB;
+        disk_pattern(part, start, bytes, disk_run);
+        file = disk_open(OPEN_EXISTING, disk_ways[way].flags);
+        if (file == INVALID_HANDLE_VALUE) give_up("OPEN=%llX:ERROR=%llX", way, GetLastError());
+        disk_write_part(file, way, part, start, sector);
+        /* The last flush is for the file as a whole: the machine is switched off without a shutdown soon after. */
+        if ((way == DiskBuffered || way + 1 == ARRAYSIZE(disk_ways)) && !FlushFileBuffers(file)) give_up("FLUSH=%llX:ERROR=%llX", way + 1ull, GetLastError());
+        CloseHandle(file);
+        start += bytes;
+    }
+    VirtualFree(part, 0, MEM_RELEASE);
+    file = disk_open(OPEN_EXISTING, FILE_FLAG_NO_BUFFERING);
+    if (file == INVALID_HANDLE_VALUE) give_up("OPEN=%llX:ERROR=%llX", ARRAYSIZE(disk_ways), GetLastError());
+    const int good = disk_compare(t, file);
+    CloseHandle(file);
+    return good;
+}
+
+/** OK: the file that disk-write left in this run is there and has every byte. It is removed, right or wrong. */
+static int case_disk_read(Text *t, unsigned unused)
+{
+    UINT64_ free_mib;
+    (void)unused;
+    (void)disk_describe(t, &free_mib);
+    const HANDLE file = disk_open(OPEN_EXISTING, FILE_FLAG_NO_BUFFERING);
+    if (file == INVALID_HANDLE_VALUE) {
+        put(t, "NOFILE=%lu", GetLastError());
+        return 0;
+    }
+    const int good = disk_compare(t, file);
+    CloseHandle(file);
+    const int removed = DeleteFileA(disk_path) != 0;
+    put(t, ":REMOVED=%d", removed);
+    return good && removed;
+}
+
 /* The order of `all`: the bp- cases last, because a board without hardware breakpoints ends at the first of them. */
 static const struct { const char *name; int (*run)(Text *, unsigned); unsigned argument; } cases[] = {
     { "step-new-page", case_step_new_page, 0 },
@@ -959,6 +1188,8 @@ static const struct { const char *name; int (*run)(Text *, unsigned); unsigned a
     { "vmmcall", case_vmmcall, 0 },
     { "svm-cpl3", case_svm_cpl3, 0 },
     { "cpuid-hv", case_cpuid_hv, 0 },
+    { "disk-write", case_disk_write, 0 },
+    { "disk-read", case_disk_read, 0 },
     { "bp-exec", case_bp_exec, 0 },
     { "bp-write", case_bp_data, 1 },
     { "bp-rw", case_bp_data, 3 },
@@ -977,7 +1208,7 @@ static int administrator(void)
 
 static int usage(const char *why, const char *what)
 {
-    fprintf(stderr, "userprobe: %s %s\nusage: userprobe.exe [--log PATH] [--tag NAME] [--seconds N] all | <case>...\ncases:", why, what);
+    fprintf(stderr, "userprobe: %s %s\nusage: userprobe.exe [--log PATH] [--tag NAME] [--seconds N] [--run N] all | <case>...\ncases:", why, what);
     for (unsigned i = 0; i < ARRAYSIZE(cases); ++i) fprintf(stderr, " %s", cases[i].name);
     fprintf(stderr, "\n");
     return 2;
@@ -1002,6 +1233,12 @@ int main(int argc, char **argv)
             const int seconds = atoi(argv[++a]);
             if (seconds < 1 || seconds > 600) return usage("bad seconds", argv[a]);
             ticks_seconds = (unsigned)seconds;
+            continue;
+        }
+        if (!strcmp(argv[a], "--run") && a + 1 < argc) {
+            const char *number = argv[++a];
+            disk_run = strtoull(number, NULL, 10);
+            if (!disk_run || strlen(number) > 18 || strspn(number, "0123456789") != strlen(number)) return usage("bad run", number);
             continue;
         }
         const int all = !strcmp(argv[a], "all");

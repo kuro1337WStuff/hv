@@ -12,7 +12,7 @@ import re
 import unittest
 
 CASES = ('step-new-page', 'ticks', 'spin-sleep', 'step-write-code', 'dr7-100', 'dr7-200', 'dr7-300', 'dr7-300-step', 'cpuid-4g', 'rdtsc-4g',
-         'ss-ud2', 'privileged', 'vmmcall', 'svm-cpl3', 'cpuid-hv', 'bp-exec', 'bp-write', 'bp-rw', 'bp-syscall')
+         'ss-ud2', 'privileged', 'vmmcall', 'svm-cpl3', 'cpuid-hv', 'disk-write', 'disk-read', 'bp-exec', 'bp-write', 'bp-rw', 'bp-syscall')
 RUN = re.compile(r'USERPROBE:RUN:V=1:TAG=([\w.\-]+):REV=([\w\-]+):WINDOWS=([\d.]+):ADMIN=(-?\d):WORDS=([\w,\-]+)')
 LINE = re.compile(r'USERPROBE:([a-z0-9\-]+):(?:(BEGIN)|(OK|WRONG):(.*))')
 END = re.compile(r'USERPROBE:END:ok=(\d+):wrong=(\d+)')
@@ -23,6 +23,8 @@ TICKS_NAMES = ('CPU', 'SWITCHES', 'LONGEST_GAP_US', 'LONGEST_RUN_US', 'CPUTIME_A
 LEAST_SWITCHES_PER_S, LONGEST_RUN_MS, LONGEST_GAP_MS = 5, 1000, 1000  # the limits of userprobe.c
 ANNOUNCED = re.compile(r'USERPROBE:([a-z0-9\-]+):AT=([0-9A-F]+)')
 ANNOUNCES = {'step-new-page': 2, 'step-write-code': 1, 'dr7-300-step': 1}  # AT lines of a case that ends
+DISK_BYTES = 37 << 20  # of the file of disk-write, as in userprobe.c
+DISK_FAULTS = ('LOST', 'MOVED', 'OLD', 'BROKEN', 'UNREAD')
 # What may be declared for a case. EITHER: it must end, OK or WRONG. ANY: the run may also end in it.
 ALLOWED = {'OK': ('OK',), 'WRONG': ('WRONG',), 'EITHER': ('OK', 'WRONG'), 'ANY': ('OK', 'WRONG')}
 
@@ -87,13 +89,33 @@ def judge_ticks(run, cpus=None, seconds=None):
     return wrong
 
 
-def judge(run, words, stopped_at=None, verdicts=None, cpus=None, seconds=None):
+def disk_values(run, case):
+    """The whole numbers behind OK or WRONG of `disk-write` or `disk-read`, by name; {} without such a line."""
+    return {k: int(v) for k, v in re.findall(r'(?:^|:)([A-Z]+)=(\d+)(?=:|$)', values_of(run, case) or '')}
+
+
+def judge_disk(run, case, number=None):
+    """What contradicts the OK of `disk-write` or `disk-read`: the numbers are looked at again here.
+    @param number the run that the file must be of; None: any"""
+    said = disk_values(run, case)
+    wrong = [f'{case}: {k}={said.get(k)}' for k in DISK_FAULTS if said.get(k) != 0]
+    if said.get('BYTES') != DISK_BYTES:
+        wrong.append(f'{case}: BYTES={said.get("BYTES")}, a file has {DISK_BYTES}')
+    if number not in (None, said.get('RUN')):
+        wrong.append(f'{case}: file of run {said.get("RUN")}, declared {number}')
+    if case == 'disk-read' and said.get('REMOVED') != 1:
+        wrong.append('disk-read: the file is still there')
+    return wrong
+
+
+def judge(run, words, stopped_at=None, verdicts=None, cpus=None, seconds=None, disk_run=None):
     """What of `run` is not as declared, as a list of sentences.
     @param words      the cases the program was started with, in order
     @param stopped_at None: every case comes to its end and the run has its END line. A case: those before it come to their end,
                       its BEGIN is the last line, and there is no END line.
     @param verdicts   {case: a key of ALLOWED}; a case that is not there must be OK
-    @param cpus, seconds  for judge_ticks()"""
+    @param cpus, seconds  for judge_ticks()
+    @param disk_run       for judge_disk()"""
     verdicts, lines = verdicts or {}, [(case, state) for case, state, _ in run['lines']]
     begun = [case for case, state in lines if state == 'BEGIN']
     if stopped_at is None and run['end'] is None and begun and verdicts.get(begun[-1]) == 'ANY':
@@ -118,6 +140,9 @@ def judge(run, words, stopped_at=None, verdicts=None, cpus=None, seconds=None):
         wrong.append(f'END {run["end"]}, declared {end}')
     if 'ticks' in before:
         wrong += judge_ticks(run, cpus, seconds)
+    for case in ('disk-write', 'disk-read'):
+        if (case, 'OK') in lines:
+            wrong += judge_disk(run, case, disk_run)
     if verdicts.get('spin-sleep') == 'WRONG' and 'spin-sleep' in before:
         bound = re.search(r':ROUNDS=(\d+):OF=(\d+)$', values_of(run, 'spin-sleep') or '')
         if not bound or bound[1] != bound[2]:
@@ -135,7 +160,14 @@ def tick_line(cpu, switches=1280, run_us=32000, ms=40000, good=1, gap_us=15625, 
             f'KICKED={kicked}:CONTEXTS=1300:DPCS=90:CAPPED={capped}:GOOD={good}\r\n')
 
 
-def made(words=CASES, stopped_at=None, tag='t', cpus=1, wrong=()):
+def disk_line(case, state='OK', number=1, faults=None, drive=60 << 30):
+    """The end of a disk case. @param faults {name: count} instead of 0; `drive`: bytes of the drive"""
+    counts = ''.join(f':{k}={(faults or {}).get(k, 0)}' for k in DISK_FAULTS)
+    return (f'USERPROBE:{case}:{state}:RUN={number}:SECTOR=512:VOLUME=63000000000:DRIVE={drive}:DRIVEERROR=0:CACHE=2,2:BYTES={DISK_BYTES}{counts}'
+            + (f':FIRST=16777216:WAY=sector:NAMES=16777216,{number}:ERROR=0' if faults else '') + (':REMOVED=1' if case == 'disk-read' else '') + '\r\n')
+
+
+def made(words=CASES, stopped_at=None, tag='t', cpus=1, wrong=(), disk_run=1):
     """A log as declared; the cases in `wrong` end WRONG."""
     text = f'USERPROBE:RUN:V=1:TAG={tag}:REV=0123456789ab:WINDOWS=10.0.19044:ADMIN=0:WORDS={",".join(words)}\r\n'
     for case in words:
@@ -145,6 +177,9 @@ def made(words=CASES, stopped_at=None, tag='t', cpus=1, wrong=()):
             text += f'USERPROBE:{case}:AT={0x1d0a0000 + n * 0x1000:X}\r\n'
         if case == stopped_at:
             return text
+        if case.startswith('disk-'):
+            text += disk_line(case, state, disk_run, {'LOST': 1} if state == 'WRONG' else None)
+            continue
         if case == 'ticks':
             text += ''.join(tick_line(k, good=int(state == 'OK')) for k in range(cpus))
             values = f'CPUS={cpus}:GOOD={cpus if state == "OK" else 0}:SECONDS=40:LEAST_SWITCHES_PER_S=5:LONGEST_RUN_MS=1000:LONGEST_GAP_MS=1000'
@@ -169,6 +204,8 @@ class UserprobeLog(unittest.TestCase):
         limits = [int(re.search(rf'#define {name} (\d+)u', source)[1]) for name in ('TICKS_LEAST_SWITCHES_PER_S', 'TICKS_LONGEST_RUN_MS',
                                                                                  'TICKS_LONGEST_GAP_MS')]
         self.assertEqual(limits, [LEAST_SWITCHES_PER_S, LONGEST_RUN_MS, LONGEST_GAP_MS])
+        ways = [int(mib) for mib in re.findall(r'^    \{ "\w+", (\d+), (?:FILE|0)', source, re.M)]
+        self.assertEqual([int(re.search(r'#define DISK_FILE_MIB (\d+)u', source)[1]) << 20, sum(ways) << 20], [DISK_BYTES] * 2)
 
     def test_ticks(self):
         good = made(('ticks',), cpus=4)
@@ -183,6 +220,21 @@ class UserprobeLog(unittest.TestCase):
         self.assertTrue(judge_ticks(runs(good)[0], 4, 1))
         self.assertEqual(judge_ticks(runs(good)[0], 4, 40), [])
         self.refused(made(('bp-rw',)).replace('USERPROBE:END', tick_line(0) + 'USERPROBE:END'), ('bp-rw',))  # outside its case
+
+    def test_disk(self):
+        for case in ('disk-write', 'disk-read'):
+            good = made((case,), disk_run=7)
+            self.assertEqual(judge(runs(good)[0], (case,), disk_run=7), [])
+            self.assertEqual(judge(runs(good)[0], (case,)), [])
+            self.assertTrue(judge(runs(good)[0], (case,), disk_run=8))
+            for fault in DISK_FAULTS:
+                self.refused(good.replace(disk_line(case, number=7), disk_line(case, number=7, faults={fault: 1})), (case,))  # OK all the same
+                self.refused(good.replace(f':{fault}=0', ''), (case,))
+            self.refused(good.replace(f'BYTES={DISK_BYTES}', f'BYTES={DISK_BYTES - 512}'), (case,))
+            self.refused(made((case,), wrong=(case,)), (case,))
+        self.refused(made(('disk-read',)).replace('REMOVED=1', 'REMOVED=0'), ('disk-read',))
+        self.refused(re.sub('disk-read:OK:.*', 'disk-read:OK:RUN=1:NOFILE=2\r', made(('disk-read',))), ('disk-read',))
+        self.assertEqual(disk_values(runs(made(('disk-write',), disk_run=7))[0], 'disk-write')['DRIVE'], 60 << 30)
 
     def test_values(self):
         run = runs(made(stopped_at='bp-exec').replace('vmmcall:OK:N=1:DR6=4FF0', 'vmmcall:OK:CAUGHT=0:EXC=0:CHANGED=1:RAX=5'))[0]
