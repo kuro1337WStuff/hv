@@ -1,0 +1,61 @@
+/** @file What the loader and the fixture of the in-place hypervisor ask of it once they
+ * are its guest. The log port is hidden from them, so their lines go through it.
+ *
+ * Carrier: VMMCALL at CPL 0 with IP_CALL_KEY in RAX (ip_call.asm). It is no part of the
+ * diagnostic wire (stock_hypercall.h), whose requests have RAX = 1. Registers only: the
+ * hypervisor reads no memory of its guest. An unknown request is #UD, as VMMCALL is on
+ * a machine without a hypervisor. So is every request once boot services have ended: an
+ * operating system and what runs in it must find nothing here. Only the fixture keeps
+ * the requests open, with IpCallKeep before it leaves. */
+#ifndef HV_IP_CALL_H
+#define HV_IP_CALL_H
+#include <stdint.h>
+
+#define IP_CALL_KEY UINT64_C(0x4c4c414350495648) /* "HVIPCALL" */
+
+/** Requests, in RCX. */
+typedef enum {
+    IpCallText = 1, /**< a, b, c, d: up to 32 characters for the log, ended by a zero */
+    IpCallAsk,      /**< a: an IpAsk; the answer is the value */
+    IpCallStop,     /**< a, b, c, d: the name of a stop, as for text; does not return */
+    IpCallLeft,     /**< boot services have ended */
+    IpCallKeep      /**< answer after that too; refused once they have ended */
+} IpCall;
+
+/** Values the hypervisor keeps, for a comparison by its guest. The registers are those
+ * of the processor before the hypervisor changed any. */
+typedef enum {
+    IpAskBlock, IpAskBlockBytes, IpAskLow, IpAskExits,
+    IpAskClock, /**< the hypervisor's clock now, in units of 100 ns */
+    IpAskCr0, IpAskCr3, IpAskCr4, IpAskEfer, IpAskPat, IpAskDr7,
+    IpAskGdtBase, IpAskGdtLimit, IpAskIdtBase, IpAskIdtLimit,
+    IpAskEs, IpAskCs, IpAskSs, IpAskDs,
+    IpAskCount
+} IpAsk;
+
+uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
+/** Also in ip_call.asm: ES, CS, SS, DS, FS, GS, TR and LDTR of the caller, in this order. */
+void ip_selectors(uint16_t out[8]);
+
+/** Send text of any length with IpCallText, or the first 32 characters of a name with
+ * IpCallStop. */
+static inline void ip_send(IpCall op, const char *text)
+{
+    do {
+        uint64_t part[4] = {0, 0, 0, 0};
+        for (unsigned i = 0; i < 32 && *text; ++i, ++text) part[i >> 3] |= (uint64_t)(uint8_t)*text << (8 * (i & 7));
+        ip_call(op, part[0], part[1], part[2], part[3]);
+    } while (*text);
+}
+
+static inline void ip_say(const char *text) { ip_send(IpCallText, text); }
+
+/** Send a value as 16 hexadecimal digits. */
+static inline void ip_say_hex(uint64_t value)
+{
+    char text[17];
+    for (unsigned i = 0; i < 16; ++i) text[i] = "0123456789ABCDEF"[value >> (60 - 4 * i) & 15];
+    text[16] = 0;
+    ip_say(text);
+}
+#endif

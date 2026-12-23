@@ -1437,7 +1437,7 @@ class Rules(unittest.TestCase):
         self.assertIn('set "DEF_forced-exit=1"\nif defined STOCK_FIXTURE set "DEF_forced-exit=0"\n'
                       'if defined STOCK_PROBE set "DEF_forced-exit=0"\nif defined STOCK_OBSERVE set "DEF_forced-exit=0"\n', script)
         self.assertIn('#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_TSC_PROBE || HV_FEXIT_EVENTS || \\\n'
-                      '    HV_BREAKPOINTS || HV_RESET_FIXTURE || HV_APSTART_OBSERVE\n#define HV_FORCED_EXIT_DEFAULT 0\n',
+                      '    HV_BREAKPOINTS || HV_RESET_FIXTURE || HV_APSTART_OBSERVE || HV_INPLACE\n#define HV_FORCED_EXIT_DEFAULT 0\n',
                       (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8'))
 
     def test_disk_cache_word(self):
