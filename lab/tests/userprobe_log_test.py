@@ -23,8 +23,8 @@ TICKS_NAMES = ('CPU', 'SWITCHES', 'LONGEST_GAP_US', 'LONGEST_RUN_US', 'CPUTIME_A
 LEAST_SWITCHES_PER_S, LONGEST_RUN_MS, LONGEST_GAP_MS = 5, 1000, 1000  # the limits of userprobe.c
 ANNOUNCED = re.compile(r'USERPROBE:([a-z0-9\-]+):AT=([0-9A-F]+)')
 ANNOUNCES = {'step-new-page': 2, 'step-write-code': 1, 'dr7-300-step': 1}  # AT lines of a case that ends
-DISK_BYTES = 37 << 20  # of the file of disk-write, as in userprobe.c
-DISK_FAULTS = ('LOST', 'MOVED', 'OLD', 'BROKEN', 'UNREAD')
+DISK_BYTES = 42 << 20  # of the file of disk-write, as in userprobe.c
+DISK_FAULTS = ('LOST', 'MOVED', 'OLD', 'BROKEN', 'UNREAD', 'PAST')
 # What may be declared for a case. EITHER: it must end, OK or WRONG. ANY: the run may also end in it.
 ALLOWED = {'OK': ('OK',), 'WRONG': ('WRONG',), 'EITHER': ('OK', 'WRONG'), 'ANY': ('OK', 'WRONG')}
 
@@ -205,7 +205,8 @@ class UserprobeLog(unittest.TestCase):
                                                                                  'TICKS_LONGEST_GAP_MS')]
         self.assertEqual(limits, [LEAST_SWITCHES_PER_S, LONGEST_RUN_MS, LONGEST_GAP_MS])
         ways = [int(mib) for mib in re.findall(r'^    \{ "\w+", (\d+), (?:FILE|0)', source, re.M)]
-        self.assertEqual([int(re.search(r'#define DISK_FILE_MIB (\d+)u', source)[1]) << 20, sum(ways) << 20], [DISK_BYTES] * 2)
+        mib, guard = (int(re.search(rf'#define DISK_{name}_MIB (\d+)u', source)[1]) for name in ('FILE', 'GUARD'))
+        self.assertEqual([mib << 20, sum(ways) + guard * len(ways) << 20, len(ways)], [DISK_BYTES] * 2 + [5])
 
     def test_ticks(self):
         good = made(('ticks',), cpus=4)

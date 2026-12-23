@@ -948,21 +948,26 @@ static int case_bp_syscall(Text *t, unsigned unused)
 /* One file beside the program. disk-write fills it with one pattern, writes another one over it in the ways of disk_ways[],
  * reads it back and leaves it. disk-read, in a later start of the machine, reads it again and removes it. Every sector names
  * its offset in the file and the run, and all its other bytes follow from the two. The first pattern has the run ~N, so a
- * write that never reached the drive leaves a sector that says so. All reads are unbuffered: they ask the drive. */
+ * write that never reached the drive leaves a sector that says so. All reads are unbuffered: they ask the drive.
+ *
+ * A write that runs too long must not be covered by the next one. So each area is written from its end to its front, a guard
+ * lies behind it that only the first pattern writes, and in memory foreign bytes lie behind what is written. */
 #define DISK_FILE "userprobe-disk.bin"
 #define DISK_UNIT 512u
 #define DISK_MIB (1u << 20)
-#define DISK_FILE_MIB 37u
+#define DISK_FILE_MIB 42u  /* the areas of disk_ways[], each with its guard */
+#define DISK_GUARD_MIB 1u
+#define DISK_BEHIND 65536u /* foreign bytes in memory behind each write */
 #define DISK_SPARE_MIB 256u /* must stay free beside the file */
 static UINT64_ disk_run = 1;
 static char disk_path[MAX_PATH];
 
-/* The board moves at most 64 KiB in one command to its drive and splits what is longer (firmware/stock_ahci.h), counted
- * from the beginning of the transfer. How Windows cuts a write before that, a program does not see. */
+/* Five ways of calling Windows. Which commands Windows makes of them, a program does not see. 64 KiB is the board's buffer
+ * for the drive (AHCI_BOUNCE_BYTES in firmware/stock_ahci.h). */
 enum { DiskLarge, DiskSector, DiskThrough, DiskBuffered, DiskAcross };
 static const struct { const char *name; unsigned mib; DWORD flags; } disk_ways[] = {
     { "large", 16, FILE_FLAG_NO_BUFFERING },                              /* 1 MiB each */
-    { "sector", 1, FILE_FLAG_NO_BUFFERING },                              /* one sector each, not in order */
+    { "sector", 1, FILE_FLAG_NO_BUFFERING },                              /* one sector each */
     { "through", 4, FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH },   /* 16 KiB each */
     { "buffered", 8, 0 },                                                 /* odd lengths, then FlushFileBuffers */
     { "across", 8, FILE_FLAG_NO_BUFFERING },                              /* a sector more or less than a multiple of 64 KiB */
@@ -984,6 +989,22 @@ static void disk_pattern(unsigned char *to, UINT64_ at, UINT64_ bytes, UINT64_ r
         word[i] = at % DISK_UNIT == 0 ? at : at % DISK_UNIT == 8 ? run : disk_mix(at + key);
 }
 
+/** The area that `at` lies in or whose guard it lies in. */
+static unsigned disk_area(UINT64_ at, int *guard)
+{
+    unsigned way = 0;
+    UINT64_ end = (UINT64_)disk_ways[0].mib * DISK_MIB;
+    for (; at >= end + DISK_GUARD_MIB * DISK_MIB; end += (UINT64_)(DISK_GUARD_MIB + disk_ways[way].mib) * DISK_MIB) ++way;
+    *guard = at >= end;
+    return way;
+}
+
+/** The run that the guards name: neither N nor ~N, because N is below 10^18. */
+static UINT64_ disk_guard_run(void)
+{
+    return disk_run | 1ull << 63;
+}
+
 static unsigned char *disk_memory(SIZE_T bytes)
 {
     unsigned char *memory = VirtualAlloc(NULL, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -996,13 +1017,19 @@ static HANDLE disk_open(DWORD disposition, DWORD flags)
     return CreateFileA(disk_path, GENERIC_READ | GENERIC_WRITE, 0, NULL, disposition, flags, NULL);
 }
 
+/** Write at most 1 MiB, from memory at the same place in its page as in the file. */
 static void disk_put(HANDLE file, const unsigned char *from, UINT64_ at, DWORD bytes)
 {
+    static unsigned char *memory;
     OVERLAPPED where;
     DWORD done = 0;
+    if (!memory) memory = disk_memory(PAGE + DISK_MIB + DISK_BEHIND);
+    unsigned char *const out = memory + at % PAGE;
+    memcpy(out, from, bytes);
+    memset(out + bytes, 0xe5, DISK_BEHIND);
     memset(&where, 0, sizeof where);
     where.Offset = (DWORD)at;
-    if (!WriteFile(file, from, bytes, &done, &where) || done != bytes) give_up("WRITE=%llX:ERROR=%llX", at, GetLastError());
+    if (!WriteFile(file, out, bytes, &done, &where) || done != bytes) give_up("WRITE=%llX:ERROR=%llX", at, GetLastError());
 }
 
 /** Set disk_path, and write down what Windows says about the drive without administrator rights. DRIVE is the size of the
@@ -1050,13 +1077,15 @@ static DWORD disk_describe(Text *t, UINT64_ *free_mib)
     return sector;
 }
 
-/** Read the whole file unbuffered and compare every byte. A sector that is not right is one of: LOST, it still has the
- * first pattern; MOVED, it is right for another offset; OLD, it is right for another run; BROKEN, it is none of these;
- * UNREAD, the read failed or the file ends before it. @return 1 if there is none and the file has the right size. */
+/** Read the whole file unbuffered and compare every byte. A sector that is not right is one of: PAST, it lies in a guard;
+ * LOST, it still has the first pattern; MOVED, it is right for another offset; OLD, it is right for another run; BROKEN, it
+ * is none of these; UNREAD, the read failed or the file ends before it. WAY is the area, also for its guard.
+ * @return 1 if there is none and the file has the right size. */
 static int disk_compare(Text *t, HANDLE file)
 {
     unsigned char *const got = disk_memory(DISK_MIB), *const want = disk_memory(DISK_MIB);
-    UINT64_ lost = 0, moved = 0, old = 0, broken = 0, unread = 0, first = ~0ull, names_at = 0, names_run = 0;
+    UINT64_ past = 0, lost = 0, moved = 0, old = 0, broken = 0, unread = 0, first = ~0ull, names_at = 0, names_run = 0;
+    int guard;
     LARGE_INTEGER size;
     DWORD error = 0;
     if (!GetFileSizeEx(file, &size)) give_up("SIZE=%llX:ERROR=%llX", 0, GetLastError());
@@ -1067,13 +1096,15 @@ static int disk_compare(Text *t, HANDLE file)
         where.Offset = (DWORD)at;
         memset(got, 0, DISK_MIB);
         if (!ReadFile(file, got, DISK_MIB, &done, &where)) { if (!error) error = GetLastError(); done = 0; }
-        disk_pattern(want, at, DISK_MIB, disk_run);
+        (void)disk_area(at, &guard);
+        disk_pattern(want, at, DISK_MIB, guard ? disk_guard_run() : disk_run);
         for (DWORD i = 0; i < DISK_MIB; i += DISK_UNIT) {
             const UINT64_ *const says = (const UINT64_ *)(got + i);
             unsigned char other[DISK_UNIT];
             if (i + DISK_UNIT <= done && !memcmp(got + i, want + i, DISK_UNIT)) continue;
             if (first == ~0ull) { first = at + i; names_at = says[0]; names_run = says[1]; }
             if (i + DISK_UNIT > done) { ++unread; continue; }
+            if (guard) { ++past; continue; }
             disk_pattern(other, says[0] - says[0] % DISK_UNIT, DISK_UNIT, says[1]);
             if (memcmp(other, says, DISK_UNIT)) ++broken;
             else if (says[1] == disk_run) ++moved;
@@ -1083,31 +1114,20 @@ static int disk_compare(Text *t, HANDLE file)
     }
     VirtualFree(got, 0, MEM_RELEASE);
     VirtualFree(want, 0, MEM_RELEASE);
-    put(t, "BYTES=%lld:LOST=%llu:MOVED=%llu:OLD=%llu:BROKEN=%llu:UNREAD=%llu", size.QuadPart, lost, moved, old, broken, unread);
-    if (first != ~0ull) {
-        unsigned way = 0;
-        for (UINT64_ end = (UINT64_)disk_ways[0].mib * DISK_MIB; first >= end; end += (UINT64_)disk_ways[way].mib * DISK_MIB) ++way;
-        put(t, ":FIRST=%llu:WAY=%s:NAMES=%llu,%llu:ERROR=%lu", first, disk_ways[way].name, names_at, names_run, error);
-    }
+    put(t, "BYTES=%lld:LOST=%llu:MOVED=%llu:OLD=%llu:BROKEN=%llu:UNREAD=%llu:PAST=%llu", size.QuadPart, lost, moved, old, broken, unread, past);
+    if (first != ~0ull)
+        put(t, ":FIRST=%llu:WAY=%s:NAMES=%llu,%llu:ERROR=%lu", first, disk_ways[disk_area(first, &guard)].name, names_at, names_run, error);
     return first == ~0ull && size.QuadPart == (LONGLONG)DISK_FILE_MIB * DISK_MIB;
 }
 
-/** Write one part of the file, whose bytes are in `from`, in its way. */
+/** Write one area of the file, whose bytes are in `from`, in its way and from its end to its front. */
 static void disk_write_part(HANDLE file, unsigned way, const unsigned char *from, UINT64_ start, DWORD sector)
 {
-    const DWORD bytes = disk_ways[way].mib * DISK_MIB;
-    if (way == DiskSector) {
-        const DWORD count = bytes / sector; /* a power of two, so an odd factor reaches each sector once */
-        for (DWORD i = 0; i < count; ++i) {
-            const DWORD at = i * 1103u % count * sector;
-            disk_put(file, from + at, start + at, sector);
-        }
-        return;
-    }
-    for (DWORD at = 0, i = 0, n; at < bytes; at += n, ++i) {
-        n = way == DiskLarge ? DISK_MIB : way == DiskThrough ? 16384u : way == DiskBuffered ? 10007u + i % 7u * 1013u
-            : (i % 3u + 1u) * 65536u + (i % 2u ? 0u - sector : sector);
-        if (n > bytes - at) n = bytes - at;
+    for (DWORD at = disk_ways[way].mib * DISK_MIB, i = 0, n; at; ++i) {
+        n = way == DiskLarge ? DISK_MIB : way == DiskSector ? sector : way == DiskThrough ? 16384u
+            : way == DiskBuffered ? 10007u + i % 7u * 1013u : (i % 3u + 1u) * 65536u + (i % 2u ? 0u - sector : sector);
+        if (n > at) n = at;
+        at -= n;
         disk_put(file, from + at, start + at, n);
     }
 }
@@ -1117,6 +1137,7 @@ static int case_disk_write(Text *t, unsigned unused)
 {
     UINT64_ free_mib, start = 0;
     unsigned largest = 0;
+    int guard;
     (void)unused;
     const DWORD sector = disk_describe(t, &free_mib);
     HANDLE file = disk_open(CREATE_ALWAYS, FILE_FLAG_NO_BUFFERING);
@@ -1129,7 +1150,8 @@ static int case_disk_write(Text *t, unsigned unused)
     for (unsigned way = 0; way < ARRAYSIZE(disk_ways); ++way) largest = max(largest, disk_ways[way].mib);
     unsigned char *const part = disk_memory((SIZE_T)largest * DISK_MIB);
     for (UINT64_ at = 0; at < (UINT64_)DISK_FILE_MIB * DISK_MIB; at += DISK_MIB) {
-        disk_pattern(part, at, DISK_MIB, ~disk_run);
+        (void)disk_area(at, &guard);
+        disk_pattern(part, at, DISK_MIB, guard ? disk_guard_run() : ~disk_run);
         disk_put(file, part, at, DISK_MIB);
     }
     if (!FlushFileBuffers(file)) give_up("FLUSH=%llX:ERROR=%llX", 0, GetLastError());
@@ -1143,7 +1165,7 @@ static int case_disk_write(Text *t, unsigned unused)
         /* The last flush is for the file as a whole: the machine is switched off without a shutdown soon after. */
         if ((way == DiskBuffered || way + 1 == ARRAYSIZE(disk_ways)) && !FlushFileBuffers(file)) give_up("FLUSH=%llX:ERROR=%llX", way + 1ull, GetLastError());
         CloseHandle(file);
-        start += bytes;
+        start += bytes + DISK_GUARD_MIB * DISK_MIB;
     }
     VirtualFree(part, 0, MEM_RELEASE);
     file = disk_open(OPEN_EXISTING, FILE_FLAG_NO_BUFFERING);
