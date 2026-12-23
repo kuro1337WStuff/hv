@@ -8,7 +8,6 @@ EXTERN IpPrepare:PROC           ; const char *IpPrepare(IpStart *)
 EXTERN IpHostStart:PROC         ; void IpHostStart(IpStart *)
 EXTERN IpExit:PROC              ; void IpExit(IpStart *)
 EXTERN IpFault:PROC             ; void IpFault(const IpTrap *), does not return
-EXTERN ip_msr_fault_rip:PROC    ; int ip_msr_fault_rip(uint64_t *rip)
 
 ; IpStart (ip_entry.h asserts each offset).
 S_VMCB   EQU 0
@@ -257,6 +256,8 @@ ENDM
 ; RFLAGS, RSP, SS. The processor has aligned RSP to 16 before its frame of five
 ; quadwords (p. 748), so behind error code, vector and seven registers, 14 quadwords,
 ; it is a multiple of 16 again.
+; No gate returns: GIF is 0 while the hypervisor works, so nothing is expected here. The
+; one fault that is, of an RDMSR or WRMSR made for the guest, has a gate of its own.
 gate_common PROC
     push r11
     push r10
@@ -266,24 +267,6 @@ gate_common PROC
     push rcx
     push rax
     cld
-    cmp qword ptr [rsp+56], 13  ; vector; GIF is 0 here, so no other one is expected
-    jne fatal
-    lea rcx, [rsp+72]           ; the RIP of the frame
-    sub rsp, 20h
-    call ip_msr_fault_rip       ; an RDMSR or WRMSR made for the guest?
-    add rsp, 20h
-    test eax, eax
-    jz fatal
-    pop rax
-    pop rcx
-    pop rdx
-    pop r8
-    pop r9
-    pop r10
-    pop r11
-    add rsp, 16
-    iretq
-fatal:
     mov rcx, rsp
     sub rsp, 20h
     call IpFault
@@ -292,4 +275,12 @@ stay:
     hlt
     jmp stay
 gate_common ENDP
+
+; Vector 13 is ip_msr_gp_gate (ip_msr_access.asm), which jumps here with a #GP that is
+; not its own; the stack is as the processor left it, with the error code on top.
+PUBLIC ip_msr_gp_other
+ip_msr_gp_other PROC
+    push 13
+    jmp gate_common
+ip_msr_gp_other ENDP
 END

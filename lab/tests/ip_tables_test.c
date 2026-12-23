@@ -59,6 +59,30 @@ static int check_idt(void)
         CHECK((a>>40&0xff)==0x8e); /* present, DPL 0, interrupt gate */
         CHECK((a>>32&0xff)==(v==2?1u:v==8?2u:v==18?3u:0u));
     }
+    /* One gate replaced, in another code segment; its neighbours stay. */
+    const uint64_t before[2]={idt[25],idt[28]};
+    ip_idt_gate(idt,13,UINT64_C(0x0000456789abcdef),0x38,0);
+    CHECK(idt[26]==UINT64_C(0x89ab8e000038cdef) && idt[27]==0x4567 && idt[25]==before[0] && idt[28]==before[1]);
+    return 0;
+}
+
+static void pointer(uint8_t *to, uint16_t limit, uint64_t base) { memcpy(to,&limit,2); memcpy(to+2,&base,8); }
+static int check_gate(void)
+{
+    enum { Block=0x100000, Size=0x10000 };
+    uint8_t gdtr[10], idtr[10];
+    pointer(gdtr,0x2f,Block); pointer(idtr,0xfff,Block+Size-0x1000);  /* the last byte of the block */
+    CHECK(!ip_host_gate(Block,Size,gdtr,idtr,Block,Block+Size));
+    CHECK(is(ip_host_gate(Block,Size,gdtr,idtr,Block+Size,Block+Size),"HOST CR3"));
+    CHECK(is(ip_host_gate(Block,Size,gdtr,idtr,Block-0x1000,Block+Size),"HOST CR3"));
+    CHECK(is(ip_host_gate(Block,Size,gdtr,idtr,Block,Block),"HOST STACK"));
+    CHECK(is(ip_host_gate(Block,Size,gdtr,idtr,Block,Block+Size+16),"HOST STACK"));
+    pointer(idtr,0x1000,Block+Size-0x1000);
+    CHECK(is(ip_host_gate(Block,Size,gdtr,idtr,Block,Block+Size),"HOST IDT"));
+    pointer(gdtr,0x2f,Block-1);
+    CHECK(is(ip_host_gate(Block,Size,gdtr,idtr,Block,Block+Size),"HOST GDT"));
+    pointer(gdtr,0x2f,Block+Size-0x2f);
+    CHECK(is(ip_host_gate(Block,Size,gdtr,idtr,Block,Block+Size),"HOST GDT"));
     return 0;
 }
 
@@ -96,7 +120,7 @@ static const struct { uint64_t at, bytes; unsigned rights; } part[]={
     {0x00402000,0x3000,IpMapWrite},
     {0x00405000,0x1000,IpMapRead},
     {0x40000000,0x1000,IpMapWrite},  /* another page directory */
-    {0xfffff000,0x1000,IpMapRead},   /* the last page below 4 GiB */
+    {0xfffff000,0x2000,IpMapRead},   /* over the 4 GiB boundary */
 };
 enum { Parts=sizeof part/sizeof part[0] };
 
@@ -104,14 +128,20 @@ static int check_map(void)
 {
     fresh(PoolPages);
     for (unsigned i=0;i<Parts;++i) CHECK(!ip_host_map(&pool,POOL_AT,part[i].at,part[i].bytes,part[i].rights));
-    for (uint64_t va=0;va<UINT64_C(0x100000000);va+=0x1000) {
+    for (uint64_t va=0;va<UINT64_C(0x100200000);va+=0x1000) {
         uint64_t want=0;
         for (unsigned i=0;i<Parts;++i) if (va>=part[i].at && va-part[i].at<part[i].bytes)
             want=va|(part[i].rights==IpMapExec ? UINT64_C(0x21) :
                      part[i].rights==IpMapWrite ? UINT64_C(0x8000000000000063) : UINT64_C(0x8000000000000021));
         CHECK(leaf_of(va)==want);
     }
-    CHECK(leaf_of(UINT64_C(0x100000000))==0 && leaf_of(UINT64_C(0x8000000000))==0);
+    CHECK(leaf_of(UINT64_C(0x8000000000))==0);
+    /* Taking a page out leaves its neighbours. */
+    CHECK(ip_host_unmap(&pool,POOL_AT,0x00403000) && leaf_of(0x00403000)==0);
+    CHECK(leaf_of(0x00402000)==UINT64_C(0x8000000000402063) && leaf_of(0x00404000)==UINT64_C(0x8000000000404063));
+    CHECK(!ip_host_unmap(&pool,POOL_AT,0x00403000) && !ip_host_unmap(&pool,POOL_AT,UINT64_C(0x8000000000)));
+    CHECK(!ip_host_unmap(&pool,POOL_AT,UINT64_C(0x1000000402000))); /* the walk reads bits 47:12 only */
+    CHECK(leaf_of(0x00402000)!=0);
     return 0;
 }
 
@@ -121,8 +151,8 @@ static int check_map_refusals(void)
     CHECK(is(ip_host_map(&pool,POOL_AT,0x1000,0,IpMapRead),"HOST MAP RANGE"));
     CHECK(is(ip_host_map(&pool,POOL_AT,0x1800,0x1000,IpMapRead),"HOST MAP RANGE"));
     CHECK(is(ip_host_map(&pool,POOL_AT,0x1000,0x1800,IpMapRead),"HOST MAP RANGE"));
-    CHECK(is(ip_host_map(&pool,POOL_AT,UINT64_C(0x100000000),0x1000,IpMapRead),"HOST MAP RANGE"));
-    CHECK(is(ip_host_map(&pool,POOL_AT,0xfffff000,0x2000,IpMapRead),"HOST MAP RANGE"));
+    CHECK(is(ip_host_map(&pool,POOL_AT,UINT64_C(0x800000000000),0x1000,IpMapRead),"HOST MAP RANGE"));
+    CHECK(is(ip_host_map(&pool,POOL_AT,UINT64_C(0x7ffffffff000),0x2000,IpMapRead),"HOST MAP RANGE"));
     CHECK(is(ip_host_map(&pool,POOL_AT,0x1000,UINT64_C(0xfffffffffffff000),IpMapRead),"HOST MAP RANGE"));
     CHECK(is(ip_host_map(&pool,POOL_AT,0x1000,0x1000,IpMapWrite|IpMapExec),"HOST MAP RIGHTS"));
     CHECK(pool.used==1); /* none of these took a page */
@@ -140,7 +170,7 @@ static int check_map_refusals(void)
 
 int main(void)
 {
-    if (check_gdt() || check_tss() || check_idt() || check_map() || check_map_refusals()) return 1;
+    if (check_gdt() || check_tss() || check_idt() || check_gate() || check_map() || check_map_refusals()) return 1;
     puts("ip_tables: GDT, TSS, IDT, host map and refusals passed");
     return 0;
 }

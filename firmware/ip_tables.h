@@ -55,20 +55,45 @@ static inline void ip_tss_build(uint8_t *tss, const uint64_t top[IpIstCount])
     tss[0x66] = IpTssBytes;
 }
 
-/** Build the IDT: an interrupt gate for each of the 256 vectors (p. 566), so that
- * no event is without a handler.
+/** Write one interrupt gate (p. 566): present, DPL 0.
+ * @param selector the code segment the handler runs in.
+ * @param ist      0: the stack in use. */
+static inline void ip_idt_gate(uint64_t idt[IpIdtBytes / 8], unsigned vector, uint64_t to, uint16_t selector,
+                               unsigned ist)
+{
+    idt[2 * vector] = (to & 0xffff) | (uint64_t)selector << 16 | (uint64_t)ist << 32 | UINT64_C(0x8e) << 40 |
+                      (to >> 16 & 0xffff) << 48;
+    idt[2 * vector + 1] = to >> 32;
+}
+
+/** Build the IDT: a gate for each of the 256 vectors, so that no event is without a
+ * handler.
  * @param idt   512 quadwords.
  * @param first address of the handler of vector 0, as the hypervisor will see it.
  * @param step  bytes from one handler to the next. */
 static inline void ip_idt_build(uint64_t idt[IpIdtBytes / 8], uint64_t first, uint32_t step)
 {
     for (unsigned v = 0; v < 256; ++v) {
-        const uint64_t to = first + (uint64_t)step * v;
-        const uint64_t ist = v == 2 ? IpIstNmi : v == 8 ? IpIstDf : v == 18 ? IpIstMc : 0;
-        idt[2 * v] = (to & 0xffff) | (uint64_t)IpSelCode << 16 | ist << 32 | UINT64_C(0x8e) << 40 |
-                     (to >> 16 & 0xffff) << 48;
-        idt[2 * v + 1] = to >> 32;
+        const unsigned ist = v == 2 ? IpIstNmi : v == 8 ? IpIstDf : v == 18 ? IpIstMc : 0;
+        ip_idt_gate(idt, v, first + (uint64_t)step * v, IpSelCode, ist);
     }
+}
+
+/** Is everything the processor will be loaded with inside the hypervisor's own block?
+ * A table outside is not mapped in its page tables, or is soon the operating system's;
+ * either way the machine would stop without a name.
+ * @param gdtr,idtr limit in bytes 0-1, base in 2-9, as LGDT and LIDT read them.
+ * @param stack     the end of the stack.
+ * @return NULL, "HOST GDT", "HOST IDT", "HOST CR3" or "HOST STACK". */
+static inline const char *ip_host_gate(uint64_t block, uint64_t bytes, const uint8_t *gdtr, const uint8_t *idtr,
+                                       uint64_t cr3, uint64_t stack)
+{
+    const uint64_t gdt = ip_le64(gdtr + 2) - block, idt = ip_le64(idtr + 2) - block;
+    if (gdt >= bytes || ip_le16(gdtr) >= bytes - gdt) return "HOST GDT";
+    if (idt >= bytes || ip_le16(idtr) >= bytes - idt) return "HOST IDT";
+    if (cr3 - block >= bytes) return "HOST CR3";
+    if (stack - block - 1 >= bytes) return "HOST STACK";
+    return 0;
 }
 
 /** Map [at, at + bytes) to itself.
@@ -77,12 +102,12 @@ static inline void ip_idt_build(uint64_t idt[IpIdtBytes / 8], uint64_t first, ui
  *               be loaded.
  * @param root   address of the root page.
  * @param rights IpMapWrite or IpMapExec or neither, never both.
- * @return NULL; "HOST MAP RANGE": empty, not whole pages, or not below 4 GiB,
- *         where a processor that starts can load CR3; "HOST MAP RIGHTS"; "HOST MAP
- *         TWICE": a page that is mapped already; "HOST MAP POOL": no page left. */
+ * @return NULL; "HOST MAP RANGE": empty, not whole pages, or not below 2^47, the end
+ *         of the lower canonical half; "HOST MAP RIGHTS"; "HOST MAP TWICE": a page that
+ *         is mapped already; "HOST MAP POOL": no page left. */
 static inline const char *ip_host_map(StockNptPool *pool, uint64_t root, uint64_t at, uint64_t bytes, unsigned rights)
 {
-    if (!bytes || ((at | bytes) & 0xfff) || at >> 32 || bytes > (UINT64_C(1) << 32) - at) return "HOST MAP RANGE";
+    if (!bytes || ((at | bytes) & 0xfff) || at >> 47 || bytes > (UINT64_C(1) << 47) - at) return "HOST MAP RANGE";
     if (rights > IpMapExec) return "HOST MAP RIGHTS";
     for (const uint64_t end = at + bytes; at < end; at += 0x1000) {
         UINT64 *table = stock_npt_pool_at(pool, root);
@@ -100,5 +125,17 @@ static inline const char *ip_host_map(StockNptPool *pool, uint64_t root, uint64_
         *leaf = at | 0x21 | (rights & IpMapWrite ? 0x42 : 0) | (rights & IpMapExec ? 0 : STOCK_NPT_NX);
     }
     return 0;
+}
+
+/** Take a page out of the map again. The caller executes INVLPG for it.
+ * @return 1; 0 if it was not mapped. */
+static inline int ip_host_unmap(StockNptPool *pool, uint64_t root, uint64_t at)
+{
+    UINT64 *table = at >> 47 ? 0 : stock_npt_pool_at(pool, root);
+    for (unsigned shift = 39; table && shift > 12; shift -= 9)
+        table = table[at >> shift & 511] ? stock_npt_pool_at(pool, table[at >> shift & 511] & STOCK_NPT_FRAME) : 0;
+    if (!table || !table[at >> 12 & 511]) return 0;
+    *(volatile UINT64 *)&table[at >> 12 & 511] = 0;
+    return 1;
 }
 #endif
