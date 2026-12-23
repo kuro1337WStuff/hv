@@ -73,8 +73,8 @@
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
  * `HV:NPT:REFUSED`, `HV:FWIMAGE:REFUSED`), `HV:FWIMAGE:VOID`, the disk lines
  * `HV:NVME:LOST` and `HV:NVME:SLOW`, the wire receipt `HV:WIRE`,
- * `HV:STOCK:RUN` and the configuration line `HV:CFG`. Evidence and the bench's
- * completion and stop rules depend on them.
+ * `HV:STOCK:RUN`, the configuration line `HV:CFG` and `HV:RTC:NODATE`.
+ * Evidence and the bench's completion and stop rules depend on them.
  *
  * A component that is off leaves no code and no string in the image: its
  * HV_LOG_<NAME>() body is removed by the preprocessor, at any optimisation

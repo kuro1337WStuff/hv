@@ -30,6 +30,7 @@
 #include "stock_clock_fault.h" /* clock-fault image only; see stock_handle_rdtsc */
 #endif
 #include "stock_vcpu.h"
+#include "stock_machine_date.h"
 
 static void stock_observe(const char *label, UINT64 value);
 #if defined(HV_STOCK_UEFI)
@@ -544,6 +545,7 @@ static void stock_rtc_tick(StockPeiPorts *board, StockXapic *apic, uint64_t now_
     uint64_t period=1000000000ull/hz;
     if (!*next_ns) *next_ns=now_ns+period;
     if (now_ns>=*next_ns) {
+        board->ram->cmos[Q35RtcC]|=Q35RtcPf; /* until the guest reads register C */
 #if HV_STOCK_SMP >= 2
         if (board->interrupt) { board->interrupt(board->clock_context,apic,8); *next_ns=now_ns+period; return; }
 #endif
@@ -2155,9 +2157,47 @@ __declspec(noreturn) void StockSmpRunAp(UINTN slot)
 }
 #endif
 
+static uint8_t stock_machine_in8(void *context, uint16_t port) { (void)context; return __inbyte(port); }
+static void stock_machine_out8(void *context, uint16_t port, uint8_t value) { (void)context; __outbyte(port,value); }
+
+/** Set the guest's clock to the date in the machine's own clock chip
+ * (stock_machine_date.h). Call directly before the board clock starts: the time
+ * between the two is missing in the guest's date. One line, with the date the
+ * guest starts with as decimal digits:
+ *   HV:RTC:DATE=00<YYYYMMDDhhmmss>        (HV_DBG_BOOT)
+ * A machine without a date is no stop. The guest then starts at 2000-01-01
+ * 00:00:00, and the line, which no component gates, has the bytes as they were
+ * read:
+ *   HV:RTC:NODATE:WHY=<UPDATE|BATTERY|VALUE>:A=<A>:B=<B>:D=<D>:RAW=<year, month, day, hours, minutes, seconds> */
+static void stock_rtc_take_date(Q35LowRam *ram)
+{
+    static const StockMachinePorts ports={NULL,stock_machine_in8,stock_machine_out8};
+    static const UINT8 order[]={9,8,7,4,2,0};
+    static const Q35RtcDate fallback={2000,1,1,0,0,0};
+    StockMachineClock seen;
+    Q35RtcDate date;
+    UINT64 digits=0;
+    const char *why=stock_machine_date(&ports,&seen,&date);
+    if (!why) {
+        q35_rtc_start(ram,&date);
+        HV_LOG_BOOT(
+            digits=ram->cmos[Q35RtcCentury]; /* the guest's clock is cold: BCD, 24 hours */
+            for (unsigned i=0;i<sizeof order;++i) digits=digits<<8|ram->cmos[order[i]];
+            stock_uart("HV:RTC:DATE="); stock_uart_hex(digits); stock_uart("\r\n");
+        );
+        return;
+    }
+    q35_rtc_start(ram,&fallback);
+    for (unsigned i=0;i<sizeof order;++i) digits=digits<<8|seen.reg[order[i]];
+    stock_uart("HV:RTC:NODATE:WHY="); stock_uart(why); stock_uart(":A="); stock_uart_hex(seen.a);
+    stock_uart(":B="); stock_uart_hex(seen.b); stock_uart(":D="); stock_uart_hex(seen.d);
+    stock_uart(":RAW="); stock_uart_hex(digits); stock_uart("\r\n");
+}
+
 /** Post-ExitBootServices L1 entry. Both reservations were admitted against
  * the outer final memory map. Consume fresh private split flash, cleared
- * DRAM and control pages. No EFI calls. Host port I/O is the serial line and,
+ * DRAM and control pages. No EFI calls. Host port I/O is the serial line, one
+ * reading of the clock chip (ports 70h and 71h: stock_rtc_take_date) and,
  * with HV_FORCED_EXIT, the mask registers of the two 8259s (ports 21h and
  * A1h: stock_fexit_setup, stock_fexit_teardown). Restore host software-owned
  * registers, GDTR, HSAVE and EFER before reporting a stop. */
@@ -2244,6 +2284,7 @@ static const char *run_standalone_l2(void *reservation)
      * A refusal is a stop before the first entry. */
     if (!reason) reason=stock_fexit_host_start(&cpu->fexit);
 #endif
+    if (!reason) stock_rtc_take_date(&stock_ram);
 #if HV_STOCK_SMP >= 2
     if (!reason) reason=stock_board_join(board,cpu,v,arena,features,vector5);
 #else
