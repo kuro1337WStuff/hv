@@ -73,6 +73,9 @@ static void machine_cpuid(int r[4], unsigned leaf)
     case 0x80000001u: r[2]=4; r[3]=(int)0xffffffff; break;
     case 0x80000008u: r[0]=48; r[1]=4; break;
     case 0x8000000au: r[0]=1; r[1]=machine_nasid; r[3]=machine_svm_edx; break;
+    case 0x80000002u: case 0x80000003u: case 0x80000004u: case 0x80000005u: case 0x80000006u:
+        for (unsigned i=0;i<4;++i) r[i]=(int)(0x4e410000u|(leaf&0xff)<<4|i); /* the name and the caches */
+        break;
     default: break;
     }
 }
@@ -318,6 +321,33 @@ static int nothing_to_restore(void)
     return 0;
 }
 
+/* The machine's name and caches reach the guest: taken at the launch and
+ * answered by its CPUID exits. The hypervisor this machine names at
+ * 4000_0000h does not. One line says what the machine is and what is shown. */
+static void name_leaf(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x80000003u; }
+static void cache_leaf(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x80000006u; }
+static void vendor_leaf(UINT8 *vmcb, UINT64 *frame) { *stock_cpu_gpr(vmcb,frame,0)=0x40000000u; }
+static int identity_is_taken(void)
+{
+    static const struct { void (*leaf)(UINT8 *vmcb, UINT64 *frame); UINT32 first, step; } t[]={
+        {name_leaf,0x4e410030u,1},{cache_leaf,0x4e410060u,1},{vendor_leaf,0,0}};
+    for (unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i) {
+        const HarnessExit ask[1]={{0x72,0,0,2,t[i].leaf}};
+        memset(&stock_cpuid_image,0x5a,sizeof stock_cpuid_image);
+        const char *stop=launch(FALSE,ask,1);
+        UINT8 *vmcb=w01_page((StockArena *)reservation,Vmcb);
+        UINT64 *frame=stock_vcpu0.frame;
+        CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
+        CHECK(FIELD(UINT64,Rax)==t[i].first && frame[0]==t[i].first+t[i].step && frame[1]==t[i].first+2*t[i].step &&
+              frame[2]==t[i].first+3*t[i].step);
+    }
+    CHECK((strstr(harness_serial,"HV:CPUID:HOST:SIG=0000000000000000:STD=0000000000000010:EXT=000000008000000A:C1=000000008C000000:"
+                                 "D1=00000000FFFFFFFF:C81=0000000000000004:D81=00000000FFFFFFFF:GUEST:SIG=0000000000020F32:"
+                                 "STD=0000000000000006:EXT=0000000080000008:C1=0000000000982201:D1=000000000789F3FD:"
+                                 "C81=0000000000000001:D81=000000002191FBFD\r\n")!=0)==HV_DBG_BOOT);
+    return 0;
+}
+
 static UINT8 date_at_entry[8];
 static void date_seen(unsigned entry)
 {
@@ -365,6 +395,7 @@ int main(void)
     CHECK(!svm_is_enabled());
     CHECK(!host_refusals());
     CHECK(!date_is_taken());
+    CHECK(!identity_is_taken());
     puts("stock run launch: PASS (the first processor admitted, one entry, VM_CR and VM_HSAVE_PA put back before STGI and EFER after it; the machine's date taken before board time zero, or the fallback and its line)");
 #endif
     return 0;

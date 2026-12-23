@@ -27,8 +27,25 @@ typedef int BOOLEAN;
 /* The processor stock_cpu_host_ready() asks: the CPUID words it reads and
  * TSC_AUX. Every other word is zero. */
 static UINT32 host_ext_edx;
-static void test_cpuid(int r[4], int leaf)
+/* While `on`, another processor answers instead, the one stock_cpuid_capture()
+ * reads: a different word in every register, a level 3 cache at subleaf
+ * `l3_at` of 8000_001Dh and the end of its list at `end_at`. */
+static struct { int on; UINT32 max_ext, ext_ecx; int l3_at, end_at; unsigned beyond, asked_1d; } other;
+static void other_cpuid(int r[4], UINT32 leaf, int sub)
 {
+    for (unsigned i=0;i<4;++i) r[i]=(int)(0xb0000000u|(leaf&0xffu)<<8|(leaf>>31)<<4|i);
+    if (leaf>=0x80000000u && leaf>other.max_ext) ++other.beyond;
+    if (leaf==0x80000000u) r[0]=(int)other.max_ext;
+    if (leaf==0x80000001u) r[2]=(int)other.ext_ecx;
+    if (leaf==0x8000001du) {
+        ++other.asked_1d;
+        r[0]=sub==other.end_at ? 0 : sub==other.l3_at ? 0x163 : 0x143;
+        r[1]=0x100+sub; r[2]=0x200+sub; r[3]=0x300+sub;
+    }
+}
+static void test_cpuid(int r[4], int leaf, int sub)
+{
+    if (other.on) { other_cpuid(r,(UINT32)leaf,sub); return; }
     r[0]=r[1]=r[2]=r[3]=0;
     switch ((unsigned)leaf) {
     case 0: r[0]=7; r[1]=0x68747541; r[3]=0x69746e65; r[2]=0x444d4163; break;
@@ -38,8 +55,8 @@ static void test_cpuid(int r[4], int leaf)
     case 0x8000000au: r[1]=0x8000; r[3]=0x89; break;
     }
 }
-#define __cpuid(r,leaf) test_cpuid(r,leaf)
-#define __cpuidex(r,leaf,sub) ((void)(sub),test_cpuid(r,leaf))
+#define __cpuid(r,leaf) test_cpuid(r,leaf,0)
+#define __cpuidex(r,leaf,sub) test_cpuid(r,leaf,sub)
 #define __readmsr(index) ((void)(index),0ull)
 #endif
 #include "../../firmware/stock_cpu_exit.h"
@@ -66,6 +83,42 @@ static UINT32 tpr;
 static StockEvents ev;   /* the vCPU's event state: no window, no NMI; the only writer of EVENTINJ */
 static StockXapic apic;  /* software-disabled: no vector of its own joins an entry */
 enum { Nrips=1u<<3 };
+
+#ifdef _MSC_VER
+/* What stock_cpuid_capture() reads of the other processor: nothing above its
+ * largest extended function, 8000_001Dh with TopologyExtensions only and up to
+ * the level 3 cache, the end of the list or 32 subleaves. */
+static int captured(void)
+{
+    StockCpuidMachine m;
+    static const struct { UINT32 max_ext, ecx; int l3_at, end_at; unsigned taken, asked; int l3; } t[]={
+        {0x80000028u,1u<<22, 3, 4,5, 4, 3},   /* the level 3 cache is the last of four */
+        {0x80000028u,1u<<22, 0, 4,5, 1, 0},   /* or the first */
+        {0x80000028u,1u<<22,-1, 3,5, 4,-1},   /* none before the end */
+        {0x80000028u,1u<<22, 5, 4,5, 5,-1},   /* what follows the end is not read */
+        {0x80000028u,1u<<22,-1,-1,5,32,-1},   /* a list without an end */
+        {0x80000028u,~(1u<<22),3,4,5, 0,-1},  /* no TopologyExtensions: reserved */
+        {0x8000001cu,1u<<22, 3, 4,5, 0,-1},
+        {0x80000006u,1u<<22, 3, 4,5, 0,-1},
+        {0x80000005u,1u<<22, 3, 4,4, 0,-1},
+        {0x80000001u,1u<<22, 3, 4,0, 0,-1},
+        {0x80000000u,1u<<22, 3, 4,0, 0,-1}};
+    for (unsigned n=0;n<sizeof(t)/sizeof(t[0]);++n) {
+        memset(&m,0x5a,sizeof m); memset(&other,0,sizeof other);
+        other.on=1; other.max_ext=t[n].max_ext; other.ext_ecx=t[n].ecx; other.l3_at=t[n].l3_at; other.end_at=t[n].end_at;
+        stock_cpuid_capture(&m);
+        other.on=0;
+        CHECK(!other.beyond && other.asked_1d==t[n].asked);
+        CHECK(m.max_std==0xb0000000u && m.max_ext==t[n].max_ext && m.signature==0xb0000100u && m.basic_ecx==0xb0000102u && m.basic_edx==0xb0000103u);
+        CHECK(m.ext_ecx==(t[n].max_ext>0x80000000u ? t[n].ecx : 0) && m.ext_edx==(t[n].max_ext>0x80000000u ? 0xb0000113u : 0));
+        for (unsigned i=0;i<StockCpuidTakenLeaves;++i)
+            for (unsigned k=0;k<4;++k) CHECK(m.word[i][k]==(i<t[n].taken ? 0xb0000010u|(2+i)<<8|k : 0));
+        if (t[n].l3<0) CHECK(!m.l3[0] && !m.l3[1] && !m.l3[2] && !m.l3[3]);
+        else CHECK(m.l3[0]==0x163 && m.l3[1]==0x100u+(unsigned)t[n].l3 && m.l3[2]==0x200u+(unsigned)t[n].l3 && m.l3[3]==0x300u+(unsigned)t[n].l3);
+    }
+    return 0;
+}
+#endif
 
 static int cold(void)
 {
@@ -241,6 +294,15 @@ int main(void)
     CHECK((UINT32)FIELD(UINT64,Rax)==STOCK_CPU_SIGNATURE && (UINT32)regs[0]==0x02030800u &&
           (UINT32)regs[1]==0x00982201u && (UINT32)regs[2]==0x1789f3fdu);
     FIELD(UINT64,Rax)=1; stopped(0x72,0,2); snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,3,3),"CPUID VCPU OUT OF RANGE"));
+    /* A leaf taken from the machine comes from the board's image. */
+    for (unsigned i=0;i<4;++i) stock_cpuid_image.word[1][i]=0xc0de0000u+i;
+    FIELD(UINT64,Rax)=0x80000003u; stopped(0x72,0,2); r=stock_exit_cpuid(vmcb,regs,0,0,1);
+    CHECK(r.outcome==StockOutcomeAdvance && !r.marker && (UINT32)FIELD(UINT64,Rax)==0xc0de0000u && (UINT32)regs[0]==0xc0de0001u &&
+          (UINT32)regs[1]==0xc0de0002u && (UINT32)regs[2]==0xc0de0003u);
+    for (unsigned i=0;i<4;++i) stock_cpuid_image.word[1][i]=0;
+    /* The name of a hypervisor: none, and no leaf outside the policy either. */
+    FIELD(UINT64,Rax)=0x40000000u; stopped(0x72,0,2); r=stock_exit_cpuid(vmcb,regs,0,0,1);
+    CHECK(r.outcome==StockOutcomeAdvance && !r.marker && !(UINT32)FIELD(UINT64,Rax) && !(UINT32)regs[0] && !(UINT32)regs[1] && !(UINT32)regs[2]);
     /* A declared-empty leaf reads zero; in 64-bit code the upper halves clear. */
     long_mode(); FIELD(UINT64,Rip)=0xfffff80000002310ull;
     FIELD(UINT64,Rax)=upper|0x8000000au; regs[0]=regs[1]=regs[2]=upper|0xfeedu; stopped(0x72,0,2);
@@ -498,6 +560,9 @@ int main(void)
     CHECK(FIELD(UINT64,0xa8)==(13u|(3u<<8)|(1u<<11)|(1u<<31)));
     CHECK(FIELD(UINT64,Rip)==0xfffff80000002310ull && FIELD(UINT64,Rax)==0x10 && apic.tpr==0xd7);
     CHECK(poison_kept());
-    puts("stock cpu exit: PASS (policy controls; CPUID table, zero outside it, wire first; CR4/CR8; DR; exceptions re-injected; absent features #UD)");
+#ifdef _MSC_VER
+    CHECK(!captured());
+#endif
+    puts("stock cpu exit: PASS (policy controls; CPUID table and the machine's leaves, zero outside, wire first; CR4/CR8; DR; exceptions re-injected; absent features #UD)");
     return 0;
 }

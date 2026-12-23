@@ -2668,6 +2668,10 @@ static const char *run_standalone_l2(void *reservation)
     if (reason) return reason;
     UINT32 vector5;
     if (!stock_cpu_host_ready(&vector5)) return "CPU FLOOR REFUSED";
+    StockCpuidMachine machine;
+    stock_cpuid_capture(&machine);
+    stock_cpuid_take(&machine,&stock_cpuid_image);
+    HV_LOG_BOOT( stock_cpuid_boot_line(&machine); );
     if (!stock_ref_clock_available()) return "NO REFERENCE CLOCK";
     int r[4]; __cpuid(r,(int)0x8000000au);
     UINT32 features=(UINT32)r[3];

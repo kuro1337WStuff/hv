@@ -250,12 +250,13 @@ static UINT64 rdtsc_previous_count, tsc_back_at, slow_qpc_from, slow_qpc_to;
 static UINT64 cpuid_beyond_max;
 static void sim_cpuid(int regs[4], unsigned leaf)
 {
-    const StockCpuidRow *row;
+    static const StockCpuidImage machine; /* the leaves the board takes from the machine: no name, no caches */
+    uint32_t word[4];
     if (!hv_present || leaf < 0x80000000u) { __cpuid(regs, (int)leaf); return; }
-    if (leaf > stock_cpuid_find(0x80000000u)->eax) ++cpuid_beyond_max;
-    row = stock_cpuid_find(leaf);
-    regs[0] = row ? (int)row->eax : 0; regs[1] = row ? (int)row->ebx : 0;
-    regs[2] = row ? (int)row->ecx : 0; regs[3] = row ? (int)row->edx : 0;
+    (void)stock_cpuid_answer(&machine, 0x80000000u, 0, 1, word);
+    if (leaf > word[0]) ++cpuid_beyond_max;
+    (void)stock_cpuid_answer(&machine, leaf, 0, 1, word);
+    for (unsigned i = 0; i < 4; ++i) regs[i] = (int)word[i];
 }
 static UINT64 spoil_log_at;   /* wire request at which one write to the benchmark's log file fails */
 static const char *bench_log; /* the running benchmark's log file */
