@@ -238,7 +238,11 @@ static int disk_request(void)
     CHECK(join_two());
     CHECK(disk_command(1,2)==StockDiskError && board.lock.steps==1);
     CHECK(board.ports.disk_rw(StockDiskHasCache,0,0,0)==StockDiskError && board.lock.steps==1); /* no command */
-    CHECK(disk_command(0,0)==StockDiskLost && board.lock.steps==1);
+    /* A flush that ended is a step as well. */
+    onvme_vwc=TRUE;
+    { volatile UINT32 *cq=(volatile UINT32 *)(onvme_iocq+onvme_iocq_head*16); cq[3]=(UINT32)onvme_iocq_phase<<16; }
+    CHECK(board.ports.disk_rw(StockDiskFlush,0,0,0)==StockDiskOk && board.lock.steps==2);
+    CHECK(disk_command(0,0)==StockDiskLost && board.lock.steps==2);
     return 0;
 }
 #endif

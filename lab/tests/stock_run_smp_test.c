@@ -883,10 +883,11 @@ static int rtc_from_the_timekeeper(void)
  * and does not touch the vCPU whose exit found it. */
 static int device_to_other(void)
 {
-    for (unsigned ahci=0;ahci<2;++ahci) {
+    for (unsigned ahci=0;ahci<3;++ahci) { /* 2: the disk's interrupt is the task file error of a failed command */
         CHECK(setup(2));
         second_runs(); vcpu[0].apic.svr=vcpu[1].apic.svr=0x1ff; load_from=(UINT64)AhciBar+4;
         if (ahci) ahci_entry(Vector,1); else rtc_entry(Vector,1);
+        if (ahci==2) board.ports.ahci.pxis=board.ports.ahci.pxie=1u<<30;
         const char *stop=harness_run(&board,&cpu[0],&vcpu[0],ahci ? read_ghc : two_cpuid,1);
         CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2);
         CHECK(BIT_OF(smp.record[1].inbox) && !BIT_OF(vcpu[1].apic.irr) && (vcpu[1].words.request&STOCK_REQ_EVENT) && sends==1);

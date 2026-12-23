@@ -28,6 +28,13 @@ static StockDiskOp last_op;
 static uint64_t sectors_moved;
 static uint8_t feature; /* FEATURE field of slot 0 */
 static int drive_cache; /* the drive has a volatile write cache */
+/* Memory behind the backend, for transfers(): Sectors sectors from drive_base. */
+enum { Sectors=400 };
+static uint8_t drive[Sectors*512];
+static int drive_on, change_table;
+static uint64_t drive_base;
+static void put32(uint32_t at, uint32_t v);
+enum { LongTable=0x4000 };
 
 /* Transfer number odd_call (from 0) ends as the case says; every other one succeeds. */
 static StockDiskResult backend(StockDiskOp op, uint64_t lba, uint32_t sectors, uint8_t *buf)
@@ -35,6 +42,14 @@ static StockDiskResult backend(StockDiskOp op, uint64_t lba, uint32_t sectors, u
     (void)lba; (void)buf;
     if (op==StockDiskHasCache) return drive_cache ? StockDiskOk : StockDiskError; /* a question, no command */
     last_op=op; sectors_moved+=sectors;
+    if (change_table && !calls) put32(LongTable+0x94,1); /* region 1 leaves guest memory during the first part */
+    if (drive_on) {
+        ++calls;
+        if (lba<drive_base || lba-drive_base>Sectors || sectors>Sectors-(lba-drive_base)) return StockDiskError;
+        uint8_t *at=drive+(size_t)(lba-drive_base)*512;
+        if (op==StockDiskWrite) memcpy(at,buf,sectors*512); else memcpy(buf,at,sectors*512);
+        return StockDiskOk;
+    }
     return calls++==odd_call ? odd_result : StockDiskOk;
 }
 static void put32(uint32_t at, uint32_t v) { memcpy(guest+at,&v,4); }
@@ -133,6 +148,74 @@ static int long_commands(AhciState *a)
     return 0;
 }
 
+/* Byte @p k of the test data: differs between sectors and between 64 KiB parts. */
+static uint8_t pattern(uint32_t k) { return (uint8_t)(k*7+(k>>9)*13+(k>>16)*31+1); }
+/* One command in slot 0 over regions of @p size bytes, @p step apart, from Data0. */
+static int sized(uint8_t cmd, int wide, uint64_t lba, uint32_t sectors, uint32_t size, uint32_t step, AhciState *a)
+{
+    const uint32_t total=sectors*512, entries=(total+size-1)/size;
+    command(0,LongTable,cmd,0,sectors);
+    put32(List,entries<<16); put32(List+4,0);
+    for (unsigned i=0;i<3;++i) guest[LongTable+4+i]=(uint8_t)(lba>>(8*i));
+    guest[LongTable+7]=(uint8_t)(0x40|(wide?0:(lba>>24)&15));
+    for (unsigned i=0;i<3;++i) guest[LongTable+8+i]=(uint8_t)(wide?lba>>(24+8*i):0);
+    if (!wide) guest[LongTable+13]=0;
+    for (uint32_t i=0;i<entries;++i) {
+        const uint32_t left=total-i*size;
+        put32(LongTable+0x80+i*16,Data0+i*step); put32(LongTable+0x84+i*16,0);
+        put32(LongTable+0x8c+i*16,(left<size?left:size)-1);
+    }
+    memset(a,0,sizeof(*a)); a->pxclb=List; calls=0;
+    return store(a,0x118,0x11);
+}
+/* Written and read back through a drive that is memory: every part at its own
+ * address, every byte in the order of the table, nothing beside either. */
+static int transfers(AhciState *a)
+{
+    static const struct { uint8_t write, read; int wide; uint64_t lba; uint32_t sectors; } cases[]={
+        {0xca,0xc8,0,0xa345678,256},{0x30,0x20,0,0x5345678,256},{0xca,0xc8,0,0x1000,3}, /* 256 is count 0 */
+        {0x35,0x25,1,0x9abc5a345678ull,300},{0x34,0x24,1,0x9abc5a345678ull,300}};
+    static const struct { uint32_t size, step; } shapes[]={{1265,1300},{0x20000,0x20000}};
+    ahci_bounce_owned=FALSE; drive_on=1;
+    for (unsigned c=0;c<sizeof cases/sizeof *cases;++c) for (unsigned s=0;s<2;++s) {
+        const uint32_t total=cases[c].sectors*512, size=shapes[s].size, step=shapes[s].step;
+        const unsigned parts=(total+65535)/65536;
+        drive_base=cases[c].lba;
+        memset(drive,0x11,sizeof drive);
+        memset(guest+Data0,0xee,Data1-Data0);
+        for (uint32_t k=0;k<total;++k) guest[Data0+k/size*step+k%size]=pattern(k);
+        CHECK(sized(cases[c].write,cases[c].wide,cases[c].lba,cases[c].sectors,size,step,a) && store(a,0x138,1));
+        CHECK(a->last_ok && calls==parts && !memcmp(guest+List+4,&total,4));
+        for (uint32_t k=0;k<sizeof drive;++k) CHECK(drive[k]==(k<total?pattern(k):0x11));
+        memset(guest+Data0,0xee,Data1-Data0);
+        CHECK(sized(cases[c].read,cases[c].wide,cases[c].lba,cases[c].sectors,size,step,a) && store(a,0x138,1));
+        CHECK(a->last_ok && calls==parts && !memcmp(guest+List+4,&total,4));
+        for (uint32_t at=0;at<Data1-Data0;++at) {
+            const uint32_t k=at/step*size+at%step;
+            CHECK(guest[Data0+at]==(at%step<size && k<total?pattern(k):0xee));
+        }
+        CHECK(load(a,0x110)==1 && store(a,0x110,1) && !load(a,0x110)); /* PxIS is cleared by writing ones */
+    }
+    /* The second region is no guest memory: behind it, in the legacy hole, or
+     * with a high half. Nothing reaches the drive. */
+    static const uint32_t refused[3][2]={{0x80000000u,0},{0x9ff00u,0},{Data0,1}};
+    for (unsigned i=0;i<3;++i) for (unsigned w=0;w<2;++w) {
+        CHECK(sized(w?0xca:0xc8,0,drive_base=0x1000,256,0x10000,0x10000,a));
+        put32(LongTable+0x90,refused[i][0]); put32(LongTable+0x94,refused[i][1]);
+        CHECK(store(a,0x138,1) && a->cmd_fail==1 && !calls);
+    }
+    /* The table changes between two parts: the first is on the drive, the second is refused. */
+    memset(drive,0x11,sizeof drive); memset(guest+Data0,0x22,0x20000);
+    CHECK(sized(0xca,0,0x1000,256,0x10000,0x10000,a));
+    change_table=1; CHECK(store(a,0x138,1)); change_table=0;
+    CHECK(a->cmd_fail==1 && calls==1 && drive[65535]==0x22 && drive[65536]==0x11);
+    drive_on=0;
+    /* An HBA reset ends the halt and enables the cache again. */
+    a->cache_off=1;
+    CHECK(a->halted && store(a,0x04,1) && !a->halted && !a->cache_off);
+    return 0;
+}
+
 /* Word @p i of the IDENTIFY data that slot 1 wrote. */
 static unsigned word(unsigned i) { return guest[Data1+2*i]|(unsigned)guest[Data1+2*i+1]<<8; }
 /* One more command in slot 0 of the running port; transfer @p at of it fails. */
@@ -204,7 +287,7 @@ int main(void)
     feature=0x02; /* enable the write cache: nothing to flush */
     CHECK(issue(StockDiskOk,SetFeatures,Identify,&a) && !calls && !a.cmd_fail);
     feature=0;
-    if (long_commands(&a) || write_cache(&a)) return 1;
+    if (long_commands(&a) || transfers(&a) || write_cache(&a)) return 1;
     puts("PASS stock_ahci_lost: the bounce buffer is left alone after a lost transfer, and a flush ends as the drive's did");
     return 0;
 }

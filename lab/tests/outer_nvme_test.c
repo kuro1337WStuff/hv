@@ -57,8 +57,25 @@ static void device(void)
 {
     if (regs[SQ_DOORBELL]==onvme_iosq_tail) complete(fake.done_status);
 }
+static int bring_up;     /* the controller answers onvme_init() */
+static UINT8 bring_vwc;  /* byte 525 of its controller data; every look-alike holds the opposite */
+static void admin_device(void)
+{
+    regs[0x1c/4]=regs[0x14/4]&1u;
+    if (!regs[0x1000/4]) return;
+    const volatile UINT32 *cmd=(volatile UINT32 *)(onvme_asq+(onvme_asq_tail+ONVME_ADMIN_Q-1)%ONVME_ADMIN_Q*64);
+    if ((cmd[0]&0xff)==6) {
+        const UINT8 other=(UINT8)!bring_vwc;
+        memset(onvme_data,0,sizeof(onvme_data));
+        onvme_data[524]=onvme_data[526]=other;
+        onvme_data[525]=cmd[10]==1?bring_vwc:other;
+    }
+    volatile UINT32 *cq=(volatile UINT32 *)(onvme_acq+onvme_acq_head*16);
+    cq[3]=(UINT32)onvme_acq_phase<<16;
+}
 static void test_pause(void)
 {
+    if (bring_up) { admin_device(); return; }
     if (++fake.polls==fake.done_at_poll) device();
 }
 static UINT64 fake_clock(void)
@@ -223,6 +240,16 @@ static int flush(void)
     CHECK(!onvme_flush(&st) && st==0xffff && regs[SQ_DOORBELL]==3);
     return 0;
 }
+/* The write cache is byte 525 of the controller's data, not of the namespace's. */
+static int cache_reported(void)
+{
+    for (bring_vwc=0;bring_vwc<2;++bring_vwc) {
+        cold(); onvme_ready=FALSE; onvme_vwc=(BOOLEAN)!bring_vwc;
+        bring_up=1; const BOOLEAN up=onvme_init(); bring_up=0;
+        CHECK(up && onvme_vwc==bring_vwc);
+    }
+    return 0;
+}
 #if HV_FAULT_DISK
 static int injected_loss(void)
 {
@@ -241,7 +268,7 @@ static int injected_loss(void)
 int main(void)
 {
     if (completion_already_there() || late_completion() || slow_records() || no_completion() ||
-        no_clock() || failed_status() || clock_goes_backwards() || flush()) return 1;
+        no_clock() || failed_status() || clock_goes_backwards() || flush() || cache_reported()) return 1;
 #if HV_FAULT_DISK
     if (injected_loss()) return 1;
 #endif
