@@ -1848,6 +1848,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
         /* EVENTINJ, V_IRQ / V_TPR and the interrupt and NMI windows for this
          * entry (stock_event.h). */
         { const char *event_stop=stock_event_enter(&v->events,vmcb,&v->apic); if (event_stop) return event_stop; }
+        stock_msr_event_entered(&v->msr,v->events.submitted);
         if (!stock_cpu_controls_ready(vmcb,board->arena,board->vector5,&v->events,v->inject_vec)) { stock_uart("HV:CC:IC="); stock_uart_hex(FIELD(UINT64,IntControl)); stock_uart(":EX="); stock_uart_hex(FIELD(UINT64,ExitCode)); stock_uart(":C0="); stock_uart_hex(FIELD(UINT32,0xc0)); stock_uart(":V="); stock_uart_hex(FIELD(UINT32,0x14)); stock_uart(":I3="); stock_uart_hex(FIELD(UINT32,Intercepts)); stock_uart(":I0="); stock_uart_hex(FIELD(UINT32,0)); STOCK_LINE_VCPU(board,v); stock_uart("\r\n"); return "CPU CONTROLS CHANGED"; }
 #if HV_STOCK_SMP >= 2
         /* The gate above lets any N_CR3 pass, and a control area that was never

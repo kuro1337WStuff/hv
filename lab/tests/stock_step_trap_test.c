@@ -539,7 +539,7 @@ static int not_completed(void)
     CHECK(stock_policy_vectors(Vector5,policy));
     tf=1; shadow=1;
     static const struct { const char *name; UINT64 code; UINT32 msr; unsigned vector; } cases[]={
-        {"RSM: #UD",0x73,0,6},{"RDMSR of an unlisted MSR: #GP",0x7c,0x1d9,13}};
+        {"RSM: #UD",0x73,0,6},{"RDMSR of an unlisted MSR: #GP",0x7c,0x1a0,13}};
     for (unsigned n=0;n<2;++n) {
         site_name=cases[n].name; CHECK(cold());
         exited(cases[n].code,0,0,CODE+2); frame[1]=cases[n].msr;

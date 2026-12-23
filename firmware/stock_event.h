@@ -601,12 +601,14 @@ static inline const char *stock_event_step_refused(const StockEvents *e, uint8_t
  * the interrupt, which is taken at the first boundary of the handler that
  * has RFLAGS.IF set.
  *
- * Not modelled here: DebugCtl.BTF, which the guest cannot set (MSR 1D9h has
- * no contract row, so WRMSR is #GP, and admission requires the host value
- * 0). Two cases stay stops in their owners: HLT with TF (the manual does not
- * say when its trap is taken) and REP INSB/OUTSB with TF and more than one
- * element (a trap between iterations is permitted, p. 869, and this board
- * does not model it). */
+ * Not modelled here: DebugCtl.BTF. The guest can set it, but it is storage
+ * only (stock_exit_msr.h): the trap is queued after every completed
+ * instruction, not after control transfers alone, as the processor does for
+ * the instructions it runs itself with the host's DebugCtl of 0, which
+ * admission requires. Two cases stay stops in their owners: HLT with TF
+ * (the manual does not say when its trap is taken) and REP INSB/OUTSB with
+ * TF and more than one element (a trap between iterations is permitted,
+ * p. 869, and this board does not model it). */
 static inline const char *stock_event_insn_done(StockEvents *e, uint8_t *vmcb, uint64_t next)
 {
     const char *stop=stock_event_step_refused(e,vmcb);

@@ -136,13 +136,57 @@ static int value_checks(void)
     return 0;
 }
 
+/* DebugCtl and the branch records: AMD APM vol. 2 Figure 13-4 (p. 862),
+ * §13.1.1.7 (p. 863), Table 8-6 (p. 720); cleared by a #DB: pp. 873-874. */
+static int debugctl(void)
+{
+    StockExitResult r;
+    StockMsrBank own, other;
+    memset(&own,0,sizeof own); memset(&other,0,sizeof other);
+    stopped(0x1d9,0,UINT64_C(0x5555555555555555));
+    CHECK(stock_exit_msr(vmcb,regs,&own,0,0).outcome==StockOutcomeAdvance && result64()==0);
+    /* Every bit alone: 1:0 kept, 6:3 #GP(0) with the old value kept, the rest dropped. */
+    for (unsigned b=0;b<64;++b) {
+        const UINT64 value=UINT64_C(1)<<b;
+        stopped(0x1d9,1,3); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+        stopped(0x1d9,1,value);
+        if (b>=3 && b<=6) {
+            CHECK(unchanged_by(&r));
+            CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
+        } else CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+        stopped(0x1d9,0,0); CHECK(stock_exit_msr(vmcb,regs,&bank,0,0).outcome==StockOutcomeAdvance);
+        CHECK(result64()==(b<2?value:b>=3 && b<=6?3u:0u));
+    }
+    /* One register per vCPU. */
+    stopped(0x1d9,1,2); CHECK(stock_exit_msr(vmcb,regs,&own,0,0).outcome==StockOutcomeAdvance);
+    stopped(0x1d9,0,0); CHECK(stock_exit_msr(vmcb,regs,&other,0,1).outcome==StockOutcomeAdvance && result64()==0);
+    stopped(0x1d9,0,0); CHECK(stock_exit_msr(vmcb,regs,&own,0,0).outcome==StockOutcomeAdvance && result64()==2);
+    /* The records read 0 and refuse every write, that of the value they read too. */
+    for (UINT32 m=0x1db;m<=0x1de;++m) {
+        stopped(m,0,UINT64_C(0x5555555555555555));
+        CHECK(stock_exit_msr(vmcb,regs,&own,0,0).outcome==StockOutcomeAdvance && result64()==0);
+        for (UINT64 value=0;value<2;++value) {
+            stopped(m,1,value); CHECK(unchanged_by(&r));
+            CHECK(r.outcome==StockOutcomeInject && r.vector==13 && r.has_error && r.error==0 && !strcmp(r.marker,"MSR:DENIED"));
+        }
+    }
+    /* Only a #DB clears it: not no event, an image without V, another
+     * exception, an NMI, or INT 1 and an interrupt of the same vector. */
+    static const UINT64 keep[]={0,0x301,0x80000b0du,0x80000306u,0x80000202u,0x80000401u,0x80000001u};
+    for (unsigned i=0;i<sizeof(keep)/sizeof(keep[0]);++i) {
+        stock_msr_event_entered(&own,keep[i]); CHECK(own.slot[StockMsrSlotDebugCtl]==2); }
+    other=own; other.slot[StockMsrSlotDebugCtl]=0;
+    stock_msr_event_entered(&own,0x80000301u); CHECK(!memcmp(&own,&other,sizeof own));
+    return 0;
+}
+
 int main(void)
 {
     /* Table shape: ascending, disjoint, named; one disposition per MSR. */
     for (unsigned i=0;i<StockMsrRowCount;++i) {
         const StockMsrRow *r=&stock_msr_rows[i];
-        CHECK(r->first<=r->last && r->name && r->name[0] && r->backing<=StockMsrGp && r->write<=StockMsrWriteSame);
-        CHECK(r->write!=StockMsrWriteSame || r->backing==StockMsrConst);
+        CHECK(r->first<=r->last && r->name && r->name[0] && r->backing<=StockMsrGp && r->write<=StockMsrWriteReadOnly);
+        CHECK((r->write!=StockMsrWriteSame && r->write!=StockMsrWriteReadOnly) || r->backing==StockMsrConst);
         if (i) CHECK(stock_msr_rows[i-1].last<r->first);
         if (r->backing==StockMsrVmcb) CHECK(r->first==r->last && r->where>=0x400 && r->where<0x1000-7 && !(r->where&7));
         if (r->backing==StockMsrSlot) CHECK((unsigned)r->where+(r->last-r->first)<StockMsrSlotCount);
@@ -166,7 +210,7 @@ int main(void)
         const StockMsrRow *r=stock_msr_find(listed[i]);
         CHECK(r && r->backing!=StockMsrGp);
     }
-    static const UINT32 unlisted[]={0x0,0x11,0x1a,0x1c,0x3a,0x48,0x49,0xc1,0xe7,0xe8,0x1a0,0x1d9,0x1ff,0x300,0x3ff,0x500,
+    static const UINT32 unlisted[]={0x0,0x11,0x1a,0x1c,0x3a,0x48,0x49,0xc1,0xe7,0xe8,0x1a0,0x1d8,0x1da,0x1df,0x1ff,0x300,0x3ff,0x500,
         0x7ff,0x900,0xda0,0x1fff,0x2000,0x3fffffffu,0x40000100u,0xbfffffffu,0xc000007fu,0xc0000085u,0xc00000ffu,
         0xc0000105u,0xc000ffffu,0xc0010040u,0xc0010113u,0xc0010115u,0xc0010118u,0xc0011000u,0xc0011029u,0xffffffffu};
     for (unsigned i=0;i<sizeof(unlisted)/sizeof(unlisted[0]);++i) CHECK(!stock_msr_find(unlisted[i]));
@@ -225,6 +269,7 @@ int main(void)
     stopped(0x1a0,0,UINT64_C(0xa5a5a5a5a5a5a5a5)); CHECK(unchanged_by(&r) && result64()==UINT64_C(0xa5a5a5a5a5a5a5a5));
 
     CHECK(!value_checks());
+    CHECK(!debugctl());
     /* Listed MSRs: one case per backing. Vmcb: STAR round trip. */
     stopped(0xc0000081u,1,UINT64_C(0x0023001000000000)); r=stock_exit_msr(vmcb,regs,&bank,0,0);
     CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,0x600)==UINT64_C(0x0023001000000000));
