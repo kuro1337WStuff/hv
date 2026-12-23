@@ -13,7 +13,7 @@
  * Windows and MSVC only (VirtualAlloc; #pragma include_alias stands in for
  * the generated pin header).
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\stock_step_trap_test.c /Fobuild\stock_step_trap_test.obj /Febuild\stock_step_trap_test.exe
- * Also with /DHV_BUILD_DEBUG=0. */
+ * Also with /DHV_BUILD_DEBUG=0, and both with /DHV_FORCED_EXIT=1. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -82,6 +82,7 @@ static Q35LowRam stock_ram;
 static const W01ExecPagePin stock_pei_exec_pins[1]={{0,{0}}};
 #include "../../firmware/stock_image_pin.h"
 static const StockImagePin stock_image_pins[1]={{0}};
+#define STOCK_IDENTITY_LIMIT (UINT64_C(1)<<47) /* of stock_dram.h, which needs the EFI headers; not used here */
 
 static void stock_uart(const char *s) { (void)s; }
 static void stock_uart_hex(UINT64 v) { (void)v; }
@@ -99,6 +100,10 @@ static void stock_ramfb_bind(StockPeiPorts *board) { (void)board; }
 static void stock_scanout(uint64_t now_ns) { (void)now_ns; }
 void StockSwitch(UINTN vmcb_pa, UINT64 frame[14], UINTN ext_host_pa, StockXstatePair *banks)
 { (void)vmcb_pa; (void)frame; (void)ext_host_pa; (void)banks; }
+#if HV_FORCED_EXIT /* stock_forced_exit.asm */
+const UINT64 StockDlGateTargets[StockFexitGates]={1};
+void StockDlWindow(StockFexitCounts *counts) { (void)counts; }
+#endif
 #pragma warning(pop)
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s [%s tf=%u shadow=%u rf=%u]\n",__LINE__,#c,site_name,tf,shadow,rf); return 1; } } while (0)

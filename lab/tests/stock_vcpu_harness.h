@@ -17,6 +17,10 @@
  * run_standalone_l2 (admission, GDT, HSAVE, CLGI) is compiled and never
  * called.
  *
+ * With HV_FORCED_EXIT=1 there are two more seams: the run loop's STI and CLI
+ * set a flag a test reads, and the processor's own local APIC is
+ * harness_apic behind harness_fexit_ops (harness_fexit_start).
+ *
  * Like the firmware image itself this needs the staged build inputs: the
  * edk2 headers under build\tools, build\w01_pin.h, and stock_pei_pins.h of
  * one built configuration (any `firmware\build.cmd l1-stock-uefi ...`).
@@ -49,6 +53,7 @@ enum { HARNESS_MEM_COMMIT=0x1000, HARNESS_MEM_RESERVE=0x2000, HARNESS_PAGE_NOACC
 
 /* ---- seams: the host processor as the firmware reads it ---- */
 static UINT64 harness_clock=1000000; /* reference counter 40000020h, 100 ns ticks; advances by 7 per read */
+static UINT64 harness_clock_reads;   /* how often it was read */
 static UINT64 harness_cr0=0x80050033ull, harness_cr4=(1u<<5)|(1u<<9)|(1u<<18), harness_xcr0=7;
 /** Called before every reading of the reference counter. */
 static void (*harness_on_clock)(void);
@@ -57,7 +62,7 @@ static UINT64 harness_apic_base; /* MSR 1Bh when nonzero; else harness_on_msr an
 static UINT64 (*harness_on_msr)(unsigned index);
 static UINT64 harness_msr(unsigned index)
 {
-    if (index==0x40000020u) { if (harness_on_clock) harness_on_clock(); return harness_clock+=7; }
+    if (index==0x40000020u) { ++harness_clock_reads; if (harness_on_clock) harness_on_clock(); return harness_clock+=7; }
     if (index==0xc0000080u) return 0x1d01; /* EFER: SCE, LME, LMA, NXE, SVME; no FFXSR */
     if (index==0x1bu && harness_apic_base) return harness_apic_base;
     return harness_on_msr ? harness_on_msr(index) : 0;
@@ -96,7 +101,95 @@ static UINT64 harness_mtrr(UINT32 index) /* one write-back range over everything
 static Q35LowRam stock_ram;
 #include "../../firmware/fixed_vmcb.h"
 static void pkg_observe(const char *label, UINT64 value);
+#if HV_FORCED_EXIT
+static unsigned harness_if, harness_stis; /* host RFLAGS.IF as the run loop leaves it; STIs executed */
+#define _enable() (harness_if=1, ++harness_stis)
+#define _disable() (harness_if=0)
+#endif
 #include "../../firmware/stock_uefi.h"
+
+#if HV_FORCED_EXIT
+/* stock_forced_exit.asm: only run_standalone_l2 names these; here the window
+ * is a member of harness_fexit_ops. */
+const UINT64 StockDlGateTargets[StockFexitGates]={1};
+void StockDlWindow(StockFexitCounts *counts) { (void)counts; }
+
+/** The processor's own local APIC: an xAPIC with six LVT entries whose timer
+ * counts 5 per 100 ns of the harness clock. A test sets `pending` for an
+ * expired timer and the other switches for what the window finds. */
+static struct {
+    UINT32 reg[0x60];
+    UINT64 loaded_at, vm_cr;
+    int pending, take_nothing, spurious, stray, nmi;
+    int lost;         /* a count that ends requests nothing */
+    unsigned post_in; /* unless this many reads of IRR later */
+    unsigned windows, eois, writes, reads;
+    unsigned open_if; /* windows opened with host IF still 1; the window's contract is IF = 0 */
+    struct { unsigned offset; UINT32 value; UINT64 clock_reads; } log[64];
+} harness_apic;
+static uint32_t harness_apic_read(void *context, unsigned offset)
+{
+    (void)context;
+    ++harness_apic.reads;
+    if (offset==StockFexitIrr+0x70) {
+        if (harness_apic.post_in && !--harness_apic.post_in) harness_apic.pending=1;
+        return harness_apic.reg[offset/16]|(UINT32)(harness_apic.pending!=0)<<(StockFexitTimerVector&31);
+    }
+    if (offset!=StockFexitCurrentCount) return harness_apic.reg[offset/16];
+    harness_clock+=10; /* time passes while a count is polled */
+    const UINT64 gone=(harness_clock-harness_apic.loaded_at)*5;
+    const UINT32 initial=harness_apic.reg[StockFexitInitialCount/16];
+    if (gone<initial) return initial-(UINT32)gone;
+    if (initial && !(harness_apic.reg[StockFexitTimerLvt/16]&0x10000u) && !harness_apic.lost) harness_apic.pending=1;
+    return 0;
+}
+static void harness_apic_write(void *context, unsigned offset, uint32_t value)
+{
+    (void)context;
+    const unsigned n=harness_apic.writes++;
+    if (n<64) {
+        harness_apic.log[n].offset=offset; harness_apic.log[n].value=value;
+        harness_apic.log[n].clock_reads=harness_clock_reads;
+    }
+    if (offset==StockFexitEoi) { ++harness_apic.eois; return; }
+    harness_apic.reg[offset/16]=value;
+    if (offset==StockFexitInitialCount) harness_apic.loaded_at=harness_clock;
+}
+static uint64_t harness_apic_clock(void *context) { (void)context; return harness_msr(0x40000020u); }
+static uint8_t harness_in8(void *context, uint16_t port) { (void)context; (void)port; return 0; }
+static void harness_out8(void *context, uint16_t port, uint8_t value) { (void)context; (void)port; (void)value; }
+static uint64_t harness_vm_cr_read(void *context) { (void)context; return harness_apic.vm_cr; }
+static void harness_vm_cr_write(void *context, uint64_t value) { (void)context; harness_apic.vm_cr=value; }
+static void harness_window(void *context, StockFexitCounts *counts)
+{
+    (void)context;
+    ++harness_apic.windows;
+    harness_apic.open_if+=harness_if;
+    if (harness_apic.spurious) ++counts->spurious;
+    if (harness_apic.stray) { ++counts->stray; counts->vector=0xf5; }
+    if (harness_apic.nmi) ++counts->nmi;
+    if (harness_apic.pending && !harness_apic.take_nothing) { ++counts->taken; harness_apic.pending=0; }
+}
+static void harness_mark(void *context, const char *line) { (void)context; stock_uart(line); }
+static const StockFexitOps harness_fexit_ops={
+    NULL, harness_apic_read, harness_apic_write, harness_apic_clock, harness_in8, harness_out8,
+    harness_vm_cr_read, harness_vm_cr_write, harness_window, harness_mark
+};
+/** A cold APIC and a cold forced-exit state on `cpu`, set up as
+ * run_standalone_l2 does it; the log starts empty afterwards. Returns the
+ * stop name of the setup, NULL when it succeeded. */
+static const char *harness_fexit_start(StockCpu *cpu)
+{
+    static UINT8 idt[4096];
+    memset(&harness_apic,0,sizeof harness_apic);
+    harness_apic.reg[StockFexitVersion/16]=0x00050010u;
+    harness_apic.reg[StockFexitSvr/16]=0x1ffu;
+    memset(&cpu->fexit,0,sizeof cpu->fexit);
+    const char *stop=stock_fexit_start(&cpu->fexit,&harness_fexit_ops,idt,StockDlGateTargets,0);
+    harness_apic.writes=0; harness_apic.eois=0; harness_apic.windows=0;
+    return stop;
+}
+#endif
 
 #if HV_STOCK_SMP >= 2
 /* ---- seams of several processors: what the assembly of value 2 provides ---- */
@@ -133,7 +226,7 @@ UINT8 StockApEarlyIdtr[10];
 /* ---- seams: output ---- */
 static char harness_serial[1<<16];
 /** Called with each piece of serial output before it is stored: another
- * processor may act between two pieces of one line. */
+ * processor may act between two pieces of one line, or time may pass. */
 static void (*harness_on_uart)(const char *s);
 static void stock_uart(const char *s)
 {
@@ -275,6 +368,16 @@ static StockBoardStop harness_stop_after;
 static const char *harness_run(StockBoard *board, StockCpu *cpu, StockVcpu *v, const HarnessExit *script, unsigned count)
 {
     harness_script=script; harness_exits=count; harness_entries=0;
+#if HV_FORCED_EXIT
+    /* A test that is not about the forced exit gets it set up here. As in
+     * run_standalone_l2, the setup costs the board no time. `ops` and not
+     * `installed` tells: a test may hand over a record filled with a pattern. */
+    if (cpu->fexit.ops!=&harness_fexit_ops) {
+        const UINT64 clock=harness_clock, reads=harness_clock_reads;
+        if (harness_fexit_start(cpu)) return "HARNESS FORCED EXIT";
+        harness_clock=clock; harness_clock_reads=reads;
+    }
+#endif
     harness_board=board; harness_refused=stock_board_stop_raised(&board->stop);
     const char *stop=stock_vcpu_ready(board,v);
     if (!stop) stop=stock_run_vcpu(board,cpu,v);
