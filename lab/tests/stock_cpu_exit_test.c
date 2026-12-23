@@ -273,6 +273,19 @@ int main(void)
     FIELD(UINT64,Flags)=0x20002; snapshot(); CHECK(terminal(stock_exit_cpuid(vmcb,regs,0,0,1),"INSTRUCTION EXIT WITH DEBUG STATE")); FIELD(UINT64,Flags)=2;
     /* A breakpoint armed in DR7 is the guest's own, also at CPL 0. */
     FIELD(UINT64,Dr7)=0x401; CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance); FIELD(UINT64,Dr7)=0x400;
+#if !HV_WIRE
+    /* Without the wire a request is CPUID leaf 1 and changes only the four
+     * registers CPUID writes. */
+    FIELD(UINT64,Rax)=1; stopped(0x72,0,2);
+    CHECK(stock_exit_cpuid(vmcb,regs,0,0,1).outcome==StockOutcomeAdvance);
+    const UINT64 leaf1[4]={FIELD(UINT64,Rax),regs[0],regs[1],regs[2]};
+    FIELD(UINT64,Rax)=1; regs[0]=upper; regs[1]=UINT64_C(12)<<58; regs[2]=HV_WIRE_CLASS_DIAG;
+    regs[6]=HV_WIRE_VERSION; regs[8]=HV_WIRE_SENTINEL; regs[9]=0x77; stopped(0x72,0,2);
+    r=stock_exit_cpuid(vmcb,regs,0,0,1);
+    CHECK(r.outcome==StockOutcomeAdvance && !r.marker && FIELD(UINT64,Rax)==leaf1[0] && regs[0]==leaf1[1] &&
+          regs[1]==leaf1[2] && regs[2]==leaf1[3]);
+    CHECK(regs[6]==HV_WIRE_VERSION && regs[8]==HV_WIRE_SENTINEL && regs[9]==0x77 && !stock_wire_stats.wire_requests);
+#else
     /* A diagnostic-wire request comes first: it is answered in RAX and R10,
      * and EBX, ECX and EDX are not written. The same R10 and R11 with another
      * leaf are no request. */
@@ -284,6 +297,7 @@ int main(void)
     FIELD(UINT64,Rax)=0x20000000u; regs[8]=HV_WIRE_SENTINEL; stopped(0x72,0,2);
     r=stock_exit_cpuid(vmcb,regs,0,0,1);
     CHECK(r.outcome==StockOutcomeAdvance && !FIELD(UINT64,Rax) && !regs[1] && regs[8]==HV_WIRE_SENTINEL);
+#endif
     /* Preconditions: interrupted delivery, queued event, VM, bad nRIP. An
      * interrupt shadow and TF are none: the completion handles both
      * (stock_step_trap_test.c). */

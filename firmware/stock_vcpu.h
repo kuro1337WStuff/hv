@@ -66,8 +66,9 @@ typedef struct {
 } StockRun;
 
 /** With the forced exit and HV_DBG_COUNTERS: who holds the board lock for how
- * long (stock_hold_begin() to stock_hold_line(), stock_uefi.h). */
-#define STOCK_HOLD_LINES (HV_FORCED_EXIT && HV_DBG_COUNTERS)
+ * long (stock_hold_begin() to stock_hold_line(), stock_uefi.h). Only the end of
+ * a wire session prints it, so there is none with HV_WIRE = 0. */
+#define STOCK_HOLD_LINES (HV_FORCED_EXIT && HV_DBG_COUNTERS && HV_WIRE)
 #if STOCK_HOLD_LINES
 /** The longest hold of the board lock by one vCPU's processor since the record
  * was last printed, in ticks of the host's TSC: all of it, the part spent in

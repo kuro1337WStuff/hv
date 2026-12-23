@@ -46,6 +46,7 @@ typedef struct {
      * packed RCX of the most recent one; L0 uses the count to emit one
      * serial receipt per request. */
     UINT64 wire_requests, wire_last_rcx;
+    UINT32 receipts[2]; /**< receipts printed: [0] of refused, [1] of accepted requests (stock_wire_receipt) */
 #if STOCK_EVENT_KICKS
     StockEventKicks event_kicks; /**< sum over the vCPUs, for HV_WIRE_SLOT_EVENT_KICKS */
 #endif
@@ -58,6 +59,26 @@ typedef struct {
     UINT32 next_seq;
     UINT32 gen;
 } StockHvSession;
+
+#if HV_WIRE /* hv_config.h: 0 in an image built with -wire, which counts exits and has nothing else of this file */
+/** Most receipts of a run, for refused and for accepted requests. Any program
+ * of the guest can ask, so the serial log must not grow with its requests. The
+ * two are counted apart: refusals cannot use up a benchmark's receipts. One run
+ * of lab/guest/hvbench.c stays below the second number even with 31 batches and
+ * every exit kind in every profile window: 33 windows of at most 1 + 3 * 176 +
+ * 17 + 6 * 8 + 2 requests on eight vCPUs, and 2111 of hypercall_ping. */
+enum { StockWireRefusedLines = 256, StockWireAcceptedLines = 32768 };
+typedef enum { StockWireQuiet, StockWirePrint, StockWirePrintLast } StockWireReceipt;
+
+/** Book the receipt of one consumed request. @return whether to print it;
+ * PrintLast: it is the last of its kind, and the log has to say so. */
+static inline StockWireReceipt stock_wire_receipt(StockHvStats *stats, int accepted)
+{
+    UINT32 *n = &stats->receipts[accepted != 0];
+    const UINT32 most = accepted ? StockWireAcceptedLines : StockWireRefusedLines;
+    if (*n >= most) return StockWireQuiet;
+    return ++*n == most ? StockWirePrintLast : StockWirePrint;
+}
 
 /** Parse the packed RCX header. Seq is seq_hi:seq_lo (22 bits), slot is
  * the top 6 bits, and data is the low 36 bits. */
@@ -150,4 +171,5 @@ static inline int stock_wire_dispatch(volatile UINT64 *rax, volatile UINT64 *rcx
     if (slot == HV_WIRE_SLOT_CR3VIEW) return 1; /* L2 unsupported */
     return 1; /* other admitted slots not implemented in this profile */
 }
+#endif
 #endif

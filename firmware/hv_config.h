@@ -98,9 +98,10 @@
  * with several virtual processors never prints), `HV:FWIMAGE:VOID`,
  * `HV:NPT:LOOP`, which only such a board prints and which is no stop, the disk
  * lines `HV:NVME:LOST`, `HV:NVME:SLOW`, `HV:NVME:ERROR`,
- * `HV:NVME:FLUSHERROR` and `HV:NVME:FORMAT`, the wire receipt `HV:WIRE`,
- * `HV:STOCK:RUN` and the configuration line `HV:CFG`. Evidence and the bench's
- * completion and stop rules depend on them.
+ * `HV:NVME:FLUSHERROR` and `HV:NVME:FORMAT`, `HV:STOCK:RUN` and the
+ * configuration line `HV:CFG`; and the wire receipt `HV:WIRE`, except with
+ * HV_WIRE = 0. Evidence and the bench's completion and stop rules depend on
+ * them.
  *
  * Nor is `HV:RTC:NODATE`, printed when the machine's clock chip gives no date
  * (stock_uefi.h: stock_rtc_take_date).
@@ -234,6 +235,21 @@
 #endif
 #if HV_FAULT_DISK && HV_FEXIT_EVENTS
 #error hv_config.h: HV_FEXIT_EVENTS is not built together with another guest or a fault
+#endif
+
+/** 0 only in an image built with the word `-wire`: the board has no diagnostic
+ * wire (stock_hypercall.h). A request is then the CPUID it is written as, and
+ * the image holds no code and no string of the wire. A product image is built
+ * so: the wire answers every program of the guest and gives the board away.
+ * Its MASK bit is HvCfgNoWire, set when the wire is absent; DEF never has it. */
+#ifndef HV_WIRE
+#define HV_WIRE 1
+#endif
+#if HV_WIRE != 0 && HV_WIRE != 1
+#error hv_config.h: HV_WIRE is 0 or 1
+#endif
+#if !HV_WIRE && defined(HV_SMP_STRESS) && HV_SMP_STRESS
+#error hv_config.h: HV_SMP_STRESS needs HV_WIRE = 1, its guest reads the exit count
 #endif
 
 /** 1: the board ends a guest's run when its next emulated timer is due, by
@@ -414,13 +430,15 @@ enum {
     HvCfgProfile  = 1 << 7,
     HvCfgAll      = (1 << 8) - 1,
     HvCfgForcedExit = 1 << 8,  /* not a component: not in HvCfgAll */
-    HvCfgDiskCache  = 1 << 10  /* nor is this one, and never in DEF; bit 9 belongs to the guest's reset */
+    HvCfgDiskCache  = 1 << 10, /* nor is this one, and never in DEF; bits 9 and 11 belong to the guest's reset */
+    HvCfgNoWire     = 1 << 12  /* the same; set when HV_WIRE is 0 */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
-                     HV_FORCED_EXIT * HvCfgForcedExit | HV_DISK_CACHE * HvCfgDiskCache)
+                     HV_FORCED_EXIT * HvCfgForcedExit | HV_DISK_CACHE * HvCfgDiskCache | \
+                     !HV_WIRE * HvCfgNoWire)
 /** What HV_BUILD_DEBUG alone selects, and the forced exit where it is on by
  * default. MASK ^ DEF includes the profile bit in bench, whether selected by
  * name or by `release +profile`. */

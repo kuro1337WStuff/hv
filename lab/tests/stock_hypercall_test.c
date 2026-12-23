@@ -75,6 +75,14 @@ int main(void)
     rax=1; r10=HV_WIRE_SENTINEL;
     CHECK(stock_wire_dispatch(&rax,&rcx,&rdx,&r8,&r10,&r11,0,&sess,&s,0));
     CHECK(r10==HV_WIRE_REJECTED && rax==HV_WIRE_FAILURE);
-    printf("diagnostic wire v5: establish/op/sequence/retire/refusal PASS\n");
+    /* Receipts: a limit for each kind, and the last one is marked once. */
+    memset(&s,0,sizeof(s));
+    for (unsigned n=1;n<=StockWireRefusedLines+3u;++n)
+        CHECK(stock_wire_receipt(&s,0)==(n<StockWireRefusedLines ? StockWirePrint :
+                                         n==StockWireRefusedLines ? StockWirePrintLast : StockWireQuiet));
+    for (unsigned n=1;n<=StockWireAcceptedLines+3u;++n)
+        CHECK(stock_wire_receipt(&s,1)==(n<StockWireAcceptedLines ? StockWirePrint :
+                                         n==StockWireAcceptedLines ? StockWirePrintLast : StockWireQuiet));
+    printf("diagnostic wire v5: establish/op/sequence/retire/refusal/receipt limit PASS\n");
     return 0;
 }

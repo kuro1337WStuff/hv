@@ -122,7 +122,9 @@ static inline void stock_cpu_put32(volatile UINT64 *reg, UINT32 value, int wide)
 
 /** The diagnostic-wire session and its counters: one of each per board.
  * (The software MSR storage is per vCPU: StockVcpu.msr, stock_vcpu.h.) */
+#if HV_WIRE
 static StockHvSession stock_wire_session;
+#endif
 static StockHvStats stock_wire_stats;
 
 /** Preconditions of the instruction exits that have retirement semantics
@@ -156,7 +158,7 @@ static inline const char *stock_cpu_insn_gate(UINT8 *vmcb, UINT64 code)
 /** CPUID of vCPU `k` (StockVcpu.index) of `n` (StockPeiPorts.vcpus): the
  * words are stock_cpuid_answer()'s, and a pair it refuses is a terminal that
  * changes no guest register.
- * EXITCODE 72h, CPL 0 or 3. A diagnostic-wire v5 request (EAX=1,
+ * EXITCODE 72h, CPL 0 or 3. With HV_WIRE a diagnostic-wire v5 request (EAX=1,
  * R10 sentinel, nonzero R11 tag; stock_hypercall.h) is consumed first.
  * Otherwise the leaf in EAX is answered from stock_cpuid_rows; ECX is not
  * an input. A leaf outside every row is answered with zero in EAX, EBX,
@@ -171,6 +173,7 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], St
     const char *gate=stock_cpu_insn_gate(vmcb,0x72);
     if (gate) return stock_exit_terminal(gate,"UNH");
     int wide=(FIELD(UINT16,Cs+2)&0x200)!=0;
+#if HV_WIRE
     volatile UINT64 *rax=stock_cpu_gpr(vmcb,frame,0);
     volatile UINT64 *rcx=stock_cpu_gpr(vmcb,frame,1);
     volatile UINT64 *rdx=stock_cpu_gpr(vmcb,frame,2);
@@ -179,6 +182,9 @@ static inline StockExitResult stock_exit_cpuid(UINT8 *vmcb, UINT64 frame[14], St
     volatile UINT64 *r11=stock_cpu_gpr(vmcb,frame,11);
     if (stock_wire_dispatch(rax,rcx,rdx,r8,r10,r11,FIELD(UINT8,0x4cb),&stock_wire_session,&stock_wire_stats,xprof))
         return stock_exit_advance();
+#else
+    (void)xprof;
+#endif
     UINT32 w[4];
     const StockCpuidVerdict verdict=stock_cpuid_answer((UINT32)FIELD(UINT64,Rax),k,n,w);
     if (verdict==StockCpuidBadVcpu) return stock_exit_terminal("CPUID VCPU OUT OF RANGE","UNH");
