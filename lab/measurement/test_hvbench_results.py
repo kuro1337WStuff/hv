@@ -1216,7 +1216,7 @@ class TestStartedRows(unittest.TestCase):
 
 
 class TestBatchLength(unittest.TestCase):
-    """A long batch without a clock interrupt (journal trial 306) needs an image built with +forced-exit."""
+    """A long batch without a clock interrupt (journal trial 306) needs an image with the forced exit."""
 
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -1246,7 +1246,7 @@ class TestBatchLength(unittest.TestCase):
 
     def test_the_target_is_limited_without_the_word(self):
         self.assertEqual(self.validate(self.target(500)), 'VALID')
-        with self.assertRaisesRegex(ValueError, r'^hv run: --target-ms 501 is above 500 on an image without \+forced-exit'):
+        with self.assertRaisesRegex(ValueError, r'^hv run: --target-ms 501 is above 500 on an image without the forced exit'):
             self.validate(self.target(501))
         self.assertEqual(self.validate(self.target(2000), self.forced), 'VALID')
         # an image that prints no configuration line does not show the word
@@ -1259,7 +1259,7 @@ class TestBatchLength(unittest.TestCase):
     def test_a_long_batch_is_refused_by_either_clock(self):
         long = self.longer('tsc', 1001)
         with self.assertRaisesRegex(ValueError, r'^hv run: row yield_sleep0 \(index 8\): a batch lasted 1001 ms, above '
-                                                r'1000 ms on an image without \+forced-exit$'):
+                                                r'1000 ms on an image without the forced exit$'):
             self.validate(long)
         self.assertEqual(self.validate(self.longer('tsc', 999)), 'VALID')
         self.assertEqual(self.validate(long, self.forced), 'VALID')

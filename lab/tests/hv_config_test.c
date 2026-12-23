@@ -7,12 +7,12 @@
  * these builds and prints PASS:
  *
  *   cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\hv_config_test.c
- *   cl ... /DHV_BUILD_DEBUG=0 /DEXPECT_MASK=0 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
- *   cl ... /DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1 /DEXPECT_MASK=0x80 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
- *   cl ... /DHV_BUILD_DEBUG=0 /DHV_DBG_NPT=1 /DHV_DBG_BOOT=1 /DEXPECT_MASK=0x21 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
- *   cl ... /DHV_DBG_CPU=0 /DHV_DBG_BOOT=0 /DEXPECT_MASK=0xdb /DEXPECT_DEF=0xff lab\tests\hv_config_test.c
- *   cl ... /DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x100 /DEXPECT_DEF=0 lab\tests\hv_config_test.c
- *   cl ... /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0xff lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DEXPECT_MASK=0 /DEXPECT_DEF=0x100 lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1 /DEXPECT_MASK=0x80 /DEXPECT_DEF=0x100 lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DHV_DBG_NPT=1 /DHV_DBG_BOOT=1 /DEXPECT_MASK=0x21 /DEXPECT_DEF=0x100 lab\tests\hv_config_test.c
+ *   cl ... /DHV_DBG_CPU=0 /DHV_DBG_BOOT=0 /DEXPECT_MASK=0xdb /DEXPECT_DEF=0x1ff lab\tests\hv_config_test.c
+ *   cl ... /DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x100 /DEXPECT_DEF=0x100 lab\tests\hv_config_test.c
+ *   cl ... /DHV_FORCED_EXIT=1 /DEXPECT_MASK=0x1ff /DEXPECT_DEF=0x1ff lab\tests\hv_config_test.c
  *
  * and this one must fail to compile, on the header's own #error:
  *
@@ -23,8 +23,8 @@
 #include "../../firmware/hv_config.h"
 
 #ifndef EXPECT_MASK
-#define EXPECT_MASK 0xff /* nothing defined: every component on */
-#define EXPECT_DEF 0xff
+#define EXPECT_MASK 0xff /* nothing defined: every component on, no forced exit */
+#define EXPECT_DEF 0x1ff /* what build.cmd would select for this board */
 #endif
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -35,7 +35,7 @@ _Static_assert(HvCfgNpt == 0x01 && HvCfgEvent == 0x02 && HvCfgCpu == 0x04 && HvC
                HvCfgAll == 0xff, "component bits");
 _Static_assert(HvCfgForcedExit == 0x100, "the forced exit's bit is above every component's and not in HvCfgAll");
 _Static_assert(HV_CFG_MASK == EXPECT_MASK, "components compiled in");
-_Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG alone selects");
+_Static_assert(HV_CFG_DEFAULT_MASK == EXPECT_DEF, "what HV_BUILD_DEBUG selects, and the forced exit's default");
 #ifndef EXPECT_FIX
 #define EXPECT_FIX 0 /* no fixture guest and no fault */
 #endif

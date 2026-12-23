@@ -50,6 +50,11 @@ static __int64 seam_or(volatile __int64 *word, __int64 bits)
     return _InterlockedOr64(word,bits);
 }
 #define _InterlockedOr64 seam_or
+/* The TSC, which the record of the longest hold is measured with: one tick for
+ * each reading, and what a test adds. */
+static UINT64 tsc_now;
+UINT64 seam_tsc(void) { return ++tsc_now; }
+#define __rdtsc() seam_tsc()
 #include "stock_vcpu_harness.h"
 #ifdef HV_SMP_FIXTURE
 /* smp_guest.asm's; only run_standalone_l2 names them. */
@@ -2152,11 +2157,11 @@ static void timer_while_held(unsigned n)
 static void release_after_a_millisecond(void)
 {
     if (!other_holds || !readings_held++) return;
-    harness_clock+=10000; other_holds=0;
+    harness_clock+=10000; other_holds=0; tsc_now+=50000000;
     stock_board_lock_release(&board.lock);
 }
 /* LOCKWAIT shows that another processor held the lock when the timer ended the
- * guest's run. */
+ * guest's run. That wait is no hold of the processor that waited. */
 static int lock_wait_of_a_timer_exit(void)
 {
     static const HarnessExit timer_exit[1]={{0x60,0,0,0,0}};
@@ -2166,6 +2171,28 @@ static int lock_wait_of_a_timer_exit(void)
     harness_on_clock=0;
     CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==2 && cpu[0].fexit.exits==1);
     CHECK(cpu[0].fexit.lockwait>=1000000 && cpu[0].fexit.lockwait<1100000);
+    CHECK(vcpu[0].hold.tsc && vcpu[0].hold.tsc<50000000);
+    return 0;
+}
+static UINT64 rip_of_the_long_exit;
+static void long_second_exit(void)
+{
+    if (harness_entries!=2) return;
+    tsc_now+=1000000; stock_hold_disk+=300000; stock_hold_picture+=200000;
+    rip_of_the_long_exit=vcpu[0].run.rip;
+}
+/* The longest hold of the lock is kept with the exit it followed and with its
+ * parts; a shorter one behind it changes nothing and starts with no parts. */
+static int longest_hold_is_named(void)
+{
+    CHECK(forced_setup());
+    rip_of_the_long_exit=0; harness_on_ramfb=long_second_exit;
+    const char *stop=harness_run(&board,&cpu[0],&vcpu[0],two_cpuid,2);
+    const StockHold *h=&vcpu[0].hold;
+    CHECK(stop && !strcmp(stop,"INVALID VMCB") && harness_entries==3);
+    CHECK(h->tsc>=1000000 && h->tsc<1100000 && h->disk==300000 && h->picture==200000);
+    CHECK(h->exitcode==0x72 && rip_of_the_long_exit && h->rip==rip_of_the_long_exit);
+    CHECK(!stock_hold_disk && !stock_hold_picture && !vcpu[1].hold.tsc);
     return 0;
 }
 #endif
@@ -2371,11 +2398,13 @@ static int losses_of_the_board(void)
 }
 #if HV_DBG_COUNTERS
 /* A snapshot has the lines of every vCPU with its number, takes its time out of
- * the lateness of each, gives the lock's waiters a new bound behind each and
- * comes four times in a run, whoever asks. EARLYMAX starts again behind it. */
+ * the lateness of each and out of the hold, gives the lock's waiters a new
+ * bound behind each and comes four times in a run, whoever asks. EARLYMAX and
+ * the longest hold start again behind it. */
 static int snapshot_of_all(void)
 {
     CHECK(both_set_up());
+    vcpu[0].hold=(StockHold){0x100,0x20,0x10,0x7b,0x1234}; vcpu[1].hold=(StockHold){0x200,0,0,0x78,0x5678};
     const long steps=board.lock.steps;
     cpu[0].fexit.earlymax=0x7000; cpu[1].fexit.earlymax=0x8000;
     for (unsigned i=0;i<6;++i) {
@@ -2383,7 +2412,13 @@ static int snapshot_of_all(void)
         stock_fexit_snapshot(&board,&cpu[i&1].fexit);
         if (!i) {
             CHECK(count_of("HV:FEXIT:TOTAL:")==2 && board.lock.steps-steps==2);
-            CHECK(count_of(":VCPU=0000000000000000\r\n")==1 && count_of(":VCPU=0000000000000001\r\n")==1);
+            CHECK(count_of(":VCPU=0000000000000000\r\n")==2 && count_of(":VCPU=0000000000000001\r\n")==2);
+            CHECK(count_of("HV:FEXIT:HOLD:TSC=0000000000000100:DISK=0000000000000020:PICTURE=0000000000000010:"
+                           "EXIT=000000000000007B:RIP=0000000000001234:SINCE=")==1);
+            CHECK(count_of("HV:FEXIT:HOLD:TSC=0000000000000200:DISK=0000000000000000:PICTURE=0000000000000000:"
+                           "EXIT=0000000000000078:RIP=0000000000005678:SINCE=")==1);
+            CHECK(board.hold_from==tsc_now); /* the last reading, behind the lines */
+            CHECK(!vcpu[0].hold.tsc && !vcpu[1].hold.tsc);
             CHECK(count_of(":EARLYMAX=0000000000007000:")==1 && count_of(":EARLYMAX=0000000000008000:")==1);
             CHECK(!cpu[0].fexit.earlymax && !cpu[1].fexit.earlymax);
             CHECK(cpu[0].fexit.print_to>cpu[0].fexit.print_from && cpu[0].fexit.print_from==cpu[1].fexit.print_from &&
@@ -2391,7 +2426,7 @@ static int snapshot_of_all(void)
         }
     }
     harness_processor=0;
-    CHECK(count_of("HV:FEXIT:TOTAL:")==2*StockFexitSnapshots);
+    CHECK(count_of("HV:FEXIT:TOTAL:")==2*StockFexitSnapshots && count_of("HV:FEXIT:HOLD:")==2*StockFexitSnapshots);
     return 0;
 }
 #endif
@@ -2590,6 +2625,7 @@ int main(void)
     CHECK(!losses_of_the_board());
 #if HV_DBG_COUNTERS
     CHECK(!lock_wait_of_a_timer_exit());
+    CHECK(!longest_hold_is_named());
     CHECK(!snapshot_of_all());
 #endif
 #endif
