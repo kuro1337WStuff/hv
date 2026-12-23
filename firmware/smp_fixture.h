@@ -42,7 +42,7 @@
  *    the bytes of smp_fixture_tramp hold neither (the host replay checks
  *    it on the emulated path).
  *
- * The #GP in real mode (part 9). The first start of vCPU 1 begins with one more
+ * The #GP in real mode (part 11). The first start of vCPU 1 begins with one more
  * piece of code (smp_fixture_real): it writes EFER with SVME set, a feature the
  * virtual CPU does not show, still in real mode. The board has to inject a #GP,
  * and in real mode an exception pushes FLAGS, CS and IP and no error code (AMD
@@ -162,7 +162,7 @@ enum {
     SF_G_BASE=0x1000000,
     SF_START_PAGE=0x9000,  /**< vCPU 1 starts here: STARTUP vector 09h */
     SF_LATE_PAGE=0x8000,   /**< only an ignored second STARTUP names it: vector 08h */
-    SF_REAL_PAGE=0xa000,   /**< part 9: vector table, record and stack of vCPU 1 in real mode */
+    SF_REAL_PAGE=0xa000,   /**< part 11: vector table, record and stack of vCPU 1 in real mode */
     SF_LOW_PAGES=3,        /**< SF_LATE_PAGE, SF_START_PAGE, SF_REAL_PAGE */
     SF_FRESH_PAGE=0x20000, /**< part 12 starts vCPU 1 here: vector 20h */
     SF_LEAD_PAGES=8,       /**< pages before the start page in SF_MODE_PAGES: STOCK_APSTART_PAGES */
@@ -226,7 +226,7 @@ _Static_assert(!(SF_G_BASE&0x1fffff) && SF_P_CODE<SF_BLOCK_PAGES, "the fixture's
 _Static_assert(!(SF_START_PAGE&(SF_PAGE-1)) && !(SF_LATE_PAGE&(SF_PAGE-1)) && SF_LATE_PAGE &&
                SF_START_PAGE==SF_LATE_PAGE+SF_PAGE, "two consecutive start pages, the late one lower, not page 0");
 _Static_assert(SF_REAL_PAGE==SF_START_PAGE+SF_PAGE && SF_LATE_PAGE+SF_LOW_PAGES*SF_PAGE==SF_REAL_PAGE+SF_PAGE &&
-               SF_REAL_PAGE+SF_PAGE<=0xa0000, "the page of part 9 follows the start pages, below the legacy hole");
+               SF_REAL_PAGE+SF_PAGE<=0xa0000, "the page of part 11 follows the start pages, below the legacy hole");
 _Static_assert(!(SF_FRESH_PAGE&(SF_PAGE-1)) && SF_FRESH_PAGE>SF_REAL_PAGE &&
                SF_FRESH_PAGE+SF_FRESH_PAGES*SF_PAGE<=0xa0000, "the fresh pages lie below the legacy hole, after the start pages");
 _Static_assert(!(SF_HIGH_PAGE&(SF_PAGE-1)) && SF_HIGH_PAGE>=SF_G_BASE+SF_BLOCK_PAGES*SF_PAGE && SF_HIGH_PAGE<0x1780000,
@@ -400,7 +400,7 @@ static inline void smp_fixture_start_page(uint8_t *page, uint32_t base, uint32_t
     page[SF_TR_RET]=0xc3;
 }
 
-/** Part 9: put smp_fixture_real in front of the start code of `start`, a page
+/** Part 11: put smp_fixture_real in front of the start code of `start`, a page
  * smp_fixture_start_page has written for SF_START_PAGE, and lay out `real`, the
  * page of SF_REAL_PAGE: its vector table and the operand of the LIDT, zeros
  * elsewhere. Both are host pointers. */
@@ -522,8 +522,8 @@ static inline uint64_t sf_data_descriptor(uint32_t base)
  * interrupt gates, DPL 0, IST 0 (no TSS is used: there is no privilege change);
  * two empty stacks, two empty records and an empty mailbox; two pages that
  * each start with RET (C3h); the blob, with zeros after it to the end of its
- * last page; the two start pages, the first one with the code of part 9; the
- * page of part 9; the pages of part 12. */
+ * last page; the two start pages, the first one with the code of part 11; the
+ * page of part 11; the pages of part 12. */
 static inline int smp_fixture_build(uint8_t *block, uint8_t *low, uint8_t *fresh, uint8_t *high, uint8_t *refused,
                                     const uint8_t *blob, size_t blob_bytes,
                                     const SmpFixtureGate *gates, size_t gate_count,

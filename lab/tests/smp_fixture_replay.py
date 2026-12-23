@@ -19,7 +19,7 @@ guest TSC; nested page rights (writable and not executable until the first
 fetch, then read+execute until a write); for a started vCPU before 64-bit mode
 the rules of firmware/stock_apstart.h: which pages its fetches get, at most 8
 and 4 of them from 1 MiB up, writes to those pages only, no port; the #GP of
-the WRMSR that part 9 makes in real mode, delivered through the vector table the
+the WRMSR that part 11 makes in real mode, delivered through the vector table the
 guest loaded with a frame of FLAGS, CS and IP (AMD APM vol. 2, 24593 Rev. 3.46,
 section 8.6, physical pp. 733-734). The vCPUs are switched at instruction
 boundaries by fixed schedules of (instructions of vCPU 0, instructions of
@@ -55,8 +55,8 @@ from unicorn import x86_const as x
 PAGE = 4096
 APIC = 0xFEE00000
 BLOCK = 0x1000000
-START_PAGE, LATE_PAGE, LOW_PAGES = 0x9000, 0x8000, 3    # with SF_REAL_PAGE, the page of part 9
-REAL_TOP, REAL_IP = 0x800, 0x128    # part 9: SP before the #GP, and IP of its WRMSR
+START_PAGE, LATE_PAGE, LOW_PAGES = 0x9000, 0x8000, 3    # with SF_REAL_PAGE, the page of part 11
+REAL_TOP, REAL_IP = 0x800, 0x128    # part 11: SP before the #GP, and IP of its WRMSR
 EFER, SVME, SCE = 0xC0000080, 0x1000, 1
 # Part 12 (smp_fixture.h): its start page, the page above 1 MiB with its word SF_HIGH_SAID, the 2 MiB block of the PEI
 # volume, no page of which a started vCPU gets.
@@ -462,7 +462,7 @@ class Board:
         v.m.reg_write(x.UC_X86_REG_EFLAGS, 2)
 
     def refused_in_real_mode(self, m):
-        """The board's answer to the WRMSR of part 9: #GP in real mode (APM
+        """The board's answer to the WRMSR of part 11: #GP in real mode (APM
         vol. 2 section 8.6, Figure 8-7, p. 734). Returns the linear address to go on
         at. The 'real-...' entries of `faults` are its defects."""
         if m.reg_read(x.UC_X86_REG_CR0) & 1:

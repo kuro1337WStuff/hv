@@ -42,7 +42,7 @@ option casemap:none
 ;               patterns of part 7 in its registers across that loop, so the
 ;               exit of the board's kick is checked as well, and that the
 ;               kick reached vCPU 1 as no NMI.
-;   9 REALGP    judged right after part 2: the first start of vCPU 1 writes EFER
+;  11 REALGP    judged right after part 2: the first start of vCPU 1 writes EFER
 ;               with SVME set while it is in real mode (smp_fixture.h, "The #GP
 ;               in real mode"). Its #GP handler must run once with a frame of
 ;               three words, IP, CS and FLAGS, and no error code: SP six bytes
@@ -59,7 +59,7 @@ option casemap:none
 ;               apstart-high, apstart-real, apstart-pages and apstart-io have
 ;               this guest and other pages, and the board must stop in the
 ;               first of these starts.
-; Parts 10 and 11 do not exist. The guest stops at the first part that fails.
+; Parts 9 and 10 do not exist. The guest stops at the first part that fails.
 ;
 ; SMP_FIXTURE_ABSENT (ml64 /DSMP_FIXTURE_ABSENT, the image
 ; smp-fixture-absent): after part 1 vCPU 0 sends INIT and STARTUP to APIC ID
@@ -176,7 +176,7 @@ SF_FRESH_ASK  EQU 20200h       ; SF_FRESH_PAGE + SF_FRESH_ASK
 SF_FRESH_SAID EQU 20208h       ; SF_FRESH_PAGE + SF_FRESH_SAID
 SF_HIGH_SAID  EQU 1233200h     ; SF_HIGH_PAGE + SF_HIGH_SAID
 SF_ASKED      EQU 5AA5h        ; part 12: what the second start stores
-;; Part 9: the record of smp_fixture_real in SF_REAL_PAGE, and what it must hold.
+;; Part 11: the record of smp_fixture_real in SF_REAL_PAGE, and what it must hold.
 SF_REAL_BEFORE EQU 0A100h      ; EFER before the WRMSR
 SF_REAL_AFTER EQU 0A108h       ; and after it
 SF_REAL_FLAGS EQU 0A110h       ; FLAGS before the WRMSR
@@ -574,7 +574,7 @@ ENDIF
     call sf_crlf
     sf_say sf_t_start
 
-    ; ---- Part 9: the #GP vCPU 1 took in real mode ----
+    ; ---- Part 11: the #GP vCPU 1 took in real mode ----
     mov edi, SF_REAL_COUNT
     sf_want <qword ptr [rdi]>, 1, sf_p_realgp, sf_c_real_once
     mov edi, SF_REAL_SP

@@ -1977,7 +1977,7 @@ static int counters_of_the_second(void)
     return 0;
 }
 
-/* The WRMSR of the multiprocessor fixture's part 9: EFER with SVME and SCE by a
+/* The WRMSR of the multiprocessor fixture's part 11: EFER with SVME and SCE by a
  * started vCPU in real mode. The #GP goes in at the WRMSR without an error code
  * (EVENTINJ bit 11), and EFER stays. The image `wrongfault` does neither. */
 static UINT64 real_event, real_rip, real_efer;
