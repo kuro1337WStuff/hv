@@ -27,7 +27,11 @@
 #define STOCK_ACPI_LOADER_ENTRIES 6u
 #define STOCK_ACPI_DIR_BYTES (4u + 3u * 64u)
 
-/* AML of the board itself: \_SB.PCI0, its resources and interrupt routing. */
+/* AML of the board itself: \_SB.PCI0, its resources and interrupt routing, and
+ * last Name(\_S5, Package(4){7,0,0,0}): the sleep type PM1_CNT takes for soft
+ * off (ACPI 6.6 Table 7.11, p. 579, and p. 583; 111b is S5 in Intel's ICH9
+ * datasheet, 316972-004, physical p. 507). NameOp 08 (p. 1134), PackageOp 12
+ * (p. 1141). There is no \_S1 to \_S4: the board has no sleep states. */
 static const uint8_t stock_acpi_dsdt_aml[] = {
     0x10,0x40,0x09,0x5c,0x5f,0x53,0x42,0x5f,0x5b,0x82,0x47,0x08,
     0x50,0x43,0x49,0x30,0x08,0x5f,0x48,0x49,0x44,0x0c,0x41,0xd0,
@@ -42,6 +46,7 @@ static const uint8_t stock_acpi_dsdt_aml[] = {
     0x79,0x00,0x14,0x16,0x5f,0x50,0x52,0x54,0x00,0xa4,0x12,0x0e,
     0x01,0x12,0x0b,0x04,0x0c,0xff,0xff,0x1f,0x00,0x00,0x00,0x0a,
     0x10,
+    0x08,0x5c,'_','S','5','_',0x12,0x07,0x04,0x0a,0x07,0x00,0x00,0x00,
 };
 /* The processor device of one vCPU (ACPI 6.6 §8.4, p. 594), appended for
  * every vCPU of a board with two or more inside a second Scope(\_SB):
@@ -232,7 +237,11 @@ static inline const char *stock_acpi_tables(uint8_t *blob, uint32_t room, unsign
     f[0x6b] = 0x0cu;                    /* MON_ALRM */
     f[0x6c] = 0x32u;                    /* CENTURY */
     stock_acpi_put16(f, 0x6d, 0u);      /* IA_PC_BOOT_ARCH */
-    stock_acpi_put32(f, 0x70, 0u);      /* Flags */
+    /* The reset register (ACPI 6.6 pp. 157, 187): port CF9h, where 06h is the
+     * chipset's hard reset (ICH9, physical p. 486; stock_pei_ports.h). */
+    stock_acpi_put32(f, 0x70, 1u<<10);  /* Flags: RESET_REG_SUP (p. 192) */
+    stock_acpi_gas_io(f, 0x74, 8u, 0xcf9u);   /* RESET_REG */
+    f[0x80] = 0x06u;                    /* RESET_VALUE */
     stock_acpi_gas_io(f, 0x94, 32u, 0x600u);  /* X_PM1a_EVT_BLK */
     stock_acpi_gas_io(f, 0xac, 16u, 0x604u);  /* X_PM1a_CNT_BLK */
     stock_acpi_gas_io(f, 0xd0, 32u, 0x608u);  /* X_PM_TMR_BLK */
