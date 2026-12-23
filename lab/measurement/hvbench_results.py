@@ -331,7 +331,7 @@ SERIAL_FAST = re.compile('HV:XPROF:FAST:N=([0-9A-F]{16}):C=([0-9A-F]{16})')
 SERIAL_END = re.compile('HV:XPROF:END:ROWS=([0-9A-F]{16})')
 SERIAL_NOTE = re.compile('HV:XPROF:NOTE:M=([0-9A-F]{16}):V=([0-9A-F]{16})')
 SERIAL_WIRE = re.compile('HV:WIRE:RCX=([0-9A-F]{16}):R10=([0-9A-F]{16}):RAX=([0-9A-F]{16}):')
-STOP_MARKERS = re.compile('HV:(STOCK:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
+STOP_MARKERS = re.compile('HV:(STOCK:STOP|SMP:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
 SERIAL_BOOT = re.compile(r'HV:STOCK:RUN(?![\w:])')  # printed once per boot, when the run loop is entered
 SERIAL_CONFIG = 'HV:CFG:'                           # an image's configuration, its first serial line
 CONFIG_LINE = re.compile('HV:CFG(:[A-Z][A-Z0-9_]*=[0-9A-F]{16})+')  # as printed: every value 16 hexadecimal digits

@@ -7,6 +7,7 @@ import csv
 from fractions import Fraction
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
@@ -1119,6 +1120,25 @@ class TestHvbenchResults(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'serial log holds 2 HV:CFG: lines: more than one boot in one file'):
                 refused()
         self.assertEqual(results.serial_identity(serial)['config_lines'], [ran])  # the capture of the one boot
+
+    def test_receipts_of_a_program_that_moves_between_vcpus_are_the_same_receipts(self):
+        hv, serial = COHORT_TIMING[0]
+        plain = Path(serial).read_text(encoding='utf-8')
+        vcpu = itertools.cycle((0, 1, 1, 0, 1))
+        moving = re.sub(r'(HV:WIRE:.*:CR3=[0-9A-F]{16})', lambda m: f'{m[1]}:V={next(vcpu):016X}', plain)
+        self.assertGreater(moving.count(':V=0000000000000001\n'), 10)
+        self.assertEqual(results.parse_serial(moving)['wire'], results.parse_serial(plain)['wire'])
+        path = Path(self.tmp.name) / 'moving.txt'
+        path.write_text(moving, encoding='utf-8', newline='')
+        self.assertEqual(results.validate(hv, path, 'synthetic')['summary']['result'], 'VALID')
+
+    def test_a_stop_of_a_board_with_several_vcpus_is_a_stop(self):
+        hv, serial = COHORT_TIMING[0]
+        path = Path(self.tmp.name) / 'stopped.txt'
+        path.write_text(Path(serial).read_text(encoding='utf-8') +
+                        'HV:SMP:STOP:SILENT=0000000000000001:MARK=0000000000000000\r\n', encoding='utf-8', newline='')
+        with self.assertRaisesRegex(ValueError, r"serial log has stop markers: \['HV:SMP:STOP:SILENT="):
+            results.validate(hv, path, 'synthetic')
 
     def test_two_tables_of_one_mark_in_a_serial_log_are_refused(self):
         def table(text, mark):

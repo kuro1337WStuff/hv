@@ -512,6 +512,9 @@ Every diagnostic-wire request prints one receipt line on the hypervisor's serial
 HV:WIRE:RCX=<request>:R10=<disposition>:RAX=<reply>:CPL=...:CR3=...
 ```
 
+A board with several vCPUs ends the line with `:V=<vCPU>`, the one that made the request. The program is
+not bound to a processor, so the receipts of one run can name different vCPUs; the tools read them all.
+
 `R10=4856523341435054` is ACCEPTED. A pass is complete when its last two receipts are out, in this
 order, with nothing but other serial text between them:
 
@@ -528,7 +531,7 @@ start the post-receipt hold at that retire. A watcher must not take any of these
   one `hvwire.exe` run at logon, the pass's retire is the second accepted retire line of the boot.
 - The `hypercall_ping` row prints accepted exit counts in mid-run. None of them is followed by a retire.
 - The profile table alone is not the end: the final count and the retire follow it.
-- A hypervisor stop is not the end. Any line matching `HV:(STOCK:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)`
+- A hypervisor stop is not the end. Any line matching `HV:(STOCK:STOP|SMP:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)`
   means the run loop stopped; keep the log as a failed run. A profile-on image then also prints its
   whole-run table with `MARK=0000000053544F50`.
 
