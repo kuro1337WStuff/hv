@@ -82,9 +82,11 @@ option casemap:none
 ;             the STARTUP is sent. The third time a message wakes the vCPU, which
 ;             halts again; behind the INIT the same message must not reach its
 ;             handler, because in the INIT state a local APIC answers only a
-;             STARTUP (section 16.5, physical p. 1137). A board that ignores the
-;             INIT of a halted vCPU, or makes up for it at the STARTUP, fails
-;             there. Whether that message arrives behind the start is not judged:
+;             STARTUP (section 16.5, physical p. 1137). A board that leaves the
+;             whole INIT of a halted vCPU to the STARTUP fails there, because the
+;             message still arrives. One that resets only the local APIC at the
+;             INIT, and the rest at the STARTUP, passes.
+;             Whether that message arrives behind the start is not judged:
 ;             INIT also clears the APIC's software enable bit (Table 16-2, p.
 ;             1125), without which it accepts no fixed message (p. 1135). The INIT
 ;             has a physical destination, which names one local APIC (p. 1137):
@@ -104,12 +106,18 @@ option casemap:none
 ; -editlive and -noflush take the board's named stop there: PROCESSOR NO
 ; ANSWER, NPT EDIT WITH PROCESSOR IN GUEST, ENTRY WITH STALE EPOCH. In the image
 ; -nearflush only the vCPU behind the changing one flushes, and the board does not
-; notice: with three or more vCPUs the second turn of TOUCH has to end in
-; OLD-TRANSLATION. The processor also replaces cached translations on its own (AMD
-; APM vol. 2, 24593 Rev. 3.46, section 5.5.3, physical p. 623), so a pass of that
-; image would show nothing about the board.
+; notice: with three or more vCPUs the second turn of TOUCH ends in
+; OLD-TRANSLATION on the replay. In trial 310 that image passed twice. The old
+; translation can be gone for another reason: the processor replaces entries on
+; its own (AMD APM vol. 2, 24593 Rev. 3.46, section 5.5.3, physical p. 623), and
+; other events flush those of all ASIDs (section 15.16.1, p. 1014).
 ;
-; What a pass cannot show: that two vCPUs were in the same nested page fault
+; What a pass cannot show: on VMware nested SVM, that a processor was flushed,
+; neither for the pairs of TOUCH nor for its sleepers (see -nearflush above; that
+; rests on the host tests and the replay). With two vCPUs the pairs show less
+; still, because each change has only one other vCPU to reach. That a sleeper of
+; TOUCH had reached its HLT when the page changed: it gets 2 ms.
+; Nor does it show that two vCPUs were in the same nested page fault
 ; (the METF and METW fields say only that all were at the access before the
 ; first was through; the board's HV:NPT:RETRY lines of a debug image show the
 ; faults that found the page changed already); a kept translation with fewer

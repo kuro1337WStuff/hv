@@ -53,8 +53,9 @@
  * stop by name. With HV_SMP_STRESS only, 4 (`dropevent`) makes the board lose an
  * injected event when a kick is outstanding, 5 (`keepvector`) keep a requested
  * interrupt across an INIT, and 6 (`nearflush`) flush only one other vCPU after a
- * change of the nested table; the guest has to name all three. All are 0 or
- * absent unless the build sets them, and none has a MASK bit.
+ * change of the nested table. The guest has to name 4 and 5; it names 6 on the
+ * replay, but passed on VMware nested SVM (lab/README.md). All are 0 or absent
+ * unless the build sets them, and none has a MASK bit.
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,

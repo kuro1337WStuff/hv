@@ -456,8 +456,9 @@ rem                   stays requested. The guest must name it: INIT,
 rem                   CASE=OLD-VECTOR.
 rem   nearflush       a negative image of the table protocol, with smp-stress
 rem                   only (HV_FAULT_SMP=6): after a change only one other vCPU
-rem                   flushes. With three or more vCPUs the guest must name it:
-rem                   TOUCH, CASE=OLD-TRANSLATION.
+rem                   flushes. With three or more vCPUs the guest names it on
+rem                   the replay: TOUCH, CASE=OLD-TRANSLATION. On VMware
+rem                   nested SVM it passed (lab\README.md).
 rem   tsc-probe, tsc-probe-negative
 rem                   a fixture image, not a board to run an operating system
 rem                   on: the one vCPU starts in tsc_probe_guest.asm, which
