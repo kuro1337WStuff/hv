@@ -691,7 +691,10 @@ static inline int stock_event_soft_interrupt(StockEvents *e, uint8_t *vmcb, unsi
  * vector is armed in V_IRQ; rule 2 injects it at the first later entry at
  * which nothing holds it back, at the earliest the one after the next exit.
  * All three are delays, not losses, and one forced exit need not end any of
- * them: a sender that needs a bound cannot get it from one kick.
+ * them: a sender that needs a bound cannot get it from one kick. With
+ * HV_FORCED_EXIT the run loop bounds them: stock_event_hand_back() leaves no
+ * vector armed that another one could wait for, and stock_event_nmi_waits()
+ * says when the board has to look again for an NMI.
  * Also records whether this entry intercepts #DB (VMCB 008h bit 1), which
  * the caller must have settled by now; stock_event_exited() needs it to
  * recognise the #DB of an INT1.
@@ -755,6 +758,57 @@ static inline const char *stock_event_enter(StockEvents *e, uint8_t *vmcb, Stock
     STOCK_EVT(uint32_t,StockEvtCrIntercepts)=cr;
     return 0;
 }
+
+#if HV_FORCED_EXIT
+/** After stock_event_enter(): whether an NMI still waits and this entry may
+ * bring no exit for it. An entry that intercepts IRET does: the NMI waits for
+ * that IRET. The window of rule 3 is no answer for an NMI. It opens only with
+ * RFLAGS.IF set (APM vol. 2 §15.21.4, physical p. 1019), which an NMI does not
+ * ask for (§8.1.4, p. 708), and the handler of an event injected at this entry
+ * may run with IF clear. So this holds
+ *  - behind an intercepted IRET that has not retired yet (no vNMI);
+ *  - behind an injected event, with vNMI as well;
+ *  - in an interrupt shadow (no vNMI).
+ * The next exit of any kind ends each of these waits, unless it cut the
+ * event's delivery or the IRET has still not retired: then this holds again.
+ * Only a caller that can make an exit has a use for it (HV_FORCED_EXIT).
+ * Pure query. */
+static inline int stock_event_nmi_waits(const StockEvents *e, uint8_t *vmcb)
+{
+    return e->nmi_pending && !(STOCK_EVT(uint32_t,StockEvtIntercepts3)&StockEvtIretIntercept);
+}
+
+/** Between #VMEXIT and the next entry: whether an NMI waits that the guest may
+ * take. It ends a HLT, whatever RFLAGS.IF says (APM vol. 3, 24594 Rev. 3.39,
+ * HLT, physical p. 1714), but not while the handler of an earlier NMI runs
+ * (vol. 2 §8.1.4, p. 708). V_NMI can still be set at a HLT that executed in an
+ * interrupt shadow, which holds a virtual NMI back (§15.21.10, p. 1022). Pure
+ * query. */
+static inline int stock_event_nmi_due(const StockEvents *e, uint8_t *vmcb, const StockXapic *apic)
+{
+    return (apic->nmi || e->nmi_pending || (STOCK_EVT(uint32_t,StockEvtIntCtl)&StockEvtVNmi)) && !e->nmi_blocked;
+}
+
+/** After stock_event_exited(), before anything reads or changes the xAPIC: a
+ * vector armed in V_IRQ that the guest has not taken goes back from ISR to
+ * IRR, where a request belongs until the processor takes it (APM vol. 2
+ * §16.6.3, physical p. 1141). V_IRQ still set in the VMCB says that it was not
+ * taken (§15.21.4, p. 1019). The next stock_event_enter() then chooses among
+ * all requests, so that one of a higher class does not wait behind it, and the
+ * guest does not read it as in service. A second request of the same vector
+ * that comes now is one with it, as for any request not yet taken. Its IRR bit
+ * is clear here: the acceptance cleared it, and only the board sets it.
+ * @return Null, or a terminal stop name when the vector is not in service. */
+static inline const char *stock_event_hand_back(StockEvents *e, uint8_t *vmcb, StockXapic *apic)
+{
+    const uint32_t ctl=STOCK_EVT(uint32_t,StockEvtIntCtl);
+    if (!e->armed || !(ctl&StockEvtVIrq)) return 0;
+    if (!stock_apic_requeue(apic,STOCK_EVT(uint8_t,StockEvtIntVector))) return "INTERRUPT REQUEUE";
+    STOCK_EVT(uint32_t,StockEvtIntCtl)=ctl&~(uint32_t)(StockEvtVIrq|StockEvtVPrio);
+    e->armed=0;
+    return 0;
+}
+#endif
 
 /** Dispatch the two exits this file requests. 64h (VINTR, APM §15.13.5):
  * the guest reached an interruptible boundary; the vector-less request is

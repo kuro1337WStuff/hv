@@ -350,6 +350,14 @@ static int check_arm(void)
     CHECK(s.early == 1);
     CHECK(s.maxlate == 300);
 
+    /* 9a: that interrupt was an earlier count's, and the count written for the
+     * deadline still runs: without a deadline it is stopped, once */
+    w = f.writes;
+    stock_fexit_arm(&s, 0, epoch);
+    CHECK(f.writes == w + 1 && f.last_offset == 0x380 && f.last_value == 0);
+    stock_fexit_disarm(&s);
+    CHECK(f.writes == w + 1);
+
     /* 10: fired with nothing armed: no deadline, so no lateness */
     stock_fexit_sampled(&s, 9999999);
     hit = stock_fexit_fired(&s, 9999999);

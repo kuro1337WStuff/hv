@@ -22,7 +22,8 @@ so the check also holds the name to the contents. For each image:
   components, and in no other image. `disk-lost` and `dxe-core-changed` have
   no string of their own;
 - the `HV:FEXIT:` lines and the stop names of the forced exit belong to the
-  build word `+forced-exit` (FAMILIES, FORCED). Two of the names may also be
+  build word `+forced-exit` (FAMILIES, FORCED); of the lines, those of a sound
+  run also need `boot` or `counters`. Two of the names may also be
   in an image with bring-up, whose own code uses them (FORCED_OR_SMP,
   with HV_STOCK_SMP = 2 also FORCED_OR_SMP2);
 - the `HV:TSCP:` families belong to the build words `tsc-probe` and
@@ -136,7 +137,16 @@ FAMILIES = (
     ('HV:TSCP:DONE:*', ALWAYS, 'probe'),
     ('HV:TSCP:TRAP:*', ALWAYS, 'probe'),
     ('HV:TSCP:SMP:*', ALWAYS, 'probe-smp'),
-    ('HV:FEXIT:*', ALWAYS, 'forced-exit'),    # the forced exit's lines (stock_uefi.h)
+    ('HV:FEXIT:SETUP:*', 'boot', 'forced-exit'),    # the forced exit's lines (stock_uefi.h)
+    ('HV:FEXIT:ON:X2=', 'boot', 'forced-exit'),
+    ('HV:FEXIT:N=', 'counters', 'forced-exit'),
+    ('HV:FEXIT:SAMERIP=', 'counters', 'forced-exit'),
+    ('HV:FEXIT:TOTAL:EXITS=', 'counters', 'forced-exit'),
+    ('HV:FEXIT:SAMERIP:NOW=', ALWAYS, 'forced-exit'),   # these five say that something is wrong
+    ('HV:FEXIT:LOST:NOW=', ALWAYS, 'forced-exit'),
+    ('HV:FEXIT:TEST:PASSES=', ALWAYS, 'forced-exit'),
+    ('HV:FEXIT:STRAY:VECTOR=', ALWAYS, 'forced-exit'),
+    ('HV:FEXIT:GATE:VECTOR=', ALWAYS, 'forced-exit'),
     ('HV:FEVT:*', ALWAYS, 'fexit-guest'),     # the forced-exit guest's lines (fexit_fixture.h)
     ('HV:SHADOW:*', 'npt', None),
     ('HV:PEIBA=', 'npt', None),
@@ -447,7 +457,8 @@ MATRIX = (*([base] for base in PRESETS),
           ['debug', '+smp'], ['release', '+smp'], ['release', '+boot', '+smp'],
           *([base, probe] for base in PRESETS for probe in PROBES),
           *(['debug', probe, '+smp'] for probe in TSC_PROBES), ['release', '+smp', 'tsc-probe'],
-          *([base, '+forced-exit'] for base in PRESETS),
+          *([base, '+forced-exit'] for base in PRESETS), ['release', '+counters', '+forced-exit'],
+          ['release', '+boot', '+forced-exit'],
           *(['release', probe, '+forced-exit'] for probe in PROBES), ['release', '+smp', '+forced-exit'],
           # HV_STOCK_SMP = 2: they link only with the run loop's StockSmpRunAp.
           ['debug', '+smp2'], ['release', '+smp2'],
@@ -921,8 +932,14 @@ class Rules(unittest.TestCase):
                 self.assertTrue(check(image_of(config, extra=[text]), config), (words, text))
         for base in PRESETS:
             forced = config_of_words([base, '+forced-exit'])
-            for text in ('HV:FEXIT:*', *FORCED):
+            for text in ('HV:FEXIT:LOST:NOW=', 'HV:FEXIT:GATE:VECTOR=', *FORCED):
                 self.assertTrue(check(image_of(forced, without=[text]), forced), (base, text))
+        # The lines of a sound run belong to a component each: there with it, absent without it.
+        for text, owner in (('HV:FEXIT:SETUP:*', 'boot'), ('HV:FEXIT:ON:X2=', 'boot'), ('HV:FEXIT:N=', 'counters'),
+                            ('HV:FEXIT:SAMERIP=', 'counters'), ('HV:FEXIT:TOTAL:EXITS=', 'counters')):
+            on, off = config_of_words(['release', f'+{owner}', '+forced-exit']), config_of_words(['release', '+forced-exit'])
+            self.assertTrue(check(image_of(on, without=[text]), on), text)
+            self.assertTrue(check(image_of(off, extra=[text.replace('*', 'APIC')]), off), text)
         # Bring-up has two of the names itself: allowed there, and only those two.
         for words in (['release', '+smp'], ['debug', '+smp'], ['release', '+smp', 'tsc-probe']):
             smp = config_of_words(words)
