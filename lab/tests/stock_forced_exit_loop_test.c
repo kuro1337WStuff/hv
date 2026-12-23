@@ -11,6 +11,8 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_FORCED_EXIT=1 /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_forced_exit_loop_test.c */
+static void taken(void);
+#define STOCK_BOARD_TAKEN(board) ((void)(board), taken())
 #include "stock_vcpu_harness.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n%s",__LINE__,#e,harness_serial); return 1; } } while (0)
@@ -26,6 +28,10 @@ static _Alignas(4096) UINT8 vmcb_page[EFI_PAGE_SIZE];
 static StockBoard board;
 static StockCpu cpu;
 static StockVcpu vcpu;
+
+/* Every take of the board lock, and those with host RFLAGS.IF still 1. */
+static unsigned takes, takes_if;
+static void taken(void) { ++takes; takes_if+=harness_if!=0; }
 
 static struct {
     unsigned host_if, writes;
@@ -48,7 +54,7 @@ static void seen(unsigned n)
  * armed for TIMER_NS. Returns 0 on success. */
 static int cold(void)
 {
-    memset(entry,0,sizeof entry); harness_serial[0]=0; harness_xcr0=7;
+    memset(entry,0,sizeof entry); harness_serial[0]=0; harness_xcr0=7; takes=takes_if=0;
     if (harness_arena_cold(vmcb_page,arena)) return 1;
     stock_cpu_bind_first(&cpu,arena,HarnessXstateBytes,harness_xcr0);
     stock_vcpu_cold_first(&vcpu,arena);
@@ -172,6 +178,8 @@ static int check_interrupt(void)
     CHECK(entry[1].host_if==1);
     CHECK(harness_if==0);
     CHECK(harness_stis==2);
+    /* before the lock is taken: at the start of the run and behind each entry */
+    CHECK(takes==3 && !takes_if);
     /* and 0 already when the window is opened for the exit */
     CHECK(harness_apic.windows==1 && harness_apic.open_if==0);
     /* armed once before the first entry, for the edge 1 ms after the board's
@@ -327,7 +335,7 @@ static int check_stops(void)
     CHECK(stop && !strcmp(stop,"CPU ENTRY REFUSED"));
     CHECK(harness_entries==1);
     CHECK(harness_stis==2);
-    CHECK(harness_if==0);
+    CHECK(harness_if==0 && !takes_if);
     harness_xcr0=7;
     return 0;
 }
@@ -557,6 +565,46 @@ static int check_snapshot(void)
     return 0;
 }
 
+/* At a board time of 1 s. Near its start the board's epoch and its last clock
+ * sample hardly differ, so a line that is timed against the wrong one of the
+ * two looks right there. */
+static void after_a_second(UINT8 *vmcb, UINT64 *frame) { establish(vmcb,frame); harness_clock+=10000000; }
+static void nmi_after_a_second(UINT8 *vmcb, UINT64 *frame)
+{
+    (void)frame;
+    harness_clock+=10000000; vcpu.apic.nmi=1; FIELD(UINT64,Rax)=0;
+}
+static UINT64 clock_at_total;
+static void note_total(const char *s) { if (!strcmp(s,"HV:FEXIT:TOTAL:EXITS=")) clock_at_total=harness_clock; }
+/* The line takes 2 ms; what was late before it does not count here. */
+static void only_the_print(const char *s)
+{
+    if (!strcmp(s,"HV:FEXIT:SAMERIP:NOW=")) { cpu.fexit.maxlate=0; harness_clock+=20000; }
+}
+static int check_late_board(void)
+{
+    /* the lines of a run that goes on carry the board's time */
+    static const HarnessExit session[]={ {0x72,0,0,2,after_a_second}, {0x72,0,0,2,retire} };
+    CHECK(!cold());
+    harness_on_uart=note_total;
+    run(session,2);
+    harness_on_uart=NULL;
+    char time[40];
+    snprintf(time,sizeof time,":TIME=%016llX\r\n",(unsigned long long)(clock_at_total-board.clock.epoch)*100);
+    CHECK(clock_at_total-board.clock.epoch>10000000 && strstr(harness_serial,time));
+
+    /* an edge that falls due while SAMERIP:NOW goes out is not late by the print */
+    static const HarnessExit same[]={ {0x72,0,0,2,nmi_after_a_second}, {0x60,0,0,0,dropped} };
+    CHECK(!cold());
+    vcpu.apic.lvt=(uint32_t)TimerVector|(uint32_t)StockApicPeriodic;
+    harness_on_uart=only_the_print;
+    run(same,2);
+    harness_on_uart=NULL;
+    CHECK(strstr(harness_serial,"HV:FEXIT:SAMERIP:NOW=0000000000000001:EVENT=0000000080000202:"));
+    CHECK(cpu.fexit.maxlate<200000);
+    return 0;
+}
+
 static int check_halt(void)
 {
     static const HarnessExit script[]={ {0x78,0,0,1,halt} };
@@ -646,7 +694,7 @@ int main(void)
 {
     if (check_start_and_end() || check_interrupt() || check_missed_exit() || check_rtc() || check_unchanged_state() ||
         check_eoi_and_lines() || check_cut_delivery() || check_step() || check_same_rip() || check_unreturned() ||
-        check_stops() || check_snapshot() || check_halt() || check_lost()) return 1;
+        check_stops() || check_snapshot() || check_late_board() || check_halt() || check_lost()) return 1;
     CHECK(harness_poison_kept(arena));
     puts("stock forced exit loop: PASS");
     return 0;

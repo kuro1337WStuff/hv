@@ -29,13 +29,14 @@ static StockCpu cpu;
 static StockVcpu vcpu;
 
 #define ALL(what) stock_fevt.n[StockFevtAll][StockFevtCnt##what]
-static struct { UINT64 rip, flags, eventinj, intctl, held, clock; } entry[32];
+static struct { UINT64 rip, flags, eventinj, intctl, held, clock, armed; } entry[32];
 static void seen(unsigned n)
 {
     UINT8 *vmcb=vcpu.vmcb;
     if (n>=32) return;
     entry[n].rip=FIELD(UINT64,Rip); entry[n].flags=FIELD(UINT64,Flags); entry[n].eventinj=FIELD(UINT64,EventInj);
     entry[n].intctl=FIELD(UINT64,IntControl); entry[n].held=ALL(Held); entry[n].clock=harness_clock;
+    entry[n].armed=cpu.fexit.armed;
 }
 
 /** A cold board whose guest has armed its one-shot (vector 42h, TIMER_NS). */
@@ -112,6 +113,12 @@ static int check_dead(void)
     return 0;
 }
 
+/* A second passes, and the platform posts no interrupt of the board's timer. */
+static void begin_after_a_second(UINT8 *vmcb, UINT64 *frame)
+{
+    begin_inject(vmcb,frame);
+    harness_clock+=10000000; harness_apic.lost=1;
+}
 static int check_hold(void)
 {
     /* the entry behind the interrupted INT is the held one: the vector is requested */
@@ -132,6 +139,16 @@ static int check_hold(void)
     CHECK(harness_entries==4 && !entry[3].held);
     CHECK(entry[3].clock-board.clock.epoch>=TIMER_NS/100+STOCK_FEVT_HOLD_UNITS);
     CHECK(entry[3].clock-board.clock.epoch<TIMER_NS/100+STOCK_FEVT_HOLD_UNITS+1000);
+
+    /* the same at a board time of 1 s, where the board's epoch and its last
+     * clock sample are far apart */
+    static const HarnessExit later[]={ {0x81,0,0,3,begin_after_a_second}, {0x81,0,0,3,stall}, {0x81,0,0,3,stranger} };
+    CHECK(!cold());
+    vcpu.apic.lvt=(uint32_t)StockFevtTimerVector|(uint32_t)StockApicPeriodic;
+    run(later,3);
+    CHECK(harness_entries==4 && !entry[3].held && entry[3].armed>UINT64_C(1000000000));
+    CHECK(entry[3].clock-board.clock.epoch>=entry[3].armed/100+STOCK_FEVT_HOLD_UNITS);
+    CHECK(entry[3].clock-board.clock.epoch<entry[3].armed/100+STOCK_FEVT_HOLD_UNITS+1000);
 
     /* an injected #UD (an unknown command) on a held entry that ends with 60h:
      * met when the vector was requested before the entry, else not */

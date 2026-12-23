@@ -2138,7 +2138,7 @@ static const char *run_standalone_l2(void *reservation)
     if (reason) return reason;
 #endif
 #if HV_FEXIT_EVENTS
-    /* build.cmd ... fexit-events[-negative]: the audited cold board starts in
+    /* build.cmd ... fexit-events[-negative|-lost]: the audited cold board starts in
      * the forced-exit guest (fexit_fixture.h). */
     reason=event_fixture_cold(v->vmcb,arena,FxStart,(UINTN)(FxEnd-FxStart),FxGates,(UINTN)(FxGatesEnd-FxGates),EF_MODE_RUN);
     if (reason) return reason;
