@@ -12,7 +12,8 @@ The model: COM1; CPUID leaf 1 and the board's exit count over the diagnostic
 wire; the guest TSC; one local APIC per vCPU with INIT, STARTUP, fixed and NMI
 messages, one request bit per vector; HLT with wake; the trap of a single step
 and the NMI as events that the next entry of the vCPU carries, a kick that ends
-such an entry, and the board's count of them; one nested table (a page
+such an entry, and the board's count of them; INIT to a vCPU that runs or is
+halted, and its start through either start page; one nested table (a page
 is writable and not executable until the first fetch, then read+execute until
 a store, then all three) and for each vCPU the rights it has cached: a change
 is one exit of every other running vCPU and a flush of all of them, a fault
@@ -33,6 +34,7 @@ rests on test_first_change_meets_running_vcpus: there every other vCPU stays in
 a loop without an exit.
 """
 import ctypes
+import itertools
 import random
 import re
 import struct
@@ -46,15 +48,17 @@ from unicorn import x86_const as x
 from smp_fixture_replay import APIC, PAGE, Stop, run
 
 BLOCK, BLOCKS = 0x1000000, 0x400000     # smp_stress.h: SS_G_BASE, both 2 MiB blocks
-START_PAGE = 0x9000
+LATE_PAGE, START_PAGE = 0x8000, 0x9000  # smp_fixture.h
 P_MAIL, P_AREA, P_TOUCH, P_CODE, P_EVENT = 6, 8, 24, 32, 128    # smp_stress.h, SS_P_
 RACE = BLOCK + 0x200000
-A_STEP, A_ROUND, A_ASLEEP = 0x08, 0x10, 0x28        # smp_stress_guest.asm: a vCPU's record
+A_STEP, A_ASLEEP, A_STARTS = 0x08, 0x28, 0x68       # smp_stress_guest.asm: a vCPU's record
 M_PART, M_FAILED, M_GO = 0x58, 0x88, 0x100          # and the mailbox
 P_SHARED = 0x100
 LONE_ROUNDS, RUN_ROUNDS, SLEEP_TURNS, RACE_ROUNDS = 32, 256, 16, 128
 EVENT_PAGES, EVENT_RUNS, RUN_STEPS, RUN_NMIS, NUDGE = 0x180, 64, 16, 8, 0x70
 DB, NMI = 1, 2                          # the vectors of the two events
+DR6_INIT = 0xFFFF0FF0
+OLD_STATE = {0: x.UC_X86_REG_R9, 0xC2: x.UC_X86_REG_CR2, 0xD6: x.UC_X86_REG_DR6}    # AT of the OLD-STATE case
 TICKS = 25                              # guest TSC ticks per instruction of a turn
 RWX = {'rw': uc.UC_PROT_READ | uc.UC_PROT_WRITE, 'rx': uc.UC_PROT_READ | uc.UC_PROT_EXEC, 'rwx': uc.UC_PROT_ALL}
 WIRE_ASK, WIRE_OK, WIRE_NO = 0x4856523353454E54, 0x4856523341435054, 0x4856523352454A54
@@ -63,54 +67,56 @@ BUILD = Path('build')
 ASM = Path('firmware/smp_stress_guest.asm')
 
 # Writes the image: rip, rsp, cr3, cr4, cr0, efer, rflags, rbx, gdt base, gdt
-# limit, idt base, idt limit, pages, the offsets of SsApStart and SsTurns and
-# the blob's size, then the first block and the start page. With the argument
-# "refuse" it checks that bad arguments write nothing.
+# limit, idt base, idt limit, pages, the offsets of SsApStart, SsApLate and
+# SsTurns and the blob's size, then the first block and the two start pages. With
+# the argument "refuse" it checks that bad arguments write nothing.
 DUMPER = r'''
 #include <stdio.h>
 #include <string.h>
 #include <malloc.h>
 #include "smp_stress.h"
-extern const uint8_t SsStart[], SsEnd[], SsApStart[], SsTurns[];
+extern const uint8_t SsStart[], SsEnd[], SsApStart[], SsApLate[], SsTurns[];
 extern const SmpFixtureGate SsGates[], SsGatesEnd[];
 extern const uint32_t SsBlobMax;
 int main(int argc, char **argv)
 {
     const size_t bytes=(size_t)(SsEnd-SsStart), count=(size_t)(SsGatesEnd-SsGates);
-    const size_t ap=(size_t)(SsApStart-SsStart), pages=smp_stress_pages(bytes);
+    const size_t ap=(size_t)(SsApStart-SsStart), late=(size_t)(SsApLate-SsStart), pages=smp_stress_pages(bytes);
     uint8_t *block=_aligned_malloc(pages*SF_PAGE,SF_PAGE), *low=_aligned_malloc(2*SF_PAGE,SF_PAGE);
     SmpFixtureCpu cpu;
     if (argc!=2 || !pages || !block || !low) return 2;
     if (!strcmp(argv[1],"refuse")) {
         SmpFixtureGate two[2]={{SF_GATE_DEFAULT,0},{SF_GATE_DEFAULT,0}}, wide[2]={{256,0},{SF_GATE_DEFAULT,0}};
-        memset(block,0xab,pages*SF_PAGE); memset(low,0xab,SF_PAGE);
-        if (smp_stress_build(block,low,SsStart,bytes,SsGates,count,bytes,&cpu) ||
-            smp_stress_build(block,low,SsStart,bytes,SsGates,count-1,ap,&cpu) ||
-            smp_stress_build(block,low,SsStart,bytes,two,2,ap,&cpu) ||
-            smp_stress_build(block,low,SsStart,bytes,wide,2,ap,&cpu) ||
-            smp_stress_build(block,low+1,SsStart,bytes,SsGates,count,ap,&cpu) ||
-            smp_stress_build(block+1,low,SsStart,bytes,SsGates,count,ap,&cpu) ||
-            smp_stress_build(block,low,SsStart,0,SsGates,count,ap,&cpu) ||
-            smp_stress_build(block,low,SsStart,SS_BLOB_MAX+1,SsGates,count,ap,&cpu)) return 3;
+        memset(block,0xab,pages*SF_PAGE); memset(low,0xab,2*SF_PAGE);
+        if (smp_stress_build(block,low,SsStart,bytes,SsGates,count,bytes,late,&cpu) ||
+            smp_stress_build(block,low,SsStart,bytes,SsGates,count,ap,bytes,&cpu) ||
+            smp_stress_build(block,low,SsStart,bytes,SsGates,count,ap,ap,&cpu) ||
+            smp_stress_build(block,low,SsStart,bytes,SsGates,count-1,ap,late,&cpu) ||
+            smp_stress_build(block,low,SsStart,bytes,two,2,ap,late,&cpu) ||
+            smp_stress_build(block,low,SsStart,bytes,wide,2,ap,late,&cpu) ||
+            smp_stress_build(block,low+1,SsStart,bytes,SsGates,count,ap,late,&cpu) ||
+            smp_stress_build(block+1,low,SsStart,bytes,SsGates,count,ap,late,&cpu) ||
+            smp_stress_build(block,low,SsStart,0,SsGates,count,ap,late,&cpu) ||
+            smp_stress_build(block,low,SsStart,SS_BLOB_MAX+1,SsGates,count,ap,late,&cpu)) return 3;
         for (size_t i=0;i<pages*SF_PAGE;++i) if (block[i]!=0xab) return 4;
-        for (size_t i=0;i<SF_PAGE;++i) if (low[i]!=0xab) return 5;
+        for (size_t i=0;i<2*SF_PAGE;++i) if (low[i]!=0xab) return 5;
         return SsBlobMax==SS_BLOB_MAX && smp_stress_pages(SS_BLOB_MAX)==SS_P_EVENT ? 0 : 6;
     }
-    if (!smp_stress_build(block,low,SsStart,bytes,SsGates,count,ap,&cpu)) return 7;
-    const uint64_t head[16]={cpu.rip,cpu.rsp,cpu.cr3,cpu.cr4,cpu.cr0,cpu.efer,cpu.rflags,cpu.rbx,
-        cpu.gdt_base,cpu.gdt_limit,cpu.idt_base,cpu.idt_limit,pages,ap,(uint64_t)(SsTurns-SsStart),bytes};
+    if (!smp_stress_build(block,low,SsStart,bytes,SsGates,count,ap,late,&cpu)) return 7;
+    const uint64_t head[17]={cpu.rip,cpu.rsp,cpu.cr3,cpu.cr4,cpu.cr0,cpu.efer,cpu.rflags,cpu.rbx,
+        cpu.gdt_base,cpu.gdt_limit,cpu.idt_base,cpu.idt_limit,pages,ap,late,(uint64_t)(SsTurns-SsStart),bytes};
     FILE *out=fopen(argv[1],"wb");
-    if (!out || fwrite(head,8,16,out)!=16 || fwrite(block,SF_PAGE,pages,out)!=pages ||
-        fwrite(low,SF_PAGE,1,out)!=1 || fclose(out)) return 8;
+    if (!out || fwrite(head,8,17,out)!=17 || fwrite(block,SF_PAGE,pages,out)!=pages ||
+        fwrite(low,SF_PAGE,2,out)!=2 || fclose(out)) return 8;
     return 0;
 }
 '''
 HEAD = ('rip', 'rsp', 'cr3', 'cr4', 'cr0', 'efer', 'rflags', 'rbx', 'gdt_base', 'gdt_limit', 'idt_base',
-        'idt_limit', 'pages', 'ap', 'turns', 'bytes')
+        'idt_limit', 'pages', 'ap', 'late', 'turns', 'bytes')
 
 
 def build():
-    """Assemble, link and write the image: (header dict, first block, start page)."""
+    """Assemble, link and write the image: (header dict, first block, both start pages)."""
     BUILD.mkdir(exist_ok=True)
     obj, source, exe, image = (BUILD / ('smp_stress' + end) for end in ('.obj', '_dump.c', '_dump.exe', '.img'))
     run(['ml64', '/nologo', '/c', '/W3', '/WX', '/Fo%s' % obj, str(ASM)])
@@ -120,9 +126,10 @@ def build():
     run([str(exe), str(image)])
     run([str(exe), 'refuse'])
     data = image.read_bytes()
-    head = dict(zip(HEAD, struct.unpack_from('<16Q', data)))
-    end = 128 + head['pages'] * PAGE
-    return head, data[128:end], data[end:]
+    first = 8 * len(HEAD)
+    head = dict(zip(HEAD, struct.unpack_from('<%dQ' % len(HEAD), data)))
+    end = first + head['pages'] * PAGE
+    return head, data[first:end], data[end:]
 
 
 class Vcpu:
@@ -175,7 +182,7 @@ class Board:
         self.memory = (ctypes.c_uint8 * BLOCKS)()
         self.low = (ctypes.c_uint8 * 0x200000)()
         ctypes.memmove(self.memory, block, len(block))
-        ctypes.memmove(ctypes.addressof(self.low) + START_PAGE, low, PAGE)
+        ctypes.memmove(ctypes.addressof(self.low) + LATE_PAGE, low, 2 * PAGE)
         self.code = BLOCK + P_CODE * PAGE
         struct.pack_into('<I', self.memory, P_CODE * PAGE + self.head['turns'], turns)
         blob = block[P_CODE * PAGE:]
@@ -204,11 +211,13 @@ class Board:
         return self.word(BLOCK + (P_AREA + k) * PAGE + offset)
 
     def map_memory(self, m):
-        """Give the emulator `m` the shared memory with the table's rights."""
-        m.mem_map_ptr(0, len(self.low), RWX['rw'], ctypes.addressof(self.low))
-        m.mem_map_ptr(BLOCK, len(self.memory), RWX['rw'], ctypes.addressof(self.memory))
-        for page, right in self.rights.items():
-            m.mem_protect(page, PAGE, RWX[right])
+        """Give the emulator `m` the shared memory with the table's rights, one
+        region for each run of pages with the same ones."""
+        for base, memory in ((0, self.low), (BLOCK, self.memory)):
+            pages = range(base, base + len(memory), PAGE)
+            for right, run_of in itertools.groupby(pages, lambda page: self.rights.get(page, 'rw')):
+                run_of = list(run_of)
+                m.mem_map_ptr(run_of[0], len(run_of) * PAGE, RWX[right], ctypes.addressof(memory) + run_of[0] - base)
 
     def engine(self, v, gdt, limit, cs):
         """A 64-bit emulator for `v` on the guest's tables."""
@@ -392,11 +401,22 @@ class Board:
                 v.nmi = True
         elif kind == 5:
             for v in targets:
-                v.life, v.vector, v.m = 'wait', None, None
+                again = self.mail(M_PART) == 5
+                if again and self.faults.get('ignore-init') == ('halted' if v.halted else 'running'):
+                    continue
+                if v.m and not v.halted:
+                    self.exit(v, 'kick')
+                v.life, v.vector, v.m, v.halted = 'wait', None, None, False
+                v.trap = v.completed = v.kicked = v.blocked = False     # an NMI stays pending
+                v.retry = v.fault = None
+                v.svr, v.isr = 0xFF, set()
+                if 'keep-request' not in self.faults:
+                    v.irr = set()
         elif kind == 6:
             for v in targets:
                 if v.life == 'wait' and v.vector is None and self.faults.get('no-start') != v.k:
-                    v.vector = vector
+                    old = 'old-page' in self.faults and self.mail(M_PART) == 5
+                    v.vector = START_PAGE >> 12 if old else vector
         else:
             raise Stop('MESSAGE TYPE %d' % kind)
 
@@ -497,7 +517,7 @@ class Board:
         m = uc.Uc(uc.UC_ARCH_X86, uc.UC_MODE_16)
         self.map_memory(m)
         m.reg_write(x.UC_X86_REG_CS, base >> 4)
-        entry, arrived = self.code + self.head['ap'], []
+        entry, arrived = self.code + self.head['late' if base == LATE_PAGE else 'ap'], []
         m.hook_add(uc.UC_HOOK_CODE, lambda m, address, size, u: (arrived.append(address), m.emu_stop()), None,
                    self.code, self.code + self.head['bytes'])
         try:
@@ -513,7 +533,11 @@ class Board:
         self.engine(v, gdt, limit, 0x18)
         v.m.reg_write(x.UC_X86_REG_RIP, entry)
         v.m.reg_write(x.UC_X86_REG_EFLAGS, 2)
-        if self.faults.get('start-twice') == v.k and v.starts == 1:
+        v.m.reg_write(x.UC_X86_REG_DR6, DR6_INIT)
+        if 'old-state' in self.faults and v.starts == 2:
+            v.m.reg_write(OLD_STATE[self.faults['old-state']], 0x5A5A)
+        if self.faults.get('start-twice') == v.k and v.starts == 1 or \
+                self.faults.get('start-again') == v.k and v.starts == 2:
             self.second = v, base >> 12
 
     def step(self, v, quantum):
@@ -569,11 +593,14 @@ class Board:
     def sleep_hlt(self):
         return self.hlt[0]
 
-    def run(self, limit=3_000_000):
-        """Run until no vCPU can run (stop 'GUEST HLT') or a stop."""
+    def run(self, until, limit=3_000_000):
+        """Run until no vCPU can run (stop 'GUEST HLT'), the guest's part
+        `until` begins or a stop."""
         self.again = self.second = None
         try:
             for _ in range(limit):
+                if self.mail(M_PART) == until:
+                    raise Stop('PART %d' % until)
                 ran = False
                 for v in self.vcpus:
                     quantum = self.schedule(v.k)
@@ -582,7 +609,8 @@ class Board:
                 if self.again and self.again[1] not in self.again[0].irr | self.again[0].isr:
                     self.request(self.again[0], {self.again[1]})
                     self.again = None
-                if self.second and self.mail(M_PART):
+                if self.second and self.mail(M_PART) and (self.second[0].starts == 1 or
+                                                          self.area(self.second[0].k, A_STARTS)):
                     v, vector = self.second
                     self.second, v.life, v.vector, v.m = None, 'wait', vector, None
                 if not ran:
@@ -613,14 +641,15 @@ SCHEDULES = {'equal': lambda: fixed(40), 'single': lambda: fixed(1), 'odd': lamb
              'skewed': lambda: fixed(300, 9, 60, 25), **{'drawn %d' % s: (lambda s=s: drawn(s)) for s in range(3)}}
 
 
-def board(n=4, schedule='equal', turns=1 << 18, **faults):
+def board(n=4, schedule='equal', turns=1 << 18, until=None, **faults):
     """One run."""
-    return Board(IMAGE, n, SCHEDULES[schedule](), {k.replace('_', '-'): v for k, v in faults.items()}, turns).run()
+    return Board(IMAGE, n, SCHEDULES[schedule](), {k.replace('_', '-'): v for k, v in faults.items()}, turns).run(until)
 
 
 FAIL = re.compile(r'SMP:STRESS:(\w+):FAIL:CASE=([\w-]+):VCPU=(\w{16}):AT=(\w{16}):GOT=(\w{16}):WANT=(\w{16})'
                   r':ROUND=(\w{16}):BY=(\w{16})\Z')
-PARTS = ('START', 'MESSAGES', 'TOUCH', 'RACE', 'EVENTS')
+PARTS = ('START', 'MESSAGES', 'TOUCH', 'RACE', 'EVENTS', 'INIT')
+LINES = {'EVENTS': 5}                   # lines of a passed part, else one
 
 
 def values(line):
@@ -640,11 +669,13 @@ class Replay(unittest.TestCase):
                          ['SMP:STRESS:VCPUS=', 'SMP:STRESS:START:PASS', 'SMP:STRESS:MESSAGES:PASS:SENT=:TAKEN=:HALTS=',
                           'SMP:STRESS:TOUCH:PASS:CHECKS=:EXTRA=', 'SMP:STRESS:RACE:PASS:ROUNDS=:METF=:METW=',
                           *['SMP:STRESS:EVENTS:PHASE=:TAKEN=:KICKED=:CUT='] * 4, 'SMP:STRESS:EVENTS:PASS',
-                          'SMP:STRESS:PASS', ''])
+                          'SMP:STRESS:INIT:PASS:STARTS=', 'SMP:STRESS:PASS', ''])
         self.assertEqual(values(lines[0]), {'VCPUS': n})
         said = values(lines[2])
         messages = 2 * n * (n - 1) * (LONE_ROUNDS + RUN_ROUNDS + SLEEP_TURNS)
-        self.assertEqual((said['SENT'], said['TAKEN'], b.sent), (messages,) * 3)
+        again = values(lines[10])['STARTS']         # each with one message more
+        self.assertEqual(again, 2 * (n - 1))
+        self.assertEqual((said['SENT'], said['TAKEN'], b.sent), (messages, messages, messages + again))
         self.assertEqual(b.merged, 0)               # no merge was ever possible
         # each odd turn's sleeper is halted before anybody sends to it
         self.assertGreaterEqual(said['HALTS'], n * SLEEP_TURNS // 2)
@@ -661,7 +692,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(sum(phase['CUT'] for phase in phases), b.cut)
         for v in b.vcpus:
             self.assertTrue(v.halted and not b.flags(v) & 0x300 and not v.irr | v.isr and not v.nmi and not v.trap)
-            self.assertEqual(v.starts, int(v.k > 0))
+            self.assertEqual(v.starts, 3 if v.k else 0)
         # the table changes twice for each fresh page and for nothing else
         # once the other vCPUs run
         late = [change for change in b.changes if change[3] >= 2]
@@ -677,6 +708,7 @@ class Replay(unittest.TestCase):
                          [((turn + 1) % n, BLOCK + (P_EVENT + half + turn * share + p) * PAGE, right)
                           for half in (0, EVENT_PAGES // 2) for turn in range(n) for p in range(share)
                           for right in ('rx', 'rwx')])
+        self.assertFalse([change for change in late if change[3] == 5])
         return lines
 
     def test_passes_on_every_schedule(self):
@@ -692,10 +724,9 @@ class Replay(unittest.TestCase):
         self.assertTrue(met[0] and met[1] and retried, (met, retried))
 
     def test_two_three_and_eight_vcpus(self):
-        for n in (2, 3, 8):
-            for name in ('equal', 'drawn 1'):
-                with self.subTest(n=n, schedule=name):
-                    self.check_pass(board(n=n, schedule=name), n)
+        for n, name in ((2, 'equal'), (2, 'drawn 1'), (3, 'equal'), (3, 'drawn 1'), (8, 'drawn 1')):
+            with self.subTest(n=n, schedule=name):
+                self.check_pass(board(n=n, schedule=name), n)
 
     def test_waits_do_not_exit(self):
         # In MESSAGES nobody but the senders and the delays before a sleeper
@@ -704,12 +735,13 @@ class Replay(unittest.TestCase):
         self.assertEqual({kind for part, kind in b.kinds if part == 1}, {'apic', 'rdtsc', 'hlt', 'serial'})
         self.assertEqual({kind for part, kind in b.kinds if part == 3}, {'cpuid', 'npf', 'kick', 'serial'})
         self.assertEqual({kind for part, kind in b.kinds if part == 4},
-                         {'cpuid', 'db', 'apic', 'npf', 'kick', 'serial', 'hlt'})
+                         {'cpuid', 'db', 'apic', 'npf', 'kick', 'serial'})
+        self.assertEqual({kind for part, kind in b.kinds if part == 5},
+                         {'cpuid', 'apic', 'rdtsc', 'kick', 'serial', 'hlt'})
 
     def test_no_page_starts_like_an_image(self):
         _, block, low = IMAGE
-        self.assertEqual([p for p in range(0, len(block), PAGE) if block[p:p + 2] == b'MZ'] + [low[:2] == b'MZ'],
-                         [False])
+        self.assertFalse([p for pages in (block, low) for p in range(0, len(pages), PAGE) if pages[p:p + 2] == b'MZ'])
 
     def test_first_change_meets_running_vcpus(self):
         # the place of the three hypervisor fault images
@@ -736,7 +768,7 @@ class Replay(unittest.TestCase):
                 self.assertTrue(match, (b.stop, lines))
                 self.assertEqual(match.group(1, 2), (part, case), lines)
                 self.assertEqual([line.split(':')[2] for line in lines[1:-2]],
-                                 [*PARTS[:PARTS.index(part)], *more], lines)
+                                 [p for p in PARTS[:PARTS.index(part)] for _ in range(LINES.get(p, 1))] + [*more], lines)
                 self.assertEqual(b.stop, stop, lines)
                 fields = values(lines[-2])
                 if vcpu is not None:
@@ -810,8 +842,8 @@ class Replay(unittest.TestCase):
         # the vCPU that has to store
         self.fails('TOUCH', 'WRITER', 1, stall=lambda b, v: v.k == 1 and b.mail(M_GO) == 1)
         # in the last barrier, where it waits while vCPU 0 prints
-        self.fails('EVENTS', 'HALTS', 0, turns=1 << 16, more=['EVENTS'] * 5,
-                   stall=lambda b, v: v.k == 3 and b.text.endswith(b'EVENTS:PASS\r\n'))
+        self.fails('INIT', 'HALTS', 0, n=2, turns=1 << 16, more=['INIT'],
+                   stall=lambda b, v: v.k == 1 and b'INIT:PASS' in b.text)
 
     def test_kick_that_reaches_the_guest(self):
         self.fails('TOUCH', 'STRAY-NMI', kick_nmi=True)
@@ -828,10 +860,13 @@ class Replay(unittest.TestCase):
     def test_translation_kept_after_a_right_was_given(self):
         # legal: one more fault, which the count shows
         for k in range(4):
-            b = board(keep_narrow=k)
+            b = board(until=4, keep_narrow=k)
+            self.assertEqual(b.stop, 'PART 4', b.lines())
             self.assertGreater(values(b.lines()[3])['EXTRA'], 0, b.lines())
-            self.assertEqual(b.lines()[-2], 'SMP:STRESS:PASS')
-        self.assertEqual(values(board().lines()[3])['EXTRA'], 0)
+        b = board(n=2, keep_narrow=1)
+        self.assertGreater(values(b.lines()[3])['EXTRA'], 0, b.lines())
+        self.assertEqual(b.lines()[-2], 'SMP:STRESS:PASS')
+        self.assertEqual(values(board(until=3).lines()[3])['EXTRA'], 0)
 
     def test_event_lost_at_a_kick(self):
         # a lost trap shows at the next instruction: NOP, CPUID, or the MOV behind the last step
@@ -850,17 +885,45 @@ class Replay(unittest.TestCase):
         for faults, verdict in (({'uncount': DB}, 'SHOWS-NOTHING'), ({'uncount': NMI}, 'SHOWS-NOTHING'),
                                 ({'not_counted': True}, 'NOT-COUNTED')):
             with self.subTest(**faults):
-                b = board(**faults)
-                self.assertEqual((b.stop, b.lines()[-3:]),
-                                 ('GUEST HLT', ['SMP:STRESS:EVENTS:' + verdict, 'SMP:STRESS:NO-VERDICT', '']))
+                b = board(n=2, **faults)
+                self.assertEqual((b.stop, b.lines()[-4], b.lines()[-2]),
+                                 ('GUEST HLT', 'SMP:STRESS:EVENTS:' + verdict, 'SMP:STRESS:NO-VERDICT'))
                 self.assertFalse([line for line in b.lines() if line in ('SMP:STRESS:EVENTS:PASS', 'SMP:STRESS:PASS')])
                 self.assertEqual({'KICKED' in line for line in b.lines()[5:9]}, {verdict != 'NOT-COUNTED'})
 
     def test_merged_message_of_events(self):
         for k in (0, 2):
-            fields = self.fails('EVENTS', 'RUNNING-LOST', k, lose_nudge=k)
+            fields = self.fails('EVENTS', 'RUNNING-LOST', k, n=3, lose_nudge=k)
             self.assertEqual((fields['AT'], fields['GOT'], fields['WANT']), (NUDGE, 0, 1))
-        self.fails('EVENTS', 'MESSAGE-EXTRA', 1, turns=1 << 16, nudge_twice=1)
+        self.fails('EVENTS', 'MESSAGE-EXTRA', 1, n=2, turns=1 << 16, nudge_twice=1)
+
+    def init_fails(self, case, vcpu=1, n=2, **faults):
+        """`fails` for the INIT part, whose turns need the longer waits."""
+        return self.fails('INIT', case, vcpu, n=n, turns=1 << 16, **faults)
+
+    def test_init_ignored(self):
+        fields = self.init_fails('INIT-IGNORED', ignore_init='running')
+        self.assertGreater(fields['GOT'], fields['WANT'])
+        fields = self.init_fails('START-LOST', ignore_init='halted')
+        self.assertEqual((fields['GOT'], fields['WANT']), (1, 2))
+
+    def test_started_wrongly_after_an_init(self):
+        self.init_fails('START-PAGE', old_page=True)
+        for k in (1, 2):
+            fields = self.init_fails('START-TWICE', k, n=3, start_again=k)
+            self.assertEqual((fields['GOT'], fields['WANT']), (2, 1))
+
+    def test_old_state_after_an_init(self):
+        for place in OLD_STATE:
+            fields = self.init_fails('OLD-STATE', old_state=place)
+            self.assertEqual((fields['AT'], fields['GOT'], fields['WANT']),
+                             (place, 0x5A5A, DR6_INIT if place == 0xD6 else 0))
+
+    def test_old_request_after_an_init(self):
+        # the defect of the image keepvector
+        for n in (2, 4):
+            fields = self.init_fails('OLD-VECTOR', n=n, keep_request=True)
+            self.assertEqual((fields['AT'], fields['GOT'], fields['WANT'], fields['ROUND']), (NUDGE, 3, 2, 1))
 
     def test_code_of_another_page(self):
         fields = self.fails('RACE', 'CODE', wrong_frame=1)

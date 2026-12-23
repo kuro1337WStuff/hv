@@ -5,10 +5,11 @@
  *
  * It is a second guest beside the functional fixture (smp_fixture.h) and
  * takes three things from it: the start page through which a vCPU reaches
- * 64-bit mode (smp_fixture_start_page, one page here, SF_START_PAGE, for all
- * vCPUs at once), the record of vCPU 0's start state with the code that loads
- * it, and the reasons for both, which stand there: vCPU 0 makes the first
- * fetch from the start page in long mode, and no start code stores anything.
+ * 64-bit mode (smp_fixture_start_page; SF_START_PAGE for all vCPUs at once,
+ * SF_LATE_PAGE for one that is started again after an INIT), the record of
+ * vCPU 0's start state with the code that loads it, and the reasons for both,
+ * which stand there: vCPU 0 makes the first fetch from each start page in long
+ * mode, and no start code stores anything.
  *
  * Two 2 MiB blocks. The first holds the tables, records, stacks and the code,
  * and from SS_P_EVENT on the fresh pages of the EVENTS part; the second is left
@@ -83,8 +84,8 @@ static inline void ss_put_table(uint8_t *at, uint32_t limit, uint64_t base)
  * @param block      host pointer to the smp_stress_pages(blob_bytes) pages that
  *                   back guest-physical SS_G_BASE; page aligned. All of them
  *                   are overwritten. The rest of both blocks is not touched.
- * @param start      host pointer to the page that backs SF_START_PAGE; page
- *                   aligned.
+ * @param low        host pointer to the two pages that back SF_LATE_PAGE and
+ *                   SF_START_PAGE, in this order; page aligned.
  * @param blob       guest code, copied to page SS_P_CODE and the pages after
  *                   it; vCPU 0 enters it at its first byte.
  * @param blob_bytes its size, 1..SS_BLOB_MAX.
@@ -92,16 +93,18 @@ static inline void ss_put_table(uint8_t *at, uint32_t limit, uint64_t base)
  *                   vector twice, every offset inside the blob.
  * @param gate_count number of entries, 1..257.
  * @param ap_entry   offset in the blob of the other vCPUs' 64-bit entry.
+ * @param late_entry offset of the entry the late page jumps to.
  * @param cpu        receives the start state of vCPU 0.
  * @return 1 when built; 0 when an argument is refused, with nothing written.
  */
-static inline int smp_stress_build(uint8_t *block, uint8_t *start, const uint8_t *blob, size_t blob_bytes,
+static inline int smp_stress_build(uint8_t *block, uint8_t *low, const uint8_t *blob, size_t blob_bytes,
                                    const SmpFixtureGate *gates, size_t gate_count, size_t ap_entry,
-                                   SmpFixtureCpu *cpu)
+                                   size_t late_entry, SmpFixtureCpu *cpu)
 {
     const size_t pages=smp_stress_pages(blob_bytes);
-    if (!block || ((uintptr_t)block&(SF_PAGE-1)) || !start || ((uintptr_t)start&(SF_PAGE-1)) || !blob || !pages ||
-        !gates || !gate_count || gate_count>257 || !cpu || ap_entry>=blob_bytes) return 0;
+    if (!block || ((uintptr_t)block&(SF_PAGE-1)) || !low || ((uintptr_t)low&(SF_PAGE-1)) || !blob || !pages ||
+        !gates || !gate_count || gate_count>257 || !cpu ||
+        ap_entry>=blob_bytes || late_entry>=blob_bytes || ap_entry==late_entry) return 0;
     size_t fallback=gate_count;
     for (size_t i=0;i<gate_count;++i) {
         if (gates[i].offset>=blob_bytes) return 0;
@@ -143,7 +146,8 @@ static inline int smp_stress_build(uint8_t *block, uint8_t *start, const uint8_t
     }
     for (size_t i=0;i<blob_bytes;++i) clear[SS_P_CODE*SF_PAGE+i]=blob[i];
     const uint32_t cr3=SS_G_BASE+SS_P_PML4*SF_PAGE;
-    smp_fixture_start_page(start,SF_START_PAGE,cr3,code+ap_entry);
+    smp_fixture_start_page(low,SF_LATE_PAGE,cr3,code+late_entry);
+    smp_fixture_start_page(low+SF_PAGE,SF_START_PAGE,cr3,code+ap_entry);
 
     cpu->cr0=SF_CR0;
     cpu->cr3=cr3;
@@ -161,9 +165,9 @@ static inline int smp_stress_build(uint8_t *block, uint8_t *start, const uint8_t
 #if HV_SMP_STRESS && defined(HV_STOCK_UEFI)
 /* ---- firmware glue: vCPU 0's cold VMCB starts in the stress guest ---- */
 
-/** smp_stress_guest.asm: the blob, the 64-bit entry of the other vCPUs in it
- * and the IDT gate table. Data for smp_stress_cold only. */
-extern const UINT8 SsStart[], SsEnd[], SsApStart[];
+/** smp_stress_guest.asm: the blob, the two 64-bit entries of the other vCPUs in
+ * it and the IDT gate table. Data for smp_stress_cold only. */
+extern const UINT8 SsStart[], SsEnd[], SsApStart[], SsApLate[];
 extern const SmpFixtureGate SsGates[], SsGatesEnd[];
 
 /** Replace the reset state of vCPU 0's cold VMCB by the stress guest. Called
@@ -174,14 +178,14 @@ extern const SmpFixtureGate SsGates[], SsGatesEnd[];
  *         register bank unchanged when a DRAM span or the blob is refused. */
 static const char *smp_stress_cold(UINT8 *vmcb, UINT64 frame[14])
 {
-    UINT64 pa, start;
+    UINT64 pa, low;
     SmpFixtureCpu cpu;
     const UINTN bytes=(UINTN)(SsEnd-SsStart);
     /* Both blocks, the pages of the RACE part included, are the board's DRAM. */
     if (!q35_low_ram_span(&stock_ram,SS_G_BASE,(SS_BLOCK_PAGES+SS_RACE_PAGES)*SF_PAGE,&pa) ||
-        !q35_low_ram_span(&stock_ram,SF_START_PAGE,SF_PAGE,&start) ||
-        !smp_stress_build((UINT8 *)(UINTN)pa,(UINT8 *)(UINTN)start,SsStart,bytes,SsGates,
-                          (UINTN)(SsGatesEnd-SsGates),(UINTN)(SsApStart-SsStart),&cpu))
+        !q35_low_ram_span(&stock_ram,SF_LATE_PAGE,2*SF_PAGE,&low) ||
+        !smp_stress_build((UINT8 *)(UINTN)pa,(UINT8 *)(UINTN)low,SsStart,bytes,SsGates,(UINTN)(SsGatesEnd-SsGates),
+                          (UINTN)(SsApStart-SsStart),(UINTN)(SsApLate-SsStart),&cpu))
         return "SMP STRESS LAYOUT";
     smp_fixture_load(vmcb,frame,&cpu);
     HV_LOG_BOOT(

@@ -57,6 +57,20 @@ option casemap:none
 ;             The board counts the entries with an event that a kick ended
 ;             (stock_event_kicks.h). Without such an entry of both kinds the part
 ;             has shown nothing, and says so instead of PASS.
+;   INIT      vCPU 0 resets each other vCPU twice and starts it again through a
+;             second start page: once while it runs a loop that never exits and
+;             counts its turns, once while it is halted, both with IF = 0. The
+;             count has to stand still before the STARTUP is sent. The vCPU has
+;             to arrive once, through the new page, with its registers, CR2 and
+;             DR6 reset (AMD APM vol. 2, 24593 Rev. 3.46, Table 14-1, physical
+;             pp. 965-966). A vector it was sent before the INIT must be gone,
+;             because INIT clears the request register (Table 16-2, p. 1125; the
+;             SKINIT protocol of p. 1049 describes such interrupts as held). The
+;             proof needs no time: that vector has the higher priority, so it
+;             would be taken before the new message that the vCPU waits for
+;             (section 16.6.4, pp. 1144-1145; TPR is 0 after INIT). It cannot
+;             wake the halted vCPU before the INIT, because IF is 0; an INIT
+;             does (vol. 3, 24594 Rev. 3.39, HLT, physical p. 1714).
 ; The first change of the nested table after START is the first fetch of TOUCH,
 ; by vCPU 0, with every other vCPU in its loop. The images smp-stress-nokick,
 ; -editlive and -noflush take the board's named stop there: PROCESSOR NO
@@ -68,8 +82,9 @@ option casemap:none
 ; faults that found the page changed already); a kept translation with fewer
 ; rights, which the board answers with one retry (the EXTRA field counts it);
 ; whether a kick that ended an entry with an event came before or after the
-; event was delivered; anything of timers, other exceptions, device interrupts
-; or a disk; INIT to a vCPU that runs guest code.
+; event was delivered; what an INIT has to keep, such as SSE state, MSRs and a
+; pending NMI; anything of timers, other exceptions, device interrupts or a
+; disk.
 ;
 ; Waits. Every wait is bounded by a count of turns and reads no clock, because
 ; reading it exits and an exit would hide a missing kick. A barrier has twice
@@ -85,8 +100,8 @@ option casemap:none
 ; Entry of vCPU 0 (smp_stress_build; not a callable procedure): 64-bit mode,
 ;   CPL 0, IF = 0; CR3 maps the first 2 MiB, the two 2 MiB blocks of the guest
 ;   and the xAPIC page, all identity; GDTR, IDTR and RSP are set.
-; Entry of the others (SsApStart): from the start page, 64-bit mode, CS = 18h
-;   of that page's table, IF = 0, no stack.
+; Entry of the others (SsApStart, and SsApLate after the INIT of part INIT): from
+;   the start page, 64-bit mode, CS = 18h of that page's table, IF = 0, no stack.
 ; Register use after START: GS and R10 = the vCPU's own record, RBX = xAPIC
 ;   base, RBP = number of vCPUs. The handlers preserve every register.
 ; Never returns. Position independent, as smp_guest.asm.
@@ -108,6 +123,7 @@ option casemap:none
 ;   SMP:STRESS:EVENTS:PASS                   KICKED is not 0 for steps and NMIs
 ;   SMP:STRESS:EVENTS:SHOWS-NOTHING          it is 0 for one of the two
 ;   SMP:STRESS:EVENTS:NOT-COUNTED            an image without the `boot` component
+;   SMP:STRESS:INIT:PASS:STARTS=<arrivals through the second start page>
 ;   SMP:STRESS:PASS                          the last line of a pass
 ;   SMP:STRESS:NO-VERDICT                    the last line when nothing failed and
 ;       EVENTS did not pass
@@ -121,7 +137,10 @@ option casemap:none
 ; frame), STRAY-NMI (also one taken twice), EXIT-COUNT (the board refused the
 ; count), WRITER, OLD-TRANSLATION, CODE, STORE-LOST, SHARED-LOST, HALTS,
 ; STEP-LOST and STEP-EXTRA (GOT = the return address of the trap that came,
-; WANT = that of the one due), NMI-LOST.
+; WANT = that of the one due), NMI-LOST, INIT-IGNORED (GOT and WANT = the turns
+; counted), START-LOST, START-TWICE, START-PAGE (it came through the first one),
+; OLD-STATE (AT = 0: GOT = all reset registers ORed, C2h: CR2, D6h: DR6),
+; OLD-VECTOR.
 ; Each question to the board's counters also prints one HV:WIRE line of it.
 
 SS_VCPUS_MAX  EQU 8
@@ -145,6 +164,7 @@ SS_SEL_DATA   EQU 10h
 SS_SEL_NOBODY EQU 20h
 SS_SEL_AREA   EQU 28h
 SS_START_RET  EQU 90F0h         ; SF_START_PAGE + SF_TR_RET
+SS_LATE_RET   EQU 80F0h         ; SF_LATE_PAGE + SF_TR_RET
 
 ;; xAPIC registers and ICR low words, as in smp_guest.asm.
 SS_R_EOI      EQU 0B0h
@@ -156,6 +176,8 @@ SS_ICR_FIXED  EQU 4000h
 SS_ICR_NMI    EQU 4400h
 SS_ICR_INIT   EQU 0C4500h       ; all excluding self
 SS_ICR_SIPI   EQU 0C4609h       ; the same, vector of SF_START_PAGE
+SS_ICR_RESET  EQU 4500h         ; INIT to one vCPU
+SS_ICR_LATE   EQU 4608h         ; STARTUP to one vCPU, vector of SF_LATE_PAGE
 SS_VEC_BASE   EQU 50h           ; + sender; the second lane 10h above
 SS_VEC_NUDGE  EQU 70h           ; the vector of EVENTS
 
@@ -168,6 +190,10 @@ SS_EVENT_LONG EQU 4000h         ; at most, against changes of the table
 SS_STEP_PAIRS EQU 8             ; CPUID, NOP
 SS_NMI_RUN    EQU 8
 SS_NUDGES     EQU 40000h        ; messages of one sender in one turn, at most
+SS_STILL      EQU 100           ; readings of the count after an INIT, at most
+SS_OLD        EQU 5A5A5A5A5A5Ah ; what the registers hold before an INIT
+SS_DR6_OLD    EQU 0FFFF4FF0h    ; BS set
+SS_DR6_INIT   EQU 0FFFF0FF0h
 SS_TURNS       EQU 20000000h    ; turns of a wait, each with one PAUSE
 SS_SETTLE      EQU 50000        ; 2 ms of the guest TSC (25 per 100 ns)
 SS_SETTLE_MAX  EQU 100000h      ; readings, should that clock stand still
@@ -186,6 +212,7 @@ A_STEPS       EQU 48h           ; single-step traps taken
 A_NMI_SENT    EQU 50h           ; NMIs to itself
 A_NMIS        EQU 58h           ; of them, taken
 A_NUDGES      EQU 60h           ; entries of the handler of SS_VEC_NUDGE
+A_STARTS      EQU 68h           ; arrivals through the second start page
 A_HITS        EQU 80h           ; + 8 * (sender + 8 * lane)
 
 ;; The mailbox. Words that several vCPUs write have a cache line of their own.
@@ -193,7 +220,7 @@ M_ARRIVED     EQU 0             ; arrivals at all barriers so far
 M_HERE        EQU 40h           ; vCPUs that arrived from the start page
 M_IDS         EQU 48h           ; bit = number of a vCPU that is here
 M_COUNT       EQU 50h           ; number of vCPUs
-M_PART        EQU 58h           ; the part that runs: 0 to 4
+M_PART        EQU 58h           ; the part that runs: 0 to 5
 M_CLAIM       EQU 80h           ; bit 0: a failure is being recorded
 M_FAILED      EQU 88h           ; it is complete
 M_PRINTING    EQU 90h
@@ -222,6 +249,10 @@ R_STEPS       EQU 0             ; a row of 20h bytes
 R_NMIS        EQU 8
 R_KICKED      EQU 10h
 R_CUT         EQU 18h
+M_TURNS       EQU 500h          ; INIT: turns of the loop that never exits
+M_READY       EQU 540h          ; the round whose vCPU waits for its INIT
+M_BACK        EQU 580h          ; the round whose vCPU has been started again
+M_STARTS      EQU 5C0h          ; the A_STARTS it has to find
 
 ;; A fresh page: code at 0, then
 P_SHARED      EQU 100h          ; stores of all vCPUs
@@ -300,6 +331,12 @@ ss_case_list MACRO op
     op STEP,    <'STEP-LOST'>
     op STEP2,   <'STEP-EXTRA'>
     op OWNNMI,  <'NMI-LOST'>
+    op IGNORED, <'INIT-IGNORED'>
+    op NOSTART, <'START-LOST'>
+    op AGAIN,   <'START-TWICE'>
+    op PAGE_,   <'START-PAGE'>
+    op STATE,   <'OLD-STATE'>
+    op OLDVEC,  <'OLD-VECTOR'>
 ENDM
 ss_case_number MACRO name, string
 SS_C_&name = ss_cases
@@ -332,7 +369,7 @@ ss_gate_entry MACRO k
 ENDM
 
 .code
-PUBLIC SsStart, SsEnd, SsApStart, SsGates, SsGatesEnd, SsBlobMax, SsTurns
+PUBLIC SsStart, SsEnd, SsApStart, SsApLate, SsGates, SsGatesEnd, SsBlobMax, SsTurns
 
 SsStart LABEL QWORD             ; typed: a data word at SsStart+SS_OFF_ is a
     cld                         ; quadword unless an operand says otherwise
@@ -364,8 +401,10 @@ ss_count_ok:
     mov [SSM+M_COUNT], rbp
     mov qword ptr [SSM+M_IDS], 1
     ss_apic SS_R_SVR, SS_SVR_ON
-    mov eax, SS_START_RET       ; the board admits the start page for execution
-    call rax                    ; here: the others fetch from it in real mode
+    mov eax, SS_START_RET       ; the board admits both start pages for execution
+    call rax                    ; here: the others fetch from them in real mode
+    mov eax, SS_LATE_RET
+    call rax
     ss_apic SS_R_ICRL, SS_ICR_INIT
     ss_apic SS_R_ICRL, SS_ICR_SIPI
     lea rdi, [SSM+M_HERE]
@@ -381,7 +420,28 @@ ss_all_here:
     mov qword ptr [SSM+M_PART], 1
     jmp ss_messages
 
+; After an INIT. The start page has changed only RAX, RCX and RDX of the
+; registers that INIT clears: keep the others as R14, CR2 as R13, DR6 as R12.
+SsApLate LABEL BYTE
+    or rbx, rbp
+    or rbx, rsp
+    or rbx, rsi
+    or rbx, rdi
+    or rbx, r8
+    or rbx, r9
+    or rbx, r10
+    or rbx, r11
+    or rbx, r12
+    or rbx, r13
+    or r14, rbx
+    or r14, r15
+    mov r13, cr2
+    mov r12, dr6
+    mov r11d, 1
+    jmp short ss_arrive
 SsApStart LABEL BYTE
+    xor r11d, r11d
+ss_arrive:                      ; R11 = 1: again, after an INIT
     cld
     lgdt fword ptr [SsStart+SS_OFF_GDT+SS_GDTR]
     lidt fword ptr [SsStart+SS_OFF_GDT+SS_IDTR]
@@ -397,9 +457,7 @@ SsApStart LABEL BYTE
     mov ebx, SS_APIC
     mov rbp, [SSM+M_COUNT]
     cmp r15, rbp
-    jae short ss_number_bad
-    lock bts qword ptr [SSM+M_IDS], r15
-    jc short ss_number_bad
+    jae ss_number_bad
     lea eax, [r15*8+SS_SEL_AREA]
     mov gs, eax
     mov r10, r15                ; ss_area without a stack
@@ -407,6 +465,10 @@ SsApStart LABEL BYTE
     lea rax, [SsStart+SS_OFF_AREA]
     add r10, rax
     lea rsp, [r10+SS_AREA_STACK+1000h]
+    test r11d, r11d
+    jnz ss_init_arrived
+    lock bts qword ptr [SSM+M_IDS], r15
+    jc short ss_number_bad
     mov [r10+A_ME], r15
     ss_apic SS_R_SVR, SS_SVR_ON
     lock inc qword ptr [SSM+M_HERE]
@@ -415,7 +477,11 @@ ss_number_bad:                  ; no stack and no record of its own
     mov eax, SS_SEL_NOBODY
     mov gs, eax
     mov qword ptr gs:[A_ME], 0FFh
+    cmp qword ptr [SSM+M_PART], 5
+    je short ss_page_bad
     ss_fail SS_C_NUMBER, r15, rbp, 0, r15
+ss_page_bad:                    ; nobody is started through that page any more
+    ss_fail SS_C_PAGE_, r15, rbp, 0, r15
 
     ; ---- MESSAGES, one sender: R11 is its slot (vCPU + 8 * lane) ----
 ss_messages:
@@ -917,6 +983,151 @@ ss_events_exact:
     jne short ss_events_done
     call ss_events_lines
 ss_events_done:
+    call ss_barrier
+
+    ; ---- INIT: R12 is the phase (0: the vCPU runs, 1: it is halted), R11 the
+    ; vCPU that is reset ----
+    cmp qword ptr [r10+A_ME], 0
+    jne short ss_init
+    mov qword ptr [SSM+M_PART], 5
+ss_init:
+    mov qword ptr [r10+A_ROUND], 0
+    xor r12d, r12d
+ss_init_phase:
+    mov r11d, 1
+ss_init_turn:
+    inc qword ptr [r10+A_ROUND]
+    call ss_barrier
+    cmp r11, [r10+A_ME]
+    je ss_init_victim
+    cmp qword ptr [r10+A_ME], 0
+    jne ss_init_met
+    lea rdi, [SSM+M_READY]
+    mov rsi, [r10+A_ROUND]
+    ss_wait
+    jc short ss_init_not_ready
+    test r12d, r12d
+    jnz short ss_init_ready
+    lea rdi, [SSM+M_TURNS]      ; it counts
+    mov rsi, [rdi]
+    inc rsi
+    ss_wait
+    jnc short ss_init_ready
+ss_init_not_ready:
+    ss_fail SS_C_READY, <qword ptr [rdi]>, rsi, 0, r11
+ss_init_ready:
+    call ss_delay               ; phase 1: time to reach the HLT
+    mov eax, r11d
+    shl eax, 24
+    mov edx, SS_R_ICRH
+    call ss_apic_write
+    ss_apic SS_R_ICRL, SS_ICR_FIXED + SS_VEC_NUDGE
+    call ss_delay               ; the request reaches its request register
+    ss_apic SS_R_ICRL, SS_ICR_RESET
+    mov r9d, SS_STILL           ; a late INIT is no failure, a missing one is
+ss_init_still:
+    mov r14, [SSM+M_TURNS]
+    call ss_delay
+    cmp r14, [SSM+M_TURNS]
+    je short ss_init_stands
+    dec r9d
+    jnz ss_init_still
+    ss_fail SS_C_IGNORED, <qword ptr [SSM+M_TURNS]>, r14, 0, r11
+ss_init_stands:
+    lea rax, [r12+1]
+    mov [SSM+M_STARTS], rax
+    ss_apic SS_R_ICRL, SS_ICR_LATE
+    lea rdi, [SSM+M_BACK]
+    mov rsi, [r10+A_ROUND]
+    ss_wait
+    jnc short ss_init_back
+    ss_fail SS_C_NOSTART, <qword ptr [rdi]>, rsi, 0, r11
+ss_init_back:
+    mov r9, r11
+    call ss_send
+    jmp ss_init_met
+    ; the vCPU that is reset: nothing here comes back
+ss_init_victim:
+    cli
+    mov eax, SS_DR6_OLD
+    mov dr6, rax
+    mov rax, [r10+A_ROUND]
+    mov [SSM+M_READY], rax
+    test r12d, r12d
+    mov rax, SS_OLD             ; no MOV changes the flags
+    mov cr2, rax
+    mov rbx, rax
+    mov rbp, rax
+    mov rsp, rax
+    mov rsi, rax
+    mov rdi, rax
+    mov r8, rax
+    mov r9, rax
+    mov r10, rax
+    mov r11, rax
+    mov r12, rax
+    mov r13, rax
+    mov r14, rax
+    mov r15, rax
+    jnz ss_dead
+ss_init_loop:
+    inc qword ptr [SSM+M_TURNS]
+    pause
+    cmp qword ptr [SSM+M_FAILED], 0
+    je ss_init_loop
+    jmp ss_dead                 ; its INIT was ignored: halt like the others
+    ; it is back: GS, R10, RSP, RBX and RBP are set, its record is as it was
+ss_init_arrived:
+    inc qword ptr [r10+A_STARTS]
+    mov rax, [r10+A_STARTS]
+    cmp rax, [SSM+M_STARTS]
+    je short ss_init_once
+    ss_fail SS_C_AGAIN, rax, <qword ptr [SSM+M_STARTS]>, 0, r15
+ss_init_once:
+    test r14, r14
+    jz short ss_init_cr2
+    ss_fail SS_C_STATE, r14, 0, 0, r15
+ss_init_cr2:
+    test r13, r13
+    jz short ss_init_dr6
+    ss_fail SS_C_STATE, r13, 0, 0C2h, r15
+ss_init_dr6:
+    mov eax, SS_DR6_INIT
+    cmp r12, rax
+    je short ss_init_reset
+    ss_fail SS_C_STATE, r12, rax, 0D6h, r15
+ss_init_reset:
+    ss_apic SS_R_SVR, SS_SVR_ON
+    mov r11, r15                ; the turn's registers again
+    mov r12, [r10+A_STARTS]
+    dec r12
+    sti
+    mov rax, [r10+A_ROUND]
+    mov [SSM+M_BACK], rax
+    lea rdi, [r10+A_HITS]       ; one more of vCPU 0 in the first lane
+    lea rsi, [r12+SS_LONE_ROUNDS+SS_RUN_ROUNDS+SS_SLEEP_TURNS+1]
+    ss_wait
+    jnc short ss_init_told
+    ss_fail SS_C_LOST, <qword ptr [rdi]>, rsi, SS_VEC_BASE, <qword ptr [r10+A_ME]>
+ss_init_told:
+    cmp qword ptr [r10+A_NUDGES], 2     ; as after EVENTS
+    je short ss_init_met
+    ss_fail SS_C_OLDVEC, <qword ptr [r10+A_NUDGES]>, 2, SS_VEC_NUDGE, <qword ptr [r10+A_ME]>
+ss_init_met:
+    call ss_barrier
+    inc r11d
+    cmp r11d, ebp
+    jb ss_init_turn
+    inc r12d
+    cmp r12d, 2
+    jb ss_init_phase
+    cmp qword ptr [r10+A_ME], 0
+    jne short ss_init_done
+    ss_say ss_t_init
+    mov r12d, A_STARTS
+    call ss_sum
+    call ss_crlf
+ss_init_done:
     call ss_barrier
 
     ; ---- Verdict: the others halt, then the last line, then vCPU 0 halts ----
@@ -1607,6 +1818,7 @@ ss_text ss_t_cut,      <':CUT='>
 ss_text ss_t_events,   <'SMP:STRESS:EVENTS:PASS', 13, 10>
 ss_text ss_t_nothing,  <'SMP:STRESS:EVENTS:SHOWS-NOTHING', 13, 10>
 ss_text ss_t_uncounted, <'SMP:STRESS:EVENTS:NOT-COUNTED', 13, 10>
+ss_text ss_t_init,     <'SMP:STRESS:INIT:PASS:STARTS='>
 ss_text ss_t_pass,     <'SMP:STRESS:PASS', 13, 10>
 ss_text ss_t_noverdict, <'SMP:STRESS:NO-VERDICT', 13, 10>
 ss_text ss_t_head,     <'SMP:STRESS:'>
@@ -1622,11 +1834,12 @@ ss_text ss_p_1,        <'MESSAGES'>
 ss_text ss_p_2,        <'TOUCH'>
 ss_text ss_p_3,        <'RACE'>
 ss_text ss_p_4,        <'EVENTS'>
+ss_text ss_p_5,        <'INIT'>
     ss_case_list ss_case_string
     ALIGN 4
 ss_part_table LABEL DWORD       ; name offset from SsStart and length
 ss_n = 0
-REPEAT 5
+REPEAT 6
     ss_part_entry %ss_n
     ss_n = ss_n + 1
 ENDM

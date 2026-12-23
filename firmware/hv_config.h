@@ -44,10 +44,10 @@
  * guest (smp_stress.h). HV_FAULT_SMP (build.cmd words `nokick` = 1,
  * `editlive` = 2, `noflush` = 3, with HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only)
  * makes the board break one step of its nested-table protocol, so that it must
- * stop by name. Its value 4 (`dropevent`, with HV_SMP_STRESS only) makes the
- * board lose an injected event when a kick is outstanding, which the guest has
- * to name. All are 0 or absent unless the build sets them, and none has a MASK
- * bit.
+ * stop by name. With HV_SMP_STRESS only, 4 (`dropevent`) makes the board lose an
+ * injected event when a kick is outstanding, and 5 (`keepvector`) keep a
+ * requested interrupt across an INIT; the guest has to name both. All are 0 or
+ * absent unless the build sets them, and none has a MASK bit.
  *
  * Never switched: stop lines (`HV:STOCK:STOP`, `HV:STOCK:FAIL`, `HV:NPF`,
  * `HV:UNH`, `HV:LIMIT`, `HV:IOFAIL`, `HV:REPEXE`, `HV:CC`, `HV:XSTATE`,
@@ -200,16 +200,17 @@
  * nested-table protocol: 1 a table change kicks nobody, 2 it edits while a
  * processor is in the guest, 3 an entry misses the flush another vCPU's change
  * asked for. Of the events: 4 an injected exception or NMI is lost when a kick
- * is outstanding at the entry. The run loop has all of them (stock_uefi.h);
- * another value or another guest is refused below. */
+ * is outstanding at the entry. Of the start: 5 an INIT leaves the interrupt
+ * requests as they are (stock_vcpu_start.h). The run loop has the others
+ * (stock_uefi.h); another value or another guest is refused below. */
 #ifndef HV_FAULT_SMP
 #define HV_FAULT_SMP 0
 #endif
-#if HV_FAULT_SMP < 0 || HV_FAULT_SMP > 4
-#error hv_config.h: HV_FAULT_SMP is 0 to 4
+#if HV_FAULT_SMP < 0 || HV_FAULT_SMP > 5
+#error hv_config.h: HV_FAULT_SMP is 0 to 5
 #endif
-#if HV_FAULT_SMP == 4 && !HV_SMP_STRESS
-#error hv_config.h: HV_FAULT_SMP = 4 is built with the guest HV_SMP_STRESS only
+#if HV_FAULT_SMP >= 4 && !HV_SMP_STRESS
+#error hv_config.h: HV_FAULT_SMP = 4 or 5 is built with the guest HV_SMP_STRESS only
 #endif
 #if HV_FAULT_SMP && !HV_SMP_STRESS && (!defined(HV_SMP_FIXTURE) || HV_SMP_FIXTURE != 1)
 #error hv_config.h: HV_FAULT_SMP is built with the guest HV_SMP_FIXTURE = 1 or HV_SMP_STRESS only
@@ -245,8 +246,8 @@ enum {
  * fault (HV_FAULT_CLOCK) and 20h the disk fault (HV_FAULT_DISK), both on the
  * board that starts at the reset vector; 31h the TSC probe and 32h its
  * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
- * HV_FAULT_SMP 1 to 3; 61h the stress guest (HV_SMP_STRESS), 62h to 65h the
- * same with HV_FAULT_SMP 1 to 4. */
+ * HV_FAULT_SMP 1 to 3; 61h the stress guest (HV_SMP_STRESS), 62h to 66h the
+ * same with HV_FAULT_SMP 1 to 5. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif

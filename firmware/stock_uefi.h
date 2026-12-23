@@ -72,7 +72,7 @@ extern const EventFixtureGate TscGates[], TscGatesEnd[];
 #include "stock_board_join.h"
 /** The loop has the fault switches of HV_FAULT_SMP (hv_config.h): 1 in
  * stock_board_share(), 2 in stock_board_world_stop(), 3 at step C of
- * stock_vcpu_passes() and 4 after its step D. */
+ * stock_vcpu_passes(), 4 after its step D and 5 in stock_vcpu_apply_init(). */
 #define STOCK_SMP_FAULT_SWITCHES 1
 #endif
 

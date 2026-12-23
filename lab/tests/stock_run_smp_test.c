@@ -13,13 +13,13 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 /Ibuild\stock-uefi-debug
  *    lab\tests\stock_run_smp_test.c
- * With /DHV_FAULT_SMP=1, 2, 3 or 4 the loop is the one of that fault image, and
- * the one test that runs is of the fault: 1 to 3 stop by their name, 4 loses an
- * event.
+ * With /DHV_FAULT_SMP=1 to 5 the loop is the one of that fault image, and the
+ * one test that runs is of the fault: 1 to 3 stop by their name, 4 loses an
+ * event, 5 keeps an interrupt request across an INIT.
  */
 #define HV_STOCK_SMP 2
-#if defined(HV_FAULT_SMP) && HV_FAULT_SMP == 4
-#define HV_SMP_STRESS 1 /* this fault image exists with this guest only */
+#if defined(HV_FAULT_SMP) && HV_FAULT_SMP >= 4
+#define HV_SMP_STRESS 1 /* these fault images exist with this guest only */
 #elif defined(HV_FAULT_SMP) && HV_FAULT_SMP
 #define HV_SMP_FIXTURE 1
 #endif
@@ -54,7 +54,7 @@ const SmpFixtureGate SfGates[1]={{0}}, SfGatesEnd[1]={{0}};
 #endif
 #if HV_SMP_STRESS
 /* The same of smp_stress_guest.asm. */
-const UINT8 SsStart[1]={0}, SsEnd[1]={0}, SsApStart[1]={0};
+const UINT8 SsStart[1]={0}, SsEnd[1]={0}, SsApStart[1]={0}, SsApLate[1]={0};
 const SmpFixtureGate SsGates[1]={{0}}, SsGatesEnd[1]={{0}};
 #endif
 
@@ -1213,6 +1213,21 @@ static int fault_drops_event(void)
     return 0;
 }
 
+/* The image `keepvector`: of the local APIC model an INIT leaves the requests,
+ * and nothing else. */
+static int fault_keeps_vector(void)
+{
+    CHECK(setup(2));
+    StockXapic want=vcpu[1].apic, *apic=&vcpu[1].apic;
+    stock_vcpu_apic_cold(&want,1);
+    want.irr[Vector>>5]=1u<<(Vector&31);
+    apic->svr=0x1ff; apic->tpr=0x20; apic->isr[1]=1; apic->irr[Vector>>5]=1u<<(Vector&31);
+    smp.record[1].init_req=1;
+    stock_vcpu_start(&vcpu[1],&smp.record[1],1,&stock_npt_tlb);
+    CHECK(!smp.record[1].init_req && !memcmp(apic,&want,sizeof want));
+    return 0;
+}
+
 static int fault_image=HV_FAULT_SMP;
 /* Each fault image stops by its own name, with the line that says what
  * happened, and before a table is changed or a guest entered on it. */
@@ -1256,6 +1271,11 @@ int main(void)
     if (fault_image==4) {
         CHECK(!fault_drops_event());
         puts("stock run smp: PASS (fault image 4 loses an exception when a kick is outstanding at the entry, and only then)");
+        return 0;
+    }
+    if (fault_image==5) {
+        CHECK(!fault_keeps_vector());
+        puts("stock run smp: PASS (fault image 5 keeps the interrupt requests across an INIT, and nothing else of the local APIC)");
         return 0;
     }
     if (fault_image) {
