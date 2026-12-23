@@ -114,10 +114,11 @@ STAGED = {
     'stock_run_launch_test.c': ((*HARNESS, 'build/w01'), ('', FORCED[0])),
     'stock_run_interleave_test.c': (HARNESS, ('', FORCED[0])),
     'stock_run_vcpu1_test.c': (HARNESS, ('', RELEASE, *FORCED)),
-    # The last six are the fault images: only the third reaches the check for a stale epoch.
+    # Seven are the fault images: only the third of HV_FAULT_SMP reaches the check for a stale epoch.
     'stock_run_smp_test.c': (HARNESS, ('', RELEASE, '/DHV_APSTART_OBSERVE=1',
                                        '/DHV_FAULT_SMP=1', '/DHV_FAULT_SMP=2', '/DHV_FAULT_SMP=3',
-                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6', *FORCED)),
+                                       '/DHV_FAULT_SMP=4', '/DHV_FAULT_SMP=5', '/DHV_FAULT_SMP=6',
+                                       '/DHV_FAULT_REG=1', *FORCED)),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),

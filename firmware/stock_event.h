@@ -556,7 +556,9 @@ static inline const char *stock_event_exception(StockEvents *e, uint8_t *vmcb, S
         STOCK_EVT(uint64_t,StockEvtRip)=next;
     }
     if (!stock_event_encode(StockEvtException,vector,stock_event_has_error(vector),error,&image)) return "EVENT ENCODE";
+#if !HV_FAULT_REG /* the image `wrongfault` keeps the error code */
     if (!(STOCK_EVT(uint64_t,StockEvtCr0)&1)) image&=UINT64_C(0xfffff7ff); /* real mode: no EV, no error code */
+#endif
     e->queued=image; e->queued_soft=(uint8_t)soft; e->queued_next_rip=next; e->queued_rewind=rewind;
     return 0;
 }

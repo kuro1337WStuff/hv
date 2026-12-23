@@ -42,6 +42,12 @@ option casemap:none
 ;               patterns of part 7 in its registers across that loop, so the
 ;               exit of the board's kick is checked as well, and that the
 ;               kick reached vCPU 1 as no NMI.
+;  11 REALGP    judged right after part 2: the first start of vCPU 1 writes EFER
+;               with SVME set while it is in real mode (smp_fixture.h, "The #GP
+;               in real mode"). Its #GP handler must run once with a frame of
+;               three words, IP, CS and FLAGS, and no error code: SP six bytes
+;               below where it was, IP at the WRMSR, FLAGS as before it, and
+;               EFER as before it.
 ;  12 APSTART   vCPU 1 is started twice more, on two pages that nobody has
 ;               executed: real-mode code on a page below 1 MiB, then 32-bit and
 ;               64-bit code on a page above (smp_fixture.h, "Fresh pages"). The
@@ -53,7 +59,7 @@ option casemap:none
 ;               apstart-high, apstart-real, apstart-pages and apstart-io have
 ;               this guest and other pages, and the board must stop in the
 ;               first of these starts.
-; Part 11 does not exist. The guest stops at the first part that fails.
+; The guest stops at the first part that fails.
 ;
 ; SMP_FIXTURE_FEXIT (ml64 /DSMP_FIXTURE_FEXIT, the images with +forced-exit)
 ; adds two parts behind part 8. Only a board that ends a guest run by itself
@@ -124,6 +130,8 @@ option casemap:none
 ;   SMP:FIXTURE:ID0:APIC=<ID register>:EBX=<leaf 1 EBX>:BASE=<MSR 1Bh>
 ;   SMP:FIXTURE:IDENTITY:PASS:EBX1=<vCPU 1's leaf 1 EBX>
 ;   SMP:FIXTURE:START:PASS
+;   SMP:FIXTURE:REALGP:PASS:SP=<at the handler>:IP=<pushed>:CS=<pushed>
+;       :FLAGS=<pushed>      SP = 7FAh, IP = 128h, CS = 900h
 ;   SMP:FIXTURE:MESSAGES:PASS:NMI2-DELAY=<TSC ticks from the end of the first
 ;       NMI handler to the start of the second>
 ;   SMP:FIXTURE:HALT:PASS
@@ -142,6 +150,9 @@ option casemap:none
 ;       without a case; S0 is the error code or the RIP
 ;   SMP:FIXTURE:ABSENT:SENT:ID=<n>            the absent variant, before HLT
 ;   SMP:FIXTURE:ABSENT:SKIP:VCPUS=<n>         the absent variant with n = 255
+; The cases of REALGP: HANDLER-ONCE (GOT = entries of the #GP handler, + 100h for
+; each other vector), FRAME-6-BYTES (GOT = SP; 7F8h: an error code was pushed),
+; RETURN-IP, RETURN-CS, RETURN-FLAGS, EFER-KEPT.
 ; The cases of REGS: CPUID, RDMSR, WRMSR, RDTSC, RDTSCP, PORT-READ,
 ; PORT-WRITE, APIC-READ, APIC-WRITE, CR4, CR8, DR-READ, DR-WRITE, UD, DE,
 ; VMMCALL, STGI, XSETBV, HLT, FIRST-FETCH, WRITE-FAULT. RDTSCP, VMMCALL, STGI
@@ -178,6 +189,18 @@ SF_FRESH_ASK  EQU 20200h       ; SF_FRESH_PAGE + SF_FRESH_ASK
 SF_FRESH_SAID EQU 20208h       ; SF_FRESH_PAGE + SF_FRESH_SAID
 SF_HIGH_SAID  EQU 1233200h     ; SF_HIGH_PAGE + SF_HIGH_SAID
 SF_ASKED      EQU 5AA5h        ; part 12: what the second start stores
+;; Part 11: the record of smp_fixture_real in SF_REAL_PAGE, and what it must hold.
+SF_REAL_BEFORE EQU 0A100h      ; EFER before the WRMSR
+SF_REAL_AFTER EQU 0A108h       ; and after it
+SF_REAL_FLAGS EQU 0A110h       ; FLAGS before the WRMSR
+SF_REAL_COUNT EQU 0A118h       ; handler entries
+SF_REAL_SP    EQU 0A120h       ; SP at the handler
+SF_REAL_IP    EQU 0A128h       ; the three words pushed
+SF_REAL_CS    EQU 0A130h
+SF_REAL_PUSHED EQU 0A138h
+SF_REAL_WANT_SP EQU 7FAh       ; SF_REAL_TOP - 6
+SF_REAL_WANT_IP EQU 128h       ; the WRMSR in SF_START_PAGE
+SF_REAL_WANT_CS EQU 900h       ; SF_START_PAGE >> 4
 
 ;; xAPIC registers (APM vol. 2 Table 16-2).
 SF_R_ID       EQU 20h
@@ -574,6 +597,41 @@ ENDIF
     call sf_hex
     call sf_crlf
     sf_say sf_t_start
+
+    ; ---- Part 11: the #GP vCPU 1 took in real mode ----
+    mov edi, SF_REAL_COUNT
+    sf_want <qword ptr [rdi]>, 1, sf_p_realgp, sf_c_real_once
+    mov edi, SF_REAL_SP
+    sf_want <qword ptr [rdi]>, SF_REAL_WANT_SP, sf_p_realgp, sf_c_real_frame
+    mov edi, SF_REAL_IP
+    sf_want <qword ptr [rdi]>, SF_REAL_WANT_IP, sf_p_realgp, sf_c_real_ip
+    mov edi, SF_REAL_CS
+    sf_want <qword ptr [rdi]>, SF_REAL_WANT_CS, sf_p_realgp, sf_c_real_cs
+    mov edi, SF_REAL_FLAGS
+    mov rsi, [rdi]
+    mov edi, SF_REAL_PUSHED
+    sf_want <qword ptr [rdi]>, rsi, sf_p_realgp, sf_c_real_flags
+    mov edi, SF_REAL_BEFORE
+    mov rsi, [rdi]
+    mov edi, SF_REAL_AFTER
+    sf_want <qword ptr [rdi]>, rsi, sf_p_realgp, sf_c_real_efer
+    sf_say sf_t_realgp
+    mov edi, SF_REAL_SP
+    mov rax, [rdi]
+    call sf_hex
+    sf_say sf_t_ip
+    mov edi, SF_REAL_IP
+    mov rax, [rdi]
+    call sf_hex
+    sf_say sf_t_cs
+    mov edi, SF_REAL_CS
+    mov rax, [rdi]
+    call sf_hex
+    sf_say sf_t_flags
+    mov edi, SF_REAL_PUSHED
+    mov rax, [rdi]
+    call sf_hex
+    call sf_crlf
     sf_touch
 
     ; ---- Part 3: messages ----
@@ -1849,6 +1907,17 @@ sf_text sf_c_ebx1,      <'VCPU1-EBX'>
 sf_text sf_c_base1,     <'VCPU1-BASE'>
 sf_text sf_t_identity,  <'SMP:FIXTURE:IDENTITY:PASS:EBX1='>
 sf_text sf_t_start,     <'SMP:FIXTURE:START:PASS', 13, 10>
+sf_text sf_p_realgp,    <'REALGP'>
+sf_text sf_c_real_once, <'HANDLER-ONCE'>
+sf_text sf_c_real_frame, <'FRAME-6-BYTES'>
+sf_text sf_c_real_ip,   <'RETURN-IP'>
+sf_text sf_c_real_cs,   <'RETURN-CS'>
+sf_text sf_c_real_flags, <'RETURN-FLAGS'>
+sf_text sf_c_real_efer, <'EFER-KEPT'>
+sf_text sf_t_realgp,    <'SMP:FIXTURE:REALGP:PASS:SP='>
+sf_text sf_t_ip,        <':IP='>
+sf_text sf_t_cs,        <':CS='>
+sf_text sf_t_flags,     <':FLAGS='>
 sf_text sf_t_trap,      <'SMP:FIXTURE:FAIL:TRAP:S0='>
 sf_text sf_t_s1,        <':S1='>
 sf_text sf_p_msg,       <'MESSAGES'>

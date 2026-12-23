@@ -73,6 +73,15 @@
  *    port IN started by an IRETQ that sets RF. Each must complete once and
  *    leave RF clear (stock_event_insn_done). event_guest.asm part 11 says
  *    when a pass proves nothing.
+ *  - Accesses to EFER, CR4, APIC_BASE and the performance counters, and
+ *    INVLPGB, INVPCID and TLBSYNC, that a processor with the board's CPUID
+ *    refuses with #GP(0) or #UD (stock_cpu_exit.h), each kind with legal
+ *    neighbours: one fault at the instruction, and nothing of the write
+ *    taken. One of the three TLB instructions that runs without a fault has
+ *    the verdict RAN: the processor under the board did not make the exit.
+ *    RDTSC and RDPMC also run at CPL 3. The tables built here are
+ *    supervisor only; the guest sets the U/S bits, the user segments and
+ *    RSP0 of the TSS itself and undoes them (event_guest.asm part 12).
  *
  * How the exit is produced without touching the policy: the board maps
  * guest DRAM writable and not executable, admits a page that is fetched
