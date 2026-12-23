@@ -1,0 +1,417 @@
+/** @file The fixture of the in-place hypervisor: an EFI application at the boot manager's
+ * place, started by ip_loader.c as its guest. It asks what an operating system would find:
+ * are the registers those of the machine, is the hypervisor's memory out of reach, do
+ * interrupts arrive once each, does the hypervisor need anything that the machine's owner
+ * may overwrite after ExitBootServices?
+ *
+ * The log port is hidden, so its lines and its verdict go through the calls of ip_call.h.
+ * A failure ends the run with a stop of its name, success with FIXTURE DONE.
+ *
+ * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46, or of UEFI 2.11
+ * where they say so. */
+#include <Uefi.h>
+#include <Guid/Acpi.h>
+#include <Protocol/LoadedImage.h>
+#include <intrin.h>
+#include "hv_config.h"
+#include "ip_acpi.h"
+#include "ip_call.h"
+#include "ip_clock.h"
+#include "ip_entry.h"  /* IpTrap */
+#include "ip_tables.h"
+#pragma intrinsic(_disable, _enable)
+
+/* ---- ip_fixture_gates.asm ---- */
+extern void fx_gates(void), fx_back(void), fx_halt(void);
+extern int fx_try(void (*op)(void));
+extern void fx_vmrun(void), fx_vmload(void), fx_vmsave(void), fx_clgi(void), fx_stgi(void), fx_skinit(void),
+    fx_invlpga(void), fx_vmmcall(void), fx_invd(void), fx_svme(void), fx_ghcb(void);
+extern uint64_t fx_bank(const uint64_t in[48], uint64_t out[48]);
+__declspec(noreturn) extern void fx_shutdown(void);
+__declspec(noreturn) extern void fx_switch(uint64_t cr3, const void *gdtr, const void *idtr, uint64_t stack,
+                                           void (*then)(void));
+
+enum { FxTimer = 0x40, FxSpurious = 0xff, FxStack = 0x8000 };
+static EFI_BOOT_SERVICES *bs;
+static uint64_t image, image_end, tables, tables_end;
+static uint64_t block, block_bytes, low_page;
+static IpPmTimer timer;
+static uint64_t gdt[IpGdtBytes / 8], idt[512];
+__declspec(align(16)) static uint8_t stack[FxStack];
+__declspec(align(16)) static uint8_t map[0x10000];
+static UINTN map_bytes, map_stride;
+static volatile uint64_t ticks, foreign;
+uint64_t fx_recover;
+
+static uint64_t ask(IpAsk what) { return ip_call(IpCallAsk, what, 0, 0, 0); }
+static void field(const char *name, uint64_t value) { ip_say(name); ip_say_hex(value); }
+__declspec(noreturn) static void stop(const char *name)
+{
+    ip_send(IpCallStop, name);
+    for (;;) { _disable(); __halt(); }
+}
+
+/* ---- the machine's own APIC ---- */
+static uint64_t apic_base;
+static int apic_x2;
+static void apic_write(unsigned offset, uint32_t value)
+{
+    if (apic_x2) __writemsr(0x800 + (offset >> 4), value);
+    else *(volatile uint32_t *)(apic_base + offset) = value;
+}
+
+void fx_trap(IpTrap *t)
+{
+    if (t->vector == FxTimer) { ++ticks; apic_write(0xb0, 0); return; }
+    if (t->vector == FxSpurious) return; /* no EOI for it */
+    if (t->vector >= 32) { ++foreign; apic_write(0xb0, 0); return; }
+    if (fx_recover && (t->vector == 6 || t->vector == 13)) {
+        t->rip = (uint64_t)fx_back;
+        t->rsp = fx_recover;
+        t->rax = t->vector;
+        return;
+    }
+    field("IP:FIXTURE:TRAP:VECTOR=", t->vector); field(":ERROR=", t->error); field(":RIP=", t->rip);
+    field(":CR2=", __readcr2()); ip_say("\r\n");
+    stop("FIXTURE TRAP");
+}
+
+/* ---- time, by the PM timer and not by the clock under test ---- */
+static uint64_t pm_last;
+/** Counts since the first call; calls are less than one round of 24 bits apart, 4.69 s. */
+static uint64_t pm_now(void) { return pm_last = ip_pm_extend(pm_last, ip_pm_read(&timer)); }
+static uint64_t pm_ms(uint64_t ms) { return ms * IP_PM_HZ / 1000; }
+
+/* ---- checks ---- */
+/** The registers against those before the entry. Without boot services CR3, the descriptor
+ * tables and the selectors are left out: the firmware may change its own when it is told
+ * to leave, and after fx_switch() they are the fixture's. */
+static void check_registers(const char *when, int own_tables)
+{
+    uint8_t gdtr[16], idtr[16];
+    uint16_t selector[8];
+    _sgdt(gdtr);
+    __sidt(idtr);
+    ip_selectors(selector);
+    const struct { IpAsk what; uint64_t now; int firmware; } row[] = {
+        {IpAskCr0, __readcr0(), 0}, {IpAskCr4, __readcr4(), 0}, {IpAskEfer, __readmsr(0xc0000080u), 0},
+        {IpAskPat, __readmsr(0x277), 0}, {IpAskDr7, __readdr(7), 0}, {IpAskCr3, __readcr3(), 1},
+        {IpAskGdtBase, ip_le64(gdtr + 2), 1}, {IpAskGdtLimit, ip_le16(gdtr), 1},
+        {IpAskIdtBase, ip_le64(idtr + 2), 1}, {IpAskIdtLimit, ip_le16(idtr), 1},
+        {IpAskEs, selector[0], 1}, {IpAskCs, selector[1], 1}, {IpAskSs, selector[2], 1}, {IpAskDs, selector[3], 1}};
+    unsigned same = 0;
+    for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
+        if (own_tables && row[i].firmware) continue;
+        const uint64_t before = ask(row[i].what);
+        if (before != row[i].now) {
+            field("IP:FIXTURE:REGISTER:WHAT=", row[i].what); field(":BEFORE=", before);
+            field(":NOW=", row[i].now); ip_say("\r\n");
+            stop("FIXTURE REGISTERS");
+        }
+        ++same;
+    }
+    ip_say("IP:FIXTURE:REGISTERS:"); ip_say(when); field(":SAME=", same); ip_say("\r\n");
+}
+
+static uint64_t pattern(uint64_t at) { return at * UINT64_C(0x9e3779b97f4a7c15) + 1; }
+/** Are all quadwords of the page zero (`filled` = 0) or the pattern of `from`? */
+static void check_page(uint64_t at, uint64_t from, int filled)
+{
+    for (uint64_t i = 0; i < 0x1000; i += 8) {
+        const uint64_t value = *(const volatile uint64_t *)(at + i);
+        if (value == (filled ? pattern(from + i) : 0)) continue;
+        field("IP:FIXTURE:VISIBLE:AT=", at + i); field(":VALUE=", value); ip_say("\r\n");
+        stop("HV MEMORY VISIBLE");
+    }
+}
+static void fill_page(uint64_t at)
+{
+    for (uint64_t i = 0; i < 0x1000; i += 8) *(volatile uint64_t *)(at + i) = pattern(at + i);
+}
+/** Read and overwrite the hypervisor's memory. The writes have to end in the pages
+ * reserved behind it, and the hypervisor has to answer as before. */
+static void check_block(void)
+{
+    block = ask(IpAskBlock);
+    block_bytes = ask(IpAskBlockBytes);
+    low_page = ask(IpAskLow);
+    for (uint64_t at = 0; at < block_bytes; at += 0x1000) check_page(block + at, 0, 0);
+    check_page(low_page, 0, 0);
+    for (uint64_t at = 0; at < block_bytes; at += 0x1000) fill_page(block + at);
+    fill_page(low_page);
+    for (uint64_t at = 0; at < block_bytes; at += 0x1000) check_page(block + block_bytes + at, block + at, 1);
+    check_page(block + 2 * block_bytes, low_page, 1);
+    if (ask(IpAskBlock) != block) stop("FIXTURE BLOCK");
+    field("IP:FIXTURE:HIDDEN:BLOCK=", block); field(":PAGES=", block_bytes >> 12); field(":LOW=", low_page);
+    ip_say("\r\n");
+}
+static void check_block_again(void)
+{
+    for (uint64_t at = 0; at < block_bytes; at += 0x1000) check_page(block + at, block + at, 1);
+    check_page(low_page, low_page, 1);
+    ip_say("IP:FIXTURE:HIDDEN:AGAIN\r\n");
+}
+
+/** All registers over an exit. */
+static void check_bank(void)
+{
+    static uint64_t in[48], out[48];
+    for (unsigned i = 0; i < 48; ++i) in[i] = pattern(i + 1);
+    in[1] = IpCallAsk;
+    in[2] = IpAskBlock;
+    for (unsigned round = 0; round < 1000; ++round) {
+        const uint64_t answer = fx_bank(in, out);
+        for (unsigned i = 0; i < 48; ++i) {
+            if (i == 14 || i == 15 || in[i] == out[i]) continue; /* 14 and 15 are no register */
+            field("IP:FIXTURE:BANK:WHICH=", i); field(":BEFORE=", in[i]); field(":AFTER=", out[i]); ip_say("\r\n");
+            stop("FIXTURE BANK");
+        }
+        if (answer != block) stop("FIXTURE BANK");
+    }
+    ip_say("IP:FIXTURE:BANK:PASS\r\n");
+}
+
+/** The hypervisor's clock against the PM timer over half a second. Each of the two
+ * readings lies between two of the timer, so an interruption widens the bound and never
+ * gives a wrong verdict. Allowed beyond it: one part in a thousand. */
+static void check_clock(void)
+{
+    const uint64_t a0 = pm_now(), c0 = ask(IpAskClock), a1 = pm_now();
+    uint64_t b0;
+    do b0 = pm_now(); while (b0 - a1 < pm_ms(500));
+    const uint64_t c1 = ask(IpAskClock), b1 = pm_now();
+    const uint64_t units = c1 - c0, least = (b0 - a1) * IP_CLOCK_UNITS_PER_SECOND / IP_PM_HZ;
+    const uint64_t most = (b1 - a0) * IP_CLOCK_UNITS_PER_SECOND / IP_PM_HZ;
+    field("IP:FIXTURE:CLOCK:UNITS=", units); field(":LEAST=", least); field(":MOST=", most); ip_say("\r\n");
+    if (units + least / 1000 + 2 < least || units > most + most / 1000 + 2) stop("CLOCK");
+}
+
+/** Ten periods of a firmware timer: its interrupt still arrives. */
+static void check_firmware_timer(void)
+{
+    EFI_EVENT event = 0;
+    if (bs->CreateEvent(EVT_TIMER, TPL_CALLBACK, 0, 0, &event) != EFI_SUCCESS ||
+        bs->SetTimer(event, TimerPeriodic, 100000) != EFI_SUCCESS) stop("FIXTURE FIRMWARE TIMER");
+    const uint64_t begin = pm_now();
+    for (unsigned n = 0; n < 10;) {
+        if (bs->CheckEvent(event) == EFI_SUCCESS) ++n;
+        if (pm_now() - begin > pm_ms(3000)) stop("FIXTURE FIRMWARE TIMER");
+    }
+    bs->CloseEvent(event);
+    ip_say("IP:FIXTURE:FIRMWARETIMER:PASS\r\n");
+}
+
+/** What a machine shows whose firmware has switched SVM off, and a port without a UART. */
+static void check_instructions(void)
+{
+    int r[4];
+    __cpuid(r, (int)0x80000001u);
+    const int skinit = r[2] >> 12 & 1;
+    __cpuid(r, (int)0x8000000au);
+    const int unlocked = skinit | (r[3] >> 2 & 1); /* STGI works without SVME then (pp. 984, 1073) */
+    const struct { const char *name; void (*op)(void); int vector; } row[] = {
+        {"VMRUN", fx_vmrun, 6}, {"VMLOAD", fx_vmload, 6}, {"VMSAVE", fx_vmsave, 6}, {"CLGI", fx_clgi, 6},
+        {"STGI", fx_stgi, unlocked ? 0 : 6}, {"SKINIT", fx_skinit, 6}, {"INVLPGA", fx_invlpga, 6},
+        {"VMMCALL", fx_vmmcall, 6}, {"INVD", fx_invd, 0}, {"SVME", fx_svme, 13}, {"GHCB", fx_ghcb, 13}};
+    for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
+        const int got = fx_try(row[i].op);
+        if (got == row[i].vector) continue;
+        ip_say("IP:FIXTURE:INSTRUCTION:"); ip_say(row[i].name); field(":VECTOR=", (uint64_t)got); ip_say("\r\n");
+        stop("FIXTURE INSTRUCTION");
+    }
+    if ((__readmsr(0xc0010114u) & 0x18) != 0x18) stop("FIXTURE VM CR");
+    __outbyte(0x3ff, 0x55);
+    for (uint16_t port = 0x3f8; port < 0x400; ++port) if (__inbyte(port) != 0xff) stop("FIXTURE LOG PORT");
+    if (__indword(0x3f8) != 0xffffffffu) stop("FIXTURE LOG PORT");
+    field("IP:FIXTURE:INSTRUCTIONS:UNLOCKED=", (uint64_t)unlocked); ip_say("\r\n");
+}
+
+/** One-shot timers of the local APIC, each one interrupt: while the guest computes, while
+ * it causes exits, while it is halted, and with one that comes due behind CLI. */
+static void check_timer(void)
+{
+    enum { Rounds = 100 };
+    static const char *const name[4] = {"COMPUTE", "EXITS", "HALT", "HELD"};
+    const uint64_t base = __readmsr(0x1b);
+    if (!(base >> 11 & 1)) stop("FIXTURE APIC OFF");
+    apic_x2 = base >> 10 & 1;
+    apic_base = base & UINT64_C(0x000ffffffffff000);
+    __outbyte(0x21, 0xff); /* the 8259s are quiet */
+    __outbyte(0xa1, 0xff);
+    apic_write(0xf0, 0x100 | FxSpurious);
+    apic_write(0x320, 0x10000 | FxTimer);
+    apic_write(0x380, 0);      /* the firmware's timer stops */
+    _enable();                 /* what the firmware left pending is not counted below */
+    for (const uint64_t begin = pm_now(); pm_now() - begin < pm_ms(5);) _mm_pause();
+    _disable();
+    ticks = 0;                 /* the firmware's timer may have had the same vector */
+    apic_write(0x3e0, 0xb);    /* divide by 1 (p. 1132) */
+    apic_write(0x320, FxTimer); /* one-shot, not masked (p. 1130) */
+    for (unsigned way = 0; way < 4; ++way) {
+        for (unsigned n = 0; n < Rounds; ++n) {
+            const uint64_t before = ticks, begin = pm_now();
+            apic_write(0x380, 20000);
+            if (way == 3) {
+                while (pm_now() - begin < pm_ms(5)) _mm_pause();
+                if (ticks != before) stop("FIXTURE TIMER HELD");
+            }
+            if (way != 2) _enable();
+            while (ticks == before) {
+                if (way == 1) (void)ask(IpAskExits);
+                else if (way == 2) fx_halt();
+                else _mm_pause();
+                if (pm_now() - begin > pm_ms(1000)) {
+                    _disable();
+                    ip_say("IP:FIXTURE:TIMER:LOST:"); ip_say(name[way]); field(":ROUND=", n); ip_say("\r\n");
+                    stop("FIXTURE TIMER LOST");
+                }
+            }
+            _enable();
+            for (unsigned i = 0; i < 20; ++i) (void)ask(IpAskExits); /* a second one would come now */
+            _disable();
+            if (ticks != before + 1) stop("FIXTURE TIMER TWICE");
+        }
+    }
+    apic_write(0x320, 0x10000 | FxTimer);
+    field("IP:FIXTURE:TIMER:TICKS=", ticks); field(":FOREIGN=", foreign); field(":X2APIC=", (uint64_t)apic_x2);
+    ip_say("\r\n");
+}
+
+/* ---- the machine for itself ---- */
+/** Overwrite what an operating system may take: loader and boot services memory (UEFI pp.
+ * 236-237), but for the fixture itself. The loader and the firmware's tables are gone. */
+static void overwrite(void)
+{
+    uint64_t pages = 0;
+    for (UINTN i = 0; i + map_stride <= map_bytes; i += map_stride) {
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(map + i);
+        if (d->Type != EfiLoaderCode && d->Type != EfiLoaderData && d->Type != EfiBootServicesCode &&
+            d->Type != EfiBootServicesData) continue;
+        for (UINT64 n = 0; n < d->NumberOfPages; ++n) {
+            const uint64_t at = d->PhysicalStart + (n << 12);
+            if ((at + 0x1000 > image && at < image_end) || (at >= tables && at < tables_end)) continue;
+            __stosq((unsigned long long *)at, UINT64_C(0xcccccccccccccccc), 512);
+            ++pages;
+        }
+    }
+    field("IP:FIXTURE:OVERWRITTEN:PAGES=", pages); ip_say("\r\n");
+}
+
+/** Map [0, top) to itself: 4 KiB pages below 2 MiB, where the fixed MTRRs give more than
+ * one memory type, then 2 MiB pages. */
+static void map_all(uint64_t *pool, uint64_t top)
+{
+    uint64_t used = 1;
+    for (uint64_t at = 0; at < top; at += at < 0x200000 ? 0x1000 : 0x200000) {
+        const unsigned leaf = at < 0x200000 ? 12 : 21;
+        uint64_t *table = pool;
+        for (unsigned shift = 39; shift > leaf; shift -= 9) {
+            uint64_t *slot = &table[at >> shift & 511];
+            if (!*slot) *slot = (uint64_t)(pool + 512 * used++) | 3;
+            table = (uint64_t *)(*slot & ~UINT64_C(0xfff));
+        }
+        table[at >> leaf & 511] = at | 3 | (leaf == 21 ? 0x80 : 0);
+    }
+}
+
+static int read_map(UINTN *key)
+{
+    UINT32 version = 0;
+    map_bytes = sizeof map;
+    return bs->GetMemoryMap(&map_bytes, (EFI_MEMORY_DESCRIPTOR *)map, key, &map_stride, &version) == EFI_SUCCESS && map_stride;
+}
+
+/** On the fixture's own stack and tables, without a firmware. */
+static void alone(void)
+{
+#if HV_FAULT_IP == 7
+    ip_say("IP:FIXTURE:SHUTDOWN\r\n");
+    fx_shutdown();
+#else
+    /* A global translation of the firmware may be read-only: MOV CR3 has kept it. */
+    const uint64_t cr4 = __readcr4();
+    if (cr4 & 0x80) { __writecr4(cr4 & ~UINT64_C(0x80)); __writecr4(cr4); }
+    overwrite();
+    check_registers("ALONE", 1);
+    check_block_again();
+    check_instructions();
+    check_timer();
+    check_bank();
+    check_clock();
+    field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
+    stop("FIXTURE DONE");
+#endif
+}
+
+static const uint8_t *acpi_at(void *ctx, uint64_t pa, uint32_t len)
+{
+    (void)ctx; (void)len;
+    return !pa || pa >> 47 ? 0 : (const uint8_t *)pa;
+}
+static void find_timer(EFI_SYSTEM_TABLE *st)
+{
+    static const EFI_GUID want = EFI_ACPI_20_TABLE_GUID;
+    const uint8_t *fadt = 0;
+    uint32_t len = 0;
+    uint64_t rsdp = 0;
+    for (UINTN i = 0; i < st->NumberOfTableEntries; ++i) {
+        const uint64_t *a = (const uint64_t *)&st->ConfigurationTable[i].VendorGuid, *b = (const uint64_t *)&want;
+        if (a[0] == b[0] && a[1] == b[1]) rsdp = (uint64_t)st->ConfigurationTable[i].VendorTable;
+    }
+    const char *why = ip_acpi_find(rsdp, acpi_at, 0, "FACP", &fadt, &len);
+    if (!why) why = ip_pm_timer_from_fadt(fadt, len, &timer);
+    if (why) stop(why);
+}
+
+EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
+{
+    static EFI_GUID loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    EFI_LOADED_IMAGE_PROTOCOL *loaded = 0;
+    EFI_PHYSICAL_ADDRESS pool = 0;
+    EFI_STATUS status;
+    UINTN key = 0;
+    uint64_t top = UINT64_C(1) << 32;
+    uint8_t gdtr[16], idtr[16];
+    bs = st->BootServices;
+    if (bs->HandleProtocol(handle, &loaded_image, (void **)&loaded) != EFI_SUCCESS || !loaded) stop("FIXTURE IMAGE");
+    image = (uint64_t)loaded->ImageBase;
+    image_end = image + loaded->ImageSize;
+    field("IP:FIXTURE:START:IMAGE=", image); field(":BYTES=", loaded->ImageSize); ip_say("\r\n");
+    find_timer(st);
+    pm_last = ip_pm_read(&timer) & IP_PM_MASK;
+    check_registers("FIRMWARE", 0);
+    check_block();
+    check_bank();
+    check_clock();
+    check_firmware_timer();
+
+    if (!read_map(&key)) stop("FIXTURE MEMORY MAP");
+    for (UINTN i = 0; i + map_stride <= map_bytes; i += map_stride) {
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(map + i);
+        const uint64_t end = d->PhysicalStart + (d->NumberOfPages << 12);
+        if (d->Type >= EfiLoaderCode && d->Type <= EfiConventionalMemory && end > top) top = end;
+    }
+    if (timer.memory && timer.address >= top) stop("FIXTURE PM TIMER");
+    const UINTN pages = (UINTN)(4 + (top >> 39) + (top >> 30));
+    if (bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &pool) != EFI_SUCCESS) stop("FIXTURE MEMORY");
+    tables = pool;
+    tables_end = pool + (pages << 12);
+    __stosq((unsigned long long *)pool, 0, pages * 512);
+    map_all((uint64_t *)pool, top);
+    ip_gdt_build(gdt, 0);
+    for (unsigned v = 0; v < 256; ++v) ip_idt_gate(idt, v, (uint64_t)fx_gates + 16 * v, IpSelCode, 0);
+    gdtr[0] = sizeof gdt - 1; gdtr[1] = 0; ip_put64(gdtr + 2, (uint64_t)gdt);
+    idtr[0] = 0xff; idtr[1] = 0x0f; ip_put64(idtr + 2, (uint64_t)idt);
+
+    ip_call(IpCallKeep, 0, 0, 0, 0);
+    /* A notification may change the map, so a refused call is made again with a new key. */
+    unsigned tries = 0;
+    do {
+        if (!read_map(&key)) stop("FIXTURE MEMORY MAP");
+        status = bs->ExitBootServices(handle, key);
+    } while (status != EFI_SUCCESS && ++tries < 4);
+    if (status != EFI_SUCCESS) stop("FIXTURE EXIT");
+    _disable();
+    check_registers("LEFT", 1);
+    fx_switch(pool, gdtr, idtr, (uint64_t)stack + FxStack, alone);
+}

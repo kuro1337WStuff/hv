@@ -21,6 +21,10 @@ set "STOCK_FIXTURE="
 set "STOCK_EXTRA_ASM="
 set "OPT=/O1"
 set "EXTRA_OBJ_PREFIX=build\pkg_"
+set "IP_FAULT="
+set "BOOT_MANAGER="
+rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
+if /i "%~1"=="inplace" (call :inplace_config %* || exit /b 1)
 rem l1-stock-uefi: preset, fixture and component switches (:stock_config below).
 if /i "%~1"=="l1-stock-uefi" (call :stock_config %* || exit /b 1)
 if /i "%~1"=="l1-w01" set "W01_MEDIA=1"
@@ -198,6 +202,10 @@ if /i "%~1"=="l2" (
   set "ASM_OBJ=build\l1_power_handoff.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
   set "EXTRA_ASM=vcpu_gpr power_guest"
+) else if defined IP_FAULT (
+  set "SRC=ip_loader"
+  set "EXTRA_ASM=ip_entry ip_msr_access ip_call"
+  set "EXTRA_OBJ_PREFIX=build\ipl_"
 ) else if defined LINUX_MEDIA (
   set "SRC=l1_handoff"
   set "EFI=L1LXADMIT"
@@ -368,6 +376,7 @@ if defined CPUID_OBJ (
 for %%s in (%EXTRA_ASM%) do call :extra_asm %%s || exit /b 1
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
 link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\%EFI%.map /out:build\%EFI%.EFI build\%EFI%.obj %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
+if defined BOOT_MANAGER (call :inplace_fixture || exit /b 1)
 if defined STOCK_MODE (
   "%PACK%" firmware\w01_media.py pack build\%EFI%.EFI build\%ISO%.iso --inputs build\w01 --require-stock-pair || exit /b 1
 ) else if defined W01_MEDIA (
@@ -375,9 +384,10 @@ if defined STOCK_MODE (
 ) else if defined LINUX_MEDIA (
   "%PACK%" firmware\linux_media.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
 ) else (
-  "%PACK%" firmware\pack_iso.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
+  "%PACK%" firmware\pack_iso.py build\%EFI%.EFI build\%ISO%.iso %BOOT_MANAGER% || exit /b 1
 )
 set "RECORD_INPUTS="
+if defined BOOT_MANAGER set "RECORD_INPUTS=--image %BOOT_MANAGER%"
 if defined W01_MEDIA set "RECORD_INPUTS=--input build\w01\W01CODE.FD --input build\w01\W01VARS.FD --input build\w01_pin.h"
 if defined STOCK_MODE set "RECORD_INPUTS=--input build\w01\W01CODE.FD --input build\w01\W01VARS.FD --input build\w01_pin.h"
 if defined LINUX_MEDIA set "RECORD_INPUTS=--input build\linux-inputs\vmlinuz-virt --input build\linux-inputs\initramfs.cpio --input build\linux-inputs\cmdline.bin"
@@ -396,6 +406,37 @@ exit /b 0
 :extra_asm
 ml64 /nologo /c %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"%EXTRA_OBJ_PREFIX%%1.obj" "firmware\%1.asm" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%%1.obj"
+exit /b 0
+rem ---- inplace [fixture | <negative>] (firmware\ip_loader.c, HV_INPLACE=1) ----
+rem Without a second word the medium holds the loader alone, which starts the
+rem boot manager of the disk: build\hv-inplace.iso. With one it also holds
+rem ip_fixture.c in the boot manager's place, and the loader prefers the volume
+rem it came from: build\hv-inplace-fixture[-<negative>].iso. The loader is the
+rem same file in both. The negatives are the values of HV_FAULT_IP
+rem (hv_config.h), each of which has to end in the stop named there.
+:inplace_config
+if not "%~3"=="" (echo Unexpected inplace firmware build argument: %3 & exit /b 1)
+if "%~2"=="" set "IP_FAULT=0"
+if /i "%~2"=="fixture" set "IP_FAULT=0"
+if /i "%~2"=="loader-data" set "IP_FAULT=1"
+if /i "%~2"=="visible" set "IP_FAULT=2"
+if /i "%~2"=="svme" set "IP_FAULT=3"
+if /i "%~2"=="clock" set "IP_FAULT=4"
+if /i "%~2"=="masking" set "IP_FAULT=5"
+if /i "%~2"=="gdt" set "IP_FAULT=6"
+if /i "%~2"=="shutdown" set "IP_FAULT=7"
+if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
+set "EFI=IPLOAD%IP_FAULT%"
+set "ISO=hv-inplace"
+if not "%~2"=="" set "ISO=hv-inplace-fixture"
+if not "%IP_FAULT%"=="0" set "ISO=hv-inplace-fixture-%~2"
+if not "%~2"=="" set "BOOT_MANAGER=build\IPFIX%IP_FAULT%.EFI"
+set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+exit /b 0
+:inplace_fixture
+ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_FAULT%.obj firmware\ip_fixture.c || exit /b 1
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_FAULT%.map /out:%BOOT_MANAGER% build\IPFIX%IP_FAULT%.obj build\ipx_gates.obj build\ipl_ip_call.obj || exit /b 1
 exit /b 0
 rem ---- l1-stock-uefi configuration (firmware\hv_config.h) ----
 rem   build.cmd l1-stock-uefi debug|release|bench [word]...
