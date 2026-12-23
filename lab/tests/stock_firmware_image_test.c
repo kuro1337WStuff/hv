@@ -1356,6 +1356,54 @@ static int start_pages_of_images(void)
     return 0;
 }
 
+/* The same nested fault again (stock_npf_judge()) on pages these two owners
+ * decide. After each change both vCPUs look at their leaf, as the run loop does
+ * before an entry. */
+static UINT64 epoch;
+static void changed(void)
+{
+    ++epoch;
+    stock_npf_look(vmcb,arena,&vcpu.npf_retry,&epoch,0);
+    stock_npf_look(second_vmcb,arena,&second.npf_retry,&epoch,1);
+}
+static int repeats(void)
+{
+    enum { Times=50 };
+    const unsigned n=core?0:1;
+    const UINT64 at=MODULE_AT(n), entry=entry_of(n,at), code=entry&~0xfffull;
+    /* One vCPU enters an image, the other one writes to it: each takes the right
+     * from the other. Every entry is judged by content, however often it comes. */
+    name="image entered and voided in turn"; CHECK(!phase()); place(n,at); second.index=1; epoch=0; changed();
+    for (unsigned i=0;i<Times;++i) {
+        CHECK(!fetch(entry) && rights(code)==5 && stock_pe_record(arena)->count==1); changed();
+        CHECK(!exits(&second,FINAL|7,code+0x100,0x7fb00010ull) && rights(code)==3 && !stock_pe_record(arena)->count); changed();
+    }
+    CHECK(vcpu.npf_retry.longest==Times-1 && second.npf_retry.longest==Times-1 && stock_npt_owned(vmcb,arena,FALSE));
+    name="the same entry of an image that has changed"; snapshot();
+    dram[entry]^=1; CHECK(refused(fetch(entry),OTHER_STOP,"CONTENT") && vcpu.npf_retry.reports==Times+1); dram[entry]^=1;
+
+    /* A start page, an image over it, the image void. While the image lies there
+     * the start is refused, by the owner and not by the repeat rule; the board
+     * ends there. Were it to go on, the second report would be the stop. */
+    name="start page under an image that became void"; CHECK(!phase()); epoch=0; changed();
+    CHECK(!start_fetch(Flat,code+0x10) && rights(code)==5); changed();
+    CHECK(!store(code+0x20,0x7fc60010ull) && rights(code)==3); changed();
+    place(n,at); CHECK(!fetch(entry) && rights(code)==5); changed();
+    CHECK(!store(code+0x20,0x7fc60010ull) && rights(code)==3 && !stock_pe_record(arena)->count); changed();
+    CHECK(stops_as(start_fetch(Flat,code+0x10),"NESTED PAGE FAULT") && strstr(serial,"HV:NPF:GPA=") && rights(code)==3);
+    CHECK(second.npf_retry.reports==2 && second.npf_retry.lost==1); changed();
+    CHECK(stops_as(start_fetch(Flat,code+0x10),"NPF NOT GRANTED REPEAT") && rights(code)==3 && stock_apstart_grant_count==1);
+
+    /* The image is gone from that memory: a start page as before. */
+    name="start page after a void"; dram[at]=0; second.npf_retry.pending=0; second.npf_retry.longest=0; changed();
+    for (unsigned i=0;i<Times;++i) {
+        CHECK(!start_fetch(Flat,code+0x10) && rights(code)==5 && stock_apstart_grant_count==1); changed();
+        CHECK(!store(code+0x58,0x7fc60010ull) && rights(code)==3); changed();
+    }
+    CHECK(second.npf_retry.longest==Times-1 && !stock_dxe_registry_count && stock_npt_owned(vmcb,arena,FALSE));
+    return 0;
+}
+
 /* A disk command: the guest's MOV to the command register, the AHCI model, the
  * board's block callback and the copy into guest memory. */
 #define ABAR 0xc1000000ull
@@ -1512,7 +1560,7 @@ int main(int argc, char **argv)
     }
     if (shapes() || served() || changed_core() || described_core() || other_code() || any_vcpu() || outside_phase() || volume_owner() || refused_store() || stores() || reloaded() || over_two_images() || kept_rights() || image_pages() || audited()) return 1;
 #if HV_STOCK_SMP >= 2
-    if (start_pages() || core_loaded_over_a_start_page() || start_pages_of_images() || disk_before_core()) return 1;
+    if (start_pages() || core_loaded_over_a_start_page() || start_pages_of_images() || repeats() || disk_before_core()) return 1;
 #endif
     printf("stock firmware images: PASS (%u images%s; core at 7FC15000h, 7FC0A000h and across a block at 7FBFA000h; every other fetch before it stops by name)\n",
            (unsigned)Pins,

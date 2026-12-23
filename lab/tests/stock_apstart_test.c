@@ -99,7 +99,7 @@ static void stock_uart_hex(UINT64 v)
 
 static _Alignas(4096) UINT64 arena[StandaloneGuestPages][512];
 static StockArena *const ctl=(StockArena *)arena;
-enum { Vcpus=4 };
+enum { Vcpus=5 };
 static _Alignas(4096) UINT8 pages[Vcpus][4096]; /* the VMCBs: no arena pages */
 static _Alignas(4096) StockXstatePair banks[Vcpus];
 static UINT64 frames[Vcpus][14];
@@ -617,6 +617,12 @@ static int firmware_phase(void)
     return 0;
 }
 
+/* The epoch of the tables, and what a vCPU sees before an entry. The run loop
+ * looks after every answer, before another vCPU gets the board lock, and again
+ * when a change by another one has ended the guest or the entry. */
+static UINT64 epoch;
+static void enters(unsigned k) { stock_npf_look(pages[k],ctl,&vcpu[k].npf_retry,&epoch,k); }
+
 /* A fault as the board takes it: the classifier first, then the owners. Their
  * order in stock_page_exit() is the subject of other tests. */
 static const char *page_fault(unsigned k, UINT64 info, UINT64 gpa)
@@ -625,9 +631,12 @@ static const char *page_fault(unsigned k, UINT64 info, UINT64 gpa)
     BOOLEAN done;
     exits(k,info,gpa);
     const char *named=stock_npf_gate(vmcb,ctl,&vcpu[k].npf_retry,&done);
-    if (done) return named;
-    if (info==WRITE && stored(k)) return 0;
-    return asked(k) ? stop : "NESTED PAGE FAULT";
+    if (!done) {
+        named=info==WRITE && stored(k) ? 0 : asked(k) ? stop : "NESTED PAGE FAULT";
+        if (!named) ++epoch;
+    }
+    if (!named) enters(k);
+    return named;
 }
 static void long_at(unsigned k, UINT64 at)
 {
@@ -636,41 +645,30 @@ static void long_at(unsigned k, UINT64 at)
     FIELD(UINT16,Cs+2)=0x29b; FIELD(UINT64,Cs+8)=0; FIELD(UINT64,Rip)=at;
     stock_apstart_exited(&vcpu[k]);
 }
-/* Three started vCPUs on one start page, which holds two counters, as the pinned
- * firmware starts them: vCPU 1 still runs from it, 2 and 3 are in 64-bit code
- * and count. Each write takes the right to execute, the next fetch of vCPU 1
- * gets it back. So vCPU 3 can report its one write twice in a row, each time
- * after vCPU 2 had the page made writable.
- *
- * EXPECTED UNTIL #504: the board stops, although no vCPU did anything wrong. The
- * rule for repeated faults on a board with several vCPUs (#504) has to resume
- * the second report; the merge of the two changes this case. */
-static int three_on_one_page(void)
+/* Started vCPUs on one start page, which holds a counter, as the pinned firmware
+ * starts them: vCPU 1 still runs from it, the others are in 64-bit code and
+ * count. Each write takes the right to execute, the next fetch of vCPU 1 gets it
+ * back. So each of them can report its one instruction again and again, because it
+ * had the right and lost it before the instruction ran. From the third started
+ * vCPU on one also finds the page writable already when its report is looked at.
+ * No vCPU did anything wrong, and the board goes on. */
+static int three_on_one_page(unsigned started)
 {
-    const UINT64 counter=First+0x58, other=First+0x5c;
-    CHECK(!begin_phase());
-    for (unsigned k=1;k<Vcpus;++k) startup(k,0x9f);
-    CHECK(!page_fault(1,FETCH,First) && rights(First)==5);
-    long_at(2,High+0x83); long_at(3,High+0x83);
-    CHECK(!page_fault(2,WRITE,counter) && rights(First)==COLD);
-    CHECK(!page_fault(3,WRITE,counter) && rights(First)==COLD && vcpu[3].npf_retry.pending);
-    CHECK(!page_fault(1,FETCH,First) && rights(First)==5);
-    long_at(2,High+0x8d);
-    CHECK(!page_fault(2,WRITE,other) && rights(First)==COLD);
-    serial[0]=0;
-    { const char *named=page_fault(3,WRITE,counter);
-      CHECK(named && !strcmp(named,"NPF UNEXPLAINED REPEAT")); }
-    CHECK(strstr(serial,"HV:NPF:CLASS=unexplained:GPA=000000000009F058:RIP=000000007E000083:"));
-    /* With two of them the fetch comes between the writes of one vCPU, whose
-     * record it does not touch, and each of those faults is a new one. */
-    CHECK(!begin_phase());
-    startup(1,0x9f); startup(2,0x9f);
-    CHECK(!page_fault(1,FETCH,First));
-    long_at(2,High+0x83);
-    for (unsigned n=0;n<3;++n) {
-        CHECK(!page_fault(2,WRITE,counter) && rights(First)==COLD && !vcpu[2].npf_retry.pending);
-        CHECK(!page_fault(1,FETCH,First) && rights(First)==5 && !vcpu[1].npf_retry.pending);
+    enum { Times=200 };
+    const UINT64 counter=First+0x58;
+    CHECK(!begin_phase()); epoch=0;
+    for (unsigned k=1;k<=started;++k) { startup(k,0x9f); enters(k); }
+    for (unsigned k=1;k<=started;++k) CHECK(!page_fault(k,FETCH,First) && rights(First)==5 && stock_apstart_grant_count==1);
+    for (unsigned k=2;k<=started;++k) { long_at(k,High+0x83); enters(k); }
+    for (unsigned n=1;n<=Times;++n) {
+        for (unsigned k=2;k<=started;++k) CHECK(!page_fault(k,WRITE,counter) && rights(First)==COLD);
+        enters(1);
+        CHECK(!page_fault(1,FETCH,First) && rights(First)==5);
+        for (unsigned k=2;k<=started;++k) enters(k);
     }
+    CHECK(vcpu[1].npf_retry.longest==Times && stock_apstart_grant_count==1 && owned());
+    for (unsigned k=2;k<=started;++k) CHECK(vcpu[k].npf_retry.longest==Times-1);
+    CHECK(!strstr(serial,"HV:NPF:CLASS="));
     return 0;
 }
 
@@ -755,7 +753,7 @@ int main(void)
     CHECK(!sealed_shadow());
     CHECK(!pei_volume());
     CHECK(!firmware_phase());
-    CHECK(!three_on_one_page());
+    for (unsigned n=2;n<Vcpus;++n) CHECK(!three_on_one_page(n));
 #if HV_APSTART_OBSERVE
     CHECK(!observation());
     puts("stock apstart: PASS (observation image: pages and writes beyond the limits admitted, every step printed within its bounds)");

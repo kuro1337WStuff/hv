@@ -41,11 +41,12 @@
  *    at its first fetch and is judged, also when that page holds its entry. The
  *    image registry learns judged images only meanwhile, so a block that a later
  *    start splits makes no other page of a loaded core executable. A later
- *    start on a written page faults and is granted again. With three or
- *    more started vCPUs on one page, one of them can so report the same write
- *    twice in a row after others had it granted, and stock_npf_gate() stops
- *    the board with NPF UNEXPLAINED REPEAT (lab/tests/stock_apstart_test.c,
- *    three_on_one_page).
+ *    start on a written page faults and is granted again. Of several started
+ *    vCPUs on one page, one can so report the same fetch or write again and
+ *    again, each time because another one took the right away before the
+ *    instruction ran. stock_npf_judge() answers that however often it comes
+ *    (lab/tests/stock_apstart_test.c, three_on_one_page;
+ *    stock_run_interleave_test.c, mode 7).
  *  - A store of a started vCPU into a page of its own, one in its record or the
  *    one it runs on, is refused. It would lose the page it executes from, get it
  *    back and store again, without end. The pinned firmware makes no such store
