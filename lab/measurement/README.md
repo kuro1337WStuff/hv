@@ -212,10 +212,10 @@ A helper that only reads makes no exit of its own, so in the window `tlb_remote_
 in `hvbench-exit-profile.csv`, and at the exits of vCPU 1 in `hvbench-vcpus.csv`. With two processors:
 
 - about 0.5 per unit: the other processor was interrupted when the right was taken away and not when it was given back.
-  The architecture allows this. An entry from which a restriction is removed needs no invalidation: the processor walks
-  the tables again before it reports a page fault. After any other change it is unpredictable whether the old or the new
-  entry is used until an invalidation is performed (APM vol. 2, 24593 rev. 3.46, §5.5.3, physical pages 624 and 625).
-  That Windows makes use of this is an inference;
+  The architecture allows this. An entry from which a restriction is removed needs no invalidation: "current AMD64
+  processors" walk the tables again before they report a page fault. After any other change it is unpredictable whether
+  the old or the new entry is used until an invalidation is performed (APM vol. 2, 24593 rev. 3.46, §5.5.3, physical
+  pages 624 and 625). That Windows makes use of this is an inference;
 - about 1: in both directions;
 - near 0, with few exits on vCPU 1: it was not reached, and the row measured a local call.
 
