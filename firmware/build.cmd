@@ -429,6 +429,12 @@ rem                   measure: the first disk command issued after the board
 rem                   starts is never handed to the device (HV_FAULT_DISK=1),
 rem                   so after 60 s the image must print HV:NVME:LOST and stop
 rem                   with DISK TIMEOUT.
+rem   dxe-core-changed
+rem                   a negative image of the firmware admission, not a board
+rem                   to measure: one code byte of the loaded DXE core is
+rem                   changed before its content is compared
+rem                   (HV_FAULT_DXE_CORE=1), so the image must stop with DXE
+rem                   CORE CONTENT before the core runs.
 rem   smp-fixture, smp-fixture-absent
 rem                   the multiprocessor board (HV_STOCK_SMP=2, implied) whose
 rem                   vCPU 0 starts in a fixture guest (smp_fixture.h,
@@ -490,8 +496,8 @@ rem others, HV_STOCK_SMP=2 (+smp2) runs a vCPU on each; the environment
 rem variable says the same as the word. An event fixture guest is written for
 rem one processor: the combination is refused. The clock fault counts the
 rem exits of one processor and belongs to the board that starts at the reset
-rem vector: it is refused with smp and with a fixture guest. So is the disk
-rem fault, a negative of the same board.
+rem vector: it is refused with smp and with a fixture guest. So are the disk
+rem fault and the changed DXE core, negatives of the same board.
 rem Refused: an unknown word, a second fixture, a second fault word, +NAME
 rem together with -NAME.
 rem
@@ -503,7 +509,8 @@ rem                                    name's defaults, in the order above
 rem   -event-fixture[-negative|-sti]   the event fixture
 rem   -smp-fixture[-absent]            the multiprocessor fixture
 rem   -smp-stress                      the multiprocessor stress guest
-rem   -clock-fault | -disk-lost        the clock or the disk fault
+rem   -clock-fault | -disk-lost | -dxe-core-changed
+rem                                    a fault of the one-processor board
 rem   -nokick | -editlive | -noflush   a fault of the table protocol
 rem   -dropevent                       the fault of the events
 rem   -keepvector                      the fault of INIT
@@ -563,6 +570,7 @@ if defined PROBE_MODE goto :stock_probe
 set "FAULT="
 if /i "%WORD%"=="clock-fault" set "FAULT=clock-fault"
 if /i "%WORD%"=="disk-lost" set "FAULT=disk-lost"
+if /i "%WORD%"=="dxe-core-changed" set "FAULT=dxe-core-changed"
 if defined FAULT goto :stock_fault
 if /i "%WORD%"=="+smp2" goto :stock_smp2
 set "VALUE="
@@ -614,6 +622,7 @@ if defined STOCK_FIXTURE if not defined SMP_GUEST if not "%SW_smp%"=="0" (echo A
 if "%SW_smp%%SW_forced-exit%"=="21" (echo The forced exit is not built with HV_STOCK_SMP = 2. & exit /b 1)
 set "FAULT_NAME=clock"
 if "%STOCK_FAULT%"=="disk-lost" set "FAULT_NAME=disk"
+if "%STOCK_FAULT%"=="dxe-core-changed" set "FAULT_NAME=DXE core"
 if defined STOCK_FAULT if defined STOCK_FIXTURE (echo The %FAULT_NAME% fault is not built with a fixture guest. & exit /b 1)
 if defined STOCK_FAULT if not "%SW_smp%"=="0" (echo The %FAULT_NAME% fault is not built with per-processor bring-up. & exit /b 1)
 if "%STOCK_SMP_FAULT_MODE%"=="4" if not "%STOCK_FIXTURE_MODE%"=="6" (echo The %STOCK_SMP_FAULT% fault is built with the smp-stress guest only. & exit /b 1)
@@ -673,6 +682,10 @@ if "%STOCK_FAULT%"=="clock-fault" (
 if "%STOCK_FAULT%"=="disk-lost" (
   set "STOCK_TAG=%STOCK_TAG%-disk-lost"
   set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_DISK=1"
+)
+if "%STOCK_FAULT%"=="dxe-core-changed" (
+  set "STOCK_TAG=%STOCK_TAG%-dxe-core-changed"
+  set "STOCK_FLAGS=%STOCK_FLAGS% /DHV_FAULT_DXE_CORE=1"
 )
 if defined STOCK_PROBE (
   set "STOCK_TAG=%STOCK_TAG%-%STOCK_PROBE%"

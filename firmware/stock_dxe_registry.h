@@ -54,17 +54,23 @@ static inline BOOLEAN stock_dxe_reg_find(UINT64 base, StockDxeImageInfo *out)
     }
     return FALSE;
 }
-static inline BOOLEAN stock_dxe_reg_add(const StockDxeImageInfo *in)
+/** Forget every image that shares a byte with the `size` bytes at `base`, or
+ * begins there. No leaf changes. */
+static inline void stock_dxe_reg_drop(UINT64 base, UINT64 size)
 {
-    /* Remove entries overlapping this allocation: the DXE loader may reuse a
-     * freed image range for a later image, leaving the old header stale. */
     for (unsigned i=0;i<stock_dxe_registry_count;) {
         const StockDxeImageInfo *r=&stock_dxe_registry[i];
-        if (r->base==in->base || (r->base < in->base+in->size && in->base < r->base+r->size)) {
+        if (r->base==base || (r->base < base+size && base < r->base+r->size)) {
             for (unsigned j=i+1;j<stock_dxe_registry_count;++j) stock_dxe_registry[j-1]=stock_dxe_registry[j];
             --stock_dxe_registry_count;
         } else ++i;
     }
+}
+static inline BOOLEAN stock_dxe_reg_add(const StockDxeImageInfo *in)
+{
+    /* The DXE loader may reuse a freed image range for a later image, leaving
+     * the old header stale. */
+    stock_dxe_reg_drop(in->base,in->size);
     if (stock_dxe_registry_count>=STOCK_DXE_MAX_IMAGES) return FALSE;
     stock_dxe_registry[stock_dxe_registry_count++]=*in;
     return TRUE;

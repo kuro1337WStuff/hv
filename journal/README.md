@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[312 · Windows on two processors from its normal disk](trials/312.md) — draft #499 at `850a6b2`.** Eleven declared boots end as declared. Windows reaches its logon script on three images that enforce every rule, holds for up to 300 s, and its own event log lists two processors for each start. Found on the way: the guest starts with the date of its last shutdown. Not shown: more than two processors.
+
+**[311 · Firmware code admitted by content, the version for main](trials/311.md) — #506 at `76fda82`.** Eight declared boots end as declared, Windows with one vCPU on its normal disk among them. A store from outside into an admitted firmware image voids it; the firmware never made one. Not shown: an image that is loaded over an admitted one.
+
+**[310 · The stress guest after its review](trials/310.md) — draft #498 at `0422d9c`.** Twelve of thirteen declared boots end as declared. Equal vectors, a sleeper across a table change and INIT to a halted processor pass on four and on two processors. One planted fault is found under another name, and a board that flushes only one neighbour cannot be told apart on this platform.
+
 **[309 · Windows on two processors with every rule enforced](trials/309.md) — draft #499 at `84aaa6f`.** Eleven declared boots end as declared. Windows reaches its logon script on three images that enforce the limits of a processor start and check the firmware's DXE core at its new address, and holds for up to 300 s. Not shown: more than two processors, and the disk after a normal run.
 
 **[307 · Firmware code admitted by content, second version](trials/307.md) — draft #506 at `377726b`.** Five of eight declared boots ran and end as declared. Windows did not run: the review asks for a change that replaces these images.

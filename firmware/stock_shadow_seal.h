@@ -69,7 +69,8 @@ static BOOLEAN stock_seal_shadow(UINT8 *vmcb, StockArena *arena)
     }
     w01_table(arena,StockShadowInfo)[0]=v.base;
     /* Snapshot guest-produced evidence while the stopped PHIT view is valid.
-     * Only slot zero is a permission input. Never follow these as L1 VAs. */
+     * Slot zero is a permission input; slot one, the record list, can only
+     * refuse one (stock_firmware_image_page). Never follow these as L1 VAs. */
     UINT64 *receipt=w01_table(arena,StockShadowInfo);
     const UINT64 *phit=(const UINT64 *)v.hobs;
     receipt[1]=v.hob; receipt[2]=v.hob_bytes; receipt[3]=phit[2]; receipt[4]=phit[4];
@@ -80,10 +81,12 @@ static BOOLEAN stock_seal_shadow(UINT8 *vmcb, StockArena *arena)
 
 /** Classify, but never service, a final nested write-protection fault on a
  * sealed shadow frame (AMD APM vol. 2 §15.25). Caller has the stopped BSP.
- * No permission change, RIP advance, emulated store or TLB flush. */
+ * No permission change, RIP advance, emulated store or TLB flush.
+ * FALSE from the admission of the DXE core on: the PEI core does not run any
+ * more and its memory is ordinary RAM, whose stores the lazy owner serves. */
 static BOOLEAN stock_shadow_write_stop(UINT8 *vmcb, StockArena *arena)
 {
-    if (!vmcb || !arena || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
+    if (!vmcb || !arena || stock_pe_record(arena)->core || FIELD(UINT64,ExitCode)!=0x400 || (FIELD(UINT32,0x88)&(1u<<31)) ||
         (FIELD(UINT64,Info1)&~4ull)!=((1ull<<32)|3) || !stock_npt_owned(vmcb,arena,FALSE)) return FALSE;
     UINT64 base=w01_table(arena,StockShadowInfo)[0], fault=FIELD(UINT64,Info2);
     return base && fault>=base && fault-base<0x8000;

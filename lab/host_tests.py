@@ -65,8 +65,8 @@ power_event power_request power_sci power_tables shared_sci_pic stock_board_lock
 stock_clock_fault stock_cpu_exit
 stock_diag_scope stock_disk_stop stock_dram_npt stock_dxe_state stock_event stock_exit_cpuid
 stock_exit_dispatch stock_exit_handlers stock_exit_ioio stock_exit_msr stock_exit_policy stock_exit_profile stock_exit_table
-stock_forced_exit stock_forced_exit_setup
-stock_hypercall stock_ioapic_route stock_kick stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan stock_pe_store
+stock_firmware_image stock_forced_exit stock_forced_exit_setup
+stock_hypercall stock_ioapic_route stock_kick stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
 stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_vcpu_wait
 stock_xapic uart16450""".split()
@@ -131,6 +131,8 @@ STAGED_INCLUDES = ['/Ibuild\\tools\\edk2\\MdePkg\\Include', '/Ibuild\\tools\\edk
 # Parts of a test that runs here and passes without them.
 PART_NOT_RUN = {'stock_dram_npt_test.c':
                 'check_split_fetch, check_shadow_view and check_xip need the staged W01 firmware under build/w01',
+                'stock_firmware_image_test.c':
+                'the /DHV_STOCK_SMP=1 and =2 builds need the EDK II headers under build/tools, /DSTOCK_STAGED_PINS a built stock_pei_pins.h',
                 'stock_image_strings_test.py':
                 'the image builds of --matrix need build/tools and the staged inputs'}
 SUPPORT_SUFFIXES = {'.h', '.asm', '.json'}

@@ -18,7 +18,8 @@ so the check also holds the name to the contents. For each image:
   entries; every other `HV:NVME:` string belongs to component `disk`;
 - the `HV:FAULT:` family belongs to the build word `clock-fault` alone: it
   must be in an image with `-clock-fault` in its name, whatever its
-  components, and in no other image. `disk-lost` has no string of its own;
+  components, and in no other image. `disk-lost` and `dxe-core-changed` have
+  no string of their own;
 - the `HV:FEXIT:` lines and the stop names of the forced exit belong to the
   build word `+forced-exit` (FAMILIES, FORCED). Two of the names may also be
   in an image with bring-up, whose own code uses them (FORCED_OR_SMP,
@@ -36,11 +37,12 @@ fixture), 10h for a clock-fault image, 20h for a disk-lost image, 31h or 32h
 for a TSC probe or its negative, 41h to 43h for a nokick, editlive or noflush
 image of that fixture, 51h to 53h for the forced-exit guest (fexit-events,
 -negative, -lost), 61h for the stress guest and 62h to 67h for its six fault
-images, 0 otherwise. The MASK field of a forced-exit image has bit 8 set; DEF
-does not. Strings do not prove the absence of code; that rests on the
-HV_LOG macros removing their body in the preprocessor (firmware/hv_config.h,
+images, 80h for a dxe-core-changed image, 0 otherwise. The MASK field of a
+forced-exit image has bit 8 set; DEF does not. Strings do not prove the absence
+of code; that rests on the HV_LOG macros removing their body in the
+preprocessor (firmware/hv_config.h,
 lab/tests/hv_config_test.c), and for the fault words on `#if HV_FAULT_CLOCK`
-and `#if HV_FAULT_DISK` around their code.
+and its neighbours around their code.
 
 `--matrix` needs the x64 MSVC build tools and the staged stock inputs (`tools`,
 `w01`, `w01_pin.h` under --inputs, default this checkout's `build`). In one
@@ -83,6 +85,7 @@ STRESS_FIX = 0x61    # FIX of the stress guest; its fault images follow it
 FAULTS = {
     'clock-fault': (0x10, 'HV_FAULT_CLOCK', 'clock'),
     'disk-lost': (0x20, 'HV_FAULT_DISK', 'disk'),
+    'dxe-core-changed': (0x80, 'HV_FAULT_DXE_CORE', 'DXE core'),
 }
 # Probe word -> (FIX field of its image, the value of HV_TSC_PROBE).
 TSC_PROBES = {'tsc-probe': (0x31, 1), 'tsc-probe-negative': (0x32, 2)}
@@ -107,6 +110,8 @@ FAMILIES = (
     ('HV:NPF:GPA=', ALWAYS, None),
     ('HV:NPF:CLASS=', ALWAYS, None),
     ('HV:NPT:REFUSED:L2M=', ALWAYS, None),
+    ('HV:FWIMAGE:REFUSED:GPA=', ALWAYS, None),  # firmware code refused before the DXE core runs
+    ('HV:FWIMAGE:VOID:GPA=', ALWAYS, None),     # a firmware image that something else wrote to
     ('HV:LIMIT:EX=', ALWAYS, None),
     ('HV:IOFAIL=', ALWAYS, None),
     ('HV:REPEXE:P=', ALWAYS, None),
@@ -127,8 +132,6 @@ FAMILIES = (
     ('HV:FEVT:*', ALWAYS, 'fexit-guest'),     # the forced-exit guest's lines (fexit_fixture.h)
     ('HV:SHADOW:*', 'npt', None),
     ('HV:PEIBA=', 'npt', None),
-    ('HV:DCORE*', 'npt', None),
-    ('HV:PS:*', 'npt', None),
     ('HV:MW:LV=', 'npt', None),
     ('HV:NPT:RETRY:CLASS=', 'npt', None),
     ('HV:NPT:INTSHADOW:*', 'npt', None),
@@ -153,6 +156,7 @@ FAMILIES = (
     ('HV:PCI:NOHANDLES', 'disk', None),
     ('HV:NVME:*', 'disk', None),
     ('HV:NPT:PLAN:L2M=', 'boot', None),
+    ('HV:DXECORE:BASE=', 'boot', None),
     ('HV:SMP:*', 'boot', 'smp'),
     ('HV:SMP:STOP:LOCK HOLDER:CPU=', ALWAYS, 'smp2'),   # the stop lines of a board with several vCPUs
     ('HV:SMP:STOP:CPU=0:NO ANSWER:MARK=', ALWAYS, 'smp2'),
@@ -173,6 +177,7 @@ FAMILIES = (
 MARKERS = {
     ALWAYS: ('UNH', 'UNH:COMPLETE', 'UNH:UNLISTED', 'UNH:UNOWNED',
              'UNH:UNREQUESTED', 'MSR WRITE REFUSED', 'NESTED PAGE FAULT', 'EXIT COUNT LIMIT',
+             'DXE CORE CONTENT', 'FIRMWARE FETCH BEFORE DXE CORE',
              'VIRTUAL INTERRUPT NOT REQUESTED', 'VIRTUAL INTERRUPT DELIVERED WITH V_IRQ SET'),
     'cpu': ('MSR:UNLISTED', 'MSR:DENIED', 'CR8:GP', 'XSETBV:UD', 'SVM:UD', 'VMMCALL:UD', 'RDTSCP:UD',
             'RSM:UD', 'RDPRU:UD', 'MONITOR:UD', 'MWAIT:UD', 'CPUID:ZERO'),
@@ -442,6 +447,11 @@ REFUSED = (
     ('debug event-fixture-negative disk-lost', '', 'The disk fault is not built with a fixture guest'),
     ('release +smp disk-lost', '', 'The disk fault is not built with per-processor bring-up'),
     ('release disk-lost', '1', 'The disk fault is not built with per-processor bring-up'),
+    ('release dxe-core-changed disk-lost', '', 'a second fault word, disk-lost'),
+    ('release clock-fault dxe-core-changed', '', 'a second fault word, dxe-core-changed'),
+    ('release dxe-core-changed event-fixture', '', 'The DXE core fault is not built with a fixture guest'),
+    ('debug +smp dxe-core-changed', '', 'The DXE core fault is not built with per-processor bring-up'),
+    ('release tsc-probe dxe-core-changed', '', 'The TSC probe is not built with a fault word'),
     ('bench clock-fault event-fixture', '', 'The clock fault is not built with a fixture guest'),
     ('release event-fixture-sti clock-fault', '', 'The clock fault is not built with a fixture guest'),
     ('bench +smp clock-fault', '', 'The clock fault is not built with per-processor bring-up'),
@@ -468,9 +478,12 @@ REFUSED = (
     ('debug smp-stress smp-fixture', '', 'a second fixture'),
     ('release smp-stress +smp', '', 'The smp-stress guest is built with HV_STOCK_SMP = 2 only'),
     ('release smp-stress disk-lost', '', 'The disk fault is not built with a fixture guest'),
+    ('release smp-stress dxe-core-changed', '', 'The DXE core fault is not built with a fixture guest'),
     ('release smp-stress tsc-probe', '', 'The TSC probe is not built with a fixture guest'),
     ('release smp-fixture clock-fault', '', 'The clock fault is not built with a fixture guest'),
     ('release +smp2 disk-lost', '', 'The disk fault is not built with per-processor bring-up'),
+    ('release smp-fixture dxe-core-changed', '', 'The DXE core fault is not built with a fixture guest'),
+    ('release +smp2 dxe-core-changed', '', 'The DXE core fault is not built with per-processor bring-up'),
     ('release tsc-probe tsc-probe-negative', '', 'a second probe word, tsc-probe-negative'),
     ('release tsc-probe event-fixture', '', 'The TSC probe is not built with a fixture guest'),
     ('debug event-fixture-sti tsc-probe-negative', '', 'The TSC probe is not built with a fixture guest'),
@@ -479,6 +492,7 @@ REFUSED = (
     ('release fexit-events tsc-probe', '', 'a second probe word, tsc-probe'),
     ('release fexit-events event-fixture', '', 'The forced-exit guest is not built with a fixture guest'),
     ('bench fexit-events-negative clock-fault', '', 'The forced-exit guest is not built with a fault word'),
+    ('release dxe-core-changed fexit-events', '', 'The forced-exit guest is not built with a fault word'),
     ('debug fexit-events +smp', '', 'The forced-exit guest is not built with per-processor bring-up'),
     ('release +forced-exit fexit-events-negative', '1', 'The forced-exit guest is not built with per-processor bring-up'),
     ('debug fexit-events +smp2', '', 'The forced-exit guest is not built with per-processor bring-up'),
@@ -514,6 +528,9 @@ HOST_CASES = (
     ('stock_exit_handlers', '/DHV_FORCED_EXIT=1'), ('stock_exit_handlers', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1'),
     ('stock_step_trap', ''), ('stock_step_trap', '/DHV_BUILD_DEBUG=0'),
     ('stock_step_trap', '/DHV_FORCED_EXIT=1'), ('stock_step_trap', '/DHV_BUILD_DEBUG=0 /DHV_FORCED_EXIT=1'),
+    ('stock_firmware_image', ''), ('stock_firmware_image', '/DHV_BUILD_DEBUG=0'),
+    ('stock_firmware_image', '/DHV_FAULT_DXE_CORE=1'),
+    ('stock_firmware_image', '/DHV_BUILD_DEBUG=0 /DHV_FAULT_DXE_CORE=1'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
@@ -550,6 +567,14 @@ INVALID_CASES = (
     ('/DHV_FAULT_DISK=2', 'hv_config.h: HV_FAULT_DISK is 0 or 1'),
     ('/DHV_FAULT_DISK=1 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_EVENT_FIXTURE'),
     ('/DHV_FAULT_DISK=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FAULT_DISK is not built together with HV_FAULT_CLOCK'),
+    ('/DHV_FAULT_DXE_CORE=2', 'hv_config.h: HV_FAULT_DXE_CORE is 0 or 1'),
+    ('/DHV_FAULT_DXE_CORE=1 /DHV_EVENT_FIXTURE=1',
+     'hv_config.h: HV_FAULT_DXE_CORE is not built together with HV_EVENT_FIXTURE'),
+    ('/DHV_FAULT_DXE_CORE=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FAULT_DXE_CORE is not built together with another'),
+    ('/DHV_FAULT_DXE_CORE=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_FAULT_DXE_CORE is not built together with another'),
+    ('/DHV_TSC_PROBE=1 /DHV_FAULT_DXE_CORE=1', 'hv_config.h: HV_TSC_PROBE is not built together'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_DXE_CORE=1', 'hv_config.h: HV_SMP_FIXTURE is not built together'),
+    ('/DHV_STOCK_SMP=2 /DHV_SMP_STRESS=1 /DHV_FAULT_DXE_CORE=1', 'hv_config.h: HV_SMP_STRESS is not built together'),
     ('/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=3', 'hv_config.h: HV_SMP_FIXTURE is 1 or 2'),
     ('/DHV_STOCK_SMP=1 /DHV_SMP_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only'),
     ('/DHV_SMP_FIXTURE=1', 'hv_config.h: HV_SMP_FIXTURE is built with HV_STOCK_SMP = 2 only'),
@@ -573,6 +598,7 @@ INVALID_CASES = (
     ('/DHV_FEXIT_EVENTS=2 /DHV_EVENT_FIXTURE=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
     ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_CLOCK=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
     ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_DISK=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
+    ('/DHV_FEXIT_EVENTS=1 /DHV_FAULT_DXE_CORE=1', 'hv_config.h: HV_FEXIT_EVENTS is not built together'),
     ('/DHV_FEXIT_EVENTS=1 /DHV_STOCK_SMP=1', 'hv_config.h: HV_FEXIT_EVENTS is not built with HV_STOCK_SMP = 1 or 2'),
     ('/DHV_FORCED_EXIT=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_FORCED_EXIT is not built with HV_STOCK_SMP = 2'),
     ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_TSC_PROBE is not built with HV_STOCK_SMP = 2'),
@@ -687,7 +713,7 @@ class Rules(unittest.TestCase):
 
     def test_off_component_string_is_refused(self):
         release = config_of_words(['release'])
-        for text in ('HV:SHADOW:F=', 'HV:PS:RAW=', 'HV:FWCFG:ITEM=', 'HV:NVME:CAP=', 'HV:MSR:SAME:MSR=',
+        for text in ('HV:SHADOW:F=', 'HV:FWCFG:ITEM=', 'HV:NVME:CAP=', 'HV:MSR:SAME:MSR=',
                      'HV:XPROF:K=', 'SVM:UD', 'HV:NPT:PLAN:L2M=', 'CPU RETIRED ', 'REEXEC'):
             self.assertTrue(check(image_of(release, extra=[text]), release), text)
 
@@ -720,7 +746,7 @@ class Rules(unittest.TestCase):
 
     def test_never_switched_lines_are_required(self):
         for words in (['debug'], ['release'], ['bench'], ['bench', 'clock-fault'], ['release', 'disk-lost'],
-                      ['release', 'tsc-probe'], ['release', 'tsc-probe-negative', '+smp']):
+                      ['release', 'dxe-core-changed'], ['release', 'tsc-probe'], ['release', 'tsc-probe-negative', '+smp']):
             config = config_of_words(words)
             for text, owner, condition in FAMILIES:
                 if owner == ALWAYS and allowed(config, owner, condition):
@@ -909,6 +935,9 @@ class Rules(unittest.TestCase):
         self.assertEqual(config_of_name('L1STOCKUEFI-debug-cpu-off-disk-lost.EFI').fault, 'disk-lost')
         zero = '0' * 14
         self.assertIn(f':MASK={zero}00:DEF={zero}00:OPT={zero}02:FIX={zero}20:', line('release', 'disk-lost'))
+        self.assertEqual(name('release', 'dxe-core-changed'), 'L1STOCKUEFI-release-dxe-core-changed.EFI')
+        self.assertEqual(config_of_name('L1STOCKUEFI-debug-dxe-core-changed.EFI').fault, 'dxe-core-changed')
+        self.assertIn(f':MASK={zero}00:DEF={zero}00:OPT={zero}02:FIX={zero}80:', line('release', 'dxe-core-changed'))
         self.assertEqual(line('debug'), f'HV:CFG:V={zero}01:DEBUG={zero}01:MASK={zero}FF:DEF={zero}FF'
                                         f':OPT={zero}01:FIX={zero}00:SMP={zero}00')
         self.assertEqual(line('release'), f'HV:CFG:V={zero}01:DEBUG={zero}00:MASK={zero}00:DEF={zero}00'
@@ -926,6 +955,9 @@ class Rules(unittest.TestCase):
                       ['bench', 'clock-faults'], ['bench', '+clock-fault'],
                       ['release', 'disk-lost', 'disk-lost'], ['release', 'disk-lost', 'clock-fault'],
                       ['release', 'disk-lost', 'event-fixture'], ['release', 'disk-lost', '+smp'], ['release', '+disk-lost'],
+                      ['release', 'dxe-core-changed', 'disk-lost'], ['release', 'dxe-core-changed', '+smp'],
+                      ['release', 'dxe-core-changed', 'event-fixture'], ['release', 'tsc-probe', 'dxe-core-changed'],
+                      ['release', 'dxe-core-changed', '+smp2'], ['debug', 'smp-fixture', 'dxe-core-changed'],
                       ['debug', 'smp-fixture', '+smp'], ['debug', 'smp-fixture', '-smp'], ['debug', '+smp', '+smp2'],
                       ['debug', 'event-fixture', '+smp2'], ['debug', 'nokick'], ['debug', 'smp-fixture-absent', 'nokick'],
                       ['debug', 'smp-fixture', 'nokick', 'noflush'], ['debug', 'smp-fixture', 'disk-lost'],
@@ -944,6 +976,7 @@ class Rules(unittest.TestCase):
                     'L1STOCKUEFI-bench-clock-fault-smp1.EFI', 'L1STOCKUEFI-bench-event-fixture-clock-fault.EFI',
                     'L1STOCKUEFI-bench-clock-fault-event-fixture.EFI', 'L1STOCKUEFI-bench-clock-fault-cpu-on.EFI',
                     'L1STOCKUEFI-release-disk-lost-smp1.EFI', 'L1STOCKUEFI-release-clock-fault-disk-lost.EFI',
+                    'L1STOCKUEFI-release-dxe-core-changed-smp1.EFI', 'L1STOCKUEFI-release-disk-lost-dxe-core-changed.EFI',
                     'L1STOCKUEFI-release-event-fixture-disk-lost.EFI', 'L1STOCKUEFI-debug-smp-fixture.EFI',
                     'L1STOCKUEFI-debug-smp-fixture-smp1.EFI', 'L1STOCKUEFI-debug-nokick-smp2.EFI',
                     'L1STOCKUEFI-debug-smp-fixture-absent-noflush-smp2.EFI',

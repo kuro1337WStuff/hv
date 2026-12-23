@@ -87,6 +87,8 @@ static Q35LowRam stock_ram;
  * that is already in. */
 #pragma include_alias("stock_pei_pins.h", "hv_config.h")
 static const W01ExecPagePin stock_pei_exec_pins[1]={{0,{0}}};
+#include "../../firmware/stock_image_pin.h"
+static const StockImagePin stock_image_pins[1]={{0}};
 static void stock_uart(const char *s) { (void)s; }
 static void stock_uart_hex(UINT64 v) { (void)v; }
 static void stock_observe(const char *label, UINT64 value) { (void)label; (void)value; }
