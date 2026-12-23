@@ -38,6 +38,12 @@
  * state with 0. It has no string of its own. The two fixtures are not built
  * together.
  *
+ * HV_FORCED_EXIT (build.cmd word `+forced-exit`) is not a component either:
+ * it changes what the board does (stock_forced_exit.h). Its image also prints
+ * the HV:FEXIT lines, which no component gates.
+ * HV_BUILD_DEBUG does not select it: it is 0 unless the build sets it, also
+ * with nothing defined. With 0 the image holds no code, no object and no
+ * string of it.
  * HV_SMP_FIXTURE (build.cmd words `smp-fixture` = 1, `smp-fixture-absent` =
  * 2) puts vCPU 0 of the multiprocessor board (HV_STOCK_SMP = 2) into a
  * fixture guest (smp_fixture.h), HV_SMP_STRESS (`smp-stress`) into the stress
@@ -146,6 +152,25 @@
 #error hv_config.h: HV_TSC_PROBE is not built together with HV_EVENT_FIXTURE or a fault
 #endif
 
+/** 1 in the fexit-events image, 2 in its negative, 3 in fexit-events-lost, 0 in
+ * every other image (fexit_fixture.h): the board's one vCPU starts in
+ * fexit_guest.asm, whose timer ticks meet events, single steps, interrupt
+ * shadows and a raised TPR; with 3 the board's own timer is dead.
+ * A guest of its own for one processor: not built together with another guest,
+ * a fault word or per-processor bring-up. */
+#ifndef HV_FEXIT_EVENTS
+#define HV_FEXIT_EVENTS 0
+#endif
+#if HV_FEXIT_EVENTS < 0 || HV_FEXIT_EVENTS > 3
+#error hv_config.h: HV_FEXIT_EVENTS is 0 to 3
+#endif
+#if HV_FEXIT_EVENTS && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 1
+#error hv_config.h: HV_FEXIT_EVENTS is not built with HV_STOCK_SMP = 1 or 2
+#endif
+#if HV_FEXIT_EVENTS && (defined(HV_EVENT_FIXTURE) || HV_FAULT_CLOCK || HV_TSC_PROBE)
+#error hv_config.h: HV_FEXIT_EVENTS is not built together with another guest or a fault
+#endif
+
 /** 1 only in the disk-lost image: the board owner arms `onvme_fault_armed`
  * (outer_nvme.h) when the board starts, and the next disk command gets no
  * doorbell. 0 in every other image. */
@@ -163,6 +188,27 @@
 #endif
 #if HV_FAULT_DISK && HV_TSC_PROBE
 #error hv_config.h: HV_TSC_PROBE is not built together with HV_EVENT_FIXTURE or a fault
+#endif
+#if HV_FAULT_DISK && HV_FEXIT_EVENTS
+#error hv_config.h: HV_FEXIT_EVENTS is not built together with another guest or a fault
+#endif
+
+/** 1 only in an image built with the word `+forced-exit`: the board ends a
+ * guest's run when its next emulated timer is due, by arming the processor's
+ * own local APIC timer and taking it as #VMEXIT(INTR)
+ * (stock_forced_exit.h). Its MASK bit is HvCfgForcedExit; DEF never has it,
+ * so MASK ^ DEF shows it. It combines with every preset, component, event
+ * fixture guest, probe and fault word and with HV_STOCK_SMP = 1. It is not
+ * built with HV_STOCK_SMP = 2: its rules are written for one processor that
+ * runs a guest, and the kicks of several vCPUs use the NMI gate it replaces. */
+#ifndef HV_FORCED_EXIT
+#define HV_FORCED_EXIT 0
+#endif
+#if HV_FORCED_EXIT && defined(HV_STOCK_SMP) && HV_STOCK_SMP >= 2
+#error hv_config.h: HV_FORCED_EXIT is not built with HV_STOCK_SMP = 2
+#endif
+#if HV_FORCED_EXIT != 0 && HV_FORCED_EXIT != 1
+#error hv_config.h: HV_FORCED_EXIT is 0 or 1
 #endif
 
 /** Defined only in the multiprocessor fixture images: 1 the guest, 2 its
@@ -227,12 +273,14 @@ enum {
     HvCfgBoot     = 1 << 5,
     HvCfgCounters = 1 << 6,
     HvCfgProfile  = 1 << 7,
-    HvCfgAll      = (1 << 8) - 1
+    HvCfgAll      = (1 << 8) - 1,
+    HvCfgForcedExit = 1 << 8   /* not a component: not in HvCfgAll, so never in DEF */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
-                     HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile)
+                     HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
+                     HV_FORCED_EXIT * HvCfgForcedExit)
 /** What HV_BUILD_DEBUG alone selects. MASK ^ DEF includes the profile bit
  * in bench, whether selected by name or by `release +profile`. */
 #define HV_CFG_DEFAULT_MASK (HV_BUILD_DEBUG ? HvCfgAll : 0)
@@ -246,8 +294,9 @@ enum {
  * fault (HV_FAULT_CLOCK) and 20h the disk fault (HV_FAULT_DISK), both on the
  * board that starts at the reset vector; 31h the TSC probe and 32h its
  * negative (HV_TSC_PROBE); 41h to 43h the multiprocessor fixture with
- * HV_FAULT_SMP 1 to 3; 61h the stress guest (HV_SMP_STRESS), 62h to 66h the
- * same with HV_FAULT_SMP 1 to 5. */
+ * HV_FAULT_SMP 1 to 3; 51h the forced-exit guest, 52h its negative and 53h
+ * the same guest with the board's own timer dead (HV_FEXIT_EVENTS); 61h the
+ * stress guest (HV_SMP_STRESS), 62h to 66h the same with HV_FAULT_SMP 1 to 5. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -265,6 +314,8 @@ enum {
 #define HV_CFG_FIXTURE 0x20
 #elif HV_TSC_PROBE
 #define HV_CFG_FIXTURE (0x30 + HV_TSC_PROBE)
+#elif HV_FEXIT_EVENTS
+#define HV_CFG_FIXTURE (0x50 + HV_FEXIT_EVENTS)
 #else
 #define HV_CFG_FIXTURE 0
 #endif
