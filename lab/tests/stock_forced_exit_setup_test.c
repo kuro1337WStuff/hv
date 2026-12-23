@@ -642,6 +642,19 @@ static int check_take(void)
     CHECK(stock_fexit_took_stop(StockFexitTookInit) != NULL);
     CHECK(strcmp(stock_fexit_took_stop(StockFexitTookInit), "PHYSICAL INIT") == 0);
 
+    /* an NMI in the first pass and the timer in the second: the timer's
+     * interrupt is taken too and gets its EOI, and the NMI is named */
+    machine.inject_nmi = 1;
+    machine.pending = 1;
+    machine.post_pass = machine.windows + 2u;
+    eois = machine.eois;
+    windows = machine.windows;
+    CHECK(stock_fexit_take(&s) == StockFexitTookNmi);
+    CHECK(machine.windows == windows + 2u);
+    CHECK(machine.eois == eois + 1u && !machine.pending);
+    machine.inject_nmi = 0;
+    s.counts = (StockFexitCounts){0};
+
     machine.inject_stray = 1;
     machine.pending = 1;
     eois = machine.eois;

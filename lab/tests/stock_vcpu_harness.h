@@ -160,9 +160,12 @@ static uint8_t harness_in8(void *context, uint16_t port) { (void)context; (void)
 static void harness_out8(void *context, uint16_t port, uint8_t value) { (void)context; (void)port; (void)value; }
 static uint64_t harness_vm_cr_read(void *context) { (void)context; return harness_apic.vm_cr; }
 static void harness_vm_cr_write(void *context, uint64_t value) { (void)context; harness_apic.vm_cr=value; }
+/** Called at each pass of the window, before it takes anything. */
+static void (*harness_on_window)(void);
 static void harness_window(void *context, StockFexitCounts *counts)
 {
     (void)context;
+    if (harness_on_window) harness_on_window();
     ++harness_apic.windows;
     harness_apic.open_if+=harness_if;
     if (harness_apic.spurious) ++counts->spurious;

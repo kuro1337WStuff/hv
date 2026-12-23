@@ -167,6 +167,7 @@ static const char *stock_fexit_start(StockFexit *s, const StockFexitOps *ops, UI
  *   HV:FEXIT:TOTAL:EXITS=<INTR exits>:ARMS=<initial counts written>
  *   :EARLY=<interrupts before their deadline>:STALE=<with nothing armed>
  *   :MAXLATE=<largest lateness at the clock sample of any exit, ns>
+ *   :LOCKWAIT=<longest wait of an INTR exit for the board lock, ns>
  *   :SAMERIP=<how many stock_fexit_same_rip() counted>
  *   :LOST=<timer interrupts that never came>:WAITS=<how often the board
  *   waited to find out, stock_fexit_lost()>:TIME=<board time, ns>
@@ -186,7 +187,7 @@ static void stock_fexit_lines(const StockFexit *s, UINT64 now_ns)
     }
     stock_fexit_kv("HV:FEXIT:TOTAL:EXITS=",s->exits); stock_fexit_kv(":ARMS=",s->arms);
     stock_fexit_kv(":EARLY=",s->early); stock_fexit_kv(":STALE=",s->stale);
-    stock_fexit_kv(":MAXLATE=",s->maxlate); stock_fexit_kv(":SAMERIP=",s->samerip);
+    stock_fexit_kv(":MAXLATE=",s->maxlate); stock_fexit_kv(":LOCKWAIT=",s->lockwait); stock_fexit_kv(":SAMERIP=",s->samerip);
     stock_fexit_kv(":LOST=",s->lost); stock_fexit_kv(":WAITS=",s->waits); stock_fexit_kv(":TIME=",now_ns); stock_uart("\r\n");
 }
 
@@ -517,6 +518,12 @@ typedef struct {
     StockCpu *cpu;          /* the processor running it: its side of the clock, its forced exit */
 #if HV_STOCK_SMP >= 2
     StockKickResult kick;   /* what step F made of the last exit (stock_kick_exited) */
+#endif
+#if HV_FORCED_EXIT
+    StockFexitTook took;    /* what step F took at the last exit 60h (stock_fexit_take) */
+#if HV_DBG_COUNTERS
+    UINT64 took_at;         /* the reference counter behind it, for LOCKWAIT */
+#endif
 #endif
 } StockExitCtx;
 
@@ -960,9 +967,10 @@ static StockExitResult stock_handle_ferr(void *context, UINT8 *vmcb, UINT64 fram
 }
 #if HV_FORCED_EXIT
 /** INTR (60h), forced-exit image only: a physical interrupt ended the guest's
- * run and is held pending for L1 (APM vol. 2 §15.13, physical p. 1006). L1
- * takes it in the window (stock_fexit_take), which sends the EOI for its own
- * timer. No guest event is raised and RIP, the interrupt shadow and V_IRQ
+ * run and was held pending for L1 (APM vol. 2 §15.13, physical p. 1006). Step F
+ * of the loop has taken it in the window and sent the EOI for the board's own
+ * timer (stock_fexit_take); here it is accounted for, under the board lock.
+ * No guest event is raised and RIP, the interrupt shadow and V_IRQ
  * stay as the exit left them: the guest's timer edge comes from the clock
  * sample the loop has already taken for this exit, and the next
  * stock_event_enter() delivers it. An interrupted delivery was queued again
@@ -975,9 +983,12 @@ static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 fram
     const StockExitCtx *c=context;
     StockFexit *s=&c->cpu->fexit;
     (void)frame;
-    const StockFexitTook took=stock_fexit_take(s);
+    const StockFexitTook took=c->took;
     const char *stop=stock_fexit_took_stop(took);
     if (stop) { stock_fexit_stray(s); return stock_exit_terminal(stop,"UNH"); }
+#if HV_DBG_COUNTERS
+    stock_fexit_waited(s,(c->took_at-c->board->clock.epoch)*100u,(c->cpu->clock.last_raw-c->board->clock.epoch)*100u);
+#endif
     StockFexitHit hit={0,0,0};
     if (took==StockFexitTookTimer) hit=stock_fexit_fired(s,stock_elapsed_ns(c->board));
     else s->armed=0; /* the spurious vector alone, perhaps in the timer's place (p. 1134): the next entry arms again */
@@ -987,7 +998,7 @@ static StockExitResult stock_handle_intr(void *context, UINT8 *vmcb, UINT64 fram
 #endif
 /** Named refusal for an intercept that has no emulation: physical
  * INTR/NMI/SMI/INIT (L1 has no host IDT window for them; a forced-exit image
- * opens one for INTR alone, stock_handle_intr), RDPMC, INVD,
+ * opens one for INTR alone, stock_fexit_take), RDPMC, INVD,
  * task switch, INVLPGB/INVPCID/TLBSYNC, and the kinds the policy never
  * requests (ICEBP among them: an exit for one of those is contained by the
  * dispatcher before it gets here). The stop
@@ -1506,7 +1517,9 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
  *   2 check the control area against the intercept policy and the event
  *     gate, enter (StockSwitch). With HV_FORCED_EXIT the processor's timer
  *     is first armed for the earliest emulated timer edge, and RFLAGS.IF is
- *     1 across the entry (stock_forced_exit.h)
+ *     1 across the entry (stock_forced_exit.h); an interrupt that ended the
+ *     guest's run (60h) is taken before the board lock, and step 6 accounts
+ *     for it
  *   3 snapshot EXITCODE/EXITINFO/RIP; restore the exception policy after an
  *     injection; stop on FERR freeze
  *   4 account for the entry's events (stock_event_exited): the xAPIC TPR
@@ -1754,6 +1767,20 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #if HV_FEXIT_EVENTS
         stock_fevt_exit(&stock_fevt,vmcb);
 #endif
+#if HV_FORCED_EXIT
+        /* F: only after a 60h exit, take the interrupt that ended the guest
+         * (p. 1006), before the lock: the window runs with GIF = 1, and no
+         * other processor has to wait for it. A refused entry leaves the code
+         * written before it, so it is none. */
+        UINT64 window_tsc=0;
+        if (FIELD(UINT64,ExitCode)==0x60) {
+            window_tsc=STOCK_XPROF_TSC();
+            ctx.took=stock_fexit_take(&cpu->fexit);
+#if HV_DBG_COUNTERS
+            ctx.took_at=cpu->fexit.ops->clock(cpu->fexit.ops->context);
+#endif
+        }
+#endif
 #if HV_STOCK_SMP >= 2
         /* F: publish "host" and, only after a 61h exit, take the NMI that ended
          * the guest, before the lock. */
@@ -1801,6 +1828,10 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
 #if HV_STOCK_SMP >= 2
         STOCK_XPROF_EXIT_LOCKED(&v->xprof,reason,exit_tsc,lock_tsc); /* per-EXITCODE count; same total as the line above */
 #else
+#if HV_FORCED_EXIT
+        /* the window of step F is work of this exit, not guest time */
+        if (reason==0x60) STOCK_XPROF_EXIT_AT(&v->xprof,reason,window_tsc); else
+#endif
         STOCK_XPROF_EXIT(&v->xprof,reason); /* per-EXITCODE count; same total as the line above */
 #endif
         {
@@ -1809,7 +1840,7 @@ static const char *stock_vcpu_passes(StockBoard *board, StockCpu *cpu, StockVcpu
             /* Deliver LAPIC timer edges even while the guest is not halted. */
             const UINT64 now_ns=stock_clock_elapsed_ns(&board->clock);
 #if HV_FORCED_EXIT
-            stock_fexit_sampled(&cpu->fexit,now_ns); /* before a handler arms, disarms or takes the timer */
+            stock_fexit_sampled(&cpu->fexit,now_ns); /* before a handler arms or disarms the timer or accounts for its interrupt */
             const UINT64 owed=cpu->fexit.armed;
             if (reason!=0x60 && stock_fexit_lost(&cpu->fexit,now_ns))
                 stock_fexit_lost_now(&cpu->fexit,owed,now_ns,reason,v->run.rip,board->clock.epoch);

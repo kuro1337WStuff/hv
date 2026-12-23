@@ -212,6 +212,9 @@ typedef struct {
      * one left pending by an earlier count), interrupts taken with nothing
      * armed, and the largest lateness in ns (stock_fexit_sampled). */
     uint64_t exits, arms, early, stale, maxlate;
+    /** The longest an INTR exit waited for the board lock, ns
+     * (stock_fexit_waited). */
+    uint64_t lockwait;
     /** Interrupts of the timer that never came, and how often the board had to
      * wait to find out (stock_fexit_lost). */
     uint64_t lost, waits;
@@ -291,15 +294,28 @@ static inline uint64_t stock_fexit_late(const StockFexit *s, uint64_t now)
 
 /** The clock sample of an exit, any exit: if the timer is armed and its
  * deadline has passed, the guest's edge is late (stock_fexit_late), whatever
- * ended the guest's run. Call it once per exit, before anything arms, disarms
- * or takes the timer. Time L1 itself spent past the deadline (a disk command,
- * other serial output) counts too.
+ * ended the guest's run. Call it once per exit, before anything arms or
+ * disarms the timer or accounts for its interrupt. Time L1 itself spent past
+ * the deadline (a wait for the board lock, a disk command, other serial
+ * output) counts too.
  * @param now the board's time sampled at this exit, ns. */
 static inline void stock_fexit_sampled(StockFexit *s, uint64_t now)
 {
     if (!s->armed || now <= s->armed) return;
     const uint64_t late = stock_fexit_late(s, now);
     if (late > s->maxlate) s->maxlate = late;
+}
+
+/** An INTR exit whose interrupt was taken at `from`, before the board lock,
+ * and whose clock sample under the lock is `to`: keep the longest such wait.
+ * It is part of the lateness too and tells which part the lock had. Both are
+ * the calling processor's own readings. Lines of the run printed in between
+ * are no wait; their print ended before the sample. */
+static inline void stock_fexit_waited(StockFexit *s, uint64_t from, uint64_t to)
+{
+    uint64_t wait = to - from;
+    if (s->print_from >= from) wait -= s->print_to - s->print_from;
+    if (wait > s->lockwait) s->lockwait = wait;
 }
 
 /** Whether the timer's vector is on its way to L1: the timer entry's Delivery
@@ -500,10 +516,13 @@ static inline const char *stock_fexit_took_stop(StockFexitTook took)
 }
 
 /** Take what the local APIC holds pending for L1: open the window until a
- * gate counts something, at most StockFexitWindows times. A taken timer
+ * gate counts a vector or a redirected INIT, at most StockFexitWindows times.
+ * An NMI alone does not end it: it is an event of its own beside the
+ * interrupt, which would otherwise stay behind. A taken timer
  * vector gets its EOI (a write of 0, p. 1146; a non-zero one is #GP in x2APIC
  * mode, p. 1152); the spurious vector gets none (p. 1134). An NMI, a
- * redirected INIT or another vector of class F is named, not handled. */
+ * redirected INIT or another vector of class F is named, not handled.
+ * Touches this processor's state only, so it needs no board lock. */
 static inline StockFexitTook stock_fexit_take(StockFexit *s)
 {
     StockFexitCounts *n = &s->counts;
@@ -511,7 +530,7 @@ static inline StockFexitTook stock_fexit_take(StockFexit *s)
     for (unsigned i = 0; i < StockFexitWindows; ++i) {
         ++s->passes;
         s->ops->window(s->ops->context, n);
-        if (n->taken != taken || n->spurious != spurious || n->stray || n->nmi || n->sx) break;
+        if (n->taken != taken || n->spurious != spurious || n->stray || n->sx) break;
     }
     if (n->taken != taken) s->ops->write(s->ops->context, StockFexitEoi, 0);
     if (n->sx) return StockFexitTookInit;
