@@ -62,7 +62,8 @@
  *
  * What the caller does:
  *  - every call that may change the map: with the lock held and no other processor
- *    in guest mode. It is not safe to change an upper entry in use (p. 624);
+ *    in guest mode. It is not safe to change an upper entry in use (p. 624).
+ *    ip_map_open_write() alone may be called while others run on the map;
  *  - *flush is only ever set. If it is, every processor that runs on the map
  *    flushes this guest's translations before its next VMRUN (Table 15-9, p. 1014);
  *  - the host runs with four-level paging and EFER.NXE = 1, otherwise NX is a
@@ -631,6 +632,28 @@ static inline const char *ip_map_rights(IpMap *map, UINT64 gpa, unsigned rights,
                        (rights&IpMapX ? 0 : STOCK_NPT_NX);
     if (stock_npt_edit_narrows(*slot,entry)) *flush=TRUE;
     *(volatile UINT64 *)slot=entry;
+    return NULL;
+}
+
+/** Make a readable 4 KiB page writable as well, with the lock held, while other processors
+ * may run on the map. That is safe because one aligned quadword of the last level changes, and
+ * only towards more rights: no table is split, nothing is taken away, the target stays. No
+ * flush is needed (p. 624). A processor can use an old translation without the right for a
+ * while; its write is a nested page fault then, and the caller has to be ready for it.
+ * @return NULL; "MAP ADDRESS"; "MAP PAGE LARGE": a larger leaf covers the page; "MAP RIGHTS":
+ *         the page is not present. A refusal has changed nothing. */
+static inline const char *ip_map_open_write(IpMap *map, UINT64 gpa)
+{
+    if (!map->root || gpa>=map->reach) return "MAP ADDRESS";
+    UINT64 *table=stock_npt_pool_at(&map->pool,map->root);
+    for (unsigned shift=39;shift>12;shift-=9) {
+        const UINT64 entry=table[(gpa>>shift)&511];
+        if (entry&IP_MAP_PS) return "MAP PAGE LARGE";
+        table=stock_npt_pool_at(&map->pool,entry&STOCK_NPT_FRAME);
+    }
+    volatile UINT64 *slot=&table[(gpa>>12)&511];
+    if (!(*slot&1)) return "MAP RIGHTS";
+    *slot|=0x42; /* R/W, and D as ip_map_rights() sets it */
     return NULL;
 }
 

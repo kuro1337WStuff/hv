@@ -53,6 +53,11 @@ static int check_vectors(void)
         }
         CHECK(sends == cpus);
     }
+    /* Both ends of the first, the third and the last register, from the tables of pp. 1142-1143. */
+    static const struct { uint32_t vector, irr, isr; } at[] = {
+        {16, 0x200, 0x100}, {31, 0x200, 0x100}, {64, 0x220, 0x120}, {95, 0x220, 0x120}, {224, 0x270, 0x170}, {255, 0x270, 0x170}};
+    for (unsigned i = 0; i < sizeof at / sizeof *at; ++i)
+        CHECK(sg_irr_at(at[i].vector) == at[i].irr && sg_isr_at(at[i].vector) == at[i].isr);
     return 0;
 }
 

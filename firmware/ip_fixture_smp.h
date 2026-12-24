@@ -39,8 +39,9 @@ typedef struct {
  * "SMP PARAMETERS", "SMP APIC OFF", "SMP TRAP" (an exception), "SMP ICR BUSY", "SMP BARRIER"
  * (a processor did not come), "SMP COMPUTE" (a wrong result between interrupts);
  * start: "SMP NOT STARTED", "SMP STARTED TWICE", "SMP STRANGER" (an ID the MADT lacks);
- * messages: "SMP MESSAGE LOST", "SMP MESSAGE TWICE", "SMP MESSAGE NOT HELD", "SMP NMI LOST",
- * "SMP NMI TWICE";
+ * messages: "SMP MESSAGE LOST", "SMP MESSAGE LATE" (it came when nobody sent any more), "SMP
+ * MESSAGE TWICE", "SMP MESSAGE NOT HELD", "SMP NMI LOST", "SMP NMI TWICE"; a line of the first
+ * two that is about one target has its IRR= and ISR=, the 32 bits with the message's vector;
  * shared memory: "SMP COUNTER", "SMP PAGE WRONG" (neither the old nor the new page), "SMP OLD
  * PAGE" (the old one, after everybody has invalidated the entry);
  * MTRRs: "SMP NO FREE MTRR" (two are needed), "SMP MTRR TYPE" (the memory is not WB), "SMP MTRR
@@ -70,6 +71,10 @@ static inline uint32_t sg_windows(uint32_t cpus) { return (cpus + SgWindow - 1) 
 /** Does this processor send in this window? */
 static inline int sg_sends(uint32_t index, uint32_t window) { return index / SgWindow == window; }
 static inline uint32_t sg_slot(uint32_t index) { return index % SgWindow; }
+/** The offsets of the 32 bits with this vector, bit vector % 32: of the requests that the
+ * processor has not taken yet, and of those that it has not ended (pp. 1142-1143). */
+static inline uint32_t sg_irr_at(uint32_t vector) { return 0x200 + (vector >> 5 << 4); }
+static inline uint32_t sg_isr_at(uint32_t vector) { return 0x100 + (vector >> 5 << 4); }
 
 /* ---- verdicts ---- */
 /** An interrupt arrives exactly once. */

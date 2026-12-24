@@ -24,13 +24,21 @@
  *   HV:IP:EXITS  the number of exits is a power of two, from 4096 on: where the guest is
  *   HV:IP:EXIT, HV:IP:KERNEL
  *   HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT, HV:IP:MTRROFF,
- *   HV:IP:STARTUP:WITHOUT:INIT, HV:IP:MESSAGE:NOBODY
+ *   HV:IP:STARTUP:TO:RUNNING, HV:IP:STARTUP:WITHOUT:INIT, HV:IP:MESSAGE:NOBODY
  *                what the guest did there; the first 32 of them together on each processor.
  *                MTRROFF: it cleared MTRRdefType.E, which is held back (ip_msr.h). The last
- *                two: a STARTUP that was not sent, a message to an ID the MADT does not have
+ *                three: a STARTUP to a processor in the guest, not the first one since its
+ *                start; one that was not sent; a message to an ID the MADT does not have
+ *   HV:IP:APICPAGE:SHUT=<reason>, HV:IP:APICPAGE:OPEN
+ *                the guest never gets to write the xAPIC page itself (ip_acpi_later()); it
+ *                does from here on, until a processor leaves (ip_smp_page())
  *   HV:IP:JOIN   another processor is about to enter the guest; START counts its starts
  *   HV:IP:LEAVE  it has taken an INIT, with three registers of its APIC as that left them.
- *                Both for the first IpStartsTold starts of each processor
+ *                CLOSED: from there until the guest cannot write the xAPIC page. DARK: the
+ *                longest stretch with GIF = 0 on any processor so far that ended while it
+ *                could. Both in units of 100 ns: a STARTUP that comes sooner behind its INIT
+ *                than the two together can be lost.
+ *                JOIN and LEAVE for the first IpStartsTold starts of each processor
  *   HV:IP:RERUN  an exit has interrupted the delivery of INT n, INT3, INTO or INT1, and the
  *                instruction at RIP runs again (ip_event.h); the first IpRerunsTold of all
  *                processors together. A processor that leaves RIP behind the instruction
@@ -45,9 +53,10 @@
  *   HV:IP:RESET=<way>
  *                the next moment the machine is to be reset: FADT, CF9 (ip_reset.h) or
  *                SHUTDOWN. A second one says that the way before did not work
- * HV:STOCK:STOP is the line on which the bench tools end a run. No stop line is ever
- * left out. A minute later the hypervisor resets the machine. If the output itself faults, it
- * can say nothing and resets the machine at once (IpFault()). */
+ * A line that ends in :CUT was given up for an INIT, and one can be missing for the same reason
+ * (ip_in_haste()). HV:STOCK:STOP is the line on which the bench tools end a run. No stop line is
+ * ever cut or left out. A minute later the hypervisor resets the machine. If the output itself
+ * faults, it can say nothing and resets the machine at once (IpFault()). */
 #ifndef HV_IP_HOST_H
 #define HV_IP_HOST_H
 #include "ip_acpi.h"
@@ -76,6 +85,7 @@ enum {
     IpHostStack = 0x8000, IpIstStack = 0x2000,
     IpHostPool = 64,  /**< pages for its own tables. One maps 2 MiB; too few end in HOST MAP POOL */
     IpLineMost = 512, /**< longer than any line of the hypervisor, with its zero */
+    IpLinePiece = 8,  /**< characters between two windows: 0.7 ms at 115200 baud */
     IpStartsTold = 8, /**< a guest may restart a processor as often as it likes */
     IpRerunsTold = 8  /**< HV:IP:RERUN lines in one run */
 };
@@ -95,6 +105,9 @@ typedef struct {
     IpStart start;
     IpMsrGuest guest;
     uint64_t exits;
+    uint64_t init;         /**< the TSC when `sx` became 1: IpHostInit() */
+    uint64_t dark;         /**< with several processors: the TSC when GIF became 0 */
+    volatile uint64_t darkest; /**< ip_dark_end(); the others read it */
     uint32_t index;        /**< of its IpSmpCpu too; 0 is the one that the loader ran on */
     uint32_t used;         /**< characters in `line` */
     uint32_t vector;       /**< of the guest's STARTUP; written by its sender */
@@ -102,6 +115,7 @@ typedef struct {
     volatile uint32_t nmis; /**< taken by ip_nmi_gate */
     volatile uint8_t sx;   /**< a redirected INIT was taken: the processor has to leave */
     uint8_t x2;            /**< its APIC is in x2APIC mode */
+    uint8_t ends;          /**< it stops or resets the machine: all its lines go out whole */
     uint32_t refused;      /**< HV:IP:MSRGP, with those without a line */
     uint8_t told;          /**< lines so far that ip_tell() counts */
     uint8_t faults;        /**< of the hypervisor on this processor so far, at most 3 */
@@ -145,6 +159,7 @@ typedef struct {
     uint8_t reset_value;
     uint8_t left, kernel;          /**< boot services have ended; EFER was written after */
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
+    uint8_t page_shut;             /**< the guest never writes the xAPIC page itself: ip_acpi_later() */
     IpPciHide hide;                /**< PCI devices that the guest does not find */
     IpPciWay way;                  /**< to the log card, if that is one of them */
     StockHvSession session;
@@ -170,29 +185,89 @@ static IpCpu *ip_cpu(void)
     return at < ip_hv->cpus * IP_CPU_BYTES ? (IpCpu *)(ip_hv->first + at) : 0;
 }
 
-/** Take the log for one line or one access to the guest's port. GIF stays 0 while it is
- * held: an INIT that made its owner leave would leave the lock behind. After a second,
- * far longer than a line takes, the caller goes on without it: a line that mixes with
- * another one says more than none.
+/** GIF is about to be 1 again: keep the longest stretch, in ticks, of those that end while the
+ * guest can write the xAPIC page. An INIT that it sends then waits so long for its exit. */
+static void ip_dark_end(IpCpu *c)
+{
+    const uint64_t ticks = __rdtsc() - c->dark;
+    if (ip_smp_page_open(&ip_hv->board) && ticks > c->darkest) c->darkest = ticks;
+}
+/** ip_window(), measured, and the answer to a processor that waits for it (ip_smp_ask()).
+ * With several processors only. */
+static void ip_let_in(IpCpu *c)
+{
+    IpSmpCpu *s = &ip_hv->smp[c->index];
+    const long asked = ip_smp_asked(s);
+    ip_dark_end(c);
+    ip_window();
+    c->dark = __rdtsc();
+    ip_smp_answer(s, asked); /* behind IpHostInit(), which makes the step of the state */
+}
+/** May this processor have a window in the middle of an output? See ip_log_take_lock(). */
+static int ip_may_let_in(void) { return ip_hv->cpus > 1 && (__readmsr(0xc0010114u) >> 1 & 1); }
+/** Has this processor taken an INIT while the guest can still write the xAPIC page? A STARTUP that
+ * comes before ip_page_close() is lost, and its sender waits 10 ms (MP p. 77), less than a long
+ * line takes. So no output holds the processor up then. */
+static int ip_in_haste(const IpCpu *c) { return c->sx && !c->ends && ip_smp_page_open(&ip_hv->board); }
+
+/** Take the log for one line or one access to the guest's port. The owner may have windows: with
+ * VM_CR.R_INIT an INIT only sets c->sx there, and the owner goes on and gives the lock back.
+ * After a second, far longer than a line takes, the caller goes on without it: a line that mixes
+ * with another one says more than none.
  *
  * The wait has windows, or it would hold an SMI back (p. 1015). So any output can take an
  * NMI, and a #SX: c->sx. None without VM_CR.R_INIT, before ip_own_registers() and behind the
  * end of ip_leave(): a real INIT there would take the processor out of the lines of its stop.
  * And none with a single processor, whose IDT does not have the two gates that return.
- * @return 1 if ip_log_give() has to follow. */
+ * @return 1 if ip_log_give() has to follow. 0 with ip_in_haste(): the caller gives up what it
+ *         wanted to do, the processor leaves. */
 static int ip_log_take_lock(void)
 {
     if (!_InterlockedCompareExchange(&ip_hv->log_lock, 1, 0)) return 1;
     const uint64_t end = ip_clock_deadline(&ip_hv->clock, IP_CLOCK_UNITS_PER_SECOND);
-    const int redirected = ip_hv->cpus > 1 && (__readmsr(0xc0010114u) >> 1 & 1);
+    const int windows = ip_may_let_in();
     while (_InterlockedCompareExchange(&ip_hv->log_lock, 1, 0)) {
         if (ip_clock_due(end)) return 0;
-        if (redirected) ip_window();
+        if (windows) {
+            ip_let_in(ip_cpu());
+            if (ip_in_haste(ip_cpu())) return 0;
+        }
         _mm_pause();
     }
     return 1;
 }
 static void ip_log_give(int taken) { if (taken) _InterlockedExchange(&ip_hv->log_lock, 0); }
+
+/** Put c->line out. It is on the port when this returns, as far as that takes it. With GIF = 0
+ * for all of it a line would hold back an SMI, and an INIT for longer than the 10 ms after which
+ * its sender goes on (MP p. 77). So there is a window behind each piece; the port can go in one,
+ * and is looked at again before the next piece. With ip_in_haste() the line ends in ":CUT", or is
+ * left out if another one is on the port. A single processor has no windows.
+ *
+ * Two things have no window and take longer than those 10 ms. What ip_pci_log_way() has to say
+ * goes out whole, at most 200 characters or 18 ms. And a transmitter that stops answering costs
+ * IpLogPolls reads, once until it answers again: a processor that closes the xAPIC page
+ * meanwhile can end in WINDOW LOST. */
+static void ip_line_out(IpCpu *c)
+{
+    if (HV_FAULT_IP == 17 && c->faults) __ud2();
+    const int windows = ip_may_let_in(), taken = ip_log_take_lock();
+    int cut = 0;
+    if (!taken && ip_in_haste(c)) return;
+    for (uint32_t at = 0; c->line[at] && !cut;) {
+        char piece[IpLinePiece + 1];
+        uint32_t n = 0;
+        if (at && windows) {
+            ip_let_in(c);
+            cut = ip_in_haste(c);
+        }
+        while (n < IpLinePiece && c->line[at]) piece[n++] = c->line[at++];
+        piece[n] = 0;
+        if (taken) ip_pci_log_way(&ip_hv->way, &ip_log);
+        ip_log_text(&ip_log, cut ? ":CUT\r\n" : piece);
+    }
+    ip_log_give(taken);
+}
 
 /** Text for the log. In the hypervisor it waits in the processor's record until its line
  * is complete. */
@@ -206,11 +281,7 @@ static void ip_out(const char *text)
         if (*text != '\n' && c->used < IpLineMost - 1) continue;
         c->line[c->used] = 0;
         c->used = 0;
-        if (HV_FAULT_IP == 17 && c->faults) __ud2();
-        const int taken = ip_log_take_lock();
-        if (taken) ip_pci_log_way(&ip_hv->way, &ip_log);
-        ip_log_text(&ip_log, c->line);
-        ip_log_give(taken);
+        ip_line_out(c);
     }
 }
 static void ip_field(const char *name, uint64_t value)
@@ -427,6 +498,7 @@ static int ip_start_other(IpCpu *c)
 {
     IpSmpCpu *s = &ip_hv->smp[c->index];
     const char *why = 0;
+    c->dark = __rdtsc();
     if (s->state != IpSmpStarting) {
         ip_field("HV:IP:STRAY:CPU=", c->index); ip_field(":STATE=", (uint64_t)s->state); ip_out("\r\n");
         ip_halt(c);
@@ -452,6 +524,8 @@ static int ip_start_other(IpCpu *c)
         ip_field(":START=", c->starts); ip_field(":X2APIC=", c->x2); ip_out("\r\n");
     }
     if (!ip_smp_move(s, IpSmpStarting, IpSmpGuest)) ip_stop("PROCESSOR STATE");
+    if (c->sx) IpHostInit(); /* taken in the output above, where the state could not make its step */
+    if (ip_page_open(c) && c->starts <= IpStartsTold) { ip_field("HV:IP:APICPAGE:OPEN:CPU=", c->index); ip_out("\r\n"); }
     return ip_enter(c);
 }
 
@@ -482,7 +556,10 @@ void IpFault(const IpTrap *trap)
     IpCpu *c = ip_cpu();
     const unsigned before = c ? c->faults : 0;
     if (before == 3) ip_halt(c);
-    if (c) ++c->faults;
+    if (c) {
+        c->ends = 1;
+        ++c->faults;
+    }
     if (before == 2) {
         ip_others_stop(c);
         ip_end_gates();
@@ -621,6 +698,7 @@ static int ip_exit_wire(IpCpu *c)
     UINT64 rax = ip_vmcb64(c->vmcb, 0x5f8);
     StockWireReceipt receipt = StockWireQuiet;
     const int taken = ip_log_take_lock();
+    if (!taken && ip_in_haste(c)) return 1;
     hv->stats.exits = c->exits;
     const int ours = stock_wire_dispatch(&rax, &b->rcx, &b->rdx, &b->r8, &b->r10, &b->r11, c->vmcb[0x4cb],
                                          &hv->session, &hv->stats, 0);
@@ -693,9 +771,19 @@ static const char *ip_exit_mtrr(IpCpu *c, uint32_t msr, uint64_t value, uint64_t
 /** The guest writes MTRRdefType with E set: the ranges that were held back count with it
  * (ip_msr.h). The map is made to suit the whole new set first. Then the registers that differ
  * are written in the order of ip_map_step(), with every processor out of the guest, for a
- * thread that shares them would run on a set in between. The caches are emptied before, as
- * a change from a cacheable type asks (Table 7-12, p. 696): with E clear the guest's accesses
- * would have left nothing in them. Usually nothing differs, and nothing is written.
+ * thread that shares them would run on a set in between. Usually nothing differs, and nothing
+ * is written.
+ *
+ * A change from a cacheable type to UC or WC asks for a flush of the caches "after the TLB
+ * flushing" (Table 7-12 note b, p. 696). Each of the writes flushes the TLB (pp. 624, 1014),
+ * so WBINVD comes behind the last one. The guest's memory is not used in between: nobody is
+ * in the guest, and the hypervisor's own memory is WB after each step. The manual does not
+ * say that a write flushes the TLB of a thread that shares the registers too, so every
+ * processor flushes before its next entry. It is asked for the caches of "any processor that
+ * may have used the previous mapping"; each processor whose own registers differ does that at
+ * its own write of E. One that shares the registers of another is taken to share its caches as
+ * well, as a thread of the same core. A guest that changes the ranges of some cores only is not
+ * covered; p. 691 leaves it to system software to keep them equal.
  *
  * A #GP at the first write is the guest's, and everything stays held back. The map lock is
  * held as in ip_exit_mtrr().
@@ -721,10 +809,7 @@ static const char *ip_exit_mtrr_on(IpCpu *c, uint64_t value, uint64_t next)
     while (!why) {
         why = ip_map_step(&hv->map, &now, &want, &step);
         if (why || !step.msr) break;
-        if (!written) {
-            if (hv->cpus > 1 && !hv->board.closed) ip_map_close(c);
-            __wbinvd();
-        }
+        if (!written && hv->cpus > 1 && !hv->board.closed) ip_map_close(c);
         if (ip_msr_write(step.msr, step.value)) {
             if (written) return "MTRR HALF WRITTEN";
             faulted = 1;
@@ -743,7 +828,8 @@ static const char *ip_exit_mtrr_on(IpCpu *c, uint64_t value, uint64_t next)
         if (!why) why = ip_map_own_type(&hv->map, &now);
     }
     if (why) return why;
-    ip_map_give(flush);
+    if (written) __wbinvd();
+    ip_map_give(flush || written);
     if (faulted) {
         if (flush) ip_flush(c);
         return ip_refuse_msr(c, 0x2ff, 1, value);
@@ -822,8 +908,10 @@ static const char *ip_resume(IpCpu *c)
 }
 
 /** A nested page fault. The guest's own ones cannot occur but at the pages of hidden PCI
- * functions, and at the page of the APIC, which is read-only with several processors: carry the
- * store out, or the message in it.
+ * functions, and at the page of the APIC, which is read-only with several processors unless
+ * all of them are in the guest: carry the store out, or the message in it. On an open page the
+ * store came by a translation from before the opening, and is carried out in the same way; the
+ * flush ends that translation.
  * @return also "NESTED FAULT": at any other page; and before all of these "EXIT DURING DELIVERY":
  *         at whatever page, the access was one of the delivery of an event, to its frame, a gate,
  *         a descriptor or the TSS. It is not that of the instruction at RIP, which would be
@@ -847,6 +935,7 @@ static const char *ip_exit_store(IpCpu *c)
     if (!why && store.offset == IpApicIcrLow) why = ip_message(c, store.value, ip_apic_read(c, IpApicIcrHigh) >> 24, &out);
     if (why || c->sx) return why;
     if (out) ip_apic_write(c, store.offset, store.value);
+    if (ip_smp_page_open(&hv->board)) ip_flush(c);
     return ip_done(c, store.next);
 }
 
@@ -856,7 +945,7 @@ static const char *ip_exit_nmi(IpCpu *c, uint32_t before)
 {
     for (unsigned n = 0; c->nmis == before; ++n) {
         if (n == IpNmiWindows) return "NMI NOT TAKEN";
-        ip_window();
+        ip_let_in(c);
     }
     return ip_resume(c);
 }
@@ -875,6 +964,7 @@ static const char *ip_exit_msr(IpCpu *c, uint64_t next)
         if (ip_gets_line(n)) {
             ip_field("HV:IP:MSRNEW:MSR=", msr); ip_field(":VALUE=", value); ip_field(":RIP=", ip_vmcb64(v, 0x578));
             ip_field(":N=", n); ip_out("\r\n");
+            if (c->sx) return 0; /* an INIT cut the line, or came in it: before this instruction */
         }
     }
     switch (ip_msr_exit(&hv->cpu, &c->guest, v, msr, write, &value)) {
@@ -936,9 +1026,6 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     const uint64_t code = ip_vmcb64(v, 0x070), info1 = ip_vmcb64(v, 0x078), next = ip_vmcb64(v, 0x0c8);
     const char *why;
     if (hv->cpus > 1) switch (code) {
-    case 0x5e: /* #SX: an INIT, which is "no longer pending" (p. 1021) */
-        c->sx = 1;
-        return 0;
     case 0x61: return ip_exit_nmi(c, nmis);
     case 0x74: return 0; /* the IRET of the guest's NMI handler: ip_smp_nmi_exit() has seen it */
     }
@@ -950,6 +1037,7 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
         if (ip_pci_port_mine(&hv->hide, info1)) return ip_exit_pci_port(c, info1);
         uint64_t rax = ip_vmcb64(v, 0x5f8);
         const int taken = ip_log_take_lock();
+        if (!taken && ip_in_haste(c)) return 0;
         why = ip_port_exit(info1, &ip_log.guest, ip_log.base, ip_log.ports, &rax);
         ip_log_give(taken);
         if (why) return why;
@@ -987,19 +1075,30 @@ int IpExit(IpStart *start)
     uint8_t *v = c->vmcb;
     const uint32_t nmis = c->nmis;
     if (hv->cpus > 1) {
+        c->dark = __rdtsc();
+        /* A message that the guest has sent itself has to be out before a closing counts this
+         * processor as outside. */
+        const int sent = !ip_smp_page_open(&hv->board) || ip_apic_idle(c);
         ip_smp_left(s);
         if (hv->board.stop) ip_halt(c);
+        if (!sent) ip_stop("ICR BUSY");
         ip_smp_nmi_exit(s, v);
+        /* #SX: an INIT, which is "no longer pending" (p. 1021). The state makes its step before
+         * any output: a window there answers a processor that closes the xAPIC page, and the
+         * answer says that no INIT is hidden here. */
+        if (ip_vmcb64(v, 0x070) == 0x5e) IpHostInit();
     }
     ++c->exits;
     ip_exit_begin(v);
-    /* Not at a VMMCALL: the loader and the fixture send one line of text with several. */
-    if (c->exits >= 4096 && !(c->exits & (c->exits - 1)) && ip_vmcb64(v, 0x070) != 0x81) {
+    /* Not at a VMMCALL: the loader and the fixture send one line of text with several. Not behind
+     * an INIT: the page is closed first, and the first piece of a line would hold that up. */
+    if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1)) && ip_vmcb64(v, 0x070) != 0x81) {
         ip_field("HV:IP:EXITS=", c->exits); ip_field(":CODE=", ip_vmcb64(v, 0x070));
         ip_field(":INFO1=", ip_vmcb64(v, 0x078)); ip_field(":RCX=", c->bank.rcx);
         ip_field(":RIP=", ip_vmcb64(v, 0x578)); ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_out("\r\n");
     }
-    /* An INIT taken in that output came before the instruction that made the exit. */
+    /* The exit was an INIT, or one was taken in that output: it came before the instruction that
+     * made the exit. */
     const char *why = c->sx ? 0 : ip_exit_one(c, nmis);
     if (why) ip_stop(why);
     return ip_enter(c);

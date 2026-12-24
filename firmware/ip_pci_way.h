@@ -229,7 +229,8 @@ static inline const char *ip_way_name(IpWayEnd end)
  * Says what came of it, if that is something else than the last time:
  * HV:IP:LOG:WAY=<name>:AT=<place>:WRITES=:TRIES=. With a way that is open the line reaches the
  * port, else it stays in the ring, and HV:IP:LOG:SILENT=<name>:AT=<place>, with what was found
- * first, goes out before everything else when the port can be used again. */
+ * first, goes out before everything else when the port can be used again. In the middle of a
+ * line each begins with a line end, and the rest of the line stands behind it. */
 static inline void ip_pci_log_way(IpPciWay *w, IpLog *log)
 {
     if (!w->on) return;
@@ -258,6 +259,7 @@ static inline void ip_pci_log_way(IpPciWay *w, IpLog *log)
     if (((uint32_t)end == w->said && end != IpWayOpen) || w->lines == IpWayLines) return;
     w->said = end;
     ++w->lines;
+    if (log->written && log->ring[(log->written - 1) & (IpLogRing - 1)] != '\n') ip_log_text(log, "\r\n");
     ip_log_text(log, "HV:IP:LOG:WAY="); ip_log_text(log, ip_way_name(end));
     ip_log_text(log, ":AT="); ip_log_hex(log, at);
     ip_log_text(log, ":WRITES="); ip_log_hex(log, writes);

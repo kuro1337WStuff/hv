@@ -4,8 +4,8 @@
  * finds a fault leaves its record on the board and halts; the first one looks there in each
  * wait, prints and stops. So nobody else needs a way to print. Each wait has a bound, by the
  * TSC, whose rate the first processor takes from the PM timer; a halted one is woken by its
- * own APIC timer when nothing else comes. What arrives behind the bound is late and counts
- * as lost.
+ * own APIC timer when nothing else comes. What arrives behind the bound counts as lost, but
+ * for a fixed message, where overdue() tells late from lost.
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46; "MP" is the
  * MultiProcessor Specification 1.4. */
@@ -78,7 +78,12 @@ typedef struct {
     volatile uint32_t changed;   /**< the last round in which all had */
     volatile uint32_t written;   /**< the first processor has changed an MTRR */
     volatile long readers;       /**< writers that have read the MTRRs */
-    volatile uint32_t over;      /**< the loop beside the MTRR can end */
+    volatile uint32_t over;      /**< the loop beside the MTRR, or beside the restarts, can end */
+    volatile uint32_t again;     /**< who comes through the start page now was restarted alone */
+    volatile long overdue;       /**< a fixed message is: index of its target << 8 | vector. Nobody
+                                  *   sends another one then */
+    volatile uint32_t noted;     /**< the target has written the next two */
+    uint32_t irr, isr;
 } SgBoard;
 
 #define SG_AT(type, field, at) _Static_assert(offsetof(type, field) == (at), #type "." #field " moved: ip_fixture_smp.asm")
@@ -97,13 +102,16 @@ extern void sg_halt_at(void), sg_halt_out(void);
 
 enum {
     SgRounds = 1000,
-    SgMessageMs = 2000,  /**< a message that takes longer is lost */
+    SgMessageMs = 2000,  /**< a message that takes longer is lost, a fixed one overdue */
+    SgEachUs = 50,       /**< check_restart(): the target gets one message in this time */
     SgBarrierMs = 10000, /**< longer: the one that misses a message names it first */
     SgSettleUs = 20      /**< for a message that must not come, and until a HLT is reached */
 };
 static SgBoard board;
 
 static SgCpu *cpu_of(uint32_t index) { return (SgCpu *)(board.blocks + (uint64_t)index * SgCpuBytes); }
+
+static void note_registers(const SgCpu *me); /* below: it needs apic_read() */
 
 /* ---- a fault ---- */
 /** Leave the record if there is none, and stop. A processor other than the first halts;
@@ -123,8 +131,10 @@ __declspec(noreturn) static void fail(const SgCpu *me, const char *name, uint32_
         SgLine l;
         l.used = 0;
         while (!board.told) _mm_pause();
+        note_registers(me);
         sg_text(&l, "SMP:FAIL:"); sg_text(&l, board.name); sg_field(&l, ":CPU=", board.cpu);
         sg_field(&l, ":OTHER=", board.other); sg_field(&l, ":WANT=", board.want); sg_field(&l, ":GOT=", board.got);
+        if (board.noted) { sg_field(&l, ":IRR=", board.irr); sg_field(&l, ":ISR=", board.isr); }
         board.with->say(sg_end(&l));
         board.with->stop(board.name);
     }
@@ -142,6 +152,7 @@ static void patience(const SgCpu *me, uint64_t begin, uint64_t ms, const char *n
                      uint64_t got)
 {
     if (board.told || since(begin) > ms * board.tsc_ms) fail(me, name, other, want, got);
+    note_registers(me);
     _mm_pause();
 }
 
@@ -155,6 +166,22 @@ static void apic_write(uint32_t offset, uint32_t value)
 {
     if (board.x2) __writemsr(0x800 + (offset >> 4), value);
     else *(volatile uint32_t *)(board.apic + offset) = value;
+}
+/** The target of an overdue message writes down where it is, once: nobody else can read these
+ * registers. Called in each wait and in each handler, for the loop that waits may not get to
+ * run between the handlers. */
+static void note_registers(const SgCpu *me)
+{
+    const uint32_t overdue = (uint32_t)board.overdue;
+    if (!overdue || overdue >> 8 != me->index) return;
+    const uint64_t flags = __readeflags();
+    _disable();
+    if (!board.noted) {
+        board.irr = apic_read(sg_irr_at(overdue & 0xff));
+        board.isr = apic_read(sg_isr_at(overdue & 0xff));
+        board.noted = 1;
+    }
+    __writeeflags(flags);
 }
 /** Send one message. `to` does not count with SgAllButSelf. What was written before is
  * visible to the target: MFENCE (p. 1153). No handler sends, so the two halves of the ICR
@@ -202,6 +229,7 @@ void sg_trap(SgTrap *t)
     }
     if (vector < 32) fail(me, "SMP TRAP", vector, t->rip, vector == 14 ? __readcr2() : t->error);
     if (vector == SgSpurious) return; /* no EOI for it */
+    note_registers(me);
     if (vector - SgFirst < SgWindow) { ++me->got[vector - SgFirst]; ++me->total; }
     else if (vector == SgInvalidate) invalidate(me, 0);
     else if (vector == SgTimer) ++me->ticks;
@@ -271,11 +299,31 @@ static void expect(SgCpu *me, uint32_t sender)
     ++me->want[sg_slot(sender)];
     ++me->wanted;
 }
+/** The fixed message `want` of this slot has not come to its target within SgMessageMs. The
+ * highest pending vector is taken first (p. 1144), so a stream of others can hold it back
+ * without an end. Therefore nobody sends from now on, and it gets the same time again: if it
+ * comes, it was late, and if not, it is lost. One processor finds that out, the others wait
+ * for its record.
+ * @param me the target itself, or the sender. */
+__declspec(noreturn) static void overdue(const SgCpu *me, const SgCpu *target, uint32_t slot, uint32_t want)
+{
+    const uint64_t begin = __rdtsc();
+    if (!_InterlockedCompareExchange(&board.overdue, (long)(target->index << 8 | (SgFirst + slot)), 0)) {
+        note_registers(me);
+        if (me == target) _enable(); /* it may have waited halted */
+        while (target->got[slot] < want && since(begin) <= SgMessageMs * board.tsc_ms) _mm_pause();
+        const uint32_t got = target->got[slot];
+        const char *why = sg_fixed_verdict(got, want);
+        fail(me, why ? why : "SMP MESSAGE LATE", me == target ? slot : target->index, want, got);
+    }
+    for (;;) patience(me, begin, SgBarrierMs, "SMP BARRIER", target->index, want, target->got[slot]);
+}
 static void await_messages(SgCpu *me, int halted)
 {
     if (wait_count(me, halted, &me->total, me->wanted)) return;
+    for (uint32_t s = 0; s < SgWindow; ++s) if (me->got[s] < me->want[s]) overdue(me, me, s, me->want[s]);
     compare(me);
-    fail(me, "SMP MESSAGE LOST", me->index, me->wanted, me->total);
+    fail(me, "SMP MESSAGE LATE", me->index, me->wanted, me->total); /* all came since that look */
 }
 
 /** One message to each of the others: to each by its ID, or to all but the sender. */
@@ -756,6 +804,7 @@ static void check_end(SgCpu *me)
 }
 
 /* ---- the start ---- */
+static void check_restart(SgCpu *me); /* below: it needs start() */
 /** The C side of sg_enter, on the processor's own stack and tables. */
 void sg_main(SgCpu *me)
 {
@@ -764,7 +813,13 @@ void sg_main(SgCpu *me)
     _enable();
     me->here = 1;
     while (!board.go) _mm_pause(); /* or until the next INIT; the first processor has the clock */
-    run(me);
+    if (board.again) {
+        while (!board.over) ++me->beat; /* or until the next INIT */
+        barrier(me);
+    } else {
+        run(me);
+        check_restart(me);
+    }
     for (;;) ++me->beat; /* until the INIT of check_end() */
 }
 
@@ -852,6 +907,63 @@ static void start_all(SgCpu *me, const uint64_t *idt)
     }
 }
 
+/** The first processor restarts the last one again and again, while those in between send it
+ * messages, each the next one when the last has arrived and a pause is over. Without the pause
+ * six senders filled the first one's time in trial 438 (VMware nested SVM, eight processors):
+ * a restart took 4 to 20 s, and the lowest vector came to its bound. HV_IP_STARVE is that way of
+ * sending. First with the waits of MP p. 77, which has to work each time. Then with none
+ * between the INIT and a single STARTUP: nothing promises that this works, so it is counted
+ * only, and a processor that did not come is started with the waits. */
+static void check_restart(SgCpu *me)
+{
+    enum { Restarts = 20 };
+    const uint32_t last = board.cpus - 1;
+    barrier(me);
+    if (me->index == last) for (;;) ++me->beat; /* until the INIT; it comes back through sg_main() */
+    SgCpu *first = cpu_of(0), *target = cpu_of(last);
+    if (me->index) {
+        const uint32_t slot = sg_slot(me->index);
+        while (!board.over && !board.overdue) {
+            if (me->index >= SgWindow) { _mm_pause(); continue; } /* a vector for one sender only */
+            const uint32_t want = first->got[slot] + 1;
+            send(me, sg_icr(SgFixed, 0, SgFirst + slot), 0);
+            for (const uint64_t begin = __rdtsc(); first->got[slot] != want; _mm_pause()) {
+                if (board.told) fail(me, "", 0, 0, 0);
+                if (since(begin) > SgMessageMs * board.tsc_ms) overdue(me, first, slot, want);
+            }
+            if (!HV_IP_STARVE) spin_us((uint64_t)SgEachUs * board.cpus);
+        }
+        barrier(me);
+        return;
+    }
+    const uint64_t *idt = (const uint64_t *)board.with->memory;
+    const uint32_t before = me->total, vector = ip_start_vector(board.with->start_page);
+    uint32_t quick = 0;
+    board.again = 1;
+    for (unsigned n = 0; n < Restarts; ++n) {
+        all_beat(me, last, "SMP NOT RUNNING");
+        start(me, SgOneByOne, last, board.cpus, target->arrived + 1, idt);
+    }
+    for (unsigned n = 0; n < Restarts; ++n) {
+        all_beat(me, last, "SMP NOT RUNNING");
+        const uint32_t times = target->arrived + 1;
+        prepare(last, idt); /* the same tables again; nothing interrupts it now */
+        start_one(me, SgInit, SgOneByOne, last, 0);
+        start_one(me, SgStartup, SgOneByOne, last, vector);
+        spin_us(100000);
+        if (target->here) ++quick;
+        else start(me, SgOneByOne, last, board.cpus, times, idt);
+    }
+    all_beat(me, last, "SMP NOT RUNNING");
+    board.over = 1;
+    barrier(me);
+    SgLine l;
+    l.used = 0;
+    sg_text(&l, "SMP:RESTART:BESIDE MESSAGES"); sg_field(&l, ":TIMES=", Restarts);
+    sg_field(&l, ":MESSAGES=", me->total - before); sg_field(&l, ":WITHOUT WAIT=", quick);
+    board.with->say(sg_end(&l));
+}
+
 /** The TSC and the APIC timer against the PM timer, over 50 ms. */
 static void measure(void)
 {
@@ -914,6 +1026,7 @@ void ip_fixture_smp(const IpFixtureSmp *with)
         me->total = me->nmis = me->foreign = 0;
         board.go = 1;
         run(me);
+        check_restart(me);
         check_end(me);
     }
     _disable();

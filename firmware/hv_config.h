@@ -471,6 +471,30 @@
 #error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
 #endif
 
+/** 1 in a fixture (`build.cmd inplace x2apic`) that switches every processor to x2APIC mode
+ * before it does anything with an APIC. The hypervisor is the same one. A machine whose CPUID
+ * does not offer the mode ends in FIXTURE NO X2APIC. */
+#ifndef HV_IP_X2APIC
+#define HV_IP_X2APIC 0
+#endif
+#if HV_IP_X2APIC && (!HV_INPLACE || HV_FAULT_IP)
+#error hv_config.h: HV_IP_X2APIC is built with HV_INPLACE = 1 and without HV_FAULT_IP
+#endif
+
+/** Non-zero only in a negative image of the xAPIC page that the guest writes itself
+ * (ip_smp_page()). Both have to stop with APIC PAGE OPEN: 1 the page is not closed when a
+ * processor leaves, 2 it is opened without a look at the states, which needs three processors
+ * or more: with two, the one that opens it is the last one to come. */
+#ifndef HV_IP_PAGE_FAULT
+#define HV_IP_PAGE_FAULT 0
+#endif
+#if HV_IP_PAGE_FAULT < 0 || HV_IP_PAGE_FAULT > 2
+#error hv_config.h: HV_IP_PAGE_FAULT is 0 to 2
+#endif
+#if HV_IP_PAGE_FAULT && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC)
+#error hv_config.h: HV_IP_PAGE_FAULT is built with HV_INPLACE = 1 and without HV_FAULT_IP or HV_IP_X2APIC
+#endif
+
 /** Non-zero only in a test image of it (`build.cmd inplace [fixture] hide-<class>`), for a
  * machine without the serial card: class << 8 | subclass of the PCI device that is hidden from
  * the guest in the card's stead (ip_pci_hide.h). The log is at 3F8h then. */
@@ -480,8 +504,8 @@
 #if HV_IP_HIDE_CLASS < 0 || HV_IP_HIDE_CLASS > 0xffff
 #error hv_config.h: HV_IP_HIDE_CLASS is 0 to FFFFh
 #endif
-#if HV_IP_HIDE_CLASS && (!HV_INPLACE || HV_FAULT_IP)
-#error hv_config.h: HV_IP_HIDE_CLASS is built with HV_INPLACE = 1 and without HV_FAULT_IP
+#if HV_IP_HIDE_CLASS && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT)
+#error hv_config.h: HV_IP_HIDE_CLASS is built with HV_INPLACE = 1 and without HV_FAULT_IP, HV_IP_X2APIC or HV_IP_PAGE_FAULT
 #endif
 /** Non-zero only in a negative image of that, which has to stop by name: 1 the device's pages
  * are still its own (FIXTURE PCI MEMORY), 2 the ports CF8h and CFCh do not exit (FIXTURE PCI
@@ -511,7 +535,7 @@
 #if HV_IP_REFUSE < 0 || HV_IP_REFUSE > 8
 #error hv_config.h: HV_IP_REFUSE is 0 to 8
 #endif
-#if HV_IP_REFUSE && (!HV_INPLACE || HV_FAULT_IP || HV_IP_HIDE_CLASS)
+#if HV_IP_REFUSE && (!HV_INPLACE || HV_FAULT_IP || HV_IP_HIDE_CLASS || HV_IP_X2APIC || HV_IP_PAGE_FAULT)
 #error hv_config.h: HV_IP_REFUSE is built with HV_INPLACE = 1 and no other negative
 #endif
 
@@ -527,8 +551,8 @@
 #if HV_IP_DELIVERY < 0 || HV_IP_DELIVERY > 4
 #error hv_config.h: HV_IP_DELIVERY is 0 to 4
 #endif
-#if HV_IP_DELIVERY && (!HV_INPLACE || HV_FAULT_IP || HV_IP_HIDE_CLASS || HV_IP_REFUSE)
-#error hv_config.h: HV_IP_DELIVERY is built with HV_INPLACE = 1 and without HV_FAULT_IP, HV_IP_HIDE_CLASS or HV_IP_REFUSE
+#if HV_IP_DELIVERY && (!HV_INPLACE || HV_FAULT_IP || HV_IP_HIDE_CLASS || HV_IP_REFUSE || HV_IP_X2APIC || HV_IP_PAGE_FAULT)
+#error hv_config.h: HV_IP_DELIVERY is built with HV_INPLACE = 1 and no other variant
 #endif
 
 /** 1 in the look program of the same machine (`build.cmd inplace look`, ip_look.c),
@@ -567,6 +591,20 @@
 #endif
 #if HV_FAULT_GUEST && !HV_GUEST_ALONE
 #error hv_config.h: HV_FAULT_GUEST is built with HV_GUEST_ALONE = 1 only
+#endif
+
+/** 1 in a fixture (`build.cmd inplace starve`) whose processors send without a pause while the
+ * last one is restarted, as up to trial 438 (check_restart() in ip_fixture_smp.c). With eight
+ * processors it may end in SMP MESSAGE LATE, or pass, and never in SMP MESSAGE LOST. */
+#ifndef HV_IP_STARVE
+#define HV_IP_STARVE 0
+#endif
+#if HV_IP_STARVE != 0 && HV_IP_STARVE != 1
+#error hv_config.h: HV_IP_STARVE is 0 or 1
+#endif
+#if HV_IP_STARVE && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                     HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE)
+#error hv_config.h: HV_IP_STARVE is built with HV_INPLACE = 1 and no other variant
 #endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
@@ -669,8 +707,10 @@ enum {
  * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
  * (HV_IP_HIDE_OPEN 1 and 2); EBh the in-place hypervisor that interrupts deliveries, ECh to EEh
  * its negatives (HV_IP_DELIVERY 1 to 4); F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to
- * 7); FBh and FCh the in-place hypervisor with HV_FAULT_IP 17 and 18; FDh the loader with
- * HV_IP_REFUSE 8. */
+ * 7); F8h the in-place fixture in x2APIC mode (HV_IP_X2APIC), F9h and FAh the negatives of the
+ * xAPIC page (HV_IP_PAGE_FAULT 1 and 2); FBh and FCh the in-place hypervisor with HV_FAULT_IP 17
+ * and 18; FDh the loader with HV_IP_REFUSE 8; FEh the in-place fixture that sends without a
+ * pause (HV_IP_STARVE). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -714,6 +754,12 @@ enum {
 #define HV_CFG_FIXTURE 0xe1
 #elif HV_GUEST_ALONE
 #define HV_CFG_FIXTURE (0xe2 + HV_FAULT_GUEST)
+#elif HV_IP_X2APIC
+#define HV_CFG_FIXTURE 0xf8
+#elif HV_IP_PAGE_FAULT
+#define HV_CFG_FIXTURE (0xf8 + HV_IP_PAGE_FAULT)
+#elif HV_IP_STARVE
+#define HV_CFG_FIXTURE 0xfe
 #elif HV_IP_HIDE_CLASS
 #define HV_CFG_FIXTURE (0xe8 + HV_IP_HIDE_OPEN)
 #elif HV_FAULT_IP > 16

@@ -10,6 +10,9 @@
  * comes the guest of ip_fixture_smp.h, which starts them all again and lets them send each
  * other messages at the same time. With HV_IP_DELIVERY it is that of ip_fixture_delivery.h.
  *
+ * With HV_IP_X2APIC each processor switches its APIC to x2APIC mode first, and everything
+ * behind that is the same.
+ *
  * The log port is hidden, so its lines and its verdict go through the calls of ip_call.h.
  * A failure ends the run with a stop of its name, success with FIXTURE DONE.
  *
@@ -77,6 +80,20 @@ static void apic_find(void)
     if (!(base >> 11 & 1)) stop("FIXTURE APIC OFF");
     apic_x2 = base >> 10 & 1;
     apic_base = base & UINT64_C(0x000ffffffffff000);
+}
+/** Bits 11 and 10 of APIC_BASE together (p. 1150). CPUID Fn1 ECX[21] offers the mode (24594
+ * Rev. 3.39 p. 1957). An INIT keeps it (p. 1151), so at a later start it is there already. */
+static void apic_x2_on(void)
+{
+#if HV_IP_X2APIC
+    int r[4];
+    __cpuid(r, 1);
+    if (!(r[2] >> 21 & 1)) stop("FIXTURE NO X2APIC");
+    const uint64_t base = __readmsr(0x1b); /* not by apic_find(): apic_x2 may be read elsewhere now */
+    if (!(base >> 10 & 1)) __writemsr(0x1b, base | 0x400);
+    apic_find();
+    if (!apic_x2) stop("FIXTURE X2APIC");
+#endif
 }
 static void apic_write(unsigned offset, uint32_t value)
 {
@@ -587,12 +604,15 @@ static void apic_send(uint32_t id, uint32_t low)
         if (ask(IpAskClock) - begin > units(1000)) stop("FIXTURE ICR");
 }
 
-/** What another processor does. Nothing else of the fixture runs until it is done, so the
- * checks may keep their static variables. */
+/** What another processor does. The first one only waits until it is done, so the checks may
+ * keep their static variables. But it sends the second STARTUP while this one runs already, by
+ * apic_x2 and apic_base: apic_x2_on() must not write a mode there that it is about to leave
+ * (trial 438, APIC PAGE IN X2APIC MODE). */
 static void other_main(void)
 {
     const uint32_t me = other_index;
     other_state = OtherHere;
+    apic_x2_on();
     check_block_again();
     check_instructions();
 #if HV_IP_HIDE_CLASS
@@ -633,7 +653,7 @@ static void start_others(void)
         apic_send(ids[i], 0x4600 | ip_start_vector(start_page));
         other_wait(OtherHere, 1000, "FIXTURE OTHER START");
         other_wait(OtherDone, 20000, "FIXTURE OTHER CHECKS");
-        apic_find(); /* the other one has written what it found for itself */
+        apic_find(); /* check_timer() of the other one has written what it found for itself */
     }
     if (n + 1 != cpus) stop("FIXTURE OTHER COUNT");
 }
@@ -650,6 +670,22 @@ static void check_others(void)
             }
     }
     field("IP:FIXTURE:OTHERS:RUN=", cpus - 1); ip_say("\r\n");
+}
+
+/** What stores to the page of the APIC cost, with every processor in the guest: no exit for
+ * each of them, unless the log says HV:IP:APICPAGE:SHUT. Reported only: a kick or an NMI is
+ * an exit too. */
+static void count_apic_stores(void)
+{
+    enum { Stores = 1000 };
+    if (cpus < 2) return;
+    apic_find();
+    if (apic_x2) return;
+    const uint32_t priority = *(volatile uint32_t *)(apic_base + 0x80);
+    const uint64_t before = ask(IpAskExits);
+    for (unsigned i = 0; i < Stores; ++i) apic_write(0x80, priority);
+    const uint64_t exits = ask(IpAskExits) - before - 1; /* the question is one */
+    field("IP:FIXTURE:APICPAGE:STORES=", Stores); field(":EXITS=", exits); ip_say("\r\n");
 }
 
 /* ---- the machine for itself ---- */
@@ -713,6 +749,7 @@ static void alone(void)
     const uint64_t cr4 = __readcr4();
     if (cr4 & 0x80) { __writecr4(cr4 & ~UINT64_C(0x80)); __writecr4(cr4); }
     overwrite();
+    apic_x2_on();
     check_registers("ALONE", 1);
     check_block_again();
     check_instructions();
@@ -726,8 +763,10 @@ static void alone(void)
     start_others();
     check_mtrr();
     check_others();
-    start_others();
+    count_apic_stores();
+    start_others(); /* each leaves and joins again: the page is closed and opened behind it */
     check_others();
+    count_apic_stores();
 #if HV_IP_DELIVERY
     if (cpus < 2) stop("DELIVERY ONE PROCESSOR");
     ip_fixture_delivery(&together, apic_send);
