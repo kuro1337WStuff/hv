@@ -20,8 +20,20 @@ typedef enum {
     IpCallAsk,      /**< a: an IpAsk; the answer is the value */
     IpCallStop,     /**< a, b, c, d: the name of a stop, as for text; does not return */
     IpCallLeft,     /**< boot services have ended */
-    IpCallKeep      /**< answer after that too; refused once they have ended */
+    IpCallKeep,     /**< answer after that too; refused once they have ended */
+    IpCallArm       /**< a: a page of the guest that loses rights until this processor touches it,
+                     *   0 for none any more; b: those it keeps, 1 (read) or 0. Every other
+                     *   processor leaves the guest for a moment. HV_IP_DELIVERY only */
 } IpCall;
+
+/** Events whose delivery an exit has interrupted (ip_event.h), on the processor that asks. */
+typedef enum {
+    IpBackKickRerun,  /**< at an NMI of the hypervisor (61h): the instruction ran again */
+    IpBackKickInject, /**< there: injected again */
+    IpBackPageRerun,  /**< at the page of IpCallArm (400h) */
+    IpBackPageInject,
+    IpBackCount
+} IpBack;
 
 /** Values the hypervisor keeps, for a comparison by its guest. The registers are those
  * of the processor before the hypervisor changed any. */
@@ -33,7 +45,8 @@ typedef enum {
     IpAskEs, IpAskCs, IpAskSs, IpAskDs,
     IpAskMapTables, /**< table pages of the nested map in use: more after a split */
     IpAskHidden,    /**< the hidden PCI device: 10000h | bus << 8 | device << 3; 0 for none */
-    IpAskCount
+    IpAskBack,      /**< and the next ones, by IpBack: HV_IP_DELIVERY only, else 0 */
+    IpAskCount = IpAskBack + IpBackCount
 } IpAsk;
 
 uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d);

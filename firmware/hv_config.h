@@ -515,6 +515,22 @@
 #error hv_config.h: HV_IP_REFUSE is built with HV_INPLACE = 1 and no other negative
 #endif
 
+/** Non-zero only in a test image of what becomes of an interrupted delivery (ip_event.h): the
+ * fixture ends in the guest of ip_fixture_delivery.h, for two processors or more, and the
+ * hypervisor has the request IpCallArm. 1 it has to pass (`build.cmd inplace delivery`). The
+ * others have to stop by name at an event of an INT instruction: 2 with the stop that was there
+ * before ip_event.h (EXIT IN SOFTWARE INTERRUPT), 3 it is injected and the instruction runs
+ * again (DELIVERY TWICE), 4 neither (DELIVERY LOST). */
+#ifndef HV_IP_DELIVERY
+#define HV_IP_DELIVERY 0
+#endif
+#if HV_IP_DELIVERY < 0 || HV_IP_DELIVERY > 4
+#error hv_config.h: HV_IP_DELIVERY is 0 to 4
+#endif
+#if HV_IP_DELIVERY && (!HV_INPLACE || HV_FAULT_IP || HV_IP_HIDE_CLASS || HV_IP_REFUSE)
+#error hv_config.h: HV_IP_DELIVERY is built with HV_INPLACE = 1 and without HV_FAULT_IP, HV_IP_HIDE_CLASS or HV_IP_REFUSE
+#endif
+
 /** 1 in the look program of the same machine (`build.cmd inplace look`, ip_look.c),
  * which takes nothing: it reads, prints and returns. */
 #ifndef HV_IP_LOOK
@@ -651,8 +667,10 @@ enum {
  * negatives (HV_FAULT_IP 1 to 16); E1h the look program (HV_IP_LOOK); E2h the guest for all
  * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5); E8h the
  * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
- * (HV_IP_HIDE_OPEN 1 and 2); F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to 7); FBh and
- * FCh the in-place hypervisor with HV_FAULT_IP 17 and 18; FDh the loader with HV_IP_REFUSE 8. */
+ * (HV_IP_HIDE_OPEN 1 and 2); EBh the in-place hypervisor that interrupts deliveries, ECh to EEh
+ * its negatives (HV_IP_DELIVERY 1 to 4); F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to
+ * 7); FBh and FCh the in-place hypervisor with HV_FAULT_IP 17 and 18; FDh the loader with
+ * HV_IP_REFUSE 8. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -700,6 +718,8 @@ enum {
 #define HV_CFG_FIXTURE (0xe8 + HV_IP_HIDE_OPEN)
 #elif HV_FAULT_IP > 16
 #define HV_CFG_FIXTURE (0xea + HV_FAULT_IP)
+#elif HV_IP_DELIVERY
+#define HV_CFG_FIXTURE (0xea + HV_IP_DELIVERY)
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else
