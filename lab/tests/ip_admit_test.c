@@ -71,9 +71,14 @@ static int check_refusals(void)
     m=plain(); m.xa_d=1u<<3;           CHECK(refused(m,"ADMIT NO NESTED PAGING",1));
     m=plain(); m.xa_d=1u<<0;           CHECK(refused(m,"ADMIT NO NEXT RIP",1));
     m=plain(); m.xa_b=1;               CHECK(refused(m,"ADMIT NO ASID",1));
+    /* The two feature words of family 1Ah model 44h stepping 0, read with no hypervisor
+     * beneath, EDX[11] among them: it passes. One more unknown bit does not. */
+    IpAdmit real;
+    m=plain(); m.xa_c=0; m.xa_d=0xfebfbdffu; CHECK(!admit(&m,&real) && real.svm_edx==0xfebfbdffu);
+    m=plain(); m.xa_c=0; m.xa_d=0xfebfbfffu; CHECK(refused(m,"ADMIT UNKNOWN SVM FEATURE",1));
     /* Every reserved bit of the two feature words, one at a time; every named one passes. */
     for (unsigned bit=0;bit<32;++bit) {
-        const int reserved_d=bit==9 || bit==11 || bit==14 || bit==22;
+        const int reserved_d=bit==9 || bit==14 || bit==22;
         IpAdmit a;
         m=plain(); m.xa_d|=1u<<bit;
         if (reserved_d) CHECK(refused(m,"ADMIT UNKNOWN SVM FEATURE",1)); else CHECK(!admit(&m,&a));

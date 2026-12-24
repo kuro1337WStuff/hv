@@ -36,8 +36,8 @@
 #define IP_LOG_OUT(port, value) __outbyte(port, value)
 #endif
 
-/** Where the port was found. */
-typedef enum { IpLogNowhere, IpLogLegacy /**< 3F8h, and a UART answered */ } IpLogFound;
+/** Is there a port? */
+typedef enum { IpLogNowhere, IpLogLegacy /**< a UART answered at the ports the caller of ip_log_open() named */ } IpLogFound;
 enum {
     IpLogRing = 16384, /**< a power of two */
     /** Polls for one character. At 115200 baud a character takes 87 us; a poll is a port
@@ -47,6 +47,7 @@ enum {
 
 typedef struct {
     uint16_t base;     /**< first port */
+    uint16_t divisor;  /**< of the baud rate, for every set-up of the port */
     uint8_t ports;     /**< how many; 0: no port, the text goes to the ring only */
     uint8_t found;     /**< IpLogFound */
     uint8_t stuck;     /**< the transmitter did not take the last character */
@@ -80,17 +81,18 @@ static inline int ip_log_uart(uint16_t base)
     return answers;
 }
 
-/** Set the port up: 115200 baud, divisor 1 by the formula of p. 17 at 1.8432 MHz, eight
- * bits, no parity, one stop bit (p. 20), no interrupts (p. 23), FIFOs on and empty
- * (p. 22), DTR and RTS on (p. 23). Divisor 1 is outside the sheet: p. 17 names divisors
- * from 2 and Table 4 (p. 19) has no 115200. Not tried on a real UART. */
-static inline void ip_log_setup(uint16_t base)
+/** Set the port up: the baud rate of `divisor`, eight bits, no parity, one stop bit
+ * (p. 20), no interrupts (p. 23), FIFOs on and empty (p. 22), DTR and RTS on (p. 23).
+ * Divisor 1 is 115200 baud by the formula of p. 17 at 1.8432 MHz. It is outside the
+ * sheet: p. 17 names divisors from 2 and Table 4 (p. 19) has no 115200. Not tried on a
+ * real UART. */
+static inline void ip_log_setup(uint16_t base, uint16_t divisor)
 {
     IP_LOG_OUT((uint16_t)(base + IpUartLcr), 0x03);
     IP_LOG_OUT((uint16_t)(base + IpUartIer), 0x00);
     IP_LOG_OUT((uint16_t)(base + IpUartLcr), 0x83);
-    IP_LOG_OUT((uint16_t)(base + IpUartData), 0x01);
-    IP_LOG_OUT((uint16_t)(base + IpUartIer), 0x00);
+    IP_LOG_OUT((uint16_t)(base + IpUartData), (uint8_t)divisor);
+    IP_LOG_OUT((uint16_t)(base + IpUartIer), (uint8_t)(divisor >> 8));
     IP_LOG_OUT((uint16_t)(base + IpUartLcr), 0x03);
     IP_LOG_OUT((uint16_t)(base + IpUartFcr), 0x07);
     IP_LOG_OUT((uint16_t)(base + IpUartMcr), 0x03);
@@ -116,17 +118,22 @@ static inline void ip_log_take(IpUart *u, uint16_t base)
     u->thre = 1;
 }
 
-/** Find the port, take its registers over for the guest and set it up (ip_log_setup()).
- * @param log zeroed.
- * @return NULL, or "NO LOG PORT": the text goes to the ring only. */
-static inline const char *ip_log_open(IpLog *log)
+/** Ask the port for a UART, take its registers over for the guest and set it up
+ * (ip_log_setup()).
+ * @param log     zeroed.
+ * @param base    first port: 3F8h of a PC's first serial port, or what ip_log_pci_find()
+ *                found.
+ * @param divisor of the baud rate, as for ip_log_setup().
+ * @param ports   how many ports belong to the UART.
+ * @return NULL, or "NO LOG PORT": no UART answers, the text goes to the ring only. */
+static inline const char *ip_log_open(IpLog *log, uint16_t base, uint16_t divisor, uint8_t ports)
 {
-    const uint16_t base = 0x3f8;
     if (!ip_log_uart(base)) return "NO LOG PORT";
     ip_log_take(&log->guest, base);
-    ip_log_setup(base);
+    ip_log_setup(base, divisor);
     log->base = base;
-    log->ports = IpUartPorts;
+    log->divisor = divisor;
+    log->ports = ports;
     log->found = IpLogLegacy;
     return 0;
 }
@@ -169,7 +176,7 @@ static inline void ip_log_digits(uint64_t value, char text[17])
 static inline void ip_log_back(IpLog *log)
 {
     char digits[17];
-    ip_log_setup(log->base);
+    ip_log_setup(log->base, log->divisor);
     log->gone = 0;
     log->stuck = 0;
     ip_log_digits(log->lost, digits);

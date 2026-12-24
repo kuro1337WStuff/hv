@@ -577,7 +577,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     EFI_LOADED_IMAGE_PROTOCOL *loaded = 0;
     system_table = st;
     bs = st->BootServices;
-    const char *why = ip_log_open(&ip_log);
+    const char *why = ip_log_open(&ip_log, 0x3f8, 1, IpUartPorts);
     ip_field("HV:CFG:V=", HV_CFG_LINE_VERSION); ip_field(":DEBUG=", HV_BUILD_DEBUG); ip_field(":MASK=", HV_CFG_MASK);
     ip_field(":DEF=", HV_CFG_DEFAULT_MASK); ip_field(":OPT=", HV_CFG_OPT); ip_field(":FIX=", HV_CFG_FIXTURE);
     ip_field(":SMP=", 0); ip_out("\r\n");

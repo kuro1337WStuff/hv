@@ -216,7 +216,7 @@ static int check_start(void)
         fw.dll=row[r].dll; fw.dlm=row[r].dlm; fw.ier=row[r].ier; fw.lcr=row[r].lcr;
         fw.mcr=row[r].mcr; fw.scr=row[r].scr; fw.fifo=row[r].fifo;
         memset(&log,0,sizeof log);
-        CHECK(!ip_log_open(&log));
+        CHECK(!ip_log_open(&log,0x3f8,1,IpUartPorts));
         CHECK(fw.dll==1 && fw.dlm==0 && fw.ier==0 && fw.lcr==3 && fw.mcr==3 && fw.fifo==1 && fw.scr==row[r].scr);
         box.u=log.guest; memset(box.guard,0xa5,sizeof box.guard);
         CHECK(in(Lcr)==row[r].lcr && in(Mcr)==row[r].mcr && in(Scr)==row[r].scr && in(Msr)==row[r].msr);

@@ -10,6 +10,7 @@
 #ifndef HV_IP_CALL_H
 #define HV_IP_CALL_H
 #include <stdint.h>
+#include "ip_selectors.h"
 
 #define IP_CALL_KEY UINT64_C(0x4c4c414350495648) /* "HVIPCALL" */
 
@@ -35,9 +36,6 @@ typedef enum {
 } IpAsk;
 
 uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
-/** Also in ip_call.asm: ES, CS, SS, DS, FS, GS, TR and LDTR of the caller, in this order. */
-void ip_selectors(uint16_t out[8]);
-
 /** Send text of any length with IpCallText, or the first 32 characters of a name with
  * IpCallStop. */
 static inline void ip_send(IpCall op, const char *text)
