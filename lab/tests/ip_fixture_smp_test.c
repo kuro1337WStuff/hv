@@ -89,7 +89,7 @@ static int check_memory(void)
 {
     CHECK(sg_cpu_at(0x100000, 0) == 0x101000 && sg_cpu_at(0x100000, 1) == 0x101000 + SgCpuBytes);
     for (uint32_t cpus = 1; cpus < 256; ++cpus) {
-        CHECK(sg_memory_bytes(cpus) >= sg_cpu_at(0, cpus - 1) + SgCpuBytes);
+        CHECK(sg_memory_bytes(cpus) >= sg_cpu_at(0, cpus - 1) + SgCpuBytes + SgSharedPages * 0x1000);
         CHECK(!(sg_memory_bytes(cpus) & 0xfff));
     }
     return 0;

@@ -13,9 +13,10 @@
 #include <stdint.h>
 #include "ip_clock.h" /* IpPmTimer */
 
-/** What the caller hands over. All memory is mapped one to one, writable and executable, by
- * the tables in CR3, as are the APIC's registers in xAPIC mode; CR3 is below 4 GiB, because
- * 32-bit code of the start page loads it. */
+/** What the caller hands over. All memory, the tables in CR3 too, is mapped one to one,
+ * writable and executable, by those tables, as are the APIC's registers in xAPIC mode. The
+ * tables have four levels and a free entry in the first one, which is used meanwhile; CR3 is
+ * below 4 GiB, because 32-bit code of the start page loads it. */
 typedef struct {
     uint64_t start_page;  /**< a page below 1 MiB, its number is the vector of the STARTUP */
     uint64_t memory;      /**< whole pages, any address */
@@ -37,13 +38,16 @@ typedef struct {
  * (a processor did not come), "SMP COMPUTE" (a wrong result between interrupts);
  * start: "SMP NOT STARTED", "SMP STARTED TWICE", "SMP STRANGER" (an ID the MADT lacks);
  * messages: "SMP MESSAGE LOST", "SMP MESSAGE TWICE", "SMP MESSAGE NOT HELD", "SMP NMI LOST",
- * "SMP NMI TWICE". */
+ * "SMP NMI TWICE";
+ * shared memory: "SMP COUNTER", "SMP PAGE WRONG" (neither the old nor the new page), "SMP OLD
+ * PAGE" (the old one, after everybody has invalidated the entry);
+ * end: "SMP NOT RUNNING", "SMP NOT SILENT" (a processor runs on after its INIT). */
 void ip_fixture_smp(const IpFixtureSmp *with);
 
 /* ---- messages ---- */
 /** Vectors. The senders of one moment have one each: the IRR holds one bit for a vector,
  * and a third request of the same one can be rejected (p. 1142). */
-enum { SgTimer = 0x30, SgFirst = 0x40, SgWindow = 0x80, SgSpurious = 0xff };
+enum { SgTimer = 0x30, SgInvalidate = 0x31, SgFirst = 0x40, SgWindow = 0x80, SgSpurious = 0xff };
 
 /** The low half of the ICR (p. 1136): message type in 10:8, L in 14, shorthand in 19:18.
  * Edge triggered, physical destination. Table 16-4 (p. 1138) lists each of them with a
@@ -79,9 +83,11 @@ static inline const char *sg_nmi_verdict(uint32_t got, uint32_t sent)
 /** The block of a processor: its record in the first page, one page for each interrupt
  * stack, and its stack, which begins at the end. */
 enum { SgCpuBytes = 0x8000, SgIstBytes = 0x1000 };
-/** The IDT, then the blocks. */
+/** The IDT, the blocks, the shared pages. */
 static inline uint64_t sg_cpu_at(uint64_t memory, uint32_t index) { return memory + 0x1000 + (uint64_t)index * SgCpuBytes; }
-static inline uint64_t sg_memory_bytes(uint32_t cpus) { return sg_cpu_at(0, cpus); }
+/** Three tables that lead to the window, and the two pages that it shows in turn. */
+enum { SgSharedPages = 5 };
+static inline uint64_t sg_memory_bytes(uint32_t cpus) { return sg_cpu_at(0, cpus) + SgSharedPages * 0x1000; }
 
 /** The index of each processor by its APIC ID, 0 for the caller and then in the order of
  * the MADT; FFh for an ID that is not there.
