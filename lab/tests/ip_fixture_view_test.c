@@ -177,7 +177,9 @@ static int check_verdict(void)
     /* 10000h writes, each an exit, and a write of CR3 behind all but the last that is one */
     static const IpViewSeen lifted = SEEN(0, 0, 0, 0, 0, 0x10000, 0xffff, 0), later = SEEN(0, 0, 0, 0, 0, 0x10010, 0x1000f, 0);
     CHECK(!vw_lifted(&lifted, 0x1ffff) && vw_lifted(&lifted, 0x20000) && vw_lifted(&lifted, 0x1fffe));
+    static const IpViewSeen more = SEEN(0, 0, 0, 0, 0, 0x10001, 0xffff, 0), left = SEEN(0, 0, 0, 0, 0, 0x10000, 0x10000, 0);
     CHECK(vw_lifted(&later, 0x2001f) && !strcmp(vw_lifted(&later, 0x2001f), "VIEW NOT LIFTED"));
+    CHECK(vw_lifted(&more, 0x1ffff) && vw_lifted(&left, 0x1ffff)); /* each number counts by itself */
     return 0;
 }
 

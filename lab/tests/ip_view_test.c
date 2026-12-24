@@ -145,14 +145,14 @@ static int check_roots(void)
         CHECK(map.pool.used > used);
 
         flush = FALSE;
-        CHECK(!end(&flush) && flush && !view.top[0] && view.number == 2);
+        CHECK(!end(&flush) && flush && !view.top[0] && view.number == 2 && view.id == 1 && view.over == IpViewOverOrder);
         CHECK(walk(map.root, TOP).rights == 7 && walk(map.root, TOP).shift == 12);
         CHECK(is(end(&flush), "VIEW NONE") && view.number == 2);
 
         /* The next one takes no pages but those of its split, and W lets go of the first frame. */
         const uint32_t kept = map.pool.used;
         const uint64_t other = 0x654321000;
-        CHECK(!begin(other, &flush) && view.number == 3);
+        CHECK(!begin(other, &flush) && view.number == 3 && view.id == 3 && view.over == IpViewOn);
         CHECK(map.pool.used == kept + split);
         ip_view_sync(&map, &view);
         CHECK(walk(map.root, other).rights == 5 && walk(view.table[0], other).rights == 7);
@@ -210,6 +210,10 @@ static int check_two(void)
         CHECK(is(ip_view_begin(&map, &view, top, &flush), row[i].want));
         CHECK(!flush && !view.top[0] && !view.top[1] && !view.number && map.pool.used == used && walk(map.root, TOP).rights == 7);
     }
+    /* Nor is there a second one without a first: [0] says whether there is a watch. */
+    static const uint64_t second[2] = {0, TOP};
+    BOOLEAN flush = FALSE;
+    CHECK(is(ip_view_begin(&map, &view, second, &flush), "VIEW ADDRESS") && !flush && !view.number && map.pool.used == used);
     return 0;
 }
 
@@ -351,6 +355,28 @@ static int check_stray(void)
     }
     return 0;
 }
+/* Two top tables are one process: each frame is the way in, and from one to the other is no way out. */
+static int check_both(void)
+{
+    const uint64_t top[2] = {TOP, TOP ^ 0x40000000}, limit = 1ull << 40;
+    BOOLEAN flush;
+    IpViewCpu c;
+    OK(build(1));
+    memset(&c, 0, sizeof c);
+    memset(vmcb, 0, sizeof vmcb);
+    put(0, 0x00010011);
+    CHECK(!ip_view_begin(&map, &view, top, &flush) && ip_view_enter(vmcb, &map, &view, &c) == 1);
+    for (unsigned n = 0; n < 2; ++n) {
+        fault(top[n], top[n] + 8, 0x200000007ull, 3, 0);
+        CHECK(ip_view_fault(vmcb, &map, &view, &c) == IpViewGoes && c.seen.in == n + 1 && !c.seen.outside);
+        OK(in_w(&c, 1));
+        CHECK(ip_view_cr3(vmcb, &map, &view, &c, top[!n], limit) && c.seen.same == n + 1 && c.seen.out == n);
+        OK(in_w(&c, 1));
+        CHECK(ip_view_cr3(vmcb, &map, &view, &c, 0x5000, limit) && c.seen.out == n + 1);
+        OK(in_w(&c, 0));
+    }
+    return 0;
+}
 static int check_processor(void)
 {
     const uint64_t limit = 1ull << 40, walked = 0x200000007ull, final = 0x100000007ull;
@@ -450,7 +476,7 @@ static int check_processor(void)
 int main(void)
 {
     if (check_roots() || check_two() || check_pages() || check_refusals() || check_sites() || check_gate() || check_stray() ||
-        check_processor()) return 1;
+        check_both() || check_processor()) return 1;
     puts("ip_view: all checks passed");
     return 0;
 }
