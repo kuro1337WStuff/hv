@@ -6,7 +6,7 @@
  * register, allocates, or keeps state of its own. Every refusal is a returned
  * name, NULL is success, and a refused call has changed no table.
  * Page numbers are physical pages of the APM volumes 1-5 PDF (24593 Rev. 3.46,
- * 24594 Rev. 3.39); "PPR" is 57896 Rev. 3.00, Family 1Ah Model 44h.
+ * 24594 Rev. 3.39); "PPR" is 57896 Rev. 3.00, which covers Family 1Ah Model 44h B0 only.
  *
  * Reach. The guest-physical size is GuestPhysAddrSize, or PhysAddrSize where
  * that is zero (p. 1984); memory encryption, once enabled, takes PhysAddrReduction

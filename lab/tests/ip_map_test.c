@@ -7,7 +7,8 @@
  * page, look() cuts the address space where that can change, and walk() reads the
  * finished tables as the processor would and holds every entry against it. scan()
  * holds look() itself against label() for every page of a machine.
- * Pages: APM volumes 1-5 PDF, 24593 Rev. 3.46; PPR 57896 Rev. 3.00.
+ * Pages: APM volumes 1-5 PDF, 24593 Rev. 3.46; PPR 57896 Rev. 3.00, Family 1Ah Model
+ * 44h B0 only.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_map_test.c
  * One machine (48 bits without 1 GiB leaves) takes 1 GiB of memory. */

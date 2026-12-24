@@ -50,7 +50,11 @@
  *
  * Not judged: VM_HSAVE_PA values that a model refuses beyond p. 1072, as Family
  * 1Ah Model 44h does from FFFD_0000_0000h and over ASEG and TSEG (PPR 57896
- * Rev. 3.00, p. 216). The guest's copy takes them. */
+ * Rev. 3.00, p. 216). The guest's copy takes them.
+ *
+ * PPR 57896 covers Family 1Ah Model 44h B0 only. Where a row below cites it, that is
+ * the rule of this one processor, and says nothing about another one or about what a
+ * hypervisor below shows. */
 #ifndef HV_IP_MSR_H
 #define HV_IP_MSR_H
 #include <stdint.h>

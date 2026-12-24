@@ -24,7 +24,8 @@ typedef struct {
 } IpAdmit;
 
 /** Fn8000_000A bits that the manual names (pp. 1986-1988), and EDX[31], which PPR 57896
- * Rev. 3.00 p. 101 names: a report about the shutdown intercept. A bit outside may
+ * Rev. 3.00 p. 101 names, for Family 1Ah Model 44h B0 only: a report about the shutdown
+ * intercept. That another processor means the same by it is assumed. A bit outside may
  * promise the guest something that a VMCB field we do not know has to switch on. */
 #define IP_SVM_ECX_KNOWN UINT32_C(0x0000007f)
 #define IP_SVM_EDX_KNOWN UINT32_C(0xffbfb5ff)

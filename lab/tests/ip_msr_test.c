@@ -109,8 +109,9 @@ static void machine_reset(int svm_lock, int ratio, int adjust)
 /* ---- the permission map ---- */
 
 /** What has to exit, 1 reads and 2 writes, register by register, each with the
- * page that gives its number ("PPR": 57896 Rev. 3.00). Written from those pages
- * and from what the hypervisor owes its guest, never from ip_msr_rows. */
+ * page that gives its number ("PPR": 57896 Rev. 3.00, Family 1Ah Model 44h B0 only).
+ * Written from those pages and from what the hypervisor owes its guest, never from
+ * ip_msr_rows. */
 static const struct { uint32_t msr; unsigned exits; } expected[]={
     {0x00000010u,3},                                     /* TSC, p. 1218 */
     {0x0000001bu,2},                                     /* APIC_BASE, p. 1218 */
