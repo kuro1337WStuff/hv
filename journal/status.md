@@ -54,11 +54,17 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 438 · The guest writes the page of the interrupt controller itself](trials/438.md).** Nearly all exits with several processors were writes to this page. A thousand of them cost none now. 20 of 23 boots are as declared; the rest are faults of the fixture and of the bench, and Windows waits for their repair.
+
+**[Trial 441 · An exit in the middle of a software interrupt](trials/441.md).** A program could have stopped the machine with a loop over INT3. The instruction now runs again. Final state: [442](trials/442.md), Windows [443](trials/443.md).
+
+**[Trial 444 · A machine that restarts by itself after a stop](trials/444.md).** Seen for the first time, with one and four processors.
+
 **[Trial 437 · What a program in Windows sees of the hypervisor](trials/437.md).** About 1,600 facts, asked as a normal user and as an administrator, with and without the in-place form. Forty differ: less memory, SVM shown as switched off, our boot entry, our CD, and the diagnostic question of the test image. The rest exists only because the bench is a virtual machine. The next step takes these traces away.
 
-**[Trial 436 · The loader refuses, and Windows starts as if nothing had been](trials/436.md).** What does not fit is refused by name before the machine is taken ([434](trials/434.md)), everything is given back, and the firmware starts Windows. The look program asks the same questions and says whether the loader would go ([432](trials/432.md)). Not merged yet; small repairs from the review follow.
+**[Trial 436 · The loader refuses, and Windows starts as if nothing had been](trials/436.md).** What does not fit is refused by name before the machine is taken ([434](trials/434.md)), everything is given back, and the firmware starts Windows. The look program asks the same questions and says whether the loader would go ([432](trials/432.md)). Final state: [445](trials/445.md) to [452](trials/452.md). A stop restarts the machine, also beneath a running Windows ([449](trials/449.md)). The look program for the real PC is that of trial [447](trials/447.md).
 
-**[Trial 423 · Windows does not find the hidden device](trials/423.md).** On the real test PC the log goes over a PCI serial card that the guest must not see. On the bench the sound device stands for it: Windows lists every other device and not this one. The merged code was tried again on four processors ([428](trials/428.md)) and without a hidden device ([430](trials/430.md)). The look program for the real PC is that of trial [429](trials/429.md).
+**[Trial 423 · Windows does not find the hidden device](trials/423.md).** On the real test PC the log goes over a PCI serial card that the guest must not see. On the bench the sound device stands for it: Windows lists every other device and not this one. The merged code was tried again on four processors ([428](trials/428.md)) and without a hidden device ([430](trials/430.md)).
 
 **[Trial 419 · Half an hour of load and three restarts on four processors](trials/419.md).** Windows runs on two ([408](trials/408.md)), four ([409](trials/409.md)) and eight ([412](trials/412.md)) processors beneath the in-place form. The fixture with a guest for all processors: [411](trials/411.md), [420](trials/420.md). The repairs that the review of the joined code asked for are in, with a series of their own ([424](trials/424.md)) and Windows on four ([425](trials/425.md)) and one ([426](trials/426.md)) processors. The exits are back with several processors, and nearly all of them are one page.
 
