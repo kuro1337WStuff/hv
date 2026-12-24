@@ -114,7 +114,6 @@ static void own_registers(BpCpu *me, const BpPhase *p, unsigned own)
 static void run(BpCpu *me, const BpPhase *p)
 {
     uint64_t frame[5];
-    me->passes = me->own = me->ticks = me->exits = 0;
     for (unsigned i = 0; i < IpDebugWords; ++i) me->words[i] = (uint64_t)me + i;
     for (unsigned round = 0; round < bp_rounds(p); ++round) {
         own_registers(me, p, round ? 0 : p->own);
@@ -166,11 +165,11 @@ static int others_run(void)
     return 0;
 }
 /** Run a phase on every processor. With `int3` this one comes last: until then it arms and disarms
- * a site that nobody reaches, and each of these orders takes the others out of the guest. */
-static void run_all(const BpPhase *p)
+ * a site that nobody reaches, and each of these orders takes the others out of the guest.
+ * @param begin of the phase, whose repeats share one bound. */
+static void run_all(const BpPhase *p, uint64_t begin)
 {
     IpOrderCall call;
-    const uint64_t begin = ask(IpAskClock);
     for (uint32_t i = 1; i < cpus; ++i) cpu_of(i)->go = 1;
     if (!p->int3) run(cpu_of(0), p);
     while (others_run()) {
@@ -182,6 +181,17 @@ static void run_all(const BpPhase *p)
         if (ask(IpAskClock) - begin > ms(60000)) stop("BREAKPOINT STUCK");
     }
     if (p->int3) run(cpu_of(0), p);
+}
+
+/** The fewest kicks that one of the others has met in the program of INT3. */
+static uint64_t fewest_kicks(void)
+{
+    uint64_t fewest = ~UINT64_C(0);
+    for (uint32_t i = 1; i < cpus; ++i) {
+        const uint64_t kicks = bp_kicks(cpu_of(i)->passes, cpu_of(i)->exits);
+        if (kicks < fewest) fewest = kicks;
+    }
+    return fewest;
 }
 
 /** Take the records of a phase and compare each with what the program had at the site.
@@ -220,7 +230,7 @@ static uint64_t run_phase(const IpFixtureSmp *with, const BpPhase *p, void (*sen
     BpSeen all = {0, 0, 0, 0, 0};
     uint64_t exits = 0, ticks = 0, records = 0, id = 0;
     const uint64_t before = lost;
-    unsigned site = 0;
+    unsigned site = 0, repeats = 0;
     IpOrderCall call;
     phase = p;
     if (p->armed) {
@@ -229,7 +239,12 @@ static uint64_t run_phase(const IpFixtureSmp *with, const BpPhase *p, void (*sen
         id = call.r8;
     }
     if (p->restart) dl_start(with, send, "BREAKPOINT NOT STARTED");
-    run_all(p);
+    for (uint32_t i = 0; i < cpus; ++i) {
+        BpCpu *c = cpu_of(i);
+        c->passes = c->own = c->ticks = c->exits = 0;
+    }
+    const uint64_t begin = ask(IpAskClock);
+    do run_all(p, begin); while (++repeats < BpRepeats && !bp_kicked(p, cpus, fewest_kicks()));
     if (p->armed) {
         order(&call, IpOrderSite, site, 0, 0, 0, 0);
         if (call.rdx != IpDebugUp) stop(ip_debug_down_name((IpDebugDown)call.rdx));
@@ -245,7 +260,7 @@ static uint64_t run_phase(const IpFixtureSmp *with, const BpPhase *p, void (*sen
             order(&call, IpOrderCount, site, 0, i, 0, 0);
             one.hits = call.rdx; one.interrupted = call.r8; one.foreign = call.r9;
         }
-        const char *why = bp_verdict(p, &one);
+        const char *why = bp_verdict(p, repeats, &one);
         if (why) fail(c, why, 0, one.hits, one.interrupted);
         all.passes += one.passes; all.hits += one.hits; all.interrupted += one.interrupted;
         all.foreign += one.foreign; all.own += one.own;
@@ -258,6 +273,7 @@ static uint64_t run_phase(const IpFixtureSmp *with, const BpPhase *p, void (*sen
     field(":RECORDS=", records); field(":LOST=", lost - before); field(":EXITS=", exits); ip_say("\r\n");
     if (records + lost - before != all.hits) stop("BREAKPOINT RECORDS");
     if (p->timer && !all.interrupted) stop("BREAKPOINT NOT INTERRUPTED");
+    if (!bp_kicked(p, cpus, fewest_kicks())) stop("BREAKPOINT NOT KICKED");
     if (p->armed) order(&call, IpOrderDisarm, site, 0, 0, 0, 0);
     return exits;
 }

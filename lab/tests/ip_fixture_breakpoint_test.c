@@ -63,20 +63,42 @@ static int check_verdict(void)
     for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
         const BpPhase *p = named(row[i].phase);
         if (!p) { printf("no phase %s\n", row[i].phase); return 1; }
-        const char *got = bp_verdict(p, &row[i].seen);
+        const char *got = bp_verdict(p, 1, &row[i].seen);
         if (row[i].want ? !is(got, row[i].want) : got != 0) {
             printf("line %d: failed: row %u of %s: %s\n", __LINE__, i, row[i].phase, got ? got : "no name");
             return 1;
         }
     }
+    /* Every count belongs to all repeats together. */
+    const BpPhase *int3 = named("INT3"), *level = named("LEVEL");
+    CHECK(int3 && level);
+    CHECK(!bp_verdict(int3, 3, &(BpSeen){6000, 6000, 0, 0, 6000}) && !bp_verdict(level, 3, &(BpSeen){6000, 0, 0, 6000, 0}));
+    CHECK(is(bp_verdict(int3, 3, &(BpSeen){4000, 6000, 0, 0, 6000}), "BREAKPOINT PASSES"));
+    CHECK(is(bp_verdict(int3, 3, &(BpSeen){6000, 5999, 0, 0, 6000}), "BREAKPOINT MISSED"));
+    CHECK(is(bp_verdict(int3, 3, &(BpSeen){6000, 6001, 0, 0, 6000}), "BREAKPOINT TWICE"));
+    CHECK(is(bp_verdict(int3, 3, &(BpSeen){6000, 6000, 0, 0, 2000}), "BREAKPOINT OWN"));
+    CHECK(is(bp_verdict(level, 3, &(BpSeen){6000, 0, 0, 2000, 0}), "BREAKPOINT FOREIGN"));
     /* The exits before the first site are compared with those behind the last one. */
     CHECK(!bp_phase[0].armed && !bp_phase[BpPhases - 1].armed);
     return 0;
 }
 
+/** INT3 is repeated until each of the others has met enough kicks; nothing else asks for any. */
+static int check_kicks(void)
+{
+    CHECK(bp_kicks(2000, 2000) == 0 && bp_kicks(2000, 2003) == 3 && bp_kicks(2000, 1999) == 0);
+    for (unsigned i = 0; i < BpPhases; ++i) {
+        const BpPhase *p = &bp_phase[i];
+        const int needs = is(p->name, "INT3");
+        CHECK(bp_kicked(p, 1, 0) && bp_kicked(p, 2, BpKicks) && bp_kicked(p, 4, BpKicks));
+        CHECK(bp_kicked(p, 2, 0) == !needs && bp_kicked(p, 4, BpKicks - 1) == !needs);
+    }
+    return 0;
+}
+
 int main(void)
 {
-    if (check_program() || check_verdict()) return 1;
+    if (check_program() || check_verdict() || check_kicks()) return 1;
     puts("ip_fixture_breakpoint: the program and the verdicts are as the header says");
     return 0;
 }
