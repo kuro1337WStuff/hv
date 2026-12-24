@@ -95,6 +95,34 @@ static int check_counts(void)
     return 0;
 }
 
+/** How often a site has had to wait. It is one time until it has a register again, however often the
+ * list is loaded meanwhile, and a new site in its place begins at 0. */
+static int check_waits(void)
+{
+    enum { All = 0x455, None = 0x400, Three = 0x415 }; /* L0-L3; nothing; L0-L2 */
+    IpDebugList list = {0};
+    IpDebugCpu d = {0};
+    IpDebugReal real = {{0}, {0}};
+    unsigned at;
+    CHECK(!ip_debug_arm(&list, Process, 3, Site, &at));
+    CHECK(!ip_debug_load(&d, &list, None, &real) && !d.waiting && !d.counts[0].waits);
+    CHECK(ip_debug_load(&d, &list, All, &real) == 1 && d.waiting == 1 && d.counts[0].waits == 1);
+    CHECK(!ip_debug_arm(&list, Process, 3, Site + 1, &at) && at == 1);
+    CHECK(ip_debug_load(&d, &list, All, &real) == 3 && d.counts[0].waits == 1 && d.counts[1].waits == 1);
+    CHECK(ip_debug_load(&d, &list, Three, &real) == 2 && d.slot[0] == 4 && d.counts[0].waits == 1 && d.counts[1].waits == 1);
+    CHECK(!ip_debug_load(&d, &list, None, &real) && !d.waiting && d.counts[0].waits == 1 && d.counts[1].waits == 1);
+    CHECK(ip_debug_load(&d, &list, All, &real) == 3 && d.counts[0].waits == 2 && d.counts[1].waits == 2);
+    CHECK(ip_debug_disarm(&list, 0, IpDebugDownOrder));
+    CHECK(ip_debug_load(&d, &list, All, &real) == 2 && d.counts[0].waits == 2); /* it can still be read */
+    CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && at == 0);
+    CHECK(ip_debug_load(&d, &list, None, &real) == 0 && !d.counts[0].waits && d.counts[1].waits == 2);
+    /* Down and armed again between two entries: the new site waits for the first time. */
+    CHECK(ip_debug_load(&d, &list, All, &real) == 3 && d.counts[0].waits == 1);
+    CHECK(ip_debug_disarm(&list, 0, IpDebugDownOrder) && !ip_debug_arm(&list, Process, 3, Site, &at) && at == 0);
+    CHECK(ip_debug_load(&d, &list, All, &real) == 3 && d.counts[0].waits == 1 && d.counts[1].waits == 3);
+    return 0;
+}
+
 /** Two processes with a site at the same address: a hit in one is no foreign one of the other. In a
  * third process both are foreign. */
 static int check_shared(void)
@@ -199,7 +227,8 @@ static int check_registers(void)
                     }
                     unsigned free = 0, taken = 0;
                     for (unsigned n = 0; n < 4; ++n) { free += !(used >> n & 1); taken += held >> n & 1; }
-                    CHECK(taken == (sites < free ? sites : free) && d.held == held && d.waiting == sites - taken);
+                    CHECK(taken == (sites < free ? sites : free) && d.held == held);
+                    for (unsigned s = 0; s < 4; ++s) CHECK((d.waiting >> s & 1) == (s < sites && !d.slot[s]));
                     for (unsigned n = 0; n < 4; ++n) {
                         CHECK(ip_debug_read(vmcb, &d, n) == mine[n] || !(held >> n & 1));
                         if (!(held >> n & 1)) CHECK(real.dr[n] == mine[n] && real.mask[n] == n + 1);
@@ -658,7 +687,8 @@ static int check_row(void)
 
 int main(void)
 {
-    if (check_list() || check_counts() || check_shared() || check_ring() || check_registers() || check_nothing_armed() || check_gate() ||
+    if (check_list() || check_counts() || check_waits() || check_shared() || check_ring() || check_registers() ||
+        check_nothing_armed() || check_gate() ||
         check_init() || check_judge() ||
         check_moves() || check_hits() || check_between() || check_entry() || check_same() || check_row()) return 1;
     puts("ip_debug: list, registers, verdicts, moves, hits and bounds are as the manual says");

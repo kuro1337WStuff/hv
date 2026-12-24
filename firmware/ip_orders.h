@@ -23,6 +23,9 @@
  *   Take           -                            1: the oldest record is in hand, 0: there is none;
  *                                               records lost so far; 0
  *   Words          number of the first word     three words of the record in hand, 0 behind its end
+ *   Waits          site, processor              times that the guest has left it no register there;
+ *                                               1: it has none now; 0. Above 0, hits can be
+ *                                               missing, and nobody has counted them
  *
  * A process is its CR3 without bits 11:0. Counts outlive the site until its place is armed again.
  * Arm and Disarm take every processor out of the guest for a moment and print a line, within the
@@ -36,7 +39,7 @@
 #define HV_WIRE_SLOT_SITES 37u
 
 typedef enum {
-    IpOrderAsk, IpOrderArm, IpOrderDisarm, IpOrderSite, IpOrderCount, IpOrderTake, IpOrderWords, IpOrderKinds
+    IpOrderAsk, IpOrderArm, IpOrderDisarm, IpOrderSite, IpOrderCount, IpOrderTake, IpOrderWords, IpOrderWaits, IpOrderKinds
 } IpOrderKind;
 enum { IpRecordWords = sizeof(IpDebugRecord) / 8 };
 _Static_assert(sizeof(IpDebugRecord) % 8 == 0, "a record is whole words");

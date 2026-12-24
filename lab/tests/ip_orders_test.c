@@ -49,7 +49,7 @@ static int check_next(void)
     CHECK(!ip_order_next(&s, request(37, 4, data), Tag, 3, &o) && s.next_seq == 3);
     CHECK(!ip_order_next(&s, request(37, 3, data), Tag + 1, 3, &o));
     CHECK(!ip_order_next(&s, request(37, 3, data), Tag, 0, &o));
-    CHECK(!ip_order_next(&s, request(37, 3, 7), Tag, 3, &o)); /* the first number that is no order */
+    CHECK(!ip_order_next(&s, request(37, 3, 8), Tag, 3, &o)); /* the first number that is no order */
     CHECK(!ip_order_next(&s, request(37, 3, 15), Tag, 3, &o));
     for (unsigned bit = 24; bit < 36; ++bit) CHECK(!ip_order_next(&s, request(37, 3, UINT64_C(1) << bit), Tag, 3, &o));
     s.cls = 1;
@@ -58,6 +58,8 @@ static int check_next(void)
     CHECK(!ip_order_next(&s, request(37, 3, 0), Tag, 3, &o) && s.next_seq == 3);
     s.valid = 1;
     CHECK(ip_order_next(&s, request(37, 3, 6 | 0xffff << 8), Tag, 3, &o) && o.kind == IpOrderWords && o.index == 0xffff);
+    CHECK(ip_order_next(&s, request(37, 4, 7 | 3 << 4 | 2 << 8), Tag, 3, &o));
+    CHECK(o.kind == IpOrderWaits && o.site == 3 && o.index == 2);
     s = session(0x3fffff); /* the last number of 22 bits, and none behind it */
     CHECK(ip_order_next(&s, request(37, 0x3fffff, 0), Tag, 3, &o) && s.next_seq == 0x400000);
     CHECK(!ip_order_next(&s, request(37, 0, 0), Tag, 3, &o));

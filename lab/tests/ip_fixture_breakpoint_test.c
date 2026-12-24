@@ -32,7 +32,7 @@ static const BpPhase *named(const char *name)
 static int check_verdict(void)
 {
     static const struct { const char *phase; BpSeen seen; const char *want; } row[] = {
-        /*            passes  hits  interrupted foreign own */
+        /*            passes  hits  interrupted foreign own waits */
         {"BEFORE",  {2000, 0, 0, 0, 0}, 0},
         {"BEFORE",  {2000, 1, 0, 0, 0}, "BREAKPOINT TWICE"},
         {"BEFORE",  {1999, 0, 0, 0, 0}, "BREAKPOINT PASSES"},
@@ -51,9 +51,12 @@ static int check_verdict(void)
         {"PROCESS", {2000, 0, 0, 1999, 0}, "BREAKPOINT FOREIGN"},
         {"OWN",     {2000, 2000, 0, 0, 6000}, 0},
         {"OWN",     {2000, 2000, 0, 0, 5999}, "BREAKPOINT OWN"},
-        {"FOUR",    {4000, 2000, 0, 0, 8000}, 0},
-        {"FOUR",    {4000, 4000, 0, 0, 8000}, "BREAKPOINT TWICE"},
-        {"FOUR",    {4000, 0, 0, 0, 8000}, "BREAKPOINT MISSED"},
+        {"OWN",     {2000, 2000, 0, 0, 6000, 1}, "BREAKPOINT WAITS"},
+        {"FOUR",    {4000, 2000, 0, 0, 8000, 1}, 0},
+        {"FOUR",    {4000, 2000, 0, 0, 8000, 0}, "BREAKPOINT WAITS"},
+        {"FOUR",    {4000, 2000, 0, 0, 8000, 2}, "BREAKPOINT WAITS"},
+        {"FOUR",    {4000, 4000, 0, 0, 8000, 1}, "BREAKPOINT TWICE"},
+        {"FOUR",    {4000, 0, 0, 0, 8000, 1}, "BREAKPOINT MISSED"},
         {"SAME",    {2000, 2000, 0, 0, 2000}, 0},
         {"INT3",    {2000, 2000, 0, 0, 2000}, 0},
         {"INT3",    {2000, 2000, 0, 0, 0}, "BREAKPOINT OWN"},

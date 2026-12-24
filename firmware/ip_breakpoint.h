@@ -343,8 +343,14 @@ static const char *ip_order_read(const IpCpu *c, const IpOrder *o, uint64_t answ
         }
     } else {
         if (o->index >= hv->cpus) return "SITE PROCESSOR";
-        const IpDebugCount *n = &ip_cpu_at(hv, o->index)->debug.counts[o->site];
+        const IpDebugCpu *d = &ip_cpu_at(hv, o->index)->debug;
+        const IpDebugCount *n = &d->counts[o->site];
         if (n->id != site->id) return 0; /* it has not loaded this site yet */
+        if (o->kind == IpOrderWaits) {
+            answer[0] = n->waits;
+            answer[1] = d->waiting >> o->site & 1;
+            return 0;
+        }
         answer[0] = n->hits;
         answer[1] = n->interrupted;
         answer[2] = n->foreign;
@@ -378,7 +384,7 @@ static int ip_exit_order(IpCpu *c)
         return 1;
     }
     if (o.kind == IpOrderArm || o.kind == IpOrderDisarm) why = ip_order_change(c, &o, answer);
-    else if (o.kind < IpOrderTake) why = ip_order_read(c, &o, answer);
+    else if (o.kind != IpOrderTake && o.kind != IpOrderWords) why = ip_order_read(c, &o, answer);
     if (why) ip_order_name(why, answer);
     b->r10 = HV_WIRE_ACCEPTED;
     ip_vmcb_put64(v, 0x5f8, why != 0);

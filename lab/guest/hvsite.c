@@ -14,7 +14,8 @@
  * PASS: hits less interrupted hits are the calls, in all, and on each processor at least those of
  * its bound thread; every record names this process, this function and one of its callers; 1 and 5
  * cost less than one exit for ten calls, 2 at least one for each. Windows has exits of its own, so
- * those numbers are printed and only bounded.
+ * those numbers are printed and only bounded. `waits` is how often the guest has left the site no
+ * register on that processor: with the hits short of the calls, it is the first thing to look at.
  *
  * The session of the wire is one for the machine: nothing else may use it meanwhile. The log of the
  * hypervisor gets the three HV:WIRE: lines of one hvwire run, one HV:IP:SITE:ARM and one
@@ -86,7 +87,7 @@ static void send(IpOrderCall *call)
 /* @return 1: done. Anything else is a failure with its line. */
 static int order(IpOrderCall *call, IpOrderKind kind, unsigned site, unsigned index, uint64_t rdx, uint64_t r8)
 {
-    static const char *const names[] = {"ASK", "ARM", "DISARM", "SITE", "COUNT", "TAKE", "WORDS"};
+    static const char *const names[] = {"ASK", "ARM", "DISARM", "SITE", "COUNT", "TAKE", "WORDS", "WAITS"};
     char why[17];
     const IpOrderResult got = ip_order_send(&client, call, kind, site, 3, index, rdx, r8);
     if (got == IpOrderDone) return 1;
@@ -134,16 +135,17 @@ static void run_threads(unsigned cpus)
 static void compare_counts(unsigned site, unsigned cpus)
 {
     IpOrderCall call;
-    uint64_t hits = 0, interrupted = 0, foreign = 0, calls = 0;
+    uint64_t hits = 0, interrupted = 0, foreign = 0, waited = 0, calls = 0;
     for (unsigned i = 0; i <= MOST_THREADS; ++i) calls += (uint64_t)callers[i].calls;
     calls -= (uint64_t)calls_each; /* those before the site was armed */
     for (unsigned i = 0; i < cpus; ++i) {
-        if (!order(&call, IpOrderCount, site, i, 0, 0)) return;
-        say("cpu=%u hits=%llu interrupted=%llu foreign=%llu", i, call.rdx, call.r8, call.r9);
+        IpOrderCall waits;
+        if (!order(&call, IpOrderCount, site, i, 0, 0) || !order(&waits, IpOrderWaits, site, i, 0, 0)) return;
+        say("cpu=%u hits=%llu interrupted=%llu foreign=%llu waits=%llu", i, call.rdx, call.r8, call.r9, waits.rdx);
         if (call.rdx - call.r8 < (uint64_t)calls_each) bad("fewer hits on a processor than its own thread has calls");
-        hits += call.rdx; interrupted += call.r8; foreign += call.r9;
+        hits += call.rdx; interrupted += call.r8; foreign += call.r9; waited += waits.rdx;
     }
-    say("all calls=%llu ran=%llu hits=%llu interrupted=%llu foreign=%llu", calls, hits - interrupted, hits, interrupted, foreign);
+    say("all calls=%llu ran=%llu hits=%llu interrupted=%llu foreign=%llu waits=%llu", calls, hits - interrupted, hits, interrupted, foreign, waited);
     if (hits - interrupted != calls) bad("hits and calls differ");
 }
 

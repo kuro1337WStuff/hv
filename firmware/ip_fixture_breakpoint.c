@@ -227,7 +227,7 @@ static uint64_t take_records(const BpPhase *p, unsigned site, uint64_t id)
 /** @return the exits of all processors while the program ran. */
 static uint64_t run_phase(const IpFixtureSmp *with, const BpPhase *p, void (*send)(uint32_t id, uint32_t low))
 {
-    BpSeen all = {0, 0, 0, 0, 0};
+    BpSeen all = {0};
     uint64_t exits = 0, ticks = 0, records = 0, id = 0;
     const uint64_t before = lost;
     unsigned site = 0, repeats = 0;
@@ -255,21 +255,24 @@ static uint64_t run_phase(const IpFixtureSmp *with, const BpPhase *p, void (*sen
      * same counts. */
     for (uint32_t i = 0; i < cpus; ++i) {
         const BpCpu *c = cpu_of(i);
-        BpSeen one = {c->passes, 0, 0, 0, c->own};
+        BpSeen one = {.passes = c->passes, .own = c->own};
         if (p->armed) {
             order(&call, IpOrderCount, site, 0, i, 0, 0);
             one.hits = call.rdx; one.interrupted = call.r8; one.foreign = call.r9;
+            order(&call, IpOrderWaits, site, 0, i, 0, 0);
+            one.waits = call.rdx;
+            if (call.r8) fail(c, "BREAKPOINT WAITS", 0, call.rdx, call.r8);
         }
         const char *why = bp_verdict(p, repeats, &one);
         if (why) fail(c, why, 0, one.hits, one.interrupted);
         all.passes += one.passes; all.hits += one.hits; all.interrupted += one.interrupted;
-        all.foreign += one.foreign; all.own += one.own;
+        all.foreign += one.foreign; all.own += one.own; all.waits += one.waits;
         exits += c->exits;
         ticks += c->ticks;
     }
     ip_say("IP:BREAKPOINT:"); ip_say(p->name);
     field(":PASSES=", all.passes); field(":HITS=", all.hits); field(":INTERRUPTED=", all.interrupted);
-    field(":FOREIGN=", all.foreign); field(":OWN=", all.own); field(":TICKS=", ticks);
+    field(":FOREIGN=", all.foreign); field(":WAITS=", all.waits); field(":OWN=", all.own); field(":TICKS=", ticks);
     field(":RECORDS=", records); field(":LOST=", lost - before); field(":EXITS=", exits); ip_say("\r\n");
     if (records + lost - before != all.hits) stop("BREAKPOINT RECORDS");
     if (p->timer && !all.interrupted) stop("BREAKPOINT NOT INTERRUPTED");

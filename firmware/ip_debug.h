@@ -27,7 +27,9 @@
  *
  * The guest's breakpoints stay where it has put them. The hypervisor takes a register that the
  * guest does not enable, the highest first, and moves when the guest wants that one. With all four
- * in use a site waits: only writes of DR7 exit then, by which one becomes free.
+ * in use a site waits: only writes of DR7 exit then, by which one becomes free. What it misses
+ * meanwhile causes no exit, so nobody can count it; IpDebugCount.waits says that there was such a
+ * time.
  *
  * A hit goes on with RF = 1 and without an event. RF of the VMCB holds back the breakpoint of the
  * first instruction (p. 990), and the processor clears it behind that one (pp. 517, 713). An
@@ -92,14 +94,17 @@ typedef struct { uint64_t dr[4], mask[4]; } IpDebugReal;
 typedef struct { uint64_t rip, reg[IpDebugRegisters], other; uint32_t same; } IpDebugLast;
 
 /** What one processor has counted at one site since it was armed. Only that processor writes it.
- * The instruction has run hits - interrupted times. Where the guest has a breakpoint of its own at
- * the same address, that holds only if its handler returns with RF = 1, as one has to that wants to
- * get past it; else both hit again, and each is counted. */
+ * The guest has gone on to the instruction hits - interrupted times. One that raises a fault then has
+ * not run, and does so without another hit when the handler returns with RF = 1 (p. 713). Where the
+ * guest has a breakpoint of its own at the same address, the number holds only if that handler
+ * returns with RF = 1, as one has to that wants to get past it; else both hit again, and each is
+ * counted. */
 typedef struct {
     long id;              /**< of the site; another one: these are the numbers of an earlier site */
     uint64_t hits;        /**< in the process and at the privilege level of the site */
     uint64_t interrupted; /**< of those, the ones before whose instruction an interrupt or an NMI came */
     uint64_t foreign;     /**< exits that it alone has cost somebody else */
+    uint64_t waits;       /**< times that it has had to wait for a register: above 0, hits can be missing */
 } IpDebugCount;
 
 /** What each processor has loaded. It judges a #DB by this and not by the list, which may have
@@ -109,7 +114,7 @@ typedef struct {
     uint8_t slot[IpDebugSites];  /**< 1 + n for DRn; 0: not armed, or it waits for a register */
     uint8_t held;                /**< bit n: DRn */
     uint8_t watch;               /**< something is armed, held or not */
-    uint8_t waiting;             /**< sites without a register */
+    uint8_t waiting;             /**< bit s: site s is armed and has no register */
     uint8_t merged;              /**< the VMCB has the processor's DR6 and DR7, not the guest's */
     uint8_t resume;              /**< the instruction at `at` still has to run behind its hit */
     uint8_t hit;                 /**< bit s: the hit that is resumed was one of site s */
@@ -235,11 +240,11 @@ static inline int ip_debug_stale(const IpDebugCpu *d, long number, uint64_t dr7)
  * one that was taken down stay.
  * @param dr7  the guest's.
  * @param real what the processor has; changed to what it has to get.
- * @return the sites that found no register: they do not hit until one is free. */
+ * @return the set of sites that found no register: they do not hit until one is free. */
 static inline unsigned ip_debug_load(IpDebugCpu *d, const IpDebugList *list, uint64_t dr7, IpDebugReal *real)
 {
     const uint32_t used = ip_debug_enabled(dr7);
-    uint32_t held = 0;
+    uint32_t held = 0, waited = d->waiting;
     for (unsigned n = 0; n < 4; ++n) if (d->held >> n & 1) {
         real->dr[n] = d->own.dr[n];
         real->mask[n] = d->own.mask[n];
@@ -250,8 +255,9 @@ static inline unsigned ip_debug_load(IpDebugCpu *d, const IpDebugList *list, uin
         if (d->counts[s].id != d->site[s].id) {
             ++d->other; /* the equal hits in a row were those of the site before it */
             d->counts[s].id = d->site[s].id;
-            d->counts[s].hits = d->counts[s].interrupted = d->counts[s].foreign = 0;
+            d->counts[s].hits = d->counts[s].interrupted = d->counts[s].foreign = d->counts[s].waits = 0;
             d->hit &= (uint8_t)~(1u << s); /* and so was the one that is resumed */
+            waited &= ~(1u << s);
         }
         if (d->slot[s] && (!d->site[s].armed || used >> (d->slot[s] - 1) & 1)) d->slot[s] = 0;
         if (d->slot[s]) held |= 1u << (d->slot[s] - 1);
@@ -261,7 +267,10 @@ static inline unsigned ip_debug_load(IpDebugCpu *d, const IpDebugList *list, uin
         if (!d->site[s].armed || d->slot[s]) continue;
         for (unsigned n = 4; n-- > 0 && !d->slot[s];) if (!((used | held) >> n & 1)) d->slot[s] = (uint8_t)(n + 1);
         if (d->slot[s]) held |= 1u << (d->slot[s] - 1);
-        else ++d->waiting;
+        else {
+            d->waiting |= (uint8_t)(1u << s);
+            if (!(waited >> s & 1)) ++d->counts[s].waits;
+        }
     }
     for (unsigned s = 0; s < IpDebugSites; ++s) if (d->slot[s]) {
         const unsigned n = d->slot[s] - 1u;

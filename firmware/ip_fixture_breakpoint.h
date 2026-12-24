@@ -16,15 +16,17 @@
 /** Run all phases on all processors, also on a single one. Called as ip_fixture_delivery() is, and
  * leaves the machine as that does. One line for each phase, with the sums of all processors:
  *
- *   IP:BREAKPOINT:<phase>:PASSES=:HITS=:INTERRUPTED=:FOREIGN=:OWN=:TICKS=:RECORDS=:LOST=:EXITS=
+ *   IP:BREAKPOINT:<phase>:PASSES=:HITS=:INTERRUPTED=:FOREIGN=:WAITS=:OWN=:TICKS=:RECORDS=:LOST=:EXITS=
  *
- * OWN is the guest's own #DB and #BP, TICKS its timer interrupts, EXITS those of the hypervisor
- * while the program ran. A failure is a line IP:BREAKPOINT:FAIL and a stop. By processor:
+ * WAITS is how often the guest has left the site no register, OWN the guest's own #DB and #BP, TICKS
+ * its timer interrupts, EXITS those of the hypervisor while the program ran. A failure is a line
+ * IP:BREAKPOINT:FAIL and a stop. By processor:
  * "BREAKPOINT PASSES" (the program itself went wrong), "BREAKPOINT MISSED", "BREAKPOINT TWICE" (its
- * hits against its passes), "BREAKPOINT FOREIGN", "BREAKPOINT OWN" (another number of the guest's
- * own than it should have), "BREAKPOINT TRAP" (one that nobody has raised, or its frame or DR6 is
- * wrong), "RESUME FLAG SEEN" (the frame of an interrupt has RF), "DEBUG REGISTER SEEN" (the guest
- * reads another value than it wrote). For all together: "BREAKPOINT REPEATED" or "FOREIGN HITS"
+ * hits against its passes), "BREAKPOINT FOREIGN", "BREAKPOINT WAITS" (another number than the guest
+ * has caused, or the site has no register at the end), "BREAKPOINT OWN" (another number of the
+ * guest's own than it should have), "BREAKPOINT TRAP" (one that nobody has raised, or its frame or
+ * DR6 is wrong), "RESUME FLAG SEEN" (the frame of an interrupt has RF), "DEBUG REGISTER SEEN" (the
+ * guest reads another value than it wrote). For all together: "BREAKPOINT REPEATED" or "FOREIGN HITS"
  * (the hypervisor has taken the site down), "BREAKPOINT NOT HELD" (a processor has it in no
  * register), "BREAKPOINT RECORD" (a record is wrong), "BREAKPOINT RECORDS" (their number is),
  * "BREAKPOINT NOT INTERRUPTED" (the timer never met a hit), "BREAKPOINT NOT KICKED" (with several
@@ -108,7 +110,7 @@ static inline int bp_kicked(const BpPhase *p, uint32_t cpus, uint64_t kicks)
 }
 
 /** What one processor has seen in one phase. */
-typedef struct { uint64_t passes, hits, interrupted, foreign, own; } BpSeen;
+typedef struct { uint64_t passes, hits, interrupted, foreign, own, waits; } BpSeen;
 /** @param repeats how often the phase has run.
  * @return NULL or the name of a stop. */
 static inline const char *bp_verdict(const BpPhase *p, unsigned repeats, const BpSeen *s)
@@ -121,6 +123,7 @@ static inline const char *bp_verdict(const BpPhase *p, unsigned repeats, const B
     if (s->interrupted > s->hits || ran < hits) return "BREAKPOINT MISSED";
     if (ran > hits) return "BREAKPOINT TWICE";
     if (s->foreign != (p->want == BpForeign ? passes : 0u)) return "BREAKPOINT FOREIGN";
+    if (s->waits != (p->own == 15 ? repeats : 0u)) return "BREAKPOINT WAITS";
     return s->own != own ? "BREAKPOINT OWN" : 0;
 }
 #endif
