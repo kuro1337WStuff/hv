@@ -163,7 +163,7 @@ static void ip_breath(IpCpu *c)
 {
     IpSmpCpu *s = &ip_hv->smp[c->index];
     const long asked = ip_smp_asked(s);
-    ip_window();
+    ip_let_in(c);
     ip_smp_answer(s, asked); /* behind IpHostInit(), which makes the step of the state */
     if (ip_hv->board.stop) ip_halt(c);
     _mm_pause();
@@ -458,19 +458,28 @@ static int ip_leave(IpCpu *c)
     IpHv *hv = ip_hv;
     IpSmpCpu *s = &hv->smp[c->index], *first = &hv->smp[0];
     if (!c->index) ip_restart();
+    const uint64_t begin = __rdtsc();
     (void)ip_smp_init_step(s, IpSmpGuest); /* no sender did: a device or SMM */
     if (HV_IP_PAGE_FAULT != 1) ip_page_close(c); /* before the line: a STARTUP that comes while the page is open is lost */
+    const uint64_t closed = __rdtsc() - begin;
     if (c->starts <= IpStartsTold) {
+        uint64_t dark = 0;
+        for (uint32_t t = 0; t < hv->cpus; ++t) {
+            const uint64_t ticks = ip_cpu_at(hv, t)->darkest;
+            if (ticks > dark) dark = ticks;
+        }
         ip_field("HV:IP:LEAVE:CPU=", c->index); ip_field(":TPR=", ip_apic_read(c, IpApicTpr));
         ip_field(":SPURIOUS=", ip_apic_read(c, IpApicSpurious));
-        ip_field(":TIMER=", ip_apic_read(c, IpApicTimer)); ip_out("\r\n");
+        ip_field(":TIMER=", ip_apic_read(c, IpApicTimer));
+        ip_field(":CLOSED=", ip_clock_units(&hv->clock, closed));
+        ip_field(":DARK=", ip_clock_units(&hv->clock, dark)); ip_out("\r\n");
     }
     uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_KICK);
     while (!ip_smp_calm(s)) {
         if (ip_clock_due(end)) ip_stop_for("KICK LOST", c->index);
         ip_breath(c);
     }
-    ip_window();
+    ip_let_in(c);
     c->sx = 0;
     if (ip_smp_page_open(&hv->board)) ip_stop("APIC PAGE OPEN");
     __writemsr(0xc0010114u, __readmsr(0xc0010114u) & ~UINT64_C(2));
@@ -518,6 +527,7 @@ static int ip_enter(IpCpu *c)
     why = ip_entry_gate(c->vmcb, c->start.efer, several);
     if (!why && several) why = ip_smp_entry_gate(s, c->vmcb, epoch);
     if (why) ip_stop(why);
+    if (several) ip_dark_end(c);
     return 0;
 }
 

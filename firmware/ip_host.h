@@ -29,7 +29,11 @@
  *                does from here on, until a processor leaves (ip_smp_page())
  *   HV:IP:JOIN   another processor is about to enter the guest; START counts its starts
  *   HV:IP:LEAVE  it has taken an INIT, with three registers of its APIC as that left them.
- *                Both for the first IpStartsTold starts of each processor
+ *                CLOSED: from there until the guest cannot write the xAPIC page. DARK: the
+ *                longest stretch with GIF = 0 on any processor so far that ended while it
+ *                could. Both in units of 100 ns: a STARTUP that comes sooner behind its INIT
+ *                than the two together can be lost.
+ *                JOIN and LEAVE for the first IpStartsTold starts of each processor
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
  *                a STARTUP was sent a second time; a processor arrived that nobody has
  *                started, and halts; an INIT for processor 0, which resets the machine;
@@ -80,6 +84,8 @@ typedef struct {
     IpStart start;
     IpMsrGuest guest;
     uint64_t exits;
+    uint64_t dark;         /**< with several processors: the TSC when GIF became 0 */
+    volatile uint64_t darkest; /**< ip_dark_end(); the others read it */
     uint32_t index;        /**< of its IpSmpCpu too; 0 is the one that the loader ran on */
     uint32_t used;         /**< characters in `line` */
     uint32_t vector;       /**< of the guest's STARTUP; written by its sender */
@@ -147,6 +153,21 @@ static IpCpu *ip_cpu(void)
     return at < ip_hv->cpus * IP_CPU_BYTES ? (IpCpu *)(ip_hv->first + at) : 0;
 }
 
+/** GIF is about to be 1 again: keep the longest stretch, in ticks, of those that end while the
+ * guest can write the xAPIC page. An INIT that it sends then waits so long for its exit. */
+static void ip_dark_end(IpCpu *c)
+{
+    const uint64_t ticks = __rdtsc() - c->dark;
+    if (ip_smp_page_open(&ip_hv->board) && ticks > c->darkest) c->darkest = ticks;
+}
+/** ip_window(), measured. With several processors only. */
+static void ip_let_in(IpCpu *c)
+{
+    ip_dark_end(c);
+    ip_window();
+    c->dark = __rdtsc();
+}
+
 /** Take the log for one line or one access to the guest's port. GIF stays 0 while it is
  * held: an INIT that made its owner leave would leave the lock behind. After a second,
  * far longer than a line takes, the caller goes on without it: a line that mixes with
@@ -164,7 +185,7 @@ static int ip_log_take_lock(void)
     const int redirected = ip_hv->cpus > 1 && (__readmsr(0xc0010114u) >> 1 & 1);
     while (_InterlockedCompareExchange(&ip_hv->log_lock, 1, 0)) {
         if (ip_clock_due(end)) return 0;
-        if (redirected) ip_window();
+        if (redirected) ip_let_in(ip_cpu());
         _mm_pause();
     }
     return 1;
@@ -340,6 +361,7 @@ static int ip_start_other(IpCpu *c)
 {
     IpSmpCpu *s = &ip_hv->smp[c->index];
     const char *why = 0;
+    c->dark = __rdtsc();
     if (s->state != IpSmpStarting) {
         ip_field("HV:IP:STRAY:CPU=", c->index); ip_field(":STATE=", (uint64_t)s->state); ip_out("\r\n");
         ip_halt(c);
@@ -672,7 +694,7 @@ static const char *ip_exit_nmi(IpCpu *c, uint32_t before)
     const char *why = ip_smp_event_back(&ip_hv->smp[c->index], c->vmcb);
     for (unsigned n = 0; !why && c->nmis == before; ++n) {
         if (n == IpNmiWindows) return "NMI NOT TAKEN";
-        ip_window();
+        ip_let_in(c);
     }
     return why;
 }
@@ -794,6 +816,7 @@ int IpExit(IpStart *start)
     uint8_t *v = c->vmcb;
     const uint32_t nmis = c->nmis;
     if (hv->cpus > 1) {
+        c->dark = __rdtsc();
         /* A message that the guest has sent itself has to be out before a closing counts this
          * processor as outside. */
         const int sent = !ip_smp_page_open(&hv->board) || ip_apic_idle(c);
