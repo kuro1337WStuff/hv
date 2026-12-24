@@ -55,9 +55,11 @@ typedef struct {
     long seen;             /**< epoch of the map at its last VMRUN */
     uint32_t id;           /**< APIC ID */
     uint64_t iret;         /**< RIP of the IRET that ends the guest's NMI handler */
+    uint64_t debug_rip;    /**< RIP of the last entry, if `debug` */
     uint8_t waiting;       /**< an NMI for the guest that is not injected yet */
     uint8_t masked;        /**< IpSmpMask */
-    uint8_t fill[86];
+    uint8_t debug;         /**< the last entry injected a #DB */
+    uint8_t fill[77];
 } IpSmpCpu;
 _Static_assert(sizeof(IpSmpCpu) == 128, "whole lines");
 
@@ -472,9 +474,12 @@ typedef enum {
 enum { IpSmpV3Iret = 1u << 20 };                       /**< intercept at 00Ch (p. 1242) */
 #define IP_EVENT_NMI UINT64_C(0x80000200)              /* type 2, the vector is ignored (p. 1017) */
 
-/** Before every entry. Something else that is to be injected goes first. */
+/** Before every entry. Something else that is to be injected goes first. A #DB is noted for
+ * ip_smp_event_back(), for the exit clears EVENTINJ (p. 1835). */
 static inline void ip_smp_nmi_entry(IpSmpCpu *c, uint8_t *vmcb)
 {
+    c->debug = ip_vmcb64(vmcb, 0x0a8) == IP_EVENT_DB;
+    c->debug_rip = ip_vmcb64(vmcb, 0x578);
     IP_SMP_STEP();
     if (c->noted && _InterlockedExchange(&c->noted, 0)) c->waiting = 1;
     if (!c->waiting || c->masked || (ip_vmcb32(vmcb, 0x0a8) >> 31)) return;
@@ -501,17 +506,26 @@ static inline void ip_smp_nmi_exit(IpSmpCpu *c, uint8_t *vmcb)
 /** An exit for an event from outside (61h, 5Eh) interrupted the delivery of another one: that
  * one is no longer pending anywhere and goes back into EVENTINJ (pp. 993-994, 1016). After
  * ip_exit_begin().
+ *
+ * A #DB that the last entry injected is taken "before executing the first guest instruction"
+ * (p. 1016), so while it is delivered RIP is still that of the entry, and it can be injected
+ * again. Not told apart from it: an INT1 at this same RIP, once the handler of the injected
+ * one has returned there without any exit. That guest gets one #DB more.
  * @return NULL; "EXIT IN SOFTWARE INTERRUPT": INTn, INT3 or INTO, which need the RIP behind
  *         the instruction, and nRIP is zero after these exits (p. 993); "EXIT IN DEBUG
- *         EXCEPTION": vector 1 can come from INT1, which cannot be injected (p. 1016), and
- *         EXITINTINFO calls that one an exception like the others (p. 994). */
-static inline const char *ip_smp_event_back(uint8_t *vmcb)
+ *         EXCEPTION": any other vector 1 can come from INT1, which cannot be injected
+ *         (p. 1016), and EXITINTINFO calls that one an exception like the others (p. 994). */
+static inline const char *ip_smp_event_back(const IpSmpCpu *c, uint8_t *vmcb)
 {
     const uint64_t event = ip_vmcb64(vmcb, 0x088);
     const unsigned type = event >> 8 & 7, vector = event & 0xff;
     if (!(event >> 31 & 1)) return 0;
     if (type == 4 || (type == 3 && (vector == 3 || vector == 4))) return "EXIT IN SOFTWARE INTERRUPT";
-    if (type == 3 && vector == 1) return "EXIT IN DEBUG EXCEPTION";
+    if (type == 3 && vector == 1) {
+        if (!c->debug || ip_vmcb64(vmcb, 0x578) != c->debug_rip) return "EXIT IN DEBUG EXCEPTION";
+        ip_vmcb_put64(vmcb, 0x0a8, IP_EVENT_DB); /* the error code is undefined without EV (p. 994) */
+        return 0;
+    }
     ip_vmcb_put64(vmcb, 0x0a8, event & UINT64_C(0xffffffff80000fff));
     return 0;
 }

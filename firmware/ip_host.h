@@ -582,7 +582,7 @@ static const char *ip_exit_store(IpCpu *c)
 static const char *ip_exit_nmi(IpCpu *c)
 {
     const uint32_t before = c->nmis;
-    const char *why = ip_smp_event_back(c->vmcb);
+    const char *why = ip_smp_event_back(&ip_hv->smp[c->index], c->vmcb);
     for (unsigned n = 0; !why && c->nmis == before; ++n) {
         if (n == IpNmiWindows) return "NMI NOT TAKEN";
         ip_window();

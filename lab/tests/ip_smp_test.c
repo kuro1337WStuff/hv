@@ -717,8 +717,20 @@ static void guest_nmi(void)
     CHECK(!c.waiting && !c.masked && c.noted==1 && c.pending==1 && c.sending==1);
 }
 
+/** An exit while vector 1 is delivered, behind an entry with `injected` in EVENTINJ. */
+static const char *debug_back(uint64_t injected, uint64_t entry, uint64_t rip, uint64_t info)
+{
+    static IpSmpCpu c;
+    memset(vmcb[0],0,sizeof vmcb[0]);
+    put(0x0a8,injected); put(0x578,entry);
+    ip_smp_nmi_entry(&c,vmcb[0]);
+    put(0x0a8,0); put(0x578,rip); put(0x088,info);
+    return ip_smp_event_back(&c,vmcb[0]);
+}
+
 static void interrupted(void)
 {
+    static const IpSmpCpu none={0};
     static const struct { int line; uint64_t info, back; const char *name; } row[]={
         {__LINE__,0,0,0},
         {__LINE__,0x00000b0d,0,0},                                         /* V clear */
@@ -736,12 +748,19 @@ static void interrupted(void)
     for (unsigned i=0;i<sizeof row/sizeof row[0];++i) {
         memset(vmcb[0],0,sizeof vmcb[0]);
         put(0x088,row[i].info);
-        const char *name=ip_smp_event_back(vmcb[0]);
+        const char *name=ip_smp_event_back(&none,vmcb[0]);
         if (((name && row[i].name) ? strcmp(name,row[i].name)!=0 : name!=row[i].name) || get(0x0a8)!=row[i].back) {
             printf("line %d: failed: event %llX: %s, back %llX\n",row[i].line,row[i].info,name?name:"taken",get(0x0a8));
             exit(1);
         }
     }
+    /* The hypervisor's own #DB goes back, without the undefined error code. */
+    CHECK(!debug_back(0x80000301,0x1000,0x1000,0x80000301) && get(0x0a8)==0x80000301);
+    CHECK(!debug_back(0x80000301,0x1000,0x1000,UINT64_C(0x7780000301)) && get(0x0a8)==0x80000301);
+    /* At another RIP it has been delivered, and behind an entry without one it is the guest's. */
+    CHECK(debug_back(0x80000301,0x1000,0x1002,0x80000301) && !get(0x0a8));
+    CHECK(debug_back(0,0x1000,0x1000,0x80000301) && !get(0x0a8));
+    CHECK(debug_back(0x80000306,0x1000,0x1000,0x80000301) && !get(0x0a8));
 }
 
 int main(void)
