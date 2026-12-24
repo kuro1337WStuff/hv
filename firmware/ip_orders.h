@@ -66,7 +66,7 @@ static inline int ip_order_next(StockHvSession *session, uint64_t rcx, uint64_t 
     UINT64 data;
     stock_wire_unpack(rcx, &slot, &seq, &data);
     if (!session->valid || session->tag != r11 || session->cpl != cpl || session->cls != HV_WIRE_CLASS_DIAG) return 0;
-    if (seq != session->next_seq || seq > HV_WIRE_MAX_SEQ) return 0;
+    if (seq != session->next_seq) return 0; /* 22 bits: behind the last number none fits */
     if (data >> 24 || (data & 0xf) >= IpOrderKinds) return 0;
     order->kind = (IpOrderKind)(data & 0xf);
     order->site = (unsigned)(data >> 4) & 3;

@@ -56,6 +56,8 @@ static int check_walk(void)
     CHECK(!walk(Linear + 0x1000) && !walk(0x0000800000000000) && !walk(0xffff7fffffffffff));
     memory[1][0x100] = 0x2007;
     CHECK(walk(0xffff800000000000 | (Linear & 0x7fffffffff)) == 0x123456789210);
+    /* The same entries by an address that is not canonical. */
+    CHECK(!walk(0x0000800000000000 | (Linear & 0x7fffffffff)) && !walk(0xffff7f8000000000 | (Linear & 0x7fffffffff)));
     for (unsigned i = 0; i < 4; ++i) {
         fresh(); *entry[i] &= ~1ull; CHECK(!walk(Linear));             /* not present */
         fresh(); *entry[i] &= ~4ull; CHECK(!walk(Linear));             /* the supervisor's */
@@ -66,6 +68,7 @@ static int check_walk(void)
     /* The PAT bit of a 4 KiB leaf is bit 7; index 4 is WB after a reset. */
     fresh(); memory[4][I1] |= 0x80; CHECK(walk(Linear) == 0x123456789210);
     put(0x668, 0x0007040100070406); CHECK(!walk(Linear));
+    memory[4][I1] &= ~0x80ull; CHECK(walk(Linear) == 0x123456789210);  /* bit 12 is of the address there */
     fresh(); memory[1][I4] = 0x87; CHECK(!walk(Linear));               /* no leaf there, whatever its address */
     /* 2 MiB and 1 GiB: the PAT bit is bit 12, and what lies above it must be 0. */
     fresh(); memory[3][I2] = 0x123456600087; CHECK(walk(Linear) == 0x123456643210);
@@ -94,7 +97,7 @@ static int check_stack(void)
     CHECK(ip_walk_stack(vmcb) == 0x12346678);
     put(0x428, 0xfffff000);
     CHECK(ip_walk_stack(vmcb) == 0x12344678);
-    put(0x420, 0x00f3ull << 16 | 0x2b);                                /* SP only */
+    put(0x420, 0x08f3ull << 16 | 0x2b);                                /* SP only: B is clear, G is not */
     CHECK(ip_walk_stack(vmcb) == 0x4678);
     put(0x410, 0x02fbull << 16 | 0x33); put(0x4d0, 0x1000);            /* CS.L means nothing without long mode */
     CHECK(ip_walk_stack(vmcb) == 0x4678);
