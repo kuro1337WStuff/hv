@@ -51,6 +51,7 @@ typedef struct {
     volatile long noted;   /**< NMIs of the guest that wait for an entry: IpSmpNoted */
     volatile long sending; /**< senders between ip_smp_send_begin() and ip_smp_send_end() */
     volatile long beat;    /**< counts while the processor waits in IpSmpReady */
+    volatile long asked;   /**< somebody waits until it has had GIF = 1: ip_smp_ask() */
     /* Its own from here on: no other processor reads or writes these. */
     long seen;             /**< epoch of the map at its last VMRUN */
     uint32_t id;           /**< APIC ID */
@@ -59,7 +60,7 @@ typedef struct {
     uint8_t waiting;       /**< an NMI for the guest that is not injected yet */
     uint8_t masked;        /**< IpSmpMask */
     uint8_t debug;         /**< the last entry injected a #DB */
-    uint8_t fill[77];
+    uint8_t fill[69];
 } IpSmpCpu;
 _Static_assert(sizeof(IpSmpCpu) == 128, "whole lines");
 
@@ -78,6 +79,7 @@ typedef struct {
     volatile long epoch;  /**< changes of the map so far */
     volatile long stop;   /**< 0, or the index of the processor that stopped the machine + 1 */
     volatile long ready;  /**< processors in IpSmpReady; for a moment one more, never one less */
+    volatile long open;   /**< the guest may write the xAPIC page itself: ip_smp_page() */
 } IpSmpBoard;
 
 /** May a processor go from one state to the other? Bit `to` of ip_smp_next[from]. */
@@ -461,6 +463,69 @@ static inline const char *ip_smp_entry_gate(IpSmpCpu *c, const uint8_t *vmcb, lo
 {
     if (epoch != c->seen && !vmcb[0x05c]) return "ENTRY STALE MAP";
     c->seen = epoch;
+    return 0;
+}
+
+/* ---- the xAPIC page ---- */
+/** The guest may write the page itself while every processor runs its code under the
+ * hypervisor: an INIT is a #SX then, and nobody is in the INIT state, where a STARTUP that
+ * nobody has seen would start the guest's code outside. Both changes are made with the map
+ * lock held.
+ *
+ * To open: ip_smp_all_guest(), then ip_smp_page(b, 1), and only then the right in the map.
+ * Whoever can write the page finds `open` set at its next exit (p. 653), and waits there for
+ * its idle ICR before ip_smp_left(). To close, by a processor that leaves, behind its step to
+ * IpSmpLeaving: the gate closed and everybody outside, then ip_smp_ask() for each of the
+ * others and ip_smp_answered(), then the right away, ip_smp_page(b, 0), and the gate open with
+ * a flush. */
+static inline void ip_smp_page(IpSmpBoard *b, int open) { IP_SMP_STEP(); _InterlockedExchange(&b->open, open); }
+static inline int ip_smp_page_open(const IpSmpBoard *b) { IP_SMP_STEP(); return b->open != 0; }
+
+/** An INIT that is on its way by an exit does not hide here: its sender makes the step of the
+ * state first. */
+static inline int ip_smp_all_guest(const IpSmpCpu *cpu, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        IP_SMP_STEP();
+        if (cpu[i].state != IpSmpGuest) return 0;
+    }
+    return 1;
+}
+
+/** Ask a processor that is outside the guest for a moment with GIF = 1. An INIT that it has
+ * accepted is taken there, and its state says so. Without that a STARTUP that follows would
+ * find it in IpSmpGuest and be dropped. */
+static inline void ip_smp_ask(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedExchange(&c->asked, 1); }
+/** @return 1: it has had one since, or it has left the guest for good. */
+static inline int ip_smp_answered(const IpSmpCpu *c)
+{
+    IP_SMP_STEP();
+    if (!c->asked) return 1;
+    IP_SMP_STEP();
+    return c->state != IpSmpGuest;
+}
+/** By the processor itself, around its moment with GIF = 1. Read before it: a question that
+ * comes in between is for the next one. */
+static inline long ip_smp_asked(const IpSmpCpu *c) { IP_SMP_STEP(); return c->asked; }
+static inline void ip_smp_answer(IpSmpCpu *c, long asked)
+{
+    if (!asked) return;
+    IP_SMP_STEP();
+    _InterlockedExchange(&c->asked, 0);
+}
+
+/** Asked behind every opening with the lock held, before a step to IpSmpReady, and before a
+ * STARTUP goes out.
+ * @return NULL, or "APIC PAGE OPEN": the guest can write the page while a processor is, or is
+ *         about to be, where a raw message starts it outside the hypervisor. */
+static inline const char *ip_smp_page_gate(const IpSmpBoard *b, const IpSmpCpu *cpu, uint32_t count)
+{
+    if (!ip_smp_page_open(b)) return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        IP_SMP_STEP();
+        const long state = cpu[i].state;
+        if (state != IpSmpGuest && state != IpSmpLeaving && state != IpSmpStopped) return "APIC PAGE OPEN";
+    }
     return 0;
 }
 

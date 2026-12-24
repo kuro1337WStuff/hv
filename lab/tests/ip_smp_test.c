@@ -49,12 +49,15 @@ typedef struct {
     long taken;       /* NMIs of the guest alone that were counted as a kick */
     long late;        /* x2APIC mode: a kick arrives at any time after its sender went on */
     long wire;        /* kicks that have not arrived yet */
+    long leaf;        /* the map lets the guest write the xAPIC page */
+    long wtlb[Most];  /* this processor's TLB lets it as well */
+    long stale;       /* a translation without the right is used on after the page was opened */
 } World;
 static World w;
 _Static_assert(sizeof(World)%8==0,"hashed in whole words");
 static void *driver, *fiber[Most];
 static void (*program[Most])(void);
-static int exploring, abandon, who, begun[Most], ended[Most], blocked[Most], news[Most];
+static int exploring, abandon, who, here, begun[Most], ended[Most], blocked[Most], news[Most];
 static uint64_t image[Most]; /* registers and stack at the last turn; 0 before the first */
 static uint8_t *base[Most];
 static jmp_buf home[Most];
@@ -132,6 +135,7 @@ static void explore(const char *name, const World *from, int count,
     int known=0, longest=0;
     unsigned long long ends=0;
     scene=name;
+    here=count;
     states_seen=0;
     memset(seen,0,sizeof seen);
     program[0]=a; program[1]=b; program[2]=c;
@@ -503,6 +507,177 @@ static void carrier(void)
     }
 }
 
+/* ---- the xAPIC page, open and closed ---- */
+/** A message that the guest has sent without an exit. A STARTUP does nothing to a processor
+ * that is not in the INIT state; behind R_INIT = 0 it would start the guest's code outside. */
+static void raw_arrives(int t, IpSmpKind kind)
+{
+    CHECK(!w.real[t] && !w.init[t]);
+    if (kind==IpSmpInit) w.sx[t]=1;
+    if (kind==IpSmpNmi) { if (w.latch[t]) ++w.merged; w.latch[t]|=2; }
+}
+/** As ip_breath(). @return 1: an INIT was taken. */
+static int page_window(int i)
+{
+    const long asked=ip_smp_asked(&w.c[i]);
+    window(i);
+    const int init=w.sx[i]!=0;
+    if (init) { w.sx[i]=0; (void)ip_smp_init_step(&w.c[i],IpSmpGuest); }
+    ip_smp_answer(&w.c[i],asked);
+    return init;
+}
+/** As ip_enter(). @return 1: an INIT was taken while the gate was closed. */
+static int page_enter(int i)
+{
+    for (;;) {
+        poll_begin();
+        if (enter(i)) { if (vmcb[i][0x5c]) w.wtlb[i]=0; return 0; }
+        if (page_window(i)) return 1;
+        poll_wait();
+    }
+}
+/** The same message by an exit, as ip_message_to(). The sender has sent its INIT before, so a
+ * STARTUP that finds the target in the guest is one that nobody would ever hear of. */
+static void page_exit_message(int t, IpSmpKind kind)
+{
+    if (kind==IpSmpInit) guest_init_to(t);
+    else if (kind==IpSmpNmi) guest_nmi_to(t);
+    else { step(); CHECK(w.c[t].state!=IpSmpGuest || w.leaf); }
+}
+/** One store to ICR low in the guest. */
+static void page_store(int i, int t, IpSmpKind kind)
+{
+    for (;;) {
+        step();
+        if (w.latch[i]) { leave(i); (void)page_window(i); (void)page_enter(i); continue; }
+        if (!w.wtlb[i] && (!w.leaf || w.stale)) {
+            leave(i);
+            page_exit_message(t,kind);
+            break;
+        }
+        CHECK(w.leaf); /* no old translation outlives the closing */
+        w.wtlb[i]=1;
+        step(); /* the APIC has it, and it is on its way */
+        if (!w.latch[i]) { raw_arrives(t,kind); return; }
+        if (ip_smp_page_open(&w.b)) { raw_arrives(t,kind); leave(i); } /* waits for the ICR */
+        else { leave(i); step(); raw_arrives(t,kind); }
+        break;
+    }
+    (void)page_window(i);
+    (void)page_enter(i);
+}
+static void page_take(int i)
+{
+    for (;;) { poll_begin(); if (ip_smp_lock(&w.b,(uint32_t)i)) return; (void)page_window(i); poll_wait(); }
+}
+static void page_all_out(void)
+{
+    ip_smp_close(&w.b);
+    for (;;) {
+        poll_begin();
+        uint32_t k=ip_smp_inside(w.c,(uint32_t)here);
+        if (k==(uint32_t)here) break;
+        for (;k<(uint32_t)here;++k) (void)kick((int)k);
+        poll_wait();
+    }
+    step();
+    for (int k=0;k<here;++k) CHECK(!w.guest[k]);
+}
+static void page_close(int i)
+{
+    page_take(i);
+    if (ip_smp_page_open(&w.b)) {
+        page_all_out();
+        for (int k=0;k<here;++k) if (k!=i) ip_smp_ask(&w.c[k]);
+        for (int k=0;k<here;++k) if (k!=i) for (;;) {
+            poll_begin();
+            if (ip_smp_answered(&w.c[k])) break;
+            step();
+            if (w.over[k]) break; /* its program is at its end, and would answer */
+            poll_wait();
+        }
+        step();
+        w.leaf=0;
+        ip_smp_page(&w.b,0);
+        ++w.map;
+        ip_smp_open(&w.b,1);
+    }
+    ip_smp_unlock(&w.b);
+}
+/** In the guest until an INIT comes, then as ip_leave(). */
+static void page_leaver(int i)
+{
+    IpSmpCpu *c=&w.c[i];
+    for (;;) {
+        for (;;) { poll_begin(); step(); if (w.sx[i] || w.latch[i]) break; poll_wait(); }
+        const int init=w.sx[i]!=0;
+        w.sx[i]=0;
+        leave(i);
+        if (init || page_window(i) || page_enter(i)) break;
+    }
+    (void)ip_smp_init_step(c,IpSmpGuest);
+    page_close(i);
+    for (;;) {
+        poll_begin();
+        if (ip_smp_calm(c)) break;
+        (void)page_window(i);
+        if (ip_smp_calm(c)) break;
+        poll_wait();
+    }
+    (void)page_window(i);
+    step();
+    CHECK(!w.sx[i] && !w.latch[i]); /* held, it would meet R_INIT = 0 */
+    CHECK(!w.leaf && !ip_smp_page_open(&w.b));
+    w.real[i]=1;
+    CHECK(ip_smp_get_ready(&w.b,c));
+    CHECK(!ip_smp_page_gate(&w.b,w.c,(uint32_t)here));
+    over(i);
+}
+static void page_leaver0(void) { page_leaver(0); }
+static void page_leaver2(void) { page_leaver(2); }
+/** As ip_start_other() behind its step to IpSmpGuest. */
+static void page_opener(void)
+{
+    page_take(2);
+    if (ip_smp_all_guest(w.c,(uint32_t)here)) {
+        ip_smp_page(&w.b,1);
+        step();
+        w.leaf=1;
+        for (int k=0;k<here;++k) CHECK(!w.real[k]);
+        CHECK(!ip_smp_page_gate(&w.b,w.c,(uint32_t)here));
+    }
+    ip_smp_unlock(&w.b);
+    over(2);
+}
+static void page_maker(void)
+{
+    page_take(2);
+    page_all_out();
+    ++w.map;
+    ip_smp_open(&w.b,1);
+    ip_smp_unlock(&w.b);
+    over(2);
+}
+static void page_sender_end(void) { leave(1); over(1); }
+static void page_sender(void) { page_store(1,0,IpSmpInit); page_store(1,0,IpSmpStartup); page_sender_end(); }
+static void page_nmi_sender(void) { page_store(1,0,IpSmpNmi); page_sender(); }
+/** An INIT to two, then the STARTUP of one: the other may have closed the page before this one
+ * has taken its INIT. */
+static void page_sender_two(int started)
+{
+    page_store(1,0,IpSmpInit); page_store(1,2,IpSmpInit);
+    page_store(1,started,IpSmpStartup);
+    page_sender_end();
+}
+static void page_sender_two0(void) { page_sender_two(0); }
+static void page_sender_two2(void) { page_sender_two(2); }
+static void page_after(void)
+{
+    CHECK(!w.b.open && !w.leaf && !w.b.lock && !w.b.closed);
+    CHECK(w.real[0] && w.c[0].state==IpSmpReady);
+}
+static void page_two_after(void) { page_after(); CHECK(w.real[2] && w.c[2].state==IpSmpReady); }
+
 /* ---- ready processors against the entry of processor 0 ---- */
 /** At no moment are fewer counted than are in IpSmpReady. */
 static void ready_counted(int count)
@@ -577,6 +752,20 @@ static void orders(void)
     from.late=1;
     explore("x2APIC: NMI message against leaving",&from,3,leaving_target,leaving_nmi_first,carrier,leaving_after);
     from.late=0;
+
+    memset(&from,0,sizeof from);
+    for (int i=0;i<Most;++i) from.c[i].state=IpSmpGuest;
+    for (int i=0;i<2;++i) from.c[i].inside=from.guest[i]=1;
+    explore("the page is opened against INIT and STARTUP",&from,3,page_leaver0,page_sender,page_opener,page_after);
+    from.stale=1;
+    explore("the same with old translations",&from,3,page_leaver0,page_sender,page_opener,page_after);
+    from.stale=0;
+    from.b.open=from.leaf=1;
+    explore("open page: NMI, INIT and STARTUP",&from,2,page_leaver0,page_nmi_sender,0,page_after);
+    explore("open page: INIT and STARTUP beside a map change",&from,3,page_leaver0,page_sender,page_maker,page_after);
+    from.c[2].inside=from.guest[2]=1;
+    explore("open page: INIT to two, STARTUP to the first",&from,3,page_leaver0,page_sender_two0,page_leaver2,page_two_after);
+    explore("open page: INIT to two, STARTUP to the second",&from,3,page_leaver0,page_sender_two2,page_leaver2,page_two_after);
 
     memset(&from,0,sizeof from);
     from.c[0].state=IpSmpStarting;
