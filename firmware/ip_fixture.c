@@ -27,6 +27,9 @@
 #include "ip_fixture_smp.h"
 #include "ip_start_page.h"
 #include "ip_tables.h"
+#if HV_IP_HIDE_CLASS
+#include "ip_pci_hide.h" /* ip_pci_mcfg */
+#endif
 #pragma intrinsic(_disable, _enable)
 
 /* ---- ip_fixture_gates.asm ---- */
@@ -99,6 +102,12 @@ static uint64_t pm_last;
 /** Counts since the first call; calls are less than one round of 24 bits apart, 4.69 s. */
 static uint64_t pm_now(void) { return pm_last = ip_pm_extend(pm_last, ip_pm_read(&timer)); }
 static uint64_t pm_ms(uint64_t ms) { return ms * IP_PM_HZ / 1000; }
+
+static const uint8_t *acpi_at(void *ctx, uint64_t pa, uint32_t len)
+{
+    (void)ctx; (void)len;
+    return !pa || pa >> 47 ? 0 : (const uint8_t *)pa;
+}
 
 /* ---- checks ---- */
 /** The registers against those before the entry. Without boot services CR3, the descriptor
@@ -406,6 +415,86 @@ static void check_instructions(void)
     field("IP:FIXTURE:INSTRUCTIONS:UNLOCKED=", (uint64_t)unlocked); ip_say("\r\n");
 }
 
+#if HV_IP_HIDE_CLASS
+/** #GP of ip_msr_access.asm, whose routines nothing here calls: ip_pci_hide.h names them. */
+__declspec(noreturn) void ip_msr_gp_other(void) { stop("FIXTURE TRAP"); }
+
+static IpPciHide pci; /* filled from the MCFG here, not from what the hypervisor has found */
+static uint32_t pci_port(uint32_t place, unsigned offset)
+{
+    __outdword(IpPciAddress, 0x80000000u | place << 8 | offset);
+    return __indword(IpPciData);
+}
+static void pci_wrong(const char *name, uint32_t place, unsigned offset, uint32_t got)
+{
+    field("IP:FIXTURE:PCI:AT=", place); field(":OFFSET=", offset); field(":GOT=", got); ip_say("\r\n");
+    stop(name);
+}
+/** The hidden device reads as ones by memory and by port, with every width, in each of its eight
+ * functions, and loses what is written; every other place of its bus and of bus 0 answers the
+ * same in both ways. */
+static void check_pci(void)
+{
+    static const uint16_t at[] = {0x00, 0x04, 0x08, 0x10, 0x3c, 0xfc};
+    const uint32_t device = pci.device[0];
+    unsigned answers = 0;
+    for (uint32_t place = device; place < device + 8; ++place) {
+        const uint64_t page = ip_pci_page(&pci, place);
+        for (unsigned i = 0; i < sizeof at / sizeof at[0]; ++i) {
+            const uint64_t a = page + at[i];
+            for (unsigned round = 0; round < 2; ++round) { /* the second one after the writes */
+                if (ip_mmcfg_read(a) != 0xffffffffu) pci_wrong("FIXTURE PCI MEMORY", place, at[i], ip_mmcfg_read(a));
+                if (*(volatile uint16_t *)(a + 2) != 0xffff || *(volatile uint8_t *)(a + 1) != 0xff)
+                    pci_wrong("FIXTURE PCI MEMORY", place, at[i] + 1u, *(volatile uint8_t *)(a + 1));
+                if (round) break;
+                *(volatile uint32_t *)a = 0;
+                *(volatile uint16_t *)(a + 2) = (uint16_t)place;
+                *(volatile uint8_t *)(a + 1) = (uint8_t)place;
+            }
+        }
+        if (ip_mmcfg_read(page + 0xffc) != 0xffffffffu) pci_wrong("FIXTURE PCI MEMORY", place, 0xffc, ip_mmcfg_read(page + 0xffc));
+        for (unsigned i = 0; i < sizeof at / sizeof at[0]; ++i) {
+            for (unsigned round = 0; round < 2; ++round) {
+                const uint32_t got = pci_port(place, at[i]);
+                if (got != 0xffffffffu || __inword(IpPciData + 2) != 0xffff || __inbyte(IpPciData + 1) != 0xff)
+                    pci_wrong("FIXTURE PCI PORT", place, at[i], got);
+                if (round) break;
+                __outdword(IpPciData, 0);
+                __outbyte(IpPciData + 3, (uint8_t)place);
+            }
+            if (__indword(IpPciAddress) != (0x80000000u | place << 8 | at[i]))
+                pci_wrong("FIXTURE PCI ADDRESS", place, at[i], __indword(IpPciAddress));
+        }
+    }
+    for (unsigned bus = 0; bus < 2; ++bus) {
+        const uint32_t first = bus ? device & 0xff00 : 0;
+        if (bus && !first) break;
+        for (uint32_t place = first; place < first + 0x100; ++place) {
+            const uint32_t id = ip_mmcfg_read(ip_pci_page(&pci, place));
+            if ((place & 0xfff8) == device) continue;
+            if (pci_port(place, 0) != id) pci_wrong("FIXTURE PCI NEIGHBOUR", place, 0, id);
+            answers += id != 0xffffffffu;
+        }
+    }
+    if (!answers) pci_wrong("FIXTURE PCI NEIGHBOUR", device, 0, 0);
+    field("IP:FIXTURE:PCI:HIDDEN=", device); field(":NEIGHBOURS=", answers); ip_say("\r\n");
+}
+/** The device the hypervisor says it hides, and the memory range of configuration space. */
+static void find_pci(uint64_t rsdp, uint64_t top)
+{
+    const uint8_t *mcfg = 0;
+    uint32_t len = 0;
+    const uint64_t hidden = ask(IpAskHidden);
+    if (!(hidden >> 16)) stop("FIXTURE PCI NOTHING HIDDEN");
+    pci.devices = 1;
+    pci.device[0] = (uint16_t)hidden;
+    const char *why = ip_acpi_find(rsdp, acpi_at, 0, "MCFG", &mcfg, &len);
+    if (!why) why = ip_pci_mcfg(mcfg, len, &pci);
+    if (why) stop(why);
+    if (ip_pci_page(&pci, 0) + 0x10000000 > top) stop("FIXTURE PCI MEMORY TOP");
+}
+#endif
+
 /** One-shot timers of the local APIC, each one interrupt: while the guest computes, while
  * it causes exits, while it is halted, and with one that comes due behind CLI. */
 static void check_timer(void)
@@ -503,6 +592,9 @@ static void other_main(void)
     other_state = OtherHere;
     check_block_again();
     check_instructions();
+#if HV_IP_HIDE_CLASS
+    check_pci();
+#endif
     check_timer();
     check_bank();
     check_clock();
@@ -621,6 +713,9 @@ static void alone(void)
     check_registers("ALONE", 1);
     check_block_again();
     check_instructions();
+#if HV_IP_HIDE_CLASS
+    check_pci();
+#endif
     check_timer();
     check_bank();
     check_clock();
@@ -636,11 +731,6 @@ static void alone(void)
 #endif
 }
 
-static const uint8_t *acpi_at(void *ctx, uint64_t pa, uint32_t len)
-{
-    (void)ctx; (void)len;
-    return !pa || pa >> 47 ? 0 : (const uint8_t *)pa;
-}
 /** The PM timer and the processors. */
 static void find_machine(EFI_SYSTEM_TABLE *st)
 {
@@ -659,6 +749,9 @@ static void find_machine(EFI_SYSTEM_TABLE *st)
     if (!why) why = ip_acpi_processors(madt, len, ids, sizeof ids / sizeof ids[0], &census);
     if (why) stop(why);
     cpus = census.count;
+#if HV_IP_HIDE_CLASS
+    find_pci(rsdp, UINT64_C(1) << 32); /* map_all() maps at least 4 GiB */
+#endif
 }
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)

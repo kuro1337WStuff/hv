@@ -31,7 +31,8 @@
  *                started, and halts; an INIT for processor 0, which resets the machine;
  *                the processor that a wait of ip_processors.h ended for
  *   HV:IP:STOP=<name>, HV:IP:ON with several processors: which one, HV:IP:AT and
- *   HV:IP:REGS, HV:STOCK:STOP:<name>
+ *   HV:IP:REGS, HV:STOCK:STOP:<name>. AT ends in BYTES, the bytes at RIP, if the last exit
+ *                was a page fault of a data access
  * The last one is the line on which the bench tools end a run. No stop line is ever
  * left out. A minute later the hypervisor resets the machine, if its firmware says how. */
 #ifndef HV_IP_HOST_H
@@ -46,6 +47,8 @@
 #include "ip_log.h"
 #include "ip_map.h"
 #include "ip_msr.h"
+#include "ip_pci_hide.h"
+#include "ip_pci_way.h"
 #include "ip_port.h"
 #include "ip_smp.h"
 #include "ip_tables.h"
@@ -100,6 +103,7 @@ typedef struct {
     uint8_t iopm[IpIopmBytes];
     uint8_t msrpm[StockMsrpmBytes];
     uint64_t idt[512];
+    uint8_t ones[0x1000];          /**< what the guest reads in the pages of `hide` */
     uint64_t block, bytes, low;    /**< the hidden block and the hidden page below 1 MiB */
     uint64_t bridge, bridge_bytes; /**< the original's code around MOV CR3 */
     uint64_t first;                /**< the IpCpu of processor 0 */
@@ -119,6 +123,8 @@ typedef struct {
     uint8_t reset_value;
     uint8_t left, kernel;          /**< boot services have ended; EFER was written after */
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
+    IpPciHide hide;                /**< PCI devices that the guest does not find */
+    IpPciWay way;                  /**< to the log card, if that is one of them */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -179,6 +185,7 @@ static void ip_out(const char *text)
         c->line[c->used] = 0;
         c->used = 0;
         const int taken = ip_log_take_lock();
+        if (taken) ip_pci_log_way(&ip_hv->way, &ip_log);
         ip_log_text(&ip_log, c->line);
         ip_log_give(taken);
     }
@@ -208,7 +215,10 @@ static void ip_stop_lines(const char *name)
         ip_field(":CS=", ip_vmcb64(v, 0x410)); ip_field(":RFLAGS=", ip_vmcb64(v, 0x570));
         ip_field(":CR0=", ip_vmcb64(v, 0x558)); ip_field(":CR2=", ip_vmcb64(v, 0x640));
         ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_field(":CR4=", ip_vmcb64(v, 0x548));
-        ip_field(":EFER=", ip_vmcb64(v, 0x4d0)); ip_out("\r\n");
+        ip_field(":EFER=", ip_vmcb64(v, 0x4d0));
+        char bytes[31];
+        if (ip_mov_fetched(v, bytes)) { ip_out(":BYTES="); ip_out(bytes); }
+        ip_out("\r\n");
         ip_field("HV:IP:REGS:RAX=", ip_vmcb64(v, 0x5f8)); ip_field(":RSP=", ip_vmcb64(v, 0x5d8));
         ip_field(":RBX=", b->rbx); ip_field(":RCX=", b->rcx); ip_field(":RDX=", b->rdx);
         ip_field(":RBP=", b->rbp); ip_field(":RSI=", b->rsi); ip_field(":RDI=", b->rdi);
@@ -439,6 +449,7 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskSs: return l->ss;
     case IpAskDs: return l->ds;
     case IpAskMapTables: return hv->map.pool.used;
+    case IpAskHidden: return hv->hide.devices ? 0x10000u | hv->hide.device[0] : 0;
     default: return 0;
     }
 }
@@ -632,13 +643,35 @@ static const char *ip_exit_apic_base(IpCpu *c, uint64_t value, uint64_t next)
     return ip_done(c, next);
 }
 
-/** A nested page fault. The guest's own ones cannot occur but at the page of the APIC, which
- * is read-only with several processors: carry the store out, or the message in it. */
+/** The ports of ip_pci_hide.h. */
+static const char *ip_exit_pci_port(IpCpu *c, uint64_t info1)
+{
+    uint64_t rax = ip_vmcb64(c->vmcb, 0x5f8);
+    int fault;
+    const char *why = ip_pci_port(&ip_hv->hide, info1, &rax, &fault);
+    if (why) return why;
+    if (fault) return ip_exit_fault(c->vmcb, IP_EVENT_GP0);
+    ip_vmcb_put64(c->vmcb, 0x5f8, rax);
+    return ip_done(c, ip_vmcb64(c->vmcb, 0x080));
+}
+
+/** A write to a page of ip_pci_hide.h: lost. */
+static const char *ip_exit_pci_store(IpCpu *c)
+{
+    uint64_t next;
+    const char *why = ip_pci_store(c->vmcb, &c->bank, &next);
+    return why ? why : ip_done(c, next);
+}
+
+/** A nested page fault. The guest's own ones cannot occur but at the pages of hidden PCI
+ * functions, and at the page of the APIC, which is read-only with several processors: carry the
+ * store out, or the message in it. */
 static const char *ip_exit_store(IpCpu *c)
 {
     const IpHv *hv = ip_hv;
     IpApicStore store;
     int out = 1;
+    if (ip_pci_by_memory(&hv->hide, ip_vmcb64(c->vmcb, 0x080))) return ip_exit_pci_store(c);
     if (hv->cpus == 1 || (ip_vmcb64(c->vmcb, 0x080) & ~UINT64_C(0xfff)) != hv->apic) return "NESTED FAULT";
     if (c->x2) return "APIC PAGE IN X2APIC MODE";
     const char *why = ip_apic_store(c->vmcb, &c->bank, &store);
@@ -738,6 +771,7 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
         __wbinvd();
         return ip_done(c, next);
     case 0x7b: {
+        if (ip_pci_port_mine(&hv->hide, info1)) return ip_exit_pci_port(c, info1);
         uint64_t rax = ip_vmcb64(v, 0x5f8);
         const int taken = ip_log_take_lock();
         why = ip_port_exit(info1, &ip_log.guest, ip_log.base, ip_log.ports, &rax);

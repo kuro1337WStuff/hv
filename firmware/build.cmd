@@ -23,6 +23,9 @@ set "STOCK_EXTRA_ASM="
 set "OPT=/O1"
 set "EXTRA_OBJ_PREFIX=build\pkg_"
 set "IP_FAULT="
+set "IP_TAG="
+set "HIDE_WORD="
+set "HIDE_OPEN="
 set "IP_LOOK="
 set "GUEST_FAULT="
 set "BOOT_MANAGER="
@@ -216,7 +219,7 @@ if /i "%~1"=="l2" (
   set "EXTRA_OBJ_PREFIX=build\ipg_"
 ) else if defined IP_FAULT (
   set "SRC=ip_loader"
-  set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_selectors"
+  set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_selectors ip_pci_access"
   set "EXTRA_OBJ_PREFIX=build\ipl_"
 ) else if defined LINUX_MEDIA (
   set "SRC=l1_handoff"
@@ -426,7 +429,7 @@ rem A second C file of the image; its object is beside that of an ASM file of th
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fo"%EXTRA_OBJ_PREFIX%c_%1.obj" "firmware\%1.c" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%c_%1.obj"
 exit /b 0
-rem ---- inplace [fixture | <negative> | look] (firmware\ip_loader.c, HV_INPLACE=1) ----
+rem ---- inplace [fixture | <negative> | look] [hide-<class>] (firmware\ip_loader.c, HV_INPLACE=1) ----
 rem With the word look it is another program, ip_look.c, which only reads the
 rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
 rem With guest-alone it is the guest for all processors (ip_fixture_smp.c) without
@@ -440,7 +443,16 @@ rem ip_fixture.c in the boot manager's place, and the loader prefers the volume
 rem it came from: build\hv-inplace-fixture[-<negative>].iso. The loader is the
 rem same file in both. The negatives are the values of HV_FAULT_IP
 rem (hv_config.h), each of which has to end in the stop named there.
+rem The word hide-<class> is for a test on a machine without the serial card: the
+rem first PCI device of this class and subclass, four hexadecimal digits, is
+rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
+rem <class>.iso, behind fixture build\hv-inplace-fixture-hide-<class>.iso. After
+rem that open-memory or open-port gives a negative (HV_IP_HIDE_OPEN).
 :inplace_config
+rem The dash in front keeps the variable defined: a substring of none is no syntax.
+set "HIDE_WORD=-%~2"
+if /i "%~2"=="fixture" set "HIDE_WORD=-%~3"
+if /i "%HIDE_WORD:~0,6%"=="-hide-" goto :inplace_hide
 if not "%~3"=="" (echo Unexpected inplace firmware build argument: %3 & exit /b 1)
 if /i "%~2"=="look" (
   set "IP_LOOK=1"
@@ -480,19 +492,43 @@ if /i "%~2"=="no-init" set "IP_FAULT=14"
 if /i "%~2"=="no-nmi" set "IP_FAULT=15"
 if /i "%~2"=="stop-fault" set "IP_FAULT=16"
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
-set "EFI=IPLOAD%IP_FAULT%"
+set "IP_TAG=%IP_FAULT%"
+set "EFI=IPLOAD%IP_TAG%"
 set "ISO=hv-inplace"
 if not "%~2"=="" set "ISO=hv-inplace-fixture"
 if not "%IP_FAULT%"=="0" set "ISO=hv-inplace-fixture-%~2"
-if not "%~2"=="" set "BOOT_MANAGER=build\IPFIX%IP_FAULT%.EFI"
+if not "%~2"=="" set "BOOT_MANAGER=build\IPFIX%IP_TAG%.EFI"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+exit /b 0
+:inplace_hide
+set "HIDE_CLASS=%HIDE_WORD:~6%"
+echo(%HIDE_CLASS%|findstr /r /x "[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]" >nul || (echo Four hexadecimal digits belong behind hide-: %HIDE_CLASS% & exit /b 1)
+if "%HIDE_CLASS%"=="0000" (echo Class 0000 is no device to hide & exit /b 1)
+set "HIDE_NEXT=%~3"
+set "HIDE_REST=%~4"
+if /i "%~2"=="fixture" set "HIDE_NEXT=%~4" & set "HIDE_REST=%~5"
+if not "%HIDE_REST%"=="" (echo Unexpected inplace firmware build argument: %HIDE_REST% & exit /b 1)
+if "%HIDE_NEXT%"=="" set "HIDE_OPEN=0"
+if /i "%HIDE_NEXT%"=="open-memory" set "HIDE_OPEN=1"
+if /i "%HIDE_NEXT%"=="open-port" set "HIDE_OPEN=2"
+if not defined HIDE_OPEN (echo Unexpected inplace firmware build argument: %HIDE_NEXT% & exit /b 1)
+if not "%HIDE_OPEN%"=="0" if /i not "%~2"=="fixture" (echo %HIDE_NEXT% belongs to the fixture & exit /b 1)
+set "IP_FAULT=0"
+set "IP_TAG=H%HIDE_OPEN%"
+set "EFI=IPLOAD%IP_TAG%"
+set "ISO=hv-inplace-hide-%HIDE_CLASS%"
+if /i "%~2"=="fixture" set "ISO=hv-inplace-fixture-hide-%HIDE_CLASS%" & set "BOOT_MANAGER=build\IPFIX%IP_TAG%.EFI"
+if not "%HIDE_OPEN%"=="0" set "ISO=%ISO%-%HIDE_NEXT%"
+set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_HIDE_CLASS=0x%HIDE_CLASS% /DHV_IP_HIDE_OPEN=%HIDE_OPEN% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 exit /b 0
 :inplace_fixture
 ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1
 ml64 /nologo /c /Fo"build\ipx_smp.obj" firmware\ip_fixture_smp.asm || exit /b 1
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_smp.obj firmware\ip_fixture_smp.c || exit /b 1
-cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_FAULT%.obj firmware\ip_fixture.c || exit /b 1
-link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_FAULT%.map /out:%BOOT_MANAGER% build\IPFIX%IP_FAULT%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj || exit /b 1
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_TAG%.obj firmware\ip_fixture.c || exit /b 1
+set "IPX_PCI="
+if defined HIDE_OPEN set "IPX_PCI=build\ipl_ip_pci_access.obj build\ipl_ip_msr_access.obj"
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_TAG%.map /out:%BOOT_MANAGER% build\IPFIX%IP_TAG%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj %IPX_PCI% || exit /b 1
 exit /b 0
 rem ---- l1-stock-uefi configuration (firmware\hv_config.h) ----
 rem   build.cmd l1-stock-uefi debug|release|bench [word]...

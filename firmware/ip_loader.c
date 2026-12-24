@@ -8,9 +8,15 @@
  * Page numbers are physical pages of UEFI 2.11 where they say so, else of AMD APM vol. 2,
  * 24593 Rev. 3.46.
  *
+ * The log goes to the serial card that ip_log_pci_find() names, and that card is hidden from
+ * the guest (ip_pci_hide.h); on a machine without one it goes to the UART at 3F8h.
+ *
  * Lines, in this order: HV:CFG, HV:IP:START, HV:IP:CPU, HV:IP:CLOCK, HV:IP:MEM,
  * HV:IP:NPT, HV:IP:ENTER, HV:IP:HOST (the hypervisor's), HV:IP:GUEST, HV:IP:SAME,
- * HV:IP:CONNECT, HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here). */
+ * HV:IP:CONNECT, HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here). Behind
+ * START comes HV:IP:LOG:CARD if the machine has a serial card, or the search was not possible;
+ * behind NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware
+ * has I/O accesses raise an SMI. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Protocol/DevicePath.h>
@@ -20,6 +26,8 @@
 #include "hv_config.h"
 #include "ip_host.h"
 #include "ip_image.h"
+#include "ip_log_card.h"
+#include "ip_look.h" /* ip_look_choose, ip_look_same */
 #include "ip_start_page.h"
 #include "ip_volume.h"
 #include "stock_memory_type.h"
@@ -70,6 +78,38 @@ static void probe_end(const Probe *p)
 {
     __lidt((void *)p->firmware);
     __writeeflags(p->flags);
+}
+
+/* ---- the log's port ---- */
+static IpLogPci card; /* zeros stay where the finder writes nothing */
+
+/** Take the card or the UART at 3F8h. A card whose I/O decode is off is switched on by the
+ * firmware; one whose ports a bridge does not pass on is not taken.
+ * @param found the finder's answer, or why it was not asked: "FIRMWARE IDT", or "CF8 FAULTS"
+ *              with HWCR bit 20, IoCfgGpFault (PPR 57896 Rev. 3.00 p. 203).
+ * @return NULL. Without a port: the finder's stop, if there is a card; "LOG CARD CLOSED": there
+ *         is one that was not taken; else "NO LOG PORT". */
+static const char *log_open(const char **found)
+{
+    Probe probe;
+    uint64_t hwcr = 0;
+    const char *stop = probe_begin(&probe);
+    if (!stop) {
+        const int faulted = ip_msr_read(0xc0010015u, &hwcr);
+        probe_end(&probe);
+        if (!faulted && (hwcr >> 20 & 1)) stop = "CF8 FAULTS";
+    }
+    if (!stop) stop = ip_log_pci_find(ip_card_read, 0, &card);
+    if (!stop && !card.decode) {
+        (void)ip_card_enable(bs, &card); /* what came of it is DECODE of the second look */
+        stop = ip_log_pci_find(ip_card_read, 0, &card);
+    }
+    const IpLookPort choice = ip_look_choose(stop, &card);
+    const char *why = ip_log_open(&ip_log, choice.base, choice.divisor, choice.ports);
+    *found = stop;
+    if (!why && choice.on_card) ip_log.found = IpLogCard;
+    if (!why || choice.on_card) return why;
+    return !stop ? "LOG CARD CLOSED" : ip_look_same(stop, "NO LOG CARD") ? why : stop;
 }
 
 /* ---- the comparison before and after ---- */
@@ -212,6 +252,77 @@ static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
     return ((const volatile uint64_t *)table_pa)[index];
 }
 
+/* ---- what the guest does not find ---- */
+/** @return NULL; "FIRMWARE IDT"; "CF8 TRAPS" (ip_pci_traps()). */
+static const char *hide_traps(void)
+{
+    static const char *const name[] = {"HV:IP:TRAPS:C0010050=", ":C0010051=", ":C0010052=", ":C0010053=", ":C0010054="};
+    uint64_t trap[5];
+    Probe probe;
+    const char *why = probe_begin(&probe);
+    if (why) return why;
+    why = ip_pci_traps(trap);
+    probe_end(&probe);
+    if (!(trap[4] >> 15 & 1)) return why;
+    for (unsigned n = 0; n < 5; ++n) ip_field(name[n], trap[n]);
+    ip_out("\r\n");
+    return why;
+}
+/** Choose the devices, find their pages and lead them to the page of ones. After
+ * ip_map_check(), which knows none of this, and before host_build().
+ * @param view the firmware's own page tables: it reads configuration space through them.
+ * @return NULL; a name of ip_pci_hide.h, ip_pci_way.h or ip_map_leaf(); "FIRMWARE IDT"; "CF8 FAULTS"; "PCI NO MCFG";
+ *         "PCI MCFG NOT MAPPED"; "PCI MCFG DIFFERS": a register read by memory is not the one
+ *         read by port; "ADMIT NO DECODE ASSISTS": a lost write could not be told from another
+ *         (ip_mov_store.h); "HOST PAT". */
+static const char *hide_build(IpHv *hv, const IpMapCpu *memory, const StockMemoryView *view, uint64_t rsdp, uint64_t hwcr)
+{
+    IpPciHide *h = &hv->hide;
+    const uint8_t *table = 0;
+    uint32_t len = 0;
+    const char *why = 0;
+    if (ip_log.found == IpLogCard) ip_pci_hide_card(ip_card_read, 0, &card, h);
+#if HV_IP_HIDE_CLASS
+    else why = hwcr >> 20 & 1 ? "CF8 FAULTS" : ip_pci_hide_class(ip_card_read, 0, HV_IP_HIDE_CLASS, h);
+#else
+    (void)hwcr;
+#endif
+    if (why || !h->devices) return why;
+    if (!(hv->admit.svm_edx >> 7 & 1)) return "ADMIT NO DECODE ASSISTS";
+    if (!ip_pat_uncached(memory->pat)) return "HOST PAT";
+    why = hide_traps();
+    if (why) return why;
+    if (ip_acpi_find(rsdp, acpi_at, 0, "MCFG", &table, &len)) return "PCI NO MCFG";
+    why = ip_pci_mcfg(table, len, h);
+    if (why) return why;
+    for (uint32_t i = 0; i < h->devices; ++i) {
+        const uint64_t page = ip_pci_page(h, h->device[i]);
+        if (stock_memory_pat_index(view, page) < 0) return "PCI MCFG NOT MAPPED";
+        if (ip_mmcfg_read(page) != ip_card_read(0, (uint32_t)h->device[i] << 8)) return "PCI MCFG DIFFERS";
+    }
+    ip_field("HV:IP:HIDE:DEVICES=", h->devices); ip_field(":AT=", h->device[0]); ip_field(":BRIDGE=", h->device[1]);
+    ip_field(":MEMORY=", h->memory); ip_field(":PORT=", h->port); ip_field(":PORTS=", h->ports); ip_out("\r\n");
+#if HV_IP_HIDE_OPEN != 1
+    __stosb(hv->ones, 0xff, sizeof hv->ones);
+    __wbinvd(); /* the guest reads the page as UC: nothing of it may wait in a cache (p. 695) */
+    for (uint32_t i = 0; i < 8 * h->devices; ++i) {
+        UINT64 *slot;
+        BOOLEAN flush = FALSE; /* nobody has used the map yet */
+        why = ip_map_leaf(&hv->map, ip_pci_page(h, h->device[i >> 3] | (i & 7)), &slot, &flush);
+        if (why) return why;
+        *slot = (uint64_t)hv->ones | 0x25 | STOCK_NPT_NX; /* P, U/S, A: read-only, no code */
+    }
+#endif
+    if (ip_log.found != IpLogCard) return 0;
+    why = ip_way_record(ip_card_read, 0, &card, h, &hv->way);
+    for (uint32_t i = 0, at; !why && (at = ip_way_place(&hv->way, i)) != ~0u; ++i) {
+        const uint64_t page = ip_pci_page(h, at);
+        if (stock_memory_pat_index(view, page) < 0) return "PCI MCFG NOT MAPPED";
+        if (ip_mmcfg_read(page) != ip_card_read(0, at << 8)) return "PCI MCFG DIFFERS";
+    }
+    return why;
+}
+
 /* ---- the hypervisor's memory, filled ---- */
 /** The operand of LGDT and LIDT. */
 static void table_register(uint8_t out[16], uint16_t limit, uint64_t base)
@@ -261,6 +372,9 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
         ip_idt_gate(hv->idt, 30, (uint64_t)ip_sx_gate + delta, IpSelCode, 0);
     }
     ip_iopm_build(hv->iopm, ip_log.base, ip_log.ports);
+#if HV_IP_HIDE_OPEN != 2
+    ip_pci_iopm(hv->iopm, &hv->hide);
+#endif
     ip_msrpm_build(hv->msrpm, ip_msr_rows, IpMsrRowCount);
 
     hv->pool.virt = (UINT64 *)pool_at;
@@ -278,6 +392,8 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
     hv->bridge_bytes = (((uint64_t)IpArrive - 1) & ~UINT64_C(0xfff)) + 0x1000 - hv->bridge;
     if (!why) why = ip_host_map(&hv->pool, root, hv->bridge, hv->bridge_bytes, IpMapExec);
     for (uint32_t i = 0; i < hv->cpus && !why; ++i) why = cpu_build(hv, i, ids[i], root, delta);
+    for (uint32_t i = 0, at; !why && (at = ip_way_place(&hv->way, i)) != ~0u; ++i)
+        why = ip_host_map(&hv->pool, root, ip_pci_page(&hv->hide, at), 0x1000, IpMapWrite | IpMapUncached);
     if (why || !several) return why;
     why = ip_host_map(&hv->pool, root, hv->apic, 0x1000, IpMapWrite | IpMapUncached);
     if (!why) why = ip_host_map(&hv->pool, root, hv->low, 0x1000, IpMapExec);
@@ -430,6 +546,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field("HV:IP:NPT:BITS=", ip_map_reach_bits(&memory)); ip_field(":ROOT=", hv->map.root);
     ip_field(":4K=", seen.leaves[0]); ip_field(":2M=", seen.leaves[1]); ip_field(":1G=", seen.leaves[2]);
     ip_field(":TABLES=", seen.tables); ip_field(":ROOM=", ip_map_room(&hv->map)); ip_out("\r\n");
+    why = hide_build(hv, &memory, &view, rsdp, guest.hwcr);
+    if (why) return why;
 #if HV_FAULT_IP == 2
     {   /* the block's first page leads to itself again */
         UINT64 *slot;
@@ -577,7 +695,8 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     EFI_LOADED_IMAGE_PROTOCOL *loaded = 0;
     system_table = st;
     bs = st->BootServices;
-    const char *why = ip_log_open(&ip_log, 0x3f8, 1, IpUartPorts);
+    const char *found = 0;
+    const char *why = log_open(&found);
     ip_field("HV:CFG:V=", HV_CFG_LINE_VERSION); ip_field(":DEBUG=", HV_BUILD_DEBUG); ip_field(":MASK=", HV_CFG_MASK);
     ip_field(":DEF=", HV_CFG_DEFAULT_MASK); ip_field(":OPT=", HV_CFG_OPT); ip_field(":FIX=", HV_CFG_FIXTURE);
     ip_field(":SMP=", 0); ip_out("\r\n");
@@ -585,6 +704,12 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     if (!why) {
         ip_field("HV:IP:START:IMAGE=", (uint64_t)loaded->ImageBase); ip_field(":BYTES=", loaded->ImageSize);
         ip_field(":PORT=", ip_log.base); ip_field(":PORTS=", ip_log.ports); ip_field(":FOUND=", ip_log.found); ip_out("\r\n");
+        if (!found || !ip_look_same(found, "NO LOG CARD")) {
+            ip_out("HV:IP:LOG:CARD="); ip_out(found ? found : "OK"); ip_field(":ID=", card.id);
+            ip_field(":AT=", (uint64_t)card.bus << 8 | card.device << 3 | card.function); ip_field(":BASE=", card.base);
+            ip_field(":DECODE=", card.decode); ip_field(":WINDOW=", card.window); ip_field(":BRIDGES=", card.bridges);
+            ip_out("\r\n");
+        }
         why = take_over(loaded);
         if (!why) why = boot(image, loaded);
     }

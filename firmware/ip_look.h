@@ -128,11 +128,13 @@ static inline void ip_look_cpuid(IpLookCpuid cpuid, IpLookLeaf see, void *ctx)
 
 /* ---- MSRs ---- */
 /** What is printed beside the rows of ip_msr.h: SPEC_CTRL, patch level, MTRRcap, MCG_CAP,
- * PAT, HWCR, P-state limit, control and status, the P-state definitions that have no row,
- * SMM_BASE. Numbers: PPR 57896 Rev. 3.00 pp. 122-123, 171, 203, 210-213. */
+ * PAT, HWCR, the I/O traps to SMI (ip_pci_traps()), the base of configuration space in memory,
+ * P-state limit, control and status, the P-state definitions that have no row, SMM_BASE.
+ * Numbers: PPR 57896 Rev. 3.00 pp. 122-123, 171, 203, 208, 210-213. */
 static const struct { uint32_t first, last; } ip_look_msr_more[] = {
     {0x00000048u, 0x00000048u}, {0x0000008bu, 0x0000008bu}, {0x000000feu, 0x000000feu},
     {0x00000179u, 0x00000179u}, {0x00000277u, 0x00000277u}, {0xc0010015u, 0xc0010015u},
+    {0xc0010050u, 0xc0010054u}, {0xc0010058u, 0xc0010058u},
     {0xc0010061u, 0xc0010063u}, {0xc0010065u, 0xc001006bu}, {0xc0010111u, 0xc0010111u}};
 enum { IpLookMsrMost = 192 };
 

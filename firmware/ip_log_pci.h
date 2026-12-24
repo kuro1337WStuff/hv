@@ -26,7 +26,8 @@ enum { IpLogPciPath = 8 /**< bridges between a card and its root bus that the re
 /** The card. To hide it, configuration reads of every function of this bus and device
  * have to give all ones; `functions` says which of them exist, so that the caller sees
  * whether the device holds more than serial ports. The registers of the bridges in
- * `path` stay the guest's: a write that closes an I/O window there cuts the log off. */
+ * `path` stay the guest's, but for one that is on the card itself (ip_pci_hide.h): a write
+ * that closes an I/O window there cuts the log off. */
 typedef struct {
     uint32_t id;          /**< device ID << 16 | vendor ID */
     uint32_t class_code;  /**< class << 16 | subclass << 8 | programming interface */
@@ -59,20 +60,29 @@ static const IpLogChip ip_log_chips[] = {
     { 0x99229710, 0x1000a000, 0x070002, 0x03, 0, 8, 1 }
 };
 
+/** The I/O window of a bridge, whether or not it decodes I/O. It is closed if *first is above
+ * *last. */
+static inline void ip_log_pci_window(IpPciRead read, void *ctx, uint32_t bridge, uint32_t *first, uint32_t *last)
+{
+    /* Base and limit: bits 7:4 are address bits 15:12, and the limit's low twelve bits are
+     * ones. Type 1 in bits 3:0: the upper halves are at 30h and 32h (TI pp. 50, 54-55). */
+    const uint32_t window = read(ctx, bridge | 0x1c);
+    *first = (window & 0xf0) << 8;
+    *last = (window & 0xf000) | 0xfff;
+    if ((window & 0xf) == 1) {
+        const uint32_t upper = read(ctx, bridge | 0x30);
+        *first |= upper << 16;
+        *last |= upper & 0xffff0000;
+    }
+}
+
 /** Does this bridge pass `ports` I/O ports from `base` on to its secondary bus? `base` is
  * a multiple of `ports`, and `ports` at most 256. */
 static inline int ip_log_pci_passes(IpPciRead read, void *ctx, uint32_t bridge, uint16_t base, uint8_t ports)
 {
     if (!(read(ctx, bridge | 0x04) & 1)) return 0; /* IO_ENB, TI p. 45 */
-    /* Base and limit: bits 7:4 are address bits 15:12, and the limit's low twelve bits are
-     * ones. Type 1 in bits 3:0: the upper halves are at 30h and 32h (TI pp. 50, 54-55). */
-    const uint32_t window = read(ctx, bridge | 0x1c);
-    uint32_t first = (window & 0xf0) << 8, last = (window & 0xf000) | 0xfff;
-    if ((window & 0xf) == 1) {
-        const uint32_t upper = read(ctx, bridge | 0x30);
-        first |= upper << 16;
-        last |= upper & 0xffff0000;
-    }
+    uint32_t first, last;
+    ip_log_pci_window(read, ctx, bridge, &first, &last);
     if (base < first || (uint32_t)base + ports - 1 > last) return 0;
     /* ISA enable: the last 768 bytes of every 1 KiB stay above the bridge (TI p. 57). */
     return !(read(ctx, bridge | 0x3c) >> 16 & 4) || !(base & 0x300);
