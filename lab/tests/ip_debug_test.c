@@ -55,6 +55,8 @@ static int check_list(void)
     CHECK(!ip_debug_disarm(&list, 1, IpDebugDownOrder) && list.site[1].down == IpDebugDownForeign); /* the first reason stays */
     CHECK(!ip_debug_arm(&list, Process, 3, 0x00007fffffffffff, &at) && at == 1 && list.number == 6);
     CHECK(list.site[1].down == IpDebugUp && list.site[0].down == IpDebugUp);
+    CHECK(is(ip_debug_down_name(IpDebugUp), "UP") && is(ip_debug_down_name(IpDebugDownOrder), "ORDER"));
+    CHECK(is(ip_debug_down_name(IpDebugDownRepeated), "BREAKPOINT REPEATED") && is(ip_debug_down_name(IpDebugDownForeign), "FOREIGN HITS"));
     list.number = 0x7fffffff;
     CHECK(ip_debug_disarm(&list, 0, IpDebugDownOrder) && list.number == 1); /* never 0: nothing was ever armed */
     return 0;
