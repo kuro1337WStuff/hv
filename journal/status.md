@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 459 · Which steps of a kernel's entry get slower, one by one](trials/459.md).** An image times 46 steps without the hypervisor and as its guest. On the bench an exception takes about 60 times as long, without an exit of ours: the layer below handles it. The image is made for the real test PC and shows its result on one screen ([460](trials/460.md)).
+
 **[Trial 454 · Windows on four processors writes the interrupt page itself](trials/454.md).** With several processors nearly all exits were writes to one page. It is now open while every processor is in the guest: about 1,100 exits on three of the processors from the start to a minute behind the logon, and some 19,900 on the one that starts the machine. Ten starts ([456](trials/456.md)), and half an hour of load with 5,825 exits where it was 5.9 million ([457](trials/457.md)). The first try, [438](trials/438.md), had faults of the fixture.
 
 **[Trial 458 · What the open interrupt page changes, a cohort on four processors](trials/458.md).** The times change little on this bench. Entries into the Windows kernel take 13.6 times as long as without the hypervisor, although it has no exit there; earlier trials point to VMware. Only a real processor can tell.
