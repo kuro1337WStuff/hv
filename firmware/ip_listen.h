@@ -20,6 +20,7 @@
  * ip_entry_gate() checks that. It ignores the TPR (p. 1019), or a handler that has raised CR8 would
  * hold it back and with it the next look. V_TPR stays the guest's.
  *
+ * The numbers of the exits are on p. 1262.
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46.
  *
  * Pure: reads and writes the VMCB only. Host test: lab/tests/ip_listen_test.c. */
