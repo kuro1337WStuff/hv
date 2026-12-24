@@ -22,7 +22,8 @@
  *
  * Not hidden: the memory ranges of the device, which still answer; the bridges above, whose
  * registers show a link that is up; and the place itself, if the guest gives the buses other
- * numbers, for the list holds the numbers of the start.
+ * numbers, for the list holds the numbers of the start, or if it moves the range in memory by a
+ * write to C001_0058h (PPR p. 210), which is not intercepted.
  *
  * "PPR p." is a physical page of 57896 Rev. 3.00, Family 1Ah Model 44h B0. "TI p." is a page of
  * the XIO2001 data sheet, SCPS212J. Other pages are of the APM volumes 1-5 PDF (24593 Rev. 3.46).
