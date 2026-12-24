@@ -451,7 +451,7 @@ exit /b 0
 :inplace_fixture
 ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_FAULT%.obj firmware\ip_fixture.c || exit /b 1
-link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_FAULT%.map /out:%BOOT_MANAGER% build\IPFIX%IP_FAULT%.obj build\ipx_gates.obj build\ipl_ip_call.obj || exit /b 1
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_FAULT%.map /out:%BOOT_MANAGER% build\IPFIX%IP_FAULT%.obj build\ipx_gates.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj || exit /b 1
 exit /b 0
 rem ---- l1-stock-uefi configuration (firmware\hv_config.h) ----
 rem   build.cmd l1-stock-uefi debug|release|bench [word]...

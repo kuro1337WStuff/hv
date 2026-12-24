@@ -191,7 +191,7 @@ static EFI_STATUS card_enable(const IpLogPci *card)
 static IpLogPci card; /* zeros stay where the finder writes nothing */
 static const char *found, *port_stop;
 static IpLookPort choice;
-static EFI_STATUS enabled;
+static EFI_STATUS card_status;
 static int asked;
 
 /** Choose the serial port and open it. */
@@ -202,7 +202,7 @@ static void log_open(void)
     /* A card whose I/O decode is off is switched on by the firmware; a bridge that
      * does not forward its ports is only reported (WINDOW=0). */
     if (!found && !card.decode) {
-        enabled = card_enable(&card);
+        card_status = card_enable(&card);
         asked = 1;
         found = ip_log_pci_find(pci_read, 0, &card);
     }
@@ -217,7 +217,7 @@ static void look_log(void)
     text("HV:LOOK:LOG:USE="); text(why ? "SCREEN" : choice.use); field(":BASE=", choice.base);
     field(":PORTS=", choice.ports); field(":DIVISOR=", choice.divisor); text(":PORT="); text(why ? why : "OK"); end();
     text("HV:LOOK:LOG:FIND="); text(found ? found : "OK");
-    if (asked) field(":ENABLE=", enabled);
+    if (asked) field(":ENABLE=", card_status);
     end();
     field("HV:LOOK:LOG:CARD:ID=", card.id); field(":CLASS=", card.class_code); field(":BUS=", card.bus);
     field(":DEVICE=", card.device); field(":FUNCTION=", card.function); field(":BAR=", card.bar);
