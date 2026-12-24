@@ -26,7 +26,8 @@ static const char *probe_begin(Probe *p)
     uint8_t own[16];
     uint16_t selector[8];
     /* ip_msr_gp_gate drops the fault's frame and leaves with RET: with a shadow stack,
-     * CR4.CET (p. 510), that RET raises #CP (pp. 728, 1174). */
+     * CR4.CET (p. 510), that near RET raises #CP (18.3, p. 1173; Table 8-8, p. 728). S_CET can
+     * leave it off all the same (p. 1172); that is not asked. */
     if (__readcr4() >> 23 & 1) return "SHADOW STACK";
     p->flags = __readeflags();
     _disable();
