@@ -33,7 +33,7 @@
  * explicitly invalidating any guest translations that may be affected by its actions" (p. 1013). From W
  * to O rights are taken away under one ASID, and for that it asks for TLB command 011b or 001b
  * (p. 1014). So the caller flushes all translations of the guest, the global ones too, at each change
- * of the root: 03h in Table 15-9 (p. 1014).
+ * of the root: 03h in Table 15-9, or 01h where CPUID does not offer FlushByAsid (p. 1014).
  *
  * W has the tables on the way to the watched frames for itself, four for one, and shares every other
  * one with O. A change below a shared table is one of both roots. Of its own ones ip_view_sync() makes
