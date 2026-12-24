@@ -4,16 +4,17 @@
  *
  * What it changes, all of it: the registers of the serial port it prints to; port CF8h,
  * for each configuration read; where the serial card does not answer I/O, that card's
- * I/O decode, through EFI_PCI_IO_PROTOCOL.Attributes; and, for the time of some RDMSRs
- * with interrupts off, IDTR. It writes no MSR and no control register, leaves boot
- * services on, and touches no variable, disk or file.
+ * I/O decode, through EFI_PCI_IO_PROTOCOL.Attributes; for the time of some RDMSRs
+ * with interrupts off, IDTR; and the firmware's watchdog timer. It writes no MSR and no
+ * control register, leaves boot services on, and touches no variable, disk or file.
  *
  * Text goes to the firmware's console, and to the serial card that ip_log_pci_find()
  * names; without a card that answers I/O to the UART at 3F8h; where no UART answers,
  * to the console only.
  *
  * Lines: HV:CFG, then HV:LOOK:<group>: LOG, CPUID, MSR, FW, MAP, ACPI, PCI, CPU, CLOCK,
- * WOULD, END, and HV:STOCK:STOP:LOOK DONE. Numbers are 16 hexadecimal digits. LINES of
+ * WOULD, LOG once more, END, and HV:STOCK:STOP:LOOK DONE. Unless the card takes the log,
+ * each group waits for a key, 20 seconds at most. Numbers are 16 hexadecimal digits. LINES of
  * HV:LOOK:END counts the lines before it, LOST the characters that did not reach the
  * serial port or found no room in a line. No serial number, no SMBIOS table and no disk
  * name is read.
@@ -33,6 +34,8 @@
 #include "ip_log_pci.h"
 #include "ip_look.h"
 #include "ip_map.h"
+#include "ip_selectors.h"
+#include "ip_state.h"
 #include "ip_tables.h"
 #include "stock_memory_type.h"
 
@@ -84,6 +87,9 @@ static uint64_t probe_idt[512];
 static const char *probe_begin(Probe *p)
 {
     uint8_t own[16];
+    /* ip_msr_gp_gate drops the fault's frame and leaves with RET: with a shadow stack,
+     * CR4.CET (APM vol. 2 p. 510), that RET raises #CP (pp. 728, 1174). */
+    if (__readcr4() >> 23 & 1) return "SHADOW STACK";
     p->flags = __readeflags();
     _disable();
     __sidt(p->firmware);
@@ -180,13 +186,18 @@ static EFI_STATUS card_enable(const IpLogPci *card)
     return status;
 }
 
-/** Choose the serial port, open it, and print the finder's whole record. */
-static void look_log(void)
+/* What became of the choice of the serial port: said at the start and again at the end,
+ * where the screen still shows it. */
+static IpLogPci card; /* zeros stay where the finder writes nothing */
+static const char *found, *port_stop;
+static IpLookPort choice;
+static EFI_STATUS enabled;
+static int asked;
+
+/** Choose the serial port and open it. */
+static void log_open(void)
 {
-    static IpLogPci card; /* zeros stay where the finder writes nothing */
-    const char *found = cf8_stop();
-    EFI_STATUS enabled = EFI_SUCCESS;
-    int asked = 0;
+    found = cf8_stop();
     if (!found) found = ip_log_pci_find(pci_read, 0, &card);
     /* A card whose I/O decode is off is switched on by the firmware; a bridge that
      * does not forward its ports is only reported (WINDOW=0). */
@@ -195,13 +206,14 @@ static void look_log(void)
         asked = 1;
         found = ip_log_pci_find(pci_read, 0, &card);
     }
-    const IpLookPort choice = ip_look_choose(found, &card);
-    const char *why = ip_log_open(&port, choice.base, choice.divisor, choice.ports);
+    choice = ip_look_choose(found, &card);
+    port_stop = ip_log_open(&port, choice.base, choice.divisor, choice.ports);
+}
 
-    /* The port was opened above, so that these lines reach it. */
-    field("HV:CFG:V=", HV_CFG_LINE_VERSION); field(":DEBUG=", HV_BUILD_DEBUG); field(":MASK=", HV_CFG_MASK);
-    field(":DEF=", HV_CFG_DEFAULT_MASK); field(":OPT=", HV_CFG_OPT); field(":FIX=", HV_CFG_FIXTURE);
-    field(":SMP=", 0); end();
+/** The finder's whole record and the port that was taken. */
+static void look_log(void)
+{
+    const char *why = port_stop;
     text("HV:LOOK:LOG:USE="); text(why ? "SCREEN" : choice.use); field(":BASE=", choice.base);
     field(":PORTS=", choice.ports); field(":DIVISOR=", choice.divisor); text(":PORT="); text(why ? why : "OK"); end();
     text("HV:LOOK:LOG:FIND="); text(found ? found : "OK");
@@ -251,9 +263,30 @@ static void look_variable(const char *name, CHAR16 *variable)
     if (status == EFI_SUCCESS) field(":VALUE=", value);
     end();
 }
+/** One of the boot manager's variables: UINT16 numbers of Boot#### options (UEFI 2.11
+ * pp. 163, 165), each as the four digits of that name. */
+static void look_boot(const char *name, CHAR16 *variable)
+{
+    static EFI_GUID global = EFI_GLOBAL_VARIABLE;
+    static uint8_t value[256];
+    UINTN size = sizeof value;
+    const EFI_STATUS status = system_table->RuntimeServices->GetVariable(variable, &global, 0, &size, value);
+    text("HV:LOOK:FW:"); text(name); field(":STATUS=", status);
+    if (status == EFI_SUCCESS) {
+        field(":SIZE=", size); text(":BOOT=");
+        for (UINTN i = 0; i + 1 < size; i += 2) {
+            const uint8_t number[2] = {value[i + 1], value[i]};
+            if (i) text(",");
+            ip_look_bytes(&line, number, 2);
+        }
+    }
+    end();
+}
 static void look_firmware(void)
 {
     static CHAR16 secure_boot[] = L"SecureBoot", setup_mode[] = L"SetupMode";
+    field("HV:LOOK:FW:CR0=", __readcr0()); field(":CR3=", __readcr3()); field(":CR4=", __readcr4());
+    field(":CR8=", __readcr8()); end();
     const CHAR16 *vendor = system_table->FirmwareVendor;
     text("HV:LOOK:FW:VENDOR=");
     for (unsigned i = 0; vendor && vendor[i] && i < 64; ++i) {
@@ -263,6 +296,10 @@ static void look_firmware(void)
     field(":REVISION=", system_table->FirmwareRevision); field(":UEFI=", system_table->Hdr.Revision); end();
     look_variable("SECUREBOOT", secure_boot);
     look_variable("SETUPMODE", setup_mode);
+    static CHAR16 current[] = L"BootCurrent", order[] = L"BootOrder", next[] = L"BootNext";
+    look_boot("BOOTCURRENT", current);
+    look_boot("BOOTORDER", order);
+    look_boot("BOOTNEXT", next);
 }
 
 static uint8_t *memory_map;
@@ -504,6 +541,30 @@ static uint64_t free_below(uint64_t limit, uint64_t pages)
     return best;
 }
 
+/** What ip_state_fill() would say to these registers. Set are the ones its verdict
+ * depends on; the VMCB it fills is this program's own memory and nobody enters it. */
+static void would_state(void)
+{
+    static uint8_t vmcb[4096], gdtr[10];
+    static IpLive live;
+    uint16_t selector[8];
+    _sgdt(gdtr);
+    ip_selectors(selector);
+    live.es = selector[0];
+    live.cs = selector[1];
+    live.ss = selector[2];
+    live.ds = selector[3];
+    live.gdt_limit = ip_le16(gdtr);
+    live.gdt_base = ip_le64(gdtr + 2);
+    live.cr0 = __readcr0();
+    live.cr4 = __readcr4();
+    live.efer = __readmsr(0xc0000080u); /* EFER (APM vol. 2 p. 518); long mode is on here */
+    const char *why = ip_state_fill(vmcb, &live, (const uint8_t *)live.gdt_base);
+    text("HV:LOOK:WOULD:STATE="); text(why ? why : "OK"); field(":EFER=", live.efer);
+    field(":ES=", live.es); field(":CS=", live.cs); field(":SS=", live.ss); field(":DS=", live.ds);
+    field(":GDT=", live.gdt_base); field(":LIMIT=", live.gdt_limit); end();
+}
+
 static void look_would(void)
 {
     static IpAdmit admit;
@@ -520,6 +581,7 @@ static void look_would(void)
     if (!why) why = ip_acpi_one_processor(table, len, &census);
     said("HV:LOOK:WOULD:PROCESSORS=", why);
     said("HV:LOOK:WOULD:CLOCK=", clock_stop);
+    would_state();
 
     op_cpuid(0, 0x80000000u, 0, extended);
     op_cpuid(0, 0x80000008u, 0, r8);
@@ -569,6 +631,24 @@ static void wait_for_key(void)
     }
 }
 
+static void look_cpuid(void) { ip_look_cpuid(op_cpuid, see_leaf, 0); }
+
+/** The watchdog that the boot manager armed for 5 minutes (UEFI 2.11 p. 289), armed
+ * again from here; the codes up to FFFFh are the firmware's own. */
+static void watchdog(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
+
+/** One group of lines. Unless the card takes the log, it waits to be read from the screen. */
+static void group(void (*look)(void))
+{
+    watchdog();
+    look();
+    if (port_stop || !choice.on_card) { /* 3F8h may answer with nobody on its wire */
+        screen("A key, or 20 seconds, for the next group.\r\n");
+        watchdog();
+        wait_for_key();
+    }
+}
+
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     (void)image;
@@ -577,23 +657,31 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     /* On the screen only and not counted: a machine that stands in the reads below has
      * shown that the program started. */
     screen("HV:LOOK:START\r\n");
+    watchdog();
     msr_read_all(); /* before the log: the walk over PCI asks HWCR */
-    look_log();
-    ip_look_cpuid(op_cpuid, see_leaf, 0);
-    look_msr();
-    look_firmware();
-    look_map();
-    look_tables();
-    look_pci();
-    look_cpus();
-    look_clock();
-    look_would();
+    log_open(); /* before the first line, so that it reaches the port */
+    field("HV:CFG:V=", HV_CFG_LINE_VERSION); field(":DEBUG=", HV_BUILD_DEBUG); field(":MASK=", HV_CFG_MASK);
+    field(":DEF=", HV_CFG_DEFAULT_MASK); field(":OPT=", HV_CFG_OPT); field(":FIX=", HV_CFG_FIXTURE);
+    field(":SMP=", 0); end();
+    group(look_log);
+    group(look_cpuid);
+    group(look_msr);
+    group(look_firmware);
+    group(look_map);
+    group(look_tables);
+    group(look_pci);
+    group(look_cpus);
+    group(look_clock);
+    group(look_would);
     if (memory_map) bs->FreePool(memory_map);
+    watchdog();
+    look_log();
     const uint64_t lines = line.lines, lost = (uint64_t)port.lost + line.cut;
     field("HV:LOOK:END:LINES=", lines); field(":LOST=", lost); end();
     said("HV:STOCK:STOP:", "LOOK DONE");
     screen("Windows starts next. If it does not, choose Windows in the firmware's boot menu.\r\n");
     ip_log_drain(&port);
+    watchdog();
     wait_for_key();
     /* Not EFI_SUCCESS: when a Boot#### option returns that, a boot manager with a menu
      * stops at its menu; after another status it goes on in BootOrder (UEFI 2.11

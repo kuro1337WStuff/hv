@@ -205,11 +205,11 @@ if /i "%~1"=="l2" (
   set "EXTRA_ASM=vcpu_gpr power_guest"
 ) else if defined IP_LOOK (
   set "SRC=ip_look"
-  set "EXTRA_ASM=ip_msr_access"
+  set "EXTRA_ASM=ip_msr_access ip_selectors"
   set "EXTRA_OBJ_PREFIX=build\ipk_"
 ) else if defined IP_FAULT (
   set "SRC=ip_loader"
-  set "EXTRA_ASM=ip_entry ip_msr_access ip_call"
+  set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_selectors"
   set "EXTRA_OBJ_PREFIX=build\ipl_"
 ) else if defined LINUX_MEDIA (
   set "SRC=l1_handoff"

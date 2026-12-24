@@ -22,6 +22,7 @@ typedef struct {
     const char *use;
     uint16_t base, divisor;
     uint8_t ports;
+    uint8_t on_card; /**< 1: the card that was found */
 } IpLookPort;
 
 /** The card that ip_log_pci_find() names, if its ports are reachable; else, whatever
@@ -30,7 +31,7 @@ static inline IpLookPort ip_look_choose(const char *found, const IpLogPci *card)
 {
     const IpLookPort other = {"3F8", 0x3f8, 1, IpUartPorts};
     if (found || !card->decode || !card->window) return other;
-    const IpLookPort named = {"CARD", card->base, card->divisor, card->ports};
+    const IpLookPort named = {"CARD", card->base, card->divisor, card->ports, 1};
     return named;
 }
 
@@ -128,7 +129,7 @@ static inline void ip_look_cpuid(IpLookCpuid cpuid, IpLookLeaf see, void *ctx)
 /* ---- MSRs ---- */
 /** What is printed beside the rows of ip_msr.h: SPEC_CTRL, patch level, MTRRcap, MCG_CAP,
  * PAT, HWCR, P-state limit, control and status, the P-state definitions that have no row,
- * SMM_BASE. Numbers: APM vol. 2 pp. 1224-1237. */
+ * SMM_BASE. Numbers: PPR 57896 Rev. 3.00 pp. 122-123, 171, 203, 210-213. */
 static const struct { uint32_t first, last; } ip_look_msr_more[] = {
     {0x00000048u, 0x00000048u}, {0x0000008bu, 0x0000008bu}, {0x000000feu, 0x000000feu},
     {0x00000179u, 0x00000179u}, {0x00000277u, 0x00000277u}, {0xc0010015u, 0xc0010015u},
@@ -166,13 +167,16 @@ static inline uint64_t ip_look_sum(uint64_t sum, uint64_t value)
 /** What each processor says, to be held against the first one's. */
 enum {
     IpLookVmcr, IpLookPat, IpLookDef, IpLookMtrrs, IpLookSmmAddr, IpLookSmmMask, IpLookApicBase, IpLookPatch, IpLookHwcr,
+    IpLookEfer, IpLookSyscfg, IpLookTom, IpLookTom2, IpLookTscAdjust,
     IpLookValues
 };
 /** The MSR of each value; IpLookMtrrs is a sum over the MTRRs and has none. */
 static const uint32_t ip_look_value_msr[IpLookValues] = {
-    0xc0010114u, 0x277u, 0x2ffu, 0, 0xc0010112u, 0xc0010113u, 0x1bu, 0x8bu, 0xc0010015u};
+    0xc0010114u, 0x277u, 0x2ffu, 0, 0xc0010112u, 0xc0010113u, 0x1bu, 0x8bu, 0xc0010015u,
+    0xc0000080u, 0xc0010010u, 0xc001001au, 0xc001001du, 0x3bu};
 static const char *const ip_look_value_name[IpLookValues] = {
-    "VMCR", "PAT", "MTRRDEF", "MTRRSUM", "SMMADDR", "SMMMASK", "APICBASE", "PATCH", "HWCR"};
+    "VMCR", "PAT", "MTRRDEF", "MTRRSUM", "SMMADDR", "SMMMASK", "APICBASE", "PATCH", "HWCR",
+    "EFER", "SYSCFG", "TOPMEM", "TOM2", "TSCADJUST"};
 
 /** Bit 8 of APIC_BASE marks the boot processor (p. 1149 of APM vol. 2) and differs by
  * design. */

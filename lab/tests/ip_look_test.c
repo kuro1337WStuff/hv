@@ -99,7 +99,10 @@ static void check_msrs(void)
           ip_look_value_msr[IpLookDef] == 0x2ff && ip_look_value_msr[IpLookMtrrs] == 0 &&
           ip_look_value_msr[IpLookSmmAddr] == 0xc0010112u && ip_look_value_msr[IpLookSmmMask] == 0xc0010113u &&
           ip_look_value_msr[IpLookApicBase] == 0x1b && ip_look_value_msr[IpLookPatch] == 0x8b &&
-          ip_look_value_msr[IpLookHwcr] == 0xc0010015u);
+          ip_look_value_msr[IpLookHwcr] == 0xc0010015u && ip_look_value_msr[IpLookEfer] == 0xc0000080u &&
+          ip_look_value_msr[IpLookSyscfg] == 0xc0010010u && ip_look_value_msr[IpLookTom] == 0xc001001au &&
+          ip_look_value_msr[IpLookTom2] == 0xc001001du && ip_look_value_msr[IpLookTscAdjust] == 0x3b);
+    for (unsigned i = 0; i < IpLookValues; ++i) CHECK(ip_look_value_name[i] != 0);
     CHECK(!ip_look_differs(IpLookApicBase, 0xfee00800u, 0xfee00900u));
     CHECK(ip_look_differs(IpLookApicBase, 0xfee00000u, 0xfee00900u));
     CHECK(ip_look_differs(IpLookPat, 0x100, 0) && ip_look_differs(IpLookVmcr, UINT64_C(1) << 63, 0) &&
@@ -113,9 +116,9 @@ static void check_choice(void)
     memset(&card, 0, sizeof card);
     card.base = 0xe000; card.ports = 8; card.divisor = 4; card.decode = 1; card.window = 1;
     IpLookPort p = ip_look_choose(0, &card);
-    CHECK(!strcmp(p.use, "CARD") && p.base == 0xe000 && p.ports == 8 && p.divisor == 4);
+    CHECK(!strcmp(p.use, "CARD") && p.base == 0xe000 && p.ports == 8 && p.divisor == 4 && p.on_card);
     p = ip_look_choose("NO LOG CARD", &card);
-    CHECK(!strcmp(p.use, "3F8") && p.base == 0x3f8 && p.ports == IpUartPorts && p.divisor == 1);
+    CHECK(!strcmp(p.use, "3F8") && p.base == 0x3f8 && p.ports == IpUartPorts && p.divisor == 1 && !p.on_card);
     p = ip_look_choose("LOG CARD BAR", &card);
     CHECK(p.base == 0x3f8);
     card.decode = 0;
@@ -237,7 +240,11 @@ static unsigned table_count;
 static void see_table(void *ctx, uint64_t pa, const uint8_t *header, const uint8_t *table, uint32_t length)
 {
     (void)ctx;
-    if (table_count < 8) {
+    if (table_count >= 8) {
+        printf("FAIL: the walk over the tables does not end\n");
+        exit(1);
+    }
+    {
         tables[table_count].pa = pa;
         memcpy(tables[table_count].name, header, 4);
         tables[table_count].length = length;
@@ -290,6 +297,11 @@ static void check_acpi(void)
     xsdt[9] ^= 1;
     why = ip_look_acpi(0, map, 0, see_table, 0);
     CHECK(why && !strcmp(why, "NO RSDP") && !table_count);
+    /* A FADT that names itself as the DSDT is seen once. */
+    put32(fadt + 140, 0x1600);
+    sum(fadt, 148, 9);
+    table_count = 0;
+    CHECK(!ip_look_acpi(0x1000, map, 0, see_table, 0) && table_count == 4);
 }
 
 /* ---- what the program must never do ---- */
@@ -301,8 +313,10 @@ static char *source(const char *path, int comments)
     static char room[4][200000];
     static unsigned next;
     char *text = room[next++ & 3];
-    const size_t n = fread(text, 1, sizeof room[0] - 1, f);
+    size_t n = fread(text, 1, sizeof room[0] - 1, f), kept = 0;
     fclose(f);
+    for (size_t i = 0; i < n; ++i) if (text[i] != '\r') text[kept++] = text[i];
+    n = kept;
     text[n] = 0;
     if (!comments) return text;
     size_t out = 0;
@@ -347,14 +361,45 @@ static void check_source(const char *path)
             ++failures;
         }
 }
+/** Code that has to stay as it is: each holds a bound or an order that no host run of
+ * ip_look.c could show. */
+static const struct { const char *code, *what; } stays[] = {
+    {"    _disable();\n    __outdword(0xcf8, 0x80000000u | address);\n    const uint32_t value = __indword(0xcfc);\n"
+     "    __writeeflags(flags);\n", "interrupts off between CF8h and CFCh"},
+    {"static void probe_end(const Probe *p)\n{\n    __lidt((void *)p->firmware);\n    __writeeflags(p->flags);\n}",
+     "the firmware's IDT is loaded again"},
+    {"    if (__readcr4() >> 23 & 1) return \"SHADOW STACK\";\n    p->flags = __readeflags();",
+     "no #GP gate of ours under a shadow stack"},
+    {"mp->StartupAllAPs(mp, processor_entry, FALSE, 0, 1000000, 0, 0)", "the other processors get one second"},
+    {"if (slot < IpLookCpus) processor_read(&others[slot]);", "no processor writes behind the table"},
+    {"msr_known(0xc0010015u, &hwcr) && (hwcr >> 20 & 1) ? \"CF8 FAULTS\"", "HWCR bit 20 is IoCfgGpFault"},
+    {"    for (unsigned i = 0; i < 200; ++i) {\n        if (in && in->ReadKeyStroke(in, &key) == EFI_SUCCESS) return;\n"
+     "        bs->Stall(100000);\n    }", "the wait for a key ends after 20 seconds"},
+    {"have >> i & 1 ? __readmsr(ip_look_value_msr[i]) : 0;", "another processor reads only what the first read"},
+    {"if (ip_look_value_msr[i] && msr_known(ip_look_value_msr[i], &ignored)) have |= 1u << i;",
+     "what the first processor read is what it read without fault"},
+    {"if (ip_look_mtrr(msr_number[i]) && !msr_fault[i]) mtrr_list[mtrr_count++] = msr_number[i];",
+     "another processor reads no MTRR that faulted"},
+    {"bs->SetWatchdogTimer(300, 0x10000, 0, 0)", "the watchdog gets 5 minutes"},
+    {"    watchdog();\n    look();\n    if (port_stop || !choice.on_card) {",
+     "each group starts the watchdog, and waits unless the card takes the log"},
+    {"    watchdog();\n    look_log();\n    const uint64_t lines", "the choice of the port is said again at the end"},
+    {"    watchdog();\n    wait_for_key();\n", "the last wait starts the watchdog"},
+};
 static void check_never(void)
 {
+    const char *program = source("firmware/ip_look.c", 1);
+    for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i)
+        if (!strstr(program, stays[i].code)) {
+            printf("FAIL: ip_look.c: %s: the code is gone\n", stays[i].what);
+            ++failures;
+        }
     check_source("firmware/ip_look.c");
     check_source("firmware/ip_look.h");
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
         "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_clock.h", "firmware/ip_log_pci.h",
-        "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_tables.h", "firmware/stock_memory_type.h"};
+        "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
     for (unsigned h = 0; h < sizeof headers / sizeof headers[0]; ++h) {
         const char *text = source(headers[h], 1);
@@ -375,9 +420,7 @@ static void check_never(void)
     CHECK(strstr(c, "return EFI_ABORTED;") && !strstr(c, "return EFI_SUCCESS;"));
     /* The build links the MSR access routines and nothing else. */
     const char *build = source("firmware/build.cmd", 0);
-    CHECK(strstr(build, ") else if defined IP_LOOK (\r\n  set \"SRC=ip_look\"\r\n  set \"EXTRA_ASM=ip_msr_access\"\r\n"
-                        "  set \"EXTRA_OBJ_PREFIX=build\\ipk_\"\r\n) else") ||
-          strstr(build, ") else if defined IP_LOOK (\n  set \"SRC=ip_look\"\n  set \"EXTRA_ASM=ip_msr_access\"\n"
+    CHECK(strstr(build, ") else if defined IP_LOOK (\n  set \"SRC=ip_look\"\n  set \"EXTRA_ASM=ip_msr_access ip_selectors\"\n"
                         "  set \"EXTRA_OBJ_PREFIX=build\\ipk_\"\n) else"));
 }
 
@@ -396,7 +439,7 @@ static uint8_t *file(const char *path, size_t *size)
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 /** What the object asks another one for: the two names of ip_msr_access.asm that read,
- * and __ImageBase, which is the linker's own and no code (jump tables). */
+ * ip_selectors, and __ImageBase, which is the linker's own and no code (jump tables). */
 static void check_object(const uint8_t *obj, size_t size)
 {
     const uint32_t symbols = le32(obj + 8), count = le32(obj + 12);
@@ -413,12 +456,12 @@ static void check_object(const uint8_t *obj, size_t size)
         else snprintf(name, sizeof name, "%s", strings + le32(s + 4));
         if (!strcmp(name, "__ImageBase")) continue;
         ++imports;
-        if (strcmp(name, "ip_msr_read") && strcmp(name, "ip_msr_gp_gate")) {
+        if (strcmp(name, "ip_msr_read") && strcmp(name, "ip_msr_gp_gate") && strcmp(name, "ip_selectors")) {
             printf("FAIL: the object imports %s\n", name);
             ++failures;
         }
     }
-    CHECK(imports == 2);
+    CHECK(imports == 3);
 }
 
 /** Instructions that the image must not hold. WRMSR stands once: ip_msr_write(), which
