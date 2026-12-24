@@ -574,7 +574,10 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     (void)image;
     system_table = st;
     bs = st->BootServices;
-    msr_read_all(); /* first: the walk over PCI asks HWCR */
+    /* On the screen only and not counted: a machine that stands in the reads below has
+     * shown that the program started. */
+    screen("HV:LOOK:START\r\n");
+    msr_read_all(); /* before the log: the walk over PCI asks HWCR */
     look_log();
     ip_look_cpuid(op_cpuid, see_leaf, 0);
     look_msr();
