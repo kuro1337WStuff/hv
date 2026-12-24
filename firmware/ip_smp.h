@@ -10,8 +10,9 @@
  *
  * Order of memory. A store and a later load of another word can pass each other, so where
  * two processors each write one word and then read the other's, the write is a locked one
- * (p. 654). There are five such pairs, named at the functions: `inside` and the gate,
- * `inside` and `pending`, `inside` and `sending`, `state` and `noted`, `state` and `sending`.
+ * (p. 654). There are six such pairs, named at the functions: `inside` and the gate,
+ * `inside` and `pending`, `inside` and `sending`, `inside` and `noted`, `state` and `noted`,
+ * `state` and `sending`.
  *
  * Pure: no message is sent and nothing waits here. Host test: lab/tests/ip_smp_test.c, which
  * runs the functions against each other in every order of their shared accesses. It takes
@@ -159,7 +160,8 @@ typedef enum {
     IpSmpStart,  /**< ip_smp_move() to IpSmpStarting, then a STARTUP with the hypervisor's page */
     IpSmpNote,   /**< ip_smp_note() instead of a message */
     IpSmpWait,   /**< wait until the state is another one, then ask again */
-    IpSmpRestart /**< an INIT for processor 0: execution at the reset vector (p. 1020) */
+    IpSmpRestart, /**< an INIT for processor 0: execution at the reset vector (p. 1020) */
+    IpSmpGive    /**< ip_smp_give(), then kicks until ip_smp_given() */
 } IpSmpAct;
 
 /** What becomes of a message, by the state of its target.
@@ -172,7 +174,12 @@ typedef enum {
  *
  * NMI. In the INIT state it would be "held pending until the STARTUP IPI has been accepted"
  * (p. 1137), and then run the guest's vector on the hypervisor's start page. So none goes
- * out to a processor on its way there, and it is injected at the first entry.
+ * out to a processor on its way there, and it is injected at the first entry. To one in the
+ * guest none goes out either: x2APIC mode has no delivery status (p. 1155), so nobody could
+ * say that it has arrived before a later INIT does. It is left in `noted`, and a kick, whose
+ * arrival `pending` shows, takes the processor out for it. One for a foreign processor goes
+ * out: nothing of the hypervisor runs there. In x2APIC mode nobody knows then whether it has
+ * arrived before an INIT that follows.
  *
  * INIT. One that is sent to a processor in the INIT state may be held by the same sentence
  * and would then reset the start code. The state is the same without it: not sent. */
@@ -180,7 +187,7 @@ static const uint8_t ip_smp_table[3][IpSmpStates] = {
     /*  foreign    inited      starting   guest      leaving    ready      reset      stopped */
     {IpSmpSend, IpSmpDrop,  IpSmpWait, IpSmpSend, IpSmpDrop, IpSmpDrop, IpSmpDrop, IpSmpDrop},
     {IpSmpTell, IpSmpStart, IpSmpDrop, IpSmpDrop, IpSmpWait, IpSmpWait, IpSmpWait, IpSmpDrop},
-    {IpSmpSend, IpSmpNote,  IpSmpNote, IpSmpSend, IpSmpNote, IpSmpNote, IpSmpNote, IpSmpDrop}};
+    {IpSmpSend, IpSmpNote,  IpSmpNote, IpSmpGive, IpSmpNote, IpSmpNote, IpSmpNote, IpSmpDrop}};
 
 /** @param kind  not IpSmpOther.
  * @param first the target is processor 0. */
@@ -194,6 +201,20 @@ static inline IpSmpAct ip_smp_judge(IpSmpKind kind, IpSmpState state, int first)
  * until `sending` is 0, and only then sends. */
 static inline IpSmpState ip_smp_after_init(IpSmpState state) { return state == IpSmpGuest ? IpSmpLeaving : IpSmpInited; }
 
+/** That step, by the sender of the INIT or by the processor itself after its #SX. An NMI that
+ * is still in `noted` was for the code that ends here. It must not run in the next start, so
+ * it counts as taken just before the INIT. A foreign processor has none there: what is noted
+ * behind its step is for its first start and stays.
+ * @return 1 if this call made the step. */
+static inline int ip_smp_init_step(IpSmpCpu *c, IpSmpState from)
+{
+    if (!ip_smp_move(c, from, ip_smp_after_init(from))) return 0;
+    if (from != IpSmpGuest) return 1;
+    IP_SMP_STEP();
+    _InterlockedExchange(&c->noted, 0);
+    return 1;
+}
+
 /** Around every message to this target that depends on its state, and around a kick: begin,
  * read the state, send, wait for an idle ICR, end. Before an INIT that will be taken for real
  * somebody waits for 0, behind the step of the state: the sender of the INIT for a foreign
@@ -201,6 +222,16 @@ static inline IpSmpState ip_smp_after_init(IpSmpState state) { return state == I
  * state is then at the target before the INIT is, and not in the INIT state. */
 static inline void ip_smp_send_begin(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedIncrement(&c->sending); }
 static inline void ip_smp_send_end(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedDecrement(&c->sending); }
+
+/** May an NMI with a logical destination go out as the guest wrote it, as far as this processor
+ * is concerned? Nobody knows whether it is a target, so it cannot be left in `noted`. Asked
+ * between ip_smp_send_begin() and ip_smp_send_end(), with the message in between as well. */
+static inline int ip_smp_raw_nmi(const IpSmpCpu *c)
+{
+    IP_SMP_STEP();
+    const long state = c->state;
+    return state == IpSmpGuest || state == IpSmpForeign;
+}
 
 /** Leave an NMI for the first entry.
  * @return 1: the target will find it. 0: it has entered its first guest code or was never
@@ -214,6 +245,19 @@ static inline int ip_smp_note(IpSmpCpu *c)
     if (state != IpSmpGuest && state != IpSmpForeign) return 1;
     IP_SMP_STEP();
     return !_InterlockedExchange(&c->noted, 0);
+}
+
+/** Leave an NMI for a processor in the guest. Then ip_smp_kick() until a kick is out or
+ * ip_smp_given() says that none is needed. */
+static inline void ip_smp_give(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedExchange(&c->noted, 1); }
+/** @return 1: the processor has the NMI, or is outside and looks at `noted` behind the locked
+ *         write of `inside` with which it enters. */
+static inline int ip_smp_given(const IpSmpCpu *c)
+{
+    IP_SMP_STEP();
+    if (!c->inside) return 1;
+    IP_SMP_STEP();
+    return !c->noted;
 }
 
 /** Has the processor that was `ready` taken the real INIT? It counts `beat` up while it

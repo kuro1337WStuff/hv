@@ -46,6 +46,8 @@ typedef struct {
     long given;       /* NMIs the guest got */
     long merged;      /* NMIs that found another one in the latch */
     long taken;       /* NMIs of the guest alone that were counted as a kick */
+    long late;        /* x2APIC mode: a kick arrives at any time after its sender went on */
+    long wire;        /* kicks that have not arrived yet */
 } World;
 static World w;
 _Static_assert(sizeof(World)%8==0,"hashed in whole words");
@@ -179,15 +181,20 @@ static void explore(const char *name, const World *from, int count,
 }
 
 /* ---- the machine around the functions ---- */
+static void kick_arrives(int i)
+{
+    CHECK(!w.init[i]);
+    CHECK(!(w.latch[i]&1) || w.taken); /* two kicks only behind one of the guest's */
+    if (w.latch[i]) ++w.merged;
+    w.latch[i]|=1;
+}
 /** @return 1: a kick is out. */
 static int kick(int i)
 {
     if (!ip_smp_kick(&w.c[i])) return 0;
     step();
-    CHECK(!w.init[i]);
-    CHECK(!(w.latch[i]&1) || w.taken); /* two kicks only behind one of the guest's */
-    if (w.latch[i]) ++w.merged;
-    w.latch[i]|=1;
+    if (w.late) ++w.wire;
+    else kick_arrives(i);
     ip_smp_send_end(&w.c[i]);
     return 1;
 }
@@ -349,20 +356,26 @@ static void guest_nmi_to(int target)
         step();
         const IpSmpAct act=ip_smp_judge(IpSmpNmi,(IpSmpState)w.c[target].state,0);
         int done=1;
-        CHECK(act==IpSmpSend || act==IpSmpNote);
+        CHECK(act==IpSmpSend || act==IpSmpNote || act==IpSmpGive);
         if (act==IpSmpSend) guest_nmi_out(target);
-        else done=ip_smp_note(&w.c[target]);
+        if (act==IpSmpNote) done=ip_smp_note(&w.c[target]);
         ip_smp_send_end(&w.c[target]);
+        if (act==IpSmpGive) {
+            ip_smp_give(&w.c[target]);
+            for (;;) { poll_begin(); if (ip_smp_given(&w.c[target]) || kick(target)) break; poll_wait(); }
+        }
         if (done) return;
     }
 }
+static void message_sender(void) { guest_nmi_to(0); over(1); }
+static void message_after(void) { CHECK(w.given==1 && !w.c[0].pending && !w.c[0].sending); }
 static void first_entry_target(void)
 {
     CHECK(ip_smp_move(&w.c[0],IpSmpStarting,IpSmpGuest));
     for (;;) {
+        enter_wait(0);
         ip_smp_nmi_entry(&w.c[0],vmcb[0]);
         if (get(0x0a8)) { ++w.given; put(0x0a8,0); }
-        enter_wait(0);
         stay(0,2);
         leave(0);
         window(0);
@@ -376,7 +389,7 @@ static void first_entry_after(void) { CHECK(w.given==1 && !w.c[0].sending); }
 /* ---- an NMI of the guest against an INIT that is a real one ---- */
 static void init_sender(void)
 {
-    CHECK(ip_smp_move(&w.c[2],IpSmpForeign,ip_smp_after_init(IpSmpForeign)));
+    CHECK(ip_smp_init_step(&w.c[2],IpSmpForeign));
     for (;;) { poll_begin(); step(); if (!w.c[2].sending) break; poll_wait(); }
     step();
     w.init[2]=1;
@@ -401,21 +414,43 @@ static void leaving_target(void)
 }
 static void leaving_first(void)
 {
-    CHECK(ip_smp_move(&w.c[0],IpSmpGuest,ip_smp_after_init(IpSmpGuest)));
+    CHECK(ip_smp_init_step(&w.c[0],IpSmpGuest));
     step();
     w.sx[0]=1;
     for (;;) { poll_begin(); if (ip_smp_find(w.c,1,IpSmpReady)==0) break; poll_wait(); }
     CHECK(ip_smp_move(&w.c[0],IpSmpReady,IpSmpReset));
     step();
-    CHECK(!w.latch[0]); /* it would be held in the INIT state */
+    CHECK(!w.latch[0] && !w.wire); /* it would be held in the INIT state */
     w.init[0]=1;
     over(1);
 }
 static void leaving_maker(void) { maker(2); }
 static void leaving_after(void) { CHECK(!w.c[0].pending && !w.c[0].sending && !w.c[0].waiting && !w.latch[0]); }
-/* The same behind an NMI of the guest, which can be taken for the kick. */
+/* The same behind an NMI: a raw one, which can be taken for the kick, and one of a message. */
+static void leaving_raw_first(void) { guest_nmi_out(0); leaving_first(); }
 static void leaving_nmi_first(void) { guest_nmi_to(0); leaving_first(); }
-static void leaving_nmi_after(void) { CHECK(!w.c[0].pending && !w.c[0].sending && !w.latch[0]); }
+static void leaving_nmi_after(void) { CHECK(!w.c[0].pending && !w.c[0].sending && !w.latch[0] && !w.wire); }
+/** No NMI of the old code is left for the next start. */
+static void leaving_message_after(void) { leaving_nmi_after(); CHECK(!w.c[0].noted); }
+/** An NMI with a logical destination, as ip_logical_nmi() sends it, or the stop instead. */
+static void logical_sender(void)
+{
+    ip_smp_send_begin(&w.c[0]);
+    if (ip_smp_raw_nmi(&w.c[0])) guest_nmi_out(0);
+    ip_smp_send_end(&w.c[0]);
+    over(2);
+}
+/** What carries the kicks when `late` is set. */
+static void carrier(void)
+{
+    for (;;) {
+        poll_begin();
+        step();
+        if (w.wire) { --w.wire; kick_arrives(0); continue; }
+        if (w.over[1]) return;
+        poll_wait();
+    }
+}
 
 /* ---- a ready processor against the entry of processor 0 ---- */
 static void ready_first(void)
@@ -460,7 +495,13 @@ static void orders(void)
     explore("one NMI beside a map change",&from,3,given_target,given_sender,given_maker,given_after);
     explore("one NMI beside two kickers",&from,3,given_target,given_kicker1,given_kicker2,given_after);
     explore("map change against leaving",&from,3,leaving_target,leaving_first,leaving_maker,leaving_after);
-    explore("map change and guest's NMI against leaving",&from,3,leaving_target,leaving_nmi_first,leaving_maker,leaving_nmi_after);
+    explore("map change and raw NMI against leaving",&from,3,leaving_target,leaving_raw_first,leaving_maker,leaving_nmi_after);
+    explore("map change and NMI message against leaving",&from,3,leaving_target,leaving_nmi_first,leaving_maker,leaving_message_after);
+    explore("NMI message beside a map change",&from,3,given_target,message_sender,given_maker,message_after);
+    explore("logical NMI against leaving",&from,3,leaving_target,leaving_first,logical_sender,leaving_nmi_after);
+    from.late=1;
+    explore("x2APIC: NMI message against leaving",&from,3,leaving_target,leaving_nmi_first,carrier,leaving_message_after);
+    from.late=0;
 
     memset(&from,0,sizeof from);
     from.c[0].state=IpSmpStarting;
@@ -492,12 +533,22 @@ static void states(void)
     ip_smp_stopped(&c);
     CHECK(c.state==7);
     CHECK(ip_smp_after_init(IpSmpGuest)==IpSmpLeaving && ip_smp_after_init(IpSmpForeign)==IpSmpInited);
+    for (int is=0;is<8;++is) {
+        c.state=is;
+        CHECK(ip_smp_raw_nmi(&c)==(is==0 || is==3));
+        /* An NMI that waits ends with the code it was for, and stays for a first start. */
+        for (int from=0;from<=3;from+=3) {
+            c.state=is; c.noted=1;
+            CHECK(ip_smp_init_step(&c,(IpSmpState)from)==(is==from));
+            CHECK(c.state==(is==from ? (from ? 4 : 1) : is) && c.noted==!(is==from && from));
+        }
+    }
 }
 
 static void messages(void)
 {
-    static const char letter[]="SDTGNWR"; /* send, drop, tell, start, note, wait, restart */
-    static const char *const want[3]={"SDWSDDDD","TGDDWWWD","SNNSNNND"};
+    static const char letter[]="SDTGNWRK"; /* send, drop, tell, start, note, wait, restart, give */
+    static const char *const want[3]={"SDWSDDDD","TGDDWWWD","SNNKNNND"};
     for (int kind=0;kind<3;++kind) for (int s=0;s<8;++s) {
         CHECK(letter[ip_smp_judge((IpSmpKind)kind,(IpSmpState)s,0)]==want[kind][s]);
         CHECK(letter[ip_smp_judge((IpSmpKind)kind,(IpSmpState)s,1)]==(kind==0 && s!=7 ? 'R' : want[kind][s]));

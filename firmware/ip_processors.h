@@ -144,7 +144,7 @@ void IpHostInit(void)
 {
     IpCpu *c = ip_cpu();
     c->sx = 1;
-    (void)ip_smp_move(&ip_hv->smp[c->index], IpSmpGuest, IpSmpLeaving); /* no sender did: a device or SMM */
+    (void)ip_smp_init_step(&ip_hv->smp[c->index], IpSmpGuest); /* no sender did: a device or SMM */
 }
 
 /* ---- waits ---- */
@@ -252,6 +252,18 @@ static void ip_map_hold(IpCpu *c, IpMapCpu *m, uint32_t msr, uint64_t value)
 }
 
 /* ---- messages of the guest ---- */
+/** An NMI for a processor in the guest. No window and no way out in between: on the machine the
+ * message has left when the sender goes on, and the target needs nothing of the sender. */
+static void ip_give(const IpCpu *c, uint32_t which)
+{
+    IpSmpCpu *s = &ip_hv->smp[which];
+    const uint64_t end = ip_clock_deadline(&ip_hv->clock, IP_WAIT_KICK);
+    if (HV_FAULT_IP != 15) ip_smp_give(s);
+    while (!ip_smp_given(s) && !ip_kick(c, which)) {
+        if (ip_clock_due(end)) ip_stop_for("KICK LOST", which);
+        _mm_pause();
+    }
+}
 /** A STARTUP with the hypervisor's page, after the step to IpSmpStarting. */
 static void ip_start(IpCpu *c, uint32_t which, uint32_t vector)
 {
@@ -290,7 +302,7 @@ static void ip_message_to(IpCpu *c, const IpSmpMessage *m, uint32_t which)
         switch (act) {
         case IpSmpSend:
             if (m->kind == IpSmpNmi) return;
-            if (!ip_smp_move(s, state, ip_smp_after_init(state))) break;
+            if (!ip_smp_init_step(s, state)) break;
             if (state == IpSmpForeign) ip_senders_done(which);
             ip_apic_send(c, m->low & IpIcrForm, s->id);
             return;
@@ -306,6 +318,9 @@ static void ip_message_to(IpCpu *c, const IpSmpMessage *m, uint32_t which)
         case IpSmpNote:
             if (ip_smp_note(s)) return;
             break;
+        case IpSmpGive:
+            ip_give(c, which);
+            return;
         case IpSmpWait:
             if (ip_clock_due(end)) ip_stop_for(state == IpSmpStarting ? "PROCESSOR NOT OURS" : "INIT LOST", which);
             ip_round(c);
@@ -316,11 +331,31 @@ static void ip_message_to(IpCpu *c, const IpSmpMessage *m, uint32_t which)
         }
     }
 }
+/** An NMI with a logical destination in xAPIC mode, which only the LDR of each processor
+ * decides: any of them can be a target. It goes out as the guest wrote it, ICR high is in the
+ * register already. Every processor is counted in `sending` from before the look at its state
+ * until the ICR is idle, so that none gets it in the INIT state (p. 1137).
+ * @return NULL; "LOGICAL NMI": a processor is in a state in which it must not get one. */
+static const char *ip_logical_nmi(const IpCpu *c, uint32_t low)
+{
+    IpHv *hv = ip_hv;
+    const char *why = 0;
+    for (uint32_t t = 0; t < hv->cpus; ++t) {
+        ip_smp_send_begin(&hv->smp[t]);
+        if (!ip_smp_raw_nmi(&hv->smp[t])) why = "LOGICAL NMI";
+    }
+    if (!why) {
+        ip_apic_write(c, IpApicIcrLow, low);
+        if (!ip_apic_idle(c)) why = "ICR BUSY";
+    }
+    for (uint32_t t = 0; t < hv->cpus; ++t) ip_smp_send_end(&hv->smp[t]);
+    return why;
+}
 /** The guest writes its ICR. An INIT, a STARTUP and an NMI go out as one message for each
  * processor of the MADT, so that one that is not in it is never started outside.
  * @param out 1: the caller carries the write out as it is.
- * @return NULL, or the name of a stop: those of ip_smp_parse(); "LOGICAL NMI" while a
- *         processor is in a state in which it must not get one; "STARTUP TO NOBODY". */
+ * @return NULL, or the name of a stop: those of ip_smp_parse() and ip_logical_nmi();
+ *         "STARTUP TO NOBODY". */
 static const char *ip_message(IpCpu *c, uint32_t low, uint32_t dest, int *out)
 {
     const IpHv *hv = ip_hv;
@@ -335,11 +370,7 @@ static const char *ip_message(IpCpu *c, uint32_t low, uint32_t dest, int *out)
         const IpSmpHit hit = ip_smp_addressed(&m, hv->smp[t].id, self);
         if (hit == IpSmpNo) continue;
         ++hits;
-        if (hit == IpSmpMaybe) {
-            if (ip_smp_judge(IpSmpNmi, (IpSmpState)hv->smp[t].state, !t) != IpSmpSend) return "LOGICAL NMI";
-            *out = 1;
-            continue;
-        }
+        if (hit == IpSmpMaybe) return ip_logical_nmi(c, m.low); /* it is this answer for all or for none */
         ip_message_to(c, &m, t);
         if (c->sx) return 0;
     }
