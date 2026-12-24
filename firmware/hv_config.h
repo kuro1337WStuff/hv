@@ -653,6 +653,24 @@
 /** Hidden breakpoints (ip_breakpoint.h) are in the image: somebody can arm one. */
 #define HV_SITES (HV_WIRE || HV_IP_ORDERS)
 
+/** The in-place hypervisor with a second nested root for one process (ip_view.h), beneath the guest
+ * of ip_fixture_view.h, which names the process itself. VMMCALL at CPL 3 is no #UD in this image: it
+ * counts in which root it ran. 1: as it is. The negative, with the stop that it has to end in:
+ *   2  view-open  the process's top table stays writable for all others: VIEW MISSED */
+#ifndef HV_IP_VIEW
+#define HV_IP_VIEW 0
+#endif
+#if HV_IP_VIEW < 0 || HV_IP_VIEW > 2
+#error hv_config.h: HV_IP_VIEW is 0 to 2
+#endif
+#if HV_IP_VIEW && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
+                   HV_IP_ORDERS)
+#error hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1 and no other variant
+#endif
+/** The second root is in the image: somebody can begin a watch. */
+#define HV_VIEWS (HV_IP_VIEW != 0)
+
 /** 1 in the image of `build.cmd inplace cost`: its loader starts nothing, times instructions and
  * pieces of a kernel's entry before and behind its own entry, and stops (ip_cost_run.h). */
 #ifndef HV_IP_COST
@@ -663,7 +681,7 @@
 #endif
 #if HV_IP_COST && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                   HV_IP_ORDERS)
+                   HV_IP_ORDERS || HV_IP_VIEW)
 #error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
 #endif
 
@@ -773,7 +791,8 @@ enum {
  * and 18; FDh the loader with HV_IP_REFUSE 8; FEh the in-place fixture that sends without a
  * pause (HV_IP_STARVE); C3h the in-place hypervisor with hidden breakpoints armed by its guest, C4h
  * to C7h its negatives (HV_IP_BREAKPOINT 1 to 5); C8h the one that takes orders by the serial port,
- * C9h the same beneath its fixture, CAh and CBh the negatives (HV_IP_ORDERS 1 to 4). */
+ * C9h the same beneath its fixture, CAh and CBh the negatives (HV_IP_ORDERS 1 to 4); CCh the one
+ * with a second nested root, CDh its negative (HV_IP_VIEW 1 and 2). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -833,6 +852,8 @@ enum {
 #define HV_CFG_FIXTURE (0xc2 + HV_IP_BREAKPOINT)
 #elif HV_IP_ORDERS
 #define HV_CFG_FIXTURE (0xc7 + HV_IP_ORDERS)
+#elif HV_IP_VIEW
+#define HV_CFG_FIXTURE (0xcb + HV_IP_VIEW)
 #elif HV_IP_COST
 #define HV_CFG_FIXTURE 0xef
 #elif HV_INPLACE

@@ -35,13 +35,6 @@ static SfCpu *cpu_of(uint32_t index) { return (SfCpu *)dl_block(base, index + 1)
 static uint64_t shared(uint64_t at) { return dl_block(base, 0) + at; }
 
 /* ---- on each processor ---- */
-static void apic_write(unsigned offset, uint32_t value)
-{
-    const uint64_t apic = __readmsr(0x1b);
-    if (apic >> 10 & 1) __writemsr(0x800 + (offset >> 4), value); /* x2APIC mode (pp. 1150-1151) */
-    else *(volatile uint32_t *)((apic & UINT64_C(0x000ffffffffff000)) + offset) = value;
-}
-
 void dl_trap(DlTrap *t)
 {
     SfCpu *me = (SfCpu *)((uint64_t)t & ~(uint64_t)(DlCpuBytes - 1));

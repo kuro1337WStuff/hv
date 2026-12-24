@@ -24,10 +24,14 @@ typedef enum {
     IpCallArm,      /**< a: a page of the guest that loses rights until this processor touches it,
                      *   0 for none any more; b: those it keeps, 1 (read) or 0. Every other
                      *   processor leaves the guest for a moment. HV_IP_DELIVERY only */
-    IpCallPort      /**< the guest is the other end of the serial line (ip_serial.h). a: bytes that it
+    IpCallPort,     /**< the guest is the other end of the serial line (ip_serial.h). a: bytes that it
                      *   sends, the lowest first; b: how many, at most 8. The answer: up to 7 that
                      *   have come, and their number in bits 63:56. HV_IP_ORDERS 2 to 4 and
                      *   processor 0 only */
+    IpCallWatch,    /**< a: the frame of the top page table of the process that gets a nested root of
+                     *   its own (ip_view.h); 0: none any more. HV_IP_VIEW only */
+    IpCallSeen      /**< a: number of a quadword of IpViewSeen, of the processor that asks; the answer
+                     *   is its value. HV_IP_VIEW only */
 } IpCall;
 
 /** Events whose delivery an exit has interrupted (ip_event.h), on the processor that asks. */

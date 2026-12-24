@@ -32,6 +32,7 @@ set "IP_REFUSE="
 set "DELIVERY="
 set "BREAKPOINT="
 set "ORDERS="
+set "VIEW="
 set "IP_COST="
 set "BOOT_MANAGER="
 rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
@@ -465,6 +466,9 @@ rem build\hv-inplace-serial.iso, and starts the system on the disk. It listens f
 rem the start: at most two exits for each interrupt of processor 0 (ip_order.h).
 rem orders is its fixture on a medium of its own, which is the PC at the other end
 rem too: ip_fixture_serial.c. order-hidden and order-sum are its negatives.
+rem view is a fixture on its own medium that has one of its two processes watched
+rem with a second nested root: ip_fixture_view.c, HV_IP_VIEW. view-open is its
+rem negative.
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
@@ -591,6 +595,17 @@ if defined ORDERS (
   if not "%ORDERS%"=="1" set "BOOT_MANAGER=build\IPFIXO%ORDERS%.EFI"
   exit /b 0
 )
+if /i "%~2"=="view" set "VIEW=1"
+if /i "%~2"=="view-open" set "VIEW=2"
+if defined VIEW (
+  set "IP_FAULT=0"
+  set "IP_TAG=V%VIEW%"
+  set "EFI=IPLOADV%VIEW%"
+  set "ISO=hv-inplace-fixture-%~2"
+  set "BOOT_MANAGER=build\IPFIXV%VIEW%.EFI"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_VIEW=%VIEW% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
 set "IP_TAG=%IP_FAULT%"
 if /i "%~2"=="x2apic" set "IP_TAG=X"
@@ -659,6 +674,11 @@ if defined ORDERS (
   ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
   cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_serial.obj firmware\ip_fixture_serial.c || exit /b 1
   set "IPX_DELIVERY=build\ipx_c_serial.obj build\ipx_delivery.obj"
+)
+if defined VIEW (
+  ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
+  cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_view.obj firmware\ip_fixture_view.c || exit /b 1
+  set "IPX_DELIVERY=build\ipx_c_view.obj build\ipx_delivery.obj"
 )
 link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_TAG%.map /out:%BOOT_MANAGER% build\IPFIX%IP_TAG%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj %IPX_PCI% %IPX_DELIVERY% || exit /b 1
 exit /b 0
