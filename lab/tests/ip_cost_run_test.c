@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../firmware/ip_call.h"
+#define HV_NPT_HOST_TYPES 1
 #include "../../firmware/ip_tables.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e); return 1; } } while (0)
