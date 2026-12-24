@@ -286,8 +286,9 @@ class HvOrderTest(unittest.TestCase):
         code, lines = self.main(board, 'state', 'quiet')
         self.assertEqual((code, board.done), (0, [(h.HELLO,), (h.STATE,), (h.BYE, h.SILENCE)]))
         self.assertTrue(lines[-1].startswith('quiet: ') and 'to come back' in lines[-1])
+        board = Board()
         with mock.patch.object(h, 'typed', lambda session: iter(['quiet', 'state'])):
-            self.assertEqual(self.main(Board())[0], 0)
+            self.assertEqual((self.main(board)[0], board.done), (0, [(h.HELLO,), (h.BYE, h.SILENCE)]))
         with self.assertRaises(SystemExit):
             self.main(Board(), 'quiet', 'state')
 
