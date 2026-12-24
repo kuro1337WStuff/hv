@@ -435,6 +435,9 @@ static const struct { const char *code, *what; } stays[] = {
     {"    if (write && !ip_msr_find(msr)) {\n"
      "        const uint32_t n = (uint32_t)_InterlockedIncrement(&hv->unlisted);\n        if (ip_gets_line(n)) {",
      "a write of an MSR in no list is said, with one count for all processors"},
+    {"ip_field(\":N=\", n); ip_out(\"\\r\\n\");\n            if (c->sx) return 0;",
+     "an INIT taken in that line ends the exit before the instruction"},
+    {"    if (c) {\n        c->ends = 1;\n        ++c->faults;\n    }\n", "the lines of a fault go out whole"},
     {"static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }", "the lines that a guest can cause are bounded"},
     {"    ip_reset();\n    ip_stop(\"INIT OF PROCESSOR 0\");", "an INIT for processor 0 resets by the same ports"},
 };
