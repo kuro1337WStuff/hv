@@ -346,6 +346,7 @@ static int ip_start_other(IpCpu *c)
     /* An INIT inside the guest's NMI handler leaves it set, and ip_smp_fresh() has forgotten
      * the handler: the exit at the next IRET would come again and again. */
     ip_vmcb_put32(c->vmcb, 0x00c, ip_vmcb32(c->vmcb, 0x00c) & ~(uint32_t)IpSmpV3Iret);
+    c->guest.icr = 0; /* INIT clears it (Table 16-2, p. 1125), in x2APIC mode too (p. 1151) */
     ip_flush(c); /* the paging mode changes (p. 1013) */
     if (c->starts <= IpStartsTold && ++c->starts <= IpStartsTold) {
         ip_field("HV:IP:JOIN:CPU=", c->index); ip_field(":ID=", s->id); ip_field(":VECTOR=", c->vector);
