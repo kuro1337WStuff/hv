@@ -8,9 +8,61 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[394 · Windows on the in-place form, twice as declared](trials/394.md) — `feature/inplace-uart` at `77f07423`.** Windows 10 on one processor, the log complete, no exit from the logon on but our own requests.
+
+**[393 · Single instructions before and behind the entry: the write of SPEC_CTRL is what costs](trials/393.md) — `feature/inplace-cost` at `f7285a5c`. Not as declared by one line.** 213 cycles before, 3,391 behind, with no exit to the hypervisor: the layer below takes the time. The clock, CR3 and INVLPG cost the same.
+
+**[392 · The first setting for the closed port does nothing, the second one works](trials/392.md) — `feature/inplace-uart` at `77f07423`. Not as declared.** Windows was asked for the power state of the port.
+
+**[391 · Windows accepts the port and powers it down](trials/391.md) — `feature/inplace-uart` at `77f07423`. Not as declared.** COM1 works in Windows, and closed it is switched off together with the hypervisor's log. The log counts what it lost and comes back by itself.
+
+**[390 · The hidden log port answers as a serial port](trials/390.md) — `feature/inplace-uart` at `77f07423`.** Ten boots as declared, with a new negative image.
+
+**[389 · Where the in-place form is slower: every entry of the Windows kernel, without an exit](trials/389.md) — `feature/inplace` at `ccddfcb0`.** CPUID, the clock and memory cost the same in both arms. 28 workloads ran without one exit but the program's own requests.
+
+**[388 · The matched arm: the slower start belongs to the hypervisor arm](trials/388.md) — no image.** The VM of trials 386 and 387 without the hypervisor. Its start is quicker, and exits do not explain the difference.
+
+**[387 · Windows reaches its desktop on the in-place form](trials/387.md) — `feature/inplace` at `ccddfcb0`.** Windows 10 starts from its own boot manager on one processor and names no hypervisor. No exit from the logon on but those of our own requests. The hidden log port made Windows give the port up, so the log went silent.
+
+**[386 · Windows starts on the in-place form, and the log goes silent](trials/386.md) — `feature/inplace` at `ccddfcb0`. Not as declared.** The first operating system on the in-place form. Nothing stops, but the wire lines do not come.
+
+**[385 · The fixture again, on the loader that starts Windows](trials/385.md) — `feature/inplace` at `ccddfcb0`.** One boot, as declared.
+
+**[384 · The in-place form passes its fixture](trials/384.md) — `feature/inplace` at `d727042c`.** Nine boots as declared: the fixture finds nothing changed but virtualization switched off, and eight faulty images stop by name.
+
+**[383 · A running machine is taken in place for the first time](trials/383.md) — `feature/inplace` at `824b403c`. Five of nine as declared.** The entry works. One register that the processor does not offer answered differently.
+
+**[382 · Three looks before a running machine is taken in place](trials/382.md) — `probe/inplace-looks` at `cddc7cd0`. Two of four boots as declared; the rule for the log was too narrow for the other two.** A guest gets the machine's own interrupts without a loss, and VMware offers an AMD IOMMU.
+
+**[381 · The benchmark on four virtual processors before the change of form](trials/381.md) — round 4 at `0ab760a0`. All boots as declared.** The pair that stopped in 378 is valid, and the image with a late clock is refused. The starting value for the work on exits.
+
+**[380 · A guest may change the mode of a running APIC timer](trials/380.md) — `fix/apic-timer-mode` at `e3af61b8`. All three boots as declared.** Without the repair the fixture stops as Windows did in 378.
+
+**[379 · Five questions to VMware before the hidden breakpoints](trials/379.md) — `probe/analysis-looks` at `b7dad489`. All three boots as declared.** A breakpoint resumed with `RF` hits once, and the board needs a flush when it changes a translation. VMware offers no address masks.
+
+**[378 · Windows changes the mode of a running timer, and the board stops](trials/378.md) — round 4 at `765d1ebb`. Not as declared, ended after one boot on the board.** The model of the APIC refused a store that the manual allows. 380 has the repair.
+
+**[377 · Several processors by default: the closing series](trials/377.md) — round 4 at `765d1ebb`. All 21 boots as declared.** Ten of ten Windows boots on one, two and four processors.
+
+**[376 · Round 4 on one tree](trials/376.md) — the joint tree at `d9d7af9a`. All twelve boots as declared.** Windows on four virtual processors restarts, switches off, and gets the exceptions of a processor without virtualization.
+
+**[375 · A program without rights at VMware's two ports](trials/375.md) — `main` at `6723b1b1` and round 5's first part at `af111740`. All three boots as declared.** No such access reaches our code, and the program gets `#GP`.
+
+**[374 · Three small repairs in the event fixture](trials/374.md) — round 5's first part at `af111740`. Both boots as declared.** Page-table walks on executed pages, INVPCID and the permission for a port.
+
+**[373 · More of the machine's instructions for Windows](trials/373.md) — `feature/cpu-identity-4` at `611212eb`. All six boots as declared.** AES, SHA, GFNI, BMI1, BMI2, ADX, RDRAND and others give the right results on one virtual processor and on four.
+
+**[372 · Eight and sixteen virtual processors](trials/372.md) — the joint tree of round 3 at `96f9dcd`. A look, no claim.** Windows runs on eight in one boot. On sixteen it does not reach its logon, because the board drops the interrupt of its disk.
+
+**[371 · Restart and SVM instructions on the first joint tree of round 4](trials/371.md) — at `7f2e7de3`. All seven fixture boots as declared.** Restart and power-off beside several processors by default.
+
 **[370 · A page-table walk on a page that the guest has executed](trials/370.md) — `fix/walk-on-exec-page` at `5f7a10de`. All three boots as declared.** Without the repair the board stops, with it the walk is served.
 
+**[369 · Why Windows did not restart in trial 363](trials/369.md) — draft #531 at `eafb7ea`. As declared.** The same image and disk, but `shutdown` with `/f`: Windows restarts.
+
 **[368 · Round 3 in Windows](trials/368.md) — the joint tree at `96f9dcd`. All twelve boots as declared, two of them judged by hand.** #536, #530, #548, #549 and #539 together, on one virtual processor and on four.
+
+**[367 · Windows restarts and switches off on the board](trials/367.md) — draft #531 at `eafb7ea`. All four boots as declared.** With one virtual processor and with four.
 
 **[366 · How often the stress fixture sees its rare case](trials/366.md) — the joint tree of round 3 at `96f9dcd`. All twelve boots as declared.** A boot of trial 365 did not show the case. It was chance: with the forced exit and without, each of the twelve shows it.
 
