@@ -16,6 +16,10 @@
  * write another address: every access to the pair holds `lock`. That is right as well on a
  * machine where each processor has its own.
  *
+ * That access is made with GIF 0, and firmware can have the processor raise an SMI instead of
+ * carrying it out: with GIF 0 such an SMI is lost (p. 1023), and the guest's access with it.
+ * Where that is set up nothing is hidden: ip_pci_traps().
+ *
  * Not hidden: the memory ranges of the device, which still answer; the bridges above, whose
  * registers show a link that is up; and the place itself, if the guest gives the buses other
  * numbers, for the list holds the numbers of the start.
@@ -188,10 +192,11 @@ static inline int ip_pci_by_memory(const IpPciHide *h, uint64_t where)
 /** The guest wrote to such a page: the write is lost, as where no function answers ("Writes are
  * dropped", PPR p. 41). It has not reached the page of ones, which is read-only in the map. A
  * store that runs out of the page is lost as a whole; one that crosses a doubleword has no
- * defined result (PPR p. 41).
+ * defined result (PPR p. 41). Its width is not judged, for nothing of it arrives: a field of
+ * AML in SystemMemory may have accesses of 8 bytes (QWordAcc, ACPI 6.6 p. 1051).
  * @param next RIP behind the instruction, for ip_exit_done().
- * @return NULL; "PCI FAULT KIND", "PCI STORE BYTES", "PCI STORE FORM", "PCI STORE SIZE" for the
- *         answers of ip_mov_store(). */
+ * @return NULL; "PCI FAULT KIND", "PCI STORE BYTES", "PCI STORE FORM" for the answers of
+ *         ip_mov_store(). */
 static inline const char *ip_pci_store(const uint8_t *vmcb, const IpBank *bank, uint64_t *next)
 {
     IpMovStore store;
@@ -199,9 +204,34 @@ static inline const char *ip_pci_store(const uint8_t *vmcb, const IpBank *bank, 
     case IpMovTaken: *next = store.next; return 0;
     case IpMovKind: return "PCI FAULT KIND";
     case IpMovBytes: return "PCI STORE BYTES";
-    case IpMovWide: return "PCI STORE SIZE";
     default: return "PCI STORE FORM";
     }
+}
+
+/** Does the processor raise an SMI for an access to CF8h to CFFh? C001_0050h to 53h name an
+ * address each, C001_0054h has bit 15 for all and bits 1, 3, 5 and 7 for one of them (PPR
+ * p. 208, which speaks for Family 1Ah Model 44h only; that others have the same registers is
+ * an assumption). They exist for each thread: this looks at the one it runs on, and at one
+ * moment.
+ * @param trap receives the five; 0 for one that faults, which counts as no trap.
+ * @return NULL; "CF8 TRAPS": one that is on is for configuration accesses (bit 61), or its
+ *         address, without the bits that are masked, is that of an access that touches these
+ *         ports. */
+static inline const char *ip_pci_traps(uint64_t trap[5])
+{
+    for (unsigned n = 0; n < 5; ++n) {
+        trap[n] = 0;
+        (void)IP_MSR_READ(0xc0010050u + n, &trap[n]);
+    }
+    if (!(trap[4] >> 15 & 1)) return 0;
+    for (unsigned n = 0; n < 4; ++n) {
+        if (!(trap[4] >> (2 * n + 1) & 1) || !(trap[n] >> 62)) continue; /* neither reads nor writes */
+        if (trap[n] >> 61 & 1) return "CF8 TRAPS";
+        const uint32_t compared = 0xff000000u | (uint32_t)(trap[n] >> 32 & 0xffffff);
+        for (uint32_t port = IpPciAddress - 3; port < IpPciData + 4; ++port) /* four bytes at CF5h reach CF8h */
+            if (!((port ^ (uint32_t)trap[n]) & compared)) return "CF8 TRAPS";
+    }
+    return 0;
 }
 
 /** Let CF8h and CFCh to CFFh exit. The ports of the card are the log's: ip_iopm_build() has

@@ -33,12 +33,11 @@ static inline const char *ip_apic_store(const uint8_t *vmcb, const IpBank *bank,
     case IpMovTaken: break;
     case IpMovKind: return "APIC FAULT KIND";
     case IpMovBytes: return "APIC STORE BYTES";
-    case IpMovWide: return "APIC STORE SIZE";
     default: return "APIC STORE FORM";
     }
     if (store.bytes != 4 || (store.where & 3)) return "APIC STORE SIZE";
     out->offset = (uint32_t)store.where & 0xfff;
-    out->value = store.value;
+    out->value = (uint32_t)store.value;
     out->next = store.next;
     return 0;
 }

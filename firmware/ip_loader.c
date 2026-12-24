@@ -15,7 +15,8 @@
  * HV:IP:NPT, HV:IP:ENTER, HV:IP:HOST (the hypervisor's), HV:IP:GUEST, HV:IP:SAME,
  * HV:IP:CONNECT, HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here). Behind
  * START comes HV:IP:LOG:CARD if the machine has a serial card, or the search was not possible;
- * behind NPT comes HV:IP:HIDE if a device is hidden. */
+ * behind NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware
+ * has I/O accesses raise an SMI. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Protocol/DevicePath.h>
@@ -252,10 +253,25 @@ static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
 }
 
 /* ---- what the guest does not find ---- */
+/** @return NULL; "FIRMWARE IDT"; "CF8 TRAPS" (ip_pci_traps()). */
+static const char *hide_traps(void)
+{
+    static const char *const name[] = {"HV:IP:TRAPS:C0010050=", ":C0010051=", ":C0010052=", ":C0010053=", ":C0010054="};
+    uint64_t trap[5];
+    Probe probe;
+    const char *why = probe_begin(&probe);
+    if (why) return why;
+    why = ip_pci_traps(trap);
+    probe_end(&probe);
+    if (!(trap[4] >> 15 & 1)) return why;
+    for (unsigned n = 0; n < 5; ++n) ip_field(name[n], trap[n]);
+    ip_out("\r\n");
+    return why;
+}
 /** Choose the devices, find their pages and lead them to the page of ones. After
  * ip_map_check(), which knows none of this, and before host_build().
  * @param view the firmware's own page tables: it reads configuration space through them.
- * @return NULL; a name of ip_pci_hide.h, ip_pci_way.h or ip_map_leaf(); "CF8 FAULTS"; "PCI NO MCFG";
+ * @return NULL; a name of ip_pci_hide.h, ip_pci_way.h or ip_map_leaf(); "FIRMWARE IDT"; "CF8 FAULTS"; "PCI NO MCFG";
  *         "PCI MCFG NOT MAPPED"; "PCI MCFG DIFFERS": a register read by memory is not the one
  *         read by port; "ADMIT NO DECODE ASSISTS": a lost write could not be told from another
  *         (ip_mov_store.h); "HOST PAT". */
@@ -274,6 +290,8 @@ static const char *hide_build(IpHv *hv, const IpMapCpu *memory, const StockMemor
     if (why || !h->devices) return why;
     if (!(hv->admit.svm_edx >> 7 & 1)) return "ADMIT NO DECODE ASSISTS";
     if (!ip_pat_uncached(memory->pat)) return "HOST PAT";
+    why = hide_traps();
+    if (why) return why;
     if (ip_acpi_find(rsdp, acpi_at, 0, "MCFG", &table, &len)) return "PCI NO MCFG";
     why = ip_pci_mcfg(table, len, h);
     if (why) return why;

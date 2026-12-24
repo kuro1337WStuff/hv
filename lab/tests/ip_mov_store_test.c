@@ -22,10 +22,10 @@ static void put64(unsigned at, uint64_t v) { memcpy(vmcb+at,&v,8); }
 #define HIGH(n) (0x90u+(n))
 #define WORD(n) (HIGH(n)<<8|LOW(n))
 #define LONG(n) (0xa5a50000u|WORD(n))
-static uint64_t full(unsigned n) { return UINT64_C(0xdeadbeef00000000)|LONG(n); }
+#define full(n) (UINT64_C(0xdeadbeef00000000)|LONG(n))
 
-enum { M64, M32, M16 };
-static const struct { uint32_t attributes, efer; } mode[]={{0x29b,0x1500},{0xc9b,0x1000},{0x09b,0x1000}};
+enum { M64, M32, M16, L32 };                                /* L32: CS.L set without long mode */
+static const struct { uint32_t attributes, efer; } mode[]={{0x29b,0x1500},{0xc9b,0x1000},{0x09b,0x1000},{0xe9b,0x1000}};
 static const uint64_t Rip=UINT64_C(0xfffff80012345ffa), Where=UINT64_C(0xe0208003);
 
 static void machine(int m, uint64_t info, const uint8_t *insn, unsigned count)
@@ -53,7 +53,7 @@ static void refused(int line, IpMovAnswer want)
     }
 }
 
-typedef struct { int line, mode; unsigned length, bytes; uint32_t value; uint8_t insn[16]; } Good;
+typedef struct { int line, mode; unsigned length, bytes; uint64_t value; uint8_t insn[16]; } Good;
 #define D32 0x00,0x80,0x20,0xe0
 static const Good good[]={
     /* 88 /r without REX: 4 to 7 are the second bytes of the first four */
@@ -73,6 +73,7 @@ static const Good good[]={
     {__LINE__,M64,6,1,LOW(0),{0x88,0x05,D32}},
     {__LINE__,M32,2,1,HIGH(0),{0x88,0x23}},
     {__LINE__,M16,4,1,LOW(1),{0x88,0x0e,0x00,0x03}},
+    {__LINE__,L32,5,1,LOW(1),{0x67,0x88,0x0e,0x00,0x03}},   /* 67h: a 16-bit address, as in 32-bit code */
     /* A2 */
     {__LINE__,M64,9,1,LOW(0),{0xa2,D32,0,0,0,0}},
     {__LINE__,M32,5,1,LOW(0),{0xa2,D32}},
@@ -101,14 +102,18 @@ static const Good good[]={
     {__LINE__,M64,2,4,LONG(1),{0x89,0x0b}},
     {__LINE__,M64,6,4,0x87654321,{0xc7,0x00,0x21,0x43,0x65,0x87}},
     {__LINE__,M16,7,4,0x87654321,{0x66,0xc7,0x07,0x21,0x43,0x65,0x87}},
+    /* eight, by REX.W, which wins over 66h; the immediate has four, with a sign */
+    {__LINE__,M64,3,8,full(1),{0x48,0x89,0x0b}},
+    {__LINE__,M64,3,8,full(3),{0x49,0x89,0x1a}},
+    {__LINE__,M64,3,8,full(12),{0x4c,0x89,0x23}},
+    {__LINE__,M64,4,8,full(1),{0x66,0x48,0x89,0x0b}},
+    {__LINE__,M64,10,8,full(0),{0x48,0xa3,D32,0,0,0,0}},
+    {__LINE__,M64,7,8,UINT64_C(0xffffffff87654321),{0x48,0xc7,0x00,0x21,0x43,0x65,0x87}},
+    {__LINE__,M64,7,8,0x07654321,{0x48,0xc7,0x00,0x21,0x43,0x65,0x07}},
 };
 
 typedef struct { int line, mode; IpMovAnswer want; uint8_t insn[16]; } Bad;
 static const Bad bad[]={
-    {__LINE__,M64,IpMovWide,{0x48,0x89,0x0b}},
-    {__LINE__,M64,IpMovWide,{0x66,0x48,0x89,0x0b}},
-    {__LINE__,M64,IpMovWide,{0x48,0xa3,D32}},
-    {__LINE__,M64,IpMovWide,{0x48,0xc7,0x00,0x21,0x43,0x65,0x87}},
     {__LINE__,M64,IpMovForm,{0x88,0xc8}},              /* a register, no memory */
     {__LINE__,M64,IpMovForm,{0xc6,0xc0,0x87}},
     {__LINE__,M64,IpMovForm,{0xc6,0x08,0x87}},         /* not /0 */
@@ -133,7 +138,7 @@ int main(void)
             machine(g->mode,write,g->insn,count);
             const IpMovAnswer got=ip_mov_store(vmcb,&bank,&out);
             if (got || out.where!=Where || out.value!=g->value || out.bytes!=g->bytes || out.next!=Rip+g->length) {
-                printf("line %d: failed: answer %d value %08X bytes %u length %d\n",g->line,(int)got,out.value,out.bytes,
+                printf("line %d: failed: answer %d value %016llX bytes %u length %d\n",g->line,(int)got,out.value,out.bytes,
                        (int)(out.next-Rip));
                 return 1;
             }
@@ -152,6 +157,6 @@ int main(void)
         machine(M64,kinds[i],good[0].insn,15);
         refused(__LINE__,IpMovKind);
     }
-    puts("ip_mov_store: stores of one, two and four bytes from every register and as immediates, and the others by name");
+    puts("ip_mov_store: stores of one, two, four and eight bytes from registers and as immediates, and the others by name");
     return 0;
 }

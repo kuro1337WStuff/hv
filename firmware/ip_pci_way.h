@@ -5,15 +5,17 @@
  * port reads FFh at the next line, is stuck or has another LCR than the log gave it, the
  * hypervisor compares the registers on the way with those of the start and writes back what cuts
  * the log off, and no more:
- *  - in a bridge of the board I/O decode, the I/O window, and ISA and VGA enable;
+ *  - in a bridge of the board I/O decode, ISA and VGA enable, and the I/O window if that is
+ *    closed: it then gets the 4 KiB with the card's ports. A window that is open and holds them
+ *    stays as it is, and one that is open elsewhere serves another device by now;
  *  - in the hidden bridge and the card, which only a reset can have changed, also the bus
  *    numbers, the BAR and the command register, if they answer with their ID.
  * Nothing is written if a port of the board is in another power state than D0, in reset, without
- * a link or has other bus numbers, or if another bridge now passes these I/O ports on. The text
- * stays in the ring then, and the reason with it, and the ports are not touched before the way
- * is found open: another device may answer there. Not noticed: a device that takes the ports
- * without a bridge of the record, and one that reads like the log's own UART, LCR 03h and a
- * transmitter that is ready, from the first line on.
+ * a link, has other bus numbers or another window, or if another bridge now passes these I/O
+ * ports on. The text stays in the ring then, and the reason with it, and the ports are not
+ * touched before the way is found open: another device may answer there. Not noticed: a device
+ * that takes the ports without a bridge of the record, and one that reads like the log's own
+ * UART, LCR 03h and a transmitter that is ready, from the first line on.
  *
  * Registers by the XIO2001 data sheet, SCPS212J ("TI p."): command p. 45, bus numbers p. 49, I/O
  * window pp. 50 and 54-55, bridge control pp. 56-57, power state p. 61, link p. 69. That a port
@@ -43,7 +45,8 @@ enum {
     IpWayLines = 32   /**< HV:IP:LOG:WAY lines in a run */
 };
 typedef enum {
-    IpWayOpen, IpWayNothing, IpWayNoBridge, IpWayBuses, IpWayPower, IpWayReset, IpWayLink, IpWayTaken, IpWayNoCard, IpWayLimit
+    IpWayOpen, IpWayNothing, IpWayNoBridge, IpWayBuses, IpWayPower, IpWayReset, IpWayLink, IpWayTaken, IpWayWindow, IpWayNoCard,
+    IpWayLimit
 } IpWayEnd;
 
 /** A bridge on the way, as it was at the start. */
@@ -132,6 +135,16 @@ static inline void ip_way_put(IpPciWay *w, uint32_t at, unsigned offset, unsigne
     ++*writes;
 }
 
+/** Where the I/O window of a bridge is: 1 it holds the card's ports, 0 it is closed, -1 it is open
+ * somewhere else. */
+static inline int ip_way_window(IpPciWay *w, uint32_t at)
+{
+    uint32_t first, last;
+    ip_log_pci_window(ip_way_read, w, at << 8, &first, &last);
+    if (first > last) return 0;
+    return w->base >= first && (uint32_t)w->base + w->ports - 1 <= last ? 1 : -1;
+}
+
 /** Open the way again. Without tries left it only looks, and IpWayLimit says that it is closed.
  * @param at     the function that the answer is about: the last one written to, or the reason.
  * @param writes registers that were not as at the start, also where a later function did not
@@ -157,15 +170,27 @@ static inline IpWayEnd ip_way_back(IpPciWay *w, uint32_t *at, uint32_t *writes)
             *at = w->other[i];
             return IpWayTaken;
         }
+    for (uint32_t i = w->bridges; i--;)
+        if (!w->bridge[i].own && ip_way_window(w, w->bridge[i].at) < 0) {
+            *at = w->bridge[i].at;
+            return IpWayWindow;
+        }
     for (uint32_t i = w->bridges; i--;) {
         const IpWayBridge *b = &w->bridge[i];
         const uint32_t before = *writes;
+        uint32_t window = b->window, upper = b->upper;
         if (b->own) {
             if (ip_pci_register(ip_way_read, w, b->at, 0) != b->id) { *at = b->at; return IpWayNoCard; }
             ip_way_put(w, b->at, 0x18, 4, 0xffffffff, b->buses, writes);
         }
-        ip_way_put(w, b->at, 0x1c, 2, 0xf0f0, b->window, writes);
-        if ((b->window & 0xf) == 1) ip_way_put(w, b->at, 0x30, 4, 0xffffffff, b->upper, writes);
+        else { /* no more than the card needs: beside it another bridge may have ports by now */
+            window = (w->base & 0xf000u) | w->base >> 8 & 0xf0;
+            upper = 0;
+        }
+        if (b->own || !ip_way_window(w, b->at)) {
+            ip_way_put(w, b->at, 0x1c, 2, 0xf0f0, window, writes);
+            if ((b->window & 0xf) == 1) ip_way_put(w, b->at, 0x30, 4, 0xffffffff, upper, writes);
+        }
         ip_way_put(w, b->at, 0x3e, 2, 0x000c, b->control, writes);
         if (b->own) ip_way_put(w, b->at, 0x04, 2, 0xffff, b->command, writes);
         else ip_way_put(w, b->at, 0x04, 1, 0x01, b->command, writes); /* last: the window is right by now */
@@ -190,6 +215,7 @@ static inline const char *ip_way_name(IpWayEnd end)
     case IpWayReset: return "PORT IN RESET";
     case IpWayLink: return "LINK DOWN";
     case IpWayTaken: return "PORTS TAKEN";
+    case IpWayWindow: return "WINDOW MOVED";
     case IpWayNoCard: return "CARD NO ANSWER";
     default: return "LIMIT";
     }

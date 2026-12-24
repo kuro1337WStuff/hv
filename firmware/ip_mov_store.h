@@ -6,7 +6,7 @@
  * instruction bytes that the processor puts into the VMCB (p. 997).
  *
  * Known are the stores that MOV has from a general register or an immediate: 88 /r, 89 /r,
- * A2, A3, C6 /0 and C7 /0 (pp. 1567-1568), with 1, 2 or 4 bytes, in 64-bit, 32-bit and 16-bit
+ * A2, A3, C6 /0 and C7 /0 (pp. 1567-1568), with 1, 2, 4 or 8 bytes, in 64-bit, 32-bit and 16-bit
  * code. The address is not computed: a MOV has one memory operand, and where it went is in
  * EXITINFO2. Everything else is a name for the caller; nothing is guessed. What the page
  * takes, by width and alignment, is the caller's rule (ip_apic_store.h, ip_pci_hide.h).
@@ -23,8 +23,8 @@
 typedef struct {
     uint64_t where; /**< physical address of the first byte */
     uint64_t next;  /**< RIP behind the store, for ip_exit_done() */
-    uint32_t value; /**< zero above the width */
-    uint32_t bytes; /**< 1, 2 or 4 */
+    uint64_t value; /**< zero above the width */
+    uint32_t bytes; /**< 1, 2, 4 or 8 */
 } IpMovStore;
 
 typedef enum {
@@ -34,9 +34,8 @@ typedef enum {
                  *   not judged: the manual sets it unless a feature overrides that, and the bench
                  *   has shown it both ways */
     IpMovBytes, /**< the bytes end before the instruction does (p. 997) */
-    IpMovForm,  /**< not one of the six, or two prefixes of one group, whose result is undefined
+    IpMovForm   /**< not one of the six, or two prefixes of one group, whose result is undefined
                  *   (p. 1335) */
-    IpMovWide   /**< 8 bytes */
 } IpMovAnswer;
 
 /** A general register by its number in an instruction. RAX and RSP are in the VMCB. */
@@ -109,7 +108,7 @@ static inline IpMovAnswer ip_mov_store(const uint8_t *vmcb, const IpBank *bank, 
     const unsigned address = code64 ? (groups & Address ? 4u : 8u) : (code32 != !!(groups & Address) ? 4u : 2u);
 
     if (offset) {
-        at += address; /* AL, AX or EAX to an offset of the address's size (p. 1567) */
+        at += address; /* AL, AX, EAX or RAX to an offset of the address's size (p. 1567) */
     } else {
         if (at == count) return IpMovBytes;
         const unsigned modrm = insn[at++], mod = modrm >> 6, rm = modrm & 7;
@@ -129,23 +128,25 @@ static inline IpMovAnswer ip_mov_store(const uint8_t *vmcb, const IpBank *bank, 
         }
         reg |= (rex & 4) << 1; /* REX.R (p. 1352); C6 and C7 have no register there */
     }
-    if (operand == 8) return IpMovWide;
-    if (immediate) at += operand; /* as wide as the operand (p. 1568), and last (p. 1353) */
+    /* As wide as the operand, but for 8 bytes a signed value of 4 (p. 1568), and last (p. 1353). */
+    const unsigned given = !immediate ? 0 : operand == 8 ? 4 : operand;
+    at += given;
     if (at > count) return IpMovBytes;
 
-    uint32_t value = 0;
+    uint64_t value = 0;
     if (immediate) {
-        for (unsigned i = 0; i < operand; ++i) value |= (uint32_t)insn[at - operand + i] << 8 * i;
+        for (unsigned i = 0; i < given; ++i) value |= (uint64_t)insn[at - given + i] << 8 * i;
+        if (operand == 8) value = (uint64_t)(int64_t)(int32_t)value;
     } else if (operand == 1 && !rex && reg >= 4) {
         /* AH, CH, DH and BH; with any REX prefix the numbers are SPL, BPL, SIL and DIL
          * (Figure 2-3, p. 1371; Table 2-2, p. 1389). */
-        value = (uint32_t)(ip_mov_register(vmcb, bank, reg - 4) >> 8);
+        value = ip_mov_register(vmcb, bank, reg - 4) >> 8;
     } else {
-        value = (uint32_t)ip_mov_register(vmcb, bank, reg);
+        value = ip_mov_register(vmcb, bank, reg);
     }
     out->where = ip_vmcb64(vmcb, 0x080);
     out->next = ip_vmcb64(vmcb, 0x578) + at;
-    out->value = operand == 4 ? value : value & ((1u << 8 * operand) - 1);
+    out->value = operand == 8 ? value : value & ((UINT64_C(1) << 8 * operand) - 1);
     out->bytes = operand;
     return IpMovTaken;
 }

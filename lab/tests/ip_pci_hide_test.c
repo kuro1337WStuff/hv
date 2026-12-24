@@ -3,7 +3,8 @@
  *
  * Sources: CF8h and CFCh PPR 57896 Rev. 3.00 (Family 1Ah Model 44h) pp. 42-43, the memory way
  * pp. 40-41, IoCfgGpFault p. 203; the permission map and EXITINFO1 APM pp. 1000-1001, the
- * nested page fault p. 1038; the bridge XIO2001 data sheet SCPS212J pp. 46, 55 and 65.
+ * nested page fault p. 1038; the bridge XIO2001 data sheet SCPS212J pp. 46, 55 and 65; the SMI
+ * for an I/O access PPR p. 208.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_pci_hide_test.c */
 #define HV_NPT_HOST_TYPES /* ip_msr.h's chain uses the firmware's integer names */
 #include <stdio.h>
@@ -114,6 +115,7 @@ static void check_choice(void)
     line_=__LINE__; slot(); machine[3].word[3]|=0x00800000; add(PLACE(1,0,2),0x1111,0x020000,0); hide();
     CHECK(h.devices==1);                                    /* the bridge is one function of several */
     line_=__LINE__; slot(); machine[3].word[3]|=0x00800000; hide(); CHECK(h.devices==2); /* it says so, alone */
+    line_=__LINE__; slot(); add(PLACE(1,0,2),0x8240104c,0x060400,1); hide(); CHECK(h.devices==2); /* its echo */
 
     /* Two cards: the first one is the log and hidden, the other stays. */
     line_=__LINE__; slot(); bridge(PLACE(3,0,0),4,7); port(PLACE(4,0,0),0xe020); hide();
@@ -184,17 +186,17 @@ static void check_memory(void)
     IpPciHide none=h; none.devices=0; CHECK(!ip_pci_by_memory(&none,BASE+0x200000));
 
     static const struct { uint8_t length, insn[8]; } store[]={
-        {2,{0x89,0x01}},{3,{0x66,0x89,0x01}},{2,{0x88,0x01}},{6,{0xc7,0x01,1,2,3,4}}};
+        {2,{0x89,0x01}},{3,{0x66,0x89,0x01}},{2,{0x88,0x01}},{6,{0xc7,0x01,1,2,3,4}},
+        {3,{0x48,0x89,0x01}},{3,{0x49,0x89,0x1a}},{7,{0x48,0xc7,0x01,1,2,3,4}}}; /* 8 bytes: lost like the others */
     memset(vmcb,0,sizeof vmcb);
     vmcb[0x412]=0x9b; vmcb[0x413]=0x02; vmcb[0x4d1]=0x15;   /* 64-bit code */
     put64(0x078,UINT64_C(0x100000007)); put64(0x080,BASE+0x200004); put64(0x578,0x1000);
-    for (unsigned i=0;i<4;++i) {
+    for (unsigned i=0;i<sizeof store/sizeof store[0];++i) {
         uint64_t next=0;
         vmcb[0xd0]=15; memcpy(vmcb+0xd1,store[i].insn,8);
         CHECK(!ip_pci_store(vmcb,&bank,&next) && next==0x1000u+store[i].length);
     }
     uint64_t next=7;
-    memcpy(vmcb+0xd1,"\x48\x89\x01",3); CHECK(is(ip_pci_store(vmcb,&bank,&next),"PCI STORE SIZE"));
     memcpy(vmcb+0xd1,"\x09\x01\x90",3); CHECK(is(ip_pci_store(vmcb,&bank,&next),"PCI STORE FORM"));
     vmcb[0xd0]=0; CHECK(is(ip_pci_store(vmcb,&bank,&next),"PCI STORE BYTES"));
     put64(0x078,UINT64_C(0x100000005)); CHECK(is(ip_pci_store(vmcb,&bank,&next),"PCI FAULT KIND") && next==7);
@@ -204,6 +206,7 @@ static void check_memory(void)
 /* The machine's ports: each processor's CF8h, or one for all; byte n of a register is found by
  * its whole address. Accesses to the pair need the lock. */
 static uint32_t cf8[2], cpu, shared, hwcr_bits, msr_faults;
+static uint64_t traps[5];
 static struct { int in; uint16_t port; unsigned bytes; uint32_t value; } seen[8];
 static unsigned accesses, address_reads;
 static uint32_t *address(void) { return &cf8[shared?0:cpu]; }
@@ -235,8 +238,9 @@ static void port_out(uint16_t port, unsigned bytes, uint32_t value)
 }
 static int msr_in(uint32_t msr, uint64_t *value)
 {
-    CHECK(msr==0xc0010015);
+    CHECK(msr==0xc0010015 || (msr>=0xc0010050 && msr<=0xc0010054));
     if (msr_faults) return 1;
+    if (msr!=0xc0010015) { *value=traps[msr-0xc0010050]; return 0; }
     *value=hwcr_bits;
     return 0;
 }
@@ -367,8 +371,41 @@ static void check_ports(void)
     CHECK(ip_pci_port(&h,(uint64_t)0xcfc<<16|0x200,&value,&fault) && !accesses);
 }
 
+/* ---- SMI instead of the access ---- */
+#define READS (UINT64_C(1)<<63)
+#define WRITES (UINT64_C(1)<<62)
+#define CONFIG (UINT64_C(1)<<61)
+#define EVERY (UINT64_C(0xffffff)<<32)                      /* no address bit is masked */
+static const char *trapped(unsigned n, uint64_t trap, uint64_t control)
+{
+    uint64_t got[5];
+    memset(traps,0,sizeof traps); traps[n]=trap; traps[4]=control;
+    const char *why=ip_pci_traps(got);
+    CHECK(!memcmp(got,traps,sizeof got));
+    return why;
+}
+static void check_traps(void)
+{
+    for (unsigned n=0;n<4;++n) {
+        const uint64_t on=0x8000|2u<<2*n;
+        line_=__LINE__; CHECK(is(trapped(n,READS|EVERY|0xcfc,on),"CF8 TRAPS") && is(trapped(n,WRITES|EVERY|0xcf8,on),"CF8 TRAPS"));
+        CHECK(is(trapped(n,READS|CONFIG|EVERY|0x80000,on),"CF8 TRAPS")); /* the address of a register */
+        line_=__LINE__; CHECK(!trapped(n,EVERY|CONFIG|0xcfc,on));    /* neither reads nor writes */
+        CHECK(!trapped(n,READS|EVERY|0xcfc,on&~UINT64_C(0x8000)) && !trapped(n,READS|EVERY|0xcfc,0x80aa&~(2u<<2*n)));
+        line_=__LINE__; CHECK(!trapped(n,READS|WRITES|EVERY|0xb2,on)); /* another port */
+    }
+    line_=__LINE__;
+    for (uint32_t p=0xcf0;p<0xd08;++p) CHECK(!trapped(0,READS|EVERY|p,0x8002)==(p<0xcf5 || p>0xcff));
+    line_=__LINE__; CHECK(trapped(1,READS|UINT64_C(0xfff000)<<32|0x0b2,0x8008)); /* all of 0 to FFFh */
+    CHECK(!trapped(1,READS|UINT64_C(0xfff000)<<32|0x10b2,0x8008) && !trapped(1,READS|0x01000cfc,0x8008));
+    line_=__LINE__; msr_faults=1; memset(traps,0xff,sizeof traps); /* a processor without them */
+    uint64_t got[5]; CHECK(!ip_pci_traps(got) && !got[0] && !got[4]);
+    msr_faults=0;
+}
+
 int main(void)
 {
+    check_traps();
     check_choice();
     check_mcfg();
     check_memory();

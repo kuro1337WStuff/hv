@@ -69,6 +69,8 @@ static void way_write(uint64_t at, unsigned bytes, uint32_t value)
     ++writes;
     CHECK(w && offset<0x100 && !(offset&(bytes-1)));
     if (visible(place)) memcpy((uint8_t *)w+offset,&value,bytes);
+    /* A port of the board that begins to pass I/O has its window by then. */
+    if (w==Root && offset==4 && (w[1]&1)) CHECK((w[7]&0xf0)<=0xe0 && (w[7]&0xf000)>=0xe000 && ((w[7]&0xf)!=1 || !w[12]));
 }
 
 /* ---- the UART behind it ---- */
@@ -82,7 +84,8 @@ static void take(void) { Other[7]=0xe1e1; Root[7]=0xf1f1; }
 static void give(void) { Other[7]=0xf1f1; Root[7]=0xabcde1e1; }
 static int open_to(const uint32_t *b)
 {
-    const uint32_t first=(b[7]&0xf0)<<8|b[12]<<16, last=(b[7]&0xf000)|0xfff|(b[12]&0xffff0000);
+    const uint32_t upper=(b[7]&0xf)==1?b[12]:0;             /* no upper halves with 16-bit windows */
+    const uint32_t first=(b[7]&0xf0)<<8|upper<<16, last=(b[7]&0xf000)|0xfff|(upper&0xffff0000);
     return (b[1]&1) && Port>=first && Port<=last && !((b[15]>>16&4) && (Port&0x300));
 }
 static int answers(void)
@@ -193,10 +196,20 @@ int main(void)
 
     /* The guest changes the root port. */
     line_=__LINE__; start(); keep(); Root[1]&=~1u; opened(ROOT,1);
-    line_=__LINE__; start(); keep(); Root[7]=Root[7]&0xffff0000|0xd1d1; opened(ROOT,1);
     line_=__LINE__; start(); keep(); Root[7]=Root[7]&0xffff0000|0x01f1; opened(ROOT,1);
-    line_=__LINE__; start(); keep(); Root[12]=0x00010001; opened(ROOT,1);
-    line_=__LINE__; start(); keep(); Root[7]=Root[7]&0xffff0000|0xd1d1; Root[12]=0x00010001; Root[1]&=~1u; opened(ROOT,3);
+    line_=__LINE__; start(); keep(); Root[12]=0x00000001; opened(ROOT,1); /* closed by the upper halves alone */
+    line_=__LINE__; start(); keep(); Root[7]=Root[7]&0xffff0000|0x01f1; Root[12]=0x00010001; Root[1]&=~1u; opened(ROOT,3);
+    /* A window that is open somewhere else serves another device, also while I/O decode is off. */
+    line_=__LINE__; start(); Root[7]=Root[7]&0xffff0000|0xd1d1; refused("WINDOW MOVED"); CHECK(held(":AT=" ROOT));
+    line_=__LINE__; start(); Root[12]=0x00010001; refused("WINDOW MOVED");
+    line_=__LINE__; start(); Root[7]=Root[7]&0xffff0000|0xd1d1; Root[1]&=~1u; refused("WINDOW MOVED");
+    /* One that is wider than at the start stays. One that was wider gets the card's 4 KiB. */
+    line_=__LINE__; start(); Root[7]=Root[7]&0xffff0000|0xe1d1; keep(); Root[1]&=~1u; opened(ROOT,1);
+    line_=__LINE__; start(); w_.bridge[1].window=0xf1e1; w_.bridge[1].upper=0x00010000; keep();
+    Root[7]=Root[7]&0xffff0000|0x01f1; opened(ROOT,1);
+    /* A bridge with 16-bit windows: what stands at the upper halves is not a part of them. */
+    line_=__LINE__; start(); w_.bridge[1].window=0xe0e0; Root[7]=0xe0e0; Root[12]=0x00070007; keep();
+    Root[7]=0x00f0; opened(ROOT,1);
     /* Its other bits stay as the guest has them now. */
     line_=__LINE__; start(); Root[1]=0x00100000; Root[7]&=0x0000ffff; Root[15]=0x00030000; keep(); before[2][1]|=1; opened(ROOT,1);
     /* A card with ports that ISA enable would hold back. */
@@ -219,6 +232,14 @@ int main(void)
     line_=__LINE__; start(); Root[0]=0xffffffff; Root[1]&=~1u; refused("BRIDGE NO ANSWER");
     line_=__LINE__; start(); Other[7]=0xe1e1; Root[7]=0xf1f1; refused("PORTS TAKEN");
     CHECK(held(":AT=0000000000000010"));
+    line_=__LINE__; start();                                /* the last one of several bridges has them */
+    bridge(PLACE(0,3,0),0x14db1022,7,7,4)[7]=0x01f1;
+    uint32_t *last=bridge(PLACE(0,4,0),0x14db1022,8,8,4); last[7]=0x01f1;
+    bridge(PLACE(0,2,3),0x14db1022,9,9,4);                  /* an echo: 0:2.0 says it is alone */
+    IpLogPci found; memset(&found,0,sizeof found); memset(&w_,0,sizeof w_);
+    CHECK(!ip_log_pci_find(config,0,&found) && !ip_way_record(config,0,&found,&h,&w_));
+    CHECK(w_.others==3 && w_.other[0]==PLACE(0,2,0) && w_.other[1]==PLACE(0,3,0) && w_.other[2]==PLACE(0,4,0));
+    last[7]=0xe1e1; Root[7]=0xf1f1; refused("PORTS TAKEN"); CHECK(held(":AT=0000000000000020"));
     line_=__LINE__; start(); keep(); Other[7]=0xe1e1; before[3][7]=0xe1e1; Other[1]&=~1u; before[3][1]&=~1u; /* closed: not taken */
     Root[1]&=~1u; opened(ROOT,1);
     /* A link that does not report itself is no reason. */
