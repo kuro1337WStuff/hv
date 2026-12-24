@@ -14,8 +14,8 @@ option casemap:none
 ; vol. 3, 24594 Rev. 3.39, physical p. 1769). MFENCE is (vol. 2, 24593 Rev. 3.46,
 ; physical p. 675; vol. 3 p. 1564): it and every instruction before it retire before the
 ; next one is fetched. So nothing in front of a reading is still under way, and nothing
-; behind it has started. It exists where SSE2 does (p. 1564), and it causes no exit,
-; which CPUID would in other hypervisors.
+; behind it has started. It exists where SSE2 does (p. 1564). CPUID serializes as well,
+; but it is one of the rows, and a hypervisor below may take it as an exit.
 ;
 ; In the loop R10 counts, R11 holds the operand and R8 the value; no instruction timed
 ; here writes them.

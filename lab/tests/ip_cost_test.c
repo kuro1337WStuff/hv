@@ -5,7 +5,7 @@
 #include <string.h>
 #include "../../firmware/ip_cost.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 
 static int stat_is(uint64_t *sample, unsigned n, uint64_t min, uint64_t median)
 {

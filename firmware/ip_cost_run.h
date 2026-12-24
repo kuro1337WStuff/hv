@@ -87,7 +87,7 @@ static uint64_t ip_cost_value(const IpCostRow *row)
     case IpCostToCr3: return __readcr3();
     case IpCostToCr4: return __readcr4();
     case IpCostToCr8: return __readcr8();
-    default: return 0; /* EOI: "writing a value of zero" (p. 1146) */
+    default: return 0; /* EOI: software writes zero (p. 1146) */
     }
 }
 
